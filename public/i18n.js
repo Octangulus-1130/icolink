@@ -204,46 +204,25 @@ const EN = {
   '自定义模型名…': 'Custom model name…',
   '{model}（当前值）': '{model} (current)',
   '{model}（当前值，不在清单里）': '{model} (current, not in the list)',
-  '（读到 {n} 个可选模型，选一个就行。）': '({n} models available — pick one.)',
-  '（没读到模型清单：{reason}）': '(Could not read the model list: {reason})',
-  '（读取模型清单失败，可以选「自定义模型名」直接填。）':
-    '(Reading the model list failed; pick “Custom model name” and type one.)',
   '调用超时': 'the call timed out',
   '命令输出里没有模型清单': 'the command printed no model list',
   '连不上这个接口地址': 'the endpoint is unreachable',
   '接口返回的不是模型清单': 'the endpoint did not return a model list',
   '清单是空的': 'the list is empty',
   '未知原因': 'unknown reason',
-  '保存后只影响本 Harness 启动时的模型选择，不改它自己的配置文件。':
-    'Saved for this harness only: it changes which model this harness starts with, without editing its own config file.',
   '重新读取': 'Reload',
   '默认（由 CLI 决定）': 'Default (chosen by the CLI)',
-  '（没读到模型清单：这个 CLI 还没装，或版本不支持列出模型。）':
-    '(Could not read the model list: the CLI is missing, or this version cannot list models.)',
   '当前模型': 'Model in use',
   '由 Harness 自己决定': 'Chosen by the harness',
-  '保存后写入 {name} 环境变量；留空用 Harness 默认模型。':
-    'Saved into the {name} environment variable; leave empty to use the harness default.',
-  '会替换参数里的 {model}；留空就替换成空值，要用 CLI 默认值请把参数里的 {model} 删掉。':
-    'Replaces {model} in the arguments; empty inserts an empty value — delete {model} to use the CLI default.',
   '未指定': 'Not set',
-  '这个 Harness 不读 {model}，也没有模型环境变量；模型请在它自己的设置里选。':
-    'This harness ignores {model} and has no model env var; choose the model in its own settings.',
   '这个 Harness 不支持设置模型名': 'This harness does not support setting a model name',
   '接口地址': 'API base URL',
-  '保存后写入 {name}；留空用官方地址。': 'Saved into {name}; leave empty for the official endpoint.',
   '接口地址必须以 http:// 或 https:// 开头': 'The base URL must start with http:// or https://',
   '接口地址格式不正确，请重新填写': 'That base URL is not valid; please check it',
   '接口地址不能带用户名或密码': 'The base URL must not contain a username or password',
   '这个 Harness 没有可用的接口地址开关': 'This harness has no base URL switch',
   '协议转译': 'Protocol relay',
   '转成 OpenAI 格式': 'Convert to OpenAI format',
-  '请求先在本机转成 OpenAI 格式，再发往上面的接口地址；模型和密钥都不用改。':
-    'Requests are converted to OpenAI format locally, then sent to the base URL above. Model and key stay unchanged.',
-  '网关的 Anthropic 接口只回思考、不出正文时勾上它。':
-    'Enable this when the gateway’s Anthropic endpoint returns reasoning only, with no message text.',
-  '转译层没有启动，请求仍会直接发往接口地址。':
-    'The relay is not running; requests still go straight to the base URL.',
   '这个 Harness 用不上协议转译': 'This harness cannot use the protocol relay',
   '先填接口地址：转译层要知道往哪里转发': 'Fill in the base URL first: the relay needs a destination',
   '恢复默认': 'Restore defaults',
@@ -261,10 +240,16 @@ const EN = {
   '可用': 'Usable',
   '未检测到': 'Not detected',
   '内置预设': 'Built-in preset',
-  '改了启动命令或参数之后，保存即可生效，不需要重装。':
-    'Changing the command or arguments takes effect on save; no reinstall needed.',
-  '找不到启动命令时，把「启动命令」改成可执行文件的完整路径。':
-    'If the command cannot be found, set the launch command to the full path of the executable.',
+  '（读不到模型清单：{reason}）': '(Could not read the model list: {reason})',
+  '（读不到模型清单）': '(Could not read the model list)',
+  '模型由它自己的设置决定': 'Chosen in its own settings',
+  '转译层没有启动，请求直接发出。': 'The relay is not running; requests go out directly.',
+  '选中的 {n} 个都还没登录，先在详情页完成登录。':
+    'All {n} selected harnesses are signed out; sign in from their detail pages.',
+  '选中的 {n} 个都还没就绪，先补齐各自的凭据。':
+    'All {n} selected harnesses are missing credentials; fill in each one.',
+  '选中的 {n} 个都还没就绪，先在详情页完成配置。':
+    'All {n} selected harnesses are not ready; finish their setup on the detail pages.',
   '这个 Harness 没有声明需要的密钥名。': 'This harness declares no credential names.',
   '供 {name} 使用': 'Used by {name}',
   '已配置': 'Set',

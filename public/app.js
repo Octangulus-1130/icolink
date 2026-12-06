@@ -130,9 +130,7 @@ const ui = {
   hdTitle: document.getElementById('harness-detail-title'),
   hdSub: document.getElementById('hd-sub'),
   hdStatus: document.getElementById('hd-status'),
-  hdStatusNote: document.getElementById('hd-status-note'),
   hdAuthGroup: document.getElementById('hd-auth-group'),
-  hdAuthHint: document.getElementById('hd-auth-hint'),
   hdAuthBody: document.getElementById('hd-auth-body'),
   hdCommand: document.getElementById('hd-command'),
   hdArgs: document.getElementById('hd-args'),
@@ -145,7 +143,6 @@ const ui = {
   hdModelRefresh: document.getElementById('hd-model-refresh'),
   hdBaseUrl: document.getElementById('hd-baseurl'),
   hdBaseUrlField: document.getElementById('hd-baseurl-field'),
-  hdBaseUrlNote: document.getElementById('hd-baseurl-note'),
   hdBridge: document.getElementById('hd-bridge'),
   hdBridgeField: document.getElementById('hd-bridge-field'),
   hdBridgeNote: document.getElementById('hd-bridge-note'),
@@ -826,8 +823,17 @@ function composerHint() {
   const blocked = authBlocked();
   if (!count) return t('先在左侧勾选参与协作的 Harness。');
   if (blocked.length === count) {
-    const key = blocked[0].needsKey?.[0] || blocked[0].authHint || 'API Key';
-    return t('选中的 {n} 个都还没就绪，先补齐 {key}。', { n: count, key });
+    // authHint 是一整句说明，塞进「先补齐 …」里读不通；这里只认真正的凭据名。
+    const allLogin = blocked.every((item) => !item.needsKey?.length && item.authMode === 'login');
+    const allEnv = blocked.every((item) => item.needsKey?.length);
+    if (allEnv) {
+      const keys = [...new Set(blocked.map((item) => item.needsKey[0]))];
+      if (keys.length === 1) return t('选中的 {n} 个都还没就绪，先补齐 {key}。', { n: count, key: keys[0] });
+      return t('选中的 {n} 个都还没就绪，先补齐各自的凭据。', { n: count });
+    }
+    // 混合认证方式时不能拿第一个人代表所有人：登录完它，另一个缺 key 的仍然跑不了。
+    if (allLogin) return t('选中的 {n} 个都还没登录，先在详情页完成登录。', { n: count });
+    return t('选中的 {n} 个都还没就绪，先在详情页完成配置。', { n: count });
   }
   return blockedNote(blocked);
 }
@@ -2146,6 +2152,8 @@ function openHarness(id) {
 
 function closeHarness() {
   state.detailId = null;
+  // 关掉对话框也要作废在途的模型清单请求，否则它回来时会把结果写进下一次打开的面板。
+  state.modelSeq += 1;
   hideSheet(ui.harnessDialog);
 }
 
@@ -2254,25 +2262,30 @@ async function loadModelOptions(harness, options = {}) {
     const query = options.refresh ? '?refresh=1' : '';
     const data = await api(`/api/harnesses/${encodeURIComponent(harness.id)}/models${query}`);
     // 这期间可能已经切到别的 Harness，回来的是上一个的清单，填进去就是错的。
-    if (seq !== state.modelSeq) return;
+    if (seq !== state.modelSeq || harness.id !== state.detailId) return;
     const models = Array.isArray(data?.models) ? data.models : [];
     applyModelOptions(harness, models, models.length > 0);
+    // 读到了就什么都不用说：下拉里已经有清单。读不到才解释一句，
+    // 否则超时、地址填错、命令没输出看起来一模一样。
     if (models.length) {
-      withBase(t('（读到 {n} 个可选模型，选一个就行。）', { n: models.length }));
-    } else if (data?.source === 'unavailable') {
-      withBase(t('（没读到模型清单：这个 CLI 还没装，或版本不支持列出模型。）'));
+      // 上一次可能失败过；这次读到了就把旧原因清掉，别留一条已经过期的错。
+      ui.hdModelNote.textContent = base;
     } else {
-      // 失败原因必须露出来：只说「没读到」的话，超时、地址填错、命令没输出
-      // 看起来一模一样，用户只能反复点「重新读取」。
-      withBase(t('（没读到模型清单：{reason}）', { reason: modelFailText(data?.reason) }));
+      // CLI 没装／版本太旧时没有 reason 可解释，别硬套成「未知原因」。
+      withBase(data?.source === 'unavailable'
+        ? t('（读不到模型清单）')
+        : t('（读不到模型清单：{reason}）', { reason: modelFailText(data?.reason) }));
     }
   } catch {
-    if (seq === state.modelSeq) {
+    if (seq === state.modelSeq && harness.id === state.detailId) {
       applyModelOptions(harness, []);
-      withBase(t('（读取模型清单失败，可以选「自定义模型名」直接填。）'));
+      withBase(t('（读不到模型清单）'));
     }
   } finally {
-    if (seq === state.modelSeq && ui.hdModelRefresh) ui.hdModelRefresh.disabled = false;
+    // 只恢复当前这个面板的按钮；给别的 Harness 恢复会把它的禁用态解开。
+    if (seq === state.modelSeq && harness.id === state.detailId && ui.hdModelRefresh) {
+      ui.hdModelRefresh.disabled = false;
+    }
   }
 }
 
@@ -2283,9 +2296,7 @@ function renderHarnessDetail() {
 
   ui.hdTile.textContent = harness.monogram || String(harness.name || '?').slice(0, 2);
   ui.hdTitle.textContent = harness.name;
-  ui.hdSub.textContent = [harness.custom ? t('自定义') : t('内置预设'), t(harness.note || '')]
-    .filter(Boolean)
-    .join(' · ');
+  ui.hdSub.textContent = harness.custom ? t('自定义') : t('内置预设');
 
   const available = harness.detected && harness.probeOk !== false;
   const statusText = !harness.detected ? t('未安装') : (harness.probeOk === false ? t('自检失败') : t('可用'));
@@ -2307,10 +2318,6 @@ function renderHarnessDetail() {
     harness.model ? 'ok' : undefined,
   ));
   ui.hdStatus.replaceChildren(...rows);
-  ui.hdStatusNote.textContent = harness.detected
-    ? t('改了启动命令或参数之后，保存即可生效，不需要重装。')
-    : t('找不到启动命令时，把「启动命令」改成可执行文件的完整路径。');
-
   renderHarnessAuth(harness);
 
   ui.hdCommand.value = harness.commandTemplate || harness.command || '';
@@ -2320,18 +2327,12 @@ function renderHarnessDetail() {
 
   // 模型：以前只在参数里出现 {model} 时才显示，导致 WorkBuddy / DSH 这类
   // 靠自身配置选模型的 Harness 里，用户根本找不到「当前用哪个模型」。
-  // 现在恒常显示：能不能改由 modelApplies 决定，说明文字负责讲清落地方式。
+  // 现在恒常显示，能不能改由 modelApplies 决定。
   const modelApplies = harness.modelApplies !== false;
   ui.hdModel.disabled = !modelApplies;
   ui.hdModelRefresh.disabled = !modelApplies;
-  const modelBaseNote = !modelApplies
-    ? t('这个 Harness 不读 {model}，也没有模型环境变量；模型请在它自己的设置里选。')
-    : harness.modelViaPatch
-      // dsh 这类：模型写在它自己的 profile 里，我们只叠一层补丁，不动原设置。
-      ? t('保存后只影响本 Harness 启动时的模型选择，不改它自己的配置文件。')
-      : (harness.modelEnv
-        ? t('保存后写入 {name} 环境变量；留空用 Harness 默认模型。', { name: harness.modelEnv })
-        : t('会替换参数里的 {model}；留空就替换成空值，要用 CLI 默认值请把参数里的 {model} 删掉。'));
+  // 只有在控件被禁用时才解释一句：一个禁用的下拉不说明原因，用户会以为坏了。
+  const modelBaseNote = modelApplies ? '' : t('模型由它自己的设置决定');
   // 存在 dataset 里：候选清单是异步读回来的，回来时要能接着这段说明写，
   // 而不是把它整段顶掉。
   ui.hdModelNote.dataset.base = modelBaseNote;
@@ -2344,26 +2345,22 @@ function renderHarnessDetail() {
     syncModelManual();
     loadModelOptions(harness);
   } else {
+    // 这个 Harness 的模型不归我们管，不发请求；同时作废上一个 Harness 的在途请求，
+    // 否则它回来时会把别人的模型名填进这个禁用的下拉，还会把「重新读取」重新点亮。
+    state.modelSeq += 1;
     fillModelSelect([], '');
     syncModelManual();
   }
 
   ui.hdBaseUrl.value = harness.baseUrl || '';
   ui.hdBaseUrlField.hidden = !harness.baseUrlEnv;
-  ui.hdBaseUrlNote.textContent = harness.baseUrlEnv
-    ? t('保存后写入 {name}；留空用官方地址。', { name: harness.baseUrlEnv })
-    : '';
-  // 转译开关只在协议对得上时出现；说明文字负责讲清「为什么需要它、打开后
-  // 请求走哪条路」，否则这个框在界面上就是一个没有来由的勾。
+  // 转译开关只在协议对得上时出现；其余情况连这个框都不用显示。
   ui.hdBridgeField.hidden = !harness.bridgeApplies;
   ui.hdBridge.checked = Boolean(harness.bridge);
-  ui.hdBridgeNote.textContent = !harness.bridgeApplies
-    ? ''
-    : (harness.bridge
-      ? (state.bridge && state.bridge.running === false
-        ? t('转译层没有启动，请求仍会直接发往接口地址。')
-        : t('请求先在本机转成 OpenAI 格式，再发往上面的接口地址；模型和密钥都不用改。'))
-      : t('网关的 Anthropic 接口只回思考、不出正文时勾上它。'));
+  // 只在勾了转译、但转译层没起来的时候说一句；正常状态不必解释。
+  ui.hdBridgeNote.textContent = harness.bridge && state.bridge && state.bridge.running === false
+    ? t('转译层没有启动，请求直接发出。')
+    : '';
   ui.hdNote.textContent = '';
   ui.hdRemove.hidden = !harness.custom;
   // 自定义 Harness 的配置本身就是原值，没有「覆盖层」可清。
@@ -2380,7 +2377,6 @@ function renderHarnessAuth(harness) {
   }
 
   ui.hdAuthGroup.hidden = false;
-  ui.hdAuthHint.textContent = t(harness.authHint || '');
 
   if (mode === 'env') {
     const frag = document.createDocumentFragment();
