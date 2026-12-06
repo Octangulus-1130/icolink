@@ -18,7 +18,17 @@ import http from 'node:http';
 import { randomBytes } from 'node:crypto';
 
 const MAX_BODY = 8 * 1024 * 1024;
-const UPSTREAM_TIMEOUT_MS = 600_000;
+/**
+ * 上游超时改成分段计时。
+ *
+ * 以前是一个固定的 600 秒总超时：一次长回答只要流超过 10 分钟就被掐断，
+ * 用户看到的是「连接超时」，但上游其实一直在正常吐字。现在拆成两个闸：
+ * - 空闲超时：连续 5 分钟一个字节都没有，才认定连接卡死；
+ * - 总上限：2 小时兜底，防止一个永远不结束的流把进程拖住。
+ * 每收到一块数据就重置空闲计时，长回答不再被总时长误杀。
+ */
+const UPSTREAM_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+const UPSTREAM_MAX_MS = 2 * 60 * 60 * 1000;
 /** 上游可能不认 CLI 要的超大预算，收一收更稳。 */
 const MAX_OUTPUT_TOKENS = 32_768;
 /** 和 registry / server 路由用的是同一套 id 规则，宽松一点没关系，能用就行。 */
@@ -184,6 +194,29 @@ export function createBridge({ getUpstream }) {
       if (!res.writableFinished) clientGone.abort();
     });
 
+    // 空闲计时器：每收到一块流数据就重置。总上限只兜底，不参与正常判断。
+    const upstreamAbort = new AbortController();
+    let idleTimer = null;
+    let maxTimer = null;
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        upstreamAbort.abort(new Error('upstream_idle'));
+      }, UPSTREAM_IDLE_TIMEOUT_MS);
+      if (typeof idleTimer.unref === 'function') idleTimer.unref();
+    };
+    const clearUpstreamTimers = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      idleTimer = null;
+      maxTimer = null;
+    };
+    armIdle();
+    maxTimer = setTimeout(() => {
+      upstreamAbort.abort(new Error('upstream_max'));
+    }, UPSTREAM_MAX_MS);
+    if (typeof maxTimer.unref === 'function') maxTimer.unref();
+
     let response;
     try {
       response = await fetch(chatCompletionsUrl(upstream), {
@@ -194,16 +227,26 @@ export function createBridge({ getUpstream }) {
         },
         body: JSON.stringify(toOpenAIRequest(body)),
         redirect: 'error',
-        signal: AbortSignal.any([AbortSignal.timeout(UPSTREAM_TIMEOUT_MS), clientGone.signal]),
+        signal: AbortSignal.any([upstreamAbort.signal, clientGone.signal]),
       });
     } catch (error) {
+      clearUpstreamTimers();
+      const message = upstreamAbort.signal.aborted
+        ? (String(upstreamAbort.signal.reason?.message || '') === 'upstream_max'
+          ? '上游请求超过 2 小时总上限'
+          : '上游长时间没有响应（5 分钟无数据）')
+        : `上游请求失败：${error?.message || error}`;
       res.writeHead(502, { 'content-type': 'application/json' });
-      res.end(anthropicError('api_error', `上游请求失败：${error?.message || error}`));
+      res.end(anthropicError('api_error', clientGone.signal.aborted ? '客户端已断开' : message));
       return;
     }
 
     if (!response.ok) {
+      // 先读完错误体，再清计时器。清早了的话，上游发一个 4xx 头然后卡着不吐 body，
+      // 这次请求就再也没有截止时间——改动之前那个 600 秒的 AbortSignal.timeout
+      // 至少还兜着这一层。计时器活着时，到点 abort 会让 response.text() 直接失败。
       const text = await response.text().catch(() => '');
+      clearUpstreamTimers();
       res.writeHead(response.status, { 'content-type': 'application/json' });
       // 原样带上上游的状态码与片段，CLI 那边才能看出是鉴权还是限流。
       // 404 补一句路径提示，但不要把完整地址拼进去：地址允许带 query，
@@ -248,6 +291,7 @@ export function createBridge({ getUpstream }) {
     };
 
     const finish = () => {
+      clearUpstreamTimers();
       if (wantsStream) {
         res.end();
         return;
@@ -274,6 +318,7 @@ export function createBridge({ getUpstream }) {
     };
 
     const fail = (message) => {
+      clearUpstreamTimers();
       if (wantsStream) {
         if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream' });
         send('error', { type: 'error', error: { type: 'api_error', message } });
@@ -309,6 +354,7 @@ export function createBridge({ getUpstream }) {
         fail('上游返回的不是合法 JSON');
         return;
       }
+      clearUpstreamTimers();
       const choice = data.choices?.[0] || {};
       const message = choice.message || {};
       const whole = [];
@@ -375,6 +421,7 @@ export function createBridge({ getUpstream }) {
 
     try {
       for await (const chunk of response.body) {
+        armIdle();
         buffer += decoder.decode(chunk, { stream: true });
         let newline;
         while ((newline = buffer.indexOf('\n')) >= 0) {
@@ -423,6 +470,7 @@ export function createBridge({ getUpstream }) {
     }
 
     closeText();
+    clearUpstreamTimers();
     for (const [slot, item] of [...tools.entries()].sort((a, b) => a[0] - b[0])) {
       if (!item.name) continue;
       send('content_block_start', {
@@ -486,6 +534,11 @@ export function createBridge({ getUpstream }) {
           res.end(anthropicError('api_error', '转换层内部错误'));
         });
       });
+      // Node 默认的 requestTimeout 是 5 分钟；长连接与慢速大请求不该被这条
+      // 默认值掐断。请求体本身有 MAX_BODY 上限，不需要靠 socket 超时兜底。
+      created.requestTimeout = 0;
+      created.headersTimeout = 60_000;
+      created.timeout = 0;
       await new Promise((resolve, reject) => {
         const onError = (error) => { created.off('listening', onListening); reject(error); };
         const onListening = () => { created.off('error', onError); resolve(); };

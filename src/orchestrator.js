@@ -552,6 +552,8 @@ export class Orchestrator {
         // 只有 env 型 Harness 才拿得到密钥，且只在这次 spawn 里有效。
         secrets: this.config.runtimeSecrets(harness),
         extraEnv: this.#envFor(harness),
+        // 默认只继承系统白名单；用户显式列出的变量才额外透传（见 runner.js）。
+        envPassthrough: this.config.settings.envPassthrough,
         onChunk: (text, stream) => {
           this.store.appendOutput(runId, step.id, text, stream);
           this.board?.append(runId, step.id, text, stream);
@@ -671,6 +673,7 @@ export class Orchestrator {
         signal: controller.signal,
         secrets: this.config.runtimeSecrets(author),
         extraEnv: this.#envFor(author),
+        envPassthrough: this.config.settings.envPassthrough,
         onChunk: (text, stream) => {
           this.store.appendSynthesis(runId, text, stream);
           this.board?.append(runId, synthesis.id, text, stream);

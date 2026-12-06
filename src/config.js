@@ -33,6 +33,9 @@ function defaultSettings() {
     //   2. CLI 权限模式切到 bypassPermissions（见 registry 里的 permission 声明）
     // 默认关闭：它等于把本机文件系统的写权限交给模型，必须是人的显式选择。
     fullAccess: false,
+    // 子进程默认只继承一份很小的系统变量白名单（PATH、临时目录、代理等）。
+    // 需要额外透传时把变量名写在这里；默认空，避免把无关凭据交给所有 Harness。
+    envPassthrough: [],
   };
 }
 
@@ -73,6 +76,16 @@ function sanitizeSettings(raw) {
       : Boolean(source.synthesizeByDefault),
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
     fullAccess: source.fullAccess === true,
+    // 变量名必须是合法的环境变量名；非法项静默丢弃，避免拼出一个永远不会命中的名字。
+    // 代码执行类名字（NODE_OPTIONS / NODE_PATH / ELECTRON_*）在这里就挡掉：
+    // 这个配置文件任何以当前用户运行的 Harness 都能改，允许写 NODE_OPTIONS 等于
+    // 给「每次 spawn 都执行一段 --require 的代码」留了后门。runner.js 里还有
+    // 同样一道检查，两处都留着——手改配置文件时走的是这一层。
+    envPassthrough: (asStringArray(source.envPassthrough, { maxItems: 32, maxLength: 64 }) || [])
+      .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name))
+      .filter((name) => !/^NODE_OPTIONS$/i.test(name)
+        && !/^NODE_PATH$/i.test(name)
+        && !/^ELECTRON_/i.test(name)),
   };
 }
 

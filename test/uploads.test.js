@@ -7,14 +7,34 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { safeFileName, parseMultipart, saveUploads, MAX_UPLOAD_FILES } from '../src/uploads.js';
+import {
+  safeFileName,
+  parseMultipart,
+  saveUploads,
+  MAX_UPLOAD_FILES,
+  MAX_UPLOAD_FILE_BYTES,
+} from '../src/uploads.js';
 
 function tempDir() {
   return mkdtempSync(path.join(tmpdir(), 'icolink-upload-'));
+}
+
+/**
+ * 建一个目录链接。Windows 上普通 symlink 要管理员权限，junction 不需要，
+ * 而且 lstat 同样把它报成符号链接——这两种都是我们要挡的东西。
+ */
+function makeDirLink(target, linkPath) {
+  try {
+    symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOSYS') return false;
+    throw error;
+  }
 }
 
 test('文件名只留叶子名：路径分隔符不能把落点带出目标目录', () => {
@@ -116,6 +136,64 @@ test('超过数量上限的文件被记进 skipped，不会静默丢弃', async 
     const result = await saveUploads(many, cwd);
     assert.equal(result.files.length, MAX_UPLOAD_FILES);
     assert.equal(result.skipped, 3);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('.icolink 是指向工作区外的链接时整批拒绝：不能顺着链接把文件丢到外面', async (t) => {
+  const cwd = tempDir();
+  const outside = tempDir();
+  try {
+    if (!makeDirLink(outside, path.join(cwd, '.icolink'))) {
+      t.skip('当前环境不允许创建目录链接');
+      return;
+    }
+    // 这是最阴的一种失败：写盘成功了，只是写到了工作区外。
+    // 必须抛错，而不是「看起来成功」。
+    await assert.rejects(
+      () => saveUploads([{ name: 'leak.txt', data: Buffer.from('x') }], cwd),
+      (error) => error?.code === 'unsafe_upload_path',
+      '指向外部的链接目录要被拒绝',
+    );
+    assert.equal(existsSync(path.join(outside, 'uploads')), false, '外部目录不该被建出 uploads');
+    assert.equal(existsSync(path.join(outside, 'leak.txt')), false, '外部目录不该出现文件');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('并发上传同名文件时互不干扰：每批各自一个目录，内容都要在', async () => {
+  const cwd = tempDir();
+  try {
+    const batches = await Promise.all(
+      ['one', 'two', 'three', 'four', 'five'].map((text) =>
+        saveUploads([{ name: 'same.txt', data: Buffer.from(text) }], cwd)),
+    );
+    assert.equal(new Set(batches.map((item) => item.dir)).size, batches.length, '目录不能撞车');
+    for (const [index, batch] of batches.entries()) {
+      assert.equal(batch.files.length, 1);
+      assert.equal(batch.files[0].name, 'same.txt', '各自的目录里不需要加序号');
+      assert.equal(readFileSync(batch.files[0].path, 'utf8'), ['one', 'two', 'three', 'four', 'five'][index]);
+    }
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('单个文件超过上限时记进 skipped，不落盘', async () => {
+  const cwd = tempDir();
+  try {
+    const oversized = Buffer.alloc(MAX_UPLOAD_FILE_BYTES + 1, 0x61);
+    const result = await saveUploads([
+      { name: 'huge.txt', data: oversized },
+      { name: 'ok.txt', data: Buffer.from('ok') },
+    ], cwd);
+    assert.equal(result.files.length, 1, '只有超限的那个被挡下');
+    assert.equal(result.files[0].name, 'ok.txt');
+    assert.equal(result.skipped, 1);
+    assert.equal(existsSync(path.join(result.dir, 'huge.txt')), false, '超限文件不能落盘');
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

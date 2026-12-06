@@ -108,6 +108,12 @@ const ui = {
   setSynth: document.getElementById('set-synth'),
   setConcurrent: document.getElementById('set-concurrent'),
   setTimeout: document.getElementById('set-timeout'),
+  setEnvPassthrough: document.getElementById('set-env-passthrough'),
+  settingsVersion: document.getElementById('settings-version'),
+  aboutVersion: document.getElementById('about-version'),
+  checkUpdate: document.getElementById('check-update'),
+  applyUpdate: document.getElementById('apply-update'),
+  updateNote: document.getElementById('update-note'),
   boardDialog: document.getElementById('board-dialog'),
   boardSub: document.getElementById('board-sub'),
   boardBody: document.getElementById('board-body'),
@@ -170,6 +176,10 @@ const state = {
   runs: [],
   // 协议转译层是否在听；详情页据此解释「勾了但没生效」。
   bridge: null,
+  // 应用自身：版本号来自服务端 package.json；packaged 决定更新走哪条路径。
+  app: null,
+  // 最近一次检查更新的结果（只保存在内存里，关窗即忘）。
+  update: null,
   selected: new Set(),
   // 未安装的 Harness 默认不出现在侧栏，点列表下方那行才展开。
   showMissing: false,
@@ -454,6 +464,7 @@ function applyState(data) {
   // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
   // state.bridge 还是 null，转译层没起来也会显示成正常运行。
   state.bridge = data.bridge || state.bridge;
+  state.app = data.app || state.app;
   state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
   // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
   if (!state.run) {
@@ -500,6 +511,7 @@ async function refreshState() {
   state.settings = data.settings || state.settings;
   state.secrets = data.secrets || state.secrets;
   state.bridge = data.bridge || state.bridge;
+  state.app = data.app || state.app;
   pruneSelection();
   return data;
 }
@@ -1954,13 +1966,29 @@ function setAddNote(text, isError) {
 
 function openSettings() {
   const settings = state.settings || {};
+  const version = state.app?.version || '';
+  const label = version ? `v${version}` : '';
+  ui.settingsVersion.textContent = label || '—';
+  ui.settingsVersion.hidden = !label;
+  ui.aboutVersion.textContent = label || t('未知版本');
   ui.setLocale.value = settings.locale === 'en' ? 'en' : 'zh';
   ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
   ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
   ui.setSynth.checked = settings.synthesizeByDefault !== false;
   ui.setConcurrent.value = String(settings.maxConcurrent || 6);
   ui.setTimeout.value = String(Math.round(Number(settings.defaultTimeoutMs || 300_000) / 1000));
+  ui.setEnvPassthrough.value = Array.isArray(settings.envPassthrough)
+    ? settings.envPassthrough.join(', ')
+    : '';
   ui.settingsNote.textContent = '';
+  // 每次打开都从「未检查」开始：上次的结果可能已经过期，显示「已是最新」
+  // 会让人以为刚刚查过。
+  state.update = null;
+  ui.applyUpdate.hidden = true;
+  ui.applyUpdate.disabled = false;
+  ui.checkUpdate.disabled = state.app?.updateEnabled === false;
+  ui.updateNote.textContent = '';
+  ui.updateNote.classList.remove('is-error', 'is-ok');
   if (typeof ui.settingsDialog.showModal === 'function') ui.settingsDialog.showModal();
   else ui.settingsDialog.setAttribute('open', '');
   ui.setLocale.focus();
@@ -1974,6 +2002,13 @@ async function saveSettings() {
     theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
     historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
     synthesizeByDefault: ui.setSynth.checked,
+    // 变量名去重、去空；非法名字交给服务端再过滤一遍（这里只做体验层清理）。
+    envPassthrough: [...new Set(
+      String(ui.setEnvPassthrough.value || '')
+        .split(/[,;\s]+/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    )].slice(0, 32),
   };
   const previousLocale = state.settings?.locale === 'en' ? 'en' : 'zh';
   const previousDefaultSynth = state.settings?.synthesizeByDefault !== false;
@@ -2009,6 +2044,62 @@ async function saveSettings() {
     ui.settingsNote.textContent = errText(error);
   } finally {
     ui.saveSettings.disabled = false;
+  }
+}
+
+/* ── 关于与更新 ─────────────────────────────────────────── */
+
+function setUpdateNote(text, tone = '') {
+  ui.updateNote.textContent = text;
+  ui.updateNote.classList.toggle('is-error', tone === 'error');
+  ui.updateNote.classList.toggle('is-ok', tone === 'ok');
+}
+
+async function checkUpdates() {
+  if (ui.checkUpdate.disabled) return;
+  ui.checkUpdate.disabled = true;
+  ui.applyUpdate.hidden = true;
+  setUpdateNote(t('正在检查更新…'));
+  try {
+    // refresh=1 绕过服务端 30 秒缓存：用户点了一次，就该真的去问一次。
+    const data = await api('/api/update/check?refresh=1');
+    state.update = data;
+    const current = data.current || state.app?.version || '';
+    if (data.hasUpdate && data.latest) {
+      ui.applyUpdate.hidden = false;
+      ui.applyUpdate.disabled = false;
+      ui.applyUpdate.textContent = t('更新到 {version}', { version: data.latest.version });
+      setUpdateNote(t('发现新版本 {version}（当前 {current}）。确认后会下载并自动重启。', {
+        version: data.latest.version,
+        current,
+      }), 'ok');
+      return;
+    }
+    setUpdateNote(t('当前已是最新版本（{version}）。', { version: current }), 'ok');
+  } catch (error) {
+    if (error.code === 'unauthorized') return;
+    setUpdateNote(errText(error), 'error');
+  } finally {
+    ui.checkUpdate.disabled = state.app?.updateEnabled === false;
+  }
+}
+
+async function applyUpdateNow() {
+  if (ui.applyUpdate.hidden || ui.applyUpdate.disabled) return;
+  // 这里不再弹 confirm：上一步已经明确展示「发现新版本」，
+  // 用户点「更新到 vX」本身就是确认；再弹一次只是多一道无意义的点击。
+  ui.applyUpdate.disabled = true;
+  ui.checkUpdate.disabled = true;
+  setUpdateNote(t('正在下载并应用更新，完成后会自动重启…'));
+  try {
+    const data = await api('/api/update/apply', { method: 'POST', body: {} });
+    setUpdateNote(t('已更新到 {version}，正在重启…', { version: data.version || '' }), 'ok');
+    toast(t('更新完成，正在重启 icolink。'), 'ok');
+  } catch (error) {
+    if (error.code === 'unauthorized') return;
+    setUpdateNote(errText(error), 'error');
+    ui.applyUpdate.disabled = false;
+    ui.checkUpdate.disabled = state.app?.updateEnabled === false;
   }
 }
 
@@ -2685,6 +2776,8 @@ function bindEvents() {
 
   ui.cwdBtn.addEventListener('click', openWorkspace);
   ui.openSettings.addEventListener('click', openSettings);
+  ui.checkUpdate.addEventListener('click', () => checkUpdates());
+  ui.applyUpdate.addEventListener('click', () => applyUpdateNow());
 
   ui.harnessMore.addEventListener('click', () => {
     state.showMissing = !state.showMissing;

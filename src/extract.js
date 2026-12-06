@@ -18,6 +18,30 @@ import { inflateRawSync, inflateSync } from 'node:zlib';
 /** 抽出来的文本上限。再长也不该把整本书塞进提示词。 */
 const MAX_TEXT_CHARS = 200_000;
 
+/**
+ * 解压预算。
+ *
+ * 文本长度限制发生在解压之后，挡不住「压缩体积很小、解压后极大」的炸弹：
+ * 等到发现正文太长时，内存已经花出去了。这里在 inflate 之前与之中各设一道闸：
+ * - 中央目录里记录的解压后大小可以直接预检，超过就整条跳过；
+ * - inflate 再带 maxOutputLength，防止伪造的目录（或流）把内存撑爆；
+ * - 单条、累计、条目数与压缩比一起限制，避免「很多条小炸弹」绕过单条上限。
+ *
+ * 这些值对真实文档足够宽：一份 500 页 Word 的 document.xml 也只有几 MB。
+ */
+export const EXTRACT_LIMITS = {
+  maxZipEntries: 512,
+  maxEntryBytes: 32 * 1024 * 1024,
+  maxTotalBytes: 96 * 1024 * 1024,
+  maxRatio: 200,
+  // 解压尝试次数（含失败）。中央目录里声明的体积可以造假，一次「声明 1 字节、
+  // 实际吐 32 MB」的尝试同样烧 CPU，所以失败也必须计数。
+  maxInflateAttempts: 96,
+  maxPdfStreams: 4096,
+  maxPdfStreamBytes: 16 * 1024 * 1024,
+  maxPdfTotalBytes: 64 * 1024 * 1024,
+};
+
 const OOXML_EXT = new Set(['.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm']);
 
 /* ── 最小 ZIP 读取 ─────────────────────────────────────── */
@@ -31,9 +55,15 @@ const LOCAL_SIG = 0x04034b50;
  *
  * 只支持 store(0) 与 deflate(8)，这两种覆盖了 Office 生成的全部条目。
  * 加密条目（flag bit 0）直接跳过：我们没有口令，硬解只会得到垃圾。
+ *
+ * `wanted(name)` 决定一条要不要解压。Office 包里真正有用的是几个 XML，
+ * 图片/嵌入对象往往占九成体积；先过滤再解压，既省内存也避开附件里夹带的
+ * 大文件。即便如此，条目数与累计解压量仍要单独计数——过滤发生在解压前，
+ * 攻击者可以把炸弹命名成 word/document.xml。
  */
-function readZip(buffer) {
+function readZip(buffer, wanted = () => true) {
   const out = new Map();
+  let total = 0;
   // EOCD 后面最多跟 65535 字节注释，从尾部往前找它的签名。
   let eocd = -1;
   const floor = Math.max(0, buffer.length - 0xffff - 22);
@@ -45,13 +75,21 @@ function readZip(buffer) {
   }
   if (eocd < 0) return out;
 
-  const count = buffer.readUInt16LE(eocd + 10);
+  const declared = buffer.readUInt16LE(eocd + 10);
   let cursor = buffer.readUInt32LE(eocd + 16);
-  for (let i = 0; i < count; i += 1) {
+  // 按**目录里声明的条目数**遍历，不按预算截断遍历范围。
+  // 早先这里是 `Math.min(declared, maxZipEntries)`，结果是「前 512 条全是
+  // word/media/*」的 docx 根本走不到 word/document.xml，extractText 安静地
+  // 返回 null——预算本该挡住炸弹，却先把正常文档挡在了外面。
+  // 真正要限的是「解出来多少」，见下面的 decoded / attempts。
+  let decoded = 0;
+  let attempts = 0;
+  for (let i = 0; i < declared; i += 1) {
     if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== CENTRAL_SIG) break;
     const flags = buffer.readUInt16LE(cursor + 8);
     const method = buffer.readUInt16LE(cursor + 10);
     const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
     const nameLen = buffer.readUInt16LE(cursor + 28);
     const extraLen = buffer.readUInt16LE(cursor + 30);
     const commentLen = buffer.readUInt16LE(cursor + 32);
@@ -61,7 +99,16 @@ function readZip(buffer) {
 
     if (flags & 0x1) continue;
     if (method !== 0 && method !== 8) continue;
+    if (!wanted(name)) continue;
     if (localAt + 30 > buffer.length || buffer.readUInt32LE(localAt) !== LOCAL_SIG) continue;
+
+    // ZIP64 用 0xFFFFFFFF 占位，这里不做 64 位解析——直接当成「太大」跳过。
+    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff) continue;
+    // 目录里记录的解压后大小在 inflate 前就能判断，先挡掉最直白的一类炸弹。
+    if (uncompressedSize > EXTRACT_LIMITS.maxEntryBytes) continue;
+    if (uncompressedSize > 0 && compressedSize > 0
+      && uncompressedSize / compressedSize > EXTRACT_LIMITS.maxRatio) continue;
+
     const localNameLen = buffer.readUInt16LE(localAt + 26);
     const localExtraLen = buffer.readUInt16LE(localAt + 28);
     const start = localAt + 30 + localNameLen + localExtraLen;
@@ -69,15 +116,33 @@ function readZip(buffer) {
     if (end > buffer.length || end < start) continue;
     const raw = buffer.subarray(start, end);
     if (method === 0) {
+      if (raw.length > EXTRACT_LIMITS.maxEntryBytes) continue;
+      if (decoded >= EXTRACT_LIMITS.maxZipEntries) break;
+      if (total + raw.length > EXTRACT_LIMITS.maxTotalBytes) break;
+      total += raw.length;
+      decoded += 1;
       out.set(name, raw);
       continue;
     }
+    if (decoded >= EXTRACT_LIMITS.maxZipEntries) break;
+    if (attempts >= EXTRACT_LIMITS.maxInflateAttempts) break;
+    const room = Math.min(EXTRACT_LIMITS.maxEntryBytes, EXTRACT_LIMITS.maxTotalBytes - total);
+    if (room <= 0) break;
+    attempts += 1;
     try {
-      out.set(name, inflateRawSync(raw));
+      const inflated = inflateRawSync(raw, { maxOutputLength: room });
+      total += inflated.length;
+      decoded += 1;
+      out.set(name, inflated);
     } catch {
-      /* 单个坏条目不该毁掉整份文档 */
+      // 失败的尝试同样要计费。伪造「声明 1 字节」的条目每次都能让 zlib 真解出
+      // 32 MB 再抛 ERR_BUFFER_TOO_LARGE——不计费的话 512 条就是 16 GB 的
+      // **同步**解压，事件循环整个冻住。这里按「已用满 room」算，最多三次到底。
+      total += room;
     }
   }
+  // 超出预算时已经解出来的那部分仍然可用——调用方只会拿到前几个 sheet，
+  // 但至少不会因为「文档太大」而一个字都读不到。
   return out;
 }
 
@@ -190,8 +255,19 @@ function workbookToText(zip) {
   return blocks.join('\n\n').trim();
 }
 
+/** 只解压真正参与取字的条目：媒体文件动辄几十 MB，解出来也没有用。 */
+function wantedEntry(ext) {
+  if (ext === '.docx' || ext === '.docm') {
+    return (name) => /^word\/(?:document|footnotes|endnotes)\.xml$/.test(name);
+  }
+  if (ext === '.xlsx' || ext === '.xlsm') {
+    return (name) => /^xl\/(?:sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/.test(name);
+  }
+  return (name) => /^ppt\/slides\/slide\d+\.xml$/.test(name);
+}
+
 function ooxmlToText(buffer, ext) {
-  const zip = readZip(buffer);
+  const zip = readZip(buffer, wantedEntry(ext));
   if (!zip.size) return null;
   if (ext === '.docx' || ext === '.docm') {
     const main = zip.get('word/document.xml');
@@ -233,20 +309,43 @@ function pdfToText(buffer) {
   const raw = buffer.toString('latin1');
   const streamRe = /stream\r?\n?([\s\S]*?)endstream/g;
   let matched = streamRe.exec(raw);
+  let streams = 0;
+  let total = 0;
+  let chars = 0;
   while (matched) {
+    streams += 1;
+    if (streams > EXTRACT_LIMITS.maxPdfStreams) break;
+    if (total >= EXTRACT_LIMITS.maxPdfTotalBytes || chars >= MAX_TEXT_CHARS * 8) break;
     const body = Buffer.from(matched[1], 'latin1');
+    const room = Math.min(EXTRACT_LIMITS.maxPdfStreamBytes, EXTRACT_LIMITS.maxPdfTotalBytes - total);
+    if (room <= 0) break;
     let content = '';
+    // PDF 的流有两种包装：带 zlib 头的 FlateDecode 与裸 deflate。两次都带
+    // maxOutputLength，解压炸弹在写内存之前就被 zlib 自己截断。
     try {
-      content = inflateSync(body).toString('latin1');
+      const inflated = inflateSync(body, { maxOutputLength: room });
+      total += inflated.length;
+      content = inflated.toString('latin1');
     } catch {
       try {
-        content = inflateRawSync(body).toString('latin1');
+        const inflated = inflateRawSync(body, { maxOutputLength: room });
+        total += inflated.length;
+        content = inflated.toString('latin1');
       } catch {
+        // 两次都失败也要计费：PDF 里可以塞 4096 个「声明很小、实际很大」的流，
+        // 不计费就是 64 GB 的同步解压。
+        total += room;
         // 没压缩的流在 PDF 里也存在，但直接拿二进制当文本只会更糟，跳过。
         content = '';
       }
     }
-    if (content) pieces.push(extractPdfStrings(content));
+    if (content) {
+      // 单条流也只扫前几 MB：再往后的字符本来就会被 MAX_TEXT_CHARS 丢掉。
+      const slice = content.length > 4 * 1024 * 1024 ? content.slice(0, 4 * 1024 * 1024) : content;
+      const extracted = extractPdfStrings(slice);
+      chars += extracted.length;
+      pieces.push(extracted);
+    }
     matched = streamRe.exec(raw);
   }
   const text = pieces.join(' ').replace(/\s+/g, ' ').trim();

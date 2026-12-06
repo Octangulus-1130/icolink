@@ -204,9 +204,3 @@ export class StreamRedactor {
     return rest;
   }
 }
-
-/** 供 UI 与日志共用：只保留开头若干字符，避免把整段输出写进访问日志。 */
-export function shortPreview(text, length = 80) {
-  const oneLine = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return oneLine.length > length ? `${oneLine.slice(0, length)}…` : oneLine;
-}

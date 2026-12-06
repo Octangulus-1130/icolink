@@ -15,6 +15,7 @@
 
 import { spawn } from 'node:child_process';
 import { runAsNodeEnv } from './registry.js';
+import { buildChildEnv } from './runner.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const TIMEOUT_MS = 15_000;
@@ -47,7 +48,7 @@ function fillTemplates(list, harness) {
   return out;
 }
 
-function runCapture(command, args, env) {
+function runCapture(command, args, env, passthrough) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -55,7 +56,8 @@ function runCapture(command, args, env) {
         windowsHide: true,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env },
+        // 探测同样是子进程：不能因为它「只是读 help」就把整份 process.env 交出去。
+        env: buildChildEnv({ extraEnv: env, passthrough }),
       });
     } catch (error) {
       resolve({ ok: false, text: '', reason: error?.message || 'spawn failed' });
@@ -264,7 +266,7 @@ export async function listModels(harness, options = {}) {
 
   // help/list 也是「跑这个 CLI」，同样要过 runAsNodeEnv：打包后命令是宿主本体，
   // 少了 ELECTRON_RUN_AS_NODE 就只会拉起第二个应用实例，输出一片空白。
-  const result = await runCapture(command, args, runAsNodeEnv(command, spec.env || {}));
+  const result = await runCapture(command, args, runAsNodeEnv(command, spec.env || {}), options.envPassthrough);
   const source = spec.via === 'lines' ? 'lines' : 'help';
   let models = [];
   if (result.ok || result.text) {

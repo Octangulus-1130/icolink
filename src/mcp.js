@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './util.js';
+import { APP_VERSION } from './appinfo.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
 const TERMINAL = new Set(['done', 'partial', 'failed', 'cancelled']);
@@ -12,7 +13,7 @@ const TOOLS = [
   },
   {
     name: 'icolink_dispatch',
-    description: '把一条任务指令下发给多个本地 harness，按指定协作模式执行，等结束后返回各自产出与汇总结果。',
+    description: '把一条任务指令下发给多个本地 harness，按指定协作模式执行，等结束后返回各自产出与汇总结果。这是高权限入口：会在本机启动 CLI 并访问工作目录，只应接入可信的 MCP 客户端。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,7 +147,16 @@ export function startMcpServer({ core }) {
         synthesize: args.synthesize,
         timeoutMs: args.timeoutSec ? args.timeoutSec * 1000 : undefined,
       });
-      const final = await waitForRun(core, run.id, Math.min(600_000, (args.timeoutSec || 300) * 1000 + 10_000));
+      const idleMs = (args.timeoutSec || 300) * 1000;
+      const final = await waitForRun(
+        core,
+        run.id,
+        // 必须跟 runner 的硬上限对齐。runner 允许一步合法地跑到
+        // max(3 × 空闲, 30 分钟)；等待这边若只按「空闲 + 1 分钟」算，
+        // 一个真的要跑 30 分钟的任务在 MCP 侧 6 分钟就返回「还在跑」，
+        // 客户端拿到的是半截结果，还会以为是这边卡死了。
+        Math.max(idleMs * 3, 30 * 60_000) + 60_000,
+      );
       reply(id, { content: [{ type: 'text', text: formatRun(final) }] });
       return;
     }
@@ -196,7 +206,7 @@ export function startMcpServer({ core }) {
         reply(id, {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: 'icolink', version: '1.0.0-beta' },
+          serverInfo: { name: 'icolink', version: APP_VERSION },
         });
         return;
       }

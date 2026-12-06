@@ -19,3 +19,9 @@ runs.txt
 docx_dump.txt
 lead-*.txt
 preview_src.docx
+
+# 临时分析脚本与它们吐出来的中间文件（截图、分页、抽出的纯文本）。
+# 这些材料的归宿是仓库外面的 _scratch/，不该进版本库。
+_*/
+_*.py
+_*.txt

@@ -254,6 +254,7 @@
   <form method="dialog" class="sheet-inner" id="settings-form">
     <header class="sheet-head">
       <h2 id="settings-title" data-i18n="设置">设置</h2>
+      <span class="version-badge" id="settings-version" hidden>—</span>
       <button class="icon-btn" type="button" data-close aria-label="关闭设置" title="关闭" data-i18n-aria="关闭设置" data-i18n-title="关闭">
         <svg class="ico"><use href="#i-close"/></svg>
       </button>
@@ -306,6 +307,28 @@
             <input type="number" id="set-timeout" min="10" max="3600" step="10" inputmode="numeric">
           </label>
         </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="透传环境变量">透传环境变量</span>
+            <input type="text" id="set-env-passthrough" placeholder="HTTPS_PROXY, NO_PROXY" spellcheck="false" autocomplete="off">
+            <span class="field-note" data-i18n="子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。">子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="field-group">
+        <h3 data-i18n="关于">关于</h3>
+        <div class="about-row">
+          <div class="about-id">
+            <strong>icolink</strong>
+            <span class="about-version" id="about-version">—</span>
+          </div>
+          <div class="about-actions">
+            <button class="btn" id="check-update" type="button" data-i18n="检查更新">检查更新</button>
+            <button class="btn btn-primary" id="apply-update" type="button" hidden></button>
+          </div>
+        </div>
+        <p class="field-note update-note" id="update-note"></p>
       </section>
     </div>
 

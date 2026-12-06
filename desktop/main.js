@@ -6,7 +6,7 @@
  * 关窗即进程退出，服务随之消失——没有常驻后台，也没有对外的固定端口。
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeMode } from './mode.js';
@@ -233,7 +233,23 @@ async function boot() {
   core = createCore();
   const token = generateToken();
   try {
-    instance = await startServer({ core, token, port: 0 });
+    instance = await startServer({
+      core,
+      token,
+      port: 0,
+      // 更新能力由外壳提供：只有这里知道 resources/app 在哪、怎么重启。
+      // 源码运行时走 git；打包运行时覆盖安装目录里的应用文件。
+      runtime: {
+        packaged: app.isPackaged,
+        appRoot: ROOT,
+        appDir: app.isPackaged ? path.join(process.resourcesPath, 'app') : '',
+        canUpdate: app.isPackaged || existsSync(path.join(ROOT, '.git')),
+        restart: () => {
+          app.relaunch();
+          app.exit(0);
+        },
+      },
+    });
   } catch (error) {
     dialog.showErrorBox('icolink 启动失败', `本地服务没能起来：${error?.message || error}`);
     app.exit(1);

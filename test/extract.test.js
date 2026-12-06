@@ -12,7 +12,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 
-import { extractText, needsTextExtraction } from '../src/extract.js';
+import { extractText, needsTextExtraction, EXTRACT_LIMITS } from '../src/extract.js';
 
 /* ── 造样本 ───────────────────────────────────────────── */
 
@@ -201,4 +201,73 @@ test('不处理的类型与空输入都返回 null', () => {
   assert.equal(extractText(Buffer.from('hello world, this is plain text'), 'a.txt'), null);
   assert.equal(extractText(Buffer.alloc(0), 'a.docx'), null);
   assert.equal(extractText('string 不是 Buffer', 'a.docx'), null);
+});
+
+/* ── 解压预算：炸弹要在写内存之前被挡住 ─────────────────── */
+
+/** 找到 EOCD 并返回中央目录起点，用来改「声明解压大小」。 */
+function centralOffset(zip) {
+  for (let at = zip.length - 22; at >= 0; at -= 1) {
+    if (zip.readUInt32LE(at) === 0x06054b50) return zip.readUInt32LE(at + 16);
+  }
+  throw new Error('测试样本不是 ZIP');
+}
+
+test('zip 炸弹：目录声明解压后超过单项上限时整条跳过', () => {
+  const zip = makeZip([{
+    name: 'word/document.xml',
+    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+  }]);
+  const at = centralOffset(zip);
+  // 只改声明值，不动真实数据：预检必须在 inflate 之前就把它挡掉。
+  zip.writeUInt32LE(EXTRACT_LIMITS.maxEntryBytes + 1, at + 24);
+  assert.equal(extractText(zip, 'a.docx'), null);
+});
+
+test('zip 炸弹：压缩比超过上限的条目不解压', () => {
+  const zip = makeZip([{
+    name: 'word/document.xml',
+    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+    deflate: true,
+  }]);
+  const at = centralOffset(zip);
+  const declaredBytes = EXTRACT_LIMITS.maxEntryBytes - 1024;
+  zip.writeUInt32LE(declaredBytes, at + 24);
+  zip.writeUInt32LE(1024, at + 20);
+  assert.equal(extractText(zip, 'a.docx'), null);
+});
+
+test('zip 炸弹：目录谎报 1 字节、实际解压 32 MB 时由 maxOutputLength 兜住', () => {
+  // 预检只能读目录里「声明」的体积，声明是可以造假的。这条用例把声明改成 1 字节
+  // （于是压缩比检查也放行），真实输出则是 maxEntryBytes + 1 KB——必须由
+  // inflateRawSync 的 maxOutputLength 在写内存之前截断，而不是先分配再说。
+  const payload = 'A'.repeat(EXTRACT_LIMITS.maxEntryBytes + 1024);
+  const zip = makeZip([{ name: 'word/document.xml', data: payload, deflate: true }]);
+  const at = centralOffset(zip);
+  zip.writeUInt32LE(1, at + 24);           // 谎报解压后大小
+  assert.equal(extractText(zip, 'a.docx'), null, '超预算的条目要被丢掉，不能撑爆内存');
+});
+
+test('条目预算算的是「解出来的」，不是「目录里排第几」', () => {
+  // 回归用例：早先 maxZipEntries 被用在中央目录的遍历上限上，于是
+  // 「前 512 条全是 word/media/*」的 docx 根本走不到 word/document.xml，
+  // 正常文档被这道防炸弹的闸门静默挡掉，返回 null。
+  const entries = Array.from({ length: EXTRACT_LIMITS.maxZipEntries + 1 }, (_, index) => ({
+    name: `word/media/image${index}.png`,
+    data: 'x',
+  }));
+  entries.push({
+    name: 'word/document.xml',
+    data: '<w:document><w:p><w:t>正文在这里，不能被媒体文件挤掉</w:t></w:p></w:document>',
+  });
+  const result = extractText(makeZip(entries), 'a.docx');
+  assert.ok(result, '正文要能读到');
+  assert.match(result.text, /正文在这里/);
+});
+
+test('pdf 炸弹：单条流超过上限时不解压，返回 null', () => {
+  // 17 MB 的重复字符压完只有十几 KB，但解压后超过单条上限。
+  const huge = 'A'.repeat(EXTRACT_LIMITS.maxPdfStreamBytes + 1024 * 1024);
+  const pdf = makePdf(`(${huge}) Tj`);
+  assert.equal(extractText(pdf, 'a.pdf'), null);
 });

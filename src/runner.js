@@ -8,6 +8,124 @@ import { createStreamParser } from './parsers.js';
 const MAX_OUTPUT_CHARS = 2_000_000;
 const IS_WIN = process.platform === 'win32';
 
+/**
+ * 子进程允许继承的环境变量白名单。
+ *
+ * 以前是 `{ ...process.env }`：用户在系统里设的 OPENAI_API_KEY、GITHUB_TOKEN、
+ * AWS_SECRET_ACCESS_KEY 会一并交给每一个 Harness。Agent 能读环境、能跑 shell，
+ * 这等于把「一个 CLI 的凭据」变成「所有 CLI 的凭据」。这里只保留运行 CLI
+ * 必需的系统变量（PATH、临时目录、用户目录、代理、语言），凭据必须由
+ * 用户为某个 Harness 显式配置（auth.envKeys / 自定义环境变量）才会注入。
+ *
+ * 确实需要透传其他变量时，在设置里写进 envPassthrough（默认空），
+ * 而不是把整份 process.env 交出去。
+ */
+const BASE_ENV_NAMES = [
+  // Windows 进程与命令解析
+  'PATH', 'PATHEXT', 'SystemRoot', 'SystemDrive', 'windir', 'ComSpec',
+  // 临时目录与用户目录：CLI 的登录态、缓存、配置都落在这里
+  'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+  'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ProgramFiles', 'ProgramFiles(x86)',
+  'CommonProgramFiles', 'CommonProgramFiles(x86)',
+  // 系统信息：部分 CLI 用它选择二进制（x64/arm64）
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER',
+  'OS', 'USERNAME', 'USERDOMAIN',
+  // 语言与终端
+  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+  // 代理：企业网络里没有它 CLI 连不上网关
+  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
+  'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  // 自定义 CA：公司网关常见
+  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'XDG_RUNTIME_DIR',
+  // SSH agent：Harness 里 git push 走 SSH 时要用。这里只是 socket 路径，
+  // 不是凭据本身，缺了它「终端里能推、Agent 里推不了」会很难查。
+  'SSH_AUTH_SOCK', 'GIT_SSH_COMMAND',
+];
+
+const TOKEN_KEYS = ['ICOLINK_TOKEN', 'ICOLINK_AUTH_TOKEN', 'CONDUCTOR_TOKEN', 'CONDUCTOR_AUTH_TOKEN'];
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/**
+ * 即便用户显式点名，也不许透传的名字。
+ *
+ * `envPassthrough` 存在 `~/.icolink/config.json`，而任何以当前用户运行的
+ * Harness 都能改这个文件——允许写 `NODE_OPTIONS` 等于把「用子进程跑代码」
+ * 变成「每次 spawn 都执行一段 --require 的代码」，白名单边界就白设了。
+ *
+ * 只挡「能改变执行方式」的名字，不挡凭据类名字：转发一个父进程本来就有的
+ * `XXX_API_KEY` 不会多泄露什么，而挡掉它会让「密钥只在环境里、不写进配置文件」
+ * 这种更安全的用法变得不可能。
+ */
+const ENV_DENY = [
+  /^NODE_OPTIONS$/i,
+  /^NODE_PATH$/i,
+  /^ELECTRON_/i,
+];
+
+/**
+ * 构造子进程环境：白名单继承 + 本次显式注入。
+ *
+ * 优先级从低到高：系统白名单 → Harness 预设 env → 转译端点 → 用户配置的
+ * 模型密钥。后三者都是「这个 CLI 自己的东西」，覆盖同名系统变量是合理的；
+ * 白名单之外的系统变量一个都不带。
+ */
+export function buildChildEnv({ harness, extraEnv, secrets, passthrough } = {}) {
+  const allow = new Set(BASE_ENV_NAMES.map((name) => name.toLowerCase()));
+  for (const name of Array.isArray(passthrough) ? passthrough : []) {
+    if (typeof name !== 'string' || !ENV_NAME.test(name)) continue;
+    if (ENV_DENY.some((pattern) => pattern.test(name))) continue;
+    allow.add(name.toLowerCase());
+  }
+
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value !== 'string' || !value) continue;
+    if (!allow.has(key.toLowerCase())) continue;
+    env[key] = value;
+  }
+
+  Object.assign(env, {
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+    TERM: 'dumb',
+    CI: '1',
+    ICOLINK_CHILD: '1',
+  });
+  // 父进程可能正以 Electron 的 node 模式运行，别把这个开关传染给普通 CLI。
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  // 预设声明的环境变量优先级最高。
+  if (harness?.env && typeof harness.env === 'object') Object.assign(env, harness.env);
+
+  // 转译层给的端点要盖过预设里的地址，否则子进程还是直连网关。
+  if (extraEnv && typeof extraEnv === 'object') {
+    for (const [key, value] of Object.entries(extraEnv)) {
+      if (!ENV_NAME.test(key)) continue;
+      if (typeof value !== 'string' || !value) continue;
+      env[key] = value;
+    }
+  }
+
+  // 用户在设置里填的模型密钥：只进这一个子进程的环境，且要盖过继承来的同名变量。
+  if (secrets && typeof secrets === 'object') {
+    for (const [key, value] of Object.entries(secrets)) {
+      if (!ENV_NAME.test(key)) continue;
+      if (typeof value !== 'string' || !value) continue;
+      env[key] = value;
+    }
+  }
+
+  // 绝不把指挥台自己的令牌交给子进程（含旧版本遗留的变量名）。
+  // 按小写比对：Windows 的环境变量名不区分大小写，父进程里写成 `Icolink_Token`
+  // 会被上面那道（同样不区分大小写的）白名单放进来，再躲过精确匹配的删除。
+  const blocked = new Set(TOKEN_KEYS.map((name) => name.toLowerCase()));
+  for (const key of Object.keys(env)) {
+    if (blocked.has(key.toLowerCase())) delete env[key];
+  }
+  return env;
+}
+
 // 认得出「没登录/没凭据/模型没配好」的短讯息。限制长度是为了避免把正常分析里
 // 出现的 401、unauthorized 之类的词误判成失败。
 //
@@ -239,7 +357,7 @@ function killTree(child) {
  * extraEnv 是编排层算出来的临时变量（目前只有协议转译的端点地址），
  * 优先级高于预设里的同名变量：否则 CLI 还是直奔网关，转译层白开。
  */
-export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChunk, secrets, extraEnv }) {
+export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChunk, secrets, extraEnv, envPassthrough }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const redactor = new StreamRedactor();
@@ -265,55 +383,28 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
     let output = '';
     let truncated = false;
     let timedOut = false;
+    // 'idle' = 配置的 timeoutMs 内没有任何新字节；'hard' = 整步总时长兜底。
+    let timeoutKind = '';
     // 最后一次收到字节的时刻：用来区分「一直在吐字，只是没吐完」和
     // 「从头到尾一个字没有」。两者都是超时，但用户该做的事完全不同。
     let lastDataAt = startedAt;
     let settled = false;
-    let timer = null;
+    let idleTimer = null;
+    let hardTimer = null;
     let parser = null;
+    // 单步超时按「多久没有新输出」算，而不是「总共跑了多久」：一个持续吐字的
+    // 任务不该在固定时刻被腰斩，真正需要担心的是长时间一个字节都没有的卡死。
+    // 同时保留一个 30 分钟起步的硬上限，防止进程无限期挂着。
+    const idleLimitMs = Math.max(5_000, Number(timeoutMs) || 0);
+    const hardLimitMs = Math.max(idleLimitMs * 3, 30 * 60_000);
 
-    const env = {
-      ...process.env,
-      NO_COLOR: '1',
-      FORCE_COLOR: '0',
-      TERM: 'dumb',
-      CI: '1',
-      ICOLINK_CHILD: '1',
-    };
-    // 父进程可能正以 Electron 的 node 模式运行，别把这个开关传染给普通 CLI。
-    delete env.ELECTRON_RUN_AS_NODE;
-    // 预设声明的环境变量优先级最高。
-    if (harness.env && typeof harness.env === 'object') Object.assign(env, harness.env);
-
-    // 转译层给的端点要盖过预设里的地址，否则子进程还是直连网关。
-    if (extraEnv && typeof extraEnv === 'object') {
-      for (const [key, value] of Object.entries(extraEnv)) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-        if (typeof value !== 'string' || !value) continue;
-        env[key] = value;
-      }
-    }
-
-    // 用户在设置里填的模型密钥：只进这一个子进程的环境，且用户显式配置的值
-    // 要盖过进程继承来的同名变量，否则会出现「界面说已配置、跑起来还是旧 key」。
-    if (secrets && typeof secrets === 'object') {
-      for (const [key, value] of Object.entries(secrets)) {
-        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-        if (typeof value !== 'string' || !value) continue;
-        env[key] = value;
-      }
-    }
+    const env = buildChildEnv({ harness, extraEnv, secrets, passthrough: envPassthrough });
 
     // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
     // 方式启动，会被当成「再开一个应用」而立刻失败；只有确实在跑 Electron 本体时才打开这个开关。
     const sameBinary = invocation.command === process.execPath
       || (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
     if (process.versions.electron && sameBinary) env.ELECTRON_RUN_AS_NODE = '1';
-
-    // 绝不把指挥台自己的令牌交给子进程（含旧版本遗留的变量名）。
-    for (const key of ['ICOLINK_TOKEN', 'ICOLINK_AUTH_TOKEN', 'CONDUCTOR_TOKEN', 'CONDUCTOR_AUTH_TOKEN']) {
-      delete env[key];
-    }
 
     /** 把解析器残余也放出去；解析器没建时按纯文本处理。 */
     const flushRest = () => {
@@ -334,7 +425,8 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
     const finish = (status, exitCode, error) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (hardTimer) clearTimeout(hardTimer);
       signal?.removeEventListener?.('abort', onAbort);
       flushRest();
       resolve({
@@ -386,10 +478,20 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
       onChunk?.(text, streamName);
     };
 
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        timedOut = true;
+        timeoutKind = 'idle';
+        killTree(child);
+      }, idleLimitMs);
+    };
+
     const collect = (streamName) => (buffer) => {
       const safe = redactor.push(buffer.toString('utf8'));
       if (!safe) return;
       lastDataAt = Date.now();
+      armIdle();
       if (streamName === 'err') {
         // stderr 不参与结构化解析，否则一半的行会因为不是 JSON 被当成正文。
         emit(safe, 'err');
@@ -418,13 +520,20 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         return;
       }
       if (timedOut) {
-        const seconds = Math.round(timeoutMs / 1000);
         const silent = Math.round((Date.now() - lastDataAt) / 1000);
+        if (timeoutKind === 'hard') {
+          const minutes = Math.round(hardLimitMs / 60_000);
+          finish('failed', code, output.trim()
+            ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
+            : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`);
+          return;
+        }
+        const seconds = Math.round(idleLimitMs / 1000);
         // 空输出和「说了一半」不是一回事：前者多半卡在模型或网络上，
         // 后者往往是这一步真的需要更长时间。只写「超时」会让两种都无从下手。
         finish('failed', code, output.trim()
-          ? `超时（${seconds} 秒）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-          : `超时（${seconds} 秒）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`);
+          ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
+          : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`);
         return;
       }
       if (truncated) {
@@ -452,10 +561,14 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
       finish('ok', code, '');
     });
 
-    timer = setTimeout(() => {
+    // 两道计时器：空闲计时器每收到一块输出就重置；硬上限只防「一直有零碎
+    // 输出、但永远不结束」的进程。二者任一触发都收掉整棵进程树。
+    armIdle();
+    hardTimer = setTimeout(() => {
       timedOut = true;
+      timeoutKind = 'hard';
       killTree(child);
-    }, Math.max(5_000, timeoutMs));
+    }, hardLimitMs);
 
     child.stdin?.on('error', () => {
       /* 子进程提前退出时写 stdin 会 EPIPE，忽略即可 */

@@ -1,0 +1,481 @@
+/**
+ * 应用更新：检查 GitHub Releases，必要时把安装目录替换成新版本。
+ *
+ * 两条路径：
+ * - 源码运行（仓库里有 .git）：`git pull --ff-only`，必要时补一次依赖安装；
+ * - 打包安装（resources/app）：下载对应 tag 的源码包，校验后覆盖应用文件。
+ *
+ * 为什么不用 electron-updater：它要求发布产物带 `latest.yml` 和增量包，
+ * 而本项目的 release 是源码 tag。对这样一个纯 JS、零运行时依赖的应用，
+ * 下载源码包并替换 `resources/app` 已经足够，也少一个需要信任的更新器。
+ *
+ * 安全约束：
+ * - 只允许 GitHub 的域名，下载有体积上限；
+ * - 解压同样有单条与累计上限，且拒绝 `..` / 绝对路径；
+ * - 覆盖前先整份备份，失败回滚；
+ * - 版本必须真的比当前新，避免被一个旧 tag 覆盖。
+ */
+
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import {
+  cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { inflateRawSync } from 'node:zlib';
+import { APP_REPO } from './appinfo.js';
+
+const RELEASES_URL = `https://api.github.com/repos/${APP_REPO}/releases?per_page=30`;
+const USER_AGENT = 'icolink-updater';
+const REQUEST_TIMEOUT_MS = 15_000;
+const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 48 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 2048;
+const ALLOWED_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+
+/** 会被装进 resources/app 的顶层条目，与 scripts/app-fingerprint.mjs 保持一致。 */
+const APP_FILES = ['package.json', 'src', 'public', 'desktop', 'bin'];
+
+/* ── 版本比较 ─────────────────────────────────────────── */
+
+function parseVersion(value) {
+  const text = String(value || '').trim().replace(/^v/i, '');
+  const matched = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(text);
+  if (!matched) return null;
+  return {
+    major: Number(matched[1]),
+    minor: Number(matched[2]),
+    patch: Number(matched[3]),
+    pre: matched[4] ? matched[4].split('.') : [],
+  };
+}
+
+/** 返回 -1 / 0 / 1；任何一边无法解析时按「不新」处理。 */
+export function compareVersions(a, b) {
+  const left = parseVersion(a);
+  const right = parseVersion(b);
+  if (!left || !right) return 0;
+  for (const key of ['major', 'minor', 'patch']) {
+    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1;
+  }
+  if (!left.pre.length && !right.pre.length) return 0;
+  if (!left.pre.length) return 1;
+  if (!right.pre.length) return -1;
+  const length = Math.max(left.pre.length, right.pre.length);
+  for (let i = 0; i < length; i += 1) {
+    const x = left.pre[i];
+    const y = right.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum && Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1;
+    if (xNum !== yNum) return xNum ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * 从 release 列表里挑最新的一条。
+ *
+ * 预发布版不是所有人都该收到：稳定版用户被推一个 `1.0.1-beta.1` 过去，
+ * 等于让 beta 版的 bug 顺着自动更新扩散。规则是「只有当前版本自己就是
+ * 预发布时，才允许拿预发布版比较」——beta 用户可以继续 beta，
+ * 正式版用户只等正式版。
+ */
+function latestRelease(list, currentVersion) {
+  const currentIsPrerelease = /-/.test(String(currentVersion || ''));
+  const candidates = (Array.isArray(list) ? list : [])
+    .filter((item) => item && item.draft !== true && typeof item.tag_name === 'string')
+    .filter((item) => currentIsPrerelease || item.prerelease !== true)
+    .map((item) => ({ item, parsed: parseVersion(item.tag_name) }))
+    .filter((entry) => entry.parsed);
+  candidates.sort((a, b) => compareVersions(b.item.tag_name, a.item.tag_name));
+  return candidates[0]?.item || null;
+}
+
+/* ── 检查 ─────────────────────────────────────────────── */
+
+/**
+ * @returns {{current:string, hasUpdate:boolean, latest:null|object}}
+ * latest 里的字段是给界面直接用的，不含任何需要二次解析的原始响应。
+ */
+export async function checkForUpdate(currentVersion, { fetchImpl = fetch } = {}) {
+  const response = await fetchImpl(RELEASES_URL, {
+    headers: {
+      'user-agent': USER_AGENT,
+      accept: 'application/vnd.github+json',
+    },
+    redirect: 'error',
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`);
+  const list = await response.json().catch(() => null);
+  const release = latestRelease(list, currentVersion);
+  if (!release) {
+    return { current: currentVersion, hasUpdate: false, latest: null };
+  }
+  const version = String(release.tag_name).replace(/^v/i, '');
+  const hasUpdate = compareVersions(version, currentVersion) > 0;
+  return {
+    current: currentVersion,
+    hasUpdate,
+    latest: {
+      version,
+      tag: release.tag_name,
+      name: typeof release.name === 'string' ? release.name.slice(0, 200) : release.tag_name,
+      url: typeof release.html_url === 'string' ? release.html_url : '',
+      notes: typeof release.body === 'string' ? release.body.slice(0, 8000) : '',
+      publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
+      prerelease: release.prerelease === true,
+      zipball: typeof release.zipball_url === 'string' ? release.zipball_url : '',
+    },
+  };
+}
+
+/* ── 下载与解压 ───────────────────────────────────────── */
+
+function assertAllowedUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('更新地址不合法');
+  }
+  if (url.protocol !== 'https:') throw new Error('更新地址必须是 HTTPS');
+  if (!ALLOWED_HOSTS.has(url.hostname)) throw new Error(`拒绝从 ${url.hostname} 下载更新`);
+  return url;
+}
+
+async function download(url) {
+  assertAllowedUrl(url);
+  const response = await fetch(url, {
+    headers: { 'user-agent': USER_AGENT },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!response.ok) throw new Error(`下载更新失败：HTTP ${response.status}`);
+  // 跟随重定向后要复核最终落点，避免 30x 把我们带到别的主机。
+  assertAllowedUrl(response.url || url);
+  const declared = Number(response.headers.get('content-length') || 0);
+  if (declared > MAX_DOWNLOAD_BYTES) throw new Error('更新包超过体积上限');
+
+  const reader = response.body?.getReader?.();
+  if (!reader) throw new Error('下载更新失败：响应不可读');
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > MAX_DOWNLOAD_BYTES) {
+      try { await reader.cancel(); } catch { /* 已经断了 */ }
+      throw new Error('更新包超过体积上限');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
+const EOCD_SIG = 0x06054b50;
+const CENTRAL_SIG = 0x02014b50;
+const LOCAL_SIG = 0x04034b50;
+
+/** GitHub 的源码包是标准 ZIP；这里只需要「按名字取出全部文件」。 */
+function readZipEntries(buffer) {
+  const out = new Map();
+  let eocd = -1;
+  const floor = Math.max(0, buffer.length - 0xffff - 22);
+  for (let at = buffer.length - 22; at >= floor; at -= 1) {
+    if (buffer.readUInt32LE(at) === EOCD_SIG) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('更新包不是合法的 ZIP');
+
+  const declared = buffer.readUInt16LE(eocd + 10);
+  // 这里不能像读文档那样「截断到上限就算了」：少装一半文件仍然能通过后面的
+  // 完整性检查（package.json 与 src/server.js 都在），然后被合进安装目录，
+  // 得到一个缺模块、启动即崩的版本。更新比读文档严格得多——超预算就整份拒绝。
+  if (declared > MAX_ZIP_ENTRIES) {
+    throw new Error(`更新包含 ${declared} 个文件，超过 ${MAX_ZIP_ENTRIES} 上限`);
+  }
+  const count = declared;
+  let cursor = buffer.readUInt32LE(eocd + 16);
+  let total = 0;
+  for (let i = 0; i < count; i += 1) {
+    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== CENTRAL_SIG) break;
+    const flags = buffer.readUInt16LE(cursor + 8);
+    const method = buffer.readUInt16LE(cursor + 10);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const localAt = buffer.readUInt32LE(cursor + 42);
+    const name = buffer.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    if (flags & 0x1) continue;
+    if (method !== 0 && method !== 8) continue;
+    if (!name || name.includes('\\') || name.startsWith('/')) continue;
+    if (name.split('/').some((part) => part === '..')) continue;
+    if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff) continue;
+    if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) continue;
+    if (localAt + 30 > buffer.length || buffer.readUInt32LE(localAt) !== LOCAL_SIG) continue;
+
+    const localNameLen = buffer.readUInt16LE(localAt + 26);
+    const localExtraLen = buffer.readUInt16LE(localAt + 28);
+    const start = localAt + 30 + localNameLen + localExtraLen;
+    const end = start + compressedSize;
+    if (end > buffer.length || end < start) continue;
+    const raw = buffer.subarray(start, end);
+    const room = Math.min(MAX_ZIP_ENTRY_BYTES, MAX_ZIP_TOTAL_BYTES - total);
+    if (room <= 0) break;
+    try {
+      const data = method === 0 ? raw : inflateRawSync(raw, { maxOutputLength: room });
+      total += data.length;
+      out.set(name, data);
+    } catch {
+      /* 坏条目跳过；缺关键文件会在后面被整体拒绝 */
+    }
+  }
+  return out;
+}
+
+/* ── 安装 ─────────────────────────────────────────────── */
+
+function run(command, args, cwd, timeoutMs = 180_000) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd,
+        windowsHide: true,
+        // npm 在 Windows 上只有 .cmd；静态参数不需要经过 shell 拼接，但 .cmd 必须由
+        // cmd.exe 启动，这是 Node 在 Windows 上的硬限制。
+        shell: process.platform === 'win32' && command.endsWith('.cmd'),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    let tail = '';
+    const keep = (chunk) => {
+      tail = `${tail}${chunk.toString('utf8')}`.slice(-4000);
+    };
+    child.stdout?.on('data', keep);
+    child.stderr?.on('data', keep);
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* 已退出 */ }
+      reject(new Error(`${command} 超时`));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve(tail);
+      else reject(new Error(`${command} 失败（退出码 ${code}）：${tail.trim().slice(-600)}`));
+    });
+  });
+}
+
+function sha256(buffer) {
+  return createHash('sha256').update(buffer).digest('hex');
+}
+
+/** 与 scripts/app-fingerprint.mjs 同一套算法；安装目录里没有 scripts/ 时靠它现场算。 */
+function fingerprintApp(root) {
+  const files = [];
+  const walk = (rel) => {
+    const full = rel ? path.join(root, ...rel.split('/')) : root;
+    let entries;
+    try {
+      entries = readdirSync(full, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (childRel === '.fingerprint') continue;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) walk(childRel);
+      else if (entry.isFile()) files.push(childRel);
+    }
+  };
+  for (const item of APP_FILES) {
+    const full = path.join(root, item);
+    if (!existsSync(full)) continue;
+    const info = statSync(full);
+    if (info.isDirectory()) walk(item);
+    else if (info.isFile()) files.push(item);
+  }
+  files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const lines = files.map((rel) => {
+    try {
+      return `${rel}\u0000${sha256(readFileSync(path.join(root, ...rel.split('/'))))}`;
+    } catch {
+      return `${rel}\u0000unreadable`;
+    }
+  });
+  return sha256(lines.join('\n'));
+}
+
+function stageFromZip(zip, expectedVersion) {
+  const names = [...zip.keys()];
+  if (!names.length) throw new Error('更新包里没有任何文件');
+  const prefix = names[0].split('/')[0];
+  const stage = path.join(tmpdir(), `icolink-update-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  mkdirSync(stage, { recursive: true });
+
+  // 暂存目录从建出来的那一刻就要有人负责收尸：中途任何一步抛错
+  // （越界路径、内容不完整、版本偏低）都不能把半个包留在 temp 里。
+  try {
+    let count = 0;
+    for (const [name, data] of zip) {
+      const rel = name.startsWith(`${prefix}/`) ? name.slice(prefix.length + 1) : name;
+      if (!rel || rel.endsWith('/')) continue;
+      if (!APP_FILES.some((item) => rel === item || rel.startsWith(`${item}/`))) continue;
+      const full = path.join(stage, ...rel.split('/'));
+      if (!full.startsWith(`${stage}${path.sep}`)) throw new Error('更新包包含越界路径');
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, data);
+      count += 1;
+    }
+    if (!count || !existsSync(path.join(stage, 'package.json')) || !existsSync(path.join(stage, 'src', 'server.js'))) {
+      throw new Error('更新包内容不完整');
+    }
+    const version = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8')).version;
+    if (compareVersions(version, expectedVersion) < 0) {
+      throw new Error(`更新包版本 ${version} 低于目标 ${expectedVersion}`);
+    }
+    return { stage, version };
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/** 目录换名；跨卷时退回「复制 + 删除」（temp 与安装目录可能不在同一个盘）。 */
+function moveDir(from, to) {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if (error?.code !== 'EXDEV') throw error;
+    cpSync(from, to, { recursive: true, force: true });
+    rmSync(from, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 把备份整份还原成 appDir。
+ *
+ * 用「换名」而不是「覆盖合并」：cpSync 只增不减——新版本里多出来的文件
+ * （改过名的旧模块、新建的目录）会原样留在原地，得到一个既不是旧版也不是
+ * 新版的目录，而 `.fingerprint` 还停在旧值上，连诊断脚本都看不出来。
+ * 先把 appDir 挪开，备份才有地方还原回去。
+ */
+function restoreBackup(appDir, backup) {
+  const doomed = `${appDir}.broken-${Date.now()}`;
+  moveDir(appDir, doomed);
+  try {
+    moveDir(backup, appDir);
+  } catch (error) {
+    // 还原失败就把现场放回去，至少给用户留一个能启动的版本。
+    try {
+      moveDir(doomed, appDir);
+    } catch {
+      /* 只能把原始错误抛出去 */
+    }
+    throw error;
+  }
+  rmSync(doomed, { recursive: true, force: true });
+}
+
+async function applyPackagedUpdate({ appDir, release, log }) {
+  const zipUrl = release.zipball || `https://codeload.github.com/${APP_REPO}/zip/refs/tags/${release.tag}`;
+  log?.(`下载 ${release.tag}`);
+  const zip = readZipEntries(await download(zipUrl));
+  const { stage, version } = stageFromZip(zip, release.version);
+
+  const backup = path.join(tmpdir(), `icolink-backup-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  try {
+    log?.(`备份当前版本到 ${backup}`);
+    cpSync(appDir, backup, { recursive: true });
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
+
+  // 回滚失败时备份必须留下：那是用户唯一能手工恢复的东西。
+  let keepBackup = false;
+  try {
+    for (const item of APP_FILES) {
+      const source = path.join(stage, item);
+      if (!existsSync(source)) continue;
+      cpSync(source, path.join(appDir, item), { recursive: true, force: true });
+    }
+    writeFileSync(path.join(appDir, '.fingerprint'), fingerprintApp(appDir), { encoding: 'utf8', mode: 0o600 });
+  } catch (error) {
+    try {
+      restoreBackup(appDir, backup);
+    } catch (rollbackError) {
+      keepBackup = true;
+      throw new Error(
+        `${error?.message || error}；回滚也失败了（${rollbackError?.message || rollbackError}），`
+        + `旧版本备份保留在 ${backup}，可手工拷回 ${appDir}`,
+      );
+    }
+    throw error;
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+    if (!keepBackup) rmSync(backup, { recursive: true, force: true });
+  }
+  return { version, mode: 'packaged' };
+}
+
+async function applySourceUpdate({ appRoot }) {
+  if (!existsSync(path.join(appRoot, '.git'))) {
+    throw new Error('当前是源码运行但找不到 git 仓库，无法自动更新');
+  }
+  const before = readFileSync(path.join(appRoot, 'package.json'), 'utf8');
+  await run('git', ['-C', appRoot, 'pull', '--ff-only'], appRoot, 120_000);
+  const after = readFileSync(path.join(appRoot, 'package.json'), 'utf8');
+  const version = JSON.parse(after).version;
+  if (before !== after) {
+    // 依赖只在 package.json 变了时才装；这是个零运行时依赖的项目，通常不会走到这里。
+    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    await run(npm, ['install', '--no-audit', '--no-fund'], appRoot, 300_000).catch((error) => {
+      throw new Error(`代码已更新，但依赖安装失败：${error.message}`);
+    });
+  }
+  return { version, mode: 'source' };
+}
+
+/**
+ * 执行更新。调用方必须先让用户确认；这里不再做二次询问。
+ */
+export async function applyUpdate({ packaged, appRoot, appDir, release, log }) {
+  if (!release || !release.version) throw new Error('缺少目标版本');
+  if (packaged) {
+    if (!appDir || !existsSync(path.join(appDir, 'package.json'))) {
+      throw new Error('找不到安装目录，无法自动更新');
+    }
+    return applyPackagedUpdate({ appDir, release, log });
+  }
+  return applySourceUpdate({ appRoot });
+}

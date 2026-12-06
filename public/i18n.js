@@ -173,7 +173,24 @@ const EN = {
   '运行时': 'Runtime',
   '同时运行上限': 'Parallel limit',
   '单步超时（秒）': 'Step timeout (s)',
+  '默认单步超时（秒）': 'Default step timeout (s)',
+  '透传环境变量': 'Extra environment variables',
+  '子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。':
+    'Child processes inherit only system variables such as PATH, temp folders and proxies. Add any extra variable names here, separated by commas; never put secrets here.',
   '保存设置': 'Save settings',
+
+  /* ── 关于与更新 ─────────────────────────────────────── */
+  '关于': 'About',
+  '未知版本': 'Unknown version',
+  '检查更新': 'Check for updates',
+  '更新到 {version}': 'Update to {version}',
+  '正在检查更新…': 'Checking for updates…',
+  '当前已是最新版本（{version}）。': 'You are on the latest version ({version}).',
+  '发现新版本 {version}（当前 {current}）。确认后会下载并自动重启。':
+    'Version {version} is available (you have {current}). It will download and restart after you confirm.',
+  '正在下载并应用更新，完成后会自动重启…': 'Downloading and applying the update; icolink will restart when it finishes…',
+  '已更新到 {version}，正在重启…': 'Updated to {version}; restarting…',
+  '更新完成，正在重启 icolink。': 'Update complete. Restarting icolink.',
 
   /* ── Harness 详情 ───────────────────────────────────── */
   '当前状态': 'Status',

@@ -16,7 +16,9 @@ import {
 } from './security.js';
 import { handleUpload } from './uploads.js';
 import { publicRun } from './store.js';
-import { safeEqual, shortPreview } from './util.js';
+import { safeEqual } from './util.js';
+import { APP_ROOT, APP_VERSION } from './appinfo.js';
+import { applyUpdate, checkForUpdate } from './update.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const MAX_BODY = 256 * 1024;
@@ -261,10 +263,29 @@ async function openLoginTerminal(harness, cwd) {
  * 绑定 127.0.0.1，端口默认由系统分配；令牌只在主进程内交给窗口，
  * 通过 URL fragment 传递，既不打印也不落盘。
  */
-export async function startServer({ core, token, port = 0, host = '127.0.0.1' }) {
+export async function startServer({ core, token, port = 0, host = '127.0.0.1', runtime = null }) {
   let boundPort = port;
   const rateBuckets = new Map();
   let detectInflight = null;
+  let updateCheckAt = 0;
+  let updateChecked = null;
+  let updateApplying = false;
+
+  /**
+   * 更新能力由外壳注入：打包运行时知道 resources/app 在哪、怎么重启；
+   * 纯 Node / 开发目录则只能走 git。这里的默认值保证即使没人注入，
+   * 「检查更新」仍然可用，只是「应用更新」会明确报不支持。
+   */
+  const appRuntime = {
+    packaged: runtime?.packaged === true,
+    appRoot: runtime?.appRoot || APP_ROOT,
+    appDir: runtime?.appDir || '',
+    restart: typeof runtime?.restart === 'function' ? runtime.restart : null,
+    // 必须是显式的 true：没人注入 runtime（纯 Node、测试）时既没有重启能力，
+    // 也不知道 appDir 在哪，此时「应用更新」应当立刻报不支持，而不是跑完
+    // git pull 才让「restart 是空的」这件事在用户面前暴露。
+    canUpdate: runtime?.canUpdate === true,
+  };
 
   const server = http.createServer((req, res) => {
     const startedAt = Date.now();
@@ -285,6 +306,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1' })
       console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
     });
   });
+
+  // Node 默认 requestTimeout 是 5 分钟。上传 64 MB 或某个接口短暂卡顿都可能
+  // 撞上这条默认值；真正的上限由各接口自己的体积/超时控制负责。
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+  server.timeout = 0;
 
   function checkRate(req) {
     const key = req.socket.remoteAddress || 'local';
@@ -357,8 +384,83 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1' })
         // 转译层是不是真的在听。它起不来时界面要能看出来，
         // 否则用户只会看到「开关开着，CLI 还是走原来的地址」。
         bridge: { running: Boolean(core.bridge?.running) },
+        // 版本号的唯一来源是 package.json；界面在设置页展示它，
+        // 更新检查也用它当基线。packaged 决定「应用更新」走哪条路径。
+        app: {
+          version: APP_VERSION,
+          packaged: appRuntime.packaged,
+          updateEnabled: appRuntime.canUpdate,
+        },
       });
       return;
+    }
+
+    if (pathname === '/api/update/check' && method === 'GET') {
+      const now = Date.now();
+      const force = url.searchParams.get('refresh') === '1';
+      if (!force && updateChecked && now - updateCheckAt < 30_000) {
+        sendJson(res, 200, { ...updateChecked, app: { version: APP_VERSION } });
+        return;
+      }
+      try {
+        updateChecked = await checkForUpdate(APP_VERSION);
+        updateCheckAt = now;
+      } catch (error) {
+        // 网络失败不是致命错误：界面只需要一句可读的原因，不要把 GitHub 的
+        // 原始响应或本机网络细节拼进去。
+        throw new HttpError(502, `检查更新失败：${error?.message || '网络不可用'}`, 'update_check_failed');
+      }
+      sendJson(res, 200, { ...updateChecked, app: { version: APP_VERSION } });
+      return;
+    }
+
+    if (pathname === '/api/update/apply' && method === 'POST') {
+      if (!appRuntime.canUpdate) {
+        throw new HttpError(501, '当前运行方式不支持自动更新', 'update_unsupported');
+      }
+      if (updateApplying) {
+        throw new HttpError(409, '更新正在进行中', 'update_busy');
+      }
+      // 闸门必须在这里就关上，不能等到「查完最新版」之后。
+      // 检查更新要打一次网络；两个请求同时到达时都能通过上面那行判断，
+      // 等它们各自回来再置位，两次 cpSync 就叠在同一个 appDir 上，
+      // 而先完成的那次会在 600ms 后 app.exit(0)——把另一次正写到一半的进程
+      // 直接杀掉，留下既不是旧版也不是新版、还没有回滚的目录。
+      updateApplying = true;
+      // 重启时锁要一直保持到进程退出，不然后台窗口在这 600ms 里还能再进来一次。
+      let releaseLock = true;
+      try {
+        // 不信任客户端传来的版本号：重新查一次 GitHub，确保要装的就是最新版。
+        const info = await checkForUpdate(APP_VERSION).catch((error) => {
+          throw new HttpError(502, `检查更新失败：${error?.message || '网络不可用'}`, 'update_check_failed');
+        });
+        if (!info.hasUpdate || !info.latest) {
+          throw new HttpError(409, '当前已是最新版本', 'already_latest');
+        }
+        const applied = await applyUpdate({
+          packaged: appRuntime.packaged,
+          appRoot: appRuntime.appRoot,
+          appDir: appRuntime.appDir,
+          release: info.latest,
+          log: (line) => console.log(`[icolink] 更新：${line}`),
+        });
+        updateChecked = null;
+        if (appRuntime.restart) releaseLock = false;
+        sendJson(res, 200, {
+          ok: true,
+          version: applied.version,
+          mode: applied.mode,
+          restarting: Boolean(appRuntime.restart),
+        });
+        // 先把响应写出去，再重启；否则前端只会看到连接被重置。
+        if (appRuntime.restart) setTimeout(() => appRuntime.restart(), 600);
+        return;
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(500, `更新失败：${error?.message || error}`, 'update_failed');
+      } finally {
+        if (releaseLock) updateApplying = false;
+      }
     }
 
     if (pathname === '/api/secrets' && method === 'PATCH') {
@@ -412,6 +514,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1' })
       const result = await listModels(harness, {
         refresh: url.searchParams.get('refresh') === '1',
         secrets: core.config.runtimeSecrets(harness) || {},
+        envPassthrough: core.config.settings.envPassthrough,
       });
       sendJson(res, 200, result);
       return;
@@ -471,6 +574,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1' })
         if (error?.code === 'no_files') {
           throw new HttpError(400, '没有收到任何文件', 'upload_empty');
         }
+        if (error?.code === 'unsafe_upload_path') {
+          // 上传目录里出现了符号链接 / Junction，或者 realpath 跑出了工作区。
+          // 这是必须让用户知道的拒绝，不能降级成「悄悄跳过」。
+          throw new HttpError(403, '上传目录包含链接或不在工作区内，已拒绝写入', 'upload_unsafe_path');
+        }
         throw error;
       });
       console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir}`);
@@ -494,7 +602,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1' })
         // override.model，只影响这一次运行，不改用户已保存的设置。
         models: body.models,
       });
-      console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${shortPreview(run.prompt, 40)}`);
+      console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
       sendJson(res, 201, { run: publicRun(run) });
       return;
     }

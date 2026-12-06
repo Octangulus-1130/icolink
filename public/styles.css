@@ -1312,6 +1312,29 @@ body {
 .sheet-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
 .sheet-head .icon-btn { margin-left: auto; }
 
+/* 版本号放在设置标题旁边：不抢眼，但打开设置就能看到，也方便截图报障。
+   等宽字体 + 药丸底色，和标题形成层级差，不会读成标题的一部分。 */
+.version-badge {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--track);
+  color: var(--content-3);
+  font: 11px/1.2 var(--font-mono);
+  letter-spacing: 0.02em;
+  user-select: text;
+}
+
+/* 关于区：左边产品名与版本，右边操作按钮。 */
+.about-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.about-id { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.about-id strong { font-size: 14px; font-weight: 600; }
+.about-version { color: var(--content-3); font: 11px/1.2 var(--font-mono); user-select: text; }
+.about-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.update-note { margin: 8px 0 0; min-height: 16px; }
+.update-note.is-ok { color: var(--content-2); }
+.update-note.is-error { color: var(--err); }
+
 .sheet-body {
   flex: 1;
   min-height: 0;
