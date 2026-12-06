@@ -67,7 +67,7 @@ function inside(child, parent) {
  * 允许在 out 上做删除的前提。
  *
  * --out 是谁都能给的参数，而整棵重建会 rmSync(out, {recursive:true, force:true})。
- * 光有「目录非空」还不够——`--out C:\Users\Lenovo\Documents` 也是非空目录，
+ * 光有「目录非空」还不够——`--out C:\Users\dev\Documents` 也是非空目录，
  * 少了下面这几道判断，一条手滑的参数就能把文档目录清空。
  */
 export function assertSafeOut(out) {

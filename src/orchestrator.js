@@ -36,11 +36,20 @@ function relayPrompt(task, previousName, previous) {
  * 圆桌的一轮指令：逐点回应别人上一轮的发言、补上遗漏，最后用标记收口。
  * 标记有两个作用：一是让 Agent 自己说清「能不能定稿」，
  * 二是让编排层据此提前结束，不必为了跑满轮次重复劳动。
+ *
+ * silent 是「上一轮有人没产出」的名单。必须点名说清是谁缺席：只给出发过言
+ * 的那几位，剩下的空位会被模型自己补成「还有一个没说话的」，于是它开始猜
+ * 一个并不存在的第三人。实机上两位参与者的圆桌双方都说「第三位还没输出」，
+ * 一半是名单措辞的问题，另一半就是这里。
  */
-function roundtablePrompt(task, round, others) {
+export function roundtablePrompt(task, round, others, silent = []) {
   const digests = others
     .map((item) => `【${item.name}】\n${tail(item.output, DIGEST_TAIL)}`)
     .join('\n\n');
+  const silentNames = [...new Set((silent || []).filter(Boolean))];
+  const silentLine = silentNames.length
+    ? `上一轮没有产出的是：${silentNames.join('、')}（超时或失败）。不要替他们发言，名单之外也没有其他参与者。`
+    : '';
   // 第 1 轮没有「上一次」；第 2 轮起若同伴全跑空，要说清是「没产出」而不是
   // 「还在准备」。含糊其辞会让模型去猜一个不存在的发言人。
   const peerBlock = digests
@@ -52,6 +61,7 @@ function roundtablePrompt(task, round, others) {
     `这是第 ${round} 轮讨论，原始任务：${task}`,
     '',
     peerBlock,
+    ...(silentLine && digests ? [silentLine] : []),
     '',
     '请按三步回应，不要写成完整报告：',
     '1. 逐个点名表态：同意，或者有异议（有异议必须给出依据，不许只说“我觉得”）。',
@@ -723,7 +733,12 @@ export class Orchestrator {
         const others = previous.filter((item) => (
           item.harnessId !== harness.id && String(item.output || '').trim()
         ));
-        const stepPrompt = round === 1 ? prompt : roundtablePrompt(prompt, round, others);
+        // 上一轮谁没吐字，要按人列出来。缺席的人只从名单里消失是不够的：
+        // 模型会自己把空位补成「还有一位没说话」。
+        const silent = round === 1 ? [] : harnesses
+          .filter((item) => item.id !== harness.id && !others.some((spoken) => spoken.harnessId === item.id))
+          .map((item) => item.name);
+        const stepPrompt = round === 1 ? prompt : roundtablePrompt(prompt, round, others, silent);
         return this.#runStep(runId, harness, {
           prompt: stepPrompt,
           round,

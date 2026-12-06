@@ -117,7 +117,7 @@ function normalize(text) {
     .replace(/`([^`]*)`/g, '$1')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
-    // 长路径只留最后一段：C://Users//Lenovo//Desktop//x.txt → x.txt。
+    // 长路径只留最后一段：C://Users//dev//Desktop//x.txt → x.txt。
     // 侧栏宽度只够十来个字，路径前缀会把真正有信息量的文件名挤到省略号后面。
     .replace(/(?:[A-Za-z]:)?[\\/]{1,2}(?:[^\s\\/，,。；;：:]+[\\/]+)+([^\s\\/，,。；;：:]+)/g, '$1')
     .replace(/[“”‘’"]/g, '')

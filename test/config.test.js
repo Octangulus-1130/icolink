@@ -126,10 +126,10 @@ test('存下来的是规范化后的地址', () => {
 test('合法地址会落进子进程环境变量', () => {
   const { store, done } = freshStore();
   try {
-    store.updateOverride('dsh', { baseUrl: 'https://hpc-api.westlake.edu.cn/v1' });
+    store.updateOverride('dsh', { baseUrl: 'https://api.example.com/v1' });
     const dsh = pick(store, 'dsh');
-    assert.equal(dsh.baseUrl, 'https://hpc-api.westlake.edu.cn/v1');
-    assert.equal(dsh.env.DEEPSEEK_BASE_URL, 'https://hpc-api.westlake.edu.cn/v1');
+    assert.equal(dsh.baseUrl, 'https://api.example.com/v1');
+    assert.equal(dsh.env.DEEPSEEK_BASE_URL, 'https://api.example.com/v1');
     // 预设自带的 env 不能被覆盖掉。
     assert.equal(dsh.env.ELECTRON_RUN_AS_NODE, '1');
   } finally { done(); }
@@ -302,13 +302,13 @@ test('开转译但没有上游地址时拒绝，而不是留下跑不起来的�
 test('同一次提交里填地址并开转译可以一次生效', () => {
   const { store, file, done } = freshStore();
   try {
-    store.updateOverride('dsh', { baseUrl: 'https://hpc-api.westlake.edu.cn/v1', bridge: true });
+    store.updateOverride('dsh', { baseUrl: 'https://api.example.com/v1', bridge: true });
     const dsh = pick(store, 'dsh');
     assert.equal(dsh.bridge, true);
     assert.equal(dsh.bridgeApplies, true);
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).overrides.dsh.bridge, true);
     // 上游就是保存下来的那个网关地址，转换层照着它转发。
-    assert.equal(store.bridgeUpstream('dsh'), 'https://hpc-api.westlake.edu.cn/v1');
+    assert.equal(store.bridgeUpstream('dsh'), 'https://api.example.com/v1');
   } finally { done(); }
 });
 

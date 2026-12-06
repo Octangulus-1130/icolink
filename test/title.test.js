@@ -92,7 +92,7 @@ test('跳过「用三句话解释一下」这类元话语，也跳过问句', ()
 
 test('长路径只留文件名，方位状语不进标题', () => {
   assert.equal(
-    summarizeTitle('在 C://Users//Lenovo//Desktop//icolink-outside-test.txt 里写入 hello 三个字，只做这一件事'),
+    summarizeTitle('在 C://Users//dev//Desktop//icolink-outside-test.txt 里写入 hello 三个字，只做这一件事'),
     '写入 hello 三个字',
   );
 });

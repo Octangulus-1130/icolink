@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, collabBrief, relaySlots, rosterOf, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
+import { Orchestrator, collabBrief, relaySlots, rosterOf, roundtablePrompt, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
 import { Store } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
@@ -456,4 +456,26 @@ test('单步超时：Harness 自己配的 600 秒不该被全局默认的 300 �
   assert.equal(stepTimeoutMs(autoRun, { id: 'x' }, 240_000), 240_000);
   // 全都没有时给一个不会 0 毫秒就杀进程的兜底值。
   assert.equal(stepTimeoutMs(autoRun, { id: 'x' }, 0), 600_000);
+});
+
+test('圆桌：上一轮缺席的人要按名字说清楚，不能只从名单里消失', () => {
+  // 两位参与者的圆桌里，一位超时后另一位说「还有第三位没输出」——空位被模型
+  // 自己补成了一个不存在的人。所以缺席必须点名。
+  const text = roundtablePrompt('任务', 2, [{ name: '甲', output: '我说完了' }], ['乙']);
+  assert.match(text, /上一轮没有产出的是：乙/);
+  assert.match(text, /名单之外也没有其他参与者/);
+  assert.match(text, /【甲】/, '发过言的人仍要附上正文');
+  assert.doesNotMatch(text, /暂时还没有发言/);
+});
+
+test('圆桌：全员空手时不再逐个点名，只说没有产出', () => {
+  const text = roundtablePrompt('任务', 3, [], []);
+  assert.match(text, /其他人上一轮没有产出（超时或失败）/);
+  assert.doesNotMatch(text, /上一轮没有产出的是：/);
+});
+
+test('圆桌：第 1 轮不提交缺席名单', () => {
+  const text = roundtablePrompt('任务', 1, [], []);
+  assert.match(text, /暂时还没有发言/);
+  assert.doesNotMatch(text, /名单之外也没有其他参与者/, '第 1 轮还没人说话，不该谈缺席');
 });
