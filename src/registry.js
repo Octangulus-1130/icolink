@@ -1,0 +1,825 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const IS_WIN = process.platform === 'win32';
+
+// 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
+const LOOKS_UNINSTALLED = /(?:was not found|not recognized|command not found|no such file|is not installed|ENOENT)/i;
+
+const DEFAULT_RUNTIME = {
+  electron: Boolean(process.versions.electron),
+  execPath: process.execPath,
+  isWin: IS_WIN,
+};
+
+/**
+ * 跑子进程前的环境补丁。
+ *
+ * 打包后的 `process.execPath` 是 icolink.exe 本身，dev 下是 electron.exe。
+ * 拿它去跑 CLI 的 node 入口时，不显式进 node 模式就会被当成「再开一个应用」：
+ * 单实例锁把启动交棒给已开着的窗口，子进程立刻退出且没有任何输出。自检、跑任务
+ * 两条路都记得关这个开关，只有「读模型清单」忘了，表现就是详情页永远显示
+ * 「没读到模型清单」——偏偏那里最需要清单。
+ *
+ * runtime 只是给测试留的注入点，默认取当前进程的真实值。
+ */
+export function runAsNodeEnv(command, env = {}, runtime = DEFAULT_RUNTIME) {
+  const sameBinary = command === runtime.execPath
+    || (runtime.isWin && String(command).toLowerCase() === String(runtime.execPath).toLowerCase());
+  if (runtime.electron && sameBinary) return { ...env, ELECTRON_RUN_AS_NODE: '1' };
+  return { ...env };
+}
+
+export const MODES = [
+  {
+    id: 'broadcast',
+    name: '广播',
+    hint: '同一指令同时发给所有 Harness，各自独立作答。',
+  },
+  {
+    id: 'roundtable',
+    name: '圆桌',
+    hint: '多轮互评：每轮逐点回应别人上一轮的发言，全员给出 [共识] 就提前结束。',
+  },
+  {
+    id: 'relay',
+    name: '接力',
+    hint: '按列表顺序传递，后一位看到前一位的产出并继续推进。',
+  },
+  {
+    id: 'lead',
+    name: '主管',
+    hint: '由主管拆解任务并派活，其余 Harness 执行，最后统一汇总。',
+  },
+];
+
+/** 旧版本把「讨论」单独列过一个模式，语义已经并进圆桌，这里做向后兼容。 */
+const MODE_ALIASES = { discuss: 'roundtable' };
+
+export function normalizeMode(id) {
+  const key = String(id || '').trim();
+  return MODE_ALIASES[key] || key;
+}
+
+/**
+ * 内置预设。
+ *
+ * promptMode:
+ *   arg   —— 指令作为命令行参数传入（原生 exe 的默认方式）
+ *   stdin —— 指令走标准输入（Windows 的 .cmd/.bat 只能这样，见 runner.js）
+ *
+ * streamFormat:
+ *   plain       —— 逐字透传
+ *   claude-json —— 逐行 JSON（stream-json），保留可读文本、丢弃工具噪声，
+ *                  并把 parent_tool_use_id 非空的块识别为 subagent 产出
+ *
+ * auth:
+ *   env    —— 需要一组 API Key，值存在本机配置文件里，界面只显示是否已配置
+ *   login  —— 走账号授权（OAuth / 设备码），只能在本机终端里完成；
+ *              credentialPaths 是几个常见的凭据落盘位置，命中即可认为已登录，
+ *              没命中不代表一定没登录（可能换了存储方式），所以状态是 unknown
+ *   loginArgs —— 打开登录终端时传给 CLI 的参数，例如 codex 的 `login`
+ */
+export const PRESETS = [
+  {
+    id: 'claude',
+    name: 'Claude Code',
+    monogram: 'CL',
+    command: 'claude',
+    args: ['-p', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    // Claude Code 官方支持的端点与模型变量，用于接自建网关或兼容实现。
+    baseUrlEnv: 'ANTHROPIC_BASE_URL',
+    modelEnv: 'ANTHROPIC_MODEL',
+    // 它说的是 Anthropic Messages，网关那面不通时可以改走本机转译（见 bridge.js）。
+    wire: 'anthropic',
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.claude/.credentials.json', '~/.claude.json'],
+      hint: '在终端里运行 claude，按提示用 Anthropic 账号完成授权。',
+    },
+    note: 'Anthropic Claude Code 打印模式',
+  },
+  {
+    id: 'codex',
+    name: 'Codex',
+    monogram: 'CX',
+    command: 'codex',
+    args: ['exec', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.codex/auth.json'],
+      loginArgs: ['login'],
+      hint: '运行 codex login，用 ChatGPT 账号完成授权。',
+    },
+    note: 'OpenAI Codex CLI 非交互执行',
+  },
+  {
+    id: 'gemini',
+    name: 'Gemini',
+    monogram: 'GM',
+    command: 'gemini',
+    args: ['-p', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.gemini/oauth_creds.json'],
+      hint: '运行 gemini，按提示用 Google 账号登录；也支持 GEMINI_API_KEY。',
+    },
+    note: 'Gemini CLI 单次提问',
+  },
+  {
+    id: 'cursor',
+    name: 'Cursor Agent',
+    monogram: 'CU',
+    command: 'cursor-agent',
+    args: ['-p', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.cursor/cli-config.json', '~/.local/share/cursor-agent'],
+      loginArgs: ['login'],
+      hint: '运行 cursor-agent login，按提示在浏览器里完成授权。',
+    },
+    note: 'Cursor 命令行 Agent',
+  },
+  {
+    id: 'qwen',
+    name: 'Qwen Code',
+    monogram: 'QW',
+    command: 'qwen',
+    args: ['-p', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.qwen/oauth_creds.json'],
+      hint: '运行 qwen，按提示用 Qwen 账号登录。',
+    },
+    note: 'Qwen Code CLI',
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama',
+    monogram: 'OL',
+    command: 'ollama',
+    args: ['run', '{model}', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    model: 'qwen2.5-coder',
+    // `ollama list` 第一行是表头（NAME/ID/SIZE/MODIFIED），之后每行首列是模型名。
+    modelsFrom: {
+      via: 'lines',
+      args: ['list'],
+      linePattern: /^([^\s|]+)/,
+      skipLines: 1,
+      fallback: [],
+    },
+    note: '本地模型，需要先 ollama pull',
+  },
+  {
+    id: 'aider',
+    name: 'Aider',
+    monogram: 'AI',
+    command: 'aider',
+    args: ['--message', '{prompt}', '--yes', '--no-auto-commits', '--no-stream'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    experimental: true,
+    note: 'Aider 单条消息模式，可能在仓库里留下改动',
+  },
+  {
+    id: 'copilot',
+    name: 'Copilot CLI',
+    monogram: 'CP',
+    command: 'copilot',
+    args: ['-p', '{prompt}'],
+    versionArgs: ['--version'],
+    promptMode: 'arg',
+    timeoutMs: 600000,
+    experimental: true,
+    note: 'GitHub Copilot 命令行（实验性）',
+  },
+  {
+    // 桌面版自带的 CLI，不走 PATH，必须从安装目录里定位。
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    monogram: 'WB',
+    installRoots: [
+      'D:/Apps/workbuddy',
+      '%LOCALAPPDATA%/Programs/WorkBuddy',
+      '%LOCALAPPDATA%/Programs/workbuddy',
+      '%PROGRAMFILES%/WorkBuddy',
+    ],
+    entryCandidates: [
+      'resources/app.asar.unpacked/cli/bin/codebuddy',
+      'resources/app/cli/bin/codebuddy',
+    ],
+    command: process.execPath,
+    // `--tools default` 才会真的给 CLI 装上内置工具（Bash/Read/Edit/Write…），
+    // 协作才可能落到本机文件与命令上；留空串时它只能对话。
+    // `--permission-mode acceptEdits` 让非交互模式下的文件编辑不必逐个弹窗确认
+    // （`-p` 没有可应答的终端，任何交互式询问都等于直接失败）。
+    // 不用 bypassPermissions：它把权限判断整个关掉，风险不对等；用户若确实需要，
+    // 可以在详情页里自己把参数补上。
+    args: [
+      '{entry}', '-p', '{prompt}',
+      '--output-format', 'stream-json',
+      '--tools', 'default',
+      '--permission-mode', 'acceptEdits',
+    ],
+    // 界面上那个「完全访问」开关就改这一段：safe 只允许在工作目录内改动，
+    // full 是 bypassPermissions（CLI 侧不再做任何权限判断）。
+    // 声明成数据而不是硬编码在 config 里，换 Harness / 换参数名时只动这里。
+    permission: {
+      flag: '--permission-mode',
+      safe: 'acceptEdits',
+      full: 'bypassPermissions',
+    },
+    probeArgs: ['{entry}', '--version'],
+    promptMode: 'arg',
+    streamFormat: 'claude-json',
+    timeoutMs: 600000,
+    // 这个 WorkBuddy 构建只带 dist/codebuddy-lite-wb.mjs，headless 与 full 产物都缺。
+    // bin/codebuddy 按 lite-wb → headless → full 逐级回退，但 `-p` 会先把 isHeadless
+    // 判成真，于是去 require 不存在的 headless 产物，直接 MODULE_NOT_FOUND。
+    // 这里显式钉住 lite-wb —— 它是当前安装里唯一齐全的形态。
+    // 注意这不是普适结论：换到只带 headless 产物的构建时，去掉这一行才对。
+    env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
+    baseUrlEnv: 'CODEBUDDY_BASE_URL',
+    modelEnv: 'CODEBUDDY_MODEL',
+    // 可选模型清单只存在于 `--model` 的 help 文本里，形如
+    //   --model <model> ... Currently supported: (fast-model, balanced-model, ...)
+    // 它是构建期写死的，随 CLI 版本变，所以运行时按需解析一次并缓存，
+    // 不在源码里抄一份——抄了必然与安装的 CLI 脱节。
+    modelsFrom: {
+      via: 'help',
+      args: ['{entry}', '--help'],
+      pattern: /Currently supported:\s*\(([^)]+)\)/,
+      env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
+      // lite-wb 是精简构建，help 里没有 --model 段时不要报错，回退成手填。
+      fallback: [],
+    },
+    auth: {
+      mode: 'login',
+      credentialPaths: ['~/.codebuddy/local_storage', '~/.codebuddy/user-state.json'],
+      // 不带 -p 启动就是交互模式，首次会引导登录。
+      loginArgs: ['{entry}'],
+      hint: '在终端里运行一次 codebuddy 并完成账号登录，之后即可非交互调用。',
+    },
+    note: 'WorkBuddy 自带的 codebuddy CLI，非交互打印模式',
+  },
+  {
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    monogram: 'DS',
+    installRoots: [
+      'D:/Apps/Deepseek Harness',
+      'D:/Apps/DeepSeek Harness',
+      '%LOCALAPPDATA%/Programs/DeepSeek Harness',
+      '%PROGRAMFILES%/DeepSeek Harness',
+    ],
+    entryCandidates: [
+      'resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+      'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+    ],
+    // 借 Electron 的二进制当 node 用，避免再依赖一个外部运行时。
+    command: '{root}/DeepSeek Harness.exe',
+    args: ['--expose-internals', '{entry}', 'headless', '{prompt}'],
+    probeArgs: ['--expose-internals', '{entry}', '--version'],
+    env: { ELECTRON_RUN_AS_NODE: '1' },
+    // dsh-headless 的权限预设名只有这两个（在 dsh-permission-presets 的默认
+    // presets 里核对过；read-only 只在 schema 里、没有对应预设）。
+    // 不声明这一段，「完全访问」开关对它就是个摆设：界面开关亮着，实际参数
+    // 里什么都没有，模型照样被 sandbox 关在工作目录里。
+    permission: {
+      flag: '--permission-mode',
+      safe: 'workspace-write',
+      full: 'danger-full-access',
+    },
+    // dsh-llm-deepseek 的 BASE_URL_ENV 常量就是这个名字（已在其 lib/index.js 核对）。
+    // 换掉它，模型请求才会打到自建/校园网关而不是 api.deepseek.com。
+    baseUrlEnv: 'DEEPSEEK_BASE_URL',
+    // 没有配接口地址时按官方端点探测模型清单。
+    defaultBaseUrl: 'https://api.deepseek.com',
+    // dsh 既没有模型环境变量，也没有 `--model` 参数：模型写在它自己的 profile
+    // 配置里（agent-default-model 的 provider/model），只能靠 `--patch` 把一个
+    // overlay 叠在 profile 层之上。这里声明怎么生成那份 YAML，实际写入在
+    // runner.js —— 只有真要跑的时候才需要它存在。
+    modelPatch: {
+      flag: '--patch',
+      // 启动器的选项必须排在 profile 自己的开关之前，否则会被判成未知选项。
+      before: ['--permission-mode'],
+      file: 'dsh-model.yml',
+      // provider 也必须写：`--patch` 对 config 是整块替换，不是深合并，
+      // 少写一个 provider 会让这个插件因为「必填项缺失」直接不激活，
+      // 整次运行以「1 required plugin did not activate」告终。
+      // 所以不能凭空猜：读用户 headless profile 自己的补丁层，读不到才用出厂值。
+      // 只认 headless——桌面版把 provider 配在 desktop 里，那套 provider
+      // （例如自建的 westlake）在 headless 里并没有注册，抄过来只会起不来。
+      providerFrom: {
+        file: '~/.dsh/profiles/headless/cordis.patch.yml',
+        id: 'agent-default-model',
+        fallback: 'deepseek-official',
+      },
+      // {model} / {provider} 由调用方替换；模型名在配置层已过滤掉引号与换行。
+      yaml: [
+        '# 由 icolink 生成：只为这一次调用覆盖默认模型，不改 dsh 自己的设置。',
+        '- id: agent-default-model',
+        '  config:',
+        '    provider: "{provider}"',
+        '    model: "{model}"',
+        '',
+      ].join('\n'),
+    },
+    // 模型清单只能问网关。dsh 自己拼地址时会 `new URL('/models', origin)`，
+    // 把 baseUrl 里的 /v1 前缀吃掉，于是请求打到了站点首页（返回 HTML）。
+    // 所以这里按「baseUrl 原样 + /models」拼，由 models.js 负责。
+    modelsFrom: {
+      via: 'http',
+      path: '/models',
+      // 网关的模型清单接口要鉴权；键名与 auth.envKeys 保持一致。
+      authEnv: 'DEEPSEEK_API_KEY',
+      timeoutMs: 8000,
+    },
+    // dsh-llm-deepseek 走的是 DeepSeek Messages 传输（Anthropic 形状），
+    // 所以同样能受益于本机那次协议转译。
+    wire: 'anthropic',
+    promptMode: 'arg',
+    streamFormat: 'plain',
+    timeoutMs: 600000,
+    auth: { mode: 'env', envKeys: ['DEEPSEEK_API_KEY'], hint: '需要 DeepSeek API Key 才能发起模型调用' },
+    note: 'DeepSeek Harness 的 headless 单轮模式',
+  },
+];
+
+const detectCache = new Map();
+/**
+ * 探测结果的保鲜期。
+ *
+ * 每读一次 /api/state 都是一轮 `where` + 10 次 `--version`，冷启动实测 900 ms
+ * 上下，而这期间事件循环被 spawnSync 独占，页面上的流式输出会整段停住。
+ * 版本号不会在一分钟内变三次，所以把窗口拉长：真正装完新东西时，
+ * 界面上那个「重新检测」会 clearDetectCache()，那条路径不受这里影响。
+ */
+const DETECT_TTL_MS = 5 * 60_000;
+
+/** Windows 的环境变量名大小写不敏感，这里按不敏感方式取值。 */
+function envValue(name) {
+  if (!name) return undefined;
+  if (process.env[name] !== undefined) return process.env[name];
+  const upper = String(name).toUpperCase();
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() === upper) return value;
+  }
+  return undefined;
+}
+
+/** 展开 %VAR% / ~，未定义的变量原样保留，交由后续存在性判断。 */
+export function expandHome(value) {
+  let text = String(value || '');
+  text = text.replace(/%([^%]+)%/g, (match, name) => envValue(name) ?? match);
+  if (text === '~') return os.homedir();
+  if (text.startsWith('~/') || text.startsWith('~\\')) return path.join(os.homedir(), text.slice(2));
+  return text;
+}
+
+/** 占位符版本：详情页编辑的是它，不是填好绝对路径的真实参数。 */
+function templatesOf(preset) {
+  return {
+    commandTemplate: typeof preset.command === 'string' ? preset.command : '',
+    argTemplate: Array.isArray(preset.args) ? [...preset.args] : [],
+  };
+}
+
+/** 按版本号降序比较：`5.12.3` > `5.9.10` > `5.9.2`，非数字段先切开再逐段比。 */
+function compareVersionDesc(a, b) {
+  const pa = String(a).split(/[^\d]+/).filter(Boolean).map(Number);
+  const pb = String(b).split(/[^\d]+/).filter(Boolean).map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return vb - va;
+  }
+  return String(b).localeCompare(String(a));
+}
+
+/**
+ * 版本化安装布局：真正的应用在 `<root>/versions/<version>/` 下。
+ *
+ * WorkBuddy 从 5.12.3 起改成了这种布局——安装根只剩一个 0.5 MB 的启动器和
+ * `versions/`，原来的 `resources/app.asar.unpacked/cli/bin/codebuddy` 被整体
+ * 挪进了版本目录。继续按老路径拼，entry 永远命中不了，`{entry}` 就带着花括号
+ * 原样交给 node，报 MODULE_NOT_FOUND 且 requireStack 为空。
+ *
+ * 只读目录，不执行任何东西；目录不存在或不可读时返回空数组，
+ * 让调用方回落到平铺布局。
+ */
+function versionedRoots(root) {
+  const dir = path.join(root, 'versions');
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter((item) => item.isDirectory())
+    .map((item) => item.name)
+    .sort(compareVersionDesc)
+    .map((name) => path.join(dir, name));
+}
+
+/** 把预设里的占位符换成真实路径；detectedByInstall=false 表示没找到安装。 */
+function materialize(preset) {
+  const templates = templatesOf(preset);
+  if (!Array.isArray(preset.installRoots) || !preset.installRoots.length) {
+    return { ...preset, ...templates };
+  }
+
+  const roots = preset.installRoots.map(expandHome).filter(Boolean);
+  // 先平铺、再版本化：老构建和新构建都要能用，不能假设只有一个形态。
+  const candidates = [];
+  for (const root of roots) {
+    candidates.push(root);
+    candidates.push(...versionedRoots(root));
+  }
+
+  for (const root of candidates) {
+    for (const rel of preset.entryCandidates || []) {
+      const entry = path.join(root, ...String(rel).split('/'));
+      if (!existsSync(entry)) continue;
+      const fill = (text) => String(text)
+        .replace(/\{root\}/g, root)
+        .replace(/\{entry\}/g, entry);
+      return {
+        ...preset,
+        ...templates,
+        resolvedRoot: root,
+        resolvedEntry: entry,
+        command: fill(preset.command),
+        args: (preset.args || []).map(fill),
+        probeArgs: (preset.probeArgs || []).map(fill),
+        versionArgs: (preset.versionArgs || []).map(fill),
+        auth: preset.auth
+          ? { ...preset.auth, loginArgs: (preset.auth.loginArgs || []).map(fill) }
+          : undefined,
+        detectedByInstall: true,
+      };
+    }
+  }
+  return {
+    ...preset,
+    ...templates,
+    detectedByInstall: false,
+    missingHint: `没有在这些位置找到安装：${roots.join('、')}`,
+  };
+}
+
+/**
+ * 按设置把参数里的权限模式换成 safe / full 对应的值。
+ *
+ * 为什么要单独一个函数：`--permission-mode acceptEdits` 在 `-p` 非交互下写不了
+ * 工作目录之外的文件（没有可应答的终端，越界等于直接失败），而
+ * `bypassPermissions` 会把权限判断整个关掉。这是安全上的分水岭，只能由用户
+ * 在界面上显式打开，不能靠参数默认值静默生效。
+ *
+ * `flag` 不在参数里时：关着就保持原样（用户可能自己删了这一段）；
+ * 要求 full 才补回去——否则「打开开关却不生效」是最难自查的一类失败。
+ */
+export function applyPermission(args, spec, full) {
+  if (!Array.isArray(args) || !spec || !spec.flag) return args;
+  const want = full ? spec.full : spec.safe;
+  const out = [...args];
+  const at = out.indexOf(spec.flag);
+  if (at === -1) {
+    if (!full) return out;
+    // 插在 {prompt} 之前，不能 push 到末尾。dsh 的命令行是
+    // `dsh headless <flags> <task…>`，任务文本是位置参数；把开关追加在
+    // 任务后面，它会被当成任务内容的一部分，而权限一点没变——正是
+    // 「开了完全访问还是写不出去」那种最难自查的失败。
+    const promptAt = out.findIndex((arg) => String(arg).includes('{prompt}'));
+    if (promptAt === -1) out.push(spec.flag, want);
+    else out.splice(promptAt, 0, spec.flag, want);
+    return out;
+  }
+  if (want) out[at + 1] = want;
+  return out;
+}
+
+/** where/which 的输出里第一行就是一个真实路径。 */
+function pickPath(stdout) {
+  return String(stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)[0] || '';
+}
+
+/**
+ * 起一个子进程并把它的一次性输出收回来。
+ *
+ * 存在的理由只有一个：`spawnSync` 在等待期间会**独占事件循环**。一个 Harness
+ * 慢 300 ms 看不出来，十个串起来就是首屏白等 1 秒，而这 1 秒里别的 Harness 的
+ * 流式输出整段停住——这正是「有的快有的慢」里最不直观的那一半。
+ * 这里超时后立即 resolve，不等子进程真的死透：拿不到版本号也比卡住好。
+ */
+function runOnce(command, args, { timeout = 3500, env = process.env } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        windowsHide: true,
+        shell: false,
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      resolve({ status: -1, stdout: '', stderr: '' });
+      return;
+    }
+
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (status) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    };
+    // 上限 64 KB：`--version` 的输出只有一行，收多了纯属浪费内存。
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { /* 已经退出 */ }
+      finish(-1);
+    }, timeout);
+    timer.unref?.();
+
+    child.stdout?.on('data', (chunk) => { if (stdout.length < 65536) stdout += chunk; });
+    child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += chunk; });
+    child.on('error', () => finish(-1));
+    child.on('close', (code) => finish(code == null ? -1 : code));
+  });
+}
+
+/** 在 PATH 里定位可执行文件；只返回真实存在的路径。 */
+export function resolveCommand(command) {
+  const key = `cmd:${command}`;
+  const cached = detectCache.get(key);
+  // 和 probeVersion 一个道理：过期了也用旧值，刷新放到后台去跑。
+  // 这条路径被编排层直接调用，堵在这里就是堵住「开始跑」那一下。
+  if (cached) {
+    if (Date.now() - cached.at >= DETECT_TTL_MS) {
+      resolveCommandAsync(command).catch(() => { /* 后台刷新失败就继续用旧值 */ });
+    }
+    return cached.value;
+  }
+
+  let resolved = null;
+  if (path.isAbsolute(command)) {
+    resolved = existsSync(command) ? command : null;
+  } else {
+    const finder = IS_WIN ? 'where' : 'which';
+    const result = spawnSync(finder, [command], {
+      encoding: 'utf8',
+      timeout: 4000,
+      windowsHide: true,
+      shell: false,
+    });
+    if (result.status === 0) {
+      const first = pickPath(result.stdout);
+      if (first && existsSync(first)) resolved = first;
+    }
+  }
+  detectCache.set(key, { at: Date.now(), value: resolved });
+  return resolved;
+}
+
+/** 异步版的 resolveCommand。两条路写同一份缓存，谁先落谁算数。 */
+export async function resolveCommandAsync(command) {
+  const key = `cmd:${command}`;
+  const cached = detectCache.get(key);
+  if (cached && Date.now() - cached.at < DETECT_TTL_MS) return cached.value;
+
+  let resolved = null;
+  if (path.isAbsolute(command)) {
+    resolved = existsSync(command) ? command : null;
+  } else {
+    const finder = IS_WIN ? 'where' : 'which';
+    const result = await runOnce(finder, [command], { timeout: 4000 });
+    if (result.status === 0) {
+      const first = pickPath(result.stdout);
+      if (first && existsSync(first)) resolved = first;
+    }
+  }
+  detectCache.set(key, { at: Date.now(), value: resolved });
+  return resolved;
+}
+
+const versionKey = (command, args, env) => `ver:${command}:${args.join('\u0000')}:${JSON.stringify(env)}`;
+
+/** 从一次子进程输出里还原出版本号与是否成功。 */
+function versionFrom(result) {
+  const text = `${result.stdout || ''}\n${result.stderr || ''}`;
+  const version = String(text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)[0] || '';
+  return { version: version.slice(0, 80), ok: result.status === 0 };
+}
+
+const probeEnv = (env) => ({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env });
+
+export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
+  const key = versionKey(command, args, env);
+  const cached = detectCache.get(key);
+  // 过期了也先用旧值：版本号不是会在一秒内变的东西。让刷新在后台跑，
+  // 前台的这条路径就永远不会为了「可能变了」去堵事件循环。
+  if (cached) {
+    if (Date.now() - cached.at >= DETECT_TTL_MS) {
+      probeVersionAsync(command, { args, env }).catch(() => { /* 后台刷新失败就继续用旧值 */ });
+    }
+    return cached.value;
+  }
+
+  let value = { version: '', ok: false };
+  try {
+    const result = spawnSync(command, args, {
+      encoding: 'utf8',
+      // 3.5 秒够了：`--version` 是纯本地读取。跑满 8 秒的那种（Electron 打包的
+      // CLI 会先把整个 runtime 引一遍）说明它根本不是在报版本，等下去也只是
+      // 让首屏多卡 8 秒，然后照样拿不到版本号。
+      timeout: 3500,
+      windowsHide: true,
+      shell: false,
+      env: probeEnv(env),
+    });
+    value = versionFrom(result);
+  } catch {
+    value = { version: '', ok: false };
+  }
+  detectCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+// 同一个命令的并发探测只跑一次：十个 Harness 里常常有好几个共用同一个 CLI，
+// 缓存还没落的时候一起打进来，会把同一个 `--version` 跑十遍。
+const inFlightProbes = new Map();
+
+export function probeVersionAsync(command, { args = ['--version'], env = {} } = {}) {
+  const key = versionKey(command, args, env);
+  const cached = detectCache.get(key);
+  if (cached && Date.now() - cached.at < DETECT_TTL_MS) return Promise.resolve(cached.value);
+
+  const pending = inFlightProbes.get(key);
+  if (pending) return pending;
+
+  const task = runOnce(command, args, { timeout: 3500, env: probeEnv(env) })
+    .then((result) => {
+      const value = versionFrom(result);
+      detectCache.set(key, { at: Date.now(), value });
+      return value;
+    })
+    .finally(() => { inFlightProbes.delete(key); });
+  inFlightProbes.set(key, task);
+  return task;
+}
+
+/**
+ * 凭据状态：
+ *   ready   —— 需要的密钥已经在环境或设置里，或本地能找到登录记录
+ *   missing —— 明确缺少凭据，调用一定会失败，界面上要提前说明
+ *   unknown —— 需要账号授权，但没有可离线确认的凭据文件
+ */
+function authStatusFor(harness, secrets) {
+  const auth = harness.auth;
+  if (!auth) return 'none';
+  if (auth.mode === 'env') {
+    const present = (auth.envKeys || []).some((key) => Boolean(envValue(key)) || Boolean(secrets?.[key]));
+    return present ? 'ready' : 'missing';
+  }
+  if (auth.mode === 'login') {
+    // 各家 CLI 的凭据落点不一样，命中一个就算登录过。
+    // 没命中也可能只是换了存储方式，所以不能报 missing。
+    const paths = (auth.credentialPaths || []).map(expandHome).filter(Boolean);
+    return paths.some((item) => existsSync(item)) ? 'ready' : 'unknown';
+  }
+  return 'none';
+}
+
+/**
+ * 打开登录终端所需的信息。null 表示这个 Harness 不走账号登录。
+ * 这里的 command/args 已经被 materialize 填过 {entry}/{root}。
+ */
+export function loginSpec(harness) {
+  const auth = harness.auth;
+  if (!auth || auth.mode !== 'login') return null;
+  const command = harness.resolvedCommand || harness.command;
+  if (!command) return null;
+  return {
+    command,
+    args: Array.isArray(auth.loginArgs) ? auth.loginArgs.map(String) : [],
+    env: { ...(harness.env || {}) },
+    // 打包后 execPath 是 icolink.exe，必须显式降级成 Node 才能跑 js 入口。
+    runAsNode: Boolean(process.versions.electron) && command === process.execPath,
+    hint: auth.hint || '',
+  };
+}
+
+/**
+ * 探测计划：把「要跑什么」和「怎么跑」拆开。
+ * 同步与异步两条路只在「怎么跑」上不同，跑什么必须一致——否则界面上的
+ * 版本号和真正启动时用的命令会对不上，那种错最难查。
+ */
+function probePlan(harness) {
+  const prepared = materialize(harness);
+  const unresolved = /\{(?:root|entry)\}/;
+  // 没找到安装目录时，预设自带的命令还带着占位符，探测没有意义。
+  // 但用户可能已经把「启动命令」改成了真实路径，那种情况必须照常探测，
+  // 否则他按提示改了路径，界面还是永远显示「未安装」。
+  if (prepared.detectedByInstall === false && unresolved.test(String(prepared.command || ''))) {
+    return { prepared, command: '' };
+  }
+
+  const env = runAsNodeEnv(prepared.command, prepared.env || {});
+  const probeArgs = prepared.probeArgs && prepared.probeArgs.length
+    ? prepared.probeArgs
+    : [...(prepared.probePrefix || []), ...(prepared.versionArgs || ['--version'])];
+  return {
+    prepared,
+    command: prepared.command,
+    args: probeArgs,
+    env,
+    // 只改了 command、没动 probeArgs 时，自检参数里的占位符仍然填不上。
+    // 这种情况下没法确认版本，但也不该因此把条目判定成坏的。
+    measurable: !unresolved.test(probeArgs.join(' ')),
+  };
+}
+
+/** 探测的统一收尾：拿到 resolved 与 probe 之后，结论只有这一种算法。 */
+function finishInspect(plan, resolved, probe, context) {
+  const { prepared } = plan;
+  // 有些 CLI 会留下一个「占位」启动器，跑起来只提示本体没装。
+  // 这种情况必须按未安装处理，否则界面上会多出一个点了就报错的条目。
+  const placeholder = !probe.ok && LOOKS_UNINSTALLED.test(probe.version);
+  const detected = Boolean(resolved) && !placeholder;
+  return {
+    ...prepared,
+    resolvedCommand: detected ? resolved : null,
+    detected,
+    version: detected ? probe.version : '',
+    probeOk: detected && probe.ok,
+    authStatus: detected ? authStatusFor(prepared, context.secrets) : 'none',
+  };
+}
+
+const NOT_PROBED = { version: '', ok: false };
+
+/** 汇总探测结果：路径 + 版本 + 凭据 + 是否可用。同步，只用在脚本与单测里。 */
+export function inspectHarness(harness, context = {}) {
+  const plan = probePlan(harness);
+  if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
+  const resolved = resolveCommand(plan.command);
+  const probe = resolved && plan.measurable
+    ? probeVersion(resolved, { args: plan.args, env: plan.env })
+    : { version: '', ok: Boolean(resolved) };
+  return finishInspect(plan, resolved, probe, context);
+}
+
+/**
+ * 异步版：一次把所有 Harness 并发探完，等待时间从「总和」变成「最慢那个」，
+ * 而且整段期间事件循环是空的——别的会话的流式输出照常往下走。
+ */
+export async function inspectHarnessAsync(harness, context = {}) {
+  const plan = probePlan(harness);
+  if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
+  const resolved = await resolveCommandAsync(plan.command);
+  const probe = resolved && plan.measurable
+    ? await probeVersionAsync(resolved, { args: plan.args, env: plan.env })
+    : { version: '', ok: Boolean(resolved) };
+  return finishInspect(plan, resolved, probe, context);
+}
+
+export function clearDetectCache() {
+  detectCache.clear();
+}
+
+export function isWindowsShim(file) {
+  return IS_WIN && /\.(cmd|bat)$/i.test(file || '');
+}

@@ -1,0 +1,36 @@
+{
+  "name": "icolink",
+  "version": "1.0.0-beta",
+  "private": true,
+  "description": "在一台机器上同时调度多个 AI Agent harness，并把它们组织成一次协作。",
+  "type": "module",
+  "main": "desktop/main.js",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "bin": {
+    "icolink": "./bin/icolink.js"
+  },
+  "scripts": {
+    "start": "electron .",
+    "app": "electron .",
+    "dev": "electron . --dev",
+    "package": "node scripts/package-app.mjs",
+    "shortcut": "node scripts/install-shortcut.mjs",
+    "build": "node scripts/package-app.mjs && node scripts/install-shortcut.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "list": "node bin/icolink.js list",
+    "mcp": "node bin/icolink.js mcp",
+    "test": "node --test"
+  },
+  "keywords": [
+    "agent",
+    "harness",
+    "orchestration",
+    "mcp"
+  ],
+  "devDependencies": {
+    "electron": "^45.6.1"
+  },
+  "license": "MIT"
+}

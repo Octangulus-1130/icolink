@@ -1,0 +1,613 @@
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { readFile, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { MODES, clearDetectCache, loginSpec } from './registry.js';
+import { listModels } from './models.js';
+import {
+  HttpError,
+  SECURITY_HEADERS,
+  assertCwd,
+  hostAllowed,
+  originAllowed,
+} from './security.js';
+import { handleUpload } from './uploads.js';
+import { publicRun } from './store.js';
+import { safeEqual, shortPreview } from './util.js';
+
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const MAX_BODY = 256 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const RATE_MAX_RUNS = 20;
+
+/** 只认这几张静态资源，路径完全由服务端决定，不接受任何用户输入拼接。 */
+const STATIC_FILES = new Map([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['index.html', 'text/html; charset=utf-8']],
+  ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
+  ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
+]);
+
+export function generateToken() {
+  return randomBytes(24).toString('base64url');
+}
+
+function sendJson(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendEmpty(res, status) {
+  res.writeHead(status, SECURITY_HEADERS);
+  res.end();
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new HttpError(413, '请求体过大', 'body_too_large');
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    throw new HttpError(400, '请求体不是合法 JSON', 'bad_json');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpError(400, '请求体必须是一个对象', 'bad_body');
+  }
+  return parsed;
+}
+
+function publicHarness(harness) {
+  const auth = harness.auth || null;
+  return {
+    id: harness.id,
+    name: harness.name,
+    monogram: harness.monogram,
+    detected: harness.detected,
+    probeOk: harness.probeOk !== false,
+    version: harness.version,
+    enabled: harness.enabled,
+    note: harness.note,
+    experimental: Boolean(harness.experimental),
+    custom: Boolean(harness.custom),
+    model: harness.model || '',
+    // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
+    // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。
+    modelApplies: harness.modelApplies !== false,
+    // 模型名靠一份 --patch overlay 落地（dsh）。界面据此解释「改了会写到哪里」，
+    // 而不是含糊地说「保存后生效」。
+    modelViaPatch: Boolean(harness.modelPatch),
+    // 自定义接口地址：baseUrlEnv 为空表示这个 CLI 没有可用的地址开关，
+    // 界面据此决定要不要显示输入框，避免给出一个填了也不生效的框。
+    baseUrl: harness.baseUrl || '',
+    baseUrlEnv: harness.baseUrlEnv || '',
+    modelEnv: harness.modelEnv || '',
+    // 协议转译：applies 决定有没有这个开关，bridge 是当前开着没有。
+    // 端点地址（带一次性令牌）不往外发，界面只需要知道走没走转译。
+    bridgeApplies: Boolean(harness.bridgeApplies),
+    bridge: Boolean(harness.bridge),
+    promptMode: harness.promptMode,
+    timeoutMs: harness.timeoutMs,
+    command: harness.command,
+    // 详情页要显示真正会被执行的那条路径，而不是预设里的短名字。
+    resolvedCommand: harness.resolvedCommand || '',
+    // 走安装目录定位的预设（WorkBuddy / DSH）另有入口脚本，比运行时路径更能说明问题。
+    resolvedEntry: harness.resolvedEntry || '',
+    args: Array.isArray(harness.args) ? harness.args : [],
+    // 详情页编辑的是模板：args 已经被 {root}/{entry} 填成了真实路径，
+    // 绝对路径里有空格，在表单里往返一次就会被空格拆散，所以另给一份原件。
+    commandTemplate: harness.commandTemplate || harness.command || '',
+    argTemplate: Array.isArray(harness.argTemplate)
+      ? harness.argTemplate
+      : (Array.isArray(harness.args) ? harness.args : []),
+    launchOverridden: Boolean(harness.launchOverridden),
+    // 下面几项只用于界面呈现，不参与任何执行决策。
+    authStatus: harness.authStatus || 'none',
+    authMode: auth?.mode || 'none',
+    authHint: auth?.hint || '',
+    needsKey: auth?.mode === 'env' ? (auth.envKeys || []) : [],
+    // 只有账号登录型、且本机确实找到了可执行文件，才给「打开登录终端」。
+    loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
+    installRoot: harness.resolvedRoot || '',
+    missingHint: harness.missingHint || '',
+  };
+}
+
+/* ── 登录终端 ───────────────────────────────────────────── */
+
+/**
+ * cmd.exe 只有一层可用的引号：整段包双引号。
+ * 双引号本身没法可靠转义（`""` 在 cmd 里的行为取决于后续解析），遇到就直接拒绝，
+ * 不去猜。`%` 在引号内仍会展开变量，所以在批处理里要写成 `%%`。
+ */
+function cmdQuote(value) {
+  const text = String(value);
+  if (/["\r\n\0]/.test(text)) {
+    throw new HttpError(400, '命令里含有无法安全转义的字符', 'unsafe_login_cmd');
+  }
+  if (!/[\s&|<>^()%!]/.test(text)) return text;
+  return `"${text.replace(/%/g, '%%')}"`;
+}
+
+/** POSIX：单引号包住，内部单引号用 '\'' 断开再拼接。 */
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+/** 起一个和本进程脱钩的子进程，并等到它真的被创建出来。 */
+function spawnDetached(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', ...options });
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+    child.once('error', reject);
+  });
+}
+
+/**
+ * 生成登录脚本。
+ *
+ * 抽成纯函数是为了能直接检查引号结果——真跑一次会弹出终端窗口，
+ * 不适合放进自动化验证里。
+ */
+export function buildLoginScript(spec, cwd, platform = process.platform) {
+  if (platform === 'win32') {
+    const lines = ['@echo off', 'chcp 65001 >nul'];
+    if (spec.runAsNode) lines.push('set "ELECTRON_RUN_AS_NODE=1"');
+    for (const [key, value] of Object.entries(spec.env || {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+      const text = String(value).replace(/["\r\n]/g, '').replace(/%/g, '%%');
+      lines.push(`set "${key}=${text}"`);
+    }
+    lines.push(`cd /d ${cmdQuote(cwd)}`);
+    lines.push([spec.command, ...spec.args].map(cmdQuote).join(' '));
+    lines.push('echo.');
+    lines.push('echo 完成登录后可以直接关闭这个窗口，回到 icolink 点「重新检测」。');
+    return { kind: 'cmd', text: `${lines.join('\r\n')}\r\n` };
+  }
+  // POSIX：命令行走单引号，别拿 Windows 的规则套上去。
+  // 环境变量用 `VAR=值 命令` 的前缀形式，和 Windows 那份 set 一一对应；
+  // 打包后的 mac/linux 版本同样靠 ELECTRON_RUN_AS_NODE 才能跑 js 入口。
+  const env = { ...(spec.env || {}) };
+  if (spec.runAsNode) env.ELECTRON_RUN_AS_NODE = '1';
+  const prefix = Object.entries(env)
+    .filter(([key, value]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) && value != null)
+    .map(([key, value]) => `${key}=${shellQuote(value)}`)
+    .join(' ');
+  const line = [spec.command, ...spec.args].map(shellQuote).join(' ');
+  return { kind: 'sh', text: `cd ${shellQuote(cwd)} && ${prefix ? `${prefix} ` : ''}${line}` };
+}
+
+/**
+ * 在真实终端里打开 CLI 的登录流程。
+ *
+ * 为什么必须开窗口：OAuth 与设备码都要把授权链接交给浏览器、再等回调，
+ * 服务端后台进程既看不到提示也接不住交互。写一个临时脚本再 `start` 它，
+ * 可以避开 cmd 那一层引号嵌套（命令里有中文路径和空格）。
+ */
+async function openLoginTerminal(harness, cwd) {
+  const spec = loginSpec(harness);
+  if (!spec) throw new HttpError(400, '这个 Harness 不需要账号登录', 'no_login');
+
+  if (process.platform === 'win32') {
+    const script = buildLoginScript(spec, cwd, 'win32');
+    // 文件名带随机后缀：避免同一秒内连点两次时两次写入同一个脚本。
+    const scriptPath = path.join(os.tmpdir(), `icolink-login-${randomBytes(6).toString('hex')}.cmd`);
+    // 登录脚本进的是系统临时目录，同机其他用户可能读得到。
+    // 现在内容不含密钥，但 preset 的 env 一旦带上敏感值就会变成落盘点，
+    // 所以从一开始就按 0600 写。
+    await writeFile(scriptPath, script.text, { encoding: 'utf8', mode: 0o600 });
+
+    // 不要加 /s：它会让 cmd 按「整行只剩一层引号」的规则重新切词，
+    // 而这里的 start "title" 本身就要靠引号分区，加了反而容易解析错。
+    await spawnDetached(
+      process.env.ComSpec || 'cmd.exe',
+      ['/d', '/c', `start "icolink Login" cmd.exe /k "${scriptPath}"`],
+      { windowsHide: false, windowsVerbatimArguments: true },
+    );
+    return;
+  }
+
+  const script = buildLoginScript(spec, cwd).text;
+
+  // macOS：交给 Terminal.app，脚本里先切目录再跑，登录完窗口留着看结果。
+  if (process.platform === 'darwin') {
+    await spawnDetached('osascript', [
+      '-e', `tell application "Terminal" to do script ${JSON.stringify(script)}`,
+      '-e', 'tell application "Terminal" to activate',
+    ]);
+    return;
+  }
+
+  // Linux：没有统一入口，按常见终端依次尝试。
+  const candidates = [
+    ['x-terminal-emulator', ['-e', 'bash', '-lc', `${script}; exec bash`]],
+    ['gnome-terminal', ['--', 'bash', '-lc', `${script}; exec bash`]],
+    ['konsole', ['-e', 'bash', '-lc', `${script}; exec bash`]],
+    ['xterm', ['-e', 'bash', '-lc', `${script}; exec bash`]],
+  ];
+  for (const [command, args] of candidates) {
+    try {
+      await spawnDetached(command, args);
+      return;
+    } catch {
+      /* 换下一个终端 */
+    }
+  }
+  throw new HttpError(501, '没有找到可用的终端程序，请在手动终端里运行登录命令', 'no_terminal');
+}
+
+/**
+ * 启动本地服务。
+ * 绑定 127.0.0.1，端口默认由系统分配；令牌只在主进程内交给窗口，
+ * 通过 URL fragment 传递，既不打印也不落盘。
+ */
+export async function startServer({ core, token, port = 0, host = '127.0.0.1' }) {
+  let boundPort = port;
+  const rateBuckets = new Map();
+  let detectInflight = null;
+
+  const server = http.createServer((req, res) => {
+    const startedAt = Date.now();
+    handle(req, res).catch((error) => {
+      const status = error instanceof HttpError ? error.status : 500;
+      const message = error instanceof HttpError ? error.message : '服务内部错误';
+      if (!(error instanceof HttpError)) {
+        console.error('[icolink] 未处理异常：', error?.message || error);
+      }
+      if (!res.headersSent) {
+        // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
+        // 系统错误码（ENOENT/EACCES…），回给前端等于免费提供本机环境情报。
+        const code = error instanceof HttpError ? error.code : 'internal';
+        sendJson(res, status, { error: message, code });
+      } else res.end();
+    }).finally(() => {
+      const target = String(req.url || '/').split('?')[0];
+      console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
+    });
+  });
+
+  function checkRate(req) {
+    const key = req.socket.remoteAddress || 'local';
+    const now = Date.now();
+    const bucket = (rateBuckets.get(key) || []).filter((time) => now - time < RATE_WINDOW_MS);
+    if (bucket.length >= RATE_MAX_RUNS) {
+      throw new HttpError(429, '请求过于频繁，请稍后再试', 'rate_limited');
+    }
+    bucket.push(now);
+    rateBuckets.set(key, bucket);
+  }
+
+  function requireToken(req) {
+    const header = String(req.headers.authorization || '');
+    const match = /^Bearer\s+(.+)$/i.exec(header);
+    const provided = match ? match[1].trim() : String(req.headers['x-icolink-token'] || req.headers['x-conductor-token'] || '').trim();
+    if (!provided || !safeEqual(provided, token)) {
+      throw new HttpError(401, '缺少或无效的启动令牌', 'unauthorized');
+    }
+  }
+
+  async function handle(req, res) {
+    if (!hostAllowed(req.headers.host, boundPort)) {
+      throw new HttpError(403, '拒绝非本机 Host 的请求', 'bad_host');
+    }
+
+    const url = new URL(req.url || '/', `http://127.0.0.1:${boundPort}`);
+    const pathname = url.pathname;
+    const method = req.method || 'GET';
+
+    // 静态资源不需要令牌：页面本身不含任何数据，拿到令牌前它只会显示连接提示。
+    if (method === 'GET' && STATIC_FILES.has(pathname)) {
+      const [file, type] = STATIC_FILES.get(pathname);
+      const body = await readFile(path.join(PUBLIC_DIR, file));
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': type,
+        'Content-Length': body.length,
+      });
+      res.end(body);
+      return;
+    }
+
+    if (!pathname.startsWith('/api/')) {
+      throw new HttpError(404, '找不到该地址', 'not_found');
+    }
+
+    requireToken(req);
+
+    // health 也要令牌：否则本机任意进程都能靠它探出「icolink 正在这个端口上跑」，
+    // 为后续猜测和打击面筛选提供免费信号。它没有任何需要匿名可达的理由。
+    if (pathname === '/api/health' && method === 'GET') {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (method !== 'GET' && method !== 'HEAD' && !originAllowed(req.headers.origin, boundPort)) {
+      throw new HttpError(403, '拒绝跨站请求', 'bad_origin');
+    }
+
+    if (pathname === '/api/state' && method === 'GET') {
+      const settings = core.config.settings;
+      sendJson(res, 200, {
+        harnesses: (await core.config.listHarnessesAsync()).map(publicHarness),
+        settings,
+        secrets: core.config.secretsSummary(),
+        modes: MODES,
+        runs: core.store.list(40),
+        defaults: { cwd: settings.workspaceRoots[0] },
+        // 转译层是不是真的在听。它起不来时界面要能看出来，
+        // 否则用户只会看到「开关开着，CLI 还是走原来的地址」。
+        bridge: { running: Boolean(core.bridge?.running) },
+      });
+      return;
+    }
+
+    if (pathname === '/api/secrets' && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const key = typeof body.key === 'string' ? body.key : '';
+      const result = core.config.setSecret(key, typeof body.value === 'string' ? body.value : '');
+      if (!result) throw new HttpError(400, '不支持的密钥名', 'invalid_secret');
+      // 只回「是否已配置」，密钥本身不回传。
+      sendJson(res, 200, { secrets: core.config.secretsSummary() });
+      return;
+    }
+
+    if (pathname === '/api/detect' && method === 'POST') {
+      // 探测现在是并发异步的，不再独占事件循环，但也没必要让重复点击
+      // 叠加成一堆子进程。同一时刻只跑一次，后来者复用在跑的那次结果。
+      if (!detectInflight) {
+        detectInflight = (async () => {
+          await new Promise((resolve) => setImmediate(resolve));
+          clearDetectCache();
+          return (await core.config.listHarnessesAsync()).map(publicHarness);
+        })().finally(() => {
+          detectInflight = null;
+        });
+      }
+      sendJson(res, 200, { harnesses: await detectInflight });
+      return;
+    }
+
+    if (pathname === '/api/settings' && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const settings = core.config.updateSettings(body);
+      sendJson(res, 200, { settings });
+      return;
+    }
+
+    if (pathname === '/api/harnesses' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const harness = core.config.addCustom(body);
+      if (!harness) throw new HttpError(400, '名称与启动命令不能为空', 'invalid_harness');
+      sendJson(res, 201, { harness: publicHarness(core.config.findHarness(harness.id)) });
+      return;
+    }
+
+    const modelsMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/models$/.exec(pathname);
+    if (modelsMatch && method === 'GET') {
+      const harness = core.config.findHarness(modelsMatch[1]);
+      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      // 探测本身只跑 help / list / 一次 GET，但 codebuddy 的 help 要加载十几 MB
+      // 的 bundle，所以默认吃缓存（10 分钟）。?refresh=1 用于用户点「重新读取」时强制重跑。
+      // 密钥只进这一次请求头：模型清单接口普遍要鉴权，而它绝不能进日志。
+      const result = await listModels(harness, {
+        refresh: url.searchParams.get('refresh') === '1',
+        secrets: core.config.runtimeSecrets(harness) || {},
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    const loginMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/login$/.exec(pathname);
+    if (loginMatch && method === 'POST') {
+      const harness = core.config.findHarness(loginMatch[1]);
+      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      if (!harness.detected) throw new HttpError(400, '先安装并让 icolink 检测到这个 Harness', 'not_detected');
+      const cwd = core.config.settings.workspaceRoots[0] || process.cwd();
+      await openLoginTerminal(harness, cwd);
+      console.log(`[icolink] 打开登录终端 · ${harness.name}`);
+      sendJson(res, 200, { opened: true });
+      return;
+    }
+
+    const harnessMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})$/.exec(pathname);
+    if (harnessMatch && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const id = harnessMatch[1];
+      // 自定义 Harness 改的是配置本体，内置的只记一份覆盖项。
+      if (core.config.isCustom(id)) {
+        const updated = core.config.updateCustom(id, body);
+        if (!updated) throw new HttpError(400, '名称与启动命令不能为空', 'invalid_harness');
+        sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
+        return;
+      }
+      const override = core.config.updateOverride(id, body);
+      if (!override) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
+      return;
+    }
+    if (harnessMatch && method === 'DELETE') {
+      const removed = core.config.removeCustom(harnessMatch[1]);
+      if (!removed) throw new HttpError(404, '找不到这个自定义 Harness', 'harness_missing');
+      sendEmpty(res, 204);
+      return;
+    }
+
+    if (pathname === '/api/upload' && method === 'POST') {
+      // 落点必须由服务端按工作区白名单决定，不能让客户端指定任意目录：
+      // 这是整个应用里唯一「外部内容直接写盘」的入口。
+      // 完全访问打开时白名单松绑，但仍然只接受真实存在的目录（assertCwd 兜底）。
+      const roots = core.config.settings.workspaceRoots;
+      const result = await handleUpload(req, {
+        resolveCwd: (value) => assertCwd(value || roots[0] || process.cwd(), roots, {
+          fullAccess: core.config.settings.fullAccess === true,
+        }),
+      }).catch((error) => {
+        if (error?.code === 'too_large') {
+          throw new HttpError(413, '附件总量超过上限（64 MB）', 'upload_too_large');
+        }
+        if (error?.code === 'bad_content_type') {
+          throw new HttpError(415, '上传格式不正确', 'upload_bad_type');
+        }
+        if (error?.code === 'no_files') {
+          throw new HttpError(400, '没有收到任何文件', 'upload_empty');
+        }
+        throw error;
+      });
+      console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir}`);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    if (pathname === '/api/run' && method === 'POST') {
+      checkRate(req);
+      const body = await readJsonBody(req);
+      const run = await core.orchestrator.start({
+        prompt: body.prompt,
+        harnessIds: body.harnessIds,
+        mode: body.mode,
+        cwd: body.cwd,
+        rounds: body.rounds,
+        synthesize: body.synthesize,
+        synthesizerId: body.synthesizerId,
+        timeoutMs: body.timeoutMs,
+        // 本次协作用哪几个模型：{ harnessId: modelId }。优先级高于配置里的
+        // override.model，只影响这一次运行，不改用户已保存的设置。
+        models: body.models,
+      });
+      console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${shortPreview(run.prompt, 40)}`);
+      sendJson(res, 201, { run: publicRun(run) });
+      return;
+    }
+
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board)?$/.exec(pathname);
+    if (runMatch) {
+      const runId = runMatch[1];
+      const action = runMatch[2] || '';
+
+      if (action === '/stream' && method === 'GET') {
+        const run = core.store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/x-ndjson; charset=utf-8',
+          'X-Accel-Buffering': 'no',
+        });
+        res.flushHeaders?.();
+
+        let closed = false;
+        const send = (event) => {
+          if (closed) return;
+          try {
+            res.write(`${JSON.stringify(event)}\n`);
+          } catch {
+            closed = true;
+          }
+        };
+
+        send({ t: 'run', run: publicRun(run) });
+        if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) {
+          send({ t: 'end', run: publicRun(run) });
+          res.end();
+          return;
+        }
+
+        const unsubscribe = core.store.subscribe(runId, send);
+        const ping = setInterval(() => send({ t: 'ping' }), 15_000);
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          clearInterval(ping);
+          unsubscribe();
+        };
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        return;
+      }
+
+      if (action === '/cancel' && method === 'POST') {
+        const run = core.orchestrator.cancel(runId);
+        sendJson(res, 200, { run: publicRun(run) });
+        return;
+      }
+
+      if (action === '/board' && method === 'GET') {
+        const snapshot = core.board ? core.board.snapshot(runId) : null;
+        if (!snapshot) throw new HttpError(404, '这次运行没有黑板记录', 'board_missing');
+        sendJson(res, 200, { board: snapshot });
+        return;
+      }
+
+      if (!action && method === 'GET') {
+        const run = core.store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        const outputs = {};
+        for (const step of run.steps) outputs[step.id] = String(step.output || '').slice(0, 6000);
+        sendJson(res, 200, {
+          run: publicRun(run),
+          outputs,
+          synthesisOutput: run.synthesis ? String(run.synthesis.output || '').slice(0, 6000) : '',
+        });
+        return;
+      }
+    }
+
+    throw new HttpError(404, '找不到该接口', 'not_found');
+  }
+
+  await new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      const address = server.address();
+      if (address && typeof address === 'object') boundPort = address.port;
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+
+  const url = `http://127.0.0.1:${boundPort}/#t=${token}`;
+
+  // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
+  // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
+  // 首屏不必为「装没装 CLI」多等一次。
+  // 结果是同一个 in-flight promise，前端那次请求不会因此多跑一遍子进程。
+  core.config.listHarnessesAsync().catch(() => { /* 预热失败不影响服务；请求时还会再试 */ });
+
+  return {
+    server,
+    port: boundPort,
+    url,
+    // 转译层的监听要跟着 HTTP 服务一起收，否则关窗后还挂着一个端口。
+    async close() {
+      await Promise.all([
+        new Promise((resolve) => server.close(resolve)),
+        core.bridge?.close?.() ?? Promise.resolve(),
+      ]);
+    },
+  };
+}

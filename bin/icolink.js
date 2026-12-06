@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { fileURLToPath } from 'node:url';
+import { createCore } from '../src/core.js';
+import { startMcpServer } from '../src/mcp.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout']);
+
+const HELP = `icolink · 本地多 Harness 协作台
+
+用法
+  icolink app [--dev]                       以桌面应用方式启动（默认）
+  icolink list [--json]                     列出本机 Harness 及安装状态
+  icolink run "<指令>" --with claude,codex  直接用命令行发起一次协作
+                        [--mode broadcast|roundtable|relay|lead]
+                        [--cwd .] [--rounds 4] [--timeout 600]
+                        [--no-synthesize]
+  icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
+
+选项
+  --dev       打开开发者工具，保留默认菜单
+  --json      机器可读输出
+`;
+
+function parseArgs(argv) {
+  const flags = {};
+  const rest = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (!arg.startsWith('--')) {
+      rest.push(arg);
+      continue;
+    }
+    const body = arg.slice(2);
+    const eq = body.indexOf('=');
+    if (eq !== -1) {
+      flags[body.slice(0, eq)] = body.slice(eq + 1);
+      continue;
+    }
+    if (VALUE_FLAGS.has(body) && argv[index + 1] && !argv[index + 1].startsWith('--')) {
+      flags[body] = argv[index + 1];
+      index += 1;
+      continue;
+    }
+    flags[body] = true;
+  }
+  return { flags, rest };
+}
+
+function displayWidth(value) {
+  let width = 0;
+  for (const char of String(value || '')) {
+    width += /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60]/.test(char) ? 2 : 1;
+  }
+  return width;
+}
+
+function pad(value, width) {
+  const text = String(value || '');
+  const current = displayWidth(text);
+  return current >= width ? text : text + ' '.repeat(width - current);
+}
+
+/**
+ * 桌面应用入口。electron.exe 是 GUI 子系统程序，从快捷方式拉起不会闪控制台，
+ * 这里只负责把它从 npm 安装的位置找出来并送进项目根目录。
+ */
+function resolveElectron() {
+  const relative = {
+    win32: ['electron.exe'],
+    darwin: ['Electron.app', 'Contents', 'MacOS', 'Electron'],
+    linux: ['electron'],
+  }[process.platform] || ['electron'];
+  const binary = path.join(ROOT, 'node_modules', 'electron', 'dist', ...relative);
+  return existsSync(binary) ? binary : null;
+}
+
+function commandApp(argv) {
+  const { flags } = parseArgs(argv);
+  const binary = resolveElectron();
+  if (!binary) {
+    console.error('还没装桌面运行时。先在项目目录执行：npm install');
+    process.exitCode = 1;
+    return;
+  }
+  const args = [ROOT];
+  if (flags.dev) args.push('--dev');
+  // 从 Electron 的 node 模式里再拉起 GUI，会被这个开关带成纯 Node；NODE_OPTIONS
+  // 里的 shim 同理只对 Node 有意义。两者都清掉再启动。
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  const child = spawn(binary, args, { detached: true, stdio: 'ignore', windowsHide: false, env });
+  child.unref();
+  console.log('  已启动 icolink 桌面应用。');
+}
+
+async function commandList(argv) {
+  const { flags } = parseArgs(argv);
+  const core = createCore();
+  const list = core.config.listHarnesses();
+  if (flags.json) {
+    console.log(JSON.stringify(list.map((item) => ({
+      id: item.id,
+      name: item.name,
+      command: item.command,
+      detected: item.detected,
+      version: item.version,
+      authStatus: item.authStatus || 'none',
+      note: item.note,
+    })), null, 2));
+    return;
+  }
+  console.log('');
+  for (const item of list) {
+    const mark = item.detected ? (item.probeOk === false ? '!' : '✓') : '·';
+    const version = !item.detected
+      ? '未安装'
+      : (item.probeOk === false ? `自检失败：${item.version || '--version 未通过'}` : (item.version || '已安装'));
+    const auth = item.authStatus === 'missing'
+      ? ' ⚠ 缺少凭据'
+      : (item.authStatus === 'unknown' ? ' ⚠ 需登录' : '');
+    console.log(`  ${mark} ${pad(item.name, 18)} ${pad(item.id, 12)} ${version}${auth}`);
+  }
+  console.log('');
+  console.log('  只列出本机已安装的才可用；未安装的在左栏点开详情，把启动命令改成绝对路径。');
+  console.log('  缺凭据的 Harness 能启动但会被模型服务拒绝，按提示补齐后再用。');
+  console.log('');
+}
+
+async function commandRun(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const prompt = rest[0];
+  if (!prompt) {
+    console.error('缺少指令。示例：icolink run "梳理这个模块的耦合点" --with claude,codex');
+    process.exitCode = 1;
+    return;
+  }
+  const ids = String(flags.with || '').split(',').map((item) => item.trim()).filter(Boolean);
+  if (!ids.length) {
+    console.error('缺少 --with，例如 --with claude,codex。先用 icolink list 查看可用项。');
+    process.exitCode = 1;
+    return;
+  }
+
+  const core = createCore();
+  const run = await core.orchestrator.start({
+    prompt,
+    harnessIds: ids,
+    mode: flags.mode || 'broadcast',
+    cwd: flags.cwd || process.cwd(),
+    rounds: flags.rounds,
+    synthesize: flags['no-synthesize'] ? false : true,
+    timeoutMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined,
+  });
+
+  console.log(`  运行 ${run.id} · ${run.mode} · ${run.harnessIds.join(', ')}`);
+  const labels = new Map();
+  core.store.subscribe(run.id, (event) => {
+    if (event.t !== 'run' || !event.run) return;
+    for (const step of event.run.steps) {
+      const key = `${step.id}`;
+      const round = Number(step.round) > 1 ? ` · 第 ${step.round} 轮` : '';
+      const line = `${step.name} · ${step.label || step.role}${round}`;
+      if (labels.get(key) !== step.status) {
+        labels.set(key, step.status);
+        console.log(`  ${line} → ${step.status}`);
+      }
+    }
+  });
+
+  const deadline = Date.now() + (flags.timeout ? Number(flags.timeout) * 1000 : 1_800_000);
+  let final = core.store.get(run.id);
+  while (Date.now() < deadline && final && !['done', 'partial', 'failed', 'cancelled'].includes(final.status)) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    final = core.store.get(run.id);
+  }
+
+  console.log('');
+  console.log(`  状态 ${final.status}${final.note ? ` · ${final.note}` : ''}`);
+  for (const step of final.steps) {
+    console.log('');
+    console.log(`--- ${step.name} · ${step.status}${step.error ? ` · ${step.error}` : ''} ---`);
+    console.log(String(step.output || '（无输出）').slice(0, 20000));
+  }
+  if (final.synthesis) {
+    console.log('');
+    console.log(`=== 汇总 · ${final.synthesis.name} · ${final.synthesis.status} ===`);
+    console.log(String(final.synthesis.output || '（无汇总）').slice(0, 20000));
+  }
+  core.store.persist();
+}
+
+async function main() {
+  const [command = 'app', ...argv] = process.argv.slice(2);
+  if (command === 'help' || command === '--help' || command === '-h') {
+    console.log(HELP);
+    return;
+  }
+  if (command === 'app') return commandApp(argv);
+  if (command === 'list') return commandList(argv);
+  if (command === 'run') return commandRun(argv);
+  if (command === 'mcp') return startMcpServer({ core: createCore() });
+  console.log(HELP);
+  process.exitCode = 1;
+}
+
+main().catch((error) => {
+  console.error(`启动失败：${error?.message || error}`);
+  process.exitCode = 1;
+});

@@ -1,0 +1,148 @@
+/* 安装布局与权限模式的回归测试。
+ *
+ * 这两件事都属于「装完之后什么都没报错，但功能就是不工作」的类型：
+ *   - 版本化布局改了目录层级，entry 拼不出来只会在跑的时候报 MODULE_NOT_FOUND，
+ *     界面上仍显示「已安装」；
+ *   - 权限模式换错，AI 就只能在工作目录里打转，输出里一句「Access is denied」
+ *     容易被当成模型自己不肯干。
+ * 所以这里把路径解析和参数替换分别钉住。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { applyPermission, inspectHarness, runAsNodeEnv } from '../src/registry.js';
+
+/** 造一棵假的安装树；relFile 为相对安装根的入口文件路径。 */
+function fakeInstall(relFile) {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-inst-'));
+  const entry = path.join(root, ...relFile.split('/'));
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, '#!/usr/bin/env node\n', 'utf8');
+  return { root, entry, done: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+/** 探针参数刻意不含 {entry}：这里只验证路径解析，不想真的去执行假入口。 */
+function presetFor(root) {
+  return {
+    id: 'tmp',
+    command: process.execPath,
+    installRoots: [root],
+    entryCandidates: ['resources/cli/bin/tool'],
+    args: ['{entry}', '--version'],
+    probeArgs: ['--version'],
+  };
+}
+
+test('平铺布局仍然能命中（老安装不能被版本化改造带坏）', () => {
+  const { root, entry, done } = fakeInstall('resources/cli/bin/tool');
+  try {
+    const result = inspectHarness(presetFor(root));
+    assert.equal(result.detectedByInstall, true);
+    assert.equal(result.resolvedEntry, entry);
+    assert.equal(result.resolvedRoot, root);
+  } finally {
+    done();
+  }
+});
+
+test('版本化布局能在 versions/<版本>/ 下找到入口', () => {
+  const { root, entry, done } = fakeInstall('versions/5.12.3/resources/cli/bin/tool');
+  try {
+    const result = inspectHarness(presetFor(root));
+    assert.equal(result.detectedByInstall, true);
+    assert.equal(result.resolvedEntry, entry);
+    // resolvedRoot 要指向版本目录本身，否则 {root}/xxx 这类模板照样拼错。
+    assert.equal(result.resolvedRoot, path.join(root, 'versions', '5.12.3'));
+  } finally {
+    done();
+  }
+});
+
+test('多个版本并存时取版本号最大的那个，不按目录列表顺序', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-inst-'));
+  try {
+    // 先建 5.9.2 再建 5.12.3：目录顺序等于创建顺序，
+    // 按 readdir 原样取会选到 5.9.2，正是要防的那类错。
+    for (const ver of ['5.9.2', '5.12.3']) {
+      const entry = path.join(root, 'versions', ver, 'resources/cli/bin/tool');
+      mkdirSync(path.dirname(entry), { recursive: true });
+      writeFileSync(entry, '#!/usr/bin/env node\n', 'utf8');
+    }
+    const result = inspectHarness(presetFor(root));
+    assert.equal(result.detectedByInstall, true);
+    assert.equal(result.resolvedRoot, path.join(root, 'versions', '5.12.3'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('两个位置都没有时如实报告未安装，不编一个路径出来', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-inst-'));
+  try {
+    const result = inspectHarness(presetFor(root));
+    assert.equal(result.detectedByInstall, false);
+    assert.equal(result.resolvedEntry, undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const SPEC = { flag: '--permission-mode', safe: 'acceptEdits', full: 'bypassPermissions' };
+const ARGS = ['x', '-p', '{prompt}', '--permission-mode', 'acceptEdits'];
+
+test('完全访问关着时参数就是预设原值', () => {
+  assert.deepEqual(applyPermission(ARGS, SPEC, false), ARGS);
+});
+
+test('完全访问打开时换成 bypassPermissions', () => {
+  const out = applyPermission(ARGS, SPEC, true);
+  assert.equal(out[out.indexOf('--permission-mode') + 1], 'bypassPermissions');
+  // 其余参数一位都不能动，否则会把 {prompt} 之类的位置挤错。
+  assert.equal(out.length, ARGS.length);
+  assert.equal(out[1], '-p');
+  assert.equal(out[2], '{prompt}');
+});
+
+test('参数里没有权限开关时：关着不动，开着补回去', () => {
+  const bare = ['x', '-p', '{prompt}'];
+  assert.deepEqual(applyPermission(bare, SPEC, false), bare);
+  const filled = applyPermission(bare, SPEC, true);
+  // 补在 {prompt} 之前而不是末尾：dsh 那类 `headless <flags> <task…>` 的命令行
+  // 里，任务之后的开关会被当成任务文本，权限等于没开。
+  assert.deepEqual(filled, ['x', '-p', '--permission-mode', 'bypassPermissions', '{prompt}']);
+});
+
+test('不传 spec 时原样返回，不能因为缺声明就崩掉', () => {
+  assert.deepEqual(applyPermission(ARGS, null, true), ARGS);
+});
+
+/* 读模型清单曾经漏掉 ELECTRON_RUN_AS_NODE：自检和跑任务都记得加，只有它忘了。
+   打包后命令就是 icolink.exe 本体，不加这个开关只会拉起第二个实例、输出空白，
+   界面上一直显示「没读到模型清单」。这条把补丁的适用条件钉死。 */
+
+const WIN_RUNTIME = { electron: true, execPath: 'C://Apps//icolink//icolink.exe', isWin: true };
+
+test('Electron 下用宿主本体当命令：必须显式进 node 模式', () => {
+  const env = runAsNodeEnv('C://Apps//icolink//icolink.exe', {}, WIN_RUNTIME);
+  assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
+});
+
+test('Windows 路径大小写不同也算同一个可执行文件', () => {
+  const env = runAsNodeEnv('c://apps//ICOLINK//icolink.EXE', {}, WIN_RUNTIME);
+  assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
+});
+
+test('换成真正的 CLI 或纯 node 运行时：不要乱塞这个变量', () => {
+  assert.equal(runAsNodeEnv('codebuddy', {}, WIN_RUNTIME).ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(runAsNodeEnv('C://Apps//icolink//icolink.exe', {}, { ...WIN_RUNTIME, electron: false }).ELECTRON_RUN_AS_NODE, undefined);
+});
+
+test('原有环境变量要原样带走，不能被补丁覆盖掉', () => {
+  const env = runAsNodeEnv('C://Apps//icolink//icolink.exe', { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }, WIN_RUNTIME);
+  assert.equal(env.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1');
+  assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
+});

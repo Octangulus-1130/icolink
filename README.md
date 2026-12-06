@@ -1,0 +1,394 @@
+# icolink · 本地多 Harness 协作台
+
+把本机已经装好的多个 Agent CLI（Claude Code、Codex、Gemini、Cursor Agent、Qwen、Ollama、Aider、Copilot…）当成一支队伍来用：在一个窗口里勾选谁参与，写一条指令，同时下发，各自作答，最后汇成一份。
+
+零运行时依赖：业务代码只用 Node 标准库。唯一的第三方依赖是桌面外壳 Electron，它只负责开窗口，不参与任何推理。所有推理都发生在你本机已有的 CLI 里，icolink 自己不发任何网络请求。
+
+![icolink 主界面](docs/main.png)
+
+---
+
+## 快速开始
+
+要求 Node ≥ 20.11（`node -v` 确认）。首次运行先装桌面外壳：
+
+```bash
+cd icolink
+npm install
+npm start            # 等同 electron .
+```
+
+> 如果 `npm install` 卡在 Electron 二进制下载（国内常见），换镜像再来：
+>
+> ```bash
+> npm config set registry https://registry.npmmirror.com
+> set ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+> npm install
+> ```
+
+之后日常直接双击桌面上的 **icolink** 图标，或项目里的 `start.cmd`。窗口里跑完一次协作，关掉窗口进程就结束——没有常驻后台，也不占用固定端口。
+
+命令行入口仍然保留：
+
+```bash
+node bin/icolink.js list     # 本机检测到哪些 Harness，是否可用
+node bin/icolink.js run "梳理这个模块的耦合点" --with claude,codex --mode broadcast
+node bin/icolink.js mcp      # 以 MCP server 方式启动，供其他 Agent 调用
+```
+
+icolink 只有桌面一种形态：界面由 Electron 窗口加载本地服务渲染，服务只监听 `127.0.0.1` 上的一个临时端口，关窗即释放。没有网页版，也没有可用的固定地址。
+
+### 装成一份可以双击、也能拷走的目录
+
+```bash
+npm run build        # 打包 + 重写桌面快捷方式（改完源码就用这条）
+npm run package      # 只装到 %LOCALAPPDATA%\Programs\icolink
+npm run package -- --out D:\Apps\icolink    # 换落点
+npm run doctor       # 只读检查：桌面跑的是不是当前源码
+```
+
+会把 Electron 运行时和应用文件装到一起并重命名为 `icolink.exe`。整个目录可以拷到别的机器上用，目标机不需要装 Node。
+
+**改完 `src/` 或 `public/` 之后必须重跑 `npm run build`。** 桌面快捷方式加载的是安装目录里的那份副本，源码改动不会自动过去。漏了这一步的表现不是报错，而是「新功能在界面上找不到」——已经踩过一次：源码改到 02:38，安装目录还停在 18:35，`完全权限开关` 在源码里躺了四个小时没被看见。
+
+`npm run doctor` 就是用来回答「我改的东西进去了没有」的。它比对源码与安装目录的**内容指纹**——不是时间戳，`cpSync` 会把时间戳一起带过去，`touch` 一下也会让它变，两个方向都会给出错误结论。不一致时它会列出具体哪几个文件没进到产物里，并以非零码退出。
+
+**默认落点在用户目录，不在项目里**——原因见下面「桌面快捷方式」一节：工作区这棵树受宿主的进程创建策略管制，装在这里的 exe 双击起不来。脚本会拒绝把成品装进项目目录，也会拒绝清空一个「不是它自己装出来的」目录（防止 `--out` 指错时把别的东西删掉）。
+
+## 四种协作模式
+
+| 模式 | 行为 | 适合 |
+|---|---|---|
+| **广播** broadcast | 同一指令并发给所有人，各自独立作答，可选汇总并指定由谁收口 | 想要多个独立视角 |
+| **接力** relay | 按侧栏顺序依次传递，后一棒读到前一棒的产出，最后一棒即成品 | 任务有先后依赖 |
+| **圆桌** roundtable | 每人先答一轮，之后每轮逐点回应别人上一轮的发言、补遗漏，最后写 `[共识]` 或 `[待议]`；全员 `[共识]` 就提前结束，可设 1–12 轮（默认 4） | 需要互相挑错、收敛共识 |
+| **主管** lead | 第一位当主管，把任务拆成子任务派给其余人，最后统一汇总；拆解失败会自动退化成广播 | 任务大、需要分工 |
+
+> 早先单列过一个「讨论」模式 `discuss`，行为与圆桌几乎一致，已并入圆桌。传 `--mode discuss` 仍可用，会自动归一化为 `roundtable`。
+
+## 共享黑板
+
+参与协作的 Agent 之间靠一块黑板交换中间结果：
+
+- 每个 Agent 一登记就拿到自己那份文件的路径，以及同场其他人的文件路径；
+- 输出边产生边落盘（180ms 批量），**同一轮里并行的人也能读到别人已经写下的部分**，不必等整轮结束；
+- 结构化输出（如 `stream-json`）会把 subagent 的产出单独标记，一并进黑板；
+- `board.md` 是整场对话的合并稿，随时可读；
+- 界面右上角「黑板」可实时看每个人写到哪，也能回看已归档的运行。
+
+目录在 `~/.icolink/board/<runId>/`，只保留最近 20 次。Agent 侧也可以用 MCP 的 `icolink_board_read` 主动读取别人的产出。
+
+
+## Harness 从哪来
+
+启动时自动探测本机已安装的 CLI，**左栏只列探测到的（以及你自定义的）**；没装的不占地方，列表下方留一行「另有 N 个未安装 · 显示」，点开才展开，再点收起。
+
+**点左栏的名字（不是勾选框）打开详情**，可以改启动命令、参数、超时、模型名与接口地址，也能补凭据或打开登录终端。勾选框只管「这一轮要不要它参与」。
+
+模型名和接口地址不是每个 CLI 都吃，两项各按预设核对过的开关来：Claude Code 写 `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，WorkBuddy 写 `CODEBUDDY_BASE_URL` / `CODEBUDDY_MODEL`，DSH 只认 `DEEPSEEK_BASE_URL`，模型则走 `--patch`（见「模型怎么选」）。接口地址框只在有开关时才出现；模型框恒出现——一个连名字都读不到的 Harness，也一定有个地方能告诉它用哪个模型，找不到就不是「不支持」，是没找。
+
+探测（`where` + 每个 CLI 一次的 `--version`）是并发异步跑的，结果缓存 5 分钟，服务起来就开始预热。早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
+
+**接口地址下面那个「协议转译」勾选框**是给网关两副面孔不一致时用的。有些网关的 Anthropic 接口只回思考块、不出正文，同一个网关的 OpenAI 接口却是正常的（西湖网关就是这样：`/v1/messages` 只有 `Qwen_claude` 会说话，`/v1/chat/completions` 全都正常）。勾上之后，icolink 起一个只监听 `127.0.0.1` 的转换层：CLI 仍然说 Anthropic Messages，请求先到本机翻成 OpenAI 格式，再发往你填的那个接口地址。模型、密钥、CLI 自己的配置都不用动，接口地址仍然是「真实网关」的语义。这个开关只在说 Anthropic 协议、且有地址开关的 Harness 上出现（Claude Code、DSH）。
+
+参数模板**一行一个**，不会被空格切分——DSH 的入口路径里就有空格，WorkBuddy 还带一个空参数（那一行写 `""`）。`{root}` / `{entry}` 这类占位符会按本机安装位置自动填充，页面上编辑的始终是带占位符的原件，保存不会把绝对路径固化进配置。改坏了可以点「恢复默认」清掉命令与参数的覆盖。
+
+内置 9 个常见 CLI 预设，外加两个桌面端：
+
+- **WorkBuddy** —— 复用 WorkBuddy 自带的 `codebuddy` CLI，走 `stream-json`，能看到它派发的 subagent 输出。首次使用需要在终端里登录一次，详情页有「打开登录终端」。
+- **DeepSeek Harness** —— 直接调用其内置 Node 入口（`ELECTRON_RUN_AS_NODE=1`），需要 `DEEPSEEK_API_KEY`，在它的详情页里填，也可以放环境变量。
+
+状态含义：
+
+- **未安装**：PATH 里找不到命令，或命令只是个占位 shim、跑起来只提示本体没装。
+- **已登录 / 待登录**：账号授权型（OAuth、设备码）。只看本地有没有留下凭据文件，找不到时显示「待登录」，不阻断运行。
+- **缺凭据**：声明了必需的环境变量但没配。可以在详情页补，只写进本机 0600 的配置文件。
+- **自检失败**：命令能起，但 `--version` 没跑通。
+
+自定义 Harness 的入口在左栏 Harness 标题右侧的 **+**：填名称、启动命令、参数模板（指令用 `{prompt}` 占位）即可，添加后同样点名字进去细调。
+
+> 未登录、缺凭据时，不少 CLI 仍以退出码 0 结束，只在输出里留一句提示。这种「假成功」会被识别成失败，并在卡片上写明原因，不会污染结论和汇总。
+
+## 安全模型
+
+这是本地单用户应用，威胁模型是「本机其他进程，以及浏览器里被诱导的恶意页面」。
+
+- **令牌**：`randomBytes(24)` 生成，只在本进程内经 `loadURL` 的 URL fragment 交给渲染进程——不打印、不落盘、不进任何子进程的命令行。比较前两侧先做 SHA-256 再定长比对。所有接口（含 `/api/health`）都要令牌。
+- **只在本机开一个临时端口**：桌面应用启动时由系统分配空闲端口，只监听 `127.0.0.1`，关窗即释放；不再有固定端口，也没有浏览器把地址留在历史记录里。
+- **渲染进程没有 Node**：`contextIsolation` + `sandbox` + 无 `nodeIntegration`，preload 只暴露「最小化 / 最大化 / 关闭」四个动作，不暴露 `ipcRenderer`；新窗口、外部导航、`webview`、权限请求一律拒绝。
+- **不执行用户指令**：指令永远不会拼进命令行。Windows 的 `.cmd`/`.bat` 无法被 Node 直接 spawn，只能经 `cmd.exe`，此时指令强制走 stdin，命令行里只剩配置文件中的静态参数（且静态参数会被校验，含引号、换行或 `%` 直接拒绝）。
+- **永远 `shell: false`**：原生 exe 直接 argv 传参，没有 shell 解析。
+- **工作目录白名单**：默认只放行启动服务时所在的目录，`realpathSync` 解析后再比对，防符号链接绕过；文件系统根、用户主目录及其祖先、系统目录（`Windows`/`Program Files`/`ProgramData`）一律不允许写进白名单。
+- **防 DNS rebinding**：校验 `Host`；**防 CSRF**：非 GET 请求校验 `Origin`。
+- **子进程不继承令牌**：`ICOLINK_TOKEN` / `ICOLINK_AUTH_TOKEN`（以及旧名 `CONDUCTOR_*`）都从环境变量里删掉再 spawn。
+- **输出脱敏**：流式按行扫描，私钥块整段吞掉，日志里不出现凭据。
+- **凭据只进不出**：模型密钥只接受预设声明过的变量名（避免配置文件变成任意环境变量注入点），值去空白、截断到 200 字符、禁 NUL 与换行，写进 0600 的配置文件；接口只回「是否已配置」，不回传原值，也不进日志。
+- **密钥只在执行那一刻落地**：启动子进程时按 `auth.envKeys` 逐个注入环境，且只注入这一个进程；不会写进 `publicHarness`、不会进登录终端脚本、不会出现在任何请求响应里。
+- **自定义接口地址只做格式校验**：必须是 `http` / `https` 绝对地址，拒收引号、反斜杠、空白与 userinfo（`user:pass@` 这种写法）；不做联网探测。它只进子进程的环境变量，永远不拼进命令行。
+- **协议转译层只听回环、只去一个地方**：`127.0.0.1` 随机端口，路径带一次性 128 位令牌（没有令牌连路由都不匹配）；上游地址只取自该 Harness 保存的那一个接口地址，`redirect: 'error'` 不跟随跳转，避免变成任意 SSRF 跳板；不存密钥，调用方带来的凭据转发完即止；只做形状转换，不执行工具、不落盘。
+- **黑板路径**：运行 id 走白名单正则，文件名剥掉路径字符，读取时再拒绝任何带 `..` 或斜杠的写法，清理只删本应用命名的目录。
+- **资源上限**：单步输出 2 MB、可配超时、全局并发信号量、每分钟 20 次运行。
+
+安全审查用 wrasse 跑：
+
+```bash
+py -3.14 -m wrasse audit . --mode standard --focus all --include-tests --format json
+```
+
+当前结果：25 个文件，0 findings（critical/high/medium/low 均为 0）。
+
+静态扫描覆盖不到的运行时行为（命令拼接、进程树回收、取消链路）已单独复核。
+
+## 完全访问
+
+指令台底部那个「完全访问」勾选框，是唯一能突破工作区边界的开关。默认关闭。
+
+它同时松开两道闸，缺一道都不够：
+
+1. **工作目录白名单**（`assertCwd`）：关着时 `cwd` 必须是 `workspaceRoots` 里某个目录的子目录；打开后只要求目录真实存在，可以把任意目录当工作目录。
+2. **CLI 权限模式**：关着时 WorkBuddy 用 `--permission-mode acceptEdits`（只改工作目录内，越界要确认）；打开后换成 `bypassPermissions`。`-p` 是非交互模式，没有可应答的终端，所以 `acceptEdits` 下越界写文件等于直接失败——这正是「AI 说自己写不进去」的成因。
+
+两件都放开，才等于界面上那个勾选框的字面意思。
+
+各家的开关不一样，值都在预设的 `permission` 里声明：WorkBuddy 是 `--permission-mode acceptEdits / bypassPermissions`，
+dsh 是 `--permission-mode workspace-write / danger-full-access`，codex 是 `--sandbox`。
+
+dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task>`，**任务文本是位置参数**。
+如果把 `--permission-mode` 追加到参数末尾，它会被当成任务内容的一部分——权限一点没变，
+而界面上那个勾明明是打开的。所以 `applyPermission()` 在 flag 缺失时会插在 `{prompt}` **之前**，
+不是 `push` 到末尾。「开了完全访问还是写不出去」就是这么来的。
+
+它**不会**被写进 `config.json` 的 `overrides`：开关只影响「这一次怎么跑」，关掉就回到最保守的档位，不会把你手写过的参数改掉。
+
+系统目录（`C:\Windows`、`Program Files`、`ProgramData`）即使打开这个开关也不建议当工作目录——不是拦你，是那些地方写下去通常也跑不起来。
+
+## 数据落在哪
+
+- 配置：`~/.icolink/config.json`（权限 0600，含模型凭据）
+- 会话：`~/.icolink/sessions.json`（保留最近 40 次，单步落盘截断到 6000 字符）
+- 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
+- 窗口：`~/.icolink/window.json`（位置、大小、是否最大化）
+- 可用 `ICOLINK_HOME` 改目录（老脚本里的 `CONDUCTOR_HOME` 仍然认）
+
+界面本地只存 UI 偏好（令牌、侧栏折叠、上次选的工作目录），不存任何输出内容。
+
+## MCP 集成
+
+`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露四个工具：
+
+- `icolink_list_harnesses` — 列出可用 Harness 与状态
+- `icolink_dispatch` — 下发任务（可指定模式、参与者、轮数、是否汇总）
+- `icolink_get_run` — 取回某次运行的产出
+- `icolink_board_read` — 读共享黑板里某个参与者的产出（协作中互看用）
+
+把它注册到你常用的 Agent 客户端里，就能让别的 Agent 反过来调度这台机器上的其他 Agent。
+
+## 界面
+
+原生 HTML/CSS/JS，无构建步骤，无外部字体与 CDN。窗口本身是 Electron 的无边框窗口，标题栏由界面自绘：左上角品牌区与整条工具栏都是拖动区，「最小化 / 最大化 / 关闭」在最右侧，配色跟随系统。
+
+- 中英双语：设置里的「界面语言」切换，切换后整页重载，正在跑的协作会自动接回
+- 明暗两套外观：可选跟随系统／浅色／深色，正文对比度 ≥ 4.5:1
+- 唯一的动效是输出中的扫描条，`prefers-reduced-motion` 下自动关闭
+- `prefers-contrast: more` 下加深分隔线
+- 键盘：`Enter` 发送，`Shift + Enter` 换行（`Ctrl/Cmd + Enter` 仍然可用，老习惯不用改），`Cmd/Ctrl + B` 折叠侧栏，`Cmd/Ctrl + K` 聚焦指令框
+- 被其他窗口遮住时不降频：协作在后台跑，切回来就是最新进度
+- ≤900px 时侧栏变成浮层并默认收起，点遮罩关闭
+
+### 设置里有什么
+
+只放「整体调控」，跟单个 Harness 有关的都收在它自己的详情页里。
+
+| 分组 | 项目 | 说明 |
+|---|---|---|
+| 通用 | 界面语言 | 简体中文 / English，写在配置里，换设备也一致 |
+| | 主题 | 跟随系统 / 浅色 / 深色。`<head>` 里有个几行的 `theme.js` 先落主题，深色用户不会看到一帧白屏 |
+| | 最近记录条数 | 4–40，左栏「最近」显示多少条；后端固定保留 40 条 |
+| | 新会话默认 | 「结束后汇总」的初始勾选状态 |
+| 运行时 | 同时运行上限 | 1–12，同时跑几个 Harness |
+| | 默认单步超时（秒） | 兜底值：某个 Harness 在详情页里没单独配过超时，才用它 |
+
+模型凭据、模型名、接口地址、登录状态、启动命令与参数模板都在 **点左栏 Harness 名字** 打开的详情页里；工作目录只在指令台的文件夹按钮里改。左栏「最近」的高度按窗口高度自适应（约 168–360px），条数由上面的设置决定。
+
+「最近」那一列写的是**这条会话在问什么**，不是把你打的第一句原样贴上去。规则分三层：
+
+1. **多条目指令报件数**：`1. … 2. … 3. …` 压成「附件和文件夹整合 等 3 项」，
+   只报第一件事、再报一共几件——把第一件截断，读起来仍然是半句话。
+2. **长句挑主句**：分句打分，跳过「用三句话解释一下」这类元话语和「能读到这份文件吗」
+   这类问句，选含动词、长度像标题的那一句。
+3. **压掉修饰**：方位（「在桌面上」）、时间（「现在」）、指示代词（「同一个」）、
+   长路径（只留文件名）、程度补语（「差异很大」）都不进标题，最后按 14 字截断，
+   且不停在「的 / 成 / 很」这种接不下去的字上。
+
+所以「用三句话解释一下：为什么同一个模型在不同任务上表现差异很大」会变成
+「模型在不同任务上表现差异」，「请帮我看看这个报错是怎么回事，顺便看看日志」
+会变成「报错是怎么回事」。原始指令在开会话时已经存进 `sessions.json`，
+标题只是它的摘要，规则改了下次读取就跟着变，不需要数据迁移。
+
+详情页里「启动命令 / 参数模板 / 指令传入方式 / 超时」四类折叠在 **高级选项** 里：
+它们只在「换了个 CLI、要告诉 icolink 怎么调用它」时才用得上，绝大多数人一辈子不用展开，
+但展开之前页面已经被它们撑得很长、把上面的状态和模型挤到了屏幕外。
+
+### 谁来做汇总
+
+指令台那一行有个 **汇总者** 下拉。留空＝自动（第一个真正发过言的参与者），也可以点名某一位。
+点名只是「优先」：被点名的那位这一轮跑空（限流、超时、工具全关）时，服务端仍会按名单顺序
+换下一个人接手，否则前面几轮的成果会跟着一起作废。
+
+### 超时怎么算
+
+一次调用的上限取三层里**最具体**的那一层：
+
+1. 本次运行显式指定的（API / MCP 的 `timeoutMs`，界面上没暴露这一项）
+2. 这个 Harness 在自己详情页里配的
+3. 设置里的「默认单步超时」
+
+以前这里是「取两者更小的那个」，而第 1 层没指定时会代入全局默认的 300 秒，
+于是每个预设里那 600 秒从来没生效过：模型慢一点就在第 300 秒被砍，界面上永远写着
+「超时（300 秒）」，详情页里却明明填着 600。**取最小值听起来更安全，实际是把更具体的
+配置悄悄作废**，改哪个数字都不对。
+
+超时的报错现在区分两种情况，因为该做的事完全不同：
+
+- `全程没有任何输出`：进程一直活着但一个字节都没吐，多半卡在模型侧或网络上
+- `已产出 N 字，最后 M 秒没有新内容`：说了一半才停，往往是这一步真的需要更长时间
+
+## 模型怎么选
+
+模型只在 **点左栏 Harness 名字** 打开的详情页里选，位置在「模型与接口」。不让人手打名字：
+能读到清单就给下拉框，读不到才退到「自定义模型名…」让用户填。
+
+清单一律从 CLI 自己身上读，不在代码里抄一份静态表——静态表一定会随版本升级而过期，
+然后把人引到一个根本调不通的名字上。各家方式不同，按预设里声明的 `modelsFrom` 走：
+
+- WorkBuddy / codebuddy：解析 `--help` 里 `--model` 的 `Currently supported: (…)` 段
+- Ollama：`ollama list` 的表
+- dsh：没有可查询的命令，但它配了网关地址，于是直接请求 `$DEEPSEEK_BASE_URL/models`
+  （网关返回 OpenAI 兼容的 `{data:[{id}]}`）
+- 其余 CLI 没有可查询的接口，界面就退回手填
+
+读到的清单缓存 10 分钟，装完新模型可以点「重新读取」。
+
+读清单这一步和跑任务是同一种子进程，所以同样要过 `runAsNodeEnv()`：打包后
+`process.execPath` 是 icolink.exe 本身，不显式给 `ELECTRON_RUN_AS_NODE=1`，
+启动会被单实例锁接走、子进程静默退出——自检和跑任务都记得这一条，只有读清单漏了，
+表现就是详情页永远显示「没读到模型清单」。读失败时界面会把原因带出来
+（超时 / 命令没输出 / 接口不是清单），保存过的模型名如果不在清单里，也会标成
+「当前值，不在清单里」，而不是假装它有效。
+
+**没有模型名开关的 Harness 怎么设。** dsh 不接受 `--model`，也没有模型名环境变量，
+它从自己的配置文件里读「默认用哪个」。icolink 的做法是生成一个只含一行配置的 patch 文件，
+用 dsh 自己的 `--patch` 传进去：
+
+```yaml
+- id: agent-default-model
+  config:
+    provider: deepseek-official   # 必须同时给 provider
+    model: Qwen_claude
+```
+
+三个坑都踩过，写在这里省得再踩：
+
+1. `--patch` 是**启动器**选项，必须排在 `--permission-mode` 之前，否则报 `unknown option`。
+2. `agent-default-model` 的 `config` 是**整块替换**，只写 `model` 会报 `$.provider missing required value`，
+   所以 provider 得一起写。它从 `~/.dsh/profiles/headless/cordis.patch.yml` 里读，
+   读不到就回落 `deepseek-official`。
+3. 只读 headless 那个 profile。desktop profile 里配的 `westlake` 依赖一个 headless 不加载的插件，
+   照抄过去会让 dsh 直接起不来。
+
+清单是空的时候，先看左栏那个 Harness 是不是「未安装」：`modelsFrom` 要先把 `{entry}`
+换成真实路径才能跑 `--help`。WorkBuddy 5.12.3 起把安装目录改成了
+`<安装根>/versions/<版本>/resources/...`，写死 `resources/...` 的老路径会全部落空，
+表现就是「清单为空 + 一跑就 MODULE_NOT_FOUND + 侧栏看起来仍是已安装」。
+`registry.js` 的 `materialize()` 现在同时试平铺与版本化两种布局，并按版本号取最大的那个。
+
+## 附件
+
+两个入口，走同一条上传链路：`附件` 按钮、直接把文件/文件夹拖进窗口。
+
+`附件` 按钮点开是二选一（选择文件 / 选择文件夹），因为浏览器的两个选择器互斥：
+`multiple` 只能选文件，`webkitdirectory` 只能选目录，没有一种能同时选两者。
+并排摆两个同权重的按钮会让人以为「附件」和「文件夹」是两件事，其实是一件事。
+
+- 落点固定为 `<工作目录>/.icolink/uploads/<时间戳>/`。放在工作目录内是因为 Harness 的
+  cwd 就是它，文件才能被相对路径直接读到；放别处还得绕 `--add-dir`。
+- 单次请求上限 64 MB、最多 64 个文件，超出部分计入 `skipped` 并提示，不会静默丢。
+- 文件名只取叶子名，再做净化：`../` 穿越、Windows 保留设备名（`CON` / `LPT1`）、
+  结尾的点和空格、控制字符全部处理掉；同名冲突加序号，不覆盖。
+- 上传成功后把**磁盘路径**拼在指令末尾，让 Harness 自己按路径读。把 PDF/ZIP 的内容
+  塞进提示词只会得到一堆乱码，还白占上下文。
+- 但 docx / xlsx / pptx / pdf 按路径也读不出东西：前三个是 ZIP 包，pdf 是压缩流，
+  只会按文本读文件的工具（dsh 的 fs 就是这类）拿到的全是二进制。所以落盘那一刻会顺手
+  抽一份纯文本出来，写在原文件旁边（`<原名>.extracted.txt`），并在附件 chip 上标「已转文本」。
+  指令里会同时给出两个路径。
+- 抽不出来就**不写**：一份假的「纯文本」比没有更糟，模型会基于它编答案。宁可让用户
+  看到「没抽出」，也别让他以为有内容。加密条目、扫描件、CID 编码字体的 PDF 都属于这一类。
+
+## 已知限制
+
+- **输出截断**：界面只保留前 40 万字符，单步落盘 6000 字符，超长输出请用 `icolink run` 看完整 stdout。
+- **取消粒度**：取消会杀掉整棵进程树（Windows 走 `taskkill /T /F`）；已经写进会话文件的产出保留。
+- **PATH 探测**：只认启动进程时的 PATH；从桌面图标启动拿不到交互式 shell 的 PATH，此时用绝对路径配置。
+- **无并发隔离**：同一 harness 被多个运行同时调用时，取决于该 CLI 自身是否支持；icolink 只限制总并发数。
+- **静态扫描边界**：wrasse 不覆盖运行时行为，因此命令拼接、取消、超时这些路径是人工复核的，不是机器保证的。
+- **体积**：桌面外壳约 350 MB，其中 Electron 运行时占绝大部分；这是使用 icolink 的前提，没有更轻的形态。
+
+## 目录结构
+
+```
+desktop/main.js       桌面应用主进程：内嵌服务、窗口、单实例、窗口状态、--write-shortcut
+desktop/mode.js       启动分流：写快捷方式 / 交棒给已有实例 / 正常启动（单独成文件是为了能测）
+desktop/shortcut.js   写 .lnk（交给系统 IShellLink），也是快捷方式的自修入口
+desktop/preload.cjs   给界面的最小桥：最小化/最大化/关闭，只此四项
+bin/icolink.js        CLI 入口：app / list / run / mcp
+start.cmd             双击启动：有成品开成品，有 Electron 开 Electron，都没有就提示安装
+scripts/install-layout.mjs    安装落点的唯一一份定义，两个脚本共用
+scripts/install-shortcut.mjs  生成图标，然后让已安装的成品把自己挂到桌面上
+scripts/package-app.mjs       装到 %LOCALAPPDATA%\Programs\icolink（增量，不重写 exe）
+scripts/app-fingerprint.mjs   源码与安装产物的内容指纹（打包时写入，诊断时比对）
+scripts/doctor.mjs            只读诊断：桌面快捷方式跑的是不是当前源码
+src/server.js         HTTP 服务、路由、令牌校验、NDJSON 流
+src/orchestrator.js   四种协作模式的编排
+src/runner.js         子进程执行、超时、取消、输出上限
+src/parsers.js        结构化输出（stream-json）解析，区分正文与 subagent
+src/board.js          共享黑板：登记、增量落盘、合并稿、快照
+src/registry.js       内置预设与 PATH 探测
+src/models.js         按预设声明读取各 CLI 当前可选的模型清单（help / list，带缓存）
+src/uploads.js        multipart 附件解析、文件名净化、落盘到 <cwd>/.icolink/uploads
+src/config.js         配置读写与所有输入的校验
+src/bridge.js         本机协议转译：Anthropic Messages → OpenAI Chat Completions
+src/store.js          运行状态与落盘
+src/security.js       Host/Origin/路径白名单/安全响应头
+src/mcp.js            MCP stdio server
+public/               界面（原生 HTML/CSS/JS，无构建步骤）
+  app.js              全部交互逻辑
+  i18n.js             中文原文当键 + EN 映射表，t() 与 localizeDom()
+  theme.js            <head> 里同步执行：首帧就把 data-theme 落好
+  styles.css          设计令牌（明暗各一套）与所有样式
+test/                 配置层、编排层与转译层回归测试，`npm test`（node --test）
+docs/                 README 用的界面截图
+```
+
+## 桌面快捷方式
+
+```bash
+npm run build       # 打包 + 写桌面上的 icolink.lnk
+npm run package     # 只装到 %LOCALAPPDATA%\Programs\icolink
+npm run shortcut    # 只生成图标并写桌面上的 icolink.lnk
+```
+
+`icolink.lnk` 指向 `%LOCALAPPDATA%\Programs\icolink\icolink.exe`，工作目录取 exe 所在目录。**没有装成品时脚本会直接报错，不会拿 `node_modules/electron/dist/electron.exe` 凑一个**：那样写出来的快捷方式不带应用路径，双击加载的是 Electron 自带的默认应用，而且目标还在项目目录里——一个看着成功、双击无反应的假货，比报错更难查。
+
+**成品不能装在项目目录里。** 工作区这棵树被宿主的进程创建策略管着，从里面启动的可执行文件会被直接掐掉——`0x80000003`（`STATUS_BREAKPOINT`），连一行 JS 都没跑到，界面上看到的是「双击毫无反应」或者被 SmartScreen 拦一道。同一份二进制拷到用户目录就活得好好的，所以 `npm run package` 的默认落点不在 `dist/` 下面。要换地方用 `--out`。
+
+快捷方式被删了、指错了位置、或者整个目录搬了家，跑一次
+
+```bash
+"%LOCALAPPDATA%\Programs\icolink\icolink.exe" --write-shortcut
+```
+
+就修回来了：不需要 Node，不需要 `node_modules`，也不需要联网。这条路径先于单实例锁，应用正开着也能执行。
+
+图标是脚本按字节画出来的（32×32、4×4 超采样），快捷方式则交给 Electron 的 `shell.writeShortcutLink`（`desktop/shortcut.js`）——它底下就是系统的 `IShellLink`。这里踩过一个坑：`.lnk` 只写 `LinkInfo` 的话，字节层面合法、也能解析出目标路径，但 Windows 执行时还要一个 `LinkTargetIDList`（逐级路径的二进制编码），缺了就被当成「没有关联程序的文件」，双击毫无反应。所以不要试图手拼 `.lnk`，也没法用外部脚本替应用代劳——打包之后 Electron 只认 `resources/app`，外部的应用目录不会被加载。
+
+「快捷方式指错」和「装的代码是旧的」是两件不同的事：前者双击可能毫无反应或者开在别处；后者窗口和界面一切正常，只是你新加的东西不在里面——这才更像「功能找不到」。`npm run doctor` 两项都查：先读 `.lnk` 的字节确认它指向本安装目录的 exe，再比对源码与安装目录的内容指纹。

@@ -1,0 +1,182 @@
+import os from 'node:os';
+import path from 'node:path';
+import { existsSync, realpathSync, statSync } from 'node:fs';
+
+export class HttpError extends Error {
+  constructor(status, message, code = 'bad_request') {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** Windows 上大小写不敏感，比较前统一小写，避免绕过白名单。 */
+function normalize(value) {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function isInsideRoot(root, target) {
+  const base = normalize(root);
+  const full = normalize(target);
+  if (full === base) return true;
+  // 以分隔符结尾的 base（`C:\`、`/`）直接拼会得到 `C:\\`，导致所有子目录
+  // 都被判成「不在范围内」。单独处理这一种。
+  const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+  return full.startsWith(prefix);
+}
+
+export function resolveExistingDir(value) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new HttpError(400, '工作目录不能为空', 'cwd_required');
+  }
+  const absolute = path.resolve(value.trim());
+  if (!existsSync(absolute)) {
+    throw new HttpError(400, `工作目录不存在：${absolute}`, 'cwd_missing');
+  }
+  // realpath 失败就拒绝，不退回字面比较：拿不到真实路径时，白名单校验
+  // 会因为符号链接或大小写差异而失去意义，宁可让调用方看到一个明确的错误。
+  let real;
+  try {
+    real = realpathSync.native(absolute);
+  } catch {
+    throw new HttpError(400, `工作目录无法解析：${absolute}`, 'cwd_unresolvable');
+  }
+  if (!statSync(real).isDirectory()) {
+    throw new HttpError(400, '工作目录必须是一个文件夹', 'cwd_not_dir');
+  }
+  return real;
+}
+
+const SYSTEM_DIRS = [
+  process.env.SystemRoot,
+  process.env.ProgramFiles,
+  process.env['ProgramFiles(x86)'],
+  process.env.ProgramData,
+].filter(Boolean);
+
+/**
+ * 文件系统根与用户主目录本身不能当工作区。
+ *
+ * 白名单的意义是「只允许在这些目录里跑」，把根目录放进去等于没有白名单；
+ * 而白名单的写入方与被执行方共用同一个令牌，所以这里不能只在文档里劝。
+ *
+ * 判定分三层：字面比较挡直白写法；realpath 挡 junction/符号链接；
+ * 「home 的祖先」挡 `C:\Users` 这类换个写法就绕过去的情形。
+ */
+export function isTooBroadRoot(value) {
+  if (typeof value !== 'string' || !value.trim()) return true;
+  const absolute = path.resolve(value.trim());
+  // 存在就先解析真实路径：指向 home 或根的链接，只看字面字符串发现不了。
+  let real = absolute;
+  try {
+    real = realpathSync.native(absolute);
+  } catch {
+    /* 不存在：按字面判断，交给 isUsableRoot 去拦 */
+  }
+  const root = path.parse(real).root;
+  if (!root) return true;
+  // 注意不要对 root 调 normalize()：它内部会 path.resolve，而 `C:` 在
+  // Windows 上表示「当前盘的当前目录」，会把任意项目路径都解析成 root 自己。
+  const candidate = normalize(real);
+  const plain = root.toLowerCase();
+  const bare = root.replace(/[\\/]+$/, '').toLowerCase();
+  if (candidate === plain || candidate === bare) return true;
+
+  let home = null;
+  try {
+    home = realpathSync.native(os.homedir());
+  } catch {
+    home = os.homedir();
+  }
+  // home 本身，以及 home 的任何祖先（`C:\Users`、`C:\`）都算过宽：
+  // 允许祖先目录等于顺带允许了 home。
+  if (isInsideRoot(candidate, home)) return true;
+
+  for (const dir of SYSTEM_DIRS) {
+    let realDir;
+    try {
+      realDir = realpathSync.native(dir);
+    } catch {
+      continue;
+    }
+    if (isInsideRoot(realDir, candidate)) return true;
+  }
+  return false;
+}
+
+/**
+ * 只允许在配置好的根目录内部启动子进程。
+ * 先做路径规范化再做真实路径解析，symbolic link 也逃不出去。
+ *
+ * fullAccess 为 true 时只保留「目录必须真实存在」这一条，不再比对白名单：
+ * 这是界面上「完全访问」开关的直接后果，用户要求 Harness 能在工作区之外
+ * 读写。它不能是默认值，也不能由请求体自己声明——调用方传的是配置里的值。
+ *
+ * 注意 fullAccess 放开的是「在哪些目录里跑」，不是「能不能写」：
+ * 后者由各 CLI 自己的权限模式决定（见 registry 里的 permission 声明）。
+ * 两件事都放开，才等于用户能看到的「完全访问」。
+ */
+export function assertCwd(requested, roots, options = {}) {
+  const fullAccess = options.fullAccess === true;
+  if (!fullAccess && (!Array.isArray(roots) || roots.length === 0)) {
+    throw new HttpError(500, '没有可用的工作目录：请在工作空间里添加一个具体目录（不能是磁盘根或主目录）', 'roots_empty');
+  }
+  const real = resolveExistingDir(requested);
+  if (fullAccess) return real;
+  const allowed = roots.some((root) => {
+    // 根目录自己解析不了时直接判为不允许，不再拿字面路径兜底。
+    let realRoot;
+    try {
+      realRoot = realpathSync.native(root);
+    } catch {
+      return false;
+    }
+    return isInsideRoot(realRoot, real);
+  });
+  if (!allowed) {
+    throw new HttpError(403, '该目录不在允许的工作目录范围内', 'cwd_forbidden');
+  }
+  return real;
+}
+
+/** 防 DNS rebinding：Host 必须就是我们监听的本地地址。 */
+export function hostAllowed(hostHeader, port) {
+  if (typeof hostHeader !== 'string' || !hostHeader) return false;
+  const host = hostHeader.trim().toLowerCase();
+  return host === `127.0.0.1:${port}`
+    || host === `localhost:${port}`
+    || host === `[::1]:${port}`;
+}
+
+/** 状态变更请求必须是同源页面发起的，挡掉跨站表单与 fetch。 */
+export function originAllowed(originHeader, port) {
+  if (!originHeader) return true; // 非浏览器客户端（curl / MCP）不带 Origin
+  const value = String(originHeader).trim().toLowerCase();
+  return value === `http://127.0.0.1:${port}`
+    || value === `http://localhost:${port}`
+    || value === `http://[::1]:${port}`;
+}
+
+export const SECURITY_HEADERS = {
+  'Content-Security-Policy': [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data:",
+    "font-src 'self'",
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+  ].join('; '),
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Permissions-Policy': 'geolocation=(), camera=(), microphone=(), usb=()',
+  'Cache-Control': 'no-store',
+};

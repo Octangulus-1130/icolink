@@ -1,0 +1,473 @@
+/* icolink · 界面文案
+ *
+ * 中文原文直接当键：调用处读起来还是中文，切换语言只是多一层查表。
+ * 带变量的句子用 {name} 这种占位符，值由调用方传入，缺参数时原样保留。
+ * 只有界面文案在这里；Harness 的真实输出、用户输入的指令都不经过 t()。
+ */
+
+const EN = {
+  /* ── 品牌与外壳 ─────────────────────────────────────── */
+  '多 Harness 协作台': 'Multi-harness workspace',
+  'icolink · 协作台': 'icolink',
+  '侧边栏': 'Sidebar',
+  '折叠侧边栏': 'Collapse sidebar',
+  '展开侧边栏': 'Expand sidebar',
+  '协作模式': 'Mode',
+  '重新探测 Harness': 'Detect harnesses again',
+  '重新探测': 'Detect again',
+  '添加自定义 Harness': 'Add a custom harness',
+  '最近': 'Recent',
+  '本地连接': 'Local',
+  '本地服务已连接': 'Local service connected',
+  '本地服务已断开': 'Local service disconnected',
+  '设置': 'Settings',
+  '关闭设置': 'Close settings',
+  '关闭': 'Close',
+  '关闭黑板': 'Close board',
+  '最小化': 'Minimize',
+  '最大化': 'Maximize',
+  '还原': 'Restore',
+
+  /* ── 顶栏与舞台 ─────────────────────────────────────── */
+  '新会话': 'New session',
+  '选择 Harness，写下一条指令。': 'Pick harnesses, then write an instruction.',
+  '未选择': 'None selected',
+  '已选 {n}': '{n} selected',
+  '黑板': 'Board',
+  '停止': 'Stop',
+  '新建会话': 'New session',
+  '各 Harness 的实时输出': 'Live output from each harness',
+  '汇总': 'Summary',
+  '复制': 'Copy',
+  '复制全文': 'Copy all',
+  '已复制': 'Copied',
+  '复制失败': 'Copy failed',
+  '完成': 'Done',
+  '指令': 'Instruction',
+  '描述任务。': 'Describe the task.',
+  '汇总者': 'Summarizer',
+  '自动': 'Auto',
+  '选择工作目录': 'Choose working directory',
+  '选择目录': 'Choose folder',
+  '结束后汇总': 'Summarize at the end',
+  '默认勾选「结束后汇总」': 'Enable summarize by default',
+  '完全访问': 'Full access',
+  '允许 Harness 在工作区之外读写；等于把本机文件权限交给模型': 'Let harnesses read and write outside the workspace — this hands your local file permissions to the model',
+  '已开启完全访问：Harness 可以读写工作区之外的文件。': 'Full access on: harnesses can read and write outside the workspace.',
+  '已关闭完全访问：Harness 只能在工作区内改动。': 'Full access off: harnesses are limited to the workspace again.',
+  '新会话默认': 'New sessions',
+  '轮数': 'Rounds',
+  '默认单步超时（秒）': 'Default step timeout (s)',
+  '发送': 'Send',
+  '发送中…': 'Sending…',
+  '运行中': 'Running',
+
+  /* ── Harness 列表 ───────────────────────────────────── */
+  '未安装 · 找不到命令': 'Not installed · command not found',
+  '默认模型': 'Default model',
+  // 这行小字挤在模型名后面，英文状态词必须短，否则在侧栏里会被省略号截掉。
+  '{model} · 自检失败': '{model} · check failed',
+  '{model} · 缺凭据': '{model} · no key',
+  '{model} · 待登录': '{model} · sign in',
+  '自定义': 'Custom',
+  '实验': 'Experimental',
+  '让 {name} 参与协作': 'Include {name} in the run',
+  '{name}（未安装）': '{name} (not installed)',
+  '一次最多协调 {n} 个 Harness。': 'Up to {n} harnesses per run.',
+  '{name} · 打开配置': '{name} · open settings',
+  '{name} · {version} · 打开配置': '{name} · {version} · open settings',
+  '没有检测到已安装的 Harness': 'No installed harness found',
+  '先安装一个 CLI，或点右上角的 + 添加自定义 Harness。':
+    'Install a CLI first, or use + to add a custom harness.',
+  '本机没有可用的 Harness。': 'No usable harness on this machine.',
+  // 数量放在冒号后面，绕开「1 missing credentials」这种单复数错。
+  '{n} 个缺凭据': 'Missing credentials: {n}',
+  '{n} 个待登录': '{n} awaiting sign-in',
+  '{n} 个自检失败': '{n} failed self-check',
+  '只显示本机已安装的 Harness；点名字可以配置它。':
+    'Only installed harnesses are listed; click a name to configure it.',
+  '另有 {n} 个未安装 · 显示': '{n} more not installed · show',
+  '收起未安装的 {n} 个': 'Hide {n} not installed',
+  '还没有会话': 'No sessions yet',
+  '（无指令）': '(no instruction)',
+  '（还没有输出）': '(no output yet)',
+  '{n} 个参与者': 'Participants: {n}',
+  '{n} 个参与者 · {live}': 'Participants: {n} · {live}',
+
+  /* ── 运行状态 ───────────────────────────────────────── */
+  '准备中': 'Preparing',
+  '进行中': 'Running',
+  '已完成': 'Done',
+  '部分完成': 'Partly done',
+  '失败': 'Failed',
+  '已停止': 'Stopped',
+  '排队': 'Queued',
+  '输出中': 'Streaming',
+  '无输出': 'No output',
+  '主管': 'Lead',
+  '执行': 'Worker',
+  '参与': 'Member',
+  '含子代理': 'subagents',
+  '第 {n} 轮': 'round {n}',
+  '正在计时': 'timing…',
+  '等待启动…': 'Waiting to start…',
+  '正在启动…': 'Starting…',
+  '这个 Harness 没有返回内容。': 'This harness returned nothing.',
+  '没有拿到输出。': 'No output was captured.',
+  '已停止。': 'Stopped.',
+  '正在整理…': 'Summarizing…',
+  '没有可汇总的产出。': 'Nothing to summarize.',
+  '第 {n} 次尝试': 'attempt {n}',
+  '这一轮的现场没接上，它可能还在跑：先停止它，或者稍等再看。':
+    'Could not restore this run. It may still be running: stop it first, or check back shortly.',
+  '未知错误': 'Unknown error',
+  '…（界面只保留前 40 万字符，完整输出见会话文件）':
+    '… (the view keeps the first 400k characters; see the session file for the rest)',
+  '…（重载前的输出只带回了前 {n} 字符，前面的部分在会话文件里）':
+    '… (only the first {n} characters came back after the reload; the rest is in the session file)',
+  '…（这里只带回前 {n} 字符，完整内容在会话文件里）':
+    '… (only the first {n} characters came back here; the full text is in the session file)',
+  '不到 1 秒': 'under 1s',
+  '{n} 秒': '{n}s',
+  '{m} 分 {s} 秒': '{m}m {s}s',
+  '{h} 时 {m} 分': '{h}h {m}m',
+  '刚刚': 'just now',
+  '{n} 分钟前': '{n} min ago',
+  '{n} 小时前': '{n} h ago',
+
+  /* ── 指令台提示 ─────────────────────────────────────── */
+  // 模式怎么跑改由窗口中央那段大字描述承担，这里只留「挡住你的事」。
+  '先在左侧勾选参与协作的 Harness。': 'Select at least one harness on the left.',
+  '选中的 {n} 个都还没就绪，先补齐 {key}。':
+    'None of the {n} selected harnesses is ready. Set {key} first.',
+  '{names} 尚未就绪，这一轮可能拿不到结果。':
+    '{names} not ready — this run may come back empty.',
+  '先勾选至少一个 Harness。': 'Select at least one harness first.',
+  // 运行时允许翻历史，所以这条不再是「不许翻」，而是解释「为什么发不出去」。
+  // 不提颜色也不提位置：侧栏收起时列表是隐藏的，指路会指到一个看不见的东西。
+  '另一个会话还在运行：可以先停止它，或者在最近记录里点回那一条。':
+    'Another session is still running. Stop it first, or pick it from Recent to go back.',
+  '实时连接中断，改为定时刷新。': 'Live connection lost, falling back to polling.',
+  '本次协作{status}{note}': 'This run {status}{note}',
+  '：{note}': ': {note}',
+  '已重新探测本机 Harness。': 'Harnesses re-detected.',
+
+  /* ── 共享黑板 ───────────────────────────────────────── */
+  '共享黑板': 'Shared board',
+  '尚未开始': 'Not started',
+  '已取消': 'Cancelled',
+  '正在同步': 'Syncing',
+  '已归档': 'Archived',
+  '还没有参与者登记。': 'No participants registered yet.',
+  '这次运行还没有黑板记录。': 'This run has no board yet.',
+
+  /* ── 设置 ───────────────────────────────────────────── */
+  '通用': 'General',
+  '界面语言': 'Interface language',
+  '简体中文': '简体中文',
+  '主题': 'Theme',
+  '跟随系统': 'System',
+  '浅色': 'Light',
+  '深色': 'Dark',
+  '最近记录条数': 'Recent sessions shown',
+  '运行时': 'Runtime',
+  '同时运行上限': 'Parallel limit',
+  '单步超时（秒）': 'Step timeout (s)',
+  '保存设置': 'Save settings',
+
+  /* ── Harness 详情 ───────────────────────────────────── */
+  '当前状态': 'Status',
+  '登录与凭据': 'Sign-in & credentials',
+  '启动配置': 'Launch settings',
+  '启动命令': 'Launch command',
+  '参数模板，一行一个；{prompt} 会被替换成指令':
+    'Arguments, one per line; {prompt} is replaced by the instruction',
+  '指令传入方式': 'Instruction delivery',
+  '命令行参数': 'Command argument',
+  '标准输入': 'Standard input',
+  '模型名': 'Model name',
+  '附件': 'Attach',
+  '文件夹': 'Folder',
+  '上传文件或文件夹': 'Attach files or a folder',
+  '选择文件': 'Choose files',
+  '选择文件夹': 'Choose a folder',
+  '移除附件': 'Remove attachment',
+  '已转文本': 'text copy',
+  '已抽出纯文本：{path}': 'Plain text extracted at {path}',
+  '上传失败（{status}）': 'Upload failed ({status})',
+  '正在上传 {n} 个文件…': 'Uploading {n} files…',
+  '正在上传 {name}…': 'Uploading {name}…',
+  '有 {n} 个文件超出数量上限，没有上传。': '{n} files exceeded the count limit and were not uploaded.',
+  '模型': 'Model',
+  '模型与接口': 'Model and endpoint',
+  '高级选项': 'Advanced',
+  '自定义模型名…': 'Custom model name…',
+  '{model}（当前值）': '{model} (current)',
+  '{model}（当前值，不在清单里）': '{model} (current, not in the list)',
+  '（读到 {n} 个可选模型，选一个就行。）': '({n} models available — pick one.)',
+  '（没读到模型清单：{reason}）': '(Could not read the model list: {reason})',
+  '（读取模型清单失败，可以选「自定义模型名」直接填。）':
+    '(Reading the model list failed; pick “Custom model name” and type one.)',
+  '调用超时': 'the call timed out',
+  '命令输出里没有模型清单': 'the command printed no model list',
+  '连不上这个接口地址': 'the endpoint is unreachable',
+  '接口返回的不是模型清单': 'the endpoint did not return a model list',
+  '清单是空的': 'the list is empty',
+  '未知原因': 'unknown reason',
+  '保存后只影响本 Harness 启动时的模型选择，不改它自己的配置文件。':
+    'Saved for this harness only: it changes which model this harness starts with, without editing its own config file.',
+  '重新读取': 'Reload',
+  '默认（由 CLI 决定）': 'Default (chosen by the CLI)',
+  '（没读到模型清单：这个 CLI 还没装，或版本不支持列出模型。）':
+    '(Could not read the model list: the CLI is missing, or this version cannot list models.)',
+  '当前模型': 'Model in use',
+  '由 Harness 自己决定': 'Chosen by the harness',
+  '保存后写入 {name} 环境变量；留空用 Harness 默认模型。':
+    'Saved into the {name} environment variable; leave empty to use the harness default.',
+  '会替换参数里的 {model}；留空就替换成空值，要用 CLI 默认值请把参数里的 {model} 删掉。':
+    'Replaces {model} in the arguments; empty inserts an empty value — delete {model} to use the CLI default.',
+  '未指定': 'Not set',
+  '这个 Harness 不读 {model}，也没有模型环境变量；模型请在它自己的设置里选。':
+    'This harness ignores {model} and has no model env var; choose the model in its own settings.',
+  '这个 Harness 不支持设置模型名': 'This harness does not support setting a model name',
+  '接口地址': 'API base URL',
+  '保存后写入 {name}；留空用官方地址。': 'Saved into {name}; leave empty for the official endpoint.',
+  '接口地址必须以 http:// 或 https:// 开头': 'The base URL must start with http:// or https://',
+  '接口地址格式不正确，请重新填写': 'That base URL is not valid; please check it',
+  '接口地址不能带用户名或密码': 'The base URL must not contain a username or password',
+  '这个 Harness 没有可用的接口地址开关': 'This harness has no base URL switch',
+  '协议转译': 'Protocol relay',
+  '转成 OpenAI 格式': 'Convert to OpenAI format',
+  '请求先在本机转成 OpenAI 格式，再发往上面的接口地址；模型和密钥都不用改。':
+    'Requests are converted to OpenAI format locally, then sent to the base URL above. Model and key stay unchanged.',
+  '网关的 Anthropic 接口只回思考、不出正文时勾上它。':
+    'Enable this when the gateway’s Anthropic endpoint returns reasoning only, with no message text.',
+  '转译层没有启动，请求仍会直接发往接口地址。':
+    'The relay is not running; requests still go straight to the base URL.',
+  '这个 Harness 用不上协议转译': 'This harness cannot use the protocol relay',
+  '先填接口地址：转译层要知道往哪里转发': 'Fill in the base URL first: the relay needs a destination',
+  '恢复默认': 'Restore defaults',
+  '移除': 'Remove',
+  '重新检测': 'Detect again',
+  '保存': 'Save',
+  '入口脚本': 'Entry script',
+  '实际命令': 'Resolved command',
+  '安装位置': 'Install location',
+  '说明': 'Note',
+  '状态': 'State',
+  '版本': 'Version',
+  '未安装': 'Not installed',
+  '自检失败': 'Self-check failed',
+  '可用': 'Usable',
+  '未检测到': 'Not detected',
+  '内置预设': 'Built-in preset',
+  '改了启动命令或参数之后，保存即可生效，不需要重装。':
+    'Changing the command or arguments takes effect on save; no reinstall needed.',
+  '找不到启动命令时，把「启动命令」改成可执行文件的完整路径。':
+    'If the command cannot be found, set the launch command to the full path of the executable.',
+  '这个 Harness 没有声明需要的密钥名。': 'This harness declares no credential names.',
+  '供 {name} 使用': 'Used by {name}',
+  '已配置': 'Set',
+  '未配置': 'Not set',
+  '已保存，留空则不修改': 'Saved; leave blank to keep it',
+  '粘贴密钥后点右侧保存': 'Paste the key, then save',
+  '更新': 'Update',
+  '清除': 'Clear',
+  '先粘贴密钥再保存。': 'Paste a key before saving.',
+  '保存中…': 'Saving…',
+  '{key} 已保存': '{key} saved',
+  '{key} 已清除': '{key} cleared',
+  '已检测到本地登录记录': 'Local sign-in record found',
+  '未检测到登录记录，可能需要先登录一次':
+    'No sign-in record found; you may need to sign in once',
+  '打开登录终端': 'Open sign-in terminal',
+  '先让 icolink 检测到这个 Harness 的安装位置':
+    'Let icolink locate this harness first',
+  '正在打开…': 'Opening…',
+  '已打开登录终端。完成授权后回来点「重新检测」。':
+    'Sign-in terminal opened. Finish authorizing, then click Detect again.',
+  '启动命令不能为空。': 'The launch command cannot be empty.',
+  '参数里不能带双引号；要传空参数就单独写一行 "" 。问题行：{line}':
+    'Arguments cannot contain double quotes; use a line with "" for an empty argument. Problem line: {line}',
+  '已保存。': 'Saved.',
+  '已重新检测。': 'Re-detected.',
+  '已恢复预设的命令与参数。': 'Preset command and arguments restored.',
+  '已移除「{name}」': 'Removed {name}',
+  '移除后无法恢复，确定要移除「{name}」吗？': 'This cannot be undone. Remove {name}?',
+
+  /* ── 添加自定义 Harness ─────────────────────────────── */
+  'D:\\tools\\agent.exe 或 agent': 'D:\\tools\\agent.exe or agent',
+  '名称': 'Name',
+  '例如 My Agent': 'e.g. My Agent',
+  '参数模板，用空格分隔；{prompt} 会被替换成指令':
+    'Arguments separated by spaces; {prompt} is replaced by the instruction',
+  '取消': 'Cancel',
+  '添加': 'Add',
+  '名称和启动命令都要填。': 'Name and launch command are both required.',
+  '已添加「{name}」': 'Added {name}',
+
+  /* ── 工作空间 ───────────────────────────────────────── */
+  '工作空间': 'Workspace',
+  '本次工作目录': 'Working directory',
+  '允许目录里的任意一个': 'Any allowed folder',
+  '允许的工作目录，每行一个': 'Allowed folders, one per line',
+  '{n} 个目录不存在，已忽略。': 'Folders not found (ignored): {n}.',
+  '这个工作目录不在允许范围内，已改用白名单里的第一项。':
+    'That folder is not allowed; using the first allowed one instead.',
+
+  /* ── 启动与错误 ─────────────────────────────────────── */
+  '启动信息缺失': 'Launch info missing',
+  '关掉这个窗口，重新打开 icolink 就行。': 'Close this window and reopen icolink.',
+  '正在连接本地服务': 'Connecting to the local service',
+  '读取 Harness 列表…': 'Reading harnesses…',
+  '连不上本地服务': 'Cannot reach the local service',
+  '关掉窗口重新打开 icolink 试试。': 'Close the window and reopen icolink.',
+  '连不上本地服务，进程可能已经退出了':
+    'Cannot reach the local service; the process may have exited',
+  '令牌已失效': 'Token expired',
+  '关掉窗口重新打开 icolink。': 'Close the window and reopen icolink.',
+  '请求失败（{status}）': 'Request failed ({status})',
+
+  /* ── 后端提供的模式与预设说明 ───────────────────────── */
+  '广播': 'Broadcast',
+  '圆桌': 'Roundtable',
+  '接力': 'Relay',
+  '同一指令同时发给所有 Harness，各自独立作答。':
+    'One instruction to every harness, each answering independently.',
+  '多轮互评：每轮逐点回应别人上一轮的发言，全员给出 [共识] 就提前结束。':
+    'Multi-round review: each round responds to the previous one; stops early when all agree.',
+  '按列表顺序传递，后一位看到前一位的产出并继续推进。':
+    'Pass down the list; each harness sees the previous output and continues.',
+  '由主管拆解任务并派活，其余 Harness 执行，最后统一汇总。':
+    'A lead splits the work, the rest execute, and the lead summarizes.',
+  '同一指令同时发给所有 Harness。': 'One instruction to every harness.',
+  'Anthropic Claude Code 打印模式': 'Anthropic Claude Code print mode',
+  'OpenAI Codex CLI 非交互执行': 'OpenAI Codex CLI non-interactive run',
+  'Gemini CLI 单次提问': 'Gemini CLI single prompt',
+  'Cursor 命令行 Agent': 'Cursor command-line agent',
+  'Qwen Code CLI': 'Qwen Code CLI',
+  '本地模型，需要先 ollama pull': 'Local model; run ollama pull first',
+  'Aider 单条消息模式，可能在仓库里留下改动':
+    'Aider single-message mode; may leave changes in the repo',
+  'GitHub Copilot 命令行（实验性）': 'GitHub Copilot CLI (experimental)',
+  'WorkBuddy 自带的 codebuddy CLI，非交互打印模式':
+    'WorkBuddy built-in codebuddy CLI, non-interactive print mode',
+  'DeepSeek Harness 的 headless 单轮模式': 'DeepSeek Harness headless single turn',
+  '自定义 Harness': 'Custom harness',
+  '在终端里运行 claude，按提示用 Anthropic 账号完成授权。':
+    'Run claude in a terminal and authorize with your Anthropic account.',
+  '运行 codex login，用 ChatGPT 账号完成授权。':
+    'Run codex login and authorize with your ChatGPT account.',
+  '运行 gemini，按提示用 Google 账号登录；也支持 GEMINI_API_KEY。':
+    'Run gemini and sign in with Google; GEMINI_API_KEY also works.',
+  '运行 cursor-agent login，按提示在浏览器里完成授权。':
+    'Run cursor-agent login and authorize in the browser.',
+  '运行 qwen，按提示用 Qwen 账号登录。':
+    'Run qwen and sign in with your Qwen account.',
+  '在终端里运行一次 codebuddy 并完成账号登录，之后即可非交互调用。':
+    'Run codebuddy once in a terminal and sign in; non-interactive calls work afterwards.',
+  '需要 DeepSeek API Key 才能发起模型调用': 'A DeepSeek API key is required',
+
+  /* ── 服务端错误 ─────────────────────────────────────── */
+  '缺少或无效的启动令牌': 'Missing or invalid launch token',
+  '请求过于频繁，请稍后再试': 'Too many requests, try again shortly',
+  '拒绝非本机 Host 的请求': 'Requests from other hosts are rejected',
+  '非法的运行 id': 'Invalid run id',
+  '找不到这次运行': 'Run not found',
+  '找不到该接口': 'Endpoint not found',
+  '这次运行没有黑板记录': 'This run has no board record',
+  '至少选择一个 Harness': 'Select at least one harness',
+  '存在无法识别的 Harness': 'One of the harnesses is not recognised',
+  '指令不能为空': 'The instruction cannot be empty',
+  '指令过长，上限 20000 字': 'Instruction too long, limit is 20000 characters',
+  '工作目录不能为空': 'Working directory cannot be empty',
+  '工作目录必须是一个文件夹': 'Working directory must be a folder',
+  '没有可用的工作目录：请在工作空间里添加一个具体目录（不能是磁盘根或主目录）':
+    'No usable working directory: add a specific folder in Workspace (not a drive root or your home folder)',
+  '工作目录无法解析': 'Working directory could not be resolved',
+  '该目录不在允许的工作目录范围内': 'That folder is outside the allowed working directories',
+  '命令里含有无法安全转义的字符': 'The command contains characters that cannot be escaped safely',
+  '参数含无法安全转义的字符（引号、换行或 %）':
+    'Arguments contain characters that cannot be escaped safely (quotes, newlines or %)',
+  '设为工作区的目录范围过大，等于取消白名单':
+    'That folder is too broad to be a workspace; it would defeat the allowlist',
+  '不支持的密钥名': 'Unsupported credential name',
+  '名称与启动命令不能为空': 'Name and launch command are required',
+  '找不到这个 Harness': 'Harness not found',
+  '找不到这个自定义 Harness': 'Custom harness not found',
+  '先安装并让 icolink 检测到这个 Harness': 'Install this harness so icolink can find it first',
+  '这个 Harness 不需要账号登录': 'This harness does not use account sign-in',
+  '请求体过大': 'Request body too large',
+  '请求体不是合法 JSON': 'Request body is not valid JSON',
+  '请求体必须是一个对象': 'Request body must be an object',
+  '找不到该地址': 'Address not found',
+  '拒绝跨站请求': 'Cross-site request rejected',
+  '没有找到可用的终端程序，请在手动终端里运行登录命令':
+    'No terminal program found; run the sign-in command manually',
+};
+
+let locale = 'zh';
+
+export function setLocale(next) {
+  locale = next === 'en' ? 'en' : 'zh';
+  document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+}
+
+export function getLocale() {
+  return locale;
+}
+
+/** 只替换调用方显式传进来的占位符，避免把别处的 {prompt} 误当变量。 */
+function fill(text, params) {
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (match, key) => (
+    Object.prototype.hasOwnProperty.call(params, key) ? String(params[key]) : match
+  ));
+}
+
+export function t(text, params) {
+  const source = String(text ?? '');
+  const key = source.trim();
+  const mapped = locale === 'en' ? EN[key] : undefined;
+  return fill(mapped === undefined ? source : mapped, params);
+}
+
+const ATTRS = [
+  ['data-i18n-title', 'title'],
+  ['data-i18n-aria', 'aria-label'],
+  ['data-i18n-placeholder', 'placeholder'],
+];
+
+/* 文案里的占位符与「空参数」示例在界面上是等宽小字，译文要照着切一遍。
+   只按这两种记号重建 <code>，不解析任何 HTML —— CSP 只允许自带脚本，也不该有 innerHTML。 */
+const CODE_TOKEN = /\{\w+\}|""/g;
+
+function localizeRich(node) {
+  const text = t(node.dataset.i18n);
+  const frag = document.createDocumentFragment();
+  let cursor = 0;
+  for (const match of text.matchAll(CODE_TOKEN)) {
+    if (match.index > cursor) frag.append(text.slice(cursor, match.index));
+    const code = document.createElement('code');
+    code.textContent = match[0];
+    frag.append(code);
+    cursor = match.index + match[0].length;
+  }
+  frag.append(text.slice(cursor));
+  node.replaceChildren(frag);
+}
+
+/** 把带 data-i18n* 的静态节点刷成当前语言；中文时就是原文。 */
+export function localizeDom(root = document) {
+  for (const node of root.querySelectorAll('[data-i18n]')) {
+    // 带 data-i18n-code 的那几句要把占位符渲染成等宽小字，
+    // 整段 textContent 会把子元素一起冲掉，所以单独走一条重建路径。
+    if (node.hasAttribute('data-i18n-code')) localizeRich(node);
+    else node.textContent = t(node.dataset.i18n);
+  }
+  for (const [attr, target] of ATTRS) {
+    for (const node of root.querySelectorAll(`[${attr}]`)) {
+      node.setAttribute(target, t(node.getAttribute(attr)));
+    }
+  }
+}

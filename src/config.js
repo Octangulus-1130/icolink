@@ -1,0 +1,679 @@
+import path from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import {
+  HOME_DATA_DIR,
+  asStringArray,
+  atomicWriteJson,
+  clampInt,
+  readJsonFile,
+} from './util.js';
+import { PRESETS, applyPermission, inspectHarness, inspectHarnessAsync } from './registry.js';
+import { HttpError, isTooBroadRoot } from './security.js';
+
+export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
+const CONFIG_VERSION = 1;
+
+function defaultSettings() {
+  return {
+    maxConcurrent: 6,
+    defaultTimeoutMs: 300000,
+    // 只放行启动服务时所在的目录。默认放开整个 home 权限过大，
+    // 而绝大多数时候用户就是在项目目录里启动的。需要更多目录可在工作空间里追加。
+    workspaceRoots: [process.cwd()],
+    // 界面语言与主题只影响呈现，不参与任何执行决策。
+    locale: 'zh',
+    theme: 'system',
+    // 侧栏「最近」显示多少条。后端保留 40 条，这里只控制展示。
+    historyLimit: 12,
+    // 新会话默认是否勾选「结束后汇总」。
+    synthesizeByDefault: true,
+    // 完全访问：打开后 Harness 不再被限制在工作目录里。
+    // 两层含义（缺一层就还是「写不进去」）：
+    //   1. cwd 白名单松绑 —— 可以直接把任意目录当工作目录
+    //   2. CLI 权限模式切到 bypassPermissions（见 registry 里的 permission 声明）
+    // 默认关闭：它等于把本机文件系统的写权限交给模型，必须是人的显式选择。
+    fullAccess: false,
+  };
+}
+
+function isUsableRoot(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+  try {
+    return existsSync(value) && statSync(value).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeLocale(value) {
+  return value === 'en' ? 'en' : 'zh';
+}
+
+function sanitizeTheme(value) {
+  return value === 'light' || value === 'dark' ? value : 'system';
+}
+
+function sanitizeSettings(raw) {
+  const base = defaultSettings();
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const roots = asStringArray(source.workspaceRoots, { maxItems: 8, maxLength: 400 }) ?? [];
+  const usable = roots.filter((value) => isUsableRoot(value) && !isTooBroadRoot(value));
+  // 兜底的 cwd 也可能是根目录（从 C:\ 启动时），过不了同样的检查就留空，
+  // 让 assertCwd 用 roots_empty 明确报错，而不是悄悄放开整个盘。
+  const fallback = base.workspaceRoots.filter((value) => !isTooBroadRoot(value));
+  return {
+    maxConcurrent: clampInt(source.maxConcurrent, 1, 12, base.maxConcurrent),
+    defaultTimeoutMs: clampInt(source.defaultTimeoutMs, 10_000, 3_600_000, base.defaultTimeoutMs),
+    workspaceRoots: usable.length ? usable : fallback,
+    locale: sanitizeLocale(source.locale),
+    theme: sanitizeTheme(source.theme),
+    historyLimit: clampInt(source.historyLimit, 4, 40, base.historyLimit),
+    synthesizeByDefault: source.synthesizeByDefault === undefined
+      ? base.synthesizeByDefault
+      : Boolean(source.synthesizeByDefault),
+    // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
+    fullAccess: source.fullAccess === true,
+  };
+}
+
+/**
+ * 命令会被拼进 Windows 的 cmd 命令行，字符校验只能有一套标准：
+ * 引号会破坏引号配对，换行与 NUL 会截断命令，`%` 会触发变量展开
+ * （展开出来的正是 runtimeSecrets() 注入的密钥）。三者一律拒收。
+ */
+function sanitizeCommand(value) {
+  if (typeof value !== 'string') return undefined;
+  const command = value.trim().slice(0, 400);
+  if (!command || /[\u0000\r\n"%]/.test(command)) return undefined;
+  return command;
+}
+
+/**
+ * 静态参数会被拼进 Windows 的 cmd 命令行，因此在这里挡掉能改变命令结构的字符。
+ * `%` 与 command 同样处理：`%%` 在 `cmd /c` 下不会还原成 `%`，`%VAR%` 却仍会
+ * 展开成环境变量值。配置层挡不住的话，会出现「保存成功、一运行就抛错」。
+ */
+function sanitizeStaticArgs(value) {
+  const list = asStringArray(value, { maxItems: 16, maxLength: 300 });
+  if (!list) return null;
+  return list.filter((arg) => !/[\u0000\r\n"%]/.test(arg));
+}
+
+/**
+ * 旧版本把 `--tools ''`（完全禁用内置工具）写成了 workbuddy 预设的默认参数。
+ * 用户只要点过一次保存，这个默认值就被当成「他的选择」存进 overrides.args，
+ * 于是升级后预设改成 `--tools default` 也会被这条覆盖盖回去——
+ * 表现就是「AI 还是只会聊天，碰不到本机文件」，而且界面上看不出任何异常。
+ *
+ * 判据要求「预设自己现在不禁用工具」，所以不会误伤那些真心想关掉工具的配置。
+ */
+function isLegacyToolsDisabled(preset, args) {
+  if (!Array.isArray(args)) return false;
+  const at = args.indexOf('--tools');
+  if (at === -1 || args[at + 1] !== '') return false;
+  const presetAt = Array.isArray(preset?.args) ? preset.args.indexOf('--tools') : -1;
+  return !(presetAt !== -1 && preset.args[presetAt + 1] === '');
+}
+
+function sanitizePromptMode(value) {
+  return value === 'stdin' ? 'stdin' : 'arg';
+}
+
+/**
+ * `process.execPath` 这类动态命令不能落库。
+ *
+ * 详情页「启动命令」输入框显示的就是 harness.command，而 workbuddy 这个预设的
+ * command 正是 process.execPath（打包后是 icolink.exe 自己）。用户哪怕只想改模型名，
+ * 点一次保存也会把这个绝对路径连同别的字段一起提交回来，于是 overrides 里多出一条
+ * `command: C:\...\<当时的安装位置>\icolink.exe`。
+ *
+ * 覆盖优先级高于预设，而预设的 command 每次启动都重新取 process.execPath。
+ * 结果就是：应用换了个位置安装（或旧目录被清理），覆盖仍指着空路径，
+ * resolveCommand 返回 null，界面永远停在「未安装·找不到命令」——
+ * 明明 CLI 本体、运行时、登录状态都是好的。
+ *
+ * 判据分两条，都只在「预设命令就是当前应用自己」时启用，不会误伤别的预设：
+ *   1. 覆盖值与 process.execPath 同名 —— 同一次安装被搬走留下的旧路径；
+ *   2. 覆盖值指向的文件已不存在 —— 无论叫什么名字，这条覆盖都已经废了，
+ *      而回落到 process.execPath 一定存在，留着它只会让条目永远显示「未安装」。
+ * 用户真把可执行文件放到别处并填进来时，文件存在，覆盖照常保留。
+ */
+function isStaleSelfCommand(preset, value) {
+  if (!preset || preset.command !== process.execPath) return false;
+  if (typeof value !== 'string' || !value) return false;
+  if (path.basename(value).toLowerCase() === path.basename(process.execPath).toLowerCase()) {
+    return true;
+  }
+  return path.isAbsolute(value) && !existsSync(value);
+}
+
+/**
+ * 解析自定义接口地址，返回 `{ url }` 或 `{ code, message }`。
+ *
+ * 用 URL 解析而不是正则：正则挡不住 `http://user:pass@gw/v1`、`http://?x`、
+ * `http://[` 这几种形态。其中 userinfo 必须拒——它会跟着地址进子进程环境，
+ * 登录终端把它拼进临时 .cmd 时也更容易出事，而且几乎没人真想把密钥写在 URL 里。
+ *
+ * 这个值只会进环境变量，不会拼进命令行，所以不用挡 `%`；但引号、反斜杠与
+ * 控制字符仍然拒收——它要写进 config.json，也要显示在界面上。
+ */
+function parseBaseUrl(value) {
+  const invalid = { code: 'invalid_base_url', message: '接口地址格式不正确，请重新填写' };
+  if (typeof value !== 'string') return invalid;
+  const url = value.trim();
+  // 超长不做静默截断：截断后的地址可能指向另一个路径，比直接拒收更危险。
+  if (!url || url.length > 400) return invalid;
+  if (/[\u0000-\u001f"'\\]/.test(url)) return invalid;
+  // 整串都不许有空白：URL 里不会出现裸空格，放过去多半是粘贴时带了尾随内容。
+  if (/\s/.test(url)) return invalid;
+  if (!/^https?:\/\//i.test(url)) {
+    return { code: 'invalid_base_url', message: '接口地址必须以 http:// 或 https:// 开头' };
+  }
+  // 空 userinfo（`http://@gw`）解析出的 username 是空串，只看 parsed 会漏掉。
+  if (/^https?:\/\/[^/?#]*@/i.test(url)) {
+    return { code: 'base_url_has_credentials', message: '接口地址不能带用户名或密码' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return invalid;
+  }
+  if (!parsed.hostname) return invalid;
+  if (parsed.username || parsed.password) {
+    return { code: 'base_url_has_credentials', message: '接口地址不能带用户名或密码' };
+  }
+  // 片段对接口地址没有意义，留着只会让人以为它会被发出去。
+  if (parsed.hash) return invalid;
+  // 存规范化后的串：`http:///gw`、大小写混写的主机名都会在 href 里归位。
+  // 校验通过的串和真正进环境变量的串必须是同一个。
+  return { url: parsed.href };
+}
+
+/** 读配置时只关心「能不能用」，原因只有写入路径需要。 */
+function sanitizeBaseUrl(value) {
+  const parsed = parseBaseUrl(value);
+  return parsed.url;
+}
+
+/**
+ * 模型名有几种落地方式：
+ *   1. 写进 modelEnv 环境变量（claude / workbuddy）；
+ *   2. 替换参数里的 {model}（ollama、自定义 Harness）；
+ *   3. 生成一份 overlay 文件、由参数里的 --patch 叠给 CLI 自己读（dsh）。
+ *
+ * 第三种是给「不读模型名、也没有模型变量」的 Harness 准备的：以前这一类
+ * 在界面上只能显示「模型请在它自己的设置里选」，等于让用户去翻另一个应用的
+ * 配置文件。既然它能被一份 YAML 覆盖，就没理由不把这个入口留在协作台里。
+ */
+function modelAppliesTo(harness, args) {
+  if (!harness) return false;
+  if (harness.modelEnv) return true;
+  if (harness.modelPatch) return true;
+  return (args || []).some((arg) => String(arg).includes('{model}'));
+}
+
+/**
+ * 能不能给这个 Harness 挂本机协议转译（Anthropic Messages → OpenAI）。
+ *
+ * 两个条件缺一不可：有接口地址开关，CLI 说的是 Anthropic Messages。
+ * 别的协议挂上去只会把请求翻译成对方看不懂的形状，不如不给这个开关。
+ */
+function bridgeAppliesTo(harness) {
+  return Boolean(harness?.baseUrlEnv) && harness?.wire === 'anthropic';
+}
+
+/**
+ * model 会被 runner 替换进参数，在 Windows .cmd shim 下还要拼进 cmd.exe 命令行。
+ * 引号与换行会破坏引号配对、逃逸出命令边界，所以这里直接拒收。
+ */
+function sanitizeModel(value) {
+  if (typeof value !== 'string') return undefined;
+  const model = value.trim().slice(0, 80);
+  if (!model || /[\u0000\r\n"%]/.test(model)) return undefined;
+  return model;
+}
+
+/** 只接受预设声明过的密钥名，避免配置文件变成任意环境变量的注入点。 */
+const SECRET_KEYS = new Set(
+  PRESETS.flatMap((preset) => preset.auth?.envKeys || []),
+);
+
+function sanitizeSecretValue(value) {
+  if (typeof value !== 'string') return undefined;
+  const text = value.trim().slice(0, 200);
+  if (!text || /[\u0000\r\n]/.test(text)) return undefined;
+  return text;
+}
+
+function sanitizeSecrets(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const out = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (!SECRET_KEYS.has(key)) continue;
+    const clean = sanitizeSecretValue(value);
+    if (clean) out[key] = clean;
+  }
+  return out;
+}
+
+function sanitizeCustomHarness(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '';
+  const command = sanitizeCommand(raw.command);
+  if (!name || !command) return null;
+  const args = sanitizeStaticArgs(raw.args) ?? ['{prompt}'];
+  const id = typeof raw.id === 'string' && /^custom_[A-Za-z0-9_-]{1,40}$/.test(raw.id)
+    ? raw.id
+    : `custom_${Math.random().toString(36).slice(2, 10)}`;
+  return {
+    id,
+    name,
+    monogram: (typeof raw.monogram === 'string' ? raw.monogram : name.slice(0, 2)).slice(0, 2).toUpperCase(),
+    command,
+    args,
+    versionArgs: sanitizeStaticArgs(raw.versionArgs) ?? ['--version'],
+    promptMode: sanitizePromptMode(raw.promptMode),
+    timeoutMs: clampInt(raw.timeoutMs, 10_000, 3_600_000, 300_000),
+    model: sanitizeModel(raw.model),
+    note: typeof raw.note === 'string' ? raw.note.slice(0, 120) : '自定义 Harness',
+    custom: true,
+  };
+}
+
+export class ConfigStore {
+  constructor(file = CONFIG_FILE) {
+    this.file = file;
+    // #load() 会把「旧版本写下的默认值」丢掉并把这里置位，构造函数末尾再回写。
+    // 不回写的话有两个后果：每次启动都要重判一遍；更要紧的是配置文件里
+    // 那条 `--tools ""` 会一直躺着，看代码的人会以为「禁用工具」仍然生效。
+    this.rewriteNeeded = false;
+    this.data = this.#load();
+    if (this.rewriteNeeded) {
+      try {
+        this.save();
+      } catch {
+        // 只读安装、文件被占用时不该让应用起不来：内存里已经是清理过的结果，
+        // 这一次照常可用，下一次启动再试。
+      }
+    }
+    // 由 core 装配时挂进来。这里只反向问它「这个 Harness 现在该用哪个地址」，
+    // 不反过来管它的生命周期。
+    this.bridge = null;
+  }
+
+  #load() {
+    const raw = readJsonFile(this.file, null);
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const custom = Array.isArray(source.custom)
+      ? source.custom.map(sanitizeCustomHarness).filter(Boolean).slice(0, 24)
+      : [];
+    const overrides = {};
+    if (source.overrides && typeof source.overrides === 'object') {
+      for (const [id, value] of Object.entries(source.overrides)) {
+        if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || !value || typeof value !== 'object') continue;
+        // 逐项判断后再赋值：把非法值写成 `command: undefined` 会让
+        // `'command' in override` 为真，界面据此显示「恢复默认」，
+        // 但实际并没有任何覆盖项可恢复。
+        const preset = PRESETS.find((item) => item.id === id);
+        const entry = {};
+        if (typeof value.enabled === 'boolean') entry.enabled = value.enabled;
+        const command = sanitizeCommand(value.command);
+        // 历史脏数据在这里自愈：旧版本保存过一次就会把 process.execPath 存成绝对
+        // 路径，换安装位置后它指向空路径。丢掉它，command 会回落到预设的动态值。
+        if (command && !isStaleSelfCommand(preset, command)) entry.command = command;
+        else if (command) this.rewriteNeeded = true;
+        const args = sanitizeStaticArgs(value.args);
+        if (args && args.length) {
+          if (isLegacyToolsDisabled(preset, args)) this.rewriteNeeded = true;
+          else entry.args = args;
+        }
+        const model = sanitizeModel(value.model);
+        if (model) entry.model = model;
+        const baseUrl = sanitizeBaseUrl(value.baseUrl);
+        if (baseUrl) entry.baseUrl = baseUrl;
+        // 转译层是纯开关，没有地址就没有上游，一起丢掉避免留下跑不起来的配置。
+        if (value.bridge === true && baseUrl) entry.bridge = true;
+        if (value.promptMode) entry.promptMode = sanitizePromptMode(value.promptMode);
+        if (Number.isFinite(Number(value.timeoutMs))) {
+          entry.timeoutMs = clampInt(value.timeoutMs, 10_000, 3_600_000, 300_000);
+        }
+        // 全部字段都被判定为非法时不留空对象：`{}` 会让 `'command' in override`
+        // 这类判断在别处留下歧义，配置文件里攒一堆空壳也没法看。
+        if (Object.keys(entry).length) overrides[id] = entry;
+      }
+    }
+    return {
+      version: CONFIG_VERSION,
+      settings: sanitizeSettings(source.settings),
+      secrets: sanitizeSecrets(source.secrets),
+      overrides,
+      custom,
+    };
+  }
+
+  get settings() {
+    return this.data.settings;
+  }
+
+  save() {
+    atomicWriteJson(this.file, this.data, 0o600);
+  }
+
+  updateSettings(patch) {
+    const merged = { ...this.data.settings, ...(patch || {}) };
+    const roots = asStringArray(merged.workspaceRoots, { maxItems: 8, maxLength: 400 }) || [];
+    // 读配置时非法值静默丢弃就够了；用户主动提交时必须给出原因，
+    // 否则界面上会出现「填了却被悄悄改回默认」的困惑。
+    for (const root of roots) {
+      if (isTooBroadRoot(root)) {
+        // 文案固定，不把路径拼进去：i18n 按中文原文匹配，拼接后英文界面
+        // 就翻不了。前端本来就知道用户刚填的是哪一项。
+        throw new HttpError(400, '设为工作区的目录范围过大，等于取消白名单', 'root_too_broad');
+      }
+    }
+    this.data.settings = sanitizeSettings(merged);
+    this.save();
+    return this.data.settings;
+  }
+
+  updateOverride(id, patch) {
+    const preset = PRESETS.find((item) => item.id === id);
+    if (!preset) return null;
+    const current = this.data.overrides[id] || {};
+    const next = { ...current };
+    if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
+    // args / command 传 null 表示「清掉这条覆盖」，回落到预设原值。
+    // 参数必须先落位：下面判断「模型名还用不用得上」，要看保存之后的样子。
+    // 用改之前的参数判断会犯两个反向的错——同一次提交里加 {model} 和模型名被
+    // 误拒，删掉 {model} 时又留着一条用不上的模型名。
+    if (patch?.args === null) delete next.args;
+    else if (Array.isArray(patch?.args) && patch.args.length) {
+      const args = sanitizeStaticArgs(patch.args);
+      // 旧默认值不该再被写回去，否则每次保存都把「禁用工具」重新钉上。
+      if (args && args.length && isLegacyToolsDisabled(preset, args)) delete next.args;
+      else if (args && args.length) next.args = args;
+    }
+    const effectiveArgs = next.args || preset.args;
+    const modelApplies = modelAppliesTo(preset, effectiveArgs);
+    if (typeof patch?.model === 'string') {
+      const model = sanitizeModel(patch.model);
+      // 换成另一个名字、又没有落地方式时直接拒绝：界面上写着在用某个模型，
+      // 实际请求根本没带这个值，是最难自查的一类失败。
+      // 但值没变、只是跟着表单一起回来的，说明用户正在删掉 {model}：
+      // 那不是「设置模型」，静默丢掉即可。
+      if (model && model !== current.model && !modelApplies) {
+        throw new HttpError(400, '这个 Harness 不支持设置模型名', 'model_not_supported');
+      }
+      if (model && modelApplies) next.model = model;
+      else delete next.model;
+    }
+    // 参数里已经不剩 {model} 了，留着的模型名就是死配置。
+    if (next.model && !modelApplies) delete next.model;
+    // 传 null 或空串都表示「用回官方地址」。
+    if (patch?.baseUrl === null) delete next.baseUrl;
+    else if (typeof patch?.baseUrl === 'string') {
+      const text = patch.baseUrl.trim();
+      if (!text) delete next.baseUrl;
+      else {
+        // 没有地址开关的 Harness 收下这个值，只会变成看不见、用不上、
+        // 也清不掉的死配置，所以同样直接拒绝。
+        if (!preset.baseUrlEnv) {
+          throw new HttpError(400, '这个 Harness 没有可用的接口地址开关', 'base_url_unsupported');
+        }
+        const parsed = parseBaseUrl(text);
+        // 非空但格式不对时必须报出来。静默丢弃会让界面显示「已保存」、
+        // 实际还跑在官方地址上，是最难自查的一类失败。
+        if (!parsed.url) throw new HttpError(400, parsed.message, parsed.code);
+        next.baseUrl = parsed.url;
+      }
+    }
+    if (patch?.command === null) delete next.command;
+    else if (typeof patch?.command === 'string' && patch.command.trim()) {
+      const command = sanitizeCommand(patch.command);
+      // 表单里「启动命令」显示的就是 harness.command，对 workbuddy 这类
+      // command 取 process.execPath 的预设来说，它天生就是一个绝对路径。
+      // 用户只改模型名/超时也会把它一起提交回来，这时落库毫无意义，
+      // 反而会在下次换安装位置后变成一条指向空路径的覆盖。
+      // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
+      if (command && isStaleSelfCommand(preset, command)) delete next.command;
+      else if (command) next.command = command;
+    }
+    // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
+    // 地址被清空时连同开关一起收掉，否则会留下一条「打开着但没地方转发」的配置，
+    // 用户下次跑起来只看到一句 503，很难联想到是这里。
+    if (!next.baseUrl) delete next.bridge;
+    if (typeof patch?.bridge === 'boolean') {
+      if (patch.bridge) {
+        if (!bridgeAppliesTo(preset)) {
+          throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
+        }
+        if (!next.baseUrl) {
+          throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
+        }
+        next.bridge = true;
+      } else delete next.bridge;
+    }
+    if (patch?.promptMode) next.promptMode = sanitizePromptMode(patch.promptMode);
+    if (Number.isFinite(Number(patch?.timeoutMs))) {
+      next.timeoutMs = clampInt(patch.timeoutMs, 10_000, 3_600_000, 300_000);
+    }
+    // 全部字段都清掉时不留空对象：`'command' in override` 之类的判断会被
+    // 一个空壳带偏，配置文件里攒一堆 `{}` 也没法看。
+    if (Object.keys(next).length) this.data.overrides[id] = next;
+    else delete this.data.overrides[id];
+    this.save();
+    return next;
+  }
+
+  addCustom(raw) {
+    const harness = sanitizeCustomHarness(raw);
+    if (!harness) return null;
+    // 参数里没有 {model} 的，模型名存下来也用不上，直接丢掉。
+    // 与 updateCustom 同口径，避免新建时先塞进一条死配置。
+    if (harness.model && !modelAppliesTo({}, harness.args)) delete harness.model;
+    this.data.custom.push(harness);
+    this.save();
+    return harness;
+  }
+
+  removeCustom(id) {
+    const before = this.data.custom.length;
+    this.data.custom = this.data.custom.filter((item) => item.id !== id);
+    if (this.data.custom.length === before) return false;
+    delete this.data.overrides[id];
+    this.save();
+    return true;
+  }
+
+  /**
+   * 改写一个已有的自定义 Harness。名称和命令是必填项，
+   * 调用方只传要改的字段，其余沿用原值。
+   */
+  updateCustom(id, patch) {
+    const index = this.data.custom.findIndex((item) => item.id === id);
+    if (index === -1) return null;
+    const current = this.data.custom[index];
+    // 自定义 Harness 没有环境变量通道，模型名只能靠参数里的 {model}。
+    // 判定要用「保存之后的参数」：用户可能在同一次提交里既加 {model} 又填模型名。
+    const nextArgs = Array.isArray(patch?.args) && patch.args.length
+      ? (sanitizeStaticArgs(patch.args) ?? current.args)
+      : current.args;
+    const modelGiven = typeof patch?.model === 'string' ? patch.model.trim() : '';
+    // 换成另一个名字、又没有落地方式才拒绝。值没变说明用户正在删 {model}，
+    // 那不是「设置模型」，放行之后下面会把用不上的值丢掉。
+    if (modelGiven && modelGiven !== (current.model || '') && !modelAppliesTo({}, nextArgs)) {
+      throw new HttpError(400, '这个 Harness 不支持设置模型名', 'model_not_supported');
+    }
+    const merged = sanitizeCustomHarness({
+      ...current,
+      ...(patch && typeof patch === 'object' ? patch : {}),
+      id: current.id,
+    });
+    if (!merged) return null;
+    // sanitizeCustomHarness 会重新生成 id，这里必须钉回原值。
+    merged.id = current.id;
+    // 参数里已经没有 {model} 了，这个模型名就用不上，不留死配置。
+    if (merged.model && !modelAppliesTo({}, merged.args)) delete merged.model;
+    this.data.custom[index] = merged;
+    this.save();
+    return merged;
+  }
+
+  isCustom(id) {
+    return this.data.custom.some((item) => item.id === id);
+  }
+
+  /** 前端只能看到「哪些密钥已配置」，永远拿不到密钥本身。 */
+  secretsSummary() {
+    const out = {};
+    for (const key of SECRET_KEYS) out[key] = Boolean(this.data.secrets[key]);
+    return out;
+  }
+
+  /** 传空字符串即删除该密钥。 */
+  setSecret(key, value) {
+    if (!SECRET_KEYS.has(key)) return null;
+    const clean = sanitizeSecretValue(value);
+    if (clean) this.data.secrets[key] = clean;
+    else delete this.data.secrets[key];
+    this.save();
+    return { key, configured: Boolean(clean) };
+  }
+
+  /**
+   * 只做「配置合并」，不碰进程。
+   *
+   * 合并是纯计算，探测要起子进程——把两者拆开，才能只跑一次合并、
+   * 让探测并发跑（或干脆复用缓存），而不是每个 Harness 串一条 `--version`。
+   */
+  mergeHarnesses() {
+    const all = [...PRESETS, ...this.data.custom];
+    return all.map((preset) => {
+      const override = this.data.overrides[preset.id] || {};
+      // 自定义地址与模型只在预设声明了对应变量名时才注入。声明是逐个人工核对过
+      // 的（见 registry.js 里的注释），没核对的 Harness 不写——把值塞进一个
+      // CLI 根本不读的变量，只会让界面看起来配置成功、实际毫无作用。
+      const env = { ...(preset.env || {}) };
+      if (preset.baseUrlEnv && override.baseUrl) env[preset.baseUrlEnv] = override.baseUrl;
+      if (preset.modelEnv && override.model) env[preset.modelEnv] = override.model;
+      // 完全访问只改「本次怎么跑」，不回写磁盘上的 args：用户关掉开关时要能
+      // 原样回到 acceptEdits，而不是发现自己写过的参数被人改过。
+      const baseArgs = override.args || preset.args;
+      const args = preset.permission
+        ? applyPermission(baseArgs, preset.permission, this.data.settings.fullAccess === true)
+        : baseArgs;
+      const merged = {
+        ...preset,
+        ...override,
+        args,
+        command: override.command || preset.command,
+        promptMode: override.promptMode || preset.promptMode,
+        timeoutMs: override.timeoutMs || preset.timeoutMs,
+        enabled: typeof override.enabled === 'boolean' ? override.enabled : undefined,
+      };
+      if (Object.keys(env).length) merged.env = env;
+      else delete merged.env;
+      return { merged, override };
+    });
+  }
+
+  /** 探测完之后补上「前端要用、但探测本身算不出来」的那几个判断。 */
+  decorateHarness(inspected, merged, override) {
+    // 这个 Harness 到底会不会用上配的模型名。前端据此决定模型输入框
+    // 可不可编辑、状态行该写模型名还是「由 Harness 自己决定」。
+    const modelApplies = modelAppliesTo(merged, merged.args);
+    const bridgeApplies = bridgeAppliesTo(merged);
+    return {
+      ...inspected,
+      // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
+      // 比空着更糟。配置里的原值不动，等参数里出现 {model} 时它会重新生效。
+      model: modelApplies ? (inspected.model || '') : '',
+      modelApplies,
+      // 转译层：applies 决定界面上有没有这个开关，on 是它现在开着没有。
+      bridgeApplies,
+      bridge: bridgeApplies && override.bridge === true,
+      enabled: merged.enabled ?? (inspected.detected && inspected.probeOk),
+      // 详情页的「恢复默认」靠这个判据出现：只改过超时/模型名时，
+      // 重置命令与参数没有意义，按钮就没必要露出来。
+      launchOverridden: 'command' in override || 'args' in override,
+    };
+  }
+
+  /** 汇总探测结果，附带当前可用的密钥。同步：给脚本、单测和 MCP 用。 */
+  listHarnesses() {
+    const context = { secrets: this.data.secrets };
+    return this.mergeHarnesses().map(({ merged, override }) =>
+      this.decorateHarness(inspectHarness(merged, context), merged, override));
+  }
+
+  /**
+   * 并发探测版：界面和 HTTP 接口走这条。
+   *
+   * 十个 Harness 串行跑 `--version` 实测约 900 ms，而且是 spawnSync——
+   * 那 900 ms 里事件循环是死的，正在流式输出的会话会整段停住。
+   * 并发之后等的是「最慢的那一个」。
+   *
+   * 但「同时」不等于「同一拍」：Windows 上每次 CreateProcess 本体也要
+   * 十毫秒级，十个挤在同一个微任务里连着起，照样能拼出一次上百毫秒的卡顿。
+   * 所以每起一个就让出一拍——总时长几乎不变，单次停顿落到一个进程的量级。
+   */
+  async listHarnessesAsync() {
+    const context = { secrets: this.data.secrets };
+    const pending = [];
+    for (const { merged, override } of this.mergeHarnesses()) {
+      pending.push(inspectHarnessAsync(merged, context)
+        .then((inspected) => this.decorateHarness(inspected, merged, override)));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return Promise.all(pending);
+  }
+
+  /**
+   * 取出某个 Harness 真正需要的密钥，用于注入子进程环境。
+   *
+   * 单独开一个方法而不是塞进 listHarnesses 的返回值：这份数据只能流向
+   * spawn 的 env，绝不能进 /api/state、日志或登录终端脚本。
+   */
+  runtimeSecrets(harness) {
+    const auth = harness?.auth;
+    if (!auth || auth.mode !== 'env') return null;
+    const out = {};
+    for (const key of auth.envKeys || []) {
+      const value = this.data.secrets[key];
+      if (value) out[key] = value;
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  findHarness(id) {
+    return this.listHarnesses().find((item) => item.id === id) || null;
+  }
+
+  /** 装配时把转换层挂进来；之后编排层与界面都从这里问「现在走不走转译」。 */
+  attachBridge(bridge) {
+    this.bridge = bridge || null;
+  }
+
+  /**
+   * 某个 Harness 现在该用的本机转译端点；空串表示不转译。
+   *
+   * 转换层没起来时这里也会是空串，调用方据此回落到直连——宁可像以前那样
+   * 直接打网关，也不要把 CLI 指向一个不存在的端口。
+   */
+  bridgeEndpoint(harnessId) {
+    if (!this.bridge) return '';
+    return this.bridge.baseUrlFor(harnessId) || '';
+  }
+
+  /**
+   * 转译层该把请求转发到哪。与 bridgeEndpoint 成对：一个给 CLI，一个给转换层。
+   * 没开转译、或没有上游地址时返回空串，转换层据此回 503 而不是乱猜地址。
+   */
+  bridgeUpstream(harnessId) {
+    const override = this.data.overrides[harnessId] || {};
+    if (override.bridge !== true || !override.baseUrl) return '';
+    const preset = PRESETS.find((item) => item.id === harnessId);
+    return bridgeAppliesTo(preset) ? override.baseUrl : '';
+  }
+}

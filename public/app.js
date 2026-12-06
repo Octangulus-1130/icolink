@@ -1,0 +1,2963 @@
+/* icolink · 协作台前端
+   零依赖、零构建。动态文本一律走 textContent，不拼 HTML 字符串。 */
+
+import { getLocale, localizeDom, setLocale, t } from './i18n.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TOKEN_KEY = 'icolink.token';
+const CWD_KEY = 'icolink.cwd';
+const SIDEBAR_KEY = 'icolink.sidebar';
+const LOCALE_KEY = 'icolink.locale';
+const THEME_KEY = 'icolink.theme';
+const TERMINAL = new Set(['done', 'partial', 'failed', 'cancelled']);
+const MAX_RENDER = 400_000;
+// 与服务端 GET /api/runs/:id 的单步截断保持一致：接回运行中的协作时，
+// 拿回来的只有这么多，超了就要在卡片里标一句，别让中间那段凭空消失。
+const RESTORE_LIMIT = 6000;
+const MAX_SELECT = 8;
+
+const RUN_TEXT = {
+  queued: '准备中',
+  running: '进行中',
+  done: '已完成',
+  partial: '部分完成',
+  failed: '失败',
+  cancelled: '已停止',
+};
+
+const STEP_TEXT = {
+  queued: '排队',
+  running: '输出中',
+  ok: '完成',
+  empty: '无输出',
+  failed: '失败',
+  cancelled: '已停止',
+};
+
+const ROLE_TEXT = { lead: '主管', worker: '执行', member: '参与' };
+
+const runText = (status) => t(RUN_TEXT[status] || status);
+/** 错误文案统一从这里过一道：服务端给的是中文原句，英文模式按整句查 EN 表。
+ *  查不到（例如带路径的插值句）就原样显示，不硬翻成半截英文。 */
+const errText = (error) => t(error?.message || error || '');
+const stepText = (status) => t(STEP_TEXT[status] || status);
+const roleText = (role) => t(ROLE_TEXT[role] || role);
+
+const ui = {
+  window: document.getElementById('window'),
+  sidebar: document.getElementById('sidebar'),
+  scrim: document.getElementById('scrim'),
+  hideSidebar: document.getElementById('hide-sidebar'),
+  showSidebar: document.getElementById('show-sidebar'),
+  modeList: document.getElementById('mode-list'),
+  harnessList: document.getElementById('harness-list'),
+  harnessMore: document.getElementById('harness-more'),
+  harnessNote: document.getElementById('harness-note'),
+  refreshHarness: document.getElementById('refresh-harness'),
+  addHarness: document.getElementById('add-harness'),
+  historyList: document.getElementById('history-list'),
+  connBar: document.getElementById('conn-bar'),
+  connState: document.getElementById('conn-state'),
+  openSettings: document.getElementById('open-settings'),
+  runTitle: document.getElementById('run-title'),
+  runSubtitle: document.getElementById('run-subtitle'),
+  selectionChip: document.getElementById('selection-chip'),
+  boardBtn: document.getElementById('board-btn'),
+  boardCount: document.getElementById('board-count'),
+  stopBtn: document.getElementById('stop-btn'),
+  newBtn: document.getElementById('new-btn'),
+  stage: document.getElementById('stage'),
+  emptyState: document.getElementById('empty-state'),
+  emptyModeName: document.getElementById('empty-mode-name'),
+  emptyModeDesc: document.getElementById('empty-mode-desc'),
+  channels: document.getElementById('channels'),
+  synthesis: document.getElementById('synthesis'),
+  synthMeta: document.getElementById('synth-meta'),
+  copySynth: document.getElementById('copy-synth'),
+  synthBody: document.getElementById('synth-body'),
+  modeHint: document.getElementById('mode-hint'),
+  prompt: document.getElementById('prompt'),
+  cwdBtn: document.getElementById('cwd-btn'),
+  cwdLabel: document.getElementById('cwd-label'),
+  composer: document.getElementById('composer'),
+  attachBtn: document.getElementById('attach-btn'),
+  attachPicker: document.getElementById('attach-picker'),
+  attachMenu: document.getElementById('attach-menu'),
+  attachInput: document.getElementById('attach-input'),
+  attachDirInput: document.getElementById('attach-dir-input'),
+  attachList: document.getElementById('attach-list'),
+  synthField: document.getElementById('synth-field'),
+  synthToggle: document.getElementById('synth-toggle'),
+  synthByField: document.getElementById('synth-by-field'),
+  synthBy: document.getElementById('synth-by'),
+  fullAccessField: document.getElementById('full-access-field'),
+  fullAccessToggle: document.getElementById('full-access-toggle'),
+  roundsField: document.getElementById('rounds-field'),
+  roundsInput: document.getElementById('rounds-input'),
+  sendBtn: document.getElementById('send-btn'),
+  sendLabel: document.getElementById('send-label'),
+  boot: document.getElementById('boot'),
+  bootTitle: document.getElementById('boot-title'),
+  bootCopy: document.getElementById('boot-copy'),
+  bootActions: document.getElementById('boot-actions'),
+  settingsDialog: document.getElementById('settings-dialog'),
+  settingsForm: document.getElementById('settings-form'),
+  setLocale: document.getElementById('set-locale'),
+  setTheme: document.getElementById('set-theme'),
+  setHistory: document.getElementById('set-history'),
+  setSynth: document.getElementById('set-synth'),
+  setConcurrent: document.getElementById('set-concurrent'),
+  setTimeout: document.getElementById('set-timeout'),
+  boardDialog: document.getElementById('board-dialog'),
+  boardSub: document.getElementById('board-sub'),
+  boardBody: document.getElementById('board-body'),
+  boardPath: document.getElementById('board-path'),
+  closeBoard: document.getElementById('close-board'),
+  boardDone: document.getElementById('board-done'),
+  copyBoard: document.getElementById('copy-board'),
+  addDialog: document.getElementById('add-dialog'),
+  addForm: document.getElementById('add-form'),
+  addName: document.getElementById('add-name'),
+  addCommand: document.getElementById('add-command'),
+  addArgs: document.getElementById('add-args'),
+  addTimeout: document.getElementById('add-timeout'),
+  addNote: document.getElementById('add-note'),
+  addSubmit: document.getElementById('add-submit'),
+  addCancel: document.getElementById('add-cancel'),
+  harnessDialog: document.getElementById('harness-dialog'),
+  harnessForm: document.getElementById('harness-form'),
+  hdTile: document.getElementById('hd-tile'),
+  hdTitle: document.getElementById('harness-detail-title'),
+  hdSub: document.getElementById('hd-sub'),
+  hdStatus: document.getElementById('hd-status'),
+  hdStatusNote: document.getElementById('hd-status-note'),
+  hdAuthGroup: document.getElementById('hd-auth-group'),
+  hdAuthHint: document.getElementById('hd-auth-hint'),
+  hdAuthBody: document.getElementById('hd-auth-body'),
+  hdCommand: document.getElementById('hd-command'),
+  hdArgs: document.getElementById('hd-args'),
+  hdPromptMode: document.getElementById('hd-prompt-mode'),
+  hdTimeout: document.getElementById('hd-timeout'),
+  hdAdv: document.getElementById('hd-adv'),
+  hdModel: document.getElementById('hd-model'),
+  hdModelManual: document.getElementById('hd-model-manual'),
+  hdModelNote: document.getElementById('hd-model-note'),
+  hdModelRefresh: document.getElementById('hd-model-refresh'),
+  hdBaseUrl: document.getElementById('hd-baseurl'),
+  hdBaseUrlField: document.getElementById('hd-baseurl-field'),
+  hdBaseUrlNote: document.getElementById('hd-baseurl-note'),
+  hdBridge: document.getElementById('hd-bridge'),
+  hdBridgeField: document.getElementById('hd-bridge-field'),
+  hdBridgeNote: document.getElementById('hd-bridge-note'),
+  hdNote: document.getElementById('hd-note'),
+  hdReset: document.getElementById('hd-reset'),
+  hdRemove: document.getElementById('hd-remove'),
+  hdRecheck: document.getElementById('hd-recheck'),
+  hdSave: document.getElementById('hd-save'),
+  workspaceDialog: document.getElementById('workspace-dialog'),
+  workspaceForm: document.getElementById('workspace-form'),
+  wsCwd: document.getElementById('ws-cwd'),
+  wsRoots: document.getElementById('ws-roots'),
+  wsNote: document.getElementById('ws-note'),
+  wsSave: document.getElementById('ws-save'),
+  settingsNote: document.getElementById('settings-note'),
+  saveSettings: document.getElementById('save-settings'),
+};
+
+const state = {
+  token: '',
+  harnesses: [],
+  modes: [],
+  settings: null,
+  secrets: {},
+  runs: [],
+  // 协议转译层是否在听；详情页据此解释「勾了但没生效」。
+  bridge: null,
+  selected: new Set(),
+  // 未安装的 Harness 默认不出现在侧栏，点列表下方那行才展开。
+  showMissing: false,
+  mode: 'broadcast',
+  rounds: 4,
+  synthesize: true,
+  // 指定由谁汇总；空串表示自动（第一个真正发过言的人）。
+  synthesizerId: '',
+  historyLimit: 12,
+  cwd: '',
+  run: null,
+  currentRunId: null,
+  // 真正在跑的那个会话。它和 state.run（正在看的那个）必须分开：翻历史时
+  // state.run 会变，但运行本身不会因此停下。发消息按钮、停止按钮、窗口标题
+  // 都要盯着这个，否则「在看哪个」和「在跑哪个」一混，就会出现
+  // 「翻了一眼历史，结果又能再发一条」。
+  liveRunId: null,
+  historyTimer: null,
+  // 每次重起/停掉历史轮询都换一个代号，用来丢弃在途的过期请求。
+  watchSeq: 0,
+  // 连点两条历史时用它作废前一次请求：后点的赢，先点的回来也不许再渲染。
+  loadSeq: 0,
+  // 同上：详情页切到另一个 Harness 时，上一个的模型清单回来也不许再填进去。
+  modelSeq: 0,
+  // 已经落到磁盘上的附件：[{ name, size, path }]。发送时把路径拼进指令，
+  // 让 Harness 直接用相对/绝对路径读，而不是把文件内容塞进提示词。
+  attachments: [],
+  busy: false,
+  settled: false,
+  cancelPending: false,
+  stream: null,
+  pollTimer: null,
+  channels: new Map(),
+  synth: null,
+  synthOpened: false,
+  synthTouched: false,
+  board: null,
+  boardOpen: false,
+  boardTimer: null,
+  // 详情面板正在编辑哪个 Harness；null 表示面板是关的。
+  detailId: null,
+};
+
+/* ── 小工具 ─────────────────────────────────────────────── */
+
+function elem(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function icon(name, className = 'ico') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', className);
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#${name}`);
+  svg.append(use);
+  return svg;
+}
+
+function clampInt(value, min, max, fallback) {
+  const parsed = Number.parseInt(String(value === undefined || value === null ? '' : value), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function formatDuration(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return '';
+  // 不到一秒的步骤显示「0 秒」会让人以为是计时坏了。
+  if (value < 1000) return t('不到 1 秒');
+  const total = Math.round(value / 1000);
+  if (total < 60) return t('{n} 秒', { n: total });
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  if (minutes < 60) return t('{m} 分 {s} 秒', { m: minutes, s: String(seconds).padStart(2, '0') });
+  return t('{h} 时 {m} 分', { h: Math.floor(minutes / 60), m: minutes % 60 });
+}
+
+function relativeTime(iso) {
+  const at = Date.parse(String(iso || ''));
+  if (!Number.isFinite(at)) return '';
+  const diff = Date.now() - at;
+  if (diff < 45_000) return t('刚刚');
+  if (diff < 3_600_000) return t('{n} 分钟前', { n: Math.floor(diff / 60_000) });
+  if (diff < 86_400_000) return t('{n} 小时前', { n: Math.floor(diff / 3_600_000) });
+  const date = new Date(at);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function firstLine(text) {
+  const lines = String(text || '').split('\n');
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
+function basename(value) {
+  const parts = String(value || '').split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : String(value || '');
+}
+
+function insidePath(child, parent) {
+  const norm = (value) => String(value || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const target = norm(child);
+  const root = norm(parent);
+  if (!target || !root) return false;
+  return target === root || target.startsWith(`${root}\\`);
+}
+
+function trimVersion(value) {
+  const text = String(value || '').trim();
+  return text.length > 34 ? `${text.slice(0, 33)}…` : text;
+}
+
+const prefs = {
+  get(key, fallback) {
+    try {
+      const value = window.localStorage.getItem(key);
+      return value === null ? fallback : value;
+    } catch {
+      return fallback;
+    }
+  },
+  set(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      /* 隐私模式下写不了，忽略 */
+    }
+  },
+};
+
+function sessionGet(key) {
+  try {
+    return window.sessionStorage.getItem(key) || '';
+  } catch {
+    return '';
+  }
+}
+
+function sessionSet(key, value) {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/* ── 提示条 ─────────────────────────────────────────────── */
+
+let toastHost = null;
+
+function ensureToastHost() {
+  if (toastHost && toastHost.isConnected) return toastHost;
+  toastHost = elem('div', 'toasts');
+  toastHost.setAttribute('aria-live', 'polite');
+  document.body.append(toastHost);
+  return toastHost;
+}
+
+function toast(message, tone = 'info') {
+  const text = String(message || '').trim();
+  if (!text) return;
+  const node = elem('div', 'toast', text);
+  if (tone === 'error') {
+    node.classList.add('is-error');
+    node.setAttribute('role', 'alert');
+  }
+  ensureToastHost().append(node);
+  const timer = window.setTimeout(() => node.remove(), tone === 'error' ? 6000 : 3200);
+  node.addEventListener('click', () => {
+    window.clearTimeout(timer);
+    node.remove();
+  });
+}
+
+/* ── 令牌与网络 ─────────────────────────────────────────── */
+
+function readToken() {
+  const match = /(?:^#|&)t=([A-Za-z0-9_-]{16,128})/.exec(String(window.location.hash || ''));
+  if (match) {
+    sessionSet(TOKEN_KEY, match[1]);
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    } catch {
+      /* 忽略 */
+    }
+    return match[1];
+  }
+  return sessionGet(TOKEN_KEY);
+}
+
+function setConn(online) {
+  ui.connState.classList.toggle('is-offline', !online);
+  ui.connState.title = online ? t('本地服务已连接') : t('本地服务已断开');
+  // 只在断开时露出来。连接正常是默认状态，不该常驻在侧栏最底边 ——
+  // 那是最容易被窗口边缘和任务栏遮住的位置。
+  ui.connBar.hidden = online;
+}
+
+function showBoot(title, copy, withActions) {
+  ui.bootTitle.textContent = title;
+  ui.bootCopy.textContent = copy;
+  ui.bootActions.hidden = !withActions;
+  ui.boot.hidden = false;
+  ui.window.hidden = true;
+}
+
+function hideBoot() {
+  ui.boot.hidden = true;
+  ui.window.hidden = false;
+}
+
+async function api(path, options = {}, attempt = 0) {
+  const method = options.method || 'GET';
+  const hasBody = options.body !== undefined;
+  let response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: {
+        Authorization: `Bearer ${state.token}`,
+        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: hasBody ? JSON.stringify(options.body) : undefined,
+      cache: 'no-store',
+    });
+  } catch {
+    // 浏览器可能复用了一条服务端已回收的连接，只读请求重试一次即可。
+    if (method === 'GET' && attempt === 0) return api(path, options, 1);
+    setConn(false);
+    const error = new Error(t('连不上本地服务，进程可能已经退出了'));
+    error.code = 'offline';
+    throw error;
+  }
+  setConn(true);
+  if (response.status === 401) {
+    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
+    const error = new Error(t('令牌已失效'));
+    error.code = 'unauthorized';
+    throw error;
+  }
+  if (!response.ok) {
+    let message = t('请求失败（{status}）', { status: response.status });
+    try {
+      const data = await response.json();
+      if (data && typeof data.error === 'string') message = data.error;
+    } catch {
+      /* 响应不是 JSON */
+    }
+    const error = new Error(message);
+    error.code = 'http';
+    throw error;
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+/* ── 状态落地 ───────────────────────────────────────────── */
+
+function applyState(data) {
+  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
+  state.modes = Array.isArray(data.modes) && data.modes.length
+    ? data.modes
+    : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
+  state.settings = data.settings || {
+    maxConcurrent: 6,
+    defaultTimeoutMs: 300_000,
+    workspaceRoots: [],
+    locale: 'zh',
+    theme: 'system',
+    historyLimit: 12,
+    synthesizeByDefault: true,
+  };
+  state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
+  state.runs = Array.isArray(data.runs) ? data.runs : [];
+  // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
+  // state.bridge 还是 null，转译层没起来也会显示成正常运行。
+  state.bridge = data.bridge || state.bridge;
+  state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
+  // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
+  if (!state.run) {
+    state.synthesize = state.settings.synthesizeByDefault !== false;
+    ui.synthToggle.checked = state.synthesize;
+  }
+
+  const roots = Array.isArray(state.settings.workspaceRoots) ? state.settings.workspaceRoots : [];
+  const savedCwd = prefs.get(CWD_KEY, '');
+  if (savedCwd && roots.some((root) => insidePath(savedCwd, root))) state.cwd = savedCwd;
+  else state.cwd = roots[0] || (data.defaults && data.defaults.cwd) || '';
+
+  const known = new Set(state.harnesses.map((item) => item.id));
+  state.selected = new Set([...state.selected].filter((id) => known.has(id)));
+  pruneSelection();
+
+  if (!state.selected.size) {
+    const visible = state.harnesses.filter((item) => item.detected);
+    // 缺凭据的先不自动勾上：勾了也发不出去，只会让人以为坏了。
+    const preferred = visible.filter((item) => item.enabled !== false && item.authStatus !== 'missing');
+    const pool = preferred.length ? preferred : visible;
+    state.selected = new Set(pool.slice(0, MAX_SELECT).map((item) => item.id));
+  }
+
+  if (!state.modes.some((mode) => mode.id === state.mode)) state.mode = state.modes[0].id;
+}
+
+/** 列表或检测结果变了之后，把不再能跑的 id 从勾选里摘掉。 */
+function pruneSelection() {
+  // 未安装/自检失败的可以留在列表里供配置，但不能继续占着勾选名额：
+  // 否则一按发送后端就是 400 harness_missing，用户根本看不出哪里错了。
+  const usable = new Set(
+    state.harnesses
+      .filter((item) => item.detected && item.probeOk !== false)
+      .map((item) => item.id),
+  );
+  state.selected = new Set([...state.selected].filter((id) => usable.has(id)));
+}
+
+async function refreshState() {
+  const data = await api('/api/state');
+  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
+  state.runs = Array.isArray(data.runs) ? data.runs : state.runs;
+  state.settings = data.settings || state.settings;
+  state.secrets = data.secrets || state.secrets;
+  state.bridge = data.bridge || state.bridge;
+  pruneSelection();
+  return data;
+}
+
+/* ── 渲染：模式 ─────────────────────────────────────────── */
+
+// 早期版本单列过「讨论」模式，语义已并进圆桌，历史记录要能照样显示。
+const LEGACY_MODE_NAMES = { discuss: '圆桌' };
+const LEGACY_MODE_IDS = { discuss: 'roundtable' };
+
+function normalizeModeId(id) {
+  return LEGACY_MODE_IDS[id] || id;
+}
+
+function modeName(id) {
+  const found = state.modes.find((mode) => mode.id === id);
+  return found ? t(found.name) : t(LEGACY_MODE_NAMES[id] || id);
+}
+
+function setMode(id) {
+  if (!state.modes.some((mode) => mode.id === id)) return;
+  state.mode = id;
+  const buttons = ui.modeList.querySelectorAll('.mode');
+  for (const button of buttons) {
+    const active = button.dataset.mode === id;
+    button.setAttribute('aria-checked', String(active));
+    button.tabIndex = active ? 0 : -1;
+  }
+  refreshComposer();
+}
+
+function renderModes() {
+  const frag = document.createDocumentFragment();
+  for (const mode of state.modes) {
+    const button = elem('button', 'mode', t(mode.name));
+    button.type = 'button';
+    button.dataset.mode = mode.id;
+    button.setAttribute('role', 'radio');
+    const active = mode.id === state.mode;
+    button.setAttribute('aria-checked', String(active));
+    button.tabIndex = active ? 0 : -1;
+    button.title = t(mode.hint || '');
+    button.addEventListener('click', () => setMode(mode.id));
+    button.addEventListener('keydown', onModeKeydown);
+    frag.append(button);
+  }
+  ui.modeList.replaceChildren(frag);
+}
+
+function onModeKeydown(event) {
+  const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
+  if (!keys.includes(event.key)) return;
+  event.preventDefault();
+  const buttons = [...ui.modeList.querySelectorAll('.mode')];
+  if (!buttons.length) return;
+  const current = buttons.findIndex((button) => button.dataset.mode === state.mode);
+  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
+  const next = buttons[(current + step + buttons.length) % buttons.length];
+  if (next) {
+    setMode(next.dataset.mode);
+    next.focus();
+  }
+}
+
+/* ── 渲染：Harness 列表 ─────────────────────────────────── */
+
+/**
+ * 侧栏名字下面那行小字：这一轮实际跑哪个模型。
+ * 版本号和登录态曾经占着这一行，现在版本号收进 title、登录态交给右侧那个颜色点，
+ * 小字只留模型名；阻塞状态（缺凭据/待登录/自检失败）仍然直接显示，
+ * 否则用户看不出为什么这个 Harness 勾了也拿不到结果。
+ */
+/**
+ * 「当前用哪个模型」的唯一说法。侧栏小字和状态行都从这里取，
+ * 同一个字段在两处给出互相矛盾的说法比不说更糟。
+ */
+function modelLabel(harness) {
+  if (harness.modelApplies === false) return t('由 Harness 自己决定');
+  const model = String(harness.model || '').trim();
+  if (model) return model;
+  // 有模型环境变量但没填时，CLI 会用自己的默认值；靠 {model} 替换的那类
+  // 则会把空值原样塞进参数，这时候说「默认模型」是错的。
+  return harness.modelEnv ? t('默认模型') : t('未指定');
+}
+
+function harnessMeta(harness) {
+  if (!harness.detected) return t('未安装 · 找不到命令');
+  const model = modelLabel(harness);
+  if (harness.probeOk === false) return t('{model} · 自检失败', { model });
+  if (harness.authStatus === 'missing') return t('{model} · 缺凭据', { model });
+  if (harness.authMode === 'login' && harness.authStatus !== 'ready') {
+    return t('{model} · 待登录', { model });
+  }
+  return model;
+}
+
+/** 协作目录里只放这台机器上真正能跑的东西；自定义的例外，否则填错路径就再也改不回来。 */
+function visibleHarnesses() {
+  return state.harnesses.filter((harness) => (
+    harness.detected || harness.custom || state.showMissing
+  ));
+}
+
+function renderHarnesses() {
+  const visible = visibleHarnesses();
+  const frag = document.createDocumentFragment();
+
+  for (const harness of visible) {
+    const available = Boolean(harness.detected) && harness.probeOk !== false;
+    const needsAuth = available && harness.authStatus === 'missing';
+    const needsLogin = available && harness.authMode === 'login' && harness.authStatus !== 'ready';
+    const li = elem('li', 'harness');
+    li.dataset.id = harness.id;
+    if (!available) li.classList.add('is-unavailable');
+    if (needsAuth) li.classList.add('needs-key');
+
+    // 勾选和「打开配置」分成两个热区：点方框是让不让他参与协作，
+    // 点名字/图标才是配置它。混在一个 label 里会互相抢点击。
+    const pick = elem('label', 'harness-pick');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = harness.id;
+    input.checked = state.selected.has(harness.id);
+    input.disabled = !available;
+    input.setAttribute('aria-label', available
+      ? t('让 {name} 参与协作', { name: harness.name })
+      : t('{name}（未安装）', { name: harness.name }));
+    input.addEventListener('change', () => {
+      if (input.checked) {
+        if (state.selected.size >= MAX_SELECT) {
+          input.checked = false;
+          toast(t('一次最多协调 {n} 个 Harness。', { n: MAX_SELECT }), 'error');
+          return;
+        }
+        state.selected.add(harness.id);
+      } else {
+        state.selected.delete(harness.id);
+      }
+      refreshComposer();
+    });
+    const box = elem('span', 'box');
+    box.append(icon('i-check'));
+    pick.append(input, box);
+
+    const main = elem('button', 'harness-main');
+    main.type = 'button';
+    // 小字让给了模型名，版本号退到悬停提示里。
+    const version = trimVersion(harness.version);
+    main.title = version
+      ? t('{name} · {version} · 打开配置', { name: harness.name, version })
+      : t('{name} · 打开配置', { name: harness.name });
+    const tile = elem('span', 'tile', harness.monogram || String(harness.name || '?').slice(0, 2));
+
+    const body = elem('span', 'harness-body');
+    const name = elem('span', 'h-name', harness.name);
+    if (harness.custom) name.append(elem('span', 'tag', t('自定义')));
+    if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
+    body.append(name, elem('span', 'h-meta', harnessMeta(harness)));
+
+    const dot = elem('span', 'dot');
+    if (available) dot.classList.add((harness.probeOk === false || needsAuth || needsLogin) ? 'warn' : 'ok');
+
+    main.append(tile, body, dot);
+    main.addEventListener('click', () => openHarness(harness.id));
+
+    li.append(pick, main);
+    frag.append(li);
+  }
+
+  if (!visible.length) {
+    const empty = elem('li', 'harness-empty');
+    empty.append(
+      elem('strong', '', t('没有检测到已安装的 Harness')),
+      elem('span', '', t('先安装一个 CLI，或点右上角的 + 添加自定义 Harness。')),
+    );
+    frag.append(empty);
+  }
+
+  ui.harnessList.replaceChildren(frag);
+  renderHarnessNote();
+}
+
+function renderHarnessNote() {
+  const total = visibleHarnesses();
+  const installed = total.filter((harness) => harness.detected).length;
+  const blocked = total.filter((harness) => harness.detected && harness.authStatus === 'missing').length;
+  // 统计只算本机真装了的：未安装的 authStatus 一律是 none，
+  // 不加 detected 这个条件会把它们算成「待登录」。
+  const login = total.filter((harness) => (
+    harness.detected && harness.authMode === 'login' && harness.authStatus !== 'ready'
+  )).length;
+  const failed = total.filter((harness) => harness.detected && harness.probeOk === false).length;
+  if (!installed) {
+    ui.harnessNote.textContent = t('本机没有可用的 Harness。');
+  } else {
+    // 「N 个已安装」数一眼就知道，不再占一行；这行只留需要动手处理的情况。
+    const bits = [];
+    if (blocked) bits.push(t('{n} 个缺凭据', { n: blocked }));
+    if (login) bits.push(t('{n} 个待登录', { n: login }));
+    if (failed) bits.push(t('{n} 个自检失败', { n: failed }));
+    ui.harnessNote.textContent = bits.join(' · ');
+  }
+  ui.harnessNote.hidden = !ui.harnessNote.textContent;
+  ui.harnessNote.title = t('只显示本机已安装的 Harness；点名字可以配置它。');
+
+  // 未安装的折叠成一行入口：默认不占地方，但需要时能找回来。
+  const missing = state.harnesses.filter((harness) => !harness.detected && !harness.custom).length;
+  ui.harnessMore.hidden = missing === 0;
+  if (missing) {
+    ui.harnessMore.textContent = state.showMissing
+      ? t('收起未安装的 {n} 个', { n: missing })
+      : t('另有 {n} 个未安装 · 显示', { n: missing });
+    ui.harnessMore.setAttribute('aria-expanded', String(state.showMissing));
+  }
+}
+
+/* ── 渲染：历史 ─────────────────────────────────────────── */
+
+function renderHistory() {
+  const items = state.runs.slice(0, state.historyLimit || 12);
+  if (!items.length) {
+    ui.historyList.replaceChildren(elem('li', 'history-empty', t('还没有会话')));
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const run of items) {
+    const li = elem('li');
+    const button = elem('button', 'history');
+    button.type = 'button';
+    if (run.id === state.currentRunId) button.classList.add('is-current');
+    // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
+    if (run.id === state.liveRunId) button.classList.add('is-live');
+
+    const dot = elem('span', 'dot');
+    if (run.status === 'done') dot.classList.add('ok');
+    else if (run.status === 'partial' || run.status === 'running' || run.status === 'queued') dot.classList.add('warn');
+
+    button.append(
+      dot,
+      elem('span', 'h-mode', modeName(run.mode)),
+      // 标题是服务端按规则概括出来的（去客套、去语气词、取第一句），
+      // 原句只进 tooltip：侧栏要的是一眼能分辨的短标签，不是一句话。
+      elem('span', 'h-prompt', run.title || firstLine(run.prompt) || t('（无指令）')),
+      elem('span', 'h-meta', relativeTime(run.createdAt)),
+    );
+    button.title = `${runText(run.status)} · ${run.prompt || ''}`;
+    button.addEventListener('click', () => {
+      loadRun(run.id).catch((error) => toast(errText(error), 'error'));
+    });
+    li.append(button);
+    frag.append(li);
+  }
+  ui.historyList.replaceChildren(frag);
+}
+
+/**
+ * 把一个 run 的最新状态并进 state.runs。
+ *
+ * 新起的会话必须当场进列表：原来只有 /api/state 才会把新会话带回来，而它只在
+ * 发起和结束时各取一次，于是整个运行期间侧栏里根本看不到这次会话 ——
+ * 「运行中也能看到最近记录」这件事从第一步就不成立。
+ * 已经存在的按原位更新，不挪到最前面：创建时间不会变，挪了反而打乱顺序。
+ */
+function rememberRun(run) {
+  if (!run || !run.id) return;
+  const index = state.runs.findIndex((item) => item.id === run.id);
+  if (index === -1) state.runs.unshift(run);
+  else state.runs[index] = { ...state.runs[index], ...run };
+}
+
+/* ── 指令台状态 ─────────────────────────────────────────── */
+
+function selectedHarnesses() {
+  return state.harnesses.filter((harness) => state.selected.has(harness.id));
+}
+
+/**
+ * 有没有会话在跑。看 liveRunId 而不是 state.run：翻历史时屏幕上那个是存档，
+ * 不是它在跑。用 state.run 判断会让「翻一眼历史」把发送按钮解锁，进而能并发
+ * 再起一次协作。
+ */
+function isRunActive() {
+  return Boolean(state.liveRunId);
+}
+
+function canSend() {
+  return Boolean(state.token)
+    && !state.busy
+    && !isRunActive()
+    && state.selected.size > 0
+    && selectedHarnesses().some((harness) => harness.authStatus !== 'missing')
+    && ui.prompt.value.trim().length > 0;
+}
+
+/** 选中了但没有凭据的 Harness：能启动，但一定会被模型服务拒绝。 */
+function authBlocked() {
+  return selectedHarnesses().filter((harness) => harness.authStatus === 'missing');
+}
+
+/**
+ * 只有全都没凭据时才拦发送；只要还有能跑的就放行，
+ * 免得一个还没登录的 WorkBuddy 把整批协作卡死。
+ */
+function blockedNote(blocked) {
+  if (!blocked.length) return '';
+  return t('{names} 尚未就绪，这一轮可能拿不到结果。', { names: blocked.map((item) => item.name).join('、') });
+}
+
+/**
+ * 指令台上方那一行：只说「现在挡住你的事」，不再复述模式机制——
+ * 模式怎么跑已经用大字号写在窗口中央，两处重复只会让界面处处是字。
+ * 一切正常时返回空串，整行不占高度。
+ */
+function composerHint() {
+  // 有会话在跑时，最该说清楚的是「为什么发不出去」。正看着它的话上面标题已经写着
+  // 运行中，不必重复；翻到别处时才需要解释，并顺手指出回哪儿。
+  if (isRunActive() && (!state.run || state.run.id !== state.liveRunId)) {
+    return t('另一个会话还在运行：可以先停止它，或者在最近记录里点回那一条。');
+  }
+  const count = selectedHarnesses().length;
+  const blocked = authBlocked();
+  if (!count) return t('先在左侧勾选参与协作的 Harness。');
+  if (blocked.length === count) {
+    const key = blocked[0].needsKey?.[0] || blocked[0].authHint || 'API Key';
+    return t('选中的 {n} 个都还没就绪，先补齐 {key}。', { n: count, key });
+  }
+  return blockedNote(blocked);
+}
+
+function syncRunControls() {
+  const active = isRunActive();
+  ui.stopBtn.hidden = !active;
+  ui.stopBtn.disabled = state.cancelPending;
+  // 侧栏那个「新建会话」恒定占位，只按「有没有会话可清空」开关，
+  // 免得它一会儿出现一会儿消失，把下面的最近记录顶来顶去。
+  ui.newBtn.disabled = !state.run;
+
+  const participants = state.run ? state.run.steps.length + (state.run.synthesis ? 1 : 0) : 0;
+  ui.boardBtn.hidden = participants === 0;
+  if (participants) ui.boardCount.textContent = String(participants);
+
+  document.title = active ? `● ${t('icolink · 协作台')}` : t('icolink · 协作台');
+}
+
+/**
+ * 空状态中央显示当前协作模式：名字给到最大字号，下面一句话说清它怎么跑。
+ * 任务一开始 `#empty-state` 就整体隐藏，所以这段描述天然只在「还没开始时」出现。
+ */
+function renderEmpty() {
+  if (state.run) return;
+  const mode = state.modes.find((item) => item.id === state.mode) || state.modes[0];
+  if (!mode) return;
+  ui.emptyModeName.textContent = t(mode.name);
+  ui.emptyModeDesc.textContent = t(mode.hint || '');
+  ui.emptyModeDesc.hidden = !mode.hint;
+}
+
+/* ── 附件：选文件 / 选文件夹 / 拖进来 ─────────────────────── */
+
+/**
+ * 上传走 multipart，不能复用 api()：那里会强制 Content-Type: application/json，
+ * 把浏览器自动生成的 boundary 顶掉，服务端就再也切不出文件段了。
+ */
+async function apiUpload(form) {
+  const response = await fetch('/api/upload', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${state.token}` },
+    body: form,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data?.message || data?.error || t('上传失败（{status}）', { status: response.status }));
+  }
+  return data;
+}
+
+function renderAttachments() {
+  if (!ui.attachList) return;
+  ui.attachList.hidden = state.attachments.length === 0;
+  ui.attachList.replaceChildren(...state.attachments.map((item) => {
+    const chip = document.createElement('span');
+    chip.className = 'attach-chip';
+    // 磁盘路径比文件名有用得多：出问题时用户要能自己去找这个文件。
+    chip.title = item.path;
+    const name = document.createElement('span');
+    name.className = 'attach-chip-name';
+    name.textContent = item.name;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', t('移除附件'));
+    remove.title = t('移除附件');
+    remove.textContent = '×';
+    remove.addEventListener('click', () => {
+      state.attachments = state.attachments.filter((one) => one.path !== item.path);
+      renderAttachments();
+    });
+    chip.append(name);
+    // 服务端已从 docx/xlsx/pptx/pdf 里抽了一份纯文本。这件事必须让用户看见：
+    // 读不出附件内容时，他要能分清是「没抽出来」还是「抽出来了但 Harness 没用」。
+    if (item.textPath) {
+      const note = document.createElement('span');
+      note.className = 'attach-chip-note';
+      note.textContent = t('已转文本');
+      note.title = t('已抽出纯文本：{path}', { path: item.textPath });
+      chip.append(note);
+    }
+    chip.append(remove);
+    return chip;
+  }));
+}
+
+/**
+ * 把文件上传到当前工作目录，成功后挂成 chip。
+ *
+ * 选完立刻上传，而不是等点发送才传：拖一个几十 MB 的包进来，如果等到发送那一步
+ * 才发现传不上去，中间那段时间界面是零反馈的。代价是用户最终没发送就会留下
+ * 孤儿文件——它们都落在 <cwd>/.icolink/uploads/ 下，不会散在工作目录里。
+ */
+async function uploadFiles(fileList) {
+  const files = [...(fileList || [])].filter((item) => item && item.name);
+  if (!files.length || !ui.attachList) return;
+  ui.attachList.hidden = false;
+  const busy = document.createElement('span');
+  busy.className = 'attach-chip is-pending';
+  busy.textContent = files.length > 1
+    ? t('正在上传 {n} 个文件…', { n: files.length })
+    : t('正在上传 {name}…', { name: files[0].name });
+  ui.attachList.append(busy);
+  try {
+    const form = new FormData();
+    // 字段顺序无所谓，但 cwd 必须带上：服务端要靠它走工作区白名单后才落盘。
+    for (const file of files) form.append('file', file, file.name);
+    form.append('cwd', state.cwd || '');
+    const data = await apiUpload(form);
+    state.attachments.push(...(data.files || []));
+    if (data.skipped) {
+      toast(t('有 {n} 个文件超出数量上限，没有上传。', { n: data.skipped }), 'error');
+    }
+  } catch (error) {
+    toast(errText(error), 'error');
+  } finally {
+    busy.remove();
+    renderAttachments();
+  }
+}
+
+/* 「附件」按钮 = 文件 / 文件夹二选一。
+ *
+ * 浏览器的两个选择器互斥：`multiple` 只能选文件，`webkitdirectory` 只能选目录，
+ * 没有一种能同时选两者。所以按钮弹出一个小菜单，选完立刻收起——并排摆两个
+ * 同权重的按钮会让「附件」和「文件夹」看起来是两件事，其实是一件事。 */
+function setAttachMenu(open) {
+  if (!ui.attachMenu || !ui.attachBtn) return;
+  ui.attachMenu.hidden = !open;
+  ui.attachBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  ui.attachPicker?.classList.toggle('is-open', open);
+  if (open) ui.attachMenu.querySelector('button')?.focus();
+}
+
+function bindAttachments() {
+  ui.attachBtn?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setAttachMenu(ui.attachMenu?.hidden !== false);
+  });
+  ui.attachMenu?.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-act]');
+    if (!item) return;
+    setAttachMenu(false);
+    // 菜单收起后再开选择器：某些平台上对话框会抢焦点，先收菜单才不会留个残影。
+    if (item.dataset.act === 'dir') ui.attachDirInput?.click();
+    else ui.attachInput?.click();
+  });
+  // 点别处、按 Esc、窗口失焦都要收：菜单悬在输入框上方，赖着不走会挡住正文。
+  document.addEventListener('click', (event) => {
+    if (!ui.attachPicker?.contains(event.target)) setAttachMenu(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && ui.attachMenu?.hidden === false) {
+      setAttachMenu(false);
+      ui.attachBtn?.focus();
+    }
+  });
+  window.addEventListener('blur', () => setAttachMenu(false));
+
+  // 选完必须清空 value：否则连着选同一个文件，change 不会再次触发。
+  ui.attachInput?.addEventListener('change', () => {
+    uploadFiles(ui.attachInput.files);
+    ui.attachInput.value = '';
+  });
+  ui.attachDirInput?.addEventListener('change', () => {
+    uploadFiles(ui.attachDirInput.files);
+    ui.attachDirInput.value = '';
+  });
+
+  // 拖拽：整窗接收。用 dragenter 计数而不是 dragleave 直接关，是因为
+  // 鼠标划过子元素时会先触发一次 leave，直接关会让高亮一闪一闪。
+  let depth = 0;
+  const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
+  const highlight = (on) => ui.composer?.classList.toggle('is-dropping', on);
+  window.addEventListener('dragenter', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    depth += 1;
+    highlight(true);
+  });
+  window.addEventListener('dragover', (event) => {
+    if (!carriesFiles(event)) return;
+    // 不拦掉这个，Electron 会把文件当导航目标直接打开。
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', (event) => {
+    if (!carriesFiles(event)) return;
+    depth = Math.max(0, depth - 1);
+    if (!depth) highlight(false);
+  });
+  window.addEventListener('drop', (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    depth = 0;
+    highlight(false);
+    uploadFiles(event.dataTransfer?.files);
+  });
+}
+
+function refreshComposer() {
+  const count = selectedHarnesses().length;
+  const effectiveSynth = state.synthesize && count > 1;
+
+  ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
+  const hint = composerHint();
+  ui.modeHint.textContent = hint;
+  ui.modeHint.hidden = !hint;
+  ui.cwdLabel.textContent = state.cwd ? (state.cwd.length <= 26 ? state.cwd : basename(state.cwd)) : t('选择目录');
+  ui.cwdBtn.title = state.cwd || t('选择工作目录');
+
+  const needsRounds = state.mode === 'roundtable';
+  ui.roundsField.hidden = !needsRounds;
+  if (needsRounds) ui.roundsInput.value = String(state.rounds);
+
+  // 接力的最后一棒就是成品，服务端不会再跑一次汇总，所以这个开关对它没有意义。
+  ui.synthField.hidden = state.mode === 'relay';
+
+  ui.synthToggle.checked = effectiveSynth;
+  ui.synthToggle.disabled = count < 2;
+  renderSynthBy(effectiveSynth, count);
+
+  // 完全访问是全局设置，跟选了几个参与者无关，所以只同步状态、不做禁用。
+  // 它决定 Harness 能不能写出工作区，改一次立即生效（服务端会重算启动参数）。
+  ui.fullAccessToggle.checked = state.settings?.fullAccess === true;
+
+  ui.sendBtn.disabled = !canSend();
+  ui.sendLabel.textContent = state.busy ? t('发送中…') : (isRunActive() ? t('运行中') : t('发送'));
+
+  renderEmpty();
+  syncRunControls();
+}
+
+/**
+ * 「由谁汇总」下拉。
+ *
+ * 默认留空＝自动（第一个真正发过言的参与者），因为用户多半不关心是谁收口；
+ * 但圆桌里各家风格差得远，想指定一个更稳的收口人也该给得出来。
+ *
+ * 选项只在「选中的 Harness 变了」时重建：每次 refreshComposer 都重建会把
+ * 用户刚点下的选择清回自动。
+ */
+function renderSynthBy(enabled, count) {
+  const usable = enabled && count > 1 && state.mode !== 'relay';
+  ui.synthByField.hidden = !usable;
+  if (!usable) return;
+
+  const list = selectedHarnesses();
+  const key = list.map((harness) => harness.id).join(',');
+  if (ui.synthBy.dataset.key !== key) {
+    ui.synthBy.dataset.key = key;
+    const frag = document.createDocumentFragment();
+    const auto = elem('option', null, t('自动'));
+    auto.value = '';
+    frag.append(auto);
+    for (const harness of list) {
+      const option = elem('option', null, harness.name);
+      option.value = harness.id;
+      frag.append(option);
+    }
+    ui.synthBy.replaceChildren(frag);
+  }
+
+  // 指定的那个人被取消勾选时回落到自动，别把一个不在场的人写进请求。
+  if (state.synthesizerId && !list.some((harness) => harness.id === state.synthesizerId)) {
+    state.synthesizerId = '';
+  }
+  ui.synthBy.value = state.synthesizerId;
+}
+
+/* ── 舞台：频道卡片 ─────────────────────────────────────── */
+
+function atBottom(element) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+}
+
+function setPlaceholder(pre, text) {
+  pre.textContent = text;
+  pre.classList.add('is-placeholder');
+  pre.dataset.placeholder = '1';
+}
+
+function createChannel(step) {
+  const root = elem('article', 'channel');
+  const head = elem('header', 'ch-head');
+  const tile = elem('span', 'tile', step.monogram || '··');
+  const box = elem('div', 'ch-id');
+  const title = elem('h3', null, step.name || step.harnessId || 'Harness');
+  const sub = elem('p', null, t('参与'));
+  box.append(title, sub);
+
+  const status = elem('span', 'status');
+  const statusText = elem('span', null, t(STEP_TEXT.queued));
+  status.append(elem('span', 'dot'), statusText);
+  status.dataset.state = 'queued';
+
+  // 只有真的收到过子代理消息才亮出来，避免每张卡都挂一个无意义的标签。
+  const subTag = elem('span', 'tag tag-sub', t('含子代理'));
+  subTag.hidden = true;
+  box.append(subTag);
+
+  head.append(tile, box, status);
+
+  const body = elem('div', 'ch-body');
+  // 跟随输出直到用户主动上翻。程序写 scrollTop 触发的 scroll 事件 isTrusted 为 false，
+  // 所以这里能干净地区分「用户滚动」和「我们自己滚动」。
+  const follow = { value: true };
+  body.addEventListener('scroll', (event) => {
+    if (!event.isTrusted) return;
+    follow.value = atBottom(body);
+  }, { passive: true });
+  const pre = elem('pre', 'is-placeholder', t('等待启动…'));
+  pre.dataset.placeholder = '1';
+  body.append(pre);
+
+  const foot = elem('footer', 'ch-foot');
+  const duration = elem('span', null, '—');
+  const copy = elem('button', 'mini', t('复制'));
+  copy.type = 'button';
+  copy.disabled = true;
+  copy.addEventListener('click', () => copyText(pre.textContent, copy));
+  foot.append(duration, elem('span', 'spacer'), copy);
+
+  root.append(head, body, foot);
+
+  return {
+    root,
+    status,
+    statusText,
+    sub,
+    subTag,
+    pre,
+    duration,
+    copy,
+    body,
+    follow,
+    raf: 0,
+    error: null,
+    chars: 0,
+    trimmed: false,
+  };
+}
+
+function syncChannel(step) {
+  let channel = state.channels.get(step.id);
+  if (!channel) {
+    channel = createChannel(step);
+    state.channels.set(step.id, channel);
+    ui.channels.append(channel.root);
+  }
+
+  const key = step.status || 'queued';
+  channel.root.dataset.state = key;
+  channel.status.dataset.state = key;
+  channel.statusText.textContent = stepText(key);
+
+  const bits = [];
+  if (step.role && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
+  if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
+  if (step.label) bits.push(step.label);
+  channel.sub.textContent = bits.join(' · ') || t('参与');
+
+  const ms = Number(step.durationMs);
+  if (key === 'running' && (!Number.isFinite(ms) || ms < 1000)) channel.duration.textContent = t('正在计时');
+  else if (Number.isFinite(ms)) channel.duration.textContent = formatDuration(ms);
+  else channel.duration.textContent = '—';
+
+  if (!channel.chars) {
+    if (key === 'queued') setPlaceholder(channel.pre, t('等待启动…'));
+    else if (key === 'running') setPlaceholder(channel.pre, t('正在启动…'));
+    else if (key === 'empty') setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
+    else if (key === 'failed') setPlaceholder(channel.pre, t('没有拿到输出。'));
+    else if (key === 'cancelled') setPlaceholder(channel.pre, t('已停止。'));
+  }
+
+  if (step.error && (key === 'failed' || key === 'cancelled' || key === 'empty')) {
+    showChannelError(channel, step.error);
+  } else {
+    clearChannelError(channel);
+  }
+
+  // 收尾时补一帧到底：流式输出很快，最后一次 rAF 可能被终态更新抢先。
+  if (channel.follow.value && ['ok', 'failed', 'empty', 'cancelled'].includes(key)) {
+    if (channel.raf) {
+      cancelAnimationFrame(channel.raf);
+      channel.raf = 0;
+    }
+    requestAnimationFrame(() => {
+      channel.body.scrollTop = channel.body.scrollHeight;
+    });
+  }
+
+  channel.copy.disabled = !channel.chars;
+  return channel;
+}
+
+/**
+ * 圆桌会给每个参与者产出多轮卡片。列数按参与者数量固定，
+ * 这样第 1 轮和第 2 轮能上下对齐，而不是被 auto-fit 打散成 4+2。
+ * 但固定的列数不能超过窗口放得下的数量，否则会横向溢出把最后一列切掉。
+ */
+function syncChannelLayout(run) {
+  if (!run) return;
+  const participants = new Set((run.steps || []).map((step) => step.harnessId)).size;
+  const MIN_CARD = 240;
+  const GAP = 12;
+  const width = ui.channels.clientWidth || 0;
+  const fit = Math.max(1, Math.floor((width + GAP) / (MIN_CARD + GAP)));
+  const cols = Math.min(participants, fit);
+  if (run.mode === 'roundtable' && cols > 1) {
+    ui.channels.style.setProperty('--cols', String(cols));
+  } else {
+    ui.channels.style.removeProperty('--cols');
+  }
+}
+
+function showChannelError(channel, message) {
+  const text = String(message || t('未知错误'));
+  if (channel.error) {
+    const span = channel.error.querySelector('span');
+    if (span) span.textContent = text;
+    return;
+  }
+  const note = elem('p', 'err-note');
+  note.append(icon('i-alert'), elem('span', null, text));
+  channel.root.insertBefore(note, channel.root.lastElementChild);
+  channel.error = note;
+}
+
+function clearChannelError(channel) {
+  if (!channel.error) return;
+  channel.error.remove();
+  channel.error = null;
+}
+
+function appendChunk(stepId, text, stream) {
+  const channel = state.channels.get(stepId);
+  if (!channel || !text) return;
+  if (stream === 'sub') channel.subTag.hidden = false;
+  if (channel.pre.dataset.placeholder === '1') {
+    channel.pre.textContent = '';
+    channel.pre.classList.remove('is-placeholder');
+    delete channel.pre.dataset.placeholder;
+  }
+  if (channel.chars >= MAX_RENDER) return;
+
+  const room = MAX_RENDER - channel.chars;
+  const slice = text.length > room ? text.slice(0, room) : text;
+  channel.chars += slice.length;
+
+  const stick = channel.follow.value;
+  channel.pre.append(document.createTextNode(slice));
+  if (channel.chars >= MAX_RENDER && !channel.trimmed) {
+    channel.trimmed = true;
+    channel.pre.append(document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`));
+  }
+  // 同步写 scrollTop 会在快速流式输出时掉队（布局还没更新），改用 rAF 合并到下一帧。
+  if (stick) {
+    if (channel.raf) cancelAnimationFrame(channel.raf);
+    channel.raf = requestAnimationFrame(() => {
+      channel.raf = 0;
+      channel.body.scrollTop = channel.body.scrollHeight;
+    });
+  }
+  channel.copy.disabled = false;
+}
+
+function replaceChannelText(stepId, text) {
+  const channel = state.channels.get(stepId);
+  if (!channel) return;
+  channel.pre.textContent = '';
+  channel.pre.classList.remove('is-placeholder');
+  delete channel.pre.dataset.placeholder;
+  channel.chars = 0;
+  channel.trimmed = false;
+  appendChunk(stepId, text || '');
+}
+
+/* ── 舞台：汇总 ─────────────────────────────────────────── */
+
+function syncSynthesis(run) {
+  const item = run.synthesis;
+  if (!item) {
+    ui.synthesis.hidden = true;
+    return;
+  }
+  ui.synthesis.hidden = false;
+
+  // 汇总换人重试时会换一个新的 synthesis id。输出缓冲必须跟着清空：
+  // 否则上一个 Harness 半途留下的残字会粘在新结论的最前面，读起来像同一段。
+  if (!state.synth || state.synth.id !== item.id) {
+    state.synth = { id: item.id, chars: 0, placeholder: true };
+    ui.synthBody.textContent = t('正在整理…');
+    ui.synthBody.classList.add('is-placeholder');
+  }
+
+  const bits = [];
+  if (item.name) bits.push(item.name);
+  bits.push(item.status ? stepText(item.status) : t('汇总'));
+  // 汇总跑空会换人重试。换过就得说出来，否则用户只看到名字变了，以为是认错人。
+  if (Number(item.attempt) > 1) bits.push(t('第 {n} 次尝试', { n: item.attempt }));
+  if (Number.isFinite(Number(item.durationMs))) bits.push(formatDuration(item.durationMs));
+  ui.synthMeta.textContent = bits.join(' · ');
+
+  const done = item.status === 'ok' || item.status === 'failed' || item.status === 'empty' || item.status === 'cancelled';
+  // 卡片已经排到第二行时（圆桌多轮）不自动展开汇总，否则会把多出来的那一行压成一条缝。
+  // 汇总条本身还在，用户点一下就能展开。
+  const oneRow = (run.steps || []).length <= 3;
+  if (item.status === 'ok' && done && oneRow && !state.synthOpened && !state.synthTouched) {
+    ui.synthesis.open = true;
+    state.synthOpened = true;
+  }
+  if (!state.synth.chars && done && item.status !== 'ok') {
+    ui.synthBody.textContent = item.error || t('没有可汇总的产出。');
+    ui.synthBody.classList.add('is-placeholder');
+    state.synth.placeholder = true;
+    // 点停止时汇总通常刚启动、一个字都没有。这时展开空面板只会挤占频道区。
+    if (item.status === 'cancelled' && !state.synthTouched) ui.synthesis.open = false;
+  }
+  if (item.error && item.status === 'ok') ui.synthMeta.textContent += ` · ${item.error}`;
+  ui.copySynth.disabled = !state.synth.chars;
+}
+
+function appendSynth(text) {
+  if (!text) return;
+  // 带上当前这次汇总的 id：applyRun 一定先于第一段字符到达，所以这里读得到。
+  // 有了 id，syncSynthesis 才能分辨「同一趟汇总的后续字符」和「换人重试的第一段字符」。
+  if (!state.synth) state.synth = { id: state.run?.synthesis?.id, chars: 0, placeholder: true };
+  if (state.synth.placeholder) {
+    ui.synthBody.textContent = '';
+    ui.synthBody.classList.remove('is-placeholder');
+    state.synth.placeholder = false;
+  }
+  if (state.synth.chars >= MAX_RENDER) return;
+  const room = MAX_RENDER - state.synth.chars;
+  const slice = text.length > room ? text.slice(0, room) : text;
+  state.synth.chars += slice.length;
+  ui.synthBody.append(document.createTextNode(slice));
+  ui.copySynth.disabled = false;
+  if (ui.synthesis.open) {
+    if (state.synthRaf) cancelAnimationFrame(state.synthRaf);
+    state.synthRaf = requestAnimationFrame(() => {
+      state.synthRaf = 0;
+      ui.synthBody.scrollTop = ui.synthBody.scrollHeight;
+    });
+  }
+}
+
+/* ── 运行快照 ───────────────────────────────────────────── */
+
+function updateHeader(run) {
+  const title = run.title || firstLine(run.prompt) || t('新会话');
+  ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
+  ui.runTitle.title = run.prompt || '';
+  const parts = [modeName(run.mode)];
+  if (Array.isArray(run.harnessIds)) parts.push(t('{n} 个参与者', { n: run.harnessIds.length }));
+  parts.push(runText(run.status));
+  if (run.note) parts.push(run.note);
+  ui.runSubtitle.textContent = parts.join(' · ');
+}
+
+function applyRun(run) {
+  if (!run) return;
+  state.run = run;
+  state.currentRunId = run.id;
+
+  for (const step of run.steps) syncChannel(step);
+  syncChannelLayout(run);
+  syncSynthesis(run);
+
+  const hasSteps = run.steps.length > 0;
+  // 只要这个 run 已经建立就让出舞台，不再等第一个字符到达——
+  // 否则排队那几秒里中央还挂着模式说明，看着像没发出去。
+  ui.emptyState.hidden = true;
+  ui.channels.hidden = !hasSteps;
+
+  updateHeader(run);
+  syncRunControls();
+  refreshComposer();
+}
+
+function settleRunUI(run, options = {}) {
+  // 「谁在跑」必须最先收尾，而且不能被下面的 settled 短路掉：
+  // 你可能正翻着别的会话，屏幕上这一张定格了，不等于后台那次跑完了。
+  if (run && state.liveRunId === run.id) {
+    state.liveRunId = null;
+    stopHistoryWatch();
+    // 用 refreshComposer 而不是 syncRunControls：发送按钮上的「运行中」要跟着变回「发送」。
+    refreshComposer();
+  }
+  if (state.settled) return;
+  state.settled = true;
+  syncRunControls();
+  refreshComposer();
+  if (!TERMINAL.has(run.status)) return;
+  if (!options.silent && (run.status === 'failed' || run.status === 'partial')) {
+    toast(t('本次协作{status}{note}', {
+      status: runText(run.status),
+      note: run.note ? t('：{note}', { note: run.note }) : '',
+    }), 'error');
+  }
+  // 运行结束后停掉轮询，但如果面板还开着，再取一次最终状态。
+  stopBoardRefresh();
+  if (state.boardOpen) refreshBoard().catch(() => {});
+  refreshHistory().catch(() => {});
+}
+
+/**
+ * 用服务端快照更新最近记录，但保住「服务端还没看到的那一次」。
+ *
+ * 刚发起的运行可能比快照晚几十毫秒；整表替换会让它在侧栏闪一下消失，
+ * 更糟的是 live 判断查不到它，会把一个正在跑的会话当成已经结束、把底栏解锁。
+ */
+function mergeRunList(list) {
+  const seen = new Set(list.map((item) => item.id));
+  const pending = state.runs.filter((item) => item.id === state.liveRunId && !seen.has(item.id));
+  state.runs = pending.length ? [...pending, ...list] : list;
+}
+
+async function refreshHistory() {
+  try {
+    const data = await api('/api/state');
+    if (Array.isArray(data.runs)) mergeRunList(data.runs);
+    renderHistory();
+  } catch {
+    /* 历史刷新失败不影响当前视图 */
+  }
+}
+
+/**
+ * 运行期间让最近记录保持是活的。
+ *
+ * 两件事都靠它：
+ *  1. 翻历史时列表不能是死的 —— 新会话要冒出来，状态要跟着变；
+ *  2. 你切到别的会话后，那条流已经断了，没人再告诉你它跑完了。没有这个轮询，
+ *     「运行中」会一直挂着，发送按钮永远解锁不了，停止按钮也一直显示着。
+ */
+function startHistoryWatch() {
+  stopHistoryWatch();
+  const watched = state.liveRunId;
+  if (!watched) return;
+  const seq = ++state.watchSeq;
+  state.historyTimer = window.setInterval(async () => {
+    if (seq !== state.watchSeq || state.liveRunId !== watched) {
+      stopHistoryWatch();
+      return;
+    }
+    try {
+      const data = await api('/api/state');
+      // 请求回来时这一份可能已经过期：表被停掉或重起过，或者 live 换了人。
+      // clearInterval 拦不住在途的请求，只能在这里比对代号，过期就整份丢弃 ——
+      // 否则上一轮的旧快照会把刚发起的那次运行清掉，底栏就此解锁。
+      if (seq !== state.watchSeq || state.liveRunId !== watched) return;
+      if (Array.isArray(data.runs)) mergeRunList(data.runs);
+      const live = state.runs.find((item) => item.id === watched);
+      if (!live || TERMINAL.has(live.status)) {
+        // 屏幕上正看着它的话，流会自己把最后一帧和结束事件送到；这里只负责解锁。
+        state.liveRunId = null;
+        stopHistoryWatch();
+        refreshComposer();
+      }
+      renderHistory();
+    } catch {
+      /* 本地服务短暂不可用时不打断当前视图，下一轮再试 */
+    }
+  }, 3000);
+}
+
+function stopHistoryWatch() {
+  if (state.historyTimer) window.clearInterval(state.historyTimer);
+  state.historyTimer = null;
+  // 停表也作废在途的那一次：它回来时不该再动任何状态。
+  state.watchSeq += 1;
+}
+
+/* ── 运行：发起、跟随、停止 ─────────────────────────────── */
+
+function resetStage() {
+  // 台上这一幕要被换掉了，任何还在飞的 loadRun 立刻作废：否则它回来之后会
+  // 把刚发起的新会话覆盖成那份旧存档。
+  state.loadSeq += 1;
+  stopStream();
+  state.channels.clear();
+  state.synth = null;
+  state.synthOpened = false;
+  state.synthTouched = false;
+  state.run = null;
+  state.currentRunId = null;
+  state.settled = false;
+  state.cancelPending = false;
+
+  ui.channels.replaceChildren();
+  ui.channels.hidden = true;
+  ui.emptyState.hidden = false;
+  ui.synthesis.hidden = true;
+  ui.synthesis.open = false;
+  ui.synthBody.replaceChildren();
+  ui.synthMeta.textContent = '';
+  ui.copySynth.disabled = true;
+  ui.stopBtn.hidden = true;
+  ui.newBtn.disabled = true;
+  ui.runTitle.textContent = t('新会话');
+  ui.runTitle.title = '';
+  ui.runSubtitle.textContent = t('选择 Harness，写下一条指令。');
+}
+
+function beginRun(run) {
+  resetStage();
+  state.run = run;
+  state.currentRunId = run.id;
+  // 先进列表再画：这一条马上就会出现在侧栏顶部，运行期间随时能点回去。
+  rememberRun(run);
+  applyRun(run);
+  renderHistory();
+}
+
+async function send() {
+  if (!canSend()) {
+    if (!state.selected.size) toast(t('先勾选至少一个 Harness。'), 'error');
+    else if (!ui.prompt.value.trim()) ui.prompt.focus();
+    return;
+  }
+  const prompt = ui.prompt.value.trim();
+  const harnessIds = selectedHarnesses().map((harness) => harness.id);
+  // 附件以「磁盘路径」的形式附在指令末尾，而不是把内容读进来：Harness 现在有
+  // Read/Grep 这类工具（--tools default），自己按路径读能保留原始编码，
+  // 也不占上下文；把 PDF/ZIP 的内容塞进提示词反而是一堆乱码。
+  const outgoing = state.attachments.length
+    ? `${prompt}\n\n附件已保存到本机，可直接读取：\n${state.attachments.map((file) => (
+      file.textPath
+        // docx/xlsx/pptx/pdf 是压缩包或二进制，只读文本的工具啃不动。
+        // 落盘时已经抽了一份纯文本，这里把两条路径都给出去，
+        // 让 Harness 自己挑能读的那份，而不是撞一次墙再回头问。
+        ? `- ${file.path}（纯文本版：${file.textPath}）`
+        : `- ${file.path}`
+    )).join('\n')}`
+    : prompt;
+
+  state.busy = true;
+  refreshComposer();
+  try {
+    const data = await api('/api/run', {
+      method: 'POST',
+      body: {
+        prompt: outgoing,
+        harnessIds,
+        mode: state.mode,
+        cwd: state.cwd,
+        rounds: state.rounds,
+        synthesize: state.synthesize && harnessIds.length > 1,
+        synthesizerId: state.synthesizerId || undefined,
+      },
+    });
+    ui.prompt.value = '';
+    autosizePrompt();
+    // 附件已经写进这一轮的指令里了，清掉列表：留着会让人以为下一条也会带上。
+    state.attachments = [];
+    renderAttachments();
+    beginRun(data.run);
+    // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
+    state.liveRunId = data.run.id;
+    startHistoryWatch();
+    renderHistory();
+    followRun(data.run.id);
+  } catch (error) {
+    if (error.code !== 'unauthorized') toast(errText(error), 'error');
+  } finally {
+    state.busy = false;
+    refreshComposer();
+  }
+}
+
+function stopStream() {
+  if (state.stream) {
+    state.stream.abort();
+    state.stream = null;
+  }
+  if (state.pollTimer) {
+    window.clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function handleEvent(line) {
+  let event;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (!event || typeof event !== 'object') return;
+
+  if (event.t === 'run' && event.run) {
+    applyRun(event.run);
+    return;
+  }
+  if (event.t === 'chunk' && typeof event.d === 'string') {
+    if (event.synthesis) appendSynth(event.d);
+    else if (typeof event.stepId === 'string') appendChunk(event.stepId, event.d, event.s);
+    return;
+  }
+  if (event.t === 'end' && event.run) {
+    applyRun(event.run);
+    settleRunUI(event.run);
+  }
+}
+
+function followRun(runId) {
+  stopStream();
+  const controller = new AbortController();
+  state.stream = controller;
+
+  (async () => {
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`, {
+        headers: { Authorization: `Bearer ${state.token}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (response.status === 401) {
+        showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
+        return;
+      }
+      if (!response.ok || !response.body) throw new Error(`stream ${response.status}`);
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (state.stream === controller) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut = buffer.indexOf('\n');
+        while (cut !== -1) {
+          const line = buffer.slice(0, cut).trim();
+          buffer = buffer.slice(cut + 1);
+          if (line) handleEvent(line);
+          cut = buffer.indexOf('\n');
+        }
+      }
+      const rest = buffer.trim();
+      if (rest) handleEvent(rest);
+    } catch (error) {
+      if (error.name === 'AbortError' || state.stream !== controller) return;
+      pollRun(runId);
+    }
+  })();
+}
+
+function pollRun(runId) {
+  if (state.pollTimer) window.clearInterval(state.pollTimer);
+  toast(t('实时连接中断，改为定时刷新。'), 'error');
+  state.pollTimer = window.setInterval(async () => {
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      // stopStream 只清计时器，已经在途的请求取消不掉。这条响应可能在用户点了
+      // 侧栏另一条历史之后才回来，没有这道守卫它会把舞台抢回旧的那一次：
+      // 频道区刚被 resetStage 清空，回来的是一份旧快照，看着像内容自己消失了。
+      if (state.run?.id !== runId) {
+        window.clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        return;
+      }
+      applyRun(data.run);
+      if (data.outputs) {
+        for (const [stepId, text] of Object.entries(data.outputs)) replaceChannelText(stepId, text);
+      }
+      if (TERMINAL.has(data.run.status)) {
+        window.clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        settleRunUI(data.run);
+      }
+    } catch (error) {
+      window.clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      if (error.code !== 'unauthorized') toast(errText(error), 'error');
+    }
+  }, 1800);
+}
+
+async function cancelRun() {
+  // 停止要停的是真正在跑的那个，不是屏幕上正在看的那个 —— 翻历史时这两个不是一回事。
+  const targetId = state.liveRunId || state.run?.id;
+  if (!targetId) return;
+  state.cancelPending = true;
+  syncRunControls();
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' });
+    if (state.run && state.run.id === targetId) applyRun(data.run);
+    refreshHistory().catch(() => {});
+  } catch (error) {
+    if (error.code !== 'unauthorized') toast(errText(error), 'error');
+  } finally {
+    state.cancelPending = false;
+    syncRunControls();
+  }
+}
+
+async function loadRun(runId) {
+  // 正在看它、流也还活着：点这一条只是「回到这个视图」，不该重建。
+  // 重建会走 resetStage 清空频道，而 /api/runs/:id 每步只带回前 6000 字符，
+  // 已经渲染出来的中段会就此消失 —— 后续的流只推增量，不重放。
+  if (runId === state.currentRunId && state.stream) {
+    refreshComposer();
+    return;
+  }
+  // 连点两条历史：两个请求同时在飞，谁先回来不确定。用序号让后点的独占 ——
+  // 先点时序号被顶掉，回来就直接丢，不然会把后点的会话覆盖成先点的那份。
+  const token = ++state.loadSeq;
+  const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
+  if (token !== state.loadSeq) return;
+  beginRun(data.run);
+
+  // 回看历史会话时，把模式也切回这一次用的，否则侧栏高亮和底部提示会跟着对不上。
+  if (data.run.mode && state.mode !== data.run.mode) {
+    setMode(normalizeModeId(data.run.mode));
+  }
+
+  for (const step of data.run.steps) {
+    const text = (data.outputs && data.outputs[step.id]) || '';
+    if (text) {
+      appendChunk(step.id, text);
+      if (Number(step.outputLength) > text.length) {
+        // 说清楚是谁截的：接口每步只带回前 N 字符，完整内容在会话文件里。
+        // 写成「会话文件只保留前 N 字符」会让人以为全文就这么长。
+        appendChunk(step.id, `\n\n${t('…（这里只带回前 {n} 字符，完整内容在会话文件里）', { n: text.length })}`);
+      }
+    }
+  }
+  if (data.synthesisOutput) {
+    appendSynth(data.synthesisOutput);
+    ui.copySynth.disabled = false;
+  }
+  if (!TERMINAL.has(data.run.status)) followRun(runId);
+  else settleRunUI(data.run, { silent: true });
+}
+
+/* ── 文本与复制 ─────────────────────────────────────────── */
+
+async function copyText(text, sourceEl) {
+  const value = String(text || '');
+  if (!value.trim()) return;
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(value);
+    ok = true;
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.className = 'visually-hidden';
+    document.body.append(area);
+    area.select();
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    area.remove();
+  }
+  const original = sourceEl.textContent;
+  sourceEl.textContent = ok ? t('已复制') : t('复制失败');
+  window.setTimeout(() => {
+    sourceEl.textContent = original;
+  }, 1400);
+}
+
+/* ── 共享黑板 ───────────────────────────────────────────── */
+
+const BOARD_STATUS = {
+  waiting: '尚未开始',
+  running: '输出中',
+  ok: '已完成',
+  failed: '失败',
+  empty: '无输出',
+  cancelled: '已取消',
+};
+
+const boardText = (status) => t(BOARD_STATUS[status] || status || '');
+
+async function refreshBoard() {
+  if (!state.run) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(state.run.id)}/board`);
+    state.board = data.board;
+    renderBoard(data.board);
+  } catch (error) {
+    if (error.code === 'board_missing') {
+      ui.boardBody.replaceChildren(elem('p', 'field-note', t('这次运行还没有黑板记录。')));
+      return;
+    }
+    throw error;
+  }
+}
+
+function renderBoard(board) {
+  if (!board) return;
+  const entries = Array.isArray(board.entries) ? board.entries : [];
+  // 「正在同步」说的是这张黑板对应的那次运行，不是「此刻有没有别的东西在跑」。
+  const live = (state.run && state.run.id === state.liveRunId) ? t('正在同步') : t('已归档');
+  ui.boardSub.textContent = t('{n} 个参与者 · {live}', { n: entries.length, live });
+  ui.boardPath.textContent = board.dir || '';
+  ui.boardPath.title = board.dir || '';
+
+  const frag = document.createDocumentFragment();
+  for (const entry of entries) {
+    const card = elem('article', 'board-card');
+    const head = elem('header', 'board-head');
+    const name = elem('span', 'board-name', entry.name || 'Agent');
+    if (entry.label) name.append(elem('span', 'tag', entry.label));
+    if (Number(entry.round) > 1) name.append(elem('span', 'tag', t('第 {n} 轮', { n: entry.round })));
+    const stateChip = elem('span', `board-state is-${entry.status || 'waiting'}`, boardText(entry.status));
+    head.append(name, stateChip);
+
+    const text = String(entry.excerpt || '').trim();
+    const pre = elem('pre', 'board-text', text || t('（还没有输出）'));
+    if (!text) pre.classList.add('is-placeholder');
+    card.append(head, pre);
+    frag.append(card);
+  }
+  if (!entries.length) frag.append(elem('p', 'field-note', t('还没有参与者登记。')));
+  ui.boardBody.replaceChildren(frag);
+}
+
+function scheduleBoardRefresh() {
+  stopBoardRefresh();
+  // 只有「正在看的就是正在跑的那次」才需要轮询。翻到别的会话时 isRunActive()
+  // 仍然是 true，光看它会一直去轮询一个早就归档的黑板。
+  if (!state.run || state.run.id !== state.liveRunId) return;
+  state.boardTimer = window.setInterval(() => {
+    refreshBoard().catch(() => {});
+  }, 2000);
+}
+
+function stopBoardRefresh() {
+  if (state.boardTimer) window.clearInterval(state.boardTimer);
+  state.boardTimer = null;
+}
+
+async function openBoard() {
+  if (!state.run) return;
+  state.boardOpen = true;
+  if (typeof ui.boardDialog.showModal === 'function') ui.boardDialog.showModal();
+  else ui.boardDialog.setAttribute('open', '');
+  try {
+    await refreshBoard();
+  } catch (error) {
+    ui.boardBody.replaceChildren(elem('p', 'field-note', errText(error)));
+  }
+  scheduleBoardRefresh();
+}
+
+function closeBoard() {
+  state.boardOpen = false;
+  stopBoardRefresh();
+  if (ui.boardDialog.open) ui.boardDialog.close();
+  else ui.boardDialog.removeAttribute('open');
+}
+
+/* ── 侧边栏 ─────────────────────────────────────────────── */
+
+/** 窄屏下侧栏是压在主区上的浮层；宽屏下它只是收成窄条。两种折叠形态要靠它区分。 */
+function isNarrowViewport() {
+  return window.matchMedia('(max-width: 900px)').matches;
+}
+
+function toggleSidebar(force, persist = true) {
+  const collapsed = typeof force === 'boolean'
+    ? force
+    : !ui.window.classList.contains('is-sidebar-collapsed');
+  ui.window.classList.toggle('is-sidebar-collapsed', collapsed);
+  // 宽屏折叠后侧栏还在，把手就留在窄条顶上，工具栏再放一个按钮是重复的；
+  // 窄屏折叠是整块移出画面，没这个按钮就再也叫不出来了。
+  ui.showSidebar.hidden = !(collapsed && isNarrowViewport());
+  // 这个按钮折叠后动作变成「展开」，标签和 aria 状态要跟着换，
+  // 否则读屏和 tooltip 会一直说「折叠侧边栏」——说的和做的是反的。
+  const label = collapsed ? '展开侧边栏' : '折叠侧边栏';
+  ui.hideSidebar.dataset.i18nAria = label;
+  ui.hideSidebar.dataset.i18nTitle = label;
+  ui.hideSidebar.setAttribute('aria-label', t(label));
+  ui.hideSidebar.title = t(label);
+  ui.hideSidebar.setAttribute('aria-expanded', String(!collapsed));
+  // 窄屏因为放不下而自动收起时不该写成用户偏好，否则宽屏打开也会莫名其妙地收起。
+  if (persist) prefs.set(SIDEBAR_KEY, collapsed ? '1' : '0');
+}
+
+/* ── 设置面板 ───────────────────────────────────────────── */
+
+/** 主题：跟随系统交给媒体查询，显式选择时用 data-theme 覆盖。 */
+function applyTheme(mode) {
+  const theme = mode === 'light' || mode === 'dark' ? mode : '';
+  if (theme) document.documentElement.dataset.theme = theme;
+  else delete document.documentElement.dataset.theme;
+  prefs.set(THEME_KEY, theme || 'system');
+}
+
+async function saveSecret(key, value, sourceEl) {
+  const original = sourceEl.textContent;
+  sourceEl.disabled = true;
+  sourceEl.textContent = t('保存中…');
+  try {
+    const data = await api('/api/secrets', { method: 'PATCH', body: { key, value } });
+    state.secrets = data.secrets || state.secrets;
+    await refreshState();
+    renderHarnesses();
+    refreshComposer();
+    toast(value ? t('{key} 已保存', { key }) : t('{key} 已清除', { key }), 'ok');
+  } finally {
+    sourceEl.disabled = false;
+    if (sourceEl.isConnected) sourceEl.textContent = original;
+  }
+}
+
+function setAddNote(text, isError) {
+  ui.addNote.textContent = text;
+  ui.addNote.classList.toggle('is-error', Boolean(isError));
+}
+
+function openSettings() {
+  const settings = state.settings || {};
+  ui.setLocale.value = settings.locale === 'en' ? 'en' : 'zh';
+  ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
+  ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
+  ui.setSynth.checked = settings.synthesizeByDefault !== false;
+  ui.setConcurrent.value = String(settings.maxConcurrent || 6);
+  ui.setTimeout.value = String(Math.round(Number(settings.defaultTimeoutMs || 300_000) / 1000));
+  ui.settingsNote.textContent = '';
+  if (typeof ui.settingsDialog.showModal === 'function') ui.settingsDialog.showModal();
+  else ui.settingsDialog.setAttribute('open', '');
+  ui.setLocale.focus();
+}
+
+async function saveSettings() {
+  const next = {
+    maxConcurrent: clampInt(ui.setConcurrent.value, 1, 12, 6),
+    defaultTimeoutMs: clampInt(ui.setTimeout.value, 10, 3600, 300) * 1000,
+    locale: ui.setLocale.value === 'en' ? 'en' : 'zh',
+    theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
+    historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
+    synthesizeByDefault: ui.setSynth.checked,
+  };
+  const previousLocale = state.settings?.locale === 'en' ? 'en' : 'zh';
+  const previousDefaultSynth = state.settings?.synthesizeByDefault !== false;
+
+  ui.saveSettings.disabled = true;
+  ui.settingsNote.textContent = '';
+  try {
+    const data = await api('/api/settings', { method: 'PATCH', body: next });
+    state.settings = data.settings;
+    state.historyLimit = clampInt(data.settings.historyLimit, 4, 40, 12);
+    applyTheme(data.settings.theme);
+    renderHistory();
+    ui.settingsDialog.close();
+
+    // 「新会话默认」改完要当场生效，否则指令台下方的勾选框会跟刚保存的值不一致。
+    // 只在「默认值本身变了」时覆盖：否则顺手改个主题也会把用户手动取消的勾选又勾回去。
+    // 正在跑的协作同样不动，那是这一次的选择。
+    if (!state.run && data.settings.synthesizeByDefault !== previousDefaultSynth) {
+      state.synthesize = data.settings.synthesizeByDefault !== false;
+      ui.synthToggle.checked = state.synthesize;
+    }
+
+    // 界面文案全是渲染时取的，逐块重刷容易漏；语言变了就整页重载，
+    // 正在跑的协作不受影响（重载后会自动接回运行中的那一次）。
+    if (data.settings.locale !== previousLocale) {
+      prefs.set(LOCALE_KEY, data.settings.locale);
+      window.location.reload();
+      return;
+    }
+    refreshComposer();
+  } catch (error) {
+    if (error.code === 'unauthorized') return;
+    ui.settingsNote.textContent = errText(error);
+  } finally {
+    ui.saveSettings.disabled = false;
+  }
+}
+
+/* ── 工作空间：只负责目录，不掺别的设置 ─────────────────── */
+
+function showSheet(dialog) {
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+}
+
+function hideSheet(dialog) {
+  if (dialog.open) dialog.close();
+  else dialog.removeAttribute('open');
+}
+
+function openWorkspace() {
+  const roots = state.settings?.workspaceRoots || [];
+  ui.wsCwd.value = state.cwd || roots[0] || '';
+  ui.wsRoots.value = roots.join('\n');
+  ui.wsNote.textContent = '';
+  showSheet(ui.workspaceDialog);
+  ui.wsCwd.focus();
+  ui.wsCwd.select();
+}
+
+function closeWorkspace() {
+  hideSheet(ui.workspaceDialog);
+}
+
+async function saveWorkspace() {
+  const wanted = ui.wsCwd.value.trim();
+  const roots = ui.wsRoots.value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  ui.wsSave.disabled = true;
+  ui.wsNote.textContent = '';
+  try {
+    const data = await api('/api/settings', { method: 'PATCH', body: { workspaceRoots: roots } });
+    state.settings = data.settings;
+    const savedRoots = data.settings.workspaceRoots || [];
+    if (wanted && savedRoots.some((root) => insidePath(wanted, root))) state.cwd = wanted;
+    else state.cwd = savedRoots[0] || '';
+    prefs.set(CWD_KEY, state.cwd);
+    refreshComposer();
+    closeWorkspace();
+
+    const dropped = roots.length - savedRoots.length;
+    if (dropped > 0) toast(t('{n} 个目录不存在，已忽略。', { n: dropped }), 'error');
+    else if (wanted && state.cwd !== wanted) toast(t('这个工作目录不在允许范围内，已改用白名单里的第一项。'), 'error');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.wsNote.textContent = errText(error);
+  } finally {
+    ui.wsSave.disabled = false;
+  }
+}
+
+/* ── 添加自定义 Harness ─────────────────────────────────── */
+
+function openAdd() {
+  ui.addName.value = '';
+  ui.addCommand.value = '';
+  ui.addArgs.value = '';
+  ui.addTimeout.value = '300';
+  // 打开时不留任何说明文字；这一行只用来放校验错误。
+  setAddNote('', false);
+  showSheet(ui.addDialog);
+  ui.addName.focus();
+}
+
+function closeAdd() {
+  hideSheet(ui.addDialog);
+}
+
+async function addCustomHarness() {
+  const name = ui.addName.value.trim();
+  const command = ui.addCommand.value.trim();
+  const rawArgs = ui.addArgs.value.trim();
+  if (!name || !command) {
+    setAddNote(t('名称和启动命令都要填。'), true);
+    return;
+  }
+  const args = rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : ['{prompt}'];
+  const timeoutMs = clampInt(ui.addTimeout.value, 10, 3600, 300) * 1000;
+  ui.addSubmit.disabled = true;
+  try {
+    const data = await api('/api/harnesses', { method: 'POST', body: { name, command, args, timeoutMs } });
+    await refreshState();
+    if (data.harness && data.harness.id) state.selected.add(data.harness.id);
+    renderHarnesses();
+    refreshComposer();
+    closeAdd();
+    toast(t('已添加「{name}」', { name: data.harness.name }), 'ok');
+  } catch (error) {
+    if (error.code !== 'unauthorized') setAddNote(errText(error), true);
+  } finally {
+    ui.addSubmit.disabled = false;
+  }
+}
+
+/* ── Harness 详情 ───────────────────────────────────────── */
+
+function harnessById(id) {
+  return state.harnesses.find((item) => item.id === id) || null;
+}
+
+function statusRow(label, value, tone) {
+  const row = elem('div', 'status-row');
+  const val = elem('span', `status-val${tone ? ` is-${tone}` : ''}`, value || '—');
+  val.title = value || '';
+  row.append(elem('span', 'status-key', label), val);
+  return row;
+}
+
+/**
+ * 参数模板按「一行一个」编辑。
+ *
+ * 不能拿空格切分：DSH 的参数里带 `D:\Apps\Deepseek Harness\…` 这种带空格的路径，
+ * 一拆就散；WorkBuddy 的 `--tools ''` 是个空参数，也会被当成空白丢掉。
+ * 空参数用一行 `""` 表示，避免和空行混淆。
+ */
+function formatArgTemplate(args) {
+  return (args || []).map((arg) => (String(arg) === '' ? '""' : String(arg))).join('\n');
+}
+
+function parseArgTemplate(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => (line === '""' || line === "''" ? '' : line));
+}
+
+function openHarness(id) {
+  if (!harnessById(id)) return;
+  state.detailId = id;
+  renderHarnessDetail();
+  showSheet(ui.harnessDialog);
+}
+
+function closeHarness() {
+  state.detailId = null;
+  hideSheet(ui.harnessDialog);
+}
+
+/**
+ * 「自定义模型名…」在下拉里的哨兵值。
+ *
+ * 不能是空串——空串已经被「默认（由 CLI 决定）」占了。用一个不可能出现在
+ * 模型名里的字符开头，就不会和网关返回的名字撞上。
+ */
+const MODEL_CUSTOM = '\u0000custom';
+
+/** 详情页表单里当前选中的模型名；自定义模式下取输入框。 */
+function currentModelValue() {
+  if (!ui.hdModel) return '';
+  if (ui.hdModel.value === MODEL_CUSTOM) return ui.hdModelManual.value.trim();
+  return ui.hdModel.value;
+}
+
+/** 下拉切到「自定义」时才亮出输入框，其余时候它是隐藏的、也不占位。 */
+function syncModelManual(focus = false) {
+  if (!ui.hdModelManual || !ui.hdModel) return;
+  const custom = ui.hdModel.value === MODEL_CUSTOM;
+  ui.hdModelManual.hidden = !custom;
+  if (!custom) ui.hdModelManual.value = '';
+  else if (focus) ui.hdModelManual.focus();
+}
+
+/**
+ * 按「默认 + 清单 + 自定义」拼出下拉。
+ *
+ * 用户保存过的名字可能根本不在清单里（自建网关、刚下线、清单接口没开）。
+ * 那种值必须补成一个选项：否则重建下拉时 select.value 会落空，看起来就像
+ * 「我明明选过，打开又变回默认了」。
+ */
+function fillModelSelect(models, selected, loaded = false) {
+  if (!ui.hdModel) return;
+  const options = [];
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = t('默认（由 CLI 决定）');
+  options.push(auto);
+
+  const saved = String(selected || '');
+  const names = [...models];
+  if (saved && !names.includes(saved)) names.push(saved);
+  for (const name of names) {
+    const option = document.createElement('option');
+    option.value = name;
+    // 清单读到了、但保存的值不在里面：这多半是换了 Harness 或换了网关留下的
+    // 旧名字（比如把 dsh 的模型名填给了 codebuddy）。标出来，别让人以为它有效。
+    if (name === saved && !models.includes(name)) {
+      option.textContent = loaded
+        ? t('{model}（当前值，不在清单里）', { model: name })
+        : t('{model}（当前值）', { model: name });
+    } else {
+      option.textContent = name;
+    }
+    options.push(option);
+  }
+
+  const custom = document.createElement('option');
+  custom.value = MODEL_CUSTOM;
+  custom.textContent = t('自定义模型名…');
+  options.push(custom);
+
+  ui.hdModel.replaceChildren(...options);
+  ui.hdModel.value = saved || '';
+}
+
+/** 用一份清单重建下拉，同时保住用户还没保存的选择。 */
+function applyModelOptions(harness, models, loaded = false) {
+  const want = currentModelValue() || String(harness?.model || '');
+  fillModelSelect(models, want, loaded);
+  syncModelManual();
+}
+
+/** 服务端给的是短码（timeout / no match / HTTP 500），这里翻成人话；
+ *  认不出来的原样带出来——把没搞懂的原因也「概括」掉，等于什么都没说。 */
+function modelFailText(reason) {
+  const table = {
+    timeout: t('调用超时'),
+    'no match': t('命令输出里没有模型清单'),
+    network: t('连不上这个接口地址'),
+    'not json': t('接口返回的不是模型清单'),
+    'empty list': t('清单是空的'),
+  };
+  const key = String(reason || '').trim();
+  return key ? (table[key] || key) : t('未知原因');
+}
+
+/**
+ * 把某个 Harness 当前可选的模型读回来。
+ *
+ * 读不到不是错误：手填始终可用，说明文字负责讲清为什么没读到，而不是弹一个
+ * 「读取失败」把用户挡在门外。
+ */
+async function loadModelOptions(harness, options = {}) {
+  const seq = ++state.modelSeq;
+  if (!ui.hdModel || !harness) return;
+  if (ui.hdModelRefresh) ui.hdModelRefresh.disabled = true;
+  const base = ui.hdModelNote.dataset.base || '';
+  const withBase = (extra) => {
+    ui.hdModelNote.textContent = base ? `${base} ${extra}` : extra;
+  };
+  try {
+    const query = options.refresh ? '?refresh=1' : '';
+    const data = await api(`/api/harnesses/${encodeURIComponent(harness.id)}/models${query}`);
+    // 这期间可能已经切到别的 Harness，回来的是上一个的清单，填进去就是错的。
+    if (seq !== state.modelSeq) return;
+    const models = Array.isArray(data?.models) ? data.models : [];
+    applyModelOptions(harness, models, models.length > 0);
+    if (models.length) {
+      withBase(t('（读到 {n} 个可选模型，选一个就行。）', { n: models.length }));
+    } else if (data?.source === 'unavailable') {
+      withBase(t('（没读到模型清单：这个 CLI 还没装，或版本不支持列出模型。）'));
+    } else {
+      // 失败原因必须露出来：只说「没读到」的话，超时、地址填错、命令没输出
+      // 看起来一模一样，用户只能反复点「重新读取」。
+      withBase(t('（没读到模型清单：{reason}）', { reason: modelFailText(data?.reason) }));
+    }
+  } catch {
+    if (seq === state.modelSeq) {
+      applyModelOptions(harness, []);
+      withBase(t('（读取模型清单失败，可以选「自定义模型名」直接填。）'));
+    }
+  } finally {
+    if (seq === state.modelSeq && ui.hdModelRefresh) ui.hdModelRefresh.disabled = false;
+  }
+}
+
+
+function renderHarnessDetail() {
+  const harness = harnessById(state.detailId);
+  if (!harness) return;
+
+  ui.hdTile.textContent = harness.monogram || String(harness.name || '?').slice(0, 2);
+  ui.hdTitle.textContent = harness.name;
+  ui.hdSub.textContent = [harness.custom ? t('自定义') : t('内置预设'), t(harness.note || '')]
+    .filter(Boolean)
+    .join(' · ');
+
+  const available = harness.detected && harness.probeOk !== false;
+  const statusText = !harness.detected ? t('未安装') : (harness.probeOk === false ? t('自检失败') : t('可用'));
+  const location = harness.resolvedEntry
+    ? statusRow(t('入口脚本'), harness.resolvedEntry)
+    : statusRow(t('实际命令'), harness.resolvedCommand || harness.command);
+  const rows = [
+    statusRow(t('状态'), statusText, available ? 'ok' : 'warn'),
+    statusRow(t('版本'), trimVersion(harness.version) || t('未检测到')),
+    location,
+  ];
+  if (harness.installRoot) rows.push(statusRow(t('安装位置'), harness.installRoot));
+  if (harness.missingHint) rows.push(statusRow(t('说明'), t(harness.missingHint)));
+  // 「获取当前使用的模型名称」的落点：能确定就写出来，确定不了就明说
+  // 由 Harness 自己决定，而不是含糊地显示成「默认模型」。
+  rows.push(statusRow(
+    t('当前模型'),
+    modelLabel(harness),
+    harness.model ? 'ok' : undefined,
+  ));
+  ui.hdStatus.replaceChildren(...rows);
+  ui.hdStatusNote.textContent = harness.detected
+    ? t('改了启动命令或参数之后，保存即可生效，不需要重装。')
+    : t('找不到启动命令时，把「启动命令」改成可执行文件的完整路径。');
+
+  renderHarnessAuth(harness);
+
+  ui.hdCommand.value = harness.commandTemplate || harness.command || '';
+  ui.hdArgs.value = formatArgTemplate(harness.argTemplate || harness.args);
+  ui.hdPromptMode.value = harness.promptMode === 'stdin' ? 'stdin' : 'arg';
+  ui.hdTimeout.value = String(Math.round(Number(harness.timeoutMs || 300_000) / 1000));
+
+  // 模型：以前只在参数里出现 {model} 时才显示，导致 WorkBuddy / DSH 这类
+  // 靠自身配置选模型的 Harness 里，用户根本找不到「当前用哪个模型」。
+  // 现在恒常显示：能不能改由 modelApplies 决定，说明文字负责讲清落地方式。
+  const modelApplies = harness.modelApplies !== false;
+  ui.hdModel.disabled = !modelApplies;
+  ui.hdModelRefresh.disabled = !modelApplies;
+  const modelBaseNote = !modelApplies
+    ? t('这个 Harness 不读 {model}，也没有模型环境变量；模型请在它自己的设置里选。')
+    : harness.modelViaPatch
+      // dsh 这类：模型写在它自己的 profile 里，我们只叠一层补丁，不动原设置。
+      ? t('保存后只影响本 Harness 启动时的模型选择，不改它自己的配置文件。')
+      : (harness.modelEnv
+        ? t('保存后写入 {name} 环境变量；留空用 Harness 默认模型。', { name: harness.modelEnv })
+        : t('会替换参数里的 {model}；留空就替换成空值，要用 CLI 默认值请把参数里的 {model} 删掉。'));
+  // 存在 dataset 里：候选清单是异步读回来的，回来时要能接着这段说明写，
+  // 而不是把它整段顶掉。
+  ui.hdModelNote.dataset.base = modelBaseNote;
+  ui.hdModelNote.textContent = modelBaseNote;
+  if (modelApplies) {
+    // 先把「默认 + 已保存的值」摆出来，再去拉清单：拉清单可能要几百毫秒
+    // （网关一次 HTTP）到几秒（codebuddy 的 help 要加载整包），
+    // 这期间下拉不能是空的，否则用户以为这个 Harness 没有模型可选。
+    fillModelSelect([], harness.model || '');
+    syncModelManual();
+    loadModelOptions(harness);
+  } else {
+    fillModelSelect([], '');
+    syncModelManual();
+  }
+
+  ui.hdBaseUrl.value = harness.baseUrl || '';
+  ui.hdBaseUrlField.hidden = !harness.baseUrlEnv;
+  ui.hdBaseUrlNote.textContent = harness.baseUrlEnv
+    ? t('保存后写入 {name}；留空用官方地址。', { name: harness.baseUrlEnv })
+    : '';
+  // 转译开关只在协议对得上时出现；说明文字负责讲清「为什么需要它、打开后
+  // 请求走哪条路」，否则这个框在界面上就是一个没有来由的勾。
+  ui.hdBridgeField.hidden = !harness.bridgeApplies;
+  ui.hdBridge.checked = Boolean(harness.bridge);
+  ui.hdBridgeNote.textContent = !harness.bridgeApplies
+    ? ''
+    : (harness.bridge
+      ? (state.bridge && state.bridge.running === false
+        ? t('转译层没有启动，请求仍会直接发往接口地址。')
+        : t('请求先在本机转成 OpenAI 格式，再发往上面的接口地址；模型和密钥都不用改。'))
+      : t('网关的 Anthropic 接口只回思考、不出正文时勾上它。'));
+  ui.hdNote.textContent = '';
+  ui.hdRemove.hidden = !harness.custom;
+  // 自定义 Harness 的配置本身就是原值，没有「覆盖层」可清。
+  ui.hdReset.hidden = Boolean(harness.custom) || !harness.launchOverridden;
+}
+
+/** 凭据区：env 型给输入框，login 型给「打开登录终端」。 */
+function renderHarnessAuth(harness) {
+  const mode = harness.authMode || 'none';
+  if (mode === 'none') {
+    ui.hdAuthGroup.hidden = true;
+    ui.hdAuthBody.replaceChildren();
+    return;
+  }
+
+  ui.hdAuthGroup.hidden = false;
+  ui.hdAuthHint.textContent = t(harness.authHint || '');
+
+  if (mode === 'env') {
+    const frag = document.createDocumentFragment();
+    const keys = harness.needsKey || [];
+    if (!keys.length) frag.append(elem('p', 'field-note', t('这个 Harness 没有声明需要的密钥名。')));
+    for (const key of keys) {
+      const configured = Boolean(state.secrets[key]);
+      const row = elem('div', 'key-row');
+      const head = elem('div', 'key-head');
+      head.append(
+        elem('span', 'key-name', key),
+        elem('span', `key-state ${configured ? 'is-ok' : 'is-missing'}`, configured ? t('已配置') : t('未配置')),
+      );
+
+      const label = elem('label', 'field');
+      label.append(elem('span', '', t('供 {name} 使用', { name: harness.name })));
+      const input = document.createElement('input');
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      input.placeholder = configured ? t('已保存，留空则不修改') : t('粘贴密钥后点右侧保存');
+      label.append(input);
+
+      const actions = elem('div', 'key-actions');
+      const save = elem('button', 'btn', configured ? t('更新') : t('保存'));
+      save.type = 'button';
+      save.addEventListener('click', () => {
+        const value = input.value.trim();
+        if (!value) {
+          toast(t('先粘贴密钥再保存。'), 'error');
+          return;
+        }
+        saveSecret(key, value, save)
+          .then(() => renderHarnessDetail())
+          .catch((error) => toast(errText(error), 'error'));
+      });
+      // 这里的 Enter 属于「保存这个密钥」，别让它冒泡去触发整页的保存。
+      input.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        save.click();
+      });
+      if (configured) {
+        const clear = elem('button', 'btn btn-quiet', t('清除'));
+        clear.type = 'button';
+        clear.addEventListener('click', () => {
+          saveSecret(key, '', clear)
+            .then(() => renderHarnessDetail())
+            .catch((error) => toast(errText(error), 'error'));
+        });
+        actions.append(clear);
+      }
+      actions.append(save);
+      row.append(head, label, actions);
+      frag.append(row);
+    }
+    ui.hdAuthBody.replaceChildren(frag);
+    return;
+  }
+
+  // login：状态只能给出「有没有找到本地记录」，真正的授权要在终端里完成。
+  const box = elem('div', 'login-box');
+  const tone = harness.authStatus === 'ready' ? 'ok' : 'warn';
+  box.append(elem(
+    'p',
+    `login-state is-${tone}`,
+    harness.authStatus === 'ready'
+      ? t('已检测到本地登录记录')
+      : t('未检测到登录记录，可能需要先登录一次'),
+  ));
+
+  const actions = elem('div', 'foot-actions');
+  const button = elem('button', 'btn btn-primary', t('打开登录终端'));
+  button.type = 'button';
+  button.disabled = !harness.loginAvailable;
+  if (!harness.loginAvailable) button.title = t('先让 icolink 检测到这个 Harness 的安装位置');
+  button.addEventListener('click', () => openLogin(harness.id, button));
+  actions.append(button);
+  box.append(actions);
+  ui.hdAuthBody.replaceChildren(box);
+}
+
+async function openLogin(id, button) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = t('正在打开…');
+  try {
+    await api(`/api/harnesses/${encodeURIComponent(id)}/login`, { method: 'POST' });
+    toast(t('已打开登录终端。完成授权后回来点「重新检测」。'), 'ok');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.hdNote.textContent = errText(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = original;
+  }
+}
+
+async function saveHarnessDetail() {
+  const harness = harnessById(state.detailId);
+  if (!harness) return;
+  const command = ui.hdCommand.value.trim();
+  if (!command) {
+    ui.hdNote.textContent = t('启动命令不能为空。');
+    return;
+  }
+  // 服务端会丢掉带引号的参数（cmd 命令行里没法安全转义）。
+  // 与其静默丢失，不如当场说清楚是哪一行。
+  const suspicious = ui.hdArgs.value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && line !== '""' && line.includes('"'));
+  if (suspicious) {
+    ui.hdNote.textContent = t('参数里不能带双引号；要传空参数就单独写一行 "" 。问题行：{line}', { line: suspicious });
+    return;
+  }
+  const args = parseArgTemplate(ui.hdArgs.value);
+  const body = {
+    command,
+    args: args.length ? args : ['{prompt}'],
+    promptMode: ui.hdPromptMode.value === 'stdin' ? 'stdin' : 'arg',
+    timeoutMs: clampInt(ui.hdTimeout.value, 10, 3600, 300) * 1000,
+  };
+  // 字段不可编辑时不提交：提交空串会顺手删掉一份以前存过的值，
+  // 而用户并没有做这个决定（何况那个值现在也影响不到任何请求）。
+  if (!ui.hdModel.disabled) body.model = currentModelValue();
+  // 隐藏时不提交，否则「这个 Harness 没有地址开关」会被当成「清空已有的地址」。
+  if (!ui.hdBaseUrlField.hidden) body.baseUrl = ui.hdBaseUrl.value.trim();
+  // 同理：没有这个开关的 Harness 不该收到一个它用不上的字段。
+  if (!ui.hdBridgeField.hidden) body.bridge = ui.hdBridge.checked;
+
+  ui.hdSave.disabled = true;
+  ui.hdNote.textContent = '';
+  try {
+    await api(`/api/harnesses/${encodeURIComponent(harness.id)}`, { method: 'PATCH', body });
+    await refreshState();
+    renderHarnesses();
+    renderHarnessDetail();
+    refreshComposer();
+    ui.hdNote.textContent = t('已保存。');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.hdNote.textContent = errText(error);
+  } finally {
+    ui.hdSave.disabled = false;
+  }
+}
+
+async function recheckHarness() {
+  ui.hdRecheck.disabled = true;
+  ui.hdNote.textContent = '';
+  try {
+    const data = await api('/api/detect', { method: 'POST' });
+    state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
+    pruneSelection();
+    renderHarnesses();
+    renderHarnessDetail();
+    refreshComposer();
+    ui.hdNote.textContent = t('已重新检测。');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.hdNote.textContent = errText(error);
+  } finally {
+    ui.hdRecheck.disabled = false;
+  }
+}
+
+/** 清掉命令与参数的覆盖，回到预设原值；勾选、超时、模型名都不动。 */
+async function resetHarnessDetail() {
+  const harness = harnessById(state.detailId);
+  if (!harness || harness.custom) return;
+  ui.hdReset.disabled = true;
+  ui.hdNote.textContent = '';
+  try {
+    await api(`/api/harnesses/${encodeURIComponent(harness.id)}`, {
+      method: 'PATCH',
+      // null 表示删掉这条覆盖项，而不是把值写成空。
+      body: { command: null, args: null },
+    });
+    await refreshState();
+    renderHarnesses();
+    renderHarnessDetail();
+    refreshComposer();
+    ui.hdNote.textContent = t('已恢复预设的命令与参数。');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.hdNote.textContent = errText(error);
+  } finally {
+    ui.hdReset.disabled = false;
+  }
+}
+
+async function removeHarnessFromDetail() {
+  const harness = harnessById(state.detailId);
+  if (!harness || !harness.custom) return;
+  ui.hdRemove.disabled = true;
+  try {
+    await api(`/api/harnesses/${encodeURIComponent(harness.id)}`, { method: 'DELETE' });
+    state.selected.delete(harness.id);
+    closeHarness();
+    await refreshState();
+    renderHarnesses();
+    refreshComposer();
+    toast(t('已移除「{name}」', { name: harness.name }), 'ok');
+  } catch (error) {
+    if (error.code !== 'unauthorized') ui.hdNote.textContent = errText(error);
+  } finally {
+    ui.hdRemove.disabled = false;
+  }
+}
+
+/* ── 输入区 ─────────────────────────────────────────────── */
+
+function autosizePrompt() {
+  const lines = ui.prompt.value.split('\n');
+  let rows = 0;
+  for (const line of lines) rows += Math.max(1, Math.ceil(line.length / 68));
+  ui.prompt.rows = Math.min(8, Math.max(3, rows));
+}
+
+function bindEvents() {
+  ui.runSubtitle.setAttribute('aria-live', 'polite');
+  ui.runSubtitle.setAttribute('aria-atomic', 'true');
+
+  ui.sendBtn.addEventListener('click', () => send());
+  ui.stopBtn.addEventListener('click', () => cancelRun());
+  ui.boardBtn.addEventListener('click', () => { openBoard().catch(() => {}); });
+  ui.closeBoard.addEventListener('click', closeBoard);
+  ui.boardDone.addEventListener('click', closeBoard);
+  ui.boardDialog.addEventListener('close', () => {
+    state.boardOpen = false;
+    stopBoardRefresh();
+  });
+  ui.copyBoard.addEventListener('click', () => {
+    const text = ui.boardBody.textContent.trim();
+    if (text) copyText(text, ui.copyBoard);
+  });
+  ui.newBtn.addEventListener('click', () => {
+    resetStage();
+    refreshComposer();
+    ui.prompt.focus();
+  });
+
+  ui.prompt.addEventListener('input', () => {
+    autosizePrompt();
+    refreshComposer();
+  });
+  ui.prompt.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      ui.prompt.blur();
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    // 输入法选词时的回车属于 IME，不是发送。composition 期间 key 仍然是 Enter，
+    // 不拦掉的话中文用户第一个候选词就会被发出去。keyCode 229 是老 Chromium 的兜底。
+    if (event.isComposing || event.keyCode === 229) return;
+    // Shift+Enter 交给默认行为，也就是换行。
+    if (event.shiftKey) return;
+    // Ctrl/Cmd+Enter 保留给全局快捷键统一处理，这里放行以免发两次。
+    if (event.metaKey || event.ctrlKey) return;
+    // Alt+Enter 不抢，留给「插入换行」的肌肉记忆。
+    if (event.altKey) return;
+    event.preventDefault();
+    send();
+  });
+
+  ui.roundsInput.addEventListener('change', () => {
+    state.rounds = clampInt(ui.roundsInput.value, 1, 12, 4);
+    ui.roundsInput.value = String(state.rounds);
+    refreshComposer();
+  });
+
+  ui.synthToggle.addEventListener('change', () => {
+    state.synthesize = ui.synthToggle.checked;
+    refreshComposer();
+  });
+
+  ui.synthBy.addEventListener('change', () => {
+    state.synthesizerId = ui.synthBy.value;
+  });
+
+  // 完全访问改两处：CLI 的权限模式（服务端按设置重算 args）与 cwd 白名单。
+  // 都在服务端算，所以存完要重新探测一次，否则详情页看到的还是旧参数。
+  // 先动 state 再发请求：refreshComposer 会按 state 回写 checked，
+  // 不先改的话，请求还没回来勾选就被闪回旧值。
+  ui.fullAccessToggle.addEventListener('change', async () => {
+    const want = ui.fullAccessToggle.checked;
+    ui.fullAccessToggle.disabled = true;
+    if (state.settings) state.settings.fullAccess = want;
+    try {
+      const data = await api('/api/settings', { method: 'PATCH', body: { fullAccess: want } });
+      state.settings = data.settings;
+      const detected = await api('/api/detect', { method: 'POST' });
+      state.harnesses = Array.isArray(detected.harnesses) ? detected.harnesses : state.harnesses;
+      pruneSelection();
+      renderHarnesses();
+      refreshComposer();
+      toast(want
+        ? t('已开启完全访问：Harness 可以读写工作区之外的文件。')
+        : t('已关闭完全访问：Harness 只能在工作区内改动。'));
+    } catch (error) {
+      if (state.settings) state.settings.fullAccess = !want;
+      ui.fullAccessToggle.checked = !want;
+      if (error.code !== 'unauthorized') toast(errText(error), 'error');
+    } finally {
+      ui.fullAccessToggle.disabled = false;
+      refreshComposer();
+    }
+  });
+
+  ui.cwdBtn.addEventListener('click', openWorkspace);
+  ui.openSettings.addEventListener('click', openSettings);
+
+  ui.harnessMore.addEventListener('click', () => {
+    state.showMissing = !state.showMissing;
+    renderHarnesses();
+    refreshComposer();
+  });
+
+  // 这个按钮现在是「折叠/展开」的切换开关：宽屏折叠后侧栏收成窄条，
+  // 把手还是它自己，只能靠它展开回来。窄屏下另有一个工具栏按钮兜底。
+  ui.hideSidebar.addEventListener('click', () => toggleSidebar());
+  ui.showSidebar.addEventListener('click', () => toggleSidebar(false));
+  ui.scrim.addEventListener('click', () => toggleSidebar(true));
+
+  ui.refreshHarness.addEventListener('click', async () => {
+    ui.refreshHarness.disabled = true;
+    try {
+      const data = await api('/api/detect', { method: 'POST' });
+      state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
+      pruneSelection();
+      renderHarnesses();
+      refreshComposer();
+      toast(t('已重新探测本机 Harness。'));
+    } catch (error) {
+      if (error.code !== 'unauthorized') toast(errText(error), 'error');
+    } finally {
+      ui.refreshHarness.disabled = false;
+    }
+  });
+
+  ui.addHarness.addEventListener('click', openAdd);
+
+  ui.hdSave.addEventListener('click', () => saveHarnessDetail());
+  ui.hdRecheck.addEventListener('click', () => recheckHarness());
+  // 候选清单有 10 分钟缓存，装完新模型后要能手动催一次。
+  // 它在带按钮的字段里，不拦默认行为的话点击会连带触发别的默认动作。
+  ui.hdModelRefresh?.addEventListener('click', (event) => {
+    event.preventDefault();
+    const harness = harnessById(state.detailId);
+    if (harness) loadModelOptions(harness, { refresh: true });
+  });
+  ui.hdModel?.addEventListener('change', () => {
+    // 手动输入框只在「自定义模型名」时出现，且一出现就把焦点送进去：
+    // 用户点这一项本来就是要打字，再让他点一次输入框是多余的。
+    syncModelManual(true);
+  });
+  // 高级选项展开后，内容在折叠线以下，用户点了却「什么都没变」。
+  // 滚到可见处：它是这个折叠唯一的意义。
+  ui.hdAdv?.addEventListener('toggle', () => {
+    if (ui.hdAdv.open) ui.hdAdv.scrollIntoView({ block: 'nearest' });
+  });
+  bindAttachments();
+  ui.hdReset.addEventListener('click', () => resetHarnessDetail());
+  ui.hdRemove.addEventListener('click', () => removeHarnessFromDetail());
+  ui.harnessDialog.addEventListener('close', () => {
+    state.detailId = null;
+  });
+  ui.addDialog.addEventListener('close', () => setAddNote('', false));
+  ui.wsSave.addEventListener('click', () => saveWorkspace());
+  ui.addCancel.addEventListener('click', closeAdd);
+  ui.addSubmit.addEventListener('click', () => addCustomHarness());
+
+  // 右上角的 X 必须是 type=button：表单里默认 type=submit，
+  // 按 Enter 会先命中它，结果是「什么都没存就关掉」。
+  for (const dialog of [ui.settingsDialog, ui.harnessDialog, ui.addDialog, ui.workspaceDialog]) {
+    dialog.querySelector('.icon-btn[data-close]')?.addEventListener('click', () => {
+      if (dialog === ui.harnessDialog) closeHarness();
+      else if (dialog === ui.addDialog) closeAdd();
+      else if (dialog === ui.workspaceDialog) closeWorkspace();
+      else dialog.close();
+    });
+  }
+
+  // 表单里已经没有 submit 按钮了，Enter 的默认提交要么无效要么行为不确定，
+  // 统一按「保存这一屏」处理，和点按钮完全一致。
+  const routeEnter = (form, run) => {
+    form?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      run();
+    });
+  };
+  routeEnter(ui.harnessForm, () => saveHarnessDetail());
+  routeEnter(ui.addForm, () => addCustomHarness());
+  routeEnter(ui.workspaceForm, () => saveWorkspace());
+  routeEnter(ui.settingsForm, () => saveSettings());
+
+  ui.synthesis.addEventListener('toggle', () => {
+    if (!ui.synthesis.open) state.synthTouched = true;
+  });
+  ui.copySynth.addEventListener('click', () => copyText(ui.synthBody.textContent, ui.copySynth));
+
+  ui.saveSettings.addEventListener('click', () => saveSettings());
+
+  for (const field of [ui.addName, ui.addCommand, ui.addArgs]) {
+    field.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      addCustomHarness();
+    });
+  }
+
+  for (const field of [ui.wsCwd, ui.wsRoots]) {
+    field.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' || event.shiftKey) return;
+      event.preventDefault();
+      saveWorkspace();
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    const meta = event.metaKey || event.ctrlKey;
+    if (meta && event.key === 'Enter') {
+      event.preventDefault();
+      send();
+      return;
+    }
+    if (meta && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (meta && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      ui.prompt.focus();
+      ui.prompt.select();
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    stopStream();
+    stopHistoryWatch();
+  });
+}
+
+/**
+ * 重开窗口 / 切换语言后接回正在跑的那一次协作。
+ *
+ * 没有这段逻辑时，关掉窗口再打开只会看到空舞台，而后台其实还在跑；
+ * 语言切换要重载页面，也就必须先把现场恢复回来。
+ */
+async function restoreActiveRun() {
+  const active = state.runs.find((run) => run.status === 'queued' || run.status === 'running');
+  if (!active) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(active.id)}`);
+    beginRun(data.run);
+    state.liveRunId = active.id;
+    startHistoryWatch();
+    renderHistory();
+    // beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是「没在跑」。
+    // 这里补一次，否则接回现场的头一秒发送按钮是亮的。
+    refreshComposer();
+    for (const step of data.run.steps) {
+      const text = (data.outputs && data.outputs[step.id]) || '';
+      if (!text) continue;
+      replaceChannelText(step.id, text);
+      // 服务端每步只回 6000 字符，后续流式只推增量：不标一句，
+      // 重载后中间那段会凭空消失，看的人以为模型就是从这里开始写的。
+      if (text.length >= RESTORE_LIMIT) {
+        appendChunk(step.id, `\n\n${t('…（重载前的输出只带回了前 {n} 字符，前面的部分在会话文件里）', { n: RESTORE_LIMIT })}`);
+      }
+    }
+    if (data.synthesisOutput) {
+      appendSynth(data.synthesisOutput);
+      ui.copySynth.disabled = false;
+    }
+    if (!TERMINAL.has(data.run.status)) followRun(active.id);
+    else settleRunUI(data.run, { silent: true });
+  } catch {
+    // 接不回现场也不能当没发生过：这一轮在服务端还跑着，界面上却是一张空舞台，
+    // 发送按钮会亮着，用户很容易再发一条。锁住底栏，并把原因说出来。
+    state.liveRunId = active.id;
+    startHistoryWatch();
+    renderHistory();
+    refreshComposer();
+    toast(t('这一轮的现场没接上，它可能还在跑：先停止它，或者稍等再看。'), 'error');
+  }
+}
+
+/* ── 启动 ───────────────────────────────────────────────── */
+
+async function boot() {
+  state.token = readToken();
+  // 先用本地缓存把语言套上，避免连接本地服务那半秒闪一下另一种语言。
+  setLocale(prefs.get(LOCALE_KEY, 'zh'));
+  applyTheme(prefs.get(THEME_KEY, 'system'));
+  localizeDom();
+
+  if (!state.token) {
+    showBoot(t('启动信息缺失'), t('关掉这个窗口，重新打开 icolink 就行。'), true);
+    return;
+  }
+
+  showBoot(t('正在连接本地服务'), t('读取 Harness 列表…'), false);
+  try {
+    const data = await api('/api/state');
+    applyState(data);
+    const locale = state.settings.locale === 'en' ? 'en' : 'zh';
+    if (locale !== getLocale()) {
+      setLocale(locale);
+      prefs.set(LOCALE_KEY, locale);
+      localizeDom();
+    }
+    applyTheme(state.settings.theme);
+    renderModes();
+    renderHarnesses();
+    renderHistory();
+    refreshComposer();
+    // 先把可能还在跑的会话接回来，再撤遮罩。反过来会留一帧「遮罩已消失、
+    // 发送按钮是亮的」，而服务端其实还在跑上一轮 —— 那一帧足够点出一条新指令。
+    // 没有进行中的会话时它是同步返回的，不额外多花一个来回。
+    await restoreActiveRun();
+    hideBoot();
+    refreshComposer();
+    const narrow = window.matchMedia('(max-width: 900px)');
+    const savedSidebar = prefs.get(SIDEBAR_KEY, '');
+    // 窄屏下侧栏是浮层，会盖住主区，所以一律先收起；宽屏才沿用上次的选择。
+    toggleSidebar(narrow.matches ? true : savedSidebar === '1', false);
+    narrow.addEventListener('change', (event) => {
+      if (event.matches) toggleSidebar(true, false);
+      // 宽屏折叠后侧栏是窄条、把手就在里面，这个工具栏按钮永远多余；
+      // 从窄屏拖回宽屏时也要把它收掉，否则会一直挂在标题左边。
+      else ui.showSidebar.hidden = true;
+    });
+    autosizePrompt();
+    ui.prompt.focus();
+
+    // 窗口变窄时列数要跟着收敛，否则卡片会横向溢出被切掉。
+    let resizeTimer = 0;
+    window.addEventListener('resize', () => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        if (state.run) syncChannelLayout(state.run);
+      }, 120);
+    });
+  } catch (error) {
+    if (error.code === 'unauthorized') return;
+    showBoot(t('连不上本地服务'), errText(error) || t('关掉窗口重新打开 icolink 试试。'), true);
+  }
+}
+
+bindEvents();
+boot();
+
+/* ── 桌面应用外壳 ────────────────────────────────────────
+   只有 Electron 窗口里才存在这个桥；拿不到桥时整段跳过，
+   界面按普通卡片布局渲染，不会因此空白。 */
+const desktopBridge = window.icolinkDesktop;
+
+function applyDesktopChrome(desktop) {
+  document.body.classList.add('is-app');
+  const controls = document.getElementById('win-controls');
+  const minBtn = document.getElementById('win-min');
+  const maxBtn = document.getElementById('win-max');
+  const closeBtn = document.getElementById('win-close');
+  if (!controls || !minBtn || !maxBtn || !closeBtn) return;
+
+  controls.hidden = false;
+  minBtn.addEventListener('click', () => desktop.minimize());
+  maxBtn.addEventListener('click', () => desktop.toggleMaximize());
+  closeBtn.addEventListener('click', () => desktop.close());
+
+  const sync = (maximized) => {
+    document.body.classList.toggle('is-maximized', Boolean(maximized));
+    const label = maximized ? t('还原') : t('最大化');
+    maxBtn.setAttribute('aria-label', label);
+    maxBtn.title = label;
+  };
+  if (typeof desktop.onMaximizedChange === 'function') desktop.onMaximizedChange(sync);
+  if (typeof desktop.ready === 'function') desktop.ready();
+}
+
+if (desktopBridge) applyDesktopChrome(desktopBridge);

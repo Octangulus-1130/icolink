@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>icolink</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-sidebar" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2"/><path d="M6.25 2.75v10.5"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.6v1.6M8 12.8v1.6M2.5 8H1m14 0h-1.5M4.1 4.1 3 3m10 10-1.1-1.1M11.9 4.1 13 3M3 13l1.1-1.1"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.5H4a2 2 0 0 0-2 2v6.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4 6.4 11.6 12.8 5.2"/></symbol>
+  <symbol id="i-close" viewBox="0 0 16 16"><path d="M4.2 4.2 11.8 11.8M11.8 4.2 4.2 11.8"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 16 16"><path d="M6.2 3.8 10.4 8l-4.2 4.2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.9 5.2a1.6 1.6 0 0 1 1.6-1.6h2.6l1.5 1.7h4.9a1.6 1.6 0 0 1 1.6 1.6v4.9a1.6 1.6 0 0 1-1.6 1.6H3.5a1.6 1.6 0 0 1-1.6-1.6Z"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.8 9.4 6 13.6 7.4 9.4 8.8 8 13 6.6 8.8 2.4 7.4 6.6 6Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2"/><path d="M4.6 6.2 6.8 8 4.6 9.8M8.4 10h3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13.2 2.6v2.9h-2.9"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.8 4.4h10.4M6.2 4.4V3.2a1 1 0 0 1 1-1h1.6a1 1 0 0 1 1 1v1.2M4.2 4.4l.6 8a1.2 1.2 0 0 0 1.2 1.1h4a1.2 1.2 0 0 0 1.2-1.1l.6-8"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.2 14.4 13H1.6Z"/><path d="M8 6.2v3.1M8 11.4v.1"/></symbol>
+  <symbol id="i-board" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2"/><path d="M4.6 5.9h6.8M4.6 8h6.8M4.6 10.1h4.2"/></symbol>
+  <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.3" cy="10.7" r="2.5"/><path d="M7.2 8.8 12.7 3.3M10.7 5.3l1.5 1.5"/></symbol>
+  <symbol id="i-win-min" viewBox="0 0 16 16"><path d="M3.5 8.5h9"/></symbol>
+  <symbol id="i-win-max" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/></symbol>
+  <symbol id="i-win-restore" viewBox="0 0 16 16"><rect x="3.2" y="5.4" width="7.2" height="7.2" rx="1.2"/><path d="M5.8 5.4V4.6a1.2 1.2 0 0 1 1.2-1.2h5.2a1.2 1.2 0 0 1 1.2 1.2v5.2a1.2 1.2 0 0 1-1.2 1.2h-.8"/></symbol>
+  <symbol id="i-win-close" viewBox="0 0 16 16"><path d="M4.4 4.4 11.6 11.6M11.6 4.4 4.4 11.6"/></symbol>
+</svg>
+
+<div class="window" id="window" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="侧边栏" data-i18n-aria="侧边栏">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 20 20" width="18" height="18"><circle cx="10" cy="10" r="7.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 4.8v10.4M5.6 7.2h8.8M5.6 12.8h8.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+      </span>
+      <div class="brand-text">
+        <strong>icolink</strong>
+        <span data-i18n="多 Harness 协作台">多 Harness 协作台</span>
+      </div>
+      <!-- 设置从侧栏底边挪到这里：窗口往下拖或被任务栏挡住时，底边最先看不见，
+           而这是唯一的设置入口。放在品牌行就永远在视野里。 -->
+      <button class="icon-btn" id="open-settings" aria-label="设置" title="设置" data-i18n-aria="设置" data-i18n-title="设置">
+        <svg class="ico"><use href="#i-gear"/></svg>
+      </button>
+      <button class="icon-btn" id="hide-sidebar" aria-label="折叠侧边栏" title="折叠侧边栏" aria-expanded="true" data-i18n-aria="折叠侧边栏" data-i18n-title="折叠侧边栏">
+        <svg class="ico"><use href="#i-sidebar"/></svg>
+      </button>
+    </div>
+
+    <nav class="sidebar-section" aria-labelledby="modes-title">
+      <h2 class="section-title" id="modes-title" data-i18n="协作模式">协作模式</h2>
+      <div class="mode-list" id="mode-list" role="radiogroup" aria-labelledby="modes-title"></div>
+    </nav>
+
+    <section class="sidebar-section section-grow" aria-labelledby="harness-title">
+      <div class="section-head">
+        <h2 class="section-title" id="harness-title">Harness</h2>
+        <div class="section-actions">
+          <!-- 已选数量跟着 Harness 标题走，不跟工具栏走：
+               勾选是在下面这个列表里发生的，结果显示在它自己的抬头旁边，
+               眼睛不用横跨整个窗口去对账。 -->
+          <span class="chip" id="selection-chip" data-i18n="未选择">未选择</span>
+          <button class="icon-btn" id="refresh-harness" aria-label="重新探测 Harness" title="重新探测" data-i18n-aria="重新探测 Harness" data-i18n-title="重新探测">
+            <svg class="ico"><use href="#i-refresh"/></svg>
+          </button>
+          <button class="icon-btn" id="add-harness" aria-label="添加自定义 Harness" title="添加自定义 Harness" data-i18n-aria="添加自定义 Harness" data-i18n-title="添加自定义 Harness">
+            <svg class="ico"><use href="#i-plus"/></svg>
+          </button>
+        </div>
+      </div>
+      <ul class="harness-list" id="harness-list"></ul>
+      <button class="more-btn" id="harness-more" type="button" hidden></button>
+      <p class="sidebar-note" id="harness-note"></p>
+    </section>
+
+    <button class="sidebar-new" id="new-btn" type="button" disabled>
+      <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+      <span data-i18n="新建会话">新建会话</span>
+    </button>
+
+    <section class="sidebar-section section-history" aria-labelledby="history-title">
+      <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
+      <ul class="history-list" id="history-list"></ul>
+    </section>
+
+    <!-- 底部不再承载操作。这一条只在后端真的断开时冒出来，正常情况整块不占位：
+         连接正常是默认状态，不值得长期挂在最容易被遮住的位置上。 -->
+    <div class="sidebar-foot" id="conn-bar" hidden>
+      <span class="conn" id="conn-state"><span class="conn-dot"></span><span data-i18n="本地连接">本地连接</span></span>
+    </div>
+  </aside>
+
+  <div class="scrim" id="scrim" aria-hidden="true"></div>
+
+  <div class="main">
+    <header class="toolbar">
+      <button class="icon-btn" id="show-sidebar" aria-label="展开侧边栏" title="展开侧边栏" data-i18n-aria="展开侧边栏" data-i18n-title="展开侧边栏" hidden>
+        <svg class="ico"><use href="#i-sidebar"/></svg>
+      </button>
+      <div class="titles">
+        <h1 id="run-title" data-i18n="新会话">新会话</h1>
+        <p id="run-subtitle" data-i18n="选择 Harness，写下一条指令。">选择 Harness，写下一条指令。</p>
+      </div>
+      <div class="toolbar-actions">
+        <button class="btn btn-quiet" id="board-btn" hidden>
+          <svg class="ico"><use href="#i-board"/></svg><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
+        </button>
+        <button class="btn btn-quiet" id="stop-btn" hidden>
+          <svg class="ico"><use href="#i-stop"/></svg><span data-i18n="停止">停止</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="win-controls" id="win-controls" hidden>
+      <button class="win-btn" id="win-min" type="button" aria-label="最小化" title="最小化" data-i18n-aria="最小化" data-i18n-title="最小化">
+        <svg class="ico" aria-hidden="true"><use href="#i-win-min"/></svg>
+      </button>
+      <button class="win-btn" id="win-max" type="button" aria-label="最大化" title="最大化" data-i18n-aria="最大化" data-i18n-title="最大化">
+        <svg class="ico ico-max" aria-hidden="true"><use href="#i-win-max"/></svg>
+        <svg class="ico ico-restore" aria-hidden="true"><use href="#i-win-restore"/></svg>
+      </button>
+      <button class="win-btn is-close" id="win-close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico" aria-hidden="true"><use href="#i-win-close"/></svg>
+      </button>
+    </div>
+
+    <main class="stage" id="stage">
+      <section class="empty" id="empty-state">
+        <div class="empty-graphic" aria-hidden="true">
+          <span class="eg-lane"></span><span class="eg-lane"></span><span class="eg-lane"></span>
+        </div>
+        <p class="empty-kicker" data-i18n="协作模式">协作模式</p>
+        <h2 class="empty-mode" id="empty-mode-name"></h2>
+        <p class="empty-desc" id="empty-mode-desc"></p>
+      </section>
+
+      <div class="channels" id="channels" role="region" aria-label="各 Harness 的实时输出" data-i18n-aria="各 Harness 的实时输出" hidden></div>
+
+      <details class="synthesis" id="synthesis" hidden>
+        <summary>
+          <svg class="ico" aria-hidden="true"><use href="#i-spark"/></svg>
+          <span class="synth-title" data-i18n="汇总">汇总</span>
+          <span class="synth-meta" id="synth-meta"></span>
+          <button class="mini" id="copy-synth" type="button" data-i18n="复制">复制</button>
+        </summary>
+        <pre class="synth-body" id="synth-body"></pre>
+      </details>
+    </main>
+
+    <footer class="composer" id="composer">
+      <p class="mode-hint" id="mode-hint"></p>
+      <div class="composer-box">
+        <div class="attach-list" id="attach-list" hidden></div>
+        <label class="visually-hidden" for="prompt" data-i18n="指令">指令</label>
+        <textarea id="prompt" rows="3" placeholder="描述任务。" spellcheck="false" data-i18n-placeholder="描述任务。"></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button class="pill" id="cwd-btn" type="button" title="选择工作目录" data-i18n-title="选择工作目录">
+              <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+              <span id="cwd-label">…</span>
+            </button>
+            <!-- 浏览器一次只能打开一种选择器（webkitdirectory 与多选互斥），所以按钮本身弹出二选一。 -->
+            <span class="attach-picker" id="attach-picker">
+              <button class="pill" id="attach-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="上传文件或文件夹" data-i18n-title="上传文件或文件夹">
+                <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+                <span data-i18n="附件">附件</span>
+                <svg class="ico caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <div class="attach-menu" id="attach-menu" role="menu" aria-labelledby="attach-btn" hidden>
+                <button class="attach-menu-item" type="button" role="menuitem" data-act="files">
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+                  <span data-i18n="选择文件">选择文件</span>
+                </button>
+                <button class="attach-menu-item" type="button" role="menuitem" data-act="dir">
+                  <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+                  <span data-i18n="选择文件夹">选择文件夹</span>
+                </button>
+              </div>
+            </span>
+            <label class="check" id="synth-field">
+              <input type="checkbox" id="synth-toggle" checked>
+              <span data-i18n="结束后汇总">结束后汇总</span>
+            </label>
+            <label class="picker" id="synth-by-field" hidden>
+              <span data-i18n="汇总者">汇总者</span>
+              <select id="synth-by"></select>
+            </label>
+            <!-- 完全访问交出去的是本机文件系统的写权限，所以做成带警示色的独立开关，默认关闭。 -->
+            <label class="check check-warn" id="full-access-field" title="允许 Harness 在工作区之外读写；等于把本机文件权限交给模型" data-i18n-title="允许 Harness 在工作区之外读写；等于把本机文件权限交给模型">
+              <input type="checkbox" id="full-access-toggle">
+              <span data-i18n="完全访问">完全访问</span>
+            </label>
+            <label class="rounds" id="rounds-field" hidden>
+              <span data-i18n="轮数">轮数</span>
+              <input type="number" id="rounds-input" min="1" max="12" step="1" value="4" inputmode="numeric">
+            </label>
+          </div>
+          <div class="composer-right">
+            <button class="btn btn-primary" id="send-btn" type="button" disabled>
+              <span id="send-label" data-i18n="发送">发送</span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <!-- 两个隐藏 input 是「选文件 / 选文件夹」的唯一入口：拖拽走 drop 事件，点菜单走这里。 -->
+      <input type="file" id="attach-input" multiple hidden>
+      <input type="file" id="attach-dir-input" webkitdirectory directory multiple hidden>
+    </footer>
+  </div>
+</div>
+
+<div class="boot" id="boot">
+  <div class="boot-card">
+    <div class="boot-mark" aria-hidden="true">
+      <svg viewBox="0 0 20 20" width="22" height="22"><circle cx="10" cy="10" r="7.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 4.8v10.4M5.6 7.2h8.8M5.6 12.8h8.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+    </div>
+    <h2 id="boot-title">正在连接本地服务</h2>
+    <p id="boot-copy">读取 Harness 列表…</p>
+    <div class="boot-actions" id="boot-actions" hidden>
+      <p class="boot-note" data-i18n="关掉这个窗口，重新打开 icolink 就行。">关掉这个窗口，重新打开 icolink 就行。</p>
+    </div>
+  </div>
+</div>
+
+<dialog class="sheet sheet-board" id="board-dialog" aria-labelledby="board-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="board-title" data-i18n="共享黑板">共享黑板</h2>
+        <p class="sheet-sub" id="board-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-board" type="button" aria-label="关闭黑板" title="关闭" data-i18n-aria="关闭黑板" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body board-body" id="board-body"></div>
+    <footer class="sheet-foot">
+      <p class="field-note board-path" id="board-path"></p>
+      <div class="foot-actions">
+        <button class="btn" id="copy-board" type="button" data-i18n="复制全文">复制全文</button>
+        <button class="btn btn-primary" id="board-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
+  <form method="dialog" class="sheet-inner" id="settings-form">
+    <header class="sheet-head">
+      <h2 id="settings-title" data-i18n="设置">设置</h2>
+      <button class="icon-btn" type="button" data-close aria-label="关闭设置" title="关闭" data-i18n-aria="关闭设置" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+
+    <div class="sheet-body">
+      <section class="field-group">
+        <h3 data-i18n="通用">通用</h3>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="界面语言">界面语言</span>
+            <select id="set-locale">
+              <option value="zh" data-i18n="简体中文">简体中文</option>
+              <option value="en" data-i18n="English">English</option>
+            </select>
+          </label>
+          <label class="field">
+            <span data-i18n="主题">主题</span>
+            <select id="set-theme">
+              <option value="system" data-i18n="跟随系统">跟随系统</option>
+              <option value="light" data-i18n="浅色">浅色</option>
+              <option value="dark" data-i18n="深色">深色</option>
+            </select>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="最近记录条数">最近记录条数</span>
+            <input type="number" id="set-history" min="4" max="40" step="2" inputmode="numeric">
+          </label>
+          <label class="field">
+            <span data-i18n="新会话默认">新会话默认</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="set-synth">
+              <span data-i18n="结束后汇总">结束后汇总</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="field-group">
+        <h3 data-i18n="运行时">运行时</h3>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="同时运行上限">同时运行上限</span>
+            <input type="number" id="set-concurrent" min="1" max="12" step="1" inputmode="numeric">
+          </label>
+          <label class="field">
+            <span data-i18n="默认单步超时（秒）">默认单步超时（秒）</span>
+            <input type="number" id="set-timeout" min="10" max="3600" step="10" inputmode="numeric">
+          </label>
+        </div>
+      </section>
+    </div>
+
+    <footer class="sheet-foot">
+      <p class="field-note" id="settings-note"></p>
+      <button class="btn btn-primary" id="save-settings" type="button" data-i18n="保存设置">保存设置</button>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="sheet sheet-harness" id="harness-dialog" aria-labelledby="harness-detail-title">
+  <form method="dialog" class="sheet-inner" id="harness-form">
+    <header class="sheet-head">
+      <div class="head-id">
+        <span class="tile tile-lg" id="hd-tile" aria-hidden="true">··</span>
+        <div class="sheet-head-text">
+          <h2 id="harness-detail-title">Harness</h2>
+          <p class="sheet-sub" id="hd-sub"></p>
+        </div>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+
+    <div class="sheet-body">
+      <section class="field-group">
+        <h3 data-i18n="当前状态">当前状态</h3>
+        <div class="status-grid" id="hd-status"></div>
+        <p class="field-note" id="hd-status-note"></p>
+      </section>
+
+      <section class="field-group" id="hd-auth-group" hidden>
+        <h3 data-i18n="登录与凭据">登录与凭据</h3>
+        <p class="field-note" id="hd-auth-hint"></p>
+        <div class="auth-box" id="hd-auth-body"></div>
+      </section>
+
+      <section class="field-group">
+        <h3 data-i18n="模型与接口">模型与接口</h3>
+        <!-- 模型是每次协作都要看一眼的东西，所以留在折叠外面。 -->
+        <div class="field">
+          <label for="hd-model" data-i18n="模型">模型</label>
+          <div class="model-row">
+            <select id="hd-model"></select>
+            <button type="button" id="hd-model-refresh" class="btn btn-ghost btn-sm" data-i18n="重新读取">重新读取</button>
+          </div>
+          <!-- 清单读不到、或要填一个清单里没有的名字时才出现，平时不占位。 -->
+          <input type="text" id="hd-model-manual" maxlength="80" spellcheck="false" autocomplete="off" hidden placeholder="模型名">
+          <span class="field-note" id="hd-model-note"></span>
+        </div>
+        <label class="field" id="hd-baseurl-field" hidden>
+          <span data-i18n="接口地址">接口地址</span>
+          <input type="text" id="hd-baseurl" maxlength="400" spellcheck="false" placeholder="https://api.example.com">
+          <span class="field-note" id="hd-baseurl-note"></span>
+        </label>
+        <label class="field" id="hd-bridge-field" hidden>
+          <span data-i18n="协议转译">协议转译</span>
+          <span class="check check-inline">
+            <input type="checkbox" id="hd-bridge">
+            <span data-i18n="转成 OpenAI 格式">转成 OpenAI 格式</span>
+          </span>
+          <span class="field-note" id="hd-bridge-note"></span>
+        </label>
+      </section>
+
+      <!-- 装好之后基本不会再动的三项，收进 details，要改的人才展开。 -->
+      <details class="field-group adv" id="hd-adv">
+        <summary>
+          <span data-i18n="高级选项">高级选项</span>
+        </summary>
+        <div class="adv-body">
+          <label class="field">
+            <span data-i18n="启动命令">启动命令</span>
+            <input type="text" id="hd-command" spellcheck="false" maxlength="400">
+          </label>
+          <label class="field">
+            <span data-i18n="参数模板，一行一个；{prompt} 会被替换成指令" data-i18n-code>参数模板，一行一个；{prompt} 会被替换成指令</span>
+            <textarea id="hd-args" rows="4" spellcheck="false" maxlength="2000"></textarea>
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="指令传入方式">指令传入方式</span>
+              <select id="hd-prompt-mode">
+                <option value="arg" data-i18n="命令行参数">命令行参数</option>
+                <option value="stdin" data-i18n="标准输入">标准输入</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="单步超时（秒）">单步超时（秒）</span>
+              <input type="number" id="hd-timeout" min="10" max="3600" step="10" inputmode="numeric">
+            </label>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <footer class="sheet-foot">
+      <p class="field-note" id="hd-note"></p>
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="hd-reset" type="button" hidden data-i18n="恢复默认">恢复默认</button>
+        <button class="btn btn-quiet is-danger" id="hd-remove" type="button" hidden data-i18n="移除">移除</button>
+        <button class="btn" id="hd-recheck" type="button" data-i18n="重新检测">重新检测</button>
+        <button class="btn btn-primary" id="hd-save" type="button" data-i18n="保存">保存</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="sheet" id="add-dialog" aria-labelledby="add-title">
+  <form method="dialog" class="sheet-inner" id="add-form">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="add-title" data-i18n="添加自定义 Harness">添加自定义 Harness</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <div class="field-row">
+        <label class="field">
+          <span data-i18n="名称">名称</span>
+          <input type="text" id="add-name" maxlength="40" placeholder="例如 My Agent" data-i18n-placeholder="例如 My Agent">
+        </label>
+        <label class="field">
+          <span data-i18n="启动命令">启动命令</span>
+          <input type="text" id="add-command" maxlength="400" spellcheck="false" placeholder="D:\tools\agent.exe 或 agent" data-i18n-placeholder="D:\tools\agent.exe 或 agent">
+        </label>
+      </div>
+      <label class="field">
+        <span data-i18n="参数模板，用空格分隔；{prompt} 会被替换成指令" data-i18n-code>参数模板，用空格分隔；{prompt} 会被替换成指令</span>
+        <input type="text" id="add-args" maxlength="300" spellcheck="false" placeholder="--prompt {prompt}">
+      </label>
+      <label class="field">
+        <span data-i18n="单步超时（秒）">单步超时（秒）</span>
+        <input type="number" id="add-timeout" min="10" max="3600" step="10" value="300" inputmode="numeric">
+      </label>
+      <p class="field-note" id="add-note"></p>
+    </div>
+    <footer class="sheet-foot">
+      <span class="field-note"></span>
+      <div class="foot-actions">
+        <button class="btn" id="add-cancel" type="button" data-i18n="取消">取消</button>
+        <button class="btn btn-primary" id="add-submit" type="button" data-i18n="添加">添加</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
+<dialog class="sheet sheet-narrow" id="workspace-dialog" aria-labelledby="workspace-title">
+  <form method="dialog" class="sheet-inner" id="workspace-form">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="workspace-title" data-i18n="工作空间">工作空间</h2>
+      </div>
+      <button class="icon-btn" type="button" data-close aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <label class="field">
+        <span data-i18n="本次工作目录">本次工作目录</span>
+        <input type="text" id="ws-cwd" spellcheck="false" placeholder="允许目录里的任意一个" data-i18n-placeholder="允许目录里的任意一个">
+      </label>
+      <label class="field">
+        <span data-i18n="允许的工作目录，每行一个">允许的工作目录，每行一个</span>
+        <textarea id="ws-roots" rows="3" spellcheck="false"></textarea>
+      </label>
+    </div>
+    <footer class="sheet-foot">
+      <p class="field-note" id="ws-note"></p>
+      <button class="btn btn-primary" id="ws-save" type="button" data-i18n="保存">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<script src="/app.js" type="module"></script></body>
+</html>

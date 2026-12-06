@@ -1,0 +1,379 @@
+/**
+ * icolink 桌面应用的主进程。
+ *
+ * 界面是 `public/` 下的那套 HTML/CSS/JS，由本进程起的服务提供。
+ * 主进程里起一个只监听 127.0.0.1 临时端口的服务，窗口直接加载它；
+ * 关窗即进程退出，服务随之消失——没有常驻后台，也没有对外的固定端口。
+ */
+import { createRequire } from 'node:module';
+import { mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { routeMode } from './mode.js';
+import { assertShortcutName, parseShortcutArgs, writeShortcut } from './shortcut.js';
+
+// electron 是注入式 CommonJS 模块：ESM 的 import 会解析到 npm 包里那个
+// 「返回可执行文件路径」的字符串，只有 require 才拿得到真正的 API。
+const require = createRequire(import.meta.url);
+const electron = require('electron');
+
+// 在纯 Node 下 require('electron') 只会返回可执行文件路径。这通常意味着
+// 环境里带着 ELECTRON_RUN_AS_NODE，或者是用 node 而不是 electron 启动的。
+if (typeof electron === 'string') {
+  console.error('icolink 需要以桌面应用方式启动：npm start / icolink app / 桌面快捷方式。');
+  console.error('当前进程是纯 Node，拿不到窗口能力。');
+  process.exit(1);
+}
+
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, session, shell } = electron;
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ICON = path.join(ROOT, 'public', 'icolink.ico');
+const IS_DEV = process.argv.includes('--dev');
+
+/* 窗口状态文件的路径要等 util.js 加载后才知道，而 util.js 在模块加载时会做
+   一次「老数据目录整份复制」——那条副作用不该发生在「只写快捷方式」的路上，
+   所以核心模块全部在 boot() 里动态 import，这个变量也随之延后填。 */
+let STATE_FILE = '';
+
+const MIN_WIDTH = 960;
+const MIN_HEIGHT = 620;
+const DEFAULT_SIZE = { width: 1380, height: 900 };
+
+/** 标题栏配色跟随系统外观，避免深色界面顶部横一条浅色。 */
+const CHROME = {
+  dark: { color: '#161619', symbolColor: '#A1A1A6' },
+  light: { color: '#F5F5F7', symbolColor: '#6E6E73' },
+};
+
+let mainWindow = null;
+let core = null;
+let instance = null;
+let quitting = false;
+let stateTimer = null;
+
+function clamp(value, min, max) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.min(Math.max(Math.round(number), min), max);
+}
+
+/**
+ * 上次的窗口位置与大小。换过显示器之后旧坐标可能落在画面外，
+ * 所以位置只有在与某块屏幕有足够交集时才恢复。
+ */
+function readWindowState() {
+  let saved = {};
+  if (!STATE_FILE) return { ...DEFAULT_SIZE, maximized: false };
+  try {
+    saved = JSON.parse(readFileSync(STATE_FILE, 'utf8')) || {};
+  } catch {
+    saved = {};
+  }
+  const width = clamp(saved.width, MIN_WIDTH, 4200) ?? DEFAULT_SIZE.width;
+  const height = clamp(saved.height, MIN_HEIGHT, 3200) ?? DEFAULT_SIZE.height;
+  const state = { width, height, maximized: saved.maximized === true };
+
+  const x = Number(saved.x);
+  const y = Number(saved.y);
+  if (Number.isFinite(x) && Number.isFinite(y)) {
+    const visible = screen.getAllDisplays().some((display) => {
+      const area = display.workArea;
+      const overlapX = Math.min(x + width, area.x + area.width) - Math.max(x, area.x);
+      const overlapY = Math.min(y + height, area.y + area.height) - Math.max(y, area.y);
+      return overlapX >= 120 && overlapY >= 80;
+    });
+    if (visible) Object.assign(state, { x: Math.round(x), y: Math.round(y) });
+  }
+  return state;
+}
+
+function writeWindowState() {
+  if (!mainWindow || mainWindow.isDestroyed() || !STATE_FILE) return;
+  const bounds = mainWindow.isMaximized() || mainWindow.isFullScreen()
+    ? mainWindow.getNormalBounds()
+    : mainWindow.getBounds();
+  const payload = {
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    maximized: mainWindow.isMaximized(),
+  };
+  try {
+    // 数据目录里放的是配置、密钥与黑板，先以 0700 建出来；
+    // config.json 与黑板文件各自再收紧到 0600。
+    mkdirSync(path.dirname(STATE_FILE), { recursive: true, mode: 0o700 });
+    writeFileSync(STATE_FILE, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  } catch {
+    /* 记不住窗口位置不影响使用 */
+  }
+}
+
+function scheduleWindowState() {
+  clearTimeout(stateTimer);
+  stateTimer = setTimeout(writeWindowState, 400);
+}
+
+function applyChrome(win) {
+  if (!win || win.isDestroyed()) return;
+  const scheme = nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light;
+  win.setBackgroundColor(scheme.color);
+}
+
+function createWindow() {
+  const saved = readWindowState();
+  const win = new BrowserWindow({
+    ...saved,
+    minWidth: MIN_WIDTH,
+    minHeight: MIN_HEIGHT,
+    show: false,
+    frame: false,
+    title: 'icolink',
+    icon: ICON,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? CHROME.dark.color : CHROME.light.color,
+    webPreferences: {
+      preload: path.join(ROOT, 'desktop', 'preload.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      spellcheck: false,
+      devTools: IS_DEV,
+    },
+  });
+
+  win.once('ready-to-show', () => {
+    if (saved.maximized) win.maximize();
+    win.show();
+    win.focus();
+  });
+
+  for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+    win.on(event, () => {
+      win.webContents.send('icolink:maximized', win.isMaximized());
+      scheduleWindowState();
+    });
+  }
+  win.on('resize', scheduleWindowState);
+  win.on('move', scheduleWindowState);
+  win.on('close', writeWindowState);
+  win.on('closed', () => {
+    mainWindow = null;
+  });
+
+  win.loadURL(instance.url);
+
+  return win;
+}
+
+function hardenSession() {
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  ses.setPermissionCheckHandler(() => false);
+}
+
+function hardenContents(contents) {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // 只拦「跳到别的地址」：`location.reload()` 也是同 URL 的导航，
+  // 一刀切 preventDefault 会把切换语言后的重载一起杀掉，界面就永远停在旧语言。
+  contents.on('will-navigate', (event, url) => {
+    if (url !== contents.getURL()) event.preventDefault();
+  });
+  contents.on('will-attach-webview', (event) => event.preventDefault());
+}
+
+function registerIpc() {
+  const fromSender = (event) => BrowserWindow.fromWebContents(event.sender);
+
+  ipcMain.on('icolink:minimize', (event) => {
+    fromSender(event)?.minimize();
+  });
+  ipcMain.on('icolink:toggle-maximize', (event) => {
+    const win = fromSender(event);
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  });
+  ipcMain.on('icolink:close', (event) => {
+    fromSender(event)?.close();
+  });
+  ipcMain.on('icolink:renderer-ready', (event) => {
+    const win = fromSender(event);
+    if (win) win.webContents.send('icolink:maximized', win.isMaximized());
+  });
+}
+
+async function boot() {
+  // 核心模块在这里才加载：util.js 一被 import 就可能整份复制老数据目录，
+  // 那件事只应该发生在真的要起应用的时候。
+  const { createCore } = await import('../src/core.js');
+  const { generateToken, startServer } = await import('../src/server.js');
+  const { HOME_DATA_DIR } = await import('../src/util.js');
+  STATE_FILE = path.join(HOME_DATA_DIR, 'window.json');
+
+  // 窗口被别的应用挡住时，Chromium 默认会停止合成、给定时器降频。
+  // 协作台是「放着跑、随时回来看」的界面，被遮住也得继续刷新。
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+
+  app.setAppUserModelId('com.icolink.app');
+
+  // --theme=light|dark 只是给截图和排查用；默认跟随系统。
+  const themeArg = process.argv.find((item) => item.startsWith('--theme='));
+  const theme = themeArg ? themeArg.slice('--theme='.length) : '';
+  if (theme === 'light' || theme === 'dark') nativeTheme.themeSource = theme;
+  registerIpc();
+  hardenSession();
+  app.on('web-contents-created', (_event, contents) => hardenContents(contents));
+
+  nativeTheme.on('updated', () => applyChrome(mainWindow));
+
+  core = createCore();
+  const token = generateToken();
+  try {
+    instance = await startServer({ core, token, port: 0 });
+  } catch (error) {
+    dialog.showErrorBox('icolink 启动失败', `本地服务没能起来：${error?.message || error}`);
+    app.exit(1);
+    return;
+  }
+
+  if (!IS_DEV) Menu.setApplicationMenu(null);
+  mainWindow = createWindow();
+  applyChrome(mainWindow);
+
+  app.on('second-instance', () => {
+    // 主实例的窗口可能已经关闭、进程还在收尾。这时如果不补一个窗口，
+    // 用户再双击快捷方式就只会看到「什么都没发生」——单实例锁把新进程挡掉了，
+    // 老进程又没有窗口可以置前。宁可重开一个，也不要静默吞掉这次点击。
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      mainWindow = createWindow();
+      applyChrome(mainWindow);
+      return;
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
+
+  app.on('activate', () => {
+    if (mainWindow) return;
+    mainWindow = createWindow();
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+}
+
+/**
+ * 用同步写把结果告诉调用方。
+ *
+ * 不用 `console.log`：它写的是被缓冲的 stdout，`app.exit()` 是立即终止，
+ * 走管道时那一行可能还没 flush 出去。`writeSync` 不依赖事件循环。
+ */
+function emitShortcutResult(payload) {
+  try {
+    writeSync(1, `${JSON.stringify(payload)}\n`);
+  } catch {
+    /* 没有可用的 stdout（比如从资源管理器双击）不影响真正结果 */
+  }
+}
+
+/**
+ * --write-shortcut：只写桌面快捷方式，不开窗口、不起本地服务。
+ *
+ * 这条路上不能碰单实例锁——应用正开着的时候恰恰最需要能重写快捷方式
+ * （典型场景：装到了新位置，桌面那个还指着旧路径）。落点固定为桌面，
+ * 不接受外部指定：这个命令的职责是把本应用挂回桌面，不是通用写快捷方式工具。
+ */
+function writeShortcutAndExit() {
+  const { name } = parseShortcutArgs(process.argv);
+
+  app.whenReady().then(() => {
+    try {
+      assertShortcutName(name);
+      // 桌面目录交给系统判断，OneDrive 重定向过也不会写错地方。
+      const target = path.join(app.getPath('desktop'), `${name}.lnk`);
+      const done = writeShortcut({
+        shell,
+        lnkPath: target,
+        exePath: process.execPath,
+        // 打包后 ROOT 就是 resources/app，图标在它下面的 public/ 里。
+        appRoot: ROOT,
+      });
+      emitShortcutResult({
+        ok: true, lnkPath: done.lnkPath, target: done.target, size: done.size,
+      });
+      app.exit(0);
+    } catch (error) {
+      const message = error?.message || String(error);
+      emitShortcutResult({ ok: false, error: message });
+      console.error(`icolink: ${message}`);
+      app.exit(1);
+    }
+  }).catch((error) => {
+    const message = error?.stack || String(error);
+    emitShortcutResult({ ok: false, error: message });
+    console.error(`icolink: ${message}`);
+    app.exit(1);
+  });
+}
+
+app.on('before-quit', async (event) => {
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+
+  // 收尾全是异步的，但用户按下关闭之后进程必须真的消失。
+  // 只要有一环卡住（比如本地服务还有 keep-alive 连接没断），
+  // 进程就会变成「窗口没了、人还在」的幽灵，下次双击被单实例锁挡掉，
+  // 表现就是「打不开软件」。所以给整段收尾压一个硬上限。
+  const forceExit = setTimeout(() => app.exit(0), 3000);
+  if (typeof forceExit.unref === 'function') forceExit.unref();
+
+  clearTimeout(stateTimer);
+  writeWindowState();
+
+  // 关窗时还有协作在跑：先中止，让 runner 把子进程树一并回收，
+  // 否则界面关了、八个 harness 还在后台空转。
+  try {
+    const active = core?.store?.list(50)
+      .filter((run) => run.status === 'queued' || run.status === 'running') || [];
+    for (const run of active) core.orchestrator.cancel(run.id);
+    if (active.length) await new Promise((resolve) => setTimeout(resolve, 700));
+  } catch {
+    /* 取消失败也要继续退出 */
+  }
+
+  try {
+    core?.store?.persist();
+  } catch {
+    /* 落盘失败不该阻塞退出 */
+  }
+  try {
+    await instance?.close();
+  } catch {
+    /* 端口已释放 */
+  }
+  app.exit(0);
+});
+
+// 分流放在 mode.js 里：main.js 一 import 就要 electron，测试进程加载不了。
+// 取锁做成回调，--write-shortcut 那条路上就不会白碰一次单实例锁。
+const mode = routeMode(process.argv, () => app.requestSingleInstanceLock());
+
+if (mode === 'shortcut') {
+  writeShortcutAndExit();
+} else if (mode === 'delegate') {
+  // 已经有一个在跑：交棒给它（主实例会收到 second-instance 并置前）。
+  // 这里必须直接退出，走 app.quit() 会进入 before-quit 的异步收尾而挂住。
+  app.exit(0);
+} else {
+  app.whenReady().then(boot).catch((error) => {
+    dialog.showErrorBox('icolink 启动失败', String(error?.stack || error));
+    app.exit(1);
+  });
+}

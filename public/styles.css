@@ -1,0 +1,1907 @@
+/* icolink · 设计令牌
+   颜色按角色命名，明暗两套各自给值；正文对比度均 ≥ 4.5:1。
+
+   主题由 <html data-theme> 决定：没有该属性时跟随系统，light / dark 为显式选择。
+   所以下面有两处 dark 声明（系统深色、显式深色），改动时两边要一起改。 */
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-app: #E8E8EB;
+  --bg-window: #F5F5F7;
+  --bg-sidebar: #EFEFF2;
+  --scrim: rgba(0, 0, 0, 0.22);
+  --surface: #FFFFFF;
+  --surface-2: #FAFAFB;
+  --sunken: #F7F7F9;
+  --track: rgba(118, 118, 128, 0.12);
+  --hover: rgba(60, 60, 67, 0.055);
+
+  --content: #1D1D1F;
+  --content-2: #48484A;
+  /* 三级灰比原来深了 4/255，肉眼看不出来，但它换来的是「在所有浅色底上都过
+     AA」：#6E6E73 落在侧栏底色 #EFEFF2 上只有 4.42:1，差 0.08 卡在门槛外。
+     改令牌而不是逐个改用法 —— 侧栏有五处小字用了它，逐个换会连带把三级灰
+     整层抬成二级灰，层级就没了。 */
+  --content-3: #6A6A6F;
+  --separator: rgba(60, 60, 67, 0.14);
+  --separator-strong: rgba(60, 60, 67, 0.26);
+
+  --accent: #0066CC;
+  --accent-hover: #005CB8;
+  --accent-press: #004F9E;
+  --accent-weak: rgba(0, 102, 204, 0.10);
+  --accent-weak-2: rgba(0, 102, 204, 0.20);
+  --on-accent: #FFFFFF;
+  /* 文字专用的蓝。--accent 是按钮底色，直接拿来写字在浅色下只有 4.85:1（落在
+     --accent-weak 染过的行上掉到 4.21:1），深色下更差：3.46:1 / 2.69:1。
+     这里压深一点点，浅色全场景 4.63:1 起步，肉眼看不出和 --accent 的差别。 */
+  --accent-text: #0060C0;
+
+  --ok: #0E7A3C;
+  --warn: #8A5200;
+  --err: #C42B1C;
+
+  --shadow-window: 0 1px 1px rgba(0, 0, 0, 0.04), 0 2px 6px rgba(0, 0, 0, 0.05), 0 18px 48px rgba(0, 0, 0, 0.14);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.10), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+
+  --radius-window: 13px;
+  --radius-panel: 10px;
+  --radius-control: 7px;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+}
+
+/* 系统深色：显式选了浅色时不生效 */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg-app: #0B0B0D;
+    --bg-window: #161619;
+    --bg-sidebar: #1B1B1F;
+    --scrim: rgba(0, 0, 0, 0.52);
+    --surface: #212125;
+    --surface-2: #26262B;
+    --sunken: #191A1D;
+    --track: rgba(120, 120, 128, 0.24);
+    --hover: rgba(255, 255, 255, 0.06);
+
+    --content: #F5F5F7;
+    --content-2: #C7C7CC;
+    --content-3: #A1A1A6;
+    --separator: rgba(255, 255, 255, 0.11);
+    --separator-strong: rgba(255, 255, 255, 0.22);
+
+    --accent: #1A6FD0;
+    --accent-hover: #1E7BE4;
+    --accent-press: #155CAC;
+    --accent-weak: rgba(107, 180, 255, 0.14);
+    --accent-weak-2: rgba(107, 180, 255, 0.26);
+    --on-accent: #FFFFFF;
+    /* 深色下 --accent 当文字只有 3.64:1，压不住深底，文字用这一档亮蓝。 */
+    --accent-text: #6BB4FF;
+
+    --ok: #4CD07D;
+    --warn: #FFB340;
+    --err: #FF6961;
+
+    --shadow-window: 0 1px 1px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.55);
+    --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+  }
+}
+
+/* 显式深色：放在上面那组之后，浅色系统上也能覆盖 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #0B0B0D;
+  --bg-window: #161619;
+  --bg-sidebar: #1B1B1F;
+  --scrim: rgba(0, 0, 0, 0.52);
+  --surface: #212125;
+  --surface-2: #26262B;
+  --sunken: #191A1D;
+  --track: rgba(120, 120, 128, 0.24);
+  --hover: rgba(255, 255, 255, 0.06);
+
+  --content: #F5F5F7;
+  --content-2: #C7C7CC;
+  --content-3: #A1A1A6;
+  --separator: rgba(255, 255, 255, 0.11);
+  --separator-strong: rgba(255, 255, 255, 0.22);
+
+  --accent: #1A6FD0;
+  --accent-hover: #1E7BE4;
+  --accent-press: #155CAC;
+  --accent-weak: rgba(107, 180, 255, 0.14);
+  --accent-weak-2: rgba(107, 180, 255, 0.26);
+  --on-accent: #FFFFFF;
+  /* 深色下 --accent 当文字只有 3.64:1，压不住深底，文字用这一档亮蓝。 */
+  --accent-text: #6BB4FF;
+
+  --ok: #4CD07D;
+  --warn: #FFB340;
+  --err: #FF6961;
+
+  --shadow-window: 0 1px 1px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.55);
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+}
+
+* { box-sizing: border-box; }
+
+/* 滚动条收窄成细线，避免抢走内容宽度 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--separator-strong) transparent;
+}
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--separator-strong);
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--content-3); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+html, body { height: 100%; }
+
+body {
+  margin: 0;
+  padding: 20px;
+  background: var(--bg-app);
+  color: var(--content);
+  font: 13px/1.5 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+[hidden] { display: none !important; }
+
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+
+.ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection { background: var(--accent-weak-2); }
+
+/* ── 窗口外壳 ───────────────────────────────────────────── */
+
+.window {
+  height: calc(100vh - 40px);
+  max-width: 1560px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 272px minmax(0, 1fr);
+  background: var(--bg-window);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-window);
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  transition: grid-template-columns 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* 折叠不是消失：宽屏下侧栏收成一条 48px 的窄条，把手留在原地，
+   这样「收起来」之后按钮不会跳到别处去，再点一次就回来了。 */
+.window.is-sidebar-collapsed { grid-template-columns: 48px minmax(0, 1fr); }
+
+/* ── 侧边栏 ─────────────────────────────────────────────── */
+
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 272px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--separator);
+  overflow: hidden;
+  transition: opacity 160ms ease;
+}
+
+.window.is-sidebar-collapsed .sidebar {
+  min-width: 48px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 窄条里只留标志和把手，其余整块不参与布局。 */
+.window.is-sidebar-collapsed .brand-text,
+.window.is-sidebar-collapsed .sidebar-section,
+.window.is-sidebar-collapsed .sidebar-new,
+.window.is-sidebar-collapsed .sidebar-foot {
+  display: none;
+}
+
+.window.is-sidebar-collapsed .brand {
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 16px 0 0;
+}
+
+/* 只翻转折叠把手。品牌行现在有两个图标按钮，齿轮跟着转 180° 属于无意义
+   的动作，虽然齿轮对称看不出来，但不该靠「看不出来」来兜底。 */
+.window.is-sidebar-collapsed .brand #hide-sidebar svg {
+  transform: rotate(180deg);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px 10px 13px 16px;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  color: var(--accent-text);
+  flex: none;
+}
+
+.brand-text { display: flex; flex-direction: column; line-height: 1.25; margin-right: auto; }
+.brand-text strong { font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+.brand-text span { font-size: 11px; color: var(--content-3); }
+
+.sidebar-section { padding: 8px 0 6px; }
+
+.section-grow {
+  flex: 1 1 auto;
+  min-height: 110px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* 新建会话：整宽放在「最近」上方。它是「把这个舞台清空」的导航动作，
+   不属于任务本身，所以跟着会话列表留在侧栏，不占工具栏那一排运行控制。
+   用虚线边框和任务按钮区分开：它不提交任何东西。 */
+.sidebar-new {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  height: 30px;
+  margin: 2px 8px 6px;
+  padding: 0 10px;
+  border: 1px dashed var(--separator-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--content-2);
+  font: 12px/1 var(--font-ui);
+  cursor: pointer;
+}
+/* :not(:disabled) 是必须的：disabled 元素在 Chromium 下仍会命中 :hover，
+   不加限定的话鼠标扫过灰掉的按钮时文字会变亮，看着像能点。 */
+.sidebar-new:not(:disabled):hover { background: var(--hover); border-color: var(--content-3); color: var(--content); }
+.sidebar-new:not(:disabled):active { background: var(--separator); }
+/* 没有会话可清空时禁用，而不是整块消失：位置固定的按钮才不会让下面的列表跳动。 */
+.sidebar-new:disabled { opacity: 0.45; cursor: not-allowed; background: transparent; border-color: var(--separator); }
+.sidebar-new .ico { width: 14px; height: 14px; }
+
+/* 最近记录：给足高度，短窗口下也不会把主区挤没（超过上限才滚动）。 */
+.section-history {
+  flex: 0 1 auto;
+  max-height: clamp(168px, 40vh, 360px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  border-top: 1px solid var(--separator);
+  padding-top: 10px;
+  padding-bottom: 6px;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  /* 抬头跟着列表一起滚，「已选 N」在展开十几个 Harness 后就滚出视野了 ——
+     它待在这里的全部意义就是不离开眼睛。 */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  /* 标题那 7px 下边距挪到这里：边距不属于粘性盒子的绘制区域，留在标题上
+     会在它下面漏一条缝，列表行从缝里穿过去。 */
+  padding-bottom: 7px;
+  background: var(--bg-sidebar);
+}
+.section-head .section-title { margin-bottom: 0; }
+
+.section-actions { display: flex; gap: 2px; margin-left: auto; }
+
+.section-title {
+  margin: 0 0 7px;
+  padding: 0 16px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--content-3);
+}
+
+/* 控件统一 28px 高：这是 macOS 的默认控件尺寸（最小 20）。
+   .btn 早就是 28，图标按钮留在 26 会让同一行里出现两种高度，
+   鼠标横扫过去时按钮有 2px 的起伏。 */
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
+  flex: none;
+}
+.icon-btn:hover { background: var(--hover); color: var(--content-2); }
+.icon-btn:active { background: var(--separator); }
+.icon-btn .ico { width: 15px; height: 15px; }
+
+/* 模式：macOS 风格的分段控件 */
+.mode-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  margin: 0 12px;
+  padding: 2px;
+  background: var(--track);
+  border-radius: 8px;
+}
+
+.mode {
+  border: 0;
+  border-radius: 6px;
+  padding: 6px 4px;
+  background: transparent;
+  color: var(--content-2);
+  font: 500 12px/1.3 var(--font-ui);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.mode:hover { color: var(--content); }
+/* 模式是奇数个时，最后一项占满整行，别让半格空着 */
+.mode:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.mode[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--content);
+  box-shadow: var(--shadow-raised);
+  font-weight: 600;
+}
+
+/* Harness 列表 */
+.harness-list, .history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.harness {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin: 0 6px;
+  border-radius: 7px;
+  min-height: 36px;
+}
+.harness:hover { background: var(--hover); }
+.harness.is-unavailable .harness-main { opacity: 0.68; }
+.harness.is-unavailable .harness-pick { cursor: default; }
+
+/* 勾选框与「打开配置」是两个独立热区，各自有自己的点击范围。 */
+.harness-pick {
+  display: grid;
+  place-items: center;
+  flex: none;
+  height: 36px;
+  padding: 0 4px 0 12px;
+  cursor: pointer;
+}
+
+.harness-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 5px 12px 5px 5px;
+  border: 0;
+  border-radius: 0 7px 7px 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.harness-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.harness input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.box {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--separator-strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--on-accent);
+}
+.box .ico { width: 10px; height: 10px; stroke-width: 2.2; opacity: 0; }
+.harness input:checked + .box { background: var(--accent); border-color: var(--accent); }
+.harness input:checked + .box .ico { opacity: 1; }
+.harness input:focus-visible + .box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.harness input:disabled + .box { background: var(--track); border-color: transparent; }
+
+.tile {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  color: var(--content-2);
+  font: 600 10px/1 var(--font-ui);
+  letter-spacing: 0.03em;
+}
+
+.harness-body { min-width: 0; flex: 1; }
+.h-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.h-meta {
+  display: block;
+  font-size: 12px;
+  /* content-2 而不是 content-3：模型名是用户要读的信息，不是装饰。
+     content-3 落在侧栏底色上只有 4.42:1，低于 AA 的 4.5 门槛。 */
+  color: var(--content-2);
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 172px;
+}
+
+/* 状态点：三种状态靠形状区分，不只靠颜色。红绿型色觉障碍下两个亮度接近的
+   圆点分不出来，而这个点决定的正是「要不要点进去处理一下」。
+   8px 也是为了在缩略尺寸下仍能看清轮廓。 */
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--content-3); flex: none; }
+.dot.ok { background: var(--ok); }
+/* 待处理：空心环。中心留空，和前后那些实心点一眼能分开。 */
+.dot.warn { background: transparent; box-shadow: inset 0 0 0 2px var(--warn); }
+/* 失败／未知：方块。形状本身就是第三种状态，不必再多借一个颜色。
+   这条必须限定在 .history 里：harness 列表只会给 ok / warn 两种，
+   频道卡的状态色又是另算的（见 .status .dot），写成全局 :not() 会把
+   「完成」也压成一个绿方块 —— 那正好抵消掉「只有失败才是方块」这层含义。 */
+.history .dot:not(.ok):not(.warn) { border-radius: 2px; }
+
+.tag {
+  /* 10px 是 macOS 的字号下限，也是全站最后一处踩线的地方。
+     9px 下中文「自定义」已经糊成一团，而它落到自己的轨道底色上只有 3.85:1。 */
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 1.5px 5px;
+  border-radius: 3px;
+  color: var(--content-2);
+  background: var(--track);
+  text-transform: uppercase;
+}
+
+.sidebar-note {
+  margin: 6px 16px 4px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--content-3);
+}
+
+/* 未安装的那批默认收起，只留这一行做开关 */
+.more-btn {
+  display: block;
+  width: calc(100% - 12px);
+  margin: 1px 6px 0;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  font: 500 11px/1.45 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.more-btn:hover { background: var(--hover); color: var(--content-2); }
+.more-btn:active { background: var(--separator); }
+
+.history {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: calc(100% - 12px);
+  margin: 0 6px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-2);
+  font: 12px/1.45 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.history:hover { background: var(--hover); }
+.history .h-mode { font-weight: 500; }
+.history .dot { margin-left: 1px; }
+/* 时间戳比标题小一档就够分层级了，但颜色要和模型名一样提上来：
+   它在同一个侧栏底色上，content-3 同样是 4.42:1。 */
+.history .h-meta { margin-left: auto; font-size: 11px; color: var(--content-2); font-variant-numeric: tabular-nums; }
+
+.history-empty {
+  margin: 2px 16px;
+  font-size: 11px;
+  color: var(--content-3);
+}
+
+/* 底部只在后端真的断开时出现。正常连接是默认状态，不值得长期占着
+   窗口最容易被遮住的位置 —— 侧栏底边该留给内容，不留给控件。 */
+.sidebar-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 9px 16px;
+  border-top: 1px solid var(--separator);
+}
+
+.conn {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  /* 它只在自己是坏消息的时候露面，那就别再用三级灰把它说轻。 */
+  color: var(--content-2);
+}
+.conn-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.conn.is-offline .conn-dot { background: var(--err); }
+
+/* ── 主区 ───────────────────────────────────────────────── */
+
+/* 只在窄屏、侧栏展开时出现，见文件末尾的 900px 媒体查询。 */
+.scrim { display: none; }
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-window);
+}
+
+.toolbar {
+  height: 52px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px 0 16px;
+  border-bottom: 1px solid var(--separator);
+}
+
+.titles { min-width: 0; }
+.titles h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.titles p {
+  margin: 1px 0 0;
+  font-size: 12px;
+  color: var(--content-3);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.toolbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+/* 已选计数。它跟着 Harness 抬头走，不跟工具栏走：勾选发生在下面的列表里，
+   结果显示在它自己的抬头旁边，眼睛不用横跨整个窗口去对账。
+   比工具栏时期的 pill 小一圈，才能和 28px 的图标按钮在同一条线上站齐。 */
+.chip {
+  align-self: center;
+  margin-right: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--track);
+  color: var(--content-2);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 舞台 ───────────────────────────────────────────────── */
+
+.stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+}
+
+.channels {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(var(--cols, auto-fit), minmax(240px, 1fr));
+  /* 给每行一个下限：圆桌跑 2 轮会有 6 路，不能把它们全压成一条缝。
+     超出一屏时整体纵向滚动，而不是继续压缩卡片。 */
+  grid-auto-rows: minmax(260px, 1fr);
+  align-content: start;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.channel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+/* 信号条：整块界面里唯一的动效，只表示「这一路正在出字」。 */
+.channel::before,
+.channel::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  width: 2px;
+  pointer-events: none;
+}
+.channel::before { top: 0; bottom: 0; background: var(--separator); }
+.channel::after {
+  top: 0;
+  height: 34%;
+  opacity: 0;
+  background: linear-gradient(180deg, transparent, var(--accent), transparent);
+}
+.channel[data-state="running"]::after { opacity: 1; animation: scan 2.4s cubic-bezier(0.45, 0, 0.55, 1) infinite; }
+.channel[data-state="ok"]::before { background: var(--ok); }
+.channel[data-state="failed"]::before { background: var(--err); }
+.channel[data-state="empty"]::before { background: var(--warn); }
+
+@keyframes scan {
+  from { transform: translateY(-36%); }
+  to { transform: translateY(300%); }
+}
+
+.ch-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px 8px 13px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+
+.ch-id { min-width: 0; flex: 1; }
+.ch-id h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ch-id p {
+  margin: 0;
+  font-size: 11px;
+  color: var(--content-3);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--content-3);
+  white-space: nowrap;
+  flex: none;
+}
+.status[data-state="running"] { color: var(--accent-text); }
+.status[data-state="ok"] { color: var(--ok); }
+.status[data-state="failed"] { color: var(--err); }
+.status[data-state="empty"] { color: var(--warn); }
+.status .dot { background: currentColor; }
+
+.ch-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--sunken);
+}
+
+.ch-body pre {
+  margin: 0;
+  padding: 10px 13px 14px;
+  font: 12px/1.62 var(--font-mono);
+  color: var(--content-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+
+.ch-body pre.is-placeholder {
+  color: var(--content-3);
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.ch-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 13px;
+  border-top: 1px solid var(--separator);
+  background: var(--surface);
+  font-size: 11px;
+  color: var(--content-3);
+  min-height: 30px;
+}
+.ch-foot .spacer { margin-left: auto; }
+
+.mini {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent-text);
+  font: 500 11px/1 var(--font-ui);
+  cursor: pointer;
+}
+.mini:hover { background: var(--accent-weak); }
+.mini:disabled { color: var(--content-3); cursor: default; }
+
+.err-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 13px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--err);
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+  border-top: 1px solid var(--separator);
+}
+.err-note .ico { width: 12px; height: 12px; margin-top: 1px; }
+
+/* 汇总 */
+.synthesis {
+  flex: none;
+  max-height: 40%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+/* Chromium 从 131 起把 <details> 的内容包进一层 ::details-content 影子盒子。
+   光在 <details> 上写 display:flex 是不够的——那层盒子不是 flex 项，
+   它按内容高度排版，<pre> 拿到的是「整段文字的高度」，
+   父级 max-height + overflow:hidden 只能把它裁掉，滚动条永远不出现。
+   必须把这层盒子也变成可伸缩的 flex 项，滚动才成立。 */
+@supports selector(::details-content) {
+  .synthesis::details-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+.synthesis summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 8px 8px 13px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--content-2);
+  font-size: 12px;
+  flex: none;
+}
+.synthesis summary::-webkit-details-marker { display: none; }
+.synthesis summary .ico { color: var(--accent-text); }
+.synth-title { font-weight: 600; color: var(--content); }
+.synth-meta { font-size: 11px; color: var(--content-3); }
+.synthesis summary .mini { margin-left: auto; }
+
+.synth-body {
+  margin: 0;
+  padding: 11px 14px 14px;
+  border-top: 1px solid var(--separator);
+  background: var(--sunken);
+  overflow: auto;
+  font: 12px/1.68 var(--font-mono);
+  color: var(--content-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  /* flex 子项默认 min-height:auto，内容是文字时它等于「整段文字的高度」，
+     flex:1 1 auto 让它可伸可缩，min-height:0 允许缩到比内容更小——
+     两条缺一条，汇总区都是「显示不全且不能滚」。
+     这里能生效的前提是上一段把 ::details-content 也变成了 flex 容器。 */
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* 空状态 */
+.empty {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px 24px 40px;
+}
+
+.empty-graphic { display: flex; align-items: flex-end; gap: 5px; height: 32px; }
+.eg-lane {
+  width: 6px;
+  border-radius: 3px;
+  background: var(--separator-strong);
+}
+.eg-lane:nth-child(1) { height: 14px; }
+.eg-lane:nth-child(2) { height: 26px; background: var(--accent); opacity: 0.55; }
+.eg-lane:nth-child(3) { height: 19px; }
+
+.empty h2 {
+  margin: 16px 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.empty p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--content-3);
+}
+
+/* 空状态的主角：当前协作模式。字号比正文大一档，切模式时立刻能看出区别。
+   这三条都要带 `.empty` 前缀：`.empty p` 是 (0,1,1)，单类名压不过它。 */
+.empty .empty-kicker {
+  margin: 20px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--content-3);
+}
+.empty h2.empty-mode {
+  margin: 9px 0 0;
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  color: var(--content);
+}
+.empty .empty-desc {
+  margin-top: 13px;
+  max-width: 470px;
+  font-size: 15px;
+  line-height: 1.68;
+  color: var(--content-2);
+}
+
+/* ── 指令台 ─────────────────────────────────────────────── */
+
+.composer { flex: none; padding: 0 14px 14px; }
+
+.mode-hint {
+  margin: 0 2px 7px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--content-3);
+  min-height: 16px;
+}
+
+
+/* 附件：已选文件的 chip，贴在输入框上方。 */
+.attach-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+.attach-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: var(--surface-2);
+  font-size: 11.5px;
+  color: var(--content-2);
+}
+.attach-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 「已转文本」标记：Docx/PDF 这类附件旁边挂一个小徽标。
+   它不占用横向空间做省略——文件名那种一长串的情况已经够挤了。 */
+.attach-chip-note {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font-size: 10px;
+  line-height: 15px;
+}
+.attach-chip button {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
+}
+.attach-chip button:hover { background: var(--track); color: var(--content); }
+.attach-chip.is-pending { opacity: 0.72; }
+.attach-chip.is-error { border-color: var(--danger, #d0553f); color: var(--danger, #d0553f); }
+
+/* 拖着文件停在窗口上方时，把落点高亮出来——不然用户不知道松手会落到哪。 */
+.composer.is-dropping .composer-box {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.composer-box {
+  background: var(--surface);
+  border: 1px solid var(--separator-strong);
+  border-radius: 12px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+.composer-box:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+#prompt {
+  display: block;
+  width: 100%;
+  min-height: 62px;
+  max-height: 176px;
+  padding: 11px 13px 3px;
+  border: 0;
+  background: transparent;
+  color: var(--content);
+  font: 13px/1.56 var(--font-ui);
+  resize: none;
+  outline: none;
+}
+#prompt::placeholder { color: var(--content-3); }
+
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px 7px 8px;
+}
+
+/* 左侧这一排开关在窄窗口里放不下。允许换行而不是横向溢出：
+   溢出会把发送按钮顶出可视区，而换行最差只是多占一行。 */
+.composer-left { display: flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
+.composer-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--content-3);
+  font: 12px/1 var(--font-mono);
+  cursor: pointer;
+}
+.pill:hover { background: var(--hover); color: var(--content-2); }
+.pill .ico { width: 13px; height: 13px; }
+.pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 「附件」按钮把文件与文件夹合成一个入口，二选一靠这个菜单。 */
+.attach-picker { position: relative; display: inline-flex; }
+.attach-picker .caret {
+  width: 11px;
+  height: 11px;
+  margin-left: -1px;
+  transform: rotate(90deg);
+  opacity: 0.65;
+  transition: transform 120ms ease;
+}
+.attach-picker.is-open { background: var(--hover); border-radius: 6px; }
+.attach-picker.is-open .caret { transform: rotate(-90deg); }
+.attach-picker.is-open .pill { color: var(--content); background: transparent; }
+
+/* 按钮在输入区最底部，菜单只能向上开，否则会被窗口下沿裁掉。 */
+.attach-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  min-width: 188px;
+  padding: 4px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-window);
+}
+.attach-menu[hidden] { display: none; }
+.attach-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--content);
+  font: 12px/1.2 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.attach-menu-item:hover,
+.attach-menu-item:focus-visible { background: var(--hover); outline: none; }
+.attach-menu-item .ico { width: 13px; height: 13px; flex: none; color: var(--content-2); }
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--content-2);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.check:hover { background: var(--hover); }
+.check input {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  border: 1px solid var(--separator-strong);
+  border-radius: 3.5px;
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.check input:checked { background: var(--accent); border-color: var(--accent); }
+.check input:checked::after {
+  content: "";
+  width: 7px;
+  height: 4px;
+  border-left: 1.6px solid var(--on-accent);
+  border-bottom: 1.6px solid var(--on-accent);
+  transform: rotate(-45deg) translateY(-1px);
+}
+.check input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 完全访问：这不是普通选项，勾上等于把本机的写权限交给模型。
+   用 --warn 单独染色，让它在四个并排的小控件里一眼能被认出来；
+   未勾选时不动，否则指令台底部会一直飘着一块警告色。 */
+.check-warn input:checked { background: var(--warn); border-color: var(--warn); }
+.check-warn input:checked::after { border-color: #fff; }
+.check-warn input:focus-visible { outline-color: var(--warn); }
+.check-warn:has(input:checked) { color: var(--warn); background: rgba(138, 82, 0, 0.08); }
+.check-warn:has(input:checked):hover { background: rgba(138, 82, 0, 0.12); }
+
+.rounds {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  font-size: 12px;
+  color: var(--content-2);
+  white-space: nowrap;
+}
+.rounds input {
+  width: 42px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--content);
+  font: 12px/1 var(--font-ui);
+  text-align: center;
+}
+
+/* 「由谁汇总」：和轮数同一档尺寸，但装的是下拉。max-width 是为了让自定义
+   Harness 的长名字不要把右侧发送按钮挤出去，超出的部分由省略号收掉。 */
+.picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  font-size: 12px;
+  color: var(--content-2);
+  white-space: nowrap;
+}
+.picker select {
+  max-width: 132px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--content);
+  font: 12px/1 var(--font-ui);
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.picker[hidden] { display: none; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--content);
+  font: 500 13px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:active { background: var(--track); }
+.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn .ico { width: 13px; height: 13px; }
+
+.btn-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+  padding: 0 14px;
+}
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-primary:active { background: var(--accent-press); }
+.btn-primary:disabled { background: var(--accent); opacity: 0.4; }
+
+.btn-quiet { border-color: transparent; background: transparent; color: var(--content-2); }
+.btn-quiet:hover { background: var(--hover); }
+
+/* ── 启动 / 连接失败 ────────────────────────────────────── */
+
+.boot {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--bg-app);
+  z-index: 60;
+  padding: 24px;
+}
+
+.boot-card {
+  width: min(440px, 100%);
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: 14px;
+  padding: 32px 28px 28px;
+  box-shadow: var(--shadow-window);
+}
+.boot-mark { color: var(--accent-text); display: grid; place-items: center; margin-bottom: 12px; }
+.boot h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
+.boot p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--content-3); }
+.boot-actions { margin-top: 18px; }
+.boot-note { margin-top: 10px; font-size: 11px; }
+
+/* ── 设置面板 ───────────────────────────────────────────── */
+
+.sheet {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  width: min(660px, calc(100vw - 32px));
+  max-height: min(760px, calc(100vh - 56px));
+  margin: auto;
+}
+.sheet::backdrop { background: rgba(0, 0, 0, 0.3); }
+.sheet-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-window);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+
+.sheet-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 12px 12px 18px;
+  border-bottom: 1px solid var(--separator);
+}
+.sheet-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.sheet-head .icon-btn { margin-left: auto; }
+
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 18px 18px;
+}
+
+.field-group { padding: 16px 0 4px; border-bottom: 1px solid var(--separator); }
+.field-group:last-child { border-bottom: 0; }
+.field-group h3 {
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--content-3);
+}
+
+/* 高级选项：默认收起。它有 .field-group 的排版（分隔线、内边距），
+   但标题行换成了 summary，所以要单独把 h3 那套字重/字距补回来。 */
+.field-group.adv > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  margin: 0;
+}
+.field-group.adv > summary::-webkit-details-marker { display: none; }
+.field-group.adv > summary > span:first-child {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--content-3);
+  transition: color 120ms ease;
+}
+.field-group.adv > summary:hover > span:first-child { color: var(--content-2); }
+/* 展开箭头画在标题左边：summary 默认的三角在 Windows 上样式不统一，
+   而且会把后面的说明文字推得很难对齐。 */
+.field-group.adv > summary > span:first-child::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-right: 5px;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 140ms ease;
+}
+.field-group.adv[open] > summary > span:first-child::before { transform: rotate(90deg); }
+.field-group.adv[open] > summary > span:first-child { color: var(--content); }
+.adv-body { padding-top: 12px; }
+.adv-body > .field + .field,
+.adv-body > .field-row { margin-top: 10px; }
+
+.field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+/* :not(.field-note) 是必须的：说明文字的 span 也是 .field 的直接子元素，
+   不加限定的话这条 (0,1,1) 会压过 .field-note (0,1,0)，把说明排成字段名。 */
+.field > span:not(.field-note) { font-size: 12px; color: var(--content-2); }
+/* 模型字段的标题改成了 <label for>，不在上面的 span 规则里，样式要跟上。 */
+.field > label[for] { font-size: 12px; color: var(--content-2); }
+.field code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--track);
+}
+
+.field input[type="text"],
+.field input[type="number"],
+.field select,
+.field textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--content);
+  font: 13px/1.45 var(--font-ui);
+}
+.field select { cursor: pointer; }
+
+/* 模型字段：输入框与「重新读取」同一行。候选来自 datalist —— 它只提供下拉建议，
+   输入框本身仍可自由填写，所以遇到没有模型清单的 CLI 时不会把人锁死在一组选项里。 */
+.model-row { display: flex; align-items: center; gap: 6px; }
+.model-row input,
+.model-row select { flex: 1; min-width: 0; }
+.model-row .btn { flex: 0 0 auto; white-space: nowrap; }
+/* 自定义模型名的输入框排在「重新读取」那一行下面，只在选中「自定义…」时出现。 */
+.field > .model-manual { margin-top: 6px; }
+/* 模型字段在「这个 Harness 不读它」时是禁用的；没有这条它看起来和可编辑的一样。 */
+.field input:disabled,
+.field select:disabled {
+  background: var(--track);
+  border-color: var(--separator);
+  color: var(--content-3);
+  cursor: not-allowed;
+}
+.field textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
+.field input:focus,
+.field select:focus,
+.field textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
+
+/* 复选框当成一个和输入框等高的控件用，免得和旁边的下拉/数字框错位 */
+.field .check-inline {
+  align-self: flex-start;
+  height: 31px;
+  padding: 0 10px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.field .check-inline:hover { background: var(--surface); }
+
+.field-row { display: flex; gap: 12px; margin-bottom: 10px; }
+.field-note { margin: 6px 0 0; font-size: 11px; line-height: 1.5; color: var(--content-3); }
+
+.sheet-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px 12px 18px;
+  border-top: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.sheet-foot .field-note { margin: 0; }
+.sheet-foot .btn { margin-left: auto; }
+
+/* ── 响应式 ─────────────────────────────────────────────── */
+
+@media (max-width: 1120px) {
+  .window { grid-template-columns: 248px minmax(0, 1fr); }
+  .sidebar { min-width: 248px; }
+  .window.is-sidebar-collapsed { grid-template-columns: 48px minmax(0, 1fr); }
+}
+
+@media (max-width: 900px) {
+  body { padding: 0; }
+  .window {
+    height: 100vh;
+    border: 0;
+    border-radius: 0;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .window.is-sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+
+  /* 窄屏下侧栏是浮层，展开时压一层遮罩：既能点掉它，也让「底下还有内容」看得出来。 */
+  .window:not(.is-sidebar-collapsed) .scrim {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 20;
+    background: var(--scrim);
+  }
+
+  .sidebar {
+    position: absolute;
+    z-index: 30;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 280px;
+    min-width: 280px;
+    border-right: 1px solid var(--separator);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+    transform: translateX(0);
+    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  /* 窄屏放不下窄条，折叠就是整块移出画面，靠工具栏按钮找回。 */
+  .window.is-sidebar-collapsed .sidebar {
+    opacity: 1;
+    min-width: 280px;
+    transform: translateX(-101%);
+    pointer-events: none;
+  }
+  .toolbar { padding-left: 10px; }
+
+  .channels { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(200px, 1fr); }
+  .synthesis { max-height: 34%; }
+}
+
+@media (max-width: 560px) {
+  .titles p { display: none; }
+  /* 这里原来藏着 .chip：那会儿它挂在工具栏上，窗口一窄就跟运行控制抢地方。
+     现在它跟着侧栏抬头走，侧栏窄屏是 280px 的浮层，标题 + 计数 + 两个图标
+     完全放得下，再藏就把唯一的选中反馈藏没了。 */
+  .composer-left .check span { display: none; }
+  /* 窄屏只剩控件本身：说明性的字一藏，一行还放得下轮数和汇总者。 */
+  .picker > span { display: none; }
+  .field-row { flex-direction: column; gap: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+  .channel[data-state="running"]::after {
+    animation: none;
+    height: 100%;
+    opacity: 1;
+    background: var(--accent-weak-2);
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root:not([data-theme="dark"]) {
+    --separator: rgba(0, 0, 0, 0.38);
+    --separator-strong: rgba(0, 0, 0, 0.6);
+    --content-3: #3A3A3C;
+  }
+  .channel, .synthesis, .composer-box { border-width: 2px; }
+}
+
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+  :root:not([data-theme="light"]) {
+    --separator: rgba(255, 255, 255, 0.35);
+    --separator-strong: rgba(255, 255, 255, 0.55);
+    --content-3: #D1D1D6;
+  }
+}
+
+/* ── 历史条目、提示与附件 ───────────────────────────────── */
+
+.history .h-prompt {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--content-2);
+}
+.history.is-current { background: var(--accent-weak); color: var(--content); }
+.history.is-current .h-prompt { color: var(--content); }
+/* 正在跑的那一条。翻到别的会话时，它是唯一能点回去的地方，必须认得出来 ——
+   这里只染模式名，不抢背景：is-current 已经占了背景色，两条同时成立时不该打架。
+   「正在跑」= 正在看，所以两条几乎总是同时命中，文字色得按 is-current 的底色算。 */
+.history.is-live .h-mode { color: var(--accent-text); font-weight: 600; }
+
+.field-note.is-error { color: var(--err); }
+
+.toasts {
+  position: fixed;
+  top: 52px;
+  right: 18px;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  max-width: 420px;
+  padding: 8px 13px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--content);
+  font: 13px/1.45 var(--font-ui);
+  box-shadow: var(--shadow-raised);
+  pointer-events: auto;
+  cursor: default;
+  animation: toast-in 140ms ease-out;
+}
+.toast.is-error {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 36%, var(--separator));
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 900px) {
+  /* 窄屏铺满宽度时，要压在标题栏之下，否则会盖住「停止」「黑板」这些按钮 */
+  .toasts { top: 58px; right: 10px; left: 10px; align-items: stretch; }
+  .toast { max-width: none; }
+}
+
+/* ── 共享黑板 ───────────────────────────────────────────── */
+
+.sheet-board { width: min(880px, calc(100vw - 32px)); }
+.sheet-head-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sheet-sub { margin: 0; font-size: 12px; color: var(--content-3); }
+
+.board-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+}
+.board-card {
+  flex: none;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.board-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--separator);
+}
+.board-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--content);
+}
+.board-state {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--content-3);
+}
+.board-state.is-running { color: var(--accent-text); }
+.board-state.is-ok { color: var(--ok); }
+.board-state.is-failed { color: var(--err); }
+.board-text {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 220px;
+  overflow: auto;
+  font: 12px/1.55 var(--font-mono);
+  color: var(--content-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.board-text.is-placeholder { color: var(--content-3); }
+
+.sheet-foot .board-path {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--content-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 工具栏上的参与者计数 */
+.btn .count {
+  margin-left: 6px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font: 600 10px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 协作目录：空列表与凭据状态 ─────────────────────────── */
+
+.harness-empty {
+  margin: 6px 8px;
+  padding: 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px dashed var(--separator-strong);
+  border-radius: 9px;
+}
+.harness-empty strong { font-size: 12px; font-weight: 600; color: var(--content); }
+.harness-empty span { font-size: 11px; line-height: 1.45; color: var(--content-3); }
+
+.harness.needs-key .h-meta { color: var(--warn); }
+.tag-sub { background: var(--accent-weak); color: var(--accent-text); }
+
+/* ── 设置：模型凭据 ─────────────────────────────────────── */
+
+.key-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--surface-2);
+}
+.key-head { display: flex; align-items: center; gap: 8px; }
+.key-name { font: 12px/1 var(--font-mono); color: var(--content); }
+.key-state {
+  margin-left: auto;
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--separator-strong);
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--content-3);
+}
+.key-state.is-ok {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 34%, var(--separator));
+  background: color-mix(in srgb, var(--ok) 9%, transparent);
+}
+.key-state.is-missing {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--separator));
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+}
+.key-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.key-row .field > span { font-size: 11px; }
+
+@media (max-width: 900px) {
+  .sheet-board { width: calc(100vw - 20px); }
+  .board-text { max-height: 180px; }
+  .sheet-foot { flex-wrap: wrap; }
+  .sheet-foot .board-path { width: 100%; flex: 1 1 100%; }
+}
+
+/* ── 桌面应用外壳 ──────────────────────────────────────────
+   无边框窗口：去掉那圈「卡片」留白，让侧栏与工具栏直接
+   顶到窗口边缘；顶部两条即拖动区，按钮单独取消拖动。 */
+
+body.is-app {
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg-window);
+}
+
+body.is-app .window {
+  height: 100vh;
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.is-app .toolbar,
+body.is-app .brand { -webkit-app-region: drag; }
+
+body.is-app .toolbar button,
+body.is-app .brand button { -webkit-app-region: no-drag; }
+
+/* 给右上角的窗口按钮留出位置，避免「停止 / 黑板」被压在下面。 */
+body.is-app .toolbar { padding-right: 152px; }
+
+.win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 70;
+  height: 52px;
+  display: none;
+  -webkit-app-region: no-drag;
+}
+
+body.is-app .win-controls { display: flex; }
+.win-controls[hidden] { display: none !important; }
+
+.win-btn {
+  width: 46px;
+  height: 52px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--content-2);
+  cursor: default;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.win-btn .ico { width: 16px; height: 16px; }
+.win-btn:hover { background: var(--hover); color: var(--content); }
+.win-btn:active { background: var(--track); }
+.win-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+
+.win-btn .ico-restore { display: none; }
+body.is-maximized #win-max .ico-max { display: none; }
+body.is-maximized #win-max .ico-restore { display: block; }
+
+.win-btn.is-close:hover { background: #C42B1C; color: #FFFFFF; }
+.win-btn.is-close:active { background: #A02316; color: #FFFFFF; }
+
+
+/* ── Harness 详情 / 工作空间 ─────────────────────────────── */
+
+.sheet-harness { width: min(600px, calc(100vw - 32px)); }
+.sheet-narrow { width: min(460px, calc(100vw - 32px)); }
+
+.head-id {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.head-id .sheet-head-text { min-width: 0; }
+.sheet-sub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--content-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tile.tile-lg {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  background: var(--sunken);
+}
+
+.status-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--separator);
+}
+.status-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 11px;
+  background: var(--surface);
+}
+.status-key {
+  flex: none;
+  width: 68px;
+  font-size: 11px;
+  color: var(--content-3);
+}
+.status-val {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--content-2);
+  word-break: break-all;
+}
+.status-val.is-ok { color: var(--ok); font-family: var(--font-ui); font-weight: 500; }
+.status-val.is-warn { color: var(--warn); font-family: var(--font-ui); font-weight: 500; }
+
+.auth-box { display: flex; flex-direction: column; gap: 10px; }
+.login-box {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid var(--separator);
+  border-radius: 9px;
+  background: var(--sunken);
+}
+.login-state {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--content-2);
+}
+.login-state.is-ok { color: var(--ok); }
+.login-state.is-warn { color: var(--warn); }
+.login-box .foot-actions { margin-left: 0; justify-content: flex-start; }
+
+/* 对话框底部的按钮组：整体靠右，组内不再各自推挤。 */
+.foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+.foot-actions .btn { margin-left: 0; }
+
+.btn.is-danger { color: var(--err); }
+.btn.is-danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }

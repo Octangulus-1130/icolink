@@ -1,0 +1,5 @@
+# 源码统一用 LF：项目在 Windows 上开发，但行尾混用会让 diff 全红。
+* text=auto eol=lf
+
+*.png binary
+*.ico binary

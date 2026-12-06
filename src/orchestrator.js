@@ -1,0 +1,808 @@
+import { clampInt, normalizeRounds, nowIso } from './util.js';
+import { executeHarness } from './runner.js';
+import { HttpError, assertCwd } from './security.js';
+import { MODES, normalizeMode } from './registry.js';
+
+const RELAY_TAIL = 12_000;
+const DIGEST_TAIL = 3_000;
+const SYNTH_TAIL = 6_000;
+const SYNTH_TOTAL = 28_000;
+const MAX_SUBTASKS = 8;
+// 汇总最多试几个人。候选上界是参与者人数（最多 8），但每试一次都是一次完整的
+// 模型调用加一份最多 28k 字符的 prompt；三次足以覆盖「工具全关 / 限流 / 超时」
+// 这类互相独立的故障，再多就是拿用户的时间赌运气。
+const MAX_SYNTH_ATTEMPTS = 3;
+
+function tail(text, limit) {
+  const value = String(text || '').trim();
+  return value.length > limit ? `…（前文省略）\n${value.slice(-limit)}` : value;
+}
+
+function relayPrompt(task, previousName, previous) {
+  return [
+    `任务：${task}`,
+    '',
+    `上一位参与者（${previousName}）的产出如下：`,
+    '---',
+    tail(previous, RELAY_TAIL),
+    '---',
+    '',
+    '请在这份产出的基础上继续推进：修正其中的错误，补齐缺失的部分，不要重复已完成的内容。',
+    '直接给出你更新后的完整结果。',
+  ].join('\n');
+}
+
+/**
+ * 圆桌的一轮指令：逐点回应别人上一轮的发言、补上遗漏，最后用标记收口。
+ * 标记有两个作用：一是让 Agent 自己说清「能不能定稿」，
+ * 二是让编排层据此提前结束，不必为了跑满轮次重复劳动。
+ */
+function roundtablePrompt(task, round, others) {
+  const digests = others
+    .map((item) => `【${item.name}】\n${tail(item.output, DIGEST_TAIL)}`)
+    .join('\n\n');
+  // 第 1 轮没有「上一次」；第 2 轮起若同伴全跑空，要说清是「没产出」而不是
+  // 「还在准备」。含糊其辞会让模型去猜一个不存在的发言人。
+  const peerBlock = digests
+    ? `其他人上一轮的发言：\n${digests}`
+    : (round > 1
+      ? '其他人上一轮没有产出（超时或失败），这一轮你只能依据自己手上的信息。'
+      : '其他人暂时还没有发言，这一轮请先给出你的立场。');
+  return [
+    `这是第 ${round} 轮讨论，原始任务：${task}`,
+    '',
+    peerBlock,
+    '',
+    '请按三步回应，不要写成完整报告：',
+    '1. 逐个点名表态：同意，或者有异议（有异议必须给出依据，不许只说“我觉得”）。',
+    '2. 补充他们都没提到、但会影响结论的信息。',
+    '3. 最后单独一行写结论标记：还有分歧就写 [待议] 并说明差什么；认为可以定稿就写 [共识]。',
+    '不要客套，不要重复别人已经说清的内容。',
+  ].join('\n');
+}
+
+function leadPlanPrompt(task, workers) {
+  return [
+    '你是一次多代理协作的主管，只负责拆解任务，不负责执行。',
+    `任务：${task}`,
+    '',
+    '可以派活的 Harness：',
+    ...workers.map((item) => `- id: ${item.id} —— ${item.name}${item.note ? `（${item.note}）` : ''}`),
+    '',
+    `请把任务拆成不超过 ${MAX_SUBTASKS} 个子任务，每个子任务交给最合适的一个 Harness。`,
+    '只输出 JSON，不要输出任何解释、前后缀或 Markdown 代码围栏。格式：',
+    '{"subtasks":[{"title":"短标题","harness":"上面列出的 id","instruction":"给该 Harness 的完整指令，包含必要上下文"}]}',
+  ].join('\n');
+}
+
+function synthPrompt(task, results) {
+  const blocks = [];
+  let budget = SYNTH_TOTAL;
+  for (const item of results) {
+    const body = tail(item.output, Math.min(SYNTH_TAIL, budget));
+    if (!body) continue;
+    budget -= body.length;
+    blocks.push(`=== ${item.name} ===\n${body}`);
+    if (budget <= 0) break;
+  }
+  return [
+    '你是这次协作的汇总者。下面是多个 Agent 对同一任务给出的结果。',
+    `任务：${task}`,
+    '',
+    blocks.join('\n\n'),
+    '',
+    '请把它们合并成一份可直接执行的最终答案：',
+    '- 保留一致且正确的部分，去掉重复内容',
+    '- 对互相矛盾的地方给出你的判断和理由',
+    '按「结论 / 方案 / 风险 / 下一步」四段输出，不要提及“代理 A”“Agent 1”这类编号。',
+  ].join('\n');
+}
+
+/** 从可能夹带说明文字的输出里挑出第一个可解析的分工 JSON。 */export function parsePlan(text, workers) {
+  const source = String(text || '');
+  const start = source.indexOf('{');
+  if (start === -1) return null;
+  let end = source.lastIndexOf('}');
+  while (end > start) {
+    try {
+      const parsed = JSON.parse(source.slice(start, end + 1));
+      const list = Array.isArray(parsed?.subtasks) ? parsed.subtasks : null;
+      if (list && list.length) {
+        const cleaned = list
+          .slice(0, MAX_SUBTASKS)
+          .map((item, index) => {
+            const instruction = typeof item?.instruction === 'string' ? item.instruction.trim() : '';
+            if (!instruction) return null;
+            const wanted = String(item?.harness || '').toLowerCase();
+            const match = workers.find((worker) => (
+              worker.id.toLowerCase() === wanted
+              || worker.name.toLowerCase() === wanted
+              || worker.monogram.toLowerCase() === wanted
+              || worker.name.toLowerCase().includes(wanted)
+            ));
+            return {
+              harnessId: match ? match.id : null,
+              title: (typeof item?.title === 'string' ? item.title : `子任务 ${index + 1}`).slice(0, 40),
+              instruction: instruction.slice(0, 4000),
+            };
+          })
+          .filter(Boolean);
+        if (cleaned.length) return cleaned;
+      }
+    } catch {
+      /* 换一个更短的右边界继续尝试 */
+    }
+    end = source.lastIndexOf('}', end - 1);
+  }
+  return null;
+}
+
+/**
+ * 协作上下文：让每个 Agent 知道自己在一个多 Agent 场景里，而不只是接到一条裸指令。
+ *
+ * 黑板前言（board.preamble）讲的是「别人的产出在哪个文件」，这里讲的是
+ * 「你这一份该怎么写」——两件事都得说。少了后者，Agent 会照单打独斗的习惯
+ * 写一份有开场白、有小结、有建议的完整报告，几份凑到一起九成是重复内容。
+ *
+ * 单人运行不注入：没有别人可协作时，这些话只会变成噪音。
+ * 主管的拆解步骤也不注入：它只输出 JSON，加行为规范反而干扰格式。
+ *
+ * total 始终是「真正在执行的人」的数量，不含主管。主管只负责拆解和最后的汇总，
+ * 把它算进来有两处失实：worker 会去读一份并不存在的并行产出，人数也报大一个。
+ */
+export function collabBrief({
+  total,
+  peers = [],
+  mode,
+  rounds = 1,
+  role = 'member',
+  round = 1,
+  label = '',
+  synthesize = true,
+  isLast = false,
+  hasPeerOutput = true,
+  leadName = '',
+}) {
+  if (role === 'lead') return '';
+  // 主管模式下哪怕只剩一个执行者也要说：它确实不知道自己手上这一块是从哪儿
+  // 来的、做完之后会被谁收走。leadName 就是这个场景的信号，所以不能只看 total。
+  if (total < 2 && !leadName) return '';
+  // 名单必须一次列全：total 已经把自己算进去了，再用「另有 X」追加一遍，
+  // 读到的就是「2 个 Agent，另有一个 X」——三个人。线上真的出现过两位参与者
+  // 互相说「第三位还没输出」：它们各自把「另有对方」当成了名单外的第三人。
+  // 所以这里改成「总数 + 完整名单」，并在末尾封一句「名单之外没有别人」。
+  const roster = ['你', ...peers].join('、');
+  const others = `：${roster}。名单之外没有其他参与者。`;
+  const lines = [];
+
+  // ① 编制：这件事里有谁
+  if (mode === 'relay') {
+    lines.push(`这次任务由 ${total} 个 Agent 接力完成，你是其中一棒${others}`);
+  } else if (mode === 'roundtable') {
+    lines.push(`这次任务是 ${total} 个 Agent 的圆桌讨论，共 ${rounds || 1} 轮${others}`);
+  } else if (role === 'worker') {
+    const part = label ? `「${label}」` : '其中一块';
+    const who = leadName ? `主管 ${leadName} 把任务拆给` : '任务被拆给';
+    lines.push(total > 1
+      ? `${who}了 ${total} 个 Agent，你负责${part}${others}`
+      : `${who}了你，你负责${part}。`);
+  } else {
+    lines.push(`这次任务同时交给了 ${total} 个 Agent，你是其中一个${others}`);
+  }
+
+  // ② 去向：你写的字最后会变成什么，这决定了它该长什么样。
+  // 接力要按执行顺序判断是不是最后一棒，不能看名单里还有没有别人 ——
+  // 名单是所有参与者，跟谁排在最后是两回事。
+  if (mode === 'relay') {
+    lines.push(isLast
+      ? '你排在最后一棒：这份产出直接作为接力结果，不用再写交接说明。'
+      : '你写完后会交给下一位继续推进，所以「已完成什么／还差什么」要说清楚。');
+  } else if (mode === 'roundtable') {
+    // 同伴这一轮可能全都空手而归（没登录、被限流、产出为空），那时 roundtablePrompt
+    // 会明说「暂时还没有发言」。这里不能反过来告诉他们「已经附在后面」——
+    // 同一份 prompt 前后打架，模型要么去找不存在的发言，要么干脆摆烂反问。
+    lines.push(round > 1 && hasPeerOutput
+      ? '其他人上一轮的发言已经附在后面的任务里。'
+      : '这一轮还看不到别人的发言，先按你自己的判断写，别预设他们会说什么。');
+  } else if (synthesize) {
+    // total 为 1 时只可能是主管模式（其余模式早就早退了）：这时候没有「你们」，
+    // 只有一块产出交回去，措辞要跟着换，否则一个人被称呼成一群人。
+    lines.push(total > 1
+      ? '你们各自的产出会被合并成一份最终答案，交给用户。'
+      : '你这份产出会交回主管，由它并进最终答案。');
+  } else {
+    // 关掉汇总时也一样：一个人不该被称呼成一群人。
+    lines.push(total > 1
+      ? '你们各自的产出会并列展示给用户，谁也不会覆盖谁。'
+      : '这份产出会单独展示给用户。');
+  }
+
+  // ③ 因此：具体到句子层面的写法要求
+  lines.push('所以：直接给结论和依据，不要开场白、不要复述任务、不要写「希望对你有帮助」这类收尾——合并时它们全是重复。');
+  lines.push('只写你真正判断出来的东西：没看到别人的输出就别替他们说话，也别假装你们已经对齐；把握不足的地方单独标出来。');
+  return `【协作上下文】\n${lines.join('\n')}`;
+}
+
+/**
+ * 从 run 里读出这次到底谁在执行。
+ *
+ * 主管（harnessIds[0]，与 #lead 的解构顺序一致）只跑拆解和最后的汇总，不执行
+ * 任何一块，所以要从执行者名单里摘出去。摘不干净有两处失实：worker 会被告知
+ * 「另有主管在做别的部分」，于是去读一份并不存在的并行产出；总人数也报大一个。
+ *
+ * 抽成纯函数是因为这个判断只有一处调用，却影响每一条注入给 Agent 的文本 ——
+ * 埋在私有方法里就没人能断言它。
+ */
+export function rosterOf(run) {
+  const all = Array.isArray(run?.harnessIds) ? run.harnessIds : [];
+  // 只有真的有多个人时第 1 个才是「主管」；主管单独跑的时候它就是唯一的执行者。
+  const leadId = run?.mode === 'lead' && all.length > 1 ? all[0] : '';
+  const executors = leadId ? all.slice(1) : all;
+  return { total: executors.length, leadId, executors };
+}
+
+/**
+ * 接力每一棒的位置信息。抽成纯函数是为了能被断言 —— 这个判断曾经写在
+ * #relay 的循环体里，用「名单里还有没有别人」来确定自己是不是最后一棒。
+ * 名单是所有参与者，跟谁排在最后是两回事，结果是每一棒都被告知自己是
+ * 最后一棒，真正的最后一棒反而收到「写清楚交接状态」，方向整个反了。
+ * 这种错误藏在循环里没人测得到，摆到明面上就没有第二次。
+ */
+export function relaySlots(harnesses) {
+  const list = Array.isArray(harnesses) ? harnesses : [];
+  return list.map((harness, index) => ({ harness, isLast: index === list.length - 1 }));
+}
+
+/**
+ * 谁有资格做汇总，按尝试顺序排好。
+ *
+ * 第一顺位是用户点名的人，前提是它这一轮真的发过言；之后按名单顺序补上其他
+ * 发过言的人。为什么要备选：跑空是独立于「发没发过言」的故障 —— 限流、超时、
+ * 工具全关的 CLI 都会让它一个字不吐。只在跑之前筛人挡不住这种，得有人在
+ * 第一个人跑空之后顶上去，否则前面几轮的成果全部作废。
+ */
+export function synthesisCandidates(synthesizer, spokenIds, harnesses = []) {
+  const spoken = spokenIds instanceof Set ? spokenIds : new Set(spokenIds || []);
+  const picked = [];
+  const add = (harness) => {
+    if (!harness || !spoken.has(harness.id)) return;
+    if (picked.some((item) => item.id === harness.id)) return;
+    picked.push(harness);
+  };
+  add(synthesizer);
+  for (const harness of harnesses) add(harness);
+  return picked;
+}
+
+/**
+ * 这一单步允许多久。
+ *
+ * 优先级：本次运行显式指定的 > 这个 Harness 自己配的 > 全局默认。
+ *
+ * 以前是 `Math.min(harness.timeoutMs, run.timeoutMs)`，而 run 那边没指定时
+ * 取的是全局默认（出厂 300 秒）——于是每个预设里那 600 秒从来没有生效过，
+ * 慢一点的模型跑到第 300 秒就被砍，界面上写的一直是「超时（300 秒）」，
+ * 而详情页里明明填着 600。取最小值听起来「更安全」，实际是把更具体的配置
+ * 悄悄作废，用户改哪个数字都不对。
+ *
+ * 抽成纯函数：这条规则要能被断言，不然下一次又会有人「顺手」改回 min。
+ */
+export function stepTimeoutMs(run, harness, fallback = 600_000) {
+  const asked = Number(run?.timeoutMs);
+  if (run?.timeoutExplicit === true && Number.isFinite(asked) && asked > 0) return asked;
+  const own = Number(harness?.timeoutMs);
+  if (Number.isFinite(own) && own > 0) return own;
+  if (Number.isFinite(asked) && asked > 0) return asked;
+  // 兜底值本身也可能是 0（配置缺字段、旧配置文件），0 毫秒不是「不限时」而是
+  // 「立刻杀」，所以这里再挡一次。
+  const base = Number(fallback);
+  return Number.isFinite(base) && base > 0 ? base : 600_000;
+}
+
+class Semaphore {
+  constructor(limit) {
+    this.limit = Math.max(1, limit);
+    this.active = 0;
+    this.queue = [];
+  }
+
+  acquire() {
+    if (this.active < this.limit) {
+      this.active += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.queue.push(resolve));
+  }
+
+  release() {
+    const next = this.queue.shift();
+    if (next) next();
+    else this.active = Math.max(0, this.active - 1);
+  }
+}
+
+export class Orchestrator {
+  constructor({ store, config, board, bridge, execute = executeHarness }) {
+    this.store = store;
+    this.config = config;
+    this.board = board || null;
+    // 协议转换层：只有开了转译的 Harness 才会用到，没开时全程是空操作。
+    this.bridge = bridge || null;
+    // 真正起进程的那一步。默认就是 executeHarness，留一个注入口是为了测
+    // 「汇总跑空换人重试」这条循环 —— 那是线上出过故障的地方，不测等于没修。
+    this.execute = execute;
+    this.sem = new Semaphore(config.settings.maxConcurrent);
+    this.controllers = new Map();
+  }
+
+  /**
+   * 走转译层时，CLI 看到的地址要换成 icolink 自己的本机端点；上游仍是设置里
+   * 那个网关，密钥照旧由 CLI 自己带着。转换层没起来就返回 null，让调用方
+   * 回落到直连——一条跑不通的命令比多一次绕行更糟。
+   */
+  #envFor(harness) {
+    if (!harness || harness.bridge !== true || !harness.baseUrlEnv) return null;
+    const endpoint = this.config.bridgeEndpoint(harness.id);
+    if (!endpoint) return null;
+    return { [harness.baseUrlEnv]: endpoint };
+  }
+
+  #controllersFor(runId) {
+    if (!this.controllers.has(runId)) this.controllers.set(runId, new Set());
+    return this.controllers.get(runId);
+  }
+
+  async start(input) {
+    // 转换层可能还在 listen 的半路上。等它一下，免得第一次运行就因为端点还没
+    // 生出来而静默回落到直连——那种「开关开着却没用上」最难自查。
+    await this.bridge?.ready?.();
+    const ids = Array.isArray(input.harnessIds)
+      ? [...new Set(input.harnessIds.filter((id) => typeof id === 'string'))].slice(0, 8)
+      : [];
+    if (!ids.length) throw new HttpError(400, '至少选择一个 Harness', 'no_harness');
+
+    const harnesses = ids.map((id) => this.config.findHarness(id)).filter(Boolean);
+    if (harnesses.length !== ids.length) {
+      throw new HttpError(400, '存在无法识别的 Harness', 'harness_unknown');
+    }
+    const missing = harnesses.filter((item) => !item.detected);
+    if (missing.length) {
+      throw new HttpError(400, `这些 Harness 没有安装：${missing.map((item) => item.name).join('、')}`, 'harness_missing');
+    }
+
+    // 本次任务临时指定的模型只作用于这一次：克隆一份，不回写配置。
+    // 用户「这一次想用 A、下一次想用 B」是常态，为此改一次全局设置再改回来
+    // 既费事又容易忘了还原。
+    const picked = input.models && typeof input.models === 'object' ? input.models : {};
+    const effective = harnesses.map((item) => {
+      const want = picked[item.id];
+      if (typeof want !== 'string') return item;
+      const model = want.trim().slice(0, 80);
+      // 与 config.sanitizeModel 同口径：这个值可能被替换进命令行参数。
+      if (!model || /[\u0000\r\n"%]/.test(model)) return item;
+      // 没有落地方式的 Harness 收下这个值只会造成「界面写着在用、请求没带」。
+      if (!item.modelApplies) return item;
+      return { ...item, model };
+    });
+
+    const prompt = String(input.prompt || '').trim();
+    if (!prompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
+    if (prompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
+
+    const requested = normalizeMode(input.mode);
+    const mode = MODES.some((item) => item.id === requested) ? requested : 'broadcast';
+    const roots = this.config.settings.workspaceRoots;
+    // fullAccess 打开后工作目录不再受白名单约束，落点由用户自己填；
+    // 关着的时候仍然是「故意留空就落到第一个工作区」的老行为。
+    const cwd = assertCwd(input.cwd || roots[0] || process.cwd(), roots, {
+      fullAccess: this.config.settings.fullAccess === true,
+    });
+    const synthesize = input.synthesize !== false && harnesses.length > 1;
+    // 汇总也要用本次选定的模型：用原始 harnesses 会让汇总那一步退回已保存的
+    // 模型，同一轮里前后换了模型，对比就失去意义。
+    const synthesizer = effective.find((item) => item.id === input.synthesizerId) || effective[0];
+
+    if (this.sem.limit !== this.config.settings.maxConcurrent) {
+      this.sem = new Semaphore(this.config.settings.maxConcurrent);
+    }
+
+    // 只有显式给了超时才算「用户指定的上限」；没给就留 0，交给每个 Harness
+    // 自己的配置（见 stepTimeoutMs）。老写法把全局默认也塞进 run.timeoutMs，
+    // 于是「没指定」和「指定成全局默认」变成同一个值，谁也没法再区分。
+    const askedTimeout = input.timeoutMs == null || String(input.timeoutMs).trim() === ''
+      ? null
+      : clampInt(input.timeoutMs, 10_000, 3_600_000, 0);
+
+    const run = this.store.createRun({
+      prompt,
+      mode,
+      cwd,
+      harnessIds: harnesses.map((item) => item.id),
+      rounds: normalizeRounds(input.rounds),
+      synthesize,
+      synthesizerId: synthesizer.id,
+      timeoutMs: askedTimeout || 0,
+      timeoutExplicit: Boolean(askedTimeout),
+    });
+
+    if (this.board) this.board.open(run.id, { prompt, cwd });
+
+    this.#execute(run.id, { harnesses: effective, prompt, mode, rounds: run.rounds, synthesize, synthesizer })
+      .catch((error) => {
+        this.store.finishRun(run.id, 'failed', error?.message || '编排失败');
+      });
+
+    return this.store.get(run.id);
+  }
+
+  cancel(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return run;
+    this.store.updateRun(runId, { cancelled: true, note: '已请求停止' });
+    for (const controller of this.#controllersFor(runId)) controller.abort();
+    const running = run.steps.some((step) => step.status === 'running' || step.status === 'queued');
+    // 没有控制器还挂着 running 的 step，说明它已经是孤儿（进程重开过、或者
+    // 子进程早就没了但状态没回写）。这时不能等它自己收敛 —— 它永远不会收敛。
+    if (!running || !this.#controllersFor(runId).size) {
+      this.store.finishRun(runId, 'cancelled', '已停止');
+    }
+    return this.store.get(runId);
+  }
+
+  async #execute(runId, ctx) {
+    const { harnesses, prompt, mode, rounds, synthesize, synthesizer } = ctx;
+    this.store.updateRun(runId, { status: 'running', startedAt: nowIso() });
+    try {
+      try {
+        if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
+        else if (mode === 'roundtable') await this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
+        else if (mode === 'lead') await this.#lead(runId, harnesses, prompt, synthesize);
+        else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
+      } finally {
+        this.controllers.delete(runId);
+      }
+
+      const run = this.store.get(runId);
+      if (!run) return;
+      if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return;
+
+      const statuses = run.steps.map((step) => step.status);
+      let final = 'done';
+      if (run.cancelled) final = 'cancelled';
+      else if (!statuses.length || statuses.every((status) => status === 'failed' || status === 'cancelled')) final = 'failed';
+      else if (statuses.some((status) => status === 'failed' || status === 'empty' || status === 'cancelled')) final = 'partial';
+      this.store.finishRun(runId, final, run.note || '');
+    } finally {
+      // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
+      this.board?.close(runId);
+    }
+  }
+
+  /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */
+  #collabBrief({ run, harness, role, round, label, isLast, hasPeerOutput }) {
+    if (!Array.isArray(run?.harnessIds) || run.harnessIds.length < 2) return '';
+    const { total, leadId, executors } = rosterOf(run);
+    return collabBrief({
+      total,
+      // 自定义 Harness 不校验名称唯一，两个同名的会读成「另有 Foo、Foo」。
+      peers: [...new Set(executors
+        .filter((id) => id !== harness.id)
+        .map((id) => this.config.findHarness(id)?.name || id))],
+      leadName: leadId ? (this.config.findHarness(leadId)?.name || leadId) : '',
+      mode: run.mode,
+      rounds: run.rounds,
+      role,
+      round,
+      label,
+      synthesize: run.synthesize !== false,
+      isLast,
+      hasPeerOutput,
+    });
+  }
+
+  async #runStep(runId, harness, { prompt, role = 'member', round = 1, label = '', isLast = false, hasPeerOutput = true }) {
+    const step = this.store.addStep(runId, {
+      harnessId: harness.id,
+      name: harness.name,
+      monogram: harness.monogram,
+      role,
+      round,
+      label,
+    });
+    if (!step) return { harnessId: harness.id, name: harness.name, status: 'failed', output: '', error: '状态丢失' };
+
+    // 先登记再执行：晚启动的 Agent 也能在黑板里看到先到者的文件。
+    this.board?.declare(runId, step);
+    const preamble = this.board?.preamble(runId, step) || '';
+    // 顺序是「协作语境 → 可用材料 → 具体任务」：先给身份和写法，
+    // 再给能查的目录，最后才是要回答的那件事。
+    const brief = this.#collabBrief({ run: this.store.get(runId), harness, role, round, label, isLast, hasPeerOutput });
+    const fullPrompt = [brief, preamble, prompt].filter(Boolean).join('\n\n---\n\n');
+
+    const controller = new AbortController();
+    this.#controllersFor(runId).add(controller);
+    await this.sem.acquire();
+    try {
+      const run = this.store.get(runId);
+      if (!run || run.cancelled) {
+        this.store.updateStep(runId, step.id, { status: 'cancelled', endedAt: nowIso(), error: '已取消' });
+        return { ...step, status: 'cancelled', output: step.output || '', error: '已取消' };
+      }
+
+      this.store.updateStep(runId, step.id, { status: 'running', startedAt: nowIso() });
+      this.board?.markStatus(runId, step.id, 'running');
+      const timeoutMs = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
+      const result = await this.execute({
+        harness,
+        prompt: fullPrompt,
+        cwd: run.cwd,
+        timeoutMs,
+        signal: controller.signal,
+        // 只有 env 型 Harness 才拿得到密钥，且只在这次 spawn 里有效。
+        secrets: this.config.runtimeSecrets(harness),
+        extraEnv: this.#envFor(harness),
+        onChunk: (text, stream) => {
+          this.store.appendOutput(runId, step.id, text, stream);
+          this.board?.append(runId, step.id, text, stream);
+        },
+      });
+      this.board?.markStatus(runId, step.id, result.status);
+      this.store.updateStep(runId, step.id, {
+        status: result.status,
+        exitCode: result.exitCode,
+        error: result.error,
+        durationMs: result.durationMs,
+        truncated: result.truncated,
+        stdinMode: result.stdinMode,
+        endedAt: nowIso(),
+      });
+      return { ...step, ...result };
+    } finally {
+      this.sem.release();
+      this.#controllersFor(runId).delete(controller);
+    }
+  }
+
+  /**
+   * 汇总。选人和执行拆成两层，是因为「谁有资格汇总」和「这个人这一趟跑不跑得通」
+   * 是两件事：前者在跑之前就能判断（这一轮有没有发过言），后者只有跑完才知道
+   * （限流、超时、工具全关的 CLI 都可能一个字不吐）。老版本只判断了前者，
+   * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
+   */
+  async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null) {
+    // 只认状态为 ok 的产出：失败或空的条目就算带了文字也不要，
+    // 那是报错信息而不是答案。
+    const usable = results.filter((item) => item.status === 'ok' && item.output && item.output.trim());
+    if (!usable.length) {
+      this.store.updateRun(runId, { note: '没有可汇总的有效产出' });
+      return null;
+    }
+
+    // 候选顺序：用户点名的优先，其余真发过言的人按名单顺序兜底。
+    // spokenIds 由调用方给：主管模式里主管的拆解不在 results 里，光看 usable
+    // 会把点名的汇总者当成「没发过言」，汇总就静默换成了一个 worker。
+    // 纯函数那边同时接受 Set 和数组，这里也必须接受 —— 否则将来按签名传数组的
+    // 调用方会被静默降级成「没给」，点名的汇总者直接被排除出候选。
+    const spoken = spokenIds == null
+      ? new Set(usable.map((item) => item.harnessId))
+      : new Set(spokenIds);
+    const candidates = synthesisCandidates(synthesizer, spoken, harnesses);
+    if (!candidates.length) {
+      this.store.updateRun(runId, { note: '没有可汇总的有效产出' });
+      return null;
+    }
+
+    // 每次尝试失败都把原因写进 note：换人重试可能要跑好几分钟，中间一声不吭，
+    // 界面上就只是「汇总 · 正在运行」，谁也看不出第一个人已经跑空了。
+    // 成功之后再把 note 恢复成原文 —— note 不是汇总专用的，模式逻辑也在写它
+    // （「主管没有给出可解析的分工」「全员给出 [共识]，讨论提前结束」），
+    // 清空会把唯一能解释「这次为什么没拆解」的那句话抹掉。
+    const priorNote = String(this.store.get(runId)?.note || '');
+    let last = null;
+    let failures = 0;
+    for (const [index, author] of candidates.slice(0, MAX_SYNTH_ATTEMPTS).entries()) {
+      last = await this.#attemptSynthesis({ runId, author, usable, task, attempt: index + 1 });
+      // 用户点了停止就别再换人重试了，那不是故障。
+      if (last?.status === 'cancelled') break;
+      if (last?.status === 'ok') {
+        if (failures) this.store.updateRun(runId, { note: priorNote });
+        break;
+      }
+      failures += 1;
+      if (index + 1 < Math.min(candidates.length, MAX_SYNTH_ATTEMPTS)) {
+        this.store.updateRun(runId, {
+          note: `第 ${index + 1} 个汇总者没给出内容（${last?.error || '没有输出'}），正在换人重试`,
+        });
+      }
+    }
+
+    if (!last) return null;
+    if (last.status === 'cancelled') {
+      this.store.updateRun(runId, { note: '汇总已取消' });
+    } else if (last.status !== 'ok') {
+      const tried = failures > 1 ? `（试了 ${failures} 个 Harness）` : '';
+      this.store.updateRun(runId, { note: `汇总失败：${last.error || '没有输出'}${tried}` });
+    }
+    return last;
+  }
+
+  /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
+  async #attemptSynthesis({ runId, author, usable, task, attempt }) {
+    const synthesis = this.store.setSynthesis(runId, {
+      harnessId: author.id,
+      name: author.name,
+      monogram: author.monogram,
+      attempt,
+    });
+    if (!synthesis) return null;
+    // 每换一次人都会在黑板里多一张「汇总」卡片。编号写进 label，否则并排三张
+    // 文字完全一样，分不出哪张是跑空的第一次。
+    this.board?.declare(runId, { ...synthesis, label: attempt > 1 ? `汇总（第 ${attempt} 次）` : '汇总' });
+
+    const controller = new AbortController();
+    this.#controllersFor(runId).add(controller);
+    await this.sem.acquire();
+    try {
+      const run = this.store.get(runId);
+      if (!run || run.cancelled) {
+        this.store.updateSynthesis(runId, { status: 'cancelled', error: '已取消', endedAt: nowIso() });
+        // 黑板条目也要收尾，否则它会永远停在「尚未开始」。
+        this.board?.markStatus(runId, synthesis.id, 'cancelled');
+        return { status: 'cancelled', error: '已取消' };
+      }
+      this.store.updateSynthesis(runId, { status: 'running', startedAt: nowIso() });
+      this.board?.markStatus(runId, synthesis.id, 'running');
+      const result = await this.execute({
+        harness: author,
+        prompt: synthPrompt(task, usable),
+        cwd: run.cwd,
+        timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
+        signal: controller.signal,
+        secrets: this.config.runtimeSecrets(author),
+        extraEnv: this.#envFor(author),
+        onChunk: (text, stream) => {
+          this.store.appendSynthesis(runId, text, stream);
+          this.board?.append(runId, synthesis.id, text, stream);
+        },
+      });
+      this.board?.markStatus(runId, synthesis.id, result.status);
+      this.store.updateSynthesis(runId, {
+        status: result.status,
+        exitCode: result.exitCode,
+        error: result.error,
+        durationMs: result.durationMs,
+        truncated: result.truncated,
+        stdinMode: result.stdinMode,
+        endedAt: nowIso(),
+      });
+      return result;
+    } finally {
+      this.sem.release();
+      this.#controllersFor(runId).delete(controller);
+    }
+  }
+
+  async #broadcast(runId, harnesses, prompt, synthesize, synthesizer) {
+    const results = await Promise.all(
+      harnesses.map((harness) => this.#runStep(runId, harness, { prompt })),
+    );
+    if (synthesize) await this.#runSynthesis(runId, synthesizer, results, prompt, harnesses);
+    return results;
+  }
+
+  async #relay(runId, harnesses, prompt) {
+    let previous = '';
+    let previousName = '';
+    // 位置由 relaySlots 一次算清，循环体里不再出现任何下标运算：
+    // 「谁是最后一棒」是这里唯一容易写错的一行，别让它混在取 prompt、判空的逻辑里。
+    for (const { harness, isLast } of relaySlots(harnesses)) {
+      const run = this.store.get(runId);
+      if (!run || run.cancelled) return;
+      const stepPrompt = previous ? relayPrompt(prompt, previousName, previous) : prompt;
+      const result = await this.#runStep(runId, harness, { prompt: stepPrompt, isLast });
+      if (result.output && String(result.output).trim()) {
+        previous = result.output;
+        previousName = harness.name;
+      } else if (result.status === 'failed' || result.status === 'empty') {
+        this.store.updateRun(runId, { note: `${harness.name} 没有产出，接力在这里停下` });
+        return;
+      }
+    }
+  }
+
+  /**
+   * 圆桌：每轮把其他人上一轮的发言喂进来，让 Agent 互相回应而不是各写各的。
+   * 全员给出 [共识] 时提前收束，避免为了跑满轮次而重复劳动。
+   */
+  async #roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer) {
+    let lastResults = [];
+    for (let round = 1; round <= rounds; round += 1) {
+      const previous = lastResults;
+      const results = await Promise.all(harnesses.map((harness) => {
+        const others = previous.filter((item) => (
+          item.harnessId !== harness.id && String(item.output || '').trim()
+        ));
+        const stepPrompt = round === 1 ? prompt : roundtablePrompt(prompt, round, others);
+        return this.#runStep(runId, harness, {
+          prompt: stepPrompt,
+          round,
+          // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
+          // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
+          hasPeerOutput: others.length > 0,
+        });
+      }));
+      lastResults = results;
+
+      const run = this.store.get(runId);
+      if (!run || run.cancelled) return;
+
+      const spoken = results.filter((item) => String(item.output || '').trim());
+      const agreed = spoken.filter((item) => /\[共识\]/.test(String(item.output))).length;
+      if (round < rounds && spoken.length && agreed === spoken.length) {
+        this.store.updateRun(runId, { note: `第 ${round} 轮全员给出 [共识]，讨论提前结束` });
+        break;
+      }
+    }
+    if (synthesize) await this.#runSynthesis(runId, synthesizer, lastResults, prompt, harnesses);
+  }
+
+  async #lead(runId, harnesses, prompt, synthesize) {
+    const [lead, ...workers] = harnesses;
+    if (!workers.length) {
+      await this.#runStep(runId, lead, { prompt, role: 'lead', label: '单独执行' });
+      return;
+    }
+
+    const plan = await this.#runStep(runId, lead, {
+      prompt: leadPlanPrompt(prompt, workers),
+      role: 'lead',
+      label: '拆解任务',
+    });
+    const parsed = parsePlan(plan.output, workers);
+
+    if (!parsed) {
+      this.store.updateRun(runId, { note: '主管没有给出可解析的分工，已退化为广播' });
+      const results = await Promise.all(
+        workers.map((harness) => this.#runStep(runId, harness, { prompt })),
+      );
+      if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
+      return;
+    }
+
+    // 同一个 Harness 的多个子任务串行执行，不同 Harness 之间并行。
+    const groups = new Map();
+    parsed.forEach((item, index) => {
+      const fallback = workers[index % workers.length];
+      const harness = workers.find((worker) => worker.id === item.harnessId) || fallback;
+      if (!groups.has(harness.id)) groups.set(harness.id, { harness, items: [] });
+      groups.get(harness.id).items.push(item);
+    });
+
+    const results = (await Promise.all([...groups.values()].map(async ({ harness, items }) => {
+      const collected = [];
+      for (const item of items) {
+        const run = this.store.get(runId);
+        if (!run || run.cancelled) break;
+        collected.push(await this.#runStep(runId, harness, {
+          prompt: `${item.instruction}\n\n（这是整体任务的一部分，整体任务是：${prompt}）`,
+          role: 'worker',
+          label: item.title,
+        }));
+      }
+      return collected;
+    }))).flat();
+
+    if (synthesize) {
+      // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
+      // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟
+      // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
+      // 拆解真的交出来了，主管就有资格汇总；拆解失败时（上面那条退化分支）不算。
+      const spoken = new Set(results
+        .filter((item) => item.status === 'ok' && String(item.output || '').trim())
+        .map((item) => item.harnessId));
+      if (plan.status === 'ok' && String(plan.output || '').trim()) spoken.add(lead.id);
+      await this.#runSynthesis(runId, lead, results, prompt, harnesses, spoken);
+    }
+  }
+}

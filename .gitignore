@@ -1,0 +1,21 @@
+# 依赖
+node_modules/
+
+# 运行时数据：会话、上传、黑板、模型补丁
+.icolink/
+
+# 探测与审查产生的临时材料
+.probe/
+.wrasse/
+.tmp-test/
+zz/
+zz2/
+zz-etest/
+audit/
+
+# 本地随手写的草稿
+*.log
+runs.txt
+docx_dump.txt
+lead-*.txt
+preview_src.docx
