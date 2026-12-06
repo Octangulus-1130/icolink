@@ -79,3 +79,20 @@ test('已是最新时不报更新，draft 不参与比较', async () => {
   assert.equal(info.hasUpdate, false);
   assert.equal(info.latest.version, '1.0.0');
 });
+
+test('被 GitHub 限流时要说清配额与恢复时间，别只丢一个 403', async () => {
+  const headers = new Map([
+    ['x-ratelimit-remaining', '0'],
+    ['x-ratelimit-reset', String(Math.floor(Date.now() / 1000) + 600)],
+  ]);
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 403,
+    headers: { get: (key) => headers.get(key) ?? null },
+    json: async () => ({ message: 'API rate limit exceeded' }),
+  });
+  await assert.rejects(
+    () => checkForUpdate('1.0.0', { fetchImpl }),
+    (error) => /限流/.test(error.message) && /分钟/.test(error.message),
+  );
+});

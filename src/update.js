@@ -118,7 +118,21 @@ export async function checkForUpdate(currentVersion, { fetchImpl = fetch } = {})
     redirect: 'error',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`);
+  if (!response.ok) {
+    // 403/429 基本都是未登录状态下的限流：GitHub 按 IP 给每小时 60 次，
+    // 一个办公室出口、或者一天里点了几十次，就会撞上。
+    // 「GitHub 返回 403」这种话对用户没有任何用——把配额、恢复时间说出来，
+    // 他才知道该等一会儿，而不是以为按钮坏了。
+    if (response.status === 403 || response.status === 429) {
+      const remaining = response.headers?.get?.('x-ratelimit-remaining');
+      const reset = Number(response.headers?.get?.('x-ratelimit-reset') || 0);
+      const waitMinutes = reset > 0 ? Math.max(1, Math.ceil((reset * 1000 - Date.now()) / 60_000)) : 0;
+      throw new Error(remaining === '0'
+        ? `GitHub 接口限流了（未登录每小时 60 次）${waitMinutes ? `，约 ${waitMinutes} 分钟后恢复` : '，过一会儿再试'}`
+        : 'GitHub 拒绝了这次请求（403），可能被限流或网络受限，过一会儿再试');
+    }
+    throw new Error(`GitHub 返回 ${response.status}`);
+  }
   const list = await response.json().catch(() => null);
   const release = latestRelease(list, currentVersion);
   if (!release) {
