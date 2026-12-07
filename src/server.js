@@ -742,6 +742,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         throw new HttpError(400, 'action 只能是 grant 或 deny', 'budget_action_invalid');
       }
 
+      if (action === '/knowledge' && method === 'POST') {
+        // 人工核验（O-209 第 11 条）：把 Agent 提交的「待验证 / 草稿」变成
+        // 可信结论，或者反过来标记争议。Agent 自己说了不算。
+        const body = await readJsonBody(req);
+        const entry = core.orchestrator.reviewKnowledge(runId, {
+          id: typeof body?.id === 'string' ? body.id : '',
+          action: typeof body?.action === 'string' ? body.action : '',
+          content: typeof body?.content === 'string' ? body.content : '',
+        });
+        sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
+        return;
+      }
+
       if (action === '/knowledge' && method === 'GET') {
         // 结构化知识（O-209）。只对「还在内存里的最近 20 次」可查：
         // 更早的运行没有这一项，返回 404 比返回一个空数组诚实——

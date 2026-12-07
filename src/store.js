@@ -130,6 +130,13 @@ export function publicRun(run) {
     // 预算用量（O-210）。历史记录里没有这一项时是 null，表示「这次没有记录」，
     // 不等于「没有超预算」。
     budget: run.budget || null,
+    // 规划失败后的处置方式（O-202）。老记录没有这一项时按 stop 读：
+    // 现在默认就是停止，历史行为不该反过来影响新的判断。
+    planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
+    // 表示「这次没有记录」，不是「一切正常」。
+    graph: run.graph || null,
+    quality: run.quality || null,
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
@@ -299,6 +306,13 @@ export class Store {
       // 0 表示「这次没指定」，由每个 Harness 自己的配置决定；非 0 才是用户点名的上限。
       timeoutMs: safeTimeout(input.timeoutMs),
       timeoutExplicit: input.timeoutExplicit === true && safeTimeout(input.timeoutMs) > 0,
+      // 主管规划连续失败后怎么办：`stop`（默认，停下来让人改规划）或
+      // `broadcast`（退回旧行为，把原任务发给所有人）。放在 run 上而不是
+      // 全局设置里：它表达的是「这一次我认不认退化」。
+      planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      // 任务图与质量报告：跑完还能回答「怎么拆的、派给了谁、哪步没过」。
+      graph: sanitizeTaskGraph(input.graph),
+      quality: sanitizeQuality(input.quality),
       // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
       // 上限与策略，用量随每一步更新；没有它界面只能在任务结束后才知道超没超。
       budget: sanitizeBudget(input.budget),
@@ -439,6 +453,8 @@ export class Store {
     // 预算快照每步刷新一次：界面要在任务还在跑的时候就能看到用得怎么样，
     // 而不是等结束。清洗在这里做，避免任意对象被写进会话文件。
     if (patch.budget !== undefined) run.budget = sanitizeBudget(patch.budget);
+    if (patch.graph !== undefined) run.graph = sanitizeTaskGraph(patch.graph);
+    if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run;
@@ -707,6 +723,9 @@ function sanitizeStoredRun(item) {
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
     budget: sanitizeBudget(item.budget),
+    planFallback: item.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+    graph: sanitizeTaskGraph(item.graph),
+    quality: sanitizeQuality(item.quality),
     createdAt,
     updatedAt: typeof item.updatedAt === 'string'
       ? item.updatedAt
@@ -833,6 +852,85 @@ function sanitizeBudget(raw) {
     cost: measure(raw.cost),
     steps: clampInt(raw.steps, 0, 100_000, 0),
     elapsedMs: clampInt(raw.elapsedMs, 0, 86_400_000, 0),
+  };
+}
+
+/**
+ * 任务图快照（O-201 / O-202 / O-206 / O-207）。
+ *
+ * 运行结束后要能回答三个问题：本来打算怎么拆、每个任务派给了谁、哪一步没过。
+ * 只在内存里的话，这些答案会随进程消失，用户手上只剩一段汇总文字。
+ *
+ * 这里刻意**不存完整输出**（只留 200 字摘要）：任务图是索引，不是内容仓库；
+ * 正文在对应 step 里，重复存一份只会让会话文件翻倍。
+ */
+function sanitizeTaskGraph(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const list = (value, maxItems, maxLength) => (Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').slice(0, maxItems).map((item) => item.slice(0, maxLength))
+    : []);
+  // 体积纪律：这个快照会随每次 `updateStep` 进入 `publicRun`，而 `publicRun`
+  // 又会被 SSE 推给界面、被 /api/state 带进 40 条历史记录。32 个任务 × 12 个
+  // 产物路径能让单次事件涨到百 KB 量级，推送会明显变卡。任务图是索引，
+  // 不是内容仓库：保留前 16 个任务、每个任务 6 个产物，够解释「怎么拆的」。
+  const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const tasks = rawTasks
+    .slice(0, 16).map((task) => {
+      if (!task || typeof task !== 'object' || typeof task.id !== 'string') return null;
+      return {
+        id: text(task.id, 40),
+        title: text(task.title, 80),
+        status: text(task.status, 20),
+        assignedHarness: text(task.assignedHarness, 40),
+        dependencies: list(task.dependencies, 8, 40),
+        attempts: clampInt(task.attempts, 0, 100, 0),
+        needsHuman: task.needsHuman === true,
+        // 派生字段：界面要判断「这一步成没成」时不必再对状态枚举做映射。
+        ok: task.status === 'COMPLETED',
+        error: text(task.error, 200),
+        artifacts: list(task.artifacts, 6, 200),
+        reviews: Array.isArray(task.reviews)
+          ? task.reviews.slice(0, 8).map((item) => ({
+            revision: clampInt(item?.revision, 0, 32, 0),
+            status: text(item?.status, 20),
+          }))
+          : [],
+        assignmentReasons: list(task.assignmentReasons, 4, 120),
+        outputDigest: text(task.output, 120),
+      };
+    }).filter(Boolean);
+  return {
+    tasks,
+    // 被裁掉的任务数：界面看到 `truncated` 才知道「这不是全部」，不会以为
+    // 主管只拆了 16 步。
+    truncated: Math.max(0, rawTasks.length - tasks.length),
+    ok: Boolean(raw.ok),
+    progress: raw.progress && typeof raw.progress === 'object'
+      ? Object.fromEntries(Object.entries(raw.progress)
+        .filter(([, value]) => Number.isFinite(Number(value)))
+        .slice(0, 8)
+        .map(([key, value]) => [key.slice(0, 20), Number(value)]))
+      : null,
+  };
+}
+
+/** 质量报告（O-208）。规则结论是既成事实，落盘时不重新推导。 */
+function sanitizeQuality(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const reasons = Array.isArray(raw.reasons)
+    ? raw.reasons.filter((item) => typeof item === 'string').slice(0, 20).map((item) => item.slice(0, 240))
+    : [];
+  return {
+    verdict: ['ok', 'attention', 'defective'].includes(raw.verdict) ? raw.verdict : 'attention',
+    reasons,
+    // 模型评分只作附加信息，缺了就留 null——不补 0，那会被读成「评分为零」。
+    modelReview: raw.modelReview && typeof raw.modelReview === 'object'
+      ? {
+        score: Number.isFinite(Number(raw.modelReview.score)) ? Number(raw.modelReview.score) : null,
+        verdict: typeof raw.modelReview.verdict === 'string' ? raw.modelReview.verdict.slice(0, 20) : '',
+      }
+      : null,
   };
 }
 

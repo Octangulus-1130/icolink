@@ -187,12 +187,16 @@ export function assignHarness(task, candidates, {
  */
 export function createAssigner(resolve) {
   if (typeof resolve !== 'function') throw new Error('createAssigner 需要 resolve 回调');
-  return async (task) => {
-    const ctx = await resolve(task);
-    // 主管在规划时点名了也要过一遍筛选：点名了不等于它真的支持。被淘汰时
-    // 落回自动挑选，而不是把一个明确的「不支持」硬派下去。
-    const prefer = task.assignedHarness || '';
-    const picked = assignHarness(task, ctx.candidates || [], { ...ctx, prefer });
+  return async (task, ctx = {}) => {
+    const resolved = await resolve(task);
+    // 调度器传来的 `prefer` 优先于任务自己记的执行者。
+    //
+    // 这一处漏过：重试时调度器会先把 harnessId 换成备用执行者再调分配器，
+    // 而分配器只看 `task.assignedHarness`——于是备用的人又被换回原来那个
+    // 刚失败的人，O-206 的换人重试等于没发生。`prefer` 表达的是「这次想用谁」，
+    // 它比规划阶段写下的默认值更新。
+    const prefer = ctx?.prefer || task.assignedHarness || '';
+    const picked = assignHarness(task, resolved.candidates || [], { ...resolved, prefer });
     if (picked.harnessId && picked.reasons.length) {
       task.assignmentReasons = picked.reasons;
     }

@@ -15,6 +15,7 @@ import { test } from 'node:test';
 
 import {
   attachProvenance,
+  classifyArtifacts,
   collectRecentArtifacts,
   diffTree,
   provenanceOf,
@@ -335,4 +336,34 @@ test('O-208 评审请求：带上原始任务与各任务产物', () => {
   });
   assert.match(prompt, /做一个网站/);
   assert.match(prompt, /页面写好了/);
+});
+
+test('O-212 并发归因：同一文件被别的任务先认领时标 shared', () => {
+  const claims = new Map();
+  const first = classifyArtifacts(claims, 't1', ['out/a.md', 'out/b.md']);
+  assert.deepEqual(first.owned, ['out/a.md', 'out/b.md']);
+  assert.deepEqual(first.shared, []);
+
+  // 第二个任务的窗口覆盖了同一批文件：不能把这些文件全算成它的产出。
+  const second = classifyArtifacts(claims, 't2', ['out/a.md', 'out/c.md']);
+  assert.deepEqual(second.owned, ['out/c.md']);
+  assert.deepEqual(second.shared, [{ path: 'out/a.md', owner: 't1' }]);
+
+  // 同一个任务重复上报不算共享。
+  const again = classifyArtifacts(claims, 't1', ['out/a.md']);
+  assert.deepEqual(again.shared, []);
+
+  // 来源里要能看出哪份是共享的、原始认领者是谁。
+  const task = { id: 't2' };
+  const provenance = attachProvenance(task, {
+    harnessId: 'b',
+    files: ['out/a.md', 'out/c.md'],
+    shared: second.shared,
+    tracked: true,
+  });
+  assert.equal(provenance.sharedCount, 1);
+  const sharedFile = provenance.artifacts.find((item) => item.path === 'out/a.md');
+  assert.equal(sharedFile.shared, true);
+  assert.equal(sharedFile.claimedBy, 't1');
+  assert.equal(provenance.artifacts.find((item) => item.path === 'out/c.md').shared, false);
 });

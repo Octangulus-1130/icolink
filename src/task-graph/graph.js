@@ -231,8 +231,17 @@ export class TaskGraph {
         expectedOutput: [...task.expectedOutput],
         status: task.status,
         attempts: task.attempts,
+        needsHuman: Boolean(task.needsHuman),
         error: task.error,
         artifacts: [...task.artifacts],
+        // 审查历史只留「第几版、结论是什么」。完整意见太长，且重复内容多；
+        // 要追到底可以去看那一步的 review step。
+        reviews: (task.reviews || []).map((item) => ({
+          revision: item.revision,
+          status: item.status,
+        })),
+        // 分配理由：事后问「为什么这活派给了它」时，这是唯一能回答的字段。
+        assignmentReasons: [...(task.assignmentReasons || [])],
         output: String(task.output || '').slice(0, 4000),
       })),
     };

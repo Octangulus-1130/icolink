@@ -178,7 +178,16 @@ export async function runGraph(normalized, {
 
           let verdict;
           try {
-            verdict = await review(task, { executorId: harnessId, revision, previousReview });
+            // 一定要把 `result.output` 显式传过去：此刻 `task.output` 还没写，
+            // 读它会让复核者只看到「（结果为空）」。这一处曾经真的漏了，
+            // 复核看起来跑了，其实什么都没审。
+            verdict = await review(task, {
+              executorId: harnessId,
+              revision,
+              previousReview,
+              output: result.output,
+              artifacts: task.artifacts,
+            });
           } catch (error) {
             // 复核者自己挂了不该让任务失败：记成「未审查」并放行，
             // 但绝不冒充 PASS。
@@ -235,19 +244,22 @@ export async function runGraph(normalized, {
 
           // REQUEST_CHANGES
           if (revision >= maxRevisions) {
-            // O-207 第 9 条：改到上限还不过，交给人。这里不做「假装通过」，
-            // 也不做「判失败」——它是有产出但需要人看一眼。
-            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
-            stats.completed += 1;
+            // 改到上限还不过 = 需要人看一眼，**不是**完成。旧写法直接
+            // `graph.complete()`，下游会把这份没过审的产出当成可依赖成果继续跑，
+            // 「交给人」实际上等于没发生。现在按未通过处理：阻断下游，并在
+            // 任务上留 `needsHuman`，汇总时能单独列出来。
+            task.needsHuman = true;
+            lastError = `复核改了 ${revision} 版仍未通过，需要人工处理：${firstIssue(task.reviews.at(-1)?.issues)}`;
             stats.reviewExhausted += 1;
             emit({
               type: 'task_review_exhausted',
               taskId: task.id,
               harnessId,
               revisions: revision,
-              issues: task.reviews.at(-1).issues,
+              issues: task.reviews.at(-1)?.issues || [],
+              needsHuman: true,
             });
-            return;
+            break;
           }
 
           revision += 1;

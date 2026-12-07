@@ -89,7 +89,8 @@ test('O-211 预算紧张时压缩上游，低优先级历史先丢', () => {
   const dropped = stats.actions.find((item) => item.action === CONTEXT_ACTIONS.DROP);
   assert.ok(dropped, '预算已被上游用完之后，历史不该再挤进来');
   assert.equal(dropped.source, 'old');
-  assert.match(text, /预算不足/);
+  assert.ok(dropped.from > 0, '要记下被丢掉的是多少字');
+  assert.ok(text.length <= 1200);
 });
 
 test('O-211 预算足够时原样保留，不产生任何压缩动作', () => {
@@ -99,7 +100,7 @@ test('O-211 预算足够时原样保留，不产生任何压缩动作', () => {
   });
   assert.match(text, /结论：可以发布。/);
   assert.deepEqual(stats.actions, []);
-  assert.equal(stats.usedChars, '结论：可以发布。'.length);
+  assert.equal(stats.usedChars, text.length, '统计值要等于真实注入长度');
 });
 
 test('O-211 压缩统计能说成人话', () => {
@@ -114,4 +115,32 @@ test('O-211 压缩统计能说成人话', () => {
   assert.match(line, /上下文/);
   assert.match(line, /字/);
   assert.match(describeContextStats(null), /^$/);
+});
+
+test('O-211 实际注入长度不超过预算（含块标题与说明）', () => {
+  for (const budget of [800, 1200, 3000]) {
+    const { text, stats } = buildTaskContext({
+      upstream: [
+        { id: 't1', title: '一个标题不算短的任务', output: '甲'.repeat(4000) },
+        { id: 't2', title: '另一个任务', output: '乙'.repeat(4000), artifacts: ['out/a.md'] },
+        { id: 't3', title: '第三个任务', output: '丙'.repeat(4000) },
+      ],
+      budgetChars: budget,
+    });
+    assert.ok(text.length <= budget, `预算 ${budget}，实际 ${text.length}`);
+    assert.equal(stats.usedChars, text.length, '统计值必须等于真实注入长度');
+  }
+});
+
+test('O-211 预算极紧时截断也要说明，不能悄悄少给内容', () => {
+  const { text, stats } = buildTaskContext({
+    upstream: [
+      { id: 't1', output: 'x'.repeat(5000) },
+      { id: 't2', output: 'y'.repeat(5000) },
+    ],
+    budgetChars: 800,
+  });
+  assert.ok(text.length <= 800);
+  assert.match(text, /预算|未展开|省略/);
+  assert.ok(stats.actions.length > 0);
 });

@@ -23,6 +23,8 @@ import {
 } from '../src/task-graph/schema.js';
 import { TaskGraph } from '../src/task-graph/graph.js';
 import { runGraph } from '../src/task-graph/executor.js';
+import { buildReviewPrompt, pickReviewer } from '../src/task-graph/review.js';
+
 
 const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
@@ -371,17 +373,25 @@ test('O-207 复核：REQUEST_CHANGES 会带着意见重做一版', async () => {
   assert.equal(result.stats.revised, 1);
 });
 
-test('O-207 复核：改满上限仍不过时交给人，不假装通过也不判失败', async () => {
+test('O-207 复核：改满上限仍不过时阻断下游，交给人而不是算完成', async () => {
   const graph = normalizeGraph({
-    tasks: [{ id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 1 } }],
+    tasks: [
+      { id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 1 } },
+      // 下游依赖 a：如果 a 被标成完成，b 就会拿着一份没过审的产出继续跑。
+      { id: 'b', description: 'y', dependencies: ['a'] },
+    ],
   });
   const result = await runGraph(graph, {
     execute: async () => ({ ok: true, output: '还是不行' }),
     review: async () => ({ status: 'REQUEST_CHANGES', issues: [{ severity: 'medium', description: '不够好' }] }),
   });
+  const task = result.graph.get('a');
   assert.equal(result.stats.reviewExhausted, 1);
-  assert.equal(result.graph.get('a').status, 'COMPLETED', '有产出，只是需要人看一眼');
-  assert.equal(result.ok, true);
+  assert.equal(task.status, 'FAILED', '没过审就不是完成');
+  assert.equal(task.needsHuman, true, '要能被汇总单独列出来交给人');
+  assert.match(task.error, /需要人工处理/);
+  assert.equal(result.graph.get('b').status, 'BLOCKED', '下游不能拿未过审的成果继续跑');
+  assert.equal(result.ok, false);
 });
 
 test('O-207 复核：REJECT 直接失败，不再重做', async () => {
@@ -481,4 +491,35 @@ test('O-201 调度：事件流能还原出每个任务的开与终', async () =>
   assert.equal(types[0], 'graph_start');
   assert.equal(types[types.length - 1], 'graph_done');
   assert.equal(events.filter((e) => e.type === 'task_done').length, 3);
+});
+
+/* ── 复核的输入与选人（审计发现的三处）────────────────────── */
+
+test('O-207 复核者拿到的是本次结果，不是空串', async () => {
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', reviewer: 'r' }],
+  });
+  let seen = null;
+  const result = await runGraph(graph, {
+    execute: async () => ({ ok: true, output: '这是要被审的正文' }),
+    review: async (task, ctx) => {
+      seen = ctx?.output;
+      return { status: 'PASS', issues: [] };
+    },
+  });
+  assert.equal(seen, '这是要被审的正文', '复核发生在 complete 之前，输出必须显式传');
+  assert.equal(result.graph.get('a').status, 'COMPLETED');
+});
+
+test('O-207 复核提示词优先用显式传入的结果', () => {
+  const task = { description: '要求', output: '' };
+  const prompt = buildReviewPrompt(task, { output: '实际结果正文' });
+  assert.match(prompt, /实际结果正文/);
+  assert.doesNotMatch(prompt, /（结果为空）/, '不能对着空结果写审查意见');
+});
+
+test('O-207 不把执行者本人选成复核者', () => {
+  assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }, { id: 'b' }], 'a'), 'b', '点名自己时换人');
+  assert.equal(pickReviewer({}, [{ id: 'a' }, { id: 'b' }], 'a'), 'b');
+  assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }], 'a'), null, '没有别人就明确返回空');
 });

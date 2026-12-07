@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, Semaphore, collabBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
+import { Orchestrator, Semaphore, collabBrief, globalBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
@@ -556,7 +556,7 @@ test('F-101：空字符串不是通配符', () => {
   assert.ok(plan.problems.some((p) => p.includes('缺少执行者')));
 });
 
-test('F-101：分工校验失败时退化为广播，并在 note 里说明原因', async (t) => {
+test('F-101：分工两次校验失败时默认停止，不把原任务广播给所有人', async (t) => {
   const store = tempStore(t);
   const roots = [os.tmpdir()];
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
@@ -584,11 +584,45 @@ test('F-101：分工校验失败时退化为广播，并在 note 里说明原因
   });
   const done = await waitRun(store, started.id);
 
+  // 默认停止：状态是失败，而不是「部分完成」——一个子任务都没跑。
+  assert.equal(done.state, 'FAILED');
   assert.match(done.note, /两次都没给出合法的任务图/);
-  assert.match(done.note, /退化为广播/);
-  assert.ok(calls.includes('a') && calls.includes('b'), '退化后两个 worker 都该跑到');
+  assert.match(done.note, /缺少执行者/);
+  assert.match(done.note, /未执行任何子任务/);
+  assert.equal(calls.includes('a') || calls.includes('b'), false, '默认不该广播给 worker');
   // O-202 第 11 条：非法规划给一次修正机会，所以主管应被调用两次（原始 + 修正）。
   assert.equal(calls.filter((id) => id === 'lead').length, 2, '非法规划应当只修正一次');
+});
+
+test('F-101：显式 planFallback=broadcast 时才退回广播', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const calls = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness, prompt }) => {
+      calls.push(harness.id);
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return { ...okStep(harness), output: '{"tasks":[{"id":"t1","description":"没有写执行者"}]}' };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+    planFallback: 'broadcast',
+  });
+  const done = await waitRun(store, started.id);
+  assert.match(done.note, /退化为广播/);
+  assert.ok(calls.includes('a') && calls.includes('b'), '显式选择时才广播');
 });
 
 test('F-101：重复缩写不能落到部分匹配上', () => {
@@ -1235,4 +1269,117 @@ test('O-209 失败会被记成一条知识，而不是只剩一行报错', async
   assert.equal(knowledge.counts.total, 1);
   assert.equal(knowledge.entries[0].type, 'failure');
   assert.match(knowledge.entries[0].content, /沙箱不给网络/);
+});
+
+test('O-202 整体任务只给有界摘要，不再把完整指令复制给每个子任务', () => {
+  const long = [
+    '请重构这个项目里所有的错误处理，目标是不再吞掉异常。',
+    ...Array.from({ length: 60 }, (_, i) => `第 ${i + 1} 段：一些背景说明，用来把指令撑长。`),
+    '必须保留现有的 API 形状，不要改动对外导出。',
+    '禁止在日志里打印任何令牌。',
+  ].join('\n');
+
+  const brief = globalBrief(long);
+  assert.ok(brief.length <= 900 + 200, `摘要 ${brief.length} 字，超出有界范围`);
+  assert.match(brief, /重构这个项目里所有的错误处理/, '开头目标要保留');
+  assert.match(brief, /必须保留现有的 API 形状/, '约束不能丢');
+  assert.match(brief, /禁止在日志里打印任何令牌/, '约束不能丢');
+  assert.match(brief, /其余部分不再重复发送/);
+  assert.ok(brief.length < long.length / 2, '长指令应显著变短');
+
+  // 短指令原样返回：为几十个字去做摘要只会引入歧义。
+  assert.equal(globalBrief('修一个 bug'), '修一个 bug');
+});
+
+test('O-201 任务图与质量报告写进运行记录，跑完还能还原', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '先做 A', assignedHarness: 'a' },
+              { id: 't2', description: '再做 B', assignedHarness: 'b', dependencies: ['t1'] },
+            ],
+          }),
+        };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const snapshot = publicRun(done);
+
+  assert.ok(snapshot.graph, '任务图要落进运行记录');
+  assert.equal(snapshot.graph.tasks.length, 2);
+  const t2 = snapshot.graph.tasks.find((task) => task.id === 't2');
+  assert.deepEqual(t2.dependencies, ['t1']);
+  assert.equal(t2.status, 'COMPLETED');
+  assert.ok(snapshot.graph.tasks.every((task) => typeof task.ok === 'boolean'));
+  // 只有索引，不重复存整段输出。
+  assert.ok(snapshot.graph.tasks.every((task) => (task.outputDigest || '').length <= 200));
+
+  assert.ok(snapshot.quality, '质量报告要落进运行记录');
+  assert.equal(typeof snapshot.quality.verdict, 'string');
+  assert.ok(Array.isArray(snapshot.quality.reasons));
+});
+
+test('O-209 人工可以把提交的条目标成已验证或有争议', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knv-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => (harness.id === 'a'
+      ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
+      : okStep(harness)),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  await waitRun(store, started.id);
+
+  const before = orchestrator.knowledgeOf(started.id);
+  assert.equal(before.counts.total, 1);
+  assert.equal(before.entries[0].stage, 'draft');
+
+  const verified = orchestrator.reviewKnowledge(started.id, { id: before.entries[0].id, action: 'verify' });
+  assert.equal(verified.verification, 'verified');
+  assert.equal(verified.stage, 'confirmed');
+  assert.equal(orchestrator.knowledgeOf(started.id).counts.confirmed, 1);
+
+  const disputed = orchestrator.reviewKnowledge(started.id, { id: before.entries[0].id, action: 'dispute' });
+  assert.equal(disputed.verification, 'disputed');
+  assert.equal(disputed.stage, 'draft', '有争议就不能同时算确认');
+
+  assert.throws(
+    () => orchestrator.reviewKnowledge(started.id, { id: 'knowledge-999', action: 'verify' }),
+    /找不到这条知识/,
+  );
+  assert.throws(
+    () => orchestrator.reviewKnowledge('run_nonexistent', { id: 'knowledge-001', action: 'verify' }),
+    /没有知识记录/,
+  );
 });

@@ -33,11 +33,19 @@ function text(value, limit) {
  * @param {number} [options.evidenceLimit] 结果摘要最多给多少字符
  * @param {string} [options.previousReview] 上一轮的审查意见（修改后复审时给）
  */
-export function buildReviewPrompt(task, { evidenceLimit = 6000, previousReview = '' } = {}) {
+export function buildReviewPrompt(task, {
+  evidenceLimit = 6000, previousReview = '', output = '', artifacts = null,
+} = {}) {
   const requirements = text(task?.description, 4000) || text(task?.title, 200);
   const expected = Array.isArray(task?.expectedOutput) ? task.expectedOutput : [];
-  const actual = Array.isArray(task?.artifacts) ? task.artifacts : [];
-  const output = text(task?.output, evidenceLimit);
+  // 产出必须由调用方显式传入。要求里最容易搞错的一点是：复核发生在
+  // `graph.complete()` **之前**，那时 `task.output` 还是空的——读它等于让
+  // 复核者对着「（结果为空）」写结论，复核就失去了唯一要审的对象。
+  // 只有调用方没给的时候才回落到 task 上的值（例如事后补看的场景）。
+  const actual = Array.isArray(artifacts)
+    ? artifacts
+    : (Array.isArray(task?.artifacts) ? task.artifacts : []);
+  const body = text(output !== '' ? output : task?.output, evidenceLimit);
 
   const lines = [
     '你是一名独立复核者。你的职责是挑出问题，不是鼓励作者。',
@@ -55,7 +63,7 @@ export function buildReviewPrompt(task, { evidenceLimit = 6000, previousReview =
     actual.length ? actual.map((item) => `- ${item}`).join('\n') : '（没有记录到任何产出文件）',
     '',
     '## 结果内容',
-    output || '（结果为空）',
+    body || '（结果为空）',
     '',
   );
   if (previousReview) {
@@ -165,7 +173,10 @@ export function isApproved(status) {
 export function pickReviewer(task, candidates, executorId = '') {
   const roster = Array.isArray(candidates) ? candidates : [];
   const wanted = text(task?.reviewer, 40);
-  if (wanted) {
+  // 自己审自己不是复核，只是换个措辞把同样的判断再说一遍。显式点名了
+  // 执行者本人时也不能照办——这条比「尊重用户指定」更重要，因为用户点名
+  // 常常只是随手写的，而「独立」是这个功能存在的全部理由。
+  if (wanted && wanted !== executorId) {
     const hit = roster.find((item) => item.id === wanted);
     if (hit) return hit.id;
   }

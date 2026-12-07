@@ -249,14 +249,51 @@ export async function collectRecentArtifacts(cwd, sinceMs, options = {}) {
  * 单独一个函数而不是散在编排层里，是因为「谁产出的、什么时候产出的」将来
  * 还要被 Reviewer（O-207）与质量评估（O-208）读取，格式必须稳定。
  */
+/**
+ * 并发归因（O-212）。
+ *
+ * 一次运行里并行任务共用同一个工作目录，而追踪只能看「这段时间窗里哪些文件
+ * 变了」——A 的窗口很可能把 B 刚写的文件一起圈进来。只按时间戳判断，会把
+ * 别人写的东西记成自己的产出，事后追责与质量检查都会跟着错。
+ *
+ * 这里维护一张「谁先认领了这个文件」的表：第一个在窗口里看到它的任务算独占，
+ * 之后再看到的标成 shared 并记下原始认领者。它不能做到百分之百准确（真正的
+ * 归因需要文件系统层面的事件流），但能把「明明是我写的却算在别人头上」这类
+ * 错误从默认行为变成显式标注。
+ */
+export function classifyArtifacts(claims, taskId, files = []) {
+  const owned = [];
+  const shared = [];
+  for (const file of Array.isArray(files) ? files : []) {
+    if (typeof file !== 'string' || !file) continue;
+    const owner = claims.get(file);
+    if (owner && owner !== taskId) {
+      shared.push({ path: file, owner });
+      continue;
+    }
+    claims.set(file, taskId);
+    owned.push(file);
+  }
+  return { owned, shared };
+}
+
 export function attachProvenance(task, {
-  harnessId = '', files = null, tracked = false, truncation = false, startedAt = '', endedAt = '',
+  harnessId = '',
+  files = null,
+  shared = [],
+  tracked = false,
+  truncation = false,
+  startedAt = '',
+  endedAt = '',
 } = {}) {
   if (!task) return null;
   const at = endedAt || new Date().toISOString();
   // 显式收 file 清单而不是读 `task.artifacts`：调度层随后会用 `complete()`
   // 覆盖那个字段，时序上晚一步就会记进一份和最终结果对不上的清单。
   const list = Array.isArray(files) ? files : (Array.isArray(task.artifacts) ? task.artifacts : []);
+  const claimedByOthers = new Map((Array.isArray(shared) ? shared : [])
+    .filter((item) => item && typeof item.path === 'string')
+    .map((item) => [item.path, String(item.owner || '')]));
   task.provenance = {
     harnessId,
     startedAt,
@@ -268,7 +305,11 @@ export function attachProvenance(task, {
       // 生成者就是执行者。将来如果有人工接管的产物，这里会是另一个值。
       by: harnessId,
       at,
+      // 与别人共享的文件：可能不是它写的，不能当成它的独占成果。
+      shared: claimedByOthers.has(file),
+      ...(claimedByOthers.has(file) ? { claimedBy: claimedByOthers.get(file) } : {}),
     })),
+    sharedCount: claimedByOthers.size,
   };
   return task.provenance;
 }

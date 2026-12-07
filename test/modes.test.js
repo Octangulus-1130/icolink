@@ -477,7 +477,7 @@ test('T-102 主管：合法分工按人分组执行，主管自己收口', async
   assert.deepEqual(synthCalls, ['a'], '主管既拆解又收口，不该换人');
 });
 
-test('T-102 主管：缺执行者字段时整份分工被拒，退化为广播', async (t) => {
+test('T-102 主管：缺执行者字段时整份分工被拒，默认停止而不是广播', async (t) => {
   const harnesses = [makeHarness('a', '主管'), makeHarness('b', '乙'), makeHarness('c', '丙')];
   const called = [];
   const env = bench(t, {
@@ -497,9 +497,10 @@ test('T-102 主管：缺执行者字段时整份分工被拒，退化为广播',
 
   assert.match(run.note, /两次都没给出合法的任务图/, '必须说清为什么没按分工跑');
   assert.match(run.note, /缺少执行者/);
-  // 退化后是广播：两个 worker 各跑一次完整任务，而不是只跑「正常项」。
-  assert.deepEqual(called.map((item) => item.id).sort(), ['b', 'c']);
-  for (const item of called) assert.match(item.prompt, /整体任务/);
+  // 默认停止：一个 worker 都不该被叫起来。旧版在这里广播，编程任务里
+  // 会让多个 Agent 并发改同一批文件。
+  assert.deepEqual(called.map((item) => item.id).sort(), []);
+  assert.equal(run.state, 'FAILED');
 });
 
 test('T-102 主管：不存在的 Harness 不会被猜成某个人', async (t) => {
@@ -518,7 +519,8 @@ test('T-102 主管：不存在的 Harness 不会被猜成某个人', async (t) =
   const run = await env.run({ prompt: '整体任务', mode: 'lead', synthesize: false });
 
   assert.match(run.note, /找不到执行者「ghost」/);
-  assert.deepEqual(called, ['b'], '退化后只有唯一 worker 跑一次');
+  assert.deepEqual(called, [], '默认停止，不该把这个任务派给任何人');
+  assert.equal(run.state, 'FAILED');
 });
 
 test('T-102 主管：重复子任务照单执行，不静默去重', async (t) => {
@@ -564,9 +566,10 @@ test('T-102 主管：循环依赖被识别出来，不会把队列挂死', async
   const run = await env.run({ prompt: '整体任务', mode: 'lead', synthesize: false });
 
   assert.match(run.note, /循环依赖/, '必须明确指出是环，而不是含糊地说分工不合法');
-  // 最重要的事实：环不会让队列永远等下去。
+  // 最重要的事实：环不会让队列永远等下去；默认停止，也不广播给 worker。
   assert.equal(TERMINAL.has(run.state), true);
-  assert.deepEqual(called.sort(), ['b', 'c'], '退化广播后两个 worker 都该跑到');
+  assert.equal(run.state, 'FAILED');
+  assert.deepEqual(called.sort(), [], '规划被拒时不该悄悄改成广播');
 });
 
 test('T-102 主管：单个子任务失败，其余结果仍然汇总', async (t) => {

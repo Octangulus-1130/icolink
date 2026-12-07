@@ -181,3 +181,20 @@ test('O-205 接入：一个都不满足时返回 null，让调度层记成失败
   assert.equal(await assign(task), null);
   assert.equal(task.assignmentRejected.length, 2);
 });
+
+test('O-206 分配器要认调度器传来的备用执行者，不能被任务默认值盖回去', async () => {
+  let seen = null;
+  const assign = createAssigner(async () => {
+    seen = { candidates: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }], profiles: {} };
+    return seen;
+  });
+  const task = { id: 't1', requires: [], assignedHarness: 'a' };
+
+  // 首次：没有 prefer，用任务里的默认执行者。
+  assert.equal(await assign(task, { alert: false }), 'a');
+
+  // 重试：调度器已经把 harnessId 换成 b（备用），并把它作为 prefer 传下来。
+  // 旧实现会忽略它，返回 'a'，换人重试失效。
+  assert.equal(await assign(task, { prefer: 'b' }), 'b', '备用执行者必须被采纳');
+  assert.equal(seen.candidates.length, 2);
+});

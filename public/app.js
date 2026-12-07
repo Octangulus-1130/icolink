@@ -139,6 +139,12 @@ const ui = {
   setHistory: document.getElementById('set-history'),
   setSynth: document.getElementById('set-synth'),
   setConcurrent: document.getElementById('set-concurrent'),
+  setBudgetDuration: document.getElementById('set-budget-duration'),
+  setBudgetRounds: document.getElementById('set-budget-rounds'),
+  setBudgetAgents: document.getElementById('set-budget-agents'),
+  setBudgetOutput: document.getElementById('set-budget-output'),
+  setBudgetConcurrent: document.getElementById('set-budget-concurrent'),
+  setBudgetPolicy: document.getElementById('set-budget-policy'),
   setHarnessConcurrent: document.getElementById('set-harness-concurrent'),
   setTimeout: document.getElementById('set-timeout'),
   setAllowFullAccess: document.getElementById('set-allow-full-access'),
@@ -1503,6 +1509,16 @@ function updateHeader(run) {
   const parts = [modeName(run.mode)];
   if (Array.isArray(run.harnessIds)) parts.push(t('{n} 个参与者', { n: run.harnessIds.length }));
   parts.push(runText(run.state, run.outcome));
+  // 任务图与质量：跑完之后最常问的两件事——「拆成了几步」「有没有问题」。
+  // 只在有数据时才写，老记录没有这些字段。
+  if (Array.isArray(run.graph?.tasks) && run.graph.tasks.length) {
+    parts.push(t('{n} 个任务', { n: run.graph.tasks.length }));
+  }
+  if (run.quality && run.quality.verdict && run.quality.verdict !== 'ok') {
+    parts.push(t('质量：{verdict}', {
+      verdict: run.quality.verdict === 'defective' ? t('有问题') : t('需要留意'),
+    }));
+  }
   if (run.note) parts.push(run.note);
   ui.runSubtitle.textContent = parts.join(' · ');
 
@@ -2169,6 +2185,21 @@ function openSettings() {
   // 完全访问的能力开关。它本身不授权任何一次运行：打开之后输入区才会
   // 出现「本次完全访问」，每一次还要单独勾选并确认。
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
+  // 预算：留空表示「不限」，不要填一个 0——0 会被读成「一开头就超」。
+  const limits = settings.budget?.limits || {};
+  const fill = (input, value, scale = 1) => {
+    input.value = Number.isFinite(Number(value)) && value != null
+      ? String(Math.round(Number(value) / scale))
+      : '';
+  };
+  fill(ui.setBudgetDuration, limits.maxDurationMs, 60_000);
+  fill(ui.setBudgetRounds, limits.maxRounds);
+  fill(ui.setBudgetAgents, limits.maxAgents);
+  fill(ui.setBudgetOutput, limits.maxOutputChars, 1000);
+  fill(ui.setBudgetConcurrent, limits.maxConcurrent);
+  ui.setBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(settings.budget?.policy)
+    ? settings.budget.policy
+    : 'stop';
   const legacy = Array.isArray(settings.legacyEnvPassthrough) ? settings.legacyEnvPassthrough : [];
   ui.legacyEnvRow.hidden = legacy.length === 0;
   ui.legacyEnvNote.textContent = legacy.length
@@ -2188,6 +2219,15 @@ function openSettings() {
   ui.setLocale.focus();
 }
 
+/** 空输入 → null（这一项不限制）；有值 → 乘上单位换算并取整。 */
+function optionalInt(raw, scale = 1) {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(n * scale);
+}
+
 async function saveSettings() {
   const next = {
     maxConcurrent: clampInt(ui.setConcurrent.value, 1, 12, 6),
@@ -2199,6 +2239,19 @@ async function saveSettings() {
     synthesizeByDefault: ui.setSynth.checked,
     // 只是「允许申请」的开关，保存它不会给任何一次运行发权限。
     allowFullAccess: ui.setAllowFullAccess.checked,
+    // 预算（O-210）。空输入 = 不设这一项，不能写成 0。
+    budget: {
+      policy: ['stop', 'ask', 'degrade'].includes(ui.setBudgetPolicy.value)
+        ? ui.setBudgetPolicy.value
+        : 'stop',
+      limits: {
+        maxDurationMs: optionalInt(ui.setBudgetDuration.value, 60_000),
+        maxRounds: optionalInt(ui.setBudgetRounds.value),
+        maxAgents: optionalInt(ui.setBudgetAgents.value),
+        maxOutputChars: optionalInt(ui.setBudgetOutput.value, 1000),
+        maxConcurrent: optionalInt(ui.setBudgetConcurrent.value),
+      },
+    },
   };
   const previousLocale = state.settings?.locale === 'en' ? 'en' : 'zh';
   const previousDefaultSynth = state.settings?.synthesizeByDefault !== false;

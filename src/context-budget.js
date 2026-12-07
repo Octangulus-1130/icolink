@@ -92,13 +92,23 @@ export function summarizeText(text, {
   if (value.length <= limit) {
     return { text: value, action: null, from: value.length, to: value.length };
   }
-  const keepHead = Math.max(1, Math.min(head, limit - 1));
-  const keepTail = Math.max(0, limit - keepHead);
-  const omitted = value.length - keepHead - keepTail;
   const pointer = ref ? `原文见 ${ref}` : '原文仍在本次运行记录里';
   const where = reason ? `（${reason}）` : '';
+  // 标记本身也要占字。先给它留一段固定余量再算首尾，否则「limit 1200」
+  // 加上标记会变成 1240，超出的部分会被末尾的硬上限吃掉——连标记一起。
+  const reserve = 80;
+  const keep = Math.max(2, Math.min(value.length - 1, limit - reserve));
+  const keepHead = Math.max(1, Math.min(head, Math.floor(keep * 0.7)));
+  const keepTail = Math.max(0, keep - keepHead);
+  const omitted = value.length - keepHead - keepTail;
   const marker = `\n…（中间省略 ${omitted} 字，${pointer}${where}）…\n`;
-  const merged = `${value.slice(0, keepHead)}${marker}${keepTail ? value.slice(-keepTail) : ''}`;
+  let merged = `${value.slice(0, keepHead)}${marker}${keepTail ? value.slice(-keepTail) : ''}`;
+  if (merged.length > limit) {
+    // 标记比预留更长（引用路径很长时会发生），再砍一点结尾保证不越界。
+    const over = merged.length - limit;
+    const tailLen = Math.max(0, keepTail - over);
+    merged = `${value.slice(0, keepHead)}${marker}${tailLen ? value.slice(-tailLen) : ''}`;
+  }
   return {
     text: merged,
     action: CONTEXT_ACTIONS.SUMMARY,
@@ -141,6 +151,18 @@ export function buildTaskContext({
   const seen = new Map();
   let used = 0;
 
+  /**
+   * 放一个**完整**块（含标题与分隔符）进结果。
+   *
+   * 旧实现只把正文长度记进 used：块标题、`产出文件：` 说明、固定提示这些
+   * 同样是模型要读的字，却没算进预算。于是「预算 1200」实际可能注入了 1400，
+   * 界面显示的数和模型收到的内容对不上——这正是审计指出的绕过路径。
+   */
+  const pushBlock = (content) => {
+    blocks.push(content);
+    used += content.length + (blocks.length > 1 ? 2 : 0);
+  };
+
   const referenceOf = (item) => {
     if (typeof refOf === 'function') {
       try {
@@ -171,7 +193,7 @@ export function buildTaskContext({
         to: 0,
         note: `与 ${seen.get(raw)} 的产出完全相同`,
       });
-      blocks.push(`【${label}】的产出与「${seen.get(raw)}」相同，不再重复发送。${ref ? `原文见 ${ref}` : ''}`);
+      pushBlock(`【${label}】的产出与「${seen.get(raw)}」相同，不再重复发送。${ref ? `原文见 ${ref}` : ''}`);
       return;
     }
     if (raw) seen.set(raw, label);
@@ -182,15 +204,14 @@ export function buildTaskContext({
     if (artifacts.length) {
       const excerpt = raw
         ? summarizeText(raw, {
-          limit: Math.min(240, Math.max(MIN_EXCERPT, left - 200)),
+          limit: Math.max(120, Math.min(240, left - 160)),
           head: 200,
           ref,
           reason: '这里只给开头摘录',
         })
         : { text: '', action: null, from: 0, to: 0 };
       const body = `产出文件：${artifacts.join('、')}\n请直接读取这些文件，不要依赖下面的摘录。${excerpt.text ? `\n\n${excerpt.text}` : ''}`;
-      used += body.length;
-      blocks.push(`【${label}】\n${body}`);
+      pushBlock(`【${label}】\n${body}`);
       actions.push({
         action: CONTEXT_ACTIONS.REFERENCE,
         source: String(item?.id || ''),
@@ -202,13 +223,16 @@ export function buildTaskContext({
     }
 
     if (!raw) {
-      blocks.push(`【${label}】没有可用的文字产出。`);
+      pushBlock(`【${label}】没有可用的文字产出。`);
       return;
     }
 
     // 预算还剩多少就给多少，但低于下限就不再摘要而是丢弃——一段只剩几个字的
     // 摘要会让人以为「上游就说了这么点」。
     if (left < MIN_EXCERPT) {
+      // 预算已经不够一段有意义的摘要。这里**不再塞一行说明**：说明本身也要
+      // 占字，会把这最后一点余量顶穿，然后被末尾截断吃掉——提示丢了，内容
+      // 也没省下。缺了什么记在 stats.actions 里，那是给人和界面看的。
       actions.push({
         action: CONTEXT_ACTIONS.DROP,
         source: String(item?.id || ''),
@@ -216,19 +240,29 @@ export function buildTaskContext({
         to: 0,
         note: `预算不足（剩余 ${Math.max(0, left)} 字），这一段没有放进 prompt`,
       });
-      blocks.push(`【${label}】产出 ${raw.length} 字，因上下文预算不足未展开。${ref ? `原文见 ${ref}` : ''}`);
       return;
     }
 
-    const limit = Math.min(raw.length, left - 40);
+    // 预算要扣掉块标题本身：`【t1：实现登录】` 也是模型要读的字。
+    const headerCost = label.length + 4;
+    const limit = Math.min(raw.length, left - headerCost - 4);
     if (limit >= raw.length) {
-      used += raw.length;
-      blocks.push(`【${label}】\n${raw}`);
+      pushBlock(`【${label}】\n${raw}`);
+      return;
+    }
+    if (limit < MIN_EXCERPT) {
+      actions.push({
+        action: CONTEXT_ACTIONS.TRUNCATE,
+        source: String(item?.id || ''),
+        from: raw.length,
+        to: 0,
+        note: `块标题与说明后剩余 ${Math.max(0, limit)} 字，不足以放摘要`,
+      });
+      pushBlock(`【${label}】产出 ${raw.length} 字，因上下文预算不足未展开。${ref ? `原文见 ${ref}` : ''}`);
       return;
     }
     const excerpt = summarizeText(raw, { limit, head: Math.floor(limit * 0.7), ref });
-    used += excerpt.text.length;
-    blocks.push(`【${label}】\n${excerpt.text}`);
+    pushBlock(`【${label}】\n${excerpt.text}`);
     actions.push({
       action: excerpt.action === CONTEXT_ACTIONS.SUMMARY && limit <= MIN_EXCERPT * 2
         ? CONTEXT_ACTIONS.TRUNCATE
@@ -248,12 +282,33 @@ export function buildTaskContext({
     place(item, { rank: 'history' });
   }
 
-  const text = blocks.length ? blocks.join('\n\n') : '';
+  let text = blocks.length ? blocks.join('\n\n') : '';
+  // 兜底硬上限：上面的逐块计算已经算进标题与分隔符，但只要有一条分支算漏，
+  // 界面上的「预算」就会变成一句空话。超出时截断并留下明确标记，宁可少给
+  // 一段，也不能让「实际注入 > 显示预算」悄悄发生。
+  if (text.length > budget) {
+    // 从**中间**截：摘要在这一层是「开头 + 结尾」，砍末尾等于把结论砍掉，
+    // 而结论往往比中间的过程更该留在 prompt 里。
+    const marker = '\n…（上下文预算已满，中间内容未注入；原文仍在运行记录里）…\n';
+    const keep = Math.max(120, budget - marker.length);
+    const headLen = Math.floor(keep * 0.7);
+    const tailLen = keep - headLen;
+    const trimmed = `${text.slice(0, headLen)}${marker}${text.slice(-tailLen)}`;
+    actions.push({
+      action: CONTEXT_ACTIONS.TRUNCATE,
+      source: '',
+      from: text.length,
+      to: trimmed.length,
+      note: `总长超出预算 ${budget} 字，已从中间截断（保留开头与结尾）`,
+    });
+    text = trimmed;
+    used = text.length;
+  }
   return {
     text,
     stats: {
       budgetChars: budget,
-      usedChars: used,
+      usedChars: text.length,
       blocks: blocks.length,
       actions,
     },

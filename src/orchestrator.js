@@ -7,13 +7,13 @@ import { CAPABILITY_KEYS } from './capabilities.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
-import { attachProvenance, collectRecentArtifacts } from './task-graph/artifacts.js';
+import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import {
   BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
 } from './budget.js';
 import { buildTaskContext, resolveContextBudget } from './context-budget.js';
-import { ENTRY_TYPES, KnowledgeSpace } from './knowledge.js';
+import { ENTRY_TYPES, KnowledgeSpace, STAGE, VERIFICATION } from './knowledge.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -269,6 +269,43 @@ function extractPlanJson(text) {
     }
   }
   return null;
+}
+
+/**
+ * 把「整体任务」压成一段有界摘要，给子任务做对齐用（O-202）。
+ *
+ * 旧写法把完整用户指令原样拼在每个子任务末尾：一份 3000 字的指令派出 5 个
+ * 子任务，就是 15000 字重复内容。它既吃掉上下文预算（O-211），也让执行者
+ * 分不清「我要做的那一段」和「整个项目要做什么」——任务偏移往往就是这么来的。
+ *
+ * 但完全不给也不行：约束（必须用 X、不要改 Y）散落在原文里，漏一条产出就是
+ * 错的。所以只保留两样：开头的目标陈述，以及带约束词的行。行是最小语义单位，
+ * 截半句话比不截更容易误导。
+ */
+export function globalBrief(prompt, { limit = 900 } = {}) {
+  const text = String(prompt || '').trim();
+  if (!text) return '';
+  if (text.length <= limit) return text;
+
+  const head = text.slice(0, Math.max(120, Math.min(400, limit - 200))).trimEnd();
+  const covered = new Set(head.split('\n').map((line) => line.trim()));
+  const markers = /(必须|不要|不能|禁止|务必|不得|一律|只需要|仅限|只允许)/;
+  const picked = [];
+  let budget = limit - head.length - 120;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line || covered.has(line) || !markers.test(line)) continue;
+    if (line.length > budget) continue;
+    picked.push(line);
+    budget -= line.length + 1;
+    if (budget <= 0) break;
+  }
+  return [
+    head,
+    ...(picked.length ? ['', '必须遵守的约束：', ...picked.map((line) => `- ${line}`)] : []),
+    '',
+    `（完整指令共 ${text.length} 字，其余部分不再重复发送；需要原文时问主管。）`,
+  ].join('\n').trim();
 }
 
 /**
@@ -685,6 +722,9 @@ export class Orchestrator {
     // 每次运行一个结构化知识空间（O-209）。内存对象，跑完不落盘：
     // 跨任务复用要用户明确同意，那是 v1.3 的共享工作空间。
     this.knowledge = new Map();
+    // 并发归因的认领表（O-212）：runId → (文件 → 任务 id)。第一个看到文件的人
+    // 算独占，后来者标 shared。它做不到绝对准确，但能避免「别人写的算我头上」。
+    this.fileClaims = new Map();
   }
 
   /**
@@ -823,6 +863,9 @@ export class Orchestrator {
       timeoutExplicit: Boolean(askedTimeout),
       permission,
       envPolicy,
+      // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
+      // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
+      planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
       budget: budget.toJSON(),
     });
 
@@ -1052,7 +1095,7 @@ export class Orchestrator {
       try {
         if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
         else if (mode === 'roundtable') await this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
-        else if (mode === 'lead') await this.#lead(runId, harnesses, prompt, synthesize);
+        else if (mode === 'lead') await this.#lead(runId, harnesses, prompt, synthesize, this.store.get(runId)?.planFallback);
         else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
       } finally {
         this.controllers.delete(runId);
@@ -1103,6 +1146,7 @@ export class Orchestrator {
       }
       this.budgets.delete(runId);
       this.runSems.delete(runId);
+      this.fileClaims.delete(runId);
       const waiter = this.budgetWaiters.get(runId);
       if (waiter) {
         this.budgetWaiters.delete(runId);
@@ -1684,6 +1728,44 @@ export class Orchestrator {
   }
 
   /**
+   * 把任务图快照与质量报告写进运行记录，并把「需要人看一眼」的任务说清楚。
+   *
+   * 质量报告的第一条原因仍然进 note（用户一眼能看到），但完整报告留在
+   * run.quality 里——只写第一条，等于把其余问题藏起来了。
+   */
+  #persistGraph(runId, outcome) {
+    const snapshot = outcome?.graph?.snapshot?.();
+    if (!snapshot) return;
+    const tasks = snapshot.tasks.map((task) => ({
+      ...task,
+      ok: task.status === 'COMPLETED',
+    }));
+    const quality = outcome?.quality || null;
+    this.store.updateRun(runId, {
+      graph: { ...snapshot, tasks, ok: Boolean(outcome?.ok) },
+      quality,
+    });
+
+    const needsHuman = tasks.filter((task) => task.needsHuman);
+    if (needsHuman.length) {
+      // 追加而不是覆盖：这次运行可能同时「预算用尽」，两条原因都要留下——
+      // 后一条顶掉前一条，用户就只看到一半的事实。
+      const run = this.store.get(runId);
+      const extra = `${needsHuman.length} 个任务复核到修改上限仍未通过，需要人工处理：`
+        + needsHuman.map((task) => task.title || task.id).join('、');
+      this.store.updateRun(runId, { note: run?.note ? `${run.note}；${extra}` : extra });
+      return;
+    }
+    if (quality && quality.verdict !== 'ok' && quality.reasons?.length) {
+      // 已经有更具体的 note（比如预算用尽）时不覆盖：那句比质量原因更该先看到。
+      const run = this.store.get(runId);
+      if (!run?.note) {
+        this.store.updateRun(runId, { note: `质量检查：${quality.reasons[0]}` });
+      }
+    }
+  }
+
+  /**
    * 把一步的产出收进知识空间：Agent 提交的条目、它引用了谁、以及失败。
    *
    * 失败也记一条（第 4 条）：后来的人最想知道的是「这条路试过了、走不通、
@@ -1714,6 +1796,30 @@ export class Orchestrator {
   }
 
   /**
+   * 人工核验一条知识（O-209 第 11 条）。
+   *
+   * Agent 提交的条目一律是「待验证 / 草稿」，只有这里能把它们变成可信结论。
+   * 这不是可选的贴心功能：没有人工核验，「已验证」就只是模型自己说的，
+   * 下游引用它等于引用一句没有根据的话。
+   */
+  reviewKnowledge(runId, { id = '', action = '', content = '' } = {}) {
+    const space = this.knowledge.get(runId);
+    if (!space) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
+    if (!space.get(id)) throw new HttpError(404, '找不到这条知识', 'knowledge_entry_missing');
+    const who = 'user';
+    if (action === 'verify') return space.verify(id, { verdict: VERIFICATION.VERIFIED, by: who });
+    if (action === 'dispute') return space.verify(id, { verdict: VERIFICATION.DISPUTED, by: who });
+    if (action === 'confirm') return space.update(id, { stage: STAGE.CONFIRMED });
+    if (action === 'draft') return space.update(id, { stage: STAGE.DRAFT });
+    if (action === 'edit') {
+      const next = space.update(id, { content });
+      if (!next) throw new HttpError(400, '内容不能为空', 'knowledge_content_invalid');
+      return next;
+    }
+    throw new HttpError(400, 'action 只能是 verify / dispute / confirm / draft / edit', 'knowledge_action_invalid');
+  }
+
+  /**
    * 造主管模式的执行者分配器（O-205）。
    *
    * 返回 null 表示这次不做自动分配：配置层没提供逐项画像时（脚本化的
@@ -1728,10 +1834,21 @@ export class Orchestrator {
       return null;
     }
     if (!profiles || !Object.keys(profiles).length) return null;
-    return createAssigner(async () => ({ candidates: workers, profiles }));
+    return createAssigner(async () => ({
+      candidates: workers,
+      profiles,
+      // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
+      // 数字分活，把新活继续堆给已经满载的那个人。
+      load: Object.fromEntries(workers.map((worker) => [
+        worker.id,
+        this.harnessSems.get(worker.id)?.stats().active || 0,
+      ])),
+      // 历史完成率暂时不传：`sessions.json` 里没有按 Harness 汇总的成功/失败，
+      // 编一个 0.5 会让排序看起来有依据，其实是假的。等统计（P-310）出来再接。
+    }));
   }
 
-  async #lead(runId, harnesses, prompt, synthesize) {
+  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop') {
     const [lead, ...workers] = harnesses;
     if (!workers.length) {
       await this.#runStep(runId, lead, { prompt, role: 'lead', label: '单独执行' });
@@ -1769,15 +1886,30 @@ export class Orchestrator {
         plan = fixed;
         parsed = second;
       } else {
-        // 两次都不行：把**第二次**的具体错误留给用户看（第 12 条），并且
-        // 不再拿第三次去赌。退化行为与旧版一致——广播，让每个 worker 都做一遍。
-        this.store.updateRun(runId, {
-          note: `主管两次都没给出合法的任务图（${second.problems.slice(0, 3).join('；')}），已退化为广播`,
-        });
-        const results = await Promise.all(
-          workers.map((harness) => this.#runStep(runId, harness, { prompt })),
+        // 两次都不行：把**第二次**的具体错误留给用户看（第 12 条），
+        // 不再拿第三次去赌。
+        const why = second.problems.slice(0, 3).join('；');
+        if (planFallback === 'broadcast') {
+          // 显式选择退化时才广播。旧版把这里当默认，结果是一次错误的规划
+          // 自动变成「所有人各做一遍」——编程任务里就是几个 Agent 同时改同一批文件。
+          this.store.updateRun(runId, {
+            note: `主管两次都没给出合法的任务图（${why}），已按你的设置退化为广播`,
+          });
+          const results = await Promise.all(
+            workers.map((harness) => this.#runStep(runId, harness, { prompt })),
+          );
+          if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
+          return;
+        }
+        // 默认停止：不执行任何子任务，把具体错误留在运行说明里，让人改规划后重跑。
+        // 这里用 finishRun 而不是只写 note：#execute 看到终态就会跳过收尾判定，
+        // 不会把一次「没开始」的运行记成「部分完成」。
+        this.store.finishRun(
+          runId,
+          STATES.FAILED,
+          `主管两次都没给出合法的任务图：${why}。已停止，未执行任何子任务。`
+            + '如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。',
         );
-        if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
         return;
       }
     }
@@ -1801,14 +1933,21 @@ export class Orchestrator {
        *
        * 另外只在「有第二个人」时才有意义：自己审自己不是复核。
        */
-      review: workers.length < 2 ? null : async (task, { executorId, revision, previousReview }) => {
+      review: workers.length < 2 ? null : async (task, {
+        executorId, revision, previousReview, output, artifacts,
+      }) => {
         if (!task.reviewer) return null;
         const reviewerId = pickReviewer(task, workers, executorId);
-        if (!reviewerId) return null;
+        // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
+        // 返回 null 会让记录里连一条审查痕迹都没有，事后看不出这里被跳过；
+        // 返回 UNREVIEWED 既能留痕，又不会被当成 PASS。
+        if (!reviewerId) {
+          return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: '没有独立的复核者（只剩执行者本人）' };
+        }
         const reviewer = workers.find((worker) => worker.id === reviewerId);
         if (!reviewer) return null;
         const step = await this.#runStep(runId, reviewer, {
-          prompt: buildReviewPrompt(task, { previousReview }),
+          prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
           role: 'worker',
           label: `复核 ${task.title}`.slice(0, 40),
           // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
@@ -1834,8 +1973,12 @@ export class Orchestrator {
         // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
         // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
         const contextInfo = this.#dependencyContext(ctx.graph, task, harness);
+        // 整体任务只给有界摘要，不再原样复制（O-202 第 9 条 / O-211）。
+        // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
+        // 而不是把整份需求文档再读一遍。
+        const overview = globalBrief(prompt);
         const stepPrompt = `${task.description}${contextInfo.text}${fixHint}`
-          + `\n\n（这是整体任务的一部分，整体任务是：${prompt}）`;
+          + `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）`;
 
         const startedAtDate = new Date();
         // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的
@@ -1873,9 +2016,15 @@ export class Orchestrator {
         collected.push(step);
         const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
         task.artifacts = tracked.artifacts;
+        // 归因：同一文件被别的任务先认领时标成 shared，不当作本任务的独占成果。
+        const claims = this.fileClaims.get(runId) || new Map();
+        this.fileClaims.set(runId, claims);
+        const classified = classifyArtifacts(claims, task.id, tracked.artifacts);
+        task.artifactsShared = classified.shared;
         attachProvenance(task, {
           harnessId: harness.id,
           files: tracked.artifacts,
+          shared: classified.shared,
           tracked: tracked.tracked,
           truncation: tracked.truncated,
           startedAt: startedAtDate.toISOString(),
@@ -1918,6 +2067,11 @@ export class Orchestrator {
       // 这时候汇总没有素材，硬调一次只会产出「未能完成」的空话。
       return;
     }
+    // 任务图与质量报告落进运行记录（O-201/O-208）：跑完之后用户要能还原
+    // 「本来打算怎么拆、派给了谁、哪一步没过」。只在内存里的话，进程一退
+    // 就只剩一段汇总文字。
+    this.#persistGraph(runId, outcome);
+
     if (synthesize) {
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟

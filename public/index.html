@@ -303,6 +303,43 @@
       </section>
 
       <section class="field-group">
+        <h3 data-i18n="任务预算">任务预算</h3>
+        <p class="field-note" data-i18n="留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。">留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。</p>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="总时长（分钟）">总时长（分钟）</span>
+            <input type="number" id="set-budget-duration" min="1" max="1440" step="1" inputmode="numeric" placeholder="不限">
+          </label>
+          <label class="field">
+            <span data-i18n="最大协作轮数">最大协作轮数</span>
+            <input type="number" id="set-budget-rounds" min="1" max="12" step="1" inputmode="numeric" placeholder="不限">
+          </label>
+          <label class="field">
+            <span data-i18n="最大 Agent 数">最大 Agent 数</span>
+            <input type="number" id="set-budget-agents" min="1" max="8" step="1" inputmode="numeric" placeholder="不限">
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="输出总量（千字）">输出总量（千字）</span>
+            <input type="number" id="set-budget-output" min="1" max="50000" step="1" inputmode="numeric" placeholder="不限">
+          </label>
+          <label class="field">
+            <span data-i18n="并发任务上限">并发任务上限</span>
+            <input type="number" id="set-budget-concurrent" min="1" max="12" step="1" inputmode="numeric" placeholder="不限">
+          </label>
+          <label class="field">
+            <span data-i18n="超限策略">超限策略</span>
+            <select id="set-budget-policy">
+              <option value="stop" data-i18n="停止">停止</option>
+              <option value="ask" data-i18n="停下来等授权">停下来等授权</option>
+              <option value="degrade" data-i18n="不再开新任务，用已有产出收尾">不再开新任务，用已有产出收尾</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="field-group">
         <h3 data-i18n="运行时">运行时</h3>
         <div class="field-row">
           <label class="field">
