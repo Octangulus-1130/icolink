@@ -145,6 +145,27 @@ function makeFileLink(target, linkPath) {
   }
 }
 
+/**
+ * 删掉一个目录链接。
+ *
+ * 不能用 `rmdirSync`：POSIX 上它只删**真目录**，碰到符号链接直接 ENOTDIR
+ * （macOS / Linux 的 CI 就是这样在清理阶段挂掉的，而断言其实早就通过了）。
+ * Windows 的 junction 又反过来——`unlinkSync` 删不掉，只能 `rmdirSync`。
+ * 所以先试 unlink，失败再回落到 rmdir。
+ */
+function removeDirLink(linkPath) {
+  try {
+    fs.unlinkSync(linkPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'EISDIR' || error?.code === 'EINVAL') {
+      fs.rmdirSync(linkPath);
+      return;
+    }
+    throw error;
+  }
+}
+
 /** 运行目录里属于参与者的那些 .md（board.md 是汇总，不算）。 */
 function entryFiles(dir) {
   return fs.readdirSync(dir).filter((name) => name.endsWith('.md') && name !== 'board.md');
@@ -310,7 +331,7 @@ function swapToDirLink(target, linkPath) {
   if (!makeDirLink(target, linkPath)) return null;
   return () => {
     try {
-      fs.rmdirSync(linkPath);
+      removeDirLink(linkPath);
     } catch {
       /* 已经被还原或删掉了 */
     }
@@ -381,7 +402,7 @@ test('S-113 根目录在运行中被换成 junction：写入中止，外部无�
     board.close(runId);
     assert.deepEqual(fs.readdirSync(outside), [], '根目录被换掉之后，任何写入都必须停手');
   } finally {
-    fs.rmdirSync(root);
+    removeDirLink(root);
     fs.renameSync(moved, root);
   }
 });

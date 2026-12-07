@@ -49,9 +49,16 @@ test('别的开关不影响分流：--dev 仍然是正常启动', () => {
 
 /* ── 落点 ───────────────────────────────────────────────── */
 
-test('默认落点在用户目录，不在项目里', () => {
+// 落点规则本身是 Windows 语义：`C:\...` 在 POSIX 上不是绝对路径，UNC 与 `\\?\`
+// 前缀也只有 Windows 会解析。不加守卫就会在 macOS / Linux 的 CI 上把「实现正确」
+// 判成「测试失败」——之前就是这样红的。
+const onlyWindows = process.platform === 'win32' ? false : '落点规则是 Windows 语义';
+const onlyPosix = process.platform === 'win32' ? '该用例只在 POSIX 上有意义' : false;
+
+test('默认落点在用户目录，不在项目里', { skip: onlyWindows }, () => {
   const dir = defaultInstallDir({ LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' });
-  assert.equal(dir, path.join('C:\\Users\\x\\AppData\\Local', 'Programs', 'icolink'));
+  // 用 win32 版本拼期望值：这条即使被人误删 skip，也不会在别的平台上悄悄漂移。
+  assert.equal(dir, path.win32.join('C:\\Users\\x\\AppData\\Local', 'Programs', 'icolink'));
 });
 
 test('LOCALAPPDATA 缺失或是相对路径时不瞎猜，直接报错让人给 --out', () => {
@@ -61,12 +68,12 @@ test('LOCALAPPDATA 缺失或是相对路径时不瞎猜，直接报错让人给 
   assert.throws(() => resolveInstallDir([], { LOCALAPPDATA: '.' }), /LOCALAPPDATA 不可用/);
 });
 
-test('--out 优先于默认落点', () => {
+test('--out 优先于默认落点', { skip: onlyWindows }, () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' };
-  assert.equal(resolveInstallDir(['--out', 'D:\\Apps\\icolink'], env), path.resolve('D:\\Apps\\icolink'));
+  assert.equal(resolveInstallDir(['--out', 'D:\\Apps\\icolink'], env), path.win32.resolve('D:\\Apps\\icolink'));
 });
 
-test('--out 不允许网络路径、设备路径、盘符根', () => {
+test('--out 不允许网络路径、设备路径、盘符根', { skip: onlyWindows }, () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' };
   assert.throws(() => resolveInstallDir(['--out', '\\\\server\\share\\app'], env), /网络路径或设备路径/);
   assert.throws(() => resolveInstallDir(['--out', '\\\\?\\C:\\Apps\\icolink'], env), /网络路径或设备路径/);
@@ -74,11 +81,21 @@ test('--out 不允许网络路径、设备路径、盘符根', () => {
   assert.throws(() => resolveInstallDir(['--out', 'relative\\app'], env), /必须是绝对路径/);
 });
 
-test('--out 后面紧跟另一个开关时当作没给值，别把 --name 当目录名', () => {
+test('--out 后面紧跟另一个开关时当作没给值，别把 --name 当目录名', { skip: onlyWindows }, () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' };
-  const expected = path.join(env.LOCALAPPDATA, 'Programs', 'icolink');
+  const expected = path.win32.join(env.LOCALAPPDATA, 'Programs', 'icolink');
   assert.equal(resolveInstallDir(['--out', '--name', 'x'], env), expected);
   assert.equal(resolveInstallDir(['--out'], env), expected);
+});
+
+// POSIX 的对称覆盖：不能让「加了 Windows 守卫」变成「这一块在 Linux/macOS 上没人管」。
+test('--out 在 POSIX 上同样拒绝相对路径与文件系统根', { skip: onlyPosix }, () => {
+  const env = { LOCALAPPDATA: '/home/x/.local/share' };
+  assert.equal(resolveInstallDir(['--out', '/opt/icolink'], env), '/opt/icolink');
+  assert.throws(() => resolveInstallDir(['--out', '/'], env), /不能是盘符根/, '根目录不能当安装目录');
+  assert.throws(() => resolveInstallDir(['--out', 'relative/app'], env), /必须是绝对路径/);
+  // 默认落点在 POSIX 上要真的拼出 POSIX 路径，而不是退回空串。
+  assert.equal(defaultInstallDir(env), path.posix.join('/home/x/.local/share', 'Programs', 'icolink'));
 });
 
 /* ── 挑成品 ─────────────────────────────────────────────── */
