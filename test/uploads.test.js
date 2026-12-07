@@ -7,7 +7,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  existsSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -467,4 +475,120 @@ test('S-105 Content-Length 已经超限时直接拒绝，不占槽位', async ()
     (error) => error?.code === 'too_large',
   );
   assert.equal(uploadQueueLength(), 0);
+});
+
+/* ── S-106：落点路径加固 ───────────────────────────────── */
+
+/** 建一个文件链接；Windows 上没有权限时返回 false，由用例自行 skip。 */
+function makeFileLink(target, linkPath) {
+  try {
+    symlinkSync(target, linkPath, 'file');
+    return true;
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOSYS') return false;
+    throw error;
+  }
+}
+
+test('S-106 不在授权根里的 cwd 一律拒绝：不再只信一次校验结果', async () => {
+  const cwd = tempDir();
+  const other = tempDir();
+  try {
+    await assert.rejects(
+      () => saveUploads([{ name: 'x.txt', data: Buffer.from('x') }], cwd, { root: other }),
+      (error) => error?.code === 'unsafe_upload_path',
+      'saveUploads 自己也要核对归属，不能假设调用方一定校验过',
+    );
+    assert.equal(existsSync(path.join(cwd, '.icolink')), false, '被拒时不该先建目录');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('S-106 .icolink/uploads 被换成 junction 时整批拒绝', async (t) => {
+  const cwd = tempDir();
+  const outside = tempDir();
+  try {
+    mkdirSync(path.join(cwd, '.icolink'), { recursive: true });
+    if (!makeDirLink(outside, path.join(cwd, '.icolink', 'uploads'))) {
+      t.skip('当前环境不允许创建目录链接');
+      return;
+    }
+    await assert.rejects(
+      () => saveUploads([{ name: 'x.txt', data: Buffer.from('x') }], cwd),
+      (error) => error?.code === 'unsafe_upload_path',
+    );
+    assert.equal(existsSync(path.join(outside, 'x.txt')), false, '外部目录不该出现文件');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('S-106 检查与写入之间目录被换成链接：这次上传失败并回滚', async (t) => {
+  const cwd = tempDir();
+  const outside = tempDir();
+  try {
+    let swapped = false;
+    const error = await saveUploads([{ name: 'a.txt', data: Buffer.from('x') }], cwd, {
+      // 这一步模拟的正是 realpath 检查之后、open 之前的那一瞬间：
+      // 攻击者把运行目录换成 junction。Node 没有 openat，关不死这个窗口，
+      // 要求是「能立刻发现、把刚写的文件删掉、明确失败」。
+      onBeforeWrite: async (full) => {
+        if (swapped) return;
+        const dir = path.dirname(full);
+        rmSync(dir, { recursive: true, force: true });
+        if (!makeDirLink(outside, dir)) return;
+        swapped = true;
+      },
+    }).then(() => null, (error_) => error_);
+
+    if (!swapped) {
+      t.skip('当前环境不允许创建目录链接');
+      return;
+    }
+    assert.equal(error?.code, 'upload_dir_unsafe', '不能把「写到了外面」当成成功，也不能降级成「跳过这一条」');
+    assert.equal(existsSync(path.join(outside, 'a.txt')), false, '写到外面的文件要回滚');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('S-106 目标文件名已被占成链接时改序号写入，不顺着链接覆盖', async (t) => {
+  const cwd = tempDir();
+  const outside = tempDir();
+  const victim = path.join(outside, 'victim.txt');
+  try {
+    writeFileSync(victim, 'ORIGINAL', 'utf8');
+    let planted = false;
+    const result = await saveUploads([{ name: 'a.txt', data: Buffer.from('NEW') }], cwd, {
+      onBeforeWrite: async (full) => {
+        if (planted) return;
+        planted = makeFileLink(victim, full);
+      },
+    });
+    if (!planted) {
+      t.skip('当前环境不允许创建文件符号链接');
+      return;
+    }
+    assert.equal(result.files.length, 1);
+    assert.notEqual(result.files[0].name, 'a.txt', 'wx 撞上链接就该换序号，而不是跟过去写');
+    assert.equal(readFileSync(victim, 'utf8'), 'ORIGINAL', '外部文件不能被改写');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('S-106 落点目录名带 32 位随机串，不可预测', async () => {
+  const cwd = tempDir();
+  try {
+    const result = await saveUploads([{ name: 'a.txt', data: Buffer.from('x') }], cwd);
+    const leaf = path.basename(result.dir);
+    assert.match(leaf, /-.+-[0-9a-f]{32}$/, `目录名应为「时间戳-32 位十六进制」，实际 ${leaf}`);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

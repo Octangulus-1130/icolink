@@ -18,7 +18,7 @@
 
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { extractText, needsTextExtraction } from './extract.js';
 import { isInsideRoot } from './security.js';
 
@@ -299,9 +299,17 @@ export function parseMultipart(buffer, boundary, options = {}) {
 
 /* ── 落点安全 ─────────────────────────────────────────── */
 
-function unsafePath(message = '上传落点包含链接或不在工作区内') {
+/**
+ * 落点不安全的错误。
+ *
+ * 分两级：`unsafe_upload_path` 是「这一条文件名/落点有问题」，跳过它、其它
+ * 文件照常保存；`upload_dir_unsafe` 是「整个目录不可信」（被换成链接之类），
+ * 必须中止整批——继续写下去只会把剩下的文件也一条条跳过，最后返回一个
+ * 201 + 空列表，看起来像成功了。
+ */
+function unsafePath(message = '上传落点包含链接或不在工作区内', code = 'unsafe_upload_path') {
   const error = new Error(message);
-  error.code = 'unsafe_upload_path';
+  error.code = code;
   return error;
 }
 
@@ -362,7 +370,7 @@ function numberedName(name, index) {
  * 缩到「一次 open」。
  */
 async function writeUnique(dir, name, data, options = {}) {
-  const { expectedReal, ...writeOptions } = options;
+  const { expectedReal, onBeforeWrite, ...writeOptions } = options;
   for (let index = 0; index < 64; index += 1) {
     const target = numberedName(name, index);
     const full = path.join(dir, target);
@@ -373,12 +381,34 @@ async function writeUnique(dir, name, data, options = {}) {
       try {
         current = await realpath(dir);
       } catch {
-        throw unsafePath('上传目录在写入前消失或被替换');
+        throw unsafePath('上传目录在写入前消失或被替换', 'upload_dir_unsafe');
       }
-      if (current !== expectedReal) throw unsafePath('上传目录在写入过程中被替换成链接');
+      if (current !== expectedReal) {
+        throw unsafePath('上传目录在写入过程中被替换成链接', 'upload_dir_unsafe');
+      }
     }
+    // 测试钩子：插在「检查通过」和「真正 open」之间，用来验证这个窗口里
+    // 目录被换成链接时会不会被挡住。生产调用不传。
+    if (onBeforeWrite) await onBeforeWrite(full);
     try {
       await writeFile(full, data, { ...writeOptions, flag: 'wx' });
+      // 写完立刻复核两件事：
+      //  1. 落点还是普通文件（不是被换成链接）；
+      //  2. 它的真实路径仍在授权目录里。
+      // Node 没有 openat，检查与 open 之间的窗口从原理上关不死：如果目录在
+      // 这一瞬间被换成 junction，文件已经写到外面了。能做到的是立刻发现、
+      // 把刚写的那个文件删掉、让这次上传失败——最多泄露一个我们自己刚写的
+      // 文件的内容，不会让攻击者借此覆盖别的文件（写入始终是 wx 排他的）。
+      const info = await lstat(full);
+      if (info.isSymbolicLink() || !info.isFile()) {
+        await unlink(full).catch(() => {});
+        throw unsafePath('上传落点被替换成了链接或非普通文件');
+      }
+      const landed = await realpath(full).catch(() => '');
+      if (!landed || !isInsideRoot(expectedReal || dir, landed)) {
+        await unlink(full).catch(() => {});
+        throw unsafePath('上传目录在写入瞬间被替换，已回滚这次写入', 'upload_dir_unsafe');
+      }
       return { target, full };
     } catch (error) {
       if (error?.code === 'EEXIST') continue;
@@ -474,16 +504,23 @@ async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
  * 副本。不写这份副本，只会读文本的 Harness 拿到的就是二进制——它不会报错，
  * 只会说「我读不出这个文件」，用户还以为是自己文件坏了。
  */
-export async function saveUploads(files, cwd) {
+export async function saveUploads(files, cwd, options = {}) {
+  const { root = '', onBeforeWrite = null } = options;
   const realCwd = await realpath(cwd);
+  // 授权根来自工作区白名单（server 层算好传进来），不是请求里那个字符串。
+  // 没有这一步时，这里信任的只是「assertCwd 刚才说过可以」——而 saveUploads
+  // 也可能被别的调用方直接调起来。
+  if (root && !isInsideRoot(root, realCwd)) throw unsafePath('工作目录不在授权的工作区范围内');
   const uploadsRoot = await ensureUploadsRoot(realCwd);
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const dir = path.join(uploadsRoot, `${stamp}-${randomBytes(6).toString('hex')}`);
+  // 128 位随机：目录名不该能被猜到，否则同机其它进程可以提前埋好链接。
+  const dir = path.join(uploadsRoot, `${stamp}-${randomBytes(16).toString('hex')}`);
   await mkdir(dir, { recursive: false, mode: 0o700 });
   // 刚建出来的目录也复核一次，避免「父目录在两次检查之间被换成链接」。
   const realDir = await realpath(dir);
   if (!isInsideRoot(realCwd, realDir)) throw unsafePath();
+  if (root && !isInsideRoot(root, realDir)) throw unsafePath('上传目录跑出了授权的工作区');
 
   const saved = [];
   let skipped = 0;
@@ -498,10 +535,10 @@ export async function saveUploads(files, cwd) {
     }
     let written;
     try {
-      written = await writeUnique(realDir, file.name, file.data, { expectedReal: realDir });
+      written = await writeUnique(realDir, file.name, file.data, { expectedReal: realDir, onBeforeWrite });
     } catch (error) {
-      // 文件名越界属于「这一条不要」，不该让整批上传失败；
-      // 目录链接之类的系统性问题则必须往上抛。
+      // 文件名越界属于「这一条不要」，记一笔继续；upload_dir_unsafe（目录被
+      // 换成链接之类的系统性问题）不在这里拦，必须往上抛中止整批。
       if (error?.code === 'unsafe_upload_path' || error?.code === 'name_conflict') {
         skipped += 1;
         continue;
@@ -562,11 +599,12 @@ export async function handleUpload(req, {
     if (!files.length) {
       throw codedError('no_files', '没有收到任何文件');
     }
-    // resolveCwd 返回 { real, root }：只取 real 用作落点，root 的归属复核
-    // 留到路径加固那一批（见 S-106）。
+    // resolveCwd 返回 { real, root }：real 是校验过的真实目录，root 是它所属的
+    // 授权工作区根。只拿字符串时无法再核对归属，所以这里两种都兼容。
     const target = resolveCwd(fields.get('cwd') || '');
-    const cwd = typeof target === 'string' ? target : target?.real;
-    if (!cwd) throw codedError('upload_target_invalid', '无法确定上传落点');
-    return saveUploads(files, cwd);
+    const real = typeof target === 'string' ? target : target?.real;
+    const root = typeof target === 'string' ? '' : (target?.root || '');
+    if (!real) throw codedError('upload_target_invalid', '无法确定上传落点');
+    return saveUploads(files, real, { root });
   }, limits);
 }

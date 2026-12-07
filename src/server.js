@@ -589,6 +589,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           // 这是必须让用户知道的拒绝，不能降级成「悄悄跳过」。
           throw new HttpError(403, '上传目录包含链接或不在工作区内，已拒绝写入', 'upload_unsafe_path');
         }
+        if (code === 'upload_dir_unsafe') {
+          // 整个目录在这一批的写入过程中被换掉：中止整批，而不是逐条跳过
+          // 之后返回一个「201 + 空列表」。
+          throw new HttpError(403, '上传目录在写入过程中被替换为链接，已中止这次上传', code);
+        }
         if (code === 'upload_target_invalid') {
           throw new HttpError(403, '无法确定上传落点：工作目录不可用', 'upload_target_invalid');
         }

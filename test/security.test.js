@@ -1,0 +1,80 @@
+/* 工作区授权根的回归测试。
+ *
+ * 这段逻辑决定「哪些目录可以跑任务、可以接收上传」。判错的后果是双向的：
+ * 放太松等于没有白名单，收太紧会让用户自己的目录被无缘无故拒绝。
+ *
+ * 重点盯 authorizeCwd：它除了校验，还要交出「这个目录属于哪个根」——
+ * 上传模块拿它做第二次归属复核，不能只给一个布尔结论。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { assertCwd, authorizeCwd, isInsideRoot } from '../src/security.js';
+
+function tempDir() {
+  return mkdtempSync(path.join(tmpdir(), 'icolink-security-'));
+}
+
+test('authorizeCwd 交出授权根：根下的子目录归属于该根', () => {
+  const root = tempDir();
+  const sub = path.join(root, 'work');
+  try {
+    mkdirSync(sub);
+    const result = authorizeCwd(sub, [root]);
+    assert.equal(result.real, realpathSync(sub));
+    assert.equal(result.root, realpathSync(root), 'root 要是工作区根，不是子目录');
+    assert.equal(result.fullAccess, false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('authorizeCwd 在白名单之外时 403，且错误码可判断', () => {
+  const root = tempDir();
+  const other = tempDir();
+  try {
+    assert.throws(
+      () => authorizeCwd(other, [root]),
+      (error) => error?.status === 403 && error?.code === 'cwd_forbidden',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('authorizeCwd 在 fullAccess 下把目录自己当作根', () => {
+  const dir = tempDir();
+  try {
+    const result = authorizeCwd(dir, [], { fullAccess: true });
+    assert.equal(result.root, result.real, '完全访问时没有更上一层的授权根');
+    assert.equal(result.fullAccess, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assertCwd 仍然只返回字符串：老调用方的签名没变', () => {
+  const root = tempDir();
+  try {
+    const real = assertCwd(root, [root]);
+    assert.equal(typeof real, 'string');
+    assert.equal(real, realpathSync(root));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isInsideRoot 不把「同前缀的兄弟目录」算进来', () => {
+  const root = tempDir();
+  try {
+    assert.equal(isInsideRoot(root, path.join(root, 'a')), true);
+    assert.equal(isInsideRoot(root, `${root}-evil`), false, '前缀相同但不在根内，不能放过');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
