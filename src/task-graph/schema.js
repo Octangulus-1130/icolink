@@ -59,6 +59,14 @@ export const GRAPH_LIMITS = Object.freeze({
   defaultMaxAttempts: 1,
   /** 单任务重试上限：再多就该换执行者或换方案，而不是继续重试。 */
   hardMaxAttempts: 5,
+  /**
+   * 默认允许执行者按审查意见改几版（O-207 第 8 条）。
+   *
+   * 给 1 而不是 2：每改一版都要重跑一次执行加一次复核，而「改两版还不过」
+   * 的绝大多数情况，问题不在措辞而在方向——继续改只是把同样的错误换个说法。
+   */
+  defaultMaxRevisions: 1,
+  hardMaxReviewRevisions: 3,
 });
 
 /** id 只允许这些字符：它会进日志、进 step 标识，不该带空格和冒号。 */
@@ -104,6 +112,16 @@ export function normalizeTask(raw, index = 0) {
     ? Math.min(Math.floor(attempts), GRAPH_LIMITS.hardMaxAttempts)
     : GRAPH_LIMITS.defaultMaxAttempts;
 
+  // 备用执行者（O-206 第 4 条）：重试时换一个人试试。它同样要过能力检查，
+  // 这一条由调度层负责——这里只记录意图，不做判断。
+  const fallback = text(source.fallbackHarness ?? source.retryPolicy?.fallbackHarness, 40);
+  // 审查者（O-207 第 1 条）：留空表示由调度层挑一个不是执行者的人。
+  const reviewer = text(source.reviewer, 40);
+  const revisions = Number(source?.reviewPolicy?.maxRevisions);
+  const maxRevisions = Number.isFinite(revisions) && revisions >= 0
+    ? Math.min(Math.floor(revisions), GRAPH_LIMITS.hardMaxReviewRevisions)
+    : GRAPH_LIMITS.defaultMaxRevisions;
+
   return {
     id,
     title: text(source.title, GRAPH_LIMITS.maxTitleChars) || `任务 ${index + 1}`,
@@ -116,13 +134,21 @@ export function normalizeTask(raw, index = 0) {
     expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
     inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
     status: TASK_STATUS.PENDING,
-    retryPolicy: { maxAttempts },
+    retryPolicy: { maxAttempts, fallbackHarness: fallback || null },
+    reviewer: reviewer || null,
+    reviewPolicy: { maxRevisions },
     // 运行时字段：从 0 开始，由执行器维护。放在图里是为了让这份数据自解释——
     // 不用另开一张表去查「这个任务试过几次」。
     attempts: 0,
     error: '',
     output: '',
     artifacts: [],
+    // O-206 第 7 条：失败原因与重试历史。每一轮一条，给用户看「为什么换了人」。
+    history: [],
+    // O-207 第 10 条：审查意见与它对应的那一版结果。一次修订一条。
+    reviews: [],
+    // O-212：谁产出的、什么时候、产出了哪些文件。由追踪层填。
+    provenance: null,
   };
 }
 

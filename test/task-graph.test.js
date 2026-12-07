@@ -293,13 +293,120 @@ test('O-201 调度：重试按 retryPolicy 生效，第二次成功就算完成'
   const result = await runGraph(graph, {
     execute: async () => {
       attempts += 1;
-      return attempts === 1 ? { ok: false, error: '第一次失败' } : { ok: true, output: '好了' };
+      // 用可重试的措辞：错误分类是白名单制，「执行超时」才认作瞬时故障。
+      // 随便一句「失败了」会被判成不可重试——那是对的，不认识的错误不该盲试。
+      return attempts === 1 ? { ok: false, error: '执行超时' } : { ok: true, output: '好了' };
     },
   });
   assert.equal(attempts, 2);
   assert.equal(result.ok, true);
   assert.equal(result.stats.retried, 1);
   assert.equal(result.graph.get('a').attempts, 2);
+});
+
+test('O-206 失败分类：不可重试的错误不重试，只跑一次', async () => {
+  let attempts = 0;
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', retryPolicy: { maxAttempts: 3 } }],
+  });
+  const result = await runGraph(graph, {
+    execute: async () => {
+      attempts += 1;
+      return { ok: false, error: 'spawn my-agent ENOENT' };
+    },
+  });
+  assert.equal(attempts, 1, '找不到命令是永久故障，重试三次只是白等');
+  assert.equal(result.ok, false);
+  assert.equal(result.graph.get('a').history.length, 1);
+  assert.equal(result.graph.get('a').history[0].kind, 'missing_command');
+});
+
+test('O-206 中间成果：失败时已落盘的文件仍然记在任务上', async () => {
+  const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
+  const result = await runGraph(graph, {
+    execute: async () => {
+      const error = new Error('执行超时');
+      error.artifacts = { artifacts: ['out/half.md'], tracked: true };
+      throw error;
+    },
+  });
+  assert.deepEqual(result.graph.get('a').artifacts, ['out/half.md'], '做了一半也是成果');
+  assert.equal(result.ok, false);
+});
+
+test('O-207 复核：没指定 reviewer 的任务不触发复核', async () => {
+  let reviewed = 0;
+  const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
+  const result = await runGraph(graph, {
+    execute: async () => ({ ok: true, output: '做完了' }),
+    review: async () => { reviewed += 1; return null; },
+  });
+  assert.equal(reviewed, 1, '回调会被问一次');
+  assert.equal(result.graph.get('a').reviews.length, 0, '但返回 null 表示不审，不该留记录');
+  assert.equal(result.ok, true);
+});
+
+test('O-207 复核：REQUEST_CHANGES 会带着意见重做一版', async () => {
+  const prompts = [];
+  let reviewed = 0;
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 1 } }],
+  });
+  const result = await runGraph(graph, {
+    execute: async (task, ctx) => {
+      prompts.push(ctx.previousReview || '(首次)');
+      return { ok: true, output: `第 ${prompts.length} 版` };
+    },
+    review: async () => {
+      reviewed += 1;
+      return reviewed === 1
+        ? { status: 'REQUEST_CHANGES', issues: [{ severity: 'high', description: '缺测试', suggestion: '补上' }] }
+        : { status: 'PASS', issues: [] };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(prompts.length, 2, '第一版被要求修改，应当重做');
+  assert.match(prompts[1], /缺测试/, '审查意见必须真的进到第二次的 prompt 里');
+  assert.equal(result.graph.get('a').reviews.length, 2, '每一版都要留下对应的审查记录');
+  assert.equal(result.stats.revised, 1);
+});
+
+test('O-207 复核：改满上限仍不过时交给人，不假装通过也不判失败', async () => {
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 1 } }],
+  });
+  const result = await runGraph(graph, {
+    execute: async () => ({ ok: true, output: '还是不行' }),
+    review: async () => ({ status: 'REQUEST_CHANGES', issues: [{ severity: 'medium', description: '不够好' }] }),
+  });
+  assert.equal(result.stats.reviewExhausted, 1);
+  assert.equal(result.graph.get('a').status, 'COMPLETED', '有产出，只是需要人看一眼');
+  assert.equal(result.ok, true);
+});
+
+test('O-207 复核：REJECT 直接失败，不再重做', async () => {
+  let executions = 0;
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 3 } }],
+  });
+  const result = await runGraph(graph, {
+    execute: async () => { executions += 1; return { ok: true, output: '方向错了' }; },
+    review: async () => ({ status: 'REJECT', issues: [{ severity: 'high', description: '做错方向' }] }),
+  });
+  assert.equal(executions, 1, '方向性错误改措辞没用');
+  assert.equal(result.ok, false);
+});
+
+test('O-208 质量：规则校验能指出缺了哪个文件，且模型评分不参与结论', async () => {
+  const graph = normalizeGraph({
+    tasks: [{ id: 'a', description: 'x', expectedOutput: ['report.md'] }],
+  });
+  const result = await runGraph(graph, {
+    execute: async () => ({ ok: true, output: '我写了报告', artifacts: [] }),
+  });
+  assert.equal(result.quality.verdict, 'defective');
+  assert.ok(result.quality.reasons.some((line) => line.includes('report.md')));
+  assert.equal(result.quality.modelReview, null, '没做模型评审时不该凭空有分数');
 });
 
 test('O-201 调度：没有执行者时失败并说清原因，不假装跑过', async () => {

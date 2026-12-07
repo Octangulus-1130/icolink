@@ -7,6 +7,8 @@ import { CAPABILITY_KEYS } from './capabilities.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
+import { attachProvenance, collectRecentArtifacts } from './task-graph/artifacts.js';
+import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -1420,6 +1422,7 @@ export class Orchestrator {
 
     // 走到这里 parsed.graph 已通过校验：无环、依赖存在、执行者都在名单里。
     const collected = [];
+    let revisionCount = 0;
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -1427,25 +1430,93 @@ export class Orchestrator {
       // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
       // 规划阶段已经校验过它在名单里。
       assign: assigner,
+      /**
+       * O-207 独立复核。
+       *
+       * 只对**显式指定了 reviewer 的任务**生效。计划里的措辞是「允许为关键任务
+       * 指定 Reviewer」——它是一个显式意图，不是默认行为：复核意味着每个任务多
+       * 一次完整的 CLI 调用（几十秒），把它默认打开等于让所有人替这个功能买单。
+       *
+       * 另外只在「有第二个人」时才有意义：自己审自己不是复核。
+       */
+      review: workers.length < 2 ? null : async (task, { executorId, revision, previousReview }) => {
+        if (!task.reviewer) return null;
+        const reviewerId = pickReviewer(task, workers, executorId);
+        if (!reviewerId) return null;
+        const reviewer = workers.find((worker) => worker.id === reviewerId);
+        if (!reviewer) return null;
+        const step = await this.#runStep(runId, reviewer, {
+          prompt: buildReviewPrompt(task, { previousReview }),
+          role: 'worker',
+          label: `复核 ${task.title}`.slice(0, 40),
+          // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
+          deliverable: false,
+        });
+        if (step.state !== STATES.COMPLETED) {
+          return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: step.error || step.note || '' };
+        }
+        return parseReview(step.output);
+      },
       execute: async (task, ctx) => {
         const run = this.store.get(runId);
         if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
         const harness = workers.find((worker) => worker.id === task.assignedHarness);
         if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
 
-        const step = await this.#runStep(runId, harness, {
-          prompt: `${task.description}${this.#dependencyContext(ctx.graph, task)}\n\n（这是整体任务的一部分，整体任务是：${prompt}）`,
-          role: 'worker',
-          label: task.title,
-        });
+        // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。
+        const fixHint = ctx.previousReview
+          ? `\n\n## 复核意见（请据此修改后重做）\n${ctx.previousReview}`
+          : '';
+        // 注意变量名不能叫 prompt：会把外层那个用户任务遮住，且以它自己初始化
+        // 自己（TDZ 报错）。这里用 stepPrompt 明确区分。
+        const stepPrompt = `${task.description}${this.#dependencyContext(ctx.graph, task)}${fixHint}`
+          + `\n\n（这是整体任务的一部分，整体任务是：${prompt}）`;
+
+        const startedAtDate = new Date();
+        // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的
+        // 文件」，取晚了会漏掉刚开始那几毫秒。
+        const startedAtMs = startedAtDate.getTime();
+        let step;
+        let tracked;
+        try {
+          // O-212：先执行，再单次扫描「这之后写过的文件」。
+          // 之前这里填的是 `task.expectedOutput`——那是「期望产出什么」，被当成
+          // 「实际产出了什么」用，下游会被告知去读一个并不存在的文件。
+          //
+          // 注意不能用「执行前后各拍一次」的做法：那次前置快照会把 step 的注册
+          // 推迟一拍，run 会趁这个空隙被判成终态，随后 addStep 落空、整次运行
+          // 永远停在「进行中」。
+          step = await this.#runStep(runId, harness, {
+            prompt: stepPrompt,
+            role: 'worker',
+            label: task.title,
+          });
+          tracked = await collectRecentArtifacts(run.cwd, startedAtMs);
+        } catch (error) {
+          // 执行抛错时追踪结果仍带着已落盘的部分（O-206 第 3 条），
+          // 原样往上抛，让调度层保留中间成果。
+          const wrapped = new Error(String(error?.message || error));
+          wrapped.artifacts = error?.artifacts;
+          wrapped.status = error?.status;
+          throw wrapped;
+        }
+
         collected.push(step);
         const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
+        task.artifacts = tracked.artifacts;
+        attachProvenance(task, {
+          harnessId: harness.id,
+          files: tracked.artifacts,
+          tracked: tracked.tracked,
+          truncation: tracked.truncated,
+          startedAt: startedAtDate.toISOString(),
+          endedAt: new Date().toISOString(),
+        });
+
         return {
           ok: done,
           output: step.output,
-          // 执行者不会告诉我们它产出了哪些文件；把 expectedOutput 记成 artifacts，
-          // 让下游至少知道「该去哪些路径找」。真实校验属于 O-212 的来源追踪。
-          artifacts: done ? task.expectedOutput : [],
+          artifacts: tracked.artifacts,
           error: done ? '' : (step.error || step.note || '没有产出'),
         };
       },
@@ -1455,8 +1526,23 @@ export class Orchestrator {
             note: `任务「${event.taskId}」失败，连带 ${event.blocked.length} 个后续任务未执行`,
           });
         }
+        if (event.type === 'task_revision') revisionCount += 1;
+        if (event.type === 'task_review_exhausted') {
+          // O-207 第 9 条：改到上限还不过，明确告诉用户「这里需要你看一眼」，
+          // 而不是让他以为已经通过。
+          this.store.updateRun(runId, {
+            note: `任务「${event.taskId}」改满 ${event.revisions} 次仍未通过复核，已标记为待人工确认`,
+          });
+        }
       },
     });
+
+    // O-208：规则校验的结论留在 run 上。注意它只作辅助信息——不参与
+    // outcome 判定，也不会因此把整次运行判成失败。
+    const qualityNote = outcome.quality && outcome.quality.verdict !== 'ok'
+      ? `质量校验：${outcome.quality.summary}（${outcome.quality.reasons[0] || ''}）`
+      : '';
+    if (qualityNote) this.store.updateRun(runId, { note: qualityNote });
 
     if (!outcome.ok && outcome.progress.completed === 0 && collected.length === 0) {
       // 一个都没跑成：多半是每个任务都卡在同一个原因上（执行者不存在、CLI 全挂）。

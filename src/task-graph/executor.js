@@ -18,12 +18,32 @@
 
 import { TaskGraph } from './graph.js';
 import { TASK_STATUS } from './schema.js';
+import { backoffMs, classifyFailure } from './errors.js';
+import { REVIEW_STATUS, isApproved, needsRevision } from './review.js';
+import { assessQuality } from './quality.js';
+
+/** 合并产物清单并去重。失败重试时两轮的成果要合在一起，不是覆盖。 */
+function mergeArtifacts(existing, incoming) {
+  const out = Array.isArray(existing) ? [...existing] : [];
+  const seen = new Set(out.map((item) => item.toLowerCase()));
+  for (const item of Array.isArray(incoming) ? incoming : []) {
+    if (typeof item !== 'string' || !item) continue;
+    // 大小写不同也算同一个文件：Windows 上 a.md 与 A.md 是同一个。
+    if (seen.has(item.toLowerCase())) continue;
+    seen.add(item.toLowerCase());
+    out.push(item);
+  }
+  return out;
+}
 
 /**
  * @param {object} normalized normalizeGraph 的产物（须先通过 validateGraph）
  * @param {object} options
  * @param {(task: object, ctx: object) => Promise<{ok: boolean, output?: string, artifacts?: string[], error?: string}>} options.execute
  * @param {(task: object, ctx: object) => Promise<string|null>|string|null} [options.assign]
+ * @param {(task: object, ctx: object) => Promise<{status: string, issues?: Array, raw?: string}>} [options.review]
+ *   独立复核（O-207）。不给就不复核，任务完成即完成。
+ * @param {boolean} [options.quality] 收尾时跑规则校验（O-208）
  * @param {number} [options.concurrency] 同时在跑的任务上限
  * @param {AbortSignal} [options.signal]
  * @param {(event: object) => void} [options.onEvent]
@@ -31,6 +51,8 @@ import { TASK_STATUS } from './schema.js';
 export async function runGraph(normalized, {
   execute,
   assign = null,
+  review = null,
+  quality = true,
   concurrency = 4,
   signal = null,
   onEvent = null,
@@ -51,25 +73,65 @@ export async function runGraph(normalized, {
     Math.max(graph.size, 1),
   ));
   const stats = {
-    started: 0, completed: 0, failed: 0, blocked: 0, retried: 0, cancelled: 0,
+    started: 0,
+    completed: 0,
+    failed: 0,
+    blocked: 0,
+    retried: 0,
+    cancelled: 0,
+    /** 按审查意见改了几版（O-207 第 7 条）。 */
+    revised: 0,
+    /** 改到上限仍不过、需要人看一眼的任务数（O-207 第 9 条）。 */
+    reviewExhausted: 0,
   };
   const running = new Map();
 
   emit({ type: 'graph_start', total: graph.size, concurrency: limit });
 
-  /** 跑一个任务，含重试。所有出口都必须把自己从 running 里摘掉。 */
+  /**
+   * 跑一个任务：失败重试 + 审查修订。
+   *
+   * 两层循环共用一个执行体，因为这两件事在语义上是并列的——「这次没做好，
+   * 再来一次」。区别只在**为什么重来**：执行层是故障（超时、崩溃），
+   * 审查层是质量（要求没覆盖）。所以用 `attempt` 与 `revision` 两个计数器分别
+   * 设限，再叠一个 `executions` 硬上限防止两者互相触发导致无限循环。
+   */
   const runOne = async (task) => {
     const maxAttempts = Math.max(1, task.retryPolicy?.maxAttempts ?? 1);
+    const maxRevisions = Math.max(0, task.reviewPolicy?.maxRevisions ?? 0);
+    const hardLimit = maxAttempts + maxRevisions + 1;
     let lastError = '';
+    let attempt = 0;
+    let revision = 0;
+    let executions = 0;
+    let previousReview = '';
+
+    /** 把一次执行结果里的产出并进任务（含失败时的中间成果，O-206 第 3 条）。 */
+    const absorb = (list) => {
+      if (!Array.isArray(list) || !list.length) return;
+      task.artifacts = mergeArtifacts(task.artifacts, list);
+    };
+
     try {
-      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      while (executions < hardLimit) {
         if (signal?.aborted) break;
+        executions += 1;
+
         let harnessId = task.assignedHarness || null;
+        // O-206 第 4 条：重试时优先换上备用执行者。它是否真的支持这项任务，
+        // 由 assign（O-205 的能力筛选）确认——这里只表达「想换人」的意图。
+        const fallback = task.retryPolicy?.fallbackHarness;
+        if (attempt > 0 && fallback && fallback !== harnessId) {
+          emit({
+            type: 'task_fallback', taskId: task.id, from: harnessId, to: fallback,
+          });
+          harnessId = fallback;
+        }
         if (assign) {
           // 装了分配器，就以它为准。它返回空表示「没有谁能满足要求」——
           // 这是一条真结论，必须失败并把理由说出来，不能退回「随便找一个」。
           try {
-            const picked = await assign(task, { graph, attempt });
+            const picked = await assign(task, { graph, attempt, revision, prefer: harnessId });
             if (!picked) {
               lastError = '没有满足任务要求的执行者';
               break;
@@ -86,33 +148,150 @@ export async function runGraph(normalized, {
         graph.start(task.id, harnessId);
         stats.started += 1;
         emit({
-          type: 'task_start', taskId: task.id, harnessId, attempt: attempt + 1,
+          type: 'task_start', taskId: task.id, harnessId, attempt: attempt + 1, revision,
         });
 
         let result;
         try {
           result = await execute(task, {
-            graph, harnessId, attempt, signal,
+            graph, harnessId, attempt, revision, previousReview, signal,
           });
         } catch (error) {
-          result = { ok: false, error: String(error?.message || error) };
+          // 追踪层在抛错时会带上已经落盘的中间成果：任务失败但产出了一半，
+          // 那半个结果对排查与人工接管都有用，不能因为抛错就一起丢掉。
+          absorb(error?.artifacts?.artifacts);
+          result = { ok: false, error: String(error?.message || error), status: error?.status };
         }
 
         if (result?.ok) {
-          graph.complete(task.id, { output: result.output, artifacts: result.artifacts });
-          stats.completed += 1;
-          emit({
-            type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts,
+          absorb(result.artifacts);
+
+          // 没配复核就是不复核，完成即完成。
+          if (!review) {
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.completed += 1;
+            emit({
+              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts,
+            });
+            return;
+          }
+
+          let verdict;
+          try {
+            verdict = await review(task, { executorId: harnessId, revision, previousReview });
+          } catch (error) {
+            // 复核者自己挂了不该让任务失败：记成「未审查」并放行，
+            // 但绝不冒充 PASS。
+            verdict = { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: String(error?.message || error) };
+          }
+          // 返回 null 表示「这个任务不需要复核」——与「复核了但没跑成」
+          // （UNREVIEWED）是两件事，前者不该在记录里留下任何审查痕迹。
+          if (verdict === null) {
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.completed += 1;
+            emit({
+              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts,
+            });
+            return;
+          }
+          const status = verdict?.status || REVIEW_STATUS.UNREVIEWED;
+          // O-207 第 10 条：审查意见与它对应的那一版结果一起留下，事后能对上。
+          task.reviews.push({
+            revision,
+            status,
+            issues: Array.isArray(verdict?.issues) ? verdict.issues : [],
+            at: new Date().toISOString(),
+            // 只存摘要：完整输出已经在 task.output 里，审查记录再存一份纯属浪费。
+            outputDigest: String(result.output || '').slice(0, 1200),
           });
-          return;
+          emit({
+            type: 'task_review', taskId: task.id, status, revision, issues: task.reviews.at(-1).issues,
+          });
+
+          if (isApproved(status)) {
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.completed += 1;
+            emit({
+              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, reviewed: true,
+            });
+            return;
+          }
+
+          if (status === REVIEW_STATUS.UNREVIEWED) {
+            // 审查没跑成本身不是任务的问题。完成，但不加「已复核」这个标签。
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.completed += 1;
+            emit({
+              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, reviewed: false,
+            });
+            return;
+          }
+
+          if (status === REVIEW_STATUS.REJECT) {
+            // 方向性错误：改措辞没有意义，交给用户重新拆任务。
+            lastError = `复核未通过（REJECT）：${firstIssue(verdict?.issues)}`;
+            break;
+          }
+
+          // REQUEST_CHANGES
+          if (revision >= maxRevisions) {
+            // O-207 第 9 条：改到上限还不过，交给人。这里不做「假装通过」，
+            // 也不做「判失败」——它是有产出但需要人看一眼。
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.completed += 1;
+            stats.reviewExhausted += 1;
+            emit({
+              type: 'task_review_exhausted',
+              taskId: task.id,
+              harnessId,
+              revisions: revision,
+              issues: task.reviews.at(-1).issues,
+            });
+            return;
+          }
+
+          revision += 1;
+          stats.revised += 1;
+          previousReview = formatIssues(verdict?.issues);
+          emit({
+            type: 'task_revision', taskId: task.id, revision, executorId: harnessId,
+          });
+          continue;
         }
+
+        // 执行失败：先分类，再决定要不要重试（O-206 第 1 条）。
+        absorb(result?.artifacts);
         lastError = String(result?.error || '执行失败');
-        if (attempt < maxAttempts - 1 && !signal?.aborted) {
-          stats.retried += 1;
-          emit({
-            type: 'task_retry', taskId: task.id, attempt: attempt + 1, error: lastError,
-          });
-        }
+        const verdictInfo = classifyFailure({ error: lastError, status: result?.status });
+        task.history.push({
+          attempt: attempt + 1,
+          revision,
+          harnessId,
+          error: lastError,
+          kind: verdictInfo.kind,
+          retryable: verdictInfo.retryable,
+          reason: verdictInfo.reason,
+          at: new Date().toISOString(),
+        });
+        emit({
+          type: 'task_failure_classified',
+          taskId: task.id,
+          kind: verdictInfo.kind,
+          retryable: verdictInfo.retryable,
+          reason: verdictInfo.reason,
+        });
+
+        if (signal?.aborted) break;
+        // 不可重试就别耗时间：让用户看到原始报错，比反复撞同一堵墙有用。
+        if (!verdictInfo.retryable) break;
+        if (attempt >= maxAttempts - 1) break;
+
+        attempt += 1;
+        stats.retried += 1;
+        emit({
+          type: 'task_retry', taskId: task.id, attempt: attempt + 1, error: lastError, reason: verdictInfo.reason,
+        });
+        await pause(backoffMs(attempt - 1));
       }
 
       if (signal?.aborted) {
@@ -169,8 +348,43 @@ export async function runGraph(normalized, {
 
   const progress = graph.progress();
   const ok = graph.size > 0 && progress.completed === graph.size;
+
+  // O-208：收尾时跑一次规则校验。结论只由规则决定，模型评审若能拿到就作为
+  // 附加信息带出去。`quality: false` 时不跑——单测里大量假 execute 产出的
+  // 结果本来就没有文件，跑一遍只会得到一堆噪音。
+  const qualityReport = quality ? assessQuality(graph, { modelReview: null }) : null;
+  if (qualityReport && qualityReport.verdict !== 'ok') {
+    emit({
+      type: 'quality_attention', verdict: qualityReport.verdict, reasons: qualityReport.reasons,
+    });
+  }
+
   emit({ type: 'graph_done', progress, ok });
   return {
-    graph, stats, progress, ok,
+    graph, stats, progress, ok, quality: qualityReport,
   };
+}
+
+/** 睡一会儿。signal 中止时不提前唤醒也没关系——外层每轮都会检查 aborted。 */
+function pause(ms) {
+  if (!ms) return Promise.resolve();
+  return new Promise((resolve) => { setTimeout(resolve, ms); });
+}
+
+/** 取第一条问题的描述，用来给失败原因一个具体说法。 */
+function firstIssue(issues) {
+  const list = Array.isArray(issues) ? issues : [];
+  const first = list.find((item) => item?.description);
+  return first ? String(first.description).slice(0, 200) : '未给出具体问题';
+}
+
+/** 把审查意见整成一封「修改要求」，回给执行者。 */
+function formatIssues(issues) {
+  const list = Array.isArray(issues) ? issues : [];
+  if (!list.length) return '复核要求修改，但没有给出具体问题。请自查是否完整覆盖了任务要求。';
+  return list.map((item, index) => {
+    const severity = item?.severity ? `[${item.severity}] ` : '';
+    const suggestion = item?.suggestion ? `（建议：${item.suggestion}）` : '';
+    return `${index + 1}. ${severity}${item?.description || ''}${suggestion}`;
+  }).join('\n');
 }
