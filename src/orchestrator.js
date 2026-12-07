@@ -6,6 +6,7 @@ import { OUTCOMES, STATES, boardStatusOf, isTerminal } from './status.js';
 import { CAPABILITY_KEYS } from './capabilities.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
+import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
 import { buildResumePlan, describeResume } from './task-graph/resume.js';
@@ -1722,10 +1723,21 @@ export class Orchestrator {
         if (verdictNow.action === 'stop') this.#stopForBudget(runId, verdictNow);
       }
       this.board?.markStatus(runId, step.id, boardStatusOf(result.state, result.reason));
+      // 失败时把分类一起落盘：界面能直接说「鉴权失败，检查密钥」，
+      // 而不是把整段原始报文丢给用户去读。取消不是失败，不分类。
+      const failure = (result.state === STATES.FAILED || result.state === STATES.TIMED_OUT)
+        ? classifyFailure({
+          error: result.error,
+          // CLI 的报错在 output 里，不在 error 里（后者只有「进程退出码 N」）。
+          output: result.output,
+          status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
+        })
+        : null;
       this.store.updateStep(runId, step.id, {
         state: result.state,
         exitCode: result.exitCode,
         error: result.error,
+        failure,
         // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
         reason: result.reason || '',
         durationMs: result.durationMs,

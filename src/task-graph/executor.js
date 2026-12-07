@@ -275,11 +275,18 @@ export async function runGraph(normalized, {
         // 执行失败：先分类，再决定要不要重试（O-206 第 1 条）。
         absorb(result?.artifacts);
         lastError = String(result?.error || '执行失败');
-        const verdictInfo = classifyFailure({ error: lastError, status: result?.status });
+        // CLI 的报错在 output 里，`error` 往往只有「进程退出码 N」。只传 error
+        // 会把限流、鉴权都判成不认识的失败，重试策略就形同虚设。
+        const verdictInfo = classifyFailure({
+          error: lastError,
+          output: result?.output,
+          status: result?.status,
+        });
         task.history.push({
           attempt: attempt + 1,
           revision,
           harnessId,
+          // 保留原始 error（「进程退出码 N」）与分类依据的摘要，两者都别丢。
           error: lastError,
           kind: verdictInfo.kind,
           retryable: verdictInfo.retryable,

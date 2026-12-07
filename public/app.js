@@ -1307,7 +1307,10 @@ function syncChannel(step) {
   }
 
   if (step.error && (key === 'FAILED' || key === 'TIMED_OUT' || key === 'CANCELLED')) {
-    showChannelError(channel, step.error);
+    // 原始报错照旧显示，另起一行给分类结论：「鉴权失败：检查密钥」比
+    // 一整段 JSON 更能让人知道下一步做什么。
+    const hint = step.failure && step.failure.reason ? `\n${step.failure.reason}` : '';
+    showChannelError(channel, `${step.error}${hint}`);
   } else {
     clearChannelError(channel);
   }

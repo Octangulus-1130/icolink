@@ -152,6 +152,62 @@ test('O-206 分类：永久故障不重试，且给出可执行的说明', () =>
   assert.match(auth.reason, /鉴权/);
 });
 
+test('O-206 分类：凭据报错的几种真实写法都归到鉴权', () => {
+  // 第一条是 dsh 在 key 不对时原样吐出来的报文：`Invalid token`。
+  // 旧规则只认 `invalid api key`，这条会被判成 unknown——验收时就这么漏了。
+  for (const text of [
+    'dsh: AUTH: {"error":{"code":"","message":"Invalid token (request id: 20261207)","type":"new_api_error"}}',
+    'Your api key is invalid',
+    'HTTP 403 Forbidden',
+    '登录已过期，请重新登录',
+  ]) {
+    const info = classifyFailure({ error: text });
+    assert.equal(info.kind, 'auth', text);
+    assert.equal(info.retryable, false, text);
+    assert.match(info.reason, /鉴权/);
+  }
+});
+
+test('O-206 分类：报错在 output 里时也要认得出来（执行器的 error 只有「进程退出码 N」）', () => {
+  const auth = classifyFailure({
+    error: '进程退出码 1',
+    output: 'dsh: AUTH: {"error":{"message":"Invalid token","type":"new_api_error"}}\n',
+  });
+  assert.equal(auth.kind, 'auth', '只看 error 会把它判成 crash，从而误重试');
+  assert.equal(auth.retryable, false);
+
+  // 没有任何可识别文本时，普通的非零退出不该被当成「崩溃可重试」。
+  const plain = classifyFailure({ error: '进程退出码 1', output: '' });
+  assert.equal(plain.kind, 'unknown');
+  assert.equal(plain.retryable, false);
+});
+
+test('O-206 分类：余额不足不是限流，重试没有意义', () => {
+  for (const text of [
+    'HTTP 402 Payment Required',
+    'insufficient balance',
+    '账户余额不足，请充值',
+    '额度不足',
+    'quota exceeded',
+  ]) {
+    const info = classifyFailure({ error: text });
+    assert.equal(info.kind, 'billing', text);
+    assert.equal(info.retryable, false, `${text} 不该重试`);
+    assert.match(info.reason, /额度|余额/);
+  }
+});
+
+test('O-206 分类：上下文超限与模型不存在给出可操作的说明', () => {
+  const ctx = classifyFailure({ error: 'context length exceeded: 200000 > 128000' });
+  assert.equal(ctx.kind, 'context');
+  assert.equal(ctx.retryable, false);
+  assert.match(ctx.reason, /上下文/);
+
+  const model = classifyFailure({ error: 'model not found: gpt-9' });
+  assert.equal(model.kind, 'model');
+  assert.match(model.reason, /模型名/);
+});
+
 test('O-206 分类：永久故障优先于瞬时故障', () => {
   // 混合文本：既有「超时」又说明是权限问题。真正该修的是权限。
   const info = classifyFailure({ error: 'permission denied after timeout' });

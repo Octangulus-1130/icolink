@@ -1959,3 +1959,37 @@ test('P-302 单人续跑：有真实能力画像、任务从未开跑也能跑�
   assert.equal(task.error, '', '不该再出现「找不到执行者」');
   assert.equal(task.assignedHarness, 'a', '唯一的人就是执行者');
 });
+
+test('失败步骤带分类：界面能直接说「鉴权失败」而不是只给原始报文', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-failure-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async () => ({
+      state: 'FAILED',
+      reason: 'exit_1',
+      output: '',
+      exitCode: 1,
+      durationMs: 8,
+      error: 'dsh: AUTH: {"error":{"message":"Invalid token","type":"new_api_error"}}',
+      truncated: false,
+      stdinMode: false,
+    }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const step = publicRun(done).steps[0];
+
+  assert.equal(step.state, 'FAILED');
+  assert.equal(step.failure.kind, 'auth');
+  assert.match(step.failure.reason, /鉴权/);
+  assert.equal(step.failure.retryable, false);
+  // 落盘之后再读，分类不能丢（否则界面刷新就退回原始报文）。
+  assert.equal(store.get(done.id).steps[0].failure.kind, 'auth');
+});

@@ -20,6 +20,11 @@ export const FAILURE_KIND = Object.freeze({
   MISSING: 'missing_command',
   PERMISSION: 'permission',
   AUTH: 'auth',
+  // 下面三类都是「改配置才能过」的永久失败。单列出来是为了给出可操作的一句话，
+  // 而不是让用户对着 unknown 去猜。
+  BILLING: 'billing',
+  CONTEXT: 'context',
+  MODEL: 'model',
   BAD_ARGUMENT: 'bad_argument',
   UNKNOWN: 'unknown',
 });
@@ -32,9 +37,13 @@ export const FAILURE_KIND = Object.freeze({
  */
 const TRANSIENT = [
   { kind: FAILURE_KIND.TIMEOUT, pattern: /timeout|timed out|超时|deadline exceeded/ },
-  { kind: FAILURE_KIND.RATE_LIMIT, pattern: /rate.?limit|too many requests|\b429\b|限流|额度不足|quota exceeded/ },
+  // 额度不足不是「过一会儿再来」：重试只会再撞一次同样的墙，还会多花时间。
+  // 它归 BILLING，见下面的永久故障表。
+  { kind: FAILURE_KIND.RATE_LIMIT, pattern: /rate.?limit|too many requests|\b429\b|限流|请求过于频繁/ },
   { kind: FAILURE_KIND.NETWORK, pattern: /econnreset|etimedout|enotfound|eai_again|socket hang up|network|连接被重置|网络/ },
-  { kind: FAILURE_KIND.CRASH, pattern: /crash|segmentation|out of memory|heap out|signal|进程退出|崩溃/ },
+  // 注意不要把「进程退出码 N」算作崩溃：任何非零退出都有这句话，把它当崩溃
+  // 等于给所有不认识的失败开了一张「可重试」的通行证，违反白名单重试的初衷。
+  { kind: FAILURE_KIND.CRASH, pattern: /crash|segmentation|out of memory|heap out|signal|崩溃/ },
   { kind: FAILURE_KIND.EMPTY, pattern: /空输出|没有产出|no output|empty output/ },
 ];
 
@@ -45,7 +54,13 @@ const TRANSIENT = [
 const PERMANENT = [
   { kind: FAILURE_KIND.MISSING, pattern: /enoent|command not found|不是内部或外部命令|找不到命令|no such file/ },
   { kind: FAILURE_KIND.PERMISSION, pattern: /eacces|eperm|permission denied|access is denied|权限不足|拒绝访问/ },
-  { kind: FAILURE_KIND.AUTH, pattern: /\b401\b|\b403\b|unauthorized|invalid api key|authentication|鉴权|未授权/ },
+  // 鉴权的说法各家不同：`Invalid token`（dsh 的实际报错）、`invalid api key`、
+  // `Your api key is invalid`（语序相反）都出现过。只写 `invalid api key` 一条，
+  // 真实报错会被判成 unknown——验收时就是这么漏掉的。
+  { kind: FAILURE_KIND.AUTH, pattern: /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|invalid key|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/ },
+  { kind: FAILURE_KIND.BILLING, pattern: /insufficient balance|insufficient_quota|insufficient quota|payment required|\b402\b|余额不足|额度不足|欠费|请充值|quota exceeded/ },
+  { kind: FAILURE_KIND.CONTEXT, pattern: /context length|context window|maximum context|too many tokens|reduce the length|输入过长|上下文.{0,6}(?:超|过长)/ },
+  { kind: FAILURE_KIND.MODEL, pattern: /model not found|unknown model|no such model|invalid model|模型不存在|不支持的模型/ },
   { kind: FAILURE_KIND.BAD_ARGUMENT, pattern: /invalid (?:argument|option)|unknown option|unrecognized argument|参数错误|未知选项/ },
 ];
 
@@ -54,11 +69,19 @@ const PERMANENT = [
  *
  * @param {object} failure
  * @param {string} [failure.error] 错误文本
+ * @param {string} [failure.output] 这一步的输出。**CLI 的真实报错通常在这里**：
+ *   执行器把「进程退出码 1」写进 error，把 stderr 收进 output。只看 error 会把
+ *   鉴权失败、余额不足统统判成「崩溃」——验收时就是这么错的。
  * @param {string} [failure.status] 抽取池那种状态码（timeout / crashed / cancelled …）
  * @returns {{retryable: boolean, kind: string, reason: string}}
  */
 export function classifyFailure(failure = {}) {
-  const text = String(failure.error || failure.message || '').toLowerCase();
+  const text = [
+    failure.error,
+    failure.message,
+    // 只看尾部：报错在输出末尾，而长输出可能是几 MB。
+    String(failure.output || '').slice(-4000),
+  ].filter(Boolean).join('\n').toLowerCase();
 
   // 状态码优先：抽取池与执行器已经给出了结构化结论，不必再从文本里猜。
   if (failure.status === 'timeout') {
@@ -96,6 +119,12 @@ function permanentReason(kind, text) {
       return '鉴权失败：检查这个 Harness 的密钥或登录状态';
     case FAILURE_KIND.BAD_ARGUMENT:
       return '参数不被接受：检查这个 Harness 的启动参数';
+    case FAILURE_KIND.BILLING:
+      return '额度或余额不足：充值或换一把有额度的密钥，重试不会有用';
+    case FAILURE_KIND.CONTEXT:
+      return '输入超过模型的上下文上限：缩短指令或上游材料，或换更大上下文的模型';
+    case FAILURE_KIND.MODEL:
+      return '模型名不被接受：检查这个 Harness 配置的模型是否存在';
     default:
       return text.slice(0, 120);
   }

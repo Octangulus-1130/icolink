@@ -86,6 +86,8 @@ function publicStep(step) {
     // 分不出谁先谁后，排查时也没有序号可对。
     attempt: Number(step.attempt) || 1,
     label: step.label,
+    // 失败分类：{ kind, reason, retryable }。取消与成功时为 null。
+    failure: step.failure || null,
     // 这一步对应任务图的哪个任务。空串表示广播/接力这类没有图的任务。
     taskId: typeof step.taskId === 'string' ? step.taskId : '',
     // false 表示这一步是排产（主管的拆解），不是交付物。界面可以照常显示，
@@ -681,13 +683,18 @@ export class Store {
     const allowed = [
       'startedAt', 'endedAt', 'durationMs', 'exitCode',
       'error', 'reason', 'truncated', 'stdinMode', 'output', 'label', 'round',
+      // 失败分类（kind / reason / retryable）：排查与界面都直接用它，
+      // 不必再从 error 文案里截取关键词。
+      'failure',
       // 上下文压缩记录（O-211 第 9 条）。跟着 step 走而不是另开一张表：
       // 用户问「这一步为什么只看到两行上游内容」时，答案就在这一行旁边。
       'context',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
-      step[key] = key === 'context' ? sanitizeContextStats(patch[key]) : patch[key];
+      if (key === 'context') step[key] = sanitizeContextStats(patch[key]);
+      else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
+      else step[key] = patch[key];
     }
     if (typeof step.output === 'string' && step.output.length > 400_000) {
       step.output = step.output.slice(0, 400_000);
@@ -1149,6 +1156,18 @@ function sanitizeBranch(raw) {
   };
 }
 
+/** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
+function sanitizeFailure(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const kind = typeof raw.kind === 'string' ? raw.kind.slice(0, 20) : '';
+  if (!kind) return null;
+  return {
+    kind,
+    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+    retryable: raw.retryable === true,
+  };
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1351,6 +1370,7 @@ function sanitizeStoredStep(step) {
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: typeof step.label === 'string' ? step.label.slice(0, 60) : '',
+    failure: sanitizeFailure(step.failure),
     // 老记录没有 taskId：读成空串，表示「不知道对应哪个任务」，
     // 不能补一个猜出来的 id。
     taskId: typeof step.taskId === 'string' ? step.taskId.slice(0, 40) : '',
