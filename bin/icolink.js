@@ -6,6 +6,9 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
+// CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
+// 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
+import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout']);
@@ -166,30 +169,30 @@ async function commandRun(argv) {
       const key = `${step.id}`;
       const round = Number(step.round) > 1 ? ` · 第 ${step.round} 轮` : '';
       const line = `${step.name} · ${step.label || step.role}${round}`;
-      if (labels.get(key) !== step.status) {
-        labels.set(key, step.status);
-        console.log(`  ${line} → ${step.status}`);
+      if (labels.get(key) !== step.state) {
+        labels.set(key, step.state);
+        console.log(`  ${line} → ${step.state}`);
       }
     }
   });
 
   const deadline = Date.now() + (flags.timeout ? Number(flags.timeout) * 1000 : 1_800_000);
   let final = core.store.get(run.id);
-  while (Date.now() < deadline && final && !['done', 'partial', 'failed', 'cancelled'].includes(final.status)) {
+  while (Date.now() < deadline && final && !isTerminal(final.state)) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     final = core.store.get(run.id);
   }
 
   console.log('');
-  console.log(`  状态 ${final.status}${final.note ? ` · ${final.note}` : ''}`);
+  console.log(`  状态 ${final.state}${final.outcome ? ` (${final.outcome})` : ''}${final.note ? ` · ${final.note}` : ''}`);
   for (const step of final.steps) {
     console.log('');
-    console.log(`--- ${step.name} · ${step.status}${step.error ? ` · ${step.error}` : ''} ---`);
+    console.log(`--- ${step.name} · ${step.state}${step.error ? ` · ${step.error}` : ''} ---`);
     console.log(String(step.output || '（无输出）').slice(0, 20000));
   }
   if (final.synthesis) {
     console.log('');
-    console.log(`=== 汇总 · ${final.synthesis.name} · ${final.synthesis.status} ===`);
+    console.log(`=== 汇总 · ${final.synthesis.name} · ${final.synthesis.state} ===`);
     console.log(String(final.synthesis.output || '（无汇总）').slice(0, 20000));
   }
   core.store.persist();

@@ -1,9 +1,9 @@
 import { createInterface } from 'node:readline';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './util.js';
 import { APP_VERSION } from './appinfo.js';
+import { isTerminal } from './status.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
-const TERMINAL = new Set(['done', 'partial', 'failed', 'cancelled']);
 
 const TOOLS = [
   {
@@ -69,17 +69,17 @@ const TOOLS = [
 function formatRun(run, outputs = {}) {
   if (!run) return '找不到这次运行。';
   const lines = [
-    `运行 ${run.id} · 状态 ${run.status} · 模式 ${run.mode}`,
+    `运行 ${run.id} · 状态 ${run.state}${run.outcome ? ` (${run.outcome})` : ''} · 模式 ${run.mode}`,
     `指令：${String(run.prompt || '').slice(0, 300)}`,
     `目录：${run.cwd}`,
   ];
   if (run.note) lines.push(`说明：${run.note}`);
   for (const step of run.steps) {
-    lines.push('', `--- ${step.name} · ${step.status}${step.error ? ` · ${step.error}` : ''} ---`);
+    lines.push('', `--- ${step.name} · ${step.state}${step.error ? ` · ${step.error}` : ''} ---`);
     lines.push(String(outputs[step.id] || step.output || '（无输出）').slice(0, 8000));
   }
   if (run.synthesis) {
-    lines.push('', `=== 汇总 · ${run.synthesis.name} · ${run.synthesis.status} ===`);
+    lines.push('', `=== 汇总 · ${run.synthesis.name} · ${run.synthesis.state} ===`);
     lines.push(String(outputs[run.synthesis.id] || run.synthesis.output || '（无汇总）').slice(0, 8000));
   }
   return lines.join('\n').slice(0, 24000);
@@ -90,7 +90,7 @@ async function waitForRun(core, runId, timeoutMs) {
   while (Date.now() < deadline) {
     const run = core.store.get(runId);
     if (!run) return null;
-    if (TERMINAL.has(run.status)) return run;
+    if (isTerminal(run.state)) return run;
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
   return core.store.get(runId);

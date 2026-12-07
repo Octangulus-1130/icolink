@@ -646,6 +646,15 @@ body {
   text-overflow: ellipsis;
 }
 
+/* 进度只报事实（几个在跑、第几轮、多久前更新），不做进度条：
+   没有可靠分母时，任何比例都会变成误导。字号比副标题再小一号，
+   让它在工具栏里始终是第二眼信息。 */
+.titles .run-progress {
+  font-size: 11px;
+  color: var(--content-3);
+  font-variant-numeric: tabular-nums;
+}
+
 .toolbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
 /* 已选计数。它跟着 Harness 抬头走，不跟工具栏走：勾选发生在下面的列表里，
@@ -721,6 +730,8 @@ body {
 .channel[data-state="ok"]::before { background: var(--ok); }
 .channel[data-state="failed"]::before { background: var(--err); }
 .channel[data-state="empty"]::before { background: var(--warn); }
+.channel[data-state="timed-out"]::before { background: var(--warn); }
+.channel[data-state="cancelled"]::before { background: var(--content-3); }
 
 @keyframes scan {
   from { transform: translateY(-36%); }
@@ -771,6 +782,8 @@ body {
 .status[data-state="ok"] { color: var(--ok); }
 .status[data-state="failed"] { color: var(--err); }
 .status[data-state="empty"] { color: var(--warn); }
+.status[data-state="timed-out"] { color: var(--warn); }
+.status[data-state="cancelled"] { color: var(--content-2); }
 .status .dot { background: currentColor; }
 
 .ch-body {

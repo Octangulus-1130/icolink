@@ -161,7 +161,9 @@ test('S-110 子进程提前退出：写 stdin 得到 EPIPE 时不产生未捕获
     cwd: process.cwd(),
     envPassthrough: [],
   });
-  assert.equal(result.status, 'empty');
+  // 「空输出」不再是独立状态：它是 FAILED 里原因可分辨的一种。界面照旧
+  // 显示「无输出」，判断逻辑读 reason，不再需要第二套状态名。
+  assert.equal(result.state, 'FAILED');
   assert.equal(result.reason, 'empty_output');
 });
 

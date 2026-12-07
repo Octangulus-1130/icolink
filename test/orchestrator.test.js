@@ -308,17 +308,20 @@ function tempStore(t) {
   return new Store(file);
 }
 
+const TERMINAL_STATES = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+
 async function waitRun(store, id) {
   for (let i = 0; i < 400; i += 1) {
     const run = store.get(id);
-    if (run && ['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return run;
+    if (run && TERMINAL_STATES.has(run.state)) return run;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error('运行没有在预期时间内结束');
 }
 
 const okStep = (harness) => ({
-  status: 'ok',
+  state: 'COMPLETED',
+  reason: 'ok',
   output: `${harness.name} 的产出`,
   exitCode: 0,
   durationMs: 5,
@@ -341,7 +344,7 @@ test('汇总：点名的人跑空就换下一个，attempt 如实记下来', asy
     execute: async ({ harness, prompt }) => {
       if (!prompt.includes(SYNTH_MARK)) return okStep(harness);
       if (harness.id === 'a') {
-        return { ...okStep(harness), status: 'empty', output: '', error: '一个字都没写' };
+        return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '', error: '一个字都没写' };
       }
       // 换到第二个人时，界面上应该已经能看到「正在换人重试」。
       noteDuringRetry = store.get(ref.runId)?.note || '';
@@ -360,7 +363,7 @@ test('汇总：点名的人跑空就换下一个，attempt 如实记下来', asy
   ref.runId = started.id;
   const done = await waitRun(store, started.id);
 
-  assert.equal(done.synthesis.status, 'ok');
+  assert.equal(done.synthesis.state, 'COMPLETED');
   assert.equal(done.synthesis.harnessId, 'b', '跑空之后必须换人');
   assert.equal(done.synthesis.attempt, 2, '第二次尝试要标成 2');
   assert.match(noteDuringRetry, /正在换人重试/, '重试期间要能看出第一个人已经跑空');
@@ -382,7 +385,7 @@ test('汇总：用户点了停止就不再换人重试', async (t) => {
       if (!prompt.includes(SYNTH_MARK)) return okStep(harness);
       synthCalls += 1;
       orchestrator.cancel(ref.runId);
-      return { ...okStep(harness), status: 'cancelled', output: '', error: '已取消' };
+      return { ...okStep(harness), state: 'CANCELLED', reason: 'cancelled', output: '', error: '已取消' };
     },
   });
 
@@ -398,7 +401,7 @@ test('汇总：用户点了停止就不再换人重试', async (t) => {
   const done = await waitRun(store, started.id);
 
   assert.equal(synthCalls, 1, '停止不是故障，不该换人再跑一遍');
-  assert.equal(done.status, 'cancelled');
+  assert.equal(done.state, 'CANCELLED');
   assert.match(done.note, /汇总已取消/);
 });
 
@@ -415,7 +418,7 @@ test('汇总：全都跑空时说清试了几个', async (t) => {
     execute: async ({ harness, prompt }) => {
       if (!prompt.includes(SYNTH_MARK)) return okStep(harness);
       attempts.push(harness.id);
-      return { ...okStep(harness), status: 'empty', output: '', error: '没有输出' };
+      return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '', error: '没有输出' };
     },
   });
 
@@ -635,7 +638,7 @@ test('F-102：有人跑空时不算全员共识，必须跑满轮次', async (t)
     config: fakeConfig(harnesses, roots),
     board: null,
     execute: async ({ harness }) => {
-      if (harness.id === 'b') return { ...okStep(harness), status: 'empty', output: '' };
+      if (harness.id === 'b') return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '' };
       return { ...okStep(harness), output: '同意\n[共识]' };
     },
   });
@@ -849,7 +852,7 @@ test('S-103 取消后 Harness lane、全局槽位与排队任务全部收敛', a
   let entered = 0;
 
   const cancelledStep = {
-    status: 'cancelled',
+    state: 'CANCELLED',
     reason: 'cancelled',
     output: '',
     exitCode: null,
@@ -912,7 +915,7 @@ test('S-103 退出原因能落盘、读回，也出现在对外快照里', async
   const store = new Store(file);
   const run = store.createRun({ prompt: '做点事', mode: 'broadcast', cwd: os.tmpdir(), harnessIds: ['a'] });
   const step = store.addStep(run.id, { harnessId: 'a', name: '甲', monogram: '甲' });
-  store.updateStep(run.id, step.id, { status: 'failed', reason: 'timeout_idle', error: '超时' });
+  store.updateStep(run.id, step.id, { state: 'FAILED', reason: 'timeout_idle', error: '超时' });
   store.persist();
 
   const reloaded = new Store(file);

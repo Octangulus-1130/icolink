@@ -2,6 +2,7 @@
    零依赖、零构建。动态文本一律走 textContent，不拼 HTML 字符串。 */
 
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
+import { progressOf } from './progress.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -9,7 +10,9 @@ const CWD_KEY = 'icolink.cwd';
 const SIDEBAR_KEY = 'icolink.sidebar';
 const LOCALE_KEY = 'icolink.locale';
 const THEME_KEY = 'icolink.theme';
-const TERMINAL = new Set(['done', 'partial', 'failed', 'cancelled']);
+// 与 src/status.js 的 TERMINAL_STATES 保持一致。服务端是唯一权威，
+// 这里只用于「还要不要继续接流」这类本地判断。
+const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const MAX_RENDER = 400_000;
 // 与服务端 GET /api/runs/:id 的单步截断保持一致：接回运行中的协作时，
 // 拿回来的只有这么多，超了就要在卡片里标一句，别让中间那段凭空消失。
@@ -17,31 +20,58 @@ const RESTORE_LIMIT = 6000;
 const MAX_SELECT = 8;
 
 const RUN_TEXT = {
-  queued: '准备中',
-  running: '进行中',
-  done: '已完成',
-  partial: '部分完成',
-  failed: '失败',
-  cancelled: '已停止',
+  PENDING: '准备中',
+  QUEUED: '已排队',
+  RUNNING: '进行中',
+  RETRYING: '正在重试',
+  COMPLETED: '已完成',
+  FAILED: '失败',
+  TIMED_OUT: '超时',
+  CANCELLED: '已停止',
 };
 
 const STEP_TEXT = {
-  queued: '排队',
-  running: '输出中',
-  ok: '完成',
-  empty: '无输出',
-  failed: '失败',
-  cancelled: '已停止',
+  PENDING: '待启动',
+  QUEUED: '排队',
+  RUNNING: '输出中',
+  RETRYING: '重试中',
+  COMPLETED: '完成',
+  FAILED: '失败',
+  TIMED_OUT: '超时',
+  CANCELLED: '已停止',
 };
 
 const ROLE_TEXT = { lead: '主管', worker: '执行', member: '参与' };
 
-const runText = (status) => t(RUN_TEXT[status] || status);
+/**
+ * 运行标题上的状态词。
+ *
+ * 部分完成不是一个独立状态（统一状态里只有 COMPLETED），它是跑完之后的结果。
+ * 把它拼在显示层，而不是让服务端再造一个状态，前后端就不会互相矛盾。
+ */
+const runText = (state, outcome) => {
+  if (state === 'COMPLETED') return t(outcome === 'partial' ? '部分完成' : '已完成');
+  return t(RUN_TEXT[state] || state);
+};
 /** 错误文案统一从这里过一道：服务端给的是中文原句，英文模式按整句查 EN 表。
  *  查不到（例如带路径的插值句）就原样显示，不硬翻成半截英文。 */
 const errText = (error) => t(error?.message || error || '');
-const stepText = (status) => t(STEP_TEXT[status] || status);
+const stepText = (state, reason) => {
+  // 「失败」和「一个字都没吐」是两种排查方向，状态字段相同，原因不同。
+  if (state === 'FAILED' && reason === 'empty_output') return t('无输出');
+  return t(STEP_TEXT[state] || state);
+};
 const roleText = (role) => t(ROLE_TEXT[role] || role);
+
+/** 状态 → 样式钩子。CSS 用的是小写语义名，不直接吃大写状态。 */
+function stateTone(state, reason = '') {
+  if (state === 'COMPLETED') return 'ok';
+  if (state === 'RUNNING' || state === 'RETRYING') return 'running';
+  if (state === 'TIMED_OUT') return 'timed-out';
+  if (state === 'CANCELLED') return 'cancelled';
+  if (state === 'FAILED') return reason === 'empty_output' ? 'empty' : 'failed';
+  return 'queued';
+}
 
 const ui = {
   window: document.getElementById('window'),
@@ -61,6 +91,7 @@ const ui = {
   openSettings: document.getElementById('open-settings'),
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
+  runProgress: document.getElementById('run-progress'),
   selectionChip: document.getElementById('selection-chip'),
   boardBtn: document.getElementById('board-btn'),
   boardCount: document.getElementById('board-count'),
@@ -761,8 +792,8 @@ function renderHistory() {
     if (run.id === state.liveRunId) button.classList.add('is-live');
 
     const dot = elem('span', 'dot');
-    if (run.status === 'done') dot.classList.add('ok');
-    else if (run.status === 'partial' || run.status === 'running' || run.status === 'queued') dot.classList.add('warn');
+    if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
+    else if (run.state === 'COMPLETED' || !TERMINAL.has(run.state)) dot.classList.add('warn');
 
     button.append(
       dot,
@@ -772,7 +803,7 @@ function renderHistory() {
       elem('span', 'h-prompt', run.title || firstLine(run.prompt) || t('（无指令）')),
       elem('span', 'h-meta', relativeTime(run.createdAt)),
     );
-    button.title = `${runText(run.status)} · ${run.prompt || ''}`;
+    button.title = `${runText(run.state, run.outcome)} · ${run.prompt || ''}`;
     button.addEventListener('click', () => {
       loadRun(run.id).catch((error) => toast(errText(error), 'error'));
     });
@@ -1156,7 +1187,7 @@ function createChannel(step) {
   box.append(title, sub);
 
   const status = elem('span', 'status');
-  const statusText = elem('span', null, t(STEP_TEXT.queued));
+  const statusText = elem('span', null, t(STEP_TEXT.PENDING));
   status.append(elem('span', 'dot'), statusText);
   status.dataset.state = 'queued';
 
@@ -1215,38 +1246,43 @@ function syncChannel(step) {
     ui.channels.append(channel.root);
   }
 
-  const key = step.status || 'queued';
-  channel.root.dataset.state = key;
-  channel.status.dataset.state = key;
-  channel.statusText.textContent = stepText(key);
+  const key = step.state || 'PENDING';
+  const tone = stateTone(key, step.reason);
+  channel.root.dataset.state = tone;
+  channel.status.dataset.state = tone;
+  channel.statusText.textContent = stepText(key, step.reason);
 
   const bits = [];
   if (step.role && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
   if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
   if (step.label) bits.push(step.label);
+  // 排队要说清在等谁。两种队列都写「排队」时，用户没法判断是正常排队还是卡住。
+  if (key === 'QUEUED' && step.waitingOn === 'lane') bits.push(t('等同一 Harness 收工'));
+  else if (key === 'QUEUED' && step.waitingOn === 'slot') bits.push(t('等全局并发槽'));
   channel.sub.textContent = bits.join(' · ') || t('参与');
 
   const ms = Number(step.durationMs);
-  if (key === 'running' && (!Number.isFinite(ms) || ms < 1000)) channel.duration.textContent = t('正在计时');
+  if (key === 'RUNNING' && (!Number.isFinite(ms) || ms < 1000)) channel.duration.textContent = t('正在计时');
   else if (Number.isFinite(ms)) channel.duration.textContent = formatDuration(ms);
   else channel.duration.textContent = '—';
 
   if (!channel.chars) {
-    if (key === 'queued') setPlaceholder(channel.pre, t('等待启动…'));
-    else if (key === 'running') setPlaceholder(channel.pre, t('正在启动…'));
-    else if (key === 'empty') setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
-    else if (key === 'failed') setPlaceholder(channel.pre, t('没有拿到输出。'));
-    else if (key === 'cancelled') setPlaceholder(channel.pre, t('已停止。'));
+    if (key === 'PENDING' || key === 'QUEUED') setPlaceholder(channel.pre, t('等待启动…'));
+    else if (key === 'RUNNING' || key === 'RETRYING') setPlaceholder(channel.pre, t('正在启动…'));
+    else if (key === 'FAILED' && step.reason === 'empty_output') setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
+    else if (key === 'FAILED') setPlaceholder(channel.pre, t('没有拿到输出。'));
+    else if (key === 'TIMED_OUT') setPlaceholder(channel.pre, t('超时后被终止，没有留下完整输出。'));
+    else if (key === 'CANCELLED') setPlaceholder(channel.pre, t('已停止。'));
   }
 
-  if (step.error && (key === 'failed' || key === 'cancelled' || key === 'empty')) {
+  if (step.error && (key === 'FAILED' || key === 'TIMED_OUT' || key === 'CANCELLED')) {
     showChannelError(channel, step.error);
   } else {
     clearChannelError(channel);
   }
 
   // 收尾时补一帧到底：流式输出很快，最后一次 rAF 可能被终态更新抢先。
-  if (channel.follow.value && ['ok', 'failed', 'empty', 'cancelled'].includes(key)) {
+  if (channel.follow.value && TERMINAL.has(key)) {
     if (channel.raf) {
       cancelAnimationFrame(channel.raf);
       channel.raf = 0;
@@ -1362,28 +1398,28 @@ function syncSynthesis(run) {
 
   const bits = [];
   if (item.name) bits.push(item.name);
-  bits.push(item.status ? stepText(item.status) : t('汇总'));
+  bits.push(item.state ? stepText(item.state, item.reason) : t('汇总'));
   // 汇总跑空会换人重试。换过就得说出来，否则用户只看到名字变了，以为是认错人。
   if (Number(item.attempt) > 1) bits.push(t('第 {n} 次尝试', { n: item.attempt }));
   if (Number.isFinite(Number(item.durationMs))) bits.push(formatDuration(item.durationMs));
   ui.synthMeta.textContent = bits.join(' · ');
 
-  const done = item.status === 'ok' || item.status === 'failed' || item.status === 'empty' || item.status === 'cancelled';
+  const done = TERMINAL.has(item.state);
   // 卡片已经排到第二行时（圆桌多轮）不自动展开汇总，否则会把多出来的那一行压成一条缝。
   // 汇总条本身还在，用户点一下就能展开。
   const oneRow = (run.steps || []).length <= 3;
-  if (item.status === 'ok' && done && oneRow && !state.synthOpened && !state.synthTouched) {
+  if (item.state === 'COMPLETED' && done && oneRow && !state.synthOpened && !state.synthTouched) {
     ui.synthesis.open = true;
     state.synthOpened = true;
   }
-  if (!state.synth.chars && done && item.status !== 'ok') {
+  if (!state.synth.chars && done && item.state !== 'COMPLETED') {
     ui.synthBody.textContent = item.error || t('没有可汇总的产出。');
     ui.synthBody.classList.add('is-placeholder');
     state.synth.placeholder = true;
     // 点停止时汇总通常刚启动、一个字都没有。这时展开空面板只会挤占频道区。
-    if (item.status === 'cancelled' && !state.synthTouched) ui.synthesis.open = false;
+    if (item.state === 'CANCELLED' && !state.synthTouched) ui.synthesis.open = false;
   }
-  if (item.error && item.status === 'ok') ui.synthMeta.textContent += ` · ${item.error}`;
+  if (item.error && item.state === 'COMPLETED') ui.synthMeta.textContent += ` · ${item.error}`;
   ui.copySynth.disabled = !state.synth.chars;
 }
 
@@ -1414,15 +1450,40 @@ function appendSynth(text) {
 
 /* ── 运行快照 ───────────────────────────────────────────── */
 
+/**
+ * 运行进度条文字。
+ *
+ * 只报能数出来的东西：完成几个、在跑几个、在等几个、第几轮、什么时候更新的、
+ * 正在换谁重试。这里没有百分比，也不打算造一个——多 Agent 一次调用的耗时
+ * 取决于模型和工具，没有可靠分母，任何百分比都是猜的。
+ */
+function runProgressText(run) {
+  const progress = progressOf(run);
+  const bits = [];
+  if (progress.completed) bits.push(t('已完成 {n}', { n: progress.completed }));
+  if (progress.running) bits.push(t('执行中 {n}', { n: progress.running }));
+  if (progress.waiting) bits.push(t('等待中 {n}', { n: progress.waiting }));
+  if (progress.rounds > 1 || progress.round > 1) {
+    bits.push(t('第 {n}/{total} 轮', { n: progress.round, total: progress.rounds }));
+  }
+  if (progress.retry) bits.push(t('换 {name} 重试', { name: progress.retry.to }));
+  if (progress.updatedAt) bits.push(t('{time}更新', { time: relativeTime(progress.updatedAt) }));
+  return bits.join(' · ');
+}
+
 function updateHeader(run) {
   const title = run.title || firstLine(run.prompt) || t('新会话');
   ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
   ui.runTitle.title = run.prompt || '';
   const parts = [modeName(run.mode)];
   if (Array.isArray(run.harnessIds)) parts.push(t('{n} 个参与者', { n: run.harnessIds.length }));
-  parts.push(runText(run.status));
+  parts.push(runText(run.state, run.outcome));
   if (run.note) parts.push(run.note);
   ui.runSubtitle.textContent = parts.join(' · ');
+
+  const progress = runProgressText(run);
+  ui.runProgress.textContent = progress;
+  ui.runProgress.hidden = !progress;
 }
 
 function applyRun(run) {
@@ -1458,10 +1519,12 @@ function settleRunUI(run, options = {}) {
   state.settled = true;
   syncRunControls();
   refreshComposer();
-  if (!TERMINAL.has(run.status)) return;
-  if (!options.silent && (run.status === 'failed' || run.status === 'partial')) {
+  if (!TERMINAL.has(run.state)) return;
+  // 只有整次任务失败才弹错误。单个 Agent 失败但整体跑完（partial）时，
+  // 弹一个红框会把「有结果可用」说成「全挂了」。
+  if (!options.silent && (run.state === 'FAILED' || run.state === 'TIMED_OUT')) {
     toast(t('本次协作{status}{note}', {
-      status: runText(run.status),
+      status: runText(run.state, run.outcome),
       note: run.note ? t('：{note}', { note: run.note }) : '',
     }), 'error');
   }
@@ -1519,7 +1582,7 @@ function startHistoryWatch() {
       if (seq !== state.watchSeq || state.liveRunId !== watched) return;
       if (Array.isArray(data.runs)) mergeRunList(data.runs);
       const live = state.runs.find((item) => item.id === watched);
-      if (!live || TERMINAL.has(live.status)) {
+      if (!live || TERMINAL.has(live.state)) {
         // 屏幕上正看着它的话，流会自己把最后一帧和结束事件送到；这里只负责解锁。
         state.liveRunId = null;
         stopHistoryWatch();
@@ -1568,6 +1631,8 @@ function resetStage() {
   ui.runTitle.textContent = t('新会话');
   ui.runTitle.title = '';
   ui.runSubtitle.textContent = t('选择 Harness，写下一条指令。');
+  ui.runProgress.hidden = true;
+  ui.runProgress.textContent = '';
 }
 
 function beginRun(run) {
@@ -1747,7 +1812,7 @@ function pollRun(runId) {
       if (data.outputs) {
         for (const [stepId, text] of Object.entries(data.outputs)) replaceChannelText(stepId, text);
       }
-      if (TERMINAL.has(data.run.status)) {
+      if (TERMINAL.has(data.run.state)) {
         window.clearInterval(state.pollTimer);
         state.pollTimer = null;
         settleRunUI(data.run);
@@ -1813,7 +1878,7 @@ async function loadRun(runId) {
     appendSynth(data.synthesisOutput);
     ui.copySynth.disabled = false;
   }
-  if (!TERMINAL.has(data.run.status)) followRun(runId);
+  if (!TERMINAL.has(data.run.state)) followRun(runId);
   else settleRunUI(data.run, { silent: true });
 }
 
@@ -2992,7 +3057,7 @@ function bindEvents() {
  * 语言切换要重载页面，也就必须先把现场恢复回来。
  */
 async function restoreActiveRun() {
-  const active = state.runs.find((run) => run.status === 'queued' || run.status === 'running');
+  const active = state.runs.find((run) => run.state === 'QUEUED' || run.state === 'RUNNING' || run.state === 'RETRYING');
   if (!active) return;
   try {
     const data = await api(`/api/runs/${encodeURIComponent(active.id)}`);
@@ -3017,7 +3082,7 @@ async function restoreActiveRun() {
       appendSynth(data.synthesisOutput);
       ui.copySynth.disabled = false;
     }
-    if (!TERMINAL.has(data.run.status)) followRun(active.id);
+    if (!TERMINAL.has(data.run.state)) followRun(active.id);
     else settleRunUI(data.run, { silent: true });
   } catch {
     // 接不回现场也不能当没发生过：这一轮在服务端还跑着，界面上却是一张空舞台，

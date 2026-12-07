@@ -2,6 +2,7 @@ import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
 import { MODES, applyPermission, normalizeMode } from './registry.js';
+import { OUTCOMES, STATES, boardStatusOf, isTerminal } from './status.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -227,6 +228,15 @@ export function parsePlan(text, workers) {
           const instruction = typeof item?.instruction === 'string' ? item.instruction.trim() : '';
           if (!instruction) {
             problems.push(`第 ${index + 1} 项没有任务描述`);
+            continue;
+          }
+          // 分工 schema 里没有依赖字段。模型偶尔会自作主张写 dependsOn，
+          // 旧代码直接忽略，于是「B 依赖 A」被当成并行跑，顺序错了还看不出来；
+          // 若是环，更没人能解释为什么结果不对。这里明确拒绝整份计划，
+          // 让它退化成广播，而不是带着一个假的依赖关系继续。
+          const deps = item?.dependsOn ?? item?.dependencies;
+          if (Array.isArray(deps) ? deps.length > 0 : deps != null && deps !== '') {
+            problems.push(`第 ${index + 1} 项声明了子任务依赖，当前不支持 dependsOn，请直接给出可并行的分工`);
             continue;
           }
           const { harness, problem } = matchWorker(item?.harness, roster);
@@ -668,7 +678,7 @@ export class Orchestrator {
 
     this.#execute(run.id, { harnesses: effective, prompt, mode, rounds: run.rounds, synthesize, synthesizer })
       .catch((error) => {
-        this.store.finishRun(run.id, 'failed', error?.message || '编排失败');
+        this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
       });
 
     return this.store.get(run.id);
@@ -677,21 +687,50 @@ export class Orchestrator {
   cancel(runId) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-    if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return run;
-    this.store.updateRun(runId, { cancelled: true, note: '已请求停止' });
+    // 终态不再接受停止请求。以前判断的是几个小写字符串，漏掉一个就会让
+    // 「已完成」的运行被重新写成「已停止」。
+    if (isTerminal(run.state)) return run;
+    this.store.updateRun(runId, { cancelled: true, note: '已请求停止', reason: 'cancel_requested' });
     for (const controller of this.#controllersFor(runId)) controller.abort();
-    const running = run.steps.some((step) => step.status === 'running' || step.status === 'queued');
+
+    // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
+    // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
+    // abort 处理，由 runner 回报 CANCELLED。
+    const at = nowIso();
+    for (const step of run.steps) {
+      if (step.state !== STATES.PENDING && step.state !== STATES.QUEUED) continue;
+      this.store.updateStep(runId, step.id, {
+        state: STATES.CANCELLED,
+        reason: 'cancelled_by_user',
+        error: '已取消',
+        endedAt: at,
+      });
+      this.board?.markStatus(runId, step.id, 'cancelled');
+    }
+    if (run.synthesis && (run.synthesis.state === STATES.PENDING || run.synthesis.state === STATES.QUEUED)) {
+      this.store.updateSynthesis(runId, {
+        state: STATES.CANCELLED,
+        reason: 'cancelled_by_user',
+        error: '已取消',
+        endedAt: at,
+      });
+      this.board?.markStatus(runId, run.synthesis.id, 'cancelled');
+    }
+
     // 没有控制器还挂着 running 的 step，说明它已经是孤儿（进程重开过、或者
     // 子进程早就没了但状态没回写）。这时不能等它自己收敛 —— 它永远不会收敛。
-    if (!running || !this.#controllersFor(runId).size) {
-      this.store.finishRun(runId, 'cancelled', '已停止');
+    const controllers = this.#controllersFor(runId);
+    if (!controllers.size) {
+      this.store.finishRun(runId, STATES.CANCELLED, '已停止', null);
     }
     return this.store.get(runId);
   }
 
   async #execute(runId, ctx) {
     const { harnesses, prompt, mode, rounds, synthesize, synthesizer } = ctx;
-    this.store.updateRun(runId, { status: 'running', startedAt: nowIso() });
+    // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
+    this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
+    this.store.updateRun(runId, { state: STATES.RUNNING, startedAt: nowIso(), reason: 'started' });
     try {
       try {
         if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
@@ -704,14 +743,37 @@ export class Orchestrator {
 
       const run = this.store.get(runId);
       if (!run) return;
-      if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return;
+      if (isTerminal(run.state)) return;
 
-      const statuses = run.steps.map((step) => step.status);
-      let final = 'done';
-      if (run.cancelled) final = 'cancelled';
-      else if (!statuses.length || statuses.every((status) => status === 'failed' || status === 'cancelled')) final = 'failed';
-      else if (statuses.some((status) => status === 'failed' || status === 'empty' || status === 'cancelled')) final = 'partial';
-      this.store.finishRun(runId, final, run.note || '');
+      // 单个 Agent 的失败不等于整个任务失败：三个人里挂了一个，剩下的交出了
+      // 可用产出，这次运行就是 COMPLETED + partial。只有全员都没拿到东西
+      // （或一个 step 都没跑成）才算 FAILED。
+      //
+      // 主管的「拆解任务」不算交付物：它只产出一份 JSON 分工。如果把它算进
+      // 分母，三个 worker 全挂时竞态记录里还有一个 COMPLETED，整次任务就会
+      // 被误判成「部分完成」——实际上一个字都没交出来。
+      const deliverables = run.steps.filter((step) => step.deliverable !== false);
+      const considered = deliverables.length ? deliverables : run.steps;
+      const states = considered.map((step) => step.state);
+      const bad = (state) => state === STATES.FAILED
+        || state === STATES.TIMED_OUT
+        || state === STATES.CANCELLED;
+      let final = STATES.COMPLETED;
+      let outcome = OUTCOMES.OK;
+      if (run.cancelled) {
+        final = STATES.CANCELLED;
+        outcome = null;
+      } else if (!states.length || states.every(bad)) {
+        // 全员都没跑成时，要再分一层：全部是超时，任务本身就是「超时」；
+        // 只要混入了别的失败原因，就只能笼统地说「失败」。
+        final = states.length && states.every((state) => state === STATES.TIMED_OUT)
+          ? STATES.TIMED_OUT
+          : STATES.FAILED;
+        outcome = null;
+      } else if (states.some(bad)) {
+        outcome = OUTCOMES.PARTIAL;
+      }
+      this.store.finishRun(runId, final, run.note || '', outcome);
     } finally {
       // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
       this.board?.close(runId);
@@ -740,7 +802,16 @@ export class Orchestrator {
     });
   }
 
-  async #runStep(runId, harness, { prompt, role = 'member', round = 1, label = '', isLast = false, hasPeerOutput = true }) {
+  async #runStep(runId, harness, {
+    prompt,
+    role = 'member',
+    round = 1,
+    label = '',
+    isLast = false,
+    hasPeerOutput = true,
+    // 默认这一步真的产出交付物；只有「拆解任务」这类排产步骤会显式关掉。
+    deliverable = true,
+  }) {
     const step = this.store.addStep(runId, {
       harnessId: harness.id,
       name: harness.name,
@@ -748,8 +819,9 @@ export class Orchestrator {
       role,
       round,
       label,
+      deliverable,
     });
-    if (!step) return { harnessId: harness.id, name: harness.name, status: 'failed', output: '', error: '状态丢失' };
+    if (!step) return { harnessId: harness.id, name: harness.name, state: STATES.FAILED, output: '', error: '状态丢失' };
 
     // 先登记再执行：晚启动的 Agent 也能在黑板里看到先到者的文件。
     this.board?.declare(runId, step);
@@ -765,16 +837,27 @@ export class Orchestrator {
     // 如果先占全局槽位再排同一个 Harness 的队，一个 Harness 的积压任务
     // 会把所有全局槽位占住，别的 Harness 即使闲着也进不来。
     const lane = this.#laneFor(harness.id);
+    // 「排队」有两种：等同一 Harness 的闸门，和等全局并发槽。分开记下来，
+    // 界面才能说清「它在等谁」——两者都显示成「排队」时，用户没法判断是不是卡死。
+    this.store.updateStep(runId, step.id, { state: STATES.QUEUED, waitingOn: 'lane' });
     await lane.acquire();
+    this.store.updateStep(runId, step.id, { waitingOn: 'slot' });
     await this.sem.acquire();
     try {
       const run = this.store.get(runId);
-      if (!run || run.cancelled) {
-        this.store.updateStep(runId, step.id, { status: 'cancelled', reason: 'cancelled', endedAt: nowIso(), error: '已取消' });
-        return { ...step, status: 'cancelled', reason: 'cancelled', output: step.output || '', error: '已取消' };
+      // 取消可能发生在排队期间：那时 step 已经被 cancel() 收成 CANCELLED，
+      // 这里必须直接返回。只看 run.cancelled 不够——终态是不能被重新点亮的。
+      if (!run || run.cancelled || step.state === STATES.CANCELLED) {
+        this.store.updateStep(runId, step.id, {
+          state: STATES.CANCELLED,
+          reason: 'cancelled_by_user',
+          endedAt: nowIso(),
+          error: '已取消',
+        });
+        return { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: step.output || '', error: '已取消' };
       }
 
-      this.store.updateStep(runId, step.id, { status: 'running', startedAt: nowIso() });
+      this.store.updateStep(runId, step.id, { state: STATES.RUNNING, startedAt: nowIso() });
       this.board?.markStatus(runId, step.id, 'running');
       const timeoutMs = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
       const subject = this.#effectiveHarness(harness, run);
@@ -795,9 +878,9 @@ export class Orchestrator {
           this.board?.append(runId, step.id, text, stream);
         },
       });
-      this.board?.markStatus(runId, step.id, result.status);
+      this.board?.markStatus(runId, step.id, boardStatusOf(result.state, result.reason));
       this.store.updateStep(runId, step.id, {
-        status: result.status,
+        state: result.state,
         exitCode: result.exitCode,
         error: result.error,
         // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
@@ -824,7 +907,7 @@ export class Orchestrator {
   async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null) {
     // 只认状态为 ok 的产出：失败或空的条目就算带了文字也不要，
     // 那是报错信息而不是答案。
-    const usable = results.filter((item) => item.status === 'ok' && item.output && item.output.trim());
+    const usable = results.filter((item) => item.state === STATES.COMPLETED && item.output && item.output.trim());
     if (!usable.length) {
       this.store.updateRun(runId, { note: '没有可汇总的有效产出' });
       return null;
@@ -855,23 +938,37 @@ export class Orchestrator {
     for (const [index, author] of candidates.slice(0, MAX_SYNTH_ATTEMPTS).entries()) {
       last = await this.#attemptSynthesis({ runId, author, usable, task, attempt: index + 1 });
       // 用户点了停止就别再换人重试了，那不是故障。
-      if (last?.status === 'cancelled') break;
-      if (last?.status === 'ok') {
+      if (last?.state === STATES.CANCELLED) break;
+      if (last?.state === STATES.COMPLETED) {
         if (failures) this.store.updateRun(runId, { note: priorNote });
         break;
       }
       failures += 1;
       if (index + 1 < Math.min(candidates.length, MAX_SYNTH_ATTEMPTS)) {
+        const next = candidates[index + 1];
+        // 换人重试是一个真实的状态：RUNNING → RETRYING → RUNNING。
+        // 这段时间里没有任何进程在跑，如果还标着 RUNNING，界面会显示「输出中」
+        // 却一个字都不动。retry 快照同时记下「从谁换到谁」。
         this.store.updateRun(runId, {
+          state: STATES.RETRYING,
+          reason: 'synthesis_retry',
+          retry: {
+            attempt: index + 1,
+            from: author.name,
+            fromId: author.id,
+            to: next.name,
+            toId: next.id,
+            reason: last?.reason || '',
+          },
           note: `第 ${index + 1} 个汇总者没给出内容（${last?.error || '没有输出'}），正在换人重试`,
         });
       }
     }
 
     if (!last) return null;
-    if (last.status === 'cancelled') {
+    if (last.state === STATES.CANCELLED) {
       this.store.updateRun(runId, { note: '汇总已取消' });
-    } else if (last.status !== 'ok') {
+    } else if (last.state !== STATES.COMPLETED) {
       const tried = failures > 1 ? `（试了 ${failures} 个 Harness）` : '';
       this.store.updateRun(runId, { note: `汇总失败：${last.error || '没有输出'}${tried}` });
     }
@@ -901,12 +998,17 @@ export class Orchestrator {
     try {
       const run = this.store.get(runId);
       if (!run || run.cancelled) {
-        this.store.updateSynthesis(runId, { status: 'cancelled', reason: 'cancelled', error: '已取消', endedAt: nowIso() });
+        this.store.updateSynthesis(runId, { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消', endedAt: nowIso() });
         // 黑板条目也要收尾，否则它会永远停在「尚未开始」。
         this.board?.markStatus(runId, synthesis.id, 'cancelled');
-        return { status: 'cancelled', reason: 'cancelled', error: '已取消' };
+        return { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消' };
       }
-      this.store.updateSynthesis(runId, { status: 'running', startedAt: nowIso() });
+      // 之前为了换人把 run 标成了 RETRYING；新一趟真的开跑了要回到 RUNNING，
+      // 否则运行会一直显示「正在重试」直到结束。
+      if (run.state === STATES.RETRYING) {
+        this.store.updateRun(runId, { state: STATES.RUNNING, reason: 'synthesis_started' });
+      }
+      this.store.updateSynthesis(runId, { state: STATES.RUNNING, startedAt: nowIso() });
       this.board?.markStatus(runId, synthesis.id, 'running');
       const result = await this.execute({
         harness: this.#effectiveHarness(author, run),
@@ -922,9 +1024,9 @@ export class Orchestrator {
           this.board?.append(runId, synthesis.id, text, stream);
         },
       });
-      this.board?.markStatus(runId, synthesis.id, result.status);
+      this.board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
       this.store.updateSynthesis(runId, {
-        status: result.status,
+        state: result.state,
         exitCode: result.exitCode,
         error: result.error,
         // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
@@ -963,7 +1065,7 @@ export class Orchestrator {
       if (result.output && String(result.output).trim()) {
         previous = result.output;
         previousName = harness.name;
-      } else if (result.status === 'failed' || result.status === 'empty') {
+      } else if (isTerminal(result.state) && result.state !== STATES.COMPLETED) {
         this.store.updateRun(runId, { note: `${harness.name} 没有产出，接力在这里停下` });
         return;
       }
@@ -1006,7 +1108,7 @@ export class Orchestrator {
       // 「有人超时/空输出」会直接让 complete 为 false——以前分母只算有输出
       // 的人，缺席者反而让剩下的人更容易凑成「全员同意」。
       const complete = results.every((item) => (
-        item.status === 'ok' && String(item.output || '').trim()
+        item.state === STATES.COMPLETED && String(item.output || '').trim()
       ));
       const unanimous = complete && results.every((item) => roundtableVerdict(item.output) === 'CONSENSUS');
       if (round < rounds && unanimous) {
@@ -1028,6 +1130,9 @@ export class Orchestrator {
       prompt: leadPlanPrompt(prompt, workers),
       role: 'lead',
       label: '拆解任务',
+      // 排产不是交付物：它只产出一份 JSON。判断整次任务有没有结果时要排除，
+      // 否则主管成功、worker 全挂也会被算成「部分完成」。
+      deliverable: false,
     });
     const parsed = parsePlan(plan.output, workers);
 
@@ -1075,9 +1180,9 @@ export class Orchestrator {
       // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
       // 拆解真的交出来了，主管就有资格汇总；拆解失败时（上面那条退化分支）不算。
       const spoken = new Set(results
-        .filter((item) => item.status === 'ok' && String(item.output || '').trim())
+        .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
         .map((item) => item.harnessId));
-      if (plan.status === 'ok' && String(plan.output || '').trim()) spoken.add(lead.id);
+      if (plan.state === STATES.COMPLETED && String(plan.output || '').trim()) spoken.add(lead.id);
       await this.#runSynthesis(runId, lead, results, prompt, harnesses, spoken);
     }
   }

@@ -12,8 +12,19 @@ import {
   redact,
 } from './util.js';
 import { summarizeTitle } from './title.js';
+import {
+  OUTCOMES,
+  STATES,
+  canTransition,
+  isActive,
+  isTerminal,
+  normalizeState,
+} from './status.js';
 
 const MAX_RUNS = 40;
+// 状态事件是给界面看「刚才发生了什么」的，不是完整审计日志：一次运行刷出
+// 上千条排队/出队事件既没人读，也会把会话文件撑大。留最近 200 条足够回溯。
+const MAX_EVENTS = 200;
 
 /** 允许 0：0 是「没指定」，不能当成 10 秒的下限。 */
 function safeTimeout(value) {
@@ -39,7 +50,23 @@ function pidAlive(pid) {
 }
 const SESSIONS_FILE = path.join(HOME_DATA_DIR, 'sessions.json');
 
-const RUN_STATUSES = new Set(['queued', 'running', 'done', 'partial', 'failed', 'cancelled']);
+function publicEvent(event) {
+  if (!event || typeof event !== 'object') return null;
+  return {
+    seq: Number(event.seq) || 0,
+    at: typeof event.at === 'string' ? event.at : '',
+    kind: typeof event.kind === 'string' ? event.kind : 'run',
+    id: typeof event.id === 'string' ? event.id : '',
+    name: typeof event.name === 'string' ? event.name : '',
+    harnessId: typeof event.harnessId === 'string' ? event.harnessId : '',
+    from: typeof event.from === 'string' ? event.from : null,
+    state: typeof event.state === 'string' ? event.state : '',
+    reason: typeof event.reason === 'string' ? event.reason : '',
+    // 被状态机拒绝的回退：只应出现在排查里，正常流程不该有。
+    rejected: event.rejected === true,
+    attempted: typeof event.attempted === 'string' ? event.attempted : '',
+  };
+}
 
 function publicStep(step) {
   if (!step) return null;
@@ -54,7 +81,16 @@ function publicStep(step) {
     // 分不出谁先谁后，排查时也没有序号可对。
     attempt: Number(step.attempt) || 1,
     label: step.label,
-    status: step.status,
+    // false 表示这一步是排产（主管的拆解），不是交付物。界面可以照常显示，
+    // 但「这次任务有没有结果」不能把它算进分母。
+    deliverable: step.deliverable !== false,
+    // 统一状态。前端只认这一个字段，不再猜 ok / empty / failed 的差别。
+    state: step.state,
+    // 最后一次状态变化的时间。界面上的「最后更新」读它，不读输出流的写入时间。
+    stateAt: step.stateAt || null,
+    // 排队时在等什么：lane=同一 Harness 的闸门，slot=全局并发槽。
+    // 这不是新状态，只是把「排队」拆开说清楚，避免用户以为卡死了。
+    waitingOn: step.waitingOn || null,
     startedAt: step.startedAt,
     endedAt: step.endedAt,
     durationMs: step.durationMs,
@@ -80,7 +116,9 @@ export function publicRun(run) {
     mode: run.mode,
     cwd: run.cwd,
     harnessIds: [...run.harnessIds],
-    status: run.status,
+    state: run.state,
+    // 只有跑完（COMPLETED）才有意义：ok 还是 partial。失败原因另见 failures。
+    outcome: run.outcome || null,
     note: run.note,
     cancelled: Boolean(run.cancelled),
     rounds: run.rounds,
@@ -90,10 +128,20 @@ export function publicRun(run) {
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
+    // 最后一次状态变化。界面用它回答「这条记录是什么时候停下来的」。
+    updatedAt: run.updatedAt || run.createdAt,
     // 这次运行当时用的是哪一档权限、带了哪些环境变量名。审计用：HTTP/CLI
     // 客户端读到的就是当时的事实；值从不落盘，所以这里也不会有任何密钥。
     permission: run.permission || null,
     envPolicy: run.envPolicy || {},
+    // 单个 Agent 的失败与整个任务失败是两件事：前者收进 failures，
+    // 后者由 state=FAILED 表达。前端不该再把所有 step 失败都算成任务失败。
+    failures: (run.failures || []).map((item) => ({ ...item })),
+    // 只带最近 24 条：够界面画出「谁失败了、换谁重试」，又不至于每次快照重传全程。
+    events: (run.events || []).slice(-24).map(publicEvent).filter(Boolean),
+    // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
+    // 让人能解释「为什么最终答案是另一个 Harness 给的」。
+    retry: run.retry ? { ...run.retry } : null,
     steps: run.steps.map(publicStep),
     synthesis: publicStep(run.synthesis),
   };
@@ -132,6 +180,54 @@ export class Store {
     this.persistTimer.unref?.();
   }
 
+  /** 事件是状态机的副产品：任何一次真实变化都必须留下一条，前端才有得解释。 */
+  #pushEvent(run, event) {
+    const item = { ...event, seq: ++run.seq };
+    run.events.push(item);
+    if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
+    this.bus.emit(run.id, { t: 'state', event: publicEvent(item) });
+    return item;
+  }
+
+  /**
+   * 状态变化的唯一入口。
+   *
+   * 所有 updateRun/updateStep/updateSynthesis/finishRun 都从这里过，才能保证
+   * 「变化必有事件」和「终态不回退」不是靠调用方自觉。回退请求不会抛异常：
+   * 一次编排正跑到一半，为了一条非法状态把整轮打断更糟。这里拒绝、记账、
+   * 继续用旧状态，事件里带 rejected 标记，自查时能看见。
+   */
+  #record(run, kind, entity, next, meta = {}) {
+    const from = entity.state || null;
+    const at = meta.at || nowIso();
+    const base = {
+      kind,
+      id: entity.id || '',
+      name: entity.name || '',
+      harnessId: entity.harnessId || '',
+      from,
+      at,
+      reason: meta.reason || '',
+    };
+    if (from === next) return false;
+    if (!canTransition(from, next)) {
+      this.#pushEvent(run, {
+        ...base,
+        state: from,
+        attempted: next,
+        rejected: true,
+        reason: 'state_regression',
+      });
+      return false;
+    }
+    entity.state = next;
+    entity.stateAt = at;
+    if (kind !== 'run' && (next === STATES.RUNNING || isTerminal(next))) entity.waitingOn = null;
+    run.updatedAt = at;
+    this.#pushEvent(run, { ...base, state: next });
+    return true;
+  }
+
   persist() {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
@@ -161,7 +257,10 @@ export class Store {
       mode: input.mode,
       cwd: input.cwd,
       harnessIds: [...input.harnessIds],
-      status: 'queued',
+      // 统一状态：创建即 PENDING，交给调度器时转 QUEUED。
+      state: STATES.PENDING,
+      // 只有 COMPLETED 才写 outcome；其余终态由 state 本身说明问题。
+      outcome: null,
       note: '',
       cancelled: false,
       rounds: normalizeRounds(input.rounds),
@@ -171,6 +270,7 @@ export class Store {
       timeoutMs: safeTimeout(input.timeoutMs),
       timeoutExplicit: input.timeoutExplicit === true && safeTimeout(input.timeoutMs) > 0,
       createdAt: nowIso(),
+      updatedAt: null,
       startedAt: null,
       endedAt: null,
       // 谁在跑这次运行。桌面端、CLI、MCP 共用同一个 sessions.json，
@@ -180,10 +280,24 @@ export class Store {
       permission: sanitizePermission(input.permission),
       // 每个 Harness 实际带进子进程的变量名（不含值）。
       envPolicy: sanitizeEnvPolicy(input.envPolicy),
+      // 状态事件与失败清单：前端据此回答「刚才谁失败了、换了谁」。
+      events: [],
+      seq: 0,
+      failures: [],
+      retry: null,
       steps: [],
       synthesis: null,
     };
+    run.updatedAt = run.createdAt;
     this.runs.set(run.id, run);
+    this.#pushEvent(run, {
+      kind: 'run',
+      id: run.id,
+      from: null,
+      state: STATES.PENDING,
+      reason: 'created',
+      at: run.createdAt,
+    });
     this.#emit(run.id, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run;
@@ -205,33 +319,53 @@ export class Store {
    * 会让一条只读命令（icolink list）把隔壁正跑着的运行写成「失败」。所以要问一句
    * ownerPid 还活着没有：隔壁进程还在，就不是孤儿，一个字节都不许动。
    */
+  /**
+   * 把单个 Agent 的失败收集成清单。
+   *
+   * 「某个 Harness 失败」和「整个任务失败」是两件事：广播里三个人有一个挂了，
+   * 任务仍然是跑完了，只是 outcome=partial。清单让前端能指着说「是它」，
+   * 而不必从一整片红色里猜。
+   */
+  #collectFailures(run) {
+    run.failures = collectFailures(run);
+    return run.failures;
+  }
+
   adoptOrphanRuns(note = '上次退出时没有收尾') {
     const adopted = [];
     const now = Date.now();
     for (const run of this.runs.values()) {
-      if (run.status !== 'queued' && run.status !== 'running') continue;
+      if (!isActive(run.state)) continue;
       const age = now - Date.parse(run.createdAt || '');
       const stale = !Number.isFinite(age) || age > ORPHAN_MAX_AGE_MS;
       if (!stale && run.ownerPid && pidAlive(run.ownerPid)) continue;
       // 用户点过停止的运行，落盘时可能还是 running（子进程没在关窗窗口内退出）。
       // 按 failed 收掉会和「我明明按了停止」对不上，所以保留 cancelled 语义。
-      const finalStatus = run.cancelled ? 'cancelled' : 'failed';
+      const finalState = run.cancelled ? STATES.CANCELLED : STATES.FAILED;
       const reason = run.cancelled ? '已停止' : note;
+      const endedAt = nowIso();
       for (const step of run.steps) {
-        if (step.status === 'running' || step.status === 'queued') {
-          step.status = step.cancelled || run.cancelled ? 'cancelled' : 'failed';
-          step.error = reason;
-          step.endedAt = step.endedAt || nowIso();
-        }
+        if (!isActive(step.state)) continue;
+        this.#record(run, 'step', step, step.cancelled || run.cancelled ? STATES.CANCELLED : STATES.FAILED, {
+          reason: 'orphan',
+          at: endedAt,
+        });
+        step.error = reason;
+        step.endedAt = step.endedAt || endedAt;
       }
-      if (run.synthesis && (run.synthesis.status === 'running' || run.synthesis.status === 'queued')) {
-        run.synthesis.status = finalStatus === 'cancelled' ? 'cancelled' : 'failed';
+      if (run.synthesis && isActive(run.synthesis.state)) {
+        this.#record(run, 'synthesis', run.synthesis, finalState === STATES.CANCELLED ? STATES.CANCELLED : STATES.FAILED, {
+          reason: 'orphan',
+          at: endedAt,
+        });
         run.synthesis.error = reason;
-        run.synthesis.endedAt = run.synthesis.endedAt || nowIso();
+        run.synthesis.endedAt = run.synthesis.endedAt || endedAt;
       }
-      run.status = finalStatus;
-      run.endedAt = run.endedAt || nowIso();
+      this.#record(run, 'run', run, finalState, { reason: 'orphan', at: endedAt });
+      run.outcome = finalState === STATES.COMPLETED ? OUTCOMES.OK : null;
+      run.endedAt = run.endedAt || endedAt;
       run.note = reason.slice(0, 400);
+      this.#collectFailures(run);
       adopted.push(run.id);
     }
     if (adopted.length) this.persist();
@@ -245,8 +379,10 @@ export class Store {
       .map((run) => ({
         id: run.id,
         mode: run.mode,
-        status: run.status,
+        state: run.state,
+        outcome: run.outcome || null,
         createdAt: run.createdAt,
+        updatedAt: run.updatedAt || run.createdAt,
         endedAt: run.endedAt,
         prompt: run.prompt.slice(0, 120),
         title: summarizeTitle(run.prompt),
@@ -258,11 +394,15 @@ export class Store {
   updateRun(runId, patch) {
     const run = this.runs.get(runId);
     if (!run) return null;
-    if (patch.status && RUN_STATUSES.has(patch.status)) run.status = patch.status;
+    if (patch.state) this.#record(run, 'run', run, normalizeState(patch.state, run.state), {
+      reason: patch.reason || '',
+    });
+    if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
     if (patch.note !== undefined) run.note = String(patch.note).slice(0, 400);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
+    if (patch.retry !== undefined) run.retry = patch.retry ? { ...patch.retry } : null;
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run;
@@ -279,7 +419,12 @@ export class Store {
       role: data.role || 'member',
       round: clampInt(data.round, 1, MAX_ROUNDS, 1),
       label: data.label || '',
-      status: 'queued',
+      deliverable: data.deliverable !== false,
+      // PENDING 的窗口很短：编排层拿到 step 后立刻转 QUEUED 去排队。
+      // 它仍然值得存在——「已登记但还没进队列」和「在队列里等」是两件事。
+      state: STATES.PENDING,
+      stateAt: nowIso(),
+      waitingOn: null,
       startedAt: null,
       endedAt: null,
       durationMs: null,
@@ -292,6 +437,16 @@ export class Store {
       output: '',
     };
     run.steps.push(step);
+    this.#pushEvent(run, {
+      kind: 'step',
+      id: step.id,
+      name: step.name,
+      harnessId: step.harnessId,
+      from: null,
+      state: STATES.PENDING,
+      reason: 'created',
+      at: step.stateAt,
+    });
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return step;
@@ -302,8 +457,14 @@ export class Store {
     if (!run) return null;
     const step = run.steps.find((item) => item.id === stepId);
     if (!step) return null;
+    if (patch.state) {
+      this.#record(run, 'step', step, normalizeState(patch.state, step.state), {
+        reason: patch.reason || '',
+      });
+    }
+    if (patch.waitingOn !== undefined) step.waitingOn = patch.waitingOn || null;
     const allowed = [
-      'status', 'startedAt', 'endedAt', 'durationMs', 'exitCode',
+      'startedAt', 'endedAt', 'durationMs', 'exitCode',
       'error', 'reason', 'truncated', 'stdinMode', 'output', 'label', 'round',
     ];
     for (const key of allowed) {
@@ -344,7 +505,9 @@ export class Store {
       attempt: Number(data.attempt) || 1,
       round: 1,
       label: '汇总',
-      status: 'queued',
+      state: STATES.PENDING,
+      stateAt: nowIso(),
+      waitingOn: null,
       startedAt: null,
       endedAt: null,
       durationMs: null,
@@ -356,6 +519,16 @@ export class Store {
       stdinMode: false,
       output: '',
     };
+    this.#pushEvent(run, {
+      kind: 'synthesis',
+      id: run.synthesis.id,
+      name: run.synthesis.name,
+      harnessId: run.synthesis.harnessId,
+      from: null,
+      state: STATES.PENDING,
+      reason: 'created',
+      at: run.synthesis.stateAt,
+    });
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run.synthesis;
@@ -381,7 +554,13 @@ export class Store {
   updateSynthesis(runId, patch) {
     const run = this.runs.get(runId);
     if (!run || !run.synthesis) return null;
-    for (const key of ['status', 'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode']) {
+    if (patch.state) {
+      this.#record(run, 'synthesis', run.synthesis, normalizeState(patch.state, run.synthesis.state), {
+        reason: patch.reason || '',
+      });
+    }
+    if (patch.waitingOn !== undefined) run.synthesis.waitingOn = patch.waitingOn || null;
+    for (const key of ['startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode']) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
@@ -389,12 +568,22 @@ export class Store {
     return run.synthesis;
   }
 
-  finishRun(runId, status, note = '') {
+  /**
+   * 收尾一次运行。
+   *
+   * state 是统一状态，outcome 只在 COMPLETED 时有意义（ok / partial）。
+   * 重复收尾是允许的：取消请求和编排层的 finally 都可能走到这里，第二次
+   * 只补时间与说明，不再产生一条同状态事件。
+   */
+  finishRun(runId, state, note = '', outcome = null) {
     const run = this.runs.get(runId);
     if (!run) return null;
-    run.status = RUN_STATUSES.has(status) ? status : 'failed';
+    const next = normalizeState(state, STATES.FAILED);
+    this.#record(run, 'run', run, next, { reason: outcome || '' });
+    run.outcome = next === STATES.COMPLETED ? (outcome || OUTCOMES.OK) : null;
     run.endedAt = nowIso();
     if (note) run.note = String(note).slice(0, 400);
+    this.#collectFailures(run);
     this.#emit(runId, { t: 'end', run: publicRun(run) });
     this.persist();
     return run;
@@ -406,13 +595,60 @@ export class Store {
   }
 }
 
+/** 失败清单：单个 Agent 的失败，不是整次任务失败。 */
+function collectFailures(run) {
+  const list = [];
+  for (const step of run.steps || []) {
+    // 排产步骤失败不是「某个交付者失败」。它的后果是退化成广播，已经写在
+    // note 里；混进失败清单会让「三个 worker 都成功」的运行看起来有故障。
+    if (step.deliverable === false) continue;
+    if (!isTerminal(step.state) || step.state === STATES.COMPLETED) continue;
+    list.push({
+      stepId: step.id,
+      harnessId: step.harnessId,
+      name: step.name,
+      role: step.role,
+      state: step.state,
+      reason: step.reason || '',
+      error: step.error || '',
+    });
+  }
+  const synthesis = run.synthesis;
+  if (synthesis && isTerminal(synthesis.state) && synthesis.state !== STATES.COMPLETED) {
+    list.push({
+      stepId: synthesis.id,
+      harnessId: synthesis.harnessId,
+      name: synthesis.name,
+      role: 'synthesis',
+      state: synthesis.state,
+      reason: synthesis.reason || '',
+      error: synthesis.error || '',
+      synthesis: true,
+    });
+  }
+  return list.slice(0, 24);
+}
+
 /** 磁盘上的内容可能被手工改过，逐字段重建，避免原型污染或超大对象。 */
 function sanitizeStoredRun(item) {
   if (!item || typeof item !== 'object') return null;
   if (typeof item.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(item.id)) return null;
   const steps = Array.isArray(item.steps) ? item.steps.slice(0, 24).map(sanitizeStoredStep).filter(Boolean) : [];
   const synthesis = sanitizeStoredStep(item.synthesis);
-  return {
+  // 旧记录只有小写 status。done/partial 都归 COMPLETED，差别落在 outcome 上——
+  // 状态只有一套，前端不必再为「partial 算不算完成」写一次判断。
+  const legacy = typeof item.status === 'string' ? item.status : '';
+  const state = normalizeState(item.state || legacy, STATES.FAILED);
+  const outcome = state !== STATES.COMPLETED
+    ? null
+    : (item.outcome === OUTCOMES.PARTIAL || (!item.outcome && legacy === 'partial')
+      ? OUTCOMES.PARTIAL
+      : OUTCOMES.OK);
+  const events = Array.isArray(item.events)
+    ? item.events.slice(-MAX_EVENTS).map(publicEvent).filter(Boolean)
+    : [];
+  const createdAt = typeof item.createdAt === 'string' ? item.createdAt : nowIso();
+  const run = {
     id: item.id,
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? item.mode.slice(0, 20) : 'broadcast',
@@ -420,7 +656,8 @@ function sanitizeStoredRun(item) {
     harnessIds: Array.isArray(item.harnessIds)
       ? item.harnessIds.filter((id) => typeof id === 'string').slice(0, 12)
       : [],
-    status: RUN_STATUSES.has(item.status) ? item.status : 'failed',
+    state,
+    outcome,
     note: typeof item.note === 'string' ? item.note.slice(0, 400) : '',
     cancelled: Boolean(item.cancelled),
     rounds: normalizeRounds(item.rounds),
@@ -429,15 +666,38 @@ function sanitizeStoredRun(item) {
     timeoutMs: safeTimeout(item.timeoutMs),
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
-    createdAt: typeof item.createdAt === 'string' ? item.createdAt : nowIso(),
+    createdAt,
+    updatedAt: typeof item.updatedAt === 'string'
+      ? item.updatedAt
+      : (events[events.length - 1]?.at || createdAt),
     startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
     endedAt: typeof item.endedAt === 'string' ? item.endedAt : null,
     // 老会话没有授权快照。null 表示「当时没有记录」，不等于「用的是默认权限」——
     // 不能在读取时补一个 workspace，那会把「未知」伪装成「已确认」。
     permission: sanitizePermission(item.permission),
     envPolicy: sanitizeEnvPolicy(item.envPolicy),
+    events,
+    seq: clampInt(item.seq, 0, Number.MAX_SAFE_INTEGER, events.length),
+    failures: [],
+    retry: sanitizeRetry(item.retry),
     steps,
     synthesis,
+  };
+  run.failures = collectFailures(run);
+  return run;
+}
+
+/** 重试上下文只保留能解释「换了谁」的字段，不接受任意对象。 */
+function sanitizeRetry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = (value) => (typeof value === 'string' ? value.slice(0, 60) : '');
+  return {
+    attempt: clampInt(raw.attempt, 1, 16, 1),
+    from: text(raw.from),
+    fromId: text(raw.fromId),
+    to: text(raw.to),
+    toId: text(raw.toId),
+    reason: text(raw.reason),
   };
 }
 
@@ -475,6 +735,13 @@ function sanitizeEnvPolicy(raw) {
 function sanitizeStoredStep(step) {
   if (!step || typeof step !== 'object') return null;
   if (typeof step.id !== 'string') return null;
+  const legacy = typeof step.status === 'string' ? step.status : '';
+  const state = normalizeState(step.state || legacy, STATES.FAILED);
+  // 旧记录里 empty 是独立状态。它本质是「失败 + 没有输出」，原因补回去，
+  // 黑板和界面才能继续把它说成「无输出」而不是笼统的失败。
+  const reason = typeof step.reason === 'string' && step.reason
+    ? step.reason.slice(0, 40)
+    : (legacy === 'empty' ? 'empty_output' : '');
   return {
     id: step.id.slice(0, 40),
     harnessId: typeof step.harnessId === 'string' ? step.harnessId.slice(0, 40) : '',
@@ -484,16 +751,19 @@ function sanitizeStoredStep(step) {
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: typeof step.label === 'string' ? step.label.slice(0, 60) : '',
-    status: ['queued', 'running', 'ok', 'empty', 'failed', 'cancelled'].includes(step.status)
-      ? step.status
-      : 'failed',
+    // 老记录没有这个字段。拆解步骤在旧数据里无法识别，只能按交付物读；
+    // 它们都是已结束的运行，不会再参与一次收尾判定。
+    deliverable: step.deliverable !== false,
+    state,
+    stateAt: typeof step.stateAt === 'string' ? step.stateAt : null,
+    waitingOn: step.waitingOn === 'lane' || step.waitingOn === 'slot' ? step.waitingOn : null,
     startedAt: typeof step.startedAt === 'string' ? step.startedAt : null,
     endedAt: typeof step.endedAt === 'string' ? step.endedAt : null,
     durationMs: Number.isFinite(Number(step.durationMs)) ? Number(step.durationMs) : null,
     exitCode: Number.isFinite(Number(step.exitCode)) ? Number(step.exitCode) : null,
     error: typeof step.error === 'string' ? step.error.slice(0, 300) : '',
     // 老会话没有这个字段：读成空串，绝不按「成功」补默认值。
-    reason: typeof step.reason === 'string' ? step.reason.slice(0, 40) : '',
+    reason,
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',

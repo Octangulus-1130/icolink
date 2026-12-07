@@ -106,6 +106,9 @@
       <div class="titles">
         <h1 id="run-title" data-i18n="新会话">新会话</h1>
         <p id="run-subtitle" data-i18n="选择 Harness，写下一条指令。">选择 Harness，写下一条指令。</p>
+        <!-- 只报事实：谁在跑、谁在等、第几轮、最后更新时间。没有可靠的进度
+             数据，所以这里不放百分比——一个猜出来的 60% 比一句「执行中 2」更误导。 -->
+        <p id="run-progress" class="run-progress" hidden></p>
       </div>
       <div class="toolbar-actions">
         <button class="btn btn-quiet" id="board-btn" hidden>

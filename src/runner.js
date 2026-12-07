@@ -4,6 +4,7 @@ import path from 'node:path';
 import { HOME_DATA_DIR, StreamRedactor } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
+import { STATES } from './status.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -545,10 +546,10 @@ export function executeHarness({
     };
 
     /**
-     * 唯一出口。除了 status 再给一个结构化的 reason：调用方不该靠 error
+     * 唯一出口。除了 state 再给一个结构化的 reason：调用方不该靠 error
      * 文案去分辨「超时」和「退出码非零」——那是给人看的字符串，措辞随时会改。
      */
-    const finish = (status, exitCode, error, reason = '') => {
+    const finish = (state, exitCode, error, reason = '') => {
       if (settled) return;
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
@@ -568,7 +569,7 @@ export function executeHarness({
         }
       }
       resolve({
-        status,
+        state,
         exitCode: typeof exitCode === 'number' ? exitCode : null,
         reason,
         output: output.slice(0, MAX_OUTPUT_CHARS),
@@ -596,7 +597,8 @@ export function executeHarness({
       killTimer = setTimeout(() => {
         const detail = killFailure ? `；终止命令报告：${killFailure}` : '';
         finish(
-          'failed',
+          // 超时引发的终止失败仍然算超时；只是「取消后杀不掉」才归失败。
+          timedOut ? STATES.TIMED_OUT : STATES.FAILED,
           null,
           `已请求终止（${why}），但进程 ${graceMs / 1000} 秒内没有退出，`
             + `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
@@ -608,7 +610,7 @@ export function executeHarness({
     const onAbort = () => {
       // 还没 spawn 就被取消：没有进程要收，直接收敛，不必等兜底计时器。
       if (!child) {
-        finish('cancelled', null, '已取消', 'cancelled');
+        finish(STATES.CANCELLED, null, '已取消', 'cancelled');
         return;
       }
       terminate('用户取消');
@@ -619,7 +621,7 @@ export function executeHarness({
       invocation = buildInvocation(harness, prompt);
     } catch (error) {
       // 参数被判为不安全；收敛成一次失败的 step，不要让异常打断整个编排。
-      finish('failed', null, `调用参数不合法：${error.message}`, 'invalid_invocation');
+      finish(STATES.FAILED, null, `调用参数不合法：${error.message}`, 'invalid_invocation');
       return;
     }
 
@@ -640,7 +642,7 @@ export function executeHarness({
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (error) {
-      finish('failed', null, `无法启动进程：${error.message}`, 'spawn_error');
+      finish(STATES.FAILED, null, `无法启动进程：${error.message}`, 'spawn_error');
       return;
     }
 
@@ -684,10 +686,10 @@ export function executeHarness({
 
     child.on('error', (error) => {
       if (error && error.code === 'ENOENT') {
-        finish('failed', null, `找不到命令：${invocation.command}`, 'command_not_found');
+        finish(STATES.FAILED, null, `找不到命令：${invocation.command}`, 'command_not_found');
         return;
       }
-      finish('failed', null, `进程错误：${error.message}`, 'process_error');
+      finish(STATES.FAILED, null, `进程错误：${error.message}`, 'process_error');
     });
 
     child.on('close', (code, signalName) => {
@@ -697,15 +699,15 @@ export function executeHarness({
       // 不先冲掉，output 在这一刻还是空的，会被下面的判断误判成「没有输出」。
       flushRest();
       if (signal?.aborted) {
-        finish('cancelled', code, '已取消', 'cancelled');
+        finish(STATES.CANCELLED, code, '已取消', 'cancelled');
         return;
       }
       if (outputLimitKind) {
         if (outputLimitKind === 'raw') {
           const mb = Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024);
-          finish('failed', code, `原始输出超过 ${mb} MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树`, 'output_limit_raw');
+          finish(STATES.FAILED, code, `原始输出超过 ${mb} MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树`, 'output_limit_raw');
         } else {
-          finish('failed', code, '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止', 'output_limit_chars');
+          finish(STATES.FAILED, code, '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止', 'output_limit_chars');
         }
         return;
       }
@@ -713,7 +715,7 @@ export function executeHarness({
         const silent = Math.round((Date.now() - lastDataAt) / 1000);
         if (timeoutKind === 'hard') {
           const minutes = Math.round(hardLimitMs / 60_000);
-          finish('failed', code, output.trim()
+          finish(STATES.TIMED_OUT, code, output.trim()
             ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
             : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_hard');
           return;
@@ -721,7 +723,7 @@ export function executeHarness({
         const seconds = Math.round(idleLimitMs / 1000);
         // 空输出和「说了一半」不是一回事：前者多半卡在模型或网络上，
         // 后者往往是这一步真的需要更长时间。只写「超时」会让两种都无从下手。
-        finish('failed', code, output.trim()
+        finish(STATES.TIMED_OUT, code, output.trim()
           ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
           : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_idle');
         return;
@@ -729,28 +731,28 @@ export function executeHarness({
       // 被信号杀死时 code 是 null。写成「进程退出码 null」既不是我们发起的
       // 取消，也不是普通非零退出，而是崩溃或被系统清理，得单独说清楚。
       if (code === null && signalName) {
-        finish('failed', null, `进程被信号 ${signalName} 终止（不是 icolink 主动取消，可能是崩溃或被系统清理）`, 'crashed');
+        finish(STATES.FAILED, null, `进程被信号 ${signalName} 终止（不是 icolink 主动取消，可能是崩溃或被系统清理）`, 'crashed');
         return;
       }
       if (code !== 0) {
-        finish('failed', code, `进程退出码 ${code}`, 'exit_code');
+        finish(STATES.FAILED, code, `进程退出码 ${code}`, 'exit_code');
         return;
       }
       // 未登录、缺凭据、模型没配好时，不少 CLI 照样以 0 退出，只在输出里留一句提示。
       // 这种「假成功」会把协作结论和汇总都带偏，必须按失败上报。
       if (looksLikeSetupFailure(output)) {
-        finish('failed', code, '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出', 'not_ready');
+        finish(STATES.FAILED, code, '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出', 'not_ready');
         return;
       }
       if (!output.trim()) {
         // 空输出的原因不止一种，别一律往 stdin 上推。指令走 argv 的 CLI 根本
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
-        finish('empty', code, invocation.stdioPrompt
+        finish(STATES.FAILED, code, invocation.stdioPrompt
           ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
           : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。', 'empty_output');
         return;
       }
-      finish('ok', code, '', 'ok');
+      finish(STATES.COMPLETED, code, '', 'ok');
     });
 
     // 两道计时器：空闲计时器每收到一块输出就重置；硬上限只防「一直有零碎

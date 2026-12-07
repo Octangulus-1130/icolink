@@ -28,7 +28,8 @@ import { authorizeCwd } from '../src/security.js';
 import { handleUpload, UPLOAD_LIMITS, resetUploadSlotsForTest } from '../src/uploads.js';
 
 const okStep = (harness) => ({
-  status: 'ok',
+  state: 'COMPLETED',
+  reason: 'ok',
   output: `${harness.name} 的产出`,
   exitCode: 0,
   durationMs: 5,
@@ -85,7 +86,7 @@ function fakeConfig(harnesses, settings) {
 async function waitRun(store, id) {
   for (let i = 0; i < 400; i += 1) {
     const run = store.get(id);
-    if (run && ['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return run;
+    if (run && ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(run.state)) return run;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error('运行没有在预期时间内结束');
@@ -191,7 +192,8 @@ test('S-111 允许且确认：本次可用工作区外目录，CLI 参数切到 
   });
   const done = await waitRun(store, started.id);
 
-  assert.equal(done.status, 'done');
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.outcome, 'ok');
   assert.equal(done.permission.mode, 'full');
   assert.equal(done.permission.source, 'task');
   assert.ok(done.permission.acknowledgedAt, '授权记录必须带上确认时刻');

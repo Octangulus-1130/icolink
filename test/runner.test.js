@@ -120,7 +120,7 @@ test('SEC-012：原始输出超过预算时终止子进程，不进入脱敏器'
     envPassthrough: [],
   });
 
-  assert.equal(result.status, 'failed');
+  assert.equal(result.state, 'FAILED');
   assert.equal(result.reason, 'output_limit_raw');
   assert.match(result.error, /OUTPUT_LIMIT_EXCEEDED/);
   assert.match(result.error, /原始输出/);
@@ -163,14 +163,14 @@ function runLifecycle(script, patch = {}, extra = {}) {
 
 test('S-103 正常退出：reason 是 ok', async () => {
   const result = await runLifecycle('process.stdout.write("done\\n")');
-  assert.equal(result.status, 'ok');
+  assert.equal(result.state, 'COMPLETED');
   assert.equal(result.reason, 'ok');
   assert.equal(result.exitCode, 0);
 });
 
 test('S-103 非零退出：reason 是 exit_code 而不是靠 error 文案猜', async () => {
   const result = await runLifecycle('process.exit(3)');
-  assert.equal(result.status, 'failed');
+  assert.equal(result.state, 'FAILED');
   assert.equal(result.reason, 'exit_code');
   assert.equal(result.exitCode, 3);
   assert.match(result.error, /退出码 3/);
@@ -201,7 +201,7 @@ test('S-103 取消：reason 是 cancelled，不会被写成超时', async () => 
   });
   setTimeout(() => controller.abort(), 120);
   const result = await pending;
-  assert.equal(result.status, 'cancelled');
+  assert.equal(result.state, 'CANCELLED');
   assert.equal(result.reason, 'cancelled');
   assert.equal(result.error, '已取消');
 });
@@ -212,6 +212,7 @@ test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async 
     {},
     { timeoutMs: 1 },
   );
+  assert.equal(result.state, 'TIMED_OUT', '超时必须是独立状态，不能和普通失败混在一起');
   assert.equal(result.reason, 'timeout_idle');
   const pid = Number((result.output.match(/PID=(\d+)/) || [])[1]);
   assert.ok(pid > 0, '子进程没有报出自己的 pid');
@@ -227,7 +228,7 @@ test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async 
 
 test('S-103 收尾只执行一次：无换行的最后一行不会重复进 output', async () => {
   const result = await runLifecycle('process.stdout.write("tail-without-newline")');
-  assert.equal(result.status, 'ok');
+  assert.equal(result.state, 'COMPLETED');
   assert.equal(result.output, 'tail-without-newline');
 });
 
@@ -242,7 +243,7 @@ test(
       cwd: process.cwd(),
       envPassthrough: [],
     });
-    assert.equal(result.status, 'failed');
+    assert.equal(result.state, 'FAILED');
     assert.equal(result.reason, 'invalid_invocation');
     assert.match(result.error, /调用参数不合法/);
   },

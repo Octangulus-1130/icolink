@@ -578,6 +578,7 @@ export class Board {
         ok: '已完成',
         failed: '失败',
         empty: '无输出',
+        timed_out: '超时',
         cancelled: '已取消',
       }[entry.status] || entry.status;
       lines.push(`- ${entry.name}${entry.label ? ` · ${entry.label}` : ''}（${stateText}，${entry.chars} 字）→ ${entry.file}`);

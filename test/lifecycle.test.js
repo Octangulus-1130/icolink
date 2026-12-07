@@ -95,10 +95,12 @@ function fakeChild(pid = 4242) {
   };
 }
 
+const TERMINAL_STATES = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+
 async function waitRun(store, id) {
   for (let index = 0; index < 400; index += 1) {
     const run = store.get(id);
-    if (run && ['done', 'partial', 'failed', 'cancelled'].includes(run.status)) return run;
+    if (run && TERMINAL_STATES.has(run.state)) return run;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   throw new Error('运行没有在预期时间内结束');
@@ -120,7 +122,7 @@ test('B01 stdout 与 stderr 合计超预算即终止，单条流本身并未超�
 
   const result = await runHarness(script);
 
-  assert.equal(result.status, 'failed');
+  assert.equal(result.state, 'FAILED');
   assert.equal(result.reason, 'output_limit_raw', '应当是跨流合计触发，而不是单流或字符上限');
   assert.equal(result.truncated, true);
   assert.ok(
@@ -145,7 +147,7 @@ test('B01 输出超限终止后子进程与孙进程都退出', { timeout: 60_00
   const pids = [Number(match[1]), Number(match[2])];
 
   try {
-    assert.equal(result.status, 'failed');
+    assert.equal(result.state, 'FAILED');
     assert.match(result.reason, /output_limit_(raw|chars)/);
     const dead = await waitDead(pids);
     const alive = pids.filter((pid) => isAlive(pid));
@@ -246,7 +248,7 @@ test('B01 kill 一直不生效：kill_timeout 兜底 resolve 并带上残留进�
 
   try {
     assert.ok(pid > 0, '没有拿到子进程号');
-    assert.equal(result.status, 'failed');
+    assert.equal(result.state, 'FAILED');
     assert.equal(result.reason, 'kill_timeout', 'kill 不生效时必须走兜底，不能一直挂着');
     assert.match(result.error, /0\.2 秒内没有退出/);
     assert.match(result.error, new RegExp(`pid ${pid}`));
@@ -287,7 +289,7 @@ test('B01 超时后全局信号量与 Harness lane 归还，排队任务能继�
       await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 80)));
       return timesOut
         ? {
-          status: 'failed',
+          state: 'TIMED_OUT',
           reason: 'timeout_idle',
           output: '',
           exitCode: null,
@@ -297,7 +299,7 @@ test('B01 超时后全局信号量与 Harness lane 归还，排队任务能继�
           stdinMode: false,
         }
         : {
-          status: 'ok',
+          state: 'COMPLETED',
           reason: 'ok',
           output: '第二棒跑完了',
           exitCode: 0,
@@ -320,10 +322,11 @@ test('B01 超时后全局信号量与 Harness lane 归还，排队任务能继�
     waitRun(store, second.id),
   ]);
 
-  assert.equal(firstRun.status, 'failed');
+  assert.equal(firstRun.state, 'TIMED_OUT');
   assert.equal(entered, 2, '第一棒超时后第二棒没有拿到槽位');
-  assert.equal(secondRun.status, 'done', '槽位没有归还，排队任务无法跑完');
-  assert.equal(secondRun.steps[0].status, 'ok', '第二棒应当真正跑完，而不是被记为失败');
+  assert.equal(secondRun.state, 'COMPLETED', '槽位没有归还，排队任务无法跑完');
+  assert.equal(secondRun.outcome, 'ok');
+  assert.equal(secondRun.steps[0].state, 'COMPLETED', '第二棒应当真正跑完，而不是被记为失败');
   assert.equal(orchestrator.sem.active, 0, '全局槽位没有归还');
   assert.equal(orchestrator.sem.queue.length, 0, '全局队列还有等待者');
   // Harness 级 lane 是 F-104 才有的结构。这段属于 B01 的槽位回归，不能

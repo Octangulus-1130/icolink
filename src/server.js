@@ -17,6 +17,7 @@ import {
 } from './security.js';
 import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
 import { publicRun } from './store.js';
+import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -676,7 +677,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         };
 
         send({ t: 'run', run: publicRun(run) });
-        if (['done', 'partial', 'failed', 'cancelled'].includes(run.status)) {
+        if (isTerminal(run.state)) {
           send({ t: 'end', run: publicRun(run) });
           res.end();
           return;
