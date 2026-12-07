@@ -113,6 +113,9 @@ export const PRESETS = [
     command: 'codex',
     args: ['exec', '{prompt}'],
     versionArgs: ['--version'],
+    // 能力开关（--json / --sandbox / --model）挂在 exec 子命令下，
+    // 顶层 `codex --help` 看不到它们，必须问对地方。
+    helpArgs: ['exec', '--help'],
     promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
@@ -302,6 +305,9 @@ export const PRESETS = [
     // 借 Electron 的二进制当 node 用，避免再依赖一个外部运行时。
     command: '{root}/DeepSeek Harness.exe',
     args: ['--expose-internals', '{entry}', 'headless', '{prompt}'],
+    // 能力开关全在 headless 子命令上：顶层 help 只有 profile/插件管理，
+    // 问错地方会把「支持 --json」判成未知。实机 help 已核对。
+    helpArgs: ['--expose-internals', '{entry}', 'headless', '--help'],
     probeArgs: ['--expose-internals', '{entry}', '--version'],
     env: { ELECTRON_RUN_AS_NODE: '1' },
     // dsh-headless 的权限预设名只有这两个（在 dsh-permission-presets 的默认
@@ -478,6 +484,8 @@ function materialize(preset) {
         args: (preset.args || []).map(fill),
         probeArgs: (preset.probeArgs || []).map(fill),
         versionArgs: (preset.versionArgs || []).map(fill),
+        // 能力检测要跑的是 --help，不是 --version，占位符同样得填。
+        helpArgs: (preset.helpArgs || []).map(fill),
         auth: preset.auth
           ? { ...preset.auth, loginArgs: (preset.auth.loginArgs || []).map(fill) }
           : undefined,
@@ -702,7 +710,73 @@ export function probeVersionAsync(command, { args = ['--version'], env = {} } = 
 }
 
 /**
- * 凭据状态：
+ * 一次 `--help` 要跑哪条命令。
+ *
+ * 默认从已有的 versionArgs / probeArgs 推：把结尾的 `--version` 换成 `--help`。
+ * 这样预设只维护一份「这个 CLI 的入口长什么样」，不会出现 version 用 `{entry}`、
+ * help 却忘了填的错位。子命令差异明显的（codex exec、dsh headless）用 helpArgs
+ * 显式声明——顶层 help 里根本看不到子命令的开关。
+ */
+export function helpArgsOf(harness) {
+  if (!harness || typeof harness !== 'object') return [];
+  if (Array.isArray(harness.helpArgs) && harness.helpArgs.length) return harness.helpArgs;
+  const base = Array.isArray(harness.probeArgs) && harness.probeArgs.length
+    ? harness.probeArgs
+    : (Array.isArray(harness.versionArgs) && harness.versionArgs.length
+      ? harness.versionArgs
+      : ['--help']);
+  const at = base.lastIndexOf('--version');
+  return at === -1 ? [...base, '--help'] : [...base.slice(0, at), '--help'];
+}
+
+/** help 文本最多留 200 KB：正常 CLI 十几 KB，再多的部分是异常刷屏。 */
+const HELP_MAX_CHARS = 200_000;
+const HELP_TTL_MS = 10 * 60_000;
+const helpCache = new Map();
+
+/**
+ * 读一次 `--help`，供能力检测使用。
+ *
+ * 与探版本分开的理由：`--version` 3.5 秒就够，而 codebuddy 这类打包成单文件的
+ * CLI 光加载 bundle 就要十几秒；混用一个超时会把「能测」变成「测不出来」。
+ *
+ * 退出码不作为唯一判据：有些 CLI 把 help 打到 stderr、然后以非零码退出，
+ * 但文本本身是完整的。只要能看到 Usage/用法 或至少一行正文，就算读到了。
+ */
+export async function readHelpAsync(harness, { timeout = 20_000, refresh = false } = {}) {
+  const command = harness?.resolvedCommand || harness?.command || '';
+  const args = helpArgsOf(harness);
+  if (!command) {
+    return { ok: false, text: '', error: '没有可执行的命令', durationMs: 0, args };
+  }
+  // 没定位到安装时，参数里还留着 {entry}/{root}，spawn 只会得到 ENOENT。
+  if (/\{(?:entry|root)\}/.test([command, ...args].join(' '))) {
+    return { ok: false, text: '', error: '入口尚未定位，先完成安装检测', durationMs: 0, args };
+  }
+
+  const key = `help:${command}:${args.join('\u0000')}`;
+  const cached = helpCache.get(key);
+  if (!refresh && cached && Date.now() - cached.at < HELP_TTL_MS) return cached.value;
+
+  const started = Date.now();
+  const result = await runOnce(command, args, {
+    timeout,
+    env: runAsNodeEnv(command, harness.env || {}),
+  });
+  const text = `${result.stdout || ''}\n${result.stderr || ''}`.slice(0, HELP_MAX_CHARS);
+  const usage = /(?:^|\n)\s*(?:usage|用法)\s*[:：]/i.test(text);
+  const value = {
+    ok: usage || (result.status === 0 && text.trim().length > 0),
+    text,
+    error: usage || text.trim() ? '' : '帮助信息为空',
+    durationMs: Date.now() - started,
+    args,
+  };
+  helpCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** 凭据状态：
  *   ready   —— 需要的密钥已经在环境或设置里，或本地能找到登录记录
  *   missing —— 明确缺少凭据，调用一定会失败，界面上要提前说明
  *   unknown —— 需要账号授权，但没有可离线确认的凭据文件
@@ -818,6 +892,9 @@ export async function inspectHarnessAsync(harness, context = {}) {
 
 export function clearDetectCache() {
   detectCache.clear();
+  // 用户点「重新检测」时，能力文本也必须重新读：CLI 刚升级过的场景下，
+  // 只清版本缓存会让画像一直停在上一个版本上。
+  helpCache.clear();
 }
 
 export function isWindowsShim(file) {

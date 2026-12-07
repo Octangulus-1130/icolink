@@ -1365,6 +1365,25 @@ body {
   color: var(--content-3);
 }
 
+/* 带右侧动作的组标题（能力自检的「重新检测」）。 */
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.group-head h3 { margin: 0; }
+
+/* 能力自检（O-203 / O-204）。
+   三种来源三种颜色：本机确认（绿）、预设声明（蓝）、未验证（灰）。
+   未验证刻意用灰：它不该看起来像一个结论。 */
+.cap-row .status-key { width: 104px; }
+.cap-val { font-family: var(--font-ui); font-weight: 500; }
+.cap-val[data-source="probe"] { color: var(--ok); }
+.cap-val[data-source="declared"] { color: var(--accent-text); }
+.cap-val[data-source="unknown"] { color: var(--content-3); }
+
 /* 高级选项：默认收起。它有 .field-group 的排版（分隔线、内边距），
    但标题行换成了 summary，所以要单独把 h3 那套字重/字距补回来。 */
 .field-group.adv > summary {

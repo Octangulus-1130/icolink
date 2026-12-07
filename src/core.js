@@ -11,8 +11,10 @@ export function createCore({
   configFile = CONFIG_FILE,
   sessionsFile = path.join(HOME_DATA_DIR, 'sessions.json'),
   boardRoot,
+  // 能力画像单独可注入：测试和冒烟不该往真实的 ~/.icolink 里写探测结果。
+  capabilitiesFile,
 } = {}) {
-  const config = new ConfigStore(configFile);
+  const config = new ConfigStore(configFile, capabilitiesFile);
   // 转换层与配置互相需要：它要问 config「这个 Harness 的上游是哪个地址」，
   // config 又要能问它「本机端点是什么」。用闭包把两边接上，谁都不持有对方。
   const bridge = createBridge({ getUpstream: (id) => config.bridgeUpstream(id) });
