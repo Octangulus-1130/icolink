@@ -381,15 +381,21 @@ export function buildInvocation(harness, prompt) {
  * 是两件事，不能都写成一句「已终止」。
  *
  * signalCode 也要判断：被信号杀死的进程 exitCode 仍是 null。
+ *
+ * deps 只给测试用：真实分支没法在这个进程里制造「taskkill 启动失败」或
+ * 「两个平台的 kill 都失败」，只能注入替身。生产调用不传，行为与之前一致。
  */
-function killTree(child, onFail) {
+export function killTree(child, onFail, deps = {}) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const report = typeof onFail === 'function' ? onFail : () => {};
-  if (IS_WIN) {
+  const isWindows = deps.isWindows ?? IS_WIN;
+  const spawnImpl = deps.spawnImpl ?? spawn;
+  const killImpl = deps.killImpl ?? process.kill;
+  if (isWindows) {
     // CLI 通常会再派生孙进程，必须整棵树一起收掉。
     let killer;
     try {
-      killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+      killer = spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
         shell: false,
@@ -406,7 +412,7 @@ function killTree(child, onFail) {
     return;
   }
   try {
-    process.kill(-child.pid, 'SIGKILL');
+    killImpl(-child.pid, 'SIGKILL');
   } catch (groupError) {
     try {
       child.kill('SIGKILL');
@@ -426,7 +432,12 @@ function killTree(child, onFail) {
  * extraEnv 是编排层算出来的临时变量（目前只有协议转译的端点地址），
  * 优先级高于预设里的同名变量：否则 CLI 还是直奔网关，转译层白开。
  */
-export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChunk, secrets, extraEnv, envPassthrough }) {
+export function executeHarness({
+  harness, prompt, cwd, timeoutMs, signal, onChunk, secrets, extraEnv, envPassthrough,
+  // 仅测试注入：真实流程里 kill 失败需要 15 秒才能观察到兜底，
+  // 而「kill 一直不生效」本身无法用真实进程稳定制造。
+  killTreeImpl, killGraceMs,
+}) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const redactor = new StreamRedactor();
@@ -547,7 +558,8 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
      */
     const terminate = (why) => {
       if (settled || killTimer) return;
-      killTree(child, (message) => {
+      const graceMs = Number(killGraceMs) > 0 ? Number(killGraceMs) : KILL_GRACE_MS;
+      (killTreeImpl ?? killTree)(child, (message) => {
         killFailure = message;
       });
       killTimer = setTimeout(() => {
@@ -555,11 +567,11 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         finish(
           'failed',
           null,
-          `已请求终止（${why}），但进程 ${KILL_GRACE_MS / 1000} 秒内没有退出，`
+          `已请求终止（${why}），但进程 ${graceMs / 1000} 秒内没有退出，`
             + `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
           'kill_timeout',
         );
-      }, KILL_GRACE_MS);
+      }, graceMs);
     };
 
     const onAbort = () => {
