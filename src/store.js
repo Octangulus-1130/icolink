@@ -3,15 +3,17 @@ import path from 'node:path';
 import {
   HOME_DATA_DIR,
   MAX_ROUNDS,
-  atomicWriteJson,
   clampInt,
   newId,
   normalizeRounds,
   nowIso,
-  readJsonFile,
   redact,
 } from './util.js';
 import { summarizeTitle } from './title.js';
+import {
+  RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry,
+} from './storage/records.js';
+import { SessionFiles } from './storage/session-files.js';
 import {
   OUTCOMES,
   STATES,
@@ -22,6 +24,9 @@ import {
 } from './status.js';
 
 const MAX_RUNS = 40;
+// 磁盘上的第二道闸（P-301）：条数之外再看总字节。40 条记录正常在 10 MB 以内，
+// 但单步输出上限是 6000 字、任务最多 32 个，真跑满时会明显更大——条数管不住它。
+const MAX_STORE_BYTES = 64 * 1024 * 1024;
 // 状态事件是给界面看「刚才发生了什么」的，不是完整审计日志：一次运行刷出
 // 上千条排队/出队事件既没人读，也会把会话文件撑大。留最近 200 条足够回溯。
 const MAX_EVENTS = 200;
@@ -182,22 +187,72 @@ function redactFields(source) {
 }
 
 export class Store {
-  constructor(file = SESSIONS_FILE) {
+  constructor(file = SESSIONS_FILE, options = {}) {
     this.file = file;
     this.runs = new Map();
     this.bus = new EventEmitter();
     this.bus.setMaxListeners(64);
     this.persistTimer = null;
+    // 分文件存储（P-301）：索引仍写在 `file`（默认 sessions.json），
+    // 每条运行落在同目录的 `runs/<id>.json`。
+    this.storage = new SessionFiles(file, {
+      maxRuns: Number.isFinite(Number(options.maxRuns)) ? Number(options.maxRuns) : MAX_RUNS,
+      maxBytes: Number.isFinite(Number(options.maxBytes)) ? Number(options.maxBytes) : MAX_STORE_BYTES,
+    });
+    // 脏集合：只重写这次真的变过的运行。没有它，「分文件」就只剩形式——
+    // 每 1.2 秒仍然会把 40 份记录各写一遍。
+    this.dirty = new Set();
+    // 从 v1 迁移时的备份路径，给 doctor 与日志看。
+    this.archivedLegacy = '';
+    // 索引里有条目但文件不在（被手工删过 / 拷贝到一半），启动时重建过索引。
+    this.storeRepaired = false;
+    // 索引认不出来又读不到记录：保持现场不动，等人工处理。
+    this.storeUnsupported = false;
+    // 最近一次落盘失败的原因。定时器里吞掉异常不能让失败无声无息。
+    this.lastPersistError = '';
     this.#load();
   }
 
   #load() {
-    const raw = readJsonFile(this.file, null);
-    if (!raw || !Array.isArray(raw.runs)) return;
-    for (const item of raw.runs.slice(0, MAX_RUNS)) {
+    const { records, legacy, repaired, missing, unsupported } = this.storage.load();
+    // 自愈时记录来自目录顺序，不排序就 slice 会把**最新**的几条切掉。
+    const ordered = [...records].sort((a, b) => String(b?.createdAt).localeCompare(String(a?.createdAt)));
+    for (const item of ordered.slice(0, MAX_RUNS)) {
       const run = sanitizeStoredRun(item);
       if (run) this.runs.set(run.id, run);
     }
+
+    if (unsupported) {
+      // 索引存在但认不出（降级运行写的新 schema、字段被手工改错），且目录里
+      // 也没有可读记录。此时**一个字节都不动**：按记录回写会把运行文件覆盖成
+      // 空壳，而备份里只剩索引，救不回来。留给人看。
+      this.storeUnsupported = true;
+      console.warn(`[icolink] ${this.file} 的格式无法识别，已保持原样；新的运行会另写索引前先备份它。`);
+      return;
+    }
+
+    if (!legacy && !repaired) return;
+    if (missing > 0) {
+      this.storeRepaired = true;
+      console.warn('[icolink] 索引里有条目对应的记录文件已丢失，索引已按实际文件重建。');
+    }
+
+    if (legacy) {
+      // 顺序很要紧：先把每条运行写成独立文件，再归档旧文件，最后写索引。
+      // 任何一步崩了，sessions.json 仍是完整的 v1 文件，下次启动重跑迁移即可；
+      // 反过来「先改名再回写」会在中途崩溃时留下半个历史，而且无从恢复。
+      const entries = [...this.runs.values()].map(toIndexEntry);
+      for (const run of this.runs.values()) this.storage.saveRun(this.#serialize(run));
+      this.archivedLegacy = this.storage.archiveLegacy();
+      this.storage.saveIndex(entries);
+      console.warn(`[icolink] 会话记录已迁移到分文件存储，原文件保留为 ${this.archivedLegacy || '(未备份)'}。`);
+      return;
+    }
+
+    // 自愈（索引丢了 / 有索引外的文件）：把内存里的每一条重新写一遍，
+    // 只写索引会让下次启动找不到记录。
+    for (const id of this.runs.keys()) this.dirty.add(id);
+    this.persist();
   }
 
   #emit(runId, event) {
@@ -205,17 +260,24 @@ export class Store {
     if (run) this.bus.emit(runId, event);
   }
 
-  #schedulePersist() {
+  #schedulePersist(runId = '') {
+    if (runId) this.dirty.add(runId);
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
       this.persistTimer = null;
-      this.persist();
+      // 定时器里的异常没人接：一次 EPERM（杀软正在读文件）不该让整个进程退出。
+      try {
+        this.persist();
+      } catch (error) {
+        this.lastPersistError = String(error?.message || error);
+      }
     }, 1200);
     this.persistTimer.unref?.();
   }
 
   /** 事件是状态机的副产品：任何一次真实变化都必须留下一条，前端才有得解释。 */
   #pushEvent(run, event) {
+    this.dirty.add(run.id);
     const item = { ...event, seq: ++run.seq };
     run.events.push(item);
     if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
@@ -262,32 +324,76 @@ export class Store {
     return true;
   }
 
+  /** 一份运行记录落盘前的样子：脱敏、截断，并补上关系索引。 */
+  #serialize(run) {
+    return {
+      schema: RUN_SCHEMA,
+      ...run,
+      prompt: redact(run.prompt).slice(0, 4000),
+      note: redact(String(run.note || '')),
+      // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
+      // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
+      events: Array.isArray(run.events) ? run.events.map(redactFields) : run.events,
+      failures: Array.isArray(run.failures) ? run.failures.map(redactFields) : run.failures,
+      retry: run.retry ? redactFields(run.retry) : run.retry,
+      steps: run.steps.map((step) => ({
+        ...redactFields(step),
+        output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
+      })),
+      synthesis: run.synthesis
+        ? { ...redactFields(run.synthesis), output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT) }
+        : null,
+      // 产物索引不是新的事实来源，是 `graph.tasks[].artifacts` 的投影：
+      // 读的时候不必自己反推「这个文件是谁写的」。
+      artifacts: buildArtifactIndex(run),
+    };
+  }
+
   persist() {
     if (this.persistTimer) {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
-    const runs = [...this.runs.values()]
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-      .slice(-MAX_RUNS)
-      .map((run) => ({
-        ...run,
-        prompt: redact(run.prompt).slice(0, 4000),
-        note: redact(String(run.note || '')),
-        // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
-        // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
-        events: Array.isArray(run.events) ? run.events.map(redactFields) : run.events,
-        failures: Array.isArray(run.failures) ? run.failures.map(redactFields) : run.failures,
-        retry: run.retry ? redactFields(run.retry) : run.retry,
-        steps: run.steps.map((step) => ({
-          ...redactFields(step),
-          output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
-        })),
-        synthesis: run.synthesis
-          ? { ...redactFields(run.synthesis), output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT) }
-          : null,
-      }));
-    atomicWriteJson(this.file, { version: 1, runs }, 0o600);
+    if (this.storeUnsupported) {
+      // 认不出的索引马上会被这份新索引覆盖：先整份备份，再允许写。
+      this.archivedLegacy = this.storage.archiveLegacy();
+      this.storeUnsupported = false;
+      console.warn(`[icolink] 无法识别的索引已备份为 ${this.archivedLegacy || '(备份失败)'}，将写入新索引。`);
+    }
+    const dirty = [...this.dirty];
+    this.dirty.clear();
+    for (const runId of dirty) {
+      const run = this.runs.get(runId);
+      try {
+        if (run) this.storage.saveRun(this.#serialize(run));
+        else this.storage.removeRun(runId);
+      } catch (error) {
+        // 单条写失败不能拖垮其余记录：把它重新标脏，下次再试一次。
+        if (run) this.dirty.add(runId);
+        this.lastPersistError = String(error?.message || error);
+      }
+    }
+
+    const entries = [...this.runs.values()].map(toIndexEntry);
+    // 正在跑的记录不参与裁剪：删掉一条 running，用户回来只会看到「它不见了」。
+    // 代价是极端情况下（并发 12 条 + 上限 5）会短暂超限，这是可接受的：
+    // 丢正在进行的记录比多占几 MB 严重得多。
+    const protectedIds = [...this.runs.values()]
+      .filter((run) => !isTerminal(run.state))
+      .map((run) => run.id);
+    let removed = [];
+    try {
+      removed = this.storage.prune({ entries, protectedIds });
+      if (removed.length) {
+        // 内存与磁盘必须一致：只删文件不删内存，下一次 persist 会把它们写回来，
+        // 「保留策略」就成了每 1.2 秒复活一次的笑话。
+        for (const runId of removed) this.runs.delete(runId);
+      }
+      const gone = new Set(removed);
+      this.storage.saveIndex(entries.filter((entry) => !gone.has(entry.id)));
+    } catch (error) {
+      this.lastPersistError = String(error?.message || error);
+    }
   }
 
   createRun(input) {
@@ -351,12 +457,35 @@ export class Store {
       at: run.createdAt,
     });
     this.#emit(run.id, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(run.id);
     return run;
   }
 
   get(runId) {
     return this.runs.get(runId) || null;
+  }
+
+  /**
+   * 这次运行产出了哪些文件、分别归谁（P-301）。
+   *
+   * 结果由任务图与步骤现算，不另存一份状态：两份状态就会有两种真相。
+   */
+  artifactsOf(runId) {
+    const run = this.runs.get(runId);
+    // null 表示「这次运行不在内存里」（被保留策略裁掉了），空数组表示
+    // 「确实没有产物」。两者混用会让界面把「记录已清理」显示成「没有产出」。
+    return run ? buildArtifactIndex(run) : null;
+  }
+
+  /** 某次运行的记录文件路径。诊断、导出与测试要用。 */
+  recordPath(runId) {
+    return this.storage.runPath(runId);
+  }
+
+  /** 外键自检：给 doctor 与测试用，不阻断任何流程。 */
+  relationIssues(runId) {
+    const run = this.runs.get(runId);
+    return run ? relationProblems(run) : null;
   }
 
   /**
@@ -462,7 +591,7 @@ export class Store {
     if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
     if (patch.sources !== undefined) run.sources = sanitizeSources(patch.sources);
     this.#emit(runId, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
     return run;
   }
 
@@ -510,7 +639,7 @@ export class Store {
       at: step.stateAt,
     });
     this.#emit(runId, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
     return step;
   }
 
@@ -540,7 +669,7 @@ export class Store {
       step.output = step.output.slice(0, 400_000);
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
     return step;
   }
 
@@ -554,7 +683,7 @@ export class Store {
     step.output = (step.output || '') + chunk;
     if (step.output.length > 2_000_000) step.output = step.output.slice(0, 2_000_000);
     this.#emit(runId, { t: 'chunk', stepId, harnessId: step.harnessId, s: stream, d: chunk });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
   }
 
   setSynthesis(runId, data) {
@@ -596,7 +725,7 @@ export class Store {
       at: run.synthesis.stateAt,
     });
     this.#emit(runId, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
     return run.synthesis;
   }
 
@@ -614,7 +743,7 @@ export class Store {
       d: chunk,
       synthesis: true,
     });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
   }
 
   updateSynthesis(runId, patch) {
@@ -630,7 +759,7 @@ export class Store {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
-    this.#schedulePersist();
+    this.#schedulePersist(runId);
     return run.synthesis;
   }
 
@@ -644,6 +773,9 @@ export class Store {
   finishRun(runId, state, note = '', outcome = null) {
     const run = this.runs.get(runId);
     if (!run) return null;
+    // 同状态二次收尾时 #record 不产生事件（也就没人标脏），但 outcome / note /
+    // endedAt 仍然会变。少这一行，磁盘和内存从此各说一套。
+    this.dirty.add(runId);
     const next = normalizeState(state, STATES.FAILED);
     this.#record(run, 'run', run, next, { reason: outcome || '' });
     run.outcome = next === STATES.COMPLETED ? (outcome || OUTCOMES.OK) : null;
@@ -931,6 +1063,17 @@ function sanitizeTaskGraph(raw) {
         // 与别人共享的文件（O-212）：不加这一项，`classifyArtifacts` 的结果
         // 只写不读，用户事后完全看不到「这个文件可能是别人写的」。
         sharedArtifacts: list(task.artifactsShared?.map?.((item) => item.path) || [], 6, 200),
+        // 只存路径的话，「和谁共享」就丢了：界面能标「共享」，却回答不了
+        // 「那是谁写的」。两个字段并存：路径给列表用，对象给追溯用。
+        artifactsShared: Array.isArray(task.artifactsShared)
+          ? task.artifactsShared
+            .filter((item) => item && typeof item.path === 'string')
+            .slice(0, 6)
+            .map((item) => ({
+              path: item.path.slice(0, 200),
+              owner: typeof item.owner === 'string' ? item.owner.slice(0, 40) : '',
+            }))
+          : [],
         reviews: Array.isArray(task.reviews)
           ? task.reviews.slice(0, 8).map((item) => ({
             revision: clampInt(item?.revision, 0, 32, 0),

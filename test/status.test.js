@@ -32,6 +32,12 @@ function tempStore(t) {
     } catch {
       /* 可能没落盘 */
     }
+    // P-301：分文件记录目录也要清理，否则每跑一次套件泄漏几个目录。
+    try {
+      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 目录可能没建起来 */
+    }
   });
   return { store: new Store(file), file };
 }

@@ -170,7 +170,9 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 ## 数据落在哪
 
 - 配置：`~/.icolink/config.json`（权限 0600，含模型凭据）
-- 会话：`~/.icolink/sessions.json`（保留最近 40 次，单步落盘截断到 6000 字符）
+- 会话索引：`~/.icolink/sessions.json`（只放列表要用的字段，体积小）
+- 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份，单步落盘截断到 6000 字符）
+- 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 窗口：`~/.icolink/window.json`（位置、大小、是否最大化）
 - 可用 `ICOLINK_HOME` 改目录（老脚本里的 `CONDUCTOR_HOME` 仍然认）
@@ -435,7 +437,8 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 - **能力画像不完整**：模型发现、图片输入、并发与会话隔离特征还没进画像。缺的那几项在界面上显示为「未知」，不参与硬性筛选。
 - **质量评估只有规则层**：模型评审的提示词与解析函数都在（`src/task-graph/quality.js`），但没有接进执行流程，运行记录里 `modelReview` 恒为 `null`。
 - **知识空间没有管理界面**：`GET/POST /api/runs/:id/knowledge` 与人工核验逻辑可用，但没有可视化的条目列表、筛选与批量处置。
-- **真实 CLI 的端到端验收未做**：四种模式、真实 Harness 兼容性、Windows Junction、正式构建、旧 `sessions.json` 升级演练，都还没在实机上跑过一遍。现有测试全程使用注入的假执行器。
+- **真实 CLI 的端到端验收未做**：四种模式、真实 Harness 兼容性、Windows Junction、正式构建都还没在实机上跑过一遍。现有测试全程使用注入的假执行器。
+- **旧 `sessions.json` 迁移只做过副本演练**（P-301）：本机 40 次运行 / 138 个步骤的副本迁移后完整可读，但还没有在「升级后第一次启动」的真实场景里跑过。
 
 ## 目录结构
 

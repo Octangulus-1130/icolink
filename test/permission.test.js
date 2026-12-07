@@ -58,6 +58,12 @@ function tempStore(t) {
     } catch {
       /* 可能压根没落盘 */
     }
+    // P-301 之后每条运行单独落一个文件，清理时也要带走这个目录。
+    try {
+      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 目录可能没建起来 */
+    }
   });
   return { store: new Store(file), file };
 }
@@ -282,7 +288,8 @@ test('S-111 授权快照落盘：重启后仍能看出当时是谁批的，且�
   await waitRun(store, started.id);
   store.persist();
 
-  const stored = fs.readFileSync(file, 'utf8');
+  // P-301 之后 sessions.json 只是索引，运行记录在 runs/<id>.json。
+  const stored = fs.readFileSync(store.recordPath(started.id), 'utf8');
   assert.match(stored, /"mode":\s*"full"/);
   assert.ok(stored.includes('ICOLINK_TEST_SECRET'), '变量名要留下，才能审计到底放行了什么');
   assert.ok(!stored.includes(secretValue), '变量值可能就是一串密钥，不能因为要审计就落进会话文件');

@@ -304,6 +304,12 @@ function tempStore(t) {
     } catch {
       /* 文件可能压根没落盘 */
     }
+    // P-301 之后每条运行单独落一个文件，清理时也要带走这个目录。
+    try {
+      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 目录可能没建起来 */
+    }
   });
   return new Store(file);
 }

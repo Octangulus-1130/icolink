@@ -174,7 +174,8 @@ test('S-112 会话记录落盘：prompt、错误、原因里的已知密钥都�
       });
       store.persist();
 
-      const raw = await readFile(file, 'utf8');
+      // 记录已按运行分文件（P-301），脱敏要在真正落盘的那份里查。
+      const raw = await readFile(store.recordPath(run.id), 'utf8');
       assert.doesNotMatch(raw, /gateway-token-9f3a2b7c/, '会话记录里出现了明文密钥');
       assert.match(raw, /已隐藏/, '应当留下占位符，让人知道这里被抹过');
     });
