@@ -21,7 +21,8 @@
     "doctor": "node scripts/doctor.mjs",
     "list": "node bin/icolink.js list",
     "mcp": "node bin/icolink.js mcp",
-    "test": "node --test"
+    "test": "node --test",
+    "check:secrets": "node scripts/check-no-secrets.mjs"
   },
   "keywords": [
     "agent",

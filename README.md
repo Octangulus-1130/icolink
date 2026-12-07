@@ -199,6 +199,28 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 `package.json` 变了才补一次 `npm install`。既不是打包版、也没有 `.git` 的时候，
 按钮会置灰，并在旁边说明原因，而不是点下去才报错。
 
+## 持续集成与依赖
+
+依赖只有一份真值：`package-lock.json`。CI 用 `npm ci` 而不是 `npm install`——两者不一致时
+它直接失败，而不是装出第三棵树。「在我机器上是好的」这件事，先从这里排掉一半。
+
+`.github/workflows/ci.yml` 干四件事：
+
+- **测试**：Windows 跑 Node 20 与 22，Linux / macOS 各跑 22。Windows 是主运行环境；
+  另外两个平台的价值不在「再测一遍」，而在覆盖差异部分——符号链接与 Junction、
+  路径大小写、进程树清理、ACL 都只有特定平台才有。需要提权的 5 条符号链接用例
+  在 Windows runner 上会自己 skip，不会把流水线染红。
+- **凭据检查**：`npm run check:secrets` 用 `git ls-files` 扫已跟踪文件。`test/` 被显式排除，
+  因为测试必须写出「长得像密钥」的合成样本才能验证脱敏；除此之外不接受任何白名单。
+- **依赖漏洞**：单独一个作业跑 `npm audit --audit-level=high`。只对 high / critical 失败——
+  moderate 级在传递依赖里几乎必然存在，拿它卡流水线只会训练大家忽略红色。
+- **不用任何 secrets**：整个流程没有 `secrets.*`，提交权限也只给 `contents: read`。
+  CI 里没有可泄露的东西，是最省事的防泄露方式。
+
+打包产物里会多一份 `resources/app/build-info.json`：版本、Electron 与 Node 版本、
+依赖版本、构建时间与内容指纹。它在指纹算完之后写入——构建时间每次都不同，
+放进指纹会让同一份代码的两次构建算出两个值，增量更新判断也就失去意义了。
+
 ## MCP 集成
 
 `node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露四个工具：
@@ -402,6 +424,8 @@ scripts/install-shortcut.mjs  生成图标，然后让已安装的成品把自�
 scripts/package-app.mjs       装到 %LOCALAPPDATA%\Programs\icolink（增量，不重写 exe）
 scripts/app-fingerprint.mjs   源码与安装产物的内容指纹（打包时写入，诊断时比对）
 scripts/doctor.mjs            只读诊断：桌面快捷方式跑的是不是当前源码
+scripts/check-no-secrets.mjs  CI 用：扫已跟踪文件里有没有真的凭据
+.github/workflows/ci.yml      三平台测试、依赖漏洞检查、凭据检查
 src/server.js         HTTP 服务、路由、令牌校验、NDJSON 流
 src/orchestrator.js   四种协作模式的编排
 src/runner.js         子进程执行、超时、取消、输出上限

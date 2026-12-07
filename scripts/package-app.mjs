@@ -35,6 +35,47 @@ export { APP_FILES };
 /** 运行时里已经改过名的那一个，单独处理，不参与整目录拷贝。 */
 const RUNTIME_EXE = 'electron.exe';
 
+/**
+ * 随应用一起交付的构建信息文件名。
+ *
+ * 放在 `resources/app/` 里而不是别处：那一整棵目录会随应用一起被拷走/替换，
+ * 信息跟着自己的代码走，不会出现「exe 换了、记录还是上一版」的错位。
+ */
+const BUILD_INFO_FILE = 'build-info.json';
+
+/** 从 package.json 读一个 devDependency 的真实安装版本（没装就是 null）。 */
+function installedVersion(name) {
+  try {
+    const raw = readFileSync(path.join(ROOT, 'node_modules', name, 'package.json'), 'utf8');
+    return JSON.parse(raw).version || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 打包时写进交付目录的构建信息。字段都取「事后真的会有人问」的那几个。 */
+function buildInfo(fingerprint) {
+  let pkg = {};
+  try {
+    pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  } catch {
+    /* 读不到就只留运行时信息，不要让打包因为一份说明文件失败 */
+  }
+  return {
+    name: pkg.name || 'icolink',
+    version: pkg.version || '0.0.0',
+    // 运行时版本决定了很多行为差异（进程树清理、worker、zlib 限额），
+    // 排查「只有某台机器出问题」时第一个要看的往往是它。
+    electron: installedVersion('electron'),
+    node: process.version,
+    platform: `${process.platform}-${process.arch}`,
+    dependencies: pkg.dependencies || {},
+    devDependencies: pkg.devDependencies || {},
+    fingerprint,
+    builtAt: new Date().toISOString(),
+  };
+}
+
 function assertRuntime() {
   if (!existsSync(path.join(RUNTIME, RUNTIME_EXE))) {
     throw new Error(`找不到桌面运行时：${RUNTIME}\n先在项目目录执行 npm install。`);
@@ -171,6 +212,11 @@ function installApp(out) {
   // 的那份指纹；换名失败时旧 app 原样还在，也不会被盖上一个不属于它的值。
   const fingerprint = computeAppFingerprint(stage);
   writeFileSync(path.join(stage, FINGERPRINT_FILE), `${fingerprint}\n`);
+  // 构建的「出生证明」：版本、运行时、依赖版本、构建时刻与本次指纹。
+  // 没有它时，「我装的到底是哪个版本、绑的是哪个 electron」只能靠翻发行记录猜。
+  // 写在指纹算完之后：构建时刻每次都不同，放进指纹会让同一份代码的两次构建
+  // 算出两个值，增量更新的判断也就失去意义了。
+  writeFileSync(path.join(stage, BUILD_INFO_FILE), `${JSON.stringify(buildInfo(fingerprint), null, 2)}\n`);
 
   // 换名前 stage 已经完整；rename 失败（被占用）时 app 原样还在。
   if (existsSync(app)) renameSync(app, old);

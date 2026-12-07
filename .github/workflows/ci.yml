@@ -1,0 +1,75 @@
+name: CI
+
+# 只跑「这个仓库能不能被干净地装上、测试过不过、有没有把凭据提交上来」。
+# 不做发布、不碰任何 secrets：CI 里没有可泄露的东西，是最省事的防泄露方式。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 默认权限给到最小：即便某个依赖的安装脚本试图推送东西，也没有写权限可用。
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: 测试 (${{ matrix.os }} · node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows 是主要运行环境，两个 Node 版本都跑；Linux / macOS 只跑
+          # 当前 LTS。它们的价值不是「再测一遍」，而是覆盖平台差异：符号链接
+          # 与 Junction、路径大小写、进程树清理、ACL 在 Windows 上才有。
+          - os: windows-latest
+            node: 22
+          - os: windows-latest
+            node: 20
+          - os: ubuntu-latest
+            node: 22
+          - os: macos-latest
+            node: 22
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      # npm ci 而不是 npm install：lockfile 与 package.json 不一致时这一步会失败。
+      # 这正是要的信号——CI 应该装出和开发者、和发行包完全相同的那棵树。
+      - name: 干净安装（npm ci）
+        run: npm ci
+
+      - name: 提交里不含凭据
+        run: npm run check:secrets
+
+      - name: 单元与集成测试
+        run: npm test
+        env:
+          # 测试自己造样本，不读真实配置。把数据目录指到 runner 的临时目录，
+          # 既避免污染工作区，也顺带证明测试不依赖开发机上的 ~/.icolink。
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+  audit:
+    name: 依赖漏洞检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 单独一个作业：漏洞状态与平台无关，跑四遍只是浪费机器时间。
+      # 只对 high / critical 失败——moderate 级在传递依赖里几乎必然存在，
+      # 拿它卡 CI 会训练大家忽略这条流水线。
+      - name: npm audit
+        run: npm audit --audit-level=high
