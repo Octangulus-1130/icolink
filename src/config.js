@@ -16,6 +16,9 @@ import {
   summarizeProfile,
 } from './capabilities.js';
 import { HttpError, isTooBroadRoot } from './security.js';
+// 只借两个纯函数：上限归一化与策略词表。budget.js 不 import 任何模块，
+// 不会和 config 形成环。
+import { normalizeLimits, normalizePolicy } from './budget.js';
 
 export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
 // 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
@@ -47,6 +50,10 @@ function defaultSettings() {
     // 一次显式确认（见 orchestrator.resolvePermission）。默认关闭：它等于
     // 把本机文件系统的写权限交给模型，既不能默认，也不能由请求体自行宣称。
     allowFullAccess: false,
+    // 预算（O-210）。默认**不设上限**：给一个看起来合理的默认值（比如 30 分钟）
+    // 会让长任务在没人要求的情况下被砍断，而「跑完了但被截断」比「跑得久」更难查。
+    // 上限要么用户在这里设，要么这次请求带；`policy` 决定超限后怎么处置。
+    budget: { policy: 'stop', limits: {} },
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
     // 不参与任何一次 spawn —— 旧配置不能自动变成「所有 Harness 都拿到」。
     legacyEnvPassthrough: [],
@@ -123,6 +130,12 @@ function sanitizeSettings(raw) {
       : Boolean(source.synthesizeByDefault),
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
     allowFullAccess: source.allowFullAccess === true,
+    budget: {
+      policy: normalizePolicy(source.budget?.policy, base.budget.policy),
+      // 写错的项归一化成 null（= 这一项不限制），而不是 0。0 会让每一次运行
+      // 一开头就被判超限，用户只会看到「预算用尽」却查不到是谁设的。
+      limits: normalizeLimits(source.budget?.limits || {}),
+    },
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。
     legacyEnvPassthrough: sanitizeEnvNames(source.legacyEnvPassthrough),

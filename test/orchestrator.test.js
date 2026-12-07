@@ -924,3 +924,315 @@ test('S-103 退出原因能落盘、读回，也出现在对外快照里', async
   assert.equal(reloaded.get(run.id).steps[0].reason, 'timeout_idle', '重启后退出原因不能丢');
   assert.equal(publicRun(reloaded.get(run.id)).steps[0].reason, 'timeout_idle', '对外快照要带上原因');
 });
+
+/* ── 预算（O-210）──────────────────────────────────────────── */
+
+/**
+ * 预算的集成用例。
+ *
+ * 单测盯的是账本本身（test/budget.test.js）；这里盯的是「账本有没有真的
+ * 拦住调度」。两件事容易分家：预算算得对，但编排器在步前不判、步后不查，
+ * 用户看到的仍是「跑完了，超了也不知道」。
+ */
+
+test('O-210 输出超限按停止策略收场，note 说清是哪一项', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    // 上限取模块允许的最小值 1000；两个人各产 600 字，各自没超、合起来超。
+    // 用 6 会被夹到 1000——那条夹取规则本身有测试盯着，这里不该重复踩。
+    execute: async ({ harness }) => ({ ...okStep(harness), output: 'x'.repeat(600) }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
+    budget: { limits: { maxOutputChars: 1000 } },
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.equal(done.state, 'CANCELLED', '预算用尽的运行不能显示成「完成」');
+  assert.match(done.note, /预算用尽/);
+  assert.match(done.note, /输出总量/);
+  const snapshot = publicRun(done).budget;
+  assert.equal(snapshot.status, 'exceeded');
+  assert.equal(snapshot.usage.find((row) => row.key === 'maxOutputChars').status, 'exceeded');
+  assert.ok(snapshot.events.some((event) => event.kind === 'stop'), '超限必须留痕');
+});
+
+test('O-210 ask 策略挂起等授权，授权后继续跑完', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-ask-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const calls = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => {
+      calls.push(harness.id);
+      return { ...okStep(harness), output: 'x'.repeat(1200) };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+    budget: { policy: 'ask', limits: { maxOutputChars: 1000 } },
+  });
+
+  // 第一棒产出 5 个字就超了；第二棒开跑前的闸门把运行挂起。
+  let paused = null;
+  for (let i = 0; i < 200; i += 1) {
+    const run = store.get(started.id);
+    if (run?.budget?.paused) { paused = run; break; }
+    if (run && TERMINAL_STATES.has(run.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.ok(paused, '策略是 ask 时必须停下来等授权，不能一路跑完');
+  assert.match(paused.note, /等待授权/);
+  assert.equal(calls.length, 1, '等授权期间不该再开新任务');
+
+  // 放宽到 6000：两棒共 2400 字，授权后要够跑完，否则会再停一次。
+  const result = orchestrator.grantBudget(started.id, { maxOutputChars: 5000 });
+  assert.equal(result.ok, true);
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.deepEqual(calls, ['a', 'b'], '授权之后第二棒要真的跑');
+  assert.equal(publicRun(done).budget.paused, false);
+});
+
+test('O-210 拒绝授权等同停止', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-deny-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    // 第一棒就超限（1200 > 1000），运算会停在等授权。
+    execute: async ({ harness }) => ({ ...okStep(harness), output: 'x'.repeat(1200) }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+    budget: { policy: 'ask', limits: { maxOutputChars: 1000 } },
+  });
+
+  for (let i = 0; i < 200; i += 1) {
+    const run = store.get(started.id);
+    if (run?.budget?.paused) break;
+    if (run && TERMINAL_STATES.has(run.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  orchestrator.denyBudget(started.id);
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'CANCELLED');
+  assert.match(done.note, /预算用尽/);
+});
+
+test('O-210 degrade 策略不中断，只跳过汇总', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-degrade-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const calls = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      calls.push({ id: harness.id, prompt });
+      return { ...okStep(harness), output: 'x'.repeat(1200) };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    // 汇总开着：降级要能把这一步切掉，否则「降级」只是换个说法的停止。
+    synthesize: true,
+    cwd: roots[0],
+    budget: { policy: 'degrade', limits: { maxOutputChars: 1000 } },
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.equal(done.state, 'COMPLETED', '降级是收口，不是中断');
+  assert.equal(done.outcome, 'partial', '少了一棒与汇总，不能算完整完成');
+  assert.match(done.note, /降级|跳过最终汇总/);
+  assert.equal(calls.some((call) => call.prompt.includes('汇总')), false, '降级后不该再起汇总');
+});
+
+test('O-210 没设预算时不出现任何限制，也不写预算事件', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-none-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  const snapshot = publicRun(done).budget;
+  assert.ok(snapshot, '快照本身要在，界面据此显示「未知」的那两项');
+  assert.equal(snapshot.status, 'ok');
+  assert.equal(snapshot.events.length, 0);
+  assert.equal(snapshot.limits.maxOutputChars, null);
+});
+
+test('O-211 主管模式按预算压缩上游材料，并把压缩记录挂到那一步上', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-ctx-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    // 输入预算压到 1200 字：甲那 4000 字的产出必须被摘要，否则下游会被整段淹没。
+    config: {
+      settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: roots, context: { inputChars: 1200 } },
+      findHarness: (id) => harnesses.find((item) => item.id === id) || null,
+      runtimeSecrets: () => ({}),
+    },
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 'a', description: '先做 A', assignedHarness: 'a' },
+              { id: 'b', description: '再做 B', assignedHarness: 'b', dependencies: ['a'] },
+            ],
+          }),
+        };
+      }
+      prompts.push({ id: harness.id, prompt });
+      if (harness.id === 'a') return { ...okStep(harness), output: `关键约束：必须保留这段。\n${'中间正文'.repeat(1000)}\n结论：可以发布。` };
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+
+  const bPrompt = prompts.find((item) => item.id === 'b')?.prompt || '';
+  assert.match(bPrompt, /上游成果/, '下游要收到上游材料');
+  assert.match(bPrompt, /中间省略 \d+ 字/, '超预算的部分要被压缩');
+  assert.match(bPrompt, /关键约束：必须保留这段/, '开头约束不能被摘要吃掉');
+  assert.match(bPrompt, /结论：可以发布/, '结尾结论也要留住');
+
+  const bStep = publicRun(done).steps.find((step) => step.harnessId === 'b');
+  assert.ok(bStep.context, '压缩行为要记在步骤上');
+  assert.equal(bStep.context.budgetSource, 'settings');
+  assert.equal(bStep.context.budgetChars, 1200);
+  assert.ok(bStep.context.actions.length > 0);
+  assert.ok(bStep.context.usedChars <= 1200 + 200, `实际注入 ${bStep.context.usedChars} 字，超出预算太多`);
+});
+
+test('O-209 前一人提交的条目会出现在后一人的提示里', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'a') {
+        return {
+          ...okStep(harness),
+          output: [
+            '我查完了。',
+            '```knowledge',
+            '{"type":"fact","content":"项目用 Electron 管理窗口"}',
+            '```',
+          ].join('\n'),
+        };
+      }
+      prompts.push({ id: harness.id, prompt });
+      return okStep(harness);
+    },
+  });
+
+  // 接力是串行的：甲先跑完，乙的提示里必须已经能看到甲提交的那条。
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+
+  const knowledge = orchestrator.knowledgeOf(started.id);
+  assert.equal(knowledge.counts.total, 1);
+  assert.equal(knowledge.entries[0].type, 'fact');
+  assert.equal(knowledge.entries[0].sourceHarness, 'a');
+  assert.match(knowledge.entries[0].content, /Electron/);
+
+  // 关键断言：乙的提示里真的出现了甲提交的条目，而且是可引用的 ID 形式。
+  const bPrompt = prompts.find((item) => item.id === 'b')?.prompt || '';
+  assert.match(bPrompt, /已知条目/, '后一人要看到结构化知识摘要');
+  assert.match(bPrompt, new RegExp(knowledge.entries[0].id), '摘要里要带可引用的 ID');
+  assert.match(bPrompt, /Electron/, '条目内容要真的出现');
+  assert.match(bPrompt, /@knowledge-001/, '要告诉 Agent 引用写法');
+});
+
+test('O-209 失败会被记成一条知识，而不是只剩一行报错', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-fail-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async () => ({ ...okStep({ name: '甲' }), state: 'FAILED', output: '', error: '沙箱不给网络' }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  await waitRun(store, started.id);
+
+  const knowledge = orchestrator.knowledgeOf(started.id);
+  assert.equal(knowledge.counts.total, 1);
+  assert.equal(knowledge.entries[0].type, 'failure');
+  assert.match(knowledge.entries[0].content, /沙箱不给网络/);
+});

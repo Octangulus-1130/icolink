@@ -655,6 +655,52 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 预算条（O-210）。只在设了上限时出现，所以它可以占一行而不显得空。
+   颜色只区分三种「需要人看一眼」的状态：正常不抢注意力，接近上限提醒，
+   超了与未知都要显眼——尤其未知，它不是「没问题」。 */
+.budget-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.budget-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--line-1);
+  color: var(--content-2);
+  background: var(--surface-2);
+}
+
+.budget-chip .budget-label { color: var(--content-3); }
+
+.budget-chip.budget-warning {
+  border-color: color-mix(in srgb, var(--warn, #d68b00) 45%, var(--line-1));
+  color: var(--warn, #d68b00);
+}
+
+.budget-chip.budget-exceeded {
+  border-color: color-mix(in srgb, var(--danger, #d64545) 55%, var(--line-1));
+  color: var(--danger, #d64545);
+}
+
+/* 未知用虚线边框：语义是「这一项没有数据」，不是「这一项有问题」。
+   实心红会让人以为超限了。 */
+.budget-chip.budget-unknown {
+  border-style: dashed;
+  color: var(--content-3);
+}
+
+.budget-actions { display: inline-flex; gap: 4px; margin-left: 2px; }
+.budget-btn { padding: 1px 8px; font-size: 11px; }
+
 .toolbar-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 
 /* 已选计数。它跟着 Harness 抬头走，不跟工具栏走：勾选发生在下面的列表里，

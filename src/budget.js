@@ -1,0 +1,526 @@
+/**
+ * 任务预算（O-210）。
+ *
+ * 目标不是「省」，而是**让一次运行的成本可预期、可解释**。三条硬规矩：
+ *
+ * 1. **拿不到就是未知**。绝大多数 CLI 不回报 token 用量与费用，这时必须标
+ *    `unknown`，不能按字符数估一个数再当真的用。`unknown` 既不等于 0，也不
+ *    等于超限——它只表示「这一项我判断不了」，与 B10 的能力三态、B12 的
+ *    `tracked: false` 是同一条原则。
+ * 2. **不许静默突破**。每次超限都要留下一条事件，并把处置结果（停止 / 等授权 /
+ *    降级）写回运行记录。用户不该在任务结束后才发现跑了两个小时。
+ * 3. **停止与降级不是一回事**。`stop` 是中断（已经跑了的部分不再往下走，结果
+ *    记为取消）；`degrade` 是收口（不再开新活，用已有产出做一个部分完成）。
+ *    把两者混成一个，用户就没法表达「超了就别再添加，但把手上这些给我」。
+ *
+ * 只做纯计算：时钟可注入，不读文件、不发请求，因此能被单测完全钉死。
+ */
+
+/** 超限后的处置策略。 */
+export const BUDGET_POLICIES = Object.freeze({
+  /** 立即停止整次运行。 */
+  STOP: 'stop',
+  /** 暂停，等用户授权追加预算；用户拒绝则按停止处理。 */
+  ASK: 'ask',
+  /** 收口：不再开新任务，用已有产出收尾（结果记为部分完成）。 */
+  DEGRADE: 'degrade',
+});
+
+const POLICY_SET = new Set(Object.values(BUDGET_POLICIES));
+
+/**
+ * 每一项上限的元数据。`min`/`max` 是硬边界：配置里写 0 或负数不是「不限」，
+ * 而是「写错了」——按不限处理会让一个笔误变成一次没有上限的运行。
+ */
+export const LIMIT_SPECS = Object.freeze([
+  { key: 'maxDurationMs', label: '总时长', unit: 'ms', min: 10_000, max: 86_400_000 },
+  { key: 'maxRounds', label: '协作轮数', unit: '轮', min: 1, max: 12, integer: true },
+  { key: 'maxAgents', label: '参与 Agent', unit: '个', min: 1, max: 8, integer: true },
+  { key: 'maxOutputChars', label: '输出总量', unit: '字', min: 1_000, max: 50_000_000 },
+  { key: 'maxConcurrent', label: '并发任务', unit: '个', min: 1, max: 12, integer: true },
+  { key: 'maxTokens', label: 'Token 用量', unit: 'token', min: 1, max: 1_000_000_000 },
+  { key: 'maxCostUsd', label: '费用', unit: 'USD', min: 0.01, max: 100_000 },
+]);
+
+const SPEC_BY_KEY = new Map(LIMIT_SPECS.map((spec) => [spec.key, spec]));
+
+/** 用到几成开始提示。0.8 是提前量：真到 100% 才提示，用户已经没有选择余地。 */
+export const WARN_RATIO = 0.8;
+
+/** 事件最多留多少条。预算事件用于解释「为什么停了」，不需要无限增长。 */
+const MAX_EVENTS = 40;
+
+/**
+ * 归一化上限。只收有限的正数，越界就夹到边界；`null` 表示没设这一项。
+ *
+ * 这里**不**把「没设」当成 0：0 在判定里意味着「一开头就超」，而用户的真实
+ * 意图是「这一项我不限制」。两种情况必须能分开。
+ */
+export function normalizeLimits(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const limits = {};
+  for (const spec of LIMIT_SPECS) {
+    const value = source[spec.key];
+    if (value === null || value === undefined || value === '') {
+      limits[spec.key] = null;
+      continue;
+    }
+    // 只认真正的数字或纯数字字符串。Number(true) === 1、Number([2]) === 2，
+    // 用 Number() 会把「写错了」悄悄变成一个有效上限。
+    const numeric = typeof value === 'number'
+      ? value
+      : (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      limits[spec.key] = null;
+      continue;
+    }
+    const bounded = Math.min(spec.max, Math.max(spec.min, numeric));
+    limits[spec.key] = spec.integer ? Math.floor(bounded) : bounded;
+  }
+  return limits;
+}
+
+export function normalizePolicy(value, fallback = BUDGET_POLICIES.STOP) {
+  const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return POLICY_SET.has(key) ? key : fallback;
+}
+
+/** 把毫秒说成人话。界面与事件文案共用，避免两处各写一遍换算。 */
+export function humanMs(ms) {
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value <= 0) return '0 秒';
+  if (value < 60_000) return `${Math.round(value / 1000)} 秒`;
+  const minutes = Math.floor(value / 60_000);
+  const seconds = Math.round((value % 60_000) / 1000);
+  if (minutes < 60) return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`;
+}
+
+/** 把某一项的用量说成一行可读文本，事件与界面提示都用它。 */
+function describe(spec, used, limit) {
+  if (spec.key === 'maxDurationMs') return `${humanMs(used)} / ${humanMs(limit)}`;
+  if (spec.key === 'maxCostUsd') return `$${Number(used).toFixed(4)} / $${Number(limit).toFixed(2)}`;
+  const fmt = (n) => (spec.key === 'maxOutputChars' || spec.key === 'maxTokens'
+    ? Math.round(n).toLocaleString('en-US')
+    : String(Math.round(n)));
+  return `${fmt(used)} / ${fmt(limit)} ${spec.unit}`;
+}
+
+/**
+ * 一次运行的预算账本。
+ *
+ * 用法（在编排器里）：
+ *   const budget = new RunBudget({ limits, policy });
+ *   budget.noteAgents(harnesses.length);
+ *   budget.noteRound(2);
+ *   const verdict = budget.evaluate();      // 每步之前
+ *   if (verdict.action !== 'continue') …    // 停止 / 等授权 / 收口
+ *   budget.noteStep({ durationMs, outputChars });
+ */
+export class RunBudget {
+  /**
+   * @param {object} [options]
+   * @param {object} [options.limits] 见 LIMIT_SPECS；未设置的项为 null
+   * @param {string} [options.policy] stop | ask | degrade
+   * @param {() => number} [options.now] 注入时钟（测试用）
+   */
+  constructor({ limits = {}, policy = BUDGET_POLICIES.STOP, now = Date.now } = {}) {
+    this.limits = normalizeLimits(limits);
+    this.policy = normalizePolicy(policy);
+    this.now = typeof now === 'function' ? now : Date.now;
+    this.startedAt = this.now();
+    this.endedAt = null;
+
+    this.used = {
+      durationMs: 0,
+      rounds: 0,
+      agents: 0,
+      outputChars: 0,
+      // 并发有两个数：当前正在跑几个（瞬时），以及这一趟最多同时跑过几个（峰值）。
+      // 判定用峰值：一次 0.2 秒的三路并发在瞬时采样里很容易被漏掉。
+      concurrent: 0,
+      peakConcurrent: 0,
+      steps: 0,
+    };
+
+    // token / 费用默认未知。`value: null` 是「不知道」，不是 0。
+    this.usageTokens = { value: null, source: 'unknown', note: '该 CLI 没有回报 token 用量' };
+    this.usageCost = { value: null, source: 'unknown', note: '没有用量数据，无法计算费用' };
+
+    this.agentIds = new Set();
+    this.events = [];
+    /** 已经做出的处置决定；同一次运行里只决定一次，授权后可被清空。 */
+    this.decision = null;
+    /** 降级已经切掉的项，供编排器读取。 */
+    this.degraded = null;
+    /** 等待授权时置位：编排器据此暂停而不是继续。 */
+    this.paused = false;
+  }
+
+  get elapsedMs() {
+    return this.endedAt == null
+      ? Math.max(0, this.now() - this.startedAt)
+      : this.used.durationMs;
+  }
+
+  #event(kind, spec, detail = '') {
+    this.events.push({
+      at: new Date(this.now()).toISOString(),
+      kind,
+      key: spec?.key || '',
+      label: spec?.label || '',
+      detail,
+      policy: this.policy,
+    });
+    if (this.events.length > MAX_EVENTS) this.events.splice(0, this.events.length - MAX_EVENTS);
+  }
+
+  /** 参与者数量。传数组或数量都行，数组按 id 去重。 */
+  noteAgents(value) {
+    if (Array.isArray(value)) {
+      for (const id of value) if (id) this.agentIds.add(String(id));
+      this.used.agents = this.agentIds.size;
+    } else {
+      const n = Number(value);
+      if (Number.isFinite(n) && n > this.used.agents) this.used.agents = Math.floor(n);
+    }
+    return this.used.agents;
+  }
+
+  /** 轮次是「已经开始的轮数」，由编排器在每轮开头报一次。 */
+  noteRound(round) {
+    const n = Number(round);
+    if (Number.isFinite(n) && n > this.used.rounds) this.used.rounds = Math.floor(n);
+    return this.used.rounds;
+  }
+
+  /** 并发瞬时值；峰值自己维护，调用方只管报当前值。 */
+  setConcurrent(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return this.used.peakConcurrent;
+    this.used.concurrent = Math.floor(n);
+    if (this.used.concurrent > this.used.peakConcurrent) {
+      this.used.peakConcurrent = this.used.concurrent;
+    }
+    return this.used.peakConcurrent;
+  }
+
+  /**
+   * 记一步的实际消耗。
+   *
+   * 时长与输出量都是**实测**（跑完才知道），所以这里只累加；判定留到下一次
+   * `evaluate()`。这样不会因为「跑到一半刚好踩线」把一个本来能跑完的步杀掉。
+   */
+  noteStep({ durationMs = 0, outputChars = 0, harnessId = '' } = {}) {
+    const ms = Number(durationMs);
+    if (Number.isFinite(ms) && ms > 0) this.used.durationMs += Math.floor(ms);
+    const chars = Number(outputChars);
+    if (Number.isFinite(chars) && chars > 0) this.used.outputChars += Math.floor(chars);
+    this.used.steps += 1;
+    if (harnessId) this.agentIds.add(String(harnessId));
+    this.used.agents = Math.max(this.used.agents, this.agentIds.size);
+    return this.used;
+  }
+
+  /**
+   * 记 token / 费用。
+   *
+   * `source` 三态：
+   * - `measured`：CLI 真报了数；
+   * - `estimated`：由字符数等推算，会在提示里写明「估算」；
+   * - `unknown`：没有数据。
+   *
+   * 传 `null`/非数值一律落到 `unknown`，**不**退化成 0——0 会在界面上显示成
+   * 「用了 0 token」，比「不知道」更容易误导。
+   */
+  noteUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
+    const kind = source === 'estimated' ? 'estimated' : (source === 'measured' ? 'measured' : 'unknown');
+    const t = Number(tokens);
+    if (Number.isFinite(t) && t >= 0) {
+      this.usageTokens = {
+        value: Math.round(t),
+        source: kind,
+        note: note || (kind === 'estimated' ? '按字符数估算，不是 CLI 回报的真实用量' : ''),
+      };
+    } else if (tokens === null || tokens === undefined || !Number.isFinite(t)) {
+      this.usageTokens = {
+        value: null,
+        source: 'unknown',
+        note: note || this.usageTokens.note,
+      };
+    }
+    const c = Number(costUsd);
+    if (Number.isFinite(c) && c >= 0) {
+      this.usageCost = {
+        value: Number(c.toFixed(6)),
+        source: kind,
+        note: note || (kind === 'estimated' ? '按单价估算，不是账单金额' : ''),
+      };
+    } else if (costUsd === null || costUsd === undefined || !Number.isFinite(c)) {
+      this.usageCost = { value: null, source: 'unknown', note: note || this.usageCost.note };
+    }
+    return { tokens: this.usageTokens, cost: this.usageCost };
+  }
+
+  /**
+   * 单步超时也要受总时长约束。
+   *
+   * 没有这一层时，一个剩余 10 秒的预算会看着一个 5 分钟的单步跑完——总时长
+   * 上限就只是一句事后才知道的结论。
+   */
+  stepTimeoutMs(requested) {
+    const asked = Number(requested);
+    const limit = this.limits.maxDurationMs;
+    if (!Number.isFinite(asked) || asked <= 0) return asked;
+    if (limit == null) return asked;
+    const left = limit - this.elapsedMs;
+    // 剩下的时间可能已经不够一个最小的有效调用；给 1 秒下限，让它至少能启动
+    // 并留下「预算耗尽」的记录，而不是立刻被杀死、看不出原因。
+    return Math.max(1_000, Math.min(asked, Math.floor(left)));
+  }
+
+  /** 当前是否还能再开一个新任务。 */
+  canStartStep() {
+    const { maxAgents, maxDurationMs } = this.limits;
+    if (maxDurationMs != null && this.elapsedMs >= maxDurationMs) return false;
+    // Agent 上限只拦「还没出现过的新人」：已经参与的不能再开新任务并不合理，
+    // 那会让一个超限的运行连收尾都做不了。
+    if (maxAgents != null && this.used.agents >= maxAgents) {
+      // 已达上限但不禁止继续用已有的人；是否停止由 evaluate() 决定。
+      return this.used.steps === 0 ? false : true;
+    }
+    return true;
+  }
+
+  /**
+   * 逐项账本。返回的每一行都带 `source`：
+   * `measured` / `estimated` / `unknown` / `unset`（这一项没设上限）。
+   *
+   * 界面按 `status` 上色，按 `source` 决定要不要加「未知」标记——不能把
+   * unknown 画成绿色（看起来像「还很有余量」）。
+   */
+  usage() {
+    const rows = [];
+    const push = (spec, used, source, note = '') => {
+      const limit = this.limits[spec.key];
+      let status;
+      if (limit == null) status = 'unset';
+      else if (source === 'unknown') status = 'unknown';
+      else if (used > limit) status = 'exceeded';
+      else if (used >= limit * WARN_RATIO) status = 'warning';
+      else status = 'ok';
+      rows.push({
+        key: spec.key,
+        label: spec.label,
+        unit: spec.unit,
+        limit,
+        used,
+        source,
+        status,
+        note,
+        text: limit == null
+          ? (source === 'unknown' ? '未知' : `${Math.round(used)} ${spec.unit}`)
+          : describe(spec, used, limit),
+      });
+    };
+
+    for (const spec of LIMIT_SPECS) {
+      if (spec.key === 'maxDurationMs') {
+        push(spec, this.elapsedMs, 'measured');
+      } else if (spec.key === 'maxRounds') {
+        push(spec, this.used.rounds, 'measured');
+      } else if (spec.key === 'maxAgents') {
+        push(spec, this.used.agents, 'measured');
+      } else if (spec.key === 'maxOutputChars') {
+        push(spec, this.used.outputChars, 'measured');
+      } else if (spec.key === 'maxConcurrent') {
+        push(spec, this.used.peakConcurrent, 'measured', '峰值并发');
+      } else if (spec.key === 'maxTokens') {
+        push(spec, this.usageTokens.value, this.usageTokens.source, this.usageTokens.note);
+      } else if (spec.key === 'maxCostUsd') {
+        push(spec, this.usageCost.value, this.usageCost.source, this.usageCost.note);
+      }
+    }
+    return rows;
+  }
+
+  /**
+   * 判定。
+   *
+   * 只有 `measured`/`estimated` 的项会判超限；`unknown` 永远不进 breaches，
+   * 但会进 `unknowns`，由调用方提示「这项判断不了」，而不是假装通过。
+   */
+  check() {
+    const breaches = [];
+    const warnings = [];
+    const unknowns = [];
+    for (const row of this.usage()) {
+      if (row.status === 'exceeded') breaches.push(row);
+      else if (row.status === 'warning') warnings.push(row);
+      else if (row.status === 'unknown' && row.limit != null) unknowns.push(row);
+    }
+    return { breaches, warnings, unknowns };
+  }
+
+  /**
+   * 按策略给出处置。同一次运行只决定一次：`stop`/`degrade` 反复触发只会刷日志，
+   * 而 `pause` 之后要等 `grant()` 才能再判。
+   */
+  evaluate() {
+    if (this.decision) return this.decision;
+    const { breaches, warnings, unknowns } = this.check();
+    if (!breaches.length) return { action: 'continue', warnings, unknowns };
+    const breach = breaches[0];
+
+    if (this.policy === BUDGET_POLICIES.ASK) {
+      this.paused = true;
+      this.decision = { action: 'pause', breach, warnings };
+      this.#event('pause', SPEC_BY_KEY.get(breach.key), `${breach.text}：等待授权`);
+      return this.decision;
+    }
+
+    if (this.policy === BUDGET_POLICIES.DEGRADE) {
+      const changes = this.#degradePlan(breach);
+      if (changes) {
+        this.degraded = changes;
+        this.decision = { action: 'degrade', breach, changes, warnings };
+        this.#event('degrade', SPEC_BY_KEY.get(breach.key), `${breach.text}：${changes.reason}`);
+        return this.decision;
+      }
+      // 没有可降级的东西时不能假装降级：那等于悄悄继续跑。
+      this.decision = { action: 'stop', breach, note: '没有可降级的内容，按停止处理', warnings };
+      this.#event('stop', SPEC_BY_KEY.get(breach.key), `${breach.text}：无可降级`);
+      return this.decision;
+    }
+
+    this.decision = { action: 'stop', breach, warnings };
+    this.#event('stop', SPEC_BY_KEY.get(breach.key), breach.text);
+    return this.decision;
+  }
+
+  /**
+   * 降级能切掉什么。
+   *
+   * 只有「往后还要花的钱」能切：剩下的轮次、还没做的汇总、还没开的并发。
+   * 已经花掉的时长与输出量切不掉，所以时长超限只能停。
+   */
+  #degradePlan(breach) {
+    const actions = [];
+    if (breach.key === 'maxRounds' && this.used.rounds > 0) {
+      actions.push('不再开启新的协作轮');
+    }
+    if (breach.key === 'maxOutputChars' || breach.key === 'maxRounds') {
+      actions.push('跳过最终汇总，直接用已有产出收尾');
+    }
+    if (breach.key === 'maxConcurrent' && this.used.peakConcurrent > 1) {
+      actions.push('并发降到 1');
+    }
+    if (breach.key === 'maxAgents') {
+      actions.push('不再引入新的执行者');
+    }
+    if (!actions.length) return null;
+    return {
+      reason: actions.join('；'),
+      stopNewRounds: true,
+      skipSynthesis: breach.key === 'maxOutputChars' || breach.key === 'maxRounds',
+      concurrency: breach.key === 'maxConcurrent' ? 1 : null,
+      freezeAgents: breach.key === 'maxAgents',
+    };
+  }
+
+  /**
+   * 授权追加预算（策略为 `ask` 时用户点了「继续」）。
+   *
+   * `extra` 里的项会**加到**当前上限上，而不是替换：用户点的是「再给一点」，
+   * 不是「重新定一个我也不知道该多少的数」。清空决定与暂停位，运行继续。
+   */
+  grant(extra = {}) {
+    const added = normalizeLimits(extra);
+    const applied = [];
+    for (const spec of LIMIT_SPECS) {
+      const delta = added[spec.key];
+      if (delta == null) continue;
+      const current = this.limits[spec.key];
+      // 原来没设上限的项不因为一次授权就长出上限：授权是「放宽」，不是「收紧」。
+      if (current == null) continue;
+      this.limits[spec.key] = Math.min(spec.max, current + delta);
+      applied.push(`${spec.label} +${delta}`);
+    }
+    // 一项都没加成时，也要让运行能往前走：否则用户点了「继续」却什么都没发生。
+    if (!applied.length && this.decision?.breach) {
+      const key = this.decision.breach.key;
+      const spec = SPEC_BY_KEY.get(key);
+      if (spec) {
+        const current = this.limits[key];
+        // 默认翻倍。这不是精确控制，是「我认了，继续」的最小可用语义。
+        this.limits[key] = current == null ? null : Math.min(spec.max, Math.max(current * 2, current + 1));
+        applied.push(`${spec.label} 放宽到 ${this.limits[key]}`);
+      }
+    }
+    this.decision = null;
+    this.paused = false;
+    this.#event('grant', null, applied.join('；') || '已授权继续');
+    return { ok: applied.length > 0, applied, limits: { ...this.limits } };
+  }
+
+  /** 拒绝授权：等同停止。 */
+  deny(reason = '用户未授权追加预算') {
+    this.paused = false;
+    const spec = this.decision?.breach ? SPEC_BY_KEY.get(this.decision.breach.key) : null;
+    this.decision = { action: 'stop', breach: this.decision?.breach || null, note: reason };
+    this.#event('stop', spec, reason);
+    return this.decision;
+  }
+
+  /** 收尾：冻结时长。之后 `elapsedMs` 不再随墙上时钟增长。 */
+  finish() {
+    if (this.endedAt != null) return this.used.durationMs;
+    this.used.durationMs = Math.max(this.used.durationMs, this.elapsedMs);
+    this.endedAt = this.now();
+    return this.used.durationMs;
+  }
+
+  /** 给界面 / 会话记录用的快照。字段名与 `publicRun().budget` 对齐。 */
+  toJSON() {
+    const rows = this.usage();
+    const breached = rows.filter((row) => row.status === 'exceeded');
+    return {
+      policy: this.policy,
+      limits: { ...this.limits },
+      usage: rows,
+      // 给一个总判定，界面不必自己遍历：ok / warning / exceeded。
+      status: breached.length
+        ? 'exceeded'
+        : (rows.some((row) => row.status === 'warning') ? 'warning' : 'ok'),
+      // 有上限但判定不了的项：界面必须显式提示，不能画成通过。
+      unknown: rows.filter((row) => row.status === 'unknown').map((row) => row.key),
+      decision: this.decision ? { ...this.decision, breach: this.decision.breach || null } : null,
+      degraded: this.degraded || null,
+      paused: this.paused,
+      events: this.events.slice(),
+      tokens: { ...this.usageTokens },
+      cost: { ...this.usageCost },
+      steps: this.used.steps,
+      elapsedMs: this.elapsedMs,
+    };
+  }
+}
+
+/**
+ * 从配置与本次请求里算出最终生效的上限。
+ *
+ * 顺序：设置里的默认 → 本次请求覆盖。请求只能**收紧或放宽已设的项**，
+ * 不能把「设置里没限制」变成「这次有上限」——那会让用户在界面上看到一条
+ * 自己没设过的限制。
+ */
+export function resolveLimits(settings = {}, request = {}) {
+  const base = normalizeLimits(settings?.budget?.limits || settings?.budget || {});
+  const override = normalizeLimits(request?.limits || request || {});
+  const out = { ...base };
+  for (const spec of LIMIT_SPECS) {
+    if (override[spec.key] != null) out[spec.key] = override[spec.key];
+  }
+  return out;
+}

@@ -9,6 +9,11 @@ import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, collectRecentArtifacts } from './task-graph/artifacts.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
+import {
+  BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
+} from './budget.js';
+import { buildTaskContext, resolveContextBudget } from './context-budget.js';
+import { ENTRY_TYPES, KnowledgeSpace } from './knowledge.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -669,6 +674,17 @@ export class Orchestrator {
     // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
     this.harnessSems = new Map();
     this.controllers = new Map();
+    // 每次运行一本预算账（O-210）。放在编排器手里而不是 store 里：账要活着
+    // 才能随时读时钟判时长，store 里存的只是快照。
+    this.budgets = new Map();
+    // 等授权的运行：runId → resolve。用户点「继续」或「停止」时叫醒。
+    this.budgetWaiters = new Map();
+    // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
+    // 那不是「这次少开几个」而是「所有人都少开几个」。
+    this.runSems = new Map();
+    // 每次运行一个结构化知识空间（O-209）。内存对象，跑完不落盘：
+    // 跨任务复用要用户明确同意，那是 v1.3 的共享工作空间。
+    this.knowledge = new Map();
   }
 
   /**
@@ -782,6 +798,19 @@ export class Orchestrator {
       ? null
       : clampInt(input.timeoutMs, 10_000, 3_600_000, 0);
 
+    // 预算（O-210）：设置里的默认，加上这次请求的覆盖。两处都没写就是
+    // 「不设上限」——默认值不能凭空长出一条用户没设过的限制。
+    const budget = new RunBudget({
+      limits: resolveLimits(this.config.settings, input.budget || {}),
+      policy: normalizePolicy(
+        input.budget?.policy ?? this.config.settings?.budget?.policy,
+        BUDGET_POLICIES.STOP,
+      ),
+    });
+    // 参与者人数在建账时就已知，不等第一个任务开跑。上限写 3 而名单有 5 个人时，
+    // 用户应该立刻看到「超了」，而不是跑到第三个人才停。
+    budget.noteAgents(harnesses.map((item) => item.id));
+
     const run = this.store.createRun({
       prompt,
       mode,
@@ -794,7 +823,20 @@ export class Orchestrator {
       timeoutExplicit: Boolean(askedTimeout),
       permission,
       envPolicy,
+      budget: budget.toJSON(),
     });
+
+    this.budgets.set(run.id, budget);
+    if (budget.limits.maxConcurrent != null) {
+      this.runSems.set(run.id, new Semaphore(budget.limits.maxConcurrent));
+    }
+    this.knowledge.set(run.id, new KnowledgeSpace());
+    // 只留最近 20 个知识空间：跑完之后界面还能查到这次任务沉淀了什么，
+    // 但不会随历史记录无限增长。
+    while (this.knowledge.size > 20) {
+      const oldest = this.knowledge.keys().next().value;
+      this.knowledge.delete(oldest);
+    }
 
     if (this.board) this.board.open(run.id, { prompt, cwd });
 
@@ -814,6 +856,13 @@ export class Orchestrator {
     if (isTerminal(run.state)) return run;
     this.store.updateRun(runId, { cancelled: true, note: '已请求停止', reason: 'cancel_requested' });
     for (const controller of this.#controllersFor(runId)) controller.abort();
+    // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
+    // 不在这里叫醒，用户点了停止之后它会一直挂着。
+    const paused = this.budgetWaiters.get(runId);
+    if (paused) {
+      this.budgetWaiters.delete(runId);
+      paused.resolve(false);
+    }
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -866,11 +915,139 @@ export class Orchestrator {
     return { global: this.sem.stats(), lanes };
   }
 
+  /** 把账本快照写回会话记录：界面要在还在跑的时候就能看到用量（O-210 第 9 条）。 */
+  #syncBudget(runId) {
+    const budget = this.budgets.get(runId);
+    if (!budget) return null;
+    const snapshot = budget.toJSON();
+    this.store.updateRun(runId, { budget: snapshot });
+    return snapshot;
+  }
+
+  /**
+   * 每步之前的预算闸门（O-210 第 8、10 条）。
+   *
+   * 返回 true 表示可以继续；false 表示这次运行已经收场，调用方不要再开新任务。
+   * 三种处置的区别：
+   * - `stop`：标记取消并中止在跑的进程，整次运行到此为止；
+   * - `pause`：挂起等授权，醒来后重新判定（用户可能给得还不够）；
+   * - `degrade`：不中断，只是不再开新轮次/不再汇总。
+   */
+  async #budgetGate(runId) {
+    const budget = this.budgets.get(runId);
+    if (!budget) return true;
+    let verdict = budget.evaluate();
+    if (verdict.action === 'continue') return true;
+
+    if (verdict.action === 'degrade') {
+      this.store.updateRun(runId, {
+        note: `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
+      });
+      this.#syncBudget(runId);
+      // 降级要真的**不再开新任务**，否则输出已经超了还在接着跑，下一步只会更超。
+      // 返回 false 但不标记取消：运行照常收尾，只是用已有产出做一个部分完成。
+      return false;
+    }
+
+    if (verdict.action === 'pause') {
+      await this.#pauseForBudget(runId, verdict);
+      // 醒来后重新判：授权是把上限放宽，用户也可能直接点了停止。
+      verdict = budget.evaluate();
+      return verdict.action === 'continue' || verdict.action === 'degrade';
+    }
+
+    this.#stopForBudget(runId, verdict);
+    return false;
+  }
+
+  /** 预算用尽 → 按停止处理。与用户主动停止共用取消路径，但理由必须分开记。 */
+  #stopForBudget(runId, verdict) {
+    const breach = verdict?.breach || null;
+    const why = breach ? `${breach.label} ${breach.text}` : (verdict?.note || '预算用尽');
+    this.store.updateRun(runId, {
+      cancelled: true,
+      note: `预算用尽（${why}），已按停止策略结束`,
+      reason: 'budget_exceeded',
+    });
+    // 闸门通常拦在开新任务之前，但汇总或并发任务可能已经在跑——不 abort 的话
+    // 它们会继续烧预算，而界面上已经显示「已停止」。
+    for (const controller of this.#controllersFor(runId)) controller.abort();
+    const waiter = this.budgetWaiters.get(runId);
+    if (waiter) {
+      this.budgetWaiters.delete(runId);
+      waiter.resolve(false);
+    }
+    this.#syncBudget(runId);
+  }
+
+  /** 挂起等授权。并发的几个任务同时踩线时共用同一个等待，不能各压一个 Promise。 */
+  #pauseForBudget(runId, verdict) {
+    const budget = this.budgets.get(runId);
+    const breach = verdict?.breach || null;
+    if (budget) budget.paused = true;
+    this.store.updateRun(runId, {
+      note: `预算用尽（${breach ? `${breach.label} ${breach.text}` : '预算'}），等待授权继续`,
+    });
+    this.#syncBudget(runId);
+
+    const existing = this.budgetWaiters.get(runId);
+    if (existing) return existing.promise;
+    let resolve;
+    const promise = new Promise((settle) => { resolve = settle; });
+    this.budgetWaiters.set(runId, { promise, resolve });
+    return promise;
+  }
+
+  /**
+   * 用户授权追加预算（策略 `ask` 时）。
+   *
+   * 只对「正在等授权」的运行有效：已经结束的运行再放宽上限，只会让界面以为
+   * 它还能继续跑。
+   */
+  grantBudget(runId, extra = {}) {
+    const budget = this.budgets.get(runId);
+    const run = this.store.get(runId);
+    if (!budget || !run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
+    if (!budget.paused) throw new HttpError(409, '这次运行没有在等待预算授权', 'budget_not_paused');
+
+    const result = budget.grant(extra && typeof extra === 'object' ? extra : {});
+    const waiter = this.budgetWaiters.get(runId);
+    if (waiter) {
+      this.budgetWaiters.delete(runId);
+      waiter.resolve(true);
+    }
+    this.store.updateRun(runId, {
+      note: `已授权追加预算：${result.applied.join('；') || '继续执行'}`,
+    });
+    this.#syncBudget(runId);
+    return { ...result, run: this.store.get(runId) };
+  }
+
+  /** 拒绝授权：等同停止。 */
+  denyBudget(runId, reason = '') {
+    const budget = this.budgets.get(runId);
+    const run = this.store.get(runId);
+    if (!budget || !run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
+    if (!budget.paused) throw new HttpError(409, '这次运行没有在等待预算授权', 'budget_not_paused');
+    const decision = budget.deny(reason || '用户未授权追加预算');
+    this.#stopForBudget(runId, decision);
+    return { stopped: true, run: this.store.get(runId) };
+  }
+
   async #execute(runId, ctx) {
     const { harnesses, prompt, mode, rounds, synthesize, synthesizer } = ctx;
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
     this.store.updateRun(runId, { state: STATES.RUNNING, startedAt: nowIso(), reason: 'started' });
+    // 除了圆桌，其余模式都是「一轮定胜负」；圆桌会在每轮开头自己再报一次。
+    // 不报的话轮数上限永远读到 0，等于没设。
+    const budget = this.budgets.get(runId);
+    if (budget) {
+      budget.noteRound(1);
+      this.#syncBudget(runId);
+    }
     try {
       try {
         if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
@@ -917,6 +1094,20 @@ export class Orchestrator {
     } finally {
       // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
       this.board?.close(runId);
+      // 预算也要结账：冻结时长、写最后一份快照，然后放掉活对象。
+      // 快照留在会话记录里，界面之后读到的仍是「这次到底用了多少」。
+      const budget = this.budgets.get(runId);
+      if (budget) {
+        budget.finish();
+        this.#syncBudget(runId);
+      }
+      this.budgets.delete(runId);
+      this.runSems.delete(runId);
+      const waiter = this.budgetWaiters.get(runId);
+      if (waiter) {
+        this.budgetWaiters.delete(runId);
+        waiter.resolve(false);
+      }
     }
   }
 
@@ -954,10 +1145,11 @@ export class Orchestrator {
    * 顺序仍然是先 lane 后 slot（理由见 #runStep 里的注释）：反过来会让同一个
    * Harness 的积压任务把所有全局槽位占住，别的 Harness 闲着也进不来。
    */
-  async #acquireSlots({ harnessId, signal, onWait }) {
+  async #acquireSlots({ harnessId, signal, onWait, runSem = null }) {
     const lane = this.#laneFor(harnessId);
     let laneHeld = false;
     let slotHeld = false;
+    let runHeld = false;
     try {
       onWait?.('lane');
       await lane.acquire({ signal });
@@ -965,9 +1157,17 @@ export class Orchestrator {
       onWait?.('slot');
       await this.sem.acquire({ signal });
       slotHeld = true;
+      // 并发预算排最后：它是每次运行自己的额度，先拿它再等全局槽，会让一个
+      // 被预算卡住的运行白占着额度，别的运行想帮也帮不上。
+      if (runSem) {
+        onWait?.('budget');
+        await runSem.acquire({ signal });
+        runHeld = true;
+      }
     } catch (error) {
       // 先还后拿的。这里不能用 finally：它在 throw 之后还会再跑一遍，
       // 等于把根本没拿到的槽位也还了一次，active 直接算废。
+      if (runHeld) runSem.release();
       if (slotHeld) this.sem.release();
       if (laneHeld) lane.release();
       throw error;
@@ -977,6 +1177,7 @@ export class Orchestrator {
     return () => {
       if (returned) return;
       returned = true;
+      if (runHeld) runSem.release();
       if (slotHeld) this.sem.release();
       lane.release();
     };
@@ -991,7 +1192,16 @@ export class Orchestrator {
     hasPeerOutput = true,
     // 默认这一步真的产出交付物；只有「拆解任务」这类排产步骤会显式关掉。
     deliverable = true,
+    // 上下文压缩记录（O-211）。跟着这一步落库，用户问「为什么只看到两行」
+    // 时，答案就在这一行旁边，不用去翻日志。
+    context = null,
+    // 这一步对应任务图里的哪个任务（O-209 第 8 条：条目要能关联回任务）。
+    // 广播/接力没有任务图，留空即可。
+    taskId = '',
   }) {
+    // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
+    // 建了再拦，记录里就有一条「预算用尽，未执行」，用户能对账「本来要派几个、
+    // 实际跑了几个」。黑板上不登记它——没开始的任务不该出现在协作现场。
     const step = this.store.addStep(runId, {
       harnessId: harness.id,
       name: harness.name,
@@ -1003,13 +1213,35 @@ export class Orchestrator {
     });
     if (!step) return { harnessId: harness.id, name: harness.name, state: STATES.FAILED, output: '', error: '状态丢失' };
 
+    if (context) this.store.updateStep(runId, step.id, { context });
+
+    if (!(await this.#budgetGate(runId))) {
+      this.store.updateStep(runId, step.id, {
+        state: STATES.CANCELLED,
+        reason: 'budget_exceeded',
+        error: '预算用尽，未执行',
+        endedAt: nowIso(),
+      });
+      return {
+        ...step,
+        state: STATES.CANCELLED,
+        reason: 'budget_exceeded',
+        output: '',
+        error: '预算用尽，未执行',
+      };
+    }
+
     // 先登记再执行：晚启动的 Agent 也能在黑板里看到先到者的文件。
     this.board?.declare(runId, step);
     const preamble = this.board?.preamble(runId, step) || '';
     // 顺序是「协作语境 → 可用材料 → 具体任务」：先给身份和写法，
     // 再给能查的目录，最后才是要回答的那件事。
     const brief = this.#collabBrief({ run: this.store.get(runId), harness, role, round, label, isLast, hasPeerOutput });
-    const fullPrompt = [brief, preamble, prompt].filter(Boolean).join('\n\n---\n\n');
+    // 结构化知识放在任务之前：它是「已经确认过的事实」，属于背景，
+    // 而不是这一轮要回答的问题。没有条目时只注入提交约定——不然 Agent
+    // 永远不知道该往哪儿写。
+    const knowledge = this.#knowledgeBrief(runId);
+    const fullPrompt = [brief, preamble, knowledge, prompt].filter(Boolean).join('\n\n---\n\n');
 
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
@@ -1027,7 +1259,17 @@ export class Orchestrator {
         // 任务因此能被叫醒。以前这个信号只交给子进程，排队的这段时间里等于没人听。
         signal: controller.signal,
         onWait: (where) => this.store.updateStep(runId, step.id, { waitingOn: where }),
+        // 并发预算是每次运行自己的额度（O-210 第 5 条）。没设这一项时为 null，
+        // 行为与以前完全一致。
+        runSem: this.runSems.get(runId) || null,
       });
+      const runSem = this.runSems.get(runId);
+      const budget = this.budgets.get(runId);
+      if (runSem && budget) {
+        // 峰值并发由账本自己维护：瞬时值会漏掉那些「开了 0.2 秒就结束」的任务。
+        budget.setConcurrent(runSem.stats().active);
+        this.#syncBudget(runId);
+      }
     } catch (error) {
       // 排队期间被取消：一个 token 都没跑，直接收成 CANCELLED，不留失败记录。
       if (!isAbortError(error)) throw error;
@@ -1060,7 +1302,11 @@ export class Orchestrator {
 
       this.store.updateStep(runId, step.id, { state: STATES.RUNNING, startedAt: nowIso() });
       this.board?.markStatus(runId, step.id, 'running');
-      const timeoutMs = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
+      // 单步超时还要受「这次运行还剩多少预算」约束：不这么做，剩 10 秒预算会
+      // 看着一个 5 分钟的单步跑完，总时长上限就只是事后才知道的结论。
+      const budgetForStep = this.budgets.get(runId);
+      const baseTimeout = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
+      const timeoutMs = budgetForStep ? budgetForStep.stepTimeoutMs(baseTimeout) : baseTimeout;
       const subject = this.#effectiveHarness(harness, run);
       const result = await this.execute({
         harness: subject,
@@ -1079,6 +1325,31 @@ export class Orchestrator {
           this.board?.append(runId, step.id, text, stream);
         },
       });
+      // 账要按**实测**记：output 是脱敏后的最终文本，durationMs 是子进程真实耗时。
+      // 用请求前的时间戳去减会把排队时间也算成执行时间，那不是这一步的成本。
+      const budgetAfter = this.budgets.get(runId);
+      // 先把这一步说了什么收进知识空间，再记预算：collect 只做内存操作，
+      // 放在预算判定之前，被预算截断的那一刻也仍然留下它已经产出的事实。
+      this.#collectKnowledge(runId, {
+        harness,
+        taskId,
+        label,
+        result,
+      });
+      if (budgetAfter) {
+        budgetAfter.noteStep({
+          durationMs: result.durationMs,
+          outputChars: String(result.output || '').length,
+          harnessId: harness.id,
+        });
+        this.#syncBudget(runId);
+        // 只在「步前闸门」判是不够的：广播模式下所有任务同时开跑，没有下一个
+        // 闸门可等，输出超限就永远没人发现。所以跑完立刻再判一次。
+        // 这里只处理 stop：`pause` 需要一个明确的等待点，交给下一个闸门；
+        // 而 `degrade` 只是不再开新活，不需要打断眼前的这一步。
+        const verdictNow = budgetAfter.evaluate();
+        if (verdictNow.action === 'stop') this.#stopForBudget(runId, verdictNow);
+      }
       this.board?.markStatus(runId, step.id, boardStatusOf(result.state, result.reason));
       this.store.updateStep(runId, step.id, {
         state: result.state,
@@ -1105,6 +1376,13 @@ export class Orchestrator {
    * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
    */
   async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null) {
+    // 降级策略切掉了汇总时，这里必须真的不做（O-210 第 8 条）。放在入口而不是
+    // 每个调用点：四个模式都会走到这里，漏一处就等于降级没生效。
+    const budget = this.budgets.get(runId);
+    if (budget?.degraded?.skipSynthesis) {
+      this.store.updateRun(runId, { note: '预算用尽，已按降级策略跳过最终汇总' });
+      return null;
+    }
     // 只认状态为 ok 的产出：失败或空的条目就算带了文字也不要，
     // 那是报错信息而不是答案。
     const usable = results.filter((item) => item.state === STATES.COMPLETED && item.output && item.output.trim());
@@ -1275,6 +1553,11 @@ export class Orchestrator {
       if (result.output && String(result.output).trim()) {
         previous = result.output;
         previousName = harness.name;
+      } else if (result.reason === 'budget_exceeded') {
+        // 预算收口与「跑挂」不是一回事：前者是「不再往下派」，后者是「这一棒没成功」。
+        // 都写成「没有产出」会让用户以为模型出了问题。
+        this.store.updateRun(runId, { note: '预算用尽，已按降级策略用已有产出收尾（接力未跑完）' });
+        return;
       } else if (isTerminal(result.state) && result.state !== STATES.COMPLETED) {
         this.store.updateRun(runId, { note: `${harness.name} 没有产出，接力在这里停下` });
         return;
@@ -1289,6 +1572,13 @@ export class Orchestrator {
   async #roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer) {
     let lastResults = [];
     for (let round = 1; round <= rounds; round += 1) {
+      // 轮数是「已经开始的轮数」，在这一轮开跑前报，才能在开跑前就判超限。
+      const budget = this.budgets.get(runId);
+      if (budget) {
+        budget.noteRound(round);
+        this.#syncBudget(runId);
+        if (!(await this.#budgetGate(runId))) return;
+      }
       const previous = lastResults;
       const results = await Promise.all(harnesses.map((harness) => {
         const others = previous.filter((item) => (
@@ -1337,18 +1627,90 @@ export class Orchestrator {
    * 执行者误以为「这些也是我要产出的」。上游只写文件没写摘要时，把文件路径给出来
    * ——执行者能自己去读。
    */
-  #dependencyContext(graph, task) {
-    const blocks = [];
+  #dependencyContext(graph, task, harness = null) {
+    const upstream = [];
     for (const depId of task.dependencies) {
       const up = graph.get(depId);
       if (!up || up.status !== 'COMPLETED') continue;
-      const artifacts = (up.artifacts || []).length
-        ? `\n产出文件：${up.artifacts.join('、')}`
-        : '';
-      const summary = String(up.output || '').trim().slice(0, 1500);
-      blocks.push(`【上游 ${up.id}：${up.title}】${artifacts}${summary ? `\n${summary}` : ''}`);
+      upstream.push({
+        id: up.id,
+        title: up.title,
+        output: up.output,
+        artifacts: up.artifacts || [],
+      });
     }
-    return blocks.length ? `\n\n可用作输入的上游成果：\n${blocks.join('\n\n')}` : '';
+    if (!upstream.length) return { text: '', stats: null };
+
+    // 每个 Harness 一份预算（第 10 条）：能声明就用它自己的，否则用全局，
+    // 再否则用默认——并把这个「是默认不是实测」的事实一起带出去。
+    const budget = resolveContextBudget({ harness, settings: this.config.settings });
+    const built = buildTaskContext({
+      task,
+      upstream,
+      budgetChars: budget.chars,
+      // 引用优先给第一个产物：一段上游产出通常就是一份文件，列四五个路径
+      // 反而让执行者不知道该读哪个。
+      refOf: (item) => (item.artifacts?.[0] ? item.artifacts[0] : ''),
+    });
+    if (!built.text) return { text: '', stats: { ...built.stats, budgetSource: budget.source } };
+    const text = [
+      '',
+      '',
+      `可用作输入的上游成果（按 ${budget.chars} 字预算整理；被压缩的部分请按标注路径读取原文）：`,
+      built.text,
+    ].join('\n');
+    return { text, stats: { ...built.stats, budgetSource: budget.source } };
+  }
+
+  /**
+   * 结构化知识摘要（O-209 第 1-12 条的总入口）。
+   *
+   * 单人运行且还没有条目时不注入：没有别人可同步，提交约定只是噪音。
+   * 一旦有条目，就必须注入——否则下游会重复做一遍已经有人做过的事。
+   */
+  #knowledgeBrief(runId) {
+    const space = this.knowledge.get(runId);
+    const run = this.store.get(runId);
+    const brief = space ? space.brief() : '';
+    const shared = Array.isArray(run?.harnessIds) && run.harnessIds.length > 1;
+    if (!brief && !shared) return '';
+    const hint = [
+      '## 结构化知识',
+      '需要留下可复用的信息时，在回复末尾加一个 ```knowledge 代码块，一行一条：',
+      '{"type":"fact|conclusion|question|failure|suggestion","content":"一句话说清"}',
+      '引用已有条目写 @knowledge-001。',
+    ].join('\n');
+    return brief ? `${brief}\n\n${hint}` : hint;
+  }
+
+  /**
+   * 把一步的产出收进知识空间：Agent 提交的条目、它引用了谁、以及失败。
+   *
+   * 失败也记一条（第 4 条）：后来的人最想知道的是「这条路试过了、走不通、
+   * 因为 X」，而不是再试一遍。
+   */
+  #collectKnowledge(runId, { harness, taskId, label, result }) {
+    const space = this.knowledge.get(runId);
+    if (!space || !result) return;
+    const output = String(result.output || '');
+    if (output.trim()) {
+      space.collect(output, { sourceHarness: harness?.id || '', sourceTask: taskId || '' });
+      space.collectCitations(output, { by: harness?.id || '' });
+    }
+    if (result.state !== STATES.COMPLETED) {
+      const why = String(result.error || '').slice(0, 160) || '没有更多信息';
+      space.add({
+        type: ENTRY_TYPES.FAILURE,
+        content: `${label || taskId || harness?.name || '任务'} 未完成（${result.state}${result.reason ? `/${result.reason}` : ''}）：${why}`,
+        sourceHarness: harness?.id || '',
+        sourceTask: taskId || '',
+      });
+    }
+  }
+
+  /** 供界面 / API 查询这次运行沉淀了什么。跑完仍可查（保留最近 20 次）。 */
+  knowledgeOf(runId) {
+    return this.knowledge.get(runId)?.toJSON() || null;
   }
 
   /**
@@ -1469,7 +1831,10 @@ export class Orchestrator {
           : '';
         // 注意变量名不能叫 prompt：会把外层那个用户任务遮住，且以它自己初始化
         // 自己（TDZ 报错）。这里用 stepPrompt 明确区分。
-        const stepPrompt = `${task.description}${this.#dependencyContext(ctx.graph, task)}${fixHint}`
+        // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
+        // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
+        const contextInfo = this.#dependencyContext(ctx.graph, task, harness);
+        const stepPrompt = `${task.description}${contextInfo.text}${fixHint}`
           + `\n\n（这是整体任务的一部分，整体任务是：${prompt}）`;
 
         const startedAtDate = new Date();
@@ -1490,6 +1855,10 @@ export class Orchestrator {
             prompt: stepPrompt,
             role: 'worker',
             label: task.title,
+            context: contextInfo.stats,
+            // 条目的「关联任务」靠它（O-209 第 8 条）：没有它，下游只能知道
+            // 「某个 Agent 说过」，无法回到具体哪一步。
+            taskId: task.id,
           });
           tracked = await collectRecentArtifacts(run.cwd, startedAtMs);
         } catch (error) {

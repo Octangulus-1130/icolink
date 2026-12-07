@@ -101,6 +101,8 @@ function publicStep(step) {
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
+    // 这一步的上下文压缩记录（O-211）。null 表示没有注入材料，不是「没压缩」。
+    context: step.context || null,
   };
 }
 
@@ -125,6 +127,9 @@ export function publicRun(run) {
     synthesize: Boolean(run.synthesize),
     synthesizerId: run.synthesizerId,
     timeoutMs: run.timeoutMs,
+    // 预算用量（O-210）。历史记录里没有这一项时是 null，表示「这次没有记录」，
+    // 不等于「没有超预算」。
+    budget: run.budget || null,
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
@@ -294,6 +299,9 @@ export class Store {
       // 0 表示「这次没指定」，由每个 Harness 自己的配置决定；非 0 才是用户点名的上限。
       timeoutMs: safeTimeout(input.timeoutMs),
       timeoutExplicit: input.timeoutExplicit === true && safeTimeout(input.timeoutMs) > 0,
+      // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
+      // 上限与策略，用量随每一步更新；没有它界面只能在任务结束后才知道超没超。
+      budget: sanitizeBudget(input.budget),
       createdAt: nowIso(),
       updatedAt: null,
       startedAt: null,
@@ -428,6 +436,9 @@ export class Store {
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
     if (patch.retry !== undefined) run.retry = patch.retry ? { ...patch.retry } : null;
+    // 预算快照每步刷新一次：界面要在任务还在跑的时候就能看到用得怎么样，
+    // 而不是等结束。清洗在这里做，避免任意对象被写进会话文件。
+    if (patch.budget !== undefined) run.budget = sanitizeBudget(patch.budget);
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run;
@@ -491,9 +502,13 @@ export class Store {
     const allowed = [
       'startedAt', 'endedAt', 'durationMs', 'exitCode',
       'error', 'reason', 'truncated', 'stdinMode', 'output', 'label', 'round',
+      // 上下文压缩记录（O-211 第 9 条）。跟着 step 走而不是另开一张表：
+      // 用户问「这一步为什么只看到两行上游内容」时，答案就在这一行旁边。
+      'context',
     ];
     for (const key of allowed) {
-      if (patch[key] !== undefined) step[key] = patch[key];
+      if (patch[key] === undefined) continue;
+      step[key] = key === 'context' ? sanitizeContextStats(patch[key]) : patch[key];
     }
     if (typeof step.output === 'string' && step.output.length > 400_000) {
       step.output = step.output.slice(0, 400_000);
@@ -691,6 +706,7 @@ function sanitizeStoredRun(item) {
     timeoutMs: safeTimeout(item.timeoutMs),
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
+    budget: sanitizeBudget(item.budget),
     createdAt,
     updatedAt: typeof item.updatedAt === 'string'
       ? item.updatedAt
@@ -710,6 +726,148 @@ function sanitizeStoredRun(item) {
   };
   run.failures = collectFailures(run);
   return run;
+}
+
+/**
+ * 预算快照（O-210）。
+ *
+ * 这是 `RunBudget#toJSON()` 的落盘版本，读取时**不重新计算**：一次历史运行用了
+ * 多少、当时的上限是多少，是既成事实，换算规则以后再变也不该改写它。所以这里
+ * 只做白名单与长度约束，不做推导。
+ *
+ * `used: null` 必须原样保留：它表示「这一项判断不了」（CLI 没回报 token），
+ * 读盘时补成 0 会把未知伪装成「用了零」。
+ */
+function sanitizeBudget(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const num = (value) => (Number.isFinite(Number(value)) && value !== null && value !== ''
+    ? Number(value)
+    : null);
+  const text = (value, max = 160) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const policy = ['stop', 'ask', 'degrade'].includes(raw.policy) ? raw.policy : 'stop';
+
+  const limits = {};
+  for (const [key, value] of Object.entries(raw.limits || {})) {
+    if (!/^max[A-Z][A-Za-z]{2,24}$/.test(key)) continue;
+    const n = num(value);
+    limits[key] = n != null && n > 0 ? n : null;
+  }
+
+  const usage = Array.isArray(raw.usage)
+    ? raw.usage.slice(0, 8).map((row) => {
+      if (!row || typeof row !== 'object') return null;
+      return {
+        key: text(row.key, 30),
+        label: text(row.label, 20),
+        unit: text(row.unit, 10),
+        limit: num(row.limit),
+        // 未知就是 null，不补 0。
+        used: num(row.used),
+        source: ['measured', 'estimated', 'unknown'].includes(row.source) ? row.source : 'unknown',
+        status: ['ok', 'warning', 'exceeded', 'unknown', 'unset'].includes(row.status) ? row.status : 'unknown',
+        note: text(row.note, 120),
+        text: text(row.text, 80),
+      };
+    }).filter(Boolean)
+    : [];
+
+  const events = Array.isArray(raw.events)
+    ? raw.events.slice(-40).map((event) => {
+      if (!event || typeof event !== 'object') return null;
+      return {
+        at: text(event.at, 30),
+        kind: text(event.kind, 12),
+        key: text(event.key, 30),
+        label: text(event.label, 20),
+        detail: text(event.detail, 200),
+        policy: ['stop', 'ask', 'degrade'].includes(event.policy) ? event.policy : policy,
+      };
+    }).filter(Boolean)
+    : [];
+
+  const decision = raw.decision && typeof raw.decision === 'object'
+    ? {
+      action: ['stop', 'pause', 'degrade', 'continue'].includes(raw.decision.action)
+        ? raw.decision.action
+        : 'stop',
+      note: text(raw.decision.note, 200),
+      breach: raw.decision.breach && typeof raw.decision.breach === 'object'
+        ? {
+          key: text(raw.decision.breach.key, 30),
+          label: text(raw.decision.breach.label, 20),
+          text: text(raw.decision.breach.text, 80),
+        }
+        : null,
+    }
+    : null;
+
+  const measure = (value) => (value && typeof value === 'object'
+    ? {
+      value: num(value.value),
+      source: ['measured', 'estimated', 'unknown'].includes(value.source) ? value.source : 'unknown',
+      note: text(value.note, 120),
+    }
+    : { value: null, source: 'unknown', note: '' });
+
+  return {
+    policy,
+    limits,
+    usage,
+    status: ['ok', 'warning', 'exceeded'].includes(raw.status) ? raw.status : 'ok',
+    unknown: Array.isArray(raw.unknown)
+      ? raw.unknown.filter((key) => typeof key === 'string').slice(0, 8).map((key) => key.slice(0, 30))
+      : [],
+    decision,
+    degraded: raw.degraded && typeof raw.degraded === 'object'
+      ? {
+        reason: text(raw.degraded.reason, 200),
+        stopNewRounds: Boolean(raw.degraded.stopNewRounds),
+        skipSynthesis: Boolean(raw.degraded.skipSynthesis),
+        concurrency: num(raw.degraded.concurrency),
+        freezeAgents: Boolean(raw.degraded.freezeAgents),
+      }
+      : null,
+    paused: Boolean(raw.paused),
+    events,
+    tokens: measure(raw.tokens),
+    cost: measure(raw.cost),
+    steps: clampInt(raw.steps, 0, 100_000, 0),
+    elapsedMs: clampInt(raw.elapsedMs, 0, 86_400_000, 0),
+  };
+}
+
+/**
+ * 上下文压缩记录（O-211 第 9 条）。
+ *
+ * 只留「压了什么、为什么、从多少字到多少字」三件事。`from/to` 是解释压缩
+ * 幅度的唯一凭据，缺了这两个数，一条 «summary» 记录说明不了任何问题。
+ */
+function sanitizeContextStats(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const actions = Array.isArray(raw.actions)
+    ? raw.actions.slice(0, 20).map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      return {
+        action: ['summary', 'truncate', 'reference', 'dedupe', 'drop'].includes(item.action)
+          ? item.action
+          : 'summary',
+        source: text(item.source, 40),
+        from: clampInt(item.from, 0, 10_000_000, 0),
+        to: clampInt(item.to, 0, 10_000_000, 0),
+        note: text(item.note, 160),
+      };
+    }).filter(Boolean)
+    : [];
+  return {
+    budgetChars: clampInt(raw.budgetChars, 0, 1_000_000, 0),
+    usedChars: clampInt(raw.usedChars, 0, 1_000_000, 0),
+    blocks: clampInt(raw.blocks, 0, 64, 0),
+    budgetSource: ['harness', 'settings', 'default'].includes(raw.budgetSource)
+      ? raw.budgetSource
+      : 'default',
+    actions,
+  };
 }
 
 /** 重试上下文只保留能解释「换了谁」的字段，不接受任意对象。 */
@@ -792,5 +950,7 @@ function sanitizeStoredStep(step) {
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
+    // 老记录没有这一项：读成 null。不补默认对象，那会把「没记录」说成「压缩过 0 项」。
+    context: sanitizeContextStats(step.context),
   };
 }

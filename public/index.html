@@ -109,6 +109,9 @@
         <!-- 只报事实：谁在跑、谁在等、第几轮、最后更新时间。没有可靠的进度
              数据，所以这里不放百分比——一个猜出来的 60% 比一句「执行中 2」更误导。 -->
         <p id="run-progress" class="run-progress" hidden></p>
+        <!-- 预算用量（O-210）。只在真的设了上限时出现：没设上限还画一排
+             「未限制」，等于把配置项当成状态展示。 -->
+        <div id="budget-strip" class="budget-strip" hidden></div>
       </div>
       <div class="toolbar-actions">
         <button class="btn btn-quiet" id="board-btn" hidden>

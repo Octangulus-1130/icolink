@@ -92,6 +92,7 @@ const ui = {
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
   runProgress: document.getElementById('run-progress'),
+  budgetStrip: document.getElementById('budget-strip'),
   selectionChip: document.getElementById('selection-chip'),
   boardBtn: document.getElementById('board-btn'),
   boardCount: document.getElementById('board-count'),
@@ -261,6 +262,9 @@ const state = {
   busy: false,
   settled: false,
   cancelPending: false,
+  // 预算授权的请求在飞时按钮要禁用：连点两次会追加两次额度，
+  // 而用户以为自己只点了一次。
+  budgetPending: false,
   stream: null,
   pollTimer: null,
   channels: new Map(),
@@ -1505,6 +1509,68 @@ function updateHeader(run) {
   const progress = runProgressText(run);
   ui.runProgress.textContent = progress;
   ui.runProgress.hidden = !progress;
+  renderBudget(run);
+}
+
+/**
+ * 预算条（O-210 第 9 条）。
+ *
+ * 只显示**真的设了上限**的项：没设上限还画一排「未限制」，用户会以为系统在
+ * 限制他。token 与费用是例外——它们即使没设上限也要显示「未知」，因为那正是
+ * 这一版最容易被误读的地方：不看就以为「没超」，其实是没有数据。
+ */
+function renderBudget(run) {
+  const strip = ui.budgetStrip;
+  if (!strip) return;
+  const budget = run?.budget;
+  const rows = Array.isArray(budget?.usage) ? budget.usage : [];
+  const shown = rows.filter((row) => row.limit != null || row.source === 'unknown');
+  if (!shown.length) {
+    strip.hidden = true;
+    strip.replaceChildren();
+    return;
+  }
+  strip.hidden = false;
+  const frag = document.createDocumentFragment();
+  for (const row of shown) {
+    const chip = elem('span', `budget-chip budget-${row.status}`);
+    chip.append(
+      elem('span', 'budget-label', row.label),
+      elem('span', 'budget-value', row.text),
+    );
+    // 说明放 title 而不是铺在界面上：正常状态下没人要读它，但怀疑的时候
+    // 必须能查「这个数是怎么来的」。
+    chip.title = row.note || (row.status === 'unknown' ? t('这一项没有数据，无法判断是否超限') : '');
+    frag.append(chip);
+  }
+  if (budget?.paused) {
+    const box = elem('span', 'budget-actions');
+    const more = elem('button', 'btn btn-quiet budget-btn', t('继续（放宽一倍）'));
+    more.addEventListener('click', () => decideBudget('grant'));
+    const stop = elem('button', 'btn btn-quiet budget-btn', t('停止'));
+    stop.addEventListener('click', () => decideBudget('deny'));
+    box.append(more, stop);
+    frag.append(box);
+  }
+  strip.replaceChildren(frag);
+}
+
+/** 预算用尽后的两个选择。只对「正在等授权」的运行有效，服务端会再验一次。 */
+async function decideBudget(action) {
+  const runId = state.currentRunId;
+  if (!runId || state.budgetPending) return;
+  state.budgetPending = true;
+  try {
+    const result = await api(`/api/runs/${encodeURIComponent(runId)}/budget`, {
+      method: 'POST',
+      body: { action },
+    });
+    if (result?.run) applyRun(result.run);
+  } catch (error) {
+    toast(errText(error));
+  } finally {
+    state.budgetPending = false;
+  }
 }
 
 function applyRun(run) {

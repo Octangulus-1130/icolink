@@ -672,7 +672,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board)?$/.exec(pathname);
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge)?$/.exec(pathname);
     if (runMatch) {
       const runId = runMatch[1];
       const action = runMatch[2] || '';
@@ -720,6 +720,35 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (action === '/cancel' && method === 'POST') {
         const run = core.orchestrator.cancel(runId);
         sendJson(res, 200, { run: publicRun(run) });
+        return;
+      }
+
+      if (action === '/budget' && method === 'POST') {
+        // 预算用尽且策略是 ask 时，运行会挂起等这一个请求（O-210 第 8 条）。
+        // 只接受两种动作：给钱继续，或者承认停下。别的写法一律当参数错，
+        // 不能猜用户想干什么。
+        const body = await readJsonBody(req);
+        const decision = typeof body?.action === 'string' ? body.action.trim().toLowerCase() : '';
+        if (decision === 'grant') {
+          const result = core.orchestrator.grantBudget(runId, body?.limits || {});
+          sendJson(res, 200, { run: publicRun(result.run), applied: result.applied });
+          return;
+        }
+        if (decision === 'deny' || decision === 'stop') {
+          const result = core.orchestrator.denyBudget(runId, typeof body?.reason === 'string' ? body.reason : '');
+          sendJson(res, 200, { run: publicRun(result.run) });
+          return;
+        }
+        throw new HttpError(400, 'action 只能是 grant 或 deny', 'budget_action_invalid');
+      }
+
+      if (action === '/knowledge' && method === 'GET') {
+        // 结构化知识（O-209）。只对「还在内存里的最近 20 次」可查：
+        // 更早的运行没有这一项，返回 404 比返回一个空数组诚实——
+        // 空数组会被读成「这次什么都没沉淀」。
+        const knowledge = core.orchestrator.knowledgeOf(runId);
+        if (!knowledge) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
+        sendJson(res, 200, { knowledge });
         return;
       }
 
