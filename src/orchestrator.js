@@ -3,12 +3,15 @@ import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
 import { MODES, applyPermission, normalizeMode } from './registry.js';
 import { OUTCOMES, STATES, boardStatusOf, isTerminal } from './status.js';
+import { CAPABILITY_KEYS } from './capabilities.js';
+import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
+import { runGraph } from './task-graph/executor.js';
+import { createAssigner } from './task-graph/assign.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
 const SYNTH_TAIL = 6_000;
 const SYNTH_TOTAL = 28_000;
-const MAX_SUBTASKS = 8;
 // 汇总最多试几个人。候选上界是参与者人数（最多 8），但每试一次都是一次完整的
 // 模型调用加一份最多 28k 字符的 prompt；三次足以覆盖「工具全关 / 限流 / 超时」
 // 这类互相独立的故障，再多就是拿用户的时间赌运气。
@@ -129,18 +132,52 @@ export function roundtableVerdict(text) {
   return 'INCOMPLETE';
 }
 
-function leadPlanPrompt(task, workers) {
-  return [
-    '你是一次多代理协作的主管，只负责拆解任务，不负责执行。',
+/**
+ * 主管的规划 prompt（O-202）。
+ *
+ * 与旧版最大的区别：**要求它写出依赖，而不是要求它写成能并行的**。
+ * 旧版因为调度层不认依赖，只能在 prompt 里逼模型「直接给出可并行的分工」；
+ * 一旦模型写了 dependsOn 就整份作废退化成广播。现在依赖是一等公民，模型可以
+ * 按真实的先后关系拆，由任务图去决定谁先跑。
+ *
+ * `fix` 非空时是第二轮：把上一版的错误原样贴回去。要求它「重新输出完整 JSON」
+ * 而不是「只输出改动」，因为半截补丁没法校验，也无法保证它没有顺手改坏别处。
+ */
+function leadGraphPrompt(task, workers, fix = null) {
+  const lines = [
+    '你是一次多代理协作的主管，只负责拆解：把任务变成一张可执行的任务图，不负责执行。',
     `任务：${task}`,
     '',
     '可以派活的 Harness：',
     ...workers.map((item) => `- id: ${item.id} —— ${item.name}${item.note ? `（${item.note}）` : ''}`),
     '',
-    `请把任务拆成不超过 ${MAX_SUBTASKS} 个子任务，每个子任务交给最合适的一个 Harness。`,
-    '只输出 JSON，不要输出任何解释、前后缀或 Markdown 代码围栏。格式：',
-    '{"subtasks":[{"title":"短标题","harness":"上面列出的 id","instruction":"给该 Harness 的完整指令，包含必要上下文"}]}',
-  ].join('\n');
+    `请把任务拆成不超过 ${GRAPH_LIMITS.defaultMaxTasks} 个任务，并写清楚它们的先后依赖。`,
+    '规则：',
+    '- id 必须唯一，只用字母、数字、下划线或短横线',
+    '- dependencies 写「必须等哪些任务完成」，没有前置就写空数组',
+    '- 拆完自己检查一遍：不能有环（A 等 B、B 又等 A）',
+    '- 同一个文件不要安排给两个任务同时写，用依赖把它们排成先后',
+    '- requires 写这项任务需要的执行能力，只能从这些里选（拿不准就留空）：',
+    `  ${CAPABILITY_KEYS.join('、')}`,
+    '- expectedOutput 写这项任务应当产出什么（文件名或结论），下游任务会引用它',
+    '- 不要为了凑数拆任务，也不要漏掉任务里明确要求的部分',
+    '只输出 JSON，不要输出解释、前缀或 Markdown 代码围栏。格式：',
+    '{"tasks":[{"id":"t1","title":"短标题","description":"给执行者的完整指令，含必要上下文",'
+      + '"assignedHarness":"上面列出的 id","dependencies":[],"requires":[],"expectedOutput":["结果文件"]}]}',
+  ];
+  if (fix && fix.problems?.length) {
+    lines.push(
+      '',
+      '上一版计划没有通过校验，问题如下：',
+      ...fix.problems.map((line) => `- ${line}`),
+      '',
+      '请修正这些问题，重新输出一份**完整**的 JSON（不要只输出改动部分）。',
+    );
+    if (fix.previous) {
+      lines.push('上一版是：', String(fix.previous).slice(0, 8000));
+    }
+  }
+  return lines.join('\n');
 }
 
 function synthPrompt(task, results) {
@@ -206,59 +243,84 @@ function matchWorker(wanted, workers) {
 }
 
 /**
- * 解析主管给出的分工。返回 `{ tasks, problems }`；完全找不到 JSON 时返回 null。
+ * 从一段可能夹着解释文字的回复里抽出 JSON。
  *
- * 只要有一项校验不过就返回空 tasks 和全部原因——宁可退化成广播，也不要把
- * 一半子任务悄悄丢掉、或分给一个模型没点名的 Harness。
+ * 从最外层的 `{` 开始、用不断回退的右边界试：模型经常先写一段「好的，我来拆解」
+ * 再给 JSON，也经常在 JSON 后面补一句说明。先按整段解析，失败就把右边界往前挪
+ * 一个 `}` 再试——比正则可靠，也不会被字符串里的花括号骗到。
  */
-export function parsePlan(text, workers) {
+function extractPlanJson(text) {
   const source = String(text || '');
-  const roster = Array.isArray(workers) ? workers : [];
   const start = source.indexOf('{');
   if (start === -1) return null;
   let end = source.lastIndexOf('}');
   while (end > start) {
     try {
-      const parsed = JSON.parse(source.slice(start, end + 1));
-      const list = Array.isArray(parsed?.subtasks) ? parsed.subtasks : null;
-      if (list && list.length) {
-        const problems = [];
-        const tasks = [];
-        for (const [index, item] of list.slice(0, MAX_SUBTASKS).entries()) {
-          const instruction = typeof item?.instruction === 'string' ? item.instruction.trim() : '';
-          if (!instruction) {
-            problems.push(`第 ${index + 1} 项没有任务描述`);
-            continue;
-          }
-          // 分工 schema 里没有依赖字段。模型偶尔会自作主张写 dependsOn，
-          // 旧代码直接忽略，于是「B 依赖 A」被当成并行跑，顺序错了还看不出来；
-          // 若是环，更没人能解释为什么结果不对。这里明确拒绝整份计划，
-          // 让它退化成广播，而不是带着一个假的依赖关系继续。
-          const deps = item?.dependsOn ?? item?.dependencies;
-          if (Array.isArray(deps) ? deps.length > 0 : deps != null && deps !== '') {
-            problems.push(`第 ${index + 1} 项声明了子任务依赖，当前不支持 dependsOn，请直接给出可并行的分工`);
-            continue;
-          }
-          const { harness, problem } = matchWorker(item?.harness, roster);
-          if (!harness) {
-            problems.push(`第 ${index + 1} 项：${problem}`);
-            continue;
-          }
-          tasks.push({
-            harnessId: harness.id,
-            title: (typeof item?.title === 'string' ? item.title : `子任务 ${index + 1}`).slice(0, 40),
-            instruction: instruction.slice(0, 4000),
-          });
-        }
-        if (problems.length) return { tasks: [], problems };
-        if (tasks.length) return { tasks, problems: [] };
-      }
+      return JSON.parse(source.slice(start, end + 1));
     } catch {
-      /* 换一个更短的右边界继续尝试 */
+      end = source.lastIndexOf('}', end - 1);
     }
-    end = source.lastIndexOf('}', end - 1);
   }
   return null;
+}
+
+/**
+ * 解析主管给出的任务图（O-202）。返回 `{ ok, problems, graph }`。
+ *
+ * 与旧的 `parsePlan` 有三个实质差别：
+ * 1. **接受依赖**。旧版看到 `dependsOn` 就整份作废（因为调度层不认），现在依赖
+ *    是任务图的核心，交给 `validateGraph` 去查环与缺失。
+ * 2. **容忍旧字段名**。模型见过大量 `subtasks` / `instruction` / `harness` 的写法，
+ *    拒绝它们只会让计划无谓地失败一次。这里统一归一到新 schema，形状对齐即可。
+ * 3. **把执行者校验留在这一层**。`validateGraph` 不知道可派活名单，只有这里知道。
+ *
+ * `graph` 在失败时也返回：调用方要拿它做日志，也要用它把「模型到底写了什么」
+ * 呈现给用户。只返回 problems 会让排查变成猜。
+ */
+export function parseGraphPlan(text, workers, {
+  capabilityKeys = CAPABILITY_KEYS,
+  requireHarness = true,
+} = {}) {
+  const roster = Array.isArray(workers) ? workers : [];
+  const parsed = extractPlanJson(text);
+  if (!parsed) {
+    return { ok: false, problems: ['没有找到可解析的 JSON：主管的回复里没有任务计划'], graph: null };
+  }
+
+  // `subtasks` 是旧字段名。模型按旧习惯写的时候，字段名对不上会让整份计划
+  // 白扔一次——而它的内容其实是可用的。
+  const list = Array.isArray(parsed.tasks)
+    ? parsed.tasks
+    : (Array.isArray(parsed.subtasks) ? parsed.subtasks : null);
+  if (!list) {
+    return { ok: false, problems: ['JSON 里没有 tasks 数组：不知道该拆成哪些任务'], graph: null };
+  }
+
+  const graph = normalizeGraph({ tasks: list }, { maxTasks: GRAPH_LIMITS.defaultMaxTasks });
+
+  // 执行者：必须在可派活名单里。主管偶尔会写一个听起来合理但不存在的人，
+  // 这种错必须在这里拦住——放过去就是一次「找不到命令」的子进程失败。
+  // 复用 matchWorker 而不是另写一套：它已经处理了「空值不能当通配符」「重名
+  // 不许挑第一个」这两个曾经静默出错的情形。
+  const rosterProblems = [];
+  for (const task of graph.tasks) {
+    if (!task.assignedHarness) {
+      // requireHarness=false 是给 O-205 留的口子：那时执行者由分配器决定，
+      // 规划阶段允许空着。默认仍要求写全（O-202 验收：不能缺失执行者）。
+      if (requireHarness) {
+        const { problem } = matchWorker('', roster);
+        rosterProblems.push(`任务 ${task.id}：${problem}`);
+      }
+      continue;
+    }
+    const { harness, problem } = matchWorker(task.assignedHarness, roster);
+    if (harness) task.assignedHarness = harness.id;
+    else rosterProblems.push(`任务 ${task.id}：${problem}`);
+  }
+
+  const result = validateGraph(graph, capabilityKeys);
+  const problems = [...rosterProblems, ...result.problems];
+  return { ok: problems.length === 0, problems, graph };
 }
 
 /**
@@ -1265,6 +1327,46 @@ export class Orchestrator {
     if (synthesize) await this.#runSynthesis(runId, synthesizer, lastResults, prompt, harnesses);
   }
 
+  /**
+   * 把上游任务的产出拼成下游任务的上下文（O-201 第 8 条「任务输出引用」）。
+   *
+   * 只带**直接依赖**，不递归展开：一个任务的直接前置通常就是它需要的全部输入，
+   * 递归展开会把同一份内容重复塞进多个下游的 prompt 里，既费 token 又容易让
+   * 执行者误以为「这些也是我要产出的」。上游只写文件没写摘要时，把文件路径给出来
+   * ——执行者能自己去读。
+   */
+  #dependencyContext(graph, task) {
+    const blocks = [];
+    for (const depId of task.dependencies) {
+      const up = graph.get(depId);
+      if (!up || up.status !== 'COMPLETED') continue;
+      const artifacts = (up.artifacts || []).length
+        ? `\n产出文件：${up.artifacts.join('、')}`
+        : '';
+      const summary = String(up.output || '').trim().slice(0, 1500);
+      blocks.push(`【上游 ${up.id}：${up.title}】${artifacts}${summary ? `\n${summary}` : ''}`);
+    }
+    return blocks.length ? `\n\n可用作输入的上游成果：\n${blocks.join('\n\n')}` : '';
+  }
+
+  /**
+   * 造主管模式的执行者分配器（O-205）。
+   *
+   * 返回 null 表示这次不做自动分配：配置层没提供逐项画像时（脚本化的
+   * ConfigStore、单测里的假配置），退回「规划里必须写清楚执行者」的老规矩，
+   * 而不是凭一个空画像去猜。**猜错的代价是整批任务悄悄派给了不合适的 CLI。**
+   */
+  #buildAssigner(workers) {
+    let profiles;
+    try {
+      profiles = this.config?.capabilityProfiles?.();
+    } catch {
+      return null;
+    }
+    if (!profiles || !Object.keys(profiles).length) return null;
+    return createAssigner(async () => ({ candidates: workers, profiles }));
+  }
+
   async #lead(runId, harnesses, prompt, synthesize) {
     const [lead, ...workers] = harnesses;
     if (!workers.length) {
@@ -1272,64 +1374,104 @@ export class Orchestrator {
       return;
     }
 
-    const plan = await this.#runStep(runId, lead, {
-      prompt: leadPlanPrompt(prompt, workers),
-      role: 'lead',
-      label: '拆解任务',
-      // 排产不是交付物：它只产出一份 JSON。判断整次任务有没有结果时要排除，
-      // 否则主管成功、worker 全挂也会被算成「部分完成」。
-      deliverable: false,
-    });
-    const parsed = parsePlan(plan.output, workers);
+    const assigner = this.#buildAssigner(workers);
+    // 有分配器时允许规划里不写执行者（由能力匹配决定）；没有时必须写全。
+    const planOpts = { requireHarness: !assigner };
 
-    if (!parsed || !parsed.tasks.length) {
-      // 说清为什么退化。只写「没有可解析的分工」会让用户以为模型没输出 JSON，
-      // 实际上更常见的是漏了 harness 字段或写了一个不存在的人。
-      const why = parsed?.problems?.length
-        ? `主管的分工没有通过校验（${parsed.problems[0]}），已退化为广播`
-        : '主管没有给出可解析的分工，已退化为广播';
-      this.store.updateRun(runId, { note: why });
-      const results = await Promise.all(
-        workers.map((harness) => this.#runStep(runId, harness, { prompt })),
-      );
-      if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
+    // 排产不是交付物：它只产出一份 JSON。判断整次任务有没有结果时要排除，
+    // 否则主管成功、worker 全挂也会被算成「部分完成」。
+    const planningOpts = { role: 'lead', deliverable: false };
+
+    let plan = await this.#runStep(runId, lead, {
+      prompt: leadGraphPrompt(prompt, workers),
+      label: '拆解任务',
+      ...planningOpts,
+    });
+    let parsed = parseGraphPlan(plan.output, workers, planOpts);
+
+    // O-202 第 11 条：非法规划给一次修正机会。只给一次——模型连续两次写不对，
+    // 第三次大概率还是不对，而每一次都是一次完整的 CLI 调用（几十秒）。
+    if (!parsed.ok) {
+      this.store.updateRun(runId, {
+        note: `主管的任务图没有通过校验（${parsed.problems[0]}），正在请它修正一次`,
+      });
+      const fixed = await this.#runStep(runId, lead, {
+        prompt: leadGraphPrompt(prompt, workers, { problems: parsed.problems, previous: plan.output }),
+        label: '修正分工',
+        ...planningOpts,
+      });
+      const second = parseGraphPlan(fixed.output, workers, planOpts);
+      if (second.ok) {
+        plan = fixed;
+        parsed = second;
+      } else {
+        // 两次都不行：把**第二次**的具体错误留给用户看（第 12 条），并且
+        // 不再拿第三次去赌。退化行为与旧版一致——广播，让每个 worker 都做一遍。
+        this.store.updateRun(runId, {
+          note: `主管两次都没给出合法的任务图（${second.problems.slice(0, 3).join('；')}），已退化为广播`,
+        });
+        const results = await Promise.all(
+          workers.map((harness) => this.#runStep(runId, harness, { prompt })),
+        );
+        if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
+        return;
+      }
+    }
+
+    // 走到这里 parsed.graph 已通过校验：无环、依赖存在、执行者都在名单里。
+    const collected = [];
+    const outcome = await runGraph(parsed.graph, {
+      // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
+      // 这里只是「同时能推进几个任务」的上界。
+      concurrency: workers.length,
+      // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
+      // 规划阶段已经校验过它在名单里。
+      assign: assigner,
+      execute: async (task, ctx) => {
+        const run = this.store.get(runId);
+        if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
+        const harness = workers.find((worker) => worker.id === task.assignedHarness);
+        if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
+
+        const step = await this.#runStep(runId, harness, {
+          prompt: `${task.description}${this.#dependencyContext(ctx.graph, task)}\n\n（这是整体任务的一部分，整体任务是：${prompt}）`,
+          role: 'worker',
+          label: task.title,
+        });
+        collected.push(step);
+        const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
+        return {
+          ok: done,
+          output: step.output,
+          // 执行者不会告诉我们它产出了哪些文件；把 expectedOutput 记成 artifacts，
+          // 让下游至少知道「该去哪些路径找」。真实校验属于 O-212 的来源追踪。
+          artifacts: done ? task.expectedOutput : [],
+          error: done ? '' : (step.error || step.note || '没有产出'),
+        };
+      },
+      onEvent: (event) => {
+        if (event.type === 'task_failed' && event.blocked?.length) {
+          this.store.updateRun(runId, {
+            note: `任务「${event.taskId}」失败，连带 ${event.blocked.length} 个后续任务未执行`,
+          });
+        }
+      },
+    });
+
+    if (!outcome.ok && outcome.progress.completed === 0 && collected.length === 0) {
+      // 一个都没跑成：多半是每个任务都卡在同一个原因上（执行者不存在、CLI 全挂）。
+      // 这时候汇总没有素材，硬调一次只会产出「未能完成」的空话。
       return;
     }
-
-    // 同一个 Harness 的多个子任务串行执行，不同 Harness 之间并行。
-    // 这里的 find 不会落空：parsePlan 用同一份 workers 校验过 harnessId。
-    const groups = new Map();
-    for (const item of parsed.tasks) {
-      const harness = workers.find((worker) => worker.id === item.harnessId);
-      if (!harness) continue;
-      if (!groups.has(harness.id)) groups.set(harness.id, { harness, items: [] });
-      groups.get(harness.id).items.push(item);
-    }
-
-    const results = (await Promise.all([...groups.values()].map(async ({ harness, items }) => {
-      const collected = [];
-      for (const item of items) {
-        const run = this.store.get(runId);
-        if (!run || run.cancelled) break;
-        collected.push(await this.#runStep(runId, harness, {
-          prompt: `${item.instruction}\n\n（这是整体任务的一部分，整体任务是：${prompt}）`,
-          role: 'worker',
-          label: item.title,
-        }));
-      }
-      return collected;
-    }))).flat();
-
     if (synthesize) {
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟
       // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
-      // 拆解真的交出来了，主管就有资格汇总；拆解失败时（上面那条退化分支）不算。
-      const spoken = new Set(results
+      const spoken = new Set(collected
         .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
         .map((item) => item.harnessId));
       if (plan.state === STATES.COMPLETED && String(plan.output || '').trim()) spoken.add(lead.id);
-      await this.#runSynthesis(runId, lead, results, prompt, harnesses, spoken);
+      await this.#runSynthesis(runId, lead, collected, prompt, harnesses, spoken);
     }
   }
 }

@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, Semaphore, collabBrief, harnessLaneLimit, parsePlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
+import { Orchestrator, Semaphore, collabBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
@@ -517,27 +517,27 @@ const ROSTER = [
 ];
 
 test('F-101：漏写 harness 时报校验错误，不再默认分给第一个人', () => {
-  const plan = parsePlan('{"subtasks":[{"instruction":"做点事"}]}', ROSTER);
-  assert.equal(plan.tasks.length, 0);
-  assert.match(plan.problems[0], /缺少执行者/);
+  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"做点事"}]}', ROSTER);
+  assert.equal(plan.ok, false);
+  assert.equal(plan.graph.tasks.length, 1, '图仍然返回，供排查「模型到底写了什么」');
+  assert.ok(plan.problems.some((p) => p.includes('缺少执行者')));
 });
 
-test('F-101：未知执行者明确报错，并指出第几项', () => {
-  const plan = parsePlan('{"subtasks":[{"harness":"copilot","instruction":"做点事"}]}', ROSTER);
-  assert.equal(plan.tasks.length, 0);
-  assert.match(plan.problems[0], /第 1 项/);
-  assert.match(plan.problems[0], /找不到执行者/);
+test('F-101：未知执行者明确报错，并点出是哪个任务', () => {
+  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"做点事","assignedHarness":"copilot"}]}', ROSTER);
+  assert.equal(plan.ok, false);
+  assert.ok(plan.problems.some((p) => p.includes('a') && p.includes('找不到执行者')));
 });
 
 test('F-101：精确 id 与唯一名称都能解析', () => {
-  const plan = parsePlan(JSON.stringify({
-    subtasks: [
-      { harness: 'codex', instruction: 'A' },
-      { harness: 'Claude Code', instruction: 'B' },
+  const plan = parseGraphPlan(JSON.stringify({
+    tasks: [
+      { id: 'a', description: 'A', assignedHarness: 'codex' },
+      { id: 'b', description: 'B', assignedHarness: 'Claude Code' },
     ],
   }), ROSTER);
-  assert.deepEqual(plan.tasks.map((item) => item.harnessId), ['codex', 'claude']);
   assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.graph.tasks.map((item) => item.assignedHarness), ['codex', 'claude']);
 });
 
 test('F-101：重名 Harness 要求改用 id，不能挑第一个', () => {
@@ -545,15 +545,15 @@ test('F-101：重名 Harness 要求改用 id，不能挑第一个', () => {
     { id: 'a', name: 'Same', monogram: 'SA' },
     { id: 'b', name: 'Same', monogram: 'SB' },
   ];
-  const plan = parsePlan('{"subtasks":[{"harness":"Same","instruction":"A"}]}', dup);
-  assert.equal(plan.tasks.length, 0);
-  assert.match(plan.problems[0], /多个同名/);
+  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"A","assignedHarness":"Same"}]}', dup);
+  assert.equal(plan.ok, false);
+  assert.ok(plan.problems.some((p) => p.includes('多个同名')));
 });
 
 test('F-101：空字符串不是通配符', () => {
-  const plan = parsePlan('{"subtasks":[{"harness":"   ","instruction":"A"}]}', ROSTER);
-  assert.equal(plan.tasks.length, 0);
-  assert.match(plan.problems[0], /缺少执行者/);
+  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"A","assignedHarness":"   "}]}', ROSTER);
+  assert.equal(plan.ok, false);
+  assert.ok(plan.problems.some((p) => p.includes('缺少执行者')));
 });
 
 test('F-101：分工校验失败时退化为广播，并在 note 里说明原因', async (t) => {
@@ -568,8 +568,8 @@ test('F-101：分工校验失败时退化为广播，并在 note 里说明原因
     board: null,
     execute: async ({ harness, prompt }) => {
       calls.push(harness.id);
-      if (harness.id === 'lead' && prompt.includes('只负责拆解任务')) {
-        return { ...okStep(harness), output: '{"subtasks":[{"instruction":"没有写执行者"}]}' };
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return { ...okStep(harness), output: '{"tasks":[{"id":"t1","description":"没有写执行者"}]}' };
       }
       return okStep(harness);
     },
@@ -584,9 +584,11 @@ test('F-101：分工校验失败时退化为广播，并在 note 里说明原因
   });
   const done = await waitRun(store, started.id);
 
-  assert.match(done.note, /没有通过校验/);
+  assert.match(done.note, /两次都没给出合法的任务图/);
   assert.match(done.note, /退化为广播/);
   assert.ok(calls.includes('a') && calls.includes('b'), '退化后两个 worker 都该跑到');
+  // O-202 第 11 条：非法规划给一次修正机会，所以主管应被调用两次（原始 + 修正）。
+  assert.equal(calls.filter((id) => id === 'lead').length, 2, '非法规划应当只修正一次');
 });
 
 test('F-101：重复缩写不能落到部分匹配上', () => {
@@ -595,9 +597,9 @@ test('F-101：重复缩写不能落到部分匹配上', () => {
     { id: 'b', name: 'Beta', monogram: 'Al' },
     { id: 'c', name: 'Alp', monogram: 'Cp' },
   ];
-  const plan = parsePlan('{"subtasks":[{"harness":"Al","instruction":"A"}]}', roster);
-  assert.equal(plan.tasks.length, 0);
-  assert.match(plan.problems[0], /缩写/);
+  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"A","assignedHarness":"Al"}]}', roster);
+  assert.equal(plan.ok, false);
+  assert.ok(plan.problems.some((p) => p.includes('缩写')));
 });
 
 /* ── F-102：圆桌结论只看最后一行 ─────────────────────────── */

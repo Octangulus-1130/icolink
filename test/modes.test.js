@@ -495,7 +495,7 @@ test('T-102 主管：缺执行者字段时整份分工被拒，退化为广播',
   });
   const run = await env.run({ prompt: '整体任务', mode: 'lead', synthesize: false });
 
-  assert.match(run.note, /没有通过校验/, '必须说清为什么没按分工跑');
+  assert.match(run.note, /两次都没给出合法的任务图/, '必须说清为什么没按分工跑');
   assert.match(run.note, /缺少执行者/);
   // 退化后是广播：两个 worker 各跑一次完整任务，而不是只跑「正常项」。
   assert.deepEqual(called.map((item) => item.id).sort(), ['b', 'c']);
@@ -543,16 +543,18 @@ test('T-102 主管：重复子任务照单执行，不静默去重', async (t) =
   assert.equal(run.steps.filter((step) => step.role === 'worker').length, 2);
 });
 
-test('T-102 主管：声明 dependsOn 的分工被明确拒绝，循环依赖不会把队列挂死', async (t) => {
+test('T-102 主管：循环依赖被识别出来，不会把队列挂死', async (t) => {
   const harnesses = [makeHarness('a', '主管'), makeHarness('b', '乙'), makeHarness('c', '丙')];
   const called = [];
   const env = bench(t, {
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
+        // 用真实 id 写出环：t1 等 t2，t2 又等 t1。旧版会以「不支持 dependsOn」
+        // 整份拒掉；现在依赖是合法的，必须靠环检测拦下来。
         return ok(harness, plan([
-          { harness: 'b', title: 'B', instruction: 'B 依赖 A', dependsOn: ['c'] },
-          { harness: 'c', title: 'C', instruction: 'C 依赖 B', dependsOn: ['b'] },
+          { id: 't1', harness: 'b', title: 'B', instruction: 'B 依赖 C', dependencies: ['t2'] },
+          { id: 't2', harness: 'c', title: 'C', instruction: 'C 依赖 B', dependencies: ['t1'] },
         ]));
       }
       called.push(harness.id);
@@ -561,10 +563,10 @@ test('T-102 主管：声明 dependsOn 的分工被明确拒绝，循环依赖不
   });
   const run = await env.run({ prompt: '整体任务', mode: 'lead', synthesize: false });
 
-  assert.match(run.note, /不支持 dependsOn/, '不能假装支持依赖，把环当成并行跑');
-  // 退化广播后仍然会结束；这里最重要的事实是「没有挂死」。
+  assert.match(run.note, /循环依赖/, '必须明确指出是环，而不是含糊地说分工不合法');
+  // 最重要的事实：环不会让队列永远等下去。
   assert.equal(TERMINAL.has(run.state), true);
-  assert.deepEqual(called.sort(), ['b', 'c']);
+  assert.deepEqual(called.sort(), ['b', 'c'], '退化广播后两个 worker 都该跑到');
 });
 
 test('T-102 主管：单个子任务失败，其余结果仍然汇总', async (t) => {

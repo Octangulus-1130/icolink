@@ -760,6 +760,30 @@ export class ConfigStore {
   }
 
   /**
+   * 全部 Harness 的逐项能力画像（同步，不探测、不落盘）。
+   *
+   * 和 `capabilitySummary` 的分工：摘要够界面显示「6/9 已确认」，但分配器要
+   * 逐项判断任务的 `requires`，必须拿到完整的 entries。
+   *
+   * 这里**绝不触发探测**：`probeHarnessCapabilities` 会起子进程读 help，一次
+   * 十几秒。分配发生在每次派活时，那个代价不可接受。也只回放已有结果：没测过
+   * 的用预设声明拼一份，于是它的未测项是 unknown——分配器会当成「不知道」
+   * 而不是「不支持」，这正是我们要的语义。
+   */
+  capabilityProfiles() {
+    const out = {};
+    for (const { merged } of this.mergeHarnesses()) {
+      const stored = this.capabilityCache.get(merged.id);
+      out[merged.id] = stored || buildProfile({
+        harnessId: merged.id,
+        declared: declaredFromPreset(merged),
+        version: '',
+      });
+    }
+    return out;
+  }
+
+  /**
    * 并发探测版：界面和 HTTP 接口走这条。
    *
    * 十个 Harness 串行跑 `--version` 实测约 900 ms，而且是 spawnSync——
