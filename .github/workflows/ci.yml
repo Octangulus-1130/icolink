@@ -61,8 +61,17 @@ jobs:
           npm test 2>&1 | tee test.log
           code=${PIPESTATUS[0]}
           if [ "$code" -ne 0 ]; then
-            # 把失败摘要写进 job summary。原始日志要认证才能取，summary 不用——
-            # 没有这段，CI 红了只能看到一个「失败」，连是哪条用例都不知道。
+            # 两条通道并用，因为它们的可见性不一样：
+            # - summary 显示在 run 页面上，但 API 的 output.summary 未必填充；
+            # - `::error::` 会变成 check-run annotation，annotations API 一定能读到。
+            # 只有日志是取不到的（要认证），所以失败信息必须主动走到这两处。
+            n=0
+            while IFS= read -r line; do
+              echo "::error title=测试失败::$line"
+              n=$((n + 1))
+              if [ "$n" -ge 6 ]; then break; fi
+            done < <(grep -E '^not ok' test.log || true)
+
             {
               echo '## 失败的用例'
               echo '```'
@@ -76,7 +85,7 @@ jobs:
               echo '```'
               grep -E '^# (tests|pass|fail|cancelled|skipped)' test.log
               echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
+            } >> "$GITHUB_STEP_SUMMARY" || true
           fi
           exit "$code"
         env:
