@@ -241,8 +241,10 @@ function multipartBody(boundary, parts) {
 
 test('S-104 分段总数在解析时就截止：第 81 段被拒，不再继续建对象', () => {
   const boundary = 'b-parts';
+  // 用 filename="" 的段（浏览器「没选文件」的空 input）：它们照样占一个分段，
+  // 但不算文件。改成 81 个真实文件的话会先撞上 64 个文件的闸，测不到分段上限。
   const parts = Array.from({ length: MAX_MULTIPART_PARTS + 1 }, (_, index) => ({
-    filename: `f${index}.txt`,
+    filename: '',
     data: '',
   }));
   assert.throws(
@@ -319,21 +321,65 @@ test('S-104 没有结束标记的请求按不完整拒绝，不把半份当成�
   );
 });
 
-test('S-104 大量零字节文件段：解析受分段上限约束，落盘仍按 64 个截断', async () => {
-  const cwd = tempDir();
+test('S-104 恰好 64 个文件可以通过：边界值本身不算超限', () => {
+  const boundary = 'b-files-exact';
+  const parts = Array.from({ length: MAX_UPLOAD_FILES }, (_, index) => ({
+    filename: `f${index}.txt`,
+    data: '',
+  }));
+  const parsed = parseMultipart(multipartBody(boundary, parts), boundary);
+  assert.equal(parsed.files.length, MAX_UPLOAD_FILES);
+  assert.equal(parsed.parts, MAX_UPLOAD_FILES, '64 个文件就是 64 段，没有别的段');
+});
+
+test('S-104 第 65 个文件在解析阶段就被拒，且不再解析后面的段', () => {
+  const boundary = 'b-files-over';
+  const parts = Array.from({ length: MAX_UPLOAD_FILES + 1 }, (_, index) => ({
+    filename: `f${index}.txt`,
+    data: '',
+  }));
+  const head = multipartBody(boundary, parts);
+  const closing = Buffer.from(`--${boundary}--\r\n`);
+  // 在 65 个文件后面再接一段「头部超长」的分段：如果实现是先把文件全收下、
+  // 事后再截断，就会先撞上头部上限（multipart_header_too_large）；只有真的
+  // 在第 65 个文件处停下，才会是 multipart_too_many_files。
+  const padded = Buffer.concat([
+    head.subarray(0, head.length - closing.length),
+    Buffer.from(`--${boundary}\r\nX-Pad: ${'a'.repeat(UPLOAD_LIMITS.headerBytes + 64)}\r\n\r\nv\r\n--${boundary}--\r\n`),
+  ]);
+  assert.throws(
+    () => parseMultipart(padded, boundary),
+    (error) => error?.code === 'multipart_too_many_files',
+    '第 65 个文件必须当场拒绝，而不是继续往下解析',
+  );
+});
+
+test('S-104 提高分段上限也绕不过文件数限制', () => {
   const boundary = 'b-zero';
+  const parts = Array.from({ length: MAX_UPLOAD_FILES + 5 }, (_, index) => ({
+    filename: `z${index}.txt`,
+    data: '',
+  }));
+  const body = multipartBody(boundary, parts);
+  // 这里是旧用例的接续：以前把 parts 抬到 200，解析就会收下 69 个文件，
+  // 再由 saveUploads 按 64 截断。文件数闸前移之后，抬 parts 也过不去。
+  assert.throws(
+    () => parseMultipart(body, boundary, { parts: 200 }),
+    (error) => error?.code === 'multipart_too_many_files',
+    'parts 抬高只放宽分段总数，不放宽文件数',
+  );
+});
+
+test('S-104 第二层仍然有效：绕过解析直接交给 saveUploads 的 67 个文件按 64 落盘', async () => {
+  const cwd = tempDir();
   try {
-    const parts = Array.from({ length: MAX_UPLOAD_FILES + 5 }, (_, index) => ({
-      filename: `z${index}.txt`,
-      data: '',
+    const many = Array.from({ length: MAX_UPLOAD_FILES + 3 }, (_, index) => ({
+      name: `z${index}.txt`,
+      data: Buffer.from(''),
     }));
-    const body = multipartBody(boundary, parts);
-    // 分段上限抬到 200 才轮得到落盘行为；默认 80 段会先在解析阶段拒绝。
-    const parsed = parseMultipart(body, boundary, { parts: 200 });
-    assert.equal(parsed.files.length, MAX_UPLOAD_FILES + 5);
-    const result = await saveUploads(parsed.files, cwd);
-    assert.equal(result.files.length, MAX_UPLOAD_FILES);
-    assert.equal(result.skipped, 5);
+    const result = await saveUploads(many, cwd);
+    assert.equal(result.files.length, MAX_UPLOAD_FILES, 'saveUploads 自己也要守住，不能只信解析层');
+    assert.equal(result.skipped, 3);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

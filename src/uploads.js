@@ -272,6 +272,12 @@ export function parseMultipart(buffer, boundary, options = {}) {
       const original = fileMatch[1];
       // 浏览器对「没选文件」的空 input 会送一个 filename="" 的段，跳过它。
       if (original) {
+        // 文件数量在解析阶段就截止，而不是先全部收下再让 saveUploads 按 64 截断。
+        // 分段上限（80）单独看是够的，但它拦不住「65~80 个文件」这种刚好钻过去
+        // 的请求：落盘阶段再截断，前面的解析与内存都已经付出去了。
+        if (files.length >= limits.files) {
+          throw codedError('multipart_too_many_files', `上传文件数量超过上限（${limits.files}）`);
+        }
         if (original.length > limits.fileNameChars) {
           throw codedError('multipart_file_name_too_long', `文件名超过 ${limits.fileNameChars} 个字符`);
         }
