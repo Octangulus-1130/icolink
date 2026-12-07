@@ -241,8 +241,19 @@ export class Store {
       // 顺序很要紧：先把每条运行写成独立文件，再归档旧文件，最后写索引。
       // 任何一步崩了，sessions.json 仍是完整的 v1 文件，下次启动重跑迁移即可；
       // 反过来「先改名再回写」会在中途崩溃时留下半个历史，而且无从恢复。
+      for (const run of [...this.runs.values()]) {
+        // 磁盘上已经有更完整的一份（步骤更多），就不拿这份更空的去覆盖。
+        // 这条守的是「降级程序回写的空壳 v1」：它会带着 0 步骤、空 prompt，
+        // 一旦覆盖，真正的输出就没了——而备份里也只有空壳。
+        const existing = this.storage.readRun(run.id);
+        if (existing && (existing.steps?.length || 0) > (run.steps?.length || 0)) {
+          const better = sanitizeStoredRun(existing);
+          if (better) this.runs.set(run.id, better);
+          continue;
+        }
+        this.storage.saveRun(this.#serialize(run));
+      }
       const entries = [...this.runs.values()].map(toIndexEntry);
-      for (const run of this.runs.values()) this.storage.saveRun(this.#serialize(run));
       this.archivedLegacy = this.storage.archiveLegacy();
       this.storage.saveIndex(entries);
       console.warn(`[icolink] 会话记录已迁移到分文件存储，原文件保留为 ${this.archivedLegacy || '(未备份)'}。`);

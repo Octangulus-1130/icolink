@@ -155,8 +155,12 @@ export class SessionFiles {
     if (index && Array.isArray(index.runs)) {
       // 空的 v1 文件（runs: []）也算 v1：它没有记录可丢，但**必须归档**，
       // 否则第一次写盘就会把它无声覆盖掉，连备份都没有。
+      //
+      // 非空时必须「确有内容」才算 v1：全空的 prompt + 0 步骤是**降级程序
+      // 读不懂新索引后回写出来的空壳**，把它当 v1 会拿空记录覆盖真正的运行文件。
       const looksLikeRecords = index.runs.length === 0 || index.runs.some((item) => item
-        && (Array.isArray(item.steps) || typeof item.prompt === 'string'));
+        && ((Array.isArray(item.steps) && item.steps.length > 0)
+          || (typeof item.prompt === 'string' && item.prompt.trim().length > 0)));
       if (!('schema' in index) && index.version === 1 && looksLikeRecords) {
         return { records: index.runs, legacy: true, repaired: false, missing: 0 };
       }
@@ -210,6 +214,15 @@ export class SessionFiles {
   #readRun(runId) {
     const record = readJson(this.runPath(runId));
     return record && typeof record === 'object' && !Array.isArray(record) ? record : null;
+  }
+
+  /** 读单条运行记录。迁移前用来判断「要不要覆盖已有文件」。 */
+  readRun(runId) {
+    try {
+      return this.#readRun(runId);
+    } catch {
+      return null;
+    }
   }
 
   /** 索引损坏或丢失时，从目录把记录扫回来。坏掉的单份跳过，不连累其他。 */

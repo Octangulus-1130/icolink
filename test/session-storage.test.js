@@ -338,3 +338,30 @@ test('P-301 裁剪不碰「本进程启动后别的进程新建」的记录', (t
 
   assert.ok(fs.existsSync(store.recordPath(other.id)), '隔壁进程正在跑的记录不能被我的裁剪删掉');
 });
+
+test('P-301 旧程序回写的空壳 v1 不能覆盖已有记录（本次事故回归）', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'sessions.json');
+  const store = new Store(file);
+  const run = makeRun(store);
+  const step = store.addStep(run.id, { harnessId: 'a', name: '甲' });
+  store.updateStep(run.id, step.id, { output: '重要产出' });
+  store.persist();
+
+  // 复刻事故现场：1.0.0-beta.2 读不懂新索引，按 v1 整份写回，prompt 与步骤全空。
+  fs.writeFileSync(file, JSON.stringify({
+    version: 1,
+    runs: [{ id: run.id, prompt: '', mode: 'broadcast', harnessIds: ['a'], steps: [] }],
+  }), 'utf8');
+
+  const reloaded = new Store(file);
+  const kept = reloaded.get(run.id);
+  assert.ok(kept, '记录文件还在，就必须读出来');
+  assert.equal(kept.steps.length, 1, '空壳不能把步骤洗掉');
+  assert.equal(kept.steps[0].output, '重要产出');
+  assert.equal(kept.prompt, '做点事', '空 prompt 不能覆盖真 prompt');
+
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(index.schema, 2);
+  assert.equal(index.runs[0].stepCount, 1, '索引要按真实记录重建');
+});
