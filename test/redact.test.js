@@ -32,7 +32,12 @@ async function withTempDir(fn) {
   try {
     return await fn(dir);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    // 黑板会把 DACL 收紧（Windows 上是一次后台 icacls），那一刻文件正被
+    // 另一个进程拿着，立刻删就是 EBUSY。重试几次即可，别把它当测试失败——
+    // 这条曾经随机红过，看起来像脱敏有问题，其实只是清理撞车。
+    await rm(dir, {
+      recursive: true, force: true, maxRetries: 5, retryDelay: 50,
+    });
   }
 }
 
