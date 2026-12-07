@@ -718,6 +718,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           run: publicRun(run),
           outputs,
           synthesisOutput: run.synthesis ? String(run.synthesis.output || '').slice(0, 6000) : '',
+          // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
+          // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
+          queue: core.orchestrator.queueStats(),
         });
         return;
       }

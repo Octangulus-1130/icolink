@@ -1257,8 +1257,14 @@ function syncChannel(step) {
   if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
   if (step.label) bits.push(step.label);
   // 排队要说清在等谁。两种队列都写「排队」时，用户没法判断是正常排队还是卡住。
-  if (key === 'QUEUED' && step.waitingOn === 'lane') bits.push(t('等同一 Harness 收工'));
-  else if (key === 'QUEUED' && step.waitingOn === 'slot') bits.push(t('等全局并发槽'));
+  if (key === 'QUEUED' && step.waitingOn === 'lane') {
+    // 再补一个队长：只有「在等」而没有「前面还有几个人」时，用户无从判断
+    // 是刚排上还是已经等了十分钟。这个数字包含自己。
+    const lane = state.run?.queue?.lanes?.find((item) => item.id === step.harnessId);
+    bits.push(lane && lane.waiting > 1
+      ? t('等同一 Harness 收工') + t('（该 Harness {n} 个排队）', { n: lane.waiting })
+      : t('等同一 Harness 收工'));
+  } else if (key === 'QUEUED' && step.waitingOn === 'slot') bits.push(t('等全局并发槽'));
   channel.sub.textContent = bits.join(' · ') || t('参与');
 
   const ms = Number(step.durationMs);
@@ -1467,6 +1473,13 @@ function runProgressText(run) {
     bits.push(t('第 {n}/{total} 轮', { n: progress.round, total: progress.rounds }));
   }
   if (progress.retry) bits.push(t('换 {name} 重试', { name: progress.retry.to }));
+  // 全局队伍：本地的「等待中 N」只数得到这次任务自己，看不出前面还压着什么。
+  // 只给数字，不给预计时间 —— 模型跑多久没人能提前算出来，编一个就是骗人。
+  const queue = run.queue?.global;
+  if (queue && (queue.active || queue.waiting)) {
+    bits.push(t('全局 {active}/{limit} 运行', { active: queue.active, limit: queue.limit }));
+    if (queue.waiting) bits.push(t('全局 {n} 排队', { n: queue.waiting }));
+  }
   if (progress.updatedAt) bits.push(t('{time}更新', { time: relativeTime(progress.updatedAt) }));
   return bits.join(' · ');
 }
@@ -1808,7 +1821,9 @@ function pollRun(runId) {
         state.pollTimer = null;
         return;
       }
-      applyRun(data.run);
+      // 排产实况是全局的，不属于这一个 run，所以接口是平铺返回的。
+      // 挂回 run 上只是为了让渲染路径只有一个入口（applyRun(run)）。
+      applyRun(data.queue ? { ...data.run, queue: data.queue } : data.run);
       if (data.outputs) {
         for (const [stepId, text] of Object.entries(data.outputs)) replaceChannelText(stepId, text);
       }

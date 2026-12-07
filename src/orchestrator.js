@@ -423,24 +423,76 @@ export function stepTimeoutMs(run, harness, fallback = 600_000) {
   return Number.isFinite(base) && base > 0 ? base : 600_000;
 }
 
+/**
+ * 排队期间被取消。
+ *
+ * 用 code 判而不是文案：文案会被翻译、会被改写，code 不会。调用方只需要知道
+ * 「这不是执行失败，是它压根没跑」，两者的收尾完全不同。
+ */
+export function queueCancelledError(reason) {
+  const error = new Error('已取消，退出排队');
+  error.name = 'AbortError';
+  error.code = 'ABORT_ERR';
+  error.cause = reason;
+  return error;
+}
+
+export function isAbortError(error) {
+  return error?.code === 'ABORT_ERR' || error?.name === 'AbortError';
+}
+
 export class Semaphore {
   constructor(limit) {
     this.limit = Math.max(1, limit);
     this.active = 0;
+    // 队列里放 waiter 对象而不是裸 resolve。只有握着对象才能把它从队列中间
+    // 摘掉——裸函数一旦取消就只能留在队里等着被叫醒，然后靠自己再退出。
     this.queue = [];
   }
 
-  acquire() {
+  /**
+   * 拿一个槽位。
+   *
+   * `signal` 是可选的：不传就和以前一样，永远等到为止。传了就必须支持中途
+   * 退出，否则「用户点了停止」这件事只改了界面上的字，进程还在排队。
+   *
+   * 取消与分配之间没有竞态窗口，靠的是 JS 单线程：`#drain` 在一轮同步循环里
+   * 完成「出队 → 摘监听 → 加计数 → resolve」，abort 回调不可能插进去。所以
+   * 只有两种结果——要么从队列里被摘掉直接拒绝，要么已经被分配、由调用方
+   * 负责 release。不存在「已拒绝又拿到槽位」。
+   */
+  acquire({ signal } = {}) {
+    // 已经取消了就别排队：直接排进去只会立刻被回调摘掉，白绕一圈。
+    if (signal?.aborted) return Promise.reject(queueCancelledError(signal.reason));
     if (this.active < this.limit) {
       this.active += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.queue.push(resolve));
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, signal, onAbort: null };
+      if (signal) {
+        waiter.onAbort = () => {
+          const at = this.queue.indexOf(waiter);
+          // 不在队列里说明它刚好在这一刻被分配了，槽位是它的，由 finally 还。
+          // 这里不能再 reject：调用方已经往下走了，多一次拒绝会变成 unhandled。
+          if (at === -1) return;
+          this.queue.splice(at, 1);
+          reject(queueCancelledError(signal.reason));
+        };
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
+      }
+      this.queue.push(waiter);
+    });
   }
 
   release() {
     this.active = Math.max(0, this.active - 1);
     this.#drain();
+  }
+
+  /** 队列实况。只报数字，不做 ETA——模型跑多久没人能提前算出来。 */
+  stats() {
+    return { limit: this.limit, active: this.active, waiting: this.queue.length };
   }
 
   /**
@@ -459,8 +511,14 @@ export class Semaphore {
 
   #drain() {
     while (this.active < this.limit && this.queue.length) {
+      const waiter = this.queue.shift();
+      // 先摘监听再放行：放行之后 abort 就不该再有机会碰到它。漏掉这一步的
+      // 表现是"任务已经在跑，却收到一条排队取消"。
+      if (waiter.signal && waiter.onAbort) {
+        waiter.signal.removeEventListener('abort', waiter.onAbort);
+      }
       this.active += 1;
-      this.queue.shift()();
+      waiter.resolve();
     }
   }
 }
@@ -726,6 +784,24 @@ export class Orchestrator {
     return this.store.get(runId);
   }
 
+  /**
+   * 排队实况：全局槽位 + 每条 Harness lane。
+   *
+   * 只报数字，不报预计等待时间。一次模型调用要跑多久没有任何可靠预估，
+   * 编一个出来只会让用户在第 3 分钟就开始怀疑整个界面在骗人。
+   *
+   * 只列有活动的 lane：出厂是每个 Harness 一条闸门，全铺出来就是几十行噪声，
+   * 而用户此刻只关心「谁在跑、谁在等」。
+   */
+  queueStats() {
+    const lanes = [];
+    for (const [id, sem] of this.harnessSems || []) {
+      const stats = sem.stats();
+      if (stats.active || stats.waiting) lanes.push({ id, ...stats });
+    }
+    return { global: this.sem.stats(), lanes };
+  }
+
   async #execute(runId, ctx) {
     const { harnesses, prompt, mode, rounds, synthesize, synthesizer } = ctx;
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
@@ -802,6 +878,46 @@ export class Orchestrator {
     });
   }
 
+  /**
+   * 依次拿下 Harness 闸门和全局槽位，任一阶段被取消就整段回滚。
+   *
+   * 为什么值得单独一个方法：`lane.acquire()` 成功、`sem.acquire()` 被取消时，
+   * lane 已经握在手里了。原来两个 acquire 都在 try 之外，一旦它们能抛异常，
+   * 这条 lane 就永久泄漏——同一个 Harness 后面所有任务排队到天荒地老，而界面上
+   * 只看到一片「排队中」。把「拿」和「还」绑在同一个返回值上，调用方没有机会
+   * 只还一半。
+   *
+   * 顺序仍然是先 lane 后 slot（理由见 #runStep 里的注释）：反过来会让同一个
+   * Harness 的积压任务把所有全局槽位占住，别的 Harness 闲着也进不来。
+   */
+  async #acquireSlots({ harnessId, signal, onWait }) {
+    const lane = this.#laneFor(harnessId);
+    let laneHeld = false;
+    let slotHeld = false;
+    try {
+      onWait?.('lane');
+      await lane.acquire({ signal });
+      laneHeld = true;
+      onWait?.('slot');
+      await this.sem.acquire({ signal });
+      slotHeld = true;
+    } catch (error) {
+      // 先还后拿的。这里不能用 finally：它在 throw 之后还会再跑一遍，
+      // 等于把根本没拿到的槽位也还了一次，active 直接算废。
+      if (slotHeld) this.sem.release();
+      if (laneHeld) lane.release();
+      throw error;
+    }
+    // 幂等：取消与分配同时发生时，调用方可能从两条路各还一次。
+    let returned = false;
+    return () => {
+      if (returned) return;
+      returned = true;
+      if (slotHeld) this.sem.release();
+      lane.release();
+    };
+  }
+
   async #runStep(runId, harness, {
     prompt,
     role = 'member',
@@ -836,13 +952,34 @@ export class Orchestrator {
     // 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
     // 如果先占全局槽位再排同一个 Harness 的队，一个 Harness 的积压任务
     // 会把所有全局槽位占住，别的 Harness 即使闲着也进不来。
-    const lane = this.#laneFor(harness.id);
     // 「排队」有两种：等同一 Harness 的闸门，和等全局并发槽。分开记下来，
     // 界面才能说清「它在等谁」——两者都显示成「排队」时，用户没法判断是不是卡死。
     this.store.updateStep(runId, step.id, { state: STATES.QUEUED, waitingOn: 'lane' });
-    await lane.acquire();
-    this.store.updateStep(runId, step.id, { waitingOn: 'slot' });
-    await this.sem.acquire();
+    let releaseSlots;
+    try {
+      releaseSlots = await this.#acquireSlots({
+        harnessId: harness.id,
+        // 复用这个 step 自己的 controller：cancel() 本来就会 abort 它，排队中的
+        // 任务因此能被叫醒。以前这个信号只交给子进程，排队的这段时间里等于没人听。
+        signal: controller.signal,
+        onWait: (where) => this.store.updateStep(runId, step.id, { waitingOn: where }),
+      });
+    } catch (error) {
+      // 排队期间被取消：一个 token 都没跑，直接收成 CANCELLED，不留失败记录。
+      if (!isAbortError(error)) throw error;
+      this.store.updateStep(runId, step.id, {
+        state: STATES.CANCELLED,
+        reason: 'cancelled_by_user',
+        error: '已取消',
+        endedAt: nowIso(),
+      });
+      this.board?.markStatus(runId, step.id, 'cancelled');
+      // 这个 controller 是上面刚登记的，还没进 try/finally，必须在这里摘掉。
+      // 漏掉它的后果不是内存泄漏这么轻：cancel() 靠 controllers.size 判断
+      // 「还有没有人在跑」，留一个死信号会让整次运行永远收不了尾。
+      this.#controllersFor(runId).delete(controller);
+      return { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' };
+    }
     try {
       const run = this.store.get(runId);
       // 取消可能发生在排队期间：那时 step 已经被 cancel() 收成 CANCELLED，
@@ -892,8 +1029,7 @@ export class Orchestrator {
       });
       return { ...step, ...result };
     } finally {
-      this.sem.release();
-      lane.release();
+      releaseSlots();
       this.#controllersFor(runId).delete(controller);
     }
   }
@@ -992,9 +1128,20 @@ export class Orchestrator {
     this.#controllersFor(runId).add(controller);
     // 汇总同样是一次真实的 CLI 调用，必须和普通步骤共用同一道 Harness
     // 闸门，否则「汇总」会和某个 worker 同时开两个会话。
-    const lane = this.#laneFor(author.id);
-    await lane.acquire();
-    await this.sem.acquire();
+    let releaseSlots;
+    try {
+      releaseSlots = await this.#acquireSlots({ harnessId: author.id, signal: controller.signal });
+    } catch (error) {
+      // 换人换到一半被取消：这一趟根本没跑，收成 CANCELLED 而不是失败，
+      // 否则「取消」会被算进汇总失败清单，变成一次假的重试理由。
+      if (!isAbortError(error)) throw error;
+      this.store.updateSynthesis(runId, {
+        state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消', endedAt: nowIso(),
+      });
+      this.board?.markStatus(runId, synthesis.id, 'cancelled');
+      this.#controllersFor(runId).delete(controller);
+      return { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消' };
+    }
     try {
       const run = this.store.get(runId);
       if (!run || run.cancelled) {
@@ -1038,8 +1185,7 @@ export class Orchestrator {
       });
       return result;
     } finally {
-      this.sem.release();
-      lane.release();
+      releaseSlots();
       this.#controllersFor(runId).delete(controller);
     }
   }
