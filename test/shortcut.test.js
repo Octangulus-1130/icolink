@@ -42,7 +42,12 @@ function fakeShell({ bytes = 700, result = true, throws = '' } = {}) {
   };
 }
 
-test('参数里 cwd 取 exe 所在目录：成品靠它定位同级的 resources/', () => {
+// 快捷方式本身是 Windows 的东西。绝大多数用例靠注入的假 shell，与平台无关；
+// 但涉及 `path.dirname('C:\\...')` 的那条只在 Windows 上成立——POSIX 的 path
+// 不把反斜杠当分隔符，整串会被当成一个文件名，dirname 得到 '.'。
+const onlyWindows = process.platform === 'win32' ? false : '快捷方式的路径语义只在 Windows 上成立';
+
+test('参数里 cwd 取 exe 所在目录：成品靠它定位同级的 resources/', { skip: onlyWindows }, () => {
   const options = shortcutOptions({ exePath: 'C:\\Apps\\icolink\\icolink.exe', appRoot: '' });
   assert.equal(options.target, 'C:\\Apps\\icolink\\icolink.exe');
   assert.equal(options.cwd, 'C:\\Apps\\icolink');

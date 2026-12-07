@@ -140,6 +140,13 @@ test('落点不会跑出目标目录：即使传进来的名字带着分隔符',
     assert.equal(result.files.length, 0, '越界的名字要被拒绝');
     assert.equal(result.skipped, 1, '拒绝要记进 skipped，不能静默消失');
     assert.equal(existsSync(path.join(cwd, '..', 'evil.txt')), false, '上级目录不能出现文件');
+
+    // 正斜杠也要拒绝：它在 POSIX 上是主分隔符，在 Windows 上同样被接受为分隔符。
+    // 只测反斜杠的话，这条用例在 POSIX 机器上根本蒙不到真正的分隔符。
+    const slash = await saveUploads([{ name: '../../evil2.txt', data: Buffer.from('x') }], cwd);
+    assert.equal(slash.files.length, 0, '正斜杠的越界名同样要被拒绝');
+    assert.equal(slash.skipped, 1);
+    assert.equal(existsSync(path.join(cwd, '..', 'evil2.txt')), false);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

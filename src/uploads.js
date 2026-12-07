@@ -384,6 +384,13 @@ async function writeUnique(dir, name, data, options = {}) {
   const { expectedReal, onBeforeWrite, ...writeOptions } = options;
   for (let index = 0; index < 64; index += 1) {
     const target = numberedName(name, index);
+    // 纵深防御第一道：名字里**不允许出现任何分隔符**，两种都要拦。
+    // 只靠下面那句 dirname 判断是不够的——POSIX 上 `\` 不是分隔符，
+    // `..\..\evil.txt` 会被当成一个合法文件名写进去（不越界，但和 Windows
+    // 上「拒绝」的行为不一致）。同一份上传在哪台机器上都该得到同样的结论。
+    // 正常路径不会撞上：名字在 parseMultipart 阶段已被 safeFileName 按
+    // `[\\/]` 切过，溜到这里的带分隔符名字只可能来自绕过净化的调用。
+    if (/[\\/]/.test(target)) throw unsafePath('文件名里带路径分隔符');
     const full = path.join(dir, target);
     // 纵深防御：safeFileName 已经去过路径分隔符，这里再确认一次落点没跑出 dir。
     if (path.dirname(full) !== dir) throw unsafePath('文件名越界');
