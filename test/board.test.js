@@ -113,3 +113,179 @@ test('圆桌第 2 轮：同一个 harness 的新 step 不该把自己列成同�
   assert.ok(!text.includes('甲'), `不该把自己列进同伴：${text}`);
   assert.match(text, /参与者共 2 人：你、乙/);
 });
+
+/* ── S-113：黑板目录的读取与写入边界 ───────────────────
+ *
+ * 黑板是「各 Agent 原始输出」的落盘点，同时也从磁盘读回来给面板看。
+ * 两个方向都要防：读的时候不能顺着链接读到别的文件；写的时候不能顺着
+ * 链接覆盖用户电脑上的其它文件。
+ */
+
+function makeDirLink(target, linkPath) {
+  try {
+    fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    return true;
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOSYS') return false;
+    throw error;
+  }
+}
+
+function makeFileLink(target, linkPath) {
+  try {
+    fs.symlinkSync(target, linkPath, 'file');
+    return true;
+  } catch (error) {
+    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'ENOSYS') return false;
+    throw error;
+  }
+}
+
+/** 运行目录里属于参与者的那些 .md（board.md 是汇总，不算）。 */
+function entryFiles(dir) {
+  return fs.readdirSync(dir).filter((name) => name.endsWith('.md') && name !== 'board.md');
+}
+
+function outsideDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-board-out-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('S-113 参与者文件被换成符号链接：不读内容，并给出明确原因', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu01';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+
+  const dir = path.join(root, runId);
+  const [file] = entryFiles(dir);
+  const victim = path.join(outside, 'victim.txt');
+  fs.writeFileSync(victim, 'TOP SECRET', 'utf8');
+  fs.rmSync(path.join(dir, file));
+  if (!makeFileLink(victim, path.join(dir, file))) {
+    t.skip('当前环境不允许创建文件符号链接');
+    return;
+  }
+
+  const snapshot = board.snapshot(runId);
+  assert.equal(snapshot.entries[0].excerpt, '', '不能把链接目标的内容当成黑板内容');
+  assert.match(snapshot.entries[0].problem, /符号链接/, '要说明为什么读不到，而不是静默留空');
+  assert.ok(!JSON.stringify(snapshot).includes('TOP SECRET'), '外部文件内容不能进快照');
+});
+
+test('S-113 index.json 被换成符号链接：整份黑板按不可用处理，不解析外部文件', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu02';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+
+  const dir = path.join(root, runId);
+  const decoy = path.join(outside, 'decoy.json');
+  fs.writeFileSync(decoy, JSON.stringify({ entries: [{ file: 'x', name: '伪造' }] }), 'utf8');
+  fs.rmSync(path.join(dir, 'index.json'));
+  if (!makeFileLink(decoy, path.join(dir, 'index.json'))) {
+    t.skip('当前环境不允许创建文件符号链接');
+    return;
+  }
+
+  // 用新实例强制走「从磁盘读回」那条路。
+  const diskBoard = new Board({ root });
+  assert.equal(diskBoard.snapshot(runId), null, '索引不可信时应当没有快照，而不是拿外部 JSON 顶替');
+});
+
+test('S-113 跑目录被换成 junction：从磁盘读回时拒绝', (t) => {
+  const { root } = tempBoard(t);
+  const runId = 'run_junc01';
+  const outside = outsideDir(t);
+  fs.mkdirSync(root, { recursive: true });
+  if (!makeDirLink(outside, path.join(root, runId))) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+  fs.writeFileSync(path.join(outside, 'index.json'), JSON.stringify({ entries: [] }), 'utf8');
+
+  const diskBoard = new Board({ root });
+  assert.equal(diskBoard.snapshot(runId), null, '跑目录本身是链接时，里面的「索引」不可信');
+});
+
+test('S-113 写 index.json 不跟随链接：链接被替换成普通文件，外部文件不变', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu03';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+
+  const dir = path.join(root, runId);
+  const victim = path.join(outside, 'victim.txt');
+  fs.writeFileSync(victim, 'ORIGINAL', 'utf8');
+  fs.rmSync(path.join(dir, 'index.json'));
+  if (!makeFileLink(victim, path.join(dir, 'index.json'))) {
+    t.skip('当前环境不允许创建文件符号链接');
+    return;
+  }
+
+  // declare 会重写 index.json。
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL', '不能顺着链接改到外部文件');
+  assert.equal(fs.lstatSync(path.join(dir, 'index.json')).isSymbolicLink(), false, '链接要被换成真正的索引文件');
+});
+
+test('S-113 追加输出不跟随链接：链接被跳过，外部文件不变', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu04';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+
+  const dir = path.join(root, runId);
+  const [file] = entryFiles(dir);
+  const victim = path.join(outside, 'victim.txt');
+  fs.writeFileSync(victim, 'ORIGINAL', 'utf8');
+  fs.rmSync(path.join(dir, file));
+  if (!makeFileLink(victim, path.join(dir, file))) {
+    t.skip('当前环境不允许创建文件符号链接');
+    return;
+  }
+
+  board.append(runId, 'step_a1', 'SECRET OUTPUT');
+  board.close(runId); // 触发一次 flush
+  assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL', '追加不能写进链接目标');
+});
+
+/* 上面四条「换成链接」的用例在 Windows 上多半被跳过：建文件符号链接要管理员
+ * 或开发者模式。同一道闸还有第二个分支 —— `!isFile()`，把文件换成目录就能
+ * 触发，而建目录谁都能做。链接那条路测不到的时候，至少让这条分支有回归，
+ * 不至于整块加固只靠跳过的用例背书。
+ */
+
+test('S-113 参与者文件被换成目录：不读内容，并说明不是普通文件', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu05';
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+
+  const dir = path.join(root, runId);
+  const [file] = entryFiles(dir);
+  fs.rmSync(path.join(dir, file));
+  fs.mkdirSync(path.join(dir, file));
+
+  const snapshot = board.snapshot(runId);
+  assert.equal(snapshot.entries[0].excerpt, '', '目录不是黑板内容');
+  assert.match(snapshot.entries[0].problem, /不是普通文件/, '要说明为什么读不到');
+});
+
+test('S-113 index.json 被换成目录：整份黑板按不可用处理', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu06';
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+
+  const dir = path.join(root, runId);
+  fs.rmSync(path.join(dir, 'index.json'));
+  fs.mkdirSync(path.join(dir, 'index.json'));
+
+  const diskBoard = new Board({ root });
+  assert.equal(diskBoard.snapshot(runId), null, '索引不是普通文件时应当没有快照');
+});

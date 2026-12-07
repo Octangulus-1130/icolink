@@ -1,16 +1,23 @@
 import path from 'node:path';
 import {
-  appendFileSync,
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
-  statSync,
+  unlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import { HOME_DATA_DIR, redact } from './util.js';
+import { isInsideRoot } from './security.js';
 
 const BOARD_ROOT = path.join(HOME_DATA_DIR, 'board');
 const PER_FILE_LIMIT = 2_000_000;
@@ -18,6 +25,18 @@ const FLUSH_MS = 180;
 const RENDER_MS = 500;
 const KEEP_RUNS = 20;
 const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,40}$/;
+// index.json 只是索引：正常只有几 KB，给到 1 MB 已经非常宽松。
+const INDEX_LIMIT = 1_000_000;
+// POSIX 上让 open 直接拒绝跟随链接；Windows 没有这个语义，取到 0 就退回
+// 「先 lstat 再 open」——窗口更窄，但不宣称已经消除。
+const NO_FOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
+
+/** 黑板里的非法文件：带上 code，调用方据此给出明确提示而不是当成空内容。 */
+function boardFileError(message) {
+  const error = new Error(message);
+  error.code = 'board_file_invalid';
+  return error;
+}
 
 /** 文件名里只留安全字符，中文保留可读性。 */
 function safeName(value, fallback = 'agent') {
@@ -34,16 +53,50 @@ function tail(text, limit) {
   return value.length > limit ? value.slice(-limit) : value;
 }
 
-/** 从黑板目录里读某个文件的末尾若干字；读不到就当空，不影响其他条目。 */
+/**
+ * 读一个黑板文件之前的统一检查。
+ *
+ * 用 lstat 而不是 stat：stat 会顺着链接看目标，`01-Agent-abc.md` 指向
+ * `~/.ssh/id_rsa` 时它照样报「普通文件、大小正常」。这里检查四件事：
+ * 不是链接、是普通文件、没超上限、真实路径仍在黑板目录里。
+ */
+function assertReadableFile(dir, name, limit = PER_FILE_LIMIT) {
+  const full = path.join(dir, name);
+  const info = lstatSync(full);
+  if (info.isSymbolicLink()) throw boardFileError('是符号链接，拒绝读取');
+  if (!info.isFile()) throw boardFileError('不是普通文件，拒绝读取');
+  if (info.size > limit) throw boardFileError(`超过 ${limit} 字节上限，拒绝读取`);
+  const real = realpathSync.native(full);
+  if (!isInsideRoot(dir, real)) throw boardFileError('真实路径不在黑板目录内，拒绝读取');
+  return full;
+}
+
+/**
+ * 从黑板目录里读某个文件的末尾若干字。
+ *
+ * 返回 `{ text, problem }`：文件被删了（ENOENT）算正常，problem 为空；是链接、
+ * 不是普通文件、或跑到目录外时给出明确原因，由上层标记「这个文件不可信」，
+ * 而不是把它当成「还没有输出」静默吞掉。
+ */
 function readTail(dir, file, limit) {
-  if (!file) return '';
+  if (!file) return { text: '', problem: '' };
   // 文件名来自本地 index.json，仍然拒绝任何带路径的写法，避免被拼出目录跳跃。
   const name = String(file);
-  if (name.includes('..') || /[\\/]/.test(name)) return '';
+  if (name.includes('..') || /[\\/]/.test(name)) {
+    return { text: '', problem: '文件名带路径，拒绝读取' };
+  }
+  let full;
   try {
-    return tail(readFileSync(path.join(dir, name), 'utf8'), limit).trim();
+    full = assertReadableFile(dir, name);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { text: '', problem: '' };
+    if (error?.code === 'board_file_invalid') return { text: '', problem: error.message };
+    return { text: '', problem: '读取失败' };
+  }
+  try {
+    return { text: tail(readFileSync(full, 'utf8'), limit).trim(), problem: '' };
   } catch {
-    return '';
+    return { text: '', problem: '读取失败' };
   }
 }
 
@@ -72,10 +125,13 @@ function hardenTree(root) {
     const full = path.join(root, name);
     let info;
     try {
-      info = statSync(full);
+      // lstat：hardenTree 不能顺着链接去 chmod 目标文件，那等于替攻击者
+      // 改了他指定文件的权限。
+      info = lstatSync(full);
     } catch {
       continue;
     }
+    if (info.isSymbolicLink()) continue;
     if (!info.isDirectory()) {
       tighten(full, 0o600);
       continue;
@@ -87,7 +143,89 @@ function hardenTree(root) {
     } catch {
       continue;
     }
-    for (const file of files) tighten(path.join(full, file), 0o600);
+    for (const file of files) {
+      const target = path.join(full, file);
+      try {
+        if (lstatSync(target).isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+      tighten(target, 0o600);
+    }
+  }
+}
+
+/**
+ * 排他创建一个文件；同名时换序号，绝不覆盖。
+ *
+ * `wx` 在 open 那一刻就要求「目标不存在」，所以即使有人提前在那个位置放了
+ * 一个指向别处的链接，也只会拿到 EEXIST，而不会顺着链接写出去。
+ */
+function createExclusive(dir, name, content) {
+  const ext = path.extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  for (let index = 0; index < 32; index += 1) {
+    const target = index === 0 ? name : `${stem}-${index}${ext}`;
+    try {
+      writeFileSync(path.join(dir, target), content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      return target;
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue;
+      throw error;
+    }
+  }
+  throw new Error('同名黑板文件过多');
+}
+
+/**
+ * 覆盖写一个由我们完全掌管的小文件（index.json / board.md）。
+ *
+ * 直接 writeFileSync 会跟随目标位置的符号链接：把 index.json 换成指向
+ * `~/.bashrc` 的链接，一次 flush 就改了用户家目录里的文件。这里先删掉
+ * 非普通文件，再「写临时文件 + rename 覆盖」——rename 替换的是目录项本身，
+ * 不解析目标，链接和旧文件都被整体换掉。
+ */
+function replaceFile(dir, name, content) {
+  const full = path.join(dir, name);
+  try {
+    const info = lstatSync(full);
+    if (info.isSymbolicLink() || !info.isFile()) unlinkSync(full);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  const tmp = path.join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
+  writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  renameSync(tmp, full);
+}
+
+/**
+ * 追加到某个参与者的记录文件。
+ *
+ * 先校验目标确实是目录内的普通文件（POSIX 上再用 O_NOFOLLOW 兜一层），
+ * 再 open + write。仍不是原子的，但把「被换成链接后顺着写进别人家」这条路
+ * 挡住了。
+ */
+function appendToEntry(dir, name, text) {
+  let full;
+  try {
+    // 追加时文件本身可能已经接近 2 MB（按字符限，UTF-8 下字节更多），
+    // 这里放宽到 4 倍，避免把「正常写满」误判成非法文件。
+    full = assertReadableFile(dir, name, PER_FILE_LIMIT * 4);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    // 文件被删了：重新排他建一个，绝不顺着可能存在的链接写。
+    full = path.join(dir, name);
+    writeFileSync(full, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+  }
+  const fd = openSync(
+    full,
+    fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | NO_FOLLOW,
+    0o600,
+  );
+  try {
+    writeSync(fd, text);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -172,7 +310,15 @@ export class Board {
     // 两处都可能带出密钥，因此和 prompt 同一档处理。
     const name = redact(step.name || 'Agent');
     const label = redact(step.label || '');
-    const file = `${seq}-${safeName(name)}-${step.id.slice(-6)}.md`;
+    const baseFile = `${seq}-${safeName(name)}-${step.id.slice(-6)}.md`;
+    // 先排他创建再登记：同名（或有人提前埋了链接）时换序号，绝不覆盖。
+    // 磁盘不可写时静默降级，黑板不是核心链路。
+    let file = baseFile;
+    try {
+      file = createExclusive(state.dir, baseFile, `# ${name}${label ? ` · ${label}` : ''}\n\n`);
+    } catch {
+      /* 保留基础文件名，后续 append 会再试 */
+    }
     const entry = {
       stepId: step.id,
       harnessId: step.harnessId || '',
@@ -186,11 +332,6 @@ export class Board {
       updatedAt: Date.now(),
     };
     state.entries.set(step.id, entry);
-    try {
-      writeFileSync(path.join(state.dir, file), `# ${entry.name}${entry.label ? ` · ${entry.label}` : ''}\n\n`, { encoding: 'utf8', mode: 0o600 });
-    } catch {
-      /* 磁盘不可写时静默降级，黑板不是核心链路 */
-    }
     this.#writeIndex(state);
     this.#scheduleRender(state);
     return { dir: state.dir, file };
@@ -249,7 +390,7 @@ export class Board {
     state.pending.clear();
     for (const [file, chunks] of grouped) {
       try {
-        appendFileSync(path.join(state.dir, file), chunks.join(''), { encoding: 'utf8', mode: 0o600 });
+        appendToEntry(state.dir, file, chunks.join(''));
       } catch {
         /* 忽略：黑板写失败不应影响编排 */
       }
@@ -288,7 +429,7 @@ export class Board {
       })),
     };
     try {
-      writeFileSync(path.join(state.dir, 'index.json'), JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+      replaceFile(state.dir, 'index.json', JSON.stringify(payload, null, 2));
     } catch {
       /* 同上 */
     }
@@ -298,7 +439,6 @@ export class Board {
   #readEntryText(state, entry, limit = 1200) {
     return readTail(state.dir, entry.file, limit);
   }
-
   #render(state) {
     const lines = [
       `# 协作黑板 · ${state.runId}`,
@@ -322,12 +462,12 @@ export class Board {
     }
     lines.push('', '## 各参与者最新片段');
     for (const entry of state.entries.values()) {
-      const text = this.#readEntryText(state, entry, 900);
-      if (!text) continue;
-      lines.push('', `### ${entry.name}${entry.label ? ` · ${entry.label}` : ''}`, text);
+      const read = this.#readEntryText(state, entry, 900);
+      if (!read.text) continue;
+      lines.push('', `### ${entry.name}${entry.label ? ` · ${entry.label}` : ''}`, read.text);
     }
     try {
-      writeFileSync(path.join(state.dir, 'board.md'), lines.join('\n'), { encoding: 'utf8', mode: 0o600 });
+      replaceFile(state.dir, 'board.md', lines.join('\n'));
     } catch {
       /* 同上 */
     }
@@ -359,38 +499,52 @@ export class Board {
       const dir = this.#dirFor(runId);
       if (!existsSync(dir)) return null;
       try {
-        const index = JSON.parse(readFileSync(path.join(dir, 'index.json'), 'utf8'));
+        // index.json 同样要过类型检查：它可能被换成指向别处的链接，
+        // 读它等于把任意文件内容当索引解析。
+        const indexPath = assertReadableFile(dir, 'index.json', INDEX_LIMIT);
+        const index = JSON.parse(readFileSync(indexPath, 'utf8'));
         // 磁盘上可能是旧版本写的黑板，那时还没有在写入侧脱敏。
         // 读取侧统一再抹一遍，不能假设历史数据是干净的。
-        const entries = (index.entries || []).map((entry) => ({
-          ...entry,
-          name: redact(entry.name || ''),
-          label: redact(entry.label || ''),
-          excerpt: redact(readTail(dir, entry.file, limitPerEntry)),
-        }));
+        const entries = (index.entries || []).map((entry) => {
+          const read = readTail(dir, entry.file, limitPerEntry);
+          return {
+            ...entry,
+            name: redact(entry.name || ''),
+            label: redact(entry.label || ''),
+            excerpt: redact(read.text),
+            // 文件被换成链接 / 不是普通文件时，这里给出明确原因；
+            // 面板据此显示「这个文件不可信」，而不是当成没有输出。
+            problem: read.problem,
+          };
+        });
+        const boardText = readTail(dir, 'board.md', 20000);
         return {
           runId,
           dir,
           createdAt: index.createdAt,
           prompt: redact(index.prompt || ''),
           entries,
-          text: redact(readTail(dir, 'board.md', 20000)),
+          text: redact(boardText.text),
         };
       } catch {
         return null;
       }
     }
-    const entries = [...state.entries.values()].map((entry) => ({
-      stepId: entry.stepId,
-      name: entry.name,
-      label: entry.label,
-      role: entry.role,
-      round: entry.round,
-      status: entry.status,
-      chars: entry.chars,
-      file: entry.file,
-      excerpt: this.#readEntryText(state, entry, limitPerEntry),
-    }));
+    const entries = [...state.entries.values()].map((entry) => {
+      const read = this.#readEntryText(state, entry, limitPerEntry);
+      return {
+        stepId: entry.stepId,
+        name: entry.name,
+        label: entry.label,
+        role: entry.role,
+        round: entry.round,
+        status: entry.status,
+        chars: entry.chars,
+        file: entry.file,
+        excerpt: read.text,
+        problem: read.problem,
+      };
+    });
     return {
       runId,
       dir: state.dir,
@@ -422,7 +576,8 @@ export class Board {
           const full = path.join(this.root, item.name);
           let at = 0;
           try {
-            at = statSync(full).mtimeMs;
+            // lstat：目录项如果是链接，stat 会给出目标的时间，清理顺序会跟着乱。
+            at = lstatSync(full).mtimeMs;
           } catch {
             at = 0;
           }
