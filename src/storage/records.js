@@ -131,6 +131,8 @@ export function toIndexEntry(run) {
     state: text(run?.state, 20),
     outcome: run?.outcome ? text(run.outcome, 20) : null,
     mode: text(run?.mode, 20),
+    // 续跑出来的运行在列表里要能看出「它接着谁」，否则历史会像一堆重复任务。
+    parentRunId: text(run?.parentRunId, 40) || null,
     // 标题是「这次在干什么」的一行摘要。跑起来之前 prompt 可能还没摘要过，
     // 空着就空着，不拿 prompt 的前 80 字硬凑一个。
     title: text(run?.title, 80) || text(summarizeTitle(run?.prompt), 80),

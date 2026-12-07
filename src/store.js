@@ -123,6 +123,10 @@ export function publicRun(run) {
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
     title: summarizeTitle(run.prompt),
     mode: run.mode,
+    // 血缘（P-302）：这次是从哪次运行续下来的、复用了什么。
+    // 没有血缘时是 null / 空数组，不补一个假的「自己」。
+    parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,
+    resumedFrom: run.resumedFrom || null,
     cwd: run.cwd,
     harnessIds: [...run.harnessIds],
     state: run.state,
@@ -435,6 +439,11 @@ export class Store {
       quality: sanitizeQuality(input.quality),
       // 汇总的来源索引：跑完之后「结论来自哪个任务」要靠它。
       sources: sanitizeSources(input.sources),
+      // 血缘（P-302）：续跑出来的运行要能指回原运行，原运行保持只读。
+      parentRunId: typeof input.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(input.parentRunId)
+        ? input.parentRunId
+        : null,
+      resumedFrom: sanitizeResume(input.resumedFrom),
       // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
       // 上限与策略，用量随每一步更新；没有它界面只能在任务结束后才知道超没超。
       budget: sanitizeBudget(input.budget),
@@ -861,6 +870,10 @@ function sanitizeStoredRun(item) {
     id: item.id,
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? item.mode.slice(0, 20) : 'broadcast',
+    parentRunId: typeof item.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.parentRunId)
+      ? item.parentRunId
+      : null,
+    resumedFrom: sanitizeResume(item.resumedFrom),
     cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 400) : '',
     harnessIds: Array.isArray(item.harnessIds)
       ? item.harnessIds.filter((id) => typeof id === 'string').slice(0, 12)
@@ -1041,6 +1054,38 @@ function sanitizeSources(raw) {
         : [],
     };
   }).filter(Boolean);
+}
+
+/**
+ * 续跑血缘（P-302）。只保留「从哪次、复用了哪些已完成任务与文件」，
+ * 不复制上一次的原文：原文留在父运行的记录里，指过去就行。
+ */
+function sanitizeResume(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const runId = typeof raw.runId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId)
+    ? raw.runId
+    : '';
+  if (!runId) return null;
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks
+      .filter((item) => item && typeof item.id === 'string')
+      .slice(0, 32)
+      .map((item) => ({
+        id: item.id.slice(0, 40),
+        title: typeof item.title === 'string' ? item.title.slice(0, 80) : '',
+        artifacts: Array.isArray(item.artifacts)
+          ? item.artifacts.filter((f) => typeof f === 'string').slice(0, 8).map((f) => f.slice(0, 200))
+          : [],
+      }))
+    : [];
+  return {
+    runId,
+    at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
+    tasks,
+    artifacts: Array.isArray(raw.artifacts)
+      ? raw.artifacts.filter((f) => typeof f === 'string').slice(0, 32).map((f) => f.slice(0, 200))
+      : [],
+  };
 }
 
 function sanitizeTaskGraph(raw) {

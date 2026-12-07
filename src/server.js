@@ -707,7 +707,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge)?$/.exec(pathname);
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan)?$/.exec(pathname);
     if (runMatch) {
       const runId = runMatch[1];
       const action = runMatch[2] || '';
@@ -787,6 +787,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           content: typeof body?.content === 'string' ? body.content : '',
         });
         sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
+        return;
+      }
+
+      if (action === '/resume-plan' && method === 'GET') {
+        // 续跑预演：只算不跑。用户先看到「复用几个、重跑几个」再决定。
+        sendJson(res, 200, { plan: core.orchestrator.resumePlanOf(runId) });
         return;
       }
 

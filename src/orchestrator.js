@@ -8,6 +8,7 @@ import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
+import { buildResumePlan, describeResume } from './task-graph/resume.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import {
   BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
@@ -942,6 +943,23 @@ export class Orchestrator {
       });
 
     return this.store.get(run.id);
+  }
+
+  /**
+   * 续跑预演（P-302）：这次历史运行如果接着做，会重跑什么、复用哪些成果。
+   *
+   * 只读，不创建任何运行。先让用户看清代价与范围，再决定要不要真的续跑——
+   * 直接开跑会让「复用」和「重跑」的边界藏起来，用户只能从账单里发现。
+   */
+  resumePlanOf(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const plan = buildResumePlan(run);
+    return {
+      ...plan,
+      summary: describeResume(plan),
+      parentRunId: run.id,
+    };
   }
 
   /**

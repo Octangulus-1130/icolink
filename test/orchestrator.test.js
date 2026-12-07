@@ -1697,3 +1697,39 @@ test('O-201 步骤记录带 taskId，能回到任务图里的那个任务', asyn
   const plan = steps.find((step) => step.harnessId === 'lead');
   assert.equal(plan.taskId, '');
 });
+
+test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const run = store.createRun({ prompt: '历史任务', mode: 'lead', harnessIds: ['a'], cwd: roots[0] });
+  store.updateRun(run.id, {
+    graph: {
+      tasks: [
+        { id: 't1', title: '读需求', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['docs/req.md'] },
+        {
+          id: 't2', title: '写实现', status: 'FAILED', assignedHarness: 'a', dependencies: ['t1'], error: '执行超时',
+        },
+      ],
+    },
+  });
+  const before = store.list().length;
+
+  const plan = orchestrator.resumePlanOf(run.id);
+  assert.equal(store.list().length, before, '预演不该创建新运行');
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.tasks.map((item) => item.id), ['t2']);
+  assert.deepEqual(plan.tasks[0].seeded.map((item) => item.taskId), ['t1']);
+  assert.equal(plan.tasks[0].previousError, '执行超时');
+  assert.match(plan.summary, /复用 1 个已完成任务/);
+  assert.equal(plan.parentRunId, run.id);
+
+  assert.throws(() => orchestrator.resumePlanOf('run_nonexistent'), /找不到这次运行/);
+});
