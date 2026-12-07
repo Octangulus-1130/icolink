@@ -1,0 +1,240 @@
+/**
+ * 图的状态机：谁现在可以跑、谁在等、谁永远等不到了。
+ *
+ * 这一层只管**状态**，不管怎么执行。`executor.js` 负责「拿就绪任务去跑」，
+ * 具体跑的是哪个 Harness、怎么起进程，那是 orchestrator 的事。三条线分开，
+ * 换掉任何一条都不用动另外两条。
+ *
+ * 最要紧的是失败传播要**传递**：A 失败之后，依赖 A 的 B 不该再跑，依赖 B 的 C
+ * 也不该再跑。只处理直接后继会让 C 一直停在 PENDING，而它的依赖永远不会完成——
+ * 表现出来就是「整次任务挂在那里，没有报错，也没有进展」。这种沉默的挂起
+ * 比报错难查得多，所以这里一次把传递闭包全标掉。
+ */
+
+import {
+  TASK_STATUS,
+  isSatisfied,
+  isTerminal,
+} from './schema.js';
+
+export class TaskGraph {
+  #byId = new Map();
+
+  #tasks;
+
+  #maxTasks;
+
+  constructor(graph) {
+    this.#tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
+    this.#maxTasks = graph?.maxTasks;
+    for (const task of this.#tasks) this.#byId.set(task.id, task);
+  }
+
+  get tasks() {
+    return this.#tasks;
+  }
+
+  get size() {
+    return this.#tasks.length;
+  }
+
+  get(id) {
+    return this.#byId.get(id) || null;
+  }
+
+  /**
+   * 现在能跑的任务。
+   *
+   * 判定只用一条规则：**所有依赖都 COMPLETED**。依赖失败的任务不在这里，
+   * 因为失败传播已经把它标成 BLOCKED 了；万一没标（比如有人手工构造图），
+   * 这里也不会放它出来——`isSatisfied` 只认 COMPLETED。
+   */
+  ready() {
+    return this.#tasks.filter((task) => (
+      task.status === TASK_STATUS.PENDING
+      && task.dependencies.every((dep) => {
+        const up = this.#byId.get(dep);
+        // 缺失依赖在 validateGraph 就该被拦住；真漏到这里就当不满足，
+        // 宁可不动，也不要凭猜测开跑。
+        return up ? isSatisfied(up.status) : false;
+      })
+    ));
+  }
+
+  /** 直接后继（谁在等我）。 */
+  dependents(id) {
+    return this.#tasks.filter((task) => task.dependencies.includes(id));
+  }
+
+  /**
+   * 拓扑序，给展示与「至少有个确定顺序」用。
+   *
+   * 正常路径下图已被 validateGraph 证明无环；这里仍保留兜底：万一有人绕过校验
+   * 直接构造，环上剩下的人按原顺序追加，而不是丢下他们。丢人会静默少跑任务。
+   */
+  topoOrder() {
+    const indegree = new Map();
+    for (const task of this.#tasks) {
+      indegree.set(task.id, task.dependencies.filter((dep) => this.#byId.has(dep)).length);
+    }
+    const queue = this.#tasks.filter((task) => indegree.get(task.id) === 0).map((task) => task.id);
+    const order = [];
+    while (queue.length) {
+      const id = queue.shift();
+      order.push(id);
+      for (const next of this.dependents(id)) {
+        indegree.set(next.id, indegree.get(next.id) - 1);
+        if (indegree.get(next.id) === 0) queue.push(next.id);
+      }
+    }
+    if (order.length < this.#tasks.length) {
+      const placed = new Set(order);
+      for (const task of this.#tasks) if (!placed.has(task.id)) order.push(task.id);
+    }
+    return order;
+  }
+
+  /** PENDING → RUNNING。重复调用是幂等的（执行器可能因为重试又调一次）。 */
+  start(id, harnessId = null) {
+    const task = this.#byId.get(id);
+    if (!task) return null;
+    if (task.status !== TASK_STATUS.PENDING && task.status !== TASK_STATUS.RUNNING) return task;
+    task.status = TASK_STATUS.RUNNING;
+    if (harnessId) task.assignedHarness = harnessId;
+    task.attempts += 1;
+    return task;
+  }
+
+  /**
+   * 标记完成，并把产出挂在任务上。
+   *
+   * `output` 只存摘要（会进日志与汇总），`artifacts` 是真实文件路径，下游任务
+   * 靠它引用上游成果（O-201 第 8 条）。
+   */
+  complete(id, { output = '', artifacts = [] } = {}) {
+    const task = this.#byId.get(id);
+    if (!task) return null;
+    task.status = TASK_STATUS.COMPLETED;
+    task.error = '';
+    task.output = String(output || '');
+    task.artifacts = Array.isArray(artifacts) ? [...artifacts] : [];
+    return task;
+  }
+
+  /**
+   * 标记失败并向后传播。
+   *
+   * 返回值是被连带标成 BLOCKED 的任务 id：调用方拿它去发事件，用户才知道
+   * 「不止这一个任务没跑成」。
+   */
+  fail(id, error = '') {
+    const task = this.#byId.get(id);
+    if (!task) return [];
+    task.status = TASK_STATUS.FAILED;
+    task.error = String(error || '');
+    return this.#propagate(id);
+  }
+
+  /** 主动取消一个还没跑的任务。 */
+  cancel(id, reason = '已取消') {
+    const task = this.#byId.get(id);
+    if (!task) return [];
+    if (isTerminal(task.status)) return [];
+    task.status = TASK_STATUS.CANCELLED;
+    task.error = String(reason || '');
+    return this.#propagate(id);
+  }
+
+  /**
+   * 把 id 的所有传递后继里还在 PENDING 的标成 BLOCKED。
+   *
+   * 用 BFS 而不是递归，长链（30 个节点）也不会爆栈。
+   * 已经在 RUNNING 的不动：它已经开跑了，打断它属于执行器（取消）的职责，
+   * 不该由「上游失败」顺手完成——那会让取消看起来像失败传播的副作用。
+   */
+  #propagate(id) {
+    const blocked = [];
+    const seen = new Set([id]);
+    const queue = [id];
+    while (queue.length) {
+      const current = queue.shift();
+      for (const next of this.dependents(current)) {
+        if (seen.has(next.id)) continue;
+        seen.add(next.id);
+        queue.push(next.id);
+        if (next.status !== TASK_STATUS.PENDING) continue;
+        next.status = TASK_STATUS.BLOCKED;
+        next.error = `上游任务 ${current} 没有完成，本任务未执行`;
+        blocked.push(next.id);
+      }
+    }
+    return blocked;
+  }
+
+  /** 一次取消整张图里所有还没跑的任务（用户按下取消时）。 */
+  cancelAll(reason = '已取消') {
+    const cancelled = [];
+    for (const task of this.#tasks) {
+      if (task.status === TASK_STATUS.PENDING) {
+        task.status = TASK_STATUS.CANCELLED;
+        task.error = String(reason || '');
+        cancelled.push(task.id);
+      }
+      // RUNNING 的交给执行器的 abort 通道：这里强改状态会让在飞的结算
+      // 落到一个已经变过的对象上，状态机就对不上了。
+    }
+    return cancelled;
+  }
+
+  progress() {
+    const out = {
+      total: this.#tasks.length,
+      completed: 0,
+      failed: 0,
+      blocked: 0,
+      cancelled: 0,
+      running: 0,
+      pending: 0,
+    };
+    for (const task of this.#tasks) {
+      if (task.status === TASK_STATUS.COMPLETED) out.completed += 1;
+      else if (task.status === TASK_STATUS.FAILED) out.failed += 1;
+      else if (task.status === TASK_STATUS.BLOCKED) out.blocked += 1;
+      else if (task.status === TASK_STATUS.CANCELLED) out.cancelled += 1;
+      else if (task.status === TASK_STATUS.RUNNING) out.running += 1;
+      else out.pending += 1;
+    }
+    return out;
+  }
+
+  isSettled() {
+    return this.#tasks.every((task) => isTerminal(task.status));
+  }
+
+  /** 还有没有希望再往下走：没有就绪、没有在跑，就说明卡住了或结束了。 */
+  isStalled() {
+    return this.ready().length === 0 && this.progress().running === 0;
+  }
+
+  /** 给日志与接口用的快照，不含运行时的大字段（output 截断）。 */
+  snapshot() {
+    return {
+      maxTasks: this.#maxTasks,
+      progress: this.progress(),
+      settled: this.isSettled(),
+      tasks: this.#tasks.map((task) => ({
+        id: task.id,
+        title: task.title,
+        assignedHarness: task.assignedHarness,
+        dependencies: [...task.dependencies],
+        requires: [...task.requires],
+        expectedOutput: [...task.expectedOutput],
+        status: task.status,
+        attempts: task.attempts,
+        error: task.error,
+        artifacts: [...task.artifacts],
+        output: String(task.output || '').slice(0, 4000),
+      })),
+    };
+  }
+}

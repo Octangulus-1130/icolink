@@ -1,0 +1,262 @@
+/**
+ * 任务图的字段定义、归一化与校验。
+ *
+ * 这一层是纯函数，不碰 Harness、不碰 Store、不碰网络。它的唯一职责是：
+ * **把模型可能写歪的东西收敛成一张能调度的图，并且在收敛不了的时候说清楚为什么。**
+ *
+ * 为什么校验要这么严：任务是模型生成的。它可能重复 id、引用不存在的依赖、
+ * 写出环，或者一次吐两百个节点。这些错如果被「尽力修复」悄悄抹平，最后表现
+ * 出来的是一份看起来跑完了、但少做了几件事的结果——比起直接报错难查得多。
+ * 所以这里的策略是**宁可整份拒绝**，也不要带着一个假的依赖关系继续跑。
+ *
+ * 与之相对，`normalize` 允许补默认值（标题、状态、重试次数）：这些字段缺了
+ * 不影响正确性，只是省得模型每次都写全。
+ */
+
+/** 任务状态。终态之外的三个都意味着「这张图还没跑完」。 */
+export const TASK_STATUS = Object.freeze({
+  PENDING: 'PENDING',
+  RUNNING: 'RUNNING',
+  COMPLETED: 'COMPLETED',
+  FAILED: 'FAILED',
+  /** 上游失败或被取消，自己根本没跑。与 FAILED 分开：不是它的错，不该计入失败率。 */
+  BLOCKED: 'BLOCKED',
+  CANCELLED: 'CANCELLED',
+});
+
+const TERMINAL = new Set([
+  TASK_STATUS.COMPLETED,
+  TASK_STATUS.FAILED,
+  TASK_STATUS.BLOCKED,
+  TASK_STATUS.CANCELLED,
+]);
+
+export function isTerminal(status) {
+  return TERMINAL.has(status);
+}
+
+/** 成功才算「依赖已满足」。BLOCKED 的图不该继续往下跑。 */
+export function isSatisfied(status) {
+  return status === TASK_STATUS.COMPLETED;
+}
+
+/**
+ * 节点上限。
+ *
+ * `defaultMaxTasks` 沿用主管模式原来的 `MAX_SUBTASKS`：8 个任务已经能覆盖绝大多数
+ * 「分析 → 实现 → 验证」的三角结构，再多通常是模型在凑数。
+ * `hardMaxTasks` 是给显式放行用的——超过它连诊断都不做，避免一份畸形计划把
+ * 内存拖垮。
+ */
+export const GRAPH_LIMITS = Object.freeze({
+  defaultMaxTasks: 8,
+  hardMaxTasks: 32,
+  maxIdChars: 40,
+  maxTitleChars: 60,
+  maxDescriptionChars: 4000,
+  maxArtifacts: 16,
+  /** 默认重试次数。1 表示「失败后再试一次」，0 表示失败即终止。 */
+  defaultMaxAttempts: 1,
+  /** 单任务重试上限：再多就该换执行者或换方案，而不是继续重试。 */
+  hardMaxAttempts: 5,
+});
+
+/** id 只允许这些字符：它会进日志、进 step 标识，不该带空格和冒号。 */
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+function text(value, limit) {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+
+function stringList(value, limit = GRAPH_LIMITS.maxArtifacts) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value) {
+    const one = text(item, 200);
+    // 去重：模型经常把同一个产出写两遍，重复项会让下游「等文件」永远等不齐。
+    if (one && !out.includes(one)) out.push(one);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+/**
+ * 把一条原始任务收敛成标准形状。
+ *
+ * `index` 只用于生成兜底 id 与标题，不参与任何字段的含义。
+ */
+export function normalizeTask(raw, index = 0) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const fallbackId = `task-${index + 1}`;
+  const rawId = text(source.id ?? source.taskId, GRAPH_LIMITS.maxIdChars);
+  const id = rawId && ID_PATTERN.test(rawId) ? rawId : fallbackId;
+
+  // 依赖字段有三种写法：`dependencies`（计划里的）、`dependsOn`（模型爱写的）、
+  // `needs`。全都认，但归一化之后只留一个名字，后面的逻辑不必到处判断。
+  const rawDeps = source.dependencies ?? source.dependsOn ?? source.needs;
+  const dependencies = stringList(
+    Array.isArray(rawDeps) ? rawDeps : [],
+    GRAPH_LIMITS.hardMaxTasks,
+  ).map((item) => text(item, GRAPH_LIMITS.maxIdChars));
+
+  const attempts = Number(source?.retryPolicy?.maxAttempts);
+  const maxAttempts = Number.isFinite(attempts) && attempts >= 0
+    ? Math.min(Math.floor(attempts), GRAPH_LIMITS.hardMaxAttempts)
+    : GRAPH_LIMITS.defaultMaxAttempts;
+
+  return {
+    id,
+    title: text(source.title, GRAPH_LIMITS.maxTitleChars) || `任务 ${index + 1}`,
+    description: text(source.description ?? source.instruction, GRAPH_LIMITS.maxDescriptionChars),
+    // 空表示「还没指定」，由分配器（O-205）或用户决定；不是「不需要执行者」。
+    assignedHarness: text(source.assignedHarness ?? source.harness, 40) || null,
+    dependencies,
+    // 能力需求（O-202 第 5 条）。必须是词表里的 key，校验时会查。
+    requires: stringList(source.requires ?? source.capabilities, 9),
+    expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
+    inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
+    status: TASK_STATUS.PENDING,
+    retryPolicy: { maxAttempts },
+    // 运行时字段：从 0 开始，由执行器维护。放在图里是为了让这份数据自解释——
+    // 不用另开一张表去查「这个任务试过几次」。
+    attempts: 0,
+    error: '',
+    output: '',
+    artifacts: [],
+  };
+}
+
+/**
+ * 归一化整张图。只收敛形状，不做校验。
+ *
+ * 超过 `hardMaxTasks` 的部分**直接丢弃**：这时候图已经畸形，留着只会让后面的
+ * 校验与调度都变慢。丢弃是安全的，因为 `validateGraph` 会同时报出「超限」，
+ * 调用方不可能拿到一张被悄悄截短的图还以为是完整的。
+ */
+export function normalizeGraph(raw, { maxTasks = GRAPH_LIMITS.defaultMaxTasks } = {}) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const list = Array.isArray(source.tasks) ? source.tasks : null;
+  const tasks = (list || [])
+    .slice(0, GRAPH_LIMITS.hardMaxTasks)
+    .map((item, index) => normalizeTask(item, index));
+  return {
+    tasks,
+    maxTasks,
+    // 原始条数：用来判断「是不是被截断了」，不参与调度。
+    declared: list ? list.length : 0,
+  };
+}
+
+/**
+ * 找出一条环的路径，给人看。
+ *
+ * 用 DFS 而不是 Kahn：Kahn 只能告诉你「剩下这些节点有环」，说不出环长什么样。
+ * 而用户真正需要知道的是「A 等 B、B 等 C、C 又等 A」——那才是他能改的东西。
+ */
+function findCycle(tasks) {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const state = new Map(); // 0 未访问 / 1 在栈上 / 2 已完成
+  const stack = [];
+
+  const walk = (id) => {
+    const status = state.get(id) || 0;
+    if (status === 2) return null;
+    if (status === 1) {
+      // 从栈里截出环：栈上该 id 之后的部分才是环本身，前面的只是通往它的路径。
+      const at = stack.indexOf(id);
+      return [...stack.slice(at), id];
+    }
+    state.set(id, 1);
+    stack.push(id);
+    const task = byId.get(id);
+    for (const dep of task?.dependencies || []) {
+      if (!byId.has(dep)) continue; // 缺失依赖由另一个检查负责
+      const cycle = walk(dep);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(id, 2);
+    return null;
+  };
+
+  for (const task of tasks) {
+    const cycle = walk(task.id);
+    if (cycle) return cycle;
+  }
+  return null;
+}
+
+/**
+ * 校验整张图。
+ *
+ * 返回 `{ ok, problems }`，`problems` 是**人能照着改**的中文句子，不是错误码：
+ * 这份结果会原样回给主管模型（要求它改一版）和用户（要求他看懂哪里不对）。
+ *
+ * @param {object} graph normalizeGraph 的产物
+ * @param {string[]} [capabilityKeys] 能力词表；给了才校验 `requires` 的取值
+ */
+export function validateGraph(graph, capabilityKeys = null) {
+  const problems = [];
+  const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
+  const maxTasks = graph?.maxTasks ?? GRAPH_LIMITS.defaultMaxTasks;
+
+  if (!tasks.length) {
+    return { ok: false, problems: ['任务图是空的：至少要有一个任务'] };
+  }
+
+  if (graph?.declared > GRAPH_LIMITS.hardMaxTasks) {
+    problems.push(`任务数量超过硬上限（${graph.declared} > ${GRAPH_LIMITS.hardMaxTasks}），拒绝处理`);
+    return { ok: false, problems };
+  }
+  if (tasks.length > maxTasks) {
+    problems.push(`任务数量 ${tasks.length} 超过这次允许的上限 ${maxTasks}`);
+  }
+
+  // 重复 id：先查，否则后面所有按 id 建索引的检查都会串味。
+  const seen = new Set();
+  const duplicated = new Set();
+  for (const task of tasks) {
+    if (seen.has(task.id)) duplicated.add(task.id);
+    seen.add(task.id);
+  }
+  if (duplicated.size) {
+    problems.push(`任务 id 重复：${[...duplicated].join('、')}。每个任务必须有唯一 id`);
+  }
+
+  const ids = new Set(tasks.map((task) => task.id));
+  for (const task of tasks) {
+    if (!task.description) {
+      problems.push(`任务 ${task.id} 没有描述，执行者不知道该做什么`);
+    }
+    for (const dep of task.dependencies) {
+      if (dep === task.id) {
+        problems.push(`任务 ${task.id} 依赖了自己`);
+        continue;
+      }
+      if (!ids.has(dep)) {
+        problems.push(`任务 ${task.id} 依赖了不存在的任务 ${dep}`);
+      }
+    }
+    if (capabilityKeys && task.requires.length) {
+      const allowed = new Set(capabilityKeys);
+      const bad = task.requires.filter((key) => !allowed.has(key));
+      if (bad.length) {
+        problems.push(`任务 ${task.id} 声明了不认识的能力：${bad.join('、')}`);
+      }
+    }
+  }
+
+  // 重复 id 会让按 id 的 DFS 走进死胡同，环检测放在它之后、且只在没有重复时做。
+  if (!duplicated.size) {
+    const cycle = findCycle(tasks);
+    if (cycle) problems.push(`任务之间存在循环依赖：${cycle.join(' → ')}`);
+  }
+
+  return { ok: problems.length === 0, problems };
+}
+
+/** 这张图跑完了吗（每个任务都到了终态）。 */
+export function graphIsSettled(graph) {
+  const tasks = graph?.tasks || [];
+  return tasks.every((task) => isTerminal(task.status));
+}

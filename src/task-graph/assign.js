@@ -1,0 +1,204 @@
+/**
+ * 按能力需求挑执行者（O-205）。
+ *
+ * 这一层最要紧的一条规则，来自能力画像本身的语义：
+ * **「不知道」不等于「不支持」。**
+ *
+ * 画像里一项能力有三种状态：本机实测确认（probe）、预设声明（declared）、
+ * 完全未知（unknown）。只有**预设显式声明不支持**才会出现 false。如果把
+ * unknown 当成「不能用」，某个刚从别的机器装好、还没跑过自检的 CLI 会被凭空
+ * 排除，而且不报错——只是全程没参与，用户根本看不出少了谁。
+ *
+ * 所以筛选只做一件事：**明确写着 false 的淘汰**。其余全部保留，用「有多少项
+ * 没验证」去影响排序，而不是影响能不能参加。这个区别是 O-205 与「看起来能
+ * 自动分配」之间唯一实质的差别。
+ *
+ * 排序用可解释的加权，不用黑箱：每条理由都要能摊开给用户看，因为
+ * 「为什么这活派给了它」正是自动分配最容易被质疑的地方。
+ */
+
+/** 一项能力相对某个任务需求的证据等级。 */
+export const EVIDENCE = Object.freeze({
+  /** 本机跑过 --help 且命中，最可信。 */
+  PROVEN: 'proven',
+  /** 预设声明支持，本机没验过。 */
+  DECLARED: 'declared',
+  /** 既没验到也没声明。不能当作不支持。 */
+  UNKNOWN: 'unknown',
+  /** 预设明确声明不支持。只有这一种会淘汰。 */
+  ABSENT: 'absent',
+});
+
+/**
+ * 取一项能力在某个 Harness 上的证据等级。
+ *
+ * `profile` 可能是 null（这台机器没测过），这时一律 UNKNOWN：
+ * 「没测过」和「不支持」是两件事。
+ */
+export function evidenceOf(profile, key) {
+  const entry = profile?.entries?.[key];
+  if (!entry) return EVIDENCE.UNKNOWN;
+  if (entry.value === false) return EVIDENCE.ABSENT;
+  if (entry.value === true) return entry.source === 'probe' ? EVIDENCE.PROVEN : EVIDENCE.DECLARED;
+  return EVIDENCE.UNKNOWN;
+}
+
+/** 权重集中在这里，改策略只改这张表。 */
+const WEIGHTS = Object.freeze({
+  /** 每有一项需求「本机确认」，加分。 */
+  proven: 6,
+  /** 每有一项需求只是「声明支持」，小幅减分：可能装不上、可能版本不对。 */
+  declared: -2,
+  /** 每有一项需求「不知道」，明显减分，但不淘汰。 */
+  unknown: -5,
+  /** 当前负载（正在跑的任务数）每多一个，减分——避免把活全堆给一个人。 */
+  load: 3,
+  /** 历史成功率（0..1）最多加这么多分。 */
+  history: 12,
+});
+
+/**
+ * 为一项任务挑执行者。
+ *
+ * @param {object} task 归一化后的任务，用它的 `requires`
+ * @param {Array<{id: string, name?: string}>} candidates 可派活的 Harness
+ * @param {object} ctx
+ * @param {Record<string, object>} [ctx.profiles] harnessId → 能力画像
+ * @param {Record<string, number>} [ctx.load] harnessId → 当前在跑的任务数
+ * @param {Record<string, {ok: number, total: number}>} [ctx.history] harnessId → 历史完成情况
+ * @param {string} [ctx.prefer] 用户点名的执行者；只要它没被硬性淘汰就一定选它
+ * @returns {{harnessId: string|null, reasons: string[], rejected: object[], ranking: object[]}}
+ */
+export function assignHarness(task, candidates, {
+  profiles = {}, load = {}, history = {}, prefer = '',
+} = {}) {
+  const roster = Array.isArray(candidates) ? candidates : [];
+  const requires = Array.isArray(task?.requires) ? task.requires : [];
+  const rejected = [];
+  const ranking = [];
+  const reasons = [];
+
+  for (const candidate of roster) {
+    const profile = profiles[candidate.id] || null;
+    const evidence = {};
+    const absent = [];
+    for (const key of requires) {
+      const level = evidenceOf(profile, key);
+      evidence[key] = level;
+      if (level === EVIDENCE.ABSENT) absent.push(key);
+    }
+
+    // 硬性淘汰：只有预设**明确声明**不支持才算数。unknown 不在此列。
+    if (absent.length) {
+      rejected.push({
+        id: candidate.id,
+        why: `明确不支持 ${absent.join('、')}`,
+        absent,
+      });
+      continue;
+    }
+
+    const proven = requires.filter((key) => evidence[key] === EVIDENCE.PROVEN).length;
+    const declared = requires.filter((key) => evidence[key] === EVIDENCE.DECLARED).length;
+    const unknown = requires.filter((key) => evidence[key] === EVIDENCE.UNKNOWN).length;
+    const busy = Number(load[candidate.id] || 0);
+    const past = history[candidate.id];
+    const successRate = past && past.total > 0 ? past.ok / past.total : null;
+
+    const score = 50
+      + proven * WEIGHTS.proven
+      + declared * WEIGHTS.declared
+      + unknown * WEIGHTS.unknown
+      - busy * WEIGHTS.load
+      + (successRate === null ? 0 : successRate * WEIGHTS.history);
+
+    ranking.push({
+      id: candidate.id,
+      name: candidate.name || candidate.id,
+      score,
+      proven,
+      declared,
+      unknown,
+      load: busy,
+      successRate,
+      // 给用户看的证据摘要：哪几项是本机确认的、哪几项只是听说。
+      verifiedKeys: requires.filter((key) => evidence[key] === EVIDENCE.PROVEN),
+      unverifiedKeys: requires.filter((key) => evidence[key] !== EVIDENCE.PROVEN),
+    });
+  }
+
+  // 排序：分数高的在前；分数相同时，未验证项少的优先（更确定），再按 id 稳定排序——
+  // 不稳定排序会让同一次任务在两次运行里换人，用户会以为系统「记不住」。
+  ranking.sort((a, b) => (
+    b.score - a.score
+    || a.unknown - b.unknown
+    || a.id.localeCompare(b.id)
+  ));
+
+  if (!ranking.length) {
+    reasons.push(requires.length
+      ? `没有任何一个执行者满足这些能力要求：${requires.join('、')}`
+      : '当前没有可用的执行者');
+    return {
+      harnessId: null, reasons, rejected, ranking,
+    };
+  }
+
+  // 用户点名优先：只要它没被硬性淘汰就用它。用户可以比画像更了解自己的机器。
+  if (prefer) {
+    const picked = ranking.find((item) => item.id === prefer);
+    if (picked) {
+      reasons.push(`按你的指定选了 ${picked.name}`);
+      return {
+        harnessId: picked.id, reasons, rejected, ranking,
+      };
+    }
+    reasons.push(`${prefer} 不满足任务的硬性能力要求，已改用其他执行者`);
+  }
+
+  const top = ranking[0];
+  if (top.unknown === 0 && top.declared === 0 && requires.length) {
+    reasons.push('本机已实测确认它支持这项任务需要的全部能力');
+  } else if (top.unknown === 0) {
+    reasons.push(`所需能力都有依据（其中 ${top.declared} 项来自预设声明，未在本机验证）`);
+  } else {
+    // 这句话必须说出来。自动分配最容易出的错就是把「没测过」讲成「能跑」。
+    reasons.push(`有 ${top.unknown} 项能力没有验证依据，按未知处理（不是不支持），仅作次优选择`);
+  }
+  if (top.load > 0) reasons.push(`当前有 ${top.load} 个任务在跑`);
+  if (top.successRate !== null) {
+    reasons.push(`历史完成率 ${Math.round(top.successRate * 100)}%`);
+  }
+  if (ranking.length > 1) {
+    reasons.push(`另有 ${ranking.length - 1} 个候选，按分数排序`);
+  }
+  return {
+    harnessId: top.id, reasons, rejected, ranking,
+  };
+}
+
+/**
+ * 造一个可以传给 `runGraph` 的 `assign` 回调。
+ *
+ * 单独一个工厂而不是在编排层直接算，是为了让「当前负载」这类会变的东西每次
+ * 派活时重新取——在开始时算一次快照，跑到后面就会按过时的负载分活。
+ *
+ * `resolve` 由调用方提供，返回 `{candidates, profiles, load, history}`。
+ */
+export function createAssigner(resolve) {
+  if (typeof resolve !== 'function') throw new Error('createAssigner 需要 resolve 回调');
+  return async (task) => {
+    const ctx = await resolve(task);
+    // 主管在规划时点名了也要过一遍筛选：点名了不等于它真的支持。被淘汰时
+    // 落回自动挑选，而不是把一个明确的「不支持」硬派下去。
+    const prefer = task.assignedHarness || '';
+    const picked = assignHarness(task, ctx.candidates || [], { ...ctx, prefer });
+    if (picked.harnessId && picked.reasons.length) {
+      task.assignmentReasons = picked.reasons;
+    }
+    if (!picked.harnessId && picked.rejected.length) {
+      task.assignmentRejected = picked.rejected;
+    }
+    return picked.harnessId;
+  };
+}
