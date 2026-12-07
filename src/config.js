@@ -7,7 +7,7 @@ import {
   clampInt,
   readJsonFile,
 } from './util.js';
-import { PRESETS, applyPermission, inspectHarness, inspectHarnessAsync } from './registry.js';
+import { PRESETS, inspectHarness, inspectHarnessAsync } from './registry.js';
 import { HttpError, isTooBroadRoot } from './security.js';
 
 export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
@@ -32,15 +32,14 @@ function defaultSettings() {
     historyLimit: 12,
     // 新会话默认是否勾选「结束后汇总」。
     synthesizeByDefault: true,
-    // 完全访问：打开后 Harness 不再被限制在工作目录里。
-    // 两层含义（缺一层就还是「写不进去」）：
-    //   1. cwd 白名单松绑 —— 可以直接把任意目录当工作目录
-    //   2. CLI 权限模式切到 bypassPermissions（见 registry 里的 permission 声明）
-    // 默认关闭：它等于把本机文件系统的写权限交给模型，必须是人的显式选择。
-    fullAccess: false,
-    // 子进程默认只继承一份很小的系统变量白名单（PATH、临时目录、代理等）。
-    // 需要额外透传时把变量名写在这里；默认空，避免把无关凭据交给所有 Harness。
-    envPassthrough: [],
+    // 完全访问的「能力开关」，不是默认授权。
+    // 打开它只表示允许用户为某一次任务单独申请完全访问；每次运行仍要带
+    // 一次显式确认（见 orchestrator.resolvePermission）。默认关闭：它等于
+    // 把本机文件系统的写权限交给模型，既不能默认，也不能由请求体自行宣称。
+    allowFullAccess: false,
+    // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
+    // 不参与任何一次 spawn —— 旧配置不能自动变成「所有 Harness 都拿到」。
+    legacyEnvPassthrough: [],
   };
 }
 
@@ -113,17 +112,10 @@ function sanitizeSettings(raw) {
       ? base.synthesizeByDefault
       : Boolean(source.synthesizeByDefault),
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
-    fullAccess: source.fullAccess === true,
-    // 变量名必须是合法的环境变量名；非法项静默丢弃，避免拼出一个永远不会命中的名字。
-    // 代码执行类名字（NODE_OPTIONS / NODE_PATH / ELECTRON_*）在这里就挡掉：
-    // 这个配置文件任何以当前用户运行的 Harness 都能改，允许写 NODE_OPTIONS 等于
-    // 给「每次 spawn 都执行一段 --require 的代码」留了后门。runner.js 里还有
-    // 同样一道检查，两处都留着——手改配置文件时走的是这一层。
-    envPassthrough: (asStringArray(source.envPassthrough, { maxItems: 32, maxLength: 64 }) || [])
-      .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name))
-      .filter((name) => !/^NODE_OPTIONS$/i.test(name)
-        && !/^NODE_PATH$/i.test(name)
-        && !/^ELECTRON_/i.test(name)),
+    allowFullAccess: source.allowFullAccess === true,
+    // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
+    // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。
+    legacyEnvPassthrough: sanitizeEnvNames(source.legacyEnvPassthrough),
   };
 }
 
@@ -166,8 +158,36 @@ function isLegacyToolsDisabled(preset, args) {
   return !(presetAt !== -1 && preset.args[presetAt + 1] === '');
 }
 
-function sanitizePromptMode(value) {
-  return value === 'stdin' ? 'stdin' : 'arg';
+/**
+ * 指令传入方式。
+ *
+ * 只认 stdin / argv 两种；旧配置里的 promptMode: 'arg' 在这里归一化成
+ * 'argv'，不让两个名字长期并存。返回值空串表示「没写」，由调用方决定
+ * 默认值（自定义 Harness 落 stdin，内置预设落 argv）。
+ */
+function sanitizePromptTransport(value) {
+  if (value === 'stdin') return 'stdin';
+  if (value === 'argv' || value === 'arg') return 'argv';
+  return '';
+}
+
+const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+// 能改变「子进程怎么执行」的名字一律不进入任何透传清单：这个配置文件
+// 任何以当前用户运行的 Harness 都能改，允许写 NODE_OPTIONS 等于给
+// 「每次 spawn 都执行一段 --require 的代码」留后门。
+const ENV_DENY_RE = [/^NODE_OPTIONS$/i, /^NODE_PATH$/i, /^ELECTRON_/i];
+
+/** 环境变量名清单：去非法名、去执行类名字、去重（Windows 不区分大小写）。 */
+function sanitizeEnvNames(raw, maxItems = 32) {
+  const list = asStringArray(raw, { maxItems, maxLength: 64 }) || [];
+  const out = [];
+  for (const name of list) {
+    if (!ENV_NAME_RE.test(name)) continue;
+    if (ENV_DENY_RE.some((pattern) => pattern.test(name))) continue;
+    if (out.some((item) => item.toLowerCase() === name.toLowerCase())) continue;
+    out.push(name);
+  }
+  return out;
 }
 
 /**
@@ -324,7 +344,13 @@ function sanitizeCustomHarness(raw) {
     command,
     args,
     versionArgs: sanitizeStaticArgs(raw.versionArgs) ?? ['--version'],
-    promptMode: sanitizePromptMode(raw.promptMode),
+    // 自定义 Harness 默认走 stdin：指令不进 argv，就不会出现在同机其他
+    // 用户的进程列表里，也不用为引号/换行/百分号做转义。只有明确知道
+    // 这个 CLI 不读 stdin 时，用户才该把它改成 argv。
+    promptTransport: sanitizePromptTransport(raw.promptTransport ?? raw.promptMode) || 'stdin',
+    // 每个 Harness 自己的一份环境变量授权。默认空：系统白名单之外一个都不带。
+    envPassthrough: sanitizeEnvNames(raw.envPassthrough),
+    envBlocked: sanitizeEnvNames(raw.envBlocked, 16),
     timeoutMs: clampInt(raw.timeoutMs, 10_000, 3_600_000, 300_000),
     model: sanitizeModel(raw.model),
     note: typeof raw.note === 'string' ? raw.note.slice(0, 120) : '自定义 Harness',
@@ -356,6 +382,27 @@ export class ConfigStore {
   #load() {
     const raw = readJsonFile(this.file, null);
     const source = raw && typeof raw === 'object' ? raw : {};
+    const rawSettings = source.settings && typeof source.settings === 'object' ? source.settings : {};
+    // 旧版全局 envPassthrough 迁移：原文搬进 legacyEnvPassthrough 存档，
+    // 但绝不复制给任何 Harness —— 那会把「用户当年为某一个 CLI 放行过
+    // GITHUB_TOKEN」变成「所有 CLI 都能读到」。要生效就逐个 Harness 重新授权。
+    const legacyEnv = sanitizeEnvNames(rawSettings.envPassthrough);
+    if (legacyEnv.length) {
+      rawSettings.legacyEnvPassthrough = [
+        ...new Set([...sanitizeEnvNames(rawSettings.legacyEnvPassthrough), ...legacyEnv]),
+      ];
+      delete rawSettings.envPassthrough;
+      this.rewriteNeeded = true;
+    }
+    // 旧 fullAccess 是「一开全开」的全局授权，新版拆成能力开关 + 单任务确认。
+    // 迁移只保留意图（允许用户申请），不会给任何一次运行自动发放权限。
+    if (rawSettings.fullAccess !== undefined) {
+      if (rawSettings.allowFullAccess === undefined) {
+        rawSettings.allowFullAccess = rawSettings.fullAccess === true;
+      }
+      delete rawSettings.fullAccess;
+      this.rewriteNeeded = true;
+    }
     const custom = Array.isArray(source.custom)
       ? source.custom.map(sanitizeCustomHarness).filter(Boolean).slice(0, 24)
       : [];
@@ -385,7 +432,11 @@ export class ConfigStore {
         if (baseUrl) entry.baseUrl = baseUrl;
         // 转译层是纯开关，没有地址就没有上游，一起丢掉避免留下跑不起来的配置。
         if (value.bridge === true && baseUrl) entry.bridge = true;
-        if (value.promptMode) entry.promptMode = sanitizePromptMode(value.promptMode);
+        // 旧字段 promptMode 一并接住：配置里写的是 'arg'，归一化成 'argv'。
+        const transport = sanitizePromptTransport(value.promptTransport ?? value.promptMode);
+        if (transport) entry.promptTransport = transport;
+        if (Array.isArray(value.envPassthrough)) entry.envPassthrough = sanitizeEnvNames(value.envPassthrough);
+        if (Array.isArray(value.envBlocked)) entry.envBlocked = sanitizeEnvNames(value.envBlocked, 16);
         if (Number.isFinite(Number(value.timeoutMs))) {
           entry.timeoutMs = clampInt(value.timeoutMs, 10_000, 3_600_000, 300_000);
         }
@@ -413,6 +464,11 @@ export class ConfigStore {
 
   updateSettings(patch) {
     const merged = { ...this.data.settings, ...(patch || {}) };
+    // 旧客户端（CLI / MCP）还在发 fullAccess。语义已经从「一开全开」
+    // 收窄成「允许用户为单次任务申请」，这里只做字段改名，不发放权限。
+    if (patch && patch.fullAccess !== undefined && patch.allowFullAccess === undefined) {
+      merged.allowFullAccess = patch.fullAccess === true;
+    }
     const roots = asStringArray(merged.workspaceRoots, { maxItems: 8, maxLength: 400 }) || [];
     // 读配置时非法值静默丢弃就够了；用户主动提交时必须给出原因，
     // 否则界面上会出现「填了却被悄悄改回默认」的困惑。
@@ -505,7 +561,21 @@ export class ConfigStore {
         next.bridge = true;
       } else delete next.bridge;
     }
-    if (patch?.promptMode) next.promptMode = sanitizePromptMode(patch.promptMode);
+    const transport = sanitizePromptTransport(patch?.promptTransport ?? patch?.promptMode);
+    if (transport) next.promptTransport = transport;
+    // 传 null 表示「清空这份授权」，空数组同义：两者都回到「一个都不额外透传」。
+    if (patch?.envPassthrough === null) delete next.envPassthrough;
+    else if (Array.isArray(patch?.envPassthrough)) {
+      const names = sanitizeEnvNames(patch.envPassthrough);
+      if (names.length) next.envPassthrough = names;
+      else delete next.envPassthrough;
+    }
+    if (patch?.envBlocked === null) delete next.envBlocked;
+    else if (Array.isArray(patch?.envBlocked)) {
+      const names = sanitizeEnvNames(patch.envBlocked, 16);
+      if (names.length) next.envBlocked = names;
+      else delete next.envBlocked;
+    }
     if (Number.isFinite(Number(patch?.timeoutMs))) {
       next.timeoutMs = clampInt(patch.timeoutMs, 10_000, 3_600_000, 300_000);
     }
@@ -608,18 +678,19 @@ export class ConfigStore {
       const env = { ...(preset.env || {}) };
       if (preset.baseUrlEnv && override.baseUrl) env[preset.baseUrlEnv] = override.baseUrl;
       if (preset.modelEnv && override.model) env[preset.modelEnv] = override.model;
-      // 完全访问只改「本次怎么跑」，不回写磁盘上的 args：用户关掉开关时要能
-      // 原样回到 acceptEdits，而不是发现自己写过的参数被人改过。
+      // 完全访问不再在合并阶段改 args：它是「单次运行」的授权，由编排层在
+      // 真正要跑的那一刻按 run.permission 计算（见 orchestrator）。合并阶段
+      // 只回放用户配置，详情页看到的也就是原样的参数。
       const baseArgs = override.args || preset.args;
-      const args = preset.permission
-        ? applyPermission(baseArgs, preset.permission, this.data.settings.fullAccess === true)
-        : baseArgs;
       const merged = {
         ...preset,
         ...override,
-        args,
+        args: baseArgs,
         command: override.command || preset.command,
-        promptMode: override.promptMode || preset.promptMode,
+        promptTransport: override.promptTransport || preset.promptTransport || 'argv',
+        // 每个 Harness 自己的一份授权；没有就是空数组，等于只继承系统白名单。
+        envPassthrough: override.envPassthrough ?? preset.envPassthrough ?? [],
+        envBlocked: override.envBlocked ?? preset.envBlocked ?? [],
         timeoutMs: override.timeoutMs || preset.timeoutMs,
         enabled: typeof override.enabled === 'boolean' ? override.enabled : undefined,
       };

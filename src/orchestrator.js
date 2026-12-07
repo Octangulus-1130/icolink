@@ -1,7 +1,7 @@
 import { clampInt, normalizeRounds, nowIso } from './util.js';
-import { executeHarness } from './runner.js';
+import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
-import { MODES, normalizeMode } from './registry.js';
+import { MODES, applyPermission, normalizeMode } from './registry.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -473,6 +473,55 @@ export function harnessLaneLimit(settings, harnessId) {
   return Number.isFinite(fallback) && fallback >= 1 ? Math.min(8, Math.trunc(fallback)) : 1;
 }
 
+/**
+ * 把「这次运行申请什么权限」算成一份可以落盘的策略。
+ *
+ * 三种授权不是三个开关，而是同一条谱上的三档：
+ *   1. 普通工作区 —— 只能在 settings.workspaceRoots 里跑（默认）。
+ *   2. 额外目录   —— 用户把另一个目录加进工作空间，仍然逐目录授权。
+ *   3. 完全访问   —— 不再比对白名单，等于把本机文件系统交给模型。
+ *
+ * 第 2 档刻意不提供「请求里临时带一个目录」的入口：那等于让调用方自己
+ * 宣布授权范围，和没有白名单一样。要加目录就去设置里加，那里有范围检查。
+ * 第 3 档要同时满足「设置里允许」与「本次显式确认」两个条件，缺一不可。
+ */
+export function resolvePermissionPolicy(input, settings) {
+  const roots = Array.isArray(settings?.workspaceRoots)
+    ? settings.workspaceRoots.filter((item) => typeof item === 'string').slice(0, 8)
+    : [];
+  const base = { roots, source: 'default', acknowledgedAt: null };
+  if (input?.fullAccess !== true) return { ...base, mode: 'workspace' };
+  if (settings?.allowFullAccess !== true) {
+    throw new HttpError(
+      403,
+      '完全访问已在设置里关闭：先在设置里允许，再为单次任务开启',
+      'full_access_disabled',
+    );
+  }
+  if (input?.acknowledgeFullAccess !== true) {
+    throw new HttpError(
+      400,
+      '完全访问需要逐次确认：请求里缺少 acknowledgeFullAccess',
+      'full_access_unacknowledged',
+    );
+  }
+  return { ...base, mode: 'full', source: 'task', acknowledgedAt: nowIso() };
+}
+
+/**
+ * 一次运行实际带进子进程的环境变量「名单」（不含值）。
+ *
+ * 落盘只记名字和授权策略：变量值本身可能就是一串密钥，写进 sessions.json
+ * 等于把「只在内存里过一次」的东西永久留在磁盘上。
+ */
+export function envPolicyFor(harness) {
+  const passthrough = Array.isArray(harness?.envPassthrough) ? [...harness.envPassthrough] : [];
+  const blocked = Array.isArray(harness?.envBlocked) ? [...harness.envBlocked] : [];
+  const highPrivilege = passthrough.filter((name) => HIGH_PRIVILEGE_ENV
+    .some((item) => item.toLowerCase() === String(name).toLowerCase()));
+  return { passthrough, blocked, highPrivilege };
+}
+
 export class Orchestrator {
   constructor({ store, config, board, bridge, execute = executeHarness }) {
     this.store = store;
@@ -488,6 +537,20 @@ export class Orchestrator {
     // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
     this.harnessSems = new Map();
     this.controllers = new Map();
+  }
+
+  /**
+   * 按本次运行的权限重算启动参数。
+   *
+   * 完全访问要动两处才真的生效：cwd 白名单（在 start 里按 run.cwd 判）与
+   * CLI 自己的权限模式（args 里的 acceptEdits / bypassPermissions）。
+   * 后者不能写回磁盘，也不能在配置合并时算——否则一次「这次用完全访问」
+   * 会永久改掉往后每一次调用的参数。这里按 run.permission 临时算一份。
+   */
+  #effectiveHarness(harness, run) {
+    if (run?.permission?.mode !== 'full' || !harness?.permission) return harness;
+    const args = applyPermission(harness.args, harness.permission, true);
+    return args === harness.args ? harness : { ...harness, args };
   }
 
   /** 取某个 Harness 的并发闸门；上限就地调整，避免丢弃还在排队的任务。 */
@@ -560,11 +623,16 @@ export class Orchestrator {
     const requested = normalizeMode(input.mode);
     const mode = MODES.some((item) => item.id === requested) ? requested : 'broadcast';
     const roots = this.config.settings.workspaceRoots;
-    // fullAccess 打开后工作目录不再受白名单约束，落点由用户自己填；
-    // 关着的时候仍然是「故意留空就落到第一个工作区」的老行为。
+    // 权限是「这一次」的：每次 start() 都重新解析，不缓存上一次的结论。
+    // 旧版把 fullAccess 放在 settings 里，打开一次之后每一轮都自动带上，
+    // 用户以为自己只是给某个任务放行——那正是「默默保留临时授权」。
+    const permission = resolvePermissionPolicy(input, this.config.settings);
     const cwd = assertCwd(input.cwd || roots[0] || process.cwd(), roots, {
-      fullAccess: this.config.settings.fullAccess === true,
+      fullAccess: permission.mode === 'full',
     });
+    // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
+    const envPolicy = {};
+    for (const harness of effective) envPolicy[harness.id] = envPolicyFor(harness);
     const synthesize = input.synthesize !== false && harnesses.length > 1;
     // 汇总也要用本次选定的模型：用原始 harnesses 会让汇总那一步退回已保存的
     // 模型，同一轮里前后换了模型，对比就失去意义。
@@ -592,6 +660,8 @@ export class Orchestrator {
       synthesizerId: synthesizer.id,
       timeoutMs: askedTimeout || 0,
       timeoutExplicit: Boolean(askedTimeout),
+      permission,
+      envPolicy,
     });
 
     if (this.board) this.board.open(run.id, { prompt, cwd });
@@ -707,8 +777,9 @@ export class Orchestrator {
       this.store.updateStep(runId, step.id, { status: 'running', startedAt: nowIso() });
       this.board?.markStatus(runId, step.id, 'running');
       const timeoutMs = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
+      const subject = this.#effectiveHarness(harness, run);
       const result = await this.execute({
-        harness,
+        harness: subject,
         prompt: fullPrompt,
         cwd: run.cwd,
         timeoutMs,
@@ -716,8 +787,9 @@ export class Orchestrator {
         // 只有 env 型 Harness 才拿得到密钥，且只在这次 spawn 里有效。
         secrets: this.config.runtimeSecrets(harness),
         extraEnv: this.#envFor(harness),
-        // 默认只继承系统白名单；用户显式列出的变量才额外透传（见 runner.js）。
-        envPassthrough: this.config.settings.envPassthrough,
+        // 默认只继承系统白名单；这个 Harness 自己点名授权的变量才额外透传。
+        // 不再有「全局一份透传表」：那等于让一个 CLI 的授权扩散到所有 CLI。
+        envPassthrough: harness.envPassthrough || [],
         onChunk: (text, stream) => {
           this.store.appendOutput(runId, step.id, text, stream);
           this.board?.append(runId, step.id, text, stream);
@@ -837,14 +909,14 @@ export class Orchestrator {
       this.store.updateSynthesis(runId, { status: 'running', startedAt: nowIso() });
       this.board?.markStatus(runId, synthesis.id, 'running');
       const result = await this.execute({
-        harness: author,
+        harness: this.#effectiveHarness(author, run),
         prompt: synthPrompt(task, usable),
         cwd: run.cwd,
         timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
         signal: controller.signal,
         secrets: this.config.runtimeSecrets(author),
         extraEnv: this.#envFor(author),
-        envPassthrough: this.config.settings.envPassthrough,
+        envPassthrough: author.envPassthrough || [],
         onChunk: (text, stream) => {
           this.store.appendSynthesis(runId, text, stream);
           this.board?.append(runId, synthesis.id, text, stream);

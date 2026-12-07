@@ -88,10 +88,19 @@ const BASE_ENV_NAMES = [
   // 自定义 CA：公司网关常见
   'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
   'XDG_RUNTIME_DIR',
-  // SSH agent：Harness 里 git push 走 SSH 时要用。这里只是 socket 路径，
-  // 不是凭据本身，缺了它「终端里能推、Agent 里推不了」会很难查。
-  'SSH_AUTH_SOCK', 'GIT_SSH_COMMAND',
 ];
+
+/**
+ * 高权限变量：默认一个都不继承，必须在某个 Harness 里显式点名。
+ *
+ * - `SSH_AUTH_SOCK` 交给 Agent，等于把本机 SSH 私钥的使用权交出去：它能以
+ *   用户身份连任何 known_hosts 里的主机，不只是 git push。
+ * - `GIT_SSH_COMMAND` 更直接——值是一段会被执行的命令。
+ *
+ * 它们仍然可以被授权（有人确实需要 Agent 推代码），但要按 Harness 逐个
+ * 放行，而不是「所有 CLI 默认都有」。界面会单独标出这一类变量。
+ */
+export const HIGH_PRIVILEGE_ENV = ['SSH_AUTH_SOCK', 'GIT_SSH_COMMAND'];
 
 const TOKEN_KEYS = ['ICOLINK_TOKEN', 'ICOLINK_AUTH_TOKEN', 'CONDUCTOR_TOKEN', 'CONDUCTOR_AUTH_TOKEN'];
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -122,8 +131,25 @@ const ENV_DENY = [
  */
 export function buildChildEnv({ harness, extraEnv, secrets, passthrough } = {}) {
   const allow = new Set(BASE_ENV_NAMES.map((name) => name.toLowerCase()));
-  for (const name of Array.isArray(passthrough) ? passthrough : []) {
+  // 每个 Harness 自己的清单排在前面，`passthrough` 参数留给直接调用
+  // buildChildEnv 的场景（模型清单探测、单测）。两者都只做「加白」。
+  const asked = [
+    ...(Array.isArray(harness?.envPassthrough) ? harness.envPassthrough : []),
+    ...(Array.isArray(passthrough) ? passthrough : []),
+  ];
+  // 黑名单优先：某个 Harness 明确不要的变量，即便是系统白名单里的也摘掉。
+  // 典型场景是 `HTTP_PROXY`——Agent 要走直连时，继承来的代理只会让请求失败。
+  const blockedNames = new Set(
+    (Array.isArray(harness?.envBlocked) ? harness.envBlocked : [])
+      .filter((name) => typeof name === 'string' && ENV_NAME.test(name))
+      .map((name) => name.toLowerCase()),
+  );
+  for (const name of blockedNames) allow.delete(name);
+  for (const name of asked) {
     if (typeof name !== 'string' || !ENV_NAME.test(name)) continue;
+    // 同一个名字同时出现在两份清单里时按黑名单算：否则「不要代理」会被
+    // 后面的加白重新打开，而用户看到的配置是两项都在。
+    if (blockedNames.has(name.toLowerCase())) continue;
     if (ENV_DENY.some((pattern) => pattern.test(name))) continue;
     allow.add(name.toLowerCase());
   }
@@ -313,9 +339,14 @@ export function buildInvocation(harness, prompt) {
   const resolved = harness.resolvedCommand || harness.command;
   const shim = IS_WIN && isWindowsShim(resolved);
   const interpreter = isInterpreter(resolved);
+  // 显式声明的传输方式优先；旧字段 promptMode 仍能读，避免老配置失效。
+  // shim / 解释器两条路强制 stdin：命令行走 cmd.exe 时，任何引号与百分号
+  // 都可能被二次解析，把用户指令拼进去等于让它变成一段被执行的命令。
+  const declared = harness.promptTransport
+    || (harness.promptMode === 'stdin' ? 'stdin' : 'argv');
   const promptMode = (shim || interpreter)
     ? 'stdin'
-    : (harness.promptMode === 'stdin' ? 'stdin' : 'arg');
+    : (declared === 'stdin' ? 'stdin' : 'argv');
   const hasPromptPlaceholder = harness.args.some((arg) => String(arg).includes('{prompt}'));
   const useStdin = promptMode === 'stdin' || !hasPromptPlaceholder;
 
@@ -731,14 +762,23 @@ export function executeHarness({
       terminate(`单步总时长超过 ${Math.round(hardLimitMs / 60_000)} 分钟`);
     }, hardLimitMs);
 
+    // 子进程可能在我们写完之前就退出（缺模型、参数不认、自身崩溃），这时
+    // 写 stdin 会得到 EPIPE。它必须被吞掉：真正的失败原因在 stderr 与退出码
+    // 里，让一个「写不进去」的异常把整步变成未捕获错误，反而看不到原因。
     child.stdin?.on('error', () => {
-      /* 子进程提前退出时写 stdin 会 EPIPE，忽略即可 */
+      /* EPIPE / ERR_STREAM_DESTROYED：交给 close 分支判因 */
     });
 
-    if (invocation.stdioPrompt) {
-      child.stdin?.end(prompt.endsWith('\n') ? prompt : `${prompt}\n`, 'utf8');
-    } else {
-      child.stdin?.end();
+    try {
+      if (invocation.stdioPrompt) {
+        // 原样送进去，不做任何按字符的截断或转义：换行、引号、% 都只是
+        // 普通字节，stdin 不经过 shell，也不进 argv。
+        child.stdin?.end(prompt.endsWith('\n') ? prompt : `${prompt}\n`, 'utf8');
+      } else {
+        child.stdin?.end();
+      }
+    } catch {
+      /* 流已经销毁：同上，由 close 分支给出结论 */
     }
   });
 }

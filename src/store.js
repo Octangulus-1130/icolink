@@ -90,6 +90,10 @@ export function publicRun(run) {
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
+    // 这次运行当时用的是哪一档权限、带了哪些环境变量名。审计用：HTTP/CLI
+    // 客户端读到的就是当时的事实；值从不落盘，所以这里也不会有任何密钥。
+    permission: run.permission || null,
+    envPolicy: run.envPolicy || {},
     steps: run.steps.map(publicStep),
     synthesis: publicStep(run.synthesis),
   };
@@ -172,6 +176,10 @@ export class Store {
       // 谁在跑这次运行。桌面端、CLI、MCP 共用同一个 sessions.json，
       // 收敛孤儿记录时必须能分辨「上一个进程留下的」和「隔壁进程正在跑的」。
       ownerPid: process.pid,
+      // 授权快照：跑完之后这里就是「当时到底放开了什么」的唯一凭据。
+      permission: sanitizePermission(input.permission),
+      // 每个 Harness 实际带进子进程的变量名（不含值）。
+      envPolicy: sanitizeEnvPolicy(input.envPolicy),
       steps: [],
       synthesis: null,
     };
@@ -424,9 +432,44 @@ function sanitizeStoredRun(item) {
     createdAt: typeof item.createdAt === 'string' ? item.createdAt : nowIso(),
     startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
     endedAt: typeof item.endedAt === 'string' ? item.endedAt : null,
+    // 老会话没有授权快照。null 表示「当时没有记录」，不等于「用的是默认权限」——
+    // 不能在读取时补一个 workspace，那会把「未知」伪装成「已确认」。
+    permission: sanitizePermission(item.permission),
+    envPolicy: sanitizeEnvPolicy(item.envPolicy),
     steps,
     synthesis,
   };
+}
+
+/** 权限快照：只认这两种模式，其余一律当作「没有记录」。 */
+function sanitizePermission(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    mode: raw.mode === 'full' ? 'full' : 'workspace',
+    roots: Array.isArray(raw.roots)
+      ? raw.roots.filter((value) => typeof value === 'string').slice(0, 8)
+      : [],
+    source: typeof raw.source === 'string' ? raw.source.slice(0, 20) : 'default',
+    acknowledgedAt: typeof raw.acknowledgedAt === 'string' ? raw.acknowledgedAt : null,
+  };
+}
+
+/** 环境变量授权快照：只保留名字，任何值都进不来。 */
+function sanitizeEnvPolicy(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  const names = (list) => (Array.isArray(list)
+    ? list.filter((name) => typeof name === 'string').slice(0, 32)
+    : []);
+  for (const [id, value] of Object.entries(raw).slice(0, 12)) {
+    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || !value || typeof value !== 'object') continue;
+    out[id] = {
+      passthrough: names(value.passthrough),
+      blocked: names(value.blocked),
+      highPrivilege: names(value.highPrivilege),
+    };
+  }
+  return out;
 }
 
 function sanitizeStoredStep(step) {

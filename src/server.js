@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { MODES, clearDetectCache, loginSpec } from './registry.js';
 import { listModels } from './models.js';
+import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
   SECURITY_HEADERS,
@@ -105,7 +106,12 @@ function publicHarness(harness) {
     // 端点地址（带一次性令牌）不往外发，界面只需要知道走没走转译。
     bridgeApplies: Boolean(harness.bridgeApplies),
     bridge: Boolean(harness.bridge),
-    promptMode: harness.promptMode,
+    promptTransport: harness.promptTransport === 'stdin' ? 'stdin' : 'argv',
+    // 旧字段保留给还没更新的调用方；新代码只看 promptTransport。
+    promptMode: harness.promptTransport === 'stdin' ? 'stdin' : 'arg',
+    // 这个 Harness 被授权透传的环境变量名与黑名单。只有名字，没有值。
+    envPassthrough: Array.isArray(harness.envPassthrough) ? harness.envPassthrough : [],
+    envBlocked: Array.isArray(harness.envBlocked) ? harness.envBlocked : [],
     timeoutMs: harness.timeoutMs,
     command: harness.command,
     // 详情页要显示真正会被执行的那条路径，而不是预设里的短名字。
@@ -383,6 +389,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         settings,
         secrets: core.config.secretsSummary(),
         modes: MODES,
+        // 高权限变量清单由 runner 唯一维护，界面拿这份去标红，不各自抄一份。
+        highPrivilegeEnv: [...HIGH_PRIVILEGE_ENV],
         runs: core.store.list(40),
         defaults: { cwd: settings.workspaceRoots[0] },
         // 转译层是不是真的在听。它起不来时界面要能看出来，
@@ -518,7 +526,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const result = await listModels(harness, {
         refresh: url.searchParams.get('refresh') === '1',
         secrets: core.config.runtimeSecrets(harness) || {},
-        envPassthrough: core.config.settings.envPassthrough,
+        envPassthrough: harness.envPassthrough || [],
       });
       sendJson(res, 200, result);
       return;
@@ -562,15 +570,15 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (pathname === '/api/upload' && method === 'POST') {
       // 落点必须由服务端按工作区白名单决定，不能让客户端指定任意目录：
       // 这是整个应用里唯一「外部内容直接写盘」的入口。
-      // 完全访问打开时白名单松绑，但仍然只接受真实存在的目录（assertCwd 兜底）。
+      // 注意：上传不接受「完全访问」授权。它是运行之外的独立动作，没有
+      // 「这一次任务」的上下文；把单次授权借给附件落盘等于绕过授权记录。
       const roots = core.config.settings.workspaceRoots;
       const uploadStartedAt = Date.now();
       const result = await handleUpload(req, {
         // 返回 { real, root }：uploads 落盘前要用 root 再核对一次归属，
         // 而不是只信「刚才有人校验过」。
-        resolveCwd: (value) => authorizeCwd(value || roots[0] || process.cwd(), roots, {
-          fullAccess: core.config.settings.fullAccess === true,
-        }),
+        // 附件只落在工作区内；完全访问是 run 级授权，不对上传生效。
+        resolveCwd: (value) => authorizeCwd(value || roots[0] || process.cwd(), roots),
       }).catch((error) => {
         const code = error?.code;
         // 只记原因和耗时：日志经常被贴进 issue，文件名和内容都不该出现在这里。
@@ -632,6 +640,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 本次协作用哪几个模型：{ harnessId: modelId }。优先级高于配置里的
         // override.model，只影响这一次运行，不改用户已保存的设置。
         models: body.models,
+        // 完全访问是「单次运行」的申请：设置里允许 + 本次显式确认，两件缺一不可。
+        // 授权结果会写进 run.permission，跑完就结束，不留任何全局状态。
+        fullAccess: body.fullAccess === true,
+        acknowledgeFullAccess: body.acknowledgeFullAccess === true,
       });
       console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
       sendJson(res, 201, { run: publicRun(run) });

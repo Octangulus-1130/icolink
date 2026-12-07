@@ -191,10 +191,11 @@
               <span data-i18n="汇总者">汇总者</span>
               <select id="synth-by"></select>
             </label>
-            <!-- 完全访问交出去的是本机文件系统的写权限，所以做成带警示色的独立开关，默认关闭。 -->
-            <label class="check check-warn" id="full-access-field" title="允许 Harness 在工作区之外读写；等于把本机文件权限交给模型" data-i18n-title="允许 Harness 在工作区之外读写；等于把本机文件权限交给模型">
+            <!-- 完全访问只对「这一次」生效：勾选后发送前还会再确认一次，
+                 跑完就作废，不会写进设置、也不会留给下一条任务。 -->
+            <label class="check check-warn" id="full-access-field" hidden title="只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次" data-i18n-title="只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次">
               <input type="checkbox" id="full-access-toggle">
-              <span data-i18n="完全访问">完全访问</span>
+              <span data-i18n="本次完全访问">本次完全访问</span>
             </label>
             <label class="rounds" id="rounds-field" hidden>
               <span data-i18n="轮数">轮数</span>
@@ -316,10 +317,21 @@
         </div>
         <div class="field-row">
           <label class="field">
-            <span data-i18n="透传环境变量">透传环境变量</span>
-            <input type="text" id="set-env-passthrough" placeholder="HTTPS_PROXY, NO_PROXY" spellcheck="false" autocomplete="off">
-            <span class="field-note" data-i18n="子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。">子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。</span>
+            <span data-i18n="完全访问">完全访问</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="set-allow-full-access">
+              <span data-i18n="允许为单次任务开启">允许为单次任务开启</span>
+            </span>
+            <span class="field-note" data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。">打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。</span>
           </label>
+        </div>
+        <div class="field-row" id="legacy-env-row" hidden>
+          <div class="field">
+            <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
+            <p class="field-note is-error" id="legacy-env-note"></p>
+            <span class="field-note" data-i18n="这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。">这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。</span>
+            <button class="btn btn-quiet btn-sm" id="clear-legacy-env" type="button" data-i18n="清除这条记录">清除这条记录</button>
+          </div>
         </div>
       </section>
 
@@ -417,15 +429,28 @@
             <label class="field">
               <span data-i18n="指令传入方式">指令传入方式</span>
               <select id="hd-prompt-mode">
-                <option value="arg" data-i18n="命令行参数">命令行参数</option>
                 <option value="stdin" data-i18n="标准输入">标准输入</option>
+                <option value="argv" data-i18n="命令行参数">命令行参数</option>
               </select>
+              <span class="field-note" data-i18n="默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。">默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。</span>
+              <span class="field-note is-error" id="hd-argv-warn" hidden data-i18n="命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。">命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。</span>
             </label>
             <label class="field">
               <span data-i18n="单步超时（秒）">单步超时（秒）</span>
               <input type="number" id="hd-timeout" min="10" max="3600" step="10" inputmode="numeric">
             </label>
           </div>
+          <label class="field">
+            <span data-i18n="透传环境变量（每行一个）">透传环境变量（每行一个）</span>
+            <textarea id="hd-env-passthrough" rows="3" spellcheck="false" autocomplete="off" maxlength="2000"></textarea>
+            <span class="field-note" data-i18n="只影响这一个 Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。">只影响这一个 Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。</span>
+            <span class="field-note is-error" id="hd-env-warn" hidden></span>
+          </label>
+          <label class="field">
+            <span data-i18n="禁止继承的环境变量（每行一个）">禁止继承的环境变量（每行一个）</span>
+            <textarea id="hd-env-blocked" rows="2" spellcheck="false" autocomplete="off" maxlength="1000"></textarea>
+            <span class="field-note" data-i18n="优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。">优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。</span>
+          </label>
         </div>
       </details>
     </div>

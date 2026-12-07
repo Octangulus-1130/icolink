@@ -1,0 +1,191 @@
+/* Harness 级隔离：环境变量与指令传输。
+ *
+ * 这两件事的共同点是「默认值就是安全边界」：
+ * - 环境变量：不点名就一个都不给，点名也要逐个 Harness 给。
+ * - 指令传输：默认走 stdin，不进 argv，不上进程列表。
+ *
+ * 测试直接盯「子进程最终拿到什么」，而不是配置里写了什么——配置写对、
+ * 合并时丢掉，才是这类问题最常见的形态。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  HIGH_PRIVILEGE_ENV,
+  buildChildEnv,
+  buildInvocation,
+  executeHarness,
+} from '../src/runner.js';
+
+/** 临时改 process.env，结束后原样恢复（含「本来不存在」）。 */
+function withEnv(pairs, fn) {
+  const saved = new Map();
+  for (const [key, value] of Object.entries(pairs)) {
+    saved.set(key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function harness(patch = {}) {
+  return {
+    id: 'test-agent',
+    name: '测试 Agent',
+    monogram: 'TA',
+    command: 'my-agent',
+    args: ['run', '{prompt}'],
+    streamFormat: 'plain',
+    ...patch,
+  };
+}
+
+/* ── S-109：环境变量隔离 ─────────────────────────────── */
+
+test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
+  withEnv({
+    SSH_AUTH_SOCK: '/tmp/agent.sock',
+    GIT_SSH_COMMAND: 'ssh -i /home/me/.ssh/id_ed25519',
+  }, () => {
+    const env = buildChildEnv({ harness: harness(), passthrough: [] });
+    assert.equal(env.SSH_AUTH_SOCK, undefined, 'SSH agent 是高权限变量，默认不能给');
+    assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
+    assert.ok(env.PATH, '基础变量仍应保留');
+  });
+});
+
+test('S-109 只有该 Harness 显式授权时才注入高权限变量，别的 Harness 不受影响', () => {
+  withEnv({ SSH_AUTH_SOCK: '/tmp/agent.sock' }, () => {
+    const allowed = buildChildEnv({ harness: harness({ envPassthrough: ['SSH_AUTH_SOCK'] }) });
+    assert.equal(allowed.SSH_AUTH_SOCK, '/tmp/agent.sock');
+
+    const other = buildChildEnv({ harness: harness({ id: 'other' }) });
+    assert.equal(other.SSH_AUTH_SOCK, undefined, '授权不能串到另一个 Harness');
+    // 旧的全局参数仍然只是「直接调用 buildChildEnv 时的补充」，不代表配置里还有全局表。
+    const legacyParam = buildChildEnv({ harness: harness({ id: 'other' }), passthrough: ['SSH_AUTH_SOCK'] });
+    assert.equal(legacyParam.SSH_AUTH_SOCK, '/tmp/agent.sock');
+  });
+});
+
+test('S-109 envBlocked 优先于系统白名单：可以按 Harness 摘掉代理', () => {
+  withEnv({ HTTP_PROXY: 'http://127.0.0.1:7890', HTTPS_PROXY: 'http://127.0.0.1:7890' }, () => {
+    const env = buildChildEnv({ harness: harness({ envBlocked: ['HTTP_PROXY'] }) });
+    assert.equal(env.HTTP_PROXY, undefined, '黑名单里的变量即便是白名单也要摘掉');
+    assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7890', '没点名的变量不受影响');
+  });
+});
+
+test('S-109 同一个变量同时出现在两份清单里：按黑名单算', () => {
+  withEnv({ HTTP_PROXY: 'http://127.0.0.1:7890' }, () => {
+    const env = buildChildEnv({
+      harness: harness({ envPassthrough: ['HTTP_PROXY'], envBlocked: ['http_proxy'] }),
+    });
+    assert.equal(env.HTTP_PROXY, undefined, '加白不能把刚被摘掉的变量又打开');
+  });
+});
+
+test('S-109 执行类变量即便点名也不透传（NODE_OPTIONS / NODE_PATH / ELECTRON_*）', () => {
+  withEnv({
+    NODE_OPTIONS: '--require ./evil.js',
+    NODE_PATH: '/tmp/modules',
+    ELECTRON_RUN_AS_NODE: '1',
+  }, () => {
+    const env = buildChildEnv({
+      harness: harness({ envPassthrough: ['NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE'] }),
+    });
+    assert.equal(env.NODE_OPTIONS, undefined);
+    assert.equal(env.NODE_PATH, undefined);
+    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, '预设注入的开关不能被父进程的同名变量顶掉');
+  });
+});
+
+test('S-109 高权限变量清单只由 runner 维护，界面不另抄一份', async () => {
+  assert.deepEqual([...HIGH_PRIVILEGE_ENV].sort(), ['GIT_SSH_COMMAND', 'SSH_AUTH_SOCK']);
+  // 界面通过 /api/state 拿这份清单。前端一旦自己复制一份常量，两边就会
+  // 各走各的：界面不再警告，服务端还在按旧名单放行，谁也不会发现。
+  const { readFileSync } = await import('node:fs');
+  const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(appSource, /^\s*const\s+HIGH_PRIVILEGE_ENV\s*=/m);
+  assert.match(appSource, /state\.highPrivilegeEnv/);
+});
+
+/* ── S-110：指令传输 ─────────────────────────────────── */
+
+test('S-110 promptTransport=stdin：指令不进 argv', () => {
+  const inv = buildInvocation(harness({ promptTransport: 'stdin' }), '这是一段很长的任务正文');
+  assert.equal(inv.stdioPrompt, true);
+  assert.deepEqual(inv.args, ['run'], '命令行里不能留下任何指令内容');
+});
+
+test('S-110 promptTransport=argv：指令原样进入 argv，特殊字符不被截断或改写', () => {
+  const prompt = '第一行\n第二行 "双引号" 与 \'单引号\'\n100% $(whoami) `id` & | > <';
+  const inv = buildInvocation(harness({ promptTransport: 'argv' }), prompt);
+  assert.equal(inv.stdioPrompt, false);
+  assert.equal(inv.args[0], 'run');
+  assert.equal(inv.args[1], prompt, 'argv 是数组元素，不经过 shell，必须逐字保留');
+});
+
+test('S-110 旧字段 promptMode=arg 仍按 argv 处理，老配置不会失效', () => {
+  const inv = buildInvocation(harness({ promptMode: 'arg' }), '旧配置');
+  assert.equal(inv.stdioPrompt, false);
+  assert.equal(inv.args[1], '旧配置');
+});
+
+test('S-110 解释器命令强制 stdin：即便声明了 argv 也不把指令拼进命令行', () => {
+  const inv = buildInvocation(harness({
+    command: process.execPath,
+    args: ['-e', 'console.log(1)', '{prompt}'],
+    promptTransport: 'argv',
+  }), 'rm -rf /');
+  assert.equal(inv.stdioPrompt, true);
+  assert.ok(!inv.args.includes('rm -rf /'));
+});
+
+test('S-110 子进程提前退出：写 stdin 得到 EPIPE 时不产生未捕获异常', { timeout: 30_000 }, async () => {
+  // 子进程立刻退出，父进程随后写入 200 KB 指令 —— 这正是 EPIPE 的触发条件。
+  const result = await executeHarness({
+    harness: harness({
+      command: process.execPath,
+      args: ['-e', 'process.exit(0)'],
+      promptTransport: 'stdin',
+    }),
+    prompt: 'x'.repeat(200_000),
+    cwd: process.cwd(),
+    envPassthrough: [],
+  });
+  assert.equal(result.status, 'empty');
+  assert.equal(result.reason, 'empty_output');
+});
+
+test('S-110 指令不进入普通日志（console.log 里没有原文）', { timeout: 30_000 }, async () => {
+  const marker = 'PROMPT-MARKER-6b1f0c';
+  const seen = [];
+  const original = console.log;
+  console.log = (...args) => { seen.push(args.map(String).join(' ')); };
+  try {
+    await executeHarness({
+      harness: harness({
+        command: process.execPath,
+        args: ['-e', 'process.stdout.write("ok\\n")'],
+        promptTransport: 'stdin',
+      }),
+      prompt: marker,
+      cwd: process.cwd(),
+      envPassthrough: [],
+    });
+  } finally {
+    console.log = original;
+  }
+  assert.ok(
+    seen.every((line) => !line.includes(marker)),
+    '指令原文不该出现在任何普通日志里',
+  );
+});

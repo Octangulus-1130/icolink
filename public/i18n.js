@@ -180,6 +180,32 @@ const EN = {
   '透传环境变量': 'Extra environment variables',
   '子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。':
     'Child processes inherit only system variables such as PATH, temp folders and proxies. Add any extra variable names here, separated by commas; never put secrets here.',
+  '允许为单次任务开启': 'Allow per-task opt-in',
+  '打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。':
+    'Turn this on to show the “Full access for this task” switch in the composer. Every task still needs its own tick and confirmation. Turning it off leaves running tasks alone; new runs can only use the workspace.',
+  '旧版全局透传已停用': 'Legacy global passthrough is off',
+  '这些变量已不再自动下发：{names}': 'These variables are no longer passed automatically: {names}',
+  '这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。':
+    'They used to be given to every harness. Each harness now grants its own; add them again under that harness’s Advanced options to make them take effect.',
+  '清除这条记录': 'Clear this record',
+  '已清除旧版透传记录。': 'Legacy passthrough record cleared.',
+  '本次完全访问': 'Full access for this task',
+  '只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次':
+    'Applies to this task only: lets harnesses read and write outside the workspace. You will be asked to confirm again before sending.',
+  '本次任务将以完全访问运行：Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型。确定继续？':
+    'This task will run with full access: harnesses may read and write any file outside the workspace, effectively handing this machine’s file permissions to the model. Continue?',
+  '默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。':
+    'Standard input is the default: the instruction never enters the command line, other local users cannot see it, and quotes or newlines are not a concern. Choose command argument only when this CLI does not read stdin.',
+  '命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。':
+    'With command arguments the instruction shows up in the process list, where other local users may see it; special characters are also more likely to be misparsed by the CLI.',
+  '透传环境变量（每行一个）': 'Extra environment variables (one per line)',
+  '只影响这一个 Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。':
+    'Affects this harness only. Beyond the system allowlist (PATH, temp folders, proxies, locale), only the names listed here are passed to it.',
+  '禁止继承的环境变量（每行一个）': 'Blocked environment variables (one per line)',
+  '优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。':
+    'Takes precedence over the system allowlist and the list above. For example, put HTTP_PROXY here when this CLI must connect directly.',
+  '{names} 属于高权限变量：交给 Harness 等于让它以你的身份使用 SSH 密钥。确认这个 CLI 确实需要再保存。':
+    '{names} are high-privilege variables: passing them lets the harness use your SSH keys as you. Save only if this CLI genuinely needs them.',
   '保存设置': 'Save settings',
 
   /* ── 关于与更新 ─────────────────────────────────────── */

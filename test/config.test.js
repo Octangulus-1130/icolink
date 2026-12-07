@@ -365,19 +365,25 @@ test('读盘时没有地址的转译开关同样被丢弃', () => {
   } finally { done(); }
 });
 
-test('完全访问默认关闭，打开后 workbuddy 的权限模式跟着变，关掉能还原', () => {
+test('完全访问：设置里只开「允许申请」，不会自动改任何 Harness 的启动参数', () => {
   const { store, done } = freshStore();
   try {
-    assert.equal(store.settings.fullAccess, false);
+    assert.equal(store.settings.allowFullAccess, false);
     assert.ok(pick(store, 'workbuddy').args.includes('acceptEdits'));
 
-    store.updateSettings({ fullAccess: true });
-    assert.equal(store.settings.fullAccess, true);
-    assert.ok(pick(store, 'workbuddy').args.includes('bypassPermissions'));
+    store.updateSettings({ allowFullAccess: true });
+    assert.equal(store.settings.allowFullAccess, true);
+    // 关键：允许申请 ≠ 已经授权。合并阶段必须保持安全模式，
+    // 完全访问只在某一次运行显式申请时由编排层临时算（见 orchestrator）。
+    assert.ok(
+      pick(store, 'workbuddy').args.includes('acceptEdits'),
+      '只是允许申请，不能把参数直接改成 bypassPermissions',
+    );
+    assert.ok(!pick(store, 'workbuddy').args.includes('bypassPermissions'));
     // 别的 Harness 没有权限开关，不该被牵连着改参数。
     assert.deepEqual(pick(store, 'claude').args, ['-p', '{prompt}']);
 
-    store.updateSettings({ fullAccess: false });
+    store.updateSettings({ allowFullAccess: false });
     assert.ok(
       pick(store, 'workbuddy').args.includes('acceptEdits'),
       '关掉开关必须回到 acceptEdits，不能变成单向闸',
@@ -385,7 +391,7 @@ test('完全访问默认关闭，打开后 workbuddy 的权限模式跟着变，
   } finally { done(); }
 });
 
-test('完全访问只认布尔 true：配置里的字符串、数字都不能把闸打开', () => {
+test('旧 fullAccess 迁移成 allowFullAccess：只认布尔 true，且不自动发放权限', () => {
   const { store, file, done } = freshStore();
   try {
     // 直接写盘，模拟手改配置或旧版本留下的脏值。
@@ -397,11 +403,32 @@ test('完全访问只认布尔 true：配置里的字符串、数字都不能把
       custom: [],
     }, null, 2));
     const reloaded = new ConfigStore(file);
-    assert.equal(reloaded.settings.fullAccess, false);
-    assert.ok(reloaded.listHarnesses().find((h) => h.id === 'workbuddy').args.includes('acceptEdits'));
-    // 同一个 store 上写数字也一样。
-    store.updateSettings({ fullAccess: 1 });
-    assert.equal(store.settings.fullAccess, false);
+    assert.equal(reloaded.settings.allowFullAccess, false, '字符串不能把能力开关打开');
+    assert.equal(reloaded.settings.fullAccess, undefined, '旧字段应被迁移掉');
+
+    // 旧版本里真正的 true：迁移成「允许申请」，但运行参数仍是安全模式。
+    writeFileSync(file, JSON.stringify({
+      version: 1,
+      settings: { fullAccess: true },
+      secrets: {},
+      overrides: {},
+      custom: [],
+    }, null, 2));
+    const migrated = new ConfigStore(file);
+    assert.equal(migrated.settings.allowFullAccess, true, '旧用户的意图要保留');
+    assert.ok(
+      migrated.listHarnesses().find((h) => h.id === 'workbuddy').args.includes('acceptEdits'),
+      '迁移不能顺手把参数改成 bypassPermissions',
+    );
+
+    // 同一个 store 上写数字、字符串也一样打不开。
+    store.updateSettings({ allowFullAccess: 1 });
+    assert.equal(store.settings.allowFullAccess, false);
+    store.updateSettings({ allowFullAccess: 'true' });
+    assert.equal(store.settings.allowFullAccess, false);
+    // 旧客户端还在发 fullAccess：只改字段名，语义已经收窄成「允许申请」。
+    store.updateSettings({ fullAccess: true });
+    assert.equal(store.settings.allowFullAccess, true);
   } finally { done(); }
 });
 

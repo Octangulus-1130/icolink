@@ -109,7 +109,10 @@ const ui = {
   setConcurrent: document.getElementById('set-concurrent'),
   setHarnessConcurrent: document.getElementById('set-harness-concurrent'),
   setTimeout: document.getElementById('set-timeout'),
-  setEnvPassthrough: document.getElementById('set-env-passthrough'),
+  setAllowFullAccess: document.getElementById('set-allow-full-access'),
+  legacyEnvRow: document.getElementById('legacy-env-row'),
+  legacyEnvNote: document.getElementById('legacy-env-note'),
+  clearLegacyEnv: document.getElementById('clear-legacy-env'),
   settingsVersion: document.getElementById('settings-version'),
   aboutVersion: document.getElementById('about-version'),
   checkUpdate: document.getElementById('check-update'),
@@ -142,6 +145,10 @@ const ui = {
   hdCommand: document.getElementById('hd-command'),
   hdArgs: document.getElementById('hd-args'),
   hdPromptMode: document.getElementById('hd-prompt-mode'),
+  hdArgvWarn: document.getElementById('hd-argv-warn'),
+  hdEnvPassthrough: document.getElementById('hd-env-passthrough'),
+  hdEnvBlocked: document.getElementById('hd-env-blocked'),
+  hdEnvWarn: document.getElementById('hd-env-warn'),
   hdTimeout: document.getElementById('hd-timeout'),
   hdAdv: document.getElementById('hd-adv'),
   hdModel: document.getElementById('hd-model'),
@@ -187,6 +194,10 @@ const state = {
   mode: 'broadcast',
   rounds: 4,
   synthesize: true,
+  // 本次任务是否申请完全访问。只存在内存里，发送成功即清空。
+  fullAccess: false,
+  // 高权限环境变量清单：由 /api/state 下发，与 runner.js 共用同一份。
+  highPrivilegeEnv: [],
   // 指定由谁汇总；空串表示自动（第一个真正发过言的人）。
   synthesizerId: '',
   historyLimit: 12,
@@ -510,6 +521,9 @@ async function refreshState() {
   state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
   state.runs = Array.isArray(data.runs) ? data.runs : state.runs;
   state.settings = data.settings || state.settings;
+  state.highPrivilegeEnv = Array.isArray(data.highPrivilegeEnv)
+    ? data.highPrivilegeEnv.filter((name) => typeof name === 'string')
+    : state.highPrivilegeEnv;
   state.secrets = data.secrets || state.secrets;
   state.bridge = data.bridge || state.bridge;
   state.app = data.app || state.app;
@@ -1069,9 +1083,12 @@ function refreshComposer() {
   ui.synthToggle.disabled = count < 2;
   renderSynthBy(effectiveSynth, count);
 
-  // 完全访问是全局设置，跟选了几个参与者无关，所以只同步状态、不做禁用。
-  // 它决定 Harness 能不能写出工作区，改一次立即生效（服务端会重算启动参数）。
-  ui.fullAccessToggle.checked = state.settings?.fullAccess === true;
+  // 完全访问只对本次任务有效：设置里允许才会露出这个开关，勾选状态存在
+  // state 里而不写回 settings；发送成功后自动清掉，下一条任务从关闭开始。
+  const allowFull = state.settings?.allowFullAccess === true;
+  ui.fullAccessField.hidden = !allowFull;
+  if (!allowFull) state.fullAccess = false;
+  ui.fullAccessToggle.checked = allowFull && state.fullAccess === true;
 
   ui.sendBtn.disabled = !canSend();
   ui.sendLabel.textContent = state.busy ? t('发送中…') : (isRunActive() ? t('运行中') : t('发送'));
@@ -1585,6 +1602,17 @@ async function send() {
     )).join('\n')}`
     : prompt;
 
+  // 完全访问的第二次确认。勾选只是「想用」，真正发出去之前必须再点一次；
+  // 这里不用 toast 而是 confirm：它需要一次明确的、可取消的决定。
+  if (state.fullAccess) {
+    const ok = window.confirm(t('本次任务将以完全访问运行：Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型。确定继续？'));
+    if (!ok) {
+      state.fullAccess = false;
+      ui.fullAccessToggle.checked = false;
+      return;
+    }
+  }
+
   state.busy = true;
   refreshComposer();
   try {
@@ -1598,6 +1626,8 @@ async function send() {
         rounds: state.rounds,
         synthesize: state.synthesize && harnessIds.length > 1,
         synthesizerId: state.synthesizerId || undefined,
+        // 只传一次：跑完就作废，下一条任务要重新勾选、重新确认。
+        ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
       },
     });
     ui.prompt.value = '';
@@ -1605,6 +1635,9 @@ async function send() {
     // 附件已经写进这一轮的指令里了，清掉列表：留着会让人以为下一条也会带上。
     state.attachments = [];
     renderAttachments();
+    // 授权只属于这一条任务：发送成功即作废，不给下一条留下默认值。
+    state.fullAccess = false;
+    ui.fullAccessToggle.checked = false;
     beginRun(data.run);
     // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
     state.liveRunId = data.run.id;
@@ -1979,8 +2012,13 @@ function openSettings() {
   ui.setConcurrent.value = String(settings.maxConcurrent || 6);
   ui.setHarnessConcurrent.value = String(clampInt(settings.defaultHarnessConcurrency, 1, 8, 1));
   ui.setTimeout.value = String(Math.round(Number(settings.defaultTimeoutMs || 300_000) / 1000));
-  ui.setEnvPassthrough.value = Array.isArray(settings.envPassthrough)
-    ? settings.envPassthrough.join(', ')
+  // 完全访问的能力开关。它本身不授权任何一次运行：打开之后输入区才会
+  // 出现「本次完全访问」，每一次还要单独勾选并确认。
+  ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
+  const legacy = Array.isArray(settings.legacyEnvPassthrough) ? settings.legacyEnvPassthrough : [];
+  ui.legacyEnvRow.hidden = legacy.length === 0;
+  ui.legacyEnvNote.textContent = legacy.length
+    ? t('这些变量已不再自动下发：{names}', { names: legacy.join('、') })
     : '';
   ui.settingsNote.textContent = '';
   // 每次打开都从「未检查」开始：上次的结果可能已经过期，显示「已是最新」
@@ -2005,13 +2043,8 @@ async function saveSettings() {
     theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
     historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
     synthesizeByDefault: ui.setSynth.checked,
-    // 变量名去重、去空；非法名字交给服务端再过滤一遍（这里只做体验层清理）。
-    envPassthrough: [...new Set(
-      String(ui.setEnvPassthrough.value || '')
-        .split(/[,;\s]+/)
-        .map((name) => name.trim())
-        .filter(Boolean),
-    )].slice(0, 32),
+    // 只是「允许申请」的开关，保存它不会给任何一次运行发权限。
+    allowFullAccess: ui.setAllowFullAccess.checked,
   };
   const previousLocale = state.settings?.locale === 'en' ? 'en' : 'zh';
   const previousDefaultSynth = state.settings?.synthesizeByDefault !== false;
@@ -2384,6 +2417,37 @@ async function loadModelOptions(harness, options = {}) {
 }
 
 
+// 高权限变量清单不在前端另抄一份：/api/state 把 runner.js 的
+// HIGH_PRIVILEGE_ENV 原样发下来（state.highPrivilegeEnv）。两边各写一份
+// 迟早会漂移——界面不警告了，服务端却还在放行，是最难发现的那种不一致。
+// 这里只用于提示，真正的拦截在服务端：不显式写进某个 Harness 就不会生效。
+
+/** 环境变量输入框：一行一个，去掉空行与注释式写法，去重（不区分大小写）。 */
+function splitEnvNames(text) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const name = raw.trim();
+    if (!name || name.startsWith('#')) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+/** 输入时就提示高权限变量：等到保存才说，用户已经以为自己填好了。 */
+function syncEnvWarnings() {
+  const names = splitEnvNames(ui.hdEnvPassthrough.value);
+  const high = names.filter((name) => state.highPrivilegeEnv
+    .some((item) => item.toUpperCase() === name.toUpperCase()));
+  ui.hdEnvWarn.hidden = high.length === 0;
+  ui.hdEnvWarn.textContent = high.length
+    ? t('{names} 属于高权限变量：交给 Harness 等于让它以你的身份使用 SSH 密钥。确认这个 CLI 确实需要再保存。', { names: high.join('、') })
+    : '';
+}
+
 function renderHarnessDetail() {
   const harness = harnessById(state.detailId);
   if (!harness) return;
@@ -2416,7 +2480,12 @@ function renderHarnessDetail() {
 
   ui.hdCommand.value = harness.commandTemplate || harness.command || '';
   ui.hdArgs.value = formatArgTemplate(harness.argTemplate || harness.args);
-  ui.hdPromptMode.value = harness.promptMode === 'stdin' ? 'stdin' : 'arg';
+  ui.hdPromptMode.value = harness.promptTransport === 'stdin' ? 'stdin' : 'argv';
+  ui.hdArgvWarn.hidden = ui.hdPromptMode.value !== 'argv';
+  const passthrough = Array.isArray(harness.envPassthrough) ? harness.envPassthrough : [];
+  ui.hdEnvPassthrough.value = passthrough.join('\n');
+  ui.hdEnvBlocked.value = (Array.isArray(harness.envBlocked) ? harness.envBlocked : []).join('\n');
+  syncEnvWarnings();
   ui.hdTimeout.value = String(Math.round(Number(harness.timeoutMs || 300_000) / 1000));
 
   // 模型：以前只在参数里出现 {model} 时才显示，导致 WorkBuddy / DSH 这类
@@ -2590,7 +2659,10 @@ async function saveHarnessDetail() {
   const body = {
     command,
     args: args.length ? args : ['{prompt}'],
-    promptMode: ui.hdPromptMode.value === 'stdin' ? 'stdin' : 'arg',
+    promptTransport: ui.hdPromptMode.value === 'stdin' ? 'stdin' : 'argv',
+    // 空数组表示「这个 Harness 不额外透传任何变量」，服务端会清掉这条授权。
+    envPassthrough: splitEnvNames(ui.hdEnvPassthrough.value),
+    envBlocked: splitEnvNames(ui.hdEnvBlocked.value),
     timeoutMs: clampInt(ui.hdTimeout.value, 10, 3600, 300) * 1000,
   };
   // 字段不可编辑时不提交：提交空串会顺手删掉一份以前存过的值，
@@ -2748,33 +2820,10 @@ function bindEvents() {
     state.synthesizerId = ui.synthBy.value;
   });
 
-  // 完全访问改两处：CLI 的权限模式（服务端按设置重算 args）与 cwd 白名单。
-  // 都在服务端算，所以存完要重新探测一次，否则详情页看到的还是旧参数。
-  // 先动 state 再发请求：refreshComposer 会按 state 回写 checked，
-  // 不先改的话，请求还没回来勾选就被闪回旧值。
-  ui.fullAccessToggle.addEventListener('change', async () => {
-    const want = ui.fullAccessToggle.checked;
-    ui.fullAccessToggle.disabled = true;
-    if (state.settings) state.settings.fullAccess = want;
-    try {
-      const data = await api('/api/settings', { method: 'PATCH', body: { fullAccess: want } });
-      state.settings = data.settings;
-      const detected = await api('/api/detect', { method: 'POST' });
-      state.harnesses = Array.isArray(detected.harnesses) ? detected.harnesses : state.harnesses;
-      pruneSelection();
-      renderHarnesses();
-      refreshComposer();
-      toast(want
-        ? t('已开启完全访问：Harness 可以读写工作区之外的文件。')
-        : t('已关闭完全访问：Harness 只能在工作区内改动。'));
-    } catch (error) {
-      if (state.settings) state.settings.fullAccess = !want;
-      ui.fullAccessToggle.checked = !want;
-      if (error.code !== 'unauthorized') toast(errText(error), 'error');
-    } finally {
-      ui.fullAccessToggle.disabled = false;
-      refreshComposer();
-    }
+  // 完全访问不再写设置：这里只记录「本次」的意图，发送前还会再确认一次。
+  // 不发请求、不重新探测，也就不会出现「勾一下就把全局权限打开了」。
+  ui.fullAccessToggle.addEventListener('change', () => {
+    state.fullAccess = ui.fullAccessToggle.checked;
   });
 
   ui.cwdBtn.addEventListener('click', openWorkspace);
@@ -2814,6 +2863,11 @@ function bindEvents() {
 
   ui.hdSave.addEventListener('click', () => saveHarnessDetail());
   ui.hdRecheck.addEventListener('click', () => recheckHarness());
+  // argv 的风险提示跟着选择走；高权限变量的提示跟着输入走。
+  ui.hdPromptMode.addEventListener('change', () => {
+    ui.hdArgvWarn.hidden = ui.hdPromptMode.value !== 'argv';
+  });
+  ui.hdEnvPassthrough.addEventListener('input', syncEnvWarnings);
   // 候选清单有 10 分钟缓存，装完新模型后要能手动催一次。
   // 它在带按钮的字段里，不拦默认行为的话点击会连带触发别的默认动作。
   ui.hdModelRefresh?.addEventListener('click', (event) => {
@@ -2872,6 +2926,23 @@ function bindEvents() {
   ui.copySynth.addEventListener('click', () => copyText(ui.synthBody.textContent, ui.copySynth));
 
   ui.saveSettings.addEventListener('click', () => saveSettings());
+  // 旧版全局透传只是一条历史记录，不再生效。清掉它需要一次明确的动作，
+  // 免得下次启动又看到同一条提示。
+  ui.clearLegacyEnv.addEventListener('click', async () => {
+    ui.clearLegacyEnv.disabled = true;
+    try {
+      const data = await api('/api/settings', { method: 'PATCH', body: { legacyEnvPassthrough: [] } });
+      state.settings = data.settings;
+      // 对话框已经开着，不能再 showModal 一次（会抛 InvalidStateError）。
+      ui.legacyEnvRow.hidden = true;
+      ui.legacyEnvNote.textContent = '';
+      toast(t('已清除旧版透传记录。'));
+    } catch (error) {
+      if (error.code !== 'unauthorized') toast(errText(error), 'error');
+    } finally {
+      ui.clearLegacyEnv.disabled = false;
+    }
+  });
 
   for (const field of [ui.addName, ui.addCommand, ui.addArgs]) {
     field.addEventListener('keydown', (event) => {

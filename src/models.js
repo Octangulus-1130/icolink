@@ -48,7 +48,7 @@ function fillTemplates(list, harness) {
   return out;
 }
 
-function runCapture(command, args, env, passthrough) {
+function runCapture(command, args, env, passthrough, harness) {
   return new Promise((resolve) => {
     let child;
     try {
@@ -57,7 +57,7 @@ function runCapture(command, args, env, passthrough) {
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
         // 探测同样是子进程：不能因为它「只是读 help」就把整份 process.env 交出去。
-        env: buildChildEnv({ extraEnv: env, passthrough }),
+        env: buildChildEnv({ harness, extraEnv: env, passthrough }),
       });
     } catch (error) {
       resolve({ ok: false, text: '', reason: error?.message || 'spawn failed' });
@@ -266,7 +266,13 @@ export async function listModels(harness, options = {}) {
 
   // help/list 也是「跑这个 CLI」，同样要过 runAsNodeEnv：打包后命令是宿主本体，
   // 少了 ELECTRON_RUN_AS_NODE 就只会拉起第二个应用实例，输出一片空白。
-  const result = await runCapture(command, args, runAsNodeEnv(command, spec.env || {}), options.envPassthrough);
+  const result = await runCapture(
+    command,
+    args,
+    runAsNodeEnv(command, spec.env || {}),
+    options.envPassthrough,
+    harness,
+  );
   const source = spec.via === 'lines' ? 'lines' : 'help';
   let models = [];
   if (result.ok || result.text) {

@@ -68,8 +68,8 @@ export function normalizeMode(id) {
 /**
  * 内置预设。
  *
- * promptMode:
- *   arg   —— 指令作为命令行参数传入（原生 exe 的默认方式）
+ * promptTransport:
+ *   argv  —— 指令作为命令行参数传入（原生 exe 的默认方式）
  *   stdin —— 指令走标准输入（Windows 的 .cmd/.bat 只能这样，见 runner.js）
  *
  * streamFormat:
@@ -92,7 +92,7 @@ export const PRESETS = [
     command: 'claude',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     // Claude Code 官方支持的端点与模型变量，用于接自建网关或兼容实现。
     baseUrlEnv: 'ANTHROPIC_BASE_URL',
@@ -113,7 +113,7 @@ export const PRESETS = [
     command: 'codex',
     args: ['exec', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
       mode: 'login',
@@ -130,7 +130,7 @@ export const PRESETS = [
     command: 'gemini',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
       mode: 'login',
@@ -146,7 +146,7 @@ export const PRESETS = [
     command: 'cursor-agent',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
       mode: 'login',
@@ -163,7 +163,7 @@ export const PRESETS = [
     command: 'qwen',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
       mode: 'login',
@@ -179,7 +179,7 @@ export const PRESETS = [
     command: 'ollama',
     args: ['run', '{model}', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     model: 'qwen2.5-coder',
     // `ollama list` 第一行是表头（NAME/ID/SIZE/MODIFIED），之后每行首列是模型名。
@@ -199,7 +199,7 @@ export const PRESETS = [
     command: 'aider',
     args: ['--message', '{prompt}', '--yes', '--no-auto-commits', '--no-stream'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     experimental: true,
     note: 'Aider 单条消息模式，可能在仓库里留下改动',
@@ -211,7 +211,7 @@ export const PRESETS = [
     command: 'copilot',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     timeoutMs: 600000,
     experimental: true,
     note: 'GitHub Copilot 命令行（实验性）',
@@ -253,7 +253,7 @@ export const PRESETS = [
       full: 'bypassPermissions',
     },
     probeArgs: ['{entry}', '--version'],
-    promptMode: 'arg',
+    promptTransport: 'argv',
     streamFormat: 'claude-json',
     timeoutMs: 600000,
     // 这个 WorkBuddy 构建只带 dist/codebuddy-lite-wb.mjs，headless 与 full 产物都缺。
@@ -361,7 +361,7 @@ export const PRESETS = [
     // dsh-llm-deepseek 走的是 DeepSeek Messages 传输（Anthropic 形状），
     // 所以同样能受益于本机那次协议转译。
     wire: 'anthropic',
-    promptMode: 'arg',
+    promptTransport: 'argv',
     streamFormat: 'plain',
     timeoutMs: 600000,
     auth: { mode: 'env', envKeys: ['DEEPSEEK_API_KEY'], hint: '需要 DeepSeek API Key 才能发起模型调用' },
