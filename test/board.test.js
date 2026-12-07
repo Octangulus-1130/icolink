@@ -20,6 +20,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { Board, preambleText } from '../src/board.js';
+import { waitForAclPins } from '../src/acl.js';
 
 test('前言不出现任何路径，也不邀请去读文件', () => {
   for (const peers of [[], ['DSH'], ['DSH', 'WorkBuddy']]) {
@@ -79,13 +80,16 @@ test('peers 传 undefined 不炸', () => {
 function tempBoard(t) {
   const root = path.join(os.tmpdir(), `icolink-board-${randomUUID()}`);
   const board = new Board({ root });
-  t.after(() => {
+  t.after(async () => {
     try {
       board.close('run_testu01');
     } catch {
       /* 没开过就算了 */
     }
-    fs.rmSync(root, { recursive: true, force: true });
+    // Windows 的 ACL 收紧是后台 icacls 动作；不等它结束就删目录会撞上
+    // EBUSY（文件被另一个进程占用）。
+    await waitForAclPins();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
   return { board, root };
 }
@@ -148,7 +152,10 @@ function entryFiles(dir) {
 
 function outsideDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-board-out-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    await waitForAclPins();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
   return dir;
 }
 
@@ -288,4 +295,116 @@ test('S-113 index.json 被换成目录：整份黑板按不可用处理', (t) =>
 
   const diskBoard = new Board({ root });
   assert.equal(diskBoard.snapshot(runId), null, '索引不是普通文件时应当没有快照');
+});
+
+/* ── S-113（补充）：目录级检查与运行期替换 ───────────────
+ *
+ * 文件级的检查挡不住「目录被整个换掉」：run 目录换成 junction 之后，里面
+ * 每个文件名都还正常，只是它们全都落在了别处。这一组用例盯的是目录本身，
+ * 以及「不是只在初始化时查一次」这条要求。
+ */
+
+/** 把 linkPath 换成指向 target 的目录链接；返回还原函数，建不出来返回 null。 */
+function swapToDirLink(target, linkPath) {
+  fs.rmSync(linkPath, { recursive: true, force: true });
+  if (!makeDirLink(target, linkPath)) return null;
+  return () => {
+    try {
+      fs.rmdirSync(linkPath);
+    } catch {
+      /* 已经被还原或删掉了 */
+    }
+    fs.mkdirSync(linkPath, { recursive: true });
+  };
+}
+
+test('S-113 BOARD_ROOT 自身是符号链接：open 拒绝，不在外部建运行目录', (t) => {
+  const root = path.join(os.tmpdir(), `icolink-board-${randomUUID()}`);
+  const outside = outsideDir(t);
+  const restore = swapToDirLink(outside, root);
+  if (!restore) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+  try {
+    const board = new Board({ root });
+    assert.equal(board.open('run_rootlink1', { prompt: '任务' }), null, '根目录是链接时不该开这张黑板');
+    assert.deepEqual(fs.readdirSync(outside), [], '外部目录不能被建出运行目录');
+  } finally {
+    restore();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('S-113 运行目录在 open 时已是 junction：拒绝开黑板，外部不落 index.json', async (t) => {
+  const root = path.join(os.tmpdir(), `icolink-board-${randomUUID()}`);
+  const outside = outsideDir(t);
+  fs.mkdirSync(root, { recursive: true });
+  const restore = swapToDirLink(outside, path.join(root, 'run_preexist1'));
+  if (!restore) {
+    t.skip('当前环境不允许创建目录链接');
+    fs.rmSync(root, { recursive: true, force: true });
+    return;
+  }
+  try {
+    const board = new Board({ root });
+    assert.equal(board.open('run_preexist1', { prompt: '任务' }), null, '已有的运行目录是链接时必须拒绝');
+    assert.deepEqual(fs.readdirSync(outside), [], '外部目录不该出现 index.json');
+  } finally {
+    restore();
+    await waitForAclPins();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+});
+
+test('S-113 根目录在运行中被换成 junction：写入中止，外部无文件', async (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_rootswap1';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+  // 后台 ACL 收紧会短暂占住目录，等它结束再换链接，否则 rename 会 EBUSY。
+  await waitForAclPins();
+
+  // 整棵根目录搬走，原位置换成指向外部的 junction —— 已经打开的黑板还在，
+  // 内存里的 state.dir 也还是老路径，只有当场重验才能发现这件事。
+  const moved = `${root}-moved`;
+  fs.renameSync(root, moved);
+  if (!makeDirLink(outside, root)) {
+    fs.renameSync(moved, root);
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+  try {
+    board.declare(runId, { id: 'step_b1', harnessId: 'b', name: '乙' });
+    board.append(runId, 'step_a1', 'LEAK-AFTER-SWAP');
+    board.close(runId);
+    assert.deepEqual(fs.readdirSync(outside), [], '根目录被换掉之后，任何写入都必须停手');
+  } finally {
+    fs.rmdirSync(root);
+    fs.renameSync(moved, root);
+  }
+});
+
+test('S-113 运行目录在 open 后被换成 junction：declare 与 close 都不落到外部', async (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_dirswap1';
+  const outside = outsideDir(t);
+  board.open(runId, { prompt: '任务' });
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+  await waitForAclPins();
+
+  const restore = swapToDirLink(outside, path.join(root, runId));
+  if (!restore) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+  try {
+    board.declare(runId, { id: 'step_b1', harnessId: 'b', name: '乙' });
+    board.append(runId, 'step_a1', 'LEAK-AFTER-SWAP');
+    board.close(runId); // 触发 flush / render / writeIndex
+    assert.deepEqual(fs.readdirSync(outside), [], '运行目录被换掉之后，任何写入都必须停手');
+  } finally {
+    restore();
+  }
 });

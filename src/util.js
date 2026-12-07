@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { scheduleAclPin } from './acl.js';
 
 export function newId(prefix = '') {
   return prefix + randomBytes(9).toString('base64url');
@@ -76,9 +77,29 @@ export function readJsonFile(file, fallback) {
   }
 }
 
+/**
+ * 只对应用自己的数据目录做权限收紧。
+ *
+ * 会话/配置默认就在 ~/.icolink 下；但 Store 允许传任意路径（测试、调试、
+ * 用户用 ICOLINK_HOME 指到别处）。如果对「文件所在目录」无条件收紧，等于
+ * 去改 %TEMP% 或用户指定目录的 ACL —— 既越界，又会在目录条目很多时卡住。
+ */
+function isAppDataDir(dir) {
+  const resolved = path.resolve(dir);
+  const data = path.resolve(HOME_DATA_DIR);
+  return resolved === data || resolved.startsWith(`${data}${path.sep}`);
+}
+
 /** 先写临时文件再重命名，避免进程中断留下半个 JSON。 */
-export function atomicWriteJson(file, value, mode = 0o600) {
-  ensureDir(path.dirname(file));
+export function atomicWriteJson(file, value, mode = 0o600, options = {}) {
+  const dir = path.dirname(file);
+  ensureDir(dir);
+  // 配置与会话都在这个目录里：POSIX 靠上面的 mode，Windows 靠 DACL。
+  // 两条路各管各的，不能拿 0600 当成 Windows 上也生效了。
+  // 这里只排队、不同步等 icacls：权限收紧是后台动作，落盘不该被一次
+  // 子进程调用卡住（受限环境下它可能十几秒才返回）。
+  // options.pinAcl 供测试与显式调用覆盖「是否收紧」的判断。
+  if (options.pinAcl ?? isAppDataDir(dir)) scheduleAclPin(dir);
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode });
   renameSync(tmp, file);

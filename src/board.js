@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { HOME_DATA_DIR, redact } from './util.js';
 import { isInsideRoot } from './security.js';
+import { scheduleAclPin } from './acl.js';
 
 const BOARD_ROOT = path.join(HOME_DATA_DIR, 'board');
 const PER_FILE_LIMIT = 2_000_000;
@@ -38,6 +39,13 @@ function boardFileError(message) {
   return error;
 }
 
+/** 目录本身不可信（是链接、不是目录、跑到根外面）：与「文件不可信」分开。 */
+function boardDirError(message) {
+  const error = new Error(message);
+  error.code = 'board_dir_invalid';
+  return error;
+}
+
 /** 文件名里只留安全字符，中文保留可读性。 */
 function safeName(value, fallback = 'agent') {
   const text = String(value || '')
@@ -51,6 +59,79 @@ function safeName(value, fallback = 'agent') {
 function tail(text, limit) {
   const value = String(text || '');
   return value.length > limit ? value.slice(-limit) : value;
+}
+
+/**
+ * 目录检查：必须是一个真实的目录。
+ *
+ * 三步，缺一不可：
+ *  - `lstat` 而不是 `stat`：后者会顺着链接看目标，`board/run_x` 被换成指向
+ *    `C:\Windows\Temp` 的 junction 时，它照样回「是个目录」。
+ *  - 拒一切非目录：链接、文件、设备都不行，写进去的路径就不再由我们掌控了。
+ *  - `realpath` 再确认落在黑板根内：防的是「根下面多加一级链接」这种绕法。
+ */
+function assertRealDir(target, { label = '黑板目录', inside = '' } = {}) {
+  let info;
+  try {
+    info = lstatSync(target);
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw boardDirError(`${label}不存在`);
+    throw error;
+  }
+  if (info.isSymbolicLink()) throw boardDirError(`${label}是符号链接，拒绝写入`);
+  if (!info.isDirectory()) throw boardDirError(`${label}不是目录，拒绝写入`);
+  const real = realpathSync.native(target);
+  if (inside && !isInsideRoot(inside, real)) {
+    throw boardDirError(`${label}不在黑板根目录内，拒绝写入`);
+  }
+  return real;
+}
+
+/**
+ * 每次敏感写入前都重新验一遍根目录与运行目录。
+ *
+ * 刻意不做成「初始化时查一次、之后一直信」：目录可以被换掉，而黑板是长时间
+ * 存活的对象——一次运行的输出可能写十几分钟。检查成本是几次 lstat，跟一次
+ * 落盘比可以忽略。仍然不是原子的（Node 没有 openat），但把「换掉目录就跟着
+ * 写出去」这条最省事的路径堵死了。
+ */
+function assertBoardPaths(root, dir) {
+  const realRoot = assertRealDir(root, { label: '黑板根目录' });
+  return assertRealDir(dir, { label: '黑板运行目录', inside: realRoot });
+}
+
+/** 建出黑板根目录；已存在时必须是真实目录（BOARD_ROOT 是链接也一并拒绝）。 */
+function ensureBoardRoot(root) {
+  let info = null;
+  try {
+    info = lstatSync(root);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (info) {
+    if (info.isSymbolicLink()) throw boardDirError('黑板根目录是符号链接，拒绝写入');
+    if (!info.isDirectory()) throw boardDirError('黑板根目录不是目录，拒绝写入');
+  } else {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  }
+  const real = assertRealDir(root, { label: '黑板根目录' });
+  // Windows 的 DACL 单独处理：chmod 那套在这里只改只读位，等于没做。
+  if (process.platform === 'win32') scheduleAclPin(real);
+  return real;
+}
+
+/** 建出本次运行的目录；已存在时拒绝链接，并复核它仍在黑板根内。 */
+function ensureRunDir(realRoot, dir) {
+  let info = null;
+  try {
+    info = lstatSync(dir);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (!info) mkdirSync(dir, { recursive: false, mode: 0o700 });
+  const real = assertRealDir(dir, { label: '黑板运行目录', inside: realRoot });
+  if (process.platform === 'win32') scheduleAclPin(real);
+  return real;
 }
 
 /**
@@ -106,7 +187,35 @@ function readTail(dir, file, limit) {
  * Windows 走 ACL，POSIX mode 本来就不起作用，直接跳过。
  */
 function hardenTree(root) {
-  if (process.platform === 'win32') return;
+  // 先确认根是真目录再动手：chmod / icacls 都会顺着链接作用到目标上，
+  // 根目录是链接时等于替别人改了目标目录的权限。宁可不收紧，也不越界。
+  try {
+    const info = lstatSync(root);
+    if (info.isSymbolicLink() || !info.isDirectory()) return;
+  } catch {
+    return; // 还没建出来
+  }
+  if (process.platform === 'win32') {
+    // Windows 没有 POSIX mode 可收紧，改走 DACL 固定（见 acl.js）。缓存过，
+    // 重复构造 Board 不会反复 spawn icacls。
+    scheduleAclPin(root);
+    let runs = [];
+    try {
+      runs = readdirSync(root);
+    } catch {
+      return;
+    }
+    for (const name of runs) {
+      const full = path.join(root, name);
+      try {
+        // lstat：不能顺着链接去改目标目录的 ACL。
+        if (lstatSync(full).isDirectory()) scheduleAclPin(full);
+      } catch {
+        continue;
+      }
+    }
+    return;
+  }
   const tighten = (target, mode) => {
     try {
       chmodSync(target, mode);
@@ -161,13 +270,15 @@ function hardenTree(root) {
  * `wx` 在 open 那一刻就要求「目标不存在」，所以即使有人提前在那个位置放了
  * 一个指向别处的链接，也只会拿到 EEXIST，而不会顺着链接写出去。
  */
-function createExclusive(dir, name, content) {
+function createExclusive(root, dir, name, content) {
+  // 每次建文件前重验目录：父目录可能在两次写入之间被换成 junction。
+  const realDir = assertBoardPaths(root, dir);
   const ext = path.extname(name);
   const stem = ext ? name.slice(0, -ext.length) : name;
   for (let index = 0; index < 32; index += 1) {
     const target = index === 0 ? name : `${stem}-${index}${ext}`;
     try {
-      writeFileSync(path.join(dir, target), content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      writeFileSync(path.join(realDir, target), content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
       return target;
     } catch (error) {
       if (error?.code === 'EEXIST') continue;
@@ -185,15 +296,16 @@ function createExclusive(dir, name, content) {
  * 非普通文件，再「写临时文件 + rename 覆盖」——rename 替换的是目录项本身，
  * 不解析目标，链接和旧文件都被整体换掉。
  */
-function replaceFile(dir, name, content) {
-  const full = path.join(dir, name);
+function replaceFile(root, dir, name, content) {
+  const realDir = assertBoardPaths(root, dir);
+  const full = path.join(realDir, name);
   try {
     const info = lstatSync(full);
     if (info.isSymbolicLink() || !info.isFile()) unlinkSync(full);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
   }
-  const tmp = path.join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
+  const tmp = path.join(realDir, `.${name}.${process.pid}.${Date.now()}.tmp`);
   writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   renameSync(tmp, full);
 }
@@ -205,16 +317,18 @@ function replaceFile(dir, name, content) {
  * 再 open + write。仍不是原子的，但把「被换成链接后顺着写进别人家」这条路
  * 挡住了。
  */
-function appendToEntry(dir, name, text) {
+function appendToEntry(root, dir, name, text) {
+  // 追加是最频繁的一类写入（每 180ms 一批），同样是每批重验一次目录。
+  const realDir = assertBoardPaths(root, dir);
   let full;
   try {
     // 追加时文件本身可能已经接近 2 MB（按字符限，UTF-8 下字节更多），
     // 这里放宽到 4 倍，避免把「正常写满」误判成非法文件。
-    full = assertReadableFile(dir, name, PER_FILE_LIMIT * 4);
+    full = assertReadableFile(realDir, name, PER_FILE_LIMIT * 4);
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error;
     // 文件被删了：重新排他建一个，绝不顺着可能存在的链接写。
-    full = path.join(dir, name);
+    full = path.join(realDir, name);
     writeFileSync(full, '', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
   }
   const fd = openSync(
@@ -278,12 +392,20 @@ export class Board {
   /** 开一次新黑板；顺带清理最早的若干次，避免无限增长。 */
   open(runId, meta = {}) {
     const dir = this.#dirFor(runId);
-    // 黑板里是各家 Agent 的原始输出，不该让同机其他用户读到。
-    // config.json 已经是 0600，这里的目录与文件按同一档处理。
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // 黑板里是各家 Agent 的原始输出，不该让同机其他用户读到。目录必须是
+    // 真实目录：BOARD_ROOT 或本次运行目录被换成链接时，宁可不记这一次，
+    // 也不能顺着链接把输出写到外面去。黑板不是核心链路，失败不影响编排。
+    let realDir;
+    try {
+      const realRoot = ensureBoardRoot(this.root);
+      realDir = ensureRunDir(realRoot, dir);
+    } catch (error) {
+      console.warn(`[icolink] 黑板不可用：${error?.message || '目录校验失败'}`);
+      return null;
+    }
     const state = {
       runId,
-      dir,
+      dir: realDir,
       // 指令原文可能带着用户粘进来的密钥。会话记录那侧在 store 里脱敏过，
       // 黑板是第二处落盘点，必须在入口就抹掉，不能指望调用方记得先处理。
       meta: { prompt: redact(meta.prompt || ''), cwd: meta.cwd || '' },
@@ -297,7 +419,7 @@ export class Board {
     this.runs.set(runId, state);
     this.#prune();
     this.#writeIndex(state);
-    return dir;
+    return realDir;
   }
 
   /** 参与者一确定就登记，这样先启动的 Agent 也能看到还没说话的同伴。 */
@@ -315,7 +437,7 @@ export class Board {
     // 磁盘不可写时静默降级，黑板不是核心链路。
     let file = baseFile;
     try {
-      file = createExclusive(state.dir, baseFile, `# ${name}${label ? ` · ${label}` : ''}\n\n`);
+      file = createExclusive(this.root, state.dir, baseFile, `# ${name}${label ? ` · ${label}` : ''}\n\n`);
     } catch {
       /* 保留基础文件名，后续 append 会再试 */
     }
@@ -390,7 +512,7 @@ export class Board {
     state.pending.clear();
     for (const [file, chunks] of grouped) {
       try {
-        appendToEntry(state.dir, file, chunks.join(''));
+        appendToEntry(this.root, state.dir, file, chunks.join(''));
       } catch {
         /* 忽略：黑板写失败不应影响编排 */
       }
@@ -429,7 +551,7 @@ export class Board {
       })),
     };
     try {
-      replaceFile(state.dir, 'index.json', JSON.stringify(payload, null, 2));
+      replaceFile(this.root, state.dir, 'index.json', JSON.stringify(payload, null, 2));
     } catch {
       /* 同上 */
     }
@@ -467,7 +589,7 @@ export class Board {
       lines.push('', `### ${entry.name}${entry.label ? ` · ${entry.label}` : ''}`, read.text);
     }
     try {
-      replaceFile(state.dir, 'board.md', lines.join('\n'));
+      replaceFile(this.root, state.dir, 'board.md', lines.join('\n'));
     } catch {
       /* 同上 */
     }
@@ -499,14 +621,18 @@ export class Board {
       const dir = this.#dirFor(runId);
       if (!existsSync(dir)) return null;
       try {
+        // 目录本身也要验：run 目录被换成 junction 时，里面的文件在字符串
+        // 层面仍「在 dir 内」，只有 realpath 能看出它其实跑到了外面。
+        const realRoot = assertRealDir(this.root, { label: '黑板根目录' });
+        const realDir = assertRealDir(dir, { label: '黑板运行目录', inside: realRoot });
         // index.json 同样要过类型检查：它可能被换成指向别处的链接，
         // 读它等于把任意文件内容当索引解析。
-        const indexPath = assertReadableFile(dir, 'index.json', INDEX_LIMIT);
+        const indexPath = assertReadableFile(realDir, 'index.json', INDEX_LIMIT);
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
         // 磁盘上可能是旧版本写的黑板，那时还没有在写入侧脱敏。
         // 读取侧统一再抹一遍，不能假设历史数据是干净的。
         const entries = (index.entries || []).map((entry) => {
-          const read = readTail(dir, entry.file, limitPerEntry);
+          const read = readTail(realDir, entry.file, limitPerEntry);
           return {
             ...entry,
             name: redact(entry.name || ''),
@@ -517,10 +643,10 @@ export class Board {
             problem: read.problem,
           };
         });
-        const boardText = readTail(dir, 'board.md', 20000);
+        const boardText = readTail(realDir, 'board.md', 20000);
         return {
           runId,
-          dir,
+          dir: realDir,
           createdAt: index.createdAt,
           prompt: redact(index.prompt || ''),
           entries,
@@ -569,11 +695,14 @@ export class Board {
 
   #prune() {
     try {
-      const dirs = readdirSync(this.root, { withFileTypes: true })
+      // 清理是删除动作，同样要先确认根目录是真的：根被换成链接时，
+      // 按字符串拼出来的「运行目录」全都在外面，删下去就是别人的数据。
+      const realRoot = assertRealDir(this.root, { label: '黑板根目录' });
+      const dirs = readdirSync(realRoot, { withFileTypes: true })
         // 只清理本应用建的运行目录，别人放进来的东西不动。
         .filter((item) => item.isDirectory() && SAFE_RUN_ID.test(item.name))
         .map((item) => {
-          const full = path.join(this.root, item.name);
+          const full = path.join(realRoot, item.name);
           let at = 0;
           try {
             // lstat：目录项如果是链接，stat 会给出目标的时间，清理顺序会跟着乱。
@@ -585,7 +714,15 @@ export class Board {
         })
         .sort((a, b) => b.at - a.at);
       for (const item of dirs.slice(KEEP_RUNS)) {
-        rmSync(item.full, { recursive: true, force: true });
+        try {
+          // 读目录与删除之间还有窗口：再验一次它仍是根内的真实目录。
+          assertRealDir(item.full, { label: '待清理的运行目录', inside: realRoot });
+        } catch {
+          continue;
+        }
+        // 后台 ACL 收紧可能还在跑，Windows 上这时删目录会拿到 EBUSY；
+        // 重试几次等它松手，不把「暂时被占用」当成永久失败。
+        rmSync(item.full, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       }
     } catch {
       /* 目录还不存在时忽略 */
