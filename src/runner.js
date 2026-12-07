@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { HOME_DATA_DIR, StreamRedactor } from './util.js';
+import { HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
 import { STATES } from './status.js';
@@ -200,7 +200,30 @@ export function buildChildEnv({ harness, extraEnv, secrets, passthrough } = {}) 
   for (const key of Object.keys(env)) {
     if (blocked.has(key.toLowerCase())) delete env[key];
   }
+
+  // 这一次真正注入了哪些像凭据的变量，登记进进程级脱敏表。
+  //
+  // 为什么在这里而不是在读取配置的地方：只有这里知道「合并之后、过滤之后、
+  // 实际交给子进程的东西」是什么。用户填的自定义网关令牌形状上千奇百怪，
+  // 形状规则认不出来，只能按值抹。登记的是值，落盘的是名字（见 run.envPolicy）。
+  registerSecrets(secretValuesOf(env));
   return env;
+}
+
+/**
+ * 名字像凭据的环境变量。
+ *
+ * 只按名字圈定范围，不把每个变量都当密钥——`PATH`、`LANG` 也登记进去的话，
+ * 正文里每个 `/usr/bin` 都会被抹成占位符，输出直接没法读。
+ */
+const SECRETISH_ENV = /(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|SESSION)/i;
+
+function secretValuesOf(env) {
+  const values = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (SECRETISH_ENV.test(key)) values.push(value);
+  }
+  return values;
 }
 
 // 认得出「没登录/没凭据/模型没配好」的短讯息。限制长度是为了避免把正常分析里

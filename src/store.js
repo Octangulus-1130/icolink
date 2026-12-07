@@ -147,6 +147,25 @@ export function publicRun(run) {
   };
 }
 
+/**
+ * 落盘前要单独脱敏的字段名。
+ *
+ * 这些字段装的是**句子**：命令原文、网关报错、退出原因。它们最可能夹带密钥，
+ * 而且没有人会给它们加一层脱敏——输出流有 StreamRedactor 守着，这些字段以前
+ * 是裸写的。`output` 不在此列：它本来就是脱敏器的产物，MB 级字符串再扫一遍
+ * 只会让每次落盘白白多花十几毫秒。
+ */
+const REDACTED_KEYS = ['error', 'reason', 'note', 'message', 'detail', 'label', 'title'];
+
+function redactFields(source) {
+  if (!source || typeof source !== 'object') return source;
+  const out = { ...source };
+  for (const key of REDACTED_KEYS) {
+    if (typeof out[key] === 'string') out[key] = redact(out[key]);
+  }
+  return out;
+}
+
 export class Store {
   constructor(file = SESSIONS_FILE) {
     this.file = file;
@@ -239,12 +258,18 @@ export class Store {
       .map((run) => ({
         ...run,
         prompt: redact(run.prompt).slice(0, 4000),
+        note: redact(String(run.note || '')),
+        // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
+        // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
+        events: Array.isArray(run.events) ? run.events.map(redactFields) : run.events,
+        failures: Array.isArray(run.failures) ? run.failures.map(redactFields) : run.failures,
+        retry: run.retry ? redactFields(run.retry) : run.retry,
         steps: run.steps.map((step) => ({
-          ...step,
+          ...redactFields(step),
           output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
         })),
         synthesis: run.synthesis
-          ? { ...run.synthesis, output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT) }
+          ? { ...redactFields(run.synthesis), output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT) }
           : null,
       }));
     atomicWriteJson(this.file, { version: 1, runs }, 0o600);

@@ -512,7 +512,10 @@ export class Board {
     state.pending.clear();
     for (const [file, chunks] of grouped) {
       try {
-        appendToEntry(this.root, state.dir, file, chunks.join(''));
+        // 黑板是「共享工作空间」：别的 Agent、界面、导出包都会读它。
+        // 输出流本来已经过一次脱敏，这里再过一道是为了兜住「登记之后才出现的
+        // 密钥」——比如本次运行注入的网关令牌，它在中途才被 registerSecrets 收录。
+        appendToEntry(this.root, state.dir, file, redact(chunks.join('')));
       } catch {
         /* 忽略：黑板写失败不应影响编排 */
       }

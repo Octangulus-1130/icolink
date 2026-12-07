@@ -131,20 +131,99 @@ export const HOME_DATA_DIR = resolveDataDir();
 const SECRET_RULES = [
   { name: '私钥', re: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/ },
   { name: 'OpenAI 密钥', re: /\bsk-[A-Za-z0-9_-]{16,}\b/ },
+  // Anthropic 的 key 也是 `sk-` 开头，但中间多一段 `ant-`，单独列出来是为了
+  // 让日志里的占位符能说清是哪一类，而不是统一糊成「OpenAI 密钥」。
+  { name: 'Anthropic 密钥', re: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/ },
   { name: 'GitHub 令牌', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
   { name: 'AWS 访问键', re: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'Slack 令牌', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { name: 'Bearer 令牌', re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/ },
   { name: 'Google 密钥', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  // JWT：三段 base64url，头段永远以 `eyJ`（`{"` 的 base64）开头。它在日志里
+  // 比裸 token 更常见——网关、代理、错误响应都会把它原样写进去。
+  { name: 'JWT', re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/ },
+  // 连接串里的口令段：`scheme://user:pass@host`。只抹 `user:pass`，保留主机名，
+  // 否则「哪个库连不上」这个最有用的信息也没了。
+  { name: '连接串口令', re: /(?<=\/\/)[^\s:@/]{1,64}:[^\s@/]{1,128}(?=@)/ },
 ];
 
-/** 把明显的凭据形态替换为占位符；宁可误伤也不让密钥进日志。 */
-export function redact(text) {
-  let out = String(text ?? '');
-  for (const rule of SECRET_RULES) {
-    out = out.replace(new RegExp(rule.re.source, 'g'), `[已隐藏:${rule.name}]`);
+/**
+ * 已经确认的密钥**具体值**。
+ *
+ * 规则只能认出「长得像密钥」的东西。用户自己在设置里填的模型密钥完全可以
+ * 是 `my-local-gateway-token` 这种形状——正则永远认不出它，但它恰恰是这台
+ * 机器上最不该出现在会话记录里的字符串。所以除了按形状匹配，还要按**值**匹配：
+ * 谁注入了什么，就登记什么，落盘前原样抹掉。
+ *
+ * 只在内存里存：这是「当前进程见过哪些密钥」，不是配置，不该被持久化。
+ */
+const KNOWN_SECRETS = new Set();
+/** 排序缓存，让每次 redact 都不必重排；登记时失效。 */
+let knownSecretList = [];
+/**
+ * 太短的值不当密钥处理。
+ *
+ * `"1"`、`"test"`、`"true"` 这类值抹掉会把整篇正常文本打成马赛克——而它们
+ * 作为密钥本身也没有任何保密价值。8 是「短到可能是普通词」与「长到大概率
+ * 是密钥」之间的经验分界。
+ */
+const MIN_SECRET_LENGTH = 8;
+/** 超长的值多半不是密钥（而是整份配置被误当值），匹配它的代价大于收益。 */
+const MAX_SECRET_LENGTH = 4096;
+
+/**
+ * 登记本次进程确认过的密钥值。
+ *
+ * 返回值是「真正新增的条数」，方便调用方与测试断言去重行为。
+ */
+export function registerSecrets(values) {
+  let added = 0;
+  for (const value of Array.isArray(values) ? values : [values]) {
+    if (typeof value !== 'string') continue;
+    const trimmed = value.trim();
+    if (trimmed.length < MIN_SECRET_LENGTH || trimmed.length > MAX_SECRET_LENGTH) continue;
+    if (KNOWN_SECRETS.has(trimmed)) continue;
+    KNOWN_SECRETS.add(trimmed);
+    added += 1;
   }
-  return out;
+  if (added) knownSecretList = [...KNOWN_SECRETS].sort((a, b) => b.length - a.length);
+  return added;
+}
+
+/** 清空登记表。测试收尾用；生产路径不需要「忘掉密钥」。 */
+export function clearKnownSecrets() {
+  KNOWN_SECRETS.clear();
+  knownSecretList = [];
+}
+
+/** 最长密钥的长度。流式脱敏靠它决定「至少要留多少尾巴在手」。 */
+export function longestKnownSecret() {
+  return knownSecretList.length ? knownSecretList[0].length : 0;
+}
+
+/**
+ * 把明显的凭据形态换掉，再抹掉所有登记过的具体值。
+ *
+ * 顺序是先形状后值：形状替换会把 `sk-xxx` 变成占位符，值替换再兜住那些
+ * 形状认不出的自定义令牌。反过来做也行，但先形状能少扫一遍长文本。
+ *
+ * 失败时**丢掉整段内容**而不是交回原文：脱敏器本身出问题（例如正则栈溢出）
+ * 时，唯一可接受的保守策略是「宁可没有，也不泄露」。
+ */
+export function redact(text) {
+  try {
+    let out = String(text ?? '');
+    for (const rule of SECRET_RULES) {
+      out = out.replace(new RegExp(rule.re.source, 'g'), `[已隐藏:${rule.name}]`);
+    }
+    // 长值先抹：短值若是长值的子串，先抹短值会把长值切成认不出的碎片。
+    for (const secret of knownSecretList) {
+      if (out.includes(secret)) out = out.split(secret).join('[已隐藏:注入密钥]');
+    }
+    return out;
+  } catch {
+    return '[已隐藏:脱敏失败，内容已丢弃]';
+  }
 }
 
 /**
@@ -245,9 +324,12 @@ export class StreamRedactor {
       this.buffer = this.buffer.slice(newline + 1);
     }
 
-    if (this.buffer.length <= SAFE_TAIL) return out;
+    // 「留多少尾巴」不只是为了正则：已登记的密钥具体值也可能是自定义形状，
+    // 被切在两块中间时同样认不出来。尾巴长度必须盖住最长的那一个。
+    const holdback = this.#holdback();
+    if (this.buffer.length <= holdback) return out;
 
-    let cut = this.buffer.length - SAFE_TAIL;
+    let cut = this.buffer.length - holdback;
     // 退到最近的空白：凭据都是不含空白的连续串，切在空白处就保证没有任何
     // 一条凭据横跨切口。`{prompt}` 之类正常文本也因此不会被中间劈开。
     const space = Math.max(
@@ -261,6 +343,17 @@ export class StreamRedactor {
     out += redact(this.buffer.slice(0, cut));
     this.buffer = this.buffer.slice(cut);
     return out;
+  }
+
+  /**
+   * 尾巴要留多长。
+   *
+   * 下限是 SAFE_TAIL：正则必须看到完整的一条凭据才能认出来（最长规则约 90 字符）。
+   * 上限是 FORCE_FLUSH，而登记值最长 `MAX_SECRET_LENGTH`（4096），所以「留够
+   * 尾巴」永远不会把输出卡在原地——最坏是延迟 4 KB 字符，不是无限等待。
+   */
+  #holdback() {
+    return Math.min(FORCE_FLUSH, Math.max(SAFE_TAIL, longestKnownSecret() - 1));
   }
 
   flush() {
