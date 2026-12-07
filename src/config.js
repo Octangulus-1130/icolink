@@ -7,10 +7,20 @@ import {
   clampInt,
   readJsonFile,
 } from './util.js';
-import { PRESETS, inspectHarness, inspectHarnessAsync } from './registry.js';
+import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
+import {
+  CapabilityCache,
+  buildProfile,
+  declaredFromPreset,
+  profileIsStale,
+  summarizeProfile,
+} from './capabilities.js';
 import { HttpError, isTooBroadRoot } from './security.js';
 
 export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
+// 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
+// 混进 config.json 时，一次「恢复默认配置」就会把画像一起清掉。
+export const CAPABILITIES_FILE = path.join(HOME_DATA_DIR, 'capabilities.json');
 const CONFIG_VERSION = 1;
 
 function defaultSettings() {
@@ -359,7 +369,7 @@ function sanitizeCustomHarness(raw) {
 }
 
 export class ConfigStore {
-  constructor(file = CONFIG_FILE) {
+  constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE) {
     this.file = file;
     // #load() 会把「旧版本写下的默认值」丢掉并把这里置位，构造函数末尾再回写。
     // 不回写的话有两个后果：每次启动都要重判一遍；更要紧的是配置文件里
@@ -377,6 +387,9 @@ export class ConfigStore {
     // 由 core 装配时挂进来。这里只反向问它「这个 Harness 现在该用哪个地址」，
     // 不反过来管它的生命周期。
     this.bridge = null;
+    // 能力画像缓存：构造时读一次盘，之后探测结果直接覆盖写。
+    // 它与 config.json 分家——「恢复默认配置」不该把花了十几秒测出来的画像清空。
+    this.capabilityCache = new CapabilityCache(capabilitiesFile);
   }
 
   #load() {
@@ -706,6 +719,15 @@ export class ConfigStore {
     // 可不可编辑、状态行该写模型名还是「由 Harness 自己决定」。
     const modelApplies = modelAppliesTo(merged, merged.args);
     const bridgeApplies = bridgeAppliesTo(merged);
+    // 能力画像：有落盘结果就回放它，没有就先拿预设里的声明拼一份。
+    // 这里刻意不触发探测——列表页每次刷新都跑十个 --help，没人受得了；
+    // 真正读 help 只发生在用户点「检测能力」时。
+    const stored = this.capabilityCache.get(inspected.id);
+    const profile = stored || buildProfile({
+      harnessId: inspected.id,
+      declared: declaredFromPreset(merged),
+      version: inspected.version,
+    });
     return {
       ...inspected,
       // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
@@ -719,6 +741,14 @@ export class ConfigStore {
       // 详情页的「恢复默认」靠这个判据出现：只改过超时/模型名时，
       // 重置命令与参数没有意义，按钮就没必要露出来。
       launchOverridden: 'command' in override || 'args' in override,
+      // 只给统计，完整画像走单独接口：九项 × 十个 Harness 全塞进 /api/state
+      // 会让每次轮询多背十几 KB，而用户一次只看一个详情页。
+      capabilitySummary: {
+        ...summarizeProfile(profile),
+        source: profile.source,
+        at: profile.at || '',
+        stale: profileIsStale(profile, inspected.version),
+      },
     };
   }
 
@@ -749,6 +779,48 @@ export class ConfigStore {
       await new Promise((resolve) => setImmediate(resolve));
     }
     return Promise.all(pending);
+  }
+
+  /**
+   * 读一次 --help，生成能力画像并落盘（O-203 / O-204）。
+   *
+   * 与列表探测分开：列表只跑 --version（3.5 秒上限），这里跑 --help。
+   * 实测 codebuddy 1.3 秒、dsh 2.3 秒，但慢机器上可能是十几秒（要加载整个
+   * bundle），所以只能由用户显式触发，或者详情页打开时命中缓存。
+   *
+   * 返回 null 表示没有这个 Harness（调用方转 404）。
+   */
+  async probeHarnessCapabilities(id, { refresh = false } = {}) {
+    const harness = (await this.listHarnessesAsync()).find((item) => item.id === id);
+    if (!harness) return null;
+
+    const stored = this.capabilityCache.get(id);
+    if (!refresh && stored && !profileIsStale(stored, harness.version)) {
+      return { capabilities: stored, probed: false, durationMs: 0, error: '' };
+    }
+
+    const declared = declaredFromPreset(harness);
+    if (!harness.detected) {
+      const profile = buildProfile({ harnessId: id, declared, version: harness.version });
+      return { capabilities: profile, probed: false, durationMs: 0, error: '未检测到安装' };
+    }
+
+    const help = await readHelpAsync(harness, { refresh });
+    const profile = buildProfile({
+      harnessId: id,
+      declared,
+      helpText: help.text,
+      version: harness.version,
+    });
+    // 读失败时不要把「只剩声明」的结果落盘：那会把上一次真实探测的结果覆盖掉，
+    // 用户下次打开详情页会以为能力退化了。宁可不更新，也不能倒退。
+    const capabilities = help.ok ? (this.capabilityCache.set(id, profile) || profile) : profile;
+    return {
+      capabilities,
+      probed: help.ok,
+      durationMs: help.durationMs,
+      error: help.error || '',
+    };
   }
 
   /**

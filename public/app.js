@@ -195,6 +195,11 @@ const ui = {
   hdReset: document.getElementById('hd-reset'),
   hdRemove: document.getElementById('hd-remove'),
   hdRecheck: document.getElementById('hd-recheck'),
+  // 能力自检（O-203 / O-204）：由 renderCapabilities() 写入，
+  // 事件在文件末尾与 hdRecheck 同一处绑定。
+  hdCaps: document.getElementById('hd-caps'),
+  hdCapsNote: document.getElementById('hd-caps-note'),
+  hdCapsProbe: document.getElementById('hd-caps-probe'),
   hdSave: document.getElementById('hd-save'),
   workspaceDialog: document.getElementById('workspace-dialog'),
   workspaceForm: document.getElementById('workspace-form'),
@@ -247,6 +252,9 @@ const state = {
   loadSeq: 0,
   // 同上：详情页切到另一个 Harness 时，上一个的模型清单回来也不许再填进去。
   modelSeq: 0,
+  // 能力检测请求的序号：切到别的 Harness 后，回来的旧结果必须丢掉，
+  // 否则面板上会显示上一个 CLI 的能力。
+  capsSeq: 0,
   // 已经落到磁盘上的附件：[{ name, size, path }]。发送时把路径拼进指令，
   // 让 Harness 直接用相对/绝对路径读，而不是把文件内容塞进提示词。
   attachments: [],
@@ -2353,14 +2361,23 @@ function parseArgTemplate(text) {
 function openHarness(id) {
   if (!harnessById(id)) return;
   state.detailId = id;
+  // 换人时先把上一位的能力列表清掉，否则在请求回来之前，面板上显示的是
+  // 另一个 CLI 的能力——这种「短暂错位」比一直空着更让人误解。
+  state.capsSeq += 1;
+  if (ui.hdCaps) ui.hdCaps.replaceChildren();
+  if (ui.hdCapsNote) ui.hdCapsNote.textContent = '';
   renderHarnessDetail();
   showSheet(ui.harnessDialog);
+  const harness = harnessById(id);
+  if (harness) loadCapabilities(harness);
 }
 
 function closeHarness() {
   state.detailId = null;
   // 关掉对话框也要作废在途的模型清单请求，否则它回来时会把结果写进下一次打开的面板。
   state.modelSeq += 1;
+  // 能力检测同理：它在后台跑一两秒，回来时对话框可能已经换了人。
+  state.capsSeq += 1;
   hideSheet(ui.harnessDialog);
 }
 
@@ -2769,6 +2786,87 @@ async function saveHarnessDetail() {
   }
 }
 
+/* ── 能力自检（O-203 / O-204） ─────────────────────────────
+ *
+ * 这一块不参与任何调度决策，只负责把「这个 CLI 到底能做什么」摆到用户面前。
+ * 三种状态必须写成三种话：本机验过、预设声明、还没验。混成一句「支持」，
+ * 就等于把声明冒充成事实。
+ */
+
+function capabilityBadge(item) {
+  if (item.source === 'probe') return t('已确认');
+  if (item.source === 'declared') return item.value === false ? t('声明不支持') : t('声明支持');
+  return t('未验证');
+}
+
+function renderCapabilities(profile, meta = {}) {
+  if (!ui.hdCaps) return;
+  const entries = profile && profile.entries ? Object.entries(profile.entries) : [];
+  if (!entries.length) {
+    ui.hdCaps.replaceChildren();
+    ui.hdCapsNote.textContent = '';
+    return;
+  }
+
+  const rows = entries.map(([, item]) => {
+    const row = document.createElement('div');
+    row.className = 'status-row cap-row';
+    const key = document.createElement('span');
+    key.className = 'status-key';
+    key.textContent = t(item.label || '');
+    const val = document.createElement('span');
+    val.className = 'status-val cap-val';
+    val.dataset.source = item.source;
+    val.textContent = capabilityBadge(item);
+    // 证据放 title：不占版面，但想知道「凭什么说支持」时鼠标一停就能看见。
+    if (item.evidence) val.title = item.evidence;
+    row.append(key, val);
+    return row;
+  });
+  ui.hdCaps.replaceChildren(...rows);
+
+  const summary = profile.summary || {};
+  const bits = [];
+  if (profile.source === 'probe') {
+    bits.push(t('本机确认 {ok}/{total} 项', { ok: summary.confirmed || 0, total: summary.total || 0 }));
+  } else {
+    bits.push(t('尚未检测：以下为预设声明，{n} 项未知', { n: summary.unknown || 0 }));
+  }
+  if (meta.stale) bits.push(t('CLI 版本已变化，建议重新检测'));
+  if (meta.at) bits.push(t('{time}检测', { time: relativeTime(meta.at) }));
+  if (meta.error) bits.push(t(meta.error));
+  ui.hdCapsNote.textContent = bits.join(' · ');
+}
+
+async function loadCapabilities(harness, { refresh = false } = {}) {
+  if (!harness || !ui.hdCaps) return;
+  const seq = ++state.capsSeq;
+  ui.hdCapsProbe.disabled = true;
+  // 首次打开且没有缓存时，GET 也会真去读一次 help（1～3 秒）。列表空着等
+  // 两秒会让人以为这个功能坏了，所以只要是空列表就先写一句在做什么。
+  if (refresh || !ui.hdCaps.childElementCount) {
+    ui.hdCapsNote.textContent = t('正在读取帮助信息…');
+  }
+  try {
+    const data = await api(`/api/harnesses/${encodeURIComponent(harness.id)}/capabilities`, {
+      method: refresh ? 'POST' : 'GET',
+    });
+    // 期间可能已经切到别的 Harness：回来的是上一个 CLI 的能力，写进去就是错的。
+    if (seq !== state.capsSeq || harness.id !== state.detailId) return;
+    renderCapabilities(data.capabilities, {
+      at: data.capabilities?.at || '',
+      error: data.error || '',
+    });
+  } catch (error) {
+    if (seq !== state.capsSeq || harness.id !== state.detailId) return;
+    if (error.code !== 'unauthorized') {
+      ui.hdCapsNote.textContent = t('能力检测失败：{reason}', { reason: errText(error) });
+    }
+  } finally {
+    if (seq === state.capsSeq) ui.hdCapsProbe.disabled = false;
+  }
+}
+
 async function recheckHarness() {
   ui.hdRecheck.disabled = true;
   ui.hdNote.textContent = '';
@@ -2954,6 +3052,13 @@ function bindEvents() {
     event.preventDefault();
     const harness = harnessById(state.detailId);
     if (harness) loadModelOptions(harness, { refresh: true });
+  });
+  // 能力自检：用户点一次才重新读 --help。它在对话框里，同样要拦住默认提交，
+  // 否则点一下会顺手把整个详情表单提交出去。
+  ui.hdCapsProbe?.addEventListener('click', (event) => {
+    event.preventDefault();
+    const harness = harnessById(state.detailId);
+    if (harness) loadCapabilities(harness, { refresh: true });
   });
   ui.hdModel?.addEventListener('change', () => {
     // 手动输入框只在「自定义模型名」时出现，且一出现就把焦点送进去：

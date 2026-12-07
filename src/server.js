@@ -28,13 +28,17 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
 
 /** 只认这几张静态资源，路径完全由服务端决定，不接受任何用户输入拼接。 */
-const STATIC_FILES = new Map([
+export const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
+  // B06 把进度计算拆成了独立模块，app.js 里有 `import ... from './progress.js'`，
+  // 但这里漏登记：浏览器拿到 404 后整个 app.js 都不会执行，界面永远停在
+  // 「正在连接本地服务」。白名单式静态路由的代价，就是每加一个模块都得记两处。
+  ['/progress.js', ['progress.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
@@ -136,6 +140,9 @@ function publicHarness(harness) {
     loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
     installRoot: harness.resolvedRoot || '',
     missingHint: harness.missingHint || '',
+    // 能力自检的统计。只给数字，完整画像走 /api/harnesses/:id/capabilities——
+    // 详情页一次只看一个 Harness，没理由让每次状态轮询都背着十份画像。
+    capabilitySummary: harness.capabilitySummary || null,
   };
 }
 
@@ -514,6 +521,20 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const harness = core.config.addCustom(body);
       if (!harness) throw new HttpError(400, '名称与启动命令不能为空', 'invalid_harness');
       sendJson(res, 201, { harness: publicHarness(core.config.findHarness(harness.id)) });
+      return;
+    }
+
+    // 能力自检（O-203 / O-204）。
+    //
+    // GET 走缓存：详情页每次打开都请求一次，重复读 help 会白起十个子进程。
+    // POST 强制重测：用户刚升级完 CLI 时，缓存里的版本号已经对不上了。
+    // ?refresh=1 与 POST 等价，方便用 curl 触发而不必构造空 body。
+    const capsMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/capabilities$/.exec(pathname);
+    if (capsMatch && (method === 'GET' || method === 'POST')) {
+      const force = method === 'POST' || url.searchParams.get('refresh') === '1';
+      const result = await core.config.probeHarnessCapabilities(capsMatch[1], { refresh: force });
+      if (!result) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      sendJson(res, 200, result);
       return;
     }
 

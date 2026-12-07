@@ -382,6 +382,17 @@
         <div class="status-grid" id="hd-status"></div>
       </section>
 
+      <!-- 能力自检（O-203 / O-204）：告诉用户这个 CLI 实际能做什么，
+           并且把「本机验过」和「预设声明」分开写，不把声明说成事实。 -->
+      <section class="field-group">
+        <div class="group-head">
+          <h3 data-i18n="能力自检">能力自检</h3>
+          <button type="button" id="hd-caps-probe" class="btn btn-ghost btn-sm" data-i18n="重新检测">重新检测</button>
+        </div>
+        <p class="field-note" id="hd-caps-note"></p>
+        <div class="status-grid" id="hd-caps"></div>
+      </section>
+
       <section class="field-group" id="hd-auth-group" hidden>
         <h3 data-i18n="登录与凭据">登录与凭据</h3>
         <div class="auth-box" id="hd-auth-body"></div>
