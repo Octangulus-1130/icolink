@@ -30,8 +30,11 @@ import { Board } from '../src/board.js';
 const onlyWindows = process.platform === 'win32' ? false : '该用例只在 Windows 上有意义';
 
 function tempDir(t) {
-  const dir = path.join(os.tmpdir(), `icolink-acl-${randomUUID()}`);
-  fs.mkdirSync(dir, { recursive: true });
+  const raw = path.join(os.tmpdir(), `icolink-acl-${randomUUID()}`);
+  fs.mkdirSync(raw, { recursive: true });
+  // 目录已经建出来了，才能解析真实路径。`board.open` 返回的运行目录经过
+  // realpath，测试拿原始路径去 `startsWith` 在带 8.3 短名的路径上会假红。
+  const dir = fs.realpathSync.native(raw);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -107,8 +110,11 @@ test('配置目录写入时即固定 ACL：atomicWriteJson 不依赖继承', { s
 });
 
 test('Board 建根目录与运行目录时固定 ACL', { skip: onlyWindows }, async (t) => {
-  const root = path.join(os.tmpdir(), `icolink-acl-board-${randomUUID()}`);
-  fs.mkdirSync(root, { recursive: true });
+  const raw = path.join(os.tmpdir(), `icolink-acl-board-${randomUUID()}`);
+  fs.mkdirSync(raw, { recursive: true });
+  // 同样要 native realpath：`board.open()` 交回的运行目录是真实路径，
+  // 下面 `dir.startsWith(root)` 拿原始路径比会在带 8.3 短名的机器上假红。
+  const root = fs.realpathSync.native(raw);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   assert.deepEqual(broadAclEntries(readAclSddl(root)), ['Everyone'], '前置条件：根目录已放开');

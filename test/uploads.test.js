@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   existsSync,
   symlinkSync,
@@ -35,7 +36,10 @@ import {
 } from '../src/uploads.js';
 
 function tempDir() {
-  return mkdtempSync(path.join(tmpdir(), 'icolink-upload-'));
+  // 与实现层对齐：落盘路径经过 realpath 之后再拼 `.icolink/uploads`，
+  // 而 `result.dir.startsWith(path.join(cwd, ...))` 这种断言拿的是这里的 cwd。
+  // 带 8.3 短名的路径（CI 的 D:\a\_temp）上两者会不一致，普通路径下相同。
+  return realpathSync.native(mkdtempSync(path.join(tmpdir(), 'icolink-upload-')));
 }
 
 /**

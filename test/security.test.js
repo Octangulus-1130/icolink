@@ -16,7 +16,11 @@ import path from 'node:path';
 import { assertCwd, authorizeCwd, isInsideRoot } from '../src/security.js';
 
 function tempDir() {
-  return mkdtempSync(path.join(tmpdir(), 'icolink-security-'));
+  // 先过一道 native realpath：`security.js` 判权时用的就是 `realpathSync.native`。
+  // 如果这里拿 mkdtemp 的原始路径去比，遇上带 8.3 短名的路径（CI 的
+  // `D:\a\_temp` 就是这样）两边会不一致——看起来像实现算错了，其实只是
+  // `realpathSync` 不展开短名而 `.native` 会。两者在普通路径下完全相同。
+  return realpathSync.native(mkdtempSync(path.join(tmpdir(), 'icolink-security-')));
 }
 
 test('authorizeCwd 交出授权根：根下的子目录归属于该根', () => {
