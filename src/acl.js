@@ -59,9 +59,17 @@ function firstLine(text) {
 export function readAclSddl(target) {
   if (!ACL_SUPPORTED) return '';
   const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
-  const script = `(Get-Acl -LiteralPath ${quote(target)}).Sddl`;
+  // 显式钉住输出编码。SDDL 是纯 ASCII，但 PowerShell 的 stdout 编码随环境走：
+  // CI 上曾出现按 UTF-16 落出来的情况，Node 按 utf8 解码后每个字符都夹一个
+  // \0，于是 `split(';')[5]` 永远不等于 `S-1-1-0`，宽主体解析结果成了空数组
+  // ——看起来像「ACL 没生效」，其实只是读串了。
+  const script = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; (Get-Acl -LiteralPath ${quote(target)}).Sddl`;
   try {
-    return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]).trim();
+    // 再把非可打印 ASCII 全部滤掉：SDDL 的定义域里没有它们，换行、BOM、
+    // 遗留的 \0 一律是传输噪声，留着只会让解析在下游莫名其妙地失败。
+    return String(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]))
+      .replace(/[^\x20-\x7e]/g, '')
+      .trim();
   } catch {
     return '';
   }

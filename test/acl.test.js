@@ -36,9 +36,25 @@ function tempDir(t) {
   return dir;
 }
 
-/** 故意把目录放开给 Everyone，模拟「父目录被放宽」的机器。 */
+/**
+ * 故意把目录放开给 Everyone，模拟「父目录被放宽」的机器。
+ *
+ * 授权完必须回读确认。只报「期望 Everyone、实际空数组」没法区分三件事：
+ * icacls 没生效、SDDL 没读到、解析漏了。所以这里把原始 SDDL 一起带出来。
+ * 返回 false 表示这台机器读不到 ACL（环境不具备，调用方应 skip 而不是 fail）；
+ * 读到但不含 Everyone 才算前置条件真的失败。
+ */
 function grantEveryone(dir) {
   execFileSync('icacls', [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { stdio: 'pipe' });
+  let sddl = '';
+  // ACL 变更不是瞬间可见的，给几次机会；每次之间让出事件循环。
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    sddl = readAclSddl(dir);
+    if (broadAclEntries(sddl).includes('Everyone')) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  if (!sddl) return false;
+  throw new Error(`前置条件未建立：Everyone 已授权，但 SDDL 里解析不到宽主体。SDDL=${sddl}`);
 }
 
 test('ACL_SUPPORTED 与平台一致', () => {
@@ -47,7 +63,7 @@ test('ACL_SUPPORTED 与平台一致', () => {
 
 test('pinWindowsAcl 去掉 Everyone，目录仍可正常写入', { skip: onlyWindows }, (t) => {
   const dir = tempDir(t);
-  grantEveryone(dir);
+  if (!grantEveryone(dir)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   assert.deepEqual(broadAclEntries(readAclSddl(dir)), ['Everyone'], '前置条件：Everyone 已授权');
 
   resetAclCacheForTest();
@@ -79,7 +95,9 @@ test('broadAclEntries 不把 deny 和 Administrators 算成宽主体', { skip: o
 
 test('配置目录写入时即固定 ACL：atomicWriteJson 不依赖继承', { skip: onlyWindows }, async (t) => {
   const dir = tempDir(t);
-  grantEveryone(dir);
+  // 读不到 ACL 时必须 skip 而不是继续：`broadAclEntries('')` 恰好是 []，
+  // 下面那条「不能留给 Everyone」会静默通过——假绿比红更糟。
+  if (!grantEveryone(dir)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   resetAclCacheForTest();
   atomicWriteJson(path.join(dir, 'config.json'), { hello: 'world' }, 0o600, { pinAcl: true });
   // 落盘不等 icacls（见 acl.js 的异步收紧），测试必须等后台排队的动作完成。
@@ -92,7 +110,7 @@ test('Board 建根目录与运行目录时固定 ACL', { skip: onlyWindows }, as
   const root = path.join(os.tmpdir(), `icolink-acl-board-${randomUUID()}`);
   fs.mkdirSync(root, { recursive: true });
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  grantEveryone(root);
+  if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   assert.deepEqual(broadAclEntries(readAclSddl(root)), ['Everyone'], '前置条件：根目录已放开');
 
   resetAclCacheForTest();
@@ -120,6 +138,6 @@ test('运行目录创建后不再随父目录继承放宽', { skip: onlyWindows 
   assert.ok(dir);
 
   // 事后把根目录放开——已经被固定的运行目录不该跟着变宽。
-  grantEveryone(root);
+  if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   assert.deepEqual(broadAclEntries(readAclSddl(dir)), [], '运行目录的 ACE 已是显式项，不该随父目录放宽');
 });
