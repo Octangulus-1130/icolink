@@ -10,11 +10,11 @@ import { listModels } from './models.js';
 import {
   HttpError,
   SECURITY_HEADERS,
-  assertCwd,
+  authorizeCwd,
   hostAllowed,
   originAllowed,
 } from './security.js';
-import { handleUpload } from './uploads.js';
+import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
 import { publicRun } from './store.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
@@ -295,12 +295,16 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (!(error instanceof HttpError)) {
         console.error('[icolink] 未处理异常：', error?.message || error);
       }
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.destroyed) {
         // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
         // 系统错误码（ENOENT/EACCES…），回给前端等于免费提供本机环境情报。
         const code = error instanceof HttpError ? error.code : 'internal';
         sendJson(res, status, { error: message, code });
-      } else res.end();
+      } else if (!res.writableEnded && !res.destroyed) {
+        // 上传超时 / 客户端断开之后连接已经没了：再 end 一次只会抛
+        // ERR_STREAM_WRITE_AFTER_END，把真正的原因盖掉。
+        res.end();
+      }
     }).finally(() => {
       const target = String(req.url || '/').split('?')[0];
       console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
@@ -560,28 +564,50 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       // 这是整个应用里唯一「外部内容直接写盘」的入口。
       // 完全访问打开时白名单松绑，但仍然只接受真实存在的目录（assertCwd 兜底）。
       const roots = core.config.settings.workspaceRoots;
+      const uploadStartedAt = Date.now();
       const result = await handleUpload(req, {
-        resolveCwd: (value) => assertCwd(value || roots[0] || process.cwd(), roots, {
+        // 返回 { real, root }：uploads 落盘前要用 root 再核对一次归属，
+        // 而不是只信「刚才有人校验过」。
+        resolveCwd: (value) => authorizeCwd(value || roots[0] || process.cwd(), roots, {
           fullAccess: core.config.settings.fullAccess === true,
         }),
       }).catch((error) => {
-        if (error?.code === 'too_large') {
-          throw new HttpError(413, '附件总量超过上限（64 MB）', 'upload_too_large');
+        const code = error?.code;
+        // 只记原因和耗时：日志经常被贴进 issue，文件名和内容都不该出现在这里。
+        console.warn(`[icolink] 上传失败 ${code || 'unknown'} · ${Date.now() - uploadStartedAt}ms`);
+        if (code === 'too_large') {
+          throw new HttpError(413, `附件总量超过上限（${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB）`, 'upload_too_large');
         }
-        if (error?.code === 'bad_content_type') {
+        if (code === 'bad_content_type') {
           throw new HttpError(415, '上传格式不正确', 'upload_bad_type');
         }
-        if (error?.code === 'no_files') {
+        if (code === 'no_files') {
           throw new HttpError(400, '没有收到任何文件', 'upload_empty');
         }
-        if (error?.code === 'unsafe_upload_path') {
+        if (code === 'unsafe_upload_path') {
           // 上传目录里出现了符号链接 / Junction，或者 realpath 跑出了工作区。
           // 这是必须让用户知道的拒绝，不能降级成「悄悄跳过」。
           throw new HttpError(403, '上传目录包含链接或不在工作区内，已拒绝写入', 'upload_unsafe_path');
         }
+        if (code === 'upload_target_invalid') {
+          throw new HttpError(403, '无法确定上传落点：工作目录不可用', 'upload_target_invalid');
+        }
+        if (code === 'upload_aborted') {
+          throw new HttpError(400, '客户端在传完之前断开了', 'upload_aborted');
+        }
+        if (code === 'upload_busy') {
+          // 队列满或排队超时：429 让客户端知道「过一会儿再来」，而不是当成请求有错。
+          throw new HttpError(429, error.message, 'upload_busy');
+        }
+        if (code === 'upload_idle_timeout' || code === 'upload_total_timeout' || code === 'upload_stream_error') {
+          throw new HttpError(408, error.message, code);
+        }
+        if (typeof code === 'string' && code.startsWith('multipart_')) {
+          throw new HttpError(400, error.message, code);
+        }
         throw error;
       });
-      console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir}`);
+      console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir} · ${Date.now() - uploadStartedAt}ms`);
       sendJson(res, 201, result);
       return;
     }

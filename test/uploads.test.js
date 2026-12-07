@@ -10,13 +10,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 
 import {
   safeFileName,
   parseMultipart,
   saveUploads,
+  handleUpload,
+  MAX_UPLOAD_BYTES,
   MAX_UPLOAD_FILES,
   MAX_UPLOAD_FILE_BYTES,
+  MAX_MULTIPART_PARTS,
+  UPLOAD_LIMITS,
+  uploadQueueLength,
+  resetUploadSlotsForTest,
 } from '../src/uploads.js';
 
 function tempDir() {
@@ -197,4 +204,267 @@ test('单个文件超过上限时记进 skipped，不落盘', async () => {
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+/* ── S-104：解析阶段的上限 ─────────────────────────────── */
+
+/** 按描述拼一份完整的 multipart 请求体。 */
+function multipartBody(boundary, parts) {
+  const chunks = [];
+  for (const part of parts) {
+    chunks.push(Buffer.from(`--${boundary}\r\n`));
+    if (part.filename !== undefined) {
+      chunks.push(Buffer.from(
+        `Content-Disposition: form-data; name="${part.name || 'file'}"; filename="${part.filename}"\r\n`
+        + 'Content-Type: application/octet-stream\r\n\r\n',
+      ));
+      const data = part.data === undefined ? '' : part.data;
+      chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
+    } else {
+      chunks.push(Buffer.from(`Content-Disposition: form-data; name="${part.name}"\r\n\r\n`));
+      const value = part.value === undefined ? '' : part.value;
+      chunks.push(Buffer.isBuffer(value) ? value : Buffer.from(String(value)));
+    }
+    chunks.push(Buffer.from('\r\n'));
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`));
+  return Buffer.concat(chunks);
+}
+
+test('S-104 分段总数在解析时就截止：第 81 段被拒，不再继续建对象', () => {
+  const boundary = 'b-parts';
+  const parts = Array.from({ length: MAX_MULTIPART_PARTS + 1 }, (_, index) => ({
+    filename: `f${index}.txt`,
+    data: '',
+  }));
+  assert.throws(
+    () => parseMultipart(multipartBody(boundary, parts), boundary),
+    (error) => error?.code === 'multipart_too_many_parts',
+    '超出分段上限要抛错，而不是「解析完再按 64 个截断」',
+  );
+});
+
+test('S-104 恰好到上限的请求可以通过：64 个文件 + 16 个字段 = 80 段', () => {
+  const boundary = 'b-exact';
+  const parts = [
+    ...Array.from({ length: MAX_UPLOAD_FILES }, (_, index) => ({ filename: `f${index}.txt`, data: '' })),
+    ...Array.from({ length: UPLOAD_LIMITS.fields }, (_, index) => ({ name: `field${index}`, value: 'v' })),
+  ];
+  const parsed = parseMultipart(multipartBody(boundary, parts), boundary);
+  assert.equal(parsed.parts, MAX_MULTIPART_PARTS, '边界值本身不算超限');
+  assert.equal(parsed.files.length, MAX_UPLOAD_FILES);
+  assert.equal(parsed.fields.size, UPLOAD_LIMITS.fields);
+});
+
+test('S-104 普通字段单独计数：第 17 个字段被拒', () => {
+  const boundary = 'b-fields';
+  const parts = Array.from({ length: UPLOAD_LIMITS.fields + 1 }, (_, index) => ({
+    name: `field${index}`,
+    value: 'v',
+  }));
+  assert.throws(
+    () => parseMultipart(multipartBody(boundary, parts), boundary),
+    (error) => error?.code === 'multipart_too_many_fields',
+  );
+});
+
+test('S-104 超长分段头部被拒：不必扫完整块缓冲才发现', () => {
+  const boundary = 'b-head';
+  const hugeName = 'a'.repeat(UPLOAD_LIMITS.headerBytes);
+  const body = Buffer.from(
+    `--${boundary}\r\nContent-Disposition: form-data; name="${hugeName}"\r\n\r\nx\r\n--${boundary}--\r\n`,
+  );
+  assert.throws(
+    () => parseMultipart(body, boundary),
+    (error) => error?.code === 'multipart_header_too_large',
+  );
+});
+
+test('S-104 超长文件名被拒', () => {
+  const boundary = 'b-name';
+  const body = multipartBody(boundary, [{ filename: `${'a'.repeat(256)}.txt`, data: 'x' }]);
+  assert.throws(
+    () => parseMultipart(body, boundary),
+    (error) => error?.code === 'multipart_file_name_too_long',
+  );
+});
+
+test('S-104 普通字段正文超过上限被拒', () => {
+  const boundary = 'b-field';
+  const body = multipartBody(boundary, [
+    { name: 'cwd', value: Buffer.alloc(UPLOAD_LIMITS.fieldBytes + 1, 0x61) },
+  ]);
+  assert.throws(
+    () => parseMultipart(body, boundary),
+    (error) => error?.code === 'multipart_field_too_large',
+  );
+});
+
+test('S-104 没有结束标记的请求按不完整拒绝，不把半份当成成功', () => {
+  const boundary = 'b-cut';
+  const full = multipartBody(boundary, [{ filename: 'a.txt', data: 'hello' }]);
+  const text = full.toString('utf8');
+  const cut = Buffer.from(text.slice(0, text.lastIndexOf(`--${boundary}--`)), 'utf8');
+  assert.throws(
+    () => parseMultipart(cut, boundary),
+    (error) => error?.code === 'multipart_incomplete',
+  );
+});
+
+test('S-104 大量零字节文件段：解析受分段上限约束，落盘仍按 64 个截断', async () => {
+  const cwd = tempDir();
+  const boundary = 'b-zero';
+  try {
+    const parts = Array.from({ length: MAX_UPLOAD_FILES + 5 }, (_, index) => ({
+      filename: `z${index}.txt`,
+      data: '',
+    }));
+    const body = multipartBody(boundary, parts);
+    // 分段上限抬到 200 才轮得到落盘行为；默认 80 段会先在解析阶段拒绝。
+    const parsed = parseMultipart(body, boundary, { parts: 200 });
+    assert.equal(parsed.files.length, MAX_UPLOAD_FILES + 5);
+    const result = await saveUploads(parsed.files, cwd);
+    assert.equal(result.files.length, MAX_UPLOAD_FILES);
+    assert.equal(result.skipped, 5);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+/* ── S-105：超时与等待队列 ─────────────────────────────── */
+
+/** 造一个可控的「请求」：PassThrough 当 IncomingMessage 用。 */
+function makeUploadReq(body, { boundary = 'b-stream', headers = {}, hang = false } = {}) {
+  const req = new PassThrough();
+  // 被服务端主动 destroy 之后，测试里可能还有一次写入；吞掉免得变成未捕获异常。
+  req.on('error', () => {});
+  req.headers = { 'content-type': `multipart/form-data; boundary=${boundary}`, ...headers };
+  if (body) {
+    if (hang) req.write(body.subarray(0, Math.min(4, body.length)));
+    else req.end(body);
+  }
+  return req;
+}
+
+function uploadOpts(cwd, limits = {}) {
+  return {
+    resolveCwd: () => ({ real: cwd, root: cwd }),
+    // 必须给完整的一份：readAll / acquireSlot 都直接读字段，缺项会变成 NaN 超时。
+    limits: { ...UPLOAD_LIMITS, ...limits },
+  };
+}
+
+test('S-105 空闲超时：发几个字节就不动，请求会自己断开', async () => {
+  resetUploadSlotsForTest();
+  const req = makeUploadReq(Buffer.from('x'), { hang: true });
+  await assert.rejects(
+    () => handleUpload(req, uploadOpts(tmpdir(), { idleMs: 30, totalMs: 5_000 })),
+    (error) => error?.code === 'upload_idle_timeout',
+  );
+  assert.equal(uploadQueueLength(), 0, '超时后队列里不该还留着人');
+});
+
+test('S-105 绝对超时：一直在发数据也不能无限拖下去', async () => {
+  resetUploadSlotsForTest();
+  const req = new PassThrough();
+  req.on('error', () => {});
+  req.headers = { 'content-type': 'multipart/form-data; boundary=b-total' };
+  // 每 10ms 挤一点：空闲计时器永远不会触发，只有绝对超时拦得住。
+  const drip = setInterval(() => req.write('--b-total\r\n'), 10);
+  try {
+    await assert.rejects(
+      () => handleUpload(req, uploadOpts(tmpdir(), { idleMs: 5_000, totalMs: 60 })),
+      (error) => error?.code === 'upload_total_timeout',
+    );
+  } finally {
+    clearInterval(drip);
+    req.destroy();
+  }
+});
+
+test('S-105 队列满直接拒绝，不把请求挂住', async () => {
+  resetUploadSlotsForTest();
+  const opts = uploadOpts(tmpdir(), {
+    parallel: 1, waiters: 1, queueMs: 5_000, idleMs: 5_000, totalMs: 5_000,
+  });
+  const first = makeUploadReq(Buffer.from('x'), { hang: true });
+  const firstDone = handleUpload(first, opts).catch((error) => error);
+  const second = makeUploadReq(Buffer.from('x'), { hang: true });
+  const secondDone = handleUpload(second, opts).catch((error) => error);
+
+  const third = makeUploadReq(Buffer.from('x'), { hang: true });
+  const busy = await handleUpload(third, opts).catch((error) => error);
+  assert.equal(busy?.code, 'upload_busy', '1 个在跑 + 1 个在等，第三个就该 429');
+
+  third.destroy();
+  first.destroy();
+  second.destroy();
+  await Promise.all([firstDone, secondDone]);
+});
+
+test('S-105 排队超时：等到上限还没轮到就放弃', async () => {
+  resetUploadSlotsForTest();
+  const opts = uploadOpts(tmpdir(), {
+    parallel: 1, waiters: 4, queueMs: 40, idleMs: 5_000, totalMs: 5_000,
+  });
+  const first = makeUploadReq(Buffer.from('x'), { hang: true });
+  const firstDone = handleUpload(first, opts).catch((error) => error);
+
+  const second = makeUploadReq(Buffer.from('x'), { hang: true });
+  const secondError = await handleUpload(second, opts).catch((error) => error);
+  assert.equal(secondError?.code, 'upload_busy');
+  assert.match(secondError.message, /等待上传槽位/, '要说清是排队超时，不是队列满');
+
+  second.destroy();
+  first.destroy();
+  await firstDone;
+});
+
+test('S-105 客户端断开后槽位立刻归还，紧接着的上传能成功', async () => {
+  resetUploadSlotsForTest();
+  const cwd = tempDir();
+  const opts = uploadOpts(cwd, { parallel: 1, waiters: 1, idleMs: 5_000, totalMs: 5_000 });
+  try {
+    const first = makeUploadReq(Buffer.from('x'), { hang: true });
+    const firstDone = handleUpload(first, opts).catch((error) => error);
+    first.destroy();
+    const error = await firstDone;
+    assert.equal(error?.code, 'upload_aborted');
+
+    const boundary = 'b-after-abort';
+    const body = multipartBody(boundary, [{ filename: 'ok.txt', data: 'ok' }]);
+    const result = await handleUpload(makeUploadReq(body, { boundary }), opts);
+    assert.equal(result.files.length, 1, '槽位没归还的话这里会一直排队');
+    assert.equal(readFileSync(result.files[0].path, 'utf8'), 'ok');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('S-105 超时之后再次上传不受影响', async () => {
+  resetUploadSlotsForTest();
+  const cwd = tempDir();
+  const opts = uploadOpts(cwd, { idleMs: 25, totalMs: 5_000 });
+  try {
+    await assert.rejects(
+      () => handleUpload(makeUploadReq(Buffer.from('x'), { hang: true }), opts),
+      (error) => error?.code === 'upload_idle_timeout',
+    );
+    const boundary = 'b-after-timeout';
+    const body = multipartBody(boundary, [{ filename: 'again.txt', data: 'again' }]);
+    const result = await handleUpload(makeUploadReq(body, { boundary }), opts);
+    assert.equal(result.files.length, 1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('S-105 Content-Length 已经超限时直接拒绝，不占槽位', async () => {
+  resetUploadSlotsForTest();
+  const req = makeUploadReq(null, { headers: { 'content-length': String(MAX_UPLOAD_BYTES + 1) } });
+  await assert.rejects(
+    () => handleUpload(req, uploadOpts(tmpdir())),
+    (error) => error?.code === 'too_large',
+  );
+  assert.equal(uploadQueueLength(), 0);
 });

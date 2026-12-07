@@ -22,16 +22,61 @@ import { lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { extractText, needsTextExtraction } from './extract.js';
 import { isInsideRoot } from './security.js';
 
-// 单个请求的原始体积上限。拖一整个文件夹进来很容易超，所以给得比 JSON 宽得多。
-export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
-// 一次最多收这么多文件：再多就不是「贴几个材料」而是批量导入了，界面也放不下。
-export const MAX_UPLOAD_FILES = 64;
-// 单个文件上限。总请求 64 MB 时，一个 60 MB 的「文本」附件既读不出字，又白白吃内存。
-export const MAX_UPLOAD_FILE_BYTES = 32 * 1024 * 1024;
-// 同时解析的上传请求数。请求体是整体进内存的，并发数就是内存倍率。
-export const MAX_PARALLEL_UPLOADS = 2;
+/**
+ * 上传链路的全部资源上限，集中一处定义。
+ *
+ * 分散的魔数会让「解析阶段限制了、落盘阶段忘了」这种漏洞反复出现：以前只有
+ * 落盘时的 64 个文件上限，解析阶段完全不设限——一个 64 MB 的请求可以塞进
+ * 几十万个零字节分段，每一段都建对象、跑正则，等落到 saveUploads 时内存
+ * 已经吃完了。
+ */
+export const UPLOAD_LIMITS = Object.freeze({
+  // 单个请求的原始体积上限。拖一整个文件夹进来很容易超，所以给得比 JSON 宽得多。
+  requestBytes: 64 * 1024 * 1024,
+  // 一次最多收这么多文件：再多就不是「贴几个材料」而是批量导入了，界面也放不下。
+  files: 64,
+  // 单个文件上限。总请求 64 MB 时，一个 60 MB 的「文本」附件既读不出字，又白白吃内存。
+  fileBytes: 32 * 1024 * 1024,
+  // 分段总数（文件段 + 普通字段段）。80 留出了「64 个附件 + 十几个字段」的余量。
+  parts: 80,
+  // 普通字段段数量上限。目前业务只用到 cwd，给到 16 已经非常宽松。
+  fields: 16,
+  // 单个分段的头部上限。正常的 Content-Disposition 只有一两百字节。
+  headerBytes: 8 * 1024,
+  // 普通字段的正文上限。字段只用来传 cwd 这类短值。
+  fieldBytes: 64 * 1024,
+  // 客户端送来的原始文件名上限；落盘名另按 nameChars 截断。
+  fileNameChars: 255,
+  nameChars: 120,
+  // 同时解析的上传请求数。请求体是整体进内存的，并发数就是内存倍率。
+  parallel: 2,
+  // 排队上限。超过就直接 429，不能让「不完整的请求」把后面的人无限期挂住。
+  waiters: 8,
+  // 空闲超时：多久没有收到新字节就认定对端卡死（slow-loris）。
+  idleMs: 15_000,
+  // 绝对超时：整个请求体必须在这么久内传完。
+  totalMs: 120_000,
+  // 排队超时：拿到槽位前的等待上限，和绝对超时同档。
+  queueMs: 120_000,
+});
+
+export const MAX_UPLOAD_BYTES = UPLOAD_LIMITS.requestBytes;
+export const MAX_UPLOAD_FILES = UPLOAD_LIMITS.files;
+export const MAX_UPLOAD_FILE_BYTES = UPLOAD_LIMITS.fileBytes;
+export const MAX_PARALLEL_UPLOADS = UPLOAD_LIMITS.parallel;
+export const MAX_UPLOAD_WAITERS = UPLOAD_LIMITS.waiters;
+export const MAX_MULTIPART_PARTS = UPLOAD_LIMITS.parts;
+export const UPLOAD_IDLE_TIMEOUT_MS = UPLOAD_LIMITS.idleMs;
+export const UPLOAD_TOTAL_TIMEOUT_MS = UPLOAD_LIMITS.totalMs;
 
 const SAFE_EXT = /^\.[A-Za-z0-9]{1,12}$/;
+
+/** 带上 code 的错误：server 层按 code 映射 HTTP 状态，不靠解析中文文案。 */
+function codedError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
 
 /**
  * 把客户端给的文件名压成一个安全的叶子名。
@@ -51,10 +96,11 @@ export function safeFileName(raw) {
   // 结尾的点和空格在 Windows 上会被静默吃掉，导致「写进去的名字」和「读出来的」不一致。
   name = name.replace(/[. ]+$/, '');
   if (!name) name = 'file';
-  if (name.length > 120) {
+  const maxChars = UPLOAD_LIMITS.nameChars;
+  if (name.length > maxChars) {
     const ext = path.extname(name);
     const keep = SAFE_EXT.test(ext) ? ext : '';
-    name = name.slice(0, 120 - keep.length) + keep;
+    name = name.slice(0, maxChars - keep.length) + keep;
   }
   return name;
 }
@@ -70,19 +116,98 @@ function boundaryOf(contentType) {
   return value;
 }
 
-async function readAll(req, maxBytes) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > maxBytes) {
-      const error = new Error('too_large');
-      error.code = 'too_large';
-      throw error;
+/**
+ * 读完请求体，同时上三道闸：总量、空闲超时、绝对超时。
+ *
+ * 以前是 `for await (const chunk of req)` 一直等：一个只发头部、正文一字节
+ * 一字节往外挤的客户端能把这个协程挂到天荒地老，而且它一直占着上传并发槽——
+ * 两个这样的连接就能让整个上传功能停摆（slow-loris）。
+ */
+function readAll(req, maxBytes, limits = UPLOAD_LIMITS) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    let idleTimer = null;
+    let totalTimer = null;
+
+    const cleanup = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (totalTimer) clearTimeout(totalTimer);
+      idleTimer = null;
+      totalTimer = null;
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      req.removeListener('close', onClose);
+    };
+
+    const fail = (code, message) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      // 主动断开：卡住的客户端不会因为服务端放弃就自己停，留着这条连接
+      // 还会继续占一个 fd。
+      try {
+        req.destroy();
+      } catch {
+        /* 已经断了 */
+      }
+      reject(codedError(code, message));
+    };
+
+    const bumpIdle = () => {
+      if (settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        fail('upload_idle_timeout', `上传空闲超过 ${Math.round(limits.idleMs / 1000)} 秒，已断开连接`);
+      }, limits.idleMs);
+    };
+
+    function onData(chunk) {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        fail('too_large', `上传体超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
+        return;
+      }
+      chunks.push(chunk);
+      bumpIdle();
     }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+
+    function onEnd() {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(Buffer.concat(chunks));
+    }
+
+    function onError(error) {
+      fail('upload_stream_error', `上传中断：${error?.message || '连接异常'}`);
+    }
+
+    function onAborted() {
+      fail('upload_aborted', '客户端在传完之前断开了');
+    }
+
+    function onClose() {
+      // 正常结束时 'end' 先到；这里兜住「连接关了、end 从没来过」。
+      if (settled) return;
+      fail('upload_aborted', '客户端在传完之前断开了');
+    }
+
+    totalTimer = setTimeout(() => {
+      fail('upload_total_timeout', `上传超过 ${Math.round(limits.totalMs / 1000)} 秒仍未传完，已断开连接`);
+    }, limits.totalMs);
+    bumpIdle();
+
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    req.on('close', onClose);
+  });
 }
 
 /**
@@ -91,28 +216,52 @@ async function readAll(req, maxBytes) {
  * 只处理 `name="cwd"` 这类普通字段和 `name="file"; filename="..."` 这类文件段。
  * 依赖一个前提：boundary 是随机生成的、不会出现在文件内容里（浏览器与 Node 的
  * FormData 都满足）。不满足时最坏结果是文件被截断，不会写坏目录之外的任何东西。
+ *
+ * 上限都在解析**过程中**生效：以前是先把所有分段建成对象，再由 saveUploads
+ * 按 64 个文件截断——中间那几十万个零字节分段已经先生成过了。
  */
-export function parseMultipart(buffer, boundary) {
+export function parseMultipart(buffer, boundary, options = {}) {
+  const limits = { ...UPLOAD_LIMITS, ...options };
   const delimiter = Buffer.from(`--${boundary}`);
   const fields = new Map();
   const files = [];
   let cursor = 0;
+  let parts = 0;
+  let closed = false;
 
   while (cursor < buffer.length) {
     const start = buffer.indexOf(delimiter, cursor);
     if (start === -1) break;
     let after = start + delimiter.length;
     // `--boundary--` 是整份的结束标记。
-    if (buffer[after] === 0x2d && buffer[after + 1] === 0x2d) break;
+    if (buffer[after] === 0x2d && buffer[after + 1] === 0x2d) {
+      closed = true;
+      break;
+    }
     // 分隔行后面固定跟一个 CRLF。
     if (buffer[after] === 0x0d && buffer[after + 1] === 0x0a) after += 2;
 
+    // 先量头部长度再决定要不要继续扫：一个始终不出现 \r\n\r\n 的超长头部，
+    // 会让 indexOf 把剩下的缓冲整块扫一遍才失败。
     const headerEnd = buffer.indexOf('\r\n\r\n', after);
-    if (headerEnd === -1) break;
+    if (headerEnd === -1) {
+      throw codedError('multipart_incomplete', '上传内容不完整：分段头部没有正常结束');
+    }
+    if (headerEnd - after > limits.headerBytes) {
+      throw codedError('multipart_header_too_large', `单个分段的头部超过 ${limits.headerBytes} 字节`);
+    }
+
+    parts += 1;
+    if (parts > limits.parts) {
+      throw codedError('multipart_too_many_parts', `上传分段数量超过上限（${limits.parts}）`);
+    }
+
     const headerText = buffer.subarray(after, headerEnd).toString('utf8');
     const bodyStart = headerEnd + 4;
     const next = buffer.indexOf(delimiter, bodyStart);
-    if (next === -1) break;
+    if (next === -1) {
+      throw codedError('multipart_incomplete', '上传内容不完整：最后一个分段没有结束');
+    }
     // 段体末尾的 CRLF 不属于内容。
     const bodyEnd = next >= 2 ? next - 2 : next;
     const body = buffer.subarray(bodyStart, Math.max(bodyStart, bodyEnd));
@@ -122,13 +271,30 @@ export function parseMultipart(buffer, boundary) {
     if (fileMatch) {
       const original = fileMatch[1];
       // 浏览器对「没选文件」的空 input 会送一个 filename="" 的段，跳过它。
-      if (original) files.push({ name: safeFileName(original), data: body });
+      if (original) {
+        if (original.length > limits.fileNameChars) {
+          throw codedError('multipart_file_name_too_long', `文件名超过 ${limits.fileNameChars} 个字符`);
+        }
+        files.push({ name: safeFileName(original), data: body });
+      }
     } else if (nameMatch) {
-      fields.set(nameMatch[1].toLowerCase(), body.toString('utf8'));
+      if (body.length > limits.fieldBytes) {
+        throw codedError('multipart_field_too_large', `表单字段超过 ${Math.round(limits.fieldBytes / 1024)} KB`);
+      }
+      const key = nameMatch[1].toLowerCase();
+      if (!fields.has(key) && fields.size >= limits.fields) {
+        throw codedError('multipart_too_many_fields', `表单字段数量超过上限（${limits.fields}）`);
+      }
+      fields.set(key, body.toString('utf8'));
     }
     cursor = next;
   }
-  return { fields, files };
+  // 没有结束标记说明请求被截断了。以前是静默 break，把「传了一半」当成
+  // 「传完了」，坏文件看起来像传成功了。
+  if (!closed) {
+    throw codedError('multipart_incomplete', '上传内容不完整：没有找到结束标记');
+  }
+  return { fields, files, parts };
 }
 
 /* ── 落点安全 ─────────────────────────────────────────── */
@@ -229,17 +395,73 @@ async function writeUnique(dir, name, data, options = {}) {
 let activeUploads = 0;
 const uploadWaiters = [];
 
-async function withUploadSlot(task) {
-  if (activeUploads >= MAX_PARALLEL_UPLOADS) {
-    await new Promise((resolve) => uploadWaiters.push(resolve));
+/** 给测试用：把闸门恢复成初始状态，避免用例之间互相污染。 */
+export function resetUploadSlotsForTest() {
+  activeUploads = 0;
+  for (const waiter of uploadWaiters.splice(0)) {
+    if (waiter.timer) clearTimeout(waiter.timer);
   }
-  activeUploads += 1;
+}
+
+/** 当前排队人数，测试与日志用。 */
+export function uploadQueueLength() {
+  return uploadWaiters.length;
+}
+
+/**
+ * 排队拿一个上传槽位。
+ *
+ * 等待队列必须有上限：没有上限时，一串「只发头部、不传正文」的请求会全部
+ * 排进来，后面正常用户排在它们后面等到超时。队列满了直接 429，让调用方
+ * 立刻知道「现在忙」，而不是挂住两分钟。
+ */
+function acquireSlot(limits = UPLOAD_LIMITS) {
+  if (activeUploads < limits.parallel) {
+    activeUploads += 1;
+    return Promise.resolve();
+  }
+  if (uploadWaiters.length >= limits.waiters) {
+    return Promise.reject(codedError(
+      'upload_busy',
+      `上传队列已满（同时处理 ${limits.parallel} 个，最多再等 ${limits.waiters} 个），请稍后再试`,
+    ));
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, timer: null };
+    waiter.timer = setTimeout(() => {
+      const at = uploadWaiters.indexOf(waiter);
+      if (at !== -1) uploadWaiters.splice(at, 1);
+      reject(codedError(
+        'upload_busy',
+        `等待上传槽位超过 ${Math.round(limits.queueMs / 1000)} 秒，请稍后再试`,
+      ));
+    }, limits.queueMs);
+    uploadWaiters.push(waiter);
+  });
+}
+
+/**
+ * 归还槽位。
+ *
+ * 有等待者时**直接转交**，不减 activeUploads：先减再让下一个加回来，中间
+ * 那一瞬会让第三个请求看到「还有空位」挤进来，实际并发就超了。
+ */
+function releaseSlot() {
+  const next = uploadWaiters.shift();
+  if (next) {
+    if (next.timer) clearTimeout(next.timer);
+    next.resolve();
+    return;
+  }
+  activeUploads = Math.max(0, activeUploads - 1);
+}
+
+async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
+  await acquireSlot(limits);
   try {
     return await task();
   } finally {
-    activeUploads -= 1;
-    const next = uploadWaiters.shift();
-    if (next) next();
+    releaseSlot();
   }
 }
 
@@ -317,22 +539,34 @@ export async function saveUploads(files, cwd) {
  * `resolveCwd` 由调用方注入（server 层要用 assertCwd 走工作区白名单），
  * 这里不自己决定写到哪里——落点是最危险的一环，不该由这个模块独断。
  */
-export async function handleUpload(req, { resolveCwd, maxBytes = MAX_UPLOAD_BYTES } = {}) {
+export async function handleUpload(req, {
+  resolveCwd,
+  maxBytes = MAX_UPLOAD_BYTES,
+  limits = UPLOAD_LIMITS,
+} = {}) {
   const boundary = boundaryOf(req.headers['content-type']);
   if (!boundary) {
-    const error = new Error('bad_content_type');
-    error.code = 'bad_content_type';
-    throw error;
+    throw codedError('bad_content_type', 'Content-Type 不是合法的 multipart/form-data（缺少可用的 boundary）');
   }
+
+  // 声明了体积就先拒：不必占住槽位、读到一半才发现超限。声明值不可信，
+  // 真正的闸仍在 readAll 里按实际字节数把守。
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw codedError('too_large', `上传体超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
+  }
+
   return withUploadSlot(async () => {
-    const buffer = await readAll(req, maxBytes);
-    const { fields, files } = parseMultipart(buffer, boundary);
+    const buffer = await readAll(req, maxBytes, limits);
+    const { fields, files } = parseMultipart(buffer, boundary, limits);
     if (!files.length) {
-      const error = new Error('no_files');
-      error.code = 'no_files';
-      throw error;
+      throw codedError('no_files', '没有收到任何文件');
     }
-    const cwd = resolveCwd(fields.get('cwd') || '');
+    // resolveCwd 返回 { real, root }：只取 real 用作落点，root 的归属复核
+    // 留到路径加固那一批（见 S-106）。
+    const target = resolveCwd(fields.get('cwd') || '');
+    const cwd = typeof target === 'string' ? target : target?.real;
+    if (!cwd) throw codedError('upload_target_invalid', '无法确定上传落点');
     return saveUploads(files, cwd);
-  });
+  }, limits);
 }

@@ -119,26 +119,41 @@ export function isTooBroadRoot(value) {
  * 两件事都放开，才等于用户能看到的「完全访问」。
  */
 export function assertCwd(requested, roots, options = {}) {
+  return authorizeCwd(requested, roots, options).real;
+}
+
+/**
+ * 校验工作目录，并一并给出它所属的授权根。
+ *
+ * assertCwd 只回一个字符串，调用方拿到之后就没法再核对「这个路径属于哪个
+ * 工作区」了。上传模块需要这个信息才能把归属检查做实：它写盘前要复核的
+ * 是「授权根」，而不是又一次相信传进来的那个字符串。
+ */
+export function authorizeCwd(requested, roots, options = {}) {
   const fullAccess = options.fullAccess === true;
   if (!fullAccess && (!Array.isArray(roots) || roots.length === 0)) {
     throw new HttpError(500, '没有可用的工作目录：请在工作空间里添加一个具体目录（不能是磁盘根或主目录）', 'roots_empty');
   }
   const real = resolveExistingDir(requested);
-  if (fullAccess) return real;
-  const allowed = roots.some((root) => {
+  if (fullAccess) return { real, root: real, fullAccess: true };
+  let matched = null;
+  for (const root of roots) {
     // 根目录自己解析不了时直接判为不允许，不再拿字面路径兜底。
     let realRoot;
     try {
       realRoot = realpathSync.native(root);
     } catch {
-      return false;
+      continue;
     }
-    return isInsideRoot(realRoot, real);
-  });
-  if (!allowed) {
+    if (isInsideRoot(realRoot, real)) {
+      matched = realRoot;
+      break;
+    }
+  }
+  if (!matched) {
     throw new HttpError(403, '该目录不在允许的工作目录范围内', 'cwd_forbidden');
   }
-  return real;
+  return { real, root: matched, fullAccess: false };
 }
 
 /** 防 DNS rebinding：Host 必须就是我们监听的本地地址。 */
