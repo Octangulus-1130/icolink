@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildChildEnv } from '../src/runner.js';
+import { buildChildEnv, createByteBudget, executeHarness, OUTPUT_LIMITS } from '../src/runner.js';
 
 function withEnv(patch, run) {
   const before = new Map();
@@ -71,3 +71,180 @@ test('不传染 Electron 的 node 模式', () => {
     assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
   });
 });
+
+test('SEC-012：原始输出预算按流和总量分别计费', () => {
+  // 单流维度：合计还很宽，但一条流自己超了。
+  const perStream = createByteBudget({ streamLimit: 100, totalLimit: 1000 });
+  assert.equal(perStream.add('out', 60), true);
+  assert.equal(perStream.add('out', 50), false, '单流 110 > 100 应当拒绝');
+
+  // 合计维度：两条流各自都没超，加起来超了。
+  const perTotal = createByteBudget({ streamLimit: 1000, totalLimit: 100 });
+  assert.equal(perTotal.add('out', 60), true);
+  assert.equal(perTotal.add('err', 50), false, '合计 110 > 100 应当拒绝');
+
+  // 0 字节的心跳块不该被算成越界。
+  assert.equal(perTotal.add('out', 0), true);
+});
+
+test('SEC-012：默认预算是原始 8 MB、脱敏后 2 MB', () => {
+  assert.equal(OUTPUT_LIMITS.chars, 2_000_000);
+  assert.equal(OUTPUT_LIMITS.rawTotalBytes, 8 * 1024 * 1024);
+  const budget = createByteBudget();
+  assert.equal(budget.add('out', OUTPUT_LIMITS.rawTotalBytes), true, '刚好到上限仍算通过');
+  assert.equal(budget.add('out', 1), false, '再多一个字节就拒绝');
+});
+
+test('SEC-012：原始输出超过预算时终止子进程，不进入脱敏器', { timeout: 60_000 }, async () => {
+  // 私钥块之后的正文会被脱敏器整段丢弃，所以脱敏后的 2 MB 字符上限永远
+  // 不会触发——这正是报告里的绕过路径：只有「脱敏前的字节预算」能拦住它。
+  const script = [
+    'process.stdout.write("-----BEGIN PRIVATE KEY-----\\n");',
+    'process.stdout.write("A".repeat(9 * 1024 * 1024));',
+  ].join('');
+  const harness = {
+    id: 'test-node',
+    name: 'Test Node',
+    monogram: 'TN',
+    command: process.execPath,
+    args: ['-e', script],
+    promptMode: 'stdin',
+    streamFormat: 'plain',
+    timeoutMs: 20_000,
+  };
+
+  const result = await executeHarness({
+    harness,
+    prompt: 'hi',
+    cwd: process.cwd(),
+    envPassthrough: [],
+  });
+
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'output_limit_raw');
+  assert.match(result.error, /OUTPUT_LIMIT_EXCEEDED/);
+  assert.match(result.error, /原始输出/);
+  assert.equal(result.truncated, true);
+  assert.ok(
+    result.output.length < 256,
+    `私钥正文不该进入 output，实际 ${result.output.length} 字`,
+  );
+  assert.doesNotMatch(result.output, /AAAA/);
+});
+
+/* S-103：子进程生命周期。
+ *
+ * 这一组盯「进程结束之后到底发生了什么」：退出原因能不能结构化判断、
+ * 清理会不会执行两遍、杀不掉时会不会把整个编排层一起拖死。
+ */
+
+function lifecycleHarness(script, patch = {}) {
+  return {
+    id: 'lifecycle',
+    name: '生命周期',
+    monogram: 'LC',
+    command: process.execPath,
+    args: ['-e', script],
+    promptMode: 'stdin',
+    streamFormat: 'plain',
+    ...patch,
+  };
+}
+
+function runLifecycle(script, patch = {}, extra = {}) {
+  return executeHarness({
+    harness: lifecycleHarness(script, patch),
+    prompt: 'hi',
+    cwd: process.cwd(),
+    envPassthrough: [],
+    ...extra,
+  });
+}
+
+test('S-103 正常退出：reason 是 ok', async () => {
+  const result = await runLifecycle('process.stdout.write("done\\n")');
+  assert.equal(result.status, 'ok');
+  assert.equal(result.reason, 'ok');
+  assert.equal(result.exitCode, 0);
+});
+
+test('S-103 非零退出：reason 是 exit_code 而不是靠 error 文案猜', async () => {
+  const result = await runLifecycle('process.exit(3)');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'exit_code');
+  assert.equal(result.exitCode, 3);
+  assert.match(result.error, /退出码 3/);
+});
+
+test('S-103 error 与 close 先后到达时只收敛一次，文案不被改写成「进程错误」', async () => {
+  const result = await executeHarness({
+    harness: lifecycleHarness('', {
+      command: 'icolink-command-that-does-not-exist',
+      args: [],
+    }),
+    prompt: 'hi',
+    cwd: process.cwd(),
+    envPassthrough: [],
+  });
+  assert.equal(result.reason, 'command_not_found');
+  assert.match(result.error, /找不到命令/);
+  // close 紧跟 error 到达。若它没有被 settled 挡住，文案会被覆盖成
+  // 「进程错误」或「进程退出码 null」——这正是「重复触发状态完成逻辑」。
+  assert.doesNotMatch(result.error, /进程错误|退出码/);
+});
+
+test('S-103 取消：reason 是 cancelled，不会被写成超时', async () => {
+  const controller = new AbortController();
+  const pending = runLifecycle('setTimeout(() => {}, 60000)', {}, {
+    signal: controller.signal,
+    timeoutMs: 20_000,
+  });
+  setTimeout(() => controller.abort(), 120);
+  const result = await pending;
+  assert.equal(result.status, 'cancelled');
+  assert.equal(result.reason, 'cancelled');
+  assert.equal(result.error, '已取消');
+});
+
+test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async () => {
+  const result = await runLifecycle(
+    'console.log("PID=" + process.pid); setTimeout(() => {}, 60000);',
+    {},
+    { timeoutMs: 1 },
+  );
+  assert.equal(result.reason, 'timeout_idle');
+  const pid = Number((result.output.match(/PID=(\d+)/) || [])[1]);
+  assert.ok(pid > 0, '子进程没有报出自己的 pid');
+  let alive = true;
+  try {
+    // signal 0 只做存在性检查，不发信号。
+    process.kill(pid, 0);
+  } catch {
+    alive = false;
+  }
+  assert.equal(alive, false, `超时收尾后 pid ${pid} 仍然存活`);
+});
+
+test('S-103 收尾只执行一次：无换行的最后一行不会重复进 output', async () => {
+  const result = await runLifecycle('process.stdout.write("tail-without-newline")');
+  assert.equal(result.status, 'ok');
+  assert.equal(result.output, 'tail-without-newline');
+});
+
+test(
+  'S-103 参数不安全时收敛成 invalid_invocation，而不是抛异常',
+  { skip: process.platform !== 'win32' ? '该分支只在 cmd.exe 包装路径上触发' : false },
+  async () => {
+    const result = await executeHarness({
+      // .cmd 走 cmd.exe 包装，参数里出现换行无法安全转义，buildInvocation 会抛。
+      harness: lifecycleHarness('', { command: 'C:\\definitely\\missing.cmd', args: ['bad\narg'] }),
+      prompt: 'hi',
+      cwd: process.cwd(),
+      envPassthrough: [],
+    });
+    assert.equal(result.status, 'failed');
+    assert.equal(result.reason, 'invalid_invocation');
+    assert.match(result.error, /调用参数不合法/);
+  },
+);
+

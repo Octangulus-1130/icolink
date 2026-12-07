@@ -536,8 +536,8 @@ export class Orchestrator {
     try {
       const run = this.store.get(runId);
       if (!run || run.cancelled) {
-        this.store.updateStep(runId, step.id, { status: 'cancelled', endedAt: nowIso(), error: '已取消' });
-        return { ...step, status: 'cancelled', output: step.output || '', error: '已取消' };
+        this.store.updateStep(runId, step.id, { status: 'cancelled', reason: 'cancelled', endedAt: nowIso(), error: '已取消' });
+        return { ...step, status: 'cancelled', reason: 'cancelled', output: step.output || '', error: '已取消' };
       }
 
       this.store.updateStep(runId, step.id, { status: 'running', startedAt: nowIso() });
@@ -564,6 +564,8 @@ export class Orchestrator {
         status: result.status,
         exitCode: result.exitCode,
         error: result.error,
+        // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
+        reason: result.reason || '',
         durationMs: result.durationMs,
         truncated: result.truncated,
         stdinMode: result.stdinMode,
@@ -658,10 +660,10 @@ export class Orchestrator {
     try {
       const run = this.store.get(runId);
       if (!run || run.cancelled) {
-        this.store.updateSynthesis(runId, { status: 'cancelled', error: '已取消', endedAt: nowIso() });
+        this.store.updateSynthesis(runId, { status: 'cancelled', reason: 'cancelled', error: '已取消', endedAt: nowIso() });
         // 黑板条目也要收尾，否则它会永远停在「尚未开始」。
         this.board?.markStatus(runId, synthesis.id, 'cancelled');
-        return { status: 'cancelled', error: '已取消' };
+        return { status: 'cancelled', reason: 'cancelled', error: '已取消' };
       }
       this.store.updateSynthesis(runId, { status: 'running', startedAt: nowIso() });
       this.board?.markStatus(runId, synthesis.id, 'running');
@@ -684,6 +686,8 @@ export class Orchestrator {
         status: result.status,
         exitCode: result.exitCode,
         error: result.error,
+        // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
+        reason: result.reason || '',
         durationMs: result.durationMs,
         truncated: result.truncated,
         stdinMode: result.stdinMode,

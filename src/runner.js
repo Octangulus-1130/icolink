@@ -6,6 +6,56 @@ import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
+/**
+ * 原始输出预算：在脱敏之前就按字节计费。
+ *
+ * 2 MB 那个上限统计的是「脱敏后留给人和会话记录看多少」，管不到脱敏器内部。
+ * 一段没有换行的数据（或一个没有 END 的 PEM 块）可以在进入 output 之前就
+ * 把内存吃满，所以两道预算必须分开：这里按原始字节，超了就收掉进程树。
+ * stdout / stderr 分开计，同时另有总量上限——两条流各 8 MB 不该一起占 16 MB。
+ */
+const MAX_RAW_STREAM_BYTES = 8 * 1024 * 1024;
+const MAX_RAW_TOTAL_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 发出终止请求后，等 close 事件的宽限时间。
+ *
+ * taskkill 在管道里还有几 MB 未读数据时要几秒才生效，所以不能设得太短；
+ * 但也不能不设——kill 失败时 close 永远不来，Promise 不 resolve，
+ * 编排层持有的 lane 与全局槽位就永久泄漏了。
+ */
+const KILL_GRACE_MS = 15_000;
+
+export const OUTPUT_LIMITS = {
+  chars: MAX_OUTPUT_CHARS,
+  rawStreamBytes: MAX_RAW_STREAM_BYTES,
+  rawTotalBytes: MAX_RAW_TOTAL_BYTES,
+};
+
+/**
+ * 字节预算。返回一个 add(stream, bytes)：true 表示仍在上限内，
+ * false 表示这一块已经越界，调用方应停止读取并终止子进程。
+ */
+export function createByteBudget({
+  streamLimit = MAX_RAW_STREAM_BYTES,
+  totalLimit = MAX_RAW_TOTAL_BYTES,
+} = {}) {
+  const perStream = new Map();
+  let total = 0;
+  return {
+    add(stream, bytes) {
+      const size = Number(bytes);
+      if (!Number.isFinite(size) || size <= 0) return true;
+      total += size;
+      const used = (perStream.get(stream) || 0) + size;
+      perStream.set(stream, used);
+      return total <= totalLimit && used <= streamLimit;
+    },
+    get total() {
+      return total;
+    },
+  };
+}
 const IS_WIN = process.platform === 'win32';
 
 /**
@@ -325,24 +375,43 @@ export function buildInvocation(harness, prompt) {
   };
 }
 
-function killTree(child) {
-  if (!child || child.exitCode !== null) return;
+/**
+ * 收掉整棵进程树。onFail 在「终止命令本身没成功」时被调用，
+ * 由调用方决定怎么把这个信息带给用户——终止失败和「进程正常退出」
+ * 是两件事，不能都写成一句「已终止」。
+ *
+ * signalCode 也要判断：被信号杀死的进程 exitCode 仍是 null。
+ */
+function killTree(child, onFail) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const report = typeof onFail === 'function' ? onFail : () => {};
   if (IS_WIN) {
     // CLI 通常会再派生孙进程，必须整棵树一起收掉。
-    spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      stdio: 'ignore',
-      shell: false,
+    let killer;
+    try {
+      killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        shell: false,
+      });
+    } catch (error) {
+      report(`taskkill 无法启动：${error.message}`);
+      return;
+    }
+    killer.on('error', (error) => report(`taskkill 无法启动：${error.message}`));
+    killer.on('close', (code) => {
+      // 128 表示「找不到这个进程」——进程已经没了，不算终止失败。
+      if (code !== 0 && code !== 128) report(`taskkill 退出码 ${code}`);
     });
     return;
   }
   try {
     process.kill(-child.pid, 'SIGKILL');
-  } catch {
+  } catch (groupError) {
     try {
       child.kill('SIGKILL');
     } catch {
-      /* 进程已经退出 */
+      report(groupError.message);
     }
   }
 }
@@ -362,36 +431,29 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
     const startedAt = Date.now();
     const redactor = new StreamRedactor();
 
-    let invocation;
-    try {
-      invocation = buildInvocation(harness, prompt);
-    } catch (error) {
-      // 参数被判为不安全；收敛成一次失败的 step，不要让异常打断整个编排。
-      resolve({
-        status: 'failed',
-        exitCode: null,
-        output: '',
-        error: `调用参数不合法：${error.message}`,
-        durationMs: Date.now() - startedAt,
-        truncated: false,
-        stdinMode: false,
-        shim: false,
-      });
-      return;
-    }
+    // 生命周期状态全部前置声明：finish 是唯一出口，而它可能在 spawn 之前
+    // 就被调用（参数不合法），这些变量必须在那时已经就位。
+    let invocation = null;
+    let child;
+    let parser = null;
+    let settled = false;
+    let flushed = false;
+    let idleTimer = null;
+    let hardTimer = null;
+    let killTimer = null;
+    let killFailure = '';
 
     let output = '';
     let truncated = false;
+    // 'raw' = 脱敏前的原始字节越界；'chars' = 脱敏后文本超过 2 MB。
+    let outputLimitKind = '';
+    const budget = createByteBudget();
     let timedOut = false;
     // 'idle' = 配置的 timeoutMs 内没有任何新字节；'hard' = 整步总时长兜底。
     let timeoutKind = '';
     // 最后一次收到字节的时刻：用来区分「一直在吐字，只是没吐完」和
     // 「从头到尾一个字没有」。两者都是超时，但用户该做的事完全不同。
     let lastDataAt = startedAt;
-    let settled = false;
-    let idleTimer = null;
-    let hardTimer = null;
-    let parser = null;
     // 单步超时按「多久没有新输出」算，而不是「总共跑了多久」：一个持续吐字的
     // 任务不该在固定时刻被腰斩，真正需要担心的是长时间一个字节都没有的卡死。
     // 同时保留一个 30 分钟起步的硬上限，防止进程无限期挂着。
@@ -400,14 +462,33 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
 
     const env = buildChildEnv({ harness, extraEnv, secrets, passthrough: envPassthrough });
 
-    // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
-    // 方式启动，会被当成「再开一个应用」而立刻失败；只有确实在跑 Electron 本体时才打开这个开关。
-    const sameBinary = invocation.command === process.execPath
-      || (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
-    if (process.versions.electron && sameBinary) env.ELECTRON_RUN_AS_NODE = '1';
+    /** 所有输出都从这里进 output：越界后一律丢弃，不再计数也不再透传。 */
+    const emit = (text, streamName) => {
+      if (!text) return;
+      // 已经判定越界：后面的片段一律丢掉，也不用再重复收进程树。
+      if (outputLimitKind) return;
+      if (output.length >= MAX_OUTPUT_CHARS) {
+        truncated = true;
+        outputLimitKind = 'chars';
+        terminate('输出超过 2 MB 上限');
+        return;
+      }
+      const room = MAX_OUTPUT_CHARS - output.length;
+      output += text.slice(0, room);
+      if (text.length > room) {
+        truncated = true;
+        outputLimitKind = 'chars';
+        terminate('输出超过 2 MB 上限');
+      }
+      onChunk?.(text, streamName);
+    };
 
-    /** 把解析器残余也放出去；解析器没建时按纯文本处理。 */
+    /** 把解析器残余也放出去；解析器没建时按纯文本处理。只执行一次。 */
     const flushRest = () => {
+      // close 与 error 可能先后到达，两边都会想收尾。清一次就够：第二次
+      // 执行时缓冲已经空了，重复走一遍只是把「清理」变成了两遍。
+      if (flushed) return;
+      flushed = true;
       const segments = [];
       const rest = redactor.flush();
       if (rest) {
@@ -415,36 +496,96 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         else segments.push({ stream: 'out', text: rest });
       }
       if (parser) segments.push(...parser.flush());
-      for (const segment of segments) {
-        if (!segment.text) continue;
-        output += segment.text;
-        onChunk?.(segment.text, segment.stream);
-      }
+      // 走 emit 而不是直接 `output +=`：已经判定越界时这里同样要停，
+      // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
+      // 继续进 store / 黑板 / SSE。
+      for (const segment of segments) emit(segment.text, segment.stream);
     };
 
-    const finish = (status, exitCode, error) => {
+    /**
+     * 唯一出口。除了 status 再给一个结构化的 reason：调用方不该靠 error
+     * 文案去分辨「超时」和「退出码非零」——那是给人看的字符串，措辞随时会改。
+     */
+    const finish = (status, exitCode, error, reason = '') => {
       if (settled) return;
       settled = true;
       if (idleTimer) clearTimeout(idleTimer);
       if (hardTimer) clearTimeout(hardTimer);
+      if (killTimer) clearTimeout(killTimer);
       signal?.removeEventListener?.('abort', onAbort);
       flushRest();
+      // 进程还活着就主动断开管道：终止失败时 close 不会来，data 事件却
+      // 还在触发，已收敛的回调会继续往 store 与黑板里写。
+      if (child && child.exitCode === null && child.signalCode === null) {
+        for (const stream of [child.stdin, child.stdout, child.stderr]) {
+          try {
+            stream?.destroy();
+          } catch {
+            /* 已经关闭 */
+          }
+        }
+      }
       resolve({
         status,
         exitCode: typeof exitCode === 'number' ? exitCode : null,
+        reason,
         output: output.slice(0, MAX_OUTPUT_CHARS),
         error: error || '',
         durationMs: Date.now() - startedAt,
         truncated,
-        stdinMode: invocation.stdioPrompt,
-        shim: invocation.shim,
+        stdinMode: invocation?.stdioPrompt ?? false,
+        shim: invocation?.shim ?? false,
       });
     };
 
-    const onAbort = () => killTree(child);
+    /**
+     * 所有终止都走这里：先收进程树，再挂一个「等不到 close」的兜底。
+     *
+     * 兜底不是保险丝而是必需项：kill 失败时 close 永远不会到达，Promise
+     * 不 resolve，编排层的 finally 也不会执行——Harness lane 与全局槽位
+     * 会一起永久泄漏，这一轮之后再没有任何任务能跑起来。
+     */
+    const terminate = (why) => {
+      if (settled || killTimer) return;
+      killTree(child, (message) => {
+        killFailure = message;
+      });
+      killTimer = setTimeout(() => {
+        const detail = killFailure ? `；终止命令报告：${killFailure}` : '';
+        finish(
+          'failed',
+          null,
+          `已请求终止（${why}），但进程 ${KILL_GRACE_MS / 1000} 秒内没有退出，`
+            + `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
+          'kill_timeout',
+        );
+      }, KILL_GRACE_MS);
+    };
+
+    const onAbort = () => {
+      // 还没 spawn 就被取消：没有进程要收，直接收敛，不必等兜底计时器。
+      if (!child) {
+        finish('cancelled', null, '已取消', 'cancelled');
+        return;
+      }
+      terminate('用户取消');
+    };
     signal?.addEventListener?.('abort', onAbort, { once: true });
 
-    let child;
+    try {
+      invocation = buildInvocation(harness, prompt);
+    } catch (error) {
+      // 参数被判为不安全；收敛成一次失败的 step，不要让异常打断整个编排。
+      finish('failed', null, `调用参数不合法：${error.message}`, 'invalid_invocation');
+      return;
+    }
+
+    // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
+    // 方式启动，会被当成「再开一个应用」而立刻失败；只有确实在跑 Electron 本体时才打开这个开关。
+    const sameBinary = invocation.command === process.execPath
+      || (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
+    if (process.versions.electron && sameBinary) env.ELECTRON_RUN_AS_NODE = '1';
+
     try {
       child = spawn(invocation.command, invocation.args, {
         cwd,
@@ -456,38 +597,33 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (error) {
-      finish('failed', null, `无法启动进程：${error.message}`);
+      finish('failed', null, `无法启动进程：${error.message}`, 'spawn_error');
       return;
     }
 
     parser = createStreamParser(harness.streamFormat);
-
-    const emit = (text, streamName) => {
-      if (!text) return;
-      if (output.length >= MAX_OUTPUT_CHARS) {
-        truncated = true;
-        killTree(child);
-        return;
-      }
-      const room = MAX_OUTPUT_CHARS - output.length;
-      output += text.slice(0, room);
-      if (text.length > room) {
-        truncated = true;
-        killTree(child);
-      }
-      onChunk?.(text, streamName);
-    };
 
     const armIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         timedOut = true;
         timeoutKind = 'idle';
-        killTree(child);
+        terminate(`${Math.round(idleLimitMs / 1000)} 秒没有新输出`);
       }, idleLimitMs);
     };
 
     const collect = (streamName) => (buffer) => {
+      // 已经判定越界：继续把数据读掉（不读会顶住管道、让子进程退不出去），
+      // 但不再脱敏、不再计费，也不再重置空闲计时器。
+      if (outputLimitKind) return;
+      // 先按原始字节计费，再进脱敏器：被脱敏器内部缓冲吞掉的数据同样占
+      // 内存，不能等脱敏完再算。
+      if (!budget.add(streamName, buffer.length)) {
+        outputLimitKind = 'raw';
+        truncated = true;
+        terminate(`原始输出超过 ${Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024)} MB 上限`);
+        return;
+      }
       const safe = redactor.push(buffer.toString('utf8'));
       if (!safe) return;
       lastDataAt = Date.now();
@@ -505,18 +641,29 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
 
     child.on('error', (error) => {
       if (error && error.code === 'ENOENT') {
-        finish('failed', null, `找不到命令：${invocation.command}`);
+        finish('failed', null, `找不到命令：${invocation.command}`, 'command_not_found');
         return;
       }
-      finish('failed', null, `进程错误：${error.message}`);
+      finish('failed', null, `进程错误：${error.message}`, 'process_error');
     });
 
-    child.on('close', (code) => {
+    child.on('close', (code, signalName) => {
+      // error 已经收敛过：这里不能再走一遍清理，否则同一个进程会被收尾两次。
+      if (settled) return;
       // 先把脱敏/解析缓冲里的残片放出来：不少 CLI 的最后一行没有换行符，
       // 不先冲掉，output 在这一刻还是空的，会被下面的判断误判成「没有输出」。
       flushRest();
       if (signal?.aborted) {
-        finish('cancelled', code, '已取消');
+        finish('cancelled', code, '已取消', 'cancelled');
+        return;
+      }
+      if (outputLimitKind) {
+        if (outputLimitKind === 'raw') {
+          const mb = Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024);
+          finish('failed', code, `原始输出超过 ${mb} MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树`, 'output_limit_raw');
+        } else {
+          finish('failed', code, '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止', 'output_limit_chars');
+        }
         return;
       }
       if (timedOut) {
@@ -525,7 +672,7 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
           const minutes = Math.round(hardLimitMs / 60_000);
           finish('failed', code, output.trim()
             ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-            : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`);
+            : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_hard');
           return;
         }
         const seconds = Math.round(idleLimitMs / 1000);
@@ -533,21 +680,23 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         // 后者往往是这一步真的需要更长时间。只写「超时」会让两种都无从下手。
         finish('failed', code, output.trim()
           ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-          : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`);
+          : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_idle');
         return;
       }
-      if (truncated) {
-        finish('failed', code, '输出超过 2 MB 上限，已终止');
+      // 被信号杀死时 code 是 null。写成「进程退出码 null」既不是我们发起的
+      // 取消，也不是普通非零退出，而是崩溃或被系统清理，得单独说清楚。
+      if (code === null && signalName) {
+        finish('failed', null, `进程被信号 ${signalName} 终止（不是 icolink 主动取消，可能是崩溃或被系统清理）`, 'crashed');
         return;
       }
       if (code !== 0) {
-        finish('failed', code, `进程退出码 ${code}`);
+        finish('failed', code, `进程退出码 ${code}`, 'exit_code');
         return;
       }
       // 未登录、缺凭据、模型没配好时，不少 CLI 照样以 0 退出，只在输出里留一句提示。
       // 这种「假成功」会把协作结论和汇总都带偏，必须按失败上报。
       if (looksLikeSetupFailure(output)) {
-        finish('failed', code, '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出');
+        finish('failed', code, '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出', 'not_ready');
         return;
       }
       if (!output.trim()) {
@@ -555,10 +704,10 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
         finish('empty', code, invocation.stdioPrompt
           ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
-          : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。');
+          : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。', 'empty_output');
         return;
       }
-      finish('ok', code, '');
+      finish('ok', code, '', 'ok');
     });
 
     // 两道计时器：空闲计时器每收到一块输出就重置；硬上限只防「一直有零碎
@@ -567,7 +716,7 @@ export function executeHarness({ harness, prompt, cwd, timeoutMs, signal, onChun
     hardTimer = setTimeout(() => {
       timedOut = true;
       timeoutKind = 'hard';
-      killTree(child);
+      terminate(`单步总时长超过 ${Math.round(hardLimitMs / 60_000)} 分钟`);
     }, hardLimitMs);
 
     child.stdin?.on('error', () => {

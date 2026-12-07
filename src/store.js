@@ -59,6 +59,8 @@ function publicStep(step) {
     durationMs: step.durationMs,
     exitCode: step.exitCode,
     error: step.error,
+    // 结构化退出原因：前端要做判断时读它，不要去匹配 error 里的中文句子。
+    reason: typeof step.reason === 'string' ? step.reason : '',
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
@@ -274,6 +276,8 @@ export class Store {
       durationMs: null,
       exitCode: null,
       error: '',
+      // 结构化退出原因：error 是给人看的句子，措辞会变；这个字段用来做判断。
+      reason: '',
       truncated: false,
       stdinMode: false,
       output: '',
@@ -291,7 +295,7 @@ export class Store {
     if (!step) return null;
     const allowed = [
       'status', 'startedAt', 'endedAt', 'durationMs', 'exitCode',
-      'error', 'truncated', 'stdinMode', 'output', 'label', 'round',
+      'error', 'reason', 'truncated', 'stdinMode', 'output', 'label', 'round',
     ];
     for (const key of allowed) {
       if (patch[key] !== undefined) step[key] = patch[key];
@@ -337,6 +341,8 @@ export class Store {
       durationMs: null,
       exitCode: null,
       error: '',
+      // 结构化退出原因：error 是给人看的句子，措辞会变；这个字段用来做判断。
+      reason: '',
       truncated: false,
       stdinMode: false,
       output: '',
@@ -366,7 +372,7 @@ export class Store {
   updateSynthesis(runId, patch) {
     const run = this.runs.get(runId);
     if (!run || !run.synthesis) return null;
-    for (const key of ['status', 'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'truncated', 'stdinMode']) {
+    for (const key of ['status', 'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode']) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
@@ -442,6 +448,8 @@ function sanitizeStoredStep(step) {
     durationMs: Number.isFinite(Number(step.durationMs)) ? Number(step.durationMs) : null,
     exitCode: Number.isFinite(Number(step.exitCode)) ? Number(step.exitCode) : null,
     error: typeof step.error === 'string' ? step.error.slice(0, 300) : '',
+    // 老会话没有这个字段：读成空串，绝不按「成功」补默认值。
+    reason: typeof step.reason === 'string' ? step.reason.slice(0, 40) : '',
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',

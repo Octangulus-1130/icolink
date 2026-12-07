@@ -136,6 +136,18 @@ export function redact(text) {
 const SAFE_TAIL = 96;
 /** 单行宽度上限：超过就强制放行，避免一行 200 KB 的 JSON 把内存吃满。 */
 const FORCE_FLUSH = 8000;
+/**
+ * PEM 丢弃态下保留的尾部长度。
+ *
+ * 进入私钥块之后正文一律不留在内存里，只留这一小段用来认出可能被切开的
+ * `-----END … PRIVATE KEY-----`（最长约 45 字符，128 足够跨块拼接）。
+ * 以前是「整段留在 buffer 里等 END」：一段没有换行的数据就能让缓冲区无限
+ * 增长，而且这部分内存不计入 runner 的 2 MB 输出上限——那个上限统计的是
+ * 脱敏之后的文本。
+ */
+const PEM_TAIL = 128;
+const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/;
+const PEM_END = /-----END [A-Z ]{0,40}PRIVATE KEY-----/;
 
 /**
  * 流式脱敏。
@@ -156,29 +168,62 @@ export class StreamRedactor {
 
   redactLine(line) {
     if (this.inPemBlock) {
-      if (/-----END [A-Z ]{0,40}PRIVATE KEY-----/.test(line)) this.inPemBlock = false;
+      if (PEM_END.test(line)) this.inPemBlock = false;
       return '[已隐藏:私钥]\n';
     }
-    if (/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/.test(line)) {
-      this.inPemBlock = true;
-      return '[已隐藏:私钥]\n';
-    }
-    return redact(line);
+    if (!PEM_BEGIN.test(line)) return redact(line);
+    // 单行里 BEGIN 和 END 都齐了（有些工具会这么打印）就不该把状态卡在 PEM：
+    // 否则后面所有正常输出都会被当成私钥吞掉。
+    if (!PEM_END.test(line)) this.inPemBlock = true;
+    return '[已隐藏:私钥]\n';
   }
 
   push(chunk) {
     this.buffer += String(chunk ?? '');
     let out = '';
-    let index = this.buffer.indexOf('\n');
-    while (index !== -1) {
-      out += this.redactLine(this.buffer.slice(0, index + 1));
-      this.buffer = this.buffer.slice(index + 1);
-      index = this.buffer.indexOf('\n');
+
+    for (;;) {
+      // PEM 态：不攒正文，只找 END。找不到就只留一小段尾巴，等下一块拼。
+      if (this.inPemBlock) {
+        const match = this.buffer.match(PEM_END);
+        if (!match) {
+          this.buffer = this.buffer.slice(-PEM_TAIL);
+          return out;
+        }
+        // END 之后可能还有正常文本（下一段输出、下一个块），从那里接着处理。
+        this.buffer = this.buffer.slice(match.index + match[0].length);
+        this.inPemBlock = false;
+        continue;
+      }
+
+      // BEGIN 可能出现在还没有换行的位置（整段私钥打在一行里），也可能在
+      // 某个完整行里。必须先按「最早的 BEGIN」切一刀：如果等按行/按尾巴
+      // 放行，BEGIN 之后那截正文会被当成普通文本发出去，而 redact() 只替换
+      // 标记本身，认不出剩下的是私钥。
+      const begin = this.buffer.match(PEM_BEGIN);
+      const newline = this.buffer.indexOf('\n');
+
+      if (begin && (newline === -1 || begin.index < newline)) {
+        out += redact(this.buffer.slice(0, begin.index));
+        out += '[已隐藏:私钥]\n';
+        const rest = this.buffer.slice(begin.index + begin[0].length);
+        const end = rest.match(PEM_END);
+        if (!end) {
+          // 从这里开始都是私钥正文：整段丢掉，只留识别 END 的窗口。
+          this.buffer = rest.slice(-PEM_TAIL);
+          this.inPemBlock = true;
+          return out;
+        }
+        // 同一块里就闭合了（单行私钥）：跳过正文，继续处理 END 之后的内容。
+        this.buffer = rest.slice(end.index + end[0].length);
+        continue;
+      }
+
+      if (newline === -1) break;
+      out += this.redactLine(this.buffer.slice(0, newline + 1));
+      this.buffer = this.buffer.slice(newline + 1);
     }
 
-    // 私钥块内部不能按字符放行：块还没结束就放出去，等于漏了整段私钥。
-    // 这种块只可能来自有人把 key 打进了输出，等到 END 那一行再一次性给。
-    if (this.inPemBlock) return out;
     if (this.buffer.length <= SAFE_TAIL) return out;
 
     let cut = this.buffer.length - SAFE_TAIL;
@@ -198,7 +243,8 @@ export class StreamRedactor {
   }
 
   flush() {
-    const rest = this.redactLine(this.buffer);
+    // PEM 态说明 END 一直没来：缓冲区里只有一段尾巴，绝不能当正文交出去。
+    const rest = this.inPemBlock ? '' : redact(this.buffer);
     this.buffer = '';
     this.inPemBlock = false;
     return rest;

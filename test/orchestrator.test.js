@@ -22,7 +22,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { Orchestrator, collabBrief, relaySlots, rosterOf, roundtablePrompt, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
-import { Store } from '../src/store.js';
+import { Store, publicRun } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
   assert.equal(collabBrief({ total: 1, mode: 'broadcast' }), '');
@@ -478,4 +478,32 @@ test('圆桌：第 1 轮不提交缺席名单', () => {
   const text = roundtablePrompt('任务', 1, [], []);
   assert.match(text, /暂时还没有发言/);
   assert.doesNotMatch(text, /名单之外也没有其他参与者/, '第 1 轮还没人说话，不该谈缺席');
+});
+
+/* S-103：退出原因必须能被程序读到。
+ *
+ * 以前只有 status + 一句中文 error，调用方想区分「超时」和「取消」只能
+ * 去匹配句子。这里盯三处：写进去、重启后读回来、对外快照里还在。
+ * 任何一处漏了，前端就只能回到截字符串的老路。
+ */
+
+test('S-103 退出原因能落盘、读回，也出现在对外快照里', async (t) => {
+  const file = path.join(os.tmpdir(), `icolink-reason-${randomUUID()}.json`);
+  t.after(() => {
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* 已删 */
+    }
+  });
+
+  const store = new Store(file);
+  const run = store.createRun({ prompt: '做点事', mode: 'broadcast', cwd: os.tmpdir(), harnessIds: ['a'] });
+  const step = store.addStep(run.id, { harnessId: 'a', name: '甲', monogram: '甲' });
+  store.updateStep(run.id, step.id, { status: 'failed', reason: 'timeout_idle', error: '超时' });
+  store.persist();
+
+  const reloaded = new Store(file);
+  assert.equal(reloaded.get(run.id).steps[0].reason, 'timeout_idle', '重启后退出原因不能丢');
+  assert.equal(publicRun(reloaded.get(run.id)).steps[0].reason, 'timeout_idle', '对外快照要带上原因');
 });
