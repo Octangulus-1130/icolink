@@ -36,6 +36,19 @@ function withEnv(pairs, fn) {
   }
 }
 
+/**
+ * 按名字取环境变量，大小写不敏感。
+ *
+ * `buildChildEnv` 把 `process.env` 的键**原样**拷出来，这是对的：POSIX 上
+ * `http_proxy` 与 `HTTP_PROXY` 是两个不同的变量，折叠会串味。但 Windows 上
+ * 这个键实际就叫 `Path`，而普通对象不做大小写折叠——于是 `env.PATH` 取不到值。
+ * 断言时按小写找键，两边都能过。
+ */
+function envValue(env, name) {
+  const key = Object.keys(env).find((item) => item.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : env[key];
+}
+
 function harness(patch = {}) {
   return {
     id: 'test-agent',
@@ -58,7 +71,9 @@ test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
     const env = buildChildEnv({ harness: harness(), passthrough: [] });
     assert.equal(env.SSH_AUTH_SOCK, undefined, 'SSH agent 是高权限变量，默认不能给');
     assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
-    assert.ok(env.PATH, '基础变量仍应保留');
+    // 基础变量要留着，而且留的必须是父进程那一份：子进程连 CLI 都找不到时，
+    // 报错会是一句「spawn my-agent ENOENT」，看起来像配置错，其实是 PATH 丢了。
+    assert.equal(envValue(env, 'PATH'), envValue(process.env, 'PATH'), '基础变量仍应保留');
   });
 });
 
