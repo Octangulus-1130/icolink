@@ -309,6 +309,13 @@
         </div>
         <div class="field-row">
           <label class="field">
+            <span data-i18n="同一 Harness 并发上限">同一 Harness 并发上限</span>
+            <input type="number" id="set-harness-concurrent" min="1" max="8" step="1" inputmode="numeric">
+            <span class="field-note" data-i18n="同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。">同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。</span>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
             <span data-i18n="透传环境变量">透传环境变量</span>
             <input type="text" id="set-env-passthrough" placeholder="HTTPS_PROXY, NO_PROXY" spellcheck="false" autocomplete="off">
             <span class="field-note" data-i18n="子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。">子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。</span>

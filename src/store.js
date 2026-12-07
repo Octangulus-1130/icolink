@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import {
   HOME_DATA_DIR,
+  MAX_ROUNDS,
   atomicWriteJson,
   clampInt,
   newId,
@@ -268,7 +269,7 @@ export class Store {
       name: data.name,
       monogram: data.monogram,
       role: data.role || 'member',
-      round: clampInt(data.round, 1, 4, 1),
+      round: clampInt(data.round, 1, MAX_ROUNDS, 1),
       label: data.label || '',
       status: 'queued',
       startedAt: null,
@@ -437,7 +438,7 @@ function sanitizeStoredStep(step) {
     name: typeof step.name === 'string' ? step.name.slice(0, 60) : '',
     monogram: typeof step.monogram === 'string' ? step.monogram.slice(0, 2) : '',
     role: typeof step.role === 'string' ? step.role.slice(0, 20) : 'member',
-    round: clampInt(step.round, 1, 4, 1),
+    round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: typeof step.label === 'string' ? step.label.slice(0, 60) : '',
     status: ['queued', 'running', 'ok', 'empty', 'failed', 'cancelled'].includes(step.status)

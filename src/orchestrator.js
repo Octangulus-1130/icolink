@@ -71,6 +71,63 @@ export function roundtablePrompt(task, round, others, silent = []) {
   ].join('\n');
 }
 
+const VERDICT_CODES = new Set(['CONSENSUS', 'DISAGREEMENT', 'INCOMPLETE', 'INVALID']);
+
+/**
+ * 读一份圆桌发言的最终结论。
+ *
+ * 只看最后一个非空行——提示词要求的是一行结论标记，正文里出现的
+ * 「上一轮的 [共识] 已被推翻」不算同意。以前是对全文跑 /\[共识\]/：
+ * 只要任意位置出现过一次，这个 Agent 就被算成达成共识，于是四个人的
+ * 讨论可能在第 2 轮就被三个「其实还有分歧」的人提前收束。
+ *
+ * 支持两种写法：最后一行是带 status 的 JSON（结构化输出），或者
+ * [共识] / [待议] 标记。两者都没有时为 INCOMPLETE。
+ */
+export function roundtableVerdict(text) {
+  const lines = String(text ?? '')
+    .replace(/【共识】/g, '[共识]')
+    .replace(/【待议】/g, '[待议]')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return 'INVALID';
+  const last = lines[lines.length - 1];
+
+  if (last.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(last);
+      const status = String(parsed?.status || '').toUpperCase();
+      if (VERDICT_CODES.has(status)) return status;
+    } catch {
+      /* 不是 JSON，继续按标记解析 */
+    }
+  }
+
+  const consensusAt = last.lastIndexOf('[共识]');
+  const disputeAt = last.lastIndexOf('[待议]');
+  if (consensusAt === -1 && disputeAt === -1) return 'INCOMPLETE';
+
+  // 标记必须落在行尾（允许句号、问号、Markdown 的加粗符号）。
+  // 只看「出现过」还不够：「现在还不能算 [共识]，还差一项验证」这句话里
+  // [共识] 在前面，结论却是否定的。
+  const normalized = last
+    .replace(/[\s。.!！?？]+$/g, '')
+    .replace(/\*+$/g, '')
+    .trim();
+
+  if (normalized.endsWith('[共识]')) {
+    const before = normalized.slice(0, -'[共识]'.length).trim();
+    // 行尾标记本身也可能被否定：「……不行，不是 [共识]」。
+    if (/(?:不是|不算|并非|不能算|谈不上|未达成|没有达成|尚未达成)$/.test(before)) {
+      return 'DISAGREEMENT';
+    }
+    return 'CONSENSUS';
+  }
+  if (normalized.endsWith('[待议]')) return 'DISAGREEMENT';
+  return 'INCOMPLETE';
+}
+
 function leadPlanPrompt(task, workers) {
   return [
     '你是一次多代理协作的主管，只负责拆解任务，不负责执行。',
@@ -108,8 +165,54 @@ function synthPrompt(task, results) {
   ].join('\n');
 }
 
-/** 从可能夹带说明文字的输出里挑出第一个可解析的分工 JSON。 */export function parsePlan(text, workers) {
+/**
+ * 把模型写的执行者名字对到一个 worker 上。
+ *
+ * 匹配顺序是「ID → 全名 → 缩写 → 唯一的部分匹配」，每一步都要求唯一命中。
+ * 以前最后一步是 `worker.name.includes(wanted)`：没写 harness 字段时 wanted
+ * 是空串，而任何字符串都 includes('')，于是「漏填执行者」会被静默塞给第一个
+ * worker，计划看起来完全正常。重名时 find 也会拿到第一个，同样是静默的。
+ * 现在对不上、重名、空值都返回 problem，由调用方明确拒绝整份计划。
+ */
+function matchWorker(wanted, workers) {
+  const needle = String(wanted || '').trim().toLowerCase();
+  if (!needle) return { harness: null, problem: '缺少执行者（harness）字段' };
+
+  const byId = workers.filter((worker) => worker.id.toLowerCase() === needle);
+  if (byId.length === 1) return { harness: byId[0], problem: '' };
+
+  const byName = workers.filter((worker) => worker.name.toLowerCase() === needle);
+  if (byName.length === 1) return { harness: byName[0], problem: '' };
+  if (byName.length > 1) {
+    return { harness: null, problem: `执行者「${wanted}」对应多个同名 Harness，请改用 id` };
+  }
+
+  const byMonogram = workers.filter((worker) => worker.monogram.toLowerCase() === needle);
+  if (byMonogram.length === 1) return { harness: byMonogram[0], problem: '' };
+  if (byMonogram.length > 1) {
+    return { harness: null, problem: `执行者「${wanted}」对应多个相同缩写，请改用 id` };
+  }
+
+  // 部分匹配只作为兜底，且必须唯一；单字符太容易撞上，直接判为无效。
+  if (needle.length >= 2) {
+    const byPart = workers.filter((worker) => worker.name.toLowerCase().includes(needle));
+    if (byPart.length === 1) return { harness: byPart[0], problem: '' };
+    if (byPart.length > 1) {
+      return { harness: null, problem: `执行者「${wanted}」能匹配多个 Harness，请改用 id` };
+    }
+  }
+  return { harness: null, problem: `找不到执行者「${wanted}」` };
+}
+
+/**
+ * 解析主管给出的分工。返回 `{ tasks, problems }`；完全找不到 JSON 时返回 null。
+ *
+ * 只要有一项校验不过就返回空 tasks 和全部原因——宁可退化成广播，也不要把
+ * 一半子任务悄悄丢掉、或分给一个模型没点名的 Harness。
+ */
+export function parsePlan(text, workers) {
   const source = String(text || '');
+  const roster = Array.isArray(workers) ? workers : [];
   const start = source.indexOf('{');
   if (start === -1) return null;
   let end = source.lastIndexOf('}');
@@ -118,26 +221,27 @@ function synthPrompt(task, results) {
       const parsed = JSON.parse(source.slice(start, end + 1));
       const list = Array.isArray(parsed?.subtasks) ? parsed.subtasks : null;
       if (list && list.length) {
-        const cleaned = list
-          .slice(0, MAX_SUBTASKS)
-          .map((item, index) => {
-            const instruction = typeof item?.instruction === 'string' ? item.instruction.trim() : '';
-            if (!instruction) return null;
-            const wanted = String(item?.harness || '').toLowerCase();
-            const match = workers.find((worker) => (
-              worker.id.toLowerCase() === wanted
-              || worker.name.toLowerCase() === wanted
-              || worker.monogram.toLowerCase() === wanted
-              || worker.name.toLowerCase().includes(wanted)
-            ));
-            return {
-              harnessId: match ? match.id : null,
-              title: (typeof item?.title === 'string' ? item.title : `子任务 ${index + 1}`).slice(0, 40),
-              instruction: instruction.slice(0, 4000),
-            };
-          })
-          .filter(Boolean);
-        if (cleaned.length) return cleaned;
+        const problems = [];
+        const tasks = [];
+        for (const [index, item] of list.slice(0, MAX_SUBTASKS).entries()) {
+          const instruction = typeof item?.instruction === 'string' ? item.instruction.trim() : '';
+          if (!instruction) {
+            problems.push(`第 ${index + 1} 项没有任务描述`);
+            continue;
+          }
+          const { harness, problem } = matchWorker(item?.harness, roster);
+          if (!harness) {
+            problems.push(`第 ${index + 1} 项：${problem}`);
+            continue;
+          }
+          tasks.push({
+            harnessId: harness.id,
+            title: (typeof item?.title === 'string' ? item.title : `子任务 ${index + 1}`).slice(0, 40),
+            instruction: instruction.slice(0, 4000),
+          });
+        }
+        if (problems.length) return { tasks: [], problems };
+        if (tasks.length) return { tasks, problems: [] };
       }
     } catch {
       /* 换一个更短的右边界继续尝试 */
@@ -309,7 +413,7 @@ export function stepTimeoutMs(run, harness, fallback = 600_000) {
   return Number.isFinite(base) && base > 0 ? base : 600_000;
 }
 
-class Semaphore {
+export class Semaphore {
   constructor(limit) {
     this.limit = Math.max(1, limit);
     this.active = 0;
@@ -325,10 +429,48 @@ class Semaphore {
   }
 
   release() {
-    const next = this.queue.shift();
-    if (next) next();
-    else this.active = Math.max(0, this.active - 1);
+    this.active = Math.max(0, this.active - 1);
+    this.#drain();
   }
+
+  /**
+   * 原地调整上限。
+   *
+   * 不能换成新的 Semaphore：已经排在旧对象上的任务会永远等不到 release，
+   * 而它们此时可能还占着 Harness lane，于是整条 lane 一起堵死。降限时
+   * 不打断正在跑的任务，只是不再放新任务进来。
+   */
+  setLimit(limit) {
+    const next = Math.max(1, limit);
+    if (next === this.limit) return;
+    this.limit = next;
+    this.#drain();
+  }
+
+  #drain() {
+    while (this.active < this.limit && this.queue.length) {
+      this.active += 1;
+      this.queue.shift()();
+    }
+  }
+}
+
+/**
+ * 单个 Harness 的并发上限。
+ *
+ * 默认 1：同一个 CLI 同时开两个会话，多半会抢同一份登录态、会话目录和
+ * 工作区文件（项目 README 里本来就把这一点列为已知限制）。不同 Harness
+ * 之间仍然是并行的，所以「多人圆桌」不会因此变成串行。
+ *
+ * 允许在设置里按 Harness 单独放宽，但要显式配置：环境变量和凭据都还是
+ * 同一份，并发越高，两个任务互相踩到的概率越大。
+ */
+export function harnessLaneLimit(settings, harnessId) {
+  const perHarness = settings?.harnessConcurrency;
+  const asked = perHarness && typeof perHarness === 'object' ? Number(perHarness[harnessId]) : NaN;
+  if (Number.isFinite(asked) && asked >= 1) return Math.min(8, Math.trunc(asked));
+  const fallback = Number(settings?.defaultHarnessConcurrency);
+  return Number.isFinite(fallback) && fallback >= 1 ? Math.min(8, Math.trunc(fallback)) : 1;
 }
 
 export class Orchestrator {
@@ -342,7 +484,23 @@ export class Orchestrator {
     // 「汇总跑空换人重试」这条循环 —— 那是线上出过故障的地方，不测等于没修。
     this.execute = execute;
     this.sem = new Semaphore(config.settings.maxConcurrent);
+    // 每个 Harness 一条独立队列。放在全局信号量之外，避免「同一个 Harness
+    // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
+    this.harnessSems = new Map();
     this.controllers = new Map();
+  }
+
+  /** 取某个 Harness 的并发闸门；上限就地调整，避免丢弃还在排队的任务。 */
+  #laneFor(harnessId) {
+    const limit = harnessLaneLimit(this.config.settings, harnessId);
+    let lane = this.harnessSems.get(harnessId);
+    if (!lane) {
+      lane = new Semaphore(limit);
+      this.harnessSems.set(harnessId, lane);
+      return lane;
+    }
+    lane.setLimit(limit);
+    return lane;
   }
 
   /**
@@ -413,7 +571,8 @@ export class Orchestrator {
     const synthesizer = effective.find((item) => item.id === input.synthesizerId) || effective[0];
 
     if (this.sem.limit !== this.config.settings.maxConcurrent) {
-      this.sem = new Semaphore(this.config.settings.maxConcurrent);
+      // 原地调，不换对象：排队中的 step 还挂在旧的 Promise 上。
+      this.sem.setLimit(this.config.settings.maxConcurrent);
     }
 
     // 只有显式给了超时才算「用户指定的上限」；没给就留 0，交给每个 Harness
@@ -532,6 +691,11 @@ export class Orchestrator {
 
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
+    // 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
+    // 如果先占全局槽位再排同一个 Harness 的队，一个 Harness 的积压任务
+    // 会把所有全局槽位占住，别的 Harness 即使闲着也进不来。
+    const lane = this.#laneFor(harness.id);
+    await lane.acquire();
     await this.sem.acquire();
     try {
       const run = this.store.get(runId);
@@ -574,6 +738,7 @@ export class Orchestrator {
       return { ...step, ...result };
     } finally {
       this.sem.release();
+      lane.release();
       this.#controllersFor(runId).delete(controller);
     }
   }
@@ -656,6 +821,10 @@ export class Orchestrator {
 
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
+    // 汇总同样是一次真实的 CLI 调用，必须和普通步骤共用同一道 Harness
+    // 闸门，否则「汇总」会和某个 worker 同时开两个会话。
+    const lane = this.#laneFor(author.id);
+    await lane.acquire();
     await this.sem.acquire();
     try {
       const run = this.store.get(runId);
@@ -696,6 +865,7 @@ export class Orchestrator {
       return result;
     } finally {
       this.sem.release();
+      lane.release();
       this.#controllersFor(runId).delete(controller);
     }
   }
@@ -759,9 +929,15 @@ export class Orchestrator {
       const run = this.store.get(runId);
       if (!run || run.cancelled) return;
 
-      const spoken = results.filter((item) => String(item.output || '').trim());
-      const agreed = spoken.filter((item) => /\[共识\]/.test(String(item.output))).length;
-      if (round < rounds && spoken.length && agreed === spoken.length) {
+      // 提前收束要三个条件同时成立：本轮所有参与者都真的跑完了、都有产出、
+      // 最后一行的结论都是 [共识]。results 与本轮 harnesses 一一对应，所以
+      // 「有人超时/空输出」会直接让 complete 为 false——以前分母只算有输出
+      // 的人，缺席者反而让剩下的人更容易凑成「全员同意」。
+      const complete = results.every((item) => (
+        item.status === 'ok' && String(item.output || '').trim()
+      ));
+      const unanimous = complete && results.every((item) => roundtableVerdict(item.output) === 'CONSENSUS');
+      if (round < rounds && unanimous) {
         this.store.updateRun(runId, { note: `第 ${round} 轮全员给出 [共识]，讨论提前结束` });
         break;
       }
@@ -783,8 +959,13 @@ export class Orchestrator {
     });
     const parsed = parsePlan(plan.output, workers);
 
-    if (!parsed) {
-      this.store.updateRun(runId, { note: '主管没有给出可解析的分工，已退化为广播' });
+    if (!parsed || !parsed.tasks.length) {
+      // 说清为什么退化。只写「没有可解析的分工」会让用户以为模型没输出 JSON，
+      // 实际上更常见的是漏了 harness 字段或写了一个不存在的人。
+      const why = parsed?.problems?.length
+        ? `主管的分工没有通过校验（${parsed.problems[0]}），已退化为广播`
+        : '主管没有给出可解析的分工，已退化为广播';
+      this.store.updateRun(runId, { note: why });
       const results = await Promise.all(
         workers.map((harness) => this.#runStep(runId, harness, { prompt })),
       );
@@ -793,13 +974,14 @@ export class Orchestrator {
     }
 
     // 同一个 Harness 的多个子任务串行执行，不同 Harness 之间并行。
+    // 这里的 find 不会落空：parsePlan 用同一份 workers 校验过 harnessId。
     const groups = new Map();
-    parsed.forEach((item, index) => {
-      const fallback = workers[index % workers.length];
-      const harness = workers.find((worker) => worker.id === item.harnessId) || fallback;
+    for (const item of parsed.tasks) {
+      const harness = workers.find((worker) => worker.id === item.harnessId);
+      if (!harness) continue;
       if (!groups.has(harness.id)) groups.set(harness.id, { harness, items: [] });
       groups.get(harness.id).items.push(item);
-    });
+    }
 
     const results = (await Promise.all([...groups.values()].map(async ({ harness, items }) => {
       const collected = [];

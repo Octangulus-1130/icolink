@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, collabBrief, relaySlots, rosterOf, roundtablePrompt, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
+import { Orchestrator, Semaphore, collabBrief, harnessLaneLimit, parsePlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
@@ -266,6 +266,27 @@ function makeHarness(id, name) {
   return { id, name, monogram: name.slice(0, 2), detected: true, timeoutMs: 60_000 };
 }
 
+/**
+ * 一次性并发闸门：够 capacity 个进入才一起放行。
+ *
+ * 用它代替 `setTimeout(40)`：串行用例里第二个人永远不会到，靠 300ms 超时
+ * 收尾；并行用例里两个人到齐就立刻放行。这样「peak 是几」由调度决定，
+ * 不由机器快慢决定。
+ */
+function makeGate(capacity) {
+  let arrived = 0;
+  let open;
+  const opened = new Promise((resolve) => { open = resolve; });
+  return async function enter() {
+    arrived += 1;
+    if (arrived >= capacity) open();
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, 300); });
+    await Promise.race([opened, timeout]);
+    clearTimeout(timer);
+  };
+}
+
 function fakeConfig(harnesses, roots) {
   return {
     settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: roots },
@@ -478,6 +499,397 @@ test('圆桌：第 1 轮不提交缺席名单', () => {
   const text = roundtablePrompt('任务', 1, [], []);
   assert.match(text, /暂时还没有发言/);
   assert.doesNotMatch(text, /名单之外也没有其他参与者/, '第 1 轮还没人说话，不该谈缺席');
+});
+
+/* ── F-101：主管分工的校验 ──────────────────────────────────
+ *
+ * 这一节的每一条都对应一个「看起来正常、实际分错了人」的输入。旧实现用
+ * `worker.name.includes(wanted)`，wanted 为空时任何名字都命中，于是漏填
+ * 执行者会被静默塞给第一个 worker；重名时 find 拿到的也只是名单里的第一个。
+ */
+
+const ROSTER = [
+  { id: 'codex', name: 'Codex', monogram: 'Co' },
+  { id: 'claude', name: 'Claude Code', monogram: 'Cl' },
+];
+
+test('F-101：漏写 harness 时报校验错误，不再默认分给第一个人', () => {
+  const plan = parsePlan('{"subtasks":[{"instruction":"做点事"}]}', ROSTER);
+  assert.equal(plan.tasks.length, 0);
+  assert.match(plan.problems[0], /缺少执行者/);
+});
+
+test('F-101：未知执行者明确报错，并指出第几项', () => {
+  const plan = parsePlan('{"subtasks":[{"harness":"copilot","instruction":"做点事"}]}', ROSTER);
+  assert.equal(plan.tasks.length, 0);
+  assert.match(plan.problems[0], /第 1 项/);
+  assert.match(plan.problems[0], /找不到执行者/);
+});
+
+test('F-101：精确 id 与唯一名称都能解析', () => {
+  const plan = parsePlan(JSON.stringify({
+    subtasks: [
+      { harness: 'codex', instruction: 'A' },
+      { harness: 'Claude Code', instruction: 'B' },
+    ],
+  }), ROSTER);
+  assert.deepEqual(plan.tasks.map((item) => item.harnessId), ['codex', 'claude']);
+  assert.deepEqual(plan.problems, []);
+});
+
+test('F-101：重名 Harness 要求改用 id，不能挑第一个', () => {
+  const dup = [
+    { id: 'a', name: 'Same', monogram: 'SA' },
+    { id: 'b', name: 'Same', monogram: 'SB' },
+  ];
+  const plan = parsePlan('{"subtasks":[{"harness":"Same","instruction":"A"}]}', dup);
+  assert.equal(plan.tasks.length, 0);
+  assert.match(plan.problems[0], /多个同名/);
+});
+
+test('F-101：空字符串不是通配符', () => {
+  const plan = parsePlan('{"subtasks":[{"harness":"   ","instruction":"A"}]}', ROSTER);
+  assert.equal(plan.tasks.length, 0);
+  assert.match(plan.problems[0], /缺少执行者/);
+});
+
+test('F-101：分工校验失败时退化为广播，并在 note 里说明原因', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const calls = [];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness, prompt }) => {
+      calls.push(harness.id);
+      if (harness.id === 'lead' && prompt.includes('只负责拆解任务')) {
+        return { ...okStep(harness), output: '{"subtasks":[{"instruction":"没有写执行者"}]}' };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.match(done.note, /没有通过校验/);
+  assert.match(done.note, /退化为广播/);
+  assert.ok(calls.includes('a') && calls.includes('b'), '退化后两个 worker 都该跑到');
+});
+
+test('F-101：重复缩写不能落到部分匹配上', () => {
+  const roster = [
+    { id: 'a', name: 'Alpha', monogram: 'Al' },
+    { id: 'b', name: 'Beta', monogram: 'Al' },
+    { id: 'c', name: 'Alp', monogram: 'Cp' },
+  ];
+  const plan = parsePlan('{"subtasks":[{"harness":"Al","instruction":"A"}]}', roster);
+  assert.equal(plan.tasks.length, 0);
+  assert.match(plan.problems[0], /缩写/);
+});
+
+/* ── F-102：圆桌结论只看最后一行 ─────────────────────────── */
+
+test('F-102：只认最后一行的结论标记', () => {
+  assert.equal(roundtableVerdict('我同意，就这样。[共识]'), 'CONSENSUS');
+  assert.equal(roundtableVerdict('上一轮说的 [共识]\n我不同意\n[待议]'), 'DISAGREEMENT');
+  assert.equal(roundtableVerdict('正文里提到 [共识]\n但这句才是结尾'), 'INCOMPLETE');
+  assert.equal(roundtableVerdict('  \n'), 'INVALID');
+});
+
+test('F-102：同一行出现两个标记时以最后那个为准', () => {
+  assert.equal(roundtableVerdict('先撤回 [共识]，结论是 [待议]'), 'DISAGREEMENT');
+  assert.equal(roundtableVerdict('虽然写了 [待议]，现在定稿 [共识]'), 'CONSENSUS');
+});
+
+test('F-102：标记不在行尾、或行尾标记被否定时都不算共识', () => {
+  assert.equal(roundtableVerdict('这里提到 [共识] 但后面还有话'), 'INCOMPLETE');
+  assert.equal(roundtableVerdict('现在还不能算 [共识]，还差一项验证'), 'INCOMPLETE');
+  assert.equal(roundtableVerdict('结论：不是 [共识]'), 'DISAGREEMENT');
+  assert.equal(roundtableVerdict('我的结论是 [待议]，不是 [共识]'), 'DISAGREEMENT');
+  // 句号、加粗都不该影响行尾判断。
+  assert.equal(roundtableVerdict('就这样定了。**[共识]**'), 'CONSENSUS');
+});
+
+test('F-102：支持最后一行是结构化 JSON', () => {
+  assert.equal(roundtableVerdict('说明\n{"status":"CONSENSUS"}'), 'CONSENSUS');
+  assert.equal(roundtableVerdict('{"status":"REQUEST_CHANGES"}'), 'INCOMPLETE');
+});
+
+test('F-102：有人跑空时不算全员共识，必须跑满轮次', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => {
+      if (harness.id === 'b') return { ...okStep(harness), status: 'empty', output: '' };
+      return { ...okStep(harness), output: '同意\n[共识]' };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '讨论',
+    harnessIds: ['a', 'b'],
+    mode: 'roundtable',
+    rounds: 3,
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(Math.max(...done.steps.map((step) => step.round)), 3, '缺席的人不该被移出分母');
+});
+
+test('F-102：正文提到共识、结尾却是待议时，不能提前结束', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => ({
+      ...okStep(harness),
+      output: '上一轮看起来已经 [共识]\n但我还有依据不足的地方\n[待议]',
+    }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '讨论',
+    harnessIds: ['a', 'b'],
+    mode: 'roundtable',
+    rounds: 2,
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(Math.max(...done.steps.map((step) => step.round)), 2);
+  assert.doesNotMatch(done.note, /提前结束/);
+});
+
+test('F-102：全员在最后一行给出 [共识] 时提前收束', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => ({
+      ...okStep(harness),
+      output: `${harness.name} 同意这个结论\n[共识]`,
+    }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '讨论',
+    harnessIds: ['a', 'b'],
+    mode: 'roundtable',
+    rounds: 3,
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.equal(Math.max(...done.steps.map((step) => step.round)), 1, '全员共识应当在第 1 轮收束');
+  assert.match(done.note, /提前结束/);
+});
+
+/* ── F-103：轮次上限只有一份 ─────────────────────────────── */
+
+test('F-103：第 5 轮之后不再被压回第 4 轮', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => ({ ...okStep(harness), output: '还有分歧\n[待议]' }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '讨论',
+    harnessIds: ['a'],
+    mode: 'roundtable',
+    rounds: 6,
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(Math.max(...done.steps.map((step) => step.round)), 6);
+});
+
+/* ── F-104：Harness 级并发 ───────────────────────────────── */
+
+test('F-104：并发上限默认 1，可按 Harness 覆盖，非法值回到默认', () => {
+  assert.equal(harnessLaneLimit({}, 'a'), 1);
+  assert.equal(harnessLaneLimit({ defaultHarnessConcurrency: 3 }, 'a'), 3);
+  assert.equal(harnessLaneLimit({ defaultHarnessConcurrency: 3, harnessConcurrency: { a: 2 } }, 'a'), 2);
+  assert.equal(harnessLaneLimit({ defaultHarnessConcurrency: 0 }, 'a'), 1, '0 不是「不限」');
+  assert.equal(harnessLaneLimit({ defaultHarnessConcurrency: 99 }, 'a'), 8, '再大也封顶');
+});
+
+test('F-104：调整上限不能丢掉已经排队的任务', async () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const sem = new Semaphore(1);
+  await sem.acquire();
+
+  let admitted = false;
+  const waiting = sem.acquire().then(() => { admitted = true; });
+  await tick();
+  assert.equal(admitted, false, '满员时应当排队');
+
+  // 换成新 Semaphore 会让这个 Promise 永远不 resolve；setLimit 则应当立刻放行。
+  sem.setLimit(2);
+  await waiting;
+  assert.equal(admitted, true);
+
+  // 降限不打断在跑的，但不再放新的进来。
+  sem.setLimit(1);
+  let blocked = false;
+  const again = sem.acquire().then(() => { blocked = true; });
+  sem.release();
+  await tick();
+  assert.equal(blocked, false, '降到 1 之后、active 仍为 1 时不该再放行');
+  sem.release();
+  await again;
+  assert.equal(blocked, true);
+});
+
+test('F-104：同一个 Harness 的两次运行不会同时开进程', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  let active = 0;
+  let peak = 0;
+  const enter = makeGate(2);
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await enter();
+      active -= 1;
+      return okStep(harness);
+    },
+  });
+
+  const [one, two] = await Promise.all([
+    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+  ]);
+  await Promise.all([waitRun(store, one.id), waitRun(store, two.id)]);
+
+  assert.equal(peak, 1, '同一个 CLI 同时开两个会话会抢同一份登录态');
+});
+
+test('F-104：显式放宽后才会并行，不同 Harness 之间不受影响', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  let active = 0;
+  let peak = 0;
+  const enter = makeGate(2);
+
+  const config = fakeConfig(harnesses, roots);
+  config.settings.harnessConcurrency = { a: 2 };
+
+  const orchestrator = new Orchestrator({
+    store,
+    config,
+    board: null,
+    execute: async ({ harness }) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await enter();
+      active -= 1;
+      return okStep(harness);
+    },
+  });
+
+  const [one, two] = await Promise.all([
+    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+  ]);
+  await Promise.all([waitRun(store, one.id), waitRun(store, two.id)]);
+
+  assert.equal(peak, 2, '显式改成 2 才允许同一 Harness 并行');
+});
+
+/* S-103：进程结束后资源必须归还。
+ *
+ * 这里模拟的是「runner 收到 abort 后收敛」的那一半。真正的杀进程在
+ * runner.test.js 里用真实子进程验证过；这一条盯编排层：取消之后
+ * Harness lane、全局槽位和排队者是不是都回到了零。
+ */
+
+test('S-103 取消后 Harness lane、全局槽位与排队任务全部收敛', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  let entered = 0;
+
+  const cancelledStep = {
+    status: 'cancelled',
+    reason: 'cancelled',
+    output: '',
+    exitCode: null,
+    durationMs: 1,
+    error: '已取消',
+    truncated: false,
+    stdinMode: false,
+  };
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ signal }) => {
+      entered += 1;
+      if (signal?.aborted) return cancelledStep;
+      // 真实 runner 收到 abort 会收掉进程并 resolve；这里等价地等信号。
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      return cancelledStep;
+    },
+  });
+
+  const runs = await Promise.all([
+    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({ prompt: '三', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+  ]);
+
+  // 等第一个真的进到 execute：此时另外两个已经排在 lane 上。
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(entered, 1, 'lane 上限是 1，不该同时进两个人');
+
+  for (const run of runs) orchestrator.cancel(run.id);
+  await Promise.all(runs.map((run) => waitRun(store, run.id)));
+
+  const lane = orchestrator.harnessSems.get('a');
+  assert.equal(orchestrator.sem.active, 0, '全局槽位没有归还');
+  assert.equal(orchestrator.sem.queue.length, 0, '全局队列还有等待者');
+  assert.equal(lane.active, 0, 'Harness lane 没有归还');
+  assert.equal(lane.queue.length, 0, 'lane 队列还有等待者');
 });
 
 /* S-103：退出原因必须能被程序读到。

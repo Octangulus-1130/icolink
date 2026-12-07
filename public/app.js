@@ -107,6 +107,7 @@ const ui = {
   setHistory: document.getElementById('set-history'),
   setSynth: document.getElementById('set-synth'),
   setConcurrent: document.getElementById('set-concurrent'),
+  setHarnessConcurrent: document.getElementById('set-harness-concurrent'),
   setTimeout: document.getElementById('set-timeout'),
   setEnvPassthrough: document.getElementById('set-env-passthrough'),
   settingsVersion: document.getElementById('settings-version'),
@@ -1976,6 +1977,7 @@ function openSettings() {
   ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
   ui.setSynth.checked = settings.synthesizeByDefault !== false;
   ui.setConcurrent.value = String(settings.maxConcurrent || 6);
+  ui.setHarnessConcurrent.value = String(clampInt(settings.defaultHarnessConcurrency, 1, 8, 1));
   ui.setTimeout.value = String(Math.round(Number(settings.defaultTimeoutMs || 300_000) / 1000));
   ui.setEnvPassthrough.value = Array.isArray(settings.envPassthrough)
     ? settings.envPassthrough.join(', ')
@@ -1997,6 +1999,7 @@ function openSettings() {
 async function saveSettings() {
   const next = {
     maxConcurrent: clampInt(ui.setConcurrent.value, 1, 12, 6),
+    defaultHarnessConcurrency: clampInt(ui.setHarnessConcurrent.value, 1, 8, 1),
     defaultTimeoutMs: clampInt(ui.setTimeout.value, 10, 3600, 300) * 1000,
     locale: ui.setLocale.value === 'en' ? 'en' : 'zh',
     theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',

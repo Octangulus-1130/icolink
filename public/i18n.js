@@ -172,6 +172,9 @@ const EN = {
   '最近记录条数': 'Recent sessions shown',
   '运行时': 'Runtime',
   '同时运行上限': 'Parallel limit',
+  '同一 Harness 并发上限': 'Per-harness concurrency',
+  '同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。':
+    'How many tasks one CLI may run at once. Default 1: most CLIs share a single login and session directory, so parallel runs interfere. Different harnesses still run in parallel.',
   '单步超时（秒）': 'Step timeout (s)',
   '默认单步超时（秒）': 'Default step timeout (s)',
   '透传环境变量': 'Extra environment variables',

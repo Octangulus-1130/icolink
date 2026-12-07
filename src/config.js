@@ -16,6 +16,11 @@ const CONFIG_VERSION = 1;
 function defaultSettings() {
   return {
     maxConcurrent: 6,
+    // 同一个 Harness 的并发上限。默认 1：多数 CLI 共用一份登录态、会话目录
+    // 和工作区文件，同时开两个会互相干扰。不同 Harness 之间不受此限制。
+    defaultHarnessConcurrency: 1,
+    // 按 Harness id 单独放宽，例如 { "codex": 2 }；没列出的走上面的默认值。
+    harnessConcurrency: {},
     defaultTimeoutMs: 300000,
     // 只放行启动服务时所在的目录。默认放开整个 home 权限过大，
     // 而绝大多数时候用户就是在项目目录里启动的。需要更多目录可在工作空间里追加。
@@ -56,6 +61,32 @@ function sanitizeTheme(value) {
   return value === 'light' || value === 'dark' ? value : 'system';
 }
 
+/**
+ * 按 Harness 的并发覆盖表。
+ *
+ * 只收「id 形状合法 + 数值 1..8」的项，其它静默丢弃：这张表直接决定同时
+ * 开几个 CLI 会话，写错一个值不该把整份配置拦下来，但也不该被当成有效。
+ */
+function sanitizeHarnessConcurrency(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let count = 0;
+  for (const [id, value] of Object.entries(raw)) {
+    if (count >= 24) break;
+    if (!/^[A-Za-z0-9_.-]{1,40}$/.test(id)) continue;
+    // 只收真正的数字或纯数字字符串：Number(true) === 1、Number([2]) === 2，
+    // 用 Number() 会把「写错了」当成有效配置。
+    const numeric = typeof value === 'number'
+      ? value
+      : (typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN);
+    const limit = Math.trunc(numeric);
+    if (!Number.isFinite(limit) || limit < 1) continue;
+    out[id] = Math.min(8, limit);
+    count += 1;
+  }
+  return out;
+}
+
 function sanitizeSettings(raw) {
   const base = defaultSettings();
   const source = raw && typeof raw === 'object' ? raw : {};
@@ -66,6 +97,13 @@ function sanitizeSettings(raw) {
   const fallback = base.workspaceRoots.filter((value) => !isTooBroadRoot(value));
   return {
     maxConcurrent: clampInt(source.maxConcurrent, 1, 12, base.maxConcurrent),
+    defaultHarnessConcurrency: clampInt(
+      source.defaultHarnessConcurrency,
+      1,
+      8,
+      base.defaultHarnessConcurrency,
+    ),
+    harnessConcurrency: sanitizeHarnessConcurrency(source.harnessConcurrency),
     defaultTimeoutMs: clampInt(source.defaultTimeoutMs, 10_000, 3_600_000, base.defaultTimeoutMs),
     workspaceRoots: usable.length ? usable : fallback,
     locale: sanitizeLocale(source.locale),

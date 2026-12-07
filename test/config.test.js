@@ -405,6 +405,22 @@ test('完全访问只认布尔 true：配置里的字符串、数字都不能把
   } finally { done(); }
 });
 
+test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {
+  const { store, done } = freshStore();
+  try {
+    assert.equal(store.settings.defaultHarnessConcurrency, 1);
+    assert.deepEqual(store.settings.harnessConcurrency, {});
+
+    store.updateSettings({
+      defaultHarnessConcurrency: 3,
+      harnessConcurrency: { codex: 2, 'bad id': 2, claude: 99, zero: 0 },
+    });
+    assert.equal(store.settings.defaultHarnessConcurrency, 3);
+    // 带空格的 id、0 都丢掉；99 钳到上限 8。
+    assert.deepEqual(store.settings.harnessConcurrency, { codex: 2, claude: 8 });
+  } finally { done(); }
+});
+
 test('读盘时清掉的旧默认参数要写回磁盘，别留一条误导人的 --tools ""', () => {
   const { file, done } = freshStore();
   try {
