@@ -53,7 +53,32 @@ jobs:
         run: npm run check:secrets
 
       - name: 单元与集成测试
-        run: npm test
+        # 用 bash 而不是各平台默认 shell：下面要在失败时抓输出，PowerShell 与
+        # sh 的管道语义不同，两套写法迟早会漂。Windows runner 自带 Git Bash。
+        shell: bash
+        run: |
+          set +e
+          npm test 2>&1 | tee test.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            # 把失败摘要写进 job summary。原始日志要认证才能取，summary 不用——
+            # 没有这段，CI 红了只能看到一个「失败」，连是哪条用例都不知道。
+            {
+              echo '## 失败的用例'
+              echo '```'
+              grep -E '^not ok' test.log | head -40
+              echo '```'
+              echo '## 错误摘要'
+              echo '```'
+              grep -A8 '^not ok' test.log | head -200
+              echo '```'
+              echo '## 汇总'
+              echo '```'
+              grep -E '^# (tests|pass|fail|cancelled|skipped)' test.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$code"
         env:
           # 测试自己造样本，不读真实配置。把数据目录指到 runner 的临时目录，
           # 既避免污染工作区，也顺带证明测试不依赖开发机上的 ~/.icolink。
