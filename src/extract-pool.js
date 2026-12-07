@@ -177,6 +177,13 @@ export class ExtractPool {
   #dispatch(slot, job) {
     slot.job = job;
     this.#clearIdle(slot);
+    // 忙碌时必须 ref：unref 的 handle 不会让事件循环保持存活。主线程只有这条
+    // 抽取 promise 在等、又没有别的活动句柄时（一次性 CLI、`node --test` 的
+    // 子进程），Node 会判定「没有待办」直接退出，报
+    // `Promise resolution is still pending but the event loop has already resolved`，
+    // 任务被 cancelledByParent 取消。这不是测试环境特有的——同样会让一次
+    // 未完成的解析静默消失。
+    slot.worker.ref?.();
     if (job.signal) {
       job.onAbort = () => {
         if (slot.job !== job) return;
@@ -192,7 +199,10 @@ export class ExtractPool {
       // 超时只能靠终止线程：同步解析没有能让它自己停下的检查点。
       this.#retire(slot);
     }, job.timeoutMs);
-    job.timer.unref?.();
+    // 这里**故意不 unref**。任务的超时计时器是「还有期待」的唯一凭据：把它
+    // unref 掉，再加上空闲线程也是 unref 的，主线程就可能一个活动句柄都不剩，
+    // Node 直接退出——本该在 8 秒后报 timeout，结果进程先没了。只有空闲计时器
+    // （#idle 里那个）才该 unref，因为那才是「没事可做」。
 
     try {
       // 注意：没有第二个参数（transferList）。见文件头的说明。
@@ -252,6 +262,9 @@ export class ExtractPool {
     // 刚释放的槽位可能已经被 #pump 派了新任务：这时不能再挂空闲计时器，
     // 否则一个正在干活的线程会在 30 秒后被当成空闲线程杀掉。
     if (slot.dead || slot.job) return;
+    // 走完一单才放开事件循环：空闲线程不该拖住进程退出（一次性 CLI 会卡在
+    // 这里），但忙碌线程必须能被等到。与 #dispatch 的 ref 成对。
+    slot.worker.unref?.();
     this.#clearIdle(slot);
     if (this.#closed) {
       this.#retire(slot);

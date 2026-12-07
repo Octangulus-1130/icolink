@@ -104,7 +104,11 @@ class FakeWorker {
     this.script?.(this, message);
   }
 
+  // 与真 Worker 保持接口对称：池会在派活时 ref、空闲时 unref。替身没有真实
+  // 句柄，两个方法都是空的——但必须存在，否则 ref 那一侧的行为在测试里根本没走。
   unref() {}
+
+  ref() {}
 
   terminate() {
     this.terminated = true;
