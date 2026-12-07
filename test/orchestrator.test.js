@@ -1733,3 +1733,81 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
 
   assert.throws(() => orchestrator.resumePlanOf('run_nonexistent'), /找不到这次运行/);
 });
+
+test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血缘', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-e2e-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      prompts.push(prompt);
+      return okStep(harness);
+    },
+  });
+
+  const parent = store.createRun({
+    prompt: '把登录功能做完', mode: 'lead', harnessIds: ['a'], cwd: roots[0],
+  });
+  store.updateRun(parent.id, {
+    graph: {
+      tasks: [
+        {
+          id: 't1', title: '读需求', description: '读需求并整理约束', status: 'COMPLETED',
+          assignedHarness: 'a', artifacts: ['docs/req.md'], outputDigest: '需求已梳理',
+        },
+        {
+          id: 't2', title: '写实现', description: '实现登录接口', status: 'FAILED',
+          assignedHarness: 'a', dependencies: ['t1'], error: '执行超时',
+        },
+      ],
+    },
+  });
+  store.finishRun(parent.id, 'FAILED', '有任务没完成');
+
+  const child = await orchestrator.resumeRun(parent.id);
+  const done = await waitRun(store, child.id);
+  const snapshot = publicRun(done);
+
+  assert.equal(snapshot.mode, 'resume');
+  assert.equal(snapshot.parentRunId, parent.id);
+  assert.deepEqual(snapshot.resumedFrom.tasks.map((item) => item.id), ['t1']);
+  assert.deepEqual(snapshot.resumedFrom.artifacts, ['docs/req.md']);
+  assert.equal(done.state, 'COMPLETED');
+
+  assert.equal(prompts.length, 1, '只该执行未完成的那个任务');
+  assert.match(prompts[0], /实现登录接口/);
+  assert.match(prompts[0], /docs\/req\.md/, '要告诉执行者复用哪些文件');
+  assert.match(prompts[0], /不要重新创建/);
+  assert.match(prompts[0], /执行超时/, '上次失败原因要带过去');
+  assert.doesNotMatch(prompts[0], /读需求并整理约束/, '已完成任务不该被重新执行');
+
+  assert.deepEqual(snapshot.graph.tasks.map((item) => item.id), ['t2'], '新图只含要重跑的任务');
+
+  const parentAfter = store.get(parent.id);
+  assert.equal(parentAfter.state, 'FAILED', '父运行保持原状');
+  assert.equal(parentAfter.steps.length, 0, '父运行不能被写入新步骤');
+});
+
+test('P-302 没有可续跑的任务时明确拒绝', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-none-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const run = store.createRun({ prompt: '已完成的任务', mode: 'lead', harnessIds: ['a'], cwd: roots[0] });
+  store.updateRun(run.id, {
+    graph: { tasks: [{ id: 't1', status: 'COMPLETED', assignedHarness: 'a' }] },
+  });
+  store.finishRun(run.id, 'COMPLETED', '完成', 'ok');
+
+  await assert.rejects(() => orchestrator.resumeRun(run.id), /没有需要继续的部分/);
+});

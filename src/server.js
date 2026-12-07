@@ -694,6 +694,21 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
+    // 续跑（P-302）：只重跑没完成的任务，已完成成果以材料引用注入。
+    // 单独一条路由：它的语义是「从历史继续」，不是「再发一次指令」。
+    const resumeMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/.exec(pathname);
+    if (resumeMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const run = await core.orchestrator.resumeRun(resumeMatch[1], {
+        harnessIds: Array.isArray(body?.harnessIds)
+          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+          : [],
+        note: typeof body?.note === 'string' ? body.note : '',
+      });
+      sendJson(res, 201, { run: publicRun(run) });
+      return;
+    }
+
     // 人工接管（O-206）：对失败任务另起一次单任务运行。
     // 放在 runMatch 之前：它的路径多一段，用同一个正则硬套会把 taskId 吞掉。
     const retryMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/.exec(pathname);

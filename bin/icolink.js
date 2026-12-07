@@ -11,7 +11,7 @@ import { startMcpServer } from '../src/mcp.js';
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds']);
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note']);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -23,6 +23,7 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--cwd .] [--rounds 4] [--timeout 600]
                         [--no-synthesize]
                         [--plan-fallback stop|broadcast]
+  icolink resume <runId> [--with 甲,乙] [--note "补充说明"]  从历史运行继续未完成的任务
   icolink budget <runId> --grant [--seconds 600]  预算用尽挂起时授权继续
                         [--deny]                  或直接停止
   icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
@@ -144,6 +145,40 @@ async function commandList(argv) {
  * 命令行没有交互式提示：运行挂起后，用户是在另一个终端里看到它停住的。
  * 所以做成一个显式的子命令，而不是让 `run` 在后面等输入。
  */
+/**
+ * 从历史运行继续未完成的任务。
+ *
+ * 先打印「复用几个、重跑几个」再开跑：续跑最容易让人误以为「什么都没重做」，
+ * 把范围说清楚，用户才知道这次会花多少。
+ */
+async function commandResume(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const runId = rest[0];
+  if (!runId) {
+    console.error('缺少运行 id。示例：icolink resume run_xxx');
+    process.exitCode = 1;
+    return;
+  }
+  const core = createCore();
+  try {
+    const plan = core.orchestrator.resumePlanOf(runId);
+    if (!plan.ok) {
+      console.error(`不能续跑：${plan.summary}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(plan.summary);
+    const run = await core.orchestrator.resumeRun(runId, {
+      harnessIds: flags.with ? String(flags.with).split(',').map((id) => id.trim()).filter(Boolean) : [],
+      note: flags.note ? String(flags.note) : '',
+    });
+    console.log(`已提交续跑：${run.id}（原运行 ${runId}）`);
+  } catch (error) {
+    console.error(String(error?.message || error));
+    process.exitCode = 1;
+  }
+}
+
 async function commandBudget(argv) {
   const { flags, rest } = parseArgs(argv);
   const runId = rest[0];
@@ -252,6 +287,7 @@ async function main() {
   if (command === 'app') return commandApp(argv);
   if (command === 'list') return commandList(argv);
   if (command === 'run') return commandRun(argv);
+  if (command === 'resume') return commandResume(argv);
   if (command === 'budget') return commandBudget(argv);
   if (command === 'mcp') return startMcpServer({ core: createCore() });
   console.log(HELP);
