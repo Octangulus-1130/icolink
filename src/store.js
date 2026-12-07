@@ -870,8 +870,8 @@ function sanitizeTaskGraph(raw) {
   const list = (value, maxItems, maxLength) => (Array.isArray(value)
     ? value.filter((item) => typeof item === 'string').slice(0, maxItems).map((item) => item.slice(0, maxLength))
     : []);
-  // 体积纪律：这个快照会随每次 `updateStep` 进入 `publicRun`，而 `publicRun`
-  // 又会被 SSE 推给界面、被 /api/state 带进 40 条历史记录。32 个任务 × 12 个
+  // 体积纪律：这个快照会随每次 `updateStep` 进入 `publicRun`，由 SSE 推给界面。
+  // 32 个任务 × 12 个
   // 产物路径能让单次事件涨到百 KB 量级，推送会明显变卡。任务图是索引，
   // 不是内容仓库：保留前 16 个任务、每个任务 6 个产物，够解释「怎么拆的」。
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
@@ -890,6 +890,9 @@ function sanitizeTaskGraph(raw) {
         ok: task.status === 'COMPLETED',
         error: text(task.error, 200),
         artifacts: list(task.artifacts, 6, 200),
+        // 与别人共享的文件（O-212）：不加这一项，`classifyArtifacts` 的结果
+        // 只写不读，用户事后完全看不到「这个文件可能是别人写的」。
+        sharedArtifacts: list(task.artifactsShared?.map?.((item) => item.path) || [], 6, 200),
         reviews: Array.isArray(task.reviews)
           ? task.reviews.slice(0, 8).map((item) => ({
             revision: clampInt(item?.revision, 0, 32, 0),
@@ -927,7 +930,10 @@ function sanitizeQuality(raw) {
     // 模型评分只作附加信息，缺了就留 null——不补 0，那会被读成「评分为零」。
     modelReview: raw.modelReview && typeof raw.modelReview === 'object'
       ? {
-        score: Number.isFinite(Number(raw.modelReview.score)) ? Number(raw.modelReview.score) : null,
+        // null 必须原样保留：Number(null) === 0，会把「没评分」显示成「评分为零」。
+        score: raw.modelReview.score == null
+          ? null
+          : (Number.isFinite(Number(raw.modelReview.score)) ? Number(raw.modelReview.score) : null),
         verdict: typeof raw.modelReview.verdict === 'string' ? raw.modelReview.verdict.slice(0, 20) : '',
       }
       : null,

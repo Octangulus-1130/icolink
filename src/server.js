@@ -659,6 +659,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         synthesize: body.synthesize,
         synthesizerId: body.synthesizerId,
         timeoutMs: body.timeoutMs,
+        // 主管两次规划失败后的处置：默认 stop，只有显式传 broadcast 才退回旧行为。
+        // 不转发它，`orchestrator` 里那条广播分支就成了没有入口的死代码。
+        planFallback: body.planFallback,
         // 本次协作用哪几个模型：{ harnessId: modelId }。优先级高于配置里的
         // override.model，只影响这一次运行，不改用户已保存的设置。
         models: body.models,

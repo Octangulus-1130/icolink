@@ -2192,7 +2192,9 @@ function openSettings() {
       ? String(Math.round(Number(value) / scale))
       : '';
   };
-  fill(ui.setBudgetDuration, limits.maxDurationMs, 60_000);
+  // 用秒而不是分钟：10–29 秒的上限按分钟取整会变成 0，保存时又被当作「不限」，
+  // 一个用户设过的限制就这么静默消失了。
+  fill(ui.setBudgetDuration, limits.maxDurationMs, 1000);
   fill(ui.setBudgetRounds, limits.maxRounds);
   fill(ui.setBudgetAgents, limits.maxAgents);
   fill(ui.setBudgetOutput, limits.maxOutputChars, 1000);
@@ -2244,8 +2246,12 @@ async function saveSettings() {
       policy: ['stop', 'ask', 'degrade'].includes(ui.setBudgetPolicy.value)
         ? ui.setBudgetPolicy.value
         : 'stop',
+      // 先把没在界面上展示的项（maxTokens / maxCostUsd）原样带上，
+      // 再覆盖用户改过的五项。`updateSettings` 是整对象替换，只发五项会把
+      // 通过 API 或配置文件设过的 token/费用上限一起清成「不限」。
       limits: {
-        maxDurationMs: optionalInt(ui.setBudgetDuration.value, 60_000),
+        ...(state.settings?.budget?.limits || {}),
+        maxDurationMs: optionalInt(ui.setBudgetDuration.value, 1000),
         maxRounds: optionalInt(ui.setBudgetRounds.value),
         maxAgents: optionalInt(ui.setBudgetAgents.value),
         maxOutputChars: optionalInt(ui.setBudgetOutput.value, 1000),

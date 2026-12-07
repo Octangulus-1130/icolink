@@ -144,3 +144,11 @@ test('O-211 预算极紧时截断也要说明，不能悄悄少给内容', () =>
   assert.match(text, /预算|未展开|省略/);
   assert.ok(stats.actions.length > 0);
 });
+
+test('O-211 摘要长度是硬上限，长引用路径也不能突破', () => {
+  const text = `${'开头'.repeat(400)}${'结尾'.repeat(400)}`;
+  const ref = `.icolink/board/run_abc123/${'很长的路径段/'.repeat(40)}out.md`;
+  const result = summarizeText(text, { limit: 240, head: 160, ref });
+  assert.ok(result.text.length <= 240, `实际 ${result.text.length} 字，超出 240`);
+  assert.match(result.text, /省略 \d+ 字/);
+});

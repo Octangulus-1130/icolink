@@ -92,23 +92,39 @@ export function summarizeText(text, {
   if (value.length <= limit) {
     return { text: value, action: null, from: value.length, to: value.length };
   }
-  const pointer = ref ? `原文见 ${ref}` : '原文仍在本次运行记录里';
   const where = reason ? `（${reason}）` : '';
-  // 标记本身也要占字。先给它留一段固定余量再算首尾，否则「limit 1200」
-  // 加上标记会变成 1240，超出的部分会被末尾的硬上限吃掉——连标记一起。
-  const reserve = 80;
-  const keep = Math.max(2, Math.min(value.length - 1, limit - reserve));
-  const keepHead = Math.max(1, Math.min(head, Math.floor(keep * 0.7)));
-  const keepTail = Math.max(0, keep - keepHead);
-  const omitted = value.length - keepHead - keepTail;
-  const marker = `\n…（中间省略 ${omitted} 字，${pointer}${where}）…\n`;
-  let merged = `${value.slice(0, keepHead)}${marker}${keepTail ? value.slice(-keepTail) : ''}`;
-  if (merged.length > limit) {
-    // 标记比预留更长（引用路径很长时会发生），再砍一点结尾保证不越界。
-    const over = merged.length - limit;
-    const tailLen = Math.max(0, keepTail - over);
-    merged = `${value.slice(0, keepHead)}${marker}${tailLen ? value.slice(-tailLen) : ''}`;
+  // 引用路径也可能很长。不先压它，标记本身就能吃掉整个限额：实测一个 350 字
+  // 的路径配上 limit=240，摘要反而变成 487 字——「压缩」成了放大。
+  const overhead = 48 + where.length;
+  const refBudget = Math.max(0, limit - overhead - 20);
+  const safeRef = ref && ref.length > refBudget
+    ? `${ref.slice(0, Math.max(0, refBudget - 1))}…`
+    : ref;
+  const pointer = safeRef ? `原文见 ${safeRef}` : '原文仍在本次运行记录里';
+
+  let keep = Math.max(2, limit - overhead - pointer.length);
+  let keepHead = Math.max(1, Math.min(head, Math.floor(keep * 0.7)));
+  let keepTail = Math.max(0, keep - keepHead);
+
+  const build = () => {
+    const omitted = value.length - keepHead - keepTail;
+    const marker = `\n…（中间省略 ${omitted} 字，${pointer}${where}）…\n`;
+    const tail = keepTail ? value.slice(-keepTail) : '';
+    return `${value.slice(0, keepHead)}${marker}${tail}`;
+  };
+
+  let merged = build();
+  // 先砍结尾（结论通常在结尾，尽量留住），不够再砍开头。最多几轮，标记长度
+  // 只会随数字位变化，不会无限循环。
+  while (merged.length > limit && keepTail > 0) {
+    keepTail = Math.max(0, keepTail - 8);
+    merged = build();
   }
+  while (merged.length > limit && keepHead > 1) {
+    keepHead = Math.max(1, keepHead - 8);
+    merged = build();
+  }
+
   return {
     text: merged,
     action: CONTEXT_ACTIONS.SUMMARY,

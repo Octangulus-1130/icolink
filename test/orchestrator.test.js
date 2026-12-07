@@ -1289,6 +1289,8 @@ test('O-202 整体任务只给有界摘要，不再把完整指令复制给每�
 
   // 短指令原样返回：为几十个字去做摘要只会引入歧义。
   assert.equal(globalBrief('修一个 bug'), '修一个 bug');
+  // limit 是硬上限，不是「大概」：约束行的 `- ` 与标题都要算进去。
+  assert.ok(globalBrief('短'.repeat(3000), { limit: 100 }).length <= 100);
 });
 
 test('O-201 任务图与质量报告写进运行记录，跑完还能还原', async (t) => {
@@ -1381,5 +1383,120 @@ test('O-209 人工可以把提交的条目标成已验证或有争议', async (t
   assert.throws(
     () => orchestrator.reviewKnowledge('run_nonexistent', { id: 'knowledge-001', action: 'verify' }),
     /没有知识记录/,
+  );
+});
+
+test('O-207 复核耗尽：任务图 FAILED，run 不能再报成完成', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-revexh-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('r', '审')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [{
+              id: 't1',
+              description: '实现登录',
+              assignedHarness: 'a',
+              reviewer: 'r',
+              reviewPolicy: { maxRevisions: 1 },
+            }],
+          }),
+        };
+      }
+      if (harness.id === 'r') {
+        return {
+          ...okStep(harness),
+          output: '{"status":"REQUEST_CHANGES","issues":[{"severity":"high","description":"没有处理失败分支"}]}',
+        };
+      }
+      return { ...okStep(harness), output: '还是没改好' };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'r'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const snapshot = publicRun(done);
+
+  assert.equal(snapshot.graph.tasks[0].needsHuman, true);
+  assert.equal(snapshot.graph.ok, false);
+  assert.equal(snapshot.state, 'FAILED', '任务图里已经失败，run 不能报 completed');
+  assert.equal(snapshot.outcome, null, '没过审的运行不能算 ok');
+});
+
+test('O-207 只有主管加一个 worker 时，点名复核也不会静默跳过', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-review1-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [{
+              id: 't1', description: '做点事', assignedHarness: 'a', reviewer: 'a',
+            }],
+          }),
+        };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const task = publicRun(done).graph.tasks[0];
+  assert.equal(task.reviews.length, 1, '点了名就必须留下审查记录');
+  assert.equal(task.reviews[0].status, 'UNREVIEWED', '没人可换时记未审查，不冒充通过');
+});
+
+test('O-209 有争议的条目不能直接标成已确认', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knc-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => (harness.id === 'a'
+      ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
+      : okStep(harness)),
+  });
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  await waitRun(store, started.id);
+
+  const id = orchestrator.knowledgeOf(started.id).entries[0].id;
+  orchestrator.reviewKnowledge(started.id, { id, action: 'dispute' });
+  assert.throws(
+    () => orchestrator.reviewKnowledge(started.id, { id, action: 'confirm' }),
+    /还有争议/,
+    '不能造出「有争议 + 已确认」的自相矛盾状态',
   );
 });

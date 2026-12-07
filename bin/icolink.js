@@ -11,7 +11,7 @@ import { startMcpServer } from '../src/mcp.js';
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout']);
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback']);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -22,6 +22,7 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--mode broadcast|roundtable|relay|lead]
                         [--cwd .] [--rounds 4] [--timeout 600]
                         [--no-synthesize]
+                        [--plan-fallback stop|broadcast]
   icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
 
 选项
@@ -159,6 +160,9 @@ async function commandRun(argv) {
     rounds: flags.rounds,
     synthesize: flags['no-synthesize'] ? false : true,
     timeoutMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined,
+    // 规划失败后是否退回广播。默认 stop：编程任务里广播可能让多个 Agent
+    // 并发改同一批文件，要不要退化由用户显式决定。
+    planFallback: flags['plan-fallback'] === 'broadcast' ? 'broadcast' : 'stop',
   });
 
   console.log(`  运行 ${run.id} · ${run.mode} · ${run.harnessIds.join(', ')}`);

@@ -234,6 +234,8 @@ export class TaskGraph {
         needsHuman: Boolean(task.needsHuman),
         error: task.error,
         artifacts: [...task.artifacts],
+        // 与别人共享的文件：可能不是它写的，界面上不能当独占成果展示。
+        artifactsShared: (task.artifactsShared || []).map((item) => ({ ...item })),
         // 审查历史只留「第几版、结论是什么」。完整意见太长，且重复内容多；
         // 要追到底可以去看那一步的 review step。
         reviews: (task.reviews || []).map((item) => ({

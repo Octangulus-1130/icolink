@@ -300,12 +300,26 @@ export function globalBrief(prompt, { limit = 900 } = {}) {
     budget -= line.length + 1;
     if (budget <= 0) break;
   }
-  return [
+  const note = `（完整指令共 ${text.length} 字，其余部分不再重复发送；需要原文时问主管。）`;
+  const compose = () => [
     head,
     ...(picked.length ? ['', '必须遵守的约束：', ...picked.map((line) => `- ${line}`)] : []),
     '',
-    `（完整指令共 ${text.length} 字，其余部分不再重复发送；需要原文时问主管。）`,
+    note,
   ].join('\n').trim();
+
+  // `limit` 必须是硬上限，不是「大概这么多」。约束行的 `- ` 与段落标题也要
+  // 算进去；先按序丢约束，实在放不下再缩开头。
+  let out = compose();
+  while (out.length > limit && picked.length) {
+    picked.pop();
+    out = compose();
+  }
+  if (out.length > limit) {
+    const room = Math.max(0, limit - note.length - 1);
+    out = `${head.slice(0, room).trimEnd()}\n${note}`.slice(0, limit);
+  }
+  return out;
 }
 
 /**
@@ -725,6 +739,9 @@ export class Orchestrator {
     // 并发归因的认领表（O-212）：runId → (文件 → 任务 id)。第一个看到文件的人
     // 算独占，后来者标 shared。它做不到绝对准确，但能避免「别人写的算我头上」。
     this.fileClaims = new Map();
+    // 任务图的最终判定（O-207）：run.steps 只看得到「执行成功」，看不到
+    // 「复核没过」。这份结论单独记，收尾判定时才不会把未过审的运行报成完成。
+    this.graphOutcomes = new Map();
   }
 
   /**
@@ -1118,6 +1135,10 @@ export class Orchestrator {
       const bad = (state) => state === STATES.FAILED
         || state === STATES.TIMED_OUT
         || state === STATES.CANCELLED;
+      // 任务图的结论与 step 状态是两件事：执行成功、但复核两次都没过时，
+      // step 仍是 COMPLETED，图里那个任务是 FAILED。只看 step 会把这种运行
+      // 报成「完成 / ok」，用户拿到一份没过审的成果还以为它是好的。
+      const graphOutcome = this.graphOutcomes.get(runId) || null;
       let final = STATES.COMPLETED;
       let outcome = OUTCOMES.OK;
       if (run.cancelled) {
@@ -1133,6 +1154,15 @@ export class Orchestrator {
       } else if (states.some(bad)) {
         outcome = OUTCOMES.PARTIAL;
       }
+      if (final === STATES.COMPLETED && graphOutcome && graphOutcome.ok === false) {
+        if (graphOutcome.allFailed) {
+          // 图里没有一个任务拿到可用成果（全失败 / 全被阻断），这次就是失败。
+          final = STATES.FAILED;
+          outcome = null;
+        } else {
+          outcome = OUTCOMES.PARTIAL;
+        }
+      }
       this.store.finishRun(runId, final, run.note || '', outcome);
     } finally {
       // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
@@ -1147,6 +1177,7 @@ export class Orchestrator {
       this.budgets.delete(runId);
       this.runSems.delete(runId);
       this.fileClaims.delete(runId);
+      this.graphOutcomes.delete(runId);
       const waiter = this.budgetWaiters.get(runId);
       if (waiter) {
         this.budgetWaiters.delete(runId);
@@ -1492,7 +1523,11 @@ export class Orchestrator {
       this.store.updateRun(runId, { note: '汇总已取消' });
     } else if (last.state !== STATES.COMPLETED) {
       const tried = failures > 1 ? `（试了 ${failures} 个 Harness）` : '';
-      this.store.updateRun(runId, { note: `汇总失败：${last.error || '没有输出'}${tried}` });
+      // 追加而不是覆盖：这条运行可能同时留下了「有任务没过复核」或「预算用尽」，
+      // 直接盖掉会让用户只看到最后一个原因。
+      const prior = this.store.get(runId)?.note || '';
+      const extra = `汇总失败：${last.error || '没有输出'}${tried}`;
+      this.store.updateRun(runId, { note: prior ? `${prior}；${extra}` : extra });
     }
     return last;
   }
@@ -1745,6 +1780,13 @@ export class Orchestrator {
       graph: { ...snapshot, tasks, ok: Boolean(outcome?.ok) },
       quality,
     });
+    this.graphOutcomes.set(runId, {
+      ok: Boolean(outcome?.ok),
+      // 「全失败」= 没有一个任务留下可用成果。只有这种情况才把运行判成 FAILED，
+      // 一部分成功时是 partial——这和 step 层的口径一致。
+      allFailed: tasks.length > 0
+        && tasks.every((task) => task.status === 'FAILED' || task.status === 'BLOCKED'),
+    });
 
     const needsHuman = tasks.filter((task) => task.needsHuman);
     if (needsHuman.length) {
@@ -1809,7 +1851,14 @@ export class Orchestrator {
     const who = 'user';
     if (action === 'verify') return space.verify(id, { verdict: VERIFICATION.VERIFIED, by: who });
     if (action === 'dispute') return space.verify(id, { verdict: VERIFICATION.DISPUTED, by: who });
-    if (action === 'confirm') return space.update(id, { stage: STAGE.CONFIRMED });
+    if (action === 'confirm') {
+      // 有争议的条目先解决争议再确认：让它同时是「有争议」和「已确认」，
+      // 下游会看到一句自相矛盾的话，而且 counts.confirmed 会把它算进去。
+      if (space.get(id).verification === VERIFICATION.DISPUTED) {
+        throw new HttpError(409, '这条还有争议，先确认或撤销争议再标为已确认', 'knowledge_disputed');
+      }
+      return space.update(id, { stage: STAGE.CONFIRMED });
+    }
     if (action === 'draft') return space.update(id, { stage: STAGE.DRAFT });
     if (action === 'edit') {
       const next = space.update(id, { content });
@@ -1933,7 +1982,10 @@ export class Orchestrator {
        *
        * 另外只在「有第二个人」时才有意义：自己审自己不是复核。
        */
-      review: workers.length < 2 ? null : async (task, {
+      // 只要有点名复核的任务就装上 review。以前要求「至少两个 worker」，
+      // 结果是「主管 + 1 人」时任务写了 reviewer 也完全没审，而且没有任何记录——
+      // 正是这次要消除的静默跳过。挑不出独立的人时由 executor 记 UNREVIEWED。
+      review: async (task, {
         executorId, revision, previousReview, output, artifacts,
       }) => {
         if (!task.reviewer) return null;
@@ -2013,7 +2065,9 @@ export class Orchestrator {
           throw wrapped;
         }
 
-        collected.push(step);
+        // 带上 taskId：汇总前要按任务过滤掉「复核没过」的产出。
+        // 不这样做，一份被复核两次拒绝的东西照样会进最终答案。
+        collected.push({ ...step, taskId: task.id });
         const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
         task.artifacts = tracked.artifacts;
         // 归因：同一文件被别的任务先认领时标成 shared，不当作本任务的独占成果。
@@ -2055,32 +2109,32 @@ export class Orchestrator {
       },
     });
 
-    // O-208：规则校验的结论留在 run 上。注意它只作辅助信息——不参与
-    // outcome 判定，也不会因此把整次运行判成失败。
-    const qualityNote = outcome.quality && outcome.quality.verdict !== 'ok'
-      ? `质量校验：${outcome.quality.summary}（${outcome.quality.reasons[0] || ''}）`
-      : '';
-    if (qualityNote) this.store.updateRun(runId, { note: qualityNote });
-
-    if (!outcome.ok && outcome.progress.completed === 0 && collected.length === 0) {
-      // 一个都没跑成：多半是每个任务都卡在同一个原因上（执行者不存在、CLI 全挂）。
-      // 这时候汇总没有素材，硬调一次只会产出「未能完成」的空话。
-      return;
-    }
-    // 任务图与质量报告落进运行记录（O-201/O-208）：跑完之后用户要能还原
-    // 「本来打算怎么拆、派给了谁、哪一步没过」。只在内存里的话，进程一退
-    // 就只剩一段汇总文字。
+    // 任务图与质量报告先落盘，**再**判断要不要早退（O-201/O-208）。
+    // 顺序很要紧：一个任务都没跑成时（多半是每个任务都卡在同一个原因上，
+    // 比如没有满足要求的执行者），任务图里恰好存着「为什么没跑」——把它放在
+    // 早退之后，最需要排查的那次运行反而什么都留不下。
     this.#persistGraph(runId, outcome);
 
+    if (!outcome.ok && outcome.progress.completed === 0 && collected.length === 0) {
+      // 一个都没跑成：汇总没有素材，硬调一次只会产出「未能完成」的空话。
+      return;
+    }
+
     if (synthesize) {
+      // 复核没过、等人工确认的任务，产出不能进最终答案：它已经被独立复核
+      // 明确判为「还需要改」，混进汇总等于把问题原样交回给用户。
+      const pendingIds = new Set((outcome.graph?.snapshot?.().tasks || [])
+        .filter((task) => task.needsHuman)
+        .map((task) => task.id));
+      const usable = collected.filter((step) => !pendingIds.has(step.taskId));
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟
       // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
-      const spoken = new Set(collected
+      const spoken = new Set(usable
         .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
         .map((item) => item.harnessId));
       if (plan.state === STATES.COMPLETED && String(plan.output || '').trim()) spoken.add(lead.id);
-      await this.#runSynthesis(runId, lead, collected, prompt, harnesses, spoken);
+      await this.#runSynthesis(runId, lead, usable, prompt, harnesses, spoken);
     }
   }
 }
