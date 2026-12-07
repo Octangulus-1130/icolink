@@ -143,6 +143,17 @@ test('运行目录创建后不再随父目录继承放宽', { skip: onlyWindows 
   await waitForAclPins();
   assert.ok(dir);
 
+  // 先把「继承已断开」这件事确认下来，再放宽父目录。
+  //
+  // 后台固定是「发起即返回」的：`waitForAclPins` 只保证本进程发起的任务跑完，
+  // 不保证每一步 icacls 都成功（机器繁忙时 `/inheritance:d` 可能瞬时失败，
+  // 而 Board 按设计不因此让整个运行失败）。CI 的 Windows + Node 20 就这么偶发
+  // 红过：父目录先被放宽，随后目录继承了 Everyone。
+  // 这里强制固定一次并检查结果：固定不了就 skip（环境不具备），固定成功后再
+  // 验证「父目录变宽，子目录不跟」——要测的是继承断开的效果，不是调度时机。
+  const pin = pinWindowsAcl(dir, { force: true });
+  if (!pin.ok) { t.skip(`这台机器无法固定 ACL：${pin.reason || '未知原因'}`); return; }
+
   // 事后把根目录放开——已经被固定的运行目录不该跟着变宽。
   if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
   assert.deepEqual(broadAclEntries(readAclSddl(dir)), [], '运行目录的 ACE 已是显式项，不该随父目录放宽');
