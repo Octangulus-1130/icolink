@@ -21,7 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, Semaphore, collabBrief, globalBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates } from '../src/orchestrator.js';
+import { Orchestrator, Semaphore, collabBrief, globalBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates, writeGuardHint } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 
 test('单人运行不注入协作上下文', () => {
@@ -1499,4 +1499,160 @@ test('O-209 有争议的条目不能直接标成已确认', async (t) => {
     /还有争议/,
     '不能造出「有争议 + 已确认」的自相矛盾状态',
   );
+});
+
+test('O-212 汇总提示词带来源编号，结论可以追溯到任务', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-src-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  let synthPromptSeen = '';
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '实现登录', assignedHarness: 'a' },
+              { id: 't2', description: '补测试', assignedHarness: 'b', dependencies: ['t1'] },
+            ],
+          }),
+        };
+      }
+      if (harness.id === 'lead' && prompt.includes('汇总者')) {
+        synthPromptSeen = prompt;
+        return { ...okStep(harness), output: '结论：登录已就绪 [t1]' };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: true,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const snapshot = publicRun(done);
+
+  assert.match(synthPromptSeen, /\[t1\] 甲/, '汇总者要看到任务编号');
+  assert.match(synthPromptSeen, /来源索引/);
+  assert.match(synthPromptSeen, /标注来源编号/);
+  assert.deepEqual(snapshot.sources.map((item) => item.id).sort(), ['t1', 't2']);
+  const t1 = snapshot.sources.find((item) => item.id === 't1');
+  assert.equal(t1.harnessId, 'a');
+});
+
+test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-rt-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: {
+      settings: {
+        maxConcurrent: 2,
+        defaultTimeoutMs: 60_000,
+        workspaceRoots: roots,
+        context: { inputChars: 1000 },
+      },
+      findHarness: (id) => harnesses.find((item) => item.id === id) || null,
+      runtimeSecrets: () => ({}),
+    },
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      // 第一轮给一份远超预算的产出，第二轮必须看到压缩后的版本。
+      return { ...okStep(harness), output: `开头结论：可用。\n${'中间论述'.repeat(600)}\n结尾风险：需要灰度。` };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['a', 'b'],
+    mode: 'roundtable',
+    rounds: 2,
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+
+  const second = prompts.filter((item) => item.prompt.includes('这是第 2 轮讨论'));
+  assert.equal(second.length, 2, '两个人各收到一份第二轮提示');
+  for (const item of second) {
+    assert.match(item.prompt, /中间省略 \d+ 字/, '上一轮的长发言要被摘要');
+    assert.match(item.prompt, /开头结论/);
+    assert.match(item.prompt, /结尾风险/, '结尾结论不能被砍掉');
+  }
+  const withContext = publicRun(done).steps.filter((step) => step.context);
+  assert.ok(withContext.length >= 2, '压缩行为要记在步骤上');
+});
+
+test('O-206 人工接管：以失败任务另起一次单任务运行，并带上人工说明', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-retry-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const prompts = [];
+  let phase = 'fail';
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({ tasks: [{ id: 't1', description: '实现登录', assignedHarness: 'a' }] }),
+        };
+      }
+      if (phase === 'fail') return { ...okStep(harness), state: 'FAILED', output: '', error: '缺少依赖' };
+      return { ...okStep(harness), output: '补好依赖后登录可用' };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const failed = await waitRun(store, started.id);
+  assert.equal(failed.graph.tasks[0].status, 'FAILED');
+
+  phase = 'ok';
+  const retryRun = await orchestrator.retryTask(started.id, 't1', { note: '先用本地内存实现，不要装新库' });
+  const done = await waitRun(store, retryRun.id);
+
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.harnessIds.length, 1, '接管只跑这一个任务，不拖上主管');
+  const prompt = prompts.at(-1).prompt;
+  assert.match(prompt, /人工接管重跑/);
+  assert.match(prompt, /实现登录/);
+  assert.match(prompt, /先用本地内存实现/);
+  assert.match(prompt, /不要重复创建同名文件/);
+
+  await assert.rejects(
+    () => orchestrator.retryTask(done.id, 't1', {}),
+    /找不到这个任务|没有失败/,
+    '成功之后不能再「接管」',
+  );
+});
+
+test('O-206 重试提示列出已产出文件，减少重复创建', () => {
+  const hint = writeGuardHint(['src/a.js', '.icolink/out/report.md', 'src/a.js', '']);
+  assert.match(hint, /上一轮已经写过的文件/);
+  assert.match(hint, /src\/a\.js/);
+  assert.equal(hint.split('src/a.js').length - 1, 1, '重复路径只列一次');
+  assert.match(hint, /不要重新创建同名文件/);
+  assert.equal(writeGuardHint([]), '');
+  assert.equal(writeGuardHint(null), '');
 });

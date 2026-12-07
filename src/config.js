@@ -8,6 +8,7 @@ import {
   readJsonFile,
 } from './util.js';
 import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
+import { describeSelfCheck, runSelfCheck } from './harness-check.js';
 import {
   CapabilityCache,
   buildProfile,
@@ -761,6 +762,10 @@ export class ConfigStore {
         source: profile.source,
         at: profile.at || '',
         stale: profileIsStale(profile, inspected.version),
+        // 运行时自检（O-204）：与「帮助里有没有这个参数」分开显示。
+        // 没有记录就是 null，界面不该画成「已验证」。
+        runtime: profile.runtime || null,
+        runtimeNote: profile.runtime ? describeSelfCheck(profile.runtime) : '',
       },
     };
   }
@@ -827,6 +832,38 @@ export class ConfigStore {
    *
    * 返回 null 表示没有这个 Harness（调用方转 404）。
    */
+  /**
+   * 跑一次运行时自检（O-204）。
+   *
+   * `execute` 由调用方注入（HTTP 层传 orchestrator 的执行器）：config 不负责
+   * 起子进程，它只管把结果写进画像。自检发的是最小指令，但它仍然是一次真实
+   * 的模型调用——会花时间、可能计费，所以只能由用户显式触发。
+   */
+  async selfCheckHarness(id, { execute, cwd = '', timeoutMs = 60_000 } = {}) {
+    const harness = (await this.listHarnessesAsync()).find((item) => item.id === id);
+    if (!harness) return null;
+    const stored = this.capabilityCache.get(id);
+    const profile = stored || buildProfile({
+      harnessId: id,
+      declared: declaredFromPreset(harness),
+      version: harness.version,
+    });
+    const runtime = await runSelfCheck({
+      harness,
+      profile,
+      execute,
+      cwd,
+      timeoutMs,
+    });
+    // 只合并 runtime，不覆盖能力条目：自检不重新读 help，没有资格改 args 结论。
+    const saved = this.capabilityCache.set(id, { ...profile, runtime });
+    return {
+      runtime,
+      note: describeSelfCheck(runtime),
+      capabilities: saved || { ...profile, runtime },
+    };
+  }
+
   async probeHarnessCapabilities(id, { refresh = false } = {}) {
     const harness = (await this.listHarnessesAsync()).find((item) => item.id === id);
     if (!harness) return null;

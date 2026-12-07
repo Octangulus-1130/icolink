@@ -2006,3 +2006,15 @@ body.is-maximized #win-max .ico-restore { display: block; }
 
 .btn.is-danger { color: var(--err); }
 .btn.is-danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
+
+/* 质量面板（O-208）：按条列出规则检查的原因。行距比正文略松，
+   因为这里读的是「哪里有问题」，逐条对齐比紧凑更重要。 */
+.quality-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--content-2);
+}

@@ -53,8 +53,10 @@ function relayPrompt(task, previousName, previous) {
  * 一个并不存在的第三人。实机上两位参与者的圆桌双方都说「第三位还没输出」，
  * 一半是名单措辞的问题，另一半就是这里。
  */
-export function roundtablePrompt(task, round, others, silent = []) {
-  const digests = others
+export function roundtablePrompt(task, round, others, silent = [], digest = '') {
+  // `digest` 由调用方按上下文预算组装好（O-211）：去重、摘要、按 Harness 的
+  // 输入预算裁剪都在那边完成。没有传时才退回旧的「各截 3000 字拼起来」。
+  const digests = digest || others
     .map((item) => `【${item.name}】\n${tail(item.output, DIGEST_TAIL)}`)
     .join('\n\n');
   const silentNames = [...new Set((silent || []).filter(Boolean))];
@@ -187,25 +189,40 @@ function leadGraphPrompt(task, workers, fix = null) {
   return lines.join('\n');
 }
 
-function synthPrompt(task, results) {
+function synthPrompt(task, results, { sources = [] } = {}) {
   const blocks = [];
   let budget = SYNTH_TOTAL;
+  // 有任务 id 时把它放进小标题：汇总要能写出「这句来自 t1」，
+  // 否则最终答案是一段无法回溯的散文（O-212 第 4、5 条）。
+  const idOf = new Map((sources || []).map((item) => [item.harnessId, item.id]));
   for (const item of results) {
     const body = tail(item.output, Math.min(SYNTH_TAIL, budget));
     if (!body) continue;
     budget -= body.length;
-    blocks.push(`=== ${item.name} ===\n${body}`);
+    const tag = item.taskId || idOf.get(item.harnessId) || '';
+    blocks.push(`=== ${tag ? `[${tag}] ` : ''}${item.name} ===\n${body}`);
     if (budget <= 0) break;
   }
+  const sourceLines = (sources || [])
+    .filter((item) => item && item.id)
+    .slice(0, 16)
+    .map((item) => {
+      const files = (item.artifacts || []).slice(0, 3).join('、');
+      return `- ${item.id}：${item.name || item.harnessId || ''}${files ? `（产出：${files}）` : ''}`;
+    });
   return [
     '你是这次协作的汇总者。下面是多个 Agent 对同一任务给出的结果。',
     `任务：${task}`,
     '',
     blocks.join('\n\n'),
     '',
+    ...(sourceLines.length ? ['来源索引（引用时用方括号里的编号）：', ...sourceLines, ''] : []),
     '请把它们合并成一份可直接执行的最终答案：',
     '- 保留一致且正确的部分，去掉重复内容',
     '- 对互相矛盾的地方给出你的判断和理由',
+    ...(sourceLines.length
+      ? ['- 每条关键结论后用方括号标注来源编号，例如「登录接口已就绪 [t2]」；无法确定来源的不要编']
+      : []),
     '按「结论 / 方案 / 风险 / 下一步」四段输出，不要提及“代理 A”“Agent 1”这类编号。',
   ].join('\n');
 }
@@ -320,6 +337,25 @@ export function globalBrief(prompt, { limit = 900 } = {}) {
     out = `${head.slice(0, room).trimEnd()}\n${note}`.slice(0, limit);
   }
   return out;
+}
+
+/**
+ * 「重试时不要重复写文件」的提示（O-206 第 7 条）。
+ *
+ * 我们拦不住外部 CLI 的写操作——它想覆盖就覆盖。能做的是把「上一轮已经产出
+ * 了哪些文件」明确摆到它面前：多数重复写入来自「它不知道已经写过」，而不是
+ * 故意覆盖。这里只列路径，不贴内容：贴内容会挤占上下文，而文件本来就能读。
+ */
+export function writeGuardHint(artifacts) {
+  const files = [...new Set((Array.isArray(artifacts) ? artifacts : [])
+    .filter((item) => typeof item === 'string' && item.trim()))].slice(0, 8);
+  if (!files.length) return '';
+  return [
+    '',
+    '## 上一轮已经写过的文件',
+    ...files.map((file) => `- ${file}`),
+    '先读这些文件再决定改哪里，不要重新创建同名文件，也不要把它们清空重写。',
+  ].join('\n');
 }
 
 /**
@@ -908,6 +944,54 @@ export class Orchestrator {
     return this.store.get(run.id);
   }
 
+  /**
+   * 人工接管一个失败的任务（O-206 第 6 条）。
+   *
+   * 做法是**以这个任务的描述另起一次单任务运行**，而不是把原任务图续跑下去。
+   * 原因很实际：一次运行结束后任务图已经收尾，重新点亮它要同时改运行状态、
+   * 步骤归属与下游解阻，任何一处漏了都会得到「看着恢复了、其实状态是假的」。
+   * 这里宁可给一个边界清楚的能力：你来写补充说明，我按它重跑这一件事，
+   * 结果单独成一次运行，并注明它接的是哪一条。
+   *
+   * 返回新运行的快照。原任务不存在或没有失败时抛 404 / 409。
+   */
+  async retryTask(runId, taskId, { note = '', harnessId = '' } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const task = (run.graph?.tasks || []).find((item) => item.id === taskId);
+    if (!task) throw new HttpError(404, '找不到这个任务', 'task_missing');
+    const failed = task.status === 'FAILED' || task.status === 'CANCELLED' || task.needsHuman;
+    if (!failed) throw new HttpError(409, '这个任务没有失败，不需要接管', 'task_not_failed');
+
+    const wanted = String(harnessId || task.assignedHarness || '').trim();
+    const ids = wanted && this.config.findHarness(wanted) ? [wanted] : [...run.harnessIds].slice(0, 1);
+    if (!ids.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
+
+    const human = String(note || '').trim().slice(0, 2000);
+    const prompt = [
+      `这是对一次失败任务的人工接管重跑。原任务：${task.title || task.id}`,
+      '',
+      task.description || task.title || '',
+      human ? `\n人工补充说明（优先遵守）：\n${human}` : '',
+      '',
+      `背景：原运行 ${runId} 的 ${taskId} 没有完成${task.error ? `，原因是「${task.error}」` : ''}。`,
+      '请针对上述原因重新完成这件任务，不要扩大范围。',
+      '如果原任务已经产出过文件，先读再改，不要重复创建同名文件。',
+    ].filter(Boolean).join('\n');
+
+    return this.start({
+      prompt,
+      harnessIds: ids,
+      mode: 'broadcast',
+      cwd: run.cwd,
+      synthesize: false,
+      // 沿用原运行的权限档位：接管不是一次新的授权申请。
+      ...(run.permission?.mode === 'full'
+        ? { fullAccess: true, acknowledgeFullAccess: true }
+        : {}),
+    });
+  }
+
   cancel(runId) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -1450,7 +1534,7 @@ export class Orchestrator {
    * （限流、超时、工具全关的 CLI 都可能一个字不吐）。老版本只判断了前者，
    * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
    */
-  async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null) {
+  async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null, sources = []) {
     // 降级策略切掉了汇总时，这里必须真的不做（O-210 第 8 条）。放在入口而不是
     // 每个调用点：四个模式都会走到这里，漏一处就等于降级没生效。
     const budget = this.budgets.get(runId);
@@ -1489,7 +1573,7 @@ export class Orchestrator {
     let last = null;
     let failures = 0;
     for (const [index, author] of candidates.slice(0, MAX_SYNTH_ATTEMPTS).entries()) {
-      last = await this.#attemptSynthesis({ runId, author, usable, task, attempt: index + 1 });
+      last = await this.#attemptSynthesis({ runId, author, usable, task, attempt: index + 1, sources });
       // 用户点了停止就别再换人重试了，那不是故障。
       if (last?.state === STATES.CANCELLED) break;
       if (last?.state === STATES.COMPLETED) {
@@ -1533,7 +1617,7 @@ export class Orchestrator {
   }
 
   /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
-  async #attemptSynthesis({ runId, author, usable, task, attempt }) {
+  async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [] }) {
     const synthesis = this.store.setSynthesis(runId, {
       harnessId: author.id,
       name: author.name,
@@ -1580,7 +1664,7 @@ export class Orchestrator {
       this.board?.markStatus(runId, synthesis.id, 'running');
       const result = await this.execute({
         harness: this.#effectiveHarness(author, run),
-        prompt: synthPrompt(task, usable),
+        prompt: synthPrompt(task, usable, { sources }),
         cwd: run.cwd,
         timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
         signal: controller.signal,
@@ -1668,10 +1752,36 @@ export class Orchestrator {
         const silent = round === 1 ? [] : harnesses
           .filter((item) => item.id !== harness.id && !others.some((spoken) => spoken.harnessId === item.id))
           .map((item) => item.name);
-        const stepPrompt = round === 1 ? prompt : roundtablePrompt(prompt, round, others, silent);
+        // 上一轮的发言按这个 Harness 的输入预算组装：完全相同的输出只发一次，
+        // 长文本压成首尾摘要，超出预算的部分不再重复注入（O-211）。
+        const roundBudget = resolveContextBudget({
+          harness,
+          settings: this.config?.settings,
+        });
+        const roundCtx = round === 1
+          ? { text: '', stats: null }
+          : buildTaskContext({
+            upstream: others.map((item) => ({
+              id: item.harnessId,
+              title: item.name,
+              output: item.output,
+              artifacts: item.artifacts || [],
+            })),
+            budgetChars: roundBudget.chars,
+          });
+        const stepPrompt = round === 1
+          ? prompt
+          : roundtablePrompt(
+            prompt,
+            round,
+            others,
+            silent,
+            roundCtx.text ? `其他人上一轮的发言：\n${roundCtx.text}` : '',
+          );
         return this.#runStep(runId, harness, {
           prompt: stepPrompt,
           round,
+          context: roundCtx.stats,
           // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
           // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
           hasPeerOutput: others.length > 0,
@@ -2025,11 +2135,13 @@ export class Orchestrator {
         // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
         // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
         const contextInfo = this.#dependencyContext(ctx.graph, task, harness);
+        // 重试/返工时把已产出的文件摆到它面前，减少重复创建（O-206 第 7 条）。
+        const guard = (ctx.attempt > 0 || ctx.revision > 0) ? writeGuardHint(task.artifacts) : '';
         // 整体任务只给有界摘要，不再原样复制（O-202 第 9 条 / O-211）。
         // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
         // 而不是把整份需求文档再读一遍。
         const overview = globalBrief(prompt);
-        const stepPrompt = `${task.description}${contextInfo.text}${fixHint}`
+        const stepPrompt = `${task.description}${contextInfo.text}${guard}${fixHint}`
           + `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）`;
 
         const startedAtDate = new Date();
@@ -2127,6 +2239,14 @@ export class Orchestrator {
         .filter((task) => task.needsHuman)
         .map((task) => task.id));
       const usable = collected.filter((step) => !pendingIds.has(step.taskId));
+      // 来源索引：汇总要能写「这句来自哪个任务」，事后也能据此回到原始输出。
+      const sources = usable.map((step) => ({
+        id: step.taskId || '',
+        harnessId: step.harnessId || '',
+        name: step.name || '',
+        artifacts: Array.isArray(step.artifacts) ? step.artifacts.slice(0, 6) : [],
+      })).filter((item) => item.id);
+      if (sources.length) this.store.updateRun(runId, { sources });
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟
       // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
@@ -2134,7 +2254,7 @@ export class Orchestrator {
         .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
         .map((item) => item.harnessId));
       if (plan.state === STATES.COMPLETED && String(plan.output || '').trim()) spoken.add(lead.id);
-      await this.#runSynthesis(runId, lead, usable, prompt, harnesses, spoken);
+      await this.#runSynthesis(runId, lead, usable, prompt, harnesses, spoken, sources);
     }
   }
 }

@@ -114,6 +114,9 @@
         <div id="budget-strip" class="budget-strip" hidden></div>
       </div>
       <div class="toolbar-actions">
+        <button class="btn btn-quiet" id="quality-btn" hidden>
+          <svg class="ico"><use href="#i-alert"/></svg><span data-i18n="质量">质量</span>
+        </button>
         <button class="btn btn-quiet" id="board-btn" hidden>
           <svg class="ico"><use href="#i-board"/></svg><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
         </button>
@@ -252,6 +255,26 @@
       <div class="foot-actions">
         <button class="btn" id="copy-board" type="button" data-i18n="复制全文">复制全文</button>
         <button class="btn btn-primary" id="board-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="sheet sheet-narrow" id="quality-dialog" aria-labelledby="quality-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="quality-title" data-i18n="质量检查">质量检查</h2>
+        <p class="sheet-sub" id="quality-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-quality" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body" id="quality-body"></div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-primary" id="quality-done" type="button" data-i18n="完成">完成</button>
       </div>
     </footer>
   </div>
@@ -428,6 +451,7 @@
         <div class="group-head">
           <h3 data-i18n="能力自检">能力自检</h3>
           <button type="button" id="hd-caps-probe" class="btn btn-ghost btn-sm" data-i18n="重新检测">重新检测</button>
+          <button type="button" id="hd-self-check" class="btn btn-ghost btn-sm" data-i18n="运行自检">运行自检</button>
         </div>
         <p class="field-note" id="hd-caps-note"></p>
         <div class="status-grid" id="hd-caps"></div>

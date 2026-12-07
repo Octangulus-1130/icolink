@@ -48,6 +48,23 @@ const TOOLS = [
     },
   },
   {
+    name: 'icolink_decide_budget',
+    description: '一次运行因预算用尽挂起（run.budget.paused）时，授权追加预算（grant）或直接停止（deny）。只能对正在等授权的运行使用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: '运行 id' },
+        action: { type: 'string', enum: ['grant', 'deny'], description: 'grant 追加预算继续；deny 停止' },
+        limits: {
+          type: 'object',
+          description: 'grant 时追加的量，例如 {"maxDurationMs":600000,"maxOutputChars":50000}；省略则各项放宽一倍',
+        },
+      },
+      required: ['runId', 'action'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'icolink_board_read',
     description: '读取一次运行的共享黑板：所有参与者（含各自派发的 subagent）的实时输出。运行中可反复调用以获取别人的最新进展。',
     inputSchema: {
@@ -171,6 +188,20 @@ export function startMcpServer({ core }) {
       for (const step of run.steps) outputs[step.id] = step.output;
       if (run.synthesis) outputs[run.synthesis.id] = run.synthesis.output;
       reply(id, { content: [{ type: 'text', text: formatRun(run, outputs) }] });
+      return;
+    }
+
+    if (name === 'icolink_decide_budget') {
+      const runId = String(args.runId || '');
+      try {
+        const result = args.action === 'grant'
+          ? core.orchestrator.grantBudget(runId, args.limits && typeof args.limits === 'object' ? args.limits : {})
+          : core.orchestrator.denyBudget(runId, 'MCP 客户端选择停止');
+        const run = result.run;
+        reply(id, { content: [{ type: 'text', text: `${formatRun(run)}` }] });
+      } catch (error) {
+        reply(id, { content: [{ type: 'text', text: String(error?.message || error) }], isError: true });
+      }
       return;
     }
 

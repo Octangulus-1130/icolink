@@ -137,6 +137,7 @@ export function publicRun(run) {
     // 表示「这次没有记录」，不是「一切正常」。
     graph: run.graph || null,
     quality: run.quality || null,
+    sources: Array.isArray(run.sources) ? run.sources : [],
     createdAt: run.createdAt,
     startedAt: run.startedAt,
     endedAt: run.endedAt,
@@ -313,6 +314,8 @@ export class Store {
       // 任务图与质量报告：跑完还能回答「怎么拆的、派给了谁、哪步没过」。
       graph: sanitizeTaskGraph(input.graph),
       quality: sanitizeQuality(input.quality),
+      // 汇总的来源索引：跑完之后「结论来自哪个任务」要靠它。
+      sources: sanitizeSources(input.sources),
       // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
       // 上限与策略，用量随每一步更新；没有它界面只能在任务结束后才知道超没超。
       budget: sanitizeBudget(input.budget),
@@ -455,6 +458,7 @@ export class Store {
     if (patch.budget !== undefined) run.budget = sanitizeBudget(patch.budget);
     if (patch.graph !== undefined) run.graph = sanitizeTaskGraph(patch.graph);
     if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
+    if (patch.sources !== undefined) run.sources = sanitizeSources(patch.sources);
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist();
     return run;
@@ -726,6 +730,7 @@ function sanitizeStoredRun(item) {
     planFallback: item.planFallback === 'broadcast' ? 'broadcast' : 'stop',
     graph: sanitizeTaskGraph(item.graph),
     quality: sanitizeQuality(item.quality),
+    sources: sanitizeSources(item.sources),
     createdAt,
     updatedAt: typeof item.updatedAt === 'string'
       ? item.updatedAt
@@ -864,6 +869,31 @@ function sanitizeBudget(raw) {
  * 这里刻意**不存完整输出**（只留 200 字摘要）：任务图是索引，不是内容仓库；
  * 正文在对应 step 里，重复存一份只会让会话文件翻倍。
  */
+/**
+ * 汇总的来源索引（O-212 第 4、5 条）。
+ *
+ * 它回答的是「最终答案里这句来自哪个任务」——把任务 id、执行者与产物放在
+ * 一起，用户才能从结论回到原始输出。没有 id 的条目一律丢弃：一个不能回到
+ * 具体任务的「来源」只是装饰。
+ */
+function sanitizeSources(raw) {
+  if (!Array.isArray(raw)) return [];
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  return raw.slice(0, 16).map((item) => {
+    if (!item || typeof item !== 'object') return null;
+    const id = text(item.id, 40);
+    if (!id) return null;
+    return {
+      id,
+      harnessId: text(item.harnessId, 40),
+      name: text(item.name, 60),
+      artifacts: Array.isArray(item.artifacts)
+        ? item.artifacts.filter((file) => typeof file === 'string').slice(0, 6).map((file) => file.slice(0, 200))
+        : [],
+    };
+  }).filter(Boolean);
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -881,6 +911,8 @@ function sanitizeTaskGraph(raw) {
       return {
         id: text(task.id, 40),
         title: text(task.title, 80),
+        // 保留任务描述：人工接管与事后排查都要知道「这一步本来要做什么」。
+        description: text(task.description, 600),
         status: text(task.status, 20),
         assignedHarness: text(task.assignedHarness, 40),
         dependencies: list(task.dependencies, 8, 40),

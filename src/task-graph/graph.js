@@ -225,6 +225,8 @@ export class TaskGraph {
       tasks: this.#tasks.map((task) => ({
         id: task.id,
         title: task.title,
+        // 描述要留着：人工接管时要靠它重建这次任务的指令。
+        description: String(task.description || '').slice(0, 600),
         assignedHarness: task.assignedHarness,
         dependencies: [...task.dependencies],
         requires: [...task.requires],

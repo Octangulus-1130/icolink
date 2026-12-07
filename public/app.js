@@ -207,6 +207,13 @@ const ui = {
   hdCaps: document.getElementById('hd-caps'),
   hdCapsNote: document.getElementById('hd-caps-note'),
   hdCapsProbe: document.getElementById('hd-caps-probe'),
+  hdSelfCheck: document.getElementById('hd-self-check'),
+  qualityBtn: document.getElementById('quality-btn'),
+  qualityDialog: document.getElementById('quality-dialog'),
+  qualitySub: document.getElementById('quality-sub'),
+  qualityBody: document.getElementById('quality-body'),
+  closeQuality: document.getElementById('close-quality'),
+  qualityDone: document.getElementById('quality-done'),
   hdSave: document.getElementById('hd-save'),
   workspaceDialog: document.getElementById('workspace-dialog'),
   workspaceForm: document.getElementById('workspace-form'),
@@ -1519,6 +1526,10 @@ function updateHeader(run) {
       verdict: run.quality.verdict === 'defective' ? t('有问题') : t('需要留意'),
     }));
   }
+  // 只有「有问题」才给入口：一切正常时多一个按钮只是噪声。
+  if (ui.qualityBtn) {
+    ui.qualityBtn.hidden = !(run.quality && run.quality.verdict && run.quality.verdict !== 'ok');
+  }
   if (run.note) parts.push(run.note);
   ui.runSubtitle.textContent = parts.join(' · ');
 
@@ -1587,6 +1598,41 @@ async function decideBudget(action) {
   } finally {
     state.budgetPending = false;
   }
+}
+
+/**
+ * 质量面板（O-208）。
+ *
+ * 运行说明里只放得下第一条原因，而规则检查通常一次给出好几条。这里把完整
+ * 报告摊开：结论、每条原因、以及模型评分的**是否存在**——没评分写「未做」，
+ * 不补 0。
+ */
+function openQuality() {
+  const run = state.run;
+  if (!run || !run.quality) return;
+  const quality = run.quality;
+  ui.qualitySub.textContent = quality.verdict === 'defective'
+    ? t('规则检查发现需要修正的问题')
+    : t('规则检查发现需要留意的地方');
+  const frag = document.createDocumentFragment();
+  const reasons = Array.isArray(quality.reasons) ? quality.reasons : [];
+  if (!reasons.length) {
+    frag.append(elem('p', 'field-note', t('这次检查没有记下具体原因。')));
+  } else {
+    const list = elem('ol', 'quality-list');
+    for (const line of reasons) list.append(elem('li', null, line));
+    frag.append(list);
+  }
+  const model = quality.modelReview;
+  frag.append(elem('p', 'field-note', model
+    ? t('模型评审：{verdict}{score}', {
+      verdict: model.verdict || t('已评分'),
+      score: model.score == null ? t('（未给分）') : t('，{score} 分', { score: model.score }),
+    })
+    : t('模型评审：未做（结论只由规则决定）')));
+  ui.qualityBody.replaceChildren(frag);
+  if (typeof ui.qualityDialog.showModal === 'function') ui.qualityDialog.showModal();
+  else ui.qualityDialog.setAttribute('open', '');
 }
 
 function applyRun(run) {
@@ -3068,6 +3114,9 @@ function bindEvents() {
 
   ui.sendBtn.addEventListener('click', () => send());
   ui.stopBtn.addEventListener('click', () => cancelRun());
+  ui.qualityBtn?.addEventListener('click', () => openQuality());
+  ui.closeQuality?.addEventListener('click', () => ui.qualityDialog.close());
+  ui.qualityDone?.addEventListener('click', () => ui.qualityDialog.close());
   ui.boardBtn.addEventListener('click', () => { openBoard().catch(() => {}); });
   ui.closeBoard.addEventListener('click', closeBoard);
   ui.boardDone.addEventListener('click', closeBoard);
@@ -3180,6 +3229,30 @@ function bindEvents() {
   });
   // 能力自检：用户点一次才重新读 --help。它在对话框里，同样要拦住默认提交，
   // 否则点一下会顺手把整个详情表单提交出去。
+  // 运行时自检（O-204）：会真的起一次模型调用，必须由用户点。
+  ui.hdSelfCheck?.addEventListener('click', async (event) => {
+    event.preventDefault();
+    const harness = harnessById(state.detailId);
+    if (!harness) return;
+    ui.hdSelfCheck.disabled = true;
+    ui.hdCapsNote.textContent = t('正在运行自检（会真实调用一次模型）…');
+    ui.hdCapsNote.classList.remove('is-error', 'is-ok');
+    try {
+      const data = await api(`/api/harnesses/${encodeURIComponent(harness.id)}/self-check`, {
+        method: 'POST',
+        body: {},
+      });
+      ui.hdCapsNote.textContent = data.note || t('自检完成');
+      ui.hdCapsNote.classList.add(data.runtime?.status === 'verified' ? 'is-ok' : 'is-error');
+      await refreshState();
+      renderHarnessDetail();
+    } catch (error) {
+      ui.hdCapsNote.textContent = errText(error);
+      ui.hdCapsNote.classList.add('is-error');
+    } finally {
+      ui.hdSelfCheck.disabled = false;
+    }
+  });
   ui.hdCapsProbe?.addEventListener('click', (event) => {
     event.preventDefault();
     const harness = harnessById(state.detailId);

@@ -538,6 +538,25 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
+    // 运行时自检（O-204）：发一句最小指令，验证「能启动」之外还能真的跑通。
+    // 这是一次真实模型调用，必须显式 POST，绝不能挂在 GET 上被轮询误触发。
+    const selfCheckMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/self-check$/.exec(pathname);
+    if (selfCheckMatch && method === 'POST') {
+      const harness = core.config.findHarness(selfCheckMatch[1]);
+      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      if (!harness.detected) throw new HttpError(400, '先安装并让 icolink 检测到这个 Harness', 'not_detected');
+      // 跑在第一个已授权目录里：自检本身不写文件，但仍然不能给它一个没授权的 cwd。
+      const cwd = core.config.settings.workspaceRoots[0] || process.cwd();
+      const result = await core.config.selfCheckHarness(selfCheckMatch[1], {
+        execute: core.orchestrator.execute,
+        cwd,
+        timeoutMs: 60_000,
+      });
+      if (!result) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
+      sendJson(res, 200, result);
+      return;
+    }
+
     const modelsMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/models$/.exec(pathname);
     if (modelsMatch && method === 'GET') {
       const harness = core.config.findHarness(modelsMatch[1]);
@@ -671,6 +690,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         acknowledgeFullAccess: body.acknowledgeFullAccess === true,
       });
       console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
+      sendJson(res, 201, { run: publicRun(run) });
+      return;
+    }
+
+    // 人工接管（O-206）：对失败任务另起一次单任务运行。
+    // 放在 runMatch 之前：它的路径多一段，用同一个正则硬套会把 taskId 吞掉。
+    const retryMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/.exec(pathname);
+    if (retryMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const run = await core.orchestrator.retryTask(retryMatch[1], retryMatch[2], {
+        note: typeof body?.note === 'string' ? body.note : '',
+        harnessId: typeof body?.harnessId === 'string' ? body.harnessId : '',
+      });
       sendJson(res, 201, { run: publicRun(run) });
       return;
     }

@@ -11,7 +11,7 @@ import { startMcpServer } from '../src/mcp.js';
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback']);
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds']);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -23,6 +23,8 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--cwd .] [--rounds 4] [--timeout 600]
                         [--no-synthesize]
                         [--plan-fallback stop|broadcast]
+  icolink budget <runId> --grant [--seconds 600]  预算用尽挂起时授权继续
+                        [--deny]                  或直接停止
   icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
 
 选项
@@ -136,6 +138,45 @@ async function commandList(argv) {
   console.log('');
 }
 
+/**
+ * 授权或拒绝一次「预算用尽」的运行。
+ *
+ * 命令行没有交互式提示：运行挂起后，用户是在另一个终端里看到它停住的。
+ * 所以做成一个显式的子命令，而不是让 `run` 在后面等输入。
+ */
+async function commandBudget(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const runId = rest[0];
+  if (!runId) {
+    console.error('缺少运行 id。示例：icolink budget run_xxx --grant');
+    process.exitCode = 1;
+    return;
+  }
+  const core = createCore();
+  const grant = flags.grant === true || flags.grant === '';
+  const deny = flags.deny === true || flags.deny === '';
+  if (!grant && !deny) {
+    console.error('需要 --grant 或 --deny 之一。');
+    process.exitCode = 1;
+    return;
+  }
+  try {
+    const seconds = Number(flags.seconds);
+    const limits = grant && Number.isFinite(seconds) && seconds > 0
+      ? { maxDurationMs: Math.round(seconds) * 1000 }
+      : {};
+    const result = grant
+      ? core.orchestrator.grantBudget(runId, limits)
+      : core.orchestrator.denyBudget(runId, '命令行选择停止');
+    console.log(grant
+      ? `已授权继续：${result.applied?.join('；') || '预算已放宽'}`
+      : '已停止这次运行。');
+  } catch (error) {
+    console.error(String(error?.message || error));
+    process.exitCode = 1;
+  }
+}
+
 async function commandRun(argv) {
   const { flags, rest } = parseArgs(argv);
   const prompt = rest[0];
@@ -211,6 +252,7 @@ async function main() {
   if (command === 'app') return commandApp(argv);
   if (command === 'list') return commandList(argv);
   if (command === 'run') return commandRun(argv);
+  if (command === 'budget') return commandBudget(argv);
   if (command === 'mcp') return startMcpServer({ core: createCore() });
   console.log(HELP);
   process.exitCode = 1;

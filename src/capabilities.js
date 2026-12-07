@@ -289,6 +289,32 @@ export function profileIsStale(profile, version) {
   return then !== now;
 }
 
+
+/**
+ * 运行时自检结果（O-204）。只保留三级结论与最小证据，不存完整输出。
+ */
+function sanitizeRuntime(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const stage = (value) => (value && typeof value === 'object'
+    ? {
+      ok: value.ok === true,
+      detail: typeof value.detail === 'string' ? value.detail.slice(0, 160) : '',
+      durationMs: Number.isFinite(Number(value.durationMs)) ? Number(value.durationMs) : 0,
+      digest: typeof value.digest === 'string' ? value.digest.slice(0, 120) : '',
+      matched: value.matched === true,
+    }
+    : { ok: false, detail: '', durationMs: 0 });
+  return {
+    at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
+    status: ['verified', 'partial', 'failed', 'unknown'].includes(raw.status) ? raw.status : 'unknown',
+    stages: {
+      args: stage(raw.stages?.args),
+      start: stage(raw.stages?.start),
+      functional: stage(raw.stages?.functional),
+    },
+  };
+}
+
 function sanitizeStoredProfile(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const entries = {};
@@ -313,6 +339,9 @@ function sanitizeStoredProfile(raw) {
   }
   return {
     harnessId: typeof raw.harnessId === 'string' ? raw.harnessId.slice(0, 40) : '',
+    // 运行时自检（O-204）：三级结论分开存。老画像没有这一项就是 null，
+    // 表示「没做过运行时验证」——不能补成 partial 或 verified。
+    runtime: sanitizeRuntime(raw.runtime),
     at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
     version: typeof raw.version === 'string' ? raw.version.slice(0, 80) : '',
     source: raw.source === 'probe' ? 'probe' : 'declared',
