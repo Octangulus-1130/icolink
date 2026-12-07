@@ -55,6 +55,15 @@ function fingerprint(output) {
  * @param {{tasks: Array}} graph TaskGraph 或它的 snapshot
  * @returns {{checks: Array, errors: number, warnings: number}}
  */
+/** 期望产出里哪些是文件。没有分隔符、也没有字母扩展名的，按「结论」看。 */
+function looksLikeFile(name) {
+  const value = String(name || '').trim();
+  if (!value) return false;
+  if (/[\\/]/.test(value)) return true;
+  // 只认字母扩展名：`v1.2` 这类版本号不该被当成文件。
+  return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value);
+}
+
 export function runRuleChecks(graph) {
   const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
   const checks = [];
@@ -78,7 +87,11 @@ export function runRuleChecks(graph) {
 
   // 第 2 条：声明要产出的文件，是不是真的产出了。
   for (const task of completed) {
-    const expected = Array.isArray(task.expectedOutput) ? task.expectedOutput : [];
+    const declared = Array.isArray(task.expectedOutput) ? task.expectedOutput : [];
+    // 规划提示允许 expectedOutput 写「文件名或结论」。结论（如「文本回复：OK」）
+    // 本来就不会出现在 artifacts 里，按文件校验它必然误报——这正是真实模型
+    // 验收时踩到的：任务成功、输出正常，却被判「没有记录到这些文件」。
+    const expected = declared.filter(looksLikeFile);
     const actual = Array.isArray(task.artifacts) ? task.artifacts : [];
     if (!expected.length) continue;
     const lower = actual.map((item) => item.toLowerCase());

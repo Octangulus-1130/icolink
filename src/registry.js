@@ -264,7 +264,10 @@ export const PRESETS = [
     // 判成真，于是去 require 不存在的 headless 产物，直接 MODULE_NOT_FOUND。
     // 这里显式钉住 lite-wb —— 它是当前安装里唯一齐全的形态。
     // 注意这不是普适结论：换到只带 headless 产物的构建时，去掉这一行才对。
-    env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
+    // `CODEBUDDY_SKIP_GIT_BASH_CHECK`：非交互模式下它会先打三行「Git Bash 未检测到」
+    // 的提示。那几行会被当成模型输出存进运行记录，也会被下游任务当材料读。
+    // icolink 不依赖 Git Bash-only 特性，这里关掉提示，保持输出干净。
+    env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_SKIP_GIT_BASH_CHECK: '1' },
     baseUrlEnv: 'CODEBUDDY_BASE_URL',
     modelEnv: 'CODEBUDDY_MODEL',
     // 可选模型清单只存在于 `--model` 的 help 文本里，形如

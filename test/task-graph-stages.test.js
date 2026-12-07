@@ -266,6 +266,22 @@ test('O-208 规则：产出文件带目录前缀也算命中', () => {
   assert.equal(checks.filter((check) => check.id === 'missing_expected').length, 0);
 });
 
+test('O-208 规则：expectedOutput 写的是结论时，不按文件校验（真实模型验收回归）', () => {
+  const { checks } = runRuleChecks(graph([
+    {
+      id: 't1', status: 'COMPLETED', expectedOutput: ['文本回复：OK'], artifacts: [], output: 'OK',
+    },
+    {
+      id: 't2', status: 'COMPLETED', expectedOutput: ['v1.2', '结论：可以上线'], artifacts: [], output: '可以上线',
+    },
+  ]));
+  assert.equal(
+    checks.filter((check) => check.id === 'missing_expected').length,
+    0,
+    '结论不是文件，按文件校验必然误报——真实模型规划里就这么写',
+  );
+});
+
 test('O-208 规则：两个任务输出开头完全相同，判为疑似重复', () => {
   const same = '这是一段足够长的开头用来判断两个任务是不是在说同一件事，我们需要超过三十个字符';
   const { checks } = runRuleChecks(graph([
