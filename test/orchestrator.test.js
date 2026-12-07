@@ -1656,3 +1656,38 @@ test('O-206 重试提示列出已产出文件，减少重复创建', () => {
   assert.equal(writeGuardHint([]), '');
   assert.equal(writeGuardHint(null), '');
 });
+
+test('O-201 步骤记录带 taskId，能回到任务图里的那个任务', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-taskid-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({ tasks: [{ id: 't1', description: '实现登录', assignedHarness: 'a' }] }),
+        };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  const steps = publicRun(done).steps;
+  const worker = steps.find((step) => step.harnessId === 'a');
+  assert.equal(worker.taskId, 't1', '执行记录要能对回任务');
+  // 主管的拆解步骤没有对应任务，空串而不是编一个。
+  const plan = steps.find((step) => step.harnessId === 'lead');
+  assert.equal(plan.taskId, '');
+});

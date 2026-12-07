@@ -81,6 +81,8 @@ function publicStep(step) {
     // 分不出谁先谁后，排查时也没有序号可对。
     attempt: Number(step.attempt) || 1,
     label: step.label,
+    // 这一步对应任务图的哪个任务。空串表示广播/接力这类没有图的任务。
+    taskId: typeof step.taskId === 'string' ? step.taskId : '',
     // false 表示这一步是排产（主管的拆解），不是交付物。界面可以照常显示，
     // 但「这次任务有没有结果」不能把它算进分母。
     deliverable: step.deliverable !== false,
@@ -475,6 +477,10 @@ export class Store {
       role: data.role || 'member',
       round: clampInt(data.round, 1, MAX_ROUNDS, 1),
       label: data.label || '',
+      // 任务图里对应的任务（O-201）。主管模式才有值；广播/接力留空。
+      // 不存这一项时，图知道「派了什么」，步骤记录却回不到具体任务——
+      // 事后排查与 P-301 的 Run/Task/Step 关联都缺一条边。
+      taskId: typeof data.taskId === 'string' ? data.taskId.slice(0, 40) : '',
       deliverable: data.deliverable !== false,
       // PENDING 的窗口很短：编排层拿到 step 后立刻转 QUEUED 去排队。
       // 它仍然值得存在——「已登记但还没进队列」和「在队列里等」是两件事。
@@ -1070,6 +1076,9 @@ function sanitizeStoredStep(step) {
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
     label: typeof step.label === 'string' ? step.label.slice(0, 60) : '',
+    // 老记录没有 taskId：读成空串，表示「不知道对应哪个任务」，
+    // 不能补一个猜出来的 id。
+    taskId: typeof step.taskId === 'string' ? step.taskId.slice(0, 40) : '',
     // 老记录没有这个字段。拆解步骤在旧数据里无法识别，只能按交付物读；
     // 它们都是已结束的运行，不会再参与一次收尾判定。
     deliverable: step.deliverable !== false,

@@ -97,6 +97,7 @@ export async function runGraph(normalized, {
    * 设限，再叠一个 `executions` 硬上限防止两者互相触发导致无限循环。
    */
   const runOne = async (task) => {
+    // 总尝试次数，含第一次：1 = 不重试，2 = 失败后再试一次。
     const maxAttempts = Math.max(1, task.retryPolicy?.maxAttempts ?? 1);
     const maxRevisions = Math.max(0, task.reviewPolicy?.maxRevisions ?? 0);
     const hardLimit = maxAttempts + maxRevisions + 1;
@@ -296,6 +297,7 @@ export async function runGraph(normalized, {
         if (signal?.aborted) break;
         // 不可重试就别耗时间：让用户看到原始报错，比反复撞同一堵墙有用。
         if (!verdictInfo.retryable) break;
+        // attempt 是「已经失败过几次」。总次数 2 时只允许补跑一次。
         if (attempt >= maxAttempts - 1) break;
 
         attempt += 1;

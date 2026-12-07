@@ -523,3 +523,36 @@ test('O-207 不把执行者本人选成复核者', () => {
   assert.equal(pickReviewer({}, [{ id: 'a' }, { id: 'b' }], 'a'), 'b');
   assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }], 'a'), null, '没有别人就明确返回空');
 });
+
+/* ── 重试次数的语义（审计：注释说重试一次，实现却当成总次数）────────── */
+
+test('O-206 maxAttempts 是总尝试次数：默认 2 表示失败后再试一次', async () => {
+  let attempts = 0;
+  const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
+  const result = await runGraph(graph, {
+    execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+  });
+  assert.equal(attempts, 2, '默认值必须真的带来一次重试，否则「默认重试」是句空话');
+  assert.equal(result.graph.get('a').attempts, 2);
+  assert.equal(result.stats.retried, 1);
+});
+
+test('O-206 maxAttempts: 1 表示不重试，0 按 1 读', async () => {
+  for (const policy of [{ maxAttempts: 1 }, { maxAttempts: 0 }]) {
+    let attempts = 0;
+    const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x', retryPolicy: policy }] });
+    await runGraph(graph, {
+      execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+    });
+    assert.equal(attempts, 1, `${JSON.stringify(policy)} 只该跑一次`);
+  }
+});
+
+test('O-206 maxAttempts 超过硬上限时被夹到 5，不会无限重试', async () => {
+  let attempts = 0;
+  const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x', retryPolicy: { maxAttempts: 99 } }] });
+  await runGraph(graph, {
+    execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+  });
+  assert.equal(attempts, 5);
+});

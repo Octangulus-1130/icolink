@@ -1369,6 +1369,9 @@ export class Orchestrator {
       round,
       label,
       deliverable,
+      // taskId 之前只用来给知识条目记账，没有落进 step 记录：
+      // 于是「图知道派了什么」和「步骤记录」之间断了一条边。
+      taskId,
     });
     if (!step) return { harnessId: harness.id, name: harness.name, state: STATES.FAILED, output: '', error: '状态丢失' };
 

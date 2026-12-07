@@ -55,9 +55,15 @@ export const GRAPH_LIMITS = Object.freeze({
   maxTitleChars: 60,
   maxDescriptionChars: 4000,
   maxArtifacts: 16,
-  /** 默认重试次数。1 表示「失败后再试一次」，0 表示失败即终止。 */
-  defaultMaxAttempts: 1,
-  /** 单任务重试上限：再多就该换执行者或换方案，而不是继续重试。 */
+  /**
+   * 默认总尝试次数（含第一次）。
+   *
+   * 2 = 失败后最多再试一次，1 = 失败即终止。**只有这一种解释**：字段名是
+   * maxAttempts，执行器也按「总次数」实现。此前注释写成「重试次数」，
+   * 默认 1 于是变成「永不重试」，两条代码各自都自洽、合起来是错的。
+   */
+  defaultMaxAttempts: 2,
+  /** 单任务总尝试上限：再多就该换执行者或换方案，而不是继续重试。 */
   hardMaxAttempts: 5,
   /**
    * 默认允许执行者按审查意见改几版（O-207 第 8 条）。
@@ -107,9 +113,11 @@ export function normalizeTask(raw, index = 0) {
     GRAPH_LIMITS.hardMaxTasks,
   ).map((item) => text(item, GRAPH_LIMITS.maxIdChars));
 
+  // 总尝试次数：至少 1。传 0 按 1 读（「一次都不跑」不是合法配置），但**不**
+  // 落回默认值——用户明确说「不要重试」时，替他试一次是违背意图的。
   const attempts = Number(source?.retryPolicy?.maxAttempts);
-  const maxAttempts = Number.isFinite(attempts) && attempts >= 0
-    ? Math.min(Math.floor(attempts), GRAPH_LIMITS.hardMaxAttempts)
+  const maxAttempts = Number.isFinite(attempts)
+    ? Math.min(Math.max(1, Math.floor(attempts)), GRAPH_LIMITS.hardMaxAttempts)
     : GRAPH_LIMITS.defaultMaxAttempts;
 
   // 备用执行者（O-206 第 4 条）：重试时换一个人试试。它同样要过能力检查，
