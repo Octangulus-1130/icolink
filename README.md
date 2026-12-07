@@ -369,6 +369,15 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
   指令里会同时给出两个路径。
 - 抽不出来就**不写**：一份假的「纯文本」比没有更糟，模型会基于它编答案。宁可让用户
   看到「没抽出」，也别让他以为有内容。加密条目、扫描件、CID 编码字体的 PDF 都属于这一类。
+- 解析在独立线程里跑，主线程只等一条消息。原因很实际：ZIP/PDF 解压是同步 CPU 活，
+  跑在主线程上时，一份构造过的 32 MB 文档能让整个服务在 `inflate` 期间完全停摆——
+  这期间连「取消」都送不进来。线程化之后，卡住就 terminate。
+- 三个预算是分开的：**解压**（单条 32 MB、累计 96 MB、压缩比 200、条目数 512）管内存，
+  **单份解析** 8 秒管时间，**整批** 60 秒管一次上传的总时长。64 个附件各等满一次
+  就是十几分钟，上传请求早该返回了。
+- 每条附件都带一个 `textStatus`：`extracted` / `empty` / `timeout` / `crashed` /
+  `busy` / `deadline` / `too_large` / `write_failed`。**任何一种都不影响附件本身落盘**——
+  上传成功与「能不能读出字」是两件事，不该被合成一个成败。
 
 ## 已知限制
 
@@ -401,6 +410,9 @@ src/board.js          共享黑板：登记、增量落盘、合并稿、快照
 src/registry.js       内置预设与 PATH 探测
 src/models.js         按预设声明读取各 CLI 当前可选的模型清单（help / list，带缓存）
 src/uploads.js        multipart 附件解析、文件名净化、落盘到 <cwd>/.icolink/uploads
+src/extract.js        零依赖的 docx/xlsx/pptx/pdf 取文本，带解压预算
+src/extract-pool.js   抽取的调度层：并发上限、超时终止、线程崩溃隔离
+src/extract-worker.js 抽取线程的入口（阶段与结果的消息协议）
 src/config.js         配置读写与所有输入的校验
 src/appinfo.js        版本号的唯一来源：读 package.json，供服务、MCP、界面共用
 src/update.js         检查 GitHub Releases、校验与暂存、备份回滚后覆盖

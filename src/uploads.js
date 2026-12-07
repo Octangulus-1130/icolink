@@ -19,7 +19,8 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
-import { extractText, needsTextExtraction } from './extract.js';
+import { needsTextExtraction } from './extract.js';
+import { EXTRACT_STATUS, EXTRACT_WORKER_LIMITS, extractTextInWorker } from './extract-pool.js';
 import { isInsideRoot } from './security.js';
 
 /**
@@ -58,6 +59,10 @@ export const UPLOAD_LIMITS = Object.freeze({
   totalMs: 120_000,
   // 排队超时：拿到槽位前的等待上限，和绝对超时同档。
   queueMs: 120_000,
+  // 一整批附件的解析总预算。单个文档的时限由抽取池给（默认 8 秒），但 64 个
+  // 附件各等满一次就是十几分钟——上传请求早该返回了。超预算的剩下那些只记
+  // 状态、不再解析，附件本身照常落盘。
+  extractBudgetMs: 60_000,
 });
 
 export const MAX_UPLOAD_BYTES = UPLOAD_LIMITS.requestBytes;
@@ -511,7 +516,7 @@ async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
  * 只会说「我读不出这个文件」，用户还以为是自己文件坏了。
  */
 export async function saveUploads(files, cwd, options = {}) {
-  const { root = '', onBeforeWrite = null } = options;
+  const { root = '', onBeforeWrite = null, extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs } = options;
   const realCwd = await realpath(cwd);
   // 授权根来自工作区白名单（server 层算好传进来），不是请求里那个字符串。
   // 没有这一步时，这里信任的只是「assertCwd 刚才说过可以」——而 saveUploads
@@ -530,6 +535,8 @@ export async function saveUploads(files, cwd, options = {}) {
 
   const saved = [];
   let skipped = 0;
+  // 整批共用一个截止时刻，而不是每个文件各算一份预算。
+  const extractDeadline = Date.now() + Math.max(0, Number(extractBudgetMs) || 0);
   for (const file of files) {
     if (saved.length >= MAX_UPLOAD_FILES) {
       skipped += 1;
@@ -554,26 +561,50 @@ export async function saveUploads(files, cwd, options = {}) {
     const entry = { name: written.target, size: file.data.length, path: written.full };
 
     if (needsTextExtraction(written.target)) {
-      const extracted = extractText(file.data, written.target);
-      if (extracted) {
-        // 名字里保留原名，用户一眼能对上是哪个附件抽出来的。
-        try {
-          const textWritten = await writeUnique(
-            realDir,
-            `${written.target}.extracted.txt`,
-            extracted.text,
-            { encoding: 'utf8', expectedReal: realDir },
-          );
-          entry.textPath = textWritten.full;
-          entry.textKind = extracted.kind;
-        } catch {
-          /* 抽取成功但写不进去时，附件本身仍然可用 */
-        }
-      }
+      // 解析放到 Worker 里：ZIP/PDF 解压是同步 CPU 活，跑在主线程上时整个服务
+      // 在 inflate 期间是停摆的。状态一定要落进 entry——「这份 docx 为什么
+      // 模型读不出内容」必须在响应里看得见，而不是让用户去猜。
+      entry.textStatus = await attachExtractedText(entry, written, file, realDir, extractDeadline);
     }
     saved.push(entry);
   }
   return { dir: realDir, files: saved, skipped };
+}
+
+/**
+ * 给一个附件补一份纯文本副本，返回抽取状态。
+ *
+ * 附件本身已经写完了，这里做的任何事都不能反过来影响它：抽不出、超时、线程
+ * 崩了，都只是「可读副本没有」，绝不是「上传失败」。
+ *
+ * @returns {Promise<string>} 写进 `entry.textStatus` 的状态码。
+ */
+async function attachExtractedText(entry, written, file, realDir, deadline) {
+  const remaining = deadline - Date.now();
+  // 批次预算用完就不再排进池子：让它去排只会等到自己的超时，白占一个线程。
+  if (!(remaining > 0)) return 'deadline';
+
+  const outcome = await extractTextInWorker(file.data, written.target, {
+    timeoutMs: Math.min(EXTRACT_WORKER_LIMITS.taskTimeoutMs, remaining),
+  });
+  if (outcome.status !== EXTRACT_STATUS.EXTRACTED) return outcome.status;
+
+  try {
+    // 名字里保留原名，用户一眼能对上是哪个附件抽出来的。
+    const textWritten = await writeUnique(
+      realDir,
+      `${written.target}.extracted.txt`,
+      outcome.text,
+      { encoding: 'utf8', expectedReal: realDir },
+    );
+    entry.textPath = textWritten.full;
+    entry.textKind = outcome.kind;
+    return EXTRACT_STATUS.EXTRACTED;
+  } catch {
+    // 抽取成功但副本写不进去：附件仍然可用，可「可读副本没写成」必须能被看见，
+    // 否则用户会以为模型已经读到了全文。
+    return 'write_failed';
+  }
 }
 
 /**

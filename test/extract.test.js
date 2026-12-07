@@ -271,3 +271,166 @@ test('pdf 炸弹：单条流超过上限时不解压，返回 null', () => {
   const pdf = makePdf(`(${huge}) Tj`);
   assert.equal(extractText(pdf, 'a.pdf'), null);
 });
+
+/* ── S-107：预算覆盖审计 ───────────────────────────────
+ *
+ * 上一组用例证明「单条炸弹挡得住」。这一组要证明的是另一半：**每个**解压路径
+ * 都受预算控制，而不只是最显眼的那一条。审计结论要能落到用例上，否则下次改
+ * 预算时没人知道哪条路径会悄悄失去保护。
+ *
+ * 手法：临时压低某一项预算再还原。EXTRACT_LIMITS 是导出对象，抽取器每次调用
+ * 都现读，所以压低之后就能用 KB 级的样本测出 MB 级闸门的行为。
+ */
+
+/** 临时改预算，结束后无条件还原（含中途抛异常）。 */
+function withLimits(patch, fn) {
+  const saved = new Map();
+  for (const [key, value] of Object.entries(patch)) {
+    assert.ok(key in EXTRACT_LIMITS, `预算表里没有 ${key}，测试写的键名要真的存在`);
+    saved.set(key, EXTRACT_LIMITS[key]);
+    EXTRACT_LIMITS[key] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of saved) EXTRACT_LIMITS[key] = value;
+  }
+}
+
+/** 拼一个带多条 FlateDecode 流的 PDF，用来测「流条数」与「累计流大小」。 */
+function makePdfWithStreams(texts) {
+  const parts = [Buffer.from('%PDF-1.4\n', 'latin1')];
+  texts.forEach((text, index) => {
+    const body = deflateSync(Buffer.from(text, 'latin1'));
+    parts.push(Buffer.from(
+      `${index + 1} 0 obj\n<< /Length ${body.length} /Filter /FlateDecode >>\nstream\n`,
+      'latin1',
+    ));
+    parts.push(body);
+    parts.push(Buffer.from('\nendstream\nendobj\n', 'latin1'));
+  });
+  parts.push(Buffer.from('trailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'));
+  return Buffer.concat(parts);
+}
+
+test('S-107 预算表就是唯一来源：正文长度上限也必须在表里查得到', () => {
+  assert.equal(typeof EXTRACT_LIMITS.maxTextChars, 'number');
+  assert.equal(typeof EXTRACT_LIMITS.maxScanBytes, 'number');
+  for (const key of ['maxZipEntries', 'maxEntryBytes', 'maxTotalBytes', 'maxRatio',
+    'maxInflateAttempts', 'maxPdfStreams', 'maxPdfStreamBytes', 'maxPdfTotalBytes']) {
+    assert.equal(typeof EXTRACT_LIMITS[key], 'number', `${key} 必须集中定义`);
+  }
+});
+
+test('S-107 正文长度按 maxTextChars 截断，不是解多少给多少', () => {
+  const body = '正'.repeat(EXTRACT_LIMITS.maxTextChars + 5000);
+  const zip = makeZip([{ name: 'word/document.xml', data: `<w:document><w:p><w:t>${body}</w:t></w:p></w:document>` }]);
+  const out = extractText(zip, 'a.docx');
+  assert.ok(out);
+  assert.equal(out.text.length, EXTRACT_LIMITS.maxTextChars, '超长正文要被截到上限');
+});
+
+test('S-107 累计预算横跨所有条目：前面解出来的还能用，后面的不再解', () => {
+  // 两个条目各 600 KB，累计预算压到 900 KB：第一条进去，第二条就该被挡。
+  const big = (marker) => `<w:document><w:p><w:t>${marker}${'A'.repeat(600_000)}</w:t></w:p></w:document>`;
+  const zip = makeZip([
+    { name: 'word/document.xml', data: big('正文') },
+    { name: 'word/footnotes.xml', data: big('脚注') },
+  ]);
+  const out = withLimits({ maxTotalBytes: 900_000 }, () => extractText(zip, 'a.docx'));
+  assert.ok(out, '超预算不该整份作废');
+  assert.match(out.text, /正文/);
+  assert.doesNotMatch(out.text, /脚注/, '累计预算用完之后不该再解下一条');
+});
+
+test('S-107 条目数预算限制的是「解了几条」，超出的条目直接不解', () => {
+  const slide = (text) => `<p:sld><a:t>${text}</a:t></p:sld>`;
+  const zip = makeZip([
+    { name: 'ppt/slides/slide1.xml', data: slide('第一页') },
+    { name: 'ppt/slides/slide2.xml', data: slide('第二页') },
+    { name: 'ppt/slides/slide3.xml', data: slide('第三页') },
+  ]);
+  const out = withLimits({ maxZipEntries: 2 }, () => extractText(zip, 'a.pptx'));
+  assert.ok(out);
+  assert.match(out.text, /第一页/);
+  assert.match(out.text, /第二页/);
+  assert.doesNotMatch(out.text, /第三页/, '第 3 条超出条目预算，不能解');
+});
+
+test('S-107 压缩比:恰好等于上限放行，超过才跳过', () => {
+  const data = '<w:document><w:p><w:t>压在边界上的正文</w:t></w:p></w:document>';
+  const zip = makeZip([{ name: 'word/document.xml', data, deflate: true }]);
+  const at = centralOffset(zip);
+  const compressed = zip.readUInt32LE(at + 20);
+  // 声明值刚好等于「压缩体积 × 上限」：比较用的是 `>`，所以这条必须放行。
+  zip.writeUInt32LE(compressed * EXTRACT_LIMITS.maxRatio, at + 24);
+  assert.ok(extractText(zip, 'a.docx'), '刚好等于上限不该被挡');
+
+  zip.writeUInt32LE(compressed * EXTRACT_LIMITS.maxRatio + 1, at + 24);
+  assert.equal(extractText(zip, 'a.docx'), null, '超过上限一个字节就该跳过');
+});
+
+test('S-107 压缩体积声明为 0 时不做除法：畸形容器不能把检查变成 NaN', () => {
+  const zip = makeZip([{ name: 'word/document.xml', data: '<w:document><w:p><w:t>空的容器</w:t></w:p></w:document>' }]);
+  const at = centralOffset(zip);
+  zip.writeUInt32LE(0, at + 20);   // compressedSize
+  zip.writeUInt32LE(0, at + 24);   // uncompressedSize
+  // 比例检查必须被 `> 0` 守住，否则 0/0 是 NaN，NaN > 200 为 false 也就罢了，
+  // 真出问题的是把 NaN 一路带进 maxOutputLength。
+  assert.equal(extractText(zip, 'a.docx'), null, '声明 0/0 的条目解不出正文，如实返回 null');
+});
+
+test('S-107 PDF 流条数受 maxPdfStreams 限制', () => {
+  const first = 'BT (Quarterly revenue grew by twelve percent year over year) Tj ET';
+  const second = 'BT (SECRETSECOND stream must not be read when the cap is one) Tj ET';
+  const pdf = makePdfWithStreams([first, second]);
+  const out = withLimits({ maxPdfStreams: 1 }, () => extractText(pdf, 'a.pdf'));
+  assert.ok(out, '第一条流仍然要读出来');
+  assert.match(out.text, /Quarterly revenue/);
+  assert.doesNotMatch(out.text, /SECRETSECOND/, '超出流条数预算的流不能解');
+});
+
+test('S-107 PDF 累计流预算用完之后停止解压', () => {
+  const text = 'BT (some readable ascii text that is long enough to look like prose) Tj ET';
+  const pdf = makePdfWithStreams([text, text]);
+  // 单条上限留大，只压累计：第一条就用光预算，第二条必须停下。
+  const out = withLimits({ maxPdfTotalBytes: 8 }, () => extractText(pdf, 'a.pdf'));
+  assert.equal(out, null, '预算耗尽时宁可返回 null，也不交半份文本');
+});
+
+test('S-107 损坏容器：目录指针越界、本地头签名不对、EOCD 缺失都只返回 null', () => {
+  const good = makeZip([{
+    name: 'word/document.xml',
+    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+  }]);
+
+  const pastEnd = Buffer.from(good);
+  const eocdAt = pastEnd.length - 22;
+  pastEnd.writeUInt32LE(0x7fffffff, eocdAt + 16);
+  assert.equal(extractText(pastEnd, 'a.docx'), null, '目录指针在缓冲区外');
+
+  const badLocal = Buffer.from(good);
+  badLocal.writeUInt32LE(0xdeadbeef, 0);
+  assert.equal(extractText(badLocal, 'a.docx'), null, '本地头签名不对');
+
+  assert.equal(extractText(Buffer.from('PK\x03\x04 只有本地头没有目录'), 'a.docx'), null, 'EOCD 缺失');
+});
+
+test('S-107 解压失败后不残留状态：连打 12 个炸弹，正常文档仍然抽得出', () => {
+  // 每一条失败路径都会把 room 记进累计预算。若那是模块级状态，后面的正常
+  // 文档就会莫名其妙「预算已用尽」——这正是失败路径最典型的泄漏形态。
+  // 12 次足够看出累积，又不至于让这条用例自己变成慢测试（每颗 ~70 ms）。
+  const payload = 'A'.repeat(EXTRACT_LIMITS.maxEntryBytes + 1024);
+  for (let index = 0; index < 12; index += 1) {
+    const bomb = makeZip([{ name: 'word/document.xml', data: payload, deflate: true }]);
+    assert.equal(extractText(bomb, 'bomb.docx'), null);
+  }
+  const normal = makeZip([{
+    name: 'word/document.xml',
+    data: '<w:document><w:p><w:t>炸弹之后的正常正文</w:t></w:p></w:document>',
+  }]);
+  const out = extractText(normal, 'after.docx');
+  assert.ok(out, '预算状态不能跨调用累积');
+  assert.match(out.text, /炸弹之后的正常正文/);
+});
+

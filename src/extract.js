@@ -11,12 +11,18 @@
  *
  * 抽不出来就返回 null，绝不返回一段猜出来的乱码：一份假的「纯文本」比没有更糟，
  * 模型会基于它编答案。
+ *
+ * 这些预算实际挡得住什么：内存。每一条被解压的字节数、全文档累计、解压尝试
+ * 次数、PDF 流条数与累计流长度都有硬上限，且都发生在 `inflate` 写内存之前或
+ * 之中（`maxOutputLength`），所以「压缩很小、解压极大」的炸弹撑不爆进程。
+ *
+ * 挡不住什么：**墙上时间**。预算只说明「最多解多少字节」，不说明「多久必须结束」——
+ * 96 MB 的累计预算用小条目磨也能磨好几秒，CPU 照样被占着。时限不归这里管，
+ * 由调用方的 Worker + 超时负责（见 `src/extract-worker.js`）。不要因为多了预算
+ * 就把「解析是有限时间内的操作」当成已经成立。
  */
 
 import { inflateRawSync, inflateSync } from 'node:zlib';
-
-/** 抽出来的文本上限。再长也不该把整本书塞进提示词。 */
-const MAX_TEXT_CHARS = 200_000;
 
 /**
  * 解压预算。
@@ -28,6 +34,10 @@ const MAX_TEXT_CHARS = 200_000;
  * - 单条、累计、条目数与压缩比一起限制，避免「很多条小炸弹」绕过单条上限。
  *
  * 这些值对真实文档足够宽：一份 500 页 Word 的 document.xml 也只有几 MB。
+ *
+ * 这里是**唯一**一处上限定义。以前 `maxTextChars` 以裸常量 `MAX_TEXT_CHARS`
+ * 的形式散在文件里，改预算时要翻三处才敢确认没有漏网的分支——而漏掉的
+ * 那处正好就是最该拦的地方。所有上限（含输出长度）都必须在本表里能查。
  */
 export const EXTRACT_LIMITS = {
   maxZipEntries: 512,
@@ -40,7 +50,15 @@ export const EXTRACT_LIMITS = {
   maxPdfStreams: 4096,
   maxPdfStreamBytes: 16 * 1024 * 1024,
   maxPdfTotalBytes: 64 * 1024 * 1024,
+  // 解压成功之后还要过一道：单条流只扫前面这一段，再往后的字符本来就会
+  // 被 maxTextChars 丢掉，扫完只是白烧 CPU 和内存。
+  maxScanBytes: 4 * 1024 * 1024,
+  // 抽出来的文本上限。再长也不该把整本书塞进提示词。
+  maxTextChars: 200_000,
 };
+
+/** 内部别名：正文长度这道闸在解压与解析两处都要用。 */
+const MAX_TEXT_CHARS = EXTRACT_LIMITS.maxTextChars;
 
 const OOXML_EXT = new Set(['.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm']);
 
@@ -340,8 +358,9 @@ function pdfToText(buffer) {
       }
     }
     if (content) {
-      // 单条流也只扫前几 MB：再往后的字符本来就会被 MAX_TEXT_CHARS 丢掉。
-      const slice = content.length > 4 * 1024 * 1024 ? content.slice(0, 4 * 1024 * 1024) : content;
+      // 单条流也只扫前 maxScanBytes：再往后的字符本来就会被 maxTextChars 丢掉。
+      const limit = EXTRACT_LIMITS.maxScanBytes;
+      const slice = content.length > limit ? content.slice(0, limit) : content;
       const extracted = extractPdfStrings(slice);
       chars += extracted.length;
       pieces.push(extracted);
