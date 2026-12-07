@@ -11,7 +11,7 @@ import { startMcpServer } from '../src/mcp.js';
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note']);
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt']);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -24,6 +24,8 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--no-synthesize]
                         [--plan-fallback stop|broadcast]
   icolink resume <runId> [--with 甲,乙] [--note "补充说明"]  从历史运行继续未完成的任务
+  icolink branch <runId> [--prompt "新指令"] [--with 甲,乙] [--mode lead] [--rounds 4]
+                                            从历史运行分出一支（原运行只读）
   icolink budget <runId> --grant [--seconds 600]  预算用尽挂起时授权继续
                         [--deny]                  或直接停止
   icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
@@ -151,6 +153,73 @@ async function commandList(argv) {
  * 先打印「复用几个、重跑几个」再开跑：续跑最容易让人误以为「什么都没重做」，
  * 把范围说清楚，用户才知道这次会花多少。
  */
+/** 从历史运行分出一支：可改指令、执行者、模式与轮数，原运行不动。 */
+async function commandBranch(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const runId = rest[0];
+  if (!runId) {
+    console.error('缺少运行 id。示例：icolink branch run_xxx --prompt "换个思路再做一遍"');
+    process.exitCode = 1;
+    return;
+  }
+  const core = createCore();
+  try {
+    const run = await core.orchestrator.branchRun(runId, {
+      prompt: flags.prompt ? String(flags.prompt) : '',
+      harnessIds: flags.with ? String(flags.with).split(',').map((id) => id.trim()).filter(Boolean) : [],
+      mode: flags.mode ? String(flags.mode) : '',
+      rounds: flags.rounds,
+      cwd: flags.cwd ? String(flags.cwd) : '',
+      note: flags.note ? String(flags.note) : '',
+    });
+    console.log(`已创建分支：${run.id}（原运行 ${runId}）`);
+    console.log(run.branchOf?.changes?.length
+      ? `改动：${run.branchOf.changes.join('、')}`
+      : '改动：无（按原参数重跑）');
+    reportRun(await waitForRun(core, run.id), run.id);
+  } catch (error) {
+    console.error(String(error?.message || error));
+    process.exitCode = 1;
+  }
+}
+
+/**
+ * 等到运行结束（或预算挂起）再返回。
+ *
+ * 提交完就退出会把「进程还活着」当成「任务还在跑」：预算等授权时等的是一个
+ * 没有句柄的 Promise，进程会直接结束，运行留在 RUNNING，下次启动被当孤儿收掉。
+ */
+async function waitForRun(core, runId, timeoutMs = 30 * 60 * 1000) {
+  const started = Date.now();
+  const terminal = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+  while (Date.now() - started < timeoutMs) {
+    const run = core.store.get(runId);
+    if (!run) return null;
+    if (terminal.has(run.state)) return run;
+    // 预算挂起要交还控制权：继续等下去只会等到超时，用户也不知道该去授权。
+    if (run.budget?.paused) return run;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return core.store.get(runId);
+}
+
+function reportRun(run, runId) {
+  if (!run) {
+    console.error(`运行 ${runId} 已不在本地记录里（可能被保留策略清理）。`);
+    process.exitCode = 1;
+    return;
+  }
+  if (run.budget?.paused) {
+    // 等授权只发生在发起它的进程里，别处 `budget --grant` 会拿到 404。
+    // 与其给一条用户执行不了的命令，不如把事实说清楚。
+    console.log(`运行 ${run.id} 因预算用尽停在等授权，且只存在于本进程；`
+      + '命令行无法跨进程授权，请在桌面应用的运行页处理，或调高预算上限后重跑。');
+    return;
+  }
+  console.log(`状态：${run.state}${run.outcome ? `（${run.outcome}）` : ''}`);
+  if (run.note) console.log(`说明：${run.note}`);
+}
+
 async function commandResume(argv) {
   const { flags, rest } = parseArgs(argv);
   const runId = rest[0];
@@ -173,6 +242,7 @@ async function commandResume(argv) {
       note: flags.note ? String(flags.note) : '',
     });
     console.log(`已提交续跑：${run.id}（原运行 ${runId}）`);
+    reportRun(await waitForRun(core, run.id), run.id);
   } catch (error) {
     console.error(String(error?.message || error));
     process.exitCode = 1;
@@ -287,6 +357,7 @@ async function main() {
   if (command === 'app') return commandApp(argv);
   if (command === 'list') return commandList(argv);
   if (command === 'run') return commandRun(argv);
+  if (command === 'branch') return commandBranch(argv);
   if (command === 'resume') return commandResume(argv);
   if (command === 'budget') return commandBudget(argv);
   if (command === 'mcp') return startMcpServer({ core: createCore() });

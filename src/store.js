@@ -127,6 +127,9 @@ export function publicRun(run) {
     // 没有血缘时是 null / 空数组，不补一个假的「自己」。
     parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,
     resumedFrom: run.resumedFrom || null,
+    // 分支（P-303）：从哪次运行分出来、改了哪些参数。原运行只读，
+    // 分支的成果与它彻底分开，只靠这两个字段指回去。
+    branchOf: run.branchOf || null,
     cwd: run.cwd,
     harnessIds: [...run.harnessIds],
     state: run.state,
@@ -146,7 +149,7 @@ export function publicRun(run) {
     planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
     // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
     // 表示「这次没有记录」，不是「一切正常」。
-    graph: run.graph || null,
+    graph: publicGraph(run.graph),
     quality: run.quality || null,
     sources: Array.isArray(run.sources) ? run.sources : [],
     createdAt: run.createdAt,
@@ -444,6 +447,7 @@ export class Store {
         ? input.parentRunId
         : null,
       resumedFrom: sanitizeResume(input.resumedFrom),
+      branchOf: sanitizeBranch(input.branchOf),
       // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
       // 上限与策略，用量随每一步更新；没有它界面只能在任务结束后才知道超没超。
       budget: sanitizeBudget(input.budget),
@@ -874,6 +878,7 @@ function sanitizeStoredRun(item) {
       ? item.parentRunId
       : null,
     resumedFrom: sanitizeResume(item.resumedFrom),
+    branchOf: sanitizeBranch(item.branchOf),
     cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 400) : '',
     harnessIds: Array.isArray(item.harnessIds)
       ? item.harnessIds.filter((id) => typeof id === 'string').slice(0, 12)
@@ -1038,6 +1043,39 @@ function sanitizeBudget(raw) {
  * 一起，用户才能从结论回到原始输出。没有 id 的条目一律丢弃：一个不能回到
  * 具体任务的「来源」只是装饰。
  */
+/**
+ * 下发给界面的任务图投影。
+ *
+ * 完整图里带着续跑要用的 `expectedOutput` / `requires` / `retryPolicy` /
+ * `reviewPolicy`，还有最长 1200 字的描述。它们对界面没用，却会随每一次
+ * `updateStep` 进 SSE——16 个任务就能把单条事件推到几十 KB，侧栏会明显变卡。
+ * 存储里保留完整字段，这里只挑界面真正会读的。
+ */
+function publicGraph(graph) {
+  if (!graph || !Array.isArray(graph.tasks)) return graph || null;
+  return {
+    ...graph,
+    tasks: graph.tasks.map((task) => ({
+      id: task.id,
+      title: task.title,
+      description: typeof task.description === 'string' ? task.description.slice(0, 200) : '',
+      status: task.status,
+      ok: task.ok,
+      assignedHarness: task.assignedHarness,
+      dependencies: task.dependencies,
+      attempts: task.attempts,
+      needsHuman: task.needsHuman,
+      error: task.error,
+      artifacts: task.artifacts,
+      sharedArtifacts: task.sharedArtifacts,
+      artifactsShared: task.artifactsShared,
+      reviews: task.reviews,
+      assignmentReasons: task.assignmentReasons,
+      outputDigest: task.outputDigest,
+    })),
+  };
+}
+
 function sanitizeSources(raw) {
   if (!Array.isArray(raw)) return [];
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1088,6 +1126,29 @@ function sanitizeResume(raw) {
   };
 }
 
+/**
+ * 分支血缘（P-303）。只记「从哪次分出来、改了哪几项」。
+ *
+ * 不存改前改后的值：父运行就在那里，对比要看原文直接读它；
+ * 复制一份「旧值」只会在两边不一致时多一个说不清的第三份事实。
+ */
+function sanitizeBranch(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const runId = typeof raw.runId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId)
+    ? raw.runId
+    : '';
+  if (!runId) return null;
+  const allowed = new Set(['prompt', 'harnessIds', 'mode', 'rounds', 'cwd', 'synthesize']);
+  const changes = Array.isArray(raw.changes)
+    ? raw.changes.filter((item) => allowed.has(item)).slice(0, 6)
+    : [];
+  return {
+    runId,
+    at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
+    changes,
+  };
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1105,12 +1166,27 @@ function sanitizeTaskGraph(raw) {
       return {
         id: text(task.id, 40),
         title: text(task.title, 80),
-        // 保留任务描述：人工接管与事后排查都要知道「这一步本来要做什么」。
-        description: text(task.description, 600),
+        // 保留任务描述：人工接管、续跑与事后排查都要知道「这一步本来要做什么」。
+        // 600 字不够：续跑直接拿它当执行指令，砍在中途等于换了个任务。
+        description: text(task.description, 1200),
         status: text(task.status, 20),
         assignedHarness: text(task.assignedHarness, 40),
         dependencies: list(task.dependencies, 8, 40),
         attempts: clampInt(task.attempts, 0, 100, 0),
+        // 续跑会用到的执行策略。旧版只存「展示字段」，于是续跑时 reviewer 恒为空，
+        // 复核被静默跳过——正是 O-207 一直在消除的那种静默。
+        reviewer: text(task.reviewer, 40),
+        reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
+          ? { maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0) }
+          : { maxRevisions: 0 },
+        retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
+          ? {
+            maxAttempts: clampInt(task.retryPolicy.maxAttempts, 1, 5, 2),
+            fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+          }
+          : null,
+        requires: list(task.requires, 9, 20),
+        expectedOutput: list(task.expectedOutput, 16, 200),
         needsHuman: task.needsHuman === true,
         // 派生字段：界面要判断「这一步成没成」时不必再对状态枚举做映射。
         ok: task.status === 'COMPLETED',

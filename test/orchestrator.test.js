@@ -1762,6 +1762,9 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
         {
           id: 't2', title: '写实现', description: '实现登录接口', status: 'FAILED',
           assignedHarness: 'a', dependencies: ['t1'], error: '执行超时',
+          // 复核与重试策略必须跨「续跑」保留：丢了就等于静默取消复核。
+          reviewer: 'a', reviewPolicy: { maxRevisions: 2 },
+          retryPolicy: { maxAttempts: 1, fallbackHarness: null },
         },
       ],
     },
@@ -1787,6 +1790,12 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
 
   assert.deepEqual(snapshot.graph.tasks.map((item) => item.id), ['t2'], '新图只含要重跑的任务');
 
+  // 落盘之后再读：复核人、修订上限、重试策略都要还在（P-302 审查发现的丢字段）。
+  const saved = store.get(done.id).graph.tasks[0];
+  assert.equal(saved.reviewer, 'a');
+  assert.equal(saved.reviewPolicy.maxRevisions, 2);
+  assert.equal(saved.retryPolicy.maxAttempts, 1);
+
   const parentAfter = store.get(parent.id);
   assert.equal(parentAfter.state, 'FAILED', '父运行保持原状');
   assert.equal(parentAfter.steps.length, 0, '父运行不能被写入新步骤');
@@ -1810,4 +1819,143 @@ test('P-302 没有可续跑的任务时明确拒绝', async (t) => {
   store.finishRun(run.id, 'COMPLETED', '完成', 'ok');
 
   await assert.rejects(() => orchestrator.resumeRun(run.id), /没有需要继续的部分/);
+});
+
+test('P-303 分支：改指令与模式另起一支，原运行只读', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      return okStep(harness);
+    },
+  });
+
+  const parent = store.createRun({
+    prompt: '原任务：解释一下这个模块', mode: 'broadcast', harnessIds: ['a'], cwd: roots[0],
+  });
+  store.finishRun(parent.id, 'COMPLETED', '完成', 'ok');
+
+  const branch = await orchestrator.branchRun(parent.id, {
+    prompt: '换个思路：用类比讲一遍',
+    mode: 'relay',
+  });
+  const done = await waitRun(store, branch.id);
+  const snapshot = publicRun(done);
+
+  assert.equal(snapshot.parentRunId, parent.id);
+  assert.equal(snapshot.branchOf.runId, parent.id);
+  assert.deepEqual(snapshot.branchOf.changes.sort(), ['mode', 'prompt']);
+  assert.equal(snapshot.mode, 'relay');
+  assert.match(prompts[0].prompt, /用类比讲一遍/);
+  assert.doesNotMatch(prompts[0].prompt, /解释一下这个模块/, '分支用的是新指令');
+
+  const parentAfter = store.get(parent.id);
+  assert.equal(parentAfter.prompt, '原任务：解释一下这个模块', '父运行的指令不能被改');
+  assert.equal(parentAfter.mode, 'broadcast');
+  assert.equal(parentAfter.steps.length, 0);
+});
+
+test('P-303 分支：换执行者会把改动记下来', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch2-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const parent = store.createRun({ prompt: '做点事', mode: 'broadcast', harnessIds: ['a'], cwd: roots[0] });
+  store.finishRun(parent.id, 'COMPLETED', '完成', 'ok');
+
+  const branch = await orchestrator.branchRun(parent.id, { harnessIds: ['b'] });
+  const done = await waitRun(store, branch.id);
+  assert.deepEqual(done.harnessIds, ['b']);
+  assert.ok(done.branchOf.changes.includes('harnessIds'));
+  assert.equal(done.prompt, '做点事', '没给新指令就沿用原来的');
+});
+
+test('P-303 分支：父运行是续跑模式时，退回主管或广播而不是照抄 resume', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch3-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const parent = store.createRun({ prompt: '续跑出来的运行', mode: 'resume', harnessIds: ['a'], cwd: roots[0] });
+  store.finishRun(parent.id, 'COMPLETED', '完成', 'ok');
+
+  const branch = await orchestrator.branchRun(parent.id, {});
+  const done = await waitRun(store, branch.id);
+  assert.equal(done.mode, 'broadcast', '没有任务图时退回广播');
+  assert.ok(done.branchOf.changes.includes('mode'));
+});
+
+test('P-303 分支：找不到原运行时报 404，不会凭空造一条', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch4-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([makeHarness('a', '甲')], roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  await assert.rejects(() => orchestrator.branchRun('run_nonexistent', {}), /找不到这次运行/);
+});
+
+test('P-302 单人续跑：有真实能力画像、任务从未开跑也能跑通', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-real-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const prompts = [];
+  // 真实 ConfigStore 的 capabilityProfiles 对每个 Harness 都返回画像，
+  // 即使 workers 为空也非空——这正是「分配器空转」那条阻塞的触发条件。
+  const config = {
+    ...fakeConfig(harnesses, roots),
+    capabilityProfiles: () => ({
+      a: { entries: { stdin: { value: true, source: 'probe' } }, source: 'probe' },
+    }),
+  };
+  const orchestrator = new Orchestrator({
+    store,
+    config,
+    execute: async ({ harness, prompt }) => {
+      prompts.push(prompt);
+      return okStep(harness);
+    },
+  });
+
+  const parent = store.createRun({ prompt: '历史任务', mode: 'lead', harnessIds: ['a'], cwd: roots[0] });
+  store.updateRun(parent.id, {
+    graph: {
+      tasks: [
+        { id: 't1', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['a.md'] },
+        // 从未开跑：assignedHarness 为空，续跑必须自己挑人。
+        { id: 't2', status: 'PENDING', dependencies: ['t1'] },
+      ],
+    },
+  });
+  store.finishRun(parent.id, 'CANCELLED', '中途取消');
+
+  const child = await orchestrator.resumeRun(parent.id);
+  const done = await waitRun(store, child.id);
+
+  assert.equal(prompts.length, 1, 'execute 必须真的被调用（分配器不能空转）');
+  assert.equal(done.state, 'COMPLETED');
+  const task = publicRun(done).graph.tasks[0];
+  assert.equal(task.error, '', '不该再出现「找不到执行者」');
+  assert.equal(task.assignedHarness, 'a', '唯一的人就是执行者');
 });

@@ -95,3 +95,13 @@ test('P-302 复用的摘要优先取任务上的，缺失时回落到步骤输�
   ));
   assert.equal(plan.completed[0].outputDigest, '步骤里的结论');
 });
+
+test('P-302 任务图被截断时拒绝，而不是假装「全部完成」', () => {
+  const plan = buildResumePlan({
+    id: 'run_truncated',
+    graph: { tasks: [{ id: 't1', status: 'COMPLETED' }], truncated: 3 },
+  });
+  assert.equal(plan.ok, false);
+  assert.equal(plan.problems[0].kind, 'graph_truncated');
+  assert.match(plan.problems[0].detail, /另外 3 个/);
+});

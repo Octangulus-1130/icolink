@@ -296,7 +296,8 @@ function extractPlanJson(text) {
  * 记录里，复制过来既占上下文，也会在两边不一致时说不清哪份是准的。
  */
 function withSeededMaterial(task) {
-  const blocks = (task.seeded || []).map((seed) => {
+  // 只带前 4 个上游：再多就不是「可复用材料」，而是一份读不完的清单。
+  const blocks = (task.seeded || []).slice(0, 4).map((seed) => {
     const lines = [`【已完成 ${seed.taskId}${seed.title ? `：${seed.title}` : ''}】`];
     if (seed.artifacts?.length) {
       lines.push(`产出文件：${seed.artifacts.join('、')}`);
@@ -305,14 +306,20 @@ function withSeededMaterial(task) {
     if (seed.outputDigest) lines.push(`摘要：${seed.outputDigest}`);
     return lines.join('\n');
   });
+  // 失败原因放在材料**之前**：材料通常更长，先排它会被 1900 字预算先切掉，
+  // 而「上次为什么没成」恰恰是这次最该先看到的一句。
   const extra = [
-    blocks.length ? `\n\n可用作输入的上游成果：\n${blocks.join('\n\n')}` : '',
     task.previousError ? `\n上次没有完成的原因：${task.previousError}` : '',
+    blocks.length ? `\n\n可用作输入的上游成果：\n${blocks.join('\n\n')}` : '',
   ].join('');
+  // 正文与材料各给预算：只按总长截断时，材料一多就把正文（任务目标）挤掉，
+  // 或把末尾的失败原因切掉——两样都比少列两个文件严重。
+  const head = `${task.description || task.title || task.id}`.slice(0, 2000);
+  const tail = extra.slice(0, 1900);
   return {
     id: task.id,
     title: task.title,
-    description: `${task.description || task.title || task.id}${extra}`.slice(0, 4000),
+    description: `${head}${tail}`.slice(0, 4000),
     dependencies: Array.isArray(task.dependencies) ? task.dependencies : [],
     assignedHarness: task.assignedHarness || '',
     requires: task.requires || [],
@@ -898,7 +905,9 @@ export class Orchestrator {
 
     // resume 不在四种协作模式里：它不是「怎么协作」，而是「从哪继续」。
     // 单独留一个入口，避免把它塞进 MODES 后，界面上多出一个用户点不了的选项。
-    const requested = input.mode === 'resume' ? 'resume' : normalizeMode(input.mode);
+    // 只有带着计划来的才是续跑；否则一个 mode=resume 的裸请求会落成
+    // 「没有任何血缘、却标着 resume」的记录。
+    const requested = input.mode === 'resume' && input.resumePlan ? 'resume' : normalizeMode(input.mode);
     const mode = requested === 'resume'
       ? 'resume'
       : (MODES.some((item) => item.id === requested) ? requested : 'broadcast');
@@ -962,6 +971,7 @@ export class Orchestrator {
       // 血缘（P-302）：续跑出来的运行指回原运行，原运行保持只读。
       parentRunId: input.parentRunId,
       resumedFrom: input.resumedFrom,
+      branchOf: input.branchOf,
     });
 
     this.budgets.set(run.id, budget);
@@ -1013,6 +1023,74 @@ export class Orchestrator {
   }
 
   /**
+   * 从一次历史运行分出一支（P-303）。
+   *
+   * 与续跑的区别：续跑沿用原任务图、只补没做完的；分支是**换参数重来**——
+   * 改指令、换执行者、换协作模式或轮数，另起一次完整的运行。原运行只读，
+   * 分支的成果独立，两者只靠 `parentRunId` / `branchOf` 相连。
+   *
+   * 没有改动时也允许（相当于「以原参数再跑一次」），但会在说明里写「未改参数」，
+   * 不会假装这是一次新任务。
+   */
+  async branchRun(parentRunId, {
+    prompt = '', harnessIds = [], mode = '', rounds = null, cwd = '', note = '',
+  } = {}) {
+    const parent = this.store.get(parentRunId);
+    if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
+
+    const nextPrompt = String(prompt || '').trim() || parent.prompt;
+    if (!nextPrompt) throw new HttpError(400, '分支的指令不能为空', 'prompt_required');
+    if (nextPrompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
+
+    const asked = Array.isArray(harnessIds) && harnessIds.length ? harnessIds : parent.harnessIds;
+    const usable = asked
+      .map((id) => this.config.findHarness(id))
+      .filter((item) => item && item.detected)
+      .map((item) => item.id);
+    if (!usable.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
+
+    // 父运行可能是续跑（mode=resume）：它不是可选的协作模式，分支时退回
+    // 「有任务图就按主管模式跑，否则广播」。
+    const askedMode = normalizeMode(mode || parent.mode);
+    const finalMode = MODES.some((item) => item.id === askedMode)
+      ? askedMode
+      : (parent.graph?.tasks?.length ? 'lead' : 'broadcast');
+    const finalRounds = rounds == null || String(rounds).trim() === ''
+      ? parent.rounds
+      : normalizeRounds(rounds);
+    const finalCwd = String(cwd || '').trim() || parent.cwd || undefined;
+
+    const changes = [];
+    if (nextPrompt !== parent.prompt) changes.push('prompt');
+    // 按集合比，不按顺序：`--with b,a` 与原 `[a,b]` 是同一次分工，
+    // 报一条「改了执行者」只会误导。
+    if ([...usable].sort().join(',') !== [...parent.harnessIds].sort().join(',')) changes.push('harnessIds');
+    if (finalMode !== parent.mode) changes.push('mode');
+    if (finalRounds !== parent.rounds) changes.push('rounds');
+    if (finalCwd !== parent.cwd) changes.push('cwd');
+
+    const human = String(note || '').trim().slice(0, 2000);
+    const composed = human ? `${nextPrompt}\n\n补充说明（优先遵守）：\n${human}` : nextPrompt;
+    if (composed.length > 20000) {
+      throw new HttpError(400, '指令加上补充说明超过 20000 字', 'prompt_too_long');
+    }
+    const started = await this.start({
+      prompt: composed,
+      harnessIds: usable,
+      mode: finalMode,
+      rounds: finalRounds,
+      cwd: finalCwd,
+      synthesize: parent.synthesize,
+      parentRunId: parent.id,
+      branchOf: { runId: parent.id, at: nowIso(), changes },
+    });
+    this.store.updateRun(started.id, {
+      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`,
+    });
+    return this.store.get(started.id);
+  }
+
+  /**
    * 续跑一次历史运行（P-302）。
    *
    * 只重跑没完成的任务，已完成的成果以「材料引用」注入，不重新执行；
@@ -1048,7 +1126,14 @@ export class Orchestrator {
       mode: 'resume',
       cwd: parent.cwd || undefined,
       synthesize: plan.tasks.length > 1,
-      resumePlan: { tasks: plan.tasks.map(withSeededMaterial) },
+      resumePlan: {
+        tasks: plan.tasks.map((task) => withSeededMaterial({
+          ...task,
+          // 原执行者已经卸载 / 不在本次名单里时置空：分配器会重新挑，
+          // 单人时由执行者回落兜住。留着旧 id 只会得到「找不到执行者」。
+          assignedHarness: usable.includes(task.assignedHarness) ? task.assignedHarness : '',
+        })),
+      },
       parentRunId: parent.id,
       resumedFrom: {
         runId: parent.id,
@@ -2136,7 +2221,12 @@ export class Orchestrator {
 
   async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null) {
     const [lead, ...workers] = harnesses;
-    const assigner = this.#buildAssigner(workers);
+    // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
+    // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
+    // 对每个 Harness 都非空），每个任务都会被判「没有满足任务要求的执行者」——
+    // execute 一次都不会被调用。测试里的假配置没有能力画像，正好绕过了这条路径。
+    const roster = preset ? harnesses : workers;
+    const assigner = this.#buildAssigner(roster);
     // 有分配器时允许规划里不写执行者（由能力匹配决定）；没有时必须写全。
     const planOpts = { requireHarness: !assigner };
 
@@ -2151,7 +2241,19 @@ export class Orchestrator {
       // 续跑（P-302）：任务图来自历史记录，不再请主管重新拆解。
       // 重新拆解会把「已经做完的部分」重新规划一遍，复用的意义就没了。
       try {
-        parsed = { ok: true, graph: normalizeGraph({ tasks: preset.tasks }) };
+        const graph = normalizeGraph({ tasks: preset.tasks });
+        // normalizeGraph 会把非法 id 静默改成 task-N、也不拦重复 id 与悬空依赖。
+        // 规划路径有 parseGraphPlan 兜着，续跑没有，所以这里必须补一次校验。
+        const verdict = validateGraph(graph);
+        if (!verdict.ok) {
+          this.store.finishRun(
+            runId,
+            STATES.FAILED,
+            `续跑计划无法转成任务图：${verdict.problems.slice(0, 3).join('；')}`,
+          );
+          return;
+        }
+        parsed = { ok: true, graph };
       } catch (error) {
         this.store.finishRun(
           runId,
@@ -2225,7 +2327,7 @@ export class Orchestrator {
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
-      concurrency: Math.max(1, workers.length),
+      concurrency: Math.max(1, preset ? harnesses.length : workers.length),
       // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
       // 规划阶段已经校验过它在名单里。
       assign: assigner,
@@ -2245,14 +2347,14 @@ export class Orchestrator {
         executorId, revision, previousReview, output, artifacts,
       }) => {
         if (!task.reviewer) return null;
-        const reviewerId = pickReviewer(task, workers, executorId);
+        const reviewerId = pickReviewer(task, roster, executorId);
         // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
         // 返回 null 会让记录里连一条审查痕迹都没有，事后看不出这里被跳过；
         // 返回 UNREVIEWED 既能留痕，又不会被当成 PASS。
         if (!reviewerId) {
           return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: '没有独立的复核者（只剩执行者本人）' };
         }
-        const reviewer = workers.find((worker) => worker.id === reviewerId);
+        const reviewer = roster.find((worker) => worker.id === reviewerId);
         if (!reviewer) return null;
         const step = await this.#runStep(runId, reviewer, {
           prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
@@ -2272,7 +2374,10 @@ export class Orchestrator {
         // 在**全部参与者**里找，而不是只在 workers 里：续跑可能只有一个人，
         // 那时 workers 为空，按 workers 找会得到「找不到执行者」。
         // 正常主管模式的规划已经保证任务只派给 workers，这一改不会放宽校验。
-        const harness = harnesses.find((item) => item.id === task.assignedHarness);
+        const harness = harnesses.find((item) => item.id === task.assignedHarness)
+          // 单人续跑没有分配器可用：任务里没写执行者（从未开跑过）时，
+          // 唯一的那个人就是执行者，不该报「找不到」。
+          || (harnesses.length === 1 ? harnesses[0] : null);
         if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
 
         // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。

@@ -225,12 +225,18 @@ export class TaskGraph {
       tasks: this.#tasks.map((task) => ({
         id: task.id,
         title: task.title,
-        // 描述要留着：人工接管时要靠它重建这次任务的指令。
-        description: String(task.description || '').slice(0, 600),
+        // 描述要留着：人工接管与续跑都要靠它重建这次任务的指令。
+        // 600 字会砍在中途，续跑等于换了个任务；与 sanitizeTaskGraph 对齐到 1200。
+        description: String(task.description || '').slice(0, 1200),
         assignedHarness: task.assignedHarness,
         dependencies: [...task.dependencies],
         requires: [...task.requires],
         expectedOutput: [...task.expectedOutput],
+        // 续跑要沿用原来的复核与重试策略。不存这三项，续跑出来的任务
+        // reviewer 恒为空、retryPolicy 回落默认——复核被静默跳过。
+        reviewer: task.reviewer || '',
+        reviewPolicy: { ...(task.reviewPolicy || { maxRevisions: 0 }) },
+        retryPolicy: task.retryPolicy ? { ...task.retryPolicy } : null,
         status: task.status,
         attempts: task.attempts,
         needsHuman: Boolean(task.needsHuman),

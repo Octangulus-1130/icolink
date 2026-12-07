@@ -447,16 +447,10 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
   - 预演：`GET /api/runs/:id/resume-plan`，回答「复用几个、重跑几个」
   - 执行：`POST /api/runs/:id/resume` 或 `icolink resume <runId> [--with 甲,乙] [--note "…"]`
   - 已完成的任务不重跑，产出以「文件引用 + 摘要」注入下游；未完成的保留依赖顺序；新运行带 `parentRunId`，原运行只读。
-- **分支**（P-303）：在历史运行上改 Prompt / Harness / 模式另起一支，尚未实现。
-
-## v1.3：可续跑的会话
-
-- **会话存储分文件**（P-301）：`sessions.json` 只做索引，每条运行落在 `runs/<runId>.json`；只写变过的那条，fsync + rename，保留策略按条数与字节两个维度裁旧，v1 文件自动迁移并留备份。
-- **续跑**（P-302）：先预演再执行。
-  - 预演：`GET /api/runs/:id/resume-plan`，回答「复用几个、重跑几个」
-  - 执行：`POST /api/runs/:id/resume` 或 `icolink resume <runId> [--with 甲,乙] [--note "…"]`
-  - 已完成的任务不重跑，产出以「文件引用 + 摘要」注入下游；未完成的保留依赖顺序；新运行带 `parentRunId`，原运行只读。
-- **分支**（P-303）：在历史运行上改 Prompt / Harness / 模式另起一支，尚未实现。
+- **分支**（P-303）：在历史运行上改 Prompt / Harness / 协作模式 / 轮数，另起一支。
+  - 入口：`POST /api/runs/:id/branch` 或 `icolink branch <runId> [--prompt "…"] [--with 甲,乙] [--mode lead] [--rounds 4]`
+  - 父运行只读；新运行带 `parentRunId` 与 `branchOf.changes`（改了哪几项），成果与父运行完全独立
+  - 父运行若是续跑（`mode: resume`），分支会退回「有任务图用主管模式，否则广播」
 
 ## 发布检查清单
 

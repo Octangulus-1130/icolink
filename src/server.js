@@ -694,6 +694,24 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
+    // 分支（P-303）：改指令 / 执行者 / 模式 / 轮数，另起一支；原运行只读。
+    const branchMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/branch$/.exec(pathname);
+    if (branchMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const run = await core.orchestrator.branchRun(branchMatch[1], {
+        prompt: typeof body?.prompt === 'string' ? body.prompt : '',
+        harnessIds: Array.isArray(body?.harnessIds)
+          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+          : [],
+        mode: typeof body?.mode === 'string' ? body.mode : '',
+        rounds: body?.rounds,
+        cwd: typeof body?.cwd === 'string' ? body.cwd : '',
+        note: typeof body?.note === 'string' ? body.note : '',
+      });
+      sendJson(res, 201, { run: publicRun(run) });
+      return;
+    }
+
     // 续跑（P-302）：只重跑没完成的任务，已完成成果以材料引用注入。
     // 单独一条路由：它的语义是「从历史继续」，不是「再发一次指令」。
     const resumeMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/.exec(pathname);

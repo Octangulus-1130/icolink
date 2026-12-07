@@ -94,6 +94,21 @@ export function buildResumePlan(run) {
     };
   }
 
+  // 落盘的图最多留 16 个任务。被裁掉的那部分里如果还有没做完的，这里看不见——
+  // 汇总起来就成了「所有任务都已完成」，而父运行其实还有活。宁可拒绝，也不猜。
+  if (Number(run?.graph?.truncated) > 0) {
+    return {
+      ok: false,
+      tasks: [],
+      completed: [],
+      artifacts: [],
+      problems: [{
+        kind: 'graph_truncated',
+        detail: `这次运行只记录了前 ${tasks.length} 个任务，另外 ${run.graph.truncated} 个没有存下来，无法安全续跑`,
+      }],
+    };
+  }
+
   const byId = new Map(tasks.map((task) => [text(task?.id, 40), task]).filter(([id]) => id));
   const completed = [];
   const pending = new Set();
