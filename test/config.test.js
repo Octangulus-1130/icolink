@@ -11,7 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { ConfigStore, bridgeSuggestedFor } from '../src/config.js';
+import { ConfigStore, bridgePlan, bridgeSuggestedFor, endpointProtocolOf } from '../src/config.js';
 
 function freshStore() {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-test-'));
@@ -518,4 +518,53 @@ test('转译建议：provider 说 Anthropic Messages 时建议开启', (t) => {
   const { dir, file } = dshProfile('anthropic-messages');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(bridgeSuggestedFor(dshHarness(file)), true);
+});
+
+
+/* ── 转译自动判定：看 provider 协议与端点协议是否一致 ── */
+
+test('端点协议：只认有把握的形状，判断不出就返回空', () => {
+  assert.equal(endpointProtocolOf('https://api.anthropic.com/v1'), 'anthropic-messages');
+  assert.equal(endpointProtocolOf('https://api.deepseek.com/anthropic'), 'anthropic-messages');
+  assert.equal(endpointProtocolOf('https://api.deepseek.com/v1'), 'openai-completions');
+  assert.equal(endpointProtocolOf('https://hpc-api.westlake.edu.cn/v1'), 'openai-completions');
+  assert.equal(endpointProtocolOf('https://gateway.example.com/api'), '');
+});
+
+test('转译自动判定：Anthropic provider + OpenAI 端点 → 自动开启', (t) => {
+  const { dir, file } = dshProfile('anthropic-messages');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
+  const plan = bridgePlan(harness, {});
+  assert.equal(plan.reason, 'mismatch');
+  assert.equal(plan.on, true);
+});
+
+test('转译自动判定：两边都是 OpenAI → 默认关闭', (t) => {
+  const { dir, file } = dshProfile('openai-completions');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
+  const plan = bridgePlan(harness, {});
+  assert.equal(plan.reason, 'matched');
+  assert.equal(plan.on, false);
+});
+
+test('转译自动判定：方向相反（OpenAI provider + Anthropic 端点）不硬开', (t) => {
+  const { dir, file } = dshProfile('openai-completions');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const harness = { ...dshHarness(file), baseUrl: 'https://api.deepseek.com/anthropic' };
+  const plan = bridgePlan(harness, {});
+  assert.equal(plan.reason, 'reverse');
+  assert.equal(plan.on, false, '转译层只做 Anthropic → OpenAI，硬开会失败');
+});
+
+test('转译自动判定：手动关闭/开启可以覆盖自动结果', (t) => {
+  const { dir, file } = dshProfile('anthropic-messages');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
+  assert.equal(bridgePlan(harness, { bridgeMode: 'off' }).on, false);
+  // 同一条配置、auto 模式：不匹配就该开，说明覆盖只影响自己那一档。
+  assert.equal(bridgePlan(harness, { bridgeMode: 'auto' }).on, true);
+  // 端点换成 Anthropic 形状后，auto 会自己关掉。
+  assert.equal(bridgePlan({ ...harness, baseUrl: 'https://x/anthropic' }, { bridgeMode: 'auto' }).on, false);
 });

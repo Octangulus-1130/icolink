@@ -391,6 +391,71 @@ function sanitizeCustomHarness(raw) {
  * 只会多一次转换。这里按**选中 provider 的线协议**收窄，避免「学校是 OpenAI
  * 端点，所以必须转译」这种看似合理、实际取决于 provider 的误解。
  */
+/**
+ * 从地址推断端点说的是哪种协议。
+ *
+ * 只认有把握的形状：`/anthropic`、anthropic.com 是 Anthropic；`/v1`、
+ * openai.com、学校网关是 OpenAI。其余返回空串——**不知道就别猜**，
+ * 猜错会把请求翻译成对方看不懂的形状，比不转译更糟。
+ */
+export function endpointProtocolOf(url) {
+  const value = String(url || '').trim().toLowerCase();
+  if (!value) return '';
+  if (value.includes('anthropic.com') || value.includes('/anthropic')) return 'anthropic-messages';
+  if (value.includes('openai.com') || value.includes('/v1') || value.includes('/openai')) return 'openai-completions';
+  // 学校网关（westlake）是 OpenAI-only；这条是实测出来的，不是猜的。
+  if (value.includes('westlake.edu.cn')) return 'openai-completions';
+  return '';
+}
+
+/** 这个 Harness 实际会发出的协议：provider-overlay 看 provider，其余看 wire。 */
+function providerProtocolOf(harness) {
+  if (harness?.baseUrlVia === 'provider-overlay') {
+    const provider = dshProviderFrom(harness.modelPatch, harness.model || '');
+    return providerApiOf(harness.modelPatch, provider) || '';
+  }
+  return harness?.wire === 'anthropic' ? 'anthropic-messages' : '';
+}
+
+/**
+ * 该不该开转译：由「provider 协议」与「端点协议」是否一致决定。
+ *
+ * 转译层只做 Anthropic → OpenAI 这一个方向；反过来（provider 说 OpenAI、
+ * 端点只收 Anthropic）它辦不到，如实返回 reverse，让用户换 provider，
+ * 而不是硬开一个会失败的开关。
+ */
+export function decideBridge(harness) {
+  const providerApi = providerProtocolOf(harness);
+  const endpointApi = endpointProtocolOf(harness?.baseUrl);
+  const base = { providerApi, endpointApi };
+  if (!bridgeAppliesTo(harness)) return { ...base, auto: false, reason: 'unsupported' };
+  if (!harness?.baseUrl) return { ...base, auto: false, reason: 'no_url' };
+  if (!providerApi || !endpointApi) return { ...base, auto: false, reason: 'unknown' };
+  if (providerApi === endpointApi) return { ...base, auto: false, reason: 'matched' };
+  if (providerApi === 'anthropic-messages' && endpointApi === 'openai-completions') {
+    return { ...base, auto: true, reason: 'mismatch' };
+  }
+  return { ...base, auto: false, reason: 'reverse' };
+}
+
+/** 手动模式：auto 是默认，on/off 覆盖自动判断；旧字段 bridge 仍兼容。 */
+function bridgeModeOf(override = {}) {
+  if (override.bridgeMode === 'on' || override.bridgeMode === 'off' || override.bridgeMode === 'auto') {
+    return override.bridgeMode;
+  }
+  if (override.bridge === true) return 'on';
+  if (override.bridge === false) return 'off';
+  return 'auto';
+}
+
+/** 把模式与自动判断合成最终结果。界面、执行、转译层共用这一处。 */
+export function bridgePlan(harness, override = {}) {
+  const decision = decideBridge(harness);
+  const mode = bridgeModeOf(override);
+  const on = bridgeAppliesTo(harness) && (mode === 'on' || (mode === 'auto' && decision.auto));
+  return { ...decision, mode, on };
+}
+
 export function bridgeSuggestedFor(harness) {
   if (!bridgeAppliesTo(harness)) return false;
   if (harness?.baseUrlVia !== 'provider-overlay') return true;
@@ -476,8 +541,17 @@ export class ConfigStore {
         if (model) entry.model = model;
         const baseUrl = sanitizeBaseUrl(value.baseUrl);
         if (baseUrl) entry.baseUrl = baseUrl;
-        // 转译层是纯开关，没有地址就没有上游，一起丢掉避免留下跑不起来的配置。
-        if (value.bridge === true && baseUrl) entry.bridge = true;
+        // 转译层：旧配置里的布尔开关迁移成三档。以前打开过的，现在交给
+        // 自动判断（协议不匹配才开）；显式关掉的保持关闭，尊重用户意图。
+        if (value.bridgeMode === 'auto' || value.bridgeMode === 'on' || value.bridgeMode === 'off') {
+          entry.bridgeMode = value.bridgeMode;
+        } else if (value.bridge === true && baseUrl) {
+          entry.bridgeMode = 'auto';
+          this.rewriteNeeded = true;
+        } else if (value.bridge === false) {
+          entry.bridgeMode = 'off';
+          this.rewriteNeeded = true;
+        }
         // 旧字段 promptMode 一并接住：配置里写的是 'arg'，归一化成 'argv'。
         const transport = sanitizePromptTransport(value.promptTransport ?? value.promptMode);
         if (transport) entry.promptTransport = transport;
@@ -595,8 +669,21 @@ export class ConfigStore {
     // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
     // 地址被清空时连同开关一起收掉，否则会留下一条「打开着但没地方转发」的配置，
     // 用户下次跑起来只看到一句 503，很难联想到是这里。
-    if (!next.baseUrl) delete next.bridge;
-    if (typeof patch?.bridge === 'boolean') {
+    if (!next.baseUrl) { delete next.bridge; delete next.bridgeMode; }
+    if (patch?.bridgeMode === 'auto' || patch?.bridgeMode === 'on' || patch?.bridgeMode === 'off') {
+      const mode = patch.bridgeMode;
+      if (mode === 'on') {
+        if (!bridgeAppliesTo(preset)) {
+          throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
+        }
+        if (!next.baseUrl) {
+          throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
+        }
+      }
+      next.bridgeMode = mode;
+      // 新字段优先，避免旧值继续覆盖自动判断。
+      delete next.bridge;
+    } else if (typeof patch?.bridge === 'boolean') {
       if (patch.bridge) {
         if (!bridgeAppliesTo(preset)) {
           throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
@@ -605,7 +692,8 @@ export class ConfigStore {
           throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
         }
         next.bridge = true;
-      } else delete next.bridge;
+        delete next.bridgeMode;
+      } else { delete next.bridge; delete next.bridgeMode; }
     }
     const transport = sanitizePromptTransport(patch?.promptTransport ?? patch?.promptMode);
     if (transport) next.promptTransport = transport;
@@ -752,9 +840,8 @@ export class ConfigStore {
     // 可不可编辑、状态行该写模型名还是「由 Harness 自己决定」。
     const modelApplies = modelAppliesTo(merged, merged.args);
     const bridgeApplies = bridgeAppliesTo(merged);
-    // 转译「建不建议开」与「能不能开」分开：能开仍由 wire 决定（否则用户
-    // 切回内置 provider 时开关会消失），建议则由当前 provider 的协议决定。
-    const bridgeSuggested = bridgeSuggestedFor(merged);
+    // 转译默认按「provider 协议 vs 端点协议」自动决定，on/off 只是覆盖。
+    const plan = bridgePlan(merged, override);
     // 能力画像：有落盘结果就回放它，没有就先拿预设里的声明拼一份。
     // 这里刻意不触发探测——列表页每次刷新都跑十个 --help，没人受得了；
     // 真正读 help 只发生在用户点「检测能力」时。
@@ -772,8 +859,11 @@ export class ConfigStore {
       modelApplies,
       // 转译层：applies 决定界面上有没有这个开关，on 是它现在开着没有。
       bridgeApplies,
-      bridgeSuggested,
-      bridge: bridgeApplies && override.bridge === true,
+      bridgeSuggested: plan.auto,
+      bridgeMode: plan.mode,
+      bridgeAuto: plan.auto,
+      bridgeReason: plan.reason,
+      bridge: plan.on,
       enabled: merged.enabled ?? (inspected.detected && inspected.probeOk),
       // 详情页的「恢复默认」靠这个判据出现：只改过超时/模型名时，
       // 重置命令与参数没有意义，按钮就没必要露出来。
@@ -962,9 +1052,13 @@ export class ConfigStore {
    * 没开转译、或没有上游地址时返回空串，转换层据此回 503 而不是乱猜地址。
    */
   bridgeUpstream(harnessId) {
-    const override = this.data.overrides[harnessId] || {};
-    if (override.bridge !== true || !override.baseUrl) return '';
     const preset = PRESETS.find((item) => item.id === harnessId);
-    return bridgeAppliesTo(preset) ? override.baseUrl : '';
+    if (!preset) return '';
+    const override = this.data.overrides[harnessId] || {};
+    if (!override.baseUrl) return '';
+    // 与 decorateHarness 共用 bridgePlan：自动模式的判断必须在「界面显示的
+    // 状态」与「转发目标」之间完全一致，否则会出现开着却不转发。
+    const merged = { ...preset, ...override };
+    return bridgePlan(merged, override).on ? override.baseUrl : '';
   }
 }

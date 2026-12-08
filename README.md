@@ -394,7 +394,9 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 
 Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 Anthropic，所以官方不需要转译；只有把它们指向「只收 OpenAI」的网关时才需要。
 
-dsh 的界面会按当前 provider 的 `api` 给出提示：`openai-completions` 时显示「通常不需要转译」，但开关不会被强制禁用——切回内置 provider 时它仍然可用。
+**转译是自动的**：默认按「provider 协议 vs 端点协议」判断，不匹配（且方向是 Anthropic → OpenAI）就自动开启，匹配就关闭。界面上还有「强制开启 / 强制关闭」两档，用于 URL 判断不出来时的人工覆盖；判断不出来时默认保持关闭，并说明原因。
+
+旧配置里打开过的转译开关会在启动时迁移成「自动」，所以升级后不会继续带着一个多余的转换层；显式关闭过的保持关闭。
 
 ## 附件
 

@@ -574,10 +574,11 @@
         </label>
         <label class="field" id="hd-bridge-field" hidden>
           <span data-i18n="协议转译">协议转译</span>
-          <span class="check check-inline">
-            <input type="checkbox" id="hd-bridge">
-            <span data-i18n="转成 OpenAI 格式">转成 OpenAI 格式</span>
-          </span>
+          <select id="hd-bridge-mode">
+            <option value="auto" data-i18n="自动（按协议判断）">自动（按协议判断）</option>
+            <option value="on" data-i18n="强制开启">强制开启</option>
+            <option value="off" data-i18n="强制关闭">强制关闭</option>
+          </select>
           <span class="field-note" id="hd-bridge-note"></span>
         </label>
       </section>

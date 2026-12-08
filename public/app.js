@@ -217,7 +217,7 @@ const ui = {
   hdBaseUrl: document.getElementById('hd-baseurl'),
   hdBaseUrlField: document.getElementById('hd-baseurl-field'),
   hdBaseUrlNote: document.getElementById('hd-baseurl-note'),
-  hdBridge: document.getElementById('hd-bridge'),
+  hdBridgeMode: document.getElementById('hd-bridge-mode'),
   hdBridgeField: document.getElementById('hd-bridge-field'),
   hdBridgeNote: document.getElementById('hd-bridge-note'),
   hdNote: document.getElementById('hd-note'),
@@ -2946,17 +2946,26 @@ function renderHarnessDetail() {
   }
   // 转译开关只在协议对得上时出现；其余情况连这个框都不用显示。
   ui.hdBridgeField.hidden = !harness.bridgeApplies;
-  ui.hdBridge.checked = Boolean(harness.bridge);
+  ui.hdBridgeMode.value = harness.bridgeMode || 'auto';
   // 只在勾了转译、但转译层没起来的时候说一句；正常状态不必解释。
   // 转译只在「CLI 发 Anthropic、目标只收 OpenAI」时才有意义。dsh 的地址是
   // 写进 provider 的，而自建 provider 多半本来就是 OpenAI 形状——这时勾上
   // 只是多一层。把话说到这里，避免再出现「以为必须勾」。
-  const bridgeHint = harness.bridgeSuggested === false
-    ? t('当前 provider 是 OpenAI 格式，通常不需要转译；切回内置 provider 才可能需要。')
-    : '';
-  ui.hdBridgeNote.textContent = harness.bridge && state.bridge && state.bridge.running === false
-    ? t('转译层没有启动，请求直接发出。')
-    : bridgeHint;
+  // 把「为什么自动开/关」写出来：只给一个开关，用户没法判断它是不是对的。
+  const reason = harness.bridgeReason || '';
+  const mode = harness.bridgeMode || 'auto';
+  let bridgeHint = '';
+  if (mode === 'on') bridgeHint = t('已强制开启。');
+  else if (mode === 'off') bridgeHint = t('已强制关闭。');
+  else if (reason === 'mismatch') bridgeHint = t('自动开启：provider 发 Anthropic，端点只收 OpenAI。');
+  else if (reason === 'matched') bridgeHint = t('自动关闭：两边协议一致。');
+  else if (reason === 'reverse') bridgeHint = t('协议不匹配，但方向相反（provider 发 OpenAI、端点只收 Anthropic），转译层做不到，建议换 provider。');
+  else if (reason === 'unknown') bridgeHint = t('判断不出端点协议，默认关闭；确有必要再手动开启。');
+  else if (reason === 'no_url') bridgeHint = t('先填接口地址，才能判断要不要转译。');
+  if (harness.bridge && state.bridge && state.bridge.running === false) {
+    bridgeHint = t('转译层没有启动，请求直接发出。');
+  }
+  ui.hdBridgeNote.textContent = bridgeHint;
   ui.hdNote.textContent = '';
   ui.hdRemove.hidden = !harness.custom;
   // 自定义 Harness 的配置本身就是原值，没有「覆盖层」可清。
@@ -3109,7 +3118,7 @@ async function saveHarnessDetail() {
   // 隐藏时不提交，否则「这个 Harness 没有地址开关」会被当成「清空已有的地址」。
   if (!ui.hdBaseUrlField.hidden) body.baseUrl = ui.hdBaseUrl.value.trim();
   // 同理：没有这个开关的 Harness 不该收到一个它用不上的字段。
-  if (!ui.hdBridgeField.hidden) body.bridge = ui.hdBridge.checked;
+  if (!ui.hdBridgeField.hidden) body.bridgeMode = ui.hdBridgeMode.value;
 
   ui.hdSave.disabled = true;
   ui.hdNote.textContent = '';
