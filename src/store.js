@@ -152,6 +152,9 @@ export function publicRun(run) {
     // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
     // 表示「这次没有记录」，不是「一切正常」。
     graph: publicGraph(run.graph),
+    // 产物索引：界面要答「这次产出了哪些文件、归谁」。条数由任务数决定，
+    // 最多几十条，跟着 run 一起下发比再开一个接口简单。
+    artifacts: buildArtifactIndex(run),
     quality: run.quality || null,
     sources: Array.isArray(run.sources) ? run.sources : [],
     createdAt: run.createdAt,
@@ -1079,6 +1082,7 @@ function publicGraph(graph) {
       needsHuman: task.needsHuman,
       error: task.error,
       artifacts: task.artifacts,
+      provenance: task.provenance || null,
       sharedArtifacts: task.sharedArtifacts,
       artifactsShared: task.artifactsShared,
       reviews: task.reviews,
@@ -1173,6 +1177,32 @@ function sanitizeFailure(raw) {
   };
 }
 
+/** 任务来源追踪的落盘形状。字段固定、条数有界，旧记录没有它就是 null。 */
+function sanitizeProvenance(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const artifacts = Array.isArray(raw.artifacts)
+    ? raw.artifacts
+      .filter((item) => item && typeof item.path === 'string' && item.path)
+      .slice(0, 16)
+      .map((item) => ({
+        path: item.path.slice(0, 300),
+        by: typeof item.by === 'string' ? item.by.slice(0, 40) : '',
+        at: typeof item.at === 'string' ? item.at.slice(0, 40) : '',
+        shared: item.shared === true,
+        ...(item.claimedBy ? { claimedBy: String(item.claimedBy).slice(0, 40) } : {}),
+      }))
+    : [];
+  return {
+    harnessId: typeof raw.harnessId === 'string' ? raw.harnessId.slice(0, 40) : '',
+    startedAt: typeof raw.startedAt === 'string' ? raw.startedAt.slice(0, 40) : '',
+    endedAt: typeof raw.endedAt === 'string' ? raw.endedAt.slice(0, 40) : '',
+    tracked: raw.tracked === true,
+    truncated: raw.truncated === true,
+    sharedCount: Number.isFinite(Number(raw.sharedCount)) ? Math.max(0, Number(raw.sharedCount)) : 0,
+    artifacts,
+  };
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1211,6 +1241,8 @@ function sanitizeTaskGraph(raw) {
           : null,
         requires: list(task.requires, 9, 20),
         expectedOutput: list(task.expectedOutput, 16, 200),
+        // 来源追踪：落盘保留，界面才能答「这个文件是谁写的、是不是共享的」。
+        provenance: sanitizeProvenance(task.provenance),
         needsHuman: task.needsHuman === true,
         // 派生字段：界面要判断「这一步成没成」时不必再对状态枚举做映射。
         ok: task.status === 'COMPLETED',

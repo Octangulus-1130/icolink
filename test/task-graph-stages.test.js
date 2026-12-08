@@ -466,3 +466,17 @@ test('O-212 并发归因：同一文件被别的任务先认领时标 shared', (
   assert.equal(sharedFile.claimedBy, 't1');
   assert.equal(provenance.artifacts.find((item) => item.path === 'out/c.md').shared, false);
 });
+
+test('O-208 规则：Windows 反斜杠与正斜杠视为同一个文件（真机验收回归）', () => {
+  const winPath = `tmp-exp${String.fromCharCode(92)}hello2.txt`;
+  const { checks } = runRuleChecks(graph([
+    {
+      id: 'a', status: 'COMPLETED', expectedOutput: ['tmp-exp/hello2.txt'], artifacts: [winPath], output: '写了',
+    },
+  ]));
+  assert.equal(
+    checks.filter((check) => check.id === 'missing_expected').length,
+    0,
+    '模型写正斜杠、Windows 记录反斜杠，不归一化就会误报缺文件',
+  );
+});

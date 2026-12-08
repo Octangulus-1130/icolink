@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -373,7 +373,14 @@ export const PRESETS = [
     promptTransport: 'argv',
     streamFormat: 'plain',
     timeoutMs: 600000,
-    auth: { mode: 'env', envKeys: ['DEEPSEEK_API_KEY'], hint: '需要 DeepSeek API Key 才能发起模型调用' },
+    auth: {
+      mode: 'env',
+      envKeys: ['DEEPSEEK_API_KEY'],
+      // dsh 其实读自己的凭据库，不认 icolink 注入的环境变量。库里有多条引用时，
+      // 只改一处就会出现「界面正常、一跑就 Invalid token」——这次的事故。
+      credentialRefs: { file: '~/.dsh/.credentials.yaml', keys: ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY'] },
+      hint: '需要 DeepSeek API Key；dsh 以自己的凭据库为准，改 key 要改那里',
+    },
     note: 'DeepSeek Harness 的 headless 单轮模式',
   },
 ];
@@ -779,17 +786,55 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   return value;
 }
 
+/**
+ * 从 YAML 的 refs 段里读出指定键的值。
+ *
+ * 只认这一段、只认给定的键：不需要通用 YAML 解析器，也不会因为文件里别的
+ * 结构变化而读错。读不到就返回 null，调用方回落到原有判断。
+ */
+export function readCredentialRefs(file, keys) {
+  if (!file || !Array.isArray(keys) || !keys.length) return null;
+  try {
+    const text = readFileSync(file, 'utf8');
+    const out = {};
+    let inRefs = false;
+    for (const line of text.split('\n')) {
+      if (line.trim() === 'refs:') { inRefs = true; continue; }
+      if (inRefs && /^\S/.test(line)) break;
+      if (!inRefs) continue;
+      const match = /^\s+([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
+      if (!match || !keys.includes(match[1])) continue;
+      out[match[1]] = match[2].trim().replace(/^["']|["']$/g, '');
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 /** 凭据状态：
  *   ready   —— 需要的密钥已经在环境或设置里，或本地能找到登录记录
  *   missing —— 明确缺少凭据，调用一定会失败，界面上要提前说明
  *   unknown —— 需要账号授权，但没有可离线确认的凭据文件
  */
-function authStatusFor(harness, secrets) {
+export function authStatusFor(harness, secrets) {
   const auth = harness.auth;
   if (!auth) return 'none';
   if (auth.mode === 'env') {
-    const present = (auth.envKeys || []).some((key) => Boolean(envValue(key)) || Boolean(secrets?.[key]));
-    return present ? 'ready' : 'missing';
+    const provided = (auth.envKeys || [])
+      .map((key) => String(secrets?.[key] || envValue(key) || '').trim())
+      .find(Boolean) || '';
+    if (auth.credentialRefs) {
+      const refs = readCredentialRefs(
+        expandHome(auth.credentialRefs.file),
+        auth.credentialRefs.keys || auth.envKeys || [],
+      );
+      const values = [...new Set(Object.values(refs || {}).map((v) => String(v || '').trim()).filter(Boolean))];
+      if (values.length > 1) return 'conflict';
+      if (provided && values.length === 1 && provided !== values[0]) return 'conflict';
+      if (values.length === 1) return 'ready';
+    }
+    return provided ? 'ready' : 'missing';
   }
   if (auth.mode === 'login') {
     // 各家 CLI 的凭据落点不一样，命中一个就算登录过。
@@ -804,6 +849,25 @@ function authStatusFor(harness, secrets) {
  * 打开登录终端所需的信息。null 表示这个 Harness 不走账号登录。
  * 这里的 command/args 已经被 materialize 填过 {entry}/{root}。
  */
+/**
+ * 凭据冲突时给用户看的一句话。空串表示没有冲突。
+ */
+export function credentialConflictDetail(harness, secrets) {
+  const refs = harness?.auth?.credentialRefs;
+  if (!refs) return '';
+  const values = readCredentialRefs(expandHome(refs.file), refs.keys || []) || {};
+  const distinct = [...new Set(Object.values(values).map((v) => String(v || '').trim()).filter(Boolean))];
+  const keys = Object.keys(values).filter((key) => values[key]);
+  if (distinct.length > 1) {
+    return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；dsh 以自己的凭据库为准`;
+  }
+  const provided = String(secrets?.[harness.auth.envKeys?.[0]] || '').trim();
+  if (provided && distinct.length === 1 && provided !== distinct[0]) {
+    return '设置里填的密钥与 dsh 凭据库不一致；dsh 不会读这里的密钥，请改它的凭据库';
+  }
+  return '';
+}
+
 export function loginSpec(harness) {
   const auth = harness.auth;
   if (!auth || auth.mode !== 'login') return null;
@@ -863,6 +927,7 @@ function finishInspect(plan, resolved, probe, context) {
     version: detected ? probe.version : '',
     probeOk: detected && probe.ok,
     authStatus: detected ? authStatusFor(prepared, context.secrets) : 'none',
+    authDetail: detected ? credentialConflictDetail(prepared, context.secrets) : '',
   };
 }
 

@@ -101,10 +101,13 @@ export function runRuleChecks(graph) {
     const expected = declared.filter(looksLikeFile);
     const actual = Array.isArray(task.artifacts) ? task.artifacts : [];
     if (!expected.length) continue;
-    const lower = actual.map((item) => item.toLowerCase());
+    // 统一成正斜杠再比：模型写 `tmp-exp/hello2.txt`，Windows 上实际记录是
+    // `tmp-exp\hello2.txt`。不归一化就会把真实产出判成「没产出」。
+    const norm = (value) => String(value || '').replace(/\\/g, '/').toLowerCase();
+    const lower = actual.map(norm);
     const missing = expected.filter((want) => {
-      const needle = want.toLowerCase();
-      return !lower.some((have) => have === needle || have.endsWith(`/${needle}`) || have.endsWith(`\\${needle}`));
+      const needle = norm(want);
+      return !lower.some((have) => have === needle || have.endsWith(`/${needle}`));
     });
     if (missing.length) {
       push('missing_expected', CHECK_LEVEL.ERROR,

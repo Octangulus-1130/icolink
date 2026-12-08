@@ -244,6 +244,26 @@ export class TaskGraph {
         artifacts: [...task.artifacts],
         // 与别人共享的文件：可能不是它写的，界面上不能当独占成果展示。
         artifactsShared: (task.artifactsShared || []).map((item) => ({ ...item })),
+        // 来源追踪（O-212）：谁产出的、什么时候、哪些文件是共享的。
+        // 不放进快照的话，落盘时这一层就没了，「这个文件是谁写的」只能靠
+        // artifacts 反推——和 reviewer 那次是同一类错。
+        provenance: task.provenance
+          ? {
+            harnessId: task.provenance.harnessId || '',
+            startedAt: task.provenance.startedAt || '',
+            endedAt: task.provenance.endedAt || '',
+            tracked: Boolean(task.provenance.tracked),
+            truncated: Boolean(task.provenance.truncated),
+            sharedCount: Number(task.provenance.sharedCount) || 0,
+            artifacts: (task.provenance.artifacts || []).slice(0, 16).map((item) => ({
+              path: String(item.path || ''),
+              by: String(item.by || ''),
+              at: String(item.at || ''),
+              shared: Boolean(item.shared),
+              ...(item.claimedBy ? { claimedBy: String(item.claimedBy) } : {}),
+            })),
+          }
+          : null,
         // 审查历史只留「第几版、结论是什么」。完整意见太长，且重复内容多；
         // 要追到底可以去看那一步的 review step。
         reviews: (task.reviews || []).map((item) => ({

@@ -57,23 +57,35 @@ export function lastStepForTask(run, taskId) {
  */
 export function buildArtifactIndex(run) {
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
-  const seen = new Set();
+  // 按**路径**去重，不按「任务 + 路径」：一个文件在磁盘上只有一份，两个任务
+  // 都记录它（一个写、一个改或校验）时，用户要的是「这份归谁」，不是两行。
+  const byPath = new Map();
   const out = [];
 
   const push = (file, { taskId = '', stepId = '', harnessId = '', shared = false, claimedBy = '' } = {}) => {
     const filePath = text(file, 300);
     if (!filePath) return;
-    const key = `${taskId}\u0000${filePath}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
+    const existing = byPath.get(filePath);
+    if (existing) {
+      // 第二个任务也认领了同一份文件：保留第一个产出者，标成共享。
+      if (taskId && existing.taskId && taskId !== existing.taskId) {
+        existing.shared = true;
+        if (!existing.claimedBy) existing.claimedBy = existing.taskId;
+      }
+      if (shared === true) existing.shared = true;
+      if (!existing.shared && claimedBy) existing.claimedBy = text(claimedBy, 40);
+      return;
+    }
+    const item = {
       path: filePath,
       taskId,
       stepId,
       harnessId,
       shared: shared === true,
       claimedBy: text(claimedBy, 40),
-    });
+    };
+    byPath.set(filePath, item);
+    out.push(item);
   };
 
   for (const task of tasks) {

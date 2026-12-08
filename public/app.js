@@ -96,6 +96,27 @@ const ui = {
   selectionChip: document.getElementById('selection-chip'),
   boardBtn: document.getElementById('board-btn'),
   boardCount: document.getElementById('board-count'),
+  artifactsBtn: document.getElementById('artifacts-btn'),
+  artifactsCount: document.getElementById('artifacts-count'),
+  artifactsDialog: document.getElementById('artifacts-dialog'),
+  artifactsSub: document.getElementById('artifacts-sub'),
+  artifactList: document.getElementById('artifact-list'),
+  artifactsEmpty: document.getElementById('artifacts-empty'),
+  closeArtifacts: document.getElementById('close-artifacts'),
+  artifactsDone: document.getElementById('artifacts-done'),
+  resumeBtn: document.getElementById('resume-btn'),
+  resumeDialog: document.getElementById('resume-dialog'),
+  resumeSummary: document.getElementById('resume-summary'),
+  resumeGo: document.getElementById('resume-go'),
+  resumeCancel: document.getElementById('resume-cancel'),
+  closeResume: document.getElementById('close-resume'),
+  branchBtn: document.getElementById('branch-btn'),
+  branchDialog: document.getElementById('branch-dialog'),
+  branchPrompt: document.getElementById('branch-prompt'),
+  branchMode: document.getElementById('branch-mode'),
+  branchGo: document.getElementById('branch-go'),
+  branchCancel: document.getElementById('branch-cancel'),
+  closeBranch: document.getElementById('close-branch'),
   stopBtn: document.getElementById('stop-btn'),
   newBtn: document.getElementById('new-btn'),
   stage: document.getElementById('stage'),
@@ -254,6 +275,8 @@ const state = {
   cwd: '',
   run: null,
   currentRunId: null,
+  // 打开续跑确认框时记住是哪一次运行：确认按钮不带 id，别从界面反查。
+  resumeId: null,
   // 真正在跑的那个会话。它和 state.run（正在看的那个）必须分开：翻历史时
   // state.run 会变，但运行本身不会因此停下。发消息按钮、停止按钮、窗口标题
   // 都要盯着这个，否则「在看哪个」和「在跑哪个」一混，就会出现
@@ -673,6 +696,7 @@ function harnessMeta(harness) {
   const model = modelLabel(harness);
   if (harness.probeOk === false) return t('{model} · 自检失败', { model });
   if (harness.authStatus === 'missing') return t('{model} · 缺凭据', { model });
+  if (harness.authStatus === 'conflict') return t('{model} · 凭据不一致', { model });
   if (harness.authMode === 'login' && harness.authStatus !== 'ready') {
     return t('{model} · 待登录', { model });
   }
@@ -693,6 +717,7 @@ function renderHarnesses() {
   for (const harness of visible) {
     const available = Boolean(harness.detected) && harness.probeOk !== false;
     const needsAuth = available && harness.authStatus === 'missing';
+    const needsFix = available && harness.authStatus === 'conflict';
     const needsLogin = available && harness.authMode === 'login' && harness.authStatus !== 'ready';
     const li = elem('li', 'harness');
     li.dataset.id = harness.id;
@@ -740,10 +765,13 @@ function renderHarnesses() {
     const name = elem('span', 'h-name', harness.name);
     if (harness.custom) name.append(elem('span', 'tag', t('自定义')));
     if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
-    body.append(name, elem('span', 'h-meta', harnessMeta(harness)));
+    const meta = elem('span', 'h-meta', harnessMeta(harness));
+    // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
+    if (harness.authDetail) meta.title = harness.authDetail;
+    body.append(name, meta);
 
     const dot = elem('span', 'dot');
-    if (available) dot.classList.add((harness.probeOk === false || needsAuth || needsLogin) ? 'warn' : 'ok');
+    if (available) dot.classList.add((harness.probeOk === false || needsAuth || needsLogin || needsFix) ? 'warn' : 'ok');
 
     main.append(tile, body, dot);
     main.addEventListener('click', () => openHarness(harness.id));
@@ -1512,6 +1540,110 @@ function runProgressText(run) {
   return bits.join(' · ');
 }
 
+/* ── 运行级动作：产出 / 续跑 / 分支 ───────────────────── */
+
+/** 续跑的前提：看的是存档、且这次运行有任务图。 */
+function canResumeRun() {
+  const run = state.run;
+  return Boolean(run) && !isRunActive() && Array.isArray(run.graph?.tasks) && run.graph.tasks.length > 0;
+}
+
+/** 任何存档都能分出一支——分支本来就是为了换参数重跑。 */
+function canBranchRun() {
+  return Boolean(state.run) && !isRunActive();
+}
+
+function openArtifacts() {
+  const run = state.run;
+  if (!run) return;
+  const items = Array.isArray(run.artifacts) ? run.artifacts : [];
+  ui.artifactList.replaceChildren();
+  ui.artifactsEmpty.hidden = items.length > 0;
+  for (const item of items) {
+    const row = elem('li', 'artifact');
+    const path = elem('code', 'artifact-path', item.path);
+    path.title = item.path;
+    const meta = [];
+    if (item.taskId) meta.push(t('任务 {id}', { id: item.taskId }));
+    if (item.harnessId) meta.push(harnessById(item.harnessId)?.name || item.harnessId);
+    row.append(path, elem('span', 'artifact-meta', meta.join(' · ')));
+    // 共享不能只用颜色表示：加一枚文字标签，色盲与灰度下也读得出来。
+    if (item.shared) row.append(elem('span', 'tag', t('共享')));
+    ui.artifactList.append(row);
+  }
+  ui.artifactsSub.textContent = items.length ? t('{n} 个文件', { n: items.length }) : '';
+  showSheet(ui.artifactsDialog);
+}
+
+async function openResume() {
+  const run = state.run;
+  if (!run) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/resume-plan`);
+    const plan = data?.plan;
+    // 不可行时直接把原因说出来：这里再弹一个框只会多一次点击。
+    if (!plan || !plan.ok) { toast(plan?.summary || t('这次运行无法续跑')); return; }
+    state.resumeId = run.id;
+    ui.resumeSummary.textContent = plan.summary || '';
+    showSheet(ui.resumeDialog);
+  } catch (error) {
+    toast(error.message || String(error));
+  }
+}
+
+async function doResume() {
+  const id = state.resumeId;
+  if (!id) return;
+  ui.resumeGo.disabled = true;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} });
+    hideSheet(ui.resumeDialog);
+    if (data?.run) {
+      followRun(data.run.id);
+      toast(t('已开始续跑'));
+    }
+  } catch (error) {
+    toast(error.message || String(error));
+  } finally {
+    ui.resumeGo.disabled = false;
+  }
+}
+
+function openBranch() {
+  const run = state.run;
+  if (!run) return;
+  ui.branchPrompt.value = run.prompt || '';
+  ui.branchMode.value = '';
+  showSheet(ui.branchDialog);
+  // 打开就落在要改的地方：默认焦点跑到关闭按钮上，键盘用户得先 Tab 一圈。
+  ui.branchPrompt.focus();
+  ui.branchPrompt.setSelectionRange(ui.branchPrompt.value.length, ui.branchPrompt.value.length);
+}
+
+async function doBranch() {
+  const run = state.run;
+  if (!run) return;
+  ui.branchGo.disabled = true;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/branch`, {
+      method: 'POST',
+      body: {
+        prompt: ui.branchPrompt.value.trim(),
+        mode: ui.branchMode.value,
+      },
+    });
+    hideSheet(ui.branchDialog);
+    if (data?.run) {
+      followRun(data.run.id);
+      toast(t('已创建分支'));
+    }
+  } catch (error) {
+    toast(error.message || String(error));
+  } finally {
+    ui.branchGo.disabled = false;
+  }
+}
+
 function updateHeader(run) {
   const title = run.title || firstLine(run.prompt) || t('新会话');
   ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
@@ -1533,8 +1665,20 @@ function updateHeader(run) {
   if (ui.qualityBtn) {
     ui.qualityBtn.hidden = !(run.quality && run.quality.verdict && run.quality.verdict !== 'ok');
   }
+  // 血缘（P-302 / P-303）：一眼看出这次是接着谁跑的。
+  if (run.parentRunId) {
+    const short = String(run.parentRunId).slice(-6);
+    parts.push(run.branchOf ? t('分支自 {id}', { id: short }) : t('续跑自 {id}', { id: short }));
+  }
   if (run.note) parts.push(run.note);
   ui.runSubtitle.textContent = parts.join(' · ');
+
+  // 运行级动作：只在看存档时出现。跑着的时候露出「续跑」只会让人误点。
+  const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
+  ui.artifactsBtn.hidden = artifacts.length === 0;
+  if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
+  ui.resumeBtn.hidden = !canResumeRun();
+  ui.branchBtn.hidden = !canBranchRun();
 
   const progress = runProgressText(run);
   ui.runProgress.textContent = progress;
@@ -3118,6 +3262,17 @@ function bindEvents() {
   ui.sendBtn.addEventListener('click', () => send());
   ui.stopBtn.addEventListener('click', () => cancelRun());
   ui.qualityBtn?.addEventListener('click', () => openQuality());
+  ui.artifactsBtn?.addEventListener('click', () => openArtifacts());
+  ui.artifactsDone?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
+  ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
+  ui.resumeBtn?.addEventListener('click', () => { openResume().catch(() => {}); });
+  ui.resumeGo?.addEventListener('click', () => { doResume().catch(() => {}); });
+  ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
+  ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
+  ui.branchBtn?.addEventListener('click', () => openBranch());
+  ui.branchGo?.addEventListener('click', () => { doBranch().catch(() => {}); });
+  ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
+  ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeQuality?.addEventListener('click', () => ui.qualityDialog.close());
   ui.qualityDone?.addEventListener('click', () => ui.qualityDialog.close());
   ui.boardBtn.addEventListener('click', () => { openBoard().catch(() => {}); });

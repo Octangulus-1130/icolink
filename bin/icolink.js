@@ -120,6 +120,7 @@ async function commandList(argv) {
       detected: item.detected,
       version: item.version,
       authStatus: item.authStatus || 'none',
+      authDetail: item.authDetail || '',
       note: item.note,
     })), null, 2));
     return;
@@ -132,8 +133,12 @@ async function commandList(argv) {
       : (item.probeOk === false ? `自检失败：${item.version || '--version 未通过'}` : (item.version || '已安装'));
     const auth = item.authStatus === 'missing'
       ? ' ⚠ 缺少凭据'
-      : (item.authStatus === 'unknown' ? ' ⚠ 需登录' : '');
+      : (item.authStatus === 'conflict'
+        ? ' ⚠ 凭据不一致'
+        : (item.authStatus === 'unknown' ? ' ⚠ 需登录' : ''));
     console.log(`  ${mark} ${pad(item.name, 18)} ${pad(item.id, 12)} ${version}${auth}`);
+    // 冲突要写清是哪两条不一致——只给一个「不一致」等于让用户自己去翻文件。
+    if (item.authDetail) console.log(`      ${item.authDetail}`);
   }
   console.log('');
   console.log('  只列出本机已安装的才可用；未安装的在左栏点开详情，把启动命令改成绝对路径。');

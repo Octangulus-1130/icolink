@@ -365,3 +365,21 @@ test('P-301 旧程序回写的空壳 v1 不能覆盖已有记录（本次事故�
   assert.equal(index.schema, 2);
   assert.equal(index.runs[0].stepCount, 1, '索引要按真实记录重建');
 });
+
+test('P-301 同一个文件被两个任务记录时，产物索引只保留一行并标共享', () => {
+  const run = {
+    id: 'run_dup',
+    graph: {
+      tasks: [
+        { id: 't1', assignedHarness: 'a', artifacts: ['out/a.md'] },
+        { id: 't2', assignedHarness: 'b', artifacts: ['out/a.md'] },
+      ],
+    },
+    steps: [],
+  };
+  const list = buildArtifactIndex(run);
+  assert.equal(list.length, 1, '一份文件只该有一行');
+  assert.equal(list[0].taskId, 't1', '保留第一个产出者');
+  assert.equal(list[0].shared, true);
+  assert.equal(list[0].claimedBy, 't1');
+});

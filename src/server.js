@@ -90,6 +90,8 @@ function publicHarness(harness) {
     monogram: harness.monogram,
     detected: harness.detected,
     probeOk: harness.probeOk !== false,
+    // 凭据冲突的一句话说明（多条引用指向不同密钥）。空串表示没有冲突。
+    authDetail: harness.authDetail || '',
     version: harness.version,
     enabled: harness.enabled,
     note: harness.note,

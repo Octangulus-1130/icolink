@@ -22,6 +22,7 @@ import {
   validateGraph,
 } from '../src/task-graph/schema.js';
 import { TaskGraph } from '../src/task-graph/graph.js';
+import { attachProvenance } from '../src/task-graph/artifacts.js';
 import { runGraph } from '../src/task-graph/executor.js';
 import { buildReviewPrompt, pickReviewer } from '../src/task-graph/review.js';
 
@@ -555,4 +556,23 @@ test('O-206 maxAttempts 超过硬上限时被夹到 5，不会无限重试', asy
     execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
   });
   assert.equal(attempts, 5);
+});
+
+
+test('O-212 快照保留来源追踪，而不是只留在内存里', () => {
+  const graph = new TaskGraph(normalizeGraph({ tasks: [{ id: 'a', description: '写文件' }] }));
+  const task = graph.get('a');
+  attachProvenance(task, {
+    harnessId: 'h1',
+    files: ['a.md'],
+    tracked: true,
+    startedAt: '2026-12-08T00:00:00.000Z',
+    endedAt: '2026-12-08T00:00:05.000Z',
+  });
+  const snap = graph.snapshot();
+  const info = snap.tasks[0].provenance;
+  assert.ok(info, '快照丢了 provenance，落盘后来源追踪就是空的');
+  assert.equal(info.harnessId, 'h1');
+  assert.equal(info.tracked, true);
+  assert.equal(info.artifacts[0].path, 'a.md');
 });

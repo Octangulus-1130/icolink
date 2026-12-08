@@ -898,6 +898,33 @@ body {
 }
 .err-note .ico { width: 12px; height: 12px; margin-top: 1px; }
 
+/* 说明文字：比正文小一档，但不能小到看不清（macOS 下限 10pt）。 */
+.hint { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--content-3); }
+
+/* 产物列表（P-301 / P-302）：路径是主体，归属在右，共享用文字标签。 */
+.artifact-list { list-style: none; margin: 0; padding: 0; }
+.artifact {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--separator);
+}
+.artifact:last-child { border-bottom: 0; }
+.artifact-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--content);
+  overflow-wrap: anywhere;
+}
+.artifact-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--content-3);
+  white-space: nowrap;
+}
+
 /* 汇总 */
 .synthesis {
   flex: none;

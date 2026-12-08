@@ -14,7 +14,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { applyPermission, inspectHarness, runAsNodeEnv } from '../src/registry.js';
+import {
+  applyPermission, authStatusFor, credentialConflictDetail, inspectHarness, readCredentialRefs, runAsNodeEnv,
+} from '../src/registry.js';
 
 /** 造一棵假的安装树；relFile 为相对安装根的入口文件路径。 */
 function fakeInstall(relFile) {
@@ -145,4 +147,66 @@ test('原有环境变量要原样带走，不能被补丁覆盖掉', () => {
   const env = runAsNodeEnv('C://Apps//icolink//icolink.exe', { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }, WIN_RUNTIME);
   assert.equal(env.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1');
   assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
+});
+
+
+/* ── dsh 凭据一致性（本次 Invalid token 事故的回归）────────── */
+
+function writeRefs(dir, lines) {
+  const file = path.join(dir, '.credentials.yaml');
+  writeFileSync(file, ['version: 1', 'records:', '  x:', '    kind: grant', 'refs:', ...lines.map((line) => `  ${line}`), ''].join('\n'), 'utf8');
+  return file;
+}
+
+function dshHarness(file) {
+  return {
+    auth: {
+      mode: 'env',
+      envKeys: ['DEEPSEEK_API_KEY'],
+      credentialRefs: { file, keys: ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY'] },
+    },
+  };
+}
+
+test('dsh 凭据：两条引用指向不同密钥时判为冲突', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-old', 'WESTLAKE_API_KEY: sk-new']);
+
+  const harness = dshHarness(file);
+  assert.equal(authStatusFor(harness, {}), 'conflict');
+  assert.match(credentialConflictDetail(harness, {}), /指向不同的密钥/);
+});
+
+test('dsh 凭据：引用一致但与设置里的密钥不同，也判冲突', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-file', 'WESTLAKE_API_KEY: sk-file']);
+
+  const harness = dshHarness(file);
+  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-other' }), 'conflict');
+  assert.match(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-other' }), /不会读这里的密钥/);
+});
+
+test('dsh 凭据：引用一致且与设置一致时就绪；读不到文件时回落到原判断', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-same', 'WESTLAKE_API_KEY: sk-same']);
+
+  const harness = dshHarness(file);
+  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-same' }), 'ready');
+  assert.equal(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-same' }), '');
+
+  const missing = dshHarness(path.join(dir, 'nope.yaml'));
+  assert.equal(authStatusFor(missing, { DEEPSEEK_API_KEY: 'sk-any' }), 'ready');
+});
+
+test('dsh 凭据：refs 段只读到自己的键，不会吃进后面的顶层配置', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.credentials.yaml');
+  const lines = ['refs:', '  DEEPSEEK_API_KEY: sk-a', 'other:', '  DEEPSEEK_API_KEY: sk-b', ''];
+  writeFileSync(file, lines.join(String.fromCharCode(10)), 'utf8');
+  const refs = readCredentialRefs(file, ['DEEPSEEK_API_KEY']);
+  assert.equal(refs.DEEPSEEK_API_KEY, 'sk-a');
 });
