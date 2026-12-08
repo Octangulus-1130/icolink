@@ -482,3 +482,60 @@ test('A-405 HTTP：权限不足的模板不能创建触发器', async (t) => {
   assert.equal(body.code, 'trigger_invalid');
   assert.match(body.error, /模板不存在/);
 });
+
+test('A-405 触发：停用之后外部事件也叫不动', async (t) => {
+  const {
+    triggers, manager, workflowId, orchestrator,
+  } = setup(t);
+  const created = triggers.create({ name: '停用的', workflowId, type: 'webhook' }, {
+    workflow: {}, harnessIds: HARNESSES, validate,
+  });
+  triggers.setEnabled(created.trigger.id, false);
+
+  const result = await manager.fire(created.trigger.id);
+  assert.equal(result.skipped, true);
+  assert.match(result.reason, /已停用/);
+  assert.equal(orchestrator.started.length, 0);
+});
+
+test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t) => {
+  const { dir, store, triggers, manager } = setup(t);
+  const workflows = new WorkflowStore(path.join(dir, 'workflows.json'));
+  const created = workflows.create(template({
+    // 一份被导入的模板可以带一份很宽的预算。
+    defaults: {
+      harnesses: ['workbuddy'],
+      budget: { policy: 'degrade', limits: { maxDurationMs: 86_400_000 } },
+    },
+  }), { harnessIds: HARNESSES });
+  assert.equal(created.ok, true, created.error);
+
+  const started = [];
+  const core = {
+    store,
+    workflows,
+    triggers,
+    orchestrator: {
+      async start(input) {
+        started.push(input);
+        const run = store.createRun({ prompt: input.prompt, mode: input.mode, cwd: input.cwd, harnessIds: input.harnessIds });
+        store.updateRun(run.id, { state: 'RUNNING' });
+        return store.get(run.id);
+      },
+      cancel: () => null,
+    },
+    config: {
+      settings: { workspaceRoots: [dir], budget: { policy: 'stop', limits: { maxDurationMs: 300_000 } } },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id } })),
+    },
+    projects: { get: () => null, rootsFor: () => [dir] },
+  };
+  const localManager = new TriggerManager({ core, store: triggers });
+  const trigger = triggers.create({ name: '用模板预算', workflowId: created.workflow.id }, {
+    workflow: created.workflow, harnessIds: HARNESSES, validate,
+  });
+  await localManager.fire(trigger.trigger.id);
+  assert.equal(started[0].budget.policy, 'stop', '模板不能把 degrade 带上');
+  assert.equal(started[0].budget.limits.maxDurationMs, 300_000, '24 小时被压回 5 分钟');
+  assert.equal(manager.running, false);
+});

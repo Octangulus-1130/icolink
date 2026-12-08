@@ -70,11 +70,15 @@ export function prepareWorkflowRun(core, template, body = {}) {
   }
   const runCwd = authorizeCwd(payload.cwd || project?.cwd || roots[0], roots).real;
 
-  // 预算：调用方（触发器）可以给一份，但只能比全局设置更严。
-  // 自动化入口没人看着，不能靠参数把用户设的闸抬掉。
-  const budget = payload.budget && typeof payload.budget === 'object'
-    ? clampBudgetToCeiling(core.config.settings?.budget || {}, payload.budget)
+  // 预算：不管来自请求还是模板，都要按全局设置夹一次。
+  // 只夹请求里的那份是不够的——一份导入的模板可以带 `degrade` + 24 小时，
+  // 触发器不填预算时就直接沿用了它，无人值守跑上一整天。
+  const askedBudget = payload.budget && typeof payload.budget === 'object'
+    ? payload.budget
     : rendered.budget;
+  const budget = askedBudget
+    ? clampBudgetToCeiling(core.config.settings?.budget || {}, askedBudget)
+    : undefined;
 
   return {
     prompt: rendered.prompt,

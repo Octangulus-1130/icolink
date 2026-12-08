@@ -1462,6 +1462,17 @@ export class Orchestrator {
     });
   }
 
+  /**
+   * 这条运行现在是不是由**本进程**正在执行。
+   *
+   * 恢复流程必须问这一句：`ownerPid === process.pid` 且状态非终态，在本进程
+   * 里就是「正在跑」。只看 pid 会把它当成「被打断」，刷新一下页面就多出一个
+   * 恢复提示条，点一下就是双跑。
+   */
+  isRunning(runId) {
+    return this.controllers.has(runId);
+  }
+
   cancel(runId) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');

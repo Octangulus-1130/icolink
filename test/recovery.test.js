@@ -170,10 +170,13 @@ test('A-406 检查点：设计图与恢复次数随检查点保留', () => {
 
 function fakeOrchestrator() {
   const calls = [];
+  const running = new Set();
   const fake = {
     calls,
+    running,
     // 由 setup 注入：假编排层要读真实的运行记录，验证检查点有没有回灌。
     store: null,
+    isRunning: (id) => running.has(id),
     resumeRun: async (parentRunId, options) => {
       const parent = fake.store.get(parentRunId);
       calls.push({
@@ -182,6 +185,7 @@ function fakeOrchestrator() {
         recovery: options.recovery,
         // 续跑计划实际看到的状态：用来验证检查点有没有回灌。
         statuses: Object.fromEntries((parent.graph?.tasks || []).map((item) => [item.id, item.status])),
+        tasks: parent.graph?.tasks || [],
         nodeMap: parent.graph?.nodeMap,
       });
       return { id: 'run_child0001', state: 'RUNNING' };
@@ -388,4 +392,62 @@ test('A-406 HTTP：放弃恢复会删掉检查点', async (t) => {
   assert.equal(response.status, 200);
   assert.equal(checkpoints.read(run.id), null);
   assert.equal(store.get(run.id).recovery.state, 'dropped');
+});
+
+test('A-406 恢复：本进程正在跑的运行不会被当成「被打断」', async (t) => {
+  const { store, checkpoints, recovery, orchestrator } = setup(t);
+  const run = store.createRun({ prompt: '正在跑', mode: 'lead', cwd: os.tmpdir(), harnessIds: ['a'] });
+  checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')] });
+
+  // 关键：ownerPid 就是当前进程，且控制器还在 —— 这就是「正在跑」。
+  orchestrator.running.add(run.id);
+  assert.equal(recovery.scan().length, 0, '不能列进可恢复列表');
+  await assert.rejects(() => recovery.recover(run.id), /还在本进程里执行/);
+  assert.equal(orchestrator.calls.length, 0);
+  assert.notEqual(checkpoints.read(run.id), null, '检查点不能被删');
+});
+
+test('A-406 恢复：检查点补齐续跑需要的描述与复核策略', async (t) => {
+  const { store, checkpoints, recovery, orchestrator } = setup(t);
+  const run = store.createRun({ prompt: 'x', mode: 'lead', cwd: os.tmpdir(), harnessIds: ['a'] });
+  checkpoints.write(run, {
+    tasks: [task('a', 'PENDING', {
+      description: '照这份说明做事，别只看标题',
+      reviewer: 'r1',
+      reviewPolicy: { maxRevisions: 2 },
+      retryPolicy: { maxAttempts: 3, fallbackHarness: 'b' },
+      requires: ['node'],
+      expectedOutput: ['out.md'],
+    })],
+  });
+
+  await recovery.recover(run.id, { reason: '测试' });
+  const seen = orchestrator.calls[0].tasks[0];
+  assert.match(seen.description, /照这份说明/, '描述不能丢：续跑拿它当执行指令');
+  assert.equal(seen.reviewer, 'r1');
+  assert.equal(seen.reviewPolicy.maxRevisions, 2);
+  assert.equal(seen.retryPolicy.maxAttempts, 3);
+  assert.deepEqual(seen.requires, ['node']);
+  assert.deepEqual(seen.expectedOutput, ['out.md']);
+});
+
+test('A-406 恢复：畸形检查点不让列表整体失败', (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(path.join(dir, 'checkpoints'));
+  fs.mkdirSync(checkpoints.dir, { recursive: true });
+  fs.writeFileSync(path.join(checkpoints.dir, 'run_bad00001.json'), JSON.stringify({
+    schema: 1, runId: 'run_bad00001', tasks: [null, 'x', { id: 'a', status: 'PENDING' }],
+  }));
+  const store = new Store(path.join(dir, 'sessions.json'));
+  const run = store.createRun({ prompt: 'x', mode: 'lead', cwd: dir, harnessIds: ['a'] });
+  // 把检查点改挂到真实运行上，确认坏条目被跳过而不是抛错。
+  fs.writeFileSync(path.join(checkpoints.dir, `${run.id}.json`), JSON.stringify({
+    schema: 1, runId: run.id, tasks: [null, 'x', { id: 'a', status: 'PENDING' }], harnessIds: ['a'],
+  }));
+  const recovery = new RecoveryManager({
+    store, orchestrator: fakeOrchestrator(), checkpoints,
+  });
+  const entries = recovery.scan();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].counts.pending, 1, '坏条目被跳过，好的仍然统计');
 });

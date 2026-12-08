@@ -26,6 +26,8 @@ import { isTerminal } from './status.js';
 
 export const CHECKPOINT_SCHEMA = 1;
 const MAX_CHECKPOINTS = 50;
+/** 单份检查点的字节上限：32 个节点 + 设计图，正常远小于这个数。 */
+const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 const list = (value, maxItems, maxLength) => (Array.isArray(value)
@@ -38,9 +40,25 @@ function compactTask(task) {
   return {
     id: text(task.id, 40),
     title: text(task.title, 80),
+    // 描述必须带上：续跑是拿它当执行指令的，只剩标题等于换了个任务。
+    description: text(task.description, 1200),
     status: text(task.status, 20),
     assignedHarness: text(task.assignedHarness, 40),
     dependencies: list(task.dependencies, 32, 40),
+    requires: list(task.requires, 9, 20),
+    expectedOutput: list(task.expectedOutput, 16, 200),
+    // 复核与重试策略也要带：丢了它们，恢复出来的任务会静默跳过复核、
+    // 备用执行者也失效——用户以为「接着跑」，实际换了另一套规则。
+    reviewer: text(task.reviewer, 40),
+    reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
+      ? { maxRevisions: Math.max(0, Math.min(8, Number(task.reviewPolicy.maxRevisions) || 0)) }
+      : { maxRevisions: 0 },
+    retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
+      ? {
+        maxAttempts: Math.max(1, Math.min(5, Number(task.retryPolicy.maxAttempts) || 1)),
+        fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+      }
+      : null,
     artifacts: list(task.artifacts, 12, 200),
     attempts: Number.isFinite(Number(task.attempts)) ? Number(task.attempts) : 0,
     error: text(task.error, 200),
@@ -102,7 +120,10 @@ export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() 
  *   - `nothing`：没有可继续的部分（全完成，或压根还没拆解任务）。
  */
 export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
-  const tasks = Array.isArray(checkpoint?.tasks) ? checkpoint.tasks : [];
+  // 非对象项直接跳过：一份「合法 JSON、错误形状」的检查点不该让整个
+  // 恢复列表 500，那样前端连提示条都出不来。
+  const tasks = (Array.isArray(checkpoint?.tasks) ? checkpoint.tasks : [])
+    .filter((task) => task && typeof task === 'object' && typeof task.id === 'string');
   const reuse = [];
   const pending = [];
   const interrupted = [];
@@ -258,7 +279,7 @@ export class CheckpointStore {
     const checkpoint = buildCheckpoint(run, snapshot);
     if (!checkpoint) return null;
     try {
-      fs.mkdirSync(this.#dir, { recursive: true });
+      fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
       atomicWriteJson(this.pathFor(checkpoint.runId), checkpoint, 0o600);
       this.#writes += 1;
       if (this.#writes % 20 === 0) this.prune();
@@ -271,8 +292,11 @@ export class CheckpointStore {
 
   read(runId) {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.pathFor(runId), 'utf8'));
-      return raw && raw.schema === CHECKPOINT_SCHEMA ? raw : null;
+      const file = this.pathFor(runId);
+      if (fs.statSync(file).size > MAX_CHECKPOINT_BYTES) return null;
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!raw || raw.schema !== CHECKPOINT_SCHEMA || !Array.isArray(raw.tasks)) return null;
+      return raw;
     } catch {
       return null;
     }
@@ -347,6 +371,9 @@ export class CheckpointStore {
  * 逻辑，而不是另写一份调度。
  */
 export class RecoveryManager {
+  /** 正在恢复中的运行：并发请求只允许一个真的动手。 */
+  #inflight = new Set();
+
   constructor({
     store, orchestrator, checkpoints, autoResume = false, maxAutoAttempts = 1,
   }) {
@@ -363,17 +390,45 @@ export class RecoveryManager {
    * 过滤掉三种：已经终态的（陈旧检查点）、隔壁进程还在跑的、检查点里
    * 没有任务的（还没拆解，恢复不了）。
    */
+  /** 这条运行是不是正由当前进程执行。 */
+  #isRunning(run) {
+    try {
+      return this.orchestrator?.isRunning?.(run.id) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 读运行记录：内存里没有时再读盘（别的进程创建的运行不在本进程内存里）。 */
+  #runOf(runId) {
+    const cached = this.store.get(runId);
+    if (cached) return cached;
+    try {
+      return this.store.storage?.readRun?.(runId) || null;
+    } catch {
+      return null;
+    }
+  }
+
   scan() {
     const entries = [];
     for (const checkpoint of this.checkpoints.list()) {
-      const run = this.store.get(checkpoint.runId);
+      const run = this.#runOf(checkpoint.runId);
       if (!run) {
-        // 运行记录被保留策略清掉了：检查点没有意义，顺手删除。
-        this.checkpoints.remove(checkpoint.runId);
+        // 内存与磁盘都没有：可能是被保留策略清掉了，也可能是另一个进程
+        // 刚建、还没来得及落盘。不删——一个只读的列表请求不该删别人的文件。
         continue;
       }
+      // 本进程正在执行：这不是「被打断」。只看 ownerPid 会把它列进来，
+      // 用户刷新一下页面就多出一条提示，点下去就是双跑。
+      if (this.#isRunning(run)) continue;
       if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) continue;
       const plan = planRecovery(checkpoint, { maxAutoAttempts: this.maxAutoAttempts });
+      // 用户点过停止（或被取消）的运行不该被建议「继续」。
+      if (run.cancelled) {
+        if (isTerminal(run.state)) this.checkpoints.remove(checkpoint.runId);
+        continue;
+      }
       // 启动时 `adoptOrphanRuns` 已经把非终态记录统一收敛成 FAILED。所以
       // 「终态」不能直接当成「不需要恢复」——要看它是正常结束，还是被当成
       // 孤儿收掉的。后者恰恰是最需要恢复的那一类。
@@ -432,6 +487,20 @@ export class RecoveryManager {
    *   `force` 表示用户已经确认「中断的节点可以重跑」，跳过安全检查。
    */
   async recover(runId, { force = false, reason = '' } = {}) {
+    // 同一父运行同时只允许一次恢复：两个并发请求都会读到「还没恢复」，
+    // 各自把节点回灌一遍并起一个子运行——正是本功能要防的重复执行。
+    if (this.#inflight.has(runId)) {
+      throw new HttpError(409, '这次运行已经在恢复中，等它开始后再试', 'recovery_in_progress');
+    }
+    this.#inflight.add(runId);
+    try {
+      return await this.#recoverUnlocked(runId, { force, reason });
+    } finally {
+      this.#inflight.delete(runId);
+    }
+  }
+
+  async #recoverUnlocked(runId, { force = false, reason = '' } = {}) {
     const checkpoint = this.checkpoints.read(runId);
     if (!checkpoint) {
       throw new HttpError(404, '没有这次运行的检查点，无法恢复', 'checkpoint_missing');
@@ -440,6 +509,9 @@ export class RecoveryManager {
     if (!run) {
       this.checkpoints.remove(runId);
       throw new HttpError(404, '找不到这次运行', 'run_missing');
+    }
+    if (this.#isRunning(run)) {
+      throw new HttpError(409, '这次运行还在本进程里执行，不能恢复', 'run_running');
     }
     if (!isTerminal(run.state) && run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
       throw new HttpError(409, '这次运行由另一个 icolink 进程持有，不能在这里恢复', 'run_owned_elsewhere');
@@ -472,6 +544,9 @@ export class RecoveryManager {
 
     const attempt = (Number(checkpoint.recovery?.attempt) || 0) + 1;
     const recovery = {
+      // 子运行自己的结论就是「已恢复」。漏了这个字段，store 的清洗会把它
+      // 默认成 manual，界面会把一条正常的恢复显示成「等人确认」。
+      state: 'resumed',
       fromRunId: run.id,
       reason: reason || plan.reason,
       attempt,
@@ -517,6 +592,15 @@ export class RecoveryManager {
   /** 放弃恢复：删检查点，把原因记在运行上。 */
   drop(runId, { reason = '用户放弃了恢复' } = {}) {
     const run = this.store.get(runId);
+    // 别的进程正在跑 / 本进程正在跑：不许删它的检查点，也不许把它收成失败。
+    if (run) {
+      if (this.#isRunning(run)) {
+        throw new HttpError(409, '这次运行还在本进程里执行，不能放弃恢复', 'run_running');
+      }
+      if (!isTerminal(run.state) && run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+        throw new HttpError(409, '这次运行由另一个 icolink 进程持有', 'run_owned_elsewhere');
+      }
+    }
     this.checkpoints.remove(runId);
     if (run) {
       if (!isTerminal(run.state)) {

@@ -2313,3 +2313,50 @@ test('A-406 检查点：每个节点定局后落一份，进程被杀也能知�
   assert.deepEqual(checkpoint.tasks.map((item) => item.status), ['COMPLETED', 'COMPLETED']);
   assert.equal(checkpoint.cwd, fs.realpathSync.native(roots[0]), '恢复要沿用原来的工作目录');
 });
+
+test('A-406 检查点：节点开始执行时就落盘，崩溃后能看出它跑过', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cp-start-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const checkpoints = new CheckpointStore(dir);
+
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    checkpoints,
+    execute: async ({ harness }) => {
+      await gate;
+      return { ...okStep(harness), output: '做完了' };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '会卡住的一步',
+    harnessIds: ['a'],
+    cwd: roots[0],
+    graph: {
+      tasks: [{ id: 't1', title: '一', description: '做一', assignedHarness: 'a' }],
+    },
+  });
+
+  // 等到检查点里记下「它开始过」——这条就是崩溃恢复判定「写盘结果未知」的依据。
+  let running = false;
+  for (let index = 0; index < 200; index += 1) {
+    const checkpoint = checkpoints.read(started.id);
+    if ((checkpoint?.tasks || []).some((task) => task.id === 't1' && task.status === 'RUNNING')) {
+      running = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(running, true, '节点一开始执行就要写进检查点');
+
+  release();
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+});

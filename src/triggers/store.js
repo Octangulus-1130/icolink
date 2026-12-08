@@ -179,16 +179,21 @@ export class TriggerStore {
   recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
     const trigger = this.get(id);
     if (!trigger) return null;
-    trigger.stats.lastState = String(state || '').slice(0, 20);
-    if (state === 'FAILED' || state === 'TIMED_OUT') {
-      trigger.stats.lastError = String(error || state).slice(0, 200);
+    // 只让「最近一次」更新 last*：长任务跑着的时候，上一条结束的运行
+    // 不该把界面上的状态改成它的结论。
+    const latest = trigger.stats.lastRunId === runId;
+    const failed = state === 'FAILED' || state === 'TIMED_OUT';
+    if (latest) {
+      trigger.stats.lastState = String(state || '').slice(0, 20);
+      trigger.stats.lastError = failed ? String(error || state).slice(0, 200) : '';
+    }
+    if (failed) {
+      // 失败环不区分新旧：哪一次失败都值得留下。
       trigger.stats.failures = [{
-        at, runId, error: trigger.stats.lastError,
+        at, runId, error: String(error || state).slice(0, 200),
       }].concat(trigger.stats.failures).slice(0, TRIGGER_LIMITS.maxFailuresKept);
-      const last = trigger.stats.runs.find((item) => item.runId === runId);
-      if (last) last.ok = false;
-    } else {
-      trigger.stats.lastError = '';
+      const entry = trigger.stats.runs.find((item) => item.runId === runId);
+      if (entry) entry.ok = false;
     }
     this.#save();
     return trigger;
@@ -198,7 +203,11 @@ export class TriggerStore {
   recordSkip(id, { reason, at = new Date().toISOString() }) {
     const trigger = this.get(id);
     if (!trigger) return null;
-    trigger.stats.lastError = String(reason || '').slice(0, 200);
+    const text = String(reason || '').slice(0, 200);
+    // 同一个原因连着来（一条坏路径每次 refresh 都失败、外部事件被限频后
+    // 反复重试）不该每次都重写整份文件。
+    if (trigger.stats.lastState === 'SKIPPED' && trigger.stats.lastError === text) return trigger;
+    trigger.stats.lastError = text;
     trigger.stats.lastState = 'SKIPPED';
     trigger.updatedAt = at;
     this.#save();

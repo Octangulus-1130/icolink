@@ -831,7 +831,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           sendJson(res, 200, { skipped: true, reason: result.reason });
           return;
         }
-        sendJson(res, 201, { run: result.run });
+        // 与其它运行接口一样只回公开形状：内部记录里有 design、permission
+        // 这些不该由一次触发回给调用方的东西。
+        sendJson(res, 201, { run: publicRun(result.run) });
         return;
       }
 

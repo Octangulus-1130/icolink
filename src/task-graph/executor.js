@@ -63,8 +63,16 @@ export async function runGraph(normalized, {
 } = {}) {
   if (typeof execute !== 'function') throw new Error('runGraph 需要 execute 回调');
   const graph = new TaskGraph(normalized);
-  /** 节点定局：这时候的图才是「可以据以恢复」的。 */
-  const settled = new Set(['task_done', 'task_failed', 'task_cancelled', 'task_review_exhausted']);
+  /**
+   * 哪些事件之后要落一份检查点。
+   *
+   * `task_start` 必须在里面：只在「定局」时写盘的话，崩溃瞬间正在执行的那个
+   * 节点在检查点里仍然是 PENDING，恢复时会被当成「还没开始」直接重跑——
+   * 而它可能已经写了一半文件。记下「它开始过」，才轮得到幂等守卫说话。
+   */
+  const settled = new Set([
+    'task_start', 'task_retry', 'task_done', 'task_failed', 'task_cancelled', 'task_review_exhausted',
+  ]);
   const emit = (event) => {
     if (onProgress && settled.has(event?.type)) {
       try {

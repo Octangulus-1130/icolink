@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { HttpError } from '../security.js';
 import { isTerminal } from '../status.js';
 import { TRIGGER_TYPE_LABEL } from './schema.js';
@@ -29,6 +30,9 @@ export class TriggerManager {
   #seen = new Map();
 
   #running = false;
+
+  /** 正在启动中的触发器：并发请求只允许一个真的去起运行。 */
+  #firing = new Set();
 
   constructor({ core, store }) {
     this.#core = core;
@@ -99,28 +103,35 @@ export class TriggerManager {
       return;
     }
     if (trigger.type === 'file') {
+      // 相对路径按「这条触发器自己的工作目录」解析。用服务进程的 cwd 解析，
+      // 桌面端与命令行会指向不同文件——用户以为在盯 A，实际盯的是 B。
+      const base = trigger.cwd
+        || this.#core.projects?.get?.(trigger.projectId)?.cwd
+        || this.#core.config.settings.workspaceRoots?.[0]
+        || process.cwd();
       for (const target of trigger.files.paths) {
+        const resolved = path.resolve(base, target);
         try {
-          const watcher = fs.watch(target, { persistent: false }, (event, filename) => {
+          const watcher = fs.watch(resolved, { persistent: false }, (event, filename) => {
             const suffix = filename ? `/${String(filename)}` : '';
             this.fire(trigger.id, {
-              reason: `文件变化：${target}${suffix}`,
+              reason: `文件变化：${resolved}${suffix}`,
               // 键里带路径与文件名：同一次保存会连着来好几个事件，
               // 去抖窗口内只算一次。
-              eventKey: `file:${trigger.id}:${target}:${String(filename || '')}`,
+              eventKey: `file:${trigger.id}:${resolved}:${String(filename || '')}`,
               dedupeSec: trigger.files.debounceSec,
             }).catch(() => { /* fire 自己会记失败 */ });
           });
           watcher.on('error', (error) => {
             this.#store.recordSkip(trigger.id, {
-              reason: `无法监听 ${target}：${error?.message || error}`,
+              reason: `无法监听 ${resolved}：${error?.message || error}`,
             });
           });
-          this.#watchers.set(`${trigger.id}:${target}`, watcher);
+          this.#watchers.set(`${trigger.id}:${resolved}`, watcher);
         } catch (error) {
           // 路径不存在/无权限：记下来，别让一条烂路径把整个 refresh 打断。
           this.#store.recordSkip(trigger.id, {
-            reason: `无法监听 ${target}：${error?.message || error}`,
+            reason: `无法监听 ${resolved}：${error?.message || error}`,
           });
         }
       }
@@ -134,11 +145,30 @@ export class TriggerManager {
    * @returns {{run?: object, skipped?: boolean, reason?: string}}
    *   跳过不是异常：限频、去重、模板失效都属于「这次不跑」，要留下原因。
    */
-  async fire(id, { reason = '手动触发', eventKey = '', dedupeSec = 60 } = {}) {
+  async fire(id, options = {}) {
+    // 同一触发器同时只允许一次「启动中」：去重与限频都是先读后写，
+    // 两个并发请求会各自读到「还没触发过」，然后各起一轮。
+    if (this.#firing.has(id)) {
+      return { skipped: true, reason: '上一次触发还在启动中' };
+    }
+    this.#firing.add(id);
+    try {
+      return await this.#fireUnlocked(id, options);
+    } finally {
+      this.#firing.delete(id);
+    }
+  }
+
+  async #fireUnlocked(id, { reason = '手动触发', eventKey = '', dedupeSec = 60 } = {}) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
+    // 停用就是停用：外部事件入口不能绕过开关。要临时跑一次，先启用它。
+    if (!trigger.enabled) {
+      return { skipped: true, reason: '触发器已停用' };
+    }
 
     // 1) 去重：同一事件在窗口内只跑一次。放在最前面，因为它最省事也最该先判。
+    let releaseKey = null;
     if (eventKey) {
       const now = Date.now();
       const last = this.#seen.get(eventKey);
@@ -146,6 +176,9 @@ export class TriggerManager {
         return { skipped: true, reason: '同一事件已在去抖窗口内触发过' };
       }
       this.#seen.set(eventKey, now);
+      // 启动失败时要撤回这个键：一次「模板暂时不可用」不该把同一个 eventId
+      // 烧掉十分钟，让重试静默变成「已处理」。
+      releaseKey = () => this.#seen.delete(eventKey);
       // 表不能无限长：超过 500 条就丢掉最早的一半。
       if (this.#seen.size > 500) {
         const keys = [...this.#seen.keys()].slice(0, 250);
@@ -161,6 +194,7 @@ export class TriggerManager {
       const wait = Math.ceil((trigger.limits.minIntervalSec * 1000 - (nowMs - lastAt)) / 1000);
       const why = `距离上次触发不足 ${trigger.limits.minIntervalSec} 秒，还要等 ${wait} 秒`;
       this.#store.recordSkip(trigger.id, { reason: why });
+      releaseKey?.();
       return { skipped: true, reason: why };
     }
     const recent = trigger.stats.runs
@@ -168,6 +202,7 @@ export class TriggerManager {
     if (recent >= trigger.limits.maxRunsPerHour) {
       const why = `一小时内已触发 ${recent} 次，达到上限 ${trigger.limits.maxRunsPerHour}`;
       this.#store.recordSkip(trigger.id, { reason: why });
+      releaseKey?.();
       return { skipped: true, reason: why };
     }
 
@@ -177,6 +212,7 @@ export class TriggerManager {
     if (!template) {
       const why = `绑定的模板 ${trigger.workflowId} 已经不存在`;
       this.#store.recordSkip(trigger.id, { reason: why });
+      releaseKey?.();
       return { skipped: true, reason: why };
     }
 
@@ -192,6 +228,7 @@ export class TriggerManager {
     } catch (error) {
       const why = error?.message || String(error);
       this.#store.recordSkip(trigger.id, { reason: why });
+      releaseKey?.();
       // 权限/参数问题不是崩溃：把原因交回调用方，不抛异常（定时器里没人接）。
       return { skipped: true, reason: why, code: error?.code || 'trigger_blocked' };
     }
@@ -223,26 +260,34 @@ export class TriggerManager {
     const store = this.#core.store;
     if (typeof store.subscribe !== 'function') return;
     let done = false;
-    const off = store.subscribe(runId, (event) => {
+    let off = null;
+    const settle = () => {
+      if (done) return;
+      const run = store.get(runId);
+      if (!run || !isTerminal(run.state)) return;
+      done = true;
+      off?.();
+      this.#unsubs.delete(runId);
+      this.#store.recordOutcome(triggerId, {
+        runId,
+        state: run.state,
+        error: run.note || (run.failures || []).map((item) => item.reason).filter(Boolean).join('；'),
+      });
+      // 这次运行被恢复过：盯住恢复出来的子运行，否则触发器会永远停在
+      // 「父运行失败」上，而实际工作还在继续。
+      const child = run.recovery?.childRunId;
+      if (child && child !== runId) this.#watchOutcome(triggerId, child);
+    };
+    off = store.subscribe(runId, (event) => {
       const kind = event?.t;
       if (kind !== 'end' && kind !== 'run' && kind !== 'state') return;
-      // 不能在事件回调里直接读运行：`finishRun` 是先写状态事件、后写 note 与
-      // endedAt，同步读会拿到「失败但没有原因」。推到下一轮事件循环再取。
-      setImmediate(() => {
-        if (done) return;
-        const run = store.get(runId);
-        if (!run || !isTerminal(run.state)) return;
-        done = true;
-        off();
-        this.#unsubs.delete(runId);
-        this.#store.recordOutcome(triggerId, {
-          runId,
-          state: run.state,
-          error: run.note || (run.failures || []).map((item) => item.reason).filter(Boolean).join('；'),
-        });
-      });
+      // 不能在事件回调里直接读运行：`finishRun` 是先写状态事件、后写 note，
+      // 同步读会拿到「失败但没有原因」。推到下一轮事件循环再取。
+      setImmediate(settle);
     });
     this.#unsubs.set(runId, off);
+    // 订阅之前就已经结束的运行：立刻补一次，否则它会永远停在 RUNNING。
+    settle();
   }
 
   /** 给界面用：每条触发器现在能不能跑（模板还在不在、执行者还在不在）。 */
