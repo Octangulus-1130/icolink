@@ -197,13 +197,15 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 
 | 什么时候发 | 发到哪 | 带什么 |
 | --- | --- | --- |
-| 点「检查更新」 | `api.github.com` 的 Releases | 只读公开接口，不带本机信息；30 秒内重复点走缓存 |
+| 点「检查更新」 | `api.github.com` 的 Releases | 只读公开接口；只带一个固定的 user-agent（`icolink-updater`），不带版本、令牌或机器信息；30 秒内重复点走缓存 |
 | 点「更新到 x.y.z」 | `codeload.github.com` 的 zipball | 只有点了才下载，校验域名与体积后覆盖 |
 | 打开模型选择器 | 该 Harness 的**接口地址** + `/models` | 带上该 Harness 的密钥；同一 Harness 缓存 10 分钟 |
 | 该 Harness 开了「协议转译」 | 该 Harness 的**接口地址** | CLI 的原始请求（含 prompt），由本机转换层转发 |
 
-前两条完全由用户点按触发，没有定时轮询，启动时也不检查。后两条只在你自己配置的
-接口地址上发生——**填的是谁的地址，就发给谁**；不填自定义地址的 Harness 走它自己 CLI 的配置。
+前两条完全由用户点按触发，没有定时轮询，启动时也不检查。下载只认 GitHub 的五个域名
+（`api.github.com`、`github.com`、`codeload.github.com` 与两个 release-assets 域），
+跟随重定向之后还会再复核一次落点，体积另有上限。后两条只在你自己配置的接口地址上发生——
+**填的是谁的地址，就发给谁**；不填自定义地址的 Harness 走它自己 CLI 的配置。
 
 **不归 icolink 管**
 

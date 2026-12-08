@@ -102,11 +102,20 @@ test('P-312 README 的「网络行为」章节把每条外发请求说清楚', (
     : text.indexOf('\n## ', start + 1));
 
   // 每条外发请求的目标都要在正文里出现，光写「会联网」不算说明。
+  //
+  // 关键词必须显式写死，不能拿 entry.target 去切：像「该 Harness 的接口地址」
+  // 这种占位目标，split(' ')[0] 得到的是「该」，几乎任何文章都能匹配上——
+  // 那是假绿，比没有断言更危险。
+  const DOC_KEYWORD = {
+    'relay-upstream': '协议转译',
+    'model-list': '模型选择器',
+    'update-check': 'api.github.com',
+    'update-download': 'codeload.github.com',
+  };
   for (const entry of remoteEntries()) {
-    assert.ok(
-      section.includes(entry.target.split(' ')[0]),
-      `README 的网络行为一节没提 ${entry.id} 的目标（${entry.target}）`,
-    );
+    const keyword = DOC_KEYWORD[entry.id];
+    assert.ok(keyword, `${entry.id} 还没有对应的文档关键词，先补进这张表再谈通过`);
+    assert.ok(section.includes(keyword), `README 的网络行为一节没提 ${entry.id}（找不到「${keyword}」）`);
   }
   // CLI 的网络活动不归我们控制——这句必须在。
   assert.match(section, /CLI/, '要点明推理请求由 CLI 自己发出');
