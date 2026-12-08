@@ -395,3 +395,54 @@ test('P-311 反向：对象型 arguments 视为合法（转换器直接用对象
   });
   assert.deepEqual(review.fatal, []);
 });
+
+/* ── 能力表里四行「只有声明、没有用例」的补充 ──────────────
+ *
+ * test/capability-coverage.test.js 要求每条能力行都能在测试里找到证据。
+ * 它第一次跑起来报的就是这四行：citations / cache-control / metadata /
+ * parallel-tool-use 写进了能力表，却没有任何用例证明过实际行为。
+ * 表上说「降级并警告」，就得有用例真的看到那条警告——否则表只是一句愿望。
+ */
+
+test('P-311 citations：正文保留、引用标注丢弃并警告', () => {
+  const review = analyzeRequest(DIRECTION_FORWARD, {
+    max_tokens: 64,
+    messages: [{
+      role: 'user',
+      content: [{
+        type: 'text',
+        text: '带引用标注的正文',
+        citations: [{ type: 'char_location', cited_text: 'x', document_index: 0 }],
+      }],
+    }],
+  });
+  assert.deepEqual(review.fatal, [], '引用标注不是致命项：正文还在');
+  assert.deepEqual(codes(review.warnings), ['citations_dropped']);
+  assert.equal(review.warnings[0].path, 'messages[0].content[0].citations');
+});
+
+test('P-311 cache_control 与 metadata 属于「只忽略不报」：既不拦也不刷警告', () => {
+  // 这两项只影响计费与延迟，不参与语义。把它们做成警告，用户会在每一条
+  // 请求上看到一条无意义的提示，最后学会无视整个警告通道。
+  const review = analyzeRequest(DIRECTION_FORWARD, {
+    max_tokens: 64,
+    metadata: { user_id: 'u_1' },
+    messages: [{
+      role: 'user',
+      content: [{ type: 'text', text: '带缓存提示的正文', cache_control: { type: 'ephemeral' } }],
+    }],
+  });
+  assert.deepEqual(review.fatal, []);
+  assert.deepEqual(review.warnings, []);
+});
+
+test('P-311 disable_parallel_tool_use 无法强制：警告后照样放行', () => {
+  const review = analyzeRequest(DIRECTION_FORWARD, {
+    max_tokens: 64,
+    tool_choice: { type: 'auto', disable_parallel_tool_use: true },
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.deepEqual(review.fatal, [], '这是降级不是拒绝：请求仍然能转发');
+  assert.deepEqual(codes(review.warnings), ['parallel_tool_calls_not_enforced']);
+  assert.equal(review.warnings[0].path, 'tool_choice.disable_parallel_tool_use');
+});

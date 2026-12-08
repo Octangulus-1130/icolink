@@ -474,7 +474,9 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **能忠实转的**：文本、system、图片（base64 与 URL 双向）、工具定义与工具调用、工具结果（文本）、`tool_choice`、`max_tokens`、停用词。
 - **有损但保留内容的**：`is_error` 没有对应字段，转成正文前的 `[tool_error]` 前缀；`thinking` / `redacted_thinking` 丢弃（正文不受影响）；`json_schema` 只能写成文字提示；`disable_parallel_tool_use` 无法强制。
 - **没有等价物、直接 400 的**：`document`（PDF 块）、Anthropic 侧的工具执行记录（`server_tool_use` / `web_search_tool_result`）、`tool_result` 里的图片、OpenAI 的 `input_audio` / `file` / `n>1`、以及工具参数不是合法 JSON 的 `tool_calls`。
-- **只忽略不报的**：`cache_control`、`metadata` 这类不影响语义的传输提示。
+- **只忽略不报的**：`cache_control`、`metadata`、`logprobs`。前两个只影响计费与延迟，`logprobs` 是采样细节；都不参与语义，因此既不拦也不发警告。
+
+这四类是**按「会不会丢内容」分的摘要，不是穷尽清单**：表里还有 `citations`（引用标注丢弃并警告）、`reasoning_content`、`thinking` 的预算参数、`parallel_tool_calls`、`stop_sequences` 等行。逐行的权威状态以 `/{令牌}/capabilities` 返回的为准；`test/capability-coverage.test.js` 会核对「表里每一行都能在测试里找到证据」，新增一行却没人测过会直接红。
 
 **错误不会被悄悄吞掉**：预检在转发**之前**完成，400 的响应体里 `error.detail` 会指出具体位置（例如 `messages[0].content[1]`），上游一个字节都收不到。降级项写进响应头 `x-icolink-warnings`（逗号分隔的 code）；流式响应还会补 `: icolink-warning <code>` 注释行（SSE 注释会被客户端忽略，不破坏解析）。
 
