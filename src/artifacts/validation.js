@@ -63,10 +63,39 @@ export async function normalizeRoots(roots = []) {
   return out;
 }
 
-/** 纯字符串层面的归属检查，供「已经 realpath 过」的调用方复用。 */
-export function insideAnyRoot(file, roots) {
-  const list = Array.isArray(roots) ? roots : [];
-  return list.some((root) => isInsideRoot(root, file));
+/**
+ * 纯字符串判「根是不是文件系统根」。
+ *
+ * 过宽的根（`C:\`、`/`）永远不构成授权，直接命中也一样。这里刻意不用
+ * `isTooBroadRoot`：那个函数会做 realpathSync，放进每个产物校验的热路径上
+ * 等于给每次读文件加一次同步 IO。它只在回退规范化那条路径上继续生效
+ * （见 normalizeRoots），那里的成本本来就要付。
+ */
+function isFilesystemRoot(root) {
+  if (typeof root !== 'string' || !root.trim()) return true;
+  const resolved = path.resolve(root.trim());
+  return path.parse(resolved).root === resolved;
+}
+
+/**
+ * 规范化结果按「根数组」缓存，只对同一个数组对象生效。
+ *
+ * 为什么需要：`registerUploads` 一次最多校验 128 个文件，每个都要判断归属；
+ * 未命中时还要把全部根 lstat+realpath 一遍。实测 5 个根时这一遍是 4.25 ms，
+ * 128 条就是半秒级。同一次操作传的本就是同一个数组，缓存一次即可。
+ *
+ * 刻意不做全局 TTL 缓存：根在两次操作之间被换成链接这种事必须还能被发现。
+ * WeakMap 的键是调用方持有的那个数组，数组换了（下一次操作）就重新规范化。
+ */
+const canonicalByRoots = new WeakMap();
+
+function canonicalRootsFor(roots, list) {
+  if (!Array.isArray(roots)) return normalizeRoots(list);
+  const cached = canonicalByRoots.get(roots);
+  if (cached) return cached;
+  const pending = normalizeRoots(list);
+  canonicalByRoots.set(roots, pending);
+  return pending;
 }
 
 /**
@@ -116,9 +145,14 @@ export async function assertArtifactFile(file, { roots = [], allowMissing = fals
   // 字符串」——macOS 的 /var → /private/var、Windows 的临时目录短名、
   // 中间某一级是 junction，都会让纯字符串比较得出「不在范围内」。
   // 直接比较命中时不做任何额外 IO；只有没命中才把根规范化一次再试。
-  let matched = roots.find((root) => isInsideRoot(root, real)) || '';
+  //
+  // 形状守卫保留：以前这里是 `roots.find(...)`，传入 null 会抛 TypeError，
+  // 而旧的 insideAnyRoot 会把非数组当成空列表返回 403。对外一致的结论是 403。
+  const list = (Array.isArray(roots) ? roots : [])
+    .filter((root) => !isFilesystemRoot(root));
+  let matched = list.find((root) => isInsideRoot(root, real)) || '';
   if (!matched) {
-    const canonical = await normalizeRoots(roots);
+    const canonical = await canonicalRootsFor(roots, list);
     matched = canonical.find((root) => isInsideRoot(root, real)) || '';
   }
   if (!matched) {
