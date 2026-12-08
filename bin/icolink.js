@@ -6,13 +6,18 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
+import { MCP_ACTIONS, McpAuditLog } from '../src/mcp-permissions.js';
 import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt', 'keep', 'days']);
+const VALUE_FLAGS = new Set([
+  'cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt', 'keep', 'days',
+  // MCP 客户端管理（A-402）
+  'client', 'name', 'harnesses', 'projects', 'modes', 'actions', 'roots', 'confirm',
+]);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -31,7 +36,14 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--deny]                  或直接停止
   icolink prune-branches [目录] [--keep 20] [--days 30] [--yes]
                                             列出/清理历史分支工作区（默认只列，不删）
-  icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
+  icolink mcp [--client <id>]               以 MCP stdio 服务运行（供其他 Agent 调用）
+  icolink mcp-clients list                  列出已配置的 MCP 客户端与其权限
+  icolink mcp-clients show <id>             查看一个客户端的完整权限
+  icolink mcp-clients add <id> [选项]        新增/更新一个客户端
+       [--name 显示名] [--harnesses claude,codex|*] [--projects prj_x,*]
+       [--modes broadcast,lead] [--actions read,dispatch] [--roots 目录,目录]
+       [--confirm true|false]
+  icolink mcp-clients remove <id>           删除一个客户端（default 不可删）
 
 选项
   --dev       打开开发者工具，保留默认菜单
@@ -232,6 +244,173 @@ async function commandPruneBranches(argv) {
   }
 }
 
+/** 把一个 --xxx 的取值解析成「`*` 或字符串数组」。不传返回 undefined（保持原值）。 */
+function parseScope(value) {
+  if (value === undefined) return undefined;
+  // `--harnesses` 后面没给值：按「空清单」处理，不是「全部」。
+  if (value === true) return [];
+  if (String(value).trim() === '*') return '*';
+  return String(value).split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+function scopeText(value, empty) {
+  if (value === '*') return '全部';
+  if (Array.isArray(value) && value.length) return value.join(', ');
+  return empty;
+}
+
+function describeClient(client) {
+  const actions = MCP_ACTIONS.filter((action) => client.actions?.[action]);
+  return [
+    `  Harness  ${scopeText(client.allow?.harnesses, '（无，不能调用任何 Harness）')}`,
+    `  项目     ${scopeText(client.allow?.projects, '（仅无项目的运行）')}`,
+    `  工作区   ${scopeText(client.allow?.workspaceRoots, '跟随全局')}`,
+    `  模式     ${scopeText(client.allow?.modes, '（无）')}`,
+    `  动作     ${actions.length ? actions.join(', ') : '（无）'}`,
+    `  高风险   ${client.requireConfirm ? '需要 confirm: true' : '不额外确认'}`,
+  ].join('\n');
+}
+
+/**
+ * MCP 客户端的权限管理（A-402）。
+ *
+ * 权限写在 config.json 的 `mcp.clients` 里，但**只通过这个命令改**：
+ * 每次变更都要进审计。让用户手改 JSON 也能生效，但那条路径记不下「谁在
+ * 什么时候把只读改成了可写」——而这正是权限变更历史存在的意义。
+ */
+async function commandMcpClients(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const action = rest[0] || 'list';
+  const core = createCore();
+  const audit = new McpAuditLog(path.join(path.dirname(core.config.file), 'mcp-audit.json'));
+  const clients = core.config.mcpClients;
+
+  if (action === 'list') {
+    console.log('内置身份：default（未传 --client 时使用，权限与升级前一致）');
+    if (!clients.length) {
+      console.log('还没有配置任何独立的 MCP 客户端。');
+      console.log('例如：icolink mcp-clients add work --harnesses claude,codex --actions read,dispatch');
+      return;
+    }
+    for (const client of clients) {
+      console.log('');
+      console.log(`${client.id} — ${client.name}`);
+      console.log(describeClient(client));
+    }
+    return;
+  }
+
+  if (action === 'show') {
+    const id = String(rest[1] || '').trim().toLowerCase();
+    const client = clients.find((item) => item.id === id);
+    if (!client) {
+      console.error(`找不到客户端 ${id || '(未指定 id)'}。`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`${client.id} — ${client.name}`);
+    console.log(describeClient(client));
+    return;
+  }
+
+  if (action === 'add') {
+    const id = String(rest[1] || '').trim().toLowerCase();
+    if (!id) {
+      console.error('用法：icolink mcp-clients add <id> [--harnesses a,b] [--actions read,dispatch]');
+      process.exitCode = 1;
+      return;
+    }
+    const current = clients.find((item) => item.id === id) || null;
+    // `--roots` 的空值必须报错：空数组的语义是「跟随全局」，把它当成一次
+    // 收紧操作写进去，结果是权限反而变大（例如想撤销某个目录却清空了清单）。
+    // 先认 `*`：它表示「恢复跟随全局」，parseScope 会把它处理成字符串，
+    // 不能落到下面的「空清单」检查里。
+    const rootsIsWildcard = flags.roots === '*';
+    if (flags.roots !== undefined && !rootsIsWildcard) {
+      const given = parseScope(flags.roots);
+      if (!Array.isArray(given) || !given.length) {
+        console.error('--roots 需要一个或多个目录；要恢复「跟随全局」请用 --roots "*"');
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const rootsFlag = rootsIsWildcard ? '*' : parseScope(flags.roots);
+    // 未指定的项保留原值：改个名字不该顺手把权限清空。
+    const allow = {
+      harnesses: parseScope(flags.harnesses) ?? current?.allow?.harnesses ?? [],
+      projects: parseScope(flags.projects) ?? current?.allow?.projects ?? [],
+      workspaceRoots: rootsFlag === '*' ? [] : (rootsFlag ?? current?.allow?.workspaceRoots ?? []),
+      modes: parseScope(flags.modes) ?? current?.allow?.modes ?? [],
+    };
+    let actions;
+    if (flags.actions !== undefined) {
+      const list = parseScope(flags.actions);
+      actions = {};
+      for (const item of MCP_ACTIONS) {
+        actions[item] = list === '*' || (Array.isArray(list) && list.includes(item));
+      }
+    } else {
+      // 新建时默认只读：dispatch 会启动本机 CLI，必须显式授予。
+      actions = current?.actions || Object.fromEntries(MCP_ACTIONS.map((item) => [item, item === 'read']));
+    }
+    let requireConfirm = current?.requireConfirm || false;
+    if (flags.confirm !== undefined) {
+      requireConfirm = !(flags.confirm === 'false' || flags.confirm === false);
+    }
+    try {
+      const { before, client } = core.config.upsertMcpClient({
+        id,
+        name: typeof flags.name === 'string' ? flags.name : (current?.name || id),
+        allow,
+        actions,
+        requireConfirm,
+      });
+      audit.recordChange({
+        actor: 'cli',
+        clientId: client.id,
+        change: before ? 'update' : 'create',
+        before,
+        after: client,
+      });
+      console.log(`${before ? '已更新' : '已创建'} MCP 客户端 ${client.id} — ${client.name}`);
+      console.log(describeClient(client));
+      console.log('');
+      console.log(`让客户端用这个身份启动：icolink mcp --client ${client.id}`);
+      // 权限是每次调用时按文件 mtime 重读的，不需要重启进程。
+      console.log('已在运行的 mcp 进程会在下一次调用时用上新权限。');
+      if (audit.lastError) {
+        console.error(`警告：审计写入失败（${audit.lastError}）。权限已改，但这次变更没有记进历史。`);
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (action === 'remove') {
+    const id = String(rest[1] || '').trim().toLowerCase();
+    try {
+      const { before } = core.config.removeMcpClient(id);
+      audit.recordChange({ actor: 'cli', clientId: id, change: 'remove', before, after: null });
+      console.log(`已删除 MCP 客户端 ${id}。用这个 id 新启动的 mcp 进程会拒绝启动；`
+        + '已经在运行的进程会在下一次调用时被拒绝。');
+      if (audit.lastError) {
+        console.error(`警告：审计写入失败（${audit.lastError}）。权限已改，但这次变更没有记进历史。`);
+        process.exitCode = 1;
+      }
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  console.error(`未知子命令：${action}（可用：list / show / add / remove）`);
+  process.exitCode = 1;
+}
+
 /**
  * 等到运行结束（或预算挂起）再返回。
  *
@@ -410,7 +589,29 @@ async function main() {
   if (command === 'resume') return commandResume(argv);
   if (command === 'budget') return commandBudget(argv);
   if (command === 'prune-branches') return commandPruneBranches(argv);
-  if (command === 'mcp') return startMcpServer({ core: createCore() });
+  if (command === 'mcp-clients') return commandMcpClients(argv);
+  if (command === 'mcp') {
+    const { flags } = parseArgs(argv);
+    // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`
+    // 如果都当成「没指定」，就会回落到读写全开的 default——用户以为自己配了
+    // 一个受限身份，实际什么都没限制。
+    const hasFlag = Object.hasOwn(flags, 'client');
+    if (hasFlag && (typeof flags.client !== 'string' || !flags.client.trim())) {
+      console.error('--client 需要一个客户端 id（不能为空）；先用 icolink mcp-clients list 查看');
+      process.exitCode = 1;
+      return;
+    }
+    const envId = process.env.ICOLINK_MCP_CLIENT;
+    if (!hasFlag && envId !== undefined && !String(envId).trim()) {
+      console.error('ICOLINK_MCP_CLIENT 已设置但为空；要么删掉它，要么填一个客户端 id');
+      process.exitCode = 1;
+      return;
+    }
+    // 环境变量是给「客户端配置里只能设 env、不方便改命令」的场景留的；
+    // 命令行优先。
+    const clientId = hasFlag ? flags.client.trim() : String(envId || '').trim();
+    return startMcpServer({ core: createCore(), clientId });
+  }
   console.log(HELP);
   process.exitCode = 1;
 }

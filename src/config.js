@@ -22,6 +22,9 @@ import { HttpError, isTooBroadRoot } from './security.js';
 // 不会和 config 形成环。
 import { normalizeLimits, normalizePolicy } from './budget.js';
 import { normalizeRetentionRuns } from './store.js';
+// MCP 客户端的权限表（A-402）。清洗函数放在权限模块里：配置层与运行期读的
+// 必须是同一份规则，否则「配置里存了 A、启动时按 B 判断」这种偏差极难查。
+import { MAX_MCP_CLIENTS, sanitizeMcpClient, sanitizeMcpClients } from './mcp-permissions.js';
 
 export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
 // 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
@@ -517,13 +520,22 @@ export function bridgeSuggestedFor(harness) {
 }
 
 export class ConfigStore {
-  constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE) {
+  constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE, mcpClientsFile = '') {
     this.file = file;
     // #load() 会把「旧版本写下的默认值」丢掉并把这里置位，构造函数末尾再回写。
     // 不回写的话有两个后果：每次启动都要重判一遍；更要紧的是配置文件里
     // 那条 `--tools ""` 会一直躺着，看代码的人会以为「禁用工具」仍然生效。
     this.rewriteNeeded = false;
+    // MCP 权限表单独一份文件（A-402）。
+    //
+    // 为什么不放 config.json：桌面端的 ConfigStore 是长生命周期的，而
+    // `save()` 整份写 `data`。用户用 CLI 收紧或删除一个客户端之后，桌面端
+    // 任何一次「保存设置」都会把内存里的旧权限表写回去——撤销被无声复活，
+    // 而 mcp 进程拿到的还是旧权限。拆出去之后，settings 的写入永远不会碰它。
+    this.mcpFile = mcpClientsFile || path.join(path.dirname(file), 'mcp-clients.json');
+    this.legacyMcp = null;
     this.data = this.#load();
+    this.mcp = { clients: this.#loadMcpClients() };
     if (this.rewriteNeeded) {
       try {
         this.save();
@@ -538,6 +550,38 @@ export class ConfigStore {
     // 能力画像缓存：构造时读一次盘，之后探测结果直接覆盖写。
     // 它与 config.json 分家——「恢复默认配置」不该把花了十几秒测出来的画像清空。
     this.capabilityCache = new CapabilityCache(capabilitiesFile);
+  }
+
+  /**
+   * 读权限表：独立文件优先；没有就尝试从旧 config.json 迁移一次。
+   *
+   * 迁移后把 config.json 里的旧字段清掉（`rewriteNeeded`），否则每次启动
+   * 都会重新尝试，而且「config.json 里明明还写着」会让排查的人以为它仍然生效。
+   */
+  #loadMcpClients() {
+    const raw = readJsonFile(this.mcpFile, null);
+    if (raw && typeof raw === 'object' && Array.isArray(raw.clients)) {
+      // 独立文件已在，旧字段还留着：清掉它，避免「config.json 里写着、实际不生效」。
+      if (this.legacyMcp) this.rewriteNeeded = true;
+      return sanitizeMcpClients(raw.clients);
+    }
+    const legacy = this.legacyMcp;
+    if (!legacy || !Array.isArray(legacy.clients) || !legacy.clients.length) return [];
+    const migrated = sanitizeMcpClients(legacy.clients);
+    if (!migrated.length) {
+      // 旧字段里全是非法项，没有可迁移的内容；允许清掉。
+      this.rewriteNeeded = true;
+      return [];
+    }
+    try {
+      atomicWriteJson(this.mcpFile, { version: 1, clients: migrated }, 0o600);
+    } catch {
+      // 写不进去时仍返回内存里的结果，但**不能**清掉 config.json 里的旧字段：
+      // 那会让下一次启动找不到任何权限，等于把用户的配置删了。下次再迁。
+      return migrated;
+    }
+    this.rewriteNeeded = true;
+    return migrated;
   }
 
   #load() {
@@ -615,6 +659,10 @@ export class ConfigStore {
         if (Object.keys(entry).length) overrides[id] = entry;
       }
     }
+    // MCP 权限表已经搬到独立文件；这里只记下旧字段，是否清掉由迁移是否
+    // 真的写盘成功决定（见 #loadMcpClients）。
+    this.legacyMcp = source.mcp && typeof source.mcp === 'object' ? source.mcp : null;
+
     return {
       version: CONFIG_VERSION,
       settings: sanitizeSettings(source.settings),
@@ -626,6 +674,58 @@ export class ConfigStore {
 
   get settings() {
     return this.data.settings;
+  }
+
+  /** 已配置的 MCP 客户端权限表。永远返回数组，调用方不必判空。 */
+  get mcpClients() {
+    return Array.isArray(this.mcp?.clients) ? this.mcp.clients : [];
+  }
+
+  #saveMcp() {
+    atomicWriteJson(this.mcpFile, { version: 1, clients: this.mcpClients }, 0o600);
+  }
+
+  /**
+   * 新增或更新一个 MCP 客户端。
+   *
+   * 返回 `{ before, client, created }`：权限变更是安全事件，调用方要拿
+   * before/after 写审计，这里不能只回一个 bool。
+   */
+  upsertMcpClient(raw) {
+    const client = sanitizeMcpClient(raw);
+    if (!client) throw new HttpError(400, 'MCP 客户端配置不合法：id 只允许小写字母、数字、- 和 _', 'mcp_client_invalid');
+    if (client.id === 'default') {
+      // default 是内置身份，不能被外部配置覆盖——否则「没指定客户端」的
+      // 含义会随配置漂移，审计里也分不清是内置还是自建。
+      throw new HttpError(400, 'default 是内置身份，不能覆盖；请为客户端另取一个 id', 'mcp_client_reserved');
+    }
+    const list = this.mcpClients.slice();
+    const index = list.findIndex((item) => item.id === client.id);
+    const before = index >= 0 ? list[index] : null;
+    if (index >= 0) list[index] = client;
+    else {
+      if (list.length >= MAX_MCP_CLIENTS) {
+        throw new HttpError(400, `MCP 客户端最多 ${MAX_MCP_CLIENTS} 个`, 'mcp_client_limit');
+      }
+      list.push(client);
+    }
+    this.mcp = { clients: list };
+    this.#saveMcp();
+    return { before, client, created: index < 0 };
+  }
+
+  removeMcpClient(id) {
+    const wanted = typeof id === 'string' ? id.trim().toLowerCase() : '';
+    if (!wanted || wanted === 'default') {
+      throw new HttpError(400, '不能删除内置的 default 身份', 'mcp_client_reserved');
+    }
+    const list = this.mcpClients.slice();
+    const index = list.findIndex((item) => item.id === wanted);
+    if (index < 0) throw new HttpError(404, '找不到这个 MCP 客户端配置', 'mcp_client_missing');
+    const [before] = list.splice(index, 1);
+    this.mcp = { clients: list };
+    this.#saveMcp();
+    return { before };
   }
 
   save() {

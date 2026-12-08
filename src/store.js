@@ -75,7 +75,7 @@ const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
 const ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** 这个进程号现在还活着吗。EPERM 说明进程在、只是不归我管，同样算活着。 */
-function pidAlive(pid) {
+export function pidAlive(pid) {
   const value = Number(pid);
   if (!Number.isInteger(value) || value <= 0) return false;
   try {
@@ -1120,6 +1120,12 @@ function sanitizeStoredRun(item) {
     resumedFrom: sanitizeResume(item.resumedFrom),
     branchOf: sanitizeBranch(item.branchOf),
     cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 400) : '',
+    // 谁在跑这次运行。必须在读取时保留：编排层的 cancel 靠它判断「这条运行
+    // 属于别的进程，不要在本地写 CANCELLED」。丢了它，跨进程取消就会假装
+    // 成功，而对方还在跑并把状态覆盖回去。
+    ownerPid: Number.isInteger(Number(item.ownerPid)) && Number(item.ownerPid) > 0
+      ? Number(item.ownerPid)
+      : 0,
     harnessIds: Array.isArray(item.harnessIds)
       ? item.harnessIds.filter((id) => typeof id === 'string').slice(0, 12)
       : [],

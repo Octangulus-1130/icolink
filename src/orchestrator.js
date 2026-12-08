@@ -5,6 +5,7 @@ import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
 import { MODES, applyPermission, normalizeMode } from './registry.js';
+import { pidAlive } from './store.js';
 import { OUTCOMES, STATES, boardStatusOf, isTerminal } from './status.js';
 import { CAPABILITY_KEYS } from './capabilities.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
@@ -1344,6 +1345,16 @@ export class Orchestrator {
     // 终态不再接受停止请求。以前判断的是几个小写字符串，漏掉一个就会让
     // 「已完成」的运行被重新写成「已停止」。
     if (isTerminal(run.state)) return run;
+    // 另一个进程持有的运行不能在本地取消：abort 只对当前进程里的控制器
+    // 有效。这里把状态写成 CANCELLED 之后，对方还在继续跑，下一次回写又把
+    // 状态覆盖回去——客户端却以为已经停了。
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，请在启动它的那个窗口里停止',
+        'run_owned_elsewhere',
+      );
+    }
     this.store.updateRun(runId, { cancelled: true, note: '已请求停止', reason: 'cancel_requested' });
     for (const controller of this.#controllersFor(runId)) controller.abort();
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。

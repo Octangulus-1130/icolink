@@ -176,6 +176,9 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
 - 工作空间快照：`~/.icolink/workspaces/<runId>.json`（运行结束后第一次打开时冻结）
+- MCP 权限：`~/.icolink/mcp-clients.json`（每个客户端的范围与动作；与 settings 分开，保存设置不会碰它）
+- MCP 审计：`~/.icolink/mcp-audit.json`（追加日志；调用来源 500 条、权限变更 200 条；不记 prompt）
+- MCP 幂等键：`~/.icolink/mcp-idempotency.json`（提交键 → runId，24 小时、最多 500 条）
 - 导出包：`~/.icolink/exports/*.zip`（默认落点，可在导出时改成工作区内的目录）
 - 窗口：`~/.icolink/window.json`（位置、大小、是否最大化）
 - 可用 `ICOLINK_HOME` 改目录（老脚本里的 `CONDUCTOR_HOME` 仍然认）
@@ -289,19 +292,72 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 
 ## MCP 集成
 
-`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露五个工具：
+`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露八个工具：
 
-- `icolink_list_harnesses` — 列出可用 Harness 与状态
-- `icolink_dispatch` — 下发任务（可指定模式、参与者、轮数、是否汇总、所属项目）
-- `icolink_get_run` — 取回某次运行的产出
+- `icolink_list_harnesses` — 列出可用 Harness 与状态（按客户端权限过滤）
+- `icolink_dispatch` — 提交任务，**立即返回 runId**（默认异步；`wait: true` 保留旧的阻塞行为）
+- `icolink_get_run` — 查状态与各 Agent 产出
+- `icolink_get_events` — 按游标读增量事件（`afterSeq` → `nextSeq`）
+- `icolink_cancel` — 取消运行
 - `icolink_board_read` — 读共享黑板里某个参与者的产出（协作中互看用）
 - `icolink_workspace_read` — 读一次运行的共享工作空间快照（任务、文件元数据、成果、知识）；受项目与工作区权限约束，不返回文件正文
 - `icolink_decide_budget` — 对预算挂起的运行授权追加或停止
 
-运行属于某个项目时，**所有按 runId 操作的工具**（取产出、读黑板、读工作空间、预算授权）都必须同时带 `projectId`；
+### 异步任务与事件游标
+
+`icolink_dispatch` 创建运行后立刻返回 runId，任务在后台继续跑。典型的调用顺序是：
+提交 → 去做别的事 → 用 runId 查状态或读事件。
+
+- **增量事件**：`icolink_get_events({ runId, afterSeq })` 返回 `events`、`nextSeq`、`hasMore`。
+  事件只保留最近 200 条；游标太旧、中间有事件已被裁掉时返回 `trimmed: true`，不会假装「没有新事件」。
+  流式正文不在事件里——事件是状态变化（排队/开始/完成/失败/重试），正文用 `get_run` 或 `board_read`。
+- **幂等**：带上 `idempotencyKey`（8–128 个字符）时，同一个键 + 同一份内容只会创建一次运行，
+  重复提交返回原来的 runId；**同一个键换了内容会报冲突**，不会悄悄返回旧任务；键对应的运行已被清理也会明确报错。
+- **超时与预算**：`timeoutSec` 与 `budget: { limits: { maxDurationMs, maxOutputChars } }` 和界面/CLI 同义。
+- **连接中断**：runId 在 MCP 进程存活期间一直可查。stdio 形态下没有常驻调度：MCP 进程退出后，
+  它启动的子 CLI 可能还会跑一段，而运行记录会停在「运行中」，下次启动时按孤儿收掉。
+  要真正脱离调用方，需要常驻的桌面应用在跑。
+- **兼容旧调用**：`wait: true` 会阻塞到运行结束再返回，与升级前一致。
+
+运行属于某个项目时，**所有按 runId 操作的工具**（取产出、读事件、取消、读黑板、读工作空间、预算授权）都必须同时带 `projectId`；
 只给 runId 会被拒绝。省略 runId 的默认查询只会落到「不属于任何项目」的运行，或该项目内最近一次运行。
-`projectId` 不是服务端绑定，而是调用方声明的范围——不要把不可信的模型直接接到这台 MCP 上；
-要让某个客户端只能看一个项目，请在客户端侧只暴露该项目 id。
+
+### 客户端权限
+
+每个 MCP 客户端可以有独立的权限，身份由**启动命令**决定（协议里的 `clientInfo` 是客户端自称，不能当权限依据）：
+
+```bash
+icolink mcp-clients add work --name 工作用 --harnesses claude,codex \
+  --actions read,dispatch --modes broadcast,lead --confirm true
+icolink mcp-clients list          # 看已配置的客户端
+icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MCP_CLIENT=work
+```
+
+权限项：
+
+| 项 | 取值 | 不传时 |
+| --- | --- | --- |
+| `--harnesses` | `claude,codex` 或 `*` | 不允许任何 Harness |
+| `--projects` | `prj_xxx,...`、`*`、或空 | 只允许「不属于任何项目」的运行 |
+| `--roots` | 目录列表 | 跟随全局工作区 |
+| `--modes` | `broadcast,lead,...` 或 `*` | 不允许任何协作模式 |
+| `--actions` | `read,dispatch,cancel,budget` | 只允许 `read` |
+| `--confirm` | `true` / `false` | 不额外确认；打开后 dispatch/cancel/budget grant 必须带 `confirm: true` |
+
+「不传时」那一列是**新建**客户端的默认值。更新已有客户端时，未指定的项保留原值——
+改个名字不会顺手把权限清空；要收紧请显式指定（`--roots` 传空会直接报错，避免「想撤销却变成跟随全局」）。
+
+`read` 不等于零副作用：`icolink_list_harnesses` 可能探测本机 CLI（结果缓存 5 分钟），
+`icolink_workspace_read` 在运行结束后第一次打开时会把快照冻结写盘。
+
+- 未传 `--client` 时使用内置 `default`，权限与升级前一致（读写都允许）。收紧是显式动作，不是默认。
+- 指定了不存在的 id 会**拒绝启动**，不会静默回落到 `default`——那等于把刚配好的限制取消。
+- 高风险确认（`--confirm true`）：dispatch / cancel 必须显式带 `confirm: true`。
+  它挡的是**手滑与误触发**，不挡被注入的模型——`confirm` 和其他参数来自同一个调用方，
+  能构造参数的人也能构造它。真正的隔离靠动作与范围白名单，以及不要把这台 MCP 直接接到不可信的模型上。
+- **审计**：`mcp-audit.json` 记录每次调用的来源（客户端 id、工具、run、成不成，**不记 prompt**）与每次权限变更（前后摘要）。
+  权限变更只通过 `mcp-clients` 命令写；手工改 `mcp-clients.json` 也能生效（下次调用时按文件变化重读），
+  但不会进变更历史。
 
 把它注册到你常用的 Agent 客户端里，就能让别的 Agent 反过来调度这台机器上的其他 Agent。
 
@@ -698,7 +754,7 @@ desktop/main.js       桌面应用主进程：内嵌服务、窗口、单实例�
 desktop/mode.js       启动分流：写快捷方式 / 交棒给已有实例 / 正常启动（单独成文件是为了能测）
 desktop/shortcut.js   写 .lnk（交给系统 IShellLink），也是快捷方式的自修入口
 desktop/preload.cjs   给界面的最小桥：最小化/最大化/关闭，只此四项
-bin/icolink.js        CLI 入口：app / list / run / mcp
+bin/icolink.js        CLI 入口：app / list / run / mcp / mcp-clients
 start.cmd             双击启动：有成品开成品，有 Electron 开 Electron，都没有就提示安装
 scripts/install-layout.mjs    安装落点的唯一一份定义，两个脚本共用
 scripts/install-shortcut.mjs  生成图标，然后让已安装的成品把自己挂到桌面上
@@ -736,7 +792,10 @@ src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Co
 src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
 src/store.js          运行状态与落盘
 src/security.js       Host/Origin/路径白名单/安全响应头
-src/mcp.js            MCP stdio server
+src/mcp.js            MCP stdio server：传输、身份、审计装配
+src/mcp-tools.js      MCP 工具的 schema 与执行（异步 dispatch、事件游标、取消）
+src/mcp-permissions.js MCP 客户端权限模型与审计
+src/mcp-idempotency.js MCP 提交的幂等键（落盘、TTL、内容指纹）
 public/               界面（原生 HTML/CSS/JS，无构建步骤）
   app.js              全部交互逻辑
   i18n.js             中文原文当键 + EN 映射表，t() 与 localizeDom()
