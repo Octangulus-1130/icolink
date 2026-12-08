@@ -328,7 +328,9 @@ export class SessionFiles {
    * 只裁**终态**记录，正在跑的一律不动——删掉一条 running 的记录，
    * 用户回来只会看到「这次运行不见了」。裁的顺序按 `createdAt` 从旧到新。
    */
-  prune({ entries = [], protectedIds = [] } = {}) {
+  prune({ entries = [], protectedIds = [], remove = null } = {}) {
+    // `remove` 只为测试注入删除失败；生产走 rmSync。
+    const removeFile = typeof remove === 'function' ? remove : (file) => rmSync(file, { force: true });
     const keep = new Set(protectedIds);
     const known = new Map(
       (Array.isArray(entries) ? entries : [])
@@ -356,20 +358,24 @@ export class SessionFiles {
     let total = this.totalBytes();
     const removed = [];
     const failed = [];
+    let failedBudget = 0;
+    let failedBytes = 0;
     for (const entry of candidates) {
-      if (count <= this.maxRuns && total <= this.maxBytes) break;
+      // 删不掉的记录仍然占着磁盘：把它计入「豁免额度」，不为了补它的缺口
+      // 去多删一条本来能留的记录。也不能直接 break——那会让后面所有能删的
+      // 记录永远轮不到，保留策略整体停摆。
+      if (count - failedBudget <= this.maxRuns && total - failedBytes <= this.maxBytes) break;
       try {
-        rmSync(this.runPath(entry.id), { force: true });
+        removeFile(this.runPath(entry.id));
         // 只有真的删掉了才减：rmSync 对不存在的文件也返回成功，
         // 无条件减会让循环提前停下，看似裁过、其实没裁。
         count -= 1;
         total -= entry.size;
         removed.push(entry.id);
       } catch {
-        // 删不掉就停：继续删下一条只是为了「凑够条数」，会把本来能留的
-        // 记录也删掉。把 failed 交回调用方，索引里保留它，下次再试。
         failed.push(entry.id);
-        break;
+        failedBudget += 1;
+        failedBytes += entry.size;
       }
     }
     return { removed, failed };

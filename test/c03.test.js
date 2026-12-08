@@ -340,3 +340,64 @@ test('C03/P-310 索引无法识别时，统计必须标降级而不是报「0 �
   assert.match(history.reason, /索引/);
   assert.deepEqual(history.runs, []);
 });
+
+
+test('C03/P-301 统计与列表都按活跃优先：较新的终态不能把运行中的挤出去', (t) => {
+  const dir = tempDir(t);
+  const { make } = storeAt(t, dir);
+  const store = make({ maxRuns: 2 });
+
+  for (let index = 0; index < 3; index += 1) {
+    const done = store.createRun({
+      prompt: `完成 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    });
+    store.finishRun(done.id, 'COMPLETED', '完成', 'ok');
+    // 让终态记录比活跃记录更新。
+    done.createdAt = new Date(Date.now() + (index + 1) * 1000).toISOString();
+  }
+  const active = [];
+  for (let index = 0; index < 2; index += 1) {
+    const run = store.createRun({
+      prompt: `运行 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    });
+    store.updateRun(run.id, { state: 'RUNNING' });
+    run.createdAt = new Date(Date.now() - (index + 1) * 1000).toISOString();
+    active.push(run.id);
+  }
+
+  const history = store.historyRuns();
+  assert.equal(history.runs.length, 2);
+  assert.deepEqual(new Set(history.runs.map((run) => run.id)), new Set(active),
+    'cap 只按 createdAt 切会把活跃运行挤出统计');
+  assert.equal(store.list(2).length, 2);
+  assert.ok(store.list(2).every((run) => active.includes(run.id)));
+});
+
+test('C03/P-301 一条删不掉不会让保留策略整体停摆，也不为补缺口多删', (t) => {
+  const dir = tempDir(t);
+  const { make } = storeAt(t, dir);
+  const store = make({ maxRuns: 10 });
+  seedRuns(store, 5);
+  // 先按 10 条存下 5 条，再模拟用户把上限调到 2（内存里仍保留 5 条候选）。
+  store.storage.maxRuns = 2;
+  const entries = [...store.runs.values()].map((run) => ({ id: run.id, createdAt: run.createdAt }));
+  const oldestEntry = [...entries].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))[0];
+  // 保证它排在最前：同一毫秒创建的记录排序不稳定，失败项可能轮不到。
+  oldestEntry.createdAt = new Date(0).toISOString();
+  const oldest = oldestEntry.id;
+  const runsDir = path.join(dir, 'runs');
+
+  // 注入删除失败：只让最老的那条删不掉。生产用 rmSync，这里不需要真的占用文件。
+  const failOldest = (file) => {
+    if (path.basename(file) === `${oldest}.json`) throw new Error('文件被占用');
+    fs.rmSync(file, { force: true });
+  };
+  const first = store.storage.prune({ entries, remove: failOldest });
+  assert.deepEqual(first.failed, [oldest]);
+  assert.equal(first.removed.length, 2, '删不掉的计入豁免额度，不为补缺口多删');
+  assert.equal(fs.readdirSync(runsDir).length, 3, '1 条失败 + 2 条保留额度');
+
+  const second = store.storage.prune({ entries, remove: failOldest });
+  assert.deepEqual(second.removed, [], '第二次不能继续删');
+  assert.equal(fs.readdirSync(runsDir).length, 3);
+});

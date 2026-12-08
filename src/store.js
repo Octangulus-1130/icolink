@@ -28,6 +28,8 @@ const MAX_RUNS = 40;
 // 上限 500 是「统计要读得完、单个会话文件不至于离谱」，不是技术极限。
 const MIN_RETENTION_RUNS = 4;
 const MAX_RETENTION_RUNS = 500;
+// 非终态记录不参与保留裁剪，但也不能无限加载：崩溃残留/手工文件可能堆积。
+const MAX_ACTIVE_LOAD = 500;
 // 磁盘上的第二道闸（P-301）：条数之外再看总字节。40 条记录正常在 10 MB 以内，
 // 但单步输出上限是 6000 字、任务最多 32 个，真跑满时会明显更大——条数管不住它。
 const MAX_STORE_BYTES = 64 * 1024 * 1024;
@@ -266,7 +268,11 @@ export class Store {
     const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
     // 非终态优先：保留上限可以小到 4，而并发上限默认 6、最大 12。
     // 先按条数切原始记录，会把正在跑的运行切掉；重启后它们还会被当成孤儿删掉。
-    const active = sanitized.filter((run) => !isTerminal(run.state)).sort(newestFirst);
+    const activeAll = sanitized.filter((run) => !isTerminal(run.state)).sort(newestFirst);
+    const active = activeAll.slice(0, MAX_ACTIVE_LOAD);
+    if (activeAll.length > active.length) {
+      console.warn(`[icolink] 非终态记录过多（${activeAll.length}），本次只加载最新的 ${MAX_ACTIVE_LOAD} 条；其余保留在磁盘上。`);
+    }
     const terminal = sanitized.filter((run) => isTerminal(run.state)).sort(newestFirst);
     const room = Math.max(0, this.storage.maxRuns - active.length);
     for (const run of active) this.runs.set(run.id, run);
@@ -638,12 +644,22 @@ export class Store {
     for (const run of this.runs.values()) byId.set(run.id, run);
     const merged = [...byId.values()]
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const active = merged.filter((run) => !isTerminal(run.state)).length;
+    const active = merged.filter((run) => !isTerminal(run.state));
     // 活跃运行优先，且不允许 limit 超过保留上限造成无界返回。
-    const cap = Math.max(this.storage.maxRuns, active);
+    const cap = Math.max(this.storage.maxRuns, active.length);
     const asked = Number(limit) > 0
       ? Math.min(Math.max(1, Math.trunc(Number(limit))), cap)
       : cap;
+    // 统计同样不能只按 createdAt 切：较新的终态记录会把活跃运行挤出 cap。
+    const picked = new Set();
+    for (const run of active) {
+      if (picked.size >= asked) break;
+      picked.add(run.id);
+    }
+    for (const run of merged) {
+      if (picked.size >= asked) break;
+      if (!picked.has(run.id)) picked.add(run.id);
+    }
     const missing = Number(loaded?.missing) || 0;
     const degraded = Boolean(loaded?.unsupported) || missing > 0 || skipped > 0;
     const reason = loaded?.unsupported
@@ -651,7 +667,11 @@ export class Store {
       : (missing > 0
         ? `有 ${missing} 条记录文件丢失`
         : (skipped > 0 ? `跳过 ${skipped} 条损坏记录` : ''));
-    return { runs: merged.slice(0, asked), degraded, reason };
+    return {
+      runs: merged.filter((run) => picked.has(run.id)),
+      degraded,
+      reason,
+    };
   }
 
   get(runId) {
@@ -747,12 +767,24 @@ export class Store {
   }
 
   list(limit = 20) {
-    const active = [...this.runs.values()].filter((run) => !isTerminal(run.state)).length;
+    const all = [...this.runs.values()]
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const active = all.filter((run) => !isTerminal(run.state));
     // 活跃运行必须始终可见：上限 4、并发 6 时，正在跑的 6 条一条都不能被隐藏。
-    const cap = Math.max(this.storage.maxRuns, active);
-    return [...this.runs.values()]
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-      .slice(0, clampInt(limit, 1, cap, 20))
+    // 只抬高 cap 不够——按 createdAt 统一切的话，较新的终态记录仍会把活跃的挤出去。
+    const cap = Math.max(this.storage.maxRuns, active.length);
+    const take = clampInt(limit, 1, cap, 20);
+    const picked = new Set();
+    for (const run of active) {
+      if (picked.size >= take) break;
+      picked.add(run.id);
+    }
+    for (const run of all) {
+      if (picked.size >= take) break;
+      if (!picked.has(run.id)) picked.add(run.id);
+    }
+    return all
+      .filter((run) => picked.has(run.id))
       .map((run) => ({
         id: run.id,
         mode: run.mode,

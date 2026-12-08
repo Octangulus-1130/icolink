@@ -218,7 +218,10 @@ export function resolveScopedRun(core, { runId = '', projectId = '', latest = fa
   const want = typeof runId === 'string' ? runId.trim() : '';
   let run = want ? core.store.get(want) : null;
   if (!run && !want && latest) {
-    const candidates = core.store.list(40);
+    // 窗口要跟着保留上限走：上限调到 500 时只看最新 40 条，会让「省略 runId」
+    // 在项目运行排在 40 条之外时错误地报「没有记录」。
+    const window = Math.max(40, Number(core?.store?.storage?.maxRuns) || 40);
+    const candidates = core.store.list(window);
     const hit = asked
       ? candidates.find((item) => item.projectId === asked)
       : candidates.find((item) => !item.projectId);
