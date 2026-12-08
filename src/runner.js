@@ -279,7 +279,7 @@ function quoteStaticArg(arg) {
  *
  * 只读一个几十字节的 YAML，不启子进程；读不到就回落到出厂默认值。
  */
-function dshProviderFrom(spec) {
+export function dshProviderFrom(spec, model = '') {
   const hint = spec?.providerFrom;
   if (!hint) return '';
   const file = expandHome(hint.file || '');
@@ -290,16 +290,80 @@ function dshProviderFrom(spec) {
   } catch {
     return hint.fallback || '';
   }
-  // 只要这一个条目：按「一行一个 - 开头」切块，找 id 对得上的那一块。
-  // 不引 YAML 解析器——这里要取的只是同一块里的一个标量。
-  const head = new RegExp(`(?:^|\\n)\\s*id:\\s*["']?${hint.id}["']?\\s*(?:\\n|$)`);
-  const provider = new RegExp('(?:^|[\\s{,])provider:\\s*["\']?([A-Za-z0-9_.-]{1,60})');
-  for (const block of text.split(/^\s*-\s+(?=id:)/m)) {
-    if (!head.test(block)) continue;
-    const matched = provider.exec(block);
-    if (matched) return matched[1];
+
+  // 1) profile 自己点名了 agent-default-model，就照它的 provider 走。
+  const named = providerOfEntry(text, hint.id);
+  if (named) return named;
+
+  // 2) 没点名时，看它声明了哪些 provider：
+  //    - 只有一个，就是它（例如用户自建的 westlake 网关）；
+  //    - 多个，选声明了当前模型的那一个，唯一命中才用。
+  //    这一步是「不要粗暴」的关键：以前读不到就直接落回 deepseek-official，
+  //    于是 GUI 用 westlake、icolink 用 deepseek-official，两边各自读不同的
+  //    密钥引用——GUI 正常、icolink 报 Invalid token，查起来像“key 又坏了”。
+  const providers = listProviders(text);
+  if (!providers.length) return hint.fallback || '';
+  if (providers.length === 1) return providers[0].name;
+  if (model) {
+    const hits = providers.filter((item) => item.models.includes(model));
+    if (hits.length === 1) return hits[0].name;
   }
   return hint.fallback || '';
+}
+
+/** 读某个 loader 条目里的 provider 标量；没有就返回空串。 */
+function providerOfEntry(text, id) {
+  const marker = `id: ${id}`;
+  let inside = false;
+  for (const raw of text.split(String.fromCharCode(10))) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('- ')) {
+      inside = line.slice(2).trim() === marker;
+      continue;
+    }
+    if (!inside) continue;
+    if (line.startsWith('provider:')) {
+      return line.slice('provider:'.length).trim().replace(/["']/g, '');
+    }
+  }
+  return '';
+}
+
+/**
+ * 列出 profile 里 llm-pi-ai 声明了哪些 provider、每个带哪些模型。
+ *
+ * 不引 YAML 解析器：这里只取「providers 下面第一层键 + 每个块里的 - id」，
+ * 缩进规则足够稳定，而引入解析器会让这个只读判断多一份依赖与失败面。
+ */
+function listProviders(text) {
+  const out = [];
+  let base = -1;
+  let current = null;
+  for (const raw of text.split(String.fromCharCode(10))) {
+    const line = raw.replace(/\s+$/, '');
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - line.trimStart().length;
+    if (base < 0) {
+      if (trimmed === 'providers:') base = indent;
+      continue;
+    }
+    // providers 段结束：回到同级或更外层。
+    if (indent <= base) break;
+    if (indent === base + 2 && trimmed.endsWith(':')) {
+      const name = trimmed.slice(0, -1).trim();
+      if (name && !name.includes(' ')) {
+        current = { name, models: [] };
+        out.push(current);
+        continue;
+      }
+    }
+    if (current && trimmed.startsWith('- id:')) {
+      current.models.push(trimmed.slice('- id:'.length).trim().replace(/["']/g, ''));
+    }
+  }
+  return out;
 }
 
 /**
@@ -323,7 +387,7 @@ function modelPatchPath(harness, model) {
   const template = typeof spec.yaml === 'string' ? spec.yaml : '';
   if (!template.includes('{model}')) return '';
 
-  const provider = dshProviderFrom(spec);
+  const provider = dshProviderFrom(spec, model);
   if (template.includes('{provider}') && !provider) return '';
 
   const dir = path.join(HOME_DATA_DIR, 'patches');

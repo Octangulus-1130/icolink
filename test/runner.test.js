@@ -6,8 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
-import { buildChildEnv, createByteBudget, executeHarness, OUTPUT_LIMITS } from '../src/runner.js';
+import {
+  buildChildEnv, createByteBudget, dshProviderFrom, executeHarness, OUTPUT_LIMITS,
+} from '../src/runner.js';
 
 function withEnv(patch, run) {
   const before = new Map();
@@ -249,3 +254,62 @@ test(
   },
 );
 
+
+
+/* ── dsh 的 provider 选择（GUI 用 westlake、icolink 用 deepseek-official 的回归）── */
+
+function patchFile(lines) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-provider-'));
+  const file = path.join(dir, 'cordis.patch.yml');
+  writeFileSync(file, lines.join(String.fromCharCode(10)), 'utf8');
+  return { dir, file };
+}
+
+test('dsh provider：profile 只有一个 provider 时就用它，不落回 deepseek-official', (t) => {
+  const { dir, file } = patchFile([
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      westlake:',
+    '        apiKeyEnv: WESTLAKE_API_KEY',
+    '        models:',
+    '        - id: deepseek-flash',
+  ]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
+});
+
+test('dsh provider：多个 provider 时选声明了该模型的那个', (t) => {
+  const { dir, file } = patchFile([
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      official:',
+    '        models:',
+    '        - id: other-model',
+    '      westlake:',
+    '        models:',
+    '        - id: deepseek-flash',
+  ]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
+});
+
+test('dsh provider：profile 自己点名了 agent-default-model 就以它为准', (t) => {
+  const { dir, file } = patchFile([
+    '- id: agent-default-model',
+    '  config:',
+    '    provider: "westlake"',
+    '    model: "deepseek-flash"',
+  ]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
+});
+
+test('dsh provider：读不到 profile 时才回落', () => {
+  const spec = { providerFrom: { file: 'C:/definitely-not-here.yml', id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'deepseek-official');
+});
