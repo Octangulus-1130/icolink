@@ -42,6 +42,7 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink workflows show <id>               查看一份模板的完整 JSON
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
                                             按模板启动一次运行
+  icolink workflows save <runId> [--name 名字]  把一次运行的任务图保存为模板
   icolink workflows export <id> [--out 文件] 导出模板（省略 --out 打印到 stdout）
   icolink workflows import <文件>            导入模板
   icolink workflows copy <id>               复制模板
@@ -493,6 +494,46 @@ async function commandWorkflows(argv) {
     return;
   }
 
+  if (action === 'save') {
+    // 与界面/HTTP 的同一条路径：读原始记录，任务描述不被 publicGraph 截断。
+    const runId = rest[1];
+    const run = core.store.get(runId);
+    if (!run) {
+      console.error(`找不到这次运行：${runId || '(未指定)'}`);
+      process.exitCode = 1;
+      return;
+    }
+    const raw = core.store.storage?.readRun?.(runId) || run;
+    const graph = raw?.graph;
+    if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
+      console.error('这次运行没有任务图，无法保存为模板（广播/接力模式没有图）。');
+      process.exitCode = 1;
+      return;
+    }
+    const result = core.workflows.create({
+      name: typeof flags.name === 'string' && flags.name.trim() ? flags.name : `运行 ${runId} 的流程`,
+      description: String(run.prompt || '').slice(0, 200),
+      defaults: {
+        harnesses: run.harnessIds,
+        mode: run.mode === 'resume' ? 'lead' : run.mode,
+        rounds: run.rounds,
+        synthesize: run.synthesize,
+        timeoutSec: run.timeoutMs ? Math.round(run.timeoutMs / 1000) : 0,
+        budget: run.budget ? { policy: run.budget.policy, limits: run.budget.limits } : null,
+      },
+      promptTemplate: String(run.prompt || ''),
+      graph: { tasks: graph.tasks },
+    }, { harnessIds: core.config.mergeHarnesses().map(({ merged }) => merged.id) });
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`已保存为 ${result.workflow.id} · ${result.workflow.name}`);
+    console.log(`用 icolink workflows run ${result.workflow.id} 重跑`);
+    return;
+  }
+
   if (action === 'export') {
     const result = core.workflows.exportOne(rest[1]);
     if (!result.ok) {
@@ -613,7 +654,7 @@ async function commandWorkflows(argv) {
     return;
   }
 
-  console.error(`未知子命令：${action}（可用：list / show / run / export / import / copy / rm）`);
+  console.error(`未知子命令：${action}（可用：list / show / save / run / export / import / copy / rm）`);
   process.exitCode = 1;
 }
 

@@ -298,8 +298,9 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 
 **创建**
 
-- 跑完一次之后，在运行工具栏点「保存为模板」（`POST /api/runs/:id/workflow`）。
-  读的是原始记录，任务描述不会被界面的 200 字上限截断。
+- 跑完一次之后保存它的任务图：`POST /api/runs/:id/workflow` 或
+  `icolink workflows save <runId> --name "名字"`。读的是原始记录，任务描述不会被
+  界面的 200 字上限截断。运行工具栏里的「保存为模板」按钮随 A-404 提供。
 - 也可以直接提交一份 JSON：`POST /api/workflows`。
 
 **参数**
