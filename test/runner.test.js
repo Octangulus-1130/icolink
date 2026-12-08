@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  buildChildEnv, createByteBudget, dshProviderFrom, executeHarness, OUTPUT_LIMITS,
+  buildChildEnv, createByteBudget, dshProviderFrom, executeHarness, OUTPUT_LIMITS, providerOverlay,
 } from '../src/runner.js';
 
 function withEnv(patch, run) {
@@ -312,4 +312,47 @@ test('dsh provider：profile 自己点名了 agent-default-model 就以它为准
 test('dsh provider：读不到 profile 时才回落', () => {
   const spec = { providerFrom: { file: 'C:/definitely-not-here.yml', id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'deepseek-official');
+});
+
+
+test('dsh 接口地址：写进选中的 provider，而不是只改环境变量', (t) => {
+  const { dir, file } = patchFile([
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      westlake:',
+    '        apiKeyEnv: WESTLAKE_API_KEY',
+    '        api: openai-completions',
+    '        baseURL: https://old.example/v1',
+    '        models:',
+    '        - id: deepseek-flash',
+  ]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  const overlay = providerOverlay(spec, 'westlake', 'https://new.example/v1');
+  assert.match(overlay, /id: llm-pi-ai/);
+  assert.match(overlay, /westlake:/);
+  assert.ok(overlay.includes('baseURL: "https://new.example/v1"'), '地址要写进 provider');
+  assert.ok(!overlay.includes('old.example'), '旧地址必须被替换掉');
+  assert.ok(overlay.includes('- id: deepseek-flash'), 'models 要整块保留，否则插件不激活');
+});
+
+test('dsh 接口地址：profile 没有 providers 段时不凭空造配置', (t) => {
+  const { dir, file } = patchFile(['- id: agent-default-model', '  config:', '    provider: "westlake"']);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(providerOverlay(spec, 'westlake', 'https://new.example/v1'), '');
+});
+
+test('dsh 接口地址：provider 不在 profile 里时返回空串', (t) => {
+  const { dir, file } = patchFile([
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      other:',
+    '        apiKeyEnv: OTHER_KEY',
+  ]);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
+  assert.equal(providerOverlay(spec, 'westlake', 'https://new.example/v1'), '');
 });

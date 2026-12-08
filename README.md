@@ -461,6 +461,7 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 - **旧 `sessions.json` 迁移**：已在本机真实数据上完成（40 次运行 / 138 个步骤，输出 49,523 字全部保留），原文件字节级备份为 `sessions.json.v1.bak`。
 - **dsh 有两层配置：provider 与它自己的凭据库。** 桌面端可能用自建 provider（如 `westlake`，读 `WESTLAKE_API_KEY`、指向学校网关），而 headless 的默认 provider 是 `deepseek-official`（读 `DEEPSEEK_API_KEY`、指向官方端点）。两边各读各的引用，于是会出现「dsh 自己正常、icolink 报 Invalid token」。
   现在 icolink 写模型 overlay 时**跟随 headless profile**：只声明了一个 provider 就用它；多个时选声明了当前模型的那一个；读不到才回落 `deepseek-official`。
+- **dsh 的接口地址会真的写进选中的 provider**：以前只设 `DEEPSEEK_BASE_URL`，而自建 provider（如 `westlake`）不读这个变量，所以「填了地址却没生效」。现在生成 overlay 时会把地址写进该 provider 的 `baseURL`，并原样保留它声明的 `models` / `apiKeyEnv`（少写会让插件不激活）。
   想换官方 key：把 headless profile 的 provider 指向 `deepseek-official`（或删掉自建 provider），icolink 不会覆盖你的选择。
 - **密钥检测只查库内引用是否互相打架**（`DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY` 指向不同值），不比较「设置与库」——那是两条独立通道，可以合法地不同。
 - **dsh 的密钥不在 icolink 里**：它读自己的 `~/.dsh/.credentials.yaml`。那份文件里有多个引用时，只改一处会出现「界面正常、一跑就 Invalid token」；现在会检测引用之间、以及引用与设置是否一致，不一致时状态显示「凭据不一致」。

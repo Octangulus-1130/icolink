@@ -367,6 +367,82 @@ function listProviders(text) {
 }
 
 /**
+ * 生成「provider 层」的 overlay：把用户填的接口地址写进选中的 provider。
+ *
+ * 为什么必须连整块 providers 一起写：`--patch` 对 config 是整块替换，只写
+ * `baseURL` 会让插件因为缺必填项不激活。这里把 profile 自己声明的 providers
+ * 原样搬过来，只改选中那一项的 baseURL。
+ *
+ * 拿不到 providers 段（例如用户没写过 profile patch）时返回空串，保持原行为：
+ * 不猜、不编一份可能缺字段的配置。
+ */
+export function providerOverlay(spec, provider, baseUrl) {
+  const hint = spec?.providerFrom;
+  const address = String(baseUrl || '').trim();
+  if (!hint || !provider || !address) return '';
+  const file = expandHome(hint.file || '');
+  if (!file) return '';
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+  const lines = text.split(String.fromCharCode(10));
+  let start = -1;
+  let indent = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line.trim() !== 'providers:') continue;
+    indent = line.length - line.trimStart().length;
+    start = i;
+    break;
+  }
+  if (start < 0) return '';
+  const block = [];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    const deep = line.length - line.trimStart().length;
+    if (line.trim() && deep <= indent) break;
+    block.push(line);
+  }
+  if (!block.length) return '';
+
+  // 在 providers 段里找目标 provider，只动它自己的 baseURL。
+  let keyAt = -1;
+  for (let i = 0; i < block.length; i += 1) {
+    const line = block[i];
+    const deep = line.length - line.trimStart().length;
+    if (deep !== indent + 2) continue;
+    if (line.trim() === `${provider}:`) { keyAt = i; break; }
+  }
+  if (keyAt < 0) return '';
+
+  let end = block.length;
+  for (let i = keyAt + 1; i < block.length; i += 1) {
+    const line = block[i];
+    const deep = line.length - line.trimStart().length;
+    if (line.trim() && deep <= indent + 2) { end = i; break; }
+  }
+  let replaced = false;
+  for (let i = keyAt + 1; i < end; i += 1) {
+    const line = block[i];
+    if (!line.trim().startsWith('baseURL:')) continue;
+    const pad = line.slice(0, line.length - line.trimStart().length);
+    block[i] = `${pad}baseURL: "${address}"`;
+    replaced = true;
+    break;
+  }
+  if (!replaced) {
+    // provider 没写 baseURL（用默认端点）时补一行，缩进跟着同块第一条字段。
+    const sample = block[keyAt + 1] || '';
+    const pad = sample.slice(0, sample.length - sample.trimStart().length) || ' '.repeat(indent + 4);
+    block.splice(keyAt + 1, 0, `${pad}baseURL: "${address}"`);
+  }
+  return ['- id: llm-pi-ai', '  config:', '    providers:', ...block].join(String.fromCharCode(10));
+}
+
+/**
  * 把模型名写成一份 overlay，供 `--patch` 读。
  *
  * 有些 CLI（dsh）既没有模型环境变量，也没有 `--model` 参数：模型是它自己
@@ -392,9 +468,14 @@ function modelPatchPath(harness, model) {
 
   const dir = path.join(HOME_DATA_DIR, 'patches');
   const target = path.join(dir, file);
-  const content = template
-    .replace(/\{provider\}/g, provider)
-    .replace(/\{model\}/g, model);
+  // 用户填了接口地址时，必须把地址写到**选中的 provider** 上：dsh 的每个
+  // provider 自带 baseURL，光改环境变量（DEEPSEEK_BASE_URL）只对内置的
+  // deepseek provider 有效，自建 provider（如 westlake）根本不读它。
+  const providerBlock = providerOverlay(spec, provider, harness.baseUrl);
+  const content = [
+    providerBlock,
+    template.replace(/\{provider\}/g, provider).replace(/\{model\}/g, model),
+  ].filter(Boolean).join(String.fromCharCode(10));
   try {
     mkdirSync(dir, { recursive: true });
     let current = '';
