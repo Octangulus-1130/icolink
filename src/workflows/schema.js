@@ -37,8 +37,14 @@ export const WORKFLOW_LIMITS = Object.freeze({
   maxEnumOptions: 20,
   maxPatternChars: 200,
   maxStringParam: 2000,
-  /** 模板文件字节上限：超过说明有人往里塞了不该塞的东西。 */
-  maxFileBytes: 1024 * 1024,
+  /**
+   * 模板文件字节上限：超过说明有人往里塞了不该塞的东西。
+   *
+   * 1 MB 在 A-404 之后不够用：32 个节点 × 4000 字描述，十来个模板就能
+   * 超过。超限的处理是「备份后按空表启动」，等于模板全部消失——宁可放宽，
+   * 也不要让一次正常保存把整份配置变成 .corrupt 备份。
+   */
+  maxFileBytes: 8 * 1024 * 1024,
   maxFiles: 16,
   maxFileChars: 200,
   maxNodes: GRAPH_LIMITS.hardMaxTasks,
