@@ -663,6 +663,16 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **Agent 统计**（P-310）：侧栏「统计」按时间范围与当前项目汇总真实运行记录：
   任务成功率、平均单步耗时、超时比例、重试、复核通过率、按 Harness / 任务类型比较。
   **分母为 0 的指标显示「未知」**；token 与费用没有数据时不估算。
+- **协议转译**（P-311）：Anthropic Messages ⇄ OpenAI Chat Completions 双向转换有了明确的能力表：
+  `native / converted / degraded / unsupported / ignored` 五档，每项写明「怎么转、丢什么、为什么必须报错」。
+  - 转发前预检：不支持的块（文档、音频、`server_tool_use`、`n>1` 等）一律 400，
+    `error.detail` 指到 `messages[0].content[1]` 这样的具体位置，上游一个字节都收不到。
+  - 降级项写 `x-icolink-warnings` 响应头；流式响应开始后才发现的问题补 `: icolink-warning <code>` 注释。
+  - 反向流式工具参数改为在 `content_block_stop` 校验后一次性发出；坏 JSON、参数没收齐都明确报错，
+    不再退回空对象。`GET /{token}/capabilities` 返回同一份能力表。
+- **网络行为**（P-312）：`src/network.js` 是唯一台账，区分本机通信、icolink 主动外发与 CLI 自己的出网；
+  设置页与 README 同源，测试对着代码里的每个请求调用点核对，新请求不登记就红。
+  README 另有「隐私」一节，交代哪些数据只留本机、哪些请求会外发、密钥怎么用。
 
 ## 发布检查清单
 
