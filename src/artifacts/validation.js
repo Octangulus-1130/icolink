@@ -111,7 +111,17 @@ export async function assertArtifactFile(file, { roots = [], allowMissing = fals
   } catch {
     throw new ArtifactError('artifact_missing', '产物文件无法解析', 404);
   }
-  if (!insideAnyRoot(real, roots)) {
+
+  // 归属比较必须发生在真实路径之间。调用方传进来的根可能还是「用户写的那个
+  // 字符串」——macOS 的 /var → /private/var、Windows 的临时目录短名、
+  // 中间某一级是 junction，都会让纯字符串比较得出「不在范围内」。
+  // 直接比较命中时不做任何额外 IO；只有没命中才把根规范化一次再试。
+  let matched = roots.find((root) => isInsideRoot(root, real)) || '';
+  if (!matched) {
+    const canonical = await normalizeRoots(roots);
+    matched = canonical.find((root) => isInsideRoot(root, real)) || '';
+  }
+  if (!matched) {
     // 403 而不是 404：文件确实在，只是不在授权范围内。把它说成「不存在」
     // 只会让用户以为文件被删了，然后去别处找。
     throw new ArtifactError('artifact_forbidden', '产物不在授权的工作区范围内', 403);
@@ -121,6 +131,7 @@ export async function assertArtifactFile(file, { roots = [], allowMissing = fals
   // Node 提供（来自 BY_HANDLE_FILE_INFORMATION），同样可用于比对。
   return {
     real,
+    root: matched,
     size: info.size,
     mtimeMs: info.mtimeMs,
     dev: info.dev,

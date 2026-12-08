@@ -242,6 +242,11 @@ export class ArtifactManager {
     const roots = await this.#roots();
     const now = new Date().toISOString();
     const records = [];
+    // 用**入参下标**做键，而不是路径字符串。
+    // 同一个文件可以有很多种写法：macOS 的 /var 与 /private/var、Windows 的
+    // 8.3 短名、中间某一级是 junction。`assertArtifactFile` 拿到的是 realpath，
+    // 原始 entry.path 未必等于它；按字符串回查会「登记成功但返回空 artifactId」，
+    // 预览随即 404。下标是唯一不依赖路径写法的稳定标识。
     const seen = new Map();
     // 登记失败的原因要带回去：`registered:false` 本身说不清是「不在授权根」
     // 还是「文件刚好被删」。用户不该只能猜。
@@ -250,17 +255,19 @@ export class ArtifactManager {
     // 用这张表补上「批内重复」，否则只有第二批上传才会被认出来。
     const batchBySha = new Map();
 
-    for (const entry of list.slice(0, 128)) {
+    const limit = Math.min(list.length, 128);
+    for (let index = 0; index < limit; index += 1) {
+      const entry = list[index];
       if (!entry || typeof entry.path !== 'string') continue;
       let info;
       try {
         info = await assertArtifactFile(entry.path, { roots, allowMissing: true });
       } catch (error) {
-        failures.set(keyOf(entry.path), error?.code || 'artifact_invalid');
+        failures.set(index, error?.code || 'artifact_invalid');
         continue;
       }
       if (!info) {
-        failures.set(keyOf(entry.path), 'artifact_missing');
+        failures.set(index, 'artifact_missing');
         continue;
       }
 
@@ -289,7 +296,9 @@ export class ArtifactManager {
         sha256: sha,
         hashSkipped: !sha && info.size > 0,
         path: info.real,
-        root: roots.find((root) => isInsideRoot(root, info.real)) || '',
+        // 归属根由校验层给：它已经比对过真实路径，这里再按字符串找一次
+        // 会在根是别名时写进一个对不上的值。
+        root: info.root || '',
         projectId: '',
         runId: '',
         taskId: '',
@@ -320,7 +329,7 @@ export class ArtifactManager {
       else if (sha && batchBySha.has(sha)) record.duplicateOf = batchBySha.get(sha);
       if (sha && !batchBySha.has(sha)) batchBySha.set(sha, artifactId);
       records.push(record);
-      seen.set(keyOf(info.real), record);
+      seen.set(index, record);
     }
 
     if (records.length) {
@@ -338,15 +347,15 @@ export class ArtifactManager {
       }
     }
 
-    return list.map((entry) => {
+    return list.map((entry, index) => {
       if (!entry || typeof entry.path !== 'string') return entry;
-      const record = seen.get(keyOf(entry.path));
+      const record = seen.get(index);
       if (!record) {
         return {
           ...entry,
           artifactId: '',
           registered: false,
-          registerReason: failures.get(keyOf(entry.path)) || 'artifact_not_registered',
+          registerReason: failures.get(index) || 'artifact_not_registered',
         };
       }
       return {

@@ -172,3 +172,50 @@ test('P-304 索引指向授权范围外的文件时，预览返回 403 而不是
   assert.equal(body.code, 'artifact_forbidden');
   assert.equal(JSON.stringify(body).includes('不该被读到'), false, '拒绝时不能夹带正文');
 });
+
+/**
+ * 父目录别名：别名指向 parent，真实文件在 parent/sub 下。
+ * 这正是 macOS /var → /private/var 与 Windows 8.3 短名的形状。
+ */
+function aliasParent(t, parent) {
+  const base = tempDir(t, 'icolink-api-alias-');
+  const link = path.join(base, 'link');
+  try {
+    fs.symlinkSync(parent, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    return '';
+  }
+  return link;
+}
+
+test('P-306 用别名路径登记的附件，preview 仍能按真实路径读回', async (t) => {
+  const base = tempDir(t);
+  const parent = path.join(base, 'parent');
+  const real = path.join(parent, 'sub');
+  fs.mkdirSync(real, { recursive: true });
+  const file = path.join(real, 'note.txt');
+  fs.writeFileSync(file, '别名下的正文');
+  const alias = aliasParent(t, parent);
+  if (!alias) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+
+  const manager = new ArtifactManager({
+    file: path.join(base, 'index.json'),
+    resolveRoots: () => [real],
+  });
+  const [entry] = await manager.registerUploads([{
+    name: 'note.txt',
+    path: path.join(alias, 'sub', 'note.txt'),
+  }]);
+  assert.match(entry.artifactId, /^art_[a-f0-9]{16}$/, '别名路径必须拿得到 artifactId');
+
+  const { base: url, auth } = await boot(t, { roots: [real], manager });
+  const res = await fetch(`${url}/api/artifacts/${entry.artifactId}/preview`, { headers: auth });
+  assert.equal(res.status, 200);
+  const page = await res.json();
+  assert.equal(page.kind, 'text');
+  assert.equal(page.text, '别名下的正文');
+  assert.equal(page.artifact.artifactId, entry.artifactId);
+});

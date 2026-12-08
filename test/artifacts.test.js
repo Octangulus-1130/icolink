@@ -545,3 +545,74 @@ test('P-304 setScope 可以把产出标成最终交付，id 不变', async (t) =
   assert.equal(updated.artifactId, entry.artifactId);
   assert.equal(updated.scope, 'final');
 });
+
+/* ── 路径别名（P-304 回归）──────────────────────────────── */
+
+/**
+ * 造一个「父目录别名」：别名指向 parent，真实文件在 parent/sub 下。
+ *
+ * 这正是 CI 上出问题的形状：macOS 的 /var → /private/var、Windows 的 8.3
+ * 短名、中间某一级是 junction。最终目录本身不是链接，所以授权根不该被拒；
+ * 但同一个目录会有两个字符串，纯字符串比较会把它们当成两个地方。
+ */
+function aliasParent(t, parent) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-alias-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const link = path.join(base, 'link');
+  try {
+    fs.symlinkSync(parent, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    return '';
+  }
+  return link;
+}
+
+test('P-304 授权根是别名的子目录时按真实路径判定，而不是看字符串', async (t) => {
+  const base = tempDir(t);
+  const parent = path.join(base, 'parent');
+  const real = path.join(parent, 'sub');
+  fs.mkdirSync(real, { recursive: true });
+  const file = path.join(real, 'note.txt');
+  fs.writeFileSync(file, '别名下的文件');
+  const alias = aliasParent(t, parent);
+  if (!alias) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+
+  const info = await assertArtifactFile(file, { roots: [path.join(alias, 'sub')] });
+  assert.equal(info.real, fs.realpathSync.native(file));
+  assert.equal(info.root, fs.realpathSync.native(real), '返回的归属根必须是真实路径');
+});
+
+test('P-304 用别名路径登记附件：必须拿得到 artifactId，记录落在真实路径', async (t) => {
+  const base = tempDir(t);
+  const parent = path.join(base, 'parent');
+  const real = path.join(parent, 'sub');
+  fs.mkdirSync(real, { recursive: true });
+  const file = path.join(real, 'note.txt');
+  fs.writeFileSync(file, '内容');
+  const alias = aliasParent(t, parent);
+  if (!alias) {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+
+  const manager = new ArtifactManager({
+    file: path.join(base, 'index.json'),
+    resolveRoots: () => [real],
+  });
+  const [entry] = await manager.registerUploads([{
+    name: 'note.txt',
+    path: path.join(alias, 'sub', 'note.txt'),
+  }]);
+  assert.equal(entry.registered, true, `登记失败：${entry.registerReason || ''}`);
+  assert.match(entry.artifactId, /^art_[a-f0-9]{16}$/);
+
+  // publicArtifact 会隐藏 root；落盘索引才是「记录里到底写了什么」的事实。
+  const index = JSON.parse(fs.readFileSync(path.join(base, 'index.json'), 'utf8'));
+  const record = (index.artifacts || []).find((item) => item.artifactId === entry.artifactId);
+  assert.ok(record, '索引里应当有这条记录');
+  assert.equal(record.path, fs.realpathSync.native(file), '索引里存的是真实路径');
+  assert.equal(record.root, fs.realpathSync.native(real));
+});
