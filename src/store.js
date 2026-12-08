@@ -358,6 +358,11 @@ export class Store {
       retry: run.retry ? redactFields(run.retry) : run.retry,
       steps: run.steps.map((step) => ({
         ...redactFields(step),
+        // failure 是嵌套对象，redactFields 只洗顶层字符串；reason 走一次脱敏，
+        // 免得将来某个 kind 的说明回填了原始报文。
+        failure: step.failure
+          ? { ...step.failure, reason: redact(String(step.failure.reason || '')) }
+          : (step.failure ?? null),
         output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
       })),
       synthesis: run.synthesis

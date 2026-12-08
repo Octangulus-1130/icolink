@@ -49,21 +49,28 @@ function fingerprint(output) {
     .trim();
 }
 
+/** 没有扩展名但确实是文件的常见名字。 */
+const EXTENSIONLESS_FILES = new Set([
+  'makefile', 'dockerfile', 'containerfile', 'procfile', 'jenkinsfile',
+  'license', 'readme', 'changelog', 'gitignore', 'dockerignore',
+]);
+
+/** 期望产出里哪些是文件。没有分隔符、也没有字母扩展名的，按「结论」看。 */
+function looksLikeFile(name) {
+  const value = String(name || '').trim();
+  if (!value) return false;
+  if (/[\\/]/.test(value)) return true;
+  if (EXTENSIONLESS_FILES.has(value.toLowerCase())) return true;
+  // 只认字母扩展名：`v1.2` 这类版本号不该被当成文件。
+  return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value);
+}
+
 /**
  * 跑规则校验。纯函数，不依赖任何外部服务。
  *
  * @param {{tasks: Array}} graph TaskGraph 或它的 snapshot
  * @returns {{checks: Array, errors: number, warnings: number}}
  */
-/** 期望产出里哪些是文件。没有分隔符、也没有字母扩展名的，按「结论」看。 */
-function looksLikeFile(name) {
-  const value = String(name || '').trim();
-  if (!value) return false;
-  if (/[\\/]/.test(value)) return true;
-  // 只认字母扩展名：`v1.2` 这类版本号不该被当成文件。
-  return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value);
-}
-
 export function runRuleChecks(graph) {
   const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
   const checks = [];
@@ -139,7 +146,7 @@ export function runRuleChecks(graph) {
   // （另一半「内容互相矛盾」属于语义判断，交给可选的模型评审。）
   const claims = new Map();
   for (const task of tasks) {
-    for (const want of Array.isArray(task.expectedOutput) ? task.expectedOutput : []) {
+    for (const want of (Array.isArray(task.expectedOutput) ? task.expectedOutput : []).filter(looksLikeFile)) {
       const key = want.toLowerCase();
       if (!claims.has(key)) claims.set(key, []);
       claims.get(key).push(task.id);

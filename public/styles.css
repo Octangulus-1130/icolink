@@ -887,6 +887,8 @@ body {
   align-items: flex-start;
   gap: 6px;
   margin: 0;
+  /* 原始报文与分类说明之间是换行，不保留就会被折成一行。 */
+  white-space: pre-wrap;
   padding: 8px 13px;
   font-size: 11px;
   line-height: 1.5;

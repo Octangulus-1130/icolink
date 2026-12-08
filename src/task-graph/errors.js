@@ -39,7 +39,9 @@ const TRANSIENT = [
   { kind: FAILURE_KIND.TIMEOUT, pattern: /timeout|timed out|超时|deadline exceeded/ },
   // 额度不足不是「过一会儿再来」：重试只会再撞一次同样的墙，还会多花时间。
   // 它归 BILLING，见下面的永久故障表。
-  { kind: FAILURE_KIND.RATE_LIMIT, pattern: /rate.?limit|too many requests|\b429\b|限流|请求过于频繁/ },
+  // `quota exceeded` 是「这一分钟用超了」，退避重试是对的；真正的余额问题
+  // 另有 `insufficient_quota` / 402 / 余额不足，归 BILLING。
+  { kind: FAILURE_KIND.RATE_LIMIT, pattern: /rate.?limit|too many requests|quota exceeded|\b429\b|限流|请求过于频繁/ },
   { kind: FAILURE_KIND.NETWORK, pattern: /econnreset|etimedout|enotfound|eai_again|socket hang up|network|连接被重置|网络/ },
   // 注意不要把「进程退出码 N」算作崩溃：任何非零退出都有这句话，把它当崩溃
   // 等于给所有不认识的失败开了一张「可重试」的通行证，违反白名单重试的初衷。
@@ -57,8 +59,8 @@ const PERMANENT = [
   // 鉴权的说法各家不同：`Invalid token`（dsh 的实际报错）、`invalid api key`、
   // `Your api key is invalid`（语序相反）都出现过。只写 `invalid api key` 一条，
   // 真实报错会被判成 unknown——验收时就是这么漏掉的。
-  { kind: FAILURE_KIND.AUTH, pattern: /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|invalid key|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/ },
-  { kind: FAILURE_KIND.BILLING, pattern: /insufficient balance|insufficient_quota|insufficient quota|payment required|\b402\b|余额不足|额度不足|欠费|请充值|quota exceeded/ },
+  { kind: FAILURE_KIND.AUTH, pattern: /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/ },
+  { kind: FAILURE_KIND.BILLING, pattern: /insufficient balance|insufficient_quota|insufficient quota|payment required|credit balance is too low|\b402\b|余额不足|额度不足|欠费|请充值/ },
   { kind: FAILURE_KIND.CONTEXT, pattern: /context length|context window|maximum context|too many tokens|reduce the length|输入过长|上下文.{0,6}(?:超|过长)/ },
   { kind: FAILURE_KIND.MODEL, pattern: /model not found|unknown model|no such model|invalid model|模型不存在|不支持的模型/ },
   { kind: FAILURE_KIND.BAD_ARGUMENT, pattern: /invalid (?:argument|option)|unknown option|unrecognized argument|参数错误|未知选项/ },
@@ -69,9 +71,11 @@ const PERMANENT = [
  *
  * @param {object} failure
  * @param {string} [failure.error] 错误文本
- * @param {string} [failure.output] 这一步的输出。**CLI 的真实报错通常在这里**：
- *   执行器把「进程退出码 1」写进 error，把 stderr 收进 output。只看 error 会把
- *   鉴权失败、余额不足统统判成「崩溃」——验收时就是这么错的。
+ * @param {string} [failure.stderr] 这一步的标准错误。CLI 的报错通常在这里，
+ *   它比 output 可信：output 里可能混着大段正文。
+ * @param {string} [failure.output] 标准输出（与 stderr 合并后的展示文本）。
+ *   只在没有 stderr 且长度不超过 1200 字时参与判定——长正文里的「429」
+ *   「余额不足」是讨论，不是报错。
  * @param {string} [failure.status] 抽取池那种状态码（timeout / crashed / cancelled …）
  * @returns {{retryable: boolean, kind: string, reason: string}}
  */
@@ -79,8 +83,7 @@ export function classifyFailure(failure = {}) {
   const text = [
     failure.error,
     failure.message,
-    // 只看尾部：报错在输出末尾，而长输出可能是几 MB。
-    String(failure.output || '').slice(-4000),
+    errorPart(failure),
   ].filter(Boolean).join('\n').toLowerCase();
 
   // 状态码优先：抽取池与执行器已经给出了结构化结论，不必再从文本里猜。
@@ -109,6 +112,24 @@ export function classifyFailure(failure = {}) {
   return { retryable: false, kind: FAILURE_KIND.UNKNOWN, reason: '未知错误（不自动重试）' };
 }
 
+/**
+ * 从输出里取出「算得上报错」的部分。
+ *
+ * 不能把整段输出当判据：长报告里写「客户端应在 429 时退避」「context length
+ * 超了要分段」是常事，正文里的词会压过真正的错误，把限流判成余额、把成功
+ * 讨论判成鉴权失败。短输出（≤1200 字）通常就是一段报错，整段都算。
+ */
+function errorPart(failure) {
+  // 1) stderr 是 CLI 自己的报错通道，最可信。
+  const stderr = String(failure.stderr || '').slice(-4000);
+  if (stderr.trim()) return stderr;
+  // 2) 没有 stderr 时，只接受**短**输出。长输出是正文：报告里写「客户端应在
+  //    429 时退避」是常事，让它参与判定会把限流判成余额、把讨论判成鉴权失败。
+  //    宁可判 unknown，也不能给出错误建议。
+  const output = String(failure.output || '');
+  return output.length <= 1200 ? output : '';
+}
+
 function permanentReason(kind, text) {
   switch (kind) {
     case FAILURE_KIND.MISSING:
@@ -126,7 +147,9 @@ function permanentReason(kind, text) {
     case FAILURE_KIND.MODEL:
       return '模型名不被接受：检查这个 Harness 配置的模型是否存在';
     default:
-      return text.slice(0, 120);
+      // 不回填原文：新加 kind 忘了写 case 时，这里会把 CLI 报文（可能含密钥）
+      // 原样写进运行记录。
+      return '这类失败还没有专门的说明';
   }
 }
 

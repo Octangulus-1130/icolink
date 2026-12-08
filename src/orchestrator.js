@@ -1680,6 +1680,7 @@ export class Orchestrator {
       const baseTimeout = stepTimeoutMs(run, harness, this.config.settings?.defaultTimeoutMs);
       const timeoutMs = budgetForStep ? budgetForStep.stepTimeoutMs(baseTimeout) : baseTimeout;
       const subject = this.#effectiveHarness(harness, run);
+      let stderrText = '';
       const result = await this.execute({
         harness: subject,
         prompt: fullPrompt,
@@ -1693,6 +1694,9 @@ export class Orchestrator {
         // 不再有「全局一份透传表」：那等于让一个 CLI 的授权扩散到所有 CLI。
         envPassthrough: harness.envPassthrough || [],
         onChunk: (text, stream) => {
+          // 单独留一份 stderr：失败分类要用它。合并后的 output 可能是几万字
+          // 正文，从里面猜报错会把「报告里提到 429」当成限流。
+          if (stream === 'err') stderrText = (stderrText + text).slice(-8000);
           this.store.appendOutput(runId, step.id, text, stream);
           this.board?.append(runId, step.id, text, stream);
         },
@@ -1728,7 +1732,8 @@ export class Orchestrator {
       const failure = (result.state === STATES.FAILED || result.state === STATES.TIMED_OUT)
         ? classifyFailure({
           error: result.error,
-          // CLI 的报错在 output 里，不在 error 里（后者只有「进程退出码 N」）。
+          // CLI 的报错在 stderr 里，不在 error 里（后者只有「进程退出码 N」）。
+          stderr: stderrText || result.stderr,
           output: result.output,
           status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
         })
@@ -1745,7 +1750,9 @@ export class Orchestrator {
         stdinMode: result.stdinMode,
         endedAt: nowIso(),
       });
-      return { ...step, ...result };
+      // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被
+      // 判成两种结论（界面说鉴权、执行器说未知）。
+      return { ...step, ...result, stderr: stderrText || result.stderr || '' };
     } finally {
       releaseSlots();
       this.#controllersFor(runId).delete(controller);

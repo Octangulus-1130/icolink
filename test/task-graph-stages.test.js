@@ -132,6 +132,7 @@ test('O-206 分类：瞬时故障可重试', () => {
   for (const [text, kind] of [
     ['request timeout after 30s', 'timeout'],
     ['429 Too Many Requests', 'rate_limit'],
+    ['Quota exceeded for quota metric Generate Content requests per minute', 'rate_limit'],
     ['ECONNRESET', 'network'],
     ['进程崩溃', 'crash'],
     ['没有产出', 'empty_output'],
@@ -182,13 +183,30 @@ test('O-206 分类：报错在 output 里时也要认得出来（执行器的 er
   assert.equal(plain.retryable, false);
 });
 
+test('O-206 分类：长正文里的「429 / quota」是讨论，不能压过真实错误', () => {
+  // 失败任务是「写一份限流方案」，输出里自然会出现这些词。真实原因只是退出码。
+  const prose = `${'这是一份关于限流的说明，正文很长。'.repeat(80)}\n客户端应在 429 时退避；quota exceeded 表示配额用尽。`;
+  const info = classifyFailure({ error: '进程退出码 1', output: prose });
+  assert.equal(info.kind, 'unknown', '长输出不参与判定，宁可 unknown');
+  assert.equal(info.retryable, false);
+
+  // 有 stderr 时以 stderr 为准，长正文再像也不影响。
+  const real = classifyFailure({
+    error: '进程退出码 1',
+    stderr: 'HTTP 429 Too Many Requests',
+    output: prose,
+  });
+  assert.equal(real.kind, 'rate_limit');
+  assert.equal(real.retryable, true);
+});
+
 test('O-206 分类：余额不足不是限流，重试没有意义', () => {
   for (const text of [
     'HTTP 402 Payment Required',
     'insufficient balance',
     '账户余额不足，请充值',
     '额度不足',
-    'quota exceeded',
+    'insufficient_quota',
   ]) {
     const info = classifyFailure({ error: text });
     assert.equal(info.kind, 'billing', text);
@@ -311,6 +329,15 @@ test('O-208 规则：声明要产出的文件没出现，报 error 并点名', (
   assert.ok(hit);
   assert.equal(hit.level, CHECK_LEVEL.ERROR);
   assert.match(hit.detail, /report\.md/);
+});
+
+test('O-208 规则：无扩展名的常见文件（Makefile / Dockerfile）仍按文件校验', () => {
+  const { checks } = runRuleChecks(graph([
+    { id: 'a', status: 'COMPLETED', expectedOutput: ['Makefile', 'Dockerfile'], artifacts: [], output: '写了' },
+  ]));
+  const hit = checks.find((check) => check.id === 'missing_expected');
+  assert.ok(hit, '这两个是真文件，缺了要报');
+  assert.match(hit.detail, /Makefile/);
 });
 
 test('O-208 规则：产出文件带目录前缀也算命中', () => {

@@ -279,6 +279,7 @@ export async function runGraph(normalized, {
         // 会把限流、鉴权都判成不认识的失败，重试策略就形同虚设。
         const verdictInfo = classifyFailure({
           error: lastError,
+          stderr: result?.stderr,
           output: result?.output,
           status: result?.status,
         });
