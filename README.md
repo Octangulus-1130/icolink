@@ -175,6 +175,7 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
+- 工作流模板：`~/.icolink/workflows.json`（任务图、参数、默认值；与运行记录分开）
 - 工作空间快照：`~/.icolink/workspaces/<runId>.json`（运行结束后第一次打开时冻结）
 - MCP 权限：`~/.icolink/mcp-clients.json`（每个客户端的范围与动作；与 settings 分开，保存设置不会碰它）
 - MCP 审计：`~/.icolink/mcp-audit.json`（追加日志；调用来源 500 条、权限变更 200 条；不记 prompt）
@@ -289,6 +290,52 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 打包产物里会多一份 `resources/app/build-info.json`：版本、Electron 与 Node 版本、
 依赖版本、构建时间与内容指纹。它在指纹算完之后写入——构建时间每次都不同，
 放进指纹会让同一份代码的两次构建算出两个值，增量更新判断也就失去意义了。
+
+## 工作流模板
+
+把一次跑通的流程存成模板，下次只填参数就能重跑（A-403）。模板是「任务图 + 参数 + 执行默认值」，
+不是运行记录——它不保存某次运行的状态、输出与重试历史。
+
+**创建**
+
+- 跑完一次之后，在运行工具栏点「保存为模板」（`POST /api/runs/:id/workflow`）。
+  读的是原始记录，任务描述不会被界面的 200 字上限截断。
+- 也可以直接提交一份 JSON：`POST /api/workflows`。
+
+**参数**
+
+```json
+"params": [
+  { "name": "target", "label": "目标模块", "type": "string", "required": true, "maxLength": 40 },
+  { "name": "depth", "type": "enum", "options": ["浅", "深"], "default": "浅" }
+]
+```
+
+支持 `string` / `number` / `boolean` / `enum`；字符串可以加 `pattern` 与 `maxLength`。
+任务标题与描述里的 `{{target}}` 会在启动时替换。必填项缺失、类型不对、枚举越界都会在**启动前** 400，
+不会先跑起来再报错。
+
+**执行默认值**
+
+`defaults.harnesses`（默认 Harness）、`defaults.mode`、`rounds`、`synthesize`、
+`timeoutSec`（10–3600）与 `budget`。带任务图的模板一律按 `lead` 的「现成图」路径执行，
+不再请主管重新拆解——否则模板里的依赖关系会被忽略。
+
+**版本与交换**
+
+- 每次 `PATCH` 版本号 +1；`copy` 另起一份（版本回到 1）
+- `GET /api/workflows/:id/export` 导出、`POST /api/workflows/import` 导入；
+  导入时 id 冲突不覆盖，另起一个新 id
+- 上限 50 个模板；引用了不存在的 Harness、悬空依赖或空图会被拒绝保存
+
+**命令行**
+
+```bash
+icolink workflows list
+icolink workflows run <id> --params '{"target":"登录模块"}'
+icolink workflows export <id> --out flow.json
+icolink workflows import flow.json
+```
 
 ## MCP 集成
 
@@ -797,6 +844,7 @@ src/appinfo.js        版本号的唯一来源：读 package.json，供服务、
 src/update.js         检查 GitHub Releases、校验与暂存、备份回滚后覆盖
 src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Completions
 src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
+src/workflows/        工作流模板：模型与校验（schema.js）、存储（store.js）
 src/store.js          运行状态与落盘
 src/security.js       Host/Origin/路径白名单/安全响应头
 src/mcp.js            MCP stdio server：传输、身份、审计装配

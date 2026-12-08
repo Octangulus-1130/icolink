@@ -7,6 +7,7 @@ import { createBridge } from './bridge.js';
 import { ArtifactManager } from './artifacts/manager.js';
 import { ProjectStore } from './projects.js';
 import { WorkspaceStore } from './workspace.js';
+import { WorkflowStore } from './workflows/store.js';
 import { isTerminal } from './status.js';
 import { HOME_DATA_DIR } from './util.js';
 
@@ -91,6 +92,19 @@ export function createCore({
     console.warn('[icolink] 产物索引没有按保留策略裁剪：', error?.message || error);
   }
 
+  // 工作流模板（A-403）与运行记录同目录，但独立文件：模板是配置，不是历史。
+  const workflows = new WorkflowStore(path.join(path.dirname(sessionsFile), 'workflows.json'));
+  try {
+    const loaded = workflows.load();
+    if (loaded.blocked) {
+      console.warn('[icolink] 工作流模板文件无法读写，本次以空表运行');
+    }
+  } catch (error) {
+    console.warn('[icolink] 工作流模板没有加载：', error?.message || error);
+  }
+
   const orchestrator = new Orchestrator({ store, config, board, bridge, projects });
-  return { config, store, board, orchestrator, bridge, artifacts, projects, workspaces };
+  return {
+    config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
+  };
 }

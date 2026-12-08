@@ -27,6 +27,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
+import { renderTemplate } from './workflows/schema.js';
 import { publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
@@ -728,6 +729,139 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
     }
 
+    // ── 工作流模板（A-403）──────────────────────────────────
+    // 校验引用要用「这台机器真实有哪些 Harness」。mergeHarnesses 只合并配置，
+    // 不探测版本，适合每次请求都算一次。
+    const knownHarnessIds = () => core.config.mergeHarnesses().map(({ merged }) => merged.id);
+
+    if (pathname === '/api/workflows' && method === 'GET') {
+      sendJson(res, 200, { workflows: core.workflows.list() });
+      return;
+    }
+
+    if (pathname === '/api/workflows' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = core.workflows.create(body, { harnessIds: knownHarnessIds() });
+      if (!result.ok) throw new HttpError(400, result.error, result.code);
+      sendJson(res, 201, { workflow: result.workflow });
+      return;
+    }
+
+    if (pathname === '/api/workflows/import' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = core.workflows.importOne(body, { harnessIds: knownHarnessIds() });
+      if (!result.ok) throw new HttpError(400, result.error, result.code);
+      sendJson(res, 201, { workflow: result.workflow, renamed: result.renamed === true });
+      return;
+    }
+
+    const workflowMatch = /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/copy|\/export|\/run)?$/.exec(pathname);
+    if (workflowMatch) {
+      const workflowId = workflowMatch[1];
+      const action = workflowMatch[2] || '';
+      const template = core.workflows.get(workflowId);
+      if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+
+      if (!action && method === 'GET') {
+        sendJson(res, 200, { workflow: template });
+        return;
+      }
+
+      if (!action && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const result = core.workflows.update(workflowId, body, { harnessIds: knownHarnessIds() });
+        if (!result.ok) throw new HttpError(400, result.error, result.code);
+        sendJson(res, 200, { workflow: result.workflow });
+        return;
+      }
+
+      if (!action && method === 'DELETE') {
+        const result = core.workflows.remove(workflowId);
+        if (!result.ok) throw new HttpError(404, result.error, result.code);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (action === '/copy' && method === 'POST') {
+        const result = core.workflows.copy(workflowId, { harnessIds: knownHarnessIds() });
+        if (!result.ok) throw new HttpError(400, result.error, result.code);
+        sendJson(res, 201, { workflow: result.workflow });
+        return;
+      }
+
+      if (action === '/export' && method === 'GET') {
+        const result = core.workflows.exportOne(workflowId);
+        if (!result.ok) throw new HttpError(404, result.error, result.code);
+        // 作为附件下载，文件名带模板名：导出的东西要能被人认出来。
+        // 文件名只能放 ASCII——HTTP 头里出现中文，Node 会直接抛
+        // ERR_INVALID_CHAR，整个导出变成 500。中文名退化成 id。
+        const safeName = String(template.name || '')
+          .replace(/[^A-Za-z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="workflow-${safeName || workflowId}.json"`,
+        });
+        res.end(JSON.stringify(result.document, null, 2));
+        return;
+      }
+
+      if (action === '/run' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const params = body?.params && typeof body.params === 'object' ? body.params : {};
+        const rendered = renderTemplate(template, params);
+        if (!rendered.ok) {
+          throw new HttpError(
+            400,
+            `参数不合法：${rendered.problems.join('；')}`,
+            'workflow_param_invalid',
+          );
+        }
+        const harnessIds = Array.isArray(body?.harnesses) && body.harnesses.length
+          ? body.harnesses
+          : rendered.harnessIds;
+        if (!harnessIds.length) {
+          throw new HttpError(400, '这个模板没有默认 Harness，启动时请指定', 'workflow_harness_required');
+        }
+        // 项目与工作目录的校验与 /api/run 同一套：模板不能成为绕过项目范围的入口。
+        const projectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
+        let project = null;
+        if (projectId) {
+          if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+            throw new HttpError(400, '项目 ID 格式不正确', 'project_id_invalid');
+          }
+          project = core.projects?.get(projectId);
+          if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+          if (project.archivedAt) throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+        }
+        const roots = project
+          ? core.projects.rootsFor(project, core.config.settings.workspaceRoots)
+          : core.config.settings.workspaceRoots;
+        if (!roots.length) {
+          throw new HttpError(409, '没有可用的工作目录：请先在设置里添加一个具体目录', 'roots_empty');
+        }
+        const runCwd = authorizeCwd(body?.cwd || project?.cwd || roots[0], roots).real;
+        const run = await core.orchestrator.start({
+          prompt: rendered.prompt,
+          harnessIds,
+          mode: rendered.mode,
+          cwd: runCwd,
+          projectId: project?.id || '',
+          rounds: rendered.rounds,
+          synthesize: rendered.synthesize,
+          timeoutMs: rendered.timeoutMs,
+          budget: rendered.budget,
+          graph: rendered.graph,
+        });
+        sendJson(res, 201, { run });
+        return;
+      }
+
+      throw new HttpError(405, '这个模板不支持该操作', 'method_not_allowed');
+    }
+
     if (pathname === '/api/update/check' && method === 'GET') {
       const now = Date.now();
       const force = url.searchParams.get('refresh') === '1';
@@ -1278,7 +1412,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
     }
 
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts)?$/.exec(pathname);
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow)?$/.exec(pathname);
     if (runMatch) {
       const runId = runMatch[1];
       const action = runMatch[2] || '';
@@ -1358,6 +1492,47 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           content: typeof body?.content === 'string' ? body.content : '',
         });
         sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
+        return;
+      }
+
+      if (action === '/workflow' && method === 'POST') {
+        // 把一次运行的任务图保存成模板（A-403 第 1 条）。
+        // 读原始记录而不是 publicRun：publicRun 会把任务描述截到 200 字，
+        // 保存下来的模板会丢掉真正的指令内容。
+        const body = await readJsonBody(req);
+        const run = core.store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        const raw = core.store.storage?.readRun?.(runId) || run;
+        const graph = raw?.graph;
+        if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
+          throw new HttpError(400, '这次运行没有任务图，无法保存为模板', 'run_without_graph');
+        }
+        const result = core.workflows.create({
+          name: typeof body?.name === 'string' && body.name.trim()
+            ? body.name
+            : `运行 ${runId} 的流程`,
+          description: typeof body?.description === 'string'
+            ? body.description
+            : String(run.prompt || '').slice(0, 200),
+          params: body?.params,
+          defaults: {
+            harnesses: run.harnessIds,
+            // 续跑的运行标的是 resume，模板里没有这个模式，按 lead 记录。
+            mode: run.mode === 'resume' ? 'lead' : run.mode,
+            rounds: run.rounds,
+            synthesize: run.synthesize,
+            timeoutSec: run.timeoutMs ? Math.round(run.timeoutMs / 1000) : 0,
+            budget: run.budget
+              ? { policy: run.budget.policy, limits: run.budget.limits }
+              : null,
+          },
+          promptTemplate: typeof body?.promptTemplate === 'string'
+            ? body.promptTemplate
+            : String(run.prompt || ''),
+          graph: { tasks: graph.tasks },
+        }, { harnessIds: knownHarnessIds() });
+        if (!result.ok) throw new HttpError(400, result.error, result.code);
+        sendJson(res, 201, { workflow: result.workflow });
         return;
       }
 

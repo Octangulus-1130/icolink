@@ -932,14 +932,35 @@ export class Orchestrator {
     if (!prompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
     if (prompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
 
+    // 模板执行（A-403）：带着现成任务图来的，跳过「主管拆解」，按图跑。
+    // 图必须先校验：模板里的依赖、执行者可能在保存后被改过（Harness 卸了、
+    // 任务被手工删了），到执行时才发现会让运行停在半路。
+    let graph = null;
+    if (input.graph && typeof input.graph === 'object' && Array.isArray(input.graph.tasks)) {
+      graph = normalizeGraph({ tasks: input.graph.tasks });
+      const verdict = validateGraph(graph);
+      if (!verdict.ok) {
+        throw new HttpError(
+          400,
+          `任务图不合法：${verdict.problems.slice(0, 3).join('；')}`,
+          'graph_invalid',
+        );
+      }
+      if (!graph.tasks.length) throw new HttpError(400, '任务图是空的', 'graph_empty');
+    }
+
     // resume 不在四种协作模式里：它不是「怎么协作」，而是「从哪继续」。
     // 单独留一个入口，避免把它塞进 MODES 后，界面上多出一个用户点不了的选项。
     // 只有带着计划来的才是续跑；否则一个 mode=resume 的裸请求会落成
     // 「没有任何血缘、却标着 resume」的记录。
     const requested = input.mode === 'resume' && input.resumePlan ? 'resume' : normalizeMode(input.mode);
-    const mode = requested === 'resume'
-      ? 'resume'
-      : (MODES.some((item) => item.id === requested) ? requested : 'broadcast');
+    // 有图就必须走 lead：`#lead` 的 preset 分支才是「按现成图执行」，
+    // 用 broadcast/relay 会让图里的依赖关系被整份忽略。
+    const mode = graph
+      ? 'lead'
+      : (requested === 'resume'
+        ? 'resume'
+        : (MODES.some((item) => item.id === requested) ? requested : 'broadcast'));
     // 项目（P-309）：统一在 start() 里校验，HTTP / CLI / 人工接管都绕不过。
     // 项目只决定「这次能用哪些根」，不改变权限档位本身。
     //
@@ -1058,6 +1079,8 @@ export class Orchestrator {
       synthesizer,
       // 续跑计划只在这一次请求里有效，不落进 ctx 之外的任何全局状态。
       resume: input.resumePlan || null,
+      // 模板带来的现成任务图（A-403）；与 resume 互斥，正常不会同时出现。
+      graph,
     })
       .catch((error) => {
         this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
@@ -1538,7 +1561,9 @@ export class Orchestrator {
   }
 
   async #execute(runId, ctx) {
-    const { harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null } = ctx;
+    const {
+      harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
+    } = ctx;
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
     this.store.updateRun(runId, { state: STATES.RUNNING, startedAt: nowIso(), reason: 'started' });
@@ -1553,7 +1578,14 @@ export class Orchestrator {
       try {
         if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
         else if (mode === 'roundtable') await this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
-        else if (mode === 'lead') await this.#lead(runId, harnesses, prompt, synthesize, this.store.get(runId)?.planFallback);
+        else if (mode === 'lead') {
+          // graph 非空时走 #lead 的 preset 分支：不再请主管重新拆解。
+          await this.#lead(
+            runId, harnesses, prompt, synthesize,
+            this.store.get(runId)?.planFallback,
+            graph,
+          );
+        }
         else if (mode === 'resume') {
           await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume);
         }

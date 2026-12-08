@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
 import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../src/mcp-permissions.js';
+import { renderTemplate } from '../src/workflows/schema.js';
 import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
@@ -17,7 +18,7 @@ const VALUE_FLAGS = new Set([
   'cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt', 'keep', 'days',
   // MCP 客户端管理（A-402）
   'client', 'name', 'harnesses', 'projects', 'modes', 'actions', 'roots', 'confirm',
-  'max-active', 'rate',
+  'max-active', 'rate', 'params', 'out',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -37,6 +38,14 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--deny]                  或直接停止
   icolink prune-branches [目录] [--keep 20] [--days 30] [--yes]
                                             列出/清理历史分支工作区（默认只列，不删）
+  icolink workflows list                    列出工作流模板
+  icolink workflows show <id>               查看一份模板的完整 JSON
+  icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
+                                            按模板启动一次运行
+  icolink workflows export <id> [--out 文件] 导出模板（省略 --out 打印到 stdout）
+  icolink workflows import <文件>            导入模板
+  icolink workflows copy <id>               复制模板
+  icolink workflows rm <id>                 删除模板
   icolink mcp [--client <id>]               以 MCP stdio 服务运行（供其他 Agent 调用）
   icolink mcp-clients list                  列出已配置的 MCP 客户端与其权限
   icolink mcp-clients show <id>             查看一个客户端的完整权限
@@ -451,6 +460,164 @@ async function commandMcpClients(argv) {
 }
 
 /**
+ * 工作流模板管理（A-403）。
+ *
+ * 与「从运行保存」互补：这里是「已有模板的查看/导入导出/运行」，
+ * 保存模板走界面或 HTTP（POST /api/runs/:id/workflow）。
+ */
+async function commandWorkflows(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const action = rest[0] || 'list';
+  const core = createCore();
+
+  if (action === 'list') {
+    const list = core.workflows.list();
+    if (!list.length) {
+      console.log('还没有工作流模板。可以先用一次运行跑通流程，再在界面里「保存为模板」。');
+      return;
+    }
+    for (const item of list) {
+      console.log(`${item.id}  ${item.name}  · v${item.version} · ${item.tasks} 个任务 · ${item.mode}`);
+    }
+    return;
+  }
+
+  if (action === 'show') {
+    const template = core.workflows.get(rest[1]);
+    if (!template) {
+      console.error(`找不到模板 ${rest[1] || '(未指定 id)'}。`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(template, null, 2));
+    return;
+  }
+
+  if (action === 'export') {
+    const result = core.workflows.exportOne(rest[1]);
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    const body = JSON.stringify(result.document, null, 2);
+    if (typeof flags.out === 'string' && flags.out) {
+      fs.writeFileSync(flags.out, body, 'utf8');
+      console.log(`已导出到 ${flags.out}`);
+      return;
+    }
+    console.log(body);
+    return;
+  }
+
+  if (action === 'import') {
+    const file = rest[1];
+    if (!file) {
+      console.error('用法：icolink workflows import <文件>');
+      process.exitCode = 1;
+      return;
+    }
+    let raw = null;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (error) {
+      console.error(`读取失败：${error?.message || error}`);
+      process.exitCode = 1;
+      return;
+    }
+    const result = core.workflows.importOne(raw, {
+      harnessIds: core.config.mergeHarnesses().map(({ merged }) => merged.id),
+    });
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`已导入 ${result.workflow.id} · ${result.workflow.name}${result.renamed ? '（id 冲突，已另起）' : ''}`);
+    return;
+  }
+
+  if (action === 'copy' || action === 'rm') {
+    const id = rest[1];
+    if (!id) {
+      console.error(`用法：icolink workflows ${action} <id>`);
+      process.exitCode = 1;
+      return;
+    }
+    const result = action === 'copy'
+      ? core.workflows.copy(id, { harnessIds: core.config.mergeHarnesses().map(({ merged }) => merged.id) })
+      : core.workflows.remove(id);
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(action === 'copy'
+      ? `已复制为 ${result.workflow.id} · ${result.workflow.name}`
+      : `已删除 ${id}`);
+    return;
+  }
+
+  if (action === 'run') {
+    const template = core.workflows.get(rest[1]);
+    if (!template) {
+      console.error(`找不到模板 ${rest[1] || '(未指定 id)'}。`);
+      process.exitCode = 1;
+      return;
+    }
+    let params = {};
+    if (flags.params !== undefined) {
+      try {
+        params = JSON.parse(String(flags.params));
+      } catch {
+        console.error('--params 需要一段 JSON，例如 --params \'{"target":"登录模块"}\'');
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const rendered = renderTemplate(template, params);
+    if (!rendered.ok) {
+      console.error(`参数不合法：${rendered.problems.join('；')}`);
+      process.exitCode = 1;
+      return;
+    }
+    const harnessIds = typeof flags.with === 'string' && flags.with
+      ? String(flags.with).split(',').map((item) => item.trim()).filter(Boolean)
+      : rendered.harnessIds;
+    if (!harnessIds.length) {
+      console.error('这个模板没有默认 Harness，请用 --with 指定');
+      process.exitCode = 1;
+      return;
+    }
+    const run = await core.orchestrator.start({
+      prompt: rendered.prompt,
+      harnessIds,
+      mode: rendered.mode,
+      cwd: typeof flags.cwd === 'string' ? flags.cwd : undefined,
+      rounds: rendered.rounds,
+      synthesize: rendered.synthesize,
+      timeoutMs: rendered.timeoutMs,
+      budget: rendered.budget,
+      graph: rendered.graph,
+    });
+    console.log(`  运行 ${run.id} · ${run.mode} · 模板 ${template.id} v${template.version}`);
+    const final = await waitForRun(core, run.id);
+    console.log('');
+    console.log(`  状态 ${final.state}${final.outcome ? ` (${final.outcome})` : ''}${final.note ? ` · ${final.note}` : ''}`);
+    for (const step of final.steps) {
+      console.log('');
+      console.log(`--- ${step.name} · ${step.state}${step.error ? ` · ${step.error}` : ''} ---`);
+      console.log(String(step.output || '（无输出）').slice(0, 20000));
+    }
+    core.store.persist();
+    return;
+  }
+
+  console.error(`未知子命令：${action}（可用：list / show / run / export / import / copy / rm）`);
+  process.exitCode = 1;
+}
+
+/**
  * 等到运行结束（或预算挂起）再返回。
  *
  * 提交完就退出会把「进程还活着」当成「任务还在跑」：预算等授权时等的是一个
@@ -629,6 +796,7 @@ async function main() {
   if (command === 'budget') return commandBudget(argv);
   if (command === 'prune-branches') return commandPruneBranches(argv);
   if (command === 'mcp-clients') return commandMcpClients(argv);
+  if (command === 'workflows') return commandWorkflows(argv);
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
     // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`
