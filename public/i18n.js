@@ -39,6 +39,8 @@ const EN = {
   '产出': 'Outputs',
   '续跑': 'Resume',
   '分支': 'Branch',
+  '质量': 'Quality',
+  '质量检查': 'Quality check',
   '这次运行的产出': 'Files from this run',
   '{n} 个文件': '{n} files',
   '这次运行没有记录到文件产出。': 'This run recorded no files.',
@@ -265,6 +267,8 @@ const EN = {
   '通用': 'General',
   '界面语言': 'Interface language',
   '简体中文': '简体中文',
+  // 语言名不翻译：英文界面下它也得写成 English，否则用户不知道该选哪个。
+  'English': 'English',
   '主题': 'Theme',
   '跟随系统': 'System',
   '浅色': 'Light',
@@ -276,7 +280,6 @@ const EN = {
   '同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。':
     'How many tasks one CLI may run at once. Default 1: most CLIs share a single login and session directory, so parallel runs interfere. Different harnesses still run in parallel.',
   '单步超时（秒）': 'Step timeout (s)',
-  '默认单步超时（秒）': 'Default step timeout (s)',
   '透传环境变量': 'Extra environment variables',
   '子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。':
     'Child processes inherit only system variables such as PATH, temp folders and proxies. Add any extra variable names here, separated by commas; never put secrets here.',
@@ -306,6 +309,19 @@ const EN = {
     'Takes precedence over the system allowlist and the list above. For example, put HTTP_PROXY here when this CLI must connect directly.',
   '{names} 属于高权限变量：交给 Harness 等于让它以你的身份使用 SSH 密钥。确认这个 CLI 确实需要再保存。':
     '{names} are high-privilege variables: passing them lets the harness use your SSH keys as you. Save only if this CLI genuinely needs them.',
+  /* ── 任务预算（O-210） ──────────────────────────────── */
+  '任务预算': 'Task budget',
+  '留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。':
+    'Leave a field empty for no limit. The policy below decides what happens when a limit is hit. When real token and cost usage is unavailable it is shown as “unknown”; icolink does not estimate a number.',
+  '总时长（秒）': 'Total duration (s)',
+  '最大协作轮数': 'Max rounds',
+  '最大 Agent 数': 'Max agents',
+  '输出总量（千字）': 'Max output (k chars)',
+  '并发任务上限': 'Max concurrent tasks',
+  '超限策略': 'When a limit is hit',
+  '停下来等授权': 'Stop and ask for approval',
+  '不再开新任务，用已有产出收尾': 'Start no new tasks; finish with what exists',
+
   '保存设置': 'Save settings',
 
   /* ── 网络行为（P-312） ──────────────────────────────── */
@@ -381,6 +397,7 @@ const EN = {
   '恢复默认': 'Restore defaults',
   '移除': 'Remove',
   '重新检测': 'Detect again',
+  '运行自检': 'Run self-check',
   '能力自检': 'Capabilities',
   '已确认': 'Verified',
   '声明支持': 'Declared',
@@ -577,7 +594,6 @@ const EN = {
   '已归档：历史仍可查，但不能发起新运行。': 'Archived: history stays readable, but new runs are blocked.',
   '项目之间不共享文件与历史。': 'Projects do not share files or history.',
   '给这个项目一个独立的工作目录和默认执行者。': 'Give this project its own working folder and default harnesses.',
-  '名称': 'Name',
   '工作目录': 'Working folder',
   '文件范围': 'File scope',
   '默认 Harness': 'Default harnesses',
@@ -593,7 +609,6 @@ const EN = {
   '运行：{id}': 'Run: {id}',
 
   /* ── 共享工作空间（P-308） ─────────────────────────── */
-  '工作空间': 'Workspace',
   '共享工作空间': 'Shared workspace',
   '任务状态': 'Task status',
   '文件': 'Files',
@@ -611,7 +626,6 @@ const EN = {
   '这次运行没有沉淀知识条目。': 'This run produced no knowledge entries.',
   '黑板：{n} 条 · {chars} 字': 'Board: {n} entries · {chars} chars',
   '这次运行没有黑板记录。': 'This run has no board record.',
-  '已归档': 'Archived',
   '归档': 'Archive',
   '已冻结快照': 'Snapshot frozen',
   '这份快照之前已经冻结': 'This snapshot was already frozen',
@@ -654,7 +668,7 @@ const EN = {
   '按 Harness 比较': 'Compare harnesses',
   '成功率': 'Success rate',
   '平均耗时': 'Avg duration',
-  '超时': 'Timeouts',
+  '超时次数': 'Timeouts',
   '复核': 'Reviews',
   '按任务类型': 'By task type',
   '重试': 'Retries',
@@ -662,6 +676,34 @@ const EN = {
   '所选范围内没有运行记录，暂时无法统计。': 'No runs in the selected range; stats are unavailable.',
   '{from} 至 {to}': '{from} to {to}',
   '正在统计…': 'Crunching numbers…',
+
+  /* ── 质量检查（O-208）与自检（O-204） ───────────────── */
+  '质量：{verdict}': 'Quality: {verdict}',
+  '有问题': 'problems found',
+  '需要留意': 'worth a look',
+  '规则检查发现需要修正的问题': 'Rule checks found issues to fix',
+  '规则检查发现需要留意的地方': 'Rule checks found things worth a look',
+  '这次检查没有记下具体原因。': 'This check recorded no details.',
+  '模型评审：{verdict}{score}': 'Model review: {verdict}{score}',
+  '模型评审：未做（结论只由规则决定）': 'Model review: not run (the verdict comes from rules only)',
+  '已评分': 'scored',
+  '（未给分）': '(no score)',
+  '，{score} 分': ', {score} points',
+  '正在运行自检（会真实调用一次模型）…': 'Running self-check (this really invokes a model once)…',
+  '自检完成': 'Self-check finished',
+  // 身份标识：技术缩写在任何语言下都写成同一个样子。
+  'SHA-256': 'SHA-256',
+
+  /* ── 零散文案：凭据、历史筛选、任务图、预算 ─────────── */
+  '{model} · 凭据不一致': '{model} · credentials do not match',
+  '全部时间': 'All time',
+  '{n} 个任务': '{n} tasks',
+  '这一项没有数据，无法判断是否超限': 'No data for this item, so the limit cannot be checked',
+  '继续（放宽一倍）': 'Continue (double the limit)',
+
+  /* ── 身份与示例：这些字符串在中英文下本来就一样 ─────── */
+  // `t('Harness')` 是统计表第一列；它本身就是英文，译文照抄。
+  'Harness': 'Harness',
 };
 
 let locale = 'zh';

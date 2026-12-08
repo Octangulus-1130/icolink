@@ -2329,7 +2329,7 @@ function renderStats(stats) {
   ui.statsBody.replaceChildren(
     cards,
     statsTable(t('按 Harness 比较'), [
-      t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时'), t('复核'),
+      t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时次数'), t('复核'),
     ], harnessRows),
     statsTable(t('按任务类型'), [
       t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试'),
