@@ -104,6 +104,19 @@ const ui = {
   artifactsEmpty: document.getElementById('artifacts-empty'),
   closeArtifacts: document.getElementById('close-artifacts'),
   artifactsDone: document.getElementById('artifacts-done'),
+  // 正文预览（P-306）：附件 chip 与产出行都从这里打开。
+  artifactDialog: document.getElementById('artifact-dialog'),
+  artifactTitle: document.getElementById('artifact-title'),
+  artifactSub: document.getElementById('artifact-sub'),
+  artifactFacts: document.getElementById('artifact-facts'),
+  artifactNote: document.getElementById('artifact-note'),
+  artifactText: document.getElementById('artifact-text'),
+  artifactPager: document.getElementById('artifact-pager'),
+  artifactRange: document.getElementById('artifact-range'),
+  artifactPrev: document.getElementById('artifact-prev'),
+  artifactNext: document.getElementById('artifact-next'),
+  closeArtifact: document.getElementById('close-artifact'),
+  artifactDone: document.getElementById('artifact-done'),
   resumeBtn: document.getElementById('resume-btn'),
   resumeDialog: document.getElementById('resume-dialog'),
   resumeSummary: document.getElementById('resume-summary'),
@@ -158,6 +171,7 @@ const ui = {
   setLocale: document.getElementById('set-locale'),
   setTheme: document.getElementById('set-theme'),
   setHistory: document.getElementById('set-history'),
+  setArtifactDays: document.getElementById('set-artifact-days'),
   setSynth: document.getElementById('set-synth'),
   setConcurrent: document.getElementById('set-concurrent'),
   setBudgetDuration: document.getElementById('set-budget-duration'),
@@ -296,6 +310,9 @@ const state = {
   // 已经落到磁盘上的附件：[{ name, size, path }]。发送时把路径拼进指令，
   // 让 Harness 直接用相对/绝对路径读，而不是把文件内容塞进提示词。
   attachments: [],
+  // 当前打开的产物预览：{ id, data }。data 是 /api/artifacts/:id/preview
+  // 返回的一页。它不落盘、也不进历史——预览是临时的，关掉对话框就该丢。
+  preview: null,
   busy: false,
   settled: false,
   cancelPending: false,
@@ -549,6 +566,7 @@ function applyState(data) {
     locale: 'zh',
     theme: 'system',
     historyLimit: 12,
+    artifactRetentionDays: 30,
     synthesizeByDefault: true,
   };
   state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
@@ -997,6 +1015,151 @@ async function apiUpload(form) {
   return data;
 }
 
+/* 抽取状态 → 界面文案（P-305）。空串表示不需要提示：`text` 本来就无需抽取。 */
+const EXTRACT_STATUS_TEXT = {
+  extracted: '已转文本',
+  unsupported: '未提取',
+  empty: '未抽出正文',
+  timeout: '解析超时',
+  crashed: '解析失败',
+  busy: '解析排队已满',
+  too_large: '超过解析上限',
+  deadline: '超出本批解析预算',
+  write_failed: '正文副本未写成',
+  cancelled: '解析已取消',
+};
+
+function extractLabel(status) {
+  const key = EXTRACT_STATUS_TEXT[status];
+  return key ? t(key) : '';
+}
+
+/** 体积格式化：只在预览面板与产出行用，够读就行，不做精确换算。 */
+function formatBytes(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return '';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * 打开产物预览。
+ *
+ * 附件 chip 与产出行共用这一条路径：它们都只有一个 artifactId，
+ * 不知道也不该知道文件在哪、有多大、能不能读——那些由服务端验证。
+ */
+async function openArtifactPreview(artifactId) {
+  if (!artifactId) return;
+  state.preview = { id: artifactId, data: null };
+  ui.artifactTitle.textContent = t('正在读取…');
+  ui.artifactSub.textContent = '';
+  ui.artifactFacts.replaceChildren();
+  ui.artifactNote.hidden = true;
+  ui.artifactText.hidden = true;
+  ui.artifactText.textContent = '';
+  ui.artifactPager.hidden = true;
+  showSheet(ui.artifactDialog);
+  await loadArtifactPage(0);
+}
+
+async function loadArtifactPage(offset) {
+  const preview = state.preview;
+  if (!preview) return;
+  try {
+    const data = await api(`/api/artifacts/${encodeURIComponent(preview.id)}/preview?offset=${Math.max(0, offset)}&limit=20000`);
+    preview.data = data;
+    renderArtifactPreview();
+  } catch (error) {
+    ui.artifactTitle.textContent = t('读不出这个产物');
+    ui.artifactFacts.replaceChildren();
+    ui.artifactNote.hidden = false;
+    ui.artifactNote.textContent = errText(error);
+    ui.artifactText.hidden = true;
+    ui.artifactPager.hidden = true;
+  }
+}
+
+function artifactFact(label, value, mono = false) {
+  const row = elem('div', 'artifact-fact');
+  row.append(elem('dt', '', label));
+  row.append(elem('dd', mono ? 'is-mono' : '', value));
+  return row;
+}
+
+/** 二进制 / 抽不出正文时，把「为什么」说清楚，而不是只显示一个空框。 */
+function binaryReason(reason) {
+  const key = {
+    unsupported: '这类文件不做文本抽取（图片、压缩包或未知二进制）。',
+    empty: '解析跑完了，但没有可信正文（可能是扫描件或编码字体）。',
+    timeout: '解析超时，正文没有抽出来。',
+    crashed: '解析线程崩溃，正文没有抽出来。',
+    too_large: '文件超过单份解析上限，没有抽取。',
+    deadline: '这一批附件的解析预算已用完。',
+    busy: '解析队列已满，稍后重新上传可以再试。',
+    write_failed: '正文抽出来了，但副本没有写成。',
+    cancelled: '解析被取消。',
+    extracted: '可读副本已不存在；原件是二进制，无法按文本预览。',
+    binary: '这是二进制文件，无法按文本预览。',
+  }[reason] || '这是二进制文件，无法按文本预览。';
+  return t(key);
+}
+
+function renderArtifactPreview() {
+  const data = state.preview?.data;
+  if (!data?.artifact) return;
+  const item = data.artifact;
+  const scopeText = { input: '输入材料', output: '任务产出', final: '最终交付' }[item.scope] || '任务产出';
+  ui.artifactTitle.textContent = item.name;
+  ui.artifactSub.textContent = item.path;
+
+  const facts = [
+    artifactFact(t('类型'), item.mediaType || '—'),
+    artifactFact(t('大小'), formatBytes(item.size) || '—'),
+    artifactFact(t('归属'), t(scopeText)),
+  ];
+  if (item.taskId) facts.push(artifactFact(t('任务'), item.taskId));
+  if (item.sourceHarness) {
+    facts.push(artifactFact(t('执行者'), harnessById(item.sourceHarness)?.name || item.sourceHarness));
+  }
+  if (item.extractStatus) facts.push(artifactFact(t('解析状态'), extractLabel(item.extractStatus) || item.extractStatus));
+  if (item.sha256) {
+    facts.push(artifactFact(t('SHA-256'), `${item.sha256.slice(0, 16)}…`, true));
+  } else if (item.hashSkipped) {
+    facts.push(artifactFact(t('SHA-256'), t('文件过大，未计算')));
+  }
+  if (item.duplicateOf) facts.push(artifactFact(t('重复文件'), t('与另一条产物的内容相同')));
+  facts.push(artifactFact(t('路径'), item.path, true));
+  ui.artifactFacts.replaceChildren(...facts);
+
+  if (data.kind === 'binary') {
+    ui.artifactText.hidden = true;
+    ui.artifactPager.hidden = true;
+    ui.artifactNote.hidden = false;
+    ui.artifactNote.textContent = binaryReason(data.reason);
+    return;
+  }
+
+  ui.artifactNote.hidden = data.kind !== 'extracted';
+  if (data.kind === 'extracted') {
+    ui.artifactNote.textContent = t('下面是抽取出的正文；原件仍在磁盘上，Harness 读的是原件。');
+  }
+  ui.artifactText.hidden = false;
+  ui.artifactText.textContent = data.text || '';
+  const total = Number(data.total) || 0;
+  ui.artifactPager.hidden = total === 0;
+  const from = total ? data.offset + 1 : 0;
+  const to = data.offset + (data.text || '').length;
+  // partial 表示服务端只读了文件头部：这时 total 不是全文长度，不能写成「共 N 字」。
+  ui.artifactRange.textContent = data.partial
+    ? t('第 {from}–{to} 字 · 文件较大，只读了前 {size}', {
+      from, to, size: formatBytes(data.fileBytes),
+    })
+    : t('第 {from}–{to} 字，共 {total} 字', { from, to, total });
+  ui.artifactPrev.disabled = !data.offset;
+  ui.artifactNext.disabled = data.nextOffset == null;
+}
+
 function renderAttachments() {
   if (!ui.attachList) return;
   ui.attachList.hidden = state.attachments.length === 0;
@@ -1005,28 +1168,44 @@ function renderAttachments() {
     chip.className = 'attach-chip';
     // 磁盘路径比文件名有用得多：出问题时用户要能自己去找这个文件。
     chip.title = item.path;
+    if (item.artifactId) {
+      chip.classList.add('is-openable');
+      chip.setAttribute('role', 'button');
+      chip.tabIndex = 0;
+      const open = () => {
+        openArtifactPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
+      };
+      chip.addEventListener('click', open);
+      chip.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        open();
+      });
+    }
     const name = document.createElement('span');
     name.className = 'attach-chip-name';
     name.textContent = item.name;
+    chip.append(name);
+    // 抽取状态必须让用户看见：读不出内容时，他要能分清是「没抽出来」
+    // 还是「抽出来了但 Harness 没用」，而不是对着一份文档猜。
+    const label = extractLabel(item.textStatus);
+    if (label && item.textStatus !== 'text') {
+      const note = elem('span', 'attach-chip-note', label);
+      note.title = item.mediaType ? t('类型：{type}', { type: item.mediaType }) : '';
+      if (item.textStatus !== 'extracted') note.classList.add('is-muted');
+      chip.append(note);
+    }
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.setAttribute('aria-label', t('移除附件'));
     remove.title = t('移除附件');
     remove.textContent = '×';
-    remove.addEventListener('click', () => {
+    remove.addEventListener('click', (event) => {
+      // chip 本身现在也是「打开预览」的按钮，点删除不能顺手把预览打开。
+      event.stopPropagation();
       state.attachments = state.attachments.filter((one) => one.path !== item.path);
       renderAttachments();
     });
-    chip.append(name);
-    // 服务端已从 docx/xlsx/pptx/pdf 里抽了一份纯文本。这件事必须让用户看见：
-    // 读不出附件内容时，他要能分清是「没抽出来」还是「抽出来了但 Harness 没用」。
-    if (item.textPath) {
-      const note = document.createElement('span');
-      note.className = 'attach-chip-note';
-      note.textContent = t('已转文本');
-      note.title = t('已抽出纯文本：{path}', { path: item.textPath });
-      chip.append(note);
-    }
     chip.append(remove);
     return chip;
   }));
@@ -1554,26 +1733,88 @@ function canBranchRun() {
   return Boolean(state.run) && !isRunActive();
 }
 
-function openArtifacts() {
-  const run = state.run;
-  if (!run) return;
+/** 先用运行快照里的路径占位，避免点开面板时先看到一片空白。 */
+function artifactRowsFromRun(run) {
   const items = Array.isArray(run.artifacts) ? run.artifacts : [];
+  return items.map((item) => ({
+    path: item.path,
+    taskId: item.taskId,
+    harnessId: item.harnessId,
+    shared: item.shared === true,
+  }));
+}
+
+function renderArtifactRows(rows) {
   ui.artifactList.replaceChildren();
-  ui.artifactsEmpty.hidden = items.length > 0;
-  for (const item of items) {
+  ui.artifactsEmpty.hidden = rows.length > 0;
+  for (const item of rows) {
     const row = elem('li', 'artifact');
+    if (item.artifactId) {
+      row.classList.add('is-openable');
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      const open = () => {
+        openArtifactPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
+      };
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        open();
+      });
+    }
     const path = elem('code', 'artifact-path', item.path);
     path.title = item.path;
     const meta = [];
     if (item.taskId) meta.push(t('任务 {id}', { id: item.taskId }));
     if (item.harnessId) meta.push(harnessById(item.harnessId)?.name || item.harnessId);
+    if (item.missing) meta.push(t('文件已不在'));
+    else if (item.size != null) meta.push(formatBytes(item.size));
     row.append(path, elem('span', 'artifact-meta', meta.join(' · ')));
     // 共享不能只用颜色表示：加一枚文字标签，色盲与灰度下也读得出来。
     if (item.shared) row.append(elem('span', 'tag', t('共享')));
     ui.artifactList.append(row);
   }
-  ui.artifactsSub.textContent = items.length ? t('{n} 个文件', { n: items.length }) : '';
+}
+
+/**
+ * 产出面板。
+ *
+ * 快照里的 `run.artifacts` 只有相对路径；大小、类型、哈希与 artifactId
+ * 要按需登记（GET /api/runs/:id/artifacts）。所以先渲染快照、再换成
+ * 索引结果：慢一步也比「点开是空的」好。索引不可用时保留快照——
+ * 用户至少还能看到产出在哪。
+ */
+async function openArtifacts() {
+  const run = state.run;
+  if (!run) return;
+  const fallback = artifactRowsFromRun(run);
+  renderArtifactRows(fallback);
+  ui.artifactsSub.textContent = fallback.length ? t('{n} 个文件', { n: fallback.length }) : '';
   showSheet(ui.artifactsDialog);
+
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/artifacts`);
+    const indexed = (Array.isArray(data.artifacts) ? data.artifacts : []).map((item) => ({
+      path: item.path,
+      artifactId: item.artifactId,
+      taskId: item.taskId,
+      harnessId: item.sourceHarness,
+      shared: item.shared === true,
+      size: item.size,
+    }));
+    // 运行记录里有、磁盘上已经没有的路径也要列出来，并标明原因：
+    // 静默消失会让人以为任务根本没产出过这个文件。
+    const known = new Set(indexed.map((item) => item.path));
+    const missing = (Array.isArray(data.skipped) ? data.skipped : [])
+      .filter((item) => item.reason === 'missing' && !known.has(item.path))
+      .map((item) => ({ path: item.path, missing: true }));
+    const rows = indexed.length || missing.length ? [...indexed, ...missing] : fallback;
+    renderArtifactRows(rows);
+    ui.artifactsSub.textContent = rows.length ? t('{n} 个文件', { n: rows.length }) : '';
+  } catch {
+    // 索引不可用：保留快照里的路径列表，不把整个面板变成错误页。
+  }
 }
 
 async function openResume() {
@@ -2372,6 +2613,8 @@ function openSettings() {
   ui.setLocale.value = settings.locale === 'en' ? 'en' : 'zh';
   ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
   ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
+  // 0 是合法值（永久保留），不能被 clampInt 的 min=0 之外的兜底吞掉。
+  ui.setArtifactDays.value = String(clampInt(settings.artifactRetentionDays, 0, 3650, 30));
   ui.setSynth.checked = settings.synthesizeByDefault !== false;
   ui.setConcurrent.value = String(settings.maxConcurrent || 6);
   ui.setHarnessConcurrent.value = String(clampInt(settings.defaultHarnessConcurrency, 1, 8, 1));
@@ -2432,6 +2675,8 @@ async function saveSettings() {
     locale: ui.setLocale.value === 'en' ? 'en' : 'zh',
     theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
     historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
+    // 0 = 永久保留。只影响产物索引的元数据，不动工作区里的文件。
+    artifactRetentionDays: clampInt(ui.setArtifactDays.value, 0, 3650, 30),
     synthesizeByDefault: ui.setSynth.checked,
     // 只是「允许申请」的开关，保存它不会给任何一次运行发权限。
     allowFullAccess: ui.setAllowFullAccess.checked,
@@ -3294,9 +3539,23 @@ function bindEvents() {
   ui.sendBtn.addEventListener('click', () => send());
   ui.stopBtn.addEventListener('click', () => cancelRun());
   ui.qualityBtn?.addEventListener('click', () => openQuality());
-  ui.artifactsBtn?.addEventListener('click', () => openArtifacts());
+  ui.artifactsBtn?.addEventListener('click', () => {
+    openArtifacts().catch((error) => toast(errText(error), 'error'));
+  });
   ui.artifactsDone?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
   ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
+  // 预览分页（P-306）：上一段按 offset-limit 回退，下一段用服务端给的
+  // nextOffset。不在前端自己算位置——一页多少字符由服务端决定。
+  ui.artifactDone?.addEventListener('click', () => hideSheet(ui.artifactDialog));
+  ui.closeArtifact?.addEventListener('click', () => hideSheet(ui.artifactDialog));
+  ui.artifactPrev?.addEventListener('click', () => {
+    const data = state.preview?.data;
+    if (data) loadArtifactPage(Math.max(0, data.offset - data.limit)).catch(() => {});
+  });
+  ui.artifactNext?.addEventListener('click', () => {
+    const data = state.preview?.data;
+    if (data?.nextOffset != null) loadArtifactPage(data.nextOffset).catch(() => {});
+  });
   ui.resumeBtn?.addEventListener('click', () => { openResume().catch(() => {}); });
   ui.resumeGo?.addEventListener('click', () => { doResume().catch(() => {}); });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));

@@ -313,6 +313,38 @@
   </div>
 </dialog>
 
+<!-- 附件 / 产出的正文预览（P-306）。
+     分页不是「体验优化」：一份几百页的 PDF 抽出的正文可能有十几万字，
+     一次性塞进 <pre> 会让对话框卡住好几秒，而用户往往只想看开头几段。 -->
+<dialog class="sheet sheet-narrow" id="artifact-dialog" aria-labelledby="artifact-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="artifact-title" data-i18n="附件内容">附件内容</h2>
+        <p class="sheet-sub" id="artifact-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-artifact" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <dl class="artifact-facts" id="artifact-facts"></dl>
+      <p class="hint" id="artifact-note" hidden></p>
+      <pre class="artifact-text" id="artifact-text" hidden></pre>
+      <div class="artifact-pager" id="artifact-pager" hidden>
+        <button class="btn btn-quiet" id="artifact-prev" type="button" data-i18n="上一段">上一段</button>
+        <span class="artifact-range" id="artifact-range"></span>
+        <button class="btn btn-quiet" id="artifact-next" type="button" data-i18n="下一段">下一段</button>
+      </div>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-primary" id="artifact-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
 <dialog class="sheet sheet-narrow" id="resume-dialog" aria-labelledby="resume-title">
   <div class="sheet-inner">
     <header class="sheet-head">
@@ -414,6 +446,13 @@
               <span data-i18n="结束后汇总">结束后汇总</span>
             </span>
           </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="产物元数据保留">产物元数据保留</span>
+            <input type="number" id="set-artifact-days" min="0" max="3650" step="10" inputmode="numeric">
+          </label>
+          <p class="field-note" data-i18n="单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。"></p>
         </div>
       </section>
 

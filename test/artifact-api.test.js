@@ -1,0 +1,174 @@
+/**
+ * P-304 / P-306 的 HTTP 边界。
+ *
+ * manager 的单元测试证明「逻辑对」，这一组证明「入口也守得住」：
+ *
+ * - 没有令牌不能读产物（预览返回的是文件正文，比列表更敏感）；
+ * - 上传成功后响应里要带 artifactId，否则界面拿不到预览入口；
+ * - 运行产出接口要按需登记，并把「被移走」的路径如实带回去；
+ * - 越权路径返回 403 而不是把内容吐出来。
+ *
+ * 用假 core 启动真实 server：不装 Electron、不探测 Harness，只验路由与产物层
+ * 的接线。凡是需要真实子进程的东西都不在这里。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { startServer } from '../src/server.js';
+import { ArtifactManager } from '../src/artifacts/manager.js';
+import { ArtifactRegistry } from '../src/artifacts/registry.js';
+import { artifactIdOf } from '../src/artifacts/metadata.js';
+
+function tempDir(t, prefix = 'icolink-api-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function boot(t, { roots, manager, store = { get: () => null } }) {
+  const token = 'test-token';
+  const core = {
+    artifacts: manager,
+    store,
+    config: {
+      settings: { workspaceRoots: roots },
+      listHarnessesAsync: async () => [],
+    },
+  };
+  const started = await startServer({ core, token, port: 0 });
+  t.after(() => started.close());
+  const base = `http://127.0.0.1:${started.port}`;
+  const auth = { Authorization: `Bearer ${token}` };
+  return { base, auth, core };
+}
+
+test('P-306 预览需要令牌；带令牌时按 offset/limit 返回一页', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'log.txt');
+  fs.writeFileSync(file, 'A'.repeat(500));
+  const manager = new ArtifactManager({
+    file: path.join(dir, 'index.json'),
+    resolveRoots: () => [dir],
+  });
+  const [entry] = await manager.registerUploads([{ name: 'log.txt', path: file }]);
+  const { base, auth } = await boot(t, { roots: [dir], manager });
+
+  const anon = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview`);
+  assert.equal(anon.status, 401, '预览是文件正文，不能匿名读');
+
+  const res = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview?offset=0&limit=200`, {
+    headers: auth,
+  });
+  assert.equal(res.status, 200);
+  const page = await res.json();
+  assert.equal(page.kind, 'text');
+  assert.equal(page.text.length, 200);
+  assert.equal(page.nextOffset, 200);
+  assert.equal(page.artifact.artifactId, entry.artifactId);
+
+  // 不传 limit 时必须用产物层的默认页长（2 万字符），不能被 Number(null) === 0
+  // 夹成 200——那会让 API 调用方以为文件只有 200 字。
+  const all = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview`, { headers: auth });
+  const full = await all.json();
+  assert.equal(full.text.length, 500);
+  assert.equal(full.nextOffset, null);
+
+  const missing = await fetch(`${base}/api/artifacts/art_${'0'.repeat(16)}/preview`, { headers: auth });
+  assert.equal(missing.status, 404, '找不到就是 404，不是 500');
+
+  const invalid = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview?offset=abc`, { headers: auth });
+  assert.equal(invalid.status, 200, '写坏的 offset 回落到 0，不该让预览整体失败');
+});
+
+test('P-304 上传成功后响应里带 artifactId，界面才有预览入口', async (t) => {
+  const dir = tempDir(t);
+  const manager = new ArtifactManager({
+    file: path.join(dir, 'index.json'),
+    resolveRoots: () => [dir],
+  });
+  const { base, auth } = await boot(t, { roots: [dir], manager });
+
+  const form = new FormData();
+  form.append('file', new Blob(['# 说明\n\n上传之后要能被点开。']), 'note.md');
+  form.append('cwd', dir);
+  const res = await fetch(`${base}/api/upload`, { method: 'POST', headers: auth, body: form });
+  assert.equal(res.status, 201);
+  const body = await res.json();
+  assert.equal(body.files.length, 1);
+  const [file] = body.files;
+  assert.match(file.artifactId, /^art_[a-f0-9]{16}$/);
+  assert.equal(file.mediaType, 'text/markdown', '类型来自内容识别');
+  assert.equal(file.textStatus, 'text');
+  assert.equal(file.registered, true);
+
+  const preview = await fetch(`${base}/api/artifacts/${file.artifactId}/preview`, { headers: auth });
+  assert.equal(preview.status, 200);
+  const page = await preview.json();
+  assert.match(page.text, /上传之后要能被点开/);
+});
+
+test('P-304 运行产出接口按需登记，并把「文件已被移走」如实返回', async (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'out.md'), '# 结果');
+  const run = {
+    id: 'run_test0001',
+    cwd: dir,
+    permission: {},
+    graph: {
+      tasks: [{ id: 'task-001', assignedHarness: 'h1', artifacts: ['out.md', 'gone.txt'] }],
+    },
+    steps: [],
+  };
+  const manager = new ArtifactManager({
+    file: path.join(dir, 'index.json'),
+    resolveRoots: () => [dir],
+  });
+  const { base, auth } = await boot(t, {
+    roots: [dir],
+    manager,
+    store: { get: (id) => (id === run.id ? run : null) },
+  });
+
+  const res = await fetch(`${base}/api/runs/${run.id}/artifacts`, { headers: auth });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.artifacts.length, 1);
+  assert.equal(body.artifacts[0].name, 'out.md');
+  assert.equal(body.artifacts[0].scope, 'output');
+  assert.deepEqual(body.skipped.map((item) => item.reason), ['missing']);
+
+  const list = await fetch(`${base}/api/artifacts?runId=${run.id}`, { headers: auth });
+  const listed = await list.json();
+  assert.equal(listed.artifacts.length, 1);
+  assert.equal(listed.stats.outputs, 1);
+});
+
+test('P-304 索引指向授权范围外的文件时，预览返回 403 而不是内容', async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t, 'icolink-api-outside-');
+  const file = path.join(outside, 'secret.txt');
+  fs.writeFileSync(file, '不该被读到');
+  const registry = new ArtifactRegistry(path.join(root, 'index.json'));
+  registry.upsertMany([{
+    artifactId: artifactIdOf(file),
+    scope: 'input',
+    name: 'secret.txt',
+    mediaType: 'text/plain',
+    size: 15,
+    path: file,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+  }]);
+  const manager = new ArtifactManager({ registry, resolveRoots: () => [root] });
+  const { base, auth } = await boot(t, { roots: [root], manager });
+
+  const res = await fetch(`${base}/api/artifacts/${artifactIdOf(file)}/preview`, { headers: auth });
+  assert.equal(res.status, 403);
+  const body = await res.json();
+  assert.equal(body.code, 'artifact_forbidden');
+  assert.equal(JSON.stringify(body).includes('不该被读到'), false, '拒绝时不能夹带正文');
+});

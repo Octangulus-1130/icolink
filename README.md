@@ -426,9 +426,19 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - 三个预算是分开的：**解压**（单条 32 MB、累计 96 MB、压缩比 200、条目数 512）管内存，
   **单份解析** 8 秒管时间，**整批** 60 秒管一次上传的总时长。64 个附件各等满一次
   就是十几分钟，上传请求早该返回了。
-- 每条附件都带一个 `textStatus`：`extracted` / `empty` / `timeout` / `crashed` /
-  `busy` / `deadline` / `too_large` / `write_failed`。**任何一种都不影响附件本身落盘**——
-  上传成功与「能不能读出字」是两件事，不该被合成一个成败。
+- 要不要抽文本由**内容**决定，不由后缀决定：PDF 看 `%PDF-`，Office 文档看 ZIP
+  中央目录里的 `word/document.xml` / `xl/workbook.xml` / `ppt/presentation.xml`。
+  一个改名成 `.bin` 的 docx 仍然会被正确抽出；一个改名成 `.docx` 的纯文本不会
+  被送进 OOXML 解析器。后缀只用来细分 `text/markdown` 与 `text/plain`。
+- 每条附件都带一个 `textStatus`：`text`（本来就是文本）/ `extracted`（已抽出）/
+  `unsupported`（图片、压缩包、未知二进制）/ `empty`（解析跑完但没有可信正文）/
+  `timeout` / `crashed` / `busy` / `deadline` / `too_large` / `write_failed`。
+  **任何一种都不影响附件本身落盘**——上传成功与「能不能读出字」是两件事，
+  不该被合成一个成败。
+- 元数据一起返回：`mediaType`、`sha256`（超过 16 MB 的文件不计算，标
+  `hashSkipped`）、`extractorVersion`、`textChars`。相同内容的两份附件会被
+  标成 `duplicateOf`，而不是两条互不相干的记录。
+- 点附件 chip 可以看预览：类型、大小、解析状态与分页正文（P-306）。
 
 ## v1.2（1.2.0-beta）：协作执行内核
 
@@ -473,6 +483,11 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **知识空间只在内存**：运行结束后可查（保留最近 20 次），进程重启即消失；跨运行复用要等 v1.3 的共享工作空间。
 - **预算的 Token 与费用是「未知」**：多数 CLI 不回报用量。icolink 不会按字符数估一个数当真，界面会明确显示未知。
 - **未必能阻止重复写文件**：外部 CLI 的写操作无法拦截；重试时会把「上一轮已产出的文件」列给执行者，并标注并发窗口内可能共享的文件（`shared`）。
+- **产物索引不是账本**：桌面端、CLI、MCP 可能同时写 `artifacts/index.json`，写入前会重读合并，但「读—合并—写」之间仍有窗口；丢一条元数据可以由运行记录重建。清理索引不会删除工作区里的文件。
+- **预览的路径检查有 TOCTOU 窗口**：POSIX 上读取带 `O_NOFOLLOW`，并在 open 后用 dev/ino 复核；Windows 没有 `O_NOFOLLOW`，只能保证「检查那一刻」路径合法。它不是系统级沙箱（A-407 才做那件事）。
+- **硬链接不在防护范围**：工作区里的一个硬链接指向区外 inode 时，`lstat` 仍是普通文件、`realpath` 也在根内，预览读到的就是同一份 inode。要彻底挡住需要平台特定手段（Linux 的 `/proc/self/fd` 复核）或一律拒绝 `nlink > 1`，两者都会误伤合法用法，因此明确记为未覆盖。
+- **配置的授权根在保存时会落成真实路径**：产物层拒绝对链接根授权（否则把根换成指向 home 的 junction 就等于扩大授权），所以设置保存时会把链接解析成真实目录；运行期间真实目录被换成链接仍会被拒绝。
+- **大文件不参与重复识别**：超过 16 MB 的产物只记 `hashSkipped`，不算 sha256；这是为了让打开产出面板不被一次全盘哈希拖住。
 
 ### v1.2 明确未完成的部分
 
@@ -504,6 +519,19 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
   - 入口：`POST /api/runs/:id/branch` 或 `icolink branch <runId> [--prompt "…"] [--with 甲,乙] [--mode lead] [--rounds 4]`
   - 父运行只读；新运行带 `parentRunId` 与 `branchOf.changes`（改了哪几项），成果与父运行完全独立
   - 父运行若是续跑（`mode: resume`），分支会退回「有任务图用主管模式，否则广播」
+- **产物管理**（P-304）：附件、任务产出与最终交付收进同一张表。
+  - `artifacts/index.json` 只存元数据（类型、大小、sha256、归属、任务、执行者），
+    文件仍留在用户的工作区；同一个文件被两次运行写到只有一条记录。
+  - 内容相同的文件互相标 `duplicateOf`（超过 16 MB 的文件不算哈希，标 `hashSkipped`）。
+  - 索引按 `artifactRetentionDays`（默认 30 天，0 = 永久）裁旧；**只删元数据，不删文件**。
+  - 查询：`GET /api/artifacts?runId=…`、`GET /api/artifacts/:id`；
+    运行产出按需登记：`GET /api/runs/:id/artifacts`（大小/mtime 没变不重复哈希）。
+- **附件预处理**（P-305）：按内容识别类型，统一状态码，记录提取器版本；
+  解析仍在 Worker 里跑（S-108），超时/崩溃只是状态，附件照常落盘。
+- **附件内容预览**（P-306）：点附件 chip 或产出行打开预览——文件名、类型、大小、
+  哈希、归属、任务、执行者、解析状态与分页正文。二进制不会硬解成乱码；
+  抽取失败会说明原因（超时 / 扫描件 / 不支持的格式）。一次最多读 2 MB、
+  一页 2 万字符。
 
 ## 发布检查清单
 
@@ -546,6 +574,13 @@ src/board.js          共享黑板：登记、增量落盘、合并稿、快照
 src/registry.js       内置预设与 PATH 探测
 src/models.js         按预设声明读取各 CLI 当前可选的模型清单（help / list，带缓存）
 src/uploads.js        multipart 附件解析、文件名净化、落盘到 <cwd>/.icolink/uploads
+src/attachments.js    附件预处理：内容识别 + 统一状态 + 提取器版本
+src/artifacts/        产物索引（P-304/P-306）
+  metadata.js         内容识别、sha256、产物 id
+  registry.js         artifacts/index.json 的原子读写、合并、裁剪
+  validation.js       路径 lstat/realpath/归属校验与记录清洗
+  storage.js          正文分页读取（字节与字符双上限）
+  manager.js          统一入口：登记、按需索引、预览、保留策略
 src/extract.js        零依赖的 docx/xlsx/pptx/pdf 取文本，带解压预算
 src/extract-pool.js   抽取的调度层：并发上限、超时终止、线程崩溃隔离
 src/extract-worker.js 抽取线程的入口（阶段与结果的消息协议）

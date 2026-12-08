@@ -87,7 +87,7 @@ export class ExtractPool {
    * @returns {Promise<{status: string, text?: string, kind?: string, code?: string, message?: string}>}
    *   永远 resolve（不 reject）：一次抽不出文本不该让整批上传变成异常。
    */
-  extract(buffer, name, { timeoutMs, signal } = {}) {
+  extract(buffer, name, { timeoutMs, signal, kind = '' } = {}) {
     if (this.#closed) return Promise.resolve(failed(EXTRACT_STATUS.CRASHED, 'extract_pool_closed', '抽取池已关闭'));
     if (!Buffer.isBuffer(buffer) || !buffer.length) return Promise.resolve({ status: EXTRACT_STATUS.EMPTY });
     if (buffer.length > this.#limits.maxBytesPerTask) {
@@ -99,6 +99,8 @@ export class ExtractPool {
       const job = {
         id: this.#nextId++,
         name,
+        // 内容识别出的类型（docx/pdf…）。它优先于后缀，改名文件才不会解析错。
+        kind,
         data: buffer,
         resolve,
         timeoutMs: timeoutMs ?? this.#limits.taskTimeoutMs,
@@ -206,7 +208,7 @@ export class ExtractPool {
 
     try {
       // 注意：没有第二个参数（transferList）。见文件头的说明。
-      slot.worker.postMessage({ type: 'extract', id: job.id, name: job.name, data: job.data });
+      slot.worker.postMessage({ type: 'extract', id: job.id, name: job.name, kind: job.kind, data: job.data });
     } catch (error) {
       this.#settle(slot, failed(EXTRACT_STATUS.CRASHED, 'extract_post_failed', String(error?.message || error)));
       this.#retire(slot);

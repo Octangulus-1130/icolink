@@ -39,7 +39,7 @@ parentPort?.on('message', (message) => {
     const buffer = asBuffer(message.data);
     // 不是 Buffer / 空输入按「抽不出来」处理，而不是报错：这和直接调
     // extractText 的语义保持一致，调用方不需要为两条路径写两套判断。
-    const result = buffer && buffer.length ? extractText(buffer, name) : null;
+    const result = buffer && buffer.length ? extractText(buffer, name, { kind: message.kind }) : null;
     parentPort.postMessage({ type: 'progress', id, phase: 'done' });
     parentPort.postMessage({ type: 'result', id, ok: true, result });
   } catch (error) {

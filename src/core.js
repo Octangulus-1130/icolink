@@ -4,6 +4,8 @@ import { Store } from './store.js';
 import { Board } from './board.js';
 import { Orchestrator } from './orchestrator.js';
 import { createBridge } from './bridge.js';
+import { ArtifactManager } from './artifacts/manager.js';
+import { isTerminal } from './status.js';
 import { HOME_DATA_DIR } from './util.js';
 
 /** HTTP 服务、MCP 服务与 CLI 共用同一套装配，避免三处各写一遍。 */
@@ -34,6 +36,41 @@ export function createCore({
   store.adoptOrphanRuns('上次退出时这次运行没有收尾');
 
   const board = new Board(boardRoot ? { root: boardRoot } : {});
+  // 产物索引与运行记录放在同一个数据目录下：索引只存元数据，文件仍在用户的
+  // 工作区里。resolveRoots 每次重新读配置——删掉一个工作区之后，旧产物的
+  // 预览要立刻被拒绝；只有那次运行确实被授予完全访问时，它的 cwd 才例外。
+  const artifacts = new ArtifactManager({
+    file: path.join(path.dirname(sessionsFile), 'artifacts', 'index.json'),
+    resolveRoots: () => config.settings.workspaceRoots,
+    // 返回那条运行被授权的 cwd，而不是布尔值：产物层需要知道「加哪个根」，
+    // 只给 true 就只能去信索引里的 root——那是一个可被手工改写的字段。
+    // 同时要求「完全访问」这个能力开关仍然开着：关掉之后连旧运行也不再放行。
+    isRunRootAllowed: (runId) => {
+      // 内存里只留最近 40 条运行；超过窗口的历史运行要从磁盘记录补读，
+      // 否则它会「索引还在、产物全部 403」——一个很难解释的静默失效。
+      const run = store.get(runId) || store.storage?.readRun?.(runId);
+      if (!run || run.permission?.mode !== 'full') return '';
+      if (config.settings.allowFullAccess !== true) return '';
+      return run.cwd || '';
+    },
+    // 传函数：用户在设置里改了保留天数，下次 prune 立刻生效，不必重启。
+    retentionDays: () => config.settings.artifactRetentionDays,
+  });
+  // 启动时按保留策略裁一次索引。只删元数据，不碰任何文件。
+  // 保护只覆盖「还没跑完」的运行：已经结束的运行如果仍然被保护，
+  // 30 天的保留策略对最近 40 条永远不会生效。
+  try {
+    artifacts.prune({
+      protectedRunIds: [...store.runs.values()]
+        .filter((run) => !isTerminal(run.state))
+        .map((run) => run.id),
+    });
+  } catch (error) {
+    // 索引写在只读目录 / 磁盘满不该让整个应用起不来。元数据可以重建，
+    // 启动失败不行。
+    console.warn('[icolink] 产物索引没有按保留策略裁剪：', error?.message || error);
+  }
+
   const orchestrator = new Orchestrator({ store, config, board, bridge });
-  return { config, store, board, orchestrator, bridge };
+  return { config, store, board, orchestrator, bridge, artifacts };
 }

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import {
   HOME_DATA_DIR,
   asStringArray,
@@ -45,6 +45,10 @@ function defaultSettings() {
     theme: 'system',
     // 侧栏「最近」显示多少条。后端保留 40 条，这里只控制展示。
     historyLimit: 12,
+    // 产物索引的保留天数（P-304）。0 表示永久保留。
+    // 它只决定「元数据留多久」，**不会删除工作区里的任何文件**——清理索引
+    // 与删用户成果是两件事，后者只能由用户显式发起。
+    artifactRetentionDays: 30,
     // 新会话默认是否勾选「结束后汇总」。
     synthesizeByDefault: true,
     // 完全访问的「能力开关」，不是默认授权。
@@ -62,12 +66,22 @@ function defaultSettings() {
   };
 }
 
-function isUsableRoot(value) {
-  if (typeof value !== 'string' || !path.isAbsolute(value)) return false;
+/**
+ * 保存时把工作区根落成真实路径。
+ *
+ * 产物层在读取时会拒绝「根本身是链接」的授权根（防止根被换成指向 home 的
+ * junction）。如果配置里存的是链接字符串，用户就会看到「上传成功但产出全部
+ * 不可预览」——保存时解析一次，把真实目录存下来，两边语义就一致了。
+ */
+function canonicalRoot(value) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  const absolute = path.resolve(value.trim());
+  if (!existsSync(absolute)) return '';
   try {
-    return existsSync(value) && statSync(value).isDirectory();
+    const real = realpathSync.native(absolute);
+    return statSync(real).isDirectory() ? real : '';
   } catch {
-    return false;
+    return '';
   }
 }
 
@@ -77,6 +91,22 @@ function sanitizeLocale(value) {
 
 function sanitizeTheme(value) {
   return value === 'light' || value === 'dark' ? value : 'system';
+}
+
+/**
+ * 产物元数据保留天数。
+ *
+ * 0 是合法值（永久保留）；负数、布尔、空串一律回落到默认 30。
+ * 不用 clampInt：它会把 -1 读成 0，等于用户多打一个负号就把清理关掉了。
+ */
+function sanitizeRetentionDays(value, fallback) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Math.min(3650, Math.max(0, Math.trunc(value)));
+  }
+  if (typeof value === 'string' && /^\d{1,4}$/.test(value.trim())) {
+    return Math.min(3650, Number(value.trim()));
+  }
+  return fallback;
 }
 
 /**
@@ -109,10 +139,15 @@ function sanitizeSettings(raw) {
   const base = defaultSettings();
   const source = raw && typeof raw === 'object' ? raw : {};
   const roots = asStringArray(source.workspaceRoots, { maxItems: 8, maxLength: 400 }) ?? [];
-  const usable = roots.filter((value) => isUsableRoot(value) && !isTooBroadRoot(value));
+  // 落成真实路径后再判「过宽」：链接指向 home 的情况，字面字符串看不出来。
+  const usable = roots
+    .map(canonicalRoot)
+    .filter((value) => value && !isTooBroadRoot(value));
   // 兜底的 cwd 也可能是根目录（从 C:\ 启动时），过不了同样的检查就留空，
   // 让 assertCwd 用 roots_empty 明确报错，而不是悄悄放开整个盘。
-  const fallback = base.workspaceRoots.filter((value) => !isTooBroadRoot(value));
+  const fallback = base.workspaceRoots
+    .map(canonicalRoot)
+    .filter((value) => value && !isTooBroadRoot(value));
   return {
     maxConcurrent: clampInt(source.maxConcurrent, 1, 12, base.maxConcurrent),
     defaultHarnessConcurrency: clampInt(
@@ -127,6 +162,11 @@ function sanitizeSettings(raw) {
     locale: sanitizeLocale(source.locale),
     theme: sanitizeTheme(source.theme),
     historyLimit: clampInt(source.historyLimit, 4, 40, base.historyLimit),
+    // 0 是合法值（永久保留）；负数与写错的值回落到默认 30 天。
+    artifactRetentionDays: sanitizeRetentionDays(
+      source.artifactRetentionDays,
+      base.artifactRetentionDays,
+    ),
     synthesizeByDefault: source.synthesizeByDefault === undefined
       ? base.synthesizeByDefault
       : Boolean(source.synthesizeByDefault),

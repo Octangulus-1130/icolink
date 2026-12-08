@@ -19,8 +19,7 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
-import { needsTextExtraction } from './extract.js';
-import { EXTRACT_STATUS, EXTRACT_WORKER_LIMITS, extractTextInWorker } from './extract-pool.js';
+import { preprocessAttachment } from './attachments.js';
 import { isInsideRoot } from './security.js';
 
 /**
@@ -567,11 +566,31 @@ export async function saveUploads(files, cwd, options = {}) {
     }
     const entry = { name: written.target, size: file.data.length, path: written.full };
 
-    if (needsTextExtraction(written.target)) {
-      // 解析放到 Worker 里：ZIP/PDF 解压是同步 CPU 活，跑在主线程上时整个服务
-      // 在 inflate 期间是停摆的。状态一定要落进 entry——「这份 docx 为什么
-      // 模型读不出内容」必须在响应里看得见，而不是让用户去猜。
-      entry.textStatus = await attachExtractedText(entry, written, file, realDir, extractDeadline);
+    // 先看内容再决定要不要抽：后缀只是命名习惯，改了名的 docx 也照样是 docx。
+    // 抽取失败、超时、线程崩了都只影响 textStatus——附件在上一行已经落盘，
+    // 「上传成功」与「能不能读出字」是两件事。
+    const prepared = await preprocessAttachment(file.data, written.target, {
+      deadline: extractDeadline,
+    });
+    entry.mediaType = prepared.mediaType;
+    entry.mediaCategory = prepared.mediaCategory;
+    entry.kind = prepared.kind;
+    entry.detectedBy = prepared.detectedBy;
+    entry.sha256 = prepared.sha256;
+    entry.hashSkipped = prepared.hashSkipped;
+    entry.extractorVersion = prepared.extractorVersion;
+    entry.textStatus = prepared.status;
+    if (prepared.status === 'extracted') {
+      const textWritten = await writeExtractedText(written, prepared, realDir);
+      if (textWritten) {
+        entry.textPath = textWritten.full;
+        entry.textKind = prepared.textKind;
+        entry.textChars = prepared.chars;
+      } else {
+        // 抽取成功但副本写不进去：附件仍然可用，可「可读副本没写成」必须能被
+        // 看见，否则用户会以为模型已经读到了全文。
+        entry.textStatus = 'write_failed';
+      }
     }
     saved.push(entry);
   }
@@ -579,38 +598,27 @@ export async function saveUploads(files, cwd, options = {}) {
 }
 
 /**
- * 给一个附件补一份纯文本副本，返回抽取状态。
+ * 把抽出来的正文写在附件旁边。
  *
- * 附件本身已经写完了，这里做的任何事都不能反过来影响它：抽不出、超时、线程
- * 崩了，都只是「可读副本没有」，绝不是「上传失败」。
+ * 附件本身已经写完了，这里失败不能反过来影响它：返回 null 由调用方把状态
+ * 改成 `write_failed`，而不是抛出去让整批上传失败。
  *
- * @returns {Promise<string>} 写进 `entry.textStatus` 的状态码。
+ * @returns {Promise<{target: string, full: string} | null>}
  */
-async function attachExtractedText(entry, written, file, realDir, deadline) {
-  const remaining = deadline - Date.now();
-  // 批次预算用完就不再排进池子：让它去排只会等到自己的超时，白占一个线程。
-  if (!(remaining > 0)) return 'deadline';
-
-  const outcome = await extractTextInWorker(file.data, written.target, {
-    timeoutMs: Math.min(EXTRACT_WORKER_LIMITS.taskTimeoutMs, remaining),
-  });
-  if (outcome.status !== EXTRACT_STATUS.EXTRACTED) return outcome.status;
-
+async function writeExtractedText(written, prepared, realDir) {
   try {
     // 名字里保留原名，用户一眼能对上是哪个附件抽出来的。
-    const textWritten = await writeUnique(
+    return await writeUnique(
       realDir,
       `${written.target}.extracted.txt`,
-      outcome.text,
+      prepared.text,
       { encoding: 'utf8', expectedReal: realDir },
     );
-    entry.textPath = textWritten.full;
-    entry.textKind = outcome.kind;
-    return EXTRACT_STATUS.EXTRACTED;
-  } catch {
-    // 抽取成功但副本写不进去：附件仍然可用，可「可读副本没写成」必须能被看见，
-    // 否则用户会以为模型已经读到了全文。
-    return 'write_failed';
+  } catch (error) {
+    // 目录在写入时被换成链接（upload_dir_unsafe）不是「副本没写成」，
+    // 而是整批上传都必须中止：吞掉它等于把一次链接攻击降级成一条状态码。
+    if (error?.code === 'upload_dir_unsafe' || error?.code === 'unsafe_upload_path') throw error;
+    return null;
   }
 }
 

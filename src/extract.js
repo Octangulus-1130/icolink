@@ -39,6 +39,9 @@ import { inflateRawSync, inflateSync } from 'node:zlib';
  * 的形式散在文件里，改预算时要翻三处才敢确认没有漏网的分支——而漏掉的
  * 那处正好就是最该拦的地方。所有上限（含输出长度）都必须在本表里能查。
  */
+/** 抽取器版本。写进附件元数据：同一份文档在升级解析器后抽出的结果可能不同。 */
+export const EXTRACTOR_VERSION = 'extract-1';
+
 export const EXTRACT_LIMITS = {
   maxZipEntries: 512,
   maxEntryBytes: 32 * 1024 * 1024,
@@ -415,11 +418,16 @@ export function needsTextExtraction(fileName) {
 }
 
 /**
+ * @param {Buffer} buffer
+ * @param {string} fileName 用来兜底判断类型（内容识别失败时）
+ * @param {{kind?: string}} [options] `kind` 由内容识别给出（docx/xlsx/pptx/pdf）。
+ *   它优先于后缀：一个改名成 `.bin` 的 docx 仍然应该按 docx 解析。
  * @returns {{text: string, kind: string} | null} 抽不出可信文本时返回 null。
  */
-export function extractText(buffer, fileName) {
+export function extractText(buffer, fileName, options = {}) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) return null;
-  const ext = extOf(fileName);
+  const requested = typeof options.kind === 'string' ? options.kind.trim().toLowerCase() : '';
+  const ext = requested ? `.${requested}` : extOf(fileName);
   let text = null;
   let kind = '';
   try {

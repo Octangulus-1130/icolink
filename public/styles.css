@@ -924,6 +924,43 @@ body {
   color: var(--content-3);
   white-space: nowrap;
 }
+/* 可点开的产出行：整行都是入口，但不用颜色单独表达——hover 之外还有键盘焦点。 */
+.artifact.is-openable { cursor: pointer; border-radius: 6px; }
+.artifact.is-openable:hover { background: var(--surface-2); }
+.artifact.is-openable:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+
+/* 产物预览（P-306）：左侧字段名、右侧值。用 grid 而不是 table：
+   窄屏上值要能换行，表格的列宽会把长路径挤成一条竖线。 */
+.artifact-facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0 0 10px;
+}
+.artifact-fact { display: contents; }
+.artifact-fact dt { color: var(--content-3); font-size: 11.5px; white-space: nowrap; }
+.artifact-fact dd { margin: 0; font-size: 12px; color: var(--content-2); overflow-wrap: anywhere; }
+.artifact-fact dd.is-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.artifact-text {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 46vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+  border: 1px solid var(--separator);
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--content);
+}
+.artifact-pager { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.artifact-range { flex: 1; text-align: center; font-size: 11.5px; color: var(--content-3); }
 
 /* 汇总 */
 .synthesis {
@@ -1105,6 +1142,12 @@ body {
 .attach-chip button:hover { background: var(--track); color: var(--content); }
 .attach-chip.is-pending { opacity: 0.72; }
 .attach-chip.is-error { border-color: var(--danger, #d0553f); color: var(--danger, #d0553f); }
+/* 点开预览：整枚 chip 可点，但删除按钮仍是独立的点击目标。 */
+.attach-chip.is-openable { cursor: pointer; }
+.attach-chip.is-openable:hover { border-color: var(--accent, currentColor); }
+.attach-chip.is-openable:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+/* 「未提取 / 超时」这类状态用中性色：它们是事实，不是错误警报。 */
+.attach-chip-note.is-muted { background: var(--track); color: var(--content-3); }
 
 /* 拖着文件停在窗口上方时，把落点高亮出来——不然用户不知道松手会落到哪。 */
 .composer.is-dropping .composer-box {

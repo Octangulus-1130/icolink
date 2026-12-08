@@ -61,6 +61,18 @@ function sendEmpty(res, status) {
   res.end();
 }
 
+/**
+ * 产物层的错误自带 HTTP 语义（403/404/400），但 `ArtifactError` 不是
+ * `HttpError`。不转换的话，一次「文件已不在」会变成 500「服务内部错误」，
+ * 而真正的原因（被删了 / 不在授权范围）被吞掉。
+ */
+function asHttpError(error) {
+  if (error?.name === 'ArtifactError') {
+    return new HttpError(error.status || 400, error.message, error.code || 'artifact_error');
+  }
+  return error;
+}
+
 async function readJsonBody(req) {
   const chunks = [];
   let size = 0;
@@ -669,8 +681,61 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         }
         throw error;
       });
+      // 登记到产物索引（P-304）：附件在响应里只是一段 JSON，刷新页面就没了；
+      // 登记之后它才有可查询的类型、大小、哈希与预览入口。
+      // 登记失败不能让上传变成失败——文件已经落盘，丢的是元数据而不是文件。
+      if (core.artifacts) {
+        try {
+          result.files = await core.artifacts.registerUploads(result.files);
+        } catch (error) {
+          console.warn(`[icolink] 附件元数据没有登记：${error?.message || error}`);
+        }
+      }
       console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir} · ${Date.now() - uploadStartedAt}ms`);
       sendJson(res, 201, result);
+      return;
+    }
+
+    // 产物索引（P-304 / P-306）。三条只读入口：
+    //   GET /api/artifacts?runId=…        列出某次运行（或全部）的产物元数据
+    //   GET /api/artifacts/:id            单条元数据
+    //   GET /api/artifacts/:id/preview    分页读正文
+    if (pathname === '/api/artifacts' && method === 'GET') {
+      const runId = url.searchParams.get('runId') || '';
+      const scope = url.searchParams.get('scope') || '';
+      if (runId && !/^run_[A-Za-z0-9_-]{4,60}$/.test(runId)) {
+        throw new HttpError(400, 'runId 不合法', 'run_id_invalid');
+      }
+      sendJson(res, 200, {
+        artifacts: core.artifacts.list({ runId, scope }),
+        stats: core.artifacts.stats(),
+      });
+      return;
+    }
+
+    const artifactMatch = /^\/api\/artifacts\/(art_[a-f0-9]{16})(\/preview)?$/.exec(pathname);
+    if (artifactMatch && method === 'GET') {
+      const artifactId = artifactMatch[1];
+      if (artifactMatch[2]) {
+        try {
+          // 只传用户真正给了的参数：`get()` 在没有该参数时返回 null，
+          // 而 Number(null) === 0 会被夹成最小页长 200，悄悄改变默认值。
+          const offset = url.searchParams.get('offset');
+          const limit = url.searchParams.get('limit');
+          const page = await core.artifacts.preview(artifactId, {
+            ...(offset == null ? {} : { offset }),
+            // 上限由产物层再夹一次：路由这一层不做「信任客户端」的假设。
+            ...(limit == null ? {} : { limit }),
+          });
+          sendJson(res, 200, page);
+        } catch (error) {
+          throw asHttpError(error);
+        }
+        return;
+      }
+      const artifact = core.artifacts.get(artifactId);
+      if (!artifact) throw new HttpError(404, '找不到这个产物', 'artifact_not_found');
+      sendJson(res, 200, { artifact });
       return;
     }
 
@@ -748,7 +813,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan)?$/.exec(pathname);
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts)?$/.exec(pathname);
     if (runMatch) {
       const runId = runMatch[1];
       const action = runMatch[2] || '';
@@ -834,6 +899,20 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (action === '/resume-plan' && method === 'GET') {
         // 续跑预演：只算不跑。用户先看到「复用几个、重跑几个」再决定。
         sendJson(res, 200, { plan: core.orchestrator.resumePlanOf(runId) });
+        return;
+      }
+
+      if (action === '/artifacts' && method === 'GET') {
+        const run = core.store.get(runId);
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        // 按需登记：运行记录只保存路径，产物的大小/类型/哈希在打开面板时
+        // 才算并写进索引。大小与 mtime 没变过的文件不会重复哈希。
+        // skipped 要一起返回：面板必须能分清「没有产出」与「产出被移走了」。
+        const indexed = await core.artifacts.indexRun(run);
+        sendJson(res, 200, {
+          artifacts: core.artifacts.list({ runId }),
+          skipped: indexed.skipped,
+        });
         return;
       }
 
