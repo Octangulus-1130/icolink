@@ -79,6 +79,21 @@ test('P-301 汇总输出同样完整落盘，且内存有上限', (t) => {
   assert.equal(store.get(runId).synthesis.output.length, MAX_STEP_OUTPUT);
 });
 
+test('P-301 一次性写入的步骤输出也用 2 MB 上限，不再是 40 万字截断', (t) => {
+  const { file, store } = tempStore(t);
+  const { runId, stepId } = makeRun(store);
+
+  // 非流式路径：整段结果通过 updateStep 一次写入。以前这里是 40 万字上限，
+  // 和流式路径的 2 MB 不一致——同一次运行里「有的步骤保得住、有的保不住」。
+  const oneShot = '一'.repeat(1_200_000);
+  store.updateStep(runId, stepId, { output: oneShot });
+  assert.equal(store.get(runId).steps[0].output.length, 1_200_000, '一次性写入不该被截到 40 万字');
+
+  store.persist();
+  const reloaded = new Store(file);
+  assert.equal(reloaded.get(runId).steps[0].output.length, 1_200_000, '落盘同样保留');
+});
+
 test('P-301 落盘上限是导出常量，界面/文档引用同一份', () => {
   assert.equal(typeof MAX_STEP_OUTPUT, 'number');
   assert.equal(MAX_STEP_OUTPUT, 2_000_000);

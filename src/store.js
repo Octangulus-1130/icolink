@@ -913,8 +913,12 @@ export class Store {
       else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
       else step[key] = patch[key];
     }
-    if (typeof step.output === 'string' && step.output.length > 400_000) {
-      step.output = step.output.slice(0, 400_000);
+    // 一次性写入的 output（非流式结果）以前另有一个 40 万字符的上限：
+    // 同样是「输出上限」，却和流式路径（2 MB）不一致，用户看到的是
+    // 「同一次运行里有的步骤保得住、有的保不住」。统一到 MAX_STEP_OUTPUT，
+    // 40 万字符只留作**界面渲染**预算（见 public/app.js 的 MAX_RENDER）。
+    if (typeof step.output === 'string' && step.output.length > MAX_STEP_OUTPUT) {
+      step.output = step.output.slice(0, MAX_STEP_OUTPUT);
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist(runId);
