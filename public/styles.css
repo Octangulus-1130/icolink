@@ -1492,6 +1492,7 @@ body {
 .network-kind.is-remote { color: var(--warn); font-weight: 600; }
 .network-kind.is-external { color: var(--content-2); }
 .network-item .field-note { margin: 0; }
+.network-when { color: var(--content-3); font-size: 11px; }
 
 .sheet-body {
   flex: 1;

@@ -650,6 +650,9 @@ function applyState(data) {
   // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
   // state.bridge 还是 null，转译层没起来也会显示成正常运行。
   state.bridge = data.bridge || state.bridge;
+  // 网络行为台账（P-312）必须在这里也接一次：设置页可能在 refreshState
+  // 之前就打开，漏了这一行，网络清单会是一个空列表——而页面看起来完全正常。
+  state.network = data.network || state.network;
   state.app = data.app || state.app;
   state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
   // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
@@ -3174,6 +3177,16 @@ const NETWORK_KIND_TEXT = {
   remote: { zh: '外发', en: 'Outbound' },
   external: { zh: '由 CLI 发出', en: 'By the CLI' },
 };
+/** 触发时机的人话，与 src/network.js 的 NETWORK_TRIGGERS 一一对应。 */
+const NETWORK_TRIGGER_TEXT = {
+  always: { zh: '启动即存在', en: 'Present from startup' },
+  'relay-enabled': { zh: '请求走转译时', en: 'When the relay is used' },
+  'model-picker': { zh: '打开模型列表时', en: 'When a model list is opened' },
+  'check-update-button': { zh: '点「检查更新」时', en: 'When you check for updates' },
+  'apply-update-button': { zh: '点「更新到 x.y.z」时', en: 'When you apply an update' },
+  'any-task': { zh: '跑任务时（由 CLI 发出）', en: 'Whenever the CLI runs a task' },
+};
+const NETWORK_WHEN_LABEL = { zh: '何时', en: 'When' };
 
 /**
  * 渲染网络行为台账。
@@ -3200,11 +3213,20 @@ function renderNetworkBehavior() {
     target.textContent = entry.target || '';
     head.append(kind, target);
 
+    // 「什么时候发」是这张表的一半信息；只写发到哪，用户还得回 README 找。
+    const triggers = Array.isArray(entry.trigger) ? entry.trigger : [entry.trigger];
+    const when = document.createElement('p');
+    when.className = 'field-note network-when';
+    const whenLabel = NETWORK_WHEN_LABEL[locale] || NETWORK_WHEN_LABEL.zh;
+    when.textContent = `${whenLabel}${locale === 'en' ? ': ' : '：'}${triggers
+      .map((trigger) => NETWORK_TRIGGER_TEXT[trigger]?.[locale] || trigger)
+      .join(' / ')}`;
+
     const note = document.createElement('p');
     note.className = 'field-note';
     note.textContent = entry.note?.[locale] || entry.note?.zh || '';
 
-    item.append(head, note);
+    item.append(head, when, note);
     ui.networkList.append(item);
   }
 }

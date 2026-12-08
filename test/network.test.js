@@ -24,6 +24,7 @@ import {
   NETWORK_TRIGGERS,
   networkEntry,
   remoteEntries,
+  triggerList,
 } from '../src/network.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -59,7 +60,12 @@ test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里�
     ids.add(entry.id);
 
     assert.ok(NETWORK_KINDS.includes(entry.kind), `${entry.id} 的 kind 不在枚举里：${entry.kind}`);
-    assert.ok(NETWORK_TRIGGERS.includes(entry.trigger), `${entry.id} 的 trigger 不在枚举里：${entry.trigger}`);
+    // 一条请求有多个入口时允许写数组（例如「检查更新」和「更新到 x.y.z」都会打 Releases）。
+    const triggers = Array.isArray(entry.trigger) ? entry.trigger : [entry.trigger];
+    assert.ok(triggers.length > 0, `${entry.id} 没有触发时机`);
+    for (const trigger of triggers) {
+      assert.ok(NETWORK_TRIGGERS.includes(trigger), `${entry.id} 的 trigger 不在枚举里：${trigger}`);
+    }
     assert.ok(entry.note?.zh?.length > 10, `${entry.id} 缺中文说明`);
     assert.ok(entry.note?.en?.length > 10, `${entry.id} 缺英文说明`);
 
@@ -108,7 +114,7 @@ test('P-312 README 的「网络行为」章节把每条外发请求说清楚', (
   // 那是假绿，比没有断言更危险。
   const DOC_KEYWORD = {
     'relay-upstream': '协议转译',
-    'model-list': '模型选择器',
+    'model-list': '模型列表',
     'update-check': 'api.github.com',
     'update-download': 'codeload.github.com',
   };
@@ -136,8 +142,40 @@ test('P-312 设置页真的渲染了这份表，而不是只写在文档里', ()
   // 渲染必须读服务端给的这份表，而不是前端另抄一份字符串。
   assert.ok(app.includes('network?.behavior') || app.includes('network.behavior'),
     '界面应当消费 /api/state 里的 network.behavior');
+  // 「什么时候发」也要显示：只写目标地址，用户还得回 README 找触发条件。
+  assert.ok(app.includes('network-when') && app.includes('NETWORK_TRIGGER_TEXT'),
+    '设置页要渲染触发时机，而不是只列目标');
   assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'),
     '/api/state 要把这份表发给界面');
+
+  // 只检查「渲染函数存在」会漏掉真正的问题：首屏 applyState 没接住 network 时，
+  // 设置页第一次打开是一个空列表，而所有字符串断言都是绿的。
+  const applyState = app.slice(app.indexOf('function applyState(data)'),
+    app.indexOf('function applyState(data)') + 4000);
+  assert.ok(applyState.includes('state.network'),
+    'applyState 要在首屏就把 network 接进 state，否则设置页第一次打开是空的');
+});
+
+test('P-312 更新检查要承认「更新到」也会打一次 Releases', () => {
+  const entry = networkEntry('update-check');
+  const triggers = triggerList(entry);
+  assert.ok(triggers.includes('check-update-button'));
+  assert.ok(triggers.includes('apply-update-button'),
+    'apply 会在下载前重新确认最新版，这条不能只写「检查更新」');
+});
+
+test('P-312 README 有隐私一节，并指向数据与网络两处事实', () => {
+  const text = read('README.md');
+  const start = text.indexOf('## 隐私');
+  assert.ok(start >= 0, 'P-312 要求更新隐私说明，README 需要独立的一节');
+  const section = text.slice(start, text.indexOf('\n## ', start + 1) === -1
+    ? undefined
+    : text.indexOf('\n## ', start + 1));
+
+  assert.match(section, /~\/\.icolink/, '要说清数据落在哪');
+  assert.match(section, /网络行为/, '外发清单要指回网络行为一节');
+  assert.match(section, /遥测/, '要明确没有遥测');
+  assert.match(section, /删除/, '要告诉用户怎么删');
 });
 
 test('P-312 台账里那条「CLI 不受控」必须能被单独取到', () => {

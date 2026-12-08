@@ -43,7 +43,7 @@ export const NETWORK_TRIGGERS = [
  * @property {'local'|'remote'|'external'} kind
  * @property {string|null} module 发请求的模块；`external` 为 null（不归我们发）
  * @property {string} target  目标地址（可以是占位描述）
- * @property {string} trigger 见 NETWORK_TRIGGERS
+ * @property {string|string[]} trigger 见 NETWORK_TRIGGERS；同一请求有多个入口时用数组
  * @property {{zh: string, en: string}} note 一句话说明，两种语言都写
  */
 
@@ -67,8 +67,8 @@ export const NETWORK_BEHAVIOR = [
     target: '该 Harness 的接口地址',
     trigger: 'relay-enabled',
     note: {
-      zh: '开了「协议转译」的 Harness：CLI 请求先落到本机转换层，再由 icolink 转发到你填的接口地址。不开转译就没有这条。',
-      en: 'Only for harnesses with protocol relay enabled: the CLI talks to a loopback relay, and icolink forwards to the endpoint you configured.',
+      zh: '请求走了协议转译的 Harness（自动判定或手动强制都算）：CLI 请求先落到本机转换层，再由 icolink 转发到你填的接口地址。没有走转译就没有这条。',
+      en: 'Harnesses whose requests go through the protocol relay (auto-detected or forced): the CLI talks to a loopback relay, and icolink forwards to the endpoint you configured. No relay, no request.',
     },
   },
   {
@@ -78,8 +78,8 @@ export const NETWORK_BEHAVIOR = [
     target: '该 Harness 的接口地址 + /models',
     trigger: 'model-picker',
     note: {
-      zh: '打开模型选择器时向网关要一次清单，会带上该 Harness 的密钥；同一 Harness 的结果缓存 10 分钟。',
-      en: 'When you open the model picker, icolink asks the gateway for its model list, carrying that harness’s key. Results are cached for 10 minutes.',
+      zh: '打开 Harness 的模型列表（或点「重新读取」）时：只有用 HTTP 网关列模型的 Harness 会向网关发一次 GET，带上它的密钥；靠 help/list 子命令列模型的 Harness 只在本机跑一次命令，不发网络请求。结果缓存 10 分钟。',
+      en: 'When you open a harness’s model list (or press “Reload”): only harnesses that list models over an HTTP gateway send a GET with that harness’s key; harnesses that read models from a local help/list command run that command instead and make no network request. Results are cached for 10 minutes.',
     },
   },
   {
@@ -87,10 +87,10 @@ export const NETWORK_BEHAVIOR = [
     kind: 'remote',
     module: 'update.js',
     target: 'api.github.com',
-    trigger: 'check-update-button',
+    trigger: ['check-update-button', 'apply-update-button'],
     note: {
-      zh: '点「检查更新」才发：取 GitHub Releases 的最新几条。不带任何本机信息，30 秒内重复点走缓存。',
-      en: 'Sent only when you press “Check for updates”: reads recent GitHub Releases. No local data is attached; repeated presses within 30s use a cache.',
+      zh: '点「检查更新」时发一次；点「更新到 x.y.z」时会在下载前再确认一次最新版（不信任客户端传来的版本号）。只读 GitHub Releases，不带版本、令牌或机器信息，30 秒内重复点走缓存。',
+      en: 'Sent when you press “Check for updates”; pressing “Update to x.y.z” re-checks the latest release before downloading (the client-supplied version is not trusted). Reads GitHub Releases only, with no version, token, or machine data; repeated presses within 30s use a cache.',
     },
   },
   {
@@ -120,6 +120,13 @@ export const NETWORK_BEHAVIOR = [
 /** 按 id 取一条。找不到返回 null，调用方不必自己写 find。 */
 export function networkEntry(id) {
   return NETWORK_BEHAVIOR.find((entry) => entry.id === id) || null;
+}
+
+/** 统一取触发时机：单值也当数组处理，界面不用自己判断类型。 */
+export function triggerList(entry) {
+  const value = entry?.trigger;
+  if (Array.isArray(value)) return value.filter((item) => NETWORK_TRIGGERS.includes(item));
+  return value ? [value] : [];
 }
 
 /** 会离开这台机器、且由我们自己发出的条目。文档与界面都只需要这一类「要交代的」。 */
