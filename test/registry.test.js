@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  applyPermission, authStatusFor, credentialConflictDetail, inspectHarness, readCredentialRefs, runAsNodeEnv,
+  PRESETS, applyPermission, authStatusFor, credentialConflictDetail, inspectHarness, readCredentialRefs, runAsNodeEnv,
 } from '../src/registry.js';
 
 /** 造一棵假的安装树；relFile 为相对安装根的入口文件路径。 */
@@ -210,4 +210,33 @@ test('dsh 凭据：refs 段只读到自己的键，不会吃进后面的顶层�
   writeFileSync(file, lines.join(String.fromCharCode(10)), 'utf8');
   const refs = readCredentialRefs(file, ['DEEPSEEK_API_KEY']);
   assert.equal(refs.DEEPSEEK_API_KEY, 'sk-a');
+});
+
+
+/*
+ * 契约测试：只要一个 Harness 接受自定义接口地址，就必须说明这个地址
+ * 「怎么进到 CLI」。上一版的 dsh 事故就是只声明了环境变量，而它实际用的
+ * provider 不读那个变量——界面上填了、运行时不生效。
+ */
+test('每个接受自定义接口地址的 Harness 都声明了生效方式', () => {
+  const withUrl = PRESETS.filter((preset) => preset.baseUrlEnv);
+  assert.ok(withUrl.length >= 3, '至少 claude / workbuddy / dsh 三个');
+  for (const preset of withUrl) {
+    assert.ok(
+      ['env', 'provider-overlay'].includes(preset.baseUrlVia),
+      `${preset.id} 缺少 baseUrlVia：新加接口地址时必须说明它是环境变量还是写进 provider`,
+    );
+    if (preset.baseUrlVia === 'provider-overlay') {
+      assert.ok(
+        preset.modelPatch?.providerFrom,
+        `${preset.id} 声明了 provider-overlay，但没有 modelPatch.providerFrom，地址写不进去`,
+      );
+    }
+  }
+});
+
+test('声明了 provider-overlay 的 Harness 必须有地址字段', () => {
+  for (const preset of PRESETS.filter((item) => item.baseUrlVia === 'provider-overlay')) {
+    assert.ok(preset.baseUrlEnv, `${preset.id} 没有 baseUrlEnv，界面不会有地址输入框`);
+  }
 });

@@ -216,6 +216,7 @@ const ui = {
   hdModelRefresh: document.getElementById('hd-model-refresh'),
   hdBaseUrl: document.getElementById('hd-baseurl'),
   hdBaseUrlField: document.getElementById('hd-baseurl-field'),
+  hdBaseUrlNote: document.getElementById('hd-baseurl-note'),
   hdBridge: document.getElementById('hd-bridge'),
   hdBridgeField: document.getElementById('hd-bridge-field'),
   hdBridgeNote: document.getElementById('hd-bridge-note'),
@@ -2932,13 +2933,30 @@ function renderHarnessDetail() {
 
   ui.hdBaseUrl.value = harness.baseUrl || '';
   ui.hdBaseUrlField.hidden = !harness.baseUrlEnv;
+  // 说清这个地址是怎么进到 CLI 里的。用户不需要知道细节，但需要知道
+  // 「填了会不会生效」——上一版就是因为只走环境变量而自建 provider 不读它。
+  if (ui.hdBaseUrlNote) {
+    if (harness.baseUrlVia === 'provider-overlay') {
+      ui.hdBaseUrlNote.textContent = t('会写进它当前使用的 provider；换 provider 也照样生效。');
+    } else if (harness.baseUrlVia === 'env') {
+      ui.hdBaseUrlNote.textContent = t('通过环境变量 {name} 传给 CLI。', { name: harness.baseUrlEnv });
+    } else {
+      ui.hdBaseUrlNote.textContent = '';
+    }
+  }
   // 转译开关只在协议对得上时出现；其余情况连这个框都不用显示。
   ui.hdBridgeField.hidden = !harness.bridgeApplies;
   ui.hdBridge.checked = Boolean(harness.bridge);
   // 只在勾了转译、但转译层没起来的时候说一句；正常状态不必解释。
+  // 转译只在「CLI 发 Anthropic、目标只收 OpenAI」时才有意义。dsh 的地址是
+  // 写进 provider 的，而自建 provider 多半本来就是 OpenAI 形状——这时勾上
+  // 只是多一层。把话说到这里，避免再出现「以为必须勾」。
+  const bridgeHint = harness.baseUrlVia === 'provider-overlay'
+    ? t('自建 provider 若已是 OpenAI 格式，不需要转译；内置 provider 才可能需要。')
+    : '';
   ui.hdBridgeNote.textContent = harness.bridge && state.bridge && state.bridge.running === false
     ? t('转译层没有启动，请求直接发出。')
-    : '';
+    : bridgeHint;
   ui.hdNote.textContent = '';
   ui.hdRemove.hidden = !harness.custom;
   // 自定义 Harness 的配置本身就是原值，没有「覆盖层」可清。

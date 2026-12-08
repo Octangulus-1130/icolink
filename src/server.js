@@ -93,6 +93,7 @@ function publicHarness(harness) {
     // 凭据冲突的一句话说明（多条引用指向不同密钥）。空串表示没有冲突。
     authDetail: harness.authDetail || '',
     authUsesStore: Boolean(harness.authUsesStore),
+    baseUrlVia: harness.baseUrlVia || '',
     version: harness.version,
     enabled: harness.enabled,
     note: harness.note,

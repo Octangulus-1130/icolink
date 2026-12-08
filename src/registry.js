@@ -96,6 +96,9 @@ export const PRESETS = [
     timeoutMs: 600000,
     // Claude Code 官方支持的端点与模型变量，用于接自建网关或兼容实现。
     baseUrlEnv: 'ANTHROPIC_BASE_URL',
+    // 地址怎么生效：env 表示 CLI 自己读这个环境变量；provider-overlay 表示它
+    // 只认配置里的 provider.baseURL，必须由 runner 写进 overlay。
+    baseUrlVia: 'env',
     modelEnv: 'ANTHROPIC_MODEL',
     // 它说的是 Anthropic Messages，网关那面不通时可以改走本机转译（见 bridge.js）。
     wire: 'anthropic',
@@ -269,6 +272,7 @@ export const PRESETS = [
     // icolink 不依赖 Git Bash-only 特性，这里关掉提示，保持输出干净。
     env: { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1', CODEBUDDY_SKIP_GIT_BASH_CHECK: '1' },
     baseUrlEnv: 'CODEBUDDY_BASE_URL',
+    baseUrlVia: 'env',
     modelEnv: 'CODEBUDDY_MODEL',
     // 可选模型清单只存在于 `--model` 的 help 文本里，形如
     //   --model <model> ... Currently supported: (fast-model, balanced-model, ...)
@@ -325,7 +329,13 @@ export const PRESETS = [
     // dsh-llm-deepseek 的 BASE_URL_ENV 常量就是这个名字（已在其 lib/index.js 核对）。
     // 换掉它，模型请求才会打到自建/校园网关而不是 api.deepseek.com。
     baseUrlEnv: 'DEEPSEEK_BASE_URL',
-    // 没有配接口地址时按官方端点探测模型清单。
+    // 内置 provider 认这个环境变量；自建 provider 只认自己的 baseURL，
+    // 所以地址由 runner 写进 overlay（providerOverlay）。两件事都要做：
+    // env 照顾内置 provider，overlay 照顾自建 provider。
+    baseUrlVia: 'provider-overlay',
+    // 模型清单走 OpenAI 形状的 /models，所以探测用这个根地址。
+    // 真正跑内置 provider 时它说的是 Anthropic Messages，官方地址是
+    // https://api.deepseek.com/anthropic（见 README「接口地址与协议转译」）。
     defaultBaseUrl: 'https://api.deepseek.com',
     // dsh 既没有模型环境变量，也没有 `--model` 参数：模型写在它自己的 profile
     // 配置里（agent-default-model 的 provider/model），只能靠 `--patch` 把一个

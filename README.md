@@ -372,6 +372,27 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 表现就是「清单为空 + 一跑就 MODULE_NOT_FOUND + 侧栏看起来仍是已安装」。
 `registry.js` 的 `materialize()` 现在同时试平铺与版本化两种布局，并按版本号取最大的那个。
 
+## 接口地址与协议转译
+
+自定义接口地址不是「填了就算数」：它必须进到真正发请求的那一层。每个接受地址的 Harness 都在预设里声明了 `baseUrlVia`，并有契约测试守住：
+
+| Harness | 地址怎么生效 | 说明 |
+| --- | --- | --- |
+| Claude Code | `env` | 通过 `ANTHROPIC_BASE_URL` |
+| WorkBuddy | `env` | 通过 `CODEBUDDY_BASE_URL` |
+| DeepSeek Harness | `provider-overlay` | 写进它所选 provider 的 `baseURL`（同时保留环境变量给内置 provider） |
+
+**要不要勾「协议转译」，看协议对不对得上，不看是不是官方：**
+
+| CLI 说话 | 目标端点 | 需要转译 |
+| --- | --- | --- |
+| Anthropic | 官方 `https://api.deepseek.com/anthropic` | 否 |
+| Anthropic | 官方 `https://api.deepseek.com/v1`（OpenAI 形状） | 是 |
+| Anthropic | 自建 OpenAI-only 网关（如学校 `.../v1`） | 是 |
+| OpenAI（dsh 的自建 provider，`api: openai-completions`） | OpenAI 网关 | 否 |
+
+所以「官方 API 必须开转译」是不对的：dsh 内置 provider 走 Anthropic Messages，官方 Anthropic 端点直接可用；只有把地址填成 OpenAI 端点时才需要转译。用自建 provider 时，它本身就发 OpenAI 请求，更不需要转译。
+
 ## 附件
 
 两个入口，走同一条上传链路：`附件` 按钮、直接把文件/文件夹拖进窗口。
