@@ -2205,3 +2205,67 @@ test('C02/P-303 分支：显式指定与父运行相同的目录会被拒绝', a
   );
   assert.equal(store.list().length, before, '被拒绝的分支不能留下运行记录');
 });
+
+test('A-404 条件分支：不成立的一侧级联跳过，运行仍算完成', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  const prompts = [];
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness, prompt }) => {
+      prompts.push(prompt);
+      if (prompt.includes('判断')) return { ...okStep(harness), output: '结论：FAIL' };
+      return { ...okStep(harness), output: '做完了' };
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '条件分支测试',
+    harnessIds: ['a'],
+    cwd: roots[0],
+    graph: {
+      tasks: [
+        { id: 't1', title: '判断', description: '判断一下', assignedHarness: 'a' },
+        {
+          id: 't2',
+          title: '通过分支',
+          description: '通过时执行',
+          assignedHarness: 'a',
+          dependencies: ['t1'],
+          when: { ref: 't1', op: 'contains', value: 'PASS' },
+        },
+        {
+          id: 't3',
+          title: '失败分支',
+          description: '不通过时执行',
+          assignedHarness: 'a',
+          dependencies: ['t1'],
+          when: { ref: 't1', op: 'contains', value: 'PASS', negate: true },
+        },
+        {
+          id: 't4',
+          title: '后续',
+          description: '失败分支的下一步',
+          assignedHarness: 'a',
+          dependencies: ['t3'],
+        },
+      ],
+    },
+  });
+
+  const done = await waitRun(store, started.id);
+  const tasks = new Map((done.graph?.tasks || []).map((task) => [task.id, task]));
+  assert.equal(tasks.get('t1').status, 'COMPLETED');
+  // t1 输出 FAIL：走「不成立」的 t3，t2（成立侧）跳过。
+  assert.equal(tasks.get('t2').skipped, true, '条件不成立的一侧要跳过');
+  assert.equal(tasks.get('t3').skipped, false);
+  assert.equal(tasks.get('t3').status, 'COMPLETED');
+  assert.equal(tasks.get('t4').status, 'COMPLETED', 't3 正常完成，下游照跑');
+  assert.equal(tasks.get('t4').skipped, false);
+  assert.equal(prompts.length, 3, '只该执行 t1 / t3 / t4 三个任务');
+  assert.equal(done.state, 'COMPLETED', '有分支被跳过不等于失败');
+});
