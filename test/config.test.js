@@ -549,13 +549,13 @@ test('转译自动判定：两边都是 OpenAI → 默认关闭', (t) => {
   assert.equal(plan.on, false);
 });
 
-test('转译自动判定：方向相反（OpenAI provider + Anthropic 端点）不硬开', (t) => {
+test('转译自动判定：反方向（OpenAI provider + Anthropic 端点）也自动开启', (t) => {
   const { dir, file } = dshProfile('openai-completions');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const harness = { ...dshHarness(file), baseUrl: 'https://api.deepseek.com/anthropic' };
   const plan = bridgePlan(harness, {});
-  assert.equal(plan.reason, 'reverse');
-  assert.equal(plan.on, false, '转译层只做 Anthropic → OpenAI，硬开会失败');
+  assert.equal(plan.reason, 'mismatch_reverse');
+  assert.equal(plan.on, true, '反向转译已支持');
 });
 
 test('转译自动判定：手动关闭/开启可以覆盖自动结果', (t) => {

@@ -480,7 +480,7 @@ export function providerOverlay(spec, provider, baseUrl) {
  */
 function modelPatchPath(harness, model) {
   const spec = harness.modelPatch;
-  if (!spec || !model) return '';
+  if (!spec) return '';
   // 文件名来自预设，这里再挡一次路径分隔符：拼进 --patch 的东西必须是一个
   // 我们自己生成的固定名字，不能有任何来自外部的成分。
   const file = String(spec.file || '');
@@ -488,7 +488,7 @@ function modelPatchPath(harness, model) {
   const template = typeof spec.yaml === 'string' ? spec.yaml : '';
   if (!template.includes('{model}')) return '';
 
-  const provider = dshProviderFrom(spec, model);
+  const provider = dshProviderFrom(spec, model || '');
   if (template.includes('{provider}') && !provider) return '';
 
   const dir = path.join(HOME_DATA_DIR, 'patches');
@@ -496,11 +496,17 @@ function modelPatchPath(harness, model) {
   // 用户填了接口地址时，必须把地址写到**选中的 provider** 上：dsh 的每个
   // provider 自带 baseURL，光改环境变量（DEEPSEEK_BASE_URL）只对内置的
   // deepseek provider 有效，自建 provider（如 westlake）根本不读它。
-  const providerBlock = providerOverlay(spec, provider, harness.baseUrl);
-  const content = [
-    providerBlock,
-    template.replace(/\{provider\}/g, provider).replace(/\{model\}/g, model),
-  ].filter(Boolean).join(String.fromCharCode(10));
+  // 开了转译时，provider 的地址要写成转译层端点（baseUrlForCli），
+  // 上游地址由转译层自己去转发；否则这里写的上游会把转译层绕过去。
+  const endpoint = harness.baseUrlForCli || harness.baseUrl;
+  const providerBlock = providerOverlay(spec, provider, endpoint);
+  // 没选模型时也要写 provider 块：转译端点必须落进 provider 的 baseURL，
+  // 否则「界面显示自动转译已开」而实际请求绕过转译层。
+  const modelBlock = model
+    ? template.replace(/\{provider\}/g, provider).replace(/\{model\}/g, model)
+    : '';
+  const content = [providerBlock, modelBlock].filter(Boolean).join(String.fromCharCode(10));
+  if (!content) return '';
   try {
     mkdirSync(dir, { recursive: true });
     let current = '';

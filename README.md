@@ -391,10 +391,11 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 | 内置 `deepseek-official` | Anthropic Messages | 学校 `.../v1`（OpenAI-only） | 是 |
 | 自建 `westlake` | OpenAI（`api: openai-completions`） | 学校 `.../v1` | **否** |
 | 自建任意 provider | OpenAI | 任意 OpenAI 网关 | 否 |
+| 自建任意 provider | OpenAI | Anthropic 端点（`/anthropic`） | 是（**反向转译**） |
 
 Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 Anthropic，所以官方不需要转译；只有把它们指向「只收 OpenAI」的网关时才需要。
 
-**转译是自动的**：默认按「provider 协议 vs 端点协议」判断，不匹配（且方向是 Anthropic → OpenAI）就自动开启，匹配就关闭。界面上还有「强制开启 / 强制关闭」两档，用于 URL 判断不出来时的人工覆盖；判断不出来时默认保持关闭，并说明原因。
+**转译是自动的**：默认按「provider 协议 vs 端点协议」判断，不匹配就自动开启（两个方向都支持：Anthropic → OpenAI，以及 OpenAI → Anthropic），匹配就关闭。界面上还有「强制开启 / 强制关闭」两档，用于 URL 判断不出来时的人工覆盖；判断不出来时默认保持关闭，并说明原因。
 
 旧配置里打开过的转译开关会在启动时迁移成「自动」，所以升级后不会继续带着一个多余的转换层；显式关闭过的保持关闭。
 

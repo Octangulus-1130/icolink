@@ -29,7 +29,7 @@ const EN = {
   '已强制关闭。': 'Forced off.',
   '自动开启：provider 发 Anthropic，端点只收 OpenAI。': 'Auto on: the provider speaks Anthropic, the endpoint only accepts OpenAI.',
   '自动关闭：两边协议一致。': 'Auto off: both sides use the same protocol.',
-  '协议不匹配，但方向相反（provider 发 OpenAI、端点只收 Anthropic），转译层做不到，建议换 provider。': 'Protocols differ in the other direction (the provider speaks OpenAI, the endpoint only accepts Anthropic); translation cannot help here.',
+  '自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。': 'Auto on: the provider speaks OpenAI while the endpoint only accepts Anthropic (reverse translation).',
   '判断不出端点协议，默认关闭；确有必要再手动开启。': 'The endpoint protocol is unclear, so it stays off; turn it on manually only if you are sure.',
   '先填接口地址，才能判断要不要转译。': 'Fill in an endpoint first; only then can the protocol be compared.',
   '当前 provider 是 OpenAI 格式，通常不需要转译；切回内置 provider 才可能需要。': 'The selected provider already speaks OpenAI, so translation is usually unnecessary; it may matter if you switch back to the built-in provider.',

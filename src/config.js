@@ -435,7 +435,11 @@ export function decideBridge(harness) {
   if (providerApi === 'anthropic-messages' && endpointApi === 'openai-completions') {
     return { ...base, auto: true, reason: 'mismatch' };
   }
-  return { ...base, auto: false, reason: 'reverse' };
+  if (providerApi === 'openai-completions' && endpointApi === 'anthropic-messages') {
+    // 反方向现在也支持：转译层把 OpenAI 请求翻成 Anthropic Messages。
+    return { ...base, auto: true, reason: 'mismatch_reverse' };
+  }
+  return { ...base, auto: false, reason: 'unknown' };
 }
 
 /** 手动模式：auto 是默认，on/off 覆盖自动判断；旧字段 bridge 仍兼容。 */

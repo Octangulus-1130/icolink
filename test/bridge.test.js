@@ -9,7 +9,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 
-import { createBridge, toOpenAIRequest } from '../src/bridge.js';
+import {
+  createBridge, toAnthropicRequest, toOpenAIRequest, toOpenAIResponse,
+} from '../src/bridge.js';
 
 /** 起一个假上游，返回它的 /v1 前缀和收到的请求记录。 */
 async function fakeUpstream(handler) {
@@ -376,4 +378,234 @@ test('没起来时端点为空，调用方据此回落到直连', async () => {
   assert.equal(bridge.running, true);
   await bridge.close();
   assert.equal(bridge.baseUrlFor('dsh'), '');
+});
+
+
+/* ── 反向：OpenAI → Anthropic ─────────────────────────── */
+
+const NL = String.fromCharCode(10);
+const sseEvent = (name, data) => `event: ${name}${NL}data: ${JSON.stringify(data)}${NL}${NL}`;
+
+async function postChat(url, body, headers = {}) {
+  const response = await fetch(`${url}/v1/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  const chunks = text
+    .split(NL)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter((line) => line && line !== '[DONE]')
+    .map((line) => JSON.parse(line));
+  let json = null;
+  try { json = JSON.parse(text); } catch { json = null; }
+  return { status: response.status, chunks, json, text };
+}
+
+test('反向请求：system、tools、tool 结果都翻成 Anthropic 的形状', () => {
+  const payload = toAnthropicRequest({
+    model: 'claude-x',
+    max_tokens: 128,
+    messages: [
+      { role: 'system', content: '你是助手' },
+      { role: 'user', content: [{ type: 'text', text: '查一下' }] },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } }],
+      },
+      { role: 'tool', tool_call_id: 'call_1', content: '结果' },
+    ],
+    tools: [{ type: 'function', function: { name: 'search', parameters: { type: 'object' } } }],
+    tool_choice: 'required',
+  });
+  assert.equal(payload.system, '你是助手');
+  assert.equal(payload.messages[0].role, 'user');
+  assert.equal(payload.messages[1].content[0].type, 'tool_use');
+  assert.deepEqual(payload.messages[1].content[0].input, { q: 'x' });
+  assert.equal(payload.messages[2].content[0].type, 'tool_result');
+  assert.equal(payload.messages[2].content[0].tool_use_id, 'call_1');
+  assert.equal(payload.tools[0].name, 'search');
+  assert.deepEqual(payload.tool_choice, { type: 'any' });
+});
+
+test('反向响应：Anthropic 的 tool_use 变回 tool_calls', () => {
+  const data = {
+    content: [{ type: 'text', text: '我来查' }, { type: 'tool_use', id: 'toolu_1', name: 'search', input: { q: 'x' } }],
+    stop_reason: 'tool_use',
+    usage: { input_tokens: 10, output_tokens: 5 },
+  };
+  const out = toOpenAIResponse(data, 'claude-x');
+  assert.equal(out.choices[0].message.content, '我来查');
+  assert.equal(out.choices[0].message.tool_calls[0].function.name, 'search');
+  assert.equal(out.choices[0].finish_reason, 'tool_calls');
+  assert.equal(out.usage.total_tokens, 15);
+});
+
+test('反向流：Anthropic 事件序列变成 OpenAI chunk，密钥换成 x-api-key', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    res.write(sseEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好' } }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.write(sseEvent('message_delta', {
+      type: 'message_delta',
+      delta: { stop_reason: 'end_turn' },
+      usage: { input_tokens: 3, output_tokens: 2 },
+    }));
+    res.write(sseEvent('message_stop', { type: 'message_stop' }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+  const url = bridge.baseUrlFor('dsh');
+
+  const result = await postChat(url, {
+    model: 'claude-x',
+    stream: true,
+    messages: [{ role: 'user', content: '打招呼' }],
+  }, { authorization: 'Bearer sk-test' });
+
+  assert.equal(upstream.seen[0].url, '/v1/messages', '反向要走 Anthropic 的 /messages');
+  assert.equal(upstream.seen[0].headers['x-api-key'], 'sk-test');
+  assert.equal(upstream.seen[0].headers.authorization, undefined, '不要同时带 Bearer');
+  assert.equal(result.chunks[0].choices[0].delta.role, 'assistant');
+  const text = result.chunks.map((chunk) => chunk.choices[0].delta.content || '').join('');
+  assert.equal(text, '你好');
+  const last = result.chunks.at(-1);
+  assert.equal(last.choices[0].finish_reason, 'stop');
+});
+
+test('反向非流：上游回完整 Anthropic JSON 时给完整 OpenAI completion', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      content: [{ type: 'text', text: '完成' }],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 4, output_tokens: 2 },
+    }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    stream: false,
+    messages: [{ role: 'user', content: '做点事' }],
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.choices[0].message.content, '完成');
+  assert.equal(result.json.object, 'chat.completion');
+});
+
+
+test('反向：客户端要 JSON、上游却给流时，攒成完整 completion', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    res.write(sseEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '攒起来' } }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.write(sseEvent('message_delta', {
+      type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 1, output_tokens: 3 },
+    }));
+    res.write(sseEvent('message_stop', { type: 'message_stop' }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: false, messages: [{ role: 'user', content: '说点什么' }],
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.json.choices[0].message.content, '攒起来');
+  assert.equal(result.json.choices[0].finish_reason, 'stop');
+});
+
+
+test('反向：基址写到 /anthropic 时补成 /anthropic/v1/messages', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: false, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(upstream.seen[0].url, '/v1/messages', '测试桩基址已带 /v1，不应重复');
+});
+
+test('反向流：input_tokens 从 message_start 读，而不是恒为 0', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', {
+      type: 'message_start',
+      message: { id: 'm1', usage: { input_tokens: 7, output_tokens: 0 } },
+    }));
+    res.write(sseEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    res.write(sseEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '好' } }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.write(sseEvent('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } }));
+    res.write(sseEvent('message_stop', { type: 'message_stop' }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.chunks.at(-1).usage.prompt_tokens, 7);
+  assert.equal(result.chunks.at(-1).usage.completion_tokens, 2);
+});
+
+test('反向流：裸 {"error"} 不会被吞成空回答', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ error: { message: 'quota exceeded' } })}${NL}${NL}`);
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  const errorChunk = result.chunks.find((chunk) => chunk.error);
+  assert.ok(errorChunk, '错误必须作为 error 帧发出来');
+  assert.match(errorChunk.error.message, /quota/);
+});
+
+test('反向：空流不会被伪装成一次成功回答', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.ok(result.chunks.some((chunk) => chunk.error), '空流要报错');
 });

@@ -1,4 +1,9 @@
-/* Anthropic Messages → OpenAI Chat Completions 的本机转换层。
+/* Anthropic Messages ⇄ OpenAI Chat Completions 的本机转换层（双向）。
+ *
+ * 方向由路径决定：
+ * - /messages           → 上游 OpenAI   （Anthropic 形状的 CLI）
+ * - /chat/completions   → 上游 Anthropic（OpenAI 形状的 provider）
+ * 两个方向共用同一个监听、同一个一次性令牌，按 Harness id 找各自的上游。
  *
  * 为什么需要它：DeepSeek Harness 只会说 Anthropic Messages，而西湖网关的
  * Anthropic 面只给 Qwen_claude 出正文，deepseek-flash 这类模型只回思考块
@@ -93,8 +98,14 @@ export function toOpenAIRequest(body) {
     // 跟着调用方要的形状走：它要 JSON 就去要 JSON，别拿一份流回去让上层解析失败。
     stream: body.stream !== false,
   };
-  if (Number.isFinite(Number(body.temperature))) payload.temperature = Number(body.temperature);
-  if (Number.isFinite(Number(body.top_p))) payload.top_p = Number(body.top_p);
+  // null / '' 经 Number() 会变成 0，等于把模型静默改成确定性输出；Anthropic 的
+  // temperature 上限是 1，OpenAI 允许到 2，超了会被上游 400。
+  if (body.temperature != null && Number.isFinite(Number(body.temperature))) {
+    payload.temperature = Math.max(0, Math.min(1, Number(body.temperature)));
+  }
+  if (body.top_p != null && Number.isFinite(Number(body.top_p))) {
+    payload.top_p = Math.max(0.01, Math.min(1, Number(body.top_p)));
+  }
   if (Array.isArray(body.stop_sequences) && body.stop_sequences.length) {
     payload.stop = body.stop_sequences.slice(0, 4);
   }
@@ -134,6 +145,188 @@ function anthropicError(type, message) {
 /** 上游可能写成 .../v1 或 .../v1/，统一去掉尾巴再拼 /chat/completions。 */
 function chatCompletionsUrl(base) {
   return `${String(base).replace(/\/+$/, '')}/chat/completions`;
+}
+
+/**
+ * Anthropic 的 Messages 路径。
+ *
+ * 标准写法是 `{基址}/v1/messages`：官方基址 `https://api.anthropic.com`、
+ * dsh 的 `https://api.deepseek.com/anthropic` 都属于这种。只有基址已经写到
+ * `/v1`（或直接给了 `/messages`）时才不重复补，否则会拼成 `/anthropic/messages`
+ * ——上游 404，而错误信息看起来像「地址填错了」，很难查。
+ */
+function messagesUrl(base) {
+  const root = trimSlash(base);
+  if (root.endsWith('/messages')) return root;
+  if (root.endsWith('/v1')) return `${root}/messages`;
+  return `${root}/v1/messages`;
+}
+
+/* ── 反向：OpenAI 形状 ⇄ Anthropic 形状 ───────────────── */
+
+function openAIError(message) {
+  return JSON.stringify({ error: { message: String(message || '转译失败'), type: 'api_error' } });
+}
+
+/** 去掉地址末尾的斜杠；不用正则，避免路径里出现反斜杠时的转义歧义。 */
+function trimSlash(value) {
+  let text = String(value || '').trim();
+  while (text.endsWith('/')) text = text.slice(0, -1);
+  return text;
+}
+
+function finishReasonOf(stopReason) {
+  if (stopReason === 'max_tokens') return 'length';
+  if (stopReason === 'tool_use') return 'tool_calls';
+  if (stopReason === 'refusal') return 'content_filter';
+  return 'stop';
+}
+
+/** OpenAI 的 content 既可能是字符串，也可能是 [{type:'text'}]。 */
+function textOfOpenAI(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts = [];
+  for (const part of content) {
+    if (typeof part === 'string') parts.push(part);
+    else if ((part?.type === 'text' || part?.type === 'input_text') && typeof part.text === 'string') {
+      parts.push(part.text);
+    }
+  }
+  return parts.join('\n');
+}
+
+function imageBlockOf(part) {
+  const url = String(part?.image_url?.url || part?.image_url || '');
+  const marker = ';base64,';
+  const at = url.indexOf(marker);
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    // Anthropic 支持直接给 URL；丢掉会让「只发图片」的消息变成空消息。
+    return { type: 'image', source: { type: 'url', url } };
+  }
+  if (!url.startsWith('data:') || at < 0) return null;
+  const media = url.slice(5, url.indexOf(';'));
+  return {
+    type: 'image',
+    source: { type: 'base64', media_type: media || 'image/png', data: url.slice(at + marker.length) },
+  };
+}
+
+function blocksOfOpenAI(content) {
+  if (typeof content === 'string') return content ? [{ type: 'text', text: content }] : [];
+  const blocks = [];
+  for (const part of Array.isArray(content) ? content : []) {
+    if (typeof part === 'string') {
+      if (part) blocks.push({ type: 'text', text: part });
+      continue;
+    }
+    if ((part?.type === 'text' || part?.type === 'input_text') && typeof part.text === 'string' && part.text) {
+      blocks.push({ type: 'text', text: part.text });
+    } else if (part?.type === 'image_url') {
+      const image = imageBlockOf(part);
+      if (image) blocks.push(image);
+    }
+  }
+  return blocks;
+}
+
+export function toAnthropicRequest(body) {
+  const systemParts = [];
+  const messages = [];
+  let pendingToolResults = [];
+
+  // Anthropic 要求同一轮的多个 tool_result 放在一条 user 消息里；连续 push
+  // 多条 user 会被上游判成角色不交替。
+  const flushToolResults = () => {
+    if (!pendingToolResults.length) return;
+    messages.push({ role: 'user', content: pendingToolResults });
+    pendingToolResults = [];
+  };
+
+  for (const message of body.messages || []) {
+    if (!message) continue;
+    if (message.role === 'system' || message.role === 'developer') {
+      const text = textOfOpenAI(message.content);
+      if (text) systemParts.push(text);
+      continue;
+    }
+    if (message.role === 'tool' || message.role === 'function') {
+      pendingToolResults.push({
+        type: 'tool_result',
+        tool_use_id: message.tool_call_id || '',
+        content: textOfOpenAI(message.content) || String(message.content ?? ''),
+      });
+      continue;
+    }
+    flushToolResults();
+    if (message.role === 'assistant') {
+      const blocks = blocksOfOpenAI(message.content);
+      for (const call of message.tool_calls || []) {
+        let input = {};
+        try { input = JSON.parse(call.function?.arguments || '{}'); } catch { input = {}; }
+        blocks.push({ type: 'tool_use', id: call.id, name: call.function?.name || '', input });
+      }
+      if (blocks.length) messages.push({ role: 'assistant', content: blocks });
+      continue;
+    }
+    const blocks = blocksOfOpenAI(message.content);
+    if (blocks.length) messages.push({ role: 'user', content: blocks });
+  }
+  flushToolResults();
+
+  const payload = {
+    model: body.model,
+    max_tokens: Math.min(Number(body.max_tokens) || 4096, MAX_OUTPUT_TOKENS),
+    messages,
+    stream: body.stream === true,
+  };
+  if (systemParts.length) payload.system = systemParts.join('\n\n');
+  if (Number.isFinite(Number(body.temperature))) payload.temperature = Number(body.temperature);
+  if (Number.isFinite(Number(body.top_p))) payload.top_p = Number(body.top_p);
+  if (Array.isArray(body.stop) && body.stop.length) payload.stop_sequences = body.stop.slice(0, 4);
+  if (Array.isArray(body.tools) && body.tools.length) {
+    payload.tools = body.tools
+      .filter((tool) => tool?.function?.name)
+      .map((tool) => ({
+        name: tool.function.name,
+        ...(tool.function.description ? { description: tool.function.description } : {}),
+        input_schema: tool.function.parameters || { type: 'object', properties: {} },
+      }));
+    const pick = body.tool_choice;
+    if (pick === 'required') payload.tool_choice = { type: 'any' };
+    else if (pick === 'none') payload.tool_choice = { type: 'none' };
+    else if (pick && typeof pick === 'object' && pick.function?.name) {
+      payload.tool_choice = { type: 'tool', name: pick.function.name };
+    }
+  }
+  return payload;
+}
+
+export function toOpenAIResponse(data, model) {
+  const texts = [];
+  const toolCalls = [];
+  for (const block of data?.content || []) {
+    if (block?.type === 'text' && block.text) texts.push(block.text);
+    else if (block?.type === 'tool_use') {
+      toolCalls.push({
+        id: block.id,
+        type: 'function',
+        function: { name: block.name, arguments: JSON.stringify(block.input || {}) },
+      });
+    }
+  }
+  const message = { role: 'assistant', content: texts.join('') || (toolCalls.length ? null : '') };
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  const input = Number(data?.usage?.input_tokens) || 0;
+  const output = Number(data?.usage?.output_tokens) || 0;
+  return {
+    id: `chatcmpl_${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: model || data?.model || '',
+    choices: [{ index: 0, message, finish_reason: finishReasonOf(data?.stop_reason) }],
+    usage: { prompt_tokens: input, completion_tokens: output, total_tokens: input + output },
+  };
 }
 
 /**
@@ -495,6 +688,353 @@ export function createBridge({ getUpstream }) {
     finish();
   };
 
+  /**
+   * 反方向：OpenAI Chat Completions → Anthropic Messages。
+   *
+   * 用于「provider 说 OpenAI、端点只收 Anthropic」的组合。与正向共用同一个
+   * 监听与令牌，按路径区分：正向是 /messages，反向是 /chat/completions。
+   */
+  const handleChatCompletions = async (req, res, harnessId) => {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (declared > MAX_BODY) {
+      res.writeHead(413, { 'content-type': 'application/json' });
+      res.end(openAIError('请求体过大'));
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        res.writeHead(413, { 'content-type': 'application/json' });
+        res.end(openAIError('请求体过大'));
+        return;
+      }
+      chunks.push(chunk);
+    }
+
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    } catch {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(openAIError('请求体不是合法 JSON'));
+      return;
+    }
+
+    const upstream = String(getUpstream(harnessId) || '');
+    if (!upstream) {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(openAIError('没有配置上游接口地址'));
+      return;
+    }
+
+    // OpenAI 客户端用 Authorization: Bearer；Anthropic 上游要 x-api-key。
+    // 只做头部换名，密钥不落地。
+    const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+      || String(req.headers['x-api-key'] || '');
+    const root = trimSlash(upstream);
+    const clientGone = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) clientGone.abort();
+    });
+
+    const upstreamAbort = new AbortController();
+    let idleTimer = null;
+    let maxTimer = null;
+    const armIdle = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => upstreamAbort.abort(new Error('upstream_idle')), UPSTREAM_IDLE_TIMEOUT_MS);
+      if (typeof idleTimer.unref === 'function') idleTimer.unref();
+    };
+    const clearTimers = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      idleTimer = null;
+      maxTimer = null;
+    };
+    armIdle();
+    maxTimer = setTimeout(() => upstreamAbort.abort(new Error('upstream_max')), UPSTREAM_MAX_MS);
+    if (typeof maxTimer.unref === 'function') maxTimer.unref();
+
+    const forwarded = toAnthropicRequest(body);
+    if (!forwarded.messages.length) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(openAIError('请求里没有可转发的消息（messages 为空，或只包含无法转换的内容）'));
+      return;
+    }
+
+    let response;
+    try {
+      response = await fetch(messagesUrl(upstream), {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(key ? { 'x-api-key': key } : {}),
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify(forwarded),
+        redirect: 'error',
+        signal: AbortSignal.any([upstreamAbort.signal, clientGone.signal]),
+      });
+    } catch (error) {
+      clearTimers();
+      const message = upstreamAbort.signal.aborted
+        ? (String(upstreamAbort.signal.reason?.message || '') === 'upstream_max'
+          ? '上游请求超过 2 小时总上限'
+          : '上游长时间没有响应（5 分钟无数据）')
+        : `上游请求失败：${error?.message || error}`;
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(openAIError(clientGone.signal.aborted ? '客户端已断开' : message));
+      return;
+    }
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      clearTimers();
+      res.writeHead(response.status, { 'content-type': 'application/json' });
+      const hint = response.status === 404
+        ? '（上游没有这个路径：Anthropic 面是 {接口地址}/messages，检查地址是不是少了 /v1 或 /anthropic）'
+        : '';
+      res.end(openAIError((text.slice(0, 800) || `上游返回 ${response.status}`) + hint));
+      return;
+    }
+
+    const wantsStream = body.stream === true;
+    if (wantsStream) {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream',
+        'cache-control': 'no-cache',
+        connection: 'keep-alive',
+      });
+    }
+
+    const id = `chatcmpl_${Date.now()}`;
+    const created = Math.floor(Date.now() / 1000);
+    const emit = (delta, finishReason = null, usage = null) => {
+      if (!wantsStream) return;
+      const chunk = {
+        id,
+        object: 'chat.completion.chunk',
+        created,
+        model: body.model || '',
+        choices: [{ index: 0, delta, finish_reason: finishReason }],
+      };
+      if (usage) chunk.usage = usage;
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+    };
+    // OpenAI 的流第一条要先给 role，客户端据此建好消息对象。
+    if (wantsStream) emit({ role: 'assistant' });
+
+    // 上游回完整 JSON（不认 stream 的网关）：要么整包回，要么拆成一条流。
+    if (!/text\/event-stream/i.test(response.headers.get('content-type') || '')) {
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        clearTimers();
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(openAIError('上游返回的不是合法 JSON'));
+        return;
+      }
+      clearTimers();
+      if (data?.error || data?.type === 'error') {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(openAIError(data.error?.message || data.message || '上游返回错误'));
+        return;
+      }
+      const full = toOpenAIResponse(data, body.model);
+      if (!wantsStream) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(full));
+        return;
+      }
+      const message = full.choices[0].message;
+      emit({ content: message.content });
+      (message.tool_calls || []).forEach((call, index) => {
+        emit({ tool_calls: [{ index, id: call.id, type: 'function', function: call.function }] });
+      });
+      emit({}, full.choices[0].finish_reason, full.usage);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let textOpen = false;
+    let blockIndex = 0;
+    const toolSlots = new Map();
+    // 非流客户端遇到流式上游时要攒回一个完整 message；流客户端只透传。
+    const collected = new Map();
+    let toolIndex = -1;
+    let stopReason = 'end_turn';
+    let usage = null;
+
+    const collectedMessage = () => {
+      const content = [...collected.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([, block]) => {
+          if (block.type === 'tool_use') {
+            let input = {};
+            try { input = JSON.parse(block.args || '{}'); } catch { input = {}; }
+            return { type: 'tool_use', id: block.id, name: block.name, input };
+          }
+          return { type: 'text', text: block.text || '' };
+        });
+      return { content, stop_reason: stopReason, usage: { input_tokens: usage?.prompt_tokens || 0, output_tokens: usage?.completion_tokens || 0 } };
+    };
+
+    try {
+      for await (const chunk of response.body) {
+        armIdle();
+        buffer += decoder.decode(chunk, { stream: true });
+        let newline;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          let event;
+          try { event = JSON.parse(payload); } catch { continue; }
+
+          if (event.type === 'error' || event.error) {
+            clearTimers();
+            if (wantsStream) {
+              res.write(`data: ${openAIError(event.error?.message || '上游返回错误')}\n\n`);
+              res.end();
+            } else {
+              res.writeHead(502, { 'content-type': 'application/json' });
+              res.end(openAIError(event.error?.message || '上游返回错误'));
+            }
+            return;
+          }
+          if (event.type === 'message_start') {
+            const used = event.message?.usage || event.usage;
+            if (used) {
+              const input = Number(used.input_tokens) || 0;
+              const output = Number(used.output_tokens) || 0;
+              usage = { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+            }
+            continue;
+          }
+          if (event.type === 'content_block_stop') {
+            const index = Number(event.index) || 0;
+            const slot = toolSlots.get(index);
+            const kept = collected.get(index);
+            // 无参数工具不会发 input_json_delta：这里必须补一个 "{}"，
+            // 否则客户端拿到 arguments: ""，JSON.parse 直接抛。
+            if (slot && !slot.args) {
+              slot.args = '{}';
+              if (kept) kept.args = '{}';
+              emit({ tool_calls: [{ index: slot.index, function: { arguments: '{}' } }] });
+            }
+            continue;
+          }
+          if (event.type === 'content_block_start') {
+            const block = event.content_block || {};
+            blockIndex = Number(event.index) || 0;
+            if (block.type === 'tool_use') {
+              collected.set(blockIndex, { type: 'tool_use', id: block.id, name: block.name || '', args: '' });
+            } else {
+              collected.set(blockIndex, { type: 'text', text: '' });
+            }
+            if (block.type === 'tool_use') {
+              toolIndex += 1;
+              const initial = block.input && Object.keys(block.input).length
+                ? JSON.stringify(block.input)
+                : '';
+              toolSlots.set(blockIndex, { index: toolIndex, id: block.id, name: block.name || '', args: initial });
+              emit({
+                tool_calls: [{
+                  index: toolIndex,
+                  id: block.id,
+                  type: 'function',
+                  function: { name: block.name || '', arguments: initial },
+                }],
+              });
+            } else {
+              textOpen = true;
+            }
+            continue;
+          }
+          if (event.type === 'content_block_delta') {
+            const index = Number(event.index) || 0;
+            const delta = event.delta || {};
+            if (delta.type === 'text_delta' && delta.text) {
+              const kept = collected.get(index);
+              if (kept) kept.text += delta.text;
+              emit({ content: delta.text });
+            } else if (delta.type === 'input_json_delta' && delta.partial_json) {
+              const kept = collected.get(index);
+              if (kept) kept.args += delta.partial_json;
+              const slot = toolSlots.get(index);
+              if (slot) slot.args += delta.partial_json;
+              emit({
+                tool_calls: [{
+                  index: slot ? slot.index : 0,
+                  function: { arguments: delta.partial_json },
+                }],
+              });
+            }
+            continue;
+          }
+          if (event.type === 'message_delta') {
+            if (event.delta?.stop_reason) stopReason = event.delta.stop_reason;
+            if (event.usage) {
+              const input = Number(event.usage.input_tokens) || usage?.prompt_tokens || 0;
+              const output = Number(event.usage.output_tokens) || usage?.completion_tokens || 0;
+              usage = { prompt_tokens: input, completion_tokens: output, total_tokens: input + output };
+            }
+            continue;
+          }
+          if (event.type === 'message_stop') {
+            clearTimers();
+            if (wantsStream) {
+              emit({}, finishReasonOf(stopReason), usage);
+              res.write('data: [DONE]' + String.fromCharCode(10, 10));
+            } else {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify(toOpenAIResponse(collectedMessage(), body.model)));
+            }
+            res.end();
+            return;
+          }
+        }
+      }
+    } catch (error) {
+      clearTimers();
+      if (wantsStream) {
+        res.write(`data: ${openAIError(`上游流中断：${error?.message || error}`)}\n\n`);
+        res.end();
+      } else {
+        res.writeHead(502, { 'content-type': 'application/json' });
+        res.end(openAIError(`上游流中断：${error?.message || error}`));
+      }
+      return;
+    }
+    // 上游没有发 message_stop 就结束：按已收到的内容收尾，不要留一条半截流。
+    clearTimers();
+    if (wantsStream && !collected.size) {
+      // 一个块都没收到就结束：不能回 role + stop + [DONE]，那看起来像
+      // 「模型没说话」，把上游故障藏起来。
+      res.write(`data: ${openAIError('上游流意外结束（没有收到内容）')}${String.fromCharCode(10, 10)}`);
+      res.end();
+    } else if (wantsStream) {
+      emit({}, finishReasonOf(stopReason), usage);
+      res.write('data: [DONE]' + String.fromCharCode(10, 10));
+      res.end();
+    } else if (collected.size) {
+      // 上游没发 message_stop 就断了，但内容已经收齐：给完整结果，别丢。
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(toOpenAIResponse(collectedMessage(), body.model)));
+    } else {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(openAIError('上游流意外结束'));
+    }
+  };
+
   const handle = async (req, res) => {
     // 路径里的一次性令牌就是鉴权：没有它连路由都不匹配。
     const pathname = String(req.url || '/').split('?')[0];
@@ -515,6 +1055,10 @@ export function createBridge({ getUpstream }) {
     if (req.method !== 'POST') {
       res.writeHead(405, { 'content-type': 'application/json' });
       res.end(anthropicError('invalid_request_error', '只接受 POST'));
+      return;
+    }
+    if (tail.endsWith('chat/completions')) {
+      await handleChatCompletions(req, res, harnessId);
       return;
     }
     if (tail.endsWith('messages')) {

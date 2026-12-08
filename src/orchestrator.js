@@ -832,9 +832,19 @@ export class Orchestrator {
    * 会永久改掉往后每一次调用的参数。这里按 run.permission 临时算一份。
    */
   #effectiveHarness(harness, run) {
-    if (run?.permission?.mode !== 'full' || !harness?.permission) return harness;
-    const args = applyPermission(harness.args, harness.permission, true);
-    return args === harness.args ? harness : { ...harness, args };
+    let next = harness;
+    if (run?.permission?.mode === 'full' && harness?.permission) {
+      const args = applyPermission(harness.args, harness.permission, true);
+      if (args !== harness.args) next = { ...next, args };
+    }
+    // 开了转译时，CLI 要连的是本机转译层，而不是上游：正向靠环境变量，
+    // 写进 provider 的那种（dsh）只能靠这里把地址换成转译层端点，
+    // 否则 overlay 会把上游地址直接写进去，转译层根本没参与。
+    if (next?.bridge === true && next.baseUrlEnv) {
+      const endpoint = this.config.bridgeEndpoint(next.id);
+      if (endpoint) next = { ...next, baseUrlForCli: endpoint };
+    }
+    return next;
   }
 
   /** 取某个 Harness 的并发闸门；上限就地调整，避免丢弃还在排队的任务。 */
@@ -875,6 +885,15 @@ export class Orchestrator {
       ? [...new Set(input.harnessIds.filter((id) => typeof id === 'string'))].slice(0, 8)
       : [];
     if (!ids.length) throw new HttpError(400, '至少选择一个 Harness', 'no_harness');
+
+    // 转译已开启但本机端点没起来时，绝不能让运行「回落直连上游」：协议不匹配
+    // 的那一侧会直接 404/400，而界面还写着自动转译已开——这比报错更难查。
+    for (const id of ids) {
+      const harness = this.config.findHarness(id);
+      if (harness?.bridge && !this.config.bridgeEndpoint(id)) {
+        throw new HttpError(503, '协议转译已开启，但转译层没有启动；重启 icolink 或先关闭转译再试', 'bridge_unavailable');
+      }
+    }
 
     const harnesses = ids.map((id) => this.config.findHarness(id)).filter(Boolean);
     if (harnesses.length !== ids.length) {

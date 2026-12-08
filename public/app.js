@@ -2959,7 +2959,7 @@ function renderHarnessDetail() {
   else if (mode === 'off') bridgeHint = t('已强制关闭。');
   else if (reason === 'mismatch') bridgeHint = t('自动开启：provider 发 Anthropic，端点只收 OpenAI。');
   else if (reason === 'matched') bridgeHint = t('自动关闭：两边协议一致。');
-  else if (reason === 'reverse') bridgeHint = t('协议不匹配，但方向相反（provider 发 OpenAI、端点只收 Anthropic），转译层做不到，建议换 provider。');
+  else if (reason === 'mismatch_reverse') bridgeHint = t('自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。');
   else if (reason === 'unknown') bridgeHint = t('判断不出端点协议，默认关闭；确有必要再手动开启。');
   else if (reason === 'no_url') bridgeHint = t('先填接口地址，才能判断要不要转译。');
   if (harness.bridge && state.bridge && state.bridge.running === false) {
