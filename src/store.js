@@ -53,7 +53,19 @@ function safeTimeout(value) {
   if (!Number.isFinite(n) || n <= 0) return 0;
   return clampInt(n, 10_000, 3_600_000, 0);
 }
-const DISK_OUTPUT_LIMIT = 6000;
+/**
+ * 单步输出的上限，内存与落盘共用同一个数。
+ *
+ * 以前这里是两个值：内存留 2 MB，落盘却截到 6000 字符。于是「会话记录已经
+ * 完整保存」这句话只对结构成立——把盘上的记录重新读出来，看到的是被截断的
+ * 正文。而界面刷新、续跑、导出、统计全都读盘，等于全都在看截断版。
+ *
+ * 现在落盘与内存对齐；总量仍由 MAX_STORE_BYTES（64 MiB）与保留策略约束，
+ * 不会因为单步变大就无上限地长。
+ */
+export const MAX_STEP_OUTPUT = 2_000_000;
+
+const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
 // 一次运行不可能挂这么久。超过这个岁数还在 running，就别再信 ownerPid 了 ——
 // 进程号会被回收，机器重启后同一个号很可能已经发给别的进程。
 const ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -917,7 +929,7 @@ export class Store {
     const chunk = String(text ?? '');
     if (!chunk) return;
     step.output = (step.output || '') + chunk;
-    if (step.output.length > 2_000_000) step.output = step.output.slice(0, 2_000_000);
+    if (step.output.length > MAX_STEP_OUTPUT) step.output = step.output.slice(0, MAX_STEP_OUTPUT);
     this.#emit(runId, { t: 'chunk', stepId, harnessId: step.harnessId, s: stream, d: chunk });
     this.#schedulePersist(runId);
   }
@@ -971,6 +983,11 @@ export class Store {
     const chunk = String(text ?? '');
     if (!chunk) return;
     run.synthesis.output += chunk;
+    // 汇总以前只截落盘、不截内存：一个话多的汇总者能把常驻内存撑到任意大。
+    // 与单步共用同一个上限，内存与磁盘才是同一份规则。
+    if (run.synthesis.output.length > MAX_STEP_OUTPUT) {
+      run.synthesis.output = run.synthesis.output.slice(0, MAX_STEP_OUTPUT);
+    }
     this.#emit(runId, {
       t: 'chunk',
       stepId: run.synthesis.id,

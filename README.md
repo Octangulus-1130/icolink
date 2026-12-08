@@ -171,7 +171,7 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 
 - 配置：`~/.icolink/config.json`（权限 0600，含模型凭据）
 - 会话索引：`~/.icolink/sessions.json`（只放列表要用的字段，体积小）
-- 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份，单步落盘截断到 6000 字符）
+- 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份；单步与汇总的落盘上限与内存一致：2 MB）
 - 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
@@ -566,7 +566,7 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 
 ## 已知限制
 
-- **输出截断**：界面只保留前 40 万字符，单步落盘 6000 字符，超长输出请用 `icolink run` 看完整 stdout。
+- **单步输出上限 2 MB**：内存与磁盘是同一个上限（以前落盘只留 6000 字符，界面刷新、续跑、导出读到的都是截断版）。超过 2 MB 的部分不保留，需要完整 stdout 时用 `icolink run`；整库另有 64 MiB 预算与保留策略兜底。
 - **取消粒度**：取消会杀掉整棵进程树（Windows 走 `taskkill /T /F`）；已经写进会话文件的产出保留。
 - **PATH 探测**：只认启动进程时的 PATH；从桌面图标启动拿不到交互式 shell 的 PATH，此时用绝对路径配置。
 - **无并发隔离**：同一 harness 被多个运行同时调用时，取决于该 CLI 自身是否支持；icolink 只限制总并发数。
