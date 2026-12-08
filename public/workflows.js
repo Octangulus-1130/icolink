@@ -811,6 +811,19 @@ export function createWorkflowEditor({ request, notify = () => {} } = {}) {
       ));
     }
 
+    if (node.kind === 'agent') {
+      // 崩溃恢复（A-406）：默认不勾。勾上等于承诺「这一步重跑不会重复写坏文件」，
+      // 恢复时才允许自动重跑它。
+      const safeLabel = h('label', 'wf-checkline');
+      const safeBox = h('input');
+      safeBox.type = 'checkbox';
+      safeBox.checked = node.recoverySafe === true;
+      safeBox.addEventListener('change', () => updateNode({ recoverySafe: safeBox.checked }));
+      safeLabel.append(safeBox, h('span', '', t('可安全重跑（崩溃恢复时自动重试）')));
+      dom.inspector.append(safeLabel);
+      dom.inspector.append(h('p', 'wf-hint', t('只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。')));
+    }
+
     if (node.kind === 'agent' || node.kind === 'verify') {
       dom.inspector.append(field(
         node.kind === 'verify' ? t('最多返工次数') : t('复核返工次数'),

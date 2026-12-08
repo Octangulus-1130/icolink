@@ -182,6 +182,21 @@
     </div>
 
     <main class="stage" id="stage">
+      <!-- 崩溃恢复（A-406）：只在这里提示，不自动开跑。一个只读的巡检
+           请求不该在后台悄悄启动一队 CLI —— 恢复要用户点一下。 -->
+      <div class="recovery-bar" id="recovery-bar" hidden>
+        <svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>
+        <p id="recovery-text"></p>
+        <div class="recovery-actions">
+          <button class="btn btn-quiet" id="recovery-apply" type="button">
+            <span data-i18n="继续执行">继续执行</span>
+          </button>
+          <button class="btn btn-quiet" id="recovery-drop" type="button">
+            <span data-i18n="忽略">忽略</span>
+          </button>
+        </div>
+      </div>
+
       <section class="empty" id="empty-state">
         <div class="empty-graphic" aria-hidden="true">
           <span class="eg-lane"></span><span class="eg-lane"></span><span class="eg-lane"></span>

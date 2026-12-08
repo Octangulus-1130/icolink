@@ -63,6 +63,8 @@ export function createNode(kind, position = null) {
     reviewer: null,
     reviewPolicy: { maxRevisions: 1 },
     when: null,
+    // 崩溃恢复（A-406）：默认不允许自动重跑，见 workflows.js 的说明。
+    recoverySafe: false,
     files: kind === 'input' || kind === 'output' ? [] : undefined,
     condition: kind === 'condition' ? { op: 'contains', value: '' } : null,
     branch: null,
@@ -113,6 +115,7 @@ export function nodesFromTemplate(template) {
     reviewer: task.reviewer || null,
     reviewPolicy: task.reviewPolicy ? { ...task.reviewPolicy } : { maxRevisions: 1 },
     when: task.when ? { ...task.when } : null,
+    recoverySafe: task.recoverySafe === true,
     files: Array.isArray(task.files) ? [...task.files] : [],
     condition: task.condition
       ? { ...task.condition }
@@ -145,6 +148,7 @@ export function nodesToTasks(nodes) {
     if (node.retryPolicy) task.retryPolicy = { ...node.retryPolicy };
     if (node.reviewPolicy) task.reviewPolicy = { ...node.reviewPolicy };
     if (node.when) task.when = { ...node.when };
+    if (node.recoverySafe === true) task.recoverySafe = true;
     // 文件节点始终写出 files（哪怕是空数组）：省略字段会被服务端按旧模板的
     // inputArtifacts/expectedOutput 回退，清空动作等于没发生。
     if (node.kind === 'input' || node.kind === 'output') task.files = [...(node.files || [])];

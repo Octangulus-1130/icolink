@@ -176,6 +176,7 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
 - 工作流模板：`~/.icolink/workflows.json`（任务图、参数、默认值；与运行记录分开）
+- 执行检查点：`~/.icolink/checkpoints/<runId>.json`（崩溃恢复用；跑完由扫描清理）
 - 工作空间快照：`~/.icolink/workspaces/<runId>.json`（运行结束后第一次打开时冻结）
 - MCP 权限：`~/.icolink/mcp-clients.json`（每个客户端的范围与动作；与 settings 分开，保存设置不会碰它）
 - MCP 审计：`~/.icolink/mcp-audit.json`（追加日志；调用来源 500 条、权限变更 200 条；不记 prompt）
@@ -381,10 +382,56 @@ icolink workflows save <runId> --name "修 bug 流程"
 icolink workflows run <id> --params '{"target":"登录模块"}'
 icolink workflows export <id> --out flow.json
 icolink workflows import flow.json
+icolink recover list
+icolink recover apply <runId> [--force]
 ```
 
 命令行不提供画布编辑：连线与节点配置在「工作流」面板里做；CLI 负责列出、
 导入导出、从运行保存与启动。
+
+## 崩溃恢复
+
+进程被关掉、断电、或在某个任务跑到一半时崩了，重启后不该从头再来一遍。
+每个节点定局（完成 / 失败 / 跳过）时都会往 `~/.icolink/checkpoints/<runId>.json`
+写一份执行快照：节点状态、产出文件引用、工作目录、设计图与节点映射。
+
+**重启后会发生什么**
+
+启动时仍会把非终态的运行收敛成「失败」——否则界面会永远停在「运行中」，
+发送按钮也解锁不了。区别在于：现在能看出它是**被打断**的，并且能接着做。
+
+| 判定 | 条件 | 行为 |
+| --- | --- | --- |
+| 可自动恢复 | 没有节点处于未知状态（剩下的都是「没开始过」） | 一键续跑，已完成的不重跑 |
+| 需要确认 | 崩溃瞬间有节点正在执行，或中断前已有节点失败 | 先问一句再重跑 |
+| 无需恢复 | 全部完成，或还没拆解出任务 | 清理检查点，只留记录 |
+
+**恢复不是重跑**
+
+恢复走的是既有的续跑逻辑：已完成节点的成果继续复用（还会核对文件是否真的
+还在），只重跑没做完的部分。检查点里的节点状态比运行记录新，恢复前会先回灌
+——否则续跑会以为「什么都没跑」。
+
+**幂等保护**
+
+崩溃瞬间正在执行的节点，写盘结果未知，默认**不**自动重跑，必须人确认：
+这就是「防止恢复过程重复写入文件」。确实只读或天然幂等的步骤，可以在节点
+配置里勾「可安全重跑」，那种节点允许自动重试。同一条运行自动恢复过一次之后
+（`attempt` 已记）再次崩溃就转人工，不会无限重试。
+
+**在哪里看到**
+
+- 桌面端：主区顶部出现提示条，可以「继续执行」或「忽略」。
+- CLI：`icolink recover list` / `recover apply <runId> [--force]` / `recover drop <runId>`。
+- 接口：`GET /api/recovery`（只读）、`POST /api/recovery/:runId`、`DELETE /api/recovery/:runId`。
+  未确认的恢复返回 409 `recovery_needs_confirmation`，不是 400——请求本身合法。
+
+**记录**：每次恢复都会在运行上写 `recovery`（结论、原因、第几次、重跑/复用了
+哪些节点、恢复到哪条运行），并推一条 `kind: "recovery"` 事件。恢复出来的运行
+带着 `recovery.fromRunId`，事后能追。
+
+默认**不自动开跑**：一个只读的巡检命令不该在后台启动一队 CLI。要自动恢复的话
+目前得显式调用接口；自动恢复开关留给后续批次。
 
 ## MCP 集成
 
@@ -894,6 +941,7 @@ src/update.js         检查 GitHub Releases、校验与暂存、备份回滚后
 src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Completions
 src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
 src/workflows/        工作流模板：模型与校验（schema.js）、存储（store.js）
+src/recovery.js       崩溃恢复：检查点、可恢复性判定、恢复执行
 src/store.js          运行状态与落盘
 src/security.js       Host/Origin/路径白名单/安全响应头
 src/mcp.js            MCP stdio server：传输、身份、审计装配

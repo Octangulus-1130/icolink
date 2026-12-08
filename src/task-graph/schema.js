@@ -183,6 +183,10 @@ export function normalizeTask(raw, index = 0) {
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。
     // 调度层不看它，由编排层在真正启动 CLI 之前求值——见 task-graph/condition.js。
     when: normalizeWhen(source.when),
+    // 崩溃恢复（A-406）：这一步重跑会不会重复产生副作用。默认 false——
+    // 崩溃瞬间正在执行的任务，写盘结果未知，恢复时默认要求人确认。
+    // 只读或天然幂等的步骤（分析、只查不改的核对）可以打开它。
+    recoverySafe: source.recoverySafe === true,
     // 条件是否真的求过值。续跑只信这个标记，不信「状态是 FAILED 所以条件
     // 肯定成立过」——分配不到执行者时任务也会失败，但根本没走到求值。
     conditionEvaluated: source.conditionEvaluated === true,

@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto';
 
 import { Orchestrator, Semaphore, collabBrief, globalBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates, writeGuardHint } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
+import { CheckpointStore } from '../src/recovery.js';
 
 test('单人运行不注入协作上下文', () => {
   assert.equal(collabBrief({ total: 1, mode: 'broadcast' }), '');
@@ -2268,4 +2269,47 @@ test('A-404 条件分支：不成立的一侧级联跳过，运行仍算完成',
   assert.equal(tasks.get('t4').skipped, false);
   assert.equal(prompts.length, 3, '只该执行 t1 / t3 / t4 三个任务');
   assert.equal(done.state, 'COMPLETED', '有分支被跳过不等于失败');
+});
+
+test('A-406 检查点：每个节点定局后落一份，进程被杀也能知道做到哪一步', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cp-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const checkpoints = new CheckpointStore(dir);
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    checkpoints,
+    execute: async ({ harness }) => ({ ...okStep(harness), output: '做完了' }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '两步',
+    harnessIds: ['a'],
+    cwd: roots[0],
+    nodeMap: { t1: ['t1'], t2: ['t2'] },
+    // 恢复出来的运行要带着血缘：事后要能说清它从哪条运行、按什么原因来的。
+    recovery: { fromRunId: 'run_dead0001', reason: '进程被杀了', attempt: 1 },
+    graph: {
+      tasks: [
+        { id: 't1', title: '一', description: '做一', assignedHarness: 'a' },
+        { id: 't2', title: '二', description: '做二', assignedHarness: 'a', dependencies: ['t1'] },
+      ],
+    },
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.recovery.fromRunId, 'run_dead0001', '恢复血缘要落进记录');
+  assert.equal(done.recovery.attempt, 1);
+
+  const checkpoint = checkpoints.read(started.id);
+  assert.ok(checkpoint, '跑完也要留一份：它是这次运行的执行快照');
+  assert.equal(checkpoint.tasks.length, 2);
+  assert.deepEqual(checkpoint.nodeMap, { t1: ['t1'], t2: ['t2'] }, '状态要能贴回设计节点');
+  assert.deepEqual(checkpoint.tasks.map((item) => item.status), ['COMPLETED', 'COMPLETED']);
+  assert.equal(checkpoint.cwd, fs.realpathSync.native(roots[0]), '恢复要沿用原来的工作目录');
 });

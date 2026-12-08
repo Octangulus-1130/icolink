@@ -181,6 +181,10 @@ const ui = {
   resumeGo: document.getElementById('resume-go'),
   resumeCancel: document.getElementById('resume-cancel'),
   closeResume: document.getElementById('close-resume'),
+  recoveryBar: document.getElementById('recovery-bar'),
+  recoveryText: document.getElementById('recovery-text'),
+  recoveryApply: document.getElementById('recovery-apply'),
+  recoveryDrop: document.getElementById('recovery-drop'),
   saveTemplateBtn: document.getElementById('save-template-btn'),
   saveTemplateDialog: document.getElementById('save-template-dialog'),
   saveTemplateForm: document.getElementById('save-template-form'),
@@ -338,6 +342,8 @@ const state = {
   app: null,
   // 最近一次检查更新的结果（只保存在内存里，关窗即忘）。
   update: null,
+  // 可恢复的运行（A-406）：启动时扫一次，恢复/忽略之后重扫。
+  recoveryEntries: [],
   selected: new Set(),
   // 未安装的 Harness 默认不出现在侧栏，点列表下方那行才展开。
   showMissing: false,
@@ -2648,6 +2654,81 @@ function mergeRunList(list) {
   state.runs = pending.length ? [...pending, ...list] : list;
 }
 
+/**
+ * 崩溃恢复（A-406）。
+ *
+ * 只提示、不自动开跑：一次只读巡检不该在后台启动一队 CLI。用户点「继续执行」
+ * 才真正创建恢复运行；需要确认的（中断时正在写的节点）先问一句。
+ */
+async function loadRecovery() {
+  if (!ui.recoveryBar) return;
+  let entries = [];
+  try {
+    const data = await api('/api/recovery');
+    entries = Array.isArray(data.entries) ? data.entries : [];
+  } catch {
+    // 老服务端没有这个接口：当作「没有可恢复的运行」，不打扰用户。
+    ui.recoveryBar.hidden = true;
+    return;
+  }
+  state.recoveryEntries = entries;
+  if (!entries.length) {
+    ui.recoveryBar.hidden = true;
+    return;
+  }
+  const first = entries[0];
+  const counts = first.counts || {};
+  ui.recoveryText.textContent = entries.length === 1
+    ? t('上一次运行被打断：已完成 {reuse} 个节点，还有 {rest} 个没跑完。', {
+      reuse: counts.reuse || 0,
+      rest: (counts.pending || 0) + (counts.interrupted || 0) + (counts.failed || 0),
+    })
+    : t('有 {n} 次运行被打断，可以接着执行。', { n: entries.length });
+  ui.recoveryBar.hidden = false;
+}
+
+async function applyRecovery() {
+  const first = (state.recoveryEntries || [])[0];
+  if (!first) return;
+  if (first.needsConfirmation) {
+    // 中断时正在执行：写盘结果未知。重跑可能重复写同一批文件，必须问一句。
+    const ok = window.confirm(t('「{id}」在中断时正在执行，重跑可能重复写入文件。确认继续？', {
+      id: first.runId,
+    }));
+    if (!ok) return;
+  }
+  ui.recoveryApply.disabled = true;
+  try {
+    const data = await api(`/api/recovery/${first.runId}`, {
+      method: 'POST',
+      body: first.needsConfirmation ? { force: true, reason: '桌面端确认恢复' } : {},
+    });
+    if (data.nothing) toast(t('没有需要继续的部分。'));
+    else toast(t('已恢复为运行 {id}。', { id: data.run?.id || '' }));
+    await loadRecovery();
+    await refreshHistory();
+    if (data.run?.id) loadRun(data.run.id).catch(() => {});
+  } catch (error) {
+    toast(errText(error), 'error');
+    // 失败也重扫一次：可能已经被别的窗口处理掉了。
+    await loadRecovery();
+  } finally {
+    ui.recoveryApply.disabled = false;
+  }
+}
+
+async function dropRecovery() {
+  const first = (state.recoveryEntries || [])[0];
+  if (!first) return;
+  if (!window.confirm(t('忽略这次恢复？运行会保持失败记录，产出文件不会回滚。'))) return;
+  try {
+    await api(`/api/recovery/${first.runId}`, { method: 'DELETE' });
+    await loadRecovery();
+  } catch (error) {
+    toast(errText(error), 'error');
+  }
+}
+
 async function refreshHistory() {
   try {
     const data = await api('/api/state');
@@ -4255,6 +4336,8 @@ function bindEvents() {
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.branchBtn?.addEventListener('click', () => openBranch());
+  ui.recoveryApply?.addEventListener('click', () => applyRecovery());
+  ui.recoveryDrop?.addEventListener('click', () => dropRecovery());
   ui.saveTemplateBtn?.addEventListener('click', () => {
     if (!state.run) return;
     // 默认名字取指令的第一行：用户十有八九会改，但空白输入框更糟。
@@ -4614,6 +4697,8 @@ async function boot() {
     // 没有进行中的会话时它是同步返回的，不额外多花一个来回。
     await restoreActiveRun();
     hideBoot();
+    // 恢复提示不挡住启动：慢一点出现也比让用户盯着遮罩强。
+    loadRecovery().catch(() => {});
     refreshComposer();
     const narrow = window.matchMedia('(max-width: 900px)');
     const savedSidebar = prefs.get(SIDEBAR_KEY, '');

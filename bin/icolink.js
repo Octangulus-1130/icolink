@@ -38,6 +38,9 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--deny]                  或直接停止
   icolink prune-branches [目录] [--keep 20] [--days 30] [--yes]
                                             列出/清理历史分支工作区（默认只列，不删）
+  icolink recover list                      列出被打断、可以恢复的运行
+  icolink recover apply <runId> [--force]   恢复一次被打断的运行（--force 表示已确认）
+  icolink recover drop <runId>              放弃恢复，保留失败记录
   icolink workflows list                    列出工作流模板
   icolink workflows show <id>               查看一份模板的完整 JSON
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
@@ -461,6 +464,80 @@ async function commandMcpClients(argv) {
 }
 
 /**
+ * 崩溃恢复（A-406）。
+ *
+ * 输出刻意写清「会重跑哪几个节点」：恢复不是「再跑一遍」，用户点下去之前
+ * 应该知道哪些成果会复用、哪些会重做。
+ */
+async function commandRecover(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const action = rest[0] || 'list';
+  const core = createCore();
+
+  if (action === 'list') {
+    const entries = core.recovery.scan();
+    if (!entries.length) {
+      console.log('没有被打断的运行。');
+      return;
+    }
+    for (const entry of entries) {
+      const counts = entry.counts;
+      console.log(`${entry.runId}  ${entry.action === 'auto' ? '[可自动恢复]' : '[需确认]'}`);
+      console.log(`  ${String(entry.prompt || '').split('\n')[0].slice(0, 60)}`);
+      console.log(`  复用 ${counts.reuse} · 待跑 ${counts.pending} · 中断 ${counts.interrupted}`
+        + ` · 失败 ${counts.failed} · 阻塞 ${counts.blocked}`);
+      console.log(`  原因：${entry.reason}`);
+    }
+    console.log('');
+    console.log('恢复：icolink recover apply <runId>   放弃：icolink recover drop <runId>');
+    return;
+  }
+
+  const runId = rest[1];
+  if (!runId) {
+    console.error(`用法：icolink recover ${action} <runId>`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (action === 'drop') {
+    core.recovery.drop(runId);
+    console.log(`已放弃恢复 ${runId}，检查点已删除。`);
+    return;
+  }
+
+  if (action === 'apply') {
+    try {
+      const result = await core.recovery.recover(runId, {
+        force: flags.force === true,
+        reason: '命令行手动恢复',
+      });
+      if (result.needsConfirmation) {
+        console.error(`需要确认：${result.error}`);
+        console.error(`确认这一步可以重跑后再执行：icolink recover apply ${runId} --force`);
+        process.exitCode = 1;
+        return;
+      }
+      if (result.nothing) {
+        console.log(`无需恢复：${result.plan.reason}`);
+        return;
+      }
+      console.log(`已恢复为运行 ${result.run.id}`);
+      console.log(`复用 ${result.plan.reuse.length} 个已完成节点，重跑 `
+        + `${result.plan.interrupted.length + result.plan.failed.length + result.plan.pending.length} 个`);
+      return;
+    } catch (error) {
+      console.error(error?.message || error);
+      process.exitCode = 1;
+      return;
+    }
+  }
+
+  console.error(`未知子命令：${action}（可用：list / apply / drop）`);
+  process.exitCode = 1;
+}
+
+/**
  * 工作流模板管理（A-403）。
  *
  * 与「从运行保存」互补：这里是「已有模板的查看/导入导出/运行」，
@@ -843,6 +920,7 @@ async function main() {
   if (command === 'prune-branches') return commandPruneBranches(argv);
   if (command === 'mcp-clients') return commandMcpClients(argv);
   if (command === 'workflows') return commandWorkflows(argv);
+  if (command === 'recover') return commandRecover(argv);
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
     // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`

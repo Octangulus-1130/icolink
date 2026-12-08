@@ -8,6 +8,7 @@ import { ArtifactManager } from './artifacts/manager.js';
 import { ProjectStore } from './projects.js';
 import { WorkspaceStore } from './workspace.js';
 import { WorkflowStore } from './workflows/store.js';
+import { CheckpointStore, RecoveryManager } from './recovery.js';
 import { isTerminal } from './status.js';
 import { HOME_DATA_DIR } from './util.js';
 
@@ -103,8 +104,17 @@ export function createCore({
     console.warn('[icolink] 工作流模板没有加载：', error?.message || error);
   }
 
-  const orchestrator = new Orchestrator({ store, config, board, bridge, projects });
+  // 检查点（A-406）与运行记录同目录，但独立成目录：崩溃时 sessions.json
+  // 可能正写着，检查点必须能独立、原子地更新；跑完也就该删，不占历史空间。
+  const checkpoints = new CheckpointStore(path.join(path.dirname(sessionsFile), 'checkpoints'));
+  const orchestrator = new Orchestrator({
+    store, config, board, bridge, projects, checkpoints,
+  });
+  // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
+  // 「识别 + 一键恢复」。桌面端可以通过设置打开自动恢复。
+  const recovery = new RecoveryManager({ store, orchestrator, checkpoints });
   return {
     config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
+    checkpoints, recovery,
   };
 }

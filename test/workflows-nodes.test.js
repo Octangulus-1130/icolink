@@ -629,3 +629,25 @@ test('A-404 设计图清洗：普通运行不带设计图，坏数据被丢弃',
   });
   assert.equal(broken.design, null, '没有 id 的节点不算设计图');
 });
+
+test('A-406 模板编译：可安全重跑标记传到执行任务上', () => {
+  const template = normalizeTemplate({
+    name: '恢复标记',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        {
+          id: 'a', kind: 'agent', title: '只读核对', description: '核对', assignedHarness: 'workbuddy', recoverySafe: true,
+        },
+        {
+          id: 'b', kind: 'agent', title: '写文件', description: '写', assignedHarness: 'workbuddy', dependencies: ['a'],
+        },
+      ],
+    },
+  });
+  const rendered = renderTemplate(template, {});
+  assert.equal(rendered.ok, true);
+  const map = new Map(rendered.graph.tasks.map((task) => [task.id, task]));
+  assert.equal(map.get('a').recoverySafe, true);
+  assert.equal(map.get('b').recoverySafe, false, '没勾的默认不允许自动重跑');
+});

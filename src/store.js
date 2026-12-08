@@ -102,6 +102,13 @@ function publicEvent(event) {
     // 被状态机拒绝的回退：只应出现在排查里，正常流程不该有。
     rejected: event.rejected === true,
     attempted: typeof event.attempted === 'string' ? event.attempted : '',
+    // 恢复事件（A-406）：原因、第几次、恢复到哪条运行。只在有值时出现，
+    // 既有事件的形状保持不变。
+    ...(typeof event.detail === 'string' && event.detail ? { detail: event.detail.slice(0, 300) } : {}),
+    ...(Number(event.attempt) > 0 ? { attempt: Number(event.attempt) } : {}),
+    ...(typeof event.childRunId === 'string' && event.childRunId
+      ? { childRunId: event.childRunId.slice(0, 40) }
+      : {}),
   };
 }
 
@@ -185,6 +192,8 @@ export function publicRun(run) {
     // 任务图与质量报告（O-201/O-208）。老记录没有这两项时是 null，
     // 表示「这次没有记录」，不是「一切正常」。
     graph: publicGraph(run.graph),
+    // 恢复结论要给界面看：是「已恢复」「等人确认」还是「放弃了」。
+    recovery: run.recovery ? { ...run.recovery } : null,
     // 产物索引：界面要答「这次产出了哪些文件、归谁」。条数由任务数决定，
     // 最多几十条，跟着 run 一起下发比再开一个接口简单。
     artifacts: buildArtifactIndex(run),
@@ -525,6 +534,8 @@ export class Store {
       // 设计图（A-404）：模板运行时把节点类型/条件/分支/文件/坐标一起存下来，
       // 「保存运行的任务图为模板」才能原样回到画布。普通运行是 null。
       design: sanitizeDesignGraph(input.design),
+      // 恢复血缘（A-406）：从哪条运行、按什么原因、第几次恢复出来的。
+      recovery: sanitizeRecovery(input.recovery),
       quality: sanitizeQuality(input.quality),
       // 汇总的来源索引：跑完之后「结论来自哪个任务」要靠它。
       sources: sanitizeSources(input.sources),
@@ -732,6 +743,35 @@ export class Store {
    * 会让一条只读命令（icolink list）把隔壁正跑着的运行写成「失败」。所以要问一句
    * ownerPid 还活着没有：隔壁进程还在，就不是孤儿，一个字节都不许动。
    */
+  /**
+   * 记录一次恢复（A-406 第 9 条）。
+   *
+   * 恢复是安全事件：必须进事件流，事后才能回答「谁在什么时候、按什么依据
+   * 把哪几个节点重跑了」。写事件而不是只改字段，是因为界面时间线与导出都读事件。
+   */
+  setRecovery(runId, recovery) {
+    const run = this.runs.get(runId);
+    if (!run) return null;
+    run.recovery = sanitizeRecovery(recovery);
+    if (!run.recovery) return null;
+    this.#pushEvent(run, {
+      kind: 'recovery',
+      id: run.id,
+      name: '',
+      harnessId: '',
+      from: run.state,
+      state: run.state,
+      reason: run.recovery.state,
+      at: run.recovery.at || nowIso(),
+      detail: run.recovery.reason,
+      attempt: run.recovery.attempt,
+      childRunId: run.recovery.childRunId,
+    });
+    this.#emit(runId, { t: 'run', run: publicRun(run) });
+    this.#schedulePersist(runId);
+    return run.recovery;
+  }
+
   /**
    * 把单个 Agent 的失败收集成清单。
    *
@@ -1147,6 +1187,7 @@ function sanitizeStoredRun(item) {
     graph: sanitizeTaskGraph(item.graph),
     // 设计图（A-404）：读取时也要走同一套清洗，否则「存了一次、重启就没了」。
     design: sanitizeDesignGraph(item.design),
+    recovery: sanitizeRecovery(item.recovery),
     quality: sanitizeQuality(item.quality),
     sources: sanitizeSources(item.sources),
     createdAt,
@@ -1523,6 +1564,40 @@ function sanitizeDesignGraph(raw) {
   return { tasks, nodeMap: sanitizeNodeMap(raw.nodeMap) };
 }
 
+/**
+ * 恢复记录（A-406）。
+ *
+ * `state` 是结论而不是过程：`resumed` 表示已经恢复出新的运行，`manual` 表示
+ * 停下来等人确认，`nothing` 表示没有可继续的部分，`dropped` 表示用户放弃。
+ */
+const RECOVERY_STATES = new Set(['resumed', 'manual', 'nothing', 'dropped', 'available']);
+function sanitizeRecovery(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const ids = (value, max) => (Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').slice(0, max).map((item) => item.slice(0, 40))
+    : []);
+  const counts = raw.counts && typeof raw.counts === 'object'
+    ? Object.fromEntries(Object.entries(raw.counts)
+      .filter(([, value]) => Number.isFinite(Number(value)))
+      .slice(0, 6)
+      .map(([key, value]) => [key.slice(0, 16), Number(value)]))
+    : null;
+  return {
+    state: RECOVERY_STATES.has(raw.state) ? raw.state : 'manual',
+    reason: text(raw.reason, 300),
+    at: text(raw.at, 40),
+    attempt: clampInt(raw.attempt, 0, 20, 0),
+    childRunId: text(raw.childRunId, 40),
+    fromRunId: text(raw.fromRunId, 40),
+    blocked: ids(raw.blocked, 12),
+    rerun: ids(raw.rerun, 32),
+    reused: ids(raw.reused, 32),
+    forced: raw.forced === true,
+    counts,
+  };
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1608,6 +1683,8 @@ function sanitizeTaskGraph(raw) {
           : null,
         // 条件是否求过值：续跑据此判断「跳过/通过」是记录还是未知。
         conditionEvaluated: task.conditionEvaluated === true,
+        // 崩溃恢复策略（A-406）：落盘才能让「可安全重跑」的声明跨进程生效。
+        recoverySafe: task.recoverySafe === true,
         skipped: task.skipped === true,
       };
     }).filter(Boolean);

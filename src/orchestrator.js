@@ -799,7 +799,9 @@ export function envPolicyFor(harness) {
 }
 
 export class Orchestrator {
-  constructor({ store, config, board, bridge, projects = null, execute = executeHarness }) {
+  constructor({
+    store, config, board, bridge, projects = null, execute = executeHarness, checkpoints = null,
+  }) {
     this.store = store;
     this.config = config;
     this.board = board || null;
@@ -825,6 +827,8 @@ export class Orchestrator {
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
     this.runSems = new Map();
+    // 检查点（A-406）：可选注入。没接的时候一切照旧，只是崩了没法精细恢复。
+    this.checkpoints = checkpoints;
     // 正在重跑的父运行（A-404）：同一个运行同时只允许一次重跑。
     this.rerunning = new Set();
     // 每次运行一个结构化知识空间（O-209）。内存对象，跑完不落盘：
@@ -1065,6 +1069,9 @@ export class Orchestrator {
       // 设计图（A-404）：只由模板启动时传入。「保存运行的任务图为模板」靠它
       // 还原画布上的节点类型，运行图本身是编译产物，没有这些字段。
       design: input.design,
+      // 恢复血缘（A-406）：由 RecoveryManager 续跑时传入。必须落进记录，
+      // 只挂在内存对象上会在进程退出后丢掉，事后就说不清这条运行从哪来的了。
+      recovery: input.recovery || null,
     });
 
     this.budgets.set(run.id, budget);
@@ -1260,7 +1267,7 @@ export class Orchestrator {
    * 计划不可行时抛 409 并把原因说清楚——硬跑只会得到一次更难解释的失败。
    */
   async resumeRun(parentRunId, {
-    harnessIds = [], note = '', demote = [], focusTaskId = '',
+    harnessIds = [], note = '', demote = [], focusTaskId = '', recovery = null,
   } = {}) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -1323,6 +1330,8 @@ export class Orchestrator {
       nodeMap: parent.graph?.nodeMap || null,
       // 设计图也跟着走：续跑出来的运行同样要能「存回模板」。
       design: parent.design || null,
+      // 恢复血缘（A-406）：这条运行是按什么依据、第几次从父运行恢复出来的。
+      recovery,
       resumedFrom: {
         runId: parent.id,
         at: nowIso(),
@@ -2640,6 +2649,13 @@ export class Orchestrator {
     // 条件分支（A-404）：本轮被跳过的任务。下游据此级联跳过——
     // 不记下来的话，一条不成立的分支只会在第一个节点停住，后面照跑。
     const skippedTasks = new Set();
+    // 起始检查点：图已经定了、任务一个都还没跑。进程如果在这一刻之后被杀掉，
+    // 重启时至少知道「要跑哪些节点」，而不是只剩一条「运行中」的孤儿记录。
+    this.checkpoints?.write(this.store.get(runId), {
+      tasks: parsed.graph.tasks,
+      progress: null,
+      nodeMap,
+    });
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -2791,6 +2807,15 @@ export class Orchestrator {
           artifacts: tracked.artifacts,
           error: done ? '' : (step.error || step.note || '没有产出'),
         };
+      },
+      // 每有一个节点定局就落一份检查点：进程被杀掉时，重启后能知道
+      // 「哪几步做完了、它们交出了哪些文件」，而不是从头再来。
+      onProgress: (snapshot) => {
+        this.checkpoints?.write(this.store.get(runId), {
+          ...snapshot,
+          // nodeMap 不在图快照里，但恢复出来的运行要靠它贴状态。
+          nodeMap,
+        });
       },
       onEvent: (event) => {
         if (event.type === 'task_failed' && event.blocked?.length) {

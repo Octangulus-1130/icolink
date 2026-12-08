@@ -2486,3 +2486,26 @@ body.is-maximized #win-max .ico-restore { display: block; }
 .wf-param-dialog { width: min(460px, calc(100vw - 32px)); }
 .wf-param-dialog .field { margin-bottom: 10px; }
 .wf-param-dialog .field > span { font-size: 12px; }
+
+/* 崩溃恢复提示条（A-406）。放在主区顶部而不是弹窗：它不是阻断性错误，
+   用户在决定之前仍然可以去看历史记录与那一次的产出。 */
+.recovery-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-panel);
+  background: var(--surface-2);
+}
+.recovery-bar .ico { color: var(--warn); flex: none; }
+.recovery-bar p {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--content-2);
+}
+.recovery-actions { flex: none; display: flex; gap: 6px; }

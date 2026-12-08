@@ -708,6 +708,16 @@ const EN = {
 
   /* ── 工作流编辑器（A-404） ─────────────────────────── */
   '工作流': 'Workflows',
+  '继续执行': 'Continue',
+  '忽略': 'Ignore',
+  '上一次运行被打断：已完成 {reuse} 个节点，还有 {rest} 个没跑完。': 'The last run was interrupted: {reuse} nodes finished, {rest} left.',
+  '有 {n} 次运行被打断，可以接着执行。': '{n} runs were interrupted and can be continued.',
+  '「{id}」在中断时正在执行，重跑可能重复写入文件。确认继续？': '"{id}" was running when the process died; re-running it may write the same files twice. Continue?',
+  '没有需要继续的部分。': 'Nothing left to continue.',
+  '已恢复为运行 {id}。': 'Resumed as run {id}.',
+  '忽略这次恢复？运行会保持失败记录，产出文件不会回滚。': 'Ignore this recovery? The run stays failed and produced files are not rolled back.',
+  '可安全重跑（崩溃恢复时自动重试）': 'Safe to re-run (retried automatically after a crash)',
+  '只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。': 'Only tick read-only or naturally idempotent steps. Un-ticked steps need confirmation after an interruption.',
   '等待': 'Waiting',
   '执行中': 'Running',
   '未执行': 'Not run',

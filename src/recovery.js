@@ -1,0 +1,573 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { HttpError } from './security.js';
+import { atomicWriteJson } from './util.js';
+import { pidAlive } from './store.js';
+import { isTerminal } from './status.js';
+
+/**
+ * 工作流自动恢复（A-406）。
+ *
+ * 问题：编排层只在**运行结束**时把完整任务图写进运行记录。进程在第三个任务
+ * 上被杀掉时，记录里既没有前两个任务的状态，也没有它们产出的文件引用——
+ * 重启后除了「这次失败了」，什么都不知道，只能从头再跑一遍。
+ *
+ * 解法：任务状态一变就落一份检查点到独立文件。检查点与运行记录分家的理由：
+ * 崩溃时 `sessions.json` 可能正写到一半，而检查点要能被频繁、原子地更新；
+ * 它也只是「过程数据」，跑完就该删掉，不该跟历史记录抢空间。
+ *
+ * 恢复策略刻意保守：
+ * - 只有「没有任何节点处于未知状态」才自动继续（后续任务是 PENDING，或
+ *   被中断的任务被标了 `recoverySafe`）。
+ * - 崩溃瞬间正在执行的节点，写盘结果未知。默认**不**自动重跑，而是要求
+ *   人确认——这正是「防止恢复过程重复写入文件」的落点。
+ * - 每次恢复都写清原因与依据，记在运行记录和事件流里。
+ */
+
+export const CHECKPOINT_SCHEMA = 1;
+const MAX_CHECKPOINTS = 50;
+
+const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+const list = (value, maxItems, maxLength) => (Array.isArray(value)
+  ? value.filter((item) => typeof item === 'string').slice(0, maxItems).map((item) => item.slice(0, maxLength))
+  : []);
+
+/** 检查点里的任务：与落盘图同一个形状，续跑计划可以直接读。 */
+function compactTask(task) {
+  if (!task || typeof task !== 'object' || typeof task.id !== 'string') return null;
+  return {
+    id: text(task.id, 40),
+    title: text(task.title, 80),
+    status: text(task.status, 20),
+    assignedHarness: text(task.assignedHarness, 40),
+    dependencies: list(task.dependencies, 32, 40),
+    artifacts: list(task.artifacts, 12, 200),
+    attempts: Number.isFinite(Number(task.attempts)) ? Number(task.attempts) : 0,
+    error: text(task.error, 200),
+    needsHuman: task.needsHuman === true,
+    skipped: task.skipped === true,
+    conditionEvaluated: task.conditionEvaluated === true,
+    when: task.when && typeof task.when === 'object'
+      ? {
+        ref: text(task.when.ref, 40),
+        op: text(task.when.op, 16),
+        value: text(task.when.value, 200),
+        negate: task.when.negate === true,
+      }
+      : null,
+    // 完整输出不进检查点：每任务 4000 字 × 32 个，写一次就是 128 KB，
+    // 而恢复判断只用得到状态与文件引用。摘要足够表明「它交出过东西」。
+    outputDigest: text(task.output ?? task.outputDigest, 120),
+    // 幂等声明（A-406 第 6 条）：标明「这一步重跑不会重复产生副作用」，
+    // 恢复时才敢自动重跑被判为中断的节点。
+    recoverySafe: task.recoverySafe === true,
+  };
+}
+
+/** 从运行 + 图快照造一份检查点。 */
+export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() } = {}) {
+  if (!run || !snapshot) return null;
+  const tasks = (Array.isArray(snapshot.tasks) ? snapshot.tasks : [])
+    .map(compactTask)
+    .filter(Boolean);
+  return {
+    schema: CHECKPOINT_SCHEMA,
+    runId: run.id,
+    prompt: text(run.prompt, 400),
+    cwd: text(run.cwd, 400),
+    projectId: text(run.projectId, 30),
+    mode: text(run.mode, 20),
+    harnessIds: list(run.harnessIds, 8, 40),
+    parentRunId: run.parentRunId || null,
+    // 设计图与节点映射原样带走：恢复出来的运行要能继续在编辑器里看状态、
+    // 也要能再存回模板。
+    design: run.design || null,
+    nodeMap: snapshot.nodeMap || run.graph?.nodeMap || null,
+    createdAt: text(run.createdAt, 40),
+    updatedAt: now,
+    // 上一次恢复的记录：用来限制「恢复之后又崩了」不要无限自动重试。
+    recovery: run.recovery || null,
+    tasks,
+    progress: snapshot.progress || null,
+  };
+}
+
+/**
+ * 可恢复性判定（纯函数）。
+ *
+ * @returns {{action: 'auto'|'manual'|'nothing', reuse: string[], pending: string[],
+ *   interrupted: string[], failed: string[], blocked: string[], reason: string}}
+ *   - `auto`：没有任何未知状态的节点，可以直接续跑；
+ *   - `manual`：有节点在崩溃瞬间正在执行、或已经失败，需要人确认后才重跑；
+ *   - `nothing`：没有可继续的部分（全完成，或压根还没拆解任务）。
+ */
+export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
+  const tasks = Array.isArray(checkpoint?.tasks) ? checkpoint.tasks : [];
+  const reuse = [];
+  const pending = [];
+  const interrupted = [];
+  const failed = [];
+  const blocked = [];
+  for (const task of tasks) {
+    switch (task.status) {
+      case 'COMPLETED':
+        // 条件跳过也是 COMPLETED，但它不是成果；续跑计划会自己处理这一类，
+        // 这里只统计「真正可复用的」。
+        if (!task.skipped) reuse.push(task.id);
+        break;
+      case 'RUNNING':
+      case 'RETRYING':
+        interrupted.push(task.id);
+        break;
+      case 'FAILED':
+      case 'TIMED_OUT':
+        failed.push(task.id);
+        break;
+      case 'BLOCKED':
+      case 'CANCELLED':
+        blocked.push(task.id);
+        break;
+      default:
+        pending.push(task.id);
+        break;
+    }
+  }
+
+  if (!tasks.length) {
+    return {
+      action: 'nothing',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: '这次运行还没拆解出任务，直接重新发起即可',
+    };
+  }
+
+  const attempt = Number(checkpoint?.recovery?.attempt) || 0;
+  if (attempt >= maxAutoAttempts) {
+    return {
+      action: 'manual',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: `已经自动恢复过 ${attempt} 次，再崩一次就不再自动重试`,
+    };
+  }
+
+  // 崩溃瞬间正在跑的节点：写盘结果未知，默认不能自动重跑。
+  const unsafe = interrupted.filter((id) => {
+    const task = tasks.find((item) => item.id === id);
+    return !task?.recoverySafe;
+  });
+  if (unsafe.length) {
+    return {
+      action: 'manual',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: `任务「${unsafe.join('、')}」在中断时正在执行，无法确定是否已写入文件`,
+    };
+  }
+  if (blocked.length) {
+    return {
+      action: 'manual',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: `任务「${blocked.join('、')}」的结束原因无法自动判断`,
+    };
+  }
+  if (failed.length) {
+    return {
+      action: 'manual',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: `任务「${failed.join('、')}」在中断前已经失败，重跑前请先确认原因`,
+    };
+  }
+  if (pending.length || interrupted.length) {
+    return {
+      action: 'auto',
+      reuse,
+      pending,
+      interrupted,
+      failed,
+      blocked,
+      reason: interrupted.length
+        ? `被中断的任务已标记可重跑，继续执行剩余 ${pending.length + interrupted.length} 个节点`
+        : `继续执行剩余 ${pending.length} 个节点（已复用的成果不重跑）`,
+    };
+  }
+  return {
+    action: 'nothing',
+    reuse,
+    pending,
+    interrupted,
+    failed,
+    blocked,
+    reason: '所有节点都已完成，没有需要恢复的部分',
+  };
+}
+
+/** 这条运行是被启动时的孤儿收敛收掉的吗？（正常结束的不算） */
+function orphanedByStartup(run) {
+  const events = Array.isArray(run?.events) ? run.events : [];
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index];
+    if (event?.kind === 'run') return event.reason === 'orphan';
+  }
+  return false;
+}
+
+/**
+ * 检查点的落盘。
+ *
+ * 不做节流：检查点只在节点状态变化时写，一次运行最多几十次、每次十几 KB，
+ * 比「为了省几次 IO 而丢掉最后一个任务的完成记录」划算。
+ */
+export class CheckpointStore {
+  #dir;
+
+  #writes = 0;
+
+  constructor(dir) {
+    if (typeof dir !== 'string' || !dir) throw new Error('CheckpointStore 需要目录');
+    this.#dir = dir;
+  }
+
+  get dir() {
+    return this.#dir;
+  }
+
+  pathFor(runId) {
+    return path.join(this.#dir, `${String(runId).replace(/[^A-Za-z0-9_-]/g, '')}.json`);
+  }
+
+  write(run, snapshot) {
+    const checkpoint = buildCheckpoint(run, snapshot);
+    if (!checkpoint) return null;
+    try {
+      fs.mkdirSync(this.#dir, { recursive: true });
+      atomicWriteJson(this.pathFor(checkpoint.runId), checkpoint, 0o600);
+      this.#writes += 1;
+      if (this.#writes % 20 === 0) this.prune();
+    } catch {
+      // 写不了检查点不该让运行失败：它是崩溃后的补救，不是执行的前置条件。
+      // 但下一次还会试，不会因为一次 EPERM 就永久放弃。
+    }
+    return checkpoint;
+  }
+
+  read(runId) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.pathFor(runId), 'utf8'));
+      return raw && raw.schema === CHECKPOINT_SCHEMA ? raw : null;
+    } catch {
+      return null;
+    }
+  }
+
+  list() {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.#dir).filter((name) => name.endsWith('.json'));
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const name of names) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(this.#dir, name), 'utf8'));
+        if (raw && raw.schema === CHECKPOINT_SCHEMA && raw.runId) out.push(raw);
+      } catch {
+        // 半截文件（崩溃时正在写）：忽略。它对应的运行下次启动仍会被
+        // 当成孤儿收掉，只是没有精细恢复信息。
+      }
+    }
+    return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  }
+
+  remove(runId) {
+    try {
+      fs.rmSync(this.pathFor(runId), { force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 只保留最近 N 份：被删掉运行记录的检查点不该无限堆积。 */
+  prune(max = MAX_CHECKPOINTS) {
+    let names = [];
+    try {
+      names = fs.readdirSync(this.#dir).filter((name) => name.endsWith('.json'));
+    } catch {
+      return 0;
+    }
+    if (names.length <= max) return 0;
+    const stats = names.map((name) => {
+      const full = path.join(this.#dir, name);
+      let at = 0;
+      try {
+        at = fs.statSync(full).mtimeMs;
+      } catch {
+        at = 0;
+      }
+      return { full, at };
+    }).sort((a, b) => b.at - a.at);
+    let removed = 0;
+    for (const item of stats.slice(max)) {
+      try {
+        fs.rmSync(item.full, { force: true });
+        removed += 1;
+      } catch {
+        /* 删不掉就留着，下次再试 */
+      }
+    }
+    return removed;
+  }
+}
+
+/**
+ * 恢复的执行者。
+ *
+ * 它不直接跑任务：先把检查点里的节点状态回灌进运行记录，再交给既有的
+ * `resumeRun` —— 复用「已完成的不重跑、成果缺失就降级」那套已经验证过的
+ * 逻辑，而不是另写一份调度。
+ */
+export class RecoveryManager {
+  constructor({
+    store, orchestrator, checkpoints, autoResume = false, maxAutoAttempts = 1,
+  }) {
+    this.store = store;
+    this.orchestrator = orchestrator;
+    this.checkpoints = checkpoints;
+    this.autoResume = autoResume;
+    this.maxAutoAttempts = maxAutoAttempts;
+  }
+
+  /**
+   * 扫描可恢复的运行。只读：不创建运行、不改运行状态。
+   *
+   * 过滤掉三种：已经终态的（陈旧检查点）、隔壁进程还在跑的、检查点里
+   * 没有任务的（还没拆解，恢复不了）。
+   */
+  scan() {
+    const entries = [];
+    for (const checkpoint of this.checkpoints.list()) {
+      const run = this.store.get(checkpoint.runId);
+      if (!run) {
+        // 运行记录被保留策略清掉了：检查点没有意义，顺手删除。
+        this.checkpoints.remove(checkpoint.runId);
+        continue;
+      }
+      if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) continue;
+      const plan = planRecovery(checkpoint, { maxAutoAttempts: this.maxAutoAttempts });
+      // 启动时 `adoptOrphanRuns` 已经把非终态记录统一收敛成 FAILED。所以
+      // 「终态」不能直接当成「不需要恢复」——要看它是正常结束，还是被当成
+      // 孤儿收掉的。后者恰恰是最需要恢复的那一类。
+      if (isTerminal(run.state)) {
+        if (!orphanedByStartup(run) || plan.action === 'nothing') {
+          this.checkpoints.remove(checkpoint.runId);
+          continue;
+        }
+      } else if (plan.action === 'nothing') {
+        // 还在跑、但检查点里没有任务：多半是正在拆解。不能删它的检查点
+        // （那等于把正在发生的运行踢出恢复列表），也不该列成「可恢复」。
+        continue;
+      }
+      entries.push({
+        runId: run.id,
+        prompt: checkpoint.prompt,
+        cwd: checkpoint.cwd,
+        projectId: checkpoint.projectId,
+        updatedAt: checkpoint.updatedAt,
+        action: plan.action,
+        reason: plan.reason,
+        counts: {
+          reuse: plan.reuse.length,
+          pending: plan.pending.length,
+          interrupted: plan.interrupted.length,
+          failed: plan.failed.length,
+          blocked: plan.blocked.length,
+        },
+        blockedTasks: [...plan.interrupted, ...plan.failed, ...plan.blocked].slice(0, 12),
+        // 让界面与 CLI 能区分「可以一键恢复」和「需要先确认」。
+        needsConfirmation: plan.action === 'manual',
+      });
+    }
+    return entries;
+  }
+
+  /** 自动恢复所有 `auto` 条目。默认关闭，只在显式开启时调用。 */
+  async autoRecoverAll({ limit = 3 } = {}) {
+    const done = [];
+    for (const entry of this.scan().filter((item) => item.action === 'auto').slice(0, limit)) {
+      try {
+        const result = await this.recover(entry.runId, { reason: '进程异常退出后自动恢复' });
+        done.push({ runId: entry.runId, ok: result.ok !== false, childRunId: result.run?.id || null });
+      } catch (error) {
+        done.push({ runId: entry.runId, ok: false, error: String(error?.message || error) });
+      }
+    }
+    return done;
+  }
+
+  /**
+   * 恢复一次运行。
+   *
+   * @param {string} runId 被打断的运行
+   * @param {{force?: boolean, reason?: string}} options
+   *   `force` 表示用户已经确认「中断的节点可以重跑」，跳过安全检查。
+   */
+  async recover(runId, { force = false, reason = '' } = {}) {
+    const checkpoint = this.checkpoints.read(runId);
+    if (!checkpoint) {
+      throw new HttpError(404, '没有这次运行的检查点，无法恢复', 'checkpoint_missing');
+    }
+    const run = this.store.get(runId);
+    if (!run) {
+      this.checkpoints.remove(runId);
+      throw new HttpError(404, '找不到这次运行', 'run_missing');
+    }
+    if (!isTerminal(run.state) && run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(409, '这次运行由另一个 icolink 进程持有，不能在这里恢复', 'run_owned_elsewhere');
+    }
+
+    const plan = planRecovery(checkpoint, { maxAutoAttempts: this.maxAutoAttempts });
+    if (plan.action === 'nothing') {
+      this.#settle(run, { state: 'nothing', reason: plan.reason, plan });
+      this.checkpoints.remove(runId);
+      return { ok: true, nothing: true, plan };
+    }
+    if (plan.action === 'manual' && !force) {
+      this.#settle(run, {
+        state: 'manual',
+        reason: plan.reason,
+        plan,
+        blocked: [...plan.interrupted, ...plan.failed, ...plan.blocked],
+      });
+      return {
+        ok: false, needsConfirmation: true, plan, error: plan.reason,
+      };
+    }
+
+    // 检查点里的节点状态比运行记录新（记录只在结束时写全图），先回灌：
+    // 否则续跑计划看到的还是「什么都没跑」，会把完成过的任务全部重做。
+    this.#rehydrate(run, checkpoint);
+    if (!isTerminal(run.state)) {
+      this.store.finishRun(run.id, 'FAILED', '进程中断，准备恢复');
+    }
+
+    const attempt = (Number(checkpoint.recovery?.attempt) || 0) + 1;
+    const recovery = {
+      fromRunId: run.id,
+      reason: reason || plan.reason,
+      attempt,
+      at: new Date().toISOString(),
+      // 恢复时重跑的范围：中断的（可能半写）与失败的任务。已完成的上游复用。
+      rerun: [...plan.interrupted, ...plan.failed].slice(0, 32),
+      reused: plan.reuse.slice(0, 32),
+      forced: force === true,
+    };
+
+    let child = null;
+    try {
+      child = await this.orchestrator.resumeRun(run.id, {
+        harnessIds: checkpoint.harnessIds,
+        note: `恢复：${recovery.reason}`,
+        recovery,
+      });
+    } catch (error) {
+      // 续跑起不来（例如成果核对判定无法继续）：保留检查点，把原因说清楚。
+      this.#settle(run, {
+        state: 'manual',
+        reason: String(error?.message || error),
+        plan,
+        blocked: [...plan.interrupted, ...plan.failed],
+      });
+      throw error;
+    }
+
+    this.#settle(run, {
+      state: 'resumed',
+      reason: recovery.reason,
+      plan,
+      childRunId: child.id,
+      at: recovery.at,
+      attempt,
+    });
+    // 父运行的检查点到此为止：恢复出来的运行有自己的检查点，留着旧的只会
+    // 让「可恢复列表」里多一条已经处理过的记录。
+    this.checkpoints.remove(run.id);
+    return { ok: true, plan, run: child };
+  }
+
+  /** 放弃恢复：删检查点，把原因记在运行上。 */
+  drop(runId, { reason = '用户放弃了恢复' } = {}) {
+    const run = this.store.get(runId);
+    this.checkpoints.remove(runId);
+    if (run) {
+      if (!isTerminal(run.state)) {
+        this.store.finishRun(run.id, 'FAILED', reason);
+      }
+      this.#settle(run, { state: 'dropped', reason });
+    }
+    return { ok: true };
+  }
+
+  /** 把检查点里的节点状态与设计图回灌进运行记录。 */
+  #rehydrate(run, checkpoint) {
+    const tasks = checkpoint.tasks.map((task) => ({
+      ...task,
+      // 恢复前把中断中的节点标成失败：否则续跑会把它当成「还在跑」而阻塞下游。
+      status: task.status === 'RUNNING' || task.status === 'RETRYING' ? 'FAILED' : task.status,
+      error: task.error || (task.status === 'RUNNING' || task.status === 'RETRYING' ? '进程中断' : ''),
+    }));
+    this.store.updateRun(run.id, {
+      graph: {
+        tasks,
+        nodeMap: checkpoint.nodeMap || null,
+        progress: checkpoint.progress || null,
+        truncated: 0,
+        ok: false,
+      },
+    });
+  }
+
+  /** 在运行记录上写恢复结论，并推一条事件。 */
+  #settle(run, {
+    state, reason, plan = null, childRunId = '', blocked = [], at = new Date().toISOString(), attempt = 0,
+  }) {
+    const recovery = {
+      state,
+      reason: String(reason || '').slice(0, 300),
+      at,
+      attempt: Number(attempt) || Number(run.recovery?.attempt) || 0,
+      childRunId: childRunId || '',
+      blocked: blocked.slice(0, 12),
+      counts: plan
+        ? {
+          reuse: plan.reuse.length,
+          pending: plan.pending.length,
+          interrupted: plan.interrupted.length,
+          failed: plan.failed.length,
+          blocked: plan.blocked.length,
+        }
+        : null,
+    };
+    this.store.setRecovery(run.id, recovery);
+    return recovery;
+  }
+}

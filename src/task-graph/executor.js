@@ -56,10 +56,23 @@ export async function runGraph(normalized, {
   concurrency = 4,
   signal = null,
   onEvent = null,
+  // 节点级进度（A-406）：每个节点定局后交出一份快照，由编排层写成检查点。
+  // 与 onEvent 分开：事件是给界面/事件流用的高频信号，快照是给崩溃恢复用的
+  // 低频存档，两者的调用时机与体积要求都不一样。
+  onProgress = null,
 } = {}) {
   if (typeof execute !== 'function') throw new Error('runGraph 需要 execute 回调');
   const graph = new TaskGraph(normalized);
+  /** 节点定局：这时候的图才是「可以据以恢复」的。 */
+  const settled = new Set(['task_done', 'task_failed', 'task_cancelled', 'task_review_exhausted']);
   const emit = (event) => {
+    if (onProgress && settled.has(event?.type)) {
+      try {
+        onProgress(graph.snapshot(), event);
+      } catch {
+        /* 检查点写失败不该让任务停下 */
+      }
+    }
     if (!onEvent) return;
     try {
       onEvent(event);

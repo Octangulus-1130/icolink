@@ -247,6 +247,9 @@ export class TaskGraph {
         // 原本该跳过的那一支会照常执行。
         when: task.when ? { ...task.when } : null,
         conditionEvaluated: task.conditionEvaluated === true,
+        // 恢复策略（A-406）：检查点与续跑图都要带上，否则「这一步可以安全
+        // 重跑」的声明只活在内存里，崩溃恢复时被当成「未知」而卡住。
+        recoverySafe: task.recoverySafe === true,
         // 是否被条件跳过。与「完成」共用状态，但界面上要分开显示：
         // 一个「跳过了」的节点和「做完了」的节点看起来一样会误导。
         skipped: task.skipped === true,

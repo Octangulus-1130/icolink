@@ -153,3 +153,17 @@ test('A-404 连线：从另一个出口重连同一条件节点，是「换一�
   assert.equal(dup.ok, false);
   assert.match(dup.error, /已经存在/);
 });
+
+test('A-406 画布：可安全重跑标记随保存/加载往返', () => {
+  const node = { ...createNode('agent'), id: 'a', title: 'A', description: '做 A', recoverySafe: true };
+  const tasks = nodesToTasks([node]);
+  assert.equal(tasks[0].recoverySafe, true, '勾了就要写进模板');
+
+  const back = nodesFromTemplate({ graph: { tasks } });
+  assert.equal(back[0].recoverySafe, true, '读回来还要是勾上的');
+
+  // 没勾的节点不写字段：默认值由服务端兜（false），不必每个模板都带一遍。
+  const plain = nodesToTasks([{ ...createNode('agent'), id: 'b', title: 'B', description: 'x' }]);
+  assert.equal('recoverySafe' in plain[0], false);
+  assert.equal(nodesFromTemplate({ graph: { tasks: plain } })[0].recoverySafe, false);
+});

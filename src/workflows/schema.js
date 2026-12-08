@@ -201,6 +201,8 @@ function designTask(task) {
     reviewPolicy: { ...task.reviewPolicy },
     // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
     when: task.when ? { ...task.when } : null,
+    // 崩溃恢复（A-406）：标了它，恢复时这一步允许自动重跑。
+    recoverySafe: task.recoverySafe === true,
   };
 }
 
@@ -425,6 +427,7 @@ export function compileWorkflowTasks(designTasks) {
       reviewer,
       reviewPolicy: { maxRevisions },
       when,
+      recoverySafe: node.recoverySafe === true,
     });
     nodeMap[node.id] = [node.id];
   }
