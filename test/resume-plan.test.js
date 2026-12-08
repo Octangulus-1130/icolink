@@ -8,6 +8,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import {
@@ -181,4 +183,27 @@ test('C02/P-302 部分文件缺失时不降级任务，但缺失清单要带出�
   assert.deepEqual(outcome.demoted, []);
   assert.deepEqual(outcome.plan.tasks.find((item) => item.id === 't2').seeded[0].artifacts, ['out/a.md']);
   assert.deepEqual(outcome.missing.map((item) => item.path), ['out/b.md']);
+});
+
+
+test('C02/P-302 复核：指向别处的符号链接不算可用材料', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const real = path.join(dir, 'real.md');
+  fs.writeFileSync(real, '# 内容');
+  const link = path.join(dir, 'link.md');
+  try {
+    fs.symlinkSync(real, link);
+  } catch {
+    t.skip('当前环境不允许创建文件符号链接（Windows 需要提权）');
+    return;
+  }
+
+  const plan = buildResumePlan(runWith([
+    { id: 't1', status: 'COMPLETED', artifacts: ['link.md'] },
+    { id: 't2', status: 'FAILED', dependencies: ['t1'] },
+  ]));
+  const check = await verifyResumeArtifacts(plan, { cwd: dir });
+  assert.deepEqual(check.missing.map((item) => item.path), ['link.md'],
+    'lstat 判链接：不能因为目标暂时存在就当成可复用材料');
 });

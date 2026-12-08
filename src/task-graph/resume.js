@@ -226,14 +226,18 @@ export function buildResumePlan(run, { demote = [] } = {}) {
 /* ── 成果核对（C02 / P-302） ───────────────────────────── */
 
 /**
- * 默认的存在性判断：能 stat 到、而且是普通文件。
+ * 默认的存在性判断：能 lstat 到、是普通文件、且不是链接。
  *
  * 只判「存在」不够：路径可能被换成一个目录，下游按文件读只会得到一个
  * EISDIR，而错误会落在任务里，看起来像是 Agent 无能。
+ *
+ * 链接单独拒绝：`stat` 会跟随它，一条指向工作区外（甚至已不存在的目标）的
+ * 链接会被这里判成「材料可用」，可它随时可能被第三方改写。材料复核要回答的
+ * 是「这次续跑能交付哪些文件」，不是「系统上还能不能读到某个字节」。
  */
 async function defaultExists(full) {
   try {
-    const info = await fs.stat(full);
+    const info = await fs.lstat(full);
     return info.isFile();
   } catch {
     return false;

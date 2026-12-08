@@ -29,7 +29,14 @@ export const BRANCH_WORKSPACE_LIMITS = Object.freeze({
   maxFiles: 500,
   /** 累计字节上限。分支是为了继续工作，不是为了搬仓库。 */
   maxBytes: 64 * 1024 * 1024,
+  /** 清理时默认保留最近这么多个工作区。 */
+  keep: 20,
+  /** 清理时只动超过这么多天的目录。 */
+  maxAgeDays: 30,
 });
+
+/** 目录名形如 `branch-<base36 时间>-<8 位随机>`，只认这种，避免误删别的目录。 */
+const BRANCH_DIR_RE = /^branch-[a-z0-9]+-[0-9a-f]{8}$/;
 
 /**
  * 为一次分支准备独立工作区。
@@ -132,4 +139,111 @@ export async function prepareBranchWorkspace(parentCwd, { artifacts = [], limits
   }
 
   return { dir, copied, skipped };
+}
+
+/**
+ * 列出可以清理的分支工作区，**不删除任何东西**。
+ *
+ * 分支目录是 Agent 真写过文件的地方，不是纯缓存：自动删掉等于替用户决定
+ * 「这些成果不要了」。所以清理做成两步——先列出来，用户在 CLI 里加 `--yes`
+ * 才真正删除。判断规则同时满足三条才算候选：
+ *   1. 在 `keep` 个最新目录之外；
+ *   2. mtime 早于 `maxAgeDays` 天；
+ *   3. 不在 `protect` 里（调用方传入仍活跃的运行目录）。
+ *
+ * @returns {Promise<{base: string, branches: object[], keep: object[], removable: object[], skipped: object[]}>}
+ */
+export async function inspectBranchWorkspaces(parentCwd, {
+  keep = BRANCH_WORKSPACE_LIMITS.keep,
+  maxAgeDays = BRANCH_WORKSPACE_LIMITS.maxAgeDays,
+  protect = [],
+  now = Date.now(),
+} = {}) {
+  const asked = path.resolve(String(parentCwd || '.'));
+  let root;
+  try {
+    root = await fs.realpath(asked);
+  } catch {
+    throw new Error(`分支工作区的父目录不可用：${asked}`);
+  }
+  const base = path.join(root, '.icolink', 'branches');
+  let entries;
+  try {
+    entries = await fs.readdir(base, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      return { base, branches: [], keep: [], removable: [], skipped: [] };
+    }
+    throw error;
+  }
+
+  const protectedDirs = new Set();
+  for (const item of Array.isArray(protect) ? protect : []) {
+    if (typeof item !== 'string' || !item) continue;
+    try {
+      // 运行记录里的 cwd 可能是用户写的别名；目录列举用的是真实路径，
+      // 保护集合也必须换成真实路径，否则「正在跑」会被误判成可删。
+      protectedDirs.add(await fs.realpath(item));
+    } catch {
+      protectedDirs.add(path.resolve(item));
+    }
+  }
+
+  const branches = [];
+  for (const entry of entries) {
+    // `withFileTypes` 的 isDirectory() 对链接返回 false，正好符合「链接不碰」。
+    if (!entry.isDirectory() || !BRANCH_DIR_RE.test(entry.name)) continue;
+    const dir = path.join(base, entry.name);
+    let info;
+    try {
+      info = await fs.lstat(dir);
+    } catch {
+      continue;
+    }
+    if (info.isSymbolicLink() || !info.isDirectory()) continue;
+    branches.push({ name: entry.name, dir, mtimeMs: info.mtimeMs });
+  }
+  branches.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  const keepCount = Math.max(0, Math.trunc(Number(keep) || 0));
+  const days = Number(maxAgeDays);
+  const cutoff = Number.isFinite(days) && days >= 0 ? now - days * 24 * 60 * 60 * 1000 : 0;
+
+  const kept = [];
+  const removable = [];
+  const skipped = [];
+  branches.forEach((item, index) => {
+    if (protectedDirs.has(path.resolve(item.dir))) {
+      skipped.push({ ...item, reason: 'active' });
+    } else if (index < keepCount) {
+      kept.push(item);
+    } else if (item.mtimeMs > cutoff) {
+      skipped.push({ ...item, reason: 'recent' });
+    } else {
+      removable.push(item);
+    }
+  });
+
+  return { base, branches, keep: kept, removable, skipped };
+}
+
+/**
+ * 真正删除候选目录。只接受 `inspectBranchWorkspaces` 给出的路径，且删除前
+ * 再 lstat 一次：列目录与删除之间，路径可能被换成链接。
+ */
+export async function pruneBranchWorkspaces(parentCwd, options = {}) {
+  const plan = await inspectBranchWorkspaces(parentCwd, options);
+  const removed = [];
+  const failed = [];
+  for (const item of plan.removable) {
+    try {
+      const info = await fs.lstat(item.dir);
+      if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('not_directory');
+      await fs.rm(item.dir, { recursive: true, force: false });
+      removed.push(item.name);
+    } catch (error) {
+      failed.push({ name: item.name, reason: String(error?.code || error?.message || 'remove_failed') });
+    }
+  }
+  return { ...plan, removed, failed };
 }

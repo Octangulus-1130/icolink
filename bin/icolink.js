@@ -6,12 +6,13 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
+import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
 import { isTerminal } from '../src/status.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt']);
+const VALUE_FLAGS = new Set(['cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt', 'keep', 'days']);
 
 const HELP = `icolink · 本地多 Harness 协作台
 
@@ -28,6 +29,8 @@ const HELP = `icolink · 本地多 Harness 协作台
                                             从历史运行分出一支（原运行只读）
   icolink budget <runId> --grant [--seconds 600]  预算用尽挂起时授权继续
                         [--deny]                  或直接停止
+  icolink prune-branches [目录] [--keep 20] [--days 30] [--yes]
+                                            列出/清理历史分支工作区（默认只列，不删）
   icolink mcp                               以 MCP stdio 服务运行（供其他 Agent 调用）
 
 选项
@@ -182,6 +185,47 @@ async function commandBranch(argv) {
       ? `改动：${run.branchOf.changes.join('、')}`
       : '改动：无（按原参数重跑）');
     reportRun(await waitForRun(core, run.id), run.id);
+  } catch (error) {
+    console.error(String(error?.message || error));
+    process.exitCode = 1;
+  }
+}
+
+/**
+ * 列出/清理历史分支工作区。
+ *
+ * 默认只列不删：分支目录里是 Agent 真写过的文件，不是纯缓存。用户确认后
+ * 加 `--yes` 才删除；仍活跃的运行目录（非终态）会被保护。
+ */
+async function commandPruneBranches(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const cwd = rest[0] || process.cwd();
+  const keep = Math.max(1, Math.min(500, Math.trunc(Number(flags.keep) || 20)));
+  const days = Math.max(0, Math.min(3650, Math.trunc(Number(flags.days) || 30)));
+  const core = createCore();
+  const protect = [];
+  for (const item of core.store.list(500)) {
+    const run = core.store.get(item.id);
+    if (run?.cwd && !isTerminal(run.state)) protect.push(run.cwd);
+  }
+  try {
+    const plan = await inspectBranchWorkspaces(cwd, { keep, maxAgeDays: days, protect });
+    console.log(`分支工作区：${plan.base}`);
+    console.log(`共 ${plan.branches.length} 个；可清理 ${plan.removable.length} 个`
+      + `（保留最近 ${keep} 个、只动早于 ${days} 天的）`);
+    for (const item of plan.removable.slice(0, 20)) {
+      console.log(`  ${item.name}  ${new Date(item.mtimeMs).toISOString().slice(0, 10)}`);
+    }
+    if (plan.removable.length > 20) console.log(`  …另有 ${plan.removable.length - 20} 个`);
+    if (!plan.removable.length) return;
+    if (!flags.yes) {
+      console.log('未删除。确认无误后加 --yes 再执行。');
+      return;
+    }
+    const done = await pruneBranchWorkspaces(cwd, { keep, maxAgeDays: days, protect });
+    console.log(`已删除 ${done.removed.length} 个`
+      + `${done.failed.length ? `，失败 ${done.failed.length} 个` : ''}。`);
+    for (const item of done.failed) console.error(`  ${item.name}: ${item.reason}`);
   } catch (error) {
     console.error(String(error?.message || error));
     process.exitCode = 1;
@@ -365,6 +409,7 @@ async function main() {
   if (command === 'branch') return commandBranch(argv);
   if (command === 'resume') return commandResume(argv);
   if (command === 'budget') return commandBudget(argv);
+  if (command === 'prune-branches') return commandPruneBranches(argv);
   if (command === 'mcp') return startMcpServer({ core: createCore() });
   console.log(HELP);
   process.exitCode = 1;

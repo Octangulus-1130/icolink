@@ -11,7 +11,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { BRANCH_WORKSPACE_LIMITS, prepareBranchWorkspace } from '../src/storage/branch-workspace.js';
+import {
+  BRANCH_WORKSPACE_LIMITS,
+  inspectBranchWorkspaces,
+  prepareBranchWorkspace,
+  pruneBranchWorkspaces,
+} from '../src/storage/branch-workspace.js';
 
 function tempDir(t, prefix = 'icolink-branchws-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -130,4 +135,42 @@ test('C02/P-303 分支工作区：.icolink 本身是链接时拒绝，而不是�
   assert.equal(fs.existsSync(path.join(outside, 'branches')), false, '不能在工作区外建目录');
 
   try { fs.rmdirSync(dot); } catch { try { fs.unlinkSync(dot); } catch { /* ignore */ } }
+});
+
+test('C02/P-303 清理：默认只列不删，活跃目录受保护，非本模块目录不碰', async (t) => {
+  const root = tempDir(t);
+  const base = path.join(root, '.icolink', 'branches');
+  fs.mkdirSync(base, { recursive: true });
+  const now = Date.now();
+  const make = (name, daysAgo) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'out.txt'), '分支产出');
+    const stamp = (now - daysAgo * 24 * 60 * 60 * 1000) / 1000;
+    fs.utimesSync(dir, stamp, stamp);
+    return dir;
+  };
+  const fresh = make('branch-fresh-00112233', 1);
+  const recent = make('branch-recent-11223344', 10);
+  const old = make('branch-old-22334455', 40);
+  const live = make('branch-live-33445566', 50);
+  const foreign = path.join(base, 'keep-me');
+  fs.mkdirSync(foreign);
+
+  const plan = await inspectBranchWorkspaces(root, {
+    keep: 1, maxAgeDays: 30, protect: [live], now,
+  });
+  assert.deepEqual(plan.removable.map((item) => item.name), ['branch-old-22334455']);
+  assert.ok(plan.skipped.some((item) => item.name === 'branch-live-33445566' && item.reason === 'active'));
+  assert.equal(fs.existsSync(old), true, '列清单不能删除任何东西');
+
+  const done = await pruneBranchWorkspaces(root, {
+    keep: 1, maxAgeDays: 30, protect: [live], now,
+  });
+  assert.deepEqual(done.removed, ['branch-old-22334455']);
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(fs.existsSync(fresh), true, '最新目录要保留');
+  assert.equal(fs.existsSync(recent), true, '不够旧的即使超出 keep 也不删');
+  assert.equal(fs.existsSync(live), true, '活跃运行的目录要保护');
+  assert.equal(fs.existsSync(foreign), true, '不符合命名规则的目录不碰');
 });

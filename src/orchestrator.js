@@ -1,3 +1,6 @@
+import { realpath } from 'node:fs/promises';
+import path from 'node:path';
+
 import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
@@ -1152,6 +1155,23 @@ export class Orchestrator {
         throw new HttpError(400, `原运行的工作目录不可用：${error?.message || error}`, 'parent_cwd_unavailable');
       }
       finalCwd = workspace.dir;
+    } else if (String(parent.cwd || '').trim()) {
+      // 显式指定目录时，如果它就是父运行的目录，分支的写入会直接覆盖原成果，
+      // 与「分支不覆盖原运行」相反。明确拒绝，而不是让用户以为已经隔离。
+      const canon = async (value) => {
+        try {
+          return await realpath(value);
+        } catch {
+          return path.resolve(String(value || ''));
+        }
+      };
+      if (await canon(finalCwd) === await canon(parent.cwd)) {
+        throw new HttpError(
+          400,
+          '分支不能与父运行共用同一个工作目录；不传 cwd 会自动建独立工作区',
+          'branch_cwd_shared',
+        );
+      }
     }
 
     const changes = [];

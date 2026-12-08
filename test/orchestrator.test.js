@@ -2182,3 +2182,26 @@ test('C02/P-303 分支：原运行没有工作目录时明确拒绝，不把目�
   );
   assert.equal(store.list().length, 1, '被拒绝的分支不能留下运行记录');
 });
+
+test('C02/P-303 分支：显式指定与父运行相同的目录会被拒绝', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-same-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([makeHarness('a', '甲')], [dir]),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const parent = await orchestrator.start({
+    prompt: '原任务', harnessIds: ['a'], mode: 'broadcast', cwd: dir,
+  });
+  await waitRun(store, parent.id);
+  const before = store.list().length;
+
+  await assert.rejects(
+    () => orchestrator.branchRun(parent.id, { prompt: '再来一次', cwd: dir }),
+    (error) => error.status === 400 && error.code === 'branch_cwd_shared',
+  );
+  assert.equal(store.list().length, before, '被拒绝的分支不能留下运行记录');
+});
