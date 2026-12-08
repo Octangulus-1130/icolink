@@ -163,6 +163,14 @@ export async function assertArtifactFile(file, { roots = [], allowMissing = fals
   // dev/ino 交给调用方在 open 之后复核：检查与 open 之间路径可能被换成
   // 另一个文件，路径字符串看不出来，inode 能。Windows 上 dev/ino 也由
   // Node 提供（来自 BY_HANDLE_FILE_INFORMATION），同样可用于比对。
+  //
+  // `root` 的语义（C01 审计遗留项，写清楚以免再被当成「规范化后的根」）：
+  // 它是**命中的那个根字符串**，可能是调用方原本的写法——
+  //   · 直接字符串命中时原样返回（不做 IO，这是热路径的取舍）；
+  //   · 只有回退到规范化比较时，才是 normalizeRoots 给出的真实路径。
+  // 生产链路的调用方（ArtifactManager#roots）传进来的根已经规范化，所以写进
+  // 索引的 record.root 是规范形式；直接调用本函数并传入别名写法的场景，得到的
+  // 是它自己的写法。要规范形式，请用 normalizeRoots，而不是从返回值里猜。
   return {
     real,
     root: matched,
