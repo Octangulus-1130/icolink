@@ -311,6 +311,28 @@ export function dshProviderFrom(spec, model = '') {
   return hint.fallback || '';
 }
 
+/**
+ * 选中 provider 的线协议（`api` 字段）。
+ *
+ * 转译层只在「发请求的那一层说 Anthropic Messages」时才有意义。dsh 的自建
+ * provider 常常是 `openai-completions`，此时它自己就发 OpenAI 请求，再套一层
+ * 转译纯属多余——界面上那个开关该消失，而不是让用户猜。
+ */
+export function providerApiOf(spec, provider) {
+  const hint = spec?.providerFrom;
+  if (!hint || !provider) return '';
+  const file = expandHome(hint.file || '');
+  if (!file) return '';
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+  const found = listProviders(text).find((item) => item.name === provider);
+  return found ? found.api : '';
+}
+
 /** 读某个 loader 条目里的 provider 标量；没有就返回空串。 */
 function providerOfEntry(text, id) {
   const marker = `id: ${id}`;
@@ -354,10 +376,13 @@ function listProviders(text) {
     if (indent === base + 2 && trimmed.endsWith(':')) {
       const name = trimmed.slice(0, -1).trim();
       if (name && !name.includes(' ')) {
-        current = { name, models: [] };
+        current = { name, api: '', models: [] };
         out.push(current);
         continue;
       }
+    }
+    if (current && trimmed.startsWith('api:')) {
+      current.api = trimmed.slice('api:'.length).trim().replace(/["']/g, '');
     }
     if (current && trimmed.startsWith('- id:')) {
       current.models.push(trimmed.slice('- id:'.length).trim().replace(/["']/g, ''));

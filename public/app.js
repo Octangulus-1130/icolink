@@ -2951,8 +2951,8 @@ function renderHarnessDetail() {
   // 转译只在「CLI 发 Anthropic、目标只收 OpenAI」时才有意义。dsh 的地址是
   // 写进 provider 的，而自建 provider 多半本来就是 OpenAI 形状——这时勾上
   // 只是多一层。把话说到这里，避免再出现「以为必须勾」。
-  const bridgeHint = harness.baseUrlVia === 'provider-overlay'
-    ? t('自建 provider 若已是 OpenAI 格式，不需要转译；内置 provider 才可能需要。')
+  const bridgeHint = harness.bridgeSuggested === false
+    ? t('当前 provider 是 OpenAI 格式，通常不需要转译；切回内置 provider 才可能需要。')
     : '';
   ui.hdBridgeNote.textContent = harness.bridge && state.bridge && state.bridge.running === false
     ? t('转译层没有启动，请求直接发出。')

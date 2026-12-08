@@ -94,6 +94,7 @@ function publicHarness(harness) {
     authDetail: harness.authDetail || '',
     authUsesStore: Boolean(harness.authUsesStore),
     baseUrlVia: harness.baseUrlVia || '',
+    bridgeSuggested: harness.bridgeSuggested !== false,
     version: harness.version,
     enabled: harness.enabled,
     note: harness.note,

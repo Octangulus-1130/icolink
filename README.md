@@ -382,16 +382,19 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 | WorkBuddy | `env` | 通过 `CODEBUDDY_BASE_URL` |
 | DeepSeek Harness | `provider-overlay` | 写进它所选 provider 的 `baseURL`（同时保留环境变量给内置 provider） |
 
-**要不要勾「协议转译」，看协议对不对得上，不看是不是官方：**
+**要不要勾「协议转译」，看“发请求的那一层”说什么协议——不是看端点属于谁：**
 
-| CLI 说话 | 目标端点 | 需要转译 |
-| --- | --- | --- |
-| Anthropic | 官方 `https://api.deepseek.com/anthropic` | 否 |
-| Anthropic | 官方 `https://api.deepseek.com/v1`（OpenAI 形状） | 是 |
-| Anthropic | 自建 OpenAI-only 网关（如学校 `.../v1`） | 是 |
-| OpenAI（dsh 的自建 provider，`api: openai-completions`） | OpenAI 网关 | 否 |
+| dsh 当前用的 provider | 它发出的协议 | 目标端点 | 需要转译 |
+| --- | --- | --- | --- |
+| 内置 `deepseek-official` | Anthropic Messages | 官方 `https://api.deepseek.com/anthropic` | 否 |
+| 内置 `deepseek-official` | Anthropic Messages | 官方 `https://api.deepseek.com/v1`（OpenAI 形状） | 是 |
+| 内置 `deepseek-official` | Anthropic Messages | 学校 `.../v1`（OpenAI-only） | 是 |
+| 自建 `westlake` | OpenAI（`api: openai-completions`） | 学校 `.../v1` | **否** |
+| 自建任意 provider | OpenAI | 任意 OpenAI 网关 | 否 |
 
-所以「官方 API 必须开转译」是不对的：dsh 内置 provider 走 Anthropic Messages，官方 Anthropic 端点直接可用；只有把地址填成 OpenAI 端点时才需要转译。用自建 provider 时，它本身就发 OpenAI 请求，更不需要转译。
+Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 Anthropic，所以官方不需要转译；只有把它们指向「只收 OpenAI」的网关时才需要。
+
+dsh 的界面会按当前 provider 的 `api` 给出提示：`openai-completions` 时显示「通常不需要转译」，但开关不会被强制禁用——切回内置 provider 时它仍然可用。
 
 ## 附件
 

@@ -22,7 +22,7 @@ const EN = {
   '本地服务已断开': 'Local service disconnected',
   '设置': 'Settings',
   '关闭设置': 'Close settings',
-  '自建 provider 若已是 OpenAI 格式，不需要转译；内置 provider 才可能需要。': 'A custom provider that already speaks OpenAI needs no translation; only the built-in provider may.',
+  '当前 provider 是 OpenAI 格式，通常不需要转译；切回内置 provider 才可能需要。': 'The selected provider already speaks OpenAI, so translation is usually unnecessary; it may matter if you switch back to the built-in provider.',
   '会写进它当前使用的 provider；换 provider 也照样生效。': 'Written into the provider it currently uses; still applies if you switch providers.',
   '通过环境变量 {name} 传给 CLI。': 'Passed to the CLI through the {name} environment variable.',
   '这个 Harness 优先使用它自己的凭据库。这里的密钥会作为环境变量传入，但如果改了不生效，请改它的凭据库。': 'This harness prefers its own credential store. The key here is passed as an environment variable; if a change has no effect, update that store instead.',

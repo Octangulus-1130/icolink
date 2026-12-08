@@ -11,7 +11,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { ConfigStore } from '../src/config.js';
+import { ConfigStore, bridgeSuggestedFor } from '../src/config.js';
 
 function freshStore() {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-test-'));
@@ -475,4 +475,47 @@ test('读盘时清掉的旧默认参数要写回磁盘，别留一条误导人�
     // 别的字段不能顺手一起清掉：模型名是用户自己选的。
     assert.equal(onDisk.overrides.workbuddy.model, 'deepseek-flash');
   } finally { done(); }
+});
+
+
+/*
+ * 「学校是 OpenAI 端点，所以必须转译」是个常见误解：转译是否可用，取决于
+ * dsh 当前选中的 provider 说什么协议，而不是端点属于谁。
+ */
+function dshProfile(api) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-bridge-'));
+  const file = path.join(dir, 'cordis.patch.yml');
+  writeFileSync(file, [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      westlake:',
+    `        api: ${api}`,
+    '        baseURL: https://hpc-api.westlake.edu.cn/v1',
+    '        models:',
+    '        - id: deepseek-flash',
+  ].join(String.fromCharCode(10)), 'utf8');
+  return { dir, file };
+}
+
+function dshHarness(file) {
+  return {
+    wire: 'anthropic',
+    baseUrlEnv: 'DEEPSEEK_BASE_URL',
+    baseUrlVia: 'provider-overlay',
+    model: 'deepseek-flash',
+    modelPatch: { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } },
+  };
+}
+
+test('转译建议：自建 provider 是 OpenAI 协议时建议关闭', (t) => {
+  const { dir, file } = dshProfile('openai-completions');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(bridgeSuggestedFor(dshHarness(file)), false);
+});
+
+test('转译建议：provider 说 Anthropic Messages 时建议开启', (t) => {
+  const { dir, file } = dshProfile('anthropic-messages');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(bridgeSuggestedFor(dshHarness(file)), true);
 });

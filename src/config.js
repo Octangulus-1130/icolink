@@ -9,6 +9,7 @@ import {
 } from './util.js';
 import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
 import { describeSelfCheck, runSelfCheck } from './harness-check.js';
+import { dshProviderFrom, providerApiOf } from './runner.js';
 import {
   CapabilityCache,
   buildProfile,
@@ -382,6 +383,24 @@ function sanitizeCustomHarness(raw) {
   };
 }
 
+/**
+ * 这个 Harness 该不该出现「协议转译」开关。
+ *
+ * 预设在 CLI 层面声明 wire=anthropic，但那描述的是内置 provider。dsh 的自建
+ * provider 可能是 `openai-completions`：它自己就发 OpenAI 请求，再套一层转译
+ * 只会多一次转换。这里按**选中 provider 的线协议**收窄，避免「学校是 OpenAI
+ * 端点，所以必须转译」这种看似合理、实际取决于 provider 的误解。
+ */
+export function bridgeSuggestedFor(harness) {
+  if (!bridgeAppliesTo(harness)) return false;
+  if (harness?.baseUrlVia !== 'provider-overlay') return true;
+  const provider = dshProviderFrom(harness.modelPatch, harness.model || '');
+  const api = providerApiOf(harness.modelPatch, provider);
+  // 协议未知时不吓唬人：没读到 profile 不代表用不上转译。
+  if (!api) return true;
+  return api === 'anthropic-messages';
+}
+
 export class ConfigStore {
   constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE) {
     this.file = file;
@@ -733,6 +752,9 @@ export class ConfigStore {
     // 可不可编辑、状态行该写模型名还是「由 Harness 自己决定」。
     const modelApplies = modelAppliesTo(merged, merged.args);
     const bridgeApplies = bridgeAppliesTo(merged);
+    // 转译「建不建议开」与「能不能开」分开：能开仍由 wire 决定（否则用户
+    // 切回内置 provider 时开关会消失），建议则由当前 provider 的协议决定。
+    const bridgeSuggested = bridgeSuggestedFor(merged);
     // 能力画像：有落盘结果就回放它，没有就先拿预设里的声明拼一份。
     // 这里刻意不触发探测——列表页每次刷新都跑十个 --help，没人受得了；
     // 真正读 help 只发生在用户点「检测能力」时。
@@ -750,6 +772,7 @@ export class ConfigStore {
       modelApplies,
       // 转译层：applies 决定界面上有没有这个开关，on 是它现在开着没有。
       bridgeApplies,
+      bridgeSuggested,
       bridge: bridgeApplies && override.bridge === true,
       enabled: merged.enabled ?? (inspected.detected && inspected.probeOk),
       // 详情页的「恢复默认」靠这个判据出现：只改过超时/模型名时，
