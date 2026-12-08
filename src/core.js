@@ -29,7 +29,11 @@ export function createCore({
     console.error('[icolink] 协议转换层没能启动：', error?.message || error);
   });
 
-  const store = new Store(sessionsFile);
+  // 保留策略（P-301）来自设置：以前是写死的 40 条，用户改不动，
+  // 统计也就永远只能看到最近 40 条。改设置之后由 server 层调 store.setRetention。
+  const store = new Store(sessionsFile, {
+    maxRuns: config.settings.historyRetentionRuns,
+  });
   // 项目（P-309）与运行记录同一个数据目录。项目是配置，整份读写；
   // 全局工作区根由 config 提供，项目只能在其中收窄。
   const projects = new ProjectStore(

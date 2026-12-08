@@ -226,6 +226,7 @@ const ui = {
   setLocale: document.getElementById('set-locale'),
   setTheme: document.getElementById('set-theme'),
   setHistory: document.getElementById('set-history'),
+  setRetention: document.getElementById('set-retention'),
   setArtifactDays: document.getElementById('set-artifact-days'),
   setSynth: document.getElementById('set-synth'),
   setConcurrent: document.getElementById('set-concurrent'),
@@ -3241,6 +3242,8 @@ function openSettings() {
   ui.setLocale.value = settings.locale === 'en' ? 'en' : 'zh';
   ui.setTheme.value = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system';
   ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
+  // 保留策略（P-301）：默认 40，上限 500 —— 与 store 里的区间保持一致。
+  ui.setRetention.value = String(clampInt(settings.historyRetentionRuns, 4, 500, 40));
   // 0 是合法值（永久保留），不能被 clampInt 的 min=0 之外的兜底吞掉。
   ui.setArtifactDays.value = String(clampInt(settings.artifactRetentionDays, 0, 3650, 30));
   ui.setSynth.checked = settings.synthesizeByDefault !== false;
@@ -3304,6 +3307,7 @@ async function saveSettings() {
     locale: ui.setLocale.value === 'en' ? 'en' : 'zh',
     theme: ['light', 'dark'].includes(ui.setTheme.value) ? ui.setTheme.value : 'system',
     historyLimit: clampInt(ui.setHistory.value, 4, 40, 12),
+    historyRetentionRuns: clampInt(ui.setRetention.value, 4, 500, 40),
     // 0 = 永久保留。只影响产物索引的元数据，不动工作区里的文件。
     artifactRetentionDays: clampInt(ui.setArtifactDays.value, 0, 3650, 30),
     synthesizeByDefault: ui.setSynth.checked,

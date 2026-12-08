@@ -824,7 +824,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     if (pathname === '/api/settings' && method === 'PATCH') {
       const body = await readJsonBody(req);
+      const before = core.config.settings.historyRetentionRuns;
       const settings = core.config.updateSettings(body);
+      // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
+      // 「保存成功，但历史还是 40 条」，下次启动才变。
+      if (settings.historyRetentionRuns !== before) {
+        core.store.setRetention({ maxRuns: settings.historyRetentionRuns });
+      }
       sendJson(res, 200, { settings });
       return;
     }
@@ -1151,16 +1157,24 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
       const daysParam = url.searchParams.get('days');
       const days = daysParam == null || daysParam === '' ? 30 : Number(daysParam);
-      // 统计只读内存里的完整记录：索引条目没有任务与步骤，拿它统计只能得到
-      // 「运行了几次」，那不是一个能帮用户判断 Agent 的数据集。
-      const runs = core.store.list(40)
-        .map((entry) => core.store.get(entry.id))
-        .filter(Boolean);
+      // 统计要覆盖**磁盘上保留的全部历史**（P-310），不是内存里最近那 40 条：
+      // 「过去 90 天这个 Agent 表现如何」读内存窗口只会得到一个假的完整性。
+      // 索引条目没有任务与步骤，所以仍然读完整记录——代价是一次目录扫描，
+      // 只在用户打开统计页时发生。
+      const history = core.store.historyRuns();
+      const runs = history.runs;
       const stats = buildStats(runs, {
         from: url.searchParams.get('from') || '',
         to: url.searchParams.get('to') || '',
         days: Number.isFinite(days) ? days : 30,
         projectId,
+        // 把「这次统计读的是什么范围」一起带出去：数据完整性是统计的一部分，
+        // 只报比率不报覆盖范围，等于让用户相信自己没看到的那部分。
+        coverage: {
+          retentionRuns: core.config.settings.historyRetentionRuns,
+          scanned: runs.length,
+          degraded: history.degraded,
+        },
       });
       sendJson(res, 200, { stats });
       return;

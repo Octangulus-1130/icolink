@@ -24,6 +24,10 @@ import {
 } from './status.js';
 
 const MAX_RUNS = 40;
+// 保留策略的可调范围（P-301）。下限 4 是「侧栏至少还能看出趋势」；
+// 上限 500 是「统计要读得完、单个会话文件不至于离谱」，不是技术极限。
+const MIN_RETENTION_RUNS = 4;
+const MAX_RETENTION_RUNS = 500;
 // 磁盘上的第二道闸（P-301）：条数之外再看总字节。40 条记录正常在 10 MB 以内，
 // 但单步输出上限是 6000 字、任务最多 32 个，真跑满时会明显更大——条数管不住它。
 const MAX_STORE_BYTES = 64 * 1024 * 1024;
@@ -31,9 +35,18 @@ const MAX_STORE_BYTES = 64 * 1024 * 1024;
 // 上千条排队/出队事件既没人读，也会把会话文件撑大。留最近 200 条足够回溯。
 const MAX_EVENTS = 200;
 
+/**
+ * 把「历史保留条数」收敛到合法区间。
+ *
+ * 配置层与存储层共用这一个函数：两处各写一套 clamp，迟早会出现「设置里存了
+ * 200、存储层又按 40 裁」这种对不上的情况。
+ */
+export function normalizeRetentionRuns(value, fallback = MAX_RUNS) {
+  return clampInt(value, MIN_RETENTION_RUNS, MAX_RETENTION_RUNS, fallback);
+}
+
 /** 允许 0：0 是「没指定」，不能当成 10 秒的下限。 */
-function safeTimeout(value) {
-  const n = Number(value);
+function safeTimeout(value) {  const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return clampInt(n, 10_000, 3_600_000, 0);
 }
@@ -230,7 +243,10 @@ export class Store {
     const { records, legacy, repaired, missing, unsupported } = this.storage.load();
     // 自愈时记录来自目录顺序，不排序就 slice 会把**最新**的几条切掉。
     const ordered = [...records].sort((a, b) => String(b?.createdAt).localeCompare(String(a?.createdAt)));
-    for (const item of ordered.slice(0, MAX_RUNS)) {
+    // 这里必须用**配置的**上限，不是常量 MAX_RUNS：保留策略（P-301）允许用户
+    // 把上限调到 200 条，若加载时还按 40 切，用户改完设置重启会发现「设置生效了，
+    // 但历史只剩 40 条」——比不生效更难解释。
+    for (const item of ordered.slice(0, this.storage.maxRuns)) {
       const run = sanitizeStoredRun(item);
       if (run) this.runs.set(run.id, run);
     }
@@ -501,6 +517,57 @@ export class Store {
     return run;
   }
 
+  /**
+   * 调整历史保留策略（P-301）。
+   *
+   * 上限从「写死的 40」变成用户可配置之后，改完设置必须当场生效：只写进配置
+   * 文件、等下次重启才生效，用户看到的是「设置保存了，但历史还是只有 40 条」。
+   */
+  setRetention({ maxRuns, maxBytes } = {}) {
+    if (Number.isFinite(Number(maxRuns)) && Number(maxRuns) > 0) {
+      this.storage.maxRuns = clampInt(maxRuns, MIN_RETENTION_RUNS, MAX_RETENTION_RUNS, this.storage.maxRuns);
+    }
+    if (Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0) {
+      this.storage.maxBytes = Math.max(1024 * 1024, Number(maxBytes));
+    }
+    // 内存里也按新上限收一次，界面列表立即反映。
+    const ordered = [...this.runs.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    for (const run of ordered.slice(this.storage.maxRuns)) this.runs.delete(run.id);
+    return { maxRuns: this.storage.maxRuns, maxBytes: this.storage.maxBytes };
+  }
+
+  /**
+   * 磁盘上的完整历史（P-310 的统计来源）。
+   *
+   * 为什么不直接用 `list()`：那条路径只覆盖**本进程内存里**的运行，条数受保留
+   * 策略限制，且进程刚启动时可能一条都没加载完。统计要回答「过去 90 天这个
+   * Agent 表现如何」，就必须去磁盘上把保留着的记录读出来。
+   *
+   * 读不出来时退回内存快照：少算几条比整个统计接口 500 好，调用方可以看
+   * `source.note` 判断是不是降级了。
+   */
+  historyRuns({ limit = 0 } = {}) {
+    let records = null;
+    try {
+      records = this.storage.load().records;
+    } catch (error) {
+      this.lastPersistError = `历史记录读取失败：${error?.message || error}`;
+      return { runs: [...this.runs.values()], degraded: true };
+    }
+    const ordered = records
+      .map((item) => sanitizeStoredRun(item))
+      .filter(Boolean)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    // 磁盘 + 内存合并：落盘是防抖的，刚落定的那条运行磁盘上可能还没有，
+    // 内存里的那份也可能是更新的快照。同 id 以内存为准——它一定是较新的。
+    const byId = new Map(ordered.map((run) => [run.id, run]));
+    for (const run of this.runs.values()) byId.set(run.id, run);
+    const merged = [...byId.values()]
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const cap = Number(limit) > 0 ? Number(limit) : this.storage.maxRuns;
+    return { runs: merged.slice(0, cap), degraded: false };
+  }
+
   get(runId) {
     return this.runs.get(runId) || null;
   }
@@ -596,7 +663,7 @@ export class Store {
   list(limit = 20) {
     return [...this.runs.values()]
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-      .slice(0, clampInt(limit, 1, MAX_RUNS, 20))
+      .slice(0, clampInt(limit, 1, this.storage.maxRuns, 20))
       .map((run) => ({
         id: run.id,
         mode: run.mode,

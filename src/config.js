@@ -21,6 +21,7 @@ import { HttpError, isTooBroadRoot } from './security.js';
 // 只借两个纯函数：上限归一化与策略词表。budget.js 不 import 任何模块，
 // 不会和 config 形成环。
 import { normalizeLimits, normalizePolicy } from './budget.js';
+import { normalizeRetentionRuns } from './store.js';
 
 export const CONFIG_FILE = path.join(HOME_DATA_DIR, 'config.json');
 // 能力画像单独一份文件：它是探测结果，会被整份覆盖写。
@@ -43,8 +44,11 @@ function defaultSettings() {
     // 界面语言与主题只影响呈现，不参与任何执行决策。
     locale: 'zh',
     theme: 'system',
-    // 侧栏「最近」显示多少条。后端保留 40 条，这里只控制展示。
+    // 侧栏「最近」显示多少条。**显示**上限，与下面的保留策略是两件事。
     historyLimit: 12,
+    // 历史保留条数（P-301）：磁盘上真正留下多少条运行记录。
+    // 以前这个数是写死的 40，用户改不动——统计也就永远只能看到最近 40 条。
+    historyRetentionRuns: 40,
     // 产物索引的保留天数（P-304）。0 表示永久保留。
     // 它只决定「元数据留多久」，**不会删除工作区里的任何文件**——清理索引
     // 与删用户成果是两件事，后者只能由用户显式发起。
@@ -162,6 +166,8 @@ function sanitizeSettings(raw) {
     locale: sanitizeLocale(source.locale),
     theme: sanitizeTheme(source.theme),
     historyLimit: clampInt(source.historyLimit, 4, 40, base.historyLimit),
+    // 保留策略与展示条数分开校验：上限比展示大得多（统计要靠它）。
+    historyRetentionRuns: normalizeRetentionRuns(source.historyRetentionRuns, base.historyRetentionRuns),
     // 0 是合法值（永久保留）；负数与写错的值回落到默认 30 天。
     artifactRetentionDays: sanitizeRetentionDays(
       source.artifactRetentionDays,

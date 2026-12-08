@@ -146,6 +146,40 @@ function formatBoard(board) {
 }
 
 /** 最小可用的 MCP stdio 服务：换行分隔 JSON-RPC，只实现工具相关方法。 */
+/**
+ * 判断一次工作空间读取是否越过项目边界（P-308）。
+ *
+ * 三条规则，缺一条都能被绕：
+ * 1. 给了 projectId 就必须是合法形状（否则拼错的 id 会落到「不匹配」分支，
+ *    报错文本看不出是拼错了还是没权限）；
+ * 2. 给了 projectId 就必须与运行的归属一致；
+ * 3. **没给 projectId 而运行属于某个项目 → 拒绝**。这条是之前缺的：
+ *    只要知道 runId 就能读到别的项目的文件路径与知识条目。
+ *
+ * 单用户本地模式下这不算跨用户泄露，但「按项目隔离」是 P-309 的承诺，
+ * 不能因为「反正都是同一个用户」就留一条静默的旁路。
+ *
+ * @returns {{ok: true} | {ok: false, code: string, message: string}}
+ */
+export function checkWorkspaceScope({ run, projectId = '' } = {}) {
+  const asked = typeof projectId === 'string' ? projectId.trim() : '';
+  if (asked && !/^prj_[a-z0-9]{8,20}$/.test(asked)) {
+    return { ok: false, code: 'project_id_invalid', message: '项目 id 格式不正确。' };
+  }
+  const runProject = typeof run?.projectId === 'string' ? run.projectId : '';
+  if (asked && runProject !== asked) {
+    return { ok: false, code: 'project_mismatch', message: '这次运行不属于该项目。' };
+  }
+  if (!asked && runProject) {
+    return {
+      ok: false,
+      code: 'project_scope_required',
+      message: '这次运行属于一个项目，请带上 projectId 再读——只用 runId 会绕过项目边界。',
+    };
+  }
+  return { ok: true };
+}
+
 export function startMcpServer({ core }) {
   const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
   const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -274,14 +308,26 @@ export function startMcpServer({ core }) {
     }
 
     if (name === 'icolink_workspace_read') {
-      const projectId = typeof args.projectId === 'string' ? args.projectId : '';
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
       let runId = typeof args.runId === 'string' ? args.runId : '';
       if (!runId) {
-        const latest = core.store.list(40).find((run) => !projectId || run.projectId === projectId);
+        const candidates = core.store.list(40);
+        // 没给 runId 时的兜底也要守边界：不声明项目就只能读「不属于任何项目」的运行。
+        const latest = projectId
+          ? candidates.find((run) => run.projectId === projectId)
+          : candidates.find((run) => !run.projectId);
         runId = latest?.id || '';
       }
       if (!runId) {
-        reply(id, { content: [{ type: 'text', text: '还没有任何运行记录。' }], isError: true });
+        reply(id, {
+          content: [{
+            type: 'text',
+            text: projectId
+              ? '这个项目下还没有可读的运行记录。'
+              : '还没有任何运行记录（不属于任何项目的运行才会在这里被默认选中；项目内的运行请带上 projectId）。',
+          }],
+          isError: true,
+        });
         return;
       }
       const run = core.store.get(runId);
@@ -289,10 +335,11 @@ export function startMcpServer({ core }) {
         reply(id, { content: [{ type: 'text', text: '找不到这次运行。' }], isError: true });
         return;
       }
-      if (projectId && run.projectId !== projectId) {
-        // 明确拒绝跨项目读取：工作空间里有文件路径与知识内容，
-        // 不能因为「同属一个用户」就自动互通。
-        reply(id, { content: [{ type: 'text', text: '这次运行不属于该项目。' }], isError: true });
+      // 项目边界（P-308）：以前只在「给了 projectId 且不匹配」时拒绝，
+      // 于是只给 runId 就能跨项目读。现在三项都校验。
+      const scope = checkWorkspaceScope({ run, projectId });
+      if (!scope.ok) {
+        reply(id, { content: [{ type: 'text', text: scope.message }], isError: true });
         return;
       }
       try {

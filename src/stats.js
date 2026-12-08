@@ -140,7 +140,7 @@ function summarize(tasks, steps) {
  * @param {{from?: string, to?: string, days?: number, projectId?: string, now?: number}} options
  */
 export function buildStats(runs = [], {
-  from = '', to = '', days = 30, projectId = '', now = Date.now(),
+  from = '', to = '', days = 30, projectId = '', now = Date.now(), coverage = null,
 } = {}) {
   const range = resolveRange({ from, to, days }, now);
   const selected = (Array.isArray(runs) ? runs : [])
@@ -208,7 +208,16 @@ export function buildStats(runs = [], {
     insufficient: selected.length === 0,
     source: {
       runs: selected.length,
-      note: '只统计本机内存中保留的最近运行（最多 40 条）；更早的记录不参与。',
+      // 数据完整性本身就是统计结论的一部分（P-310）：只说比率、不说
+      // 「这些数字覆盖了什么」，用户没法判断 90 天里的曲线是不是只算了最近 40 次。
+      scanned: Number(coverage?.scanned) || (Array.isArray(runs) ? runs.length : 0),
+      retentionRuns: Number(coverage?.retentionRuns) || 0,
+      degraded: Boolean(coverage?.degraded),
+      note: coverage?.degraded
+        ? '历史记录读取失败，本次只统计了内存中的运行；结论可能不完整。'
+        : `统计覆盖磁盘上保留的历史运行（保留上限 ${Number(coverage?.retentionRuns) || 0} 条，`
+          + `本次读到 ${Number(coverage?.scanned) || 0} 条，落在所选范围内 ${selected.length} 条）；`
+          + '更早的记录按保留策略已清理，不参与统计。',
     },
     overall: {
       runs: {
