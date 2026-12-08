@@ -198,6 +198,14 @@ export function connect(nodes, fromId, toId, { matches = true } = {}) {
     return { ok: false, nodes, error: `${metaOf(to).label}只能由任务节点连入` };
   }
   if ((to.dependencies || []).includes(fromId)) {
+    // 条件节点的两个出口画在同一个节点上：从另一个出口再连一次，意思是
+    // 「换到那一侧」，不是重复劳动。直接报「已经存在」会逼用户先删再连。
+    if (from.kind === 'condition') {
+      const next = clone(nodes);
+      const target = next.find((node) => node.id === toId);
+      target.branch = { ref: fromId, matches: matches !== false };
+      return { ok: true, nodes: next, error: '' };
+    }
     return { ok: false, nodes, error: '这条边已经存在' };
   }
   if (wouldCycle(nodes, fromId, toId)) {

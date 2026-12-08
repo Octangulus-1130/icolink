@@ -131,3 +131,25 @@ test('A-404 画布模型：新节点 id 不与已有冲突', () => {
   assert.equal(nextNodeId([{ id: 'n1' }, { id: 'n2' }]), 'n3');
   assert.equal(nextNodeId([{ id: 'n2' }]), 'n1');
 });
+
+test('A-404 连线：从另一个出口重连同一条件节点，是「换一侧」而不是报错', () => {
+  const nodes = [
+    { ...createNode('agent'), id: 'a', title: 'A', dependencies: [] },
+    { ...createNode('condition'), id: 'c', title: '条件', dependencies: ['a'] },
+    { ...createNode('agent'), id: 'b', title: 'B', dependencies: [] },
+  ];
+  const first = connect(nodes, 'c', 'b', { matches: true });
+  assert.equal(first.ok, true);
+  assert.deepEqual(first.nodes.find((n) => n.id === 'b').branch, { ref: 'c', matches: true });
+
+  // 再从「不成立」出口连同一个目标：换侧，而不是「这条边已经存在」。
+  const second = connect(first.nodes, 'c', 'b', { matches: false });
+  assert.equal(second.ok, true);
+  assert.deepEqual(second.nodes.find((n) => n.id === 'b').branch, { ref: 'c', matches: false });
+  assert.deepEqual(second.nodes.find((n) => n.id === 'b').dependencies, ['c'], '依赖不重复');
+
+  // 普通节点之间仍然不允许重复边。
+  const dup = connect(second.nodes, 'a', 'c');
+  assert.equal(dup.ok, false);
+  assert.match(dup.error, /已经存在/);
+});

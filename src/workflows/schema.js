@@ -751,6 +751,9 @@ export function renderTemplate(template, input = {}) {
     values,
     prompt,
     graph: { tasks: compiled.tasks, nodeMap: compiled.nodeMap },
+    // 渲染后的设计节点：编排层把它存进运行记录，「保存为模板」时原样取回。
+    // 用渲染后的版本而不是模板原文——参数已经在标题、描述、条件里替换过。
+    design: { tasks: rendered, nodeMap: compiled.nodeMap },
     harnessIds: [...(template.defaults?.harnesses || [])],
     mode: 'lead',
     rounds: template.defaults?.rounds,

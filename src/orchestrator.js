@@ -1062,6 +1062,9 @@ export class Orchestrator {
       parentRunId: input.parentRunId,
       resumedFrom: input.resumedFrom,
       branchOf: input.branchOf,
+      // 设计图（A-404）：只由模板启动时传入。「保存运行的任务图为模板」靠它
+      // 还原画布上的节点类型，运行图本身是编译产物，没有这些字段。
+      design: input.design,
     });
 
     this.budgets.set(run.id, budget);
@@ -1318,6 +1321,8 @@ export class Orchestrator {
       // 编辑器要按设计节点贴状态（验证/条件节点没有自己的任务）；
       // 续跑图的 id 与父运行一致，沿用原映射即可。
       nodeMap: parent.graph?.nodeMap || null,
+      // 设计图也跟着走：续跑出来的运行同样要能「存回模板」。
+      design: parent.design || null,
       resumedFrom: {
         runId: parent.id,
         at: nowIso(),

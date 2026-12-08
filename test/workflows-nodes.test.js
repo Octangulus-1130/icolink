@@ -12,6 +12,7 @@ import {
 import { evaluateCondition, matchOutput } from '../src/task-graph/condition.js';
 import { descendantsOf, planResumeWithCheck } from '../src/task-graph/resume.js';
 import { normalizeGraph } from '../src/task-graph/schema.js';
+import { Store } from '../src/store.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -577,4 +578,54 @@ test('A-404 分支汇合：同时依赖两条分支的任务被拒绝，而不�
   const verdict = validateTemplate(template, { harnessIds: HARNESSES });
   assert.equal(verdict.ok, false);
   assert.match(verdict.problems.join('；'), /暂不支持分支汇合/);
+});
+
+test('A-404 设计图随运行落盘：重开数据目录后仍能还原节点类型与分支', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'sessions.json');
+  const store = new Store(file);
+  const run = store.createRun({
+    prompt: '模板运行',
+    mode: 'lead',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    graph: {
+      tasks: [
+        { id: 'a', title: '实现', description: '做', status: 'COMPLETED' },
+        { id: 'b', title: '发布', description: '发', status: 'COMPLETED', when: { ref: 'a', op: 'contains', value: 'PASS' } },
+      ],
+      nodeMap: { c1: ['b'] },
+    },
+    design: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: '实现', description: '做', position: { x: 1, y: 2 } },
+        { id: 'c1', kind: 'condition', title: '是否通过', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'] },
+        { id: 'b', kind: 'agent', title: '发布', description: '发', dependencies: ['c1'], branch: { ref: 'c1', matches: true } },
+      ],
+      nodeMap: { a: ['a'], c1: ['b'], b: ['b'] },
+    },
+  });
+  store.persist();
+
+  const again = new Store(file);
+  const reloaded = again.get(run.id);
+  assert.ok(reloaded?.design, '设计图要落盘');
+  assert.equal(reloaded.design.tasks.length, 3);
+  assert.equal(reloaded.design.tasks.find((node) => node.id === 'c1').kind, 'condition');
+  assert.deepEqual(reloaded.design.tasks.find((node) => node.id === 'b').branch, { ref: 'c1', matches: true });
+  assert.deepEqual(reloaded.design.tasks.find((node) => node.id === 'a').position, { x: 1, y: 2 });
+  assert.deepEqual(reloaded.design.nodeMap, { a: ['a'], c1: ['b'], b: ['b'] });
+});
+
+test('A-404 设计图清洗：普通运行不带设计图，坏数据被丢弃', (t) => {
+  const dir = tempDir(t);
+  const store = new Store(path.join(dir, 'sessions.json'));
+  const plain = store.createRun({ prompt: 'x', mode: 'lead', cwd: dir, harnessIds: ['workbuddy'] });
+  assert.equal(plain.design, null, '普通运行不占这份体积');
+
+  const broken = store.createRun({
+    prompt: 'y', mode: 'lead', cwd: dir, harnessIds: ['workbuddy'],
+    design: { tasks: [{ kind: 'agent' }, null, 'x'] },
+  });
+  assert.equal(broken.design, null, '没有 id 的节点不算设计图');
 });

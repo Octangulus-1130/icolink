@@ -872,6 +872,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           timeoutMs: rendered.timeoutMs,
           budget: rendered.budget,
           graph: rendered.graph,
+          // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
+          design: rendered.design,
         });
         sendJson(res, 201, { run });
         return;
@@ -1538,7 +1540,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         const run = core.store.get(runId);
         if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
         const raw = core.store.storage?.readRun?.(runId) || run;
-        const graph = raw?.graph;
+        // 有设计图就用设计图：运行图是编译产物，验证/条件/文件节点在那里
+        // 已经变成了普通任务的字段，存回去会丢掉整张画布的结构。
+        const design = raw?.design;
+        const graph = design && Array.isArray(design.tasks) && design.tasks.length
+          ? design
+          : raw?.graph;
         if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
           throw new HttpError(400, '这次运行没有任务图，无法保存为模板', 'run_without_graph');
         }

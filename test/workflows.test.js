@@ -88,6 +88,8 @@ function fakeCore(t, dir) {
           harnessIds: input.harnessIds,
           projectId: input.projectId || '',
           graph: input.graph || null,
+          // 走真实的落盘形状：编排层会把设计图挂在运行上。
+          design: input.design || null,
         };
         runs.set(run.id, run);
         return run;
@@ -380,4 +382,73 @@ test('A-403 HTTP：没有任务图的运行不能保存为模板', async (t) => 
   });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).code, 'run_without_graph');
+});
+
+test('A-404 HTTP：模板跑出来的运行存回模板，节点类型与分支不丢', async (t) => {
+  const dir = tempDir(t);
+  const { core } = fakeCore(t, dir);
+  const { base, auth } = await boot(t, core);
+
+  const created = await fetch(`${base}/api/workflows`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      name: '带分支的流程',
+      // 声明参数：没有 params 时 {target} 不会被替换，断言就测不到渲染。
+      params: [{ name: 'target', label: '目标模块', type: 'string', required: true }],
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          {
+            id: 'a', kind: 'agent', title: '实现', description: '做 {{target}}', assignedHarness: 'workbuddy',
+          },
+          {
+            id: 'c1', kind: 'condition', title: '是否通过', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'],
+          },
+          {
+            id: 'b', kind: 'agent', title: '发布', description: '发布', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: true },
+          },
+          {
+            id: 'd', kind: 'agent', title: '返工', description: '返工', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: false },
+          },
+          {
+            id: 'o1', kind: 'output', title: '报告', files: ['report.md'], dependencies: ['b'],
+          },
+        ],
+      },
+    }),
+  });
+  assert.equal(created.status, 201);
+  const { workflow } = await created.json();
+
+  const runResponse = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ params: { target: '登录模块' } }),
+  });
+  assert.equal(runResponse.status, 201);
+  const { run } = await runResponse.json();
+
+  // 运行图是编译产物：里面没有 kind，条件变成了 when。
+  const compiled = run.graph.tasks;
+  assert.equal(compiled.some((task) => task.kind === undefined), true);
+  assert.equal(compiled.find((task) => task.id === 'b').when.negate, false);
+
+  const saved = await fetch(`${base}/api/runs/${run.id}/workflow`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ name: '从运行存回来' }),
+  });
+  assert.equal(saved.status, 201);
+  const { workflow: roundTrip } = await saved.json();
+
+  const kinds = new Map(roundTrip.graph.tasks.map((node) => [node.id, node.kind]));
+  assert.equal(kinds.get('c1'), 'condition', '条件节点不能退化成普通任务');
+  assert.equal(kinds.get('o1'), 'output');
+  assert.deepEqual(
+    roundTrip.graph.tasks.find((node) => node.id === 'b').branch,
+    { ref: 'c1', matches: true },
+    '分支归属要原样回来',
+  );
+  assert.match(
+    roundTrip.graph.tasks.find((node) => node.id === 'a').description,
+    /登录模块/,
+    '存回来的是渲染后的说明，不是带 {{target}} 的模板原文',
+  );
 });

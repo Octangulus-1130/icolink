@@ -478,7 +478,7 @@ async function commandWorkflows(argv) {
       return;
     }
     for (const item of list) {
-      console.log(`${item.id}  ${item.name}  · v${item.version} · ${item.tasks} 个任务 · ${item.mode}`);
+      console.log(`${item.id}  ${item.name}  · v${item.version} · ${item.tasks} 个节点 · ${item.mode}`);
     }
     return;
   }
@@ -504,7 +504,12 @@ async function commandWorkflows(argv) {
       return;
     }
     const raw = core.store.storage?.readRun?.(runId) || run;
-    const graph = raw?.graph;
+    // 与 HTTP 同一条路径：模板跑出来的运行带着设计图，优先用它，
+    // 否则验证/条件/文件节点会被抹成普通任务。
+    const design = raw?.design;
+    const graph = design && Array.isArray(design.tasks) && design.tasks.length
+      ? design
+      : raw?.graph;
     if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
       console.error('这次运行没有任务图，无法保存为模板（广播/接力模式没有图）。');
       process.exitCode = 1;

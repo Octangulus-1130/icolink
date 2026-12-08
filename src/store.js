@@ -522,6 +522,9 @@ export class Store {
       planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
       // 任务图与质量报告：跑完还能回答「怎么拆的、派给了谁、哪步没过」。
       graph: sanitizeTaskGraph(input.graph),
+      // 设计图（A-404）：模板运行时把节点类型/条件/分支/文件/坐标一起存下来，
+      // 「保存运行的任务图为模板」才能原样回到画布。普通运行是 null。
+      design: sanitizeDesignGraph(input.design),
       quality: sanitizeQuality(input.quality),
       // 汇总的来源索引：跑完之后「结论来自哪个任务」要靠它。
       sources: sanitizeSources(input.sources),
@@ -1142,6 +1145,8 @@ function sanitizeStoredRun(item) {
     budget: sanitizeBudget(item.budget),
     planFallback: item.planFallback === 'broadcast' ? 'broadcast' : 'stop',
     graph: sanitizeTaskGraph(item.graph),
+    // 设计图（A-404）：读取时也要走同一套清洗，否则「存了一次、重启就没了」。
+    design: sanitizeDesignGraph(item.design),
     quality: sanitizeQuality(item.quality),
     sources: sanitizeSources(item.sources),
     createdAt,
@@ -1436,6 +1441,88 @@ function sanitizeProvenance(raw) {
   };
 }
 
+/** 设计节点 → 运行时任务的映射（A-404）。两处都用它，避免口径分叉。 */
+function sanitizeNodeMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return Object.fromEntries(Object.entries(raw)
+    .filter(([key]) => typeof key === 'string')
+    .slice(0, 40)
+    .map(([key, value]) => [
+      key.slice(0, 40),
+      Array.isArray(value)
+        ? value.filter((id) => typeof id === 'string').slice(0, 16).map((id) => id.slice(0, 40))
+        : [],
+    ]));
+}
+
+/**
+ * 工作流的设计图（A-404）。
+ *
+ * 运行图是**编译产物**：验证节点变成了上游任务的 reviewer，条件节点变成了
+ * 下游任务的 when，文件节点变成了文件清单，`kind` 这些设计字段在编译时
+ * 就没了。所以「保存运行的任务图为模板」如果只读运行图，画布上的条件分支、
+ * 验证节点、文件节点会全部退化成一排普通任务——用户跑了十分钟再存回去，
+ * 拿到的是另一个流程。
+ *
+ * 只有从模板启动的运行才带这份数据；普通运行是 null，不占体积。
+ */
+function sanitizeDesignGraph(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const list = (value, maxItems, maxLength) => (Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').slice(0, maxItems).map((item) => item.slice(0, maxLength))
+    : []);
+  const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const tasks = rawTasks.slice(0, 32).map((task) => {
+    if (!task || typeof task !== 'object' || typeof task.id !== 'string') return null;
+    return {
+      id: text(task.id, 40),
+      // kind 必须留下：它决定画布把这个节点画成什么，也决定重新保存时的编译。
+      kind: text(task.kind, 12) || 'agent',
+      title: text(task.title, 80),
+      description: text(task.description, 1200),
+      assignedHarness: text(task.assignedHarness, 40),
+      dependencies: list(task.dependencies, 32, 40),
+      requires: list(task.requires, 9, 20),
+      expectedOutput: list(task.expectedOutput, 16, 200),
+      inputArtifacts: list(task.inputArtifacts, 16, 200),
+      files: list(task.files, 16, 200),
+      reviewer: text(task.reviewer, 40),
+      reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
+        ? { maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0) }
+        : { maxRevisions: 0 },
+      retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
+        ? {
+          maxAttempts: clampInt(task.retryPolicy.maxAttempts, 1, 5, 2),
+          fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+        }
+        : { maxAttempts: 1, fallbackHarness: null },
+      condition: task.condition && typeof task.condition === 'object'
+        ? { op: text(task.condition.op, 16), value: text(task.condition.value, 200) }
+        : null,
+      branch: task.branch && typeof task.branch === 'object'
+        ? { ref: text(task.branch.ref, 40), matches: task.branch.matches !== false }
+        : null,
+      when: task.when && typeof task.when === 'object'
+        ? {
+          ref: text(task.when.ref, 40),
+          op: text(task.when.op, 16),
+          value: text(task.when.value, 200),
+          negate: task.when.negate === true,
+        }
+        : null,
+      // 坐标是界面数据，但它决定「用户回来时看到的还是不是那张图」。
+      position: task.position
+        && Number.isFinite(Number(task.position.x))
+        && Number.isFinite(Number(task.position.y))
+        ? { x: clampInt(task.position.x, -100000, 100000, 0), y: clampInt(task.position.y, -100000, 100000, 0) }
+        : null,
+    };
+  }).filter(Boolean);
+  if (!tasks.length) return null;
+  return { tasks, nodeMap: sanitizeNodeMap(raw.nodeMap) };
+}
+
 function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -1528,17 +1615,7 @@ function sanitizeTaskGraph(raw) {
     tasks,
     // 设计节点 → 运行时任务的映射（A-404）：验证节点没有自己的任务，
     // 界面靠它把「被验证任务的复核结果」贴回验证节点。
-    nodeMap: raw.nodeMap && typeof raw.nodeMap === 'object' && !Array.isArray(raw.nodeMap)
-      ? Object.fromEntries(Object.entries(raw.nodeMap)
-        .filter(([key]) => typeof key === 'string')
-        .slice(0, 40)
-        .map(([key, value]) => [
-          key.slice(0, 40),
-          Array.isArray(value)
-            ? value.filter((id) => typeof id === 'string').slice(0, 16).map((id) => id.slice(0, 40))
-            : [],
-        ]))
-      : null,
+    nodeMap: sanitizeNodeMap(raw.nodeMap),
     // 被裁掉的任务数：界面看到 `truncated` 才知道「这不是全部」，
     // 不会以为主管只拆了 16 步。
     truncated: Math.max(0, rawTasks.length - tasks.length),
