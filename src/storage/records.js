@@ -143,6 +143,8 @@ export function toIndexEntry(run) {
     state: text(run?.state, 20),
     outcome: run?.outcome ? text(run.outcome, 20) : null,
     mode: text(run?.mode, 20),
+    // 项目归属（P-309）：侧栏按项目筛选历史时只看这一个字段。
+    projectId: text(run?.projectId, 40),
     // 续跑出来的运行在列表里要能看出「它接着谁」，否则历史会像一堆重复任务。
     parentRunId: text(run?.parentRunId, 40) || null,
     // 标题是「这次在干什么」的一行摘要。跑起来之前 prompt 可能还没摘要过，

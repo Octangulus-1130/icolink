@@ -30,6 +30,67 @@ function clampInt(value, min, max, fallback) {
 }
 
 /**
+ * 按授权读取一个产物的完整字节（导出用）。
+ *
+ * 与预览的区别只有两点：不截断（由调用方给 maxBytes），以及返回 Buffer。
+ * 同样的 O_NOFOLLOW + dev/ino 复核必须保留——导出比预览更危险：预览截断在
+ * 2 MB，导出会把整份文件带出应用边界。
+ */
+export async function readArtifactBytes(file, {
+  expected = null,
+  maxBytes = 32 * 1024 * 1024,
+} = {}) {
+  // 硬上限由这一层自己夹：调用方传什么都不能让导出把整个磁盘读进内存。
+  const cap = Math.min(
+    Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Number(maxBytes) : 32 * 1024 * 1024,
+    32 * 1024 * 1024,
+  );
+  let handle;
+  try {
+    handle = await open(file, READ_FLAGS);
+  } catch (error) {
+    if (error?.code === 'ELOOP') {
+      throw new ArtifactError('artifact_symlink', '产物在读取瞬间变成了链接，已拒绝', 403);
+    }
+    if (error?.code === 'ENOENT') {
+      throw new ArtifactError('artifact_missing', '产物文件不存在或已被移动', 404);
+    }
+    throw new ArtifactError('artifact_unreadable', '产物文件无法读取', 500);
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new ArtifactError('artifact_not_file', '产物不是普通文件', 403);
+    if (expected) {
+      // ino 为 0（FAT/exFAT/部分网络盘）时退回 size + mtime：比只比 size 稳，
+      // 也比完全不比好。真正的哈希一致性由 indexRun 负责。
+      const sameIdentity = expected.ino === 0 || info.ino === 0
+        ? info.size === expected.size && info.mtimeMs === expected.mtimeMs
+        : info.dev === expected.dev && info.ino === expected.ino;
+      if (!sameIdentity) {
+        throw new ArtifactError('artifact_replaced', '产物在读取前被替换，已拒绝', 409);
+      }
+    }
+    if (info.size > cap) {
+      throw new ArtifactError('artifact_too_large', `产物超过导出上限（${Math.round(cap / 1024 / 1024)} MB）`, 413);
+    }
+    const buffer = Buffer.alloc(info.size);
+    let offset = 0;
+    while (offset < info.size) {
+      // read 允许短读：一次只读一半不是错误，循环到 EOF 才是完整的。
+      const { bytesRead } = await handle.read(buffer, offset, info.size - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset < info.size) {
+      throw new ArtifactError('artifact_short_read', '产物读取不完整，已拒绝导出', 500);
+    }
+    return buffer;
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/**
  * 读一页正文。
  *
  * @returns {Promise<{kind: string, text: string|null, offset: number, limit: number,
@@ -73,7 +134,7 @@ export async function readPreviewSlice(file, {
     // 不比要好，且 size 至少能挡住「换成另一份长度不同的文件」。
     if (expected) {
       const sameIdentity = expected.ino === 0 || info.ino === 0
-        ? info.size === expected.size
+        ? info.size === expected.size && info.mtimeMs === expected.mtimeMs
         : info.dev === expected.dev && info.ino === expected.ino;
       if (!sameIdentity) {
         throw new ArtifactError('artifact_replaced', '产物在读取前被替换，已拒绝', 409);

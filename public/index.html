@@ -86,7 +86,25 @@
     </button>
 
     <section class="sidebar-section section-history" aria-labelledby="history-title">
-      <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
+      <div class="section-head">
+        <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
+        <div class="section-actions">
+          <button class="icon-btn" id="stats-btn" type="button" aria-label="统计" title="统计" data-i18n-aria="统计" data-i18n-title="统计">
+            <svg class="ico"><use href="#i-spark"/></svg>
+          </button>
+          <button class="icon-btn" id="project-new" type="button" aria-label="新建项目" title="新建项目" data-i18n-aria="新建项目" data-i18n-title="新建项目">
+            <svg class="ico"><use href="#i-plus"/></svg>
+          </button>
+        </div>
+      </div>
+      <!-- 项目决定「这一条指令属于谁的目录与历史」。放在历史列表上方，
+           是因为它筛的就是下面这张列表；放进设置里，用户会以为它只影响外观。 -->
+      <div class="project-row">
+        <select class="project-select" id="project-select" aria-label="项目" data-i18n-aria="项目"></select>
+        <button class="icon-btn" id="project-edit" type="button" aria-label="管理当前项目" title="管理当前项目" data-i18n-aria="管理当前项目" data-i18n-title="管理当前项目">
+          <svg class="ico"><use href="#i-gear"/></svg>
+        </button>
+      </div>
       <ul class="history-list" id="history-list"></ul>
     </section>
 
@@ -126,6 +144,13 @@
         </button>
         <button class="btn btn-quiet" id="branch-btn" hidden>
           <svg class="ico"><use href="#i-branch"/></svg><span data-i18n="分支">分支</span>
+        </button>
+        <!-- 工作空间（P-308）与导出（P-307）都跟着「当前这次运行」走。 -->
+        <button class="btn btn-quiet" id="workspace-btn" hidden>
+          <svg class="ico"><use href="#i-board"/></svg><span data-i18n="工作空间">工作空间</span>
+        </button>
+        <button class="btn btn-quiet" id="export-btn" hidden>
+          <svg class="ico"><use href="#i-copy"/></svg><span data-i18n="导出">导出</span>
         </button>
         <button class="btn btn-quiet" id="board-btn" hidden>
           <svg class="ico"><use href="#i-board"/></svg><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
@@ -340,6 +365,154 @@
     <footer class="sheet-foot">
       <div class="foot-actions">
         <button class="btn btn-primary" id="artifact-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 项目（P-309）：一个项目 = 一个工作目录 + 一组文件范围 + 默认执行者。
+     归档是「不再接新运行」，不是删除；历史仍在「全部运行」里可查。 -->
+<dialog class="sheet sheet-narrow" id="project-dialog" aria-labelledby="project-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="project-title" data-i18n="项目">项目</h2>
+        <p class="sheet-sub" id="project-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-project" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <label class="field">
+        <span data-i18n="名称">名称</span>
+        <input id="project-name" maxlength="60" autocomplete="off">
+      </label>
+      <label class="field">
+        <span data-i18n="工作目录">工作目录</span>
+        <input id="project-cwd" maxlength="400" spellcheck="false" autocomplete="off">
+      </label>
+      <label class="field">
+        <span data-i18n="文件范围">文件范围</span>
+        <textarea id="project-roots" rows="3" spellcheck="false" placeholder="每行一个目录；留空表示只使用工作目录"></textarea>
+      </label>
+      <label class="field">
+        <span data-i18n="默认 Harness">默认 Harness</span>
+        <select id="project-harness" multiple size="4"></select>
+      </label>
+      <label class="field">
+        <span data-i18n="默认协作模式">默认协作模式</span>
+        <select id="project-mode"></select>
+      </label>
+      <label class="field">
+        <span data-i18n="备注">备注</span>
+        <input id="project-note" maxlength="400" autocomplete="off">
+      </label>
+      <p class="hint" id="project-hint"></p>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="project-archive" type="button" data-i18n="归档项目">归档项目</button>
+        <button class="btn btn-quiet" id="project-export" type="button" data-i18n="导出项目">导出项目</button>
+        <button class="btn btn-quiet" id="project-cancel" type="button" data-i18n="取消">取消</button>
+        <button class="btn btn-primary" id="project-save" type="button" data-i18n="保存">保存</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 共享工作空间（P-308）：任务、文件、成果归属、知识、黑板合成一份视图。
+     运行结束后第一次打开会冻结，之后这份记录不再随文件变化。 -->
+<dialog class="sheet" id="shared-workspace-dialog" aria-labelledby="shared-workspace-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="shared-workspace-title" data-i18n="共享工作空间">共享工作空间</h2>
+        <p class="sheet-sub" id="workspace-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-workspace" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <div class="ws-stats" id="ws-stats"></div>
+      <h3 class="ws-heading" data-i18n="任务状态">任务状态</h3>
+      <ul class="ws-list" id="ws-tasks"></ul>
+      <h3 class="ws-heading" data-i18n="文件">文件</h3>
+      <ul class="ws-list" id="ws-files"></ul>
+      <h3 class="ws-heading" data-i18n="Agent 成果">Agent 成果</h3>
+      <ul class="ws-list" id="ws-outputs"></ul>
+      <h3 class="ws-heading" data-i18n="知识">知识</h3>
+      <ul class="ws-list" id="ws-knowledge"></ul>
+      <p class="hint" id="ws-board"></p>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="ws-refresh" type="button" data-i18n="刷新">刷新</button>
+        <button class="btn btn-quiet" id="ws-freeze" type="button" data-i18n="冻结快照">冻结快照</button>
+        <button class="btn btn-primary" id="ws-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 导出（P-307）：勾选要带走的内容。默认值来自服务端，不在这里猜路径。 -->
+<dialog class="sheet sheet-narrow" id="export-dialog" aria-labelledby="export-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="export-title" data-i18n="导出">导出</h2>
+        <p class="sheet-sub" id="export-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-export" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <div class="export-includes" id="export-includes"></div>
+      <label class="field">
+        <span data-i18n="导出目录">导出目录</span>
+        <input id="export-dir" maxlength="400" spellcheck="false" autocomplete="off">
+      </label>
+      <p class="hint" data-i18n="文本会脱敏；明显是凭据的文件不会打包。同名文件不会被覆盖。"></p>
+      <p class="hint" id="export-note"></p>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="export-cancel" type="button" data-i18n="取消">取消</button>
+        <button class="btn btn-primary" id="export-go" type="button" data-i18n="开始导出">开始导出</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 统计（P-310）：只读真实记录；不知道的指标显示「未知」，不补 0。 -->
+<dialog class="sheet" id="stats-dialog" aria-labelledby="stats-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="stats-title" data-i18n="Agent 统计">Agent 统计</h2>
+        <p class="sheet-sub" id="stats-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-stats" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <label class="field field-inline">
+        <span data-i18n="时间范围">时间范围</span>
+        <select id="stats-days">
+          <option value="7" data-i18n="近 7 天">近 7 天</option>
+          <option value="30" data-i18n="近 30 天" selected>近 30 天</option>
+          <option value="90" data-i18n="近 90 天">近 90 天</option>
+          <option value="0" data-i18n="全部">全部</option>
+        </select>
+      </label>
+      <div id="stats-body"></div>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-primary" id="stats-done" type="button" data-i18n="完成">完成</button>
       </div>
     </footer>
   </div>

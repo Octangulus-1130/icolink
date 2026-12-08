@@ -193,6 +193,20 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
     record.text = null;
   }
   record.extractStatus = asText(raw.extractStatus, 20);
+  // 版本记录（P-308）：同一个文件被改写前的内容指纹。只留最近 5 版：
+  // 用户要的是「它改过几次、上一次是什么样」，不是完整版本库。
+  record.history = Array.isArray(raw.history)
+    ? raw.history
+      .filter((item) => item && typeof item === 'object')
+      .slice(-5)
+      .map((item) => ({
+        sha256: typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) ? item.sha256 : '',
+        size: Number.isFinite(Number(item.size)) ? Math.max(0, Math.trunc(Number(item.size))) : 0,
+        mtimeMs: Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0,
+        updatedAt: asDate(item.updatedAt, ''),
+        runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(item.runId || '')) ? item.runId : '',
+      }))
+    : [];
   return record;
 }
 

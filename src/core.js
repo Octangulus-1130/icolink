@@ -5,6 +5,8 @@ import { Board } from './board.js';
 import { Orchestrator } from './orchestrator.js';
 import { createBridge } from './bridge.js';
 import { ArtifactManager } from './artifacts/manager.js';
+import { ProjectStore } from './projects.js';
+import { WorkspaceStore } from './workspace.js';
 import { isTerminal } from './status.js';
 import { HOME_DATA_DIR } from './util.js';
 
@@ -28,6 +30,18 @@ export function createCore({
   });
 
   const store = new Store(sessionsFile);
+  // 项目（P-309）与运行记录同一个数据目录。项目是配置，整份读写；
+  // 全局工作区根由 config 提供，项目只能在其中收窄。
+  const projects = new ProjectStore(
+    path.join(path.dirname(sessionsFile), 'projects.json'),
+    { globalRoots: () => config.settings.workspaceRoots },
+  );
+  try {
+    projects.ensureDefault();
+  } catch (error) {
+    // 项目文件损坏且无法备份时不阻断启动：没有项目仍能跑「未指定项目」的运行。
+    console.warn('[icolink] 项目列表没有初始化：', error?.message || error);
+  }
   // 上次退出时还没跑完的运行，这一次不可能还活着：控制器都在旧进程里，
   // 新进程内存中一个都没有。可它落盘的 status 仍是 running/queued，界面上会
   // 一直在「运行中」，发送按钮永远解锁不了，点停止也救不回来（cancel 只写 note，
@@ -36,6 +50,8 @@ export function createCore({
   store.adoptOrphanRuns('上次退出时这次运行没有收尾');
 
   const board = new Board(boardRoot ? { root: boardRoot } : {});
+  // 工作空间快照（P-308）与运行记录同目录：一次运行一份，冻结后只读。
+  const workspaces = new WorkspaceStore(path.join(path.dirname(sessionsFile), 'workspaces'));
   // 产物索引与运行记录放在同一个数据目录下：索引只存元数据，文件仍在用户的
   // 工作区里。resolveRoots 每次重新读配置——删掉一个工作区之后，旧产物的
   // 预览要立刻被拒绝；只有那次运行确实被授予完全访问时，它的 cwd 才例外。
@@ -71,6 +87,6 @@ export function createCore({
     console.warn('[icolink] 产物索引没有按保留策略裁剪：', error?.message || error);
   }
 
-  const orchestrator = new Orchestrator({ store, config, board, bridge });
-  return { config, store, board, orchestrator, bridge, artifacts };
+  const orchestrator = new Orchestrator({ store, config, board, bridge, projects });
+  return { config, store, board, orchestrator, bridge, artifacts, projects, workspaces };
 }

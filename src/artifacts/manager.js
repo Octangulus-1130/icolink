@@ -35,7 +35,7 @@ import {
   sniffMedia,
 } from './metadata.js';
 import { ArtifactRegistry } from './registry.js';
-import { readPreviewSlice } from './storage.js';
+import { readArtifactBytes as readFileBytes, readPreviewSlice } from './storage.js';
 import {
   ArtifactError,
   assertArtifactFile,
@@ -92,6 +92,9 @@ function publicArtifact(record) {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     extractStatus: record.extractStatus,
+    // 版本（P-308）：旧内容的指纹，最近 5 版。空数组表示「只见过这一版」，
+    // 不是「没有版本概念」。
+    versions: Array.isArray(record.history) ? record.history.map((item) => ({ ...item })) : [],
     text: record.text
       ? {
         kind: record.text.kind,
@@ -103,6 +106,28 @@ function publicArtifact(record) {
       }
       : null,
   };
+}
+
+/**
+ * 文件变了才留一版旧指纹。
+ *
+ * 只比 sha256 / size / mtime：三项都没变就是同一个文件，写一条重复历史
+ * 只会把 5 个位置浪费在完全相同的记录上。
+ */
+function nextHistory(previous, state) {
+  const list = Array.isArray(previous?.history) ? [...previous.history] : [];
+  if (previous && (previous.sha256 !== state.sha256
+    || previous.size !== state.size
+    || previous.mtimeMs !== state.mtimeMs)) {
+    list.push({
+      sha256: previous.sha256 || '',
+      size: previous.size || 0,
+      mtimeMs: previous.mtimeMs || 0,
+      updatedAt: previous.updatedAt || '',
+      runId: previous.runId || '',
+    });
+  }
+  return list.slice(-5);
 }
 
 export class ArtifactManager {
@@ -254,6 +279,7 @@ export class ArtifactManager {
         : await sha256File(info.real, { maxBytes: this.#hashMaxBytes });
 
       const artifactId = artifactIdOf(info.real);
+      const previous = this.#registry.get(artifactId);
       const record = {
         artifactId,
         scope: 'input',
@@ -272,8 +298,9 @@ export class ArtifactManager {
         shared: false,
         duplicateOf: '',
         mtimeMs: info.mtimeMs,
-        createdAt: now,
+        createdAt: previous?.createdAt || now,
         updatedAt: now,
+        history: nextHistory(previous, { sha256: sha, size: info.size, mtimeMs: info.mtimeMs }),
         text: entry.textPath
           ? {
             // 可读副本与原件同目录。它也走一次校验：索引里的路径同样不可信。
@@ -408,7 +435,10 @@ export class ArtifactManager {
         && sameFileState(previous, info)
         && previous.taskId === (item.taskId || '')
         && previous.sourceHarness === (item.harnessId || '')
-        && previous.shared === (item.shared === true)) {
+        && previous.shared === (item.shared === true)
+        // 项目归属也算「变了」：B16 之前登记的老记录 projectId 为空，
+        // 不补这一次，导出会按「不属于这个项目」把产物全部跳过。
+        && (previous.projectId || '') === (run.projectId || '')) {
         continue;
       }
 
@@ -437,7 +467,7 @@ export class ArtifactManager {
         hashSkipped: !sha && info.size > 0,
         path: info.real,
         root: cwd,
-        projectId: previous?.projectId || '',
+        projectId: run.projectId || previous?.projectId || '',
         runId: run.id,
         taskId: item.taskId || '',
         stepId: item.stepId || '',
@@ -447,6 +477,7 @@ export class ArtifactManager {
         mtimeMs: info.mtimeMs,
         createdAt: previous?.createdAt || now,
         updatedAt: now,
+        history: nextHistory(previous, { sha256: sha, size: info.size, mtimeMs: info.mtimeMs }),
         text: previous?.text || null,
         extractStatus: previous?.extractStatus || '',
       });
@@ -537,9 +568,27 @@ export class ArtifactManager {
     return { artifact: publicArtifact(record), ...slice };
   }
 
-  /** 标记为最终交付（P-307 导出时会调用；现在只提供入口）。 */
-  setScope(artifactId, scope = 'final') {
+  /**
+   * 读取完整字节（P-307 导出）。
+   *
+   * 授权、符号链接与 dev/ino 复核全部复用预览那条路径；唯一的区别是
+   * 上限由调用方给（导出 32 MB），而预览固定 2 MB。导出会把文件带出应用
+   * 边界，所以这里的检查不能比预览松。
+   */
+  async readArtifactBytes(artifactId, { maxBytes = 32 * 1024 * 1024 } = {}) {
     if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) {
+      throw new ArtifactError('artifact_id_invalid', '产物 id 不合法', 400);
+    }
+    const record = this.#registry.get(artifactId);
+    if (!record) throw new ArtifactError('artifact_not_found', '找不到这个产物', 404);
+    const roots = await this.#rootsFor(record);
+    const info = await assertArtifactFile(record.path, { roots });
+    const buffer = await readFileBytes(info.real, { expected: info, maxBytes });
+    return { artifact: publicArtifact(record), buffer };
+  }
+
+  /** 标记为最终交付（P-307 导出时会调用；现在只提供入口）。 */
+  setScope(artifactId, scope = 'final') {    if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) {
       throw new ArtifactError('artifact_id_invalid', '产物 id 不合法', 400);
     }
     if (!['input', 'output', 'final'].includes(scope)) {

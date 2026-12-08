@@ -1,0 +1,709 @@
+/**
+ * 统一成果导出（P-307）。
+ *
+ * 目标是让一次协作**离开这台机器也能读**：报告是给人看的 Markdown，JSON 是
+ * 给程序读的结构化记录，附件原样打包，输入材料留引用。四者缺一不可——
+ * 只有报告，细节无从复核；只有 JSON，人打不开；只有文件，不知道谁产出的。
+ *
+ * 三个必须说清楚的设计决定：
+ *
+ * 1. **不引第三方 ZIP 库**。项目运行时零依赖，而 ZIP 的 store 模式（不压缩）
+ *    只需要 CRC32 + 两段头；几十行代码换掉一个依赖是划算的。
+ * 2. **文本内容导出前脱敏，二进制按原样**。文本能扫出密钥，就扫；图片/压缩包
+ *    扫不了，也不假装扫过——所以对明显是凭据的文件名（`.env`、`id_rsa`、
+ *    `*.pem`）直接不打包，并在 manifest 里逐条写明「跳过了什么、为什么」。
+ *    静默跳过比打包出去更危险：用户会以为任务包里什么都没有。
+ * 3. **绝不覆盖已有文件**。导出名带运行 id 与时间戳，仍然用 `wx` 排他创建，
+ *    冲突时加序号。一次导出把上一次的包覆盖掉，是数据丢失里最不该发生的一种。
+ *
+ * 导出目录默认在 `<数据目录>/exports`，也允许用户指定；指定目录必须位于
+ * 已授权的工作区内（与上传同一条白名单），否则「导出」就成了任意写盘入口。
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+
+import { APP_VERSION } from './appinfo.js';
+import { publicRun } from './store.js';
+import { isTextMediaType, looksLikeUtf8Text } from './artifacts/metadata.js';
+import { isInsideRoot } from './security.js';
+import { redact } from './util.js';
+
+export const EXPORT_SCHEMA = 1;
+
+/** 可选的导出内容。顺序即界面上的顺序。 */
+export const EXPORT_INCLUDES = Object.freeze(['report', 'json', 'records', 'inputs', 'artifacts', 'knowledge']);
+
+export const EXPORT_LIMITS = Object.freeze({
+  maxArtifacts: 200,
+  maxPerFile: 32 * 1024 * 1024,
+  // 整包上限。所有条目（含 JSON/报告）都计入，不只是附件。
+  maxTotalBytes: 64 * 1024 * 1024,
+  maxStepOutput: 100_000,
+  maxReportPrompt: 20_000,
+  maxInputs: 64,
+  maxProjectRuns: 20,
+});
+
+/** 明显是凭据的文件名：不打包，manifest 记一条 skipped。 */
+const SENSITIVE_NAME = /(^|[\\/])(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..*)?|\.npmrc|\.netrc|secrets?\.(?:json|ya?ml|txt)|[^\\/]+\.(?:pem|key|p12|pfx|jks))$/i;
+
+function exportedText(value, max) {
+  return redact(String(value ?? '')).slice(0, max);
+}
+
+/** 报告里的不可信文本：先脱敏，再按 Markdown 转义，避免标题里的 `![](...)` 变成图片请求。 */
+function mdText(value, max = 400) {
+  return exportedText(value, max)
+    .replace(/[\\<>[\]()`]/g, (ch) => `\\${ch}`)
+    .replace(/\r?\n/g, ' ');
+}
+
+function realOf(value) {
+  try {
+    return realpathSync.native(String(value || ''));
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 递归脱敏。
+ *
+ * 只重写 prompt/steps 是不够的：规划器可能把密钥回显到 task.title、
+ * quality.reason、note 里，而这些字段同样会进 run.json 与报告。文本必须
+ * 在**所有层级**上过一遍，manifest 里的 `redacted: true` 才站得住。
+ */
+function redactDeep(value, depth = 0) {
+  if (depth > 10) return '[已省略:层级过深]';
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.slice(0, 500).map((item) => redactDeep(item, depth + 1));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value).slice(0, 200)) {
+      out[key] = redactDeep(item, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function formatBytes(value) {
+  const size = Number(value);
+  if (!Number.isFinite(size) || size < 0) return '—';
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** 只保留叶子名并收窄字符集：它会进 ZIP 条目名，不能带 `../`。 */
+export function safeEntryName(value, fallback = 'file') {
+  const leaf = String(value || '').split(/[\\/]/).pop() || '';
+  const cleaned = leaf
+    .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[<>:"|?*]/g, '_')
+    .replace(/^\.+/, '')
+    .trim()
+    .slice(0, 120);
+  return cleaned || fallback;
+}
+
+/**
+ * ZIP 里的路径：保留目录层级，但逐段净化。
+ *
+ * 不能直接用 `safeEntryName`——它只留叶子名，会把 `records/事件.json`
+ * 压成 `事件.json`，包里的目录结构就没了。这里对每一段做叶子净化，
+ * `..` 通过出栈消解，绝对路径的前导分隔符被丢掉。
+ */
+export function safeZipPath(value) {
+  const parts = String(value || '').split(/[\\/]+/);
+  const out = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      out.pop();
+      continue;
+    }
+    out.push(safeEntryName(part, 'entry'));
+  }
+  return out.join('/') || 'entry';
+}
+
+/**
+ * 用户选的导出范围。
+ *
+ * 缺省 / 非数组按「全选」读（旧客户端不发这个字段）；**显式空数组返回空集**，
+ * 不能把「什么都不想导出」当成「全都要」——那会把二进制附件也塞进包里。
+ */
+export function normalizeInclude(value) {
+  const wanted = new Set();
+  if (value === undefined || value === null || !Array.isArray(value)) {
+    for (const item of EXPORT_INCLUDES) wanted.add(item);
+    return wanted;
+  }
+  for (const item of value) {
+    if (typeof item === 'string' && EXPORT_INCLUDES.includes(item)) wanted.add(item);
+  }
+  return wanted;
+}
+
+/* ── 最小 ZIP（store 模式） ─────────────────────────────── */
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i += 1) {
+    let c = i;
+    for (let bit = 0; bit < 8; bit += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buffer.length; i += 1) {
+    crc = CRC_TABLE[(crc ^ buffer[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function dosStamp(date) {
+  const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  const year = Math.max(1980, d.getFullYear());
+  return {
+    time: (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2),
+    date: ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+  };
+}
+
+/**
+ * 把若干条目打成 ZIP（不压缩）。
+ *
+ * 4 GB 以上不支持：导出上限 96 MB，超出这个范围说明预算判断失效了，
+ * 这时抛错比写出一个 Zip64 头更诚实。
+ */
+export function buildZip(entries, { now = new Date() } = {}) {
+  const stamp = dosStamp(now);
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  let total = 0;
+  let count = 0;
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const name = safeZipPath(entry?.name);
+    const data = Buffer.isBuffer(entry?.data) ? entry.data : Buffer.from(String(entry?.data ?? ''), 'utf8');
+    total += data.length;
+    if (total > 0xfffffff0) throw new Error('导出内容超过 4 GB，ZIP（store）不支持');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    // bit 11 = 条目名是 UTF-8。中文文件名没有它，解压出来就是乱码。
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt16LE(stamp.time, 10);
+    local.writeUInt16LE(stamp.date, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    locals.push(local, nameBuf, data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt16LE(stamp.time, 12);
+    central.writeUInt16LE(stamp.date, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, nameBuf);
+
+    offset += local.length + nameBuf.length + data.length;
+    count += 1;
+  }
+  const centralSize = centrals.reduce((sum, item) => sum + item.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(count, 8);
+  eocd.writeUInt16LE(count, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+  return Buffer.concat([...locals, ...centrals, eocd]);
+}
+
+/* ── 报告 ───────────────────────────────────────────────── */
+
+function renderTaskLines(run) {
+  const tasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
+  if (!tasks.length) return ['（这次运行没有任务图：广播 / 接力 / 圆桌模式按步骤记录。）'];
+  const lines = [];
+  for (const task of tasks) {
+    const harness = task.assignedHarness ? ` · ${mdText(task.assignedHarness, 40)}` : '';
+    lines.push(`- [${task.status || '?'}] ${mdText(task.title || task.id, 120)}${harness} · 尝试 ${task.attempts || 0} 次`);
+    if (task.error) lines.push(`  - 失败原因：${mdText(task.error, 400)}`);
+    if (Array.isArray(task.artifacts) && task.artifacts.length) {
+      lines.push(`  - 产出：${task.artifacts.slice(0, 8).map((file) => mdText(file, 200)).join('、')}`);
+    }
+  }
+  return lines;
+}
+
+/**
+ * 生成给人看的 Markdown 报告。
+ *
+ * 不含完整步骤输出——那是 run.json 的事。报告要能在几分钟内读完，
+ * 把 20 万字输出塞进来只会让它变成另一份没人读的日志。
+ */
+export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, projectId = '' }) {
+  const lines = [
+    `# ${mdText(run.title || '协作记录', 120)}`,
+    '',
+    `- 运行：\`${run.id}\``,
+    `- 项目：${projectId || run.projectId || '（未指定）'}`,
+    `- 创建：${run.createdAt || '—'}${run.endedAt ? ` · 结束：${run.endedAt}` : ''}`,
+    `- 模式：${run.mode || '—'} · 状态：${run.state}${run.outcome ? `（${run.outcome}）` : ''}`,
+    `- 工作目录：\`${mdText(run.cwd, 400)}\``,
+    `- 参与者：${(run.harnessIds || []).map((id) => mdText(id, 40)).join('、') || '—'}`,
+    '',
+    '## 指令',
+    '',
+    '```text',
+    exportedText(run.prompt || '', EXPORT_LIMITS.maxReportPrompt) || '（空）',
+    '```',
+    '',
+    '## 任务',
+    '',
+    ...renderTaskLines(run),
+    '',
+  ];
+
+  if (run.synthesis?.output) {
+    lines.push('## 汇总', '', '```text', exportedText(run.synthesis.output, 20_000), '```', '');
+  }
+  if (Array.isArray(run.failures) && run.failures.length) {
+    lines.push('## 失败清单', '');
+    for (const failure of run.failures.slice(0, 20)) {
+      lines.push(`- ${mdText(failure.harnessId || '?', 40)} · ${mdText(failure.kind || '失败', 40)} · ${mdText(failure.reason || failure.message || '', 300)}`);
+    }
+    lines.push('');
+  }
+  if (artifacts.length) {
+    lines.push('## 产出文件', '');
+    for (const file of artifacts.slice(0, 200)) {
+      lines.push(`- \`${mdText(file.path, 400)}\` · ${formatBytes(file.size)}${file.taskId ? ` · 任务 ${mdText(file.taskId, 40)}` : ''}`);
+    }
+    lines.push('');
+  }
+  if (knowledge.length) {
+    lines.push('## 知识', '');
+    for (const entry of knowledge.slice(0, 50)) {
+      lines.push(`- [${mdText(entry.type, 20)}/${mdText(entry.stage, 20)}] ${mdText(entry.content, 300)}`);
+    }
+    lines.push('');
+  }
+  lines.push(
+    '## 导出说明',
+    '',
+    `- 导出时间：${exportedAt}`,
+    '- 文本内容已做凭据脱敏；二进制附件按原样打包。',
+    '- 明显是凭据的文件（如 `.env`、`id_rsa`、`*.pem`）不会被打包，原因见 manifest.json。',
+    '',
+  );
+  return lines.join('\n');
+}
+
+/* ── 打包 ───────────────────────────────────────────────── */
+
+function exportableRun(run) {
+  const pub = publicRun(run);
+  if (!pub) return null;
+  const outputs = new Map();
+  for (const step of Array.isArray(run.steps) ? run.steps : []) {
+    outputs.set(step.id, redact(String(step.output || '')));
+  }
+  const withOutput = (step) => {
+    if (!step) return step;
+    const full = outputs.get(step.id) || '';
+    return {
+      ...step,
+      output: full.slice(0, EXPORT_LIMITS.maxStepOutput),
+      outputTruncated: full.length > EXPORT_LIMITS.maxStepOutput,
+    };
+  };
+  return {
+    ...pub,
+    prompt: redact(String(run.prompt || '')).slice(0, 20_000),
+    steps: (pub.steps || []).map(withOutput),
+    synthesis: withOutput(pub.synthesis),
+  };
+}
+
+/**
+ * 组装一次运行的导出条目。
+ *
+ * `budget` 在项目导出里跨运行共享：20 次运行各 96 MB 会做出一个 2 GB 的包，
+ * 那不是一个「任务包」，是一次迁移。
+ */
+async function runEntries({
+  run,
+  manager,
+  knowledge = [],
+  include,
+  prefix = '',
+  exportedAt,
+  budget,
+  skipped,
+}) {
+  const entries = [];
+  const runCwd = realOf(run.cwd) || '';
+  /**
+   * 索引里的 runId/path 不是事实来源：只接受「属于这个项目、真实路径在
+   * 本次运行目录内」的记录。否则一条被改过的索引就能把别的项目的文件
+   * 带进这个导出包。
+   */
+  const owned = (item) => {
+    if ((item.projectId || '') !== (run.projectId || '')) return false;
+    if (!runCwd) return false;
+    const real = realOf(item.path);
+    return Boolean(real) && isInsideRoot(runCwd, real);
+  };
+  const allArtifacts = manager.list({ runId: run.id })
+    .filter((item) => item.scope !== 'input' && owned(item));
+  const artifacts = allArtifacts.slice(0, EXPORT_LIMITS.maxArtifacts);
+  if (allArtifacts.length > artifacts.length) {
+    skipped.push({ reason: 'artifact_limit', count: allArtifacts.length - artifacts.length });
+  }
+
+  const prompt = String(run.prompt || '');
+  // 输入材料没有直接的 run 外键：上传发生在运行之前，只能按指令里拼进去的
+  // 精确路径回找，并要求真实路径在本次运行目录内。不按文件名做裸子串匹配：
+  // 一个常见文件名就能把别的项目的输入元数据带进来。
+  const allInputs = manager.list({ scope: 'input' }).filter((item) => {
+    if (item.runId && item.runId === run.id) return true;
+    if (!runCwd || !item.path || !prompt.includes(item.path)) return false;
+    const real = realOf(item.path);
+    return Boolean(real) && isInsideRoot(runCwd, real);
+  });
+  const inputs = allInputs.slice(0, EXPORT_LIMITS.maxInputs);
+  if (allInputs.length > inputs.length) {
+    skipped.push({ reason: 'input_limit', count: allInputs.length - inputs.length });
+  }
+
+  /** 所有条目共用一个预算；超出就写 skipped，而不是先把内存花掉。 */
+  const pushEntry = (name, data, { force = false } = {}) => {
+    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data ?? ''), 'utf8');
+    if (!force && budget.total + buffer.length > EXPORT_LIMITS.maxTotalBytes) {
+      skipped.push({ reason: 'bundle_budget', path: name });
+      return false;
+    }
+    budget.total += buffer.length;
+    entries.push({ name, data: buffer });
+    return true;
+  };
+
+  const files = [];
+  if (include.has('artifacts')) {
+    for (const item of artifacts) {
+      const name = safeEntryName(item.name || path.basename(item.path), item.artifactId);
+      if (SENSITIVE_NAME.test(item.path) || SENSITIVE_NAME.test(item.name || '')) {
+        skipped.push({ reason: 'sensitive_name', path: item.path, artifactId: item.artifactId });
+        continue;
+      }
+      try {
+        const { buffer } = await manager.readArtifactBytes(item.artifactId, {
+          maxBytes: EXPORT_LIMITS.maxPerFile,
+        });
+        // 读完之后再用**实际字节**复算一次预算：索引里的 size 可能陈旧。
+        if (budget.total + buffer.length > EXPORT_LIMITS.maxTotalBytes) {
+          skipped.push({ reason: 'bundle_budget', path: item.path, artifactId: item.artifactId });
+          continue;
+        }
+        // 文本在打包前脱敏；二进制保持原字节（脱敏二进制只会把它弄坏）。
+        // 判定文本时看实际字节，不只信索引里的 mediaType——一个被标成
+        // application/octet-stream 的 UTF-8 文件同样可能藏着密钥。
+        let data = buffer;
+        let redactedText = false;
+        if (isTextMediaType(item.mediaType) || looksLikeUtf8Text(buffer)) {
+          const asText = buffer.toString('utf8');
+          const clean = redact(asText);
+          if (clean !== asText) redactedText = true;
+          data = Buffer.from(clean, 'utf8');
+        }
+        const entryName = `${prefix}artifacts/${item.artifactId.slice(-8)}-${name}`;
+        if (!pushEntry(entryName, data)) continue;
+        files.push({
+          artifactId: item.artifactId,
+          name: item.name,
+          path: item.path,
+          size: item.size,
+          sha256: item.sha256,
+          mediaType: item.mediaType,
+          scope: item.scope,
+          taskId: item.taskId,
+          harnessId: item.sourceHarness,
+          versions: item.versions || [],
+          bundledAs: entryName,
+          redactedText,
+        });
+      } catch (error) {
+        skipped.push({ reason: error?.code || 'artifact_unreadable', path: item.path, artifactId: item.artifactId });
+      }
+    }
+  } else {
+    for (const item of artifacts) {
+      files.push({
+        artifactId: item.artifactId,
+        name: item.name,
+        path: item.path,
+        size: item.size,
+        sha256: item.sha256,
+        mediaType: item.mediaType,
+        scope: item.scope,
+        taskId: item.taskId,
+        harnessId: item.sourceHarness,
+        versions: item.versions || [],
+        bundledAs: '',
+        redactedText: false,
+      });
+    }
+  }
+
+  const manifest = {
+    schema: EXPORT_SCHEMA,
+    kind: 'run',
+    exportedAt,
+    tool: 'icolink',
+    toolVersion: APP_VERSION,
+    runId: run.id,
+    projectId: run.projectId || '',
+    includes: [...include],
+    redacted: true,
+    counts: {
+      tasks: Array.isArray(run.graph?.tasks) ? run.graph.tasks.length : 0,
+      steps: Array.isArray(run.steps) ? run.steps.length : 0,
+      artifacts: files.length,
+      inputs: inputs.length,
+      knowledge: knowledge.length,
+    },
+    skipped,
+    notes: [
+      '文本内容已脱敏；二进制附件按原样打包。',
+      '超过 32 MB 的单个产物、超过 64 MB 的总量不会被收入包内，原因见 skipped。',
+    ],
+  };
+
+  if (include.has('report')) {
+    pushEntry(`${prefix}report.md`, renderReport({
+      run,
+      artifacts,
+      knowledge,
+      exportedAt,
+      projectId: run.projectId,
+    }));
+  }
+  if (include.has('json') || include.has('records')) {
+    // 整份记录递归脱敏：graph / note / quality 同样可能回显 prompt 里的密钥。
+    pushEntry(`${prefix}run.json`, JSON.stringify(redactDeep(exportableRun(run)), null, 2));
+  }
+  if (include.has('records')) {
+    pushEntry(
+      `${prefix}records/tasks.json`,
+      JSON.stringify(redactDeep(publicRun(run)?.graph || null), null, 2),
+    );
+    pushEntry(
+      `${prefix}records/events.json`,
+      JSON.stringify(redactDeep(Array.isArray(run.events) ? run.events : []), null, 2),
+    );
+    pushEntry(
+      `${prefix}records/steps.json`,
+      JSON.stringify(redactDeep(exportableRun(run)?.steps || []), null, 2),
+    );
+  }
+  if (include.has('inputs')) {
+    pushEntry(`${prefix}inputs.json`, JSON.stringify(redactDeep(inputs.map((item) => ({
+      artifactId: item.artifactId,
+      name: item.name,
+      path: item.path,
+      size: item.size,
+      mediaType: item.mediaType,
+      sha256: item.sha256,
+      textStatus: item.extractStatus,
+      note: '输入材料以引用形式记录；原件未打进包内。',
+    }))), null, 2));
+  }
+  if (include.has('knowledge')) {
+    pushEntry(`${prefix}knowledge.json`, JSON.stringify(redactDeep(knowledge.map((entry) => ({
+      id: entry.id,
+      type: entry.type,
+      content: exportedText(entry.content, 1200),
+      stage: entry.stage,
+      verification: entry.verification,
+      sourceHarness: entry.sourceHarness,
+      sourceTask: entry.sourceTask,
+      createdAt: entry.createdAt,
+    }))), null, 2));
+  }
+  pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactDeep(files), null, 2));
+  // manifest 始终写：它是这个包的说明书，不能因为预算刚好用尽而消失。
+  pushEntry(`${prefix}manifest.json`, JSON.stringify(manifest, null, 2), { force: true });
+  return { entries, manifest, artifacts };
+}
+
+export async function buildRunBundle({
+  run,
+  manager,
+  knowledge = [],
+  include = null,
+  exportedAt = new Date().toISOString(),
+}) {
+  const wanted = include instanceof Set ? include : normalizeInclude(include);
+  const skipped = [];
+  const budget = { total: 0 };
+  const result = await runEntries({
+    run,
+    manager,
+    knowledge,
+    include: wanted,
+    prefix: '',
+    exportedAt,
+    budget,
+    skipped,
+  });
+  return { ...result, skipped, include: wanted };
+}
+
+export async function buildProjectBundle({
+  project,
+  runs = [],
+  manager,
+  knowledgeOf = () => [],
+  include = null,
+  exportedAt = new Date().toISOString(),
+}) {
+  const wanted = include instanceof Set ? include : normalizeInclude(include);
+  const skipped = [];
+  const budget = { total: 0 };
+  const entries = [];
+  const index = [];
+  const selected = (Array.isArray(runs) ? runs : []).slice(0, EXPORT_LIMITS.maxProjectRuns);
+  if (Array.isArray(runs) && runs.length > selected.length) {
+    skipped.push({ reason: 'run_limit', count: runs.length - selected.length });
+  }
+
+  for (const run of selected) {
+    const prefix = `runs/${run.id}/`;
+    const result = await runEntries({
+      run,
+      manager,
+      knowledge: knowledgeOf(run.id) || [],
+      include: wanted,
+      prefix,
+      exportedAt,
+      budget,
+      skipped,
+    });
+    entries.push(...result.entries);
+    index.push({
+      runId: run.id,
+      title: run.title || '',
+      state: run.state,
+      outcome: run.outcome || null,
+      createdAt: run.createdAt,
+      endedAt: run.endedAt || '',
+      artifacts: result.artifacts.length,
+      report: wanted.has('report') ? `${prefix}report.md` : '',
+    });
+  }
+
+  const manifest = {
+    schema: EXPORT_SCHEMA,
+    kind: 'project',
+    exportedAt,
+    tool: 'icolink',
+    toolVersion: APP_VERSION,
+    projectId: project.id,
+    projectName: project.name,
+    includes: [...wanted],
+    redacted: true,
+    counts: { runs: selected.length, artifacts: index.reduce((sum, item) => sum + item.artifacts, 0) },
+    skipped,
+    notes: [
+      '项目包只包含该项目的运行；不同项目的文件与凭据不会自动带进来。',
+      '文本内容已脱敏；二进制附件按原样打包。',
+    ],
+  };
+
+  entries.push({
+    name: 'project.json',
+    data: JSON.stringify({
+      ...project,
+      // 项目备注是用户输入，可能被粘进过密钥；导出前同样要过一遍。
+      note: exportedText(project.note || '', 400),
+    }, null, 2),
+  });
+  entries.push({ name: 'index.json', data: JSON.stringify(redactDeep(index), null, 2) });
+  entries.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
+  return { entries, manifest, skipped, index };
+}
+
+/**
+ * 写出 ZIP，返回落盘路径。
+ *
+ * `wx` 是排他创建：同名文件已存在时换一个序号，**绝不覆盖**。导出通常发生在
+ * 「用户想把成果发给别人」的时候，覆盖上一次导出的包等于把那份成果弄丢。
+ */
+export async function writeBundle({ entries, dir, baseName, now = new Date() }) {
+  if (!Array.isArray(entries) || !entries.length) throw new Error('导出内容为空');
+  if (typeof dir !== 'string' || !dir) throw new Error('导出目录为空');
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const safeBase = safeEntryName(baseName, 'icolink-export').replace(/\.zip$/i, '');
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const zip = buildZip(entries, { now });
+  for (let index = 0; index < 50; index += 1) {
+    const suffix = index === 0 ? '' : `-${index}`;
+    const file = path.join(dir, `${safeBase}-${stamp}${suffix}.zip`);
+    try {
+      await writeFile(file, zip, { flag: 'wx', mode: 0o600 });
+      return { path: file, bytes: zip.length };
+    } catch (error) {
+      if (error?.code === 'EEXIST') continue;
+      throw error;
+    }
+  }
+  throw new Error('同名导出文件过多');
+}
+
+/** 默认导出目录。放在数据目录下，不需要额外授权。 */
+export function defaultExportDir(dataDir) {
+  return path.join(dataDir, 'exports');
+}
+
+/** 给界面看的一句话摘要。 */
+export function describeBundle(manifest) {
+  if (!manifest) return '';
+  const counts = manifest.counts || {};
+  if (manifest.kind === 'project') {
+    return `项目包 · ${counts.runs || 0} 次运行 · ${counts.artifacts || 0} 个产物`;
+  }
+  return `任务包 · ${counts.tasks || 0} 个任务 · ${counts.artifacts || 0} 个产物`;
+}

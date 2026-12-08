@@ -1,6 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,15 @@ import {
   originAllowed,
 } from './security.js';
 import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
+import { collectWorkspace } from './workspace.js';
+import {
+  buildProjectBundle,
+  buildRunBundle,
+  defaultExportDir,
+  describeBundle,
+  writeBundle,
+} from './export.js';
+import { buildStats } from './stats.js';
 import { publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
@@ -66,6 +76,140 @@ function sendEmpty(res, status) {
  * `HttpError`。不转换的话，一次「文件已不在」会变成 500「服务内部错误」，
  * 而真正的原因（被删了 / 不在授权范围）被吞掉。
  */
+/**
+ * 解析导出目录（P-307）。
+ *
+ * 默认落在数据目录下；用户指定目录时，必须位于已授权的工作区或数据目录内。
+ * 「导出」是一次写盘动作，如果接受任意路径，它就成了比上传更宽松的写入口。
+ *
+ * `extraRoots` 非 null 时表示这次导出属于某个项目：除了全局根，它还必须在
+ * 项目自己的文件范围内。空数组意味着项目范围已失效，直接拒绝——不能退回
+ * 全局根。
+ */
+function resolveExportDir(core, requested, extraRoots = null) {
+  const dataDir = path.dirname(core.store.file);
+  if (extraRoots !== null && !extraRoots.length) {
+    throw new HttpError(409, '项目的文件范围已失效，无法确定导出目录', 'project_roots_empty');
+  }
+  const roots = extraRoots === null
+    ? [...core.config.settings.workspaceRoots, dataDir]
+    : [...extraRoots, dataDir];
+  // 用户没指定就用数据目录下的 exports；指定了就用他写的那个。
+  // 两条路都可能指向一个**还不存在**的目录，而 authorizeCwd 只接受已存在的
+  // 目录——直接调用会让「第一次导出」永远失败（默认目录本身就是这种情况）。
+  const asked = requested == null ? '' : String(requested).trim();
+  const target = asked || defaultExportDir(dataDir);
+  // 相对路径会按服务端进程的 cwd 解析，等于让「导出到 reports」落在启动目录；
+  // 这类含糊输入不该靠猜，直接让调用方写清楚。
+  if (!path.isAbsolute(target)) {
+    throw new HttpError(400, '导出目录必须是绝对路径', 'export_dir_relative');
+  }
+  return ensureDirWithin(target, roots);
+}
+
+/**
+ * 把 `target` 变成「已存在、且真实路径在授权根内」的目录。
+ *
+ * 逐级创建而不是 `mkdir -r`：每一级都先 lstat，遇到符号链接就停下。
+ * 递归创建会把中间某一级是指向外部的链接当成普通目录，等 realpath 发现
+ * 越界时，目录已经在授权范围外被建出来了——写操作不能靠事后检查补救。
+ *
+ * 但「最深的已存在祖先」本身是链接时不该一律拒绝：数据目录被用户用
+ * junction 挪到别的盘是很正常的做法，一律拒绝等于默认导出永远 403。
+ * 这里解一次真实路径，交给 authorizeCwd 判断——它在根内就放行，在根外
+ * 就 403，两种情况的结论都由真实路径决定，而不是由「是不是链接」决定。
+ */
+function ensureDirWithin(target, roots) {
+  const absolute = path.resolve(String(target).trim());
+  // 先找到最深的已存在祖先：它必须自己就在授权范围内。
+  let ancestor = absolute;
+  const pending = [];
+  for (;;) {
+    try {
+      const info = lstatSync(ancestor);
+      let real = ancestor;
+      if (info.isSymbolicLink()) {
+        try {
+          real = realpathSync.native(ancestor);
+        } catch {
+          throw new HttpError(400, `导出目录无法解析：${ancestor}`, 'export_dir_unresolvable');
+        }
+      } else if (!info.isDirectory()) {
+        throw new HttpError(400, '导出目录必须是一个文件夹', 'export_dir_not_dir');
+      }
+      if (!statSync(real).isDirectory()) {
+        throw new HttpError(400, '导出目录必须是一个文件夹', 'export_dir_not_dir');
+      }
+      ancestor = real;
+      break;
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (error?.code !== 'ENOENT') {
+        throw new HttpError(400, `导出目录无法访问：${ancestor}`, 'export_dir_unreadable');
+      }
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) {
+        throw new HttpError(400, '导出目录路径无效', 'export_dir_invalid');
+      }
+      pending.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+  const realAncestor = authorizeCwd(ancestor, roots).real;
+  let current = realAncestor;
+  for (const part of pending) {
+    const next = path.join(current, part);
+    try {
+      const info = lstatSync(next);
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new HttpError(403, '导出目录不能是符号链接或文件', 'export_dir_symlink');
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      if (error?.code !== 'ENOENT') {
+        throw new HttpError(400, `导出目录无法创建：${next}`, 'export_dir_unwritable');
+      }
+      try {
+        mkdirSync(next, { mode: 0o700 });
+      } catch (mkdirError) {
+        throw new HttpError(400, `导出目录无法创建：${next}`, 'export_dir_unwritable');
+      }
+    }
+    current = next;
+  }
+  // 最后再走一次授权：创建过程中任何一级被换掉都会在这里暴露。
+  return authorizeCwd(current, roots).real;
+}
+
+/**
+ * 项目范围守卫（P-309）：运行、分支、续跑、重试都必须过这一关。
+ *
+ * 只校验 cwd 在全局根里是不够的——项目 P 的运行不能跑在项目 Q 的目录里，
+ * 否则「项目」只是一个标签。
+ */
+function assertProjectScope(core, projectId, cwd) {
+  if (!projectId) return;
+  const project = core.projects.get(projectId);
+  if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+  if (project.archivedAt) {
+    throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+  }
+  const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
+  if (!roots.length) {
+    throw new HttpError(409, '项目的文件范围已失效，请编辑项目后重试', 'project_roots_empty');
+  }
+  if (cwd) authorizeCwd(cwd, roots);
+}
+
+function sendExport(res, { path: file, bytes }, manifest) {
+  sendJson(res, 201, {
+    path: file,
+    bytes,
+    summary: describeBundle(manifest),
+    manifest,
+  });
+}
+
 function asHttpError(error) {
   if (error?.name === 'ArtifactError') {
     return new HttpError(error.status || 400, error.message, error.code || 'artifact_error');
@@ -300,6 +444,9 @@ async function openLoginTerminal(harness, cwd) {
 export async function startServer({ core, token, port = 0, host = '127.0.0.1', runtime = null }) {
   let boundPort = port;
   const rateBuckets = new Map();
+  // 导出是唯一会把「整份产物」读进内存的动作。同时跑两个就是在赌内存；
+  // 这里单飞，第二个请求拿到 429，等第一个结束再来。
+  let exportInFlight = false;
   let detectInflight = null;
   let updateCheckAt = 0;
   let updateChecked = null;
@@ -362,6 +509,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     rateBuckets.set(key, bucket);
   }
 
+  /** 导出单飞：同一时刻只允许一个导出，避免两个包同时把内存打满。 */
+  async function withExportLock(task) {
+    if (exportInFlight) {
+      throw new HttpError(429, '已有导出正在进行，请等它完成后再试', 'export_busy');
+    }
+    exportInFlight = true;
+    try {
+      return await task();
+    } finally {
+      exportInFlight = false;
+    }
+  }
+
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
     const match = /^Bearer\s+(.+)$/i.exec(header);
@@ -417,10 +577,17 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         settings,
         secrets: core.config.secretsSummary(),
         modes: MODES,
+        // 项目列表（P-309）。归档的也一起给：管理界面要能取消归档，
+        // 而历史筛选由前端按 projectId 决定。
+        projects: core.projects ? core.projects.list({ includeArchived: true }) : [],
         // 高权限变量清单由 runner 唯一维护，界面拿这份去标红，不各自抄一份。
         highPrivilegeEnv: [...HIGH_PRIVILEGE_ENV],
         runs: core.store.list(40),
-        defaults: { cwd: settings.workspaceRoots[0] },
+        defaults: {
+          cwd: settings.workspaceRoots[0],
+          // 导出默认落点（P-307）：界面把它显示出来，用户不必去猜文件在哪。
+          exportDir: defaultExportDir(path.dirname(core.store.file)),
+        },
         // 转译层是不是真的在听。它起不来时界面要能看出来，
         // 否则用户只会看到「开关开着，CLI 还是走原来的地址」。
         bridge: { running: Boolean(core.bridge?.running) },
@@ -433,6 +600,127 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         },
       });
       return;
+    }
+
+    /* ── 项目（P-309） ─────────────────────────────────── */
+
+    if (pathname === '/api/projects' && method === 'GET') {
+      sendJson(res, 200, { projects: core.projects.list({ includeArchived: true }) });
+      return;
+    }
+
+    if (pathname === '/api/projects' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = core.projects.create(body, {
+        globalRoots: core.config.settings.workspaceRoots,
+      });
+      if (!result.ok) throw new HttpError(400, result.error, result.code);
+      sendJson(res, 201, { project: result.project });
+      return;
+    }
+
+    const projectMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})(\/archive|\/runs|\/tasks|\/export)?$/.exec(pathname);
+    if (projectMatch) {
+      const projectId = projectMatch[1];
+      const action = projectMatch[2] || '';
+      const project = core.projects.get(projectId);
+      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+
+      if (!action && method === 'GET') {
+        sendJson(res, 200, { project });
+        return;
+      }
+
+      if (!action && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const result = core.projects.update(projectId, body, {
+          globalRoots: core.config.settings.workspaceRoots,
+        });
+        if (!result.ok) throw new HttpError(400, result.error, result.code);
+        sendJson(res, 200, { project: result.project });
+        return;
+      }
+
+      if (action === '/archive' && method === 'POST') {
+        const body = await readJsonBody(req);
+        // 只认显式的 false：没有 body 时按「归档」处理，与按钮语义一致。
+        const updated = core.projects.archive(projectId, body.archived !== false);
+        sendJson(res, 200, { project: updated });
+        return;
+      }
+
+      if (action === '/runs' && method === 'GET') {
+        // 历史仍以运行索引为准：项目只负责筛选，不另存一份。
+        sendJson(res, 200, {
+          runs: core.store.list(40).filter((run) => run.projectId === projectId),
+        });
+        return;
+      }
+
+      if (action === '/tasks' && method === 'GET') {
+        const rows = [];
+        for (const entry of core.store.list(40)) {
+          if (entry.projectId !== projectId) continue;
+          const run = core.store.get(entry.id);
+          if (!run?.graph?.tasks) continue;
+          for (const task of run.graph.tasks) {
+            rows.push({
+              runId: run.id,
+              runTitle: entry.title || '',
+              taskId: task.id,
+              title: task.title || task.id,
+              status: task.status || '',
+              harnessId: task.assignedHarness || '',
+              attempts: Number(task.attempts) || 0,
+              artifacts: Array.isArray(task.artifacts) ? task.artifacts.slice(0, 8) : [],
+              updatedAt: run.updatedAt || run.createdAt,
+            });
+          }
+        }
+        rows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+        sendJson(res, 200, { tasks: rows });
+        return;
+      }
+
+      if (action === '/export' && method === 'POST') {
+        const body = await readJsonBody(req);
+        if (Array.isArray(body.include) && body.include.length === 0) {
+          throw new HttpError(400, '至少选择要导出的内容', 'export_include_empty');
+        }
+        const runs = core.store.list(40)
+          .filter((run) => run.projectId === projectId)
+          .map((run) => core.store.get(run.id))
+          .filter(Boolean);
+        if (!runs.length) {
+          throw new HttpError(400, '这个项目还没有运行记录，无法导出', 'project_empty');
+        }
+        await withExportLock(async () => {
+          // 先登记产出：导出要带附件，而附件元数据是按需索引的。
+          for (const run of runs) {
+            try {
+              await core.artifacts.indexRun(run);
+            } catch {
+              /* 单个运行的登记失败不阻断整包导出 */
+            }
+          }
+          const bundle = await buildProjectBundle({
+            project,
+            runs,
+            manager: core.artifacts,
+            knowledgeOf: (runId) => core.orchestrator.knowledgeOf(runId)?.entries || [],
+            include: body.include,
+          });
+          const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
+          const dir = resolveExportDir(core, typeof body.dir === 'string' ? body.dir : '', roots);
+          const written = await writeBundle({
+            entries: bundle.entries,
+            dir,
+            baseName: `icolink-${project.id}`,
+          });
+          sendExport(res, written, bundle.manifest);
+        });
+        return;
+      }
     }
 
     if (pathname === '/api/update/check' && method === 'GET') {
@@ -742,11 +1030,39 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (pathname === '/api/run' && method === 'POST') {
       checkRate(req);
       const body = await readJsonBody(req);
+      // 项目（P-309）：先把「这次运行属于哪个项目、能用哪些目录」定下来。
+      // 项目只能收窄全局范围，所以这里校验过一次，orchestrator 再按全局根
+      // 校验第二次——两次都过，才说明 cwd 既在全局白名单里、也在项目范围内。
+      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      let project = null;
+      if (projectId) {
+        if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+          throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
+        }
+        project = core.projects.get(projectId);
+        if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+        if (project.archivedAt) {
+          throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+        }
+      }
+      const globalRoots = core.config.settings.workspaceRoots;
+      const roots = project ? core.projects.rootsFor(project, globalRoots) : globalRoots;
+      if (!roots.length) {
+        throw new HttpError(
+          409,
+          project
+            ? '项目的文件范围已失效（全局工作区里已没有这些目录），请编辑项目后重试'
+            : '没有可用的工作目录：请先在设置里添加一个具体目录',
+          project ? 'project_roots_empty' : 'roots_empty',
+        );
+      }
+      const runCwd = authorizeCwd(body.cwd || project?.cwd || roots[0], roots).real;
       const run = await core.orchestrator.start({
         prompt: body.prompt,
         harnessIds: body.harnessIds,
         mode: body.mode,
-        cwd: body.cwd,
+        cwd: runCwd,
+        projectId: project?.id || '',
         rounds: body.rounds,
         synthesize: body.synthesize,
         synthesizerId: body.synthesizerId,
@@ -771,6 +1087,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     const branchMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/branch$/.exec(pathname);
     if (branchMatch && method === 'POST') {
       const body = await readJsonBody(req);
+      // 分支可以换 cwd，但不能换到项目范围之外；归档项目也不能借分支继续跑。
+      const parent = core.store.get(branchMatch[1]);
+      if (parent) assertProjectScope(core, parent.projectId, body.cwd || parent.cwd);
       const run = await core.orchestrator.branchRun(branchMatch[1], {
         prompt: typeof body?.prompt === 'string' ? body.prompt : '',
         harnessIds: Array.isArray(body?.harnessIds)
@@ -790,6 +1109,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     const resumeMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/.exec(pathname);
     if (resumeMatch && method === 'POST') {
       const body = await readJsonBody(req);
+      // 续跑沿用父运行的 cwd：项目范围后来被收窄时，旧目录可能已经不在范围内。
+      const parent = core.store.get(resumeMatch[1]);
+      if (parent) assertProjectScope(core, parent.projectId, parent.cwd);
       const run = await core.orchestrator.resumeRun(resumeMatch[1], {
         harnessIds: Array.isArray(body?.harnessIds)
           ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
@@ -805,12 +1127,128 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     const retryMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/.exec(pathname);
     if (retryMatch && method === 'POST') {
       const body = await readJsonBody(req);
+      const original = core.store.get(retryMatch[1]);
+      if (original) assertProjectScope(core, original.projectId, original.cwd);
       const run = await core.orchestrator.retryTask(retryMatch[1], retryMatch[2], {
         note: typeof body?.note === 'string' ? body.note : '',
         harnessId: typeof body?.harnessId === 'string' ? body.harnessId : '',
       });
       sendJson(res, 201, { run: publicRun(run) });
       return;
+    }
+
+    /* ── Agent 性能统计（P-310） ───────────────────────── */
+
+    if (pathname === '/api/stats' && method === 'GET') {
+      const projectId = url.searchParams.get('projectId') || '';
+      if (projectId && !/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+        throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
+      }
+      const daysParam = url.searchParams.get('days');
+      const days = daysParam == null || daysParam === '' ? 30 : Number(daysParam);
+      // 统计只读内存里的完整记录：索引条目没有任务与步骤，拿它统计只能得到
+      // 「运行了几次」，那不是一个能帮用户判断 Agent 的数据集。
+      const runs = core.store.list(40)
+        .map((entry) => core.store.get(entry.id))
+        .filter(Boolean);
+      const stats = buildStats(runs, {
+        from: url.searchParams.get('from') || '',
+        to: url.searchParams.get('to') || '',
+        days: Number.isFinite(days) ? days : 30,
+        projectId,
+      });
+      sendJson(res, 200, { stats });
+      return;
+    }
+
+    /* ── 成果导出（P-307） ─────────────────────────────── */
+
+    const runExportMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/export$/.exec(pathname);
+    if (runExportMatch && method === 'POST') {
+      const run = core.store.get(runExportMatch[1]);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const body = await readJsonBody(req);
+      if (Array.isArray(body.include) && body.include.length === 0) {
+        throw new HttpError(400, '至少选择要导出的内容', 'export_include_empty');
+      }
+      await withExportLock(async () => {
+        // 导出要带附件：先按需登记，失败不阻断元数据导出。
+        try {
+          await core.artifacts.indexRun(run);
+        } catch {
+          /* 没有附件元数据仍然可以导出报告与记录 */
+        }
+        const knowledge = core.orchestrator.knowledgeOf(run.id)?.entries || [];
+        const bundle = await buildRunBundle({
+          run,
+          manager: core.artifacts,
+          knowledge,
+          include: body.include,
+        });
+        // 有项目归属的运行时，导出目录也要落在项目范围里；项目已不存在时
+        // 不能退回全局根——那等于让一条旧记录重新获得更大的写权限。
+        let extraRoots = null;
+        if (run.projectId) {
+          const project = core.projects.get(run.projectId);
+          if (!project) throw new HttpError(409, '运行所属的项目已不存在', 'project_missing');
+          extraRoots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
+        }
+        const dir = resolveExportDir(core, typeof body.dir === 'string' ? body.dir : '', extraRoots);
+        const written = await writeBundle({
+          entries: bundle.entries,
+          dir,
+          baseName: `icolink-${run.id}`,
+        });
+        sendExport(res, written, bundle.manifest);
+      });
+      return;
+    }
+
+    /* ── 共享工作空间（P-308） ─────────────────────────── */
+
+    const workspaceMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/workspace(\/freeze|\/archive)?$/.exec(pathname);
+    if (workspaceMatch) {
+      const run = core.store.get(workspaceMatch[1]);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const action = workspaceMatch[2] || '';
+
+      if (!action && method === 'GET') {
+        // 结束的运行第一次访问就冻结：用户「打开工作空间」这个动作，
+        // 本身就是「把这次结果定下来」的时机。
+        const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (action === '/freeze' && method === 'POST') {
+        if (!isTerminal(run.state)) {
+          throw new HttpError(409, '运行还没有结束，等它停下再冻结', 'run_not_terminal');
+        }
+        const result = await collectWorkspace(core, run, { freeze: true });
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (action === '/archive' && method === 'POST') {
+        if (!isTerminal(run.state)) {
+          throw new HttpError(409, '运行中不能归档条目', 'run_not_terminal');
+        }
+        const body = await readJsonBody(req);
+        const kind = body.kind === 'files' ? 'files' : (body.kind === 'knowledge' ? 'knowledge' : '');
+        if (!kind) {
+          throw new HttpError(400, 'kind 只能是 knowledge 或 files', 'workspace_kind_invalid');
+        }
+        // 还没有冻结时先冻一份：归档必须作用在一份确定的快照上。
+        await collectWorkspace(core, run, { freeze: true });
+        const updated = core.workspaces.archive(run.id, {
+          kind,
+          id: typeof body.id === 'string' ? body.id : '',
+          archived: body.archived !== false,
+        });
+        if (!updated) throw new HttpError(404, '找不到要归档的条目', 'workspace_entry_missing');
+        sendJson(res, 200, { workspace: updated, frozen: true });
+        return;
+      }
     }
 
     const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts)?$/.exec(pathname);

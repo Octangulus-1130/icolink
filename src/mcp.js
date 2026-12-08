@@ -1,6 +1,8 @@
 import { createInterface } from 'node:readline';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './util.js';
 import { APP_VERSION } from './appinfo.js';
+import { authorizeCwd } from './security.js';
+import { collectWorkspace, formatWorkspace } from './workspace.js';
 import { isTerminal } from './status.js';
 
 const PROTOCOL_VERSION = '2024-11-05';
@@ -29,6 +31,7 @@ const TOOLS = [
           description: '协作模式，默认 broadcast。roundtable 是多轮互相回应的讨论，旧的 discuss 会归一到这里',
         },
         cwd: { type: 'string', description: '工作目录，必须位于允许的根目录内' },
+        projectId: { type: 'string', description: '项目 id（P-309）；给了就只在该项目的文件范围内运行' },
         rounds: { type: 'integer', minimum: 1, maximum: MAX_ROUNDS, description: `圆桌的轮数，默认 ${DEFAULT_ROUNDS}` },
         synthesize: { type: 'boolean', description: '结束后是否让主管汇总，默认 true' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600, description: '单步超时秒数' },
@@ -77,6 +80,18 @@ const TOOLS = [
           maximum: 12000,
           description: '每个参与者最多返回多少字符，默认 4000',
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_workspace_read',
+    description: '读取一次运行的共享工作空间：任务状态、产物文件元数据、各 Agent 成果、知识与黑板摘要。只返回元数据，不读取文件正文；范围受项目与工作区权限约束。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string', description: '运行 id；省略时取最近一次运行' },
+        projectId: { type: 'string', description: '项目 id；给了就只在该项目内查找' },
       },
       additionalProperties: false,
     },
@@ -155,11 +170,42 @@ export function startMcpServer({ core }) {
     }
 
     if (name === 'icolink_dispatch') {
+      // 项目（P-309）：MCP 也必须走同一套范围校验。只在 HTTP 层限制，
+      // MCP 就成了一条绕过项目文件范围的侧门。
+      const projectId = typeof args.projectId === 'string' ? args.projectId : '';
+      let project = null;
+      if (projectId) {
+        if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+          reply(id, { content: [{ type: 'text', text: '项目 id 不合法。' }], isError: true });
+          return;
+        }
+        project = core.projects?.get(projectId);
+        if (!project) {
+          reply(id, { content: [{ type: 'text', text: '找不到这个项目。' }], isError: true });
+          return;
+        }
+        if (project.archivedAt) {
+          reply(id, { content: [{ type: 'text', text: '这个项目已归档，先取消归档再运行。' }], isError: true });
+          return;
+        }
+      }
+      const roots = project
+        ? core.projects.rootsFor(project, core.config.settings.workspaceRoots)
+        : core.config.settings.workspaceRoots;
+      if (!roots.length) {
+        reply(id, {
+          content: [{ type: 'text', text: '项目的文件范围已失效，或全局没有可用的工作目录。' }],
+          isError: true,
+        });
+        return;
+      }
+      const runCwd = authorizeCwd(args.cwd || project?.cwd || roots[0], roots).real;
       const run = await core.orchestrator.start({
         prompt: args.prompt,
         harnessIds: args.harnesses,
         mode: args.mode,
-        cwd: args.cwd,
+        cwd: runCwd,
+        projectId: project?.id || '',
         rounds: args.rounds,
         synthesize: args.synthesize,
         timeoutMs: args.timeoutSec ? args.timeoutSec * 1000 : undefined,
@@ -224,6 +270,37 @@ export function startMcpServer({ core }) {
         : 4000;
       const board = core.board.snapshot(runId, { limitPerEntry: limit });
       reply(id, { content: [{ type: 'text', text: formatBoard(board) }], isError: !board });
+      return;
+    }
+
+    if (name === 'icolink_workspace_read') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId : '';
+      let runId = typeof args.runId === 'string' ? args.runId : '';
+      if (!runId) {
+        const latest = core.store.list(40).find((run) => !projectId || run.projectId === projectId);
+        runId = latest?.id || '';
+      }
+      if (!runId) {
+        reply(id, { content: [{ type: 'text', text: '还没有任何运行记录。' }], isError: true });
+        return;
+      }
+      const run = core.store.get(runId);
+      if (!run) {
+        reply(id, { content: [{ type: 'text', text: '找不到这次运行。' }], isError: true });
+        return;
+      }
+      if (projectId && run.projectId !== projectId) {
+        // 明确拒绝跨项目读取：工作空间里有文件路径与知识内容，
+        // 不能因为「同属一个用户」就自动互通。
+        reply(id, { content: [{ type: 'text', text: '这次运行不属于该项目。' }], isError: true });
+        return;
+      }
+      try {
+        const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
+        reply(id, { content: [{ type: 'text', text: formatWorkspace(result.workspace) }] });
+      } catch (error) {
+        reply(id, { content: [{ type: 'text', text: String(error?.message || error) }], isError: true });
+      }
       return;
     }
 

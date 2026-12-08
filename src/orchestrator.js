@@ -790,10 +790,14 @@ export function envPolicyFor(harness) {
 }
 
 export class Orchestrator {
-  constructor({ store, config, board, bridge, execute = executeHarness }) {
+  constructor({ store, config, board, bridge, projects = null, execute = executeHarness }) {
     this.store = store;
     this.config = config;
     this.board = board || null;
+    // 项目（P-309）：可选注入。没有它时退化为「没有项目概念」的旧行为，
+    // 测试与嵌入方不必为此改造；有它时，start() 会统一校验项目范围，
+    // 从而覆盖 HTTP / CLI / 人工接管三条入口。
+    this.projects = projects || null;
     // 协议转换层：只有开了转译的 Harness 才会用到，没开时全程是空操作。
     this.bridge = bridge || null;
     // 真正起进程的那一步。默认就是 executeHarness，留一个注入口是为了测
@@ -931,12 +935,30 @@ export class Orchestrator {
     const mode = requested === 'resume'
       ? 'resume'
       : (MODES.some((item) => item.id === requested) ? requested : 'broadcast');
-    const roots = this.config.settings.workspaceRoots;
+    // 项目（P-309）：统一在 start() 里校验，HTTP / CLI / 人工接管都绕不过。
+    // 项目只决定「这次能用哪些根」，不改变权限档位本身。
+    const projectId = typeof input.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(input.projectId)
+      ? input.projectId
+      : '';
+    let project = null;
+    if (projectId && this.projects) {
+      project = this.projects.get(projectId);
+      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+      if (project.archivedAt) {
+        throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+      }
+    }
+    const projectRoots = project
+      ? this.projects.rootsFor(project, this.config.settings.workspaceRoots)
+      : this.config.settings.workspaceRoots;
+    if (project && !projectRoots.length) {
+      throw new HttpError(409, '项目的文件范围已失效，请编辑项目后重试', 'project_roots_empty');
+    }
     // 权限是「这一次」的：每次 start() 都重新解析，不缓存上一次的结论。
     // 旧版把 fullAccess 放在 settings 里，打开一次之后每一轮都自动带上，
     // 用户以为自己只是给某个任务放行——那正是「默默保留临时授权」。
     const permission = resolvePermissionPolicy(input, this.config.settings);
-    const cwd = assertCwd(input.cwd || roots[0] || process.cwd(), roots, {
+    const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
       fullAccess: permission.mode === 'full',
     });
     // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
@@ -975,6 +997,9 @@ export class Orchestrator {
     const run = this.store.createRun({
       prompt,
       mode,
+      // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
+      // 空串保留「未指定项目」的历史语义。
+      projectId,
       cwd,
       harnessIds: harnesses.map((item) => item.id),
       rounds: normalizeRounds(input.rounds),
@@ -1102,6 +1127,8 @@ export class Orchestrator {
       cwd: finalCwd,
       synthesize: parent.synthesize,
       parentRunId: parent.id,
+      // 分支属于同一个项目：换参数不是换项目。
+      projectId: parent.projectId || '',
       branchOf: { runId: parent.id, at: nowIso(), changes },
     });
     this.store.updateRun(started.id, {
@@ -1155,6 +1182,7 @@ export class Orchestrator {
         })),
       },
       parentRunId: parent.id,
+      projectId: parent.projectId || '',
       resumedFrom: {
         runId: parent.id,
         at: nowIso(),
@@ -1211,6 +1239,8 @@ export class Orchestrator {
       mode: 'broadcast',
       cwd: run.cwd,
       synthesize: false,
+      // 人工接管仍是同一次工作的延续，不该掉进「未指定项目」。
+      projectId: run.projectId || '',
       // 沿用原运行的权限档位：接管不是一次新的授权申请。
       ...(run.permission?.mode === 'full'
         ? { fullAccess: true, acknowledgeFullAccess: true }

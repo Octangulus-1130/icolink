@@ -121,6 +121,7 @@ export function publicRun(run) {
   return {
     id: run.id,
     prompt: run.prompt,
+    projectId: run.projectId || '',
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
     title: summarizeTitle(run.prompt),
@@ -429,6 +430,11 @@ export class Store {
       id: newId('run_'),
       prompt: redact(String(input.prompt || '')).slice(0, 20000),
       mode: input.mode,
+      // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
+      // 不是「默认项目」——两者在筛选时要分开，否则旧记录会被算进某个项目。
+      projectId: typeof input.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(input.projectId)
+        ? input.projectId
+        : '',
       cwd: input.cwd,
       harnessIds: [...input.harnessIds],
       // 统一状态：创建即 PENDING，交给调度器时转 QUEUED。
@@ -594,6 +600,9 @@ export class Store {
       .map((run) => ({
         id: run.id,
         mode: run.mode,
+        // 侧栏按项目筛选（P-309）读的是这条列表，不是落盘索引；
+        // 少这一项，界面会永远显示「这个项目还没有会话」。
+        projectId: run.projectId || '',
         state: run.state,
         outcome: run.outcome || null,
         createdAt: run.createdAt,
@@ -889,6 +898,9 @@ function sanitizeStoredRun(item) {
     id: item.id,
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? item.mode.slice(0, 20) : 'broadcast',
+    projectId: typeof item.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(item.projectId)
+      ? item.projectId
+      : '',
     parentRunId: typeof item.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.parentRunId)
       ? item.parentRunId
       : null,

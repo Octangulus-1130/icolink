@@ -174,6 +174,9 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份，单步落盘截断到 6000 字符）
 - 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
+- 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
+- 工作空间快照：`~/.icolink/workspaces/<runId>.json`（运行结束后第一次打开时冻结）
+- 导出包：`~/.icolink/exports/*.zip`（默认落点，可在导出时改成工作区内的目录）
 - 窗口：`~/.icolink/window.json`（位置、大小、是否最大化）
 - 可用 `ICOLINK_HOME` 改目录（老脚本里的 `CONDUCTOR_HOME` 仍然认）
 
@@ -225,12 +228,16 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 
 ## MCP 集成
 
-`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露四个工具：
+`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露五个工具：
 
 - `icolink_list_harnesses` — 列出可用 Harness 与状态
-- `icolink_dispatch` — 下发任务（可指定模式、参与者、轮数、是否汇总）
+- `icolink_dispatch` — 下发任务（可指定模式、参与者、轮数、是否汇总、所属项目）
 - `icolink_get_run` — 取回某次运行的产出
 - `icolink_board_read` — 读共享黑板里某个参与者的产出（协作中互看用）
+- `icolink_workspace_read` — 读一次运行的共享工作空间快照（任务、文件元数据、成果、知识）；受项目与工作区权限约束，不返回文件正文
+
+MCP 本身按「可信本地客户端」设计：`projectId` 是调用方声明的范围，不是服务端绑定。
+如果你要让某个客户端只能看一个项目，请在客户端侧只暴露该项目 id，或不要把它接到不可信的模型上。
 
 把它注册到你常用的 Agent 客户端里，就能让别的 Agent 反过来调度这台机器上的其他 Agent。
 
@@ -488,6 +495,13 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **硬链接不在防护范围**：工作区里的一个硬链接指向区外 inode 时，`lstat` 仍是普通文件、`realpath` 也在根内，预览读到的就是同一份 inode。要彻底挡住需要平台特定手段（Linux 的 `/proc/self/fd` 复核）或一律拒绝 `nlink > 1`，两者都会误伤合法用法，因此明确记为未覆盖。
 - **配置的授权根在保存时会落成真实路径**：产物层拒绝对链接根授权（否则把根换成指向 home 的 junction 就等于扩大授权），所以设置保存时会把链接解析成真实目录；运行期间真实目录被换成链接仍会被拒绝。
 - **大文件不参与重复识别**：超过 16 MB 的产物只记 `hashSkipped`，不算 sha256；这是为了让打开产出面板不被一次全盘哈希拖住。
+- **统计只覆盖最近 40 条运行**：`/api/stats` 读的是内存里保留的完整记录；更早的运行只有索引，没有任务与步骤，强行统计只能得到「运行了几次」。界面会把这句来源说明一并显示。
+- **项目不是系统级隔离**：项目只约束 icolink 自己启动进程时的 cwd 与可见文件范围；同一用户下的其他进程仍能直接读文件。项目配置（`projects.json`）多进程写入时最后一份生效——它是手工配置，不是账本。
+- **导出的二进制不脱敏**：文本会被扫描并替换凭据，图片/压缩包保持原字节；因此对明显是凭据的文件名直接跳过。单个产物上限 32 MB、整包 96 MB，超出部分写进 `manifest.json` 的 `skipped`。
+- **冻结快照不会跟随文件变化**：工作空间冻结后，文件被删除或改写都不会改变快照——这正可追溯的意义；点开正文时预览仍会重新校验路径，文件没了就是 404。
+- **导出目录的创建不是原子操作**：逐级 `lstat` + `mkdir`，叶子位置被换成链接会失败（`mkdir` 返回 `EEXIST`），但两个 `mkdir` 之间父目录被换成 junction 时，可能先在根外留下空目录，最终 `authorizeCwd` 才发现并 403——不会回滚，因为回滚等于按对方给的路径删目录。Node 没有 `openat` 这类句柄相对创建，关不掉这个窗口。
+- **Windows 上 `mode` 不是 ACL**：导出目录用 `0o700`、ZIP 用 `0o600`，在 POSIX 上有效；Windows 只影响只读属性，新建文件继承父目录 ACL。把导出目录选在共享目录时，同机其他用户可读——默认的 `~/.icolink/exports` 不是这种情况。
+- **授权根在运行期被替换仍会跟随**：`authorizeCwd` 每次都重新 `realpath` 根，根（或其祖先）被换成 junction 后，新目标就成了根。项目路径有 `rootsFor` 复核，全局根与数据目录没有；利用前提是攻击者已能写授权根的父目录，那时本机隔离已经失守（A-407 之前不声称这是沙箱）。
 
 ### v1.2 明确未完成的部分
 
@@ -532,6 +546,25 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
   哈希、归属、任务、执行者、解析状态与分页正文。二进制不会硬解成乱码；
   抽取失败会说明原因（超时 / 扫描件 / 不支持的格式）。一次最多读 2 MB、
   一页 2 万字符。
+- **成果导出**（P-307）：一次运行或一个项目打成 ZIP，六类内容可选：Markdown 报告、
+  JSON、完整任务记录、输入材料引用、生成附件、知识条目。
+  - 入口：`POST /api/runs/:id/export`、`POST /api/projects/:id/export`，或运行工具栏的「导出」
+  - 文本导出前脱敏；`.env`、`id_rsa`、`*.pem` 这类明显是凭据的文件不打包，原因写进 `manifest.json`
+  - 默认落在 `~/.icolink/exports/`；指定其他目录必须位于工作区内。同名文件不覆盖，冲突加序号
+  - 目录不存在会逐级创建：只在授权根内建，遇符号链接直接拒绝（先授权最深的已存在祖先，
+    再一级一级 `mkdir`，建完再复核一次真实路径）
+  - ZIP 用 store 模式（不压缩），运行时仍然零依赖
+- **共享工作空间**（P-308）：把任务状态、文件、各 Agent 成果、知识条目与黑板合成一份视图。
+  - 入口：运行工具栏「工作空间」或 `GET /api/runs/:id/workspace`
+  - 运行结束后第一次打开就**冻结**成 `workspaces/<runId>.json`，之后不再随文件变化；
+    归档某条知识 / 某个文件只改 `archived` 标记，不改历史事实
+  - MCP 的 `icolink_workspace_read` 读同一份视图，只给元数据；跨项目读取会被拒绝
+- **多项目**（P-309）：每个项目有独立工作目录、文件范围、默认 Harness 与默认协作模式，
+  历史按 `run.projectId` 筛。项目只能收窄全局工作区，不能借建项目扩大授权；
+  归档只拒绝新运行，历史仍可查、可导出。
+- **Agent 统计**（P-310）：侧栏「统计」按时间范围与当前项目汇总真实运行记录：
+  任务成功率、平均单步耗时、超时比例、重试、复核通过率、按 Harness / 任务类型比较。
+  **分母为 0 的指标显示「未知」**；token 与费用没有数据时不估算。
 
 ## 发布检查清单
 
@@ -575,6 +608,10 @@ src/registry.js       内置预设与 PATH 探测
 src/models.js         按预设声明读取各 CLI 当前可选的模型清单（help / list，带缓存）
 src/uploads.js        multipart 附件解析、文件名净化、落盘到 <cwd>/.icolink/uploads
 src/attachments.js    附件预处理：内容识别 + 统一状态 + 提取器版本
+src/projects.js       多项目：工作目录、文件范围、默认值、归档；只能收窄全局根
+src/workspace.js      共享工作空间：任务/文件/成果/知识聚合，结束后冻结
+src/export.js         成果导出：零依赖 ZIP、报告、脱敏、防覆盖
+src/stats.js          Agent 统计：真实记录聚合，未知值不编造
 src/artifacts/        产物索引（P-304/P-306）
   metadata.js         内容识别、sha256、产物 id
   registry.js         artifacts/index.json 的原子读写、合并、裁剪

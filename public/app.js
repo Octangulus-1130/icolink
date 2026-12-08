@@ -7,6 +7,8 @@ import { progressOf } from './progress.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
 const CWD_KEY = 'icolink.cwd';
+// 项目选择（P-309）：下次打开还停在上次那个项目，而不是每次回到「全部」。
+const PROJECT_KEY = 'icolink.project';
 const SIDEBAR_KEY = 'icolink.sidebar';
 const LOCALE_KEY = 'icolink.locale';
 const THEME_KEY = 'icolink.theme';
@@ -104,6 +106,59 @@ const ui = {
   artifactsEmpty: document.getElementById('artifacts-empty'),
   closeArtifacts: document.getElementById('close-artifacts'),
   artifactsDone: document.getElementById('artifacts-done'),
+  // 项目（P-309）
+  projectSelect: document.getElementById('project-select'),
+  projectNew: document.getElementById('project-new'),
+  projectEdit: document.getElementById('project-edit'),
+  projectDialog: document.getElementById('project-dialog'),
+  projectTitle: document.getElementById('project-title'),
+  projectSub: document.getElementById('project-sub'),
+  projectName: document.getElementById('project-name'),
+  projectCwd: document.getElementById('project-cwd'),
+  projectRoots: document.getElementById('project-roots'),
+  projectHarness: document.getElementById('project-harness'),
+  projectMode: document.getElementById('project-mode'),
+  projectNote: document.getElementById('project-note'),
+  projectHint: document.getElementById('project-hint'),
+  projectArchive: document.getElementById('project-archive'),
+  projectExport: document.getElementById('project-export'),
+  projectCancel: document.getElementById('project-cancel'),
+  projectSave: document.getElementById('project-save'),
+  closeProject: document.getElementById('close-project'),
+  statsBtn: document.getElementById('stats-btn'),
+  // 工作空间（P-308）
+  workspaceBtn: document.getElementById('workspace-btn'),
+  // 注意：`workspaceDialog` 这个名字在下半段已经被「本次工作目录」对话框占用，
+  // 两个同名对话框会让 showSheet 打开错的那一个。这里必须用独立键名。
+  sharedWsDialog: document.getElementById('shared-workspace-dialog'),
+  workspaceSub: document.getElementById('workspace-sub'),
+  wsStats: document.getElementById('ws-stats'),
+  wsTasks: document.getElementById('ws-tasks'),
+  wsFiles: document.getElementById('ws-files'),
+  wsOutputs: document.getElementById('ws-outputs'),
+  wsKnowledge: document.getElementById('ws-knowledge'),
+  wsBoard: document.getElementById('ws-board'),
+  wsRefresh: document.getElementById('ws-refresh'),
+  wsFreeze: document.getElementById('ws-freeze'),
+  wsDone: document.getElementById('ws-done'),
+  closeWorkspace: document.getElementById('close-workspace'),
+  // 导出（P-307）
+  exportBtn: document.getElementById('export-btn'),
+  exportDialog: document.getElementById('export-dialog'),
+  exportSub: document.getElementById('export-sub'),
+  exportIncludes: document.getElementById('export-includes'),
+  exportDir: document.getElementById('export-dir'),
+  exportNote: document.getElementById('export-note'),
+  exportCancel: document.getElementById('export-cancel'),
+  exportGo: document.getElementById('export-go'),
+  closeExport: document.getElementById('close-export'),
+  // 统计（P-310）
+  statsDialog: document.getElementById('stats-dialog'),
+  statsSub: document.getElementById('stats-sub'),
+  statsDays: document.getElementById('stats-days'),
+  statsBody: document.getElementById('stats-body'),
+  statsDone: document.getElementById('stats-done'),
+  closeStats: document.getElementById('close-stats'),
   // 正文预览（P-306）：附件 chip 与产出行都从这里打开。
   artifactDialog: document.getElementById('artifact-dialog'),
   artifactTitle: document.getElementById('artifact-title'),
@@ -313,6 +368,14 @@ const state = {
   // 当前打开的产物预览：{ id, data }。data 是 /api/artifacts/:id/preview
   // 返回的一页。它不落盘、也不进历史——预览是临时的，关掉对话框就该丢。
   preview: null,
+  // 项目（P-309）：projectId 为空表示「全部运行」。
+  projects: [],
+  projectId: '',
+  projectDraft: '',
+  // 工作空间（P-308）最近一次拉到的快照；导出（P-307）的目标与默认目录。
+  workspace: null,
+  exportTarget: null,
+  exportDir: '',
   busy: false,
   settled: false,
   cancelPending: false,
@@ -571,6 +634,18 @@ function applyState(data) {
   };
   state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
   state.runs = Array.isArray(data.runs) ? data.runs : [];
+  // 项目（P-309）：恢复上次选择；项目已被删除/归档时回到「全部运行」，
+  // 而不是让侧栏停在一个不存在的 id 上筛出空列表。
+  state.projects = Array.isArray(data.projects) ? data.projects : [];
+  if (!state.exportDir) state.exportDir = data.defaults?.exportDir || '';
+  const savedProject = prefs.get(PROJECT_KEY, '');
+  if (!state.projectId && savedProject && state.projects.some((project) => project.id === savedProject)) {
+    state.projectId = savedProject;
+  }
+  if (state.projectId && !state.projects.some((project) => project.id === state.projectId)) {
+    state.projectId = '';
+  }
+  renderProjects();
   // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
   // state.bridge 还是 null，转译层没起来也会显示成正常运行。
   state.bridge = data.bridge || state.bridge;
@@ -849,9 +924,17 @@ function renderHarnessNote() {
 /* ── 渲染：历史 ─────────────────────────────────────────── */
 
 function renderHistory() {
-  const items = state.runs.slice(0, state.historyLimit || 12);
+  // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
+  const source = state.projectId
+    ? state.runs.filter((run) => run.projectId === state.projectId)
+    : state.runs;
+  const items = source.slice(0, state.historyLimit || 12);
   if (!items.length) {
-    ui.historyList.replaceChildren(elem('li', 'history-empty', t('还没有会话')));
+    ui.historyList.replaceChildren(elem(
+      'li',
+      'history-empty',
+      state.projectId ? t('这个项目还没有会话') : t('还没有会话'),
+    ));
     return;
   }
   const frag = document.createDocumentFragment();
@@ -1817,6 +1900,458 @@ async function openArtifacts() {
   }
 }
 
+/* ── 项目（P-309） ────────────────────────────────────── */
+
+/** 默认项目的名字是服务端写死的中文；显示时按语言翻一次，不改存档。 */
+const projectLabel = (project) => (
+  project?.id === 'prj_default0000' ? t('默认项目') : (project?.name || '')
+);
+
+function renderProjects() {
+  if (!ui.projectSelect) return;
+  const options = [new Option(t('全部运行'), '')];
+  for (const project of state.projects) {
+    const label = project.archivedAt
+      ? `${projectLabel(project)}${t('（已归档）')}`
+      : projectLabel(project);
+    const option = new Option(label, project.id);
+    if (project.archivedAt) option.disabled = true;
+    options.push(option);
+  }
+  ui.projectSelect.replaceChildren(...options);
+  ui.projectSelect.value = state.projectId || '';
+}
+
+/** 切换项目：带出它的默认目录、执行者与模式；历史列表跟着筛。 */
+function applyProjectSelection(projectId) {
+  state.projectId = projectId || '';
+  prefs.set(PROJECT_KEY, state.projectId);
+  const project = state.projects.find((item) => item.id === state.projectId);
+  if (project) {
+    if (project.cwd) {
+      state.cwd = project.cwd;
+      prefs.set(CWD_KEY, state.cwd);
+    }
+    if (Array.isArray(project.defaultHarnessIds) && project.defaultHarnessIds.length) {
+      const usable = new Set(
+        state.harnesses
+          .filter((item) => item.detected && item.probeOk !== false)
+          .map((item) => item.id),
+      );
+      const ids = project.defaultHarnessIds.filter((id) => usable.has(id));
+      if (ids.length) state.selected = new Set(ids.slice(0, MAX_SELECT));
+      renderHarnesses();
+    }
+    if (project.defaultMode) setMode(project.defaultMode);
+  }
+  refreshComposer();
+  renderProjects();
+  renderHistory();
+}
+
+function openProjectDialog(projectId = '') {
+  const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
+  state.projectDraft = project?.id || '';
+  ui.projectTitle.textContent = project ? t('编辑项目') : t('新建项目');
+  ui.projectSub.textContent = project
+    ? project.archivedAt ? t('已归档：历史仍可查，但不能发起新运行。') : t('项目之间不共享文件与历史。')
+    : t('给这个项目一个独立的工作目录和默认执行者。');
+  ui.projectName.value = project?.name || '';
+  ui.projectCwd.value = project?.cwd || state.cwd || '';
+  ui.projectRoots.value = (project?.allowedRoots || []).join('\n');
+  ui.projectNote.value = project?.note || '';
+  ui.projectHint.textContent = '';
+
+  const harnessOptions = state.harnesses.map((item) => {
+    const option = new Option(item.name || item.id, item.id);
+    option.selected = (project?.defaultHarnessIds || []).includes(item.id);
+    if (!item.detected) option.disabled = true;
+    return option;
+  });
+  ui.projectHarness.replaceChildren(...harnessOptions);
+
+  ui.projectMode.replaceChildren(...state.modes.map((mode) => new Option(t(mode.name), mode.id)));
+  ui.projectMode.value = project?.defaultMode || state.mode;
+
+  // 新建时没有可归档/导出的东西；归档后按钮变成「取消归档」。
+  ui.projectArchive.hidden = !project;
+  ui.projectArchive.textContent = project?.archivedAt ? t('取消归档') : t('归档项目');
+  ui.projectExport.hidden = !project || Boolean(project.archivedAt);
+  showSheet(ui.projectDialog);
+}
+
+async function saveProject() {
+  const payload = {
+    name: ui.projectName.value.trim(),
+    cwd: ui.projectCwd.value.trim(),
+    allowedRoots: ui.projectRoots.value
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean),
+    defaultHarnessIds: [...ui.projectHarness.selectedOptions].map((option) => option.value),
+    defaultMode: ui.projectMode.value,
+    note: ui.projectNote.value.trim(),
+  };
+  ui.projectSave.disabled = true;
+  try {
+    const data = state.projectDraft
+      ? await api(`/api/projects/${encodeURIComponent(state.projectDraft)}`, { method: 'PATCH', body: payload })
+      : await api('/api/projects', { method: 'POST', body: payload });
+    const project = data.project;
+    const at = state.projects.findIndex((item) => item.id === project.id);
+    if (at === -1) state.projects.push(project);
+    else state.projects[at] = project;
+    hideSheet(ui.projectDialog);
+    applyProjectSelection(project.id);
+    toast(t('项目已保存'));
+  } catch (error) {
+    ui.projectHint.textContent = errText(error);
+  } finally {
+    ui.projectSave.disabled = false;
+  }
+}
+
+async function toggleProjectArchive() {
+  const project = state.projects.find((item) => item.id === state.projectDraft);
+  if (!project) return;
+  const archived = !project.archivedAt;
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/archive`, {
+      method: 'POST',
+      body: { archived },
+    });
+    Object.assign(project, data.project);
+    if (archived && state.projectId === project.id) {
+      state.projectId = '';
+      prefs.set(PROJECT_KEY, '');
+    }
+    openProjectDialog(project.id);
+    renderProjects();
+    renderHistory();
+    toast(archived ? t('项目已归档') : t('项目已恢复'));
+  } catch (error) {
+    ui.projectHint.textContent = errText(error);
+  }
+}
+
+/* ── 共享工作空间（P-308） ────────────────────────────── */
+
+async function openWorkspaceView() {
+  const run = state.run;
+  if (!run) return;
+  ui.workspaceSub.textContent = run.title || run.id;
+  ui.wsStats.textContent = t('正在读取…');
+  ui.wsTasks.replaceChildren();
+  ui.wsFiles.replaceChildren();
+  ui.wsOutputs.replaceChildren();
+  ui.wsKnowledge.replaceChildren();
+  ui.wsBoard.textContent = '';
+  showSheet(ui.sharedWsDialog);
+  await loadWorkspace();
+}
+
+async function loadWorkspace() {
+  const run = state.run;
+  if (!run) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace`);
+    state.workspace = data.workspace;
+    renderWorkspace(data);
+  } catch (error) {
+    ui.wsStats.textContent = errText(error);
+  }
+}
+
+function wsItem(children) {
+  const item = elem('li', 'ws-item');
+  item.append(...children);
+  return item;
+}
+
+function wsArchiveButton(kind, id, archived) {
+  const button = elem('button', 'mini', archived ? t('取消归档') : t('归档'));
+  button.type = 'button';
+  button.addEventListener('click', () => {
+    archiveWorkspaceEntry(kind, id, !archived).catch((error) => toast(errText(error), 'error'));
+  });
+  return button;
+}
+
+function renderWorkspace({ workspace, frozen }) {
+  if (!workspace) return;
+  const stats = workspace.stats || {};
+  const taskStats = stats.tasks || {};
+  const fileStats = stats.files || {};
+  const knowledgeStats = stats.knowledge || {};
+  ui.workspaceSub.textContent = workspace.frozenAt
+    ? t('已冻结 · {time}', { time: relativeTime(workspace.frozenAt) })
+    : t('实时视图（运行未结束）');
+  ui.wsStats.textContent = t(
+    '{done}/{total} 个任务完成 · {files} 个文件 · {knowledge} 条知识',
+    {
+      done: taskStats.completed || 0,
+      total: taskStats.total || 0,
+      files: fileStats.total || 0,
+      knowledge: knowledgeStats.total || 0,
+    },
+  );
+  ui.wsFreeze.hidden = Boolean(workspace.frozenAt);
+  ui.wsFreeze.disabled = workspace.live === true;
+
+  ui.wsTasks.replaceChildren(...(workspace.tasks || []).map((task) => wsItem([
+    // 任务状态和运行状态共用一套取值，但界面上要显示中文；直接贴 COMPLETED
+    // 只会让用户去猜这个英文单词在协作上下文里是什么意思。
+    elem('span', 'tag', task.status ? runText(task.status) : '?'),
+    elem('span', 'ws-title', task.title || task.id),
+    elem('span', 'ws-meta', [
+      task.harnessId ? harnessById(task.harnessId)?.name || task.harnessId : '',
+      task.attempts > 1 ? t('尝试 {n} 次', { n: task.attempts }) : '',
+    ].filter(Boolean).join(' · ')),
+  ])));
+  if (!workspace.tasks?.length) ui.wsTasks.append(elem('li', 'ws-empty', t('还没有任务记录。')));
+
+  ui.wsFiles.replaceChildren(...(workspace.files || []).map((file) => wsItem([
+    elem('code', 'ws-path', file.path),
+    elem('span', 'ws-meta', [
+      formatBytes(file.size),
+      file.harnessId ? harnessById(file.harnessId)?.name || file.harnessId : '',
+      file.archived ? t('已归档') : '',
+    ].filter(Boolean).join(' · ')),
+    wsArchiveButton('files', file.artifactId, file.archived),
+  ])));
+  if (!workspace.files?.length) ui.wsFiles.append(elem('li', 'ws-empty', t('还没有登记到文件。')));
+
+  ui.wsOutputs.replaceChildren(...(workspace.outputs || []).map((item) => wsItem([
+    elem('span', 'ws-title', item.harnessId ? harnessById(item.harnessId)?.name || item.harnessId : t('未分配')),
+    elem('span', 'ws-meta', t('{tasks} 个任务 · {files} 个文件', {
+      tasks: item.taskCount || 0,
+      files: item.fileCount || 0,
+    })),
+  ])));
+  if (!workspace.outputs?.length) ui.wsOutputs.append(elem('li', 'ws-empty', t('还没有成果归属。')));
+
+  ui.wsKnowledge.replaceChildren(...(workspace.knowledge || []).map((entry) => wsItem([
+    elem('span', 'tag', `${entry.type} / ${entry.stage}`),
+    elem('span', 'ws-title', entry.content),
+    elem('span', 'ws-meta', entry.sourceHarness ? harnessById(entry.sourceHarness)?.name || entry.sourceHarness : ''),
+    wsArchiveButton('knowledge', entry.id, entry.archived),
+  ])));
+  if (!workspace.knowledge?.length) ui.wsKnowledge.append(elem('li', 'ws-empty', t('这次运行没有沉淀知识条目。')));
+
+  ui.wsBoard.textContent = workspace.board?.entries?.length
+    ? t('黑板：{n} 条 · {chars} 字', {
+      n: workspace.board.entries.length,
+      chars: workspace.board.chars || 0,
+    })
+    : t('这次运行没有黑板记录。');
+}
+
+async function freezeWorkspace() {
+  const run = state.run;
+  if (!run) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/freeze`, { method: 'POST', body: {} });
+    state.workspace = data.workspace;
+    renderWorkspace(data);
+    toast(data.created ? t('已冻结快照') : t('这份快照之前已经冻结'));
+  } catch (error) {
+    toast(errText(error), 'error');
+  }
+}
+
+async function archiveWorkspaceEntry(kind, id, archived) {
+  const run = state.run;
+  if (!run) return;
+  const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/archive`, {
+    method: 'POST',
+    body: { kind, id, archived },
+  });
+  state.workspace = data.workspace;
+  renderWorkspace({ workspace: data.workspace, frozen: true });
+}
+
+/* ── 导出（P-307） ────────────────────────────────────── */
+
+const EXPORT_ITEMS = [
+  ['report', 'Markdown 报告'],
+  ['json', 'JSON 结构化数据'],
+  ['records', '完整任务记录'],
+  ['inputs', '输入材料引用'],
+  ['artifacts', '生成附件打包'],
+  ['knowledge', '知识条目'],
+];
+
+function renderExportIncludes(selected) {
+  const frag = document.createDocumentFragment();
+  for (const [value, label] of EXPORT_ITEMS) {
+    const wrap = elem('label', 'check');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.value = value;
+    input.dataset.include = value;
+    input.checked = selected.includes(value);
+    wrap.append(input, elem('span', '', t(label)));
+    frag.append(wrap);
+  }
+  ui.exportIncludes.replaceChildren(frag);
+}
+
+function openExportDialog(target) {
+  state.exportTarget = target;
+  ui.exportSub.textContent = target.kind === 'project'
+    ? t('项目：{name}', { name: target.name })
+    : t('运行：{id}', { id: target.id });
+  renderExportIncludes(EXPORT_ITEMS.map(([value]) => value));
+  ui.exportDir.value = state.exportDir || '';
+  ui.exportNote.textContent = '';
+  showSheet(ui.exportDialog);
+}
+
+async function doExport() {
+  const target = state.exportTarget;
+  if (!target) return;
+  const include = [...ui.exportIncludes.querySelectorAll('input[data-include]')]
+    .filter((input) => input.checked)
+    .map((input) => input.value);
+  if (!include.length) {
+    toast(t('至少选择要导出的内容。'), 'error');
+    return;
+  }
+  ui.exportGo.disabled = true;
+  ui.exportNote.textContent = t('正在打包…');
+  try {
+    const endpoint = target.kind === 'project'
+      ? `/api/projects/${encodeURIComponent(target.id)}/export`
+      : `/api/runs/${encodeURIComponent(target.id)}/export`;
+    const data = await api(endpoint, {
+      method: 'POST',
+      body: { include, dir: ui.exportDir.value.trim() },
+    });
+    if (ui.exportDir.value.trim()) state.exportDir = ui.exportDir.value.trim();
+    ui.exportNote.textContent = t('已导出：{path}（{size}）', {
+      path: data.path,
+      size: formatBytes(data.bytes),
+    });
+    toast(t('导出完成'));
+  } catch (error) {
+    ui.exportNote.textContent = errText(error);
+  } finally {
+    ui.exportGo.disabled = false;
+  }
+}
+
+/* ── 统计（P-310） ────────────────────────────────────── */
+
+function pctText(value) {
+  return value == null ? t('未知') : `${Math.round(value * 100)}%`;
+}
+
+function durationText(value) {
+  if (value == null) return t('未知');
+  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
+}
+
+function statsTable(title, headers, rows) {
+  const wrap = elem('section', 'stats-section');
+  wrap.append(elem('h3', 'ws-heading', title));
+  const table = elem('table', 'stats-table');
+  const head = elem('thead');
+  const headRow = elem('tr');
+  for (const header of headers) headRow.append(elem('th', '', header));
+  head.append(headRow);
+  const body = elem('tbody');
+  for (const row of rows) {
+    const tr = elem('tr');
+    for (const cell of row) tr.append(elem('td', '', cell));
+    body.append(tr);
+  }
+  table.append(head, body);
+  wrap.append(table);
+  return wrap;
+}
+
+function renderStats(stats) {
+  if (!stats) return;
+  ui.statsSub.textContent = stats.range?.from
+    ? t('{from} 至 {to}', { from: stats.range.from.slice(0, 10), to: stats.range.to.slice(0, 10) })
+    : t('全部时间');
+  if (stats.insufficient) {
+    ui.statsBody.replaceChildren(elem('p', 'hint', t('所选范围内没有运行记录，暂时无法统计。')));
+    return;
+  }
+  const overall = stats.overall || {};
+  const tasks = overall.tasks || {};
+  const execution = overall.execution || {};
+  const reviewer = overall.reviewer || {};
+  const runs = overall.runs || {};
+  const cards = elem('div', 'stats-cards');
+  const card = (label, value) => {
+    const box = elem('div', 'stats-card');
+    box.append(elem('span', 'stats-label', label), elem('strong', 'stats-value', value));
+    return box;
+  };
+  cards.append(
+    card(t('运行次数'), String(runs.total || 0)),
+    card(t('任务成功率'), pctText(tasks.successRate)),
+    card(t('平均单步耗时'), durationText(execution.avgDurationMs)),
+    card(t('超时比例'), pctText(execution.timeoutRate)),
+    card(t('任务重试'), String(tasks.retries || 0)),
+    card(t('复核通过率'), pctText(reviewer.passRate)),
+    card(t('Token 用量'), overall.tokens?.known ? String(overall.tokens.value) : t('未知')),
+    card(t('费用'), overall.cost?.known ? `$${overall.cost.value}` : t('未知')),
+  );
+
+  const harnessRows = (stats.byHarness || []).map((item) => [
+    item.harnessId ? harnessById(item.harnessId)?.name || item.harnessId : t('未分配'),
+    String(item.tasks.total || 0),
+    String(item.tasks.completed || 0),
+    String(item.tasks.failed || 0),
+    pctText(item.tasks.successRate),
+    durationText(item.execution.avgDurationMs),
+    pctText(item.execution.timeoutRate),
+    pctText(item.reviewer.passRate),
+  ]);
+  const typeRows = (stats.byTaskType || []).map((item) => [
+    // 服务端把没有类型的任务归到「未标注」这个哨兵值上；它同样是给人看的文案，
+    // 英文界面不该出现中文。
+    t(item.type || '未标注'),
+    String(item.tasks.total || 0),
+    String(item.tasks.completed || 0),
+    String(item.tasks.failed || 0),
+    pctText(item.tasks.successRate),
+    durationText(item.execution.avgDurationMs),
+    String(item.tasks.retries || 0),
+  ]);
+
+  ui.statsBody.replaceChildren(
+    cards,
+    statsTable(t('按 Harness 比较'), [
+      t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时'), t('复核'),
+    ], harnessRows),
+    statsTable(t('按任务类型'), [
+      t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试'),
+    ], typeRows),
+    elem('p', 'hint', t('数据来源：{note}', { note: stats.source?.note || '' })),
+  );
+}
+
+async function openStats() {
+  ui.statsBody.replaceChildren(elem('p', 'hint', t('正在统计…')));
+  showSheet(ui.statsDialog);
+  await loadStats();
+}
+
+async function loadStats() {
+  const query = new URLSearchParams({ days: ui.statsDays.value || '30' });
+  if (state.projectId) query.set('projectId', state.projectId);
+  try {
+    const data = await api(`/api/stats?${query.toString()}`);
+    renderStats(data.stats);
+  } catch (error) {
+    ui.statsBody.replaceChildren(elem('p', 'hint', errText(error)));
+  }
+}
+
 async function openResume() {
   const run = state.run;
   if (!run) return;
@@ -1918,9 +2453,21 @@ function updateHeader(run) {
   // 运行级动作：只在看存档时出现。跑着的时候露出「续跑」只会让人误点。
   const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
   ui.artifactsBtn.hidden = artifacts.length === 0;
+  // 打开历史运行时，项目选择跟着它走：否则侧栏还筛着 A 项目，
+  // 输入区却在 B 项目的目录里，下一条指令会落错地方。
+  if (run.projectId && run.projectId !== state.projectId
+    && state.projects.some((project) => project.id === run.projectId)) {
+    state.projectId = run.projectId;
+    prefs.set(PROJECT_KEY, state.projectId);
+    renderProjects();
+    renderHistory();
+  }
   if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
   ui.resumeBtn.hidden = !canResumeRun();
   ui.branchBtn.hidden = !canBranchRun();
+  // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
+  ui.workspaceBtn.hidden = false;
+  ui.exportBtn.hidden = false;
 
   const progress = runProgressText(run);
   ui.runProgress.textContent = progress;
@@ -2165,6 +2712,13 @@ function resetStage() {
   ui.synthMeta.textContent = '';
   ui.copySynth.disabled = true;
   ui.stopBtn.hidden = true;
+  // 运行级动作全部收起：新会话还没有成果、没有工作空间，也没有可导出的东西。
+  for (const node of [
+    ui.qualityBtn, ui.artifactsBtn, ui.resumeBtn, ui.branchBtn, ui.boardBtn,
+    ui.workspaceBtn, ui.exportBtn,
+  ]) {
+    if (node) node.hidden = true;
+  }
   ui.newBtn.disabled = true;
   ui.runTitle.textContent = t('新会话');
   ui.runTitle.title = '';
@@ -2224,6 +2778,8 @@ async function send() {
       body: {
         prompt: outgoing,
         harnessIds,
+        // 项目（P-309）：服务端会按项目范围再校验一次 cwd。
+        projectId: state.projectId || undefined,
         mode: state.mode,
         cwd: state.cwd,
         rounds: state.rounds,
@@ -3556,6 +4112,46 @@ function bindEvents() {
     const data = state.preview?.data;
     if (data?.nextOffset != null) loadArtifactPage(data.nextOffset).catch(() => {});
   });
+
+  /* 项目（P-309） */
+  ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ui.projectSelect.value));
+  ui.projectNew?.addEventListener('click', () => openProjectDialog(''));
+  ui.projectEdit?.addEventListener('click', () => openProjectDialog(state.projectId));
+  ui.projectSave?.addEventListener('click', () => { saveProject().catch(() => {}); });
+  ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
+  ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
+  ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
+  ui.projectExport?.addEventListener('click', () => {
+    const project = state.projects.find((item) => item.id === state.projectDraft);
+    if (!project) return;
+    hideSheet(ui.projectDialog);
+    openExportDialog({ kind: 'project', id: project.id, name: project.name });
+  });
+
+  /* 共享工作空间（P-308） */
+  ui.workspaceBtn?.addEventListener('click', () => {
+    openWorkspaceView().catch((error) => toast(errText(error), 'error'));
+  });
+  ui.wsRefresh?.addEventListener('click', () => { loadWorkspace().catch(() => {}); });
+  ui.wsFreeze?.addEventListener('click', () => { freezeWorkspace().catch(() => {}); });
+  ui.wsDone?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));
+  ui.closeWorkspace?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));
+
+  /* 导出（P-307） */
+  ui.exportBtn?.addEventListener('click', () => {
+    const run = state.run;
+    if (!run) return;
+    openExportDialog({ kind: 'run', id: run.id });
+  });
+  ui.exportGo?.addEventListener('click', () => { doExport().catch(() => {}); });
+  ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
+  ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));
+
+  /* 统计（P-310） */
+  ui.statsBtn?.addEventListener('click', () => { openStats().catch(() => {}); });
+  ui.statsDays?.addEventListener('change', () => { loadStats().catch(() => {}); });
+  ui.statsDone?.addEventListener('click', () => hideSheet(ui.statsDialog));
+  ui.closeStats?.addEventListener('click', () => hideSheet(ui.statsDialog));
   ui.resumeBtn?.addEventListener('click', () => { openResume().catch(() => {}); });
   ui.resumeGo?.addEventListener('click', () => { doResume().catch(() => {}); });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
