@@ -3,6 +3,7 @@
 
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { progressOf } from './progress.js';
+import { createWorkflowEditor } from './workflows.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -91,6 +92,8 @@ const ui = {
   connBar: document.getElementById('conn-bar'),
   connState: document.getElementById('conn-state'),
   openSettings: document.getElementById('open-settings'),
+  // 工作流编辑器（A-404）：入口不随运行变化，永远可见。
+  workflowsBtn: document.getElementById('workflows-btn'),
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
   runProgress: document.getElementById('run-progress'),
@@ -178,6 +181,10 @@ const ui = {
   resumeGo: document.getElementById('resume-go'),
   resumeCancel: document.getElementById('resume-cancel'),
   closeResume: document.getElementById('close-resume'),
+  saveTemplateBtn: document.getElementById('save-template-btn'),
+  saveTemplateDialog: document.getElementById('save-template-dialog'),
+  saveTemplateForm: document.getElementById('save-template-form'),
+  saveTemplateName: document.getElementById('save-template-name'),
   branchBtn: document.getElementById('branch-btn'),
   branchDialog: document.getElementById('branch-dialog'),
   branchPrompt: document.getElementById('branch-prompt'),
@@ -2471,6 +2478,9 @@ function updateHeader(run) {
   }
   if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
   ui.resumeBtn.hidden = !canResumeRun();
+  // 存为模板：跑完的、有任务图的运行才谈得上「把流程留下来」。
+  ui.saveTemplateBtn.hidden = !(run && !isRunActive() && Array.isArray(run.graph?.tasks)
+    && run.graph.tasks.length > 0);
   ui.branchBtn.hidden = !canBranchRun();
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
@@ -2721,8 +2731,8 @@ function resetStage() {
   ui.stopBtn.hidden = true;
   // 运行级动作全部收起：新会话还没有成果、没有工作空间，也没有可导出的东西。
   for (const node of [
-    ui.qualityBtn, ui.artifactsBtn, ui.resumeBtn, ui.branchBtn, ui.boardBtn,
-    ui.workspaceBtn, ui.exportBtn,
+    ui.qualityBtn, ui.artifactsBtn, ui.resumeBtn, ui.saveTemplateBtn, ui.branchBtn,
+    ui.boardBtn, ui.workspaceBtn, ui.exportBtn,
   ]) {
     if (node) node.hidden = true;
   }
@@ -4176,6 +4186,12 @@ function bindEvents() {
 
   ui.sendBtn.addEventListener('click', () => send());
   ui.stopBtn.addEventListener('click', () => cancelRun());
+  // 工作流编辑器（A-404）：懒加载在第一次打开时才拉模板与 Harness，
+  // 不打开的人不会为它多付一次请求。
+  if (ui.workflowsBtn) {
+    const editor = createWorkflowEditor({ request: api, notify: toast });
+    ui.workflowsBtn.addEventListener('click', () => editor.open());
+  }
   ui.qualityBtn?.addEventListener('click', () => openQuality());
   ui.artifactsBtn?.addEventListener('click', () => {
     openArtifacts().catch((error) => toast(errText(error), 'error'));
@@ -4239,6 +4255,30 @@ function bindEvents() {
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.branchBtn?.addEventListener('click', () => openBranch());
+  ui.saveTemplateBtn?.addEventListener('click', () => {
+    if (!state.run) return;
+    // 默认名字取指令的第一行：用户十有八九会改，但空白输入框更糟。
+    const suggestion = String(state.run.prompt || '').trim().split('\n')[0].slice(0, 28);
+    ui.saveTemplateName.value = suggestion || t('运行 {id} 的流程', { id: state.run.id });
+    ui.saveTemplateDialog.returnValue = '';
+    ui.saveTemplateDialog.showModal();
+    ui.saveTemplateName.focus();
+    ui.saveTemplateName.select();
+  });
+  ui.saveTemplateDialog?.addEventListener('close', async () => {
+    if (ui.saveTemplateDialog.returnValue !== 'ok' || !state.run) return;
+    const name = String(ui.saveTemplateName.value || '').trim();
+    if (!name) {
+      toast(t('模板需要一个名字'), 'error');
+      return;
+    }
+    try {
+      const data = await api(`/api/runs/${state.run.id}/workflow`, { method: 'POST', body: { name } });
+      toast(t('已保存为模板「{name}」，可在顶部「工作流」里打开。', { name: data.workflow.name }));
+    } catch (error) {
+      toast(errText(error), 'error');
+    }
+  });
   ui.branchGo?.addEventListener('click', () => { doBranch().catch(() => {}); });
   ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));

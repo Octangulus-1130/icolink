@@ -80,7 +80,9 @@ export function runRuleChecks(graph) {
     });
   };
 
-  const completed = tasks.filter((task) => task.status === 'COMPLETED');
+  // 条件跳过的任务状态也是 COMPLETED，但它没有产出：把它算进「完成」，
+  // 会把一条合法的分支判成「声明产出却没产出」。
+  const completed = tasks.filter((task) => task.status === 'COMPLETED' && task.skipped !== true);
   const failed = tasks.filter((task) => task.status === 'FAILED');
   const blocked = tasks.filter((task) => task.status === 'BLOCKED');
 
@@ -149,6 +151,7 @@ export function runRuleChecks(graph) {
   // （另一半「内容互相矛盾」属于语义判断，交给可选的模型评审。）
   const claims = new Map();
   for (const task of tasks) {
+    if (task.skipped === true) continue;
     for (const want of (Array.isArray(task.expectedOutput) ? task.expectedOutput : []).filter(looksLikeFile)) {
       const key = want.toLowerCase();
       if (!claims.has(key)) claims.set(key, []);

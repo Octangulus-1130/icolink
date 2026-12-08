@@ -1,0 +1,392 @@
+/**
+ * 可视化编辑器的画布模型（A-404）。
+ *
+ * 这里只做「节点、边、坐标」的增删改与自检，不碰 DOM、不发请求——
+ * 这样连线规则、自动布局和环路判断可以在 node --test 里直接验证，
+ * 不用起浏览器。渲染与交互在 workflows.js。
+ *
+ * 数据形状与模板一致：节点就是 `graph.tasks[]` 的一项。编辑器不另造一套
+ * 中间格式，避免「画布上是对的、保存下来变了」。
+ */
+
+export const KINDS = Object.freeze({
+  agent: {
+    label: '任务',
+    hint: '交给一个 Harness 执行',
+    inputs: true,
+    outputs: true,
+  },
+  verify: {
+    label: '验证',
+    hint: '对上游任务做独立复核，不通过就打回重做',
+    inputs: true,
+    outputs: true,
+  },
+  condition: {
+    label: '条件',
+    hint: '看上游任务的输出，决定走「成立」还是「不成立」那一侧',
+    inputs: true,
+    // 条件本身不执行，但它是分支边的起点：没有出口就画不出两条分支。
+    outputs: true,
+    branches: true,
+  },
+  input: {
+    label: '文件输入',
+    hint: '把已有文件交给下游任务读',
+    inputs: false,
+    outputs: true,
+  },
+  output: {
+    label: '文件产出',
+    hint: '要求上游任务交付这些文件',
+    inputs: true,
+    outputs: false,
+  },
+});
+
+export const KIND_ORDER = Object.freeze(['agent', 'verify', 'condition', 'input', 'output']);
+
+/** 新增节点的默认值。字段与模板保持一致，保存时不用再翻译。 */
+export function createNode(kind, position = null) {
+  const meta = KINDS[kind] || KINDS.agent;
+  return {
+    id: '',
+    kind: KINDS[kind] ? kind : 'agent',
+    title: meta.label,
+    description: '',
+    assignedHarness: null,
+    dependencies: [],
+    requires: [],
+    expectedOutput: [],
+    inputArtifacts: [],
+    retryPolicy: { maxAttempts: 2, fallbackHarness: null },
+    reviewer: null,
+    reviewPolicy: { maxRevisions: 1 },
+    when: null,
+    files: kind === 'input' || kind === 'output' ? [] : undefined,
+    condition: kind === 'condition' ? { op: 'contains', value: '' } : null,
+    branch: null,
+    position: position ? { x: Math.round(position.x), y: Math.round(position.y) } : null,
+  };
+}
+
+/** 生成一个没被占用的短 id：会进运行时任务 id，只用小写字母数字与下划线。 */
+export function nextNodeId(nodes) {
+  const used = new Set((nodes || []).map((node) => node.id));
+  for (let index = 1; index < 10000; index += 1) {
+    const id = `n${index}`;
+    if (!used.has(id)) return id;
+  }
+  return `n${Date.now().toString(36)}`;
+}
+
+function clone(nodes) {
+  return (nodes || []).map((node) => ({
+    ...node,
+    dependencies: [...(node.dependencies || [])],
+    requires: [...(node.requires || [])],
+    expectedOutput: [...(node.expectedOutput || [])],
+    inputArtifacts: [...(node.inputArtifacts || [])],
+    retryPolicy: { ...(node.retryPolicy || {}) },
+    reviewPolicy: { ...(node.reviewPolicy || {}) },
+    files: Array.isArray(node.files) ? [...node.files] : node.files,
+    condition: node.condition ? { ...node.condition } : null,
+    branch: node.branch ? { ...node.branch } : null,
+    position: node.position ? { ...node.position } : null,
+  }));
+}
+
+/** 从模板读出画布节点；旧模板没有 kind 时按任务处理。 */
+export function nodesFromTemplate(template) {
+  const tasks = Array.isArray(template?.graph?.tasks) ? template.graph.tasks : [];
+  return tasks.map((task) => ({
+    id: String(task.id || ''),
+    kind: KINDS[task.kind] ? task.kind : 'agent',
+    title: String(task.title || ''),
+    description: String(task.description || ''),
+    assignedHarness: task.assignedHarness || null,
+    dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
+    requires: Array.isArray(task.requires) ? [...task.requires] : [],
+    expectedOutput: Array.isArray(task.expectedOutput) ? [...task.expectedOutput] : [],
+    inputArtifacts: Array.isArray(task.inputArtifacts) ? [...task.inputArtifacts] : [],
+    retryPolicy: task.retryPolicy ? { ...task.retryPolicy } : { maxAttempts: 2, fallbackHarness: null },
+    reviewer: task.reviewer || null,
+    reviewPolicy: task.reviewPolicy ? { ...task.reviewPolicy } : { maxRevisions: 1 },
+    when: task.when ? { ...task.when } : null,
+    files: Array.isArray(task.files) ? [...task.files] : [],
+    condition: task.condition
+      ? { ...task.condition }
+      : (task.kind === 'condition' ? { op: 'contains', value: '' } : null),
+    branch: task.branch ? { ...task.branch } : null,
+    position: task.position
+      && Number.isFinite(Number(task.position.x))
+      && Number.isFinite(Number(task.position.y))
+      ? { x: Number(task.position.x), y: Number(task.position.y) }
+      : null,
+  }));
+}
+
+/** 画布节点 → 模板里的任务数组。空字段不写，导出的 JSON 才不会满是 null。 */
+export function nodesToTasks(nodes) {
+  return (nodes || []).map((node) => {
+    const task = {
+      id: node.id,
+      kind: node.kind,
+      title: node.title,
+      description: node.description,
+      dependencies: [...(node.dependencies || [])],
+    };
+    if (node.assignedHarness) task.assignedHarness = node.assignedHarness;
+    if (node.requires?.length) task.requires = [...node.requires];
+    if (node.expectedOutput?.length) task.expectedOutput = [...node.expectedOutput];
+    if (node.inputArtifacts?.length) task.inputArtifacts = [...node.inputArtifacts];
+    // 这两个策略总是写出来：验证节点把 maxRevisions 设成 0 时，省略字段
+    // 会被服务端按默认值 1 读回，等于「不改」被悄悄改成「改一版」。
+    if (node.retryPolicy) task.retryPolicy = { ...node.retryPolicy };
+    if (node.reviewPolicy) task.reviewPolicy = { ...node.reviewPolicy };
+    if (node.when) task.when = { ...node.when };
+    // 文件节点始终写出 files（哪怕是空数组）：省略字段会被服务端按旧模板的
+    // inputArtifacts/expectedOutput 回退，清空动作等于没发生。
+    if (node.kind === 'input' || node.kind === 'output') task.files = [...(node.files || [])];
+    if (node.condition) task.condition = { ...node.condition };
+    if (node.branch) task.branch = { ...node.branch };
+    if (node.position) task.position = { ...node.position };
+    return task;
+  });
+}
+
+function metaOf(node) {
+  return KINDS[node?.kind] || KINDS.agent;
+}
+
+/** 加一条边会不会成环：从 from 沿依赖往上走，能走到 to 就是环。
+ *  （边 from→to 表示 to 依赖 from；若 from 已经依赖 to，再加就闭环。） */
+export function wouldCycle(nodes, fromId, toId) {
+  const byId = new Map((nodes || []).map((node) => [node.id, node]));
+  const seen = new Set();
+  const stack = [fromId];
+  while (stack.length) {
+    const id = stack.pop();
+    if (id === toId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const node = byId.get(id);
+    for (const dep of node?.dependencies || []) stack.push(dep);
+  }
+  return false;
+}
+
+/**
+ * 连一条边。
+ *
+ * 返回 `{ok, nodes, error}`。四种节点的端口方向在这里统一判断：
+ * 输入节点没有入口、产出节点没有出口、条件节点必须指明走哪一侧。
+ */
+export function connect(nodes, fromId, toId, { matches = true } = {}) {
+  const from = (nodes || []).find((node) => node.id === fromId);
+  const to = (nodes || []).find((node) => node.id === toId);
+  if (!from || !to) return { ok: false, nodes, error: '节点不存在' };
+  if (fromId === toId) return { ok: false, nodes, error: '不能连到自己' };
+  if (!metaOf(from).outputs) return { ok: false, nodes, error: `${metaOf(from).label}不能作为起点` };
+  if (!metaOf(to).inputs) return { ok: false, nodes, error: `${metaOf(to).label}没有入口` };
+  // 与保存时的服务端校验保持一致，别让用户画完一条服务端一定会拒的线：
+  // 输入只能喂任务；验证/条件/产出只能由任务连入。
+  if (from.kind === 'input' && to.kind !== 'agent') {
+    return { ok: false, nodes, error: '文件输入只能连到任务节点' };
+  }
+  if ((to.kind === 'verify' || to.kind === 'condition' || to.kind === 'output') && from.kind !== 'agent') {
+    return { ok: false, nodes, error: `${metaOf(to).label}只能由任务节点连入` };
+  }
+  if ((to.dependencies || []).includes(fromId)) {
+    return { ok: false, nodes, error: '这条边已经存在' };
+  }
+  if (wouldCycle(nodes, fromId, toId)) {
+    return { ok: false, nodes, error: '这条边会让流程成环' };
+  }
+  // 一个节点只能属于一个条件分支：两条不同条件的边会把「什么时候执行」
+  // 变成两个互相矛盾的答案。普通依赖不受影响——「先等上游完成，再按条件
+  // 决定跑不跑」是可以同时成立的。
+  if (from.kind === 'condition' && to.branch && to.branch.ref !== fromId) {
+    return { ok: false, nodes, error: '这个节点已经属于另一个条件分支' };
+  }
+
+  const next = clone(nodes);
+  const target = next.find((node) => node.id === toId);
+  target.dependencies = [...new Set([...(target.dependencies || []), fromId])];
+  if (from.kind === 'condition') {
+    target.branch = { ref: fromId, matches: matches !== false };
+  }
+  return { ok: true, nodes: next, error: '' };
+}
+
+/** 删一条边。顺着条件分支删时，把分支标记一起清掉。 */
+export function disconnect(nodes, fromId, toId) {
+  const next = clone(nodes);
+  const target = next.find((node) => node.id === toId);
+  if (!target) return { ok: false, nodes, error: '节点不存在' };
+  target.dependencies = (target.dependencies || []).filter((id) => id !== fromId);
+  if (target.branch?.ref === fromId) target.branch = null;
+  return { ok: true, nodes: next, error: '' };
+}
+
+/** 删节点：连同所有指向它的边，以及它在条件分支里的引用。 */
+export function removeNodes(nodes, ids) {
+  const removing = new Set(Array.isArray(ids) ? ids : [ids]);
+  const next = clone(nodes).filter((node) => !removing.has(node.id));
+  for (const node of next) {
+    node.dependencies = (node.dependencies || []).filter((id) => !removing.has(id));
+    if (node.branch && removing.has(node.branch.ref)) node.branch = null;
+  }
+  return next;
+}
+
+/**
+ * 简单分层布局：按依赖深度从左到右排，同层纵向铺开。
+ *
+ * 不用力导向：节点少（上限 32）、图是 DAG，分层的结果更可读，也不会每次
+ * 打开都换一个样子。
+ */
+export function autoLayout(nodes) {
+  const list = clone(nodes);
+  const byId = new Map(list.map((node) => [node.id, node]));
+  const depth = new Map();
+  const resolving = new Set();
+
+  const depthOf = (id) => {
+    if (depth.has(id)) return depth.get(id);
+    if (resolving.has(id)) return 0; // 环由校验负责报，布局不能因此死循环
+    resolving.add(id);
+    const node = byId.get(id);
+    const deps = (node?.dependencies || []).filter((dep) => byId.has(dep));
+    const value = deps.length ? Math.max(...deps.map((dep) => depthOf(dep))) + 1 : 0;
+    resolving.delete(id);
+    depth.set(id, value);
+    return value;
+  };
+
+  for (const node of list) depthOf(node.id);
+  const columns = new Map();
+  for (const node of list) {
+    const level = depth.get(node.id) || 0;
+    if (!columns.has(level)) columns.set(level, []);
+    columns.get(level).push(node.id);
+  }
+  const levels = [...columns.keys()].sort((a, b) => a - b);
+  for (const level of levels) {
+    const ids = columns.get(level);
+    ids.forEach((id, index) => {
+      const node = byId.get(id);
+      node.position = {
+        x: 60 + level * 260,
+        y: 70 + index * 150 - (ids.length - 1) * 20,
+      };
+    });
+  }
+  return list;
+}
+
+/** 给还没坐标的节点补一个位置，避免全部叠在左上角。已有坐标的保持不动。 */
+export function ensurePositions(nodes) {
+  if (!(nodes || []).some((node) => !node.position)) return nodes;
+  const laid = autoLayout(nodes);
+  return laid.map((node, index) => ({
+    ...node,
+    // autoLayout 保持输入顺序，按下标取回原来的坐标即可。
+    position: nodes[index].position || node.position,
+  }));
+}
+
+/**
+ * 本地自检：和保存时的服务端校验同一套规则，只是提前显示。
+ *
+ * 服务端仍然是唯一权威——这里漏掉的，保存时会被拒；这里报出来的，
+ * 用户不用等一次往返才知道。
+ */
+export function validateDraft(nodes) {
+  const problems = [];
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!list.length) return [{ nodeId: '', message: '画布是空的：先添加一个任务节点' }];
+  const byId = new Map();
+  for (const node of list) {
+    if (byId.has(node.id)) problems.push({ nodeId: node.id, message: `节点 id 重复：${node.id}` });
+    byId.set(node.id, node);
+  }
+  const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
+
+  for (const node of list) {
+    const label = `「${node.title || node.id}」`;
+    if (!node.title) problems.push({ nodeId: node.id, message: `${node.id} 没有标题` });
+    for (const dep of node.dependencies || []) {
+      if (!byId.has(dep)) problems.push({ nodeId: node.id, message: `${label} 依赖的 ${dep} 不存在` });
+      if (dep === node.id) problems.push({ nodeId: node.id, message: `${label} 连到了自己` });
+    }
+    if (node.kind === 'agent') {
+      if (!node.description) problems.push({ nodeId: node.id, message: `${label} 还没有写任务说明` });
+      if (node.branch) {
+        const cond = byId.get(node.branch.ref);
+        if (!cond || cond.kind !== 'condition') {
+          problems.push({ nodeId: node.id, message: `${label} 的分支来源不是条件节点` });
+        } else if (!(node.dependencies || []).includes(node.branch.ref)) {
+          problems.push({ nodeId: node.id, message: `${label} 没有连到条件节点` });
+        }
+      }
+    } else if (node.kind === 'condition') {
+      if ((node.dependencies || []).length !== 1) {
+        problems.push({ nodeId: node.id, message: `${label} 只能连一个上游任务` });
+      } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+        problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+      }
+      if (!node.condition?.value) problems.push({ nodeId: node.id, message: `${label} 还没填要匹配的内容` });
+      if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 还没有连出分支` });
+    } else if (node.kind === 'verify') {
+      if ((node.dependencies || []).length !== 1) {
+        problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
+      } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+        problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+      }
+      if (!node.assignedHarness) problems.push({ nodeId: node.id, message: `${label} 还没选验证者` });
+    } else if (node.kind === 'input') {
+      if ((node.dependencies || []).length) problems.push({ nodeId: node.id, message: `${label} 不能有上游` });
+      if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
+      if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 没有连到任务` });
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind !== 'agent') problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
+      }
+    } else if (node.kind === 'output') {
+      if ((node.dependencies || []).length !== 1) {
+        problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
+      }
+      if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
+    }
+  }
+
+  // 环：DFS。只报一次，指出环上的节点。
+  const state = new Map();
+  const stack = [];
+  const walk = (id) => {
+    if (state.get(id) === 2) return null;
+    if (state.get(id) === 1) {
+      const at = stack.indexOf(id);
+      return [...stack.slice(at > -1 ? at : 0), id];
+    }
+    state.set(id, 1);
+    stack.push(id);
+    const node = byId.get(id);
+    for (const dep of node?.dependencies || []) {
+      if (!byId.has(dep)) continue;
+      const cycle = walk(dep);
+      if (cycle) return cycle;
+    }
+    stack.pop();
+    state.set(id, 2);
+    return null;
+  };
+  for (const node of list) {
+    const cycle = walk(node.id);
+    if (cycle) {
+      problems.push({ nodeId: cycle[0], message: `流程成环：${cycle.join(' → ')}` });
+      break;
+    }
+  }
+  return problems;
+}

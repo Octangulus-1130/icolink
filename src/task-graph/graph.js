@@ -190,6 +190,9 @@ export class TaskGraph {
     const out = {
       total: this.#tasks.length,
       completed: 0,
+      // 条件不成立而跳过的任务：它们不是「做完了」，质量检查、复用与
+      // 成功率都不该把它们当成成果。
+      skipped: 0,
       failed: 0,
       blocked: 0,
       cancelled: 0,
@@ -197,7 +200,10 @@ export class TaskGraph {
       pending: 0,
     };
     for (const task of this.#tasks) {
-      if (task.status === TASK_STATUS.COMPLETED) out.completed += 1;
+      if (task.status === TASK_STATUS.COMPLETED) {
+        if (task.skipped === true) out.skipped += 1;
+        else out.completed += 1;
+      }
       else if (task.status === TASK_STATUS.FAILED) out.failed += 1;
       else if (task.status === TASK_STATUS.BLOCKED) out.blocked += 1;
       else if (task.status === TASK_STATUS.CANCELLED) out.cancelled += 1;
@@ -237,6 +243,13 @@ export class TaskGraph {
         reviewer: task.reviewer || '',
         reviewPolicy: { ...(task.reviewPolicy || { maxRevisions: 0 }) },
         retryPolicy: task.retryPolicy ? { ...task.retryPolicy } : null,
+        // 条件执行（A-404）：不落盘的话，续跑/重跑会把一条分支的条件丢掉，
+        // 原本该跳过的那一支会照常执行。
+        when: task.when ? { ...task.when } : null,
+        conditionEvaluated: task.conditionEvaluated === true,
+        // 是否被条件跳过。与「完成」共用状态，但界面上要分开显示：
+        // 一个「跳过了」的节点和「做完了」的节点看起来一样会误导。
+        skipped: task.skipped === true,
         status: task.status,
         attempts: task.attempts,
         needsHuman: Boolean(task.needsHuman),

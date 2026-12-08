@@ -1319,6 +1319,8 @@ function publicGraph(graph) {
       reviews: task.reviews,
       assignmentReasons: task.assignmentReasons,
       outputDigest: task.outputDigest,
+      // A-404：条件跳过要能被界面看到，不能与「完成」混在一起。
+      skipped: task.skipped === true,
     })),
   };
 }
@@ -1445,8 +1447,10 @@ function sanitizeTaskGraph(raw) {
   // 产物路径能让单次事件涨到百 KB 量级，推送会明显变卡。任务图是索引，
   // 不是内容仓库：保留前 16 个任务、每个任务 6 个产物，够解释「怎么拆的」。
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  // 上限与 task-graph 的硬上限一致（32）：模板编辑器允许 32 个节点，
+  // 这里截到 16 会让 17..32 号任务在落盘后消失，续跑时被判图被截断。
   const tasks = rawTasks
-    .slice(0, 16).map((task) => {
+    .slice(0, 32).map((task) => {
       if (!task || typeof task !== 'object' || typeof task.id !== 'string') return null;
       return {
         id: text(task.id, 40),
@@ -1456,7 +1460,9 @@ function sanitizeTaskGraph(raw) {
         description: text(task.description, 1200),
         status: text(task.status, 20),
         assignedHarness: text(task.assignedHarness, 40),
-        dependencies: list(task.dependencies, 8, 40),
+        // 32 个节点时一个节点最多可能有 31 条依赖；截到 8 会让续跑图
+        // 少边，任务在错误的时机开跑。
+        dependencies: list(task.dependencies, 32, 40),
         attempts: clampInt(task.attempts, 0, 100, 0),
         // 续跑会用到的执行策略。旧版只存「展示字段」，于是续跑时 reviewer 恒为空，
         // 复核被静默跳过——正是 O-207 一直在消除的那种静默。
@@ -1503,12 +1509,38 @@ function sanitizeTaskGraph(raw) {
           : [],
         assignmentReasons: list(task.assignmentReasons, 4, 120),
         outputDigest: text(task.output, 120),
+        // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
+        // 把「跳过了」和「做完了」分开显示。
+        when: task.when && typeof task.when === 'object'
+          ? {
+            ref: text(task.when.ref, 40),
+            op: text(task.when.op, 16),
+            value: text(task.when.value, 200),
+            negate: task.when.negate === true,
+          }
+          : null,
+        // 条件是否求过值：续跑据此判断「跳过/通过」是记录还是未知。
+        conditionEvaluated: task.conditionEvaluated === true,
+        skipped: task.skipped === true,
       };
     }).filter(Boolean);
   return {
     tasks,
-    // 被裁掉的任务数：界面看到 `truncated` 才知道「这不是全部」，不会以为
-    // 主管只拆了 16 步。
+    // 设计节点 → 运行时任务的映射（A-404）：验证节点没有自己的任务，
+    // 界面靠它把「被验证任务的复核结果」贴回验证节点。
+    nodeMap: raw.nodeMap && typeof raw.nodeMap === 'object' && !Array.isArray(raw.nodeMap)
+      ? Object.fromEntries(Object.entries(raw.nodeMap)
+        .filter(([key]) => typeof key === 'string')
+        .slice(0, 40)
+        .map(([key, value]) => [
+          key.slice(0, 40),
+          Array.isArray(value)
+            ? value.filter((id) => typeof id === 'string').slice(0, 16).map((id) => id.slice(0, 40))
+            : [],
+        ]))
+      : null,
+    // 被裁掉的任务数：界面看到 `truncated` 才知道「这不是全部」，
+    // 不会以为主管只拆了 16 步。
     truncated: Math.max(0, rawTasks.length - tasks.length),
     ok: Boolean(raw.ok),
     progress: raw.progress && typeof raw.progress === 'object'

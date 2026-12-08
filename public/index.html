@@ -133,6 +133,10 @@
         <div id="budget-strip" class="budget-strip" hidden></div>
       </div>
       <div class="toolbar-actions">
+        <!-- 工作流编辑器（A-404）不跟着某次运行走，所以永远可见。 -->
+        <button class="btn btn-quiet" id="workflows-btn" type="button">
+          <svg class="ico"><use href="#i-branch"/></svg><span data-i18n="工作流">工作流</span>
+        </button>
         <button class="btn btn-quiet" id="quality-btn" hidden>
           <svg class="ico"><use href="#i-alert"/></svg><span data-i18n="质量">质量</span>
         </button>
@@ -141,6 +145,9 @@
         </button>
         <button class="btn btn-quiet" id="resume-btn" hidden>
           <svg class="ico"><use href="#i-refresh"/></svg><span data-i18n="续跑">续跑</span>
+        </button>
+        <button class="btn btn-quiet" id="save-template-btn" hidden>
+          <svg class="ico"><use href="#i-copy"/></svg><span data-i18n="存为模板">存为模板</span>
         </button>
         <button class="btn btn-quiet" id="branch-btn" hidden>
           <svg class="ico"><use href="#i-branch"/></svg><span data-i18n="分支">分支</span>
@@ -931,6 +938,96 @@
       <button class="btn btn-primary" id="ws-save" type="button" data-i18n="保存">保存</button>
     </footer>
   </form>
+</dialog>
+
+<!-- 把一次运行的任务图存成模板（A-403 的界面入口）。只问名字：
+     参数与执行默认值先按原运行填好，保存后到编辑器里再调。 -->
+<dialog class="sheet sheet-narrow" id="save-template-dialog" aria-labelledby="save-template-title">
+  <form method="dialog" class="sheet-inner" id="save-template-form">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="save-template-title" data-i18n="存为工作流模板">存为工作流模板</h2>
+        <p class="sheet-sub" data-i18n="保存的是这次运行的任务图，不含运行状态与产出。">保存的是这次运行的任务图，不含运行状态与产出。</p>
+      </div>
+    </header>
+    <div class="sheet-body">
+      <label class="field">
+        <span data-i18n="名称">名称</span>
+        <input type="text" id="save-template-name" maxlength="60" spellcheck="false">
+      </label>
+      <p class="field-note" data-i18n="保存后可以在顶部「工作流」里打开、连线、加条件与验证节点。">保存后可以在顶部「工作流」里打开、连线、加条件与验证节点。</p>
+    </div>
+    <footer class="sheet-foot">
+      <button class="btn btn-quiet" value="cancel" type="submit" data-i18n="取消">取消</button>
+      <button class="btn btn-primary" id="save-template-confirm" value="ok" type="submit" data-i18n="保存">保存</button>
+    </footer>
+  </form>
+</dialog>
+
+<!-- 可视化工作流编辑器（A-404）。整屏面板：画布需要宽度，塞进 660px 的
+     sheet 里节点会挤成一列，连线和分支都看不清。 -->
+<dialog class="sheet wf-sheet" id="workflow-dialog" aria-labelledby="wf-title">
+  <div class="wf-shell">
+    <header class="sheet-head wf-head">
+      <div class="sheet-head-text">
+        <h2 id="wf-title" data-i18n="工作流">工作流</h2>
+        <p class="sheet-sub" id="wf-sub"></p>
+      </div>
+      <div class="wf-head-actions">
+        <button class="btn btn-quiet" id="wf-new" type="button" data-i18n="新建">新建</button>
+        <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
+        <button class="btn btn-quiet" id="wf-delete" type="button" data-i18n="删除">删除</button>
+        <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
+        <button class="icon-btn" id="wf-close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+          <svg class="ico"><use href="#i-close"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="wf-body">
+      <aside class="wf-side" aria-label="工作流模板" data-i18n-aria="工作流模板">
+        <div class="wf-side-head">
+          <span data-i18n="模板">模板</span>
+          <span class="wf-count" id="wf-count"></span>
+        </div>
+        <ul class="wf-templates" id="wf-templates"></ul>
+        <p class="wf-side-empty" id="wf-side-empty" hidden data-i18n="还没有模板。点「新建」从一张空白画布开始。">还没有模板。点「新建」从一张空白画布开始。</p>
+      </aside>
+      <section class="wf-main">
+        <div class="wf-toolbar">
+          <div class="wf-add" id="wf-add"></div>
+          <div class="wf-view-actions">
+            <button class="btn btn-quiet btn-compact" id="wf-layout" type="button" data-i18n="自动布局">自动布局</button>
+            <button class="icon-btn" id="wf-zoom-out" type="button" aria-label="缩小" title="缩小" data-i18n-aria="缩小" data-i18n-title="缩小">
+              <svg class="ico"><use href="#i-win-min"/></svg>
+            </button>
+            <span class="wf-zoom" id="wf-zoom">100%</span>
+            <button class="icon-btn" id="wf-zoom-in" type="button" aria-label="放大" title="放大" data-i18n-aria="放大" data-i18n-title="放大">
+              <svg class="ico"><use href="#i-plus"/></svg>
+            </button>
+            <button class="btn btn-quiet btn-compact" id="wf-fit" type="button" data-i18n="适应">适应</button>
+          </div>
+        </div>
+        <div class="wf-canvas" id="wf-canvas" tabindex="0" aria-label="工作流画布" data-i18n-aria="工作流画布">
+          <div class="wf-empty" id="wf-canvas-empty" hidden>
+            <p data-i18n="添加一个任务节点开始，或者从左侧选择一份模板。">添加一个任务节点开始，或者从左侧选择一份模板。</p>
+          </div>
+          <div class="wf-world" id="wf-world">
+            <svg class="wf-edges" id="wf-edges" width="4000" height="3000" aria-hidden="true"></svg>
+            <div class="wf-nodes" id="wf-nodes"></div>
+          </div>
+        </div>
+        <div class="wf-problems" id="wf-problems" hidden></div>
+      </section>
+      <aside class="wf-inspector" id="wf-inspector" aria-label="节点配置" data-i18n-aria="节点配置"></aside>
+    </div>
+    <footer class="wf-foot">
+      <span class="wf-run-state" id="wf-run-state"></span>
+      <div class="wf-foot-actions">
+        <button class="btn btn-quiet btn-compact" id="wf-locate" type="button" hidden data-i18n="定位失败节点">定位失败节点</button>
+        <button class="btn btn-quiet btn-compact" id="wf-rerun" type="button" hidden data-i18n="重跑选中节点">重跑选中节点</button>
+      </div>
+    </footer>
+  </div>
 </dialog>
 
 <script src="/app.js" type="module"></script></body>

@@ -78,6 +78,45 @@ export const GRAPH_LIMITS = Object.freeze({
 /** id 只允许这些字符：它会进日志、进 step 标识，不该带空格和冒号。 */
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 
+/**
+ * 执行条件的比较方式（A-404 条件分支）。
+ *
+ * 条件只判断「上游某个任务的输出文本」。不做表达式求值、不读文件、不调模型：
+ * 一个能执行任意表达式的东西就是一段要维护的脚本语言，而这里要的只是
+ * 「这句输出里有没有『通过』」。
+ */
+export const WHEN_OPS = Object.freeze(['contains', 'notContains', 'equals', 'matches']);
+const WHEN_VALUE_CHARS = 200;
+
+function normalizeWhen(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const ref = text(raw.ref ?? raw.taskId ?? raw.task, GRAPH_LIMITS.maxIdChars);
+  const op = WHEN_OPS.includes(raw.op) ? raw.op : 'contains';
+  const value = typeof raw.value === 'string' ? raw.value.slice(0, WHEN_VALUE_CHARS) : '';
+  // 有 when 对象但没写 ref：保留空 ref，让校验报「条件缺少上游」。
+  // 在这里返回 null 会把一个写错字段名的条件静默变成无条件执行。
+  return { ref, op, value, negate: raw.negate === true };
+}
+
+/**
+ * 正则安全子集（启发式）。
+ *
+ * JS 没有正则超时，`(a+)+$` 这类嵌套量词在 30 个字符上就能跑几十秒。
+ * 条件与参数格式都接受用户写的正则，所以统一挡掉最常见的灾难性回溯构造：
+ * 嵌套量词与反向引用。不是完备的判定，但挡住的是真实会遇到的那一类。
+ */
+const UNSAFE_PATTERN = /(\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*([+*]|\{\d+,\}))|(\\[1-9])/;
+// 分组里有「或」又被无上限重复：`(a|aa)+` 是经典的指数回溯写法。
+const UNSAFE_ALTERNATION = /\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)\s*([+*]|\{\d+,\})/;
+
+export function isSafePattern(pattern) {
+  const text = typeof pattern === 'string' ? pattern : '';
+  if (!text) return true;
+  if (text.length > 200) return false;
+  // 有界重复（`(a+){2}`）是安全的，不能一刀切拒绝。
+  return !UNSAFE_PATTERN.test(text) && !UNSAFE_ALTERNATION.test(text);
+}
+
 function text(value, limit) {
   return typeof value === 'string' ? value.trim().slice(0, limit) : '';
 }
@@ -141,6 +180,12 @@ export function normalizeTask(raw, index = 0) {
     requires: stringList(source.requires ?? source.capabilities, 9),
     expectedOutput: stringList(source.expectedOutput, GRAPH_LIMITS.maxArtifacts),
     inputArtifacts: stringList(source.inputArtifacts, GRAPH_LIMITS.maxArtifacts),
+    // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。
+    // 调度层不看它，由编排层在真正启动 CLI 之前求值——见 task-graph/condition.js。
+    when: normalizeWhen(source.when),
+    // 条件是否真的求过值。续跑只信这个标记，不信「状态是 FAILED 所以条件
+    // 肯定成立过」——分配不到执行者时任务也会失败，但根本没走到求值。
+    conditionEvaluated: source.conditionEvaluated === true,
     status: TASK_STATUS.PENDING,
     retryPolicy: { maxAttempts, fallbackHarness: fallback || null },
     reviewer: reviewer || null,
@@ -269,6 +314,37 @@ export function validateGraph(graph, capabilityKeys = null) {
       }
       if (!ids.has(dep)) {
         problems.push(`任务 ${task.id} 依赖了不存在的任务 ${dep}`);
+      }
+    }
+    // 条件必须落在**直接依赖**上：调度器只保证直接依赖先完成，条件引用一个
+    // 更远的上游时，求值那一刻它的输出可能还是空的。
+    if (task.when) {
+      const when = task.when;
+      if (!when.ref) {
+        problems.push(`任务 ${task.id} 的执行条件缺少上游任务`);
+      } else if (when.ref === task.id) {
+        problems.push(`任务 ${task.id} 的执行条件引用了自己`);
+      } else if (!ids.has(when.ref)) {
+        problems.push(`任务 ${task.id} 的执行条件引用了不存在的任务 ${when.ref}`);
+      } else if (!task.dependencies.includes(when.ref)) {
+        problems.push(
+          `任务 ${task.id} 的执行条件依赖 ${when.ref}，但它不在该任务的依赖里：条件会在上游完成前求值`,
+        );
+      }
+      // 所有比较方式都要求有值：`notContains` 的空串在 JS 里是「永远包含」，
+      // 条件会恒不成立，而校验却放行——这类静默永远跳过最难排查。
+      if (!when.value) {
+        problems.push(`任务 ${task.id} 的执行条件缺少要匹配的内容`);
+      }
+      if (when.op === 'matches' && when.value) {
+        try {
+          new RegExp(when.value, 'u');
+        } catch {
+          problems.push(`任务 ${task.id} 的执行条件不是合法的正则：${when.value}`);
+        }
+        if (!isSafePattern(when.value)) {
+          problems.push(`任务 ${task.id} 的执行条件包含可能导致卡死的正则写法：${when.value}`);
+        }
       }
     }
     if (capabilityKeys && task.requires.length) {

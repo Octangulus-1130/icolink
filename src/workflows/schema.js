@@ -1,16 +1,30 @@
 import { randomBytes } from 'node:crypto';
-import { GRAPH_LIMITS, normalizeGraph, validateGraph } from '../task-graph/schema.js';
+import {
+  GRAPH_LIMITS, WHEN_OPS, isSafePattern, normalizeGraph, normalizeTask, validateGraph,
+} from '../task-graph/schema.js';
 import { MODES } from '../registry.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { clampInt } from '../util.js';
 
 /**
- * 工作流模板模型（A-403）。
+ * 工作流模板模型（A-403 / A-404）。
  *
- * 模板 = 一张任务图 + 一组参数 + 一份执行默认值。它**不是**运行记录：
+ * 模板 = 一张图 + 一组参数 + 一份执行默认值。它**不是**运行记录：
  * `normalizeTask` 会顺带塞进 status/attempts/output/history 这些运行时字段，
  * 模板只保留设计字段，否则「保存一次模板」就会把某次运行的状态一起存进去，
  * 下次用模板时看起来像「任务已经做过」。
+ *
+ * 图里有五种节点（A-404）。其中只有 `agent` 会被真正执行，其余四种在启动前
+ * **编译**成执行层认识的东西：
+ *
+ * - `verify`（验证）→ 上游任务的 `reviewer`：验证不是另起一个任务，而是
+ *   上游任务完成后的独立复核与返工（O-207 已有的机制）。
+ * - `condition`（条件）→ 下游任务的 `when`：启动前比一次输出文本，不成立就
+ *   跳过整条分支。
+ * - `input` / `output`（文件输入/产出）→ 下游/上游任务的 `inputArtifacts` /
+ *   `expectedOutput`，同时写进任务描述，让执行者真的去读、真的去交。
+ *
+ * 这样 A-404 不需要改调度器：执行层看到的仍然只是一张普通任务图。
  */
 
 export const WORKFLOW_LIMITS = Object.freeze({
@@ -25,11 +39,26 @@ export const WORKFLOW_LIMITS = Object.freeze({
   maxStringParam: 2000,
   /** 模板文件字节上限：超过说明有人往里塞了不该塞的东西。 */
   maxFileBytes: 1024 * 1024,
+  maxFiles: 16,
+  maxFileChars: 200,
+  maxNodes: GRAPH_LIMITS.hardMaxTasks,
 });
 
 export const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
 export const PARAM_TYPES = Object.freeze(['string', 'number', 'boolean', 'enum']);
+export const NODE_KINDS = Object.freeze(['agent', 'verify', 'condition', 'input', 'output']);
+export const NODE_KIND_LABEL = Object.freeze({
+  agent: '任务',
+  verify: '验证',
+  condition: '条件',
+  input: '文件输入',
+  output: '文件产出',
+});
+
 const PARAM_NAME_RE = /^[\p{L}_][\p{L}\p{N}_-]{0,31}$/u;
+// 这三个名字会与对象原型撞车：`values['__proto__']=x` 不会创建自有属性，
+// 结果必填校验通过、占位符却永远不被替换。
+const RESERVED_PARAM_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 const PLACEHOLDER_RE = /\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu;
 
 const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
@@ -59,7 +88,7 @@ function normalizeParamDefault(type, value, options) {
 function normalizeParam(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const name = text(raw.name, 32);
-  if (!PARAM_NAME_RE.test(name)) return null;
+  if (!PARAM_NAME_RE.test(name) || RESERVED_PARAM_NAMES.has(name)) return null;
   const type = PARAM_TYPES.includes(raw.type) ? raw.type : 'string';
   let options = [];
   if (type === 'enum') {
@@ -74,7 +103,8 @@ function normalizeParam(raw) {
     const candidate = raw.pattern.trim().slice(0, WORKFLOW_LIMITS.maxPatternChars);
     try {
       new RegExp(candidate);
-      pattern = candidate;
+      // 嵌套量词这类写法会把事件循环卡死（JS 没有正则超时），不保存。
+      pattern = isSafePattern(candidate) ? candidate : '';
     } catch {
       // 编译不了的正则存下来只会在启动时炸，直接丢掉。
       pattern = '';
@@ -108,6 +138,47 @@ function normalizeParams(raw) {
   return out;
 }
 
+function fileList(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (const item of list) {
+    const one = text(item, WORKFLOW_LIMITS.maxFileChars);
+    if (one && !out.includes(one)) out.push(one);
+    if (out.length >= WORKFLOW_LIMITS.maxFiles) break;
+  }
+  return out;
+}
+
+/** 节点在画布上的位置。不合法就是 null，由界面自动布局。 */
+function normalizePosition(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    x: Math.max(-100000, Math.min(100000, Math.round(x))),
+    y: Math.max(-100000, Math.min(100000, Math.round(y))),
+  };
+}
+
+/** 条件节点的判断：比什么、比哪个值。上游来自它唯一的依赖边。 */
+function normalizeCondition(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    op: WHEN_OPS.includes(source.op) ? source.op : 'contains',
+    value: text(source.value, 200),
+  };
+}
+
+/** 条件分支边：这个节点属于哪个条件节点的「成立/不成立」一侧。 */
+function normalizeBranch(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const ref = text(raw.ref, GRAPH_LIMITS.maxIdChars);
+  // matches=false 表示「不成立」一侧。字段名不用 when：它与任务的执行条件
+  // （when）是两件事，同名会让读代码的人以为可以互相替换。
+  return { ref, matches: raw.matches !== false };
+}
+
 /** 任务的设计字段：不含任何运行时状态。 */
 function designTask(task) {
   return {
@@ -122,6 +193,29 @@ function designTask(task) {
     retryPolicy: { ...task.retryPolicy },
     reviewer: task.reviewer || null,
     reviewPolicy: { ...task.reviewPolicy },
+    // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
+    when: task.when ? { ...task.when } : null,
+  };
+}
+
+function normalizeDesignTask(raw, index) {
+  const base = normalizeTask(raw, index);
+  const kind = NODE_KINDS.includes(raw?.kind) ? raw.kind : 'agent';
+  // 有 files 字段就以它为准，哪怕是空数组：旧模板可能同时带着
+  // inputArtifacts/expectedOutput，用 `??` 回退会让「清空文件」保存后
+  // 又从旧字段复活。
+  const files = kind === 'input' || kind === 'output'
+    ? (Object.hasOwn(raw || {}, 'files')
+      ? fileList(raw.files)
+      : fileList(kind === 'input' ? raw?.inputArtifacts : raw?.expectedOutput))
+    : [];
+  return {
+    ...designTask(base),
+    kind,
+    position: normalizePosition(raw?.position),
+    files,
+    condition: kind === 'condition' ? normalizeCondition(raw?.condition) : null,
+    branch: kind === 'agent' ? normalizeBranch(raw?.branch) : null,
   };
 }
 
@@ -158,7 +252,10 @@ function normalizeDefaults(raw) {
  */
 export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
   const source = raw && typeof raw === 'object' ? raw : {};
-  const graph = normalizeGraph({ tasks: source.graph?.tasks });
+  const rawTasks = Array.isArray(source.graph?.tasks) ? source.graph.tasks : [];
+  const tasks = rawTasks
+    .slice(0, WORKFLOW_LIMITS.maxNodes)
+    .map((item, index) => normalizeDesignTask(item, index));
   const now = new Date().toISOString();
   return {
     id: WORKFLOW_ID_RE.test(id) ? id : '',
@@ -172,51 +269,361 @@ export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
     promptTemplate: typeof source.promptTemplate === 'string'
       ? source.promptTemplate.slice(0, WORKFLOW_LIMITS.maxPromptChars)
       : '',
-    graph: { tasks: graph.tasks.map(designTask) },
+    graph: {
+      tasks,
+      // 原始条数：用来判断「是不是被截断了」，与运行图同一个口径。
+      declared: rawTasks.length,
+    },
   };
 }
 
+/* ── 设计图 → 执行图（A-404） ───────────────────────────── */
+
+const OP_LABEL = {
+  contains: '包含',
+  notContains: '不包含',
+  equals: '等于',
+  matches: '匹配',
+};
+
+function addFiles(map, id, files) {
+  if (!files.length) return;
+  const current = map.get(id) || [];
+  map.set(id, [...new Set([...current, ...files])]);
+}
+
 /**
- * 校验模板能不能用（A-403 第 10 条：不允许引用不存在的 Harness 或任务）。
+ * 把设计节点编译成执行层认识的任务图。
+ *
+ * 返回 `{tasks, nodeMap}`：`nodeMap` 把「设计节点 id」映射到「运行时任务 id」，
+ * 界面据此把运行状态贴回节点（验证节点没有自己的任务，映射到被验证的任务）。
+ */
+export function compileWorkflowTasks(designTasks) {
+  const list = Array.isArray(designTasks) ? designTasks.filter((item) => item && item.id) : [];
+  const byId = new Map(list.map((node) => [node.id, node]));
+  const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
+  const kindOf = (id) => byId.get(id)?.kind || '';
+
+  const extraInputs = new Map();
+  const extraOutputs = new Map();
+  const reviewers = new Map();
+  const branchWhen = new Map();
+  const nodeMap = {};
+
+  for (const node of list) {
+    if (node.kind === 'input') {
+      nodeMap[node.id] = [];
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind === 'agent') addFiles(extraInputs, target.id, node.files || []);
+      }
+    } else if (node.kind === 'output') {
+      nodeMap[node.id] = [];
+      const up = byId.get((node.dependencies || [])[0]);
+      if (up?.kind === 'agent') addFiles(extraOutputs, up.id, node.files || []);
+    } else if (node.kind === 'verify') {
+      const up = byId.get((node.dependencies || [])[0]);
+      if (!up || up.kind !== 'agent') {
+        nodeMap[node.id] = [];
+        continue;
+      }
+      reviewers.set(up.id, {
+        harness: node.assignedHarness || '',
+        maxRevisions: node.reviewPolicy?.maxRevisions ?? 1,
+        nodeId: node.id,
+      });
+      nodeMap[node.id] = [up.id];
+    } else if (node.kind === 'condition') {
+      const ref = (node.dependencies || [])[0] || '';
+      const targets = [];
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind !== 'agent') continue;
+        if (!target.branch || target.branch.ref !== node.id) continue;
+        branchWhen.set(target.id, {
+          condId: node.id,
+          ref,
+          op: node.condition?.op || 'contains',
+          value: node.condition?.value || '',
+          matches: target.branch.matches !== false,
+        });
+        targets.push(target.id);
+      }
+      nodeMap[node.id] = targets;
+    }
+  }
+
+  const tasks = [];
+  for (const node of list) {
+    if (node.kind !== 'agent') continue;
+    const deps = new Set();
+    for (const depId of node.dependencies || []) {
+      const dep = byId.get(depId);
+      if (!dep) continue;
+      if (dep.kind === 'agent') deps.add(dep.id);
+      else if (dep.kind === 'verify') {
+        const upId = (dep.dependencies || [])[0];
+        if (kindOf(upId) === 'agent') deps.add(upId);
+      } else if (dep.kind === 'condition') {
+        const ref = (dep.dependencies || [])[0];
+        if (kindOf(ref) === 'agent') deps.add(ref);
+      }
+      // input/output 不是执行节点：它们贡献文件清单，不产生依赖边。
+    }
+
+    let when = node.when ? { ...node.when } : null;
+    const branch = branchWhen.get(node.id);
+    if (branch) {
+      when = {
+        ref: branch.ref,
+        op: branch.op,
+        value: branch.value,
+        // 「不成立」一侧就是同一个条件的取反。
+        negate: !branch.matches,
+      };
+      if (kindOf(branch.ref) === 'agent') deps.add(branch.ref);
+    }
+
+    const inputs = [...new Set([...(node.inputArtifacts || []), ...(extraInputs.get(node.id) || [])])];
+    const outputs = [...new Set([...(node.expectedOutput || []), ...(extraOutputs.get(node.id) || [])])];
+    const reviewer = reviewers.get(node.id)?.harness || node.reviewer || null;
+    const maxRevisions = reviewers.has(node.id)
+      ? reviewers.get(node.id).maxRevisions
+      : (node.reviewPolicy?.maxRevisions ?? 0);
+
+    // 文件节点不能只存在画布上：把清单写进描述，执行者才知道要读/交什么。
+    // 说明放前、清单放后：描述会被执行层按 4000 字截断、落盘再截到 1200 字，
+    // 把文件清单放前面会把真正的任务指令挤掉，续跑时等于换了个任务。
+    const notes = [];
+    if (inputs.length) {
+      notes.push(`可用输入文件（相对工作目录，先读再动手；读不到就说明情况，不要编造内容）：\n${inputs.map((f) => `- ${f}`).join('\n')}`);
+    }
+    if (node.branch) {
+      notes.push(
+        `这是条件分支的「${node.branch.matches !== false ? '成立' : '不成立'}」一侧：`
+        + '只有上游输出满足条件时才会执行；被跳过时不要把它当成失败。',
+      );
+    }
+    if (outputs.length) {
+      notes.push(`必须产出这些文件（相对工作目录）：\n${outputs.map((f) => `- ${f}`).join('\n')}`);
+    }
+
+    tasks.push({
+      id: node.id,
+      title: node.title,
+      description: [node.description, notes.join('\n\n')].filter(Boolean).join('\n\n'),
+      assignedHarness: node.assignedHarness,
+      dependencies: [...deps],
+      requires: [...(node.requires || [])],
+      expectedOutput: outputs,
+      inputArtifacts: inputs,
+      retryPolicy: { ...(node.retryPolicy || {}) },
+      reviewer,
+      reviewPolicy: { maxRevisions },
+      when,
+    });
+    nodeMap[node.id] = [node.id];
+  }
+
+  return { tasks, nodeMap };
+}
+
+/**
+ * 校验模板能不能用（A-403 第 10 条 + A-404 的节点结构）。
  *
  * `harnessIds` 必须由调用方给出（config 是唯一事实来源）。空列表不是
  * 「跳过检查」，而是「这台机器没有任何 Harness」——模板同样不可执行。
  */
-export function validateTemplate(template, { harnessIds = [] } = {}) {
+export function validateTemplate(template, { harnessIds = [], checkDefaults = true } = {}) {
   const problems = [];
   if (!template || typeof template !== 'object') {
     return { ok: false, problems: ['模板不是对象'] };
   }
   if (!template.name) problems.push('模板需要一个名字');
-  if (!Array.isArray(template.graph?.tasks) || !template.graph.tasks.length) {
-    problems.push('模板的任务图是空的');
-  } else {
-    const graph = normalizeGraph({ tasks: template.graph.tasks });
-    const verdict = validateGraph(graph);
-    if (!verdict.ok) problems.push(...verdict.problems);
+  const tasks = Array.isArray(template.graph?.tasks) ? template.graph.tasks : [];
+  if (!tasks.length) {
+    return { ok: false, problems: ['模板的任务图是空的'] };
+  }
 
-    const known = new Set(harnessIds);
-    if (!known.size) {
-      problems.push('这台机器没有可用的 Harness，模板无法执行');
-    } else {
-      for (const task of graph.tasks) {
-        for (const [field, label] of [
-          ['assignedHarness', '执行者'],
-          ['reviewer', '审查者'],
-        ]) {
-          const id = task[field];
-          if (id && !known.has(id)) problems.push(`任务 ${task.id} 的${label}不存在：${id}`);
+  const byId = new Map();
+  const duplicated = new Set();
+  for (const node of tasks) {
+    if (byId.has(node.id)) duplicated.add(node.id);
+    byId.set(node.id, node);
+  }
+  if (duplicated.size) {
+    problems.push(`节点 id 重复：${[...duplicated].join('、')}。每个节点必须有唯一 id`);
+  }
+  if (template.graph?.declared > WORKFLOW_LIMITS.maxNodes) {
+    problems.push(`节点数量超过上限（${template.graph.declared} > ${WORKFLOW_LIMITS.maxNodes}）`);
+  }
+
+  const dependentsOf = (id) => tasks.filter((node) => (node.dependencies || []).includes(id));
+
+  // 某节点的全部祖先（沿依赖向上）。分支汇合的判断要用它：一个分支节点
+  // 只能依赖「条件上游及其祖先」，依赖另一支的任务就是汇合。
+  // 一个节点沿依赖能到达哪些「条件分支的哪一侧」。汇合判断用它：
+  // 同时到达同一条件的两侧，就说明它在等两条互斥的路。
+  const sidesMemo = new Map();
+  const branchSidesOf = (id, seen = new Set()) => {
+    if (sidesMemo.has(id)) return sidesMemo.get(id);
+    if (seen.has(id)) return new Map();
+    seen.add(id);
+    const sides = new Map();
+    const node = byId.get(id);
+    if (node?.branch) sides.set(node.branch.ref, new Set([node.branch.matches !== false]));
+    for (const dep of node?.dependencies || []) {
+      for (const [condId, set] of branchSidesOf(dep, seen)) {
+        if (!sides.has(condId)) sides.set(condId, new Set());
+        for (const side of set) sides.get(condId).add(side);
+      }
+    }
+    sidesMemo.set(id, sides);
+    return sides;
+  };
+
+  for (const node of tasks) {
+    const label = `${NODE_KIND_LABEL[node.kind] || '节点'}「${node.title || node.id}」`;
+    for (const dep of node.dependencies || []) {
+      if (dep === node.id) problems.push(`${label} 依赖了自己`);
+      else if (!byId.has(dep)) problems.push(`${label} 依赖了不存在的节点 ${dep}`);
+    }
+
+    // 分支汇合：一支被跳过时它必被跳过，静默跳过比报错更难查。
+    // 目前不支持 join 语义（没有「任一满足即可」），直接拒绝，让人拆开。
+    const sides = new Map();
+    // 节点自己的 branch 先算进去：false 侧节点又依赖 true 侧节点时，
+    // 只看依赖会漏掉「它自己已经在另一侧」这件事。
+    if (node.branch) sides.set(node.branch.ref, new Set([node.branch.matches !== false]));
+    for (const dep of node.dependencies || []) {
+      for (const [condId, set] of branchSidesOf(dep)) {
+        if (!sides.has(condId)) sides.set(condId, new Set());
+        for (const side of set) sides.get(condId).add(side);
+      }
+    }
+    for (const [condId, set] of sides) {
+      if (set.size > 1) {
+        const cond = byId.get(condId);
+        problems.push(
+          `${label} 同时依赖了条件「${cond?.title || condId}」的两侧；暂不支持分支汇合，请拆成独立节点`,
+        );
+      }
+    }
+
+    if (node.kind === 'agent') {
+      // 编译时会把文件清单写进描述，所以不能靠 validateGraph 的
+      // 「描述为空」检查兜底——空说明 + 一个输入节点就能绕过。
+      if (!node.description) problems.push(`${label} 还没有任务说明`);
+      if (node.branch) {
+        const cond = byId.get(node.branch.ref);
+        if (!cond) {
+          problems.push(`${label} 的分支引用了不存在的条件节点 ${node.branch.ref}`);
+        } else if (cond.kind !== 'condition') {
+          problems.push(`${label} 的分支来源 ${node.branch.ref} 不是条件节点`);
+        } else if (!(node.dependencies || []).includes(node.branch.ref)) {
+          problems.push(`${label} 声明了条件分支，但没有连到条件节点 ${node.branch.ref}`);
         }
-        const fallback = task.retryPolicy?.fallbackHarness;
-        if (fallback && !known.has(fallback)) {
-          problems.push(`任务 ${task.id} 的备用执行者不存在：${fallback}`);
+        if (node.when) problems.push(`${label} 同时设置了条件节点与直接条件，只能选一种`);
+      } else if (node.when) {
+        const ref = byId.get(node.when.ref);
+        if (!node.when.ref) problems.push(`${label} 的执行条件缺少上游任务`);
+        else if (!ref) problems.push(`${label} 的执行条件引用了不存在的节点 ${node.when.ref}`);
+        else if (ref.kind !== 'agent') problems.push(`${label} 的执行条件只能引用任务节点`);
+        else if (!(node.dependencies || []).includes(node.when.ref)) {
+          problems.push(`${label} 的执行条件依赖 ${node.when.ref}，但没有连上这条依赖`);
         }
       }
+    } else if (node.kind === 'condition') {
+      if ((node.dependencies || []).length !== 1) {
+        problems.push(`${label} 只能检查一个上游节点（当前连了 ${(node.dependencies || []).length} 条）`);
+      } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+        problems.push(`${label} 的上游必须是任务节点（它要读那个任务的输出）`);
+      }
+      if (!node.condition?.value) problems.push(`${label} 缺少要匹配的内容`);
+      if (node.condition?.op === 'matches' && node.condition.value) {
+        try {
+          new RegExp(node.condition.value, 'u');
+        } catch {
+          problems.push(`${label} 的匹配规则不是合法正则`);
+        }
+        if (!isSafePattern(node.condition.value)) {
+          problems.push(`${label} 的匹配规则包含可能导致卡死的写法`);
+        }
+      }
+      const branches = dependentsOf(node.id).filter((item) => item.kind === 'agent' && item.branch);
+      if (!branches.length) problems.push(`${label} 还没有连出任何分支`);
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind !== 'agent' || !target.branch || target.branch.ref !== node.id) {
+          problems.push(`${label} 连到了「${target.title || target.id}」，但那条边没有标明走哪一侧分支`);
+        }
+      }
+    } else if (node.kind === 'verify') {
+      if ((node.dependencies || []).length !== 1) {
+        problems.push(`${label} 必须且只能连一个要验证的任务`);
+      } else {
+        const up = byId.get(node.dependencies[0]);
+        if (!up || up.kind !== 'agent') problems.push(`${label} 的上游必须是任务节点`);
+        if (up && up.reviewer) problems.push(`任务「${up.title || up.id}」已经有复核者，不能再挂验证节点`);
+        const others = tasks.filter((item) => item.kind === 'verify'
+          && item.id !== node.id && (item.dependencies || [])[0] === node.dependencies[0]);
+        if (others.length) problems.push(`任务「${up?.title || node.dependencies[0]}」挂了多个验证节点`);
+      }
+      if (!node.assignedHarness) problems.push(`${label} 需要指定由谁验证`);
+    } else if (node.kind === 'input') {
+      if ((node.dependencies || []).length) problems.push(`${label} 是起点，不能有上游`);
+      if (!(node.files || []).length) problems.push(`${label} 还没有填写文件`);
+      const targets = dependentsOf(node.id);
+      if (!targets.length) problems.push(`${label} 没有连到任何任务`);
+      for (const target of targets) {
+        if (target.kind !== 'agent') problems.push(`${label} 只能连到任务节点`);
+      }
+    } else if (node.kind === 'output') {
+      if ((node.dependencies || []).length !== 1) problems.push(`${label} 必须且只能连一个任务`);
+      else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+        problems.push(`${label} 的上游必须是任务节点`);
+      }
+      if (dependentsOf(node.id).length) problems.push(`${label} 是终点，不能有下游`);
+      if (!(node.files || []).length) problems.push(`${label} 还没有填写文件`);
+    }
+  }
+
+  if (!problems.length) {
+    // 结构没问题才编译：编译结果过一遍执行层的校验（描述为空、成环、悬空依赖）。
+    // 这一步必须做——编辑器允许连线，不代表连出来的图能跑。
+    const compiled = compileWorkflowTasks(tasks);
+    // 模板的节点上限就是执行层的硬上限（32）；不传的话 std 默认是 8，
+    // 9 个任务的设计图会在保存时被判「超过上限」。
+    const graph = normalizeGraph(
+      { tasks: compiled.tasks },
+      { maxTasks: GRAPH_LIMITS.hardMaxTasks },
+    );
+    const verdict = validateGraph(graph);
+    if (!verdict.ok) problems.push(...verdict.problems);
+    if (!compiled.tasks.length) problems.push('这张图里没有可执行的任务节点');
+  }
+
+  const known = new Set(harnessIds);
+  if (!known.size) {
+    problems.push('这台机器没有可用的 Harness，模板无法执行');
+  } else {
+    for (const node of tasks) {
+      for (const [field, label] of [
+        ['assignedHarness', node.kind === 'verify' ? '验证者' : '执行者'],
+        ['reviewer', '审查者'],
+      ]) {
+        const id = node[field];
+        if (id && !known.has(id)) problems.push(`节点「${node.title || node.id}」的${label}不存在：${id}`);
+      }
+      const fallback = node.retryPolicy?.fallbackHarness;
+      if (fallback && !known.has(fallback)) {
+        problems.push(`节点「${node.title || node.id}」的备用执行者不存在：${fallback}`);
+      }
+    }
+    if (checkDefaults) {
       for (const id of template.defaults?.harnesses || []) {
         if (!known.has(id)) problems.push(`默认 Harness 不存在：${id}`);
       }
     }
   }
+
   return { ok: problems.length === 0, problems: problems.slice(0, 8) };
 }
 
@@ -298,10 +705,24 @@ export function renderText(value, values) {
   });
 }
 
+/** 参数替换要覆盖到节点上的所有展示文本：漏一处就会在运行时看到 `{{x}}`。 */
+function renderDesignNode(node, values) {
+  return {
+    ...node,
+    title: renderText(node.title, values),
+    description: renderText(node.description, values),
+    files: (node.files || []).map((file) => renderText(file, values)),
+    condition: node.condition
+      ? { ...node.condition, value: renderText(node.condition.value, values) }
+      : null,
+  };
+}
+
 /**
  * 模板 + 参数 → 一次运行的输入。
  *
- * 任务图的 description/title 会做占位符替换；harnessIds 来自 defaults。
+ * 任务图的文本会做占位符替换，然后编译成执行图：验证 → 复核者，
+ * 条件 → when，文件节点 → 输入/产出清单。
  * 有任务图时强制 `lead`：`#lead` 的 preset 分支就是「按现成图执行」，
  * 用别的模式会让模板里的依赖关系被忽略。
  */
@@ -309,18 +730,21 @@ export function renderTemplate(template, input = {}) {
   const check = validateParams(template.params, input);
   if (!check.ok) return { ok: false, problems: check.problems };
   const values = check.values;
-  const tasks = (template.graph?.tasks || []).map((task) => ({
-    ...task,
-    title: renderText(task.title, values),
-    description: renderText(task.description, values),
-  }));
+  const rendered = (template.graph?.tasks || []).map((node) => renderDesignNode(node, values));
+  const compiled = compileWorkflowTasks(rendered);
+  if (!compiled.tasks.length) {
+    return {
+      ok: false,
+      problems: ['这张图里没有可执行的任务节点（只有文件或条件节点）'],
+    };
+  }
   const prompt = renderText(template.promptTemplate, values)
-    || `按工作流模板「${template.name}」执行 ${tasks.length} 个任务。`;
+    || `按工作流模板「${template.name}」执行 ${compiled.tasks.length} 个任务。`;
   return {
     ok: true,
     values,
     prompt,
-    graph: { tasks },
+    graph: { tasks: compiled.tasks, nodeMap: compiled.nodeMap },
     harnessIds: [...(template.defaults?.harnesses || [])],
     mode: 'lead',
     rounds: template.defaults?.rounds,
@@ -332,13 +756,17 @@ export function renderTemplate(template, input = {}) {
 
 /** 列表用的摘要：不把整张图带回前端。 */
 export function templateSummary(template) {
+  const tasks = template.graph?.tasks || [];
+  const counts = {};
+  for (const node of tasks) counts[node.kind || 'agent'] = (counts[node.kind || 'agent'] || 0) + 1;
   return {
     id: template.id,
     name: template.name,
     description: template.description,
     version: template.version,
     params: template.params.length,
-    tasks: template.graph?.tasks?.length || 0,
+    tasks: tasks.length,
+    nodes: counts,
     harnesses: [...(template.defaults?.harnesses || [])],
     mode: template.defaults?.mode || 'lead',
     updatedAt: template.updatedAt,

@@ -1,0 +1,1539 @@
+/* icolink · 可视化工作流编辑器（A-404）
+   零依赖、零构建。节点位置用绝对坐标，连线用一层 SVG；所有动态文本走
+   textContent，不拼 HTML 字符串。 */
+
+import { t } from './i18n.js';
+import {
+  KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
+  nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
+} from './workflow-model.js';
+
+const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+const NODE_W = 190;
+const MIN_ZOOM = 0.45;
+const MAX_ZOOM = 1.6;
+const WORKFLOW_KEY = 'icolink.workflow';
+
+const STATUS_TEXT = {
+  idle: '未运行',
+  pending: '等待',
+  running: '执行中',
+  ok: '完成',
+  failed: '失败',
+  blocked: '未执行',
+  skipped: '已跳过',
+};
+
+const RUN_STATE_TEXT = {
+  PENDING: '准备中',
+  QUEUED: '已排队',
+  RUNNING: '进行中',
+  RETRYING: '正在重试',
+  COMPLETED: '已完成',
+  FAILED: '失败',
+  TIMED_OUT: '超时',
+  CANCELLED: '已停止',
+};
+
+const OP_TEXT = {
+  contains: '包含',
+  notContains: '不包含',
+  equals: '等于',
+  matches: '匹配',
+};
+
+function h(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function svgEl(tag, attrs = {}) {
+  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+  return node;
+}
+
+/** 一行「标签 + 控件 + 说明」。控件是表单元素时用 label，否则用 div：
+ *  把一组复选框包进 label 会形成嵌套标签，点空白处会误触第一个选项。 */
+function field(label, control, note) {
+  const tag = /^(INPUT|TEXTAREA|SELECT)$/.test(control.tagName) ? 'label' : 'div';
+  const wrap = h(tag, 'field');
+  wrap.append(h('span', '', label));
+  wrap.append(control);
+  if (note) wrap.append(h('span', 'field-note', note));
+  return wrap;
+}
+
+function textInput(value, onInput, attrs = {}) {
+  const input = h('input');
+  input.type = 'text';
+  input.value = value == null ? '' : String(value);
+  input.spellcheck = false;
+  if (attrs.placeholder) input.placeholder = attrs.placeholder;
+  if (attrs.maxLength) input.maxLength = attrs.maxLength;
+  input.addEventListener('input', () => onInput(input.value));
+  return input;
+}
+
+function numberInput(value, onInput, { min = 0, max = 9999, step = 1 } = {}) {
+  const input = h('input');
+  input.type = 'number';
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step);
+  input.value = value == null ? '' : String(value);
+  input.inputMode = 'numeric';
+  input.addEventListener('input', () => {
+    const n = Number(input.value);
+    onInput(Number.isFinite(n) ? n : null);
+  });
+  return input;
+}
+
+function textArea(value, onInput, rows = 4) {
+  const area = h('textarea');
+  area.rows = rows;
+  area.spellcheck = false;
+  area.value = value == null ? '' : String(value);
+  area.addEventListener('input', () => onInput(area.value));
+  return area;
+}
+
+function selectOf(options, value, onChange) {
+  const select = h('select');
+  for (const item of options) select.append(new Option(item.label, item.value));
+  select.value = value == null ? '' : String(value);
+  select.addEventListener('change', () => onChange(select.value));
+  return select;
+}
+
+function linesOf(value) {
+  return String(value || '')
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function listToText(list) {
+  return Array.isArray(list) ? list.join('\n') : '';
+}
+
+function harnessLabel(item) {
+  return item.detected ? item.id : `${item.id}${t('（未检测到）')}`;
+}
+
+export function createWorkflowEditor({ request, notify = () => {} } = {}) {
+  const dom = {
+    dialog: document.getElementById('workflow-dialog'),
+    sub: document.getElementById('wf-sub'),
+    templates: document.getElementById('wf-templates'),
+    sideEmpty: document.getElementById('wf-side-empty'),
+    count: document.getElementById('wf-count'),
+    add: document.getElementById('wf-add'),
+    canvas: document.getElementById('wf-canvas'),
+    canvasEmpty: document.getElementById('wf-canvas-empty'),
+    world: document.getElementById('wf-world'),
+    edges: document.getElementById('wf-edges'),
+    nodes: document.getElementById('wf-nodes'),
+    problems: document.getElementById('wf-problems'),
+    inspector: document.getElementById('wf-inspector'),
+    zoom: document.getElementById('wf-zoom'),
+    runState: document.getElementById('wf-run-state'),
+    locate: document.getElementById('wf-locate'),
+    rerun: document.getElementById('wf-rerun'),
+    save: document.getElementById('wf-save'),
+    del: document.getElementById('wf-delete'),
+    run: document.getElementById('wf-run'),
+    newBtn: document.getElementById('wf-new'),
+    close: document.getElementById('wf-close'),
+    layout: document.getElementById('wf-layout'),
+    zoomIn: document.getElementById('wf-zoom-in'),
+    zoomOut: document.getElementById('wf-zoom-out'),
+    fit: document.getElementById('wf-fit'),
+  };
+
+  const state = {
+    ready: false,
+    harnesses: [],
+    templates: [],
+    current: null,
+    nodes: [],
+    selectedId: '',
+    selectedEdge: null,
+    dirty: false,
+    problems: [],
+    status: {},
+    run: null,
+    runId: '',
+    runTimer: 0,
+    rerunning: false,
+    zoom: 1,
+    pan: { x: 24, y: 24 },
+    connecting: null,
+    dragging: false,
+  };
+
+  const nodeById = (id) => state.nodes.find((node) => node.id === id) || null;
+
+  function markDirty() {
+    state.dirty = true;
+    if (dom.sub && !dom.sub.textContent.includes(t('未保存'))) {
+      dom.sub.textContent = `${dom.sub.textContent} · ${t('未保存')}`;
+    }
+  }
+
+  /* ── 开关 ────────────────────────────────────────────── */
+
+  async function open() {
+    if (!dom.dialog) return;
+    if (dom.dialog.open) {
+      dom.dialog.focus();
+      return;
+    }
+    dom.dialog.showModal();
+    try {
+      if (!state.ready) await loadContext();
+      await loadTemplates();
+      const remembered = (() => {
+        try {
+          return window.localStorage.getItem(WORKFLOW_KEY) || '';
+        } catch {
+          return '';
+        }
+      })();
+      const pick = state.current?.id
+        || state.templates.find((item) => item.id === remembered)?.id
+        || state.templates[0]?.id
+        || '';
+      if (pick) await selectTemplate(pick);
+      else newDraft();
+      dom.canvas.focus();
+    } catch (error) {
+      notify(error.message, 'error');
+    }
+  }
+
+  function close() {
+    if (state.dirty && !window.confirm(t('有未保存的修改，关闭会丢失。确定关闭？'))) return;
+    stopPolling();
+    state.connecting = null;
+    dom.dialog.close();
+  }
+
+  async function loadContext() {
+    const data = await request('/api/state');
+    state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
+    state.ready = true;
+  }
+
+  async function loadTemplates() {
+    const data = await request('/api/workflows');
+    state.templates = Array.isArray(data.workflows) ? data.workflows : [];
+    renderTemplateList();
+  }
+
+  /* ── 模板 ────────────────────────────────────────────── */
+
+  function defaultHarnesses() {
+    return state.harnesses.filter((item) => item.detected).map((item) => item.id).slice(0, 2);
+  }
+
+  function newDraft() {
+    stopPolling();
+    const first = createNode('agent', { x: 80, y: 80 });
+    first.id = nextNodeId([]);
+    first.title = t('任务 1');
+    state.current = {
+      id: '',
+      name: t('未命名工作流'),
+      description: '',
+      version: 1,
+      params: [],
+      defaults: {
+        harnesses: defaultHarnesses(),
+        mode: 'lead',
+        rounds: 3,
+        synthesize: true,
+        timeoutSec: 0,
+        budget: null,
+      },
+      promptTemplate: '',
+    };
+    state.nodes = [first];
+    state.selectedId = first.id;
+    state.selectedEdge = null;
+    state.dirty = true;
+    state.problems = [];
+    state.status = {};
+    state.run = null;
+    state.runId = '';
+    state.zoom = 1;
+    state.pan = { x: 24, y: 24 };
+    render();
+  }
+
+  async function selectTemplate(id) {
+    const data = await request(`/api/workflows/${id}`);
+    stopPolling();
+    state.current = data.workflow;
+    state.nodes = ensurePositions(nodesFromTemplate(data.workflow));
+    state.selectedId = '';
+    state.selectedEdge = null;
+    state.dirty = false;
+    state.problems = [];
+    state.status = {};
+    state.run = null;
+    state.runId = '';
+    state.zoom = 1;
+    state.pan = { x: 24, y: 24 };
+    try {
+      window.localStorage.setItem(WORKFLOW_KEY, id);
+    } catch {
+      /* 隐私模式下写不了，不影响使用 */
+    }
+    render();
+  }
+
+  function renderTemplateList() {
+    dom.templates.replaceChildren();
+    dom.count.textContent = state.templates.length ? String(state.templates.length) : '';
+    dom.sideEmpty.hidden = state.templates.length > 0;
+    for (const item of state.templates) {
+      const li = h('li');
+      const button = h('button', 'wf-template');
+      button.type = 'button';
+      if (state.current?.id === item.id) button.classList.add('is-current');
+      button.append(h('strong', '', item.name || item.id));
+      button.append(h('span', '', `v${item.version} · ${t('{n} 个节点', { n: item.tasks })}`));
+      button.addEventListener('click', () => {
+        if (state.dirty && !window.confirm(t('当前修改还没保存，切换会丢失。继续？'))) return;
+        selectTemplate(item.id).catch((error) => notify(error.message, 'error'));
+      });
+      li.append(button);
+      dom.templates.append(li);
+    }
+  }
+
+  /* ── 画布 ────────────────────────────────────────────── */
+
+  function render() {
+    renderTemplateList();
+    renderCanvas();
+    renderInspector();
+    renderFooter();
+    dom.sub.textContent = [
+      state.current ? `v${state.current.version}` : '',
+      t('{n} 个节点', { n: state.nodes.length }),
+      state.dirty ? t('未保存') : '',
+    ].filter(Boolean).join(' · ');
+    applyTransform();
+  }
+
+  function renderCanvas() {
+    renderNodes();
+    drawEdges();
+    renderProblems();
+    dom.canvasEmpty.hidden = state.nodes.length > 0;
+  }
+
+  function nodeStatus(node) {
+    return state.status[node.id] || { state: 'idle' };
+  }
+
+  function statusBadge(node) {
+    const info = nodeStatus(node);
+    const span = h('span', 'wf-node-status');
+    span.append(h('span', 'dot'));
+    span.append(h('span', '', t(STATUS_TEXT[info.state] || '未运行')));
+    return span;
+  }
+
+  function nodeBody(node) {
+    if (node.kind === 'condition') {
+      const op = OP_TEXT[node.condition?.op] || '包含';
+      return t('上游输出{op}「{value}」时走成立一侧', { op, value: node.condition?.value || '' });
+    }
+    if (node.kind === 'input' || node.kind === 'output') {
+      return (node.files || []).length ? node.files.join('、') : t('还没有填写文件');
+    }
+    if (node.kind === 'verify') {
+      return t('由 {who} 复核，最多改 {n} 版', {
+        who: node.assignedHarness || t('未指定'),
+        n: node.reviewPolicy?.maxRevisions ?? 1,
+      });
+    }
+    return node.description || t('还没有任务说明');
+  }
+
+  function applyStatusClass(el, node) {
+    const info = nodeStatus(node);
+    const map = {
+      ok: 'is-ok', failed: 'is-failed', blocked: 'is-blocked', skipped: 'is-skipped', running: 'is-running',
+    };
+    if (map[info.state]) el.classList.add(map[info.state]);
+  }
+
+  function renderNodes() {
+    dom.nodes.replaceChildren();
+    for (const node of state.nodes) {
+      const el = h('div', `wf-node kind-${node.kind}`);
+      el.dataset.id = node.id;
+      if (node.id === state.selectedId) el.classList.add('is-selected');
+      applyStatusClass(el, node);
+      const pos = node.position || { x: 40, y: 40 };
+      el.style.left = `${pos.x}px`;
+      el.style.top = `${pos.y}px`;
+
+      const head = h('div', 'wf-node-head');
+      head.append(h('span', 'wf-node-kind', t(KINDS[node.kind]?.label || '任务')));
+      head.append(h('span', 'wf-node-title', node.title || node.id));
+      el.append(head);
+      el.append(h('div', 'wf-node-body', nodeBody(node)));
+
+      const meta = h('div', 'wf-node-meta');
+      if (node.kind === 'agent' || node.kind === 'verify') {
+        meta.append(h('span', '', node.assignedHarness || t('自动分配')));
+      } else {
+        meta.append(h('span', '', t(KINDS[node.kind]?.label || '')));
+      }
+      if ((node.dependencies || []).length) {
+        meta.append(h('span', '', t('依赖 {n}', { n: node.dependencies.length })));
+      }
+      meta.append(statusBadge(node));
+      el.append(meta);
+
+      const metaInfo = KINDS[node.kind] || KINDS.agent;
+      if (metaInfo.inputs) {
+        const port = h('span', 'wf-port in');
+        port.title = t('入口');
+        el.append(port);
+      }
+      if (metaInfo.outputs) {
+        if (node.kind === 'condition') {
+          for (const matches of [true, false]) {
+            const port = h('span', `wf-port out ${matches ? 'true' : 'false'}`);
+            port.dataset.matches = matches ? 'true' : 'false';
+            port.title = t(matches ? '连到「成立」一侧' : '连到「不成立」一侧');
+            el.append(port);
+            el.append(h('span', `wf-port-label ${matches ? 'is-true' : 'is-false'}`, t(matches ? '成立' : '不成立')));
+          }
+        } else {
+          const port = h('span', 'wf-port out');
+          port.dataset.matches = 'true';
+          port.title = t('从入口拖到另一个节点');
+          el.append(port);
+        }
+      }
+
+      bindNode(el, node);
+      dom.nodes.append(el);
+    }
+  }
+
+  function bindNode(el, node) {
+    el.addEventListener('click', (event) => {
+      if (event.target.closest('.wf-port')) return;
+      state.selectedEdge = null;
+      state.selectedId = node.id;
+      render();
+    });
+
+    el.addEventListener('pointerdown', (event) => {
+      if (event.target.closest('.wf-port')) return;
+      if (event.button !== 0) return;
+      event.preventDefault();
+      const start = { x: event.clientX, y: event.clientY };
+      const origin = { ...(node.position || { x: 40, y: 40 }) };
+      let moved = false;
+      state.dragging = true;
+      el.classList.add('is-dragging');
+      el.style.zIndex = '2';
+      const onMove = (ev) => {
+        const dx = (ev.clientX - start.x) / state.zoom;
+        const dy = (ev.clientY - start.y) / state.zoom;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+        moved = true;
+        node.position = { x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) };
+        el.style.left = `${node.position.x}px`;
+        el.style.top = `${node.position.y}px`;
+        drawEdges();
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        state.dragging = false;
+        el.classList.remove('is-dragging');
+        el.style.zIndex = '';
+        if (moved) markDirty();
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+
+    for (const port of el.querySelectorAll('.wf-port.out')) {
+      port.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.stopPropagation();
+        startConnecting(node.id, port.dataset.matches !== 'false', port);
+      });
+    }
+  }
+
+  function nodeHeight(id) {
+    const el = dom.nodes.querySelector(`[data-id="${id}"]`);
+    return el ? el.offsetHeight : 62;
+  }
+
+  function outPoint(node, matches = null) {
+    const height = nodeHeight(node.id);
+    // 与 styles.css 里条件节点两个出端口的偏移保持一致（50% ∓ 16/18px），
+    // 否则连线会落在端口旁边几个像素处。
+    const y = matches === null ? height / 2 : (matches ? height / 2 - 16 : height / 2 + 18);
+    return { x: (node.position?.x || 0) + NODE_W + 2, y: (node.position?.y || 0) + y };
+  }
+
+  function inPoint(node) {
+    return {
+      x: node.position?.x || 0,
+      y: (node.position?.y || 0) + nodeHeight(node.id) / 2,
+    };
+  }
+
+  function edgePath(a, b) {
+    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
+    return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
+  }
+
+  function drawEdges() {
+    const svg = dom.edges;
+    svg.replaceChildren();
+    const defs = svgEl('defs');
+    const marker = svgEl('marker', {
+      id: 'wf-arrow', markerWidth: 8, markerHeight: 8, refX: 7, refY: 4, orient: 'auto',
+    });
+    marker.append(svgEl('path', { d: 'M0,0 L8,4 L0,8 z', fill: 'context-stroke' }));
+    defs.append(marker);
+    svg.append(defs);
+
+    for (const node of state.nodes) {
+      for (const depId of node.dependencies || []) {
+        const from = nodeById(depId);
+        if (!from) continue;
+        const branch = node.branch?.ref === depId ? node.branch.matches !== false : null;
+        const a = outPoint(from, from.kind === 'condition' ? branch : null);
+        const b = inPoint(node);
+        const d = edgePath(a, b);
+        const selected = state.selectedEdge
+          && state.selectedEdge.from === depId
+          && state.selectedEdge.to === node.id;
+        const info = state.status[node.id];
+        const classes = ['wf-edge'];
+        if (branch === true) classes.push('is-true');
+        if (branch === false) classes.push('is-false');
+        if (info?.state === 'skipped') classes.push('is-skip');
+
+        const hit = svgEl('path', {
+          d, class: 'wf-edge-hit', 'data-from': depId, 'data-to': node.id,
+        });
+        hit.addEventListener('click', (event) => {
+          event.stopPropagation();
+          state.selectedId = '';
+          state.selectedEdge = { from: depId, to: node.id };
+          render();
+        });
+        svg.append(hit);
+
+        svg.append(svgEl('path', {
+          d,
+          class: `${classes.join(' ')}${selected ? ' is-selected' : ''}`,
+          'marker-end': 'url(#wf-arrow)',
+        }));
+
+        if (branch !== null) {
+          const label = svgEl('text', {
+            x: (a.x + b.x) / 2,
+            y: (a.y + b.y) / 2 - 6,
+            class: 'wf-edge-label',
+            'text-anchor': 'middle',
+          });
+          label.textContent = t(branch ? '成立' : '不成立');
+          svg.append(label);
+        }
+      }
+    }
+
+    if (state.connecting) {
+      const from = nodeById(state.connecting.fromId);
+      if (from) {
+        const a = outPoint(from, from.kind === 'condition' ? state.connecting.matches : null);
+        svg.append(svgEl('path', {
+          d: edgePath(a, { x: state.connecting.x, y: state.connecting.y }),
+          class: 'wf-connecting-line',
+        }));
+      }
+    }
+  }
+
+  function startConnecting(fromId, matches, port) {
+    const rect = dom.canvas.getBoundingClientRect();
+    state.connecting = { fromId, matches, x: 0, y: 0 };
+    port.classList.add('is-active');
+    const onMove = (event) => {
+      // 拖线途中按 Esc 会关闭面板并把 connecting 置空；后续 pointermove
+      // 仍然绑在 window 上，不判空会在这里抛 TypeError。
+      if (!state.connecting) return;
+      state.connecting.x = (event.clientX - rect.left - state.pan.x) / state.zoom;
+      state.connecting.y = (event.clientY - rect.top - state.pan.y) / state.zoom;
+      drawEdges();
+    };
+    const onUp = (event) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      port.classList.remove('is-active');
+      // 用 elementFromPoint 找落点：拖拽期间指针被 window 捕获，
+      // event.target 永远是起点那个端口。
+      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.wf-node');
+      state.connecting = null;
+      if (!target || target.dataset.id === fromId) {
+        drawEdges();
+        return;
+      }
+      const result = connect(state.nodes, fromId, target.dataset.id, { matches });
+      if (!result.ok) {
+        drawEdges();
+        notify(t(result.error), 'error');
+        return;
+      }
+      state.nodes = result.nodes;
+      state.dirty = true;
+      state.selectedId = target.dataset.id;
+      state.selectedEdge = null;
+      render();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  function applyTransform() {
+    dom.world.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
+    dom.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
+  }
+
+  function zoomBy(factor) {
+    const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, state.zoom * factor));
+    const rect = dom.canvas.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    // 以视口中心为锚点缩放：否则放大后想看的节点会跑到屏幕外。
+    const worldX = (cx - state.pan.x) / state.zoom;
+    const worldY = (cy - state.pan.y) / state.zoom;
+    state.zoom = next;
+    state.pan.x = cx - worldX * next;
+    state.pan.y = cy - worldY * next;
+    applyTransform();
+  }
+
+  function fitView() {
+    if (!state.nodes.length) return;
+    const rect = dom.canvas.getBoundingClientRect();
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = 0;
+    let maxY = 0;
+    for (const node of state.nodes) {
+      const x = node.position?.x || 0;
+      const y = node.position?.y || 0;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x + NODE_W);
+      maxY = Math.max(maxY, y + nodeHeight(node.id));
+    }
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    const zoom = Math.min(1.2, Math.max(MIN_ZOOM, Math.min((rect.width - 80) / width, (rect.height - 80) / height)));
+    state.zoom = zoom;
+    state.pan = {
+      x: (rect.width - width * zoom) / 2 - minX * zoom,
+      y: (rect.height - height * zoom) / 2 - minY * zoom,
+    };
+    applyTransform();
+  }
+
+  function centerNode(node) {
+    if (!node.position) return;
+    const rect = dom.canvas.getBoundingClientRect();
+    const height = nodeHeight(node.id);
+    state.pan = {
+      x: rect.width / 2 - (node.position.x + NODE_W / 2) * state.zoom,
+      y: rect.height / 2 - (node.position.y + height / 2) * state.zoom,
+    };
+    applyTransform();
+  }
+
+  /* ── 配置面板 ────────────────────────────────────────── */
+
+  function renderInspector() {
+    dom.inspector.replaceChildren();
+    if (state.selectedEdge) {
+      renderEdgePanel();
+      return;
+    }
+    const node = nodeById(state.selectedId);
+    if (node) renderNodePanel(node);
+    else renderTemplatePanel();
+  }
+
+  function renderEdgePanel() {
+    const { from, to } = state.selectedEdge;
+    const source = nodeById(from);
+    const target = nodeById(to);
+    dom.inspector.append(h('h3', '', t('连线')));
+    dom.inspector.append(h('p', 'wf-hint', `${source?.title || from} → ${target?.title || to}`));
+    dom.inspector.append(h('p', 'wf-hint', t('删除这条连线不会删除节点。')));
+    const actions = h('div', 'wf-actions');
+    const remove = h('button', 'btn btn-quiet', t('删除连线'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      state.nodes = disconnect(state.nodes, from, to).nodes;
+      state.selectedEdge = null;
+      state.dirty = true;
+      render();
+    });
+    actions.append(remove);
+    dom.inspector.append(actions);
+  }
+
+  function updateNode(patch, { rerender = false } = {}) {
+    const node = nodeById(state.selectedId);
+    if (!node) return;
+    Object.assign(node, patch);
+    state.dirty = true;
+    // 输入框正在编辑时只重画节点卡片与连线，不重建配置面板——
+    // 重建会让光标跳出输入框。
+    renderNodes();
+    drawEdges();
+    if (rerender) renderInspector();
+    markDirty();
+  }
+
+  function harnessOptions(value) {
+    const options = [{ label: t('不指定（自动分配）'), value: '' }];
+    const known = new Set();
+    // 已安装的排前面：10 个 Harness 里通常只有 2 个可用，按注册表顺序排
+    // 会让用户先看到一屏「未检测到」。
+    const ordered = [...state.harnesses].sort((a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)));
+    for (const item of ordered) {
+      known.add(item.id);
+      options.push({ label: harnessLabel(item), value: item.id });
+    }
+    // 模板里引用了这台机器没有的 Harness：仍然显示出来，否则下拉框会
+    // 静默把它改成第一个，用户以为权限被改了。
+    if (value && !known.has(value)) options.push({ label: `${value}${t('（未检测到）')}`, value });
+    return options;
+  }
+
+  function renderNodePanel(node) {
+    dom.inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
+    dom.inspector.append(field(t('标题'), textInput(node.title, (value) => updateNode({ title: value }))));
+
+    if (node.kind === 'agent') {
+      dom.inspector.append(field(
+        t('任务说明'),
+        textArea(node.description, (value) => updateNode({ description: value }), 7),
+        t('这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。'),
+      ));
+    }
+
+    if (node.kind === 'condition') {
+      dom.inspector.append(field(
+        t('判断方式'),
+        selectOf(
+          Object.entries(OP_TEXT).map(([value, label]) => ({ value, label: t(label) })),
+          node.condition?.op || 'contains',
+          (value) => updateNode({ condition: { ...(node.condition || {}), op: value } }, { rerender: true }),
+        ),
+      ));
+      dom.inspector.append(field(
+        t('匹配内容'),
+        textInput(
+          node.condition?.value || '',
+          (input) => updateNode({ condition: { ...(node.condition || {}), value: input } }),
+          { placeholder: t('要匹配的文字') },
+        ),
+        t('只看上游任务的输出文本，不读文件。'),
+      ));
+      const source = nodeById(node.dependencies?.[0]);
+      dom.inspector.append(h('p', 'wf-hint', source
+        ? t('检查的任务：{name}', { name: source.title || source.id })
+        : t('还没有连接上游任务：从上游任务拉一条线到这个节点。')));
+    }
+
+    if (node.kind === 'input' || node.kind === 'output') {
+      dom.inspector.append(field(
+        t('文件'),
+        textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
+        t('一行一个，相对工作目录。'),
+      ));
+    }
+
+    if (node.kind === 'agent' || node.kind === 'verify') {
+      dom.inspector.append(field(
+        node.kind === 'verify' ? t('验证者') : t('执行者'),
+        selectOf(
+          harnessOptions(node.assignedHarness),
+          node.assignedHarness || '',
+          (value) => updateNode({ assignedHarness: value || null }, { rerender: true }),
+        ),
+        node.kind === 'verify' ? t('验证者最好不是执行者本人。') : '',
+      ));
+    }
+
+    if (node.kind === 'agent') {
+      dom.inspector.append(field(
+        t('最多尝试次数'),
+        numberInput(node.retryPolicy?.maxAttempts ?? 2, (value) => updateNode({
+          retryPolicy: { ...(node.retryPolicy || {}), maxAttempts: value == null ? 1 : Math.max(1, Math.min(5, value)) },
+        }), { min: 1, max: 5 }),
+        t('含第一次。失败后换备用执行者再试。'),
+      ));
+      dom.inspector.append(field(
+        t('备用执行者'),
+        selectOf(
+          harnessOptions(node.retryPolicy?.fallbackHarness),
+          node.retryPolicy?.fallbackHarness || '',
+          (value) => updateNode({
+            retryPolicy: { ...(node.retryPolicy || {}), fallbackHarness: value || null },
+          }, { rerender: true }),
+        ),
+      ));
+    }
+
+    if (node.kind === 'agent' || node.kind === 'verify') {
+      dom.inspector.append(field(
+        node.kind === 'verify' ? t('最多返工次数') : t('复核返工次数'),
+        numberInput(node.reviewPolicy?.maxRevisions ?? 1, (value) => updateNode({
+          reviewPolicy: { ...(node.reviewPolicy || {}), maxRevisions: Math.max(0, Math.min(3, value ?? 0)) },
+        }), { min: 0, max: 3 }),
+        t('0 表示不改，直接接受第一次结果。'),
+      ));
+    }
+
+    if (node.kind === 'agent') {
+      dom.inspector.append(field(
+        t('必须产出的文件'),
+        textArea(listToText(node.expectedOutput), (value) => updateNode({ expectedOutput: linesOf(value) }), 3),
+        t('一行一个。留空表示不约定文件名。'),
+      ));
+      dom.inspector.append(field(
+        t('需要读取的文件'),
+        textArea(listToText(node.inputArtifacts), (value) => updateNode({ inputArtifacts: linesOf(value) }), 3),
+        t('会写进任务说明；文件节点的清单也会自动并进来。'),
+      ));
+    }
+
+    if (node.branch) {
+      const cond = nodeById(node.branch.ref);
+      dom.inspector.append(h('p', 'wf-hint', t('条件分支：走「{side}」一侧（条件节点「{name}」）。', {
+        side: t(node.branch.matches ? '成立' : '不成立'),
+        name: cond?.title || node.branch.ref,
+      })));
+    }
+    if (node.when) {
+      dom.inspector.append(h('p', 'wf-hint', t('这个任务带有直接执行条件（{ref} {op}「{value}」）。', {
+        ref: node.when.ref,
+        op: t(OP_TEXT[node.when.op] || node.when.op),
+        value: node.when.value,
+      })));
+    }
+
+    dom.inspector.append(h('p', 'wf-hint', t(KINDS[node.kind]?.hint || '')));
+
+    const actions = h('div', 'wf-actions');
+    const remove = h('button', 'btn btn-quiet', t('删除节点'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+      state.nodes = removeNodes(state.nodes, [node.id]);
+      state.selectedId = '';
+      state.dirty = true;
+      render();
+    });
+    actions.append(remove);
+    dom.inspector.append(actions);
+  }
+
+  function renderTemplatePanel() {
+    dom.inspector.append(h('h3', '', state.current?.id ? t('模板设置') : t('新建模板')));
+
+    dom.inspector.append(field(t('名称'), textInput(state.current.name, (value) => {
+      state.current.name = value;
+      markDirty();
+    })));
+
+    dom.inspector.append(field(t('说明'), textArea(state.current.description, (value) => {
+      state.current.description = value;
+      markDirty();
+    }, 2)));
+
+    dom.inspector.append(field(
+      t('整体目标'),
+      textArea(state.current.promptTemplate, (value) => {
+        state.current.promptTemplate = value;
+        markDirty();
+      }, 3),
+      t('任务说明之外的整体背景，会交给每个执行者对齐方向。'),
+    ));
+
+    /* 执行默认值 */
+    const defaults = state.current.defaults || (state.current.defaults = {});
+    const section = h('div', 'wf-section');
+    section.append(h('h3', '', t('执行默认值')));
+
+    const harnessBox = h('div');
+    const orderedHarnesses = [...state.harnesses]
+      .sort((a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)));
+    for (const item of orderedHarnesses) {
+      const label = h('label', 'wf-checkline');
+      const box = h('input');
+      box.type = 'checkbox';
+      box.checked = (defaults.harnesses || []).includes(item.id);
+      box.addEventListener('change', () => {
+        const set = new Set(defaults.harnesses || []);
+        if (box.checked) set.add(item.id);
+        else set.delete(item.id);
+        defaults.harnesses = [...set];
+        markDirty();
+      });
+      label.append(box, h('span', '', harnessLabel(item)));
+      harnessBox.append(label);
+    }
+    section.append(field(t('默认 Harness'), harnessBox, t('模板启动时默认用这些；运行时可以临时改。')));
+
+    const grid = h('div', 'wf-row');
+    grid.append(field(t('轮数'), numberInput(defaults.rounds ?? 3, (value) => {
+      defaults.rounds = Math.max(1, Math.min(12, value ?? 3));
+      markDirty();
+    }, { min: 1, max: 12 })));
+    grid.append(field(t('单步超时（秒）'), numberInput(defaults.timeoutSec ?? 0, (value) => {
+      defaults.timeoutSec = Math.max(0, Math.min(3600, value ?? 0));
+      markDirty();
+    }, { min: 0, max: 3600, step: 10 })));
+    section.append(grid);
+
+    const synth = h('label', 'wf-checkline');
+    const synthBox = h('input');
+    synthBox.type = 'checkbox';
+    synthBox.checked = defaults.synthesize !== false;
+    synthBox.addEventListener('change', () => {
+      defaults.synthesize = synthBox.checked;
+      markDirty();
+    });
+    synth.append(synthBox, h('span', '', t('结束后汇总')));
+    section.append(synth);
+
+    const budgetRow = h('div', 'wf-row');
+    budgetRow.append(field(t('预算用尽时'), selectOf([
+      { value: 'stop', label: t('停止') },
+      { value: 'ask', label: t('等授权') },
+      { value: 'degrade', label: t('降级继续') },
+    ], defaults.budget?.policy || 'stop', (value) => {
+      defaults.budget = { ...(defaults.budget || { limits: {} }), policy: value };
+      markDirty();
+    })));
+    const minutes = defaults.budget?.limits?.maxDurationMs
+      ? Math.round(defaults.budget.limits.maxDurationMs / 60000)
+      : 0;
+    budgetRow.append(field(t('最长运行（分钟）'), numberInput(minutes, (value) => {
+      const next = Math.max(0, Math.min(1440, value ?? 0));
+      const limits = { ...(defaults.budget?.limits || {}) };
+      if (next > 0) limits.maxDurationMs = next * 60000;
+      else delete limits.maxDurationMs;
+      defaults.budget = next > 0 || Object.keys(limits).length || defaults.budget
+        ? { policy: defaults.budget?.policy || 'stop', limits }
+        : null;
+      markDirty();
+    }, { min: 0, max: 1440, step: 5 }), t('0 表示用全局设置。')));
+    section.append(budgetRow);
+    dom.inspector.append(section);
+
+    /* 参数 */
+    const paramSection = h('div', 'wf-section');
+    paramSection.append(h('h3', '', t('启动参数')));
+    const table = h('table', 'wf-params-table');
+    const thead = h('thead');
+    const headRow = h('tr');
+    for (const label of [t('名称'), t('类型'), t('必填'), t('默认值'), '']) headRow.append(h('th', '', label));
+    thead.append(headRow);
+    table.append(thead);
+    const tbody = h('tbody');
+    (state.current.params || []).forEach((param, index) => {
+      const row = h('tr');
+
+      const nameCell = h('td');
+      nameCell.append(textInput(param.name, (value) => {
+        param.name = value;
+        if (!param.label) param.label = value;
+        markDirty();
+      }, { placeholder: 'target', maxLength: 32 }));
+      row.append(nameCell);
+
+      const typeCell = h('td');
+      typeCell.append(selectOf(
+        ['string', 'number', 'boolean', 'enum'].map((value) => ({ value, label: value })),
+        param.type || 'string',
+        (value) => {
+          param.type = value;
+          if (value === 'enum' && !(param.options || []).length) param.options = [''];
+          param.default = null;
+          markDirty();
+          renderInspector();
+        },
+      ));
+      row.append(typeCell);
+
+      const requiredCell = h('td');
+      const required = h('input');
+      required.type = 'checkbox';
+      required.checked = param.required === true;
+      required.addEventListener('change', () => {
+        param.required = required.checked;
+        markDirty();
+      });
+      requiredCell.append(required);
+      row.append(requiredCell);
+
+      const defaultCell = h('td');
+      if (param.type === 'boolean') {
+        defaultCell.append(selectOf([
+          { value: '', label: '—' },
+          { value: 'true', label: 'true' },
+          { value: 'false', label: 'false' },
+        ], param.default === true ? 'true' : (param.default === false ? 'false' : ''), (value) => {
+          param.default = value === '' ? null : value === 'true';
+          markDirty();
+        }));
+      } else if (param.type === 'enum') {
+        defaultCell.append(selectOf(
+          [{ value: '', label: '—' }, ...(param.options || []).map((value) => ({ value, label: value }))],
+          param.default == null ? '' : String(param.default),
+          (value) => {
+            param.default = value === '' ? null : value;
+            markDirty();
+          },
+        ));
+      } else {
+        defaultCell.append(textInput(param.default == null ? '' : param.default, (value) => {
+          param.default = value === '' ? null : value;
+          markDirty();
+        }));
+      }
+      row.append(defaultCell);
+
+      const actionCell = h('td');
+      const remove = h('button', 'wf-param-row-remove', '×');
+      remove.type = 'button';
+      remove.title = t('删除参数');
+      remove.addEventListener('click', () => {
+        state.current.params.splice(index, 1);
+        markDirty();
+        renderInspector();
+      });
+      actionCell.append(remove);
+      row.append(actionCell);
+      tbody.append(row);
+
+      if (param.type === 'enum') {
+        const optionsRow = h('tr');
+        const cell = h('td');
+        cell.colSpan = 5;
+        const optionsField = field(t('可选值（逗号分隔）'), textInput((param.options || []).join(','), (value) => {
+          param.options = value.split(',').map((item) => item.trim()).filter(Boolean);
+          markDirty();
+        }));
+        optionsField.style.marginBottom = '4px';
+        cell.append(optionsField);
+        optionsRow.append(cell);
+        tbody.append(optionsRow);
+      }
+    });
+    table.append(tbody);
+    paramSection.append(table);
+
+    const add = h('button', 'btn btn-quiet btn-compact', t('添加参数'));
+    add.type = 'button';
+    add.addEventListener('click', () => {
+      const params = state.current.params || (state.current.params = []);
+      let index = params.length + 1;
+      while (params.some((item) => item.name === `p${index}`)) index += 1;
+      params.push({
+        name: `p${index}`,
+        label: '',
+        type: 'string',
+        required: false,
+        default: null,
+        options: [],
+        pattern: '',
+        maxLength: 200,
+      });
+      markDirty();
+      renderInspector();
+    });
+    paramSection.append(add);
+    dom.inspector.append(paramSection);
+
+    dom.inspector.append(h('p', 'wf-hint', t('保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。')));
+  }
+
+  /* ── 运行状态 ────────────────────────────────────────── */
+
+  function worstState(tasks) {
+    if (!tasks.length) return 'idle';
+    if (tasks.every((task) => task.skipped === true)) return 'skipped';
+    if (tasks.some((task) => task.status === 'FAILED' || task.status === 'TIMED_OUT')) return 'failed';
+    if (tasks.some((task) => task.status === 'BLOCKED' || task.status === 'CANCELLED')) return 'blocked';
+    if (tasks.some((task) => task.status === 'RUNNING')) return 'running';
+    if (tasks.every((task) => task.status === 'COMPLETED')) return 'ok';
+    return 'pending';
+  }
+
+  function computeStatus(nodes, run) {
+    const tasks = new Map((run?.graph?.tasks || []).map((task) => [task.id, task]));
+    const map = run?.graph?.nodeMap || {};
+    const out = {};
+    for (const node of nodes) {
+      const ids = Array.isArray(map[node.id]) ? map[node.id] : (tasks.has(node.id) ? [node.id] : []);
+      const list = ids.map((id) => tasks.get(id)).filter(Boolean);
+      if (!list.length) {
+        out[node.id] = { state: 'idle' };
+        continue;
+      }
+      if (node.kind === 'verify') {
+        const task = list[0];
+        const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
+        if (task.skipped === true) out[node.id] = { state: 'skipped' };
+        else if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
+          out[node.id] = { state: 'failed' };
+        } else if (last?.status === 'PASS') out[node.id] = { state: 'ok' };
+        else if (last?.status === 'UNREVIEWED') out[node.id] = { state: 'blocked' };
+        else if (task.status === 'RUNNING') out[node.id] = { state: 'running' };
+        else if (task.status === 'BLOCKED' || task.status === 'CANCELLED') out[node.id] = { state: 'blocked' };
+        else out[node.id] = { state: task.status === 'COMPLETED' ? 'ok' : 'pending' };
+        continue;
+      }
+      if (node.kind === 'condition') {
+        if (list.some((task) => task.status === 'RUNNING')) out[node.id] = { state: 'running' };
+        else if (list.every((task) => TERMINAL.has(task.status))) {
+          out[node.id] = { state: list.every((task) => task.skipped === true) ? 'skipped' : 'ok' };
+        } else out[node.id] = { state: 'pending' };
+        continue;
+      }
+      out[node.id] = { state: worstState(list) };
+    }
+    return out;
+  }
+
+  function startPolling(runId) {
+    stopPolling();
+    const tick = async () => {
+      try {
+        const data = await request(`/api/runs/${runId}`);
+        state.run = data.run;
+        state.status = computeStatus(state.nodes, data.run);
+        if (!state.dragging) renderCanvas();
+        renderFooter();
+        if (TERMINAL.has(data.run.state)) {
+          stopPolling();
+          await loadTemplates();
+        }
+      } catch (error) {
+        stopPolling();
+        // 服务端的错误文本始终是中文，不随界面语言变；用文本判断「运行被清理」
+        // 比拿本地的 t('找不到') 去比更可靠。
+        if (!String(error.message || '').includes('找不到')) notify(error.message, 'error');
+      }
+    };
+    tick();
+    state.runTimer = window.setInterval(tick, 1400);
+  }
+
+  function stopPolling() {
+    if (state.runTimer) window.clearInterval(state.runTimer);
+    state.runTimer = 0;
+  }
+
+  function renderFooter() {
+    const run = state.run;
+    dom.runState.className = 'wf-run-state';
+    if (!run) {
+      dom.runState.textContent = state.current?.id ? t('未运行') : t('保存后才能运行');
+    } else {
+      const tasks = run.graph?.tasks || [];
+      const failed = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
+      dom.runState.textContent = `${run.id} · ${t(RUN_STATE_TEXT[run.state] || run.state)}`
+        + (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
+      if (run.state === 'RUNNING' || run.state === 'QUEUED' || run.state === 'PENDING') {
+        dom.runState.classList.add('is-running');
+      } else if (failed) dom.runState.classList.add('is-failed');
+      else dom.runState.classList.add('is-ok');
+    }
+    const node = nodeById(state.selectedId);
+    const mapped = node && run
+      ? (run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []))
+      : [];
+    // 条件跳过的节点不能单独重跑：那等于绕过条件。要跑就重跑条件的上游。
+    const skippedNode = node ? nodeStatus(node).state === 'skipped' : false;
+    dom.rerun.hidden = !(node && run && TERMINAL.has(run.state) && mapped.length && !skippedNode
+      && (node.kind === 'agent' || node.kind === 'verify'));
+    dom.rerun.disabled = state.rerunning;
+    dom.locate.hidden = !(run && (run.graph?.tasks || [])
+      .some((task) => task.status === 'FAILED' || task.status === 'BLOCKED'));
+  }
+
+  function locateFailed() {
+    for (const wanted of ['failed', 'blocked']) {
+      for (const node of state.nodes) {
+        if (state.status[node.id]?.state === wanted) {
+          state.selectedId = node.id;
+          state.selectedEdge = null;
+          render();
+          centerNode(node);
+          return;
+        }
+      }
+    }
+    notify(t('这次运行没有失败的节点。'));
+  }
+
+  async function rerunSelected() {
+    const node = nodeById(state.selectedId);
+    const run = state.run;
+    if (!node || !run) return;
+    const mapped = run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []);
+    if (!mapped.length) {
+      notify(t('这个节点没有对应的任务，不能单独重跑。'), 'error');
+      return;
+    }
+    const taskId = mapped[0];
+    const label = node.kind === 'verify' ? t('重跑被验证的任务') : t('重跑节点');
+    if (!window.confirm(t('{label}「{name}」以及它下游的所有节点？已完成的上游会直接复用。', {
+      label, name: node.title || node.id,
+    }))) return;
+    state.rerunning = true;
+    renderFooter();
+    try {
+      const data = await request(`/api/runs/${run.id}/tasks/${encodeURIComponent(taskId)}/rerun`, {
+        method: 'POST',
+        body: {},
+      });
+      state.run = data.run;
+      state.runId = data.run.id;
+      state.status = computeStatus(state.nodes, data.run);
+      renderCanvas();
+      renderFooter();
+      startPolling(data.run.id);
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      state.rerunning = false;
+      renderFooter();
+    }
+  }
+
+  /* ── 保存与运行 ──────────────────────────────────────── */
+
+  async function save({ silent = false } = {}) {
+    if (!state.current) return false;
+    if (!String(state.current.name || '').trim()) {
+      notify(t('模板需要一个名字'), 'error');
+      return false;
+    }
+    const problems = validateDraft(state.nodes);
+    if (problems.length) {
+      state.problems = problems;
+      renderProblems();
+      notify(t(problems[0].message), 'error');
+      return false;
+    }
+    const payload = {
+      name: state.current.name,
+      description: state.current.description || '',
+      params: state.current.params || [],
+      defaults: state.current.defaults || {},
+      promptTemplate: state.current.promptTemplate || '',
+      graph: { tasks: nodesToTasks(state.nodes) },
+    };
+    try {
+      const data = state.current.id
+        ? await request(`/api/workflows/${state.current.id}`, { method: 'PATCH', body: payload })
+        : await request('/api/workflows', { method: 'POST', body: payload });
+      state.current = data.workflow;
+      state.dirty = false;
+      state.problems = [];
+      await loadTemplates();
+      render();
+      if (!silent) notify(t('已保存'));
+      return true;
+    } catch (error) {
+      notify(error.message, 'error');
+      return false;
+    }
+  }
+
+  function askParams(params) {
+    return new Promise((resolve) => {
+      const dialog = h('dialog', 'sheet wf-param-dialog');
+      const inner = h('div', 'sheet-inner');
+      const head = h('header', 'sheet-head');
+      const headText = h('div', 'sheet-head-text');
+      headText.append(h('h2', '', t('运行参数')));
+      headText.append(h('p', 'sheet-sub', t('这些值会替换模板里的 {{参数名}}。')));
+      head.append(headText);
+      const closeBtn = h('button', 'icon-btn', '×');
+      closeBtn.type = 'button';
+      closeBtn.setAttribute('aria-label', t('取消'));
+      closeBtn.addEventListener('click', () => dialog.close());
+      head.append(closeBtn);
+      inner.append(head);
+
+      const body = h('div', 'sheet-body');
+      const controls = new Map();
+      for (const param of params) {
+        let control;
+        if (param.type === 'boolean') {
+          control = h('input');
+          control.type = 'checkbox';
+          control.checked = param.default === true;
+        } else if (param.type === 'enum') {
+          control = selectOf(
+            [{ value: '', label: '—' }, ...(param.options || []).map((value) => ({ value, label: value }))],
+            param.default == null ? '' : String(param.default),
+            () => {},
+          );
+        } else if (param.type === 'number') {
+          control = h('input');
+          control.type = 'number';
+          control.value = param.default == null ? '' : String(param.default);
+        } else {
+          control = h('input');
+          control.type = 'text';
+          control.value = param.default == null ? '' : String(param.default);
+          control.spellcheck = false;
+        }
+        controls.set(param, control);
+        body.append(field(param.label || param.name, control, param.required ? t('必填') : ''));
+      }
+      inner.append(body);
+
+      const foot = h('footer', 'sheet-foot');
+      let result = null;
+      const cancel = h('button', 'btn btn-quiet', t('取消'));
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => {
+        result = null;
+        dialog.close();
+      });
+      const start = h('button', 'btn btn-primary', t('开始运行'));
+      start.type = 'button';
+      start.addEventListener('click', () => {
+        const values = {};
+        for (const [param, control] of controls) {
+          if (param.type === 'boolean') values[param.name] = control.checked;
+          else if (control.value !== '') values[param.name] = control.value;
+        }
+        result = values;
+        dialog.close();
+      });
+      foot.append(cancel, start);
+      inner.append(foot);
+      dialog.append(inner);
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve(result);
+      });
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
+  async function runTemplate() {
+    if (state.dirty || !state.current?.id) {
+      const ok = await save({ silent: true });
+      if (!ok) return;
+    }
+    if (!state.current?.id) return;
+    const params = state.current.params || [];
+    let values = {};
+    if (params.length) {
+      const asked = await askParams(params);
+      if (asked === null) return;
+      values = asked;
+    }
+    try {
+      const data = await request(`/api/workflows/${state.current.id}/run`, {
+        method: 'POST',
+        body: { params: values },
+      });
+      state.run = data.run;
+      state.runId = data.run.id;
+      state.status = computeStatus(state.nodes, data.run);
+      state.selectedEdge = null;
+      renderCanvas();
+      renderFooter();
+      startPolling(data.run.id);
+    } catch (error) {
+      notify(error.message, 'error');
+    }
+  }
+
+  async function removeTemplate() {
+    if (!state.current?.id) {
+      if (state.dirty && !window.confirm(t('当前修改还没保存，清空会丢失。继续？'))) return;
+      newDraft();
+      return;
+    }
+    if (!window.confirm(t('删除模板「{name}」？运行记录不会被删除。', { name: state.current.name }))) return;
+    try {
+      await request(`/api/workflows/${state.current.id}`, { method: 'DELETE' });
+      state.current = null;
+      state.dirty = false;
+      await loadTemplates();
+      if (state.templates.length) await selectTemplate(state.templates[0].id);
+      else newDraft();
+      notify(t('已删除'));
+    } catch (error) {
+      notify(error.message, 'error');
+    }
+  }
+
+  /* ── 问题列表 ────────────────────────────────────────── */
+
+  function renderProblems() {
+    const problems = state.problems;
+    dom.problems.replaceChildren();
+    dom.problems.hidden = !problems.length;
+    if (!problems.length) return;
+    for (const item of problems.slice(0, 8)) {
+      const line = h('p');
+      if (item.nodeId) {
+        const button = h('button', '', t(item.message));
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          state.selectedId = item.nodeId;
+          state.selectedEdge = null;
+          render();
+          const node = nodeById(item.nodeId);
+          if (node) centerNode(node);
+        });
+        line.append(button);
+      } else {
+        line.append(h('span', '', item.message));
+      }
+      dom.problems.append(line);
+    }
+  }
+
+  /* ── 顶部按钮 ────────────────────────────────────────── */
+
+  for (const kind of KIND_ORDER) {
+    const button = h('button', 'btn btn-quiet btn-compact', t(KINDS[kind].label));
+    button.type = 'button';
+    button.title = t(KINDS[kind].hint);
+    button.addEventListener('click', () => {
+      const node = createNode(kind);
+      node.id = nextNodeId(state.nodes);
+      node.title = `${t(KINDS[kind].label)} ${state.nodes.length + 1}`;
+      // 新节点放在视口中心附近，避免落在已有节点正下方看不见。
+      const rect = dom.canvas.getBoundingClientRect();
+      node.position = {
+        x: Math.round((rect.width / 2 - state.pan.x) / state.zoom - NODE_W / 2),
+        y: Math.round((rect.height / 2 - state.pan.y) / state.zoom - 30) + state.nodes.length * 8,
+      };
+      state.nodes = [...state.nodes, node];
+      state.selectedId = node.id;
+      state.selectedEdge = null;
+      state.dirty = true;
+      render();
+    });
+    dom.add.append(button);
+  }
+
+  dom.newBtn.addEventListener('click', () => {
+    if (state.dirty && !window.confirm(t('当前修改还没保存，新建会丢失。继续？'))) return;
+    newDraft();
+  });
+  dom.save.addEventListener('click', () => save());
+  dom.del.addEventListener('click', removeTemplate);
+  dom.run.addEventListener('click', runTemplate);
+  dom.close.addEventListener('click', close);
+  dom.dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    close();
+  });
+  dom.locate.addEventListener('click', locateFailed);
+  dom.rerun.addEventListener('click', rerunSelected);
+  dom.layout.addEventListener('click', () => {
+    state.nodes = autoLayout(state.nodes);
+    state.dirty = true;
+    render();
+    fitView();
+  });
+  dom.zoomIn.addEventListener('click', () => zoomBy(1.15));
+  dom.zoomOut.addEventListener('click', () => zoomBy(1 / 1.15));
+  dom.fit.addEventListener('click', fitView);
+
+  // 画布：空白处拖动平移；点空白取消选择。
+  dom.canvas.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    if (event.target.closest('.wf-node') || event.target.closest('.wf-edge-hit')) return;
+    const start = { x: event.clientX, y: event.clientY };
+    const origin = { ...state.pan };
+    let moved = false;
+    dom.canvas.classList.add('is-panning');
+    const onMove = (ev) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+      moved = true;
+      state.pan = { x: origin.x + dx, y: origin.y + dy };
+      applyTransform();
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      dom.canvas.classList.remove('is-panning');
+      if (!moved) {
+        state.selectedId = '';
+        state.selectedEdge = null;
+        render();
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  });
+
+  dom.canvas.addEventListener('keydown', (event) => {
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+    if (state.selectedId) {
+      event.preventDefault();
+      const node = nodeById(state.selectedId);
+      if (!node) return;
+      if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+      state.nodes = removeNodes(state.nodes, [node.id]);
+      state.selectedId = '';
+      state.dirty = true;
+      render();
+    } else if (state.selectedEdge) {
+      event.preventDefault();
+      state.nodes = disconnect(state.nodes, state.selectedEdge.from, state.selectedEdge.to).nodes;
+      state.selectedEdge = null;
+      state.dirty = true;
+      render();
+    }
+  });
+
+  return { open, close };
+}

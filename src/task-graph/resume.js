@@ -21,12 +21,15 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+
 const TASK_DONE = 'COMPLETED';
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 /** 任务是否可以作为「已完成成果」复用：完成且不欠人工确认。 */
 function reusable(task) {
-  return task?.status === TASK_DONE && task?.needsHuman !== true;
+  // 条件跳过的任务状态也是 COMPLETED，但它没有产出：当成可复用成果会
+  // 把「跳过」算进「复用 N 个已完成任务」，下游还会收到一份不存在的材料。
+  return task?.status === TASK_DONE && task?.needsHuman !== true && task?.skipped !== true;
 }
 
 /** 从任务或步骤里找一段能说明「它产出了什么」的摘要。 */
@@ -123,9 +126,18 @@ export function buildResumePlan(run, { demote = [] } = {}) {
   const completed = [];
   const pending = new Set();
 
+  const skippedByCondition = new Set();
   for (const task of tasks) {
     const id = text(task?.id, 40);
     if (!id) continue;
+    // 父运行里因条件不成立跳过的任务：默认既不执行也不复用。
+    // 但如果用户明确要求重跑它（demote），说明条件的上游很可能也一起重跑，
+    // 结论要重新求；先放进 pending，由下面的条件检查决定留还是再跳过。
+    if (task.skipped === true) {
+      if (demoted.has(id)) pending.add(id);
+      else skippedByCondition.add(id);
+      continue;
+    }
     if (reusable(task) && !demoted.has(id)) {
       completed.push({
         id,
@@ -141,18 +153,91 @@ export function buildResumePlan(run, { demote = [] } = {}) {
   }
 
   if (!pending.size) {
+    const skipped = [...skippedByCondition];
     return {
       ok: false,
       tasks: [],
       completed,
       artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
-      problems: [{ kind: 'nothing_to_resume', detail: '所有任务都已完成，没有需要继续的部分' }],
+      skipped,
+      problems: [{
+        kind: 'nothing_to_resume',
+        detail: skipped.length
+          ? '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分'
+          : '所有任务都已完成，没有需要继续的部分',
+      }],
     };
   }
 
   const cycle = findCycle(pending, byId);
   if (cycle.length) {
     problems.push({ kind: 'cycle', detail: `任务依赖成环：${cycle.join(' → ')}`, taskIds: cycle });
+  }
+
+  /**
+   * 条件分支（A-404）：决定不成立的一侧不该被续跑。
+   *
+   * 判断依据是**父运行的记录**，不是重新比较输出：落盘时完整输出被截成
+   * 120 字摘要，拿它重判会和运行时的 8000 字比较得出不同结论（关键词在
+   * 后面时误判为「不成立」，反向条件还会误判为「成立」）。
+   *
+   * - 父运行里 skip 过 → 不执行（它属于不成立的一侧）；
+   * - 父运行里执行过（COMPLETED/FAILED/TIMED_OUT）→ 条件当时已判定成立，
+   *   清掉 `when`，新图里没有上游任务也不会再求值；
+   * - 从没跑过（PENDING/CANCELLED/BLOCKED）→ 没有记录可依据，报错让人
+   *   连同条件上游一起重跑，不猜。
+   */
+  const conditionDecided = new Set();
+  const unverifiedReported = new Set();
+  let pruned = true;
+  while (pruned) {
+    pruned = false;
+    for (const id of [...pending]) {
+      const task = byId.get(id);
+      if (!task) continue;
+      const skippedUpstream = (task.dependencies || []).find((dep) => skippedByCondition.has(dep));
+      if (skippedUpstream) {
+        pending.delete(id);
+        skippedByCondition.add(id);
+        pruned = true;
+        continue;
+      }
+      if (!task.when || pending.has(task.when.ref)) continue;
+      // 父运行里它就是被跳过的，且条件上游这次不重跑：结论不变，继续跳过。
+      if (task.skipped === true) {
+        pending.delete(id);
+        skippedByCondition.add(id);
+        pruned = true;
+        continue;
+      }
+      // 只有真的求过值才算「条件已判定成立」。分配不到执行者时任务也会
+      // FAILED，但 execute 根本没进，条件从未求值。
+      if (task.conditionEvaluated === true) {
+        conditionDecided.add(id);
+        continue;
+      }
+      if (unverifiedReported.has(id)) continue;
+      unverifiedReported.add(id);
+      problems.push({
+        kind: 'condition_unverified',
+        taskId: id,
+        detail: `任务「${id}」没有条件求值记录（上游「${task.when.ref}」不会重跑），请连同条件上游一起重跑`,
+      });
+    }
+  }
+
+  if (!pending.size && skippedByCondition.size) {
+    return {
+      ok: false,
+      tasks: [],
+      completed,
+      artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
+      skipped: [...skippedByCondition],
+      problems: [{
+        kind: 'nothing_to_resume',
+        detail: '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分',
+      }],
+    };
   }
 
   const completedById = new Map(completed.map((item) => [item.id, item]));
@@ -207,6 +292,17 @@ export function buildResumePlan(run, { demote = [] } = {}) {
         }
         : undefined,
       dependencies,
+      // 条件执行（A-404）：上游会重跑时保留条件；上游已完成、条件已在
+      // 计划阶段判定成立时清空——新图里没有那个上游任务，留着只会在
+      // 运行时被判成「引用不存在」而失败。
+      when: task.when && typeof task.when === 'object' && !conditionDecided.has(id)
+        ? {
+          ref: text(task.when.ref, 40),
+          op: text(task.when.op, 16),
+          value: text(task.when.value, 200),
+          negate: task.when.negate === true,
+        }
+        : null,
       // 复用的材料：不是依赖边，是「这些文件已经存在，直接读」。
       seeded,
       needsHuman: task.needsHuman === true,
@@ -219,6 +315,8 @@ export function buildResumePlan(run, { demote = [] } = {}) {
     tasks: planned,
     completed,
     artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
+    // 因条件不成立而跳过的任务：不执行，也不计入「复用」。
+    skipped: [...skippedByCondition],
     problems,
   };
 }
@@ -286,8 +384,12 @@ export async function verifyResumeArtifacts(plan, { cwd = '', exists = defaultEx
  *
  * @returns {Promise<{plan: object, demoted: string[], missing: Array}>}
  */
-export async function planResumeWithCheck(run, { cwd = '', exists } = {}) {
-  const first = buildResumePlan(run);
+export async function planResumeWithCheck(run, { cwd = '', exists, demote = [] } = {}) {
+  // 显式要求重跑的任务（重跑指定节点）先降级，再核对材料：
+  // 不先降级的话，buildResumePlan 会把它们当成可复用成果，
+  // 「重跑」变成「什么都没跑」。
+  const forced = Array.isArray(demote) ? demote.filter((id) => typeof id === 'string' && id) : [];
+  const first = buildResumePlan(run, { demote: forced });
   if (!first.ok) return { plan: first, demoted: [], missing: [] };
 
   const check = await verifyResumeArtifacts(first, { cwd, exists });
@@ -307,7 +409,9 @@ export async function planResumeWithCheck(run, { cwd = '', exists } = {}) {
   }
   const demoted = [...missingByTask.keys()].filter((id) => (missingByTask.get(id) || 0) >= (totalByTask.get(id) || 0));
 
-  const plan = demoted.length ? buildResumePlan(run, { demote: demoted }) : first;
+  const plan = demoted.length
+    ? buildResumePlan(run, { demote: [...new Set([...forced, ...demoted])] })
+    : first;
 
   // 缺了的那几个文件要从材料清单里摘掉：下游读到一条死路径不会报错，只会
   // 「什么也没读到」然后继续编——那比直接说「这个文件没了」更糟。
@@ -330,5 +434,41 @@ export function describeResume(plan) {
   const done = plan.completed.length;
   const todo = plan.tasks.length;
   const files = plan.artifacts.length;
-  return `复用 ${done} 个已完成任务${files ? `（${files} 个文件）` : ''}，继续执行 ${todo} 个未完成任务`;
+  const skipped = Array.isArray(plan.skipped) ? plan.skipped.length : 0;
+  return `复用 ${done} 个已完成任务${files ? `（${files} 个文件）` : ''}，继续执行 ${todo} 个未完成任务`
+    + (skipped ? `；${skipped} 个任务在条件不成立的一侧，本次不执行` : '');
+}
+
+/**
+ * 一个任务连同它的全部下游（A-404 第 13 条：重跑指定节点）。
+ *
+ * 重跑一个节点时，它的下游必须跟着重跑：下游的产出是基于旧结果做的，
+ * 只重跑中间那一个、让下游保持「已完成」，等于把过期结论留在流程里。
+ *
+ * 返回顺序不保证拓扑序，调用方只把它当作集合用。
+ */
+export function descendantsOf(tasks, ids) {
+  const list = Array.isArray(tasks) ? tasks.filter((task) => task && typeof task.id === 'string') : [];
+  const roots = (Array.isArray(ids) ? ids : [ids])
+    .map((id) => text(id, 40))
+    .filter(Boolean);
+  const wanted = new Set();
+  const queue = [...roots];
+  // 先收集「谁依赖了当前节点」的反向边，再 BFS。
+  const children = new Map();
+  for (const task of list) {
+    for (const dep of Array.isArray(task.dependencies) ? task.dependencies : []) {
+      if (!children.has(dep)) children.set(dep, []);
+      children.get(dep).push(task.id);
+    }
+  }
+  while (queue.length) {
+    const id = queue.shift();
+    if (wanted.has(id)) continue;
+    wanted.add(id);
+    for (const child of children.get(id) || []) {
+      if (!wanted.has(child)) queue.push(child);
+    }
+  }
+  return [...wanted];
 }

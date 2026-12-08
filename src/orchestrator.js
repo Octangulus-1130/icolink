@@ -13,7 +13,8 @@ import { runGraph } from './task-graph/executor.js';
 import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
-import { describeResume, planResumeWithCheck } from './task-graph/resume.js';
+import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
+import { evaluateCondition } from './task-graph/condition.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import {
@@ -333,6 +334,9 @@ function withSeededMaterial(task) {
     reviewer: task.reviewer || '',
     reviewPolicy: task.reviewPolicy,
     retryPolicy: task.retryPolicy,
+    // 条件执行（A-404）：这一步是白名单复制，漏了 when 就等于在续跑时
+    // 把条件分支整条取消——两条分支会一起跑。
+    when: task.when && typeof task.when === 'object' ? { ...task.when } : null,
   };
 }
 
@@ -821,6 +825,8 @@ export class Orchestrator {
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
     this.runSems = new Map();
+    // 正在重跑的父运行（A-404）：同一个运行同时只允许一次重跑。
+    this.rerunning = new Set();
     // 每次运行一个结构化知识空间（O-209）。内存对象，跑完不落盘：
     // 跨任务复用要用户明确同意，那是 v1.3 的共享工作空间。
     this.knowledge = new Map();
@@ -937,7 +943,9 @@ export class Orchestrator {
     // 任务被手工删了），到执行时才发现会让运行停在半路。
     let graph = null;
     if (input.graph && typeof input.graph === 'object' && Array.isArray(input.graph.tasks)) {
-      graph = normalizeGraph({ tasks: input.graph.tasks });
+      // 模板/外部传入的图是显式设计，不是模型规划：用硬上限 32，
+      // 而不是规划路径的默认 8。否则画布上放 9 个节点，保存能过、启动却 400。
+      graph = normalizeGraph({ tasks: input.graph.tasks }, { maxTasks: GRAPH_LIMITS.hardMaxTasks });
       const verdict = validateGraph(graph);
       if (!verdict.ok) {
         throw new HttpError(
@@ -1081,6 +1089,10 @@ export class Orchestrator {
       resume: input.resumePlan || null,
       // 模板带来的现成任务图（A-403）；与 resume 互斥，正常不会同时出现。
       graph,
+      // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
+      nodeMap: input.nodeMap && typeof input.nodeMap === 'object'
+        ? input.nodeMap
+        : (input.graph?.nodeMap && typeof input.graph.nodeMap === 'object' ? input.graph.nodeMap : null),
     })
       .catch((error) => {
         this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
@@ -1244,12 +1256,18 @@ export class Orchestrator {
    *
    * 计划不可行时抛 409 并把原因说清楚——硬跑只会得到一次更难解释的失败。
    */
-  async resumeRun(parentRunId, { harnessIds = [], note = '' } = {}) {
+  async resumeRun(parentRunId, {
+    harnessIds = [], note = '', demote = [], focusTaskId = '',
+  } = {}) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
     // 成果核对（C02）：历史记录说「已完成」不代表文件还在。先核对再排计划，
     // 否则下游会收到一条指向空气的材料路径。
-    const { plan, demoted, missing } = await planResumeWithCheck(parent, { cwd: parent.cwd });
+    // demote：重跑指定节点时，把该节点与它的下游强制降级（A-404 第 13 条）。
+    const { plan, demoted, missing } = await planResumeWithCheck(parent, {
+      cwd: parent.cwd,
+      demote,
+    });
     if (!plan.ok) throw new HttpError(409, describeResume(plan), 'resume_impossible');
 
     const asked = Array.isArray(harnessIds) && harnessIds.length ? harnessIds : parent.harnessIds;
@@ -1273,7 +1291,9 @@ export class Orchestrator {
       materialNotes.push(`有 ${missing.length} 个复用文件缺失（${listed}${missing.length > 8 ? ' 等' : ''}），已从材料清单里移除`);
     }
     const prompt = [
-      `续跑：${describeResume(plan)}。`,
+      focusTaskId
+        ? `重新执行节点「${focusTaskId}」及其下游：${describeResume(plan)}。`
+        : `续跑：${describeResume(plan)}。`,
       parent.prompt ? `原任务：${globalBrief(parent.prompt)}` : '',
       materialNotes.length ? `成果核对：${materialNotes.join('；')}` : '',
       human ? `补充说明（优先遵守）：\n${human}` : '',
@@ -1295,6 +1315,9 @@ export class Orchestrator {
       },
       parentRunId: parent.id,
       projectId: parent.projectId || '',
+      // 编辑器要按设计节点贴状态（验证/条件节点没有自己的任务）；
+      // 续跑图的 id 与父运行一致，沿用原映射即可。
+      nodeMap: parent.graph?.nodeMap || null,
       resumedFrom: {
         runId: parent.id,
         at: nowIso(),
@@ -1359,6 +1382,69 @@ export class Orchestrator {
       ...(run.permission?.mode === 'full'
         ? { fullAccess: true, acknowledgeFullAccess: true }
         : {}),
+    });
+  }
+
+  /**
+   * 重新执行指定节点（A-404 第 13 条）。
+   *
+   * 与「人工接管」的区别：接管是一次单任务重跑，不带任务图；这里是
+   * **在原流程里重跑一个节点和它的下游**——上游已完成成果继续复用，
+   * 下游因为依赖的结果变了，必须跟着重跑。
+   */
+  async rerunTask(runId, taskId, { note = '', harnessIds = [] } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    // RETRYING 也是活动状态。漏掉它时，一次正在换人重试的运行还能被
+    // 「重跑节点」，两个进程会同时写同一个工作目录。
+    if (!isTerminal(run.state)) {
+      throw new HttpError(409, '这次运行还在进行中，先停掉再重跑节点', 'run_active');
+    }
+    // 同一父运行同时只允许一次重跑：两个并发请求会在互不知情的情况下
+    // 各起一次运行，既重复计费又互相覆盖产出。
+    if (this.rerunning.has(runId)) {
+      throw new HttpError(409, '这个运行已经在重跑，等它开始后再试', 'rerun_in_progress');
+    }
+    // 规划阶段很快结束，锁只保护那一小段；真正长期占着工作区的是新起的
+    // 子运行。它还在跑时再点一次重跑，两个进程会同时写同一个目录。
+    const activeChild = this.store.list(500).find(
+      (item) => item?.parentRunId === runId && !isTerminal(item.state),
+    );
+    if (activeChild) {
+      throw new HttpError(
+        409,
+        `这个运行已经有一个重跑在进行中（${activeChild.id}）`,
+        'rerun_in_progress',
+      );
+    }
+    this.rerunning.add(runId);
+    try {
+      return await this.#rerunTaskUnlocked(run, taskId, { note, harnessIds });
+    } finally {
+      this.rerunning.delete(runId);
+    }
+  }
+
+  async #rerunTaskUnlocked(run, taskId, { note = '', harnessIds = [] } = {}) {
+    const tasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
+    const target = tasks.find((item) => item.id === taskId);
+    if (!target) throw new HttpError(404, '找不到这个任务', 'task_missing');
+    // 条件不成立的一侧在运行时被跳过了；重跑它等于绕过条件。
+    if (target.skipped === true) {
+      throw new HttpError(
+        409,
+        '这个节点在条件不成立的一侧，本次不会执行；要重跑请连同条件的上游任务一起',
+        'task_condition_skipped',
+      );
+    }
+    // 节点和它的全部下游一起降级：只重跑中间一个、让下游保持「已完成」，
+    // 等于把基于旧结果的结论留在流程里。
+    const targets = descendantsOf(tasks, [taskId]);
+    return this.resumeRun(run.id, {
+      harnessIds: Array.isArray(harnessIds) ? harnessIds : [],
+      note,
+      demote: targets,
+      focusTaskId: taskId,
     });
   }
 
@@ -1563,6 +1649,7 @@ export class Orchestrator {
   async #execute(runId, ctx) {
     const {
       harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
+      nodeMap = null,
     } = ctx;
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
@@ -1584,10 +1671,11 @@ export class Orchestrator {
             runId, harnesses, prompt, synthesize,
             this.store.get(runId)?.planFallback,
             graph,
+            nodeMap,
           );
         }
         else if (mode === 'resume') {
-          await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume);
+          await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume, nodeMap);
         }
         else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
       } finally {
@@ -1617,9 +1705,21 @@ export class Orchestrator {
       const graphOutcome = this.graphOutcomes.get(runId) || null;
       let final = STATES.COMPLETED;
       let outcome = OUTCOMES.OK;
+      // 所有节点都在条件不成立的一侧：没有 step，但这不是失败。
+      // 不单独判的话会落进下面的 `!states.length`，一次正确的服务端分支
+      // 会被记成「失败」。
+      const graphTasks = run.graph?.tasks || [];
+      const allSkipped = graphTasks.length > 0
+        && graphTasks.every((task) => task.skipped === true && task.status === 'COMPLETED');
+      if (!states.length && allSkipped && !run.note) {
+        this.store.updateRun(runId, { note: '所有节点都在条件不成立的一侧，本次没有执行任何任务' });
+      }
       if (run.cancelled) {
         final = STATES.CANCELLED;
         outcome = null;
+      } else if (!states.length && allSkipped) {
+        final = STATES.COMPLETED;
+        outcome = OUTCOMES.OK;
       } else if (!states.length || states.every(bad)) {
         // 全员都没跑成时，要再分一层：全部是超时，任务本身就是「超时」；
         // 只要混入了别的失败原因，就只能笼统地说「失败」。
@@ -2291,7 +2391,7 @@ export class Orchestrator {
    * 质量报告的第一条原因仍然进 note（用户一眼能看到），但完整报告留在
    * run.quality 里——只写第一条，等于把其余问题藏起来了。
    */
-  #persistGraph(runId, outcome) {
+  #persistGraph(runId, outcome, nodeMap = null) {
     const snapshot = outcome?.graph?.snapshot?.();
     if (!snapshot) return;
     const tasks = snapshot.tasks.map((task) => ({
@@ -2300,7 +2400,14 @@ export class Orchestrator {
     }));
     const quality = outcome?.quality || null;
     this.store.updateRun(runId, {
-      graph: { ...snapshot, tasks, ok: Boolean(outcome?.ok) },
+      graph: {
+        ...snapshot,
+        tasks,
+        // 设计节点 → 运行时任务（A-404）：验证节点没有自己的任务，
+        // 不带上它，界面就没法把复核结果贴回验证节点。
+        ...(nodeMap && typeof nodeMap === 'object' ? { nodeMap } : {}),
+        ok: Boolean(outcome?.ok),
+      },
       quality,
     });
     this.graphOutcomes.set(runId, {
@@ -2420,7 +2527,7 @@ export class Orchestrator {
     }));
   }
 
-  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null) {
+  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null) {
     const [lead, ...workers] = harnesses;
     // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
     // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
@@ -2442,7 +2549,7 @@ export class Orchestrator {
       // 续跑（P-302）：任务图来自历史记录，不再请主管重新拆解。
       // 重新拆解会把「已经做完的部分」重新规划一遍，复用的意义就没了。
       try {
-        const graph = normalizeGraph({ tasks: preset.tasks });
+        const graph = normalizeGraph({ tasks: preset.tasks }, { maxTasks: GRAPH_LIMITS.hardMaxTasks });
         // normalizeGraph 会把非法 id 静默改成 task-N、也不拦重复 id 与悬空依赖。
         // 规划路径有 parseGraphPlan 兜着，续跑没有，所以这里必须补一次校验。
         const verdict = validateGraph(graph);
@@ -2525,6 +2632,9 @@ export class Orchestrator {
     // 走到这里 parsed.graph 已通过校验：无环、依赖存在、执行者都在名单里。
     const collected = [];
     let revisionCount = 0;
+    // 条件分支（A-404）：本轮被跳过的任务。下游据此级联跳过——
+    // 不记下来的话，一条不成立的分支只会在第一个节点停住，后面照跑。
+    const skippedTasks = new Set();
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -2547,6 +2657,10 @@ export class Orchestrator {
       review: async (task, {
         executorId, revision, previousReview, output, artifacts,
       }) => {
+        // 条件跳过（A-404）：任务根本没执行，占位输出不是「待复核的成果」。
+        // 不挡住的话，验证节点会对「【已跳过】…」启动一次完整复核，复核不过
+        // 还会把这条本来合法的跳过改成失败，连带下游全部阻塞。
+        if (task.skipped === true) return null;
         if (!task.reviewer) return null;
         const reviewerId = pickReviewer(task, roster, executorId);
         // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
@@ -2572,6 +2686,20 @@ export class Orchestrator {
       execute: async (task, ctx) => {
         const run = this.store.get(runId);
         if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
+
+        // 条件分支在**启动任何进程之前**求值。跳过要记进 skip 集合，
+        // 让这条分支的下游一起跳过；求值不了（引用丢了）按失败处理，
+        // 不能当成「不成立」安静地少跑一条路。
+        const conditionGuard = evaluateCondition(task, (id) => ctx.graph.get(id), skippedTasks);
+        // 有 when 且真的判出了结论：落一个标记，续跑才敢复用这个判断。
+        if (task.when && conditionGuard.action !== 'fail') task.conditionEvaluated = true;
+        if (conditionGuard.action === 'skip') {
+          skippedTasks.add(task.id);
+          task.skipped = true;
+          return { ok: true, output: `【已跳过】${conditionGuard.reason}`, artifacts: [] };
+        }
+        if (conditionGuard.action === 'fail') return { ok: false, error: conditionGuard.reason };
+
         // 在**全部参与者**里找，而不是只在 workers 里：续跑可能只有一个人，
         // 那时 workers 为空，按 workers 找会得到「找不到执行者」。
         // 正常主管模式的规划已经保证任务只派给 workers，这一改不会放宽校验。
@@ -2680,14 +2808,16 @@ export class Orchestrator {
     // 顺序很要紧：一个任务都没跑成时（多半是每个任务都卡在同一个原因上，
     // 比如没有满足要求的执行者），任务图里恰好存着「为什么没跑」——把它放在
     // 早退之后，最需要排查的那次运行反而什么都留不下。
-    this.#persistGraph(runId, outcome);
+    this.#persistGraph(runId, outcome, nodeMap);
 
     if (!outcome.ok && outcome.progress.completed === 0 && collected.length === 0) {
       // 一个都没跑成：汇总没有素材，硬调一次只会产出「未能完成」的空话。
       return;
     }
 
-    if (synthesize) {
+    // 一个任务都没真正执行（例如全部在条件不成立的一侧）时不汇总：
+    // 没有素材，硬调一次只会产出一段「未能完成」的空话，还多花一次调用。
+    if (synthesize && collected.length) {
       // 复核没过、等人工确认的任务，产出不能进最终答案：它已经被独立复核
       // 明确判为「还需要改」，混进汇总等于把问题原样交回给用户。
       const pendingIds = new Set((outcome.graph?.snapshot?.().tasks || [])

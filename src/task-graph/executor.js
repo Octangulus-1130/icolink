@@ -79,6 +79,8 @@ export async function runGraph(normalized, {
     blocked: 0,
     retried: 0,
     cancelled: 0,
+    /** 条件不成立而跳过的任务（A-404）。与 completed 分开。 */
+    skipped: 0,
     /** 按审查意见改了几版（O-207 第 7 条）。 */
     revised: 0,
     /** 改到上限仍不过、需要人看一眼的任务数（O-207 第 9 条）。 */
@@ -166,6 +168,21 @@ export async function runGraph(normalized, {
 
         if (result?.ok) {
           absorb(result.artifacts);
+
+          // 条件跳过（A-404）：任务没有执行，占位输出不是「待复核的成果」。
+          // 交给复核只会让验证节点跑一次空审，复核不过还会把这条合法的
+          // 跳过改成失败。直接完成，由进度里的 skipped 单独计数。
+          if (task.skipped === true || result?.skipped === true) {
+            // 以 result.skipped 通知时也要落到 task 上：进度、快照与续跑
+            // 都看 task.skipped，只看本地变量会让「跳过」被记成「完成」。
+            task.skipped = true;
+            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
+            stats.skipped += 1;
+            emit({
+              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, skipped: true,
+            });
+            return;
+          }
 
           // 没配复核就是不复核，完成即完成。
           if (!review) {
@@ -369,7 +386,13 @@ export async function runGraph(normalized, {
   }
 
   const progress = graph.progress();
-  const ok = graph.size > 0 && progress.completed === graph.size;
+  // 条件跳过的任务不算「完成」，但也不该让整张图变失败：
+  // 「该做的都做了，另一支不需要做」是一次成功。
+  const ok = graph.size > 0
+    && progress.failed === 0
+    && progress.blocked === 0
+    && progress.cancelled === 0
+    && progress.completed + progress.skipped === graph.size;
 
   // O-208：收尾时跑一次规则校验。结论只由规则决定，模型评审若能拿到就作为
   // 附加信息带出去。`quality: false` 时不跑——单测里大量假 execute 产出的

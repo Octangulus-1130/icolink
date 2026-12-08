@@ -576,3 +576,28 @@ test('O-212 快照保留来源追踪，而不是只留在内存里', () => {
   assert.equal(info.tracked, true);
   assert.equal(info.artifacts[0].path, 'a.md');
 });
+
+test('A-404 调度：条件跳过的任务不进入复核，也不计入完成数', async () => {
+  const graph = normalizeGraph({
+    tasks: [
+      { id: 'a', description: '做点事', reviewer: 'r1', reviewPolicy: { maxRevisions: 1 } },
+    ],
+  });
+  let reviewed = 0;
+  const result = await runGraph(graph, {
+    execute: async (task) => {
+      // 编排层的 execute 在条件不成立时就是这样标记并返回的。
+      task.skipped = true;
+      return { ok: true, output: '【已跳过】条件不成立' };
+    },
+    review: async () => {
+      reviewed += 1;
+      return { status: 'REQUEST_CHANGES' };
+    },
+  });
+  assert.equal(reviewed, 0, '跳过的任务不能再跑一次复核');
+  assert.equal(result.ok, true);
+  assert.equal(result.progress.skipped, 1);
+  assert.equal(result.progress.completed, 0, '跳过不算完成');
+  assert.equal(result.graph.get('a').skipped, true);
+});

@@ -27,7 +27,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { renderTemplate } from './workflows/schema.js';
+import { renderTemplate, validateTemplate } from './workflows/schema.js';
 import { publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
@@ -51,6 +51,9 @@ export const STATIC_FILES = new Map([
   // 但这里漏登记：浏览器拿到 404 后整个 app.js 都不会执行，界面永远停在
   // 「正在连接本地服务」。白名单式静态路由的代价，就是每加一个模块都得记两处。
   ['/progress.js', ['progress.js', 'text/javascript; charset=utf-8']],
+  // A-404：编辑器拆成「纯模型 + DOM」两个模块，同样要登记。
+  ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
+  ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
@@ -810,6 +813,18 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
       if (action === '/run' && method === 'POST') {
         const body = await readJsonBody(req);
+        // 手工改过 workflows.json 的模板不走保存时的校验；启动前再校验一次，
+        // 避免一个已经失效的条件/引用被静默当成普通任务跑起来。
+        // 请求里带了 harnesses 时，模板里的旧默认值已经不影响这次运行，
+        // 不再因为它被删而拒绝。
+        const overrideHarnesses = Array.isArray(body?.harnesses) && body.harnesses.length > 0;
+        const verdict = validateTemplate(template, {
+          harnessIds: knownHarnessIds(),
+          checkDefaults: !overrideHarnesses,
+        });
+        if (!verdict.ok) {
+          throw new HttpError(400, `模板不能运行：${verdict.problems.join('；')}`, 'workflow_invalid');
+        }
         const params = body?.params && typeof body.params === 'object' ? body.params : {};
         const rendered = renderTemplate(template, params);
         if (!rendered.ok) {
@@ -826,6 +841,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           throw new HttpError(400, '这个模板没有默认 Harness，启动时请指定', 'workflow_harness_required');
         }
         // 项目与工作目录的校验与 /api/run 同一套：模板不能成为绕过项目范围的入口。
+        if (body?.projectId !== undefined && body?.projectId !== null && typeof body.projectId !== 'string') {
+          throw new HttpError(400, '项目 ID 必须是字符串', 'project_id_invalid');
+        }
         const projectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
         let project = null;
         if (projectId) {
@@ -1284,6 +1302,23 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const run = await core.orchestrator.retryTask(retryMatch[1], retryMatch[2], {
         note: typeof body?.note === 'string' ? body.note : '',
         harnessId: typeof body?.harnessId === 'string' ? body.harnessId : '',
+      });
+      sendJson(res, 201, { run: publicRun(run) });
+      return;
+    }
+
+    // 重跑指定节点（A-404 第 13 条）：节点与它的下游一起重跑，上游成果复用。
+    // 放在 runMatch 之前，理由同 retry：路径多一段。
+    const rerunMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/.exec(pathname);
+    if (rerunMatch && method === 'POST') {
+      const body = await readJsonBody(req);
+      const original = core.store.get(rerunMatch[1]);
+      if (original) assertProjectScope(core, original.projectId, original.cwd);
+      const run = await core.orchestrator.rerunTask(rerunMatch[1], rerunMatch[2], {
+        note: typeof body?.note === 'string' ? body.note : '',
+        harnessIds: Array.isArray(body?.harnessIds)
+          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+          : [],
       });
       sendJson(res, 201, { run: publicRun(run) });
       return;
