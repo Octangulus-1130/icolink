@@ -22,6 +22,7 @@ const EN = {
   '本地服务已断开': 'Local service disconnected',
   '设置': 'Settings',
   '关闭设置': 'Close settings',
+  '这个 Harness 优先使用它自己的凭据库。这里的密钥会作为环境变量传入，但如果改了不生效，请改它的凭据库。': 'This harness prefers its own credential store. The key here is passed as an environment variable; if a change has no effect, update that store instead.',
   '产出': 'Outputs',
   '续跑': 'Resume',
   '分支': 'Branch',

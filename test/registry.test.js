@@ -178,14 +178,15 @@ test('dsh 凭据：两条引用指向不同密钥时判为冲突', (t) => {
   assert.match(credentialConflictDetail(harness, {}), /指向不同的密钥/);
 });
 
-test('dsh 凭据：引用一致但与设置里的密钥不同，也判冲突', (t) => {
+test('dsh 凭据：设置里的密钥与库不同不算冲突（两条独立通道）', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-file', 'WESTLAKE_API_KEY: sk-file']);
 
   const harness = dshHarness(file);
-  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-other' }), 'conflict');
-  assert.match(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-other' }), /不会读这里的密钥/);
+  // 用官方 key 配设置、库里留学校 key 是合法组合；把它判成冲突等于逼用户换 key。
+  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-official' }), 'ready');
+  assert.equal(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-official' }), '');
 });
 
 test('dsh 凭据：引用一致且与设置一致时就绪；读不到文件时回落到原判断', (t) => {

@@ -2958,6 +2958,11 @@ function renderHarnessAuth(harness) {
 
   if (mode === 'env') {
     const frag = document.createDocumentFragment();
+    // 凭据库由别的应用管着时，把边界说清楚：这里的密钥仍会注入环境，
+    // 但实测这个版本会先用库里那份。不要让用户以为「保存了就等于生效」。
+    if (harness.authUsesStore) {
+      frag.append(elem('p', 'field-note', t('这个 Harness 优先使用它自己的凭据库。这里的密钥会作为环境变量传入，但如果改了不生效，请改它的凭据库。')));
+    }
     const keys = harness.needsKey || [];
     if (!keys.length) frag.append(elem('p', 'field-note', t('这个 Harness 没有声明需要的密钥名。')));
     for (const key of keys) {

@@ -830,8 +830,10 @@ export function authStatusFor(harness, secrets) {
         auth.credentialRefs.keys || auth.envKeys || [],
       );
       const values = [...new Set(Object.values(refs || {}).map((v) => String(v || '').trim()).filter(Boolean))];
+      // 只比「库里的多条引用是否互相打架」。**不**拿它和设置里的密钥比：
+      // 两者是两条独立通道（设置注入环境变量、库给桌面端），用官方 key 配设置、
+      // 库里留学校 key 是合法组合，不该报冲突。
       if (values.length > 1) return 'conflict';
-      if (provided && values.length === 1 && provided !== values[0]) return 'conflict';
       if (values.length === 1) return 'ready';
     }
     return provided ? 'ready' : 'missing';
@@ -859,11 +861,7 @@ export function credentialConflictDetail(harness, secrets) {
   const distinct = [...new Set(Object.values(values).map((v) => String(v || '').trim()).filter(Boolean))];
   const keys = Object.keys(values).filter((key) => values[key]);
   if (distinct.length > 1) {
-    return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；dsh 以自己的凭据库为准`;
-  }
-  const provided = String(secrets?.[harness.auth.envKeys?.[0]] || '').trim();
-  if (provided && distinct.length === 1 && provided !== distinct[0]) {
-    return '设置里填的密钥与 dsh 凭据库不一致；dsh 不会读这里的密钥，请改它的凭据库';
+    return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值`;
   }
   return '';
 }
@@ -928,6 +926,9 @@ function finishInspect(plan, resolved, probe, context) {
     probeOk: detected && probe.ok,
     authStatus: detected ? authStatusFor(prepared, context.secrets) : 'none',
     authDetail: detected ? credentialConflictDetail(prepared, context.secrets) : '',
+    // 这个 Harness 的密钥以它自己的凭据库为准。设置里的密钥仍会注入环境，
+    // 但实测这个版本会用库里那份——界面据此把话说清楚，而不是假装已生效。
+    authUsesStore: Boolean(prepared.auth?.credentialRefs),
   };
 }
 
