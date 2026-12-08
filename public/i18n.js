@@ -308,6 +308,13 @@ const EN = {
     '{names} are high-privilege variables: passing them lets the harness use your SSH keys as you. Save only if this CLI genuinely needs them.',
   '保存设置': 'Save settings',
 
+  /* ── 网络行为（P-312） ──────────────────────────────── */
+  '网络行为': 'Network behavior',
+  'icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。':
+    'icolink only talks to the UI over loopback. The requests it does send are listed below, each with its destination and trigger; a test keeps this list in step with the actual call sites.',
+  '推理请求由各 Agent CLI 自己发出，icolink 既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。':
+    'Inference requests are made by each agent CLI itself. icolink neither proxies nor records them (except through an enabled protocol relay, which passes through this machine).',
+
   /* ── 关于与更新 ─────────────────────────────────────── */
   '关于': 'About',
   '未知版本': 'Unknown version',

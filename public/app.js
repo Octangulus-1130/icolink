@@ -246,6 +246,7 @@ const ui = {
   checkUpdate: document.getElementById('check-update'),
   applyUpdate: document.getElementById('apply-update'),
   updateNote: document.getElementById('update-note'),
+  networkList: document.getElementById('network-list'),
   boardDialog: document.getElementById('board-dialog'),
   boardSub: document.getElementById('board-sub'),
   boardBody: document.getElementById('board-body'),
@@ -699,6 +700,8 @@ async function refreshState() {
     : state.highPrivilegeEnv;
   state.secrets = data.secrets || state.secrets;
   state.bridge = data.bridge || state.bridge;
+  // 网络行为台账（P-312）：服务端给什么就渲染什么，前端不另抄一份。
+  state.network = data.network || state.network;
   state.app = data.app || state.app;
   pruneSelection();
   return data;
@@ -3159,6 +3162,53 @@ function setAddNote(text, isError) {
   ui.addNote.classList.toggle('is-error', Boolean(isError));
 }
 
+/* ── 网络行为（P-312） ───────────────────────────────────── */
+
+/**
+ * kind 的界面文案。
+ *
+ * 台账里只放机器可读的分类，翻译留在界面这一层：分类是数据，措辞是界面。
+ */
+const NETWORK_KIND_TEXT = {
+  local: { zh: '本机', en: 'Local' },
+  remote: { zh: '外发', en: 'Outbound' },
+  external: { zh: '由 CLI 发出', en: 'By the CLI' },
+};
+
+/**
+ * 渲染网络行为台账。
+ *
+ * 唯一来源是 /api/state 的 `network.behavior`（表本身在 src/network.js）。
+ * 前端刻意不抄一份文案：文档、界面、测试读同一份数据，才不会再出现
+ * 「README 说它不联网、代码里在联网」这种自相矛盾。
+ */
+function renderNetworkBehavior() {
+  if (!ui.networkList) return;
+  const entries = Array.isArray(state.network?.behavior) ? state.network.behavior : [];
+  const locale = state.settings?.locale === 'en' ? 'en' : 'zh';
+  ui.networkList.replaceChildren();
+  for (const entry of entries) {
+    const item = document.createElement('li');
+    item.className = `network-item is-${entry.kind}`;
+
+    const head = document.createElement('div');
+    head.className = 'network-head';
+    const kind = document.createElement('span');
+    kind.className = `network-kind is-${entry.kind}`;
+    kind.textContent = NETWORK_KIND_TEXT[entry.kind]?.[locale] || entry.kind;
+    const target = document.createElement('code');
+    target.textContent = entry.target || '';
+    head.append(kind, target);
+
+    const note = document.createElement('p');
+    note.className = 'field-note';
+    note.textContent = entry.note?.[locale] || entry.note?.zh || '';
+
+    item.append(head, note);
+    ui.networkList.append(item);
+  }
+}
+
 function openSettings() {
   const settings = state.settings || {};
   const version = state.app?.version || '';
@@ -3209,6 +3259,7 @@ function openSettings() {
   ui.checkUpdate.disabled = state.app?.updateEnabled === false;
   ui.updateNote.textContent = '';
   ui.updateNote.classList.remove('is-error', 'is-ok');
+  renderNetworkBehavior();
   if (typeof ui.settingsDialog.showModal === 'function') ui.settingsDialog.showModal();
   else ui.settingsDialog.setAttribute('open', '');
   ui.setLocale.focus();

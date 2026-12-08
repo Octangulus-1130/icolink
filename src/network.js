@@ -1,0 +1,128 @@
+/**
+ * 这台应用真的会发出去的网络请求。
+ *
+ * 为什么把它做成一张表，而不是只写进 README：P-312 的验收标准是「文档与真实
+ * 行为一致」，而「一致」只能靠一个地方说话。现在 README、设置页、以及
+ * `test/network.test.js` 里的自检都读这一份——代码里新加一个 `fetch(` 却没在
+ * 这里登记，测试会红。
+ *
+ * 用三种 kind 区分，因为它们的责任完全不同：
+ * - `local`：只在本机回环上，出不了这台机器。它不是「隐私问题」。
+ * - `remote`：会离开这台机器，请求**由 icolink 自己发出**。这些必须能一条条说清
+ *   什么时候发、发到哪、带什么。
+ * - `external`：由子进程里的 Agent CLI 发出。icolink 既不知道也不控制——
+ *   把它算进自己这边，等于替别人担保。
+ *
+ * `module` 记的是「**谁发的**」，不是「谁接的」：回环请求是界面发出的（服务端
+ * 只负责监听），所以 `local-api` 挂的是 `app.js` 而不是 `server.js`。这一点很
+ * 容易写反，写反之后 `test/network.test.js` 的反向检查会立刻发现——它要求
+ * 登记的每个模块真的含有一个发请求的调用点。
+ *
+ * 这一条是当初写错的：README 开头曾写着「icolink 自己不发任何网络请求」。
+ * 检查更新、模型清单、转译层的上游请求都由 icolink 发出，那句话是假的。
+ */
+
+/** kind 的取值集合。测试与界面都按这个集合校验，避免再冒出第四种含糊分类。 */
+export const NETWORK_KINDS = ['local', 'remote', 'external'];
+
+/**
+ * 触发时机。界面要把它翻译成人话，所以这里是固定枚举而不是自由文本。
+ */
+export const NETWORK_TRIGGERS = [
+  'always',              // 应用一启动就在
+  'relay-enabled',       // 该 Harness 开了协议转译
+  'model-picker',        // 打开模型选择器
+  'check-update-button', // 点「检查更新」
+  'apply-update-button', // 点「更新到 x.y.z」
+  'any-task',            // 跑任意任务时（由 CLI 发出）
+];
+
+/**
+ * @typedef {object} NetworkEntry
+ * @property {string} id      稳定标识，界面与文档都引用它
+ * @property {'local'|'remote'|'external'} kind
+ * @property {string|null} module 发请求的模块；`external` 为 null（不归我们发）
+ * @property {string} target  目标地址（可以是占位描述）
+ * @property {string} trigger 见 NETWORK_TRIGGERS
+ * @property {{zh: string, en: string}} note 一句话说明，两种语言都写
+ */
+
+/** @type {NetworkEntry[]} */
+export const NETWORK_BEHAVIOR = [
+  {
+    id: 'local-api',
+    kind: 'local',
+    module: 'app.js',
+    target: '127.0.0.1:随机端口',
+    trigger: 'always',
+    note: {
+      zh: '界面与本地服务的全部通信：状态、历史、上传、流式输出。只监听回环地址，并校验 Host 与 Origin。',
+      en: 'All traffic between the UI and the local service: state, history, uploads, streaming output. Bound to loopback only, with Host and Origin checks.',
+    },
+  },
+  {
+    id: 'relay-upstream',
+    kind: 'remote',
+    module: 'bridge.js',
+    target: '该 Harness 的接口地址',
+    trigger: 'relay-enabled',
+    note: {
+      zh: '开了「协议转译」的 Harness：CLI 请求先落到本机转换层，再由 icolink 转发到你填的接口地址。不开转译就没有这条。',
+      en: 'Only for harnesses with protocol relay enabled: the CLI talks to a loopback relay, and icolink forwards to the endpoint you configured.',
+    },
+  },
+  {
+    id: 'model-list',
+    kind: 'remote',
+    module: 'models.js',
+    target: '该 Harness 的接口地址 + /models',
+    trigger: 'model-picker',
+    note: {
+      zh: '打开模型选择器时向网关要一次清单，会带上该 Harness 的密钥；同一 Harness 的结果缓存 10 分钟。',
+      en: 'When you open the model picker, icolink asks the gateway for its model list, carrying that harness’s key. Results are cached for 10 minutes.',
+    },
+  },
+  {
+    id: 'update-check',
+    kind: 'remote',
+    module: 'update.js',
+    target: 'api.github.com',
+    trigger: 'check-update-button',
+    note: {
+      zh: '点「检查更新」才发：取 GitHub Releases 的最新几条。不带任何本机信息，30 秒内重复点走缓存。',
+      en: 'Sent only when you press “Check for updates”: reads recent GitHub Releases. No local data is attached; repeated presses within 30s use a cache.',
+    },
+  },
+  {
+    id: 'update-download',
+    kind: 'remote',
+    module: 'update.js',
+    target: 'codeload.github.com',
+    trigger: 'apply-update-button',
+    note: {
+      zh: '点了「更新到 x.y.z」之后才下载 zipball，校验域名与体积后覆盖安装目录。',
+      en: 'Only after you press “Update to x.y.z”: downloads the zipball, checks domain and size, then replaces the install directory.',
+    },
+  },
+  {
+    id: 'harness-cli',
+    kind: 'external',
+    module: null,
+    target: '各 Agent CLI 自己的目标',
+    trigger: 'any-task',
+    note: {
+      zh: '推理请求由 CLI 自己发出。icolink 不代理它的流量（转译开启时除外）、不记录它访问了哪里，也无法替你保证它的行为。',
+      en: 'Inference requests are made by the CLI itself. icolink does not proxy its traffic (except through an enabled relay), does not record where it goes, and cannot vouch for it.',
+    },
+  },
+];
+
+/** 按 id 取一条。找不到返回 null，调用方不必自己写 find。 */
+export function networkEntry(id) {
+  return NETWORK_BEHAVIOR.find((entry) => entry.id === id) || null;
+}
+
+/** 会离开这台机器、且由我们自己发出的条目。文档与界面都只需要这一类「要交代的」。 */
+export function remoteEntries() {
+  return NETWORK_BEHAVIOR.filter((entry) => entry.kind === 'remote');
+}

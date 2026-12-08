@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { MODES, clearDetectCache, loginSpec } from './registry.js';
 import { listModels } from './models.js';
+import { NETWORK_BEHAVIOR } from './network.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -591,6 +592,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 转译层是不是真的在听。它起不来时界面要能看出来，
         // 否则用户只会看到「开关开着，CLI 还是走原来的地址」。
         bridge: { running: Boolean(core.bridge?.running) },
+        // 网络行为台账（P-312）：设置页直接渲染这一份，不再由前端另抄一遍。
+        // 台账在 src/network.js，test/network.test.js 会核对它和真实 fetch 调用点
+        // 是否对得上——这条接口是把「文档」和「界面」绑在同一份数据上的那根线。
+        network: { behavior: NETWORK_BEHAVIOR },
         // 版本号的唯一来源是 package.json；界面在设置页展示它，
         // 更新检查也用它当基线。packaged 决定「应用更新」走哪条路径。
         app: {

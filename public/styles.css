@@ -1466,6 +1466,33 @@ body {
 .update-note.is-ok { color: var(--content-2); }
 .update-note.is-error { color: var(--err); }
 
+/* 网络行为台账：每条一行「分类 + 目标」，下面一行说明。 */
+.network-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.network-item { display: grid; gap: 4px; margin: 0; }
+.network-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.network-head code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--content-2);
+  font: 11px/1.4 var(--font-mono);
+  user-select: text;
+}
+.network-kind {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--track);
+  color: var(--content-3);
+  font: 11px/1.4 var(--font-ui);
+}
+/* 本机那一类不是隐私问题，用中性色；真正会离开这台机器的两条才需要被看见。 */
+.network-kind.is-local { color: var(--content-3); }
+.network-kind.is-remote { color: var(--warn); font-weight: 600; }
+.network-kind.is-external { color: var(--content-2); }
+.network-item .field-note { margin: 0; }
+
 .sheet-body {
   flex: 1;
   min-height: 0;

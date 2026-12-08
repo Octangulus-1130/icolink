@@ -1,0 +1,139 @@
+/* 网络行为的一致性测试（P-312）。
+ *
+ * 这一层要守的不是「某个请求能通」，而是**说法与行为不脱节**：
+ * README 开头曾经写着「icolink 自己不发任何网络请求」，而实际上检查更新、
+ * 模型清单、转译层的上游请求都由它自己发出。一句漂亮的假话比不写更糟——
+ * 用户是据此判断要不要用它的。
+ *
+ * 所以这里做四件事：
+ * 1. 表本身合法（kind / trigger 都来自固定枚举，说明两种语言都写了）。
+ * 2. 代码里每个 `fetch(` 都在表里登记；表里登记的模块也必须真的在发请求。
+ * 3. README 的「网络行为」章节要把每条外发请求说清楚，且不能再出现绝对化否认。
+ * 4. 设置页确实把这份表渲染出来了，而不是只有文档里写着。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+import {
+  NETWORK_BEHAVIOR,
+  NETWORK_KINDS,
+  NETWORK_TRIGGERS,
+  networkEntry,
+  remoteEntries,
+} from '../src/network.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const read = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
+
+/** 真的会发请求的调用点。`fetchImpl` 是更新模块为了可测而包的一层，同样算外发。 */
+const EGRESS = /\bfetch(?:Impl)?\s*\(/;
+
+/** 发了请求的源文件清单（文件名，不含目录）。注释里的示例不算。 */
+function egressModules() {
+  const out = new Set();
+  for (const dir of ['src', 'public']) {
+    const full = path.join(ROOT, dir);
+    for (const name of readdirSync(full)) {
+      if (!name.endsWith('.js')) continue;
+      const text = readFileSync(path.join(full, name), 'utf8');
+      const hit = text.split(/\r?\n/).some((line) => {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return false;
+        return EGRESS.test(line);
+      });
+      if (hit) out.add(name);
+    }
+  }
+  return out;
+}
+
+test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里、两种语言都写了说明', () => {
+  const ids = new Set();
+  for (const entry of NETWORK_BEHAVIOR) {
+    assert.ok(entry.id, '每条都要有 id');
+    assert.equal(ids.has(entry.id), false, `id 重复：${entry.id}`);
+    ids.add(entry.id);
+
+    assert.ok(NETWORK_KINDS.includes(entry.kind), `${entry.id} 的 kind 不在枚举里：${entry.kind}`);
+    assert.ok(NETWORK_TRIGGERS.includes(entry.trigger), `${entry.id} 的 trigger 不在枚举里：${entry.trigger}`);
+    assert.ok(entry.note?.zh?.length > 10, `${entry.id} 缺中文说明`);
+    assert.ok(entry.note?.en?.length > 10, `${entry.id} 缺英文说明`);
+
+    // external 指的是「别人替我们发」：它必须没有 module，否则就是在替 CLI 担保。
+    if (entry.kind === 'external') {
+      assert.equal(entry.module, null, `${entry.id} 由 CLI 发出，不该挂在我们自己的模块上`);
+    } else {
+      assert.ok(entry.module, `${entry.id} 是我们自己发的，必须写明是哪个模块`);
+    }
+  }
+  assert.ok(remoteEntries().length >= 3, '外发请求至少要交代三条：转译上游、模型清单、更新');
+});
+
+test('P-312 代码里的每个 fetch 调用点都在表里登记，表里也没有幽灵条目', () => {
+  const declared = new Set(
+    NETWORK_BEHAVIOR.filter((entry) => entry.module).map((entry) => entry.module),
+  );
+  const actual = egressModules();
+
+  for (const file of actual) {
+    assert.ok(
+      declared.has(file),
+      `${file} 在发网络请求，但 src/network.js 里没有登记。请补一条 NetworkEntry，否则文档会说谎。`,
+    );
+  }
+  for (const file of declared) {
+    assert.ok(
+      actual.has(file),
+      `src/network.js 登记了 ${file}，但它已经不发请求了。删掉这条，别让文档留在过去。`,
+    );
+  }
+});
+
+test('P-312 README 的「网络行为」章节把每条外发请求说清楚', () => {
+  const text = read('README.md');
+  const start = text.indexOf('## 网络行为');
+  assert.ok(start >= 0, 'README 必须有一节专门讲网络行为');
+  const section = text.slice(start, text.indexOf('\n## ', start + 1) === -1
+    ? undefined
+    : text.indexOf('\n## ', start + 1));
+
+  // 每条外发请求的目标都要在正文里出现，光写「会联网」不算说明。
+  for (const entry of remoteEntries()) {
+    assert.ok(
+      section.includes(entry.target.split(' ')[0]),
+      `README 的网络行为一节没提 ${entry.id} 的目标（${entry.target}）`,
+    );
+  }
+  // CLI 的网络活动不归我们控制——这句必须在。
+  assert.match(section, /CLI/, '要点明推理请求由 CLI 自己发出');
+});
+
+test('P-312 README 不再说「icolink 不发任何网络请求」', () => {
+  const text = read('README.md');
+  for (const claim of ['不发任何网络请求', '不发送任何网络请求', '完全离线', '绝不联网']) {
+    assert.equal(text.includes(claim), false, `README 里仍有绝对化说法：${claim}`);
+  }
+});
+
+test('P-312 设置页真的渲染了这份表，而不是只写在文档里', () => {
+  const html = read('public/index.html');
+  const app = read('public/app.js');
+  assert.ok(html.includes('id="network-list"'), '设置页要有网络行为的容器');
+  assert.ok(app.includes('networkList'), '界面要把它渲染出来');
+  // 渲染必须读服务端给的这份表，而不是前端另抄一份字符串。
+  assert.ok(app.includes('network?.behavior') || app.includes('network.behavior'),
+    '界面应当消费 /api/state 里的 network.behavior');
+  assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'),
+    '/api/state 要把这份表发给界面');
+});
+
+test('P-312 台账里那条「CLI 不受控」必须能被单独取到', () => {
+  const entry = networkEntry('harness-cli');
+  assert.ok(entry, '找不到 harness-cli 条目');
+  assert.equal(entry.kind, 'external');
+  assert.equal(networkEntry('不存在的 id'), null);
+});
