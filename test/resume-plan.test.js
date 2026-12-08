@@ -8,8 +8,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 
-import { buildResumePlan, describeResume } from '../src/task-graph/resume.js';
+import {
+  buildResumePlan,
+  describeResume,
+  planResumeWithCheck,
+  verifyResumeArtifacts,
+} from '../src/task-graph/resume.js';
 
 function runWith(tasks, steps = []) {
   return { id: 'run_parent0001', graph: { tasks }, steps };
@@ -104,4 +110,75 @@ test('P-302 任务图被截断时拒绝，而不是假装「全部完成」', ()
   assert.equal(plan.ok, false);
   assert.equal(plan.problems[0].kind, 'graph_truncated');
   assert.match(plan.problems[0].detail, /另外 3 个/);
+});
+
+/* ── C02 / P-302：续跑之前先核对成果还在不在 ─────────────
+ *
+ * 只按历史记录判断「t1 已完成」是不够的：用户可能在两次运行之间删掉了
+ * 产出文件。这时续跑会把一条已经不存在的路径当成材料交给下游任务，
+ * 下游读不到东西又不会报错，最后得到一份「基于不存在材料」的结论。
+ */
+
+test('C02/P-302 核对成果：文件不存在要指名道姓，不能被当成可用材料', async () => {
+  const plan = buildResumePlan(runWith([
+    { id: 't1', status: 'COMPLETED', artifacts: ['out/a.md', 'out/b.md'] },
+    { id: 't2', status: 'FAILED', dependencies: ['t1'] },
+  ]));
+  assert.equal(plan.ok, true);
+
+  // 注入存在性判断：只有 a.md 还在。
+  const check = await verifyResumeArtifacts(plan, {
+    cwd: '/work',
+    exists: async (full) => full === path.resolve('/work', 'out/a.md'),
+  });
+  assert.equal(check.ok, false);
+  assert.deepEqual(check.missing.map((item) => item.path), ['out/b.md']);
+  assert.equal(check.missing[0].taskId, 't1');
+  assert.equal(check.checked, 2);
+});
+
+test('C02/P-302 只核对真正会被下游读取的材料，不看无关的已完成成果', async () => {
+  // t1 已完成但没人依赖它，它的产出不该拦住这次续跑。
+  const plan = buildResumePlan(runWith([
+    { id: 't1', status: 'COMPLETED', artifacts: ['out/unused.md'] },
+    { id: 't2', status: 'FAILED' },
+  ]));
+  const check = await verifyResumeArtifacts(plan, {
+    cwd: '/work',
+    exists: async () => false,
+  });
+  assert.equal(check.checked, 0, '没有被任何待跑任务引用，就不该出现在核对清单里');
+  assert.equal(check.ok, true);
+});
+
+test('C02/P-302 成果全部失效的已完成任务降级为「要重跑」，不是直接失败', async () => {
+  const run = runWith([
+    { id: 't1', status: 'COMPLETED', artifacts: ['out/a.md'] },
+    { id: 't2', status: 'FAILED', dependencies: ['t1'] },
+  ]);
+  const outcome = await planResumeWithCheck(run, {
+    cwd: '/work',
+    exists: async () => false,
+  });
+
+  assert.deepEqual(outcome.demoted, ['t1'], '拿不到材料的已完成任务必须重新执行');
+  assert.deepEqual(outcome.plan.tasks.map((item) => item.id), ['t1', 't2']);
+  const t2 = outcome.plan.tasks.find((item) => item.id === 't2');
+  assert.deepEqual(t2.dependencies, ['t1'], '降级之后依赖边要恢复成真依赖');
+  assert.deepEqual(t2.seeded, [], '不能再把不存在的文件当材料塞给下游');
+  assert.equal(outcome.missing.length, 1);
+});
+
+test('C02/P-302 部分文件缺失时不降级任务，但缺失清单要带出去让调用方交代', async () => {
+  const run = runWith([
+    { id: 't1', status: 'COMPLETED', artifacts: ['out/a.md', 'out/b.md'] },
+    { id: 't2', status: 'FAILED', dependencies: ['t1'] },
+  ]);
+  const outcome = await planResumeWithCheck(run, {
+    cwd: '/work',
+    exists: async (full) => full === path.resolve('/work', 'out/a.md'),
+  });
+  assert.deepEqual(outcome.demoted, []);
+  assert.deepEqual(outcome.plan.tasks.find((item) => item.id === 't2').seeded[0].artifacts, ['out/a.md']);
+  assert.deepEqual(outcome.missing.map((item) => item.path), ['out/b.md']);
 });

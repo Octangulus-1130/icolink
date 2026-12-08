@@ -12,12 +12,18 @@
  *
  * 这个模块只做判断，不执行、不写盘。它产出的是「要跑什么、能拿什么当输入」，
  * 由编排层决定怎么跑。
+ *
+ * C02 起补了一件事：判断「能不能复用」除了看历史状态，还要看**文件还在不在**。
+ * 用户完全可能在两次运行之间删掉产出。核对只读不写，判断的结论（哪些任务要
+ * 降级重跑）仍然由调用方决定怎么用。
  */
 
 const TASK_DONE = 'COMPLETED';
 
-const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
+const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 /** 任务是否可以作为「已完成成果」复用：完成且不欠人工确认。 */
 function reusable(task) {
   return task?.status === TASK_DONE && task?.needsHuman !== true;
@@ -72,6 +78,9 @@ function findCycle(pending, byId) {
 /**
  * 从一次历史运行算出续跑计划。
  *
+ * `demote` 是「成果已经失效、必须重新执行」的任务 id。判定不在这里做——这里
+ * 不碰文件系统；调用方先核对成果（见 `planResumeWithCheck`），再把结论传进来。
+ *
  * 返回 `{ ok, tasks, completed, artifacts, problems }`：
  * - `tasks` 要重跑的任务，依赖已收敛到「只依赖同样要重跑的任务」；
  * - `completed` 可复用的成果，带产出文件与摘要；
@@ -79,7 +88,8 @@ function findCycle(pending, byId) {
  *
  * `ok: false` 时 `problems` 说明原因，调用方应当停下来给用户看，而不是硬跑。
  */
-export function buildResumePlan(run) {
+export function buildResumePlan(run, { demote = [] } = {}) {
+  const demoted = new Set((Array.isArray(demote) ? demote : []).map((id) => text(id, 40)).filter(Boolean));
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const problems = [];
@@ -116,7 +126,7 @@ export function buildResumePlan(run) {
   for (const task of tasks) {
     const id = text(task?.id, 40);
     if (!id) continue;
-    if (reusable(task)) {
+    if (reusable(task) && !demoted.has(id)) {
       completed.push({
         id,
         title: text(task.title, 80),
@@ -213,8 +223,101 @@ export function buildResumePlan(run) {
   };
 }
 
-/** 一句话说明这次续跑打算做什么，给运行说明与界面用。 */
-export function describeResume(plan) {
+/* ── 成果核对（C02 / P-302） ───────────────────────────── */
+
+/**
+ * 默认的存在性判断：能 stat 到、而且是普通文件。
+ *
+ * 只判「存在」不够：路径可能被换成一个目录，下游按文件读只会得到一个
+ * EISDIR，而错误会落在任务里，看起来像是 Agent 无能。
+ */
+async function defaultExists(full) {
+  try {
+    const info = await fs.stat(full);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 核对续跑计划里「会被下游读取」的材料还在不在。
+ *
+ * 只查 `tasks[].seeded`：那是即将注入给下游任务的文件清单。已完成但没有被
+ * 任何待跑任务引用的成果不在此列——它不影响这次续跑能不能正确完成。
+ *
+ * @returns {Promise<{ok: boolean, checked: number, missing: Array<{taskId: string, taskTitle: string, path: string, reason: string}>}>}
+ */
+export async function verifyResumeArtifacts(plan, { cwd = '', exists = defaultExists } = {}) {
+  const missing = [];
+  let checked = 0;
+  for (const task of Array.isArray(plan?.tasks) ? plan.tasks : []) {
+    for (const seed of Array.isArray(task.seeded) ? task.seeded : []) {
+      for (const file of Array.isArray(seed.artifacts) ? seed.artifacts : []) {
+        if (typeof file !== 'string' || !file) continue;
+        checked += 1;
+        const full = path.isAbsolute(file) ? file : path.resolve(cwd || '.', file);
+        if (await exists(full)) continue;
+        missing.push({
+          taskId: text(seed.taskId, 40),
+          taskTitle: text(seed.title, 80),
+          path: file,
+          reason: 'missing',
+        });
+      }
+    }
+  }
+  return { ok: missing.length === 0, checked, missing };
+}
+
+/**
+ * 带成果核对的续跑计划。
+ *
+ * 规则：一个已完成任务的材料**全部**失效时，它不能再当成果复用——降级成
+ * 「要重跑」，依赖它的任务恢复成真依赖。只丢了一部分时保留任务，但把缺失
+ * 清单交回去，让调用方在运行说明里讲清楚「这次少读了哪些文件」。
+ *
+ * 为什么不直接整单拒绝：用户删掉一个文件就整次续跑做不了，代价太大；而完全
+ * 不管又会让下游基于不存在的材料产出结论。降级重跑是这两者中间唯一诚实的选择。
+ *
+ * @returns {Promise<{plan: object, demoted: string[], missing: Array}>}
+ */
+export async function planResumeWithCheck(run, { cwd = '', exists } = {}) {
+  const first = buildResumePlan(run);
+  if (!first.ok) return { plan: first, demoted: [], missing: [] };
+
+  const check = await verifyResumeArtifacts(first, { cwd, exists });
+  if (check.ok) return { plan: first, demoted: [], missing: [] };
+
+  const totalByTask = new Map();
+  for (const task of first.tasks) {
+    for (const seed of Array.isArray(task.seeded) ? task.seeded : []) {
+      const total = Array.isArray(seed.artifacts) ? seed.artifacts.filter((file) => typeof file === 'string' && file).length : 0;
+      if (!total) continue;
+      totalByTask.set(seed.taskId, (totalByTask.get(seed.taskId) || 0) + total);
+    }
+  }
+  const missingByTask = new Map();
+  for (const item of check.missing) {
+    missingByTask.set(item.taskId, (missingByTask.get(item.taskId) || 0) + 1);
+  }
+  const demoted = [...missingByTask.keys()].filter((id) => (missingByTask.get(id) || 0) >= (totalByTask.get(id) || 0));
+
+  const plan = demoted.length ? buildResumePlan(run, { demote: demoted }) : first;
+
+  // 缺了的那几个文件要从材料清单里摘掉：下游读到一条死路径不会报错，只会
+  // 「什么也没读到」然后继续编——那比直接说「这个文件没了」更糟。
+  const missingPaths = new Set(check.missing.map((item) => item.path));
+  for (const task of plan.tasks) {
+    for (const seed of Array.isArray(task.seeded) ? task.seeded : []) {
+      if (Array.isArray(seed.artifacts)) seed.artifacts = seed.artifacts.filter((file) => !missingPaths.has(file));
+    }
+  }
+
+  return { plan, demoted, missing: check.missing };
+}
+
+/** 一句话说明这次续跑打算做什么，给运行说明与界面用。 */export function describeResume(plan) {
   if (!plan) return '';
   if (!plan.ok) {
     return plan.problems.map((item) => item.detail).filter(Boolean).join('；') || '无法续跑';

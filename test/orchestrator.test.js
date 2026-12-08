@@ -1770,6 +1770,10 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
     },
   });
   store.finishRun(parent.id, 'FAILED', '有任务没完成');
+  // C02：续跑会核对成果文件。真实场景里 t1 的产出当然在磁盘上——
+  // 补上它，这条用例才是在验证「复用已有成果」，而不是验证「引用空气」。
+  fs.mkdirSync(path.join(roots[0], 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(roots[0], 'docs', 'req.md'), '需求清单');
 
   const child = await orchestrator.resumeRun(parent.id);
   const done = await waitRun(store, child.id);
@@ -1949,6 +1953,8 @@ test('P-302 单人续跑：有真实能力画像、任务从未开跑也能跑�
     },
   });
   store.finishRun(parent.id, 'CANCELLED', '中途取消');
+  // 同理：已完成任务的产出必须在磁盘上，续跑才会复用而不是重跑它。
+  fs.writeFileSync(path.join(roots[0], 'a.md'), '已有成果');
 
   const child = await orchestrator.resumeRun(parent.id);
   const done = await waitRun(store, child.id);
@@ -1992,4 +1998,134 @@ test('失败步骤带分类：界面能直接说「鉴权失败」而不是只�
   assert.equal(step.failure.retryable, false);
   // 落盘之后再读，分类不能丢（否则界面刷新就退回原始报文）。
   assert.equal(store.get(done.id).steps[0].failure.kind, 'auth');
+});
+
+/* ── C02：项目范围、续跑成果核对、分支隔离 ─────────────────
+ *
+ * 三件事的共同点是「不允许静默降级」：
+ *   - 项目 ID 非法时不能悄悄按全局根跑；
+ *   - 续跑时材料不存在不能假装已完成；
+ *   - 分支不能默认和父运行写同一个目录。
+ */
+
+test('C02/P-309 非法项目 ID 直接 400，绝不退化成「无项目的全局运行」', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const harnesses = [makeHarness('a', '甲')];
+  const calls = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => {
+      calls.push(harness.id);
+      return okStep(harness);
+    },
+  });
+
+  for (const bad of ['../../etc', 'prj_不合规', 'x', 42, { id: 'prj_abcdefgh' }]) {
+    await assert.rejects(
+      () => orchestrator.start({
+        prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: bad,
+      }),
+      (error) => error.status === 400 && error.code === 'project_id_invalid',
+      `projectId=${JSON.stringify(bad)} 应当被拒绝`,
+    );
+  }
+  assert.deepEqual(calls, [], '被拒绝的请求不能真的开跑');
+  assert.equal(store.list(10).length, 0, '也不该留下一条运行记录');
+
+  // 形状合法但项目不存在：404，同样不许退化成全局。
+  await assert.rejects(
+    () => orchestrator.start({
+      prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: 'prj_abcdefgh',
+    }),
+    (error) => error.status === 404 && error.code === 'project_missing',
+  );
+
+  // 不传 / 空串仍然是合法的「不指定项目」——这是既有调用方的主路径。
+  const started = await orchestrator.start({
+    prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: '',
+  });
+  assert.ok(started.id);
+  await waitRun(store, started.id);
+});
+
+test('C02/P-302 续跑的已完成成果被删掉时，重跑那个任务而不是把死链交给下游', async (t) => {
+  const store = tempStore(t);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-c02-resume-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const roots = [dir];
+  const harnesses = [makeHarness('a', '甲')];
+
+  const parent = store.createRun({
+    prompt: '先读需求再写实现', mode: 'lead', harnessIds: ['a'], cwd: dir,
+  });
+  store.updateRun(parent.id, {
+    graph: {
+      tasks: [
+        { id: 't1', title: '读需求', status: 'COMPLETED', artifacts: ['out/req.md'] },
+        { id: 't2', title: '写实现', status: 'FAILED', dependencies: ['t1'], error: '超时' },
+      ],
+    },
+  });
+  // 产出文件被人删了——这正是要拦住的场景。
+  assert.equal(fs.existsSync(path.join(dir, 'out/req.md')), false);
+
+  const ran = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness }) => {
+      ran.push(harness.id);
+      return okStep(harness);
+    },
+  });
+
+  const child = await orchestrator.resumeRun(parent.id);
+  await waitRun(store, child.id);
+  // 查任务图而不是查提示词：提示词里出现「读需求」可能只是材料摘要，
+  // 看不出这个任务到底被重新执行了没有。
+  const graphIds = (store.get(child.id).graph?.tasks || []).map((task) => task.id);
+  assert.ok(graphIds.includes('t1'), '成果失效的已完成任务必须重新进入待跑列表');
+  assert.match(store.get(child.id).note || '', /重新执行/, '要在运行说明里交代这件事');
+  assert.ok(ran.length >= 2, 't1 与 t2 都应当被执行');
+});
+
+test('C02/P-303 分支默认不和父运行共用工作目录，父目录一个字节都不动', async (t) => {
+  const store = tempStore(t);
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-c02-branch-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const roots = [dir];
+  const harnesses = [makeHarness('a', '甲')];
+  fs.writeFileSync(path.join(dir, 'keep.txt'), '父运行的文件');
+
+  const writes = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    board: null,
+    execute: async ({ harness, cwd }) => {
+      // 模拟 Agent 在它自己的工作目录里写文件。
+      writes.push(cwd);
+      fs.writeFileSync(path.join(cwd, 'branch-out.txt'), '分支产出');
+      return okStep(harness);
+    },
+  });
+
+  const parent = await orchestrator.start({
+    prompt: '原任务', harnessIds: ['a'], mode: 'broadcast', cwd: dir,
+  });
+  await waitRun(store, parent.id);
+  fs.rmSync(path.join(dir, 'branch-out.txt'), { force: true });
+
+  const branch = await orchestrator.branchRun(parent.id, { prompt: '改个说法再来一遍', mode: 'broadcast' });
+  await waitRun(store, branch.id);
+
+  assert.notEqual(branch.cwd, parent.cwd, '分支不能沿用父运行的工作目录');
+  assert.ok(branch.cwd.startsWith(dir), '分支工作区仍要落在授权根内，否则 assertCwd 会拒绝');
+  assert.equal(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8'), '父运行的文件');
+  assert.equal(fs.existsSync(path.join(dir, 'branch-out.txt')), false, '分支的写入不能落到父目录');
+  assert.ok(fs.existsSync(path.join(branch.cwd, 'branch-out.txt')), '分支产出应当在它自己的工作区里');
 });

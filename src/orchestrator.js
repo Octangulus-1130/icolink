@@ -9,7 +9,8 @@ import { runGraph } from './task-graph/executor.js';
 import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
-import { buildResumePlan, describeResume } from './task-graph/resume.js';
+import { buildResumePlan, describeResume, planResumeWithCheck } from './task-graph/resume.js';
+import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import {
   BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
@@ -937,11 +938,22 @@ export class Orchestrator {
       : (MODES.some((item) => item.id === requested) ? requested : 'broadcast');
     // 项目（P-309）：统一在 start() 里校验，HTTP / CLI / 人工接管都绕不过。
     // 项目只决定「这次能用哪些根」，不改变权限档位本身。
-    const projectId = typeof input.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(input.projectId)
-      ? input.projectId
-      : '';
+    //
+    // 非法 ID 必须明确报错：以前这里会把形状不合规的值静默换成 ''，等于
+    // 「用户以为进了 A 项目，实际拿到一次全局根下的运行」——范围被悄悄放大，
+    // 而调用方还以为自己限定住了。宁可不跑，也不做这种降级。
+    const rawProjectId = input.projectId;
+    let projectId = '';
+    if (rawProjectId !== undefined && rawProjectId !== null && rawProjectId !== '') {
+      if (typeof rawProjectId !== 'string' || !/^prj_[a-z0-9]{8,20}$/.test(rawProjectId.trim())) {
+        throw new HttpError(400, '项目 ID 格式不正确', 'project_id_invalid');
+      }
+      projectId = rawProjectId.trim();
+    }
     let project = null;
-    if (projectId && this.projects) {
+    if (projectId) {
+      // 有 ID 却没有项目库（测试替身或早期启动路径）：同样不能装作「没指定项目」。
+      if (!this.projects) throw new HttpError(404, '找不到这个项目', 'project_missing');
       project = this.projects.get(projectId);
       if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
       if (project.archivedAt) {
@@ -1103,7 +1115,20 @@ export class Orchestrator {
     const finalRounds = rounds == null || String(rounds).trim() === ''
       ? parent.rounds
       : normalizeRounds(rounds);
-    const finalCwd = String(cwd || '').trim() || parent.cwd || undefined;
+    // 分支默认不再沿用父运行的工作目录（C02 / P-303）：两条运行共用一个可写
+    // 目录时，分支改文件就是直接覆盖原运行的成果——而「不覆盖原成果」正是
+    // 分支这个功能存在的理由。用户显式给了 cwd 就按用户的来。
+    let finalCwd = String(cwd || '').trim();
+    let workspace = null;
+    if (!finalCwd) {
+      const artifacts = [...new Set(
+        (Array.isArray(parent.graph?.tasks) ? parent.graph.tasks : [])
+          .flatMap((task) => (Array.isArray(task?.artifacts) ? task.artifacts : []))
+          .filter((file) => typeof file === 'string' && file),
+      )];
+      workspace = await prepareBranchWorkspace(parent.cwd, { artifacts });
+      finalCwd = workspace.dir;
+    }
 
     const changes = [];
     if (nextPrompt !== parent.prompt) changes.push('prompt');
@@ -1112,7 +1137,9 @@ export class Orchestrator {
     if ([...usable].sort().join(',') !== [...parent.harnessIds].sort().join(',')) changes.push('harnessIds');
     if (finalMode !== parent.mode) changes.push('mode');
     if (finalRounds !== parent.rounds) changes.push('rounds');
-    if (finalCwd !== parent.cwd) changes.push('cwd');
+    // 只有**用户显式换了目录**才算「改动」。自动建的分支工作区是系统行为，
+    // 记进改动清单会让用户以为自己指定过目录。
+    if (String(cwd || '').trim() && finalCwd !== parent.cwd) changes.push('cwd');
 
     const human = String(note || '').trim().slice(0, 2000);
     const composed = human ? `${nextPrompt}\n\n补充说明（优先遵守）：\n${human}` : nextPrompt;
@@ -1131,8 +1158,12 @@ export class Orchestrator {
       projectId: parent.projectId || '',
       branchOf: { runId: parent.id, at: nowIso(), changes },
     });
+    const workspaceNote = workspace
+      ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件`
+        + `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
+      : '';
     this.store.updateRun(started.id, {
-      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`,
+      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}${workspaceNote}`,
     });
     return this.store.get(started.id);
   }
@@ -1148,7 +1179,9 @@ export class Orchestrator {
   async resumeRun(parentRunId, { harnessIds = [], note = '' } = {}) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
-    const plan = buildResumePlan(parent);
+    // 成果核对（C02）：历史记录说「已完成」不代表文件还在。先核对再排计划，
+    // 否则下游会收到一条指向空气的材料路径。
+    const { plan, demoted, missing } = await planResumeWithCheck(parent, { cwd: parent.cwd });
     if (!plan.ok) throw new HttpError(409, describeResume(plan), 'resume_impossible');
 
     const asked = Array.isArray(harnessIds) && harnessIds.length ? harnessIds : parent.harnessIds;
@@ -1161,9 +1194,20 @@ export class Orchestrator {
     }
 
     const human = String(note || '').trim().slice(0, 2000);
+    // 把核对结论写进指令与运行说明：用户要知道「哪些任务被重新执行了、
+    // 哪些文件没读到」，否则他会以为这次续跑完整复用了历史成果。
+    const materialNotes = [];
+    if (demoted.length) {
+      materialNotes.push(`这些已完成任务的产出文件已经不在了，本次重新执行：${demoted.join('、')}`);
+    }
+    if (missing.length) {
+      const listed = missing.slice(0, 8).map((item) => item.path).join('、');
+      materialNotes.push(`有 ${missing.length} 个复用文件缺失（${listed}${missing.length > 8 ? ' 等' : ''}），已从材料清单里移除`);
+    }
     const prompt = [
       `续跑：${describeResume(plan)}。`,
       parent.prompt ? `原任务：${globalBrief(parent.prompt)}` : '',
+      materialNotes.length ? `成果核对：${materialNotes.join('；')}` : '',
       human ? `补充说明（优先遵守）：\n${human}` : '',
     ].filter(Boolean).join('\n\n');
 
@@ -1194,7 +1238,9 @@ export class Orchestrator {
         artifacts: plan.artifacts,
       },
     });
-    this.store.updateRun(started.id, { note: describeResume(plan) });
+    this.store.updateRun(started.id, {
+      note: materialNotes.length ? materialNotes.join('；') : describeResume(plan),
+    });
     return this.store.get(started.id);
   }
 
