@@ -438,6 +438,21 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 
 旧配置里打开过的转译开关会在启动时迁移成「自动」，所以升级后不会继续带着一个多余的转换层；显式关闭过的保持关闭。
 
+### 转译能做什么、不能做什么（P-311）
+
+转译层按一张**能力表**工作（`src/protocols.js`），而不是遇到不认识的块就跳过。每一行都是 `native / converted / degraded / unsupported / ignored` 之一：
+
+- **能忠实转的**：文本、system、图片（base64 与 URL 双向）、工具定义与工具调用、工具结果（文本）、`tool_choice`、`max_tokens`、停用词。
+- **有损但保留内容的**：`is_error` 没有对应字段，转成正文前的 `[tool_error]` 前缀；`thinking` / `redacted_thinking` 丢弃（正文不受影响）；`json_schema` 只能写成文字提示；`disable_parallel_tool_use` 无法强制。
+- **没有等价物、直接 400 的**：`document`（PDF 块）、Anthropic 侧的工具执行记录（`server_tool_use` / `web_search_tool_result`）、`tool_result` 里的图片、OpenAI 的 `input_audio` / `file` / `n>1`、以及工具参数不是合法 JSON 的 `tool_calls`。
+- **只忽略不报的**：`cache_control`、`metadata` 这类不影响语义的传输提示。
+
+**错误不会被悄悄吞掉**：预检在转发**之前**完成，400 的响应体里 `error.detail` 会指出具体位置（例如 `messages[0].content[1]`），上游一个字节都收不到。降级项写进响应头 `x-icolink-warnings`（逗号分隔的 code）；流式响应还会补 `: icolink-warning <code>` 注释行（SSE 注释会被客户端忽略，不破坏解析）。
+
+**上游错误按对端的词汇表返回**：转发到 OpenAI 时，401 → `authentication_error`、429 → `rate_limit_error`、529 → `overloaded_error`；反向则给 OpenAI 的类型。上游的 `retry-after` 原样带回，错误正文保留上游原话（JSON 取 `message`，HTML 截断）。
+
+**想知道这台机器上的转译支持什么**：`GET http://127.0.0.1:<端口>/<令牌>/capabilities` 返回完整能力表（令牌在转换层启动后才存在，界面里不显示）。
+
 ## 附件
 
 两个入口，走同一条上传链路：`附件` 按钮、直接把文件/文件夹拖进窗口。
@@ -534,6 +549,10 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **导出目录的创建不是原子操作**：逐级 `lstat` + `mkdir`，叶子位置被换成链接会失败（`mkdir` 返回 `EEXIST`），但两个 `mkdir` 之间父目录被换成 junction 时，可能先在根外留下空目录，最终 `authorizeCwd` 才发现并 403——不会回滚，因为回滚等于按对方给的路径删目录。Node 没有 `openat` 这类句柄相对创建，关不掉这个窗口。
 - **Windows 上 `mode` 不是 ACL**：导出目录用 `0o700`、ZIP 用 `0o600`，在 POSIX 上有效；Windows 只影响只读属性，新建文件继承父目录 ACL。把导出目录选在共享目录时，同机其他用户可读——默认的 `~/.icolink/exports` 不是这种情况。
 - **授权根在运行期被替换仍会跟随**：`authorizeCwd` 每次都重新 `realpath` 根，根（或其祖先）被换成 junction 后，新目标就成了根。项目路径有 `rootsFor` 复核，全局根与数据目录没有；利用前提是攻击者已能写授权根的父目录，那时本机隔离已经失守（A-407 之前不声称这是沙箱）。
+- **转译会丢思考块**：Anthropic 的 `thinking` / `redacted_thinking` 没有 OpenAI 等价物，Anthropic → OpenAI 时被丢弃（正文保留，响应头有警告）。需要完整思维链的场景不要开转译。
+- **转译的 token 用量不总是真实值**：上游在流里报了 `usage` 就用上游的；没报时 `output_tokens` 是按字符数估算的，只表示「产出了多少字」，不能拿去算钱。
+- **转译不做文档与音频**：PDF 块、`input_audio`、OpenAI 的 `file` 分片一律 400，需要先抽出文本或转成图片再发。`response_format=json_schema` 只降级成文字提示，不保证结构。
+- **转译层有资源上限**：请求体 8 MB、上游成功响应 16 MB、错误正文 64 KB、单条 SSE 行 2 MB、单个工具参数 1 MB、一次最多 64 个工具调用、工具参数合计 8 MB、非流客户端要攒的正文 8 MB。超过就明确报错（不会静默截断成半份内容）。
 
 ### v1.2 明确未完成的部分
 
@@ -656,7 +675,8 @@ src/extract-worker.js 抽取线程的入口（阶段与结果的消息协议）
 src/config.js         配置读写与所有输入的校验
 src/appinfo.js        版本号的唯一来源：读 package.json，供服务、MCP、界面共用
 src/update.js         检查 GitHub Releases、校验与暂存、备份回滚后覆盖
-src/bridge.js         本机协议转译：Anthropic Messages → OpenAI Chat Completions
+src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Completions
+src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
 src/store.js          运行状态与落盘
 src/security.js       Host/Origin/路径白名单/安全响应头
 src/mcp.js            MCP stdio server

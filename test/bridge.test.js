@@ -55,7 +55,7 @@ async function post(url, body, headers = {}) {
     .split('\n')
     .filter((line) => line.startsWith('data:'))
     .map((line) => JSON.parse(line.slice(5).trim()));
-  return { status: response.status, events, text };
+  return { status: response.status, events, text, headers: response.headers };
 }
 
 /* ── 请求形状 ─────────────────────────────────────────── */
@@ -401,7 +401,7 @@ async function postChat(url, body, headers = {}) {
     .map((line) => JSON.parse(line));
   let json = null;
   try { json = JSON.parse(text); } catch { json = null; }
-  return { status: response.status, chunks, json, text };
+  return { status: response.status, chunks, json, text, headers: response.headers };
 }
 
 test('反向请求：system、tools、tool 结果都翻成 Anthropic 的形状', () => {
@@ -608,4 +608,653 @@ test('反向：空流不会被伪装成一次成功回答', async (t) => {
     model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
   });
   assert.ok(result.chunks.some((chunk) => chunk.error), '空流要报错');
+});
+
+/* ── P-311 协议兼容性 ─────────────────────────────────── */
+
+test('P-311 正向：图片块转成 image_url，顺序不变', () => {
+  const out = toOpenAIRequest({
+    model: 'm',
+    max_tokens: 64,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: '看图' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+        { type: 'text', text: '这是什么' },
+      ],
+    }],
+  });
+  const parts = out.messages[0].content;
+  assert.equal(parts.length, 3, '文本与图片都要保留');
+  assert.equal(parts[0].text, '看图');
+  assert.equal(parts[1].type, 'image_url');
+  assert.equal(parts[1].image_url.url, 'data:image/png;base64,QUJD');
+  assert.equal(parts[2].text, '这是什么');
+});
+
+test('P-311 正向：tool_result 的 is_error 变成显式前缀，并写警告头', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '好' }, finish_reason: 'stop' }], usage: {} }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm',
+    max_tokens: 64,
+    stream: false,
+    messages: [{
+      role: 'user',
+      content: [{
+        type: 'tool_result',
+        tool_use_id: 'tu_1',
+        is_error: true,
+        content: '命令失败：权限不足',
+      }],
+    }],
+  });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('x-icolink-warnings') || '', /tool_result_error_flag_dropped/);
+  const toolMessage = upstream.seen.at(-1).body.messages.find((item) => item.role === 'tool');
+  assert.match(toolMessage.content, /^\[tool_error\]/);
+  assert.match(toolMessage.content, /权限不足/);
+});
+
+test('P-311 正向：document 块在转发前 400，上游收不到任何请求', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm',
+    max_tokens: 64,
+    messages: [{
+      role: 'user',
+      content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AA' } }],
+    }],
+  });
+  assert.equal(result.status, 400);
+  const error = JSON.parse(result.text).error;
+  assert.equal(error.type, 'invalid_request_error');
+  assert.equal(error.detail[0].code, 'unsupported_document');
+  assert.equal(error.detail[0].path, 'messages[0].content[0]');
+  assert.equal(upstream.seen.length, 0, '不支持的请求不能先转发再丢');
+});
+
+test('P-311 正向：max_tokens 缺失 400；超上限按 32768 转发并警告；停用词只留 4 个', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }], usage: {} }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+  const url = bridge.baseUrlFor('dsh');
+
+  const missing = await post(url, {
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(missing.status, 400);
+  assert.equal(JSON.parse(missing.text).error.detail[0].code, 'max_tokens_required');
+  assert.equal(upstream.seen.length, 0);
+
+  const big = await post(url, {
+    model: 'm',
+    max_tokens: 99_999,
+    stop_sequences: ['a', 'b', 'c', 'd', 'e'],
+    stream: false,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(big.status, 200);
+  const warnings = (big.headers.get('x-icolink-warnings') || '').split(',');
+  assert.ok(warnings.includes('max_tokens_clamped'));
+  assert.ok(warnings.includes('stop_sequences_clamped'));
+  const sent = upstream.seen.at(-1).body;
+  assert.equal(sent.max_tokens, 32_768);
+  assert.deepEqual(sent.stop, ['a', 'b', 'c', 'd']);
+});
+
+test('P-311 正向：thinking 块被丢弃并留警告，正文不混入思考内容', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: '答案' }, finish_reason: 'stop' }], usage: {} }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm',
+    max_tokens: 64,
+    stream: false,
+    messages: [
+      { role: 'assistant', content: [{ type: 'thinking', thinking: '内部推理' }] },
+      { role: 'user', content: '继续' },
+    ],
+  });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('x-icolink-warnings') || '', /thinking_block_dropped/);
+  const sent = JSON.stringify(upstream.seen.at(-1).body);
+  assert.equal(sent.includes('内部推理'), false);
+});
+
+test('P-311 正向：上游 429 的类型与 retry-after 都留到客户端', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '3' });
+    res.end(JSON.stringify({ error: { message: 'rate limited', type: 'rate_limit_exceeded' } }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm',
+    max_tokens: 64,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.status, 429);
+  assert.equal(result.headers.get('retry-after'), '3');
+  const error = JSON.parse(result.text).error;
+  assert.equal(error.type, 'rate_limit_error');
+  assert.match(error.message, /rate limited/);
+});
+
+test('P-311 正向流：reasoning_content 不进正文，SSE 注释说明，用量取上游真实值', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '想一想' } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '答案' } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 9, completion_tokens: 4 } })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm',
+    max_tokens: 64,
+    stream: true,
+    messages: [{ role: 'user', content: 'hi' }],
+  });
+  const text = result.events
+    .filter((event) => event.type === 'content_block_delta')
+    .map((event) => event.delta.text)
+    .join('');
+  assert.equal(text, '答案');
+  assert.match(result.text, /: icolink-warning reasoning_dropped/);
+  const stop = result.events.find((event) => event.type === 'message_delta');
+  assert.equal(stop.usage.output_tokens, 4, '上游报了用量就不要用字符数估算');
+  assert.equal(stop.usage.input_tokens, 9);
+});
+
+test('P-311 反向：image_url 的 data URI 变成 Anthropic image 块', () => {
+  const payload = toAnthropicRequest({
+    model: 'claude-x',
+    max_tokens: 16,
+    messages: [{
+      role: 'user',
+      content: [
+        { type: 'text', text: '看图' },
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } },
+      ],
+    }],
+  });
+  const blocks = payload.messages[0].content;
+  assert.equal(blocks[1].type, 'image');
+  assert.deepEqual(blocks[1].source, { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' });
+});
+
+test('P-311 反向：工具参数坏 JSON 在转发前 400，上游收不到', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    messages: [{
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{"cmd": ' } }],
+    }],
+  });
+  assert.equal(result.status, 400);
+  assert.equal(result.json.error.code, 'unsupported_feature');
+  assert.equal(result.json.error.detail[0].code, 'tool_arguments_invalid');
+  assert.equal(upstream.seen.length, 0);
+});
+
+test('P-311 反向流：工具参数在 stop 时一次性给出完整 JSON', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_1', name: 'search', input: {} },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"q":' },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '"x"}' },
+    }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.write(sseEvent('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' } }));
+    res.write(sseEvent('message_stop', { type: 'message_stop' }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    stream: true,
+    messages: [{ role: 'user', content: '查一下' }],
+  });
+  const calls = result.chunks.flatMap((chunk) => chunk.choices?.[0]?.delta?.tool_calls || []);
+  assert.equal(calls[0].function.name, 'search');
+  assert.equal(calls[0].function.arguments, '');
+  assert.equal(calls.at(-1).function.arguments, '{"q":"x"}', 'stop 时给完整参数');
+  assert.equal(calls.map((call) => call.function.arguments).join(''), '{"q":"x"}');
+  assert.equal(result.chunks.at(-1).choices[0].finish_reason, 'tool_calls');
+});
+
+test('P-311 反向流：工具参数拼不出合法 JSON 时明确报错，不发半截', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_1', name: 'search', input: {} },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"q":' },
+    }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    stream: true,
+    messages: [{ role: 'user', content: '查一下' }],
+  });
+  assert.ok(result.chunks.some((chunk) => chunk.error), '坏参数要作为 error 帧发出');
+  assert.equal(result.text.includes('[DONE]'), false, '不能伪装成正常结束');
+});
+
+test('P-311 反向：response_format=json_object 变成系统指令，json_schema 只降级', () => {
+  const json = toAnthropicRequest({
+    model: 'claude-x',
+    max_tokens: 16,
+    response_format: { type: 'json_object' },
+    messages: [{ role: 'user', content: '给我一份配置' }],
+  });
+  assert.match(json.system, /JSON/);
+
+  const warnings = [];
+  toAnthropicRequest({
+    model: 'claude-x',
+    max_tokens: 16,
+    response_format: { type: 'json_schema', json_schema: { schema: { type: 'object' } } },
+    messages: [{ role: 'user', content: '给我一份配置' }],
+  }, { warn: (code) => warnings.push(code) });
+  assert.deepEqual(warnings, ['response_format_degraded']);
+});
+
+test('P-311 GET /capabilities 返回协议模型；没令牌不认', async (t) => {
+  const bridge = createBridge({ getUpstream: () => '' });
+  t.after(() => bridge.close());
+  await bridge.start();
+  const root = bridge.baseUrlFor('dsh').replace(/\/[^/]+$/, '');
+
+  const response = await fetch(`${root}/capabilities`);
+  const model = await response.json();
+  assert.equal(response.status, 200);
+  assert.ok(model.directions['anthropic-to-openai']);
+  assert.ok(model.directions['openai-to-anthropic']);
+  assert.equal(model.limits.maxOutputTokens, 32_768);
+
+  // 不带一次性令牌时连路由都不匹配，不能把能力表白送出去。
+  const origin = root.replace(/\/[^/]+$/, '');
+  const denied = await fetch(`${origin}/capabilities`);
+  assert.equal(denied.status, 404);
+});
+
+test('P-311 反向：上游在工具参数收齐前断开，不能当成正常结束', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_1', name: 'search', input: {} },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"q":' },
+    }));
+    // 没有 content_block_stop / message_stop 就断开。
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    stream: false,
+    messages: [{ role: 'user', content: '查一下' }],
+  });
+  assert.equal(result.status, 502);
+  assert.match(result.json.error.message, /工具参数收齐/);
+});
+
+test('P-311 反向：工具参数超过 1 MB 上限时停止转发', async (t) => {
+  const huge = 'a'.repeat(1024 * 1024 + 10);
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_1', name: 'search', input: {} },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: huge },
+    }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    stream: true,
+    messages: [{ role: 'user', content: '查一下' }],
+  });
+  const errorChunk = result.chunks.find((chunk) => chunk.error);
+  assert.ok(errorChunk, '超过上限要报错');
+  assert.match(errorChunk.error.message, /1 MB/);
+});
+
+test('P-311 正向：上游 200 + {"error"} 也要报错，不能伪装成空回答', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'quota exceeded' } }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.status, 502);
+  assert.match(JSON.parse(result.text).error.message, /quota/);
+});
+
+test('P-311 正向：上游工具参数是坏 JSON 时报错，不退回空对象', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          content: null,
+          tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{"cmd":' } }],
+        },
+        finish_reason: 'tool_calls',
+      }],
+      usage: {},
+    }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.status, 502);
+  assert.match(JSON.parse(result.text).error.message, /工具参数/);
+});
+
+test('P-311 反向：message_stop 提前到、参数没收齐时不能当成功', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', {
+      type: 'content_block_start', index: 0,
+      content_block: { type: 'tool_use', id: 'toolu_1', name: 'search', input: {} },
+    }));
+    res.write(sseEvent('content_block_delta', {
+      type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"q":' },
+    }));
+    res.write(sseEvent('message_stop', { type: 'message_stop' }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: false, messages: [{ role: 'user', content: '查一下' }],
+  });
+  assert.equal(result.status, 502);
+  assert.match(result.json.error.message, /工具参数收齐/);
+});
+
+test('P-311 反向：对象型 arguments 原样转成 tool_use.input', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    max_tokens: 16,
+    stream: false,
+    messages: [{
+      role: 'assistant',
+      content: null,
+      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: { cmd: 'ls' } } }],
+    }],
+  });
+  assert.equal(result.status, 200);
+  const sent = upstream.seen.at(-1).body;
+  const toolUse = sent.messages[0].content.find((block) => block.type === 'tool_use');
+  assert.deepEqual(toolUse.input, { cmd: 'ls' });
+});
+
+test('P-311 正向：上游错误里回显的密钥会被抹掉', async (t) => {
+  const secret = 'sk-super-secret-123';
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: `Invalid key ${secret}` } }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'hi' }],
+  }, { 'x-api-key': secret });
+  assert.equal(result.status, 401);
+  assert.equal(result.text.includes(secret), false, '密钥不能出现在错误正文里');
+  assert.match(result.text, /\[redacted\]/);
+});
+
+test('P-311 请求体是 null 时回 400，而不是 500', async (t) => {
+  const bridge = createBridge({ getUpstream: () => 'http://127.0.0.1:1/v1' });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const response = await fetch(`${bridge.baseUrlFor('dsh')}/v1/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'null',
+  });
+  assert.equal(response.status, 400);
+  const body = await response.json();
+  assert.equal(body.error.detail[0].code, 'body_invalid');
+});
+
+test('P-311 正向：非流客户端遇到流式上游，动态警告也写进响应头', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: '想一想' } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '答案' } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('x-icolink-warnings') || '', /reasoning_dropped/);
+  const message = JSON.parse(result.text);
+  assert.equal(message.content[0].text, '答案');
+});
+
+test('P-311 反向：超大 json_schema 在转发前 400', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x',
+    max_tokens: 16,
+    response_format: { type: 'json_schema', json_schema: { schema: { type: 'object', description: 'x'.repeat(70_000) } } },
+    messages: [{ role: 'user', content: 'x' }],
+  });
+  assert.equal(result.status, 400);
+  assert.equal(result.json.error.detail[0].code, 'response_format_too_large');
+  assert.equal(upstream.seen.length, 0);
+});
+
+test('P-311 反向流：上游有内容但没发 message_stop 时，不能误报成空流', async (t) => {
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(sseEvent('message_start', { type: 'message_start', message: { id: 'm1' } }));
+    res.write(sseEvent('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }));
+    res.write(sseEvent('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '正文' } }));
+    res.write(sseEvent('content_block_stop', { type: 'content_block_stop', index: 0 }));
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.equal(result.chunks.some((chunk) => chunk.error), false, '有内容就不能报空流');
+  const text = result.chunks.map((chunk) => chunk.choices?.[0]?.delta?.content || '').join('');
+  assert.equal(text, '正文');
+});
+
+test('P-311 反向：data URI 的 BASE64 大写同样能转成图片块', () => {
+  const payload = toAnthropicRequest({
+    model: 'claude-x',
+    max_tokens: 16,
+    messages: [{
+      role: 'user',
+      content: [{ type: 'image_url', image_url: { url: 'data:image/PNG;BASE64,QUJD' } }],
+    }],
+  });
+  const image = payload.messages[0].content.find((block) => block.type === 'image');
+  assert.ok(image, '大小写不同不能被静默丢掉');
+  assert.equal(image.source.media_type, 'image/png');
+  assert.equal(image.source.data, 'QUJD');
+});
+
+test('P-311 正向：200 + error 里的密钥也会被抹掉', async (t) => {
+  const secret = 'sk-another-secret-456';
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: `quota exceeded for ${secret}` } }));
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const result = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'hi' }],
+  }, { 'x-api-key': secret });
+  assert.equal(result.status, 502);
+  assert.equal(result.text.includes(secret), false);
+  assert.match(result.text, /\[redacted\]/);
+});
+
+test('P-311 单条超长 SSE 行在两个方向都被拒绝', async (t) => {
+  const huge = 'x'.repeat(2 * 1024 * 1024 + 64);
+  const upstream = await fakeUpstream((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${huge}\n\n`);
+    res.end();
+  });
+  t.after(() => upstream.close());
+  const bridge = createBridge({ getUpstream: () => upstream.base });
+  t.after(() => bridge.close());
+  await bridge.start();
+
+  const forward = await post(bridge.baseUrlFor('dsh'), {
+    model: 'm', max_tokens: 16, stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.ok(forward.events.some((event) => event.type === 'error'), '正向要报错');
+  assert.match(forward.text, /数据行过长/);
+
+  const reverse = await postChat(bridge.baseUrlFor('dsh'), {
+    model: 'claude-x', stream: true, messages: [{ role: 'user', content: 'hi' }],
+  });
+  assert.ok(reverse.chunks.some((chunk) => chunk.error), '反向要报错');
+  assert.match(reverse.text, /数据行过长/);
 });
