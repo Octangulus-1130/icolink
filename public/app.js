@@ -3360,6 +3360,11 @@ async function saveSettings() {
       return;
     }
     refreshComposer();
+    // 调小保留条数会立刻删记录：把删了多少条说出来，别让用户只看到「已保存」。
+    const removed = data.retention?.removed;
+    if (Array.isArray(removed) && removed.length) {
+      toast(t('历史保留条数调小，已删除 {count} 条旧记录', { count: removed.length }));
+    }
   } catch (error) {
     if (error.code === 'unauthorized') return;
     ui.settingsNote.textContent = errText(error);

@@ -214,7 +214,8 @@ export function buildStats(runs = [], {
       retentionRuns: Number(coverage?.retentionRuns) || 0,
       degraded: Boolean(coverage?.degraded),
       note: coverage?.degraded
-        ? '历史记录读取失败，本次只统计了内存中的运行；结论可能不完整。'
+        ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），`
+          + '本次只统计了可读到的运行；结论可能不完整。'
         : `统计覆盖磁盘上保留的历史运行（保留上限 ${Number(coverage?.retentionRuns) || 0} 条，`
           + `本次读到 ${Number(coverage?.scanned) || 0} 条，落在所选范围内 ${selected.length} 条）；`
           + '更早的记录按保留策略已清理，不参与统计。',

@@ -828,10 +828,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const settings = core.config.updateSettings(body);
       // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
       // 「保存成功，但历史还是 40 条」，下次启动才变。
+      let retention = null;
       if (settings.historyRetentionRuns !== before) {
-        core.store.setRetention({ maxRuns: settings.historyRetentionRuns });
+        retention = core.store.setRetention({ maxRuns: settings.historyRetentionRuns });
       }
-      sendJson(res, 200, { settings });
+      // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
+      sendJson(res, 200, { settings, retention });
       return;
     }
 
@@ -1044,7 +1046,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       // 项目（P-309）：先把「这次运行属于哪个项目、能用哪些目录」定下来。
       // 项目只能收窄全局范围，所以这里校验过一次，orchestrator 再按全局根
       // 校验第二次——两次都过，才说明 cwd 既在全局白名单里、也在项目范围内。
-      const projectId = typeof body.projectId === 'string' ? body.projectId : '';
+      // 非字符串不能被当成「没给」：123 会静默退化成一次全局根运行。
+      const rawProjectId = body.projectId;
+      if (rawProjectId !== undefined && rawProjectId !== null && typeof rawProjectId !== 'string') {
+        throw new HttpError(400, '项目 id 必须是字符串', 'project_id_invalid');
+      }
+      const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
       let project = null;
       if (projectId) {
         if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
@@ -1174,6 +1181,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           retentionRuns: core.config.settings.historyRetentionRuns,
           scanned: runs.length,
           degraded: history.degraded,
+          reason: history.reason || '',
         },
       });
       sendJson(res, 200, { stats });

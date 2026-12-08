@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { Store } from '../src/store.js';
 import { ConfigStore } from '../src/config.js';
 import { buildStats } from '../src/stats.js';
-import { checkWorkspaceScope } from '../src/mcp.js';
+import { checkWorkspaceScope, resolveScopedRun } from '../src/mcp.js';
 
 function tempDir(t, prefix = 'icolink-c03-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -183,4 +183,160 @@ test('C03/P-308 不属于任何项目的运行照旧可读，匹配的项目也�
     checkWorkspaceScope({ run: { projectId: 'prj_abcdefgh' }, projectId: 'prj_abcdefgh' }).ok,
     true,
   );
+});
+
+
+test('C03/P-301 调小保留条数不能删掉运行中的记录，磁盘与索引一起收', (t) => {
+  const dir = tempDir(t);
+  const { make } = storeAt(t, dir);
+  const store = make({ maxRuns: 10 });
+  seedRuns(store, 10);
+
+  const live = store.createRun({
+    prompt: '正在跑的任务', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+  });
+  store.updateRun(live.id, { state: 'RUNNING' });
+  // 故意让它成为最老的一条：按 createdAt 裁的话它第一个被删。
+  store.get(live.id).createdAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  store.persist();
+
+  const result = store.setRetention({ maxRuns: 4 });
+  assert.ok(store.get(live.id), '运行中的记录不能被裁掉');
+  assert.ok(fs.existsSync(path.join(dir, 'runs', `${live.id}.json`)), '磁盘上的文件也不能少');
+  assert.equal(store.list(20).length, 4);
+  assert.equal(fs.readdirSync(path.join(dir, 'runs')).length, 4, '磁盘要跟内存一起收');
+  assert.ok(result.removed.length >= 1);
+
+  const reloaded = make({ maxRuns: 4 });
+  assert.ok(reloaded.get(live.id), '重启后运行中的记录仍在');
+  assert.equal(reloaded.list(20).length, 4, '被清理的旧记录不能从索引里复活');
+});
+
+test('C03/P-308 MCP 其他入口同样守项目边界，省略 runId 也只落到无项目运行', () => {
+  const projectRun = {
+    id: 'run_proj0001', projectId: 'prj_abcdefgh', state: 'COMPLETED', steps: [],
+  };
+  const plainRun = {
+    id: 'run_plain0001', projectId: '', state: 'COMPLETED', steps: [],
+  };
+  const map = new Map([[projectRun.id, projectRun], [plainRun.id, plainRun]]);
+  const core = {
+    store: {
+      get: (id) => map.get(id) || null,
+      list: () => [
+        { id: projectRun.id, projectId: projectRun.projectId, createdAt: '2026-12-08T02:00:00Z' },
+        { id: plainRun.id, projectId: '', createdAt: '2026-12-08T01:00:00Z' },
+      ],
+    },
+  };
+
+  // get_run / board_read / decide_budget 共用这一个入口：只给 runId 时必须拒绝。
+  assert.match(resolveScopedRun(core, { runId: projectRun.id }).error, /projectId/);
+  assert.equal(resolveScopedRun(core, {
+    runId: projectRun.id, projectId: 'prj_abcdefgh',
+  }).run, projectRun);
+  assert.match(
+    resolveScopedRun(core, { runId: projectRun.id, projectId: 'prj_zzzzzzzz' }).error,
+    /不属于该项目/,
+  );
+  assert.equal(resolveScopedRun(core, { runId: plainRun.id }).run, plainRun);
+
+  // 非字符串不能被当成「没给」：那会让 123 这类值静默退化成无项目访问。
+  assert.match(resolveScopedRun(core, { runId: plainRun.id, projectId: 123 }).error, /字符串/);
+  assert.match(resolveScopedRun(core, { runId: 0, latest: true }).error, /运行 id/);
+  assert.equal(checkWorkspaceScope({ run: plainRun, projectId: 123 }).code, 'project_id_invalid');
+
+  // 省略 runId 时的兜底：不声明项目只能选「无项目」的运行。
+  assert.equal(resolveScopedRun(core, { latest: true }).run, plainRun);
+  assert.equal(resolveScopedRun(core, { projectId: 'prj_abcdefgh', latest: true }).run, projectRun);
+  assert.match(resolveScopedRun(core, { runId: 'run_missing' }).error, /找不到/);
+});
+
+
+test('C03/P-301 活跃运行多于保留上限时，列表与重启都不能丢', (t) => {
+  const dir = tempDir(t);
+  const { make } = storeAt(t, dir);
+  const store = make({ maxRuns: 2 });
+  const active = [];
+  for (let index = 0; index < 3; index += 1) {
+    const run = store.createRun({
+      prompt: `并发 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    });
+    store.updateRun(run.id, { state: 'RUNNING' });
+    active.push(run.id);
+  }
+  store.persist();
+
+  // 保留上限 2、并发 3：正在跑的三条必须都可见，不能被 list 的上限夹掉。
+  assert.equal(store.list(40).length, 3, '活跃记录不能被保留上限隐藏');
+  const reloaded = make({ maxRuns: 2 });
+  assert.equal(reloaded.list(40).length, 3, '重启后也要全部加载');
+  for (const id of active) assert.ok(reloaded.get(id), `${id} 不能被加载阶段丢掉`);
+  assert.equal(fs.readdirSync(path.join(dir, 'runs')).length, 3, '磁盘文件也不能被当孤儿裁掉');
+});
+
+test('C03/P-301 删除失败时保留内存与索引，不为凑数多删下一条', (t) => {
+  const dir = tempDir(t);
+  const { make, file } = storeAt(t, dir);
+  const store = make({ maxRuns: 10 });
+  seedRuns(store, 6);
+  const before = [...store.runs.keys()];
+
+  // 模拟 Windows 文件被占用：removeRun 返回 false；prune 也删不掉第一条。
+  store.storage.removeRun = () => false;
+  store.storage.prune = ({ entries }) => ({
+    removed: [],
+    failed: entries.slice(0, 1).map((entry) => entry.id),
+  });
+
+  const result = store.setRetention({ maxRuns: 4 });
+  assert.deepEqual(result.removed, [], '删不掉就不能报告「已删除」');
+  assert.equal(store.runs.size, 6, '删除失败时不能把内存记录删掉');
+  assert.match(store.lastPersistError || '', /删不掉/);
+
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(index.runs.length, 6, '失败的那条与其余记录都要留在索引里，等下次重试');
+  assert.ok(before.every((id) => index.runs.some((item) => item.id === id)));
+});
+
+test('C03/P-310 坏记录与非法索引 id 不让启动或统计崩掉', (t) => {
+  const dir = tempDir(t);
+  const { make, file } = storeAt(t, dir);
+  const store = make({ maxRuns: 40 });
+  const [keep] = seedRuns(store, 1);
+  const broken = store.createRun({
+    prompt: '坏记录', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+  });
+  store.updateRun(broken.id, { state: 'COMPLETED', outcome: 'ok' });
+  store.persist();
+
+  // 1) 记录里的 id 非法（文件还在，条目认不出来）——不能被当成可用记录。
+  const brokenFile = store.recordPath(broken.id);
+  const brokenData = JSON.parse(fs.readFileSync(brokenFile, 'utf8'));
+  brokenData.id = `run_${'x'.repeat(70)}`;
+  fs.writeFileSync(brokenFile, JSON.stringify(brokenData));
+
+  // 2) 索引里塞一条非法 id——runPath 会抛错，不能拖垮启动。
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  index.runs.push({ id: '../../evil', createdAt: new Date().toISOString() });
+  fs.writeFileSync(file, JSON.stringify(index));
+
+  const reloaded = make({ maxRuns: 40 });
+  assert.ok(reloaded.get(keep), '合法记录仍要加载');
+  assert.equal(reloaded.get(broken.id), null, '坏记录被跳过，而不是把整个 Store 打崩');
+  const history = reloaded.historyRuns();
+  assert.equal(history.degraded, true);
+  assert.match(history.reason, /丢失|损坏/);
+});
+
+test('C03/P-310 索引无法识别时，统计必须标降级而不是报「0 条完整数据」', (t) => {
+  const dir = tempDir(t);
+  const { make, file } = storeAt(t, dir);
+  fs.writeFileSync(file, JSON.stringify({ schema: 99, runs: [] }));
+
+  const store = make({ maxRuns: 40 });
+  const history = store.historyRuns();
+  assert.equal(history.degraded, true);
+  assert.match(history.reason, /索引/);
+  assert.deepEqual(history.runs, []);
 });

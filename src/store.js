@@ -46,7 +46,8 @@ export function normalizeRetentionRuns(value, fallback = MAX_RUNS) {
 }
 
 /** 允许 0：0 是「没指定」，不能当成 10 秒的下限。 */
-function safeTimeout(value) {  const n = Number(value);
+function safeTimeout(value) {
+  const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return clampInt(n, 10_000, 3_600_000, 0);
 }
@@ -222,6 +223,8 @@ export class Store {
     // 分文件存储（P-301）：索引仍写在 `file`（默认 sessions.json），
     // 每条运行落在同目录的 `runs/<id>.json`。
     this.storage = new SessionFiles(file, {
+      // 构造层保留「想设多少就多少」的能力（测试与嵌入式调用需要小上限）；
+      // 设置入口 setRetention 才按 4–500 收敛。生产装配传的是已 sanitize 的值。
       maxRuns: Number.isFinite(Number(options.maxRuns)) ? Number(options.maxRuns) : MAX_RUNS,
       maxBytes: Number.isFinite(Number(options.maxBytes)) ? Number(options.maxBytes) : MAX_STORE_BYTES,
     });
@@ -236,20 +239,38 @@ export class Store {
     this.storeUnsupported = false;
     // 最近一次落盘失败的原因。定时器里吞掉异常不能让失败无声无息。
     this.lastPersistError = '';
+    // 加载阶段跳过了多少坏记录/丢了多少文件（统计要据此标 degraded）。
+    this.loadSkipped = 0;
+    this.loadMissing = 0;
     this.#load();
   }
 
   #load() {
     const { records, legacy, repaired, missing, unsupported } = this.storage.load();
-    // 自愈时记录来自目录顺序，不排序就 slice 会把**最新**的几条切掉。
-    const ordered = [...records].sort((a, b) => String(b?.createdAt).localeCompare(String(a?.createdAt)));
-    // 这里必须用**配置的**上限，不是常量 MAX_RUNS：保留策略（P-301）允许用户
-    // 把上限调到 200 条，若加载时还按 40 切，用户改完设置重启会发现「设置生效了，
-    // 但历史只剩 40 条」——比不生效更难解释。
-    for (const item of ordered.slice(0, this.storage.maxRuns)) {
-      const run = sanitizeStoredRun(item);
-      if (run) this.runs.set(run.id, run);
+    this.loadMissing = Number(missing) || 0;
+    // 先 sanitize 再排序/截断。反过来的话，一条坏记录会占掉一个名额：
+    // 排在它后面的合法老记录不加载，下一次 persist 还可能把它的文件裁掉。
+    const sanitized = [];
+    let skipped = 0;
+    for (const item of records) {
+      try {
+        const run = sanitizeStoredRun(item);
+        if (run) sanitized.push(run);
+        else skipped += 1;
+      } catch {
+        skipped += 1;
+      }
     }
+    this.loadSkipped = skipped;
+
+    const newestFirst = (a, b) => String(b.createdAt).localeCompare(String(a.createdAt));
+    // 非终态优先：保留上限可以小到 4，而并发上限默认 6、最大 12。
+    // 先按条数切原始记录，会把正在跑的运行切掉；重启后它们还会被当成孤儿删掉。
+    const active = sanitized.filter((run) => !isTerminal(run.state)).sort(newestFirst);
+    const terminal = sanitized.filter((run) => isTerminal(run.state)).sort(newestFirst);
+    const room = Math.max(0, this.storage.maxRuns - active.length);
+    for (const run of active) this.runs.set(run.id, run);
+    for (const run of terminal.slice(0, room)) this.runs.set(run.id, run);
 
     if (unsupported) {
       // 索引存在但认不出（降级运行写的新 schema、字段被手工改错），且目录里
@@ -411,7 +432,11 @@ export class Store {
       const run = this.runs.get(runId);
       try {
         if (run) this.storage.saveRun(this.#serialize(run));
-        else this.storage.removeRun(runId);
+        else if (!this.storage.removeRun(runId)) {
+          // 删不掉就留到下次再试；不能假装成功，否则索引与磁盘会对不上。
+          this.dirty.add(runId);
+          this.lastPersistError = `删除历史记录失败：${runId}`;
+        }
       } catch (error) {
         // 单条写失败不能拖垮其余记录：把它重新标脏，下次再试一次。
         if (run) this.dirty.add(runId);
@@ -426,16 +451,20 @@ export class Store {
     const protectedIds = [...this.runs.values()]
       .filter((run) => !isTerminal(run.state))
       .map((run) => run.id);
-    let removed = [];
     try {
-      removed = this.storage.prune({ entries, protectedIds });
+      // prune 现在把「删不掉的」单独交回：删不掉的那条要留在索引里，
+      // 否则重启时它会被当成索引外记录重新扫回来——看起来像已删记录复活。
+      const pruned = this.storage.prune({ entries, protectedIds }) || {};
+      const removed = Array.isArray(pruned.removed) ? pruned.removed : [];
+      const failed = new Set(Array.isArray(pruned.failed) ? pruned.failed : []);
       if (removed.length) {
         // 内存与磁盘必须一致：只删文件不删内存，下一次 persist 会把它们写回来，
         // 「保留策略」就成了每 1.2 秒复活一次的笑话。
         for (const runId of removed) this.runs.delete(runId);
       }
+      if (failed.size) this.lastPersistError = `有 ${failed.size} 条历史记录删不掉，已保留索引`;
       const gone = new Set(removed);
-      this.storage.saveIndex(entries.filter((entry) => !gone.has(entry.id)));
+      this.storage.saveIndex(entries.filter((entry) => !gone.has(entry.id) || failed.has(entry.id)));
     } catch (error) {
       this.lastPersistError = String(error?.message || error);
     }
@@ -522,6 +551,12 @@ export class Store {
    *
    * 上限从「写死的 40」变成用户可配置之后，改完设置必须当场生效：只写进配置
    * 文件、等下次重启才生效，用户看到的是「设置保存了，但历史还是只有 40 条」。
+   *
+   * 两条约束不能违反：
+   * 1. **正在跑的记录不删**。删掉它，界面会显示「这次运行不见了」，编排层
+   *    后续的 updateRun 也写不回去——任务还在跑，成果却没人接。
+   * 2. **磁盘与内存一起收**。只删内存里的对象，文件还在磁盘上；重启后会按
+   *    索引重新加载回来，看起来像「保留了 4 条，重启变回 40 条」。
    */
   setRetention({ maxRuns, maxBytes } = {}) {
     if (Number.isFinite(Number(maxRuns)) && Number(maxRuns) > 0) {
@@ -530,10 +565,34 @@ export class Store {
     if (Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0) {
       this.storage.maxBytes = Math.max(1024 * 1024, Number(maxBytes));
     }
-    // 内存里也按新上限收一次，界面列表立即反映。
-    const ordered = [...this.runs.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    for (const run of ordered.slice(this.storage.maxRuns)) this.runs.delete(run.id);
-    return { maxRuns: this.storage.maxRuns, maxBytes: this.storage.maxBytes };
+
+    const active = [...this.runs.values()].filter((run) => !isTerminal(run.state));
+    const terminal = [...this.runs.values()]
+      .filter((run) => isTerminal(run.state))
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    // 活跃运行先占额度；剩下的才轮到最新的终态记录。
+    const room = Math.max(0, this.storage.maxRuns - active.length);
+    const removed = [];
+    for (const run of terminal.slice(room)) {
+      // removeRun 失败时返回 false（不抛）：不能把内存删掉、磁盘留着。
+      // 否则重启时 index 外的文件会被 scan 回来，「已清理」的记录复活。
+      const ok = this.storage.removeRun(run.id);
+      if (!ok) {
+        this.lastPersistError = `清理历史记录失败：${run.id}`;
+        continue;
+      }
+      this.runs.delete(run.id);
+      removed.push(run.id);
+    }
+
+    // 再走一次完整的落盘：按条数/字节让磁盘层收一次（它自带「非终态不动」
+    // 与孤儿文件处理），并把索引写成与内存一致。
+    try {
+      this.persist();
+    } catch (error) {
+      this.lastPersistError = `清理历史索引失败：${error?.message || error}`;
+    }
+    return { maxRuns: this.storage.maxRuns, maxBytes: this.storage.maxBytes, removed };
   }
 
   /**
@@ -547,16 +606,31 @@ export class Store {
    * `source.note` 判断是不是降级了。
    */
   historyRuns({ limit = 0 } = {}) {
-    let records = null;
+    let loaded = null;
     try {
-      records = this.storage.load().records;
+      loaded = this.storage.load();
     } catch (error) {
       this.lastPersistError = `历史记录读取失败：${error?.message || error}`;
-      return { runs: [...this.runs.values()], degraded: true };
+      return {
+        runs: [...this.runs.values()],
+        degraded: true,
+        reason: '历史记录读取失败',
+      };
     }
-    const ordered = records
-      .map((item) => sanitizeStoredRun(item))
-      .filter(Boolean)
+    const raw = Array.isArray(loaded?.records) ? loaded.records : [];
+    const sanitized = [];
+    let skipped = 0;
+    for (const item of raw) {
+      // 单条坏记录不能把整个统计打崩：跳过并让调用方看到 degraded。
+      try {
+        const run = sanitizeStoredRun(item);
+        if (run) sanitized.push(run);
+        else skipped += 1;
+      } catch {
+        skipped += 1;
+      }
+    }
+    const ordered = sanitized
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     // 磁盘 + 内存合并：落盘是防抖的，刚落定的那条运行磁盘上可能还没有，
     // 内存里的那份也可能是更新的快照。同 id 以内存为准——它一定是较新的。
@@ -564,8 +638,20 @@ export class Store {
     for (const run of this.runs.values()) byId.set(run.id, run);
     const merged = [...byId.values()]
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const cap = Number(limit) > 0 ? Number(limit) : this.storage.maxRuns;
-    return { runs: merged.slice(0, cap), degraded: false };
+    const active = merged.filter((run) => !isTerminal(run.state)).length;
+    // 活跃运行优先，且不允许 limit 超过保留上限造成无界返回。
+    const cap = Math.max(this.storage.maxRuns, active);
+    const asked = Number(limit) > 0
+      ? Math.min(Math.max(1, Math.trunc(Number(limit))), cap)
+      : cap;
+    const missing = Number(loaded?.missing) || 0;
+    const degraded = Boolean(loaded?.unsupported) || missing > 0 || skipped > 0;
+    const reason = loaded?.unsupported
+      ? '索引格式无法识别'
+      : (missing > 0
+        ? `有 ${missing} 条记录文件丢失`
+        : (skipped > 0 ? `跳过 ${skipped} 条损坏记录` : ''));
+    return { runs: merged.slice(0, asked), degraded, reason };
   }
 
   get(runId) {
@@ -661,9 +747,12 @@ export class Store {
   }
 
   list(limit = 20) {
+    const active = [...this.runs.values()].filter((run) => !isTerminal(run.state)).length;
+    // 活跃运行必须始终可见：上限 4、并发 6 时，正在跑的 6 条一条都不能被隐藏。
+    const cap = Math.max(this.storage.maxRuns, active);
     return [...this.runs.values()]
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-      .slice(0, clampInt(limit, 1, this.storage.maxRuns, 20))
+      .slice(0, clampInt(limit, 1, cap, 20))
       .map((run) => ({
         id: run.id,
         mode: run.mode,
@@ -1329,7 +1418,9 @@ function sanitizeTaskGraph(raw) {
         artifacts: list(task.artifacts, 6, 200),
         // 与别人共享的文件（O-212）：不加这一项，`classifyArtifacts` 的结果
         // 只写不读，用户事后完全看不到「这个文件可能是别人写的」。
-        sharedArtifacts: list(task.artifactsShared?.map?.((item) => item.path) || [], 6, 200),
+        sharedArtifacts: list((Array.isArray(task.artifactsShared) ? task.artifactsShared : [])
+          .filter((item) => item && typeof item.path === 'string')
+          .map((item) => item.path), 6, 200),
         // 只存路径的话，「和谁共享」就丢了：界面能标「共享」，却回答不了
         // 「那是谁写的」。两个字段并存：路径给列表用，对象给追溯用。
         artifactsShared: Array.isArray(task.artifactsShared)

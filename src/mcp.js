@@ -45,7 +45,10 @@ const TOOLS = [
     description: '按 id 查询一次运行的状态与各 harness 的产出。',
     inputSchema: {
       type: 'object',
-      properties: { runId: { type: 'string' } },
+      properties: {
+        runId: { type: 'string' },
+        projectId: { type: 'string', description: '项目 id；运行属于项目时必须带上，否则拒绝' },
+      },
       required: ['runId'],
       additionalProperties: false,
     },
@@ -57,6 +60,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         runId: { type: 'string', description: '运行 id' },
+        projectId: { type: 'string', description: '项目 id；运行属于项目时必须带上，否则拒绝' },
         action: { type: 'string', enum: ['grant', 'deny'], description: 'grant 追加预算继续；deny 停止' },
         limits: {
           type: 'object',
@@ -74,6 +78,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         runId: { type: 'string', description: '运行 id；省略时取最近一次运行' },
+        projectId: { type: 'string', description: '项目 id；省略 runId 时用来限定范围' },
         limitPerEntry: {
           type: 'integer',
           minimum: 400,
@@ -162,9 +167,18 @@ function formatBoard(board) {
  * @returns {{ok: true} | {ok: false, code: string, message: string}}
  */
 export function checkWorkspaceScope({ run, projectId = '' } = {}) {
+  // 非字符串不能被当成「没给」：数字/对象 123 会被静默忽略，然后按无项目放行。
+  if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+    return { ok: false, code: 'project_id_invalid', message: '项目 id 必须是字符串。' };
+  }
   const asked = typeof projectId === 'string' ? projectId.trim() : '';
   if (asked && !/^prj_[a-z0-9]{8,20}$/.test(asked)) {
     return { ok: false, code: 'project_id_invalid', message: '项目 id 格式不正确。' };
+  }
+  // 记录里的 projectId 只可能是字符串（写入路径都 sanitize 过）；万一不是，
+  // 必须 fail-closed，不能把它当成「无项目」放行。
+  if (run?.projectId !== undefined && run?.projectId !== null && typeof run.projectId !== 'string') {
+    return { ok: false, code: 'project_mismatch', message: '这次运行的项目归属不可识别。' };
   }
   const runProject = typeof run?.projectId === 'string' ? run.projectId : '';
   if (asked && runProject !== asked) {
@@ -174,10 +188,53 @@ export function checkWorkspaceScope({ run, projectId = '' } = {}) {
     return {
       ok: false,
       code: 'project_scope_required',
-      message: '这次运行属于一个项目，请带上 projectId 再读——只用 runId 会绕过项目边界。',
+      message: '这次运行属于一个项目，请带上 projectId 再访问——只用 runId 会绕过项目边界。',
     };
   }
   return { ok: true };
+}
+
+/**
+ * 按 runId / projectId 取一次运行，并统一做项目边界检查。
+ *
+ * 只修 `icolink_workspace_read` 是不够的：`get_run` 会回各 Agent 的正文、
+ * `board_read` 会回黑板、`decide_budget` 甚至能对别的项目的运行追加预算。
+ * 只要有一个入口只认 runId，项目边界就形同虚设。
+ *
+ * `latest` 用于「省略 runId 时取最近一次」：没声明项目时只能落到**不属于
+ * 任何项目**的运行，否则就是拿默认行为绕过了边界。
+ *
+ * @returns {{run: object} | {error: string}}
+ */
+export function resolveScopedRun(core, { runId = '', projectId = '', latest = false } = {}) {
+  if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
+    return { error: '项目 id 必须是字符串。' };
+  }
+  // runId 同理：0/false/[] 不能被当成「省略」去落到 latest。
+  if (runId !== undefined && runId !== null && typeof runId !== 'string') {
+    return { error: '运行 id 必须是字符串。' };
+  }
+  const asked = typeof projectId === 'string' ? projectId.trim() : '';
+  const want = typeof runId === 'string' ? runId.trim() : '';
+  let run = want ? core.store.get(want) : null;
+  if (!run && !want && latest) {
+    const candidates = core.store.list(40);
+    const hit = asked
+      ? candidates.find((item) => item.projectId === asked)
+      : candidates.find((item) => !item.projectId);
+    run = hit ? core.store.get(hit.id) : null;
+  }
+  if (!run) {
+    if (want) return { error: '找不到这次运行。' };
+    return {
+      error: asked
+        ? '这个项目下还没有可读的运行记录。'
+        : '还没有任何运行记录（不属于任何项目的运行才会在这里被默认选中；项目内的运行请带上 projectId）。',
+    };
+  }
+  const scope = checkWorkspaceScope({ run, projectId: asked });
+  if (!scope.ok) return { error: scope.message };
+  return { run };
 }
 
 export function startMcpServer({ core }) {
@@ -206,7 +263,12 @@ export function startMcpServer({ core }) {
     if (name === 'icolink_dispatch') {
       // 项目（P-309）：MCP 也必须走同一套范围校验。只在 HTTP 层限制，
       // MCP 就成了一条绕过项目文件范围的侧门。
-      const projectId = typeof args.projectId === 'string' ? args.projectId : '';
+      const rawProjectId = args.projectId;
+      if (rawProjectId !== undefined && rawProjectId !== null && typeof rawProjectId !== 'string') {
+        reply(id, { content: [{ type: 'text', text: '项目 id 必须是字符串。' }], isError: true });
+        return;
+      }
+      const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
       let project = null;
       if (projectId) {
         if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
@@ -259,11 +321,12 @@ export function startMcpServer({ core }) {
     }
 
     if (name === 'icolink_get_run') {
-      const run = core.store.get(String(args.runId || ''));
-      if (!run) {
-        reply(id, { content: [{ type: 'text', text: '找不到这次运行。' }], isError: true });
+      const resolved = resolveScopedRun(core, { runId: args.runId, projectId: args.projectId });
+      if (resolved.error) {
+        reply(id, { content: [{ type: 'text', text: resolved.error }], isError: true });
         return;
       }
+      const run = resolved.run;
       const outputs = {};
       for (const step of run.steps) outputs[step.id] = step.output;
       if (run.synthesis) outputs[run.synthesis.id] = run.synthesis.output;
@@ -272,7 +335,16 @@ export function startMcpServer({ core }) {
     }
 
     if (name === 'icolink_decide_budget') {
-      const runId = String(args.runId || '');
+      const resolved = resolveScopedRun(core, { runId: args.runId, projectId: args.projectId });
+      if (resolved.error) {
+        reply(id, { content: [{ type: 'text', text: resolved.error }], isError: true });
+        return;
+      }
+      const runId = resolved.run.id;
+      if (args.action !== 'grant' && args.action !== 'deny') {
+        reply(id, { content: [{ type: 'text', text: 'action 只能是 grant 或 deny。' }], isError: true });
+        return;
+      }
       try {
         const result = args.action === 'grant'
           ? core.orchestrator.grantBudget(runId, args.limits && typeof args.limits === 'object' ? args.limits : {})
@@ -290,15 +362,16 @@ export function startMcpServer({ core }) {
         reply(id, { content: [{ type: 'text', text: '共享黑板未启用。' }], isError: true });
         return;
       }
-      let runId = typeof args.runId === 'string' ? args.runId : '';
-      if (!runId) {
-        const latest = core.store.list(1)[0];
-        runId = latest?.id || '';
-      }
-      if (!runId) {
-        reply(id, { content: [{ type: 'text', text: '还没有任何运行记录。' }], isError: true });
+      const resolved = resolveScopedRun(core, {
+        runId: args.runId,
+        projectId: args.projectId,
+        latest: true,
+      });
+      if (resolved.error) {
+        reply(id, { content: [{ type: 'text', text: resolved.error }], isError: true });
         return;
       }
+      const runId = resolved.run.id;
       const limit = Number.isFinite(Number(args.limitPerEntry))
         ? Math.max(400, Math.min(12000, Number(args.limitPerEntry)))
         : 4000;
@@ -308,40 +381,18 @@ export function startMcpServer({ core }) {
     }
 
     if (name === 'icolink_workspace_read') {
-      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
-      let runId = typeof args.runId === 'string' ? args.runId : '';
-      if (!runId) {
-        const candidates = core.store.list(40);
-        // 没给 runId 时的兜底也要守边界：不声明项目就只能读「不属于任何项目」的运行。
-        const latest = projectId
-          ? candidates.find((run) => run.projectId === projectId)
-          : candidates.find((run) => !run.projectId);
-        runId = latest?.id || '';
-      }
-      if (!runId) {
-        reply(id, {
-          content: [{
-            type: 'text',
-            text: projectId
-              ? '这个项目下还没有可读的运行记录。'
-              : '还没有任何运行记录（不属于任何项目的运行才会在这里被默认选中；项目内的运行请带上 projectId）。',
-          }],
-          isError: true,
-        });
+      // 与 get_run / board_read / decide_budget 共用同一个入口：边界规则只写一遍，
+      // 不会出现「某个入口只查了 projectId 是否匹配、没查它是否缺失」。
+      const resolved = resolveScopedRun(core, {
+        runId: args.runId,
+        projectId: args.projectId,
+        latest: true,
+      });
+      if (resolved.error) {
+        reply(id, { content: [{ type: 'text', text: resolved.error }], isError: true });
         return;
       }
-      const run = core.store.get(runId);
-      if (!run) {
-        reply(id, { content: [{ type: 'text', text: '找不到这次运行。' }], isError: true });
-        return;
-      }
-      // 项目边界（P-308）：以前只在「给了 projectId 且不匹配」时拒绝，
-      // 于是只给 runId 就能跨项目读。现在三项都校验。
-      const scope = checkWorkspaceScope({ run, projectId });
-      if (!scope.ok) {
-        reply(id, { content: [{ type: 'text', text: scope.message }], isError: true });
-        return;
-      }
+      const run = resolved.run;
       try {
         const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
         reply(id, { content: [{ type: 'text', text: formatWorkspace(result.workspace) }] });

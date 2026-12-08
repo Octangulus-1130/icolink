@@ -131,7 +131,13 @@ export class SessionFiles {
         const id = typeof entry?.id === 'string' ? entry.id : '';
         if (!id) continue;
         listed.add(id);
-        const record = this.#readRun(id);
+        // 索引可以被手工编辑：非法 id 会让 runPath 抛错，不能让它拖垮启动。
+        let record = null;
+        try {
+          record = this.#readRun(id);
+        } catch {
+          record = null;
+        }
         if (record) records.push(record);
         else missing += 1;
       }
@@ -140,7 +146,12 @@ export class SessionFiles {
       let extras = 0;
       for (const id of this.#scanIds()) {
         if (listed.has(id)) continue;
-        const record = this.#readRun(id);
+        let record = null;
+        try {
+          record = this.#readRun(id);
+        } catch {
+          record = null;
+        }
         if (record) {
           records.push(record);
           extras += 1;
@@ -200,8 +211,11 @@ export class SessionFiles {
       return;
     }
     const cutoff = Date.now() - 60 * 60 * 1000;
+    // 只清 writeJsonDurable 自己留下的临时文件：`<run>.json.<pid>.<ts>.<rand>.tmp`。
+    // 光看 `.tmp` 后缀会把自定义 sessionsFile 时别人的临时文件也删掉。
+    const tmpRe = /^run_[A-Za-z0-9_-]{4,60}\.json\.\d+\.\d+\.[0-9a-f]+\.tmp$/;
     for (const name of names) {
-      if (!name.endsWith('.tmp')) continue;
+      if (!tmpRe.test(name)) continue;
       const file = path.join(this.runsDir, name);
       try {
         if (statSync(file).mtimeMs < cutoff) rmSync(file, { force: true });
@@ -341,6 +355,7 @@ export class SessionFiles {
     let count = this.#files().length;
     let total = this.totalBytes();
     const removed = [];
+    const failed = [];
     for (const entry of candidates) {
       if (count <= this.maxRuns && total <= this.maxBytes) break;
       try {
@@ -351,9 +366,12 @@ export class SessionFiles {
         total -= entry.size;
         removed.push(entry.id);
       } catch {
-        /* 删不掉就跳过，别把额度算错 */
+        // 删不掉就停：继续删下一条只是为了「凑够条数」，会把本来能留的
+        // 记录也删掉。把 failed 交回调用方，索引里保留它，下次再试。
+        failed.push(entry.id);
+        break;
       }
     }
-    return removed;
+    return { removed, failed };
   }
 }

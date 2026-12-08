@@ -275,8 +275,10 @@ const EN = {
   '深色': 'Dark',
   '最近记录条数': 'Recent sessions shown',
   '历史保留条数': 'History retained',
-  '「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行。':
-    '“Recent sessions shown” only controls the sidebar; “History retained” is how many runs actually stay on disk — raise it so stats can see older runs.',
+  '「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。':
+    '“Recent sessions shown” only controls the sidebar; “History retained” is how many runs actually stay on disk — raise it so stats can see older runs; lowering it deletes the excess immediately and cannot be undone.',
+  '历史保留条数调小，已删除 {count} 条旧记录':
+    'Retention lowered; {count} old run(s) were deleted.',
   '运行时': 'Runtime',
   '同时运行上限': 'Parallel limit',
   '同一 Harness 并发上限': 'Per-harness concurrency',
