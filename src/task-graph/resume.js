@@ -18,10 +18,10 @@
  * 降级重跑）仍然由调用方决定怎么用。
  */
 
-const TASK_DONE = 'COMPLETED';
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
+
+const TASK_DONE = 'COMPLETED';
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
 /** 任务是否可以作为「已完成成果」复用：完成且不欠人工确认。 */
@@ -317,7 +317,8 @@ export async function planResumeWithCheck(run, { cwd = '', exists } = {}) {
   return { plan, demoted, missing: check.missing };
 }
 
-/** 一句话说明这次续跑打算做什么，给运行说明与界面用。 */export function describeResume(plan) {
+/** 一句话说明这次续跑打算做什么，给运行说明与界面用。 */
+export function describeResume(plan) {
   if (!plan) return '';
   if (!plan.ok) {
     return plan.problems.map((item) => item.detail).filter(Boolean).join('；') || '无法续跑';

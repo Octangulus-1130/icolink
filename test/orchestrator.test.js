@@ -1720,9 +1720,13 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
       ],
     },
   });
+  // 预演从 C02 起会核对成果文件是否还在；这个用例验证的是「复用」，
+  // 材料就必须真实存在，否则它验证的是另一条路径（降级重跑）。
+  fs.mkdirSync(path.join(roots[0], 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(roots[0], 'docs/req.md'), '# 需求');
   const before = store.list().length;
 
-  const plan = orchestrator.resumePlanOf(run.id);
+  const plan = await orchestrator.resumePlanOf(run.id);
   assert.equal(store.list().length, before, '预演不该创建新运行');
   assert.equal(plan.ok, true);
   assert.deepEqual(plan.tasks.map((item) => item.id), ['t2']);
@@ -1731,7 +1735,37 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
   assert.match(plan.summary, /复用 1 个已完成任务/);
   assert.equal(plan.parentRunId, run.id);
 
-  assert.throws(() => orchestrator.resumePlanOf('run_nonexistent'), /找不到这次运行/);
+  await assert.rejects(() => orchestrator.resumePlanOf('run_nonexistent'), /找不到这次运行/);
+});
+
+test('C02/P-302 预演也核对成果：文件没了就把任务算作要重跑，不能报「复用」', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-check-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([makeHarness('a', '甲')], roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  const run = store.createRun({ prompt: '历史任务', mode: 'lead', harnessIds: ['a'], cwd: roots[0] });
+  store.updateRun(run.id, {
+    graph: {
+      tasks: [
+        { id: 't1', title: '读需求', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['docs/gone.md'] },
+        { id: 't2', title: '写实现', status: 'FAILED', assignedHarness: 'a', dependencies: ['t1'] },
+      ],
+    },
+  });
+  const before = store.list().length;
+
+  // deliveries/... 不存在：预演必须与执行时一样把 t1 降级，而不是说「复用 1 个」。
+  const plan = await orchestrator.resumePlanOf(run.id);
+  assert.deepEqual(plan.demoted, ['t1']);
+  assert.deepEqual(plan.tasks.map((item) => item.id), ['t1', 't2']);
+  assert.deepEqual(plan.missing.map((item) => item.path), ['docs/gone.md']);
+  assert.match(plan.summary, /已不存在/);
+  assert.equal(store.list().length, before, '预演仍然不该创建运行');
 });
 
 test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血缘', async (t) => {
@@ -2128,4 +2162,23 @@ test('C02/P-303 分支默认不和父运行共用工作目录，父目录一个�
   assert.equal(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8'), '父运行的文件');
   assert.equal(fs.existsSync(path.join(dir, 'branch-out.txt')), false, '分支的写入不能落到父目录');
   assert.ok(fs.existsSync(path.join(branch.cwd, 'branch-out.txt')), '分支产出应当在它自己的工作区里');
+});
+
+test('C02/P-303 分支：原运行没有工作目录时明确拒绝，不把目录建到进程目录', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-nocwd-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([makeHarness('a', '甲')], roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+
+  // 旧数据或人工构造的运行可能没有 cwd。分支不能拿进程启动目录凑数。
+  const parent = store.createRun({ prompt: '旧运行', mode: 'broadcast', harnessIds: ['a'], cwd: '' });
+  await assert.rejects(
+    () => orchestrator.branchRun(parent.id, { prompt: '再来一次' }),
+    (error) => error.status === 400 && error.code === 'parent_cwd_missing',
+  );
+  assert.equal(store.list().length, 1, '被拒绝的分支不能留下运行记录');
 });

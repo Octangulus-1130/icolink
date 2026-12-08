@@ -235,7 +235,7 @@ async function commandResume(argv) {
   }
   const core = createCore();
   try {
-    const plan = core.orchestrator.resumePlanOf(runId);
+    const plan = await core.orchestrator.resumePlanOf(runId);
     if (!plan.ok) {
       console.error(`不能续跑：${plan.summary}`);
       process.exitCode = 1;

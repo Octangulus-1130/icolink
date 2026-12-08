@@ -90,3 +90,44 @@ test('C02/P-303 分支工作区：符号链接不跟随', async (t) => {
   assert.equal(workspace.skipped[0].reason, 'symlink');
   assert.equal(fs.existsSync(path.join(workspace.dir, 'link.txt')), false);
 });
+
+test('C02/P-303 分支工作区：中间目录是链接时，不把外部文件复制进来', async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t, 'icolink-branchws-deep-');
+  fs.writeFileSync(path.join(outside, 'secret.txt'), '工作区外');
+  const linkDir = path.join(root, 'linkdir');
+  try {
+    fs.symlinkSync(outside, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+
+  const workspace = await prepareBranchWorkspace(root, { artifacts: ['linkdir/secret.txt'] });
+  assert.deepEqual(workspace.copied, [], '链接祖先下的文件不能被当成分支材料');
+  assert.equal(workspace.skipped[0].reason, 'outside');
+  assert.equal(fs.existsSync(path.join(workspace.dir, 'linkdir', 'secret.txt')), false);
+
+  // 先拆链接，避免临时目录清理时跟进去。
+  try { fs.rmdirSync(linkDir); } catch { try { fs.unlinkSync(linkDir); } catch { /* ignore */ } }
+});
+
+test('C02/P-303 分支工作区：.icolink 本身是链接时拒绝，而不是把目录建到外面', async (t) => {
+  const root = tempDir(t);
+  const outside = tempDir(t, 'icolink-branchws-dot-');
+  const dot = path.join(root, '.icolink');
+  try {
+    fs.symlinkSync(outside, dot, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    t.skip('当前环境不允许创建目录链接');
+    return;
+  }
+
+  await assert.rejects(
+    () => prepareBranchWorkspace(root, { artifacts: [] }),
+    /符号链接/,
+  );
+  assert.equal(fs.existsSync(path.join(outside, 'branches')), false, '不能在工作区外建目录');
+
+  try { fs.rmdirSync(dot); } catch { try { fs.unlinkSync(dot); } catch { /* ignore */ } }
+});

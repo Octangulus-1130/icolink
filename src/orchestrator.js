@@ -9,7 +9,7 @@ import { runGraph } from './task-graph/executor.js';
 import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
-import { buildResumePlan, describeResume, planResumeWithCheck } from './task-graph/resume.js';
+import { describeResume, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import {
@@ -1068,14 +1068,28 @@ export class Orchestrator {
    * 只读，不创建任何运行。先让用户看清代价与范围，再决定要不要真的续跑——
    * 直接开跑会让「复用」和「重跑」的边界藏起来，用户只能从账单里发现。
    */
-  resumePlanOf(runId) {
+  /**
+   * 续跑预演。
+   *
+   * 必须与 `resumeRun` 使用同一套成果核对：预演说「复用 1 个」，执行时却因为
+   * 文件已被删而把任务降级重跑，用户看到的和实际发生的就不是一件事。
+   * 核对是只读的，不会创建运行，也不会改动历史记录。
+   */
+  async resumePlanOf(runId) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-    const plan = buildResumePlan(run);
+    const { plan, demoted, missing } = await planResumeWithCheck(run, { cwd: run.cwd });
+    let summary = describeResume(plan);
+    if (missing.length) {
+      summary += `；${missing.length} 个历史成果文件已不存在`
+        + (demoted.length ? `，${demoted.length} 个任务将重新执行` : '，已从材料清单移除');
+    }
     return {
       ...plan,
-      summary: describeResume(plan),
+      summary,
       parentRunId: run.id,
+      demoted,
+      missing,
     };
   }
 
@@ -1121,12 +1135,22 @@ export class Orchestrator {
     let finalCwd = String(cwd || '').trim();
     let workspace = null;
     if (!finalCwd) {
+      // 没有工作目录就无从谈「隔离」：path.resolve('') 会落到进程启动目录，
+      // 分支目录会被建在那里，随后又被 assertCwd 拒绝——留下一个没人认领的
+      // 目录，还给出一个看起来像权限问题的 403。这里直接说清楚。
+      if (!String(parent.cwd || '').trim()) {
+        throw new HttpError(400, '原运行没有工作目录，分支请显式指定 cwd', 'parent_cwd_missing');
+      }
       const artifacts = [...new Set(
         (Array.isArray(parent.graph?.tasks) ? parent.graph.tasks : [])
           .flatMap((task) => (Array.isArray(task?.artifacts) ? task.artifacts : []))
           .filter((file) => typeof file === 'string' && file),
       )];
-      workspace = await prepareBranchWorkspace(parent.cwd, { artifacts });
+      try {
+        workspace = await prepareBranchWorkspace(parent.cwd, { artifacts });
+      } catch (error) {
+        throw new HttpError(400, `原运行的工作目录不可用：${error?.message || error}`, 'parent_cwd_unavailable');
+      }
       finalCwd = workspace.dir;
     }
 

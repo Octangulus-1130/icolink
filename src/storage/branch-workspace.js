@@ -40,9 +40,37 @@ export const BRANCH_WORKSPACE_LIMITS = Object.freeze({
  */
 export async function prepareBranchWorkspace(parentCwd, { artifacts = [], limits = {} } = {}) {
   const caps = { ...BRANCH_WORKSPACE_LIMITS, ...limits };
-  const root = path.resolve(String(parentCwd || '.'));
+  const asked = path.resolve(String(parentCwd || '.'));
+  // 父工作区可能是用户写的别名（macOS /var、Windows 短名）。复制边界必须
+  // 在真实路径上判断，否则「同一个目录的两种写法」会让下面的包含检查失效。
+  let root;
+  try {
+    root = await fs.realpath(asked);
+  } catch {
+    throw new Error(`分支工作区的父目录不可用：${asked}`);
+  }
+
+  // `.icolink` 若是指向外部的链接，mkdir 会跟着它把分支目录建到工作区外。
+  // 这是「复制进可写目录」的前置条件，必须先拒绝。
+  for (const part of ['.icolink', path.join('.icolink', 'branches')]) {
+    const target = path.join(root, part);
+    try {
+      const info = await fs.lstat(target);
+      if (info.isSymbolicLink()) {
+        throw new Error(`分支工作区路径是符号链接，拒绝写入：${target}`);
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+
   const dir = path.join(root, '.icolink', 'branches', `branch-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`);
   await fs.mkdir(dir, { recursive: true });
+  // 建完复核一次：中间任何一级被换成链接，这里能发现，而不是把文件写到外面。
+  const realDir = await fs.realpath(dir);
+  if (realDir !== root && !realDir.startsWith(root + path.sep)) {
+    throw new Error('分支工作区落到了授权根之外');
+  }
 
   const copied = [];
   const skipped = [];
@@ -74,14 +102,27 @@ export async function prepareBranchWorkspace(parentCwd, { artifacts = [], limits
       skipped.push({ path: file, reason: 'not_file' });
       continue;
     }
+    // 最后一关：中间某一级是链接时，lstat 看到的是普通文件（祖先已被跟随）。
+    // 复制之前必须按真实路径确认它仍在父工作区内。
+    let real;
+    try {
+      real = await fs.realpath(full);
+    } catch {
+      skipped.push({ path: file, reason: 'missing' });
+      continue;
+    }
+    if (real !== root && !real.startsWith(root + path.sep)) {
+      skipped.push({ path: file, reason: 'outside' });
+      continue;
+    }
     if (copied.length >= caps.maxFiles || bytes + info.size > caps.maxBytes) {
       skipped.push({ path: file, reason: 'budget' });
       continue;
     }
-    const target = path.join(dir, path.relative(root, full));
+    const target = path.join(dir, path.relative(root, real));
     try {
       await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.copyFile(full, target);
+      await fs.copyFile(real, target);
     } catch {
       skipped.push({ path: file, reason: 'copy_failed' });
       continue;

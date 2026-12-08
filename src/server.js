@@ -1355,7 +1355,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
       if (action === '/resume-plan' && method === 'GET') {
         // 续跑预演：只算不跑。用户先看到「复用几个、重跑几个」再决定。
-        sendJson(res, 200, { plan: core.orchestrator.resumePlanOf(runId) });
+        sendJson(res, 200, { plan: await core.orchestrator.resumePlanOf(runId) });
         return;
       }
 
