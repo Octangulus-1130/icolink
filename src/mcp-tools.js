@@ -6,6 +6,7 @@ import { collectWorkspace, formatWorkspace } from './workspace.js';
 import { isTerminal } from './status.js';
 import {
   MCP_TOOL_ACTIONS,
+  checkQuota,
   checkRunAccess,
   checkToolPermission,
   checkWorkspaceAccess,
@@ -296,9 +297,12 @@ export function resolveScopedRun(core, { runId = '', projectId = '', latest = fa
   return { run };
 }
 
-async function waitForRun(core, runId, timeoutMs) {
+async function waitForRun(core, runId, timeoutMs, isCancelled) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    // 客户端发了 notifications/cancelled：放弃等待，但**不**停任务。
+    // 把「我不想等了」和「把任务停掉」分开，是两件事。
+    if (isCancelled?.()) return null;
     const run = core.store.get(runId);
     if (!run) return null;
     if (isTerminal(run.state)) return run;
@@ -308,6 +312,37 @@ async function waitForRun(core, runId, timeoutMs) {
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
   return core.store.get(runId);
+}
+
+/**
+ * 每个客户端的进程内配额计数。
+ *
+ * 只统计本进程发起的运行：跨进程共享计数需要额外的协调，而这里的目的是
+ * 挡住「一个客户端狂发」，进程内的视角已经够用。
+ */
+export function createQuota(core) {
+  const byClient = new Map();
+  const stateOf = (id) => {
+    if (!byClient.has(id)) byClient.set(id, { active: new Set(), times: [] });
+    return byClient.get(id);
+  };
+  return {
+    usage(clientId) {
+      const state = stateOf(clientId);
+      for (const runId of [...state.active]) {
+        const run = core.store.get(runId);
+        if (!run || isTerminal(run.state)) state.active.delete(runId);
+      }
+      const now = Date.now();
+      state.times = state.times.filter((at) => now - at < 60_000);
+      return { active: state.active.size, recent: state.times.length };
+    },
+    track(clientId, runId) {
+      const state = stateOf(clientId);
+      state.active.add(runId);
+      state.times.push(Date.now());
+    },
+  };
 }
 
 /**
@@ -445,7 +480,8 @@ export async function runTool(core, name, args, ctx = {}) {
   };
 
   if (name === 'icolink_list_harnesses') {
-    const list = core.config.listHarnesses()
+    // probe:false：只读客户端不该因为「看一眼列表」就在本机起进程。
+    const list = core.config.listHarnesses({ probe: false })
       .filter((item) => scopeAllows(profile.allow?.harnesses, item.id))
       .map((item) => ({
         id: item.id,
@@ -565,6 +601,10 @@ export async function runTool(core, name, args, ctx = {}) {
       }
     }
 
+    // 配额：同时进行的运行数与每分钟提交数。放在启动之前，不能先跑起来再拒。
+    const quota = checkQuota(profile, ctx.quota?.usage(profile.id) || { active: 0, recent: 0 });
+    if (!quota.ok) return done(quota.message, true, quota.code);
+
     // 超时先夹到与 schema 一致的区间：`timeoutSec: 1e400` 经 JSON 解析是
     // Infinity，不夹的话 wait 的 deadline 也变成 Infinity。
     const timeoutSec = clampInt(args.timeoutSec, 10, 3600, 300);
@@ -589,6 +629,7 @@ export async function runTool(core, name, args, ctx = {}) {
     }
     runId = run.id;
     projectId = run.projectId || projectId;
+    ctx.quota?.track(profile.id, run.id);
     if (key) ctx.idempotency?.commit?.(key, run.id, hash);
 
     // 第 10 条：旧的阻塞调用仍要能用。默认立即返回 runId。
@@ -599,7 +640,15 @@ export async function runTool(core, name, args, ctx = {}) {
         run.id,
         // 与 runner 的硬上限对齐：允许一步合法地跑到 max(3 × 空闲, 30 分钟)。
         Math.max(idleMs * 3, 30 * 60_000) + 60_000,
+        ctx.isCancelled,
       );
+      if (!final) {
+        return done(
+          `客户端取消了等待；运行 ${run.id} 仍在后台继续。用 get_run 查询，或 cancel 停止它。`,
+          false,
+          'wait_cancelled',
+        );
+      }
       // 没有 read 权限时只回状态：产出正文是 read 闸管的事，wait 不能变成旁路。
       if (profile.actions?.read !== true) return done(formatAccepted(final), false, 'ok');
       return done(formatRun(final), false, 'ok');
@@ -724,7 +773,9 @@ export async function runTool(core, name, args, ctx = {}) {
     runId = run.id;
     projectId = run.projectId || projectId;
     try {
-      const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
+      // MCP 读不冻结：冻结是「把这一刻写进磁盘」，应该由用户打开工作空间时触发，
+      // 一个只读调用不该产生写入。
+      const result = await collectWorkspace(core, run, { freeze: false });
       return done(formatWorkspace(result.workspace));
     } catch (error) {
       return done(String(error?.message || error), true, error?.code || 'workspace_failed');

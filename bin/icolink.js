@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
-import { MCP_ACTIONS, McpAuditLog } from '../src/mcp-permissions.js';
+import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../src/mcp-permissions.js';
 import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
@@ -17,6 +17,7 @@ const VALUE_FLAGS = new Set([
   'cwd', 'with', 'mode', 'rounds', 'timeout', 'plan-fallback', 'seconds', 'note', 'prompt', 'keep', 'days',
   // MCP 客户端管理（A-402）
   'client', 'name', 'harnesses', 'projects', 'modes', 'actions', 'roots', 'confirm',
+  'max-active', 'rate',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -42,7 +43,7 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink mcp-clients add <id> [选项]        新增/更新一个客户端
        [--name 显示名] [--harnesses claude,codex|*] [--projects prj_x,*]
        [--modes broadcast,lead] [--actions read,dispatch] [--roots 目录,目录]
-       [--confirm true|false]
+       [--max-active 8] [--rate 30] [--confirm true|false]
   icolink mcp-clients remove <id>           删除一个客户端（default 不可删）
 
 选项
@@ -267,6 +268,7 @@ function describeClient(client) {
     `  工作区   ${scopeText(client.allow?.workspaceRoots, '跟随全局')}`,
     `  模式     ${scopeText(client.allow?.modes, '（无）')}`,
     `  动作     ${actions.length ? actions.join(', ') : '（无）'}`,
+    `  配额     同时 ${client.limits?.maxActiveRuns || '不限'} 个 · 每分钟 ${client.limits?.maxDispatchesPerMinute || '不限'} 次`,
     `  高风险   ${client.requireConfirm ? '需要 confirm: true' : '不额外确认'}`,
   ].join('\n');
 }
@@ -289,7 +291,7 @@ async function commandMcpClients(argv) {
     console.log('内置身份：default（未传 --client 时使用，权限与升级前一致）');
     if (!clients.length) {
       console.log('还没有配置任何独立的 MCP 客户端。');
-      console.log('例如：icolink mcp-clients add work --harnesses claude,codex --actions read,dispatch');
+      console.log('例如：icolink mcp-clients add work --harnesses claude,codex --modes broadcast,lead --actions read,dispatch');
       return;
     }
     for (const client of clients) {
@@ -302,6 +304,11 @@ async function commandMcpClients(argv) {
 
   if (action === 'show') {
     const id = String(rest[1] || '').trim().toLowerCase();
+    if (id === 'default' || !id) {
+      console.log('内置身份 default（未传 --client 时使用，不可修改）');
+      console.log(describeClient(defaultMcpClient()));
+      return;
+    }
     const client = clients.find((item) => item.id === id);
     if (!client) {
       console.error(`找不到客户端 ${id || '(未指定 id)'}。`);
@@ -345,6 +352,15 @@ async function commandMcpClients(argv) {
     let actions;
     if (flags.actions !== undefined) {
       const list = parseScope(flags.actions);
+      if (list !== '*') {
+        // 拼错的动作名以前会被静默忽略，用户以为授了权、实际没有。
+        const unknown = (Array.isArray(list) ? list : []).filter((item) => !MCP_ACTIONS.includes(item));
+        if (unknown.length) {
+          console.error(`未知动作：${unknown.join('、')}。可用：${MCP_ACTIONS.join('、')}`);
+          process.exitCode = 1;
+          return;
+        }
+      }
       actions = {};
       for (const item of MCP_ACTIONS) {
         actions[item] = list === '*' || (Array.isArray(list) && list.includes(item));
@@ -352,6 +368,28 @@ async function commandMcpClients(argv) {
     } else {
       // 新建时默认只读：dispatch 会启动本机 CLI，必须显式授予。
       actions = current?.actions || Object.fromEntries(MCP_ACTIONS.map((item) => [item, item === 'read']));
+    }
+    // 配额：不传就保留原值；新建时用默认（8 个活跃 / 每分钟 30 次）。
+    const numeric = (raw, min, max, label) => {
+      if (raw === undefined) return undefined;
+      const value = Number(raw);
+      if (!Number.isFinite(value) || value < min || value > max) {
+        throw new Error(`${label} 需要 ${min}–${max} 之间的整数`);
+      }
+      return Math.trunc(value);
+    };
+    let limits;
+    try {
+      const maxActive = numeric(flags['max-active'], 0, 64, '--max-active');
+      const rate = numeric(flags.rate, 0, 600, '--rate');
+      limits = {
+        maxActiveRuns: maxActive ?? current?.limits?.maxActiveRuns ?? 8,
+        maxDispatchesPerMinute: rate ?? current?.limits?.maxDispatchesPerMinute ?? 30,
+      };
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+      return;
     }
     let requireConfirm = current?.requireConfirm || false;
     if (flags.confirm !== undefined) {
@@ -363,6 +401,7 @@ async function commandMcpClients(argv) {
         name: typeof flags.name === 'string' ? flags.name : (current?.name || id),
         allow,
         actions,
+        limits,
         requireConfirm,
       });
       audit.recordChange({

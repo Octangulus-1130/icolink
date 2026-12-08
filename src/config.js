@@ -1034,10 +1034,10 @@ export class ConfigStore {
   }
 
   /** 汇总探测结果，附带当前可用的密钥。同步：给脚本、单测和 MCP 用。 */
-  listHarnesses() {
+  listHarnesses(options = {}) {
     const context = { secrets: this.data.secrets };
     return this.mergeHarnesses().map(({ merged, override }) =>
-      this.decorateHarness(inspectHarness(merged, context), merged, override));
+      this.decorateHarness(inspectHarness(merged, context, options), merged, override));
   }
 
   /**

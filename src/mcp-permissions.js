@@ -56,6 +56,8 @@ export function defaultMcpClient() {
       modes: MCP_WILDCARD,
     },
     actions: { read: true, dispatch: true, cancel: true, budget: true },
+    // 内置身份也要有配额：它是「升级前等价」的默认，不是「无限」。
+    limits: { maxActiveRuns: 12, maxDispatchesPerMinute: 60 },
     requireConfirm: false,
   };
 }
@@ -120,6 +122,11 @@ export function sanitizeMcpClient(raw) {
       }),
     },
     actions: sanitizeActions(raw.actions),
+    // 配额：0 表示不限。默认值不改变正常用法，只挡住「一个客户端狂发」。
+    limits: {
+      maxActiveRuns: clampInt(raw.limits?.maxActiveRuns, 0, 64, 8),
+      maxDispatchesPerMinute: clampInt(raw.limits?.maxDispatchesPerMinute, 0, 600, 30),
+    },
     requireConfirm: raw.requireConfirm === true,
   };
 }
@@ -209,6 +216,8 @@ function deny(code, message) {
  * @param {object} args
  */
 export function checkToolPermission(profile, toolName, args = {}) {
+  // 直接调用这个库函数时可能传 null：归一成空对象，别在 `args.harnesses` 上抛。
+  args = args && typeof args === 'object' ? args : {};
   // 缺 profile 不能回落到「全权 default」：那是 fail-open，任何一个忘了传
   // 身份的调用点都会变成无限制入口。身份由传输层显式给出。
   if (!profile || typeof profile !== 'object') {
@@ -296,6 +305,36 @@ export function checkRunAccess(profile, run) {
       runProject
         ? `客户端 ${client.id} 不允许访问项目：${runProject}`
         : `客户端 ${client.id} 只能访问指定项目，这是一次不属于任何项目的运行。`,
+    );
+  }
+  return { ok: true };
+}
+
+/**
+ * 配额：活跃运行数与每分钟提交数（A-401 第 9 条的补充）。
+ *
+ * 只在进程内计数。跨进程的全局配额需要一个共享计数器，成本远高于收益：
+ * 这里挡的是「一个客户端狂发」，进程内足够；真正的资源闸是全局并发与预算。
+ *
+ * @param {{active: number, recent: number}} usage
+ */
+export function checkQuota(profile, usage = {}) {
+  if (!profile || typeof profile !== 'object') {
+    return deny('client_missing', '没有客户端身份，拒绝调用。');
+  }
+  const limits = profile.limits || {};
+  const maxActive = Number(limits.maxActiveRuns) || 0;
+  if (maxActive > 0 && Number(usage.active) >= maxActive) {
+    return deny(
+      'quota_active',
+      `客户端 ${profile.id} 同时进行的运行已达上限 ${maxActive}。等已有任务结束后再提交。`,
+    );
+  }
+  const maxRate = Number(limits.maxDispatchesPerMinute) || 0;
+  if (maxRate > 0 && Number(usage.recent) >= maxRate) {
+    return deny(
+      'quota_rate',
+      `客户端 ${profile.id} 最近一分钟提交次数已达上限 ${maxRate}。稍后再试。`,
     );
   }
   return { ok: true };
@@ -523,6 +562,7 @@ function summarizeClient(client) {
     workspaceRoots: scope(client.allow?.workspaceRoots),
     modes: scope(client.allow?.modes),
     actions: { ...(client.actions || {}) },
+    limits: { ...(client.limits || {}) },
     requireConfirm: client.requireConfirm === true,
   };
 }

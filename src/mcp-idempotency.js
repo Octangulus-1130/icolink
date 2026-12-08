@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, existsSync, readFileSync, renameSync, writeFileSync,
+  appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync,
+  statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { clampInt } from './util.js';
 
@@ -116,14 +117,31 @@ export class IdempotencyStore {
       // 不是整份 JSON：按行读。
     }
 
+    let bad = 0;
+    let good = 0;
     for (const line of trimmed.split('\n')) {
       if (!line.trim()) continue;
       try {
         this.#apply(JSON.parse(line));
         this.lineCount += 1;
+        good += 1;
       } catch {
         // 半截行（上次写到一半断电）跳过就行：后面的行仍然有效。
+        bad += 1;
       }
+    }
+    if (bad && !good) {
+      // 整份都读不出来：留一份现场再继续。直接覆盖等于把「为什么丢了」
+      // 的证据一起删掉。
+      this.lastError = `幂等文件有 ${bad} 行无法解析，已备份为 .bad`;
+      try {
+        renameSync(this.file, `${this.file}.bad`);
+        this.lineCount = 0;
+      } catch {
+        // 备份失败也不阻断启动：这一次按空表用，下一次写会重新建。
+      }
+    } else if (bad) {
+      this.lastError = `幂等文件有 ${bad} 行无法解析（已跳过）`;
     }
     this.#prune();
   }
@@ -209,14 +227,61 @@ export class IdempotencyStore {
    */
   lookup(key, hash) {
     const hit = this.entries.get(key);
-    if (!hit) return null;
-    if (hit.at < this.now() - this.ttlMs) {
-      this.entries.delete(key);
-      this.#append({ key, deleted: true, at: this.now() });
+    if (hit) {
+      if (hit.at < this.now() - this.ttlMs) {
+        this.entries.delete(key);
+        this.#append({ key, deleted: true, at: this.now() });
+        return null;
+      }
+      if (hit.hash && hash && hit.hash !== hash) return { conflict: true, runId: hit.runId };
+      return { replayed: true, runId: hit.runId };
+    }
+    return this.#lookupFromDisk(key, hash);
+  }
+
+  /**
+   * 内存没命中时读一次盘。
+   *
+   * 必须有这一步：另一个 MCP 进程在**本进程启动之后**提交了同一个键，本进程
+   * 的内存里没有它。只看内存就会再启动一轮 CLI——这正是幂等要防的事。
+   * 幂等文件上限 500 条，读一次的成本远低于重复跑一遍任务。
+   */
+  #lookupFromDisk(key, hash) {
+    if (!this.file || !existsSync(this.file)) return null;
+    let text = '';
+    try {
+      text = readFileSync(this.file, 'utf8');
+    } catch {
       return null;
     }
-    if (hit.hash && hash && hit.hash !== hash) return { conflict: true, runId: hit.runId };
-    return { replayed: true, runId: hit.runId };
+    let found = null;
+    let pendingAt = 0;
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      let item;
+      try {
+        item = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!item || item.key !== key) continue;
+      if (item.deleted === true) {
+        found = null;
+        pendingAt = 0;
+      } else if (item.pending === true) {
+        const at = Number(item.at) || 0;
+        if (!found) pendingAt = at;
+      } else if (typeof item.runId === 'string') {
+        found = item;
+        pendingAt = 0;
+      }
+    }
+    if (found) {
+      if (found.hash && hash && found.hash !== hash) return { conflict: true, runId: found.runId };
+      return { replayed: true, runId: found.runId };
+    }
+    if (pendingAt && this.now() - pendingAt < 5 * 60_000) return { pending: true };
+    return null;
   }
 
   /**
@@ -236,19 +301,66 @@ export class IdempotencyStore {
       if (this.now() - held.at < 5 * 60_000) return { pending: true };
       this.pending.delete(key);
     }
-    this.pending.set(key, { hash: hash || '', at: this.now() });
+
+    // 跨进程互斥：内存里的 pending 只在本进程有效，两个 MCP 进程同时提交
+    // 同一个键时都会以为「没人占」。锁文件用 O_EXCL 创建，谁先创建谁占。
+    const lock = this.file ? `${this.file}.lock.${key}` : '';
+    if (lock) {
+      const acquired = this.#acquireLock(lock);
+      if (!acquired) return { pending: true };
+    }
+    this.pending.set(key, { hash: hash || '', at: this.now(), lock });
+    // 落一行 pending：其它进程（以及本进程重启后）能看出「有人正在提交」。
+    this.#append({ key, pending: true, hash: hash || '', at: this.now() });
     return { reserved: true };
+  }
+
+  /** 创建锁文件。已存在且不超过 5 分钟 → 视为别人占着；过期则抢过来。 */
+  #acquireLock(lock) {
+    try {
+      closeSync(openSync(lock, 'wx'));
+      return true;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return false;
+      try {
+        if (this.now() - statSync(lock).mtimeMs < 5 * 60_000) return false;
+        unlinkSync(lock);
+      } catch {
+        return false;
+      }
+      try {
+        closeSync(openSync(lock, 'wx'));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  #releaseLock(key) {
+    const held = this.pending.get(key);
+    this.pending.delete(key);
+    if (!held?.lock) return;
+    try {
+      unlinkSync(held.lock);
+    } catch {
+      // 锁已经不在了（被当成过期清理掉）也算正常。
+    }
   }
 
   /** 提交成功：占位换成正式记录。 */
   commit(key, runId, hash) {
-    this.pending.delete(key);
+    this.#releaseLock(key);
     this.remember(key, runId, hash);
   }
 
   /** 启动失败：把占位撤掉，让调用方能用同一个键重试。 */
   abort(key) {
-    this.pending.delete(key);
+    const held = this.pending.get(key);
+    this.#releaseLock(key);
+    // 只删锁不够：claim 时往盘上写了一行 pending，不把它作废的话，
+    // 同一个键在 5 分钟内重试会被读盘逻辑再判成「处理中」。
+    if (held) this.#append({ key, deleted: true, at: this.now() });
   }
 
   remember(key, runId, hash) {

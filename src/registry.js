@@ -945,13 +945,17 @@ function finishInspect(plan, resolved, probe, context) {
 const NOT_PROBED = { version: '', ok: false };
 
 /** 汇总探测结果：路径 + 版本 + 凭据 + 是否可用。同步，只用在脚本与单测里。 */
-export function inspectHarness(harness, context = {}) {
+export function inspectHarness(harness, context = {}, options = {}) {
   const plan = probePlan(harness);
   if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
   const resolved = resolveCommand(plan.command);
-  const probe = resolved && plan.measurable
-    ? probeVersion(resolved, { args: plan.args, env: plan.env })
-    : { version: '', ok: Boolean(resolved) };
+  // `probe: false` 只确认命令能否解析，不为了版本号去 spawn 一次子进程。
+  // 只读的 MCP 客户端不该因为「看一眼列表」就在本机起进程。
+  const probe = options.probe === false
+    ? { version: '', ok: Boolean(resolved), skipped: true }
+    : (resolved && plan.measurable
+      ? probeVersion(resolved, { args: plan.args, env: plan.env })
+      : { version: '', ok: Boolean(resolved) });
   return finishInspect(plan, resolved, probe, context);
 }
 

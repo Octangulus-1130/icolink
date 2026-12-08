@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { runTool } from '../src/mcp-tools.js';
+import { createQuota, runTool } from '../src/mcp-tools.js';
 import { IdempotencyStore, fingerprintDispatch } from '../src/mcp-idempotency.js';
 import { McpAuditLog, defaultMcpClient, sanitizeMcpClient } from '../src/mcp-permissions.js';
 
@@ -409,4 +409,62 @@ test('A-402 预算策略只能更保守：settings=ask 时客户端不能用 deg
   }, { profile: profile() });
 
   assert.equal(started[0].budget.policy, 'ask', 'degrade 比 ask 宽松，不能被采用');
+});
+
+test('A-401 跨进程幂等：另一进程 commit 之后，本进程不会再启动一次', async (t) => {
+  const { core, started, dir } = makeCore(t);
+  const file = path.join(dir, 'idem.json');
+  const a = new IdempotencyStore(file);
+  const b = new IdempotencyStore(file);
+
+  // A 占位后，B 的提交被告知「处理中」——内存里没有、但锁在。
+  assert.equal(a.claim('task-cross01', 'h').reserved, true);
+  assert.equal(b.claim('task-cross01', 'h').pending, true);
+
+  a.commit('task-cross01', 'run_cross', 'h');
+  // B 的内存里没有这条记录，必须读盘才知道。
+  assert.equal(b.lookup('task-cross01', 'h').replayed, true);
+
+  const replay = await runTool(core, 'icolink_dispatch', {
+    prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-cross01',
+  }, { profile: profile(), idempotency: b });
+  // 运行不在这个 fake store 里，所以会走「已被清理」；关键是没有再启动。
+  assert.equal(replay.isError, true);
+  assert.equal(started.length, 0);
+});
+
+test('A-401 配额：活跃运行达上限时拒绝，任务结束后恢复', async (t) => {
+  const { core, started } = makeCore(t);
+  const quota = createQuota(core);
+  const limited = profile({ limits: { maxActiveRuns: 1, maxDispatchesPerMinute: 0 } });
+
+  const first = await runTool(core, 'icolink_dispatch', { prompt: 'a', harnesses: ['a'] }, { profile: limited, quota });
+  assert.equal(first.isError, undefined);
+  const second = await runTool(core, 'icolink_dispatch', { prompt: 'b', harnesses: ['a'] }, { profile: limited, quota });
+  assert.equal(second.isError, true);
+  assert.match(textOf(second), /同时进行的运行已达上限 1/);
+  assert.equal(started.length, 1);
+
+  // 第一条结束后名额释放。
+  core.store.get('run_test0001').state = 'COMPLETED';
+  const third = await runTool(core, 'icolink_dispatch', { prompt: 'c', harnesses: ['a'] }, { profile: limited, quota });
+  assert.equal(third.isError, undefined);
+});
+
+test('A-401 配额：每分钟提交数超限时拒绝', async (t) => {
+  const { core } = makeCore(t);
+  const quota = createQuota(core);
+  const limited = profile({ limits: { maxActiveRuns: 0, maxDispatchesPerMinute: 2 } });
+
+  for (let index = 0; index < 2; index += 1) {
+    const ok = await runTool(core, 'icolink_dispatch', { prompt: `t${index}`, harnesses: ['a'] }, {
+      profile: limited, quota,
+    });
+    assert.equal(ok.isError, undefined);
+  }
+  const blocked = await runTool(core, 'icolink_dispatch', { prompt: 'third', harnesses: ['a'] }, {
+    profile: limited, quota,
+  });
+  assert.equal(blocked.isError, true);
+  assert.match(textOf(blocked), /最近一分钟提交次数已达上限 2/);
 });

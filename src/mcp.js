@@ -6,7 +6,7 @@ import {
   McpAuditLog, defaultMcpClient, resolveMcpClient, sanitizeMcpClients,
 } from './mcp-permissions.js';
 import { IdempotencyStore } from './mcp-idempotency.js';
-import { TOOLS, runTool } from './mcp-tools.js';
+import { TOOLS, createQuota, runTool } from './mcp-tools.js';
 
 // 兼容导出：这两个函数原先定义在这里，测试与外部调用一直从 mcp.js 导入。
 export { checkWorkspaceScope, resolveScopedRun } from './mcp-tools.js';
@@ -44,6 +44,12 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
   const idempotency = new IdempotencyStore(
     idempotencyFile || path.join(dataDir, 'mcp-idempotency.json'),
   );
+  const quota = createQuota(core);
+  // 协议要求先 initialize 再调用工具；未握手就调说明客户端不对，直接拒绝
+  // 比让它「碰巧能用」更容易排查。
+  let initialized = false;
+  /** 客户端发了 notifications/cancelled 的请求 id：只放弃等待，不停任务。 */
+  const cancelled = new Set();
 
   /**
    * 每次调用前确认权限表还是启动时那一份。
@@ -89,6 +95,13 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
   const fail = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
 
   async function callTool(id, params) {
+    if (!initialized) {
+      reply(id, {
+        content: [{ type: 'text', text: '请先发送 initialize 完成握手，再调用工具。' }],
+        isError: true,
+      });
+      return;
+    }
     const active = currentProfile();
     if (!active) {
       audit.recordCall({
@@ -102,7 +115,14 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
     }
     const name = params?.name;
     const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
-    const result = await runTool(core, name, args, { profile: active, idempotency, audit });
+    const result = await runTool(core, name, args, {
+      profile: active,
+      idempotency,
+      audit,
+      quota,
+      isCancelled: () => cancelled.has(id),
+    });
+    cancelled.delete(id);
     reply(id, result);
   }
 
@@ -110,6 +130,7 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
     const { id, method, params } = message;
     try {
       if (method === 'initialize') {
+        initialized = true;
         // 连接本身就是一次「调用来源」：记下来，才能回答「是谁在用这台 MCP」。
         audit.recordCall({
           clientId: profile.id,
@@ -125,7 +146,13 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
         });
         return;
       }
-      if (method === 'notifications/initialized' || method === 'notifications/cancelled') return;
+      if (method === 'notifications/initialized') return;
+      if (method === 'notifications/cancelled') {
+        // 只记下「哪个请求不想等了」；任务本身还在跑，停不停由 cancel 决定。
+        const requestId = params?.requestId;
+        if (requestId !== undefined && requestId !== null) cancelled.add(requestId);
+        return;
+      }
       if (method === 'ping') {
         reply(id, {});
         return;
