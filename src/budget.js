@@ -80,6 +80,45 @@ export function normalizeLimits(raw) {
   return limits;
 }
 
+/** 策略的保守度：数字越小越保守。 */
+const POLICY_ORDER = { stop: 0, ask: 1, degrade: 2 };
+
+export function moreConservativePolicy(a, b) {
+  const left = POLICY_ORDER[a] ?? 99;
+  const right = POLICY_ORDER[b] ?? 99;
+  return left <= right ? a : b;
+}
+
+/**
+ * 逐项取 `min(上限, 请求)`，策略只能更保守。
+ *
+ * 自动化入口（MCP 客户端、触发器）不能靠参数把用户设置的预算闸抬掉：
+ * `resolveLimits` 的语义是「请求覆盖设置」，对界面上的用户是合理的，对
+ * 一段没人看着就跑起来的自动化不是。
+ */
+export function clampBudgetToCeiling(ceilingRaw, requested) {
+  if (!requested || typeof requested !== 'object') return undefined;
+  // 调用方传进来的可能是 `{policy, limits}`，也可能只是 limits 本身。
+  // 认错了会把上限当成「没设」，于是夹紧静默失效——这正是要防的事。
+  const ceilingLimits = ceilingRaw && typeof ceilingRaw === 'object' && ceilingRaw.limits
+    ? ceilingRaw.limits
+    : (ceilingRaw || {});
+  const ceiling = normalizeLimits(ceilingLimits);
+  const asked = normalizeLimits(requested.limits || requested);
+  const limits = {};
+  for (const spec of LIMIT_SPECS) {
+    const value = asked[spec.key];
+    if (value == null) continue;
+    const cap = ceiling[spec.key];
+    limits[spec.key] = (cap != null && Number(cap) < Number(value)) ? cap : value;
+  }
+  const ceilingPolicy = normalizePolicy(ceilingRaw?.policy, BUDGET_POLICIES.STOP);
+  const askedPolicy = requested.policy
+    ? normalizePolicy(requested.policy, ceilingPolicy)
+    : ceilingPolicy;
+  return { policy: moreConservativePolicy(ceilingPolicy, askedPolicy), limits };
+}
+
 export function normalizePolicy(value, fallback = BUDGET_POLICIES.STOP) {
   const key = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return POLICY_SET.has(key) ? key : fallback;

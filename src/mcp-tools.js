@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { DEFAULT_ROUNDS, MAX_ROUNDS, clampInt } from './util.js';
 import { authorizeCwd } from './security.js';
-import { LIMIT_SPECS, normalizeLimits, normalizePolicy } from './budget.js';
+import { clampBudgetToCeiling } from './budget.js';
 import { collectWorkspace, formatWorkspace } from './workspace.js';
 import { isTerminal } from './status.js';
 import {
@@ -353,38 +353,13 @@ export function createQuota(core) {
  * 从 stop 改成 continue，用户设置的保守预算当场失效。对 MCP 一律取更严格
  * 的那一个：数值取小，策略只能更保守。
  */
-/** 预算策略的保守度：数字越小越保守。 */
-const POLICY_ORDER = { stop: 0, ask: 1, degrade: 2 };
-
-function moreConservative(a, b) {
-  const left = POLICY_ORDER[a] ?? 99;
-  const right = POLICY_ORDER[b] ?? 99;
-  return left <= right ? a : b;
-}
-
-function clampLimits(ceilingRaw, askedRaw) {
-  const ceiling = normalizeLimits(ceilingRaw || {});
-  const asked = normalizeLimits(askedRaw || {});
-  const limits = {};
-  for (const spec of LIMIT_SPECS) {
-    const value = asked[spec.key];
-    if (value == null) continue;
-    const cap = ceiling[spec.key];
-    limits[spec.key] = (cap != null && Number(cap) < Number(value)) ? cap : value;
-  }
-  return limits;
-}
-
-function clampBudgetToSettings(settings, requested) {
-  if (!requested || typeof requested !== 'object') return undefined;
-  // 策略只能更保守：settings=ask 时客户端传 degrade 等于跳过「等授权」。
-  const settingsPolicy = normalizePolicy(settings?.budget?.policy, 'stop');
-  const askedPolicy = requested.policy ? normalizePolicy(requested.policy, settingsPolicy) : settingsPolicy;
-  return {
-    policy: moreConservative(settingsPolicy, askedPolicy),
-    limits: clampLimits(settings?.budget?.limits || {}, requested.limits || requested),
-  };
-}
+// 预算夹紧放在 budget.js：触发器（A-405）也要用同一套「只能更严」的规则。
+const clampBudgetToSettings = (settings, requested) => (
+  clampBudgetToCeiling(settings?.budget || {}, requested)
+);
+const clampLimits = (ceilingRaw, askedRaw) => (
+  clampBudgetToCeiling({ limits: ceilingRaw || {} }, { limits: askedRaw || {} })?.limits || {}
+);
 
 /**
  * 判断一个真实目录是否落在给定根里。

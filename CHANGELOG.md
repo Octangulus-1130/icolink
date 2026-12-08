@@ -34,6 +34,23 @@ v2.0 的批次 B18 已完成，其余工作流能力仍在后续批次。
 - 带图的模板走 `lead` 的「现成图」执行路径，不再让主管重新拆解。
 - CLI：`icolink workflows list / show / run / export / import / copy / rm`。
 
+### 自动触发器（A-405）
+
+- 四种来源：定时（每 N 秒）、文件变化（监听路径，去抖合并）、外部事件
+  （`POST /api/triggers/:id/fire`，可设口令）、手动。
+- 每条触发器绑定一个模板，可带参数、项目、工作目录、执行者与预算；
+  启动走 `workflows/launch.js`，与「运行模板」同一套校验（项目范围、
+  目录归属、模板有效性、Harness 可用性）。
+- 启用/停用；每次触发记录原因与运行 id；被拦下（限频、去重、模板失效）
+  也会把原因写回触发器。
+- 去重：事件键 + 去抖窗口，同一事件只跑一次；外部事件用 `eventId` 幂等。
+- 限频：最小间隔（默认 60 秒）与每小时次数（默认 6 次）。
+- 预算只能更严：逐项取 `min(全局设置, 触发器)`，策略只能更保守。
+- 失败通知：运行结束回写 `lastState` / `lastError` 与最近 5 次失败。
+- 手动取消：`POST /api/triggers/:id/cancel` 取消最近一次运行。
+- 定时器与文件监听只在常驻服务里启动，一次性 CLI 命令不会排定时器。
+- CLI：`icolink triggers list / add / enable / disable / fire / rm`。
+
 ### 工作流自动恢复（A-406）
 
 - 每个节点定局时写一份执行检查点到 `~/.icolink/checkpoints/<runId>.json`：

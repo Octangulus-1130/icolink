@@ -1,0 +1,102 @@
+import { HttpError, authorizeCwd } from '../security.js';
+import { renderTemplate, validateTemplate } from './schema.js';
+import { clampBudgetToCeiling } from '../budget.js';
+
+/**
+ * 启动一次模板运行（A-403 / A-405）。
+ *
+ * 从 HTTP 路由里抽出来的原因：触发器（A-405）也必须走**同一套**校验。
+ * 「触发任务必须经过权限校验」如果各写一遍，迟早有一边少一条——比如触发器
+ * 忘了校验项目归档，或者忘了模板里的 Harness 已经卸载，最后变成一条能绕过
+ * 项目范围的后门。这里只有一个入口，两边都调它。
+ */
+
+/** 这台机器上真实存在的 Harness（只合并配置，不探测版本）。 */
+export function knownHarnessIds(core) {
+  return core.config.mergeHarnesses().map(({ merged }) => merged.id);
+}
+
+/**
+ * 校验模板能不能跑，并算出 `orchestrator.start` 的入参。
+ *
+ * 不启动任何进程：调用方拿到入参之后自己决定什么时候 start（HTTP 立即，
+ * 触发器还要先过频率限制）。
+ */
+export function prepareWorkflowRun(core, template, body = {}) {
+  if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+  const payload = body && typeof body === 'object' ? body : {};
+
+  // 手工改过 workflows.json 的模板不走保存时的校验；启动前再校验一次，
+  // 避免一个已经失效的条件/引用被静默当成普通任务跑起来。
+  // 请求里带了 harnesses 时，模板里的旧默认值已经不影响这次运行。
+  const overrideHarnesses = Array.isArray(payload.harnesses) && payload.harnesses.length > 0;
+  const verdict = validateTemplate(template, {
+    harnessIds: knownHarnessIds(core),
+    checkDefaults: !overrideHarnesses,
+  });
+  if (!verdict.ok) {
+    throw new HttpError(400, `模板不能运行：${verdict.problems.join('；')}`, 'workflow_invalid');
+  }
+
+  const params = payload.params && typeof payload.params === 'object' ? payload.params : {};
+  const rendered = renderTemplate(template, params);
+  if (!rendered.ok) {
+    throw new HttpError(400, `参数不合法：${rendered.problems.join('；')}`, 'workflow_param_invalid');
+  }
+  const harnessIds = overrideHarnesses ? payload.harnesses : rendered.harnessIds;
+  if (!harnessIds.length) {
+    throw new HttpError(400, '这个模板没有默认 Harness，启动时请指定', 'workflow_harness_required');
+  }
+
+  // 项目与工作目录的校验与 /api/run 同一套：模板不能成为绕过项目范围的入口。
+  if (payload.projectId !== undefined && payload.projectId !== null && typeof payload.projectId !== 'string') {
+    throw new HttpError(400, '项目 ID 必须是字符串', 'project_id_invalid');
+  }
+  const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+  let project = null;
+  if (projectId) {
+    if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
+      throw new HttpError(400, '项目 ID 格式不正确', 'project_id_invalid');
+    }
+    project = core.projects?.get(projectId);
+    if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+    if (project.archivedAt) throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+  }
+  const roots = project
+    ? core.projects.rootsFor(project, core.config.settings.workspaceRoots)
+    : core.config.settings.workspaceRoots;
+  if (!roots.length) {
+    throw new HttpError(409, '没有可用的工作目录：请先在设置里添加一个具体目录', 'roots_empty');
+  }
+  const runCwd = authorizeCwd(payload.cwd || project?.cwd || roots[0], roots).real;
+
+  // 预算：调用方（触发器）可以给一份，但只能比全局设置更严。
+  // 自动化入口没人看着，不能靠参数把用户设的闸抬掉。
+  const budget = payload.budget && typeof payload.budget === 'object'
+    ? clampBudgetToCeiling(core.config.settings?.budget || {}, payload.budget)
+    : rendered.budget;
+
+  return {
+    prompt: rendered.prompt,
+    harnessIds,
+    mode: rendered.mode,
+    cwd: runCwd,
+    projectId: project?.id || '',
+    rounds: rendered.rounds,
+    synthesize: rendered.synthesize,
+    timeoutMs: rendered.timeoutMs,
+    budget,
+    graph: rendered.graph,
+    // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
+    design: rendered.design,
+    // 给调用方判断用的上下文（触发器要记「这一次用的是哪个项目/目录」）。
+    meta: { projectId: project?.id || '', cwd: runCwd, harnessIds, templateId: template.id },
+  };
+}
+
+/** 校验 + 启动。HTTP 路由与触发器共用。 */
+export async function launchWorkflow(core, template, body = {}) {
+  const { meta, ...input } = prepareWorkflowRun(core, template, body);
+  const run = await core.orchestrator.start(input);
+  return { run, meta };
+}

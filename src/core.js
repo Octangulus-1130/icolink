@@ -9,6 +9,8 @@ import { ProjectStore } from './projects.js';
 import { WorkspaceStore } from './workspace.js';
 import { WorkflowStore } from './workflows/store.js';
 import { CheckpointStore, RecoveryManager } from './recovery.js';
+import { TriggerStore } from './triggers/store.js';
+import { TriggerManager } from './triggers/manager.js';
 import { isTerminal } from './status.js';
 import { HOME_DATA_DIR } from './util.js';
 
@@ -113,8 +115,21 @@ export function createCore({
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。桌面端可以通过设置打开自动恢复。
   const recovery = new RecoveryManager({ store, orchestrator, checkpoints });
-  return {
+  // 触发器（A-405）：配置一份独立文件；调度器在这里创建但不自动启动——
+  // 由 startServer 在监听成功后调 start()，一次性 CLI 命令不会排上定时器。
+  const triggers = new TriggerStore(path.join(path.dirname(sessionsFile), 'triggers.json'));
+  try {
+    triggers.load();
+  } catch (error) {
+    console.warn('[icolink] 触发器没有加载：', error?.message || error);
+  }
+
+  const core = {
     config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
-    checkpoints, recovery,
+    checkpoints, recovery, triggers,
   };
+  // 调度器要读 core 里的模板与编排层，而 core 又要把它挂出去：先建对象再挂，
+  // 避免两边互相构造。
+  core.triggerManager = new TriggerManager({ core, store: triggers });
+  return core;
 }

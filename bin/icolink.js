@@ -8,6 +8,7 @@ import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
 import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../src/mcp-permissions.js';
 import { renderTemplate } from '../src/workflows/schema.js';
+import { validateTrigger } from '../src/triggers/schema.js';
 import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
@@ -19,6 +20,7 @@ const VALUE_FLAGS = new Set([
   // MCP 客户端管理（A-402）
   'client', 'name', 'harnesses', 'projects', 'modes', 'actions', 'roots', 'confirm',
   'max-active', 'rate', 'params', 'out',
+  'every', 'paths', 'project', 'max-runs', 'min-interval', 'secret', 'debounce', 'type', 'reason',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -38,6 +40,15 @@ const HELP = `icolink · 本地多 Harness 协作台
                         [--deny]                  或直接停止
   icolink prune-branches [目录] [--keep 20] [--days 30] [--yes]
                                             列出/清理历史分支工作区（默认只列，不删）
+  icolink triggers list                     列出自动触发器
+  icolink triggers add <workflowId> --name 名字 --type schedule|file|webhook|manual
+                        [--every 900] [--paths a.txt,b/] [--debounce 30]
+                        [--params '{"k":"v"}'] [--project prj_x] [--harnesses a,b]
+                        [--max-runs 6] [--min-interval 60] [--secret 口令] [--disabled]
+                                            新建触发器（默认启用）
+  icolink triggers enable|disable <id>      启用 / 停用
+  icolink triggers fire <id> [--reason 原因] 立刻触发一次并等它跑完
+  icolink triggers rm <id>                  删除触发器
   icolink recover list                      列出被打断、可以恢复的运行
   icolink recover apply <runId> [--force]   恢复一次被打断的运行（--force 表示已确认）
   icolink recover drop <runId>              放弃恢复，保留失败记录
@@ -460,6 +471,139 @@ async function commandMcpClients(argv) {
   }
 
   console.error(`未知子命令：${action}（可用：list / show / add / remove）`);
+  process.exitCode = 1;
+}
+
+/** 自动触发器（A-405）。 */
+async function commandTriggers(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const action = rest[0] || 'list';
+  const core = createCore();
+  const harnessIds = () => core.config.mergeHarnesses().map(({ merged }) => merged.id);
+
+  if (action === 'list') {
+    const items = core.triggers.list((id) => core.workflows.get(id)?.name || '');
+    if (!items.length) {
+      console.log('还没有触发器。先用 icolink triggers add <模板 id> --name 名字 --type schedule 建一个。');
+      return;
+    }
+    for (const item of items) {
+      const state = item.enabled ? '已启用' : '已停用';
+      const when = item.schedule
+        ? `每 ${item.schedule.everySec} 秒`
+        : (item.files ? `监听 ${item.files.paths.join('、')}` : '外部/手动');
+      console.log(`${item.id}  ${item.name}  · ${state} · ${when}`);
+      console.log(`  模板 ${item.workflowName || item.workflowId}`
+        + `${item.lastRunAt ? ` · 上次 ${item.lastState || '已触发'} ${item.lastRunAt}` : ' · 还没跑过'}`);
+      if (item.lastError) console.log(`  上次问题：${item.lastError}`);
+    }
+    return;
+  }
+
+  const id = rest[1];
+  if (action !== 'add' && !id) {
+    console.error(`用法：icolink triggers ${action} <id>`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (action === 'enable' || action === 'disable') {
+    const result = core.triggers.setEnabled(id, action === 'enable');
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    core.triggerManager.refresh();
+    console.log(`${action === 'enable' ? '已启用' : '已停用'} ${id}。`);
+    return;
+  }
+
+  if (action === 'rm') {
+    const result = core.triggers.remove(id);
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    core.triggerManager.refresh();
+    console.log(`已删除 ${id}。`);
+    return;
+  }
+
+  if (action === 'fire') {
+    // 手动触发也要等它跑完：这个进程就是编排层，直接退出会把运行掐断。
+    const result = await core.triggerManager.fire(id, {
+      reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
+    });
+    if (result.skipped) {
+      console.error(`这次没有启动：${result.reason}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`已触发运行 ${result.run.id}，等待结束…`);
+    const final = await waitForRun(core, result.run.id);
+    console.log(`状态 ${final.state}${final.note ? ` · ${final.note}` : ''}`);
+    return;
+  }
+
+  if (action === 'add') {
+    const workflowId = rest[1];
+    if (!workflowId) {
+      console.error('用法：icolink triggers add <workflowId> --name 名字 --type schedule|file|webhook|manual');
+      process.exitCode = 1;
+      return;
+    }
+    let params = {};
+    if (flags.params !== undefined) {
+      try {
+        params = JSON.parse(String(flags.params));
+      } catch {
+        console.error('--params 需要一段 JSON');
+        process.exitCode = 1;
+        return;
+      }
+    }
+    const list = (value) => (typeof value === 'string'
+      ? String(value).split(',').map((item) => item.trim()).filter(Boolean)
+      : []);
+    const num = (value, fallback) => {
+      if (value === undefined) return fallback;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+    };
+    const result = core.triggers.create({
+      name: typeof flags.name === 'string' ? flags.name : '',
+      workflowId,
+      type: typeof flags.type === 'string' ? flags.type : 'manual',
+      enabled: flags.disabled !== true,
+      params,
+      projectId: typeof flags.project === 'string' ? flags.project : '',
+      cwd: typeof flags.cwd === 'string' ? flags.cwd : '',
+      harnesses: list(flags.harnesses),
+      schedule: { everySec: num(flags.every, 900) },
+      files: { paths: list(flags.paths), debounceSec: num(flags.debounce, 30) },
+      limits: {
+        minIntervalSec: num(flags['min-interval'], 60),
+        maxRunsPerHour: num(flags['max-runs'], 6),
+      },
+      secret: typeof flags.secret === 'string' ? flags.secret : '',
+    }, {
+      workflow: core.workflows.get(workflowId),
+      harnessIds: harnessIds(),
+      validate: (trigger, context) => validateTrigger(trigger, context),
+    });
+    if (!result.ok) {
+      console.error(result.error);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`已创建触发器 ${result.trigger.id} · ${result.trigger.name}`);
+    console.log('定时与文件监听在桌面端运行时生效；命令行可以用 icolink triggers fire 立刻跑一次。');
+    return;
+  }
+
+  console.error(`未知子命令：${action}（可用：list / add / enable / disable / fire / rm）`);
   process.exitCode = 1;
 }
 
@@ -921,6 +1065,7 @@ async function main() {
   if (command === 'mcp-clients') return commandMcpClients(argv);
   if (command === 'workflows') return commandWorkflows(argv);
   if (command === 'recover') return commandRecover(argv);
+  if (command === 'triggers') return commandTriggers(argv);
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
     // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`

@@ -1,0 +1,220 @@
+import { randomBytes } from 'node:crypto';
+import { normalizeLimits, normalizePolicy } from '../budget.js';
+import { clampInt } from '../util.js';
+
+/**
+ * 自动触发器的模型（A-405）。
+ *
+ * 一个触发器 = 「什么时候跑」+「跑哪个模板」+「跑的时候用什么参数/预算」。
+ * 它自己**不**执行任何东西：真正的启动走 `workflows/launch.js`，与 HTTP 路由
+ * 同一套校验——「触发任务必须经过权限校验」靠的是这条共用路径，而不是在
+ * 这里再写一遍项目与工作目录的判断。
+ *
+ * 触发类型只取一种，不叠加：定时 + 文件变化同时挂在一条记录上，用户很难
+ * 说清「这次到底是谁触发的」，日志也会变得没法看。
+ */
+
+export const TRIGGER_LIMITS = Object.freeze({
+  maxTriggers: 30,
+  /** 一小时内最多触发几次（单条触发器可再压低，不能抬高）。 */
+  maxRunsPerHourCeiling: 240,
+  /** 两次触发之间的最小间隔上限（单条可调得更保守）。 */
+  minIntervalCeilingSec: 3600,
+  /** 最近触发记录保留条数。 */
+  maxRunsKept: 10,
+  maxFailuresKept: 5,
+  maxFilePaths: 8,
+  maxParamCount: 12,
+  scheduleMinSec: 60,
+  scheduleMaxSec: 7 * 24 * 3600,
+});
+
+export const TRIGGER_TYPES = Object.freeze(['schedule', 'file', 'webhook', 'manual']);
+export const TRIGGER_ID_RE = /^trg_[a-z0-9]{8,16}$/;
+export const TRIGGER_TYPE_LABEL = Object.freeze({
+  schedule: '定时',
+  file: '文件变化',
+  webhook: '外部事件',
+  manual: '仅手动',
+});
+
+const text = (value, max) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
+
+export function newTriggerId() {
+  return `trg_${randomBytes(6).toString('hex')}`;
+}
+
+/** 参数只收标量：触发器没有交互界面，存不了「需要当场编辑的复杂对象」。 */
+function normalizeParams(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(raw).slice(0, TRIGGER_LIMITS.maxParamCount)) {
+    const name = text(key, 32);
+    if (!name || name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+    if (typeof value === 'string') out[name] = value.slice(0, 2000);
+    else if (typeof value === 'number' && Number.isFinite(value)) out[name] = value;
+    else if (typeof value === 'boolean') out[name] = value;
+  }
+  return out;
+}
+
+function normalizeSchedule(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    everySec: clampInt(
+      source.everySec,
+      TRIGGER_LIMITS.scheduleMinSec,
+      TRIGGER_LIMITS.scheduleMaxSec,
+      900,
+    ),
+  };
+}
+
+function normalizeFiles(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const list = Array.isArray(source.paths) ? source.paths : [];
+  const paths = [];
+  for (const item of list) {
+    const one = text(item, 300);
+    if (one && !paths.includes(one)) paths.push(one);
+    if (paths.length >= TRIGGER_LIMITS.maxFilePaths) break;
+  }
+  return {
+    paths,
+    // 同一次保存常连着触发两三次事件，去抖窗口是必需的，不是优化。
+    debounceSec: clampInt(source.debounceSec, 5, 3600, 30),
+  };
+}
+
+function normalizeTriggerLimits(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    minIntervalSec: clampInt(source.minIntervalSec, 0, TRIGGER_LIMITS.minIntervalCeilingSec, 60),
+    maxRunsPerHour: clampInt(source.maxRunsPerHour, 1, TRIGGER_LIMITS.maxRunsPerHourCeiling, 6),
+  };
+}
+
+function normalizeBudget(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  return {
+    policy: normalizePolicy(raw.policy, 'stop'),
+    limits: normalizeLimits(raw.limits || {}),
+  };
+}
+
+/** 运行统计：只留最近若干条，触发器记录不该长成第二份历史。 */
+function normalizeStats(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const runs = Array.isArray(source.runs)
+    ? source.runs.filter((item) => item && typeof item === 'object')
+      .slice(0, TRIGGER_LIMITS.maxRunsKept)
+      .map((item) => ({
+        at: text(item.at, 40),
+        runId: text(item.runId, 40),
+        reason: text(item.reason, 120),
+        ok: item.ok !== false,
+      }))
+    : [];
+  const failures = Array.isArray(source.failures)
+    ? source.failures.filter((item) => item && typeof item === 'object')
+      .slice(0, TRIGGER_LIMITS.maxFailuresKept)
+      .map((item) => ({
+        at: text(item.at, 40),
+        runId: text(item.runId, 40),
+        error: text(item.error, 200),
+      }))
+    : [];
+  return {
+    lastRunAt: text(source.lastRunAt, 40),
+    lastRunId: text(source.lastRunId, 40),
+    lastReason: text(source.lastReason, 120),
+    lastState: text(source.lastState, 20),
+    lastError: text(source.lastError, 200),
+    runs,
+    failures,
+  };
+}
+
+export function normalizeTrigger(raw, { id = '' } = {}) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const type = TRIGGER_TYPES.includes(source.type) ? source.type : 'manual';
+  const now = new Date().toISOString();
+  return {
+    id: TRIGGER_ID_RE.test(id) ? id : '',
+    name: text(source.name, 60),
+    workflowId: text(source.workflowId, 40),
+    type,
+    enabled: source.enabled !== false,
+    params: normalizeParams(source.params),
+    projectId: text(source.projectId, 30),
+    cwd: text(source.cwd, 400),
+    harnesses: Array.isArray(source.harnesses)
+      ? [...new Set(source.harnesses.filter((item) => typeof item === 'string' && item.trim())
+        .map((item) => item.trim().slice(0, 40)))].slice(0, 8)
+      : [],
+    schedule: normalizeSchedule(source.schedule),
+    files: normalizeFiles(source.files),
+    limits: normalizeTriggerLimits(source.limits),
+    budget: normalizeBudget(source.budget),
+    // 外部事件的口令：设了就必须带对，防止「知道地址就能触发」。
+    secret: text(source.secret, 64),
+    createdAt: typeof source.createdAt === 'string' ? source.createdAt : now,
+    updatedAt: now,
+    stats: normalizeStats(source.stats),
+  };
+}
+
+/**
+ * 校验一条触发器能不能用。
+ *
+ * `workflow` 由调用方注入（store 不该反过来依赖模板存储）。模板不存在时
+ * 这里就拒：留一个指向空气的触发器，只会在半夜留下一条「找不到模板」的失败。
+ */
+export function validateTrigger(trigger, { workflow = null, harnessIds = [] } = {}) {
+  const problems = [];
+  if (!trigger.name) problems.push('触发器需要一个名字');
+  if (!trigger.workflowId) problems.push('触发器需要绑定一个工作流模板');
+  else if (!workflow) problems.push(`绑定的模板不存在：${trigger.workflowId}`);
+
+  if (trigger.type === 'schedule' && trigger.schedule.everySec < TRIGGER_LIMITS.scheduleMinSec) {
+    problems.push(`定时间隔不能小于 ${TRIGGER_LIMITS.scheduleMinSec} 秒`);
+  }
+  if (trigger.type === 'file' && !trigger.files.paths.length) {
+    problems.push('文件变化触发需要至少一个路径');
+  }
+
+  if (trigger.projectId && !/^prj_[a-z0-9]{8,20}$/.test(trigger.projectId)) {
+    problems.push('项目 ID 格式不正确');
+  }
+  for (const id of trigger.harnesses) {
+    if (harnessIds.length && !harnessIds.includes(id)) problems.push(`执行者不存在：${id}`);
+  }
+  for (const key of Object.keys(trigger.params)) {
+    if (!/^[\p{L}_][\p{L}\p{N}_-]{0,31}$/u.test(key)) problems.push(`参数名不合法：${key}`);
+  }
+
+  return { ok: problems.length === 0, problems: problems.slice(0, 6) };
+}
+
+/** 列表摘要：不带参数与预算细节。 */
+export function triggerSummary(trigger, workflowName = '') {
+  return {
+    id: trigger.id,
+    name: trigger.name,
+    workflowId: trigger.workflowId,
+    workflowName,
+    type: trigger.type,
+    enabled: trigger.enabled,
+    projectId: trigger.projectId,
+    params: Object.keys(trigger.params).length,
+    schedule: trigger.type === 'schedule' ? trigger.schedule : null,
+    files: trigger.type === 'file' ? trigger.files : null,
+    limits: trigger.limits,
+    updatedAt: trigger.updatedAt,
+    // 界面要能直接说「上次跑成没成」，而不是让用户点进运行记录里翻。
+    lastRunAt: trigger.stats.lastRunAt,
+    lastState: trigger.stats.lastState,
+    lastError: trigger.stats.lastError,
+    failCount: trigger.stats.failures.length,
+  };
+}

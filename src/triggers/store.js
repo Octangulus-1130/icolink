@@ -1,0 +1,207 @@
+import { existsSync, renameSync, statSync } from 'node:fs';
+import { atomicWriteJson, readJsonFile } from '../util.js';
+import {
+  TRIGGER_ID_RE,
+  TRIGGER_LIMITS,
+  newTriggerId,
+  normalizeTrigger,
+  triggerSummary,
+} from './schema.js';
+
+/**
+ * 触发器的持久化（A-405）。
+ *
+ * 与项目、模板、MCP 权限同一套做法：配置单独一份文件，不和运行记录混在一起，
+ * 也不会被一次「保存设置」顺带写回旧值。
+ */
+const SCHEMA_VERSION = 1;
+const MAX_FILE_BYTES = 512 * 1024;
+
+export class TriggerStore {
+  #file;
+
+  #items = new Map();
+
+  #loaded = false;
+
+  #blocked = false;
+
+  constructor(file) {
+    if (typeof file !== 'string' || !file) throw new Error('TriggerStore 需要文件路径');
+    this.#file = file;
+  }
+
+  get file() {
+    return this.#file;
+  }
+
+  load() {
+    this.#items = new Map();
+    let data = null;
+    let broken = false;
+    try {
+      if (statSync(this.#file).size > MAX_FILE_BYTES) broken = true;
+    } catch {
+      // 文件不存在：正常，按空表开始。
+    }
+    if (broken) {
+      this.#backup();
+    } else {
+      data = readJsonFile(this.#file, null);
+    }
+    if (!broken && data && Array.isArray(data.triggers)) {
+      for (const raw of data.triggers.slice(0, TRIGGER_LIMITS.maxTriggers)) {
+        if (!raw || !TRIGGER_ID_RE.test(raw.id || '')) continue;
+        this.#items.set(raw.id, normalizeTrigger(raw, { id: raw.id }));
+      }
+    } else if (existsSync(this.#file)) {
+      // 认不出的形状：先备份再按空表起，不能让它覆盖用户原来的文件。
+      this.#backup();
+    }
+    this.#loaded = true;
+    return { triggers: this.list(), blocked: this.#blocked };
+  }
+
+  #backup() {
+    try {
+      renameSync(this.#file, `${this.#file}.corrupt-${Date.now()}.bak`);
+    } catch {
+      this.#blocked = true;
+    }
+  }
+
+  #ensure() {
+    if (!this.#loaded) this.load();
+  }
+
+  #save() {
+    atomicWriteJson(this.#file, {
+      version: SCHEMA_VERSION,
+      triggers: [...this.#items.values()],
+    }, 0o600);
+  }
+
+  /** 列表要带模板名：只给一个 wf_xxx，界面还得再查一次才能显示。 */
+  list(workflowNameOf = () => '') {
+    this.#ensure();
+    return [...this.#items.values()]
+      .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .map((item) => triggerSummary(item, workflowNameOf(item.workflowId)));
+  }
+
+  all() {
+    this.#ensure();
+    return [...this.#items.values()];
+  }
+
+  get(id) {
+    this.#ensure();
+    if (!TRIGGER_ID_RE.test(String(id || ''))) return null;
+    return this.#items.get(id) || null;
+  }
+
+  create(raw, { workflow = null, harnessIds = [], validate } = {}) {
+    this.#ensure();
+    if (this.#blocked) {
+      return { ok: false, error: '触发器文件无法读写，请检查数据目录权限', code: 'trigger_blocked' };
+    }
+    const trigger = normalizeTrigger(raw);
+    const verdict = validate(trigger, { workflow, harnessIds });
+    if (!verdict.ok) return { ok: false, error: verdict.problems.join('；'), code: 'trigger_invalid' };
+    if (this.#items.size >= TRIGGER_LIMITS.maxTriggers) {
+      return {
+        ok: false,
+        error: `触发器最多 ${TRIGGER_LIMITS.maxTriggers} 个，先删掉一些再建`,
+        code: 'trigger_limit',
+      };
+    }
+    trigger.id = newTriggerId();
+    while (this.#items.has(trigger.id)) trigger.id = newTriggerId();
+    this.#items.set(trigger.id, trigger);
+    this.#save();
+    return { ok: true, trigger };
+  }
+
+  update(id, patch, { workflow = null, harnessIds = [], validate } = {}) {
+    this.#ensure();
+    const existing = this.get(id);
+    if (!existing) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
+    const source = patch && typeof patch === 'object' ? patch : {};
+    const merged = normalizeTrigger({
+      ...existing,
+      ...source,
+      // 统计归统计：局部更新（改个名字、开关一下）不该把历史清空。
+      stats: source.stats === undefined ? existing.stats : source.stats,
+      createdAt: existing.createdAt,
+    }, { id: existing.id });
+    const verdict = validate(merged, { workflow, harnessIds });
+    if (!verdict.ok) return { ok: false, error: verdict.problems.join('；'), code: 'trigger_invalid' };
+    this.#items.set(merged.id, merged);
+    this.#save();
+    return { ok: true, trigger: merged };
+  }
+
+  setEnabled(id, enabled) {
+    this.#ensure();
+    const existing = this.get(id);
+    if (!existing) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
+    existing.enabled = enabled === true;
+    existing.updatedAt = new Date().toISOString();
+    this.#save();
+    return { ok: true, trigger: existing };
+  }
+
+  remove(id) {
+    this.#ensure();
+    const key = String(id || '');
+    if (!this.#items.has(key)) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
+    this.#items.delete(key);
+    this.#save();
+    return { ok: true };
+  }
+
+  /** 记一次「真的启动了运行」。频率限制读的就是这份记录。 */
+  recordRun(id, { runId, reason, at = new Date().toISOString() }) {
+    const trigger = this.get(id);
+    if (!trigger) return null;
+    trigger.stats.lastRunAt = at;
+    trigger.stats.lastRunId = runId;
+    trigger.stats.lastReason = String(reason || '').slice(0, 120);
+    trigger.stats.lastState = 'RUNNING';
+    trigger.stats.runs = [{ at, runId, reason: String(reason || '').slice(0, 120), ok: true }]
+      .concat(trigger.stats.runs)
+      .slice(0, TRIGGER_LIMITS.maxRunsKept);
+    this.#save();
+    return trigger;
+  }
+
+  /** 记录最终状态；失败时同时进 failures 环，供界面与 CLI 显示。 */
+  recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
+    const trigger = this.get(id);
+    if (!trigger) return null;
+    trigger.stats.lastState = String(state || '').slice(0, 20);
+    if (state === 'FAILED' || state === 'TIMED_OUT') {
+      trigger.stats.lastError = String(error || state).slice(0, 200);
+      trigger.stats.failures = [{
+        at, runId, error: trigger.stats.lastError,
+      }].concat(trigger.stats.failures).slice(0, TRIGGER_LIMITS.maxFailuresKept);
+      const last = trigger.stats.runs.find((item) => item.runId === runId);
+      if (last) last.ok = false;
+    } else {
+      trigger.stats.lastError = '';
+    }
+    this.#save();
+    return trigger;
+  }
+
+  /** 记录一次「没跑成」的触发（频率限制、模板失效、权限不足…）。 */
+  recordSkip(id, { reason, at = new Date().toISOString() }) {
+    const trigger = this.get(id);
+    if (!trigger) return null;
+    trigger.stats.lastError = String(reason || '').slice(0, 200);
+    trigger.stats.lastState = 'SKIPPED';
+    trigger.updatedAt = at;
+    this.#save();
+    return trigger;
+  }
+}

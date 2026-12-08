@@ -27,7 +27,8 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { renderTemplate, validateTemplate } from './workflows/schema.js';
+import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
+import { validateTrigger } from './triggers/schema.js';
 import { publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
@@ -732,6 +733,117 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
     }
 
+    // ── 自动触发器（A-405）──────────────────────────────────
+    const triggerWorkflow = (id) => core.workflows?.get?.(id) || null;
+    // 不能引用下面工作流区块里的同名局部函数：那个 `const` 在本分支返回前还没初始化（TDZ）。
+    const triggerHarnessIds = () => machineHarnessIds(core);
+    const validateForStore = (trigger, { workflow, harnessIds }) => validateTrigger(trigger, {
+      workflow, harnessIds,
+    });
+
+    if (pathname === '/api/triggers' && method === 'GET') {
+      const items = core.triggers.list((workflowId) => triggerWorkflow(workflowId)?.name || '');
+      // armed 与实际状态分开报：禁用的、模板被删的、执行者被卸的都还在列表里，
+      // 但用户要能一眼看出「它现在其实跑不起来」。
+      const details = items.map((item) => {
+        const full = core.triggers.get(item.id);
+        return { ...item, status: core.triggerManager.statusOf(full) };
+      });
+      sendJson(res, 200, { triggers: details, running: core.triggerManager.running });
+      return;
+    }
+
+    if (pathname === '/api/triggers' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const result = core.triggers.create(body, {
+        workflow: triggerWorkflow(body?.workflowId),
+        harnessIds: triggerHarnessIds(),
+        validate: validateForStore,
+      });
+      if (!result.ok) throw new HttpError(400, result.error, result.code);
+      core.triggerManager.refresh();
+      sendJson(res, 201, { trigger: result.trigger });
+      return;
+    }
+
+    const triggerMatch = /^\/api\/triggers\/(trg_[a-z0-9]{8,16})(\/fire|\/cancel)?$/.exec(pathname);
+    if (triggerMatch) {
+      const triggerId = triggerMatch[1];
+      const action = triggerMatch[2] || '';
+      const trigger = core.triggers.get(triggerId);
+      if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
+
+      if (!action && method === 'GET') {
+        sendJson(res, 200, { trigger, status: core.triggerManager.statusOf(trigger) });
+        return;
+      }
+
+      if (!action && method === 'PATCH') {
+        const body = await readJsonBody(req);
+        // 开关单独走一条：PATCH 里带 enabled 也认，但 setEnabled 不重校验模板，
+        // 「模板暂时不可用」不该阻止用户先把触发器关掉。
+        if (body && Object.keys(body).length === 1 && typeof body.enabled === 'boolean') {
+          const result = core.triggers.setEnabled(triggerId, body.enabled);
+          if (!result.ok) throw new HttpError(404, result.error, result.code);
+          core.triggerManager.refresh();
+          sendJson(res, 200, { trigger: result.trigger });
+          return;
+        }
+        const workflowId = body?.workflowId !== undefined ? body.workflowId : trigger.workflowId;
+        const result = core.triggers.update(triggerId, body, {
+          workflow: triggerWorkflow(workflowId),
+          harnessIds: triggerHarnessIds(),
+          validate: validateForStore,
+        });
+        if (!result.ok) throw new HttpError(400, result.error, result.code);
+        core.triggerManager.refresh();
+        sendJson(res, 200, { trigger: result.trigger });
+        return;
+      }
+
+      if (!action && method === 'DELETE') {
+        const result = core.triggers.remove(triggerId);
+        if (!result.ok) throw new HttpError(404, result.error, result.code);
+        core.triggerManager.refresh();
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (action === '/fire' && method === 'POST') {
+        // 外部事件入口。设了口令就必须带对：知道地址就能触发，等于没有权限。
+        if (trigger.secret) {
+          const provided = req.headers['x-icolink-trigger-secret'];
+          if (!safeEqual(String(provided || ''), trigger.secret)) {
+            throw new HttpError(401, '触发器口令不正确', 'trigger_secret_invalid');
+          }
+        }
+        const body = await readJsonBody(req);
+        const eventId = typeof body?.eventId === 'string' ? body.eventId.trim().slice(0, 80) : '';
+        const result = await core.triggerManager.fire(triggerId, {
+          reason: typeof body?.reason === 'string' && body.reason.trim()
+            ? body.reason.trim().slice(0, 120)
+            : '手动触发',
+          // 外部事件用它做幂等：同一个 eventId 在去抖窗口内只跑一次。
+          eventKey: eventId ? `webhook:${triggerId}:${eventId}` : '',
+          dedupeSec: 600,
+        });
+        if (result.skipped) {
+          sendJson(res, 200, { skipped: true, reason: result.reason });
+          return;
+        }
+        sendJson(res, 201, { run: result.run });
+        return;
+      }
+
+      if (action === '/cancel' && method === 'POST') {
+        const result = core.triggerManager.cancelLast(triggerId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      throw new HttpError(405, '这个触发器不支持该操作', 'method_not_allowed');
+    }
+
     // ── 崩溃恢复（A-406）──────────────────────────────────
     // 默认只读：给出「哪些运行被打断了、能不能自动续」。真正的恢复要显式
     // 调用 POST —— 一个巡检请求不该在后台悄悄启动一队 CLI。
@@ -853,68 +965,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
       if (action === '/run' && method === 'POST') {
         const body = await readJsonBody(req);
-        // 手工改过 workflows.json 的模板不走保存时的校验；启动前再校验一次，
-        // 避免一个已经失效的条件/引用被静默当成普通任务跑起来。
-        // 请求里带了 harnesses 时，模板里的旧默认值已经不影响这次运行，
-        // 不再因为它被删而拒绝。
-        const overrideHarnesses = Array.isArray(body?.harnesses) && body.harnesses.length > 0;
-        const verdict = validateTemplate(template, {
-          harnessIds: knownHarnessIds(),
-          checkDefaults: !overrideHarnesses,
-        });
-        if (!verdict.ok) {
-          throw new HttpError(400, `模板不能运行：${verdict.problems.join('；')}`, 'workflow_invalid');
-        }
-        const params = body?.params && typeof body.params === 'object' ? body.params : {};
-        const rendered = renderTemplate(template, params);
-        if (!rendered.ok) {
-          throw new HttpError(
-            400,
-            `参数不合法：${rendered.problems.join('；')}`,
-            'workflow_param_invalid',
-          );
-        }
-        const harnessIds = Array.isArray(body?.harnesses) && body.harnesses.length
-          ? body.harnesses
-          : rendered.harnessIds;
-        if (!harnessIds.length) {
-          throw new HttpError(400, '这个模板没有默认 Harness，启动时请指定', 'workflow_harness_required');
-        }
-        // 项目与工作目录的校验与 /api/run 同一套：模板不能成为绕过项目范围的入口。
-        if (body?.projectId !== undefined && body?.projectId !== null && typeof body.projectId !== 'string') {
-          throw new HttpError(400, '项目 ID 必须是字符串', 'project_id_invalid');
-        }
-        const projectId = typeof body?.projectId === 'string' ? body.projectId.trim() : '';
-        let project = null;
-        if (projectId) {
-          if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
-            throw new HttpError(400, '项目 ID 格式不正确', 'project_id_invalid');
-          }
-          project = core.projects?.get(projectId);
-          if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-          if (project.archivedAt) throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
-        }
-        const roots = project
-          ? core.projects.rootsFor(project, core.config.settings.workspaceRoots)
-          : core.config.settings.workspaceRoots;
-        if (!roots.length) {
-          throw new HttpError(409, '没有可用的工作目录：请先在设置里添加一个具体目录', 'roots_empty');
-        }
-        const runCwd = authorizeCwd(body?.cwd || project?.cwd || roots[0], roots).real;
-        const run = await core.orchestrator.start({
-          prompt: rendered.prompt,
-          harnessIds,
-          mode: rendered.mode,
-          cwd: runCwd,
-          projectId: project?.id || '',
-          rounds: rendered.rounds,
-          synthesize: rendered.synthesize,
-          timeoutMs: rendered.timeoutMs,
-          budget: rendered.budget,
-          graph: rendered.graph,
-          // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
-          design: rendered.design,
-        });
+        // 校验与启动走 launchWorkflow：触发器用的是同一个入口，两边不会分叉。
+        const { run } = await launchWorkflow(core, template, body);
         sendJson(res, 201, { run });
         return;
       }
@@ -1693,6 +1745,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
   const url = `http://127.0.0.1:${boundPort}/#t=${token}`;
 
+  // 触发器（A-405）在常驻服务里才启动：一次性 CLI 命令不走 startServer，
+  // 也就不会在别人的终端里排上定时器。
+  try {
+    core.triggerManager?.start?.();
+  } catch (error) {
+    console.error('[icolink] 触发器没有启动：', error?.message || error);
+  }
+
   // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
   // 首屏不必为「装没装 CLI」多等一次。
@@ -1705,6 +1765,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     url,
     // 转译层的监听要跟着 HTTP 服务一起收，否则关窗后还挂着一个端口。
     async close() {
+      // 定时器与文件监听跟着服务一起收：留着它们会在关窗后继续起运行。
+      try {
+        core.triggerManager?.stop?.();
+      } catch {
+        /* 停不下来也要把服务关掉 */
+      }
       await Promise.all([
         new Promise((resolve) => server.close(resolve)),
         core.bridge?.close?.() ?? Promise.resolve(),

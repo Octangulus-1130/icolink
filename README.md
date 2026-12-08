@@ -177,6 +177,7 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
 - 工作流模板：`~/.icolink/workflows.json`（任务图、参数、默认值；与运行记录分开）
 - 执行检查点：`~/.icolink/checkpoints/<runId>.json`（崩溃恢复用；跑完由扫描清理）
+- 自动触发器：`~/.icolink/triggers.json`（触发条件、参数、限频、最近触发与失败）
 - 工作空间快照：`~/.icolink/workspaces/<runId>.json`（运行结束后第一次打开时冻结）
 - MCP 权限：`~/.icolink/mcp-clients.json`（每个客户端的范围与动作；与 settings 分开，保存设置不会碰它）
 - MCP 审计：`~/.icolink/mcp-audit.json`（追加日志；调用来源 500 条、权限变更 200 条；不记 prompt）
@@ -388,6 +389,67 @@ icolink recover apply <runId> [--force]
 
 命令行不提供画布编辑：连线与节点配置在「工作流」面板里做；CLI 负责列出、
 导入导出、从运行保存与启动。
+
+## 自动触发器
+
+一条触发器 = **什么时候跑** + **跑哪个模板** + **用什么参数与预算**。它自己
+不执行任何东西：启动走的是和「运行模板」完全相同的入口，所以项目范围、工作
+目录、模板有效性与 Harness 可用性都按同一套规则检查——触发器不是后门。
+
+**四种来源**
+
+| 类型 | 什么时候触发 | 说明 |
+| --- | --- | --- |
+| `schedule` | 每 N 秒 | 最小 60 秒；定时器抖动不会造成两次运行（同一时间桶只算一次） |
+| `file` | 监听路径变化 | 支持具体文件或目录；同一次保存的连续事件按 `debounceSec` 合并 |
+| `webhook` | 外部 `POST /api/triggers/:id/fire` | 可设口令；同一个 `eventId` 在 10 分钟内只触发一次 |
+| `manual` | 只看别人叫它 | 手动触发与外部事件共用 `/fire` |
+
+**限频与去重**
+
+- `minIntervalSec`（默认 60）：两次触发之间的最小间隔。
+- `maxRunsPerHour`（默认 6）：一小时内最多跑几次。
+- 事件去重：同一个事件键在窗口内只跑一次；被拦下也会把原因写回触发器，
+  列表上能直接看到「为什么这次没跑」。
+
+**预算只能更严**
+
+触发器可以带 `budget`，但逐项取 `min(全局设置, 触发器)`，策略只能更保守。
+自动化没人看着，不能靠参数把用户设的闸抬掉。
+
+**失败通知**
+
+触发出来的运行一结束就回写触发器：`lastState`、`lastError` 与最近 5 次失败。
+列表上直接显示「上次跑成没成、为什么没成」，不用去运行历史里翻。
+
+**手动取消**
+
+`POST /api/triggers/:id/cancel` 取消这个触发器最近一次运行；已经结束的会
+如实回一句「已经结束了」。
+
+**命令行**
+
+```bash
+icolink triggers list
+icolink triggers add <workflowId> --name 每半小时巡检 --type schedule --every 1800
+icolink triggers add <workflowId> --name 改动即跑 --type file --paths src/,package.json
+icolink triggers add <workflowId> --name 外部事件 --type webhook --secret 口令
+icolink triggers enable|disable <id>
+icolink triggers fire <id>          # 立刻触发一次并等它跑完
+icolink triggers rm <id>
+```
+
+**它在哪里跑**
+
+定时器与文件监听只在**常驻服务**里启动（`startServer` 之后）。一次性 CLI 命令
+不会排定时器——`icolink list` 不该顺手在你机器上开一队任务。所以：桌面端在跑
+的时候定时与监听才生效；命令行可以用 `triggers fire` 手动跑一次。
+
+外部事件调 `/api/triggers/:id/fire` 需要服务令牌（和其它 `/api` 一样），
+设了 `secret` 还要带 `x-icolink-trigger-secret` 头。
+
+**边界**：桌面端目前还没有触发器的图形界面，用上面的 CLI 或 HTTP 管理；
+界面留给后续批次。文件监听按平台能力工作：目录监听不递归。
 
 ## 崩溃恢复
 
@@ -942,6 +1004,7 @@ src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Co
 src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
 src/workflows/        工作流模板：模型与校验（schema.js）、存储（store.js）
 src/recovery.js       崩溃恢复：检查点、可恢复性判定、恢复执行
+src/triggers/         自动触发器：模型（schema.js）、存储（store.js）、调度与执行（manager.js）
 src/store.js          运行状态与落盘
 src/security.js       Host/Origin/路径白名单/安全响应头
 src/mcp.js            MCP stdio server：传输、身份、审计装配
