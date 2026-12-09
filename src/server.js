@@ -11,6 +11,7 @@ import { listModels } from './models.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
+import { defaultMcpClient } from './mcp-permissions.js';
 import { readMaterialText } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
@@ -81,6 +82,9 @@ function sandboxSummary() {
     available: Boolean(probe.best),
     mechanism: probe.best || '',
     levels: probe.levels,
+    // bwrap 有命名空间，读是白名单；sandbox-exec 只 deny 写，读是 allow default。
+    // 界面必须能区分「限制写入」与「限制读取」，否则会把它当成硬隔离。
+    readScope: probe.readScope || '',
     note: probe.note,
   };
 }
@@ -648,6 +652,67 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     }
 
     /* ── 项目（P-309） ─────────────────────────────────── */
+
+    // MCP 客户端权限（A-402 / C02）：此前只有 CLI，界面无法查看「这个客户端
+    // 到底能做什么」。权限变更必须进审计——HTTP 不能成为绕过那条规则的旁路。
+    const mcpClientMatch = /^\/api\/mcp-clients(?:\/([a-z0-9_-]{1,40}))?$/.exec(pathname);
+    if (mcpClientMatch) {
+      const clientId = mcpClientMatch[1] || '';
+      if (method === 'GET' && !clientId) {
+        sendJson(res, 200, {
+          // default 是内置身份，不可改；单独返回，界面才能把它标成「兼容旧版」。
+          default: defaultMcpClient(),
+          clients: core.config.mcpClients || [],
+        });
+        return;
+      }
+      if (method === 'POST' && !clientId) {
+        const body = await readJsonBody(req);
+        const result = core.config.upsertMcpClient(body);
+        const scopeSize = (value) => {
+          if (value === '*') return 'all';
+          return String(Array.isArray(value) ? value.length : 0);
+        };
+        core.audit?.append({
+          type: 'perm',
+          event: 'perm.change',
+          reason: result.created ? 'mcp.client.create' : 'mcp.client.update',
+          detail: {
+            client: result.client.id,
+            harnesses: scopeSize(result.client.allow?.harnesses),
+            projects: scopeSize(result.client.allow?.projects),
+            actions: Object.entries(result.client.actions || {})
+              .filter(([, on]) => on === true)
+              .map(([name]) => name)
+              .join(','),
+            confirm: result.client.requireConfirm === true,
+          },
+        });
+        sendJson(res, result.created ? 201 : 200, {
+          client: result.client,
+          created: result.created,
+        });
+        return;
+      }
+      if (method === 'DELETE' && clientId) {
+        const result = core.config.removeMcpClient(clientId);
+        core.audit?.append({
+          type: 'perm',
+          event: 'perm.change',
+          reason: 'mcp.client.remove',
+          detail: {
+            client: result.before.id,
+            actions: Object.entries(result.before.actions || {})
+              .filter(([, on]) => on === true)
+              .map(([name]) => name)
+              .join(','),
+          },
+        });
+        sendJson(res, 200, { removed: true });
+        return;
+      }
+      throw new HttpError(405, '不支持的方法', 'method_not_allowed');
+    }
 
     if (pathname === '/api/projects' && method === 'GET') {
       sendJson(res, 200, { projects: core.projects.list({ includeArchived: true }) });

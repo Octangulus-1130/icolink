@@ -149,6 +149,15 @@ const ui = {
   projectCancel: document.getElementById('project-cancel'),
   projectSave: document.getElementById('project-save'),
   closeProject: document.getElementById('close-project'),
+  // 跨项目共享（C02）
+  projectShares: document.getElementById('project-shares'),
+  shareOutgoing: document.getElementById('share-outgoing'),
+  shareIncoming: document.getElementById('share-incoming'),
+  shareTarget: document.getElementById('share-target'),
+  sharePaths: document.getElementById('share-paths'),
+  shareNote: document.getElementById('share-note'),
+  shareCreate: document.getElementById('share-create'),
+  shareHint: document.getElementById('share-hint'),
   statsBtn: document.getElementById('stats-btn'),
   // 工作空间（P-308）
   workspaceBtn: document.getElementById('workspace-btn'),
@@ -283,6 +292,24 @@ const ui = {
   setTimeout: document.getElementById('set-timeout'),
   setAllowFullAccess: document.getElementById('set-allow-full-access'),
   setAutoResume: document.getElementById('set-auto-resume'),
+  setSandboxMode: document.getElementById('set-sandbox-mode'),
+  setSandboxNetwork: document.getElementById('set-sandbox-network'),
+  sandboxCapability: document.getElementById('sandbox-capability'),
+  // MCP 客户端权限（C02）
+  mcpClientList: document.getElementById('mcp-client-list'),
+  mcpClientId: document.getElementById('mcp-client-id'),
+  mcpClientName: document.getElementById('mcp-client-name'),
+  mcpClientHarnesses: document.getElementById('mcp-client-harnesses'),
+  mcpClientProjects: document.getElementById('mcp-client-projects'),
+  mcpClientModes: document.getElementById('mcp-client-modes'),
+  mcpClientRead: document.getElementById('mcp-client-read'),
+  mcpClientDispatch: document.getElementById('mcp-client-dispatch'),
+  mcpClientCancel: document.getElementById('mcp-client-cancel'),
+  mcpClientBudget: document.getElementById('mcp-client-budget'),
+  mcpClientConfirm: document.getElementById('mcp-client-confirm'),
+  mcpClientSave: document.getElementById('mcp-client-save'),
+  mcpClientReset: document.getElementById('mcp-client-reset'),
+  mcpClientHint: document.getElementById('mcp-client-hint'),
   legacyEnvRow: document.getElementById('legacy-env-row'),
   legacyEnvNote: document.getElementById('legacy-env-note'),
   clearLegacyEnv: document.getElementById('clear-legacy-env'),
@@ -373,6 +400,8 @@ const state = {
   bridge: null,
   // 应用自身：版本号来自服务端 package.json；packaged 决定更新走哪条路径。
   app: null,
+  // 本机沙箱能力（A-407）：只说明「有什么、能限制什么」，不代表已启用。
+  sandbox: null,
   // 最近一次检查更新的结果（只保存在内存里，关窗即忘）。
   update: null,
   // 可恢复的运行（A-406）：启动时扫一次，恢复/忽略之后重扫。
@@ -701,6 +730,7 @@ function applyState(data) {
   // 之前就打开，漏了这一行，网络清单会是一个空列表——而页面看起来完全正常。
   state.network = data.network || state.network;
   state.app = data.app || state.app;
+  state.sandbox = data.sandbox || state.sandbox;
   state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
   // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
   if (!state.run) {
@@ -753,6 +783,7 @@ async function refreshState() {
   // 网络行为台账（P-312）：服务端给什么就渲染什么，前端不另抄一份。
   state.network = data.network || state.network;
   state.app = data.app || state.app;
+  state.sandbox = data.sandbox || state.sandbox;
   pruneSelection();
   return data;
 }
@@ -2110,6 +2141,130 @@ function applyProjectSelection(projectId) {
   renderHistory();
 }
 
+/** 把共享路径压成相对项目工作目录的短形式；不是子路径就原样显示。 */
+function sharePathLabel(file, cwd) {
+  const norm = (value) => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
+  const base = norm(cwd);
+  const target = norm(file);
+  if (!base) return target;
+  const prefix = `${base.toLowerCase()}/`;
+  return target.toLowerCase().startsWith(prefix) ? target.slice(prefix.length) : target;
+}
+
+function projectNameOf(id) {
+  const project = state.projects.find((item) => item.id === id);
+  return project?.name || id;
+}
+
+function renderShareList(listEl, shares, { direction, project }) {
+  if (!listEl) return;
+  if (!Array.isArray(shares) || !shares.length) {
+    const li = document.createElement('li');
+    li.className = 'share-empty';
+    li.textContent = t('还没有共享。');
+    listEl.replaceChildren(li);
+    return;
+  }
+  const rows = shares.slice(0, 20).map((share) => {
+    const li = document.createElement('li');
+    const main = document.createElement('div');
+    main.className = 'share-main';
+    const otherId = direction === 'outgoing' ? share.toProjectId : share.fromProjectId;
+    const title = document.createElement('strong');
+    title.textContent = direction === 'outgoing'
+      ? t('共享给 {name}', { name: projectNameOf(otherId) })
+      : t('来自 {name}', { name: projectNameOf(otherId) });
+    const paths = document.createElement('span');
+    paths.className = 'share-paths';
+    // 用户看到的是「自己项目里的哪个文件」，不是 C:\… 的绝对路径。
+    const sourceCwd = direction === 'outgoing'
+      ? project?.cwd
+      : (state.projects.find((item) => item.id === share.fromProjectId)?.cwd || '');
+    paths.textContent = (share.paths || [])
+      .map((file) => sharePathLabel(file, sourceCwd))
+      .join('、') || t('只读');
+    main.append(title, paths);
+    li.append(main);
+    // 只让授权方撤销：接受方没有「退回」权限，撤销是数据主人的决定。
+    if (direction === 'outgoing') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn btn-quiet btn-sm';
+      button.textContent = t('撤销');
+      button.addEventListener('click', () => revokeShare(share, project));
+      li.append(button);
+    }
+    return li;
+  });
+  listEl.replaceChildren(...rows);
+}
+
+async function renderProjectShares(project) {
+  if (!ui.projectShares) return;
+  if (!project?.id) {
+    ui.projectShares.hidden = true;
+    return;
+  }
+  ui.projectShares.hidden = false;
+  const targets = state.projects.filter((item) => item.id !== project.id && !item.archivedAt);
+  ui.shareTarget.replaceChildren(...targets.map((item) => new Option(item.name || item.id, item.id)));
+  ui.shareCreate.disabled = targets.length === 0;
+  ui.shareHint.textContent = targets.length ? '' : t('没有其他可用项目可共享。');
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/shares`);
+    renderShareList(ui.shareOutgoing, data.outgoing || [], { direction: 'outgoing', project });
+    renderShareList(ui.shareIncoming, data.incoming || [], { direction: 'incoming', project });
+  } catch (error) {
+    ui.shareHint.textContent = errText(error);
+  }
+}
+
+async function createShare() {
+  const project = state.projects.find((item) => item.id === state.projectDraft);
+  if (!project?.id) return;
+  const toProjectId = ui.shareTarget.value;
+  const paths = String(ui.sharePaths.value || '')
+    .split('\n').map((line) => line.trim()).filter(Boolean);
+  if (!toProjectId) {
+    ui.shareHint.textContent = t('先选一个目标项目。');
+    return;
+  }
+  if (!paths.length) {
+    ui.shareHint.textContent = t('至少写一个共享路径。');
+    return;
+  }
+  ui.shareCreate.disabled = true;
+  ui.shareHint.textContent = '';
+  try {
+    await api(`/api/projects/${encodeURIComponent(project.id)}/shares`, {
+      method: 'POST',
+      body: { toProjectId, paths, note: ui.shareNote.value.trim() },
+    });
+    ui.sharePaths.value = '';
+    ui.shareNote.value = '';
+    toast(t('已建立共享'));
+    await renderProjectShares(project);
+  } catch (error) {
+    ui.shareHint.textContent = errText(error);
+  } finally {
+    ui.shareCreate.disabled = false;
+  }
+}
+
+async function revokeShare(share, project) {
+  const name = projectNameOf(share.toProjectId);
+  if (!window.confirm(t('撤销对「{name}」的共享？正在使用它的运行会被取消。', { name }))) return;
+  try {
+    const data = await api(`/api/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
+    const canceled = Array.isArray(data.canceledRuns) ? data.canceledRuns.length : 0;
+    toast(t('已撤销共享'));
+    await renderProjectShares(project);
+    if (canceled) ui.shareHint.textContent = t('撤销后取消的运行：{count} 个', { count: canceled });
+  } catch (error) {
+    ui.shareHint.textContent = errText(error);
+  }
+}
+
 function openProjectDialog(projectId = '') {
   const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
   state.projectDraft = project?.id || '';
@@ -2139,6 +2294,9 @@ function openProjectDialog(projectId = '') {
   ui.projectArchive.textContent = project?.archivedAt ? t('取消归档') : t('归档项目');
   ui.projectExport.hidden = !project || Boolean(project.archivedAt);
   showSheet(ui.projectDialog);
+  // 共享只对已保存的项目有意义；新建时没有 fromProjectId 可挂。
+  if (project) renderProjectShares(project);
+  else if (ui.projectShares) ui.projectShares.hidden = true;
 }
 
 async function saveProject() {
@@ -3636,6 +3794,202 @@ function renderNetworkBehavior() {
   }
 }
 
+/**
+ * 沙箱能力说明（A-407）。
+ *
+ * 只说两件事：本机有什么机制、它到底限制了什么。macOS 的 sandbox-exec
+ * 只 deny 写入，读取是 allow default；把「已启用文件系统隔离」当成
+ * 「读也隔离了」会让人高估跨项目共享的边界。
+ */
+function renderSandboxCapability() {
+  if (!ui.sandboxCapability) return;
+  const info = state.sandbox || {};
+  const mode = ui.setSandboxMode?.value || 'off';
+  if (!info.available) {
+    ui.sandboxCapability.textContent = t(
+      '本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。',
+      { reason: info.note || t('未探测到原因') },
+    );
+    return;
+  }
+  const read = info.readScope === 'unrestricted' ? t('读取不受限') : t('读取受限');
+  const levels = Array.isArray(info.levels) && info.levels.length
+    ? info.levels.join(' / ')
+    : t('未知');
+  const prefix = mode === 'off' ? t('当前未启用。') : '';
+  ui.sandboxCapability.textContent = t(
+    '本机可用：{mechanism}；隔离维度：{levels}；读取范围：{read}。{prefix}',
+    {
+      mechanism: info.mechanism || t('未知'),
+      levels,
+      read,
+      prefix,
+    },
+  );
+}
+
+/* ── MCP 客户端权限（C02） ──────────────────────────────── */
+
+function resetMcpClientForm() {
+  state.mcpClientDraft = null;
+  if (!ui.mcpClientId) return;
+  ui.mcpClientId.value = '';
+  ui.mcpClientId.disabled = false;
+  ui.mcpClientName.value = '';
+  ui.mcpClientHarnesses.value = '';
+  ui.mcpClientProjects.value = '';
+  ui.mcpClientModes.value = '';
+  // 新建时只勾「读取」：最小权限，需要派发再自己开。
+  ui.mcpClientRead.checked = true;
+  ui.mcpClientDispatch.checked = false;
+  ui.mcpClientCancel.checked = false;
+  ui.mcpClientBudget.checked = false;
+  ui.mcpClientConfirm.checked = false;
+  ui.mcpClientHint.textContent = '';
+}
+
+function scopeInputText(value) {
+  if (value === '*') return '*';
+  return Array.isArray(value) ? value.join(',') : '';
+}
+
+function scopeLabel(value) {
+  if (value === '*') return t('全部');
+  return Array.isArray(value) && value.length ? value.join('、') : t('无');
+}
+
+function editMcpClient(client) {
+  state.mcpClientDraft = client;
+  ui.mcpClientId.value = client.id;
+  // id 是权限记录的键：改名等于换一个人，必须新建。
+  ui.mcpClientId.disabled = true;
+  ui.mcpClientName.value = client.name || '';
+  ui.mcpClientHarnesses.value = scopeInputText(client.allow?.harnesses);
+  ui.mcpClientProjects.value = scopeInputText(client.allow?.projects);
+  ui.mcpClientModes.value = scopeInputText(client.allow?.modes);
+  ui.mcpClientRead.checked = client.actions?.read === true;
+  ui.mcpClientDispatch.checked = client.actions?.dispatch === true;
+  ui.mcpClientCancel.checked = client.actions?.cancel === true;
+  ui.mcpClientBudget.checked = client.actions?.budget === true;
+  ui.mcpClientConfirm.checked = client.requireConfirm === true;
+  ui.mcpClientHint.textContent = t('正在编辑 {id}；改 id 请新建一个。', { id: client.id });
+}
+
+function renderMcpClients(data) {
+  if (!ui.mcpClientList) return;
+  const rows = [];
+  const builtin = document.createElement('li');
+  builtin.className = 'share-empty';
+  builtin.textContent = t('default（内置）：全部 Harness、全部项目、全部动作，兼容旧版。');
+  rows.push(builtin);
+
+  for (const client of data?.clients || []) {
+    const li = document.createElement('li');
+    const main = document.createElement('div');
+    main.className = 'share-main';
+    const title = document.createElement('strong');
+    title.textContent = client.name && client.name !== client.id
+      ? `${client.name}（${client.id}）`
+      : client.id;
+    const detail = document.createElement('span');
+    detail.className = 'share-paths';
+    const actions = Object.entries(client.actions || {})
+      .filter(([, on]) => on === true).map(([name]) => name);
+    detail.textContent = `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}`
+      + ` · ${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}`
+      + (client.requireConfirm ? ` · ${t('需要 confirm: true')}` : '');
+    main.append(title, detail);
+
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'btn btn-quiet btn-sm';
+    edit.textContent = t('编辑');
+    edit.addEventListener('click', () => editMcpClient(client));
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'btn btn-quiet btn-sm';
+    remove.textContent = t('删除');
+    remove.addEventListener('click', () => deleteMcpClient(client));
+
+    const ops = document.createElement('div');
+    ops.append(edit, remove);
+    li.append(main, ops);
+    rows.push(li);
+  }
+  ui.mcpClientList.replaceChildren(...rows);
+}
+
+async function loadMcpClients() {
+  if (!ui.mcpClientList) return;
+  try {
+    const data = await api('/api/mcp-clients');
+    state.mcpClients = data;
+    renderMcpClients(data);
+  } catch (error) {
+    ui.mcpClientHint.textContent = errText(error);
+  }
+}
+
+function scopeInput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  if (text === '*') return '*';
+  return text.split(',').map((item) => item.trim()).filter(Boolean);
+}
+
+async function saveMcpClient() {
+  const id = ui.mcpClientId.value.trim().toLowerCase();
+  if (!id) {
+    ui.mcpClientHint.textContent = t('先填客户端 id。');
+    return;
+  }
+  const payload = {
+    id,
+    name: ui.mcpClientName.value.trim(),
+    allow: {
+      harnesses: scopeInput(ui.mcpClientHarnesses.value),
+      projects: scopeInput(ui.mcpClientProjects.value),
+      modes: scopeInput(ui.mcpClientModes.value),
+      // 工作区收窄不在这个表单里改：沿用原值，避免一次保存把 CLI 设过的
+      // 限制悄悄清空。
+      workspaceRoots: state.mcpClientDraft?.allow?.workspaceRoots || [],
+    },
+    actions: {
+      read: ui.mcpClientRead.checked,
+      dispatch: ui.mcpClientDispatch.checked,
+      cancel: ui.mcpClientCancel.checked,
+      budget: ui.mcpClientBudget.checked,
+    },
+    limits: state.mcpClientDraft?.limits || {},
+    requireConfirm: ui.mcpClientConfirm.checked,
+  };
+  ui.mcpClientSave.disabled = true;
+  ui.mcpClientHint.textContent = '';
+  try {
+    await api('/api/mcp-clients', { method: 'POST', body: payload });
+    toast(t('客户端已保存'));
+    resetMcpClientForm();
+    await loadMcpClients();
+  } catch (error) {
+    ui.mcpClientHint.textContent = errText(error);
+  } finally {
+    ui.mcpClientSave.disabled = false;
+  }
+}
+
+async function deleteMcpClient(client) {
+  if (!window.confirm(t('删除客户端 {id}？该客户端的 MCP 连接会失去权限。', { id: client.id }))) return;
+  try {
+    await api(`/api/mcp-clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' });
+    toast(t('已删除客户端'));
+    if (state.mcpClientDraft?.id === client.id) resetMcpClientForm();
+    await loadMcpClients();
+  } catch (error) {
+    ui.mcpClientHint.textContent = errText(error);
+  }
+}
+
 function openSettings() {
   const settings = state.settings || {};
   const version = state.app?.version || '';
@@ -3660,6 +4014,16 @@ function openSettings() {
   // 崩溃后自动恢复（A-406）。只认严格的 true：这是「启动时自己起 CLI 进程」
   // 的授权，界面上呈现为一个普通勾选框，但落盘值不能靠 Truthy 推断。
   ui.setAutoResume.checked = settings.autoResume === true;
+  // 沙箱（A-407）：模式只认三个值；联网只认严格 false 才是「禁止」。
+  const sandbox = settings.sandbox || {};
+  ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode)
+    ? sandbox.mode
+    : 'off';
+  ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  renderSandboxCapability();
+  // MCP 客户端：每次打开都重新拉一次，避免显示上一次会话的旧权限。
+  resetMcpClientForm();
+  loadMcpClients();
   // 预算：留空表示「不限」，不要填一个 0——0 会被读成「一开头就超」。
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
@@ -3722,6 +4086,14 @@ async function saveSettings() {
     allowFullAccess: ui.setAllowFullAccess.checked,
     // 启动时自动恢复可安全续跑的运行。默认关闭，只对常驻服务生效。
     autoResume: ui.setAutoResume.checked,
+    // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
+    // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
+    sandbox: {
+      mode: ['off', 'prefer', 'required'].includes(ui.setSandboxMode.value)
+        ? ui.setSandboxMode.value
+        : 'off',
+      allowNetwork: ui.setSandboxNetwork.checked,
+    },
     // 预算（O-210）。空输入 = 不设这一项，不能写成 0。
     budget: {
       policy: ['stop', 'ask', 'degrade'].includes(ui.setBudgetPolicy.value)
@@ -4670,6 +5042,7 @@ function bindEvents() {
   ui.projectEdit?.addEventListener('click', () => openProjectDialog(state.projectId));
   ui.projectSave?.addEventListener('click', () => { saveProject().catch(() => {}); });
   ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
+  ui.shareCreate?.addEventListener('click', () => createShare());
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
   ui.projectExport?.addEventListener('click', () => {
@@ -4940,6 +5313,10 @@ function bindEvents() {
   ui.copySynth.addEventListener('click', () => copyText(ui.synthBody.textContent, ui.copySynth));
 
   ui.saveSettings.addEventListener('click', () => saveSettings());
+  // 模式改了要立刻更新能力说明：选「强制」之前就该看到本机做不到。
+  ui.setSandboxMode?.addEventListener('change', renderSandboxCapability);
+  ui.mcpClientSave?.addEventListener('click', () => saveMcpClient());
+  ui.mcpClientReset?.addEventListener('click', () => resetMcpClientForm());
   // 旧版全局透传只是一条历史记录，不再生效。清掉它需要一次明确的动作，
   // 免得下次启动又看到同一条提示。
   ui.clearLegacyEnv.addEventListener('click', async () => {

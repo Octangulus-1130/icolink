@@ -56,6 +56,18 @@ test('A-407 探测：Windows 上如实报告没有可用机制，并写明原因
   assert.deepEqual(probe.mechanisms, []);
 });
 
+test('A-407 探测：sandbox-exec 的读取范围如实标为 unrestricted', () => {
+  const probe = probeSandbox({
+    platform: 'darwin',
+    pathValue: '/usr/bin:/bin',
+    exists: existsOnly(['/usr/bin/sandbox-exec']),
+    resolve: fakeResolve,
+  });
+  assert.equal(probe.best, 'sandbox-exec');
+  // 只 deny file-write*，读是 allow default：设置页不能把它说成读隔离。
+  assert.equal(probe.readScope, 'unrestricted');
+});
+
 test('A-407 探测：Linux 上装了 bwrap 才算可用', () => {
   const none = probeSandbox({ platform: 'linux', pathValue: '/usr/bin:/bin', exists: existsOnly([]) });
   assert.equal(none.best, '');

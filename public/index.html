@@ -670,6 +670,36 @@
         <span data-i18n="备注">备注</span>
         <input id="project-note" maxlength="400" autocomplete="off">
       </label>
+      <div class="field-group" id="project-shares" hidden>
+        <h3 data-i18n="跨项目共享">跨项目共享</h3>
+        <p class="field-note" data-i18n="共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。">共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。</p>
+        <div class="share-block">
+          <h4 data-i18n="对外共享">对外共享</h4>
+          <ul class="share-list" id="share-outgoing"></ul>
+        </div>
+        <div class="share-block">
+          <h4 data-i18n="接受的共享">接受的共享</h4>
+          <ul class="share-list" id="share-incoming"></ul>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="共享给">共享给</span>
+            <select id="share-target"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="共享路径">共享路径</span>
+            <textarea id="share-paths" rows="2" spellcheck="false" data-i18n-placeholder="每行一个，相对本项目工作目录"></textarea>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="共享备注">共享备注</span>
+            <input id="share-note" maxlength="160" autocomplete="off">
+          </label>
+          <button class="btn btn-quiet" id="share-create" type="button" data-i18n="建立共享">建立共享</button>
+        </div>
+        <p class="field-note" id="share-hint"></p>
+      </div>
       <p class="hint" id="project-hint"></p>
     </div>
     <footer class="sheet-foot">
@@ -1027,6 +1057,96 @@
             <button class="btn btn-quiet btn-sm" id="clear-legacy-env" type="button" data-i18n="清除这条记录">清除这条记录</button>
           </div>
         </div>
+      </section>
+
+      <section class="field-group">
+        <h3 data-i18n="隔离与权限">隔离与权限</h3>
+        <p class="field-note" data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。">沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。</p>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="运行隔离">运行隔离</span>
+            <select id="set-sandbox-mode">
+              <option value="off" data-i18n="关闭（不隔离）">关闭（不隔离）</option>
+              <option value="prefer" data-i18n="优先使用沙箱">优先使用沙箱</option>
+              <option value="required" data-i18n="强制使用沙箱">强制使用沙箱</option>
+            </select>
+            <span class="field-note" data-i18n="「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。">「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。</span>
+          </label>
+          <label class="field">
+            <span data-i18n="沙箱内网络">沙箱内网络</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="set-sandbox-network">
+              <span data-i18n="允许联网">允许联网</span>
+            </span>
+            <span class="field-note" data-i18n="关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。">关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。</span>
+          </label>
+        </div>
+        <p class="field-note" id="sandbox-capability">—</p>
+      </section>
+
+      <section class="field-group">
+        <h3 data-i18n="MCP 客户端">MCP clients</h3>
+        <p class="field-note" data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 为了兼容旧版拥有全部权限且不额外确认；建议给每个接入方建一个独立客户端，从最小权限开始。">每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 为了兼容旧版拥有全部权限且不额外确认；建议给每个接入方建一个独立客户端，从最小权限开始。</p>
+        <ul class="share-list" id="mcp-client-list"></ul>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="客户端 id">Client id</span>
+            <input id="mcp-client-id" maxlength="40" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="field">
+            <span data-i18n="显示名">Display name</span>
+            <input id="mcp-client-name" maxlength="60" autocomplete="off">
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="允许的 Harness">Allowed harnesses</span>
+            <input id="mcp-client-harnesses" maxlength="400" autocomplete="off" spellcheck="false" data-i18n-placeholder="* 或 claude,codex">
+          </label>
+          <label class="field">
+            <span data-i18n="允许的项目">Allowed projects</span>
+            <input id="mcp-client-projects" maxlength="600" autocomplete="off" spellcheck="false" data-i18n-placeholder="留空 = 仅无项目的运行">
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="协作模式">Modes</span>
+            <input id="mcp-client-modes" maxlength="200" autocomplete="off" spellcheck="false" data-i18n-placeholder="* 或 broadcast,lead">
+          </label>
+          <label class="field">
+            <span data-i18n="动作">Actions</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="mcp-client-read">
+              <span data-i18n="读取">Read</span>
+            </span>
+            <span class="check check-inline">
+              <input type="checkbox" id="mcp-client-dispatch">
+              <span data-i18n="派发">Dispatch</span>
+            </span>
+            <span class="check check-inline">
+              <input type="checkbox" id="mcp-client-cancel">
+              <span data-i18n="取消">Cancel</span>
+            </span>
+            <span class="check check-inline">
+              <input type="checkbox" id="mcp-client-budget">
+              <span data-i18n="预算">Budget</span>
+            </span>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="高风险确认">High-risk confirmation</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="mcp-client-confirm">
+              <span data-i18n="需要 confirm: true">Require confirm: true</span>
+            </span>
+          </label>
+        </div>
+        <div class="field-row">
+          <button class="btn btn-quiet" id="mcp-client-save" type="button" data-i18n="保存客户端">Save client</button>
+          <button class="btn btn-quiet" id="mcp-client-reset" type="button" data-i18n="清空表单">Clear form</button>
+        </div>
+        <p class="field-note" id="mcp-client-hint"></p>
       </section>
 
       <section class="field-group">

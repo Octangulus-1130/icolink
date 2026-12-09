@@ -286,6 +286,8 @@ export function probeSandbox({
     mechanisms,
     best: best ? best.id : '',
     levels,
+    // 当前选用机制的读取范围；没有可用机制时为空，界面按「未知」展示。
+    readScope: best ? best.readScope : '',
     note,
   };
 }
