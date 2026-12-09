@@ -1040,7 +1040,9 @@ export function renderTemplate(template, input = {}, { resolve = null } = {}) {
   // 子节点自己不产生任务：把画布映射指到它展开出来的全部任务，
   // 界面才能把运行状态贴回那个节点。
   for (const [subflowId, childIds] of expanded.aliases) {
-    compiled.nodeMap[subflowId] = childIds.flatMap((id) => compiled.nodeMap[id] || []);
+    // 去重：条件/汇合节点会把同一批下游任务映射好几次，重复 id 只会让
+    // 状态聚合多算几遍，还可能提前撞上落盘时的 32 条上限。
+    compiled.nodeMap[subflowId] = [...new Set(childIds.flatMap((id) => compiled.nodeMap[id] || []))];
   }
   if (!compiled.tasks.length) {
     return {

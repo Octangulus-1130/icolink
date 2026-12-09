@@ -982,9 +982,15 @@ async function commandWorkflows(argv) {
         return;
       }
     }
-    const rendered = renderTemplate(template, params);
+    const rendered = renderTemplate(template, params, {
+      // 子工作流在渲染阶段展开，模板库是唯一事实来源：CLI 也得给 resolve，
+      // 否则「引用了存在的模板」会被当成「模板已删除」，命令直接失败。
+      resolve: (id) => core.workflows.get(id),
+    });
     if (!rendered.ok) {
-      console.error(`参数不合法：${rendered.problems.join('；')}`);
+      console.error(rendered.stage === 'expand'
+        ? `子工作流无法展开：${rendered.problems.join('；')}`
+        : `参数不合法：${rendered.problems.join('；')}`);
       process.exitCode = 1;
       return;
     }
