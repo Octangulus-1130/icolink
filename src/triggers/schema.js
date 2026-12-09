@@ -83,6 +83,9 @@ function normalizeFiles(raw) {
     paths,
     // 同一次保存常连着触发两三次事件，去抖窗口是必需的，不是优化。
     debounceSec: clampInt(source.debounceSec, 5, 3600, 30),
+    // 默认递归：用户写 `watch .` 期待的是整棵树。以前只能盯根目录，
+    // 改子目录里的文件一条都不触发——那是产品缺口，不是安全边界。
+    recursive: source.recursive !== false,
   };
 }
 

@@ -1,8 +1,8 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError } from '../security.js';
 import { isTerminal } from '../status.js';
 import { TRIGGER_TYPE_LABEL } from './schema.js';
+import { createPathWatcher } from './watch.js';
 import { knownHarnessIds, launchWorkflow } from '../workflows/launch.js';
 
 /**
@@ -112,20 +112,24 @@ export class TriggerManager {
       for (const target of trigger.files.paths) {
         const resolved = path.resolve(base, target);
         try {
-          const watcher = fs.watch(resolved, { persistent: false }, (event, filename) => {
-            const suffix = filename ? `/${String(filename)}` : '';
-            this.fire(trigger.id, {
-              reason: `文件变化：${resolved}${suffix}`,
-              // 键里带路径与文件名：同一次保存会连着来好几个事件，
-              // 去抖窗口内只算一次。
-              eventKey: `file:${trigger.id}:${resolved}:${String(filename || '')}`,
-              dedupeSec: trigger.files.debounceSec,
-            }).catch(() => { /* fire 自己会记失败 */ });
-          });
-          watcher.on('error', (error) => {
-            this.#store.recordSkip(trigger.id, {
-              reason: `无法监听 ${resolved}：${error?.message || error}`,
-            });
+          const watcher = createPathWatcher(resolved, {
+            // 默认递归（以前是「只能盯根目录」的边界，2026-12-09 补上）。
+            // 显式写 recursive: false 才退回只盯根目录。
+            recursive: trigger.files.recursive !== false,
+            onFile: (relative) => {
+              const suffix = relative ? `/${relative}` : '';
+              this.fire(trigger.id, {
+                reason: `文件变化：${resolved}${suffix}`,
+                // 键里带路径与相对文件名：同一次保存会连着来好几个事件，
+                // 去抖窗口内只算一次；不同子目录里的同名文件也不会互相吞。
+                eventKey: `file:${trigger.id}:${resolved}:${relative}`,
+                dedupeSec: trigger.files.debounceSec,
+              }).catch(() => { /* fire 自己会记失败 */ });
+            },
+            onSkip: ({ reason }) => this.#store.recordSkip(trigger.id, { reason }),
+            onError: (error) => this.#store.recordSkip(trigger.id, {
+              reason: `监听 ${resolved} 出错：${error?.message || error}`,
+            }),
           });
           this.#watchers.set(`${trigger.id}:${resolved}`, watcher);
         } catch (error) {
