@@ -3,6 +3,7 @@
 
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { progressOf } from './progress.js';
+import { buildTaskRows, buildTimelineRows } from './run-views.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
 
@@ -128,6 +129,7 @@ const ui = {
   materialsEmpty: document.getElementById('materials-empty'),
   materialNote: document.getElementById('material-note'),
   materialText: document.getElementById('material-text'),
+  materialImage: document.getElementById('material-image'),
   closeMaterials: document.getElementById('close-materials'),
   materialsDone: document.getElementById('materials-done'),
   // 项目（P-309）
@@ -244,6 +246,9 @@ const ui = {
   emptyModeName: document.getElementById('empty-mode-name'),
   emptyModeDesc: document.getElementById('empty-mode-desc'),
   channels: document.getElementById('channels'),
+  runViews: document.getElementById('run-views'),
+  runTasks: document.getElementById('run-tasks'),
+  runTimeline: document.getElementById('run-timeline'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -461,6 +466,8 @@ const state = {
   budgetPending: false,
   stream: null,
   pollTimer: null,
+  // 任务中心（C03-2）：对话之外的两个视图。
+  runView: 'chat',
   channels: new Map(),
   synth: null,
   synthOpened: false,
@@ -1649,11 +1656,15 @@ function createChannel(step) {
 
   const foot = elem('footer', 'ch-foot');
   const duration = elem('span', null, '—');
+  const download = elem('button', 'mini', t('下载全文'));
+  download.type = 'button';
+  download.disabled = true;
+  download.addEventListener('click', () => downloadStepOutput(step, download));
   const copy = elem('button', 'mini', t('复制'));
   copy.type = 'button';
   copy.disabled = true;
   copy.addEventListener('click', () => copyText(pre.textContent, copy));
-  foot.append(duration, elem('span', 'spacer'), copy);
+  foot.append(duration, elem('span', 'spacer'), download, copy);
 
   root.append(head, body, foot);
 
@@ -1665,6 +1676,7 @@ function createChannel(step) {
     subTag,
     pre,
     duration,
+    download,
     copy,
     body,
     follow,
@@ -1682,6 +1694,8 @@ function syncChannel(step) {
     state.channels.set(step.id, channel);
     ui.channels.append(channel.root);
   }
+  // 任务视图点一行要能滚到对应卡片：id 挂在根节点上，不靠文本匹配。
+  channel.root.dataset.stepId = step.id;
 
   const key = step.state || 'PENDING';
   const tone = stateTone(key, step.reason);
@@ -1739,6 +1753,7 @@ function syncChannel(step) {
   }
 
   channel.copy.disabled = !channel.chars;
+  channel.download.disabled = !channel.chars;
   return channel;
 }
 
@@ -1811,6 +1826,7 @@ function appendChunk(stepId, text, stream) {
     });
   }
   channel.copy.disabled = false;
+  channel.download.disabled = false;
 }
 
 function replaceChannelText(stepId, text) {
@@ -2062,11 +2078,39 @@ function renderMaterialRows(run) {
   ui.materialsSub.textContent = list.length ? t('{n} 份材料', { n: list.length }) : '';
 }
 
+function clearMaterialPreview() {
+  if (!ui.materialImage) return;
+  const url = ui.materialImage.dataset.url;
+  if (url) {
+    try { URL.revokeObjectURL(url); } catch { /* 已经释放 */ }
+    delete ui.materialImage.dataset.url;
+  }
+  ui.materialImage.removeAttribute('src');
+  ui.materialImage.hidden = true;
+}
+
 /** 按份拉正文：运行快照里只有引用，正文在磁盘上按需读。 */
 async function openMaterialText(run, item) {
   ui.materialNote.hidden = true;
   ui.materialText.hidden = true;
   ui.materialText.textContent = '';
+  clearMaterialPreview();
+  // 图片先按原始文件预览；OCR 抽出正文时再往下走，两种信息都保留。
+  if (item.mediaCategory === 'image' && ui.materialImage) {
+    try {
+      const blob = await apiBlob(`/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/raw`);
+      const url = URL.createObjectURL(blob);
+      ui.materialImage.src = url;
+      ui.materialImage.dataset.url = url;
+      ui.materialImage.hidden = false;
+      ui.materialNote.textContent = t('按原始文件预览；识别状态见上面的条目。');
+      ui.materialNote.hidden = false;
+    } catch (error) {
+      ui.materialNote.textContent = errText(error);
+      ui.materialNote.hidden = false;
+    }
+    if (item.status !== 'extracted') return;
+  }
   const data = await api(`/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/text`);
   if (data?.reason) {
     ui.materialNote.textContent = data.reason;
@@ -2089,6 +2133,7 @@ function openMaterials() {
   ui.materialNote.hidden = true;
   ui.materialText.hidden = true;
   ui.materialText.textContent = '';
+  clearMaterialPreview();
   showSheet(ui.materialsDialog);
 }
 
@@ -3062,6 +3107,104 @@ function openQuality() {
   else ui.qualityDialog.setAttribute('open', '');
 }
 
+/* ── 运行视图：对话 / 任务 / 时间线（C03-2） ─────────────── */
+
+function setRunView(view) {
+  const next = ['chat', 'tasks', 'timeline'].includes(view) ? view : 'chat';
+  state.runView = next;
+  for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
+    const active = button.dataset.runView === next;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
+  const chat = next === 'chat';
+  const hasSteps = Boolean(state.run?.steps?.length);
+  ui.channels.hidden = !chat || !hasSteps;
+  ui.synthesis.hidden = !chat || !state.run?.synthesis;
+  if (ui.runTasks) ui.runTasks.hidden = next !== 'tasks';
+  if (ui.runTimeline) ui.runTimeline.hidden = next !== 'timeline';
+}
+
+function renderRunViews(run) {
+  if (!ui.runViews) return;
+  const tasks = buildTaskRows(run);
+  const timeline = buildTimelineRows(run);
+  const has = tasks.length > 0 || timeline.length > 0;
+  ui.runViews.hidden = !has;
+  if (!has) {
+    ui.runTasks.replaceChildren();
+    ui.runTimeline.replaceChildren();
+    setRunView('chat');
+    return;
+  }
+
+  const taskFrag = document.createDocumentFragment();
+  for (const row of tasks) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'run-task';
+    item.dataset.state = row.state;
+    const dot = document.createElement('span');
+    dot.className = 'rt-dot';
+    const main = document.createElement('span');
+    main.className = 'rt-main';
+    const title = document.createElement('span');
+    title.className = 'rt-title';
+    title.textContent = row.title;
+    const meta = document.createElement('span');
+    meta.className = 'rt-meta';
+    const bits = [stepText(row.state)];
+    if (row.harness) bits.push(row.harness);
+    if (row.durationMs) bits.push(t('{s} 秒', { s: (row.durationMs / 1000).toFixed(1) }));
+    if (row.attempts > 1) bits.push(t('第 {n} 次', { n: row.attempts }));
+    if (row.dependencies.length) bits.push(t('依赖 {list}', { list: row.dependencies.join('、') }));
+    if (row.artifactCount) bits.push(t('{n} 个产物', { n: row.artifactCount }));
+    if (row.skipped) bits.push(t('已跳过'));
+    meta.textContent = bits.join(' · ');
+    main.append(title, meta);
+    if (row.error) {
+      const error = document.createElement('span');
+      error.className = 'rt-error';
+      error.textContent = row.error;
+      main.append(error);
+    }
+    item.append(dot, main);
+    item.addEventListener('click', () => {
+      if (!row.stepId) return;
+      setRunView('chat');
+      const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
+      target?.scrollIntoView({ block: 'center' });
+    });
+    taskFrag.append(item);
+  }
+  ui.runTasks.replaceChildren(taskFrag);
+
+  const timelineRows = timeline.map((row) => {
+    const li = document.createElement('li');
+    const dot = document.createElement('span');
+    dot.className = 'tl-dot';
+    const time = document.createElement('span');
+    time.className = 'tl-time';
+    time.textContent = row.at
+      ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : '';
+    const text = document.createElement('span');
+    text.className = 'tl-text';
+    text.textContent = [row.name || row.id || row.kind, row.harnessId, stepText(row.state)]
+      .filter(Boolean).join(' · ');
+    li.append(dot, time, text);
+    if (row.reason) {
+      const reason = document.createElement('span');
+      reason.className = 'tl-reason';
+      reason.textContent = row.reason;
+      li.append(reason);
+    }
+    return li;
+  });
+  ui.runTimeline.replaceChildren(...timelineRows);
+  setRunView(state.runView);
+}
+
 function applyRun(run) {
   if (!run) return;
   state.run = run;
@@ -3070,6 +3213,7 @@ function applyRun(run) {
   for (const step of run.steps) syncChannel(step);
   syncChannelLayout(run);
   syncSynthesis(run);
+  renderRunViews(run);
 
   const hasSteps = run.steps.length > 0;
   // 只要这个 run 已经建立就让出舞台，不再等第一个字符到达——
@@ -3272,6 +3416,17 @@ function resetStage() {
 
   ui.channels.replaceChildren();
   ui.channels.hidden = true;
+  // 任务/时间线跟着这一次运行走：换会话就收起来，别把上一份图留在台上。
+  state.runView = 'chat';
+  if (ui.runViews) ui.runViews.hidden = true;
+  if (ui.runTasks) {
+    ui.runTasks.hidden = true;
+    ui.runTasks.replaceChildren();
+  }
+  if (ui.runTimeline) {
+    ui.runTimeline.hidden = true;
+    ui.runTimeline.replaceChildren();
+  }
   ui.emptyState.hidden = false;
   ui.synthesis.hidden = true;
   ui.synthesis.open = false;
@@ -3548,6 +3703,65 @@ async function loadRun(runId) {
 }
 
 /* ── 文本与复制 ─────────────────────────────────────────── */
+
+/** 二进制读取：图片预览要走 Blob，不能按 JSON 解。 */
+async function apiBlob(path, attempt = 0) {
+  let response;
+  try {
+    response = await fetch(path, {
+      headers: { Authorization: `Bearer ${state.token}` },
+      cache: 'no-store',
+    });
+  } catch {
+    if (attempt === 0) return apiBlob(path, 1);
+    setConn(false);
+    const error = new Error(t('连不上本地服务，进程可能已经退出了'));
+    error.code = 'offline';
+    throw error;
+  }
+  setConn(true);
+  if (response.status === 401) {
+    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
+    const error = new Error('unauthorized');
+    error.code = 'unauthorized';
+    throw error;
+  }
+  if (!response.ok) {
+    let message = `HTTP ${response.status}`;
+    try {
+      const data = await response.json();
+      message = data?.error || message;
+    } catch {
+      // 二进制错误页没有 JSON：保留状态码。
+    }
+    throw new Error(message);
+  }
+  return response.blob();
+}
+
+/** 单步全文下载（C03-3）。快照里只有前 6000 字，这里按需拿完整输出。 */
+async function downloadStepOutput(step, button) {
+  const run = state.run;
+  if (!run) return;
+  button.disabled = true;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(step.id)}/output`);
+    const blob = new Blob([data?.output || ''], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${String(step.label || step.name || step.id || 'output')
+      .replace(/[\\/:*?"<>|]+/g, '_')}.txt`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    toast(errText(error), 'error');
+  } finally {
+    button.disabled = false;
+  }
+}
 
 async function copyText(text, sourceEl) {
   const value = String(text || '');
@@ -5013,6 +5227,9 @@ function bindEvents() {
   ui.navSessions?.addEventListener('click', () => setView('sessions'));
   ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
   ui.navTriggers?.addEventListener('click', () => setView('triggers'));
+  for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
+    button.addEventListener('click', () => setRunView(button.dataset.runView));
+  }
   ui.qualityBtn?.addEventListener('click', () => openQuality());
   ui.artifactsBtn?.addEventListener('click', () => {
     openArtifacts().catch((error) => toast(errText(error), 'error'));

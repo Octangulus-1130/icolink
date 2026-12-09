@@ -1067,6 +1067,49 @@ const EN = {
   '删除客户端 {id}？该客户端的 MCP 连接会失去权限。': 'Delete client {id}? Its MCP connections will lose access.',
   '已删除客户端': 'Client deleted',
 
+  /* ── 触发器实时状态（C03-1） ───────────────────────── */
+  '下次（预计）': 'Next (estimated)',
+  '已过预计时间，等待调度': 'Past the estimate; waiting for the scheduler',
+  '触发原因': 'Triggered by',
+  '未记录': 'Not recorded',
+  '最近运行': 'Latest run',
+  '没有记录': 'No record',
+
+  /* ── 运行视图（C03-2） ─────────────────────────────── */
+  '运行视图': 'Run view',
+  '对话': 'Conversation',
+  '时间线': 'Timeline',
+  '{s} 秒': '{s}s',
+  '第 {n} 次': 'Attempt {n}',
+  '依赖 {list}': 'Depends on {list}',
+  '{n} 个产物': '{n} artifacts',
+  '下载全文': 'Download full text',
+  '按原始文件预览；识别状态见上面的条目。': 'Previewed from the original file; see the status above for OCR.',
+
+  /* ── 运行预演（C04-1） ─────────────────────────────── */
+  '预演': 'Preview',
+  '运行预演': 'Run preview',
+  '去运行': 'Go to run',
+  '{total} 个节点 · {executable} 个可执行 · {conditional} 个条件 · {reviewers} 个复核': '{total} nodes · {executable} executable · {conditional} conditional · {reviewers} reviews',
+  '并发上限': 'Concurrency cap',
+  '协作轮数': 'Rounds',
+  '不限': 'Unlimited',
+  '已设置': 'Configured',
+  '沙箱': 'Sandbox',
+  '{mechanism}（{mode}）': '{mechanism} ({mode})',
+  '未启用': 'Disabled',
+  '不可用（{mode}）': 'Unavailable ({mode})',
+  '执行者不可用': 'Harness unavailable',
+  '条件执行': 'Conditional',
+  '可执行': 'Executable',
+  '不执行': 'Not executed',
+  '（不可用）': ' (unavailable)',
+  '有执行者当前不可用；运行会在启动时失败或换人。': 'Some harnesses are currently unavailable; the run will fail to start or switch executors.',
+  '从这个出口开始连线': 'Start connecting from this output',
+  '已选起点：切到目标节点按 Enter 连接，Escape 取消': 'Start point selected: move to the target node and press Enter to connect, Escape to cancel',
+  '已撤销': 'Undone',
+  '已重做': 'Redone',
+
   /* ── 身份与示例：这些字符串在中英文下本来就一样 ─────── */
   // `t('Harness')` 是统计表第一列；它本身就是英文，译文照抄。
   'Harness': 'Harness',

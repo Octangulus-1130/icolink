@@ -41,7 +41,9 @@ function relativeImports(file) {
 }
 
 test('前端模块的每一个相对 import 都能被静态路由命中', () => {
-  const entries = ['app.js', 'i18n.js', 'progress.js', 'theme.js'];
+  // 只扫入口还不够：编辑器与触发器本身也有相对导入（pointer-gesture、
+  // workflow-preview、trigger-draft、trigger-status），它们同样要能拿到。
+  const entries = ['app.js', 'i18n.js', 'progress.js', 'theme.js', 'workflows.js', 'triggers.js'];
   const missing = [];
   for (const file of entries) {
     for (const dep of relativeImports(file)) {

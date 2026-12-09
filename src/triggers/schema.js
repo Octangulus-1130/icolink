@@ -229,6 +229,13 @@ export function triggerSummary(trigger, workflowName = '') {
     lastRunId: trigger.stats.lastRunId,
     lastState: trigger.stats.lastState,
     lastError: trigger.stats.lastError,
+    // 最近一次为什么触发（手动/定时/文件/webhook）与最近失败：状态面板
+    // 要回答「它刚才为什么跑、为什么没跑成」，不能只给一个状态字。
+    lastReason: trigger.stats.lastReason,
+    failures: trigger.stats.failures.slice(0, 5).map((item) => ({
+      at: item.at,
+      error: item.error,
+    })),
     failCount: trigger.stats.failures.length,
   };
 }

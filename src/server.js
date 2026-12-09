@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, statSync, createReadStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -63,6 +63,12 @@ export const STATIC_FILES = new Map([
   // A-405：触发器视图与编辑器一样是独立模块。
   ['/triggers.js', ['triggers.js', 'text/javascript; charset=utf-8']],
   ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
+  // C03–C05：视图与交互继续拆模块，静态表必须同步；漏一个整页就不执行。
+  ['/run-views.js', ['run-views.js', 'text/javascript; charset=utf-8']],
+  ['/trigger-draft.js', ['trigger-draft.js', 'text/javascript; charset=utf-8']],
+  ['/trigger-status.js', ['trigger-status.js', 'text/javascript; charset=utf-8']],
+  ['/pointer-gesture.js', ['pointer-gesture.js', 'text/javascript; charset=utf-8']],
+  ['/workflow-preview.js', ['workflow-preview.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
@@ -1548,6 +1554,65 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     // 输入材料的正文预览（A-408）：界面要能让用户看到「系统到底读出了什么」。
     // 一次只取一份、按次读：正文可能几十万字，塞进运行快照会把推送撑爆。
+    // 单步全文（C03-3）：运行快照每步只带 6000 字，长输出要点一下拿全。
+    const stepOutputMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);
+    if (stepOutputMatch && method === 'GET') {
+      const runId = stepOutputMatch[1];
+      const stepId = stepOutputMatch[2];
+      const run = core.store.get(runId);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const step = (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId)
+        || (run.synthesis?.id === stepId ? run.synthesis : null);
+      if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
+      const output = typeof step.output === 'string' ? step.output : '';
+      sendJson(res, 200, {
+        id: stepId,
+        output,
+        length: output.length,
+        truncated: step.truncated === true,
+      });
+      return;
+    }
+
+    // 材料原文件（C03-3）：只服务这次运行登记过的对象，不能变成任意文件读取。
+    const materialRawMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/raw$/.exec(pathname);
+    if (materialRawMatch && method === 'GET') {
+      const runId = materialRawMatch[1];
+      const materialId = materialRawMatch[2];
+      const run = core.store.get(runId);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const item = (Array.isArray(run.materials) ? run.materials : [])
+        .find((entry) => entry.id === materialId);
+      if (!item?.path) throw new HttpError(404, '找不到这份材料', 'material_missing');
+      let info = null;
+      try {
+        info = statSync(item.path);
+      } catch {
+        info = null;
+      }
+      if (!info?.isFile()) throw new HttpError(404, '材料文件已经不在', 'material_missing');
+      if (info.size > 64 * 1024 * 1024) {
+        throw new HttpError(413, '材料文件超过 64 MB，界面上不预览', 'material_too_large');
+      }
+      const type = typeof item.mediaType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(item.mediaType)
+        ? item.mediaType
+        : 'application/octet-stream';
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': type,
+        'Content-Length': info.size,
+        'Cache-Control': 'no-store',
+      });
+      createReadStream(item.path).on('error', () => {
+        try {
+          res.destroy();
+        } catch {
+          // 客户端已经断了。
+        }
+      }).pipe(res);
+      return;
+    }
+
     const materialMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/text$/.exec(pathname);
     if (materialMatch && method === 'GET') {
       const [, materialRunId, materialId] = materialMatch;

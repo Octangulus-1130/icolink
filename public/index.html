@@ -253,6 +253,14 @@
         </div>
       </div>
 
+      <div class="run-views" id="run-views" role="tablist" aria-label="运行视图" data-i18n-aria="运行视图" hidden>
+        <button class="run-view-tab is-active" type="button" data-run-view="chat" role="tab" aria-selected="true" data-i18n="对话">对话</button>
+        <button class="run-view-tab" type="button" data-run-view="tasks" role="tab" aria-selected="false" data-i18n="任务">任务</button>
+        <button class="run-view-tab" type="button" data-run-view="timeline" role="tab" aria-selected="false" data-i18n="时间线">时间线</button>
+      </div>
+      <div class="run-tasks" id="run-tasks" hidden></div>
+      <ol class="run-timeline" id="run-timeline" hidden></ol>
+
       <section class="empty" id="empty-state">
         <div class="empty-graphic" aria-hidden="true">
           <span class="eg-lane"></span><span class="eg-lane"></span><span class="eg-lane"></span>
@@ -287,6 +295,7 @@
       <div class="wf-head-actions">
         <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
         <button class="btn btn-quiet" id="wf-delete" type="button" data-i18n="删除">删除</button>
+        <button class="btn btn-quiet" id="wf-preview" type="button" data-i18n="预演">预演</button>
         <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
         <button class="icon-btn" id="wf-close" type="button" aria-label="返回会话" title="返回会话" data-i18n-aria="返回会话" data-i18n-title="返回会话">
           <svg class="ico"><use href="#i-chevron"/></svg>
@@ -623,11 +632,33 @@
       <p class="hint" id="materials-empty" data-i18n="这次运行没有带输入材料。" hidden></p>
       <p class="hint" id="material-note" hidden></p>
       <pre class="artifact-text" id="material-text" hidden></pre>
+      <img class="material-image" id="material-image" hidden alt="">
     </div>
     <footer class="sheet-foot">
       <div class="foot-actions">
         <button class="btn btn-primary" id="materials-done" type="button" data-i18n="完成">完成</button>
       </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 运行预演（C04-1）：不启动任何进程，只把「跑起来会怎样」摊开。 -->
+<dialog class="sheet sheet-narrow" id="wf-preview-dialog" aria-labelledby="wf-preview-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="wf-preview-title" data-i18n="运行预演">运行预演</h2>
+        <p class="sheet-sub" id="wf-preview-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-wf-preview" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body" id="wf-preview-body"></div>
+    <footer class="sheet-foot">
+      <p class="field-note" id="wf-preview-note"></p>
+      <button class="btn btn-quiet" id="wf-preview-cancel" type="button" data-i18n="关闭">关闭</button>
+      <button class="btn btn-primary" id="wf-preview-run" type="button" data-i18n="去运行">去运行</button>
     </footer>
   </div>
 </dialog>

@@ -1,0 +1,92 @@
+/**
+ * 运行详情的数据整理（C03-2）。
+ *
+ * 对话视图读的是 step 输出；任务视图与时间线读的是另一组形状：
+ * 任务图（graph.tasks）、步骤（steps）、事件（events）。把三者的合并规则
+ * 放在这里，渲染层只负责画，不再各自猜「这个任务对应哪一步」。
+ */
+
+/**
+ * 任务行：优先用任务图，缺步骤时补空；没有任务图（广播/接力）时退回
+ * 交付步骤（deliverable !== false），排产步骤不占任务位。
+ */
+export function buildTaskRows(run) {
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  const byTask = new Map();
+  for (const step of steps) {
+    if (step && typeof step.taskId === 'string' && step.taskId) byTask.set(step.taskId, step);
+  }
+  const tasks = run?.graph?.tasks;
+  if (Array.isArray(tasks) && tasks.length) {
+    return tasks.map((task) => {
+      const step = byTask.get(task.id) || null;
+      return {
+        id: task.id || '',
+        title: task.title || task.id || '',
+        harness: task.assignedHarness || step?.harnessId || '',
+        state: task.status || step?.state || 'PENDING',
+        skipped: task.skipped === true,
+        dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
+        attempts: Number(task.attempts) || Number(step?.attempt) || 1,
+        durationMs: Number(step?.durationMs) || 0,
+        error: task.error || step?.error || '',
+        artifactCount: Array.isArray(task.artifacts) ? task.artifacts.length : 0,
+        stepId: step?.id || '',
+        needsHuman: task.needsHuman === true,
+      };
+    });
+  }
+  return steps
+    .filter((step) => step && step.deliverable !== false)
+    .map((step) => ({
+      id: step.taskId || step.id || '',
+      title: step.label || step.name || step.id || '',
+      harness: step.harnessId || '',
+      state: step.state || '',
+      skipped: false,
+      dependencies: [],
+      attempts: Number(step.attempt) || 1,
+      durationMs: Number(step.durationMs) || 0,
+      error: step.error || '',
+      artifactCount: 0,
+      stepId: step.id || '',
+      needsHuman: false,
+    }));
+}
+
+/**
+ * 时间线行：事件已经是按发生顺序记的，但快照只带最近 24 条，仍按 at+seq
+ * 排一次；没有事件（老记录 / 刚开始跑）时用步骤的开始/结束时间兜底。
+ */
+export function buildTimelineRows(run) {
+  const events = Array.isArray(run?.events) ? run.events : [];
+  const rows = events
+    .filter((event) => event && typeof event.at === 'string' && event.at)
+    .map((event) => ({
+      at: event.at,
+      seq: Number(event.seq) || 0,
+      kind: event.kind || 'run',
+      id: event.id || '',
+      name: event.name || '',
+      harnessId: event.harnessId || '',
+      state: event.state || '',
+      reason: event.reason || '',
+    }));
+  if (!rows.length) {
+    for (const step of Array.isArray(run?.steps) ? run.steps : []) {
+      const at = step?.endedAt || step?.startedAt || '';
+      if (!at) continue;
+      rows.push({
+        at,
+        seq: 0,
+        kind: 'step',
+        id: step.id || '',
+        name: step.label || step.name || step.id || '',
+        harnessId: step.harnessId || '',
+        state: step.state || '',
+        reason: step.error || '',
+      });
+    }
+  }
+  return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.seq - b.seq);
+}

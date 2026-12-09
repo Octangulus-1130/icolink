@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildTaskRows, buildTimelineRows } from '../public/run-views.js';
+
+/**
+ * C03-2：运行详情从「只有对话」扩成任务视图与时间线。
+ *
+ * 数据整理必须是纯函数：任务图、步骤、事件三份数据各有各的形状，
+ * 渲染层不该再自己猜。这里固定两条保证：
+ * - 任务行 = 任务图 + 对应步骤（耗时、错误、stepId）；
+ * - 时间线按时间升序，没有事件时用步骤时间兜底，不能空着。
+ */
+
+const RUN = {
+  createdAt: '2026-12-09T10:00:00.000Z',
+  endedAt: '2026-12-09T10:02:00.000Z',
+  graph: {
+    tasks: [
+      {
+        id: 't1', title: '分析需求', status: 'COMPLETED', assignedHarness: 'claude',
+        dependencies: [], attempts: 1, artifacts: [{ path: 'a.md' }], skipped: false,
+      },
+      {
+        id: 't2', title: '实现模块', status: 'FAILED', assignedHarness: 'codex',
+        dependencies: ['t1'], attempts: 2, error: '命令失败', needsHuman: true,
+      },
+      {
+        id: 't3', title: '补充测试', status: 'PENDING', assignedHarness: 'codex',
+        dependencies: ['t2'], skipped: true,
+      },
+    ],
+  },
+  steps: [
+    {
+      id: 's1', taskId: 't1', harnessId: 'claude', state: 'COMPLETED',
+      durationMs: 1200, startedAt: '2026-12-09T10:00:05.000Z', endedAt: '2026-12-09T10:00:06.200Z',
+    },
+    {
+      id: 's2', taskId: 't2', harnessId: 'codex', state: 'FAILED',
+      durationMs: 800, error: '退出码 1', startedAt: '2026-12-09T10:00:10.000Z',
+    },
+  ],
+  events: [
+    {
+      seq: 2, at: '2026-12-09T10:00:10.000Z', kind: 'step', id: 's2', name: '实现模块', harnessId: 'codex', state: 'RUNNING',
+    },
+    {
+      seq: 1, at: '2026-12-09T10:00:05.000Z', kind: 'step', id: 's1', name: '分析需求', harnessId: 'claude', state: 'RUNNING',
+    },
+  ],
+};
+
+test('C03-2 任务行合并任务图与步骤：耗时、错误、产物数、重试都取到', () => {
+  const rows = buildTaskRows(RUN);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows.map((row) => row.id), ['t1', 't2', 't3']);
+
+  assert.equal(rows[0].state, 'COMPLETED');
+  assert.equal(rows[0].harness, 'claude');
+  assert.equal(rows[0].durationMs, 1200);
+  assert.equal(rows[0].artifactCount, 1);
+  assert.equal(rows[0].stepId, 's1');
+
+  assert.equal(rows[1].attempts, 2);
+  assert.equal(rows[1].error, '命令失败');
+  assert.equal(rows[1].needsHuman, true);
+  assert.deepEqual(rows[1].dependencies, ['t1']);
+
+  assert.equal(rows[2].skipped, true);
+});
+
+test('C03-2 没有任务图（广播/接力）：用交付步骤兜底，不显示排产步骤', () => {
+  const rows = buildTaskRows({
+    steps: [
+      { id: 's1', harnessId: 'a', state: 'COMPLETED', deliverable: true, durationMs: 10 },
+      { id: 's2', harnessId: 'a', state: 'COMPLETED', deliverable: false, durationMs: 5 },
+      { id: 's3', harnessId: 'b', state: 'FAILED', error: 'x', deliverable: true },
+    ],
+  });
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].stepId, 's1');
+  assert.equal(rows[1].state, 'FAILED');
+  assert.equal(rows[1].error, 'x');
+});
+
+test('C03-2 时间线按时间升序，同毫秒按 seq 排', () => {
+  const rows = buildTimelineRows(RUN);
+  assert.deepEqual(rows.map((row) => row.id), ['s1', 's2']);
+  assert.equal(rows[0].state, 'RUNNING');
+});
+
+test('C03-2 没有事件时用步骤时间兜底，不能让时间线空着', () => {
+  const rows = buildTimelineRows({
+    steps: [
+      { id: 's2', harnessId: 'b', state: 'FAILED', endedAt: '2026-12-09T10:01:00.000Z', error: 'x' },
+      { id: 's1', harnessId: 'a', state: 'COMPLETED', startedAt: '2026-12-09T10:00:00.000Z' },
+    ],
+  });
+  assert.deepEqual(rows.map((row) => row.id), ['s1', 's2']);
+  assert.equal(rows[1].state, 'FAILED');
+});

@@ -11,6 +11,7 @@
 
 import { t } from './i18n.js';
 import { decideRefresh } from './trigger-draft.js';
+import { estimateNextRun } from './trigger-status.js';
 
 /** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
 function typeHint(type) {
@@ -22,6 +23,7 @@ function typeHint(type) {
 
 export function createTriggersView({ request, notify = () => {} } = {}) {
   const dom = {
+    view: document.getElementById('view-triggers'),
     list: document.getElementById('trg-list'),
     note: document.getElementById('trg-note'),
     badge: document.getElementById('nav-trigger-badge'),
@@ -434,6 +436,19 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     row(t('上次'), trigger.lastRunAt
       ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}`
       : t('还没跑过'));
+    const next = estimateNextRun(trigger);
+    if (next) {
+      // 「预计」两个字是必要的：调度器按间隔触发，没有持久化 nextAt。
+      row(t('下次（预计）'), next.overdue
+        ? t('已过预计时间，等待调度')
+        : formatTime(new Date(next.at).toISOString()));
+    }
+    if (trigger.lastRunAt) {
+      row(t('触发原因'), trigger.lastReason || t('未记录'));
+      row(t('最近运行'), trigger.lastRunId
+        ? `${stateLabel(trigger.lastState)} · ${trigger.lastRunId}`
+        : t('没有记录'));
+    }
     if (trigger.lastError) row(t('原因'), trigger.lastError);
     if (trigger.status?.templateMissing) row(t('注意'), t('模板已不存在，触发会被拒绝'));
     if (trigger.status?.missingHarness?.length) {
@@ -491,10 +506,30 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   syncTypeFields();
   newDraft();
 
+  // 后台的定时/文件/webhook 触发不会发事件到界面，状态面板不能停在打开
+  // 那一刻。15 秒一次、只在视图可见时跑；切走时不刷新，省掉无谓请求。
+  let liveTimer = null;
+  function startLive() {
+    if (liveTimer) return;
+    liveTimer = setInterval(() => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (dom.view?.hidden) return;
+      if (state.loading) return;
+      refresh();
+    }, 15_000);
+  }
+  function stopLive() {
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = null;
+  }
+  window.addEventListener('beforeunload', stopLive);
+
   return {
     open() {
       refresh();
+      startLive();
     },
     refresh,
+    stop: stopLive,
   };
 }

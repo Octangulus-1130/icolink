@@ -8,6 +8,7 @@ import {
   KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
 } from './workflow-model.js';
+import { buildPreview } from './workflow-preview.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const NODE_W = 190;
@@ -147,6 +148,14 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     rerun: document.getElementById('wf-rerun'),
     save: document.getElementById('wf-save'),
     del: document.getElementById('wf-delete'),
+    preview: document.getElementById('wf-preview'),
+    previewDialog: document.getElementById('wf-preview-dialog'),
+    previewSub: document.getElementById('wf-preview-sub'),
+    previewBody: document.getElementById('wf-preview-body'),
+    previewNote: document.getElementById('wf-preview-note'),
+    previewRun: document.getElementById('wf-preview-run'),
+    previewCancel: document.getElementById('wf-preview-cancel'),
+    closePreview: document.getElementById('close-wf-preview'),
     run: document.getElementById('wf-run'),
     newBtn: document.getElementById('wf-new'),
     close: document.getElementById('wf-close'),
@@ -174,10 +183,52 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     zoom: 1,
     pan: { x: 24, y: 24 },
     connecting: null,
+    // 键盘连线（C04-1）：在端口上按 Enter 进入，选目标节点再按 Enter。
+    keyboardConnect: null,
+    // 撤销/重做（C04-2）：只存节点与选择，不存运行状态。
+    history: [],
+    future: [],
     dragging: false,
   };
 
   const nodeById = (id) => state.nodes.find((node) => node.id === id) || null;
+
+  function snapshot() {
+    return JSON.stringify({ nodes: state.nodes, selectedId: state.selectedId });
+  }
+
+  /** 在**改变之前**调用：撤销回到的是这一步操作之前的样子。 */
+  function pushHistory() {
+    state.history.push(snapshot());
+    if (state.history.length > 50) state.history.shift();
+    state.future.length = 0;
+  }
+
+  function restoreSnapshot(raw) {
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    state.nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    state.selectedId = typeof data.selectedId === 'string' ? data.selectedId : '';
+    state.selectedEdge = null;
+    state.connecting = null;
+    state.keyboardConnect = null;
+    state.dirty = true;
+    render();
+  }
+
+  function undo() {
+    if (!state.history.length) return;
+    state.future.push(snapshot());
+    restoreSnapshot(state.history.pop());
+    notify(t('已撤销'));
+  }
+
+  function redo() {
+    if (!state.future.length) return;
+    state.history.push(snapshot());
+    restoreSnapshot(state.future.pop());
+    notify(t('已重做'));
+  }
 
   function markDirty() {
     state.dirty = true;
@@ -233,6 +284,10 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   async function loadContext() {
     const data = await request('/api/state');
     state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
+    // 预演要说清「本机到底能不能隔离」：只读沙箱能力，不在这里改设置。
+    state.sandbox = data.sandbox || null;
+    state.settings = data.settings || {};
+    state.maxConcurrent = Number(data.settings?.maxConcurrent) || 6;
     state.ready = true;
   }
 
@@ -275,6 +330,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state.selectedId = first.id;
     state.selectedEdge = null;
     state.dirty = true;
+    state.history = [];
+    state.future = [];
+    state.keyboardConnect = null;
     state.problems = [];
     state.status = {};
     state.run = null;
@@ -293,6 +351,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state.selectedId = '';
     state.selectedEdge = null;
     state.dirty = false;
+    state.history = [];
+    state.future = [];
+    state.keyboardConnect = null;
     state.problems = [];
     state.status = {};
     state.run = null;
@@ -386,11 +447,87 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     if (map[info.state]) el.classList.add(map[info.state]);
   }
 
+
+  /** 键盘连线：端口上 Enter 选起点，目标节点上 Enter 落点。 */
+  function connectByKeyboard(targetId) {
+    const from = state.keyboardConnect;
+    state.keyboardConnect = null;
+    if (!from || !targetId || from.fromId === targetId) return;
+    const result = connect(state.nodes, from.fromId, targetId, { matches: from.matches });
+    if (!result.ok) {
+      notify(t(result.error), 'error');
+      return;
+    }
+    pushHistory();
+    state.nodes = result.nodes;
+    state.selectedId = targetId;
+    state.selectedEdge = null;
+    state.dirty = true;
+    render();
+  }
+
+  function onNodeKeydown(event, node) {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    // 空格留给滚动，只有 Enter 触发；role=button 的语义仍然成立。
+    if (event.key === ' ') return;
+    event.preventDefault();
+    if (state.keyboardConnect) {
+      connectByKeyboard(node.id);
+      return;
+    }
+    state.selectedId = node.id;
+    state.selectedEdge = null;
+    render();
+    focusInspector();
+  }
+
+  function focusInspector() {
+    const first = dom.inspector?.querySelector('input, textarea, select, button');
+    first?.focus();
+  }
+
+  /** 方向键在画布上换选中节点：按几何方向找最近的一个。 */
+  function moveSelection(direction) {
+    const current = nodeById(state.selectedId);
+    if (!current) return;
+    const cx = (current.position?.x || 0) + 95;
+    const cy = (current.position?.y || 0) + 30;
+    const horizontal = direction === 'ArrowLeft' || direction === 'ArrowRight';
+    const candidates = state.nodes
+      .filter((node) => node.id !== current.id)
+      .map((node) => ({
+        node,
+        dx: (node.position?.x || 0) + 95 - cx,
+        dy: (node.position?.y || 0) + 30 - cy,
+      }))
+      .filter(({ dx, dy }) => {
+        if (direction === 'ArrowRight') return dx > 20;
+        if (direction === 'ArrowLeft') return dx < -20;
+        if (direction === 'ArrowDown') return dy > 20;
+        return dy < -20;
+      })
+      .sort((a, b) => {
+        const primary = (item) => Math.abs(horizontal ? item.dx : item.dy);
+        const secondary = (item) => Math.abs(horizontal ? item.dy : item.dx);
+        return primary(a) - primary(b) || secondary(a) - secondary(b);
+      });
+    if (!candidates.length) return;
+    state.selectedId = candidates[0].node.id;
+    state.selectedEdge = null;
+    render();
+    dom.nodes.querySelector(`[data-id="${state.selectedId}"]`)?.focus();
+  }
+
   function renderNodes() {
     dom.nodes.replaceChildren();
     for (const node of state.nodes) {
       const el = h('div', `wf-node kind-${node.kind}`);
       el.dataset.id = node.id;
+      // 键盘可达（C04-1）：Tab 进来、方向键换节点、Enter 编辑属性。
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-label', `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}`);
+      el.addEventListener('keydown', (event) => onNodeKeydown(event, node));
       if (node.id === state.selectedId) el.classList.add('is-selected');
       applyStatusClass(el, node);
       const pos = node.position || { x: 40, y: 40 };
@@ -483,6 +620,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           const dx = (ev.clientX - start.x) / state.zoom;
           const dy = (ev.clientY - start.y) / state.zoom;
           if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+          if (!moved) pushHistory();
           moved = true;
           place({ x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) });
         },
@@ -498,6 +636,16 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     });
 
     for (const port of el.querySelectorAll('.wf-port.out')) {
+      port.tabIndex = 0;
+      port.setAttribute('role', 'button');
+      port.setAttribute('aria-label', t('从这个出口开始连线'));
+      port.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        state.keyboardConnect = { fromId: node.id, matches: port.dataset.matches !== 'false' };
+        notify(t('已选起点：切到目标节点按 Enter 连接，Escape 取消'));
+      });
       port.addEventListener('pointerdown', (event) => {
         if (event.button !== 0) return;
         event.preventDefault();
@@ -637,6 +785,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           notify(t(result.error), 'error');
           return;
         }
+        pushHistory();
         state.nodes = result.nodes;
         state.dirty = true;
         state.selectedId = target.dataset.id;
@@ -731,6 +880,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const remove = h('button', 'btn btn-quiet', t('删除连线'));
     remove.type = 'button';
     remove.addEventListener('click', () => {
+      pushHistory();
       state.nodes = disconnect(state.nodes, from, to).nodes;
       state.selectedEdge = null;
       state.dirty = true;
@@ -903,6 +1053,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     remove.type = 'button';
     remove.addEventListener('click', () => {
       if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+      pushHistory();
       state.nodes = removeNodes(state.nodes, [node.id]);
       state.selectedId = '';
       state.dirty = true;
@@ -1405,6 +1556,96 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     });
   }
 
+  /* ── 运行预演（C04-1） ───────────────────────────────── */
+
+  function closePreview() {
+    if (typeof dom.previewDialog?.close === 'function') dom.previewDialog.close();
+    else dom.previewDialog?.removeAttribute('open');
+  }
+
+  function renderPreview(preview) {
+    const { summary, tasks } = preview;
+    dom.previewSub.textContent = t(
+      '{total} 个节点 · {executable} 个可执行 · {conditional} 个条件 · {reviewers} 个复核',
+      {
+        total: summary.total,
+        executable: summary.executable,
+        conditional: summary.conditional,
+        reviewers: summary.reviewers,
+      },
+    );
+    const frag = document.createDocumentFragment();
+    const facts = document.createElement('ul');
+    facts.className = 'wf-preview-facts';
+    const fact = (label, value) => {
+      const li = document.createElement('li');
+      const strong = document.createElement('span');
+      strong.textContent = `${label}：`;
+      li.append(strong, document.createTextNode(value));
+      facts.append(li);
+    };
+    fact(t('并发上限'), String(summary.concurrency));
+    fact(t('协作轮数'), summary.rounds ? String(summary.rounds) : t('不限'));
+    fact(t('预算'), summary.budget ? t('已设置') : t('不限'));
+    fact(t('沙箱'), summary.sandbox.available
+      ? t('{mechanism}（{mode}）', {
+        mechanism: summary.sandbox.mechanism,
+        mode: summary.sandbox.mode || t('未启用'),
+      })
+      : t('不可用（{mode}）', { mode: summary.sandbox.mode || 'off' }));
+    if (summary.missingHarness.length) {
+      fact(t('执行者不可用'), summary.missingHarness.join('、'));
+    }
+    frag.append(facts);
+
+    const list = document.createElement('ul');
+    list.className = 'wf-preview-list';
+    for (const task of tasks) {
+      const li = document.createElement('li');
+      const badge = document.createElement('span');
+      badge.className = 'wf-preview-kind';
+      badge.textContent = task.conditional
+        ? t('条件执行')
+        : task.reviewer ? t('复核') : task.executable ? t('可执行') : t('不执行');
+      const title = document.createElement('strong');
+      title.textContent = task.title || task.id;
+      const meta = document.createElement('span');
+      meta.className = 'wf-preview-meta';
+      const bits = [];
+      if (task.harness) bits.push(task.harness + (task.harnessAvailable ? '' : t('（不可用）')));
+      if (task.dependencies.length) bits.push(t('依赖 {list}', { list: task.dependencies.join('、') }));
+      if (task.files) bits.push(t('{n} 个文件', { n: task.files }));
+      meta.textContent = bits.join(' · ');
+      li.append(badge, title, meta);
+      list.append(li);
+    }
+    frag.append(list);
+    dom.previewBody.replaceChildren(frag);
+    dom.previewNote.textContent = summary.missingHarness.length
+      ? t('有执行者当前不可用；运行会在启动时失败或换人。')
+      : '';
+  }
+
+  function openPreview() {
+    const problems = validateDraft(state.nodes);
+    if (problems.length) {
+      state.problems = problems;
+      renderProblems();
+      notify(t(problems[0].message), 'error');
+      return;
+    }
+    const preview = buildPreview({
+      nodes: state.nodes,
+      defaults: state.current?.defaults || {},
+      harnesses: state.harnesses,
+      sandbox: { ...(state.sandbox || {}), mode: state.settings?.sandbox?.mode || 'off' },
+      maxConcurrent: state.maxConcurrent || 6,
+    });
+    renderPreview(preview);
+    if (typeof dom.previewDialog?.showModal === 'function') dom.previewDialog.showModal();
+    else dom.previewDialog?.setAttribute('open', '');
+  }
+
   async function runTemplate() {
     if (state.dirty || !state.current?.id) {
       const ok = await save({ silent: true });
@@ -1498,6 +1739,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         x: Math.round((rect.width / 2 - state.pan.x) / state.zoom - NODE_W / 2),
         y: Math.round((rect.height / 2 - state.pan.y) / state.zoom - 30) + state.nodes.length * 8,
       };
+      pushHistory();
       state.nodes = [...state.nodes, node];
       state.selectedId = node.id;
       state.selectedEdge = null;
@@ -1512,12 +1754,20 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     newDraft();
   });
   dom.save.addEventListener('click', () => save());
+  dom.preview?.addEventListener('click', openPreview);
+  dom.previewCancel?.addEventListener('click', closePreview);
+  dom.closePreview?.addEventListener('click', closePreview);
+  dom.previewRun?.addEventListener('click', () => {
+    closePreview();
+    runTemplate();
+  });
   dom.del.addEventListener('click', removeTemplate);
   dom.run.addEventListener('click', runTemplate);
   dom.close?.addEventListener('click', () => close());
   dom.locate.addEventListener('click', locateFailed);
   dom.rerun.addEventListener('click', rerunSelected);
   dom.layout.addEventListener('click', () => {
+    pushHistory();
     state.nodes = autoLayout(state.nodes);
     state.dirty = true;
     render();
@@ -1566,24 +1816,63 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   });
 
   dom.canvas.addEventListener('keydown', (event) => {
-    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
+    const mod = event.ctrlKey || event.metaKey;
+    // 撤销/重做（C04-2）：输入框里交给浏览器的原生撤销，不在这里抢。
+    if (mod && event.key.toLowerCase() === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (mod && event.key.toLowerCase() === 'y') {
+      event.preventDefault();
+      redo();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      state.keyboardConnect = null;
+      state.selectedId = '';
+      state.selectedEdge = null;
+      render();
+      return;
+    }
+    if (event.key === 'Enter' && state.selectedId) {
+      event.preventDefault();
+      focusInspector();
+      return;
+    }
+    if (event.key.startsWith('Arrow') && state.selectedId) {
+      event.preventDefault();
+      moveSelection(event.key);
+      return;
+    }
+    if (event.key !== 'Delete' && event.key !== 'Backspace') return;
     if (state.selectedId) {
       event.preventDefault();
       const node = nodeById(state.selectedId);
       if (!node) return;
       if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+      pushHistory();
       state.nodes = removeNodes(state.nodes, [node.id]);
       state.selectedId = '';
       state.dirty = true;
       render();
     } else if (state.selectedEdge) {
       event.preventDefault();
+      pushHistory();
       state.nodes = disconnect(state.nodes, state.selectedEdge.from, state.selectedEdge.to).nodes;
       state.selectedEdge = null;
       state.dirty = true;
       render();
     }
+  });
+
+  // 属性面板的编辑也要能撤销：聚焦时先压一次栈（一次编辑会话一条）。
+  dom.inspector?.addEventListener('focusin', (event) => {
+    if (!event.target.matches('input, textarea, select')) return;
+    pushHistory();
   });
 
   return { open, close };
