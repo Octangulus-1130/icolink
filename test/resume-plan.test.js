@@ -232,5 +232,19 @@ test('P-302 已完成的汇合分支转成材料，策略仍保留', () => {
   ]));
   const c = plan.tasks.find((item) => item.id === 'c');
   assert.deepEqual(c.dependencies, ['b']);
-  assert.deepEqual(c.join, { mode: 'quorum', count: 2 });
+  // 已完成的 a 变成材料、不再是依赖边；带走 done，否则 quorum 会重新等。
+  assert.deepEqual(c.join, { mode: 'quorum', count: 2, done: 1 });
+});
+
+test('P-302 any 汇合：已完成的分支带成 done，续跑后立刻可以开跑', () => {
+  const plan = buildResumePlan(runWith([
+    { id: 'a', status: 'COMPLETED', artifacts: ['out/a.md'] },
+    { id: 'b', status: 'FAILED', error: '超时' },
+    {
+      id: 'c', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 },
+    },
+  ]));
+  const c = plan.tasks.find((item) => item.id === 'c');
+  assert.deepEqual(c.join, { mode: 'any', count: 1, done: 1 });
+  assert.deepEqual(c.dependencies, ['b']);
 });

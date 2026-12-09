@@ -115,7 +115,13 @@ function normalizeJoin(raw) {
   const count = raw.mode === 'any'
     ? 1
     : Math.min(Math.max(1, Number.isFinite(asked) ? Math.floor(asked) : 1), GRAPH_LIMITS.hardMaxTasks);
-  return { mode: raw.mode, count };
+  // `done` 只出现在续跑图里：原来依赖的已完成任务变成了材料、不再有依赖边，
+  // 但它们确实满足过汇合条件。不带这个数，any 汇合会重新等一遍剩下的分支。
+  const askedDone = Number(raw.done);
+  const done = Number.isFinite(askedDone)
+    ? Math.min(Math.max(0, Math.floor(askedDone)), count)
+    : 0;
+  return { mode: raw.mode, count, ...(done > 0 ? { done } : {}) };
 }
 
 /**

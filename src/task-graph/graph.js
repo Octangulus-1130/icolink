@@ -65,19 +65,31 @@ export class TaskGraph {
     // 宁可不动，也不要凭猜测开跑。
     if (ups.some((up) => !up)) return false;
     if (!task.join) return ups.every((up) => isSatisfied(up.status));
-    return this.#joinDone(ups) >= this.#joinNeed(task);
+    return this.#joinDone(task, ups) >= this.#joinNeed(task);
   }
 
-  /** 汇合需要几个成功。`quorum` 的数量不能超过实际依赖数。 */
+  /**
+   * 汇合总共需要几个成功（含续跑带过来的 done）。
+   *
+   * 上限取「现有依赖数 + 已成功数」：依赖变少只发生在续跑（完成的依赖
+   * 变成了材料），把它们算回来才不会因为「边少了」就放宽要求。
+   */
   #joinNeed(task) {
     if (!task.join) return task.dependencies.length;
     if (task.join.mode === 'any') return 1;
-    return Math.min(task.join.count, task.dependencies.length);
+    const carried = task.join.done || 0;
+    return Math.min(task.join.count, task.dependencies.length + carried);
   }
 
-  /** 算得上「成功」的上游个数：跳过的完成不算。 */
-  #joinDone(ups) {
-    return ups.filter((up) => up && isSatisfied(up.status) && up.skipped !== true).length;
+  /**
+   * 算得上「成功」的上游个数：跳过的完成不算。
+   *
+   * `join.done` 是续跑带过来的「上一张图里已经成功的分支数」，见
+   * schema.normalizeJoin：那些依赖已经变成材料，没有边了。
+   */
+  #joinDone(task, ups) {
+    const carried = task.join?.done || 0;
+    return carried + ups.filter((up) => up && isSatisfied(up.status) && up.skipped !== true).length;
   }
 
   /**
@@ -90,7 +102,7 @@ export class TaskGraph {
   #joinPossible(task) {
     if (!task.join) return false;
     const ups = task.dependencies.map((dep) => this.#byId.get(dep));
-    const done = this.#joinDone(ups);
+    const done = this.#joinDone(task, ups);
     const live = ups.filter((up) => up && !isTerminal(up.status)).length;
     return done + live >= this.#joinNeed(task);
   }

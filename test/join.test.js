@@ -273,3 +273,44 @@ test('汇合策略过一遍磁盘：运行图与设计图都不能丢', async ()
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('续跑带出的 done：any 汇合不必把已满足的条件重新等一遍', () => {
+  // 上一张图里 a 成功、b 失败；续跑时 a 变成材料，b 要重跑。
+  const byTask = (join) => new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'b', description: '重跑 B' },
+      { id: 'c', description: '收口', dependencies: ['b'], join },
+    ],
+  }));
+
+  const carried = byTask({ mode: 'any', count: 1, done: 1 });
+  assert.equal(carried.ready().some((task) => task.id === 'c'), true, 'any 已经满足过，应立即开跑');
+
+  const lost = byTask({ mode: 'any', count: 1 });
+  assert.equal(lost.ready().some((task) => task.id === 'c'), false, '丢了 done 就会重新等 b');
+
+  // quorum 3：已成功 1 个，剩两条都得成功，不能因为依赖变少就放宽。
+  const quorum = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'b', description: 'B' },
+      { id: 'd', description: 'D' },
+      { id: 'e', description: '收口', dependencies: ['b', 'd'], join: { mode: 'quorum', count: 3, done: 1 } },
+    ],
+  }));
+  quorum.start('b'); quorum.complete('b', 'ok');
+  assert.equal(quorum.ready().some((task) => task.id === 'e'), false);
+  quorum.start('d'); quorum.complete('d', 'ok');
+  assert.equal(quorum.ready().some((task) => task.id === 'e'), true);
+});
+
+test('done 随快照落盘：1 不会变成 0', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'b', description: 'B' },
+      { id: 'c', description: 'C', dependencies: ['b'], join: { mode: 'any', count: 1, done: 1 } },
+    ],
+  }));
+  assert.deepEqual(graph.snapshot().tasks.find((task) => task.id === 'c').join, {
+    mode: 'any', count: 1, done: 1,
+  });
+});

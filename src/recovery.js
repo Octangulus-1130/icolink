@@ -75,7 +75,11 @@ function compactTask(task) {
       : null,
     // 汇合策略同样要带回：丢了它，恢复出来的图会退回「都等齐」。
     join: task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
-      ? { mode: task.join.mode, count: Math.max(1, Math.min(32, Number(task.join.count) || 1)) }
+      ? {
+        mode: task.join.mode,
+        count: Math.max(1, Math.min(32, Number(task.join.count) || 1)),
+        ...(task.join.done ? { done: Math.min(task.join.done, Number(task.join.count) || 1) } : {}),
+      }
       : null,
     // 完整输出不进检查点：每任务 4000 字 × 32 个，写一次就是 128 KB，
     // 而恢复判断只用得到状态与文件引用。摘要足够表明「它交出过东西」。

@@ -2002,7 +2002,11 @@ function sanitizeTaskGraph(raw) {
         // 汇合策略（C04）：不落盘的话，续跑出来的图会退回「都等齐」，
         // any/quorum 的下游明明够数却永远不开始。
         join: task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
-          ? { mode: task.join.mode, count: clampInt(task.join.count, 1, 32, 1) }
+          ? {
+            mode: task.join.mode,
+            count: clampInt(task.join.count, 1, 32, 1),
+            ...(task.join.done ? { done: clampInt(task.join.done, 1, 32, 1) } : {}),
+          }
           : null,
         // 条件是否求过值：续跑据此判断「跳过/通过」是记录还是未知。
         conditionEvaluated: task.conditionEvaluated === true,
