@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { assertCwd, authorizeCwd, isInsideRoot, isTooBroadRoot } from '../src/security.js';
+import { HOME_DATA_DIR } from '../src/util.js';
 
 function tempDir() {
   // 先过一道 native realpath：`security.js` 判权时用的就是 `realpathSync.native`。
@@ -84,12 +85,11 @@ test('isInsideRoot 不把「同前缀的兄弟目录」算进来', () => {
 });
 
 test('isTooBroadRoot：icolink 自己的数据目录不能当工作区（里面有密钥与会话）', () => {
-  // 默认数据目录是 ~/.icolink；用它和它下面的目录做根都要被拦。
-  const home = process.env.USERPROFILE || process.env.HOME || '';
-  if (!home) return;
-  const dataDir = path.join(home, '.icolink');
-  assert.equal(isTooBroadRoot(dataDir), true);
-  assert.equal(isTooBroadRoot(path.join(dataDir, 'audit')), true);
-  // 旁边的普通目录不受影响（用 home 下不存在的路径：字面判定即可）。
-  assert.equal(isTooBroadRoot(path.join(home, 'icolink-project-not-exist')), false);
+  // 用**代码实际使用的**数据目录，而不是拼一个 ~/.icolink：CI 会用
+  // ICOLINK_HOME 重定向数据目录，写死字面量会在那种环境里断言错误的路径。
+  assert.equal(isTooBroadRoot(HOME_DATA_DIR), true);
+  assert.equal(isTooBroadRoot(path.join(HOME_DATA_DIR, 'audit')), true);
+  // 旁边同级的普通目录不受影响（用不存在的路径：字面判定即可）。
+  const sibling = path.join(path.dirname(HOME_DATA_DIR), `icolink-project-not-exist-${Date.now()}`);
+  assert.equal(isTooBroadRoot(sibling), false);
 });
