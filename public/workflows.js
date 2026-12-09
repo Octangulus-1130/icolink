@@ -140,6 +140,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     world: document.getElementById('wf-world'),
     edges: document.getElementById('wf-edges'),
     nodes: document.getElementById('wf-nodes'),
+    search: document.getElementById('wf-search'),
+    searchCount: document.getElementById('wf-search-count'),
     problems: document.getElementById('wf-problems'),
     inspector: document.getElementById('wf-inspector'),
     zoom: document.getElementById('wf-zoom'),
@@ -522,6 +524,41 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     dom.nodes.querySelector(`[data-id="${state.selectedId}"]`)?.focus();
   }
 
+  /**
+   * 节点搜索（U04）：按标题 / id / 类型过滤，命中高亮、其余变淡。
+   * 返回命中的节点 id 列表，供 Enter 定位第一个匹配。
+   */
+  function searchNodes(query) {
+    const text = String(query || '').trim().toLowerCase();
+    const matches = [];
+    if (text) {
+      for (const node of state.nodes) {
+        const haystack = `${node.title || ''} ${node.id || ''} ${KINDS[node.kind]?.label || ''}`.toLowerCase();
+        if (haystack.includes(text)) matches.push(node.id);
+      }
+    }
+    const hit = new Set(matches);
+    for (const el of dom.nodes.querySelectorAll('.wf-node')) {
+      el.classList.toggle('is-search-hit', Boolean(text) && hit.has(el.dataset.id));
+      el.classList.toggle('is-search-dim', Boolean(text) && !hit.has(el.dataset.id));
+    }
+    if (dom.searchCount) {
+      dom.searchCount.textContent = text ? t('{n} 个匹配', { n: matches.length }) : '';
+    }
+    return matches;
+  }
+
+  /** 把节点挪到画布中央：搜索定位与「定位失败节点」共用。 */
+  function centerNode(node) {
+    if (!node?.position) return;
+    const rect = dom.canvas.getBoundingClientRect();
+    state.pan = {
+      x: rect.width / 2 - (node.position.x + NODE_W / 2) * state.zoom,
+      y: rect.height / 2 - (node.position.y + 30) * state.zoom,
+    };
+    applyTransform();
+  }
+
   function renderNodes() {
     dom.nodes.replaceChildren();
     for (const node of state.nodes) {
@@ -549,6 +586,20 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         meta.append(h('span', '', node.assignedHarness || t('自动分配')));
       } else {
         meta.append(h('span', '', t(KINDS[node.kind]?.label || '')));
+      }
+      if (node.kind === 'join') {
+        // 汇合策略是「下游什么时候开始」的关键信息，直接挂在节点上。
+        const mode = JOIN_MODES[node.joinMode] || JOIN_MODES.all;
+        const need = node.joinMode === 'quorum'
+          ? ` ${Number(node.joinCount) || 0}/${(node.dependencies || []).length}`
+          : '';
+        meta.append(h('span', 'wf-node-join', `${t(mode.label)}${need}`));
+      }
+      if (node.kind === 'subflow') {
+        const template = (state.templates || []).find((item) => item.id === node.templateId);
+        meta.append(h('span', 'wf-node-tpl', template
+          ? `${template.name} · v${template.version}`
+          : t('未选择模板')));
       }
       if ((node.dependencies || []).length) {
         meta.append(h('span', '', t('依赖 {n}', { n: node.dependencies.length })));
@@ -582,6 +633,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       bindNode(el, node);
       dom.nodes.append(el);
     }
+    // 重绘会重建节点元素：搜索高亮要按当前关键词重新贴回去。
+    searchNodes(dom.search?.value || '');
   }
 
   function bindNode(el, node) {
@@ -925,6 +978,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   function renderNodePanel(node) {
     dom.inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
+    const section = (title) => dom.inspector.append(h('h4', 'wf-section', t(title)));
     dom.inspector.append(field(t('标题'), textInput(node.title, (value) => updateNode({ title: value }))));
 
     if (node.kind === 'agent') {
@@ -1005,6 +1059,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
 
     if (node.kind === 'input' || node.kind === 'output') {
+      section('文件');
       dom.inspector.append(field(
         t('文件'),
         textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
@@ -1013,6 +1068,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
 
     if (node.kind === 'agent' || node.kind === 'verify') {
+      section('执行');
       dom.inspector.append(field(
         node.kind === 'verify' ? t('验证者') : t('执行者'),
         selectOf(
@@ -1025,6 +1081,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
 
     if (node.kind === 'agent') {
+      section('重试与复核');
       dom.inspector.append(field(
         t('最多尝试次数'),
         numberInput(node.retryPolicy?.maxAttempts ?? 2, (value) => updateNode({
@@ -1068,6 +1125,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
 
     if (node.kind === 'agent') {
+      section('输入与产物');
       dom.inspector.append(field(
         t('必须产出的文件'),
         textArea(listToText(node.expectedOutput), (value) => updateNode({ expectedOutput: linesOf(value) }), 3),
@@ -1858,6 +1916,25 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     newDraft();
   });
   dom.save.addEventListener('click', () => save());
+  // 节点搜索（U04）：实时高亮；Enter 选中并居中第一个匹配，Escape 清空。
+  dom.search?.addEventListener('input', () => searchNodes(dom.search.value));
+  dom.search?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      dom.search.value = '';
+      searchNodes('');
+      return;
+    }
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    const [firstId] = searchNodes(dom.search.value);
+    if (!firstId) return;
+    state.selectedId = firstId;
+    state.selectedEdge = null;
+    render();
+    centerNode(nodeById(firstId));
+    dom.nodes.querySelector(`[data-id="${firstId}"]`)?.focus();
+  });
   dom.preview?.addEventListener('click', () => {
     openPreview().catch((error) => notify(error.message, 'error'));
   });

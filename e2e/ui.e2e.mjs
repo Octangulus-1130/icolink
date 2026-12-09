@@ -151,6 +151,17 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '汇合节点应画出来');
   assert.equal(await page.locator('.wf-node.kind-subflow').count(), 1, '子工作流节点应画出来');
 
+  // 节点上直接显示汇合策略与引用的模板（U04），不必点开属性面板。
+  assert.match(await page.locator('.wf-node.kind-join').innerText(), /任一成功/);
+  assert.match(await page.locator('.wf-node.kind-subflow').innerText(), /子流程：取数/);
+
+  // 节点搜索（U04）：命中高亮 + 计数；清空后恢复。
+  await page.fill('#wf-search', '方案 A');
+  await page.waitForFunction(() => document.querySelectorAll('.wf-node.is-search-hit').length === 1);
+  assert.match(await page.locator('#wf-search-count').innerText(), /1/);
+  await page.fill('#wf-search', '');
+  await page.waitForFunction(() => document.querySelectorAll('.wf-node.is-search-hit').length === 0);
+
   // 预演：必须与服务端执行计划一致——汇合策略、子工作流展开后的任务都在里面。
   await page.click('#wf-preview');
   await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });

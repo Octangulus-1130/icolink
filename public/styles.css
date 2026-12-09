@@ -2891,6 +2891,37 @@ body[data-view="triggers"] .toolbar { display: none; }
 .share-preview { display: grid; gap: 8px; margin: 6px 0 4px; }
 .share-preview .field-note.is-warning { color: var(--danger, #d64545); }
 
+/* 画布节点搜索（U04）：命中高亮、其余变淡；计数用 aria-live 播报。 */
+.wf-search { display: inline-flex; align-items: center; gap: 6px; }
+.wf-search input {
+  width: 150px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line-1);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+.wf-search input:focus-visible { outline: 2px solid var(--accent, #3b82f6); outline-offset: 1px; }
+.wf-search-count { color: var(--content-3); font-size: 11px; min-width: 56px; }
+.wf-node.is-search-hit { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
+.wf-node.is-search-dim { opacity: 0.4; }
+/* 汇合策略 / 子工作流引用：信息在节点上，不必点开属性面板才知道。 */
+.wf-node .wf-node-join { color: var(--content-1, var(--content-2)); }
+.wf-node .wf-node-tpl { color: var(--content-3); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 属性面板分组（U04）：分组标题把长表单切成可扫描的段。 */
+.wf-inspector .wf-section {
+  margin: 14px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-1);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--content-3);
+}
+
 /* 材料图片预览（C03-3）：按原始字节显示，不经过 OCR 文本。 */
 .material-image {
   max-width: 100%;
