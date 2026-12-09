@@ -28,6 +28,7 @@ import { TriggerStore } from '../src/triggers/store.js';
 import { TriggerManager } from '../src/triggers/manager.js';
 import { validateTrigger } from '../src/triggers/schema.js';
 import { ConfigStore } from '../src/config.js';
+import { ProjectShareStore } from '../src/projects/shares.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -229,15 +230,30 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-trg-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const alpha = path.join(base, 'alpha');
-  fs.mkdirSync(alpha, { recursive: true });
+  const beta = path.join(base, 'beta');
+  fs.mkdirSync(path.join(alpha, 'docs'), { recursive: true });
+  fs.mkdirSync(beta, { recursive: true });
   fs.writeFileSync(path.join(alpha, 'watch.txt'), 'x');
+  fs.writeFileSync(path.join(alpha, 'docs', 'report.md'), '# 报告');
 
-  const globalRoots = [alpha];
+  const globalRoots = [alpha, beta];
   const workflows = seedTemplates(alpha);
   const workflow = workflows.list()[0];
   const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
   const created = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
   assert.equal(created.ok, true, created.error);
+  const target = projects.create({ name: 'B 项目', cwd: beta, allowedRoots: [beta] }, { globalRoots });
+  assert.equal(target.ok, true, target.error);
+  // 预置一条 A → B 的共享，供撤销用例使用。
+  const projectShares = new ProjectShareStore(
+    path.join(base, 'shares.json'),
+    { projects, globalRoots: () => globalRoots },
+  );
+  projectShares.create({
+    fromProjectId: created.project.id,
+    toProjectId: target.project.id,
+    paths: ['docs'],
+  });
 
   const runs = new Map();
   const orchestrator = {
@@ -250,6 +266,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const core = {
     workflows,
     projects,
+    projectShares,
     triggers: new TriggerStore(path.join(base, 'triggers.json')),
     config: {
       settings: { workspaceRoots: [alpha], sandbox: { mode: 'off' }, budget: {} },
@@ -323,6 +340,32 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     '刷新不能把未保存的草稿覆盖掉',
   );
   assert.equal(await page.locator('#trg-form-hint').isVisible(), true);
+
+  // 跨项目共享（U03/U05）：预检规范化路径 + 目录类型；撤销后列表与后端都清空。
+  await page.click('#nav-sessions');
+  await page.selectOption('#project-select', created.project.id);
+  await page.click('#project-edit');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#share-outgoing li', { timeout: 5_000 });
+
+  await page.fill('#share-paths', 'docs');
+  await page.selectOption('#share-target', target.project.id);
+  await page.click('#share-preview');
+  await page.waitForSelector('#share-preview-result:not([hidden])', { timeout: 5_000 });
+  const previewText = await page.locator('#share-preview-result').innerText();
+  const docsReal = fs.realpathSync.native(path.join(alpha, 'docs'));
+  assert.ok(previewText.includes(docsReal), `预检要显示规范化路径，实际：${previewText}`);
+  assert.match(previewText, /目录/);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#share-outgoing li')
+    .filter({ hasText: 'B 项目' })
+    .getByRole('button', { name: '撤销' })
+    .click();
+  await page.waitForFunction(
+    () => document.querySelector('#share-outgoing')?.innerText.includes('还没有共享'),
+  );
+  assert.equal(projectShares.list({ fromProjectId: created.project.id }).length, 0);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
