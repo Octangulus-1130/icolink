@@ -11,7 +11,9 @@ node_modules/
 zz/
 zz2/
 zz-etest/
-audit/
+# 只忽略仓库根下的审查材料目录。写成 `audit/` 会连 `src/audit/` 一起忽略——
+# 那是 A-410 的源码目录，被吞掉之后 `git status` 是干净的，提交里什么都没有。
+/audit/
 
 # 本地随手写的草稿
 *.log
