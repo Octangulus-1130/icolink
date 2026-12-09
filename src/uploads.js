@@ -20,6 +20,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { preprocessAttachment } from './attachments.js';
+import { OCR_LIMITS } from './ocr.js';
 import { isInsideRoot } from './security.js';
 
 /**
@@ -522,7 +523,11 @@ async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
  * 只会说「我读不出这个文件」，用户还以为是自己文件坏了。
  */
 export async function saveUploads(files, cwd, options = {}) {
-  const { root = '', onBeforeWrite = null, extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs } = options;
+  const {
+    root = '', onBeforeWrite = null, extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs,
+    // OCR 的注入点：测试要在没有 tesseract 的机器上验证两条分支（有引擎 / 没引擎）。
+    ocrDetection = null, ocrImpl = null,
+  } = options;
   const realCwd = await realpath(cwd);
   // 授权根来自工作区白名单（server 层算好传进来），不是请求里那个字符串。
   // 没有这一步时，这里信任的只是「assertCwd 刚才说过可以」——而 saveUploads
@@ -543,6 +548,8 @@ export async function saveUploads(files, cwd, options = {}) {
   let skipped = 0;
   // 整批共用一个截止时刻，而不是每个文件各算一份预算。
   const extractDeadline = Date.now() + Math.max(0, Number(extractBudgetMs) || 0);
+  // OCR 每张都要起一个子进程：整批限量，用完的图片明确记「预算用完」。
+  let ocrBudget = OCR_LIMITS.maxImages;
   for (const file of files) {
     if (saved.length >= MAX_UPLOAD_FILES) {
       skipped += 1;
@@ -571,7 +578,16 @@ export async function saveUploads(files, cwd, options = {}) {
     // 「上传成功」与「能不能读出字」是两件事。
     const prepared = await preprocessAttachment(file.data, written.target, {
       deadline: extractDeadline,
+      // OCR 要按文件读：传入刚落盘的路径；批次内张数有上限（每张都是一次子进程）。
+      filePath: written.full,
+      ocrBudget,
+      ...(ocrDetection ? { ocrDetection } : {}),
+      ...(ocrImpl ? { ocrImpl } : {}),
     });
+    // 真的排进 OCR 了才扣预算：预算用完、引擎不可用都不该消耗名额。
+    if (prepared.textKind === 'ocr' || String(prepared.status || '').startsWith('ocr_')) {
+      ocrBudget -= 1;
+    }
     entry.mediaType = prepared.mediaType;
     entry.mediaCategory = prepared.mediaCategory;
     entry.kind = prepared.kind;

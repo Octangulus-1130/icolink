@@ -1577,7 +1577,7 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
       }
       if (harness.id === 'lead' && prompt.includes('汇总者')) {
         synthPromptSeen = prompt;
-        return { ...okStep(harness), output: '结论：已支持二次验证 [M1]' };
+        return { ...okStep(harness), output: '结论：已支持二次验证 [M1:1]；另一处引用不存在的材料 [M9]' };
       }
       return okStep(harness);
     },
@@ -1596,6 +1596,17 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
   assert.match(synthPromptSeen, /输入材料索引/, '汇总者要看到材料编号');
   assert.match(synthPromptSeen, /\[?M1\]?：需求\.txt/, '材料编号与文件名要能对上');
   assert.deepEqual((done.materials || []).map((item) => item.id), ['M1']);
+  // 引用要真的被校验：合法的落到行号与摘录，编出来的编号判无效并留原因。
+  const citations = done.citations || [];
+  const valid = citations.find((item) => item.id === 'M1');
+  const invalid = citations.find((item) => item.id === 'M9');
+  assert.ok(valid, '合法引用要落库');
+  assert.equal(valid.valid, true);
+  assert.equal(valid.from, 1);
+  assert.match(valid.excerpt, /登录必须支持二次验证/);
+  assert.ok(invalid, '编出来的引用也要留下记录');
+  assert.equal(invalid.valid, false);
+  assert.match(invalid.reason, /没有这个材料编号/);
 });
 
 test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t) => {

@@ -562,6 +562,8 @@ export class Store {
       // 输入材料清单（A-408）。createRun 不接收它——编排层在材料校验完之后
       // 用 updateRun 补写，因为「有没有材料」要到路径校验之后才知道。
       materials: sanitizeMaterials(input.materials),
+      // 结论对材料的引用（A-408）：同样由编排层在汇总完成后补写。
+      citations: sanitizeCitations(input.citations),
       // 恢复血缘（A-406）：从哪条运行、按什么原因、第几次恢复出来的。
       recovery: sanitizeRecovery(input.recovery),
       quality: sanitizeQuality(input.quality),
@@ -901,6 +903,8 @@ export class Store {
     // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
     // 一份 PDF 的全文撑大，正文本来就有独立副本。
     if (patch.materials !== undefined) run.materials = sanitizeMaterials(patch.materials);
+    // A-408：结论对材料的引用（含无效引用与原因）。
+    if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
@@ -988,12 +992,15 @@ export class Store {
       'context',
       // 沙箱结论（A-407）：这一步隔离没有、用的什么、可写到哪。
       'sandbox',
+      // 资源上限（A-407）：内存 / 进程数 / CPU。
+      'limits',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
       if (key === 'context') step[key] = sanitizeContextStats(patch[key]);
       else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
       else if (key === 'sandbox') step[key] = sanitizeSandbox(patch[key]);
+      else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
       else step[key] = patch[key];
     }
     // 一次性写入的 output（非流式结果）以前另有一个 40 万字符的上限：
@@ -1247,6 +1254,8 @@ function sanitizeStoredRun(item) {
     design: sanitizeDesignGraph(item.design),
     // 输入材料清单（A-408）：不再存正文，只留引用与结论。
     materials: sanitizeMaterials(item.materials),
+    // 结论对材料的引用（A-408）：旧记录没有就是 null。
+    citations: sanitizeCitations(item.citations),
     recovery: sanitizeRecovery(item.recovery),
     quality: sanitizeQuality(item.quality),
     sources: sanitizeSources(item.sources),
@@ -1550,6 +1559,48 @@ function sanitizeSandbox(raw) {
     writableRoots: Array.isArray(raw.writableRoots)
       ? raw.writableRoots.filter((item) => typeof item === 'string' && item).slice(0, 8).map((item) => item.slice(0, 300))
       : [],
+    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+  };
+}
+
+/**
+ * 结论对材料的引用（A-408）。条数有界、字段固定；无效引用保留并带原因。
+ * 旧记录没有这个字段就是 `null`。
+ */
+function sanitizeCitations(raw) {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .filter((item) => item && typeof item === 'object' && item.id)
+    .slice(0, 32)
+    .map((item) => ({
+      id: String(item.id).slice(0, 4),
+      from: Number.isFinite(Number(item.from)) ? Math.max(0, Number(item.from)) : 0,
+      to: Number.isFinite(Number(item.to)) ? Math.max(0, Number(item.to)) : 0,
+      valid: item.valid === true,
+      reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
+      excerpt: typeof item.excerpt === 'string' ? item.excerpt.slice(0, 240) : '',
+    }));
+  return list.length ? list : null;
+}
+
+/** 资源上限的落盘形状（A-407）：只记生效的数值，不记探测细节。 */
+function sanitizeLimits(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const mode = raw.mode === 'enforced' ? 'enforced' : (raw.mode === 'off' ? 'off' : '');
+  if (!mode) return null;
+  const number = (value, max) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.min(Math.floor(parsed), max) : 0;
+  };
+  const limits = raw.limits && typeof raw.limits === 'object' ? raw.limits : {};
+  return {
+    mode,
+    backend: typeof raw.backend === 'string' ? raw.backend.slice(0, 40) : '',
+    limits: {
+      memoryMb: number(limits.memoryMb, 32 * 1024),
+      tasks: number(limits.tasks, 4096),
+      cpuPercent: number(limits.cpuPercent, 400),
+    },
     reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
   };
 }
@@ -1959,5 +2010,7 @@ function sanitizeStoredStep(step) {
     context: sanitizeContextStats(step.context),
     // 沙箱结论（A-407）：旧记录没有就是 null，按「没记录」而不是「没隔离」读。
     sandbox: sanitizeSandbox(step.sandbox),
+    // 资源上限（A-407）：同上。
+    limits: sanitizeLimits(step.limits),
   };
 }

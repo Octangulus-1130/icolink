@@ -178,11 +178,24 @@ test('P-305 上传链路按内容处理：改名文档抽文本、文本直读�
     assert.equal(plain.textPath, undefined);
     assert.equal(plain.mediaType, 'text/plain');
 
-    assert.equal(image.textStatus, 'unsupported');
+    // A-408 之后图片走 OCR 适配器：本机没有引擎时状态是 ocr_unavailable，
+    // 而不是笼统的 unsupported。两条分支都用注入确定性地钉住。
+    assert.equal(image.textStatus, 'ocr_unavailable', '没有引擎时要明确说「没做 OCR」');
     assert.equal(image.mediaType, 'image/png');
     // 原始字节必须原样保留：任何预处理都不许改写附件本身。
     assert.deepEqual(fs.readFileSync(image.path), PNG);
     assert.deepEqual(fs.readFileSync(renamed.path), docx);
+
+    // 有引擎时：OCR 出来的文字与「抽取正文」同权，落一份纯文本副本。
+    const withEngine = await saveUploads([{ name: '图2.png', data: PNG }], cwd, {
+      ocrDetection: { available: true, command: 'tesseract', backend: 'tesseract', languages: 'eng', note: '' },
+      ocrImpl: async () => ({ status: 'ok', text: '图片里的字', chars: 5, reason: '', durationMs: 3 }),
+    });
+    const [scanned] = withEngine.files;
+    assert.equal(scanned.textStatus, 'extracted');
+    assert.equal(scanned.textKind, 'ocr');
+    assert.ok(scanned.textPath, 'OCR 正文也要另存一份');
+    assert.match(fs.readFileSync(scanned.textPath, 'utf8'), /图片里的字/);
   } finally {
     await resetExtractPoolForTest();
   }

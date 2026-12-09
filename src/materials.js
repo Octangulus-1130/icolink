@@ -62,6 +62,12 @@ const STATUS_RULES = Object.freeze({
   busy: { status: MATERIAL_STATUS.FAILED, reason: '解析池忙，本次没有排上' },
   cancelled: { status: MATERIAL_STATUS.FAILED, reason: '解析被取消' },
   write_failed: { status: MATERIAL_STATUS.FAILED, reason: '正文抽出来了，但纯文本副本没写成' },
+  // 图片 OCR（A-408）。识别失败是状态，不是异常。
+  ocr_unavailable: { status: MATERIAL_STATUS.IMAGE, reason: '本机没有 OCR 引擎；图片按原文件交给支持图片输入的 Harness' },
+  ocr_empty: { status: MATERIAL_STATUS.EMPTY, reason: 'OCR 跑完了，但没有识别出文字（模糊、纯图形或语言包不匹配）' },
+  ocr_timeout: { status: MATERIAL_STATUS.FAILED, reason: 'OCR 超时' },
+  ocr_failed: { status: MATERIAL_STATUS.FAILED, reason: 'OCR 引擎出错' },
+  ocr_budget: { status: MATERIAL_STATUS.IMAGE, reason: '本次上传的 OCR 张数已用完；这张按原文件交给支持图片输入的 Harness' },
 });
 
 function textOf(value, max) {
@@ -210,7 +216,9 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
     };
 
     // 图片单独标记：不是「不支持」，而是「需要多模态 Harness 按原文件理解」。
-    if (base.mediaCategory === 'image') {
+    // 但 OCR 成功（extracted）或失败（ocr_*）时已经各有结论，不能再被覆盖——
+    // 否则「OCR 超时」会被说成「没做 OCR」，用户就不知道该去修什么。
+    if (base.mediaCategory === 'image' && rule.status === MATERIAL_STATUS.UNSUPPORTED) {
       record.status = MATERIAL_STATUS.IMAGE;
       record.reason = '图片不做 OCR，会按原始文件交给支持图片输入的 Harness';
     }

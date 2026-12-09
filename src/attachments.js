@@ -27,6 +27,7 @@
 import { ARTIFACT_LIMITS, extOf, sha256Buffer, sniffMedia } from './artifacts/metadata.js';
 import { EXTRACTOR_VERSION } from './extract.js';
 import { EXTRACT_STATUS, EXTRACT_WORKER_LIMITS, extractTextInWorker } from './extract-pool.js';
+import { OCR_LIMITS, OCR_STATUS, detectOcr, runOcr } from './ocr.js';
 
 /** 后缀声明的 OOXML 类型：只在「内容是 ZIP 但读不出结构」时用来兜底。 */
 const OOXML_EXT = new Set(['.docx', '.docm', '.xlsx', '.xlsm', '.pptx', '.pptm']);
@@ -39,6 +40,12 @@ export const ATTACHMENT_STATUS = Object.freeze({
   EXTRACTED: 'extracted',
   TOO_LARGE: EXTRACT_STATUS.TOO_LARGE,
   DEADLINE: 'deadline',
+  // 图片走 OCR 时的结论（A-408）。和文本抽取一样，失败是一条状态而不是异常。
+  OCR_UNAVAILABLE: 'ocr_unavailable',
+  OCR_EMPTY: 'ocr_empty',
+  OCR_TIMEOUT: 'ocr_timeout',
+  OCR_FAILED: 'ocr_failed',
+  OCR_BUDGET: 'ocr_budget',
 });
 
 export const ATTACHMENT_LIMITS = Object.freeze({
@@ -102,6 +109,14 @@ export async function preprocessAttachment(buffer, name, {
   deadline = 0,
   timeoutMs = ATTACHMENT_LIMITS.timeoutMs,
   maxBytes = ATTACHMENT_LIMITS.maxExtractBytes,
+  // OCR（A-408）：只有真的落盘拿到路径时才能跑（引擎按文件读）。
+  // 注入点是为了测试——本机没装 tesseract 时也要能验证接线。
+  filePath = '',
+  ocrImpl = runOcr,
+  ocrDetection = null,
+  ocrMaxBytes = OCR_LIMITS.maxBytes,
+  // 这一批还剩几张可 OCR（由上传流程递减）。用完就明确记一笔，不静默跳过。
+  ocrBudget = Number.POSITIVE_INFINITY,
 } = {}) {
   const detected = classifyAttachment(buffer, name, { maxBytes });
   const size = Buffer.isBuffer(buffer) ? buffer.length : 0;
@@ -119,6 +134,48 @@ export async function preprocessAttachment(buffer, name, {
     textKind: '',
     chars: 0,
   };
+
+  // 图片：交给 OCR（装了引擎才跑）。识别出来的文字和「抽取正文」同权——
+  // 下游只看 textStatus==='extracted'，不需要知道它来自 OCR 还是文档解析。
+  if (!detected.needsExtraction && detected.mediaCategory === 'image') {
+    if (!filePath) return base;
+    if (size > ocrMaxBytes) {
+      return { ...base, status: ATTACHMENT_STATUS.TOO_LARGE };
+    }
+    const remaining = Number(deadline) > 0 ? Number(deadline) - Date.now() : Number.POSITIVE_INFINITY;
+    const engine = ocrDetection || detectOcr();
+    if (!engine.available) {
+      return { ...base, status: ATTACHMENT_STATUS.OCR_UNAVAILABLE };
+    }
+    if (!(Number(ocrBudget) > 0)) {
+      return { ...base, status: ATTACHMENT_STATUS.OCR_BUDGET };
+    }
+    if (!(remaining > 0)) {
+      return { ...base, status: ATTACHMENT_STATUS.DEADLINE };
+    }
+    const outcome = await ocrImpl(filePath, {
+      detection: engine,
+      timeoutMs: Math.min(OCR_LIMITS.timeoutMs, remaining),
+      maxBytes: ocrMaxBytes,
+    });
+    if (outcome.status === OCR_STATUS.OK) {
+      return {
+        ...base,
+        status: ATTACHMENT_STATUS.EXTRACTED,
+        text: outcome.text,
+        textKind: 'ocr',
+        chars: outcome.chars,
+      };
+    }
+    const status = outcome.status === OCR_STATUS.UNAVAILABLE
+      ? ATTACHMENT_STATUS.OCR_UNAVAILABLE
+      : outcome.status === OCR_STATUS.EMPTY
+        ? ATTACHMENT_STATUS.OCR_EMPTY
+        : outcome.status === OCR_STATUS.TIMEOUT
+          ? ATTACHMENT_STATUS.OCR_TIMEOUT
+          : ATTACHMENT_STATUS.OCR_FAILED;
+    return { ...base, status };
+  }
 
   if (!detected.needsExtraction) return base;
 

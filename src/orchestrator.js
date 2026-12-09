@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
+import { resolveLimitsPolicy } from './sandbox/limits.js';
 import {
   assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision, summarizeMaterials,
 } from './materials.js';
@@ -827,6 +828,8 @@ export class Orchestrator {
     // A-407：探测函数可注入。测试要在任意平台上确定性地模拟「有 / 没有机制」，
     // 不能依赖跑测试的那台机器装没装 bwrap。
     sandboxProbe = null,
+    // A-407：资源上限的后端探测同样可注入（测试要确定性模拟有无 systemd）。
+    limitsProbe = null,
   }) {
     this.store = store;
     this.config = config;
@@ -841,6 +844,7 @@ export class Orchestrator {
     // 「汇总跑空换人重试」这条循环 —— 那是线上出过故障的地方，不测等于没修。
     this.execute = execute;
     this.sandboxProbe = sandboxProbe;
+    this.limitsProbe = limitsProbe;
     this.sem = new Semaphore(config.settings.maxConcurrent);
     // 每个 Harness 一条独立队列。放在全局信号量之外，避免「同一个 Harness
     // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
@@ -850,6 +854,8 @@ export class Orchestrator {
     // 落盘：它是「这一次怎么起进程」的即时结论，探测结果本来就可能随机器变化。
     // 运行结束时删掉，避免长期驻留。
     this.sandboxPlans = new Map();
+    // A-407：资源上限计划（内存 / 进程数 / CPU）。
+    this.limitPlans = new Map();
     // A-408：每次运行的输入材料提示词段（full 给规划，manifest 给子任务）。
     this.materialPrompts = new Map();
     // A-408：完整材料（含正文）留给引用校验用；只对这一趟有效。
@@ -1199,6 +1205,21 @@ export class Orchestrator {
       this.store.finishRun(run.id, STATES.FAILED, sandboxPolicy.reason || '要求沙箱但无法提供');
       throw new HttpError(409, sandboxPolicy.reason || '要求沙箱但本机没有可用机制', 'sandbox_unavailable');
     }
+
+    // A-407：资源上限同样在 start() 结算一次。要求和实际能力分开说清楚。
+    const limitsCapability = typeof this.limitsProbe === 'function'
+      ? this.limitsProbe()
+      : (this.limitsProbe || undefined);
+    const limitsPolicy = resolveLimitsPolicy({
+      requested: input.resourceLimits ?? this.config.settings.resourceLimits,
+      probe: limitsCapability,
+    });
+    if (limitsPolicy.ok === false) {
+      this.limitPlans.delete(run.id);
+      this.store.finishRun(run.id, STATES.FAILED, limitsPolicy.reason || '要求资源上限但无法提供');
+      throw new HttpError(409, limitsPolicy.reason || '要求资源上限但本机没有可用机制', 'resource_limits_unavailable');
+    }
+    if (limitsPolicy.mode === 'enforced') this.limitPlans.set(run.id, limitsPolicy);
 
     this.#execute(run.id, {
       harnesses: effective,
@@ -1824,6 +1845,7 @@ export class Orchestrator {
         this.controllers.delete(runId);
         // 沙箱计划随运行结束一起释放；它只对这一趟有效。
         this.sandboxPlans.delete(runId);
+        this.limitPlans.delete(runId);
         // 材料清单同样只对这一次运行有效（正文可能很大，不该长期驻留）。
         this.materialPrompts.delete(runId);
         this.materialsByRun.delete(runId);
@@ -2125,6 +2147,8 @@ export class Orchestrator {
         // A-407：沙箱策略在 start() 时结算一次，整次运行共用同一份结论。
         // `readOnlyRoots` 让 Agent 在沙箱里仍能读到工作区根与 .git。
         sandbox: this.sandboxPlans.get(runId) || null,
+        // A-407：资源上限（enforced 才传，未要求就是 null）。
+        limitsPolicy: this.limitPlans.get(runId) || null,
         onChunk: (text, stream) => {
           // 单独留一份 stderr：失败分类要用它。合并后的 output 可能是几万字
           // 正文，从里面猜报错会把「报告里提到 429」当成限流。
@@ -2185,6 +2209,8 @@ export class Orchestrator {
         stdinMode: result.stdinMode,
         // A-407：这一步到底隔离没有、用的什么机制、可写到哪。
         sandbox: result.sandbox || null,
+        // A-407：这一步的资源上限（内存 / 进程数 / CPU）。
+        limits: result.limits || null,
         endedAt: nowIso(),
       });
       // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被

@@ -58,12 +58,15 @@ jobs:
       # - Windows 没有标准库可达的机制，用例会自己 skip。
       # 装不上也不让流水线红：那说明「这台机器没有沙箱」，不是「代码错了」；
       # 部署方是否要求沙箱由 `required` 策略在运行期决定。
-      - name: 安装沙箱工具（Linux）
+      - name: 安装沙箱与 OCR 工具（Linux）
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update -qq || true
-          sudo apt-get install -y -qq bubblewrap || echo "::warning::bubblewrap 装不上，沙箱边界用例将被跳过"
+          # bubblewrap：A-407 的沙箱边界；tesseract：A-408 的图片 OCR 真样张。
+          # 装不上只记 warning：那说明这台机器没有该能力，不是代码错了。
+          sudo apt-get install -y -qq bubblewrap tesseract-ocr \
+            || echo "::warning::bubblewrap / tesseract 装不上，相关用例将被跳过"
 
       - name: 沙箱边界（有机制才真跑）
         shell: bash

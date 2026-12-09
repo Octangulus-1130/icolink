@@ -6,6 +6,7 @@ import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
 import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
+import { buildLimitedCommand } from './sandbox/limits.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -673,6 +674,9 @@ export function executeHarness({
   // `readOnlyRoots` 是除系统目录外还要只读挂进去的目录（工作区根、.git）。
   sandbox = null,
   sandboxBuild = buildSandboxLaunch,
+  // A-407：资源上限（内存 / 进程数 / CPU）。与沙箱叠加：先包沙箱，再套上限。
+  limitsPolicy = null,
+  limitsBuild = buildLimitedCommand,
 }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -692,6 +696,8 @@ export function executeHarness({
     // A-407：沙箱结论。必须和其它生命周期变量一起前置声明——`finish` 可能在
     // spawn 之前就被调用（参数不合法），那时它也要能读到一个确定的值。
     let sandboxInfo = { mode: 'off', reason: sandbox?.policy?.reason || sandbox?.bypassReason || '未要求沙箱' };
+    // A-407：资源上限的结论也在 spawn 之前结算，失败同样不 spawn。
+    let limitsInfo = { mode: 'off', reason: limitsPolicy?.reason || '未要求资源上限' };
 
     let output = '';
     let truncated = false;
@@ -788,6 +794,8 @@ export function executeHarness({
         // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
         // 否则界面只能显示「不知道」。
         sandbox: sandboxInfo,
+        // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
+        limits: limitsInfo,
       });
     };
 
@@ -871,6 +879,29 @@ export function executeHarness({
         writableRoots: launch.writableRoots,
         reason: sandbox.policy.reason || '',
       };
+    }
+
+    // ── A-407：资源上限 ────────────────────────────────────
+    //
+    // 排在沙箱之后：systemd-run 包住的是「沙箱进程 + 它派生的子进程」整棵树，
+    // 内存与进程数才统计得全。要求上限但本机做不到时不 spawn。
+    if (limitsPolicy && limitsPolicy.ok === false) {
+      finish(STATES.FAILED, null, limitsPolicy.reason || '要求资源上限但本机无法提供', 'resource_limits_unavailable');
+      return;
+    }
+    if (limitsPolicy?.mode === 'enforced') {
+      const wrapped = limitsBuild({
+        command: invocation.command,
+        args: invocation.args,
+        limits: limitsPolicy.limits,
+        backend: limitsPolicy.backend,
+      });
+      if (!wrapped) {
+        finish(STATES.FAILED, null, `资源上限后端 ${limitsPolicy.backend} 没有可用的参数构造`, 'resource_limits_unavailable');
+        return;
+      }
+      invocation = { ...invocation, command: wrapped.command, args: wrapped.args, windowsVerbatimArguments: false };
+      limitsInfo = { mode: 'enforced', backend: wrapped.backend, limits: wrapped.limits };
     }
 
     // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
