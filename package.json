@@ -1,6 +1,6 @@
 {
   "name": "icolink",
-  "version": "2.0.0-beta",
+  "version": "2.0.0-beta.2",
   "private": true,
   "description": "在一台机器上同时调度多个 AI Agent harness，并把它们组织成一次协作。",
   "type": "module",
