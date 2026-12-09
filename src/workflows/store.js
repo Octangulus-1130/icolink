@@ -29,9 +29,14 @@ export class WorkflowStore {
 
   #repaired = false;
 
-  constructor(file) {
+  #writeJson;
+
+  constructor(file, { writeJson = atomicWriteJson } = {}) {
     if (typeof file !== 'string' || !file) throw new Error('WorkflowStore 需要文件路径');
     this.#file = file;
+    // 写入函数做成注入点：测试要验证「磁盘失败时内存要不要回滚」，而
+    // 拔网线/写满磁盘在单测里不可控。
+    this.#writeJson = writeJson;
   }
 
   get file() {
@@ -108,10 +113,50 @@ export class WorkflowStore {
   }
 
   #save() {
-    atomicWriteJson(this.#file, {
+    this.#writeJson(this.#file, {
       version: SCHEMA_VERSION,
       workflows: [...this.#items.values()],
     }, 0o600);
+  }
+
+  /**
+   * 先落盘、后提交内存；写盘失败就回到调用前的状态。
+   *
+   * 原来的写法是先改 Map 再 `#save()`：磁盘一失败（空间不足、目录只读、
+   * Windows 上被杀软/占用挡住 rename），当前进程记住了新值、磁盘还是旧值。
+   * 表现是最难查的那种「重启后改动消失」——新建的模板没了、删除的又回来了。
+   *
+   * 做法：把 Map 换成一个副本交给 mutate，保存成功才把副本留下；失败时
+   * 直接把字段指回原来的 Map（原 Map 没被改过）。
+   */
+  #commit(mutate) {
+    if (this.#blocked) {
+      return { ok: false, error: '模板文件无法读写，请检查数据目录权限', code: 'workflow_blocked' };
+    }
+    const previous = this.#items;
+    this.#items = new Map(previous);
+    let result;
+    try {
+      result = mutate();
+    } catch (error) {
+      this.#items = previous;
+      throw error;
+    }
+    if (result && result.ok === false) {
+      this.#items = previous;
+      return result;
+    }
+    try {
+      this.#save();
+      return result;
+    } catch (error) {
+      this.#items = previous;
+      return {
+        ok: false,
+        error: `模板保存失败：${error?.message || error}`,
+        code: 'workflow_save_failed',
+      };
+    }
   }
 
   #check(template, harnessIds) {
@@ -135,9 +180,6 @@ export class WorkflowStore {
 
   create(raw, { harnessIds = [] } = {}) {
     this.#ensureLoaded();
-    if (this.#blocked) {
-      return { ok: false, error: '模板文件无法读写，请检查数据目录权限', code: 'workflow_blocked' };
-    }
     const template = normalizeTemplate(raw);
     const checked = this.#check(template, harnessIds);
     if (!checked.ok) return checked;
@@ -150,9 +192,10 @@ export class WorkflowStore {
     }
     template.id = newWorkflowId();
     while (this.#items.has(template.id)) template.id = newWorkflowId();
-    this.#items.set(template.id, template);
-    this.#save();
-    return { ok: true, workflow: template };
+    return this.#commit(() => {
+      this.#items.set(template.id, template);
+      return { ok: true, workflow: template };
+    });
   }
 
   update(id, patch, { harnessIds = [] } = {}) {
@@ -169,18 +212,20 @@ export class WorkflowStore {
     }, { id: existing.id, version: existing.version + 1 });
     const checked = this.#check(merged, harnessIds);
     if (!checked.ok) return checked;
-    this.#items.set(merged.id, merged);
-    this.#save();
-    return { ok: true, workflow: merged };
+    return this.#commit(() => {
+      this.#items.set(merged.id, merged);
+      return { ok: true, workflow: merged };
+    });
   }
 
   remove(id) {
     this.#ensureLoaded();
     const key = String(id || '');
     if (!this.#items.has(key)) return { ok: false, error: '找不到这个模板', code: 'workflow_missing' };
-    this.#items.delete(key);
-    this.#save();
-    return { ok: true };
+    return this.#commit(() => {
+      this.#items.delete(key);
+      return { ok: true };
+    });
   }
 
   copy(id, { harnessIds = [] } = {}) {
@@ -196,9 +241,10 @@ export class WorkflowStore {
     }, { id: newWorkflowId(), version: 1 });
     const checked = this.#check(copy, harnessIds);
     if (!checked.ok) return checked;
-    this.#items.set(copy.id, copy);
-    this.#save();
-    return { ok: true, workflow: copy };
+    return this.#commit(() => {
+      this.#items.set(copy.id, copy);
+      return { ok: true, workflow: copy };
+    });
   }
 
   /** 导出为可移植 JSON。带上 schema 标识，导入方才能判断自己认不认识。 */
@@ -235,8 +281,9 @@ export class WorkflowStore {
     const keepId = wanted && !this.#items.has(wanted);
     template.id = keepId ? wanted : newWorkflowId();
     while (this.#items.has(template.id)) template.id = newWorkflowId();
-    this.#items.set(template.id, template);
-    this.#save();
-    return { ok: true, workflow: template, renamed: Boolean(wanted) && !keepId };
+    return this.#commit(() => {
+      this.#items.set(template.id, template);
+      return { ok: true, workflow: template, renamed: Boolean(wanted) && !keepId };
+    });
   }
 }

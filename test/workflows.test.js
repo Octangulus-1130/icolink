@@ -198,6 +198,51 @@ test('A-403 渲染：占位符替换、有图强制 lead、默认值透传', () 
   assert.match(rendered.graph.tasks[0].description, /登录模块/);
 });
 
+test('A-403 存储：写盘失败要回滚内存，不能留下「当前可见、重启消失」', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'workflows.json');
+  const { atomicWriteJson } = await import('../src/util.js');
+  let fail = false;
+  const store = new WorkflowStore(file, {
+    // 注入写盘失败：磁盘满 / 目录只读 / Windows 上被杀软挡住 rename 都是这一类。
+    writeJson: (...args) => {
+      if (fail) throw new Error('磁盘只读');
+      return atomicWriteJson(...args);
+    },
+  });
+
+  const created = store.create(sample(), { harnessIds: HARNESSES });
+  assert.equal(created.ok, true, created.error);
+  const id = created.workflow.id;
+  assert.equal(store.update(id, { name: '改名' }, { harnessIds: HARNESSES }).ok, true);
+
+  fail = true;
+  const updated = store.update(id, { name: '改坏了' }, { harnessIds: HARNESSES });
+  assert.equal(updated.ok, false);
+  assert.equal(updated.code, 'workflow_save_failed');
+  assert.equal(store.get(id).name, '改名', '更新失败不能把新名字留在内存里');
+
+  const removed = store.remove(id);
+  assert.equal(removed.ok, false);
+  assert.ok(store.get(id), '删除失败要把模板放回去');
+  assert.equal(store.list().length, 1);
+
+  const copied = store.copy(id, { harnessIds: HARNESSES });
+  assert.equal(copied.ok, false);
+  assert.equal(store.list().length, 1, '复制失败不能多出一个只在内存里的副本');
+
+  const exported = store.exportOne(id);
+  const imported = store.importOne(exported.document, { harnessIds: HARNESSES });
+  assert.equal(imported.ok, false, '导入同样不能只在内存里成功');
+  assert.equal(store.list().length, 1);
+
+  fail = false;
+  const reloaded = new WorkflowStore(file);
+  reloaded.load();
+  assert.equal(reloaded.list().length, 1);
+  assert.equal(reloaded.get(id).name, '改名', '磁盘上仍是最后一次成功写入的值');
+});
+
 test('A-403 存储：创建、版本自增、复制、删除、导入导出', (t) => {
   const dir = tempDir(t);
   const store = new WorkflowStore(path.join(dir, 'workflows.json'));
