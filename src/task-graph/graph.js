@@ -45,20 +45,54 @@ export class TaskGraph {
   /**
    * 现在能跑的任务。
    *
-   * 判定只用一条规则：**所有依赖都 COMPLETED**。依赖失败的任务不在这里，
+   * 默认规则只有一条：**所有依赖都 COMPLETED**。依赖失败的任务不在这里，
    * 因为失败传播已经把它标成 BLOCKED 了；万一没标（比如有人手工构造图），
    * 这里也不会放它出来——`isSatisfied` 只认 COMPLETED。
+   *
+   * 带汇合策略（join）的任务是例外：`any` 只要一个上游成功，`quorum` 要够
+   * N 个。跳过的上游不算成功——条件分支被跳过不是「这条分支做完了」，
+   * 拿它去满足 any 会让下游在什么都没产出的情况下开跑。
    */
   ready() {
     return this.#tasks.filter((task) => (
-      task.status === TASK_STATUS.PENDING
-      && task.dependencies.every((dep) => {
-        const up = this.#byId.get(dep);
-        // 缺失依赖在 validateGraph 就该被拦住；真漏到这里就当不满足，
-        // 宁可不动，也不要凭猜测开跑。
-        return up ? isSatisfied(up.status) : false;
-      })
+      task.status === TASK_STATUS.PENDING && this.#depsSatisfied(task)
     ));
+  }
+
+  #depsSatisfied(task) {
+    const ups = task.dependencies.map((dep) => this.#byId.get(dep));
+    // 缺失依赖在 validateGraph 就该被拦住；真漏到这里就当不满足，
+    // 宁可不动，也不要凭猜测开跑。
+    if (ups.some((up) => !up)) return false;
+    if (!task.join) return ups.every((up) => isSatisfied(up.status));
+    return this.#joinDone(ups) >= this.#joinNeed(task);
+  }
+
+  /** 汇合需要几个成功。`quorum` 的数量不能超过实际依赖数。 */
+  #joinNeed(task) {
+    if (!task.join) return task.dependencies.length;
+    if (task.join.mode === 'any') return 1;
+    return Math.min(task.join.count, task.dependencies.length);
+  }
+
+  /** 算得上「成功」的上游个数：跳过的完成不算。 */
+  #joinDone(ups) {
+    return ups.filter((up) => up && isSatisfied(up.status) && up.skipped !== true).length;
+  }
+
+  /**
+   * 这个汇合任务还有没有成功的可能。
+   *
+   * 失败传播用它决定「要不要连带阻断」：any 汇合在第一条分支失败时就判死，
+   * 等于没有汇合；反过来，等所有分支都失败才判死，又会让整张图空转。
+   * 只有 `join` 任务需要这条——普通任务照旧「上游失败即阻断」。
+   */
+  #joinPossible(task) {
+    if (!task.join) return false;
+    const ups = task.dependencies.map((dep) => this.#byId.get(dep));
+    const done = this.#joinDone(ups);
+    const live = ups.filter((up) => up && !isTerminal(up.status)).length;
+    return done + live >= this.#joinNeed(task);
   }
 
   /** 直接后继（谁在等我）。 */
@@ -161,10 +195,15 @@ export class TaskGraph {
       for (const next of this.dependents(current)) {
         if (seen.has(next.id)) continue;
         seen.add(next.id);
+        // 汇合任务还有成功的可能：它不该被阻断，它的下游也不能被提前判死
+        // ——所以这一支的传播到此为止，等最后一条分支落定再说。
+        if (next.status === TASK_STATUS.PENDING && this.#joinPossible(next)) continue;
         queue.push(next.id);
         if (next.status !== TASK_STATUS.PENDING) continue;
         next.status = TASK_STATUS.BLOCKED;
-        next.error = `上游任务 ${current} 没有完成，本任务未执行`;
+        next.error = next.join
+          ? `上游任务没有凑够汇合数量（需要 ${this.#joinNeed(next)} 个成功），本任务未执行`
+          : `上游任务 ${current} 没有完成，本任务未执行`;
         blocked.push(next.id);
       }
     }
@@ -246,6 +285,9 @@ export class TaskGraph {
         // 条件执行（A-404）：不落盘的话，续跑/重跑会把一条分支的条件丢掉，
         // 原本该跳过的那一支会照常执行。
         when: task.when ? { ...task.when } : null,
+        // 汇合策略同理：丢了它，续跑出来的图会退回「所有依赖都等齐」，
+        // any/quorum 的分支明明已经够数，却永远等不齐剩下的。
+        join: task.join ? { ...task.join } : null,
         conditionEvaluated: task.conditionEvaluated === true,
         // 恢复策略（A-406）：检查点与续跑图都要带上，否则「这一步可以安全
         // 重跑」的声明只活在内存里，崩溃恢复时被当成「未知」而卡住。

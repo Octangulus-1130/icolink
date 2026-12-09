@@ -1800,7 +1800,9 @@ function sanitizeNodeMap(raw) {
     .map(([key, value]) => [
       key.slice(0, 40),
       Array.isArray(value)
-        ? value.filter((id) => typeof id === 'string').slice(0, 16).map((id) => id.slice(0, 40))
+        // 一个子工作流节点最多能展开 32 个任务（节点硬上限），截到 16
+        // 会让后半段任务的状态贴不回那个节点。
+        ? value.filter((id) => typeof id === 'string').slice(0, 32).map((id) => id.slice(0, 40))
         : [],
     ]));
 }
@@ -1850,6 +1852,13 @@ function sanitizeDesignGraph(raw) {
       condition: task.condition && typeof task.condition === 'object'
         ? { op: text(task.condition.op, 16), value: text(task.condition.value, 200) }
         : null,
+      joinMode: task.kind === 'join' && ['all', 'any', 'quorum'].includes(task.joinMode)
+        ? task.joinMode
+        : null,
+      joinCount: clampInt(task.joinCount, 0, 32, 0),
+      // 子工作流的模板引用：丢了它，跑完一次再「保存为模板」，
+      // 画布上的子工作流节点会变成「没选模板」。
+      templateId: task.kind === 'subflow' ? text(task.templateId, 40) : '',
       branch: task.branch && typeof task.branch === 'object'
         ? { ref: text(task.branch.ref, 40), matches: task.branch.matches !== false }
         : null,
@@ -1989,6 +1998,11 @@ function sanitizeTaskGraph(raw) {
             value: text(task.when.value, 200),
             negate: task.when.negate === true,
           }
+          : null,
+        // 汇合策略（C04）：不落盘的话，续跑出来的图会退回「都等齐」，
+        // any/quorum 的下游明明够数却永远不开始。
+        join: task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
+          ? { mode: task.join.mode, count: clampInt(task.join.count, 1, 32, 1) }
           : null,
         // 条件是否求过值：续跑据此判断「跳过/通过」是记录还是未知。
         conditionEvaluated: task.conditionEvaluated === true,

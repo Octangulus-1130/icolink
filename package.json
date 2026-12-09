@@ -1,6 +1,6 @@
 {
   "name": "icolink",
-  "version": "2.0.0-beta.2",
+  "version": "2.0.0-beta.3",
   "private": true,
   "description": "在一台机器上同时调度多个 AI Agent harness，并把它们组织成一次协作。",
   "type": "module",
@@ -22,7 +22,8 @@
     "list": "node bin/icolink.js list",
     "mcp": "node bin/icolink.js mcp",
     "test": "node --test",
-    "check:secrets": "node scripts/check-no-secrets.mjs"
+    "check:secrets": "node scripts/check-no-secrets.mjs",
+    "test:e2e": "node --test e2e/ui.e2e.mjs"
   },
   "keywords": [
     "agent",
@@ -31,7 +32,8 @@
     "mcp"
   ],
   "devDependencies": {
-    "electron": "^45.6.1"
+    "electron": "^45.6.1",
+    "playwright-core": "^1.65.2"
   },
   "license": "MIT"
 }

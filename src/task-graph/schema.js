@@ -99,6 +99,26 @@ function normalizeWhen(raw) {
 }
 
 /**
+ * 汇合策略（任务级）。
+ *
+ * `all` 是默认，等于「所有依赖都完成」，不落字段——落一个 `{mode:'all'}`
+ * 只会让快照与续跑多一个必须记得搬运的字段。`any` 是「任一成功即可」，
+ * `quorum` 是「够 N 个成功即可」。
+ *
+ * 校验里的数量上限用 `hardMaxTasks`：依赖最多 31 条，写 99 和写 32 都是
+ * 「全都得成功」，收敛到同一个值比留着 99 更好解释。
+ */
+function normalizeJoin(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.mode !== 'any' && raw.mode !== 'quorum') return null;
+  const asked = Number(raw.count);
+  const count = raw.mode === 'any'
+    ? 1
+    : Math.min(Math.max(1, Number.isFinite(asked) ? Math.floor(asked) : 1), GRAPH_LIMITS.hardMaxTasks);
+  return { mode: raw.mode, count };
+}
+
+/**
  * 正则安全子集（启发式）。
  *
  * JS 没有正则超时，`(a+)+$` 这类嵌套量词在 30 个字符上就能跑几十秒。
@@ -183,6 +203,9 @@ export function normalizeTask(raw, index = 0) {
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。
     // 调度层不看它，由编排层在真正启动 CLI 之前求值——见 task-graph/condition.js。
     when: normalizeWhen(source.when),
+    // 汇合策略：多个上游什么时候才算齐。为 null 时按「都完成」处理，
+    // 与没有这个字段的旧图完全一致。
+    join: normalizeJoin(source.join),
     // 崩溃恢复（A-406）：这一步重跑会不会重复产生副作用。默认 false——
     // 崩溃瞬间正在执行的任务，写盘结果未知，恢复时默认要求人确认。
     // 只读或天然幂等的步骤（分析、只查不改的核对）可以打开它。

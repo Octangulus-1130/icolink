@@ -1,0 +1,275 @@
+/**
+ * 汇合节点（Join）的回归测试。
+ *
+ * 汇合是「多个上游什么时候才算齐」的声明：全部成功（all）、任一成功即可
+ * （any）、还是够 N 个就行（quorum）。三层的失败方式不同，所以分开测：
+ *
+ * - schema：写歪的策略要被收敛成可解释的值，而不是静默变成 all；
+ * - graph：ready 要按策略放行，**失败传播也必须按策略判断**——否则 any
+ *   汇合在第一条分支失败时就被连带 BLOCKED，等于没有汇合；
+ * - 编译：画布上的汇合节点要真的变成下游任务的 join 策略与依赖边；
+ * - 画布：连线规则与本地自检要和服务端一致，别让人画完才发现保存被拒。
+ */
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { TASK_STATUS, normalizeGraph, normalizeTask } from '../src/task-graph/schema.js';
+import { TaskGraph } from '../src/task-graph/graph.js';
+import { compileWorkflowTasks, normalizeTemplate, validateTemplate } from '../src/workflows/schema.js';
+import {
+  KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft,
+} from '../public/workflow-model.js';
+
+const HARNESSES = ['workbuddy', 'dsh'];
+
+/** 一份带汇合节点的模板（画布形状与服务端一致）。 */
+function templateWith(joinMode, joinCount = 2) {
+  return normalizeTemplate({
+    name: '并行 + 汇合',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: '方案 A', description: '写 A', dependencies: [] },
+        { id: 'b', kind: 'agent', title: '方案 B', description: '写 B', dependencies: [] },
+        {
+          id: 'j',
+          kind: 'join',
+          title: '汇合',
+          dependencies: ['a', 'b'],
+          joinMode,
+          joinCount,
+        },
+        { id: 'c', kind: 'agent', title: '收口', description: '汇总', dependencies: ['j'] },
+      ],
+    },
+  });
+}
+
+/* ── schema：策略收敛 ───────────────────────────────────── */
+
+test('Join 归一化：all 不落字段，any 固定 1，quorum 夹到 1..32', () => {
+  assert.equal(normalizeTask({ join: { mode: 'all' } }).join, null);
+  assert.deepEqual(normalizeTask({ join: { mode: 'any', count: 9 } }).join, { mode: 'any', count: 1 });
+  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 2.7 } }).join, { mode: 'quorum', count: 2 });
+  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 0 } }).join, { mode: 'quorum', count: 1 });
+  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 99 } }).join, { mode: 'quorum', count: 32 });
+  // 不认识的写法一律当 all：宁可退回「都等齐」，也不要凭猜放行。
+  assert.equal(normalizeTask({ join: { mode: 'some' } }).join, null);
+  assert.equal(normalizeTask({}).join, null);
+});
+
+/* ── graph：就绪判定 ───────────────────────────────────── */
+
+function joinGraph(mode, count) {
+  return new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      { id: 'c', description: 'C' },
+      { id: 'd', description: '汇合后收口', dependencies: ['a', 'b', 'c'], join: { mode, count } },
+    ],
+  }));
+}
+
+test('Join all：三条分支都完成才放行（与旧行为一致）', () => {
+  const graph = joinGraph('all', 1);
+  graph.start('a'); graph.complete('a', 'ok');
+  graph.start('b'); graph.complete('b', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'd'), false);
+  graph.start('c'); graph.complete('c', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'd'), true);
+});
+
+test('Join any：一条分支完成就放行，其余还在跑也不等', () => {
+  const graph = joinGraph('any', 1);
+  graph.start('a'); graph.complete('a', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'd'), true, 'any 不该等其余分支');
+});
+
+test('Join quorum：够数的瞬间放行，差一个就继续等', () => {
+  const graph = joinGraph('quorum', 2);
+  graph.start('a'); graph.complete('a', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'd'), false);
+  graph.start('b'); graph.complete('b', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'd'), true);
+});
+
+/* ── graph：失败传播 ───────────────────────────────────── */
+
+test('Join any：一条分支失败不连带阻断，最后一条也失败才阻断', () => {
+  const graph = joinGraph('any', 1);
+  const first = graph.fail('a', '挂了');
+  assert.deepEqual(first, [], '另一条分支还活着，不该阻断汇合');
+  assert.equal(graph.get('d').status, TASK_STATUS.PENDING);
+
+  const second = graph.fail('b', '也挂了');
+  // c 还在跑，仍有成功的可能，不能提前判死。
+  assert.equal(graph.get('d').status, TASK_STATUS.PENDING);
+  assert.deepEqual(second, []);
+
+  const last = graph.fail('c', '全挂了');
+  assert.deepEqual(last, ['d'], '三条都失败，汇合任务应被阻断');
+  assert.equal(graph.get('d').status, TASK_STATUS.BLOCKED);
+});
+
+test('Join quorum：剩余分支不足以凑够数量时就阻断', () => {
+  const graph = joinGraph('quorum', 2);
+  assert.deepEqual(graph.fail('a', '挂了'), []);
+  // 还剩 b、c 两条，最多凑 2 个，仍有可能。
+  assert.equal(graph.get('d').status, TASK_STATUS.PENDING);
+  // b 再失败：只剩 c 一条，最多成功 1 个 < 2。
+  assert.deepEqual(graph.fail('b', '挂了'), ['d']);
+  assert.equal(graph.get('d').status, TASK_STATUS.BLOCKED);
+});
+
+test('Join any：跳过的分支不算「成功」', () => {
+  const graph = joinGraph('any', 1);
+  graph.start('a');
+  // 条件不成立被跳过：状态是 COMPLETED，但它是 skipped。
+  graph.complete('a', '');
+  graph.get('a').skipped = true;
+  assert.equal(graph.ready().some((task) => task.id === 'd'), false, '跳过的分支不该满足 any');
+});
+
+test('快照保留 join：落盘/推送丢了它，续跑就变成「都等齐」', () => {
+  const graph = joinGraph('quorum', 2);
+  const snapshot = graph.snapshot();
+  const d = snapshot.tasks.find((task) => task.id === 'd');
+  assert.deepEqual(d.join, { mode: 'quorum', count: 2 });
+  const plain = snapshot.tasks.find((task) => task.id === 'a');
+  assert.equal(plain.join, null);
+});
+
+/* ── 编译：设计图 → 执行图 ─────────────────────────────── */
+
+test('编译 join：下游拿到全部分支依赖与汇合策略', () => {
+  const { tasks, nodeMap } = compileWorkflowTasks(templateWith('any').graph.tasks);
+  const c = tasks.find((task) => task.id === 'c');
+  assert.deepEqual([...c.dependencies].sort(), ['a', 'b']);
+  assert.deepEqual(c.join, { mode: 'any', count: 1 });
+  // 汇合节点本身不产生任务，映射到它牵起来的分支，画布据此显示聚合状态。
+  assert.deepEqual([...nodeMap.j].sort(), ['a', 'b']);
+  assert.equal(tasks.some((task) => task.id === 'j'), false);
+});
+
+test('编译 join：all 不带策略字段，行为与普通依赖一致', () => {
+  const { tasks } = compileWorkflowTasks(templateWith('all').graph.tasks);
+  const c = tasks.find((task) => task.id === 'c');
+  assert.equal(c.join, null);
+  assert.deepEqual([...c.dependencies].sort(), ['a', 'b']);
+});
+
+/* ── 校验 ─────────────────────────────────────────────── */
+
+test('校验 join：少于两个上游、数量超额都要拒绝', () => {
+  const one = templateWith('any');
+  one.graph.tasks = one.graph.tasks.filter((node) => node.id !== 'b');
+  one.graph.tasks.find((node) => node.id === 'j').dependencies = ['a'];
+  const oneVerdict = validateTemplate(one, { harnessIds: HARNESSES });
+  assert.equal(oneVerdict.ok, false);
+  assert.match(oneVerdict.problems.join('；'), /汇合/);
+
+  const over = templateWith('quorum', 3);
+  const overVerdict = validateTemplate(over, { harnessIds: HARNESSES });
+  assert.equal(overVerdict.ok, false);
+  assert.match(overVerdict.problems.join('；'), /汇合.*3|3.*汇合/);
+
+  const valid = templateWith('quorum', 2);
+  assert.equal(validateTemplate(valid, { harnessIds: HARNESSES }).ok, true);
+});
+
+/* ── 画布模型 ─────────────────────────────────────────── */
+
+test('画布：join 节点带策略字段往返，不丢配置', () => {
+  assert.ok(KINDS.join, '画布应认识汇合节点');
+  const nodes = nodesFromTemplate(templateWith('quorum', 2));
+  const join = nodes.find((node) => node.kind === 'join');
+  assert.equal(join.joinMode, 'quorum');
+  assert.equal(join.joinCount, 2);
+
+  const tasks = nodesToTasks(nodes);
+  const saved = tasks.find((task) => task.kind === 'join');
+  assert.equal(saved.joinMode, 'quorum');
+  assert.equal(saved.joinCount, 2);
+});
+
+test('画布：汇合节点的出口只接任务，也不能连回自己的上游', () => {
+  const nodes = nodesFromTemplate(templateWith('any'));
+  const fresh = {
+    id: 'z', kind: 'agent', title: '新任务', description: '收口之后再做一步',
+    dependencies: [], requires: [], expectedOutput: [], inputArtifacts: [],
+    retryPolicy: { maxAttempts: 2, fallbackHarness: null },
+    reviewPolicy: { maxRevisions: 1 }, when: null, branch: null, files: [],
+    condition: null, joinMode: null, joinCount: 0, position: null,
+  };
+  const toAgent = connect([...nodes, fresh], 'j', 'z', {});
+  assert.equal(toAgent.ok, true, '汇合 → 任务应允许');
+
+  // 连回自己牵起来的分支就是成环：j 依赖 a，a 再依赖 j。
+  const toBranch = connect(nodes, 'j', 'a', {});
+  assert.equal(toBranch.ok, false);
+  assert.match(toBranch.error, /成环|已经存在/);
+});
+
+test('画布自检：汇合只有一个上游或数量超过上游数会报出来', () => {
+  const nodes = nodesFromTemplate(templateWith('quorum', 2));
+  const join = nodes.find((node) => node.kind === 'join');
+  join.dependencies = ['a'];
+  join.joinCount = 2;
+  const problems = validateDraft(nodes);
+  assert.ok(problems.some((item) => /汇合/.test(item.message)), '应提示汇合配置有问题');
+});
+
+/* ── 持久化与续跑 ─────────────────────────────────────── */
+
+test('汇合策略过一遍磁盘：运行图与设计图都不能丢', async () => {
+  const { default: fs } = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { Store } = await import('../src/store.js');
+
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-join-')));
+  try {
+    const file = path.join(dir, 'runs.json');
+    const store = new Store(file);
+    const run = store.createRun({
+      prompt: '并行后再汇合',
+      mode: 'lead',
+      cwd: dir,
+      harnessIds: ['a'],
+      graph: {
+        tasks: [
+          { id: 'a', title: 'A', status: 'PENDING' },
+          { id: 'b', title: 'B', status: 'PENDING' },
+          {
+            id: 'c', title: '收口', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'quorum', count: 2 },
+          },
+        ],
+      },
+      design: {
+        tasks: [
+          { id: 'a', kind: 'agent', title: 'A' },
+          { id: 'b', kind: 'agent', title: 'B' },
+          {
+            id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'quorum', joinCount: 2,
+          },
+          { id: 'c', kind: 'agent', title: '收口', dependencies: ['j'] },
+        ],
+      },
+    });
+    store.persist();
+
+    const reloaded = new Store(file).get(run.id);
+    assert.deepEqual(
+      reloaded.graph.tasks.find((task) => task.id === 'c').join,
+      { mode: 'quorum', count: 2 },
+      '运行图丢了 join，续跑会退回「都等齐」',
+    );
+    const designJoin = reloaded.design.tasks.find((task) => task.kind === 'join');
+    assert.equal(designJoin.joinMode, 'quorum', '设计图丢了策略，再打开画布会显示成 all');
+    assert.equal(designJoin.joinCount, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -51,14 +51,24 @@ export const WORKFLOW_LIMITS = Object.freeze({
 });
 
 export const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
+
+const templateIdOf = (template) => (WORKFLOW_ID_RE.test(String(template?.id || '')) ? template.id : '');
 export const PARAM_TYPES = Object.freeze(['string', 'number', 'boolean', 'enum']);
-export const NODE_KINDS = Object.freeze(['agent', 'verify', 'condition', 'input', 'output']);
+export const NODE_KINDS = Object.freeze(['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow']);
 export const NODE_KIND_LABEL = Object.freeze({
   agent: '任务',
   verify: '验证',
   condition: '条件',
   input: '文件输入',
   output: '文件产出',
+  join: '汇合',
+  subflow: '子工作流',
+});
+export const JOIN_MODES = Object.freeze(['all', 'any', 'quorum']);
+export const JOIN_MODE_LABEL = Object.freeze({
+  all: '全部成功',
+  any: '任一成功',
+  quorum: '够数即可',
 });
 
 const PARAM_NAME_RE = /^[\p{L}_][\p{L}\p{N}_-]{0,31}$/u;
@@ -206,6 +216,23 @@ function designTask(task) {
   };
 }
 
+/** 子工作流节点引用哪份模板。只校验形状：存在性要等模板库可用时再查。 */
+function normalizeTemplateRef(raw) {
+  const ref = text(raw?.templateId, 40);
+  return WORKFLOW_ID_RE.test(ref) ? ref : '';
+}
+
+/** 汇合节点：多个上游之间「什么时候算齐」。默认 all，与旧模板一致。 */
+function normalizeJoinNode(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const mode = JOIN_MODES.includes(source.joinMode) ? source.joinMode : 'all';
+  const asked = Number(source.joinCount);
+  const count = mode === 'all'
+    ? 0
+    : (mode === 'any' ? 1 : clampInt(asked, 1, GRAPH_LIMITS.hardMaxTasks, 2));
+  return { joinMode: mode, joinCount: count };
+}
+
 function normalizeDesignTask(raw, index) {
   const base = normalizeTask(raw, index);
   const kind = NODE_KINDS.includes(raw?.kind) ? raw.kind : 'agent';
@@ -224,6 +251,10 @@ function normalizeDesignTask(raw, index) {
     files,
     condition: kind === 'condition' ? normalizeCondition(raw?.condition) : null,
     branch: kind === 'agent' ? normalizeBranch(raw?.branch) : null,
+    // 汇合策略只对汇合节点有意义；其它节点也写出默认值，避免「画布上
+    // 切过一次类型」留下半套字段。
+    ...(kind === 'join' ? normalizeJoinNode(raw) : { joinMode: null, joinCount: 0 }),
+    templateId: kind === 'subflow' ? normalizeTemplateRef(raw) : '',
   };
 }
 
@@ -316,6 +347,9 @@ export function compileWorkflowTasks(designTasks) {
   const extraOutputs = new Map();
   const reviewers = new Map();
   const branchWhen = new Map();
+  // 汇合节点 id → 它真正牵起来的任务 id。汇合本身不执行，只是下游依赖的
+  // 一种「合并写法」：下游要等的是这些任务，不是那个圆圈。
+  const joinBranches = new Map();
   const nodeMap = {};
 
   for (const node of list) {
@@ -356,6 +390,16 @@ export function compileWorkflowTasks(designTasks) {
         targets.push(target.id);
       }
       nodeMap[node.id] = targets;
+    } else if (node.kind === 'join') {
+      // 只认直接连进来的任务节点。校验会拒绝其它写法（验证/条件/汇合嵌套），
+      // 这里再滤一遍是为了让绕过校验的手改模板也不会把汇合悄悄放行。
+      const branches = [];
+      for (const depId of node.dependencies || []) {
+        const dep = byId.get(depId);
+        if (dep?.kind === 'agent') branches.push(dep.id);
+      }
+      joinBranches.set(node.id, branches);
+      nodeMap[node.id] = branches;
     }
   }
 
@@ -363,6 +407,9 @@ export function compileWorkflowTasks(designTasks) {
   for (const node of list) {
     if (node.kind !== 'agent') continue;
     const deps = new Set();
+    // 一个任务只允许一个汇合策略：两个汇合节点给出不同答案时（一个 any、
+    // 一个 quorum），「什么时候开跑」就没有唯一解。校验会拒掉这种画法。
+    let join = null;
     for (const depId of node.dependencies || []) {
       const dep = byId.get(depId);
       if (!dep) continue;
@@ -373,6 +420,13 @@ export function compileWorkflowTasks(designTasks) {
       } else if (dep.kind === 'condition') {
         const ref = (dep.dependencies || [])[0];
         if (kindOf(ref) === 'agent') deps.add(ref);
+      } else if (dep.kind === 'join') {
+        // 汇合节点把「等哪些任务」摊平成真实依赖，再把策略带下去。
+        for (const branch of joinBranches.get(dep.id) || []) deps.add(branch);
+        if (dep.joinMode === 'any') join = { mode: 'any', count: 1 };
+        else if (dep.joinMode === 'quorum') {
+          join = { mode: 'quorum', count: Math.min(dep.joinCount || 1, (dep.dependencies || []).length) };
+        }
       }
       // input/output 不是执行节点：它们贡献文件清单，不产生依赖边。
     }
@@ -413,6 +467,13 @@ export function compileWorkflowTasks(designTasks) {
     if (outputs.length) {
       notes.push(`必须产出这些文件（相对工作目录）：\n${outputs.map((f) => `- ${f}`).join('\n')}`);
     }
+    if (join) {
+      notes.push(
+        `这是一个汇合节点之后的任务：上游 ${deps.size} 条分支里`
+        + `${join.mode === 'any' ? '任意一条成功' : `够 ${join.count} 条成功`}就会开始，`
+        + '未完成的分支不会等你；需要它们的成果时先检查文件在不在。',
+      );
+    }
 
     tasks.push({
       id: node.id,
@@ -427,6 +488,7 @@ export function compileWorkflowTasks(designTasks) {
       reviewer,
       reviewPolicy: { maxRevisions },
       when,
+      join,
       recoverySafe: node.recoverySafe === true,
     });
     nodeMap[node.id] = [node.id];
@@ -441,7 +503,9 @@ export function compileWorkflowTasks(designTasks) {
  * `harnessIds` 必须由调用方给出（config 是唯一事实来源）。空列表不是
  * 「跳过检查」，而是「这台机器没有任何 Harness」——模板同样不可执行。
  */
-export function validateTemplate(template, { harnessIds = [], checkDefaults = true } = {}) {
+export function validateTemplate(template, {
+  harnessIds = [], checkDefaults = true, templateIds = null,
+} = {}) {
   const problems = [];
   if (!template || typeof template !== 'object') {
     return { ok: false, problems: ['模板不是对象'] };
@@ -591,10 +655,71 @@ export function validateTemplate(template, { harnessIds = [], checkDefaults = tr
       }
       if (dependentsOf(node.id).length) problems.push(`${label} 是终点，不能有下游`);
       if (!(node.files || []).length) problems.push(`${label} 还没有填写文件`);
+    } else if (node.kind === 'join') {
+      const ups = node.dependencies || [];
+      // 只有一个上游的「汇合」不是汇合，是一条普通依赖——画它的人多半
+      // 以为自己在配策略，实际什么都没发生。
+      if (ups.length < 2) {
+        problems.push(`${label} 至少要连两个上游任务（当前 ${ups.length} 个）`);
+      }
+      for (const depId of ups) {
+        const up = byId.get(depId);
+        if (up && up.kind !== 'agent') {
+          problems.push(`${label} 的上游「${up.title || up.id}」不是任务节点；汇合只能收拢任务`);
+        }
+      }
+      if (node.joinMode === 'quorum') {
+        const count = Math.min(Math.max(1, Number(node.joinCount) || 1), GRAPH_LIMITS.hardMaxTasks);
+        if (count > Math.max(2, ups.length)) {
+          problems.push(`${label} 需要 ${count} 个成功，但只连了 ${ups.length} 个上游；永远等不齐`);
+        }
+      }
+      const targets = dependentsOf(node.id);
+      if (!targets.some((item) => item.kind === 'agent')) {
+        problems.push(`${label} 还没有连到任何任务`);
+      }
+      for (const target of targets) {
+        if (target.kind !== 'agent') {
+          problems.push(`${label} 只能连到任务节点`);
+        }
+      }
+      // 一个任务挂两个汇合节点：两个策略可能互相矛盾（any 与 quorum），
+      // 执行层只认最后一个，等于静默丢了一个配置。
+      for (const target of targets) {
+        if (target.kind !== 'agent') continue;
+        const joins = (target.dependencies || []).filter((id) => byId.get(id)?.kind === 'join');
+        if (joins.length > 1) {
+          problems.push(`任务「${target.title || target.id}」连了多个汇合节点，只能保留一个`);
+        }
+      }
+    } else if (node.kind === 'subflow') {
+      if (!node.templateId) {
+        problems.push(`${label} 还没有选择要引用的模板`);
+      } else if (templateIdOf(template) && node.templateId === templateIdOf(template)) {
+        problems.push(`${label} 不能引用自己`);
+      } else if (Array.isArray(templateIds) && !templateIds.includes(node.templateId)) {
+        problems.push(`${label} 引用的模板 ${node.templateId} 不存在（可能已被删除）`);
+      }
+      for (const depId of node.dependencies || []) {
+        const up = byId.get(depId);
+        if (up && up.kind !== 'agent' && up.kind !== 'input') {
+          problems.push(`${label} 的上游只能是任务或文件输入节点`);
+        }
+      }
+      const targets = dependentsOf(node.id);
+      if (!targets.length) problems.push(`${label} 还没有连到任何任务`);
+      for (const target of targets) {
+        if (target.kind !== 'agent') {
+          problems.push(`${label} 只能连到任务节点（展开后的出口是普通任务）`);
+        }
+      }
     }
   }
 
-  if (!problems.length) {
+  // 子工作流的真实图要等模板库展开之后才知道；这里只校验节点结构，
+  // 展开后的整图由启动前（renderTemplate + 编排层）再校验一次。
+  const hasSubflow = tasks.some((node) => node.kind === 'subflow');
+  if (!problems.length && !hasSubflow) {
     // 结构没问题才编译：编译结果过一遍执行层的校验（描述为空、成环、悬空依赖）。
     // 这一步必须做——编辑器允许连线，不代表连出来的图能跑。
     const compiled = compileWorkflowTasks(tasks);
@@ -728,6 +853,143 @@ function renderDesignNode(node, values) {
 }
 
 /**
+ * 展开子工作流节点（启动前一次性，执行层看不到这一步）。
+ *
+ * 规则写死，是为了让「展开后到底跑什么」可以一眼解释清：
+ *
+ * - 子模板节点照常渲染占位符，id 统一加 `f<序号>_` 前缀，避免与父图撞名；
+ * - 子图没有内部依赖的**任务**入口接父级上游；父级下游改为等子图出口；
+ *   出口 = 子图里没有别的执行节点依赖它的任务（文件产出不算出口）；
+ * - 参数按名字复用父级取值，子模板的必填参数没人给就报错；
+ * - 只展开一层：子模板里再出现子工作流直接拒绝，避免出现「展开到一半
+ *   才发现深度没有上限」。
+ *
+ * 返回 `{tasks, problems, aliases}`。`aliases` 是「子节点 id → 展开后的
+ * 全部节点 id」，编译后用它补画布映射。
+ */
+export function expandDesign(nodes, {
+  resolve = null, depth = 0, values = {}, templateId = '',
+} = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!list.some((node) => node.kind === 'subflow')) {
+    return { tasks: list, problems: [], aliases: new Map() };
+  }
+  const problems = [];
+  const out = [];
+  const aliases = new Map();
+  const replace = new Map();
+  let counter = 0;
+
+  for (const node of list) {
+    if (node.kind !== 'subflow') {
+      out.push(node);
+      continue;
+    }
+    const label = `子工作流「${node.title || node.id}」`;
+    // 失败时留一个占位的任务节点：整张图不该因为一个坏节点只剩半张，
+    // 用户也要能在画布上看见「问题出在这里」。
+    const stub = (note) => out.push({
+      ...node,
+      kind: 'agent',
+      templateId: '',
+      description: node.description || `${label}：${note}`,
+    });
+
+    const refId = node.templateId || '';
+    if (!refId) {
+      problems.push(`${label} 还没有选择要引用的模板`);
+      stub('未选择模板');
+      continue;
+    }
+    if (templateId && refId === templateId) {
+      problems.push(`${label} 不能引用自己`);
+      stub('不能引用自己');
+      continue;
+    }
+    if (depth >= 1) {
+      problems.push(`${label} 里还有子工作流：只支持一层，不能再嵌套`);
+      stub('不支持嵌套');
+      continue;
+    }
+    const child = resolve ? resolve(refId) : null;
+    if (!child) {
+      problems.push(`${label} 引用的模板 ${refId} 不存在（可能已被删除）`);
+      stub('模板不存在');
+      continue;
+    }
+    const childDesign = Array.isArray(child.graph?.tasks) ? child.graph.tasks : [];
+    if (childDesign.some((item) => item.kind === 'subflow')) {
+      problems.push(`${label} 引用的模板里还有子工作流：只支持一层，不能再嵌套`);
+      stub('不支持嵌套');
+      continue;
+    }
+    // 子模板参数与父级共用一个取值空间：同名参数直接沿用。
+    const check = validateParams(child.params || [], values);
+    if (!check.ok) {
+      problems.push(`${label} 的参数不满足：${check.problems.join('；')}`);
+      stub('参数不满足');
+      continue;
+    }
+
+    counter += 1;
+    const prefix = `f${counter}_`;
+    const childNodes = childDesign.map((item) => renderDesignNode(item, check.values));
+    const childIds = new Set(childNodes.map((item) => item.id));
+    const entries = childNodes.filter((item) => !(item.dependencies || []).length);
+    const parentDeps = [...(node.dependencies || [])];
+    // 父级上游只能接任务：接到文件输入会变成「输入节点有上游」，
+    // 接到条件节点则丢掉了「走哪一侧」的语义。
+    const badEntry = parentDeps.length ? entries.find((item) => item.kind !== 'agent') : null;
+    if (badEntry) {
+      problems.push(
+        `${label} 的上游只能接到子图的任务节点，但子图的入口是「${NODE_KIND_LABEL[badEntry.kind] || badEntry.kind}」`,
+      );
+      stub('入口不是任务');
+      continue;
+    }
+
+    const renamed = childNodes.map((item) => {
+      const deps = (item.dependencies || []).map((dep) => (childIds.has(dep) ? prefix + dep : dep));
+      if (entries.includes(item) && parentDeps.length) deps.push(...parentDeps);
+      return {
+        ...item,
+        id: prefix + item.id,
+        dependencies: [...new Set(deps)],
+        // 条件分支的引用也要跟着改名，否则展开后指向一个不存在的节点。
+        branch: item.branch ? { ...item.branch, ref: prefix + item.branch.ref } : null,
+      };
+    });
+
+    const dependedOn = new Set(renamed.flatMap((item) => item.dependencies || []));
+    const exits = renamed.filter((item) => (
+      !dependedOn.has(item.id) && item.kind !== 'input' && item.kind !== 'output'
+    ));
+    if (!exits.length) {
+      problems.push(`${label} 展开后没有可执行的任务节点`);
+      stub('没有可执行任务');
+      continue;
+    }
+
+    replace.set(node.id, exits.map((item) => item.id));
+    aliases.set(node.id, renamed.map((item) => item.id));
+    out.push(...renamed);
+  }
+
+  // 第二遍：父级原来依赖子节点的，改成依赖子图出口。
+  const tasks = out.map((node) => {
+    if (!(node.dependencies || []).some((dep) => replace.has(dep))) return node;
+    const deps = [];
+    for (const dep of node.dependencies) {
+      if (replace.has(dep)) deps.push(...replace.get(dep));
+      else deps.push(dep);
+    }
+    return { ...node, dependencies: [...new Set(deps)] };
+  });
+
+  return { tasks, problems, aliases };
+}
+
+/**
  * 模板 + 参数 → 一次运行的输入。
  *
  * 任务图的文本会做占位符替换，然后编译成执行图：验证 → 复核者，
@@ -735,15 +997,31 @@ function renderDesignNode(node, values) {
  * 有任务图时强制 `lead`：`#lead` 的 preset 分支就是「按现成图执行」，
  * 用别的模式会让模板里的依赖关系被忽略。
  */
-export function renderTemplate(template, input = {}) {
+export function renderTemplate(template, input = {}, { resolve = null } = {}) {
   const check = validateParams(template.params, input);
-  if (!check.ok) return { ok: false, problems: check.problems };
+  if (!check.ok) return { ok: false, stage: 'params', problems: check.problems };
   const values = check.values;
   const rendered = (template.graph?.tasks || []).map((node) => renderDesignNode(node, values));
-  const compiled = compileWorkflowTasks(rendered);
+  // 子工作流在编译前展开：执行层看到的必须是一张普通任务图，
+  // 调度器、复核、条件与汇合都不用知道「子工作流」这个概念。
+  const expanded = expandDesign(rendered, {
+    resolve, values, templateId: template.id || '',
+  });
+  if (expanded.problems.length) {
+    // stage 让调用方把「参数不对」与「子工作流展开不了」分开报：
+    // 两者都是 400，但用户要改的地方完全不同。
+    return { ok: false, stage: 'expand', problems: expanded.problems.slice(0, 8) };
+  }
+  const compiled = compileWorkflowTasks(expanded.tasks);
+  // 子节点自己不产生任务：把画布映射指到它展开出来的全部任务，
+  // 界面才能把运行状态贴回那个节点。
+  for (const [subflowId, childIds] of expanded.aliases) {
+    compiled.nodeMap[subflowId] = childIds.flatMap((id) => compiled.nodeMap[id] || []);
+  }
   if (!compiled.tasks.length) {
     return {
       ok: false,
+      stage: 'empty',
       problems: ['这张图里没有可执行的任务节点（只有文件或条件节点）'],
     };
   }

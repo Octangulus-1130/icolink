@@ -42,9 +42,28 @@ export const KINDS = Object.freeze({
     inputs: true,
     outputs: false,
   },
+  join: {
+    label: '汇合',
+    hint: '多条分支汇到一起，决定下游什么时候开始',
+    inputs: true,
+    outputs: true,
+  },
+  subflow: {
+    label: '子工作流',
+    hint: '把另一份模板当成一个节点，启动前展开成任务',
+    inputs: true,
+    outputs: true,
+  },
 });
 
-export const KIND_ORDER = Object.freeze(['agent', 'verify', 'condition', 'input', 'output']);
+export const KIND_ORDER = Object.freeze(['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow']);
+
+/** 汇合策略：all 是默认（都等齐），any 任一成功，quorum 够数即可。 */
+export const JOIN_MODES = Object.freeze({
+  all: { label: '全部成功', hint: '所有上游都完成后才开始下游' },
+  any: { label: '任一成功', hint: '任意一条上游成功就开始下游，其余不等' },
+  quorum: { label: '够数即可', hint: '成功数量达到设定值就开始下游' },
+});
 
 /** 新增节点的默认值。字段与模板保持一致，保存时不用再翻译。 */
 export function createNode(kind, position = null) {
@@ -68,6 +87,11 @@ export function createNode(kind, position = null) {
     files: kind === 'input' || kind === 'output' ? [] : undefined,
     condition: kind === 'condition' ? { op: 'contains', value: '' } : null,
     branch: null,
+    // 汇合策略（只对 join 节点有意义），与模板字段同名。
+    joinMode: kind === 'join' ? 'all' : null,
+    joinCount: kind === 'join' ? 2 : 0,
+    // 子工作流引用哪份模板（只对 subflow 节点有意义）。
+    templateId: '',
     position: position ? { x: Math.round(position.x), y: Math.round(position.y) } : null,
   };
 }
@@ -94,6 +118,9 @@ function clone(nodes) {
     files: Array.isArray(node.files) ? [...node.files] : node.files,
     condition: node.condition ? { ...node.condition } : null,
     branch: node.branch ? { ...node.branch } : null,
+    joinMode: node.joinMode || null,
+    joinCount: Number(node.joinCount) || 0,
+    templateId: node.templateId || '',
     position: node.position ? { ...node.position } : null,
   }));
 }
@@ -121,6 +148,9 @@ export function nodesFromTemplate(template) {
       ? { ...task.condition }
       : (task.kind === 'condition' ? { op: 'contains', value: '' } : null),
     branch: task.branch ? { ...task.branch } : null,
+    joinMode: task.kind === 'join' ? (task.joinMode || 'all') : null,
+    joinCount: task.kind === 'join' ? (Number(task.joinCount) || 0) : 0,
+    templateId: task.kind === 'subflow' ? String(task.templateId || '') : '',
     position: task.position
       && Number.isFinite(Number(task.position.x))
       && Number.isFinite(Number(task.position.y))
@@ -154,6 +184,14 @@ export function nodesToTasks(nodes) {
     if (node.kind === 'input' || node.kind === 'output') task.files = [...(node.files || [])];
     if (node.condition) task.condition = { ...node.condition };
     if (node.branch) task.branch = { ...node.branch };
+    // 汇合策略始终写出：省略 joinMode 会被服务端按 all 读回，
+    // 用户选的「任一成功」在保存后静默变成「都等齐」。
+    if (node.kind === 'join') {
+      task.joinMode = node.joinMode || 'all';
+      task.joinCount = Number(node.joinCount) || 0;
+    }
+    // 子工作流的模板引用始终写出：省略等于「没选」，保存后配置就没了。
+    if (node.kind === 'subflow') task.templateId = String(node.templateId || '');
     if (node.position) task.position = { ...node.position };
     return task;
   });
@@ -195,11 +233,24 @@ export function connect(nodes, fromId, toId, { matches = true } = {}) {
   if (!metaOf(to).inputs) return { ok: false, nodes, error: `${metaOf(to).label}没有入口` };
   // 与保存时的服务端校验保持一致，别让用户画完一条服务端一定会拒的线：
   // 输入只能喂任务；验证/条件/产出只能由任务连入。
-  if (from.kind === 'input' && to.kind !== 'agent') {
-    return { ok: false, nodes, error: '文件输入只能连到任务节点' };
+  if (from.kind === 'input' && to.kind !== 'agent' && to.kind !== 'subflow') {
+    return { ok: false, nodes, error: '文件输入只能连到任务或子工作流节点' };
   }
-  if ((to.kind === 'verify' || to.kind === 'condition' || to.kind === 'output') && from.kind !== 'agent') {
+  if ((to.kind === 'verify' || to.kind === 'condition' || to.kind === 'output' || to.kind === 'join')
+    && from.kind !== 'agent') {
     return { ok: false, nodes, error: `${metaOf(to).label}只能由任务节点连入` };
+  }
+  // 汇合节点的出口只接任务：往下接验证/条件/产出都说不清「谁在等谁」。
+  if (from.kind === 'join' && to.kind !== 'agent') {
+    return { ok: false, nodes, error: '汇合只能连到任务节点' };
+  }
+  // 子工作流的入口只接任务或文件输入：展开后的入口必须是任务，
+  // 条件/验证接进来会丢掉「走哪一侧」「复核谁」的语义。
+  if (to.kind === 'subflow' && from.kind !== 'agent' && from.kind !== 'input') {
+    return { ok: false, nodes, error: '子工作流只能由任务或文件输入连入' };
+  }
+  if (from.kind === 'subflow' && to.kind !== 'agent') {
+    return { ok: false, nodes, error: '子工作流只能连到任务节点' };
   }
   if ((to.dependencies || []).includes(fromId)) {
     // 条件节点的两个出口画在同一个节点上：从另一个出口再连一次，意思是
@@ -369,6 +420,48 @@ export function validateDraft(nodes) {
         problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
       }
       if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
+    } else if (node.kind === 'subflow') {
+      if (!node.templateId) {
+        problems.push({ nodeId: node.id, message: `子工作流${label} 还没有选择要引用的模板` });
+      }
+      for (const dep of node.dependencies || []) {
+        const up = byId.get(dep);
+        if (up && up.kind !== 'agent' && up.kind !== 'input') {
+          problems.push({ nodeId: node.id, message: `${label} 的上游只能是任务或文件输入节点` });
+        }
+      }
+      if (!dependentsOf(node.id).length) {
+        problems.push({ nodeId: node.id, message: `子工作流${label} 还没有连到任务` });
+      }
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind !== 'agent') {
+          problems.push({ nodeId: node.id, message: `子工作流${label} 只能连到任务节点` });
+        }
+      }
+    } else if (node.kind === 'join') {
+      const ups = node.dependencies || [];
+      if (ups.length < 2) {
+        problems.push({ nodeId: node.id, message: `${label} 至少要连两个上游任务` });
+      }
+      for (const dep of ups) {
+        if (byId.get(dep)?.kind !== 'agent') {
+          problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+        }
+      }
+      if (node.joinMode === 'quorum') {
+        const count = Number(node.joinCount) || 0;
+        if (count < 1 || count > Math.max(2, ups.length)) {
+          problems.push({ nodeId: node.id, message: `${label} 的成功数量要落在 1..${Math.max(2, ups.length)}` });
+        }
+      }
+      if (!dependentsOf(node.id).length) {
+        problems.push({ nodeId: node.id, message: `${label} 还没有连到任务` });
+      }
+      for (const target of dependentsOf(node.id)) {
+        if (target.kind !== 'agent') {
+          problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
+        }
+      }
     }
   }
 

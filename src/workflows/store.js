@@ -118,7 +118,9 @@ export class WorkflowStore {
     if (!template.name) {
       return { ok: false, error: '模板需要一个名字', code: 'workflow_name_required' };
     }
-    const verdict = validateTemplate(template, { harnessIds });
+    // 子工作流要能查「引用的模板在不在」：模板库自己就是那份清单。
+    const templateIds = this.list().map((item) => item.id).filter((id) => id !== template.id);
+    const verdict = validateTemplate(template, { harnessIds, templateIds });
     if (!verdict.ok) {
       return { ok: false, error: verdict.problems.join('；'), code: 'workflow_invalid' };
     }

@@ -1,0 +1,165 @@
+/**
+ * 真实浏览器冒烟（UI E2E）。
+ *
+ * 为什么单独放 e2e/ 而不是 test/：`npm test` 是「无外部依赖、任何机器都能跑」
+ * 的底线，浏览器冒烟需要本机装了 Chrome 或 Edge。它放在这里由
+ * `npm run test:e2e` 显式触发，没有浏览器时整体跳过，而不是把红线变红。
+ *
+ * 它验证的是「静态检查看不出来」的那一层：
+ * - 页面真的能加载，且没有未捕获异常；
+ * - 画布把汇合、子工作流节点画出来了；
+ * - 预演对话框里能看到汇合策略；
+ * - 设置页的「隔离与权限」真的渲染出来。
+ *
+ * 数据用预置模板：E2E 不该依赖点击十几个输入框才能到达断言点。
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { startServer } from '../src/server.js';
+import { WorkflowStore } from '../src/workflows/store.js';
+import { normalizeTemplate } from '../src/workflows/schema.js';
+
+const HARNESSES = ['workbuddy', 'dsh'];
+
+function seedTemplates(dir) {
+  const store = new WorkflowStore(path.join(dir, 'workflows.json'));
+  const created = store.create(normalizeTemplate({
+    name: '子流程：取数',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'x', kind: 'agent', title: '取数', description: '把数据取回来' },
+        { id: 'y', kind: 'agent', title: '校验', description: '校验数据', dependencies: ['x'] },
+      ],
+    },
+  }), { harnessIds: HARNESSES });
+  assert.equal(created.ok, true, created.error);
+  const child = created.workflow;
+
+  store.create(normalizeTemplate({
+    name: '并行 + 汇合 + 子流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: '方案 A', description: '写 A' },
+        { id: 'b', kind: 'agent', title: '方案 B', description: '写 B' },
+        { id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'any', joinCount: 1 },
+        { id: 's', kind: 'subflow', title: '子流程', dependencies: [], templateId: child.id },
+    { id: 'd', kind: 'agent', title: '子流程收口', description: '整理子流程产出', dependencies: ['s'] },
+        { id: 'c', kind: 'agent', title: '收口', description: '汇总', dependencies: ['j'] },
+      ],
+    },
+  }), { harnessIds: HARNESSES });
+  return store;
+}
+
+function fakeCore(dir) {
+  const store = seedTemplates(dir);
+  const runs = new Map();
+  return {
+    core: {
+      workflows: store,
+      config: {
+        settings: { workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {} },
+        mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+        listHarnessesAsync: async () => [],
+        findHarness: (id) => ({ id, name: id, detected: true }),
+        secretsSummary: () => ({ detected: [], missing: [] }),
+        bridgeEndpoint: () => '',
+      },
+      projects: {
+        get: () => null, rootsFor: () => [dir], list: () => [],
+      },
+      store: {
+        file: path.join(dir, 'runs.json'),
+        get: (id) => runs.get(id) || null,
+        storage: { readRun: (id) => runs.get(id) || null },
+        list: () => [],
+      },
+      orchestrator: { start: async () => ({ id: 'run_e2e0001', state: 'RUNNING' }) },
+    },
+    store,
+  };
+}
+
+async function launchBrowser() {
+  let chromium = null;
+  try {
+    ({ chromium } = await import('playwright-core'));
+  } catch {
+    return { browser: null, reason: '没有安装 playwright-core（npm i -D playwright-core）' };
+  }
+  // 用本机已装的浏览器：不往仓库里下载一份 200MB 的 Chromium。
+  for (const channel of ['chrome', 'msedge']) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return { browser: await chromium.launch({ channel, headless: true }), reason: '' };
+    } catch {
+      // 换下一个渠道
+    }
+  }
+  return { browser: null, reason: '本机没有 Chrome / Edge，跳过浏览器冒烟' };
+}
+
+test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  // 令牌至少要 16 位：页面只认这个长度的 `#t=`，短了会被当成「启动信息缺失」。
+  const token = 'e2e-token-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    t.skip(reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+
+  // 工作流视图：预置模板应该出现在侧栏，点开之后画布上有汇合与子流程节点。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  const items = page.locator('#wf-templates button');
+  const count = await items.count();
+  let opened = false;
+  for (let index = 0; index < count; index += 1) {
+    const text = await items.nth(index).innerText();
+    if (text.includes('并行')) {
+      await items.nth(index).click();
+      opened = true;
+      break;
+    }
+  }
+  assert.equal(opened, true, '侧栏应能选中预置模板');
+  await page.waitForSelector('.wf-node.kind-join', { timeout: 10_000 });
+  assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '汇合节点应画出来');
+  assert.equal(await page.locator('.wf-node.kind-subflow').count(), 1, '子工作流节点应画出来');
+
+  // 预演：汇合策略必须出现在对话框里，否则用户以为下游还在等全部分支。
+  await page.click('#wf-preview');
+  await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });
+  const preview = await page.locator('#wf-preview-body').innerText();
+  assert.match(preview, /汇合/);
+  assert.match(preview, /任一成功/);
+  await page.click('#wf-preview-cancel');
+
+  // 设置页：C02 加的「隔离与权限」不能因为一次改动被整块吞掉。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  const settings = await page.locator('#settings-dialog').innerText();
+  assert.match(settings, /隔离与权限/);
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});

@@ -5,7 +5,7 @@
 import { t } from './i18n.js';
 import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
 import {
-  KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
+  JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
 } from './workflow-model.js';
 import { buildPreview } from './workflow-preview.js';
@@ -959,6 +959,51 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         : t('还没有连接上游任务：从上游任务拉一条线到这个节点。')));
     }
 
+    if (node.kind === 'join') {
+      dom.inspector.append(field(
+        t('汇合方式'),
+        selectOf(
+          Object.entries(JOIN_MODES).map(([value, meta]) => ({ value, label: t(meta.label) })),
+          node.joinMode || 'all',
+          (value) => updateNode({
+            joinMode: value,
+            joinCount: value === 'quorum' ? Math.max(2, node.joinCount || 2) : 0,
+          }, { rerender: true }),
+        ),
+        t('决定下游什么时候开始；被条件跳过的分支不算成功。'),
+      ));
+      if (node.joinMode === 'quorum') {
+        dom.inspector.append(field(
+          t('需要几条成功'),
+          numberInput(node.joinCount || 2, (value) => updateNode({
+            joinCount: value == null ? 2 : Math.max(1, Math.min(32, value)),
+          }), { min: 1, max: 32 }),
+          t('不能超过上游数量，否则永远等不齐。'),
+        ));
+      }
+      const ups = (node.dependencies || []).map((id) => nodeById(id)).filter(Boolean);
+      dom.inspector.append(h('p', 'wf-hint', ups.length
+        ? t('汇合的上游：{list}', { list: ups.map((item) => item.title || item.id).join('、') })
+        : t('还没有上游：从至少两个任务各拉一条线到这个节点。')));
+    }
+
+    if (node.kind === 'subflow') {
+      const options = [{ label: t('选择模板'), value: '' }];
+      for (const item of state.templates) {
+        if (state.current?.id && item.id === state.current.id) continue;
+        options.push({ label: item.name || item.id, value: item.id });
+      }
+      // 引用的模板被删了：仍然显示出来，别静默把选择改成空。
+      if (node.templateId && !options.some((item) => item.value === node.templateId)) {
+        options.push({ label: `${node.templateId}${t('（不存在）')}`, value: node.templateId });
+      }
+      dom.inspector.append(field(
+        t('引用的模板'),
+        selectOf(options, node.templateId || '', (value) => updateNode({ templateId: value }, { rerender: true })),
+        t('启动前会把它的任务展开到这里；参数按名字沿用，只支持一层。'),
+      ));
+    }
+
     if (node.kind === 'input' || node.kind === 'output') {
       dom.inspector.append(field(
         t('文件'),
@@ -1353,7 +1398,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       } catch (error) {
         stopPolling();
         // 服务端的错误文本始终是中文，不随界面语言变；用文本判断「运行被清理」
-        // 比拿本地的 t('找不到') 去比更可靠。
+        // 比拿本地的「找不到」文案去比更可靠。
         if (!String(error.message || '').includes('找不到')) notify(error.message, 'error');
       }
     };
@@ -1604,6 +1649,16 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         ? t('读取不受限')
         : t('读取受限'));
     }
+    if (summary.joins) {
+      const modes = tasks
+        .filter((task) => task.kind === 'join')
+        .map((task) => {
+          const meta = JOIN_MODES[task.join?.mode] || JOIN_MODES.all;
+          const need = task.join?.mode === 'quorum' ? ` ${task.join.count}/${task.dependencies.length}` : '';
+          return `${t(meta.label)}${need}`;
+        });
+      fact(t('汇合'), modes.join('、'));
+    }
     if (summary.missingHarness.length) {
       fact(t('执行者不可用'), summary.missingHarness.join('、'));
     }
@@ -1617,7 +1672,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       badge.className = 'wf-preview-kind';
       badge.textContent = task.conditional
         ? t('条件执行')
-        : task.reviewer ? t('复核') : task.executable ? t('可执行') : t('不执行');
+        : task.reviewer
+          ? t('复核')
+          : task.kind === 'join'
+            ? t('汇合')
+            : task.kind === 'subflow' ? t('子工作流') : task.executable ? t('可执行') : t('不执行');
       const title = document.createElement('strong');
       title.textContent = task.title || task.id;
       const meta = document.createElement('span');

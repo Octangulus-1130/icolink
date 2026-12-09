@@ -31,6 +31,12 @@ export function buildPreview({
       // 没配置执行者时不算「缺失」：它会回落到默认值或由编排层选人。
       harnessAvailable: harness ? Boolean(known) && known.detected !== false : true,
       dependencies: Array.isArray(node.dependencies) ? [...node.dependencies] : [],
+      // 子工作流在启动前展开，预演里只能标出「它引用了谁」。
+      templateId: kind === 'subflow' ? String(node.templateId || '') : '',
+      // 汇合策略：预演要能回答「下游到底在等几条分支」。
+      join: kind === 'join'
+        ? { mode: node.joinMode || 'all', count: Number(node.joinCount) || 0 }
+        : null,
       when: node.condition || node.when || null,
       files: Array.isArray(node.files) ? node.files.length : 0,
     };
@@ -49,6 +55,9 @@ export function buildPreview({
       executable: executable.length,
       conditional: tasks.filter((task) => task.conditional).length,
       reviewers: tasks.filter((task) => task.reviewer).length,
+      // 汇合节点不执行，但它改了「下游什么时候开始」；预演不写出来，
+      // 用户会以为下游仍然等所有分支。
+      joins: tasks.filter((task) => task.kind === 'join').length,
       missingHarness: missing,
       concurrency: Math.max(1, Math.min(limit, executable.length || 1)),
       sandbox: sandbox && sandbox.available

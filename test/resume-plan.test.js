@@ -207,3 +207,30 @@ test('C02/P-302 复核：指向别处的符号链接不算可用材料', async (
   assert.deepEqual(check.missing.map((item) => item.path), ['link.md'],
     'lstat 判链接：不能因为目标暂时存在就当成可复用材料');
 });
+
+test('P-302 汇合策略随续跑图保留：any 不会退化成「都等齐」', () => {
+  const plan = buildResumePlan(runWith([
+    { id: 'a', status: 'FAILED', error: '分支挂了' },
+    { id: 'b', status: 'PENDING' },
+    {
+      id: 'c', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 },
+    },
+  ]));
+  assert.equal(plan.ok, true);
+  const c = plan.tasks.find((item) => item.id === 'c');
+  assert.deepEqual(c.dependencies, ['a', 'b'], '两条分支都没完成，依赖都要留下');
+  assert.deepEqual(c.join, { mode: 'any', count: 1 }, '策略丢了，续跑就变成等所有分支');
+});
+
+test('P-302 已完成的汇合分支转成材料，策略仍保留', () => {
+  const plan = buildResumePlan(runWith([
+    { id: 'a', status: 'COMPLETED', artifacts: ['out/a.md'] },
+    { id: 'b', status: 'FAILED', error: '超时' },
+    {
+      id: 'c', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'quorum', count: 2 },
+    },
+  ]));
+  const c = plan.tasks.find((item) => item.id === 'c');
+  assert.deepEqual(c.dependencies, ['b']);
+  assert.deepEqual(c.join, { mode: 'quorum', count: 2 });
+});

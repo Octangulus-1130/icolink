@@ -39,8 +39,15 @@ export function prepareWorkflowRun(core, template, body = {}) {
   }
 
   const params = payload.params && typeof payload.params === 'object' ? payload.params : {};
-  const rendered = renderTemplate(template, params);
+  // 子工作流在渲染阶段展开：模板库是唯一事实来源，展开不了就是参数错误，
+  // 不能带着一个「什么都不做」的占位任务跑起来。
+  const rendered = renderTemplate(template, params, {
+    resolve: (id) => core.workflows?.get?.(id) || null,
+  });
   if (!rendered.ok) {
+    if (rendered.stage === 'expand') {
+      throw new HttpError(400, `子工作流无法展开：${rendered.problems.join('；')}`, 'workflow_subflow_invalid');
+    }
     throw new HttpError(400, `参数不合法：${rendered.problems.join('；')}`, 'workflow_param_invalid');
   }
   const harnessIds = overrideHarnesses ? payload.harnesses : rendered.harnessIds;
