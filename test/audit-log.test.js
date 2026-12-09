@@ -198,3 +198,39 @@ test('审计：月份名按 UTC 计算', () => {
   assert.equal(monthOf(new Date('2026-02-01T00:00:00Z')), '2026-02');
   assert.equal(monthOf(new Date('2026-12-31T23:59:59Z')), '2026-12');
 });
+
+/* ── 审计修复第二批（A-410）：运行期清理、链接防护、覆盖时间 ─ */
+
+test('A-410 写入：运行期按写入次数触发清理（长驻进程不必等重启）', (t) => {
+  const dir = tempDir(t);
+  const log = new AuditLog(dir, { now: clock('2026-02-10T00:00:00Z'), pruneEveryWrites: 1 });
+  let pruned = 0;
+  log.prune = () => { pruned += 1; return { removed: [], bytes: 0, oldestAt: '', newestAt: '' }; };
+  log.append({ type: 'run', event: 'run.state' });
+  assert.equal(pruned, 1, '写满阈值后应当清理一次');
+});
+
+test('A-410 写入：文件被做成硬链接时拒绝追加', (t) => {
+  const dir = tempDir(t);
+  const log = new AuditLog(dir, { now: clock('2026-02-10T00:00:00Z') });
+  const first = log.append({ type: 'run', event: 'run.state' });
+  assert.equal(first.ok, true);
+  const file = path.join(dir, 'audit-2026-02.jsonl');
+  const victim = path.join(dir, 'victim.txt');
+  fs.writeFileSync(victim, '别的文件');
+  fs.rmSync(file);
+  fs.linkSync(victim, file);
+  const second = log.append({ type: 'run', event: 'run.state' });
+  assert.equal(second.ok, false);
+  assert.match(second.error, /多链接|链接/);
+});
+
+test('A-410 状态：oldestAt/newestAt 取真实记录时间，不是月首零点', (t) => {
+  const dir = tempDir(t);
+  const log = new AuditLog(dir, { now: clock('2026-02-10T00:00:00Z') });
+  log.append({ type: 'run', event: 'run.state', at: '2026-02-03T08:00:00.000Z' });
+  log.append({ type: 'run', event: 'run.state', at: '2026-02-09T21:30:00.000Z' });
+  const status = log.status();
+  assert.equal(status.oldestAt, '2026-02-03T08:00:00.000Z');
+  assert.equal(status.newestAt, '2026-02-09T21:30:00.000Z');
+});

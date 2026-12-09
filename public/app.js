@@ -1163,6 +1163,13 @@ const EXTRACT_STATUS_TEXT = {
   deadline: '超出本批解析预算',
   write_failed: '正文副本未写成',
   cancelled: '解析已取消',
+  // OCR 的四种结局要分开显示：用户需要知道「没引擎」「跑空」「超时」
+  // 与「不需要抽取」是四件事，否则只会觉得文件坏了。
+  ocr_unavailable: '未装 OCR 引擎',
+  ocr_empty: 'OCR 未识别出文字',
+  ocr_timeout: 'OCR 超时',
+  ocr_failed: 'OCR 失败',
+  ocr_budget: '本次 OCR 张数已用完',
 };
 
 function extractLabel(status) {
@@ -1235,6 +1242,11 @@ function binaryReason(reason) {
     busy: '解析队列已满，稍后重新上传可以再试。',
     write_failed: '正文抽出来了，但副本没有写成。',
     cancelled: '解析被取消。',
+    ocr_unavailable: '本机没有 OCR 引擎，图片按原文件交给支持图片输入的 Harness。',
+    ocr_empty: 'OCR 跑完了，但没有识别出文字（模糊、纯图形或语言包不匹配）。',
+    ocr_timeout: 'OCR 超时，正文没有抽出来。',
+    ocr_failed: 'OCR 引擎出错，正文没有抽出来。',
+    ocr_budget: '本次上传的 OCR 张数已用完，这张按原文件传递。',
     extracted: '可读副本已不存在；原件是二进制，无法按文本预览。',
     binary: '这是二进制文件，无法按文本预览。',
   }[reason] || '这是二进制文件，无法按文本预览。';
@@ -1372,7 +1384,18 @@ async function uploadFiles(fileList) {
     const data = await apiUpload(form);
     state.attachments.push(...(data.files || []));
     if (data.skipped) {
-      toast(t('有 {n} 个文件超出数量上限，没有上传。', { n: data.skipped }), 'error');
+      const reasons = data.skippedReasons || {};
+      const why = [
+        reasons.tooMany ? t('超出数量上限 {n} 个', { n: reasons.tooMany }) : '',
+        reasons.tooLarge ? t('超过单文件大小上限 {n} 个', { n: reasons.tooLarge }) : '',
+        reasons.unsafeName ? t('文件名不合法 {n} 个', { n: reasons.unsafeName }) : '',
+      ].filter(Boolean).join('、');
+      toast(
+        why
+          ? t('有 {n} 个文件没有上传：{why}', { n: data.skipped, why })
+          : t('有 {n} 个文件没有上传。', { n: data.skipped }),
+        'error',
+      );
     }
   } catch (error) {
     toast(errText(error), 'error');
@@ -2501,6 +2524,7 @@ async function loadStats() {
 const AUDIT_EVENT_TEXT = {
   'run.created': '运行创建',
   'run.state': '状态变化',
+  'run.sandbox': '沙箱结论',
   'run.end': '运行结束',
   'agent.queue': '排队',
   'agent.spawn': '启动',
@@ -2600,7 +2624,21 @@ async function loadAudit({ reset = false } = {}) {
     const notes = [];
     if (data.scanned) notes.push(t('扫描 {n} 行', { n: data.scanned }));
     if (data.skipped) notes.push(t('跳过 {n} 行无法解析', { n: data.skipped }));
+    // 整份文件读不了与「坏行」是两件事：一个月份文件可能整个消失。
+    if (data.unreadable) notes.push(t('{n} 个审计文件整份读不了', { n: data.unreadable }));
     if (data.truncated) notes.push(t('已到扫描上限，收窄时间范围能看到更早的记录'));
+    if (data.staleCursor) notes.push(t('自上次翻页以来审计文件有变化，重新打开面板可从头读'));
+    // 审计健康：写盘失败时列表只会显示「没有记录」，必须单独说清。
+    try {
+      const health = await api('/api/audit/status');
+      if (health?.writable === false || health?.lastError) {
+        notes.unshift(health.writable === false
+          ? t('审计当前不可写：{msg}', { msg: health.lastError || '' })
+          : t('审计写入曾失败：{msg}', { msg: health.lastError }));
+      }
+    } catch {
+      /* 状态读不到不影响列表本身 */
+    }
     ui.auditNote.textContent = notes.join(' · ');
   } catch (error) {
     ui.auditBody.replaceChildren(elem('p', 'hint', errText(error)));

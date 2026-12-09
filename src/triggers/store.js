@@ -26,6 +26,9 @@ export class TriggerStore {
 
   #blocked = false;
 
+  /** 上次读到/写下的文件 mtime，用于发现「别的进程改了配置」。 */
+  #stamp = 0;
+
   constructor(file) {
     if (typeof file !== 'string' || !file) throw new Error('TriggerStore 需要文件路径');
     this.#file = file;
@@ -33,6 +36,39 @@ export class TriggerStore {
 
   get file() {
     return this.#file;
+  }
+
+  #rememberStamp() {
+    try {
+      this.#stamp = statSync(this.#file).mtimeMs;
+    } catch {
+      this.#stamp = 0;
+    }
+  }
+
+  /**
+   * 文件被别的进程改过就重载。
+   *
+   * CLI（`icolink triggers disable`）与服务端共用一个文件：服务端不重载的话，
+   * 它下一次 `recordRun` 会把内存里的旧表整份写回，静默把 CLI 的停用/删除覆盖掉。
+   *
+   * @returns {boolean} 是否真的重载了
+   */
+  reloadIfChanged() {
+    let mtime = 0;
+    try {
+      mtime = statSync(this.#file).mtimeMs;
+    } catch {
+      mtime = 0;
+    }
+    if (!this.#loaded) {
+      this.load();
+      return true;
+    }
+    if (mtime === this.#stamp) return false;
+    if (mtime === 0 && this.#stamp === 0) return false;
+    this.load();
+    return true;
   }
 
   load() {
@@ -59,6 +95,7 @@ export class TriggerStore {
       this.#backup();
     }
     this.#loaded = true;
+    this.#rememberStamp();
     return { triggers: this.list(), blocked: this.#blocked };
   }
 
@@ -79,6 +116,7 @@ export class TriggerStore {
       version: SCHEMA_VERSION,
       triggers: [...this.#items.values()],
     }, 0o600);
+    this.#rememberStamp();
   }
 
   /** 列表要带模板名：只给一个 wf_xxx，界面还得再查一次才能显示。 */
@@ -164,6 +202,7 @@ export class TriggerStore {
   recordRun(id, { runId, reason, at = new Date().toISOString() }) {
     const trigger = this.get(id);
     if (!trigger) return null;
+    const stamp = Date.parse(at);
     trigger.stats.lastRunAt = at;
     trigger.stats.lastRunId = runId;
     trigger.stats.lastReason = String(reason || '').slice(0, 120);
@@ -171,6 +210,12 @@ export class TriggerStore {
     trigger.stats.runs = [{ at, runId, reason: String(reason || '').slice(0, 120), ok: true }]
       .concat(trigger.stats.runs)
       .slice(0, TRIGGER_LIMITS.maxRunsKept);
+    // 小时计数单独一份：只留最近一小时的时刻，条数按上限保留。
+    // 展示环（runs）只有 10 条，用它计数会把 maxRunsPerHour 压成 10。
+    const hourAgo = Date.now() - 3600_000;
+    trigger.stats.runTimes = [...(trigger.stats.runTimes || []), Number.isFinite(stamp) ? stamp : Date.now()]
+      .filter((item) => item >= hourAgo)
+      .slice(-TRIGGER_LIMITS.maxRunsPerHourCeiling);
     this.#save();
     return trigger;
   }

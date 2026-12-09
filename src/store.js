@@ -375,6 +375,9 @@ export class Store {
     if (!observer || typeof observer[name] !== 'function') return;
     try {
       observer[name](...args);
+      // 成功一次就清掉旧错误：否则「审计坏了」会永远挂在 status 上，
+      // 运维学会忽略它之后，真坏了也没人看。
+      if (this.observerError) this.observerError = '';
     } catch (error) {
       this.observerError = String(error?.message || error);
     }

@@ -160,3 +160,75 @@ test('接线：观察者没实现 onToolCall 时，recordToolCall 安静跳过',
     store.recordToolCall(run.id, step.id, { name: 'Read', argKeys: [], ms: 1, ok: true, phase: 'end' });
   });
 });
+
+test('合流接缝：runner 把 onTool 透传给解析器（真实子进程）', { timeout: 60_000 }, async () => {
+  // 这一层此前没有任何覆盖：parser 单独测过、store 单独测过，但
+  // `createStreamParser(harness.streamFormat, { onTool })` 这一行接线没人验。
+  // 它断掉时表现是「审计里没有 tool.call」，而所有单测仍然是绿的。
+  const { executeHarness } = await import('../src/runner.js');
+  const script = [
+    'const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");',
+    'out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/etc/hosts" } }] } });',
+    'out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", is_error: false }] } });',
+    'out({ type: "assistant", message: { content: [{ type: "text", text: "done" }] } });',
+  ].join('\n');
+  const harness = {
+    id: 'fake-claude',
+    name: 'Fake Claude',
+    monogram: 'FC',
+    command: process.execPath,
+    args: ['-e', script],
+    promptMode: 'stdin',
+    streamFormat: 'claude-json',
+    timeoutMs: 20_000,
+  };
+  const seen = [];
+  const result = await executeHarness({
+    harness,
+    prompt: 'hi',
+    cwd: process.cwd(),
+    envPassthrough: [],
+    onTool: (info) => seen.push(info),
+  });
+  assert.equal(result.state, 'COMPLETED');
+  assert.equal(seen.length, 1, '一次配对成功的工具调用应该只回调一次');
+  assert.equal(seen[0].name, 'Read');
+  assert.deepEqual(seen[0].argKeys, ['file_path']);
+  assert.equal(seen[0].ok, true);
+  // 参数值绝不能出现在回调里。
+  assert.equal(JSON.stringify(seen[0]).includes('/etc/hosts'), false);
+});
+
+test('审计：工具名与参数键名只留标识符形态，凭据形态的键名不落盘', (t) => {
+  const dir = tempDir(t);
+  const log = new AuditLog(path.join(dir, 'audit'));
+  const store = new Store(path.join(dir, 'sessions.json'));
+  store.observer = createAuditSink({ audit: log });
+  const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['claude'] });
+  const step = store.addStep(run.id, { harnessId: 'claude', name: 's' });
+
+  // 假凭据用**运行时拼接**：直接写完整字面量会被 GitHub 的 push protection
+  // 当成真的 Stripe 密钥拦下（它只看文本形状，不看上下文）。拼接后的运行时值
+  // 仍然是凭据形状，能验证脱敏器确实认得出它。
+  const fakeKey = `sk_live_${'a'.repeat(24)}`;
+  store.recordToolCall(run.id, step.id, {
+    // 模型可以把任意内容塞进这两个字段：键名本身也能是一段凭据。
+    name: fakeKey,
+    argKeys: ['file_path', fakeKey, 'a'.repeat(40), '__proto__'],
+    ms: 5,
+    ok: true,
+    phase: 'end',
+  });
+
+  const file = path.join(dir, 'audit');
+  const record = fs.readdirSync(file)
+    .filter((name) => name.endsWith('.jsonl'))
+    .flatMap((name) => fs.readFileSync(path.join(file, name), 'utf8').split('\n').filter(Boolean))
+    .map((line) => JSON.parse(line))
+    .find((item) => item.event === 'tool.call');
+  assert.ok(record);
+  // 工具名要么被形状过滤成 unknown，要么被脱敏器换成占位符——总之不能原样落盘。
+  assert.match(record.detail.name, /unknown|已隐藏/, `实际：${record.detail.name}`);
+  assert.equal(record.detail.argKeys, 'file_path,__proto__', '标识符形态保留，凭据与超长键名丢弃');
+  assert.equal(JSON.stringify(record).includes('sk_live'), false);
+});

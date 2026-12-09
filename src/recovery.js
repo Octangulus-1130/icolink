@@ -262,6 +262,14 @@ export class CheckpointStore {
 
   #writes = 0;
 
+  /** 待恢复的运行：这些检查点不能被数量裁剪删掉。 */
+  #protected = new Set();
+
+  /** 写失败的原因。空串 = 正常；非空说明「崩溃恢复能力已降级」。 */
+  degraded = '';
+
+  #warned = false;
+
   constructor(dir) {
     if (typeof dir !== 'string' || !dir) throw new Error('CheckpointStore 需要目录');
     this.#dir = dir;
@@ -282,10 +290,17 @@ export class CheckpointStore {
       fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
       atomicWriteJson(this.pathFor(checkpoint.runId), checkpoint, 0o600);
       this.#writes += 1;
+      if (this.degraded) this.degraded = '';
       if (this.#writes % 20 === 0) this.prune();
-    } catch {
+    } catch (error) {
       // 写不了检查点不该让运行失败：它是崩溃后的补救，不是执行的前置条件。
-      // 但下一次还会试，不会因为一次 EPERM 就永久放弃。
+      // 但也不能静默：磁盘满/目录只读时恢复能力已经不存在了，必须留下信号
+      // （status 通过 `degraded` 暴露；只警告一次，避免每次写入刷屏）。
+      this.degraded = String(error?.message || error);
+      if (!this.#warned) {
+        this.#warned = true;
+        console.warn('[icolink] 检查点写不进去，崩溃恢复能力降级：', this.degraded);
+      }
     }
     return checkpoint;
   }
@@ -323,8 +338,35 @@ export class CheckpointStore {
   }
 
   remove(runId) {
+    this.#protected.delete(String(runId || ''));
     try {
       fs.rmSync(this.pathFor(runId), { force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 保护一份检查点不被数量裁剪删掉（待恢复的运行最需要的就是它）。 */
+  protect(runId) {
+    const key = String(runId || '');
+    if (key) this.#protected.add(key);
+  }
+
+  unprotect(runId) {
+    this.#protected.delete(String(runId || ''));
+  }
+
+  /**
+   * 恢复失败后回写 `recovery.attempt`。
+   *
+   * 只改 recovery 字段，其余保持原样：节点状态是最新的，不能被这次写回覆盖。
+   */
+  patchRecovery(runId, recovery) {
+    const checkpoint = this.read(runId);
+    if (!checkpoint) return false;
+    try {
+      atomicWriteJson(this.pathFor(runId), { ...checkpoint, recovery }, 0o600);
       return true;
     } catch {
       return false;
@@ -340,16 +382,19 @@ export class CheckpointStore {
       return 0;
     }
     if (names.length <= max) return 0;
-    const stats = names.map((name) => {
-      const full = path.join(this.#dir, name);
-      let at = 0;
-      try {
-        at = fs.statSync(full).mtimeMs;
-      } catch {
-        at = 0;
-      }
-      return { full, at };
-    }).sort((a, b) => b.at - a.at);
+    const stats = names
+      // 待恢复的运行受保护：按 mtime 裁剪会把「等用户确认」的那份最先删掉。
+      .filter((name) => !this.#protected.has(name.replace(/\.json$/, '')))
+      .map((name) => {
+        const full = path.join(this.#dir, name);
+        let at = 0;
+        try {
+          at = fs.statSync(full).mtimeMs;
+        } catch {
+          at = 0;
+        }
+        return { full, at };
+      }).sort((a, b) => b.at - a.at);
     let removed = 0;
     for (const item of stats.slice(max)) {
       try {
@@ -384,12 +429,6 @@ export class RecoveryManager {
     this.maxAutoAttempts = maxAutoAttempts;
   }
 
-  /**
-   * 扫描可恢复的运行。只读：不创建运行、不改运行状态。
-   *
-   * 过滤掉三种：已经终态的（陈旧检查点）、隔壁进程还在跑的、检查点里
-   * 没有任务的（还没拆解，恢复不了）。
-   */
   /** 这条运行是不是正由当前进程执行。 */
   #isRunning(run) {
     try {
@@ -410,6 +449,13 @@ export class RecoveryManager {
     }
   }
 
+  /**
+   * 扫描可恢复的运行。**纯读**：不创建运行、不改运行状态、不删文件。
+   *
+   * 清理交给 `CheckpointStore.prune`（数量）与 `drop`（用户显式放弃）：
+   * 以前这里顺手删陈旧检查点，导致 GET /api/recovery 有写副作用——A 进程刷新
+   * 一次就可能删掉 B 进程正要处理的那份。
+   */
   scan() {
     const entries = [];
     for (const checkpoint of this.checkpoints.list()) {
@@ -425,23 +471,19 @@ export class RecoveryManager {
       if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) continue;
       const plan = planRecovery(checkpoint, { maxAutoAttempts: this.maxAutoAttempts });
       // 用户点过停止（或被取消）的运行不该被建议「继续」。
-      if (run.cancelled) {
-        if (isTerminal(run.state)) this.checkpoints.remove(checkpoint.runId);
-        continue;
-      }
+      if (run.cancelled) continue;
       // 启动时 `adoptOrphanRuns` 已经把非终态记录统一收敛成 FAILED。所以
       // 「终态」不能直接当成「不需要恢复」——要看它是正常结束，还是被当成
       // 孤儿收掉的。后者恰恰是最需要恢复的那一类。
       if (isTerminal(run.state)) {
-        if (!orphanedByStartup(run) || plan.action === 'nothing') {
-          this.checkpoints.remove(checkpoint.runId);
-          continue;
-        }
+        if (!orphanedByStartup(run) || plan.action === 'nothing') continue;
       } else if (plan.action === 'nothing') {
         // 还在跑、但检查点里没有任务：多半是正在拆解。不能删它的检查点
         // （那等于把正在发生的运行踢出恢复列表），也不该列成「可恢复」。
         continue;
       }
+      // 列出来的都受保护：等用户确认的那份不该被后续运行的数量裁剪挤掉。
+      this.checkpoints.protect(run.id);
       entries.push({
         runId: run.id,
         prompt: checkpoint.prompt,
@@ -632,11 +674,20 @@ export class RecoveryManager {
       });
     } catch (error) {
       // 续跑起不来（例如成果核对判定无法继续）：保留检查点，把原因说清楚。
+      // `attempt` 必须跟着落进记录与检查点：否则确定性失败（执行者全卸载之类）
+      // 每次启动都会被 autoRecoverAll 重试一遍，maxAutoAttempts 形同虚设。
       this.#settle(run, {
         state: 'manual',
         reason: String(error?.message || error),
         plan,
         blocked: [...plan.interrupted, ...plan.failed],
+        attempt,
+      });
+      this.checkpoints.patchRecovery(run.id, {
+        state: 'failed',
+        reason: String(error?.message || error).slice(0, 300),
+        attempt,
+        at: new Date().toISOString(),
       });
       throw error;
     }

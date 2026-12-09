@@ -180,3 +180,38 @@ test('导出：at 缺失的记录不被伪造时间', (t) => {
   assert.equal(line.at, '');
   assert.equal(line.invalidAt, true);
 });
+
+test('A-410 导出：?mcp=1 时外部流的记录并入，且与文件流共享筛选条件', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [
+    record('2026-02-10T00:00:00.000Z', { n: 1 }),
+    record('2026-02-20T00:00:00.000Z', { n: 2 }),
+  ]);
+  const extraRecords = [
+    // 在范围内：应该出现
+    {
+      v: 1, at: '2026-02-15T00:00:00.000Z', type: 'tool', event: 'tool.call', outcome: 'ok',
+      scope: { runId: 'run_abcd1234' }, detail: { tool: 'search', action: 'call' },
+    },
+    // 范围外：同一个 from/to 也必须把它过滤掉
+    {
+      v: 1, at: '2025-12-01T00:00:00.000Z', type: 'tool', event: 'tool.call', outcome: 'ok',
+      scope: { runId: 'run_abcd1234' }, detail: { tool: 'old', action: 'call' },
+    },
+  ];
+  const out = buildAuditExport(dir, {
+    format: 'jsonl',
+    from: '2026-02-01T00:00:00.000Z',
+    to: '2026-02-28T23:59:59.999Z',
+    extraRecords,
+  });
+  const rows = out.text.trim().split('\n').map((line) => JSON.parse(line));
+  const tools = rows.filter((item) => item.event === 'tool.call');
+  assert.equal(tools.length, 1, '范围外的 MCP 记录不该出现');
+  assert.equal(tools[0].detail.tool, 'search');
+  // 顺序：从旧到新，两条流按 at 合并。
+  const times = rows
+    .filter((item) => item.at && !String(item.type || '').startsWith('export.'))
+    .map((item) => item.at);
+  assert.deepEqual(times, [...times].sort());
+});

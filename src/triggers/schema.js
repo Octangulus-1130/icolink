@@ -127,6 +127,14 @@ function normalizeStats(raw) {
         error: text(item.error, 200),
       }))
     : [];
+  // 小时窗口的触发时刻。**不能复用 runs 环**：那个环只留 10 条用于展示，
+  // 拿它数「一小时内几次」会把上限 240 静默压成 10。这里按 240 条上限保留。
+  const runTimes = Array.isArray(source.runTimes)
+    ? source.runTimes
+      .map((item) => Number(item))
+      .filter((item) => Number.isFinite(item) && item > 0)
+      .slice(-TRIGGER_LIMITS.maxRunsPerHourCeiling)
+    : [];
   return {
     lastRunAt: text(source.lastRunAt, 40),
     lastRunId: text(source.lastRunId, 40),
@@ -135,6 +143,7 @@ function normalizeStats(raw) {
     lastError: text(source.lastError, 200),
     runs,
     failures,
+    runTimes,
   };
 }
 

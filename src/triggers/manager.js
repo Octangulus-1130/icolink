@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { HttpError } from '../security.js';
+import { HttpError, isInsideRoot } from '../security.js';
 import { isTerminal } from '../status.js';
 import { TRIGGER_TYPE_LABEL } from './schema.js';
 import { createPathWatcher } from './watch.js';
@@ -34,6 +35,9 @@ export class TriggerManager {
   /** 正在启动中的触发器：并发请求只允许一个真的去起运行。 */
   #firing = new Set();
 
+  /** 定期检查配置文件是否被别的进程改过（CLI 停用/删除要能生效）。 */
+  #storeWatcher = null;
+
   constructor({ core, store }) {
     this.#core = core;
     this.#store = store;
@@ -47,10 +51,22 @@ export class TriggerManager {
     if (this.#running) return;
     this.#running = true;
     this.refresh();
+    // 服务端与 CLI 共用 triggers.json：CLI 停用/删除后，服务端必须重载并重建
+    // 定时器，否则会按旧配置继续触发，下一次写回还会把 CLI 的改动覆盖掉。
+    this.#storeWatcher = setInterval(() => {
+      try {
+        if (this.#store.reloadIfChanged?.()) this.refresh();
+      } catch {
+        /* 重载失败下个周期再试 */
+      }
+    }, 30_000);
+    this.#storeWatcher.unref?.();
   }
 
   stop() {
     this.#running = false;
+    if (this.#storeWatcher) clearInterval(this.#storeWatcher);
+    this.#storeWatcher = null;
     for (const timer of this.#timers.values()) clearInterval(timer);
     this.#timers.clear();
     for (const watcher of this.#watchers.values()) {
@@ -68,6 +84,8 @@ export class TriggerManager {
 
   /** 触发器增删改之后重建定时器与监听（调用方在写操作后调用）。 */
   refresh() {
+    // 先对齐磁盘：本进程的写操作会让 #save 更新 stamp，不会触发重载。
+    this.#store.reloadIfChanged?.();
     for (const timer of this.#timers.values()) clearInterval(timer);
     this.#timers.clear();
     for (const watcher of this.#watchers.values()) {
@@ -85,16 +103,59 @@ export class TriggerManager {
     }
   }
 
+  /**
+   * 触发器的授权根。运行时 cwd 会走 authorizeCwd，但**被监听的路径**以前没有
+   * 任何校验：`--paths ../../.ssh` 能把递归监听挂到工作区之外，文件一变就
+   * 启动一次运行。这里用同一份根集合把监听范围收回来。
+   */
+  #rootsFor(trigger) {
+    const roots = this.#core.config?.settings?.workspaceRoots || [];
+    const project = trigger.projectId ? this.#core.projects?.get?.(trigger.projectId) : null;
+    if (project && typeof this.#core.projects?.rootsFor === 'function') {
+      return this.#core.projects.rootsFor(project, roots);
+    }
+    return roots;
+  }
+
+  /** 把监听目标解析成 realpath 并确认落在授权根内；越界返回原因，不挂监听。 */
+  #authorizeWatchPath(target, roots) {
+    let real = '';
+    try {
+      real = fs.realpathSync.native(target);
+    } catch {
+      return { ok: false, reason: `无法监听 ${target}：路径不存在或不可访问` };
+    }
+    if (!roots.length) return { ok: true, path: real };
+    const inside = roots.some((root) => {
+      try {
+        const realRoot = fs.realpathSync.native(root);
+        return real === realRoot || isInsideRoot(realRoot, real);
+      } catch {
+        return false;
+      }
+    });
+    if (!inside) {
+      return { ok: false, reason: `无法监听 ${target}：不在授权的工作区范围内` };
+    }
+    return { ok: true, path: real };
+  }
+
   #arm(trigger) {
     if (trigger.type === 'schedule') {
       const every = Math.max(1, trigger.schedule.everySec) * 1000;
       const timer = setInterval(() => {
-        const bucket = Math.floor(Date.now() / every);
+        // 计划时刻取整到桶：限频锚点、去重键、记录都对齐到同一个时刻。
+        // 用「启动完成时刻」当锚点时，every == minIntervalSec 会让每次检查都
+        // 差几毫秒，于是隔一拍就被限频拦掉，实际频率减半。
+        const tickAt = Date.now();
+        const bucket = Math.floor(tickAt / every);
+        const scheduledAt = new Date(bucket * every).toISOString();
         this.fire(trigger.id, {
           reason: `定时触发（每 ${trigger.schedule.everySec} 秒）`,
           // 同一时间桶只算一次：定时器抖动不会造成两次运行。
           eventKey: `schedule:${trigger.id}:${bucket}`,
           dedupeSec: Math.max(1, trigger.schedule.everySec),
+          at: scheduledAt,
         }).catch(() => { /* fire 自己会记失败 */ });
       }, every);
       // 定时器不该拖住进程退出：这是后台能力，不是主循环。
@@ -109,8 +170,15 @@ export class TriggerManager {
         || this.#core.projects?.get?.(trigger.projectId)?.cwd
         || this.#core.config.settings.workspaceRoots?.[0]
         || process.cwd();
+      const roots = this.#rootsFor(trigger);
       for (const target of trigger.files.paths) {
         const resolved = path.resolve(base, target);
+        // 路径先过授权：越界的不挂监听，但要在触发器上留下原因。
+        const verdict = this.#authorizeWatchPath(resolved, roots);
+        if (!verdict.ok) {
+          this.#store.recordSkip(trigger.id, { reason: verdict.reason });
+          continue;
+        }
         try {
           // 监听刚挂上时，系统会把手头已有的文件当成一轮 rename 事件报一遍；
           // 不挡掉的话，开一次应用就会替用户跑一轮没人要求的任务。
@@ -154,6 +222,9 @@ export class TriggerManager {
    *   跳过不是异常：限频、去重、模板失效都属于「这次不跑」，要留下原因。
    */
   async fire(id, options = {}) {
+    // 别的进程刚改过配置（CLI 停用/删除）就先重载，避免按旧配置触发、
+    // 再把旧状态整份写回覆盖别人。
+    this.#store.reloadIfChanged?.();
     // 同一触发器同时只允许一次「启动中」：去重与限频都是先读后写，
     // 两个并发请求会各自读到「还没触发过」，然后各起一轮。
     if (this.#firing.has(id)) {
@@ -167,7 +238,7 @@ export class TriggerManager {
     }
   }
 
-  async #fireUnlocked(id, { reason = '手动触发', eventKey = '', dedupeSec = 60 } = {}) {
+  async #fireUnlocked(id, { reason = '手动触发', eventKey = '', dedupeSec = 60, at = '' } = {}) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
     // 停用就是停用：外部事件入口不能绕过开关。要临时跑一次，先启用它。
@@ -194,7 +265,8 @@ export class TriggerManager {
       }
     }
 
-    // 2) 频率限制：最小间隔 + 每小时次数。两者都读 stats.runs。
+    // 2) 频率限制：最小间隔 + 每小时次数。小时计数读 runTimes 而不是展示环
+    //    （runs 只有 10 条，用它计数会把上限 240 静默压成 10）。
     const nowMs = Date.now();
     const lastAt = Date.parse(trigger.stats.lastRunAt || '');
     if (Number.isFinite(lastAt) && trigger.limits.minIntervalSec > 0
@@ -205,8 +277,8 @@ export class TriggerManager {
       releaseKey?.();
       return { skipped: true, reason: why };
     }
-    const recent = trigger.stats.runs
-      .filter((item) => nowMs - Date.parse(item.at) < 3600_000).length;
+    const recent = (trigger.stats.runTimes || [])
+      .filter((stamp) => nowMs - Number(stamp) < 3600_000).length;
     if (recent >= trigger.limits.maxRunsPerHour) {
       const why = `一小时内已触发 ${recent} 次，达到上限 ${trigger.limits.maxRunsPerHour}`;
       this.#store.recordSkip(trigger.id, { reason: why });
@@ -238,10 +310,23 @@ export class TriggerManager {
       this.#store.recordSkip(trigger.id, { reason: why });
       releaseKey?.();
       // 权限/参数问题不是崩溃：把原因交回调用方，不抛异常（定时器里没人接）。
-      return { skipped: true, reason: why, code: error?.code || 'trigger_blocked' };
+      // 带上原始状态码与错误码：HTTP 层才能区分「限频稍后重试」与「权限拒绝，
+      // 重试无用」，而不是一律回 200。
+      return {
+        skipped: true,
+        reason: why,
+        code: error?.code || 'trigger_blocked',
+        status: Number(error?.status) || 0,
+      };
     }
 
-    this.#store.recordRun(trigger.id, { runId: launched.run.id, reason });
+    this.#store.recordRun(trigger.id, {
+      runId: launched.run.id,
+      reason,
+      // 定时触发用计划时刻：用启动完成时刻当锚点，会让「每 60 秒 + 最小间隔 60 秒」
+      // 每次都差几毫秒，于是隔一拍被限频，实际频率减半。
+      ...(at ? { at } : {}),
+    });
     this.#watchOutcome(trigger.id, launched.run.id);
     return { run: launched.run, reason };
   }

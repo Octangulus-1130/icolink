@@ -124,12 +124,56 @@ function defaultExists(file) {
  * 而 `spawn('bwrap')` 会**再按 PATH 解析一次**——探测与启动之间有一次
  * 重新解析，攻击者只要在 PATH 靠前的位置放一个同名脚本就能让「enforced」
  * 变成一句谎话。这里返回绝对实路径，启动时直接用它。
- *
- * `writableByOthers` 是「同组或其他用户可写」：这类二进制即使名字对，
- * 也不能作为隔离边界——同组用户能换掉它。
  */
-function resolveBinary(found) {
-  if (!found) return { path: '', writableByOthers: false, realpathFailed: false };
+
+/**
+ * 判定一个沙箱二进制能不能当作隔离边界。
+ *
+ * 威胁模型里攻击者与 icolink 是**同一个 uid**：只要文件属于当前用户，或者
+ * 它所在的某一级目录属于当前用户，就能被替换。所以不能只看文件本身，
+ * 要沿着实路径逐级检查到 `/`：
+ *
+ * - 每一级都必须属于 root（`uid === 0`）；
+ * - 每一级都不能有组/其他写位（`mode & 0o022`）。
+ *
+ * 这条判断会有真实的可用性代价，必须如实告知：发行版包（root 所有）与
+ * setuid bwrap 能过；`~/.local/bin`、单用户 nix / conda、源码 `make install`
+ * 到 home 的会被判不可信——`required` 下直接拒绝启动，`prefer` 下说明原因
+ * 按未隔离跑。这正是「enforced 不能是谎话」的代价。
+ *
+ * Windows 没有 uid 语义（本平台也没有可选机制）：统一按不可信处理，
+ * 宁可说「不支持」，也不要给一个查不出属主的「已隔离」。
+ */
+export function defaultTrust(file, platform = process.platform) {
+  if (!file) return { trusted: false, reason: '没有路径' };
+  if (platform === 'win32') {
+    return { trusted: false, reason: 'Windows 无法校验二进制属主，不能认定可信' };
+  }
+  let current = file;
+  for (let depth = 0; depth < 64; depth += 1) {
+    let info;
+    try {
+      info = fs.statSync(current);
+    } catch {
+      return { trusted: false, reason: `无法读取 ${current} 的属性` };
+    }
+    if (typeof info.uid === 'number' && info.uid !== 0) {
+      return { trusted: false, reason: `${current} 的属主不是 root` };
+    }
+    if ((info.mode & 0o022) !== 0) {
+      return { trusted: false, reason: `${current} 对同组或其他用户可写` };
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return { trusted: true, reason: '' };
+}
+
+function resolveBinary(found, { platform = process.platform, trust = defaultTrust } = {}) {
+  if (!found) {
+    return { path: '', writableByOthers: false, realpathFailed: false, trusted: false, trustReason: '未找到' };
+  }
   let resolved = found;
   let realpathFailed = false;
   try {
@@ -145,7 +189,22 @@ function resolveBinary(found) {
   } catch {
     writableByOthers = true;
   }
-  return { path: resolved, writableByOthers, realpathFailed };
+  let verdict = { trusted: false, reason: '' };
+  if (realpathFailed) verdict = { trusted: false, reason: '无法解析实路径' };
+  else {
+    try {
+      verdict = trust(resolved, platform) || { trusted: false, reason: '信任判定没有给出结论' };
+    } catch (error) {
+      verdict = { trusted: false, reason: `信任判定失败：${error?.message || error}` };
+    }
+  }
+  return {
+    path: resolved,
+    writableByOthers,
+    realpathFailed,
+    trusted: verdict.trusted === true,
+    trustReason: verdict.reason || '',
+  };
 }
 
 /**
@@ -163,12 +222,18 @@ export function probeSandbox({
   platform = process.platform,
   pathValue = process.env.PATH || '',
   exists = defaultExists,
+  trust = defaultTrust,
+  // 测试注入：在别的平台上模拟「探测到了某个路径」时，真实 fs 上并不存在
+  // 那个文件，realpath 必然失败。允许整段替换路径解析，只为测试用。
+  resolve = null,
 } = {}) {
   const mechanisms = SANDBOX_MECHANISMS
     .filter((item) => item.platforms.includes(platform))
     .map((item) => {
       const found = findBinary(item.binary, { platform, pathValue, exists });
-      const resolved = resolveBinary(found);
+      const resolved = typeof resolve === 'function'
+        ? resolve(found)
+        : resolveBinary(found, { platform, trust });
       return {
         id: item.id,
         label: item.label,
@@ -178,23 +243,36 @@ export function probeSandbox({
         // 探测到了路径但拿不到实路径：不可信，按「不可用」对待。
         writableByOthers: resolved.writableByOthers,
         realpathFailed: resolved.realpathFailed,
+        // trusted=false 的成因写清楚：界面与 409 的文案都靠它。
+        trusted: resolved.trusted,
+        trustReason: resolved.trustReason,
         levels: [...item.levels],
         note: item.note,
       };
     });
 
-  // 只有「装了 + 会正确调用」才算可用。装了 firejail 但没有可靠参数构造，
-  // 把它当成 best 就是在拿安全冒险。
-  const best = mechanisms.find((item) => item.available && item.buildable) || null;
+  // 只有「装了 + 会正确调用 + 二进制可信」才算可用。装了 firejail 但没有可靠
+  // 参数构造，或者 bwrap 是从 ~/.local/bin 里找到的（同 uid 可替换），把它当成
+  // best 都是在拿安全冒险——UI 说「可用」而 required 却 409，正是那条分歧。
+  const best = mechanisms.find((item) => item.available && item.buildable && item.trusted) || null;
   const levels = best ? [...best.levels] : [];
   const unusable = mechanisms.filter((item) => item.available && !item.buildable);
+  const untrusted = mechanisms.filter((item) => item.available && item.buildable && !item.trusted);
   let note = '';
   if (platform === 'win32') note = WINDOWS_NOTE;
-  else if (!best) {
+  else if (!best && untrusted.length) {
+    // 装了但不可信：这不是「没装」，用户按提示装第二遍也没用。必须说清
+    // 是属主/权限的问题，以及正确的装法（root 所有 + 不可被同组改写）。
+    note = `检测到 ${untrusted.map((item) => item.label).join(' / ')}，但不能作为隔离边界：`
+      + `${untrusted.map((item) => item.trustReason).filter(Boolean).join('；') || '二进制不可信'}。`
+      + '请安装发行版提供的版本（属主为 root、不可被同组或其他用户改写）。';
+  } else if (!best) {
     const known = mechanisms.map((item) => item.label).join(' / ') || '本平台无已知机制';
     note = `没有可直接使用的沙箱工具（候选：${known}）；安装 bwrap（Linux）或确认 sandbox-exec（macOS）存在后重试。`;
   } else if (unusable.length) {
     note = `同时检测到 ${unusable.map((item) => item.label).join(' / ')}，但本批不自动构造它们的参数，未采用。`;
+  } else if (untrusted.length) {
+    note = `另有 ${untrusted.map((item) => item.label).join(' / ')} 不可信（${untrusted[0].trustReason}），未采用。`;
   }
 
   return {

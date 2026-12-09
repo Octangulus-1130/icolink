@@ -109,8 +109,12 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
   // 机制找到了，但二进制本身不可信（拿不到实路径 / 同组或其他用户可写）：
   // 这种「enforced」是假的，任何人都能换掉那个文件。失败关闭优先。
   const bestInfo = (capability.mechanisms || []).find((item) => item.id === capability.best) || null;
-  const distrust = bestInfo && (bestInfo.realpathFailed || bestInfo.writableByOthers)
-    ? `沙箱程序不可信（${bestInfo.path || '未知路径'}${bestInfo.writableByOthers ? '，同组或其他用户可写' : '，无法解析实路径'}）`
+  const distrust = bestInfo
+    && (bestInfo.trusted === false || bestInfo.realpathFailed || bestInfo.writableByOthers)
+    ? `沙箱程序不可信（${bestInfo.path || '未知路径'}：${
+      bestInfo.trustReason
+      || (bestInfo.writableByOthers ? '同组或其他用户可写' : '无法解析实路径')
+    }）`
     : '';
   if (distrust) {
     if (policy.mode === 'required') {

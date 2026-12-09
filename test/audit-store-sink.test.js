@@ -202,3 +202,52 @@ test('审计接线：步骤终态的耗时、退出码与失败分类随事件�
   assert.equal(raised.detail.retryable, true);
 });
 
+
+test('审计：run.end 带材料与引用计数，且重复收尾只写一条', (t) => {
+  const { dir, store } = boot(t);
+  const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['claude'] });
+  store.updateRun(run.id, {
+    materials: [
+      { id: 'M1', name: 'a.pdf', status: 'extracted', textChars: 10 },
+      { id: 'M2', name: 'b.png', status: 'image', reason: '未装 OCR' },
+    ],
+    citations: [
+      { id: 'M1', from: 1, to: 2, valid: true },
+      { id: 'M9', from: 0, to: 0, valid: false, reason: '没有这个材料编号' },
+    ],
+  });
+  store.finishRun(run.id, STATES.COMPLETED, '', 'ok');
+  // 重复收尾是允许的行为，但审计不能因此写出第二条 run.end。
+  store.finishRun(run.id, STATES.COMPLETED, '', 'ok');
+
+  const ends = readRecords(dir).filter((item) => item.event === 'run.end');
+  assert.equal(ends.length, 1, '重复收尾不该写两条');
+  assert.equal(ends[0].detail.materialCount, 2);
+  assert.equal(ends[0].detail.materialIds, 'M1,M2');
+  assert.equal(ends[0].detail.materialsWithoutText, 1);
+  assert.equal(ends[0].detail.citationCount, 2);
+  assert.equal(ends[0].detail.citationsInvalid, 1);
+});
+
+test('审计：恢复事件不把 runId 写成 stepId，且带上跳过/复用的计数', (t) => {
+  const { dir, store } = boot(t);
+  const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['claude'] });
+  store.setRecovery(run.id, {
+    state: 'manual',
+    reason: '用户手动恢复',
+    counts: { reuse: 3, pending: 2, interrupted: 1, failed: 0, blocked: 1 },
+    blocked: ['t4'],
+    attempt: 2,
+    fromRunId: 'run_parent01',
+  });
+
+  const record = readRecords(dir).find((item) => item.event === 'recovery.resume');
+  assert.ok(record, '恢复事件应该落盘');
+  assert.equal(record.scope.stepId, undefined, '恢复是运行级决定，不该有 stepId');
+  assert.equal(record.detail.reuse, 3);
+  assert.equal(record.detail.pending, 2);
+  assert.equal(record.detail.blocked, 1);
+  assert.equal(record.detail.attempt, 2);
+  // 没有子运行时恢复只是「计划」，不能跟着 run.state 记成 failed。
+  assert.notEqual(record.outcome, 'failed');
+});

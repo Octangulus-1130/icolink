@@ -143,3 +143,39 @@ test('A-408 材料份数有上限', () => {
   assert.ok(MATERIAL_LIMITS.maxFiles > 0);
   assert.ok(MATERIAL_LIMITS.maxSectionChars > MATERIAL_LIMITS.maxTextChars);
 });
+
+test('A-408 段级预算：被切掉正文的材料要逐条标「有截断」，且不切在标签中间', () => {
+  // 12 份 × 5000 字，整段上限 12000：绝大多数正文都进不去。
+  const items = Array.from({ length: 12 }, (_, index) => ({
+    id: `M${index + 1}`,
+    name: `m${index + 1}.txt`,
+    status: MATERIAL_STATUS.TEXT,
+    textChars: 5000,
+    truncated: false,
+    text: `正文${index + 1}`.padEnd(5000, 'x'),
+  }));
+  const prompt = buildMaterialsPrompt(items, { inlineText: true });
+  assert.ok(prompt.length < 13_000, `提示词 ${prompt.length} 字，超出预算太多`);
+  // 每段 <material> 必须完整闭合：不能出现「切在开标签中间」的半截结构。
+  const opens = (prompt.match(/<material id="M\d+">/g) || []).length;
+  const closes = (prompt.match(/<\/material>/g) || []).length;
+  assert.equal(opens, closes, '定界符必须成对');
+  // 只要有正文被切，就必须在清单或段落里说明；不能一声不响地少给。
+  assert.match(prompt, /已截断/);
+  // 没进正文的材料要列出编号，让 Agent 知道去读文件。
+  assert.match(prompt, /没有注入/);
+});
+
+test('A-408 段级预算：单份材料没被切时不该误标「有截断」', () => {
+  const items = [{
+    id: 'M1',
+    name: 'a.txt',
+    status: MATERIAL_STATUS.TEXT,
+    textChars: 100,
+    truncated: false,
+    text: 'y'.repeat(100),
+  }];
+  const prompt = buildMaterialsPrompt(items, { inlineText: true });
+  assert.equal(prompt.includes('有截断'), false);
+  assert.match(prompt, /<material id="M1">/);
+});

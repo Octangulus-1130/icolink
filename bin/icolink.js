@@ -65,10 +65,11 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink recover apply <runId> [--force]   恢复一次被打断的运行（--force 表示已确认）
   icolink recover drop <runId>              放弃恢复，保留失败记录
   icolink audit list                        最近的生命周期与决策记录
-       [--type run|agent|tool|budget|perm|error|recovery]
-       [--run <runId>] [--harness claude] [--outcome failed] [--q 关键词]
-       [--from ISO] [--to ISO] [--limit 50] [--json]
+       [--type run|agent|tool|budget|perm|error|recovery] [--event run.end]
+       [--run|--runId <runId>] [--harness|--harnessId claude] [--project <projectId>]
+       [--outcome failed] [--q 关键词] [--from ISO] [--to ISO] [--limit 50] [--json]
   icolink audit export [--format jsonl|csv] [--out 文件]  导出（默认不覆盖）
+       筛选参数与 list 相同；导出不受 --limit 影响（按时间范围全量，有字节闸）
   icolink audit status                      实际覆盖范围、写入错误
   icolink audit prune [--days 30] [--yes]   清理整月文件（默认只列出）
   icolink workflows list                    列出工作流模板
@@ -642,7 +643,8 @@ async function commandAudit(argv) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
   // 只读/半只读命令不自动清理：`audit list` 不该顺手删掉它正要列出的证据，
-  // `audit prune` 的 dry-run 也必须是「删之前」的状态。
+  // `audit prune` 的 dry-run 也必须是「删之前」的状态；真正的 prune 由下面的
+  // 显式调用执行（带用户给的 --days / --yes）。
   const core = createCore({ autoPruneAudit: false });
   const dir = core.audit?.dir || '';
 
@@ -685,8 +687,12 @@ async function commandAudit(argv) {
       from: typeof flags.from === 'string' ? flags.from : '',
       to: typeof flags.to === 'string' ? flags.to : '',
       type: typeof flags.type === 'string' ? flags.type : '',
-      runId: typeof flags.run === 'string' ? flags.run : '',
-      harnessId: typeof flags.harness === 'string' ? flags.harness : '',
+      event: typeof flags.event === 'string' ? flags.event : '',
+      // CLI 习惯写 --run/--harness，HTTP 用 runId/harnessId；两种都收，
+      // 少一个别名就多一次「参数没生效但我不知道」。
+      runId: typeof flags.runId === 'string' ? flags.runId : (typeof flags.run === 'string' ? flags.run : ''),
+      harnessId: typeof flags.harnessId === 'string' ? flags.harnessId : (typeof flags.harness === 'string' ? flags.harness : ''),
+      projectId: typeof flags.projectId === 'string' ? flags.projectId : (typeof flags.project === 'string' ? flags.project : ''),
       outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
       q: typeof flags.q === 'string' ? flags.q : '',
       // 与 /api/audit 同一套掩码：CLI 导出同样是数据离开这台机器的出口。
@@ -713,8 +719,10 @@ async function commandAudit(argv) {
   // 默认 list
   const result = readAudit(dir, {
     type: typeof flags.type === 'string' ? flags.type : '',
-    runId: typeof flags.run === 'string' ? flags.run : '',
-    harnessId: typeof flags.harness === 'string' ? flags.harness : '',
+    event: typeof flags.event === 'string' ? flags.event : '',
+    runId: typeof flags.runId === 'string' ? flags.runId : (typeof flags.run === 'string' ? flags.run : ''),
+    harnessId: typeof flags.harnessId === 'string' ? flags.harnessId : (typeof flags.harness === 'string' ? flags.harness : ''),
+    projectId: typeof flags.projectId === 'string' ? flags.projectId : (typeof flags.project === 'string' ? flags.project : ''),
     outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
     q: typeof flags.q === 'string' ? flags.q : '',
     from: typeof flags.from === 'string' ? flags.from : '',
@@ -1217,7 +1225,15 @@ async function main() {
     // 环境变量是给「客户端配置里只能设 env、不方便改命令」的场景留的；
     // 命令行优先。
     const clientId = hasFlag ? flags.client.trim() : String(envId || '').trim();
-    return startMcpServer({ core: createCore(), clientId });
+    // MCP 也是长驻入口：启动时清一次过期审计（createCore 默认不再 prune，
+  // 否则 `audit list` 这类只读命令会先删掉自己要列出的证据）。
+  const mcpCore = createCore();
+  try {
+    mcpCore.audit?.prune?.();
+  } catch {
+    /* 清理失败不影响 MCP 启动 */
+  }
+  return startMcpServer({ core: mcpCore, clientId });
   }
   console.log(HELP);
   process.exitCode = 1;

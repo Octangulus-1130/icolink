@@ -9,7 +9,7 @@
  *   3. **排序稳定**：同一毫秒可能有多条，必须用「文件 + 行号」兜底，
  *      否则翻页会重复或漏。
  */
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { clampInt } from '../util.js';
@@ -20,6 +20,31 @@ const FILE_RE = /^audit-(\d{4})-(\d{2})(?:\.p(\d{1,3}))?\.jsonl$/;
 /** 单次查询最多扫这么多行。超出就把范围交给调用方去收窄。 */
 export const MAX_SCAN_LINES = 20000;
 export const MAX_LIMIT = 500;
+/**
+ * 单个审计文件的读取上限。
+ *
+ * 写入侧按 16 MB 轮转，但那是**我们**写的时候；同一台机器上的其它进程
+ * （包括未隔离的 Harness）可以直接往文件里追加。不设读侧上限时，一个
+ * `/api/audit` 就能把几百 MB 读进内存。
+ */
+export const MAX_READ_BYTES = 16 * 1024 * 1024;
+
+/**
+ * 读一个审计文件。超过大小上限或读不到时返回 `null`——调用方记一笔
+ * `skipped` 就够了，不应该让整个查询失败。
+ */
+export function readAuditFile(dir, name, maxBytes = MAX_READ_BYTES) {
+  const full = path.join(dir, name);
+  try {
+    const info = statSync(full);
+    // 不是普通文件或超过读上限：返回 null 由调用方**单独计数**——把它并进
+    // 「跳过 N 行无法解析」会让「整份文件读不了」看起来像 1 行坏数据。
+    if (!info.isFile() || info.size > maxBytes) return null;
+    return readFileSync(full, 'utf8');
+  } catch {
+    return null;
+  }
+}
 
 function parseFile(name) {
   const match = FILE_RE.exec(name);
@@ -38,9 +63,19 @@ function monthOfIso(value) {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+/** 月份加减：`2026-01` -1 → `2025-12`。 */
+function shiftMonth(month, delta) {
+  const [year, part] = String(month).split('-').map(Number);
+  const date = new Date(Date.UTC(year, part - 1 + delta, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
 /**
  * 按时间范围选文件。不能假设「本月＝当期文件」——保留策略与跨月轮转
  * 都可能让当前月之外的文件才是查询目标。
+ *
+ * 两端各多带**相邻一个月**：文件名按月来自写入时刻，而记录 `at` 来自事件时刻；
+ * 23:59:5x 的事件写进次月文件后，只读当月的范围会永远查不到它。
  */
 export function selectAuditFiles(dir, { from = '', to = '' } = {}) {
   if (!dir || !existsSync(dir)) return [];
@@ -52,10 +87,12 @@ export function selectAuditFiles(dir, { from = '', to = '' } = {}) {
   }
   const fromMonth = monthOfIso(from);
   const toMonth = monthOfIso(to);
+  const lower = fromMonth ? shiftMonth(fromMonth, -1) : '';
+  const upper = toMonth ? shiftMonth(toMonth, 1) : '';
   return names
     .map(parseFile)
     .filter(Boolean)
-    .filter((file) => (!fromMonth || file.month >= fromMonth) && (!toMonth || file.month <= toMonth))
+    .filter((file) => (!lower || file.month >= lower) && (!upper || file.month <= upper))
     .sort((a, b) => (a.month === b.month ? a.part - b.part : a.month.localeCompare(b.month)));
 }
 
@@ -74,6 +111,27 @@ function searchable(record) {
   // 只在已经脱敏的字段上做子串匹配：审计文件本身是脱敏后的，
   // 但「读进来的旧文件」不可信，所以先拼一次再搜。
   return `${record.reason || ''} ${JSON.stringify(record.detail || {})}`.toLowerCase();
+}
+
+/**
+ * 一套过滤条件，两处数据源共用（文件流 + MCP 流）。
+ *
+ * 之前 MCP 合并只判 `type`：选「最近 7 天」还能看到去年的 MCP 调用，
+ * 而导出根本不支持合并——同一个筛选条件，查询和导出不是同一份数据。
+ */
+export function matchesAuditFilters(record, {
+  from = '', to = '', type = '', event = '', runId = '', harnessId = '',
+  projectId = '', outcome = '', q = '',
+} = {}) {
+  if (!record || typeof record !== 'object') return false;
+  if (!matchOne(record, { type, event, runId, harnessId, projectId, outcome })) return false;
+  // `at` 缺失/非法时不能「不满足条件就算通过」：那会让坏时间记录出现在任何
+  // 时间窗里。既然调用方给了时间范围，无法定位时间的记录就不该算命中。
+  if (from && (!record.at || record.at < from)) return false;
+  if (to && (!record.at || record.at > to)) return false;
+  const needle = String(q || '').trim().toLowerCase().slice(0, 100);
+  if (needle && !searchable(record).includes(needle)) return false;
+  return true;
 }
 
 /**
@@ -97,6 +155,7 @@ export function readAudit(dir, {
   const rows = [];
   let scanned = 0;
   let skipped = 0;
+  let unreadable = 0;
   let truncated = false;
 
   // 从最新的文件往回读：截断时保证「最近发生的」一定在里面。
@@ -106,11 +165,10 @@ export function readAudit(dir, {
       break;
     }
     const file = files[i];
-    let text = '';
-    try {
-      text = readFileSync(path.join(dir, file.name), 'utf8');
-    } catch {
-      skipped += 1;
+    const text = readAuditFile(dir, file.name);
+    if (text === null) {
+      // 整份文件读不了/超上限：单独计数，不伪装成「1 行坏数据」。
+      unreadable += 1;
       continue;
     }
     const lines = text.split('\n');
@@ -144,8 +202,10 @@ export function readAudit(dir, {
       }
       const masked = maskRecord(clean, { home, roots });
       if (!matchOne(masked, { type, event, runId, harnessId, projectId, outcome })) continue;
-      if (from && masked.at && masked.at < from) continue;
-      if (to && masked.at && masked.at > to) continue;
+      // 时间筛选与 matchesAuditFilters 同口径：没有合法 at 的记录不落到任何
+      // 指定时间窗里（否则坏时间记录会出现在「最近 30 天」）。
+      if (from && (!masked.at || masked.at < from)) continue;
+      if (to && (!masked.at || masked.at > to)) continue;
       if (needle && !searchable(masked).includes(needle)) continue;
       rows.push({ record: masked, file: file.name, line: index + 1 });
     }
@@ -154,19 +214,36 @@ export function readAudit(dir, {
 
   // 倒序收集后按 (at, 文件, 行号) 再排一次：跨文件交替写入时，
   // 单纯按文件倒序会让同一条时间线断开。
-  rows.sort((a, b) => {
+  // 排序与游标比较必须用**同一个比较器**：以前排序末级是数值减法、游标却把
+  // 行号拼进字符串做字典序，`"…|9" < "…|10"` 为假，同毫秒的多行会被静默跳过。
+  const compareRows = (a, b) => {
     const at = String(b.record.at || '').localeCompare(String(a.record.at || ''));
     if (at !== 0) return at;
     const file = String(b.file).localeCompare(String(a.file));
     if (file !== 0) return file;
     return b.line - a.line;
-  });
+  };
+  rows.sort(compareRows);
 
   let start = 0;
+  let staleCursor = false;
   if (cursor) {
-    const index = rows.findIndex((row) => `${row.record.at}|${row.file}|${row.line}` < cursor);
-    // 找不到（文件被清理过）就从头开始：宁可重复一条，也不要假装没有更多。
-    start = index === -1 ? rows.length : index;
+    const [cursorAt, cursorFile, cursorLine] = String(cursor).split('|');
+    if (!cursorAt && !cursorFile && !cursorLine) {
+      staleCursor = true;
+    } else {
+      const cursorRow = { record: { at: cursorAt || '' }, file: cursorFile || '', line: Number(cursorLine) || 0 };
+      // 第一行「排在游标之后」（更旧）的位置。
+      const index = rows.findIndex((row) => compareRows(row, cursorRow) > 0);
+      if (index === -1) {
+        // 游标行不在当前扫描窗口（文件被清理/新增记录把它挤出窗口）：
+        // 明确告诉调用方，而不是假装「没有更多」。
+        staleCursor = true;
+        start = rows.length;
+      } else {
+        start = index;
+      }
+    }
   }
   const page = rows.slice(start, start + wanted);
   const next = page.length === wanted && start + wanted < rows.length
@@ -178,9 +255,13 @@ export function readAudit(dir, {
     nextCursor: next,
     scanned,
     skipped,
+    // 整份文件读不了（超限/非普通文件/无权限）的数量：与「坏行」分开报。
+    unreadable,
+    // 游标没命中：调用方应当从第一页重扫，不能当成「没有更多」。
+    staleCursor,
     truncated,
     files: files.map((file) => file.name),
-    reason: truncated ? 'scan_capped' : '',
+    reason: truncated ? 'scan_capped' : (staleCursor ? 'cursor_stale' : ''),
   };
 }
 

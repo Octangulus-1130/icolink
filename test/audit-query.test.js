@@ -34,11 +34,18 @@ test('查询：按时间范围选文件，不依赖「本月＝当期」', (t) =
   writeMonth(dir, '2026-02', [record('2026-02-05T00:00:00.000Z')]);
   writeMonth(dir, '2026-03', [record('2026-03-05T00:00:00.000Z')]);
 
+  // 两端各多带相邻一个月：文件名按月来自**写入时刻**，记录 at 来自事件时刻，
+  // 23:59:5x 的事件会写进次月文件；只读当月的范围会永远查不到它。
   assert.deepEqual(
     selectAuditFiles(dir, { from: '2026-02-01T00:00:00.000Z', to: '2026-02-28T00:00:00.000Z' })
       .map((file) => file.name),
-    ['audit-2026-02.jsonl'],
+    ['audit-2026-01.jsonl', 'audit-2026-02.jsonl', 'audit-2026-03.jsonl'],
   );
+  // 记录本身仍按 at 精确过滤：多带文件不等于放宽结果。
+  const result = readAudit(dir, {
+    from: '2026-02-01T00:00:00.000Z', to: '2026-02-28T00:00:00.000Z', limit: 10,
+  });
+  assert.deepEqual(result.records.map((item) => item.at), ['2026-02-05T00:00:00.000Z']);
   assert.equal(selectAuditFiles(dir, {}).length, 3);
 });
 
@@ -179,4 +186,50 @@ test('接口：GET /api/audit/status 带出写入错误与观察者错误', asyn
   assert.equal(body.files, 1);
   assert.equal(body.retentionDays, 30);
   assert.ok('observerError' in body);
+});
+
+/* ── 审计修复第二批（A-410）：游标、时间窗、整份不可读 ───── */
+
+test('A-410 查询：同一毫秒的多行翻页不重不漏（游标与排序同源）', (t) => {
+  const dir = tempDir(t);
+  const at = '2026-02-02T00:00:00.000Z';
+  writeMonth(dir, '2026-02', [record(at), record(at), record(at), record(at)]);
+  const seen = [];
+  let cursor = '';
+  for (let page = 0; page < 5; page += 1) {
+    const result = readAudit(dir, { limit: 1, cursor });
+    if (!result.records.length) break;
+    seen.push(...result.records.map((item) => item.reason || 'x'));
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  assert.equal(seen.length, 4, `四行都应当被翻到，实际 ${seen.length}`);
+});
+
+test('A-410 查询：游标不在扫描窗口时明确报 staleCursor，不假装「没有更多」', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [record('2026-02-02T00:00:00.000Z')]);
+  const result = readAudit(dir, { limit: 10, cursor: '1999-01-01T00:00:00.000Z|audit-1999-01.jsonl|3' });
+  assert.equal(result.staleCursor, true);
+  assert.equal(result.reason, 'cursor_stale');
+  assert.equal(result.nextCursor, '');
+});
+
+test('A-410 查询：at 缺失的记录不落进任何指定时间窗', (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'audit-2026-02.jsonl'),
+    `${JSON.stringify({ v: 1, type: 'run', event: 'run.state', reason: '没有时间' })}\n`);
+  const all = readAudit(dir, {});
+  assert.equal(all.records.length, 1, '不带时间范围时仍然可读');
+  const ranged = readAudit(dir, { from: '2026-01-01T00:00:00.000Z', to: '2026-12-31T00:00:00.000Z' });
+  assert.equal(ranged.records.length, 0, '给了时间范围就不能收留无法定位时间的记录');
+});
+
+test('A-410 查询：整份文件不可读单独计数（unreadable），不算成坏行', (t) => {
+  const dir = tempDir(t);
+  // 同名文件做成目录：statSync 不是普通文件 → readAuditFile 返回 null。
+  fs.mkdirSync(path.join(dir, 'audit-2026-02.jsonl'));
+  const result = readAudit(dir, {});
+  assert.equal(result.unreadable, 1);
+  assert.equal(result.skipped, 0);
 });

@@ -42,73 +42,113 @@ export function redactAuditText(value, maxLen = MAX_FIELD_CHARS) {
 }
 
 /**
+ * 路径比较前先把三种「同一路径的不同写法」拉平：
+ *
+ * - `\\?\C:/x`（Windows 扩展长度前缀）——直接比对永远不相等；
+ * - `\\?\UNC\srv\share` → `\\srv\share`；
+ * - `/c/Users/x`（Git Bash / MSYS）→ `C:/Users/x`。
+ *
+ * 只在**值本身**是路径时做（maskPath）；句子中间的路径靠 prefixPattern
+ * 的分隔符通配处理，不改写整句，否则会把正文里的反斜杠一起换掉。
+ */
+function normalizePathText(value) {
+  let text = String(value ?? '');
+  text = text.replace(/^\\\\\?\\UNC\\/i, '\\\\');
+  text = text.replace(/^\\\\\?\\/i, '');
+  text = text.replace(/^\/([A-Za-z])\//, (_, drive) => `${drive}:/`);
+  return text;
+}
+
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * 把一个具体路径编译成「分隔符任意」的正则片段。
+ *
+ * `C:/Users/x`、`C:/Users/x`、`/c/Users/x` 指的是同一个目录，但字符串比较
+ * 只认一种写法。按路径分段拼接（`C:[\\/]+Users[\\/]+x`），盘符额外接受
+ * `/c` 形式——这三种就都能命中。
+ */
+function prefixPattern(prefix) {
+  const raw = String(prefix || '');
+  // POSIX 绝对路径的前导 `/` 在 split 时会丢：`/home/alice` 必须匹配
+  // 以 `/` 开头的文本，否则整条掩码都不会命中（边界用例抓到的）。
+  const absolute = /^[\\/]/.test(raw);
+  const parts = raw.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+  if (!parts.length) return '';
+  const head = /^[A-Za-z]:$/.test(parts[0])
+    ? `(?:${escapeRegExp(parts[0])}|\\/${parts[0][0]})`
+    : escapeRegExp(parts[0]);
+  const body = [head, ...parts.slice(1).map(escapeRegExp)].join('[\\\\/]+');
+  return absolute ? `[\\\\/]+${body}` : body;
+}
+
+/**
  * 绝对路径掩码：HOME → `~`，工作区根 → `<root:n>`。
  *
  * 审计要能长期保存，就不该把「这台机器上谁的家目录叫什么」一起存下来。
- * 比较按小写做（Windows 路径不区分大小写），但输出保留原始大小写。
+ * 比较不区分大小写，分隔符通配（见 prefixPattern），但输出保留原文。
  */
 export function maskPath(value, { home = '', roots = [] } = {}) {
-  const text = String(value ?? '');
+  const text = normalizePathText(value);
   if (!text) return '';
-  const lower = text.toLowerCase();
   // 前缀必须落在**路径分隔符边界**上：`/home/alice2` 不是 `/home/alice` 的子路径，
   // 直接把前缀剥掉会得到 `~2/x` 这种既误导又丢信息的掩码。
   const isBoundary = (rest) => rest === '' || rest.startsWith('/') || rest.startsWith('\\');
-  const normalizedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
-  if (normalizedHome && lower.startsWith(normalizedHome.toLowerCase())) {
-    const rest = text.slice(normalizedHome.length);
-    if (isBoundary(rest)) return `~${rest}`;
-  }
-  // 长根优先：嵌套根（C:\a 与 C:\a\b）先匹配长的，否则短的会把长的切碎。
+  const tryPrefix = (prefix, label) => {
+    const source = prefixPattern(prefix);
+    if (!source) return null;
+    const match = new RegExp(`^${source}`, 'i').exec(text);
+    if (!match) return null;
+    const rest = text.slice(match[0].length);
+    if (!isBoundary(rest)) return null;
+    return `${label}${rest}`;
+  };
+  const hitHome = home ? tryPrefix(home, '~') : null;
+  if (hitHome !== null) return hitHome;
+  // 长根优先：嵌套根（C:/a 与 C:/a/b）先匹配长的，否则短的会把长的切碎。
   const sorted = [...roots]
-    .map((item) => String(item || '').replace(/[\\/]+$/, ''))
     .filter(Boolean)
-    .sort((a, b) => b.length - a.length);
-  for (let i = 0; i < sorted.length; i += 1) {
-    const root = sorted[i];
-    if (!lower.startsWith(root.toLowerCase())) continue;
-    const rest = text.slice(root.length);
-    if (isBoundary(rest)) return `<root:${i + 1}>${rest}`;
+    .map((root) => String(root))
+    .sort((a, b) => prefixPattern(b).length - prefixPattern(a).length);
+  for (let index = 0; index < sorted.length; index += 1) {
+    const hit = tryPrefix(sorted[index], `<root:${index + 1}>`);
+    if (hit !== null) return hit;
   }
   return text;
 }
 
 /**
- * 句子里的路径掩码：`reason` 这类自由文本不会「以路径开头」，可能写成
- * 「分支工作区 D:\…（复制 3 个文件）」。这里按出现位置替换，前缀同样要求
- * 落在路径分隔符边界上。
+ * 句子里的路径替换（reason / note 这类自由文本）。
+ *
+ * 与 maskPath 共用同一套分隔符通配：只处理整值时，`reason` 里一句
+ * 「分支工作区 D:/…」就会把路径永久写进审计文件。
  */
 export function maskTextPaths(value, { home = '', roots = [] } = {}) {
-  let out = String(value ?? '');
+  let out = normalizePathText(value);
   if (!out) return out;
-  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const normalizedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
-  if (normalizedHome) {
-    out = out.replace(
-      new RegExp(`${escape(normalizedHome)}(?=[\\\\/]|$)`, 'gi'),
-      () => '~',
-    );
-  }
+  const replaceAll = (prefix, label) => {
+    const source = prefixPattern(prefix);
+    if (!source) return;
+    // 前面不能紧跟字母/数字/点：避免把 `myhome/u` 里的 `home/u` 也换掉。
+    out = out.replace(new RegExp(`(?<![A-Za-z0-9_.])${source}(?=[\\\\/]|$)`, 'gi'), label);
+  };
+  if (home) replaceAll(home, '~');
   const sorted = [...roots]
-    .map((item) => String(item || '').replace(/[\\/]+$/, ''))
-    .map((root) => ({ root, label: '' }))
-    .filter((item) => item.root)
-    .sort((a, b) => b.root.length - a.root.length);
-  sorted.forEach((item, index) => { item.label = `<root:${index + 1}>`; });
-  for (const item of sorted) {
-    out = out.replace(
-      new RegExp(`${escape(item.root)}(?=[\\\\/]|$)`, 'gi'),
-      () => item.label,
-    );
-  }
+    .filter(Boolean)
+    .map((root) => String(root))
+    .sort((a, b) => prefixPattern(b).length - prefixPattern(a).length);
+  sorted.forEach((root, index) => replaceAll(root, `<root:${index + 1}>`));
   return out;
 }
 
 /**
- * 一条记录的路径掩码：scope 与 detail 里的字符串逐项过 `maskPath`。
+ * 整条记录的统一掩码入口（写入、查询、导出共用）。
  *
- * 写入、读取、导出三处共用这一份。放在 redact 里而不是 log 里，是因为
- * 读侧不能假设「写的时候已经掩过」——文件可能来自旧版本，也可能被人改过。
+ * scope/detail 的值按「整值是路径」处理；reason 是自由文本，按文中替换。
+ * 两处用同一套分隔符通配（prefixPattern），否则 `C:\x` 与 `C:/x` 会得到
+ * 两种不同的掩码结果——「三处共用」就变成了三处各写一遍。
  */
 export function maskRecord(record, { home = '', roots = [] } = {}) {
   if (!record || typeof record !== 'object') return record;
@@ -131,7 +171,6 @@ export function maskRecord(record, { home = '', roots = [] } = {}) {
   // reason 也可能是绝对路径（例如运行备注里的「分支工作区 D:\…」）：
   // 之前只掩 scope/detail，路径就从 reason 里永久落进审计文件。
   if (typeof out.reason === 'string' && out.reason) {
-    // reason 是自由文本：路径可能出现在句子中间，用文中替换而不是前缀匹配。
     out.reason = maskTextPaths(out.reason, { home, roots });
   }
   return out;

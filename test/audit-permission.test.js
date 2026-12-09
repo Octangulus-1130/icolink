@@ -139,3 +139,25 @@ test('MCP 合并：默认查询不合并，避免改变分页语义', async (t) 
   assert.equal(body.mcp, undefined);
   assert.equal(body.records.length, 0);
 });
+
+test('权限变更：把沙箱从 required 降成 off 也要落审计（降级比放开更隐蔽）', async (t) => {
+  const { base, token, auditDir } = await boot(t);
+  // 先把设置改成 required，再改成 off：两次都要有记录，且 before/after 可读。
+  await fetch(`${base}/api/settings`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sandbox: { mode: 'required' } }),
+  });
+  await fetch(`${base}/api/settings`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sandbox: { mode: 'off' } }),
+  });
+
+  const changes = readAll(auditDir).filter((item) => item.reason === 'sandbox.mode');
+  assert.equal(changes.length, 2, `应记录两次变更，实际 ${changes.length} 次`);
+  assert.equal(changes[0].detail.before, 'off');
+  assert.equal(changes[0].detail.after, 'required');
+  assert.equal(changes[1].detail.before, 'required');
+  assert.equal(changes[1].detail.after, 'off');
+});

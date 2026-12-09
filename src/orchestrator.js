@@ -3,7 +3,9 @@ import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
 import {
-  assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision, summarizeMaterials,
+  MATERIAL_LIMITS,
+  assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision,
+  readMaterialText, summarizeMaterials,
 } from './materials.js';
 import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
 
@@ -34,6 +36,9 @@ const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
 const SYNTH_TAIL = 6_000;
 const SYNTH_TOTAL = 28_000;
+// 引用校验可能要把正文读到注入上限之外：Agent 是从纯文本副本读全文的，
+// 它引用的行号可能落在我们注入时截掉的那一段。按需读全（有上限）。
+const CITATION_FULL_CHARS = 500_000;
 // 汇总最多试几个人。候选上界是参与者人数（最多 8），但每试一次都是一次完整的
 // 模型调用加一份最多 28k 字符的 prompt；三次足以覆盖「工具全关 / 限流 / 超时」
 // 这类互相独立的故障，再多就是拿用户的时间赌运气。
@@ -202,6 +207,19 @@ function leadGraphPrompt(task, workers, fix = null) {
     }
   }
   return lines.join('\n');
+}
+
+/**
+ * 父运行的材料没有传给分支/续跑时，要把这件事说出来。
+ *
+ * 静默继承路径有风险（分支是独立工作区，文件可能不在），静默丢弃更糟：
+ * 用户以为新运行还在用那几份材料，模型却在读一份空清单。
+ */
+function materialCarryNote(parent) {
+  const items = Array.isArray(parent?.materials) ? parent.materials : [];
+  if (!items.length) return '';
+  return `原运行带了 ${items.length} 份输入材料，本次没有自动继承；`
+    + '需要时请按原路径读取，或重新上传后再发起。';
 }
 
 function synthPrompt(task, results, { sources = [], materials = [] } = {}) {
@@ -1058,8 +1076,19 @@ export class Orchestrator {
     // 材料在这里统一登记（路径校验、状态、抽取正文），而不是让前端把路径
     // 直接拼进指令。理由见 src/materials.js 的注释：没有登记就没有审计，
     // 没有能力筛选就会把图片发给只会读文本的 CLI。
-    const materials = Array.isArray(input.materials) && input.materials.length
-      ? assembleMaterials(input.materials, { cwd })
+    // 超过上限就拒绝，不静默切片：第 13 份被丢掉时，用户看到的清单里
+    // 根本没有它，也不知道自己少了什么。路由层也拦一次，这里是第二个入口
+    // （分支 / 续跑 / 测试都直接调 start）。
+    const askedMaterials = Array.isArray(input.materials) ? input.materials : [];
+    if (askedMaterials.length > MATERIAL_LIMITS.maxFiles) {
+      throw new HttpError(
+        400,
+        `一次最多带 ${MATERIAL_LIMITS.maxFiles} 份材料，这次给了 ${askedMaterials.length} 份`,
+        'materials_too_many',
+      );
+    }
+    const materials = askedMaterials.length
+      ? assembleMaterials(askedMaterials, { cwd })
       : [];
     if (materials.length && materialsNeedsVision(materials)) {
       // 图片只能交给声明过图片输入能力的参与者：能力画像里 imageInput === true。
@@ -1091,7 +1120,9 @@ export class Orchestrator {
     // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
     const envPolicy = {};
     for (const harness of effective) envPolicy[harness.id] = envPolicyFor(harness);
-    const synthesize = input.synthesize !== false && harnesses.length > 1;
+    // 用筛选后的名单判定：视觉筛选把参与者收到 1 人时，再跑一次「汇总自己」
+    // 只是一次白付的模型调用，而且那一份 prompt 里只有一个人说过的话。
+    const synthesize = input.synthesize !== false && effective.length > 1;
     // 汇总也要用本次选定的模型：用原始 harnesses 会让汇总那一步退回已保存的
     // 模型，同一轮里前后换了模型，对比就失去意义。
     const synthesizer = effective.find((item) => item.id === input.synthesizerId) || effective[0];
@@ -1171,9 +1202,6 @@ export class Orchestrator {
     // 会被 sanitize 丢掉，而「看起来写了、其实没落盘」正是要避免的事。
     if (materials.length) {
       this.store.updateRun(run.id, { materials: summarizeMaterials(materials) });
-      this.materialPrompts.set(run.id, materialPrompts);
-      // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
-      this.materialsByRun.set(run.id, materials);
     }
 
     // A-407：沙箱计划在这里结算一次，整次运行共用。
@@ -1227,6 +1255,15 @@ export class Orchestrator {
       throw new HttpError(409, limitsPolicy.reason || '要求资源上限但本机没有可用机制', 'resource_limits_unavailable');
     }
     if (limitsPolicy.mode === 'enforced') this.limitPlans.set(run.id, limitsPolicy);
+
+    // 材料驻留内存要放在所有「可能拒绝启动」的校验之后：沙箱或限额不满足时
+    // 这里会抛 409，#execute 根本不会跑，它的 finally 也就不会清理——
+    // 正文留在 Map 里，反复失败会一直积累。
+    if (materials.length) {
+      this.materialPrompts.set(run.id, materialPrompts);
+      // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
+      this.materialsByRun.set(run.id, materials);
+    }
 
     this.#execute(run.id, {
       harnesses: effective,
@@ -1396,8 +1433,10 @@ export class Orchestrator {
       ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件`
         + `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
       : '';
+    const carry = materialCarryNote(parent);
     this.store.updateRun(started.id, {
-      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}${workspaceNote}`,
+      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`
+        + `${workspaceNote}${carry ? `；${carry}` : ''}`,
     });
     return this.store.get(started.id);
   }
@@ -1444,12 +1483,14 @@ export class Orchestrator {
       const listed = missing.slice(0, 8).map((item) => item.path).join('、');
       materialNotes.push(`有 ${missing.length} 个复用文件缺失（${listed}${missing.length > 8 ? ' 等' : ''}），已从材料清单里移除`);
     }
+    const carry = materialCarryNote(parent);
     const prompt = [
       focusTaskId
         ? `重新执行节点「${focusTaskId}」及其下游：${describeResume(plan)}。`
         : `续跑：${describeResume(plan)}。`,
       parent.prompt ? `原任务：${globalBrief(parent.prompt)}` : '',
       materialNotes.length ? `成果核对：${materialNotes.join('；')}` : '',
+      carry ? `材料：${carry}` : '',
       human ? `补充说明（优先遵守）：\n${human}` : '',
     ].filter(Boolean).join('\n\n');
 
@@ -1820,6 +1861,9 @@ export class Orchestrator {
       harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
       nodeMap = null, qualityModelReview = false,
     } = ctx;
+    // 材料正文只对本次运行有效，`#execute` 的 finally 会把它删掉；引用校验
+    // 在那之后还要用（单 Agent 运行的最终结论也要校验），先留一份引用。
+    const materialsForCitations = this.materialsByRun.get(runId) || [];
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
     this.store.updateRun(runId, { state: STATES.RUNNING, startedAt: nowIso(), reason: 'started' });
@@ -1914,6 +1958,18 @@ export class Orchestrator {
         } else {
           outcome = OUTCOMES.PARTIAL;
         }
+      }
+      // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对材料
+      // 负责：不跑这一步，单 Agent 写的 `[M1]` 永远不会被校验，「最终引用了
+      // 哪几条」在单人运行上不成立。汇总路径已经在 #attemptSynthesis 里做过。
+      if (!synthesize && materialsForCitations.length && !run.citations) {
+        const output = (run.steps || [])
+          .filter((step) => step.deliverable !== false
+            && step.state === STATES.COMPLETED
+            && String(step.output || '').trim())
+          .map((step) => step.output)
+          .join('\n\n');
+        if (output) this.#citationsFor(runId, output, materialsForCitations);
       }
       this.store.finishRun(runId, final, run.note || '', outcome);
     } finally {
@@ -2169,6 +2225,12 @@ export class Orchestrator {
       });
       // 账要按**实测**记：output 是脱敏后的最终文本，durationMs 是子进程真实耗时。
       // 用请求前的时间戳去减会把排队时间也算成执行时间，那不是这一步的成本。
+      // 执行器可能只返回最终文本、不通过 onChunk 流式上报（自定义执行器，
+      // 以及接了但没实现流式的 CLI）。不补这一句，界面与引用校验读到的都是空。
+      const stored = (this.store.get(runId)?.steps || []).find((item) => item.id === step.id);
+      if (stored && !stored.output && result.output) {
+        this.store.appendOutput(runId, step.id, result.output, 'out');
+      }
       const budgetAfter = this.budgets.get(runId);
       // 先把这一步说了什么收进知识空间，再记预算：collect 只做内存操作，
       // 放在预算判定之前，被预算截断的那一刻也仍然留下它已经产出的事实。
@@ -2318,6 +2380,33 @@ export class Orchestrator {
   }
 
   /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
+  /**
+   * 把结论里对材料的引用落库。无效引用也保留并附原因——静默丢弃会让
+   * 「结论可追溯」变成一句空话。
+   *
+   * 注入时正文按 12000 字截断，但 Agent 读的是纯文本副本（全文）。若只拿
+   * 截断后的正文校验，引用第 200 行会被判成「行号超出范围」——把一条正确
+   * 的引用记成造假。所以对**被引用且被截断**的那几份，按需把正文读全。
+   */
+  #citationsFor(runId, output, materials = null) {
+    const list = Array.isArray(materials) ? materials : (this.materialsByRun.get(runId) || []);
+    if (!list.length) return [];
+    const refs = parseCitations(output);
+    if (!refs.length) return [];
+    const cited = new Set(refs.map((ref) => ref.id));
+    const run = this.store.get(runId);
+    const cwd = run?.cwd || '';
+    const expanded = list.map((item) => {
+      const readable = item.textPath || (item.status === 'text' ? item.path : '');
+      if (!cited.has(item.id) || !item.truncated || !readable || !cwd) return item;
+      const read = readMaterialText(item, { cwd, maxChars: CITATION_FULL_CHARS });
+      return read.text ? { ...item, text: read.text, truncated: read.truncated } : item;
+    });
+    const resolved = resolveCitations(refs, expanded);
+    if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+    return resolved;
+  }
+
   async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [], citationRetry = false }) {
     const synthesis = this.store.setSynthesis(runId, {
       harnessId: author.id,
@@ -2414,10 +2503,8 @@ export class Orchestrator {
       // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
       // ——静默丢弃会让「结论可追溯」变成一句空话。
       if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
-        const materials = this.materialsByRun.get(runId) || [];
-        const citable = materials.filter((item) => item.text);
-        const resolved = materials.length ? resolveCitations(parseCitations(result.output), materials) : [];
-        if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+        const resolved = this.#citationsFor(runId, result.output);
+        const citable = (this.materialsByRun.get(runId) || []).filter((item) => item.text);
         const policy = this.config.settings.citationPolicy || 'warn';
         const hasValid = resolved.some((item) => item.valid);
         if (citable.length && !hasValid && policy !== 'off') {

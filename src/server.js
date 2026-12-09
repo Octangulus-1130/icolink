@@ -30,7 +30,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { readAudit, readMcpAudit } from './audit/query.js';
+import { matchesAuditFilters, readAudit, readMcpAudit } from './audit/query.js';
 import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
 import { validateTrigger } from './triggers/schema.js';
@@ -628,10 +628,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         sandbox: sandboxSummary(),
         // 审计健康（A-410）：写失败是「看起来记了、其实没记」的最坏形态，
         // 界面要能读到 writable/lastError，而不是只显示「还没有记录」。
-        audit: {
-          writable: core.audit?.status?.().writable !== false,
-          lastError: core.audit?.status?.().lastError || '',
-        },
+        // status() 每次都会 readdir + 逐文件 stat，只算一次。
+        audit: (() => {
+          const status = core.audit?.status?.() || {};
+          return {
+            writable: status.writable !== false,
+            lastError: status.lastError || '',
+          };
+        })(),
         // 版本号的唯一来源是 package.json；界面在设置页展示它，
         // 更新检查也用它当基线。packaged 决定「应用更新」走哪条路径。
         app: {
@@ -859,6 +863,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           dedupeSec: 600,
         });
         if (result.skipped) {
+          // 限频/去重是「这次不跑」，回 200；权限、参数、模板、内部错误要按
+          // 真实状态码回：外部调用方才能区分「稍后重试」和「重试无用」。
+          if (Number(result.status) >= 400) {
+            throw new HttpError(Number(result.status), result.reason, result.code || 'trigger_blocked');
+          }
+          if (result.code === 'trigger_blocked') {
+            throw new HttpError(500, result.reason, 'trigger_blocked');
+          }
           sendJson(res, 200, { skipped: true, reason: result.reason });
           return;
         }
@@ -1649,10 +1661,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         const mcpFile = core.config?.file
           ? path.join(path.dirname(core.config.file), 'mcp-audit.json')
           : '';
-        const extra = readMcpAudit(mcpFile, { limit: 200 }).filter((record) => {
-          const type = url.searchParams.get('type') || '';
-          return !type || record.type === type;
-        });
+        // 过滤条件与文件流完全一致：只按 type 判的话，「最近 7 天」
+        // 还能看到去年的 MCP 调用。
+        const extra = readMcpAudit(mcpFile, { limit: 200 }).filter((record) => matchesAuditFilters(record, {
+          from: url.searchParams.get('from') || '',
+          to: url.searchParams.get('to') || '',
+          type: url.searchParams.get('type') || '',
+          event: url.searchParams.get('event') || '',
+          runId: url.searchParams.get('runId') || '',
+          harnessId: url.searchParams.get('harnessId') || '',
+          projectId: url.searchParams.get('projectId') || '',
+          outcome: url.searchParams.get('outcome') || '',
+          q: url.searchParams.get('q') || '',
+        }));
         result.records = [...result.records, ...extra]
           .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
         result.mcp = extra.length;
@@ -1689,6 +1710,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 与查询侧同一套掩码：导出是数据离开这台机器的最后一道口。
         home: core.audit?.home || '',
         roots: core.audit?.roots || [],
+        // 查询支持 ?mcp=1 时，导出也必须能拿到同一份数据——否则用户
+        // 按同样的筛选条件导出，会得到一份少了 MCP 记录的「全量」。
+        extraRecords: url.searchParams.get('mcp') === '1' && core.config?.file
+          ? readMcpAudit(path.join(path.dirname(core.config.file), 'mcp-audit.json'), { limit: 200 })
+          : [],
       }));
       const body = Buffer.from(result.text, 'utf8');
       res.writeHead(200, {
@@ -2008,6 +2034,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     core.triggerManager?.start?.();
   } catch (error) {
     console.error('[icolink] 触发器没有启动：', error?.message || error);
+  }
+
+  // 审计清理（A-410）挪到常驻入口：createCore 被只读命令共用，默认不再 prune；
+  // 长驻服务启动后清一次，之后靠 AuditLog.append 里的运行期节流清理。
+  try {
+    core.audit?.prune?.();
+  } catch (error) {
+    console.error('[icolink] 审计清理没有完成：', error?.message || error);
   }
 
   // 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动

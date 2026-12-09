@@ -8,12 +8,12 @@
  * 有界扫描），导出要的是「这一段时间的全部」。用分页循环拼，会在总行数
  * 超过扫描上限时永远拿不到更早的记录——一个看起来成功、实际少了一半的导出。
  */
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { maskRecord } from './redact.js';
 import { normalizeAuditRecord } from './schema.js';
-import { selectAuditFiles } from './query.js';
+// 读取上限与查询共用：写侧的大小闸只管我们自己写的文件，外部追加要靠读侧兜。
+import { matchesAuditFilters, readAuditFile, selectAuditFiles } from './query.js';
 
 /** 导出上限。超过就截断并在尾行写明，不悄悄少给。 */
 export const MAX_EXPORT_RECORDS = 200000;
@@ -33,18 +33,7 @@ function csvCell(value) {
   return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
-function filterRecord(record, filters) {
-  const { type, event, runId, harnessId, projectId, outcome, from, to } = filters;
-  if (type && record.type !== type) return false;
-  if (event && record.event !== event) return false;
-  if (runId && record.scope?.runId !== runId) return false;
-  if (harnessId && record.scope?.harnessId !== harnessId) return false;
-  if (projectId && record.scope?.projectId !== projectId) return false;
-  if (outcome && record.outcome !== outcome) return false;
-  if (from && record.at && record.at < from) return false;
-  if (to && record.at && record.at > to) return false;
-  return true;
-}
+
 
 /**
  * 导出的每一行都重走一遍「读侧」的处理：白名单化 + 路径掩码 + 凭据脱敏。
@@ -91,6 +80,9 @@ export function buildAuditExport(dir, {
   home = '', roots = [],
   maxRecords = MAX_EXPORT_RECORDS,
   maxBytes = MAX_EXPORT_BYTES,
+  // 另一条流（MCP 的调用与权限变更）不在这台目录里，但「同一个筛选条件
+  // 查询看得到、导出拿不到」是说不过去的：由调用方读好传进来。
+  extraRecords = [],
 } = {}) {
   const files = selectAuditFiles(dir, { from, to });
   const needle = String(q || '').trim().toLowerCase().slice(0, 100);
@@ -99,16 +91,17 @@ export function buildAuditExport(dir, {
   const records = [];
   let truncated = false;
   let skipped = 0;
+  // 整份文件读不了（超上限/非普通文件/无权限）：与「坏行」分开计数，
+  // 否则一个 20 MB 的月份文件会以一个不起眼的 skipped=1 悄悄消失。
+  let unreadable = 0;
 
   // 从**最新**的文件往里读：触顶时保留最近发生的记录（与查询同一策略）。
   // 收集完再整体反转成时间升序输出。
   for (let fileIndex = files.length - 1; fileIndex >= 0; fileIndex -= 1) {
     const file = files[fileIndex];
-    let text = '';
-    try {
-      text = readFileSync(path.join(dir, file.name), 'utf8');
-    } catch {
-      skipped += 1;
+    const text = readAuditFile(dir, file.name);
+    if (text === null) {
+      unreadable += 1;
       continue;
     }
     const lines = text.split('\n');
@@ -137,7 +130,7 @@ export function buildAuditExport(dir, {
         skipped += 1;
         continue;
       }
-      if (!filterRecord(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
+      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
       if (needle) {
         const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
         if (!hay.includes(needle)) continue;
@@ -148,6 +141,29 @@ export function buildAuditExport(dir, {
   }
   // 逆序收集 → 反转成升序：导出的读者期待「从旧到新」。
   records.reverse();
+
+  // 外部流按同一套过滤并入，再整体按时间排序。条数仍受 capRecords 约束，
+  // 超了从**最旧**的一端切（与文件流一致：保留最近发生的）。
+  if (Array.isArray(extraRecords) && extraRecords.length) {
+    for (const record of extraRecords) {
+      const clean = harden(record, { home, roots });
+      if (!clean) {
+        skipped += 1;
+        continue;
+      }
+      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
+      if (needle) {
+        const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
+        if (!hay.includes(needle)) continue;
+      }
+      records.push(clean);
+    }
+    records.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+    if (records.length > capRecords) {
+      records.splice(0, records.length - capRecords);
+      truncated = true;
+    }
+  }
 
   const generatedAt = now().toISOString();
   const filters = { from, to, type, event, runId, harnessId, projectId, outcome, q };
@@ -178,6 +194,7 @@ export function buildAuditExport(dir, {
       lines: lines.length - 1,
       truncated: truncated || cut,
       skipped,
+      unreadable,
       files: files.map((file) => file.name),
       filename: `icolink-audit-${stamp}.csv`,
       byteLength: Buffer.byteLength(text),
@@ -207,7 +224,7 @@ export function buildAuditExport(dir, {
   const realLines = parts.length - 1;
   parts.push(JSON.stringify({
     type: 'export.footer', v: 1, at: generatedAt, lines: realLines,
-    truncated: truncated || cut, skipped,
+    truncated: truncated || cut, skipped, unreadable,
     ...(cut ? { reason: 'byte_cap' } : {}),
   }));
   const text = `${parts.join('\n')}\n`;
@@ -218,6 +235,7 @@ export function buildAuditExport(dir, {
     lines: realLines,
     truncated: truncated || cut,
     skipped,
+    unreadable,
     files: files.map((file) => file.name),
     filename: `icolink-audit-${stamp}.jsonl`,
     byteLength: Buffer.byteLength(text),

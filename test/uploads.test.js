@@ -649,3 +649,31 @@ test('S-106 落点目录名带 32 位随机串，不可预测', async () => {
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('文件名里的双向控制字符要压平：否则 invoice\u202Etxt.exe 会显示成 invoiceexe.txt', () => {
+  const name = safeFileName('invoice\u202Etxt.exe');
+  assert.equal(name.includes('\u202e'), false, 'RTL override 必须被替换');
+  assert.equal(safeFileName('a\u202Db.txt').includes('\u202d'), false);
+  assert.equal(safeFileName('bidi\u2066x\u2069.txt').includes('\u2066'), false);
+});
+
+test('上传目录有总占用上限：到顶时拒绝并说清怎么清理，而不是删旧批次', async () => {
+  const cwd = tempDir();
+  try {
+    const first = await saveUploads([{ name: 'a.txt', data: Buffer.from('0123456789') }], cwd);
+    assert.equal(first.files.length, 1);
+    // 上限设成 1 字节：第二次上传必须被拒绝，且错误里带清理提示。
+    await assert.rejects(
+      () => saveUploads([{ name: 'b.txt', data: Buffer.from('x') }], cwd, { uploadsBytes: 1 }),
+      (error) => {
+        assert.equal(error.code, 'upload_quota_exceeded');
+        assert.match(error.message, /清理/);
+        return true;
+      },
+    );
+    // 旧文件不能被悄悄删掉：历史运行的材料还指向它们。
+    assert.equal(existsSync(first.files[0].path), true);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

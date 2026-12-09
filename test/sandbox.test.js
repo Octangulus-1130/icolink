@@ -15,9 +15,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-import { findBinary, probeSandbox } from '../src/sandbox/probe.js';
+import { defaultTrust, findBinary, probeSandbox } from '../src/sandbox/probe.js';
 import { DEFAULT_SANDBOX_POLICY, normalizeSandboxPolicy, resolveSandboxPolicy } from '../src/sandbox/policy.js';
 import { buildSandboxLaunch } from '../src/sandbox/launch.js';
 
@@ -27,6 +29,22 @@ const CWD = path.resolve('/work/project');
 function existsOnly(files) {
   const set = new Set(files.map((file) => file.toLowerCase()));
   return (candidate) => set.has(candidate.toLowerCase());
+}
+
+/**
+ * 跨平台模拟「探测到一个真实可用的二进制」。
+ *
+ * 真实 fs 上 /usr/bin/bwrap 并不存在（本机是 Windows），realpath 必然失败。
+ * 这里只替换路径解析这一层，探测的过滤/选择逻辑仍然走真实代码。
+ */
+function fakeResolve(found) {
+  return {
+    path: found || '',
+    trusted: Boolean(found),
+    trustReason: found ? '' : '未找到',
+    writableByOthers: false,
+    realpathFailed: false,
+  };
 }
 
 test('A-407 探测：Windows 上如实报告没有可用机制，并写明原因', () => {
@@ -47,6 +65,7 @@ test('A-407 探测：Linux 上装了 bwrap 才算可用', () => {
     platform: 'linux',
     pathValue: '/usr/bin:/bin',
     exists: existsOnly(['/usr/bin/bwrap']),
+    resolve: fakeResolve,
   });
   assert.equal(withBwrap.best, 'bwrap');
   assert.deepEqual(withBwrap.levels.sort(), ['filesystem', 'network', 'process']);
@@ -57,6 +76,7 @@ test('A-407 探测：装了 firejail 但不会构造参数，不能当它可用'
     platform: 'linux',
     pathValue: '/usr/bin',
     exists: existsOnly(['/usr/bin/firejail']),
+    resolve: fakeResolve,
   });
   assert.equal(probe.best, '', '不会正确调用就等于没有');
   assert.match(probe.note, /firejail/);
@@ -245,3 +265,39 @@ test('A-407 参数构造：SBPL 里的引号与反斜杠被转义，目录名注
   assert.ok(profile.includes('\\"'), '双引号应当被转义');
 });
 
+
+test('A-407 信任判定：同 uid 可替换的二进制不算隔离边界', () => {
+  // Windows 没有 uid 语义：宁可判不可信，也不能给一个查不出属主的「已隔离」。
+  const win = defaultTrust('C://tools//bwrap.exe', 'win32');
+  assert.equal(win.trusted, false);
+  assert.match(win.reason, /Windows/);
+
+  if (process.platform !== 'win32') {
+    // 当前用户自己写出来的文件（临时目录）一定不满足「属主 root + 祖先不可写」。
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-trust-'));
+    const file = path.join(dir, 'bwrap');
+    fs.writeFileSync(file, '#!/bin/sh\n');
+    fs.chmodSync(file, 0o755);
+    const verdict = defaultTrust(file, process.platform);
+    assert.equal(verdict.trusted, false, '用户自己拥有的二进制不能作为隔离边界');
+  }
+});
+
+test('A-407 探测：二进制不可信时 best 为空，且原因说清是属主/权限问题', () => {
+  const probe = probeSandbox({
+    platform: 'linux',
+    pathValue: '/home/u/.local/bin:/usr/bin',
+    exists: existsOnly(['/home/u/.local/bin/bwrap']),
+    resolve: (found) => ({
+      path: found || '',
+      trusted: false,
+      trustReason: '/home/u/.local/bin 的属主不是 root',
+      writableByOthers: false,
+      realpathFailed: false,
+    }),
+  });
+  assert.equal(probe.best, '', '不可信的二进制不能被当成可用机制');
+  assert.equal(probe.mechanisms[0].trusted, false);
+  assert.match(probe.note, /不能作为隔离边界/);
+  assert.match(probe.note, /属主不是 root/);
+});

@@ -170,3 +170,18 @@ test('验收 MEDIUM：PNG 标成「文本」会被服务端改判，绕不过视
   // 改判之后必须真的触发能力闸，否则改判只是换了个字段名。
   assert.equal(needsVision(list), true);
 });
+
+test('验收 MEDIUM：PNG 标成 unsupported 且不给 mediaCategory，也不能绕过视觉闸', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'x.png');
+  fs.writeFileSync(file, pngHeader(64, 64));
+  const { assembleMaterials, needsVision } = await import('../src/materials.js');
+  const list = assembleMaterials(
+    [{ name: 'x.png', path: 'x.png', textStatus: 'unsupported', mediaCategory: '' }],
+    { cwd: dir },
+  );
+  // 客户端可以不说这是图片，文件头会替它说。
+  assert.equal(list[0].mediaCategory, 'image');
+  assert.equal(list[0].status, 'image');
+  assert.equal(needsVision(list), true, '否则图片会被静默忽略：既不进正文，也不触发 409');
+});

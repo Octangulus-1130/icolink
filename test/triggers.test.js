@@ -539,3 +539,65 @@ test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t
   assert.equal(started[0].budget.limits.maxDurationMs, 300_000, '24 小时被压回 5 分钟');
   assert.equal(manager.running, false);
 });
+
+/* ── 审计 B20 第 3、4、5、7 条 ───────────────────────────── */
+
+test('A-405 配置热重载：CLI 停用后服务端读到新值，写回不复活', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const service = new TriggerStore(file);
+  const cli = new TriggerStore(file);
+  service.load();
+  cli.load();
+
+  const created = cli.create({ name: '外部建的', workflowId: 'wf_abcdefgh', type: 'manual' }, {
+    workflow: {}, harnessIds: HARNESSES, validate,
+  });
+  assert.equal(service.reloadIfChanged(), true, '文件变了要重载');
+  assert.equal(service.get(created.trigger.id)?.name, '外部建的');
+
+  cli.setEnabled(created.trigger.id, false);
+  assert.equal(service.reloadIfChanged(), true);
+  assert.equal(service.get(created.trigger.id).enabled, false, 'CLI 的停用要生效');
+
+  // 服务端随后写一次（记录一次运行），不能把停用覆盖回 true。
+  service.recordRun(created.trigger.id, { runId: 'run_keep0001', at: new Date().toISOString() });
+  const fresh = new TriggerStore(file);
+  fresh.load();
+  assert.equal(fresh.get(created.trigger.id).enabled, false, '写回不能复活已停用的触发器');
+});
+
+test('A-405 每小时上限不再被 10 条展示环封顶', async (t) => {
+  const { triggers, manager, workflowId } = setup(t);
+  const created = triggers.create({
+    name: '高频', workflowId, type: 'manual', limits: { minIntervalSec: 0, maxRunsPerHour: 12 },
+  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const id = created.trigger.id;
+  const now = Date.now();
+  for (let index = 0; index < 11; index += 1) {
+    triggers.recordRun(id, { runId: `run_seed000${index}`, at: new Date(now - (index + 1) * 1000).toISOString() });
+  }
+  // 展示环只留 10 条，但小时计数有 11 条；上限 12 时第 12 次必须放行。
+  assert.equal(triggers.get(id).stats.runs.length, 10);
+  const result = await manager.fire(id);
+  assert.equal(result.skipped, undefined, `不该被误判成达到上限：${result.reason || ''}`);
+});
+
+test('A-405 监听路径越界：不挂监听，并把原因写回触发器', (t) => {
+  const { triggers, manager, workflowId, dir } = setup(t);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-trg-out-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const relative = path.relative(dir, outside);
+  const created = triggers.create({
+    name: '越界监听', workflowId, type: 'file', files: { paths: [relative] },
+  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  assert.equal(created.ok, true, created.error);
+
+  manager.start();
+  try {
+    const after = triggers.get(created.trigger.id);
+    assert.match(after.stats.lastError, /不在授权的工作区范围内/);
+  } finally {
+    manager.stop();
+  }
+});

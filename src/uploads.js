@@ -18,7 +18,7 @@
 
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, unlink, writeFile } from 'node:fs/promises';
 import { preprocessAttachment } from './attachments.js';
 import { OCR_LIMITS } from './ocr.js';
 import { isInsideRoot } from './security.js';
@@ -63,6 +63,12 @@ export const UPLOAD_LIMITS = Object.freeze({
   // 附件各等满一次就是十几分钟——上传请求早该返回了。超预算的剩下那些只记
   // 状态、不再解析，附件本身照常落盘。
   extractBudgetMs: 60_000,
+  // `<cwd>/.icolink/uploads/` 的总占用上限（1 GB）。
+  //
+  // 批次目录只增不减，而历史运行的材料仍指向里面的纯文本副本——自动删旧
+  // 会打断「查看提取内容」。所以到顶时拒绝新上传并要求用户清理，而不是
+  // 悄悄删掉别人还在引用的文件。
+  uploadsBytes: 1024 * 1024 * 1024,
 });
 
 export const MAX_UPLOAD_BYTES = UPLOAD_LIMITS.requestBytes;
@@ -93,7 +99,11 @@ function codedError(code, message) {
 export function safeFileName(raw) {
   const leaf = String(raw || '').split(/[\\/]/).pop() || '';
   let name = leaf
-    .replace(/[\u0000-\u001f<>:"|?*]/g, '_')
+    .replace(/[\u0000-\u001f\u007f-\u009f<>:"|?*]/g, '_')
+    // 双向控制字符不改字符本身，只改显示顺序：`invoice\u202Etxt.exe`
+    // 在界面上会显示成 `invoiceexe.txt`。文件名要给人看，也要给工具用，
+    // 两种读法必须一致。
+    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '_')
     .replace(/\s+/g, ' ')
     .trim();
   // Windows 保留设备名：CON.txt 之类打不开也删不掉。
@@ -362,6 +372,48 @@ async function ensureUploadsRoot(realCwd) {
   return real;
 }
 
+/**
+ * 上传目录的总占用上限。
+ *
+ * 只统计我们自己建的批次目录里的普通文件；链接与非目录一律跳过（它们要么
+ * 不是我们写的，要么大小不可信）。统计失败不阻断上传：这是配额，不是安全
+ * 边界——读不到某个目录时宁可放行，也不要让一次权限异常变成「永远传不了」。
+ */
+async function assertUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes) {
+  let total = 0;
+  let dirs;
+  try {
+    dirs = await readdir(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const dir of dirs) {
+    if (!dir.isDirectory()) continue;
+    const full = path.join(root, dir.name);
+    let names;
+    try {
+      names = await readdir(full);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      try {
+        const info = await lstat(path.join(full, name));
+        if (info.isFile()) total += info.size;
+      } catch {
+        // 并发清理 / 权限问题：这一项算不出来就算了。
+      }
+    }
+  }
+  if (total > limit) {
+    throw unsafePath(
+      `上传目录已占用 ${Math.round(total / 1024 / 1024)} MB，超过 ${Math.round(limit / 1024 / 1024)} MB 上限；`
+        + `请清理 ${root} 下的旧批次后再上传`,
+      'upload_quota_exceeded',
+    );
+  }
+}
+
 function numberedName(name, index) {
   if (index === 0) return name;
   const ext = path.extname(name);
@@ -525,6 +577,7 @@ async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
 export async function saveUploads(files, cwd, options = {}) {
   const {
     root = '', onBeforeWrite = null, extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs,
+    uploadsBytes = UPLOAD_LIMITS.uploadsBytes,
     // OCR 的注入点：测试要在没有 tesseract 的机器上验证两条分支（有引擎 / 没引擎）。
     ocrDetection = null, ocrImpl = null,
   } = options;
@@ -534,6 +587,7 @@ export async function saveUploads(files, cwd, options = {}) {
   // 也可能被别的调用方直接调起来。
   if (root && !isInsideRoot(root, realCwd)) throw unsafePath('工作目录不在授权的工作区范围内');
   const uploadsRoot = await ensureUploadsRoot(realCwd);
+  await assertUploadQuota(uploadsRoot, uploadsBytes);
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   // 128 位随机：目录名不该能被猜到，否则同机其它进程可以提前埋好链接。
@@ -546,6 +600,9 @@ export async function saveUploads(files, cwd, options = {}) {
 
   const saved = [];
   let skipped = 0;
+  // 分开计数：前端原来把所有跳过都说成「超出数量上限」，实际还包括文件
+  // 过大、文件名不合法、写入失败。原因说错比不说更糟。
+  const skippedReasons = { tooMany: 0, tooLarge: 0, unsafeName: 0 };
   // 整批共用一个截止时刻，而不是每个文件各算一份预算。
   const extractDeadline = Date.now() + Math.max(0, Number(extractBudgetMs) || 0);
   // OCR 每张都要起一个子进程：整批限量，用完的图片明确记「预算用完」。
@@ -553,20 +610,28 @@ export async function saveUploads(files, cwd, options = {}) {
   for (const file of files) {
     if (saved.length >= MAX_UPLOAD_FILES) {
       skipped += 1;
+      skippedReasons.tooMany += 1;
       continue;
     }
     if (!Buffer.isBuffer(file?.data) || file.data.length > MAX_UPLOAD_FILE_BYTES) {
       skipped += 1;
+      skippedReasons.tooLarge += 1;
       continue;
     }
     let written;
     try {
-      written = await writeUnique(realDir, file.name, file.data, { expectedReal: realDir, onBeforeWrite });
+      // 0600：上传的可能是合同、病历、身份证照片。目录已经是 0700，
+      // 但「目录权限」是继承来的保证，文件自身的 mode 才是它自己的边界；
+      // Windows 上忽略 mode，靠 ACL 继承父目录。
+      written = await writeUnique(realDir, file.name, file.data, {
+        expectedReal: realDir, onBeforeWrite, mode: 0o600,
+      });
     } catch (error) {
       // 文件名越界属于「这一条不要」，记一笔继续；upload_dir_unsafe（目录被
       // 换成链接之类的系统性问题）不在这里拦，必须往上抛中止整批。
       if (error?.code === 'unsafe_upload_path' || error?.code === 'name_conflict') {
         skipped += 1;
+        skippedReasons.unsafeName += 1;
         continue;
       }
       throw error;
@@ -584,8 +649,9 @@ export async function saveUploads(files, cwd, options = {}) {
       ...(ocrDetection ? { ocrDetection } : {}),
       ...(ocrImpl ? { ocrImpl } : {}),
     });
-    // 真的排进 OCR 了才扣预算：预算用完、引擎不可用都不该消耗名额。
-    if (prepared.textKind === 'ocr' || String(prepared.status || '').startsWith('ocr_')) {
+    // 真的排进 OCR 了才扣预算：没装引擎（ocr_unavailable）与「张数已用完」
+    // （ocr_budget）都是「没跑」，扣了会让计数比实际用掉的少。
+    if (prepared.textKind === 'ocr' || ['ocr_empty', 'ocr_timeout', 'ocr_failed'].includes(String(prepared.status || ''))) {
       ocrBudget -= 1;
     }
     entry.mediaType = prepared.mediaType;
@@ -610,7 +676,7 @@ export async function saveUploads(files, cwd, options = {}) {
     }
     saved.push(entry);
   }
-  return { dir: realDir, files: saved, skipped };
+  return { dir: realDir, files: saved, skipped, skippedReasons };
 }
 
 /**

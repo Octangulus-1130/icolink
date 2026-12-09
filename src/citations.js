@@ -82,7 +82,11 @@ export function resolveCitations(refs, materials, { excerptChars = CITATION_LIMI
       return {
         ...base,
         valid: false,
-        reason: `行号超出范围（这份材料共 ${total} 行）`,
+        // 正文被截断时不能说「这份材料共 N 行」——N 只是我们读过的那部分，
+        // Agent 从纯文本副本读到全文后引用第 200 行，会被这句误判成造假。
+        reason: material.truncated
+          ? `行号超出可校验范围（正文有截断，当前只校验到 ${total} 行）`
+          : `行号超出范围（这份材料共 ${total} 行）`,
         excerpt: '',
       };
     }

@@ -67,3 +67,19 @@ test('A-408 引用落库：条数有界、无效引用保留原因', () => {
   assert.ok(record[1].reason);
   assert.ok(CITATION_LIMITS.maxRefs > 0);
 });
+
+test('A-408 引用校验：正文被截断时，越界行号不能报「这份材料共 N 行」', () => {
+  // Agent 读的是全文（纯文本副本），它引用第 200 行是合理的；但内存里的
+  // 正文只注入了前 12000 字。把「我们读过的行数」说成「这份材料的总行数」
+  // 会把一条正确的引用记成造假。
+  const truncated = [{
+    id: 'M1',
+    status: 'text',
+    truncated: true,
+    text: Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行`).join('\n'),
+  }];
+  const [resolved] = resolveCitations([{ id: 'M1', from: 200, to: 201 }], truncated);
+  assert.equal(resolved.valid, false);
+  assert.match(resolved.reason, /可校验范围/);
+  assert.doesNotMatch(resolved.reason, /共 120 行/);
+});

@@ -187,3 +187,59 @@ test('A-408 没有材料时保持旧行为（不注入清单、不落字段）',
   assert.equal(run.materials, null);
   assert.equal(seen[0].includes('## 输入材料'), false);
 });
+
+test('A-408 单 Agent 运行也会校验引用：不汇总不等于不用对材料负责', async (t) => {
+  const store = tempStore(t);
+  const cwd = tempDir(t);
+  const note = path.join(cwd, 'note.txt');
+  fs.writeFileSync(note, '第一行\n第二行：必须用 Node 20\n第三行');
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([cwd]),
+    board: null,
+    // 只有一个参与者 → synthesize 为 false，走的是「没有汇总」的收尾路径。
+    execute: async () => ({ ...OK_STEP, output: '结论：必须用 Node 20 [M1:2]' }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '读一下材料',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd,
+    materials: [{ path: note, name: 'note.txt', textStatus: 'text' }],
+  });
+  const run = await waitRun(store, started.id);
+  assert.ok(Array.isArray(run.citations), '单 Agent 运行也应有 citations');
+  assert.equal(run.citations.length, 1);
+  assert.equal(run.citations[0].id, 'M1');
+  assert.equal(run.citations[0].valid, true);
+  assert.match(run.citations[0].excerpt, /Node 20/);
+});
+
+test('A-408 截断过的材料：引用落在注入上限之外时按全文校验', async (t) => {
+  const store = tempStore(t);
+  const cwd = tempDir(t);
+  const note = path.join(cwd, 'long.txt');
+  // 2000 行，远超注入时按字符截断的位置（这里用较小的 maxChars 模拟）。
+  fs.writeFileSync(note, Array.from({ length: 2000 }, (_, i) => `第 ${i + 1} 行`).join('\n'));
+
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig([cwd]),
+    board: null,
+    execute: async () => ({ ...OK_STEP, output: '见 [M1:1999-2000]' }),
+  });
+
+  const started = await orchestrator.start({
+    prompt: '读长文',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd,
+    materials: [{ path: note, name: 'long.txt', textStatus: 'text' }],
+  });
+  const run = await waitRun(store, started.id);
+  assert.ok(Array.isArray(run.citations) && run.citations.length === 1);
+  assert.equal(run.citations[0].valid, true, run.citations[0].reason);
+  assert.match(run.citations[0].excerpt, /第 2000 行/);
+});

@@ -28,7 +28,9 @@ function scopeOf(run, event = {}) {
   if (run.projectId) scope.projectId = run.projectId;
   if (run.parentRunId) scope.parentRunId = run.parentRunId;
   if (event.harnessId) scope.harnessId = event.harnessId;
-  if (event.id && event.kind !== 'run') scope.stepId = event.id;
+  // recovery 事件的 id 是 runId：写进 stepId 会造出一个不存在的步骤，
+  // 按 stepId 过滤时还会把「运行级决定」看成某一步的日志。
+  if (event.id && event.kind !== 'run' && event.kind !== 'recovery') scope.stepId = event.id;
   if (event.name) scope.source = event.name;
   return scope;
 }
@@ -70,6 +72,9 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
   // 运行能写 40 条一模一样的快照，把真正变化的那几条埋掉。
   const budgetSeen = new Map();
   const exceededSeen = new Map();
+  // 收尾可能被调用不止一次（store 明写「重复收尾是允许的」）。审计是
+  // append-only，重复写两个 run.end 会让「这次运行结束了几次」无从判断。
+  const finished = new Set();
 
   function onEvent(event, run) {
     if (!event || !run) return;
@@ -219,17 +224,32 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
     }
 
     if (event.kind === 'recovery') {
+      // 事件只带了 state/from/attempt；blocked/rerun/reused/forced 只在
+      // run.recovery 上。恢复是「运行级决定」，审计要能回答「跳过了什么、
+      // 为什么」——只剩一个 attempt 数字等于没记。
+      const recovery = run.recovery || {};
+      const counts = recovery.counts && typeof recovery.counts === 'object' ? recovery.counts : {};
       audit.append({
         type: 'recovery',
         event: 'recovery.resume',
         at,
-        scope: { ...scope, parentRunId: run.parentRunId || scope.parentRunId || '' },
-        outcome: outcomeOf(event.state),
-        reason: event.reason || '',
+        scope: { runId: run.id, projectId: run.projectId || '' },
+        // outcome 表达「这次恢复做了什么」，不跟 run.state：恢复发生时运行
+        // 往往还没结束，按 state 记会把一条正常恢复写成 failed。
+        outcome: recovery.childRunId
+          ? 'ok'
+          : (recovery.state === 'nothing' || recovery.state === 'dropped' ? 'skipped' : 'unknown'),
+        reason: recovery.reason || '',
         detail: {
-          state: event.state || '',
-          from: event.from || '',
-          attempt: Number(run.recovery?.attempt) || 0,
+          state: recovery.state || '',
+          from: recovery.fromRunId || '',
+          attempt: Number(recovery.attempt) || 0,
+          blocked: Array.isArray(recovery.blocked) ? recovery.blocked.length : 0,
+          reuse: Number(counts.reuse) || 0,
+          pending: Number(counts.pending) || 0,
+          interrupted: Number(counts.interrupted) || 0,
+          failed: Number(counts.failed) || 0,
+          forced: recovery.forced === true,
         },
       });
     }
@@ -308,9 +328,22 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
 
   function onFinish(run) {
     if (!run) return;
+    if (finished.has(run.id)) {
+      // 第二条收尾只清理去重状态，不再写一条 run.end。
+      budgetSeen.delete(run.id);
+      exceededSeen.delete(run.id);
+      return;
+    }
+    finished.add(run.id);
+    // 长期运行的进程里这个集合不能无界增长：Set 保留插入顺序，删最旧的一半。
+    if (finished.size > 2000) {
+      for (const id of [...finished].slice(0, 1000)) finished.delete(id);
+    }
     const at = run.endedAt || now().toISOString();
     const budget = run.budget || {};
     const rows = Array.isArray(budget.usage) ? budget.usage : [];
+    // 材料摘要在 store 里已经是「不含正文」的形状，这里只取 id/status。
+    const materials = Array.isArray(run.materials) ? run.materials : [];
     audit.append({
       type: 'run',
       event: 'run.end',
@@ -329,6 +362,16 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
         // 未知保持 null，不补 0：这是 budget.js 已经守住的规则。
         budgetUsed: rows[0] && rows[0].used != null ? Number(rows[0].used) : null,
         budgetUnknown: rows.filter((row) => row.source === 'unknown').length,
+        // 材料与引用（A-408）：审计要能回答「这次用了哪几份材料、哪些没读出
+        // 正文、最终引用了哪几条」。只记 id 与计数，不记文件名与正文——
+        // 文件名本身可能带客户名，而正文是内容。
+        materialCount: materials.length,
+        materialIds: materials.slice(0, 12).map((item) => String(item.id || '')).join(','),
+        materialsWithoutText: materials.filter((item) => item.status !== 'text' && item.status !== 'extracted').length,
+        citationCount: Array.isArray(run.citations) ? run.citations.length : 0,
+        citationsInvalid: Array.isArray(run.citations)
+          ? run.citations.filter((item) => item && item.valid === false).length
+          : 0,
       },
     });
     budgetSeen.delete(run.id);
@@ -349,6 +392,16 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
     if (step?.id) scope.stepId = step.id;
     if (step?.harnessId) scope.harnessId = step.harnessId;
     if (step?.taskId) scope.taskId = step.taskId;
+    // 工具名与参数键名都是 CLI（模型）说了算的自由文本。参数**值**已经排除，
+    // 但键名本身也可能是一段凭据（`{"sk_live_xxx": 1}` 的键不匹配任何密钥
+    // 正则）。只留标识符形态，其余一律丢弃。
+    const name = /^[A-Za-z0-9_.:-]{1,60}$/.test(String(info.name || ''))
+      ? String(info.name)
+      : 'unknown';
+    const argKeys = (Array.isArray(info.argKeys) ? info.argKeys : [])
+      .filter((key) => /^[A-Za-z_][A-Za-z0-9_]{0,23}$/.test(String(key)))
+      .slice(0, 12)
+      .join(',');
     audit.append({
       type: 'tool',
       event: 'tool.call',
@@ -356,8 +409,8 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
       scope,
       outcome: info.ok === true ? 'ok' : info.ok === false ? 'failed' : 'unknown',
       detail: {
-        name: info.name || '',
-        argKeys: Array.isArray(info.argKeys) ? info.argKeys.join(',').slice(0, 160) : '',
+        name,
+        argKeys: argKeys.slice(0, 160),
         ms: Number(info.ms) || 0,
         phase: info.phase || 'end',
       },

@@ -24,10 +24,10 @@ export function createCore({
   boardRoot,
   // 能力画像单独可注入：测试和冒烟不该往真实的 ~/.icolink 里写探测结果。
   capabilitiesFile,
-  // 启动时是否顺手清一次过期审计。默认 true（长驻服务需要它）；
-  // 只读命令（icolink audit list/status/export）必须传 false——
-  // 「看一眼」不该删证据，否则 prune 的 dry-run 清单是删完之后的状态。
-  autoPruneAudit = true,
+  // 启动时是否顺手清一次过期审计。**默认 false**：createCore 被所有只读命令
+  // 共用，`audit list` 不该在打印清单前先删证据；长驻入口（HTTP/MCP 服务）
+  // 监听成功后各自调用一次 audit.prune()。
+  autoPruneAudit = false,
 } = {}) {
   const config = new ConfigStore(configFile, capabilitiesFile);
   // 转换层与配置互相需要：它要问 config「这个 Harness 的上游是哪个地址」，

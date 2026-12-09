@@ -12,8 +12,8 @@
  * 为什么清理只删整个文件：删行要重写文件，回到第一条的问题。
  */
 import {
-  appendFileSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync,
-  openSync, readdirSync, readFileSync, rmSync, statSync, writeSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
+  openSync, readSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync,
 } from 'node:fs';
 import path from 'node:path';
 
@@ -62,6 +62,9 @@ export class AuditLog {
     now = () => new Date(),
     home = '',
     roots = [],
+    // 运行期清理：长驻进程不重启时，保留期与总量闸不能只在启动时跑一次。
+    pruneEveryWrites = 500,
+    pruneEveryMs = 10 * 60 * 1000,
   } = {}) {
     this.dir = dir;
     this.retentionDays = clampInt(retentionDays, 0, 3650, 30);
@@ -76,6 +79,14 @@ export class AuditLog {
     // 注意：多进程同时写同一个目录时 `n` 会重复——它只用于同文件内的稳定 tie-break，
     // 排序与去重一律以 `at` + 文件名 + 行号为准。
     this.counters = new Map();
+    // 运行期清理的节流计数：每 N 次写入或每 T 毫秒清一次。
+    this.pruneEveryWrites = clampInt(pruneEveryWrites, 1, 100000, 500);
+    this.pruneEveryMs = clampInt(pruneEveryMs, 1000, 24 * 60 * 60 * 1000, 10 * 60 * 1000);
+    this.writesSincePrune = 0;
+    this.lastPruneAt = this.now().getTime();
+    // 当前写入目标（当月文件 + 已用字节）。工具调用是高频写入，每次 append
+    // 都 readdir + sort + stat 会把事件循环同步占住；这里只在换月/换分片时刷新。
+    this.targetCache = null;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       statSync(dir);
@@ -107,6 +118,12 @@ export class AuditLog {
     for (const file of this.#files()) {
       if (file.month !== month) continue;
       try {
+        // 别人的进程可以直接往文件里追加。超过我们自己的分片上限就不再整份
+        // 读进来数行——`n` 只是同文件内的 tie-break，不值得为它冒内存风险。
+        if (statSync(path.join(this.dir, file.name)).size > this.maxFileBytes * 2) {
+          this.lastError = '审计文件超出预期大小，序号计数跳过';
+          continue;
+        }
         const text = readFileSync(path.join(this.dir, file.name), 'utf8');
         total += text.split('\n').filter(Boolean).length;
       } catch {
@@ -117,10 +134,13 @@ export class AuditLog {
     return total;
   }
 
-  /** 当前该写哪个分片：当月最后一个文件，写满就开下一个。 */
-  #targetFile(month, lineLength) {
+  /**
+   * 当前该写哪个分片：当月最后一个文件，写满就开下一个。
+   * 返回文件与**写入前的字节数**，调用方据此在内存里累加，不必每条都 stat。
+   */
+  #pickFile(month, lineLength) {
     const parts = this.#files().filter((file) => file.month === month);
-    if (!parts.length) return `audit-${month}.jsonl`;
+    if (!parts.length) return { name: `audit-${month}.jsonl`, size: 0 };
     const last = parts[parts.length - 1];
     const full = path.join(this.dir, last.name);
     let size = 0;
@@ -130,9 +150,21 @@ export class AuditLog {
       size = 0;
     }
     if (size > 0 && size + lineLength + 1 > this.maxFileBytes) {
-      return `audit-${month}.p${last.part + 1}.jsonl`;
+      return { name: `audit-${month}.p${last.part + 1}.jsonl`, size: 0 };
     }
-    return last.name;
+    return { name: last.name, size };
+  }
+
+  /** 取写入目标；命中缓存时不碰文件系统。 */
+  #target(month, lineLength) {
+    const cache = this.targetCache;
+    const rotate = !cache
+      || cache.month !== month
+      || (cache.size > 0 && cache.size + lineLength + 1 > this.maxFileBytes);
+    if (!rotate) return cache.name;
+    const picked = this.#pickFile(month, lineLength);
+    this.targetCache = { month, name: picked.name, size: picked.size };
+    return picked.name;
   }
 
   /**
@@ -155,7 +187,7 @@ export class AuditLog {
       return { ok: false, error: this.lastError };
     }
 
-    const name = this.#targetFile(month, line.length);
+    const name = this.#target(month, line.length);
     const file = path.join(this.dir, name);
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -166,27 +198,84 @@ export class AuditLog {
       if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
         throw new Error('审计目录被替换为链接或非目录');
       }
-      // lstat 与 write 之间仍有窗口：真正的一次性保证是 O_NOFOLLOW
-      // （POSIX）。Windows 上这个常量不存在，只能靠上面的预检 + 事后
-      // 复核；两者都留下，比只做一种强。
+      // lstat 与 write 之间仍有窗口：POSIX 用 O_NOFOLLOW，但 Windows 上这个
+      // 常量不存在，所以**打开之后再复核一次**（注释以前承诺过、代码里没有）：
+      // 符号链接、多链接（硬链接到别的文件）、realpath 跑出审计目录都拒绝写入。
       const noFollow = fsConstants.O_NOFOLLOW ?? 0;
       const flags = fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | noFollow;
       const fd = openSync(file, flags, 0o600);
       try {
+        const opened = fstatSync(fd);
+        const listed = lstatSync(file);
+        if (listed.isSymbolicLink()) throw new Error('审计文件被替换为符号链接');
+        if (opened.nlink > 1) throw new Error('审计文件是多链接（可能指向别处）');
+        const realDir = realpathSync.native(this.dir);
+        const realFile = realpathSync.native(file);
+        if (realDir !== path.dirname(realFile)) throw new Error('审计文件不在审计目录内');
         writeSync(fd, `${line}\n`);
       } finally {
         closeSync(fd);
       }
       this.counters.set(month, n);
+      // 缓存里的字节数必须跟着走，否则分片永远不会轮转。
+      if (this.targetCache && this.targetCache.name === name) {
+        this.targetCache.size += line.length + 1;
+      }
       this.writable = true;
       // 成功一次就把上次的错误清掉：否则瞬时失败的原因会永久挂在 status 上，
       // 运维学会忽略它，等于「审计坏了」永远不可见。
       this.lastError = '';
+      // 运行期清理：只在成功写入后尝试，失败也不影响这条记录。
+      this.writesSincePrune += 1;
+      const elapsed = now.getTime() - this.lastPruneAt;
+      if (this.writesSincePrune >= this.pruneEveryWrites || elapsed >= this.pruneEveryMs) {
+        this.writesSincePrune = 0;
+        this.lastPruneAt = now.getTime();
+        try {
+          this.prune();
+        } catch {
+          /* 清理失败留到下次；写盘本身已经成功 */
+        }
+      }
       return { ok: true, file: name, n };
     } catch (error) {
       this.writable = false;
       this.lastError = String(error?.message || error);
       return { ok: false, error: this.lastError };
+    }
+  }
+
+  /**
+   * 文件首/末条记录的 `at`（有界读，只取边缘 256 KB）。
+   *
+   * `oldestAt/newestAt` 以前取「月首零点」，界面会把「覆盖到本月 9 号」
+   * 显示成「覆盖到本月 1 号」——状态字段在撒谎。取不到就回落到月首。
+   */
+  #edgeAt(name, fromStart) {
+    const full = path.join(this.dir, name);
+    let text = '';
+    try {
+      const size = statSync(full).size;
+      const length = Math.min(size, 256 * 1024);
+      const fd = openSync(full, 'r');
+      try {
+        const buf = Buffer.alloc(length);
+        const position = fromStart ? 0 : Math.max(0, size - length);
+        const read = readSync(fd, buf, 0, length, position);
+        text = buf.subarray(0, read).toString('utf8');
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return '';
+    }
+    const lines = text.split('\n').filter((line) => line.trim());
+    const pick = fromStart ? lines[0] : lines[lines.length - 1];
+    try {
+      const record = JSON.parse(pick);
+      return typeof record?.at === 'string' && record.at ? record.at : '';
+    } catch {
+      return '';
     }
   }
 
@@ -248,6 +337,8 @@ export class AuditLog {
     }
 
     const left = this.#files();
+    // 删过文件之后，缓存里的目标可能已经被删掉（例如整月被清理）。
+    this.targetCache = null;
     return {
       removed,
       bytes: left.reduce((sum, file) => {
@@ -257,8 +348,12 @@ export class AuditLog {
           return sum;
         }
       }, 0),
-      oldestAt: left.length ? monthStart(left[0].month).toISOString() : '',
-      newestAt: left.length ? monthStart(left[left.length - 1].month).toISOString() : '',
+      oldestAt: left.length
+        ? (this.#edgeAt(left[0].name, true) || monthStart(left[0].month).toISOString())
+        : '',
+      newestAt: left.length
+        ? (this.#edgeAt(left[left.length - 1].name, false) || monthStart(left[left.length - 1].month).toISOString())
+        : '',
     };
   }
 
@@ -279,8 +374,12 @@ export class AuditLog {
       fileNames: files.map((file) => file.name),
       bytes,
       retentionDays: this.retentionDays,
-      oldestAt: files.length ? monthStart(files[0].month).toISOString() : '',
-      newestAt: files.length ? monthStart(files[files.length - 1].month).toISOString() : '',
+      oldestAt: files.length
+        ? (this.#edgeAt(files[0].name, true) || monthStart(files[0].month).toISOString())
+        : '',
+      newestAt: files.length
+        ? (this.#edgeAt(files[files.length - 1].name, false) || monthStart(files[files.length - 1].month).toISOString())
+        : '',
       lastError: this.lastError,
     };
   }

@@ -293,8 +293,12 @@ test('A-406 扫描：孤儿收尾的运行仍可恢复，正常结束的不会�
   assert.equal(entries[0].runId, crashed.id);
   assert.equal(entries[0].action, 'auto');
   assert.equal(entries[0].needsConfirmation, false);
-  // 正常结束那条的检查点是陈旧数据，扫描时清掉。
-  assert.equal(checkpoints.read(finished.id), null);
+  // 正常结束那条的检查点不该出现在列表里；但扫描是**纯读**，不能顺手删它
+  // ——GET /api/recovery 有写副作用时，A 进程刷新一次就可能删掉 B 正要处理的
+  // 那份。清理交给 prune / drop。
+  assert.notEqual(checkpoints.read(finished.id), null, '扫描不应删除检查点');
+  const after = store.get(finished.id);
+  assert.equal(after.recovery, null, '扫描也不该改运行记录');
 });
 
 test('A-406 放弃：删检查点并把结论记在运行上', (t) => {
@@ -607,4 +611,55 @@ test('A-406 跨进程恢复锁：另一个进程恢复中时，本进程拿到 4
     (error) => error.status === 404 || error.status === 409,
     '第二次恢复要么已完成（404），要么仍被判定进行中（409）',
   );
+});
+
+/* ── 审计 B20 第 6、8、10、11 条 ─────────────────────────── */
+
+test('A-406 恢复失败会把 attempt 写回检查点，自动恢复不再无限重试', async (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  const runId = 'run_fail0001';
+  const run = {
+    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+  };
+  checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')], progress: null });
+  const recovery = new RecoveryManager({
+    store: diskOnlyStore(run),
+    orchestrator: { resumeRun: async () => { throw new Error('执行者都卸载了'); } },
+    checkpoints,
+  });
+  await assert.rejects(() => recovery.recover(runId), /执行者都卸载了/);
+  const patched = checkpoints.read(runId);
+  assert.equal(patched.recovery?.attempt, 1, '失败也要记一次尝试');
+  // 失败一次后，自动恢复的门槛立刻降到「转人工」。
+  const plan = planRecovery(patched, { maxAutoAttempts: 1 });
+  assert.equal(plan.action, 'manual');
+});
+
+test('A-406 检查点裁剪：受保护的（待恢复）不会被数量闸删掉', (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  for (const id of ['run_prune1', 'run_prune2', 'run_prune3']) {
+    checkpoints.write({ id, state: 'FAILED', cwd: os.tmpdir() }, {
+      tasks: [task('a', 'PENDING')], progress: null,
+    });
+  }
+  // 最早写入的那份最旧；保护它之后，max=1 也不能删它。
+  const oldest = checkpoints.list().slice(-1)[0];
+  checkpoints.protect(oldest.runId);
+  checkpoints.prune(1);
+  assert.notEqual(checkpoints.read(oldest.runId), null, '受保护的检查点必须留下');
+});
+
+test('A-406 检查点写失败会留下 degraded 信号，不再静默降级', (t) => {
+  const parent = tempDir(t);
+  // 目录位置被一个普通文件占住：mkdir 必然失败。
+  const dir = path.join(parent, 'checkpoints');
+  fs.writeFileSync(dir, 'not a dir');
+  const checkpoints = new CheckpointStore(dir);
+  const out = checkpoints.write({ id: 'run_deg0001', state: 'FAILED', cwd: os.tmpdir() }, {
+    tasks: [task('a', 'PENDING')], progress: null,
+  });
+  assert.ok(out, '调用方仍拿到检查点对象（不打断运行）');
+  assert.ok(checkpoints.degraded, '必须留下降级原因');
 });

@@ -137,6 +137,10 @@ const SECRET_RULES = [
   { name: 'GitHub 令牌', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
   { name: 'AWS 访问键', re: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'Slack 令牌', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
+  // Stripe：`sk_live_…` / `rk_test_…` 是纯标识符字符，形状上跟普通工具名
+  // 没区别（`sk_live_4f9a…` 能通过「只留标识符」的过滤）。这类只能靠
+  // 前缀 + 长度识别。
+  { name: 'Stripe 密钥', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/ },
   { name: 'Bearer 令牌', re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/ },
   { name: 'Google 密钥', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   // JWT：三段 base64url，头段永远以 `eyJ`（`{"` 的 base64）开头。它在日志里
