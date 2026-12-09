@@ -665,7 +665,7 @@ export function killTree(child, onFail, deps = {}) {
  * 优先级高于预设里的同名变量：否则 CLI 还是直奔网关，转译层白开。
  */
 export function executeHarness({
-  harness, prompt, cwd, timeoutMs, signal, onChunk, secrets, extraEnv, envPassthrough,
+  harness, prompt, cwd, timeoutMs, signal, onChunk, onTool, secrets, extraEnv, envPassthrough,
   // 仅测试注入：真实流程里 kill 失败需要 15 秒才能观察到兜底，
   // 而「kill 一直不生效」本身无法用真实进程稳定制造。
   killTreeImpl, killGraceMs,
@@ -894,7 +894,7 @@ export function executeHarness({
       return;
     }
 
-    parser = createStreamParser(harness.streamFormat);
+    parser = createStreamParser(harness.streamFormat, { onTool });
 
     const armIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);

@@ -12,12 +12,15 @@
 
 const MAX_LINE = 1_000_000;
 
-function textFromContent(content) {
+function textFromContent(content, visit = null) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   const parts = [];
   for (const block of content) {
     if (!block || typeof block !== 'object') continue;
+    // 一次遍历同时取正文与工具事件：分两遍会让「文本块在前、工具块在后」
+    // 的消息被读两次，且顺序保证不了。
+    if (visit) visit(block);
     if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text);
     else if (block.type === 'content' && typeof block.text === 'string') parts.push(block.text);
   }
@@ -35,10 +38,59 @@ function createPlainParser() {
   };
 }
 
-function createClaudeJsonParser() {
+/**
+ * 参数只留键名，不留值。
+ *
+ * `Read` 的 input 里有 `file_path`，`Bash` 的有 `command`——值本身就是内容，
+ * 进了审计等于把 prompt/输出换了个地方存。键名足够回答「它用的是什么能力」。
+ */
+function argKeysOf(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
+  return Object.keys(input).filter((key) => typeof key === 'string' && key.length <= 40).slice(0, 12);
+}
+
+function createClaudeJsonParser({ onTool = null } = {}) {
   let rest = '';
   let sawMainText = false;
   let sawResult = false;
+  // tool_use → tool_result 配对。只记「已经结束」的调用：只有开始没有结果的
+  // 那条，说明进程在中途没了，写进去就是一条永远不知道成败的记录。
+  const pending = new Map();
+
+  /** 工具事件是旁路：回调抛异常不能影响正文解析。 */
+  function reportTool(info) {
+    if (typeof onTool !== 'function') return;
+    try {
+      onTool(info);
+    } catch {
+      // 审计坏了不该让这次执行失败。
+    }
+  }
+
+  function visitBlock(block) {
+    if (!block || typeof block !== 'object') return;
+    if (block.type === 'tool_use' && typeof block.name === 'string') {
+      pending.set(String(block.id || ''), {
+        name: block.name.slice(0, 60),
+        argKeys: argKeysOf(block.input),
+        at: Date.now(),
+      });
+      return;
+    }
+    if (block.type === 'tool_result') {
+      const id = String(block.tool_use_id || '');
+      const start = pending.get(id);
+      if (!start) return;
+      pending.delete(id);
+      reportTool({
+        name: start.name,
+        argKeys: start.argKeys,
+        ms: Math.max(0, Date.now() - start.at),
+        ok: block.is_error !== true,
+        phase: 'end',
+      });
+    }
+  }
 
   function readLine(line) {
     const trimmed = line.trim();
@@ -56,7 +108,7 @@ function createClaudeJsonParser() {
     const stream = event.parent_tool_use_id ? 'sub' : 'out';
 
     if (event.type === 'assistant' || event.type === 'user') {
-      const text = textFromContent(event.message?.content);
+      const text = textFromContent(event.message?.content, visitBlock);
       if (!text) return [];
       if (stream === 'out') sawMainText = true;
       return [{ stream, text: text.endsWith('\n') ? text : `${text}\n` }];
@@ -110,6 +162,8 @@ function createClaudeJsonParser() {
   };
 }
 
-export function createStreamParser(format) {
-  return format === 'claude-json' ? createClaudeJsonParser() : createPlainParser();
+export function createStreamParser(format, { onTool = null } = {}) {
+  return format === 'claude-json'
+    ? createClaudeJsonParser({ onTool })
+    : createPlainParser();
 }

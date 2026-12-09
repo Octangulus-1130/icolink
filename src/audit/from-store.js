@@ -330,5 +330,34 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
     exceededSeen.delete(run.id);
   }
 
-  return { onEvent, onUpdate, onFinish };
+  /**
+   * 工具调用（S7 合流）。只有能给出结构化流的 Harness（目前是 Claude 的
+   * stream-json）会走到这里；纯文本透传的 Harness 仍然只有子进程粒度。
+   *
+   * 记的是「用了什么能力」：工具名、参数**键名**、耗时、成败。参数值本身
+   * 就是内容，不进审计。
+   */
+  function onToolCall(run, step, info) {
+    if (!run || !info) return;
+    const scope = { runId: run.id };
+    if (run.projectId) scope.projectId = run.projectId;
+    if (step?.id) scope.stepId = step.id;
+    if (step?.harnessId) scope.harnessId = step.harnessId;
+    if (step?.taskId) scope.taskId = step.taskId;
+    audit.append({
+      type: 'tool',
+      event: 'tool.call',
+      at: now().toISOString(),
+      scope,
+      outcome: info.ok === true ? 'ok' : info.ok === false ? 'failed' : 'unknown',
+      detail: {
+        name: info.name || '',
+        argKeys: Array.isArray(info.argKeys) ? info.argKeys.join(',').slice(0, 160) : '',
+        ms: Number(info.ms) || 0,
+        phase: info.phase || 'end',
+      },
+    });
+  }
+
+  return { onEvent, onUpdate, onFinish, onToolCall };
 }

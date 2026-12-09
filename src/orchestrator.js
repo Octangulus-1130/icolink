@@ -4,6 +4,7 @@ import { resolveSandboxPolicy } from './sandbox/policy.js';
 import {
   assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision, summarizeMaterials,
 } from './materials.js';
+import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
 
 import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
@@ -244,6 +245,9 @@ function synthPrompt(task, results, { sources = [], materials = [] } = {}) {
     '',
     ...(sourceLines.length ? ['来源索引（引用时用方括号里的编号）：', ...sourceLines, ''] : []),
     ...(materialLines.length ? ['输入材料索引（引用材料内容时用方括号里的编号，例如「据扫描件 [M2]」）：', ...materialLines, ''] : []),
+    ...(materialLines.length
+      ? ['- 引用材料时尽量写成 [M1:行号] 或 [M1:起-止]，这样结论能落到具体行；只写 [M1] 也行']
+      : []),
     '请把它们合并成一份可直接执行的最终答案：',
     '- 保留一致且正确的部分，去掉重复内容',
     '- 对互相矛盾的地方给出你的判断和理由',
@@ -848,6 +852,8 @@ export class Orchestrator {
     this.sandboxPlans = new Map();
     // A-408：每次运行的输入材料提示词段（full 给规划，manifest 给子任务）。
     this.materialPrompts = new Map();
+    // A-408：完整材料（含正文）留给引用校验用；只对这一趟有效。
+    this.materialsByRun = new Map();
     // 每次运行一本预算账（O-210）。放在编排器手里而不是 store 里：账要活着
     // 才能随时读时钟判时长，store 里存的只是快照。
     this.budgets = new Map();
@@ -1160,6 +1166,8 @@ export class Orchestrator {
     if (materials.length) {
       this.store.updateRun(run.id, { materials: summarizeMaterials(materials) });
       this.materialPrompts.set(run.id, materialPrompts);
+      // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
+      this.materialsByRun.set(run.id, materials);
     }
 
     // A-407：沙箱计划在这里结算一次，整次运行共用。
@@ -1818,6 +1826,7 @@ export class Orchestrator {
         this.sandboxPlans.delete(runId);
         // 材料清单同样只对这一次运行有效（正文可能很大，不该长期驻留）。
         this.materialPrompts.delete(runId);
+        this.materialsByRun.delete(runId);
       }
 
       const run = this.store.get(runId);
@@ -2123,6 +2132,9 @@ export class Orchestrator {
           this.store.appendOutput(runId, step.id, text, stream);
           this.board?.append(runId, step.id, text, stream);
         },
+        // 工具调用摘要（A-410 合流）：只对能给出结构化流的 Harness 有值，
+        // 其余由子进程粒度的 agent.spawn / agent.stop 兜底。
+        onTool: (info) => this.store.recordToolCall(runId, step.id, info),
       });
       // 账要按**实测**记：output 是脱敏后的最终文本，durationMs 是子进程真实耗时。
       // 用请求前的时间戳去减会把排队时间也算成执行时间，那不是这一步的成本。
@@ -2331,6 +2343,7 @@ export class Orchestrator {
           this.store.appendSynthesis(runId, text, stream);
           this.board?.append(runId, synthesis.id, text, stream);
         },
+        onTool: (info) => this.store.recordToolCall(runId, synthesis.id, info),
       });
       this.board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
       this.store.updateSynthesis(runId, {
@@ -2344,6 +2357,15 @@ export class Orchestrator {
         stdinMode: result.stdinMode,
         endedAt: nowIso(),
       });
+      // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
+      // ——静默丢弃会让「结论可追溯」变成一句空话。
+      if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
+        const materials = this.materialsByRun.get(runId) || [];
+        if (materials.length) {
+          const resolved = resolveCitations(parseCitations(result.output), materials);
+          if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+        }
+      }
       return result;
     } finally {
       releaseSlots();

@@ -1021,6 +1021,26 @@ export class Store {
     this.#schedulePersist(runId);
   }
 
+  /**
+   * 工具调用摘要（A-410 的合流点）。
+   *
+   * 只通知观察者，**不进 `run.events`**：一次运行可能有几十次工具调用，
+   * 全塞进内存事件会把真正重要的状态迁移挤出 200 条窗口。审计要的是
+   * 「落盘留档」，不是「上屏滚动」。
+   *
+   * 找不到 run/step 就安静返回：执行层可能在收尾之后才送来最后一条，
+   * 那不是错误，不值得让调用方处理。
+   */
+  recordToolCall(runId, stepId, info = {}) {
+    const run = this.runs.get(runId);
+    if (!run) return;
+    // 汇总也是一次 Harness 调用：它不在 steps 里，但在 synthesis 上，
+    // 找不到就把 scope 里的 stepId 留空，而不是当成「没有这一步」。
+    const step = (run.steps || []).find((item) => item.id === stepId)
+      || (run.synthesis && run.synthesis.id === stepId ? run.synthesis : null);
+    this.#notify('onToolCall', run, step, info && typeof info === 'object' ? info : {});
+  }
+
   setSynthesis(runId, data) {
     const run = this.runs.get(runId);
     if (!run) return null;
