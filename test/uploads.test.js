@@ -677,3 +677,64 @@ test('上传目录有总占用上限：到顶时拒绝并说清怎么清理，�
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('上传配额：已有占用要加上本批大小，不能只看上传前的目录', async () => {
+  const cwd = tempDir();
+  const uploads = path.join(cwd, '.icolink', 'uploads');
+  try {
+    mkdirSync(path.join(uploads, 'old-batch'), { recursive: true });
+    writeFileSync(path.join(uploads, 'old-batch', 'old.bin'), Buffer.alloc(60));
+    // 已有 60 B、本批 50 B、上限 100 B：只看旧占用（60 <= 100）会放行，
+    // 传完就变成 110 B——配额等于没有。
+    await assert.rejects(
+      () => saveUploads([{ name: 'new.bin', data: Buffer.alloc(50) }], cwd, { uploadsBytes: 100 }),
+      (error) => {
+        assert.equal(error.code, 'upload_quota_exceeded');
+        assert.match(error.message, /本次|正在写入/);
+        return true;
+      },
+    );
+    // 拒绝时不该留下半批文件。
+    assert.equal(existsSync(path.join(uploads, 'old-batch', 'old.bin')), true);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('上传配额：已有 + 本批刚好等于上限时放行，不多算', async () => {
+  const cwd = tempDir();
+  const uploads = path.join(cwd, '.icolink', 'uploads');
+  try {
+    mkdirSync(path.join(uploads, 'old-batch'), { recursive: true });
+    writeFileSync(path.join(uploads, 'old-batch', 'old.bin'), Buffer.alloc(40));
+    const result = await saveUploads(
+      [{ name: 'new.bin', data: Buffer.alloc(60) }],
+      cwd,
+      { uploadsBytes: 100 },
+    );
+    assert.equal(result.files.length, 1);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('上传配额：并发批次不能各自按同一份旧占用一起通过', async () => {
+  const cwd = tempDir();
+  try {
+    // 上限只装得下一个 60 B 批次。没有预留时，两个请求会同时读到 0 B
+    // 然后都通过；有预留时第二个必须看见第一个的占用。
+    const batch = () => saveUploads(
+      [{ name: 'x.bin', data: Buffer.alloc(60) }],
+      cwd,
+      { uploadsBytes: 100 },
+    );
+    const settled = await Promise.allSettled([batch(), batch()]);
+    const ok = settled.filter((item) => item.status === 'fulfilled');
+    const failed = settled.filter((item) => item.status === 'rejected');
+    assert.equal(ok.length, 1, '100 B 上限只该放进一个 60 B 批次');
+    assert.equal(failed.length, 1);
+    assert.equal(failed[0].reason?.code, 'upload_quota_exceeded');
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

@@ -373,19 +373,50 @@ async function ensureUploadsRoot(realCwd) {
 }
 
 /**
- * 上传目录的总占用上限。
+ * 本批要写入的字节数。
+ *
+ * 只算真正会落盘的条目：超过数量上限的、单个文件过大被跳过的都不占配额。
+ * 宁可多算（例如后面写失败的那一条），也不能少算——配额失效的代价是磁盘
+ * 被写满，而少算一条只会在极端情况下让一次上传被拒。
+ */
+function planUploadBytes(files) {
+  let total = 0;
+  let accepted = 0;
+  for (const file of Array.isArray(files) ? files : []) {
+    if (accepted >= MAX_UPLOAD_FILES) break;
+    if (!Buffer.isBuffer(file?.data) || file.data.length > MAX_UPLOAD_FILE_BYTES) continue;
+    total += file.data.length;
+    accepted += 1;
+  }
+  return total;
+}
+
+/**
+ * 正在写、还没落完的批次占用。
+ *
+ * 只在本进程内有效：上传由同一个服务器进程处理，这就够了。没有它时，
+ * 多个并发上传会各自读到「旧的已占用」，然后一起通过检查——配额被绕过。
+ */
+let reservedUploadBytes = 0;
+
+function releaseUploadBytes(bytes) {
+  reservedUploadBytes = Math.max(0, reservedUploadBytes - Math.max(0, Number(bytes) || 0));
+}
+
+/**
+ * 统计上传根下已有的普通文件字节数。
  *
  * 只统计我们自己建的批次目录里的普通文件；链接与非目录一律跳过（它们要么
- * 不是我们写的，要么大小不可信）。统计失败不阻断上传：这是配额，不是安全
- * 边界——读不到某个目录时宁可放行，也不要让一次权限异常变成「永远传不了」。
+ * 不是我们写的，要么大小不可信）。读不到就当 0：这是配额，不是安全边界，
+ * 不能让一次权限异常变成「永远传不了」。
  */
-async function assertUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes) {
+async function measureUploadBytes(root) {
   let total = 0;
   let dirs;
   try {
     dirs = await readdir(root, { withFileTypes: true });
   } catch {
-    return;
+    return 0;
   }
   for (const dir of dirs) {
     if (!dir.isDirectory()) continue;
@@ -405,13 +436,31 @@ async function assertUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes) {
       }
     }
   }
-  if (total > limit) {
+  return total;
+}
+
+/**
+ * 预留本批字节并检查上限。
+ *
+ * await 只发生在测量阶段；测量之后到「占用写入」之间没有 await，所以同一
+ * 进程的并发上传不会各自按同一份旧占用一起通过——第二个请求会看见第一个
+ * 的预留。没有这一步时，「已占 990 MB 再传 32 MB」也会先通过、传完才超。
+ */
+async function reserveUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes, bytes = 0) {
+  const total = await measureUploadBytes(root);
+  const planned = Math.max(0, Number(bytes) || 0);
+  const reserved = reservedUploadBytes;
+  const projected = total + reserved + planned;
+  if (projected > limit) {
+    const used = Math.round(total / 1024 / 1024);
+    const pending = Math.round((reserved + planned) / 1024 / 1024);
     throw unsafePath(
-      `上传目录已占用 ${Math.round(total / 1024 / 1024)} MB，超过 ${Math.round(limit / 1024 / 1024)} MB 上限；`
-        + `请清理 ${root} 下的旧批次后再上传`,
+      `上传目录已占用 ${used} MB，本次与正在写入的共 ${pending} MB，`
+        + `超过 ${Math.round(limit / 1024 / 1024)} MB 上限；请清理 ${root} 下的旧批次后再上传`,
       'upload_quota_exceeded',
     );
   }
+  reservedUploadBytes = reserved + planned;
 }
 
 function numberedName(name, index) {
@@ -587,96 +636,103 @@ export async function saveUploads(files, cwd, options = {}) {
   // 也可能被别的调用方直接调起来。
   if (root && !isInsideRoot(root, realCwd)) throw unsafePath('工作目录不在授权的工作区范围内');
   const uploadsRoot = await ensureUploadsRoot(realCwd);
-  await assertUploadQuota(uploadsRoot, uploadsBytes);
+  // 先预留再检查：配额要把本批字节算进来，否则「已占 990 MB 再传 32 MB」
+  // 会通过检查、传完就超；并发上传也会各自读到同一份旧占用一起挤过去。
+  const plannedBytes = planUploadBytes(files);
+  await reserveUploadQuota(uploadsRoot, uploadsBytes, plannedBytes);
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    // 128 位随机：目录名不该能被猜到，否则同机其它进程可以提前埋好链接。
+    const dir = path.join(uploadsRoot, `${stamp}-${randomBytes(16).toString('hex')}`);
+    await mkdir(dir, { recursive: false, mode: 0o700 });
+    // 刚建出来的目录也复核一次，避免「父目录在两次检查之间被换成链接」。
+    const realDir = await realpath(dir);
+    if (!isInsideRoot(realCwd, realDir)) throw unsafePath();
+    if (root && !isInsideRoot(root, realDir)) throw unsafePath('上传目录跑出了授权的工作区');
 
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  // 128 位随机：目录名不该能被猜到，否则同机其它进程可以提前埋好链接。
-  const dir = path.join(uploadsRoot, `${stamp}-${randomBytes(16).toString('hex')}`);
-  await mkdir(dir, { recursive: false, mode: 0o700 });
-  // 刚建出来的目录也复核一次，避免「父目录在两次检查之间被换成链接」。
-  const realDir = await realpath(dir);
-  if (!isInsideRoot(realCwd, realDir)) throw unsafePath();
-  if (root && !isInsideRoot(root, realDir)) throw unsafePath('上传目录跑出了授权的工作区');
-
-  const saved = [];
-  let skipped = 0;
-  // 分开计数：前端原来把所有跳过都说成「超出数量上限」，实际还包括文件
-  // 过大、文件名不合法、写入失败。原因说错比不说更糟。
-  const skippedReasons = { tooMany: 0, tooLarge: 0, unsafeName: 0 };
-  // 整批共用一个截止时刻，而不是每个文件各算一份预算。
-  const extractDeadline = Date.now() + Math.max(0, Number(extractBudgetMs) || 0);
-  // OCR 每张都要起一个子进程：整批限量，用完的图片明确记「预算用完」。
-  let ocrBudget = OCR_LIMITS.maxImages;
-  for (const file of files) {
-    if (saved.length >= MAX_UPLOAD_FILES) {
-      skipped += 1;
-      skippedReasons.tooMany += 1;
-      continue;
-    }
-    if (!Buffer.isBuffer(file?.data) || file.data.length > MAX_UPLOAD_FILE_BYTES) {
-      skipped += 1;
-      skippedReasons.tooLarge += 1;
-      continue;
-    }
-    let written;
-    try {
-      // 0600：上传的可能是合同、病历、身份证照片。目录已经是 0700，
-      // 但「目录权限」是继承来的保证，文件自身的 mode 才是它自己的边界；
-      // Windows 上忽略 mode，靠 ACL 继承父目录。
-      written = await writeUnique(realDir, file.name, file.data, {
-        expectedReal: realDir, onBeforeWrite, mode: 0o600,
-      });
-    } catch (error) {
-      // 文件名越界属于「这一条不要」，记一笔继续；upload_dir_unsafe（目录被
-      // 换成链接之类的系统性问题）不在这里拦，必须往上抛中止整批。
-      if (error?.code === 'unsafe_upload_path' || error?.code === 'name_conflict') {
+    const saved = [];
+    let skipped = 0;
+    // 分开计数：前端原来把所有跳过都说成「超出数量上限」，实际还包括文件
+    // 过大、文件名不合法、写入失败。原因说错比不说更糟。
+    const skippedReasons = { tooMany: 0, tooLarge: 0, unsafeName: 0 };
+    // 整批共用一个截止时刻，而不是每个文件各算一份预算。
+    const extractDeadline = Date.now() + Math.max(0, Number(extractBudgetMs) || 0);
+    // OCR 每张都要起一个子进程：整批限量，用完的图片明确记「预算用完」。
+    let ocrBudget = OCR_LIMITS.maxImages;
+    for (const file of files) {
+      if (saved.length >= MAX_UPLOAD_FILES) {
         skipped += 1;
-        skippedReasons.unsafeName += 1;
+        skippedReasons.tooMany += 1;
         continue;
       }
-      throw error;
-    }
-    const entry = { name: written.target, size: file.data.length, path: written.full };
-
-    // 先看内容再决定要不要抽：后缀只是命名习惯，改了名的 docx 也照样是 docx。
-    // 抽取失败、超时、线程崩了都只影响 textStatus——附件在上一行已经落盘，
-    // 「上传成功」与「能不能读出字」是两件事。
-    const prepared = await preprocessAttachment(file.data, written.target, {
-      deadline: extractDeadline,
-      // OCR 要按文件读：传入刚落盘的路径；批次内张数有上限（每张都是一次子进程）。
-      filePath: written.full,
-      ocrBudget,
-      ...(ocrDetection ? { ocrDetection } : {}),
-      ...(ocrImpl ? { ocrImpl } : {}),
-    });
-    // 真的排进 OCR 了才扣预算：没装引擎（ocr_unavailable）与「张数已用完」
-    // （ocr_budget）都是「没跑」，扣了会让计数比实际用掉的少。
-    if (prepared.textKind === 'ocr' || ['ocr_empty', 'ocr_timeout', 'ocr_failed'].includes(String(prepared.status || ''))) {
-      ocrBudget -= 1;
-    }
-    entry.mediaType = prepared.mediaType;
-    entry.mediaCategory = prepared.mediaCategory;
-    entry.kind = prepared.kind;
-    entry.detectedBy = prepared.detectedBy;
-    entry.sha256 = prepared.sha256;
-    entry.hashSkipped = prepared.hashSkipped;
-    entry.extractorVersion = prepared.extractorVersion;
-    entry.textStatus = prepared.status;
-    if (prepared.status === 'extracted') {
-      const textWritten = await writeExtractedText(written, prepared, realDir);
-      if (textWritten) {
-        entry.textPath = textWritten.full;
-        entry.textKind = prepared.textKind;
-        entry.textChars = prepared.chars;
-      } else {
-        // 抽取成功但副本写不进去：附件仍然可用，可「可读副本没写成」必须能被
-        // 看见，否则用户会以为模型已经读到了全文。
-        entry.textStatus = 'write_failed';
+      if (!Buffer.isBuffer(file?.data) || file.data.length > MAX_UPLOAD_FILE_BYTES) {
+        skipped += 1;
+        skippedReasons.tooLarge += 1;
+        continue;
       }
+      let written;
+      try {
+        // 0600：上传的可能是合同、病历、身份证照片。目录已经是 0700，
+        // 但「目录权限」是继承来的保证，文件自身的 mode 才是它自己的边界；
+        // Windows 上忽略 mode，靠 ACL 继承父目录。
+        written = await writeUnique(realDir, file.name, file.data, {
+          expectedReal: realDir, onBeforeWrite, mode: 0o600,
+        });
+      } catch (error) {
+        // 文件名越界属于「这一条不要」，记一笔继续；upload_dir_unsafe（目录被
+        // 换成链接之类的系统性问题）不在这里拦，必须往上抛中止整批。
+        if (error?.code === 'unsafe_upload_path' || error?.code === 'name_conflict') {
+          skipped += 1;
+          skippedReasons.unsafeName += 1;
+          continue;
+        }
+        throw error;
+      }
+      const entry = { name: written.target, size: file.data.length, path: written.full };
+
+      // 先看内容再决定要不要抽：后缀只是命名习惯，改了名的 docx 也照样是 docx。
+      // 抽取失败、超时、线程崩了都只影响 textStatus——附件在上一行已经落盘，
+      // 「上传成功」与「能不能读出字」是两件事。
+      const prepared = await preprocessAttachment(file.data, written.target, {
+        deadline: extractDeadline,
+        // OCR 要按文件读：传入刚落盘的路径；批次内张数有上限（每张都是一次子进程）。
+        filePath: written.full,
+        ocrBudget,
+        ...(ocrDetection ? { ocrDetection } : {}),
+        ...(ocrImpl ? { ocrImpl } : {}),
+      });
+      // 真的排进 OCR 了才扣预算：没装引擎（ocr_unavailable）与「张数已用完」
+      // （ocr_budget）都是「没跑」，扣了会让计数比实际用掉的少。
+      if (prepared.textKind === 'ocr' || ['ocr_empty', 'ocr_timeout', 'ocr_failed'].includes(String(prepared.status || ''))) {
+        ocrBudget -= 1;
+      }
+      entry.mediaType = prepared.mediaType;
+      entry.mediaCategory = prepared.mediaCategory;
+      entry.kind = prepared.kind;
+      entry.detectedBy = prepared.detectedBy;
+      entry.sha256 = prepared.sha256;
+      entry.hashSkipped = prepared.hashSkipped;
+      entry.extractorVersion = prepared.extractorVersion;
+      entry.textStatus = prepared.status;
+      if (prepared.status === 'extracted') {
+        const textWritten = await writeExtractedText(written, prepared, realDir);
+        if (textWritten) {
+          entry.textPath = textWritten.full;
+          entry.textKind = prepared.textKind;
+          entry.textChars = prepared.chars;
+        } else {
+          // 抽取成功但副本写不进去：附件仍然可用，可「可读副本没写成」必须能被
+          // 看见，否则用户会以为模型已经读到了全文。
+          entry.textStatus = 'write_failed';
+        }
+      }
+      saved.push(entry);
     }
-    saved.push(entry);
+    return { dir: realDir, files: saved, skipped, skippedReasons };
+  } finally {
+    // 成功、跳过、异常都要把预留还回去；泄漏一次就会让后续上传被误拒。
+    releaseUploadBytes(plannedBytes);
   }
-  return { dir: realDir, files: saved, skipped, skippedReasons };
 }
 
 /**
