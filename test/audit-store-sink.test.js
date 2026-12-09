@@ -173,3 +173,32 @@ test('审计接线：prompt 正文不进审计，只留长度', (t) => {
   assert.equal(created.event, 'run.created');
   assert.equal(created.detail.promptChars, prompt.length);
 });
+
+test('审计接线：步骤终态的耗时、退出码与失败分类随事件带出，不掉 0', (t) => {
+  const { dir, store } = boot(t);
+  const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['a'] });
+  const step = store.addStep(run.id, { harnessId: 'a', name: 's' });
+  store.updateStep(run.id, step.id, { state: STATES.RUNNING });
+  // 关键：这些字段与 state 在**同一个 patch** 里。以前 #record 先推事件、
+  // 赋值在后，审计读到的 durationMs/exitCode 永远是 0，failureKind 永远空。
+  store.updateStep(run.id, step.id, {
+    state: STATES.FAILED,
+    durationMs: 1234,
+    exitCode: 7,
+    truncated: true,
+    failure: { kind: 'auth', retryable: true },
+    error: '认证失败',
+  });
+
+  const records = readRecords(dir);
+  const stop = records.find((item) => item.event === 'agent.stop');
+  assert.ok(stop, `应有 agent.stop，实际：${records.map((x) => x.event).join(',')}`);
+  assert.equal(stop.detail.durationMs, 1234, '耗时不能是 0');
+  assert.equal(stop.detail.exitCode, 7, '退出码不能是 0');
+
+  const raised = records.find((item) => item.event === 'error.raised');
+  assert.ok(raised);
+  assert.equal(raised.detail.failureKind, 'auth', '失败分类不能是空串');
+  assert.equal(raised.detail.retryable, true);
+});
+

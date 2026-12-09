@@ -136,16 +136,27 @@ export function buildAuditExport(dir, {
 
   if (format === 'csv') {
     const lines = [CSV_COLUMNS.join(',')];
+    // CSV 以前直接 join 返回，完全绕过字节闸：200k 条就能把内存打满。
+    // 现在与 jsonl 走同一道闸，并且是**增量**计数，不做「拼完再退」。
+    let bytes = Buffer.byteLength(lines[0]) + 1;
+    let cut = false;
     for (const record of records) {
       const row = flatten(record);
-      lines.push(CSV_COLUMNS.map((column) => csvCell(row[column])).join(','));
+      const line = CSV_COLUMNS.map((column) => csvCell(row[column])).join(',');
+      const size = Buffer.byteLength(line) + 1;
+      if (bytes + size > MAX_EXPORT_BYTES) {
+        cut = true;
+        break;
+      }
+      lines.push(line);
+      bytes += size;
     }
     const text = `${lines.join('\n')}\n`;
     return {
       text,
       format: 'csv',
-      lines: records.length,
-      truncated,
+      lines: lines.length - 1,
+      truncated: truncated || cut,
       skipped,
       files: files.map((file) => file.name),
       filename: `icolink-audit-${stamp}.csv`,
@@ -153,47 +164,39 @@ export function buildAuditExport(dir, {
     };
   }
 
-  const lines = [];
-  lines.push(JSON.stringify({
+  const header = JSON.stringify({
     type: 'export.header', v: 1, at: generatedAt, filters, records: records.length,
-  }));
-  for (const record of records) lines.push(JSON.stringify(record));
-  lines.push(JSON.stringify({
-    type: 'export.footer', v: 1, at: generatedAt, lines: records.length, truncated, skipped,
-  }));
-
-  let text = `${lines.join('\n')}\n`;
-  if (Buffer.byteLength(text) > MAX_EXPORT_BYTES) {
-    // 超字节闸：按行退，直到落回上限内。退掉的行必须体现在 footer 里，
-    // 否则「导出了 8 万条」和文件里实际的条数对不上。
-    let keep = lines.length - 1;
-    while (keep > 2 && Buffer.byteLength(`${lines.slice(0, keep).join('\n')}\n`) > MAX_EXPORT_BYTES) {
-      keep -= 1;
+  });
+  const parts = [header];
+  let bytes = Buffer.byteLength(header) + 1;
+  let cut = false;
+  // 增量累计，一旦超闸立刻停：原来的做法是「先全部拼好、再逐行退」，
+  // 那个 while 循环每次都重新 Buffer.byteLength 整份字符串，是 O(n²)。
+  // 还要给 footer 留出余量，否则刚好卡在边界上会把尾行挤掉。
+  const FOOTER_ROOM = 512;
+  for (const record of records) {
+    const line = JSON.stringify(record);
+    const size = Buffer.byteLength(line) + 1;
+    if (bytes + size > MAX_EXPORT_BYTES - FOOTER_ROOM) {
+      cut = true;
+      break;
     }
-    const kept = lines.slice(0, keep);
-    const realLines = kept.length - 1;
-    kept.push(JSON.stringify({
-      type: 'export.footer', v: 1, at: generatedAt, lines: realLines,
-      truncated: true, skipped, reason: 'byte_cap',
-    }));
-    text = `${kept.join('\n')}\n`;
-    return {
-      text,
-      format: 'jsonl',
-      lines: realLines,
-      truncated: true,
-      skipped,
-      files: files.map((file) => file.name),
-      filename: `icolink-audit-${stamp}.jsonl`,
-      byteLength: Buffer.byteLength(text),
-    };
+    parts.push(line);
+    bytes += size;
   }
+  const realLines = parts.length - 1;
+  parts.push(JSON.stringify({
+    type: 'export.footer', v: 1, at: generatedAt, lines: realLines,
+    truncated: truncated || cut, skipped,
+    ...(cut ? { reason: 'byte_cap' } : {}),
+  }));
+  const text = `${parts.join('\n')}\n`;
 
   return {
     text,
     format: 'jsonl',
-    lines: records.length,
-    truncated,
+    lines: realLines,
+    truncated: truncated || cut,
     skipped,
     files: files.map((file) => file.name),
     filename: `icolink-audit-${stamp}.jsonl`,

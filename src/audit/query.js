@@ -13,6 +13,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { clampInt } from '../util.js';
+import { normalizeAuditRecord } from './schema.js';
+import { maskRecord } from './redact.js';
 
 const FILE_RE = /^audit-(\d{4})-(\d{2})(?:\.p(\d{1,3}))?\.jsonl$/;
 /** 单次查询最多扫这么多行。超出就把范围交给调用方去收窄。 */
@@ -83,6 +85,9 @@ function searchable(record) {
 export function readAudit(dir, {
   from = '', to = '', type = '', event = '', runId = '', harnessId = '', projectId = '',
   outcome = '', q = '', limit = 200, cursor = '', maxScanLines = MAX_SCAN_LINES,
+  // 读侧也要掩码：文件可能来自旧版本，也可能被人改过。写入时掩过不代表
+  // 读到的就是掩过的。
+  home = '', roots = [],
 } = {}) {
   const files = selectAuditFiles(dir, { from, to });
   const wanted = clampInt(limit, 1, MAX_LIMIT, 200);
@@ -128,11 +133,19 @@ export function readAudit(dir, {
         skipped += 1;
         continue;
       }
-      if (!matchOne(record, { type, event, runId, harnessId, projectId, outcome })) continue;
-      if (from && record.at && record.at < from) continue;
-      if (to && record.at && record.at > to) continue;
-      if (needle && !searchable(record).includes(needle)) continue;
-      rows.push({ record, file: file.name, line: index + 1 });
+      // 读侧复检：只放行白名单内的形状，并重新掩码。旧文件/被改过的文件
+      // 可能带着 prompt、任意键甚至别处的路径。
+      const clean = normalizeAuditRecord(record);
+      if (!clean) {
+        skipped += 1;
+        continue;
+      }
+      const masked = maskRecord(clean, { home, roots });
+      if (!matchOne(masked, { type, event, runId, harnessId, projectId, outcome })) continue;
+      if (from && masked.at && masked.at < from) continue;
+      if (to && masked.at && masked.at > to) continue;
+      if (needle && !searchable(masked).includes(needle)) continue;
+      rows.push({ record: masked, file: file.name, line: index + 1 });
     }
     if (truncated) break;
   }

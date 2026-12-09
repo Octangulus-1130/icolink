@@ -157,7 +157,10 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
 
       if (event.state === STATES.FAILED || event.state === STATES.TIMED_OUT
         || event.state === STATES.CANCELLED) {
-        const failure = failureOf(run, event) || {};
+        // 事件里带的是**这次 patch 真正写进去的值**：durationMs/exitCode/failure
+        // 是在 #record 之后才赋给 entity 的，只读 entity 会拿到上一轮的 0。
+        const failure = event.failure || failureOf(run, event) || {};
+        const exitCode = Number(event.exitCode ?? entity?.exitCode) || 0;
         audit.append({
           type: 'error',
           event: 'error.raised',
@@ -169,8 +172,8 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
             state: event.state,
             failureKind: failure.kind || '',
             retryable: failure.retryable === true,
-            exitCode: Number(entity?.exitCode) || 0,
-            truncated: entity?.truncated === true,
+            exitCode,
+            truncated: event.truncated ?? entity?.truncated === true,
           },
         });
         // 失败同时是一条 Agent 停止：否则「启动了几次、停了几次」对不上。
@@ -182,8 +185,8 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
           outcome: outcomeOf(event.state),
           detail: {
             state: event.state,
-            durationMs: Number(entity?.durationMs) || 0,
-            exitCode: Number(entity?.exitCode) || 0,
+            durationMs: Number(event.durationMs ?? entity?.durationMs) || 0,
+            exitCode,
             outputBytes: String(entity?.output || '').length,
           },
         });
@@ -314,7 +317,9 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
       at,
       scope: { runId: run.id, projectId: run.projectId || '' },
       outcome: outcomeOf(run.state),
-      reason: run.outcome || '',
+      // 沙箱拒绝启动这类 0 步失败，outcome 是 null、只有 note 里有原因。
+      // 不回落的话，审计里就只剩一条「失败，没有原因」。
+      reason: run.outcome || run.note || '',
       detail: {
         state: run.state || '',
         durationMs: run.startedAt ? Math.max(0, Date.parse(at) - Date.parse(run.startedAt)) : 0,
@@ -367,12 +372,20 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
    */
   function onSandbox(run, policy) {
     if (!run || !policy) return;
+    // 拒绝启动（ok:false）与「默认就没开」在字段上必须能分开：只看 mode 的话
+    // 两者都是 off，机器读不出来，只能去读 reason 文本。
+    const outcome = policy.ok === false
+      ? 'failed'
+      : (policy.mode === 'enforced' ? 'ok' : 'skipped');
     audit.append({
       type: 'run',
       event: 'run.sandbox',
       at: now().toISOString(),
       scope: { runId: run.id, projectId: run.projectId || '' },
+      outcome,
+      reason: policy.ok === false ? 'sandbox_unavailable' : '',
       detail: {
+        ok: policy.ok !== false,
         mode: policy.mode || 'off',
         mechanism: policy.mechanism || '',
         mechanismPath: policy.mechanismPath || '',

@@ -12,13 +12,14 @@
  * 为什么清理只删整个文件：删行要重写文件，回到第一条的问题。
  */
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync,
+  appendFileSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync,
+  openSync, readdirSync, readFileSync, rmSync, statSync, writeSync,
 } from 'node:fs';
 import path from 'node:path';
 
 import { clampInt } from '../util.js';
 import { encodeAuditRecord, normalizeAuditRecord } from './schema.js';
-import { maskPath } from './redact.js';
+import { maskRecord } from './redact.js';
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -51,33 +52,6 @@ function parseFile(name) {
     month: `${match[1]}-${match[2]}`,
     part: match[3] ? Number(match[3]) : 1,
   };
-}
-
-/**
- * 路径掩码（`maskPath`）在这里真正生效。
- *
- * 为什么放在写入前而不是各个调用方：`detail` 的字段是会长的，靠每个写点
- * 自己记得掩码，早晚漏一个。统一入口只认「看起来像绝对路径的字符串」，
- * 对 `RUNNING` 这种值原样返回，没有副作用。
- */
-function maskRecord(record, { home, roots }) {
-  if (!home && !(roots && roots.length)) return record;
-  const out = { ...record };
-  if (out.scope) {
-    const scope = { ...out.scope };
-    for (const [key, value] of Object.entries(scope)) {
-      if (typeof value === 'string') scope[key] = maskPath(value, { home, roots });
-    }
-    out.scope = scope;
-  }
-  if (out.detail) {
-    const detail = {};
-    for (const [key, value] of Object.entries(out.detail)) {
-      detail[key] = typeof value === 'string' ? maskPath(value, { home, roots }) : value;
-    }
-    out.detail = detail;
-  }
-  return out;
 }
 
 export class AuditLog {
@@ -192,12 +166,17 @@ export class AuditLog {
       if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
         throw new Error('审计目录被替换为链接或非目录');
       }
+      // lstat 与 write 之间仍有窗口：真正的一次性保证是 O_NOFOLLOW
+      // （POSIX）。Windows 上这个常量不存在，只能靠上面的预检 + 事后
+      // 复核；两者都留下，比只做一种强。
+      const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+      const flags = fsConstants.O_WRONLY | fsConstants.O_APPEND | fsConstants.O_CREAT | noFollow;
+      const fd = openSync(file, flags, 0o600);
       try {
-        if (lstatSync(file).isSymbolicLink()) throw new Error('审计文件被替换为符号链接');
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
+        writeSync(fd, `${line}\n`);
+      } finally {
+        closeSync(fd);
       }
-      appendFileSync(file, `${line}\n`, { mode: 0o600 });
       this.counters.set(month, n);
       this.writable = true;
       return { ok: true, file: name, n };

@@ -437,7 +437,10 @@ export class Store {
     entity.stateAt = at;
     if (kind !== 'run' && (next === STATES.RUNNING || isTerminal(next))) entity.waitingOn = null;
     run.updatedAt = at;
-    this.#pushEvent(run, { ...base, state: next });
+    // `extra` 让「同一次 patch 里一起写进来的终态字段」跟着事件走。
+    // 不加这条的话，观察者从 `entity` 上读到的是**赋值前**的值：
+    // durationMs / exitCode / failure 会在 #record 之后才写，审计里全是 0 与空。
+    this.#pushEvent(run, { ...base, state: next, ...(meta.extra || {}) });
     return true;
   }
 
@@ -978,6 +981,16 @@ export class Store {
     if (patch.state) {
       this.#record(run, 'step', step, normalizeState(patch.state, step.state), {
         reason: patch.reason || '',
+        // 终态字段与状态在同一个 patch 里写入，但 #record 先推事件、
+        // 赋值在后。随事件带出去，观察者才读得到真实数值。
+        extra: {
+          durationMs: patch.durationMs,
+          exitCode: patch.exitCode,
+          truncated: patch.truncated,
+          failure: patch.failure && typeof patch.failure === 'object'
+            ? { kind: patch.failure.kind || '', retryable: patch.failure.retryable === true }
+            : undefined,
+        },
       });
     }
     if (patch.waitingOn !== undefined) step.waitingOn = patch.waitingOn || null;

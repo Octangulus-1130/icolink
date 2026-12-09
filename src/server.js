@@ -1558,6 +1558,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         q: url.searchParams.get('q') || '',
         limit: url.searchParams.get('limit') || 200,
         cursor: url.searchParams.get('cursor') || '',
+        // 读侧也掩码（旧文件/被改过的文件不可信）。
+        home: core.audit?.home || '',
+        roots: core.audit?.roots || [],
       });
       // MCP 的调用与权限变更在另一份文件里（McpAuditLog），这里按需合并。
       // 只在明确要求时合并：两条流的时间线交织后，游标分页的语义会变，
@@ -1590,7 +1593,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     if (pathname === '/api/audit/export' && method === 'GET') {
       const format = url.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
-      const result = buildAuditExport(core.audit?.dir || '', {
+      // 与成果导出共用一把锁：导出要读整份文件并拼字符串，两个并发请求
+      // 能把内存和事件循环同时打满（审计导出以前完全没有闸）。
+      const result = await withExportLock(async () => buildAuditExport(core.audit?.dir || '', {
         format,
         from: url.searchParams.get('from') || '',
         to: url.searchParams.get('to') || '',
@@ -1601,7 +1606,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         projectId: url.searchParams.get('projectId') || '',
         outcome: url.searchParams.get('outcome') || '',
         q: url.searchParams.get('q') || '',
-      });
+      }));
       const body = Buffer.from(result.text, 'utf8');
       res.writeHead(200, {
         ...SECURITY_HEADERS,

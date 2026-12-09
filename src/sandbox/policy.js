@@ -53,6 +53,24 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
   const policy = normalizeSandboxPolicy(requested);
   const capability = probe || probeSandbox();
 
+  // 枚举外的值**不能静默回落 off**：用户写了「require」「strict」这类拼错时，
+  // 他要的是「必须有沙箱」，而回落 off 会给他一次未隔离的真实运行，只在
+  // reason 里留一句话。与「要求隔离但做不到」同等对待：拒绝启动。
+  const rawMode = requested && typeof requested === 'object' && requested.mode !== undefined
+    ? String(requested.mode).trim().toLowerCase()
+    : '';
+  if (rawMode && !SANDBOX_MODES.includes(rawMode)) {
+    return {
+      ok: false,
+      mode: 'off',
+      mechanism: '',
+      mechanismPath: '',
+      levels: [],
+      allowNetwork: policy.allowNetwork,
+      reason: `未知的沙箱模式「${requested.mode}」（只认 ${SANDBOX_MODES.join(' / ')}）`,
+    };
+  }
+
   if (policy.mode === 'off') {
     return {
       ok: true,

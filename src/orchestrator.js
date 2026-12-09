@@ -2387,6 +2387,16 @@ export class Orchestrator {
         onTool: (info) => this.store.recordToolCall(runId, synthesis.id, info),
       });
       this.board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
+      // 失败分类必须在**这一步**算：`executeHarness` 的返回值里没有 failure，
+      // 只把 result.failure 传下去永远是 null。汇总没有单独的 stderrText，
+      // 只能靠 error 与 output 两项，粒度比单步粗，但比空着强。
+      const synthesisFailure = result.state === STATES.COMPLETED
+        ? null
+        : classifyFailure({
+          error: result.error,
+          output: result.output,
+          status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
+        });
       this.store.updateSynthesis(runId, {
         state: result.state,
         exitCode: result.exitCode,
@@ -2398,7 +2408,7 @@ export class Orchestrator {
         stdinMode: result.stdinMode,
         // 汇总是另一次真实调用：它有没有被沙箱包住，记录里必须能看出来。
         sandbox: result.sandbox || null,
-        failure: result.failure || null,
+        failure: synthesisFailure,
         endedAt: nowIso(),
       });
       // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因

@@ -68,6 +68,33 @@ export function maskPath(value, { home = '', roots = [] } = {}) {
 }
 
 /**
+ * 一条记录的路径掩码：scope 与 detail 里的字符串逐项过 `maskPath`。
+ *
+ * 写入、读取、导出三处共用这一份。放在 redact 里而不是 log 里，是因为
+ * 读侧不能假设「写的时候已经掩过」——文件可能来自旧版本，也可能被人改过。
+ */
+export function maskRecord(record, { home = '', roots = [] } = {}) {
+  if (!record || typeof record !== 'object') return record;
+  if (!home && !(roots && roots.length)) return record;
+  const out = { ...record };
+  if (out.scope) {
+    const scope = { ...out.scope };
+    for (const [key, value] of Object.entries(scope)) {
+      if (typeof value === 'string') scope[key] = maskPath(value, { home, roots });
+    }
+    out.scope = scope;
+  }
+  if (out.detail) {
+    const detail = {};
+    for (const [key, value] of Object.entries(out.detail)) {
+      detail[key] = typeof value === 'string' ? maskPath(value, { home, roots }) : value;
+    }
+    out.detail = detail;
+  }
+  return out;
+}
+
+/**
  * detail 的白名单化：只留标量，键名长度受限，值一律走文本处理。
  *
  * 对象/数组一律丢弃——审计里出现嵌套结构，读的人要自己再解析一遍，
