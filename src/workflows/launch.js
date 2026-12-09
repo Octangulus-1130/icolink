@@ -93,8 +93,15 @@ export function prepareWorkflowRun(core, template, body = {}) {
     graph: rendered.graph,
     // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
     design: rendered.design,
+    // 跨项目共享（A-409）：模板运行同样只能靠**显式授权编号**读别的项目数据。
+    // 触发器与 HTTP 走同一个入口，不存在「触发器那条路忘了校验」的缺口。
+    imports: Array.isArray(payload.imports) ? payload.imports : undefined,
+    dependsOnRuns: Array.isArray(payload.dependsOnRuns) ? payload.dependsOnRuns : undefined,
     // 给调用方判断用的上下文（触发器要记「这一次用的是哪个项目/目录」）。
-    meta: { projectId: project?.id || '', cwd: runCwd, harnessIds, templateId: template.id },
+    meta: {
+      projectId: project?.id || '', cwd: runCwd, harnessIds, templateId: template.id,
+      imports: Array.isArray(payload.imports) ? payload.imports.length : 0,
+    },
   };
 }
 

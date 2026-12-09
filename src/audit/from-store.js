@@ -96,6 +96,14 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
             budgetPolicy: run.budget?.policy || '',
             rounds: run.rounds,
             synthesize: run.synthesize === true,
+            // 跨项目数据流向（A-409）：记授权数与上游项目，不记路径。
+            // 路径属于本机布局，导出时会带出去；审计需要的是「从谁流到谁」。
+            ...(Array.isArray(run.crossProject) && run.crossProject.length
+              ? {
+                crossProjectShares: run.crossProject.length,
+                crossProjectFrom: [...new Set(run.crossProject.map((item) => item.fromProjectId))].slice(0, 8),
+              }
+              : {}),
           },
         });
         return;

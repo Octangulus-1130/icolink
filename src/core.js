@@ -9,6 +9,7 @@ import { Orchestrator } from './orchestrator.js';
 import { createBridge } from './bridge.js';
 import { ArtifactManager } from './artifacts/manager.js';
 import { ProjectStore } from './projects.js';
+import { ProjectShareStore } from './projects/shares.js';
 import { WorkspaceStore } from './workspace.js';
 import { WorkflowStore } from './workflows/store.js';
 import { CheckpointStore, RecoveryManager } from './recovery.js';
@@ -74,6 +75,17 @@ export function createCore({
     // 项目文件损坏且无法备份时不阻断启动：没有项目仍能跑「未指定项目」的运行。
     console.warn('[icolink] 项目列表没有初始化：', error?.message || error);
   }
+  // 跨项目共享（A-409）：显式授权单独一份文件。默认没有任何共享；
+  // 运行要读别的项目数据，必须逐条引用这里建好的授权。
+  const projectShares = new ProjectShareStore(
+    path.join(path.dirname(sessionsFile), 'project-shares.json'),
+    { projects, globalRoots: () => config.settings.workspaceRoots },
+  );
+  try {
+    projectShares.load();
+  } catch (error) {
+    console.warn('[icolink] 跨项目共享授权没有加载：', error?.message || error);
+  }
   // 上次退出时还没跑完的运行，这一次不可能还活着：控制器都在旧进程里，
   // 新进程内存中一个都没有。可它落盘的 status 仍是 running/queued，界面上会
   // 一直在「运行中」，发送按钮永远解锁不了，点停止也救不回来（cancel 只写 note，
@@ -134,7 +146,7 @@ export function createCore({
   // 可能正写着，检查点必须能独立、原子地更新；跑完也就该删，不占历史空间。
   const checkpoints = new CheckpointStore(path.join(path.dirname(sessionsFile), 'checkpoints'));
   const orchestrator = new Orchestrator({
-    store, config, board, bridge, projects, checkpoints,
+    store, config, board, bridge, projects, checkpoints, projectShares,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后
@@ -158,7 +170,7 @@ export function createCore({
 
   const core = {
     config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
-    checkpoints, recovery, triggers, audit,
+    checkpoints, recovery, triggers, audit, projectShares,
   };
   // 调度器要读 core 里的模板与编排层，而 core 又要把它挂出去：先建对象再挂，
   // 避免两边互相构造。

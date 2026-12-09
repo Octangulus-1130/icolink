@@ -664,6 +664,61 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
+    /* ── 跨项目共享（A-409） ───────────────────────────── */
+
+    if ((pathname.startsWith('/api/shares/') || /^\/api\/projects\/[^/]+\/shares$/.test(pathname)) && !core.projectShares) {
+      throw new HttpError(409, '跨项目共享没有初始化', 'share_unavailable');
+    }
+
+    const shareMatch = /^\/api\/shares\/(shr_[a-z0-9]{8,20})$/.exec(pathname);
+    if (shareMatch) {
+      const shareId = shareMatch[1];
+      if (method !== 'DELETE') throw new HttpError(405, '只支持删除共享授权', 'method_not_allowed');
+      const result = core.projectShares?.revoke(shareId);
+      if (!result?.ok) throw new HttpError(404, '找不到这个共享授权', 'share_missing');
+      // 权限撤销要立刻生效：正在使用这条授权的运行一并取消，而不是等它跑完。
+      const canceled = [];
+      for (const item of core.store.list(500)) {
+        const run = core.store.get(item.id);
+        if (!run || isTerminal(run.state)) continue;
+        if (!(Array.isArray(run.crossProject) ? run.crossProject : []).some((entry) => entry.shareId === shareId)) continue;
+        try {
+          core.orchestrator.cancel(run.id);
+          canceled.push(run.id);
+        } catch {
+          /* 已经结束或取消失败：不阻断撤销本身 */
+        }
+      }
+      sendJson(res, 200, { revoked: true, share: result.share, canceledRuns: canceled });
+      return;
+    }
+
+    const projectShareMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/shares$/.exec(pathname);
+    if (projectShareMatch) {
+      const fromProjectId = projectShareMatch[1];
+      const project = core.projects.get(fromProjectId);
+      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+      if (method === 'GET') {
+        sendJson(res, 200, {
+          outgoing: core.projectShares.list({ fromProjectId }),
+          incoming: core.projectShares.list({ toProjectId: fromProjectId }),
+        });
+        return;
+      }
+      if (method === 'POST') {
+        const body = await readJsonBody(req);
+        const share = core.projectShares.create({
+          fromProjectId,
+          toProjectId: body.toProjectId,
+          paths: body.paths,
+          note: body.note,
+        });
+        sendJson(res, 201, { share });
+        return;
+      }
+      throw new HttpError(405, '不支持的方法', 'method_not_allowed');
+    }
+
     const projectMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})(\/archive|\/runs|\/tasks|\/export)?$/.exec(pathname);
     if (projectMatch) {
       const projectId = projectMatch[1];
@@ -1503,6 +1558,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 本次是否额外跑一次模型评审（O-208）。设置里打开过就默认带上，
         // 单次请求也可以显式关掉——它是额外一次 CLI 调用，要让人有得选。
         qualityModelReview: body.qualityModelReview === true,
+        // 跨项目共享（A-409）：只接受共享授权编号。解析、归属校验与只读挂载
+        // 都在编排层做；这里原样转发，越权不会因为路由没看懂而被放行。
+        imports: Array.isArray(body.imports) ? body.imports : undefined,
+        // 跨项目任务依赖（A-409）：等这些运行结束再开始。
+        dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
         // 输入材料（A-408）：这里只收敛形状，路径是否在工作目录内由编排层
         // 用 realpath 校验——越界的材料会被拒绝，不会靠前端自觉。
         // 超过上限**直接拒绝**，不静默切片：切掉的第 13 份既不在清单里、

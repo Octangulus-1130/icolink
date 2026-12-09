@@ -222,8 +222,28 @@ function materialCarryNote(parent) {
     + '需要时请按原路径读取，或重新上传后再发起。';
 }
 
-function synthPrompt(task, results, { sources = [], materials = [] } = {}) {
-  const blocks = [];
+/**
+ * 跨项目共享段（A-409）。
+ *
+ * 只描述「可以读什么」：路径、来源项目、授权编号。**不写**凭据、不写执行权限，
+ * 也不把共享路径伪装成工作目录——读取边界就是这些路径本身。
+ */
+function buildCrossProjectPrompt(crossProjects, nameOf = () => '') {
+  const list = Array.isArray(crossProjects) ? crossProjects : [];
+  if (!list.length) return '';
+  const lines = ['## 跨项目共享材料（只读，A-409）'];
+  lines.push('');
+  lines.push('本次运行显式引用了其他项目的数据。以下路径**只读**：不要修改、不要把内容写回源项目，也不要顺着它们访问别的路径。');
+  lines.push('');
+  for (const item of list) {
+    const name = nameOf(item.fromProjectId) || item.fromProjectId;
+    lines.push(`- 来自「${name}」的授权 \`${item.shareId}\`：`);
+    for (const file of item.paths) lines.push(`  - \`${file}\``);
+  }
+  return lines.join('\n');
+}
+
+function synthPrompt(task, results, { sources = [], materials = [] } = {}) {  const blocks = [];
   let budget = SYNTH_TOTAL;
   // 有任务 id 时把它放进小标题：汇总要能写出「这句来自 t1」，
   // 否则最终答案是一段无法回溯的散文（O-212 第 4、5 条）。
@@ -843,6 +863,8 @@ export function envPolicyFor(harness) {
 export class Orchestrator {
   constructor({
     store, config, board, bridge, projects = null, execute = executeHarness, checkpoints = null,
+    // A-409：跨项目共享授权。没有它时 `imports` 会被拒绝（不会静默忽略）。
+    projectShares = null,
     // A-407：探测函数可注入。测试要在任意平台上确定性地模拟「有 / 没有机制」，
     // 不能依赖跑测试的那台机器装没装 bwrap。
     sandboxProbe = null,
@@ -856,6 +878,7 @@ export class Orchestrator {
     // 测试与嵌入方不必为此改造；有它时，start() 会统一校验项目范围，
     // 从而覆盖 HTTP / CLI / 人工接管三条入口。
     this.projects = projects || null;
+    this.projectShares = projectShares;
     // 协议转换层：只有开了转译的 Harness 才会用到，没开时全程是空操作。
     this.bridge = bridge || null;
     // 真正起进程的那一步。默认就是 executeHarness，留一个注入口是为了测
@@ -1071,6 +1094,45 @@ export class Orchestrator {
       fullAccess: permission.mode === 'full',
     });
 
+    // ── A-409：跨项目共享（只读） ─────────────────────────────
+    //
+    // 只接受**显式授权编号**：没有默认共享，也不按路径猜测。解析时会重新确认
+    // 「授权仍然指向目标项目」「路径还在源项目范围内」——授权建好之后源项目
+    // 的文件可能被移动或换成链接。
+    const askedImports = Array.isArray(input.imports) ? input.imports : [];
+    const crossProject = askedImports.length
+      ? (() => {
+        if (!this.projectShares) {
+          throw new HttpError(409, '跨项目共享没有初始化（需要项目存储）', 'cross_project_unavailable');
+        }
+        return this.projectShares.resolveImports(askedImports, { projectId: project?.id || '' });
+      })()
+      : [];
+    const crossSection = crossProject.length
+      ? buildCrossProjectPrompt(crossProject, (id) => this.projects?.get?.(id)?.name || '')
+      : '';
+    // ── A-409：跨项目任务依赖 ───────────────────────────────
+    //
+    // 运行可以显式声明「等另一条运行结束再开始」。只记录 id 与它开始时的状态；
+    // 等待发生在 #execute 里（不阻塞 start 的返回），失败/超时都会让本次运行
+    // 以依赖失败收尾，而不是悄悄照跑。
+    const askedDeps = Array.isArray(input.dependsOnRuns) ? input.dependsOnRuns : [];
+    if (askedDeps.length > 8) {
+      throw new HttpError(400, '最多依赖 8 条运行', 'dependency_too_many');
+    }
+    const dependsOn = [];
+    for (const rawId of [...new Set(askedDeps.map((item) => String(item || '').trim()).filter(Boolean))]) {
+      if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(rawId)) {
+        throw new HttpError(400, `依赖的运行 id 不合法：${rawId}`, 'dependency_invalid');
+      }
+      const dep = this.store.get(rawId) || this.store.ensureRun?.(rawId) || null;
+      if (!dep) throw new HttpError(400, `依赖的运行 ${rawId} 不存在`, 'dependency_missing');
+      dependsOn.push({ runId: dep.id, projectId: dep.projectId || '', stateAtStart: dep.state });
+    }
+    if (askedDeps.length && !dependsOn.length) {
+      throw new HttpError(400, 'dependsOnRuns 里没有合法的运行 id', 'dependency_invalid');
+    }
+
     // ── A-408：输入材料 ──────────────────────────────────────
     //
     // 材料在这里统一登记（路径校验、状态、抽取正文），而不是让前端把路径
@@ -1115,6 +1177,13 @@ export class Orchestrator {
       ? {
         full: buildMaterialsPrompt(materials, { inlineText: true }),
         manifest: buildMaterialsPrompt(materials),
+      }
+      : null;
+    // 跨项目段与材料段合并成一份：两者都进规划、都以 manifest 形式进子任务。
+    const promptSections = (crossSection || materialPrompts)
+      ? {
+        full: [crossSection, materialPrompts?.full].filter(Boolean).join('\n\n'),
+        manifest: [crossSection, materialPrompts?.manifest].filter(Boolean).join('\n\n'),
       }
       : null;
     // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
@@ -1167,6 +1236,11 @@ export class Orchestrator {
       timeoutExplicit: Boolean(askedTimeout),
       permission,
       envPolicy,
+      // 跨项目数据流向（A-409）：引用了哪些共享授权、读了哪些路径。
+      // 只记引用与指纹，不复制文件内容；撤销授权后这里仍能追。
+      crossProject,
+      // 跨项目任务依赖（A-409）：只记依赖的运行与起始状态。
+      dependsOn,
       // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
       // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
       planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
@@ -1226,6 +1300,8 @@ export class Orchestrator {
       : resolveSandboxPolicy({ requested: sandboxRequested, probe: sandboxCapability });
     const sandboxReadOnly = [...projectRoots];
     if (cwd && typeof cwd === 'string') sandboxReadOnly.push(path.join(cwd, '.git'));
+    // A-409：共享路径只进**只读**列表，绝不改变 cwd 或写权限。
+    for (const item of crossProject) sandboxReadOnly.push(...item.paths);
     this.sandboxPlans.set(run.id, { policy: sandboxPolicy, readOnlyRoots: sandboxReadOnly });
     // 结论同时进审计：内存计划运行结束就没了，而「这次隔离了没有、用的
     // 哪个程序」是半年后还要能回答的问题。
@@ -1260,19 +1336,21 @@ export class Orchestrator {
     // 这里会抛 409，#execute 根本不会跑，它的 finally 也就不会清理——
     // 正文留在 Map 里，反复失败会一直积累。
     if (materials.length) {
-      this.materialPrompts.set(run.id, materialPrompts);
       // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
       this.materialsByRun.set(run.id, materials);
     }
+    // 材料段与跨项目段都要进规划/子任务；只带 imports 时也要挂上。
+    if (promptSections) this.materialPrompts.set(run.id, promptSections);
 
     this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
-      prompt: materialPrompts ? `${prompt}\n\n${materialPrompts.full}` : prompt,
+      prompt: promptSections ? `${prompt}\n\n${promptSections.full}` : prompt,
       mode,
       rounds: run.rounds,
       synthesize,
       synthesizer,
+      dependsOn,
       // O-208 模型评审的开关跟着这一趟走：ctx 是 #execute 唯一的输入面，
       // 不放在这里，#execute 里就读不到（它没有 input 这个变量）。
       qualityModelReview: input.qualityModelReview === true,
@@ -1859,7 +1937,7 @@ export class Orchestrator {
   async #execute(runId, ctx) {
     const {
       harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
-      nodeMap = null, qualityModelReview = false,
+      nodeMap = null, qualityModelReview = false, dependsOn = [],
     } = ctx;
     // 材料正文只对本次运行有效，`#execute` 的 finally 会把它删掉；引用校验
     // 在那之后还要用（单 Agent 运行的最终结论也要校验），先留一份引用。
@@ -1876,6 +1954,9 @@ export class Orchestrator {
     }
     try {
       try {
+        // A-409：跨项目任务依赖。等待发生在开跑之前，超时/失败都按依赖失败收尾，
+        // 不静默忽略——「等的人还没准备好就开跑」比报错更糟。
+        if (dependsOn.length) await this.#awaitDependencies(runId, dependsOn);
         if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
         else if (mode === 'roundtable') await this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
         else if (mode === 'lead') {
@@ -2297,6 +2378,46 @@ export class Orchestrator {
    * （限流、超时、工具全关的 CLI 都可能一个字不吐）。老版本只判断了前者，
    * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
    */
+  /**
+   * 等待跨项目依赖运行结束（A-409）。
+   *
+   * 轮询而不是订阅：依赖可能在别的进程里跑，本进程的 store 订阅收不到它的事件；
+   * 250ms 的轮询对分钟级的运行来说可以忽略。等待上限 30 分钟，超时按依赖失败
+   * 收尾——无限等会让一次误配的运行永远挂在那里。
+   */
+  async #awaitDependencies(runId, dependsOn) {
+    const deadline = Date.now() + 30 * 60 * 1000;
+    const ids = dependsOn.map((item) => item.runId);
+    this.store.updateRun(runId, { note: `等待 ${ids.length} 个依赖运行结束：${ids.join('、')}`.slice(0, 400) });
+    for (const dep of dependsOn) {
+      for (;;) {
+        const current = this.store.get(runId);
+        if (!current || current.cancelled) {
+          throw new HttpError(409, '运行已取消，停止等待依赖', 'dependency_cancelled');
+        }
+        const target = this.store.get(dep.runId) || this.store.ensureRun?.(dep.runId) || null;
+        if (!target) {
+          throw new HttpError(409, `依赖的运行 ${dep.runId} 已经不在记录里`, 'dependency_missing');
+        }
+        if (isTerminal(target.state)) {
+          if (target.state !== STATES.COMPLETED) {
+            throw new HttpError(
+              409,
+              `依赖的运行 ${dep.runId} 没有成功（${target.state}）`,
+              'dependency_failed',
+            );
+          }
+          break;
+        }
+        if (Date.now() > deadline) {
+          throw new HttpError(409, `等待依赖运行 ${dep.runId} 超过 30 分钟`, 'dependency_timeout');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+    }
+    this.store.updateRun(runId, { note: '依赖运行已完成，开始执行' });
+  }
+
   async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null, sources = []) {
     // 降级策略切掉了汇总时，这里必须真的不做（O-210 第 8 条）。放在入口而不是
     // 每个调用点：四个模式都会走到这里，漏一处就等于降级没生效。

@@ -573,6 +573,8 @@ export class Store {
       // 输入材料清单（A-408）。createRun 不接收它——编排层在材料校验完之后
       // 用 updateRun 补写，因为「有没有材料」要到路径校验之后才知道。
       materials: sanitizeMaterials(input.materials),
+      crossProject: sanitizeCrossProject(input.crossProject),
+      dependsOn: sanitizeDependsOn(input.dependsOn),
       // 结论对材料的引用（A-408）：同样由编排层在汇总完成后补写。
       citations: sanitizeCitations(input.citations),
       // 恢复血缘（A-406）：从哪条运行、按什么原因、第几次恢复出来的。
@@ -1320,6 +1322,8 @@ function sanitizeStoredRun(item) {
     design: sanitizeDesignGraph(item.design),
     // 输入材料清单（A-408）：不再存正文，只留引用与结论。
     materials: sanitizeMaterials(item.materials),
+    crossProject: sanitizeCrossProject(item.crossProject),
+    dependsOn: sanitizeDependsOn(item.dependsOn),
     // 结论对材料的引用（A-408）：旧记录没有就是 null。
     citations: sanitizeCitations(item.citations),
     recovery: sanitizeRecovery(item.recovery),
@@ -1586,6 +1590,45 @@ function sanitizeBranch(raw) {
  * 只留引用与结论，**不留正文**：一份 PDF 的全文会把会话文件撑大几个量级，而
  * 正文本来就有独立的纯文本副本（`textPath`）。旧记录没有这个字段就是 `null`。
  */
+/**
+ * 跨项目数据流向（A-409）。只记引用与指纹：不复制文件内容，撤销授权后仍可追。
+ * 旧记录没有这个字段就是 `null`。
+ */
+/** 跨项目任务依赖（A-409）：只记运行 id 与项目归属，不复制任何数据。 */
+function sanitizeDependsOn(raw) {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .filter((item) => item && typeof item === 'object')
+    .slice(0, 8)
+    .map((item) => ({
+      runId: typeof item.runId === 'string' && /^run_[A-Za-z0-9_-]{4,60}$/.test(item.runId) ? item.runId : '',
+      projectId: typeof item.projectId === 'string' ? item.projectId.slice(0, 40) : '',
+      stateAtStart: typeof item.stateAtStart === 'string' ? item.stateAtStart.slice(0, 20) : '',
+    }))
+    .filter((item) => item.runId);
+  return list.length ? list : null;
+}
+
+function sanitizeCrossProject(raw) {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .filter((item) => item && typeof item === 'object')
+    .slice(0, 8)
+    .map((item) => ({
+      shareId: typeof item.shareId === 'string' ? item.shareId.slice(0, 40) : '',
+      fromProjectId: typeof item.fromProjectId === 'string' ? item.fromProjectId.slice(0, 40) : '',
+      toProjectId: typeof item.toProjectId === 'string' ? item.toProjectId.slice(0, 40) : '',
+      paths: Array.isArray(item.paths)
+        ? item.paths.filter((file) => typeof file === 'string' && file).slice(0, 8).map((file) => file.slice(0, 600))
+        : [],
+      fingerprint: typeof item.fingerprint === 'string' ? item.fingerprint.slice(0, 32) : '',
+      mode: 'read',
+      at: typeof item.at === 'string' ? item.at.slice(0, 40) : '',
+    }))
+    .filter((item) => item.shareId && item.paths.length);
+  return list.length ? list : null;
+}
+
 function sanitizeMaterials(raw) {
   if (!Array.isArray(raw)) return null;
   const list = raw
