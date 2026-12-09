@@ -2715,3 +2715,72 @@ body[data-view="triggers"] .toolbar { display: none; }
   white-space: nowrap;
 }
 .trg-item.is-current small { color: inherit; opacity: 0.75; }
+
+/* ── 统计 / 审计页签（A-410） ─────────────────────────────
+ * 审计是「统计」的第二个视角，不是新的目的地：两者都在回答
+ * 「过去发生了什么」，只是一个看比率、一个看逐条记录。
+ */
+.sheet-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--separator);
+  flex: 0 0 auto;
+}
+.sheet-tab {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--content-3);
+  cursor: pointer;
+}
+.sheet-tab:hover { color: var(--content-2); }
+.sheet-tab.is-active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.sheet-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  padding: 12px 0 4px;
+}
+.audit-search { flex: 1; min-width: 180px; }
+.audit-row { padding: 9px 0; border-bottom: 1px solid var(--separator); }
+.audit-row:last-child { border-bottom: 0; }
+.audit-row-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.audit-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--content-3);
+}
+.audit-event { font-size: 12px; font-weight: 600; }
+.audit-outcome {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--content-3);
+}
+.audit-outcome-ok { color: var(--ok); }
+.audit-outcome-failed { color: var(--danger, #d64545); }
+.audit-meta, .audit-reason, .audit-detail {
+  font-size: 11px;
+  color: var(--content-3);
+  margin-top: 2px;
+  word-break: break-all;
+}
+.audit-detail { opacity: 0.85; }
+.audit-foot { display: flex; gap: 10px; align-items: center; padding-top: 10px; }
