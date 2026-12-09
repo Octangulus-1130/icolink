@@ -604,6 +604,15 @@ export function validateTemplate(template, {
           problems.push(`${label} 的执行条件依赖 ${node.when.ref}，但没有连上这条依赖`);
         }
       }
+      // 汇合策略是任务级的一颗字段，作用在**整个依赖集合**上。同时依赖汇合
+      // 节点和别的执行节点时，「等哪几条」没有唯一解：any 会把另一条依赖也
+      // 当成「可不等」。要么只用汇合，要么把额外依赖挪到汇合的上游。
+      const execDeps = (node.dependencies || [])
+        .map((id) => byId.get(id))
+        .filter((dep) => dep && dep.kind !== 'input' && dep.kind !== 'output');
+      if (execDeps.some((dep) => dep.kind === 'join') && execDeps.length > 1) {
+        problems.push(`${label} 同时依赖汇合节点和其它节点；汇合策略只能作用于汇合节点自己收拢的分支`);
+      }
     } else if (node.kind === 'condition') {
       if ((node.dependencies || []).length !== 1) {
         problems.push(`${label} 只能检查一个上游节点（当前连了 ${(node.dependencies || []).length} 条）`);
@@ -879,6 +888,9 @@ export function expandDesign(nodes, {
   const aliases = new Map();
   const replace = new Map();
   let counter = 0;
+  // 前缀要和已有 id 不撞：模板允许手工写/导入的节点 id，本来就有人叫 f1_x。
+  // 撞名后展开图里会出现两个同 id 任务，按 id 建映射时后者静默覆盖前者。
+  const used = new Set(list.map((item) => String(item.id || '')).filter(Boolean));
 
   for (const node of list) {
     if (node.kind !== 'subflow') {
@@ -931,10 +943,14 @@ export function expandDesign(nodes, {
       continue;
     }
 
-    counter += 1;
-    const prefix = `f${counter}_`;
     const childNodes = childDesign.map((item) => renderDesignNode(item, check.values));
     const childIds = new Set(childNodes.map((item) => item.id));
+    // 选一个不与现有 id 撞名的前缀：同一份父图里的多个子流程各占一个。
+    let prefix = '';
+    do {
+      counter += 1;
+      prefix = `f${counter}_`;
+    } while (childNodes.some((item) => used.has(prefix + item.id)));
     const entries = childNodes.filter((item) => !(item.dependencies || []).length);
     const parentDeps = [...(node.dependencies || [])];
     // 父级上游只能接任务：接到文件输入会变成「输入节点有上游」，
@@ -956,9 +972,17 @@ export function expandDesign(nodes, {
         id: prefix + item.id,
         dependencies: [...new Set(deps)],
         // 条件分支的引用也要跟着改名，否则展开后指向一个不存在的节点。
-        branch: item.branch ? { ...item.branch, ref: prefix + item.branch.ref } : null,
+        // 直接条件（when.ref）同理：它指向上游任务，漏改会在启动校验时报
+        // 「执行条件引用了不存在的任务」，含条件的子模板直接跑不起来。
+        branch: item.branch && childIds.has(item.branch.ref)
+          ? { ...item.branch, ref: prefix + item.branch.ref }
+          : item.branch,
+        when: item.when && childIds.has(item.when.ref)
+          ? { ...item.when, ref: prefix + item.when.ref }
+          : item.when,
       };
     });
+    for (const item of renamed) used.add(item.id);
 
     const dependedOn = new Set(renamed.flatMap((item) => item.dependencies || []));
     const exits = renamed.filter((item) => (

@@ -393,6 +393,17 @@ export function validateDraft(nodes) {
           problems.push({ nodeId: node.id, message: `${label} 没有连到条件节点` });
         }
       }
+      // 与服务端同一条规则：汇合策略作用在整个依赖集合上，再挂别的执行节点
+      // 就没有「等哪几条」的唯一解。文件输入/产出不算执行依赖，不受影响。
+      const execDeps = (node.dependencies || [])
+        .map((id) => byId.get(id))
+        .filter((dep) => dep && dep.kind !== 'input' && dep.kind !== 'output');
+      if (execDeps.some((dep) => dep.kind === 'join') && execDeps.length > 1) {
+        problems.push({
+          nodeId: node.id,
+          message: `${label} 同时依赖汇合与其它节点：汇合策略只能作用于它收拢的分支`,
+        });
+      }
     } else if (node.kind === 'condition') {
       if ((node.dependencies || []).length !== 1) {
         problems.push({ nodeId: node.id, message: `${label} 只能连一个上游任务` });

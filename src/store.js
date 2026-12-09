@@ -1534,6 +1534,9 @@ function publicGraph(graph) {
       ok: task.ok,
       assignedHarness: task.assignedHarness,
       dependencies: task.dependencies,
+      // 汇合策略跟着图一起下发：界面上「这个任务在等几条分支、够几条就开跑」
+      // 只能从这一项读，不能靠依赖条数猜（any 与 quorum 的依赖是同一组边）。
+      join: task.join || null,
       attempts: task.attempts,
       needsHuman: task.needsHuman,
       error: task.error,

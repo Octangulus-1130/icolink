@@ -20,6 +20,7 @@ import {
   renderTemplate,
   validateTemplate,
 } from '../src/workflows/schema.js';
+import { normalizeGraph, validateGraph } from '../src/task-graph/schema.js';
 import {
   KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft,
 } from '../public/workflow-model.js';
@@ -275,3 +276,70 @@ test('设计图落盘保留模板引用：跑完再存为模板不会变成「�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ── 复审补充：条件引用与 id 撞名 ───────────────────────── */
+
+/** 父模板：a → 子工作流（子图 a 的框架）→ c。 */
+function parentRef() {
+  return normalizeTemplate({
+    name: '父流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: '准备', description: '准备' },
+        { id: 's', kind: 'subflow', title: '子流程', dependencies: ['a'], templateId: 'wf_abcdefgh' },
+        { id: 'c', kind: 'agent', title: '收口', description: '收口', dependencies: ['s'] },
+      ],
+    },
+  });
+}
+
+test('子工作流展开：子模板的直接条件（when.ref）跟着改名，展开图能过校验', () => {
+  const child = normalizeTemplate({
+    name: '带条件的子流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'x', kind: 'agent', title: 'X', description: 'x' },
+        {
+          id: 'y',
+          kind: 'agent',
+          title: 'Y',
+          description: 'y',
+          dependencies: ['x'],
+          when: { ref: 'x', op: 'contains', value: 'ok' },
+        },
+      ],
+    },
+  });
+  child.id = 'wf_abcdefgh';
+
+  const out = renderTemplate(parentRef(), {}, { resolve: lookup({ wf_abcdefgh: child }) });
+  assert.equal(out.ok, true, out.problems?.join('；'));
+  const y = out.graph.tasks.find((task) => task.id === 'f1_y');
+  assert.deepEqual(y.when, { ref: 'f1_x', op: 'contains', value: 'ok', negate: false },
+    'when.ref 必须指向改名后的上游，否则启动校验直接失败');
+
+  const verdict = validateGraph(normalizeGraph(out.graph));
+  assert.equal(verdict.ok, true, verdict.problems?.join('；'));
+});
+
+test('子工作流展开：父图已有 f1_x 时换一个前缀，不产生重复 id', () => {
+  const child = normalizeTemplate({
+    name: '子流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: { tasks: [{ id: 'x', kind: 'agent', title: '子X', description: 'x' }] },
+  });
+  child.id = 'wf_abcdefgh';
+
+  const parent = parentRef();
+  // 手工写/导入的模板可以叫任何合法 id：f1_x 正好会被默认前缀撞上。
+  parent.graph.tasks.push({ id: 'f1_x', kind: 'agent', title: '撞名任务', description: 'p' });
+
+  const out = renderTemplate(parent, {}, { resolve: lookup({ wf_abcdefgh: child }) });
+  assert.equal(out.ok, true, out.problems?.join('；'));
+  const ids = out.graph.tasks.map((task) => task.id);
+  assert.equal(new Set(ids).size, ids.length, `展开后出现重复 id：${ids.join('、')}`);
+  assert.ok(ids.includes('f2_x'), '撞名时应顺延到下一个前缀');
+});
+

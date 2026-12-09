@@ -65,7 +65,11 @@ export class TaskGraph {
     // 宁可不动，也不要凭猜测开跑。
     if (ups.some((up) => !up)) return false;
     if (!task.join) return ups.every((up) => isSatisfied(up.status));
-    return this.#joinDone(task, ups) >= this.#joinNeed(task);
+    if (this.#joinDone(task, ups) >= this.#joinNeed(task)) return true;
+    // 上游都结束了、成功数却不够：剩下的都是被条件跳过的分支。放它进调度，
+    // 由条件求值把它标成「跳过」——否则它会永远 PENDING，收尾时被当成
+    // 「依赖无法满足」取消，一次「两支都没走到」的流程会变成整次运行失败。
+    return ups.length > 0 && ups.every((up) => up.status === TASK_STATUS.COMPLETED);
   }
 
   /**
@@ -207,6 +211,10 @@ export class TaskGraph {
       for (const next of this.dependents(current)) {
         if (seen.has(next.id)) continue;
         seen.add(next.id);
+        // 已经在跑的任务结果未定：它的下游不能因为「另一个上游失败」被提前判死。
+        // any 汇合会在部分分支还在跑时就开跑，那条剩下的分支随后失败时正好走到
+        // 这里——继续往下传播会把汇合的下游整条阻断，汇合等于白设。
+        if (next.status === TASK_STATUS.RUNNING) continue;
         // 汇合任务还有成功的可能：它不该被阻断，它的下游也不能被提前判死
         // ——所以这一支的传播到此为止，等最后一条分支落定再说。
         if (next.status === TASK_STATUS.PENDING && this.#joinPossible(next)) continue;

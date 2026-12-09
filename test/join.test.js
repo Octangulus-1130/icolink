@@ -314,3 +314,70 @@ test('done 随快照落盘：1 不会变成 0', () => {
     mode: 'any', count: 1, done: 1,
   });
 });
+
+/* ── 复审补充：汇合开跑后的失败传播与「全跳过」 ─────────── */
+
+/** a、b 两条分支汇合进 j，j 之后再接 c：专门测「汇合下游」的传播。 */
+function joinedChain() {
+  return new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+      { id: 'c', description: '收口', dependencies: ['j'] },
+    ],
+  }));
+}
+
+test('Join any：汇合已经开跑后另一条分支失败，不能阻断它的下游', () => {
+  const graph = joinedChain();
+  graph.start('a'); graph.complete('a', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'j'), true);
+  graph.start('j');
+
+  // 这正是 any 汇合的常态：第一条分支成功后汇合就开跑，其余分支还在飞。
+  // 它们随后失败时，汇合本身的结果还没定，下游不能提前被判死。
+  assert.deepEqual(graph.fail('b', '另一条分支挂了'), []);
+  assert.equal(graph.get('j').status, TASK_STATUS.RUNNING);
+  assert.equal(graph.get('c').status, TASK_STATUS.PENDING, '汇合的下游不该被连带 BLOCKED');
+
+  graph.complete('j', 'ok');
+  assert.equal(graph.ready().some((task) => task.id === 'c'), true, '汇合完成后下游照常放行');
+});
+
+test('Join any：上游全部被跳过时放行进调度，交给条件求值标成跳过', () => {
+  const graph = joinedChain();
+  for (const id of ['a', 'b']) {
+    graph.start(id);
+    graph.complete(id, '');
+    graph.get(id).skipped = true;
+  }
+  // 跳过不算成功，所以汇合不能被「满足」；但也不能永远 PENDING——
+  // 收尾时它会被当成「依赖无法满足」取消，一次「两支都没走到」的流程
+  // 会变成整次运行失败。放它过去，condition.js 会按「上游被跳过」跳过它。
+  assert.equal(graph.ready().some((task) => task.id === 'j'), true);
+});
+
+test('校验 join：任务同时依赖汇合与其它执行节点要拒绝', () => {
+  const template = normalizeTemplate({
+    name: '混着连',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: 'A', description: 'a' },
+        { id: 'b', kind: 'agent', title: 'B', description: 'b' },
+        { id: 'd', kind: 'agent', title: 'D', description: 'd' },
+        { id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'any' },
+        { id: 'c', kind: 'agent', title: 'C', description: 'c', dependencies: ['j', 'd'] },
+      ],
+    },
+  });
+  const verdict = validateTemplate(template, { harnessIds: HARNESSES });
+  assert.equal(verdict.ok, false, '汇合策略作用在整个依赖集合上，混连没有唯一解');
+  assert.match(verdict.problems.join('；'), /汇合/);
+
+  // 画布自检给同一结论，别让人画完才在保存时被拒。
+  const nodes = nodesFromTemplate(template);
+  assert.ok(validateDraft(nodes).some((item) => /汇合/.test(item.message)));
+});
+
