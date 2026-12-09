@@ -36,7 +36,7 @@ import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow, previewWorkflowRun } from './workflows/launch.js';
 import { normalizeTemplate } from './workflows/schema.js';
 import { validateTrigger } from './triggers/schema.js';
-import { publicRun } from './store.js';
+import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
@@ -2121,10 +2121,39 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
     }
 
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow)?$/.exec(pathname);
+    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events)?$/.exec(pathname);
     if (runMatch) {
       const runId = runMatch[1];
       const action = runMatch[2] || '';
+
+      // 时间线向前翻页（U02）：快照只带最近 24 条，更早的按 seq 游标取。
+      // 内存里最多留 MAX_EVENTS 条；更早的完整历史在审计里，这里如实说明。
+      if (action === '/events' && method === 'GET') {
+        const run = core.store.get(runId)
+          || core.store.storage?.readRun?.(runId)
+          || null;
+        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+        const rawLimit = Number(url.searchParams.get('limit') ?? 50);
+        const limit = Number.isFinite(rawLimit)
+          ? Math.min(MAX_EVENTS, Math.max(1, Math.floor(rawLimit)))
+          : 50;
+        const beforeRaw = url.searchParams.get('before');
+        const before = beforeRaw == null ? null : Number(beforeRaw);
+        if (beforeRaw != null && !Number.isFinite(before)) {
+          throw new HttpError(400, 'before 必须是事件序号', 'bad_cursor');
+        }
+        const all = (Array.isArray(run.events) ? run.events : []).map(publicEvent).filter(Boolean);
+        const older = before == null ? all : all.filter((item) => item.seq < before);
+        const page = older.slice(-limit);
+        const hasMore = older.length > page.length;
+        sendJson(res, 200, {
+          events: page,
+          nextBefore: hasMore && page.length ? page[0].seq : null,
+          kept: all.length,
+          capped: all.length >= MAX_EVENTS,
+        });
+        return;
+      }
 
       if (action === '/stream' && method === 'GET') {
         const run = core.store.get(runId);

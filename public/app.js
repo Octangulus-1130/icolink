@@ -3,7 +3,7 @@
 
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { progressOf } from './progress.js';
-import { buildTaskRows, buildTimelineRows } from './run-views.js';
+import { buildTaskRows, buildTimelineRows, mergeTimelineRows } from './run-views.js';
 import { joinView } from './workflow-preview.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
@@ -253,6 +253,7 @@ const ui = {
   runTasks: document.getElementById('run-tasks'),
   runTimeline: document.getElementById('run-timeline'),
   runTimelineNote: document.getElementById('run-timeline-note'),
+  runTimelineMore: document.getElementById('run-timeline-more'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -475,6 +476,13 @@ const state = {
   pollTimer: null,
   // 任务中心（C03-2）：对话之外的两个视图。
   runView: 'chat',
+  // 时间线分页（U02）：快照只有最近 24 条，更早的按 seq 游标取。
+  timelineRunId: '',
+  timelineRows: [],
+  timelineCursor: null,
+  timelineKept: 0,
+  timelineCapped: false,
+  timelineLoading: false,
   channels: new Map(),
   synth: null,
   synthOpened: false,
@@ -3226,22 +3234,34 @@ function setRunView(view) {
   ui.synthesis.hidden = !chat || !state.run?.synthesis;
   if (ui.runTasks) ui.runTasks.hidden = next !== 'tasks';
   if (ui.runTimeline) ui.runTimeline.hidden = next !== 'timeline';
-  if (ui.runTimelineNote) {
-    // 时间线只有最近 24 条事件：切到这一视图时明说，别让用户以为看到了全部。
-    ui.runTimelineNote.hidden = next !== 'timeline' || !(ui.runTimeline?.childElementCount);
-  }
+  syncTimelineControls();
 }
 
 function renderRunViews(run) {
   if (!ui.runViews) return;
   const tasks = buildTaskRows(run);
-  const timeline = buildTimelineRows(run);
+  const incoming = buildTimelineRows(run);
+  if (state.timelineRunId !== run.id) {
+    // 换了一次运行：时间线从头开始；快照满 24 条才认为「可能还有更早的」。
+    state.timelineRunId = run.id;
+    state.timelineRows = incoming;
+    const events = Array.isArray(run.events) ? run.events : [];
+    state.timelineCursor = events.length >= 24 ? Number(events[0]?.seq) : null;
+    if (!Number.isFinite(state.timelineCursor)) state.timelineCursor = null;
+    state.timelineKept = 0;
+    state.timelineCapped = false;
+  } else {
+    // 同一运行的轮询：合并快照里更新过的事件，保留已加载的更早分页。
+    state.timelineRows = mergeTimelineRows(state.timelineRows, incoming);
+  }
+  const timeline = state.timelineRows;
   const has = tasks.length > 0 || timeline.length > 0;
   ui.runViews.hidden = !has;
   if (!has) {
     ui.runTasks.replaceChildren();
     ui.runTimeline.replaceChildren();
     if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
+    if (ui.runTimelineMore) ui.runTimelineMore.hidden = true;
     setRunView('chat');
     return;
   }
@@ -3299,8 +3319,13 @@ function renderRunViews(run) {
     taskFrag.append(item);
   }
   ui.runTasks.replaceChildren(taskFrag);
+  renderTimelineList();
+  setRunView(state.runView);
+}
 
-  const timelineRows = timeline.map((row) => {
+/** 时间线列表与「加载更早」按钮共用同一份 state.timelineRows。 */
+function renderTimelineList() {
+  const items = state.timelineRows.map((row) => {
     const li = document.createElement('li');
     const dot = document.createElement('span');
     dot.className = 'tl-dot';
@@ -3322,13 +3347,54 @@ function renderRunViews(run) {
     }
     return li;
   });
-  ui.runTimeline.replaceChildren(...timelineRows);
-  if (ui.runTimelineNote) {
-    // 快照只带最近 24 条事件（store.publicRun 的 slice(-24)）：时间线不是
-    // 完整历史，这一句必须常驻，不能等用户发现「怎么少了」。
-    ui.runTimelineNote.textContent = t('时间线基于运行快照，最多保留最近 {n} 条事件；完整历史请查看审计记录。', { n: 24 });
+  ui.runTimeline.replaceChildren(...items);
+  syncTimelineControls();
+}
+
+/** 时间线的完整性说明与翻页按钮：只在时间线视图里出现。 */
+function syncTimelineControls() {
+  const visible = state.runView === 'timeline' && state.timelineRows.length > 0;
+  if (ui.runTimelineMore) {
+    ui.runTimelineMore.hidden = !visible || state.timelineCursor == null;
+    ui.runTimelineMore.disabled = state.timelineLoading;
+    ui.runTimelineMore.textContent = state.timelineLoading
+      ? t('正在加载…')
+      : t('加载更早的事件');
   }
-  setRunView(state.runView);
+  if (!ui.runTimelineNote) return;
+  ui.runTimelineNote.hidden = !visible;
+  const parts = [state.timelineRows.length
+    ? t('时间线已加载 {n} 条；快照只带最近 24 条，更早的完整历史见审计记录。', { n: state.timelineRows.length })
+    : t('这次运行还没有可显示的事件。')];
+  if (state.timelineCapped) {
+    parts.push(t('（本次运行内存里最多保留最近 {n} 条事件）', { n: 200 }));
+  }
+  ui.runTimelineNote.textContent = parts.join(' ');
+}
+
+/** U02：按 seq 游标向更早的方向翻页，合并进当前时间线。 */
+async function loadOlderEvents() {
+  const run = state.run;
+  if (!run || state.timelineCursor == null || state.timelineLoading) return;
+  state.timelineLoading = true;
+  syncTimelineControls();
+  try {
+    const data = await api(
+      `/api/runs/${encodeURIComponent(run.id)}/events?limit=50&before=${state.timelineCursor}`,
+    );
+    const older = buildTimelineRows({ events: data.events || [] });
+    // 已加载的行更新（快照更新过状态），重复时以现有行为准。
+    state.timelineRows = mergeTimelineRows(older, state.timelineRows);
+    state.timelineCursor = data.nextBefore ?? null;
+    state.timelineKept = Number(data.kept) || 0;
+    state.timelineCapped = data.capped === true;
+    renderTimelineList();
+  } catch (error) {
+    toast(errText(error), 'error');
+  } finally {
+    state.timelineLoading = false;
+    syncTimelineControls();
+  }
 }
 
 function applyRun(run) {
@@ -3556,6 +3622,14 @@ function resetStage() {
     ui.runTimeline.replaceChildren();
   }
   if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
+  if (ui.runTimelineMore) ui.runTimelineMore.hidden = true;
+  // 时间线分页状态跟着这一次运行走；换会话时清空，避免把上一份游标带过去。
+  state.timelineRunId = '';
+  state.timelineRows = [];
+  state.timelineCursor = null;
+  state.timelineKept = 0;
+  state.timelineCapped = false;
+  state.timelineLoading = false;
   ui.emptyState.hidden = false;
   ui.synthesis.hidden = true;
   ui.synthesis.open = false;
@@ -5428,6 +5502,9 @@ function bindEvents() {
   for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
     button.addEventListener('click', () => setRunView(button.dataset.runView));
   }
+  ui.runTimelineMore?.addEventListener('click', () => {
+    loadOlderEvents().catch((error) => toast(errText(error), 'error'));
+  });
   ui.qualityBtn?.addEventListener('click', () => openQuality());
   ui.artifactsBtn?.addEventListener('click', () => {
     openArtifacts().catch((error) => toast(errText(error), 'error'));

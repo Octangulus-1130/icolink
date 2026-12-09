@@ -39,7 +39,7 @@ const MAX_ACTIVE_LOAD = 500;
 const MAX_STORE_BYTES = 64 * 1024 * 1024;
 // 状态事件是给界面看「刚才发生了什么」的，不是完整审计日志：一次运行刷出
 // 上千条排队/出队事件既没人读，也会把会话文件撑大。留最近 200 条足够回溯。
-const MAX_EVENTS = 200;
+export const MAX_EVENTS = 200;
 
 /**
  * 把「历史保留条数」收敛到合法区间。
@@ -87,7 +87,7 @@ export function pidAlive(pid) {
 }
 const SESSIONS_FILE = path.join(HOME_DATA_DIR, 'sessions.json');
 
-function publicEvent(event) {
+export function publicEvent(event) {
   if (!event || typeof event !== 'object') return null;
   return {
     seq: Number(event.seq) || 0,

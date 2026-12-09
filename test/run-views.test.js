@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTaskRows, buildTimelineRows } from '../public/run-views.js';
+import { buildTaskRows, buildTimelineRows, mergeTimelineRows } from '../public/run-views.js';
 
 /**
  * C03-2：运行详情从「只有对话」扩成任务视图与时间线。
@@ -125,7 +125,7 @@ test('C03-2 时间线按时间升序，同毫秒按 seq 排', () => {
   assert.equal(rows[0].state, 'RUNNING');
 });
 
-test('C03-2 没有事件时用步骤时间兜底，不能让时间线空着', () => {
+test('U02 没有事件时用步骤时间兜底，不能让时间线空着', () => {
   const rows = buildTimelineRows({
     steps: [
       { id: 's2', harnessId: 'b', state: 'FAILED', endedAt: '2026-12-09T10:01:00.000Z', error: 'x' },
@@ -134,4 +134,26 @@ test('C03-2 没有事件时用步骤时间兜底，不能让时间线空着', ()
   });
   assert.deepEqual(rows.map((row) => row.id), ['s1', 's2']);
   assert.equal(rows[1].state, 'FAILED');
+});
+
+test('U02 时间线合并：按 at+seq 升序，重复事件用新快照覆盖', () => {
+  const older = [{
+    at: '2026-12-09T10:00:01.000Z', seq: 1, kind: 'step', id: 's1', name: 'A', harnessId: '', state: 'RUNNING', reason: '',
+  }];
+  const incoming = [
+    {
+      at: '2026-12-09T10:00:01.000Z', seq: 1, kind: 'step', id: 's1', name: 'A', harnessId: '', state: 'COMPLETED', reason: '',
+    },
+    {
+      at: '2026-12-09T10:00:02.000Z', seq: 2, kind: 'step', id: 's2', name: 'B', harnessId: '', state: 'RUNNING', reason: '',
+    },
+  ];
+  const merged = mergeTimelineRows(older, incoming);
+  assert.deepEqual(merged.map((row) => row.seq), [1, 2], '按时间升序、不重复');
+  assert.equal(merged[0].state, 'COMPLETED', '重复事件以新快照为准');
+});
+
+test('U02 时间线合并：空输入与非法输入不抛错', () => {
+  assert.deepEqual(mergeTimelineRows(null, undefined), []);
+  assert.deepEqual(mergeTimelineRows([], []), []);
 });

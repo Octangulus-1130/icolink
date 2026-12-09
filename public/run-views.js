@@ -58,6 +58,20 @@ export function buildTaskRows(run) {
 }
 
 /**
+ * 合并两段时间线行（U02）：按 at+seq 升序；同一条事件重复出现时用 incoming
+ * 覆盖——incoming 是更新的快照，状态/原因可能已经变了。
+ */
+export function mergeTimelineRows(current, incoming) {
+  const keyOf = (row) => `${row.at}|${row.seq}|${row.kind}|${row.id}`;
+  const merged = new Map();
+  for (const row of Array.isArray(current) ? current : []) merged.set(keyOf(row), row);
+  for (const row of Array.isArray(incoming) ? incoming : []) merged.set(keyOf(row), row);
+  return [...merged.values()].sort(
+    (a, b) => String(a.at).localeCompare(String(b.at)) || a.seq - b.seq,
+  );
+}
+
+/**
  * 时间线行：事件已经是按发生顺序记的，但快照只带最近 24 条，仍按 at+seq
  * 排一次；没有事件（老记录 / 刚开始跑）时用步骤的开始/结束时间兜底。
  */
