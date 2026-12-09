@@ -151,6 +151,9 @@ function publicStep(step) {
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
     // 这一步的上下文压缩记录（O-211）。null 表示没有注入材料，不是「没压缩」。
     context: step.context || null,
+    // 这一次 spawn 是否被资源上限包住（A-407）。汇总是另一次真实调用，
+    // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
+    limits: step.limits || null,
   };
 }
 
@@ -1229,7 +1232,7 @@ export class Store {
     // 记录里看不到它有没有隔离、失败属于哪一类，就等于白跑。
     for (const key of [
       'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode',
-      'sandbox', 'failure',
+      'sandbox', 'failure', 'limits',
     ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }

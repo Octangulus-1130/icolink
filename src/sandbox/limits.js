@@ -14,6 +14,10 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { findBinary } from './probe.js';
 
@@ -127,8 +131,15 @@ export function buildLimitedCommand({
  *   1. 对照组：不加限制跑一段申请 256 MB 的 node 脚本，必须成功；
  *   2. 实验组：MemoryMax=64M 下同一段脚本，必须失败（被杀或分配失败）。
  *
- * 两组都对上才算可用。任一步不满足就如实报不可用——宁可让 `required` 拒绝启动，
- * 也不放行一个看起来有、其实没有的限制。
+ * 判「限制生效」不能只看退出码。spawnSync 起不来包装器时 status 可能是 null；
+ * systemd 拒绝参数、服务创建失败、权限不足也都会给出非 0 退出码——把
+ * 「status !== 0」当成限制生效，等于把「根本没跑起来」记成「已经限住了」。
+ *
+ * 所以脚本在申请内存**之前**先同步写一个标记文件：标记在，才说明命令真的
+ * 进了 systemd 的 cgroup；标记不在（参数不支持、服务创建失败、命令根本没
+ * 启动），一律按「没证明」处理。证明不了的，宁可让 `required` 拒绝启动。
+ *
+ * 两组都对上才算可用。任一步不满足就如实报不可用。
  *
  * @returns {Promise<{available: boolean, runtime: boolean, scope: 'user'|'system'|'',
  *   command: string, backend: string, note: string}>}
@@ -145,26 +156,60 @@ export async function probeLimitRuntime({
   const detection = detectLimitBackend({ platform, pathValue, exists });
   if (!detection.available) return { ...detection, runtime: false, scope: '' };
 
-  const script = "const buf=Buffer.alloc(256*1024*1024,1);console.log('ALLOCATED',buf.length)";
+  // 标记必须在分配之前落地，且用 writeFileSync 同步写：进程被 OOM 杀掉时，
+  // 异步写可能还在缓冲区里，「标记不在」就会被误读成「没启动」。
+  const script = "require('fs').writeFileSync(process.env.ICOLINK_LIMIT_PROBE,'1');"
+    + "const buf=Buffer.alloc(256*1024*1024,1);console.log('ALLOCATED',buf.length)";
   const run = (scope, props) => {
+    const marker = path.join(
+      os.tmpdir(),
+      `icolink-limit-probe-${process.pid}-${randomBytes(6).toString('hex')}`,
+    );
     const args = [
       ...(scope === 'user' ? ['--user'] : []),
       '--quiet', '--wait', '--pipe',
       ...props,
       '--', nodePath, '-e', script,
     ];
-    return spawnImpl(detection.command, args, {
+    const result = spawnImpl(detection.command, args, {
       timeout: timeoutMs,
       encoding: 'utf8',
       windowsHide: true,
+      env: { ...process.env, ICOLINK_LIMIT_PROBE: marker },
     });
+    return { result, marker };
   };
-  const limited = (result) => {
+  const cleanup = (marker) => {
+    try {
+      rmSync(marker, { force: true });
+    } catch {
+      // 临时文件删不掉不影响探测结论。
+    }
+  };
+  // 命令真的进了 cgroup：标记文件是它自己写的，systemd 拒绝参数时不会存在。
+  const reached = (runResult) => {
+    try {
+      return existsSync(runResult.marker);
+    } catch {
+      return false;
+    }
+  };
+  const allocated = (runResult) => /ALLOCATED/.test(String(runResult.result?.stdout || ''));
+  /**
+   * 只有在「命令确实跑起来了、且没能完成分配」时才认定限制生效。
+   *
+   * - spawn 本身失败（ENOENT / EACCES / 超时）：没证明；
+   * - 标记不在：参数不支持、服务创建失败、命令没启动：没证明；
+   * - 分配成功（ALLOCATED）：限制没生效；
+   * - 跑到了分配那一步才死（非 0 退出或被信号杀掉）：限制生效。
+   */
+  const bounded = (runResult) => {
+    const result = runResult.result;
     if (!result) return false;
-    // 被 cgroup 杀掉（信号）或分配失败（非 0 退出）都算限制住了；
-    // 超时不算——那说明 systemd 卡住，不是限制生效。
-    if (result.error && result.error.code === 'ETIMEDOUT') return false;
-    return result.status !== 0;
+    if (result.error) return false;
+    if (!reached(runResult)) return false;
+    if (allocated(runResult)) return false;
+    return result.status !== 0 || Boolean(result.signal);
   };
 
   for (const scope of ['user', 'system']) {
@@ -175,14 +220,22 @@ export async function probeLimitRuntime({
       continue;
     }
     // 对照组都跑不起来（没有用户级 systemd / 权限不足）：换下一种。
-    if (!control || control.status !== 0 || !/ALLOCATED/.test(control.stdout || '')) continue;
+    const controlOk = Boolean(control.result)
+      && !control.result.error
+      && control.result.status === 0
+      && reached(control)
+      && allocated(control);
+    cleanup(control.marker);
+    if (!controlOk) continue;
     let bound;
     try {
       bound = run(scope, ['-p', 'MemoryMax=64M']);
     } catch {
       continue;
     }
-    if (limited(bound)) {
+    const limited = bounded(bound);
+    cleanup(bound.marker);
+    if (limited) {
       return { ...detection, runtime: true, scope };
     }
   }

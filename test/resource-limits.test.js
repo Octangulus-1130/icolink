@@ -100,12 +100,17 @@ test('A-407 资源上限：运行时探测要做真实自检，不认「只是�
     exists: () => true,
     nodePath: '/usr/bin/node',
   };
-  // 1) 对照组成功、限额组失败 → 真的能限制。
+  // 1) 对照组成功、限额组被信号杀掉 → 真的能限制。
   const enforced = await probeLimitRuntime({
     ...baseOptions,
-    spawnImpl: (command, args) => (args.includes('MemoryMax=64M')
-      ? { status: null, signal: 'SIGKILL', stdout: '' }
-      : { status: 0, stdout: 'ALLOCATED 268435456' }),
+    spawnImpl: (command, args, options) => {
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      if (args.includes('MemoryMax=64M')) {
+        // 被 cgroup 杀掉：标记已经写下了，说明命令确实跑起来了。
+        return { status: null, signal: 'SIGKILL', stdout: '' };
+      }
+      return { status: 0, stdout: 'ALLOCATED 268435456' };
+    },
   });
   assert.equal(enforced.runtime, true);
   assert.equal(enforced.scope, 'user');
@@ -113,7 +118,10 @@ test('A-407 资源上限：运行时探测要做真实自检，不认「只是�
   // 2) 限额组照样成功 → 限制没生效，必须报不可用（GitHub runner 的真实情况）。
   const ignored = await probeLimitRuntime({
     ...baseOptions,
-    spawnImpl: () => ({ status: 0, stdout: 'ALLOCATED 268435456' }),
+    spawnImpl: (command, args, options) => {
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      return { status: 0, stdout: 'ALLOCATED 268435456' };
+    },
   });
   assert.equal(ignored.runtime, false);
   assert.match(ignored.note, /不生效|memory 控制器/);
@@ -121,16 +129,91 @@ test('A-407 资源上限：运行时探测要做真实自检，不认「只是�
   // 3) 用户级跑不起来、系统级可以 → 用系统级。
   const system = await probeLimitRuntime({
     ...baseOptions,
-    spawnImpl: (command, args) => {
+    spawnImpl: (command, args, options) => {
       const isUser = args.includes('--user');
       if (!args.includes('MemoryMax=64M')) {
-        return isUser ? { status: 1, stdout: '' } : { status: 0, stdout: 'ALLOCATED 1' };
+        if (isUser) return { status: 1, stdout: '' };
+        fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+        return { status: 0, stdout: 'ALLOCATED 1' };
       }
-      return isUser ? { status: 1, stdout: '' } : { status: 2, stdout: '' };
+      if (isUser) return { status: 1, stdout: '' };
+      // 系统级限额组：命令进得去，但死在分配那一句。
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      return { status: 137, stdout: '' };
     },
   });
   assert.equal(system.runtime, true);
   assert.equal(system.scope, 'system');
+});
+
+test('A-407 资源上限：起不来、参数不支持、超时都不算「限制生效」', async () => {
+  const { probeLimitRuntime } = await import('../src/sandbox/limits.js');
+  const baseOptions = {
+    platform: 'linux',
+    pathValue: '/usr/bin',
+    exists: () => true,
+    nodePath: '/usr/bin/node',
+  };
+  // 对照组成立（命令能跑、能分配），才能走到限额组；下面只让限额组出问题。
+  const withBound = (boundFactory) => (command, args, options) => {
+    if (!args.includes('MemoryMax=64M')) {
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      return { status: 0, stdout: 'ALLOCATED 268435456' };
+    }
+    return boundFactory(options);
+  };
+
+  // 包装器根本没起来：status null 且没有信号——旧实现会把它当成「被杀了」。
+  const spawnFailed = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: withBound(() => ({
+      status: null,
+      signal: null,
+      error: Object.assign(new Error('not found'), { code: 'ENOENT' }),
+    })),
+  });
+  assert.equal(spawnFailed.runtime, false, 'spawn 失败不能算限制生效');
+
+  // 参数不被支持：systemd 在启动服务之前就失败，命令没跑过（没有标记）。
+  const badProperty = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: withBound(() => ({ status: 1, stdout: '', stderr: 'Unknown assignment MemoryMax' })),
+  });
+  assert.equal(badProperty.runtime, false, 'property 不支持不能算限制生效');
+
+  // 超时：systemd 卡住，不是限制生效（哪怕标记已经写下）。
+  const timedOut = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: withBound((options) => {
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      return {
+        status: null,
+        signal: null,
+        error: Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }),
+      };
+    }),
+  });
+  assert.equal(timedOut.runtime, false, '超时不能算限制生效');
+});
+
+test('A-407 资源上限：探测不留下标记文件', async () => {
+  const { probeLimitRuntime } = await import('../src/sandbox/limits.js');
+  const markers = [];
+  await probeLimitRuntime({
+    platform: 'linux',
+    pathValue: '/usr/bin',
+    exists: () => true,
+    nodePath: '/usr/bin/node',
+    spawnImpl: (command, args, options) => {
+      markers.push(options.env.ICOLINK_LIMIT_PROBE);
+      fs.writeFileSync(options.env.ICOLINK_LIMIT_PROBE, '1');
+      return { status: 0, stdout: 'ALLOCATED 1' };
+    },
+  });
+  assert.ok(markers.length >= 2);
+  for (const marker of markers) {
+    assert.equal(fs.existsSync(marker), false, `临时标记要清掉：${marker}`);
+  }
 });
 
 test('A-407 资源上限：要求但不可用时拒绝；可用时进入 enforced', () => {
@@ -257,4 +340,70 @@ test('A-407 编排层：要求上限但本机不支持时 start() 直接 409', a
     }),
     (error) => error.status === 409 && error.code === 'resource_limits_unavailable',
   );
+});
+
+test('A-407 编排层：最终汇总也是一次真实 CLI，必须带同一份资源策略', async (t) => {
+  const dir = tempDir(t);
+  const store = new Store(path.join(os.tmpdir(), `icolink-lim-synth-${randomUUID()}.json`));
+  t.after(() => {
+    try { fs.unlinkSync(store.file || ''); } catch { /* 忽略 */ }
+    try { fs.rmSync(`${store.file}.runs`, { recursive: true, force: true }); } catch { /* 忽略 */ }
+  });
+  const harness = (id, name) => ({
+    id, name, monogram: name.slice(0, 1), detected: true, timeoutMs: 60_000,
+  });
+  const seen = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: {
+      settings: {
+        maxConcurrent: 2,
+        defaultTimeoutMs: 60_000,
+        workspaceRoots: [dir],
+        resourceLimits: { memoryMb: 256, tasks: 16 },
+      },
+      findHarness: (id) => [harness('a', '甲'), harness('b', '乙')].find((item) => item.id === id) || null,
+      runtimeSecrets: () => ({}),
+    },
+    board: null,
+    limitsProbe: () => OK_DETECTION,
+    execute: async (options) => {
+      seen.push(options);
+      return {
+        state: 'COMPLETED',
+        reason: 'ok',
+        output: `${options.harness.name} 的结论`,
+        exitCode: 0,
+        durationMs: 3,
+        error: '',
+        truncated: false,
+        stdinMode: true,
+        // 与 runner 一致：把这次 spawn 的隔离结论带回来，记录层才能落盘。
+        limits: options.limitsPolicy?.mode === 'enforced'
+          ? { mode: 'enforced', backend: options.limitsPolicy.backend, limits: options.limitsPolicy.limits }
+          : { mode: 'off' },
+      };
+    },
+  });
+  const started = await orchestrator.start({
+    prompt: 'x', harnessIds: ['a', 'b'], mode: 'broadcast', cwd: dir, synthesize: true,
+  });
+  for (let index = 0; index < 400; index += 1) {
+    const run = store.get(started.id);
+    if (run && ['COMPLETED', 'FAILED'].includes(run.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+
+  // 两个 worker + 一次汇总：每一次真实 spawn 都必须带同一份策略。
+  assert.equal(seen.length, 3, `应有 3 次 CLI 调用（2 worker + 1 汇总），实际 ${seen.length}`);
+  for (const call of seen) {
+    assert.equal(call.limitsPolicy?.mode, 'enforced', '汇总不能绕过资源上限');
+    assert.equal(call.limitsPolicy.limits.memoryMb, 256);
+    assert.equal(call.limitsPolicy.limits.tasks, 16);
+  }
+  const run = store.get(started.id);
+  assert.equal(run.state, 'COMPLETED', run.error || '');
+  // 汇总记录里也要能看出来：不然「汇总有没有被限住」只能靠读代码回答。
+  assert.equal(run.synthesis?.limits?.mode, 'enforced');
+  assert.equal(run.synthesis?.limits?.limits?.memoryMb, 256);
 });

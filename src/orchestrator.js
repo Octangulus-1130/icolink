@@ -2714,6 +2714,9 @@ export class Orchestrator {
         // 漏了这一行，`required` 下 worker 被包住、汇总者裸跑——正好是
         // 「看起来隔离了」的反面。
         sandbox: this.sandboxPlans.get(runId) || null,
+        // 资源上限同理：整次运行只结算一次策略，每一次真实 spawn（含汇总、
+        // 汇总重试、换人重试）都要带同一份，否则 `required` 只约束了 worker。
+        limitsPolicy: this.limitPlans.get(runId) || null,
         onChunk: (text, stream) => {
           this.store.appendSynthesis(runId, text, stream);
           this.board?.append(runId, synthesis.id, text, stream);
@@ -2742,6 +2745,8 @@ export class Orchestrator {
         stdinMode: result.stdinMode,
         // 汇总是另一次真实调用：它有没有被沙箱包住，记录里必须能看出来。
         sandbox: result.sandbox || null,
+        // 资源限制同样要落进记录：否则「汇总有没有被限住」只能靠读代码回答。
+        limits: result.limits || null,
         failure: synthesisFailure,
         endedAt: nowIso(),
       });
