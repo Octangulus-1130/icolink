@@ -120,9 +120,15 @@ export function buildLimitedCommand({
 /**
  * 运行时探测：光有 `systemd-run` 不代表能建 cgroup。
  *
- * 「二进制在」和「真的能限制」是两件事：容器里经常有 systemd-run 却没有
- * 用户级 systemd 或权限不足，这时它会在启动瞬间失败。所以要求上限之前先跑一次
- * `systemd-run --scope ... true`——成功才算可用，失败就如实说不可用。
+ * 「二进制在」和「真的能限制」是两件事：容器里经常有 systemd-run 却没委派
+ * memory 控制器，property 会被**静默忽略**（GitHub runner 就是这样）。所以探测
+ * 不止跑 `true`，而是做一次**真实限额自检**：
+ *
+ *   1. 对照组：不加限制跑一段申请 256 MB 的 node 脚本，必须成功；
+ *   2. 实验组：MemoryMax=64M 下同一段脚本，必须失败（被杀或分配失败）。
+ *
+ * 两组都对上才算可用。任一步不满足就如实报不可用——宁可让 `required` 拒绝启动，
+ * 也不放行一个看起来有、其实没有的限制。
  *
  * @returns {Promise<{available: boolean, runtime: boolean, scope: 'user'|'system'|'',
  *   command: string, backend: string, note: string}>}
@@ -132,34 +138,60 @@ export async function probeLimitRuntime({
   pathValue = process.env.PATH || '',
   exists = null,
   spawnImpl = spawnSync,
-  timeoutMs = 5_000,
+  timeoutMs = 20_000,
+  // 自检用的可执行文件：默认当前 node（绝对路径，service 里不依赖 PATH）。
+  nodePath = process.execPath,
 } = {}) {
   const detection = detectLimitBackend({ platform, pathValue, exists });
   if (!detection.available) return { ...detection, runtime: false, scope: '' };
 
-  const attempts = [
-    { scope: 'user', args: ['--user', '--quiet', '--wait', '--pipe', '-p', 'MemoryMax=64M', '--', 'true'] },
-    { scope: 'system', args: ['--quiet', '--wait', '--pipe', '-p', 'MemoryMax=64M', '--', 'true'] },
-  ];
-  for (const attempt of attempts) {
+  const script = "const buf=Buffer.alloc(256*1024*1024,1);console.log('ALLOCATED',buf.length)";
+  const run = (scope, props) => {
+    const args = [
+      ...(scope === 'user' ? ['--user'] : []),
+      '--quiet', '--wait', '--pipe',
+      ...props,
+      '--', nodePath, '-e', script,
+    ];
+    return spawnImpl(detection.command, args, {
+      timeout: timeoutMs,
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  };
+  const limited = (result) => {
+    if (!result) return false;
+    // 被 cgroup 杀掉（信号）或分配失败（非 0 退出）都算限制住了；
+    // 超时不算——那说明 systemd 卡住，不是限制生效。
+    if (result.error && result.error.code === 'ETIMEDOUT') return false;
+    return result.status !== 0;
+  };
+
+  for (const scope of ['user', 'system']) {
+    let control;
     try {
-      const result = spawnImpl(detection.command, attempt.args, {
-        timeout: timeoutMs,
-        stdio: 'ignore',
-        windowsHide: true,
-      });
-      if (result && result.status === 0) {
-        return { ...detection, runtime: true, scope: attempt.scope };
-      }
+      control = run(scope, []);
     } catch {
-      /* 换下一种 scope */
+      continue;
+    }
+    // 对照组都跑不起来（没有用户级 systemd / 权限不足）：换下一种。
+    if (!control || control.status !== 0 || !/ALLOCATED/.test(control.stdout || '')) continue;
+    let bound;
+    try {
+      bound = run(scope, ['-p', 'MemoryMax=64M']);
+    } catch {
+      continue;
+    }
+    if (limited(bound)) {
+      return { ...detection, runtime: true, scope };
     }
   }
   return {
     ...detection,
     runtime: false,
     scope: '',
-    note: '找到了 systemd-run，但当前环境建不了 scope（没有用户级 systemd 或权限不足）；资源上限不可用',
+    note: 'systemd-run 存在，但当前环境的 cgroup 限制不生效（用户级 systemd 未委派 memory 控制器，'
+      + '或权限不足）；资源上限不可用',
   };
 }
 

@@ -92,6 +92,47 @@ test('A-407 资源上限：没要求或未知后端时不构造（调用方按�
   assert.equal(buildLimitedCommand({ command: 'x', args: [], limits: { memoryMb: 1 }, backend: 'nope' }), null);
 });
 
+test('A-407 资源上限：运行时探测要做真实自检，不认「只是有二进制」', async () => {
+  const { probeLimitRuntime } = await import('../src/sandbox/limits.js');
+  const baseOptions = {
+    platform: 'linux',
+    pathValue: '/usr/bin',
+    exists: () => true,
+    nodePath: '/usr/bin/node',
+  };
+  // 1) 对照组成功、限额组失败 → 真的能限制。
+  const enforced = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: (command, args) => (args.includes('MemoryMax=64M')
+      ? { status: null, signal: 'SIGKILL', stdout: '' }
+      : { status: 0, stdout: 'ALLOCATED 268435456' }),
+  });
+  assert.equal(enforced.runtime, true);
+  assert.equal(enforced.scope, 'user');
+
+  // 2) 限额组照样成功 → 限制没生效，必须报不可用（GitHub runner 的真实情况）。
+  const ignored = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: () => ({ status: 0, stdout: 'ALLOCATED 268435456' }),
+  });
+  assert.equal(ignored.runtime, false);
+  assert.match(ignored.note, /不生效|memory 控制器/);
+
+  // 3) 用户级跑不起来、系统级可以 → 用系统级。
+  const system = await probeLimitRuntime({
+    ...baseOptions,
+    spawnImpl: (command, args) => {
+      const isUser = args.includes('--user');
+      if (!args.includes('MemoryMax=64M')) {
+        return isUser ? { status: 1, stdout: '' } : { status: 0, stdout: 'ALLOCATED 1' };
+      }
+      return isUser ? { status: 1, stdout: '' } : { status: 2, stdout: '' };
+    },
+  });
+  assert.equal(system.runtime, true);
+  assert.equal(system.scope, 'system');
+});
+
 test('A-407 资源上限：要求但不可用时拒绝；可用时进入 enforced', () => {
   const denied = resolveLimitsPolicy({ requested: { memoryMb: 256 }, probe: NONE_DETECTION });
   assert.equal(denied.ok, false);

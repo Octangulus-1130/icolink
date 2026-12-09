@@ -589,11 +589,13 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 - 设置里 `resourceLimits: { memoryMb, tasks, cpuPercent }`（0 = 不限），单次请求可覆盖。
   要求了上限但本机做不到 → **拒绝启动**（409 `resource_limits_unavailable`），
   不静默不限制。与沙箱叠加时 systemd-run 包在最外层，内存统计才覆盖整棵进程树。
-- **验证**：启动前先跑一次 `systemd-run --scope … true` 做**运行时探测**——二进制
-  在、但建不了 cgroup 的环境（多数容器）会被判不可用，而不是放行一个不生效的限制。
-  端到端用例（`test/resource-limits-e2e.test.js`）在具备 systemd 的 Linux 上真跑：
+- **验证**：启动前做**真实限额自检**——不加限制跑一段申请 256 MB 的脚本必须成功，
+  `MemoryMax=64M` 下同一段脚本必须失败；两组都对上才算可用。只「有 systemd-run
+  但 property 被静默忽略」的环境（GitHub runner 就是这样）会如实报不可用，
+  而不是放行一个不生效的限制。
+- 端到端用例（`test/resource-limits-e2e.test.js`）在具备 systemd 的 Linux 上真跑：
   64 MB 限额下申请 512 MB 必须失败，对照组必须成功。不具备条件的机器 skip——
-  skip 不是「已验证」。
+  skip 不是「已验证」；CI 的 GitHub runner 属于后者。
 
 ## 输入材料与多模态（A-408）
 
