@@ -476,6 +476,11 @@ export async function runTool(core, name, args, ctx = {}) {
   if (name === 'icolink_dispatch') {
     // 幂等：同一个键 + 同一份内容 → 直接返回原 runId，不重复启动 CLI。
     const key = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
+    // 跨进程 replay：记录可能来自另一个 MCP 进程，本进程内存里没有这次运行。
+    // 只查内存会把「已经提交过」误判成「记录被清理」，进而放行第二次启动。
+    const findRun = (id) => (id
+      ? (core.store.get(id) || core.store.storage?.readRun?.(id) || null)
+      : null);
     let hash = '';
     if (key) {
       if (!idempotencyKeyValid(key)) {
@@ -493,7 +498,7 @@ export async function runTool(core, name, args, ctx = {}) {
         );
       }
       if (hit?.replayed) {
-        const existing = core.store.get(hit.runId);
+        const existing = findRun(hit.runId);
         if (existing) {
           runId = existing.id;
           projectId = existing.projectId || projectId;
@@ -571,18 +576,32 @@ export async function runTool(core, name, args, ctx = {}) {
         );
       }
       if (claim?.replayed) {
-        const existing = core.store.get(claim.runId);
+        const existing = findRun(claim.runId);
         if (existing) {
           runId = existing.id;
           projectId = existing.projectId || projectId;
           return done(formatAccepted(existing, { replayed: true }), false, 'idempotent_replay');
         }
+        // 记录说「已经提交过」，运行却找不到（被清理 / 另一个进程的记录）。
+        // 这里**不能**当作没提交过继续往下走：那正好会在 replay 无法解析时
+        // 启动第二条运行。明确要求换一个键，比悄悄重跑安全。
+        return done(
+          `幂等键 ${key} 对应的运行 ${claim.runId} 已被清理。确认要重跑请换一个键。`,
+          true,
+          'idempotency_stale',
+        );
       }
     }
 
     // 配额：同时进行的运行数与每分钟提交数。放在启动之前，不能先跑起来再拒。
     const quota = checkQuota(profile, ctx.quota?.usage(profile.id) || { active: 0, recent: 0 });
-    if (!quota.ok) return done(quota.message, true, quota.code);
+    if (!quota.ok) {
+      // claim 已经写了占位（内存 pending + 磁盘 pending 行）。配额拒绝说明
+      // 这一趟根本没启动，必须撤销——否则同一个键会被判成「上一次还在处理中」
+      // 锁死五分钟，名额空出来也提交不了。
+      if (key) ctx.idempotency?.abort?.(key);
+      return done(quota.message, true, quota.code);
+    }
 
     // 超时先夹到与 schema 一致的区间：`timeoutSec: 1e400` 经 JSON 解析是
     // Infinity，不夹的话 wait 的 deadline 也变成 Infinity。

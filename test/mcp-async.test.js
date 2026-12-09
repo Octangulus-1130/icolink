@@ -500,3 +500,69 @@ test('C01-2 提交记录写盘失败：运行照常返回，但明确标注幂�
   assert.match(textOf(result), /运行已启动，但幂等记录写入失败/);
   assert.equal(started.length, 1, '运行已经起来了，不能谎报失败让客户端重试');
 });
+
+test('A-401 幂等 + 配额：配额拒绝要撤销占位，名额释放后同一个键能再提交', async (t) => {
+  const { core, dir, map, started } = makeCore(t);
+  const idempotency = new IdempotencyStore(path.join(dir, 'idem.json'));
+  const quota = createQuota(core);
+  const limited = profile({ limits: { maxActiveRuns: 1, maxDispatchesPerMinute: 60 } });
+  const ctx = { profile: limited, idempotency, quota };
+
+  // 占满唯一的名额。
+  const first = await runTool(core, 'icolink_dispatch', {
+    prompt: '先跑一个', harnesses: ['a'], idempotencyKey: 'quota-key-0000',
+  }, ctx);
+  assert.equal(first.isError, undefined, textOf(first));
+
+  const args = { prompt: '同一份任务', harnesses: ['a'], idempotencyKey: 'quota-key-0001' };
+  const rejected = await runTool(core, 'icolink_dispatch', args, ctx);
+  assert.equal(rejected.isError, true);
+  assert.match(textOf(rejected), /上限/);
+  // 关键：配额拒绝意味着这一趟根本没启动，占位必须撤销。
+  assert.equal(idempotency.lookup('quota-key-0001', fingerprintDispatch(args)), null);
+
+  // 名额空出来：同一个键必须能重新提交，而不是「上一次还在处理中」。
+  for (const run of map.values()) run.state = 'COMPLETED';
+  const retried = await runTool(core, 'icolink_dispatch', args, ctx);
+  assert.equal(retried.isError, undefined, textOf(retried));
+  assert.equal(started.length, 2);
+});
+
+test('A-401 跨进程 replay：claim 说已提交但当次找不到运行，必须拒绝而不是再启动一条', async (t) => {
+  const { core, started } = makeCore(t);
+  // 另一个进程刚好在本进程 lookup 之后完成提交：此时只有 claim 看得到记录。
+  const idempotency = {
+    lookup: () => null,
+    claim: () => ({ replayed: true, runId: 'run_other0001' }),
+    abort: () => {},
+    commit: () => ({ ok: true }),
+  };
+  const result = await runTool(core, 'icolink_dispatch', {
+    prompt: 'x', harnesses: ['a'], idempotencyKey: 'replay-key-0001',
+  }, { profile: profile(), idempotency });
+  assert.equal(result.isError, true, '找不到原运行就不能继续启动');
+  assert.match(textOf(result), /已被清理/);
+  assert.equal(started.length, 0);
+});
+
+test('A-401 跨进程 replay：原运行在磁盘上时按 replay 返回，不启动第二条', async (t) => {
+  const { core, started } = makeCore(t);
+  // 本进程内存没有，但磁盘接口能读到（另一个进程创建的运行）。
+  core.store.storage.readRun = (id) => (id === 'run_other0002'
+    ? {
+      id, state: 'RUNNING', mode: 'broadcast', cwd: '/tmp', prompt: 'x', projectId: '',
+    }
+    : null);
+  const idempotency = {
+    lookup: () => null,
+    claim: () => ({ replayed: true, runId: 'run_other0002' }),
+    abort: () => {},
+    commit: () => ({ ok: true }),
+  };
+  const result = await runTool(core, 'icolink_dispatch', {
+    prompt: 'x', harnesses: ['a'], idempotencyKey: 'replay-key-0002',
+  }, { profile: profile(), idempotency });
+  assert.equal(result.isError, undefined, textOf(result));
+  assert.match(textOf(result), /同一个幂等键/);
+  assert.equal(started.length, 0, 'replay 不能重复启动');
+});

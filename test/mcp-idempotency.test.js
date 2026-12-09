@@ -96,6 +96,30 @@ test('C01-2 压缩窗口里不允许追加：锁被占用时拒绝写入，解�
   assert.equal(reread.lookup('task-trigger', 'hash').runId, 'run_a_81');
 });
 
+test('C01-2 同键锁：过期被接管后，旧进程不能删掉新持有者的锁', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'idem.json');
+  const store = new IdempotencyStore(file);
+  const claimed = store.claim('task-lock-001', 'hash-a');
+  assert.equal(claimed.reserved, true);
+  const lock = `${file}.lock.task-lock-001`;
+  assert.equal(fs.existsSync(lock), true);
+  assert.ok(fs.readFileSync(lock, 'utf8').length > 0, '锁文件里要有所有权 token');
+
+  // 模拟：A 停住超过 5 分钟，B 把锁当陈旧锁接管，重新写入自己的 token。
+  fs.writeFileSync(lock, 'other-process:1:xyz');
+  // A 恢复后 abort/commit：只该撤销自己的占位，不该替 B 解锁。
+  store.abort('task-lock-001');
+  assert.equal(fs.existsSync(lock), true, '旧进程不能删掉新持有者的锁');
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'other-process:1:xyz');
+
+  // 自己正常释放时仍然要删掉，否则同键会被自己的锁挡住。
+  const fresh = new IdempotencyStore(path.join(dir, 'idem2.json'));
+  assert.equal(fresh.claim('task-lock-002', 'hash-b').reserved, true);
+  fresh.abort('task-lock-002');
+  assert.equal(fs.existsSync(path.join(dir, 'idem2.json.lock.task-lock-002')), false);
+});
+
 test('C01-2 压缩进程崩溃留下的锁：过期后能接管，不会永远挡住幂等写入', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'idem.json');

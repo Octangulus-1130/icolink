@@ -399,11 +399,15 @@ export class IdempotencyStore {
     // 跨进程互斥：内存里的 pending 只在本进程有效，两个 MCP 进程同时提交
     // 同一个键时都会以为「没人占」。锁文件用 O_EXCL 创建，谁先创建谁占。
     const lock = this.file ? `${this.file}.lock.${key}` : '';
+    let token = '';
     if (lock) {
-      const acquired = this.#acquireLock(lock);
-      if (!acquired) return { pending: true };
+      const acquired = this.#acquireClaimLock(lock);
+      if (!acquired.ok) return { pending: true };
+      token = acquired.token;
     }
-    this.pending.set(key, { hash: hash || '', at: this.now(), lock });
+    this.pending.set(key, {
+      hash: hash || '', at: this.now(), lock, token,
+    });
     // 落一行 pending：其它进程（以及本进程重启后）能看出「有人正在提交」。
     const persisted = this.#append({ key, pending: true, hash: hash || '', at: this.now() });
     if (!persisted) {
@@ -438,9 +442,23 @@ export class IdempotencyStore {
     }
   }
 
-  /** 同键提交的互斥锁：占位期间不让另一个进程再启动一轮。 */
-  #acquireLock(lock) {
-    return this.#acquireFileLock(lock, 5 * 60_000);
+  /**
+   * 同键提交的互斥锁：占位期间不让另一个进程再启动一轮。
+   *
+   * 锁文件里写一个唯一 token。超过 5 分钟会被别的进程当成陈旧锁接管；
+   * 原进程恢复后如果无条件 `unlink`，删掉的是**新持有者**的锁，第三个进程
+   * 立刻又能进来——重复提交的窗口被重新打开。释放时核对 token 才能避免。
+   */
+  #acquireClaimLock(lock) {
+    if (!this.#acquireFileLock(lock, 5 * 60_000)) return { ok: false, token: '' };
+    const token = `${process.pid}:${this.now()}:${Math.random().toString(36).slice(2, 10)}`;
+    try {
+      writeFileSync(lock, token);
+    } catch {
+      // 所有权标记写不进去：退化成「存在即删」，至少互斥本身还在。
+      return { ok: true, token: '' };
+    }
+    return { ok: true, token };
   }
 
   /**
@@ -491,11 +509,9 @@ export class IdempotencyStore {
     const held = this.pending.get(key);
     this.pending.delete(key);
     if (!held?.lock) return;
-    try {
-      unlinkSync(held.lock);
-    } catch {
-      // 锁已经不在了（被当成过期清理掉）也算正常。
-    }
+    // 只删自己持有的锁：token 不匹配说明已经过期、被别的进程接管了，
+    // 这时 unlink 等于替别人解锁。
+    this.#releaseFileLock(held.lock, held.token || '');
   }
 
   /** 提交成功：占位换成正式记录。返回 {ok}，写盘失败不冒充成功。 */
