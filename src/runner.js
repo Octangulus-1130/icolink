@@ -898,6 +898,7 @@ export function executeHarness({
         args: invocation.args,
         limits: limitsPolicy.limits,
         backend: limitsPolicy.backend,
+        scope: limitsPolicy.scope || 'user',
       });
       if (!wrapped) {
         finish(STATES.FAILED, null, `资源上限后端 ${limitsPolicy.backend} 没有可用的参数构造`, 'resource_limits_unavailable');

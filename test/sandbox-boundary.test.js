@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import net from 'node:net';
 
 import { buildSandboxLaunch } from '../src/sandbox/launch.js';
 import { probeSandbox } from '../src/sandbox/probe.js';
@@ -34,13 +35,17 @@ function makeCwd(t) {
   return dir;
 }
 
-function runInSandbox({ cwd, script }) {
+function runInSandbox({ cwd, script, allowNetwork = false }) {
+  // 启动用的是探测阶段钉下的绝对实路径：探测与 spawn 之间不能再按 PATH
+  // 解析一次，否则同名脚本能把「enforced」变成一句谎话。
+  const mechanismPath = (probe.mechanisms || []).find((item) => item.id === probe.best)?.path || '';
   const launch = buildSandboxLaunch({
     mechanism: probe.best,
+    mechanismPath,
     command: process.execPath,
     args: ['-e', script],
     cwd,
-    allowNetwork: false,
+    allowNetwork,
     // CI 的 node 装在 /opt/hostedtoolcache（setup-node）这类非系统目录里：
     // 不把它的安装目录只读挂进去，沙箱里连可执行文件都找不到。
     readOnlyRoots: [path.dirname(process.execPath)],
@@ -84,4 +89,51 @@ test('A-407 真机：沙箱内写工作目录之外会被拒绝', (t) => {
   assert.equal(result.status, 0, `沙箱子进程没能正常运行：${result.stderr || result.error?.message || ''}`);
   assert.match(result.stdout, /DENIED/, `工作目录外的写入必须被拒绝，实际输出：${result.stdout}`);
   assert.equal(fs.existsSync(OUTSIDE), false, '工作目录外不该真的出现文件');
+});
+
+/** 起一个只监听本机的 TCP server，返回端口与关闭函数。 */
+function listenLocal() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer((socket) => socket.end('OK'));
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ port: server.address().port, close: () => new Promise((done) => server.close(done)) });
+    });
+  });
+}
+
+function connectScript(port) {
+  // 连上就打印 CONNECTED；被拒/超时打印 DENIED 并带错误码。
+  return `const net=require('net');
+const s=net.connect(${port},'127.0.0.1');
+s.on('connect',()=>{console.log('CONNECTED');process.exit(0)});
+s.on('error',(e)=>{console.log('DENIED:'+(e.code||e.message));process.exit(0)});
+setTimeout(()=>{console.log('DENIED:TIMEOUT');process.exit(0)},4000);`;
+}
+
+test('A-407 真机：默认断网的沙箱连不上本机监听端口', async (t) => {
+  if (!probe.best) {
+    t.skip(`本机没有可用的沙箱机制（${probe.platform}）：${probe.note}`);
+    return;
+  }
+  const { port, close } = await listenLocal();
+  t.after(close);
+  const cwd = makeCwd(t);
+  const result = runInSandbox({ cwd, script: connectScript(port), allowNetwork: false });
+  assert.equal(result.status, 0, result.stderr || '');
+  assert.match(result.stdout, /DENIED/, `断网沙箱不该连上宿主机端口，实际：${result.stdout}`);
+});
+
+test('A-407 真机：允许联网时能连上本机监听端口', async (t) => {
+  if (!probe.best) {
+    t.skip(`本机没有可用的沙箱机制（${probe.platform}）：${probe.note}`);
+    return;
+  }
+  const { port, close } = await listenLocal();
+  t.after(close);
+  const cwd = makeCwd(t);
+  const result = runInSandbox({ cwd, script: connectScript(port), allowNetwork: true });
+  assert.equal(result.status, 0, result.stderr || '');
+  // 允许联网时必须真的连上：否则「断网测试通过」可能只是网络本来就没了。
+  assert.match(result.stdout, /CONNECTED/, `允许联网时应当连上，实际：${result.stdout}`);
 });

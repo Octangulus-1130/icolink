@@ -1,7 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
-import { resolveLimitsPolicy } from './sandbox/limits.js';
+import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
 import {
   assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision, summarizeMaterials,
 } from './materials.js';
@@ -1210,13 +1210,17 @@ export class Orchestrator {
     }
 
     // A-407：资源上限同样在 start() 结算一次。要求和实际能力分开说清楚。
-    const limitsCapability = typeof this.limitsProbe === 'function'
+    const requestedLimits = input.resourceLimits ?? this.config.settings.resourceLimits;
+    let limitsCapability = typeof this.limitsProbe === 'function'
       ? this.limitsProbe()
       : (this.limitsProbe || undefined);
-    const limitsPolicy = resolveLimitsPolicy({
-      requested: input.resourceLimits ?? this.config.settings.resourceLimits,
-      probe: limitsCapability,
-    });
+    // 没有注入探测就真跑一次 systemd-run 试探——只在要求了上限时才付这个成本。
+    // 「二进制在」不等于「能建 cgroup」，不试探就会放行一个根本不生效的启动。
+    if (limitsCapability === undefined && limitsRequested(requestedLimits)) {
+      limitsCapability = await probeLimitRuntime();
+    }
+    limitsCapability = await Promise.resolve(limitsCapability);
+    const limitsPolicy = resolveLimitsPolicy({ requested: requestedLimits, probe: limitsCapability });
     if (limitsPolicy.ok === false) {
       this.limitPlans.delete(run.id);
       this.store.finishRun(run.id, STATES.FAILED, limitsPolicy.reason || '要求资源上限但无法提供');
@@ -2314,7 +2318,7 @@ export class Orchestrator {
   }
 
   /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
-  async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [] }) {
+  async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [], citationRetry = false }) {
     const synthesis = this.store.setSynthesis(runId, {
       harnessId: author.id,
       name: author.name,
@@ -2361,7 +2365,11 @@ export class Orchestrator {
       this.board?.markStatus(runId, synthesis.id, 'running');
       const result = await this.execute({
         harness: this.#effectiveHarness(author, run),
-        prompt: synthPrompt(task, usable, { sources, materials: this.store.get(runId)?.materials || [] }),
+        prompt: synthPrompt(task, usable, { sources, materials: this.store.get(runId)?.materials || [] })
+          // A-408 严格引用模式：第一次没标来源，第二次把要求写在最后强调一遍。
+          + (citationRetry
+            ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
+            : ''),
         cwd: run.cwd,
         timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
         signal: controller.signal,
@@ -2397,9 +2405,24 @@ export class Orchestrator {
       // ——静默丢弃会让「结论可追溯」变成一句空话。
       if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
         const materials = this.materialsByRun.get(runId) || [];
-        if (materials.length) {
-          const resolved = resolveCitations(parseCitations(result.output), materials);
-          if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+        const citable = materials.filter((item) => item.text);
+        const resolved = materials.length ? resolveCitations(parseCitations(result.output), materials) : [];
+        if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+        const policy = this.config.settings.citationPolicy || 'warn';
+        const hasValid = resolved.some((item) => item.valid);
+        if (citable.length && !hasValid && policy !== 'off') {
+          if (policy === 'strict' && !citationRetry) {
+            // 严格模式：再跑一次并把要求写在提示词最后；**只重试一次**，
+            // 不因为引用来回烧 token。
+            return this.#attemptSynthesis({
+              runId, author, usable, task, attempt: attempt + 1, sources, citationRetry: true,
+            });
+          }
+          this.store.updateRun(runId, {
+            note: policy === 'strict'
+              ? '严格引用模式下，结论仍未引用输入材料'
+              : '本次结论没有引用输入材料（设置里可改为严格模式）',
+          });
         }
       }
       return result;

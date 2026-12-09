@@ -75,6 +75,9 @@ function defaultSettings() {
     sandbox: { mode: 'off', allowNetwork: true },
     // 资源上限（A-407）。0 = 不限；非 0 时要求本机有 systemd-run，否则拒绝启动。
     resourceLimits: { memoryMb: 0, tasks: 0, cpuPercent: 0 },
+    // 引用策略（A-408）：warn = 结论没引用材料时记一条提示；strict = 再试一次
+    // 并在提示词里强调要标来源；off = 不检查。默认 warn：不干扰、但不再静默。
+    citationPolicy: 'warn',
     // 完全访问的「能力开关」，不是默认授权。
     // 打开它只表示允许用户为某一次任务单独申请完全访问；每次运行仍要带
     // 一次显式确认（见 orchestrator.resolvePermission）。默认关闭：它等于
@@ -211,6 +214,10 @@ function sanitizeSettings(raw) {
     // allowNetwork 只认严格 false——「关掉网络」这种事不能靠字符串推断。
     sandbox: normalizeSandboxPolicy(source.sandbox, base.sandbox),
     resourceLimits: normalizeResourceLimits(source.resourceLimits, base.resourceLimits),
+    // 只认三个已知值；写错就回落到默认，避免一个拼写错误把「不检查」静默生效。
+    citationPolicy: ['warn', 'strict', 'off'].includes(source.citationPolicy)
+      ? source.citationPolicy
+      : base.citationPolicy,
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
     allowFullAccess: source.allowFullAccess === true,
     budget: {

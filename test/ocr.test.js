@@ -92,6 +92,38 @@ test('A-408 OCR：超时会杀掉子进程并记 timeout', async () => {
   assert.equal(wasKilled(), true, '超时必须真的终止引擎，不能让它继续跑');
 });
 
+test('A-408 OCR：TSV 输出按块/行重排，列间距保留成两个空格', async () => {
+  // 两行两列：第二列的 left 远离第一列末尾 → 判为列间距（双空格）；
+  // 第二块与第一块之间要有空行。
+  const header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
+  const row = (block, par, line, word, left, width, text) => ['5', '1', block, par, line, word, left, '10', width, '24', '95', text].join('\t');
+  const tsv = [
+    header,
+    row(1, 1, 1, 1, 10, 40, '姓名'),
+    row(1, 1, 1, 2, 300, 40, '年龄'),
+    row(1, 1, 2, 1, 10, 40, '张三'),
+    row(1, 1, 2, 2, 300, 40, '42'),
+    row(2, 1, 1, 1, 10, 60, '备注'),
+  ].join('\n');
+  const { child } = fakeChild({ stdout: tsv });
+  const result = await runOcr('/tmp/x.png', {
+    detection: { available: true, command: 'tesseract', backend: 'tesseract', languages: 'eng', note: '' },
+    spawnImpl: () => child,
+  });
+  assert.equal(result.status, OCR_STATUS.OK);
+  assert.equal(result.text, '姓名  年龄\n张三  42\n\n备注');
+});
+
+test('A-408 OCR：TSV 解析不出来时回落到原始文本', async () => {
+  const { child } = fakeChild({ stdout: '普通文本输出\n第二行' });
+  const result = await runOcr('/tmp/x.png', {
+    detection: { available: true, command: 'tesseract', backend: 'tesseract', languages: 'eng', note: '' },
+    spawnImpl: () => child,
+  });
+  assert.equal(result.status, OCR_STATUS.OK);
+  assert.equal(result.text, '普通文本输出\n第二行');
+});
+
 test('A-408 OCR：真引擎识别固定样张（没有 tesseract 就 skip）', async (t) => {
   const detection = detectOcr();
   if (!detection.available) {

@@ -81,6 +81,85 @@ function cleanText(raw) {
 }
 
 /**
+ * 解析 tesseract 的 TSV 输出，按「块 → 段落 → 行」重排。
+ *
+ * 为什么不用纯文本模式：纯文本把整张图摊成一行行字，**列与列之间只剩一个空格**，
+ * 表格和双栏文档读起来就是一串没有边界的话。TSV 每个词都带坐标，我们可以：
+ * - 用 line_num 保行结构；
+ * - 用词框间距判断「这是同一行的两个词」还是「两列之间的空隙」——后者写成
+ *   两个空格，下游（人或模型）还能看出列边界；
+ * - 用 block_num 分段落，空行隔开。
+ *
+ * 解析不出来时返回空数组，调用方回落到原始文本（旧行为）。
+ */
+function parseTsvRows(text) {
+  const lines = String(text || '').split(/\r?\n/).filter(Boolean);
+  if (lines.length < 2) return [];
+  const header = lines[0].split('\t');
+  const index = {
+    level: header.indexOf('level'),
+    block: header.indexOf('block_num'),
+    par: header.indexOf('par_num'),
+    line: header.indexOf('line_num'),
+    word: header.indexOf('word_num'),
+    left: header.indexOf('left'),
+    width: header.indexOf('width'),
+    height: header.indexOf('height'),
+    text: header.indexOf('text'),
+  };
+  if (Object.values(index).some((value) => value < 0)) return [];
+  const rows = [];
+  for (const line of lines.slice(1)) {
+    const cells = line.split('\t');
+    // level 5 = 词。其余是页/块/段/行层级，文字列是空的。
+    if (cells[index.level] !== '5') continue;
+    const text = String(cells[index.text] || '').trim();
+    if (!text) continue;
+    rows.push({
+      block: Number(cells[index.block]) || 0,
+      par: Number(cells[index.par]) || 0,
+      line: Number(cells[index.line]) || 0,
+      word: Number(cells[index.word]) || 0,
+      left: Number(cells[index.left]) || 0,
+      width: Number(cells[index.width]) || 0,
+      height: Number(cells[index.height]) || 0,
+      text,
+    });
+  }
+  return rows;
+}
+
+/** 把词行重排成「块之间空行、行内保留列间距」的正文。 */
+function layoutFromRows(rows) {
+  if (!rows.length) return '';
+  const blocks = new Map();
+  for (const row of rows) {
+    const key = `${row.block}:${row.par}:${row.line}`;
+    if (!blocks.has(key)) blocks.set(key, []);
+    blocks.get(key).push(row);
+  }
+  const out = [];
+  let lastBlock = null;
+  for (const key of blocks.keys()) {
+    const words = blocks.get(key).sort((a, b) => a.word - b.word || a.left - b.left);
+    const block = words[0].block;
+    if (lastBlock !== null && block !== lastBlock) out.push('');
+    lastBlock = block;
+    let line = words[0].text;
+    for (let index = 1; index < words.length; index += 1) {
+      const prev = words[index - 1];
+      const current = words[index];
+      const gap = current.left - (prev.left + prev.width);
+      // 词距超过半个字高，按「列间距」处理：写成两个空格，让边界显形。
+      const separator = gap > Math.max(6, prev.height * 0.6) ? '  ' : ' ';
+      line += separator + current.text;
+    }
+    out.push(line);
+  }
+  return out.join('\n').trim();
+}
+
+/**
  * 对一张图片跑 OCR。
  *
  * @param {string} file 图片路径
@@ -131,8 +210,8 @@ export async function runOcr(file, {
         '-l', engine.languages,
         // PSM 3 = 全自动分页；对单张截图/扫描件最稳。
         '--psm', '3',
-        // 不要 tesseract 的配置建议，只要正文。
-        'quiet',
+        // 要带坐标的 TSV：纯文本会把列边界抹平，表格/双栏就没法读了。
+        'tsv',
       ], { windowsHide: true });
     } catch (error) {
       finish(OCR_STATUS.FAILED, '', `无法启动 OCR 引擎：${error?.message || error}`);
@@ -156,7 +235,10 @@ export async function runOcr(file, {
         finish(OCR_STATUS.FAILED, '', `OCR 引擎退出码 ${code}${stderr ? `：${stderr.trim().slice(0, 300)}` : ''}`);
         return;
       }
-      const text = cleanText(stdout).slice(0, OCR_LIMITS.maxChars);
+      // 优先按 TSV 重排；解析不出来（老引擎/被裁剪的输出）就回落到原始文本。
+      const rows = parseTsvRows(stdout);
+      const laidOut = rows.length ? layoutFromRows(rows) : '';
+      const text = (laidOut || cleanText(stdout)).slice(0, OCR_LIMITS.maxChars);
       if (!text) {
         // 认不出字与「图片里确实没有字」在结论上是一回事：没有可信正文。
         finish(OCR_STATUS.EMPTY, '', 'OCR 跑完了，但没有识别出文字（模糊、纯图形或语言包不匹配）');

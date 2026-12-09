@@ -288,9 +288,9 @@ function makeGate(capacity) {
   };
 }
 
-function fakeConfig(harnesses, roots) {
+function fakeConfig(harnesses, roots, extra = {}) {
   return {
-    settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: roots },
+    settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: roots, ...extra },
     findHarness: (id) => harnesses.find((item) => item.id === id) || null,
     runtimeSecrets: () => ({}),
   };
@@ -1607,6 +1607,87 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
   assert.ok(invalid, '编出来的引用也要留下记录');
   assert.equal(invalid.valid, false);
   assert.match(invalid.reason, /没有这个材料编号/);
+});
+
+/* ── A-408 引用强制：warn / strict / off 三种策略 ─────────── */
+
+function citationHarnessFixture(t, { citationPolicy, outputs }) {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cite-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const materialPath = path.join(roots[0], '约束.txt');
+  fs.writeFileSync(materialPath, '必须支持二次验证');
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('worker', '协助者')];
+  const store = tempStore(t);
+  const synthPrompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots, { citationPolicy }),
+    execute: async ({ harness, prompt }) => {
+      if (prompt.includes('汇总者')) {
+        synthPrompts.push(prompt);
+        const output = outputs[Math.min(synthPrompts.length - 1, outputs.length - 1)];
+        return { ...okStep(harness), output };
+      }
+      return { ...okStep(harness), output: '子任务完成' };
+    },
+  });
+  return {
+    roots, materialPath, store, orchestrator, synthPrompts,
+  };
+}
+
+async function runWithMaterial(t, fixture) {
+  const started = await fixture.orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'worker'],
+    mode: 'broadcast',
+    synthesize: true,
+    cwd: fixture.roots[0],
+    materials: [{ path: fixture.materialPath, name: '约束.txt', textStatus: 'text', mediaCategory: 'text' }],
+  });
+  return waitRun(fixture.store, started.id);
+}
+
+test('A-408 warn：结论没引用材料时记一条提示，不重试', async (t) => {
+  const fixture = citationHarnessFixture(t, {
+    citationPolicy: 'warn',
+    outputs: ['结论：支持二次验证'],
+  });
+  const run = await runWithMaterial(t, fixture);
+  assert.equal(fixture.synthPrompts.length, 1, 'warn 不该额外重试');
+  assert.match(run.note, /没有引用输入材料/);
+});
+
+test('A-408 strict：重试一次并强调引用要求；引上了就不留提示', async (t) => {
+  const fixture = citationHarnessFixture(t, {
+    citationPolicy: 'strict',
+    outputs: ['结论：支持二次验证', '结论：支持二次验证 [M1:1]'],
+  });
+  const run = await runWithMaterial(t, fixture);
+  assert.equal(fixture.synthPrompts.length, 2, 'strict 应当重试一次');
+  assert.match(fixture.synthPrompts[1], /引用要求（重要）/);
+  assert.equal((run.citations || []).some((item) => item.valid), true);
+  assert.equal(/没有引用输入材料/.test(run.note || ''), false);
+});
+
+test('A-408 strict：重试后仍未引用，记提示而不是无限重试', async (t) => {
+  const fixture = citationHarnessFixture(t, {
+    citationPolicy: 'strict',
+    outputs: ['结论：支持二次验证'],
+  });
+  const run = await runWithMaterial(t, fixture);
+  assert.equal(fixture.synthPrompts.length, 2, '只重试一次');
+  assert.match(run.note, /严格引用模式下/);
+});
+
+test('A-408 off：完全不检查引用', async (t) => {
+  const fixture = citationHarnessFixture(t, {
+    citationPolicy: 'off',
+    outputs: ['结论：支持二次验证'],
+  });
+  const run = await runWithMaterial(t, fixture);
+  assert.equal(fixture.synthPrompts.length, 1);
+  assert.equal(/没有引用输入材料/.test(run.note || ''), false);
 });
 
 test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t) => {
