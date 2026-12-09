@@ -3353,17 +3353,18 @@ function renderTimelineList() {
 
 /** 时间线的完整性说明与翻页按钮：只在时间线视图里出现。 */
 function syncTimelineControls() {
-  const visible = state.runView === 'timeline' && state.timelineRows.length > 0;
+  const inView = state.runView === 'timeline';
+  const hasRows = state.timelineRows.length > 0;
   if (ui.runTimelineMore) {
-    ui.runTimelineMore.hidden = !visible || state.timelineCursor == null;
+    ui.runTimelineMore.hidden = !inView || !hasRows || state.timelineCursor == null;
     ui.runTimelineMore.disabled = state.timelineLoading;
     ui.runTimelineMore.textContent = state.timelineLoading
       ? t('正在加载…')
       : t('加载更早的事件');
   }
   if (!ui.runTimelineNote) return;
-  ui.runTimelineNote.hidden = !visible;
-  const parts = [state.timelineRows.length
+  ui.runTimelineNote.hidden = !inView;
+  const parts = [hasRows
     ? t('时间线已加载 {n} 条；快照只带最近 24 条，更早的完整历史见审计记录。', { n: state.timelineRows.length })
     : t('这次运行还没有可显示的事件。')];
   if (state.timelineCapped) {
