@@ -144,6 +144,8 @@ export function createCore({
     orchestrator,
     checkpoints,
     autoResume: config.settings.autoResume === true,
+    // 次数来自设置：确定性失败（执行者全卸载之类）不该每次启动都重试一遍。
+    maxAutoAttempts: config.settings.maxAutoAttempts,
   });
   // 触发器（A-405）：配置一份独立文件；调度器在这里创建但不自动启动——
   // 由 startServer 在监听成功后调 start()，一次性 CLI 命令不会排上定时器。

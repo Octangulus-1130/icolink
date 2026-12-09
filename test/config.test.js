@@ -588,3 +588,16 @@ test('转译自动判定：手动关闭/开启可以覆盖自动结果', (t) => 
   // 端点换成 Anthropic 形状后，auto 会自己关掉。
   assert.equal(bridgePlan({ ...harness, baseUrl: 'https://x/anthropic' }, { bridgeMode: 'auto' }).on, false);
 });
+
+test('maxAutoAttempts 夹在 1..5，非法值回落到默认', () => {
+  const { store, done } = freshStore();
+  try {
+    assert.equal(store.settings.maxAutoAttempts, 1);
+    store.updateSettings({ maxAutoAttempts: 99 });
+    assert.equal(store.settings.maxAutoAttempts, 5, '超过上限要夹住');
+    store.updateSettings({ maxAutoAttempts: 0 });
+    assert.equal(store.settings.maxAutoAttempts, 1, '0 会让自动恢复永不触发，夹到 1');
+    store.updateSettings({ maxAutoAttempts: 'many' });
+    assert.equal(store.settings.maxAutoAttempts, 1);
+  } finally { done(); }
+});

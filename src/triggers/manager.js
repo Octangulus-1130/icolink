@@ -38,9 +38,13 @@ export class TriggerManager {
   /** 定期检查配置文件是否被别的进程改过（CLI 停用/删除要能生效）。 */
   #storeWatcher = null;
 
-  constructor({ core, store }) {
+  constructor({ core, store, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval }) {
     this.#core = core;
     this.#store = store;
+    // 可注入定时器：定时触发用「计划时刻」当锚点这条行为，只有能拿到 tick
+    // 回调才测得了（真实 setInterval 要等 60 秒）。
+    this.interval = setIntervalImpl;
+    this.clear = clearIntervalImpl;
   }
 
   get running() {
@@ -53,7 +57,7 @@ export class TriggerManager {
     this.refresh();
     // 服务端与 CLI 共用 triggers.json：CLI 停用/删除后，服务端必须重载并重建
     // 定时器，否则会按旧配置继续触发，下一次写回还会把 CLI 的改动覆盖掉。
-    this.#storeWatcher = setInterval(() => {
+    this.#storeWatcher = this.interval(() => {
       try {
         if (this.#store.reloadIfChanged?.()) this.refresh();
       } catch {
@@ -65,9 +69,9 @@ export class TriggerManager {
 
   stop() {
     this.#running = false;
-    if (this.#storeWatcher) clearInterval(this.#storeWatcher);
+    if (this.#storeWatcher) this.clear(this.#storeWatcher);
     this.#storeWatcher = null;
-    for (const timer of this.#timers.values()) clearInterval(timer);
+    for (const timer of this.#timers.values()) this.clear(timer);
     this.#timers.clear();
     for (const watcher of this.#watchers.values()) {
       try {
@@ -86,7 +90,7 @@ export class TriggerManager {
   refresh() {
     // 先对齐磁盘：本进程的写操作会让 #save 更新 stamp，不会触发重载。
     this.#store.reloadIfChanged?.();
-    for (const timer of this.#timers.values()) clearInterval(timer);
+    for (const timer of this.#timers.values()) this.clear(timer);
     this.#timers.clear();
     for (const watcher of this.#watchers.values()) {
       try {
@@ -147,7 +151,7 @@ export class TriggerManager {
   #arm(trigger) {
     if (trigger.type === 'schedule') {
       const every = Math.max(1, trigger.schedule.everySec) * 1000;
-      const timer = setInterval(() => {
+      const timer = this.interval(() => {
         // 计划时刻取整到桶：限频锚点、去重键、记录都对齐到同一个时刻。
         // 用「启动完成时刻」当锚点时，every == minIntervalSec 会让每次检查都
         // 差几毫秒，于是隔一拍就被限频拦掉，实际频率减半。

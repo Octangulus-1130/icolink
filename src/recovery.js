@@ -400,7 +400,11 @@ export class CheckpointStore {
         return { full, at };
       }).sort((a, b) => b.at - a.at);
     let removed = 0;
-    for (const item of stats.slice(max)) {
+    // 受保护项占总量：预算要扣掉它们，否则「50 份上限」会被保护项顶穿。
+    const present = new Set(names.map((name) => name.replace(/\.json$/, '')));
+    const protectedCount = [...this.#protected].filter((id) => present.has(id)).length;
+    const budget = Math.max(0, max - protectedCount);
+    for (const item of stats.slice(budget)) {
       try {
         fs.rmSync(item.full, { force: true });
         removed += 1;

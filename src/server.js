@@ -1679,9 +1679,16 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           outcome: url.searchParams.get('outcome') || '',
           q: url.searchParams.get('q') || '',
         }));
-        result.records = [...result.records, ...extra]
-          .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-        result.mcp = extra.length;
+        // 分页只对审计文件流有效：MCP 那份没有游标。带上游标时再并入，
+        // 每一页都会重复同一批 MCP 记录；所以只在第一页合并，并说明原因。
+        if (url.searchParams.get('cursor')) {
+          result.mcp = 0;
+          result.mcpNote = 'mcp_pagination_unsupported';
+        } else {
+          result.records = [...result.records, ...extra]
+            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+          result.mcp = extra.length;
+        }
       }
       sendJson(res, 200, result);
       return;
@@ -1736,6 +1743,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         'X-Audit-Truncated': result.truncated ? '1' : '0',
         // 整份文件读不了（超上限/非普通文件）单独报：CSV 没有尾行承载它。
         'X-Audit-Unreadable': String(result.unreadable || 0),
+        'X-Audit-Skipped': String(result.skipped || 0),
       });
       res.end(body);
       return;

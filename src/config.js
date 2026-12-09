@@ -70,6 +70,8 @@ function defaultSettings() {
     // 崩溃后自动恢复（A-406）。默认关闭：它会在启动时自己起 CLI 进程，
     // 必须由用户显式打开；打开后也只恢复「可以自动恢复」的那一类。
     autoResume: false,
+    // 自动恢复最多尝试几次（A-406）。超过就转人工：确定性失败不该每次启动都重试。
+    maxAutoAttempts: 1,
     // 系统级沙箱（A-407）。默认关闭：大多数人在本机跑自己的 CLI，加沙箱会改行为。
     // 打开后按探测到的机制执行；`required` 在本机没有机制时**拒绝启动**。
     sandbox: { mode: 'off', allowNetwork: true },
@@ -210,6 +212,8 @@ function sanitizeSettings(raw) {
     // 安全开关只认严格的 true：字符串 "false"、1、"no" 都不该把「启动时自动起
     // CLI 进程」这件事打开。这不是宽容解析的场合。
     autoResume: source.autoResume === undefined ? base.autoResume : source.autoResume === true,
+    // 1..5：0 会让「自动恢复」永远不跑，>5 又等于无限重试，都拒绝。
+    maxAutoAttempts: clampInt(source.maxAutoAttempts, 1, 5, base.maxAutoAttempts),
     // 沙箱是安全开关：非法 mode 回落到 off（不是 required），并把原因留给调用方；
     // allowNetwork 只认严格 false——「关掉网络」这种事不能靠字符串推断。
     sandbox: normalizeSandboxPolicy(source.sandbox, base.sandbox),

@@ -679,3 +679,22 @@ test('A-406 跨进程：ensureRun 把磁盘运行装进内存，写路径才成�
   assert.equal(loaded.id, run.id);
   assert.equal(second.get(run.id)?.prompt, '另一个进程', '读回后要进内存，updateRun 才有对象可写');
 });
+test('A-406 检查点裁剪：受保护项占用预算，总量不超上限', (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  for (const id of ['run_budget1', 'run_budget2', 'run_budget3', 'run_budget4']) {
+    checkpoints.write({ id, state: 'FAILED', cwd: os.tmpdir() }, {
+      tasks: [task('a', 'PENDING')], progress: null,
+    });
+    // 让 mtime 有先后：后面的更新，裁剪时应保留更新的。
+    const full = path.join(checkpoints.dir, `${id}.json`);
+    const stamp = new Date(Date.now() + Number(id.slice(-1)) * 1000);
+    fs.utimesSync(full, stamp, stamp);
+  }
+  checkpoints.protect('run_budget4');
+  const removed = checkpoints.prune(2);
+  // 4 份、上限 2、一个受保护：删掉两份最旧的未保护项，剩「受保护 + 最新一份」。
+  assert.equal(removed, 2);
+  assert.notEqual(checkpoints.read('run_budget4'), null, '受保护项必须留下');
+  assert.equal(checkpoints.list().length, 2, '总量应回到上限');
+});

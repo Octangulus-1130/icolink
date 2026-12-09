@@ -645,3 +645,65 @@ test('A-405 没有可用工作区范围时不挂监听', (t) => {
     manager.stop();
   }
 });
+
+/* ── 复核第三轮：定时锚点、保护预算、设置接线 ───────────── */
+
+test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动耗时拦下', async (t) => {
+  const {
+    triggers, workflows, store, orchestrator, workflowId,
+  } = setup(t);
+  const created = triggers.create({
+    name: '每分钟',
+    workflowId,
+    type: 'schedule',
+    schedule: { everySec: 60 },
+    limits: { minIntervalSec: 60, maxRunsPerHour: 10 },
+  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  assert.equal(created.ok, true, created.error);
+
+  const handles = [];
+  const manager = new TriggerManager({
+    store: triggers,
+    core: {
+      store,
+      workflows,
+      orchestrator,
+      config: {
+        settings: { workspaceRoots: [path.dirname(triggers.file)], budget: { policy: 'stop', limits: {} } },
+        mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id } })),
+      },
+      projects: { get: () => null, rootsFor: () => [] },
+    },
+    setIntervalImpl: (fn, ms) => { const handle = { fn, ms, cleared: false }; handles.push(handle); return handle; },
+    clearIntervalImpl: (handle) => { if (handle) handle.cleared = true; },
+  });
+  const realNow = Date.now;
+  const base = Math.floor(realNow() / 60000) * 60000;
+  let clock = base + 10;
+  Date.now = () => clock;
+  try {
+    manager.start();
+    const timer = handles.find((handle) => handle.ms === 60000);
+    assert.ok(timer, '应当有一个 60 秒定时器');
+    await timer.fn();
+    for (let index = 0; index < 100 && !triggers.get(created.trigger.id).stats.lastRunAt; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(triggers.get(created.trigger.id).stats.lastRunAt, new Date(base).toISOString(), JSON.stringify(triggers.get(created.trigger.id).stats));
+
+    // 下一拍：真实耗时只加 5ms，不该被「不足 60 秒」拦下。
+    clock = base + 60000 + 5;
+    await timer.fn();
+    for (let index = 0; index < 100; index += 1) {
+      const after = triggers.get(created.trigger.id);
+      if (after.stats.lastRunAt === new Date(base + 60000).toISOString()) break;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const final = triggers.get(created.trigger.id);
+    assert.equal(final.stats.lastRunAt, new Date(base + 60000).toISOString(), '第二拍应当真的跑了');
+    assert.equal(final.stats.lastState, 'RUNNING');
+  } finally {
+    Date.now = realNow;
+    manager.stop();
+  }
+});

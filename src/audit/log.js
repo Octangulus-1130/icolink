@@ -289,18 +289,23 @@ export class AuditLog {
     }
     const lines = text.split('\n').filter((line) => line.trim());
     if (!lines.length) return '';
-    // 崩溃可能留下半行：从边缘往里找第一条**能解析出 at** 的记录，
-    // 而不是拿到半截 JSON 就回落到「月首零点」。
+    // 崩溃可能留下半行：从边缘往里找**能解析出 at** 的记录，而不是拿到半截
+    // JSON 就回落到「月首零点」。取多条里的极值：文件首行不一定是最小 at
+    // （跨月写入时事件时间可能早于文件名月份），末日文件同理取最大。
     const ordered = fromStart ? lines : [...lines].reverse();
-    for (const pick of ordered.slice(0, 50)) {
+    const values = [];
+    for (const pick of ordered.slice(0, 100)) {
       try {
         const record = JSON.parse(pick);
-        if (typeof record?.at === 'string' && record.at) return record.at;
+        if (typeof record?.at === 'string' && record.at) values.push(record.at);
       } catch {
         /* 这一行坏了，继续往里找 */
       }
     }
-    return '';
+    if (!values.length) return '';
+    return fromStart
+      ? values.reduce((min, item) => (item < min ? item : min))
+      : values.reduce((max, item) => (item > max ? item : max));
   }
 
   /**
