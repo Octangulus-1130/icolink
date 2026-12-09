@@ -295,6 +295,19 @@ test('A-407 信任判定：同 uid 可替换的二进制不算隔离边界', () 
   }
 });
 
+test('A-407 信任判定：64 层还没走到根，必须失败关闭而不是默认可信', () => {
+  // 70 层目录：检查到第 64 层时循环用尽，但根本还没到 `/`。
+  // 旧实现这时返回 trusted:true——只要把二进制埋得足够深就能骗过检查。
+  const deep = `/${Array.from({ length: 70 }, () => 'a').join('/')}/bwrap`;
+  const rootStat = () => ({ uid: 0, mode: 0o755 });
+  const verdict = defaultTrust(deep, 'linux', rootStat);
+  assert.equal(verdict.trusted, false, '没检查完所有祖先就不能说可信');
+  assert.match(verdict.reason, /64 层/);
+
+  // 正常深度仍然要在到达根目录后判可信，不能因为加了上限就一律拒绝。
+  assert.equal(defaultTrust('/usr/bin/bwrap', 'linux', rootStat).trusted, true);
+});
+
 test('A-407 探测：二进制不可信时 best 为空，且原因说清是属主/权限问题', () => {
   const probe = probeSandbox({
     platform: 'linux',

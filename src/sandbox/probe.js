@@ -149,7 +149,7 @@ function defaultExists(file) {
  * Windows 没有 uid 语义（本平台也没有可选机制）：统一按不可信处理，
  * 宁可说「不支持」，也不要给一个查不出属主的「已隔离」。
  */
-export function defaultTrust(file, platform = process.platform) {
+export function defaultTrust(file, platform = process.platform, statImpl = fs.statSync) {
   if (!file) return { trusted: false, reason: '没有路径' };
   if (platform === 'win32') {
     return { trusted: false, reason: 'Windows 无法校验二进制属主，不能认定可信' };
@@ -158,7 +158,7 @@ export function defaultTrust(file, platform = process.platform) {
   for (let depth = 0; depth < 64; depth += 1) {
     let info;
     try {
-      info = fs.statSync(current);
+      info = statImpl(current);
     } catch {
       return { trusted: false, reason: `无法读取 ${current} 的属性` };
     }
@@ -169,10 +169,17 @@ export function defaultTrust(file, platform = process.platform) {
       return { trusted: false, reason: `${current} 对同组或其他用户可写` };
     }
     const parent = path.dirname(current);
-    if (parent === current) break;
+    // 只有真的走到根目录，才等于「所有祖先都检查过了」。
+    if (parent === current) return { trusted: true, reason: '' };
     current = parent;
   }
-  return { trusted: true, reason: '' };
+  // 64 层还没到根：没检查完就不能说可信。旧实现让循环自然结束然后
+  // `return { trusted: true }`——一棵足够深的目录树就能让它 fail-open，
+  // 而攻击者可以控制路径深度（`~/.local/share/.../bin/bwrap`）。
+  return {
+    trusted: false,
+    reason: `目录层级超过 64 层仍未到根，无法确认 ${file} 的所有祖先目录`,
+  };
 }
 
 function resolveBinary(found, { platform = process.platform, trust = defaultTrust } = {}) {
