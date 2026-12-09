@@ -346,6 +346,95 @@ test('Join any：汇合已经开跑后另一条分支失败，不能阻断它的
   assert.equal(graph.ready().some((task) => task.id === 'c'), true, '汇合完成后下游照常放行');
 });
 
+test('Join any：汇合已经完成、另一条分支随后失败，不能把下游标成阻断', () => {
+  const graph = joinedChain();
+  graph.start('a'); graph.complete('a', 'ok');
+  graph.start('j'); graph.complete('j', 'ok');
+
+  // 并发窗口里下游还没被调度（PENDING），这时另一条分支才失败。
+  // 已完成的汇合是「成功节点」，失败传播必须在这里停住——继续往下走会把
+  // 一条已经拿到成果的链路标成 BLOCKED，用户看到的是「跑完了但下游没跑」。
+  assert.deepEqual(graph.fail('b', '迟到的失败'), []);
+  assert.equal(graph.get('j').status, TASK_STATUS.COMPLETED, '已成功的汇合是传播屏障');
+  assert.equal(graph.get('c').status, TASK_STATUS.PENDING, '已完成汇合的下游不该被连带 BLOCKED');
+  assert.equal(graph.ready().some((task) => task.id === 'c'), true, '下游仍然可以照常执行');
+});
+
+test('Join any：一支被跳过、另一支失败，凑不出成功就阻断下游', () => {
+  const graph = joinedChain();
+  graph.start('a'); graph.complete('a', '');
+  // 条件分支被跳过：它「完成」了，但不算一次成功。
+  graph.get('a').skipped = true;
+  assert.deepEqual(graph.fail('b', '另一支挂了'), ['j', 'c']);
+  assert.equal(graph.get('j').status, TASK_STATUS.BLOCKED);
+  assert.equal(graph.get('c').status, TASK_STATUS.BLOCKED);
+});
+
+test('Join quorum：跳过 + 失败让成功数不够时，汇合与下游一起阻断', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      { id: 'd', description: 'D' },
+      {
+        id: 'j', description: '汇合', dependencies: ['a', 'b', 'd'], join: { mode: 'quorum', count: 2 },
+      },
+      { id: 'c', description: '收口', dependencies: ['j'] },
+    ],
+  }));
+  graph.start('a'); graph.complete('a', 'ok');
+  graph.start('b'); graph.complete('b', '');
+  graph.get('b').skipped = true;
+  // 2/3：a 成功、b 跳过、d 失败 → 只有 1 个成功，凑不够。
+  assert.deepEqual(graph.fail('d', '挂了'), ['j', 'c']);
+  assert.equal(graph.get('j').status, TASK_STATUS.BLOCKED);
+});
+
+test('续跑 done：已完成的分支数够数时，剩余分支失败不该把汇合判死', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'b', description: 'B' },
+      {
+        id: 'j', description: '汇合', dependencies: ['b'], join: { mode: 'any', count: 1, done: 1 },
+      },
+      { id: 'c', description: '收口', dependencies: ['j'] },
+    ],
+  }));
+  // 上一张图里已经有一条分支成功（done=1），这次只剩 b；b 挂了也不影响
+  // 「any 已经满足」这个事实——把汇合判死等于让续跑白丢上一轮成果。
+  assert.deepEqual(graph.fail('b', '挂了'), []);
+  assert.equal(graph.get('j').status, TASK_STATUS.PENDING);
+  assert.equal(graph.get('c').status, TASK_STATUS.PENDING);
+  assert.equal(graph.ready().some((task) => task.id === 'j'), true, 'done 已满足 any，汇合照常可开跑');
+});
+
+test('Join 嵌套：内层汇合完成后再接外层汇合，分支迟到失败不会穿透两层', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      { id: 'j1', description: '内层汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+      { id: 'c', description: '内层收口', dependencies: ['j1'] },
+      { id: 'd', description: 'D' },
+      { id: 'j2', description: '外层汇合', dependencies: ['c', 'd'], join: { mode: 'any', count: 1 } },
+      { id: 'e', description: '外层收口', dependencies: ['j2'] },
+    ],
+  }));
+  graph.start('a'); graph.complete('a', 'ok');
+  graph.start('j1'); graph.complete('j1', 'ok');
+  graph.start('c'); graph.complete('c', 'ok');
+
+  // b 迟到失败：内层已成功，不该穿透到 c；外层已有一条成功，也不该判死。
+  assert.deepEqual(graph.fail('b', '迟到'), []);
+  assert.equal(graph.get('j1').status, TASK_STATUS.COMPLETED);
+  assert.equal(graph.get('c').status, TASK_STATUS.COMPLETED);
+  assert.equal(graph.get('j2').status, TASK_STATUS.PENDING);
+  // d 也失败：外层仍有 c 成功，e 照常可跑。
+  assert.deepEqual(graph.fail('d', '也挂了'), []);
+  assert.equal(graph.get('e').status, TASK_STATUS.PENDING);
+  assert.equal(graph.ready().some((task) => task.id === 'j2'), true);
+});
+
 test('Join any：上游全部被跳过时放行进调度，交给条件求值标成跳过', () => {
   const graph = joinedChain();
   for (const id of ['a', 'b']) {

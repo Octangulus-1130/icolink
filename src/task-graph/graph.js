@@ -215,6 +215,11 @@ export class TaskGraph {
         // any 汇合会在部分分支还在跑时就开跑，那条剩下的分支随后失败时正好走到
         // 这里——继续往下传播会把汇合的下游整条阻断，汇合等于白设。
         if (next.status === TASK_STATUS.RUNNING) continue;
+        // 已经成功的节点是**传播屏障**：它已经把成果交给下游了，另一条分支
+        // 随后失败不能反过来把下游判死。缺这一条时，Join 在并发窗口里已经
+        // COMPLETED、下游还是 PENDING，一次迟到的分支失败就会把整条下游标成
+        // BLOCKED——用户看到「跑完了」和「下游没跑」同时出现。
+        if (next.status === TASK_STATUS.COMPLETED) continue;
         // 汇合任务还有成功的可能：它不该被阻断，它的下游也不能被提前判死
         // ——所以这一支的传播到此为止，等最后一条分支落定再说。
         if (next.status === TASK_STATUS.PENDING && this.#joinPossible(next)) continue;
