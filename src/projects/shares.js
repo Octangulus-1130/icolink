@@ -15,11 +15,12 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-import { HttpError, isInsideRoot } from '../security.js';
-import { atomicWriteJson, readJsonFile } from '../util.js';
+import { HttpError, SENSITIVE_FILE_RE, isInsideRoot } from '../security.js';
+import { writeJsonDurable } from '../storage/session-files.js';
+import { readJsonFile } from '../util.js';
 
 export const SHARE_SCHEMA = 1;
 export const SHARE_ID_RE = /^shr_[a-z0-9]{8,20}$/;
@@ -28,6 +29,9 @@ export const SHARE_LIMITS = Object.freeze({
   maxPaths: 8,
   maxNoteChars: 160,
 });
+
+/** 授权文件的大小上限。64 条记录不到 100 KB；超过就是坏了，不是「很多授权」。 */
+const MAX_SHARE_FILE_BYTES = 4 * 1024 * 1024;
 
 function text(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -60,7 +64,12 @@ export function newShareId() {
   return `shr_${randomBytes(8).toString('hex')}`;
 }
 
-/** 路径指纹：撤销/轮换之后用于判断「还是不是同一份数据」，不存内容。 */
+/**
+ * 路径集指纹：授权指向的还是不是同一组路径。
+ *
+ * 只哈希路径、不读内容——同一路径换了内容它不会变。要检测内容变化得存
+ * 摘要或 mtime+size，那会在每次启动时读一遍共享文件，代价不值得。
+ */
 export function pathFingerprint(files) {
   const hash = createHash('sha1');
   for (const file of [...files].sort()) hash.update(file).update('\0');
@@ -77,6 +86,11 @@ export class ProjectShareStore {
   #projects;
 
   #globalRoots;
+
+  // 上次读到/写下的文件戳（mtime+size）。长驻进程（MCP、第二个服务实例）
+  // 不会收到别人的写入通知；不比对的话，一次 create 会把陈旧 Map 整份写回，
+  // 已撤销的授权原样复活。
+  #stamp = '';
 
   /**
    * @param {string} file
@@ -96,8 +110,26 @@ export class ProjectShareStore {
     return this.#file;
   }
 
+  #fileStamp() {
+    try {
+      const info = statSync(this.#file);
+      return `${info.mtimeMs}:${info.size}`;
+    } catch {
+      return '';
+    }
+  }
+
   load() {
     this.#items = new Map();
+    // 坏掉的大文件先备份再从空开始：不然下一次 create 会把它整份覆盖，
+    // 连「原本写了什么」都查不了。
+    try {
+      if (statSync(this.#file).size > MAX_SHARE_FILE_BYTES) {
+        renameSync(this.#file, `${this.#file}.corrupt-${Date.now()}.bak`);
+      }
+    } catch {
+      /* 文件不存在或不可读：按空集处理 */
+    }
     const data = readJsonFile(this.#file, null);
     if (data && Array.isArray(data.shares)) {
       for (const raw of data.shares.slice(0, SHARE_LIMITS.maxShares)) {
@@ -106,18 +138,28 @@ export class ProjectShareStore {
       }
     }
     this.#loaded = true;
+    this.#stamp = this.#fileStamp();
     return { shares: this.list() };
   }
 
   #ensure() {
-    if (!this.#loaded) this.load();
+    if (!this.#loaded) {
+      this.load();
+      return;
+    }
+    const stamp = this.#fileStamp();
+    // 文件变了就重读：否则这一进程的 create/revoke 会拿旧 Map 覆盖别人的写入。
+    if (stamp && stamp !== this.#stamp) this.load();
   }
 
   #save() {
-    atomicWriteJson(this.#file, {
+    // durable：临时文件 + fsync + rename。共享授权是权限决定，掉电后不该
+    // 「复活」或「凭空消失」；普通 atomicWriteJson 只保证 rename 原子。
+    writeJsonDurable(this.#file, {
       version: SHARE_SCHEMA,
       shares: [...this.#items.values()],
-    }, 0o600);
+    }, { mode: 0o600 });
+    this.#stamp = this.#fileStamp();
   }
 
   list({ fromProjectId = '', toProjectId = '' } = {}) {
@@ -186,15 +228,56 @@ export class ProjectShareStore {
       throw new HttpError(400, '源项目与目标项目不能相同', 'share_same_project');
     }
     const from = this.#project(fromProjectId, '源');
-    this.#project(toProjectId, '目标');
-    const declared = Array.isArray(payload.paths) ? payload.paths : [];
+    const to = this.#project(toProjectId, '目标');
+    const declared = Array.isArray(payload.paths) ? payload.paths.map((item) => text(item, 600)) : [];
     if (!declared.length) {
       throw new HttpError(400, '至少要指定一个共享路径', 'share_paths_required');
+    }
+    // 空字符串会被 path.resolve 解析成源项目的 cwd——等于一键共享整个项目，
+    // 而调用方很可能只是拼错了一个变量。要共享根目录就明确写 `.`。
+    if (declared.some((item) => !item)) {
+      throw new HttpError(400, '共享路径不能是空字符串（要共享项目根请写 `.`）', 'share_path_empty');
     }
     if (declared.length > SHARE_LIMITS.maxPaths) {
       throw new HttpError(400, `共享路径最多 ${SHARE_LIMITS.maxPaths} 个`, 'share_paths_too_many');
     }
-    const resolved = [...new Set(declared.map((item) => this.#resolveSourcePath(from, text(item, 600))))];
+    const resolved = [...new Set(declared.map((item) => this.#resolveSourcePath(from, item)))];
+    // 直接共享一个凭据文件（.env / id_rsa / *.pem）与验收里「凭据不会扩散」
+    // 正面冲突。目录共享不逐层扫描（成本见 security.js 的注释），但文件名
+    // 已经写明了是密钥的，不该靠「用户是故意的」来放行。
+    const sensitive = resolved.find((file) => {
+      try {
+        return statSync(file).isFile() && SENSITIVE_FILE_RE.test(file);
+      } catch {
+        return false;
+      }
+    });
+    if (sensitive) {
+      throw new HttpError(
+        400,
+        '不能直接共享凭据文件（.env、私钥、证书等）；要共享请改为共享它所在的项目目录',
+        'share_sensitive_file',
+      );
+    }
+    // 共享路径不能是**目标项目工作区的祖先**：目标要能写自己的 cwd，
+    // 而这条授权又说这块数据只读——两个承诺互相矛盾。嵌套项目（B 在 A
+    // 里面）很容易踩到，建的时候拒绝，比运行时解释「为什么它其实能写」
+    // 更诚实。目标自己就在共享目录里时，这条共享本来也没有意义。
+    const targetRoots = this.#projects.rootsFor(to, this.#globalRoots());
+    const overlaps = resolved.some((file) => targetRoots.some((root) => {
+      try {
+        return isInsideRoot(file, realpathSync.native(root));
+      } catch {
+        return false;
+      }
+    }));
+    if (overlaps) {
+      throw new HttpError(
+        400,
+        '共享路径包含了目标项目的工作区：目标项目需要写自己的目录，无法同时保证这块数据只读',
+        'share_overlaps_target',
+      );
+    }
     if (this.#items.size >= SHARE_LIMITS.maxShares) {
       throw new HttpError(409, `共享授权最多 ${SHARE_LIMITS.maxShares} 条`, 'share_limit');
     }
@@ -211,7 +294,14 @@ export class ProjectShareStore {
       createdAt: now().toISOString(),
     };
     this.#items.set(id, share);
-    this.#save();
+    try {
+      this.#save();
+    } catch (error) {
+      // 写盘失败不能留下「内存里有、磁盘上没有」的授权：进程重启后它
+      // 会消失，而用户已经看到「创建成功」。
+      this.#items.delete(id);
+      throw error;
+    }
     return share;
   }
 
@@ -226,7 +316,14 @@ export class ProjectShareStore {
     const share = this.get(shareId);
     if (!share) return { ok: false, revoked: false, reason: '找不到这个共享授权' };
     this.#items.delete(share.id);
-    this.#save();
+    try {
+      this.#save();
+    } catch (error) {
+      // 写不进去就把内存里的删掉动作撤回：否则本次请求报错、授权却已经
+      // 「消失」，重启后它又回来了，两端都不是用户以为的状态。
+      this.#items.set(share.id, share);
+      throw error;
+    }
     return { ok: true, revoked: true, share };
   }
 
@@ -266,12 +363,22 @@ export class ProjectShareStore {
         throw new HttpError(409, `共享授权 ${id} 的源项目已不可用`, 'share_source_unavailable');
       }
       const roots = this.#projects.rootsFor(from, this.#globalRoots());
+      // 根为空时下面每个路径都会被判「跑出源项目范围」，那条提示会误导
+      // （看起来像用户选了越界路径，实际是项目的工作区范围失效了）。
+      if (!roots.length) {
+        throw new HttpError(409, `共享授权 ${id} 的源项目没有可用的工作区范围`, 'share_source_roots_empty');
+      }
       const files = [];
+      // dev/ino 供运行期复核：realpath 只说明「resolve 那一刻」是什么，
+      // 挂载发生在之后。同一个路径被换成另一份数据（或另一个目录）时，
+      // 路径字符串可能不变，但 inode 变了。
+      const entries = [];
       for (const raw of share.paths) {
         let real = '';
+        let info = null;
         try {
           real = realpathSync.native(raw);
-          statSync(real);
+          info = statSync(real);
         } catch {
           throw new HttpError(409, `共享路径已不存在：${raw}`, 'share_path_missing');
         }
@@ -287,12 +394,18 @@ export class ProjectShareStore {
           throw new HttpError(409, `共享路径已跑出源项目范围：${raw}`, 'share_path_outside');
         }
         files.push(real);
+        entries.push({
+          path: real,
+          dev: Number(info?.dev) || 0,
+          ino: Number(info?.ino) || 0,
+        });
       }
       resolved.push({
         shareId: share.id,
         fromProjectId: share.fromProjectId,
         toProjectId: share.toProjectId,
         paths: files,
+        entries,
         fingerprint: pathFingerprint(files),
         mode: 'read',
         at: now().toISOString(),

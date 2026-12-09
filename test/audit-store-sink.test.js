@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { Store } from '../src/store.js';
+import { Store, publicRun } from '../src/store.js';
 import { AuditLog } from '../src/audit/log.js';
 import { createAuditSink } from '../src/audit/from-store.js';
 import { STATES } from '../src/status.js';
@@ -250,4 +250,38 @@ test('审计：恢复事件不把 runId 写成 stepId，且带上跳过/复用�
   assert.equal(record.detail.attempt, 2);
   // 没有子运行时恢复只是「计划」，不能跟着 run.state 记成 failed。
   assert.notEqual(record.outcome, 'failed');
+});
+
+test('审计：跨项目共享写入 run.created，数组必须转成字符串才不会被丢掉', (t) => {
+  const { dir, store } = boot(t);
+  const run = store.createRun({
+    prompt: 'x',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['claude'],
+    crossProject: [
+      {
+        shareId: 'shr_aaaaaaaa', fromProjectId: 'prj_aaaa1111', toProjectId: 'prj_bbbb2222',
+        paths: ['/data/a.md'], fingerprint: 'abc123', mode: 'read', at: '2026-02-27T10:00:00.000Z',
+      },
+      {
+        shareId: 'shr_bbbbbbbb', fromProjectId: 'prj_cccc3333', toProjectId: 'prj_bbbb2222',
+        paths: ['/data/b.md'], fingerprint: 'def456', mode: 'read', at: '2026-02-27T10:00:00.000Z',
+      },
+    ],
+  });
+  const created = readRecords(dir).find((item) => item.event === 'run.created');
+  assert.equal(created.detail.crossProjectShares, 2);
+  // detail 只收标量：数组会被 sanitizeDetail 整条丢弃，所以这里必须是字符串。
+  assert.equal(typeof created.detail.crossProjectFrom, 'string');
+  assert.equal(created.detail.crossProjectFrom, 'prj_aaaa1111,prj_cccc3333');
+  assert.equal(JSON.stringify(created).includes('/data/a.md'), false, '审计里不该出现共享路径');
+
+  // 对外出口也要能看到数据流向：publicRun 是唯一的投影层。
+  const view = publicRun(run);
+  assert.equal(view.crossProject.length, 2);
+  assert.equal(view.crossProject[0].shareId, 'shr_aaaaaaaa');
+  assert.equal(view.crossProject[0].pathCount, 1);
+  // 对外出口不带绝对路径：publicRun 也是成果导出的入口。
+  assert.equal(JSON.stringify(view).includes('/data/a.md'), false);
 });

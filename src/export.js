@@ -27,7 +27,7 @@ import path from 'node:path';
 import { APP_VERSION } from './appinfo.js';
 import { publicRun } from './store.js';
 import { isTextMediaType, looksLikeUtf8Text } from './artifacts/metadata.js';
-import { isInsideRoot } from './security.js';
+import { SENSITIVE_FILE_RE, isInsideRoot } from './security.js';
 import { redact } from './util.js';
 
 export const EXPORT_SCHEMA = 1;
@@ -46,8 +46,6 @@ export const EXPORT_LIMITS = Object.freeze({
   maxProjectRuns: 20,
 });
 
-/** 明显是凭据的文件名：不打包，manifest 记一条 skipped。 */
-const SENSITIVE_NAME = /(^|[\\/])(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..*)?|\.npmrc|\.netrc|secrets?\.(?:json|ya?ml|txt)|[^\\/]+\.(?:pem|key|p12|pfx|jks))$/i;
 
 function exportedText(value, max) {
   return redact(String(value ?? '')).slice(0, max);
@@ -425,7 +423,7 @@ async function runEntries({
   if (include.has('artifacts')) {
     for (const item of artifacts) {
       const name = safeEntryName(item.name || path.basename(item.path), item.artifactId);
-      if (SENSITIVE_NAME.test(item.path) || SENSITIVE_NAME.test(item.name || '')) {
+      if (SENSITIVE_FILE_RE.test(item.path) || SENSITIVE_FILE_RE.test(item.name || '')) {
         skipped.push({ reason: 'sensitive_name', path: item.path, artifactId: item.artifactId });
         continue;
       }

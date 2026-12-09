@@ -202,6 +202,22 @@ export function publicRun(run) {
     // 按份拉正文的入口在界面上不可达，验收里「用户可以查看」整条不成立。
     materials: Array.isArray(run.materials) ? run.materials : null,
     citations: Array.isArray(run.citations) ? run.citations : null,
+    // 跨项目数据流向与依赖（A-409）。所有对外出口都走 publicRun：不投影
+    // 这两项，HTTP 客户端就永远看不到「这次读了谁的数据、等了谁」。
+    // 只给引用与**路径条数**，不回传绝对路径——publicRun 同时是成果导出的
+    // 入口，绝对路径会跟着导出的包一起离开这台机器。
+    crossProject: Array.isArray(run.crossProject)
+      ? run.crossProject.map((item) => ({
+        shareId: item.shareId || '',
+        fromProjectId: item.fromProjectId || '',
+        toProjectId: item.toProjectId || '',
+        fingerprint: item.fingerprint || '',
+        mode: 'read',
+        at: item.at || '',
+        pathCount: Array.isArray(item.paths) ? item.paths.length : 0,
+      }))
+      : null,
+    dependsOn: Array.isArray(run.dependsOn) ? run.dependsOn : null,
     quality: run.quality || null,
     sources: Array.isArray(run.sources) ? run.sources : [],
     createdAt: run.createdAt,
@@ -774,6 +790,30 @@ export class Store {
     const run = { ...loaded, steps: Array.isArray(loaded.steps) ? loaded.steps : [] };
     this.runs.set(runId, run);
     return run;
+  }
+
+  /**
+   * 读一眼运行的最新状态，但**不把它装进缓存**。
+   *
+   * 跨项目依赖等待（A-409）要看的是「另一个进程里那条运行结束了没有」。
+   * `get()` 只返回本进程缓存，对方跑完不会通知我们；`ensureRun()` 命中缓存
+   * 就直接返回，同样看不到盘上的终态——结果就是依赖明明已经完成，等的人
+   * 仍然挂到 30 分钟超时。
+   *
+   * 规则：盘上是终态、内存里还不是，才说明写它的是别的进程；其余情况一律
+   * 以内存为准（本进程写盘有节流，盘上的非终态可能比内存旧）。
+   */
+  peekRun(runId) {
+    const cached = this.runs.get(runId) || null;
+    let loaded = null;
+    try {
+      loaded = this.storage?.readRun?.(runId) || null;
+    } catch {
+      loaded = null;
+    }
+    if (!loaded || typeof loaded !== 'object') return cached;
+    if (!cached) return loaded;
+    return isTerminal(loaded.state) && !isTerminal(cached.state) ? loaded : cached;
   }
 
   /**
@@ -1583,17 +1623,6 @@ function sanitizeBranch(raw) {
   };
 }
 
-/** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
-/**
- * 输入材料清单的落盘形状（A-408）。
- *
- * 只留引用与结论，**不留正文**：一份 PDF 的全文会把会话文件撑大几个量级，而
- * 正文本来就有独立的纯文本副本（`textPath`）。旧记录没有这个字段就是 `null`。
- */
-/**
- * 跨项目数据流向（A-409）。只记引用与指纹：不复制文件内容，撤销授权后仍可追。
- * 旧记录没有这个字段就是 `null`。
- */
 /** 跨项目任务依赖（A-409）：只记运行 id 与项目归属，不复制任何数据。 */
 function sanitizeDependsOn(raw) {
   if (!Array.isArray(raw)) return null;
@@ -1609,6 +1638,10 @@ function sanitizeDependsOn(raw) {
   return list.length ? list : null;
 }
 
+/**
+ * 跨项目数据流向（A-409）。只记引用与指纹：不复制文件内容，撤销授权后仍可追。
+ * 旧记录没有这个字段就是 `null`。
+ */
 function sanitizeCrossProject(raw) {
   if (!Array.isArray(raw)) return null;
   const list = raw
@@ -1629,6 +1662,12 @@ function sanitizeCrossProject(raw) {
   return list.length ? list : null;
 }
 
+/**
+ * 输入材料清单的落盘形状（A-408）。
+ *
+ * 只留引用与结论，**不留正文**：一份 PDF 的全文会把会话文件撑大几个量级，而
+ * 正文本来就有独立的纯文本副本（`textPath`）。旧记录没有这个字段就是 `null`。
+ */
 function sanitizeMaterials(raw) {
   if (!Array.isArray(raw)) return null;
   const list = raw
@@ -1714,6 +1753,7 @@ function sanitizeLimits(raw) {
   };
 }
 
+/** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
 function sanitizeFailure(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const kind = typeof raw.kind === 'string' ? raw.kind.slice(0, 20) : '';

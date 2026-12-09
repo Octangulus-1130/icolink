@@ -98,10 +98,15 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
             synthesize: run.synthesize === true,
             // 跨项目数据流向（A-409）：记授权数与上游项目，不记路径。
             // 路径属于本机布局，导出时会带出去；审计需要的是「从谁流到谁」。
+            // 这里必须是**逗号拼接的字符串**：detail 只收标量，数组会被
+            // sanitizeDetail 整条丢掉（写了等于没写）。
             ...(Array.isArray(run.crossProject) && run.crossProject.length
               ? {
                 crossProjectShares: run.crossProject.length,
-                crossProjectFrom: [...new Set(run.crossProject.map((item) => item.fromProjectId))].slice(0, 8),
+                crossProjectFrom: [...new Set(run.crossProject.map((item) => item.fromProjectId))]
+                  .filter(Boolean)
+                  .slice(0, 8)
+                  .join(','),
               }
               : {}),
           },
@@ -452,6 +457,8 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
         mechanismPath: policy.mechanismPath || '',
         allowNetwork: policy.allowNetwork === true,
         levels: Array.isArray(policy.levels) ? policy.levels.join(',') : '',
+        // restricted / unrestricted：sandbox-exec 只限写，读是全开的。
+        readScope: policy.readScope || 'restricted',
         reason: policy.reason || '',
       },
     });

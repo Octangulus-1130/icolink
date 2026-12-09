@@ -17,6 +17,14 @@ function normalize(value) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+/**
+ * 明显是凭据的文件名：成果导出时不打包，跨项目共享时也不允许**直接**授权。
+ *
+ * 目录共享不逐层扫描——那要在每次建授权时遍历整棵树，成本与收益不成比例；
+ * 文档里写清「共享目录里的 .env 会被读走」，让用户自己决定。
+ */
+export const SENSITIVE_FILE_RE = /(^|[\\/])(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..*)?|\.npmrc|\.netrc|secrets?\.(?:json|ya?ml|txt)|[^\\/]+\.(?:pem|key|p12|pfx|jks))$/i;
+
 export function isInsideRoot(root, target) {
   const base = normalize(root);
   const full = normalize(target);

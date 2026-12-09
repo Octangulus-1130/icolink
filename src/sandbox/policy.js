@@ -149,6 +149,8 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
     // 绝对实路径：启动时直接用它，不再让 spawn 按 PATH 重新解析。
     mechanismPath: bestInfo?.path || '',
     levels,
+    // 「只读」只对写成立：sandbox-exec 下读是全开的，界面与审计要能区分。
+    readScope: bestInfo?.readScope || 'restricted',
     allowNetwork: policy.allowNetwork,
     reason: [`使用 ${capability.best} 隔离`, ...notes].join('；'),
   };

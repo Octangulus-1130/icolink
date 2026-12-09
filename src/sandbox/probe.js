@@ -35,6 +35,8 @@ export const SANDBOX_MECHANISMS = Object.freeze([
     platforms: ['linux'],
     binary: 'bwrap',
     levels: ['filesystem', 'network', 'process'],
+    // 读范围：bwrap 有命名空间，可读目录是白名单；sandbox-exec 只限制写。
+    readScope: 'restricted',
     // 只有能生成正确启动参数的机制才算「可用」：探测到了但不知道怎么正确调用，
     // 和没有是同一回事，不能拿它去声称「已隔离」。
     buildable: true,
@@ -66,6 +68,9 @@ export const SANDBOX_MECHANISMS = Object.freeze([
     platforms: ['darwin'],
     binary: 'sandbox-exec',
     levels: ['filesystem', 'network'],
+    // SBPL profile 只 deny 写与网络，读是 allow default：整台机器都可读。
+    // 声明清楚，别让界面把「filesystem」读成「读写都受限」。
+    readScope: 'unrestricted',
     buildable: true,
     note: 'macOS 自带（已废弃但可用）；用 SBPL profile 限制文件与网络',
   },
@@ -247,6 +252,7 @@ export function probeSandbox({
         trusted: resolved.trusted,
         trustReason: resolved.trustReason,
         levels: [...item.levels],
+        readScope: item.readScope || 'restricted',
         note: item.note,
       };
     });

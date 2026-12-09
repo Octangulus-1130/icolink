@@ -678,6 +678,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (!result?.ok) throw new HttpError(404, '找不到这个共享授权', 'share_missing');
       // 权限撤销要立刻生效：正在使用这条授权的运行一并取消，而不是等它跑完。
       const canceled = [];
+      const cancelFailed = [];
       for (const item of core.store.list(500)) {
         const run = core.store.get(item.id);
         if (!run || isTerminal(run.state)) continue;
@@ -685,11 +686,29 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         try {
           core.orchestrator.cancel(run.id);
           canceled.push(run.id);
-        } catch {
-          /* 已经结束或取消失败：不阻断撤销本身 */
+        } catch (error) {
+          // 别的进程持有的运行取消不了：这是「没有停」而不是「已停」，
+          // 不能悄悄从 canceledRuns 里消失。
+          cancelFailed.push({ runId: run.id, reason: error?.message || '取消失败' });
         }
       }
-      sendJson(res, 200, { revoked: true, share: result.share, canceledRuns: canceled });
+      sendJson(res, 200, {
+        revoked: true, share: result.share, canceledRuns: canceled, cancelFailed,
+      });
+      // 撤销是权限变更里最该留痕的一种：它把「谁能读谁的数据」改回去了。
+      // 只记项目与路径条数，不记路径原文——审计要能长期保留。
+      core.audit?.append({
+        type: 'perm',
+        event: 'perm.change',
+        reason: 'share.revoke',
+        detail: {
+          shareId,
+          from: result.share.fromProjectId,
+          to: result.share.toProjectId,
+          paths: Array.isArray(result.share.paths) ? result.share.paths.length : 0,
+          canceled: canceled.length,
+        },
+      });
       return;
     }
 
@@ -712,6 +731,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           toProjectId: body.toProjectId,
           paths: body.paths,
           note: body.note,
+        });
+        // 建授权同样是权限变更：谁把哪个项目的数据授权给了谁、几条路径。
+        // 不记路径原文与备注——备注是自由文本，可能带客户名。
+        core.audit?.append({
+          type: 'perm',
+          event: 'perm.change',
+          reason: 'share.create',
+          detail: {
+            shareId: share.id,
+            from: share.fromProjectId,
+            to: share.toProjectId,
+            paths: share.paths.length,
+          },
         });
         sendJson(res, 201, { share });
         return;
@@ -1535,6 +1567,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         );
       }
       const runCwd = authorizeCwd(body.cwd || project?.cwd || roots[0], roots).real;
+      // imports / dependsOnRuns 传了但不是数组时不能当成「没给」：用户以为
+      // 共享已生效，实际运行一条都没引用。这里与编排层各校验一次。
+      if (body.imports !== undefined && body.imports !== null && !Array.isArray(body.imports)) {
+        throw new HttpError(400, 'imports 必须是共享授权编号的数组', 'share_imports_invalid');
+      }
+      if (body.dependsOnRuns !== undefined && body.dependsOnRuns !== null && !Array.isArray(body.dependsOnRuns)) {
+        throw new HttpError(400, 'dependsOnRuns 必须是运行 id 的数组', 'dependency_invalid');
+      }
       const run = await core.orchestrator.start({
         prompt: body.prompt,
         harnessIds: body.harnessIds,

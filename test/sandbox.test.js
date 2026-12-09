@@ -301,3 +301,33 @@ test('A-407 探测：二进制不可信时 best 为空，且原因说清是属�
   assert.match(probe.note, /不能作为隔离边界/);
   assert.match(probe.note, /属主不是 root/);
 });
+
+test('A-409 参数构造：sandbox-exec 必须把 cwd 内的只读路径重新 deny（否则嵌套项目共享目录可写）', () => {
+  const shared = path.join(CWD, 'shared-src');
+  const launch = buildSandboxLaunch({
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: 'claude',
+    args: [],
+    cwd: CWD,
+    readOnlyRoots: [shared, path.join(CWD, '.git')],
+  });
+  assert.ok(launch);
+  const profile = launch.args[1];
+  const lines = profile.split('\n');
+  const allowIndex = lines.findIndex((line) => line.includes('(allow file-write* (subpath'));
+  const denyIndex = lines.findIndex((line) => line.includes(shared.replace(/\\/g, '\\\\')));
+  assert.ok(denyIndex > allowIndex, 'deny 必须排在 allow 之后（SBPL 后匹配优先）');
+  assert.match(lines[denyIndex], /\(deny file-write\* \(subpath/);
+  // 祖先/旁系不加 deny：那会把 cwd 自己也变成只读。
+  const outside = buildSandboxLaunch({
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: 'claude',
+    args: [],
+    cwd: CWD,
+    readOnlyRoots: [path.dirname(CWD)],
+  });
+  const denyLines = outside.args[1].match(/\(deny file-write\* \(subpath/g) || [];
+  assert.equal(denyLines.length, 0, '祖先目录不该被 deny（会把 cwd 一起锁成只读）');
+});

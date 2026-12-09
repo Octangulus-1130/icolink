@@ -26,15 +26,18 @@ export const BUILDABLE_MECHANISMS = Object.freeze(['bwrap', 'sandbox-exec']);
  *
  * `/lib64`、`/sbin` 在部分发行版不存在：用 `--ro-bind-try`，缺了也不报错。
  */
+/** 严格后代判定：`rel !== ''` 排除自身，`..` 排除祖先与旁系。 */
+function isWithin(cwd, root) {
+  const rel = path.relative(cwd, root);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
   // 挂载是「后挂载遮蔽先挂载」。落在 cwd 里面的只读路径（典型是 cwd/.git）
   // 如果排在 `--bind cwd` 之前，会被那一步整个盖掉——它看起来只读，实际可写，
   // 而 `.git/hooks/*` 由宿主 git 在沙箱外执行，等于把边界捅了个洞。
   // 所以按「是否在 cwd 之内」分两段：祖先/旁系在前，后代在后。
-  const within = (root) => {
-    const rel = path.relative(cwd, root);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
-  };
+  const within = (root) => isWithin(cwd, root);
   const outsideRoots = readOnlyRoots.filter((root) => !within(root));
   const insideRoots = readOnlyRoots.filter((root) => within(root));
   const out = [
@@ -71,12 +74,18 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
  *
  * 默认允许一切，再逐项收回：写文件只给工作目录与 /tmp，网络按需关闭。
  * 这是「最小可用的收紧」，不是完整的安全策略——SBPL 能表达的远不止这些。
+ *
+ * `denyWriteRoots` 是落在 cwd **内部**的只读路径（`.git`、跨项目共享目录）。
+ * 没有它时 `(allow file-write* (subpath cwd))` 会把它们一起放开：项目嵌套时
+ * 共享目录正好在 cwd 里，「只读」就是一句空话。SBPL 是后匹配优先，所以
+ * deny 必须排在 allow 之后。
  */
-function sandboxExecProfile({ cwd, allowNetwork }) {
+function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [] }) {
   // SBPL 是带引号的字符串字面量：`"` 会闭合字符串、`\` 是它自己的转义符。
   // cwd 来自工作区配置，含这两个字符在 POSIX 上完全合法——不转义就等于
   // 让一个目录名往 profile 里注入任意规则（比如再加一条 (allow file-write*)）。
-  const quoted = String(cwd).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const quote = (value) => String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const quoted = quote(cwd);
   const rules = [
     '(version 1)',
     '(allow default)',
@@ -85,6 +94,8 @@ function sandboxExecProfile({ cwd, allowNetwork }) {
     `(allow file-write* (subpath "${quoted}"))`,
     '(allow file-write* (subpath "/private/tmp"))',
     '(allow file-write* (subpath "/tmp"))',
+    // 后匹配优先：把 cwd 内本应只读的子树收回来。
+    ...denyWriteRoots.map((root) => `(deny file-write* (subpath "${quote(root)}"))`),
   ];
   return rules.join('\n');
 }
@@ -128,7 +139,13 @@ export function buildSandboxLaunch({
   if (mechanism === 'sandbox-exec') {
     return {
       command: mechanismPath,
-      args: ['-p', sandboxExecProfile({ cwd, allowNetwork: allowNetwork !== false }), command, ...list],
+      args: ['-p', sandboxExecProfile({
+        cwd,
+        allowNetwork: allowNetwork !== false,
+        // 只有 cwd 的后代需要单独收回；祖先/旁系本来就被「只允许写 cwd」
+        // 挡住了，对祖先再加 deny 会反过来把 cwd 也变成只读。
+        denyWriteRoots: extraRoots.filter((root) => isWithin(cwd, root)),
+      }), command, ...list],
       mechanism,
       writableRoots: [cwd, '/tmp'],
     };
