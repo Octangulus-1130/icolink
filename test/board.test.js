@@ -312,7 +312,20 @@ test('S-113 index.json 被换成目录：整份黑板按不可用处理', (t) =>
 
   const dir = path.join(root, runId);
   fs.rmSync(path.join(dir, 'index.json'));
-  fs.mkdirSync(path.join(dir, 'index.json'));
+  // Windows 上刚删掉的文件可能还被 Defender/索引器短暂占着，mkdirSync 会拿到
+  // 瞬时的 EPERM（CI 上偶发，同一台机器换个 Node 版本就过去了）。这不是被测
+  // 行为的一部分，重试几百毫秒即可；不重试会让整条流水线因为环境抖动变红。
+  const target = path.join(dir, 'index.json');
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    try {
+      fs.mkdirSync(target);
+      break;
+    } catch (error) {
+      if (error?.code !== 'EPERM' || Date.now() > deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
 
   const diskBoard = new Board({ root });
   assert.equal(diskBoard.snapshot(runId), null, '索引不是普通文件时应当没有快照');
