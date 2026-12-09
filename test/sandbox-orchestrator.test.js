@@ -105,7 +105,15 @@ test('A-407 策略生效：计划传给执行器，只读目录含工作区根�
   assert.equal(seen[0].policy.mechanism, 'bwrap');
   assert.equal(seen[0].policy.allowNetwork, false);
   assert.ok(seen[0].readOnlyRoots.includes(roots[0]), '工作区根要只读挂进去');
-  assert.ok(seen[0].readOnlyRoots.includes(path.join(roots[0], '.git')), '.git 也要只读挂进去');
+  // cwd 会被规范化（macOS 的 /var → /private/var、Windows 的 8.3 短路径），
+  // 所以这里比 realpath 而不是字符串直等：直等会在 CI 上假红。
+  const gitRoot = seen[0].readOnlyRoots.find((item) => item.endsWith(`${path.sep}.git`));
+  assert.ok(gitRoot, '.git 也要只读挂进去');
+  assert.equal(
+    fs.realpathSync.native(path.dirname(gitRoot)),
+    fs.realpathSync.native(roots[0]),
+    '.git 应当挂在本次运行的工作目录下',
+  );
   assert.equal(orchestrator.sandboxPlans.size, 0, '运行结束后计划要释放');
 });
 
