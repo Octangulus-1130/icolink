@@ -20,8 +20,14 @@ export const CITATION_LIMITS = Object.freeze({
   excerptChars: 240,
 });
 
-/** `[M1]` / `[M1:12]` / `[M1:12-18]`；编号最多两位数字，行号最多五位。 */
-const CITATION_PATTERN = /\[(M\d{1,2})(?::(\d{1,5})(?:-(\d{1,5}))?)?\]/g;
+/**
+ * `[M1]` / `[M1:12]` / `[M1:12-18]`。
+ *
+ * 编号放到四位是**故意的**：材料最多 12 份，所以 `[M999]` 一定是模型编的。
+ * 如果正则只认一到两位，这种编造会连候选都进不了，`resolveCitations` 也就
+ * 没机会记下「引用了不存在的编号」——静默丢弃与模块头声明的规则相反。
+ */
+const CITATION_PATTERN = /\[(M\d{1,4})(?::(\d{1,5})(?:-(\d{1,5}))?)?\]/g;
 
 /** 从一段文本里抽出引用，按「编号 + 行范围」去重并保序。 */
 export function parseCitations(text) {

@@ -599,6 +599,24 @@ export function buildInvocation(harness, prompt) {
     };
   }
 
+  // 走 argv 时整段指令（含内联的材料正文）都在命令行里。Windows 的
+  // CreateProcess 上限 32767 字符、POSIX 单参数 131072 字节，超了就是
+  // spawn 直接 E2BIG/ENAMETOOLONG——用户看到的是「点了发送跑不起来」，
+  // 没有任何可诊断的信息。这里提前判一次，并把原因写成一句话。
+  if (!useStdin) {
+    const total = resolved.length
+      + args.reduce((sum, item) => sum + String(item).length + 1, 0);
+    const limit = IS_WIN ? 30_000 : 120_000;
+    if (total > limit) {
+      const error = new Error(
+        `指令与材料合计 ${total} 字符，超过${IS_WIN ? ' Windows 命令行' : '单参数'}上限（${limit}）。`
+        + '请减少内联材料，或把长文档放进工作区让 Agent 自己读。',
+      );
+      error.code = 'prompt_too_long';
+      throw error;
+    }
+  }
+
   return {
     command: resolved,
     args,
@@ -839,6 +857,11 @@ export function executeHarness({
       invocation = buildInvocation(harness, prompt);
     } catch (error) {
       // 参数被判为不安全；收敛成一次失败的 step，不要让异常打断整个编排。
+      // 「太长」与「不合法」要分开：前者是用户可自己解决的，后者多半是配置问题。
+      if (error?.code === 'prompt_too_long') {
+        finish(STATES.FAILED, null, error.message, 'prompt_too_long');
+        return;
+      }
       finish(STATES.FAILED, null, `调用参数不合法：${error.message}`, 'invalid_invocation');
       return;
     }

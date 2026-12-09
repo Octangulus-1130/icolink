@@ -14,12 +14,19 @@
  */
 
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 
 import { findBinary } from './sandbox/probe.js';
 
 export const OCR_LIMITS = Object.freeze({
   /** 超过这个体积不送 OCR：手机照片动辄 8 MB 以上，先让用户压一下。 */
   maxBytes: 8 * 1024 * 1024,
+  /**
+   * 像素上限。体积挡不住「图片炸弹」：8 MB 的 PNG 可以解出 4 万×4 万像素
+   * ≈ 6.4 GB 的 RGBA，tesseract 解图时会把整台机器拖进 swap。20 秒超时
+   * 只能收掉已经发生的分配。4000 万像素约等于 A3 300dpi，足够覆盖扫描件。
+   */
+  maxPixels: 40_000_000,
   /** 单张图片的 OCR 时限。超过就按超时记，不无限等。 */
   timeoutMs: 20_000,
   /** 单次上传批次里最多 OCR 几张：每张都是一次子进程 + 一次模型级耗时。 */
@@ -27,6 +34,59 @@ export const OCR_LIMITS = Object.freeze({
   /** 写进材料的正文上限（与 materials 的单份预算一致）。 */
   maxChars: 12_000,
 });
+
+/**
+ * 从文件头读出图片宽高（不解码像素）。
+ *
+ * 只覆盖我们允许上传的几种格式；认不出来返回 null，交给引擎自己报错。
+ * 读头而不是读整份：一张 8 MB 的图不该为了量尺寸先被完整读进内存。
+ */
+export function readImageSize(head) {
+  const buffer = head;
+  if (!buffer || buffer.length < 24) return null;
+  // PNG：8 字节签名 + IHDR，宽高是大端 uint32。
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20), kind: 'png' };
+  }
+  // BMP：文件头 14 字节 + DIB 头，宽高是小端 int32（高度为负表示自上而下）。
+  if (buffer[0] === 0x42 && buffer[1] === 0x4d) {
+    return {
+      width: Math.abs(buffer.readInt32LE(18)),
+      height: Math.abs(buffer.readInt32LE(22)),
+      kind: 'bmp',
+    };
+  }
+  // GIF：逻辑屏幕宽高是小端 uint16。
+  if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) {
+    return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8), kind: 'gif' };
+  }
+  // JPEG：逐段扫，找到 SOFn 才有宽高。
+  if (buffer[0] === 0xff && buffer[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xff) {
+        offset += 1;
+        continue;
+      }
+      const marker = buffer[offset + 1];
+      const length = buffer.readUInt16BE(offset + 2);
+      const isSof = (marker >= 0xc0 && marker <= 0xc3)
+        || (marker >= 0xc5 && marker <= 0xc7)
+        || (marker >= 0xc9 && marker <= 0xcb)
+        || (marker >= 0xcd && marker <= 0xcf);
+      if (isSof) {
+        return {
+          height: buffer.readUInt16BE(offset + 5),
+          width: buffer.readUInt16BE(offset + 7),
+          kind: 'jpeg',
+        };
+      }
+      if (length < 2) break;
+      offset += 2 + length;
+    }
+  }
+  return null;
+}
 
 export const OCR_STATUS = Object.freeze({
   OK: 'ok',
@@ -175,6 +235,33 @@ export async function runOcr(file, {
   const engine = detection || detectOcr();
   if (!engine.available) {
     return { status: OCR_STATUS.UNAVAILABLE, text: '', chars: 0, reason: engine.note, durationMs: 0 };
+  }
+  // 体积之外还要看像素：一张 8 MB 的图可以解出几 GB 的位图。
+  // 只读文件头，不把整份图读进内存。
+  try {
+    const fd = fs.openSync(file, 'r');
+    let head;
+    try {
+      head = Buffer.alloc(64 * 1024);
+      const read = fs.readSync(fd, head, 0, head.length, 0);
+      head = head.subarray(0, read);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const size = readImageSize(head);
+    if (size && size.width > 0 && size.height > 0
+      && size.width * size.height > OCR_LIMITS.maxPixels) {
+      return {
+        status: OCR_STATUS.TOO_LARGE,
+        text: '',
+        chars: 0,
+        reason: `图片 ${size.width}×${size.height} 超过像素上限`
+          + `（${Math.round(OCR_LIMITS.maxPixels / 1e6)} 百万），未送 OCR`,
+        durationMs: 0,
+      };
+    }
+  } catch {
+    // 读不到头就交给引擎：它自己会报「不是图片」之类的具体原因。
   }
   const started = Date.now();
   return new Promise((resolve) => {
