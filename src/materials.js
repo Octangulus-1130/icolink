@@ -234,10 +234,16 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       continue;
     }
 
-    const rule = STATUS_RULES[raw.textStatus] || {
-      status: MATERIAL_STATUS.FAILED,
-      reason: `未知的解析状态「${textOf(raw.textStatus, 40) || '(空)'}」`,
-    };
+    // 用 hasOwn 而不是直接取：`textStatus:'constructor'` / `'__proto__'`
+    // 会命中原型链上的成员，`rule.status` 变成 undefined，材料就落进一个
+    // 不存在的状态——提示词里显示「未提供正文：undefined」，落库也认不出。
+    const rawStatus = String(raw.textStatus || '');
+    const rule = Object.hasOwn(STATUS_RULES, rawStatus) && STATUS_RULES[rawStatus]
+      ? STATUS_RULES[rawStatus]
+      : {
+        status: MATERIAL_STATUS.FAILED,
+        reason: `未知的解析状态「${textOf(rawStatus, 40) || '(空)'}」`,
+      };
     const record = {
       ...base,
       path: toRelative(real),
@@ -293,10 +299,21 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
   return materials;
 }
 
-/** 这批材料里是否有需要图片输入的（决定能不能交给只会读文本的 Harness）。 */
+/**
+ * 这批材料里是否有**必须**用图片输入的（决定能不能交给只会读文本的 Harness）。
+ *
+ * 判据是「图片且没有正文」，不是「只要是图片」。OCR 成功之后正文已经抽出来了，
+ * 这时再要求 vision 就等于把 OCR 的意义抵消掉：明明能读文本，却因为原文件是
+ * PNG 而拒绝交给纯文本 Harness。
+ */
 export function needsVision(materials) {
   return (Array.isArray(materials) ? materials : [])
-    .some((item) => item?.mediaCategory === 'image' || item?.status === MATERIAL_STATUS.IMAGE);
+    .some((item) => {
+      if (item?.status === MATERIAL_STATUS.IMAGE) return true;
+      if (item?.mediaCategory !== 'image') return false;
+      // 有正文（text 或 extracted）就不需要视觉能力。
+      return !String(item?.text || '').trim();
+    });
 }
 
 /** 落库形状：去掉正文，只留可追溯的引用与结论。 */

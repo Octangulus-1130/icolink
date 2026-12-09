@@ -197,6 +197,11 @@ export function publicRun(run) {
     // 产物索引：界面要答「这次产出了哪些文件、归谁」。条数由任务数决定，
     // 最多几十条，跟着 run 一起下发比再开一个接口简单。
     artifacts: buildArtifactIndex(run),
+    // 输入材料与结论引用（A-408）。所有对外出口都走 publicRun，漏了这两项
+    // 的后果不是「少个字段」：前端拿不到清单 → 「材料」按钮永远隐藏、
+    // 按份拉正文的入口在界面上不可达，验收里「用户可以查看」整条不成立。
+    materials: Array.isArray(run.materials) ? run.materials : null,
+    citations: Array.isArray(run.citations) ? run.citations : null,
     quality: run.quality || null,
     sources: Array.isArray(run.sources) ? run.sources : [],
     createdAt: run.createdAt,

@@ -610,7 +610,7 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 | --- | --- |
 | `text` | 本来就是文本，正文内联 |
 | `extracted` | 抽出了正文，同时给出原始文件与纯文本副本两条路径 |
-| `image` | 图片不做 OCR，按原始文件交给支持图片输入的 Harness |
+| `image` | 图片，且**没有**抽出正文（没装 OCR 引擎或识别为空）；按原始文件交给支持图片输入的 Harness。OCR 成功的会变成 `extracted`，纯文本 Harness 也能用 |
 | `empty` | 解析跑完了但没有可信正文（扫描件、只嵌入字体的 PDF） |
 | `unsupported` | 这类文件不做文本抽取 |
 | `too_large` / `failed` / `missing` / `outside` | 超预算 / 解析失败 / 不存在 / 不在本次工作目录内 |

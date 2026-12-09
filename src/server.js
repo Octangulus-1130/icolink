@@ -1419,16 +1419,27 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         qualityModelReview: body.qualityModelReview === true,
         // 输入材料（A-408）：这里只收敛形状，路径是否在工作目录内由编排层
         // 用 realpath 校验——越界的材料会被拒绝，不会靠前端自觉。
+        // 超过上限**直接拒绝**，不静默切片：切掉的第 13 份既不在清单里、
+        // 也没有任何提示，正好违反「不允许静默忽略输入材料」。
         materials: Array.isArray(body.materials)
-          ? body.materials.slice(0, 12).map((item) => ({
-            path: typeof item?.path === 'string' ? item.path : '',
-            name: typeof item?.name === 'string' ? item.name : '',
-            textPath: typeof item?.textPath === 'string' ? item.textPath : '',
-            textStatus: typeof item?.textStatus === 'string' ? item.textStatus : '',
-            kind: typeof item?.kind === 'string' ? item.kind : '',
-            mediaCategory: typeof item?.mediaCategory === 'string' ? item.mediaCategory : '',
-            mediaType: typeof item?.mediaType === 'string' ? item.mediaType : '',
-          }))
+          ? (() => {
+            if (body.materials.length > 12) {
+              throw new HttpError(
+                400,
+                `一次最多带 12 份材料，本次 ${body.materials.length} 份；请分批或把长文档放进工作区`,
+                'materials_too_many',
+              );
+            }
+            return body.materials.map((item) => ({
+              path: typeof item?.path === 'string' ? item.path : '',
+              name: typeof item?.name === 'string' ? item.name : '',
+              textPath: typeof item?.textPath === 'string' ? item.textPath : '',
+              textStatus: typeof item?.textStatus === 'string' ? item.textStatus : '',
+              kind: typeof item?.kind === 'string' ? item.kind : '',
+              mediaCategory: typeof item?.mediaCategory === 'string' ? item.mediaCategory : '',
+              mediaType: typeof item?.mediaType === 'string' ? item.mediaType : '',
+            }));
+          })()
           : undefined,
       });
       console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);

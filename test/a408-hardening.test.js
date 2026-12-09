@@ -115,3 +115,42 @@ test('OCR 加固：超像素上限的图片不送引擎，直接判 too_large', 
   assert.match(result.reason, /像素上限/);
   assert.ok(OCR_LIMITS.maxPixels > 0);
 });
+
+test('验收 BLOCKER：publicRun 必须投影材料与引用，否则界面永远看不到', async () => {
+  const { publicRun } = await import('../src/store.js');
+  const run = {
+    id: 'run_abcd1234',
+    prompt: 'x',
+    state: 'COMPLETED',
+    harnessIds: ['claude'],
+    steps: [],
+    materials: [{ id: 'M1', name: 'a.pdf', status: 'extracted', textChars: 10 }],
+    citations: [{ id: 'M1', from: 1, to: 3, valid: true, excerpt: '...' }],
+  };
+  const view = publicRun(run);
+  assert.ok(Array.isArray(view.materials), 'publicRun 必须带 materials');
+  assert.equal(view.materials[0].id, 'M1');
+  assert.ok(Array.isArray(view.citations), 'publicRun 必须带 citations');
+  assert.equal(view.citations[0].valid, true);
+});
+
+test('验收 HIGH：OCR 成功的图片不再要求 vision 能力', async () => {
+  const { needsVision } = await import('../src/materials.js');
+  // 已经抽出正文的图片：纯文本 Harness 也能处理，不该被 409 拦下。
+  assert.equal(needsVision([{ mediaCategory: 'image', status: 'extracted', text: '识别出的文字' }]), false);
+  // 没有正文的图片仍然需要 vision。
+  assert.equal(needsVision([{ mediaCategory: 'image', status: 'image', text: '' }]), true);
+  assert.equal(needsVision([{ mediaCategory: 'image', status: 'empty', text: '' }]), true);
+});
+
+test('验收 HIGH：textStatus 命中原型链时落到明确的失败状态，而不是 undefined', async (t) => {
+  const { assembleMaterials } = await import('../src/materials.js');
+  const dir = tempDir(t);
+  const file = path.join(dir, 'a.txt');
+  fs.writeFileSync(file, 'hello', 'utf8');
+  for (const textStatus of ['constructor', '__proto__', 'toString']) {
+    const list = assembleMaterials([{ name: 'a.txt', path: 'a.txt', textStatus }], { cwd: dir });
+    assert.equal(list[0].status, 'failed', `${textStatus} 不该让状态变成 undefined`);
+    assert.match(list[0].reason, /未知的解析状态/);
+  }
+});
