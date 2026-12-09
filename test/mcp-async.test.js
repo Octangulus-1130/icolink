@@ -468,3 +468,35 @@ test('A-401 配额：每分钟提交数超限时拒绝', async (t) => {
   assert.equal(blocked.isError, true);
   assert.match(textOf(blocked), /最近一分钟提交次数已达上限 2/);
 });
+
+test('C01-2 幂等占位写不进磁盘：dispatch 拒绝启动，不跑半轮', async (t) => {
+  const { core, started } = makeCore(t);
+  const idempotency = {
+    lookup: () => null,
+    claim: () => ({ error: '磁盘已满' }),
+    abort: () => {},
+    commit: () => {},
+  };
+  const result = await runTool(core, 'icolink_dispatch', {
+    prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-0005',
+  }, { profile: profile(), idempotency });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /无法记录幂等状态/);
+  assert.equal(started.length, 0, '记不住就不能开始');
+});
+
+test('C01-2 提交记录写盘失败：运行照常返回，但明确标注幂等降级', async (t) => {
+  const { core, started } = makeCore(t);
+  const idempotency = {
+    lookup: () => null,
+    claim: () => ({ reserved: true }),
+    abort: () => {},
+    commit: () => ({ ok: false, error: '磁盘已满' }),
+  };
+  const result = await runTool(core, 'icolink_dispatch', {
+    prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-0006',
+  }, { profile: profile(), idempotency });
+  assert.equal(result.isError, undefined);
+  assert.match(textOf(result), /运行已启动，但幂等记录写入失败/);
+  assert.equal(started.length, 1, '运行已经起来了，不能谎报失败让客户端重试');
+});

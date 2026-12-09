@@ -10,6 +10,7 @@
  */
 
 import { t } from './i18n.js';
+import { decideRefresh } from './trigger-draft.js';
 
 /** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
 function typeHint(type) {
@@ -79,11 +80,39 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       renderWorkflowOptions();
       updateBadge();
       // 选中的那条如果被删了，退回第一条；一条都没有就显示空表单。
-      const keep = state.current && state.triggers.some((item) => item.id === state.current.id)
-        ? state.current.id
-        : (state.triggers[0]?.id || '');
-      if (keep) select(keep, { keepDirty: true });
-      else newDraft();
+      // 但「有未保存草稿」时不能回填：用户切走再回来，改了一半的配置
+      // 会被服务端数据覆盖，而且不会有任何提示（C01-1）。
+      const plan = decideRefresh({
+        currentId: state.current?.id || '',
+        dirty: state.dirty,
+        ids: state.triggers.map((item) => item.id),
+        firstId: state.triggers[0]?.id || '',
+      });
+      if (plan.action === 'keep-current') {
+        // 只换状态面板与动作按钮用的服务端快照，表单保持原样。
+        state.current = state.triggers.find((item) => item.id === plan.id) || state.current;
+        renderList();
+        renderStatus();
+        updateActions();
+      } else if (plan.action === 'keep-draft') {
+        // 新建草稿还没保存：刷新列表不能把它替换成第一条。
+        renderStatus();
+        updateActions();
+      } else if (plan.action === 'orphan-draft') {
+        // 正在编辑的触发器被别的窗口删了。草稿留着，之后的保存按新建处理；
+        // 静默清空等于把用户刚写的内容一起删掉。
+        state.current = null;
+        renderList();
+        renderStatus();
+        updateActions();
+        dom.hint.hidden = false;
+        dom.hint.textContent = t('未保存（原触发器已被删除，保存会新建一条）');
+        notify(t('正在编辑的触发器已被删除，改动仍保留在表单里'), 'error');
+      } else if (plan.action === 'select') {
+        select(plan.id, { keepDirty: true });
+      } else {
+        newDraft();
+      }
     } catch (error) {
       notify(error.message, 'error');
     } finally {

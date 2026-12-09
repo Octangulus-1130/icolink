@@ -552,6 +552,10 @@ export async function runTool(core, name, args, ctx = {}) {
     // 占位放在校验之后，参数错误就不会把一个键锁死。
     if (key) {
       const claim = ctx.idempotency?.claim?.(key, hash);
+      if (claim?.error) {
+        // 占位写不进磁盘：宁可拒绝提交，也不能启动一轮「记不住」的运行。
+        return done(`无法记录幂等状态，已拒绝提交：${claim.error}`, true, 'idempotency_storage');
+      }
       if (claim?.conflict) {
         return done(
           `幂等键 ${key} 已经用于另一次内容不同的提交。换一个键，或先确认原任务是否已完成。`,
@@ -605,7 +609,13 @@ export async function runTool(core, name, args, ctx = {}) {
     runId = run.id;
     projectId = run.projectId || projectId;
     ctx.quota?.track(profile.id, run.id);
-    if (key) ctx.idempotency?.commit?.(key, run.id, hash);
+    const committed = key ? ctx.idempotency?.commit?.(key, run.id, hash) : null;
+    // 运行已经起来了，不能因为「记录没写进去」谎报提交失败（客户端会重试，
+    // 反而真的跑两轮）；但必须把降级说清楚，不能让它以为幂等保护生效了。
+    const storageNote = committed && committed.ok === false
+      ? `\n\n注意：运行已启动，但幂等记录写入失败（${committed.error}）。本进程内同键仍会复用；`
+        + '重启或换进程后，同一个键可能重复提交。'
+      : '';
 
     // 第 10 条：旧的阻塞调用仍要能用。默认立即返回 runId。
     if (args.wait === true) {
@@ -628,7 +638,11 @@ export async function runTool(core, name, args, ctx = {}) {
       if (profile.actions?.read !== true) return done(formatAccepted(final), false, 'ok');
       return done(formatRun(final), false, 'ok');
     }
-    return done(formatAccepted(run), false, 'accepted');
+    return done(
+      `${formatAccepted(run)}${storageNote}`,
+      false,
+      committed?.ok === false ? 'accepted_degraded' : 'accepted',
+    );
   }
 
   if (name === 'icolink_get_run') {

@@ -3,6 +3,7 @@
    textContent，不拼 HTML 字符串。 */
 
 import { t } from './i18n.js';
+import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
 import {
   KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
@@ -220,6 +221,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   /** 离开工作流：先确认未保存的改动，再让外层切回会话。 */
   function close() {
     if (state.dirty && !window.confirm(t('有未保存的修改，关闭会丢失。确定关闭？'))) return false;
+    // 视图关闭时把还在进行的手势一起收掉：监听器留在 window 上，下一次
+    // 打开会拿旧节点继续拖。
+    cancelPointerGestures('view-close');
     stopPolling();
     state.connecting = null;
     onClose?.();
@@ -245,6 +249,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   }
 
   function newDraft() {
+    // 换模板前先收掉拖动：旧节点马上要从 DOM 移除，手势不能继续改它。
+    cancelPointerGestures('template-switch');
     stopPolling();
     const first = createNode('agent', { x: 80, y: 80 });
     first.id = nextNodeId([]);
@@ -280,6 +286,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   async function selectTemplate(id) {
     const data = await request(`/api/workflows/${id}`);
+    cancelPointerGestures('template-switch');
     stopPolling();
     state.current = data.workflow;
     state.nodes = ensurePositions(nodesFromTemplate(data.workflow));
@@ -454,26 +461,40 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       state.dragging = true;
       el.classList.add('is-dragging');
       el.style.zIndex = '2';
-      const onMove = (ev) => {
-        const dx = (ev.clientX - start.x) / state.zoom;
-        const dy = (ev.clientY - start.y) / state.zoom;
-        if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
-        moved = true;
-        node.position = { x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) };
-        el.style.left = `${node.position.x}px`;
-        el.style.top = `${node.position.y}px`;
-        drawEdges();
-      };
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+      const cleanup = () => {
         state.dragging = false;
         el.classList.remove('is-dragging');
         el.style.zIndex = '';
-        if (moved) markDirty();
       };
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      const place = (position) => {
+        node.position = position;
+        el.style.left = `${position.x}px`;
+        el.style.top = `${position.y}px`;
+        drawEdges();
+      };
+      // pointerup 只是结束方式之一：系统手势打断（pointercancel）、元素在
+      // 拖动中被重渲染（lostpointercapture）、用户按 Escape 都要复位，
+      // 否则 window 上会留着监听器继续改旧节点。
+      beginPointerGesture({
+        moveTarget: window,
+        keyTarget: window,
+        captureTarget: el,
+        onMove: (ev) => {
+          const dx = (ev.clientX - start.x) / state.zoom;
+          const dy = (ev.clientY - start.y) / state.zoom;
+          if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+          moved = true;
+          place({ x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) });
+        },
+        onEnd: () => {
+          cleanup();
+          if (moved) markDirty();
+        },
+        onCancel: () => {
+          cleanup();
+          place(origin);
+        },
+      });
     });
 
     for (const port of el.querySelectorAll('.wf-port.out')) {
@@ -585,40 +606,49 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const rect = dom.canvas.getBoundingClientRect();
     state.connecting = { fromId, matches, x: 0, y: 0 };
     port.classList.add('is-active');
-    const onMove = (event) => {
-      // 拖线途中按 Esc 会关闭面板并把 connecting 置空；后续 pointermove
-      // 仍然绑在 window 上，不判空会在这里抛 TypeError。
-      if (!state.connecting) return;
-      state.connecting.x = (event.clientX - rect.left - state.pan.x) / state.zoom;
-      state.connecting.y = (event.clientY - rect.top - state.pan.y) / state.zoom;
-      drawEdges();
-    };
-    const onUp = (event) => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      port.classList.remove('is-active');
-      // 用 elementFromPoint 找落点：拖拽期间指针被 window 捕获，
-      // event.target 永远是起点那个端口。
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.wf-node');
-      state.connecting = null;
-      if (!target || target.dataset.id === fromId) {
+    const cleanup = () => port.classList.remove('is-active');
+    // 拖线同样要处理 pointercancel / Escape：只摘 pointerup 的话，画布上会
+    // 留一条跟着鼠标走的虚线，下一次 pointermove 还在改它。
+    beginPointerGesture({
+      moveTarget: window,
+      keyTarget: window,
+      captureTarget: port,
+      onMove: (event) => {
+        // 拖线途中按 Esc 会关闭面板并把 connecting 置空；后续 pointermove
+        // 仍然绑在 window 上，不判空会在这里抛 TypeError。
+        if (!state.connecting) return;
+        state.connecting.x = (event.clientX - rect.left - state.pan.x) / state.zoom;
+        state.connecting.y = (event.clientY - rect.top - state.pan.y) / state.zoom;
         drawEdges();
-        return;
-      }
-      const result = connect(state.nodes, fromId, target.dataset.id, { matches });
-      if (!result.ok) {
+      },
+      onEnd: (event) => {
+        cleanup();
+        // 用 elementFromPoint 找落点：拖拽期间指针被 window 捕获，
+        // event.target 永远是起点那个端口。
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest('.wf-node');
+        state.connecting = null;
+        if (!target || target.dataset.id === fromId) {
+          drawEdges();
+          return;
+        }
+        const result = connect(state.nodes, fromId, target.dataset.id, { matches });
+        if (!result.ok) {
+          drawEdges();
+          notify(t(result.error), 'error');
+          return;
+        }
+        state.nodes = result.nodes;
+        state.dirty = true;
+        state.selectedId = target.dataset.id;
+        state.selectedEdge = null;
+        render();
+      },
+      onCancel: () => {
+        cleanup();
+        state.connecting = null;
         drawEdges();
-        notify(t(result.error), 'error');
-        return;
-      }
-      state.nodes = result.nodes;
-      state.dirty = true;
-      state.selectedId = target.dataset.id;
-      state.selectedEdge = null;
-      render();
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+      },
+    });
   }
 
   function applyTransform() {
@@ -1505,26 +1535,34 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const origin = { ...state.pan };
     let moved = false;
     dom.canvas.classList.add('is-panning');
-    const onMove = (ev) => {
-      const dx = ev.clientX - start.x;
-      const dy = ev.clientY - start.y;
-      if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
-      moved = true;
-      state.pan = { x: origin.x + dx, y: origin.y + dy };
-      applyTransform();
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      dom.canvas.classList.remove('is-panning');
-      if (!moved) {
-        state.selectedId = '';
-        state.selectedEdge = null;
-        render();
-      }
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+    const cleanup = () => dom.canvas.classList.remove('is-panning');
+    beginPointerGesture({
+      moveTarget: window,
+      keyTarget: window,
+      captureTarget: dom.canvas,
+      onMove: (ev) => {
+        const dx = ev.clientX - start.x;
+        const dy = ev.clientY - start.y;
+        if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
+        moved = true;
+        state.pan = { x: origin.x + dx, y: origin.y + dy };
+        applyTransform();
+      },
+      onEnd: () => {
+        cleanup();
+        if (!moved) {
+          state.selectedId = '';
+          state.selectedEdge = null;
+          render();
+        }
+      },
+      onCancel: () => {
+        cleanup();
+        // 被打断的平移回到按下时的位置：停在半路会让人以为画布自己动了。
+        state.pan = { ...origin };
+        applyTransform();
+      },
+    });
   });
 
   dom.canvas.addEventListener('keydown', (event) => {

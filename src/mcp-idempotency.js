@@ -71,6 +71,13 @@ export class IdempotencyStore {
     this.pending = new Map();
     this.lineCount = 0;
     this.lastError = '';
+    /**
+     * 旧格式（整份 JSON）还没成功迁移成追加日志。
+     *
+     * 迁移失败时绝不能直接 append：新行会拼到最后一行的 `}` 后面，整份文件
+     * 从此读不出来。这个标记让 append 先重试压缩，失败就明确拒绝写入。
+     */
+    this.needsRewrite = false;
     this.#load();
   }
 
@@ -110,7 +117,10 @@ export class IdempotencyStore {
         for (const item of whole.entries) this.#apply(item);
         // 旧文件末尾没有换行，直接 append 会把新记录拼到最后一行 `}` 上，
         // 从此整份文件都读不出来。读进来就立刻重写成一行一条。
-        this.#compact();
+        if (!this.#compact()) {
+          this.needsRewrite = true;
+          this.lastError = '旧格式幂等文件暂时无法迁移（另一个进程正在处理），本次不写入';
+        }
         return;
       }
     } catch {
@@ -146,8 +156,19 @@ export class IdempotencyStore {
     this.#prune();
   }
 
+  /**
+   * 追加一条记录。
+   *
+   * 返回值是「有没有真的落盘」，不是「有没有抛异常」：磁盘满、目录不可写、
+   * 文件被换成目录时，appendFileSync 会抛错，而旧的实现只记 lastError 就
+   * 返回，claim/commit 仍然报告成功——幂等保护在最需要它的时候失效。
+   *
+   * @returns {boolean} true 表示这条记录已经写进文件
+   */
   #append(record) {
-    if (!this.file) return;
+    if (!this.file) return true;
+    // 旧格式还没迁移成功：先重试压缩，仍然失败就拒绝追加，绝不写出半份文件。
+    if (this.needsRewrite && !this.#compact()) return false;
     try {
       appendFileSync(this.file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
       this.lineCount += 1;
@@ -155,8 +176,10 @@ export class IdempotencyStore {
       // 追加日志会一直长；超过上限的 4 倍就压一次。压缩不是每次写都做，
       // 否则又回到「整份重写」的老问题。
       if (this.lineCount > this.maxEntries * 4) this.#compact();
+      return true;
     } catch (error) {
       this.lastError = String(error?.message || error);
+      return false;
     }
   }
 
@@ -189,21 +212,45 @@ export class IdempotencyStore {
     }
   }
 
+  /**
+   * 把日志压成「每个 key 一行」。
+   *
+   * 这是整份重写，必须跨进程互斥：A 进程读盘、B 进程追加、A 再 rename，
+   * B 刚写的那条就不在 A 的内存里，会被覆盖掉——表现为「明明提交过，
+   * 另一个客户端重试时又跑了一遍」。
+   *
+   * 拿不到锁就跳过本次压缩（不写、不 rename），下一次追加再试。压缩失败
+   * 不影响已经追加的记录，只是文件暂时长一点。
+   *
+   * @returns {boolean} 是否完成了重写
+   */
   #compact() {
-    if (!this.file) return;
-    this.#mergeFromDisk();
-    // 合并会把盘上的历史条目都带回来；不裁一次，压缩等于把文件原样重写。
-    this.#prune();
-    const tmp = `${this.file}.${process.pid}.tmp`;
-    const body = [...this.entries.entries()]
-      .map(([key, value]) => JSON.stringify({ key, ...value }))
-      .join('\n');
+    if (!this.file) return false;
+    const lock = `${this.file}.compact.lock`;
+    // 压缩本身是毫秒级操作；30 秒还没释放，说明进程崩在中间了。
+    if (!this.#acquireFileLock(lock, 30_000)) return false;
     try {
+      this.#mergeFromDisk();
+      // 合并会把盘上的历史条目都带回来；不裁一次，压缩等于把文件原样重写。
+      this.#prune();
+      const tmp = `${this.file}.${process.pid}.tmp`;
+      const body = [...this.entries.entries()]
+        .map(([key, value]) => JSON.stringify({ key, ...value }))
+        .join('\n');
       writeFileSync(tmp, body ? `${body}\n` : '', { mode: 0o600 });
       renameSync(tmp, this.file);
       this.lineCount = this.entries.size;
+      this.needsRewrite = false;
+      return true;
     } catch (error) {
       this.lastError = String(error?.message || error);
+      return false;
+    } finally {
+      try {
+        unlinkSync(lock);
+      } catch {
+        // 锁已经被当成过期清理掉也算正常。
+      }
     }
   }
 
@@ -311,19 +358,26 @@ export class IdempotencyStore {
     }
     this.pending.set(key, { hash: hash || '', at: this.now(), lock });
     // 落一行 pending：其它进程（以及本进程重启后）能看出「有人正在提交」。
-    this.#append({ key, pending: true, hash: hash || '', at: this.now() });
+    const persisted = this.#append({ key, pending: true, hash: hash || '', at: this.now() });
+    if (!persisted) {
+      // 写不进去就不能说自己占位成功：否则调用方会启动一轮 CLI，而幂等
+      // 记录并不存在，断开重连后同一个键会再跑一次。
+      const reason = this.lastError || '未知错误';
+      this.#releaseLock(key);
+      return { error: `幂等记录无法写入磁盘：${reason}` };
+    }
     return { reserved: true };
   }
 
-  /** 创建锁文件。已存在且不超过 5 分钟 → 视为别人占着；过期则抢过来。 */
-  #acquireLock(lock) {
+  /** 创建锁文件。已存在且不超过 staleMs → 视为别人占着；过期则抢过来。 */
+  #acquireFileLock(lock, staleMs = 5 * 60_000) {
     try {
       closeSync(openSync(lock, 'wx'));
       return true;
     } catch (error) {
       if (error?.code !== 'EEXIST') return false;
       try {
-        if (this.now() - statSync(lock).mtimeMs < 5 * 60_000) return false;
+        if (this.now() - statSync(lock).mtimeMs < staleMs) return false;
         unlinkSync(lock);
       } catch {
         return false;
@@ -337,6 +391,11 @@ export class IdempotencyStore {
     }
   }
 
+  /** 同键提交的互斥锁：占位期间不让另一个进程再启动一轮。 */
+  #acquireLock(lock) {
+    return this.#acquireFileLock(lock, 5 * 60_000);
+  }
+
   #releaseLock(key) {
     const held = this.pending.get(key);
     this.pending.delete(key);
@@ -348,10 +407,10 @@ export class IdempotencyStore {
     }
   }
 
-  /** 提交成功：占位换成正式记录。 */
+  /** 提交成功：占位换成正式记录。返回 {ok}，写盘失败不冒充成功。 */
   commit(key, runId, hash) {
     this.#releaseLock(key);
-    this.remember(key, runId, hash);
+    return this.remember(key, runId, hash);
   }
 
   /** 启动失败：把占位撤掉，让调用方能用同一个键重试。 */
@@ -367,9 +426,16 @@ export class IdempotencyStore {
     this.entries.delete(key);
     const at = this.now();
     this.entries.set(key, { runId, hash, at });
-    this.#append({ key, runId, hash, at });
+    const persisted = this.#append({ key, runId, hash, at });
     this.#prune();
-    return { key, runId };
+    if (!persisted) {
+      // 内存里已经有这条：本进程内重试仍会复用同一个 runId；跨进程/重启后
+      // 不保证，调用方必须把「没有落盘」这件事告诉用户。
+      return {
+        key, runId, ok: false, error: this.lastError || '未知错误',
+      };
+    }
+    return { key, runId, ok: true };
   }
 
   forget(key) {
