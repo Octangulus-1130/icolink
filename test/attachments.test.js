@@ -162,7 +162,11 @@ test('P-305 上传链路按内容处理：改名文档抽文本、文本直读�
       { name: '报告.bin', data: docx },
       { name: '说明.docx', data: text },
       { name: '图.png', data: PNG },
-    ], cwd);
+    ], cwd, {
+      // 这条用例测的是「按内容分类」，不该随机器装没装 tesseract 改变结论：
+      // 注入「没有引擎」，把 OCR 环境变量从断言里摘出去。
+      ocrDetection: { available: false, command: '', backend: '', languages: 'eng', note: '测试注入：无引擎' },
+    });
 
     const [renamed, plain, image] = result.files;
     assert.equal(renamed.textStatus, 'extracted');
