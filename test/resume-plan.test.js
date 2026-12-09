@@ -248,3 +248,28 @@ test('P-302 any 汇合：已完成的分支带成 done，续跑后立刻可以�
   assert.deepEqual(c.join, { mode: 'any', count: 1, done: 1 });
   assert.deepEqual(c.dependencies, ['b']);
 });
+
+test('P-302 续跑的续跑：join.done 与前一张图的成功数累加，不把更早的成功丢掉', () => {
+  // 上一张续跑图里已经带了 done:1（更早那代成功的分支），这次 a 又完成。
+  const plan = buildResumePlan(runWith([
+    { id: 'a', status: 'COMPLETED', artifacts: ['out/a.md'] },
+    { id: 'b', status: 'FAILED', error: '又超时' },
+    {
+      id: 'c', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'quorum', count: 3, done: 1 },
+    },
+  ]));
+  const c = plan.tasks.find((item) => item.id === 'c');
+  assert.deepEqual(c.join, { mode: 'quorum', count: 3, done: 2 },
+    '只写 seeded.length 会让多级续跑退回 done:1，重新等已经成功过的分支');
+});
+
+test('P-302 多级续跑 done 不会超过目标数量', () => {
+  const plan = buildResumePlan(runWith([
+    { id: 'a', status: 'COMPLETED', artifacts: [] },
+    {
+      id: 'c', status: 'PENDING', dependencies: ['a'], join: { mode: 'quorum', count: 1, done: 5 },
+    },
+  ]));
+  const c = plan.tasks.find((item) => item.id === 'c');
+  assert.equal(c.join.done, 1, 'done 夹在 count 上，不会因为历史脏数据放大');
+});

@@ -577,7 +577,7 @@ test('A-404 分支汇合：同时依赖两条分支的任务被拒绝，而不�
   });
   const verdict = validateTemplate(template, { harnessIds: HARNESSES });
   assert.equal(verdict.ok, false);
-  assert.match(verdict.problems.join('；'), /暂不支持分支汇合/);
+  assert.match(verdict.problems.join('；'), /要合流请插一个汇合节点/);
 });
 
 test('A-404 设计图随运行落盘：重开数据目录后仍能还原节点类型与分支', (t) => {

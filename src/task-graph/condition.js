@@ -76,10 +76,32 @@ export function evaluateCondition(task, getTask, skipped = new Set()) {
 
   // 上游被跳过时无条件跟着跳过：一条不成立的分支后面不该继续执行。
   // 这比让每个下游自己写一遍条件简单，也避免「只跳过第一个节点」的漏洞。
+  //
+  // 汇合任务是例外：它的依赖里天然会有一条「没走到」的分支（if/else 的
+  // 另一侧），按这条规则会把合流后的任务整条跳过。它的结论由汇合策略
+  // 自己算：被跳过的分支不算成功，其余分支够数就照常开始。
   const deps = Array.isArray(task.dependencies) ? task.dependencies : [];
-  const skippedUpstream = deps.find((id) => skipped.has(id));
-  if (skippedUpstream) {
-    return { action: 'skip', reason: `上游「${skippedUpstream}」已被跳过` };
+  if (!task.join) {
+    const skippedUpstream = deps.find((id) => skipped.has(id));
+    if (skippedUpstream) {
+      return { action: 'skip', reason: `上游「${skippedUpstream}」已被跳过` };
+    }
+  } else {
+    const carried = Math.max(0, Number(task.join.done) || 0);
+    const need = task.join.mode === 'any'
+      ? 1
+      : Math.min(Math.max(1, Number(task.join.count) || 1), deps.length + carried);
+    let done = carried;
+    for (const id of deps) {
+      const up = typeof getTask === 'function' ? getTask(id) : null;
+      if (up && up.status === 'COMPLETED' && up.skipped !== true && !skipped.has(id)) done += 1;
+    }
+    if (done < need) {
+      return {
+        action: 'skip',
+        reason: `汇合需要 ${need} 条成功，实际只有 ${done} 条（被跳过的分支不算成功）`,
+      };
+    }
   }
 
   const when = task.when;

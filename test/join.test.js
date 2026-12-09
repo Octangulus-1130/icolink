@@ -16,6 +16,7 @@ import { test } from 'node:test';
 
 import { TASK_STATUS, normalizeGraph, normalizeTask } from '../src/task-graph/schema.js';
 import { TaskGraph } from '../src/task-graph/graph.js';
+import { evaluateCondition } from '../src/task-graph/condition.js';
 import { compileWorkflowTasks, normalizeTemplate, validateTemplate } from '../src/workflows/schema.js';
 import {
   KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft,
@@ -380,4 +381,77 @@ test('校验 join：任务同时依赖汇合与其它执行节点要拒绝', () 
   const nodes = nodesFromTemplate(template);
   assert.ok(validateDraft(nodes).some((item) => /汇合/.test(item.message)));
 });
+
+/* ── 复审补充：同一条件两侧的合流 ───────────────────────── */
+
+/** if/else 两支 + 汇合 + 收口：最典型的「分支汇合」画法。 */
+function ifElseTemplate(joinMode = 'any') {
+  return normalizeTemplate({
+    name: 'if/else 合流',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'a', kind: 'agent', title: 'A', description: '做 A' },
+        { id: 'c1', kind: 'condition', title: '条件', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'] },
+        {
+          id: 'b', kind: 'agent', title: 'B', description: '成立时', dependencies: ['c1'], branch: { ref: 'c1', matches: true },
+        },
+        {
+          id: 'd', kind: 'agent', title: 'D', description: '不成立时', dependencies: ['c1'], branch: { ref: 'c1', matches: false },
+        },
+        { id: 'j', kind: 'join', title: '合流', dependencies: ['b', 'd'], joinMode },
+        { id: 'e', kind: 'agent', title: '继续', description: '汇总', dependencies: ['j'] },
+      ],
+    },
+  });
+}
+
+test('Join 可以合并同一条件的两侧：任务直接等两侧仍被拒，插了汇合节点就放行', () => {
+  const direct = ifElseTemplate('any');
+  // 把汇合节点去掉、让 e 直接依赖两侧：普通任务仍然拒绝。
+  direct.graph.tasks = direct.graph.tasks.filter((node) => node.kind !== 'join');
+  direct.graph.tasks.find((node) => node.id === 'e').dependencies = ['b', 'd'];
+  const rejected = validateTemplate(direct, { harnessIds: HARNESSES });
+  assert.equal(rejected.ok, false);
+
+  const merged = ifElseTemplate('any');
+  const verdict = validateTemplate(merged, { harnessIds: HARNESSES });
+  assert.equal(verdict.ok, true, verdict.problems?.join('；'));
+  const { tasks } = compileWorkflowTasks(merged.graph.tasks);
+  const e = tasks.find((task) => task.id === 'e');
+  assert.deepEqual([...e.dependencies].sort(), ['b', 'd']);
+  assert.deepEqual(e.join, { mode: 'any', count: 1 });
+});
+
+test('Join any：一支成功、另一支被跳过时照常开始；一支没成功才跳过', () => {
+  const completed = (id) => ({ id, status: 'COMPLETED', skipped: false });
+  const skippedTask = (id) => ({ id, status: 'COMPLETED', skipped: true });
+  const byId = new Map([
+    ['b', completed('b')],
+    ['d', skippedTask('d')],
+  ]);
+  const task = { id: 'e', dependencies: ['b', 'd'], join: { mode: 'any', count: 1 } };
+  // 旧规则「任一上游被跳过就整条跳过」会把 if/else 的合流永远掐掉。
+  assert.equal(evaluateCondition(task, (id) => byId.get(id), new Set(['d'])).action, 'run');
+
+  const nothing = new Map([
+    ['b', skippedTask('b')],
+    ['d', skippedTask('d')],
+  ]);
+  assert.equal(
+    evaluateCondition(task, (id) => nothing.get(id), new Set(['b', 'd'])).action,
+    'skip',
+    '两条都没成功：合流没有可开始的理由',
+  );
+});
+
+test('Join quorum：被跳过的分支不算成功，凑不够就开始不了', () => {
+  const byId = new Map([
+    ['b', { id: 'b', status: 'COMPLETED', skipped: false }],
+    ['d', { id: 'd', status: 'COMPLETED', skipped: true }],
+  ]);
+  const task = { id: 'e', dependencies: ['b', 'd'], join: { mode: 'quorum', count: 2 } };
+  assert.equal(evaluateCondition(task, (id) => byId.get(id), new Set(['d'])).action, 'skip');
+});
+
 

@@ -119,8 +119,14 @@ export class WorkflowStore {
       return { ok: false, error: '模板需要一个名字', code: 'workflow_name_required' };
     }
     // 子工作流要能查「引用的模板在不在」：模板库自己就是那份清单。
+    // 同时把模板库当解析器交进去：保存时就按展开后的整图校验一次，
+    // 别等用户点运行才发现「展开后超过 32 个任务 / 子图里有悬空依赖」。
     const templateIds = this.list().map((item) => item.id).filter((id) => id !== template.id);
-    const verdict = validateTemplate(template, { harnessIds, templateIds });
+    const verdict = validateTemplate(template, {
+      harnessIds,
+      templateIds,
+      resolve: (id) => this.get(id),
+    });
     if (!verdict.ok) {
       return { ok: false, error: verdict.problems.join('；'), code: 'workflow_invalid' };
     }

@@ -343,3 +343,58 @@ test('子工作流展开：父图已有 f1_x 时换一个前缀，不产生重�
   assert.ok(ids.includes('f2_x'), '撞名时应顺延到下一个前缀');
 });
 
+/* ── 复审补充：保存时就按展开后的整图校验 ───────────────── */
+
+test('保存时展开校验：子图撑过 32 个任务会被拒，正常大小照常保存', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { WorkflowStore } = await import('../src/workflows/store.js');
+
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-subflow-save-')));
+  try {
+    const store = new WorkflowStore(path.join(dir, 'workflows.json'));
+    const chain = (count) => Array.from({ length: count }, (_, index) => ({
+      id: `t${index + 1}`,
+      kind: 'agent',
+      title: `T${index + 1}`,
+      description: `第 ${index + 1} 步`,
+      dependencies: index ? [`t${index}`] : [],
+    }));
+    const templateOf = (name, childId) => normalizeTemplate({
+      name,
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          { id: 's1', kind: 'subflow', title: 'S1', templateId: childId },
+          { id: 's2', kind: 'subflow', title: 'S2', templateId: childId },
+          { id: 'c1', kind: 'agent', title: 'C1', description: '收口 A', dependencies: ['s1'] },
+          { id: 'c2', kind: 'agent', title: 'C2', description: '收口 B', dependencies: ['s2'] },
+        ],
+      },
+    });
+
+    const small = store.create(normalizeTemplate({
+      name: '小子图',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: { tasks: chain(2) },
+    }), { harnessIds: HARNESSES });
+    assert.equal(small.ok, true, small.error);
+    const fine = store.create(templateOf('两个小子图', small.workflow.id), { harnessIds: HARNESSES });
+    assert.equal(fine.ok, true, fine.error);
+
+    const big = store.create(normalizeTemplate({
+      name: '大子图',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: { tasks: chain(20) },
+    }), { harnessIds: HARNESSES });
+    assert.equal(big.ok, true, big.error);
+    const tooBig = store.create(templateOf('两个大子图', big.workflow.id), { harnessIds: HARNESSES });
+    assert.equal(tooBig.ok, false, '两个 20 任务的子图展开后 42 个任务，保存时就该拒');
+    assert.match(String(tooBig.error), /上限|数量/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+

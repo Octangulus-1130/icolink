@@ -504,7 +504,7 @@ export function compileWorkflowTasks(designTasks) {
  * 「跳过检查」，而是「这台机器没有任何 Harness」——模板同样不可执行。
  */
 export function validateTemplate(template, {
-  harnessIds = [], checkDefaults = true, templateIds = null,
+  harnessIds = [], checkDefaults = true, templateIds = null, resolve = null,
 } = {}) {
   const problems = [];
   if (!template || typeof template !== 'object') {
@@ -542,6 +542,13 @@ export function validateTemplate(template, {
     seen.add(id);
     const sides = new Map();
     const node = byId.get(id);
+    // 汇合节点是两条互斥路径的合流点：它自己允许同时依赖两侧，条件到这里
+    // 就算结清了，不能再往下游传——否则它下面每个任务都会被判成「同时等
+    // 两条互斥的路」，if/else 之后的正常流程全被拒。
+    if (node?.kind === 'join') {
+      sidesMemo.set(id, sides);
+      return sides;
+    }
     if (node?.branch) sides.set(node.branch.ref, new Set([node.branch.matches !== false]));
     for (const dep of node?.dependencies || []) {
       for (const [condId, set] of branchSidesOf(dep, seen)) {
@@ -561,7 +568,8 @@ export function validateTemplate(template, {
     }
 
     // 分支汇合：一支被跳过时它必被跳过，静默跳过比报错更难查。
-    // 目前不支持 join 语义（没有「任一满足即可」），直接拒绝，让人拆开。
+    // 汇合节点（join）是唯一允许同时依赖两侧的写法；普通任务仍然拒绝，
+    // 否则它会在两支互斥的路之间等一个永远不成立的「都完成」。
     const sides = new Map();
     // 节点自己的 branch 先算进去：false 侧节点又依赖 true 侧节点时，
     // 只看依赖会漏掉「它自己已经在另一侧」这件事。
@@ -572,12 +580,14 @@ export function validateTemplate(template, {
         for (const side of set) sides.get(condId).add(side);
       }
     }
-    for (const [condId, set] of sides) {
-      if (set.size > 1) {
-        const cond = byId.get(condId);
-        problems.push(
-          `${label} 同时依赖了条件「${cond?.title || condId}」的两侧；暂不支持分支汇合，请拆成独立节点`,
-        );
+    if (node.kind !== 'join') {
+      for (const [condId, set] of sides) {
+        if (set.size > 1) {
+          const cond = byId.get(condId);
+          problems.push(
+            `${label} 同时依赖了条件「${cond?.title || condId}」的两侧；要合流请插一个汇合节点，别让任务直接等两侧`,
+          );
+        }
       }
     }
 
@@ -727,20 +737,32 @@ export function validateTemplate(template, {
 
   // 子工作流的真实图要等模板库展开之后才知道；这里只校验节点结构，
   // 展开后的整图由启动前（renderTemplate + 编排层）再校验一次。
+  // 子工作流的真实图要等模板库展开之后才知道。保存时（store 传了 resolve）
+  // 也展开一次再校验：展开后超 32 个任务、子图里有悬空依赖/环、子模板里还有
+  // 子工作流——这些问题应该在保存时就报，而不是等用户点运行才 400。
   const hasSubflow = tasks.some((node) => node.kind === 'subflow');
-  if (!problems.length && !hasSubflow) {
-    // 结构没问题才编译：编译结果过一遍执行层的校验（描述为空、成环、悬空依赖）。
-    // 这一步必须做——编辑器允许连线，不代表连出来的图能跑。
-    const compiled = compileWorkflowTasks(tasks);
-    // 模板的节点上限就是执行层的硬上限（32）；不传的话 std 默认是 8，
-    // 9 个任务的设计图会在保存时被判「超过上限」。
-    const graph = normalizeGraph(
-      { tasks: compiled.tasks },
-      { maxTasks: GRAPH_LIMITS.hardMaxTasks },
-    );
-    const verdict = validateGraph(graph);
-    if (!verdict.ok) problems.push(...verdict.problems);
-    if (!compiled.tasks.length) problems.push('这张图里没有可执行的任务节点');
+  if (!problems.length && (!hasSubflow || typeof resolve === 'function')) {
+    let compiled = null;
+    if (hasSubflow) {
+      const expanded = expandDesign(tasks, { resolve, checkParams: false });
+      if (expanded.problems.length) problems.push(...expanded.problems.slice(0, 6));
+      else compiled = compileWorkflowTasks(expanded.tasks);
+    } else {
+      // 结构没问题才编译：编译结果过一遍执行层的校验（描述为空、成环、悬空依赖）。
+      // 这一步必须做——编辑器允许连线，不代表连出来的图能跑。
+      compiled = compileWorkflowTasks(tasks);
+    }
+    if (compiled) {
+      // 模板的节点上限就是执行层的硬上限（32）；不传的话 std 默认是 8，
+      // 9 个任务的设计图会在保存时被判「超过上限」。
+      const graph = normalizeGraph(
+        { tasks: compiled.tasks },
+        { maxTasks: GRAPH_LIMITS.hardMaxTasks },
+      );
+      const verdict = validateGraph(graph);
+      if (!verdict.ok) problems.push(...verdict.problems);
+      if (!compiled.tasks.length) problems.push('这张图里没有可执行的任务节点');
+    }
   }
 
   const known = new Set(harnessIds);
@@ -877,7 +899,7 @@ function renderDesignNode(node, values) {
  * 全部节点 id」，编译后用它补画布映射。
  */
 export function expandDesign(nodes, {
-  resolve = null, depth = 0, values = {}, templateId = '',
+  resolve = null, depth = 0, values = {}, templateId = '', checkParams = true,
 } = {}) {
   const list = Array.isArray(nodes) ? nodes : [];
   if (!list.some((node) => node.kind === 'subflow')) {
@@ -936,14 +958,20 @@ export function expandDesign(nodes, {
       continue;
     }
     // 子模板参数与父级共用一个取值空间：同名参数直接沿用。
-    const check = validateParams(child.params || [], values);
-    if (!check.ok) {
-      problems.push(`${label} 的参数不满足：${check.problems.join('；')}`);
-      stub('参数不满足');
-      continue;
+    // 保存时的整图预检拿不到「这次会传什么参数」，用 checkParams:false 跳过
+    // 取值只看结构：占位符渲染成空串，节点 id / 依赖 / 分支都不受影响。
+    let childValues = values;
+    if (checkParams) {
+      const check = validateParams(child.params || [], values);
+      if (!check.ok) {
+        problems.push(`${label} 的参数不满足：${check.problems.join('；')}`);
+        stub('参数不满足');
+        continue;
+      }
+      childValues = check.values;
     }
 
-    const childNodes = childDesign.map((item) => renderDesignNode(item, check.values));
+    const childNodes = childDesign.map((item) => renderDesignNode(item, childValues));
     const childIds = new Set(childNodes.map((item) => item.id));
     // 选一个不与现有 id 撞名的前缀：同一份父图里的多个子流程各占一个。
     let prefix = '';

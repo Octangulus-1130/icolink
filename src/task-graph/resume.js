@@ -274,6 +274,18 @@ export function buildResumePlan(run, { demote = [] } = {}) {
       });
     }
 
+    // 汇合策略：依赖集合被重建之后，判定方式也得跟着带过来，
+    // 否则 any 汇合续跑后变成「都等齐」，永远等不到。
+    // done 是累计的：上一张图里已经成功的分支（task.join.done）+ 这次变成
+    // 材料的依赖。只写 seeded.length 会在「续跑的续跑」里把更早的成功丢掉。
+    let joinPolicy = null;
+    if (task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')) {
+      const count = Math.max(1, Math.min(32, Number(task.join.count) || 1));
+      const carried = Math.max(0, Number(task.join.done) || 0);
+      const done = Math.min(count, carried + seeded.length);
+      joinPolicy = { mode: task.join.mode, count, ...(done > 0 ? { done } : {}) };
+    }
+
     planned.push({
       id,
       title: text(task.title, 60),
@@ -292,19 +304,7 @@ export function buildResumePlan(run, { demote = [] } = {}) {
         }
         : undefined,
       dependencies,
-      // 汇合策略：依赖集合被重建之后，判定方式也得跟着带过来，
-      // 否则 any 汇合续跑后变成「都等齐」，永远等不到。
-      join: task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
-        ? {
-          mode: task.join.mode,
-          count: Math.max(1, Math.min(32, Number(task.join.count) || 1)),
-          // 已完成的依赖在新图里是材料、不再有边；带走「已成功几个」，
-          // 否则 any 汇合会把已经满足过的条件重新等一遍。
-          ...(seeded.length
-            ? { done: Math.min(seeded.length, Math.max(1, Math.min(32, Number(task.join.count) || 1))) }
-            : {}),
-        }
-        : null,
+      join: joinPolicy,
       // 条件执行（A-404）：上游会重跑时保留条件；上游已完成、条件已在
       // 计划阶段判定成立时清空——新图里没有那个上游任务，留着只会在
       // 运行时被判成「引用不存在」而失败。
