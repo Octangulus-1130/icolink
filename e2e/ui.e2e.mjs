@@ -3,7 +3,8 @@
  *
  * 为什么单独放 e2e/ 而不是 test/：`npm test` 是「无外部依赖、任何机器都能跑」
  * 的底线，浏览器冒烟需要本机装了 Chrome 或 Edge。它放在这里由
- * `npm run test:e2e` 显式触发，没有浏览器时整体跳过，而不是把红线变红。
+ * `npm run test:e2e` 显式触发；本地没有浏览器时整体跳过，但 CI 会设
+ * `ICOLINK_E2E_REQUIRED=1` 把「跳过」变成失败（跳过等于没验证）。
  *
  * 它验证的是「静态检查看不出来」的那一层：
  * - 页面真的能加载，且没有未捕获异常；
@@ -113,6 +114,20 @@ async function launchBrowser() {
   return { browser: null, reason: '本机没有 Chrome / Edge，跳过浏览器冒烟' };
 }
 
+/**
+ * 没有浏览器时的处理。
+ *
+ * 本地开发机可以不装浏览器，跳过是合理的；但 CI 里「跳过」等于「没验证」——
+ * 流水线全绿会让人以为 UI 已经测过了。`ICOLINK_E2E_REQUIRED=1` 时把跳过
+ * 变成失败（CI 的 e2e 作业会设这个变量）。
+ */
+function skipWithoutBrowser(t, reason) {
+  if (process.env.ICOLINK_E2E_REQUIRED === '1') {
+    assert.fail(`浏览器冒烟是必需的，但当前环境起不了浏览器：${reason}`);
+  }
+  t.skip(reason);
+}
+
 test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -125,7 +140,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
 
   const { browser, reason } = await launchBrowser();
   if (!browser) {
-    t.skip(reason);
+    skipWithoutBrowser(t, reason);
     return;
   }
   t.after(() => browser.close());
@@ -335,7 +350,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
 
   const { browser, reason } = await launchBrowser();
   if (!browser) {
-    t.skip(reason);
+    skipWithoutBrowser(t, reason);
     return;
   }
   t.after(() => browser.close());
@@ -445,7 +460,7 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
 
   const { browser, reason } = await launchBrowser();
   if (!browser) {
-    t.skip(reason);
+    skipWithoutBrowser(t, reason);
     return;
   }
   t.after(() => browser.close());
@@ -578,7 +593,7 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
 
   const { browser, reason } = await launchBrowser();
   if (!browser) {
-    t.skip(reason);
+    skipWithoutBrowser(t, reason);
     return;
   }
   t.after(() => browser.close());

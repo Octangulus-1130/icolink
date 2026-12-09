@@ -170,3 +170,7 @@ jobs:
           exit "$code"
         env:
           ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+          # 没有浏览器时**失败**而不是跳过：CI 里「跳过」等于「没验证」，
+          # 全绿会让人以为 UI 已经测过。windows-latest 自带 Chrome，起不来
+          # 说明环境变了，应该修环境，不是把红线变绿。
+          ICOLINK_E2E_REQUIRED: '1'
