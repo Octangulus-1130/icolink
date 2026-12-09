@@ -738,7 +738,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     /* ── 跨项目共享（A-409） ───────────────────────────── */
 
-    if ((pathname.startsWith('/api/shares/') || /^\/api\/projects\/[^/]+\/shares$/.test(pathname)) && !core.projectShares) {
+    if ((pathname.startsWith('/api/shares/') || /^\/api\/projects\/[^/]+\/shares(?:\/preview)?$/.test(pathname)) && !core.projectShares) {
       throw new HttpError(409, '跨项目共享没有初始化', 'share_unavailable');
     }
 
@@ -781,6 +781,23 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           canceled: canceled.length,
         },
       });
+      return;
+    }
+
+    // 共享创建前的预检（U03）：不落盘，返回规范路径、类型与目录里的疑似
+    // 凭据文件。与 create 共用同一套校验，预检报的错就是创建会报的错。
+    const projectSharePreviewMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/shares\/preview$/.exec(pathname);
+    if (projectSharePreviewMatch) {
+      if (method !== 'POST') throw new HttpError(405, '只支持 POST 预检', 'method_not_allowed');
+      const fromProjectId = projectSharePreviewMatch[1];
+      const project = core.projects.get(fromProjectId);
+      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+      const body = await readJsonBody(req);
+      sendJson(res, 200, core.projectShares.preview({
+        fromProjectId,
+        toProjectId: body.toProjectId,
+        paths: body.paths,
+      }));
       return;
     }
 
@@ -960,7 +977,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    const triggerMatch = /^\/api\/triggers\/(trg_[a-z0-9]{8,16})(\/fire|\/cancel)?$/.exec(pathname);
+    const triggerMatch = /^\/api\/triggers\/(trg_[a-z0-9]{8,16})(\/fire|\/cancel|\/test)?$/.exec(pathname);
     if (triggerMatch) {
       const triggerId = triggerMatch[1];
       const action = triggerMatch[2] || '';
@@ -1000,6 +1017,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         if (!result.ok) throw new HttpError(404, result.error, result.code);
         core.triggerManager.refresh();
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (action === '/test' && method === 'POST') {
+        // 测试触发：只校验（模板/执行者/项目/参数/目录/口令），不启动运行、
+        // 不记触发、不占去重与限频窗口。返回检查清单 + 运行计划摘要。
+        sendJson(res, 200, await core.triggerManager.test(triggerId));
         return;
       }
 

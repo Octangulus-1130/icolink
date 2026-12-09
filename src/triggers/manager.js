@@ -4,7 +4,7 @@ import { HttpError, isInsideRoot } from '../security.js';
 import { isTerminal } from '../status.js';
 import { TRIGGER_TYPE_LABEL } from './schema.js';
 import { createPathWatcher } from './watch.js';
-import { knownHarnessIds, launchWorkflow } from '../workflows/launch.js';
+import { knownHarnessIds, launchWorkflow, previewWorkflowRun } from '../workflows/launch.js';
 
 /**
  * 触发器的执行与调度（A-405）。
@@ -349,6 +349,100 @@ export class TriggerManager {
     if (!run) throw new HttpError(404, '那一次运行已经不在记录里了', 'run_missing');
     if (isTerminal(run.state)) return { run, already: true };
     return { run: this.#core.orchestrator.cancel(runId) };
+  }
+
+  /**
+   * 测试一次触发器：只校验「现在能不能跑」，不启动运行、不记触发、
+   * 不占去重与限频窗口。
+   *
+   * 与 fire 的前置校验同源：模板、Harness、项目、参数、目录都走
+   * previewWorkflowRun（启动用的 prepareWorkflowRun，只校验不启动）。
+   * 另外把「定时/文件/webhook 各自能不能真的触发」摊开：监听路径是否在
+   * 授权根内、口令配没配、最近一次事件去重结果。
+   */
+  async test(id) {
+    const trigger = this.#store.get(id);
+    if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
+    const checks = [];
+    const add = (level, label, detail = '') => checks.push({ level, label, detail });
+
+    if (!trigger.enabled) {
+      add('warn', '触发器已停用', '自动触发不会跑（定时/文件/外部事件），手动触发仍可用');
+    }
+
+    const template = this.#core.workflows?.get?.(trigger.workflowId) || null;
+    let plan = null;
+    if (!template) {
+      add('error', '模板', `绑定的模板 ${trigger.workflowId} 已经不存在`);
+    } else {
+      const preview = previewWorkflowRun(this.#core, template, {
+        params: trigger.params,
+        projectId: trigger.projectId || undefined,
+        cwd: trigger.cwd || undefined,
+        harnesses: trigger.harnesses.length ? trigger.harnesses : undefined,
+        budget: trigger.budget || undefined,
+      });
+      if (preview.ok) {
+        plan = preview.plan;
+        const harnesses = plan.harnessIds.length ? plan.harnessIds.join('、') : '未指定';
+        add('ok', '权限与模板', `${plan.tasks.length} 个任务 · 执行者 ${harnesses} · 模式 ${plan.mode || '未指定'}`);
+        if (plan.sandbox?.ok === false) {
+          add('error', '沙箱', plan.sandbox.reason || '要求隔离但本机做不到');
+        }
+      } else {
+        add('error', '权限与模板', (preview.problems || ['原因未知']).join('；'));
+      }
+    }
+
+    if (trigger.type === 'file') {
+      if (!trigger.files.paths.length) {
+        add('error', '监听路径', '文件触发器没有配置路径');
+      } else {
+        const base = trigger.cwd
+          || this.#core.projects?.get?.(trigger.projectId)?.cwd
+          || this.#core.config.settings.workspaceRoots?.[0]
+          || process.cwd();
+        const roots = this.#rootsFor(trigger);
+        for (const target of trigger.files.paths) {
+          const resolved = path.resolve(base, target);
+          const verdict = this.#authorizeWatchPath(resolved, roots);
+          add(
+            verdict.ok ? 'ok' : 'error',
+            `监听路径 ${target}`,
+            verdict.ok
+              ? `${verdict.path}（${trigger.files.recursive !== false ? '递归' : '仅根目录'}）`
+              : verdict.reason,
+          );
+        }
+      }
+    }
+
+    if (trigger.type === 'webhook') {
+      add(
+        trigger.secret ? 'ok' : 'warn',
+        'webhook 口令',
+        trigger.secret ? '已配置：/fire 必须带匹配的 x-icolink-trigger-secret' : '未配置：知道地址就能触发',
+      );
+      const prefix = `webhook:${trigger.id}:`;
+      let last = null;
+      for (const [key, at] of this.#seen) {
+        if (!key.startsWith(prefix)) continue;
+        if (!last || at > last.at) last = { eventId: key.slice(prefix.length), at };
+      }
+      add(
+        'info',
+        '最近一次事件',
+        last
+          ? `${last.eventId} · ${new Date(last.at).toISOString()}（同一 eventId 在 600 秒内只跑一次）`
+          : '本进程内还没有收到过事件',
+      );
+    }
+
+    if (trigger.type === 'schedule') {
+      add('info', '定时', `每 ${trigger.schedule.everySec} 秒；只在桌面端常驻时生效`);
+    }
+
+    return { ok: checks.every((item) => item.level !== 'error'), checks, plan };
   }
 
   /**

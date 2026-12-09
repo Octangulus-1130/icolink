@@ -53,8 +53,15 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     status: document.getElementById('trg-status'),
     fire: document.getElementById('trg-fire'),
     cancel: document.getElementById('trg-cancel'),
+    test: document.getElementById('trg-test'),
     del: document.getElementById('trg-delete'),
     add: document.getElementById('trg-new'),
+    testDialog: document.getElementById('trg-test-dialog'),
+    testSub: document.getElementById('trg-test-sub'),
+    testBody: document.getElementById('trg-test-body'),
+    testNote: document.getElementById('trg-test-note'),
+    testClose: document.getElementById('trg-test-close'),
+    closeTest: document.getElementById('close-trg-test'),
   };
   if (!dom.form) return { open() {}, refresh() {} };
 
@@ -318,6 +325,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     const has = Boolean(state.current);
     dom.fire.disabled = !has;
     dom.cancel.disabled = !has || !state.current?.lastRunId;
+    dom.test.disabled = !has;
     dom.del.disabled = !has;
   }
 
@@ -410,6 +418,78 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     } catch (error) {
       notify(error.message, 'error');
     }
+  }
+
+  /* ── 测试触发（U03）：只校验，不启动运行 ───────────────── */
+
+  function renderTestResult(result) {
+    if (!result?.ok) {
+      dom.testSub.textContent = t('现在不能启动');
+    } else {
+      dom.testSub.textContent = t('可以启动');
+    }
+    const frag = document.createDocumentFragment();
+    const list = document.createElement('ul');
+    list.className = 'trg-check-list';
+    for (const check of result?.checks || []) {
+      const li = document.createElement('li');
+      li.className = `trg-check is-${check.level || 'info'}`;
+      const label = document.createElement('strong');
+      label.textContent = check.label || '';
+      const detail = document.createElement('span');
+      detail.textContent = check.detail || '';
+      li.append(label, detail);
+      list.append(li);
+    }
+    frag.append(list);
+
+    if (result?.plan) {
+      const facts = document.createElement('ul');
+      facts.className = 'wf-preview-facts';
+      const fact = (label, value) => {
+        const li = document.createElement('li');
+        const strong = document.createElement('span');
+        strong.textContent = `${label}：`;
+        li.append(strong, document.createTextNode(value));
+        facts.append(li);
+      };
+      fact(t('任务'), String(result.plan.tasks?.length || 0));
+      fact(t('模式'), result.plan.mode || t('未指定'));
+      fact(t('候选执行者'), (result.plan.harnessIds || []).join('、') || t('未指定'));
+      fact(t('工作目录'), result.plan.cwd || t('未指定'));
+      fact(t('预算'), result.plan.budget ? t('已设置') : t('不限'));
+      if (result.plan.sandbox) {
+        fact(t('实际隔离'), result.plan.sandbox.ok === false
+          ? t('要求隔离但本机做不到：{reason}', { reason: result.plan.sandbox.reason || t('未知原因') })
+          : result.plan.sandbox.mode === 'enforced'
+            ? t('已隔离（{mechanism}）', { mechanism: result.plan.sandbox.mechanism || 'sandbox' })
+            : t('未隔离'));
+      }
+      frag.append(facts);
+    }
+
+    dom.testBody.replaceChildren(frag);
+    dom.testNote.textContent = t('测试只校验，不会创建运行，也不占去重与限频窗口。');
+    if (typeof dom.testDialog?.showModal === 'function') dom.testDialog.showModal();
+    else dom.testDialog?.setAttribute('open', '');
+  }
+
+  async function testTrigger() {
+    if (!state.current) return;
+    dom.test.disabled = true;
+    try {
+      const result = await request(`/api/triggers/${state.current.id}/test`, { method: 'POST', body: {} });
+      renderTestResult(result);
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      dom.test.disabled = !state.current;
+    }
+  }
+
+  function closeTestDialog() {
+    if (typeof dom.testDialog?.close === 'function') dom.testDialog.close();
+    else dom.testDialog?.removeAttribute('open');
   }
 
   async function remove() {
@@ -512,6 +592,12 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   });
   dom.fire?.addEventListener('click', fire);
   dom.cancel?.addEventListener('click', cancelLast);
+  // 测试只校验：不启动运行、不占去重与限频。
+  dom.test?.addEventListener('click', () => {
+    testTrigger().catch((error) => notify(error.message, 'error'));
+  });
+  dom.testClose?.addEventListener('click', closeTestDialog);
+  dom.closeTest?.addEventListener('click', closeTestDialog);
   dom.del?.addEventListener('click', remove);
   dom.add?.addEventListener('click', () => {
     if (state.dirty && !window.confirm(t('当前改动还没保存，新建会丢失。继续？'))) return;

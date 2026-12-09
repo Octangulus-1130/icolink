@@ -435,6 +435,14 @@ icolink recover apply <runId> [--force]
 `POST /api/triggers/:id/cancel` 取消这个触发器最近一次运行；已经结束的会
 如实回一句「已经结束了」。
 
+**测试（只校验，不启动）**
+
+`POST /api/triggers/:id/test` 检查这个触发器现在能不能跑：模板、执行者、项目、
+参数、监听目录、webhook 口令逐项给出结论，并返回一份运行计划摘要。它**不创建
+运行、不记触发、不占去重与限频窗口**——和「立即触发」不是一回事。文件触发器
+会列出每条监听路径的真实路径与递归范围；webhook 会显示口令是否配置、最近一次
+`eventId` 与去重窗口。
+
 **命令行**
 
 ```bash
@@ -680,6 +688,10 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 - `POST /api/projects/:id/shares` 建授权：`{ toProjectId, paths, note }`。
   路径按源项目的 cwd 解析，必须**真实存在且 realpath 后仍在源项目工作区范围内**
   （符号链接不能把范围带出去）；最多 8 个路径、64 条授权。
+- `POST /api/projects/:id/shares/preview` 创建前预检：与创建共用同一套校验，
+  返回每个路径的规范形式、文件/目录类型与大小，并对目录做一次**有上限**的扫描，
+  列出疑似凭据文件（`.env`、私钥等）。预检只读，不落盘；界面「跨项目共享」
+  区块的「预检」按钮调的就是它。
 - 授权记录只保存白名单字段：`id / fromProjectId / toProjectId / paths / note /
   createdAt`。**凭据字段即使塞进来也会被丢弃**——共享的是数据，不是身份。
 - `GET /api/projects/:id/shares` 返回 `outgoing`（本项目的授权）与 `incoming`

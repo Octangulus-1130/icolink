@@ -2878,6 +2878,19 @@ body[data-view="triggers"] .toolbar { display: none; }
 .run-timeline-note { margin: 0; padding: 10px 18px 0; color: var(--content-3); font-size: 12px; }
 .share-list .share-empty.is-warning { color: var(--danger, #d64545); }
 
+/* 触发器测试（U03）：检查项按级别上色，文字本身也带结论，不只靠颜色区分。 */
+.trg-check-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
+.trg-check { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
+.trg-check strong { flex: 0 0 auto; }
+.trg-check span { color: var(--content-3); }
+.trg-check.is-error strong { color: var(--danger, #d64545); }
+.trg-check.is-warn strong { color: var(--warn, #b7791f); }
+.trg-check.is-ok strong { color: var(--ok, #2e9e5b); }
+
+/* 共享预检（U03）：规范路径与目录里的疑似凭据文件。 */
+.share-preview { display: grid; gap: 8px; margin: 6px 0 4px; }
+.share-preview .field-note.is-warning { color: var(--danger, #d64545); }
+
 /* 材料图片预览（C03-3）：按原始字节显示，不经过 OCR 文本。 */
 .material-image {
   max-width: 100%;

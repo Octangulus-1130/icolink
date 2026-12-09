@@ -160,6 +160,8 @@ const ui = {
   sharePaths: document.getElementById('share-paths'),
   shareNote: document.getElementById('share-note'),
   shareCreate: document.getElementById('share-create'),
+  sharePreview: document.getElementById('share-preview'),
+  sharePreviewResult: document.getElementById('share-preview-result'),
   shareHint: document.getElementById('share-hint'),
   statsBtn: document.getElementById('stats-btn'),
   // 工作空间（P-308）
@@ -2270,12 +2272,98 @@ async function renderProjectShares(project) {
   }
 }
 
+function shareInputPaths() {
+  return String(ui.sharePaths.value || '')
+    .split('\n').map((line) => line.trim()).filter(Boolean);
+}
+
+function clearSharePreview() {
+  if (!ui.sharePreviewResult) return;
+  ui.sharePreviewResult.hidden = true;
+  ui.sharePreviewResult.replaceChildren();
+}
+
+/** 预检结果：规范路径、类型、大小，以及目录里的疑似凭据文件。 */
+function renderSharePreview(data) {
+  if (!ui.sharePreviewResult) return;
+  const frag = document.createDocumentFragment();
+  const summary = document.createElement('p');
+  summary.className = 'field-note';
+  summary.textContent = t('{from} → {to}：{n} 个路径（预检只读，不会创建授权）', {
+    from: projectNameOf(data.fromProjectId),
+    to: projectNameOf(data.toProjectId),
+    n: Array.isArray(data.paths) ? data.paths.length : 0,
+  });
+  frag.append(summary);
+
+  const list = document.createElement('ul');
+  list.className = 'share-list';
+  for (const item of data.paths || []) {
+    const li = document.createElement('li');
+    const main = document.createElement('div');
+    main.className = 'share-main';
+    const name = document.createElement('strong');
+    name.textContent = item.path;
+    const meta = document.createElement('span');
+    meta.className = 'share-paths';
+    meta.textContent = item.type === 'dir'
+      ? t('目录')
+      : t('文件 · {size}', { size: formatBytes(item.size) });
+    main.append(name, meta);
+    li.append(main);
+    list.append(li);
+  }
+  frag.append(list);
+
+  for (const warning of data.warnings || []) {
+    const note = document.createElement('p');
+    note.className = 'field-note is-warning';
+    note.textContent = t('目录 {path} 里有疑似凭据文件：{list}', {
+      path: warning.path,
+      list: (warning.files || []).join('、'),
+    }) + (warning.truncated
+      ? t('（只扫描了前 {n} 项，可能还有更多）', { n: warning.scanned })
+      : '');
+    frag.append(note);
+  }
+  ui.sharePreviewResult.replaceChildren(frag);
+  ui.sharePreviewResult.hidden = false;
+}
+
+async function previewShare() {
+  const project = state.projects.find((item) => item.id === state.projectDraft);
+  if (!project?.id) return;
+  const toProjectId = ui.shareTarget.value;
+  const paths = shareInputPaths();
+  if (!toProjectId) {
+    ui.shareHint.textContent = t('先选一个目标项目。');
+    return;
+  }
+  if (!paths.length) {
+    ui.shareHint.textContent = t('至少写一个共享路径。');
+    return;
+  }
+  ui.sharePreview.disabled = true;
+  ui.shareHint.textContent = '';
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/shares/preview`, {
+      method: 'POST',
+      body: { toProjectId, paths },
+    });
+    renderSharePreview(data);
+  } catch (error) {
+    clearSharePreview();
+    ui.shareHint.textContent = errText(error);
+  } finally {
+    ui.sharePreview.disabled = false;
+  }
+}
+
 async function createShare() {
   const project = state.projects.find((item) => item.id === state.projectDraft);
   if (!project?.id) return;
   const toProjectId = ui.shareTarget.value;
-  const paths = String(ui.sharePaths.value || '')
-    .split('\n').map((line) => line.trim()).filter(Boolean);
+  const paths = shareInputPaths();
   if (!toProjectId) {
     ui.shareHint.textContent = t('先选一个目标项目。');
     return;
@@ -2293,6 +2381,7 @@ async function createShare() {
     });
     ui.sharePaths.value = '';
     ui.shareNote.value = '';
+    clearSharePreview();
     toast(t('已建立共享'));
     await renderProjectShares(project);
   } catch (error) {
@@ -2326,6 +2415,7 @@ async function revokeShare(share, project) {
 function openProjectDialog(projectId = '') {
   const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
   state.projectDraft = project?.id || '';
+  clearSharePreview();
   ui.projectTitle.textContent = project ? t('编辑项目') : t('新建项目');
   ui.projectSub.textContent = project
     ? project.archivedAt ? t('已归档：历史仍可查，但不能发起新运行。') : t('项目之间不共享文件与历史。')
@@ -5375,6 +5465,7 @@ function bindEvents() {
   ui.projectSave?.addEventListener('click', () => { saveProject().catch(() => {}); });
   ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.shareCreate?.addEventListener('click', () => createShare());
+  ui.sharePreview?.addEventListener('click', () => { previewShare().catch(() => {}); });
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
   ui.projectExport?.addEventListener('click', () => {

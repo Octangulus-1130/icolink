@@ -16,7 +16,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, openSync, realpathSync, renameSync, statSync, unlinkSync,
+  closeSync, existsSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync,
 } from 'node:fs';
 import path from 'node:path';
 
@@ -34,6 +34,45 @@ export const SHARE_LIMITS = Object.freeze({
 
 /** 授权文件的大小上限。64 条记录不到 100 KB；超过就是坏了，不是「很多授权」。 */
 const MAX_SHARE_FILE_BYTES = 4 * 1024 * 1024;
+
+/**
+ * 目录共享的敏感文件预检。
+ *
+ * 只用于「创建授权前的提醒」，不是运行时边界：目录共享本来就不逐层扫描
+ * （成本见 security.js），这里给一个有深度与条数上限的提示，让用户在授权前
+ * 看见「这个目录里有 .env / id_rsa」。超出上限就明说只扫了一部分。
+ */
+const SENSITIVE_SCAN_LIMITS = Object.freeze({ maxEntries: 400, maxDepth: 3 });
+
+function scanSensitiveEntries(root) {
+  const files = [];
+  const queue = [{ dir: root, depth: 0 }];
+  let scanned = 0;
+  let truncated = false;
+  while (queue.length) {
+    const { dir, depth } = queue.shift();
+    let entries = [];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (scanned >= SENSITIVE_SCAN_LIMITS.maxEntries) {
+        truncated = true;
+        break;
+      }
+      const full = path.join(dir, entry.name);
+      scanned += 1;
+      if (SENSITIVE_FILE_RE.test(full)) files.push(path.relative(root, full));
+      if (entry.isDirectory() && depth + 1 <= SENSITIVE_SCAN_LIMITS.maxDepth) {
+        queue.push({ dir: full, depth: depth + 1 });
+      }
+    }
+    if (truncated) break;
+  }
+  return { files, scanned, truncated };
+}
 
 function text(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -261,7 +300,50 @@ export class ProjectShareStore {
     return this.#withFileLock(() => this.#createUnlocked(raw, options));
   }
 
-  #createUnlocked(raw, { now = () => new Date() } = {}) {
+  /**
+   * 创建前的预检：不落盘，只回答「这些路径会共享出去什么」。
+   *
+   * 与 create 共用同一套校验（越界、凭据文件、硬链接、目标重叠都会直接报
+   * 同一个错），额外给出每个路径的规范形式与类型，并对目录做一次**有上限**的
+   * 敏感文件扫描——目录共享本来就不逐层扫，预检是让用户在授权前看见风险。
+   */
+  preview(raw) {
+    const checked = this.#validate(raw);
+    const paths = [];
+    const warnings = [];
+    for (const real of checked.resolved) {
+      let info = null;
+      try {
+        info = statSync(real);
+      } catch {
+        continue;
+      }
+      const isDir = info.isDirectory();
+      paths.push({
+        path: real,
+        type: isDir ? 'dir' : 'file',
+        size: isDir ? 0 : Number(info.size) || 0,
+        sensitive: !isDir && SENSITIVE_FILE_RE.test(real),
+      });
+      if (isDir) {
+        const scan = scanSensitiveEntries(real);
+        if (scan.files.length) {
+          warnings.push({
+            path: real, files: scan.files, scanned: scan.scanned, truncated: scan.truncated,
+          });
+        }
+      }
+    }
+    return {
+      ok: true,
+      fromProjectId: checked.from.id,
+      toProjectId: checked.toProjectId,
+      paths,
+      warnings,
+    };
+  }
+
+  #validate(raw) {
     this.#ensure();
     const payload = raw && typeof raw === 'object' ? raw : {};
     const fromProjectId = text(payload.fromProjectId, 40);
@@ -341,6 +423,14 @@ export class ProjectShareStore {
         'share_overlaps_target',
       );
     }
+    return {
+      payload, from, to, toProjectId, resolved,
+    };
+  }
+
+  #createUnlocked(raw, { now = () => new Date() } = {}) {
+    const checked = this.#validate(raw);
+    const { payload, from, toProjectId, resolved } = checked;
     if (this.#items.size >= SHARE_LIMITS.maxShares) {
       throw new HttpError(409, `共享授权最多 ${SHARE_LIMITS.maxShares} 条`, 'share_limit');
     }

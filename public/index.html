@@ -354,6 +354,7 @@
           <div class="trg-head-actions">
             <button class="btn btn-primary" id="trg-fire" type="button" disabled data-i18n="立即触发">立即触发</button>
             <button class="btn btn-quiet" id="trg-cancel" type="button" disabled data-i18n="停止最近一次">停止最近一次</button>
+            <button class="btn btn-quiet" id="trg-test" type="button" disabled data-i18n="测试">测试</button>
             <button class="btn btn-quiet" id="trg-delete" type="button" disabled data-i18n="删除">删除</button>
           </div>
         </header>
@@ -664,6 +665,26 @@
   </div>
 </dialog>
 
+<!-- 触发器测试（U03）：只校验模板/执行者/目录/口令，不启动运行。 -->
+<dialog class="sheet sheet-narrow" id="trg-test-dialog" aria-labelledby="trg-test-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="trg-test-title" data-i18n="测试触发器">Test trigger</h2>
+        <p class="sheet-sub" id="trg-test-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-trg-test" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body" id="trg-test-body"></div>
+    <footer class="sheet-foot">
+      <p class="field-note" id="trg-test-note"></p>
+      <button class="btn btn-quiet" id="trg-test-close" type="button" data-i18n="关闭">关闭</button>
+    </footer>
+  </div>
+</dialog>
+
 <!-- 项目（P-309）：一个项目 = 一个工作目录 + 一组文件范围 + 默认执行者。
      归档是「不再接新运行」，不是删除；历史仍在「全部运行」里可查。 -->
 <dialog class="sheet sheet-narrow" id="project-dialog" aria-labelledby="project-title">
@@ -728,8 +749,10 @@
             <span data-i18n="共享备注">共享备注</span>
             <input id="share-note" maxlength="160" autocomplete="off">
           </label>
+          <button class="btn btn-quiet" id="share-preview" type="button" data-i18n="预检">预检</button>
           <button class="btn btn-quiet" id="share-create" type="button" data-i18n="建立共享">建立共享</button>
         </div>
+        <div class="share-preview" id="share-preview-result" hidden></div>
         <p class="field-note" id="share-hint"></p>
       </div>
       <p class="hint" id="project-hint"></p>

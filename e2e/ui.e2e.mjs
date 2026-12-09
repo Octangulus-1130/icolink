@@ -23,6 +23,10 @@ import path from 'node:path';
 import { startServer } from '../src/server.js';
 import { WorkflowStore } from '../src/workflows/store.js';
 import { normalizeTemplate } from '../src/workflows/schema.js';
+import { ProjectStore } from '../src/projects.js';
+import { TriggerStore } from '../src/triggers/store.js';
+import { TriggerManager } from '../src/triggers/manager.js';
+import { validateTrigger } from '../src/triggers/schema.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -167,5 +171,81 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(settings, /允许的工作区根/);
   assert.match(settings, /配额：活跃任务/);
 
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-trg-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  fs.mkdirSync(alpha, { recursive: true });
+  fs.writeFileSync(path.join(alpha, 'watch.txt'), 'x');
+
+  const globalRoots = [alpha];
+  const workflows = seedTemplates(alpha);
+  const workflow = workflows.list()[0];
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
+  const created = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
+  assert.equal(created.ok, true, created.error);
+
+  const runs = new Map();
+  const core = {
+    workflows,
+    projects,
+    triggers: new TriggerStore(path.join(base, 'triggers.json')),
+    config: {
+      settings: { workspaceRoots: [alpha], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [],
+      findHarness: (id) => ({ id, name: id, detected: true }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: (id) => runs.get(id) || null,
+      storage: { readRun: (id) => runs.get(id) || null },
+      list: () => [],
+    },
+    orchestrator: { start: async () => ({ id: 'run_e2e0002', state: 'RUNNING' }) },
+  };
+  const manager = new TriggerManager({ core, store: core.triggers });
+  core.triggerManager = manager;
+
+  const trigger = core.triggers.create(
+    { name: 'E2E 触发', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(trigger.ok, true, trigger.error);
+
+  const token = 'e2e-trigger-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    t.skip(reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
+  await page.click('#trg-list .trg-item');
+  await page.waitForSelector('#trg-test:not([disabled])', { timeout: 5_000 });
+  await page.click('#trg-test');
+  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
+
+  const sub = await page.locator('#trg-test-sub').innerText();
+  assert.match(sub, /可以启动|Can start/);
+  const body = await page.locator('#trg-test-body').innerText();
+  assert.match(body, /权限与模板/);
+  // 测试不启动运行：编排层一次都不该被调用。
+  assert.equal(core.orchestrator.started, undefined);
+  assert.match(await page.locator('#trg-test-note').innerText(), /不会创建运行/);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

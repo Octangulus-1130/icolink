@@ -707,3 +707,70 @@ test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动�
     manager.stop();
   }
 });
+
+/* ── U03 测试触发：只校验、不启动 ─────────────────────── */
+
+test('U03 测试触发：返回检查清单与运行计划，且不创建运行、不记触发', async (t) => {
+  const { triggers, manager, core, workflows, workflowId } = setup(t);
+  const created = triggers.create({ name: '测试用', workflowId, type: 'manual' }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  assert.equal(created.ok, true, created.error);
+
+  const result = await manager.test(created.trigger.id);
+  assert.equal(result.ok, true, JSON.stringify(result.checks));
+  assert.ok(result.plan, '测试要给出运行计划（任务数/执行者/模式）');
+  assert.ok(result.plan.tasks.length >= 1);
+  assert.ok(result.checks.some((item) => item.level === 'ok' && /权限与模板/.test(item.label)));
+  // 不启动：编排层一次都没被调用，触发器也没被记成「跑过」。
+  assert.equal(core.orchestrator.started.length, 0);
+  assert.equal(triggers.get(created.trigger.id).stats.lastRunAt, '');
+});
+
+test('U03 测试触发：模板被删后给出与真实触发一致的原因', async (t) => {
+  const { triggers, manager, workflows, workflowId } = setup(t);
+  const created = triggers.create({ name: '模板没了', workflowId }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  workflows.remove(workflowId);
+  const result = await manager.test(created.trigger.id);
+  assert.equal(result.ok, false);
+  assert.ok(result.checks.some((item) => item.level === 'error' && /模板/.test(item.label)));
+  assert.equal(result.plan, null);
+});
+
+test('U03 测试触发：文件监听路径要落在授权根内，缺失路径明确报错', async (t) => {
+  const { dir, triggers, manager, workflows, workflowId } = setup(t);
+  fs.writeFileSync(path.join(dir, 'watch.txt'), 'x');
+  const okTrigger = triggers.create({
+    name: '盯文件', workflowId, type: 'file', files: { paths: ['watch.txt'], debounceSec: 5 },
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  assert.equal(okTrigger.ok, true, okTrigger.error);
+  const okResult = await manager.test(okTrigger.trigger.id);
+  assert.equal(okResult.ok, true, JSON.stringify(okResult.checks));
+  assert.ok(okResult.checks.some((item) => item.level === 'ok' && /监听路径 watch\.txt/.test(item.label)));
+
+  const badTrigger = triggers.create({
+    name: '盯不存在的', workflowId, type: 'file', files: { paths: ['missing.txt'], debounceSec: 5 },
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  assert.equal(badTrigger.ok, true, badTrigger.error);
+  const badResult = await manager.test(badTrigger.trigger.id);
+  assert.equal(badResult.ok, false);
+  assert.ok(badResult.checks.some((item) => item.level === 'error' && /不存在|不可访问/.test(item.detail)));
+});
+
+test('U03 测试触发：webhook 口令状态与最近事件都要说出来', async (t) => {
+  const { triggers, manager, workflows, workflowId } = setup(t);
+  const secured = triggers.create({
+    name: '有口令', workflowId, type: 'webhook', secret: 's3cret',
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const securedResult = await manager.test(secured.trigger.id);
+  assert.ok(securedResult.checks.some((item) => /webhook 口令/.test(item.label) && item.level === 'ok'));
+  assert.ok(securedResult.checks.some((item) => /最近一次事件/.test(item.label) && /还没有收到/.test(item.detail)));
+
+  const open = triggers.create({
+    name: '没口令', workflowId, type: 'webhook',
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const openResult = await manager.test(open.trigger.id);
+  assert.ok(openResult.checks.some((item) => /webhook 口令/.test(item.label) && item.level === 'warn'));
+});

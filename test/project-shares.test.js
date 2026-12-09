@@ -738,3 +738,48 @@ test('A-409 并发写授权：锁被占用时明确 409，陈旧锁自动清理'
   assert.ok(share.id);
   assert.equal(fs.existsSync(lock), false, '锁用完必须删掉');
 });
+
+/* ── U03 共享预检：创建前先把风险摊开 ─────────────────── */
+
+test('U03 共享预检：返回规范路径与类型，并列出目录里的疑似凭据文件', (t) => {
+  const { shares, aId, bId, alpha } = projectPair(t);
+  fs.writeFileSync(path.join(alpha, 'shared', '.env'), 'TOKEN=1');
+  fs.mkdirSync(path.join(alpha, 'shared', 'keys'));
+  fs.writeFileSync(path.join(alpha, 'shared', 'keys', 'id_rsa'), 'x');
+
+  const preview = shares.preview({
+    fromProjectId: aId, toProjectId: bId, paths: ['shared', 'shared/report.md'],
+  });
+  assert.equal(preview.ok, true);
+  const dir = preview.paths.find((item) => item.type === 'dir');
+  const file = preview.paths.find((item) => item.type === 'file');
+  assert.equal(dir.path, fs.realpathSync.native(path.join(alpha, 'shared')));
+  assert.equal(file.path, fs.realpathSync.native(path.join(alpha, 'shared', 'report.md')));
+
+  const warning = preview.warnings.find((item) => item.path === dir.path);
+  assert.ok(warning, '目录里的 .env / id_rsa 要提示出来');
+  assert.deepEqual(
+    warning.files.sort(),
+    ['.env', path.join('keys', 'id_rsa')].sort(),
+  );
+  assert.equal(warning.truncated, false);
+});
+
+test('U03 共享预检：与创建共用校验，缺失/凭据文件/同项目同样报错', (t) => {
+  const { shares, aId, bId, alpha } = projectPair(t);
+  fs.writeFileSync(path.join(alpha, '.env'), 'TOKEN=1');
+
+  assert.throws(
+    () => shares.preview({ fromProjectId: aId, toProjectId: bId, paths: ['nope.md'] }),
+    (error) => error.code === 'share_path_missing',
+  );
+  assert.throws(
+    () => shares.preview({ fromProjectId: aId, toProjectId: bId, paths: ['.env'] }),
+    (error) => error.code === 'share_sensitive_file',
+    '凭据文件在预检里就该被拒，不能等创建时才报',
+  );
+  assert.throws(
+    () => shares.preview({ fromProjectId: aId, toProjectId: aId, paths: ['shared'] }),
+    (error) => error.code === 'share_same_project',
+  );
+});
