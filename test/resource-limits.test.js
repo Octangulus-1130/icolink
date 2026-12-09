@@ -77,7 +77,8 @@ test('A-407 资源上限：参数构造把三项限制拼成 -p，并原样承�
   });
   assert.ok(built);
   assert.equal(built.command, 'systemd-run');
-  assert.deepEqual(built.args.slice(0, 3), ['--user', '--scope', '--quiet']);
+  // 用 service（--wait --pipe）而不是 scope：cgroup 在 exec 之前就建好。
+  assert.deepEqual(built.args.slice(0, 4), ['--user', '--quiet', '--wait', '--pipe']);
   assert.ok(built.args.includes('MemoryMax=512M'));
   assert.ok(built.args.includes('TasksMax=64'));
   assert.ok(built.args.includes('CPUQuota=150%'));

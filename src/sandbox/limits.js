@@ -78,8 +78,13 @@ export function detectLimitBackend({
 /**
  * 把命令包成受限启动。
  *
- * `--user --scope`：限制的是本次调用，不留下常驻 unit；`--quiet` 去掉 systemd
- * 的噪声输出。`--` 之后原样承接命令，避免参数被 systemd 当成自己的选项。
+ * 用 transient **service**（`--wait --pipe`）而不是 `--scope`：scope 是
+ * 「命令先跑起来、再让 systemd 把它圈进 cgroup」，两者之间有竞态——CI 上真的
+ * 出现过「64 MB 限额下 512 MB 分配照样完成」。service 的 cgroup 在 exec 之前
+ * 就建好，`--pipe` 把 stdio 接回来，`--wait` 等它结束并传递退出码。
+ *
+ * `--quiet` 去掉 systemd 的噪声输出。`--` 之后原样承接命令，避免参数被 systemd
+ * 当成自己的选项。
  *
  * @returns {{command: string, args: string[], backend: string, limits: object} | null}
  */
@@ -101,7 +106,12 @@ export function buildLimitedCommand({
   if (normalized.cpuPercent > 0) props.push('-p', `CPUQuota=${normalized.cpuPercent}%`);
   return {
     command: 'systemd-run',
-    args: [...(scope === 'user' ? ['--user'] : []), '--scope', '--quiet', ...props, '--', command, ...(Array.isArray(args) ? args : [])],
+    args: [
+      ...(scope === 'user' ? ['--user'] : []),
+      '--quiet', '--wait', '--pipe',
+      ...props,
+      '--', command, ...(Array.isArray(args) ? args : []),
+    ],
     backend,
     limits: normalized,
   };
@@ -128,8 +138,8 @@ export async function probeLimitRuntime({
   if (!detection.available) return { ...detection, runtime: false, scope: '' };
 
   const attempts = [
-    { scope: 'user', args: ['--user', '--scope', '--quiet', '-p', 'MemoryMax=64M', '--', 'true'] },
-    { scope: 'system', args: ['--scope', '--quiet', '-p', 'MemoryMax=64M', '--', 'true'] },
+    { scope: 'user', args: ['--user', '--quiet', '--wait', '--pipe', '-p', 'MemoryMax=64M', '--', 'true'] },
+    { scope: 'system', args: ['--quiet', '--wait', '--pipe', '-p', 'MemoryMax=64M', '--', 'true'] },
   ];
   for (const attempt of attempts) {
     try {
