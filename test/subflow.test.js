@@ -60,6 +60,133 @@ function parentTemplate() {
 
 const lookup = (map) => (id) => map[id] || null;
 
+/* ── 文件节点：入口/出口要按可执行任务算 ───────────────── */
+
+/** 子模板：Input → Agent → Output。文件节点只贡献清单，不产生任务。 */
+function fileChildTemplate() {
+  return normalizeTemplate({
+    name: '文件子流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'in', kind: 'input', title: '输入', files: ['data.csv'] },
+        {
+          id: 'work', kind: 'agent', title: '处理', description: '处理数据', dependencies: ['in'],
+        },
+        {
+          id: 'out', kind: 'output', title: '输出', files: ['result.csv'], dependencies: ['work'],
+        },
+      ],
+    },
+  });
+}
+
+function fileParentTemplate({ withUpstream = true } = {}) {
+  return normalizeTemplate({
+    name: '父流程',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        ...(withUpstream
+          ? [{ id: 'a', kind: 'agent', title: '准备', description: '准备', dependencies: [] }]
+          : []),
+        {
+          id: 's',
+          kind: 'subflow',
+          title: '子流程',
+          dependencies: withUpstream ? ['a'] : [],
+          templateId: 'wf_abcdefgh',
+        },
+        { id: 'c', kind: 'agent', title: '收口', description: '收口', dependencies: ['s'] },
+      ],
+    },
+  });
+}
+
+test('子工作流展开：Input → Agent 的入口是 Agent，父级上游接得到', () => {
+  const child = fileChildTemplate();
+  child.id = 'wf_abcdefgh';
+  const rendered = renderTemplate(fileParentTemplate(), {}, { resolve: lookup({ wf_abcdefgh: child }) });
+  assert.equal(rendered.ok, true, rendered.problems?.join('；'));
+  const byId = new Map(rendered.graph.tasks.map((task) => [task.id, task]));
+  // 入口必须是任务：接到文件节点会变成「输入节点有上游」，那是无意义的。
+  assert.deepEqual(byId.get('f1_work').dependencies, ['a']);
+  assert.deepEqual(byId.get('c').dependencies, ['f1_work'], '出口是有产出的任务，不是 Output 节点');
+  // 文件清单仍然要进描述，否则 Agent 不知道读什么、交什么。
+  assert.match(byId.get('f1_work').description, /data\.csv/);
+  assert.match(byId.get('f1_work').description, /result\.csv/);
+});
+
+test('子工作流展开：Agent → Output 的出口是 Agent，下游不会找不到出口', () => {
+  const child = normalizeTemplate({
+    name: '带输出',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'work', kind: 'agent', title: '处理', description: '处理' },
+        {
+          id: 'out', kind: 'output', title: '输出', files: ['result.csv'], dependencies: ['work'],
+        },
+      ],
+    },
+  });
+  child.id = 'wf_abcdefgh';
+  const rendered = renderTemplate(fileParentTemplate({ withUpstream: false }), {}, {
+    resolve: lookup({ wf_abcdefgh: child }),
+  });
+  assert.equal(rendered.ok, true, rendered.problems?.join('；'));
+  const byId = new Map(rendered.graph.tasks.map((task) => [task.id, task]));
+  assert.deepEqual(byId.get('c').dependencies, ['f1_work']);
+  assert.match(byId.get('f1_work').description, /result\.csv/);
+});
+
+test('子工作流展开：多个文件节点接到同一个 Agent，清单合并且入口/出口仍是它', () => {
+  const child = normalizeTemplate({
+    name: '多输入',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'in1', kind: 'input', title: '输入一', files: ['a.csv'] },
+        { id: 'in2', kind: 'input', title: '输入二', files: ['b.csv'] },
+        {
+          id: 'work',
+          kind: 'agent',
+          title: '合并',
+          description: '合并两份输入',
+          dependencies: ['in1', 'in2'],
+        },
+        { id: 'out', kind: 'output', title: '输出', files: ['c.csv'], dependencies: ['work'] },
+      ],
+    },
+  });
+  child.id = 'wf_abcdefgh';
+  const rendered = renderTemplate(fileParentTemplate(), {}, { resolve: lookup({ wf_abcdefgh: child }) });
+  assert.equal(rendered.ok, true, rendered.problems?.join('；'));
+  const work = rendered.graph.tasks.find((task) => task.id === 'f1_work');
+  assert.deepEqual(work.dependencies, ['a'], '父级上游只接一次，不被两个文件节点放大');
+  assert.match(work.description, /a\.csv/);
+  assert.match(work.description, /b\.csv/);
+  assert.match(work.description, /c\.csv/);
+});
+
+test('子工作流展开：只有文件节点、没有任务时明确报错', () => {
+  const child = normalizeTemplate({
+    name: '只有文件',
+    defaults: { harnesses: ['workbuddy'] },
+    graph: {
+      tasks: [
+        { id: 'in', kind: 'input', title: '输入', files: ['a.csv'] },
+        { id: 'out', kind: 'output', title: '输出', files: ['b.csv'], dependencies: ['in'] },
+      ],
+    },
+  });
+  child.id = 'wf_abcdefgh';
+  const rendered = renderTemplate(fileParentTemplate(), {}, { resolve: lookup({ wf_abcdefgh: child }) });
+  assert.equal(rendered.ok, false);
+  assert.equal(rendered.stage, 'expand');
+  assert.match(rendered.problems.join('；'), /没有可执行的任务节点/);
+});
+
 /* ── 展开 ─────────────────────────────────────────────── */
 
 test('子工作流展开：子任务加前缀，父级上下游接到子图入口/出口', () => {

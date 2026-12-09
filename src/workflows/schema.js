@@ -979,22 +979,12 @@ export function expandDesign(nodes, {
       counter += 1;
       prefix = `f${counter}_`;
     } while (childNodes.some((item) => used.has(prefix + item.id)));
-    const entries = childNodes.filter((item) => !(item.dependencies || []).length);
     const parentDeps = [...(node.dependencies || [])];
-    // 父级上游只能接任务：接到文件输入会变成「输入节点有上游」，
-    // 接到条件节点则丢掉了「走哪一侧」的语义。
-    const badEntry = parentDeps.length ? entries.find((item) => item.kind !== 'agent') : null;
-    if (badEntry) {
-      problems.push(
-        `${label} 的上游只能接到子图的任务节点，但子图的入口是「${NODE_KIND_LABEL[badEntry.kind] || badEntry.kind}」`,
-      );
-      stub('入口不是任务');
-      continue;
-    }
+    // 父级上游不能接到文件节点上：那会变成「输入节点有上游」，而 input /
+    // output 本来就不是任务。入口按下面的**可执行任务**算，这条检查自然满足。
 
     const renamed = childNodes.map((item) => {
       const deps = (item.dependencies || []).map((dep) => (childIds.has(dep) ? prefix + dep : dep));
-      if (entries.includes(item) && parentDeps.length) deps.push(...parentDeps);
       return {
         ...item,
         id: prefix + item.id,
@@ -1012,19 +1002,44 @@ export function expandDesign(nodes, {
     });
     for (const item of renamed) used.add(item.id);
 
-    const dependedOn = new Set(renamed.flatMap((item) => item.dependencies || []));
-    const exits = renamed.filter((item) => (
-      !dependedOn.has(item.id) && item.kind !== 'input' && item.kind !== 'output'
-    ));
-    if (!exits.length) {
+    // 入口 / 出口按**可执行任务**算，不按设计节点的拓扑算：
+    // input / output / condition / verify / join 都不产生任务，只是画布上的
+    // 连接件。直接用拓扑会得到两个错误结论：
+    //   Input → Agent：入口是 Input，父级上游「接到了文件节点」而被拒；
+    //   Agent → Output：Agent 被 Output 依赖，出口只剩 Output（又被排除），
+    //   于是「展开后没有可执行的任务节点」。
+    // 编译一次拿到的依赖边就是执行层真正会看到的边，用它算才和运行一致。
+    const compiled = compileWorkflowTasks(renamed);
+    if (!compiled.tasks.length) {
+      problems.push(`${label} 展开后没有可执行的任务节点`);
+      stub('没有可执行任务');
+      continue;
+    }
+    const dependedOn = new Set(compiled.tasks.flatMap((task) => task.dependencies));
+    const entryIds = compiled.tasks
+      .filter((task) => !task.dependencies.length)
+      .map((task) => task.id);
+    const exitIds = compiled.tasks
+      .filter((task) => !dependedOn.has(task.id))
+      .map((task) => task.id);
+    if (!exitIds.length) {
+      // 全是任务却找不到出口，只可能是子图里有环。照实拒绝，别把半张图接上。
       problems.push(`${label} 展开后没有可执行的任务节点`);
       stub('没有可执行任务');
       continue;
     }
 
-    replace.set(node.id, exits.map((item) => item.id));
+    // 父级上游接到入口任务上。入口在编译后一定是 Agent（文件节点不产生边），
+    // 所以「文件输入不能有上游」这条语义不会被破坏。
+    const withParents = parentDeps.length
+      ? renamed.map((item) => (entryIds.includes(item.id)
+        ? { ...item, dependencies: [...new Set([...(item.dependencies || []), ...parentDeps])] }
+        : item))
+      : renamed;
+
+    replace.set(node.id, exitIds);
     aliases.set(node.id, renamed.map((item) => item.id));
-    out.push(...renamed);
+    out.push(...withParents);
   }
 
   // 第二遍：父级原来依赖子节点的，改成依赖子图出口。
