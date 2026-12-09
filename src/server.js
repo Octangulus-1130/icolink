@@ -28,7 +28,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { readAudit } from './audit/query.js';
+import { readAudit, readMcpAudit } from './audit/query.js';
 import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
 import { validateTrigger } from './triggers/schema.js';
@@ -1096,6 +1096,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (pathname === '/api/settings' && method === 'PATCH') {
       const body = await readJsonBody(req);
       const before = core.config.settings.historyRetentionRuns;
+      const beforeAudit = core.config.settings.auditRetentionDays;
+      const beforeFull = core.config.settings.allowFullAccess === true;
       const settings = core.config.updateSettings(body);
       // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
       // 「保存成功，但历史还是 40 条」，下次启动才变。
@@ -1103,8 +1105,28 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (settings.historyRetentionRuns !== before) {
         retention = core.store.setRetention({ maxRuns: settings.historyRetentionRuns });
       }
+      // 审计保留（A-410）同理：改小了要当场删，否则用户以为已经清了。
+      let auditPruned = null;
+      if (settings.auditRetentionDays !== beforeAudit && core.audit) {
+        core.audit.retentionDays = settings.auditRetentionDays;
+        auditPruned = core.audit.prune();
+      }
+      // 权限开关的变更进审计（A-410 第 5 条）。只记「改了什么」，
+      // 不记路径原文——审计文件要能长期保留。
+      if (core.audit && settings.allowFullAccess !== beforeFull) {
+        core.audit.append({
+          type: 'perm',
+          event: 'perm.change',
+          reason: 'allowFullAccess',
+          detail: {
+            before: beforeFull,
+            after: settings.allowFullAccess === true,
+            roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
+          },
+        });
+      }
       // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
-      sendJson(res, 200, { settings, retention });
+      sendJson(res, 200, { settings, retention, audit: auditPruned });
       return;
     }
 
@@ -1511,6 +1533,21 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         limit: url.searchParams.get('limit') || 200,
         cursor: url.searchParams.get('cursor') || '',
       });
+      // MCP 的调用与权限变更在另一份文件里（McpAuditLog），这里按需合并。
+      // 只在明确要求时合并：两条流的时间线交织后，游标分页的语义会变，
+      // 不能让默认查询悄悄换一种排序。
+      if (url.searchParams.get('mcp') === '1') {
+        const mcpFile = core.config?.file
+          ? path.join(path.dirname(core.config.file), 'mcp-audit.json')
+          : '';
+        const extra = readMcpAudit(mcpFile, { limit: 200 }).filter((record) => {
+          const type = url.searchParams.get('type') || '';
+          return !type || record.type === type;
+        });
+        result.records = [...result.records, ...extra]
+          .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+        result.mcp = extra.length;
+      }
       sendJson(res, 200, result);
       return;
     }

@@ -179,3 +179,67 @@ export function summarizeAudit(records) {
   }
   return { total: records.length, byType, byOutcome };
 }
+
+/**
+ * 把 MCP 自己的审计（`mcp-audit.json`）转成统一形状，供查询与导出合并。
+ *
+ * 为什么不把它搬进新的审计流：那份文件是 `McpAuditLog` 的写入目标，
+ * 已有测试与权限命令都依赖它的形状。审计这边只做**读取层合并**，
+ * 两边各自演进，谁都不用改谁。
+ */
+export function readMcpAudit(file, { limit = 500 } = {}) {
+  if (!file || !existsSync(file)) return [];
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    if (out.length >= limit) break;
+    let item = null;
+    try {
+      item = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'call') {
+      out.push({
+        v: 1,
+        at: String(item.at || ''),
+        type: 'tool',
+        event: 'tool.call',
+        actor: { kind: 'mcp', id: String(item.clientId || 'default').slice(0, 40) },
+        scope: {
+          runId: String(item.runId || '').slice(0, 40),
+          projectId: String(item.projectId || '').slice(0, 40),
+        },
+        outcome: item.ok === true ? 'ok' : 'failed',
+        reason: String(item.code || '').slice(0, 160),
+        detail: {
+          tool: String(item.tool || '').slice(0, 40),
+          action: String(item.action || '').slice(0, 12),
+          note: String(item.note || '').slice(0, 160),
+        },
+      });
+    } else if (item.type === 'change') {
+      out.push({
+        v: 1,
+        at: String(item.at || ''),
+        type: 'perm',
+        event: 'perm.change',
+        actor: { kind: 'mcp', id: String(item.clientId || item.actor || '').slice(0, 40) },
+        reason: String(item.change || '').slice(0, 160),
+        detail: {
+          change: String(item.change || '').slice(0, 20),
+          clientId: String(item.clientId || '').slice(0, 40),
+          by: String(item.actor || '').slice(0, 20),
+        },
+      });
+    }
+  }
+  return out;
+}
