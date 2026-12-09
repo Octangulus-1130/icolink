@@ -199,6 +199,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     guides: null,
     // 小地图的当前映射：点击时把屏幕坐标换回世界坐标。
     minimap: null,
+    // 多选（U04）：Shift 点选；selectedId 仍是主选，属性面板只显示它。
+    multi: new Set(),
   };
 
   const nodeById = (id) => state.nodes.find((node) => node.id === id) || null;
@@ -223,6 +225,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const data = JSON.parse(raw);
     state.nodes = Array.isArray(data.nodes) ? data.nodes : [];
     state.selectedId = typeof data.selectedId === 'string' ? data.selectedId : '';
+    state.multi = new Set(state.selectedId ? [state.selectedId] : []);
     state.selectedEdge = null;
     state.connecting = null;
     state.keyboardConnect = null;
@@ -571,12 +574,12 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
    * 拖动落点（U04）：先贴 20px 网格，再与其它节点的左/中/右、上/中/下
    * 在 6px 内对齐。返回吸附后的位置与需要画出来的辅助线（世界坐标）。
    */
-  function snapNode(node, position, el) {
+  function snapNode(node, position, el, exclude = null) {
     let x = Math.round(position.x / GRID) * GRID;
     let y = Math.round(position.y / GRID) * GRID;
     const height = el?.offsetHeight || 64;
     const others = state.nodes
-      .filter((item) => item.id !== node.id && item.position)
+      .filter((item) => item.id !== node.id && item.position && !(exclude && exclude.has(item.id)))
       .map((item) => {
         const otherEl = dom.nodes.querySelector(`[data-id="${item.id}"]`);
         return {
@@ -673,6 +676,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   function renderNodes() {
     dom.nodes.replaceChildren();
+    // 多选集合只保留还存在的节点；主选换了（方向键、搜索、撤销）时收起多选。
+    if (state.multi.size && !state.multi.has(state.selectedId)) {
+      state.multi = new Set(state.selectedId ? [state.selectedId] : []);
+    }
+    state.multi = new Set([...state.multi].filter((id) => nodeById(id)));
     for (const node of state.nodes) {
       const el = h('div', `wf-node kind-${node.kind}`);
       el.dataset.id = node.id;
@@ -682,6 +690,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       el.setAttribute('aria-label', `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}`);
       el.addEventListener('keydown', (event) => onNodeKeydown(event, node));
       if (node.id === state.selectedId) el.classList.add('is-selected');
+      else if (state.multi.has(node.id)) el.classList.add('is-multi');
       applyStatusClass(el, node);
       const pos = node.position || { x: 40, y: 40 };
       el.style.left = `${pos.x}px`;
@@ -709,8 +718,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       }
       if (node.kind === 'subflow') {
         const template = (state.templates || []).find((item) => item.id === node.templateId);
+        const count = Number(template?.tasks);
         meta.append(h('span', 'wf-node-tpl', template
-          ? `${template.name} · v${template.version}`
+          ? `${template.name} · v${template.version}${Number.isFinite(count) ? ` · ${t('{n} 个节点', { n: count })}` : ''}`
           : t('未选择模板')));
       }
       if ((node.dependencies || []).length) {
@@ -754,7 +764,17 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     el.addEventListener('click', (event) => {
       if (event.target.closest('.wf-port')) return;
       state.selectedEdge = null;
-      state.selectedId = node.id;
+      if (event.shiftKey) {
+        // Shift 点选：切换这一项；主选跟着点到的那一项走。
+        const next = new Set(state.multi);
+        if (next.has(node.id)) next.delete(node.id);
+        else next.add(node.id);
+        state.multi = next;
+        state.selectedId = next.has(node.id) ? node.id : ([...next][0] || '');
+      } else {
+        state.multi = new Set([node.id]);
+        state.selectedId = node.id;
+      }
       render();
     });
 
@@ -764,6 +784,15 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       event.preventDefault();
       const start = { x: event.clientX, y: event.clientY };
       const origin = { ...(node.position || { x: 40, y: 40 }) };
+      // 多选组拖动（U04）：按下的节点在多选里就整组一起动，保持相对位置。
+      const groupIds = state.multi.has(node.id) && state.multi.size > 1
+        ? [...state.multi]
+        : [node.id];
+      const groupOrigins = new Map(groupIds.map((id) => {
+        const item = nodeById(id);
+        return [id, { ...(item?.position || { x: 40, y: 40 }) }];
+      }));
+      const groupSet = new Set(groupIds);
       let moved = false;
       state.dragging = true;
       el.classList.add('is-dragging');
@@ -778,10 +807,21 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           drawEdges();
         }
       };
-      const place = (position) => {
-        node.position = position;
-        el.style.left = `${position.x}px`;
-        el.style.top = `${position.y}px`;
+      const placeGroup = (primaryPosition) => {
+        const delta = {
+          x: primaryPosition.x - origin.x,
+          y: primaryPosition.y - origin.y,
+        };
+        for (const [id, startPosition] of groupOrigins) {
+          const item = nodeById(id);
+          if (!item) continue;
+          item.position = { x: startPosition.x + delta.x, y: startPosition.y + delta.y };
+          const nodeEl = dom.nodes.querySelector(`[data-id="${id}"]`);
+          if (nodeEl) {
+            nodeEl.style.left = `${item.position.x}px`;
+            nodeEl.style.top = `${item.position.y}px`;
+          }
+        }
         drawEdges();
       };
       // pointerup 只是结束方式之一：系统手势打断（pointercancel）、元素在
@@ -797,9 +837,10 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
           if (!moved) pushHistory();
           moved = true;
-          const snapped = snapNode(node, { x: origin.x + dx, y: origin.y + dy }, el);
+          // 吸附只对主选节点算；组内其它节点跟随同样的位移，不各自贴边。
+          const snapped = snapNode(node, { x: origin.x + dx, y: origin.y + dy }, el, groupSet);
           state.guides = snapped.guides;
-          place(snapped.position);
+          placeGroup(snapped.position);
         },
         onEnd: () => {
           cleanup();
@@ -807,7 +848,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         },
         onCancel: () => {
           cleanup();
-          place(origin);
+          placeGroup(origin);
         },
       });
     });
@@ -1112,6 +1153,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   function renderNodePanel(node) {
     dom.inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
     const section = (title) => dom.inspector.append(h('h4', 'wf-section', t(title)));
+    if (state.multi.size > 1) {
+      dom.inspector.append(h('p', 'wf-hint', t('已选 {n} 个节点；拖动任一选中节点会一起移动，Delete 会一起删除。', { n: state.multi.size })));
+    }
     dom.inspector.append(field(t('标题'), textInput(node.title, (value) => updateNode({ title: value }))));
 
     if (node.kind === 'agent') {
@@ -1301,6 +1345,34 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     });
     actions.append(remove);
     dom.inspector.append(actions);
+    groupInspectorSections();
+  }
+
+  /**
+   * 把分段标题变成可折叠的 <details>（U04）：从标题开始，到下一个标题或
+   * 底部动作区为止，都收进同一个折叠块。动作按钮留在外面，收起时也能删除。
+   */
+  function groupInspectorSections() {
+    const headings = [...dom.inspector.children].filter((el) => el.classList?.contains('wf-section'));
+    for (const heading of headings) {
+      if (!heading.isConnected) continue;
+      const details = document.createElement('details');
+      details.className = 'wf-inspector-section';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.className = 'wf-section';
+      summary.textContent = heading.textContent;
+      heading.replaceWith(details);
+      details.append(summary);
+      let sibling = details.nextSibling;
+      while (sibling) {
+        if (sibling.nodeType === 1
+          && (sibling.classList?.contains('wf-section') || sibling.classList?.contains('wf-actions'))) break;
+        const next = sibling.nextSibling;
+        details.append(sibling);
+        sibling = next;
+      }
+    }
   }
 
   function renderTemplatePanel() {
@@ -1329,6 +1401,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const defaults = state.current.defaults || (state.current.defaults = {});
     const section = h('div', 'wf-section');
     section.append(h('h3', '', t('执行默认值')));
+    // 有任务图的模板启动时固定按图执行：这条限制写在设置里，别让用户以为
+    // 改了默认模式就能生效。
+    section.append(h('p', 'wf-hint', t('这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。')));
 
     const harnessBox = h('div');
     const orderedHarnesses = [...state.harnesses]
@@ -2008,7 +2083,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           state.selectedEdge = null;
           render();
           const node = nodeById(item.nodeId);
-          if (node) centerNode(node);
+          if (node) {
+            centerNode(node);
+            // 点错误直接进属性面板：定位到节点后再多一步点击没有意义。
+            focusInspector();
+          }
         });
         line.append(button);
       } else {
@@ -2141,6 +2220,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         if (!moved) {
           state.selectedId = '';
           state.selectedEdge = null;
+          state.multi = new Set();
           render();
         }
       },
@@ -2173,6 +2253,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       state.keyboardConnect = null;
       state.selectedId = '';
       state.selectedEdge = null;
+      state.multi = new Set();
       render();
       return;
     }
@@ -2187,14 +2268,21 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       return;
     }
     if (event.key !== 'Delete' && event.key !== 'Backspace') return;
-    if (state.selectedId) {
+    const targets = state.multi.size > 1
+      ? [...state.multi]
+      : (state.selectedId ? [state.selectedId] : []);
+    if (targets.length) {
       event.preventDefault();
-      const node = nodeById(state.selectedId);
-      if (!node) return;
-      if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+      const question = targets.length > 1
+        ? t('删除选中的 {n} 个节点？与它们相连的线也会一起删除。', { n: targets.length })
+        : t('删除节点「{name}」？与它相连的线也会一起删除。', {
+          name: nodeById(targets[0])?.title || targets[0],
+        });
+      if (!window.confirm(question)) return;
       pushHistory();
-      state.nodes = removeNodes(state.nodes, [node.id]);
+      state.nodes = removeNodes(state.nodes, targets);
       state.selectedId = '';
+      state.multi = new Set();
       state.dirty = true;
       render();
     } else if (state.selectedEdge) {

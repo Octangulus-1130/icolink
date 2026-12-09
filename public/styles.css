@@ -2910,6 +2910,8 @@ body[data-view="triggers"] .toolbar { display: none; }
 .wf-search-count { color: var(--content-3); font-size: 11px; min-width: 56px; }
 .wf-node.is-search-hit { outline: 2px solid var(--accent, #3b82f6); outline-offset: 2px; }
 .wf-node.is-search-dim { opacity: 0.4; }
+/* 多选（U04）：主选实线，多选里的其它节点虚线，拖动时整组一起动。 */
+.wf-node.is-multi { outline: 2px dashed var(--accent, #3b82f6); outline-offset: 2px; }
 /* 汇合策略 / 子工作流引用：信息在节点上，不必点开属性面板才知道。 */
 .wf-node .wf-node-join { color: var(--content-1, var(--content-2)); }
 .wf-node .wf-node-tpl { color: var(--content-3); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2923,6 +2925,20 @@ body[data-view="triggers"] .toolbar { display: none; }
   letter-spacing: 0.04em;
   color: var(--content-3);
 }
+/* 分组可折叠：summary 复用 .wf-section 的观感，只补可点击与指示三角。 */
+.wf-inspector details.wf-inspector-section { margin: 0; }
+.wf-inspector details.wf-inspector-section > summary.wf-section {
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+.wf-inspector details.wf-inspector-section > summary.wf-section::-webkit-details-marker { display: none; }
+.wf-inspector details.wf-inspector-section > summary.wf-section::before {
+  content: '▸';
+  margin-right: 6px;
+  font-size: 10px;
+}
+.wf-inspector details.wf-inspector-section[open] > summary.wf-section::before { content: '▾'; }
 
 /* 小地图、对齐辅助线与网格吸附（U04）。 */
 .wf-minimap {
