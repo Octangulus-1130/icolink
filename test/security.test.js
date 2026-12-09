@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { assertCwd, authorizeCwd, isInsideRoot } from '../src/security.js';
+import { assertCwd, authorizeCwd, isInsideRoot, isTooBroadRoot } from '../src/security.js';
 
 function tempDir() {
   // 先过一道 native realpath：`security.js` 判权时用的就是 `realpathSync.native`。
@@ -81,4 +81,15 @@ test('isInsideRoot 不把「同前缀的兄弟目录」算进来', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('isTooBroadRoot：icolink 自己的数据目录不能当工作区（里面有密钥与会话）', () => {
+  // 默认数据目录是 ~/.icolink；用它和它下面的目录做根都要被拦。
+  const home = process.env.USERPROFILE || process.env.HOME || '';
+  if (!home) return;
+  const dataDir = path.join(home, '.icolink');
+  assert.equal(isTooBroadRoot(dataDir), true);
+  assert.equal(isTooBroadRoot(path.join(dataDir, 'audit')), true);
+  // 旁边的普通目录不受影响（用 home 下不存在的路径：字面判定即可）。
+  assert.equal(isTooBroadRoot(path.join(home, 'icolink-project-not-exist')), false);
 });

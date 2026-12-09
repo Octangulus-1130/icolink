@@ -109,6 +109,10 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
                   .join(','),
               }
               : {}),
+            // 依赖关系同样只落计数（id 在 run.dependsOn 里，审计不复制）。
+            ...(Array.isArray(run.dependsOn) && run.dependsOn.length
+              ? { dependsOnCount: run.dependsOn.length }
+              : {}),
           },
         });
         return;

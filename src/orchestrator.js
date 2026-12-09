@@ -2329,7 +2329,19 @@ export class Orchestrator {
       // 放在**紧挨 spawn 之前**：排队/等槽位可能几分钟，在函数开头复核
       // 挡不住这段窗口。复核与 bwrap 挂载之间仍有毫秒级窗口（Node 没有
       // openat），但攻击者必须恰好卡在那个瞬间。
-      this.#verifyCrossProject(runId);
+      try {
+        this.#verifyCrossProject(runId);
+      } catch (error) {
+        // 这一步已经建出来并标成 RUNNING：复核失败时先把它收掉，
+        // 否则失败运行里会留下一条永远「运行中」的 step。
+        this.store.updateStep(runId, step.id, {
+          state: STATES.FAILED,
+          reason: error?.code || 'cross_project_changed',
+          error: error?.message || '跨项目共享路径已失效',
+          endedAt: nowIso(),
+        });
+        throw error;
+      }
       const result = await this.execute({
         harness: subject,
         prompt: fullPrompt,
@@ -2680,10 +2692,11 @@ export class Orchestrator {
       if (run.state === STATES.RETRYING) {
         this.store.updateRun(runId, { state: STATES.RUNNING, reason: 'synthesis_started' });
       }
+      // 汇总也是一次真实 spawn：共享路径同样要在挂载前复核。放在标 RUNNING
+      // 之前——复核失败时不该留下一条「运行中」的汇总记录。
+      this.#verifyCrossProject(runId);
       this.store.updateSynthesis(runId, { state: STATES.RUNNING, startedAt: nowIso() });
       this.board?.markStatus(runId, synthesis.id, 'running');
-      // 汇总也是一次真实 spawn：共享路径同样要在挂载前复核。
-      this.#verifyCrossProject(runId);
       const result = await this.execute({
         harness: this.#effectiveHarness(author, run),
         prompt: synthPrompt(task, usable, { sources, materials: this.store.get(runId)?.materials || [] })

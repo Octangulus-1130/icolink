@@ -2,6 +2,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 
+import { HOME_DATA_DIR } from './util.js';
+
 export class HttpError extends Error {
   constructor(status, message, code = 'bad_request') {
     super(message);
@@ -101,6 +103,16 @@ export function isTooBroadRoot(value) {
   // home 本身，以及 home 的任何祖先（`C:\Users`、`C:\`）都算过宽：
   // 允许祖先目录等于顺带允许了 home。
   if (isInsideRoot(candidate, home)) return true;
+
+  // icolink 自己的数据目录（config.json / sessions / audit）不能当工作区：
+  // 里面有模型密钥与会话记录，一旦成为工作区，共享授权和材料都能把它读走。
+  let dataDir = HOME_DATA_DIR;
+  try {
+    dataDir = realpathSync.native(HOME_DATA_DIR);
+  } catch {
+    /* 还没建出来：按字面判断 */
+  }
+  if (isInsideRoot(normalize(dataDir), candidate)) return true;
 
   for (const dir of SYSTEM_DIRS) {
     let realDir;

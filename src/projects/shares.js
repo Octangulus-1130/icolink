@@ -15,7 +15,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, realpathSync, renameSync, statSync } from 'node:fs';
+import {
+  closeSync, existsSync, openSync, realpathSync, renameSync, statSync, unlinkSync,
+} from 'node:fs';
 import path from 'node:path';
 
 import { HttpError, SENSITIVE_FILE_RE, isInsideRoot } from '../security.js';
@@ -162,6 +164,45 @@ export class ProjectShareStore {
     this.#stamp = this.#fileStamp();
   }
 
+  /**
+   * 把「读盘 → 改内存 → 写盘」包成一次临界区。
+   *
+   * 两个进程同时建/撤授权时，只靠 mtime 重读仍有一个窗口：都读完、各自写，
+   * 后写的会把前一个的改动整份盖掉。这里用 O_EXCL 锁文件把窗口关掉；锁的
+   * 持有时间只有一次同步写盘，拿不到就明确 409 让调用方重试，不排队。
+   * 崩溃留下的锁超过 5 秒按陈旧处理。
+   */
+  #withFileLock(action) {
+    const lock = `${this.#file}.lock`;
+    let fd = null;
+    const openLock = () => {
+      try {
+        fd = openSync(lock, 'wx', 0o600);
+        return true;
+      } catch (error) {
+        if (error?.code === 'EEXIST') return false;
+        throw new HttpError(500, `无法锁定共享授权文件：${error?.message || error}`, 'share_lock_failed');
+      }
+    };
+    if (!openLock()) {
+      // 陈旧锁：崩溃进程不会自己释放。超过 5 秒按残留处理，重试一次。
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 5000) unlinkSync(lock);
+      } catch {
+        /* 被别人清掉或不可读：下面再试一次 */
+      }
+      if (!openLock()) {
+        throw new HttpError(409, '另一个进程正在修改共享授权，请稍后重试', 'share_busy');
+      }
+    }
+    try {
+      return action();
+    } finally {
+      try { closeSync(fd); } catch { /* 已关闭 */ }
+      try { unlinkSync(lock); } catch { /* 已被清理 */ }
+    }
+  }
+
   list({ fromProjectId = '', toProjectId = '' } = {}) {
     this.#ensure();
     return [...this.#items.values()]
@@ -216,7 +257,11 @@ export class ProjectShareStore {
   }
 
   /** 建一条显式授权。只有「源项目 → 目标项目」+ 一组只读路径。 */
-  create(raw, { now = () => new Date() } = {}) {
+  create(raw, options = {}) {
+    return this.#withFileLock(() => this.#createUnlocked(raw, options));
+  }
+
+  #createUnlocked(raw, { now = () => new Date() } = {}) {
     this.#ensure();
     const payload = raw && typeof raw === 'object' ? raw : {};
     const fromProjectId = text(payload.fromProjectId, 40);
@@ -257,6 +302,24 @@ export class ProjectShareStore {
         400,
         '不能直接共享凭据文件（.env、私钥、证书等）；要共享请改为共享它所在的项目目录',
         'share_sensitive_file',
+      );
+    }
+    // 硬链接没有「路径」可校验：项目里一个指向 ~/.ssh/id_rsa 的硬链接，
+    // realpath 仍是项目内的普通文件，读到的却是区外 inode。文件级共享
+    // 直接拒绝 nlink>1；目录共享不逐层扫描（见 README 边界）。
+    const hardlinked = resolved.find((file) => {
+      try {
+        const info = statSync(file);
+        return info.isFile() && Number(info.nlink) > 1;
+      } catch {
+        return false;
+      }
+    });
+    if (hardlinked) {
+      throw new HttpError(
+        400,
+        '不能共享硬链接文件（同一份数据有多个路径，无法确认它属于本项目）',
+        'share_hardlink',
       );
     }
     // 共享路径不能是**目标项目工作区的祖先**：目标要能写自己的 cwd，
@@ -312,6 +375,10 @@ export class ProjectShareStore {
    * 取消正在使用它的运行——这里不依赖 orchestrator，保持存储层无副作用。
    */
   revoke(shareId) {
+    return this.#withFileLock(() => this.#revokeUnlocked(shareId));
+  }
+
+  #revokeUnlocked(shareId) {
     this.#ensure();
     const share = this.get(shareId);
     if (!share) return { ok: false, revoked: false, reason: '找不到这个共享授权' };

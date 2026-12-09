@@ -259,6 +259,9 @@ test('审计：跨项目共享写入 run.created，数组必须转成字符串�
     mode: 'broadcast',
     cwd: dir,
     harnessIds: ['claude'],
+    dependsOn: [
+      { runId: 'run_dep1234', projectId: 'prj_aaaa1111', stateAtStart: 'RUNNING' },
+    ],
     crossProject: [
       {
         shareId: 'shr_aaaaaaaa', fromProjectId: 'prj_aaaa1111', toProjectId: 'prj_bbbb2222',
@@ -275,6 +278,7 @@ test('审计：跨项目共享写入 run.created，数组必须转成字符串�
   // detail 只收标量：数组会被 sanitizeDetail 整条丢弃，所以这里必须是字符串。
   assert.equal(typeof created.detail.crossProjectFrom, 'string');
   assert.equal(created.detail.crossProjectFrom, 'prj_aaaa1111,prj_cccc3333');
+  assert.equal(created.detail.dependsOnCount, 1, '依赖关系也要能在审计里看到');
   assert.equal(JSON.stringify(created).includes('/data/a.md'), false, '审计里不该出现共享路径');
 
   // 对外出口也要能看到数据流向：publicRun 是唯一的投影层。

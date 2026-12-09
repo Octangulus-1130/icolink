@@ -703,3 +703,38 @@ test('A-409 凭据文件不能直接共享（目录共享仍然允许，文档�
   const whole = shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['.'] });
   assert.ok(whole.id);
 });
+
+test('A-409 硬链接不能绕过路径校验：同一份数据有多个路径，无法确认归属', (t) => {
+  const {
+    shares, aId, bId, alpha, beta,
+  } = projectPair(t);
+  const link = path.join(alpha, 'linked.txt');
+  try {
+    fs.linkSync(path.join(beta, 'work.txt'), link);
+  } catch {
+    t.skip('当前文件系统不支持硬链接');
+    return;
+  }
+  assert.throws(
+    () => shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['linked.txt'] }),
+    (error) => error.status === 400 && error.code === 'share_hardlink',
+  );
+});
+
+test('A-409 并发写授权：锁被占用时明确 409，陈旧锁自动清理', (t) => {
+  const {
+    shares, aId, bId, base,
+  } = projectPair(t);
+  const lock = path.join(base, 'shares.json.lock');
+  fs.writeFileSync(lock, 'held');
+  assert.throws(
+    () => shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['shared/report.md'] }),
+    (error) => error.status === 409 && error.code === 'share_busy',
+  );
+  // 崩溃进程留下的锁：超过 5 秒按残留清掉，下一次操作正常。
+  const old = new Date(Date.now() - 10_000);
+  fs.utimesSync(lock, old, old);
+  const share = shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['shared/report.md'] });
+  assert.ok(share.id);
+  assert.equal(fs.existsSync(lock), false, '锁用完必须删掉');
+});

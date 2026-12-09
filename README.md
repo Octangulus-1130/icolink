@@ -694,8 +694,9 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
   写权限或 Harness 凭据；`run.crossProject` 记录授权编号、来源项目、路径与指纹。
   每次 step 真正 spawn 前会复核路径的 realpath 与 dev/ino：解析之后被换成链接
   或另一份数据，运行会失败关闭，而不是把新目标挂进沙箱。
-- 直接共享**凭据文件**（`.env`、`id_rsa`、`*.pem` 等）会被拒绝；共享目录
-  不逐层扫描——目录里的 `.env` 仍会被读走，这一点由用户自己判断。
+- 直接共享**凭据文件**（`.env`、`id_rsa`、`*.pem` 等）会被拒绝；**硬链接**
+  文件也会被拒绝（同一份数据有多个路径，realpath 证明不了归属）。共享**目录**
+  不逐层扫描——目录里的 `.env` 与硬链接仍会被读走，这一点由用户自己判断。
 - 提示词里会出现「跨项目共享材料（只读）」一节，明确写着不要修改、不要顺着
   路径访问别处。
 
@@ -1111,6 +1112,10 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 
 ## 已知限制
 
+- **Windows 的大小写敏感卷**：路径比较在 Windows 上一律忽略大小写（`normalize`
+  统一转小写），而 NTFS 可以按目录开启区分大小写。在这种目录上，
+  `C://Work//a` 与 `C://Work//A` 会被当成同一个根——工作区白名单可能比实际更宽。
+  这是平台默许的行为，没有为少数配置引入卷能力探测。
 - **sandbox-exec 只限写不限读**：macOS 的 SBPL profile 是 `allow default` 加
   `deny file-write*`，读没有白名单——`run.sandbox.readScope` 会写
   `unrestricted`，别把它当成「读隔离」。
