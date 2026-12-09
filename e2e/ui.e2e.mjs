@@ -157,6 +157,11 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(await page.locator('.wf-node.kind-join').innerText(), /任一成功/);
   assert.match(await page.locator('.wf-node.kind-subflow').innerText(), /子流程：取数/);
 
+  // 小地图（U04）：节点矩形 + 视口矩形；点一下会平移画布。
+  await page.waitForSelector('#wf-minimap:not([hidden])');
+  assert.equal(await page.locator('#wf-minimap .mm-node').count(), 6);
+  assert.equal(await page.locator('#wf-minimap .mm-view').count(), 1);
+
   // 节点搜索（U04）：命中高亮 + 计数；清空后恢复。
   await page.fill('#wf-search', '方案 A');
   await page.waitForFunction(() => document.querySelectorAll('.wf-node.is-search-hit').length === 1);
@@ -202,6 +207,13 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   });
   assert.deepEqual({ left: afterDrag.left, top: afterDrag.top }, beforeDrag, '取消拖动要回到原位');
   assert.equal(afterDrag.dragging, false, '拖动状态必须复位');
+
+  // 小地图点击定位：世界层的 transform 会变。
+  const beforePan = await page.evaluate(() => document.getElementById('wf-world').style.transform);
+  const mapBox = await page.locator('#wf-minimap').boundingBox();
+  await page.mouse.click(mapBox.x + 6, mapBox.y + 6);
+  const afterPan = await page.evaluate(() => document.getElementById('wf-world').style.transform);
+  assert.notEqual(afterPan, beforePan, '点小地图应当平移画布');
 
   // 预演：必须与服务端执行计划一致——汇合策略、子工作流展开后的任务都在里面。
   await page.click('#wf-preview');

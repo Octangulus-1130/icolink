@@ -2922,6 +2922,33 @@ body[data-view="triggers"] .toolbar { display: none; }
   color: var(--content-3);
 }
 
+/* 小地图、对齐辅助线与网格吸附（U04）。 */
+.wf-minimap {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  width: 160px;
+  height: 110px;
+  border: 1px solid var(--line-1);
+  border-radius: 10px;
+  background: var(--surface-2, var(--sunken));
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+  overflow: hidden;
+  cursor: crosshair;
+  z-index: 3;
+  transition-property: opacity;
+  transition-duration: 120ms;
+  transition-timing-function: ease-out;
+}
+.wf-minimap[hidden] { display: none; }
+.wf-minimap svg { display: block; width: 100%; height: 100%; }
+.wf-minimap .mm-node { fill: var(--content-3); opacity: 0.55; }
+.wf-minimap .mm-node.is-selected { fill: var(--accent, #3b82f6); opacity: 0.9; }
+.wf-minimap .mm-view { fill: none; stroke: var(--accent, #3b82f6); stroke-width: 1.5; }
+@media (max-width: 900px) { .wf-minimap { display: none; } }
+.wf-guide { stroke: var(--accent, #3b82f6); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.75; }
+.wf-zoom, .wf-search-count { font-variant-numeric: tabular-nums; }
+
 /* 材料图片预览（C03-3）：按原始字节显示，不经过 OCR 文本。 */
 .material-image {
   max-width: 100%;

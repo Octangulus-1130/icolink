@@ -1179,6 +1179,7 @@ const EN = {
   '未选择模板': 'No template selected',
   '重试与复核': 'Retry & review',
   '输入与产物': 'Inputs & artifacts',
+  '小地图：点击定位': 'Minimap: click to jump',
   '所有上游都完成后才开始下游': 'Downstream starts after every upstream finishes',
   '任意一条上游成功就开始下游，其余不等': 'Downstream starts on the first success; the rest are not awaited',
   '成功数量达到设定值就开始下游': 'Downstream starts once the configured number succeed',

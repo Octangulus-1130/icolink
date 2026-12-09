@@ -12,6 +12,8 @@ import { joinView, planView } from './workflow-preview.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const NODE_W = 190;
+// 网格吸附（U04）：与画布背景的 20px 点阵对齐，拖完不会停在半格上。
+const GRID = 20;
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.6;
 const WORKFLOW_KEY = 'icolink.workflow';
@@ -140,6 +142,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     world: document.getElementById('wf-world'),
     edges: document.getElementById('wf-edges'),
     nodes: document.getElementById('wf-nodes'),
+    minimap: document.getElementById('wf-minimap'),
+    minimapSvg: document.getElementById('wf-minimap-svg'),
     search: document.getElementById('wf-search'),
     searchCount: document.getElementById('wf-search-count'),
     problems: document.getElementById('wf-problems'),
@@ -191,6 +195,10 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     history: [],
     future: [],
     dragging: false,
+    // 拖动时的对齐辅助线（U04）：{ x, y } 是世界坐标里的线位置。
+    guides: null,
+    // 小地图的当前映射：点击时把屏幕坐标换回世界坐标。
+    minimap: null,
   };
 
   const nodeById = (id) => state.nodes.find((node) => node.id === id) || null;
@@ -559,6 +567,110 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     applyTransform();
   }
 
+  /**
+   * 拖动落点（U04）：先贴 20px 网格，再与其它节点的左/中/右、上/中/下
+   * 在 6px 内对齐。返回吸附后的位置与需要画出来的辅助线（世界坐标）。
+   */
+  function snapNode(node, position, el) {
+    let x = Math.round(position.x / GRID) * GRID;
+    let y = Math.round(position.y / GRID) * GRID;
+    const height = el?.offsetHeight || 64;
+    const others = state.nodes
+      .filter((item) => item.id !== node.id && item.position)
+      .map((item) => {
+        const otherEl = dom.nodes.querySelector(`[data-id="${item.id}"]`);
+        return {
+          x: item.position.x,
+          y: item.position.y,
+          width: NODE_W,
+          height: otherEl?.offsetHeight || 64,
+        };
+      });
+    const threshold = 6;
+    const guides = { x: null, y: null };
+    const axes = [
+      { values: [x, x + NODE_W / 2, x + NODE_W], targets: (box) => [box.x, box.x + box.width / 2, box.x + box.width] },
+      { values: [y, y + height / 2, y + height], targets: (box) => [box.y, box.y + box.height / 2, box.y + box.height] },
+    ];
+    const best = [null, null];
+    for (const box of others) {
+      for (let axis = 0; axis < 2; axis += 1) {
+        for (const value of axes[axis].values) {
+          for (const target of axes[axis].targets(box)) {
+            const delta = target - value;
+            if (Math.abs(delta) > threshold) continue;
+            if (!best[axis] || Math.abs(delta) < Math.abs(best[axis].delta)) {
+              best[axis] = { delta, target };
+            }
+          }
+        }
+      }
+    }
+    if (best[0]) {
+      x += best[0].delta;
+      guides.x = best[0].target;
+    }
+    if (best[1]) {
+      y += best[1].delta;
+      guides.y = best[1].target;
+    }
+    return { position: { x: Math.round(x), y: Math.round(y) }, guides };
+  }
+
+  /**
+   * 小地图（U04）：节点矩形 + 当前视口，点击/拖到某处就把画布移过去。
+   * 它是纯辅助视图（aria-hidden），键盘与读屏仍以画布节点为准。
+   */
+  function renderMinimap() {
+    if (!dom.minimap || !dom.minimapSvg) return;
+    const nodes = state.nodes.filter((node) => node.position);
+    dom.minimap.hidden = !nodes.length;
+    if (!nodes.length) {
+      dom.minimapSvg.replaceChildren();
+      state.minimap = null;
+      return;
+    }
+    const rect = dom.canvas.getBoundingClientRect();
+    const view = {
+      x: -state.pan.x / state.zoom,
+      y: -state.pan.y / state.zoom,
+      width: Math.max(200, rect.width / state.zoom),
+      height: Math.max(120, rect.height / state.zoom),
+    };
+    const minX = Math.min(view.x, ...nodes.map((node) => node.position.x)) - 30;
+    const minY = Math.min(view.y, ...nodes.map((node) => node.position.y)) - 30;
+    const maxX = Math.max(view.x + view.width, ...nodes.map((node) => node.position.x + NODE_W)) + 30;
+    const maxY = Math.max(view.y + view.height, ...nodes.map((node) => node.position.y + 90)) + 30;
+    const width = Math.max(1, maxX - minX);
+    const height = Math.max(1, maxY - minY);
+    const scale = Math.min(160 / width, 110 / height);
+    const ox = (160 - width * scale) / 2;
+    const oy = (110 - height * scale) / 2;
+    const tx = (value) => ox + (value - minX) * scale;
+    const ty = (value) => oy + (value - minY) * scale;
+    const frag = document.createDocumentFragment();
+    for (const node of nodes) {
+      frag.append(svgEl('rect', {
+        x: tx(node.position.x),
+        y: ty(node.position.y),
+        width: Math.max(3, NODE_W * scale),
+        height: Math.max(3, 46 * scale),
+        rx: 2,
+        class: node.id === state.selectedId ? 'mm-node is-selected' : 'mm-node',
+      }));
+    }
+    frag.append(svgEl('rect', {
+      x: tx(view.x),
+      y: ty(view.y),
+      width: Math.max(4, view.width * scale),
+      height: Math.max(4, view.height * scale),
+      rx: 2,
+      class: 'mm-view',
+    }));
+    dom.minimapSvg.replaceChildren(frag);
+    state.minimap = { minX, minY, scale, ox, oy };
+  }
+
   function renderNodes() {
     dom.nodes.replaceChildren();
     for (const node of state.nodes) {
@@ -635,6 +747,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
     // 重绘会重建节点元素：搜索高亮要按当前关键词重新贴回去。
     searchNodes(dom.search?.value || '');
+    renderMinimap();
   }
 
   function bindNode(el, node) {
@@ -659,6 +772,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         state.dragging = false;
         el.classList.remove('is-dragging');
         el.style.zIndex = '';
+        // 辅助线只在拖动过程中有意义：结束/取消时一并擦掉并重画。
+        if (state.guides) {
+          state.guides = null;
+          drawEdges();
+        }
       };
       const place = (position) => {
         node.position = position;
@@ -679,7 +797,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           if (!moved && Math.abs(dx) + Math.abs(dy) < 3) return;
           if (!moved) pushHistory();
           moved = true;
-          place({ x: Math.round(origin.x + dx), y: Math.round(origin.y + dy) });
+          const snapped = snapNode(node, { x: origin.x + dx, y: origin.y + dy }, el);
+          state.guides = snapped.guides;
+          place(snapped.position);
         },
         onEnd: () => {
           cleanup();
@@ -795,6 +915,18 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       }
     }
 
+    // 对齐辅助线（U04）：拖动时把对齐到的那条边延长成参考线。
+    if (state.guides?.x != null) {
+      svg.append(svgEl('line', {
+        x1: state.guides.x, y1: 0, x2: state.guides.x, y2: 3000, class: 'wf-guide',
+      }));
+    }
+    if (state.guides?.y != null) {
+      svg.append(svgEl('line', {
+        x1: 0, y1: state.guides.y, x2: 4000, y2: state.guides.y, class: 'wf-guide',
+      }));
+    }
+
     if (state.connecting) {
       const from = nodeById(state.connecting.fromId);
       if (from) {
@@ -860,6 +992,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   function applyTransform() {
     dom.world.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
     dom.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
+    renderMinimap();
   }
 
   function zoomBy(factor) {
@@ -1934,6 +2067,28 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     render();
     centerNode(nodeById(firstId));
     dom.nodes.querySelector(`[data-id="${firstId}"]`)?.focus();
+  });
+
+  // 小地图（U04）：点哪儿画布就移到哪儿；stopPropagation 防止触发画布平移。
+  dom.minimap?.addEventListener('pointerdown', (event) => {
+    if (!state.minimap) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const box = dom.minimap.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const px = ((event.clientX - box.left) / box.width) * 160;
+    const py = ((event.clientY - box.top) / box.height) * 110;
+    const {
+      minX, minY, scale, ox, oy,
+    } = state.minimap;
+    const worldX = minX + (px - ox) / scale;
+    const worldY = minY + (py - oy) / scale;
+    const rect = dom.canvas.getBoundingClientRect();
+    state.pan = {
+      x: rect.width / 2 - worldX * state.zoom,
+      y: rect.height / 2 - worldY * state.zoom,
+    };
+    applyTransform();
   });
   dom.preview?.addEventListener('click', () => {
     openPreview().catch((error) => notify(error.message, 'error'));
