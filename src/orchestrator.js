@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveSandboxPolicy } from './sandbox/policy.js';
 
 import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
@@ -802,6 +803,9 @@ export function envPolicyFor(harness) {
 export class Orchestrator {
   constructor({
     store, config, board, bridge, projects = null, execute = executeHarness, checkpoints = null,
+    // A-407：探测函数可注入。测试要在任意平台上确定性地模拟「有 / 没有机制」，
+    // 不能依赖跑测试的那台机器装没装 bwrap。
+    sandboxProbe = null,
   }) {
     this.store = store;
     this.config = config;
@@ -815,11 +819,16 @@ export class Orchestrator {
     // 真正起进程的那一步。默认就是 executeHarness，留一个注入口是为了测
     // 「汇总跑空换人重试」这条循环 —— 那是线上出过故障的地方，不测等于没修。
     this.execute = execute;
+    this.sandboxProbe = sandboxProbe;
     this.sem = new Semaphore(config.settings.maxConcurrent);
     // 每个 Harness 一条独立队列。放在全局信号量之外，避免「同一个 Harness
     // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
     this.harnessSems = new Map();
     this.controllers = new Map();
+    // A-407：每次运行的沙箱计划（策略结论 + 额外只读目录）。放在内存里而不是
+    // 落盘：它是「这一次怎么起进程」的即时结论，探测结果本来就可能随机器变化。
+    // 运行结束时删掉，避免长期驻留。
+    this.sandboxPlans = new Map();
     // 每次运行一本预算账（O-210）。放在编排器手里而不是 store 里：账要活着
     // 才能随时读时钟判时长，store 里存的只是快照。
     this.budgets = new Map();
@@ -1088,6 +1097,36 @@ export class Orchestrator {
     }
 
     if (this.board) this.board.open(run.id, { prompt, cwd });
+
+    // A-407：沙箱计划在这里结算一次，整次运行共用。
+    // 完全访问的运行**绕过沙箱**（那本来就是「把文件权限交给模型」），但结论里
+    // 必须写明「本次未隔离」——不能让用户以为两层都开了。
+    // 只读额外挂工作区根与 .git：Agent 在沙箱里仍要读得到同仓其它目录，
+    // 写权限依然只有 cwd。
+    const sandboxRequested = input.sandbox ?? this.config.settings.sandbox;
+    // 注入口接受「函数或对象」：测试传函数最方便，调用方也可能已经有现成结果。
+    const sandboxCapability = typeof this.sandboxProbe === 'function'
+      ? this.sandboxProbe()
+      : (this.sandboxProbe || undefined);
+    const sandboxPolicy = permission.mode === 'full'
+      ? {
+        ok: true,
+        mode: 'off',
+        mechanism: '',
+        levels: [],
+        allowNetwork: true,
+        reason: '完全访问：本次不套沙箱（未隔离）',
+      }
+      : resolveSandboxPolicy({ requested: sandboxRequested, probe: sandboxCapability });
+    const sandboxReadOnly = [...projectRoots];
+    if (cwd && typeof cwd === 'string') sandboxReadOnly.push(path.join(cwd, '.git'));
+    this.sandboxPlans.set(run.id, { policy: sandboxPolicy, readOnlyRoots: sandboxReadOnly });
+    if (sandboxPolicy.ok === false) {
+      // 策略要求隔离但本机做不到：直接拒绝，不 spawn、不留一条「跑过了」的记录。
+      this.sandboxPlans.delete(run.id);
+      this.store.finishRun(run.id, STATES.FAILED, sandboxPolicy.reason || '要求沙箱但无法提供');
+      throw new HttpError(409, sandboxPolicy.reason || '要求沙箱但本机没有可用机制', 'sandbox_unavailable');
+    }
 
     this.#execute(run.id, {
       harnesses: effective,
@@ -1710,6 +1749,8 @@ export class Orchestrator {
         else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
       } finally {
         this.controllers.delete(runId);
+        // 沙箱计划随运行结束一起释放；它只对这一趟有效。
+        this.sandboxPlans.delete(runId);
       }
 
       const run = this.store.get(runId);
@@ -2005,6 +2046,9 @@ export class Orchestrator {
         // 默认只继承系统白名单；这个 Harness 自己点名授权的变量才额外透传。
         // 不再有「全局一份透传表」：那等于让一个 CLI 的授权扩散到所有 CLI。
         envPassthrough: harness.envPassthrough || [],
+        // A-407：沙箱策略在 start() 时结算一次，整次运行共用同一份结论。
+        // `readOnlyRoots` 让 Agent 在沙箱里仍能读到工作区根与 .git。
+        sandbox: this.sandboxPlans.get(runId) || null,
         onChunk: (text, stream) => {
           // 单独留一份 stderr：失败分类要用它。合并后的 output 可能是几万字
           // 正文，从里面猜报错会把「报告里提到 429」当成限流。
@@ -2060,6 +2104,8 @@ export class Orchestrator {
         durationMs: result.durationMs,
         truncated: result.truncated,
         stdinMode: result.stdinMode,
+        // A-407：这一步到底隔离没有、用的什么机制、可写到哪。
+        sandbox: result.sandbox || null,
         endedAt: nowIso(),
       });
       // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被

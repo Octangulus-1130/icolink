@@ -534,9 +534,9 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 
 ## 系统级沙箱（A-407）
 
-**当前状态：能力层已落地，执行层还没接**。已实现的是「本机到底有什么」与「要求隔离
-但做不到时必须拒绝」；把沙箱接进 `spawn` 是下一步，在此之前**任何任务都不会被
-真正隔离**——文档不会比代码更乐观。
+**当前状态：执行层已接**（2026-12-09）。策略在 `start()` 时结算一次，`runner` 在
+`spawn` 之前按结论换命令：`enforced` 就用沙箱包起来；**要求隔离但本机做不到时直接
+失败，绝不静默裸跑**。跨平台的真实边界由 CI 验证（见下）。
 
 | 平台 | 可用机制 | 说明 |
 | --- | --- | --- |
@@ -544,10 +544,28 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 | Linux | `bwrap`（需自行安装） | 用命名空间限制文件、网络与子进程；`firejail` / `nsjail` 探测得到但本批不自动构造参数——写错一个 flag 会静默失效，宁可不选 |
 | macOS | `sandbox-exec`（系统自带） | 用 SBPL profile 收紧写权限与网络 |
 
+**怎么开**
+
+- 设置里 `sandbox: { mode: 'off' | 'prefer' | 'required', allowNetwork: true|false }`，
+  单次请求也可以带 `sandbox` 覆盖（HTTP 的 `POST /api/runs`）。
+- `off`（默认）：不隔离，记录里写明「未要求沙箱」。
+- `prefer`：有机制就启用；没有就说明原因后按未隔离跑。
+- `required`：没有机制**拒绝启动**（HTTP 409 `sandbox_unavailable`），不静默降级。
+- **完全访问**（`fullAccess` + `acknowledgeFullAccess`）绕过沙箱——它本来就是
+  「把文件权限交给模型」。但运行记录里会明确写「完全访问：本次不套沙箱（未隔离）」，
+  不允许让人以为两层都开了。
+
+**可读到哪、可写到哪**
+
+- 可写：只有本次运行的 `cwd`（sandbox-exec 另外放行 `/tmp`）。
+- 只读：系统目录、**命令行工具自己的安装目录**（nvm / setup-node / `~/.local/bin`
+  这些不在 `/usr` 里，不挂进去沙箱连可执行文件都找不到），以及**工作区根与 `.git`**
+  ——Agent 仍要读得到同仓其它目录，但不能写。
+- 每一步的记录里有 `sandbox` 字段：`{ mode, mechanism, allowNetwork, writableRoots, reason }`。
+  旧记录没有这个字段时是 `null`，按「没记录」读，而不是「没隔离」。
+
 - `GET /api/state` 的 `sandbox` 字段给出 `available / mechanism / levels / note`，
   探测每次现算——装完 `bwrap` 不必重启服务。
-- 策略三档：`off`（默认）、`prefer`（有机制就启用，没有就说明原因后按未隔离跑）、
-  `required`（没有机制**拒绝启动**，不静默降级）。
 - 参数构造只覆盖确定正确的机制：bwrap 把工作目录可写挂载、系统目录只读、
   `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录与 `/tmp` 的写、
   按需 `deny network*`。两者都会明确告诉调用方「可写的到底是哪几个目录」。
@@ -556,9 +574,9 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
   `test/sandbox-boundary.test.js`，结果都是 **`ok` 而不是 skip**：
   「工作目录里能写」「工作目录外（`/usr` 只读挂载）写不了」两条都通过。
   Windows 没有可用机制，这两条按设计 skip，输出里写明原因——skip 不是「通过」。
-- **仍待补**：网络维度的边界（需要可控断网环境，避免 flaky 假红）；接进 `spawn` 的
-  执行层；以及 `required` 策略在真实 CLI 上的端到端验证。在这些完成前，文档不声称
-  「可以隔离不可信任务」。
+  另有 `test/sandbox-e2e.test.js` 走完整 `executeHarness → spawn` 链路，验证执行层接线。
+- **仍待补**：网络维度的边界用例（要可控断网环境，避免 flaky 假红）；UI 里的沙箱开关
+  （归前端批次）；以及资源上限（内存 / 进程数）——那是 `bwrap` 之外的能力。
 
 ## MCP 集成
 

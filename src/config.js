@@ -22,6 +22,7 @@ import { HttpError, isTooBroadRoot } from './security.js';
 // 不会和 config 形成环。
 import { normalizeLimits, normalizePolicy } from './budget.js';
 import { normalizeRetentionRuns } from './store.js';
+import { normalizeSandboxPolicy } from './sandbox/policy.js';
 // MCP 客户端的权限表（A-402）。清洗函数放在权限模块里：配置层与运行期读的
 // 必须是同一份规则，否则「配置里存了 A、启动时按 B 判断」这种偏差极难查。
 import { MAX_MCP_CLIENTS, sanitizeMcpClient, sanitizeMcpClients } from './mcp-permissions.js';
@@ -64,6 +65,9 @@ function defaultSettings() {
     // 崩溃后自动恢复（A-406）。默认关闭：它会在启动时自己起 CLI 进程，
     // 必须由用户显式打开；打开后也只恢复「可以自动恢复」的那一类。
     autoResume: false,
+    // 系统级沙箱（A-407）。默认关闭：大多数人在本机跑自己的 CLI，加沙箱会改行为。
+    // 打开后按探测到的机制执行；`required` 在本机没有机制时**拒绝启动**。
+    sandbox: { mode: 'off', allowNetwork: true },
     // 完全访问的「能力开关」，不是默认授权。
     // 打开它只表示允许用户为某一次任务单独申请完全访问；每次运行仍要带
     // 一次显式确认（见 orchestrator.resolvePermission）。默认关闭：它等于
@@ -191,6 +195,9 @@ function sanitizeSettings(raw) {
     // 安全开关只认严格的 true：字符串 "false"、1、"no" 都不该把「启动时自动起
     // CLI 进程」这件事打开。这不是宽容解析的场合。
     autoResume: source.autoResume === undefined ? base.autoResume : source.autoResume === true,
+    // 沙箱是安全开关：非法 mode 回落到 off（不是 required），并把原因留给调用方；
+    // allowNetwork 只认严格 false——「关掉网络」这种事不能靠字符串推断。
+    sandbox: normalizeSandboxPolicy(source.sandbox, base.sandbox),
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
     allowFullAccess: source.allowFullAccess === true,
     budget: {

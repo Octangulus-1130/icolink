@@ -953,11 +953,14 @@ export class Store {
       // 上下文压缩记录（O-211 第 9 条）。跟着 step 走而不是另开一张表：
       // 用户问「这一步为什么只看到两行上游内容」时，答案就在这一行旁边。
       'context',
+      // 沙箱结论（A-407）：这一步隔离没有、用的什么、可写到哪。
+      'sandbox',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
       if (key === 'context') step[key] = sanitizeContextStats(patch[key]);
       else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
+      else if (key === 'sandbox') step[key] = sanitizeSandbox(patch[key]);
       else step[key] = patch[key];
     }
     // 一次性写入的 output（非流式结果）以前另有一个 40 万字符的上限：
@@ -1445,6 +1448,28 @@ function sanitizeBranch(raw) {
 }
 
 /** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
+/**
+ * 沙箱结论的落盘形状（A-407）。
+ *
+ * 只记「这次隔离没有、用的什么、可写到哪」，不记探测细节与本机路径列表之外的
+ * 东西。旧记录没有这个字段就是 null——不按「没隔离」补默认值，那会把
+ * 「没记录」说成一次确定的事实。
+ */
+function sanitizeSandbox(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const mode = raw.mode === 'enforced' ? 'enforced' : (raw.mode === 'off' ? 'off' : '');
+  if (!mode) return null;
+  return {
+    mode,
+    mechanism: typeof raw.mechanism === 'string' ? raw.mechanism.slice(0, 40) : '',
+    allowNetwork: raw.allowNetwork !== false,
+    writableRoots: Array.isArray(raw.writableRoots)
+      ? raw.writableRoots.filter((item) => typeof item === 'string' && item).slice(0, 8).map((item) => item.slice(0, 300))
+      : [],
+    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+  };
+}
+
 function sanitizeFailure(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const kind = typeof raw.kind === 'string' ? raw.kind.slice(0, 20) : '';
@@ -1848,5 +1873,7 @@ function sanitizeStoredStep(step) {
     output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
     // 老记录没有这一项：读成 null。不补默认对象，那会把「没记录」说成「压缩过 0 项」。
     context: sanitizeContextStats(step.context),
+    // 沙箱结论（A-407）：旧记录没有就是 null，按「没记录」而不是「没隔离」读。
+    sandbox: sanitizeSandbox(step.sandbox),
   };
 }

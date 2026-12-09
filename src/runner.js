@@ -5,6 +5,7 @@ import { HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
 import { STATES } from './status.js';
+import { buildSandboxLaunch } from './sandbox/launch.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -668,6 +669,10 @@ export function executeHarness({
   // 仅测试注入：真实流程里 kill 失败需要 15 秒才能观察到兜底，
   // 而「kill 一直不生效」本身无法用真实进程稳定制造。
   killTreeImpl, killGraceMs,
+  // A-407：沙箱策略由编排层结算（off / enforced / 要求但不可用）。
+  // `readOnlyRoots` 是除系统目录外还要只读挂进去的目录（工作区根、.git）。
+  sandbox = null,
+  sandboxBuild = buildSandboxLaunch,
 }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -684,6 +689,9 @@ export function executeHarness({
     let hardTimer = null;
     let killTimer = null;
     let killFailure = '';
+    // A-407：沙箱结论。必须和其它生命周期变量一起前置声明——`finish` 可能在
+    // spawn 之前就被调用（参数不合法），那时它也要能读到一个确定的值。
+    let sandboxInfo = { mode: 'off', reason: sandbox?.policy?.reason || sandbox?.bypassReason || '未要求沙箱' };
 
     let output = '';
     let truncated = false;
@@ -777,6 +785,9 @@ export function executeHarness({
         truncated,
         stdinMode: invocation?.stdioPrompt ?? false,
         shim: invocation?.shim ?? false,
+        // A-407：这次到底隔离没有、用的什么、可写到哪。没隔离也要有理由，
+        // 否则界面只能显示「不知道」。
+        sandbox: sandboxInfo,
       });
     };
 
@@ -822,6 +833,44 @@ export function executeHarness({
       // 参数被判为不安全；收敛成一次失败的 step，不要让异常打断整个编排。
       finish(STATES.FAILED, null, `调用参数不合法：${error.message}`, 'invalid_invocation');
       return;
+    }
+
+    // ── A-407：沙箱 ────────────────────────────────────────
+    //
+    // 决策已经在上层做完（策略结算），这里只负责执行结论。三种情况分开：
+    // 1. 要求隔离但做不到 → **在 spawn 之前失败**，绝不静默裸跑；
+    // 2. 策略生效 → 用沙箱的 command/args 替换原命令；
+    // 3. 未要求隔离 → 照旧，但把「为什么没隔离」记进结果。
+    if (sandbox?.policy && sandbox.policy.ok === false) {
+      finish(STATES.FAILED, null, sandbox.policy.reason || '要求沙箱但无法提供', 'sandbox_unavailable');
+      return;
+    }
+    if (sandbox?.policy?.mode === 'enforced') {
+      // 工具自己的安装目录不一定是系统目录：nvm / setup-node / ~/.local/bin
+      // 都在 /usr 之外，不挂进去的话沙箱里连可执行文件都找不到。
+      const toolDirs = [path.dirname(process.execPath)];
+      if (path.isAbsolute(invocation.command)) toolDirs.push(path.dirname(invocation.command));
+      const launch = sandboxBuild({
+        mechanism: sandbox.policy.mechanism,
+        command: invocation.command,
+        args: invocation.args,
+        cwd,
+        allowNetwork: sandbox.policy.allowNetwork !== false,
+        readOnlyRoots: [...toolDirs, ...(Array.isArray(sandbox.readOnlyRoots) ? sandbox.readOnlyRoots : [])],
+      });
+      if (!launch) {
+        // 探测到了机制却构造不出参数：同样按「不可用」处理，不退回裸跑。
+        finish(STATES.FAILED, null, `沙箱机制 ${sandbox.policy.mechanism} 没有可用的参数构造`, 'sandbox_unavailable');
+        return;
+      }
+      invocation = { ...invocation, command: launch.command, args: launch.args, windowsVerbatimArguments: false };
+      sandboxInfo = {
+        mode: 'enforced',
+        mechanism: launch.mechanism,
+        allowNetwork: sandbox.policy.allowNetwork !== false,
+        writableRoots: launch.writableRoots,
+        reason: sandbox.policy.reason || '',
+      };
     }
 
     // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
