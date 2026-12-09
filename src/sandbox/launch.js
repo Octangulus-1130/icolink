@@ -12,6 +12,8 @@
  *    而不是让他以为整台机器都被关起来了。
  */
 
+import path from 'node:path';
+
 /** 目前只会构造这两种。其余机制探测到了也不自动用（见 probe.js 的 buildable）。 */
 export const BUILDABLE_MECHANISMS = Object.freeze(['bwrap', 'sandbox-exec']);
 
@@ -24,7 +26,7 @@ export const BUILDABLE_MECHANISMS = Object.freeze(['bwrap', 'sandbox-exec']);
  *
  * `/lib64`、`/sbin` 在部分发行版不存在：用 `--ro-bind-try`，缺了也不报错。
  */
-function bwrapArgs({ command, args, cwd, allowNetwork }) {
+function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
   const out = [
     '--die-with-parent',
     '--unshare-all',
@@ -39,6 +41,10 @@ function bwrapArgs({ command, args, cwd, allowNetwork }) {
     '--ro-bind-try', '/lib32', '/lib32',
     '--ro-bind-try', '/lib64', '/lib64',
     '--ro-bind-try', '/etc', '/etc',
+    // 命令行工具自己不一定是系统装的：nvm / setup-node / ~/.local/bin 都在
+    // /usr 之外。只挂系统目录的话，沙箱里连可执行文件都找不到，表现为
+    // 「bwrap 启动失败」，很容易被误读成隔离机制不可用。
+    ...readOnlyRoots.flatMap((root) => ['--ro-bind-try', root, root]),
     '--bind', cwd, cwd,
     '--chdir', cwd,
     '--',
@@ -80,15 +86,20 @@ export function buildSandboxLaunch({
   args = [],
   cwd,
   allowNetwork = true,
+  // 额外的只读挂载：命令行工具自己的安装目录（nvm / setup-node / ~/.local/bin）。
+  // 不传的话，非系统安装的 CLI 在沙箱里会「找不到可执行文件」，看起来像沙箱坏了。
+  readOnlyRoots = [],
 } = {}) {
   if (!mechanism || typeof command !== 'string' || !command) return null;
   if (!cwd || typeof cwd !== 'string') return null;
   const list = Array.isArray(args) ? args.map((item) => String(item)) : [];
+  const extraRoots = (Array.isArray(readOnlyRoots) ? readOnlyRoots : [])
+    .filter((root) => typeof root === 'string' && root && path.isAbsolute(root));
 
   if (mechanism === 'bwrap') {
     return {
       command: 'bwrap',
-      args: bwrapArgs({ command, args: list, cwd, allowNetwork: allowNetwork !== false }),
+      args: bwrapArgs({ command, args: list, cwd, allowNetwork: allowNetwork !== false, readOnlyRoots: extraRoots }),
       mechanism,
       // 明确告诉调用方：可写的只有这一个目录（外加沙箱内的 tmpfs /tmp）。
       writableRoots: [cwd],

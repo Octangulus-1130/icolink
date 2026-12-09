@@ -41,6 +41,9 @@ function runInSandbox({ cwd, script }) {
     args: ['-e', script],
     cwd,
     allowNetwork: false,
+    // CI 的 node 装在 /opt/hostedtoolcache（setup-node）这类非系统目录里：
+    // 不把它的安装目录只读挂进去，沙箱里连可执行文件都找不到。
+    readOnlyRoots: [path.dirname(process.execPath)],
   });
   assert.ok(launch, '探测到了机制却构造不出参数，说明两处能力描述不一致');
   return spawnSync(launch.command, launch.args, {

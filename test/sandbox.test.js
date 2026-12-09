@@ -155,6 +155,31 @@ test('A-407 参数构造：sandbox-exec 的 profile 收紧写权限与网络', (
   assert.deepEqual(launch.args.slice(-3), ['claude', '-p', 'hi']);
 });
 
+test('A-407 参数构造：非系统安装的 CLI 要把安装目录只读挂进去', () => {
+  // CI 的 node 在 /opt/hostedtoolcache、用户常用 nvm / ~/.local/bin：
+  // 只挂系统目录的话，沙箱里连可执行文件都找不到。
+  const toolchain = '/opt/hostedtoolcache/node/22.0.0/x64/bin';
+  const launch = buildSandboxLaunch({
+    mechanism: 'bwrap',
+    command: `${toolchain}/node`,
+    args: ['-e', '1'],
+    cwd: CWD,
+    readOnlyRoots: [toolchain, 'relative/path', ''],
+  });
+  assert.ok(launch);
+  const binds = launch.args.join('\n');
+  assert.ok(binds.includes(`--ro-bind-try\n${toolchain}\n${toolchain}`), '工具目录要以只读方式挂进去');
+  // 非绝对路径与空串要被丢掉，不能把相对路径塞进挂载列表。
+  assert.equal(binds.includes('relative/path'), false);
+  // sandbox-exec 靠 allow default 读得到，不需要额外挂载：profile 里不该出现它。
+  const mac = buildSandboxLaunch({
+    mechanism: 'sandbox-exec', command: `${toolchain}/node`, args: [], cwd: CWD, readOnlyRoots: [toolchain],
+  });
+  assert.ok(mac);
+  assert.equal(mac.args[1].includes(toolchain), false, 'profile 不该把工具目录写进去');
+  assert.deepEqual(mac.args.slice(2), [`${toolchain}/node`], '命令本身仍要原样承接');
+});
+
 test('A-407 参数构造：不支持的机制返回 null，调用方必须按不支持处理', () => {
   for (const mechanism of ['firejail', 'nsjail', 'nope', '']) {
     assert.equal(
