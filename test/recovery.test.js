@@ -451,3 +451,53 @@ test('A-406 恢复：畸形检查点不让列表整体失败', (t) => {
   assert.equal(entries.length, 1);
   assert.equal(entries[0].counts.pending, 1, '坏条目被跳过，好的仍然统计');
 });
+
+/* ── autoResume 开关（README 曾说「还没接线」） ─────────── */
+
+test('A-406 autoResume 没打开时什么都不做，并且说清是「没跑」而不是「跑了 0 个」', async () => {
+  const recovery = new RecoveryManager({
+    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: false,
+  });
+  const result = await recovery.maybeAutoRecover();
+  assert.deepEqual(result, { skipped: true, done: [] });
+});
+
+test('A-406 autoResume 打开后只自动续跑 action=auto 的条目，需要确认的不动', async () => {
+  const recovery = new RecoveryManager({
+    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: true,
+  });
+  const scanned = [
+    { runId: 'run_auto000001', action: 'auto' },
+    { runId: 'run_manual0001', action: 'manual' },
+    { runId: 'run_nothing01', action: 'nothing' },
+  ];
+  const recovered = [];
+  // 只替掉扫描与恢复两个边界：这条用例要钉的是「谁被自动跑」，不是恢复内部。
+  recovery.scan = () => scanned;
+  recovery.recover = async (runId) => {
+    recovered.push(runId);
+    return { ok: true, run: { id: `child_${runId}` } };
+  };
+
+  const result = await recovery.maybeAutoRecover({ limit: 3 });
+  assert.equal(result.skipped, false);
+  assert.deepEqual(recovered, ['run_auto000001'], 'manual / nothing 不能被自动开跑');
+  assert.equal(result.done.length, 1);
+  assert.equal(result.done[0].ok, true);
+});
+
+test('A-406 自动恢复按 limit 截断，不会一次把历史攒下的全部放出来', async () => {
+  const recovery = new RecoveryManager({
+    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: true,
+  });
+  recovery.scan = () => Array.from({ length: 5 }, (_, index) => ({
+    runId: `run_auto00000${index}`, action: 'auto',
+  }));
+  const recovered = [];
+  recovery.recover = async (runId) => {
+    recovered.push(runId);
+    return { ok: true, run: { id: `child_${runId}` } };
+  };
+  await recovery.maybeAutoRecover({ limit: 2 });
+  assert.equal(recovered.length, 2);
+});

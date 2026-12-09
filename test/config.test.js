@@ -432,8 +432,28 @@ test('旧 fullAccess 迁移成 allowFullAccess：只认布尔 true，且不自�
   } finally { done(); }
 });
 
-test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {
-  const { store, done } = freshStore();
+test('autoResume 默认关闭，且只认严格的 true（它是「启动时自己起进程」的授权）', () => {
+  const { file, store, done } = freshStore();
+  try {
+    assert.equal(store.settings.autoResume, false, '默认不能自己开跑');
+
+    store.updateSettings({ autoResume: true });
+    assert.equal(store.settings.autoResume, true);
+
+    // 安全开关不做宽容解析：字符串、数字都不算打开。
+    for (const value of ['false', 'true', 1, 0, {}]) {
+      store.updateSettings({ autoResume: value });
+      assert.equal(store.settings.autoResume, false, `${JSON.stringify(value)} 不能打开自动恢复`);
+    }
+
+    // 落盘后读回来仍然是布尔。
+    store.updateSettings({ autoResume: true });
+    const reloaded = new ConfigStore(file);
+    assert.equal(reloaded.settings.autoResume, true);
+  } finally { done(); }
+});
+
+test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {  const { store, done } = freshStore();
   try {
     assert.equal(store.settings.defaultHarnessConcurrency, 1);
     assert.deepEqual(store.settings.harnessConcurrency, {});

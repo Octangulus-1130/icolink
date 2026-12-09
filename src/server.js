@@ -1760,6 +1760,20 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     console.error('[icolink] 触发器没有启动：', error?.message || error);
   }
 
+  // 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动
+  // `action === 'auto'` 的条目——需要人工确认的那些不会自己开跑。
+  // 不 await：恢复要起子进程，让它和首屏探测并行，窗口先能被打开。
+  if (core.config.settings.autoResume === true) {
+    Promise.resolve(core.recovery?.maybeAutoRecover?.())
+      .then((result) => {
+        if (result && !result.skipped && result.done?.length) {
+          const ok = result.done.filter((item) => item.ok).length;
+          console.log(`[icolink] 自动恢复：${ok}/${result.done.length} 次运行已续跑`);
+        }
+      })
+      .catch((error) => console.error('[icolink] 自动恢复失败：', error?.message || error));
+  }
+
   // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
   // 首屏不必为「装没装 CLI」多等一次。

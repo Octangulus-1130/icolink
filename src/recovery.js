@@ -480,6 +480,21 @@ export class RecoveryManager {
   }
 
   /**
+   * 启动时的自动恢复入口（A-406 第 4、5 条）。
+   *
+   * 这是一道**开关闸**：`autoResume` 没打开就什么都不做，且返回 `skipped` 让
+   * 调用方知道「没跑」而不是「跑了 0 个」。以前这个开关只存进了构造函数、
+   * 没有任何地方读——README 里「还没接线」说的就是这件事。
+   *
+   * 只动 `action === 'auto'` 的条目：有中断/失败节点、需要人工确认的那类
+   * 不会自己开跑，否则等于替用户决定「可以重跑那些可能已经写了半截的东西」。
+   */
+  async maybeAutoRecover({ limit = 3 } = {}) {
+    if (this.autoResume !== true) return { skipped: true, done: [] };
+    return { skipped: false, done: await this.autoRecoverAll({ limit }) };
+  }
+
+  /**
    * 恢复一次运行。
    *
    * @param {string} runId 被打断的运行

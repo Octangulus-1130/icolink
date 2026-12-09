@@ -113,8 +113,14 @@ export function createCore({
     store, config, board, bridge, projects, checkpoints,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
-  // 「识别 + 一键恢复」。桌面端可以通过设置打开自动恢复。
-  const recovery = new RecoveryManager({ store, orchestrator, checkpoints });
+  // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后
+  // 读一次；一次性 CLI 命令不走那条路，也就不会替用户起进程。
+  const recovery = new RecoveryManager({
+    store,
+    orchestrator,
+    checkpoints,
+    autoResume: config.settings.autoResume === true,
+  });
   // 触发器（A-405）：配置一份独立文件；调度器在这里创建但不自动启动——
   // 由 startServer 在监听成功后调 start()，一次性 CLI 命令不会排上定时器。
   const triggers = new TriggerStore(path.join(path.dirname(sessionsFile), 'triggers.json'));
