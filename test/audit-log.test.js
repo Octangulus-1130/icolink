@@ -103,7 +103,9 @@ test('审计：单条超长按三级截断，truncated 置位', (t) => {
   assert.ok(raw.length <= 2048, `单条记录 ${raw.length} 字符，超过上限`);
   const item = JSON.parse(raw);
   assert.equal(item.detail.truncated, true);
-  assert.ok(Object.keys(item.detail).length <= 7);
+  // 单条记录上限（2048 字符）仍然有效：8 个 500 字的值必须被压掉一部分。
+  // detail 的键上限是 12（run.end 现在有 11 个字段），这里只约束「不超上限」。
+  assert.ok(Object.keys(item.detail).length <= 13, `detail 有 ${Object.keys(item.detail).length} 个键`);
   for (const value of Object.values(item.detail)) {
     if (typeof value === 'string') assert.ok(value.length <= 120);
   }
