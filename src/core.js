@@ -1,6 +1,9 @@
 import path from 'node:path';
+import os from 'node:os';
 import { CONFIG_FILE, ConfigStore } from './config.js';
 import { Store } from './store.js';
+import { AuditLog } from './audit/log.js';
+import { createAuditSink } from './audit/from-store.js';
 import { Board } from './board.js';
 import { Orchestrator } from './orchestrator.js';
 import { createBridge } from './bridge.js';
@@ -38,6 +41,21 @@ export function createCore({
   const store = new Store(sessionsFile, {
     maxRuns: config.settings.historyRetentionRuns,
   });
+  // 审计流（A-410）必须在 adoptOrphanRuns **之前**挂上：孤儿收尾本身
+  // 就是要审计的事件（「上次崩在中途」是整份日志里最该留下的一条）。
+  // 挂晚一步，这条记录就只能在这次启动里看着内存里的 run 发呆。
+  const audit = new AuditLog(path.join(path.dirname(sessionsFile), 'audit'), {
+    retentionDays: config.settings.auditRetentionDays,
+    home: os.homedir(),
+    roots: config.settings.workspaceRoots,
+  });
+  store.observer = createAuditSink({ audit });
+  try {
+    // 启动时清一次：保留策略改了要生效、超期文件也不该等到月底才走。
+    audit.prune();
+  } catch (error) {
+    console.warn('[icolink] 审计清理没有完成：', error?.message || error);
+  }
   // 项目（P-309）与运行记录同一个数据目录。项目是配置，整份读写；
   // 全局工作区根由 config 提供，项目只能在其中收窄。
   const projects = new ProjectStore(
@@ -132,7 +150,7 @@ export function createCore({
 
   const core = {
     config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
-    checkpoints, recovery, triggers,
+    checkpoints, recovery, triggers, audit,
   };
   // 调度器要读 core 里的模板与编排层，而 core 又要把它挂出去：先建对象再挂，
   // 避免两边互相构造。

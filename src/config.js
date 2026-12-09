@@ -57,6 +57,10 @@ function defaultSettings() {
     // 它只决定「元数据留多久」，**不会删除工作区里的任何文件**——清理索引
     // 与删用户成果是两件事，后者只能由用户显式发起。
     artifactRetentionDays: 30,
+    // 审计流的保留天数（A-410）。0 表示永久保留。
+    // 与上面两项不同：审计按**整月**删文件（append-only 不重写），所以实际
+    // 留下的可能略多于这个天数。真正保留了多久要看 audit 的 status。
+    auditRetentionDays: 30,
     // 新会话默认是否勾选「结束后汇总」。
     synthesizeByDefault: true,
     // O-208 模型评审（规则校验之外的主观判断）。默认关闭：它是**额外一次完整
@@ -185,6 +189,11 @@ function sanitizeSettings(raw) {
     artifactRetentionDays: sanitizeRetentionDays(
       source.artifactRetentionDays,
       base.artifactRetentionDays,
+    ),
+    // 审计保留（A-410）。同一套「0 = 永久」语义，上限放到 3650 天。
+    auditRetentionDays: sanitizeRetentionDays(
+      source.auditRetentionDays,
+      base.auditRetentionDays,
     ),
     synthesizeByDefault: source.synthesizeByDefault === undefined
       ? base.synthesizeByDefault

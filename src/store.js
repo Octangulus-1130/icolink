@@ -269,6 +269,11 @@ export class Store {
     // 加载阶段跳过了多少坏记录/丢了多少文件（统计要据此标 degraded）。
     this.loadSkipped = 0;
     this.loadMissing = 0;
+    // 观察者（A-410 的审计流）。刻意做成可选、且**只能收事件**：
+    // Store 不反过来依赖审计模块，也就不会因为审计写坏而改变状态机行为。
+    this.observer = null;
+    // 观察者最近一次抛出的异常。审计是旁路，但它坏了必须能被发现。
+    this.observerError = '';
     this.#load();
   }
 
@@ -352,6 +357,24 @@ export class Store {
     if (run) this.bus.emit(runId, event);
   }
 
+  /**
+   * 通知观察者（审计）。三层保护：
+   *   1. 没有观察者就立刻返回；
+   *   2. 观察者没有这个方法就跳过——它只需要实现关心的那几个；
+   *   3. 抛异常一律吞掉并记下原因：审计写不进去，不能让正在跑的任务跟着挂。
+   *
+   * 反过来做的代价是：一次 EPERM 就能让整次运行停在「状态对但没人知道为什么」。
+   */
+  #notify(name, ...args) {
+    const observer = this.observer;
+    if (!observer || typeof observer[name] !== 'function') return;
+    try {
+      observer[name](...args);
+    } catch (error) {
+      this.observerError = String(error?.message || error);
+    }
+  }
+
   #schedulePersist(runId = '') {
     if (runId) this.dirty.add(runId);
     if (this.persistTimer) return;
@@ -373,6 +396,8 @@ export class Store {
     const item = { ...event, seq: ++run.seq };
     run.events.push(item);
     if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
+    // 审计在裁剪之后拿：它要的是「发生过什么」，与内存里留不留得住无关。
+    this.#notify('onEvent', item, run);
     this.bus.emit(run.id, { t: 'state', event: publicEvent(item) });
     return item;
   }
@@ -880,6 +905,8 @@ export class Store {
     if (patch.graph !== undefined) run.graph = sanitizeTaskGraph(patch.graph);
     if (patch.quality !== undefined) run.quality = sanitizeQuality(patch.quality);
     if (patch.sources !== undefined) run.sources = sanitizeSources(patch.sources);
+    // 预算与重试不改状态，事件里看不到；观察者要在这之后读到已经清洗过的值。
+    this.#notify('onUpdate', run, patch);
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist(runId);
     return run;
@@ -1089,6 +1116,8 @@ export class Store {
     run.endedAt = nowIso();
     if (note) run.note = String(note).slice(0, 400);
     this.#collectFailures(run);
+    // 收尾时 outcome / endedAt 才刚被赋值——事件那一刻还读不到，所以单独通知。
+    this.#notify('onFinish', run);
     this.#emit(runId, { t: 'end', run: publicRun(run) });
     this.persist();
     return run;
