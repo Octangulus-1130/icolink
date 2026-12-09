@@ -8,7 +8,7 @@ import {
   JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
 } from './workflow-model.js';
-import { buildPreview } from './workflow-preview.js';
+import { joinView, planView } from './workflow-preview.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const NODE_W = 190;
@@ -1612,17 +1612,35 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     else dom.previewDialog?.removeAttribute('open');
   }
 
-  function renderPreview(preview) {
-    const { summary, tasks } = preview;
-    dom.previewSub.textContent = t(
-      '{total} 个节点 · {executable} 个可执行 · {conditional} 个条件 · {reviewers} 个复核',
-      {
-        total: summary.total,
-        executable: summary.executable,
-        conditional: summary.conditional,
-        reviewers: summary.reviewers,
-      },
-    );
+  function previewProblems(data) {
+    const list = document.createElement('ul');
+    list.className = 'wf-preview-list';
+    const problems = Array.isArray(data?.problems) && data.problems.length
+      ? data.problems
+      : [t('原因未知')];
+    for (const problem of problems) {
+      const li = document.createElement('li');
+      li.textContent = problem;
+      list.append(li);
+    }
+    return list;
+  }
+
+  function renderPreview(data) {
+    // 预演失败时「去运行」置灰：那份计划启动必然失败，别让人再点一次。
+    if (dom.previewRun) dom.previewRun.disabled = !data?.ok;
+    if (!data?.ok) {
+      dom.previewSub.textContent = t('预演失败：这份流程现在不能启动');
+      dom.previewBody.replaceChildren(previewProblems(data));
+      dom.previewNote.textContent = data?.code ? String(data.code) : '';
+      return;
+    }
+
+    const view = planView(data.plan);
+    const { summary } = view;
+    dom.previewSub.textContent = t('{n} 个任务 · {c} 个条件 · {j} 个汇合', {
+      n: summary.total, c: summary.conditional, j: summary.joins,
+    });
     const frag = document.createDocumentFragment();
     const facts = document.createElement('ul');
     facts.className = 'wf-preview-facts';
@@ -1633,70 +1651,64 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       li.append(strong, document.createTextNode(value));
       facts.append(li);
     };
-    fact(t('并发上限'), String(summary.concurrency));
-    fact(t('协作轮数'), summary.rounds ? String(summary.rounds) : t('不限'));
+    // 有任务图时启动固定按图执行（lead）；这一条由服务端计划给出，不是猜的。
+    fact(t('模式'), summary.mode === 'lead' ? t('按任务图执行（lead 模式）') : (summary.mode || t('未指定')));
+    if (summary.harnessIds.length) fact(t('候选执行者'), summary.harnessIds.join('、'));
+    if (summary.autoAssigned) {
+      fact(t('自动分配'), t('{n} 个任务没有指定执行者，由编排层在候选里分配', { n: summary.autoAssigned }));
+    }
+    if (summary.cwd) fact(t('工作目录'), summary.cwd);
+    if (summary.projectId) fact(t('项目'), summary.projectId);
     fact(t('预算'), summary.budget ? t('已设置') : t('不限'));
-    fact(t('沙箱'), summary.sandbox.available
-      ? t('{mechanism}（{mode}）', {
-        mechanism: summary.sandbox.mechanism,
-        mode: summary.sandbox.mode || t('未启用'),
-      })
-      : t('不可用（{mode}）', { mode: summary.sandbox.mode || 'off' }));
-    // sandbox-exec 只 deny 写，读是全开的：预演里也要说清，别让「已隔离」
-    // 被读成「别的项目读不到」。与设置页同源（都来自本机探测结果）。
-    if (summary.sandbox.available) {
-      fact(t('读取范围'), summary.sandbox.readScope === 'unrestricted'
-        ? t('读取不受限')
-        : t('读取受限'));
-    }
-    if (summary.joins) {
-      const modes = tasks
-        .filter((task) => task.kind === 'join')
-        .map((task) => {
-          const meta = JOIN_MODES[task.join?.mode] || JOIN_MODES.all;
-          const need = task.join?.mode === 'quorum' ? ` ${task.join.count}/${task.dependencies.length}` : '';
-          return `${t(meta.label)}${need}`;
-        });
-      fact(t('汇合'), modes.join('、'));
-    }
-    if (summary.missingHarness.length) {
-      fact(t('执行者不可用'), summary.missingHarness.join('、'));
+    const sandbox = summary.sandbox;
+    if (sandbox) {
+      // 「用户选了什么」与「本机实际能做到什么」分开说：required 也只是要求，
+      // 界面不能因为用户选了 required 就显示成「已隔离」。
+      fact(t('实际隔离'), sandbox.ok === false
+        ? t('要求隔离但本机做不到：{reason}', { reason: sandbox.reason || t('未知原因') })
+        : sandbox.mode === 'enforced'
+          ? t('已隔离（{mechanism}）', { mechanism: sandbox.mechanism || 'sandbox' })
+          : t('未隔离'));
+      if (sandbox.mode === 'enforced') {
+        fact(t('读取范围'), sandbox.readScope === 'unrestricted' ? t('读取不受限') : t('读取受限'));
+      }
     }
     frag.append(facts);
 
     const list = document.createElement('ul');
     list.className = 'wf-preview-list';
-    for (const task of tasks) {
+    for (const task of view.tasks) {
       const li = document.createElement('li');
       const badge = document.createElement('span');
       badge.className = 'wf-preview-kind';
-      badge.textContent = task.conditional
-        ? t('条件执行')
-        : task.reviewer
-          ? t('复核')
-          : task.kind === 'join'
-            ? t('汇合')
-            : task.kind === 'subflow' ? t('子工作流') : task.executable ? t('可执行') : t('不执行');
+      badge.textContent = task.autoAssign ? t('自动分配') : task.harness;
       const title = document.createElement('strong');
       title.textContent = task.title || task.id;
       const meta = document.createElement('span');
       meta.className = 'wf-preview-meta';
       const bits = [];
-      if (task.harness) bits.push(task.harness + (task.harnessAvailable ? '' : t('（不可用）')));
       if (task.dependencies.length) bits.push(t('依赖 {list}', { list: task.dependencies.join('、') }));
-      if (task.files) bits.push(t('{n} 个文件', { n: task.files }));
+      if (task.join) {
+        const join = joinView(task.join);
+        bits.push(t('汇合：{label}', { label: t(join.label) + (join.count ? ` ${join.count}` : '') }));
+      }
+      if (task.when) {
+        bits.push(t('条件：{ref} {op} {value}', {
+          ref: task.when.ref, op: task.when.op, value: task.when.value,
+        }));
+      }
       meta.textContent = bits.join(' · ');
       li.append(badge, title, meta);
       list.append(li);
     }
     frag.append(list);
     dom.previewBody.replaceChildren(frag);
-    dom.previewNote.textContent = summary.missingHarness.length
-      ? t('有执行者当前不可用；运行会在启动时失败或换人。')
-      : '';
+    const notes = [t('条件分支的真实走向要等上游输出后才能确定；这里只标出可能路径。')];
+    if (summary.subflows) notes.push(t('子工作流已展开为普通任务。'));
+    dom.previewNote.textContent = notes.join(' ');
   }
 
-  function openPreview() {
+  async function openPreview() {
     const problems = validateDraft(state.nodes);
     if (problems.length) {
       state.problems = problems;
@@ -1704,14 +1716,36 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       notify(t(problems[0].message), 'error');
       return;
     }
-    const preview = buildPreview({
-      nodes: state.nodes,
-      defaults: state.current?.defaults || {},
-      harnesses: state.harnesses,
-      sandbox: { ...(state.sandbox || {}), mode: state.settings?.sandbox?.mode || 'off' },
-      maxConcurrent: state.maxConcurrent || 6,
-    });
-    renderPreview(preview);
+    // 预览与运行一样要参数：子工作流的必填参数、参数联动都在同一处校验。
+    const templateParams = state.current?.params || [];
+    let values = {};
+    if (templateParams.length) {
+      const asked = await askParams(templateParams);
+      if (asked === null) return;
+      values = asked;
+    }
+    let data = null;
+    try {
+      data = await request('/api/workflows/preview', {
+        method: 'POST',
+        body: {
+          // 已保存过的模板带上 id：子工作流自引用与模板名才说得准。
+          templateId: state.current?.id || '',
+          design: {
+            name: state.current?.name || '',
+            description: state.current?.description || '',
+            defaults: state.current?.defaults || {},
+            params: templateParams,
+            graph: { tasks: nodesToTasks(state.nodes) },
+          },
+          params: values,
+        },
+      });
+    } catch (error) {
+      notify(error.message, 'error');
+      return;
+    }
+    renderPreview(data);
     if (typeof dom.previewDialog?.showModal === 'function') dom.previewDialog.showModal();
     else dom.previewDialog?.setAttribute('open', '');
   }
@@ -1824,7 +1858,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     newDraft();
   });
   dom.save.addEventListener('click', () => save());
-  dom.preview?.addEventListener('click', openPreview);
+  dom.preview?.addEventListener('click', () => {
+    openPreview().catch((error) => notify(error.message, 'error'));
+  });
   dom.previewCancel?.addEventListener('click', closePreview);
   dom.closePreview?.addEventListener('click', closePreview);
   dom.previewRun?.addEventListener('click', () => {

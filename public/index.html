@@ -259,6 +259,7 @@
         <button class="run-view-tab" type="button" data-run-view="timeline" role="tab" aria-selected="false" data-i18n="时间线">时间线</button>
       </div>
       <div class="run-tasks" id="run-tasks" hidden></div>
+      <p class="run-timeline-note" id="run-timeline-note" hidden></p>
       <ol class="run-timeline" id="run-timeline" hidden></ol>
 
       <section class="empty" id="empty-state">
@@ -1165,6 +1166,22 @@
           </label>
         </div>
         <div class="field-row">
+          <label class="field">
+            <span data-i18n="允许的工作区根">Allowed workspace roots</span>
+            <textarea id="mcp-client-workspace-roots" rows="2" maxlength="4000" spellcheck="false" data-i18n-placeholder="每行一个；留空 = 跟随全局，不额外收窄"></textarea>
+          </label>
+          <label class="field">
+            <span data-i18n="配额：活跃任务">Concurrent runs</span>
+            <input type="number" id="mcp-client-max-active" min="0" max="64" step="1" autocomplete="off" data-i18n-placeholder="留空 = 默认 8；0 = 不限">
+            <span class="field-note" data-i18n="同时进行的运行上限；留空 = 默认 8；0 = 不限">同时进行的运行上限；留空 = 默认 8；0 = 不限</span>
+          </label>
+        </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="配额：每分钟派发">Dispatches per minute</span>
+            <input type="number" id="mcp-client-max-per-minute" min="0" max="600" step="1" autocomplete="off" data-i18n-placeholder="留空 = 默认 30；0 = 不限">
+            <span class="field-note" data-i18n="每分钟最多派发几次；留空 = 默认 30；0 = 不限">每分钟最多派发几次；留空 = 默认 30；0 = 不限</span>
+          </label>
           <label class="field">
             <span data-i18n="高风险确认">High-risk confirmation</span>
             <span class="check check-inline">

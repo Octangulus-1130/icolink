@@ -132,3 +132,41 @@ jobs:
       # 拿它卡 CI 会训练大家忽略这条流水线。
       - name: npm audit
         run: npm audit --audit-level=high
+
+  e2e:
+    name: 浏览器冒烟（真实页面）
+    # 单独作业而不是塞进 test 矩阵：这组用例需要本机浏览器（Windows runner
+    # 自带 Chrome 与 Edge），失败原因也和单元测试不同，混在一起看不出是谁红的。
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 干净安装（npm ci）
+        run: npm ci
+      - name: 浏览器冒烟
+        shell: bash
+        run: |
+          set +e
+          npm run test:e2e 2>&1 | tee e2e.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            n=0
+            while IFS= read -r line; do
+              echo "::error title=浏览器冒烟失败::$line"
+              n=$((n + 1))
+              if [ "$n" -ge 6 ]; then break; fi
+            done < <(grep -E '^not ok' e2e.log || true)
+            {
+              echo '## 浏览器冒烟失败'
+              echo '```'
+              tail -120 e2e.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" || true
+          fi
+          exit "$code"
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home

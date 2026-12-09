@@ -2870,6 +2870,14 @@ body[data-view="triggers"] .toolbar { display: none; }
 .run-timeline .tl-text { font-size: 12px; }
 .run-timeline .tl-reason { display: block; color: var(--content-3); font-size: 11px; margin-top: 2px; }
 
+/* 任务行（U02）：没有独立输出卡片的节点不做成按钮；人工处理要醒目。
+   按钮点了没反应比「不是按钮」更让人困惑，所以可点与不可点要有视觉差别。 */
+.run-task.is-static { cursor: default; }
+.run-task.is-static:hover { border-color: var(--line-1); }
+.run-task.is-needs-human { border-color: var(--danger, #d64545); }
+.run-timeline-note { margin: 0; padding: 10px 18px 0; color: var(--content-3); font-size: 12px; }
+.share-list .share-empty.is-warning { color: var(--danger, #d64545); }
+
 /* 材料图片预览（C03-3）：按原始字节显示，不经过 OCR 文本。 */
 .material-image {
   max-width: 100%;

@@ -33,7 +33,8 @@ import {
 import { buildStats } from './stats.js';
 import { matchesAuditFilters, readAudit, readMcpAudit } from './audit/query.js';
 import { buildAuditExport } from './audit/export.js';
-import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
+import { knownHarnessIds as machineHarnessIds, launchWorkflow, previewWorkflowRun } from './workflows/launch.js';
+import { normalizeTemplate } from './workflows/schema.js';
 import { validateTrigger } from './triggers/schema.js';
 import { publicRun } from './store.js';
 import { isTerminal } from './status.js';
@@ -1115,6 +1116,28 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const result = core.workflows.importOne(body, { harnessIds: knownHarnessIds() });
       if (!result.ok) throw new HttpError(400, result.error, result.code);
       sendJson(res, 201, { workflow: result.workflow, renamed: result.renamed === true });
+      return;
+    }
+
+    // 运行预演（U01）：与启动走同一个 prepareWorkflowRun，只是不启动进程。
+    // 草稿可能还没保存：用同一套归一化构造临时模板，预演不落盘、不产生运行。
+    if (pathname === '/api/workflows/preview' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const design = body.design && typeof body.design === 'object' ? body.design : null;
+      if (!design || !design.graph || !Array.isArray(design.graph.tasks)) {
+        throw new HttpError(400, '缺少可预演的设计图', 'design_required');
+      }
+      const template = normalizeTemplate({
+        name: typeof design.name === 'string' && design.name ? design.name : '未命名模板',
+        description: design.description,
+        defaults: design.defaults,
+        params: design.params,
+        promptTemplate: design.promptTemplate,
+        graph: design.graph,
+      }, { id: typeof body.templateId === 'string' ? body.templateId : '' });
+      sendJson(res, 200, previewWorkflowRun(core, template, {
+        params: body.params && typeof body.params === 'object' ? body.params : {},
+      }));
       return;
     }
 

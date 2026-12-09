@@ -33,6 +33,8 @@ export function buildTaskRows(run) {
         artifactCount: Array.isArray(task.artifacts) ? task.artifacts.length : 0,
         stepId: step?.id || '',
         needsHuman: task.needsHuman === true,
+        // 汇合策略（C04）：任务视图要能说清「它在等几条分支、够几条就开跑」。
+        join: task.join || null,
       };
     });
   }
@@ -51,6 +53,7 @@ export function buildTaskRows(run) {
       artifactCount: 0,
       stepId: step.id || '',
       needsHuman: false,
+      join: null,
     }));
 }
 

@@ -147,19 +147,25 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '汇合节点应画出来');
   assert.equal(await page.locator('.wf-node.kind-subflow').count(), 1, '子工作流节点应画出来');
 
-  // 预演：汇合策略必须出现在对话框里，否则用户以为下游还在等全部分支。
+  // 预演：必须与服务端执行计划一致——汇合策略、子工作流展开后的任务都在里面。
   await page.click('#wf-preview');
   await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });
   const preview = await page.locator('#wf-preview-body').innerText();
   assert.match(preview, /汇合/);
   assert.match(preview, /任一成功/);
+  // 子模板的两个任务（取数 / 校验）必须出现在预演里：展开发生在服务端。
+  assert.match(preview, /取数/);
+  assert.match(preview, /校验/);
   await page.click('#wf-preview-cancel');
 
-  // 设置页：C02 加的「隔离与权限」不能因为一次改动被整块吞掉。
+  // 设置页：C02 加的「隔离与权限」不能因为一次改动被整块吞掉；
+  // MCP 客户端表单要能看到工作区根与配额（U01 补齐的字段）。
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   const settings = await page.locator('#settings-dialog').innerText();
   assert.match(settings, /隔离与权限/);
+  assert.match(settings, /允许的工作区根/);
+  assert.match(settings, /配额：活跃任务/);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

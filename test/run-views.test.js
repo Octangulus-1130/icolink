@@ -70,6 +70,41 @@ test('C03-2 任务行合并任务图与步骤：耗时、错误、产物数、�
   assert.equal(rows[2].skipped, true);
 });
 
+test('U02 任务行保留汇合策略与人工处理标记：界面据此决定能否点击、显示什么', () => {
+  const rows = buildTaskRows({
+    graph: {
+      tasks: [
+        {
+          id: 'a', title: 'A', status: 'COMPLETED', dependencies: [], join: null,
+        },
+        {
+          id: 'b',
+          title: 'B',
+          status: 'PENDING',
+          dependencies: ['a'],
+          join: { mode: 'quorum', count: 2 },
+          needsHuman: true,
+        },
+      ],
+    },
+    steps: [{ id: 's1', taskId: 'a', state: 'COMPLETED' }],
+  });
+  assert.equal(rows[0].join, null);
+  const b = rows.find((row) => row.id === 'b');
+  assert.deepEqual(b.join, { mode: 'quorum', count: 2 });
+  assert.equal(b.needsHuman, true);
+  // b 没有对应的 step：界面不能把它画成「点了有反应」的按钮。
+  assert.equal(b.stepId, '');
+});
+
+test('U02 没有任务图时兜底行没有汇合策略', () => {
+  const rows = buildTaskRows({
+    steps: [{ id: 's1', harnessId: 'a', state: 'COMPLETED', deliverable: true }],
+  });
+  assert.equal(rows[0].join, null);
+});
+
+
 test('C03-2 没有任务图（广播/接力）：用交付步骤兜底，不显示排产步骤', () => {
   const rows = buildTaskRows({
     steps: [

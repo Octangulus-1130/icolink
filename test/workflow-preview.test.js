@@ -1,90 +1,68 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildPreview } from '../public/workflow-preview.js';
+import { joinView, planView } from '../public/workflow-preview.js';
 
 /**
- * C04-1：运行前预演。
+ * U01：预演改用服务端执行计划。
  *
- * 画布上「画了什么」与「跑起来会怎样」是两件事：条件节点不执行、复核节点
- * 由另一个人跑、某个 Harness 可能已经卸载。预演把这些摊开，用户再决定
- * 要不要真的花一次运行。
+ * 前端不再自己推算「有几个任务、谁执行、什么模式」——那份计划来自真正启动
+ * 用的 prepareWorkflowRun。这里只验证视图模型的整理规则：自动分配、条件、
+ * 汇合、子工作流展开数都要如实保留。
  */
 
-const NODES = [
-  {
-    id: 'n1', kind: 'agent', title: '分析需求', assignedHarness: 'claude', dependencies: [], when: null,
-  },
-  {
-    id: 'n2', kind: 'agent', title: '实现模块', assignedHarness: 'codex', dependencies: ['n1'], when: null,
-  },
-  {
-    id: 'n3', kind: 'condition', title: '是否补测试', dependencies: ['n2'], condition: { op: 'contains', value: '需要测试' },
-  },
-  {
-    id: 'n4', kind: 'verify', title: '质量检查', assignedHarness: 'claude', dependencies: ['n2'], reviewer: 'claude',
-  },
-  {
-    id: 'n5', kind: 'agent', title: '补充测试', assignedHarness: 'missing', dependencies: ['n3'], when: null,
-  },
-];
-
-const HARNESSES = [
-  { id: 'claude', name: 'Claude', detected: true },
-  { id: 'codex', name: 'Codex', detected: false },
-  { id: 'missing', name: 'Missing', detected: false },
-];
-
-test('C04-1 预演区分可执行/条件/复核，并标出卸载的 Harness', () => {
-  const preview = buildPreview({
-    nodes: NODES,
-    defaults: { harnesses: ['claude'], rounds: 3, mode: 'lead', budget: { policy: 'stop' } },
-    harnesses: HARNESSES,
-    sandbox: { available: true, mechanism: 'bwrap', readScope: 'restricted', mode: 'prefer' },
-    maxConcurrent: 6,
+test('U01 预演视图：服务端计划原样转成行，自动分配与条件/汇合都标出来', () => {
+  const view = planView({
+    mode: 'lead',
+    harnessIds: ['claude', 'codex'],
+    cwd: 'C:/work',
+    projectId: 'prj_aaaa1111',
+    subflows: 1,
+    budget: { policy: 'stop' },
+    sandbox: {
+      ok: true, mode: 'off', mechanism: '', readScope: '', allowNetwork: true, reason: '',
+    },
+    tasks: [
+      {
+        id: 'f1_a', title: '子任务 A', harness: 'claude', dependencies: [], join: null, when: null,
+      },
+      {
+        id: 'b',
+        title: '收口',
+        harness: '',
+        dependencies: ['f1_a'],
+        join: { mode: 'quorum', count: 2 },
+        when: { ref: 'f1_a', op: 'contains', value: 'ok' },
+      },
+    ],
   });
 
-  assert.equal(preview.summary.total, 5);
-  assert.equal(preview.summary.executable, 4);
-  assert.equal(preview.summary.conditional, 1);
-  assert.equal(preview.summary.reviewers, 1);
-  // codex 与 missing 都探测为未安装：预演必须提前说，而不是跑到一半才报。
-  assert.deepEqual(preview.summary.missingHarness.sort(), ['codex', 'missing']);
-  assert.equal(preview.summary.sandbox.mechanism, 'bwrap');
-  assert.equal(preview.summary.rounds, 3);
-  // 条件节点自己的 dependencies 保留，下游才知道它挂在谁后面。
-  const condition = preview.tasks.find((task) => task.id === 'n3');
-  assert.equal(condition.conditional, true);
-  assert.deepEqual(condition.dependencies, ['n2']);
+  assert.equal(view.summary.total, 2);
+  assert.equal(view.summary.conditional, 1);
+  assert.equal(view.summary.joins, 1);
+  assert.equal(view.summary.autoAssigned, 1);
+  assert.equal(view.summary.mode, 'lead');
+  assert.deepEqual(view.summary.harnessIds, ['claude', 'codex']);
+  assert.equal(view.summary.subflows, 1);
+  assert.equal(view.summary.budget.policy, 'stop');
+
+  const auto = view.tasks.find((row) => row.id === 'b');
+  assert.equal(auto.autoAssign, true, '没写执行者的任务要标成自动分配');
+  assert.deepEqual(auto.join, { mode: 'quorum', count: 2 });
+  assert.equal(auto.when.ref, 'f1_a');
 });
 
-test('C04-1 默认 Harness 回落到 defaults.harnesses[0]', () => {
-  const preview = buildPreview({
-    nodes: [{ id: 'n1', kind: 'agent', title: '任务', dependencies: [] }],
-    defaults: { harnesses: ['claude'] },
-    harnesses: HARNESSES,
-  });
-  assert.equal(preview.tasks[0].harness, 'claude');
-  assert.equal(preview.tasks[0].harnessAvailable, true);
+test('U01 joinView：any/all 不带数量，quorum 带数量', () => {
+  assert.deepEqual(joinView({ mode: 'any', count: 1 }), { label: '任一成功', count: 0 });
+  assert.deepEqual(joinView({ mode: 'quorum', count: 2 }), { label: '够数即可', count: 2 });
+  assert.deepEqual(joinView({ mode: 'all', count: 0 }), { label: '全部成功', count: 0 });
+  assert.equal(joinView(null), null);
 });
 
-test('C04-1 并发不超过可执行节点数，也不超过全局上限', () => {
-  const many = Array.from({ length: 10 }, (_, index) => ({
-    id: `n${index + 1}`, kind: 'agent', title: `任务 ${index + 1}`, assignedHarness: 'claude', dependencies: [],
-  }));
-  const preview = buildPreview({
-    nodes: many,
-    defaults: { harnesses: ['claude'] },
-    harnesses: HARNESSES,
-    maxConcurrent: 4,
-  });
-  assert.equal(preview.summary.concurrency, 4);
-
-  const few = buildPreview({
-    nodes: many.slice(0, 2),
-    defaults: { harnesses: ['claude'] },
-    harnesses: HARNESSES,
-    maxConcurrent: 6,
-  });
-  assert.equal(few.summary.concurrency, 2);
+test('U01 planView：字段缺失或整份计划为空时不抛错', () => {
+  const empty = planView(null);
+  assert.deepEqual(empty.tasks, []);
+  assert.equal(empty.summary.total, 0);
+  assert.deepEqual(empty.summary.harnessIds, []);
+  assert.equal(empty.summary.subflows, 0);
 });

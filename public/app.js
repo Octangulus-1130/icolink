@@ -4,6 +4,7 @@
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { progressOf } from './progress.js';
 import { buildTaskRows, buildTimelineRows } from './run-views.js';
+import { joinView } from './workflow-preview.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
 
@@ -249,6 +250,7 @@ const ui = {
   runViews: document.getElementById('run-views'),
   runTasks: document.getElementById('run-tasks'),
   runTimeline: document.getElementById('run-timeline'),
+  runTimelineNote: document.getElementById('run-timeline-note'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -311,6 +313,9 @@ const ui = {
   mcpClientDispatch: document.getElementById('mcp-client-dispatch'),
   mcpClientCancel: document.getElementById('mcp-client-cancel'),
   mcpClientBudget: document.getElementById('mcp-client-budget'),
+  mcpClientWorkspaceRoots: document.getElementById('mcp-client-workspace-roots'),
+  mcpClientMaxActive: document.getElementById('mcp-client-max-active'),
+  mcpClientMaxPerMinute: document.getElementById('mcp-client-max-per-minute'),
   mcpClientConfirm: document.getElementById('mcp-client-confirm'),
   mcpClientSave: document.getElementById('mcp-client-save'),
   mcpClientReset: document.getElementById('mcp-client-reset'),
@@ -3131,6 +3136,10 @@ function setRunView(view) {
   ui.synthesis.hidden = !chat || !state.run?.synthesis;
   if (ui.runTasks) ui.runTasks.hidden = next !== 'tasks';
   if (ui.runTimeline) ui.runTimeline.hidden = next !== 'timeline';
+  if (ui.runTimelineNote) {
+    // 时间线只有最近 24 条事件：切到这一视图时明说，别让用户以为看到了全部。
+    ui.runTimelineNote.hidden = next !== 'timeline' || !(ui.runTimeline?.childElementCount);
+  }
 }
 
 function renderRunViews(run) {
@@ -3142,16 +3151,21 @@ function renderRunViews(run) {
   if (!has) {
     ui.runTasks.replaceChildren();
     ui.runTimeline.replaceChildren();
+    if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
     setRunView('chat');
     return;
   }
 
   const taskFrag = document.createDocumentFragment();
   for (const row of tasks) {
-    const item = document.createElement('button');
-    item.type = 'button';
-    item.className = 'run-task';
+    // 只有能定位到 Agent 输出卡片的才做成按钮。条件/文件/汇合这类没有独立
+    // Step 的节点用普通展示行——按钮点了没反应，比不可点更让人困惑。
+    const interactive = Boolean(row.stepId);
+    const item = document.createElement(interactive ? 'button' : 'div');
+    if (interactive) item.type = 'button';
+    item.className = interactive ? 'run-task' : 'run-task is-static';
     item.dataset.state = row.state;
+    if (row.needsHuman) item.classList.add('is-needs-human');
     const dot = document.createElement('span');
     dot.className = 'rt-dot';
     const main = document.createElement('span');
@@ -3166,8 +3180,13 @@ function renderRunViews(run) {
     if (row.durationMs) bits.push(t('{s} 秒', { s: (row.durationMs / 1000).toFixed(1) }));
     if (row.attempts > 1) bits.push(t('第 {n} 次', { n: row.attempts }));
     if (row.dependencies.length) bits.push(t('依赖 {list}', { list: row.dependencies.join('、') }));
+    if (row.join) {
+      const join = joinView(row.join);
+      bits.push(t('汇合：{label}', { label: t(join.label) + (join.count ? ` ${join.count}` : '') }));
+    }
     if (row.artifactCount) bits.push(t('{n} 个产物', { n: row.artifactCount }));
     if (row.skipped) bits.push(t('已跳过'));
+    if (row.needsHuman) bits.push(t('需要人工处理'));
     meta.textContent = bits.join(' · ');
     main.append(title, meta);
     if (row.error) {
@@ -3177,12 +3196,16 @@ function renderRunViews(run) {
       main.append(error);
     }
     item.append(dot, main);
-    item.addEventListener('click', () => {
-      if (!row.stepId) return;
-      setRunView('chat');
-      const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
-      target?.scrollIntoView({ block: 'center' });
-    });
+    if (interactive) {
+      item.addEventListener('click', () => {
+        setRunView('chat');
+        const target = ui.channels.querySelector(`[data-step-id="${row.stepId}"]`);
+        target?.scrollIntoView({ block: 'center' });
+      });
+    } else {
+      // 没有输出卡片：说明它是什么，而不是留一个点了没反应的按钮。
+      item.title = t('这一步没有独立的输出卡片：依赖、状态与产物见本行');
+    }
     taskFrag.append(item);
   }
   ui.runTasks.replaceChildren(taskFrag);
@@ -3210,6 +3233,11 @@ function renderRunViews(run) {
     return li;
   });
   ui.runTimeline.replaceChildren(...timelineRows);
+  if (ui.runTimelineNote) {
+    // 快照只带最近 24 条事件（store.publicRun 的 slice(-24)）：时间线不是
+    // 完整历史，这一句必须常驻，不能等用户发现「怎么少了」。
+    ui.runTimelineNote.textContent = t('时间线基于运行快照，最多保留最近 {n} 条事件；完整历史请查看审计记录。', { n: 24 });
+  }
   setRunView(state.runView);
 }
 
@@ -3437,6 +3465,7 @@ function resetStage() {
     ui.runTimeline.hidden = true;
     ui.runTimeline.replaceChildren();
   }
+  if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
   ui.emptyState.hidden = false;
   ui.synthesis.hidden = true;
   ui.synthesis.open = false;
@@ -4029,27 +4058,36 @@ function renderSandboxCapability() {
   if (!ui.sandboxCapability) return;
   const info = state.sandbox || {};
   const mode = ui.setSandboxMode?.value || 'off';
+  const allowNetwork = ui.setSandboxNetwork ? ui.setSandboxNetwork.checked : true;
+  const network = allowNetwork ? t('允许联网') : t('禁止联网');
+
+  // 分开说「用户选了什么」与「本机实际能做到什么」：选了「强制」不等于已经隔离。
+  if (mode === 'off') {
+    ui.sandboxCapability.textContent = t('选择：关闭。实际：不隔离（网络不受限）。');
+    return;
+  }
   if (!info.available) {
-    ui.sandboxCapability.textContent = t(
-      '本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。',
-      { reason: info.note || t('未探测到原因') },
-    );
+    ui.sandboxCapability.textContent = mode === 'required'
+      ? t('本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。', {
+        reason: info.note || t('未探测到原因'),
+      })
+      : t('本机没有可用的沙箱机制：{reason} 「优先」会退回未隔离运行。', {
+        reason: info.note || t('未探测到原因'),
+      });
     return;
   }
   const read = info.readScope === 'unrestricted' ? t('读取不受限') : t('读取受限');
-  const levels = Array.isArray(info.levels) && info.levels.length
-    ? info.levels.join(' / ')
-    : t('未知');
-  const prefix = mode === 'off' ? t('当前未启用。') : '';
-  ui.sandboxCapability.textContent = t(
-    '本机可用：{mechanism}；隔离维度：{levels}；读取范围：{read}。{prefix}',
-    {
-      mechanism: info.mechanism || t('未知'),
-      levels,
-      read,
-      prefix,
-    },
-  );
+  const parts = [
+    t('选择：{mode}', { mode: mode === 'required' ? t('强制使用沙箱') : t('优先使用沙箱') }),
+    t('实际：已隔离（{mechanism}）', { mechanism: info.mechanism || t('未知') }),
+    t('读取范围：{read}', { read }),
+    t('网络：{network}', { network }),
+  ];
+  // 机制不支持网络维度时，勾选框本身不会生效——说清楚，别让用户以为关掉了。
+  if (!allowNetwork && !(Array.isArray(info.levels) && info.levels.includes('network'))) {
+    parts.push(t('本机机制不支持网络隔离，这一项不会生效。'));
+  }
+  ui.sandboxCapability.textContent = parts.join(' · ');
 }
 
 /* ── MCP 客户端权限（C02） ──────────────────────────────── */
@@ -4063,6 +4101,10 @@ function resetMcpClientForm() {
   ui.mcpClientHarnesses.value = '';
   ui.mcpClientProjects.value = '';
   ui.mcpClientModes.value = '';
+  ui.mcpClientWorkspaceRoots.value = '';
+  // 留空表示「用服务端默认」，不是 0；0 是「不限」，两者不能混。
+  ui.mcpClientMaxActive.value = '';
+  ui.mcpClientMaxPerMinute.value = '';
   // 新建时只勾「读取」：最小权限，需要派发再自己开。
   ui.mcpClientRead.checked = true;
   ui.mcpClientDispatch.checked = false;
@@ -4091,6 +4133,15 @@ function editMcpClient(client) {
   ui.mcpClientHarnesses.value = scopeInputText(client.allow?.harnesses);
   ui.mcpClientProjects.value = scopeInputText(client.allow?.projects);
   ui.mcpClientModes.value = scopeInputText(client.allow?.modes);
+  // 工作区根与配额也要能看见、能改：它们同样是权限的一部分，不能只靠 CLI。
+  const roots = client.allow?.workspaceRoots;
+  ui.mcpClientWorkspaceRoots.value = Array.isArray(roots) ? roots.join('\n') : '';
+  ui.mcpClientMaxActive.value = Number.isFinite(Number(client.limits?.maxActiveRuns))
+    ? String(client.limits.maxActiveRuns)
+    : '';
+  ui.mcpClientMaxPerMinute.value = Number.isFinite(Number(client.limits?.maxDispatchesPerMinute))
+    ? String(client.limits.maxDispatchesPerMinute)
+    : '';
   ui.mcpClientRead.checked = client.actions?.read === true;
   ui.mcpClientDispatch.checked = client.actions?.dispatch === true;
   ui.mcpClientCancel.checked = client.actions?.cancel === true;
@@ -4099,13 +4150,46 @@ function editMcpClient(client) {
   ui.mcpClientHint.textContent = t('正在编辑 {id}；改 id 请新建一个。', { id: client.id });
 }
 
+/** 配额输入：空 = 不写这一项（用服务端默认），0 = 不限。 */
+function quotaInput(input) {
+  const text = String(input?.value ?? '').trim();
+  if (!text) return undefined;
+  const value = Number(text);
+  return Number.isFinite(value) ? Math.max(0, Math.floor(value)) : undefined;
+}
+
+function mcpLimitsText(limits) {
+  const active = limits?.maxActiveRuns;
+  const perMinute = limits?.maxDispatchesPerMinute;
+  const show = (value) => (Number.isFinite(Number(value)) ? String(value) : t('默认'));
+  return t('活跃 {n} / 每分钟 {m}', { n: show(active), m: show(perMinute) });
+}
+
 function renderMcpClients(data) {
   if (!ui.mcpClientList) return;
   const rows = [];
-  const builtin = document.createElement('li');
-  builtin.className = 'share-empty';
-  builtin.textContent = t('default（内置）：全部 Harness、全部项目、全部动作，兼容旧版。');
-  rows.push(builtin);
+  // default 是内置身份：这里用服务端返回的真实权限表渲染，而不是一句固定的
+  // 文案——用户要能看见它到底能做什么、配额多少。
+  const builtin = data?.default;
+  const builtinRow = document.createElement('li');
+  builtinRow.className = 'share-empty is-warning';
+  if (builtin) {
+    const actions = Object.entries(builtin.actions || {})
+      .filter(([, on]) => on === true).map(([name]) => name);
+    builtinRow.textContent = t(
+      'default（内置，全权限，兼容旧版）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 无确认',
+      {
+        h: scopeLabel(builtin.allow?.harnesses),
+        p: scopeLabel(builtin.allow?.projects),
+        m: scopeLabel(builtin.allow?.modes),
+        a: actions.length ? actions.join(' / ') : t('无'),
+        quota: mcpLimitsText(builtin.limits),
+      },
+    );
+  } else {
+    builtinRow.textContent = t('default（内置）：全部 Harness、全部项目、全部动作，兼容旧版。');
+  }
+  rows.push(builtinRow);
 
   for (const client of data?.clients || []) {
     const li = document.createElement('li');
@@ -4119,8 +4203,13 @@ function renderMcpClients(data) {
     detail.className = 'share-paths';
     const actions = Object.entries(client.actions || {})
       .filter(([, on]) => on === true).map(([name]) => name);
+    const roots = client.allow?.workspaceRoots;
     detail.textContent = `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}`
+      + ` · ${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}`
+      + ` · ${t('协作模式')}: ${scopeLabel(client.allow?.modes)}`
+      + ` · ${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}`
       + ` · ${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}`
+      + ` · ${t('配额')}: ${mcpLimitsText(client.limits)}`
       + (client.requireConfirm ? ` · ${t('需要 confirm: true')}` : '');
     main.append(title, detail);
 
@@ -4168,6 +4257,14 @@ async function saveMcpClient() {
     ui.mcpClientHint.textContent = t('先填客户端 id。');
     return;
   }
+  const roots = String(ui.mcpClientWorkspaceRoots.value || '')
+    .split('\n').map((line) => line.trim()).filter(Boolean);
+  // 留空 = 不写这一项（服务端默认），0 = 不限；两者语义不同，不能都当 0。
+  const limits = {};
+  const maxActive = quotaInput(ui.mcpClientMaxActive);
+  const maxPerMinute = quotaInput(ui.mcpClientMaxPerMinute);
+  if (maxActive !== undefined) limits.maxActiveRuns = maxActive;
+  if (maxPerMinute !== undefined) limits.maxDispatchesPerMinute = maxPerMinute;
   const payload = {
     id,
     name: ui.mcpClientName.value.trim(),
@@ -4175,9 +4272,7 @@ async function saveMcpClient() {
       harnesses: scopeInput(ui.mcpClientHarnesses.value),
       projects: scopeInput(ui.mcpClientProjects.value),
       modes: scopeInput(ui.mcpClientModes.value),
-      // 工作区收窄不在这个表单里改：沿用原值，避免一次保存把 CLI 设过的
-      // 限制悄悄清空。
-      workspaceRoots: state.mcpClientDraft?.allow?.workspaceRoots || [],
+      workspaceRoots: roots,
     },
     actions: {
       read: ui.mcpClientRead.checked,
@@ -4185,7 +4280,7 @@ async function saveMcpClient() {
       cancel: ui.mcpClientCancel.checked,
       budget: ui.mcpClientBudget.checked,
     },
-    limits: state.mcpClientDraft?.limits || {},
+    limits,
     requireConfirm: ui.mcpClientConfirm.checked,
   };
   ui.mcpClientSave.disabled = true;
@@ -5552,6 +5647,8 @@ function bindEvents() {
   ui.saveSettings.addEventListener('click', () => saveSettings());
   // 模式改了要立刻更新能力说明：选「强制」之前就该看到本机做不到。
   ui.setSandboxMode?.addEventListener('change', renderSandboxCapability);
+  // 联网开关同样影响「实际生效」那句话，改了要立刻重算说明。
+  ui.setSandboxNetwork?.addEventListener('change', renderSandboxCapability);
   ui.mcpClientSave?.addEventListener('click', () => saveMcpClient());
   ui.mcpClientReset?.addEventListener('click', () => resetMcpClientForm());
   // 旧版全局透传只是一条历史记录，不再生效。清掉它需要一次明确的动作，

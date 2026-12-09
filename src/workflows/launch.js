@@ -1,4 +1,6 @@
 import { HttpError, authorizeCwd } from '../security.js';
+import { probeSandbox } from '../sandbox/probe.js';
+import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { renderTemplate, validateTemplate } from './schema.js';
 import { clampBudgetToCeiling } from '../budget.js';
 
@@ -117,4 +119,66 @@ export async function launchWorkflow(core, template, body = {}) {
   const { meta, ...input } = prepareWorkflowRun(core, template, body);
   const run = await core.orchestrator.start(input);
   return { run, meta };
+}
+
+/**
+ * 预演：跑一遍 `prepareWorkflowRun`，把「真正要启动的东西」摊开给界面看。
+ *
+ * 不启动进程、不写文件。它和 `launchWorkflow` 调的是同一个函数，所以预演里
+ * 看到的任务数（含子工作流展开）、执行者、模式、工作目录、预算与沙箱结论
+ * 都和真正启动时一致——前端不再自己推算一套「大概会怎样」。
+ *
+ * 失败时不抛：把 HttpError 的 status/code/原因原样交回，界面照实展示。
+ */
+export function previewWorkflowRun(core, template, body = {}) {
+  try {
+    const prepared = prepareWorkflowRun(core, template, body);
+    const requested = core.config?.settings?.sandbox || {};
+    const probe = probeSandbox();
+    const sandbox = resolveSandboxPolicy({ requested, probe });
+    return {
+      ok: true,
+      plan: {
+        templateId: prepared.meta?.templateId || '',
+        // 有任务图时 mode 固定为 lead（prepareWorkflowRun 已经算过）。
+        mode: prepared.mode || '',
+        harnessIds: [...(prepared.harnessIds || [])],
+        cwd: prepared.cwd || '',
+        projectId: prepared.projectId || '',
+        rounds: prepared.rounds || 0,
+        synthesize: prepared.synthesize !== false,
+        // 设计图里有几个子工作流节点：界面据此说明「任务数是展开后的」。
+        subflows: (prepared.design?.tasks || []).filter((node) => node.kind === 'subflow').length,
+        budget: prepared.budget || null,
+        sandbox: {
+          requested: requested.mode || 'off',
+          ok: sandbox.ok !== false,
+          mode: sandbox.mode || 'off',
+          mechanism: sandbox.mechanism || '',
+          readScope: probe.readScope || '',
+          allowNetwork: sandbox.allowNetwork !== false,
+          reason: sandbox.reason || '',
+        },
+        tasks: (prepared.graph?.tasks || []).map((task) => ({
+          id: task.id,
+          title: task.title || '',
+          // 描述只用来解释「这一步做什么」，截 200 字与运行详情一致。
+          description: typeof task.description === 'string' ? task.description.slice(0, 200) : '',
+          harness: task.assignedHarness || '',
+          dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
+          join: task.join ? { ...task.join } : null,
+          when: task.when ? { ...task.when } : null,
+        })),
+      },
+    };
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return {
+        ok: false, status: error.status, code: error.code || '', problems: [error.message],
+      };
+    }
+    return {
+      ok: false, status: 500, code: 'preview_failed', problems: [String(error?.message || error)],
+    };
+  }
 }
