@@ -524,6 +524,28 @@ icolink triggers rm <id>
 开关只认严格的 `true`：配置文件里写成字符串 `"false"`、`1` 都不算打开。这是
 「启动时自己起 CLI 进程」的授权，不做宽容解析。
 
+## 系统级沙箱（A-407）
+
+**当前状态：能力层已落地，执行层还没接**。已实现的是「本机到底有什么」与「要求隔离
+但做不到时必须拒绝」；把沙箱接进 `spawn` 是下一步，在此之前**任何任务都不会被
+真正隔离**——文档不会比代码更乐观。
+
+| 平台 | 可用机制 | 说明 |
+| --- | --- | --- |
+| Windows | **无** | Job Object / AppContainer 需要 Win32 API，Node 标准库不可达；本项目不为此引入原生依赖 |
+| Linux | `bwrap`（需自行安装） | 用命名空间限制文件、网络与子进程；`firejail` / `nsjail` 探测得到但本批不自动构造参数——写错一个 flag 会静默失效，宁可不选 |
+| macOS | `sandbox-exec`（系统自带） | 用 SBPL profile 收紧写权限与网络 |
+
+- `GET /api/state` 的 `sandbox` 字段给出 `available / mechanism / levels / note`，
+  探测每次现算——装完 `bwrap` 不必重启服务。
+- 策略三档：`off`（默认）、`prefer`（有机制就启用，没有就说明原因后按未隔离跑）、
+  `required`（没有机制**拒绝启动**，不静默降级）。
+- 参数构造只覆盖确定正确的机制：bwrap 把工作目录可写挂载、系统目录只读、
+  `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录与 `/tmp` 的写、
+  按需 `deny network*`。两者都会明确告诉调用方「可写的到底是哪几个目录」。
+- **未验证**：本机是 Windows，bwrap 与 sandbox-exec 的参数构造只有纯函数测试，
+  **没有在 Linux/macOS 实机跑过**。在真机上验证边界之前，不声称「可以隔离不可信任务」。
+
 ## MCP 集成
 
 `node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露八个工具：

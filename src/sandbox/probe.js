@@ -1,0 +1,172 @@
+/**
+ * 系统级沙箱的能力探测（A-407）。
+ *
+ * 这一层只回答一个问题：**这台机器上到底有什么能真的限制子进程**。
+ *
+ * 为什么必须先有它：计划里 A-407 的要求是「限制文件目录 / 限制网络 / 限制子进程 /
+ * 资源上限」，同时明写「不得将普通工作目录校验包装成完整沙箱」「不支持某项隔离
+ * 能力时明确显示」。Node 标准库本身**不提供**任何系统级隔离：
+ *
+ * - Windows：Job Object、受限令牌、AppContainer 都要调 Win32 API，标准库够不着，
+ *   也没有内置命令行等价物 → 没有可用机制（本机实测）。
+ * - Linux：靠外部工具 bwrap / firejail / nsjail（或用户命名空间），存在与否取决于
+ *   发行版与是否安装。
+ * - macOS：`sandbox-exec` 系统自带（已标记废弃但仍在），能限制文件与网络。
+ *
+ * 因此「有没有沙箱」是运行时探测出来的事实，不是配置里写的一个光环。探测不到就
+ * 如实说没有，让上层拒绝「必须隔离」的任务，而不是悄悄按普通模式跑。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+/**
+ * 已知机制。`level` 表示它能覆盖的隔离维度：
+ * - `filesystem`：能限制可写/可读目录；
+ * - `network`：能切断或限制网络；
+ * - `process`：能限制子进程派生（Linux 的 PID 命名空间之类）。
+ *
+ * 只声明「这个工具本身能做什么」，能不能用还要看本机有没有。
+ */
+export const SANDBOX_MECHANISMS = Object.freeze([
+  {
+    id: 'bwrap',
+    label: 'bubblewrap',
+    platforms: ['linux'],
+    binary: 'bwrap',
+    levels: ['filesystem', 'network', 'process'],
+    // 只有能生成正确启动参数的机制才算「可用」：探测到了但不知道怎么正确调用，
+    // 和没有是同一回事，不能拿它去声称「已隔离」。
+    buildable: true,
+    note: '不依赖 root 的命名空间沙箱；多数发行版可通过包管理器安装',
+  },
+  {
+    id: 'nsjail',
+    label: 'nsjail',
+    platforms: ['linux'],
+    binary: 'nsjail',
+    levels: ['filesystem', 'network', 'process'],
+    // nsjail 需要一份配置（protobuf），本批不生成，宁可不选它。
+    buildable: false,
+    note: '基于命名空间的隔离；需要额外配置，本批不自动生成',
+  },
+  {
+    id: 'firejail',
+    label: 'firejail',
+    platforms: ['linux'],
+    binary: 'firejail',
+    levels: ['filesystem', 'network'],
+    // setuid 工具的语义差异较大，参数写错会静默不生效——不纳入自动构造。
+    buildable: false,
+    note: 'setuid 工具；本批不自动生成参数（写错会静默不生效）',
+  },
+  {
+    id: 'sandbox-exec',
+    label: 'sandbox-exec',
+    platforms: ['darwin'],
+    binary: 'sandbox-exec',
+    levels: ['filesystem', 'network'],
+    buildable: true,
+    note: 'macOS 自带（已废弃但可用）；用 SBPL profile 限制文件与网络',
+  },
+]);
+
+/** Windows 上没有任何标准库可达的系统级机制——如实声明，不留一个假的条目。 */
+export const WINDOWS_NOTE = 'Windows 需要 Job Object / AppContainer 等 Win32 API，Node 标准库不可达；'
+  + '本项目不为此引入原生依赖，因此 Windows 上系统级沙箱不可用。';
+
+/**
+ * 在 PATH 里找一个可执行文件。
+ *
+ * Windows 要试 PATHEXT 的组合；POSIX 直接按名字找并用 X_OK 校验。
+ * 注入 `exists` 是为了测试：探测逻辑不该依赖本机装没装那些工具。
+ */
+export function findBinary(binary, {
+  platform = process.platform,
+  pathValue = process.env.PATH || '',
+  exists = defaultExists,
+} = {}) {
+  if (!binary) return '';
+  // 按**目标平台**的路径规则拼接：测试会在 Windows 上模拟 Linux，
+  // 直接用宿主平台的 path.join 会拼出反斜杠，探测结论就跟着错。
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  const dirs = String(pathValue).split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  const exts = platform === 'win32'
+    ? ['', ...String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)]
+    : [''];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = join(dir, binary + ext);
+      if (exists(candidate)) return candidate;
+    }
+  }
+  return '';
+}
+
+function defaultExists(file) {
+  try {
+    const info = fs.statSync(file);
+    if (!info.isFile()) return false;
+    if (process.platform !== 'win32') {
+      // 不可执行的文件不算命中：PATH 里有同名目录/数据文件是常见的。
+      fs.accessSync(file, fs.constants.X_OK);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 探测本机的沙箱能力。
+ *
+ * @returns {{
+ *   platform: string,
+ *   mechanisms: Array<{id: string, label: string, available: boolean, path: string, levels: string[]}>,
+ *   best: string,
+ *   levels: string[],
+ *   note: string,
+ * }}
+ */
+export function probeSandbox({
+  platform = process.platform,
+  pathValue = process.env.PATH || '',
+  exists = defaultExists,
+} = {}) {
+  const mechanisms = SANDBOX_MECHANISMS
+    .filter((item) => item.platforms.includes(platform))
+    .map((item) => {
+      const found = findBinary(item.binary, { platform, pathValue, exists });
+      return {
+        id: item.id,
+        label: item.label,
+        available: Boolean(found),
+        buildable: item.buildable === true,
+        path: found,
+        levels: [...item.levels],
+        note: item.note,
+      };
+    });
+
+  // 只有「装了 + 会正确调用」才算可用。装了 firejail 但没有可靠参数构造，
+  // 把它当成 best 就是在拿安全冒险。
+  const best = mechanisms.find((item) => item.available && item.buildable) || null;
+  const levels = best ? [...best.levels] : [];
+  const unusable = mechanisms.filter((item) => item.available && !item.buildable);
+  let note = '';
+  if (platform === 'win32') note = WINDOWS_NOTE;
+  else if (!best) {
+    const known = mechanisms.map((item) => item.label).join(' / ') || '本平台无已知机制';
+    note = `没有可直接使用的沙箱工具（候选：${known}）；安装 bwrap（Linux）或确认 sandbox-exec（macOS）存在后重试。`;
+  } else if (unusable.length) {
+    note = `同时检测到 ${unusable.map((item) => item.label).join(' / ')}，但本批不自动构造它们的参数，未采用。`;
+  }
+
+  return {
+    platform,
+    mechanisms,
+    best: best ? best.id : '',
+    levels,
+    note,
+  };
+}

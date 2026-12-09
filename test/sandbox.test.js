@@ -1,0 +1,166 @@
+/* 系统级沙箱的能力层（A-407 第一切片）。
+ *
+ * 这一层**不承诺隔离**，只回答三件事：
+ *  1. 本机有没有可用的机制（probe）；
+ *  2. 要求隔离但做不到时，是否拒绝启动（policy，失败关闭）；
+ *  3. 有机制时该怎么拼启动参数（launch，纯函数）。
+ *
+ * 为什么先做这一层：计划明写「不得将普通工作目录校验包装成完整沙箱」和
+ * 「不支持某项隔离能力时明确显示」。先把「有没有」做成可信的事实，再谈执行，
+ * 才不会出现界面上写着「已隔离」而进程其实裸跑。
+ *
+ * 本机是 Windows + 没有 bwrap / sandbox-exec，所以参数构造只做纯函数断言，
+ * **没有任何一条在本机实机验证过**——这一点写进 README，不写进注释了事。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+import { findBinary, probeSandbox } from '../src/sandbox/probe.js';
+import { DEFAULT_SANDBOX_POLICY, normalizeSandboxPolicy, resolveSandboxPolicy } from '../src/sandbox/policy.js';
+import { buildSandboxLaunch } from '../src/sandbox/launch.js';
+
+const CWD = path.resolve('/work/project');
+
+/** 造一个「PATH 里只有这些文件」的存在性判断。 */
+function existsOnly(files) {
+  const set = new Set(files.map((file) => file.toLowerCase()));
+  return (candidate) => set.has(candidate.toLowerCase());
+}
+
+test('A-407 探测：Windows 上如实报告没有可用机制，并写明原因', () => {
+  const probe = probeSandbox({ platform: 'win32', pathValue: 'C:\\Windows', exists: existsOnly([]) });
+  assert.equal(probe.best, '');
+  assert.deepEqual(probe.levels, []);
+  assert.match(probe.note, /Win32 API/);
+  // 不留假条目：Windows 上根本不该列出 bwrap/sandbox-exec。
+  assert.deepEqual(probe.mechanisms, []);
+});
+
+test('A-407 探测：Linux 上装了 bwrap 才算可用', () => {
+  const none = probeSandbox({ platform: 'linux', pathValue: '/usr/bin:/bin', exists: existsOnly([]) });
+  assert.equal(none.best, '');
+  assert.match(none.note, /bwrap|没有可直接使用/);
+
+  const withBwrap = probeSandbox({
+    platform: 'linux',
+    pathValue: '/usr/bin:/bin',
+    exists: existsOnly(['/usr/bin/bwrap']),
+  });
+  assert.equal(withBwrap.best, 'bwrap');
+  assert.deepEqual(withBwrap.levels.sort(), ['filesystem', 'network', 'process']);
+});
+
+test('A-407 探测：装了 firejail 但不会构造参数，不能当它可用', () => {
+  const probe = probeSandbox({
+    platform: 'linux',
+    pathValue: '/usr/bin',
+    exists: existsOnly(['/usr/bin/firejail']),
+  });
+  assert.equal(probe.best, '', '不会正确调用就等于没有');
+  assert.match(probe.note, /firejail/);
+  assert.equal(probe.mechanisms.find((item) => item.id === 'firejail').available, true);
+});
+
+test('A-407 findBinary：按 PATH 与扩展名找，找不到就空串', () => {
+  const posix = findBinary('bwrap', {
+    platform: 'linux', pathValue: '/usr/local/bin:/usr/bin', exists: existsOnly(['/usr/bin/bwrap']),
+  });
+  assert.equal(posix, '/usr/bin/bwrap');
+  assert.equal(findBinary('bwrap', { platform: 'linux', pathValue: '/bin', exists: existsOnly([]) }), '');
+  assert.equal(findBinary('', {}), '');
+});
+
+test('A-407 策略：默认不隔离；非法 mode 回落 off 并给原因', () => {
+  assert.equal(normalizeSandboxPolicy(undefined).mode, 'off');
+  const bad = normalizeSandboxPolicy({ mode: 'on' });
+  assert.equal(bad.mode, DEFAULT_SANDBOX_POLICY.mode);
+  assert.match(bad.reason, /未知的沙箱模式/);
+});
+
+test('A-407 策略：required 但没有机制时拒绝启动，绝不静默降级', () => {
+  const result = resolveSandboxPolicy({
+    requested: { mode: 'required' },
+    probe: { best: '', levels: [], note: '本机没有可用机制' },
+  });
+  assert.equal(result.ok, false, '要求隔离却做不到，必须拒绝');
+  assert.match(result.reason, /要求沙箱但无法提供/);
+});
+
+test('A-407 策略：prefer 在没有机制时按未隔离跑，但把原因说出来', () => {
+  const result = resolveSandboxPolicy({
+    requested: { mode: 'prefer' },
+    probe: { best: '', levels: [], note: '本机没有可用机制' },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, 'off');
+  assert.match(result.reason, /没有可用的沙箱机制/);
+});
+
+test('A-407 策略：有机制时生效，并如实说明网络没被限制', () => {
+  const enforced = resolveSandboxPolicy({
+    requested: { mode: 'required', allowNetwork: false },
+    probe: { best: 'bwrap', levels: ['filesystem', 'process'], note: '' },
+  });
+  assert.equal(enforced.ok, true);
+  assert.equal(enforced.mode, 'enforced');
+  assert.equal(enforced.mechanism, 'bwrap');
+  // 机制不支持 network 维度时，不能默认「已关」。
+  assert.match(enforced.reason, /不支持限制网络/);
+});
+
+test('A-407 参数构造：bwrap 把工作目录挂成可写、系统目录只读，并承接原命令', () => {
+  const launch = buildSandboxLaunch({
+    mechanism: 'bwrap',
+    command: 'claude',
+    args: ['-p', 'hi'],
+    cwd: CWD,
+    allowNetwork: false,
+  });
+  assert.ok(launch);
+  assert.equal(launch.command, 'bwrap');
+  assert.ok(launch.args.includes('--unshare-all'));
+  assert.ok(launch.args.includes('--die-with-parent'));
+  // 不联网时不能出现 --share-net。
+  assert.equal(launch.args.includes('--share-net'), false);
+  // 工作目录必须是可写挂载，且 chdir 到它；系统目录是只读挂载。
+  const bindAt = launch.args.findIndex((item) => item === '--bind');
+  assert.equal(launch.args[bindAt + 1], CWD);
+  assert.equal(launch.args[bindAt + 2], CWD);
+  assert.ok(launch.args.includes('--ro-bind'));
+  assert.ok(launch.args.includes('--chdir'));
+  // `--` 之后必须原样承接命令与参数。
+  const at = launch.args.lastIndexOf('--');
+  assert.deepEqual(launch.args.slice(at + 1), ['claude', '-p', 'hi']);
+  assert.deepEqual(launch.writableRoots, [CWD]);
+});
+
+test('A-407 参数构造：允许联网时 bwrap 用 --share-net 把网络还回去', () => {
+  const launch = buildSandboxLaunch({
+    mechanism: 'bwrap', command: 'claude', args: [], cwd: CWD, allowNetwork: true,
+  });
+  assert.ok(launch.args.includes('--share-net'));
+});
+
+test('A-407 参数构造：sandbox-exec 的 profile 收紧写权限与网络', () => {
+  const launch = buildSandboxLaunch({
+    mechanism: 'sandbox-exec', command: 'claude', args: ['-p', 'hi'], cwd: CWD, allowNetwork: false,
+  });
+  assert.ok(launch);
+  const profile = launch.args[1];
+  assert.match(profile, /\(deny network\*\)/);
+  assert.match(profile, /\(deny file-write\*\)/);
+  assert.ok(profile.includes(CWD), '工作目录必须出现在可写白名单里');
+  assert.deepEqual(launch.args.slice(-3), ['claude', '-p', 'hi']);
+});
+
+test('A-407 参数构造：不支持的机制返回 null，调用方必须按不支持处理', () => {
+  for (const mechanism of ['firejail', 'nsjail', 'nope', '']) {
+    assert.equal(
+      buildSandboxLaunch({ mechanism, command: 'claude', args: [], cwd: CWD }),
+      null,
+      `${mechanism || '(空)'} 不该有参数构造`,
+    );
+  }
+});

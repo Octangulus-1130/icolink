@@ -9,6 +9,7 @@ import { randomBytes } from 'node:crypto';
 import { MODES, clearDetectCache, loginSpec } from './registry.js';
 import { listModels } from './models.js';
 import { NETWORK_BEHAVIOR } from './network.js';
+import { probeSandbox } from './sandbox/probe.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -64,8 +65,23 @@ export function generateToken() {
   return randomBytes(24).toString('base64url');
 }
 
-function sendJson(res, status, payload) {
-  const body = JSON.stringify(payload);
+/**
+ * 沙箱能力的对外摘要（A-407）。
+ *
+ * 只暴露「能不能用、用的哪个、能覆盖哪些维度」，不暴露可执行文件路径
+ * （那属于本机布局，界面不需要）。探测每次现算：装完 bwrap 不必重启服务。
+ */
+function sandboxSummary() {
+  const probe = probeSandbox();
+  return {
+    available: Boolean(probe.best),
+    mechanism: probe.best || '',
+    levels: probe.levels,
+    note: probe.note,
+  };
+}
+
+function sendJson(res, status, payload) {  const body = JSON.stringify(payload);
   res.writeHead(status, {
     ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
@@ -603,6 +619,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 台账在 src/network.js，test/network.test.js 会核对它和真实 fetch 调用点
         // 是否对得上——这条接口是把「文档」和「界面」绑在同一份数据上的那根线。
         network: { behavior: NETWORK_BEHAVIOR },
+        // 系统级沙箱的能力（A-407）：只报「本机有什么」，不报「已启用」。
+        // 界面据此决定要不要显示「沙箱」这一档，以及为什么不可用。
+        sandbox: sandboxSummary(),
         // 版本号的唯一来源是 package.json；界面在设置页展示它，
         // 更新检查也用它当基线。packaged 决定「应用更新」走哪条路径。
         app: {
