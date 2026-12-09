@@ -1,4 +1,5 @@
-import { existsSync, renameSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, renameSync, statSync, readFileSync } from 'node:fs';
 import { atomicWriteJson, readJsonFile } from '../util.js';
 import {
   TRIGGER_ID_RE,
@@ -38,12 +39,23 @@ export class TriggerStore {
     return this.#file;
   }
 
-  #rememberStamp() {
+  /**
+   * 当前文件内容摘要。
+   *
+   * 不用 mtime 判变更：原子写是「临时文件 + rename」，两次写可能落在同一毫秒，
+   * 而不同文件系统的时间戳分辨率不一样——CI 上真的出现过「改了但没重载」。
+   * 文件有 512 KB 上限，30 秒算一次 sha1 的代价可以忽略。
+   */
+  #digestOfFile() {
     try {
-      this.#stamp = statSync(this.#file).mtimeMs;
+      return createHash('sha1').update(readFileSync(this.#file)).digest('hex');
     } catch {
-      this.#stamp = 0;
+      return '';
     }
+  }
+
+  #rememberStamp() {
+    this.#stamp = this.#digestOfFile();
   }
 
   /**
@@ -55,18 +67,13 @@ export class TriggerStore {
    * @returns {boolean} 是否真的重载了
    */
   reloadIfChanged() {
-    let mtime = 0;
-    try {
-      mtime = statSync(this.#file).mtimeMs;
-    } catch {
-      mtime = 0;
-    }
+    const digest = this.#digestOfFile();
     if (!this.#loaded) {
       this.load();
       return true;
     }
-    if (mtime === this.#stamp) return false;
-    if (mtime === 0 && this.#stamp === 0) return false;
+    if (digest === this.#stamp) return false;
+    if (!digest && !this.#stamp) return false;
     this.load();
     return true;
   }
