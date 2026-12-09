@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, writeSync, writeFileSync } from 'n
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeMode } from './mode.js';
+import { cancelActiveRuns } from './quit.js';
 import { assertShortcutName, parseShortcutArgs, writeShortcut } from './shortcut.js';
 
 // electron 是注入式 CommonJS 模块：ESM 的 import 会解析到 npm 包里那个
@@ -354,11 +355,16 @@ app.on('before-quit', async (event) => {
   writeWindowState();
 
   // 关窗时还有协作在跑：先中止，让 runner 把子进程树一并回收，
-  // 否则界面关了、八个 harness 还在后台空转。
+  // 否则界面关了、八个 harness 还在后台空转；下次启动它们会被当孤儿收掉，
+  // 又被恢复提示接着做——同一批文件就有被跑两遍的风险。
+  //
+  // 判据读的是 `state`（大写枚举）。以前这里写的是 `run.status`，字段不存在，
+  // 过滤结果恒为空：关窗从来没取消过任何运行。
   try {
-    const active = core?.store?.list(50)
-      .filter((run) => run.status === 'queued' || run.status === 'running') || [];
-    for (const run of active) core.orchestrator.cancel(run.id);
+    const { active, failed } = cancelActiveRuns(core?.orchestrator, core?.store?.list(50));
+    if (failed.length) {
+      console.warn('[icolink] 关窗时有运行没能取消：', failed.map((item) => `${item.id} ${item.error}`).join('；'));
+    }
     if (active.length) await new Promise((resolve) => setTimeout(resolve, 700));
   } catch {
     /* 取消失败也要继续退出 */
