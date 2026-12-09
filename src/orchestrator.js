@@ -202,7 +202,7 @@ function leadGraphPrompt(task, workers, fix = null) {
   return lines.join('\n');
 }
 
-function synthPrompt(task, results, { sources = [] } = {}) {
+function synthPrompt(task, results, { sources = [], materials = [] } = {}) {
   const blocks = [];
   let budget = SYNTH_TOTAL;
   // 有任务 id 时把它放进小标题：汇总要能写出「这句来自 t1」，
@@ -223,6 +223,19 @@ function synthPrompt(task, results, { sources = [] } = {}) {
       const files = (item.artifacts || []).slice(0, 3).join('、');
       return `- ${item.id}：${item.name || item.harnessId || ''}${files ? `（产出：${files}）` : ''}`;
     });
+  // A-408：材料也要能被引用。只给编号、名称与状态——正文已经在任务里了，
+  // 这里的作用是让最终答案能写「据扫描件 [M2]」，事后回得到那份材料。
+  const materialLines = (materials || [])
+    .filter((item) => item && item.id)
+    .slice(0, 12)
+    .map((item) => {
+      const state = item.status === 'image'
+        ? '图片，未做 OCR'
+        : item.textChars
+          ? `已抽取 ${item.textChars} 字`
+          : (item.reason || item.status || '没有正文');
+      return `- ${item.id}：${item.name || ''}（${state}）`;
+    });
   return [
     '你是这次协作的汇总者。下面是多个 Agent 对同一任务给出的结果。',
     `任务：${task}`,
@@ -230,10 +243,11 @@ function synthPrompt(task, results, { sources = [] } = {}) {
     blocks.join('\n\n'),
     '',
     ...(sourceLines.length ? ['来源索引（引用时用方括号里的编号）：', ...sourceLines, ''] : []),
+    ...(materialLines.length ? ['输入材料索引（引用材料内容时用方括号里的编号，例如「据扫描件 [M2]」）：', ...materialLines, ''] : []),
     '请把它们合并成一份可直接执行的最终答案：',
     '- 保留一致且正确的部分，去掉重复内容',
     '- 对互相矛盾的地方给出你的判断和理由',
-    ...(sourceLines.length
+    ...(sourceLines.length || materialLines.length
       ? ['- 每条关键结论后用方括号标注来源编号，例如「登录接口已就绪 [t2]」；无法确定来源的不要编']
       : []),
     '按「结论 / 方案 / 风险 / 下一步」四段输出，不要提及“代理 A”“Agent 1”这类编号。',
@@ -2306,7 +2320,7 @@ export class Orchestrator {
       this.board?.markStatus(runId, synthesis.id, 'running');
       const result = await this.execute({
         harness: this.#effectiveHarness(author, run),
-        prompt: synthPrompt(task, usable, { sources }),
+        prompt: synthPrompt(task, usable, { sources, materials: this.store.get(runId)?.materials || [] }),
         cwd: run.cwd,
         timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
         signal: controller.signal,

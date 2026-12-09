@@ -193,6 +193,9 @@
         <button class="btn btn-quiet" id="quality-btn" hidden>
           <svg class="ico"><use href="#i-alert"/></svg><span data-i18n="质量">质量</span>
         </button>
+        <button class="btn btn-quiet" id="materials-btn" hidden>
+          <svg class="ico"><use href="#i-folder"/></svg><span data-i18n="材料">材料</span><span class="count" id="materials-count"></span>
+        </button>
         <button class="btn btn-quiet" id="artifacts-btn" hidden>
           <svg class="ico"><use href="#i-folder"/></svg><span data-i18n="产出">产出</span><span class="count" id="artifacts-count"></span>
         </button>
@@ -597,6 +600,33 @@
     <footer class="sheet-foot">
       <div class="foot-actions">
         <button class="btn btn-primary" id="artifact-done" type="button" data-i18n="完成">完成</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
+<!-- 输入材料（A-408）：用户要能看到「系统到底读出了什么、哪些没读出来」。
+     只读预览，正文按份拉取——一次把全部正文塞进快照会把推送撑爆。 -->
+<dialog class="sheet sheet-narrow" id="materials-dialog" aria-labelledby="materials-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="materials-title" data-i18n="这次运行带的材料">这次运行带的材料</h2>
+        <p class="sheet-sub" id="materials-sub"></p>
+      </div>
+      <button class="icon-btn" id="close-materials" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div class="sheet-body">
+      <ul class="artifact-list" id="material-list"></ul>
+      <p class="hint" id="materials-empty" data-i18n="这次运行没有带输入材料。" hidden></p>
+      <p class="hint" id="material-note" hidden></p>
+      <pre class="artifact-text" id="material-text" hidden></pre>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-primary" id="materials-done" type="button" data-i18n="完成">完成</button>
       </div>
     </footer>
   </div>

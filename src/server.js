@@ -10,6 +10,7 @@ import { MODES, clearDetectCache, loginSpec } from './registry.js';
 import { listModels } from './models.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
+import { readMaterialText } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -1303,6 +1304,31 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       sendJson(res, 200, {
         artifacts: core.artifacts.list({ runId, scope }),
         stats: core.artifacts.stats(),
+      });
+      return;
+    }
+
+    // 输入材料的正文预览（A-408）：界面要能让用户看到「系统到底读出了什么」。
+    // 一次只取一份、按次读：正文可能几十万字，塞进运行快照会把推送撑爆。
+    const materialMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/text$/.exec(pathname);
+    if (materialMatch && method === 'GET') {
+      const [, materialRunId, materialId] = materialMatch;
+      const materialRun = core.store.get(materialRunId)
+        || core.store.storage?.readRun?.(materialRunId)
+        || null;
+      if (!materialRun) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const material = (Array.isArray(materialRun.materials) ? materialRun.materials : [])
+        .find((item) => item.id === materialId);
+      if (!material) throw new HttpError(404, '这次运行没有这份材料', 'material_missing');
+      const result = readMaterialText(material, { cwd: materialRun.cwd, maxChars: 20_000 });
+      // 没有正文不是 404：它是材料的一个状态（图片、空解析、文件已不在），
+      // 界面要照着 reason 说明，而不是显示一个「请求失败」。
+      sendJson(res, 200, {
+        material,
+        text: result.text,
+        truncated: result.truncated,
+        path: result.path,
+        reason: result.reason,
       });
       return;
     }

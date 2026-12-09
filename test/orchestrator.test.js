@@ -1555,6 +1555,49 @@ test('O-212 汇总提示词带来源编号，结论可以追溯到任务', async
   assert.equal(t1.harnessId, 'a');
 });
 
+test('A-408 汇总提示词带输入材料编号，结论能追到材料', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-mat-synth-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const materialPath = path.join(roots[0], '需求.txt');
+  fs.writeFileSync(materialPath, '登录必须支持二次验证');
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
+  const store = tempStore(t);
+  let synthPromptSeen = '';
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [{ id: 't1', description: '实现登录', assignedHarness: 'a' }],
+          }),
+        };
+      }
+      if (harness.id === 'lead' && prompt.includes('汇总者')) {
+        synthPromptSeen = prompt;
+        return { ...okStep(harness), output: '结论：已支持二次验证 [M1]' };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a'],
+    mode: 'lead',
+    synthesize: true,
+    cwd: roots[0],
+    materials: [{ path: materialPath, name: '需求.txt', textStatus: 'text', mediaCategory: 'text' }],
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.match(synthPromptSeen, /输入材料索引/, '汇总者要看到材料编号');
+  assert.match(synthPromptSeen, /\[?M1\]?：需求\.txt/, '材料编号与文件名要能对上');
+  assert.deepEqual((done.materials || []).map((item) => item.id), ['M1']);
+});
+
 test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-rt-'))];
   t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));

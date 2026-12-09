@@ -71,9 +71,65 @@ function textOf(value, max) {
 function readBounded(file, maxChars) {
   const info = fs.statSync(file);
   if (!info.isFile()) throw Object.assign(new Error('不是普通文件'), { code: 'missing' });
-  // 按字符上限估一个字节上限，避免把巨型文本整个读进内存再截断。
-  const buf = fs.readFileSync(file, { encoding: 'utf8', flag: 'r' });
-  return { text: buf.slice(0, maxChars), truncated: buf.length > maxChars, bytes: info.size };
+  // 只读够用的前缀：把一份几十 MB 的正文整块读进内存再截断，纯属浪费，
+  // 而界面预览要的往往只是开头几段。UTF-8 最坏 4 字节/字符，按此估算预算。
+  const byteBudget = Math.max(1024, maxChars * 4);
+  const length = Math.min(info.size, byteBudget);
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(length);
+    const read = fs.readSync(fd, buf, 0, length, 0);
+    const chunk = buf.subarray(0, read).toString('utf8');
+    const text = chunk.slice(0, maxChars);
+    // 两种截断都要标出来：文件本身比预算长（没读全），或者读到的前缀里
+    // 字符数就超了（读全了但按字符裁过）。
+    return { text, truncated: info.size > read || chunk.length > maxChars, bytes: info.size };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * 读一份材料的正文（给界面「查看提取内容」用）。
+ *
+ * 与提示词注入共用同一套安全判定：只认纯文本副本或本来就是文本的原件，
+ * 路径必须落在本次运行的工作目录内。读不到时返回原因，不抛异常——
+ * 「没有正文」本身就是一个要展示的结论。
+ *
+ * @returns {{text: string, truncated: boolean, path: string, reason: string}}
+ */
+export function readMaterialText(material, { cwd, maxChars = 20_000 } = {}) {
+  const item = material && typeof material === 'object' ? material : {};
+  const source = item.status === MATERIAL_STATUS.TEXT ? item.path : (item.textPath || '');
+  if (!source) {
+    return {
+      text: '',
+      truncated: false,
+      path: '',
+      reason: item.reason || '这份材料没有可查看的正文',
+    };
+  }
+  let realCwd = '';
+  try {
+    realCwd = fs.realpathSync.native(cwd);
+  } catch {
+    realCwd = '';
+  }
+  let real = '';
+  try {
+    real = fs.realpathSync.native(path.resolve(realCwd || cwd || '.', source));
+  } catch {
+    return { text: '', truncated: false, path: '', reason: '正文文件不存在或不可读' };
+  }
+  if (realCwd && !isInsideRoot(realCwd, real)) {
+    return { text: '', truncated: false, path: '', reason: '正文文件不在工作目录内，拒绝读取' };
+  }
+  try {
+    const read = readBounded(real, maxChars);
+    return { text: read.text, truncated: read.truncated, path: source, reason: '' };
+  } catch {
+    return { text: '', truncated: false, path: '', reason: '正文读取失败' };
+  }
 }
 
 /**

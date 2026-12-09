@@ -119,6 +119,17 @@ const ui = {
   artifactsEmpty: document.getElementById('artifacts-empty'),
   closeArtifacts: document.getElementById('close-artifacts'),
   artifactsDone: document.getElementById('artifacts-done'),
+  // 输入材料（A-408）
+  materialsBtn: document.getElementById('materials-btn'),
+  materialsCount: document.getElementById('materials-count'),
+  materialsDialog: document.getElementById('materials-dialog'),
+  materialsSub: document.getElementById('materials-sub'),
+  materialList: document.getElementById('material-list'),
+  materialsEmpty: document.getElementById('materials-empty'),
+  materialNote: document.getElementById('material-note'),
+  materialText: document.getElementById('material-text'),
+  closeMaterials: document.getElementById('close-materials'),
+  materialsDone: document.getElementById('materials-done'),
   // 项目（P-309）
   projectSelect: document.getElementById('project-select'),
   projectNew: document.getElementById('project-new'),
@@ -1956,6 +1967,77 @@ async function openArtifacts() {
   }
 }
 
+/* ── 输入材料（A-408） ─────────────────────────────────── */
+
+/** 材料状态的界面文案。状态码来自 src/materials.js，这里只负责说出来。 */
+function materialStatusText(item) {
+  switch (item?.status) {
+    case 'text': return t('文本');
+    case 'extracted': return t('已抽取 {n} 字', { n: item.textChars || 0 });
+    case 'image': return t('图片（未做 OCR）');
+    case 'unsupported': return t('未做文本抽取');
+    case 'empty': return t('没有可信正文');
+    case 'too_large': return t('超出解析预算');
+    case 'failed': return t('解析失败');
+    case 'missing': return t('文件已不在');
+    case 'outside': return t('不在工作目录');
+    default: return item?.status || t('未知状态');
+  }
+}
+
+function renderMaterialRows(run) {
+  const list = Array.isArray(run?.materials) ? run.materials : [];
+  ui.materialList.replaceChildren(...list.map((item) => {
+    const row = elem('li', 'artifact is-openable');
+    row.tabIndex = 0;
+    row.setAttribute('role', 'button');
+    const name = elem('code', 'artifact-path', `${item.id} · ${item.name || ''}`);
+    name.title = item.path || item.name || '';
+    const meta = elem('span', 'artifact-meta', [materialStatusText(item), item.reason].filter(Boolean).join(' · '));
+    row.append(name, meta);
+    const open = () => { openMaterialText(run, item).catch((error) => toast(errText(error), 'error')); };
+    row.addEventListener('click', open);
+    row.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      open();
+    });
+    return row;
+  }));
+  ui.materialsEmpty.hidden = list.length > 0;
+  ui.materialsSub.textContent = list.length ? t('{n} 份材料', { n: list.length }) : '';
+}
+
+/** 按份拉正文：运行快照里只有引用，正文在磁盘上按需读。 */
+async function openMaterialText(run, item) {
+  ui.materialNote.hidden = true;
+  ui.materialText.hidden = true;
+  ui.materialText.textContent = '';
+  const data = await api(`/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/text`);
+  if (data?.reason) {
+    ui.materialNote.textContent = data.reason;
+    ui.materialNote.hidden = false;
+  }
+  if (data?.text) {
+    ui.materialText.textContent = data.text;
+    ui.materialText.hidden = false;
+    if (data.truncated) {
+      ui.materialNote.textContent = t('只显示前 {n} 字。', { n: data.text.length });
+      ui.materialNote.hidden = false;
+    }
+  }
+}
+
+function openMaterials() {
+  const run = state.run;
+  if (!run) return;
+  renderMaterialRows(run);
+  ui.materialNote.hidden = true;
+  ui.materialText.hidden = true;
+  ui.materialText.textContent = '';
+  showSheet(ui.materialsDialog);
+}
+
 /* ── 项目（P-309） ────────────────────────────────────── */
 
 /** 默认项目的名字是服务端写死的中文；显示时按语言翻一次，不改存档。 */
@@ -2659,6 +2741,10 @@ function updateHeader(run) {
   // 运行级动作：只在看存档时出现。跑着的时候露出「续跑」只会让人误点。
   const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
   ui.artifactsBtn.hidden = artifacts.length === 0;
+  // 输入材料（A-408）：带过材料才露出入口，数字就是材料份数。
+  const materials = Array.isArray(run.materials) ? run.materials : [];
+  ui.materialsBtn.hidden = materials.length === 0;
+  if (ui.materialsCount) ui.materialsCount.textContent = materials.length ? String(materials.length) : '';
   // 打开历史运行时，项目选择跟着它走：否则侧栏还筛着 A 项目，
   // 输入区却在 B 项目的目录里，下一条指令会落错地方。
   if (run.projectId && run.projectId !== state.projectId
@@ -4523,6 +4609,10 @@ function bindEvents() {
   });
   ui.artifactsDone?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
   ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
+  // 输入材料（A-408）
+  ui.materialsBtn?.addEventListener('click', () => openMaterials());
+  ui.materialsDone?.addEventListener('click', () => hideSheet(ui.materialsDialog));
+  ui.closeMaterials?.addEventListener('click', () => hideSheet(ui.materialsDialog));
   // 预览分页（P-306）：上一段按 offset-limit 回退，下一段用服务端给的
   // nextOffset。不在前端自己算位置——一页多少字符由服务端决定。
   ui.artifactDone?.addEventListener('click', () => hideSheet(ui.artifactDialog));
