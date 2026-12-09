@@ -27,6 +27,7 @@ import { ProjectStore } from '../src/projects.js';
 import { TriggerStore } from '../src/triggers/store.js';
 import { TriggerManager } from '../src/triggers/manager.js';
 import { validateTrigger } from '../src/triggers/schema.js';
+import { ConfigStore } from '../src/config.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -162,6 +163,45 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.fill('#wf-search', '');
   await page.waitForFunction(() => document.querySelectorAll('.wf-node.is-search-hit').length === 0);
 
+  // 键盘连线（C04-1）：出口 Enter 选起点，目标节点 Enter 落点。
+  const edgeCount = await page.locator('#wf-edges path.wf-edge').count();
+  await page.locator('.wf-node[data-id="b"] .wf-port.out').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.wf-node[data-id="d"]').focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(
+    (before) => document.querySelectorAll('#wf-edges path.wf-edge').length === before + 1,
+    edgeCount,
+  );
+  assert.match(await page.locator('.wf-node[data-id="d"]').innerText(), /依赖 2/);
+
+  // 拖动中断（C01-3）：pointercancel 后节点回到按下时的位置，不留拖动态。
+  const beforeDrag = await page.evaluate(() => {
+    const node = document.querySelector('.wf-node[data-id="a"]');
+    return { left: node.style.left, top: node.style.top };
+  });
+  await page.evaluate(() => {
+    const node = document.querySelector('.wf-node[data-id="a"]');
+    const rect = node.getBoundingClientRect();
+    node.dispatchEvent(new PointerEvent('pointerdown', {
+      bubbles: true, cancelable: true, button: 0, clientX: rect.left + 10, clientY: rect.top + 10,
+    }));
+    window.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, cancelable: true, clientX: rect.left + 120, clientY: rect.top + 120,
+    }));
+    window.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
+  });
+  const afterDrag = await page.evaluate(() => {
+    const node = document.querySelector('.wf-node[data-id="a"]');
+    return {
+      left: node.style.left,
+      top: node.style.top,
+      dragging: node.classList.contains('is-dragging'),
+    };
+  });
+  assert.deepEqual({ left: afterDrag.left, top: afterDrag.top }, beforeDrag, '取消拖动要回到原位');
+  assert.equal(afterDrag.dragging, false, '拖动状态必须复位');
+
   // 预演：必须与服务端执行计划一致——汇合策略、子工作流展开后的任务都在里面。
   await page.click('#wf-preview');
   await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });
@@ -200,6 +240,13 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(created.ok, true, created.error);
 
   const runs = new Map();
+  const orchestrator = {
+    started: [],
+    async start(input) {
+      this.started.push(input);
+      return { id: 'run_e2e0002', state: 'RUNNING' };
+    },
+  };
   const core = {
     workflows,
     projects,
@@ -218,7 +265,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
       storage: { readRun: (id) => runs.get(id) || null },
       list: () => [],
     },
-    orchestrator: { start: async () => ({ id: 'run_e2e0002', state: 'RUNNING' }) },
+    orchestrator,
   };
   const manager = new TriggerManager({ core, store: core.triggers });
   core.triggerManager = manager;
@@ -256,7 +303,106 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const body = await page.locator('#trg-test-body').innerText();
   assert.match(body, /权限与模板/);
   // 测试不启动运行：编排层一次都不该被调用。
-  assert.equal(core.orchestrator.started, undefined);
+  assert.equal(orchestrator.started.length, 0);
   assert.match(await page.locator('#trg-test-note').innerText(), /不会创建运行/);
+
+  // 草稿保护（C01-1）：改完切走再回来，未保存的名字还在（不能被刷新覆盖）。
+  await page.click('#trg-test-close');
+  await page.fill('#trg-name', '草稿-未保存');
+  await page.waitForSelector('#trg-form-hint:not([hidden])');
+  await page.click('#nav-sessions');
+  const refreshed = page.waitForResponse(
+    (resp) => resp.url().includes('/api/triggers') && resp.request().method() === 'GET',
+  );
+  await page.click('#nav-triggers');
+  await refreshed;
+  await page.waitForTimeout(150);
+  assert.equal(
+    await page.locator('#trg-name').inputValue(),
+    '草稿-未保存',
+    '刷新不能把未保存的草稿覆盖掉',
+  );
+  assert.equal(await page.locator('#trg-form-hint').isVisible(), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-mcp-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const configFile = path.join(base, 'config.json');
+  fs.writeFileSync(configFile, '{}');
+  const configStore = new ConfigStore(
+    configFile,
+    path.join(base, 'capabilities.json'),
+    path.join(base, 'mcp-clients.json'),
+  );
+  configStore.updateSettings({ workspaceRoots: [base], sandbox: { mode: 'off' }, budget: {} });
+
+  const core = {
+    config: {
+      get settings() { return configStore.settings; },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [],
+      findHarness: (id) => ({ id, name: id, detected: true }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+      get mcpClients() { return configStore.mcpClients; },
+      upsertMcpClient: (raw) => configStore.upsertMcpClient(raw),
+      removeMcpClient: (id) => configStore.removeMcpClient(id),
+    },
+    workflows: new WorkflowStore(path.join(base, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+    },
+    orchestrator: { start: async () => ({ id: 'run_e2e0003', state: 'RUNNING' }), knowledgeOf: () => null },
+  };
+  const token = 'e2e-mcp-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    t.skip(reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#mcp-client-list li', { timeout: 10_000 });
+
+  // 新建一个最小权限客户端：只勾读取，显式配工作区根与配额。
+  await page.fill('#mcp-client-id', 'work');
+  await page.fill('#mcp-client-name', 'Work');
+  await page.fill('#mcp-client-harnesses', 'workbuddy');
+  await page.fill('#mcp-client-workspace-roots', base);
+  await page.fill('#mcp-client-max-active', '3');
+  await page.fill('#mcp-client-max-per-minute', '20');
+  await page.click('#mcp-client-save');
+  await page.waitForFunction(() => document.querySelector('#mcp-client-list')?.innerText.includes('Work（work）'));
+
+  const listText = await page.locator('#mcp-client-list').innerText();
+  assert.match(listText, /活跃 3 \/ 每分钟 20/);
+  assert.match(listText, /工作区根:/);
+  // 内置 default 要按真实权限表展示，并保留「全权限」警告（U01）。
+  assert.match(listText, /全权限/);
+
+  // 编辑：字段要回填，改完能保存。
+  await page.locator('#mcp-client-list li')
+    .filter({ hasText: 'Work（work）' })
+    .getByRole('button', { name: '编辑' })
+    .click();
+  assert.equal(await page.locator('#mcp-client-max-active').inputValue(), '3');
+  assert.equal(await page.locator('#mcp-client-workspace-roots').inputValue(), base);
+  await page.fill('#mcp-client-name', 'Work 2');
+  await page.click('#mcp-client-save');
+  await page.waitForFunction(() => document.querySelector('#mcp-client-list')?.innerText.includes('Work 2（work）'));
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
