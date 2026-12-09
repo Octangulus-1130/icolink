@@ -28,6 +28,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
+import { readAudit } from './audit/query.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
 import { validateTrigger } from './triggers/schema.js';
 import { publicRun } from './store.js';
@@ -1474,6 +1475,39 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         },
       });
       sendJson(res, 200, { stats });
+      return;
+    }
+
+    /* ── 审计流（A-410） ───────────────────────────────── */
+
+    if (pathname === '/api/audit' && method === 'GET') {
+      // 没有审计目录（旧数据目录 / 假 core）时给空页，不要 404：
+      // 界面拿到 404 只会显示「加载失败」，而真实情况是「还没有记录」。
+      const auditDir = core.audit?.dir || '';
+      const result = readAudit(auditDir, {
+        from: url.searchParams.get('from') || '',
+        to: url.searchParams.get('to') || '',
+        type: url.searchParams.get('type') || '',
+        event: url.searchParams.get('event') || '',
+        runId: url.searchParams.get('runId') || '',
+        harnessId: url.searchParams.get('harnessId') || '',
+        projectId: url.searchParams.get('projectId') || '',
+        outcome: url.searchParams.get('outcome') || '',
+        q: url.searchParams.get('q') || '',
+        limit: url.searchParams.get('limit') || 200,
+        cursor: url.searchParams.get('cursor') || '',
+      });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    if (pathname === '/api/audit/status' && method === 'GET') {
+      const status = core.audit?.status?.() || {
+        dir: '', writable: false, files: 0, fileNames: [], bytes: 0, lastError: '',
+      };
+      // 观察者写坏了是「审计整体失效」，不能只让单条记录失败：
+      // 把 store 侧的异常也带出来，界面与 CLI 才有得解释。
+      sendJson(res, 200, { ...status, observerError: core.store?.observerError || '' });
       return;
     }
 
