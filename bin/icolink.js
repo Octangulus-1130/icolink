@@ -13,6 +13,16 @@ import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/b
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
 import { isTerminal } from '../src/status.js';
+import { readAudit } from '../src/audit/query.js';
+import { buildAuditExport } from '../src/audit/export.js';
+
+/** 人类可读的字节数。只用于 CLI 输出，不做精确换算。 */
+function formatBytes(value) {
+  const n = Number(value) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VALUE_FLAGS = new Set([
@@ -21,6 +31,8 @@ const VALUE_FLAGS = new Set([
   'client', 'name', 'harnesses', 'projects', 'modes', 'actions', 'roots', 'confirm',
   'max-active', 'rate', 'params', 'out',
   'every', 'paths', 'project', 'max-runs', 'min-interval', 'secret', 'debounce', 'type', 'reason',
+  // 审计（A-410）
+  'run', 'harness', 'outcome', 'q', 'format', 'from', 'to', 'limit',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -52,6 +64,13 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink recover list                      列出被打断、可以恢复的运行
   icolink recover apply <runId> [--force]   恢复一次被打断的运行（--force 表示已确认）
   icolink recover drop <runId>              放弃恢复，保留失败记录
+  icolink audit list                        最近的生命周期与决策记录
+       [--type run|agent|tool|budget|perm|error|recovery]
+       [--run <runId>] [--harness claude] [--outcome failed] [--q 关键词]
+       [--from ISO] [--to ISO] [--limit 50] [--json]
+  icolink audit export [--format jsonl|csv] [--out 文件]  导出（默认不覆盖）
+  icolink audit status                      实际覆盖范围、写入错误
+  icolink audit prune [--days 30] [--yes]   清理整月文件（默认只列出）
   icolink workflows list                    列出工作流模板
   icolink workflows show <id>               查看一份模板的完整 JSON
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
@@ -613,6 +632,112 @@ async function commandTriggers(argv) {
  * 输出刻意写清「会重跑哪几个节点」：恢复不是「再跑一遍」，用户点下去之前
  * 应该知道哪些成果会复用、哪些会重做。
  */
+/**
+ * 审计（A-410）：不启动服务也能看日志。
+ *
+ * `prune` 默认只列出会删什么，`--yes` 才真删——「按 30 天清理」这条命令
+ * 一旦默认执行，用户第一次跑就少了半年的记录。
+ */
+async function commandAudit(argv) {
+  const { flags, rest } = parseArgs(argv);
+  const action = rest[0] || 'list';
+  const core = createCore();
+  const dir = core.audit?.dir || '';
+
+  if (action === 'status') {
+    const status = core.audit?.status?.() || {
+      dir, files: 0, bytes: 0, retentionDays: 0, lastError: '', oldestAt: '', newestAt: '',
+    };
+    console.log(`目录：${status.dir || '(没有配置)'}`);
+    console.log(`文件：${status.files} 个 · ${formatBytes(status.bytes)}`);
+    console.log(`保留：${status.retentionDays} 天（0 = 永久）`);
+    if (status.oldestAt) {
+      console.log(`覆盖：${status.oldestAt.slice(0, 10)} → ${(status.newestAt || '').slice(0, 10)}`);
+    } else {
+      console.log('覆盖：（还没有记录）');
+    }
+    if (status.lastError) console.log(`写入错误：${status.lastError}`);
+    if (core.store?.observerError) console.log(`观察者错误：${core.store.observerError}`);
+    return;
+  }
+
+  if (action === 'prune') {
+    const days = flags.days === undefined ? undefined : Number(flags.days);
+    const dryRun = flags.yes !== true;
+    const result = core.audit.prune({ days, dryRun });
+    if (!result.removed.length) {
+      console.log('没有需要清理的文件。');
+      return;
+    }
+    console.log(dryRun ? '将要删除：' : '已删除：');
+    for (const name of result.removed) console.log(`  ${name}`);
+    console.log(`剩余 ${formatBytes(result.bytes)}`);
+    if (dryRun) console.log('加 --yes 才会真的删。');
+    return;
+  }
+
+  if (action === 'export') {
+    const format = flags.format === 'csv' ? 'csv' : 'jsonl';
+    const result = buildAuditExport(dir, {
+      format,
+      from: typeof flags.from === 'string' ? flags.from : '',
+      to: typeof flags.to === 'string' ? flags.to : '',
+      type: typeof flags.type === 'string' ? flags.type : '',
+      runId: typeof flags.run === 'string' ? flags.run : '',
+      harnessId: typeof flags.harness === 'string' ? flags.harness : '',
+      outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
+      q: typeof flags.q === 'string' ? flags.q : '',
+    });
+    if (typeof flags.out === 'string' && flags.out) {
+      // 不覆盖已有文件：导出的是一段历史，覆盖掉就找不回来。
+      let target = flags.out;
+      let index = 2;
+      while (fs.existsSync(target)) {
+        target = `${flags.out.replace(/(\.[^.]+)$/, '')}-${index}$1`;
+        index += 1;
+      }
+      fs.writeFileSync(target, result.text, 'utf8');
+      console.log(`已导出 ${result.lines} 条到 ${target}`);
+      if (result.truncated) console.log('注意：触到上限，这份导出不是全量。');
+      return;
+    }
+    process.stdout.write(result.text);
+    return;
+  }
+
+  // 默认 list
+  const result = readAudit(dir, {
+    type: typeof flags.type === 'string' ? flags.type : '',
+    runId: typeof flags.run === 'string' ? flags.run : '',
+    harnessId: typeof flags.harness === 'string' ? flags.harness : '',
+    outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
+    q: typeof flags.q === 'string' ? flags.q : '',
+    from: typeof flags.from === 'string' ? flags.from : '',
+    to: typeof flags.to === 'string' ? flags.to : '',
+    limit: Number(flags.limit) || 50,
+  });
+  if (!result.records.length) {
+    console.log('没有匹配的审计记录。');
+    return;
+  }
+  if (flags.json) {
+    for (const record of result.records) console.log(JSON.stringify(record));
+    return;
+  }
+  for (const record of result.records) {
+    const scope = record.scope || {};
+    const who = [scope.runId, scope.harnessId].filter(Boolean).join(' · ');
+    const outcome = record.outcome ? ` [${record.outcome}]` : '';
+    console.log(`${record.at}  ${record.event}${outcome}`);
+    if (who) console.log(`  ${who}`);
+    if (record.reason) console.log(`  ${record.reason}`);
+    const detail = record.detail ? JSON.stringify(record.detail) : '';
+    if (detail) console.log(`  ${detail.slice(0, 140)}`);
+  }
+  if (result.truncated) console.log(`（扫描到上限 ${result.scanned} 行，用 --from/--to 收窄范围）`);
+  if (result.skipped) console.log(`（跳过 ${result.skipped} 行无法解析的记录）`);
+}
+
 async function commandRecover(argv) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
@@ -1065,6 +1190,7 @@ async function main() {
   if (command === 'mcp-clients') return commandMcpClients(argv);
   if (command === 'workflows') return commandWorkflows(argv);
   if (command === 'recover') return commandRecover(argv);
+  if (command === 'audit') return commandAudit(argv);
   if (command === 'triggers') return commandTriggers(argv);
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);

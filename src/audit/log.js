@@ -173,7 +173,7 @@ export class AuditLog {
    * - 当月文件永不删：正在写的文件被删掉，序号会从 1 重来。
    * - 总字节超闸时从最旧的文件删起，同样跳过当月。
    */
-  prune({ days = this.retentionDays } = {}) {
+  prune({ days = this.retentionDays, dryRun = false } = {}) {
     const now = this.now();
     const current = monthOf(now);
     const keepDays = clampInt(days, 0, 3650, this.retentionDays);
@@ -194,6 +194,11 @@ export class AuditLog {
     }
 
     const drop = (file) => {
+      if (dryRun) {
+        removed.push(file.name);
+        total -= sizes.get(file.name) || 0;
+        return;
+      }
       try {
         rmSync(path.join(this.dir, file.name), { force: true });
         removed.push(file.name);

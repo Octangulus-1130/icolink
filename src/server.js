@@ -29,6 +29,7 @@ import {
 } from './export.js';
 import { buildStats } from './stats.js';
 import { readAudit } from './audit/query.js';
+import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow } from './workflows/launch.js';
 import { validateTrigger } from './triggers/schema.js';
 import { publicRun } from './store.js';
@@ -1521,6 +1522,38 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       // 观察者写坏了是「审计整体失效」，不能只让单条记录失败：
       // 把 store 侧的异常也带出来，界面与 CLI 才有得解释。
       sendJson(res, 200, { ...status, observerError: core.store?.observerError || '' });
+      return;
+    }
+
+    if (pathname === '/api/audit/export' && method === 'GET') {
+      const format = url.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
+      const result = buildAuditExport(core.audit?.dir || '', {
+        format,
+        from: url.searchParams.get('from') || '',
+        to: url.searchParams.get('to') || '',
+        type: url.searchParams.get('type') || '',
+        event: url.searchParams.get('event') || '',
+        runId: url.searchParams.get('runId') || '',
+        harnessId: url.searchParams.get('harnessId') || '',
+        projectId: url.searchParams.get('projectId') || '',
+        outcome: url.searchParams.get('outcome') || '',
+        q: url.searchParams.get('q') || '',
+      });
+      const body = Buffer.from(result.text, 'utf8');
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': format === 'csv'
+          ? 'text/csv; charset=utf-8'
+          : 'application/x-ndjson; charset=utf-8',
+        'Content-Length': body.length,
+        // 文件名只含 ASCII（日期范围），与成果导出同一套理由：
+        // Node 的 header 不接受非 Latin-1 字符。
+        'Content-Disposition': `attachment; filename="${result.filename}"`,
+        // 让界面能显示「这份导出是否被截断」，而不必解析文件。
+        'X-Audit-Lines': String(result.lines),
+        'X-Audit-Truncated': result.truncated ? '1' : '0',
+      });
+      res.end(body);
       return;
     }
 
