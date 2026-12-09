@@ -2869,19 +2869,19 @@ async function send() {
   }
   const prompt = ui.prompt.value.trim();
   const harnessIds = selectedHarnesses().map((harness) => harness.id);
-  // 附件以「磁盘路径」的形式附在指令末尾，而不是把内容读进来：Harness 现在有
-  // Read/Grep 这类工具（--tools default），自己按路径读能保留原始编码，
-  // 也不占上下文；把 PDF/ZIP 的内容塞进提示词反而是一堆乱码。
-  const outgoing = state.attachments.length
-    ? `${prompt}\n\n附件已保存到本机，可直接读取：\n${state.attachments.map((file) => (
-      file.textPath
-        // docx/xlsx/pptx/pdf 是压缩包或二进制，只读文本的工具啃不动。
-        // 落盘时已经抽了一份纯文本，这里把两条路径都给出去，
-        // 让 Harness 自己挑能读的那份，而不是撞一次墙再回头问。
-        ? `- ${file.path}（纯文本版：${file.textPath}）`
-        : `- ${file.path}`
-    )).join('\n')}`
-    : prompt;
+  // A-408：附件不再自己拼进指令，改为随请求发给服务端统一登记。
+  // 服务端会做三件前端做不了的事：按本次 cwd 校验路径、把「抽出了多少字 /
+  // 为什么没正文」写进材料清单、带图片时只挑声明过图片输入能力的参与者。
+  // 拼进指令的老写法看起来能用，但图片和扫描件会被当成「已经读过了」。
+  const materials = state.attachments.map((file) => ({
+    path: file.path,
+    name: file.name,
+    textPath: file.textPath || '',
+    textStatus: file.textStatus || '',
+    kind: file.kind || '',
+    mediaCategory: file.mediaCategory || '',
+    mediaType: file.mediaType || '',
+  }));
 
   // 完全访问的第二次确认。勾选只是「想用」，真正发出去之前必须再点一次；
   // 这里不用 toast 而是 confirm：它需要一次明确的、可取消的决定。
@@ -2900,8 +2900,10 @@ async function send() {
     const data = await api('/api/run', {
       method: 'POST',
       body: {
-        prompt: outgoing,
+        prompt,
         harnessIds,
+        // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
+        ...(materials.length ? { materials } : {}),
         // 项目（P-309）：服务端会按项目范围再校验一次 cwd。
         projectId: state.projectId || undefined,
         mode: state.mode,

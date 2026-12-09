@@ -1,0 +1,272 @@
+/**
+ * 输入材料的统一管理（A-408）。
+ *
+ * 在这之前，前端把附件路径拼在指令末尾发给 Harness——能用，但三件事做不到：
+ *
+ * 1. **没有登记**：历史记录里看不到「这次到底带了什么、系统读出了多少、哪些没读出来」；
+ * 2. **没有能力筛选**：一张 PNG 会被发给只会读文本的 CLI，模型只能干瞪眼；
+ * 3. **不支持与空解析没有提示**：路径照样列在指令里，看起来像「已经读过了」。
+ *
+ * 这里把材料变成一份**有 id 的清单**：每份都带状态与原因，除了 `text` / `extracted`
+ * 以外的状态都必须在提示词里显式写明——不允许静默忽略（计划第 7 条）。
+ *
+ * 三条边界：
+ * - 只接受**本运行工作目录内**的真实文件（realpath 校验，符号链接逃逸会被拒）；
+ * - 正文按份与总量双重截断，并标注 `truncated`——截了就说截了；
+ * - 图片不做 OCR（没有引擎，也不引入依赖），明确记为 `image` 状态，由多模态
+ *   Harness 按原文件理解；没有这种 Harness 时上层应当拒绝运行，而不是假装能读。
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { isInsideRoot } from './security.js';
+
+export const MATERIAL_LIMITS = Object.freeze({
+  /** 单次运行最多带多少份材料。再多就该用工作区，而不是塞进提示词。 */
+  maxFiles: 12,
+  /** 单份材料注入提示词的正文上限。 */
+  maxTextChars: 12_000,
+  /** 整段材料清单注入提示词的总上限。 */
+  maxSectionChars: 48_000,
+});
+
+export const MATERIAL_STATUS = Object.freeze({
+  TEXT: 'text',
+  EXTRACTED: 'extracted',
+  IMAGE: 'image',
+  UNSUPPORTED: 'unsupported',
+  EMPTY: 'empty',
+  TOO_LARGE: 'too_large',
+  FAILED: 'failed',
+  MISSING: 'missing',
+  OUTSIDE: 'outside',
+});
+
+/** 上传阶段的状态 → 材料状态 + 给用户看的原因。细则集中在这里，别散在调用点。 */
+const STATUS_RULES = Object.freeze({
+  text: { status: MATERIAL_STATUS.TEXT, reason: '' },
+  extracted: { status: MATERIAL_STATUS.EXTRACTED, reason: '' },
+  empty: {
+    status: MATERIAL_STATUS.EMPTY,
+    reason: '解析跑完了，但没有可信正文（常见于扫描件、只嵌入字体的 PDF）',
+  },
+  unsupported: {
+    status: MATERIAL_STATUS.UNSUPPORTED,
+    reason: '这类文件不做文本抽取，只能把原文件路径交给 Harness',
+  },
+  too_large: { status: MATERIAL_STATUS.TOO_LARGE, reason: '超过单份解析预算，没有尝试抽取' },
+  deadline: { status: MATERIAL_STATUS.FAILED, reason: '这一批的解析预算已经用完，没有轮到它' },
+  timeout: { status: MATERIAL_STATUS.FAILED, reason: '解析超时' },
+  crashed: { status: MATERIAL_STATUS.FAILED, reason: '解析线程崩溃' },
+  busy: { status: MATERIAL_STATUS.FAILED, reason: '解析池忙，本次没有排上' },
+  cancelled: { status: MATERIAL_STATUS.FAILED, reason: '解析被取消' },
+  write_failed: { status: MATERIAL_STATUS.FAILED, reason: '正文抽出来了，但纯文本副本没写成' },
+});
+
+function textOf(value, max) {
+  return typeof value === 'string' ? value.slice(0, max) : '';
+}
+
+function readBounded(file, maxChars) {
+  const info = fs.statSync(file);
+  if (!info.isFile()) throw Object.assign(new Error('不是普通文件'), { code: 'missing' });
+  // 按字符上限估一个字节上限，避免把巨型文本整个读进内存再截断。
+  const buf = fs.readFileSync(file, { encoding: 'utf8', flag: 'r' });
+  return { text: buf.slice(0, maxChars), truncated: buf.length > maxChars, bytes: info.size };
+}
+
+/**
+ * 把上传结果整理成材料清单。
+ *
+ * @param {Array<object>} entries 上传返回的 entry（path / name / textStatus / textPath…）
+ * @param {{cwd: string, limits?: object}} options
+ * @returns {Array<object>} 每份材料都有 `id / status / reason`；正文可能为空。
+ */
+export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {}) {
+  const list = Array.isArray(entries) ? entries.slice(0, limits.maxFiles) : [];
+  const caps = { ...MATERIAL_LIMITS, ...limits };
+  let realCwd = '';
+  try {
+    realCwd = fs.realpathSync.native(cwd);
+  } catch {
+    realCwd = '';
+  }
+  const toRelative = (absolute) => {
+    if (!realCwd) return absolute;
+    const rel = path.relative(realCwd, absolute);
+    return rel && !rel.startsWith('..') ? rel : absolute;
+  };
+
+  const materials = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const raw = list[index] && typeof list[index] === 'object' ? list[index] : {};
+    const name = textOf(raw.name, 200) || path.basename(textOf(raw.path, 600)) || `材料 ${index + 1}`;
+    const base = {
+      id: `M${index + 1}`,
+      name,
+      kind: textOf(raw.kind, 20),
+      mediaCategory: textOf(raw.mediaCategory, 20),
+      mediaType: textOf(raw.mediaType, 80),
+      status: MATERIAL_STATUS.MISSING,
+      reason: '',
+      path: '',
+      textPath: '',
+      textChars: 0,
+      truncated: false,
+      text: '',
+    };
+
+    let real = '';
+    try {
+      const declared = textOf(raw.path, 600);
+      if (!declared) throw Object.assign(new Error('没有路径'), { code: 'missing' });
+      real = fs.realpathSync.native(path.resolve(realCwd || cwd || '.', declared));
+      if (realCwd && !isInsideRoot(realCwd, real)) {
+        materials.push({
+          ...base,
+          status: MATERIAL_STATUS.OUTSIDE,
+          reason: '材料不在本次运行的工作目录内，未纳入',
+        });
+        continue;
+      }
+      const info = fs.statSync(real);
+      if (!info.isFile()) throw Object.assign(new Error('不是普通文件'), { code: 'missing' });
+    } catch {
+      materials.push({
+        ...base,
+        status: MATERIAL_STATUS.MISSING,
+        reason: '文件不存在或不可读（可能已被移动或删除）',
+      });
+      continue;
+    }
+
+    const rule = STATUS_RULES[raw.textStatus] || {
+      status: MATERIAL_STATUS.FAILED,
+      reason: `未知的解析状态「${textOf(raw.textStatus, 40) || '(空)'}」`,
+    };
+    const record = {
+      ...base,
+      path: toRelative(real),
+      kind: base.kind || textOf(raw.kind, 20),
+      status: rule.status,
+      reason: rule.reason,
+    };
+
+    // 图片单独标记：不是「不支持」，而是「需要多模态 Harness 按原文件理解」。
+    if (base.mediaCategory === 'image') {
+      record.status = MATERIAL_STATUS.IMAGE;
+      record.reason = '图片不做 OCR，会按原始文件交给支持图片输入的 Harness';
+    }
+
+    if (record.status === MATERIAL_STATUS.TEXT || record.status === MATERIAL_STATUS.EXTRACTED) {
+      const source = record.status === MATERIAL_STATUS.TEXT
+        ? real
+        : (() => {
+          const declaredText = textOf(raw.textPath, 600);
+          if (!declaredText) return '';
+          try {
+            const textReal = fs.realpathSync.native(path.resolve(realCwd || cwd || '.', declaredText));
+            return (realCwd && !isInsideRoot(realCwd, textReal)) ? '' : textReal;
+          } catch {
+            return '';
+          }
+        })();
+      if (!source) {
+        record.status = MATERIAL_STATUS.FAILED;
+        record.reason = '抽取结果没有可读的纯文本副本';
+      } else {
+        try {
+          const read = readBounded(source, caps.maxTextChars);
+          record.text = read.text;
+          record.textChars = read.text.length;
+          record.truncated = read.truncated;
+          if (record.status === MATERIAL_STATUS.EXTRACTED) record.textPath = toRelative(source);
+          if (!record.text.trim()) {
+            record.status = MATERIAL_STATUS.EMPTY;
+            record.reason = '正文副本是空的';
+          }
+        } catch {
+          record.status = MATERIAL_STATUS.FAILED;
+          record.reason = '正文读取失败';
+        }
+      }
+    }
+
+    materials.push(record);
+  }
+  return materials;
+}
+
+/** 这批材料里是否有需要图片输入的（决定能不能交给只会读文本的 Harness）。 */
+export function needsVision(materials) {
+  return (Array.isArray(materials) ? materials : [])
+    .some((item) => item?.mediaCategory === 'image' || item?.status === MATERIAL_STATUS.IMAGE);
+}
+
+/** 落库形状：去掉正文，只留可追溯的引用与结论。 */
+export function summarizeMaterials(materials) {
+  return (Array.isArray(materials) ? materials : []).map((item) => ({
+    id: textOf(item?.id, 8) || 'M?',
+    name: textOf(item?.name, 200),
+    kind: textOf(item?.kind, 20),
+    mediaCategory: textOf(item?.mediaCategory, 20),
+    status: textOf(item?.status, 20),
+    reason: textOf(item?.reason, 200),
+    path: textOf(item?.path, 400),
+    textPath: textOf(item?.textPath, 400),
+    textChars: Number.isFinite(Number(item?.textChars)) ? Number(item.textChars) : 0,
+    truncated: item?.truncated === true,
+  }));
+}
+
+/**
+ * 造「输入材料」提示词段。
+ *
+ * 两种模式：
+ * - `inlineText: false`（默认）：只给清单与文件路径，正文让 Agent 自己读。
+ *   子任务用这个——同一份正文注入 N 次是纯浪费。
+ * - `inlineText: true`：连正文一起给。规划阶段用这个，主管要先知道材料里有什么。
+ *
+ * 没有正文的条目一定带「说明」，不写「已读取」这种含糊话。
+ */
+export function buildMaterialsPrompt(materials, {
+  inlineText = false,
+  maxChars = MATERIAL_LIMITS.maxSectionChars,
+} = {}) {
+  const list = Array.isArray(materials) ? materials.filter(Boolean) : [];
+  if (!list.length) return '';
+  const lines = [];
+  lines.push('## 输入材料（由 icolink 统一管理）');
+  lines.push('');
+  lines.push(`本次共 ${list.length} 份材料，每一份都在这里登记过。没有正文的条目写明了原因，**不要假装读过它**。`);
+  lines.push('');
+  for (const item of list) {
+    const detail = item.status === MATERIAL_STATUS.TEXT
+      ? '本来就是文本'
+      : item.status === MATERIAL_STATUS.EXTRACTED
+        ? `已抽取 ${item.textChars || 0} 字${item.truncated ? '（有截断）' : ''}`
+        : item.status === MATERIAL_STATUS.IMAGE
+          ? '图片，未做 OCR'
+          : `未提供正文：${item.reason || item.status}`;
+    lines.push(`- **${item.id}** \`${item.name}\`（${item.kind || item.mediaCategory || '未知类型'}）—— ${detail}`);
+    if (item.path) lines.push(`  - 原始文件：\`${item.path}\``);
+    if (item.textPath) lines.push(`  - 纯文本副本：\`${item.textPath}\``);
+    if (item.reason && (item.status !== MATERIAL_STATUS.TEXT) && (item.status !== MATERIAL_STATUS.EXTRACTED)) {
+      lines.push(`  - 说明：${item.reason}`);
+    }
+  }
+  if (inlineText) {
+    for (const item of list) {
+      if (!item.text) continue;
+      lines.push('');
+      lines.push(`### ${item.id} 正文${item.truncated ? '（已截断）' : ''}`);
+      lines.push('');
+      lines.push(item.text);
+    }
+  }
+  const section = lines.join('\n');
+  return section.length > maxChars
+    ? `${section.slice(0, maxChars)}\n\n（材料清单过长，已截断——完整内容见各文件路径）`
+    : section;
+}

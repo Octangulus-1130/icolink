@@ -1,6 +1,9 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
+import {
+  assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision, summarizeMaterials,
+} from './materials.js';
 
 import { clampInt, normalizeRounds, nowIso } from './util.js';
 import { HIGH_PRIVILEGE_ENV, executeHarness } from './runner.js';
@@ -829,6 +832,8 @@ export class Orchestrator {
     // 落盘：它是「这一次怎么起进程」的即时结论，探测结果本来就可能随机器变化。
     // 运行结束时删掉，避免长期驻留。
     this.sandboxPlans = new Map();
+    // A-408：每次运行的输入材料提示词段（full 给规划，manifest 给子任务）。
+    this.materialPrompts = new Map();
     // 每次运行一本预算账（O-210）。放在编排器手里而不是 store 里：账要活着
     // 才能随时读时钟判时长，store 里存的只是快照。
     this.budgets = new Map();
@@ -937,7 +942,8 @@ export class Orchestrator {
     // 用户「这一次想用 A、下一次想用 B」是常态，为此改一次全局设置再改回来
     // 既费事又容易忘了还原。
     const picked = input.models && typeof input.models === 'object' ? input.models : {};
-    const effective = harnesses.map((item) => {
+    // 材料里的图片要求「能看图的参与者」，因此这里可能被过滤成子集。let 而非 const。
+    let effective = harnesses.map((item) => {
       const want = picked[item.id];
       if (typeof want !== 'string') return item;
       const model = want.trim().slice(0, 80);
@@ -1020,6 +1026,42 @@ export class Orchestrator {
     const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
       fullAccess: permission.mode === 'full',
     });
+
+    // ── A-408：输入材料 ──────────────────────────────────────
+    //
+    // 材料在这里统一登记（路径校验、状态、抽取正文），而不是让前端把路径
+    // 直接拼进指令。理由见 src/materials.js 的注释：没有登记就没有审计，
+    // 没有能力筛选就会把图片发给只会读文本的 CLI。
+    const materials = Array.isArray(input.materials) && input.materials.length
+      ? assembleMaterials(input.materials, { cwd })
+      : [];
+    if (materials.length && materialsNeedsVision(materials)) {
+      // 图片只能交给声明过图片输入能力的参与者：能力画像里 imageInput === true。
+      // unknown / false 都不算——把图发给读不了的 CLI，等于静默丢掉一张图。
+      const profiles = typeof this.config.capabilityProfiles === 'function'
+        ? this.config.capabilityProfiles()
+        : {};
+      const capable = effective.filter((harness) => profiles?.[harness.id]?.entries?.imageInput?.value === true);
+      if (!capable.length) {
+        const images = materials.filter((item) => item.mediaCategory === 'image').length;
+        throw new HttpError(
+          409,
+          `这次任务带了 ${images} 张图片，但没有任何参与者声明了图片输入能力（能力画像里 imageInput 未确认）；`
+            + '请换一个支持多模态的 Harness，或移除图片后重试',
+          'materials_need_vision',
+        );
+      }
+      // 只保留能看图的：文本任务本来还能给更多人做，但材料是整批交给本次运行的。
+      effective = capable;
+    }
+    // 两个版本：规划阶段连正文一起给（主管要先知道材料里有什么），
+    // 子任务只给清单与路径（同一份正文注入 N 次纯属浪费）。
+    const materialPrompts = materials.length
+      ? {
+        full: buildMaterialsPrompt(materials, { inlineText: true }),
+        manifest: buildMaterialsPrompt(materials),
+      }
+      : null;
     // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
     const envPolicy = {};
     for (const harness of effective) envPolicy[harness.id] = envPolicyFor(harness);
@@ -1098,6 +1140,14 @@ export class Orchestrator {
 
     if (this.board) this.board.open(run.id, { prompt, cwd });
 
+    // A-408：材料清单落进运行记录（去掉正文，只留引用与结论）。
+    // 放在 createRun 之后单独 update：createRun 的字段表是固定的，往里塞新键
+    // 会被 sanitize 丢掉，而「看起来写了、其实没落盘」正是要避免的事。
+    if (materials.length) {
+      this.store.updateRun(run.id, { materials: summarizeMaterials(materials) });
+      this.materialPrompts.set(run.id, materialPrompts);
+    }
+
     // A-407：沙箱计划在这里结算一次，整次运行共用。
     // 完全访问的运行**绕过沙箱**（那本来就是「把文件权限交给模型」），但结论里
     // 必须写明「本次未隔离」——不能让用户以为两层都开了。
@@ -1130,7 +1180,8 @@ export class Orchestrator {
 
     this.#execute(run.id, {
       harnesses: effective,
-      prompt,
+      // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
+      prompt: materialPrompts ? `${prompt}\n\n${materialPrompts.full}` : prompt,
       mode,
       rounds: run.rounds,
       synthesize,
@@ -1751,6 +1802,8 @@ export class Orchestrator {
         this.controllers.delete(runId);
         // 沙箱计划随运行结束一起释放；它只对这一趟有效。
         this.sandboxPlans.delete(runId);
+        // 材料清单同样只对这一次运行有效（正文可能很大，不该长期驻留）。
+        this.materialPrompts.delete(runId);
       }
 
       const run = this.store.get(runId);
@@ -2832,8 +2885,12 @@ export class Orchestrator {
         // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
         // 而不是把整份需求文档再读一遍。
         const overview = globalBrief(prompt);
+        // A-408：材料清单（不含正文）跟着每个子任务走。没有它，子任务只会在
+        // 整体摘要里看到「有材料」四个字——那等于让每个人都重新去找一遍。
+        const materialManifest = this.materialPrompts.get(runId)?.manifest || '';
         const stepPrompt = `${task.description}${contextInfo.text}${guard}${fixHint}`
-          + `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）`;
+          + `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）`
+          + (materialManifest ? `\n\n${materialManifest}` : '');
 
         const startedAtDate = new Date();
         // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的

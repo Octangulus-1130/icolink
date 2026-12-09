@@ -559,6 +559,9 @@ export class Store {
       // 设计图（A-404）：模板运行时把节点类型/条件/分支/文件/坐标一起存下来，
       // 「保存运行的任务图为模板」才能原样回到画布。普通运行是 null。
       design: sanitizeDesignGraph(input.design),
+      // 输入材料清单（A-408）。createRun 不接收它——编排层在材料校验完之后
+      // 用 updateRun 补写，因为「有没有材料」要到路径校验之后才知道。
+      materials: sanitizeMaterials(input.materials),
       // 恢复血缘（A-406）：从哪条运行、按什么原因、第几次恢复出来的。
       recovery: sanitizeRecovery(input.recovery),
       quality: sanitizeQuality(input.quality),
@@ -895,6 +898,9 @@ export class Store {
     });
     if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
     if (patch.note !== undefined) run.note = String(patch.note).slice(0, 400);
+    // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
+    // 一份 PDF 的全文撑大，正文本来就有独立副本。
+    if (patch.materials !== undefined) run.materials = sanitizeMaterials(patch.materials);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
@@ -1219,6 +1225,8 @@ function sanitizeStoredRun(item) {
     graph: sanitizeTaskGraph(item.graph),
     // 设计图（A-404）：读取时也要走同一套清洗，否则「存了一次、重启就没了」。
     design: sanitizeDesignGraph(item.design),
+    // 输入材料清单（A-408）：不再存正文，只留引用与结论。
+    materials: sanitizeMaterials(item.materials),
     recovery: sanitizeRecovery(item.recovery),
     quality: sanitizeQuality(item.quality),
     sources: sanitizeSources(item.sources),
@@ -1477,6 +1485,33 @@ function sanitizeBranch(raw) {
 }
 
 /** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
+/**
+ * 输入材料清单的落盘形状（A-408）。
+ *
+ * 只留引用与结论，**不留正文**：一份 PDF 的全文会把会话文件撑大几个量级，而
+ * 正文本来就有独立的纯文本副本（`textPath`）。旧记录没有这个字段就是 `null`。
+ */
+function sanitizeMaterials(raw) {
+  if (!Array.isArray(raw)) return null;
+  const list = raw
+    .filter((item) => item && typeof item === 'object')
+    .slice(0, 12)
+    .map((item) => ({
+      id: typeof item.id === 'string' ? item.id.slice(0, 8) : '',
+      name: typeof item.name === 'string' ? item.name.slice(0, 200) : '',
+      kind: typeof item.kind === 'string' ? item.kind.slice(0, 20) : '',
+      mediaCategory: typeof item.mediaCategory === 'string' ? item.mediaCategory.slice(0, 20) : '',
+      status: typeof item.status === 'string' ? item.status.slice(0, 20) : '',
+      reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
+      path: typeof item.path === 'string' ? item.path.slice(0, 400) : '',
+      textPath: typeof item.textPath === 'string' ? item.textPath.slice(0, 400) : '',
+      textChars: Number.isFinite(Number(item.textChars)) ? Math.max(0, Number(item.textChars)) : 0,
+      truncated: item.truncated === true,
+    }))
+    .filter((item) => item.id);
+  return list.length ? list : null;
+}
+
 /**
  * 沙箱结论的落盘形状（A-407）。
  *

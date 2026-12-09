@@ -1368,6 +1368,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 本次是否额外跑一次模型评审（O-208）。设置里打开过就默认带上，
         // 单次请求也可以显式关掉——它是额外一次 CLI 调用，要让人有得选。
         qualityModelReview: body.qualityModelReview === true,
+        // 输入材料（A-408）：这里只收敛形状，路径是否在工作目录内由编排层
+        // 用 realpath 校验——越界的材料会被拒绝，不会靠前端自觉。
+        materials: Array.isArray(body.materials)
+          ? body.materials.slice(0, 12).map((item) => ({
+            path: typeof item?.path === 'string' ? item.path : '',
+            name: typeof item?.name === 'string' ? item.name : '',
+            textPath: typeof item?.textPath === 'string' ? item.textPath : '',
+            textStatus: typeof item?.textStatus === 'string' ? item.textStatus : '',
+            kind: typeof item?.kind === 'string' ? item.kind : '',
+            mediaCategory: typeof item?.mediaCategory === 'string' ? item.mediaCategory : '',
+            mediaType: typeof item?.mediaType === 'string' ? item.mediaType : '',
+          }))
+          : undefined,
       });
       console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
       sendJson(res, 201, { run: publicRun(run) });
