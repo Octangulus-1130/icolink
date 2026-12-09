@@ -154,3 +154,19 @@ test('验收 HIGH：textStatus 命中原型链时落到明确的失败状态，�
     assert.match(list[0].reason, /未知的解析状态/);
   }
 });
+
+test('验收 MEDIUM：PNG 标成「文本」会被服务端改判，绕不过视觉闸', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'fake.txt');
+  fs.writeFileSync(file, pngHeader(100, 100));
+  const { assembleMaterials, needsVision } = await import('../src/materials.js');
+  const list = assembleMaterials(
+    [{ name: 'fake.txt', path: 'fake.txt', textStatus: 'text', mediaCategory: '' }],
+    { cwd: dir },
+  );
+  assert.notEqual(list[0].status, 'text', '客户端说「文本」不该被直接采信');
+  assert.equal(list[0].mediaCategory, 'image');
+  assert.match(list[0].reason, /内容实际是/);
+  // 改判之后必须真的触发能力闸，否则改判只是换了个字段名。
+  assert.equal(needsVision(list), true);
+});

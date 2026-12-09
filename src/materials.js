@@ -21,6 +21,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isInsideRoot } from './security.js';
+import { sniffMedia } from './artifacts/metadata.js';
+
+/** 只读文件头：判类型不该为了 4KB 把一份大文件整个读进内存。 */
+function readHead(file, bytes) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buffer = Buffer.alloc(bytes);
+      const read = fs.readSync(fd, buffer, 0, bytes, 0);
+      return buffer.subarray(0, read);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
 
 export const MATERIAL_LIMITS = Object.freeze({
   /** 单次运行最多带多少份材料。再多就该用工作区，而不是塞进提示词。 */
@@ -260,6 +277,24 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       record.reason = '图片不做 OCR，会按原始文件交给支持图片输入的 Harness';
     }
 
+    // 客户端说「这是文本」不算数：读之前先按文件头看它到底是什么。
+    // 否则把一张 PNG 标成 `textStatus:'text'` + `mediaCategory:''` 就能
+    // 绕过 imageInput 能力闸，把二进制当正文塞进提示词——这正是 A-408
+    // 承诺要防的「把图片发给只会读文本的 CLI」。
+    if (record.status === MATERIAL_STATUS.TEXT) {
+      const head = readHead(real, 4096);
+      const sniffed = head ? sniffMedia(head, path.basename(real)) : null;
+      if (sniffed && ['image', 'pdf', 'archive'].includes(sniffed.category)) {
+        record.status = sniffed.category === 'image'
+          ? MATERIAL_STATUS.IMAGE
+          : MATERIAL_STATUS.UNSUPPORTED;
+        record.mediaCategory = sniffed.category;
+        record.mediaType = sniffed.mediaType;
+        record.reason = `内容实际是 ${sniffed.mediaType}，不是文本；已按原文件处理`;
+      }
+    }
+    // 注意这里是**两个** if：改判之后状态已经不是 text，第二个分支就不该再进——
+    // 否则「没有可读的纯文本副本」会把刚才的结论覆盖掉。
     if (record.status === MATERIAL_STATUS.TEXT || record.status === MATERIAL_STATUS.EXTRACTED) {
       const source = record.status === MATERIAL_STATUS.TEXT
         ? real
