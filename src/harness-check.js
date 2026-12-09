@@ -30,6 +30,21 @@ export const CHECK_STATUS = Object.freeze({
 export const SELF_CHECK_PROMPT = '这是一次连通性自检。请只回复两个字母：OK。不要使用任何工具，不要读写文件，不要解释。';
 export const SELF_CHECK_EXPECT = 'OK';
 
+/** 深度自检（`deep: true`）用的结构化输出指令：只考「能不能按格式回 JSON」。 */
+export const SELF_CHECK_JSON_PROMPT = '这是一次结构化输出自检。请只输出一行 JSON：{"ok":true}。不要解释，不要使用工具，不要读写文件。';
+
+/**
+ * 单项能力的结论。
+ *
+ * 与三级 `status` 分开：三级是「这个 Harness 现在能不能用」，能力是「它会不会
+ * 这件事」。一个能用的 Harness 完全可能不具备图片输入，反过来也一样。
+ */
+export const ABILITY_STATUS = Object.freeze({
+  VERIFIED: 'verified',
+  FAILED: 'failed',
+  UNKNOWN: 'unknown',
+});
+
 function digest(text, max = 120) {
   return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
@@ -50,6 +65,9 @@ export async function runSelfCheck({
   cwd = '',
   timeoutMs = 60_000,
   signal = null,
+  // 深度自检：多花一次调用，真验「能不能按 JSON 回」。默认关——
+  // 自检是用户点的，不该悄悄多烧一次模型调用。
+  deep = false,
 } = {}) {
   const at = new Date().toISOString();
   const stages = {
@@ -84,6 +102,8 @@ export async function runSelfCheck({
     stages.functional = { ok: false, detail: '没有可用的执行器，未做功能验证', durationMs: 0, skipped: true };
   } else {
     const started = Date.now();
+    // 数一下输出分几块到达：>1 才说明流式真的在工作。
+    let chunks = 0;
     try {
       const result = await execute({
         harness,
@@ -94,7 +114,7 @@ export async function runSelfCheck({
         // 自检不需要密钥；也不该因为某个 Harness 没授权而判它不可用。
         secrets: {},
         extraEnv: {},
-        onChunk: null,
+        onChunk: () => { chunks += 1; },
       });
       const output = String(result?.output || '');
       const ok = result?.state === 'COMPLETED' && output.trim().length > 0;
@@ -108,12 +128,18 @@ export async function runSelfCheck({
         // 有没有按约定回 OK 是「模型是否听话」，不是「连通性」。只记录，不参与判定：
         // 有些 CLI 会加一句「好的，OK」，那同样说明它跑通了。
         matched: output.toUpperCase().includes(SELF_CHECK_EXPECT),
+        // 传输方式由执行器回报：走没走 stdin 是我们自己的选择，但「真的走了」
+        // 只能在运行之后确认，所以记在这里而不是靠配置推断。
+        stdinMode: result?.stdinMode === true,
+        chunks,
       };
     } catch (error) {
       stages.functional = {
         ok: false,
         detail: String(error?.message || error).slice(0, 160),
         durationMs: Date.now() - started,
+        stdinMode: false,
+        chunks,
       };
     }
   }
@@ -125,7 +151,93 @@ export async function runSelfCheck({
   else if (stages.functional.ok) status = CHECK_STATUS.PARTIAL;
   else status = CHECK_STATUS.PARTIAL;
 
-  return { at, status, stages };
+  // ── 单项能力（O-204 补齐） ───────────────────────────────
+  //
+  // 以前计划里的七项（stdin / 流式 / 异常退出 / 取消 / 结构化输出 / 临时目录
+  // 读写 / 网络）一项都没有独立结论，界面上只能看到一个笼统的「已实测」。
+  // 现在逐项给结论，并且**只把真做过的记为 verified**：
+  //   · stdin、流式 —— 从刚才那次真实调用里取证，零额外成本；
+  //   · 结构化输出 —— 只有 deep=true 才发第二次调用去真验；
+  //   · 取消 / 临时目录 / 网络 —— 确定性验证需要受控的长任务或外部网络，
+  //     自检不发起，明确记 unknown 并写明原因，而不是假装验过。
+  const abilities = {
+    stdin: stages.functional.ok && stages.functional.stdinMode
+      ? { status: ABILITY_STATUS.VERIFIED, detail: '指令确实通过 stdin 传入' }
+      : {
+        status: ABILITY_STATUS.UNKNOWN,
+        detail: stages.functional.ok
+          ? '这次没有走 stdin（该 Harness 配置为命令行参数，或执行器未回报传输方式）'
+          : '功能调用没有跑通，无法判定传输方式',
+      },
+    streaming: stages.functional.ok && Number(stages.functional.chunks) > 1
+      ? {
+        status: ABILITY_STATUS.VERIFIED,
+        detail: `输出分 ${stages.functional.chunks} 块到达`,
+      }
+      : {
+        status: ABILITY_STATUS.UNKNOWN,
+        detail: stages.functional.ok
+          ? '输出一次性到达，无法区分「不支持流式」与「这次回得太快」'
+          : '功能调用没有跑通，无法判定流式',
+      },
+    structured: { status: ABILITY_STATUS.UNKNOWN, detail: '未做深度自检（deep 未开启）' },
+    cancellation: {
+      status: ABILITY_STATUS.UNKNOWN,
+      detail: '取消需要一条受控的长任务才能验；自检不额外发起调用',
+    },
+    tempdir: {
+      status: ABILITY_STATUS.UNKNOWN,
+      detail: '临时目录读写依赖该 CLI 的文件工具权限，自检不替用户做这个授权',
+    },
+    network: {
+      status: ABILITY_STATUS.UNKNOWN,
+      detail: 'CLI 自己的联网能力（如网页抓取）需要外部网络与相应权限，自检不探测',
+    },
+  };
+
+  // 深度自检：再发一次调用，要求回一行 JSON。这是唯一能证明「结构化输出真的
+  // 能用」的方式——help 里有 --output-format json 只说明参数存在。
+  if (deep && stages.functional.ok && typeof execute === 'function') {
+    const started = Date.now();
+    try {
+      const result = await execute({
+        harness,
+        prompt: SELF_CHECK_JSON_PROMPT,
+        cwd,
+        timeoutMs,
+        signal,
+        secrets: {},
+        extraEnv: {},
+        onChunk: null,
+      });
+      const output = String(result?.output || '');
+      const start = output.indexOf('{');
+      const end = output.lastIndexOf('}');
+      let parsed = null;
+      if (start !== -1 && end > start) {
+        try {
+          parsed = JSON.parse(output.slice(start, end + 1));
+        } catch {
+          parsed = null;
+        }
+      }
+      abilities.structured = parsed && parsed.ok === true
+        ? { status: ABILITY_STATUS.VERIFIED, detail: '按约定回了 {"ok":true}', durationMs: Date.now() - started }
+        : {
+          status: ABILITY_STATUS.FAILED,
+          detail: parsed ? '回了 JSON，但内容不是 {"ok":true}' : `没有回出可解析的 JSON：${digest(output, 80) || '（空）'}`,
+          durationMs: Date.now() - started,
+        };
+    } catch (error) {
+      abilities.structured = {
+        status: ABILITY_STATUS.FAILED,
+        detail: String(error?.message || error).slice(0, 160),
+        durationMs: Date.now() - started,
+      };
+    }
+  }
+
+  return { at, status, stages, abilities };
 }
 
 /** 一句话结论，给界面与日志用。 */

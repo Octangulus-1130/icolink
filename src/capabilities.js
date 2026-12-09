@@ -125,6 +125,28 @@ export const CAPABILITIES = Object.freeze([
     hint: '每次调用都能指定模型，而不是只能改全局配置',
     patterns: [/--model\b/i],
   },
+  {
+    // O-203 补齐：模型清单能不能问出来，决定「选模型」是挑清单还是手填。
+    key: 'modelDiscovery',
+    label: '可发现模型清单',
+    hint: '能列出当前账号可用的模型，而不是只能手填一个名字',
+    patterns: [/--list-models?\b/i, /\bmodels?\s+list\b/i, /\/v1\/models\b/i],
+  },
+  {
+    // 多模态是硬筛选条件之一：声明了才参与筛选，帮助里命中才算 probe。
+    key: 'imageInput',
+    label: '图片输入',
+    hint: '能把图片作为输入交给模型（多模态）',
+    patterns: [/--image\b/i, /\bimage_path\b/i, /--input-image\b/i],
+  },
+  {
+    // 这条刻意没有 help 模式：帮助文本里几乎不会写「我的会话是隔离的」。
+    // 只认预设或用户显式声明，别从只言片语里推断——推断错的代价是并发串会话。
+    key: 'sessionIsolation',
+    label: '并发会话隔离',
+    hint: '同时跑多个任务时互不串会话，决定同一个 Harness 能不能并发',
+    patterns: [],
+  },
 ]);
 
 export const CAPABILITY_KEYS = Object.freeze(CAPABILITIES.map((item) => item.key));
@@ -177,6 +199,10 @@ export function declaredFromPreset(preset) {
   }
   // 自定义 Harness 默认走 stdin；预设若显式声明 stdin，同样算能力。
   if (preset.promptTransport === 'stdin') declared.stdinPrompt = true;
+  // 有 modelsFrom 就说明「可以问模型清单」这件事被配置过（CLI 命令或网关 GET）。
+  if (preset.modelsFrom && typeof preset.modelsFrom === 'object') declared.modelDiscovery = true;
+  // 会话隔离属于「预设自己知道」的事实：显式声明才认，默认留 unknown。
+  if (preset.sessionIsolation === true) declared.sessionIsolation = true;
 
   // 预设里手写的 capabilities 优先级最高，允许覆盖上面的推导。
   return { ...declared, ...normalizeDeclared(preset.capabilities) };

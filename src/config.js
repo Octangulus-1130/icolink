@@ -58,6 +58,9 @@ function defaultSettings() {
     artifactRetentionDays: 30,
     // 新会话默认是否勾选「结束后汇总」。
     synthesizeByDefault: true,
+    // O-208 模型评审（规则校验之外的主观判断）。默认关闭：它是**额外一次完整
+    // CLI 调用**，和独立复核同理，不该让所有人替这个功能买单。
+    qualityModelReview: false,
     // 完全访问的「能力开关」，不是默认授权。
     // 打开它只表示允许用户为某一次任务单独申请完全访问；每次运行仍要带
     // 一次显式确认（见 orchestrator.resolvePermission）。默认关闭：它等于
@@ -179,6 +182,9 @@ function sanitizeSettings(raw) {
     synthesizeByDefault: source.synthesizeByDefault === undefined
       ? base.synthesizeByDefault
       : Boolean(source.synthesizeByDefault),
+    qualityModelReview: source.qualityModelReview === undefined
+      ? base.qualityModelReview
+      : Boolean(source.qualityModelReview),
     // 只认真正的 true：字符串 "false"、1、"on" 都不该把这道闸打开。
     allowFullAccess: source.allowFullAccess === true,
     budget: {

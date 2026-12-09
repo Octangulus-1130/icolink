@@ -53,6 +53,9 @@ export async function runGraph(normalized, {
   assign = null,
   review = null,
   quality = true,
+  // 模型评审（O-208 第 7 条）：规则校验之外的主观判断。由调用方注入，因为
+  // 「用哪个 Harness、走不走闸门」是编排层的决定；不注入就保持 null。
+  qualityReview = null,
   concurrency = 4,
   signal = null,
   onEvent = null,
@@ -415,10 +418,28 @@ export async function runGraph(normalized, {
     && progress.cancelled === 0
     && progress.completed + progress.skipped === graph.size;
 
-  // O-208：收尾时跑一次规则校验。结论只由规则决定，模型评审若能拿到就作为
+  // O-208：收尾时跑一次规则校验。结论只由规则决定；模型评审若能拿到就作为
   // 附加信息带出去。`quality: false` 时不跑——单测里大量假 execute 产出的
   // 结果本来就没有文件，跑一遍只会得到一堆噪音。
-  const qualityReport = quality ? assessQuality(graph, { modelReview: null }) : null;
+  //
+  // 模型评审的定位是「附加信息」：它既不能把规则判过的结果翻成失败，也不能
+  // 因为自己挂了就影响收尾。所以这里吞掉异常、只记 null。
+  let modelReview = null;
+  if (quality && typeof qualityReview === 'function') {
+    try {
+      modelReview = await qualityReview({
+        prompt: normalized?.prompt || '',
+        results: graph.tasks.map((task) => ({
+          id: task.id,
+          title: task.title || '',
+          output: String(task.output || ''),
+        })),
+      }) || null;
+    } catch {
+      modelReview = null;
+    }
+  }
+  const qualityReport = quality ? assessQuality(graph, { modelReview }) : null;
   if (qualityReport && qualityReport.verdict !== 'ok') {
     emit({
       type: 'quality_attention', verdict: qualityReport.verdict, reasons: qualityReport.reasons,

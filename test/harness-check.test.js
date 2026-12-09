@@ -86,3 +86,76 @@ test('O-204 自检指令要求固定回答，且不碰文件', () => {
   assert.match(SELF_CHECK_PROMPT, /OK/);
   assert.match(SELF_CHECK_PROMPT, /不要读写文件/);
 });
+
+/* ── 单项能力（计划里原来七项都没有独立结论） ───────────── */
+
+test('O-204 单项能力：stdin 与流式从真实调用取证，其余显式 unknown', async () => {
+  let calls = 0;
+  const result = await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    execute: async ({ onChunk }) => {
+      calls += 1;
+      onChunk?.('O');
+      onChunk?.('K');
+      return { state: 'COMPLETED', output: 'OK', stdinMode: true };
+    },
+  });
+
+  assert.equal(calls, 1, 'depth 未开启时只该有一次调用');
+  assert.equal(result.abilities.stdin.status, 'verified');
+  assert.match(result.abilities.stdin.detail, /stdin/);
+  assert.equal(result.abilities.streaming.status, 'verified');
+  assert.match(result.abilities.streaming.detail, /2 块/);
+
+  // 这三项需要受控长任务 / 文件授权 / 外部网络，自检不发起：
+  // 必须留 unknown 并写明原因，不能假装验过。
+  for (const key of ['cancellation', 'tempdir', 'network']) {
+    assert.equal(result.abilities[key].status, 'unknown', `${key} 不能凭空 verified`);
+    assert.ok(result.abilities[key].detail.length > 10, `${key} 要说清为什么没验`);
+  }
+  assert.equal(result.abilities.structured.status, 'unknown', 'deep 未开时不做结构化');
+});
+
+test('O-204 一次性输出不算流式：既不说支持，也不说不支持', async () => {
+  const result = await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    execute: async ({ onChunk }) => {
+      onChunk?.('OK');
+      return { state: 'COMPLETED', output: 'OK', stdinMode: false };
+    },
+  });
+  assert.equal(result.abilities.streaming.status, 'unknown');
+  assert.match(result.abilities.streaming.detail, /一次性到达/);
+  assert.equal(result.abilities.stdin.status, 'unknown');
+  assert.match(result.abilities.stdin.detail, /没有走 stdin/);
+});
+
+test('O-204 深度自检：真发第二次调用验结构化输出（成功与失败两条路）', async () => {
+  let calls = 0;
+  const ok = await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    deep: true,
+    execute: async ({ prompt }) => {
+      calls += 1;
+      if (prompt.includes('结构化输出自检')) return { state: 'COMPLETED', output: '{"ok":true}' };
+      return { state: 'COMPLETED', output: 'OK', stdinMode: true };
+    },
+  });
+  assert.equal(calls, 2, '深度自检要多发一次调用');
+  assert.equal(ok.abilities.structured.status, 'verified');
+
+  const bad = await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    deep: true,
+    execute: async ({ prompt }) => {
+      if (prompt.includes('结构化输出自检')) return { state: 'COMPLETED', output: '抱歉，我不能只回 JSON' };
+      return { state: 'COMPLETED', output: 'OK' };
+    },
+  });
+  assert.equal(bad.abilities.structured.status, 'failed');
+  assert.match(bad.abilities.structured.detail, /JSON/);
+});

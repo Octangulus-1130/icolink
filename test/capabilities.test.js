@@ -60,32 +60,44 @@ const CODEBUDDY_HELP = `Usage: codebuddy|cbc [options] [command] [prompt]
   --model <model>                                  Model for the current session
 `;
 
-test('dsh：真实 help 片段能确认六项，无证据的三项停在 unknown', () => {
+test('dsh：真实 help 片段能确认六项，其余停在 unknown', () => {
   const profile = buildProfile({ harnessId: 'dsh', helpText: DSH_HELP, version: '0.2.2-rc.5' });
   assert.equal(profile.source, 'probe');
-  assert.equal(profile.entries.stdinPrompt.value, true);
-  assert.equal(profile.entries.streaming.value, true);
-  assert.equal(profile.entries.jsonOutput.value, true);
-  assert.equal(profile.entries.permissionModes.value, true);
-  assert.equal(profile.entries.resume.value, true);
-  assert.equal(profile.entries.extraDirs.value, true);
+  for (const key of ['stdinPrompt', 'streaming', 'jsonOutput', 'permissionModes', 'resume', 'extraDirs']) {
+    assert.equal(profile.entries[key].value, true, `${key} 应被 help 确认`);
+    assert.equal(profile.entries[key].source, 'probe', `${key} 应来自实测`);
+  }
   // dsh headless 的 help 里没有 --tools / --mcp-config，也没声明过。
   assert.equal(profile.entries.tools.value, null, '没看到不等于不支持');
   assert.equal(profile.entries.tools.source, 'unknown');
   assert.equal(profile.entries.mcp.value, null);
   assert.equal(profile.entries.modelSelect.value, null);
+  // 会话隔离刻意没有 help 模式：帮助文本里不会写「我的会话是隔离的」，
+  // 所以这一项永远只能是 unknown 或 declared，绝不能被探测推断成 true。
+  assert.equal(profile.entries.sessionIsolation.value, null);
+  assert.equal(profile.entries.sessionIsolation.source, 'unknown');
   assert.equal(profile.summary.confirmed, 6);
-  assert.equal(profile.summary.unknown, 3);
+  // 12 项都要有结论（probe / declared / unknown 三者之和等于词表长度）。
+  assert.equal(
+    profile.summary.confirmed + profile.summary.declared + profile.summary.unknown,
+    CAPABILITY_KEYS.length,
+  );
 });
 
-test('codebuddy：九项全部由 help 确认，且每条都带得出证据行', () => {
+test('codebuddy：九项由 help 确认，且每条都带得出证据行', () => {
   const profile = buildProfile({ harnessId: 'workbuddy', helpText: CODEBUDDY_HELP, version: '2.181.0' });
-  assert.equal(profile.summary.confirmed, CAPABILITY_KEYS.length);
-  assert.equal(profile.summary.unknown, 0);
-  for (const key of CAPABILITY_KEYS) {
+  // 新增的三项里，会话隔离没有任何 help 模式，因此不可能来自 probe；
+  // 其余旧九项仍然必须逐条拿到证据。
+  for (const key of ['stdinPrompt', 'streaming', 'jsonOutput', 'tools', 'permissionModes',
+    'resume', 'extraDirs', 'mcp', 'modelSelect']) {
     assert.equal(profile.entries[key].source, 'probe', `${key} 应来自实测`);
     assert.ok(profile.entries[key].evidence.length > 0, `${key} 缺少证据`);
   }
+  assert.equal(profile.entries.sessionIsolation.value, null, 'help 里不会写会话是否隔离');
+  assert.equal(
+    profile.summary.confirmed + profile.summary.declared + profile.summary.unknown,
+    CAPABILITY_KEYS.length,
+  );
   assert.match(profile.entries.stdinPrompt.evidence, /pipes/i);
 });
 
@@ -168,6 +180,25 @@ test('预设里手写的 capabilities 覆盖推导结果', () => {
     capabilities: { tools: false },
   });
   assert.equal(declared.tools, false);
+});
+
+test('O-203 新增三项：模型清单从 modelsFrom 推导，会话隔离与图片输入只认显式声明', () => {
+  // 有 modelsFrom 就说明「能问模型清单」这件事被配置过（CLI 命令或网关 GET）。
+  const withModels = declaredFromPreset({ modelsFrom: { via: 'http', path: '/models' } });
+  assert.equal(withModels.modelDiscovery, true);
+  // 会话隔离在帮助文本里体现不出来，只认预设显式声明，绝不由其他字段推断。
+  assert.equal(Object.hasOwn(withModels, 'sessionIsolation'), false);
+  assert.equal(Object.hasOwn(withModels, 'imageInput'), false);
+
+  const explicit = declaredFromPreset({ sessionIsolation: true, capabilities: { imageInput: true } });
+  assert.equal(explicit.sessionIsolation, true);
+  assert.equal(explicit.imageInput, true);
+
+  // 没有声明时画像里是 unknown，而不是 false——「没验证」不等于「不支持」。
+  const profile = buildProfile({ harnessId: 'x', helpText: '' });
+  assert.equal(profile.entries.sessionIsolation.value, null);
+  assert.equal(profile.entries.sessionIsolation.source, 'unknown');
+  assert.equal(profile.entries.modelDiscovery.source, 'unknown');
 });
 
 test('summarizeProfile 在没有任何画像时也给出可渲染的数字', () => {

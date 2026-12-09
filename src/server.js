@@ -54,6 +54,8 @@ export const STATIC_FILES = new Map([
   ['/progress.js', ['progress.js', 'text/javascript; charset=utf-8']],
   // A-404：编辑器拆成「纯模型 + DOM」两个模块，同样要登记。
   ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
+  // A-405：触发器视图与编辑器一样是独立模块。
+  ['/triggers.js', ['triggers.js', 'text/javascript; charset=utf-8']],
   ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
@@ -1343,6 +1345,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 授权结果会写进 run.permission，跑完就结束，不留任何全局状态。
         fullAccess: body.fullAccess === true,
         acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+        // 本次是否额外跑一次模型评审（O-208）。设置里打开过就默认带上，
+        // 单次请求也可以显式关掉——它是额外一次 CLI 调用，要让人有得选。
+        qualityModelReview: body.qualityModelReview === true,
       });
       console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
       sendJson(res, 201, { run: publicRun(run) });

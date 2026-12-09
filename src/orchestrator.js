@@ -17,6 +17,7 @@ import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph
 import { evaluateCondition } from './task-graph/condition.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
+import { buildQualityPrompt, parseQualityReview } from './task-graph/quality.js';
 import {
   BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
 } from './budget.js';
@@ -1095,6 +1096,9 @@ export class Orchestrator {
       rounds: run.rounds,
       synthesize,
       synthesizer,
+      // O-208 模型评审的开关跟着这一趟走：ctx 是 #execute 唯一的输入面，
+      // 不放在这里，#execute 里就读不到（它没有 input 这个变量）。
+      qualityModelReview: input.qualityModelReview === true,
       // 续跑计划只在这一次请求里有效，不落进 ctx 之外的任何全局状态。
       resume: input.resumePlan || null,
       // 模板带来的现成任务图（A-403）；与 resume 互斥，正常不会同时出现。
@@ -1674,7 +1678,7 @@ export class Orchestrator {
   async #execute(runId, ctx) {
     const {
       harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
-      nodeMap = null,
+      nodeMap = null, qualityModelReview = false,
     } = ctx;
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
@@ -1697,10 +1701,11 @@ export class Orchestrator {
             this.store.get(runId)?.planFallback,
             graph,
             nodeMap,
+            qualityModelReview,
           );
         }
         else if (mode === 'resume') {
-          await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume, nodeMap);
+          await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume, nodeMap, qualityModelReview);
         }
         else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
       } finally {
@@ -2552,7 +2557,7 @@ export class Orchestrator {
     }));
   }
 
-  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null) {
+  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null, qualityModelReview = false) {
     const [lead, ...workers] = harnesses;
     // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
     // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
@@ -2715,6 +2720,31 @@ export class Orchestrator {
         }
         return parseReview(step.output);
       },
+      /**
+       * O-208 模型评审。
+       *
+       * 与上面的独立复核同理：这是**额外一次完整 CLI 调用**，只有用户显式打开
+       * （设置里的 `qualityModelReview`，或本次请求带 `qualityModelReview: true`）
+       * 才发起。默认关闭，不让所有人替这个功能买单。
+       *
+       * 记成 `deliverable: false` 的一步：它不产出交付物，算进「有没有结果」会让
+       * 汇总误判；但调用本身仍走 #runStep，所以并发闸门、超时、取消、落盘全都
+       * 和其它步骤一致。
+       */
+      qualityReview: (qualityModelReview === true
+        || this.config.settings.qualityModelReview === true) && roster.length
+        ? async (summary) => {
+          const reviewer = roster[0];
+          const step = await this.#runStep(runId, reviewer, {
+            prompt: buildQualityPrompt(summary),
+            role: 'worker',
+            label: '结果质量评审',
+            deliverable: false,
+          });
+          if (step.state !== STATES.COMPLETED) return null;
+          return parseQualityReview(step.output);
+        }
+        : null,
       execute: async (task, ctx) => {
         const run = this.store.get(runId);
         if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
