@@ -260,6 +260,7 @@ const ui = {
   setHarnessConcurrent: document.getElementById('set-harness-concurrent'),
   setTimeout: document.getElementById('set-timeout'),
   setAllowFullAccess: document.getElementById('set-allow-full-access'),
+  setAutoResume: document.getElementById('set-auto-resume'),
   legacyEnvRow: document.getElementById('legacy-env-row'),
   legacyEnvNote: document.getElementById('legacy-env-note'),
   clearLegacyEnv: document.getElementById('clear-legacy-env'),
@@ -3369,6 +3370,9 @@ function openSettings() {
   // 完全访问的能力开关。它本身不授权任何一次运行：打开之后输入区才会
   // 出现「本次完全访问」，每一次还要单独勾选并确认。
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
+  // 崩溃后自动恢复（A-406）。只认严格的 true：这是「启动时自己起 CLI 进程」
+  // 的授权，界面上呈现为一个普通勾选框，但落盘值不能靠 Truthy 推断。
+  ui.setAutoResume.checked = settings.autoResume === true;
   // 预算：留空表示「不限」，不要填一个 0——0 会被读成「一开头就超」。
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
@@ -3429,6 +3433,8 @@ async function saveSettings() {
     synthesizeByDefault: ui.setSynth.checked,
     // 只是「允许申请」的开关，保存它不会给任何一次运行发权限。
     allowFullAccess: ui.setAllowFullAccess.checked,
+    // 启动时自动恢复可安全续跑的运行。默认关闭，只对常驻服务生效。
+    autoResume: ui.setAutoResume.checked,
     // 预算（O-210）。空输入 = 不设这一项，不能写成 0。
     budget: {
       policy: ['stop', 'ask', 'degrade'].includes(ui.setBudgetPolicy.value)

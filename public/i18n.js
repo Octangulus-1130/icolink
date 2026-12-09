@@ -287,6 +287,10 @@ const EN = {
   '允许为单次任务开启': 'Allow per-task opt-in',
   '打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。':
     'Turn this on to show the “Full access for this task” switch in the composer. Every task still needs its own tick and confirmation. Turning it off leaves running tasks alone; new runs can only use the workspace.',
+  '崩溃后自动恢复': 'Resume after a crash',
+  '打开后自动续跑可安全恢复的运行': 'Continue safely recoverable runs automatically',
+  '只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。':
+    'Only runs that are safe to resume automatically are touched: those with no task mid-flight when the process died. Runs that had a task running, or already had failures, still wait for a human. Applies to the background service only; recover on the command line always stays read-only.',
   '旧版全局透传已停用': 'Legacy global passthrough is off',
   '这些变量已不再自动下发：{names}': 'These variables are no longer passed automatically: {names}',
   '这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。':

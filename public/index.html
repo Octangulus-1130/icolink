@@ -934,6 +934,16 @@
             <span class="field-note" data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。">打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。</span>
           </label>
         </div>
+        <div class="field-row">
+          <label class="field">
+            <span data-i18n="崩溃后自动恢复">崩溃后自动恢复</span>
+            <span class="check check-inline">
+              <input type="checkbox" id="set-auto-resume">
+              <span data-i18n="打开后自动续跑可安全恢复的运行">打开后自动续跑可安全恢复的运行</span>
+            </span>
+            <span class="field-note" data-i18n="只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。">只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。</span>
+          </label>
+        </div>
         <div class="field-row" id="legacy-env-row" hidden>
           <div class="field">
             <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
