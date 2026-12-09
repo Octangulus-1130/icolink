@@ -95,6 +95,7 @@ const EN = {
   '文件已不在': 'File is gone',
   '第 {from}–{to} 字，共 {total} 字': 'Characters {from}–{to} of {total}',
   '第 {from}–{to} 字 · 文件较大，只读了前 {size}': 'Characters {from}–{to} · large file, only the first {size} was read',
+  '第 {from}–{to} 字 · 只预览了前 {size}，预览窗口到此为止；全文请下载原件': 'Characters {from}–{to} · preview limited to the first {size}; download the original for the full text',
   '上一段': 'Previous',
   '下一段': 'Next',
   '类型：{type}': 'Type: {type}',

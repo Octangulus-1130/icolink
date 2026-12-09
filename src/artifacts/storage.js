@@ -159,6 +159,7 @@ export async function readPreviewSlice(file, {
         fileBytes: info.size,
         truncated: false,
         partial: false,
+        windowExhausted: false,
         nextOffset: null,
         reason: 'binary',
       };
@@ -181,6 +182,9 @@ export async function readPreviewSlice(file, {
       // 只读了头部时 total 只是「读到的这一段有多少字」，不是全文长度。
       // 界面必须据此改写「共 N 字」，否则它会对着一个 2 MB 的窗口报全文长度。
       partial: info.size > byteCap,
+      // 窗口本身也读完了：文件比预览窗口大，且这一页已经到窗口末尾。
+      // 界面要说清「预览到此为止」，不能让「下一页」变灰看起来像全文读完。
+      windowExhausted: info.size > byteCap && next >= total,
       nextOffset: next < total ? next : null,
     };
   } finally {

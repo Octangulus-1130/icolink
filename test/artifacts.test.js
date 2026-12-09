@@ -532,6 +532,28 @@ test('P-304 检查之后路径被换成另一个文件时，预览拒绝读取',
   assert.ok(entry.artifactId);
 });
 
+test('P-304 大文件预览：窗口读完要明确标记，不能冒充全文', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'big.txt');
+  // 10 KB 纯 ASCII：预览窗口 4 KB，窗口内正好 4096 个字符。
+  fs.writeFileSync(file, 'a'.repeat(10_000));
+  const { readPreviewSlice } = await import('../src/artifacts/storage.js');
+  const first = await readPreviewSlice(file, { maxBytes: 4096, limit: 200 });
+  assert.equal(first.partial, true, '文件比窗口大：total 只是窗口内的字数');
+  assert.equal(first.windowExhausted, false);
+  assert.equal(first.nextOffset, 200);
+
+  // 翻到窗口末尾：下一页按钮会变灰，但界面靠 windowExhausted 说清「到此为止」，
+  // 而不是让用户以为 10 KB 的文件只有 4096 字。
+  const last = await readPreviewSlice(file, {
+    maxBytes: 4096, offset: first.total - 100, limit: 200,
+  });
+  assert.equal(last.partial, true);
+  assert.equal(last.windowExhausted, true);
+  assert.equal(last.nextOffset, null);
+  assert.ok(last.total < 10_000, `窗口内 total 不该报全文长度，实际 ${last.total}`);
+});
+
 test('P-304 setScope 可以把产出标成最终交付，id 不变', async (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'final.md');

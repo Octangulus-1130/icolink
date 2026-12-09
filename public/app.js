@@ -1352,10 +1352,15 @@ function renderArtifactPreview() {
   const from = total ? data.offset + 1 : 0;
   const to = data.offset + (data.text || '').length;
   // partial 表示服务端只读了文件头部：这时 total 不是全文长度，不能写成「共 N 字」。
+  // 窗口读完了还要再说一句「到此为止」——只把「下一页」变灰，看起来像全文结束。
   ui.artifactRange.textContent = data.partial
-    ? t('第 {from}–{to} 字 · 文件较大，只读了前 {size}', {
-      from, to, size: formatBytes(data.fileBytes),
-    })
+    ? (data.windowExhausted
+      ? t('第 {from}–{to} 字 · 只预览了前 {size}，预览窗口到此为止；全文请下载原件', {
+        from, to, size: formatBytes(data.fileBytes),
+      })
+      : t('第 {from}–{to} 字 · 文件较大，只读了前 {size}', {
+        from, to, size: formatBytes(data.fileBytes),
+      }))
     : t('第 {from}–{to} 字，共 {total} 字', { from, to, total });
   ui.artifactPrev.disabled = !data.offset;
   ui.artifactNext.disabled = data.nextOffset == null;
