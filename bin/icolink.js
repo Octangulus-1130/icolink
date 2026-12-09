@@ -749,6 +749,8 @@ async function commandAudit(argv) {
   }
   if (result.truncated) console.log(`（扫描到上限 ${result.scanned} 行，用 --from/--to 收窄范围）`);
   if (result.skipped) console.log(`（跳过 ${result.skipped} 行无法解析的记录）`);
+  // 整份文件读不了与「坏行」分开说：整月记录消失时不能只显示「跳过 1 行」。
+  if (result.unreadable) console.log(`（${result.unreadable} 个审计文件整份读不了：超过读取上限、不是普通文件或没有权限）`);
 }
 
 async function commandRecover(argv) {

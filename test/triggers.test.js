@@ -601,3 +601,47 @@ test('A-405 监听路径越界：不挂监听，并把原因写回触发器', (t
     manager.stop();
   }
 });
+/* ── 复核第二轮：结算回写、跨进程读入、空范围 ───────────── */
+
+test('A-405 结算回写不复活 CLI 的停用（recordOutcome 也先对齐磁盘）', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const service = new TriggerStore(file);
+  const cli = new TriggerStore(file);
+  service.load();
+  cli.load();
+  const created = cli.create({ name: 'x', workflowId: 'wf_abcdefgh', type: 'manual' }, {
+    workflow: {}, harnessIds: HARNESSES, validate,
+  });
+  cli.setEnabled(created.trigger.id, false);
+  // 服务端没显式 reload，直接走运行结束的结算回写。
+  service.recordOutcome(created.trigger.id, { runId: 'run_x', state: 'COMPLETED' });
+  const fresh = new TriggerStore(file);
+  fresh.load();
+  assert.equal(fresh.get(created.trigger.id)?.enabled, false, '结算回写不能复活已停用的触发器');
+});
+
+test('A-405 没有可用工作区范围时不挂监听', (t) => {
+  const {
+    triggers, workflowId, store, dir,
+  } = setup(t);
+  const core = {
+    store,
+    workflows: { get: () => ({}), list: () => [] },
+    config: { settings: { workspaceRoots: [], budget: { policy: 'stop', limits: {} } } },
+    orchestrator: { start: async () => ({ id: 'run_none' }) },
+  };
+  const manager = new TriggerManager({ core, store: triggers });
+  core.triggerManager = manager;
+  // 没有项目、全局工作区也为空：roots 为空，监听必须拒绝而不是放行。
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
+  const created = triggers.create({
+    name: '空范围', workflowId, type: 'file', cwd: dir, files: { paths: ['a.txt'] },
+  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  manager.start();
+  try {
+    assert.match(triggers.get(created.trigger.id).stats.lastError, /没有可用的工作区范围/);
+  } finally {
+    manager.stop();
+  }
+});

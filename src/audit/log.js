@@ -71,6 +71,7 @@ export class AuditLog {
     this.maxFileBytes = clampInt(maxFileBytes, 1024, 256 * 1024 * 1024, MAX_FILE_BYTES);
     this.maxTotalBytes = clampInt(maxTotalBytes, 2048, 1024 * 1024 * 1024, MAX_TOTAL_BYTES);
     this.lastError = '';
+    this.warnings = [];
     this.writable = true;
     this.now = now;
     this.home = home;
@@ -121,7 +122,9 @@ export class AuditLog {
         // 别人的进程可以直接往文件里追加。超过我们自己的分片上限就不再整份
         // 读进来数行——`n` 只是同文件内的 tie-break，不值得为它冒内存风险。
         if (statSync(path.join(this.dir, file.name)).size > this.maxFileBytes * 2) {
-          this.lastError = '审计文件超出预期大小，序号计数跳过';
+          // 放进 warnings 而不是 lastError：后者会在下一次成功写入时被清空，
+          // 这条提示会 100% 看不见。
+          this.warnings = [...(this.warnings || []), '审计文件超出预期大小，序号计数跳过'].slice(-8);
           continue;
         }
         const text = readFileSync(path.join(this.dir, file.name), 'utf8');
@@ -156,13 +159,25 @@ export class AuditLog {
   }
 
   /** 取写入目标；命中缓存时不碰文件系统。 */
-  #target(month, lineLength) {
+  #target(month, lineBytes) {
     const cache = this.targetCache;
-    const rotate = !cache
-      || cache.month !== month
-      || (cache.size > 0 && cache.size + lineLength + 1 > this.maxFileBytes);
-    if (!rotate) return cache.name;
-    const picked = this.#pickFile(month, lineLength);
+    const wouldExceed = cache && cache.size > 0 && cache.size + lineBytes + 1 > this.maxFileBytes;
+    if (cache && cache.month === month && !wouldExceed) return cache.name;
+    // 缓存说「快满了」时以磁盘实际大小为准：别的进程可能也在追加，
+    // 只信内存计数会让文件越过上限（而读侧有 16 MB 的整份读取上限）。
+    if (cache && cache.month === month && wouldExceed) {
+      let actual = 0;
+      try {
+        actual = statSync(path.join(this.dir, cache.name)).size;
+      } catch {
+        actual = 0;
+      }
+      if (actual > 0 && actual + lineBytes + 1 <= this.maxFileBytes) {
+        this.targetCache = { month, name: cache.name, size: actual };
+        return cache.name;
+      }
+    }
+    const picked = this.#pickFile(month, lineBytes);
     this.targetCache = { month, name: picked.name, size: picked.size };
     return picked.name;
   }
@@ -187,7 +202,7 @@ export class AuditLog {
       return { ok: false, error: this.lastError };
     }
 
-    const name = this.#target(month, line.length);
+    const name = this.#target(month, Buffer.byteLength(line) + 1);
     const file = path.join(this.dir, name);
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -218,12 +233,15 @@ export class AuditLog {
       }
       this.counters.set(month, n);
       // 缓存里的字节数必须跟着走，否则分片永远不会轮转。
+      // 按 UTF-8 字节累计：中文每条 3 字节，用字符数会少算，文件越过读侧上限
+      // 之后整月记录会被判成「整份不可读」。
       if (this.targetCache && this.targetCache.name === name) {
-        this.targetCache.size += line.length + 1;
+        this.targetCache.size += Buffer.byteLength(line) + 1;
       }
       this.writable = true;
       // 成功一次就把上次的错误清掉：否则瞬时失败的原因会永久挂在 status 上，
       // 运维学会忽略它，等于「审计坏了」永远不可见。
+      // 但序号统计的提示放在 warnings 里，不能被这里顺手抹掉。
       this.lastError = '';
       // 运行期清理：只在成功写入后尝试，失败也不影响这条记录。
       this.writesSincePrune += 1;
@@ -270,13 +288,19 @@ export class AuditLog {
       return '';
     }
     const lines = text.split('\n').filter((line) => line.trim());
-    const pick = fromStart ? lines[0] : lines[lines.length - 1];
-    try {
-      const record = JSON.parse(pick);
-      return typeof record?.at === 'string' && record.at ? record.at : '';
-    } catch {
-      return '';
+    if (!lines.length) return '';
+    // 崩溃可能留下半行：从边缘往里找第一条**能解析出 at** 的记录，
+    // 而不是拿到半截 JSON 就回落到「月首零点」。
+    const ordered = fromStart ? lines : [...lines].reverse();
+    for (const pick of ordered.slice(0, 50)) {
+      try {
+        const record = JSON.parse(pick);
+        if (typeof record?.at === 'string' && record.at) return record.at;
+      } catch {
+        /* 这一行坏了，继续往里找 */
+      }
     }
+    return '';
   }
 
   /**
@@ -348,12 +372,18 @@ export class AuditLog {
           return sum;
         }
       }, 0),
-      oldestAt: left.length
-        ? (this.#edgeAt(left[0].name, true) || monthStart(left[0].month).toISOString())
-        : '',
-      newestAt: left.length
-        ? (this.#edgeAt(left[left.length - 1].name, false) || monthStart(left[left.length - 1].month).toISOString())
-        : '',
+      oldestAt: (() => {
+        const at = left.length ? (this.#edgeAt(left[0].name, true) || monthStart(left[0].month).toISOString()) : '';
+        return at;
+      })(),
+      newestAt: (() => {
+        if (!left.length) return '';
+        const edge = this.#edgeAt(left[left.length - 1].name, false);
+        const oldest = this.#edgeAt(left[0].name, true);
+        const candidate = edge || monthStart(left[left.length - 1].month).toISOString();
+        // 末行为半截/空分片时不要输出「覆盖到 1 号」这种早于起点的值。
+        return oldest && candidate < oldest ? oldest : candidate;
+      })(),
     };
   }
 
@@ -377,10 +407,15 @@ export class AuditLog {
       oldestAt: files.length
         ? (this.#edgeAt(files[0].name, true) || monthStart(files[0].month).toISOString())
         : '',
-      newestAt: files.length
-        ? (this.#edgeAt(files[files.length - 1].name, false) || monthStart(files[files.length - 1].month).toISOString())
-        : '',
+      newestAt: (() => {
+        if (!files.length) return '';
+        const edge = this.#edgeAt(files[files.length - 1].name, false);
+        const oldest = this.#edgeAt(files[0].name, true);
+        const candidate = edge || monthStart(files[files.length - 1].month).toISOString();
+        return oldest && candidate < oldest ? oldest : candidate;
+      })(),
       lastError: this.lastError,
+      warnings: [...(this.warnings || [])],
     };
   }
 }

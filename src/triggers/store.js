@@ -147,6 +147,8 @@ export class TriggerStore {
 
   create(raw, { workflow = null, harnessIds = [], validate } = {}) {
     this.#ensure();
+    // 写回是整表覆盖：先对齐磁盘，避免把别的进程刚做的改动顶掉。
+    this.reloadIfChanged();
     if (this.#blocked) {
       return { ok: false, error: '触发器文件无法读写，请检查数据目录权限', code: 'trigger_blocked' };
     }
@@ -169,6 +171,7 @@ export class TriggerStore {
 
   update(id, patch, { workflow = null, harnessIds = [], validate } = {}) {
     this.#ensure();
+    this.reloadIfChanged();
     const existing = this.get(id);
     if (!existing) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
     const source = patch && typeof patch === 'object' ? patch : {};
@@ -188,6 +191,7 @@ export class TriggerStore {
 
   setEnabled(id, enabled) {
     this.#ensure();
+    this.reloadIfChanged();
     const existing = this.get(id);
     if (!existing) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
     existing.enabled = enabled === true;
@@ -198,6 +202,7 @@ export class TriggerStore {
 
   remove(id) {
     this.#ensure();
+    this.reloadIfChanged();
     const key = String(id || '');
     if (!this.#items.has(key)) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
     this.#items.delete(key);
@@ -207,6 +212,8 @@ export class TriggerStore {
 
   /** 记一次「真的启动了运行」。频率限制读的就是这份记录。 */
   recordRun(id, { runId, reason, at = new Date().toISOString() }) {
+    // 结算类写入最容易复活别人的改动（运行结束回写整表）：先对齐磁盘。
+    this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
     const stamp = Date.parse(at);
@@ -229,6 +236,7 @@ export class TriggerStore {
 
   /** 记录最终状态；失败时同时进 failures 环，供界面与 CLI 显示。 */
   recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
+    this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
     // 只让「最近一次」更新 last*：长任务跑着的时候，上一条结束的运行
@@ -253,6 +261,7 @@ export class TriggerStore {
 
   /** 记录一次「没跑成」的触发（频率限制、模板失效、权限不足…）。 */
   recordSkip(id, { reason, at = new Date().toISOString() }) {
+    this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
     const text = String(reason || '').slice(0, 200);

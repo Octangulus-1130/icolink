@@ -290,7 +290,11 @@ export class CheckpointStore {
       fs.mkdirSync(this.#dir, { recursive: true, mode: 0o700 });
       atomicWriteJson(this.pathFor(checkpoint.runId), checkpoint, 0o600);
       this.#writes += 1;
-      if (this.degraded) this.degraded = '';
+      if (this.degraded) {
+        this.degraded = '';
+        // 恢复后再出故障要能再警告一次：只警告一次等于第二次故障完全静默。
+        this.#warned = false;
+      }
       if (this.#writes % 20 === 0) this.prune();
     } catch (error) {
       // 写不了检查点不该让运行失败：它是崩溃后的补救，不是执行的前置条件。
@@ -438,11 +442,13 @@ export class RecoveryManager {
     }
   }
 
-  /** 读运行记录：内存里没有时再读盘（别的进程创建的运行不在本进程内存里）。 */
+  /** 读运行记录：内存里没有时再读盘，并**装进内存**（后续写路径要靠它）。 */
   #runOf(runId) {
     const cached = this.store.get(runId);
     if (cached) return cached;
     try {
+      // ensureRun 既读盘又注入内存；没有这个方法时退回纯读。
+      if (typeof this.store.ensureRun === 'function') return this.store.ensureRun(runId);
       return this.store.storage?.readRun?.(runId) || null;
     } catch {
       return null;
@@ -708,24 +714,34 @@ export class RecoveryManager {
 
   /** 放弃恢复：删检查点，把原因记在运行上。 */
   drop(runId, { reason = '用户放弃了恢复' } = {}) {
-    const run = this.store.get(runId);
-    // 别的进程正在跑 / 本进程正在跑：不许删它的检查点，也不许把它收成失败。
-    if (run) {
-      if (this.#isRunning(run)) {
-        throw new HttpError(409, '这次运行还在本进程里执行，不能放弃恢复', 'run_running');
-      }
-      if (!isTerminal(run.state) && run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
-        throw new HttpError(409, '这次运行由另一个 icolink 进程持有', 'run_owned_elsewhere');
-      }
+    // 与 recover() 同一把跨进程锁：另一个进程正在恢复这条运行的时候，
+    // 本进程不能把同一份检查点删掉——两边会得出互相矛盾的结论。
+    const lock = this.#acquireLock(runId);
+    if (!lock.ok) {
+      throw new HttpError(409, lock.reason || '另一个 icolink 进程正在处理这次运行', 'recovery_in_progress');
     }
-    this.checkpoints.remove(runId);
-    if (run) {
-      if (!isTerminal(run.state)) {
-        this.store.finishRun(run.id, 'FAILED', reason);
+    try {
+      const run = this.#runOf(runId);
+      // 别的进程正在跑 / 本进程正在跑：不许删它的检查点，也不许把它收成失败。
+      if (run) {
+        if (this.#isRunning(run)) {
+          throw new HttpError(409, '这次运行还在本进程里执行，不能放弃恢复', 'run_running');
+        }
+        if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+          throw new HttpError(409, '这次运行由另一个 icolink 进程持有', 'run_owned_elsewhere');
+        }
       }
-      this.#settle(run, { state: 'dropped', reason });
+      this.checkpoints.remove(runId);
+      if (run) {
+        if (!isTerminal(run.state)) {
+          this.store.finishRun(run.id, 'FAILED', reason);
+        }
+        this.#settle(run, { state: 'dropped', reason });
+      }
+      return { ok: true };
+    } finally {
+      this.#releaseLock(lock.path);
     }
-    return { ok: true };
   }
 
   /** 把检查点里的节点状态与设计图回灌进运行记录。 */

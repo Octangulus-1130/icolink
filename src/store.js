@@ -750,6 +750,31 @@ export class Store {
   }
 
   /**
+   * 把磁盘上的运行读进内存（幂等）。
+   *
+   * 恢复流程会遇到「另一个进程创建、本进程内存里没有」的运行：`scan()` 能靠
+   * `storage.readRun` 列出它，但 `updateRun`/`finishRun`/`setRecovery` 都以
+   * `this.runs` 为前提，后面必然 404。续跑之前先把记录装进内存，写路径才成立。
+   *
+   * @returns {object|null} 内存里的运行记录（读不到返回 null）
+   */
+  ensureRun(runId) {
+    const cached = this.runs.get(runId);
+    if (cached) return cached;
+    let loaded = null;
+    try {
+      loaded = this.storage?.readRun?.(runId) || null;
+    } catch {
+      loaded = null;
+    }
+    if (!loaded || typeof loaded !== 'object') return null;
+    // 读盘结果已经过 storage 的清洗；这里再兜一层公开形状，避免把半截记录塞进内存。
+    const run = { ...loaded, steps: Array.isArray(loaded.steps) ? loaded.steps : [] };
+    this.runs.set(runId, run);
+    return run;
+  }
+
+  /**
    * 这次运行产出了哪些文件、分别归谁（P-301）。
    *
    * 结果由任务图与步骤现算，不另存一份状态：两份状态就会有两种真相。

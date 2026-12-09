@@ -663,3 +663,19 @@ test('A-406 检查点写失败会留下 degraded 信号，不再静默降级', (
   assert.ok(out, '调用方仍拿到检查点对象（不打断运行）');
   assert.ok(checkpoints.degraded, '必须留下降级原因');
 });
+
+test('A-406 跨进程：ensureRun 把磁盘运行装进内存，写路径才成立', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'sessions.json');
+  const first = new Store(file);
+  // 先建第二个 Store（此时磁盘上还没有这条运行），再让第一个进程创建它：
+  // 这正是「服务端先启动、另一个进程后建运行」的场景。
+  const second = new Store(file);
+  const run = first.createRun({ prompt: '另一个进程', mode: 'lead', cwd: os.tmpdir(), harnessIds: ['a'] });
+  first.persist();
+  assert.equal(second.get(run.id), null);
+  const loaded = second.ensureRun(run.id);
+  assert.ok(loaded, '应当能从磁盘读回来');
+  assert.equal(loaded.id, run.id);
+  assert.equal(second.get(run.id)?.prompt, '另一个进程', '读回后要进内存，updateRun 才有对象可写');
+});

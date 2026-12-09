@@ -201,12 +201,11 @@ export function readAudit(dir, {
         continue;
       }
       const masked = maskRecord(clean, { home, roots });
-      if (!matchOne(masked, { type, event, runId, harnessId, projectId, outcome })) continue;
-      // 时间筛选与 matchesAuditFilters 同口径：没有合法 at 的记录不落到任何
-      // 指定时间窗里（否则坏时间记录会出现在「最近 30 天」）。
-      if (from && (!masked.at || masked.at < from)) continue;
-      if (to && (!masked.at || masked.at > to)) continue;
-      if (needle && !searchable(masked).includes(needle)) continue;
+      // 与 matchesAuditFilters 同一份判定（含 at 缺失时不落进任何时间窗），
+      // 不再在这里手抄第二份：两份逻辑迟早漂移。
+      if (!matchesAuditFilters(masked, {
+        type, event, runId, harnessId, projectId, outcome, from, to, q,
+      })) continue;
       rows.push({ record: masked, file: file.name, line: index + 1 });
     }
     if (truncated) break;
@@ -233,15 +232,18 @@ export function readAudit(dir, {
       staleCursor = true;
     } else {
       const cursorRow = { record: { at: cursorAt || '' }, file: cursorFile || '', line: Number(cursorLine) || 0 };
-      // 第一行「排在游标之后」（更旧）的位置。
-      const index = rows.findIndex((row) => compareRows(row, cursorRow) > 0);
-      if (index === -1) {
-        // 游标行不在当前扫描窗口（文件被清理/新增记录把它挤出窗口）：
-        // 明确告诉调用方，而不是假装「没有更多」。
+      const cursorIndex = rows.findIndex((row) => (
+        String(row.record.at || '') === String(cursorRow.record.at)
+        && row.file === cursorRow.file
+        && row.line === cursorRow.line
+      ));
+      if (cursorIndex === -1) {
+        // 游标行本身不在当前窗口（文件被清理/新增记录把它挤出扫描上限）：
+        // 从第一页重扫并明确标记，避免「空页 → 假装没有更多」。
         staleCursor = true;
-        start = rows.length;
+        start = 0;
       } else {
-        start = index;
+        start = cursorIndex + 1;
       }
     }
   }

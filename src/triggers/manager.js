@@ -125,7 +125,11 @@ export class TriggerManager {
     } catch {
       return { ok: false, reason: `无法监听 ${target}：路径不存在或不可访问` };
     }
-    if (!roots.length) return { ok: true, path: real };
+    if (!roots.length) {
+      // 项目 allowedRoots 为空时 projects.rootsFor 会返回 []：这时「没有范围」
+      // 不等于「不受限」，监听应当拒绝并说明原因。
+      return { ok: false, reason: `无法监听 ${target}：没有可用的工作区范围` };
+    }
     const inside = roots.some((root) => {
       try {
         const realRoot = fs.realpathSync.native(root);
@@ -183,7 +187,7 @@ export class TriggerManager {
           // 监听刚挂上时，系统会把手头已有的文件当成一轮 rename 事件报一遍；
           // 不挡掉的话，开一次应用就会替用户跑一轮没人要求的任务。
           const armedAt = Date.now();
-          const watcher = createPathWatcher(resolved, {
+          const watcher = createPathWatcher(verdict.path, {
             // 默认递归（以前是「只能盯根目录」的边界，2026-12-09 补上）。
             // 显式写 recursive: false 才退回只盯根目录。
             recursive: trigger.files.recursive !== false,

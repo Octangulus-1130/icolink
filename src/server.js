@@ -893,7 +893,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     // 默认只读：给出「哪些运行被打断了、能不能自动续」。真正的恢复要显式
     // 调用 POST —— 一个巡检请求不该在后台悄悄启动一队 CLI。
     if (pathname === '/api/recovery' && method === 'GET') {
-      sendJson(res, 200, { entries: core.recovery ? core.recovery.scan() : [] });
+      sendJson(res, 200, {
+        entries: core.recovery ? core.recovery.scan() : [],
+        // 检查点写失败时恢复能力已经降级，但列表看起来一切正常：
+        // 把这个信号带出来，界面/CLI 才有得解释。
+        degraded: core.checkpoints?.degraded || '',
+      });
       return;
     }
 
@@ -1729,6 +1734,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 让界面能显示「这份导出是否被截断」，而不必解析文件。
         'X-Audit-Lines': String(result.lines),
         'X-Audit-Truncated': result.truncated ? '1' : '0',
+        // 整份文件读不了（超上限/非普通文件）单独报：CSV 没有尾行承载它。
+        'X-Audit-Unreadable': String(result.unreadable || 0),
       });
       res.end(body);
       return;
