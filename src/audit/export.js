@@ -11,7 +11,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-import { redactAuditText } from './redact.js';
+import { maskRecord } from './redact.js';
+import { normalizeAuditRecord } from './schema.js';
 import { selectAuditFiles } from './query.js';
 
 /** 导出上限。超过就截断并在尾行写明，不悄悄少给。 */
@@ -25,8 +26,11 @@ const CSV_COLUMNS = [
 /** CSV 转义：含逗号/引号/换行时加引号，内部引号双写。 */
 function csvCell(value) {
   const text = value == null ? '' : String(value);
-  if (!/[",\n\r]/.test(text)) return text;
-  return `"${text.replace(/"/g, '""')}"`;
+  // 公式注入：Excel/Sheets 对**加引号**的 `=...+...` 同样求值，所以只加引号
+  // 不是防护。以这些字符开头的单元格前面加一个单引号，让表格软件按文本读。
+  const neutralized = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+  if (!/[",\n\r]/.test(neutralized)) return neutralized;
+  return `"${neutralized.replace(/"/g, '""')}"`;
 }
 
 function filterRecord(record, filters) {
@@ -43,22 +47,17 @@ function filterRecord(record, filters) {
 }
 
 /**
- * 导出的每一行都再过一次脱敏。
+ * 导出的每一行都重走一遍「读侧」的处理：白名单化 + 路径掩码 + 凭据脱敏。
  *
- * 理由不是「写的时候没脱敏」，而是导出可能读到**别人手改过的旧文件**，
- * 或者更早版本写的记录。导出是这些数据离开这台机器的最后一道口。
+ * 不是「写的时候没脱敏」，而是导出可能读到**别人手改过的旧文件**，或者更早
+ * 版本写的记录。导出是这些数据离开这台机器的最后一道口，所以用与查询完全
+ * 相同的两段（normalizeAuditRecord → maskRecord），不做更弱的第三套实现。
  */
-function harden(record) {
-  const out = { ...record };
-  if (typeof out.reason === 'string') out.reason = redactAuditText(out.reason);
-  if (out.detail && typeof out.detail === 'object') {
-    const detail = {};
-    for (const [key, value] of Object.entries(out.detail)) {
-      detail[key] = typeof value === 'string' ? redactAuditText(value) : value;
-    }
-    out.detail = detail;
-  }
-  return out;
+function harden(record, { home = '', roots = [] } = {}) {
+  // now:null：不伪造时间。at 缺失的记录保留空值并标 invalidAt，导出里能看见。
+  const clean = normalizeAuditRecord(record, { now: null });
+  if (!clean) return null;
+  return maskRecord(clean, { home, roots });
 }
 
 function flatten(record) {
@@ -87,14 +86,24 @@ export function buildAuditExport(dir, {
   format = 'jsonl',
   from = '', to = '', type = '', event = '', runId = '', harnessId = '', projectId = '',
   outcome = '', q = '', now = () => new Date(),
+  // 导出与读侧共用同一套掩码：不传 home/roots 时按「不掩码」处理（旧调用方），
+  // 生产路径（server / CLI）都必须传，否则导出文件里会留绝对路径。
+  home = '', roots = [],
+  maxRecords = MAX_EXPORT_RECORDS,
+  maxBytes = MAX_EXPORT_BYTES,
 } = {}) {
   const files = selectAuditFiles(dir, { from, to });
   const needle = String(q || '').trim().toLowerCase().slice(0, 100);
+  const capRecords = Math.max(1, Math.min(Number(maxRecords) || MAX_EXPORT_RECORDS, MAX_EXPORT_RECORDS));
+  const capBytes = Math.max(1024, Math.min(Number(maxBytes) || MAX_EXPORT_BYTES, MAX_EXPORT_BYTES));
   const records = [];
   let truncated = false;
   let skipped = 0;
 
-  for (const file of files) {
+  // 从**最新**的文件往里读：触顶时保留最近发生的记录（与查询同一策略）。
+  // 收集完再整体反转成时间升序输出。
+  for (let fileIndex = files.length - 1; fileIndex >= 0; fileIndex -= 1) {
+    const file = files[fileIndex];
     let text = '';
     try {
       text = readFileSync(path.join(dir, file.name), 'utf8');
@@ -102,9 +111,11 @@ export function buildAuditExport(dir, {
       skipped += 1;
       continue;
     }
-    for (const line of text.split('\n')) {
+    const lines = text.split('\n');
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index];
       if (!line.trim()) continue;
-      if (records.length >= MAX_EXPORT_RECORDS) {
+      if (records.length >= capRecords) {
         truncated = true;
         break;
       }
@@ -119,15 +130,24 @@ export function buildAuditExport(dir, {
         skipped += 1;
         continue;
       }
-      if (!filterRecord(record, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
+      // 白名单化 + 路径掩码：导出是数据离开这台机器的最后一道口，
+      // 不能比查询侧更弱（旧实现只对字符串做一次凭据替换）。
+      const clean = harden(record, { home, roots });
+      if (!clean) {
+        skipped += 1;
+        continue;
+      }
+      if (!filterRecord(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
       if (needle) {
-        const hay = `${record.reason || ''} ${JSON.stringify(record.detail || {})}`.toLowerCase();
+        const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
         if (!hay.includes(needle)) continue;
       }
-      records.push(harden(record));
+      records.push(clean);
     }
     if (truncated) break;
   }
+  // 逆序收集 → 反转成升序：导出的读者期待「从旧到新」。
+  records.reverse();
 
   const generatedAt = now().toISOString();
   const filters = { from, to, type, event, runId, harnessId, projectId, outcome, q };
@@ -144,7 +164,7 @@ export function buildAuditExport(dir, {
       const row = flatten(record);
       const line = CSV_COLUMNS.map((column) => csvCell(row[column])).join(',');
       const size = Buffer.byteLength(line) + 1;
-      if (bytes + size > MAX_EXPORT_BYTES) {
+      if (bytes + size > capBytes) {
         cut = true;
         break;
       }
@@ -177,7 +197,7 @@ export function buildAuditExport(dir, {
   for (const record of records) {
     const line = JSON.stringify(record);
     const size = Buffer.byteLength(line) + 1;
-    if (bytes + size > MAX_EXPORT_BYTES - FOOTER_ROOM) {
+    if (bytes + size > capBytes - FOOTER_ROOM) {
       cut = true;
       break;
     }

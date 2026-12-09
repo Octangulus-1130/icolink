@@ -10,6 +10,7 @@ import { MODES, clearDetectCache, loginSpec } from './registry.js';
 import { listModels } from './models.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
+import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { readMaterialText } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
@@ -625,6 +626,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 系统级沙箱的能力（A-407）：只报「本机有什么」，不报「已启用」。
         // 界面据此决定要不要显示「沙箱」这一档，以及为什么不可用。
         sandbox: sandboxSummary(),
+        // 审计健康（A-410）：写失败是「看起来记了、其实没记」的最坏形态，
+        // 界面要能读到 writable/lastError，而不是只显示「还没有记录」。
+        audit: {
+          writable: core.audit?.status?.().writable !== false,
+          lastError: core.audit?.status?.().lastError || '',
+        },
         // 版本号的唯一来源是 package.json；界面在设置页展示它，
         // 更新检查也用它当基线。packaged 决定「应用更新」走哪条路径。
         app: {
@@ -1099,6 +1106,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       const before = core.config.settings.historyRetentionRuns;
       const beforeAudit = core.config.settings.auditRetentionDays;
       const beforeFull = core.config.settings.allowFullAccess === true;
+      // 沙箱与资源上限的「降级」比开完全访问更隐蔽：required→off 之后每次
+      // 运行都裸跑，而界面上只是少了一行提示。变更必须进审计。
+      const beforeSandbox = core.config.settings.sandbox?.mode || 'off';
+      const beforeLimits = core.config.settings.resourceLimits?.mode || 'off';
+      const beforeRoots = Array.isArray(core.config.settings.workspaceRoots)
+        ? core.config.settings.workspaceRoots.length
+        : 0;
       const settings = core.config.updateSettings(body);
       // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
       // 「保存成功，但历史还是 40 条」，下次启动才变。
@@ -1114,17 +1128,55 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
       // 权限开关的变更进审计（A-410 第 5 条）。只记「改了什么」，
       // 不记路径原文——审计文件要能长期保留。
-      if (core.audit && settings.allowFullAccess !== beforeFull) {
-        core.audit.append({
-          type: 'perm',
-          event: 'perm.change',
-          reason: 'allowFullAccess',
-          detail: {
-            before: beforeFull,
-            after: settings.allowFullAccess === true,
-            roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
-          },
-        });
+      if (core.audit) {
+        if (settings.allowFullAccess !== beforeFull) {
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'allowFullAccess',
+            detail: {
+              before: beforeFull,
+              after: settings.allowFullAccess === true,
+              roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
+            },
+          });
+        }
+        const afterSandbox = settings.sandbox?.mode || 'off';
+        if (afterSandbox !== beforeSandbox) {
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'sandbox.mode',
+            detail: {
+              before: beforeSandbox,
+              after: afterSandbox,
+              allowNetwork: settings.sandbox?.allowNetwork !== false,
+            },
+          });
+        }
+        const afterLimits = settings.resourceLimits?.mode || 'off';
+        if (afterLimits !== beforeLimits) {
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'resourceLimits.mode',
+            detail: {
+              before: beforeLimits,
+              after: afterLimits,
+              roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
+            },
+          });
+        }
+        const afterRoots = Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0;
+        if (afterRoots !== beforeRoots) {
+          // 只记数量：工作区根就是「谁的家目录」，原文不该落进长期文件。
+          core.audit.append({
+            type: 'perm',
+            event: 'perm.change',
+            reason: 'workspaceRoots',
+            detail: { before: beforeRoots, after: afterRoots },
+          });
+        }
       }
       // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
       sendJson(res, 200, { settings, retention, audit: auditPruned });
@@ -1162,8 +1214,21 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (!harness.detected) throw new HttpError(400, '先安装并让 icolink 检测到这个 Harness', 'not_detected');
       // 跑在第一个已授权目录里：自检本身不写文件，但仍然不能给它一个没授权的 cwd。
       const cwd = core.config.settings.workspaceRoots[0] || process.cwd();
+      // 自检也是一次真实的模型调用，不能因为「只是诊断」就绕过沙箱策略：
+      // 设置成 required 的机器上，点一下自检就会起一个未隔离的 CLI。
+      const sandboxPolicy = resolveSandboxPolicy({ requested: core.config.settings.sandbox });
+      if (sandboxPolicy.ok === false) {
+        throw new HttpError(409, `自检同样需要沙箱：${sandboxPolicy.reason}`, 'sandbox_unavailable');
+      }
+      const baseExecute = core.orchestrator.execute;
+      const execute = sandboxPolicy.mode === 'enforced'
+        ? (args) => baseExecute({
+          ...args,
+          sandbox: { policy: sandboxPolicy, readOnlyRoots: [path.join(cwd, '.git')] },
+        })
+        : baseExecute;
       const result = await core.config.selfCheckHarness(selfCheckMatch[1], {
-        execute: core.orchestrator.execute,
+        execute,
         cwd,
         timeoutMs: 60_000,
       });
@@ -1260,6 +1325,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         }
         if (code === 'upload_target_invalid') {
           throw new HttpError(403, '无法确定上传落点：工作目录不可用', 'upload_target_invalid');
+        }
+        if (code === 'upload_quota_exceeded') {
+          // 507：这不是请求有错，是工作区里的上传目录装满了。清理旧批次后可重试。
+          throw new HttpError(507, error.message, code);
         }
         if (code === 'upload_aborted') {
           throw new HttpError(400, '客户端在传完之前断开了', 'upload_aborted');
@@ -1617,6 +1686,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         projectId: url.searchParams.get('projectId') || '',
         outcome: url.searchParams.get('outcome') || '',
         q: url.searchParams.get('q') || '',
+        // 与查询侧同一套掩码：导出是数据离开这台机器的最后一道口。
+        home: core.audit?.home || '',
+        roots: core.audit?.roots || [],
       }));
       const body = Buffer.from(result.text, 'utf8');
       res.writeHead(200, {

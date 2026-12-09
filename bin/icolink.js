@@ -641,7 +641,9 @@ async function commandTriggers(argv) {
 async function commandAudit(argv) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
-  const core = createCore();
+  // 只读/半只读命令不自动清理：`audit list` 不该顺手删掉它正要列出的证据，
+  // `audit prune` 的 dry-run 也必须是「删之前」的状态。
+  const core = createCore({ autoPruneAudit: false });
   const dir = core.audit?.dir || '';
 
   if (action === 'status') {
@@ -687,6 +689,9 @@ async function commandAudit(argv) {
       harnessId: typeof flags.harness === 'string' ? flags.harness : '',
       outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
       q: typeof flags.q === 'string' ? flags.q : '',
+      // 与 /api/audit 同一套掩码：CLI 导出同样是数据离开这台机器的出口。
+      home: core.audit?.home || '',
+      roots: core.audit?.roots || [],
     });
     if (typeof flags.out === 'string' && flags.out) {
       // 不覆盖已有文件：导出的是一段历史，覆盖掉就找不回来。

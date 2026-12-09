@@ -179,6 +179,9 @@ export class AuditLog {
       }
       this.counters.set(month, n);
       this.writable = true;
+      // 成功一次就把上次的错误清掉：否则瞬时失败的原因会永久挂在 status 上，
+      // 运维学会忽略它，等于「审计坏了」永远不可见。
+      this.lastError = '';
       return { ok: true, file: name, n };
     } catch (error) {
       this.writable = false;

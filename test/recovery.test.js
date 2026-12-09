@@ -501,3 +501,110 @@ test('A-406 自动恢复按 limit 截断，不会一次把历史攒下的全部�
   await recovery.maybeAutoRecover({ limit: 2 });
   assert.equal(recovered.length, 2);
 });
+
+/* ── 跨进程安全（审计 B20 第 1、2 条） ───────────────────── */
+
+function diskOnlyStore(run) {
+  const calls = [];
+  return {
+    get: () => null,
+    storage: { readRun: (id) => (run && id === run.id ? run : null) },
+    finishRun: (...args) => calls.push(['finishRun', ...args]),
+    updateRun: (...args) => calls.push(['updateRun', ...args]),
+    setRecovery: (...args) => calls.push(['setRecovery', ...args]),
+    calls,
+  };
+}
+
+test('A-406 恢复：运行只存在于磁盘时也能恢复，不删检查点', async (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  const runId = 'run_disk0001';
+  const run = {
+    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+  };
+  const store = diskOnlyStore(run);
+  checkpoints.write(run, {
+    tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')],
+    progress: null,
+  });
+  const resumed = [];
+  const orchestrator = {
+    resumeRun: async (id) => {
+      resumed.push(id);
+      return { id: 'run_child0001', state: 'QUEUED' };
+    },
+  };
+  const recovery = new RecoveryManager({ store, orchestrator, checkpoints });
+  const result = await recovery.recover(runId, { reason: '另一个进程创建' });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(resumed, [runId], '应当真的走到续跑，而不是报 run_missing');
+  assert.equal(fs.existsSync(path.join(checkpoints.dir, `${runId}.json`)), false, '恢复成功后清理检查点是预期行为');
+});
+
+test('A-406 恢复：运行彻底找不到时只报 404，绝不删检查点', async (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  const runId = 'run_disk0002';
+  checkpoints.write({ id: runId, state: 'FAILED', cwd: os.tmpdir() }, {
+    tasks: [task('a', 'PENDING')],
+    progress: null,
+  });
+  const store = diskOnlyStore(null);
+  const recovery = new RecoveryManager({
+    store,
+    orchestrator: { resumeRun: async () => { throw new Error('不该被调用'); } },
+    checkpoints,
+  });
+  await assert.rejects(
+    () => recovery.recover(runId),
+    (error) => error.status === 404 && error.code === 'run_missing',
+  );
+  assert.equal(
+    fs.existsSync(path.join(checkpoints.dir, `${runId}.json`)),
+    true,
+    '找不到运行不等于检查点作废：删了会让「列表里能看见」变成「点下去就毁」',
+  );
+});
+
+test('A-406 跨进程恢复锁：另一个进程恢复中时，本进程拿到 409', async (t) => {
+  const dir = tempDir(t);
+  const checkpoints = new CheckpointStore(dir);
+  const runId = 'run_lock0001';
+  const run = {
+    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+  };
+  checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')], progress: null });
+
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const makeManager = () => new RecoveryManager({
+    store: diskOnlyStore(run),
+    orchestrator: {
+      resumeRun: async () => {
+        await gate;
+        return { id: 'run_child0002', state: 'QUEUED' };
+      },
+    },
+    checkpoints,
+  });
+  const first = makeManager();
+  const second = makeManager();
+
+  const inflight = first.recover(runId, { reason: '进程 A' });
+  // 等锁文件真的落地（recover 是异步的，但加锁在第一个 await 之前完成）。
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await assert.rejects(
+    () => second.recover(runId, { reason: '进程 B' }),
+    (error) => error.status === 409 && error.code === 'recovery_in_progress',
+  );
+  release();
+  await inflight;
+  // 锁释放后应当可以再次恢复（此时运行已被恢复，plan 为 nothing 或被清理）。
+  await assert.rejects(
+    () => second.recover(runId).catch((error) => { throw error; }),
+    (error) => error.status === 404 || error.status === 409,
+    '第二次恢复要么已完成（404），要么仍被判定进行中（409）',
+  );
+});

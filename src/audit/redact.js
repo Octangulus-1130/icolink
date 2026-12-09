@@ -51,9 +51,13 @@ export function maskPath(value, { home = '', roots = [] } = {}) {
   const text = String(value ?? '');
   if (!text) return '';
   const lower = text.toLowerCase();
+  // 前缀必须落在**路径分隔符边界**上：`/home/alice2` 不是 `/home/alice` 的子路径，
+  // 直接把前缀剥掉会得到 `~2/x` 这种既误导又丢信息的掩码。
+  const isBoundary = (rest) => rest === '' || rest.startsWith('/') || rest.startsWith('\\');
   const normalizedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
   if (normalizedHome && lower.startsWith(normalizedHome.toLowerCase())) {
-    return `~${text.slice(normalizedHome.length)}`;
+    const rest = text.slice(normalizedHome.length);
+    if (isBoundary(rest)) return `~${rest}`;
   }
   // 长根优先：嵌套根（C:\a 与 C:\a\b）先匹配长的，否则短的会把长的切碎。
   const sorted = [...roots]
@@ -62,9 +66,42 @@ export function maskPath(value, { home = '', roots = [] } = {}) {
     .sort((a, b) => b.length - a.length);
   for (let i = 0; i < sorted.length; i += 1) {
     const root = sorted[i];
-    if (lower.startsWith(root.toLowerCase())) return `<root:${i + 1}>${text.slice(root.length)}`;
+    if (!lower.startsWith(root.toLowerCase())) continue;
+    const rest = text.slice(root.length);
+    if (isBoundary(rest)) return `<root:${i + 1}>${rest}`;
   }
   return text;
+}
+
+/**
+ * 句子里的路径掩码：`reason` 这类自由文本不会「以路径开头」，可能写成
+ * 「分支工作区 D:\…（复制 3 个文件）」。这里按出现位置替换，前缀同样要求
+ * 落在路径分隔符边界上。
+ */
+export function maskTextPaths(value, { home = '', roots = [] } = {}) {
+  let out = String(value ?? '');
+  if (!out) return out;
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const normalizedHome = home ? String(home).replace(/[\\/]+$/, '') : '';
+  if (normalizedHome) {
+    out = out.replace(
+      new RegExp(`${escape(normalizedHome)}(?=[\\\\/]|$)`, 'gi'),
+      () => '~',
+    );
+  }
+  const sorted = [...roots]
+    .map((item) => String(item || '').replace(/[\\/]+$/, ''))
+    .map((root) => ({ root, label: '' }))
+    .filter((item) => item.root)
+    .sort((a, b) => b.root.length - a.root.length);
+  sorted.forEach((item, index) => { item.label = `<root:${index + 1}>`; });
+  for (const item of sorted) {
+    out = out.replace(
+      new RegExp(`${escape(item.root)}(?=[\\\\/]|$)`, 'gi'),
+      () => item.label,
+    );
+  }
+  return out;
 }
 
 /**
@@ -90,6 +127,12 @@ export function maskRecord(record, { home = '', roots = [] } = {}) {
       detail[key] = typeof value === 'string' ? maskPath(value, { home, roots }) : value;
     }
     out.detail = detail;
+  }
+  // reason 也可能是绝对路径（例如运行备注里的「分支工作区 D:\…」）：
+  // 之前只掩 scope/detail，路径就从 reason 里永久落进审计文件。
+  if (typeof out.reason === 'string' && out.reason) {
+    // reason 是自由文本：路径可能出现在句子中间，用文中替换而不是前缀匹配。
+    out.reason = maskTextPaths(out.reason, { home, roots });
   }
   return out;
 }

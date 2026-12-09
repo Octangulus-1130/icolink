@@ -135,7 +135,9 @@ export function readAudit(dir, {
       }
       // 读侧复检：只放行白名单内的形状，并重新掩码。旧文件/被改过的文件
       // 可能带着 prompt、任意键甚至别处的路径。
-      const clean = normalizeAuditRecord(record);
+      // `now: null`：at 缺失/格式不对时不填「当前时间」——那会把旧记录伪造成
+      // 刚刚发生，还会让游标键每次查询都变。
+      const clean = normalizeAuditRecord(record, { now: null });
       if (!clean) {
         skipped += 1;
         continue;

@@ -21,8 +21,15 @@ export const AUDIT_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'skipp
 
 /** 单条序列化上限。超过就不是「一条审计」，而是一份报告。 */
 export const MAX_RECORD_CHARS = 2048;
-/** detail 的第一级压缩阈值。 */
-const DETAIL_KEYS = 6;
+/**
+ * detail 的第一级压缩阈值。
+ *
+ * 6 个键时 `run.end` 刚好被截（它现在有 state/durationMs/stepCount/failures/
+ * budgetPolicy/budgetUsed/budgetUnknown + 材料与引用的 5 个计数）；截了会置
+ * `truncated:true`，读的人得知道「还有字段被丢了」。上限放到 12 之后，
+ * 现有事件都能完整落盘，而 2048 字符的单条上限仍然兜底。
+ */
+const DETAIL_KEYS = 12;
 const DETAIL_CHARS = 120;
 
 const AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
@@ -86,9 +93,24 @@ export function normalizeAuditRecord(raw, { now = () => new Date() } = {}) {
   const event = EVENT_RE.test(String(raw.event || '')) ? String(raw.event) : '';
   if (!event) return null;
 
-  const at = AT_RE.test(String(raw.at || ''))
-    ? String(raw.at)
-    : now().toISOString();
+  // `now: null` = 不允许回填时间。读侧用这个：文件里的 `at` 缺失或格式不对时，
+  // 硬填一个「当前时间」等于伪造证据时间（旧记录会跳到时间线最顶部）。
+  const validAt = AT_RE.test(String(raw.at || ''));
+  if (!validAt && now === null) {
+    return {
+      v: AUDIT_SCHEMA_VERSION,
+      at: '',
+      invalidAt: true,
+      type,
+      event,
+      ...(normalizeActor(raw.actor) ? { actor: normalizeActor(raw.actor) } : {}),
+      ...(normalizeScope(raw.scope) ? { scope: normalizeScope(raw.scope) } : {}),
+      ...(AUDIT_OUTCOMES.includes(raw.outcome) ? { outcome: raw.outcome } : {}),
+      ...(text(raw.reason, 160) ? { reason: text(raw.reason, 160) } : {}),
+      ...(sanitizeDetail(raw.detail) ? { detail: sanitizeDetail(raw.detail) } : {}),
+    };
+  }
+  const at = validAt ? String(raw.at) : now().toISOString();
 
   const record = {
     v: AUDIT_SCHEMA_VERSION,

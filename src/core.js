@@ -24,6 +24,10 @@ export function createCore({
   boardRoot,
   // 能力画像单独可注入：测试和冒烟不该往真实的 ~/.icolink 里写探测结果。
   capabilitiesFile,
+  // 启动时是否顺手清一次过期审计。默认 true（长驻服务需要它）；
+  // 只读命令（icolink audit list/status/export）必须传 false——
+  // 「看一眼」不该删证据，否则 prune 的 dry-run 清单是删完之后的状态。
+  autoPruneAudit = true,
 } = {}) {
   const config = new ConfigStore(configFile, capabilitiesFile);
   // 转换层与配置互相需要：它要问 config「这个 Harness 的上游是哪个地址」，
@@ -50,11 +54,13 @@ export function createCore({
     roots: config.settings.workspaceRoots,
   });
   store.observer = createAuditSink({ audit });
-  try {
-    // 启动时清一次：保留策略改了要生效、超期文件也不该等到月底才走。
-    audit.prune();
-  } catch (error) {
-    console.warn('[icolink] 审计清理没有完成：', error?.message || error);
+  if (autoPruneAudit) {
+    try {
+      // 启动时清一次：保留策略改了要生效、超期文件也不该等到月底才走。
+      audit.prune();
+    } catch (error) {
+      console.warn('[icolink] 审计清理没有完成：', error?.message || error);
+    }
   }
   // 项目（P-309）与运行记录同一个数据目录。项目是配置，整份读写；
   // 全局工作区根由 config 提供，项目只能在其中收窄。

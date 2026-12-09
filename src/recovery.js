@@ -507,11 +507,58 @@ export class RecoveryManager {
     if (this.#inflight.has(runId)) {
       throw new HttpError(409, '这次运行已经在恢复中，等它开始后再试', 'recovery_in_progress');
     }
+    // 进程内互斥挡不住第二个进程：CLI 与桌面端共用同一份检查点目录时，
+    // 两边都会通过校验并各起一个子运行。用 O_EXCL 的锁文件做跨进程闸。
+    const lock = this.#acquireLock(runId);
+    if (!lock.ok) {
+      throw new HttpError(409, lock.reason || '这次运行已经在恢复中，等它开始后再试', 'recovery_in_progress');
+    }
     this.#inflight.add(runId);
     try {
       return await this.#recoverUnlocked(runId, { force, reason });
     } finally {
       this.#inflight.delete(runId);
+      this.#releaseLock(lock.path);
+    }
+  }
+
+  /** 跨进程恢复锁：目录里一个 `.lock.<runId>` 文件，O_EXCL 创建。 */
+  #acquireLock(runId) {
+    const file = path.join(this.checkpoints.dir, `.lock.${runId}`);
+    const tryCreate = () => {
+      try {
+        const fd = fs.openSync(file, 'wx', 0o600);
+        fs.writeSync(fd, String(process.pid));
+        fs.closeSync(fd);
+        return { ok: true, path: file };
+      } catch (error) {
+        return { ok: false, path: file, code: error?.code || '', error };
+      }
+    };
+    let result = tryCreate();
+    if (result.ok) return result;
+    if (result.code !== 'EEXIST') return { ok: false, path: '', reason: `无法创建恢复锁：${result.error?.message || result.error}` };
+    // 锁可能是崩溃进程留下的：读 pid，进程已死就清掉重试一次。
+    try {
+      const pid = Number(fs.readFileSync(file, 'utf8').trim());
+      const stale = Number.isFinite(pid) && pid > 0 ? !pidAlive(pid) : true;
+      if (stale) {
+        fs.unlinkSync(file);
+        result = tryCreate();
+        if (result.ok) return result;
+      }
+    } catch {
+      /* 读不到/删不掉：按“有人正在恢复”处理 */
+    }
+    return { ok: false, path: '', reason: '另一个 icolink 进程正在恢复这次运行' };
+  }
+
+  #releaseLock(file) {
+    if (!file) return;
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* 已经没了或删不掉：下次启动按陈旧锁处理 */
     }
   }
 
@@ -520,15 +567,19 @@ export class RecoveryManager {
     if (!checkpoint) {
       throw new HttpError(404, '没有这次运行的检查点，无法恢复', 'checkpoint_missing');
     }
-    const run = this.store.get(runId);
+    // 别的进程创建的运行不在本进程内存里：走与 scan() 同一条读盘回退。
+    // 以前这里只查内存，查不到就**把检查点删掉**再报 404——列表里明明显示
+    // 可恢复，点下去却把逐节点状态毁了。
+    const run = this.#runOf(runId);
     if (!run) {
-      this.checkpoints.remove(runId);
       throw new HttpError(404, '找不到这次运行', 'run_missing');
     }
     if (this.#isRunning(run)) {
       throw new HttpError(409, '这次运行还在本进程里执行，不能恢复', 'run_running');
     }
-    if (!isTerminal(run.state) && run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+    // ownerPid 检查不再以「非终态」为前提：终态只说明 worker 跑完了，
+    // 不代表另一个进程没有在它上面做恢复。
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
       throw new HttpError(409, '这次运行由另一个 icolink 进程持有，不能在这里恢复', 'run_owned_elsewhere');
     }
 

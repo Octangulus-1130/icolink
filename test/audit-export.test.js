@@ -115,3 +115,68 @@ test('导出：坏行跳过并写进尾行，不让整份导出失败', (t) => {
   const footer = JSON.parse(result.text.trim().split('\n').pop());
   assert.equal(footer.skipped, 1);
 });
+
+/* ── 审计修复（A-410）：导出不得比查询侧更弱 ─────────────── */
+
+test('导出：嵌套/禁用字段被丢弃，路径与 reason 都被掩码', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [record('2026-02-01T00:00:00.000Z', {
+    reason: '工作区 /work/proj（复制 3 个文件）',
+    detail: {
+      argv: ['--token', 'sk-live-abcdefghijklmnop'],
+      headers: { authorization: 'Bearer secret' },
+      prompt: '用户的完整提示词',
+      tool: 'read',
+    },
+    scope: { runId: 'run_abcd1234', file: '/home/alice/.ssh/id_rsa' },
+  })]);
+  const result = buildAuditExport(dir, {
+    format: 'jsonl',
+    home: '/home/alice',
+    roots: ['/work'],
+  });
+  const line = JSON.parse(result.text.trim().split('\n')[1]);
+  // 禁用键与嵌套值一律不写
+  assert.equal(Object.hasOwn(line.detail, 'argv'), false);
+  assert.equal(Object.hasOwn(line.detail, 'headers'), false);
+  assert.equal(Object.hasOwn(line.detail, 'prompt'), false);
+  assert.equal(line.detail.tool, 'read');
+  // reason 与 detail 路径都掩码（detail 里的路径值仍保留，但前缀被替换）
+  assert.equal(JSON.stringify(result.text).includes('/work/proj'), false);
+  assert.equal(JSON.stringify(result.text).includes('/home/alice'), false);
+});
+
+test('导出：CSV 公式前缀被中和', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [record('2026-02-01T00:00:00.000Z', {
+    reason: '=HYPERLINK("http://evil","click")',
+  })]);
+  const result = buildAuditExport(dir, { format: 'csv' });
+  const dataLine = result.text.trim().split('\n')[1];
+  assert.ok(dataLine.includes("'=HYPERLINK"), `公式必须被中和：${dataLine}`);
+});
+
+test('导出：触顶时保留**最新**记录，并按时间升序输出', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [
+    record('2026-02-01T00:00:00.000Z', { reason: 'r1' }),
+    record('2026-02-02T00:00:00.000Z', { reason: 'r2' }),
+    record('2026-02-03T00:00:00.000Z', { reason: 'r3' }),
+  ]);
+  const result = buildAuditExport(dir, { format: 'jsonl', maxRecords: 2 });
+  const lines = result.text.trim().split('\n').map((line) => JSON.parse(line));
+  const data = lines.filter((item) => item.type !== 'export.header' && item.type !== 'export.footer');
+  assert.deepEqual(data.map((item) => item.reason), ['r2', 'r3'], '应当保留最近两条，且升序输出');
+  assert.equal(result.truncated, true);
+});
+
+test('导出：at 缺失的记录不被伪造时间', (t) => {
+  const dir = tempDir(t);
+  writeMonth(dir, '2026-02', [{
+    v: 1, type: 'run', event: 'run.state', n: 9, scope: { runId: 'run_abcd1234' },
+  }]);
+  const result = buildAuditExport(dir, { format: 'jsonl' });
+  const line = JSON.parse(result.text.trim().split('\n')[1]);
+  assert.equal(line.at, '');
+  assert.equal(line.invalidAt, true);
+});
