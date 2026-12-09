@@ -551,10 +551,11 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 - 参数构造只覆盖确定正确的机制：bwrap 把工作目录可写挂载、系统目录只读、
   `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录与 `/tmp` 的写、
   按需 `deny network*`。两者都会明确告诉调用方「可写的到底是哪几个目录」。
-- **验证方式**：真实边界由 CI 跑——ubuntu 作业先 `apt-get install bubblewrap`，macOS
-  作业用自带 `sandbox-exec`；`test/sandbox-boundary.test.js` 会把子进程真的放进沙箱，
-  断言「工作目录里能写、工作目录外写不了」。本机（Windows）没有可用机制，这两条用例
-  会自己 skip，并在输出里写明原因——skip 不是「通过」。
+- **验证方式（已实测，2026-12-09 / CI Run #74）**：ubuntu 作业装 `bubblewrap`、
+  macOS 作业用自带 `sandbox-exec`，两边都把子进程真的放进沙箱跑
+  `test/sandbox-boundary.test.js`，结果都是 **`ok` 而不是 skip**：
+  「工作目录里能写」「工作目录外（`/usr` 只读挂载）写不了」两条都通过。
+  Windows 没有可用机制，这两条按设计 skip，输出里写明原因——skip 不是「通过」。
 - **仍待补**：网络维度的边界（需要可控断网环境，避免 flaky 假红）；接进 `spawn` 的
   执行层；以及 `required` 策略在真实 CLI 上的端到端验证。在这些完成前，文档不声称
   「可以隔离不可信任务」。
