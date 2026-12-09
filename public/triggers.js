@@ -10,7 +10,7 @@
  */
 
 import { t } from './i18n.js';
-import { decideRefresh } from './trigger-draft.js';
+import { decideRefresh, watchFormEdits } from './trigger-draft.js';
 import { estimateNextRun } from './trigger-status.js';
 
 /** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
@@ -64,11 +64,15 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     current: null,
     dirty: false,
     loading: false,
+    // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
+    // 初值 null 而不是 ''：空列表的指纹就是 ''，用 '' 初始化会让第一次渲染
+    // 直接跳过，连「还没有模板」的占位项都不显示。
+    workflowSignature: null,
   };
 
   /* ── 读 ───────────────────────────────────────────────── */
 
-  async function refresh() {
+  async function refresh({ quiet = false } = {}) {
     if (state.loading) return;
     state.loading = true;
     try {
@@ -116,7 +120,8 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
         newDraft();
       }
     } catch (error) {
-      notify(error.message, 'error');
+      // 后台刷新失败不弹红框：15 秒一次会把「连不上」刷成一屏噪音。
+      if (!quiet) notify(error.message, 'error');
     } finally {
       state.loading = false;
     }
@@ -181,8 +186,8 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     if (trigger.type === 'file' && trigger.files) {
       return trigger.files.paths.join('、');
     }
-    if (trigger.type === 'webhook') return '外部事件';
-    return '仅手动';
+    if (trigger.type === 'webhook') return t('外部事件');
+    return t('仅手动');
   }
 
   /** ISO 时间 → 「今天 14:32 / 12-08 14:32」。状态面板里不该出现带 Z 的时区串。 */
@@ -218,20 +223,34 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   function renderWorkflowOptions() {
     if (!dom.workflow) return;
+    // 选项没变就什么都别做：重建 <select> 会把 selectedIndex 打回 0，
+    // 15 秒一次的后台刷新会把用户刚选的工作流悄悄换回第一条。
+    const signature = state.workflows
+      .map((item) => `${item.id}:${item.name || ''}:${item.version ?? ''}`)
+      .join('|');
+    if (signature === state.workflowSignature) return;
+    state.workflowSignature = signature;
+    const keep = dom.workflow.value;
     dom.workflow.textContent = '';
     if (!state.workflows.length) {
       const option = document.createElement('option');
       option.value = '';
       option.textContent = t('（还没有模板，先去工作流里建一份）');
       dom.workflow.append(option);
-      return;
+    } else {
+      for (const item of state.workflows) {
+        const option = document.createElement('option');
+        option.value = item.id;
+        option.textContent = `${item.name} · v${item.version}`;
+        dom.workflow.append(option);
+      }
     }
-    for (const item of state.workflows) {
-      const option = document.createElement('option');
-      option.value = item.id;
-      option.textContent = `${item.name} · v${item.version}`;
-      dom.workflow.append(option);
-    }
+    if (!keep) return;
+    // 保留当前选择；模板被删掉时补一个占位项，别把用户选的 id 悄悄换成第一条
+    // （保存会被服务端明确拒绝，比静默换掉更容易发现）。
+    const exists = [...dom.workflow.options].some((option) => option.value === keep);
+    if (!exists) dom.workflow.append(new Option(keep, keep));
+    dom.workflow.value = keep;
   }
 
   /* ── 表单 ─────────────────────────────────────────────── */
@@ -475,20 +494,17 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   /* ── 事件 ─────────────────────────────────────────────── */
 
-  for (const node of [dom.name, dom.params, dom.paths, dom.secret, dom.every,
-    dom.debounce, dom.minInterval, dom.maxRuns, dom.budgetMinutes]) {
-    node?.addEventListener('input', () => {
-      state.dirty = true;
-      dom.hint.hidden = false;
-      dom.hint.textContent = t('未保存');
-    });
-  }
+  // 表单级委托：input 与 change 都算改动。逐个字段绑定的老做法漏掉了工作流
+  // 下拉框，改完它 dirty 仍是 false，刷新时就按「没有改动」回填（C01-1 的同一
+  // 个 bug 换了个字段）。
+  watchFormEdits(dom.form, () => {
+    state.dirty = true;
+    dom.hint.hidden = false;
+    dom.hint.textContent = t('未保存');
+  });
   dom.type?.addEventListener('change', () => {
     syncTypeFields();
-    state.dirty = true;
   });
-  dom.policy?.addEventListener('change', () => { state.dirty = true; });
-  dom.enabled?.addEventListener('change', () => { state.dirty = true; });
   dom.form.addEventListener('submit', save);
   dom.revert?.addEventListener('click', () => {
     if (state.current) select(state.current.id, { keepDirty: true });
@@ -515,7 +531,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
       if (dom.view?.hidden) return;
       if (state.loading) return;
-      refresh();
+      refresh({ quiet: true });
     }, 15_000);
   }
   function stopLive() {

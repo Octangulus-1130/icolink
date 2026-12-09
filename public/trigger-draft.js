@@ -35,3 +35,26 @@ export function decideRefresh({
   if (dirty) return { action: 'keep-draft' };
   return firstId ? { action: 'select', id: firstId } : { action: 'new-draft' };
 }
+
+/**
+ * 把「表单里有任何改动」收敛成一次回调（C01-1 的配套）。
+ *
+ * 旧实现逐个字段绑 `input`，下接一长串 id：新增的工作流下拉框不在名单里，
+ * 改了它 `state.dirty` 仍然是 false，刷新时按「没有改动」回填——草稿被服务端
+ * 数据覆盖，和当初要修的 bug 是同一个，只是换了字段。改成表单级委托后，
+ * 复选框与下拉框的 `change` 也一并覆盖，新字段不必再记得登记。
+ *
+ * @param {EventTarget} form 表单元素（任何实现了 add/removeEventListener 的对象）
+ * @param {() => void} onChange 有改动时调用
+ * @returns {() => void} 解除绑定
+ */
+export function watchFormEdits(form, onChange = () => {}) {
+  if (!form || typeof form.addEventListener !== 'function') return () => {};
+  const handler = () => onChange();
+  form.addEventListener('input', handler);
+  form.addEventListener('change', handler);
+  return () => {
+    form.removeEventListener?.('input', handler);
+    form.removeEventListener?.('change', handler);
+  };
+}

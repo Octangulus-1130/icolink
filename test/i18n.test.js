@@ -14,7 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -48,6 +48,29 @@ function enKeys(source) {
 const I18N = read('public/i18n.js');
 const EN = new Set(enKeys(I18N));
 
+/**
+ * 只扫 app.js 会漏掉一半文案：触发器、工作流编辑器、运行视图各自是一个模块，
+ * C01–C03 加的提示语就写在它们里面。这里扫 public 下所有 JS。
+ */
+const PUBLIC_MODULES = readdirSync(path.join(ROOT, 'public'))
+  .filter((file) => file.endsWith('.js') && file !== 'i18n.js')
+  .sort();
+
+/** 取出源码里的动态文案键；注释里出现的 t('…') 不算。 */
+function dynamicKeys(source) {
+  const keys = new Set();
+  for (const line of source.split('\n')) {
+    const trimmed = line.trim();
+    // 注释里也会写 t('字面量')（例如说明「别拿本地的 t('找不到') 去比」），
+    // 扫进来会逼着往 EN 表里塞一条并不存在的文案。
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
+    for (const match of line.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) {
+      keys.add(unescapeLiteral(match[1]));
+    }
+  }
+  return keys;
+}
+
 test('I18N 静态文案：index.html 里每个 data-i18n* 都有英文映射', () => {
   const html = read('public/index.html');
   const keys = new Set();
@@ -60,14 +83,13 @@ test('I18N 静态文案：index.html 里每个 data-i18n* 都有英文映射', (
   assert.deepEqual(missing, [], `这些静态文案没有英文映射：\n${missing.join('\n')}`);
 });
 
-test('I18N 动态文案：app.js 里每个 t(字面量) 都有英文映射', () => {
-  const app = read('public/app.js');
+test('I18N 动态文案：public 下每个 t(字面量) 都有英文映射', () => {
   const keys = new Set();
-  for (const match of app.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)) {
-    keys.add(unescapeLiteral(match[1]));
+  for (const file of PUBLIC_MODULES) {
+    for (const key of dynamicKeys(read(`public/${file}`))) keys.add(key);
   }
   assert.ok(keys.size > 100, `只解析到 ${keys.size} 条字面量，解析器大概坏了`);
-  const missing = [...keys].filter((key) => !EN.has(key));
+  const missing = [...keys].filter((key) => !EN.has(key)).sort();
   assert.deepEqual(missing, [], `这些动态文案没有英文映射：\n${missing.join('\n')}`);
 });
 

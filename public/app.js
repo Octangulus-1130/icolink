@@ -2102,6 +2102,7 @@ async function openMaterialText(run, item) {
       const url = URL.createObjectURL(blob);
       ui.materialImage.src = url;
       ui.materialImage.dataset.url = url;
+      ui.materialImage.alt = item.name || '';
       ui.materialImage.hidden = false;
       ui.materialNote.textContent = t('按原始文件预览；识别状态见上面的条目。');
       ui.materialNote.hidden = false;
@@ -2302,9 +2303,16 @@ async function revokeShare(share, project) {
   try {
     const data = await api(`/api/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
     const canceled = Array.isArray(data.canceledRuns) ? data.canceledRuns.length : 0;
+    // 别的进程持有的运行取消不了：服务端会把它放进 cancelFailed。只报
+    // 「已撤销」会把「没停下来」说成「停下来了」，权限撤销后更不能这样。
+    const failed = Array.isArray(data.cancelFailed) ? data.cancelFailed.length : 0;
     toast(t('已撤销共享'));
     await renderProjectShares(project);
-    if (canceled) ui.shareHint.textContent = t('撤销后取消的运行：{count} 个', { count: canceled });
+    if (failed) {
+      ui.shareHint.textContent = t('撤销已生效，但有 {count} 个运行没能取消，请在运行列表里手动停止。', { count: failed });
+    } else if (canceled) {
+      ui.shareHint.textContent = t('撤销后取消的运行：{count} 个', { count: canceled });
+    }
   } catch (error) {
     ui.shareHint.textContent = errText(error);
   }
@@ -3219,7 +3227,9 @@ function applyRun(run) {
   // 只要这个 run 已经建立就让出舞台，不再等第一个字符到达——
   // 否则排队那几秒里中央还挂着模式说明，看着像没发出去。
   ui.emptyState.hidden = true;
-  ui.channels.hidden = !hasSteps;
+  // 任务/时间线视图下对话卡片是收起的：这里再无条件展开，每次轮询都会把
+  // 两套内容同时铺在台上（视图切换立刻被下一次 applyRun 覆盖）。
+  ui.channels.hidden = !hasSteps || state.runView !== 'chat';
 
   updateHeader(run);
   syncRunControls();
@@ -5196,6 +5206,9 @@ function setView(name) {
   prefs.set(VIEW_KEY, next);
   if (next === 'workflows') workflowEditor?.open();
   if (next === 'triggers') triggersView?.open();
+  // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
+  // 一直挂着，回来再开一路，久了会叠出多个。
+  else triggersView?.stop();
   if (next === 'sessions') refreshComposer();
 }
 
@@ -5238,8 +5251,15 @@ function bindEvents() {
   ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
   // 输入材料（A-408）
   ui.materialsBtn?.addEventListener('click', () => openMaterials());
-  ui.materialsDone?.addEventListener('click', () => hideSheet(ui.materialsDialog));
-  ui.closeMaterials?.addEventListener('click', () => hideSheet(ui.materialsDialog));
+  ui.materialsDone?.addEventListener('click', () => {
+    // 预览用的是 createObjectURL 的 blob：关窗不释放就留到下次打开或整页刷新。
+    clearMaterialPreview();
+    hideSheet(ui.materialsDialog);
+  });
+  ui.closeMaterials?.addEventListener('click', () => {
+    clearMaterialPreview();
+    hideSheet(ui.materialsDialog);
+  });
   // 预览分页（P-306）：上一段按 offset-limit 回退，下一段用服务端给的
   // nextOffset。不在前端自己算位置——一页多少字符由服务端决定。
   ui.artifactDone?.addEventListener('click', () => hideSheet(ui.artifactDialog));

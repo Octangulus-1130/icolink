@@ -121,6 +121,55 @@ function readBounded(file, maxChars) {
 }
 
 /**
+ * 把材料记录解析成「真实、仍在本运行工作目录内」的文件。
+ *
+ * 材料里存的是相对 cwd 的路径（见 assembleMaterials 的 toRelative）。界面要按
+ * 原始字节预览图片时不能拿它直接 stat：相对路径会落到**服务进程**的 cwd 上，
+ * 读到另一个同名文件或直接 404。而且从登记到预览之间文件可能被换成符号链接，
+ * 所以必须重新做 realpath 与归属校验——「登记时检查过」不是读取时的边界。
+ *
+ * @returns {{ok: true, real: string, size: number}
+ *   | {ok: false, code: 'no_path'|'no_cwd'|'missing'|'outside'|'not_file', reason: string}}
+ */
+export function resolveMaterialFile(material, { cwd = '' } = {}) {
+  const item = material && typeof material === 'object' ? material : {};
+  // 图片/二进制材料的原件是 path；纯文本材料可能只有抽取副本。
+  const declared = typeof item.path === 'string' && item.path
+    ? item.path
+    : (typeof item.textPath === 'string' ? item.textPath : '');
+  if (!declared) {
+    return { ok: false, code: 'no_path', reason: item.reason || '这份材料没有可用的原文件' };
+  }
+  let realCwd = '';
+  try {
+    realCwd = fs.realpathSync.native(cwd);
+  } catch {
+    realCwd = '';
+  }
+  // 与 readMaterialText 同一个理由：cwd 解析不出来时归属校验会失效，
+  // 这里就变成任意文件读取。宁可拒绝。
+  if (!realCwd) {
+    return { ok: false, code: 'no_cwd', reason: '工作目录不可用，拒绝读取材料文件' };
+  }
+  let real = '';
+  try {
+    real = fs.realpathSync.native(path.resolve(realCwd, declared));
+  } catch {
+    return { ok: false, code: 'missing', reason: '材料文件不存在或不可读' };
+  }
+  if (!isInsideRoot(realCwd, real)) {
+    return { ok: false, code: 'outside', reason: '材料文件不在工作目录内，拒绝读取' };
+  }
+  try {
+    const info = fs.statSync(real);
+    if (!info.isFile()) return { ok: false, code: 'not_file', reason: '材料不是普通文件' };
+    return { ok: true, real, size: info.size };
+  } catch {
+    return { ok: false, code: 'missing', reason: '材料文件不存在或不可读' };
+  }
+}
+
+/**
  * 读一份材料的正文（给界面「查看提取内容」用）。
  *
  * 与提示词注入共用同一套安全判定：只认纯文本副本或本来就是文本的原件，
@@ -140,28 +189,16 @@ export function readMaterialText(material, { cwd, maxChars = 20_000 } = {}) {
       reason: item.reason || '这份材料没有可查看的正文',
     };
   }
-  let realCwd = '';
-  try {
-    realCwd = fs.realpathSync.native(cwd);
-  } catch {
-    realCwd = '';
-  }
-  // 解析不出工作目录就**不能继续**：下面的归属校验是相对 cwd 做的，
-  // cwd 为空时那个 if 会被短路成「没有边界」，这个函数就变成任意文件读取。
-  if (!realCwd) {
-    return { text: '', truncated: false, path: '', reason: '工作目录不可用，拒绝读取正文' };
-  }
-  let real = '';
-  try {
-    real = fs.realpathSync.native(path.resolve(realCwd, source));
-  } catch {
-    return { text: '', truncated: false, path: '', reason: '正文文件不存在或不可读' };
-  }
-  if (!isInsideRoot(realCwd, real)) {
-    return { text: '', truncated: false, path: '', reason: '正文文件不在工作目录内，拒绝读取' };
+  // 路径判定只保留一份实现：预览原文件与读正文用的是同一条边界。
+  const resolved = resolveMaterialFile({ path: source }, { cwd });
+  if (!resolved.ok) {
+    const reason = resolved.code === 'no_cwd' ? '工作目录不可用，拒绝读取正文'
+      : resolved.code === 'outside' ? '正文文件不在工作目录内，拒绝读取'
+        : '正文文件不存在或不可读';
+    return { text: '', truncated: false, path: '', reason };
   }
   try {
-    const read = readBounded(real, maxChars);
+    const read = readBounded(resolved.real, maxChars);
     return { text: read.text, truncated: read.truncated, path: source, reason: '' };
   } catch {
     return { text: '', truncated: false, path: '', reason: '正文读取失败' };

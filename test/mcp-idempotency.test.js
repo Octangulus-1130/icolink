@@ -56,11 +56,11 @@ test('C01-2 commit 写盘失败要返回 ok:false，但本进程内仍然复用�
   assert.equal(hit.runId, 'run_keep01');
 });
 
-test('C01-2 压缩不与并发追加互相覆盖：锁被占用时跳过重写，解锁后仍保留两条', (t) => {
+test('C01-2 压缩窗口里不允许追加：锁被占用时拒绝写入，解锁后继续', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'idem.json');
   // maxEntries 下限是 20，阈值 80：先写满 80 条，下一次追加触发压缩。
-  const storeA = new IdempotencyStore(file, { maxEntries: 20 });
+  const storeA = new IdempotencyStore(file, { maxEntries: 20, lockWaitMs: 20 });
   for (let index = 0; index < 80; index += 1) {
     storeA.remember(`task-a-${String(index).padStart(3, '0')}`, `run_a_${index}`, 'hash');
   }
@@ -71,16 +71,21 @@ test('C01-2 压缩不与并发追加互相覆盖：锁被占用时跳过重写�
   const storeB = new IdempotencyStore(file);
   assert.equal(storeB.remember('task-concurrent', 'run_b_01', 'hash').ok, true);
 
-  // 压缩锁被占用：A 这次追加只追加，不重写。
+  // 压缩锁被别的进程占着：这时追加写进去的行只会留在旧 inode 上，rename
+  // 之后必然消失。所以必须拒绝，而不是「先追加、等会儿再压」。
   const compactLock = `${file}.compact.lock`;
-  fs.writeFileSync(compactLock, 'held');
-  assert.equal(storeA.remember('task-trigger', 'run_a_81', 'hash').ok, true);
+  fs.writeFileSync(compactLock, 'held-by-another-compactor');
+  const blocked = storeA.remember('task-trigger', 'run_a_81', 'hash');
+  assert.equal(blocked.ok, false, '压缩期间追加必须失败，不能写进马上被覆盖的文件');
+  assert.match(String(blocked.error), /压缩/);
+  assert.equal(fs.existsSync(compactLock), true, '别人的锁不能被我们删掉');
   const heldText = fs.readFileSync(file, 'utf8');
   assert.match(heldText, /task-concurrent/);
-  assert.match(heldText, /task-trigger/);
+  assert.doesNotMatch(heldText, /task-trigger/, '被拒的那条不能偷偷写进文件');
 
-  // 锁释放后再次触发压缩：合并磁盘内容后重写，两条都还在。
+  // 锁释放后继续：追加成功，并触发一次合并磁盘的压缩，三条都还在。
   fs.rmSync(compactLock, { force: true });
+  assert.equal(storeA.remember('task-trigger', 'run_a_81', 'hash').ok, true);
   storeA.remember('task-after', 'run_a_82', 'hash');
   const finalText = fs.readFileSync(file, 'utf8');
   for (const key of ['task-concurrent', 'task-trigger', 'task-after']) {
@@ -89,4 +94,20 @@ test('C01-2 压缩不与并发追加互相覆盖：锁被占用时跳过重写�
   const reread = new IdempotencyStore(file);
   assert.equal(reread.lookup('task-concurrent', 'hash').runId, 'run_b_01');
   assert.equal(reread.lookup('task-trigger', 'hash').runId, 'run_a_81');
+});
+
+test('C01-2 压缩进程崩溃留下的锁：过期后能接管，不会永远挡住幂等写入', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'idem.json');
+  const store = new IdempotencyStore(file, { lockWaitMs: 20 });
+  const compactLock = `${file}.compact.lock`;
+  fs.writeFileSync(compactLock, 'crashed-compactor');
+  // 把锁改成 60 秒前：超过 10 秒的过期阈值，应当被接管。
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(compactLock, old, old);
+
+  const result = store.remember('task-stale', 'run_stale', 'hash');
+  assert.equal(result.ok, true, '崩溃留下的锁不能让写入一直失败');
+  assert.equal(fs.existsSync(compactLock), false, '接管后要清掉这把锁');
+  assert.equal(new IdempotencyStore(file).lookup('task-stale', 'hash').runId, 'run_stale');
 });

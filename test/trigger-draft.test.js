@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { decideRefresh } from '../public/trigger-draft.js';
+import { decideRefresh, watchFormEdits } from '../public/trigger-draft.js';
 
 /**
  * C01-1：刷新列表不能覆盖未保存的草稿。
@@ -79,4 +79,34 @@ test('C01-1 没有任何触发器且没有草稿：进入空表单', () => {
 test('C01-1 入参缺失不抛错：按空列表处理', () => {
   const plan = decideRefresh({});
   assert.equal(plan.action, 'new-draft');
+});
+
+test('C01-1 dirty 跟踪用表单级委托：input 与 change 都算，解绑后不再回调', () => {
+  const handlers = new Map();
+  const form = {
+    addEventListener(type, fn) {
+      handlers.set(type, [...(handlers.get(type) || []), fn]);
+    },
+    removeEventListener(type, fn) {
+      handlers.set(type, (handlers.get(type) || []).filter((item) => item !== fn));
+    },
+    dispatch(type) {
+      for (const fn of handlers.get(type) || []) fn();
+    },
+  };
+  let calls = 0;
+  const off = watchFormEdits(form, () => { calls += 1; });
+  // 工作流下拉框只会发 change：只绑 input 的旧实现漏掉的正是这一条。
+  form.dispatch('change');
+  form.dispatch('input');
+  assert.equal(calls, 2);
+  off();
+  form.dispatch('change');
+  assert.equal(calls, 2, '解绑后不能再回调');
+});
+
+test('C01-1 watchFormEdits 对不存在的表单是空操作', () => {
+  const off = watchFormEdits(null, () => { throw new Error('不该被调用'); });
+  assert.equal(typeof off, 'function');
+  off();
 });

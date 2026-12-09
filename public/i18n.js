@@ -1014,6 +1014,7 @@ const EN = {
   '本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。': 'No usable sandbox mechanism on this machine: {reason} Choosing "Require" will refuse to start.',
   '未探测到原因': 'No reason reported',
   '读取受限': 'reads restricted',
+  '读取范围': 'Read scope',
   '读取不受限': 'reads unrestricted',
   '当前未启用。': 'Currently disabled.',
   '本机可用：{mechanism}；隔离维度：{levels}；读取范围：{read}。{prefix}': 'Available on this machine: {mechanism}; isolation levels: {levels}; read scope: {read}. {prefix}',
@@ -1066,6 +1067,11 @@ const EN = {
   '客户端已保存': 'Client saved',
   '删除客户端 {id}？该客户端的 MCP 连接会失去权限。': 'Delete client {id}? Its MCP connections will lose access.',
   '已删除客户端': 'Client deleted',
+
+  /* ── 触发器草稿与实时状态（C01-1 / C03-1） ───────────── */
+  '未保存（原触发器已被删除，保存会新建一条）': 'Unsaved (the original trigger was deleted; saving creates a new one)',
+  '正在编辑的触发器已被删除，改动仍保留在表单里': 'The trigger being edited was deleted; your changes are still in the form',
+  '撤销已生效，但有 {count} 个运行没能取消，请在运行列表里手动停止。': 'Revoked, but {count} runs could not be cancelled; stop them from the run list.',
 
   /* ── 触发器实时状态（C03-1） ───────────────────────── */
   '下次（预计）': 'Next (estimated)',

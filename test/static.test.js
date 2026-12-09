@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,9 +41,11 @@ function relativeImports(file) {
 }
 
 test('前端模块的每一个相对 import 都能被静态路由命中', () => {
-  // 只扫入口还不够：编辑器与触发器本身也有相对导入（pointer-gesture、
-  // workflow-preview、trigger-draft、trigger-status），它们同样要能拿到。
-  const entries = ['app.js', 'i18n.js', 'progress.js', 'theme.js', 'workflows.js', 'triggers.js'];
+  // 扫描入口而不是写死文件名：模块会继续拆（pointer-gesture、workflow-preview、
+  // trigger-draft 都是后加的），名单每漏一次，浏览器就整页不执行一次。
+  // 逐个文件扫还能覆盖「被 import 的模块自己也 import 别的模块」这两层。
+  const entries = readdirSync(PUBLIC).filter((file) => file.endsWith('.js'));
+  assert.ok(entries.length >= 10, `只扫到 ${entries.length} 个前端模块，扫描器大概坏了`);
   const missing = [];
   for (const file of entries) {
     for (const dep of relativeImports(file)) {

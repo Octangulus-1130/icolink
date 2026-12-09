@@ -24,6 +24,30 @@ const TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 500;
 const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9_:.-]{7,127}$/;
 
+/**
+ * 压缩锁的过期时间。
+ *
+ * 压缩是「读盘 → 写临时文件 → rename」，正常只有几毫秒；10 秒还没释放，
+ * 说明进程崩在中间了。过期后允许别的进程接管，否则一次崩溃会让幂等写入
+ * 停摆到锁被手工删掉。
+ */
+const COMPACT_LOCK_STALE_MS = 10_000;
+
+/** 追加等待压缩结束的上限：压缩是毫秒级，1 秒足够；超时说明磁盘卡住了。 */
+const APPEND_LOCK_WAIT_MS = 1_000;
+const APPEND_LOCK_POLL_MS = 10;
+
+/**
+ * 同步睡一小会儿。
+ *
+ * 这里没有 await 可用（#append 是同步的），而 Node 的主线程允许 Atomics.wait。
+ * 只在「另一个进程正在压缩」这个毫秒级窗口里用。
+ */
+function sleepSync(ms) {
+  if (!(ms > 0)) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(ms, 50));
+}
+
 export function idempotencyKeyValid(key) {
   return typeof key === 'string' && KEY_RE.test(key.trim());
 }
@@ -54,11 +78,15 @@ export function fingerprintDispatch(args = {}) {
 }
 
 export class IdempotencyStore {
-  constructor(file, { ttlMs = TTL_MS, maxEntries = MAX_ENTRIES, now = () => Date.now() } = {}) {
+  constructor(file, {
+    ttlMs = TTL_MS, maxEntries = MAX_ENTRIES, now = () => Date.now(), lockWaitMs = APPEND_LOCK_WAIT_MS,
+  } = {}) {
     this.file = file;
     this.ttlMs = clampInt(ttlMs, 60_000, 7 * 24 * 60 * 60 * 1000, TTL_MS);
     this.maxEntries = clampInt(maxEntries, 20, 5000, MAX_ENTRIES);
     this.now = now;
+    // 追加等待压缩锁的上限。测试里调小，生产用默认值。
+    this.lockWaitMs = clampInt(lockWaitMs, 0, 5_000, APPEND_LOCK_WAIT_MS);
     /** @type {Map<string, {runId: string, hash: string, at: number}>} */
     this.entries = new Map();
     /**
@@ -163,24 +191,40 @@ export class IdempotencyStore {
    * 文件被换成目录时，appendFileSync 会抛错，而旧的实现只记 lastError 就
    * 返回，claim/commit 仍然报告成功——幂等保护在最需要它的时候失效。
    *
+   * 追加必须和压缩互斥。压缩是「读盘 → 写临时文件 → rename」，另一个进程
+   * 在这个窗口里追加的行写进了旧 inode，rename 之后整条消失；只给压缩加锁
+   * 而不让追加参与，等于什么都没挡（实测一次压缩会丢十几条记录）。
+   *
    * @returns {boolean} true 表示这条记录已经写进文件
    */
   #append(record) {
     if (!this.file) return true;
     // 旧格式还没迁移成功：先重试压缩，仍然失败就拒绝追加，绝不写出半份文件。
-    if (this.needsRewrite && !this.#compact()) return false;
+    if (this.needsRewrite && !this.#compact()) {
+      this.lastError = '旧格式幂等文件暂时无法迁移（另一个进程正在处理），本次不写入';
+      return false;
+    }
+    const lock = `${this.file}.compact.lock`;
+    if (!this.#acquireLockWithin(lock, this.lockWaitMs)) {
+      // 压缩正常只有几毫秒；等满上限还拿不到，说明持有者卡住了。宁可拒绝，
+      // 也不能在别人的压缩窗口里写一条注定被覆盖的记录。
+      this.lastError = '幂等文件正在被另一个进程压缩，本次不写入';
+      return false;
+    }
     try {
       appendFileSync(this.file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
       this.lineCount += 1;
       this.lastError = '';
-      // 追加日志会一直长；超过上限的 4 倍就压一次。压缩不是每次写都做，
-      // 否则又回到「整份重写」的老问题。
-      if (this.lineCount > this.maxEntries * 4) this.#compact();
-      return true;
     } catch (error) {
       this.lastError = String(error?.message || error);
       return false;
+    } finally {
+      this.#releaseFileLock(lock);
     }
+    // 追加日志会一直长；超过上限的 4 倍就压一次。压缩不是每次写都做，
+    // 否则又回到「整份重写」的老问题。压缩要在锁释放之后做：它自己会取锁。
+    if (this.lineCount > this.maxEntries * 4) this.#compact();
+    return true;
   }
 
   /**
@@ -227,9 +271,16 @@ export class IdempotencyStore {
   #compact() {
     if (!this.file) return false;
     const lock = `${this.file}.compact.lock`;
-    // 压缩本身是毫秒级操作；30 秒还没释放，说明进程崩在中间了。
-    if (!this.#acquireFileLock(lock, 30_000)) return false;
+    if (!this.#acquireFileLock(lock, COMPACT_LOCK_STALE_MS)) return false;
+    // 记下锁的所有者：压缩超过过期时间被别的进程接管后，这里的 finally
+    // 不能把对方新建的锁删掉（否则第三个进程会以为锁空闲）。
+    const token = `${process.pid}:${Date.now()}:${Math.random().toString(36).slice(2, 10)}`;
     try {
+      try {
+        writeFileSync(lock, token);
+      } catch {
+        // 写不进所有权标记时退化成「存在即删」：只是失去了接管保护。
+      }
       this.#mergeFromDisk();
       // 合并会把盘上的历史条目都带回来；不裁一次，压缩等于把文件原样重写。
       this.#prune();
@@ -246,11 +297,7 @@ export class IdempotencyStore {
       this.lastError = String(error?.message || error);
       return false;
     } finally {
-      try {
-        unlinkSync(lock);
-      } catch {
-        // 锁已经被当成过期清理掉也算正常。
-      }
+      this.#releaseFileLock(lock, token);
     }
   }
 
@@ -394,6 +441,50 @@ export class IdempotencyStore {
   /** 同键提交的互斥锁：占位期间不让另一个进程再启动一轮。 */
   #acquireLock(lock) {
     return this.#acquireFileLock(lock, 5 * 60_000);
+  }
+
+  /**
+   * 在 waitMs 内等一把文件锁（同步轮询）。
+   *
+   * 追加路径要用它：压缩只占锁几毫秒，等一下就能写；等不到才拒绝。
+   * 锁本身仍按 COMPACT_LOCK_STALE_MS 判过期，等待时间只影响调用方耐心。
+   */
+  #acquireLockWithin(lock, waitMs) {
+    const started = Date.now();
+    for (;;) {
+      if (this.#acquireFileLock(lock, COMPACT_LOCK_STALE_MS)) {
+        try {
+          writeFileSync(lock, `${process.pid}:${Date.now()}`);
+        } catch {
+          // 所有权标记写不进去不影响互斥本身。
+        }
+        return true;
+      }
+      if (Date.now() - started >= waitMs) return false;
+      sleepSync(APPEND_LOCK_POLL_MS);
+    }
+  }
+
+  /**
+   * 释放文件锁。
+   *
+   * 带 token 时先核对内容：锁一旦被当成过期抢走，删掉它等于替别人解锁。
+   */
+  #releaseFileLock(lock, token = '') {
+    try {
+      if (token) {
+        let held = '';
+        try {
+          held = readFileSync(lock, 'utf8');
+        } catch {
+          return;
+        }
+        if (held !== token) return;
+      }
+      unlinkSync(lock);
+    } catch {
+      // 锁已经不在了（被当成过期清理掉）也算正常。
+    }
   }
 
   #releaseLock(key) {

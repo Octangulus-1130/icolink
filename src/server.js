@@ -12,7 +12,7 @@ import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { defaultMcpClient } from './mcp-permissions.js';
-import { readMaterialText } from './materials.js';
+import { readMaterialText, resolveMaterialFile } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -1559,7 +1559,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (stepOutputMatch && method === 'GET') {
       const runId = stepOutputMatch[1];
       const stepId = stepOutputMatch[2];
-      const run = core.store.get(runId);
+      const run = core.store.get(runId)
+        || core.store.storage?.readRun?.(runId)
+        || null;
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const step = (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId)
         || (run.synthesis?.id === stepId ? run.synthesis : null);
@@ -1579,19 +1581,22 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (materialRawMatch && method === 'GET') {
       const runId = materialRawMatch[1];
       const materialId = materialRawMatch[2];
-      const run = core.store.get(runId);
+      const run = core.store.get(runId)
+        || core.store.storage?.readRun?.(runId)
+        || null;
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const item = (Array.isArray(run.materials) ? run.materials : [])
         .find((entry) => entry.id === materialId);
-      if (!item?.path) throw new HttpError(404, '找不到这份材料', 'material_missing');
-      let info = null;
-      try {
-        info = statSync(item.path);
-      } catch {
-        info = null;
+      if (!item) throw new HttpError(404, '找不到这份材料', 'material_missing');
+      // 材料里存的是相对本次运行 cwd 的路径；从登记到预览之间文件还可能被换成
+      // 符号链接。直接 stat 会落到服务进程的 cwd 上，所以必须重新解析并复核归属。
+      const resolved = resolveMaterialFile(item, { cwd: run.cwd });
+      if (!resolved.ok) {
+        throw resolved.code === 'outside'
+          ? new HttpError(403, resolved.reason, 'material_forbidden')
+          : new HttpError(404, resolved.reason, 'material_missing');
       }
-      if (!info?.isFile()) throw new HttpError(404, '材料文件已经不在', 'material_missing');
-      if (info.size > 64 * 1024 * 1024) {
+      if (resolved.size > 64 * 1024 * 1024) {
         throw new HttpError(413, '材料文件超过 64 MB，界面上不预览', 'material_too_large');
       }
       const type = typeof item.mediaType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(item.mediaType)
@@ -1600,10 +1605,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': type,
-        'Content-Length': info.size,
+        'Content-Length': resolved.size,
         'Cache-Control': 'no-store',
       });
-      createReadStream(item.path).on('error', () => {
+      createReadStream(resolved.real).on('error', () => {
         try {
           res.destroy();
         } catch {

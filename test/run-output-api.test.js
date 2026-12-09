@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { startServer } from '../src/server.js';
+import { resolveMaterialFile } from '../src/materials.js';
 
 /**
  * C03-3：界面要能看全文、要看图片。
@@ -12,10 +13,13 @@ import { startServer } from '../src/server.js';
  * 运行快照为了控制体积，每步只带前 6000 字；材料只带状态与路径。
  * 这两个按需读取接口把「完整正文」和「原始图片」补上，且只服务这次运行
  * 登记过的对象——不能变成任意文件读取。
+ *
+ * 材料记录里存的是**相对运行 cwd** 的路径，所以 preview/raw 必须按 cwd 解析，
+ * 读之前再复核一次归属：登记到读取之间文件可能被换成指向别处的符号链接。
  */
 
-function tempDir(t) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-run-api-')));
+function tempDir(t, prefix = 'icolink-run-api-') {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -36,6 +40,7 @@ async function boot(t, run) {
 
 const RUN = {
   id: 'run_output01',
+  cwd: '',
   steps: [
     { id: 's1', state: 'COMPLETED', output: 'x'.repeat(8000) },
   ],
@@ -54,21 +59,24 @@ test('C03-3 单步输出接口返回完整正文，不再截到 6000 字', async
   assert.equal(data.length, 8000);
 });
 
-test('C03-3 材料 raw 接口只服务登记过的文件，并带正确的媒体类型', async (t) => {
+test('C03-3 材料 raw 接口按运行 cwd 解析相对路径，并带正确的媒体类型', async (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'x.png');
   const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
   fs.writeFileSync(file, bytes);
   const run = {
     ...RUN,
-    materials: [{ id: 'M1', name: 'x.png', path: file, mediaType: 'image/png', mediaCategory: 'image' }],
+    cwd: dir,
+    // 真实材料存的是相对路径（assembleMaterials 的 toRelative）。用绝对路径
+    // 测试会掩盖「按服务进程 cwd 解析」这个 bug。
+    materials: [{ id: 'M1', name: 'x.png', path: 'x.png', mediaType: 'image/png', mediaCategory: 'image' }],
   };
   const { base, token } = await boot(t, run);
 
   const response = await fetch(`${base}/api/runs/${run.id}/materials/M1/raw`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 200, await response.clone().text());
   assert.equal(response.headers.get('content-type'), 'image/png');
   const body = Buffer.from(await response.arrayBuffer());
   assert.deepEqual(body, bytes);
@@ -78,4 +86,79 @@ test('C03-3 材料 raw 接口只服务登记过的文件，并带正确的媒体
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(missing.status, 404);
+});
+
+test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', async (t) => {
+  const dir = tempDir(t);
+  const outsideDir = tempDir(t, 'icolink-run-api-out-');
+  const inside = path.join(dir, 'ok.png');
+  const secret = path.join(outsideDir, 'secret.png');
+  fs.writeFileSync(inside, 'inside');
+  fs.writeFileSync(secret, 'secret');
+
+  const materials = [
+    { id: 'M1', name: 'ok.png', path: 'ok.png', mediaType: 'image/png', mediaCategory: 'image' },
+    // 用 path.relative 得到一个真的会越界的相对路径。
+    {
+      id: 'M2',
+      name: 'secret.png',
+      path: path.relative(dir, secret),
+      mediaType: 'image/png',
+      mediaCategory: 'image',
+    },
+  ];
+  // 符号链接：登记时是工作目录里的文件，之后被换成指向界外。Windows 上
+  // 创建符号链接需要开发者模式，没有就跳过这一条断言（前面的越界检查仍然生效）。
+  const link = path.join(dir, 'link.png');
+  let linked = false;
+  try {
+    fs.symlinkSync(secret, link, 'file');
+    linked = true;
+  } catch {
+    linked = false;
+  }
+  if (linked) {
+    materials.push({ id: 'M3', name: 'link.png', path: 'link.png', mediaType: 'image/png', mediaCategory: 'image' });
+  }
+  const run = { ...RUN, cwd: dir, materials };
+  const { base, token } = await boot(t, run);
+
+  const escaped = await fetch(`${base}/api/runs/${run.id}/materials/M2/raw`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(escaped.status, 403, '越界路径必须拒绝，而不是按服务进程 cwd 去读');
+  assert.doesNotMatch(await escaped.text(), /secret/);
+
+  if (linked) {
+    const viaLink = await fetch(`${base}/api/runs/${run.id}/materials/M3/raw`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(viaLink.status, 403, '符号链接指向界外同样要拒绝');
+  }
+});
+
+test('C03-3 材料解析：相对路径按 cwd 解析，绝对路径越界一律拒绝', (t) => {
+  const dir = tempDir(t);
+  const outsideDir = tempDir(t, 'icolink-run-api-out-');
+  const file = path.join(dir, 'a.png');
+  const outsideFile = path.join(outsideDir, 'b.png');
+  fs.writeFileSync(file, 'x');
+  fs.writeFileSync(outsideFile, 'y');
+
+  const ok = resolveMaterialFile({ path: 'a.png' }, { cwd: dir });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.real, fs.realpathSync.native(file));
+
+  // 绝对路径在 cwd 内也允许（旧记录 / 别名路径可能存绝对路径）。
+  const absolute = resolveMaterialFile({ path: file }, { cwd: dir });
+  assert.equal(absolute.ok, true);
+
+  const outside = resolveMaterialFile({ path: outsideFile }, { cwd: dir });
+  assert.equal(outside.ok, false);
+  assert.equal(outside.code, 'outside');
+
+  // cwd 不可用：不能退化成「没有边界就放行」。
+  const noCwd = resolveMaterialFile({ path: file }, { cwd: path.join(dir, 'nope') });
+  assert.equal(noCwd.ok, false);
+  assert.equal(noCwd.code, 'no_cwd');
 });

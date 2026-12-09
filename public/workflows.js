@@ -199,7 +199,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   /** 在**改变之前**调用：撤销回到的是这一步操作之前的样子。 */
   function pushHistory() {
-    state.history.push(snapshot());
+    const snap = snapshot();
+    // 点来点去、聚焦字段不该算一步：状态没变就不入栈，也别把 redo 清掉
+    // （属性面板每次 focusin 都会调到这里，不去重就会攒出一串空历史）。
+    if (state.history[state.history.length - 1] === snap) return;
+    state.history.push(snap);
     if (state.history.length > 50) state.history.shift();
     state.future.length = 0;
   }
@@ -1593,6 +1597,13 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         mode: summary.sandbox.mode || t('未启用'),
       })
       : t('不可用（{mode}）', { mode: summary.sandbox.mode || 'off' }));
+    // sandbox-exec 只 deny 写，读是全开的：预演里也要说清，别让「已隔离」
+    // 被读成「别的项目读不到」。与设置页同源（都来自本机探测结果）。
+    if (summary.sandbox.available) {
+      fact(t('读取范围'), summary.sandbox.readScope === 'unrestricted'
+        ? t('读取不受限')
+        : t('读取受限'));
+    }
     if (summary.missingHarness.length) {
       fact(t('执行者不可用'), summary.missingHarness.join('、'));
     }
