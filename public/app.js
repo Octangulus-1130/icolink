@@ -4,6 +4,7 @@
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { progressOf } from './progress.js';
 import { createWorkflowEditor } from './workflows.js';
+import { createTriggersView } from './triggers.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -93,7 +94,16 @@ const ui = {
   connState: document.getElementById('conn-state'),
   openSettings: document.getElementById('open-settings'),
   // 工作流编辑器（A-404）：入口不随运行变化，永远可见。
-  workflowsBtn: document.getElementById('workflows-btn'),
+  // 目的地导航（会话 / 工作流 / 触发器）
+  navSessions: document.getElementById('nav-sessions'),
+  navWorkflows: document.getElementById('nav-workflows'),
+  navTriggers: document.getElementById('nav-triggers'),
+  navRecoveryBadge: document.getElementById('nav-recovery-badge'),
+  viewWorkflows: document.getElementById('view-workflows'),
+  viewTriggers: document.getElementById('view-triggers'),
+  sideSessions: document.getElementById('side-sessions'),
+  sideWorkflows: document.getElementById('side-workflows'),
+  sideTriggers: document.getElementById('side-triggers'),
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
   runProgress: document.getElementById('run-progress'),
@@ -1384,6 +1394,20 @@ function bindAttachments() {
       setAttachMenu(false);
       ui.attachBtn?.focus();
     }
+    // ⌘1/2/3 切目的地。输入框里也认：这三个键在任何应用里都不该输入数字。
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      const target = { '1': 'sessions', '2': 'workflows', '3': 'triggers' }[event.key];
+      if (target) {
+        event.preventDefault();
+        setView(target);
+      }
+    }
+    // 在工作流里按 Esc = 返回会话（先问未保存的改动）。
+    if (event.key === 'Escape' && document.body.dataset.view === 'workflows') {
+      const target = event.target;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (workflowEditor?.close()) event.preventDefault();
+    }
   });
   window.addEventListener('blur', () => setAttachMenu(false));
 
@@ -2672,6 +2696,7 @@ async function loadRecovery() {
     return;
   }
   state.recoveryEntries = entries;
+  renderRecoveryBadge();
   if (!entries.length) {
     ui.recoveryBar.hidden = true;
     return;
@@ -4261,6 +4286,50 @@ function autosizePrompt() {
   ui.prompt.rows = Math.min(8, Math.max(3, rows));
 }
 
+const VIEW_KEY = 'icolink.view';
+const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
+let workflowEditor = null;
+let triggersView = null;
+
+/**
+ * 切换目的地。
+ *
+ * 三个区域互斥：同一时刻只有一个视图、一份侧栏正文。选中态写在
+ * `aria-current="page"`（读屏能报「当前页面」），键盘 ⌘1/2/3 直达。
+ */
+function setView(name) {
+  const next = VIEW_NAMES.includes(name) ? name : 'sessions';
+  document.body.dataset.view = next;
+  if (ui.stage) ui.stage.hidden = next !== 'sessions';
+  if (ui.viewWorkflows) ui.viewWorkflows.hidden = next !== 'workflows';
+  if (ui.viewTriggers) ui.viewTriggers.hidden = next !== 'triggers';
+  if (ui.sideSessions) ui.sideSessions.hidden = next !== 'sessions';
+  if (ui.sideWorkflows) ui.sideWorkflows.hidden = next !== 'workflows';
+  if (ui.sideTriggers) ui.sideTriggers.hidden = next !== 'triggers';
+  const buttons = {
+    sessions: ui.navSessions, workflows: ui.navWorkflows, triggers: ui.navTriggers,
+  };
+  for (const [key, button] of Object.entries(buttons)) {
+    if (!button) continue;
+    if (key === next) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  prefs.set(VIEW_KEY, next);
+  if (next === 'workflows') workflowEditor?.open();
+  if (next === 'triggers') triggersView?.open();
+  if (next === 'sessions') refreshComposer();
+}
+
+/** 侧栏「会话」上的待恢复计数：别的视图里也能看见有事等着。 */
+function renderRecoveryBadge() {
+  const count = (state.recoveryEntries || []).length;
+  if (ui.navRecoveryBadge) {
+    ui.navRecoveryBadge.hidden = count === 0;
+    ui.navRecoveryBadge.textContent = String(count);
+  }
+  ui.navSessions?.classList.toggle('is-alert', count > 0);
+}
+
 function bindEvents() {
   ui.runSubtitle.setAttribute('aria-live', 'polite');
   ui.runSubtitle.setAttribute('aria-atomic', 'true');
@@ -4269,10 +4338,16 @@ function bindEvents() {
   ui.stopBtn.addEventListener('click', () => cancelRun());
   // 工作流编辑器（A-404）：懒加载在第一次打开时才拉模板与 Harness，
   // 不打开的人不会为它多付一次请求。
-  if (ui.workflowsBtn) {
-    const editor = createWorkflowEditor({ request: api, notify: toast });
-    ui.workflowsBtn.addEventListener('click', () => editor.open());
-  }
+  // 工作流编辑器（A-404）：现在是主区里的视图，不再是弹窗。
+  workflowEditor = createWorkflowEditor({
+    request: api,
+    notify: toast,
+    onClose: () => setView('sessions'),
+  });
+  triggersView = createTriggersView({ request: api, notify: toast });
+  ui.navSessions?.addEventListener('click', () => setView('sessions'));
+  ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
+  ui.navTriggers?.addEventListener('click', () => setView('triggers'));
   ui.qualityBtn?.addEventListener('click', () => openQuality());
   ui.artifactsBtn?.addEventListener('click', () => {
     openArtifacts().catch((error) => toast(errText(error), 'error'));
@@ -4697,6 +4772,9 @@ async function boot() {
     // 没有进行中的会话时它是同步返回的，不额外多花一个来回。
     await restoreActiveRun();
     hideBoot();
+    // 上次停在哪个目的地就回到哪里。放在遮罩撤掉之后：编辑器会自己拉模板，
+    // 让它跟首屏并行，而不是先把窗口挡住再加载。
+    setView(prefs.get(VIEW_KEY, 'sessions'));
     // 恢复提示不挡住启动：慢一点出现也比让用户盯着遮罩强。
     loadRecovery().catch(() => {});
     refreshComposer();

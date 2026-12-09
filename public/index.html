@@ -32,6 +32,8 @@
   <symbol id="i-win-max" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/></symbol>
   <symbol id="i-win-restore" viewBox="0 0 16 16"><rect x="3.2" y="5.4" width="7.2" height="7.2" rx="1.2"/><path d="M5.8 5.4V4.6a1.2 1.2 0 0 1 1.2-1.2h5.2a1.2 1.2 0 0 1 1.2 1.2v5.2a1.2 1.2 0 0 1-1.2 1.2h-.8"/></symbol>
   <symbol id="i-win-close" viewBox="0 0 16 16"><path d="M4.4 4.4 11.6 11.6M11.6 4.4 4.4 11.6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M8 5.2V8l2.1 1.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M6.2 4.6 11.4 8l-5.2 3.4Z"/></symbol>
 </svg>
 
 <div class="window" id="window" hidden>
@@ -54,6 +56,27 @@
       </button>
     </div>
 
+    <!-- 应用级目的地（A-405 之后有三个：会话、工作流、触发器）。
+         它们不随某次运行出现或消失，所以放在侧栏而不是工具栏——
+         工具栏装的是「作用于当前视图」的动作。 -->
+    <nav class="nav" id="nav" aria-label="主要区域" data-i18n-aria="主要区域">
+      <button class="nav-item" id="nav-sessions" type="button" aria-current="page" title="会话（⌘1）" data-i18n-title="会话（⌘1）">
+        <svg class="ico" aria-hidden="true"><use href="#i-terminal"/></svg>
+        <span data-i18n="会话">会话</span>
+        <span class="nav-badge" id="nav-recovery-badge" hidden></span>
+      </button>
+      <button class="nav-item" id="nav-workflows" type="button" title="工作流（⌘2）" data-i18n-title="工作流（⌘2）">
+        <svg class="ico" aria-hidden="true"><use href="#i-branch"/></svg>
+        <span data-i18n="工作流">工作流</span>
+      </button>
+      <button class="nav-item" id="nav-triggers" type="button" title="触发器（⌘3）" data-i18n-title="触发器（⌘3）">
+        <svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg>
+        <span data-i18n="触发器">触发器</span>
+        <span class="nav-badge" id="nav-trigger-badge" hidden></span>
+      </button>
+    </nav>
+
+    <div class="sidebar-body" id="side-sessions">
     <nav class="sidebar-section" aria-labelledby="modes-title">
       <h2 class="section-title" id="modes-title" data-i18n="协作模式">协作模式</h2>
       <div class="mode-list" id="mode-list" role="radiogroup" aria-labelledby="modes-title"></div>
@@ -107,6 +130,40 @@
       </div>
       <ul class="history-list" id="history-list"></ul>
     </section>
+    </div>
+
+    <!-- 工作流：列表跟着目的地走。编辑器只留画布与配置，不再有第二份列表。 -->
+    <div class="sidebar-body" id="side-workflows" hidden>
+      <section class="sidebar-section section-grow" aria-labelledby="wf-list-title">
+        <div class="section-head">
+          <h2 class="section-title" id="wf-list-title" data-i18n="模板">模板</h2>
+          <div class="section-actions">
+            <span class="chip" id="wf-count"></span>
+            <button class="icon-btn" id="wf-new" type="button" aria-label="新建模板" title="新建模板" data-i18n-aria="新建模板" data-i18n-title="新建模板">
+              <svg class="ico"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+        </div>
+        <ul class="wf-templates" id="wf-templates"></ul>
+        <p class="wf-side-empty" id="wf-side-empty" hidden data-i18n="还没有模板。点右上角的加号从一张空白画布开始。">还没有模板。点右上角的加号从一张空白画布开始。</p>
+      </section>
+    </div>
+
+    <!-- 触发器：列表 + 状态。失败数挂在导航徽标上，侧栏不必再挤一行。 -->
+    <div class="sidebar-body" id="side-triggers" hidden>
+      <section class="sidebar-section section-grow" aria-labelledby="trg-list-title">
+        <div class="section-head">
+          <h2 class="section-title" id="trg-list-title" data-i18n="触发器">触发器</h2>
+          <div class="section-actions">
+            <button class="icon-btn" id="trg-new" type="button" aria-label="新建触发器" title="新建触发器" data-i18n-aria="新建触发器" data-i18n-title="新建触发器">
+              <svg class="ico"><use href="#i-plus"/></svg>
+            </button>
+          </div>
+        </div>
+        <ul class="trg-list" id="trg-list"></ul>
+        <p class="sidebar-note" id="trg-note" hidden></p>
+      </section>
+    </div>
 
     <!-- 底部不再承载操作。这一条只在后端真的断开时冒出来，正常情况整块不占位：
          连接正常是默认状态，不值得长期挂在最容易被遮住的位置上。 -->
@@ -133,10 +190,6 @@
         <div id="budget-strip" class="budget-strip" hidden></div>
       </div>
       <div class="toolbar-actions">
-        <!-- 工作流编辑器（A-404）不跟着某次运行走，所以永远可见。 -->
-        <button class="btn btn-quiet" id="workflows-btn" type="button">
-          <svg class="ico"><use href="#i-branch"/></svg><span data-i18n="工作流">工作流</span>
-        </button>
         <button class="btn btn-quiet" id="quality-btn" hidden>
           <svg class="ico"><use href="#i-alert"/></svg><span data-i18n="质量">质量</span>
         </button>
@@ -219,7 +272,164 @@
       </details>
     </main>
 
-    <footer class="composer" id="composer">
+<!-- 工作流是一个目的地，不是弹窗：它承载的是长期工作区（模板 + 画布），
+     用模态关掉就丢上下文。列表在侧栏，这里只剩画布与节点配置。 -->
+<section class="view view-workflows" id="view-workflows" hidden aria-labelledby="wf-title">
+  <div class="wf-shell">
+    <header class="sheet-head wf-head">
+      <div class="sheet-head-text">
+        <h2 id="wf-title" data-i18n="工作流">工作流</h2>
+        <p class="sheet-sub" id="wf-sub"></p>
+      </div>
+      <div class="wf-head-actions">
+        <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
+        <button class="btn btn-quiet" id="wf-delete" type="button" data-i18n="删除">删除</button>
+        <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
+        <button class="icon-btn" id="wf-close" type="button" aria-label="返回会话" title="返回会话" data-i18n-aria="返回会话" data-i18n-title="返回会话">
+          <svg class="ico"><use href="#i-chevron"/></svg>
+        </button>
+      </div>
+    </header>
+    <div class="wf-body">
+      <section class="wf-main">
+        <div class="wf-toolbar">
+          <div class="wf-add" id="wf-add"></div>
+          <div class="wf-view-actions">
+            <button class="btn btn-quiet btn-compact" id="wf-layout" type="button" data-i18n="自动布局">自动布局</button>
+            <button class="icon-btn" id="wf-zoom-out" type="button" aria-label="缩小" title="缩小" data-i18n-aria="缩小" data-i18n-title="缩小">
+              <svg class="ico"><use href="#i-win-min"/></svg>
+            </button>
+            <span class="wf-zoom" id="wf-zoom">100%</span>
+            <button class="icon-btn" id="wf-zoom-in" type="button" aria-label="放大" title="放大" data-i18n-aria="放大" data-i18n-title="放大">
+              <svg class="ico"><use href="#i-plus"/></svg>
+            </button>
+            <button class="btn btn-quiet btn-compact" id="wf-fit" type="button" data-i18n="适应">适应</button>
+          </div>
+        </div>
+        <div class="wf-canvas" id="wf-canvas" tabindex="0" aria-label="工作流画布" data-i18n-aria="工作流画布">
+          <div class="wf-empty" id="wf-canvas-empty" hidden>
+            <p data-i18n="添加一个任务节点开始，或者从左侧选择一份模板。">添加一个任务节点开始，或者从左侧选择一份模板。</p>
+          </div>
+          <div class="wf-world" id="wf-world">
+            <svg class="wf-edges" id="wf-edges" width="4000" height="3000" aria-hidden="true"></svg>
+            <div class="wf-nodes" id="wf-nodes"></div>
+          </div>
+        </div>
+        <div class="wf-problems" id="wf-problems" hidden></div>
+      </section>
+      <aside class="wf-inspector" id="wf-inspector" aria-label="节点配置" data-i18n-aria="节点配置"></aside>
+    </div>
+    <footer class="wf-foot">
+      <span class="wf-run-state" id="wf-run-state"></span>
+      <div class="wf-foot-actions">
+        <button class="btn btn-quiet btn-compact" id="wf-locate" type="button" hidden data-i18n="定位失败节点">定位失败节点</button>
+        <button class="btn btn-quiet btn-compact" id="wf-rerun" type="button" hidden data-i18n="重跑选中节点">重跑选中节点</button>
+      </div>
+    </footer>
+  </div>
+</section>
+
+    <!-- 触发器（A-405）：左表单、右状态。列表在侧栏，这里回答
+         「它什么时候跑、上次跑成没成、为什么没成」。 -->
+    <section class="view view-triggers" id="view-triggers" hidden aria-labelledby="trg-title">
+      <div class="trg-pane">
+        <header class="trg-head">
+          <div class="trg-head-text">
+            <h2 id="trg-title" data-i18n="触发器">触发器</h2>
+            <p class="trg-sub" id="trg-sub" data-i18n="定时、文件变化或外部事件，自动跑一条模板。"></p>
+          </div>
+          <div class="trg-head-actions">
+            <button class="btn btn-primary" id="trg-fire" type="button" disabled data-i18n="立即触发">立即触发</button>
+            <button class="btn btn-quiet" id="trg-cancel" type="button" disabled data-i18n="停止最近一次">停止最近一次</button>
+            <button class="btn btn-quiet" id="trg-delete" type="button" disabled data-i18n="删除">删除</button>
+          </div>
+        </header>
+
+        <div class="trg-body">
+          <form class="trg-form" id="trg-form" novalidate>
+            <div class="trg-grid">
+              <label class="field">
+                <span data-i18n="名称">名称</span>
+                <input type="text" id="trg-name" maxlength="60" autocomplete="off" data-i18n-placeholder="例如：每半小时巡检" placeholder="例如：每半小时巡检">
+              </label>
+              <label class="field">
+                <span data-i18n="模板">模板</span>
+                <select id="trg-workflow"></select>
+              </label>
+              <label class="field">
+                <span data-i18n="触发方式">触发方式</span>
+                <select id="trg-type">
+                  <option value="schedule" data-i18n="定时">定时</option>
+                  <option value="file" data-i18n="文件变化">文件变化</option>
+                  <option value="webhook" data-i18n="外部事件">外部事件</option>
+                  <option value="manual" data-i18n="仅手动">仅手动</option>
+                </select>
+              </label>
+              <label class="field" id="trg-every-field">
+                <span data-i18n="每多少秒">每多少秒</span>
+                <input type="number" id="trg-every" min="60" max="604800" step="60" value="900" inputmode="numeric">
+                <small class="field-note" data-i18n="最小 60 秒。桌面端在跑的时候才生效。"></small>
+              </label>
+              <label class="field field-wide" id="trg-paths-field" hidden>
+                <span data-i18n="监听路径">监听路径</span>
+                <textarea id="trg-paths" rows="2" data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）" placeholder="一行一个：src/、package.json（相对工作目录）"></textarea>
+                <small class="field-note" data-i18n="相对路径按这次运行的工作目录解析；目录不递归。"></small>
+              </label>
+              <label class="field" id="trg-debounce-field" hidden>
+                <span data-i18n="去抖（秒）">去抖（秒）</span>
+                <input type="number" id="trg-debounce" min="5" max="3600" step="5" value="30" inputmode="numeric">
+              </label>
+              <label class="field field-wide" id="trg-secret-field" hidden>
+                <span data-i18n="口令（可选）">口令（可选）</span>
+                <input type="text" id="trg-secret" maxlength="64" autocomplete="off">
+                <small class="field-note" data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。"></small>
+              </label>
+              <label class="field field-wide">
+                <span data-i18n="参数">参数</span>
+                <textarea id="trg-params" rows="3" data-i18n-placeholder="一行一个：target=登录模块" placeholder="一行一个：target=登录模块"></textarea>
+                <small class="field-note" data-i18n="模板里 {{参数名}} 用这些值替换。只有纯文本。"></small>
+              </label>
+              <label class="field">
+                <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
+                <input type="number" id="trg-min-interval" min="0" max="3600" step="10" value="60" inputmode="numeric">
+              </label>
+              <label class="field">
+                <span data-i18n="每小时上限">每小时上限</span>
+                <input type="number" id="trg-max-runs" min="1" max="240" step="1" value="6" inputmode="numeric">
+              </label>
+              <label class="field">
+                <span data-i18n="预算用尽时">预算用尽时</span>
+                <select id="trg-policy">
+                  <option value="stop" data-i18n="停止">停止</option>
+                  <option value="ask" data-i18n="等授权">等授权</option>
+                  <option value="degrade" data-i18n="降级继续">降级继续</option>
+                </select>
+              </label>
+              <label class="field">
+                <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
+                <input type="number" id="trg-budget-minutes" min="0" max="1440" step="5" value="0" inputmode="numeric">
+                <small class="field-note" data-i18n="0 表示用全局设置。只能比全局更严。"></small>
+              </label>
+              <label class="check trg-enabled">
+                <input type="checkbox" id="trg-enabled" checked>
+                <span data-i18n="启用">启用</span>
+              </label>
+            </div>
+            <div class="trg-form-actions">
+              <button class="btn btn-primary" id="trg-save" type="submit" data-i18n="保存">保存</button>
+              <button class="btn btn-quiet" id="trg-revert" type="button" data-i18n="放弃改动">放弃改动</button>
+              <span class="trg-form-hint" id="trg-form-hint" hidden></span>
+            </div>
+          </form>
+
+          <aside class="trg-status" id="trg-status" aria-live="polite">
+            <p class="trg-status-empty" data-i18n="选中左边的触发器，这里显示它上一次跑得怎么样。">选中左边的触发器，这里显示它上一次跑得怎么样。</p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+<footer class="composer" id="composer">
       <p class="mode-hint" id="mode-hint"></p>
       <div class="composer-box">
         <div class="attach-list" id="attach-list" hidden></div>
@@ -979,71 +1189,7 @@
   </form>
 </dialog>
 
-<!-- 可视化工作流编辑器（A-404）。整屏面板：画布需要宽度，塞进 660px 的
-     sheet 里节点会挤成一列，连线和分支都看不清。 -->
-<dialog class="sheet wf-sheet" id="workflow-dialog" aria-labelledby="wf-title">
-  <div class="wf-shell">
-    <header class="sheet-head wf-head">
-      <div class="sheet-head-text">
-        <h2 id="wf-title" data-i18n="工作流">工作流</h2>
-        <p class="sheet-sub" id="wf-sub"></p>
-      </div>
-      <div class="wf-head-actions">
-        <button class="btn btn-quiet" id="wf-new" type="button" data-i18n="新建">新建</button>
-        <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
-        <button class="btn btn-quiet" id="wf-delete" type="button" data-i18n="删除">删除</button>
-        <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
-        <button class="icon-btn" id="wf-close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
-          <svg class="ico"><use href="#i-close"/></svg>
-        </button>
-      </div>
-    </header>
-    <div class="wf-body">
-      <aside class="wf-side" aria-label="工作流模板" data-i18n-aria="工作流模板">
-        <div class="wf-side-head">
-          <span data-i18n="模板">模板</span>
-          <span class="wf-count" id="wf-count"></span>
-        </div>
-        <ul class="wf-templates" id="wf-templates"></ul>
-        <p class="wf-side-empty" id="wf-side-empty" hidden data-i18n="还没有模板。点「新建」从一张空白画布开始。">还没有模板。点「新建」从一张空白画布开始。</p>
-      </aside>
-      <section class="wf-main">
-        <div class="wf-toolbar">
-          <div class="wf-add" id="wf-add"></div>
-          <div class="wf-view-actions">
-            <button class="btn btn-quiet btn-compact" id="wf-layout" type="button" data-i18n="自动布局">自动布局</button>
-            <button class="icon-btn" id="wf-zoom-out" type="button" aria-label="缩小" title="缩小" data-i18n-aria="缩小" data-i18n-title="缩小">
-              <svg class="ico"><use href="#i-win-min"/></svg>
-            </button>
-            <span class="wf-zoom" id="wf-zoom">100%</span>
-            <button class="icon-btn" id="wf-zoom-in" type="button" aria-label="放大" title="放大" data-i18n-aria="放大" data-i18n-title="放大">
-              <svg class="ico"><use href="#i-plus"/></svg>
-            </button>
-            <button class="btn btn-quiet btn-compact" id="wf-fit" type="button" data-i18n="适应">适应</button>
-          </div>
-        </div>
-        <div class="wf-canvas" id="wf-canvas" tabindex="0" aria-label="工作流画布" data-i18n-aria="工作流画布">
-          <div class="wf-empty" id="wf-canvas-empty" hidden>
-            <p data-i18n="添加一个任务节点开始，或者从左侧选择一份模板。">添加一个任务节点开始，或者从左侧选择一份模板。</p>
-          </div>
-          <div class="wf-world" id="wf-world">
-            <svg class="wf-edges" id="wf-edges" width="4000" height="3000" aria-hidden="true"></svg>
-            <div class="wf-nodes" id="wf-nodes"></div>
-          </div>
-        </div>
-        <div class="wf-problems" id="wf-problems" hidden></div>
-      </section>
-      <aside class="wf-inspector" id="wf-inspector" aria-label="节点配置" data-i18n-aria="节点配置"></aside>
-    </div>
-    <footer class="wf-foot">
-      <span class="wf-run-state" id="wf-run-state"></span>
-      <div class="wf-foot-actions">
-        <button class="btn btn-quiet btn-compact" id="wf-locate" type="button" hidden data-i18n="定位失败节点">定位失败节点</button>
-        <button class="btn btn-quiet btn-compact" id="wf-rerun" type="button" hidden data-i18n="重跑选中节点">重跑选中节点</button>
-      </div>
-    </footer>
-  </div>
-</dialog>
+
 
 <script src="/app.js" type="module"></script></body>
 </html>

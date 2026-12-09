@@ -1,0 +1,471 @@
+/**
+ * 触发器视图（A-405）。
+ *
+ * 之前只有 CLI 与 HTTP：桌面上根本没有入口。这一层把「什么时候跑、跑哪个
+ * 模板、上次跑成没成」放进界面，并且只做三件后端已经支持的事——保存配置、
+ * 立刻触发一次、取消最近一次。调度本身在服务端，界面不持有定时器。
+ *
+ * 列表在侧栏，表单与状态在主区：列表回答「有哪些」，主区回答「这一条现在
+ * 什么状态」。两者分开，切换触发器时不会整页重排。
+ */
+
+import { t } from './i18n.js';
+
+/** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
+function typeHint(type) {
+  if (type === 'schedule') return t('按间隔自动跑。桌面端在跑的时候才生效。');
+  if (type === 'file') return t('监听路径变化，去抖后跑一次。');
+  if (type === 'webhook') return t('外部系统调用 /fire 时跑，可设口令。');
+  return t('不自动跑，只在点「立即触发」时执行。');
+}
+
+export function createTriggersView({ request, notify = () => {} } = {}) {
+  const dom = {
+    list: document.getElementById('trg-list'),
+    note: document.getElementById('trg-note'),
+    badge: document.getElementById('nav-trigger-badge'),
+    nav: document.getElementById('nav-triggers'),
+    form: document.getElementById('trg-form'),
+    sub: document.getElementById('trg-sub'),
+    name: document.getElementById('trg-name'),
+    workflow: document.getElementById('trg-workflow'),
+    type: document.getElementById('trg-type'),
+    every: document.getElementById('trg-every'),
+    everyField: document.getElementById('trg-every-field'),
+    paths: document.getElementById('trg-paths'),
+    pathsField: document.getElementById('trg-paths-field'),
+    debounce: document.getElementById('trg-debounce'),
+    debounceField: document.getElementById('trg-debounce-field'),
+    secret: document.getElementById('trg-secret'),
+    secretField: document.getElementById('trg-secret-field'),
+    params: document.getElementById('trg-params'),
+    minInterval: document.getElementById('trg-min-interval'),
+    maxRuns: document.getElementById('trg-max-runs'),
+    policy: document.getElementById('trg-policy'),
+    budgetMinutes: document.getElementById('trg-budget-minutes'),
+    enabled: document.getElementById('trg-enabled'),
+    save: document.getElementById('trg-save'),
+    revert: document.getElementById('trg-revert'),
+    hint: document.getElementById('trg-form-hint'),
+    status: document.getElementById('trg-status'),
+    fire: document.getElementById('trg-fire'),
+    cancel: document.getElementById('trg-cancel'),
+    del: document.getElementById('trg-delete'),
+    add: document.getElementById('trg-new'),
+  };
+  if (!dom.form) return { open() {}, refresh() {} };
+
+  const state = {
+    triggers: [],
+    workflows: [],
+    current: null,
+    dirty: false,
+    loading: false,
+  };
+
+  /* ── 读 ───────────────────────────────────────────────── */
+
+  async function refresh() {
+    if (state.loading) return;
+    state.loading = true;
+    try {
+      const [triggers, workflows] = await Promise.all([
+        request('/api/triggers'),
+        request('/api/workflows'),
+      ]);
+      state.triggers = Array.isArray(triggers.triggers) ? triggers.triggers : [];
+      state.workflows = Array.isArray(workflows.workflows) ? workflows.workflows : [];
+      renderList();
+      renderWorkflowOptions();
+      updateBadge();
+      // 选中的那条如果被删了，退回第一条；一条都没有就显示空表单。
+      const keep = state.current && state.triggers.some((item) => item.id === state.current.id)
+        ? state.current.id
+        : (state.triggers[0]?.id || '');
+      if (keep) select(keep, { keepDirty: true });
+      else newDraft();
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      state.loading = false;
+    }
+  }
+
+  function updateBadge() {
+    const failing = state.triggers.filter(
+      (item) => item.lastState === 'FAILED' || item.lastState === 'TIMED_OUT',
+    ).length;
+    if (dom.badge) {
+      dom.badge.hidden = failing === 0;
+      dom.badge.textContent = String(failing);
+    }
+    dom.nav?.classList.toggle('is-alert', failing > 0);
+  }
+
+  /* ── 列表 ─────────────────────────────────────────────── */
+
+  function renderList() {
+    if (!dom.list) return;
+    dom.list.textContent = '';
+    if (!state.triggers.length) {
+      if (dom.note) {
+        dom.note.hidden = false;
+        dom.note.textContent = t('还没有触发器。点右上角的加号建一条：选一个模板，定下什么时候跑。');
+      }
+      return;
+    }
+    if (dom.note) dom.note.hidden = true;
+    for (const trigger of state.triggers) {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'trg-item';
+      button.dataset.id = trigger.id;
+      const failed = trigger.lastState === 'FAILED' || trigger.lastState === 'TIMED_OUT';
+      if (failed) button.classList.add('is-failed');
+      else if (trigger.enabled) button.classList.add('is-on');
+      else button.classList.add('is-off');
+      if (state.current?.id === trigger.id) button.classList.add('is-current');
+
+      const dot = document.createElement('span');
+      dot.className = 'trg-dot';
+      const text = document.createElement('span');
+      text.className = 'trg-item-text';
+      const strong = document.createElement('strong');
+      strong.textContent = trigger.name || trigger.id;
+      const small = document.createElement('small');
+      small.textContent = subtitleOf(trigger);
+      text.append(strong, small);
+      button.append(dot, text);
+      button.addEventListener('click', () => select(trigger.id));
+      li.append(button);
+      dom.list.append(li);
+    }
+  }
+
+  function subtitleOf(trigger) {
+    if (trigger.type === 'schedule' && trigger.schedule) {
+      return t('每 {span}', { span: formatEvery(trigger.schedule.everySec) });
+    }
+    if (trigger.type === 'file' && trigger.files) {
+      return trigger.files.paths.join('、');
+    }
+    if (trigger.type === 'webhook') return '外部事件';
+    return '仅手动';
+  }
+
+  /** ISO 时间 → 「今天 14:32 / 12-08 14:32」。状态面板里不该出现带 Z 的时区串。 */
+  function formatTime(iso) {
+    const at = Date.parse(iso || '');
+    if (!Number.isFinite(at)) return String(iso || '');
+    const date = new Date(at);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    if (date.toDateString() === now.toDateString()) return t('今天 {clock}', { clock });
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${clock}`;
+  }
+
+  function stateLabel(value) {
+    const map = {
+      RUNNING: '进行中',
+      COMPLETED: '完成',
+      FAILED: '失败',
+      TIMED_OUT: '超时',
+      CANCELLED: '已停止',
+      SKIPPED: '未启动',
+    };
+    return map[value] ? t(map[value]) : (value || t('已触发'));
+  }
+
+  function formatEvery(sec) {
+    const n = Number(sec) || 0;
+    if (n % 3600 === 0) return t('{n} 小时', { n: n / 3600 });
+    if (n % 60 === 0) return t('{n} 分钟', { n: n / 60 });
+    return t('{n} 秒', { n });
+  }
+
+  function renderWorkflowOptions() {
+    if (!dom.workflow) return;
+    dom.workflow.textContent = '';
+    if (!state.workflows.length) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = t('（还没有模板，先去工作流里建一份）');
+      dom.workflow.append(option);
+      return;
+    }
+    for (const item of state.workflows) {
+      const option = document.createElement('option');
+      option.value = item.id;
+      option.textContent = `${item.name} · v${item.version}`;
+      dom.workflow.append(option);
+    }
+  }
+
+  /* ── 表单 ─────────────────────────────────────────────── */
+
+  function select(id, { keepDirty = false } = {}) {
+    const trigger = state.triggers.find((item) => item.id === id);
+    if (!trigger) return;
+    if (state.dirty && !keepDirty && !window.confirm(t('当前改动还没保存，切换会丢失。继续？'))) return;
+    state.current = trigger;
+    state.dirty = false;
+    dom.name.value = trigger.name || '';
+    if (dom.workflow) dom.workflow.value = trigger.workflowId || '';
+    dom.type.value = trigger.type || 'manual';
+    dom.every.value = String(trigger.schedule?.everySec ?? 900);
+    dom.paths.value = (trigger.files?.paths || []).join('\n');
+    dom.debounce.value = String(trigger.files?.debounceSec ?? 30);
+    dom.secret.value = trigger.secret || '';
+    dom.params.value = Object.entries(trigger.params || {})
+      .map(([key, value]) => `${key}=${value}`).join('\n');
+    dom.minInterval.value = String(trigger.limits?.minIntervalSec ?? 60);
+    dom.maxRuns.value = String(trigger.limits?.maxRunsPerHour ?? 6);
+    dom.policy.value = trigger.budget?.policy || 'stop';
+    const maxMs = Number(trigger.budget?.limits?.maxDurationMs);
+    dom.budgetMinutes.value = String(Number.isFinite(maxMs) ? Math.round(maxMs / 60000) : 0);
+    dom.enabled.checked = trigger.enabled !== false;
+    syncTypeFields();
+    renderList();
+    renderStatus();
+    updateActions();
+    dom.hint.hidden = true;
+  }
+
+  function newDraft() {
+    state.current = null;
+    state.dirty = false;
+    dom.name.value = '';
+    if (dom.workflow) dom.workflow.value = state.workflows[0]?.id || '';
+    dom.type.value = 'schedule';
+    dom.every.value = '900';
+    dom.paths.value = '';
+    dom.debounce.value = '30';
+    dom.secret.value = '';
+    dom.params.value = '';
+    dom.minInterval.value = '60';
+    dom.maxRuns.value = '6';
+    dom.policy.value = 'stop';
+    dom.budgetMinutes.value = '0';
+    dom.enabled.checked = true;
+    syncTypeFields();
+    renderStatus();
+    updateActions();
+    dom.hint.hidden = true;
+  }
+
+  function syncTypeFields() {
+    const type = dom.type.value;
+    dom.everyField.hidden = type !== 'schedule';
+    dom.pathsField.hidden = type !== 'file';
+    dom.debounceField.hidden = type !== 'file';
+    dom.secretField.hidden = type !== 'webhook';
+    if (dom.sub) dom.sub.textContent = typeHint(type);
+  }
+
+  function updateActions() {
+    const has = Boolean(state.current);
+    dom.fire.disabled = !has;
+    dom.cancel.disabled = !has || !state.current?.lastRunId;
+    dom.del.disabled = !has;
+  }
+
+  function collect() {
+    const params = {};
+    for (const line of String(dom.params.value || '').split('\n')) {
+      const index = line.indexOf('=');
+      if (index <= 0) continue;
+      const key = line.slice(0, index).trim();
+      const value = line.slice(index + 1).trim();
+      if (key) params[key] = value;
+    }
+    const minutes = Number(dom.budgetMinutes.value) || 0;
+    return {
+      name: String(dom.name.value || '').trim(),
+      workflowId: dom.workflow?.value || '',
+      type: dom.type.value,
+      enabled: dom.enabled.checked,
+      params,
+      schedule: { everySec: Number(dom.every.value) || 900 },
+      files: {
+        paths: String(dom.paths.value || '').split('\n').map((line) => line.trim()).filter(Boolean),
+        debounceSec: Number(dom.debounce.value) || 30,
+      },
+      secret: String(dom.secret.value || '').trim(),
+      limits: {
+        minIntervalSec: Number(dom.minInterval.value) || 0,
+        maxRunsPerHour: Number(dom.maxRuns.value) || 1,
+      },
+      budget: minutes > 0
+        ? { policy: dom.policy.value, limits: { maxDurationMs: minutes * 60_000 } }
+        : null,
+    };
+  }
+
+  async function save(event) {
+    event?.preventDefault();
+    const payload = collect();
+    if (!payload.name) {
+      notify(t('触发器需要一个名字'), 'error');
+      dom.name.focus();
+      return;
+    }
+    if (!payload.workflowId) {
+      notify(t('先选一个工作流模板'), 'error');
+      dom.workflow?.focus();
+      return;
+    }
+    dom.save.disabled = true;
+    try {
+      const data = state.current
+        ? await request(`/api/triggers/${state.current.id}`, { method: 'PATCH', body: payload })
+        : await request('/api/triggers', { method: 'POST', body: payload });
+      state.current = data.trigger;
+      state.dirty = false;
+      notify(t('已保存'));
+      await refresh();
+      if (data.trigger?.id) select(data.trigger.id, { keepDirty: true });
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      dom.save.disabled = false;
+    }
+  }
+
+  async function fire() {
+    if (!state.current) return;
+    dom.fire.disabled = true;
+    try {
+      const data = await request(`/api/triggers/${state.current.id}/fire`, {
+        method: 'POST',
+        body: { reason: '桌面端手动触发' },
+      });
+      if (data.skipped) notify(t('这次没有启动：{reason}', { reason: data.reason }));
+      else notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
+      await refresh();
+    } catch (error) {
+      notify(error.message, 'error');
+    } finally {
+      dom.fire.disabled = !state.current;
+    }
+  }
+
+  async function cancelLast() {
+    if (!state.current) return;
+    try {
+      const data = await request(`/api/triggers/${state.current.id}/cancel`, { method: 'POST', body: {} });
+      notify(data.already ? t('那次运行已经结束了') : t('已请求停止'));
+      await refresh();
+    } catch (error) {
+      notify(error.message, 'error');
+    }
+  }
+
+  async function remove() {
+    if (!state.current) return;
+    if (!window.confirm(t('删除触发器「{name}」？运行记录不会被删除。', { name: state.current.name || state.current.id }))) return;
+    try {
+      await request(`/api/triggers/${state.current.id}`, { method: 'DELETE' });
+      state.current = null;
+      notify(t('已删除'));
+      await refresh();
+    } catch (error) {
+      notify(error.message, 'error');
+    }
+  }
+
+  /* ── 状态面板 ─────────────────────────────────────────── */
+
+  function renderStatus() {
+    if (!dom.status) return;
+    dom.status.textContent = '';
+    if (!state.current) {
+      const p = document.createElement('p');
+      p.className = 'trg-status-empty';
+      p.textContent = t('选中左边的触发器，这里显示它上一次跑得怎么样。');
+      dom.status.append(p);
+      return;
+    }
+    const trigger = state.current;
+    const h = document.createElement('h3');
+    h.textContent = t('状态');
+    const dl = document.createElement('dl');
+    dl.className = 'trg-kv';
+    const row = (label, value) => {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      dl.append(dt, dd);
+    };
+    row(t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
+    row(t('调度'), trigger.status?.armed ? t('运行中（桌面端）') : t('未挂起'));
+    row(t('模板'), trigger.workflowName || trigger.workflowId);
+    row(t('上次'), trigger.lastRunAt
+      ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}`
+      : t('还没跑过'));
+    if (trigger.lastError) row(t('原因'), trigger.lastError);
+    if (trigger.status?.templateMissing) row(t('注意'), t('模板已不存在，触发会被拒绝'));
+    if (trigger.status?.missingHarness?.length) {
+      row(t('注意'), t('执行者已卸载：{list}', { list: trigger.status.missingHarness.join('、') }));
+    }
+    dom.status.append(h, dl);
+
+    if (Array.isArray(trigger.failures) && trigger.failures.length) {
+      const title = document.createElement('h3');
+      title.textContent = t('最近失败');
+      title.style.marginTop = '14px';
+      const ul = document.createElement('ul');
+      ul.className = 'trg-failures';
+      for (const item of trigger.failures.slice(0, 5)) {
+        const li = document.createElement('li');
+        const time = document.createElement('time');
+        time.textContent = formatTime(item.at);
+        li.append(time, document.createTextNode(item.error || ''));
+        ul.append(li);
+      }
+      dom.status.append(title, ul);
+    }
+  }
+
+  /* ── 事件 ─────────────────────────────────────────────── */
+
+  for (const node of [dom.name, dom.params, dom.paths, dom.secret, dom.every,
+    dom.debounce, dom.minInterval, dom.maxRuns, dom.budgetMinutes]) {
+    node?.addEventListener('input', () => {
+      state.dirty = true;
+      dom.hint.hidden = false;
+      dom.hint.textContent = t('未保存');
+    });
+  }
+  dom.type?.addEventListener('change', () => {
+    syncTypeFields();
+    state.dirty = true;
+  });
+  dom.policy?.addEventListener('change', () => { state.dirty = true; });
+  dom.enabled?.addEventListener('change', () => { state.dirty = true; });
+  dom.form.addEventListener('submit', save);
+  dom.revert?.addEventListener('click', () => {
+    if (state.current) select(state.current.id, { keepDirty: true });
+    else newDraft();
+  });
+  dom.fire?.addEventListener('click', fire);
+  dom.cancel?.addEventListener('click', cancelLast);
+  dom.del?.addEventListener('click', remove);
+  dom.add?.addEventListener('click', () => {
+    if (state.dirty && !window.confirm(t('当前改动还没保存，新建会丢失。继续？'))) return;
+    newDraft();
+    dom.name.focus();
+  });
+
+  syncTypeFields();
+  newDraft();
+
+  return {
+    open() {
+      refresh();
+    },
+    refresh,
+  };
+}

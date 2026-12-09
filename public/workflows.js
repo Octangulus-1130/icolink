@@ -124,9 +124,10 @@ function harnessLabel(item) {
   return item.detected ? item.id : `${item.id}${t('（未检测到）')}`;
 }
 
-export function createWorkflowEditor({ request, notify = () => {} } = {}) {
+export function createWorkflowEditor({ request, notify = () => {}, onClose = null } = {}) {
   const dom = {
-    dialog: document.getElementById('workflow-dialog'),
+    // 工作流现在是主区里的视图，不再是 <dialog>。
+    view: document.getElementById('view-workflows'),
     sub: document.getElementById('wf-sub'),
     templates: document.getElementById('wf-templates'),
     sideEmpty: document.getElementById('wf-side-empty'),
@@ -187,12 +188,13 @@ export function createWorkflowEditor({ request, notify = () => {} } = {}) {
   /* ── 开关 ────────────────────────────────────────────── */
 
   async function open() {
-    if (!dom.dialog) return;
-    if (dom.dialog.open) {
-      dom.dialog.focus();
+    if (!dom.view) return;
+    // 已经加载过就别重来：再走一遍 loadTemplates → selectTemplate 会把
+    // 画布上未保存的改动悄悄换掉。切走再切回来应该还是原来那张图。
+    if (state.ready && state.current) {
+      dom.canvas?.focus();
       return;
     }
-    dom.dialog.showModal();
     try {
       if (!state.ready) await loadContext();
       await loadTemplates();
@@ -215,11 +217,13 @@ export function createWorkflowEditor({ request, notify = () => {} } = {}) {
     }
   }
 
+  /** 离开工作流：先确认未保存的改动，再让外层切回会话。 */
   function close() {
-    if (state.dirty && !window.confirm(t('有未保存的修改，关闭会丢失。确定关闭？'))) return;
+    if (state.dirty && !window.confirm(t('有未保存的修改，关闭会丢失。确定关闭？'))) return false;
     stopPolling();
     state.connecting = null;
-    dom.dialog.close();
+    onClose?.();
+    return true;
   }
 
   async function loadContext() {
@@ -1480,11 +1484,7 @@ export function createWorkflowEditor({ request, notify = () => {} } = {}) {
   dom.save.addEventListener('click', () => save());
   dom.del.addEventListener('click', removeTemplate);
   dom.run.addEventListener('click', runTemplate);
-  dom.close.addEventListener('click', close);
-  dom.dialog.addEventListener('cancel', (event) => {
-    event.preventDefault();
-    close();
-  });
+  dom.close?.addEventListener('click', () => close());
   dom.locate.addEventListener('click', locateFailed);
   dom.rerun.addEventListener('click', rerunSelected);
   dom.layout.addEventListener('click', () => {

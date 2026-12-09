@@ -112,11 +112,15 @@ export class TriggerManager {
       for (const target of trigger.files.paths) {
         const resolved = path.resolve(base, target);
         try {
+          // 监听刚挂上时，系统会把手头已有的文件当成一轮 rename 事件报一遍；
+          // 不挡掉的话，开一次应用就会替用户跑一轮没人要求的任务。
+          const armedAt = Date.now();
           const watcher = createPathWatcher(resolved, {
             // 默认递归（以前是「只能盯根目录」的边界，2026-12-09 补上）。
             // 显式写 recursive: false 才退回只盯根目录。
             recursive: trigger.files.recursive !== false,
             onFile: (relative) => {
+              if (Date.now() - armedAt < 1500) return;
               const suffix = relative ? `/${relative}` : '';
               this.fire(trigger.id, {
                 reason: `文件变化：${resolved}${suffix}`,

@@ -216,6 +216,8 @@ export function triggerSummary(trigger, workflowName = '') {
     updatedAt: trigger.updatedAt,
     // 界面要能直接说「上次跑成没成」，而不是让用户点进运行记录里翻。
     lastRunAt: trigger.stats.lastRunAt,
+    // 列表接口用的是摘要，而「停止最近一次」要知道是哪一条运行。
+    lastRunId: trigger.stats.lastRunId,
     lastState: trigger.stats.lastState,
     lastError: trigger.stats.lastError,
     failCount: trigger.stats.failures.length,

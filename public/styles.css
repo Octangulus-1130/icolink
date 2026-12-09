@@ -2218,11 +2218,6 @@ body.is-maximized #win-max .ico-restore { display: block; }
    整屏面板。画布要同时摆下分支与依赖，塞进 660px 的常规 sheet 里节点只能
    竖着排，连线会全部叠在一起。左列表 / 中画布 / 右配置三段固定，窗口再窄
    也只是画布变小，不会把配置挤没。 */
-.wf-sheet {
-  width: min(1320px, calc(100vw - 16px));
-  max-height: calc(100vh - 16px);
-  height: min(880px, calc(100vh - 16px));
-}
 .wf-shell {
   display: flex;
   flex-direction: column;
@@ -2509,3 +2504,214 @@ body.is-maximized #win-max .ico-restore { display: block; }
   color: var(--content-2);
 }
 .recovery-actions { flex: none; display: flex; gap: 6px; }
+
+/* ── 目的地导航（工作流 / 触发器成为应用级区域之后） ─────────
+   侧栏顶部三个目的地：会话、工作流、触发器。它们不随某次运行出现或消失，
+   所以不该住在工具栏里——工具栏装的是「作用于当前视图」的动作。 */
+.nav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 8px 8px;
+  border-bottom: 1px solid var(--separator);
+}
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 9px 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--content-2);
+  font: 500 13px/1 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.nav-item:hover { background: var(--hover); color: var(--content); }
+.nav-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.nav-item[aria-current="page"] { background: var(--accent-weak); color: var(--accent-text); }
+.nav-item .ico { width: 15px; height: 15px; }
+/* 状态轨：左侧 2px 竖条。选中时是强调色，有异常时是告警色。
+   它回答「这个区域现在有没有事」，不是装饰——所以只在这两种情况下亮。 */
+.nav-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+}
+.nav-item[aria-current="page"]::before { background: currentColor; }
+.nav-item.is-live::before { background: var(--accent); }
+.nav-item.is-alert::before { background: var(--err); }
+.nav-badge {
+  margin-left: auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--track);
+  color: var(--content-2);
+  font: 600 11px/18px var(--font-ui);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nav-item[aria-current="page"] .nav-badge { background: var(--accent-weak-2); color: var(--accent-text); }
+.nav-item.is-alert .nav-badge { background: var(--err); color: #FFFFFF; }
+
+/* 每个目的地的侧栏正文。里面沿用原来的 section 排版（flex 列 + 各自滚动）。 */
+.sidebar-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
+.sidebar-body[hidden] { display: none; }
+
+/* 主区视图：同一时刻只显示一个。 */
+.view { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* .stage 也是 flex，`hidden` 属性会被它盖掉，得显式关。 */
+.stage[hidden] { display: none; }
+.view[hidden] { display: none; }
+
+/* 工作流：视图里不再套一层浮窗，画布直接铺满主区。 */
+.view-workflows { padding: 0; }
+.view-workflows .wf-shell {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+/* 输入框与工具栏动作只属于会话：切到别处还留着发送按钮，会让人以为
+   「在这里也能发指令」。 */
+body[data-view="workflows"] .composer,
+body[data-view="triggers"] .composer { display: none; }
+/* 这两个视图各自有带标题与动作的头部（编辑器、触发器），再顶一条只有
+   侧栏开关的工具栏，等于白占 52px。窗口拖动由侧栏品牌行承担，不受影响。 */
+body[data-view="workflows"] .toolbar,
+body[data-view="triggers"] .toolbar { display: none; }
+
+/* ── 触发器 ─────────────────────────────────────────── */
+.trg-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.trg-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--separator);
+}
+.trg-head-text h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.trg-sub { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--content-3); }
+.trg-head-actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
+.trg-body { display: flex; flex: 1 1 auto; min-height: 0; }
+.trg-form { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 16px; }
+.trg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px 14px;
+  align-items: start;
+}
+.trg-form .field { display: flex; flex-direction: column; gap: 5px; margin: 0; }
+.trg-form .field > span { font-size: 12px; font-weight: 500; color: var(--content-2); }
+.trg-form .field input[type="text"],
+.trg-form .field input[type="number"],
+.trg-form .field select,
+.trg-form .field textarea {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--content);
+  font: 13px/1.4 var(--font-ui);
+}
+.trg-form .field textarea { resize: vertical; min-height: 32px; }
+.trg-form .field input:focus-visible,
+.trg-form .field select:focus-visible,
+.trg-form .field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-wide { grid-column: 1 / -1; }
+.field-note { font-size: 11px; line-height: 1.45; color: var(--content-3); }
+.trg-enabled { margin-top: 2px; align-self: end; }
+.trg-form-actions {
+  position: sticky;
+  bottom: -16px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px -16px -16px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--separator);
+  background: var(--bg-window);
+}
+/* 返回箭头朝左：图标本身是「下一项」，转过来才是「回到会话」。 */
+#wf-close .ico { transform: scaleX(-1); }
+.trg-form-hint { font-size: 12px; color: var(--warn); }
+.trg-status {
+  flex: none;
+  width: 300px;
+  overflow: auto;
+  padding: 16px;
+  border-left: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.trg-status-empty { margin: 0; font-size: 12px; line-height: 1.6; color: var(--content-3); }
+.trg-status h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.trg-kv { display: grid; grid-template-columns: 78px 1fr; gap: 6px 10px; margin: 0; font-size: 12px; }
+.trg-kv dt { color: var(--content-3); }
+.trg-kv dd { margin: 0; color: var(--content); word-break: break-word; }
+.trg-failures { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.trg-failures li { font-size: 11px; line-height: 1.5; color: var(--err); }
+.trg-failures time { color: var(--content-3); margin-right: 4px; }
+.trg-note { margin: 10px 0 0; font-size: 12px; line-height: 1.6; color: var(--content-3); }
+
+/* 侧栏里的触发器列表 */
+.trg-list { list-style: none; margin: 0; padding: 4px 6px 10px; overflow: auto; flex: 1 1 auto; }
+.trg-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--content);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.trg-item:hover { background: var(--hover); }
+.trg-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.trg-item.is-current { background: var(--accent-weak); color: var(--accent-text); }
+.trg-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--content-3); }
+.trg-item.is-on .trg-dot { background: var(--ok); }
+.trg-item.is-failed .trg-dot { background: var(--err); }
+.trg-item-text { min-width: 0; flex: 1 1 auto; }
+.trg-item strong {
+  display: block;
+  font: 500 13px/1.3 var(--font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trg-item small {
+  display: block;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--content-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.trg-item.is-current small { color: inherit; opacity: 0.75; }
