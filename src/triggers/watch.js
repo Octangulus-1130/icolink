@@ -67,13 +67,28 @@ export function createPathWatcher(target, {
     }
   };
 
-  // 目标本身是文件：直接盯它，recursive 没有意义。
+  // 目标本身是文件。
+  //
+  // 不直接盯这个文件，而是盯**父目录**再按文件名过滤，两个理由：
+  // 1. macOS 上文件级 `fs.watch` 不可靠（FSEvents 以目录为单位，单个文件经常
+  //   收不到事件）——CI 的 macOS 作业就是这么红过一次；
+  // 2. 编辑器保存常用「写临时文件 + rename 覆盖」，inode 会变；盯着旧文件节点
+  //    的监听器在第一次保存之后就失效了，而用户还以为它一直在盯。
+  // 盯目录没有这两个问题：rename 落在同一个目录里，事件一定到。
   if (!info.isDirectory()) {
-    const watcher = bindError(fs.watch(target, { persistent: false }, () => emit(path.basename(target))));
+    const dir = path.dirname(target);
+    const base = path.basename(target);
+    const watcher = bindError(fs.watch(dir, { persistent: false }, (event, filename) => {
+      const name = String(filename || '');
+      // 名字为空（部分平台不报）时按「可能就是它」放行：宁可多触发一次，
+      // 也不要在不报文件名的平台上永远不触发。
+      if (name && name !== base) return;
+      emit(name || base);
+    }));
     return {
       close: () => { try { watcher.close(); } catch { /* 已关闭 */ } },
       kind: 'file',
-      dirs: 0,
+      dirs: 1,
       truncated: false,
     };
   }

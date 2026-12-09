@@ -66,7 +66,7 @@ test('A-405 递归监听：新建子目录后往里写也能抓到', async (t) =
   assert.ok(hit, `新目录里的文件变化应当触发，实际收到：${JSON.stringify(seen)}`);
 });
 
-test('A-405 单文件目标：直接盯文件也能触发', async (t) => {
+test('A-405 单文件目标：直接盯文件也能触发（实际盯父目录）', async (t) => {
   const root = tempDir(t);
   const file = path.join(root, 'one.txt');
   fs.writeFileSync(file, 'a');
@@ -79,6 +79,27 @@ test('A-405 单文件目标：直接盯文件也能触发', async (t) => {
   fs.writeFileSync(file, 'b');
   const hit = await waitFor(() => seen.length > 0);
   assert.ok(hit, '单文件监听应当触发');
+});
+
+test('A-405 单文件目标：编辑器式保存（写临时文件再 rename）也能触发', async (t) => {
+  // macOS 上文件级 fs.watch 不可靠，而 rename 会换 inode：盯着旧节点会在第一次
+  // 保存后失效。实现改成盯父目录 + 按名过滤，这条用例钉住那个行为。
+  const root = tempDir(t);
+  const file = path.join(root, 'doc.md');
+  fs.writeFileSync(file, 'v1');
+
+  const seen = [];
+  const watcher = createPathWatcher(file, { onFile: (relative) => seen.push(relative) });
+  t.after(() => watcher.close());
+
+  const staging = path.join(root, '.doc.md.swp');
+  fs.writeFileSync(staging, 'v2');
+  fs.renameSync(staging, file);
+
+  const hit = await waitFor(() => seen.length > 0);
+  assert.ok(hit, `rename 覆盖也应当触发，实际收到：${JSON.stringify(seen)}`);
+  // 中间态文件名不该被当成目标文件上报。
+  assert.equal(seen.every((item) => item !== '.doc.md.swp'), true);
 });
 
 test('A-405 recursive:false 时退回只盯根目录，且形态可辨认', (t) => {

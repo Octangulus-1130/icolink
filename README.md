@@ -461,7 +461,9 @@ icolink triggers rm <id>
 `fs.watch` 的原生 recursive；Linux 不支持这个参数，退回「逐个真实子目录挂监听，
 新目录出现时补挂」。回退实现有边界（512 个目录 / 深度 8），超了会在触发器上
 记一条「只监听了前 N 个目录」——不静默少听。不跟随符号链接目录；
-要只盯根目录可以写 `files.recursive: false`。
+要只盯根目录可以写 `files.recursive: false`。**盯单个文件时实际盯的是它的父目录**
+再按文件名过滤：macOS 的文件级 `fs.watch` 不可靠，而编辑器保存常用「写临时文件 +
+rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存后就失效了。
 
 ## 崩溃恢复
 
