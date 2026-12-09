@@ -27,6 +27,16 @@ export const BUILDABLE_MECHANISMS = Object.freeze(['bwrap', 'sandbox-exec']);
  * `/lib64`、`/sbin` 在部分发行版不存在：用 `--ro-bind-try`，缺了也不报错。
  */
 function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
+  // 挂载是「后挂载遮蔽先挂载」。落在 cwd 里面的只读路径（典型是 cwd/.git）
+  // 如果排在 `--bind cwd` 之前，会被那一步整个盖掉——它看起来只读，实际可写，
+  // 而 `.git/hooks/*` 由宿主 git 在沙箱外执行，等于把边界捅了个洞。
+  // 所以按「是否在 cwd 之内」分两段：祖先/旁系在前，后代在后。
+  const within = (root) => {
+    const rel = path.relative(cwd, root);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  };
+  const outsideRoots = readOnlyRoots.filter((root) => !within(root));
+  const insideRoots = readOnlyRoots.filter((root) => within(root));
   const out = [
     '--die-with-parent',
     '--unshare-all',
@@ -44,8 +54,10 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
     // 命令行工具自己不一定是系统装的：nvm / setup-node / ~/.local/bin 都在
     // /usr 之外。只挂系统目录的话，沙箱里连可执行文件都找不到，表现为
     // 「bwrap 启动失败」，很容易被误读成隔离机制不可用。
-    ...readOnlyRoots.flatMap((root) => ['--ro-bind-try', root, root]),
+    ...outsideRoots.flatMap((root) => ['--ro-bind-try', root, root]),
     '--bind', cwd, cwd,
+    // cwd 内的只读路径必须在 `--bind cwd` **之后**再挂一次，否则被它盖掉。
+    ...insideRoots.flatMap((root) => ['--ro-bind-try', root, root]),
     '--chdir', cwd,
     '--',
     command,
@@ -61,12 +73,16 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
  * 这是「最小可用的收紧」，不是完整的安全策略——SBPL 能表达的远不止这些。
  */
 function sandboxExecProfile({ cwd, allowNetwork }) {
+  // SBPL 是带引号的字符串字面量：`"` 会闭合字符串、`\` 是它自己的转义符。
+  // cwd 来自工作区配置，含这两个字符在 POSIX 上完全合法——不转义就等于
+  // 让一个目录名往 profile 里注入任意规则（比如再加一条 (allow file-write*)）。
+  const quoted = String(cwd).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const rules = [
     '(version 1)',
     '(allow default)',
     ...(allowNetwork ? [] : ['(deny network*)']),
     '(deny file-write*)',
-    `(allow file-write* (subpath "${cwd}"))`,
+    `(allow file-write* (subpath "${quoted}"))`,
     '(allow file-write* (subpath "/private/tmp"))',
     '(allow file-write* (subpath "/tmp"))',
   ];
@@ -82,6 +98,9 @@ function sandboxExecProfile({ cwd, allowNetwork }) {
  */
 export function buildSandboxLaunch({
   mechanism,
+  // 探测阶段钉下的绝对实路径。为空时**不启动**：让 spawn 退回按名字解析，
+  // 等于把「用哪个 bwrap」交给 PATH，而这正是可被伪造的地方。
+  mechanismPath = '',
   command,
   args = [],
   cwd,
@@ -92,13 +111,14 @@ export function buildSandboxLaunch({
 } = {}) {
   if (!mechanism || typeof command !== 'string' || !command) return null;
   if (!cwd || typeof cwd !== 'string') return null;
+  if (!mechanismPath || !path.isAbsolute(mechanismPath)) return null;
   const list = Array.isArray(args) ? args.map((item) => String(item)) : [];
   const extraRoots = (Array.isArray(readOnlyRoots) ? readOnlyRoots : [])
     .filter((root) => typeof root === 'string' && root && path.isAbsolute(root));
 
   if (mechanism === 'bwrap') {
     return {
-      command: 'bwrap',
+      command: mechanismPath,
       args: bwrapArgs({ command, args: list, cwd, allowNetwork: allowNetwork !== false, readOnlyRoots: extraRoots }),
       mechanism,
       // 明确告诉调用方：可写的只有这一个目录（外加沙箱内的 tmpfs /tmp）。
@@ -107,7 +127,7 @@ export function buildSandboxLaunch({
   }
   if (mechanism === 'sandbox-exec') {
     return {
-      command: 'sandbox-exec',
+      command: mechanismPath,
       args: ['-p', sandboxExecProfile({ cwd, allowNetwork: allowNetwork !== false }), command, ...list],
       mechanism,
       writableRoots: [cwd, '/tmp'],

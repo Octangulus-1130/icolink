@@ -88,6 +88,34 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
 
   const levels = [...(capability.levels || [])];
   const notes = [];
+  // 机制找到了，但二进制本身不可信（拿不到实路径 / 同组或其他用户可写）：
+  // 这种「enforced」是假的，任何人都能换掉那个文件。失败关闭优先。
+  const bestInfo = (capability.mechanisms || []).find((item) => item.id === capability.best) || null;
+  const distrust = bestInfo && (bestInfo.realpathFailed || bestInfo.writableByOthers)
+    ? `沙箱程序不可信（${bestInfo.path || '未知路径'}${bestInfo.writableByOthers ? '，同组或其他用户可写' : '，无法解析实路径'}）`
+    : '';
+  if (distrust) {
+    if (policy.mode === 'required') {
+      return {
+        ok: false,
+        mode: 'off',
+        mechanism: '',
+        mechanismPath: '',
+        levels: [],
+        allowNetwork: policy.allowNetwork,
+        reason: `要求沙箱但无法提供：${distrust}`,
+      };
+    }
+    return {
+      ok: true,
+      mode: 'off',
+      mechanism: '',
+      mechanismPath: '',
+      levels: [],
+      allowNetwork: policy.allowNetwork,
+      reason: `${distrust}，按未隔离运行`,
+    };
+  }
   // 用户关掉网络，但这个机制不支持 network 维度：必须说出来，不能默认「已关」。
   if (policy.allowNetwork === false && !levels.includes('network')) {
     notes.push('该机制不支持限制网络，联网仍可用');
@@ -96,6 +124,8 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
     ok: true,
     mode: 'enforced',
     mechanism: capability.best,
+    // 绝对实路径：启动时直接用它，不再让 spawn 按 PATH 重新解析。
+    mechanismPath: bestInfo?.path || '',
     levels,
     allowNetwork: policy.allowNetwork,
     reason: [`使用 ${capability.best} 隔离`, ...notes].join('；'),

@@ -359,5 +359,29 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
     });
   }
 
-  return { onEvent, onUpdate, onFinish, onToolCall };
+  /**
+   * 沙箱结论（A-407 合流）。审计要能回答「这次隔离了没有、用的哪个程序」，
+   * 而结论只存在编排层的内存计划里，运行一结束就没了。
+   *
+   * 路径进审计前会被 maskPath 处理（log.append 统一做），所以这里照原样给。
+   */
+  function onSandbox(run, policy) {
+    if (!run || !policy) return;
+    audit.append({
+      type: 'run',
+      event: 'run.sandbox',
+      at: now().toISOString(),
+      scope: { runId: run.id, projectId: run.projectId || '' },
+      detail: {
+        mode: policy.mode || 'off',
+        mechanism: policy.mechanism || '',
+        mechanismPath: policy.mechanismPath || '',
+        allowNetwork: policy.allowNetwork === true,
+        levels: Array.isArray(policy.levels) ? policy.levels.join(',') : '',
+        reason: policy.reason || '',
+      },
+    });
+  }
+
+  return { onEvent, onUpdate, onFinish, onToolCall, onSandbox };
 }

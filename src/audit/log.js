@@ -12,12 +12,13 @@
  * 为什么清理只删整个文件：删行要重写文件，回到第一条的问题。
  */
 import {
-  appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync,
 } from 'node:fs';
 import path from 'node:path';
 
 import { clampInt } from '../util.js';
 import { encodeAuditRecord, normalizeAuditRecord } from './schema.js';
+import { maskPath } from './redact.js';
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
@@ -50,6 +51,33 @@ function parseFile(name) {
     month: `${match[1]}-${match[2]}`,
     part: match[3] ? Number(match[3]) : 1,
   };
+}
+
+/**
+ * 路径掩码（`maskPath`）在这里真正生效。
+ *
+ * 为什么放在写入前而不是各个调用方：`detail` 的字段是会长的，靠每个写点
+ * 自己记得掩码，早晚漏一个。统一入口只认「看起来像绝对路径的字符串」，
+ * 对 `RUNNING` 这种值原样返回，没有副作用。
+ */
+function maskRecord(record, { home, roots }) {
+  if (!home && !(roots && roots.length)) return record;
+  const out = { ...record };
+  if (out.scope) {
+    const scope = { ...out.scope };
+    for (const [key, value] of Object.entries(scope)) {
+      if (typeof value === 'string') scope[key] = maskPath(value, { home, roots });
+    }
+    out.scope = scope;
+  }
+  if (out.detail) {
+    const detail = {};
+    for (const [key, value] of Object.entries(out.detail)) {
+      detail[key] = typeof value === 'string' ? maskPath(value, { home, roots }) : value;
+    }
+    out.detail = detail;
+  }
+  return out;
 }
 
 export class AuditLog {
@@ -146,7 +174,8 @@ export class AuditLog {
     const now = this.now();
     const month = monthOf(now);
     const n = this.#countOf(month) + 1;
-    const line = encodeAuditRecord({ ...record, n });
+    const masked = maskRecord(record, { home: this.home, roots: this.roots });
+    const line = encodeAuditRecord({ ...masked, n });
     if (!line) {
       this.lastError = '单条记录超过长度上限，已丢弃';
       return { ok: false, error: this.lastError };
@@ -156,6 +185,18 @@ export class AuditLog {
     const file = path.join(this.dir, name);
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      // 目录与文件都不能是链接：同用户进程把 `audit-*.jsonl` 换成指向
+      // 别的文件的链接，append 就会以 icolink 的身份往那里追加——审计
+      // 既能被静默关掉（→ /dev/null），也能被用来污染别的文件。
+      const dirInfo = lstatSync(this.dir);
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+        throw new Error('审计目录被替换为链接或非目录');
+      }
+      try {
+        if (lstatSync(file).isSymbolicLink()) throw new Error('审计文件被替换为符号链接');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
       appendFileSync(file, `${line}\n`, { mode: 0o600 });
       this.counters.set(month, n);
       this.writable = true;

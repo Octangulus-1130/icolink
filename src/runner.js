@@ -860,6 +860,9 @@ export function executeHarness({
       if (path.isAbsolute(invocation.command)) toolDirs.push(path.dirname(invocation.command));
       const launch = sandboxBuild({
         mechanism: sandbox.policy.mechanism,
+        // 绝对实路径：不能让 spawn 再按 PATH 解析一次，否则探测到一个
+        // 真 bwrap、启动时用上另一个同名脚本，「enforced」就是假的。
+        mechanismPath: sandbox.policy.mechanismPath || '',
         command: invocation.command,
         args: invocation.args,
         cwd,

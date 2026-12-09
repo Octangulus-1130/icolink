@@ -1048,6 +1048,21 @@ export class Store {
     this.#notify('onToolCall', run, step, info && typeof info === 'object' ? info : {});
   }
 
+  /**
+   * 这次运行到底有没有隔离（A-407 × A-410）。
+   *
+   * 沙箱结论只存在内存计划里（`sandboxPlans`），运行结束就没了。审计如果
+   * 不单独记一条，半年后回头看只能回答「跑过」，回答不了「隔离了没有」——
+   * 而后者才是这条记录的用途。
+   *
+   * 只通知观察者：结论不进 `run.events`，也不改会话记录的字段表。
+   */
+  recordSandbox(runId, policy = {}) {
+    const run = this.runs.get(runId);
+    if (!run) return;
+    this.#notify('onSandbox', run, policy && typeof policy === 'object' ? policy : {});
+  }
+
   setSynthesis(runId, data) {
     const run = this.runs.get(runId);
     if (!run) return null;
@@ -1122,7 +1137,12 @@ export class Store {
       });
     }
     if (patch.waitingOn !== undefined) run.synthesis.waitingOn = patch.waitingOn || null;
-    for (const key of ['startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode']) {
+    // `sandbox` / `failure` 与单步同一套字段：汇总是另一次真实调用，
+    // 记录里看不到它有没有隔离、失败属于哪一类，就等于白跑。
+    for (const key of [
+      'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode',
+      'sandbox', 'failure',
+    ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });

@@ -113,13 +113,15 @@ test('A-407 策略：有机制时生效，并如实说明网络没被限制', ()
 test('A-407 参数构造：bwrap 把工作目录挂成可写、系统目录只读，并承接原命令', () => {
   const launch = buildSandboxLaunch({
     mechanism: 'bwrap',
+    mechanismPath: '/usr/bin/bwrap',
     command: 'claude',
     args: ['-p', 'hi'],
     cwd: CWD,
     allowNetwork: false,
   });
   assert.ok(launch);
-  assert.equal(launch.command, 'bwrap');
+  // 启动用的是探测阶段钉下的绝对路径，不是让 spawn 再按 PATH 解析一次。
+  assert.equal(launch.command, '/usr/bin/bwrap');
   assert.ok(launch.args.includes('--unshare-all'));
   assert.ok(launch.args.includes('--die-with-parent'));
   // 不联网时不能出现 --share-net。
@@ -138,20 +140,20 @@ test('A-407 参数构造：bwrap 把工作目录挂成可写、系统目录只�
 
 test('A-407 参数构造：允许联网时 bwrap 用 --share-net 把网络还回去', () => {
   const launch = buildSandboxLaunch({
-    mechanism: 'bwrap', command: 'claude', args: [], cwd: CWD, allowNetwork: true,
+    mechanism: 'bwrap', mechanismPath: '/usr/bin/bwrap', command: 'claude', args: [], cwd: CWD, allowNetwork: true,
   });
   assert.ok(launch.args.includes('--share-net'));
 });
 
 test('A-407 参数构造：sandbox-exec 的 profile 收紧写权限与网络', () => {
   const launch = buildSandboxLaunch({
-    mechanism: 'sandbox-exec', command: 'claude', args: ['-p', 'hi'], cwd: CWD, allowNetwork: false,
+    mechanism: 'sandbox-exec', mechanismPath: '/usr/bin/sandbox-exec', command: 'claude', args: ['-p', 'hi'], cwd: CWD, allowNetwork: false,
   });
   assert.ok(launch);
   const profile = launch.args[1];
   assert.match(profile, /\(deny network\*\)/);
   assert.match(profile, /\(deny file-write\*\)/);
-  assert.ok(profile.includes(CWD), '工作目录必须出现在可写白名单里');
+  assert.ok(profile.includes(CWD.replace(/\\/g, '\\\\')), '工作目录必须出现在可写白名单里（按 SBPL 转义后）');
   assert.deepEqual(launch.args.slice(-3), ['claude', '-p', 'hi']);
 });
 
@@ -161,6 +163,7 @@ test('A-407 参数构造：非系统安装的 CLI 要把安装目录只读挂进
   const toolchain = '/opt/hostedtoolcache/node/22.0.0/x64/bin';
   const launch = buildSandboxLaunch({
     mechanism: 'bwrap',
+    mechanismPath: '/usr/bin/bwrap',
     command: `${toolchain}/node`,
     args: ['-e', '1'],
     cwd: CWD,
@@ -173,7 +176,7 @@ test('A-407 参数构造：非系统安装的 CLI 要把安装目录只读挂进
   assert.equal(binds.includes('relative/path'), false);
   // sandbox-exec 靠 allow default 读得到，不需要额外挂载：profile 里不该出现它。
   const mac = buildSandboxLaunch({
-    mechanism: 'sandbox-exec', command: `${toolchain}/node`, args: [], cwd: CWD, readOnlyRoots: [toolchain],
+    mechanism: 'sandbox-exec', mechanismPath: '/usr/bin/sandbox-exec', command: `${toolchain}/node`, args: [], cwd: CWD, readOnlyRoots: [toolchain],
   });
   assert.ok(mac);
   assert.equal(mac.args[1].includes(toolchain), false, 'profile 不该把工具目录写进去');
@@ -189,3 +192,56 @@ test('A-407 参数构造：不支持的机制返回 null，调用方必须按不
     );
   }
 });
+
+test('A-407 参数构造：没有绝对机制路径就拒绝，不退回按名字解析', () => {
+  // 退回 `spawn('bwrap')` 等于把「用哪个 bwrap」交给 PATH——
+  // 探测到一个真 bwrap、启动时用上另一个同名脚本，「enforced」就是假的。
+  for (const mechanismPath of ['', 'bwrap', './bwrap']) {
+    assert.equal(
+      buildSandboxLaunch({
+        mechanism: 'bwrap', mechanismPath, command: 'claude', args: [], cwd: CWD,
+      }),
+      null,
+      `mechanismPath「${mechanismPath}」不该通过`,
+    );
+  }
+});
+
+test('A-407 参数构造：cwd 内的只读挂载排在 --bind 之后，否则会被盖掉', () => {
+  // `cwd/.git` 由编排层特意加成只读：hook 由宿主 git 在沙箱外执行，
+  // 写它等于把边界捅出去。挂载是后挂载遮蔽先挂载，顺序错了它就实际可写。
+  const gitDir = `${CWD}/.git`;
+  const launch = buildSandboxLaunch({
+    mechanism: 'bwrap',
+    mechanismPath: '/usr/bin/bwrap',
+    command: 'claude',
+    args: [],
+    cwd: CWD,
+    readOnlyRoots: [gitDir, '/opt/toolchain'],
+  });
+  assert.ok(launch);
+  const bindAt = launch.args.findIndex((item) => item === '--bind');
+  const gitAt = launch.args.indexOf(gitDir);
+  const toolAt = launch.args.indexOf('/opt/toolchain');
+  assert.ok(bindAt > 0 && gitAt > 0 && toolAt > 0);
+  assert.ok(toolAt < bindAt, 'cwd 之外的只读根要排在 --bind 之前');
+  assert.ok(gitAt > bindAt, 'cwd 之内的只读路径必须在 --bind 之后重挂');
+});
+
+test('A-407 参数构造：SBPL 里的引号与反斜杠被转义，目录名注入不了规则', () => {
+  const evil = '/tmp/a" (allow file-write* (subpath "/")) "';
+  const launch = buildSandboxLaunch({
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: 'claude',
+    args: [],
+    cwd: evil,
+    allowNetwork: false,
+  });
+  assert.ok(launch);
+  const profile = launch.args[1];
+  // 注入的那条规则必须变成普通字符，而不是一条新规则。
+  assert.equal(profile.includes('(allow file-write* (subpath "/"))'), false);
+  assert.ok(profile.includes('\\"'), '双引号应当被转义');
+});
+

@@ -16,6 +16,9 @@ export const FORBIDDEN_KEYS = Object.freeze([
   'env', 'envs', 'headers', 'authorization', 'cookie', 'cookies',
   'token', 'key', 'apikey', 'api_key', 'secret', 'password', 'passwd',
   'body', 'params', 'content', 'text', 'input', 'messages', 'attachment',
+  // 这三个最可能承载上游原文：`error`/`message` 是异常文本，`stack` 带代码行。
+  // 审计只记分类（reason 短码），要正文就该去看运行记录。
+  'error', 'message', 'stack',
 ]);
 
 const FORBIDDEN = new Set(FORBIDDEN_KEYS);

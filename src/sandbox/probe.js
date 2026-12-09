@@ -118,6 +118,37 @@ function defaultExists(file) {
 }
 
 /**
+ * 把探测到的路径钉成**实路径 + 可信度**。
+ *
+ * 为什么不能只留 `findBinary` 的结果：那个路径是按 PATH 顺序拼出来的，
+ * 而 `spawn('bwrap')` 会**再按 PATH 解析一次**——探测与启动之间有一次
+ * 重新解析，攻击者只要在 PATH 靠前的位置放一个同名脚本就能让「enforced」
+ * 变成一句谎话。这里返回绝对实路径，启动时直接用它。
+ *
+ * `writableByOthers` 是「同组或其他用户可写」：这类二进制即使名字对，
+ * 也不能作为隔离边界——同组用户能换掉它。
+ */
+function resolveBinary(found) {
+  if (!found) return { path: '', writableByOthers: false, realpathFailed: false };
+  let resolved = found;
+  let realpathFailed = false;
+  try {
+    resolved = fs.realpathSync(found);
+  } catch {
+    realpathFailed = true;
+  }
+  let writableByOthers = false;
+  try {
+    const info = fs.statSync(resolved);
+    // 0o022 = 组写 + 其他写。属主写是正常的（用户自己装的 CLI）。
+    writableByOthers = (info.mode & 0o022) !== 0;
+  } catch {
+    writableByOthers = true;
+  }
+  return { path: resolved, writableByOthers, realpathFailed };
+}
+
+/**
  * 探测本机的沙箱能力。
  *
  * @returns {{
@@ -137,12 +168,16 @@ export function probeSandbox({
     .filter((item) => item.platforms.includes(platform))
     .map((item) => {
       const found = findBinary(item.binary, { platform, pathValue, exists });
+      const resolved = resolveBinary(found);
       return {
         id: item.id,
         label: item.label,
         available: Boolean(found),
         buildable: item.buildable === true,
-        path: found,
+        path: resolved.path,
+        // 探测到了路径但拿不到实路径：不可信，按「不可用」对待。
+        writableByOthers: resolved.writableByOthers,
+        realpathFailed: resolved.realpathFailed,
         levels: [...item.levels],
         note: item.note,
       };

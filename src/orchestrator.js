@@ -1199,6 +1199,9 @@ export class Orchestrator {
     const sandboxReadOnly = [...projectRoots];
     if (cwd && typeof cwd === 'string') sandboxReadOnly.push(path.join(cwd, '.git'));
     this.sandboxPlans.set(run.id, { policy: sandboxPolicy, readOnlyRoots: sandboxReadOnly });
+    // 结论同时进审计：内存计划运行结束就没了，而「这次隔离了没有、用的
+    // 哪个程序」是半年后还要能回答的问题。
+    this.store.recordSandbox(run.id, sandboxPolicy);
     if (sandboxPolicy.ok === false) {
       // 策略要求隔离但本机做不到：直接拒绝，不 spawn、不留一条「跑过了」的记录。
       this.sandboxPlans.delete(run.id);
@@ -2365,6 +2368,10 @@ export class Orchestrator {
         secrets: this.config.runtimeSecrets(author),
         extraEnv: this.#envFor(author),
         envPassthrough: author.envPassthrough || [],
+        // 汇总是**另一次真实 CLI 调用**，必须和单步走同一份沙箱结论。
+        // 漏了这一行，`required` 下 worker 被包住、汇总者裸跑——正好是
+        // 「看起来隔离了」的反面。
+        sandbox: this.sandboxPlans.get(runId) || null,
         onChunk: (text, stream) => {
           this.store.appendSynthesis(runId, text, stream);
           this.board?.append(runId, synthesis.id, text, stream);
@@ -2381,6 +2388,9 @@ export class Orchestrator {
         durationMs: result.durationMs,
         truncated: result.truncated,
         stdinMode: result.stdinMode,
+        // 汇总是另一次真实调用：它有没有被沙箱包住，记录里必须能看出来。
+        sandbox: result.sandbox || null,
+        failure: result.failure || null,
         endedAt: nowIso(),
       });
       // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
