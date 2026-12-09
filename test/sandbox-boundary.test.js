@@ -1,0 +1,84 @@
+/* 沙箱的**真机边界测试**（A-407）。
+ *
+ * 这一组不是参数断言，而是真的把子进程放进沙箱里跑，验证两件事：
+ *   1. 工作目录里能写；
+ *   2. 工作目录外写不了（/usr 是只读挂载，写它应当失败）。
+ *
+ * 为什么必须真跑：参数拼错一个 flag 的后果就是「看起来隔离了、其实没有」，
+ * 纯函数测试看不出这个。本机（Windows）没有任何可用机制，所以这里会 **skip**；
+ * CI 的 ubuntu 作业装 bubblewrap、macOS 作业用系统自带的 sandbox-exec，
+ * 那两处才是这条要求的证据。
+ *
+ * 刻意只测「文件写」：网络边界要看 runner 的出网策略，容易被环境噪音干扰，
+ * 留到有可控断网环境时再补——不拿一次 flaky 的红当成「已验证」。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+import { buildSandboxLaunch } from '../src/sandbox/launch.js';
+import { probeSandbox } from '../src/sandbox/probe.js';
+
+const probe = probeSandbox();
+const OUTSIDE = path.join(path.sep === '\\' ? 'C:\\' : '/usr', 'icolink-sandbox-should-not-exist');
+
+function makeCwd(t) {
+  // 刻意放在 home 下而不是 os.tmpdir()：Linux 上 bwrap 会把 /tmp 挂成 tmpfs，
+  // 把 cwd 放在那里会让「绑定工作目录」变成绑定一块空 tmpfs，测出来的东西不可信。
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'icolink-sbx-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function runInSandbox({ cwd, script }) {
+  const launch = buildSandboxLaunch({
+    mechanism: probe.best,
+    command: process.execPath,
+    args: ['-e', script],
+    cwd,
+    allowNetwork: false,
+  });
+  assert.ok(launch, '探测到了机制却构造不出参数，说明两处能力描述不一致');
+  return spawnSync(launch.command, launch.args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 30_000,
+    // 沙箱工具本身要从 PATH 里找到，环境必须带上。
+    env: { ...process.env },
+  });
+}
+
+test('A-407 真机：沙箱内可以写工作目录', (t) => {
+  if (!probe.best) {
+    t.skip(`本机没有可用的沙箱机制（${probe.platform}）：${probe.note}`);
+    return;
+  }
+  const cwd = makeCwd(t);
+  const result = runInSandbox({
+    cwd,
+    script: "const fs=require('fs');fs.writeFileSync('inside.txt','ok');console.log('WROTE')",
+  });
+  assert.equal(result.status, 0, `沙箱内写工作目录不该失败：${result.stderr || result.error?.message || ''}`);
+  assert.match(result.stdout, /WROTE/);
+  assert.equal(fs.readFileSync(path.join(cwd, 'inside.txt'), 'utf8'), 'ok');
+});
+
+test('A-407 真机：沙箱内写工作目录之外会被拒绝', (t) => {
+  if (!probe.best) {
+    t.skip(`本机没有可用的沙箱机制（${probe.platform}）：${probe.note}`);
+    return;
+  }
+  const cwd = makeCwd(t);
+  const result = runInSandbox({
+    cwd,
+    script: `const fs=require('fs');try{fs.writeFileSync(${JSON.stringify(OUTSIDE)},'x');console.log('WROTE')}catch(error){console.log('DENIED:'+error.code)}`,
+  });
+  // 脚本本身要跑通（status 0），结论在 stdout 里。
+  assert.equal(result.status, 0, `沙箱子进程没能正常运行：${result.stderr || result.error?.message || ''}`);
+  assert.match(result.stdout, /DENIED/, `工作目录外的写入必须被拒绝，实际输出：${result.stdout}`);
+  assert.equal(fs.existsSync(OUTSIDE), false, '工作目录外不该真的出现文件');
+});

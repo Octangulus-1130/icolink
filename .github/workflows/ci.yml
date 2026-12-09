@@ -52,6 +52,28 @@ jobs:
       - name: 提交里不含凭据
         run: npm run check:secrets
 
+      # 沙箱的边界测试（A-407）只在有可用机制的平台上真跑：
+      # - Linux 装 bubblewrap（探测到 bwrap 才会跑边界用例）；
+      # - macOS 自带 sandbox-exec；
+      # - Windows 没有标准库可达的机制，用例会自己 skip。
+      # 装不上也不让流水线红：那说明「这台机器没有沙箱」，不是「代码错了」；
+      # 部署方是否要求沙箱由 `required` 策略在运行期决定。
+      - name: 安装沙箱工具（Linux）
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq bubblewrap || echo "::warning::bubblewrap 装不上，沙箱边界用例将被跳过"
+
+      - name: 沙箱边界（有机制才真跑）
+        shell: bash
+        run: |
+          # 单独跑一遍并打印结论：全量输出里很难看出「这条用例是 skip 还是真跑」。
+          node --test test/sandbox-boundary.test.js 2>&1 | tee sandbox.log || true
+          grep -E '^# (tests|pass|fail|skipped)' sandbox.log || true
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
       - name: 单元与集成测试
         # 用 bash 而不是各平台默认 shell：下面要在失败时抓输出，PowerShell 与
         # sh 的管道语义不同，两套写法迟早会漂。Windows runner 自带 Git Bash。

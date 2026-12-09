@@ -286,6 +286,9 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
   因为测试必须写出「长得像密钥」的合成样本才能验证脱敏；除此之外不接受任何白名单。
 - **依赖漏洞**：单独一个作业跑 `npm audit --audit-level=high`。只对 high / critical 失败——
   moderate 级在传递依赖里几乎必然存在，拿它卡流水线只会训练大家忽略红色。
+- **沙箱边界**（A-407）：ubuntu 作业装 `bubblewrap`、macOS 作业用自带 `sandbox-exec`，
+  单独跑一次 `test/sandbox-boundary.test.js` 并把 `# tests/pass/fail/skipped` 打进日志——
+  全量输出里看不出「这条是 skip 还是真跑」。Windows 上没有机制，用例自己 skip。
 - **不用任何 secrets**：整个流程没有 `secrets.*`，提交权限也只给 `contents: read`。
   CI 里没有可泄露的东西，是最省事的防泄露方式。
 
@@ -543,8 +546,13 @@ icolink triggers rm <id>
 - 参数构造只覆盖确定正确的机制：bwrap 把工作目录可写挂载、系统目录只读、
   `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录与 `/tmp` 的写、
   按需 `deny network*`。两者都会明确告诉调用方「可写的到底是哪几个目录」。
-- **未验证**：本机是 Windows，bwrap 与 sandbox-exec 的参数构造只有纯函数测试，
-  **没有在 Linux/macOS 实机跑过**。在真机上验证边界之前，不声称「可以隔离不可信任务」。
+- **验证方式**：真实边界由 CI 跑——ubuntu 作业先 `apt-get install bubblewrap`，macOS
+  作业用自带 `sandbox-exec`；`test/sandbox-boundary.test.js` 会把子进程真的放进沙箱，
+  断言「工作目录里能写、工作目录外写不了」。本机（Windows）没有可用机制，这两条用例
+  会自己 skip，并在输出里写明原因——skip 不是「通过」。
+- **仍待补**：网络维度的边界（需要可控断网环境，避免 flaky 假红）；接进 `spawn` 的
+  执行层；以及 `required` 策略在真实 CLI 上的端到端验证。在这些完成前，文档不声称
+  「可以隔离不可信任务」。
 
 ## MCP 集成
 
