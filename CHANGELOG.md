@@ -12,7 +12,7 @@
 - `resolveExportDir` / `ensureDirWithin` 移入 `src/export.js`：导出目录的
   授权判定与打包逻辑放在同一模块，项目导出与运行导出共用一份实现，
   不再由 server 持有写盘路径规则。
-- `server.js` 从 1,923 行降到 1,813 行；`handle` 从 1,391 行降到 1,356 行。
+- `server.js` 从 2,437 行降到 2,289 行；`handle` 从 1,700 行降到 1,658 行。
 - 回归：`test/b16-api.test.js` 增加运行导出「有令牌 404 / 无令牌 401」断言。
 - 验证：全量单测 1,343 通过 / 0 失败；E2E 5/5；lint 0 error；依赖图
   133 模块 / 0 环。
@@ -24,7 +24,7 @@
   返回数据；掩码、游标分页与 MCP 合并语义逐字未改。
 - `server.handle` 在 Origin 校验之后、业务路由之前分发给路由模块；
   Host / 令牌 / Origin 校验仍是唯一入口。
-- `server.js` 从 2,006 行降到 1,923 行；`handle` 从 1,476 行降到 1,391 行。
+- `server.js` 从 2,543 行降到 2,437 行；`handle` 从 1,810 行降到 1,700 行。
 - 回归：`test/b16-api.test.js` 增加审计列表/状态的 200 与未授权 401 断言，
   确保路由搬出后没有绕过安全边界。
 - 验证：全量单测 1,342 通过 / 0 失败；E2E 5/5；lint 0 error。
@@ -35,7 +35,7 @@
   `errors.js`（`asHttpError`）、`body.js`（`readJsonBody` 与 256 KiB 上限）。
 - 所有 JSON 响应仍走同一个出口：安全头、`Content-Length` 与错误码只有一份
   实现，后续按领域拆路由时不会漏写。
-- `server.js` 从 2,596 行降到 2,006 行；顺带修掉 `sendJson` 两条语句挤在
+- `server.js` 从 2,596 行降到 2,543 行；顺带修掉 `sendJson` 两条语句挤在
   一行、`asHttpError` 注释与函数分离两处格式问题。
 - 验证：全量单测 1,341 通过 / 0 失败；E2E 5/5；lint 0 error。
 
@@ -43,7 +43,7 @@
 
 - 新增 `src/config/harness-schema.js`：命令与参数清洗、环境变量白名单、
   接口地址与模型名归一化、自定义 Harness 归一化与 `SECRET_KEYS` 迁出。
-- `config.js` 从 1,176 行降到 957 行；`ConfigStore` 的写入、备份、兼容迁移
+- `config.js` 从 1,176 行降到 958 行；`ConfigStore` 的写入、备份、兼容迁移
   与实例状态不动，`updateOverride` 等调用点全部走原函数。
 - 清掉协议转译函数迁出后遗留的一段孤立注释（`src/config/bridge.js` 已自带
   同一函数的说明）。
@@ -55,7 +55,7 @@
 - 新增 `src/store/`：`public-shape.js`（`publicRun` / `publicEvent` /
   `publicGraph`）、`sanitizers.js`（落盘清洗与 `collectFailures`）、
   `constants.js`（`MAX_EVENTS` / `MAX_STEP_OUTPUT`）。
-- `store.js` 从 2,189 行降到 1,122 行；`Store` 仍是唯一状态迁移入口，
+- `store.js` 从 2,189 行降到 1,123 行；`Store` 仍是唯一状态迁移入口，
   `#record()` 的状态校验、事件发送与持久化调度全部留在类内。
 - 落盘字段名、截断上限与旧版本兼容规则逐字未改；`publicRun` 的字段集合
   不变，原导出保持兼容。

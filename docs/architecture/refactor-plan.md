@@ -12,10 +12,10 @@ store 抽离后：见 git 历史。
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
-| `src/server.js` | 1,813 | `src/http/` + 审计/导出路由已抽出 | 其余领域路由 |
+| `src/server.js` | 2,289 | `src/http/` + 审计/导出路由已抽出 | 其余领域路由 |
 | `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
-| `src/store.js` | 1,122 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
-| `src/config.js` | 957 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
+| `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
+| `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,583 | 质量基线 | 画布/Inspector/事件 |
 | `bin/icolink.js` | 1,253 | 质量基线 | 命令模块 |
 | `src/mcp-tools.js` | 795 | 质量基线 | 工具分组 |
@@ -42,7 +42,7 @@ store 抽离后：见 git 历史。
 
 验收：`test/b16-api.test.js`、`test/p301-output.test.js`、
 `test/audit-store-sink.test.js`、`test/lifecycle.test.js` 与全量单测通过；
-`store.js` 已降到 1,122 行。
+`store.js` 已降到 1,123 行。
 
 ### 1b. `config.js` Bridge 与 Harness 纯函数
 
