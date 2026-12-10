@@ -5,6 +5,18 @@
 
 ## 未发布
 
+### 触发器与恢复路由模块化（Batch 2 第三组）
+
+- 新增 `src/routes/triggers.js`：列表、创建、详情、启停、删除、测试、触发、
+  取消八类操作迁出；口令仍只保护外部 webhook，界面「立即触发」走 Bearer
+  令牌，响应仍只回摘要、不回显明文口令。
+- 新增 `src/routes/recovery.js`：只读扫描、恢复、丢弃三条迁出；需要确认时
+  仍回 409 并带计划，巡检请求不会在后台启动 CLI。
+- `server.js` 从 2,289 行降到 2,115 行；`handle` 从 1,658 行降到 1,481 行。
+- 回归：`test/b16-api.test.js` 增加「触发器/恢复无令牌 401」与「无 recovery
+  组件时 GET /api/recovery 返回空页而非 500」断言。
+- 验证：全量单测 1,344 通过 / 0 失败；E2E 5/5；lint 0 error。
+
 ### 运行导出路由模块化（Batch 2 第二组）
 
 - 新增 `src/routes/export.js`：`POST /api/runs/:id/export` 迁出，路由只负责

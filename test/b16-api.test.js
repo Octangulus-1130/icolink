@@ -363,3 +363,19 @@ test('B16 运行导出路由拆分后仍先校验令牌与运行', async (t) => 
   const anonymous = await fetch(`${base}/api/runs/run_abcdef/export`, { method: 'POST' });
   assert.equal(anonymous.status, 401);
 });
+
+test('B16 触发器与恢复路由拆分后仍先校验令牌', async (t) => {
+  const root = tempDir(t);
+  const { base, auth } = await boot(t, root);
+
+  // 无令牌一律 401：路由搬出 handle 不能绕过统一鉴权。
+  assert.equal((await fetch(`${base}/api/triggers`)).status, 401);
+  assert.equal((await fetch(`${base}/api/recovery`)).status, 401);
+
+  // 恢复读取在没有 recovery 组件时给空页，而不是 500。
+  const recovery = await fetch(`${base}/api/recovery`, { headers: auth });
+  assert.equal(recovery.status, 200);
+  const payload = await recovery.json();
+  assert.deepEqual(payload.entries, []);
+  assert.equal(payload.degraded, '');
+});
