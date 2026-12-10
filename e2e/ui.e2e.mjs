@@ -1227,3 +1227,149 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
+
+test('UI 冒烟：产物 / 工作空间 / 统计审计三个面板各自打开', async (t) => {
+  // Batch 4a 的控制器回归：入口、对话框、页签必须仍然由各自的控制器接住。
+  // 这里只给最小的成功路径（空统计、空审计、快照里的产物），不验证业务计算。
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-panels-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const baseAt = Date.parse('2026-12-10T00:00:00.000Z');
+  const run = {
+    id: 'run_panel0001',
+    prompt: '三个面板都打得开',
+    mode: 'broadcast',
+    cwd: base,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(baseAt).toISOString(),
+    endedAt: new Date(baseAt + 30_000).toISOString(),
+    steps: [
+      {
+        id: 's1', taskId: 't1', harnessId: 'workbuddy', state: 'COMPLETED', label: '产出', deliverable: true, attempt: 1, durationMs: 800, output: 'ok',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '产出',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: ['out/report.md', 'out/data.csv'],
+          sharedArtifacts: ['out/data.csv'],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: true,
+      progress: {},
+    },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  const core = {
+    workflows: new WorkflowStore(path.join(base, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [base], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [],
+      findHarness: (id) => ({ id, name: id, detected: true }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [publicRun(run)],
+      historyRuns: () => ({ runs: [], degraded: false, reason: '' }),
+    },
+    artifacts: { indexRun: async () => {}, list: () => [], stats: () => ({}) },
+    workspaces: {
+      read: () => null,
+      // 与 WorkspaceStore.freeze 的返回形状一致：{ snapshot, created }。
+      freeze: (_id, snapshot) => ({ snapshot, created: true }),
+    },
+    board: { snapshot: () => null },
+    audit: { dir: '' },
+    orchestrator: {
+      start: async () => ({ id: run.id, state: 'COMPLETED' }),
+      knowledgeOf: () => null,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+    },
+  };
+  const token = 'e2e-panels-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('button[data-run-view="tasks"]', { timeout: 10_000 });
+
+  // 产物（Batch 4a）：快照里的路径先出，索引不可用也不该变成空面板。
+  await page.click('#artifacts-btn');
+  await page.waitForSelector('#artifacts-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#artifact-list .artifact').count(), 2);
+  const artifactsText = await page.locator('#artifact-list').innerText();
+  assert.match(artifactsText, /report\.md/);
+  assert.match(artifactsText, /共享/);
+  await page.click('#artifacts-done');
+  await page.waitForFunction(() => !document.querySelector('#artifacts-dialog')?.open);
+
+  // 工作空间（Batch 4a）：空数据也要给出确定的状态，而不是空白。
+  await page.click('#workspace-btn');
+  await page.waitForSelector('#shared-workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => !(document.querySelector('#ws-stats')?.textContent || '').includes('正在读取'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#ws-stats').innerText(), /1\/1 个任务完成/);
+  assert.match(await page.locator('#ws-tasks').innerText(), /产出/);
+  await page.click('#ws-done');
+  await page.waitForFunction(() => !document.querySelector('#shared-workspace-dialog')?.open);
+
+  // 统计与审计（Batch 4a）：同一个 sheet 的两个页签。
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => !(document.querySelector('#stats-body')?.textContent || '').includes('正在统计'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#stats-body').innerText(), /没有运行记录/);
+  await page.click('#tab-audit');
+  await page.waitForFunction(() => !document.querySelector('#audit-panel')?.hidden);
+  await page.waitForFunction(
+    () => !(document.querySelector('#audit-body')?.textContent || '').includes('正在读取审计'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#audit-body').innerText(), /还没有审计记录/);
+  assert.equal(await page.locator('#stats-panel').isHidden(), true);
+  await page.click('#tab-stats');
+  await page.waitForFunction(() => !document.querySelector('#stats-panel')?.hidden);
+  await page.click('#stats-done');
+  await page.waitForFunction(() => !document.querySelector('#stats-dialog')?.open);
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});

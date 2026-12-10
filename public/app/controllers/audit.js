@@ -1,0 +1,356 @@
+/* icolink · 统计与审计面板
+   两块共用一个 sheet：页签决定看哪边，筛选各管各的。放在一个控制器里，
+   是因为「切页签」这件事本身就需要同时知道两边的面板与导出按钮。
+
+   审计读的是 `/api/audit`：只给已脱敏的摘要，所以界面这边不需要再做一次
+   过滤——**能显示什么，在写入时就已经决定了**。 */
+
+import { t } from '../../i18n.js';
+import { elem } from '../dom.js';
+
+export function createAuditController(ctx) {
+  // 分页游标是这一块自己的状态：复制一份依赖，换实例就从头读，不串状态，
+  // 也不改调用方传进来的对象。
+  const local = { ...ctx, cursor: '' };
+  return {
+    openStats: () => openStats(local),
+    loadStats: () => loadStats(local),
+    loadAudit: (options) => loadAudit(local, options),
+    exportAudit: () => exportAudit(local),
+    setTab: (name) => setTab(local, name),
+    bind: () => bind(local),
+  };
+}
+
+function pctText(value) {
+  return value == null ? t('未知') : `${Math.round(value * 100)}%`;
+}
+
+function durationText(value) {
+  if (value == null) return t('未知');
+  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
+}
+
+function statsTable(title, headers, rows) {
+  const wrap = elem('section', 'stats-section');
+  wrap.append(elem('h3', 'ws-heading', title));
+  const table = elem('table', 'stats-table');
+  const head = elem('thead');
+  const headRow = elem('tr');
+  for (const header of headers) headRow.append(elem('th', '', header));
+  head.append(headRow);
+  const body = elem('tbody');
+  for (const row of rows) {
+    const tr = elem('tr');
+    for (const cell of row) tr.append(elem('td', '', cell));
+    body.append(tr);
+  }
+  table.append(head, body);
+  wrap.append(table);
+  return wrap;
+}
+
+function renderStats(ctx, stats) {
+  const { ui, harnessLabel } = ctx;
+  if (!stats) return;
+  ui.statsSub.textContent = stats.range?.from
+    ? t('{from} 至 {to}', { from: stats.range.from.slice(0, 10), to: stats.range.to.slice(0, 10) })
+    : t('全部时间');
+  if (stats.insufficient) {
+    ui.statsBody.replaceChildren(elem('p', 'hint', t('所选范围内没有运行记录，暂时无法统计。')));
+    return;
+  }
+  const overall = stats.overall || {};
+  const tasks = overall.tasks || {};
+  const execution = overall.execution || {};
+  const reviewer = overall.reviewer || {};
+  const runs = overall.runs || {};
+  const cards = elem('div', 'stats-cards');
+  const card = (label, value) => {
+    const box = elem('div', 'stats-card');
+    box.append(elem('span', 'stats-label', label), elem('strong', 'stats-value', value));
+    return box;
+  };
+  cards.append(
+    card(t('运行次数'), String(runs.total || 0)),
+    card(t('任务成功率'), pctText(tasks.successRate)),
+    card(t('平均单步耗时'), durationText(execution.avgDurationMs)),
+    card(t('超时比例'), pctText(execution.timeoutRate)),
+    card(t('任务重试'), String(tasks.retries || 0)),
+    card(t('复核通过率'), pctText(reviewer.passRate)),
+    card(t('Token 用量'), overall.tokens?.known ? String(overall.tokens.value) : t('未知')),
+    card(t('费用'), overall.cost?.known ? `$${overall.cost.value}` : t('未知')),
+  );
+
+  const harnessRows = (stats.byHarness || []).map((item) => [
+    item.harnessId ? harnessLabel(item.harnessId) : t('未分配'),
+    String(item.tasks.total || 0),
+    String(item.tasks.completed || 0),
+    String(item.tasks.failed || 0),
+    pctText(item.tasks.successRate),
+    durationText(item.execution.avgDurationMs),
+    pctText(item.execution.timeoutRate),
+    pctText(item.reviewer.passRate),
+  ]);
+  const typeRows = (stats.byTaskType || []).map((item) => [
+    // 服务端把没有类型的任务归到「未标注」这个哨兵值上；它同样是给人看的文案，
+    // 英文界面不该出现中文。
+    t(item.type || '未标注'),
+    String(item.tasks.total || 0),
+    String(item.tasks.completed || 0),
+    String(item.tasks.failed || 0),
+    pctText(item.tasks.successRate),
+    durationText(item.execution.avgDurationMs),
+    String(item.tasks.retries || 0),
+  ]);
+
+  ui.statsBody.replaceChildren(
+    cards,
+    statsTable(
+      t('按 Harness 比较'),
+      [t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时次数'), t('复核')],
+      harnessRows,
+    ),
+    statsTable(
+      t('按任务类型'),
+      [t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试')],
+      typeRows,
+    ),
+    elem('p', 'hint', t('数据来源：{note}', { note: stats.source?.note || '' })),
+  );
+}
+
+async function loadStats(ctx) {
+  const { request, state, ui, errorText } = ctx;
+  const query = new URLSearchParams({ days: ui.statsDays.value || '30' });
+  if (state.projectId) query.set('projectId', state.projectId);
+  try {
+    const data = await request(`/api/stats?${query.toString()}`);
+    renderStats(ctx, data.stats);
+  } catch (error) {
+    ui.statsBody.replaceChildren(elem('p', 'hint', errorText(error)));
+  }
+}
+
+async function openStats(ctx) {
+  const { ui, showSheet } = ctx;
+  setTab(ctx, 'stats');
+  ui.statsBody.replaceChildren(elem('p', 'hint', t('正在统计…')));
+  showSheet(ui.statsDialog);
+  await loadStats(ctx);
+}
+
+/** 事件码是稳定的技术标识；这层只负责把它说成人话。未收录的原样显示。 */
+const AUDIT_EVENT_TEXT = {
+  'run.created': '运行创建',
+  'run.state': '状态变化',
+  'run.sandbox': '沙箱结论',
+  'run.end': '运行结束',
+  'agent.queue': '排队',
+  'agent.spawn': '启动',
+  'agent.stop': '结束',
+  'agent.retry': '重试换人',
+  'tool.call': '工具调用',
+  'budget.snapshot': '预算快照',
+  'budget.exceeded': '预算超限',
+  'perm.change': '权限变更',
+  'error.raised': '出错',
+  'error.orphan': '中断未收尾',
+  'recovery.resume': '恢复续跑',
+};
+
+function setTab(ctx, name) {
+  const { ui } = ctx;
+  const audit = name === 'audit';
+  ui.tabStats.classList.toggle('is-active', !audit);
+  ui.tabAudit.classList.toggle('is-active', audit);
+  ui.tabStats.setAttribute('aria-selected', String(!audit));
+  ui.tabAudit.setAttribute('aria-selected', String(audit));
+  ui.statsPanel.hidden = audit;
+  ui.auditPanel.hidden = !audit;
+  ui.auditExport.hidden = !audit;
+  if (audit) loadAudit(ctx, { reset: true });
+}
+
+function auditFrom(ui) {
+  const days = Number(ui.auditDays.value || 30);
+  if (!days) return '';
+  return new Date(Date.now() - days * 86400000).toISOString();
+}
+
+function auditQuery(ui, extra = {}) {
+  const query = new URLSearchParams({ limit: '50', ...extra });
+  const from = auditFrom(ui);
+  if (from) query.set('from', from);
+  if (ui.auditType.value) query.set('type', ui.auditType.value);
+  const keyword = ui.auditQ.value.trim();
+  if (keyword) query.set('q', keyword);
+  return query;
+}
+
+function auditRow(record) {
+  const row = elem('div', 'audit-row');
+  const head = elem('div', 'audit-row-head');
+  const when = record.at ? new Date(record.at).toLocaleString() : '';
+  head.append(
+    elem('span', 'audit-time', when),
+    elem(
+      'span',
+      `audit-event audit-${record.type || 'run'}`,
+      t(AUDIT_EVENT_TEXT[record.event] || record.event),
+    ),
+  );
+  if (record.outcome) {
+    head.append(
+      elem(
+        'span',
+        `audit-outcome audit-outcome-${record.outcome}`,
+        t(
+          record.outcome === 'ok'
+            ? '成功'
+            : record.outcome === 'failed'
+              ? '失败'
+              : record.outcome === 'cancelled'
+                ? '已停止'
+                : record.outcome === 'skipped'
+                  ? '跳过'
+                  : '未知',
+        ),
+      ),
+    );
+  }
+  row.append(head);
+
+  const scope = record.scope || {};
+  const meta = [scope.runId, scope.harnessId, scope.taskId || scope.stepId].filter(Boolean).join(' · ');
+  if (meta) row.append(elem('div', 'audit-meta', meta));
+  if (record.reason) row.append(elem('div', 'audit-reason', record.reason));
+  if (record.detail) {
+    const detail = { ...record.detail };
+    // truncated 是「这条记录被压缩过」的技术标记，不是业务字段；
+    // 当成普通 key 显示会让人以为运行里真有一个叫 truncated 的东西。
+    const trimmed = detail.truncated === true;
+    delete detail.truncated;
+    const text = Object.entries(detail)
+      .filter(([, value]) => value !== '' && value !== null && value !== false)
+      .map(([key, value]) => `${key}=${value === true ? '是' : value}`)
+      .join(' · ');
+    if (text) row.append(elem('div', 'audit-detail', trimmed ? `${text} · ${t('（已截断）')}` : text));
+  }
+  return row;
+}
+
+async function loadAudit(ctx, { reset = false } = {}) {
+  const { request, ui, errorText } = ctx;
+  if (reset) {
+    ctx.cursor = '';
+    ui.auditBody.replaceChildren(elem('p', 'hint', t('正在读取审计…')));
+    ui.auditNote.textContent = '';
+    ui.auditMore.hidden = true;
+  }
+  try {
+    const data = await request(
+      `/api/audit?${auditQuery(ui, reset || !ctx.cursor ? {} : { cursor: ctx.cursor })}`,
+    );
+    const rows = (data.records || []).map(auditRow);
+    if (reset || !ctx.cursor) ui.auditBody.replaceChildren(...rows);
+    else ui.auditBody.append(...rows);
+    ctx.cursor = data.nextCursor || '';
+    ui.auditMore.hidden = !ctx.cursor;
+    if (!ui.auditBody.children.length) {
+      ui.auditBody.replaceChildren(elem('p', 'hint', t('所选范围内还没有审计记录。')));
+    }
+    // 把「实际读了什么」说清楚：扫描上限、跳过的坏行，都不是用户能猜到的。
+    const notes = [];
+    if (data.scanned) notes.push(t('扫描 {n} 行', { n: data.scanned }));
+    if (data.skipped) notes.push(t('跳过 {n} 行无法解析', { n: data.skipped }));
+    // 整份文件读不了与「坏行」是两件事：一个月份文件可能整个消失。
+    if (data.unreadable) notes.push(t('{n} 个审计文件整份读不了', { n: data.unreadable }));
+    if (data.truncated) notes.push(t('已到扫描上限，收窄时间范围能看到更早的记录'));
+    if (data.staleCursor) notes.push(t('自上次翻页以来审计文件有变化，重新打开面板可从头读'));
+    // 审计健康：写盘失败时列表只会显示「没有记录」，必须单独说清。
+    try {
+      const health = await request('/api/audit/status');
+      if (health?.writable === false || health?.lastError) {
+        notes.unshift(
+          health.writable === false
+            ? t('审计当前不可写：{msg}', { msg: health.lastError || '' })
+            : t('审计写入曾失败：{msg}', { msg: health.lastError }),
+        );
+      }
+    } catch {
+      /* 状态读不到不影响列表本身 */
+    }
+    ui.auditNote.textContent = notes.join(' · ');
+  } catch (error) {
+    ui.auditBody.replaceChildren(elem('p', 'hint', errorText(error)));
+  }
+}
+
+async function exportAudit(ctx) {
+  const { ui, notify, token } = ctx;
+  // 必须走 fetch + Bearer：服务端的令牌只认 header，window.open 会 401
+  // 且没有任何提示（用户只会看到「下载没反应」）。
+  const query = auditQuery(ui, { format: 'jsonl' });
+  try {
+    const response = await fetch(`/api/audit/export?${query.toString()}`, {
+      headers: { Authorization: `Bearer ${token()}` },
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      notify(t('导出失败：{msg}', { msg: `HTTP ${response.status}` }));
+      return;
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = /filename="([^"]+)"/.exec(disposition);
+    link.download = match ? match[1] : 'icolink-audit.jsonl';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    const lines = response.headers.get('X-Audit-Lines') || '0';
+    notify(
+      response.headers.get('X-Audit-Truncated') === '1'
+        ? t('已导出 {n} 条（触到上限，不是全量）', { n: lines })
+        : t('已导出 {n} 条', { n: lines }),
+    );
+  } catch {
+    notify(t('导出失败，检查本地服务是否还在运行'));
+  }
+}
+
+function bind(ctx) {
+  const { ui, hideSheet } = ctx;
+  /* 统计（P-310） */
+  ui.statsBtn?.addEventListener('click', () => {
+    openStats(ctx).catch(() => {});
+  });
+  ui.statsDays?.addEventListener('change', () => {
+    loadStats(ctx).catch(() => {});
+  });
+  ui.statsDone?.addEventListener('click', () => hideSheet(ui.statsDialog));
+  ui.closeStats?.addEventListener('click', () => hideSheet(ui.statsDialog));
+  /* 审计（A-410）：页签与筛选共用一套加载 */
+  ui.tabStats?.addEventListener('click', () => setTab(ctx, 'stats'));
+  ui.tabAudit?.addEventListener('click', () => setTab(ctx, 'audit'));
+  ui.auditDays?.addEventListener('change', () => {
+    loadAudit(ctx, { reset: true }).catch(() => {});
+  });
+  ui.auditType?.addEventListener('change', () => {
+    loadAudit(ctx, { reset: true }).catch(() => {});
+  });
+  ui.auditMore?.addEventListener('click', () => {
+    loadAudit(ctx).catch(() => {});
+  });
+  ui.auditExport?.addEventListener('click', () => {
+    exportAudit(ctx).catch(() => {});
+  });
+  // 关键词按回车或失焦再查：每敲一个字都请求一次，扫描成本不值。
+  ui.auditQ?.addEventListener('change', () => {
+    loadAudit(ctx, { reset: true }).catch(() => {});
+  });
+}

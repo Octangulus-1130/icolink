@@ -13,6 +13,12 @@ import { createTriggersView } from './triggers.js';
 import { askUnsaved, bindUnsavedDialog } from './unsaved.js';
 import { askConfirm, bindConfirmDialog } from './confirm.js';
 import { localizeApiError } from './error-i18n.js';
+// Batch 4a：主入口只做装配，产物 / 工作空间 / 统计审计各自有控制器。
+import { elem } from './app/dom.js';
+import { extractLabel, formatBytes } from './app/format.js';
+import { createArtifactsController } from './app/controllers/artifacts.js';
+import { createWorkspaceController } from './app/controllers/workspace.js';
+import { createAuditController } from './app/controllers/audit.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -597,13 +603,6 @@ const state = {
 };
 
 /* ── 小工具 ─────────────────────────────────────────────── */
-
-function elem(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
 
 function icon(name, className = 'ico') {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1609,210 +1608,6 @@ async function apiUpload(form) {
   return data;
 }
 
-/* 抽取状态 → 界面文案（P-305）。空串表示不需要提示：`text` 本来就无需抽取。 */
-const EXTRACT_STATUS_TEXT = {
-  extracted: '已转文本',
-  unsupported: '未提取',
-  empty: '未抽出正文',
-  timeout: '解析超时',
-  crashed: '解析失败',
-  busy: '解析排队已满',
-  too_large: '超过解析上限',
-  deadline: '超出本批解析预算',
-  write_failed: '正文副本未写成',
-  cancelled: '解析已取消',
-  // OCR 的四种结局要分开显示：用户需要知道「没引擎」「跑空」「超时」
-  // 与「不需要抽取」是四件事，否则只会觉得文件坏了。
-  ocr_unavailable: '未装 OCR 引擎',
-  ocr_empty: 'OCR 未识别出文字',
-  ocr_timeout: 'OCR 超时',
-  ocr_failed: 'OCR 失败',
-  ocr_budget: '本次 OCR 张数已用完',
-};
-
-function extractLabel(status) {
-  const key = EXTRACT_STATUS_TEXT[status];
-  return key ? t(key) : '';
-}
-
-/** 体积格式化：只在预览面板与产出行用，够读就行，不做精确换算。 */
-function formatBytes(value) {
-  const size = Number(value);
-  if (!Number.isFinite(size) || size < 0) return '';
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(size / 1024 / 1024).toFixed(1)} MB`;
-}
-
-/**
- * 打开产物预览。
- *
- * 附件 chip 与产出行共用这一条路径：它们都只有一个 artifactId，
- * 不知道也不该知道文件在哪、有多大、能不能读——那些由服务端验证。
- */
-async function openArtifactPreview(artifactId) {
-  if (!artifactId) return;
-  state.preview = { id: artifactId, data: null };
-  ui.artifactTitle.textContent = t('正在读取…');
-  ui.artifactSub.textContent = '';
-  ui.artifactFacts.replaceChildren();
-  ui.artifactNote.hidden = true;
-  ui.artifactText.hidden = true;
-  ui.artifactText.textContent = '';
-  ui.artifactPager.hidden = true;
-  if (ui.artifactDownload) ui.artifactDownload.disabled = true;
-  showSheet(ui.artifactDialog);
-  await loadArtifactPage(0);
-}
-
-async function loadArtifactPage(offset) {
-  const preview = state.preview;
-  if (!preview) return;
-  try {
-    const data = await api(`/api/artifacts/${encodeURIComponent(preview.id)}/preview?offset=${Math.max(0, offset)}&limit=20000`);
-    preview.data = data;
-    renderArtifactPreview();
-  } catch (error) {
-    if (ui.artifactDownload) ui.artifactDownload.disabled = true;
-    ui.artifactTitle.textContent = t('读不出这个产物');
-    ui.artifactFacts.replaceChildren();
-    ui.artifactNote.hidden = false;
-    ui.artifactNote.textContent = errText(error);
-    ui.artifactText.hidden = true;
-    ui.artifactPager.hidden = true;
-  }
-}
-
-/**
- * 下载原件（U04 尾项）。
- *
- * 预览只读文件头部 2 MB；「预览窗口到此为止」之后必须有一条能拿到全文的路。
- * 走 fetch 而不是 <a href>：下载接口要 Bearer 令牌，普通链接带不上。
- */
-async function downloadArtifact() {
-  const preview = state.preview;
-  if (!preview?.id) return;
-  const button = ui.artifactDownload;
-  if (button) button.disabled = true;
-  try {
-    const response = await fetch(`/api/artifacts/${encodeURIComponent(preview.id)}/download`, {
-      headers: { Authorization: `Bearer ${state.token}` },
-      cache: 'no-store',
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(localizeApiError(data.code, data.error || t('下载失败')));
-    }
-    const blob = await response.blob();
-    const name = String(preview.data?.artifact?.name || preview.data?.artifact?.path || 'artifact')
-      .split(/[\\/]/).pop() || 'artifact';
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name.replace(/[\\/:*?"<>|]+/g, '_');
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (error) {
-    toast(error?.message || errText(error), 'error');
-  } finally {
-    if (button) button.disabled = false;
-  }
-}
-
-function artifactFact(label, value, mono = false) {
-  const row = elem('div', 'artifact-fact');
-  row.append(elem('dt', '', label));
-  row.append(elem('dd', mono ? 'is-mono' : '', value));
-  return row;
-}
-
-/** 二进制 / 抽不出正文时，把「为什么」说清楚，而不是只显示一个空框。 */
-function binaryReason(reason) {
-  const key = {
-    unsupported: '这类文件不做文本抽取（图片、压缩包或未知二进制）。',
-    empty: '解析跑完了，但没有可信正文（可能是扫描件或编码字体）。',
-    timeout: '解析超时，正文没有抽出来。',
-    crashed: '解析线程崩溃，正文没有抽出来。',
-    too_large: '文件超过单份解析上限，没有抽取。',
-    deadline: '这一批附件的解析预算已用完。',
-    busy: '解析队列已满，稍后重新上传可以再试。',
-    write_failed: '正文抽出来了，但副本没有写成。',
-    cancelled: '解析被取消。',
-    ocr_unavailable: '本机没有 OCR 引擎，图片按原文件交给支持图片输入的 Harness。',
-    ocr_empty: 'OCR 跑完了，但没有识别出文字（模糊、纯图形或语言包不匹配）。',
-    ocr_timeout: 'OCR 超时，正文没有抽出来。',
-    ocr_failed: 'OCR 引擎出错，正文没有抽出来。',
-    ocr_budget: '本次上传的 OCR 张数已用完，这张按原文件传递。',
-    extracted: '可读副本已不存在；原件是二进制，无法按文本预览。',
-    binary: '这是二进制文件，无法按文本预览。',
-  }[reason] || '这是二进制文件，无法按文本预览。';
-  return t(key);
-}
-
-function renderArtifactPreview() {
-  const data = state.preview?.data;
-  if (!data?.artifact) return;
-  const item = data.artifact;
-  // 原件能读到才允许下载：binary / 读取失败时留给上面的错误分支处理。
-  if (ui.artifactDownload) ui.artifactDownload.disabled = false;
-  const scopeText = { input: '输入材料', output: '任务产出', final: '最终交付' }[item.scope] || '任务产出';
-  ui.artifactTitle.textContent = item.name;
-  ui.artifactSub.textContent = item.path;
-
-  const facts = [
-    artifactFact(t('类型'), item.mediaType || '—'),
-    artifactFact(t('大小'), formatBytes(item.size) || '—'),
-    artifactFact(t('归属'), t(scopeText)),
-  ];
-  if (item.taskId) facts.push(artifactFact(t('任务'), item.taskId));
-  if (item.sourceHarness) {
-    facts.push(artifactFact(t('执行者'), harnessById(item.sourceHarness)?.name || item.sourceHarness));
-  }
-  if (item.extractStatus) facts.push(artifactFact(t('解析状态'), extractLabel(item.extractStatus) || item.extractStatus));
-  if (item.sha256) {
-    facts.push(artifactFact(t('SHA-256'), `${item.sha256.slice(0, 16)}…`, true));
-  } else if (item.hashSkipped) {
-    facts.push(artifactFact(t('SHA-256'), t('文件过大，未计算')));
-  }
-  if (item.duplicateOf) facts.push(artifactFact(t('重复文件'), t('与另一条产物的内容相同')));
-  facts.push(artifactFact(t('路径'), item.path, true));
-  ui.artifactFacts.replaceChildren(...facts);
-
-  if (data.kind === 'binary') {
-    ui.artifactText.hidden = true;
-    ui.artifactPager.hidden = true;
-    ui.artifactNote.hidden = false;
-    ui.artifactNote.textContent = binaryReason(data.reason);
-    return;
-  }
-
-  ui.artifactNote.hidden = data.kind !== 'extracted';
-  if (data.kind === 'extracted') {
-    ui.artifactNote.textContent = t('下面是抽取出的正文；原件仍在磁盘上，Harness 读的是原件。');
-  }
-  ui.artifactText.hidden = false;
-  ui.artifactText.textContent = data.text || '';
-  const total = Number(data.total) || 0;
-  ui.artifactPager.hidden = total === 0;
-  const from = total ? data.offset + 1 : 0;
-  const to = data.offset + (data.text || '').length;
-  // partial 表示服务端只读了文件头部：这时 total 不是全文长度，不能写成「共 N 字」。
-  // 窗口读完了还要再说一句「到此为止」——只把「下一页」变灰，看起来像全文结束。
-  ui.artifactRange.textContent = data.partial
-    ? (data.windowExhausted
-      ? t('第 {from}–{to} 字 · 只预览了前 {size}，预览窗口到此为止；全文请下载原件', {
-        from, to, size: formatBytes(data.fileBytes),
-      })
-      : t('第 {from}–{to} 字 · 文件较大，只读了前 {size}', {
-        from, to, size: formatBytes(data.fileBytes),
-      }))
-    : t('第 {from}–{to} 字，共 {total} 字', { from, to, total });
-  ui.artifactPrev.disabled = !data.offset;
-  ui.artifactNext.disabled = data.nextOffset == null;
-}
-
 function renderAttachments() {
   if (!ui.attachList) return;
   ui.attachList.hidden = state.attachments.length === 0;
@@ -1826,7 +1621,7 @@ function renderAttachments() {
       chip.setAttribute('role', 'button');
       chip.tabIndex = 0;
       const open = () => {
-        openArtifactPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
+        artifactsController.openPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
       };
       chip.addEventListener('click', open);
       chip.addEventListener('keydown', (event) => {
@@ -2497,7 +2292,7 @@ function runProgressText(run) {
   return bits.join(' · ');
 }
 
-/* ── 运行级动作：产出 / 续跑 / 分支 ───────────────────── */
+/* ── 运行级动作：续跑 / 分支 ───────────────────────────── */
 
 /** 续跑的前提：看的是存档、且这次运行有任务图。 */
 function canResumeRun() {
@@ -2508,94 +2303,6 @@ function canResumeRun() {
 /** 任何存档都能分出一支——分支本来就是为了换参数重跑。 */
 function canBranchRun() {
   return Boolean(state.run) && !isRunActive();
-}
-
-/** 先用运行快照里的路径占位，避免点开面板时先看到一片空白。 */
-function artifactRowsFromRun(run) {
-  const items = Array.isArray(run.artifacts) ? run.artifacts : [];
-  return items.map((item) => ({
-    path: item.path,
-    taskId: item.taskId,
-    harnessId: item.harnessId,
-    shared: item.shared === true,
-  }));
-}
-
-function renderArtifactRows(rows) {
-  ui.artifactList.replaceChildren();
-  ui.artifactsEmpty.hidden = rows.length > 0;
-  for (const item of rows) {
-    const row = elem('li', 'artifact');
-    if (item.artifactId) {
-      row.classList.add('is-openable');
-      row.tabIndex = 0;
-      row.setAttribute('role', 'button');
-      const open = () => {
-        openArtifactPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
-      };
-      row.addEventListener('click', open);
-      row.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        open();
-      });
-    }
-    // 文件类型单独成一个小标签，长路径仍然完整显示并允许折行。
-    const base = String(item.path || '').split(/[\\/]/).pop() || '';
-    const ext = base.includes('.') ? base.split('.').pop().toUpperCase().slice(0, 5) : '';
-    if (ext) row.append(elem('span', 'artifact-kind', ext));
-    const path = elem('code', 'artifact-path', item.path);
-    path.title = item.path;
-    const meta = [];
-    if (item.taskId) meta.push(t('任务 {id}', { id: item.taskId }));
-    if (item.harnessId) meta.push(harnessById(item.harnessId)?.name || item.harnessId);
-    if (item.missing) meta.push(t('文件已不在'));
-    else if (item.size != null) meta.push(formatBytes(item.size));
-    row.append(path, elem('span', 'artifact-meta', meta.join(' · ')));
-    // 共享不能只用颜色表示：加一枚文字标签，色盲与灰度下也读得出来。
-    if (item.shared) row.append(elem('span', 'tag', t('共享')));
-    ui.artifactList.append(row);
-  }
-}
-
-/**
- * 产出面板。
- *
- * 快照里的 `run.artifacts` 只有相对路径；大小、类型、哈希与 artifactId
- * 要按需登记（GET /api/runs/:id/artifacts）。所以先渲染快照、再换成
- * 索引结果：慢一步也比「点开是空的」好。索引不可用时保留快照——
- * 用户至少还能看到产出在哪。
- */
-async function openArtifacts() {
-  const run = state.run;
-  if (!run) return;
-  const fallback = artifactRowsFromRun(run);
-  renderArtifactRows(fallback);
-  ui.artifactsSub.textContent = fallback.length ? t('{n} 个文件', { n: fallback.length }) : '';
-  showSheet(ui.artifactsDialog);
-
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/artifacts`);
-    const indexed = (Array.isArray(data.artifacts) ? data.artifacts : []).map((item) => ({
-      path: item.path,
-      artifactId: item.artifactId,
-      taskId: item.taskId,
-      harnessId: item.sourceHarness,
-      shared: item.shared === true,
-      size: item.size,
-    }));
-    // 运行记录里有、磁盘上已经没有的路径也要列出来，并标明原因：
-    // 静默消失会让人以为任务根本没产出过这个文件。
-    const known = new Set(indexed.map((item) => item.path));
-    const missing = (Array.isArray(data.skipped) ? data.skipped : [])
-      .filter((item) => item.reason === 'missing' && !known.has(item.path))
-      .map((item) => ({ path: item.path, missing: true }));
-    const rows = indexed.length || missing.length ? [...indexed, ...missing] : fallback;
-    renderArtifactRows(rows);
-    ui.artifactsSub.textContent = rows.length ? t('{n} 个文件', { n: rows.length }) : '';
-  } catch {
-    // 索引不可用：保留快照里的路径列表，不把整个面板变成错误页。
-  }
 }
 
 /* ── 输入材料（A-408） ─────────────────────────────────── */
@@ -3210,140 +2917,6 @@ async function toggleProjectArchive() {
 
 /* ── 共享工作空间（P-308） ────────────────────────────── */
 
-async function openWorkspaceView() {
-  const run = state.run;
-  if (!run) return;
-  ui.workspaceSub.textContent = run.title || run.id;
-  ui.wsStats.textContent = t('正在读取…');
-  ui.wsTasks.replaceChildren();
-  ui.wsFiles.replaceChildren();
-  ui.wsOutputs.replaceChildren();
-  ui.wsKnowledge.replaceChildren();
-  ui.wsBoard.textContent = '';
-  showSheet(ui.sharedWsDialog);
-  await loadWorkspace();
-}
-
-async function loadWorkspace() {
-  const run = state.run;
-  if (!run) return;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace`);
-    state.workspace = data.workspace;
-    renderWorkspace(data);
-  } catch (error) {
-    ui.wsStats.textContent = errText(error);
-  }
-}
-
-function wsItem(children) {
-  const item = elem('li', 'ws-item');
-  item.append(...children);
-  return item;
-}
-
-function wsArchiveButton(kind, id, archived) {
-  const button = elem('button', 'mini', archived ? t('取消归档') : t('归档'));
-  button.type = 'button';
-  button.addEventListener('click', () => {
-    archiveWorkspaceEntry(kind, id, !archived).catch((error) => toast(errText(error), 'error'));
-  });
-  return button;
-}
-
-function renderWorkspace({ workspace, frozen }) {
-  if (!workspace) return;
-  const stats = workspace.stats || {};
-  const taskStats = stats.tasks || {};
-  const fileStats = stats.files || {};
-  const knowledgeStats = stats.knowledge || {};
-  ui.workspaceSub.textContent = workspace.frozenAt
-    ? t('已冻结 · {time}', { time: relativeTime(workspace.frozenAt) })
-    : t('实时视图（运行未结束）');
-  ui.wsStats.textContent = t(
-    '{done}/{total} 个任务完成 · {files} 个文件 · {knowledge} 条知识',
-    {
-      done: taskStats.completed || 0,
-      total: taskStats.total || 0,
-      files: fileStats.total || 0,
-      knowledge: knowledgeStats.total || 0,
-    },
-  );
-  ui.wsFreeze.hidden = Boolean(workspace.frozenAt);
-  ui.wsFreeze.disabled = workspace.live === true;
-
-  ui.wsTasks.replaceChildren(...(workspace.tasks || []).map((task) => wsItem([
-    // 任务状态和运行状态共用一套取值，但界面上要显示中文；直接贴 COMPLETED
-    // 只会让用户去猜这个英文单词在协作上下文里是什么意思。
-    elem('span', 'tag', task.status ? runText(task.status) : '?'),
-    elem('span', 'ws-title', task.title || task.id),
-    elem('span', 'ws-meta', [
-      task.harnessId ? harnessById(task.harnessId)?.name || task.harnessId : '',
-      task.attempts > 1 ? t('尝试 {n} 次', { n: task.attempts }) : '',
-    ].filter(Boolean).join(' · ')),
-  ])));
-  if (!workspace.tasks?.length) ui.wsTasks.append(elem('li', 'ws-empty', t('还没有任务记录。')));
-
-  ui.wsFiles.replaceChildren(...(workspace.files || []).map((file) => wsItem([
-    elem('code', 'ws-path', file.path),
-    elem('span', 'ws-meta', [
-      formatBytes(file.size),
-      file.harnessId ? harnessById(file.harnessId)?.name || file.harnessId : '',
-      file.archived ? t('已归档') : '',
-    ].filter(Boolean).join(' · ')),
-    wsArchiveButton('files', file.artifactId, file.archived),
-  ])));
-  if (!workspace.files?.length) ui.wsFiles.append(elem('li', 'ws-empty', t('还没有登记到文件。')));
-
-  ui.wsOutputs.replaceChildren(...(workspace.outputs || []).map((item) => wsItem([
-    elem('span', 'ws-title', item.harnessId ? harnessById(item.harnessId)?.name || item.harnessId : t('未分配')),
-    elem('span', 'ws-meta', t('{tasks} 个任务 · {files} 个文件', {
-      tasks: item.taskCount || 0,
-      files: item.fileCount || 0,
-    })),
-  ])));
-  if (!workspace.outputs?.length) ui.wsOutputs.append(elem('li', 'ws-empty', t('还没有成果归属。')));
-
-  ui.wsKnowledge.replaceChildren(...(workspace.knowledge || []).map((entry) => wsItem([
-    elem('span', 'tag', `${entry.type} / ${entry.stage}`),
-    elem('span', 'ws-title', entry.content),
-    elem('span', 'ws-meta', entry.sourceHarness ? harnessById(entry.sourceHarness)?.name || entry.sourceHarness : ''),
-    wsArchiveButton('knowledge', entry.id, entry.archived),
-  ])));
-  if (!workspace.knowledge?.length) ui.wsKnowledge.append(elem('li', 'ws-empty', t('这次运行没有沉淀知识条目。')));
-
-  ui.wsBoard.textContent = workspace.board?.entries?.length
-    ? t('黑板：{n} 条 · {chars} 字', {
-      n: workspace.board.entries.length,
-      chars: workspace.board.chars || 0,
-    })
-    : t('这次运行没有黑板记录。');
-}
-
-async function freezeWorkspace() {
-  const run = state.run;
-  if (!run) return;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/freeze`, { method: 'POST', body: {} });
-    state.workspace = data.workspace;
-    renderWorkspace(data);
-    toast(data.created ? t('已冻结快照') : t('这份快照之前已经冻结'));
-  } catch (error) {
-    toast(errText(error), 'error');
-  }
-}
-
-async function archiveWorkspaceEntry(kind, id, archived) {
-  const run = state.run;
-  if (!run) return;
-  const data = await api(`/api/runs/${encodeURIComponent(run.id)}/workspace/archive`, {
-    method: 'POST',
-    body: { kind, id, archived },
-  });
-  state.workspace = data.workspace;
-  renderWorkspace({ workspace: data.workspace, frozen: true });
-}
-
 /* ── 导出（P-307） ────────────────────────────────────── */
 
 const EXPORT_ITEMS = [
@@ -3415,281 +2988,6 @@ async function doExport() {
 }
 
 /* ── 统计（P-310） ────────────────────────────────────── */
-
-function pctText(value) {
-  return value == null ? t('未知') : `${Math.round(value * 100)}%`;
-}
-
-function durationText(value) {
-  if (value == null) return t('未知');
-  return value < 1000 ? `${Math.round(value)} ms` : `${(value / 1000).toFixed(1)} s`;
-}
-
-function statsTable(title, headers, rows) {
-  const wrap = elem('section', 'stats-section');
-  wrap.append(elem('h3', 'ws-heading', title));
-  const table = elem('table', 'stats-table');
-  const head = elem('thead');
-  const headRow = elem('tr');
-  for (const header of headers) headRow.append(elem('th', '', header));
-  head.append(headRow);
-  const body = elem('tbody');
-  for (const row of rows) {
-    const tr = elem('tr');
-    for (const cell of row) tr.append(elem('td', '', cell));
-    body.append(tr);
-  }
-  table.append(head, body);
-  wrap.append(table);
-  return wrap;
-}
-
-function renderStats(stats) {
-  if (!stats) return;
-  ui.statsSub.textContent = stats.range?.from
-    ? t('{from} 至 {to}', { from: stats.range.from.slice(0, 10), to: stats.range.to.slice(0, 10) })
-    : t('全部时间');
-  if (stats.insufficient) {
-    ui.statsBody.replaceChildren(elem('p', 'hint', t('所选范围内没有运行记录，暂时无法统计。')));
-    return;
-  }
-  const overall = stats.overall || {};
-  const tasks = overall.tasks || {};
-  const execution = overall.execution || {};
-  const reviewer = overall.reviewer || {};
-  const runs = overall.runs || {};
-  const cards = elem('div', 'stats-cards');
-  const card = (label, value) => {
-    const box = elem('div', 'stats-card');
-    box.append(elem('span', 'stats-label', label), elem('strong', 'stats-value', value));
-    return box;
-  };
-  cards.append(
-    card(t('运行次数'), String(runs.total || 0)),
-    card(t('任务成功率'), pctText(tasks.successRate)),
-    card(t('平均单步耗时'), durationText(execution.avgDurationMs)),
-    card(t('超时比例'), pctText(execution.timeoutRate)),
-    card(t('任务重试'), String(tasks.retries || 0)),
-    card(t('复核通过率'), pctText(reviewer.passRate)),
-    card(t('Token 用量'), overall.tokens?.known ? String(overall.tokens.value) : t('未知')),
-    card(t('费用'), overall.cost?.known ? `$${overall.cost.value}` : t('未知')),
-  );
-
-  const harnessRows = (stats.byHarness || []).map((item) => [
-    item.harnessId ? harnessById(item.harnessId)?.name || item.harnessId : t('未分配'),
-    String(item.tasks.total || 0),
-    String(item.tasks.completed || 0),
-    String(item.tasks.failed || 0),
-    pctText(item.tasks.successRate),
-    durationText(item.execution.avgDurationMs),
-    pctText(item.execution.timeoutRate),
-    pctText(item.reviewer.passRate),
-  ]);
-  const typeRows = (stats.byTaskType || []).map((item) => [
-    // 服务端把没有类型的任务归到「未标注」这个哨兵值上；它同样是给人看的文案，
-    // 英文界面不该出现中文。
-    t(item.type || '未标注'),
-    String(item.tasks.total || 0),
-    String(item.tasks.completed || 0),
-    String(item.tasks.failed || 0),
-    pctText(item.tasks.successRate),
-    durationText(item.execution.avgDurationMs),
-    String(item.tasks.retries || 0),
-  ]);
-
-  ui.statsBody.replaceChildren(
-    cards,
-    statsTable(t('按 Harness 比较'), [
-      t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时次数'), t('复核'),
-    ], harnessRows),
-    statsTable(t('按任务类型'), [
-      t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试'),
-    ], typeRows),
-    elem('p', 'hint', t('数据来源：{note}', { note: stats.source?.note || '' })),
-  );
-}
-
-async function openStats() {
-  setSheetTab('stats');
-  ui.statsBody.replaceChildren(elem('p', 'hint', t('正在统计…')));
-  showSheet(ui.statsDialog);
-  await loadStats();
-}
-
-async function loadStats() {
-  const query = new URLSearchParams({ days: ui.statsDays.value || '30' });
-  if (state.projectId) query.set('projectId', state.projectId);
-  try {
-    const data = await api(`/api/stats?${query.toString()}`);
-    renderStats(data.stats);
-  } catch (error) {
-    ui.statsBody.replaceChildren(elem('p', 'hint', errText(error)));
-  }
-}
-
-/* ── 审计（A-410） ───────────────────────────────────────
- *
- * 读的是 `/api/audit`：只给已脱敏的摘要，所以界面这边不需要再做一次
- * 过滤——**能显示什么，在写入时就已经决定了**。
- */
-
-/** 事件码是稳定的技术标识；这层只负责把它说成人话。未收录的原样显示。 */
-const AUDIT_EVENT_TEXT = {
-  'run.created': '运行创建',
-  'run.state': '状态变化',
-  'run.sandbox': '沙箱结论',
-  'run.end': '运行结束',
-  'agent.queue': '排队',
-  'agent.spawn': '启动',
-  'agent.stop': '结束',
-  'agent.retry': '重试换人',
-  'tool.call': '工具调用',
-  'budget.snapshot': '预算快照',
-  'budget.exceeded': '预算超限',
-  'perm.change': '权限变更',
-  'error.raised': '出错',
-  'error.orphan': '中断未收尾',
-  'recovery.resume': '恢复续跑',
-};
-
-let auditCursor = '';
-
-function setSheetTab(name) {
-  const audit = name === 'audit';
-  ui.tabStats.classList.toggle('is-active', !audit);
-  ui.tabAudit.classList.toggle('is-active', audit);
-  ui.tabStats.setAttribute('aria-selected', String(!audit));
-  ui.tabAudit.setAttribute('aria-selected', String(audit));
-  ui.statsPanel.hidden = audit;
-  ui.auditPanel.hidden = !audit;
-  ui.auditExport.hidden = !audit;
-  if (audit) loadAudit({ reset: true });
-}
-
-function auditFrom() {
-  const days = Number(ui.auditDays.value || 30);
-  if (!days) return '';
-  return new Date(Date.now() - days * 86400000).toISOString();
-}
-
-function auditQuery(extra = {}) {
-  const query = new URLSearchParams({ limit: '50', ...extra });
-  const from = auditFrom();
-  if (from) query.set('from', from);
-  if (ui.auditType.value) query.set('type', ui.auditType.value);
-  const keyword = ui.auditQ.value.trim();
-  if (keyword) query.set('q', keyword);
-  return query;
-}
-
-function auditRow(record) {
-  const row = elem('div', 'audit-row');
-  const head = elem('div', 'audit-row-head');
-  const when = record.at ? new Date(record.at).toLocaleString() : '';
-  head.append(
-    elem('span', 'audit-time', when),
-    elem('span', `audit-event audit-${record.type || 'run'}`,
-      t(AUDIT_EVENT_TEXT[record.event] || record.event)),
-  );
-  if (record.outcome) {
-    head.append(elem('span', `audit-outcome audit-outcome-${record.outcome}`, t(record.outcome === 'ok' ? '成功' : record.outcome === 'failed' ? '失败' : record.outcome === 'cancelled' ? '已停止' : record.outcome === 'skipped' ? '跳过' : '未知')));
-  }
-  row.append(head);
-
-  const scope = record.scope || {};
-  const meta = [scope.runId, scope.harnessId, scope.taskId || scope.stepId]
-    .filter(Boolean).join(' · ');
-  if (meta) row.append(elem('div', 'audit-meta', meta));
-  if (record.reason) row.append(elem('div', 'audit-reason', record.reason));
-  if (record.detail) {
-    const detail = { ...record.detail };
-    // truncated 是「这条记录被压缩过」的技术标记，不是业务字段；
-    // 当成普通 key 显示会让人以为运行里真有一个叫 truncated 的东西。
-    const trimmed = detail.truncated === true;
-    delete detail.truncated;
-    const text = Object.entries(detail)
-      .filter(([, value]) => value !== '' && value !== null && value !== false)
-      .map(([key, value]) => `${key}=${value === true ? '是' : value}`)
-      .join(' · ');
-    if (text) row.append(elem('div', 'audit-detail', trimmed ? `${text} · ${t('（已截断）')}` : text));
-  }
-  return row;
-}
-
-async function loadAudit({ reset = false } = {}) {
-  if (reset) {
-    auditCursor = '';
-    ui.auditBody.replaceChildren(elem('p', 'hint', t('正在读取审计…')));
-    ui.auditNote.textContent = '';
-    ui.auditMore.hidden = true;
-  }
-  try {
-    const data = await api(`/api/audit?${auditQuery(reset || !auditCursor ? {} : { cursor: auditCursor })}`);
-    const rows = (data.records || []).map(auditRow);
-    if (reset || !auditCursor) ui.auditBody.replaceChildren(...rows);
-    else ui.auditBody.append(...rows);
-    auditCursor = data.nextCursor || '';
-    ui.auditMore.hidden = !auditCursor;
-    if (!ui.auditBody.children.length) {
-      ui.auditBody.replaceChildren(elem('p', 'hint', t('所选范围内还没有审计记录。')));
-    }
-    // 把「实际读了什么」说清楚：扫描上限、跳过的坏行，都不是用户能猜到的。
-    const notes = [];
-    if (data.scanned) notes.push(t('扫描 {n} 行', { n: data.scanned }));
-    if (data.skipped) notes.push(t('跳过 {n} 行无法解析', { n: data.skipped }));
-    // 整份文件读不了与「坏行」是两件事：一个月份文件可能整个消失。
-    if (data.unreadable) notes.push(t('{n} 个审计文件整份读不了', { n: data.unreadable }));
-    if (data.truncated) notes.push(t('已到扫描上限，收窄时间范围能看到更早的记录'));
-    if (data.staleCursor) notes.push(t('自上次翻页以来审计文件有变化，重新打开面板可从头读'));
-    // 审计健康：写盘失败时列表只会显示「没有记录」，必须单独说清。
-    try {
-      const health = await api('/api/audit/status');
-      if (health?.writable === false || health?.lastError) {
-        notes.unshift(health.writable === false
-          ? t('审计当前不可写：{msg}', { msg: health.lastError || '' })
-          : t('审计写入曾失败：{msg}', { msg: health.lastError }));
-      }
-    } catch {
-      /* 状态读不到不影响列表本身 */
-    }
-    ui.auditNote.textContent = notes.join(' · ');
-  } catch (error) {
-    ui.auditBody.replaceChildren(elem('p', 'hint', errText(error)));
-  }
-}
-
-async function exportAudit() {
-  // 必须走 fetch + Bearer：服务端的令牌只认 header，window.open 会 401
-  // 且没有任何提示（用户只会看到「下载没反应」）。
-  const query = auditQuery({ format: 'jsonl' });
-  try {
-    const response = await fetch(`/api/audit/export?${query.toString()}`, {
-      headers: { Authorization: `Bearer ${state.token}` },
-      cache: 'no-store',
-    });
-    if (!response.ok) {
-      toast(t('导出失败：{msg}', { msg: `HTTP ${response.status}` }));
-      return;
-    }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const disposition = response.headers.get('Content-Disposition') || '';
-    const match = /filename="([^"]+)"/.exec(disposition);
-    link.download = match ? match[1] : 'icolink-audit.jsonl';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    const lines = response.headers.get('X-Audit-Lines') || '0';
-    toast(response.headers.get('X-Audit-Truncated') === '1'
-      ? t('已导出 {n} 条（触到上限，不是全量）', { n: lines })
-      : t('已导出 {n} 条', { n: lines }));
-  } catch {
-    toast(t('导出失败，检查本地服务是否还在运行'));
-  }
-}
 
 async function openResume() {
   const run = state.run;
@@ -5829,6 +5127,11 @@ function harnessById(id) {
   return state.harnesses.find((item) => item.id === id) || null;
 }
 
+/** 执行者显示名：认不出这个 id 时退回 id 本身，不留空。 */
+function harnessLabel(id) {
+  return harnessById(id)?.name || id;
+}
+
 function statusRow(label, value, tone) {
   const row = elem('div', 'status-row');
   const val = elem('span', `status-val${tone ? ` is-${tone}` : ''}`, value || '—');
@@ -6470,6 +5773,11 @@ const VIEW_KEY = 'icolink.view';
 const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
 let workflowEditor = null;
 let triggersView = null;
+// Batch 4a：三个控制器在 bindEvents 里构造一次。它们自己持有所属业务的状态
+// 与事件，主入口只负责装配与跨模块协调。
+let artifactsController = null;
+let workspaceController = null;
+let auditController = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
@@ -6562,6 +5870,43 @@ function bindEvents() {
     onClose: () => setView('sessions'),
   });
   triggersView = createTriggersView({ request: api, notify: toast });
+  /* Batch 4a：三个控制器接管自己的入口与事件，主入口不再逐个绑。 */
+  artifactsController = createArtifactsController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    harnessLabel,
+    showSheet,
+    hideSheet,
+  });
+  workspaceController = createWorkspaceController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    harnessLabel,
+    runText,
+    relativeTime,
+    showSheet,
+    hideSheet,
+  });
+  auditController = createAuditController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    token: () => state.token,
+    state,
+    ui,
+    harnessLabel,
+    showSheet,
+    hideSheet,
+  });
+  artifactsController.bind();
+  workspaceController.bind();
+  auditController.bind();
   ui.navSessions?.addEventListener('click', () => setView('sessions'));
   ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
   ui.navTriggers?.addEventListener('click', () => setView('triggers'));
@@ -6572,11 +5917,6 @@ function bindEvents() {
     loadOlderEvents().catch((error) => toast(errText(error), 'error'));
   });
   ui.qualityBtn?.addEventListener('click', () => openQuality());
-  ui.artifactsBtn?.addEventListener('click', () => {
-    openArtifacts().catch((error) => toast(errText(error), 'error'));
-  });
-  ui.artifactsDone?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
-  ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
   // 输入材料（A-408）
   ui.materialsBtn?.addEventListener('click', () => openMaterials());
   ui.materialsDone?.addEventListener('click', () => {
@@ -6588,19 +5928,6 @@ function bindEvents() {
     clearMaterialPreview();
     hideSheet(ui.materialsDialog);
   });
-  // 预览分页（P-306）：上一段按 offset-limit 回退，下一段用服务端给的
-  // nextOffset。不在前端自己算位置——一页多少字符由服务端决定。
-  ui.artifactDone?.addEventListener('click', () => hideSheet(ui.artifactDialog));
-  ui.closeArtifact?.addEventListener('click', () => hideSheet(ui.artifactDialog));
-  ui.artifactPrev?.addEventListener('click', () => {
-    const data = state.preview?.data;
-    if (data) loadArtifactPage(Math.max(0, data.offset - data.limit)).catch(() => {});
-  });
-  ui.artifactNext?.addEventListener('click', () => {
-    const data = state.preview?.data;
-    if (data?.nextOffset != null) loadArtifactPage(data.nextOffset).catch(() => {});
-  });
-  ui.artifactDownload?.addEventListener('click', () => { downloadArtifact().catch(() => {}); });
 
   /* 项目（P-309） */
   ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ui.projectSelect.value));
@@ -6638,15 +5965,6 @@ function bindEvents() {
     openExportDialog({ kind: 'project', id: project.id, name: project.name });
   });
 
-  /* 共享工作空间（P-308） */
-  ui.workspaceBtn?.addEventListener('click', () => {
-    openWorkspaceView().catch((error) => toast(errText(error), 'error'));
-  });
-  ui.wsRefresh?.addEventListener('click', () => { loadWorkspace().catch(() => {}); });
-  ui.wsFreeze?.addEventListener('click', () => { freezeWorkspace().catch(() => {}); });
-  ui.wsDone?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));
-  ui.closeWorkspace?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));
-
   /* 导出（P-307） */
   ui.exportBtn?.addEventListener('click', () => {
     const run = state.run;
@@ -6657,20 +5975,6 @@ function bindEvents() {
   ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
   ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));
 
-  /* 统计（P-310） */
-  ui.statsBtn?.addEventListener('click', () => { openStats().catch(() => {}); });
-  ui.statsDays?.addEventListener('change', () => { loadStats().catch(() => {}); });
-  ui.statsDone?.addEventListener('click', () => hideSheet(ui.statsDialog));
-  ui.closeStats?.addEventListener('click', () => hideSheet(ui.statsDialog));
-  /* 审计（A-410）：页签与筛选共用一套加载 */
-  ui.tabStats?.addEventListener('click', () => setSheetTab('stats'));
-  ui.tabAudit?.addEventListener('click', () => setSheetTab('audit'));
-  ui.auditDays?.addEventListener('change', () => { loadAudit({ reset: true }).catch(() => {}); });
-  ui.auditType?.addEventListener('change', () => { loadAudit({ reset: true }).catch(() => {}); });
-  ui.auditMore?.addEventListener('click', () => { loadAudit().catch(() => {}); });
-  ui.auditExport?.addEventListener('click', () => { exportAudit().catch(() => {}); });
-  // 关键词按回车或失焦再查：每敲一个字都请求一次，扫描成本不值。
-  ui.auditQ?.addEventListener('change', () => { loadAudit({ reset: true }).catch(() => {}); });
   ui.resumeBtn?.addEventListener('click', () => { openResume().catch(() => {}); });
   ui.resumeGo?.addEventListener('click', () => { doResume().catch(() => {}); });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
@@ -6854,7 +6158,7 @@ function bindEvents() {
       target?.focus?.();
     });
   });
-  ui.roArtifacts?.addEventListener('click', () => { openArtifacts().catch(() => {}); });
+  ui.roArtifacts?.addEventListener('click', () => { artifactsController.open().catch(() => {}); });
   ui.checkUpdate.addEventListener('click', () => checkUpdates());
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow());
 

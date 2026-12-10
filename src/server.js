@@ -44,6 +44,13 @@ export const STATIC_FILES = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  // Batch 4：主入口按业务拆出的控制器，以及共用的小模块。白名单式静态路由
+  // 每加一个模块都得记一处，漏一个整页就不执行——测试会兜住。
+  ['/app/dom.js', ['app/dom.js', 'text/javascript; charset=utf-8']],
+  ['/app/format.js', ['app/format.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/artifacts.js', ['app/controllers/artifacts.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/workspace.js', ['app/controllers/workspace.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/audit.js', ['app/controllers/audit.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   // B06 把进度计算拆成了独立模块，app.js 里有 `import ... from './progress.js'`，
