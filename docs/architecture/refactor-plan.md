@@ -59,6 +59,28 @@ store 抽离后：见 git 历史。
 验收：`test/config.test.js` 全过；`endpointProtocolOf` / `bridgePlan` 的
 现有断言不改。
 
+## 续做顺序（下一轮直接从此处开始）
+
+Batch 2 已完成，`server.js` 593 行、`handle` 106 行。剩余按下列顺序，
+每次只做一格，跑全量 + E2E + lint + deps 后单独提交：
+
+1. **Batch 3d**：`src/mcp-tools.js` 的 `icolink_dispatch` 分支（约 190 行）
+   → `src/mcp-tools/dispatch.js`。`runTool` 保留身份/权限/幂等/配额，
+   dispatch 接收 `{ args, core, ctx, profile, done, scoped, setRun,
+   formatAccepted, clampBudgetToSettings }`；`TOOLS` schema 不动。
+2. **Batch 3e**：`bin/icolink.js` 按命令拆到 `bin/commands/`，主文件只留
+   参数解析、命令路由、退出码与统一错误输出；`commandWorkflows` 与
+   `commandMcpClients` 优先。
+3. **Batch 4a**：`public/app.js` 先拆 `audit` / `workspace` / `artifacts`
+   三个控制器（状态归属最清楚），主入口只留装配、导航与全局快捷键。
+4. **Batch 4b**：`public/app.js` 的 sessions / projects / settings / harnesses
+   控制器；`workflows.js` 再拆 canvas / edges / inspector / template-panel。
+5. **Batch 5**：`src/orchestrator.js` 先并发槽位，再运行前置，再策略，
+   最后合成；每步都要有针对并发、取消、预算、恢复的回归。
+
+每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 5/5、
+`npm run lint` 0 error、`npm run deps:check` 0 环。不满足就回退，不叠下一格。
+
 ## Batch 2：HTTP 路由模块化
 
 目标：`server.js` 只保留装配、统一中间件、安全校验与错误转换；路由模块
