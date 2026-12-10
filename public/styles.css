@@ -389,7 +389,14 @@ body {
 .sidebar-new:not(:disabled):hover { background: var(--hover); border-color: var(--content-3); color: var(--content); }
 .sidebar-new:not(:disabled):active { background: var(--separator); }
 /* 没有会话可清空时禁用，而不是整块消失：位置固定的按钮才不会让下面的列表跳动。 */
-.sidebar-new:disabled { opacity: 0.45; cursor: not-allowed; background: transparent; border-color: var(--separator); }
+.sidebar-new:disabled {
+  /* 禁用不等于看不清：文字仍保持三级灰（侧栏底 4.7:1），
+     只靠不响应指针与更淡的边框表达不可用。 */
+  color: var(--content-3);
+  cursor: not-allowed;
+  background: transparent;
+  border-color: var(--separator);
+}
 .sidebar-new .ico { width: 14px; height: 14px; }
 
 /* 最近记录：给足高度，短窗口下也不会把主区挤没（超过上限才滚动）。 */
@@ -448,8 +455,9 @@ body {
 .icon-btn {
   transition: background var(--motion-fast) var(--ease-out), color var(--motion-fast) var(--ease-out), transform var(--motion-fast) var(--ease-out);
 }
-.icon-btn:hover { background: var(--hover); color: var(--content-2); }
-.icon-btn:active { background: var(--separator); transform: scale(0.96); }
+.icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--content-2); }
+.icon-btn:active:not(:disabled) { background: var(--separator); transform: scale(0.96); }
+.icon-btn:disabled { color: var(--content-3); cursor: not-allowed; background: transparent; }
 .icon-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .icon-btn .ico { width: 15px; height: 15px; }
 
@@ -708,12 +716,15 @@ body {
 }
 
 .toolbar {
-  height: 56px;
+  /* 运行中标题区会多一行进度/预算；固定 56px 会把 h1 的顶部裁掉。
+     改成 min-height：常规仍是 56，只有真的出现第三行时才长高。 */
+  min-height: 56px;
+  height: auto;
   flex: none;
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: 0 14px 0 16px;
+  padding: 6px 14px 6px 16px;
   border-bottom: 1px solid var(--separator);
 }
 
@@ -971,7 +982,7 @@ body {
   font: 500 var(--text-xs)/1 var(--font-ui);
   cursor: pointer;
 }
-.mini:hover { background: var(--accent-weak); }
+.mini:hover:not(:disabled) { background: var(--accent-weak); }
 .mini:disabled { color: var(--content-3); cursor: default; }
 
 .err-note {
@@ -1696,7 +1707,15 @@ body {
 .btn:hover:not(:disabled) { background: var(--surface-2); }
 .btn:active:not(:disabled) { background: var(--track); transform: translateY(0.5px); }
 .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn:disabled {
+  /* 以前整颗按钮 opacity: .42，文字被压到 2.6:1。WCAG 对禁用控件虽有豁免，
+     但「看不清」不是「不可用」的必要表达：改成显式的三级灰 + 静默底色，
+     对比度 5:1 左右，同时仍与可点按钮明显区分。 */
+  color: var(--content-3);
+  background: var(--surface-2);
+  border-color: var(--separator);
+  cursor: not-allowed;
+}
 .btn .ico { width: 14px; height: 14px; }
 
 .btn-sm {
@@ -1710,12 +1729,19 @@ body {
   color: var(--on-accent);
   padding: 0 14px;
 }
-.btn-primary:hover { background: var(--accent-hover); }
-.btn-primary:active { background: var(--accent-press); }
-.btn-primary:disabled { background: var(--accent); opacity: 0.4; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn-primary:active:not(:disabled) { background: var(--accent-press); }
+.btn-primary:disabled {
+  /* 保留一点主色相，让「这是主操作，只是现在不能点」还认得出来；
+     底足够淡，三级灰落在上面仍有 4.9:1。 */
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  border-color: transparent;
+  color: var(--content-3);
+}
 
 .btn-quiet { border-color: transparent; background: transparent; color: var(--content-2); }
-.btn-quiet:hover { background: var(--hover); }
+.btn-quiet:hover:not(:disabled) { background: var(--hover); }
+.btn-quiet:disabled { background: transparent; border-color: transparent; }
 
 /* ── 启动 / 连接失败 ────────────────────────────────────── */
 
@@ -1753,6 +1779,9 @@ body {
   width: min(660px, calc(100vw - 32px));
   max-height: min(760px, calc(100vh - 56px));
   margin: auto;
+  /* dialog 的 UA 样式带 overflow:auto；不关掉的话，内容一超高度，
+     滚的是整个对话框，标题与关闭按钮会跟着滚出视口。 */
+  overflow: hidden;
 }
 .sheet {
   opacity: 0;
@@ -2398,6 +2427,8 @@ body.is-maximized #win-max .ico-restore { display: block; }
 
 .sheet-harness { width: min(600px, calc(100vw - 32px)); }
 .sheet-narrow { width: min(460px, calc(100vw - 32px)); }
+/* 项目对话框要放字段 + 两份共享列表 + 共享表单，比通用窄弹窗宽一档。 */
+.sheet-project { width: min(560px, calc(100vw - 32px)); }
 
 .head-id {
   display: flex;
@@ -2490,7 +2521,8 @@ body.is-maximized #win-max .ico-restore { display: block; }
 .foot-actions .btn { margin-left: 0; }
 
 .btn.is-danger { color: var(--err); }
-.btn.is-danger:hover { background: color-mix(in srgb, var(--err) 12%, transparent); }
+.btn.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--err) 12%, transparent); }
+.btn.is-danger:disabled { color: var(--content-3); }
 
 /* 质量面板（O-208）：按条列出规则检查的原因。行距比正文略松，
    因为这里读的是「哪里有问题」，逐条对齐比紧凑更重要。 */
@@ -3569,6 +3601,11 @@ body[data-view="triggers"] .toolbar { display: none; }
 
 /* 跨项目共享（C02）：项目详情里的只读授权列表。 */
 .share-block { margin-top: 10px; }
+/* 共享表单：竖排，提交按钮右对齐；两列在窄弹窗里会把说明挤成三行。 */
+.share-compose { display: grid; gap: 10px; margin-top: 10px; }
+.share-actions { display: grid; gap: 8px; margin-top: 10px; }
+.share-submit { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.share-actions .check-inline { margin: 0; }
 .share-block h4 { margin: 0 0 4px; font-size: var(--text-sm); color: var(--content-2); font-weight: 600; }
 .share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
 .share-list li {
@@ -3708,6 +3745,7 @@ body[data-view="triggers"] .toolbar { display: none; }
 
 /* 共享路径选择器（U04 尾项）：项目目录只读浏览，选中后只写回文本框。 */
 .share-pick { display: flex; align-items: center; gap: var(--space-3); margin-top: 4px; flex-wrap: wrap; }
+.share-pick .field-note { margin: 0; }
 .share-picker {
   margin: 6px 0 4px;
   border: 1px solid var(--separator);
@@ -3778,7 +3816,12 @@ body[data-view="triggers"] .toolbar { display: none; }
   border-color: var(--err);
   color: var(--on-status);
 }
-.btn-danger:hover { filter: brightness(1.06); }
+.btn-danger:hover:not(:disabled) { filter: brightness(1.06); }
+.btn-danger:disabled {
+  background: color-mix(in srgb, var(--err) 8%, var(--surface));
+  border-color: transparent;
+  color: var(--content-3);
+}
 
 /* 属性面板分组（U04）：分组标题把长表单切成可扫描的段。 */
 .wf-inspector .wf-section {

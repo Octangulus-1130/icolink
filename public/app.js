@@ -2702,9 +2702,14 @@ function openMaterials() {
 /* ── 项目（P-309） ────────────────────────────────────── */
 
 /** 默认项目的名字是服务端写死的中文；显示时按语言翻一次，不改存档。 */
-const projectLabel = (project) => (
-  project?.id === 'prj_default0000' ? t('默认项目') : (project?.name || '')
-);
+const projectLabel = (project) => {
+  // 只有「还叫默认项目」时才用翻译后的固定名。用户改过名之后，下拉里必须
+  // 显示他改的名字，否则编辑对话框写着新名字、列表还叫默认项目。
+  if (project?.id === 'prj_default0000' && (!project.name || project.name === '默认项目')) {
+    return t('默认项目');
+  }
+  return project?.name || '';
+};
 
 function renderProjects() {
   if (!ui.projectSelect) return;
@@ -3756,7 +3761,9 @@ async function doBranch() {
 }
 
 function updateHeader(run) {
-  const title = run.title || firstLine(run.prompt) || t('新会话');
+  // 标题用原始指令的第一行，而不是侧栏那份标题摘要：摘要为了列表整齐会截到
+  // 十几个字，放到详情页的 h1 上就变成「明明有空间却只显示半句」。
+  const title = firstLine(run.prompt) || run.title || t('新会话');
   ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
   ui.runTitle.title = run.prompt || '';
   const parts = [modeName(run.mode)];

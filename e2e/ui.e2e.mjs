@@ -159,6 +159,38 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(envText, /工作区限制/);
   assert.match(envText, /任务预算/);
 
+  // VIS-07 边界：禁用按钮不再靠整体透明度，文字对比度要真的可读。
+  const disabledState = await page.evaluate(() => {
+    const el = document.querySelector('#send-btn');
+    const style = getComputedStyle(el);
+    const parse = (value) => {
+      const nums = (value.match(/[\d.]+/g) || []).map(Number);
+      // color(srgb 0.92 0.95 0.98) 的分量是 0..1，rgb() 是 0..255。
+      return nums.length === 3 && nums.every((n) => n <= 1) ? nums.map((n) => n * 255) : nums;
+    };
+    const lum = ([r, g, b]) => {
+      const [R, G, B] = [r, g, b].map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    };
+    const [r, g, b] = parse(style.color);
+    const [br, bg, bb] = parse(style.backgroundColor);
+    const [light, dark] = [lum([r, g, b]), lum([br, bg, bb])].sort((x, y) => y - x);
+    return {
+      disabled: el.disabled,
+      opacity: style.opacity,
+      ratio: (light + 0.05) / (dark + 0.05),
+    };
+  });
+  assert.equal(disabledState.disabled, true, '未输入时发送按钮应禁用');
+  assert.equal(disabledState.opacity, '1', '禁用按钮不应再整体降透明度');
+  assert.ok(
+    disabledState.ratio >= 4.5,
+    `禁用按钮文字对比度应 ≥ 4.5，实际 ${disabledState.ratio.toFixed(2)}`,
+  );
+
   // 工作流视图：预置模板应该出现在侧栏，点开之后画布上有汇合与子流程节点。
   await page.click('#nav-workflows');
   await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
@@ -620,6 +652,18 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.waitForSelector('#share-outgoing li', { timeout: 5_000 });
+
+  // 共享表单改竖排后，字段仍应全在；滚到底时标题与关闭按钮不能跟着滚走。
+  assert.equal(await page.locator('#project-shares .share-compose .field').count(), 2);
+  const sheetBody = page.locator('#project-dialog .sheet-body');
+  await sheetBody.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  const headPinned = await page.locator('#project-dialog .sheet-head').evaluate((head) => {
+    const rect = head.getBoundingClientRect();
+    const dialog = head.closest('dialog').getBoundingClientRect();
+    return rect.top >= dialog.top - 1 && rect.bottom <= dialog.bottom + 1;
+  });
+  assert.equal(headPinned, true, '对话框滚到底后标题不应滚出视口');
+  await sheetBody.evaluate((node) => { node.scrollTop = 0; });
 
   // 只读目录浏览（U04 尾项）：打开浏览器 → 进入 docs → 把目录加入共享路径。
   // 纯 Web 没有原生选择器，这里验证服务端列目录与前端写回是同一条链。

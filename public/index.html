@@ -1124,7 +1124,7 @@
 
 <!-- 项目（P-309）：一个项目 = 一个工作目录 + 一组文件范围 + 默认执行者。
      归档是「不再接新运行」，不是删除；历史仍在「全部运行」里可查。 -->
-<dialog class="sheet sheet-narrow" id="project-dialog" aria-labelledby="project-title">
+<dialog class="sheet sheet-narrow sheet-project" id="project-dialog" aria-labelledby="project-title">
   <div class="sheet-inner">
     <header class="sheet-head">
       <div class="sheet-head-text">
@@ -1171,19 +1171,21 @@
           <h4 data-i18n="接受的共享">接受的共享</h4>
           <ul class="share-list" id="share-incoming"></ul>
         </div>
-        <div class="field-row">
+        <!-- 共享表单竖排：对话框即使加宽，两列也会把路径说明挤成三行；
+             这里按「先选项目、再填路径、最后备注与提交」自上而下排。 -->
+        <div class="share-compose">
           <label class="field">
             <span data-i18n="共享给">共享给</span>
             <select id="share-target"></select>
           </label>
-          <div class="field">
+          <label class="field">
             <span data-i18n="共享路径">共享路径</span>
             <textarea id="share-paths" rows="2" spellcheck="false" data-i18n-placeholder="每行一个，相对本项目工作目录"></textarea>
-            <div class="share-pick">
+            <span class="share-pick">
               <button class="btn btn-quiet btn-compact" id="share-browse" type="button" data-i18n="浏览…">浏览…</button>
               <span class="field-note" data-i18n="只读浏览本项目工作目录；链接与 .icolink 不会列出。">只读浏览本项目工作目录；链接与 .icolink 不会列出。</span>
-            </div>
-          </div>
+            </span>
+          </label>
         </div>
         <div class="share-picker" id="share-picker" hidden>
           <div class="share-picker-bar">
@@ -1200,13 +1202,15 @@
             <span class="field-note" id="share-picker-hint"></span>
           </div>
         </div>
-        <div class="field-row">
+        <div class="share-actions">
           <label class="field">
             <span data-i18n="共享备注">共享备注</span>
             <input id="share-note" maxlength="160" autocomplete="off">
           </label>
-          <button class="btn btn-quiet" id="share-preview" type="button" data-i18n="预检">预检</button>
-          <button class="btn btn-quiet" id="share-create" type="button" data-i18n="建立共享">建立共享</button>
+          <div class="share-submit">
+            <button class="btn btn-quiet" id="share-preview" type="button" data-i18n="预检">预检</button>
+            <button class="btn btn-quiet" id="share-create" type="button" data-i18n="建立共享">建立共享</button>
+          </div>
           <label class="check check-inline" id="share-allow-wrap" hidden>
             <input type="checkbox" id="share-allow-sensitive">
             <span data-i18n="我确认这些疑似凭据文件可以共享">我确认这些疑似凭据文件可以共享</span>

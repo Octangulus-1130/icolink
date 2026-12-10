@@ -337,3 +337,68 @@ test('B01 超时后全局信号量与 Harness lane 归还，排队任务能继�
     assert.equal(lane.queue.length, 0, 'lane 队列还有等待者');
   }
 });
+
+test('运行中的任务图在第一个任务开始后就能读到', { timeout: 20_000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-live-'));
+  t.after(() => {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 已经清掉 */
+    }
+  });
+  const store = new Store(path.join(dir, 'sessions.json'));
+  const harness = { id: 'a', name: '甲', monogram: '甲', detected: true, timeoutMs: 60_000 };
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  let entered = false;
+  const orchestrator = new Orchestrator({
+    store,
+    config: {
+      settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: [dir] },
+      findHarness: (id) => (id === 'a' ? harness : null),
+      runtimeSecrets: () => ({}),
+    },
+    execute: async () => {
+      entered = true;
+      await gate;
+      return {
+        state: 'COMPLETED',
+        reason: 'ok',
+        output: '做完了',
+        exitCode: 0,
+        durationMs: 5,
+        error: '',
+        truncated: false,
+        stdinMode: false,
+      };
+    },
+  });
+
+  const run = await orchestrator.start({
+    prompt: '运行中看图',
+    harnessIds: ['a'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: dir,
+    graph: { tasks: [{ id: 't1', title: '第一步', description: '做一件慢事' }] },
+    // 设计节点 n1 对应运行时任务 t1：画布靠它把状态贴回节点。
+    nodeMap: { n1: ['t1'] },
+  });
+
+  for (let index = 0; index < 400 && !entered; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.equal(entered, true, '任务没有开始执行');
+
+  // 这一步是真实回归：图以前只在收尾时落盘，运行中读到的 graph 是 null，
+  // 画布整段运行都显示「未运行」，任务列表也只能看到已完成的 step。
+  const live = store.get(run.id);
+  assert.equal(live.graph?.tasks?.[0]?.status, 'RUNNING');
+  assert.deepEqual(live.graph?.nodeMap?.n1, ['t1']);
+
+  release();
+  const done = await waitRun(store, run.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(done.graph?.tasks?.[0]?.status, 'COMPLETED');
+});

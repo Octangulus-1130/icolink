@@ -2957,6 +2957,31 @@ export class Orchestrator {
   }
 
   /**
+   * 运行中也要有任务图。
+   *
+   * 以前图只在收尾时由 #persistGraph 写一次：整段运行里 run.graph 都是 null，
+   * 画布只能显示「未运行」，任务列表也只能看到已经落盘的 step。把初始快照与
+   * 每次节点定局的快照写进去，界面轮询时才能看到真实的 Running / Pending。
+   * 这里只写图，不碰质量报告与终局判定——那些仍由 #persistGraph 负责。
+   */
+  #writeGraphSnapshot(runId, snapshot, nodeMap = null) {
+    if (!snapshot) return;
+    const tasks = snapshot.tasks.map((task) => ({
+      ...task,
+      ok: task.status === STATES.COMPLETED,
+    }));
+    this.store.updateRun(runId, {
+      graph: {
+        ...snapshot,
+        tasks,
+        ...(nodeMap && typeof nodeMap === 'object' ? { nodeMap } : {}),
+        // 运行中的 ok 一律 false；终局值由 #persistGraph 按 outcome 决定。
+        ok: false,
+      },
+    });
+  }
+
+  /**
    * 把任务图快照与质量报告写进运行记录，并把「需要人看一眼」的任务说清楚。
    *
    * 质量报告的第一条原因仍然进 note（用户一眼能看到），但完整报告留在
@@ -3213,6 +3238,12 @@ export class Orchestrator {
       progress: null,
       nodeMap,
     });
+    // 先落一份初始图：从第一秒起，画布与任务列表就能把状态贴回节点。
+    // 这里给的是 normalized 任务（runGraph 内部才会包成 TaskGraph）。
+    this.#writeGraphSnapshot(runId, {
+      tasks: parsed.graph.tasks,
+      progress: null,
+    }, nodeMap);
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -3402,6 +3433,9 @@ export class Orchestrator {
           // nodeMap 不在图快照里，但恢复出来的运行要靠它贴状态。
           nodeMap,
         });
+        // 每有一个节点定局就刷新 run.graph：轮询才能看到任务从 Pending
+        // 变成 Running / Completed，而不是等整次运行结束才一次性亮起。
+        this.#writeGraphSnapshot(runId, snapshot, nodeMap);
       },
       onEvent: (event) => {
         if (event.type === 'task_failed' && event.blocked?.length) {
