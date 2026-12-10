@@ -14,6 +14,14 @@
 - 只搬纯逻辑，不改任何提示词文本、状态语义或执行顺序。
 - 验证：编排器相关 129 个用例通过；lint 仍 0 error；依赖图 123 模块 / 0 环。
 
+### 协议转译纯函数抽离（Batch 1 第二刀）
+
+- 新增 `src/config/bridge.js`：`endpointProtocolOf`、`decideBridge`、
+  `bridgePlan`、`bridgeSuggestedFor` 与 `bridgeAppliesTo` 迁出。
+- `config.js` 从 1,257 行降到 1,176 行，原导出保持兼容；配置写入、备份、
+  兼容迁移与实例状态仍留在 `ConfigStore`。
+- 验证：`test/config.test.js` 37/37；lint 0 error；依赖图 124 模块 / 0 环。
+
 ### 代码质量基线（Batch 0）
 
 - 新增 ESLint 9 基线：0 error / 160 warning；复杂度、函数长度、文件长度先

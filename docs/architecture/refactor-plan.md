@@ -1,0 +1,141 @@
+# 结构治理计划（Batch 1–5）
+
+基线：`162c98b`；Batch 0 后：`09fc781`；Batch 1 第一刀后：`6dafc22`。
+
+原则：**一次只改一个边界，先补回归再搬代码**。不按行数切文件，只按业务
+归属切；安全边界（Host / Origin / 令牌 / 请求体限制 / 错误结构）始终保留
+唯一入口。
+
+## 当前状态
+
+| 模块 | 行数 | 已做 | 下一步 |
+| --- | ---: | --- | --- |
+| `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
+| `src/server.js` | 2,596 | 质量基线 | 路由模块化 |
+| `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
+| `src/store.js` | 2,189 | 质量基线 | 序列化/清洗抽离 |
+| `src/config.js` | 1,176 | Bridge 判断已抽到 `src/config/bridge.js` | Harness schema |
+| `public/workflows.js` | 2,583 | 质量基线 | 画布/Inspector/事件 |
+| `bin/icolink.js` | 1,253 | 质量基线 | 命令模块 |
+| `src/mcp-tools.js` | 795 | 质量基线 | 工具分组 |
+
+## Batch 1（续）：纯逻辑抽离
+
+### 1a. `store.js` 序列化/清洗
+
+先抽不依赖 Store 实例的部分：
+
+- `src/store/sanitizers.js`：`sanitizeBudget`、`sanitizeTaskGraph`、
+  `sanitizeMaterials`、`sanitizeCitations`、`sanitizeNodeMap`、
+  `sanitizeStoredRun` / `sanitizeStoredStep`；
+- `src/store/public-shape.js`：`publicRun`、`publicStep`、`publicGraph`、
+  `publicEvent`。
+
+约束：
+
+- `Store` 仍是唯一状态迁移入口，`#record()` 的状态校验不能外移；
+- 落盘字段名、截断上限、兼容逻辑逐字保持；
+- 不改变 `publicRun` 的字段集合（server / MCP / 导出共用）。
+
+验收：`test/store.test.js`、`test/b1*.test.js`、导出/API 相关用例全过；
+`store.js` 降到 1,500 行以下。
+
+### 1b. `config.js` Bridge 与 Harness 纯函数
+
+- `src/config/bridge.js`：`endpointProtocolOf`、`decideBridge`、
+  `bridgePlan`、`bridgeSuggestedFor`、`bridgeAppliesTo`；
+- `src/config/harness-schema.js`：`sanitizeCustomHarness`、参数/环境变量
+  清洗、模型与 URL 归一化。
+
+约束：`config.js` 继续负责原子写入、备份、兼容迁移与实例状态；只搬纯函数，
+配置文件名与字段不变。
+
+验收：`test/config.test.js` 全过；`endpointProtocolOf` / `bridgePlan` 的
+现有断言不改。
+
+## Batch 2：HTTP 路由模块化
+
+目标：`server.js` 只保留装配、统一中间件、安全校验与错误转换；路由模块
+只做「解析请求 → 调 core → 返回数据」。
+
+拆分顺序（从低耦合到高耦合）：
+
+1. `routes/audit.js`、`routes/harnesses.js`、`routes/settings.js`
+2. `routes/projects.js`、`routes/shares.js`
+3. `routes/workflows.js`、`routes/triggers.js`
+4. `routes/artifacts.js`、`routes/runs.js`（含 SSE、取消、导出）
+
+统一入口必须保留：
+
+- Host / Origin / Bearer 校验；
+- `readJsonBody` 的大小上限与 JSON 错误；
+- `HttpError` → 状态码/错误码的统一映射；
+- 安全响应头与 `Cache-Control`；
+- SSE 的连接生命周期、错误帧与断开清理。
+
+验收：逐组路由跑 API 回归；重点覆盖权限、Origin、SSE、上传、导出、取消。
+每拆一组，`server.js` 行数必须下降，且 `routes/` 不得 import 彼此。
+
+## Batch 3：MCP 与 CLI
+
+- `mcp-tools.js` 只保留身份、权限门禁、作用域校验、幂等、配额与错误转换；
+  工具分支按运行派发 / 查询 / 取消与预算 / 黑板与工作空间分组。
+- `bin/icolink.js` 只保留参数解析、命令路由、退出码与统一错误输出；
+  `bin/commands/*.js` 每个命令一个模块。
+
+验收：权限顺序、幂等键、配额、退出码与帮助文本保持不变；MCP 相关测试与
+CLI smoke 全过。
+
+## Batch 4：前端主控制器
+
+`app.js` 改成装配层，先建共享基础服务，再创建控制器：
+
+```
+public/app/
+  state.js        // 仅共享状态与订阅
+  api.js          // fetch + 错误归一
+  navigation.js   // 目的地切换与快捷键
+  controllers/
+    sessions.js projects.js workspace.js artifacts.js
+    audit.js settings.js harnesses.js recovery.js
+```
+
+迁移顺序：`projects` → `audit` → `artifacts` → `workspace` → `settings`
+→ `sessions`（最大，最后做）。
+
+约束：
+
+- 事件绑定跟着业务归属走，不再集中到 500 行的 `bindEvents()`；
+- 轮询/流式订阅的启动与清理必须成对，切页与关闭窗口要能释放；
+- 未保存保护、键盘操作、主题/语言切换保持现有行为；
+- 共享的 `state`/`ui` 只读传递，控制器之间不互相 import。
+
+`workflows.js` 在此之后拆 `canvas` / `canvas-events` / `edges` /
+`inspector` / `template-panel`，缩放、选择、拖动状态仍由单个编辑器实例持有。
+
+验收：现有 E2E 全过，并为每个控制器补一条独立交互回归；`app.js` 降到
+800 行以内。
+
+## Batch 5：Orchestrator 深度拆分
+
+顺序不能反：
+
+1. **并发**：`Semaphore`、Harness lane、排队/取消 → `orchestrator/concurrency.js`；
+2. **运行前置**：项目/范围/材料/共享/预算校验 → `orchestrator/admission.js`；
+3. **策略**：broadcast / relay / roundtable / lead 各自一个模块；
+4. **合成**：候选、重试、引用校验、质量报告 → `orchestrator/synthesis.js`。
+
+`Orchestrator` 保留 `start / cancel / resume` 等统一入口与运行状态所有权。
+每一步都必须先有针对性回归：槽位归还、lane 排队、取消、预算停止、恢复、
+任务图进度、复核、合成候选。
+
+验收：相关测试全过；并发与取消路径无新增 flaky；`orchestrator.js` 降到
+1,200 行以内。
+
+## 每批的固定动作
+
+1. 先补/确认回归，再搬代码；
+2. 新文件跑 `npx prettier --write <files>`，不留格式债；
+3. `npm run lint` 不新增 warning，`npm run deps:check` 0 环；
+4. `npm test` + `npm run test:e2e` + `npm run visual:check`；
+5. 更新本文件与 `CHANGELOG.md` 的行数/告警刻度。
