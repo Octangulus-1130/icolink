@@ -22,6 +22,27 @@ import { randomUUID } from 'node:crypto';
 import { Board, preambleText } from '../src/board.js';
 import { waitForAclPins } from '../src/acl.js';
 
+/**
+ * 把文件换成同名目录。
+ *
+ * Windows 上刚删掉的文件可能还被 Defender/索引器短暂占着，mkdirSync 会拿到
+ * 瞬时的 EPERM（CI 上偶发，同一台机器换个 Node 版本就过去了）。这不是被测
+ * 行为的一部分，重试几百毫秒即可；不重试会让流水线因环境抖动变红。
+ */
+function replaceFileWithDir(target) {
+  fs.rmSync(target);
+  const deadline = Date.now() + 2_000;
+  for (;;) {
+    try {
+      fs.mkdirSync(target);
+      return;
+    } catch (error) {
+      if (error?.code !== 'EPERM' || Date.now() > deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
 test('前言不出现任何路径，也不邀请去读文件', () => {
   for (const peers of [[], ['DSH'], ['DSH', 'WorkBuddy']]) {
     const text = preambleText(peers);
@@ -296,8 +317,7 @@ test('S-113 参与者文件被换成目录：不读内容，并说明不是普�
 
   const dir = path.join(root, runId);
   const [file] = entryFiles(dir);
-  fs.rmSync(path.join(dir, file));
-  fs.mkdirSync(path.join(dir, file));
+  replaceFileWithDir(path.join(dir, file));
 
   const snapshot = board.snapshot(runId);
   assert.equal(snapshot.entries[0].excerpt, '', '目录不是黑板内容');
@@ -311,21 +331,7 @@ test('S-113 index.json 被换成目录：整份黑板按不可用处理', (t) =>
   board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
 
   const dir = path.join(root, runId);
-  fs.rmSync(path.join(dir, 'index.json'));
-  // Windows 上刚删掉的文件可能还被 Defender/索引器短暂占着，mkdirSync 会拿到
-  // 瞬时的 EPERM（CI 上偶发，同一台机器换个 Node 版本就过去了）。这不是被测
-  // 行为的一部分，重试几百毫秒即可；不重试会让整条流水线因为环境抖动变红。
-  const target = path.join(dir, 'index.json');
-  const deadline = Date.now() + 2_000;
-  for (;;) {
-    try {
-      fs.mkdirSync(target);
-      break;
-    } catch (error) {
-      if (error?.code !== 'EPERM' || Date.now() > deadline) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
+  replaceFileWithDir(path.join(dir, 'index.json'));
 
   const diskBoard = new Board({ root });
   assert.equal(diskBoard.snapshot(runId), null, '索引不是普通文件时应当没有快照');
