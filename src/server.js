@@ -35,7 +35,7 @@ import { matchesAuditFilters, readAudit, readMcpAudit } from './audit/query.js';
 import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow, previewWorkflowRun } from './workflows/launch.js';
 import { normalizeTemplate } from './workflows/schema.js';
-import { validateTrigger } from './triggers/schema.js';
+import { triggerSummary, validateTrigger } from './triggers/schema.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { safeEqual } from './util.js';
@@ -957,6 +957,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           toProjectId: body.toProjectId,
           paths: body.paths,
           note: body.note,
+          // 目录里有疑似凭据时必须显式确认；界面上的勾选框就是这一位。
+          allowSensitive: body.allowSensitive === true,
         });
         // 建授权同样是权限变更：谁把哪个项目的数据授权给了谁、几条路径。
         // 不记路径原文与备注——备注是自由文本，可能带客户名。
@@ -1083,6 +1085,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     // ── 自动触发器（A-405）──────────────────────────────────
     const triggerWorkflow = (id) => core.workflows?.get?.(id) || null;
+    // 响应只回摘要：口令是只写字段，创建/更新后也不该把明文再发回客户端。
+    const publicTrigger = (item) => triggerSummary(item, triggerWorkflow(item.workflowId)?.name || '');
     // 不能引用下面工作流区块里的同名局部函数：那个 `const` 在本分支返回前还没初始化（TDZ）。
     const triggerHarnessIds = () => machineHarnessIds(core);
     const validateForStore = (trigger, { workflow, harnessIds }) => validateTrigger(trigger, {
@@ -1110,7 +1114,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       });
       if (!result.ok) throw new HttpError(400, result.error, result.code);
       core.triggerManager.refresh();
-      sendJson(res, 201, { trigger: result.trigger });
+      sendJson(res, 201, { trigger: publicTrigger(result.trigger) });
       return;
     }
 
@@ -1122,7 +1126,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
 
       if (!action && method === 'GET') {
-        sendJson(res, 200, { trigger, status: core.triggerManager.statusOf(trigger) });
+        sendJson(res, 200, { trigger: publicTrigger(trigger), status: core.triggerManager.statusOf(trigger) });
         return;
       }
 
@@ -1134,7 +1138,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           const result = core.triggers.setEnabled(triggerId, body.enabled);
           if (!result.ok) throw new HttpError(404, result.error, result.code);
           core.triggerManager.refresh();
-          sendJson(res, 200, { trigger: result.trigger });
+          sendJson(res, 200, { trigger: publicTrigger(result.trigger) });
           return;
         }
         const workflowId = body?.workflowId !== undefined ? body.workflowId : trigger.workflowId;
@@ -1145,7 +1149,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         });
         if (!result.ok) throw new HttpError(400, result.error, result.code);
         core.triggerManager.refresh();
-        sendJson(res, 200, { trigger: result.trigger });
+        sendJson(res, 200, { trigger: publicTrigger(result.trigger) });
         return;
       }
 
@@ -1165,14 +1169,17 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       }
 
       if (action === '/fire' && method === 'POST') {
-        // 外部事件入口。设了口令就必须带对：知道地址就能触发，等于没有权限。
-        if (trigger.secret) {
+        const body = await readJsonBody(req);
+        // 桌面端「立即触发」是内部人工操作，凭 Bearer 令牌授权；口令只保护
+        // 外部 webhook 入口。以前不分调用方一律校验口令，导致设了口令的触发器
+        // 在界面上永远点不动——界面拿不到、也不该拿到明文口令。
+        const manual = body?.manual === true;
+        if (!manual && trigger.type === 'webhook' && trigger.secret) {
           const provided = req.headers['x-icolink-trigger-secret'];
           if (!safeEqual(String(provided || ''), trigger.secret)) {
             throw new HttpError(401, '触发器口令不正确', 'trigger_secret_invalid');
           }
         }
-        const body = await readJsonBody(req);
         const eventId = typeof body?.eventId === 'string' ? body.eventId.trim().slice(0, 80) : '';
         const result = await core.triggerManager.fire(triggerId, {
           reason: typeof body?.reason === 'string' && body.reason.trim()
@@ -1181,6 +1188,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           // 外部事件用它做幂等：同一个 eventId 在去抖窗口内只跑一次。
           eventKey: eventId ? `webhook:${triggerId}:${eventId}` : '',
           dedupeSec: 600,
+          manual,
         });
         if (result.skipped) {
           // 限频/去重是「这次不跑」，回 200；权限、参数、模板、内部错误要按

@@ -76,11 +76,26 @@ function profile(overrides = {}) {
     ...base,
     id: 'work',
     implicit: false,
+    // 这些用例测的是「有权限的具名客户端」怎么被工具层约束；
+    // 内置 default 现在只读，单独有用例覆盖。
+    requireConfirm: false,
     ...overrides,
     allow: { ...base.allow, ...(overrides.allow || {}) },
-    actions: { ...base.actions, ...(overrides.actions || {}) },
+    actions: {
+      read: true, dispatch: true, cancel: true, budget: true, ...(overrides.actions || {}),
+    },
   };
 }
+
+test('A-402 内置 default 只读：没有显式客户端时 dispatch 直接拒绝', async (t) => {
+  const { core, started } = makeCore(t);
+  const result = await runTool(core, 'icolink_dispatch', {
+    prompt: '不该跑', harnesses: ['a'],
+  }, { profile: defaultMcpClient() });
+  assert.equal(result.isError, true);
+  assert.match(textOf(result), /派发|权限/);
+  assert.equal(started.length, 0, '只读身份不能启动运行');
+});
 
 test('A-401 dispatch 默认异步：立即返回 runId 与下一步，不阻塞到结束', async (t) => {
   const { core, started } = makeCore(t);

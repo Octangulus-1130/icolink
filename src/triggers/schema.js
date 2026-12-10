@@ -218,11 +218,17 @@ export function triggerSummary(trigger, workflowName = '') {
     type: trigger.type,
     enabled: trigger.enabled,
     projectId: trigger.projectId,
-    params: Object.keys(trigger.params).length,
+    // 参数值要带回界面：编辑已有触发器时，参数框不能是空的。
+    // `paramCount` 只给「列表里显示几个参数」用。
+    params: { ...trigger.params },
+    paramCount: Object.keys(trigger.params).length,
     schedule: trigger.type === 'schedule' ? trigger.schedule : null,
     files: trigger.type === 'file' ? trigger.files : null,
     limits: trigger.limits,
     updatedAt: trigger.updatedAt,
+    // 口令是「只写」字段：摘要只回答「有没有设」，不返回明文。
+    // 返回明文会让列表接口变成凭据泄露面；返回空串又会让编辑表单把口令清掉。
+    hasSecret: Boolean(trigger.secret),
     // 界面要能直接说「上次跑成没成」，而不是让用户点进运行记录里翻。
     lastRunAt: trigger.stats.lastRunAt,
     // 列表接口用的是摘要，而「停止最近一次」要知道是哪一条运行。

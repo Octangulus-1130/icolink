@@ -246,11 +246,14 @@ export class TriggerManager {
     }
   }
 
-  async #fireUnlocked(id, { reason = '手动触发', eventKey = '', dedupeSec = 60, at = '' } = {}) {
+  async #fireUnlocked(id, {
+    reason = '手动触发', eventKey = '', dedupeSec = 60, at = '', manual = false,
+  } = {}) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
-    // 停用就是停用：外部事件入口不能绕过开关。要临时跑一次，先启用它。
-    if (!trigger.enabled) {
+    // 停用挡住的是**自动**入口（定时 / 文件 / 外部事件）。桌面端点「立即触发」
+    // 是一次显式的人工操作，允许跑一次，但不会因此重新启用自动触发。
+    if (!trigger.enabled && !manual) {
       return { skipped: true, reason: '触发器已停用' };
     }
 
@@ -367,7 +370,7 @@ export class TriggerManager {
     const add = (level, label, detail = '') => checks.push({ level, label, detail });
 
     if (!trigger.enabled) {
-      add('warn', '触发器已停用', '自动触发不会跑（定时/文件/外部事件），手动触发仍可用');
+      add('warn', '触发器已停用', '自动触发不会跑；「立即触发」仍可人工跑一次（不会重新启用自动触发）');
     }
 
     const template = this.#core.workflows?.get?.(trigger.workflowId) || null;
@@ -406,11 +409,17 @@ export class TriggerManager {
         for (const target of trigger.files.paths) {
           const resolved = path.resolve(base, target);
           const verdict = this.#authorizeWatchPath(resolved, roots);
+          const recursive = trigger.files.recursive !== false;
+          // Linux 没有原生递归：回退实现有目录数与深度上限，界面要说出来，
+          // 不能让人以为整棵树永远都被完整监听。
+          const linuxNote = recursive && process.platform === 'linux'
+            ? '；Linux 回退实现最多 512 个目录 / 深度 8，超出会记录'
+            : '';
           add(
             verdict.ok ? 'ok' : 'error',
             `监听路径 ${target}`,
             verdict.ok
-              ? `${verdict.path}（${trigger.files.recursive !== false ? '递归' : '仅根目录'}）`
+              ? `${verdict.path}（${recursive ? '递归' : '仅根目录'}${linuxNote}）`
               : verdict.reason,
           );
         }

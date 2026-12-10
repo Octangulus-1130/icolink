@@ -31,11 +31,25 @@ function profile(overrides = {}) {
     ...base,
     id: 'work',
     implicit: false,
+    // 测试对象是「已配置的具名客户端」：内置 default 现在是只读，
+    // 这里显式给全动作，再按用例逐项收窄。
+    requireConfirm: false,
     ...overrides,
     allow: { ...base.allow, ...(overrides.allow || {}) },
-    actions: { ...base.actions, ...(overrides.actions || {}) },
+    actions: {
+      read: true, dispatch: true, cancel: true, budget: true, ...(overrides.actions || {}),
+    },
   };
 }
+
+test('A-402 内置 default 是只读身份：派发/取消/预算默认关闭', () => {
+  const client = defaultMcpClient();
+  assert.deepEqual(client.actions, {
+    read: true, dispatch: false, cancel: false, budget: false,
+  });
+  assert.equal(client.requireConfirm, true, '只读身份也保持高风险确认');
+  assert.match(client.name, /只读/);
+});
 
 test('A-402 客户端 id 规则：小写、长度、default 不可被配置覆盖', () => {
   assert.equal(sanitizeMcpClient({ id: 'Work' }).id, 'work', '大写归一化成小写');

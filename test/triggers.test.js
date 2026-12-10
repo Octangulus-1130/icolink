@@ -470,6 +470,98 @@ test('A-405 HTTP：外部事件入口要带对口令，同一 eventId 只跑一�
   assert.equal(orchestrator.started.length, 1);
 });
 
+test('A-405 HTTP：桌面端人工触发不被口令挡住，外部调用仍然要口令', async (t) => {
+  const {
+    base, auth, workflowId, orchestrator,
+  } = await boot(t);
+  const created = await fetch(`${base}/api/triggers`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      name: '有口令也能手动跑',
+      workflowId,
+      type: 'webhook',
+      secret: 's3cret',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+    }),
+  });
+  const { trigger } = await created.json();
+
+  // 桌面端：Bearer 令牌 + manual 标记，不带口令头。
+  const manual = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ reason: '桌面端手动触发', manual: true }),
+  });
+  assert.equal(manual.status, 201, '设了口令的触发器在界面上必须点得动');
+  assert.equal(orchestrator.started.length, 1);
+
+  // 外部调用：不带 manual，仍然要被口令挡住。
+  const external = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ reason: '外部事件' }),
+  });
+  assert.equal(external.status, 401);
+  assert.equal(orchestrator.started.length, 1);
+});
+
+test('A-405 HTTP：触发器响应不回传口令，但参数值要带回界面', async (t) => {
+  const { base, auth, workflowId } = await boot(t);
+  const created = await fetch(`${base}/api/triggers`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      name: '参数与口令',
+      workflowId,
+      type: 'webhook',
+      secret: 's3cret',
+      params: { target: '登录模块' },
+    }),
+  });
+  assert.equal(created.status, 201);
+  const createdBody = await created.json();
+  assert.deepEqual(createdBody.trigger.params, { target: '登录模块' }, '参数值要回来，否则编辑时框是空的');
+  assert.equal(createdBody.trigger.hasSecret, true);
+  assert.equal(JSON.stringify(createdBody).includes('s3cret'), false, '创建响应不能回传明文');
+
+  const patched = await fetch(`${base}/api/triggers/${createdBody.trigger.id}`, {
+    method: 'PATCH',
+    headers: auth,
+    body: JSON.stringify({ name: '改个名' }),
+  });
+  const patchedBody = await patched.json();
+  assert.equal(JSON.stringify(patchedBody).includes('s3cret'), false, '更新响应也不能回传明文');
+  assert.equal(patchedBody.trigger.hasSecret, true, '口令仍然保留');
+
+  const listed = await (await fetch(`${base}/api/triggers`, { headers: auth })).json();
+  const item = listed.triggers.find((row) => row.id === createdBody.trigger.id);
+  assert.deepEqual(item.params, { target: '登录模块' });
+  assert.equal(JSON.stringify(listed).includes('s3cret'), false, '列表摘要不能带明文');
+});
+
+test('A-405 HTTP：非 webhook 类型不校验 webhook 口令', async (t) => {
+  const { base, auth, workflowId } = await boot(t);
+  const created = await fetch(`${base}/api/triggers`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      name: '手动类型带口令',
+      workflowId,
+      type: 'manual',
+      secret: 's3cret',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+    }),
+  });
+  const { trigger } = await created.json();
+  const fired = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ reason: '外部事件' }),
+  });
+  assert.equal(fired.status, 201, '口令只保护 webhook 入口，不是全局口令');
+});
+
 test('A-405 HTTP：权限不足的模板不能创建触发器', async (t) => {
   const { base, auth } = await boot(t);
   const response = await fetch(`${base}/api/triggers`, {
@@ -496,6 +588,87 @@ test('A-405 触发：停用之后外部事件也叫不动', async (t) => {
   assert.equal(result.skipped, true);
   assert.match(result.reason, /已停用/);
   assert.equal(orchestrator.started.length, 0);
+});
+
+test('A-405 口令只写：摘要不带明文，编辑不清空，clearSecret 才清除', (t) => {
+  const { triggers, workflows, workflowId } = setup(t);
+  const created = triggers.create({
+    name: '有口令',
+    workflowId,
+    type: 'webhook',
+    secret: 's3cret',
+    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  assert.equal(created.ok, true, created.error);
+
+  const summary = triggerSummary(created.trigger, '每日巡检');
+  assert.equal(summary.hasSecret, true, '摘要只回答有没有设');
+  assert.equal(Object.prototype.hasOwnProperty.call(summary, 'secret'), false, '摘要不能带明文');
+
+  // 前端编辑时口令栏永远是空的：空串必须表示「保持原值」。
+  const renamed = triggers.update(created.trigger.id, { name: '改名', secret: '' }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  assert.equal(renamed.ok, true, renamed.error);
+  assert.equal(triggers.get(created.trigger.id).secret, 's3cret', '改个名字不能把口令清掉');
+
+  // 完全不传 secret（CLI / 第三方客户端）也一样。
+  triggers.update(created.trigger.id, { name: '再改名' }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  assert.equal(triggers.get(created.trigger.id).secret, 's3cret');
+
+  // 只有显式的 clearSecret 才清除。
+  triggers.update(created.trigger.id, { clearSecret: true }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  assert.equal(triggers.get(created.trigger.id).secret, '');
+  assert.equal(triggerSummary(triggers.get(created.trigger.id)).hasSecret, false);
+});
+
+test('A-405 触发：停用后人工触发能跑一次，外部事件仍然不动', async (t) => {
+  const {
+    triggers, manager, workflows, workflowId, orchestrator,
+  } = setup(t);
+  const created = triggers.create({
+    name: '停用但要临时跑',
+    workflowId,
+    type: 'webhook',
+    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  triggers.setEnabled(created.trigger.id, false);
+
+  const auto = await manager.fire(created.trigger.id);
+  assert.equal(auto.skipped, true);
+
+  const manual = await manager.fire(created.trigger.id, { manual: true, reason: '桌面端手动触发' });
+  assert.equal(manual.skipped, undefined, '人工触发是显式操作，不该被开关挡住');
+  assert.equal(orchestrator.started.length, 1);
+  assert.equal(triggers.get(created.trigger.id).enabled, false, '跑一次不能顺手把触发器启用');
+
+  const checks = await manager.test(created.trigger.id);
+  assert.ok(
+    checks.checks.some((item) => /已停用/.test(item.label) && /人工/.test(item.detail)),
+    '测试结果要说明「自动不跑、人工可以」',
+  );
+});
+
+test('A-405 文件监听：默认递归，显式关闭后要落盘并出现在摘要里', (t) => {
+  const { triggers, workflows, workflowId } = setup(t);
+  const created = triggers.create({
+    name: '递归默认',
+    workflowId,
+    type: 'file',
+    files: { paths: ['src'], debounceSec: 30 },
+  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  assert.equal(created.trigger.files.recursive, true, '默认递归：用户写 src/ 期待整棵树');
+
+  const off = triggers.update(created.trigger.id, { files: { paths: ['src'], debounceSec: 30, recursive: false } }, {
+    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
+  });
+  assert.equal(off.ok, true, off.error);
+  assert.equal(triggers.get(created.trigger.id).files.recursive, false);
+  assert.equal(triggerSummary(triggers.get(created.trigger.id)).files.recursive, false);
 });
 
 test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t) => {

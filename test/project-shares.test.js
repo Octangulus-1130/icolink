@@ -48,6 +48,26 @@ function projectPair(t) {
   };
 }
 
+test('A-409 目录共享：发现疑似凭据默认拒绝，显式允许才放行', (t) => {
+  const {
+    shares, aId, bId, alpha,
+  } = projectPair(t);
+  fs.writeFileSync(path.join(alpha, 'shared', '.env'), 'TOKEN=do-not-share');
+  assert.throws(
+    () => shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['shared'] }),
+    (error) => error.code === 'share_sensitive_files',
+    '目录里有 .env 时不能悄悄授权',
+  );
+  const preview = shares.preview({ fromProjectId: aId, toProjectId: bId, paths: ['shared'] });
+  assert.equal(preview.requiresSensitiveConfirmation, true, '预检要告诉界面需要确认');
+  assert.ok(preview.warnings.some((item) => item.files.includes('.env')));
+
+  const allowed = shares.create({
+    fromProjectId: aId, toProjectId: bId, paths: ['shared'], allowSensitive: true,
+  });
+  assert.equal(allowed.paths.length, 1, '确认后可以创建');
+});
+
 test('A-409 显式授权：源路径解析成真实路径并存下来', (t) => {
   const {
     shares, aId, bId, alpha,
@@ -687,7 +707,7 @@ test('A-409 授权文件按时间戳重读：撤销不会被陈旧实例写回�
   assert.equal(instanceA.get(share.id), null, '内存里也要跟着失效');
 });
 
-test('A-409 凭据文件不能直接共享（目录共享仍然允许，文档写明会被读走）', (t) => {
+test('A-409 凭据文件不能直接共享；目录里有凭据默认拒绝，显式允许才放行', (t) => {
   const {
     shares, aId, bId, alpha,
   } = projectPair(t);
@@ -699,8 +719,15 @@ test('A-409 凭据文件不能直接共享（目录共享仍然允许，文档�
       (error) => error.status === 400 && error.code === 'share_sensitive_file',
     );
   }
-  // 整个目录可以共享：是否包含 .env 由用户判断，文档已写明。
-  const whole = shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['.'] });
+  // 整个目录里躺着 .env：默认拒绝，不能靠「用户是故意的」放行。
+  assert.throws(
+    () => shares.create({ fromProjectId: aId, toProjectId: bId, paths: ['.'] }),
+    (error) => error.status === 400 && error.code === 'share_sensitive_files',
+  );
+  // 确认过才放行，并把确认结果落成授权。
+  const whole = shares.create({
+    fromProjectId: aId, toProjectId: bId, paths: ['.'], allowSensitive: true,
+  });
   assert.ok(whole.id);
 });
 

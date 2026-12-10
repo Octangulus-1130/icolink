@@ -175,13 +175,22 @@ export class TriggerStore {
     const existing = this.get(id);
     if (!existing) return { ok: false, error: '找不到这个触发器', code: 'trigger_missing' };
     const source = patch && typeof patch === 'object' ? patch : {};
-    const merged = normalizeTrigger({
+    const next = {
       ...existing,
       ...source,
       // 统计归统计：局部更新（改个名字、开关一下）不该把历史清空。
       stats: source.stats === undefined ? existing.stats : source.stats,
       createdAt: existing.createdAt,
-    }, { id: existing.id });
+    };
+    // 口令是只写字段：摘要从不返回明文，所以编辑表单里那一栏永远是空的。
+    // 空串 / 未提供都表示「保持原值」，只有显式的 clearSecret 才清除——
+    // 否则改个名字就会把 webhook 的口令静默删掉。
+    if (source.clearSecret === true) next.secret = '';
+    else if (source.secret === undefined || String(source.secret).trim() === '') {
+      next.secret = existing.secret;
+    }
+    delete next.clearSecret;
+    const merged = normalizeTrigger(next, { id: existing.id });
     const verdict = validate(merged, { workflow, harnessIds });
     if (!verdict.ok) return { ok: false, error: verdict.problems.join('；'), code: 'trigger_invalid' };
     this.#items.set(merged.id, merged);

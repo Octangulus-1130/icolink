@@ -340,6 +340,8 @@ export class ProjectShareStore {
       toProjectId: checked.toProjectId,
       paths,
       warnings,
+      // 目录里有疑似凭据时，创建必须显式 allowSensitive；预览先告诉界面。
+      requiresSensitiveConfirmation: warnings.length > 0,
     };
   }
 
@@ -431,6 +433,32 @@ export class ProjectShareStore {
   #createUnlocked(raw, { now = () => new Date() } = {}) {
     const checked = this.#validate(raw);
     const { payload, from, toProjectId, resolved } = checked;
+    // 目录共享不逐层拦截（运行时成本），但创建时给一次有上限的扫描：
+    // 目录里躺着 .env / id_rsa 时默认拒绝，必须显式 allowSensitive 才放行。
+    // 只警告不拦的话，「共享一个目录」仍然可能把凭据递给另一个项目。
+    const sensitiveDirs = [];
+    for (const real of resolved) {
+      let info = null;
+      try {
+        info = statSync(real);
+      } catch {
+        continue;
+      }
+      if (!info.isDirectory()) continue;
+      const scan = scanSensitiveEntries(real);
+      if (scan.files.length) {
+        sensitiveDirs.push({ path: real, files: scan.files, truncated: scan.truncated });
+      }
+    }
+    if (sensitiveDirs.length && payload.allowSensitive !== true) {
+      const names = sensitiveDirs.flatMap((item) => item.files).slice(0, 6).join('、');
+      throw new HttpError(
+        400,
+        `共享目录里有疑似凭据文件（${names}${names.length >= 6 ? ' 等' : ''}）；`
+          + '确认这些文件可以共享，请显式允许后再创建',
+        'share_sensitive_files',
+      );
+    }
     if (this.#items.size >= SHARE_LIMITS.maxShares) {
       throw new HttpError(409, `共享授权最多 ${SHARE_LIMITS.maxShares} 条`, 'share_limit');
     }

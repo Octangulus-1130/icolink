@@ -47,7 +47,7 @@ const CLIENT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
 export function defaultMcpClient() {
   return {
     id: 'default',
-    name: '默认（未指定客户端）',
+    name: '默认（未指定客户端，只读）',
     implicit: true,
     allow: {
       harnesses: MCP_WILDCARD,
@@ -55,10 +55,15 @@ export function defaultMcpClient() {
       workspaceRoots: [],
       modes: MCP_WILDCARD,
     },
-    actions: { read: true, dispatch: true, cancel: true, budget: true },
+    // 没有显式身份时只读：`icolink mcp` 面对的是可能被提示注入的模型，
+    // 「默认什么都能干」等于把派发、取消、预算调整的决定权交给它。
+    // 要跑任务就建一个具名客户端，按需开放 dispatch / cancel / budget。
+    actions: {
+      read: true, dispatch: false, cancel: false, budget: false,
+    },
     // 内置身份也要有配额：它是「升级前等价」的默认，不是「无限」。
     limits: { maxActiveRuns: 12, maxDispatchesPerMinute: 60 },
-    requireConfirm: false,
+    requireConfirm: true,
   };
 }
 
