@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 4,527 | **Batch 4a/4b 完成**：产物 / 工作空间 / 统计审计 / 项目与共享 / Harness / 设置 | sessions 拆分（导出 → 输入区 → 运行流 → 引导） |
+| `public/app.js` | 4,462 | **Batch 4a/4b + 4c-1 完成**：产物 / 工作空间 / 统计审计 / 项目与共享 / Harness / 设置 / 导出 | 输入区 → 运行流 → 运行视图 → 动作 → 引导 |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -95,29 +95,34 @@ store 抽离后：见 git 历史。
   网络行为表、更新检查、「本次工作目录」。
 - 跨模块动作全部以回调注入（`renderHarnesses` / `refreshState` /
   `refreshComposer` / `applyTheme` / `renderHistory` / `openExport` 等）。
-- `app.js` 6,149 → **4,527** 行；`bindEvents` 从 445 行降到 353 行，
+- `app.js` 6,149 → **4,527** 行（Batch 4b 完成时）；`bindEvents` 从 445 行降到 353 行，
   只剩装配、导航与确属全局的快捷键。
 - 测试：`P-312` 的界面断言改查新控制器，并新增「主入口已装配
   `createSettingsController`」，防止渲染逻辑变成死代码。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning，
   低于基线）；依赖图 168 模块 / 558 依赖 / 0 环；`visual:check` 通过。
 
+## Batch 4c-1 完成：导出（P-307）
+
+- `public/app/controllers/export.js`：运行/项目共用的导出面板、内容勾选、
+  目标目录与结果展示；项目控制器通过 `openExport` 回调复用同一入口。
+- `app.js` 4,527 → **4,462** 行（含新增的控制器装配与 import）。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning）；
+  依赖图 169 模块 / 561 依赖 / 0 环。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b 已完成。Batch 4c（sessions）按以下顺序，每次只做一格：
+Batch 3 / 4a / 4b / 4c-1 已完成。Batch 4c 余下按以下顺序，每次只做一格：
 
-1. **导出（P-307）**：`EXPORT_ITEMS` / `renderExportIncludes` /
-   `openExportDialog` / `doExport` → `controllers/export.js`（项目控制器已
-   通过回调调用它，正好收口）。
-2. **输入区**：附件上传与列表、环境摘要、composer 状态与发送前置检查 →
-   `controllers/composer.js`；`apiUpload` 与附件菜单跟着走。
-3. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
+1. **输入区**：附件上传与列表、环境摘要、composer 状态与发送前置检查 →
+   `controllers/composer.js`；`apiUpload` 与附件菜单跟着走。`refreshComposer`
+   会被多处调用，控制器暴露 `refresh()`，主入口原有调用点改为实例方法。
+2. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
    `controllers/run-stream.js`。
-4. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
+3. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
    `controllers/run-view.js`。
-5. **运行级动作**：续跑、分支、导出入口、存为模板 →
-   `controllers/run-actions.js`。
-6. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
+4. **运行级动作**：续跑、分支、存为模板 → `controllers/run-actions.js`。
+5. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
    全局快捷键，目标 `app.js` ≤800 行。
 
 之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /

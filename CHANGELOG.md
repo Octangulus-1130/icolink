@@ -5,6 +5,13 @@
 
 ## 未发布
 
+### 导出面板控制器（Batch 4c-1）
+
+- 运行与项目共用的导出面板迁到 `public/app/controllers/export.js`；
+  项目对话框通过 `openExport` 回调复用同一入口。
+- `public/app.js` 4,527 → **4,462** 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环。
+
 ### Harness 与设置控制器（Batch 4b 完成）
 
 - Harness 新增、详情表单、模型清单、凭据与登录、能力自检迁到
