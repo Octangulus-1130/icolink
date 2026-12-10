@@ -5,6 +5,16 @@
 
 ## 未发布
 
+### 前端控制器拆分（Batch 4a）
+
+- `public/app.js` 从 7,215 行降到 **6,519** 行：产物面板 / 工作空间 /
+  统计审计三块迁到 `public/app/controllers/`，入口与事件跟着业务走。
+- 新增 `public/app/dom.js`（共用 `elem`）与 `public/app/format.js`
+  （`formatBytes` / 抽取状态文案）；`STATIC_FILES` 补齐 5 个模块，
+  白名单测试改为递归扫描 `public/**`。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6（新增三面板交互回归）；
+  lint 0 error；依赖图 167 模块 / 0 环；`visual:check` 通过。
+
 ### CLI 命令模块化收口（Batch 3 完成）
 
 - 新增 `bin/commands/run.js`（run / resume）与 `bin/commands/workspaces.js`

@@ -12,13 +12,13 @@ store 抽离后：见 git 历史。
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
-| `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `app.js`（Batch 4）或 `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
+| `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
+| `public/app.js` | 6,519 | **Batch 4a 完成**：产物 / 工作空间 / 统计审计三控制器 | projects+shares → settings+harnesses → sessions |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
-| `public/workflows.js` | 2,583 | 质量基线 | 画布/Inspector/事件 |
-| `bin/icolink.js` | 1,253 | 质量基线 | 命令模块 |
-| `src/mcp-tools.js` | 795 | 质量基线 | 工具分组 |
+| `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
+| `bin/icolink.js` | 206 | **Batch 3 完成**：`bin/commands/` 8 个命令模块 | — |
+| `src/mcp-tools.js` | 494 | **Batch 3 完成**：`queries.js` / `dispatch.js` | — |
 
 ## Batch 1（续）：纯逻辑抽离
 
@@ -59,23 +59,34 @@ store 抽离后：见 git 历史。
 验收：`test/config.test.js` 全过；`endpointProtocolOf` / `bridgePlan` 的
 现有断言不改。
 
+## Batch 4a 已完成（产物 / 工作空间 / 统计审计）
+
+- `public/app/dom.js`：`elem` 从 `app.js` 移出，控制器与主入口共用；
+- `public/app/format.js`：`formatBytes`、`extractLabel`（跨控制器共用的展示层）；
+- `public/app/controllers/artifacts.js`：产物列表、分页预览、原件下载；
+- `public/app/controllers/workspace.js`：运行工作空间面板（P-308）；
+- `public/app/controllers/audit.js`：统计与审计共用一个 sheet；
+- 控制器都是「模块级函数 + `ctx` 依赖注入」，工厂只负责组装；
+- `app.js` 7,215 → **6,519** 行；`bindEvents` 不再逐块绑这三块入口；
+- `STATIC_FILES` 补 5 个模块，`test/static-files.test.js` 改为递归扫描
+  `public/**`（漏登记子目录模块会直接失败）；
+- E2E 新增「产物 / 工作空间 / 统计审计三个面板各自打开」，总数 6/6；
+- 验证：全量 1,346 通过 / 0 失败；lint 0 error（164 warning，低于基线 166）；
+  依赖图 167 模块 / 549 依赖 / 0 环；`visual:check` 通过。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 2 已完成，`server.js` 593 行、`handle` 106 行。剩余按下列顺序，
-每次只做一格，跑全量 + E2E + lint + deps 后单独提交：
+Batch 3 与 Batch 4a 已完成。剩余按下列顺序，每次只做一格，跑全量 + E2E +
+lint + deps 后单独提交：
 
-1. **Batch 3d**：`src/mcp-tools.js` 的 `icolink_dispatch` 分支（约 190 行）
-   → `src/mcp-tools/dispatch.js`。`runTool` 保留身份/权限/幂等/配额，
-   dispatch 接收 `{ args, core, ctx, profile, done, scoped, setRun,
-   formatAccepted, clampBudgetToSettings }`；`TOOLS` schema 不动。
-2. **Batch 3e**：`bin/icolink.js` 按命令拆到 `bin/commands/`，主文件只留
-   参数解析、命令路由、退出码与统一错误输出；`commandWorkflows` 与
-   `commandMcpClients` 优先。
-3. **Batch 4a**：`public/app.js` 先拆 `audit` / `workspace` / `artifacts`
-   三个控制器（状态归属最清楚），主入口只留装配、导航与全局快捷键。
-4. **Batch 4b**：`public/app.js` 的 sessions / projects / settings / harnesses
-   控制器；`workflows.js` 再拆 canvas / edges / inspector / template-panel。
-5. **Batch 5**：`src/orchestrator.js` 先并发槽位，再运行前置，再策略，
+1. **Batch 4b**：`public/app.js` 的 projects + shares（项目对话框、共享选择器/
+   预览/撤销）→ `controllers/projects.js`；随后 settings + harnesses →
+   `controllers/settings.js`、`controllers/harnesses.js`。
+2. **Batch 4c**：sessions 控制器（渠道、流式、轮询、历史、运行级动作）；
+   主入口只剩装配、导航、快捷键与 `boot`，目标 800 行以内。
+3. **Batch 4d**：`public/workflows.js` 拆 canvas / canvas-events / edges /
+   inspector / template-panel；缩放、选择、拖动仍由单实例持有。
+4. **Batch 5**：`src/orchestrator.js` 先并发槽位，再运行前置，再策略，
    最后合成；每步都要有针对并发、取消、预算、恢复的回归。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 5/5、
