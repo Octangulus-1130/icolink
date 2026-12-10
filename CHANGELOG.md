@@ -5,6 +5,14 @@
 
 ## 未发布
 
+### MCP 只读工具补齐（Batch 3b）
+
+- `board_read` 与 `workspace_read` 并入 `src/mcp-tools/queries.js`；
+  MCP 读仍不冻结工作空间，只读调用不产生写入。
+- `mcp-tools.js` 从 736 行降到 678 行；剩 `dispatch`、预算决策与工具 schema。
+- 验证：MCP 相关 51 个用例通过；全量 1,346 通过 / 0 失败；E2E 5/5；
+  lint 0 error。
+
 ### MCP 只读与控制工具抽离（Batch 3a）
 
 - 新增 `src/mcp-tools/queries.js`：`get_run` / `get_events` / `cancel` 三条

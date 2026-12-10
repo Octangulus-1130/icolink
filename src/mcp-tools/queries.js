@@ -6,6 +6,7 @@
  */
 
 import { clampInt } from '../util.js';
+import { collectWorkspace } from '../workspace.js';
 
 export const MAX_EVENT_PAGE = 200;
 
@@ -86,4 +87,32 @@ export const QUERY_TOOLS = {
       return done(String(error?.message || error), true, error?.code || 'cancel_failed');
     }
   },
+    'icolink_board_read': (ctx) => {
+    if (!core.board) return done('共享黑板未启用。', true, 'board_disabled');
+    const { args, core, done, scoped, formatBoard, setRun } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    setRun(resolved.run);
+    const limit = Number.isFinite(Number(args.limitPerEntry))
+      ? Math.max(400, Math.min(12000, Number(args.limitPerEntry)))
+      : 4000;
+    const board = core.board.snapshot(resolved.run.id, { limitPerEntry: limit });
+    return done(formatBoard(board), !board, board ? 'ok' : 'board_missing');
+    },
+
+    'icolink_workspace_read': async (ctx) => {
+    const { args, core, done, scoped, formatWorkspace, setRun } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    const run = resolved.run;
+    setRun(run);
+    try {
+      // MCP 读不冻结：冻结是「把这一刻写进磁盘」，应该由用户打开工作空间时触发，
+      // 一个只读调用不该产生写入。
+      const result = await collectWorkspace(core, run, { freeze: false });
+      return done(formatWorkspace(result.workspace));
+    } catch (error) {
+      return done(String(error?.message || error), true, error?.code || 'workspace_failed');
+    }
+    },
 };

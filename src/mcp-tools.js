@@ -2,7 +2,6 @@ import path from 'node:path';
 import { DEFAULT_ROUNDS, MAX_ROUNDS, clampInt } from './util.js';
 import { authorizeCwd } from './security.js';
 import { clampBudgetToCeiling } from './budget.js';
-import { collectWorkspace, formatWorkspace } from './workspace.js';
 import { isTerminal } from './status.js';
 import {
   MCP_TOOL_ACTIONS,
@@ -456,7 +455,7 @@ export async function runTool(core, name, args, ctx = {}) {
   const queryTool = QUERY_TOOLS[name];
   if (queryTool) {
     return queryTool({
-      args, core, done, scoped, formatRun,
+      args, core, done, scoped, formatRun, formatBoard,
       setRun: (run) => { runId = run.id; projectId = run.projectId || projectId; },
     });
   }
@@ -700,35 +699,6 @@ export async function runTool(core, name, args, ctx = {}) {
       ].filter(Boolean).join('\n'));
     } catch (error) {
       return done(String(error?.message || error), true, error?.code || 'budget_failed');
-    }
-  }
-
-  if (name === 'icolink_board_read') {
-    if (!core.board) return done('共享黑板未启用。', true, 'board_disabled');
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    runId = resolved.run.id;
-    projectId = resolved.run.projectId || projectId;
-    const limit = Number.isFinite(Number(args.limitPerEntry))
-      ? Math.max(400, Math.min(12000, Number(args.limitPerEntry)))
-      : 4000;
-    const board = core.board.snapshot(runId, { limitPerEntry: limit });
-    return done(formatBoard(board), !board, board ? 'ok' : 'board_missing');
-  }
-
-  if (name === 'icolink_workspace_read') {
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    const run = resolved.run;
-    runId = run.id;
-    projectId = run.projectId || projectId;
-    try {
-      // MCP 读不冻结：冻结是「把这一刻写进磁盘」，应该由用户打开工作空间时触发，
-      // 一个只读调用不该产生写入。
-      const result = await collectWorkspace(core, run, { freeze: false });
-      return done(formatWorkspace(result.workspace));
-    } catch (error) {
-      return done(String(error?.message || error), true, error?.code || 'workspace_failed');
     }
   }
 
