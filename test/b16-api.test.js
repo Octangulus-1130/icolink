@@ -349,3 +349,17 @@ test('B16 审计路由拆分后仍走统一入口', async (t) => {
   assert.equal((await fetch(`${base}/api/audit`)).status, 401);
   assert.equal((await fetch(`${base}/api/audit/status`)).status, 401);
 });
+
+test('B16 运行导出路由拆分后仍先校验令牌与运行', async (t) => {
+  const root = tempDir(t);
+  const { base, json } = await boot(t, root);
+
+  // 不存在的运行：400/404 之前必须先过令牌；这里验证「有令牌 → 404」。
+  const missing = await post(base, '/api/runs/run_abcdef/export', json, { include: ['report'] });
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'run_missing');
+
+  // 无令牌：不能因为路由搬出 handle 就绕过统一鉴权。
+  const anonymous = await fetch(`${base}/api/runs/run_abcdef/export`, { method: 'POST' });
+  assert.equal(anonymous.status, 401);
+});

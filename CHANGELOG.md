@@ -5,6 +5,18 @@
 
 ## 未发布
 
+### 运行导出路由模块化（Batch 2 第二组）
+
+- 新增 `src/routes/export.js`：`POST /api/runs/:id/export` 迁出，路由只负责
+  解析 include/dir、在导出锁内构建包并写盘。
+- `resolveExportDir` / `ensureDirWithin` 移入 `src/export.js`：导出目录的
+  授权判定与打包逻辑放在同一模块，项目导出与运行导出共用一份实现，
+  不再由 server 持有写盘路径规则。
+- `server.js` 从 1,923 行降到 1,813 行；`handle` 从 1,391 行降到 1,356 行。
+- 回归：`test/b16-api.test.js` 增加运行导出「有令牌 404 / 无令牌 401」断言。
+- 验证：全量单测 1,343 通过 / 0 失败；E2E 5/5；lint 0 error；依赖图
+  133 模块 / 0 环。
+
 ### 审计路由模块化（Batch 2 第一组）
 
 - 新增 `src/routes/audit.js`：`/api/audit`、`/api/audit/status`、

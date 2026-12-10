@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { lstatSync, mkdirSync, opendirSync, realpathSync, statSync, createReadStream } from 'node:fs';
+import { lstatSync, opendirSync, statSync, createReadStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,14 +25,11 @@ import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
 import { collectWorkspace } from './workspace.js';
 import {
   buildProjectBundle,
-  buildRunBundle,
   defaultExportDir,
-  describeBundle,
+  resolveExportDir,
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { matchesAuditFilters, readAudit, readMcpAudit } from './audit/query.js';
-import { buildAuditExport } from './audit/export.js';
 import { knownHarnessIds as machineHarnessIds, launchWorkflow, previewWorkflowRun } from './workflows/launch.js';
 import { normalizeTemplate } from './workflows/schema.js';
 import { triggerSummary, validateTrigger } from './triggers/schema.js';
@@ -42,6 +39,7 @@ import { sendEmpty, sendExport, sendJson } from './http/response.js';
 import { asHttpError } from './http/errors.js';
 import { readJsonBody } from './http/body.js';
 import { createAuditRoutes } from './routes/audit.js';
+import { createExportRoutes } from './routes/export.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -110,111 +108,6 @@ function sandboxSummary() {
   };
 }
 
-
-/**
- * 解析导出目录（P-307）。
- *
- * 默认落在数据目录下；用户指定目录时，必须位于已授权的工作区或数据目录内。
- * 「导出」是一次写盘动作，如果接受任意路径，它就成了比上传更宽松的写入口。
- *
- * `extraRoots` 非 null 时表示这次导出属于某个项目：除了全局根，它还必须在
- * 项目自己的文件范围内。空数组意味着项目范围已失效，直接拒绝——不能退回
- * 全局根。
- */
-function resolveExportDir(core, requested, extraRoots = null) {
-  const dataDir = path.dirname(core.store.file);
-  if (extraRoots !== null && !extraRoots.length) {
-    throw new HttpError(409, '项目的文件范围已失效，无法确定导出目录', 'project_roots_empty');
-  }
-  const roots = extraRoots === null
-    ? [...core.config.settings.workspaceRoots, dataDir]
-    : [...extraRoots, dataDir];
-  // 用户没指定就用数据目录下的 exports；指定了就用他写的那个。
-  // 两条路都可能指向一个**还不存在**的目录，而 authorizeCwd 只接受已存在的
-  // 目录——直接调用会让「第一次导出」永远失败（默认目录本身就是这种情况）。
-  const asked = requested == null ? '' : String(requested).trim();
-  const target = asked || defaultExportDir(dataDir);
-  // 相对路径会按服务端进程的 cwd 解析，等于让「导出到 reports」落在启动目录；
-  // 这类含糊输入不该靠猜，直接让调用方写清楚。
-  if (!path.isAbsolute(target)) {
-    throw new HttpError(400, '导出目录必须是绝对路径', 'export_dir_relative');
-  }
-  return ensureDirWithin(target, roots);
-}
-
-/**
- * 把 `target` 变成「已存在、且真实路径在授权根内」的目录。
- *
- * 逐级创建而不是 `mkdir -r`：每一级都先 lstat，遇到符号链接就停下。
- * 递归创建会把中间某一级是指向外部的链接当成普通目录，等 realpath 发现
- * 越界时，目录已经在授权范围外被建出来了——写操作不能靠事后检查补救。
- *
- * 但「最深的已存在祖先」本身是链接时不该一律拒绝：数据目录被用户用
- * junction 挪到别的盘是很正常的做法，一律拒绝等于默认导出永远 403。
- * 这里解一次真实路径，交给 authorizeCwd 判断——它在根内就放行，在根外
- * 就 403，两种情况的结论都由真实路径决定，而不是由「是不是链接」决定。
- */
-function ensureDirWithin(target, roots) {
-  const absolute = path.resolve(String(target).trim());
-  // 先找到最深的已存在祖先：它必须自己就在授权范围内。
-  let ancestor = absolute;
-  const pending = [];
-  for (;;) {
-    try {
-      const info = lstatSync(ancestor);
-      let real = ancestor;
-      if (info.isSymbolicLink()) {
-        try {
-          real = realpathSync.native(ancestor);
-        } catch {
-          throw new HttpError(400, `导出目录无法解析：${ancestor}`, 'export_dir_unresolvable');
-        }
-      } else if (!info.isDirectory()) {
-        throw new HttpError(400, '导出目录必须是一个文件夹', 'export_dir_not_dir');
-      }
-      if (!statSync(real).isDirectory()) {
-        throw new HttpError(400, '导出目录必须是一个文件夹', 'export_dir_not_dir');
-      }
-      ancestor = real;
-      break;
-    } catch (error) {
-      if (error instanceof HttpError) throw error;
-      if (error?.code !== 'ENOENT') {
-        throw new HttpError(400, `导出目录无法访问：${ancestor}`, 'export_dir_unreadable');
-      }
-      const parent = path.dirname(ancestor);
-      if (parent === ancestor) {
-        throw new HttpError(400, '导出目录路径无效', 'export_dir_invalid');
-      }
-      pending.unshift(path.basename(ancestor));
-      ancestor = parent;
-    }
-  }
-  const realAncestor = authorizeCwd(ancestor, roots).real;
-  let current = realAncestor;
-  for (const part of pending) {
-    const next = path.join(current, part);
-    try {
-      const info = lstatSync(next);
-      if (info.isSymbolicLink() || !info.isDirectory()) {
-        throw new HttpError(403, '导出目录不能是符号链接或文件', 'export_dir_symlink');
-      }
-    } catch (error) {
-      if (error instanceof HttpError) throw error;
-      if (error?.code !== 'ENOENT') {
-        throw new HttpError(400, `导出目录无法创建：${next}`, 'export_dir_unwritable');
-      }
-      try {
-        mkdirSync(next, { mode: 0o700 });
-      } catch (mkdirError) {
-        throw new HttpError(400, `导出目录无法创建：${next}`, 'export_dir_unwritable');
-      }
-    }
-    current = next;
-  }
-  // 最后再走一次授权：创建过程中任何一级被换掉都会在这里暴露。
-  return authorizeCwd(current, roots).real;
-}
 
 /**
  * 项目范围守卫（P-309）：运行、分支、续跑、重试都必须过这一关。
@@ -645,6 +538,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
   // 路由模块只拿到它们真正需要的东西：core 与导出锁。安全校验仍在 handle。
   const auditRoutes = createAuditRoutes({ core, withExportLock });
+  const exportRoutes = createExportRoutes({ core, withExportLock });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -695,6 +589,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     }
 
     if (await auditRoutes(req, res, { url, pathname, method })) return;
+    if (await exportRoutes(req, res, { pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -2049,49 +1944,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         },
       });
       sendJson(res, 200, { stats });
-      return;
-    }
-
-    /* ── 成果导出（P-307） ─────────────────────────────── */
-
-    const runExportMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/export$/.exec(pathname);
-    if (runExportMatch && method === 'POST') {
-      const run = core.store.get(runExportMatch[1]);
-      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-      const body = await readJsonBody(req);
-      if (Array.isArray(body.include) && body.include.length === 0) {
-        throw new HttpError(400, '至少选择要导出的内容', 'export_include_empty');
-      }
-      await withExportLock(async () => {
-        // 导出要带附件：先按需登记，失败不阻断元数据导出。
-        try {
-          await core.artifacts.indexRun(run);
-        } catch {
-          /* 没有附件元数据仍然可以导出报告与记录 */
-        }
-        const knowledge = core.orchestrator.knowledgeOf(run.id)?.entries || [];
-        const bundle = await buildRunBundle({
-          run,
-          manager: core.artifacts,
-          knowledge,
-          include: body.include,
-        });
-        // 有项目归属的运行时，导出目录也要落在项目范围里；项目已不存在时
-        // 不能退回全局根——那等于让一条旧记录重新获得更大的写权限。
-        let extraRoots = null;
-        if (run.projectId) {
-          const project = core.projects.get(run.projectId);
-          if (!project) throw new HttpError(409, '运行所属的项目已不存在', 'project_missing');
-          extraRoots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
-        }
-        const dir = resolveExportDir(core, typeof body.dir === 'string' ? body.dir : '', extraRoots);
-        const written = await writeBundle({
-          entries: bundle.entries,
-          dir,
-          baseName: `icolink-${run.id}`,
-        });
-        sendExport(res, written, bundle.manifest);
-      });
       return;
     }
 
