@@ -20,7 +20,9 @@ export function bridgeAppliesTo(harness) {
  * 请求翻译成对方看不懂的形状，比不转译更糟。
  */
 export function endpointProtocolOf(url) {
-  const value = String(url || '').trim().toLowerCase();
+  const value = String(url || '')
+    .trim()
+    .toLowerCase();
   if (!value) return '';
   if (value.includes('anthropic.com') || value.includes('/anthropic')) return 'anthropic-messages';
   if (value.includes('openai.com') || value.includes('/v1') || value.includes('/openai')) {

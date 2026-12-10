@@ -10,15 +10,7 @@ import globals from 'globals';
  */
 export default [
   {
-    ignores: [
-      'node_modules/**',
-      'e2e/shots/**',
-      'docs/**',
-      'zz/**',
-      'zz2/**',
-      'zz-etest/**',
-      '**/*.min.js',
-    ],
+    ignores: ['node_modules/**', 'e2e/shots/**', 'docs/**', 'zz/**', 'zz2/**', 'zz-etest/**', '**/*.min.js'],
   },
   js.configs.recommended,
   {
@@ -56,12 +48,15 @@ export default [
     rules: {
       // 存量基线：先把问题报出来，Batch 0 不阻断开发。
       'no-undef': 'warn',
-      'no-unused-vars': ['warn', {
-        argsIgnorePattern: '^_',
-        varsIgnorePattern: '^_',
-        caughtErrors: 'none',
-        ignoreRestSiblings: true,
-      }],
+      'no-unused-vars': [
+        'warn',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrors: 'none',
+          ignoreRestSiblings: true,
+        },
+      ],
       'no-empty': ['warn', { allowEmptyCatch: true }],
       'no-constant-condition': ['warn', { checkLoops: false }],
       'no-useless-escape': 'warn',
@@ -72,16 +67,22 @@ export default [
 
       // 结构治理目标：超大文件/函数先以 warn 暴露，后续批次逐步下降。
       complexity: ['warn', 25],
-      'max-lines-per-function': ['warn', {
-        max: 200,
-        skipBlankLines: true,
-        skipComments: true,
-      }],
-      'max-lines': ['warn', {
-        max: 800,
-        skipBlankLines: true,
-        skipComments: true,
-      }],
+      'max-lines-per-function': [
+        'warn',
+        {
+          max: 200,
+          skipBlankLines: true,
+          skipComments: true,
+        },
+      ],
+      'max-lines': [
+        'warn',
+        {
+          max: 800,
+          skipBlankLines: true,
+          skipComments: true,
+        },
+      ],
     },
   },
 ];
