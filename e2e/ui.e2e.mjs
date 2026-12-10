@@ -963,5 +963,38 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.click('#onboard-skip');
   await page.waitForFunction(() => !document.querySelector('#onboard')?.open, null, { timeout: 5_000 });
 
+  // 示例模板（UI-06）：从侧栏「书」按钮创建一份，POST 成真模板并直接打开。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-examples', { timeout: 5_000 });
+  await page.click('#wf-examples');
+  await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#wf-example-dialog').innerText(), /并行评审/);
+  await page.locator('.wf-example')
+    .filter({ hasText: '并行评审' })
+    .getByRole('button', { name: '使用这个示例' })
+    .click();
+  await page.waitForFunction(
+    () => !document.querySelector('#wf-example-dialog')?.open,
+    null,
+    { timeout: 10_000 },
+  );
+  const created = core.workflows.list().find((item) => item.name === '并行评审');
+  assert.ok(created, '示例应建成一份真模板');
+  assert.equal(core.workflows.get(created.id).graph.tasks.length, 4);
+
+  // 帮助（UI-06）：F1 打开，能从帮助直接跳到设置。
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#help-dialog').innerText(), /三个词/);
+  await page.click('#help-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#help-dialog[open]').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(
+    () => !document.querySelector('#settings-dialog')?.open,
+    null,
+    { timeout: 5_000 },
+  );
+
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

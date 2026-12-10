@@ -27,6 +27,8 @@
   <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.2 14.4 13H1.6Z"/><path d="M8 6.2v3.1M8 11.4v.1"/></symbol>
   <symbol id="i-board" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.2"/><path d="M4.6 5.9h6.8M4.6 8h6.8M4.6 10.1h4.2"/></symbol>
   <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.3" cy="10.7" r="2.5"/><path d="M7.2 8.8 12.7 3.3M10.7 5.3l1.5 1.5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 16 16"><path d="M2.6 3.4h4.1c.9 0 1.3.4 1.3 1.2v8.1c0-.8-.4-1.2-1.3-1.2H2.6Z"/><path d="M13.4 3.4H9.3c-.9 0-1.3.4-1.3 1.2v8.1c0-.8.4-1.2 1.3-1.2h4.1Z"/></symbol>
+  <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.6"/><path d="M6.2 6.3a1.9 1.9 0 1 1 2.6 1.8c-.5.2-.8.6-.8 1.1v.2"/><path d="M8 11.2v.1"/></symbol>
     <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.4" cy="3.6" r="1.6"/><circle cx="11.6" cy="3.6" r="1.6"/><circle cx="4.4" cy="12.4" r="1.6"/><path d="M4.4 5.2v5.6M11.6 5.2v2.2a3 3 0 0 1-3 3H6"/></symbol>
   <symbol id="i-win-min" viewBox="0 0 16 16"><path d="M3.5 8.5h9"/></symbol>
   <symbol id="i-win-max" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.2"/></symbol>
@@ -139,6 +141,9 @@
           <h2 class="section-title" id="wf-list-title" data-i18n="模板">模板</h2>
           <div class="section-actions">
             <span class="chip" id="wf-count"></span>
+            <button class="icon-btn" id="wf-examples" type="button" aria-label="从示例开始" title="从示例开始" data-i18n-aria="从示例开始" data-i18n-title="从示例开始">
+              <svg class="ico"><use href="#i-book"/></svg>
+            </button>
             <button class="icon-btn" id="wf-new" type="button" aria-label="新建模板" title="新建模板" data-i18n-aria="新建模板" data-i18n-title="新建模板">
               <svg class="ico"><use href="#i-plus"/></svg>
             </button>
@@ -217,6 +222,9 @@
         </button>
         <button class="btn btn-quiet" id="board-btn" hidden>
           <svg class="ico"><use href="#i-board"/></svg><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
+        </button>
+        <button class="icon-btn" id="open-help" type="button" aria-label="帮助" title="帮助（F1 或 ?）" data-i18n-aria="帮助" data-i18n-title="帮助（F1 或 ?）">
+          <svg class="ico"><use href="#i-help"/></svg>
         </button>
         <button class="btn btn-quiet" id="stop-btn" hidden>
           <svg class="ico"><use href="#i-stop"/></svg><span data-i18n="停止">停止</span>
@@ -747,6 +755,71 @@
             <button class="btn btn-primary" id="onboard-finish" type="button" hidden data-i18n="完成并填入任务">完成并填入任务</button>
           </div>
         </footer>
+      </div>
+    </dialog>
+
+    <!-- 示例模板（UI-06）：工作流侧栏的「书」按钮打开；点一份就建成真模板。 -->
+    <dialog class="sheet sheet-narrow" id="wf-example-dialog" aria-labelledby="wf-example-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="wf-example-title" data-i18n="从示例开始">从示例开始</h2>
+            <p class="sheet-sub" data-i18n="选一份小图，建成你的模板再改；不会覆盖现有模板。">选一份小图，建成你的模板再改；不会覆盖现有模板。</p>
+          </div>
+          <button class="icon-btn" id="wf-example-close" type="button" aria-label="关闭示例" title="关闭" data-i18n-aria="关闭示例" data-i18n-title="关闭">
+            <svg class="ico"><use href="#i-close"/></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="wf-example-list" id="wf-example-list"></div>
+          <p class="field-note" id="wf-example-note" data-i18n="示例会建成新模板，不会改动现有模板。">示例会建成新模板，不会改动现有模板。</p>
+        </div>
+      </div>
+    </dialog>
+
+    <!-- 帮助（UI-06）：F1 或 ? 随时打开；只讲「是什么、在哪做、边界在哪」。 -->
+    <dialog class="sheet sheet-narrow" id="help-dialog" aria-labelledby="help-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="help-title" data-i18n="帮助">帮助</h2>
+            <p class="sheet-sub" data-i18n="按 F1 或 ? 随时打开。">按 F1 或 ? 随时打开。</p>
+          </div>
+          <button class="icon-btn" id="help-close" type="button" aria-label="关闭帮助" title="关闭" data-i18n-aria="关闭帮助" data-i18n-title="关闭">
+            <svg class="ico"><use href="#i-close"/></svg>
+          </button>
+        </header>
+        <div class="sheet-body help-body">
+          <section class="help-topic">
+            <h3 data-i18n="三个词">三个词</h3>
+            <dl class="help-kv">
+              <dt data-i18n="Harness">Harness</dt>
+              <dd data-i18n="本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。">本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。</dd>
+              <dt data-i18n="工作目录">工作目录</dt>
+              <dd data-i18n="这一次 Agent 真正读写的位置。允许目录是它不能越过的边界；白名单不是操作系统隔离。">这一次 Agent 真正读写的位置。允许目录是它不能越过的边界；白名单不是操作系统隔离。</dd>
+              <dt data-i18n="协作模式">协作模式</dt>
+              <dd data-i18n="广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。">广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。</dd>
+            </dl>
+          </section>
+          <section class="help-topic">
+            <h3 data-i18n="常见操作">常见操作</h3>
+            <ul class="help-list">
+              <li data-i18n="跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。">跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。</li>
+              <li data-i18n="建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。">建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。</li>
+              <li data-i18n="工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。">工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。</li>
+              <li data-i18n="触发器：定时、文件变化或外部 HTTP 请求自动跑模板。">触发器：定时、文件变化或外部 HTTP 请求自动跑模板。</li>
+              <li data-i18n="MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。">MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。</li>
+            </ul>
+          </section>
+          <section class="help-topic">
+            <h3 data-i18n="边界">边界</h3>
+            <p class="field-note" data-i18n="工作目录白名单限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。">工作目录白名单限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。</p>
+          </section>
+          <div class="help-actions">
+            <button class="btn btn-quiet" id="help-onboard" type="button" data-i18n="重新打开快速开始">重新打开快速开始</button>
+            <button class="btn btn-quiet" id="help-settings" type="button" data-i18n="打开设置">打开设置</button>
+          </div>
+        </div>
       </div>
     </dialog>
 

@@ -1164,6 +1164,42 @@ body {
   .onboard-card-actions { margin-left: 0; }
 }
 
+/* 示例模板（UI-06）：工作流侧栏的「书」按钮打开。 */
+.wf-example-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.wf-example {
+  display: flex; align-items: flex-start; gap: var(--space-4);
+  padding: 12px;
+  border: 1px solid var(--separator); border-radius: var(--radius-panel);
+}
+.wf-example-text { flex: 1 1 auto; min-width: 0; }
+.wf-example-text strong { display: block; font-size: var(--text-sm); font-weight: 600; }
+.wf-example-text p {
+  margin: 3px 0 0; font-size: var(--text-xs); line-height: 1.55; color: var(--content-3);
+}
+.wf-example-meta {
+  display: block; margin-top: 4px;
+  font-size: var(--text-xs); color: var(--content-3); font-variant-numeric: tabular-nums;
+}
+.wf-example .btn { flex: none; }
+#wf-example-note.is-error { color: var(--err); }
+
+/* 帮助（UI-06）：三段——三个词、常见操作、边界。 */
+.help-body { display: flex; flex-direction: column; gap: 16px; }
+.help-topic h3 { margin: 0 0 8px; font-size: var(--text-md); font-weight: 600; }
+.help-topic + .help-topic { border-top: 1px solid var(--separator); padding-top: 14px; }
+.help-kv {
+  display: grid; grid-template-columns: 84px 1fr; gap: 6px 12px;
+  margin: 0; font-size: var(--text-sm);
+}
+.help-kv dt { color: var(--content-3); }
+.help-kv dd { margin: 0; color: var(--content-2); line-height: 1.55; }
+.help-list {
+  margin: 0; padding-left: 18px;
+  display: flex; flex-direction: column; gap: 6px;
+  font-size: var(--text-sm); line-height: 1.55; color: var(--content-2);
+}
+.help-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
 /* ── 指令台 ─────────────────────────────────────────────── */
 
 .composer { flex: none; padding: 0 14px 14px; }

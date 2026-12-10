@@ -2,7 +2,8 @@
    零依赖、零构建。节点位置用绝对坐标，连线用一层 SVG；所有动态文本走
    textContent，不拼 HTML 字符串。 */
 
-import { t } from './i18n.js';
+import { getLocale, t } from './i18n.js';
+import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from './examples.js';
 import { explainNode } from './node-explain.js';
 import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
 import {
@@ -185,6 +186,12 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     closePreview: document.getElementById('close-wf-preview'),
     run: document.getElementById('wf-run'),
     newBtn: document.getElementById('wf-new'),
+    // 示例模板（UI-06）
+    examplesBtn: document.getElementById('wf-examples'),
+    exampleDialog: document.getElementById('wf-example-dialog'),
+    exampleList: document.getElementById('wf-example-list'),
+    exampleNote: document.getElementById('wf-example-note'),
+    exampleClose: document.getElementById('wf-example-close'),
     close: document.getElementById('wf-close'),
     layout: document.getElementById('wf-layout'),
     zoomIn: document.getElementById('wf-zoom-in'),
@@ -372,7 +379,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state.nodes = [first];
     state.selectedId = first.id;
     state.selectedEdge = null;
-    state.dirty = true;
+    // 空白草稿不算「未保存」：刚打开工作流视图时自动建的那一个节点，
+    // 不该让「使用示例 / 离开视图」弹一句「修改会丢失」。
+    state.dirty = false;
     state.history = [];
     state.future = [];
     state.keyboardConnect = null;
@@ -429,6 +438,84 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       li.append(button);
       dom.templates.append(li);
     }
+  }
+
+  /* ── 示例模板（UI-06） ───────────────────────────────── */
+
+  /** 验证节点必须指定审查者；示例不绑定机器，取本机第一个真正可用的。 */
+  function firstUsableHarnessId() {
+    const item = state.harnesses.find(
+      (harness) => harness.detected && harness.probeOk !== false && harness.authStatus !== 'missing',
+    );
+    return item?.id || '';
+  }
+
+  function renderExamples() {
+    if (!dom.exampleList) return;
+    dom.exampleList.replaceChildren();
+    for (const example of WORKFLOW_EXAMPLES) {
+      const text = exampleText(example, getLocale());
+      const card = h('div', 'wf-example');
+      const body = h('div', 'wf-example-text');
+      body.append(h('strong', '', text.name));
+      body.append(h('p', '', text.description));
+      body.append(h('small', 'wf-example-meta', t('{n} 个节点', {
+        n: example.graph.tasks.length,
+      })));
+      const use = h('button', 'btn btn-primary btn-sm', t('使用这个示例'));
+      use.type = 'button';
+      use.addEventListener('click', () => {
+        createFromExample(example, use).catch((error) => notify(error.message, 'error'));
+      });
+      card.append(body, use);
+      dom.exampleList.append(card);
+    }
+    dom.exampleNote.classList.remove('is-error');
+    dom.exampleNote.textContent = t('示例会建成新模板，不会改动现有模板。');
+  }
+
+  async function createFromExample(example, button) {
+    if (state.dirty && !window.confirm(t('当前修改还没保存，使用示例会丢失。继续？'))) return;
+    const harness = firstUsableHarnessId();
+    if (!harness) {
+      dom.exampleNote.classList.add('is-error');
+      dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
+      return;
+    }
+    const text = exampleText(example, getLocale());
+    button.disabled = true;
+    try {
+      // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
+      const data = await request('/api/workflows', {
+        method: 'POST',
+        body: {
+          name: text.name,
+          description: text.description,
+          graph: prepareExampleGraph(example, harness),
+        },
+      });
+      await loadTemplates();
+      await selectTemplate(data.workflow.id);
+      closeExamples();
+      notify(t('已从示例创建「{name}」', { name: text.name }));
+    } catch (error) {
+      dom.exampleNote.classList.add('is-error');
+      dom.exampleNote.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function openExamples() {
+    renderExamples();
+    if (typeof dom.exampleDialog?.showModal === 'function') dom.exampleDialog.showModal();
+    else dom.exampleDialog?.setAttribute('open', '');
+  }
+
+  function closeExamples() {
+    if (!dom.exampleDialog) return;
+    if (typeof dom.exampleDialog.close === 'function') dom.exampleDialog.close();
+    else dom.exampleDialog.removeAttribute('open');
   }
 
   /* ── 画布 ────────────────────────────────────────────── */
@@ -2203,6 +2290,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     if (state.dirty && !window.confirm(t('当前修改还没保存，新建会丢失。继续？'))) return;
     newDraft();
   });
+  dom.examplesBtn?.addEventListener('click', openExamples);
+  dom.exampleClose?.addEventListener('click', closeExamples);
   dom.save.addEventListener('click', () => save());
   // 节点搜索（U04）：实时高亮；Enter 选中并居中第一个匹配，Escape 清空。
   dom.search?.addEventListener('input', () => searchNodes(dom.search.value));

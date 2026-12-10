@@ -288,6 +288,12 @@ const ui = {
   onboardFinish: document.getElementById('onboard-finish'),
   onboardSkip: document.getElementById('onboard-skip'),
   onboardClose: document.getElementById('onboard-close'),
+  // 帮助（UI-06）
+  openHelp: document.getElementById('open-help'),
+  helpDialog: document.getElementById('help-dialog'),
+  helpClose: document.getElementById('help-close'),
+  helpOnboard: document.getElementById('help-onboard'),
+  helpSettings: document.getElementById('help-settings'),
   emptyModeDesc: document.getElementById('empty-mode-desc'),
   channels: document.getElementById('channels'),
   runViews: document.getElementById('run-views'),
@@ -1522,6 +1528,37 @@ async function finishOnboarding() {
     ui.onboardFinish.disabled = false;
   }
 }
+
+/* ── 帮助（UI-06） ─────────────────────────────────────── */
+
+function openHelp() {
+  if (!ui.helpDialog) return;
+  if (typeof ui.helpDialog.showModal === 'function') ui.helpDialog.showModal();
+  else ui.helpDialog.setAttribute('open', '');
+}
+
+function closeHelp() {
+  if (!ui.helpDialog) return;
+  if (typeof ui.helpDialog.close === 'function') ui.helpDialog.close();
+  else ui.helpDialog.removeAttribute('open');
+}
+
+/** `?` 只在非输入场景触发；F1 任何时候都开。 */
+function isTypingTarget(target) {
+  const tag = target?.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    || target?.isContentEditable === true;
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented) return;
+  const asked = event.key === 'F1'
+    || (event.key === '?' && !isTypingTarget(event.target));
+  if (!asked) return;
+  event.preventDefault();
+  if (ui.helpDialog?.open) closeHelp();
+  else openHelp();
+});
 
 function renderEmpty() {
   if (state.run) return;
@@ -6688,6 +6725,18 @@ function bindEvents() {
     } finally {
       ui.onboardRedetect.disabled = false;
     }
+  });
+
+  /* 帮助（UI-06）：工具栏问号 + F1/?；两个按钮分别回到快速开始与设置。 */
+  ui.openHelp?.addEventListener('click', openHelp);
+  ui.helpClose?.addEventListener('click', closeHelp);
+  ui.helpOnboard?.addEventListener('click', () => {
+    closeHelp();
+    openOnboarding();
+  });
+  ui.helpSettings?.addEventListener('click', () => {
+    closeHelp();
+    openSettings();
   });
 
   ui.setAdvanced?.addEventListener('change', () => {
