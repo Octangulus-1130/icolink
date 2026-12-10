@@ -74,6 +74,28 @@ export function mergeTimelineRows(current, incoming) {
 }
 
 /**
+ * 运行概况的分桶（UI-04）。
+ *
+ * 前五个按任务状态分桶（互斥，和总任务数对得上）；「待人工」是其中需要你
+ * 处理的那部分，属于子集而不是第六个桶——把失败且等人工的任务从「失败」里
+ * 挪走，会让失败数凭空变少。界面上它标成「其中待人工」，不会被当成相加项。
+ */
+export function overviewCounts(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const stateOf = (row) => String(row.state || '');
+  const count = (states) => list.filter((row) => states.includes(stateOf(row))).length;
+  return {
+    done: count(['COMPLETED']),
+    failed: count(['FAILED', 'TIMED_OUT']),
+    skipped: count(['SKIPPED']),
+    blocked: count(['BLOCKED']),
+    active: count(['PENDING', 'RUNNING']),
+    waiting: list.filter((row) => row.needsHuman).length,
+    total: list.length,
+  };
+}
+
+/**
  * 时间线行：事件已经是按发生顺序记的，但快照只带最近 24 条，仍按 at+seq
  * 排一次；没有事件（老记录 / 刚开始跑）时用步骤的开始/结束时间兜底。
  */

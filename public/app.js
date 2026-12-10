@@ -4,10 +4,13 @@
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { explainFailure, shortFailureText } from './diagnostics.js';
 import { progressOf } from './progress.js';
-import { buildTaskRows, buildTimelineRows, mergeTimelineRows } from './run-views.js';
+import {
+  buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts,
+} from './run-views.js';
 import { joinView } from './workflow-preview.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
+import { askUnsaved, bindUnsavedDialog } from './unsaved.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -3914,21 +3917,15 @@ function renderRunOverview(run, rows) {
   ui.runOverview.hidden = !show;
   if (!show) return;
 
-  const tally = (states) => list.filter((row) => states.includes(String(row.state))).length;
-  const done = tally(['COMPLETED']);
-  const failed = tally(['FAILED', 'TIMED_OUT']);
-  const skipped = tally(['SKIPPED']);
-  const blocked = tally(['BLOCKED']);
-  const waiting = list.filter((row) => row.needsHuman).length;
-  const active = tally(['PENDING', 'RUNNING']);
+  const counts = overviewCounts(list);
   const stats = [];
-  if (done) stats.push([done, t('完成'), 'ok']);
-  if (failed) stats.push([failed, t('失败'), 'failed']);
-  if (skipped) stats.push([skipped, t('跳过'), 'skipped']);
-  if (blocked) stats.push([blocked, t('阻断'), 'blocked']);
-  if (waiting) stats.push([waiting, t('待人工'), 'warn']);
-  if (active) stats.push([active, t('进行中'), 'active']);
-  stats.push([list.length, t('总任务'), 'total']);
+  if (counts.done) stats.push([counts.done, t('完成'), 'ok']);
+  if (counts.failed) stats.push([counts.failed, t('失败'), 'failed']);
+  if (counts.skipped) stats.push([counts.skipped, t('跳过'), 'skipped']);
+  if (counts.blocked) stats.push([counts.blocked, t('阻断'), 'blocked']);
+  if (counts.waiting) stats.push([counts.waiting, t('其中待人工'), 'warn']);
+  if (counts.active) stats.push([counts.active, t('进行中'), 'active']);
+  stats.push([counts.total, t('总任务'), 'total']);
   ui.roCounts.replaceChildren(...stats.map(([value, label, kind]) => {
     const box = elem('div', `ro-stat ro-${kind}`);
     box.append(elem('strong', '', String(value)), elem('span', '', label));
@@ -6355,31 +6352,6 @@ let triggersView = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
-let unsavedResolve = null;
-
-/** 三选一：返回 'save' | 'discard' | 'cancel'。 */
-function askUnsaved({ title, message, saveLabel } = {}) {
-  return new Promise((resolve) => {
-    if (unsavedResolve) {
-      const pending = unsavedResolve;
-      unsavedResolve = null;
-      pending('cancel');
-    }
-    ui.unsavedTitle.textContent = title || t('有未保存的修改');
-    ui.unsavedMessage.textContent = message || t('离开后这些修改会丢失。');
-    if (ui.unsavedSave) ui.unsavedSave.textContent = saveLabel || t('保存并离开');
-    unsavedResolve = resolve;
-    showSheet(ui.unsavedDialog);
-  });
-}
-
-function finishUnsaved(choice) {
-  if (!unsavedResolve) return;
-  const resolve = unsavedResolve;
-  unsavedResolve = null;
-  hideSheet(ui.unsavedDialog);
-  resolve(choice);
-}
 
 /** 当前视图的「未保存守卫」。没有守卫或没有改动就返回 null。 */
 function dirtyGuard() {
@@ -6532,14 +6504,8 @@ function bindEvents() {
   ui.shareAllow?.addEventListener('change', () => {
     if (ui.shareCreate) ui.shareCreate.disabled = ui.shareAllow.checked !== true;
   });
-  // 未保存修改（UI-01）：三个按钮都只解析一次，关闭后不再重复 resolve。
-  ui.unsavedSave?.addEventListener('click', () => finishUnsaved('save'));
-  ui.unsavedDiscard?.addEventListener('click', () => finishUnsaved('discard'));
-  ui.unsavedCancel?.addEventListener('click', () => finishUnsaved('cancel'));
-  ui.unsavedDialog?.addEventListener('cancel', (event) => {
-    event.preventDefault();
-    finishUnsaved('cancel');
-  });
+  // 未保存修改（UI-01）：三选一的按钮与 Esc 统一在 unsaved.js 里绑一次。
+  bindUnsavedDialog();
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
   ui.projectExport?.addEventListener('click', () => {

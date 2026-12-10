@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTaskRows, buildTimelineRows, mergeTimelineRows } from '../public/run-views.js';
+import { buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts } from '../public/run-views.js';
 
 /**
  * C03-2：运行详情从「只有对话」扩成任务视图与时间线。
@@ -156,4 +156,41 @@ test('U02 时间线合并：按 at+seq 升序，重复事件用新快照覆盖',
 test('U02 时间线合并：空输入与非法输入不抛错', () => {
   assert.deepEqual(mergeTimelineRows(null, undefined), []);
   assert.deepEqual(mergeTimelineRows([], []), []);
+});
+
+test('UI-04 运行概况分桶：状态桶互斥求和等于总数，待人工是子集', () => {
+  const rows = [
+    { state: 'COMPLETED' },
+    { state: 'FAILED' },
+    { state: 'FAILED', needsHuman: true },
+    { state: 'TIMED_OUT' },
+    { state: 'SKIPPED' },
+    { state: 'BLOCKED' },
+    { state: 'BLOCKED', needsHuman: true },
+    { state: 'RUNNING' },
+    { state: 'PENDING', needsHuman: true },
+  ];
+  const counts = overviewCounts(rows);
+  assert.deepEqual(counts, {
+    done: 1,
+    failed: 3,
+    skipped: 1,
+    blocked: 2,
+    active: 2,
+    waiting: 3,
+    total: 9,
+  });
+  const stateSum = counts.done + counts.failed + counts.skipped
+    + counts.blocked + counts.active;
+  assert.equal(stateSum, counts.total, '状态桶之和应等于总任务数');
+  assert.ok(counts.waiting <= counts.total, '待人工是子集，不能超过总数');
+});
+
+test('UI-04 运行概况分桶：空输入与未知状态不炸', () => {
+  assert.deepEqual(overviewCounts(null), {
+    done: 0, failed: 0, skipped: 0, blocked: 0, active: 0, waiting: 0, total: 0,
+  });
+  const counts = overviewCounts([{ state: 'CANCELLED' }, { state: undefined }]);
+  assert.equal(counts.total, 2);
+  assert.equal(counts.failed, 0);
 });

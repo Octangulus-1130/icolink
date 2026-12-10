@@ -75,6 +75,8 @@ export const STATIC_FILES = new Map([
   ['/workflow-preview.js', ['workflow-preview.js', 'text/javascript; charset=utf-8']],
   // UI-04：错误诊断是独立模块。白名单漏一个，整个 app.js 都不会执行。
   ['/diagnostics.js', ['diagnostics.js', 'text/javascript; charset=utf-8']],
+  // UI-01：未保存三选一被视图与编辑器共用，同样要登记。
+  ['/unsaved.js', ['unsaved.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
@@ -2576,8 +2578,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       } catch {
         /* 停不下来也要把服务关掉 */
       }
+      const closed = new Promise((resolve) => server.close(resolve));
+      // keep-alive 连接不会因为 close() 自己断开：Node 20 上实测会把关闭
+      // 一直挂到超时（CI 的 windows-latest · node 20 因此卡满 20 分钟）。
+      // 关服务时主动收掉所有连接，再等 close 回调。
+      server.closeAllConnections?.();
       await Promise.all([
-        new Promise((resolve) => server.close(resolve)),
+        closed,
         core.bridge?.close?.() ?? Promise.resolve(),
       ]);
     },

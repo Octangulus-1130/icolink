@@ -295,6 +295,14 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(preview, /校验/);
   await page.click('#wf-preview-cancel');
 
+  // 视图内换模板也要走三选一（UI-01），不能悄悄丢掉草稿。
+  await page.locator('.wf-template').filter({ hasText: '子流程：取数' }).click();
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#unsaved-save').innerText(), /保存并继续/);
+  await page.click('#unsaved-cancel');
+  assert.equal(await page.locator('#unsaved-dialog[open]').count(), 0);
+  assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '取消后应留在原模板');
+
   // 未保存修改（UI-01）：自动布局会改节点位置 → dirty；切视图必须询问。
   await page.click('#wf-layout');
   await page.click('#nav-sessions');
@@ -526,6 +534,12 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#nav-triggers');
   await page.click(`#trg-list .trg-item[data-id="${fileTrigger.trigger.id}"]`);
   assert.equal(await page.locator('#trg-recursive').isChecked(), true);
+  // 未保存时测试/触发是禁用的：服务端只有旧配置，不能拿它冒充新配置。
+  await page.fill('#trg-name', 'E2E 监听改名');
+  assert.equal(await page.locator('#trg-test').isDisabled(), true, '未保存时不能测试旧配置');
+  await page.click('#trg-save');
+  await page.waitForSelector('#trg-test:not([disabled])');
+  assert.equal(core.triggers.get(fileTrigger.trigger.id).name, 'E2E 监听改名');
   await page.click('#trg-test');
   await page.waitForSelector('#trg-test-dialog[open]');
   assert.match(await page.locator('#trg-test-body').innerText(), /递归/);

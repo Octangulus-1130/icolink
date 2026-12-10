@@ -12,6 +12,7 @@
 import { t } from './i18n.js';
 import { decideRefresh, watchFormEdits } from './trigger-draft.js';
 import { remainingUnit, triggerHealth } from './trigger-health.js';
+import { askUnsaved } from './unsaved.js';
 
 const TYPE_LABEL = {
   schedule: '定时',
@@ -214,7 +215,9 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       small.textContent = subtitleOf(trigger);
       text.append(strong, small);
       button.append(dot, text);
-      button.addEventListener('click', () => select(trigger.id));
+      button.addEventListener('click', () => {
+      select(trigger.id).catch((error) => notify(error.message, 'error'));
+    });
       li.append(button);
       dom.list.append(li);
     }
@@ -309,10 +312,24 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     }
   }
 
-  function select(id, { keepDirty = false } = {}) {
+  /**
+   * 视图内的「未保存」守卫（UI-01）：换触发器 / 新建都走同一套三选一。
+   * @returns {Promise<boolean>} 是否可以继续
+   */
+  async function confirmDiscard(message) {
+    if (!state.dirty) return true;
+    const choice = await askUnsaved({ message, saveLabel: t('保存并继续') });
+    if (choice === 'cancel') return false;
+    if (choice === 'save') return save(null, { silent: true });
+    return true;
+  }
+
+  async function select(id, { keepDirty = false } = {}) {
     const trigger = state.triggers.find((item) => item.id === id);
-    if (!trigger) return;
-    if (state.dirty && !keepDirty && !window.confirm(t('当前改动还没保存，切换会丢失。继续？'))) return;
+    if (!trigger) return false;
+    if (state.dirty && !keepDirty) {
+      if (!(await confirmDiscard(t('当前改动还没保存，切换会丢失。')))) return false;
+    }
     state.current = trigger;
     state.dirty = false;
     state.clearSecret = false;
@@ -339,6 +356,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     renderStatus();
     updateActions();
     dom.hint.hidden = true;
+    return true;
   }
 
   function newDraft() {
@@ -625,7 +643,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     };
   }
 
-  async function save(event) {
+  async function save(event, { silent = false } = {}) {
     event?.preventDefault();
     const payload = collect();
     if (!payload.name) {
@@ -646,7 +664,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       state.current = data.trigger;
       state.dirty = false;
       state.clearSecret = false;
-      notify(t('已保存'));
+      if (!silent) notify(t('已保存'));
       await refresh();
       if (data.trigger?.id) select(data.trigger.id, { keepDirty: true });
       return true;
@@ -659,8 +677,21 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     }
   }
 
+  /**
+   * 测试/触发前先落盘（UI-01）：表单有未保存改动时，服务端拿到的仍是旧配置。
+   * 自动保存并明确说出来，别让用户以为测的是刚改的那份。
+   */
+  async function saveBeforeAction(message) {
+    if (!state.dirty) return true;
+    const saved = await save(null, { silent: true });
+    if (!saved) return false;
+    notify(message);
+    return true;
+  }
+
   async function fire() {
     if (!state.current) return;
+    if (!(await saveBeforeAction(t('已保存当前修改，正在触发')))) return;
     dom.fire.disabled = true;
     try {
       const data = await request(`/api/triggers/${state.current.id}/fire`, {
@@ -746,6 +777,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   async function testTrigger() {
     if (!state.current) return;
+    if (!(await saveBeforeAction(t('已保存当前修改，正在测试')))) return;
     dom.test.disabled = true;
     try {
       const result = await request(`/api/triggers/${state.current.id}/test`, { method: 'POST', body: {} });
@@ -1084,8 +1116,9 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   dom.del?.addEventListener('click', remove);
   // 新建走向导：四步回答完再落盘；不想用可以跳过，直接在表单里填。
   dom.add?.addEventListener('click', () => {
-    if (state.dirty && !window.confirm(t('当前改动还没保存，新建会丢失。继续？'))) return;
-    openWizard();
+    confirmDiscard(t('当前改动还没保存，新建会丢失。'))
+      .then((ok) => { if (ok) openWizard(); })
+      .catch((error) => notify(error.message, 'error'));
   });
   dom.wizClose?.addEventListener('click', closeWizard);
   dom.wizSkip?.addEventListener('click', () => {

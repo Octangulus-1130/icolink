@@ -6,6 +6,7 @@ import { getLocale, t } from './i18n.js';
 import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from './examples.js';
 import { explainNode } from './node-explain.js';
 import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
+import { askUnsaved } from './unsaved.js';
 import {
   JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
@@ -432,8 +433,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       button.append(h('strong', '', item.name || item.id));
       button.append(h('span', '', `v${item.version} · ${t('{n} 个节点', { n: item.tasks })}`));
       button.addEventListener('click', () => {
-        if (state.dirty && !window.confirm(t('当前修改还没保存，切换会丢失。继续？'))) return;
-        selectTemplate(item.id).catch((error) => notify(error.message, 'error'));
+        switchTemplate(item.id).catch((error) => notify(error.message, 'error'));
       });
       li.append(button);
       dom.templates.append(li);
@@ -474,9 +474,26 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     dom.exampleNote.textContent = t('示例会建成新模板，不会改动现有模板。');
   }
 
+  /**
+   * 视图内的「未保存」守卫（UI-01）：换模板 / 新建 / 用示例 / 清空都走同一套
+   * 三选一，不再用 confirm 把「取消」和「放弃」混成一个按钮。
+   * @returns {Promise<boolean>} 是否可以继续
+   */
+  async function confirmDiscard(message) {
+    if (!state.dirty) return true;
+    const choice = await askUnsaved({ message, saveLabel: t('保存并继续') });
+    if (choice === 'cancel') return false;
+    if (choice === 'save') return save({ silent: true });
+    return true;
+  }
+
+  async function switchTemplate(id) {
+    if (!(await confirmDiscard(t('当前修改还没保存，切换会丢失。')))) return;
+    await selectTemplate(id);
+  }
+
   async function createFromExample(example, button) {
-    if (state.dirty && !window.confirm(t('当前修改还没保存，使用示例会丢失。继续？'))) return;
-    const harness = firstUsableHarnessId();
+    if (!(await confirmDiscard(t('当前修改还没保存，使用示例会丢失。')))) return;    const harness = firstUsableHarnessId();
     if (!harness) {
       dom.exampleNote.classList.add('is-error');
       dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
@@ -2211,7 +2228,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   async function removeTemplate() {
     if (!state.current?.id) {
-      if (state.dirty && !window.confirm(t('当前修改还没保存，清空会丢失。继续？'))) return;
+      if (!(await confirmDiscard(t('当前修改还没保存，清空会丢失。')))) return;
       newDraft();
       return;
     }
@@ -2287,8 +2304,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   }
 
   dom.newBtn.addEventListener('click', () => {
-    if (state.dirty && !window.confirm(t('当前修改还没保存，新建会丢失。继续？'))) return;
-    newDraft();
+    confirmDiscard(t('当前修改还没保存，新建会丢失。'))
+      .then((ok) => { if (ok) newDraft(); })
+      .catch((error) => notify(error.message, 'error'));
   });
   dom.examplesBtn?.addEventListener('click', openExamples);
   dom.exampleClose?.addEventListener('click', closeExamples);

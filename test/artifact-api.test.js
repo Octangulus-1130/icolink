@@ -23,11 +23,33 @@ import { ArtifactManager } from '../src/artifacts/manager.js';
 import { ArtifactRegistry } from '../src/artifacts/registry.js';
 import { artifactIdOf } from '../src/artifacts/metadata.js';
 
+/**
+ * 临时目录在文件级别统一清理。
+ *
+ * 每个 test 的 t.after 是按注册顺序跑的：先注册的「删目录」会跑在「关服务」
+ * 前面。服务还开着、产物索引还在写，Windows 上就会 ENOTEMPTY；更糟的是
+ * 删目录抛错后同一测试后面的 after 不再执行，server 一直开着，整个文件挂到
+ * CI 超时。放在文件级别清理，等所有服务的 close 都完成后再删。
+ */
+const TEMP_DIRS = [];
+
 function tempDir(t, prefix = 'icolink-api-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  TEMP_DIRS.push(dir);
   return dir;
 }
+
+test.after(() => {
+  for (const dir of TEMP_DIRS.splice(0)) {
+    try {
+      fs.rmSync(dir, {
+        recursive: true, force: true, maxRetries: 20, retryDelay: 50,
+      });
+    } catch {
+      /* 清理失败不该再让一次已经跑完的测试变红 */
+    }
+  }
+});
 
 async function boot(t, { roots, manager, store = { get: () => null } }) {
   const token = 'test-token';
@@ -40,7 +62,9 @@ async function boot(t, { roots, manager, store = { get: () => null } }) {
     },
   };
   const started = await startServer({ core, token, port: 0 });
-  t.after(() => started.close());
+  // 必须 await：Node 20 上只是「返回」一个 close Promise 时，文件结束时
+  // keep-alive 连接还没收完，整组测试会挂到超时。
+  t.after(async () => { await started.close(); });
   const base = `http://127.0.0.1:${started.port}`;
   const auth = { Authorization: `Bearer ${token}` };
   return { base, auth, core };
