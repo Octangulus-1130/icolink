@@ -5,6 +5,16 @@
 
 ## 未发布
 
+### HTTP 响应与请求体抽离（Batch 2 起手）
+
+- 新增 `src/http/`：`response.js`（`sendJson` / `sendEmpty` / `sendExport`）、
+  `errors.js`（`asHttpError`）、`body.js`（`readJsonBody` 与 256 KiB 上限）。
+- 所有 JSON 响应仍走同一个出口：安全头、`Content-Length` 与错误码只有一份
+  实现，后续按领域拆路由时不会漏写。
+- `server.js` 从 2,596 行降到 2,006 行；顺带修掉 `sendJson` 两条语句挤在
+  一行、`asHttpError` 注释与函数分离两处格式问题。
+- 验证：全量单测 1,341 通过 / 0 失败；E2E 5/5；lint 0 error。
+
 ### Harness 配置清洗抽离（Batch 1 第四刀）
 
 - 新增 `src/config/harness-schema.js`：命令与参数清洗、环境变量白名单、

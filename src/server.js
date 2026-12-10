@@ -38,12 +38,14 @@ import { normalizeTemplate } from './workflows/schema.js';
 import { triggerSummary, validateTrigger } from './triggers/schema.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
+import { sendEmpty, sendExport, sendJson } from './http/response.js';
+import { asHttpError } from './http/errors.js';
+import { readJsonBody } from './http/body.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const MAX_BODY = 256 * 1024;
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
 
@@ -107,25 +109,7 @@ function sandboxSummary() {
   };
 }
 
-function sendJson(res, status, payload) {  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    ...SECURITY_HEADERS,
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-  });
-  res.end(body);
-}
 
-function sendEmpty(res, status) {
-  res.writeHead(status, SECURITY_HEADERS);
-  res.end();
-}
-
-/**
- * 产物层的错误自带 HTTP 语义（403/404/400），但 `ArtifactError` 不是
- * `HttpError`。不转换的话，一次「文件已不在」会变成 500「服务内部错误」，
- * 而真正的原因（被删了 / 不在授权范围）被吞掉。
- */
 /**
  * 解析导出目录（P-307）。
  *
@@ -249,43 +233,6 @@ function assertProjectScope(core, projectId, cwd) {
     throw new HttpError(409, '项目的文件范围已失效，请编辑项目后重试', 'project_roots_empty');
   }
   if (cwd) authorizeCwd(cwd, roots);
-}
-
-function sendExport(res, { path: file, bytes }, manifest) {
-  sendJson(res, 201, {
-    path: file,
-    bytes,
-    summary: describeBundle(manifest),
-    manifest,
-  });
-}
-
-function asHttpError(error) {
-  if (error?.name === 'ArtifactError') {
-    return new HttpError(error.status || 400, error.message, error.code || 'artifact_error');
-  }
-  return error;
-}
-
-async function readJsonBody(req) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, '请求体过大', 'body_too_large');
-    chunks.push(chunk);
-  }
-  if (!chunks.length) return {};
-  let parsed;
-  try {
-    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw new HttpError(400, '请求体不是合法 JSON', 'bad_json');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new HttpError(400, '请求体必须是一个对象', 'bad_body');
-  }
-  return parsed;
 }
 
 function publicHarness(harness) {
