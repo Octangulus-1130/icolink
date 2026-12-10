@@ -2,6 +2,7 @@
    零依赖、零构建。动态文本一律走 textContent，不拼 HTML 字符串。 */
 
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
+import { explainFailure, shortFailureText } from './diagnostics.js';
 import { progressOf } from './progress.js';
 import { buildTaskRows, buildTimelineRows, mergeTimelineRows } from './run-views.js';
 import { joinView } from './workflow-preview.js';
@@ -16,6 +17,9 @@ const PROJECT_KEY = 'icolink.project';
 const SIDEBAR_KEY = 'icolink.sidebar';
 const LOCALE_KEY = 'icolink.locale';
 const THEME_KEY = 'icolink.theme';
+// 环境摘要只在第一次发现风险时自动展开，之后尊重用户自己的折叠。
+// 放在模块顶部：refreshComposer 在初始化阶段就会跑，晚于函数定义的 let 会 TDZ。
+let envAutoOpened = false;
 // 与 src/status.js 的 TERMINAL_STATES 保持一致。服务端是唯一权威，
 // 这里只用于「还要不要继续接流」这类本地判断。
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
@@ -263,6 +267,23 @@ const ui = {
   channels: document.getElementById('channels'),
   runViews: document.getElementById('run-views'),
   runTasks: document.getElementById('run-tasks'),
+  // 运行概况（UI-04）
+  runOverview: document.getElementById('run-overview'),
+  roCounts: document.getElementById('ro-counts'),
+  roProblem: document.getElementById('ro-problem'),
+  roProblemTitle: document.getElementById('ro-problem-title'),
+  roProblemHelp: document.getElementById('ro-problem-help'),
+  roTechnical: document.getElementById('ro-technical'),
+  roTechnicalText: document.getElementById('ro-technical-text'),
+  roActions: document.getElementById('ro-actions'),
+  roTasks: document.getElementById('ro-tasks'),
+  roArtifacts: document.getElementById('ro-artifacts'),
+  // 执行环境摘要（UI-04）
+  envSummary: document.getElementById('env-summary'),
+  envBrief: document.getElementById('env-brief'),
+  envFlag: document.getElementById('env-flag'),
+  envGrid: document.getElementById('env-grid'),
+  envWarnings: document.getElementById('env-warnings'),
   runTimeline: document.getElementById('run-timeline'),
   runTimelineNote: document.getElementById('run-timeline-note'),
   runTimelineMore: document.getElementById('run-timeline-more'),
@@ -296,6 +317,16 @@ const ui = {
   bootCopy: document.getElementById('boot-copy'),
   bootActions: document.getElementById('boot-actions'),
   settingsDialog: document.getElementById('settings-dialog'),
+  setSearch: document.getElementById('set-search'),
+  setAdvanced: document.getElementById('set-advanced'),
+  setSearchNote: document.getElementById('set-search-note'),
+  // 未保存修改（UI-01）：三选一，不用 window.confirm 的两选一。
+  unsavedDialog: document.getElementById('unsaved-dialog'),
+  unsavedTitle: document.getElementById('unsaved-title'),
+  unsavedMessage: document.getElementById('unsaved-message'),
+  unsavedSave: document.getElementById('unsaved-save'),
+  unsavedDiscard: document.getElementById('unsaved-discard'),
+  unsavedCancel: document.getElementById('unsaved-cancel'),
   settingsForm: document.getElementById('settings-form'),
   setLocale: document.getElementById('set-locale'),
   setTheme: document.getElementById('set-theme'),
@@ -1612,9 +1643,95 @@ function bindAttachments() {
   });
 }
 
+function envPair(label, value) {
+  const wrap = elem('div', 'env-pair');
+  wrap.append(elem('dt', '', label), elem('dd', '', value));
+  return wrap;
+}
+
+/**
+ * 执行环境摘要（UI-04）。
+ *
+ * 说的是「这一次实际会以什么权限跑」，不是设置页里选了什么：
+ * 例如设置要求强制沙箱但本机没有机制，这里必须显示「会被拒绝」而不是「已隔离」。
+ */
+function renderEnvSummary() {
+  if (!ui.envGrid) return;
+  const settings = state.settings || {};
+  const project = state.projects.find((item) => item.id === state.projectId) || null;
+  const harnesses = selectedHarnesses();
+  const undetected = harnesses.filter((item) => item.detected === false);
+  const sandbox = settings.sandbox || {};
+  const best = state.sandbox?.best || '';
+  const mode = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
+  const warnings = [];
+
+  let isolation = t('未启用');
+  if (mode === 'required') {
+    isolation = best ? t('强制 · {mechanism}', { mechanism: best }) : t('强制 · 本机不可用');
+    if (!best) warnings.push(t('设置要求强制沙箱，但本机没有可用机制：启动会被拒绝，而不是裸跑。'));
+  } else if (mode === 'prefer') {
+    isolation = best ? t('优先 · {mechanism}', { mechanism: best }) : t('优先 · 本机不可用');
+    if (!best) warnings.push(t('设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。'));
+  }
+  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作区限制与沙箱，跑完即失效。'));
+  if (undetected.length) {
+    warnings.push(t('这些执行者未检测到：{list}', { list: undetected.map((item) => item.id).join('、') }));
+  }
+  if (!state.cwd) warnings.push(t('还没有选择工作目录：发送前会要求选择。'));
+
+  const roots = (project?.allowedRoots || []).length
+    ? project.allowedRoots
+    : (settings.workspaceRoots || []);
+  const budget = settings.budget?.limits || {};
+  const budgetParts = [];
+  if (Number(budget.maxDurationMs) > 0) {
+    budgetParts.push(t('{m} 分钟', { m: Math.round(Number(budget.maxDurationMs) / 60000) }));
+  }
+  const network = (mode === 'off' || !best)
+    ? t('沙箱未启用，不受控')
+    : (sandbox.allowNetwork === false ? t('禁止') : t('允许'));
+  const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
+
+  const facts = [
+    [t('项目'), project?.name || t('全部运行')],
+    [t('工作目录'), state.cwd || t('未选择')],
+    [t('执行者'), harnesses.length ? harnesses.map((item) => item.name || item.id).join(' + ') : t('未选择')],
+    [t('协作模式'), String(modeName)],
+    [t('工作区限制'), roots.length ? t('{n} 个根目录', { n: roots.length }) : t('跟随全局')],
+    [t('系统级沙箱'), isolation],
+    [t('网络访问'), network],
+    [t('完全访问'), state.fullAccess ? t('是') : t('否')],
+    [t('任务预算'), budgetParts.length ? budgetParts.join(' · ') : t('未设置上限')],
+    [t('最大并发'), String(settings.maxConcurrent || 6)],
+  ];
+  ui.envGrid.replaceChildren(...facts.map(([label, value]) => envPair(label, value)));
+  ui.envWarnings.replaceChildren(...warnings.map((text) => {
+    const li = document.createElement('li');
+    li.textContent = text;
+    return li;
+  }));
+  ui.envWarnings.hidden = warnings.length === 0;
+  if (ui.envFlag) {
+    ui.envFlag.hidden = warnings.length === 0;
+    ui.envFlag.textContent = warnings.length ? t('{n} 条提醒', { n: warnings.length }) : '';
+  }
+  if (ui.envBrief) {
+    ui.envBrief.textContent = [
+      project?.name || t('全部运行'),
+      harnesses.length ? t('{n} 个执行者', { n: harnesses.length }) : t('未选执行者'),
+      isolation,
+    ].join(' · ');
+  }
+  // 有风险时自动展开一次；用户自己收起后不再抢回焦点。
+  if (warnings.length && !envAutoOpened) {
+    ui.envSummary.open = true;
+    envAutoOpened = true;
+  }
+}
+
 function refreshComposer() {
-  const count = selectedHarnesses().length;
-  const effectiveSynth = state.synthesize && count > 1;
+  const count = selectedHarnesses().length;  const effectiveSynth = state.synthesize && count > 1;
 
   ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
   const hint = composerHint();
@@ -1644,6 +1761,7 @@ function refreshComposer() {
   ui.sendBtn.disabled = !canSend();
   ui.sendLabel.textContent = state.busy ? t('发送中…') : (isRunActive() ? t('运行中') : t('发送'));
 
+  renderEnvSummary();
   renderEmpty();
   syncRunControls();
 }
@@ -3439,9 +3557,75 @@ function setRunView(view) {
   syncTimelineControls();
 }
 
+/**
+ * 运行概况（UI-04）：把「完成 / 失败 / 跳过 / 阻断 / 待人工」分开报，
+ * 再指出主要问题与下一步。一个「完成率」会把失败混进「完成」里。
+ */
+function renderRunOverview(run, rows) {
+  if (!ui.runOverview) return;
+  const list = Array.isArray(rows) ? rows : [];
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  const show = Boolean(run) && (list.length > 0 || steps.length > 0);
+  ui.runOverview.hidden = !show;
+  if (!show) return;
+
+  const tally = (states) => list.filter((row) => states.includes(String(row.state))).length;
+  const done = tally(['COMPLETED']);
+  const failed = tally(['FAILED', 'TIMED_OUT']);
+  const skipped = tally(['SKIPPED']);
+  const blocked = tally(['BLOCKED']);
+  const waiting = list.filter((row) => row.needsHuman).length;
+  const active = tally(['PENDING', 'RUNNING']);
+  const stats = [];
+  if (done) stats.push([done, t('完成'), 'ok']);
+  if (failed) stats.push([failed, t('失败'), 'failed']);
+  if (skipped) stats.push([skipped, t('跳过'), 'skipped']);
+  if (blocked) stats.push([blocked, t('阻断'), 'blocked']);
+  if (waiting) stats.push([waiting, t('待人工'), 'warn']);
+  if (active) stats.push([active, t('进行中'), 'active']);
+  stats.push([list.length, t('总任务'), 'total']);
+  ui.roCounts.replaceChildren(...stats.map(([value, label, kind]) => {
+    const box = elem('div', `ro-stat ro-${kind}`);
+    box.append(elem('strong', '', String(value)), elem('span', '', label));
+    return box;
+  }));
+
+  // 主要问题只挑一条：同一次运行里五个失败并列，用户只会更不知道先修哪个。
+  const bad = list.find((row) => row.failure || ['FAILED', 'TIMED_OUT'].includes(String(row.state)));
+  const runError = String(run.error || '');
+  let info = null;
+  if (bad) {
+    info = explainFailure(bad.failure, bad.error);
+    if (ui.roProblemTitle) ui.roProblemTitle.textContent = `${bad.title}：${info.title}`;
+  } else if (runError) {
+    info = explainFailure(run.synthesis?.failure || null, runError);
+    if (ui.roProblemTitle) ui.roProblemTitle.textContent = info.title;
+  }
+  if (ui.roProblem) ui.roProblem.hidden = !info;
+  if (info) {
+    if (ui.roProblemHelp) ui.roProblemHelp.textContent = info.help;
+    if (ui.roTechnical) ui.roTechnical.hidden = !info.raw;
+    if (ui.roTechnicalText) {
+      ui.roTechnicalText.textContent = [
+        info.raw,
+        `kind: ${info.kind}`,
+        `retryable: ${info.retryable}`,
+        bad?.stepId ? `step: ${bad.stepId}` : '',
+        run.id ? `run: ${run.id}` : '',
+      ].filter(Boolean).join('\n');
+    }
+  }
+  const canTasks = list.length > 0;
+  if (ui.roActions) ui.roActions.hidden = !canTasks;
+  if (ui.roTasks) ui.roTasks.hidden = !canTasks;
+  // 产物入口只在真的有时才给：没有产物的按钮点进去是空列表。
+  if (ui.roArtifacts) ui.roArtifacts.hidden = ui.artifactsBtn?.hidden !== false;
+}
+
 function renderRunViews(run) {
   if (!ui.runViews) return;
   const tasks = buildTaskRows(run);
+  renderRunOverview(run, tasks);
   const incoming = buildTimelineRows(run);
   if (state.timelineRunId !== run.id) {
     // 换了一次运行：时间线从头开始；快照满 24 条才认为「可能还有更早的」。
@@ -3501,10 +3685,12 @@ function renderRunViews(run) {
     if (row.needsHuman) bits.push(t('需要人工处理'));
     meta.textContent = bits.join(' · ');
     main.append(title, meta);
-    if (row.error) {
+    if (row.error || row.failure) {
       const error = document.createElement('span');
       error.className = 'rt-error';
-      error.textContent = row.error;
+      // 先说人话（标题 + 原因），原文留在 title 里，展开技术详情才看全文。
+      error.textContent = shortFailureText(row.failure, row.error);
+      if (row.error) error.title = row.error;
       main.append(error);
     }
     item.append(dot, main);
@@ -4539,22 +4725,37 @@ function renderMcpClients(data) {
   // 文案——用户要能看见它到底能做什么、配额多少。
   const builtin = data?.default;
   const builtinRow = document.createElement('li');
-  builtinRow.className = 'share-empty is-warning';
+  const builtinActions = builtin?.actions || {};
+  // 按真实动作集说话：内置身份现在是只读，不能再写成「全权限」。
+  const readOnly = !builtinActions.dispatch && !builtinActions.cancel && !builtinActions.budget;
+  builtinRow.className = readOnly ? 'share-empty' : 'share-empty is-warning';
   if (builtin) {
-    const actions = Object.entries(builtin.actions || {})
+    const actions = Object.entries(builtinActions)
       .filter(([, on]) => on === true).map(([name]) => name);
-    builtinRow.textContent = t(
-      'default（内置，全权限，兼容旧版）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 无确认',
-      {
-        h: scopeLabel(builtin.allow?.harnesses),
-        p: scopeLabel(builtin.allow?.projects),
-        m: scopeLabel(builtin.allow?.modes),
-        a: actions.length ? actions.join(' / ') : t('无'),
-        quota: mcpLimitsText(builtin.limits),
-      },
-    );
+    builtinRow.textContent = readOnly
+      ? t(
+        'default（内置，只读）：Harness {h} · 项目 {p} · 模式 {m} · 配额 {quota} · 高风险确认{confirm}。要跑任务请建具名客户端。',
+        {
+          h: scopeLabel(builtin.allow?.harnesses),
+          p: scopeLabel(builtin.allow?.projects),
+          m: scopeLabel(builtin.allow?.modes),
+          quota: mcpLimitsText(builtin.limits),
+          confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
+        },
+      )
+      : t(
+        'default（内置，可派发）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 高风险确认{confirm}',
+        {
+          h: scopeLabel(builtin.allow?.harnesses),
+          p: scopeLabel(builtin.allow?.projects),
+          m: scopeLabel(builtin.allow?.modes),
+          a: actions.length ? actions.join(' / ') : t('无'),
+          quota: mcpLimitsText(builtin.limits),
+          confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
+        },
+      );
   } else {
-    builtinRow.textContent = t('default（内置）：全部 Harness、全部项目、全部动作，兼容旧版。');
+    builtinRow.textContent = t('default（内置，只读）：只能读列表与状态；要跑任务请建具名客户端。');
   }
   rows.push(builtinRow);
 
@@ -4676,9 +4877,46 @@ async function deleteMcpClient(client) {
   }
 }
 
+const SETTINGS_ADVANCED_KEY = 'icolink.settings.advanced';
+
+/**
+ * 设置分层与搜索（UI-02）。
+ *
+ * 层级只决定「默认看不看得见」；搜索优先于层级：输入关键词时命中项一律显示，
+ * 并在分组左侧加一条强调线。这样「并发」「沙箱」这类词不用先知道它在哪一层。
+ */
+function applySettingsFilter(rawQuery = '') {
+  if (!ui.settingsDialog) return;
+  const query = String(rawQuery || '').trim().toLowerCase();
+  const advanced = ui.setAdvanced?.checked === true;
+  let hits = 0;
+  let first = null;
+  for (const section of ui.settingsDialog.querySelectorAll('.field-group')) {
+    const tier = section.dataset.tier === 'advanced' ? 'advanced' : 'basic';
+    const text = String(section.textContent || '').toLowerCase();
+    const match = !query || text.includes(query);
+    // 搜索时不看层级；空查询时按层级显示。
+    const show = query ? match : (advanced || tier === 'basic');
+    section.classList.toggle('is-tier-hidden', !show);
+    section.classList.toggle('is-search-hit', Boolean(query) && match);
+    if (show && query) {
+      hits += 1;
+      if (!first) first = section;
+      // 高级选项本身是 details：命中就展开，否则搜到了也看不到内容。
+      if (section.tagName === 'DETAILS') section.open = true;
+    }
+  }
+  if (ui.setSearchNote) {
+    ui.setSearchNote.hidden = !query;
+    ui.setSearchNote.textContent = query
+      ? (hits ? t('找到 {n} 个设置分组', { n: hits }) : t('没有匹配的设置；换个关键词试试。'))
+      : '';
+  }
+  if (first) first.scrollIntoView({ block: 'nearest' });
+}
+
 function openSettings() {
-  const settings = state.settings || {};
-  const version = state.app?.version || '';
+  const settings = state.settings || {};  const version = state.app?.version || '';
   const label = version ? `v${version}` : '';
   ui.settingsVersion.textContent = label || '—';
   ui.settingsVersion.hidden = !label;
@@ -4742,6 +4980,10 @@ function openSettings() {
   ui.updateNote.textContent = '';
   ui.updateNote.classList.remove('is-error', 'is-ok');
   renderNetworkBehavior();
+  // 每次打开都从「基础设置」开始：上次的搜索词不该继续过滤这一屏。
+  if (ui.setAdvanced) ui.setAdvanced.checked = prefs.get(SETTINGS_ADVANCED_KEY, '0') === '1';
+  if (ui.setSearch) ui.setSearch.value = '';
+  applySettingsFilter('');
   if (typeof ui.settingsDialog.showModal === 'function') ui.settingsDialog.showModal();
   else ui.settingsDialog.setAttribute('open', '');
   ui.setLocale.focus();
@@ -5641,6 +5883,41 @@ const VIEW_KEY = 'icolink.view';
 const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
 let workflowEditor = null;
 let triggersView = null;
+// 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
+let currentView = '';
+let switchingView = false;
+let unsavedResolve = null;
+
+/** 三选一：返回 'save' | 'discard' | 'cancel'。 */
+function askUnsaved({ title, message, saveLabel } = {}) {
+  return new Promise((resolve) => {
+    if (unsavedResolve) {
+      const pending = unsavedResolve;
+      unsavedResolve = null;
+      pending('cancel');
+    }
+    ui.unsavedTitle.textContent = title || t('有未保存的修改');
+    ui.unsavedMessage.textContent = message || t('离开后这些修改会丢失。');
+    if (ui.unsavedSave) ui.unsavedSave.textContent = saveLabel || t('保存并离开');
+    unsavedResolve = resolve;
+    showSheet(ui.unsavedDialog);
+  });
+}
+
+function finishUnsaved(choice) {
+  if (!unsavedResolve) return;
+  const resolve = unsavedResolve;
+  unsavedResolve = null;
+  hideSheet(ui.unsavedDialog);
+  resolve(choice);
+}
+
+/** 当前视图的「未保存守卫」。没有守卫或没有改动就返回 null。 */
+function dirtyGuard() {
+  if (currentView === 'workflows') return workflowEditor;
+  if (currentView === 'triggers') return triggersView;
+  return null;
+}
 
 /**
  * 切换目的地。
@@ -5648,30 +5925,54 @@ let triggersView = null;
  * 三个区域互斥：同一时刻只有一个视图、一份侧栏正文。选中态写在
  * `aria-current="page"`（读屏能报「当前页面」），键盘 ⌘1/2/3 直达。
  */
-function setView(name) {
+async function setView(name) {
   const next = VIEW_NAMES.includes(name) ? name : 'sessions';
-  document.body.dataset.view = next;
-  if (ui.stage) ui.stage.hidden = next !== 'sessions';
-  if (ui.viewWorkflows) ui.viewWorkflows.hidden = next !== 'workflows';
-  if (ui.viewTriggers) ui.viewTriggers.hidden = next !== 'triggers';
-  if (ui.sideSessions) ui.sideSessions.hidden = next !== 'sessions';
-  if (ui.sideWorkflows) ui.sideWorkflows.hidden = next !== 'workflows';
-  if (ui.sideTriggers) ui.sideTriggers.hidden = next !== 'triggers';
-  const buttons = {
-    sessions: ui.navSessions, workflows: ui.navWorkflows, triggers: ui.navTriggers,
-  };
-  for (const [key, button] of Object.entries(buttons)) {
-    if (!button) continue;
-    if (key === next) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+  if (switchingView || next === currentView) return;
+  const guard = dirtyGuard();
+  if (guard?.isDirty?.()) {
+    const choice = await askUnsaved({
+      title: t('有未保存的修改'),
+      message: guard.describeDirty?.() || t('离开后这些修改会丢失。'),
+      saveLabel: t('保存并离开'),
+    });
+    if (choice === 'cancel') return;
+    if (choice === 'save') {
+      const saved = await guard.saveNow?.();
+      if (!saved) return; // 保存失败：留在原视图，草稿与错误提示都还在
+    } else {
+      await guard.discard?.();
+    }
   }
-  prefs.set(VIEW_KEY, next);
-  if (next === 'workflows') workflowEditor?.open();
-  if (next === 'triggers') triggersView?.open();
-  // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
-  // 一直挂着，回来再开一路，久了会叠出多个。
-  else triggersView?.stop();
-  if (next === 'sessions') refreshComposer();
+  switchingView = true;
+  try {
+    // 真正离开工作流时再收手势与轮询：取消切换不能把编辑器停掉。
+    if (currentView === 'workflows' && next !== 'workflows') workflowEditor?.suspend?.();
+    currentView = next;
+    document.body.dataset.view = next;
+    if (ui.stage) ui.stage.hidden = next !== 'sessions';
+    if (ui.viewWorkflows) ui.viewWorkflows.hidden = next !== 'workflows';
+    if (ui.viewTriggers) ui.viewTriggers.hidden = next !== 'triggers';
+    if (ui.sideSessions) ui.sideSessions.hidden = next !== 'sessions';
+    if (ui.sideWorkflows) ui.sideWorkflows.hidden = next !== 'workflows';
+    if (ui.sideTriggers) ui.sideTriggers.hidden = next !== 'triggers';
+    const buttons = {
+      sessions: ui.navSessions, workflows: ui.navWorkflows, triggers: ui.navTriggers,
+    };
+    for (const [key, button] of Object.entries(buttons)) {
+      if (!button) continue;
+      if (key === next) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    }
+    prefs.set(VIEW_KEY, next);
+    if (next === 'workflows') workflowEditor?.open();
+    if (next === 'triggers') triggersView?.open();
+    // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
+    // 一直挂着，回来再开一路，久了会叠出多个。
+    else triggersView?.stop();
+    if (next === 'sessions') refreshComposer();
+  } finally {
+    switchingView = false;
+  }
 }
 
 /** 侧栏「会话」上的待恢复计数：别的视图里也能看见有事等着。 */
@@ -5761,6 +6062,14 @@ function bindEvents() {
   });
   ui.shareAllow?.addEventListener('change', () => {
     if (ui.shareCreate) ui.shareCreate.disabled = ui.shareAllow.checked !== true;
+  });
+  // 未保存修改（UI-01）：三个按钮都只解析一次，关闭后不再重复 resolve。
+  ui.unsavedSave?.addEventListener('click', () => finishUnsaved('save'));
+  ui.unsavedDiscard?.addEventListener('click', () => finishUnsaved('discard'));
+  ui.unsavedCancel?.addEventListener('click', () => finishUnsaved('cancel'));
+  ui.unsavedDialog?.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    finishUnsaved('cancel');
   });
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
@@ -5903,6 +6212,23 @@ function bindEvents() {
 
   ui.cwdBtn.addEventListener('click', openWorkspace);
   ui.openSettings.addEventListener('click', openSettings);
+  ui.setAdvanced?.addEventListener('change', () => {
+    prefs.set(SETTINGS_ADVANCED_KEY, ui.setAdvanced.checked ? '1' : '0');
+    applySettingsFilter(ui.setSearch?.value || '');
+  });
+  ui.setSearch?.addEventListener('input', () => applySettingsFilter(ui.setSearch.value));
+  // 运行概况（UI-04）：跳到任务视图，并把第一个失败/待人工的行滚到眼前。
+  ui.roTasks?.addEventListener('click', () => {
+    setRunView('tasks');
+    window.requestAnimationFrame(() => {
+      const target = ui.runTasks?.querySelector(
+        '.run-task[data-state="FAILED"], .run-task[data-state="TIMED_OUT"], .run-task.is-needs-human',
+      );
+      target?.scrollIntoView({ block: 'center' });
+      target?.focus?.();
+    });
+  });
+  ui.roArtifacts?.addEventListener('click', () => { openArtifacts().catch(() => {}); });
   ui.checkUpdate.addEventListener('click', () => checkUpdates());
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow());
 

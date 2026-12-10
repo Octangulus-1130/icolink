@@ -1108,6 +1108,85 @@ body {
 
 .composer { flex: none; padding: 0 14px 14px; }
 
+/* 执行环境摘要（UI-04）：默认收成一行「项目 · 执行者 · 隔离」，有风险才展开。 */
+.env-summary {
+  margin: 0 0 var(--space-2);
+  padding: 0 10px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.env-summary > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 5px 0;
+  list-style: none;
+  cursor: pointer;
+  font-size: var(--text-xs);
+  color: var(--content-3);
+}
+.env-summary > summary::-webkit-details-marker { display: none; }
+.env-title { flex: none; font-weight: 600; color: var(--content-2); }
+.env-brief { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-flag { margin-left: auto; flex: none; color: var(--warn); }
+.env-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 4px 14px;
+  margin: 0 0 var(--space-2);
+}
+.env-pair { display: flex; gap: var(--space-2); min-width: 0; font-size: var(--text-xs); }
+.env-pair dt { flex: none; color: var(--content-3); }
+.env-pair dd { margin: 0; min-width: 0; color: var(--content-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.env-warnings {
+  margin: 0 0 var(--space-2);
+  padding-left: 16px;
+  display: grid;
+  gap: 2px;
+  color: var(--warn);
+  font-size: var(--text-xs);
+}
+
+/* 运行概况（UI-04）：先给结论与下一步，再看逐条任务。 */
+.run-overview {
+  margin: 0 auto var(--space-5);
+  width: min(100%, 920px);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--line-1);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  display: grid;
+  gap: var(--space-3);
+}
+.ro-head { display: flex; align-items: center; gap: var(--space-5); flex-wrap: wrap; }
+.ro-title { margin: 0; font-size: var(--text-lg); }
+.ro-counts { margin-left: auto; display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.ro-stat { min-width: 54px; padding: 2px 6px; border-radius: var(--radius-sm); background: var(--sunken); text-align: center; }
+.ro-stat strong { display: block; font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.ro-stat span { font-size: var(--text-micro); color: var(--content-3); }
+.ro-failed strong, .ro-blocked strong { color: var(--err); }
+.ro-warn strong { color: var(--warn); }
+.ro-active strong { color: var(--accent-text); }
+.ro-problem { padding-top: var(--space-3); border-top: 1px solid var(--separator); }
+.ro-problem h3 { margin: 0 0 4px; font-size: var(--text-sm); color: var(--warn); }
+.ro-problem-title { margin: 0 0 2px; font-weight: 600; }
+.ro-problem-help { margin: 0; font-size: var(--text-sm); color: var(--content-2); }
+.ro-technical { margin-top: 6px; }
+.ro-technical summary { cursor: pointer; font-size: var(--text-xs); color: var(--content-3); }
+.ro-technical pre {
+  margin: 4px 0 0;
+  padding: var(--space-3);
+  max-height: 160px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ro-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+
 .mode-hint {
   margin: 0 2px 7px;
   font-size: var(--text-sm);
@@ -1524,6 +1603,31 @@ body {
 
 .field-group { padding: 16px 0 4px; border-bottom: 1px solid var(--separator); }
 .field-group:last-child { border-bottom: 0; }
+/* 设置分层与搜索（UI-02）：默认只看基础项，常用词搜索优先于层级。 */
+.settings-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+  margin: 0 0 var(--space-2);
+}
+.settings-search { flex: 1; min-width: 180px; }
+.settings-search input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-1);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--content);
+  font-size: var(--text-sm);
+}
+.field-group.is-tier-hidden { display: none; }
+.field-group.is-search-hit {
+  box-shadow: inset 3px 0 0 var(--accent);
+  padding-left: 10px;
+}
+.settings-search-note { margin: 0 0 var(--space-2); }
 .field-group h3 {
   margin: 0 0 10px;
   font-size: var(--text-xs);

@@ -398,12 +398,12 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     if (!payload.name) {
       notify(t('触发器需要一个名字'), 'error');
       dom.name.focus();
-      return;
+      return false;
     }
     if (!payload.workflowId) {
       notify(t('先选一个工作流模板'), 'error');
       dom.workflow?.focus();
-      return;
+      return false;
     }
     dom.save.disabled = true;
     try {
@@ -416,8 +416,11 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       notify(t('已保存'));
       await refresh();
       if (data.trigger?.id) select(data.trigger.id, { keepDirty: true });
+      return true;
     } catch (error) {
+      // 失败保留草稿：dirty 不动，用户改完还能再存。
       notify(error.message, 'error');
+      return false;
     } finally {
       dom.save.disabled = false;
     }
@@ -687,5 +690,16 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     },
     refresh,
     stop: stopLive,
+    // UI-01：离开守卫接口；保存失败返回 false，草稿与提示都留在原处。
+    isDirty: () => state.dirty,
+    saveNow: () => save(),
+    discard: () => {
+      state.dirty = false;
+      state.clearSecret = false;
+      dom.hint.hidden = true;
+      if (state.current?.id) select(state.current.id, { keepDirty: true });
+      else newDraft();
+    },
+    describeDirty: () => t('你修改了触发器配置，离开后这些修改会丢失。'),
   };
 }

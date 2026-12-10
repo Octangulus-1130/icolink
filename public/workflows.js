@@ -308,16 +308,19 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
   }
 
-  /** 离开工作流：先确认未保存的改动，再让外层切回会话。 */
+  /** 离开工作流：清理放到 suspend()，未保存的确认统一由外层 setView 做。 */
   function close() {
-    if (state.dirty && !window.confirm(t('有未保存的修改，关闭会丢失。确定关闭？'))) return false;
-    // 视图关闭时把还在进行的手势一起收掉：监听器留在 window 上，下一次
-    // 打开会拿旧节点继续拖。
+    suspend();
+    onClose?.();
+    return true;
+  }
+
+  /** 真正离开视图时收掉手势与轮询；用户取消切换时不能调用。 */
+  function suspend() {
+    // 监听器留在 window 上，下一次打开会拿旧节点继续拖。
     cancelPointerGestures('view-close');
     stopPolling();
     state.connecting = null;
-    onClose?.();
-    return true;
   }
 
   async function loadContext() {
@@ -2048,8 +2051,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   async function runTemplate() {
     if (state.dirty || !state.current?.id) {
+      const wasDirty = state.dirty;
       const ok = await save({ silent: true });
       if (!ok) return;
+      // 运行前会先保存：必须说出来，否则用户不知道实际跑的是刚保存的版本。
+      if (wasDirty) notify(t('已保存当前修改，正在启动'));
     }
     if (!state.current?.id) return;
     const params = state.current.params || [];
@@ -2342,5 +2348,18 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     pushHistory();
   });
 
-  return { open, close };
+  return {
+    open,
+    close,
+    suspend,
+    // UI-01：外层离开守卫用这四个回答「有没有改动、要不要保存、放弃怎么恢复」。
+    isDirty: () => state.dirty,
+    saveNow: () => save({ silent: true }),
+    discard: async () => {
+      state.dirty = false;
+      if (state.current?.id) await selectTemplate(state.current.id);
+      else newDraft();
+    },
+    describeDirty: () => t('你修改了工作流画布或设置，离开后这些修改会丢失。'),
+  };
 }

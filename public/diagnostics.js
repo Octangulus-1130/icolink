@@ -1,0 +1,94 @@
+/**
+ * 错误诊断（UI-04）。
+ *
+ * 后端已经把失败归成 `{ kind, reason, retryable }`（见 task-graph/errors.js）。
+ * 这一层只做三件事：给用户一句能看懂的原因、一条能动手的建议、以及一份
+ * 给开发者的技术详情。不要再把「进程退出码 1」直接甩到界面上。
+ *
+ * 没有 kind 的旧记录按文本兜底分类：宁可粗一点，也不要让界面只剩原文。
+ */
+
+import { t } from './i18n.js';
+
+const TITLE = {
+  timeout: '执行超时',
+  rate_limit: '被限流',
+  network: '网络故障',
+  crash: '执行进程异常退出',
+  empty_output: '没有产出',
+  missing_command: '找不到执行命令',
+  permission: '权限不足',
+  auth: '登录或密钥失效',
+  billing: '额度或余额不足',
+  context: '上下文超长',
+  model: '模型不可用',
+  bad_argument: '参数不被接受',
+  cancelled: '已取消',
+  sandbox: '沙箱不可用',
+  workspace: '工作目录不在允许范围',
+  unknown: '执行失败',
+};
+
+const HELP = {
+  timeout: '调大单步超时，或把任务拆小；如果 CLI 在等交互输入，也会一直卡到超时。',
+  missing_command: '在设置里填对启动命令，或先安装这个 CLI。',
+  permission: '检查目标目录的权限与沙箱策略；完全访问不等于修好权限。',
+  auth: '重新登录这个执行者，或检查密钥是否过期。',
+  workspace: '检查项目的工作区根，确认目标目录在允许范围内。',
+  sandbox: '本机没有可用的沙箱机制：改用「优先」、安装 bwrap，或换一台支持隔离的机器。',
+  billing: '充值或更换可用的密钥 / 模型。',
+};
+
+/** 旧记录没有 kind：按文本兜底，顺序从「更具体」到「更泛」。 */
+function classifyByText(text) {
+  const value = String(text || '').toLowerCase();
+  if (!value) return 'unknown';
+  if (/沙箱|sandbox|bwrap|sandbox-exec/.test(value)) return 'sandbox';
+  if (/不在.*(工作区|范围)|工作目录.*(权限|范围)|cwd_forbidden|authoriz/.test(value)) return 'workspace';
+  if (/enoe?nt|找不到命令|不是内部或外部命令|command not found/.test(value)) return 'missing_command';
+  if (/eacces|eperm|permission denied|权限不足|拒绝访问/.test(value)) return 'permission';
+  if (/401|403|unauthorized|invalid token|登录.*(过期|失效)/.test(value)) return 'auth';
+  if (/超时|timeout|timed out/.test(value)) return 'timeout';
+  if (/余额|额度不足|insufficient|402/.test(value)) return 'billing';
+  if (/上下文|context length|too many tokens/.test(value)) return 'context';
+  if (/网络|network|econnreset|enotfound/.test(value)) return 'network';
+  if (/空输出|没有产出|empty output/.test(value)) return 'empty_output';
+  if (/取消|cancel/.test(value)) return 'cancelled';
+  return 'unknown';
+}
+
+/**
+ * @param {{kind?: string, reason?: string, retryable?: boolean} | null} failure
+ * @param {string} [fallbackText] 失败原文（旧记录只有这一份）
+ * @returns {{kind: string, title: string, summary: string, help: string,
+ *   retryable: boolean, raw: string}}
+ */
+export function explainFailure(failure, fallbackText = '') {
+  const known = failure?.kind && TITLE[failure.kind] ? failure.kind : '';
+  const kind = known || classifyByText(failure?.reason || fallbackText);
+  const title = t(TITLE[kind] || TITLE.unknown);
+  const raw = String(failure?.reason || fallbackText || '').trim();
+  const retryable = failure?.retryable === true;
+  let help = HELP[kind] ? t(HELP[kind]) : '';
+  if (!help) {
+    help = retryable
+      ? t('这是临时故障，可以稍后重试。')
+      : t('这类失败通常不会自己恢复，先按下面的技术详情修配置再重试。');
+  }
+  return {
+    kind,
+    title,
+    summary: raw || title,
+    help,
+    retryable,
+    raw,
+  };
+}
+
+/** 给任务行用的一行摘要：标题 + 原因，原文留在 title 属性里。 */
+export function shortFailureText(failure, fallbackText = '') {
+  const info = explainFailure(failure, fallbackText);
+  return info.raw && info.raw !== info.title
+    ? `${info.title} · ${info.raw}`
+    : info.title;
+}

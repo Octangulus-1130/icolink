@@ -253,8 +253,30 @@
         </div>
       </div>
 
-      <div class="run-views" id="run-views" role="tablist" aria-label="运行视图" data-i18n-aria="运行视图" hidden>
-        <button class="run-view-tab is-active" type="button" data-run-view="chat" role="tab" aria-selected="true" data-i18n="对话">对话</button>
+      <!-- 运行概况（UI-04）：先回答「跑成什么样、主要卡在哪、下一步做什么」，
+           再让用户去看逐条任务。完成/跳过/失败/阻断分开计数，不能只给一个
+           「完成率」把失败混进去。 -->
+      <section class="run-overview" id="run-overview" hidden>
+        <div class="ro-head">
+          <h2 class="ro-title" data-i18n="本次运行概况">本次运行概况</h2>
+          <div class="ro-counts" id="ro-counts"></div>
+        </div>
+        <div class="ro-problem" id="ro-problem" hidden>
+          <h3 data-i18n="主要问题">主要问题</h3>
+          <p class="ro-problem-title" id="ro-problem-title"></p>
+          <p class="ro-problem-help" id="ro-problem-help"></p>
+          <details class="ro-technical" id="ro-technical">
+            <summary data-i18n="技术详情">Technical details</summary>
+            <pre id="ro-technical-text"></pre>
+          </details>
+        </div>
+        <div class="ro-actions" id="ro-actions" hidden>
+          <button class="btn btn-quiet btn-sm" id="ro-tasks" type="button" data-i18n="查看任务">查看任务</button>
+          <button class="btn btn-quiet btn-sm" id="ro-artifacts" type="button" data-i18n="查看已有产物">查看已有产物</button>
+        </div>
+      </section>
+
+      <div class="run-views" id="run-views" role="tablist" aria-label="运行视图" data-i18n-aria="运行视图" hidden>        <button class="run-view-tab is-active" type="button" data-run-view="chat" role="tab" aria-selected="true" data-i18n="对话">对话</button>
         <button class="run-view-tab" type="button" data-run-view="tasks" role="tab" aria-selected="false" data-i18n="任务">任务</button>
         <button class="run-view-tab" type="button" data-run-view="timeline" role="tab" aria-selected="false" data-i18n="时间线">时间线</button>
       </div>
@@ -466,6 +488,17 @@
     </section>
 
 <footer class="composer" id="composer">
+      <!-- 执行环境摘要（UI-04）：显示「这一次实际以什么权限/配置运行」，
+           而不是设置页里选了什么。有风险时自动展开。 -->
+      <details class="env-summary" id="env-summary">
+        <summary>
+          <span class="env-title" data-i18n="本次执行环境">Run environment</span>
+          <span class="env-brief" id="env-brief"></span>
+          <span class="env-flag" id="env-flag" hidden></span>
+        </summary>
+        <dl class="env-grid" id="env-grid"></dl>
+        <ul class="env-warnings" id="env-warnings" hidden></ul>
+      </details>
       <p class="mode-hint" id="mode-hint"></p>
       <div class="composer-box">
         <div class="attach-list" id="attach-list" hidden></div>
@@ -1015,6 +1048,27 @@
   </div>
 </dialog>
 
+<!-- 未保存修改（UI-01）：保存 / 放弃 / 取消三选一。
+     用统一对话框而不是 window.confirm：confirm 只有两个按钮，
+     「取消」和「放弃」会被挤成同一个意思。 -->
+<dialog class="sheet sheet-narrow" id="unsaved-dialog" aria-labelledby="unsaved-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="unsaved-title" data-i18n="有未保存的修改">有未保存的修改</h2>
+        <p class="sheet-sub" id="unsaved-message"></p>
+      </div>
+    </header>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="unsaved-cancel" type="button" data-i18n="取消">取消</button>
+        <button class="btn btn-quiet" id="unsaved-discard" type="button" data-i18n="放弃修改">放弃修改</button>
+        <button class="btn btn-primary" id="unsaved-save" type="button" data-i18n="保存并离开">保存并离开</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
 <dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
   <form method="dialog" class="sheet-inner" id="settings-form">
     <header class="sheet-head">
@@ -1026,6 +1080,18 @@
     </header>
 
     <div class="sheet-body">
+      <!-- 设置分层（UI-02）：常用项直接可见，MCP/网络/诊断等收进「高级」。
+           搜索优先于层级：输入关键词时命中项一律显示，不受折叠影响。 -->
+      <div class="settings-tools">
+        <label class="settings-search">
+          <input type="search" id="set-search" maxlength="60" autocomplete="off" spellcheck="false" aria-label="搜索设置" title="搜索设置" data-i18n-placeholder="搜索设置（并发、沙箱、预算…）" data-i18n-aria="搜索设置" data-i18n-title="搜索设置" placeholder="搜索设置（并发、沙箱、预算…）">
+        </label>
+        <label class="check check-inline">
+          <input type="checkbox" id="set-advanced">
+          <span data-i18n="显示高级设置">显示高级设置</span>
+        </label>
+      </div>
+      <p class="field-note settings-search-note" id="set-search-note" hidden></p>
       <section class="field-group">
         <h3 data-i18n="通用">通用</h3>
         <div class="field-row">
@@ -1186,7 +1252,7 @@
         <p class="field-note" id="sandbox-capability">—</p>
       </section>
 
-      <section class="field-group">
+      <section class="field-group" data-tier="advanced">
         <h3 data-i18n="MCP 客户端">MCP clients</h3>
         <p class="field-note" data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。">每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。</p>
         <ul class="share-list" id="mcp-client-list"></ul>
@@ -1268,7 +1334,7 @@
         <p class="field-note" id="mcp-client-hint"></p>
       </section>
 
-      <section class="field-group">
+      <section class="field-group" data-tier="advanced">
         <h3 data-i18n="网络行为">网络行为</h3>
         <p class="field-note" data-i18n="icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。">icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。</p>
         <ul class="network-list" id="network-list"></ul>
@@ -1314,14 +1380,14 @@
     </header>
 
     <div class="sheet-body">
-      <section class="field-group">
+      <section class="field-group" data-tier="advanced">
         <h3 data-i18n="当前状态">当前状态</h3>
         <div class="status-grid" id="hd-status"></div>
       </section>
 
       <!-- 能力自检（O-203 / O-204）：告诉用户这个 CLI 实际能做什么，
            并且把「本机验过」和「预设声明」分开写，不把声明说成事实。 -->
-      <section class="field-group">
+      <section class="field-group" data-tier="advanced">
         <div class="group-head">
           <h3 data-i18n="能力自检">能力自检</h3>
           <button type="button" id="hd-caps-probe" class="btn btn-ghost btn-sm" data-i18n="重新检测">重新检测</button>
@@ -1331,12 +1397,12 @@
         <div class="status-grid" id="hd-caps"></div>
       </section>
 
-      <section class="field-group" id="hd-auth-group" hidden>
+      <section class="field-group" id="hd-auth-group" data-tier="advanced" hidden>
         <h3 data-i18n="登录与凭据">登录与凭据</h3>
         <div class="auth-box" id="hd-auth-body"></div>
       </section>
 
-      <section class="field-group">
+      <section class="field-group" data-tier="advanced">
         <h3 data-i18n="模型与接口">模型与接口</h3>
         <!-- 模型是每次协作都要看一眼的东西，所以留在折叠外面。 -->
         <div class="field">
@@ -1366,7 +1432,7 @@
       </section>
 
       <!-- 装好之后基本不会再动的三项，收进 details，要改的人才展开。 -->
-      <details class="field-group adv" id="hd-adv">
+      <details class="field-group adv" id="hd-adv" data-tier="advanced">
         <summary>
           <span data-i18n="高级选项">高级选项</span>
         </summary>

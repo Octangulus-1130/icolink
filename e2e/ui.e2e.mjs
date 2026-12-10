@@ -150,6 +150,15 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
 
+  // 执行环境摘要（UI-04）：运行前就能看到这次实际生效的隔离与权限。
+  await page.waitForSelector('#env-summary', { timeout: 10_000 });
+  await page.locator('#env-summary summary').click();
+  const envText = await page.locator('#env-summary').innerText();
+  assert.match(envText, /本次执行环境/);
+  assert.match(envText, /系统级沙箱/);
+  assert.match(envText, /工作区限制/);
+  assert.match(envText, /任务预算/);
+
   // 工作流视图：预置模板应该出现在侧栏，点开之后画布上有汇合与子流程节点。
   await page.click('#nav-workflows');
   await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
@@ -277,14 +286,29 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(preview, /校验/);
   await page.click('#wf-preview-cancel');
 
+  // 未保存修改（UI-01）：自动布局会改节点位置 → dirty；切视图必须询问。
+  await page.click('#wf-layout');
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  await page.click('#unsaved-cancel');
+  assert.equal(await page.locator('#view-workflows').isVisible(), true, '取消后应留在画布');
+
   // 设置页：C02 加的「隔离与权限」不能因为一次改动被整块吞掉；
   // MCP 客户端表单要能看到工作区根与配额（U01 补齐的字段）。
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   const settings = await page.locator('#settings-dialog').innerText();
   assert.match(settings, /隔离与权限/);
-  assert.match(settings, /允许的工作区根/);
-  assert.match(settings, /配额：活跃任务/);
+  assert.equal(await page.locator('#mcp-client-id').isVisible(), false, '默认只显示基础设置');
+  // 搜索优先于层级：还没开高级，搜 mcp 也能看到。
+  await page.fill('#set-search', 'mcp');
+  assert.equal(await page.locator('#mcp-client-id').isVisible(), true, '搜索命中不受层级限制');
+  await page.fill('#set-search', '');
+  await page.check('#set-advanced');
+  assert.equal(await page.locator('#set-search-note').isHidden(), true);
+  const advancedText = await page.locator('#settings-dialog').innerText();
+  assert.match(advancedText, /允许的工作区根/);
+  assert.match(advancedText, /配额：活跃任务/);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -389,23 +413,33 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(orchestrator.started.length, 0);
   assert.match(await page.locator('#trg-test-note').innerText(), /不会创建运行/);
 
-  // 草稿保护（C01-1）：改完切走再回来，未保存的名字还在（不能被刷新覆盖）。
+  // 未保存修改（UI-01）：切视图必须三选一，不能悄悄丢草稿，也不能悄悄离开。
   await page.click('#trg-test-close');
   await page.fill('#trg-name', '草稿-未保存');
   await page.waitForSelector('#trg-form-hint:not([hidden])');
   await page.click('#nav-sessions');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  // 取消：留在触发器视图，草稿还在。
+  await page.click('#unsaved-cancel');
+  assert.equal(await page.locator('#view-triggers').isVisible(), true);
+  assert.equal(await page.locator('#trg-name').inputValue(), '草稿-未保存');
+
+  // 放弃修改：离开并丢掉草稿；再回来看到的是已保存的配置。
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#unsaved-dialog[open]');
+  await page.click('#unsaved-discard');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   const refreshed = page.waitForResponse(
     (resp) => resp.url().includes('/api/triggers') && resp.request().method() === 'GET',
   );
   await page.click('#nav-triggers');
   await refreshed;
   await page.waitForTimeout(150);
-  assert.equal(
+  assert.notEqual(
     await page.locator('#trg-name').inputValue(),
     '草稿-未保存',
-    '刷新不能把未保存的草稿覆盖掉',
+    '放弃修改后不能再把草稿带回来',
   );
-  assert.equal(await page.locator('#trg-form-hint').isVisible(), true);
 
   // 口令只写 + 人工触发（复审 P1/P2）：编辑不能清空口令，界面也必须点得动。
   const secured = core.triggers.create({
@@ -416,10 +450,10 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
   }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
   assert.equal(secured.ok, true, secured.error);
+  // 已经切走过一次，这里没有脏标记：回会话再进触发器，强制刷新列表。
+  await page.click('#nav-sessions');
   await page.click('#nav-triggers');
   await page.waitForSelector(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
-  // 上一条用例留下了未保存草稿：切换会弹「继续？」确认。
-  page.once('dialog', (dialog) => dialog.accept());
   await page.click(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
   assert.equal(await page.locator('#trg-secret').inputValue(), '', '编辑时不能回填明文口令');
   assert.match(await page.locator('#trg-secret-state').innerText(), /已设置口令/);
@@ -457,6 +491,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     files: { paths: ['docs'], debounceSec: 30 },
   }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
   assert.equal(fileTrigger.ok, true, fileTrigger.error);
+  await page.click('#nav-sessions');
   await page.click('#nav-triggers');
   await page.click(`#trg-list .trg-item[data-id="${fileTrigger.trigger.id}"]`);
   assert.equal(await page.locator('#trg-recursive').isChecked(), true);
@@ -568,6 +603,8 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  // UI-02：MCP 属于高级设置，先展开。
+  await page.check('#set-advanced');
   await page.waitForSelector('#mcp-client-list li', { timeout: 10_000 });
 
   // 新建一个最小权限客户端：只勾读取，显式配工作区根与配额。
@@ -583,8 +620,8 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   const listText = await page.locator('#mcp-client-list').innerText();
   assert.match(listText, /活跃 3 \/ 每分钟 20/);
   assert.match(listText, /工作区根:/);
-  // 内置 default 要按真实权限表展示，并保留「全权限」警告（U01）。
-  assert.match(listText, /全权限/);
+  // 内置 default 按真实权限表展示：现在是只读，不能再写「全权限」。
+  assert.match(listText, /default（内置，只读）/);
 
   // 编辑：字段要回填，改完能保存。
   await page.locator('#mcp-client-list li')
@@ -711,6 +748,20 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.equal(await page.locator('.run-task.is-static').count(), 1, '没有输出卡片的行不应是按钮');
   const taskText = await page.locator('.run-task').allInnerTexts();
   assert.ok(taskText.some((line) => line.includes('汇合') && line.includes('够数即可')), '任务行要显示汇合策略');
+  // 错误诊断（UI-04）：任务行不再只甩原文，先给「标题 · 原因」。
+  assert.ok(taskText.some((line) => line.includes('执行失败 · 命令失败')), `错误应可读，实际：${taskText.join(' | ')}`);
+
+  // 运行概况（UI-04）：完成/失败/总任务分开计数，主要问题与技术详情可见。
+  await page.waitForSelector('#run-overview:not([hidden])');
+  const overview = await page.locator('#run-overview').innerText();
+  assert.match(overview, /本次运行概况/);
+  assert.match(overview, /失败/);
+  assert.match(overview, /总任务/);
+  assert.match(overview, /主要问题/);
+  assert.match(
+    await page.locator('#ro-technical-text').evaluate((el) => el.textContent),
+    /kind: /,
+  );
 
   // 时间线：快照 24 条；点「加载更早」补到 30 条，游标用完按钮隐藏。
   await page.click('button[data-run-view="timeline"]');
