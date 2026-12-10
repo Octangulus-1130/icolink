@@ -5,6 +5,16 @@
 
 ## 未发布
 
+### CLI 工作流与 MCP 客户端命令迁出（Batch 3e 续）
+
+- 新增 `bin/commands/workflows.js`、`bin/commands/mcp-clients.js`；
+  `reportRun` / `waitForRun` 抽到 `bin/report-run.js` 与 `bin/wait-run.js`
+  共用，不再由某个命令模块私有。
+- `bin/icolink.js` 从 882 行降到 **445** 行；命令模块合计 911 行。
+- 冒烟：`workflows list`、`mcp-clients list`、`triggers list`、`audit status`、
+  `budget`、`recover list` 均正常。
+- 验证：全量 1,346 通过 / 0 失败；E2E 5/5；lint 0 error。
+
 ### CLI 触发器与审计命令迁出（Batch 3e 续）
 
 - 新增 `bin/commands/triggers.js` 与 `bin/commands/audit.js`；`waitForRun`
