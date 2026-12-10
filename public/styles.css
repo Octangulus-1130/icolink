@@ -3427,6 +3427,30 @@ body[data-view="triggers"] .toolbar { display: none; }
 .wf-minimap .mm-node.is-selected { fill: var(--accent, #3b82f6); opacity: 0.9; }
 .wf-minimap .mm-view { fill: none; stroke: var(--accent, #3b82f6); stroke-width: 1.5; }
 @media (max-width: 900px) { .wf-minimap { display: none; } }
+
+/* 窄屏（UI-07）：左右两栏改成上下堆叠。
+   触发器是「表单 + 状态」，工作流是「画布 + 配置」——窄屏并排会把两边都挤到
+   不可用；状态/配置改成底部面板，仍可滚动，不另开页签也不丢内容。 */
+@media (max-width: 900px) {
+  .trg-head, .wf-head { flex-wrap: wrap; }
+  .trg-head-actions, .wf-head-actions {
+    width: 100%; margin-left: 0; flex-wrap: wrap;
+  }
+  .trg-body, .wf-body { flex-direction: column; }
+  .trg-form, .wf-main { flex: 1 1 auto; min-height: 0; }
+  .trg-status, .wf-inspector {
+    width: auto;
+    max-height: 38vh;
+    border-left: 0;
+    border-top: 1px solid var(--separator);
+  }
+  .wf-toolbar { flex-wrap: wrap; row-gap: 6px; }
+  .wf-view-actions { flex-wrap: wrap; row-gap: 6px; }
+}
+@media (max-width: 560px) {
+  .trg-status, .wf-inspector { max-height: 32vh; }
+  .wf-view-actions { margin-left: 0; }
+}
 .wf-guide { stroke: var(--accent, #3b82f6); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.75; }
 .wf-zoom, .wf-search-count { font-variant-numeric: tabular-nums; }
 

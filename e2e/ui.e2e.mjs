@@ -885,6 +885,14 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
     },
     // 全新安装：没有项目、没有历史，向导入口才该出现。
     workflows: new WorkflowStore(path.join(base, 'workflows.json')),
+    triggers: new TriggerStore(path.join(base, 'triggers.json')),
+    // 触发器列表要问「现在能不能跑」；没有这个桩，/api/triggers 会 500。
+    triggerManager: {
+      running: false,
+      statusOf: () => ({
+        armed: false, templateMissing: false, missingHarness: [], label: '',
+      }),
+    },
     projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
     store: {
       file: path.join(base, 'runs.json'),
@@ -995,6 +1003,73 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
     null,
     { timeout: 5_000 },
   );
+
+  // UI-07 窄屏：两栏改为上下堆叠，状态/配置落到下方，页面不横向溢出。
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await page.setViewportSize({ width: 760, height: 900 });
+  // 侧栏收起有 220ms 过渡：等它走完再量，否则会量到动画中的位置。
+  await page.waitForTimeout(320);
+  assert.equal(
+    await page.locator('.trg-body').evaluate((el) => getComputedStyle(el).flexDirection),
+    'column',
+  );
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  );
+  assert.ok(overflow <= 1, `窄屏不应横向溢出，实际多出 ${overflow}px`);
+  const formBox = await page.locator('#trg-form').boundingBox();
+  const statusBox = await page.locator('#trg-status').boundingBox();
+  assert.ok(statusBox.y >= formBox.y + 120, '状态面板应落在表单下方');
+  assert.ok(statusBox.width >= 700, '状态面板应占满可用宽度');
+
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('.wf-body');
+  await page.setViewportSize({ width: 760, height: 900 });
+  await page.waitForTimeout(320);
+  assert.equal(
+    await page.locator('.wf-body').evaluate((el) => getComputedStyle(el).flexDirection),
+    'column',
+  );
+  const canvasBox = await page.locator('#wf-canvas').boundingBox();
+  const inspectorBox = await page.locator('#wf-inspector').boundingBox();
+  assert.ok(inspectorBox.y >= canvasBox.y + 100, '配置面板应落在画布下方');
+  await page.setViewportSize({ width: 1360, height: 900 });
+
+  // UI-07 全语言：切到英文后，新加的三块界面不应残留中文。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.selectOption('#set-locale', 'en');
+  const reloaded = page.waitForEvent('load');
+  await page.click('#save-settings');
+  await reloaded;
+  await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  const helpEn = await page.locator('#help-dialog').innerText();
+  assert.equal(/[\u4e00-\u9fff]/.test(helpEn), false, `帮助仍有中文：${helpEn}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.click('#onboard-reopen');
+  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
+  const onboardEn = await page.locator('#onboard').innerText();
+  assert.equal(/[\u4e00-\u9fff]/.test(onboardEn), false, `快速开始仍有中文：${onboardEn}`);
+  await page.click('#onboard-skip');
+  await page.waitForFunction(() => !document.querySelector('#onboard')?.open);
+
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-examples', { timeout: 5_000 });
+  await page.click('#wf-examples');
+  await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
+  const examplesEn = await page.locator('#wf-example-dialog').innerText();
+  assert.equal(/[\u4e00-\u9fff]/.test(examplesEn), false, `示例对话框仍有中文：${examplesEn}`);
+  await page.click('#wf-example-close');
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

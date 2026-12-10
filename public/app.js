@@ -1444,6 +1444,8 @@ function openOnboarding() {
   renderOnboardStep();
   if (typeof ui.onboardDialog.showModal === 'function') ui.onboardDialog.showModal();
   else ui.onboardDialog.setAttribute('open', '');
+  // 打开后把焦点放到第一步的输入框：默认焦点会落在右上角关闭按钮上。
+  ui.onboardCwd?.focus();
 }
 
 function closeOnboarding() {
@@ -1925,6 +1927,9 @@ function bindAttachments() {
       setAttachMenu(false);
       ui.attachBtn?.focus();
     }
+    // 模态打开时全局快捷键让位：Esc 先关对话框（浏览器默认行为），
+    // ⌘1/2/3 也不该把对话框背后的视图切走。
+    if (document.querySelector('dialog[open]')) return;
     // ⌘1/2/3 切目的地。输入框里也认：这三个键在任何应用里都不该输入数字。
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       const target = { '1': 'sessions', '2': 'workflows', '3': 'triggers' }[event.key];

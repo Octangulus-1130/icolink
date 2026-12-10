@@ -1495,6 +1495,11 @@ const EN = {
   '工作目录白名单限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。': 'The workspace allowlist limits where the agent starts, not file access; with the sandbox off the CLI keeps your user permissions. Use a restricted account or VM for untrusted agents.',
   '重新打开快速开始': 'Reopen quick start',
   '打开设置': 'Open settings',
+  '键盘': 'Keyboard',
+  'Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。': 'Enter sends, Shift + Enter adds a line; Cmd/Ctrl + Enter also sends.',
+  'Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。': 'Cmd/Ctrl + K focuses the prompt, Cmd/Ctrl + B collapses the sidebar.',
+  'F1 或 ? 打开帮助；Esc 关闭对话框。': 'F1 or ? opens help; Esc closes dialogs.',
+  '画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。': 'Canvas: Tab to a node port, Enter starts a connection, then pick a target and press Enter.',
 };
 
 let locale = 'zh';
