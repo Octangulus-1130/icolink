@@ -10,10 +10,10 @@ import {
   checkRunAccess,
   checkToolPermission,
   checkWorkspaceAccess,
-  defaultMcpClient,
   scopeAllows,
 } from './mcp-permissions.js';
 import { fingerprintDispatch, idempotencyKeyValid } from './mcp-idempotency.js';
+import { MAX_EVENT_PAGE, QUERY_TOOLS } from './mcp-tools/queries.js';
 
 /**
  * MCP 工具的定义与执行（A-401 / A-402）。
@@ -26,7 +26,6 @@ import { fingerprintDispatch, idempotencyKeyValid } from './mcp-idempotency.js';
  * 工作区、Harness 三类范围都要过 profile 的检查。
  */
 
-const MAX_EVENT_PAGE = 200;
 
 export const TOOLS = [
   {
@@ -454,6 +453,14 @@ export async function runTool(core, name, args, ctx = {}) {
     return { run: resolved.run };
   };
 
+  const queryTool = QUERY_TOOLS[name];
+  if (queryTool) {
+    return queryTool({
+      args, core, done, scoped, formatRun,
+      setRun: (run) => { runId = run.id; projectId = run.projectId || projectId; },
+    });
+  }
+
   if (name === 'icolink_list_harnesses') {
     // probe:false：只读客户端不该因为「看一眼列表」就在本机起进程。
     const list = core.config.listHarnesses({ probe: false })
@@ -662,71 +669,6 @@ export async function runTool(core, name, args, ctx = {}) {
       false,
       committed?.ok === false ? 'accepted_degraded' : 'accepted',
     );
-  }
-
-  if (name === 'icolink_get_run') {
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    const run = resolved.run;
-    runId = run.id;
-    projectId = run.projectId || projectId;
-    const outputs = {};
-    for (const step of run.steps) outputs[step.id] = step.output;
-    if (run.synthesis) outputs[run.synthesis.id] = run.synthesis.output;
-    return done(formatRun(run, outputs));
-  }
-
-  if (name === 'icolink_get_events') {
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    const run = resolved.run;
-    runId = run.id;
-    projectId = run.projectId || projectId;
-
-    const asked = Number(args.afterSeq);
-    const after = Number.isFinite(asked) && asked > 0 ? Math.trunc(asked) : 0;
-    const limit = clampInt(args.limit, 1, MAX_EVENT_PAGE, 50);
-    const all = Array.isArray(run.events) ? run.events : [];
-    const firstSeq = Number(all[0]?.seq) || 0;
-    // 事件只保留最近 200 条：游标比第一条还小，说明中间有事件已经被裁掉。
-    // 必须显式告诉调用方，不能让它以为「没有新事件」。
-    //
-    // 初读（after=0）同样要判：现存事件从 seq=101 开始时，返回 trimmed:false
-    // 会让调用方以为「从头看过了」，而 1..100 早就没了。
-    const trimmed = all.length > 0 && firstSeq > after + 1;
-    const cursorAhead = after > (Number(run.seq) || 0);
-    const matched = all.filter((event) => (Number(event.seq) || 0) > after);
-    const page = matched.slice(0, limit);
-    const nextSeq = page.length ? (Number(page[page.length - 1].seq) || after) : after;
-    return done(JSON.stringify({
-      runId: run.id,
-      state: run.state,
-      seq: Number(run.seq) || 0,
-      afterSeq: after,
-      nextSeq,
-      hasMore: matched.length > page.length,
-      trimmed,
-      cursorAhead,
-      events: page,
-    }, null, 2), false, trimmed ? 'trimmed' : 'ok');
-  }
-
-  if (name === 'icolink_cancel') {
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    const run = resolved.run;
-    runId = run.id;
-    projectId = run.projectId || projectId;
-    try {
-      const result = core.orchestrator.cancel(run.id);
-      return done([
-        `已请求停止运行 ${result.id} · 状态 ${result.state}`,
-        result.note ? `说明：${result.note}` : '',
-        '停止是协作式的：进程收到中止信号后会走收尾，稍后再查一次状态。',
-      ].filter(Boolean).join('\n'));
-    } catch (error) {
-      return done(String(error?.message || error), true, error?.code || 'cancel_failed');
-    }
   }
 
   if (name === 'icolink_decide_budget') {

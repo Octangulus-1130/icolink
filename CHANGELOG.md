@@ -5,6 +5,16 @@
 
 ## 未发布
 
+### MCP 只读与控制工具抽离（Batch 3a）
+
+- 新增 `src/mcp-tools/queries.js`：`get_run` / `get_events` / `cancel` 三条
+  分支迁出，统一接收 `{ args, done, scoped, setRun, formatRun }`；权限入口、
+  幂等与配额仍留在 `runTool`。
+- 事件分页常量 `MAX_EVENT_PAGE` 由查询模块导出，schema 与执行共用一份。
+- `mcp-tools.js` 从 795 行降到 736 行。
+- 验证：MCP 相关 71 个用例通过；全量 1,346 通过 / 0 失败；E2E 5/5；
+  lint 0 error；依赖图 149 模块 / 0 环。
+
 ### 上传与更新路由模块化（Batch 2 第九组）
 
 - 新增 `src/routes/uploads.js`：唯一的外部内容写盘入口。落点仍由服务端按

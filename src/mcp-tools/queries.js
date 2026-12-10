@@ -1,0 +1,89 @@
+/**
+ * 只读与控制类工具（Batch 3a）。
+ *
+ * get_run / get_events / cancel 三条：都先经过 scoped() 的项目与工作区
+ * 范围检查，再读运行或请求取消。这里不碰权限入口，也不启动任何进程。
+ */
+
+import { clampInt } from '../util.js';
+
+export const MAX_EVENT_PAGE = 200;
+
+export const QUERY_TOOLS = {
+  icolink_get_run: (ctx) => {
+    const { args, done, scoped, formatRun, setRun } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    const run = resolved.run;
+    setRun(run);
+    const outputs = {};
+    for (const step of run.steps) outputs[step.id] = step.output;
+    if (run.synthesis) outputs[run.synthesis.id] = run.synthesis.output;
+    return done(formatRun(run, outputs));
+  },
+
+  icolink_get_events: (ctx) => {
+    const { args, done, scoped, setRun } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    const run = resolved.run;
+    setRun(run);
+
+    const asked = Number(args.afterSeq);
+    const after = Number.isFinite(asked) && asked > 0 ? Math.trunc(asked) : 0;
+    const limit = clampInt(args.limit, 1, MAX_EVENT_PAGE, 50);
+    const all = Array.isArray(run.events) ? run.events : [];
+    const firstSeq = Number(all[0]?.seq) || 0;
+    // 事件只保留最近 200 条：游标比第一条还小，说明中间有事件已经被裁掉。
+    // 必须显式告诉调用方，不能让它以为「没有新事件」。
+    //
+    // 初读（after=0）同样要判：现存事件从 seq=101 开始时，返回 trimmed:false
+    // 会让调用方以为「从头看过了」，而 1..100 早就没了。
+    const trimmed = all.length > 0 && firstSeq > after + 1;
+    const cursorAhead = after > (Number(run.seq) || 0);
+    const matched = all.filter((event) => (Number(event.seq) || 0) > after);
+    const page = matched.slice(0, limit);
+    const nextSeq = page.length ? Number(page[page.length - 1].seq) || after : after;
+    return done(
+      JSON.stringify(
+        {
+          runId: run.id,
+          state: run.state,
+          seq: Number(run.seq) || 0,
+          afterSeq: after,
+          nextSeq,
+          hasMore: matched.length > page.length,
+          trimmed,
+          cursorAhead,
+          events: page,
+        },
+        null,
+        2,
+      ),
+      false,
+      trimmed ? 'trimmed' : 'ok',
+    );
+  },
+
+  icolink_cancel: (ctx) => {
+    const { args, core, done, scoped, setRun } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    const run = resolved.run;
+    setRun(run);
+    try {
+      const result = core.orchestrator.cancel(run.id);
+      return done(
+        [
+          `已请求停止运行 ${result.id} · 状态 ${result.state}`,
+          result.note ? `说明：${result.note}` : '',
+          '停止是协作式的：进程收到中止信号后会走收尾，稍后再查一次状态。',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+    } catch (error) {
+      return done(String(error?.message || error), true, error?.code || 'cancel_failed');
+    }
+  },
+};
