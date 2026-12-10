@@ -5,6 +5,18 @@
 
 ## 未发布
 
+### 审计路由模块化（Batch 2 第一组）
+
+- 新增 `src/routes/audit.js`：`/api/audit`、`/api/audit/status`、
+  `/api/audit/export` 三条路由迁出，只负责解析查询参数、调用 audit 模块与
+  返回数据；掩码、游标分页与 MCP 合并语义逐字未改。
+- `server.handle` 在 Origin 校验之后、业务路由之前分发给路由模块；
+  Host / 令牌 / Origin 校验仍是唯一入口。
+- `server.js` 从 2,006 行降到 1,923 行；`handle` 从 1,476 行降到 1,391 行。
+- 回归：`test/b16-api.test.js` 增加审计列表/状态的 200 与未授权 401 断言，
+  确保路由搬出后没有绕过安全边界。
+- 验证：全量单测 1,342 通过 / 0 失败；E2E 5/5；lint 0 error。
+
 ### HTTP 响应与请求体抽离（Batch 2 起手）
 
 - 新增 `src/http/`：`response.js`（`sendJson` / `sendEmpty` / `sendExport`）、

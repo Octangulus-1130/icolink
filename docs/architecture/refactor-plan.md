@@ -12,7 +12,7 @@ store 抽离后：见 git 历史。
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
-| `src/server.js` | 2,006 | HTTP 响应/错误/请求体已抽到 `src/http/` | 路由模块化 |
+| `src/server.js` | 1,923 | `src/http/` + 审计路由已抽出 | 其余领域路由 |
 | `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
 | `src/store.js` | 1,122 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 957 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |

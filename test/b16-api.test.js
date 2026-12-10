@@ -327,3 +327,25 @@ test('B16 统计只返回计数，项目导出带项目清单', async (t) => {
   assert.equal(body.manifest.kind, 'project');
   assert.ok(fs.existsSync(body.path));
 });
+
+test('B16 审计路由拆分后仍走统一入口', async (t) => {
+  const root = tempDir(t);
+  const { base, auth } = await boot(t, root);
+
+  // 没有审计目录时给空页而不是 404：界面要能区分「还没有记录」与「加载失败」。
+  const list = await fetch(`${base}/api/audit`, { headers: auth });
+  assert.equal(list.status, 200);
+  const payload = await list.json();
+  assert.deepEqual(payload.records, []);
+  assert.equal(payload.truncated, false);
+
+  const status = await fetch(`${base}/api/audit/status`, { headers: auth });
+  assert.equal(status.status, 200);
+  const summary = await status.json();
+  assert.equal(typeof summary.files, 'number');
+  assert.equal(typeof summary.writable, 'boolean');
+
+  // 路由搬出 handle 之后，令牌校验仍必须在分发之前生效。
+  assert.equal((await fetch(`${base}/api/audit`)).status, 401);
+  assert.equal((await fetch(`${base}/api/audit/status`)).status, 401);
+});
