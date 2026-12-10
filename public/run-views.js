@@ -84,13 +84,22 @@ export function overviewCounts(rows) {
   const list = Array.isArray(rows) ? rows : [];
   const stateOf = (row) => String(row.state || '');
   const count = (states) => list.filter((row) => states.includes(stateOf(row))).length;
+  const done = count(['COMPLETED']);
+  const failed = count(['FAILED', 'TIMED_OUT']);
+  const skipped = count(['SKIPPED']);
+  const blocked = count(['BLOCKED']);
+  const active = count(['PENDING', 'RUNNING']);
+  // 未知状态不能静默消失：总数减去已分类的，剩下的进「其他」；这样
+  // 各段宽度之和永远等于总任务数，堆叠条不会少一截。
+  const known = done + failed + skipped + blocked + active;
   return {
-    done: count(['COMPLETED']),
-    failed: count(['FAILED', 'TIMED_OUT']),
-    skipped: count(['SKIPPED']),
-    blocked: count(['BLOCKED']),
-    active: count(['PENDING', 'RUNNING']),
+    done,
+    failed,
+    skipped,
+    blocked,
+    active,
     waiting: list.filter((row) => row.needsHuman).length,
+    other: Math.max(0, list.length - known),
     total: list.length,
   };
 }

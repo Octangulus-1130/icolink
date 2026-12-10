@@ -992,6 +992,15 @@ body {
   border-bottom: 1px solid var(--separator);
 }
 .artifact:last-child { border-bottom: 0; }
+.artifact-kind {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
+  color: var(--content-3);
+}
 .artifact-path {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--text-sm);
@@ -1306,8 +1315,7 @@ body {
 
 /* 运行概况（UI-04）：先给结论与下一步，再看逐条任务。 */
 .run-overview {
-  margin: 0 auto var(--space-5);
-  width: min(100%, 920px);
+  margin: 0 18px var(--space-5);
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--separator);
   border-radius: var(--radius-panel);
@@ -1315,18 +1323,63 @@ body {
   display: grid;
   gap: var(--space-3);
 }
-.ro-head { display: flex; align-items: center; gap: var(--space-5); flex-wrap: wrap; }
-.ro-title { margin: 0; font-size: var(--text-lg); }
-.ro-counts { margin-left: auto; display: flex; gap: var(--space-3); flex-wrap: wrap; }
-.ro-stat { min-width: 54px; padding: 2px 6px; border-radius: var(--radius-sm); background: var(--sunken); text-align: center; }
-.ro-stat strong { display: block; font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.ro-head { display: flex; align-items: baseline; gap: var(--space-4); flex-wrap: wrap; }
+.ro-title { margin: 0; font-size: var(--text-lg); font-weight: 600; }
+.ro-state {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-micro);
+  font-weight: 600;
+  background: var(--track);
+  color: var(--content-2);
+}
+.ro-state[data-state="COMPLETED"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.ro-state[data-state="FAILED"], .ro-state[data-state="TIMED_OUT"] {
+  color: var(--err); background: color-mix(in srgb, var(--err) 12%, transparent);
+}
+.ro-state[data-state="RUNNING"], .ro-state[data-state="RETRYING"] {
+  color: var(--accent-text); background: var(--accent-weak);
+}
+/* 分类统计不再一人一个盒子：数字和标签贴在一起，总任务用一条分隔线收尾。 */
+.ro-counts { margin-left: auto; display: flex; align-items: baseline; gap: var(--space-5); flex-wrap: wrap; }
+.ro-stat { display: flex; align-items: baseline; gap: 4px; min-width: 0; }
+.ro-stat strong { font-size: var(--text-lg); line-height: 1; font-variant-numeric: tabular-nums; }
 .ro-stat span { font-size: var(--text-micro); color: var(--content-3); }
-.ro-failed strong, .ro-blocked strong { color: var(--err); }
-.ro-warn strong { color: var(--warn); }
+.ro-stat.ro-total { padding-left: var(--space-5); border-left: 1px solid var(--separator); }
+.ro-stat.ro-total strong { font-size: var(--text-md); color: var(--content-2); }
+.ro-ok strong { color: var(--ok); }
+.ro-failed strong { color: var(--err); }
+.ro-blocked strong { color: var(--warn); }
 .ro-active strong { color: var(--accent-text); }
-.ro-problem { padding-top: var(--space-3); border-top: 1px solid var(--separator); }
-.ro-problem h3 { margin: 0 0 4px; font-size: var(--text-sm); color: var(--warn); }
+.ro-other strong { color: var(--content-3); }
+.ro-progress-wrap { display: grid; gap: 6px; }
+.ro-progress {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--track);
+}
+.ro-seg { min-width: 4px; height: 100%; }
+.ro-seg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ro-seg-ok { background: var(--ok); }
+.ro-seg-failed { background: var(--err); }
+.ro-seg-active { background: var(--accent); }
+.ro-seg-blocked { background: var(--warn); }
+.ro-seg-skipped { background: var(--content-3); opacity: 0.55; }
+.ro-seg-other { background: var(--content-3); opacity: 0.3; }
+.ro-progress-note { margin: 0; font-size: var(--text-micro); color: var(--content-3); }
+.ro-human { margin: 0; font-size: var(--text-sm); color: var(--warn); }
+.ro-problem {
+  padding: var(--space-3) var(--space-5);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--warn) 4%, transparent);
+}
+.ro-problem h3 { margin: 0 0 4px; font-size: var(--text-micro); letter-spacing: 0.04em; color: var(--warn); }
 .ro-problem-title { margin: 0 0 2px; font-weight: 600; }
+.ro-problem-kind { margin: 0 0 4px; font-size: var(--text-xs); color: var(--content-3); }
 .ro-problem-help { margin: 0; font-size: var(--text-sm); color: var(--content-2); }
 .ro-technical { margin-top: 6px; }
 .ro-technical summary { cursor: pointer; font-size: var(--text-xs); color: var(--content-3); }
@@ -3478,6 +3531,19 @@ body[data-view="triggers"] .toolbar { display: none; }
 .run-task .rt-main { min-width: 0; flex: 1; }
 .run-task .rt-title { display: block; font-size: var(--text-md); }
 .run-task .rt-meta { display: block; margin-top: 2px; color: var(--content-3); font-size: var(--text-sm); }
+.run-task .rt-aside {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--content-3);
+}
+.run-task .rt-state { font-size: var(--text-xs); white-space: nowrap; }
+.run-task .rt-state.is-human { color: var(--warn); font-weight: 600; }
+.run-task .rt-duration { font-size: var(--text-micro); font-family: var(--font-mono); white-space: nowrap; }
+@media (max-width: 560px) { .run-task .rt-duration { display: none; } }
 .run-task .rt-error { display: block; margin-top: 4px; color: var(--err); font-size: var(--text-sm); }
 .run-timeline { list-style: none; margin: 0; padding: 14px 18px; overflow: auto; }
 .run-timeline li { position: relative; padding: 0 0 14px 20px; border-left: 1px solid var(--separator); margin-left: 6px; }
@@ -3486,9 +3552,23 @@ body[data-view="triggers"] .toolbar { display: none; }
   position: absolute; left: -4px; top: 4px; width: 7px; height: 7px;
   border-radius: 50%; background: var(--content-3);
 }
-.run-timeline .tl-time { color: var(--content-3); font-size: var(--text-xs); margin-right: 8px; }
+.run-timeline .tl-time {
+  color: var(--content-3); font-size: var(--text-micro);
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums;
+  margin-right: 8px;
+}
 .run-timeline .tl-text { font-size: var(--text-sm); }
 .run-timeline .tl-reason { display: block; color: var(--content-3); font-size: var(--text-xs); margin-top: 2px; }
+.run-timeline li[data-state="COMPLETED"] .tl-dot { background: var(--ok); }
+.run-timeline li[data-state="FAILED"] .tl-dot,
+.run-timeline li[data-state="TIMED_OUT"] .tl-dot { background: var(--err); }
+.run-timeline li[data-state="RUNNING"] .tl-dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-weak); }
+.run-timeline li[data-state="SKIPPED"] .tl-dot { background: var(--content-3); opacity: 0.6; }
+.run-timeline li[data-state="BLOCKED"] .tl-dot,
+.run-timeline li[data-state="PENDING"] .tl-dot {
+  background: transparent; box-shadow: inset 0 0 0 1.5px var(--warn);
+}
+.run-timeline li[data-state="FAILED"] .tl-reason { color: var(--err); }
 
 /* 任务行（U02）：没有独立输出卡片的节点不做成按钮；人工处理要醒目。
    按钮点了没反应比「不是按钮」更让人困惑，所以可点与不可点要有视觉差别。 */

@@ -178,19 +178,25 @@ test('UI-04 运行概况分桶：状态桶互斥求和等于总数，待人工�
     blocked: 2,
     active: 2,
     waiting: 3,
+    other: 0,
     total: 9,
   });
   const stateSum = counts.done + counts.failed + counts.skipped
-    + counts.blocked + counts.active;
+    + counts.blocked + counts.active + counts.other;
   assert.equal(stateSum, counts.total, '状态桶之和应等于总任务数');
   assert.ok(counts.waiting <= counts.total, '待人工是子集，不能超过总数');
 });
 
 test('UI-04 运行概况分桶：空输入与未知状态不炸', () => {
   assert.deepEqual(overviewCounts(null), {
-    done: 0, failed: 0, skipped: 0, blocked: 0, active: 0, waiting: 0, total: 0,
+    done: 0, failed: 0, skipped: 0, blocked: 0, active: 0, waiting: 0, other: 0, total: 0,
   });
   const counts = overviewCounts([{ state: 'CANCELLED' }, { state: undefined }]);
   assert.equal(counts.total, 2);
   assert.equal(counts.failed, 0);
+  assert.equal(counts.other, 2, '未知状态进 other，不能静默丢掉');
+  assert.equal(
+    counts.done + counts.failed + counts.skipped + counts.blocked + counts.active + counts.other,
+    counts.total,
+  );
 });

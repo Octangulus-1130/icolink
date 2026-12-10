@@ -306,7 +306,12 @@ const ui = {
   // 运行概况（UI-04）
   runOverview: document.getElementById('run-overview'),
   roCounts: document.getElementById('ro-counts'),
+  roState: document.getElementById('ro-state'),
+  roProgress: document.getElementById('ro-progress'),
+  roProgressNote: document.getElementById('ro-progress-note'),
+  roHuman: document.getElementById('ro-human'),
   roProblem: document.getElementById('ro-problem'),
+  roProblemKind: document.getElementById('ro-problem-kind'),
   roProblemTitle: document.getElementById('ro-problem-title'),
   roProblemHelp: document.getElementById('ro-problem-help'),
   roTechnical: document.getElementById('ro-technical'),
@@ -2535,6 +2540,10 @@ function renderArtifactRows(rows) {
         open();
       });
     }
+    // 文件类型单独成一个小标签，长路径仍然完整显示并允许折行。
+    const base = String(item.path || '').split(/[\\/]/).pop() || '';
+    const ext = base.includes('.') ? base.split('.').pop().toUpperCase().slice(0, 5) : '';
+    if (ext) row.append(elem('span', 'artifact-kind', ext));
     const path = elem('code', 'artifact-path', item.path);
     path.title = item.path;
     const meta = [];
@@ -3935,13 +3944,20 @@ function renderRunOverview(run, rows) {
   if (!show) return;
 
   const counts = overviewCounts(list);
+  if (ui.roState) {
+    const runState = String(run.state || '').toUpperCase();
+    ui.roState.hidden = !runState;
+    ui.roState.dataset.state = runState;
+    ui.roState.textContent = t(RUN_TEXT[runState] || runState);
+  }
+
   const stats = [];
   if (counts.done) stats.push([counts.done, t('完成'), 'ok']);
   if (counts.failed) stats.push([counts.failed, t('失败'), 'failed']);
   if (counts.skipped) stats.push([counts.skipped, t('跳过'), 'skipped']);
   if (counts.blocked) stats.push([counts.blocked, t('阻断'), 'blocked']);
-  if (counts.waiting) stats.push([counts.waiting, t('其中待人工'), 'warn']);
   if (counts.active) stats.push([counts.active, t('进行中'), 'active']);
+  if (counts.other) stats.push([counts.other, t('其他'), 'other']);
   stats.push([counts.total, t('总任务'), 'total']);
   ui.roCounts.replaceChildren(...stats.map(([value, label, kind]) => {
     const box = elem('div', `ro-stat ro-${kind}`);
@@ -3949,16 +3965,58 @@ function renderRunOverview(run, rows) {
     return box;
   }));
 
+  // 堆叠条：每段宽度严格按数量占比；待人工是失败/阻断的子集，不单独占段。
+  const buckets = [
+    ['done', counts.done, t('完成'), 'ok'],
+    ['failed', counts.failed, t('失败'), 'failed'],
+    ['active', counts.active, t('进行中'), 'active'],
+    ['blocked', counts.blocked, t('阻断'), 'blocked'],
+    ['skipped', counts.skipped, t('跳过'), 'skipped'],
+    ['other', counts.other, t('其他'), 'other'],
+  ].filter(([, value]) => value > 0);
+  if (ui.roProgress) {
+    ui.roProgress.hidden = !counts.total;
+    ui.roProgress.replaceChildren(...buckets.map(([, value, label, kind]) => {
+      const percent = Math.round((value / counts.total) * 100);
+      const seg = elem('span', `ro-seg ro-seg-${kind}`);
+      seg.style.width = `${(value / counts.total) * 100}%`;
+      seg.tabIndex = 0;
+      seg.setAttribute('role', 'img');
+      seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
+      seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
+      return seg;
+    }));
+  }
+  if (ui.roProgressNote) {
+    ui.roProgressNote.hidden = !counts.total;
+    ui.roProgressNote.textContent = counts.total
+      ? t('按任务状态分布 · 共 {n} 个任务', { n: counts.total })
+      : '';
+  }
+  if (ui.roHuman) {
+    ui.roHuman.hidden = !counts.waiting;
+    ui.roHuman.textContent = counts.waiting
+      ? t('其中 {n} 个任务需要人工处理，不会自动重试。', { n: counts.waiting })
+      : '';
+  }
+
   // 主要问题只挑一条：同一次运行里五个失败并列，用户只会更不知道先修哪个。
   const bad = list.find((row) => row.failure || ['FAILED', 'TIMED_OUT'].includes(String(row.state)));
   const runError = String(run.error || '');
   let info = null;
   if (bad) {
     info = explainFailure(bad.failure, bad.error);
-    if (ui.roProblemTitle) ui.roProblemTitle.textContent = `${bad.title}：${info.title}`;
+    if (ui.roProblemTitle) ui.roProblemTitle.textContent = bad.title;
+    if (ui.roProblemKind) {
+      ui.roProblemKind.textContent = [info.title, info.retryable ? t('可重试') : t('需要修改配置')]
+        .filter(Boolean).join(' · ');
+    }
   } else if (runError) {
     info = explainFailure(run.synthesis?.failure || null, runError);
     if (ui.roProblemTitle) ui.roProblemTitle.textContent = info.title;
+    if (ui.roProblemKind) {
+      ui.roProblemKind.textContent = info.retryable ? t('可重试') : t('需要修改配置');
+    }
   }
   if (ui.roProblem) ui.roProblem.hidden = !info;
   if (info) {
@@ -4030,9 +4088,8 @@ function renderRunViews(run) {
     title.textContent = row.title;
     const meta = document.createElement('span');
     meta.className = 'rt-meta';
-    const bits = [stepText(row.state)];
+    const bits = [];
     if (row.harness) bits.push(row.harness);
-    if (row.durationMs) bits.push(t('{s} 秒', { s: (row.durationMs / 1000).toFixed(1) }));
     if (row.attempts > 1) bits.push(t('第 {n} 次', { n: row.attempts }));
     if (row.dependencies.length) bits.push(t('依赖 {list}', { list: row.dependencies.join('、') }));
     if (row.join) {
@@ -4040,10 +4097,23 @@ function renderRunViews(run) {
       bits.push(t('汇合：{label}', { label: t(join.label) + (join.count ? ` ${join.count}` : '') }));
     }
     if (row.artifactCount) bits.push(t('{n} 个产物', { n: row.artifactCount }));
-    if (row.skipped) bits.push(t('已跳过'));
-    if (row.needsHuman) bits.push(t('需要人工处理'));
     meta.textContent = bits.join(' · ');
     main.append(title, meta);
+
+    // 状态与耗时固定靠右：逐行扫状态时不用在长度不同的 meta 里找。
+    const aside = document.createElement('span');
+    aside.className = 'rt-aside';
+    const stateLabel = document.createElement('span');
+    stateLabel.className = 'rt-state';
+    stateLabel.textContent = row.needsHuman ? t('待人工') : stepText(row.state);
+    if (row.needsHuman) stateLabel.classList.add('is-human');
+    aside.append(stateLabel);
+    if (row.durationMs) {
+      const duration = document.createElement('span');
+      duration.className = 'rt-duration';
+      duration.textContent = t('{s} 秒', { s: (row.durationMs / 1000).toFixed(1) });
+      aside.append(duration);
+    }
     if (row.error || row.failure) {
       const error = document.createElement('span');
       error.className = 'rt-error';
@@ -4052,7 +4122,7 @@ function renderRunViews(run) {
       if (row.error) error.title = row.error;
       main.append(error);
     }
-    item.append(dot, main);
+    item.append(dot, main, aside);
     if (interactive) {
       item.addEventListener('click', () => {
         setRunView('chat');
@@ -4074,6 +4144,8 @@ function renderRunViews(run) {
 function renderTimelineList() {
   const items = state.timelineRows.map((row) => {
     const li = document.createElement('li');
+    li.dataset.state = row.state || '';
+    li.dataset.kind = row.kind || '';
     const dot = document.createElement('span');
     dot.className = 'tl-dot';
     const time = document.createElement('span');

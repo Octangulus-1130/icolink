@@ -274,11 +274,19 @@
       <section class="run-overview" id="run-overview" hidden>
         <div class="ro-head">
           <h2 class="ro-title" data-i18n="本次运行概况">本次运行概况</h2>
+          <span class="ro-state" id="ro-state" hidden></span>
           <div class="ro-counts" id="ro-counts"></div>
+        </div>
+        <!-- 状态分布条（VIS-04）：CSS 实现，不引图表库；每段可聚焦读出数量与占比。 -->
+        <div class="ro-progress-wrap">
+          <div class="ro-progress" id="ro-progress" role="group" aria-label="任务状态分布" data-i18n-aria="任务状态分布"></div>
+          <p class="ro-progress-note" id="ro-progress-note"></p>
+          <p class="ro-human" id="ro-human" hidden></p>
         </div>
         <div class="ro-problem" id="ro-problem" hidden>
           <h3 data-i18n="主要问题">主要问题</h3>
           <p class="ro-problem-title" id="ro-problem-title"></p>
+          <p class="ro-problem-kind" id="ro-problem-kind"></p>
           <p class="ro-problem-help" id="ro-problem-help"></p>
           <details class="ro-technical" id="ro-technical">
             <summary data-i18n="技术详情">Technical details</summary>

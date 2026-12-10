@@ -1544,6 +1544,12 @@ const EN = {
   'Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。': 'Cmd/Ctrl + K focuses the prompt, Cmd/Ctrl + B collapses the sidebar.',
   'F1 或 ? 打开帮助；Esc 关闭对话框。': 'F1 or ? opens help; Esc closes dialogs.',
   '画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。': 'Canvas: Tab to a node port, Enter starts a connection, then pick a target and press Enter.',
+  '任务状态分布': 'Task status distribution',
+  '按任务状态分布 · 共 {n} 个任务': 'By task state · {n} tasks in total',
+  '其中 {n} 个任务需要人工处理，不会自动重试。': '{n} task(s) need human attention and will not retry automatically.',
+  '其他': 'Other',
+  '可重试': 'Retryable',
+  '需要修改配置': 'Fix configuration first',
 };
 
 let locale = 'zh';

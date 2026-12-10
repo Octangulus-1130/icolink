@@ -892,6 +892,18 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
     await page.locator('#ro-technical-text').evaluate((el) => el.textContent),
     /kind: /,
   );
+  // VIS-04：堆叠条按状态分段；待人工只作为附注，不单独占一段。
+  assert.equal(await page.locator('#ro-progress .ro-seg').count(), 3);
+  const segmentLabels = await page.locator('#ro-progress .ro-seg').evaluateAll(
+    (nodes) => nodes.map((node) => node.getAttribute('aria-label')),
+  );
+  assert.ok(segmentLabels.every((label) => /^.+ \d+ \/ 3（\d+%）$/.test(label)), segmentLabels.join(' | '));
+  assert.match(await page.locator('#ro-progress-note').innerText(), /共 3 个任务/);
+  assert.match(await page.locator('#ro-human').innerText(), /其中 1 个任务需要人工处理/);
+  assert.match(await page.locator('#ro-problem-kind').innerText(), /执行失败/);
+  // 任务行状态固定在右侧，不再混在 meta 文本里。
+  assert.equal(await page.locator('.run-task .rt-aside').count(), 3);
+  assert.match(await page.locator('.run-task.is-needs-human .rt-state').innerText(), /待人工/);
 
   // 时间线：快照 24 条；点「加载更早」补到 30 条，游标用完按钮隐藏。
   await page.click('button[data-run-view="timeline"]');
