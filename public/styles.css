@@ -1278,7 +1278,15 @@ body {
   display: flex; flex-direction: column; gap: 6px;
   font-size: var(--text-sm); line-height: 1.55; color: var(--content-2);
 }
-.help-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.help-actions {
+  flex: none;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: var(--space-5) 18px;
+  border-top: 1px solid var(--separator);
+  background: var(--surface-2);
+}
 
 /* ── 指令台 ─────────────────────────────────────────────── */
 
@@ -1760,13 +1768,17 @@ body {
   .sheet[open] { opacity: 0; transform: translateY(6px) scale(0.995); }
 }
 .sheet::backdrop {
-  background: rgba(0, 0, 0, 0.3);
-  opacity: 0;
-  transition: opacity var(--motion-slow) var(--ease-out), overlay var(--motion-slow) allow-discrete;
+  /* 明确铺满视口。这里过渡 background-color 而不是 opacity：
+     在窄屏 + 合成层组合下，给 backdrop 做 opacity 过渡会让遮罩落到页面
+     背后（对话框亮、底部页面不暗）。 */
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0);
+  transition: background-color var(--motion-slow) var(--ease-out);
 }
-.sheet[open]::backdrop { opacity: 1; }
+.sheet[open]::backdrop { background: rgba(0, 0, 0, 0.3); }
 @starting-style {
-  .sheet[open]::backdrop { opacity: 0; }
+  .sheet[open]::backdrop { background: rgba(0, 0, 0, 0); }
 }
 .sheet-inner {
   display: flex;
@@ -3857,6 +3869,33 @@ body[data-view="triggers"] .toolbar { display: none; }
 @media (max-width: 560px) {
   .trg-status, .wf-inspector { max-height: 32vh; }
   .wf-view-actions { margin-left: 0; }
+}
+
+/* 窄屏工具条只留图标：按钮文字在 390px 下会把帮助与运行控制挤出屏幕。
+   计数仍保留，它本身只有两三个字符。 */
+@media (max-width: 760px) {
+  .toolbar { gap: var(--space-2); padding: 0 8px; }
+  .toolbar-actions { gap: 2px; }
+  .toolbar-actions .btn { padding: 0 8px; }
+  .toolbar-actions .btn > span:not(.count) { display: none; }
+}
+@media (max-width: 560px) {
+  /* 只藏文字还不够：9 个图标仍会把标题压成「查看…」。
+     窄屏改为两行——标题独占一行，动作在下一行右对齐。 */
+  .toolbar {
+    height: auto;
+    min-height: 56px;
+    flex-wrap: wrap;
+    align-content: center;
+    padding: 6px 8px;
+    row-gap: 4px;
+  }
+  .toolbar .titles { flex: 1 1 100%; }
+  .toolbar-actions {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }
 .wf-guide { stroke: var(--accent); stroke-width: 1; stroke-dasharray: 4 3; opacity: 0.75; }
 .wf-zoom, .wf-search-count { font-variant-numeric: tabular-nums; }

@@ -167,8 +167,40 @@ async function ensureSidebar(page) {
 }
 
 async function shoot(page, name) {
-  await page.waitForTimeout(260);
+  await page.waitForTimeout(420);
+  const audit = await page.evaluate(() => {
+    const overflow = document.documentElement.scrollWidth - window.innerWidth;
+    const dialog = document.querySelector('dialog[open] .sheet-inner');
+    let dialogOutside = '';
+    if (dialog) {
+      const rect = dialog.getBoundingClientRect();
+      if (rect.left < -1 || rect.right > window.innerWidth + 1
+        || rect.top < -1 || rect.bottom > window.innerHeight + 1) {
+        dialogOutside = `${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
+      }
+    }
+    const dlg = document.querySelector('dialog[open]');
+    const bd = dlg ? getComputedStyle(dlg, '::backdrop') : null;
+    return {
+      overflow,
+      dialogOutside,
+      backdrop: bd ? bd.backgroundColor : '',
+      modal: dlg ? dlg.matches(':modal') : null,
+    };
+  });
+  if (audit.overflow > 1) console.warn(`  ! ${name} 横向溢出 ${audit.overflow}px`);
+  if (audit.dialogOutside) console.warn(`  ! ${name} 弹窗越界 ${audit.dialogOutside}`);
+  if (audit.backdrop && !audit.backdrop.includes('0, 0, 0')) {
+    console.warn(`  ! ${name} 遮罩颜色异常 ${audit.backdrop}`);
+  }
+  if (audit.modal === false) console.warn(`  ! ${name} 对话框不是模态`);
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+}
+
+/** 窄屏下侧栏可能收起；审计用 JS 触发导航，避免把「点不到」当成布局问题。 */
+async function openView(page, view) {
+  await page.evaluate((target) => document.querySelector(`#nav-${target}`)?.click(), view);
+  await page.waitForTimeout(220);
 }
 
 
@@ -359,6 +391,40 @@ async function main() {
       await page.close();
     }
 
+    // 尺寸矩阵补充：工作流 / 触发器 / 设置在 560 与 390 下的表现（浅色）。
+    for (const width of [560, 390]) {
+      const page = await browser.newPage({
+        viewport: { width, height: width === 390 ? 844 : 700 },
+        colorScheme: 'light',
+      });
+      await page.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
+      await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
+
+      await openView(page, 'workflows');
+      await page.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+      await page.evaluate(() => document.querySelector('.wf-template')?.click());
+      await page.waitForSelector('.wf-node', { timeout: 10_000 });
+      await shoot(page, `light-workflows-${width}`);
+
+      await openView(page, 'triggers');
+      await page.waitForSelector('#trg-list .trg-item', { state: 'attached', timeout: 10_000 });
+      await page.evaluate(() => document.querySelector('#trg-list .trg-item')?.click());
+      await shoot(page, `light-triggers-${width}`);
+
+      await page.evaluate(() => document.querySelector('#open-settings')?.click());
+      await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+      await shoot(page, `light-settings-${width}`);
+      await page.keyboard.press('Escape');
+
+      await openView(page, 'sessions');
+      await page.evaluate(() => document.querySelector('#open-help')?.click());
+      await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+      await shoot(page, `light-help-${width}`);
+      await page.keyboard.press('Escape');
+      await page.close();
+    }
+
     // 英文：只截关键页，用来抓文本截断与控件宽度异常。
     const en = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
     await en.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
@@ -375,6 +441,14 @@ async function main() {
     await en.reload({ waitUntil: 'domcontentloaded' });
     await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
     await shoot(en, 'en-sessions-1440');
+
+    await en.setViewportSize({ width: 390, height: 844 });
+    await shoot(en, 'en-sessions-390');
+    await openView(en, 'triggers');
+    await en.waitForSelector('#trg-list .trg-item', { state: 'attached', timeout: 10_000 });
+    await en.evaluate(() => document.querySelector('#trg-list .trg-item')?.click());
+    await shoot(en, 'en-triggers-390');
+    await en.setViewportSize({ width: 1440, height: 900 });
 
     await ensureSidebar(en);
     await en.click('#nav-workflows');

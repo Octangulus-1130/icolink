@@ -931,6 +931,18 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.ok(Number.parseFloat(reduced) < 0.01, `reduced motion 应关闭过渡，实际 ${reduced}`);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
+  // VIS-07：390px 下工具条只留图标，不能被挤出视口。
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(320);
+  const toolbarRight = await page.locator('.toolbar-actions').evaluate(
+    (node) => node.getBoundingClientRect().right,
+  );
+  assert.ok(toolbarRight <= 391, `工具条不应超出 390px，实际 ${toolbarRight}`);
+  assert.equal(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth <= 1),
+    true,
+  );
+
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -1114,6 +1126,27 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   const inspectorBox = await page.locator('#wf-inspector').boundingBox();
   assert.ok(inspectorBox.y >= canvasBox.y + 100, '配置面板应落在画布下方');
   await page.setViewportSize({ width: 1360, height: 900 });
+
+  // VIS-07 主题矩阵：显式深色 / 浅色都要落到 <html data-theme>。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.selectOption('#set-theme', 'dark');
+  // 主题预览会改 CSS 变量；用 DOM 点击避开 Playwright 的稳定性重试。
+  await page.evaluate(() => document.querySelector('#save-settings')?.click());
+  await page.waitForFunction(
+    () => document.documentElement.dataset.theme === 'dark',
+    null,
+    { timeout: 5_000 },
+  );
+  await page.selectOption('#set-theme', 'light');
+  await page.evaluate(() => document.querySelector('#save-settings')?.click());
+  await page.waitForFunction(
+    () => document.documentElement.dataset.theme === 'light',
+    null,
+    { timeout: 5_000 },
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
 
   // UI-07 全语言：切到英文后，新加的三块界面不应残留中文。
   await page.click('#open-settings');
