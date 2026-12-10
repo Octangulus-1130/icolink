@@ -174,3 +174,30 @@ jobs:
           # 全绿会让人以为 UI 已经测过。windows-latest 自带 Chrome，起不来
           # 说明环境变了，应该修环境，不是把红线变绿。
           ICOLINK_E2E_REQUIRED: '1'
+
+  visual:
+    name: 视觉审计（严格）
+    # 与截图生成分开：这个作业只回答「矩阵里有没有溢出、弹窗越界、遮罩透明」。
+    # visual:check 在没有浏览器时会直接失败，不会把「没验证」装成绿色。
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 干净安装（npm ci）
+        run: npm ci
+      - name: 严格视觉审计
+        run: npm run visual:check
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+      - name: 保存截图（失败时也留）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-shots
+          path: e2e/shots
+          retention-days: 7
+          if-no-files-found: ignore

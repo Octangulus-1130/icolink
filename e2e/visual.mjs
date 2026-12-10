@@ -6,8 +6,9 @@
  * 顺便在每个尺寸上量一次横向溢出。
  *
  * 用法：
- *   node e2e/visual.mjs            # 输出到 e2e/shots/
+ *   node e2e/visual.mjs            # 输出到 e2e/shots/，问题只告警
  *   node e2e/visual.mjs --dark     # 只跑深色
+ *   node e2e/visual.mjs --check    # 严格验收：任何审计问题都返回非零
  */
 
 import fs from 'node:fs';
@@ -25,6 +26,25 @@ import { ConfigStore } from '../src/config.js';
 const HARNESSES = ['workbuddy', 'dsh'];
 const OUT = path.join(process.cwd(), 'e2e', 'shots');
 const ONLY_DARK = process.argv.includes('--dark');
+// 严格模式不是「多打印几行」，而是把审计结论变成退出码：
+// 截图生成可以继续只告警，验收入口必须能真正失败。
+const STRICT = process.argv.includes('--check') || process.env.VISUAL_STRICT === '1';
+const problems = [];
+
+function reportProblem(name, message) {
+  problems.push(`${name}: ${message}`);
+  console.warn(`  ! ${name} ${message}`);
+}
+
+/** 遮罩必须真的是「深色且可见」；只看颜色字符串会把 rgba(0,0,0,0) 放过去。 */
+function backdropProblem(color) {
+  const match = /rgba?\(([^)]+)\)/.exec(String(color || ''));
+  if (!match) return `遮罩颜色无法解析：${color || '空'}`;
+  const [r, g, b, alpha = 1] = match[1].split(/[\s,/]+/).map(Number);
+  if (alpha < 0.2) return `遮罩透明度不足：${color}`;
+  if (r > 8 || g > 8 || b > 8) return `遮罩不是深色：${color}`;
+  return '';
+}
 
 function makeCore(dir) {
   const configFile = path.join(dir, 'config.json');
@@ -188,12 +208,13 @@ async function shoot(page, name) {
       modal: dlg ? dlg.matches(':modal') : null,
     };
   });
-  if (audit.overflow > 1) console.warn(`  ! ${name} 横向溢出 ${audit.overflow}px`);
-  if (audit.dialogOutside) console.warn(`  ! ${name} 弹窗越界 ${audit.dialogOutside}`);
-  if (audit.backdrop && !audit.backdrop.includes('0, 0, 0')) {
-    console.warn(`  ! ${name} 遮罩颜色异常 ${audit.backdrop}`);
+  if (audit.overflow > 1) reportProblem(name, `横向溢出 ${audit.overflow}px`);
+  if (audit.dialogOutside) reportProblem(name, `弹窗越界 ${audit.dialogOutside}`);
+  if (audit.backdrop) {
+    const issue = backdropProblem(audit.backdrop);
+    if (issue) reportProblem(name, issue);
   }
-  if (audit.modal === false) console.warn(`  ! ${name} 对话框不是模态`);
+  if (audit.modal === false) reportProblem(name, '对话框不是模态');
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
 }
 
@@ -277,10 +298,12 @@ async function main() {
   const server = await startServer({ core, token, port: 0 });
   const browser = await launch();
   if (!browser) {
-    console.error('没有可用的 Chrome / Edge，跳过视觉截图。');
+    console.error(STRICT
+      ? '没有可用的 Chrome / Edge，严格视觉验收失败。'
+      : '没有可用的 Chrome / Edge，跳过视觉截图。');
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
-    process.exit(0);
+    process.exit(STRICT ? 1 : 0);
   }
 
   try {
@@ -298,10 +321,6 @@ async function main() {
       for (const [width, height] of SIZES) {
         await page.setViewportSize({ width, height });
         await page.waitForTimeout(280);
-        const overflow = await page.evaluate(
-          () => document.documentElement.scrollWidth - window.innerWidth,
-        );
-        if (overflow > 1) console.warn(`  ! ${scheme} ${width}px 横向溢出 ${overflow}px`);
         await shoot(page, `${scheme}-sessions-${width}`);
       }
 
@@ -485,6 +504,14 @@ async function main() {
     await browser.close();
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  if (problems.length) {
+    console.error(`\n视觉审计发现 ${problems.length} 项问题：`);
+    for (const item of problems) console.error(`  - ${item}`);
+    if (STRICT) process.exitCode = 1;
+  } else {
+    console.log(STRICT ? '视觉审计通过：没有溢出、越界或遮罩问题。' : '视觉截图完成，未发现问题。');
   }
 }
 

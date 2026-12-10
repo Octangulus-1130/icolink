@@ -24,6 +24,18 @@ import { STATES } from '../src/status.js';
 
 const OUT = path.join(process.cwd(), 'e2e', 'shots');
 const TOKEN = 'visual-run-0123456789abcdef';
+// 无论正常结束、抛错还是提前退出，临时目录都要收掉；exit 处理器是同步的，
+// 能覆盖「makeFixture / startServer 在 try 之前就失败」这类路径。
+const TEMP_DIRS = new Set();
+process.on('exit', () => {
+  for (const dir of TEMP_DIRS) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* 已经清掉或不可写 */
+    }
+  }
+});
 
 function write(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -31,12 +43,18 @@ function write(file, text) {
 }
 
 function delay(ms, signal) {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
+    let timer = 0;
+    // 正常完成也要摘掉 abort 监听：同一次运行会对同一个 signal 反复 delay，
+    // 不摘会一路攒到 MaxListenersExceededWarning。
+    const finish = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
       resolve();
-    }, { once: true });
+    };
+    timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
   });
 }
 
@@ -241,9 +259,11 @@ async function closeDialog(page) {
 
 async function main() {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-visual-run-')));
+  const dataDir = `${root}-data`;
+  TEMP_DIRS.add(root);
+  TEMP_DIRS.add(dataDir);
   fs.mkdirSync(OUT, { recursive: true });
   const { core, projectA, projectB, workflow } = makeFixture(root);
-  const dataDir = `${root}-data`;
   const server = await startServer({ core, token: TOKEN, port: 0 });
   const browser = await launch();
   if (!browser) {
@@ -423,6 +443,9 @@ async function main() {
     await browser.close();
     server.close();
     fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+    TEMP_DIRS.delete(root);
+    TEMP_DIRS.delete(dataDir);
   }
 }
 

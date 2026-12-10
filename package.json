@@ -25,6 +25,7 @@
     "check:secrets": "node scripts/check-no-secrets.mjs",
     "test:e2e": "node --test e2e/ui.e2e.mjs",
     "visual": "node e2e/visual.mjs",
+    "visual:check": "node e2e/visual.mjs --check",
     "visual:live": "node e2e/visual-run.mjs"
   },
   "keywords": [
