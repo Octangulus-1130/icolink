@@ -30,8 +30,7 @@ import {
   writeBundle,
 } from './export.js';
 import { buildStats } from './stats.js';
-import { launchWorkflow, previewWorkflowRun } from './workflows/launch.js';
-import { normalizeTemplate } from './workflows/schema.js';
+import { knownHarnessIds } from './workflows/launch.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { sendEmpty, sendExport, sendJson } from './http/response.js';
@@ -41,6 +40,7 @@ import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
 import { createTriggerRoutes } from './routes/triggers.js';
 import { createRecoveryRoutes } from './routes/recovery.js';
+import { createWorkflowRoutes } from './routes/workflows.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -542,6 +542,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const exportRoutes = createExportRoutes({ core, withExportLock });
   const triggerRoutes = createTriggerRoutes({ core });
   const recoveryRoutes = createRecoveryRoutes({ core });
+  const workflowRoutes = createWorkflowRoutes({ core });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -595,6 +596,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await exportRoutes(req, res, { pathname, method })) return;
     if (await triggerRoutes(req, res, { pathname, method })) return;
     if (await recoveryRoutes(req, res, { pathname, method })) return;
+    if (await workflowRoutes(req, res, { pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -945,118 +947,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         });
         return;
       }
-    }
-
-    // ── 工作流模板（A-403）──────────────────────────────────
-    // 校验引用要用「这台机器真实有哪些 Harness」。mergeHarnesses 只合并配置，
-    // 不探测版本，适合每次请求都算一次。
-    const knownHarnessIds = () => core.config.mergeHarnesses().map(({ merged }) => merged.id);
-
-    if (pathname === '/api/workflows' && method === 'GET') {
-      sendJson(res, 200, { workflows: core.workflows.list() });
-      return;
-    }
-
-    if (pathname === '/api/workflows' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const result = core.workflows.create(body, { harnessIds: knownHarnessIds() });
-      if (!result.ok) throw new HttpError(400, result.error, result.code);
-      sendJson(res, 201, { workflow: result.workflow });
-      return;
-    }
-
-    if (pathname === '/api/workflows/import' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const result = core.workflows.importOne(body, { harnessIds: knownHarnessIds() });
-      if (!result.ok) throw new HttpError(400, result.error, result.code);
-      sendJson(res, 201, { workflow: result.workflow, renamed: result.renamed === true });
-      return;
-    }
-
-    // 运行预演（U01）：与启动走同一个 prepareWorkflowRun，只是不启动进程。
-    // 草稿可能还没保存：用同一套归一化构造临时模板，预演不落盘、不产生运行。
-    if (pathname === '/api/workflows/preview' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const design = body.design && typeof body.design === 'object' ? body.design : null;
-      if (!design || !design.graph || !Array.isArray(design.graph.tasks)) {
-        throw new HttpError(400, '缺少可预演的设计图', 'design_required');
-      }
-      const template = normalizeTemplate({
-        name: typeof design.name === 'string' && design.name ? design.name : '未命名模板',
-        description: design.description,
-        defaults: design.defaults,
-        params: design.params,
-        promptTemplate: design.promptTemplate,
-        graph: design.graph,
-      }, { id: typeof body.templateId === 'string' ? body.templateId : '' });
-      sendJson(res, 200, previewWorkflowRun(core, template, {
-        params: body.params && typeof body.params === 'object' ? body.params : {},
-      }));
-      return;
-    }
-
-    const workflowMatch = /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/copy|\/export|\/run)?$/.exec(pathname);
-    if (workflowMatch) {
-      const workflowId = workflowMatch[1];
-      const action = workflowMatch[2] || '';
-      const template = core.workflows.get(workflowId);
-      if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
-
-      if (!action && method === 'GET') {
-        sendJson(res, 200, { workflow: template });
-        return;
-      }
-
-      if (!action && method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const result = core.workflows.update(workflowId, body, { harnessIds: knownHarnessIds() });
-        if (!result.ok) throw new HttpError(400, result.error, result.code);
-        sendJson(res, 200, { workflow: result.workflow });
-        return;
-      }
-
-      if (!action && method === 'DELETE') {
-        const result = core.workflows.remove(workflowId);
-        if (!result.ok) throw new HttpError(404, result.error, result.code);
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (action === '/copy' && method === 'POST') {
-        const result = core.workflows.copy(workflowId, { harnessIds: knownHarnessIds() });
-        if (!result.ok) throw new HttpError(400, result.error, result.code);
-        sendJson(res, 201, { workflow: result.workflow });
-        return;
-      }
-
-      if (action === '/export' && method === 'GET') {
-        const result = core.workflows.exportOne(workflowId);
-        if (!result.ok) throw new HttpError(404, result.error, result.code);
-        // 作为附件下载，文件名带模板名：导出的东西要能被人认出来。
-        // 文件名只能放 ASCII——HTTP 头里出现中文，Node 会直接抛
-        // ERR_INVALID_CHAR，整个导出变成 500。中文名退化成 id。
-        const safeName = String(template.name || '')
-          .replace(/[^A-Za-z0-9_-]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 40);
-        res.writeHead(200, {
-          ...SECURITY_HEADERS,
-          'Content-Type': 'application/json; charset=utf-8',
-          'Content-Disposition': `attachment; filename="workflow-${safeName || workflowId}.json"`,
-        });
-        res.end(JSON.stringify(result.document, null, 2));
-        return;
-      }
-
-      if (action === '/run' && method === 'POST') {
-        const body = await readJsonBody(req);
-        // 校验与启动走 launchWorkflow：触发器用的是同一个入口，两边不会分叉。
-        const { run } = await launchWorkflow(core, template, body);
-        sendJson(res, 201, { run });
-        return;
-      }
-
-      throw new HttpError(405, '这个模板不支持该操作', 'method_not_allowed');
     }
 
     if (pathname === '/api/update/check' && method === 'GET') {
@@ -1972,7 +1862,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
             ? body.promptTemplate
             : String(run.prompt || ''),
           graph: { tasks: graph.tasks },
-        }, { harnessIds: knownHarnessIds() });
+        }, { harnessIds: knownHarnessIds(core) });
         if (!result.ok) throw new HttpError(400, result.error, result.code);
         sendJson(res, 201, { workflow: result.workflow });
         return;
