@@ -4,9 +4,7 @@
 import { getLocale, localizeDom, setLocale, t } from './i18n.js';
 import { explainFailure, shortFailureText } from './diagnostics.js';
 import { progressOf } from './progress.js';
-import {
-  buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts,
-} from './run-views.js';
+import { buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts } from './run-views.js';
 import { joinView } from './workflow-preview.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
@@ -19,6 +17,7 @@ import { extractLabel, formatBytes } from './app/format.js';
 import { createArtifactsController } from './app/controllers/artifacts.js';
 import { createWorkspaceController } from './app/controllers/workspace.js';
 import { createAuditController } from './app/controllers/audit.js';
+import { createProjectsController } from './app/controllers/projects.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -654,12 +653,18 @@ function firstLine(text) {
 }
 
 function basename(value) {
-  const parts = String(value || '').split(/[\\/]/).filter(Boolean);
+  const parts = String(value || '')
+    .split(/[\\/]/)
+    .filter(Boolean);
   return parts.length ? parts[parts.length - 1] : String(value || '');
 }
 
 function insidePath(child, parent) {
-  const norm = (value) => String(value || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+  const norm = (value) =>
+    String(value || '')
+      .replace(/\//g, '\\')
+      .replace(/\\+$/, '')
+      .toLowerCase();
   const target = norm(child);
   const root = norm(parent);
   if (!target || !root) return false;
@@ -824,9 +829,10 @@ async function api(path, options = {}, attempt = 0) {
 
 function applyState(data) {
   state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
-  state.modes = Array.isArray(data.modes) && data.modes.length
-    ? data.modes
-    : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
+  state.modes =
+    Array.isArray(data.modes) && data.modes.length
+      ? data.modes
+      : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
   state.settings = data.settings || {
     maxConcurrent: 6,
     defaultTimeoutMs: 300_000,
@@ -850,7 +856,7 @@ function applyState(data) {
   if (state.projectId && !state.projects.some((project) => project.id === state.projectId)) {
     state.projectId = '';
   }
-  renderProjects();
+  projectsController.render();
   // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
   // state.bridge 还是 null，转译层没起来也会显示成正常运行。
   state.bridge = data.bridge || state.bridge;
@@ -891,9 +897,7 @@ function pruneSelection() {
   // 未安装/自检失败的可以留在列表里供配置，但不能继续占着勾选名额：
   // 否则一按发送后端就是 400 harness_missing，用户根本看不出哪里错了。
   const usable = new Set(
-    state.harnesses
-      .filter((item) => item.detected && item.probeOk !== false)
-      .map((item) => item.id),
+    state.harnesses.filter((item) => item.detected && item.probeOk !== false).map((item) => item.id),
   );
   state.selected = new Set([...state.selected].filter((id) => usable.has(id)));
 }
@@ -1011,9 +1015,7 @@ function harnessMeta(harness) {
 
 /** 协作目录里只放这台机器上真正能跑的东西；自定义的例外，否则填错路径就再也改不回来。 */
 function visibleHarnesses() {
-  return state.harnesses.filter((harness) => (
-    harness.detected || harness.custom || state.showMissing
-  ));
+  return state.harnesses.filter((harness) => harness.detected || harness.custom || state.showMissing);
 }
 
 function renderHarnesses() {
@@ -1038,9 +1040,12 @@ function renderHarnesses() {
     input.value = harness.id;
     input.checked = state.selected.has(harness.id);
     input.disabled = !available;
-    input.setAttribute('aria-label', available
-      ? t('让 {name} 参与协作', { name: harness.name })
-      : t('{name}（未安装）', { name: harness.name }));
+    input.setAttribute(
+      'aria-label',
+      available
+        ? t('让 {name} 参与协作', { name: harness.name })
+        : t('{name}（未安装）', { name: harness.name }),
+    );
     input.addEventListener('change', () => {
       if (input.checked) {
         if (state.selected.size >= MAX_SELECT) {
@@ -1077,7 +1082,8 @@ function renderHarnesses() {
     body.append(name, meta);
 
     const dot = elem('span', 'dot');
-    if (available) dot.classList.add((harness.probeOk === false || needsAuth || needsLogin || needsFix) ? 'warn' : 'ok');
+    if (available)
+      dot.classList.add(harness.probeOk === false || needsAuth || needsLogin || needsFix ? 'warn' : 'ok');
 
     main.append(tile, body, dot);
     main.addEventListener('click', () => openHarness(harness.id));
@@ -1105,9 +1111,9 @@ function renderHarnessNote() {
   const blocked = total.filter((harness) => harness.detected && harness.authStatus === 'missing').length;
   // 统计只算本机真装了的：未安装的 authStatus 一律是 none，
   // 不加 detected 这个条件会把它们算成「待登录」。
-  const login = total.filter((harness) => (
-    harness.detected && harness.authMode === 'login' && harness.authStatus !== 'ready'
-  )).length;
+  const login = total.filter(
+    (harness) => harness.detected && harness.authMode === 'login' && harness.authStatus !== 'ready',
+  ).length;
   const failed = total.filter((harness) => harness.detected && harness.probeOk === false).length;
   if (!installed) {
     ui.harnessNote.textContent = t('本机没有可用的 Harness。');
@@ -1137,16 +1143,12 @@ function renderHarnessNote() {
 
 function renderHistory() {
   // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
-  const source = state.projectId
-    ? state.runs.filter((run) => run.projectId === state.projectId)
-    : state.runs;
+  const source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
   const items = source.slice(0, state.historyLimit || 12);
   if (!items.length) {
-    ui.historyList.replaceChildren(elem(
-      'li',
-      'history-empty',
-      state.projectId ? t('这个项目还没有会话') : t('还没有会话'),
-    ));
+    ui.historyList.replaceChildren(
+      elem('li', 'history-empty', state.projectId ? t('这个项目还没有会话') : t('还没有会话')),
+    );
     return;
   }
   const frag = document.createDocumentFragment();
@@ -1211,12 +1213,14 @@ function isRunActive() {
 }
 
 function canSend() {
-  return Boolean(state.token)
-    && !state.busy
-    && !isRunActive()
-    && state.selected.size > 0
-    && selectedHarnesses().some((harness) => harness.authStatus !== 'missing')
-    && ui.prompt.value.trim().length > 0;
+  return (
+    Boolean(state.token) &&
+    !state.busy &&
+    !isRunActive() &&
+    state.selected.size > 0 &&
+    selectedHarnesses().some((harness) => harness.authStatus !== 'missing') &&
+    ui.prompt.value.trim().length > 0
+  );
 }
 
 /** 选中了但没有凭据的 Harness：能启动，但一定会被模型服务拒绝。 */
@@ -1230,7 +1234,9 @@ function authBlocked() {
  */
 function blockedNote(blocked) {
   if (!blocked.length) return '';
-  return t('{names} 尚未就绪，这一轮可能拿不到结果。', { names: blocked.map((item) => item.name).join('、') });
+  return t('{names} 尚未就绪，这一轮可能拿不到结果。', {
+    names: blocked.map((item) => item.name).join('、'),
+  });
 }
 
 /**
@@ -1291,7 +1297,8 @@ const ONBOARD_SAMPLES = [
     id: 'explore',
     title: '先看看这个目录',
     desc: '让一个执行者读目录、总结项目；空目录就写一份 README。',
-    prompt: '在当前工作目录里列出文件，用 5 句话总结这个项目是做什么的；如果目录是空的，就创建 README.md 写一段简介。',
+    prompt:
+      '在当前工作目录里列出文件，用 5 句话总结这个项目是做什么的；如果目录是空的，就创建 README.md 写一段简介。',
   },
   {
     id: 'multi',
@@ -1376,8 +1383,8 @@ function renderOnboardSandbox() {
   if (!ui.onboardSandboxNote) return;
   ui.onboardSandboxNote.textContent = info.available
     ? t('本机可用机制：{mechanism}。它限制的是文件写入范围，读取与网络取决于机制。', {
-      mechanism: info.mechanism || 'sandbox',
-    })
+        mechanism: info.mechanism || 'sandbox',
+      })
     : t('本机没有可用的系统级沙箱：选「强制」会拒绝启动，「优先」会退回未隔离运行。');
 }
 
@@ -1411,9 +1418,7 @@ function renderOnboardSamples() {
 
 function updateOnboardFinishLabel() {
   if (!ui.onboardFinish) return;
-  ui.onboardFinish.textContent = onboardState.sample === 'none'
-    ? t('完成')
-    : t('完成并填入任务');
+  ui.onboardFinish.textContent = onboardState.sample === 'none' ? t('完成') : t('完成并填入任务');
 }
 
 function renderOnboardStep() {
@@ -1481,9 +1486,7 @@ function skipOnboarding() {
 
 async function finishOnboarding() {
   const cwd = String(ui.onboardCwd?.value || '').trim();
-  const roots = Array.isArray(state.settings?.workspaceRoots)
-    ? [...state.settings.workspaceRoots]
-    : [];
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? [...state.settings.workspaceRoots] : [];
   let nextRoots = roots;
   if (cwd && !roots.some((root) => insidePath(cwd, root))) {
     if (roots.length >= 8) {
@@ -1508,9 +1511,7 @@ async function finishOnboarding() {
       const data = await api('/api/settings', { method: 'PATCH', body: patch });
       state.settings = data.settings || state.settings;
     }
-    const savedRoots = Array.isArray(state.settings?.workspaceRoots)
-      ? state.settings.workspaceRoots
-      : [];
+    const savedRoots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
     if (cwd) {
       if (savedRoots.some((root) => insidePath(cwd, root))) state.cwd = cwd;
       else {
@@ -1562,14 +1563,12 @@ function closeHelp() {
 /** `?` 只在非输入场景触发；F1 任何时候都开。 */
 function isTypingTarget(target) {
   const tag = target?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-    || target?.isContentEditable === true;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable === true;
 }
 
 document.addEventListener('keydown', (event) => {
   if (event.defaultPrevented) return;
-  const asked = event.key === 'F1'
-    || (event.key === '?' && !isTypingTarget(event.target));
+  const asked = event.key === 'F1' || (event.key === '?' && !isTypingTarget(event.target));
   if (!asked) return;
   event.preventDefault();
   if (ui.helpDialog?.open) closeHelp();
@@ -1600,10 +1599,12 @@ async function apiUpload(form) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(localizeApiError(
-      data?.code,
-      data?.message || data?.error || t('上传失败（{status}）', { status: response.status }),
-    ));
+    throw new Error(
+      localizeApiError(
+        data?.code,
+        data?.message || data?.error || t('上传失败（{status}）', { status: response.status }),
+      ),
+    );
   }
   return data;
 }
@@ -1611,52 +1612,54 @@ async function apiUpload(form) {
 function renderAttachments() {
   if (!ui.attachList) return;
   ui.attachList.hidden = state.attachments.length === 0;
-  ui.attachList.replaceChildren(...state.attachments.map((item) => {
-    const chip = document.createElement('span');
-    chip.className = 'attach-chip';
-    // 磁盘路径比文件名有用得多：出问题时用户要能自己去找这个文件。
-    chip.title = item.path;
-    if (item.artifactId) {
-      chip.classList.add('is-openable');
-      chip.setAttribute('role', 'button');
-      chip.tabIndex = 0;
-      const open = () => {
-        artifactsController.openPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
-      };
-      chip.addEventListener('click', open);
-      chip.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        open();
+  ui.attachList.replaceChildren(
+    ...state.attachments.map((item) => {
+      const chip = document.createElement('span');
+      chip.className = 'attach-chip';
+      // 磁盘路径比文件名有用得多：出问题时用户要能自己去找这个文件。
+      chip.title = item.path;
+      if (item.artifactId) {
+        chip.classList.add('is-openable');
+        chip.setAttribute('role', 'button');
+        chip.tabIndex = 0;
+        const open = () => {
+          artifactsController.openPreview(item.artifactId).catch((error) => toast(errText(error), 'error'));
+        };
+        chip.addEventListener('click', open);
+        chip.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          event.preventDefault();
+          open();
+        });
+      }
+      const name = document.createElement('span');
+      name.className = 'attach-chip-name';
+      name.textContent = item.name;
+      chip.append(name);
+      // 抽取状态必须让用户看见：读不出内容时，他要能分清是「没抽出来」
+      // 还是「抽出来了但 Harness 没用」，而不是对着一份文档猜。
+      const label = extractLabel(item.textStatus);
+      if (label && item.textStatus !== 'text') {
+        const note = elem('span', 'attach-chip-note', label);
+        note.title = item.mediaType ? t('类型：{type}', { type: item.mediaType }) : '';
+        if (item.textStatus !== 'extracted') note.classList.add('is-muted');
+        chip.append(note);
+      }
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', t('移除附件'));
+      remove.title = t('移除附件');
+      remove.textContent = '×';
+      remove.addEventListener('click', (event) => {
+        // chip 本身现在也是「打开预览」的按钮，点删除不能顺手把预览打开。
+        event.stopPropagation();
+        state.attachments = state.attachments.filter((one) => one.path !== item.path);
+        renderAttachments();
       });
-    }
-    const name = document.createElement('span');
-    name.className = 'attach-chip-name';
-    name.textContent = item.name;
-    chip.append(name);
-    // 抽取状态必须让用户看见：读不出内容时，他要能分清是「没抽出来」
-    // 还是「抽出来了但 Harness 没用」，而不是对着一份文档猜。
-    const label = extractLabel(item.textStatus);
-    if (label && item.textStatus !== 'text') {
-      const note = elem('span', 'attach-chip-note', label);
-      note.title = item.mediaType ? t('类型：{type}', { type: item.mediaType }) : '';
-      if (item.textStatus !== 'extracted') note.classList.add('is-muted');
-      chip.append(note);
-    }
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.setAttribute('aria-label', t('移除附件'));
-    remove.title = t('移除附件');
-    remove.textContent = '×';
-    remove.addEventListener('click', (event) => {
-      // chip 本身现在也是「打开预览」的按钮，点删除不能顺手把预览打开。
-      event.stopPropagation();
-      state.attachments = state.attachments.filter((one) => one.path !== item.path);
-      renderAttachments();
-    });
-    chip.append(remove);
-    return chip;
-  }));
+      chip.append(remove);
+      return chip;
+    }),
+  );
 }
 
 /**
@@ -1672,9 +1675,10 @@ async function uploadFiles(fileList) {
   ui.attachList.hidden = false;
   const busy = document.createElement('span');
   busy.className = 'attach-chip is-pending';
-  busy.textContent = files.length > 1
-    ? t('正在上传 {n} 个文件…', { n: files.length })
-    : t('正在上传 {name}…', { name: files[0].name });
+  busy.textContent =
+    files.length > 1
+      ? t('正在上传 {n} 个文件…', { n: files.length })
+      : t('正在上传 {name}…', { name: files[0].name });
   ui.attachList.append(busy);
   try {
     const form = new FormData();
@@ -1689,7 +1693,9 @@ async function uploadFiles(fileList) {
         reasons.tooMany ? t('超出数量上限 {n} 个', { n: reasons.tooMany }) : '',
         reasons.tooLarge ? t('超过单文件大小上限 {n} 个', { n: reasons.tooLarge }) : '',
         reasons.unsafeName ? t('文件名不合法 {n} 个', { n: reasons.unsafeName }) : '',
-      ].filter(Boolean).join('、');
+      ]
+        .filter(Boolean)
+        .join('、');
       toast(
         why
           ? t('有 {n} 个文件没有上传：{why}', { n: data.skipped, why })
@@ -1745,7 +1751,7 @@ function bindAttachments() {
     if (document.querySelector('dialog[open]')) return;
     // ⌘1/2/3 切目的地。输入框里也认：这三个键在任何应用里都不该输入数字。
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
-      const target = { '1': 'sessions', '2': 'workflows', '3': 'triggers' }[event.key];
+      const target = { 1: 'sessions', 2: 'workflows', 3: 'triggers' }[event.key];
       if (target) {
         event.preventDefault();
         setView(target);
@@ -1838,17 +1844,18 @@ function renderEnvSummary() {
   }
   if (!state.cwd) warnings.push(t('还没有选择工作目录：发送前会要求选择。'));
 
-  const roots = (project?.allowedRoots || []).length
-    ? project.allowedRoots
-    : (settings.workspaceRoots || []);
+  const roots = (project?.allowedRoots || []).length ? project.allowedRoots : settings.workspaceRoots || [];
   const budget = settings.budget?.limits || {};
   const budgetParts = [];
   if (Number(budget.maxDurationMs) > 0) {
     budgetParts.push(t('{m} 分钟', { m: Math.round(Number(budget.maxDurationMs) / 60000) }));
   }
-  const network = (mode === 'off' || !best)
-    ? t('沙箱未启用，不受控')
-    : (sandbox.allowNetwork === false ? t('禁止') : t('允许'));
+  const network =
+    mode === 'off' || !best
+      ? t('沙箱未启用，不受控')
+      : sandbox.allowNetwork === false
+        ? t('禁止')
+        : t('允许');
   const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
 
   const facts = [
@@ -1864,11 +1871,13 @@ function renderEnvSummary() {
     [t('最大并发'), String(settings.maxConcurrent || 6)],
   ];
   ui.envGrid.replaceChildren(...facts.map(([label, value]) => envPair(label, value)));
-  ui.envWarnings.replaceChildren(...warnings.map((text) => {
-    const li = document.createElement('li');
-    li.textContent = text;
-    return li;
-  }));
+  ui.envWarnings.replaceChildren(
+    ...warnings.map((text) => {
+      const li = document.createElement('li');
+      li.textContent = text;
+      return li;
+    }),
+  );
   ui.envWarnings.hidden = warnings.length === 0;
   if (ui.envFlag) {
     ui.envFlag.hidden = warnings.length === 0;
@@ -1889,13 +1898,18 @@ function renderEnvSummary() {
 }
 
 function refreshComposer() {
-  const count = selectedHarnesses().length;  const effectiveSynth = state.synthesize && count > 1;
+  const count = selectedHarnesses().length;
+  const effectiveSynth = state.synthesize && count > 1;
 
   ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
   const hint = composerHint();
   ui.modeHint.textContent = hint;
   ui.modeHint.hidden = !hint;
-  ui.cwdLabel.textContent = state.cwd ? (state.cwd.length <= 26 ? state.cwd : basename(state.cwd)) : t('选择目录');
+  ui.cwdLabel.textContent = state.cwd
+    ? state.cwd.length <= 26
+      ? state.cwd
+      : basename(state.cwd)
+    : t('选择目录');
   ui.cwdBtn.title = state.cwd || t('选择工作目录');
 
   const needsRounds = state.mode === 'roundtable';
@@ -1917,7 +1931,7 @@ function refreshComposer() {
   ui.fullAccessToggle.checked = allowFull && state.fullAccess === true;
 
   ui.sendBtn.disabled = !canSend();
-  ui.sendLabel.textContent = state.busy ? t('发送中…') : (isRunActive() ? t('运行中') : t('发送'));
+  ui.sendLabel.textContent = state.busy ? t('发送中…') : isRunActive() ? t('运行中') : t('发送');
 
   renderEnvSummary();
   renderEmpty();
@@ -1998,10 +2012,14 @@ function createChannel(step) {
   // 跟随输出直到用户主动上翻。程序写 scrollTop 触发的 scroll 事件 isTrusted 为 false，
   // 所以这里能干净地区分「用户滚动」和「我们自己滚动」。
   const follow = { value: true };
-  body.addEventListener('scroll', (event) => {
-    if (!event.isTrusted) return;
-    follow.value = atBottom(body);
-  }, { passive: true });
+  body.addEventListener(
+    'scroll',
+    (event) => {
+      if (!event.isTrusted) return;
+      follow.value = atBottom(body);
+    },
+    { passive: true },
+  );
   const pre = elem('pre', 'is-placeholder', t('等待启动…'));
   pre.dataset.placeholder = '1';
   body.append(pre);
@@ -2064,9 +2082,11 @@ function syncChannel(step) {
     // 再补一个队长：只有「在等」而没有「前面还有几个人」时，用户无从判断
     // 是刚排上还是已经等了十分钟。这个数字包含自己。
     const lane = state.run?.queue?.lanes?.find((item) => item.id === step.harnessId);
-    bits.push(lane && lane.waiting > 1
-      ? t('等同一 Harness 收工') + t('（该 Harness {n} 个排队）', { n: lane.waiting })
-      : t('等同一 Harness 收工'));
+    bits.push(
+      lane && lane.waiting > 1
+        ? t('等同一 Harness 收工') + t('（该 Harness {n} 个排队）', { n: lane.waiting })
+        : t('等同一 Harness 收工'),
+    );
   } else if (key === 'QUEUED' && step.waitingOn === 'slot') bits.push(t('等全局并发槽'));
   channel.sub.textContent = bits.join(' · ') || t('参与');
 
@@ -2078,7 +2098,8 @@ function syncChannel(step) {
   if (!channel.chars) {
     if (key === 'PENDING' || key === 'QUEUED') setPlaceholder(channel.pre, t('等待启动…'));
     else if (key === 'RUNNING' || key === 'RETRYING') setPlaceholder(channel.pre, t('正在启动…'));
-    else if (key === 'FAILED' && step.reason === 'empty_output') setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
+    else if (key === 'FAILED' && step.reason === 'empty_output')
+      setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
     else if (key === 'FAILED') setPlaceholder(channel.pre, t('没有拿到输出。'));
     else if (key === 'TIMED_OUT') setPlaceholder(channel.pre, t('超时后被终止，没有留下完整输出。'));
     else if (key === 'CANCELLED') setPlaceholder(channel.pre, t('已停止。'));
@@ -2167,7 +2188,9 @@ function appendChunk(stepId, text, stream) {
   channel.pre.append(document.createTextNode(slice));
   if (channel.chars >= MAX_RENDER && !channel.trimmed) {
     channel.trimmed = true;
-    channel.pre.append(document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`));
+    channel.pre.append(
+      document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`),
+    );
   }
   // 同步写 scrollTop 会在快速流式输出时掉队（布局还没更新），改用 rAF 合并到下一帧。
   if (stick) {
@@ -2310,38 +2333,56 @@ function canBranchRun() {
 /** 材料状态的界面文案。状态码来自 src/materials.js，这里只负责说出来。 */
 function materialStatusText(item) {
   switch (item?.status) {
-    case 'text': return t('文本');
-    case 'extracted': return t('已抽取 {n} 字', { n: item.textChars || 0 });
-    case 'image': return t('图片（未做 OCR）');
-    case 'unsupported': return t('未做文本抽取');
-    case 'empty': return t('没有可信正文');
-    case 'too_large': return t('超出解析预算');
-    case 'failed': return t('解析失败');
-    case 'missing': return t('文件已不在');
-    case 'outside': return t('不在工作目录');
-    default: return item?.status || t('未知状态');
+    case 'text':
+      return t('文本');
+    case 'extracted':
+      return t('已抽取 {n} 字', { n: item.textChars || 0 });
+    case 'image':
+      return t('图片（未做 OCR）');
+    case 'unsupported':
+      return t('未做文本抽取');
+    case 'empty':
+      return t('没有可信正文');
+    case 'too_large':
+      return t('超出解析预算');
+    case 'failed':
+      return t('解析失败');
+    case 'missing':
+      return t('文件已不在');
+    case 'outside':
+      return t('不在工作目录');
+    default:
+      return item?.status || t('未知状态');
   }
 }
 
 function renderMaterialRows(run) {
   const list = Array.isArray(run?.materials) ? run.materials : [];
-  ui.materialList.replaceChildren(...list.map((item) => {
-    const row = elem('li', 'artifact is-openable');
-    row.tabIndex = 0;
-    row.setAttribute('role', 'button');
-    const name = elem('code', 'artifact-path', `${item.id} · ${item.name || ''}`);
-    name.title = item.path || item.name || '';
-    const meta = elem('span', 'artifact-meta', [materialStatusText(item), item.reason].filter(Boolean).join(' · '));
-    row.append(name, meta);
-    const open = () => { openMaterialText(run, item).catch((error) => toast(errText(error), 'error')); };
-    row.addEventListener('click', open);
-    row.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' && event.key !== ' ') return;
-      event.preventDefault();
-      open();
-    });
-    return row;
-  }));
+  ui.materialList.replaceChildren(
+    ...list.map((item) => {
+      const row = elem('li', 'artifact is-openable');
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      const name = elem('code', 'artifact-path', `${item.id} · ${item.name || ''}`);
+      name.title = item.path || item.name || '';
+      const meta = elem(
+        'span',
+        'artifact-meta',
+        [materialStatusText(item), item.reason].filter(Boolean).join(' · '),
+      );
+      row.append(name, meta);
+      const open = () => {
+        openMaterialText(run, item).catch((error) => toast(errText(error), 'error'));
+      };
+      row.addEventListener('click', open);
+      row.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        open();
+      });
+      return row;
+    }),
+  );
   ui.materialsEmpty.hidden = list.length > 0;
   ui.materialsSub.textContent = list.length ? t('{n} 份材料', { n: list.length }) : '';
 }
@@ -2350,7 +2391,11 @@ function clearMaterialPreview() {
   if (!ui.materialImage) return;
   const url = ui.materialImage.dataset.url;
   if (url) {
-    try { URL.revokeObjectURL(url); } catch { /* 已经释放 */ }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      /* 已经释放 */
+    }
     delete ui.materialImage.dataset.url;
   }
   ui.materialImage.removeAttribute('src');
@@ -2366,7 +2411,9 @@ async function openMaterialText(run, item) {
   // 图片先按原始文件预览；OCR 抽出正文时再往下走，两种信息都保留。
   if (item.mediaCategory === 'image' && ui.materialImage) {
     try {
-      const blob = await apiBlob(`/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/raw`);
+      const blob = await apiBlob(
+        `/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/raw`,
+      );
       const url = URL.createObjectURL(blob);
       ui.materialImage.src = url;
       ui.materialImage.dataset.url = url;
@@ -2380,7 +2427,9 @@ async function openMaterialText(run, item) {
     }
     if (item.status !== 'extracted') return;
   }
-  const data = await api(`/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/text`);
+  const data = await api(
+    `/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/text`,
+  );
   if (data?.reason) {
     ui.materialNote.textContent = data.reason;
     ui.materialNote.hidden = false;
@@ -2405,517 +2454,6 @@ function openMaterials() {
   clearMaterialPreview();
   showSheet(ui.materialsDialog);
 }
-
-/* ── 项目（P-309） ────────────────────────────────────── */
-
-/** 默认项目的名字是服务端写死的中文；显示时按语言翻一次，不改存档。 */
-const projectLabel = (project) => {
-  // 只有「还叫默认项目」时才用翻译后的固定名。用户改过名之后，下拉里必须
-  // 显示他改的名字，否则编辑对话框写着新名字、列表还叫默认项目。
-  if (project?.id === 'prj_default0000' && (!project.name || project.name === '默认项目')) {
-    return t('默认项目');
-  }
-  return project?.name || '';
-};
-
-function renderProjects() {
-  if (!ui.projectSelect) return;
-  const options = [new Option(t('全部运行'), '')];
-  for (const project of state.projects) {
-    const label = project.archivedAt
-      ? `${projectLabel(project)}${t('（已归档）')}`
-      : projectLabel(project);
-    const option = new Option(label, project.id);
-    if (project.archivedAt) option.disabled = true;
-    options.push(option);
-  }
-  ui.projectSelect.replaceChildren(...options);
-  ui.projectSelect.value = state.projectId || '';
-}
-
-/** 切换项目：带出它的默认目录、执行者与模式；历史列表跟着筛。 */
-function applyProjectSelection(projectId) {
-  state.projectId = projectId || '';
-  prefs.set(PROJECT_KEY, state.projectId);
-  const project = state.projects.find((item) => item.id === state.projectId);
-  if (project) {
-    if (project.cwd) {
-      state.cwd = project.cwd;
-      prefs.set(CWD_KEY, state.cwd);
-    }
-    if (Array.isArray(project.defaultHarnessIds) && project.defaultHarnessIds.length) {
-      const usable = new Set(
-        state.harnesses
-          .filter((item) => item.detected && item.probeOk !== false)
-          .map((item) => item.id),
-      );
-      const ids = project.defaultHarnessIds.filter((id) => usable.has(id));
-      if (ids.length) state.selected = new Set(ids.slice(0, MAX_SELECT));
-      renderHarnesses();
-    }
-    if (project.defaultMode) setMode(project.defaultMode);
-  }
-  refreshComposer();
-  renderProjects();
-  renderHistory();
-}
-
-/** 把共享路径压成相对项目工作目录的短形式；不是子路径就原样显示。 */
-function sharePathLabel(file, cwd) {
-  const norm = (value) => String(value || '').replace(/\\/g, '/').replace(/\/+$/, '');
-  const base = norm(cwd);
-  const target = norm(file);
-  if (!base) return target;
-  const prefix = `${base.toLowerCase()}/`;
-  return target.toLowerCase().startsWith(prefix) ? target.slice(prefix.length) : target;
-}
-
-function projectNameOf(id) {
-  const project = state.projects.find((item) => item.id === id);
-  return project?.name || id;
-}
-
-function renderShareList(listEl, shares, { direction, project }) {
-  if (!listEl) return;
-  if (!Array.isArray(shares) || !shares.length) {
-    const li = document.createElement('li');
-    li.className = 'share-empty';
-    li.textContent = t('还没有共享。');
-    listEl.replaceChildren(li);
-    return;
-  }
-  const rows = shares.slice(0, 20).map((share) => {
-    const li = document.createElement('li');
-    const main = document.createElement('div');
-    main.className = 'share-main';
-    const otherId = direction === 'outgoing' ? share.toProjectId : share.fromProjectId;
-    const title = document.createElement('strong');
-    title.textContent = direction === 'outgoing'
-      ? t('共享给 {name}', { name: projectNameOf(otherId) })
-      : t('来自 {name}', { name: projectNameOf(otherId) });
-    const paths = document.createElement('span');
-    paths.className = 'share-paths';
-    // 用户看到的是「自己项目里的哪个文件」，不是 C:\… 的绝对路径。
-    const sourceCwd = direction === 'outgoing'
-      ? project?.cwd
-      : (state.projects.find((item) => item.id === share.fromProjectId)?.cwd || '');
-    paths.textContent = (share.paths || [])
-      .map((file) => sharePathLabel(file, sourceCwd))
-      .join('、') || t('只读');
-    main.append(title, paths);
-    li.append(main);
-    // 只让授权方撤销：接受方没有「退回」权限，撤销是数据主人的决定。
-    if (direction === 'outgoing') {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'btn btn-quiet btn-sm';
-      button.textContent = t('撤销');
-      button.addEventListener('click', () => revokeShare(share, project));
-      li.append(button);
-    }
-    return li;
-  });
-  listEl.replaceChildren(...rows);
-}
-
-async function renderProjectShares(project) {
-  if (!ui.projectShares) return;
-  if (!project?.id) {
-    ui.projectShares.hidden = true;
-    return;
-  }
-  ui.projectShares.hidden = false;
-  const targets = state.projects.filter((item) => item.id !== project.id && !item.archivedAt);
-  ui.shareTarget.replaceChildren(...targets.map((item) => new Option(item.name || item.id, item.id)));
-  ui.shareCreate.disabled = targets.length === 0;
-  ui.shareHint.textContent = targets.length ? '' : t('没有其他可用项目可共享。');
-  try {
-    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/shares`);
-    renderShareList(ui.shareOutgoing, data.outgoing || [], { direction: 'outgoing', project });
-    renderShareList(ui.shareIncoming, data.incoming || [], { direction: 'incoming', project });
-  } catch (error) {
-    ui.shareHint.textContent = errText(error);
-  }
-}
-
-function shareInputPaths() {
-  return String(ui.sharePaths.value || '')
-    .split('\n').map((line) => line.trim()).filter(Boolean);
-}
-
-/* ── 共享路径选择器（U04 尾项）────────────────────────────
- * 纯 Web 没有原生文件选择器：服务端只读列一层目录，这里做导航与多选。
- * 选择只写进「共享路径」文本框，不直接创建授权——预检与建立共享仍走原来的路。
- */
-
-function resetSharePicker() {
-  state.sharePicker = null;
-  if (ui.sharePicker) ui.sharePicker.hidden = true;
-}
-
-function sharePickerNote(text) {
-  if (ui.sharePickerHint) ui.sharePickerHint.textContent = text || '';
-}
-
-async function loadShareDir(relative = '') {
-  if (!state.projectDraft) return;
-  sharePickerNote(t('正在读取目录…'));
-  try {
-    const data = await api(`/api/projects/${encodeURIComponent(state.projectDraft)}/browse?path=${encodeURIComponent(relative || '')}`);
-    state.sharePicker = {
-      path: typeof data.path === 'string' ? data.path : '',
-      parent: data.parent === null || typeof data.parent === 'string' ? data.parent : null,
-      entries: Array.isArray(data.entries) ? data.entries : [],
-      picked: new Set(),
-      truncated: data.truncated === true,
-    };
-  } catch (error) {
-    state.sharePicker = null;
-    sharePickerNote(errText(error));
-  }
-  renderSharePicker();
-}
-
-function renderSharePicker() {
-  if (!ui.sharePicker || ui.sharePicker.hidden) return;
-  const picker = state.sharePicker;
-  ui.sharePickerList.replaceChildren();
-  ui.sharePickerUp.disabled = !picker || picker.parent == null;
-  ui.sharePickerAddDir.disabled = !picker;
-  ui.sharePickerAddFiles.disabled = !picker || picker.picked.size === 0;
-  ui.sharePickerPath.textContent = picker?.path ? `/${picker.path}` : t('项目根目录');
-  if (!picker) return;
-  if (!picker.entries.length) {
-    const li = document.createElement('li');
-    li.className = 'share-picker-empty';
-    li.textContent = t('这个目录是空的');
-    ui.sharePickerList.append(li);
-  }
-  for (const entry of picker.entries) {
-    const li = document.createElement('li');
-    li.className = 'share-picker-item';
-    if (entry.type === 'dir') {
-      const open = document.createElement('button');
-      open.type = 'button';
-      open.className = 'share-picker-name';
-      open.textContent = entry.name;
-      open.title = t('打开目录');
-      open.addEventListener('click', () => { loadShareDir(entry.path).catch(() => {}); });
-      const add = document.createElement('button');
-      add.type = 'button';
-      add.className = 'btn btn-quiet btn-sm';
-      add.textContent = t('加入');
-      add.addEventListener('click', () => addSharePath(entry.path));
-      li.append(open, add);
-    } else {
-      const label = document.createElement('label');
-      label.className = 'share-picker-name';
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.checked = picker.picked.has(entry.path);
-      box.addEventListener('change', () => {
-        if (box.checked) picker.picked.add(entry.path);
-        else picker.picked.delete(entry.path);
-        ui.sharePickerAddFiles.disabled = picker.picked.size === 0;
-      });
-      const name = document.createElement('span');
-      name.textContent = entry.name;
-      label.append(box, name);
-      const size = document.createElement('span');
-      size.className = 'share-picker-size';
-      size.textContent = formatBytes(entry.size);
-      li.append(label, size);
-    }
-    ui.sharePickerList.append(li);
-  }
-  if (picker.truncated) {
-    const li = document.createElement('li');
-    li.className = 'share-picker-empty';
-    li.textContent = t('目录条目超过 400 个，只列了前 400 个。');
-    ui.sharePickerList.append(li);
-  }
-  sharePickerNote(t('只读浏览：选中后只写入共享路径，建立授权仍要预检。'));
-}
-
-function addSharePath(relative) {
-  const value = String(relative || '').replace(/\\/g, '/').replace(/^\.\//, '');
-  const existing = shareInputPaths();
-  const target = value || '.';
-  if (existing.includes(target)) {
-    sharePickerNote(t('这个路径已经在列表里了'));
-    return;
-  }
-  if (existing.length >= 8) {
-    sharePickerNote(t('一次最多共享 8 个路径'));
-    return;
-  }
-  ui.sharePaths.value = [...existing, target].join('\n');
-  clearSharePreview();
-  sharePickerNote(t('已加入 {n} 个路径', { n: existing.length + 1 }));
-}
-
-async function openSharePicker() {
-  if (!state.projectDraft) return;
-  ui.sharePicker.hidden = false;
-  state.sharePicker = null;
-  renderSharePicker();
-  await loadShareDir('');
-}
-
-function clearSharePreview() {
-  if (!ui.sharePreviewResult) return;
-  ui.sharePreviewResult.hidden = true;
-  ui.sharePreviewResult.replaceChildren();
-  if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = true;
-  if (ui.shareAllow) ui.shareAllow.checked = false;
-}
-
-/** 预检结果：规范路径、类型、大小，以及目录里的疑似凭据文件。 */
-function renderSharePreview(data) {
-  if (!ui.sharePreviewResult) return;
-  const frag = document.createDocumentFragment();
-  const summary = document.createElement('p');
-  summary.className = 'field-note';
-  summary.textContent = t('{from} → {to}：{n} 个路径（预检只读，不会创建授权）', {
-    from: projectNameOf(data.fromProjectId),
-    to: projectNameOf(data.toProjectId),
-    n: Array.isArray(data.paths) ? data.paths.length : 0,
-  });
-  frag.append(summary);
-
-  const list = document.createElement('ul');
-  list.className = 'share-list';
-  for (const item of data.paths || []) {
-    const li = document.createElement('li');
-    const main = document.createElement('div');
-    main.className = 'share-main';
-    const name = document.createElement('strong');
-    name.textContent = item.path;
-    const meta = document.createElement('span');
-    meta.className = 'share-paths';
-    meta.textContent = item.type === 'dir'
-      ? t('目录')
-      : t('文件 · {size}', { size: formatBytes(item.size) });
-    main.append(name, meta);
-    li.append(main);
-    list.append(li);
-  }
-  frag.append(list);
-
-  for (const warning of data.warnings || []) {
-    const note = document.createElement('p');
-    note.className = 'field-note is-warning';
-    note.textContent = t('目录 {path} 里有疑似凭据文件：{list}', {
-      path: warning.path,
-      list: (warning.files || []).join('、'),
-    }) + (warning.truncated
-      ? t('（只扫描了前 {n} 项，可能还有更多）', { n: warning.scanned })
-      : '');
-    frag.append(note);
-  }
-  ui.sharePreviewResult.replaceChildren(frag);
-  ui.sharePreviewResult.hidden = false;
-  // 目录里有疑似凭据：创建前必须显式勾选。默认拒绝比「只警告」更接近
-  // 「凭据不扩散」的承诺。
-  const needsConfirmation = data.requiresSensitiveConfirmation === true;
-  if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = !needsConfirmation;
-  if (ui.shareAllow && !needsConfirmation) ui.shareAllow.checked = false;
-  if (ui.shareCreate) ui.shareCreate.disabled = needsConfirmation;
-}
-
-async function previewShare() {
-  const project = state.projects.find((item) => item.id === state.projectDraft);
-  if (!project?.id) return;
-  const toProjectId = ui.shareTarget.value;
-  const paths = shareInputPaths();
-  if (!toProjectId) {
-    ui.shareHint.textContent = t('先选一个目标项目。');
-    return;
-  }
-  if (!paths.length) {
-    ui.shareHint.textContent = t('至少写一个共享路径。');
-    return;
-  }
-  ui.sharePreview.disabled = true;
-  ui.shareHint.textContent = '';
-  try {
-    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/shares/preview`, {
-      method: 'POST',
-      body: { toProjectId, paths },
-    });
-    renderSharePreview(data);
-  } catch (error) {
-    clearSharePreview();
-    ui.shareHint.textContent = errText(error);
-  } finally {
-    ui.sharePreview.disabled = false;
-  }
-}
-
-async function createShare() {
-  const project = state.projects.find((item) => item.id === state.projectDraft);
-  if (!project?.id) return;
-  const toProjectId = ui.shareTarget.value;
-  const paths = shareInputPaths();
-  if (!toProjectId) {
-    ui.shareHint.textContent = t('先选一个目标项目。');
-    return;
-  }
-  if (!paths.length) {
-    ui.shareHint.textContent = t('至少写一个共享路径。');
-    return;
-  }
-  // 预检发现目录里有疑似凭据时，必须勾选确认才能创建。
-  if (ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true) {
-    ui.shareHint.textContent = t('目录里有疑似凭据文件，先勾选确认再建立共享。');
-    return;
-  }
-  ui.shareCreate.disabled = true;
-  ui.shareHint.textContent = '';
-  try {
-    await api(`/api/projects/${encodeURIComponent(project.id)}/shares`, {
-      method: 'POST',
-      body: {
-        toProjectId,
-        paths,
-        note: ui.shareNote.value.trim(),
-        allowSensitive: ui.shareAllow?.checked === true,
-      },
-    });
-    ui.sharePaths.value = '';
-    ui.shareNote.value = '';
-    clearSharePreview();
-    toast(t('已建立共享'));
-    await renderProjectShares(project);
-  } catch (error) {
-    ui.shareHint.textContent = errText(error);
-  } finally {
-    // 需要确认时保持禁用，别让「刚失败又变可点」看起来像已经放行。
-    ui.shareCreate.disabled = Boolean(
-      ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true,
-    );
-  }
-}
-
-async function revokeShare(share, project) {
-  const name = projectNameOf(share.toProjectId);
-  const ok = await askConfirm({
-    title: t('撤销共享'),
-    message: t('撤销对「{name}」的共享？', { name }),
-    detail: t('正在使用它的运行会被取消；已经产生的产物不会回滚。'),
-    confirmLabel: t('撤销共享'),
-    danger: true,
-  });
-  if (!ok) return;
-  try {
-    const data = await api(`/api/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
-    const canceled = Array.isArray(data.canceledRuns) ? data.canceledRuns.length : 0;
-    // 别的进程持有的运行取消不了：服务端会把它放进 cancelFailed。只报
-    // 「已撤销」会把「没停下来」说成「停下来了」，权限撤销后更不能这样。
-    const failed = Array.isArray(data.cancelFailed) ? data.cancelFailed.length : 0;
-    toast(t('已撤销共享'));
-    await renderProjectShares(project);
-    if (failed) {
-      ui.shareHint.textContent = t('撤销已生效，但有 {count} 个运行没能取消，请在运行列表里手动停止。', { count: failed });
-    } else if (canceled) {
-      ui.shareHint.textContent = t('撤销后取消的运行：{count} 个', { count: canceled });
-    }
-  } catch (error) {
-    ui.shareHint.textContent = errText(error);
-  }
-}
-
-function openProjectDialog(projectId = '') {
-  const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
-  state.projectDraft = project?.id || '';
-  clearSharePreview();
-  resetSharePicker();
-  ui.projectTitle.textContent = project ? t('编辑项目') : t('新建项目');
-  ui.projectSub.textContent = project
-    ? project.archivedAt ? t('已归档：历史仍可查，但不能发起新运行。') : t('项目之间不共享文件与历史。')
-    : t('给这个项目一个独立的工作目录和默认执行者。');
-  ui.projectName.value = project?.name || '';
-  ui.projectCwd.value = project?.cwd || state.cwd || '';
-  ui.projectRoots.value = (project?.allowedRoots || []).join('\n');
-  ui.projectNote.value = project?.note || '';
-  ui.projectHint.textContent = '';
-
-  const harnessOptions = state.harnesses.map((item) => {
-    const option = new Option(item.name || item.id, item.id);
-    option.selected = (project?.defaultHarnessIds || []).includes(item.id);
-    if (!item.detected) option.disabled = true;
-    return option;
-  });
-  ui.projectHarness.replaceChildren(...harnessOptions);
-
-  ui.projectMode.replaceChildren(...state.modes.map((mode) => new Option(t(mode.name), mode.id)));
-  ui.projectMode.value = project?.defaultMode || state.mode;
-
-  // 新建时没有可归档/导出的东西；归档后按钮变成「取消归档」。
-  ui.projectArchive.hidden = !project;
-  ui.projectArchive.textContent = project?.archivedAt ? t('取消归档') : t('归档项目');
-  ui.projectExport.hidden = !project || Boolean(project.archivedAt);
-  showSheet(ui.projectDialog);
-  // 共享只对已保存的项目有意义；新建时没有 fromProjectId 可挂。
-  if (project) renderProjectShares(project);
-  else if (ui.projectShares) ui.projectShares.hidden = true;
-}
-
-async function saveProject() {
-  const payload = {
-    name: ui.projectName.value.trim(),
-    cwd: ui.projectCwd.value.trim(),
-    allowedRoots: ui.projectRoots.value
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean),
-    defaultHarnessIds: [...ui.projectHarness.selectedOptions].map((option) => option.value),
-    defaultMode: ui.projectMode.value,
-    note: ui.projectNote.value.trim(),
-  };
-  ui.projectSave.disabled = true;
-  try {
-    const data = state.projectDraft
-      ? await api(`/api/projects/${encodeURIComponent(state.projectDraft)}`, { method: 'PATCH', body: payload })
-      : await api('/api/projects', { method: 'POST', body: payload });
-    const project = data.project;
-    const at = state.projects.findIndex((item) => item.id === project.id);
-    if (at === -1) state.projects.push(project);
-    else state.projects[at] = project;
-    hideSheet(ui.projectDialog);
-    applyProjectSelection(project.id);
-    toast(t('项目已保存'));
-  } catch (error) {
-    ui.projectHint.textContent = errText(error);
-  } finally {
-    ui.projectSave.disabled = false;
-  }
-}
-
-async function toggleProjectArchive() {
-  const project = state.projects.find((item) => item.id === state.projectDraft);
-  if (!project) return;
-  const archived = !project.archivedAt;
-  try {
-    const data = await api(`/api/projects/${encodeURIComponent(project.id)}/archive`, {
-      method: 'POST',
-      body: { archived },
-    });
-    Object.assign(project, data.project);
-    if (archived && state.projectId === project.id) {
-      state.projectId = '';
-      prefs.set(PROJECT_KEY, '');
-    }
-    openProjectDialog(project.id);
-    renderProjects();
-    renderHistory();
-    toast(archived ? t('项目已归档') : t('项目已恢复'));
-  } catch (error) {
-    ui.projectHint.textContent = errText(error);
-  }
-}
-
-/* ── 共享工作空间（P-308） ────────────────────────────── */
 
 /* ── 导出（P-307） ────────────────────────────────────── */
 
@@ -2945,9 +2483,8 @@ function renderExportIncludes(selected) {
 
 function openExportDialog(target) {
   state.exportTarget = target;
-  ui.exportSub.textContent = target.kind === 'project'
-    ? t('项目：{name}', { name: target.name })
-    : t('运行：{id}', { id: target.id });
+  ui.exportSub.textContent =
+    target.kind === 'project' ? t('项目：{name}', { name: target.name }) : t('运行：{id}', { id: target.id });
   renderExportIncludes(EXPORT_ITEMS.map(([value]) => value));
   ui.exportDir.value = state.exportDir || '';
   ui.exportNote.textContent = '';
@@ -2967,9 +2504,10 @@ async function doExport() {
   ui.exportGo.disabled = true;
   ui.exportNote.textContent = t('正在打包…');
   try {
-    const endpoint = target.kind === 'project'
-      ? `/api/projects/${encodeURIComponent(target.id)}/export`
-      : `/api/runs/${encodeURIComponent(target.id)}/export`;
+    const endpoint =
+      target.kind === 'project'
+        ? `/api/projects/${encodeURIComponent(target.id)}/export`
+        : `/api/runs/${encodeURIComponent(target.id)}/export`;
     const data = await api(endpoint, {
       method: 'POST',
       body: { include, dir: ui.exportDir.value.trim() },
@@ -2996,7 +2534,10 @@ async function openResume() {
     const data = await api(`/api/runs/${encodeURIComponent(run.id)}/resume-plan`);
     const plan = data?.plan;
     // 不可行时直接把原因说出来：这里再弹一个框只会多一次点击。
-    if (!plan || !plan.ok) { toast(plan?.summary || t('这次运行无法续跑')); return; }
+    if (!plan || !plan.ok) {
+      toast(plan?.summary || t('这次运行无法续跑'));
+      return;
+    }
     state.resumeId = run.id;
     ui.resumeSummary.textContent = plan.summary || '';
     showSheet(ui.resumeDialog);
@@ -3073,9 +2614,11 @@ function updateHeader(run) {
     parts.push(t('{n} 个任务', { n: run.graph.tasks.length }));
   }
   if (run.quality && run.quality.verdict && run.quality.verdict !== 'ok') {
-    parts.push(t('质量：{verdict}', {
-      verdict: run.quality.verdict === 'defective' ? t('有问题') : t('需要留意'),
-    }));
+    parts.push(
+      t('质量：{verdict}', {
+        verdict: run.quality.verdict === 'defective' ? t('有问题') : t('需要留意'),
+      }),
+    );
   }
   // 只有「有问题」才给入口：一切正常时多一个按钮只是噪声。
   if (ui.qualityBtn) {
@@ -3098,18 +2641,25 @@ function updateHeader(run) {
   if (ui.materialsCount) ui.materialsCount.textContent = materials.length ? String(materials.length) : '';
   // 打开历史运行时，项目选择跟着它走：否则侧栏还筛着 A 项目，
   // 输入区却在 B 项目的目录里，下一条指令会落错地方。
-  if (run.projectId && run.projectId !== state.projectId
-    && state.projects.some((project) => project.id === run.projectId)) {
+  if (
+    run.projectId &&
+    run.projectId !== state.projectId &&
+    state.projects.some((project) => project.id === run.projectId)
+  ) {
     state.projectId = run.projectId;
     prefs.set(PROJECT_KEY, state.projectId);
-    renderProjects();
+    projectsController.render();
     renderHistory();
   }
   if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
   ui.resumeBtn.hidden = !canResumeRun();
   // 存为模板：跑完的、有任务图的运行才谈得上「把流程留下来」。
-  ui.saveTemplateBtn.hidden = !(run && !isRunActive() && Array.isArray(run.graph?.tasks)
-    && run.graph.tasks.length > 0);
+  ui.saveTemplateBtn.hidden = !(
+    run &&
+    !isRunActive() &&
+    Array.isArray(run.graph?.tasks) &&
+    run.graph.tasks.length > 0
+  );
   ui.branchBtn.hidden = !canBranchRun();
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
@@ -3143,10 +2693,7 @@ function renderBudget(run) {
   const frag = document.createDocumentFragment();
   for (const row of shown) {
     const chip = elem('span', `budget-chip budget-${row.status}`);
-    chip.append(
-      elem('span', 'budget-label', row.label),
-      elem('span', 'budget-value', row.text),
-    );
+    chip.append(elem('span', 'budget-label', row.label), elem('span', 'budget-value', row.text));
     // 说明放 title 而不是铺在界面上：正常状态下没人要读它，但怀疑的时候
     // 必须能查「这个数是怎么来的」。
     chip.title = row.note || (row.status === 'unknown' ? t('这一项没有数据，无法判断是否超限') : '');
@@ -3193,9 +2740,8 @@ function openQuality() {
   const run = state.run;
   if (!run || !run.quality) return;
   const quality = run.quality;
-  ui.qualitySub.textContent = quality.verdict === 'defective'
-    ? t('规则检查发现需要修正的问题')
-    : t('规则检查发现需要留意的地方');
+  ui.qualitySub.textContent =
+    quality.verdict === 'defective' ? t('规则检查发现需要修正的问题') : t('规则检查发现需要留意的地方');
   const frag = document.createDocumentFragment();
   const reasons = Array.isArray(quality.reasons) ? quality.reasons : [];
   if (!reasons.length) {
@@ -3206,12 +2752,18 @@ function openQuality() {
     frag.append(list);
   }
   const model = quality.modelReview;
-  frag.append(elem('p', 'field-note', model
-    ? t('模型评审：{verdict}{score}', {
-      verdict: model.verdict || t('已评分'),
-      score: model.score == null ? t('（未给分）') : t('，{score} 分', { score: model.score }),
-    })
-    : t('模型评审：未做（结论只由规则决定）')));
+  frag.append(
+    elem(
+      'p',
+      'field-note',
+      model
+        ? t('模型评审：{verdict}{score}', {
+            verdict: model.verdict || t('已评分'),
+            score: model.score == null ? t('（未给分）') : t('，{score} 分', { score: model.score }),
+          })
+        : t('模型评审：未做（结论只由规则决定）'),
+    ),
+  );
   ui.qualityBody.replaceChildren(frag);
   if (typeof ui.qualityDialog.showModal === 'function') ui.qualityDialog.showModal();
   else ui.qualityDialog.setAttribute('open', '');
@@ -3264,11 +2816,13 @@ function renderRunOverview(run, rows) {
   if (counts.active) stats.push([counts.active, t('进行中'), 'active']);
   if (counts.other) stats.push([counts.other, t('其他'), 'other']);
   stats.push([counts.total, t('总任务'), 'total']);
-  ui.roCounts.replaceChildren(...stats.map(([value, label, kind]) => {
-    const box = elem('div', `ro-stat ro-${kind}`);
-    box.append(elem('strong', '', String(value)), elem('span', '', label));
-    return box;
-  }));
+  ui.roCounts.replaceChildren(
+    ...stats.map(([value, label, kind]) => {
+      const box = elem('div', `ro-stat ro-${kind}`);
+      box.append(elem('strong', '', String(value)), elem('span', '', label));
+      return box;
+    }),
+  );
 
   // 堆叠条：每段宽度严格按数量占比；待人工是失败/阻断的子集，不单独占段。
   const buckets = [
@@ -3281,16 +2835,18 @@ function renderRunOverview(run, rows) {
   ].filter(([, value]) => value > 0);
   if (ui.roProgress) {
     ui.roProgress.hidden = !counts.total;
-    ui.roProgress.replaceChildren(...buckets.map(([, value, label, kind]) => {
-      const percent = Math.round((value / counts.total) * 100);
-      const seg = elem('span', `ro-seg ro-seg-${kind}`);
-      seg.style.width = `${(value / counts.total) * 100}%`;
-      seg.tabIndex = 0;
-      seg.setAttribute('role', 'img');
-      seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
-      seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
-      return seg;
-    }));
+    ui.roProgress.replaceChildren(
+      ...buckets.map(([, value, label, kind]) => {
+        const percent = Math.round((value / counts.total) * 100);
+        const seg = elem('span', `ro-seg ro-seg-${kind}`);
+        seg.style.width = `${(value / counts.total) * 100}%`;
+        seg.tabIndex = 0;
+        seg.setAttribute('role', 'img');
+        seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
+        seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
+        return seg;
+      }),
+    );
   }
   if (ui.roProgressNote) {
     ui.roProgressNote.hidden = !counts.total;
@@ -3314,7 +2870,8 @@ function renderRunOverview(run, rows) {
     if (ui.roProblemTitle) ui.roProblemTitle.textContent = bad.title;
     if (ui.roProblemKind) {
       ui.roProblemKind.textContent = [info.title, info.retryable ? t('可重试') : t('需要修改配置')]
-        .filter(Boolean).join(' · ');
+        .filter(Boolean)
+        .join(' · ');
     }
   } else if (runError) {
     info = explainFailure(run.synthesis?.failure || null, runError);
@@ -3334,7 +2891,9 @@ function renderRunOverview(run, rows) {
         `retryable: ${info.retryable}`,
         bad?.stepId ? `step: ${bad.stepId}` : '',
         run.id ? `run: ${run.id}` : '',
-      ].filter(Boolean).join('\n');
+      ]
+        .filter(Boolean)
+        .join('\n');
     }
   }
   const canTasks = list.length > 0;
@@ -3461,7 +3020,8 @@ function renderTimelineList() {
     const text = document.createElement('span');
     text.className = 'tl-text';
     text.textContent = [row.name || row.id || row.kind, row.harnessId, stepText(row.state)]
-      .filter(Boolean).join(' · ');
+      .filter(Boolean)
+      .join(' · ');
     li.append(dot, time, text);
     if (row.reason) {
       const reason = document.createElement('span');
@@ -3482,15 +3042,17 @@ function syncTimelineControls() {
   if (ui.runTimelineMore) {
     ui.runTimelineMore.hidden = !inView || !hasRows || state.timelineCursor == null;
     ui.runTimelineMore.disabled = state.timelineLoading;
-    ui.runTimelineMore.textContent = state.timelineLoading
-      ? t('正在加载…')
-      : t('加载更早的事件');
+    ui.runTimelineMore.textContent = state.timelineLoading ? t('正在加载…') : t('加载更早的事件');
   }
   if (!ui.runTimelineNote) return;
   ui.runTimelineNote.hidden = !inView;
-  const parts = [hasRows
-    ? t('时间线已加载 {n} 条；快照只带最近 24 条，更早的完整历史见审计记录。', { n: state.timelineRows.length })
-    : t('这次运行还没有可显示的事件。')];
+  const parts = [
+    hasRows
+      ? t('时间线已加载 {n} 条；快照只带最近 24 条，更早的完整历史见审计记录。', {
+          n: state.timelineRows.length,
+        })
+      : t('这次运行还没有可显示的事件。'),
+  ];
   if (state.timelineCapped) {
     parts.push(t('（本次运行内存里最多保留最近 {n} 条事件）', { n: 200 }));
   }
@@ -3562,10 +3124,13 @@ function settleRunUI(run, options = {}) {
   // 只有整次任务失败才弹错误。单个 Agent 失败但整体跑完（partial）时，
   // 弹一个红框会把「有结果可用」说成「全挂了」。
   if (!options.silent && (run.state === 'FAILED' || run.state === 'TIMED_OUT')) {
-    toast(t('本次协作{status}{note}', {
-      status: runText(run.state, run.outcome),
-      note: run.note ? t('：{note}', { note: run.note }) : '',
-    }), 'error');
+    toast(
+      t('本次协作{status}{note}', {
+        status: runText(run.state, run.outcome),
+        note: run.note ? t('：{note}', { note: run.note }) : '',
+      }),
+      'error',
+    );
   }
   // 运行结束后停掉轮询，但如果面板还开着，再取一次最终状态。
   stopBoardRefresh();
@@ -3610,12 +3175,13 @@ async function loadRecovery() {
   }
   const first = entries[0];
   const counts = first.counts || {};
-  ui.recoveryText.textContent = entries.length === 1
-    ? t('上一次运行被打断：已完成 {reuse} 个节点，还有 {rest} 个没跑完。', {
-      reuse: counts.reuse || 0,
-      rest: (counts.pending || 0) + (counts.interrupted || 0) + (counts.failed || 0),
-    })
-    : t('有 {n} 次运行被打断，可以接着执行。', { n: entries.length });
+  ui.recoveryText.textContent =
+    entries.length === 1
+      ? t('上一次运行被打断：已完成 {reuse} 个节点，还有 {rest} 个没跑完。', {
+          reuse: counts.reuse || 0,
+          rest: (counts.pending || 0) + (counts.interrupted || 0) + (counts.failed || 0),
+        })
+      : t('有 {n} 次运行被打断，可以接着执行。', { n: entries.length });
   ui.recoveryBar.hidden = false;
 }
 
@@ -3775,8 +3341,14 @@ function resetStage() {
   ui.stopBtn.hidden = true;
   // 运行级动作全部收起：新会话还没有成果、没有工作空间，也没有可导出的东西。
   for (const node of [
-    ui.qualityBtn, ui.artifactsBtn, ui.resumeBtn, ui.saveTemplateBtn, ui.branchBtn,
-    ui.boardBtn, ui.workspaceBtn, ui.exportBtn,
+    ui.qualityBtn,
+    ui.artifactsBtn,
+    ui.resumeBtn,
+    ui.saveTemplateBtn,
+    ui.branchBtn,
+    ui.boardBtn,
+    ui.workspaceBtn,
+    ui.exportBtn,
   ]) {
     if (node) node.hidden = true;
   }
@@ -3826,7 +3398,9 @@ async function send() {
     const ok = await askConfirm({
       title: t('以完全访问运行'),
       message: t('本次任务将以完全访问运行。'),
-      detail: t('Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。'),
+      detail: t(
+        'Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。',
+      ),
       confirmLabel: t('仍然运行'),
       danger: true,
     });
@@ -4035,7 +3609,10 @@ async function loadRun(runId) {
       if (Number(step.outputLength) > text.length) {
         // 说清楚是谁截的：接口每步只带回前 N 字符，完整内容在会话文件里。
         // 写成「会话文件只保留前 N 字符」会让人以为全文就这么长。
-        appendChunk(step.id, `\n\n${t('…（这里只带回前 {n} 字符，完整内容在会话文件里）', { n: text.length })}`);
+        appendChunk(
+          step.id,
+          `\n\n${t('…（这里只带回前 {n} 字符，完整内容在会话文件里）', { n: text.length })}`,
+        );
       }
     }
   }
@@ -4090,13 +3667,17 @@ async function downloadStepOutput(step, button) {
   if (!run) return;
   button.disabled = true;
   try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(step.id)}/output`);
+    const data = await api(
+      `/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(step.id)}/output`,
+    );
     const blob = new Blob([data?.output || ''], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `${String(step.label || step.name || step.id || 'output')
-      .replace(/[\\/:*?"<>|]+/g, '_')}.txt`;
+    link.download = `${String(step.label || step.name || step.id || 'output').replace(
+      /[\\/:*?"<>|]+/g,
+      '_',
+    )}.txt`;
     document.body.append(link);
     link.click();
     link.remove();
@@ -4168,7 +3749,7 @@ function renderBoard(board) {
   if (!board) return;
   const entries = Array.isArray(board.entries) ? board.entries : [];
   // 「正在同步」说的是这张黑板对应的那次运行，不是「此刻有没有别的东西在跑」。
-  const live = (state.run && state.run.id === state.liveRunId) ? t('正在同步') : t('已归档');
+  const live = state.run && state.run.id === state.liveRunId ? t('正在同步') : t('已归档');
   ui.boardSub.textContent = t('{n} 个参与者 · {live}', { n: entries.length, live });
   ui.boardPath.textContent = board.dir || '';
   ui.boardPath.title = board.dir || '';
@@ -4236,9 +3817,8 @@ function isNarrowViewport() {
 }
 
 function toggleSidebar(force, persist = true) {
-  const collapsed = typeof force === 'boolean'
-    ? force
-    : !ui.window.classList.contains('is-sidebar-collapsed');
+  const collapsed =
+    typeof force === 'boolean' ? force : !ui.window.classList.contains('is-sidebar-collapsed');
   ui.window.classList.toggle('is-sidebar-collapsed', collapsed);
   // 宽屏折叠后侧栏还在，把手就留在窄条顶上，工具栏再放一个按钮是重复的；
   // 窄屏折叠是整块移出画面，没这个按钮就再也叫不出来了。
@@ -4373,13 +3953,14 @@ function renderSandboxCapability() {
     return;
   }
   if (!info.available) {
-    ui.sandboxCapability.textContent = mode === 'required'
-      ? t('本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。', {
-        reason: info.note || t('未探测到原因'),
-      })
-      : t('本机没有可用的沙箱机制：{reason} 「优先」会退回未隔离运行。', {
-        reason: info.note || t('未探测到原因'),
-      });
+    ui.sandboxCapability.textContent =
+      mode === 'required'
+        ? t('本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。', {
+            reason: info.note || t('未探测到原因'),
+          })
+        : t('本机没有可用的沙箱机制：{reason} 「优先」会退回未隔离运行。', {
+            reason: info.note || t('未探测到原因'),
+          });
     return;
   }
   const read = info.readScope === 'unrestricted' ? t('读取不受限') : t('读取受限');
@@ -4446,31 +4027,34 @@ const SCOPE_PICKER = {
     title: '允许的 Harness',
     hint: '留空 = 不限制（服务端默认）；勾「允许全部」等于写 *。',
     input: () => ui.mcpClientHarnesses,
-    items: () => (state.harnesses || []).map((item) => ({
-      id: item.id,
-      label: item.name || item.id,
-      note: item.detected ? t('可用') : t('未检测到'),
-    })),
+    items: () =>
+      (state.harnesses || []).map((item) => ({
+        id: item.id,
+        label: item.name || item.id,
+        note: item.detected ? t('可用') : t('未检测到'),
+      })),
   },
   projects: {
     title: '允许的项目',
     hint: '留空 = 仅允许不带项目的运行；勾「允许全部」等于写 *。',
     input: () => ui.mcpClientProjects,
-    items: () => (state.projects || []).map((item) => ({
-      id: item.id,
-      label: item.name || item.id,
-      note: item.cwd || item.id,
-    })),
+    items: () =>
+      (state.projects || []).map((item) => ({
+        id: item.id,
+        label: item.name || item.id,
+        note: item.cwd || item.id,
+      })),
   },
   modes: {
     title: '协作模式',
     hint: '不选 = 服务端默认；勾「允许全部」等于写 *。',
     input: () => ui.mcpClientModes,
-    items: () => (state.modes || []).map((item) => ({
-      id: item.id,
-      label: t(MODE_NAME[item.id] || '') || item.name || item.id,
-      note: item.id,
-    })),
+    items: () =>
+      (state.modes || []).map((item) => ({
+        id: item.id,
+        label: t(MODE_NAME[item.id] || '') || item.name || item.id,
+        note: item.id,
+      })),
   },
 };
 
@@ -4483,7 +4067,12 @@ function openScopePicker(kind) {
   const raw = String(spec.input()?.value || '').trim();
   scopePickerState.wildcard = raw === '*';
   scopePickerState.selected = new Set(
-    raw && raw !== '*' ? raw.split(',').map((item) => item.trim()).filter(Boolean) : [],
+    raw && raw !== '*'
+      ? raw
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [],
   );
   ui.scopePickerTitle.textContent = t(spec.title);
   ui.scopePickerSub.textContent = t('勾选后点「应用」；结果写回输入框。');
@@ -4498,11 +4087,15 @@ function openScopePicker(kind) {
 function renderScopePicker() {
   const spec = SCOPE_PICKER[scopePickerState.kind];
   if (!spec || !ui.scopePickerList) return;
-  const query = String(ui.scopePickerSearch?.value || '').trim().toLowerCase();
+  const query = String(ui.scopePickerSearch?.value || '')
+    .trim()
+    .toLowerCase();
   ui.scopePickerList.replaceChildren();
-  const items = spec.items().filter((item) => !query
-    || item.label.toLowerCase().includes(query)
-    || item.id.toLowerCase().includes(query));
+  const items = spec
+    .items()
+    .filter(
+      (item) => !query || item.label.toLowerCase().includes(query) || item.id.toLowerCase().includes(query),
+    );
   if (!items.length) {
     const li = document.createElement('li');
     li.className = 'scope-picker-empty';
@@ -4547,9 +4140,7 @@ function applyScopePicker() {
   if (!spec) return;
   const input = spec.input();
   if (input) {
-    input.value = scopePickerState.wildcard
-      ? '*'
-      : [...scopePickerState.selected].join(',');
+    input.value = scopePickerState.wildcard ? '*' : [...scopePickerState.selected].join(',');
   }
   closeScopePicker();
 }
@@ -4608,29 +4199,30 @@ function renderMcpClients(data) {
   builtinRow.className = readOnly ? 'share-empty' : 'share-empty is-warning';
   if (builtin) {
     const actions = Object.entries(builtinActions)
-      .filter(([, on]) => on === true).map(([name]) => name);
+      .filter(([, on]) => on === true)
+      .map(([name]) => name);
     builtinRow.textContent = readOnly
       ? t(
-        'default（内置，只读）：Harness {h} · 项目 {p} · 模式 {m} · 配额 {quota} · 高风险确认{confirm}。要跑任务请建具名客户端。',
-        {
-          h: scopeLabel(builtin.allow?.harnesses),
-          p: scopeLabel(builtin.allow?.projects),
-          m: scopeLabel(builtin.allow?.modes),
-          quota: mcpLimitsText(builtin.limits),
-          confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
-        },
-      )
+          'default（内置，只读）：Harness {h} · 项目 {p} · 模式 {m} · 配额 {quota} · 高风险确认{confirm}。要跑任务请建具名客户端。',
+          {
+            h: scopeLabel(builtin.allow?.harnesses),
+            p: scopeLabel(builtin.allow?.projects),
+            m: scopeLabel(builtin.allow?.modes),
+            quota: mcpLimitsText(builtin.limits),
+            confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
+          },
+        )
       : t(
-        'default（内置，可派发）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 高风险确认{confirm}',
-        {
-          h: scopeLabel(builtin.allow?.harnesses),
-          p: scopeLabel(builtin.allow?.projects),
-          m: scopeLabel(builtin.allow?.modes),
-          a: actions.length ? actions.join(' / ') : t('无'),
-          quota: mcpLimitsText(builtin.limits),
-          confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
-        },
-      );
+          'default（内置，可派发）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 高风险确认{confirm}',
+          {
+            h: scopeLabel(builtin.allow?.harnesses),
+            p: scopeLabel(builtin.allow?.projects),
+            m: scopeLabel(builtin.allow?.modes),
+            a: actions.length ? actions.join(' / ') : t('无'),
+            quota: mcpLimitsText(builtin.limits),
+            confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
+          },
+        );
   } else {
     builtinRow.textContent = t('default（内置，只读）：只能读列表与状态；要跑任务请建具名客户端。');
   }
@@ -4641,21 +4233,22 @@ function renderMcpClients(data) {
     const main = document.createElement('div');
     main.className = 'share-main';
     const title = document.createElement('strong');
-    title.textContent = client.name && client.name !== client.id
-      ? `${client.name}（${client.id}）`
-      : client.id;
+    title.textContent =
+      client.name && client.name !== client.id ? `${client.name}（${client.id}）` : client.id;
     const detail = document.createElement('span');
     detail.className = 'share-paths';
     const actions = Object.entries(client.actions || {})
-      .filter(([, on]) => on === true).map(([name]) => name);
+      .filter(([, on]) => on === true)
+      .map(([name]) => name);
     const roots = client.allow?.workspaceRoots;
-    detail.textContent = `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}`
-      + ` · ${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}`
-      + ` · ${t('协作模式')}: ${scopeLabel(client.allow?.modes)}`
-      + ` · ${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}`
-      + ` · ${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}`
-      + ` · ${t('配额')}: ${mcpLimitsText(client.limits)}`
-      + (client.requireConfirm ? ` · ${t('需要 confirm: true')}` : '');
+    detail.textContent =
+      `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}` +
+      ` · ${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}` +
+      ` · ${t('协作模式')}: ${scopeLabel(client.allow?.modes)}` +
+      ` · ${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}` +
+      ` · ${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}` +
+      ` · ${t('配额')}: ${mcpLimitsText(client.limits)}` +
+      (client.requireConfirm ? ` · ${t('需要 confirm: true')}` : '');
     main.append(title, detail);
 
     const edit = document.createElement('button');
@@ -4693,7 +4286,10 @@ function scopeInput(raw) {
   const text = String(raw || '').trim();
   if (!text) return [];
   if (text === '*') return '*';
-  return text.split(',').map((item) => item.trim()).filter(Boolean);
+  return text
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 async function saveMcpClient() {
@@ -4703,7 +4299,9 @@ async function saveMcpClient() {
     return;
   }
   const roots = String(ui.mcpClientWorkspaceRoots.value || '')
-    .split('\n').map((line) => line.trim()).filter(Boolean);
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
   // 留空 = 不写这一项（服务端默认），0 = 不限；两者语义不同，不能都当 0。
   const limits = {};
   const maxActive = quotaInput(ui.mcpClientMaxActive);
@@ -4771,7 +4369,9 @@ const SETTINGS_ADVANCED_KEY = 'icolink.settings.advanced';
  */
 function applySettingsFilter(rawQuery = '', { scroll = false } = {}) {
   if (!ui.settingsDialog) return;
-  const query = String(rawQuery || '').trim().toLowerCase();
+  const query = String(rawQuery || '')
+    .trim()
+    .toLowerCase();
   const advanced = ui.setAdvanced?.checked === true;
   let hits = 0;
   let first = null;
@@ -4780,7 +4380,7 @@ function applySettingsFilter(rawQuery = '', { scroll = false } = {}) {
     const text = String(section.textContent || '').toLowerCase();
     const match = !query || text.includes(query);
     // 搜索时不看层级；空查询时按层级显示。
-    const show = query ? match : (advanced || tier === 'basic');
+    const show = query ? match : advanced || tier === 'basic';
     section.classList.toggle('is-tier-hidden', !show);
     section.classList.toggle('is-search-hit', Boolean(query) && match);
     if (show && query) {
@@ -4793,7 +4393,9 @@ function applySettingsFilter(rawQuery = '', { scroll = false } = {}) {
   if (ui.setSearchNote) {
     ui.setSearchNote.hidden = !query;
     ui.setSearchNote.textContent = query
-      ? (hits ? t('找到 {n} 个设置分组', { n: hits }) : t('没有匹配的设置；换个关键词试试。'))
+      ? hits
+        ? t('找到 {n} 个设置分组', { n: hits })
+        : t('没有匹配的设置；换个关键词试试。')
       : '';
   }
   // 只在按回车时定位：每敲一个字就滚一次，输入过程会一直跳。
@@ -4801,7 +4403,8 @@ function applySettingsFilter(rawQuery = '', { scroll = false } = {}) {
 }
 
 function openSettings() {
-  const settings = state.settings || {};  const version = state.app?.version || '';
+  const settings = state.settings || {};
+  const version = state.app?.version || '';
   const label = version ? `v${version}` : '';
   ui.settingsVersion.textContent = label || '—';
   ui.settingsVersion.hidden = !label;
@@ -4825,9 +4428,7 @@ function openSettings() {
   ui.setAutoResume.checked = settings.autoResume === true;
   // 沙箱（A-407）：模式只认三个值；联网只认严格 false 才是「禁止」。
   const sandbox = settings.sandbox || {};
-  ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode)
-    ? sandbox.mode
-    : 'off';
+  ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
   renderSandboxCapability();
   // MCP 客户端：每次打开都重新拉一次，避免显示上一次会话的旧权限。
@@ -4836,9 +4437,8 @@ function openSettings() {
   // 预算：留空表示「不限」，不要填一个 0——0 会被读成「一开头就超」。
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
-    input.value = Number.isFinite(Number(value)) && value != null
-      ? String(Math.round(Number(value) / scale))
-      : '';
+    input.value =
+      Number.isFinite(Number(value)) && value != null ? String(Math.round(Number(value) / scale)) : '';
   };
   // 用秒而不是分钟：10–29 秒的上限按分钟取整会变成 0，保存时又被当作「不限」，
   // 一个用户设过的限制就这么静默消失了。
@@ -4902,9 +4502,7 @@ async function saveSettings() {
     // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
     // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
     sandbox: {
-      mode: ['off', 'prefer', 'required'].includes(ui.setSandboxMode.value)
-        ? ui.setSandboxMode.value
-        : 'off',
+      mode: ['off', 'prefer', 'required'].includes(ui.setSandboxMode.value) ? ui.setSandboxMode.value : 'off',
       allowNetwork: ui.setSandboxNetwork.checked,
     },
     // 预算（O-210）。空输入 = 不设这一项，不能写成 0。
@@ -4989,10 +4587,13 @@ async function checkUpdates() {
       ui.applyUpdate.hidden = false;
       ui.applyUpdate.disabled = false;
       ui.applyUpdate.textContent = t('更新到 {version}', { version: data.latest.version });
-      setUpdateNote(t('发现新版本 {version}（当前 {current}）。确认后会下载并自动重启。', {
-        version: data.latest.version,
-        current,
-      }), 'ok');
+      setUpdateNote(
+        t('发现新版本 {version}（当前 {current}）。确认后会下载并自动重启。', {
+          version: data.latest.version,
+          current,
+        }),
+        'ok',
+      );
       return;
     }
     setUpdateNote(t('当前已是最新版本（{version}）。', { version: current }), 'ok');
@@ -5070,7 +4671,8 @@ async function saveWorkspace() {
 
     const dropped = roots.length - savedRoots.length;
     if (dropped > 0) toast(t('{n} 个目录不存在，已忽略。', { n: dropped }), 'error');
-    else if (wanted && state.cwd !== wanted) toast(t('这个工作目录不在允许范围内，已改用白名单里的第一项。'), 'error');
+    else if (wanted && state.cwd !== wanted)
+      toast(t('这个工作目录不在允许范围内，已改用白名单里的第一项。'), 'error');
   } catch (error) {
     if (error.code !== 'unauthorized') ui.wsNote.textContent = errText(error);
   } finally {
@@ -5266,7 +4868,7 @@ function modelFailText(reason) {
     'empty list': t('清单是空的'),
   };
   const key = String(reason || '').trim();
-  return key ? (table[key] || key) : t('未知原因');
+  return key ? table[key] || key : t('未知原因');
 }
 
 /**
@@ -5297,9 +4899,11 @@ async function loadModelOptions(harness, options = {}) {
       ui.hdModelNote.textContent = base;
     } else {
       // CLI 没装／版本太旧时没有 reason 可解释，别硬套成「未知原因」。
-      withBase(data?.source === 'unavailable'
-        ? t('（读不到模型清单）')
-        : t('（读不到模型清单：{reason}）', { reason: modelFailText(data?.reason) }));
+      withBase(
+        data?.source === 'unavailable'
+          ? t('（读不到模型清单）')
+          : t('（读不到模型清单：{reason}）', { reason: modelFailText(data?.reason) }),
+      );
     }
   } catch {
     if (seq === state.modelSeq && harness.id === state.detailId) {
@@ -5313,7 +4917,6 @@ async function loadModelOptions(harness, options = {}) {
     }
   }
 }
-
 
 // 高权限变量清单不在前端另抄一份：/api/state 把 runner.js 的
 // HIGH_PRIVILEGE_ENV 原样发下来（state.highPrivilegeEnv）。两边各写一份
@@ -5338,11 +4941,15 @@ function splitEnvNames(text) {
 /** 输入时就提示高权限变量：等到保存才说，用户已经以为自己填好了。 */
 function syncEnvWarnings() {
   const names = splitEnvNames(ui.hdEnvPassthrough.value);
-  const high = names.filter((name) => state.highPrivilegeEnv
-    .some((item) => item.toUpperCase() === name.toUpperCase()));
+  const high = names.filter((name) =>
+    state.highPrivilegeEnv.some((item) => item.toUpperCase() === name.toUpperCase()),
+  );
   ui.hdEnvWarn.hidden = high.length === 0;
   ui.hdEnvWarn.textContent = high.length
-    ? t('{names} 属于高权限变量：交给 Harness 等于让它以你的身份使用 SSH 密钥。确认这个 CLI 确实需要再保存。', { names: high.join('、') })
+    ? t(
+        '{names} 属于高权限变量：交给 Harness 等于让它以你的身份使用 SSH 密钥。确认这个 CLI 确实需要再保存。',
+        { names: high.join('、') },
+      )
     : '';
 }
 
@@ -5355,7 +4962,7 @@ function renderHarnessDetail() {
   ui.hdSub.textContent = harness.custom ? t('自定义') : t('内置预设');
 
   const available = harness.detected && harness.probeOk !== false;
-  const statusText = !harness.detected ? t('未安装') : (harness.probeOk === false ? t('自检失败') : t('可用'));
+  const statusText = !harness.detected ? t('未安装') : harness.probeOk === false ? t('自检失败') : t('可用');
   const location = harness.resolvedEntry
     ? statusRow(t('入口脚本'), harness.resolvedEntry)
     : statusRow(t('实际命令'), harness.resolvedCommand || harness.command);
@@ -5368,11 +4975,7 @@ function renderHarnessDetail() {
   if (harness.missingHint) rows.push(statusRow(t('说明'), t(harness.missingHint)));
   // 「获取当前使用的模型名称」的落点：能确定就写出来，确定不了就明说
   // 由 Harness 自己决定，而不是含糊地显示成「默认模型」。
-  rows.push(statusRow(
-    t('当前模型'),
-    modelLabel(harness),
-    harness.model ? 'ok' : undefined,
-  ));
+  rows.push(statusRow(t('当前模型'), modelLabel(harness), harness.model ? 'ok' : undefined));
   ui.hdStatus.replaceChildren(...rows);
   renderHarnessAuth(harness);
 
@@ -5441,7 +5044,8 @@ function renderHarnessDetail() {
   else if (mode === 'off') bridgeHint = t('已强制关闭。');
   else if (reason === 'mismatch') bridgeHint = t('自动开启：provider 发 Anthropic，端点只收 OpenAI。');
   else if (reason === 'matched') bridgeHint = t('自动关闭：两边协议一致。');
-  else if (reason === 'mismatch_reverse') bridgeHint = t('自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。');
+  else if (reason === 'mismatch_reverse')
+    bridgeHint = t('自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。');
   else if (reason === 'unknown') bridgeHint = t('判断不出端点协议，默认关闭；确有必要再手动开启。');
   else if (reason === 'no_url') bridgeHint = t('先填接口地址，才能判断要不要转译。');
   if (harness.bridge && state.bridge && state.bridge.running === false) {
@@ -5470,7 +5074,15 @@ function renderHarnessAuth(harness) {
     // 凭据库由别的应用管着时，把边界说清楚：这里的密钥仍会注入环境，
     // 但实测这个版本会先用库里那份。不要让用户以为「保存了就等于生效」。
     if (harness.authUsesStore) {
-      frag.append(elem('p', 'field-note', t('这个 Harness 优先使用它自己的凭据库。这里的密钥会作为环境变量传入，但如果改了不生效，请改它的凭据库。')));
+      frag.append(
+        elem(
+          'p',
+          'field-note',
+          t(
+            '这个 Harness 优先使用它自己的凭据库。这里的密钥会作为环境变量传入，但如果改了不生效，请改它的凭据库。',
+          ),
+        ),
+      );
     }
     const keys = harness.needsKey || [];
     if (!keys.length) frag.append(elem('p', 'field-note', t('这个 Harness 没有声明需要的密钥名。')));
@@ -5480,7 +5092,11 @@ function renderHarnessAuth(harness) {
       const head = elem('div', 'key-head');
       head.append(
         elem('span', 'key-name', key),
-        elem('span', `key-state ${configured ? 'is-ok' : 'is-missing'}`, configured ? t('已配置') : t('未配置')),
+        elem(
+          'span',
+          `key-state ${configured ? 'is-ok' : 'is-missing'}`,
+          configured ? t('已配置') : t('未配置'),
+        ),
       );
 
       const label = elem('label', 'field');
@@ -5532,13 +5148,13 @@ function renderHarnessAuth(harness) {
   // login：状态只能给出「有没有找到本地记录」，真正的授权要在终端里完成。
   const box = elem('div', 'login-box');
   const tone = harness.authStatus === 'ready' ? 'ok' : 'warn';
-  box.append(elem(
-    'p',
-    `login-state is-${tone}`,
-    harness.authStatus === 'ready'
-      ? t('已检测到本地登录记录')
-      : t('未检测到登录记录，可能需要先登录一次'),
-  ));
+  box.append(
+    elem(
+      'p',
+      `login-state is-${tone}`,
+      harness.authStatus === 'ready' ? t('已检测到本地登录记录') : t('未检测到登录记录，可能需要先登录一次'),
+    ),
+  );
 
   const actions = elem('div', 'foot-actions');
   const button = elem('button', 'btn btn-primary', t('打开登录终端'));
@@ -5581,7 +5197,9 @@ async function saveHarnessDetail() {
     .map((line) => line.trim())
     .find((line) => line && line !== '""' && line.includes('"'));
   if (suspicious) {
-    ui.hdNote.textContent = t('参数里不能带双引号；要传空参数就单独写一行 "" 。问题行：{line}', { line: suspicious });
+    ui.hdNote.textContent = t('参数里不能带双引号；要传空参数就单独写一行 "" 。问题行：{line}', {
+      line: suspicious,
+    });
     return;
   }
   const args = parseArgTemplate(ui.hdArgs.value);
@@ -5778,6 +5396,7 @@ let triggersView = null;
 let artifactsController = null;
 let workspaceController = null;
 let auditController = null;
+let projectsController = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
@@ -5826,7 +5445,9 @@ async function setView(name) {
     if (ui.sideWorkflows) ui.sideWorkflows.hidden = next !== 'workflows';
     if (ui.sideTriggers) ui.sideTriggers.hidden = next !== 'triggers';
     const buttons = {
-      sessions: ui.navSessions, workflows: ui.navWorkflows, triggers: ui.navTriggers,
+      sessions: ui.navSessions,
+      workflows: ui.navWorkflows,
+      triggers: ui.navTriggers,
     };
     for (const [key, button] of Object.entries(buttons)) {
       if (!button) continue;
@@ -5907,6 +5528,25 @@ function bindEvents() {
   artifactsController.bind();
   workspaceController.bind();
   auditController.bind();
+  projectsController = createProjectsController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    prefs,
+    projectKey: PROJECT_KEY,
+    cwdKey: CWD_KEY,
+    maxSelect: MAX_SELECT,
+    renderHarnesses,
+    refreshComposer,
+    renderHistory,
+    setMode,
+    openExport: openExportDialog,
+    showSheet,
+    hideSheet,
+  });
+  projectsController.bind();
   ui.navSessions?.addEventListener('click', () => setView('sessions'));
   ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
   ui.navTriggers?.addEventListener('click', () => setView('triggers'));
@@ -5929,41 +5569,11 @@ function bindEvents() {
     hideSheet(ui.materialsDialog);
   });
 
-  /* 项目（P-309） */
-  ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ui.projectSelect.value));
-  ui.projectNew?.addEventListener('click', () => openProjectDialog(''));
-  ui.projectEdit?.addEventListener('click', () => openProjectDialog(state.projectId));
-  ui.projectSave?.addEventListener('click', () => { saveProject().catch(() => {}); });
-  ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
-  ui.shareCreate?.addEventListener('click', () => createShare());
-  ui.sharePreview?.addEventListener('click', () => { previewShare().catch(() => {}); });
-  // 共享路径选择器：只读浏览 + 多选，结果写回文本框。
-  ui.shareBrowse?.addEventListener('click', () => { openSharePicker().catch(() => {}); });
-  ui.sharePickerClose?.addEventListener('click', resetSharePicker);
-  ui.sharePickerUp?.addEventListener('click', () => {
-    if (state.sharePicker?.parent != null) {
-      loadShareDir(state.sharePicker.parent).catch(() => {});
-    }
-  });
-  ui.sharePickerAddDir?.addEventListener('click', () => addSharePath(state.sharePicker?.path || ''));
-  ui.sharePickerAddFiles?.addEventListener('click', () => {
-    for (const path of [...(state.sharePicker?.picked || [])]) addSharePath(path);
-  });
-  ui.shareAllow?.addEventListener('change', () => {
-    if (ui.shareCreate) ui.shareCreate.disabled = ui.shareAllow.checked !== true;
-  });
+  /* 项目与共享（P-309 / C02）：项目控制器接管入口与事件。 */
   // 未保存修改（UI-01）：三选一的按钮与 Esc 统一在 unsaved.js 里绑一次。
   bindUnsavedDialog();
   // 危险操作确认（UI-01）：同一套 dialog 与按钮顺序。
   bindConfirmDialog();
-  ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
-  ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
-  ui.projectExport?.addEventListener('click', () => {
-    const project = state.projects.find((item) => item.id === state.projectDraft);
-    if (!project) return;
-    hideSheet(ui.projectDialog);
-    openExportDialog({ kind: 'project', id: project.id, name: project.name });
-  });
 
   /* 导出（P-307） */
   ui.exportBtn?.addEventListener('click', () => {
@@ -5971,12 +5581,18 @@ function bindEvents() {
     if (!run) return;
     openExportDialog({ kind: 'run', id: run.id });
   });
-  ui.exportGo?.addEventListener('click', () => { doExport().catch(() => {}); });
+  ui.exportGo?.addEventListener('click', () => {
+    doExport().catch(() => {});
+  });
   ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
   ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));
 
-  ui.resumeBtn?.addEventListener('click', () => { openResume().catch(() => {}); });
-  ui.resumeGo?.addEventListener('click', () => { doResume().catch(() => {}); });
+  ui.resumeBtn?.addEventListener('click', () => {
+    openResume().catch(() => {});
+  });
+  ui.resumeGo?.addEventListener('click', () => {
+    doResume().catch(() => {});
+  });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.branchBtn?.addEventListener('click', () => openBranch());
@@ -5985,7 +5601,10 @@ function bindEvents() {
   ui.saveTemplateBtn?.addEventListener('click', () => {
     if (!state.run) return;
     // 默认名字取指令的第一行：用户十有八九会改，但空白输入框更糟。
-    const suggestion = String(state.run.prompt || '').trim().split('\n')[0].slice(0, 28);
+    const suggestion = String(state.run.prompt || '')
+      .trim()
+      .split('\n')[0]
+      .slice(0, 28);
     ui.saveTemplateName.value = suggestion || t('运行 {id} 的流程', { id: state.run.id });
     ui.saveTemplateDialog.returnValue = '';
     ui.saveTemplateDialog.showModal();
@@ -6006,12 +5625,16 @@ function bindEvents() {
       toast(errText(error), 'error');
     }
   });
-  ui.branchGo?.addEventListener('click', () => { doBranch().catch(() => {}); });
+  ui.branchGo?.addEventListener('click', () => {
+    doBranch().catch(() => {});
+  });
   ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeQuality?.addEventListener('click', () => ui.qualityDialog.close());
   ui.qualityDone?.addEventListener('click', () => ui.qualityDialog.close());
-  ui.boardBtn.addEventListener('click', () => { openBoard().catch(() => {}); });
+  ui.boardBtn.addEventListener('click', () => {
+    openBoard().catch(() => {});
+  });
   ui.closeBoard.addEventListener('click', closeBoard);
   ui.boardDone.addEventListener('click', closeBoard);
   ui.boardDialog.addEventListener('close', () => {
@@ -6158,7 +5781,9 @@ function bindEvents() {
       target?.focus?.();
     });
   });
-  ui.roArtifacts?.addEventListener('click', () => { artifactsController.open().catch(() => {}); });
+  ui.roArtifacts?.addEventListener('click', () => {
+    artifactsController.open().catch(() => {});
+  });
   ui.checkUpdate.addEventListener('click', () => checkUpdates());
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow());
 
@@ -6378,7 +6003,9 @@ function bindEvents() {
  * 语言切换要重载页面，也就必须先把现场恢复回来。
  */
 async function restoreActiveRun() {
-  const active = state.runs.find((run) => run.state === 'QUEUED' || run.state === 'RUNNING' || run.state === 'RETRYING');
+  const active = state.runs.find(
+    (run) => run.state === 'QUEUED' || run.state === 'RUNNING' || run.state === 'RETRYING',
+  );
   if (!active) return;
   try {
     const data = await api(`/api/runs/${encodeURIComponent(active.id)}`);
@@ -6396,7 +6023,10 @@ async function restoreActiveRun() {
       // 服务端每步只回 6000 字符，后续流式只推增量：不标一句，
       // 重载后中间那段会凭空消失，看的人以为模型就是从这里开始写的。
       if (text.length >= RESTORE_LIMIT) {
-        appendChunk(step.id, `\n\n${t('…（重载前的输出只带回了前 {n} 字符，前面的部分在会话文件里）', { n: RESTORE_LIMIT })}`);
+        appendChunk(
+          step.id,
+          `\n\n${t('…（重载前的输出只带回了前 {n} 字符，前面的部分在会话文件里）', { n: RESTORE_LIMIT })}`,
+        );
       }
     }
     if (data.synthesisOutput) {

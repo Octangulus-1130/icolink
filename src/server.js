@@ -9,12 +9,7 @@ import { MODES, loginSpec } from './registry.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
-import {
-  HttpError,
-  SECURITY_HEADERS,
-  hostAllowed,
-  originAllowed,
-} from './security.js';
+import { HttpError, SECURITY_HEADERS, hostAllowed, originAllowed } from './security.js';
 import { defaultExportDir } from './export.js';
 import { sendJson } from './http/response.js';
 import { createAuditRoutes } from './routes/audit.js';
@@ -51,6 +46,7 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/artifacts.js', ['app/controllers/artifacts.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/workspace.js', ['app/controllers/workspace.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/audit.js', ['app/controllers/audit.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/projects.js', ['app/controllers/projects.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   // B06 把进度计算拆成了独立模块，app.js 里有 `import ... from './progress.js'`，
@@ -104,7 +100,6 @@ function sandboxSummary() {
     note: probe.note,
   };
 }
-
 
 function publicHarness(harness) {
   const auth = harness.auth || null;
@@ -161,13 +156,15 @@ function publicHarness(harness) {
     commandTemplate: harness.commandTemplate || harness.command || '',
     argTemplate: Array.isArray(harness.argTemplate)
       ? harness.argTemplate
-      : (Array.isArray(harness.args) ? harness.args : []),
+      : Array.isArray(harness.args)
+        ? harness.args
+        : [],
     launchOverridden: Boolean(harness.launchOverridden),
     // 下面几项只用于界面呈现，不参与任何执行决策。
     authStatus: harness.authStatus || 'none',
     authMode: auth?.mode || 'none',
     authHint: auth?.hint || '',
-    needsKey: auth?.mode === 'env' ? (auth.envKeys || []) : [],
+    needsKey: auth?.mode === 'env' ? auth.envKeys || [] : [],
     // 只有账号登录型、且本机确实找到了可执行文件，才给「打开登录终端」。
     loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
     installRoot: harness.resolvedRoot || '',
@@ -223,7 +220,9 @@ export function buildLoginScript(spec, cwd, platform = process.platform) {
     if (spec.runAsNode) lines.push('set "ELECTRON_RUN_AS_NODE=1"');
     for (const [key, value] of Object.entries(spec.env || {})) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
-      const text = String(value).replace(/["\r\n]/g, '').replace(/%/g, '%%');
+      const text = String(value)
+        .replace(/["\r\n]/g, '')
+        .replace(/%/g, '%%');
       lines.push(`set "${key}=${text}"`);
     }
     lines.push(`cd /d ${cmdQuote(cwd)}`);
@@ -280,8 +279,10 @@ async function openLoginTerminal(harness, cwd) {
   // macOS：交给 Terminal.app，脚本里先切目录再跑，登录完窗口留着看结果。
   if (process.platform === 'darwin') {
     await spawnDetached('osascript', [
-      '-e', `tell application "Terminal" to do script ${JSON.stringify(script)}`,
-      '-e', 'tell application "Terminal" to activate',
+      '-e',
+      `tell application "Terminal" to do script ${JSON.stringify(script)}`,
+      '-e',
+      'tell application "Terminal" to activate',
     ]);
     return;
   }
@@ -344,26 +345,28 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
   const server = http.createServer((req, res) => {
     const startedAt = Date.now();
-    handle(req, res).catch((error) => {
-      const status = error instanceof HttpError ? error.status : 500;
-      const message = error instanceof HttpError ? error.message : '服务内部错误';
-      if (!(error instanceof HttpError)) {
-        console.error('[icolink] 未处理异常：', error?.message || error);
-      }
-      if (!res.headersSent && !res.destroyed) {
-        // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
-        // 系统错误码（ENOENT/EACCES…），回给前端等于免费提供本机环境情报。
-        const code = error instanceof HttpError ? error.code : 'internal';
-        sendJson(res, status, { error: message, code });
-      } else if (!res.writableEnded && !res.destroyed) {
-        // 上传超时 / 客户端断开之后连接已经没了：再 end 一次只会抛
-        // ERR_STREAM_WRITE_AFTER_END，把真正的原因盖掉。
-        res.end();
-      }
-    }).finally(() => {
-      const target = String(req.url || '/').split('?')[0];
-      console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
-    });
+    handle(req, res)
+      .catch((error) => {
+        const status = error instanceof HttpError ? error.status : 500;
+        const message = error instanceof HttpError ? error.message : '服务内部错误';
+        if (!(error instanceof HttpError)) {
+          console.error('[icolink] 未处理异常：', error?.message || error);
+        }
+        if (!res.headersSent && !res.destroyed) {
+          // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
+          // 系统错误码（ENOENT/EACCES…），回给前端等于免费提供本机环境情报。
+          const code = error instanceof HttpError ? error.code : 'internal';
+          sendJson(res, status, { error: message, code });
+        } else if (!res.writableEnded && !res.destroyed) {
+          // 上传超时 / 客户端断开之后连接已经没了：再 end 一次只会抛
+          // ERR_STREAM_WRITE_AFTER_END，把真正的原因盖掉。
+          res.end();
+        }
+      })
+      .finally(() => {
+        const target = String(req.url || '/').split('?')[0];
+        console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
+      });
   });
 
   // Node 默认 requestTimeout 是 5 分钟。上传 64 MB 或某个接口短暂卡顿都可能
@@ -406,7 +409,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
     const match = /^Bearer\s+(.+)$/i.exec(header);
-    const provided = match ? match[1].trim() : String(req.headers['x-icolink-token'] || req.headers['x-conductor-token'] || '').trim();
+    const provided = match
+      ? match[1].trim()
+      : String(req.headers['x-icolink-token'] || req.headers['x-conductor-token'] || '').trim();
     if (!provided || !safeEqual(provided, token)) {
       throw new HttpError(401, '缺少或无效的启动令牌', 'unauthorized');
     }
@@ -572,7 +577,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
   // 首屏不必为「装没装 CLI」多等一次。
   // 结果是同一个 in-flight promise，前端那次请求不会因此多跑一遍子进程。
-  core.config.listHarnessesAsync().catch(() => { /* 预热失败不影响服务；请求时还会再试 */ });
+  core.config.listHarnessesAsync().catch(() => {
+    /* 预热失败不影响服务；请求时还会再试 */
+  });
 
   return {
     server,
@@ -591,10 +598,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       // 一直挂到超时（CI 的 windows-latest · node 20 因此卡满 20 分钟）。
       // 关服务时主动收掉所有连接，再等 close 回调。
       server.closeAllConnections?.();
-      await Promise.all([
-        closed,
-        core.bridge?.close?.() ?? Promise.resolve(),
-      ]);
+      await Promise.all([closed, core.bridge?.close?.() ?? Promise.resolve()]);
     },
   };
 }
