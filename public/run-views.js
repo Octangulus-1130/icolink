@@ -20,12 +20,15 @@ export function buildTaskRows(run) {
   if (Array.isArray(tasks) && tasks.length) {
     return tasks.map((task) => {
       const step = byTask.get(task.id) || null;
+      // 条件分支的任务即使被调度器标成 COMPLETED，也仍然是「跳过」。
+      // 状态归一放在这里，任务行、状态条、计数才不会各读各的。
+      const skipped = task.skipped === true;
       return {
         id: task.id || '',
         title: task.title || task.id || '',
         harness: task.assignedHarness || step?.harnessId || '',
-        state: task.status || step?.state || 'PENDING',
-        skipped: task.skipped === true,
+        state: skipped ? 'SKIPPED' : (task.status || step?.state || 'PENDING'),
+        skipped,
         dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
         attempts: Number(task.attempts) || Number(step?.attempt) || 1,
         durationMs: Number(step?.durationMs) || 0,
@@ -33,7 +36,7 @@ export function buildTaskRows(run) {
         failure: step?.failure || task.failure || null,
         artifactCount: Array.isArray(task.artifacts) ? task.artifacts.length : 0,
         stepId: step?.id || '',
-        needsHuman: task.needsHuman === true,
+        needsHuman: !skipped && task.needsHuman === true,
         // 汇合策略（C04）：任务视图要能说清「它在等几条分支、够几条就开跑」。
         join: task.join || null,
       };
@@ -83,10 +86,15 @@ export function mergeTimelineRows(current, incoming) {
 export function overviewCounts(rows) {
   const list = Array.isArray(rows) ? rows : [];
   const stateOf = (row) => String(row.state || '');
-  const count = (states) => list.filter((row) => states.includes(stateOf(row))).length;
+  // 跳过优先于状态：条件不成立的任务会被执行器 complete()，数据里可能是
+  // { status: 'COMPLETED', skipped: true }。先把它收进跳过桶，再按状态分剩余
+  // 的任务，否则「已完成」会凭空多出几条，分布条也在说谎。
+  const isSkipped = (row) => row?.skipped === true || stateOf(row) === 'SKIPPED';
+  const skipped = list.filter(isSkipped).length;
+  const rest = list.filter((row) => !isSkipped(row));
+  const count = (states) => rest.filter((row) => states.includes(stateOf(row))).length;
   const done = count(['COMPLETED']);
   const failed = count(['FAILED', 'TIMED_OUT']);
-  const skipped = count(['SKIPPED']);
   const blocked = count(['BLOCKED']);
   const active = count(['PENDING', 'RUNNING']);
   // 未知状态不能静默消失：总数减去已分类的，剩下的进「其他」；这样
@@ -98,7 +106,7 @@ export function overviewCounts(rows) {
     skipped,
     blocked,
     active,
-    waiting: list.filter((row) => row.needsHuman).length,
+    waiting: rest.filter((row) => row.needsHuman).length,
     other: Math.max(0, list.length - known),
     total: list.length,
   };

@@ -8,7 +8,7 @@
      Background  --bg-app / --bg-window / --bg-sidebar / --scrim
      Surface     --surface / --surface-2 / --sunken / --track / --hover
      Border      --separator / --separator-strong
-     Content     --content / --content-2 / --content-3 / --on-accent / --on-solid
+     Content     --content / --content-2 / --content-3 / --on-accent / --on-status
      Accent      --accent* / --accent-text
      Status      --ok / --warn / --err / --warn-weak / --warn-weak-2 / --on-status
      Kind        --kind-agent / -verify / -condition / -join / -input / -output / -subflow
@@ -53,8 +53,6 @@
   --ok: #0E7A3C;
   --warn: #8A5200;
   --err: #C42B1C;
-  /* 实色填充上的文字/图标。与 --on-accent 分开：它还会落在成功、危险色上。 */
-  --on-solid: #FFFFFF;
   /* 状态实底（成功/警告/错误）上的文字。深色主题的状态色是亮色，
      白字会掉到 2:1，这里必须翻成深色。 */
   --on-status: #FFFFFF;
@@ -150,7 +148,6 @@
     --ok: #4CD07D;
     --warn: #FFB340;
     --err: #FF6961;
-    --on-solid: #FFFFFF;
     --on-status: #0B0B0D;
     --warn-weak: rgba(255, 179, 64, 0.14);
     --warn-weak-2: rgba(255, 179, 64, 0.24);
@@ -198,7 +195,6 @@
   --ok: #4CD07D;
   --warn: #FFB340;
   --err: #FF6961;
-  --on-solid: #FFFFFF;
   --on-status: #0B0B0D;
   --warn-weak: rgba(255, 179, 64, 0.14);
   --warn-weak-2: rgba(255, 179, 64, 0.24);
@@ -508,7 +504,10 @@ body {
   min-height: 36px;
 }
 .harness:hover { background: var(--hover); }
-.harness.is-unavailable .harness-main { opacity: 0.68; }
+.harness.is-unavailable .harness-main { opacity: 1; }
+.harness.is-unavailable .h-name,
+.harness.is-unavailable .h-meta { color: var(--content-3); }
+.harness.is-unavailable .tile { opacity: 0.55; }
 .harness.is-unavailable .harness-pick { cursor: default; }
 
 /* 勾选框与「打开配置」是两个独立热区，各自有自己的点击范围。 */
@@ -1479,7 +1478,8 @@ body {
   cursor: pointer;
 }
 .attach-chip button:hover { background: var(--track); color: var(--content); }
-.attach-chip.is-pending { opacity: 0.72; }
+.attach-chip.is-pending { border-style: dashed; }
+.attach-chip.is-pending .attach-chip-name { color: var(--content-3); }
 .attach-chip.is-error { border-color: var(--err); color: var(--err); }
 /* 点开预览：整枚 chip 可点，但删除按钮仍是独立的点击目标。 */
 .attach-chip.is-openable { cursor: pointer; }
@@ -2687,7 +2687,8 @@ body.is-maximized #win-max .ico-restore { display: block; }
 .wf-template.is-current { background: var(--accent-weak); color: var(--accent-text); }
 .wf-template strong { display: block; font-weight: 500; font-size: var(--text-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wf-template span { display: block; font-size: var(--text-xs); color: var(--content-3); margin-top: 1px; }
-.wf-template.is-current span { color: inherit; opacity: 0.8; }
+/* 选中项只把标题留在主色，说明文字用二级灰；不再整体降透明度。 */
+.wf-template.is-current span { color: var(--content-2); }
 .wf-side-empty { margin: 4px 12px; font-size: var(--text-sm); color: var(--content-3); line-height: 1.5; }
 
 .wf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -2917,7 +2918,16 @@ body.is-maximized #win-max .ico-restore { display: block; }
   box-shadow: inset 0 0 0 1.5px var(--warn);
   border-radius: 1px;
 }
-.wf-node.is-skipped { opacity: 0.55; }
+/* 跳过用虚线边框 + 静默底色表达，不降低整张卡片的透明度：
+   节点类型色、标题、说明和状态文字都必须保持可读。 */
+.wf-node.is-skipped {
+  border-style: dashed;
+  border-color: var(--separator);
+  background: color-mix(in srgb, var(--content-3) 4%, var(--surface));
+}
+.wf-node.is-skipped::before { opacity: 0.55; }
+.wf-node.is-skipped .wf-node-title { color: var(--content-2); }
+.wf-node.is-skipped .wf-node-status { color: var(--content-3); }
 .wf-node.is-skipped .wf-node-status .dot { background: var(--content-3); }
 
 /* 缩放到 45% 左右时只留「类型色 + 标题 + 状态点」，避免文字挤成一团；
@@ -3528,7 +3538,8 @@ body[data-view="triggers"] .toolbar { display: none; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.trg-item.is-current small { color: inherit; opacity: 0.75; }
+/* 选中项的副标题仍然是信息，不靠 opacity 变淡。 */
+.trg-item.is-current small { color: var(--content-2); }
 
 /* ── 统计 / 审计页签（A-410） ─────────────────────────────
  * 审计是「统计」的第二个视角，不是新的目的地：两者都在回答
@@ -3596,7 +3607,7 @@ body[data-view="triggers"] .toolbar { display: none; }
   margin-top: 2px;
   word-break: break-all;
 }
-.audit-detail { opacity: 0.85; }
+/* 详情是排查时要读的内容，不叠加透明度；层级交给字号与颜色。 */
 .audit-foot { display: flex; gap: var(--space-4); align-items: center; padding-top: 10px; }
 
 /* 跨项目共享（C02）：项目详情里的只读授权列表。 */

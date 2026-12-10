@@ -200,3 +200,28 @@ test('UI-04 运行概况分桶：空输入与未知状态不炸', () => {
     counts.total,
   );
 });
+
+test('UI-04 条件分支跳过：COMPLETED + skipped 必须进跳过桶', () => {
+  // 执行器把条件不成立的任务 complete() 掉，原始数据可能是
+  // { status: 'COMPLETED', skipped: true }；只看 status 会算成已完成。
+  const rows = buildTaskRows({
+    graph: {
+      tasks: [
+        { id: 'a', title: '成立分支', status: 'COMPLETED' },
+        { id: 'b', title: '不成立分支', status: 'COMPLETED', skipped: true, needsHuman: true },
+        { id: 'c', title: '普通跳过', status: 'SKIPPED' },
+      ],
+    },
+  });
+  assert.equal(rows[1].state, 'SKIPPED', '任务行也要按跳过显示');
+  assert.equal(rows[1].needsHuman, false, '已跳过的任务不再要求人工');
+
+  const counts = overviewCounts(rows);
+  assert.equal(counts.done, 1);
+  assert.equal(counts.skipped, 2);
+  assert.equal(counts.waiting, 0);
+  assert.equal(
+    counts.done + counts.failed + counts.skipped + counts.blocked + counts.active + counts.other,
+    counts.total,
+  );
+});
