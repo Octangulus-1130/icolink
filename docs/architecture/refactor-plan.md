@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 6,519 | **Batch 4a 完成**：产物 / 工作空间 / 统计审计三控制器 | projects+shares → settings+harnesses → sessions |
+| `public/app.js` | 6,166 | **Batch 4a/4b 部分完成**：产物 / 工作空间 / 统计审计 / 项目与共享 | settings+harnesses → sessions |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -74,14 +74,31 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；lint 0 error（164 warning，低于基线 166）；
   依赖图 167 模块 / 549 依赖 / 0 环；`visual:check` 通过。
 
+## Batch 4b（进行中）：项目与共享已完成
+
+- `public/app/controllers/projects.js`：项目下拉与对话框、共享目录浏览、
+  预检（含疑似凭据确认）、建立与撤销；共享路径只写文本框，仍由预检把关。
+- 跨模块动作（刷新执行者/模式/输入区/历史、打开导出）由主入口以回调注入，
+  控制器不反向 import `app.js`。
+- `app.js` 6,519 → **6,166** 行；`renderProjects` 的两个外部调用点改走
+  控制器实例（`applyState` 与 `updateHeader` 同步项目选择处）。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6（原有项目弹窗与共享路径用例覆盖）；
+  lint 0 error（163 warning，继续低于基线）；依赖图 0 环。
+
+### 4b 剩余：settings + harnesses
+
+`openSettings` / `saveSettings` / MCP 客户端与权限范围选择器 / 沙箱能力说明 /
+更新检查 → `controllers/settings.js`；Harness 详情、模型清单、能力自检、
+登录终端 → `controllers/harnesses.js`。两者共用 `saveSecret` 与
+`renderHarnesses`，先抽 harnesses 再抽 settings，最后把共用件下沉。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 与 Batch 4a 已完成。剩余按下列顺序，每次只做一格，跑全量 + E2E +
-lint + deps 后单独提交：
+Batch 3 / 4a / 4b（项目与共享）已完成。剩余按下列顺序，每次只做一格，
+跑全量 + E2E + lint + deps 后单独提交：
 
-1. **Batch 4b**：`public/app.js` 的 projects + shares（项目对话框、共享选择器/
-   预览/撤销）→ `controllers/projects.js`；随后 settings + harnesses →
-   `controllers/settings.js`、`controllers/harnesses.js`。
+1. **Batch 4b 续**：`controllers/harnesses.js`（Harness 详情 / 模型 / 能力自检 /
+   登录）→ `controllers/settings.js`（设置、MCP 客户端、范围选择器、更新）。
 2. **Batch 4c**：sessions 控制器（渠道、流式、轮询、历史、运行级动作）；
    主入口只剩装配、导航、快捷键与 `boot`，目标 800 行以内。
 3. **Batch 4d**：`public/workflows.js` 拆 canvas / canvas-events / edges /
