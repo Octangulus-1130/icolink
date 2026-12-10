@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 6,149 | **Batch 4a/4b 部分完成**：产物 / 工作空间 / 统计审计 / 项目与共享 | settings+harnesses → sessions |
+| `public/app.js` | 4,527 | **Batch 4a/4b 完成**：产物 / 工作空间 / 统计审计 / 项目与共享 / Harness / 设置 | sessions 拆分（导出 → 输入区 → 运行流 → 引导） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -74,7 +74,7 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；lint 0 error（164 warning，低于基线 166）；
   依赖图 167 模块 / 549 依赖 / 0 环；`visual:check` 通过。
 
-## Batch 4b（进行中）：项目与共享已完成
+## Batch 4b 第一部分：项目与共享
 
 - `public/app/controllers/projects.js`：项目下拉与对话框、共享目录浏览、
   预检（含疑似凭据确认）、建立与撤销；共享路径只写文本框，仍由预检把关。
@@ -85,22 +85,44 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6（原有项目弹窗与共享路径用例覆盖）；
   lint 0 error（163 warning，继续低于基线）；依赖图 0 环。
 
-### 4b 剩余：settings + harnesses
+## Batch 4b 完成：项目 / Harness / 设置
 
-`openSettings` / `saveSettings` / MCP 客户端与权限范围选择器 / 沙箱能力说明 /
-更新检查 → `controllers/settings.js`；Harness 详情、模型清单、能力自检、
-登录终端 → `controllers/harnesses.js`。两者共用 `saveSecret` 与
-`renderHarnesses`，先抽 harnesses 再抽 settings，最后把共用件下沉。
+- `controllers/projects.js`：项目下拉与对话框、共享浏览/预检/建立/撤销。
+- `controllers/harnesses.js`：新增自定义 Harness、详情表单、模型清单、
+  凭据保存与登录终端、能力自检/运行时自检；`harnessById` 仍留在主入口，
+  因为执行者列表与运行详情共用同一份查找。
+- `controllers/settings.js`：全局设置、预算/沙箱、MCP 客户端与权限范围选择器、
+  网络行为表、更新检查、「本次工作目录」。
+- 跨模块动作全部以回调注入（`renderHarnesses` / `refreshState` /
+  `refreshComposer` / `applyTheme` / `renderHistory` / `openExport` 等）。
+- `app.js` 6,149 → **4,527** 行；`bindEvents` 从 445 行降到 353 行，
+  只剩装配、导航与确属全局的快捷键。
+- 测试：`P-312` 的界面断言改查新控制器，并新增「主入口已装配
+  `createSettingsController`」，防止渲染逻辑变成死代码。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning，
+  低于基线）；依赖图 168 模块 / 558 依赖 / 0 环；`visual:check` 通过。
 
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b（项目与共享）已完成。剩余按下列顺序，每次只做一格，
-跑全量 + E2E + lint + deps 后单独提交：
+Batch 3 / 4a / 4b 已完成。Batch 4c（sessions）按以下顺序，每次只做一格：
 
-1. **Batch 4b 续**：`controllers/harnesses.js`（Harness 详情 / 模型 / 能力自检 /
-   登录）→ `controllers/settings.js`（设置、MCP 客户端、范围选择器、更新）。
-2. **Batch 4c**：sessions 控制器（渠道、流式、轮询、历史、运行级动作）；
-   主入口只剩装配、导航、快捷键与 `boot`，目标 800 行以内。
+1. **导出（P-307）**：`EXPORT_ITEMS` / `renderExportIncludes` /
+   `openExportDialog` / `doExport` → `controllers/export.js`（项目控制器已
+   通过回调调用它，正好收口）。
+2. **输入区**：附件上传与列表、环境摘要、composer 状态与发送前置检查 →
+   `controllers/composer.js`；`apiUpload` 与附件菜单跟着走。
+3. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
+   `controllers/run-stream.js`。
+4. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
+   `controllers/run-view.js`。
+5. **运行级动作**：续跑、分支、导出入口、存为模板 →
+   `controllers/run-actions.js`。
+6. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
+   全局快捷键，目标 `app.js` ≤800 行。
+
+之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /
+inspector / template-panel；**Batch 5**：`orchestrator.js` 并发 → 前置 →
+策略 → 合成。
 3. **Batch 4d**：`public/workflows.js` 拆 canvas / canvas-events / edges /
    inspector / template-panel；缩放、选择、拖动仍由单实例持有。
 4. **Batch 5**：`src/orchestrator.js` 先并发槽位，再运行前置，再策略，

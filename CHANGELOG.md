@@ -5,6 +5,15 @@
 
 ## 未发布
 
+### Harness 与设置控制器（Batch 4b 完成）
+
+- Harness 新增、详情表单、模型清单、凭据与登录、能力自检迁到
+  `public/app/controllers/harnesses.js`；设置、MCP 客户端与权限范围选择器、
+  网络行为、更新、工作目录迁到 `public/app/controllers/settings.js`。
+- `public/app.js` 6,149 → **4,527** 行；`bindEvents` 445 → 353 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环；
+  视觉审计通过。
+
 ### 项目与共享控制器（Batch 4b 前半）
 
 - 项目下拉、项目对话框与跨项目共享（浏览 / 预检 / 建立 / 撤销）迁到
