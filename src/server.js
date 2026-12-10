@@ -1,7 +1,6 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { lstatSync, opendirSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,17 +12,11 @@ import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
   SECURITY_HEADERS,
-  authorizeCwd,
   hostAllowed,
   originAllowed,
 } from './security.js';
-import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
 import { defaultExportDir } from './export.js';
-import { knownHarnessIds } from './workflows/launch.js';
-import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
-import { isTerminal } from './status.js';
 import { sendJson } from './http/response.js';
-import { readJsonBody } from './http/body.js';
 import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
 import { createTriggerRoutes } from './routes/triggers.js';
@@ -34,15 +27,16 @@ import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createHarnessRoutes } from './routes/harnesses.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
+import { createShareRoutes } from './routes/shares.js';
+import { createUpdateRoutes } from './routes/updates.js';
+import { createUploadRoutes } from './routes/uploads.js';
+import { createRunRoutes } from './routes/runs.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
-import { applyUpdate, checkForUpdate } from './update.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const RATE_WINDOW_MS = 60_000;
-const RATE_MAX_RUNS = 20;
 
 /** 只认这几张静态资源，路径完全由服务端决定，不接受任何用户输入拼接。 */
 export const STATIC_FILES = new Map([
@@ -104,26 +98,6 @@ function sandboxSummary() {
   };
 }
 
-
-/**
- * 项目范围守卫（P-309）：运行、分支、续跑、重试都必须过这一关。
- *
- * 只校验 cwd 在全局根里是不够的——项目 P 的运行不能跑在项目 Q 的目录里，
- * 否则「项目」只是一个标签。
- */
-function assertProjectScope(core, projectId, cwd) {
-  if (!projectId) return;
-  const project = core.projects.get(projectId);
-  if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-  if (project.archivedAt) {
-    throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
-  }
-  const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
-  if (!roots.length) {
-    throw new HttpError(409, '项目的文件范围已失效，请编辑项目后重试', 'project_roots_empty');
-  }
-  if (cwd) authorizeCwd(cwd, roots);
-}
 
 function publicHarness(harness) {
   const auth = harness.auth || null;
@@ -333,118 +307,6 @@ async function openLoginTerminal(harness, cwd) {
  * - `.icolink` 是内部目录（上传、会话），不列出来，避免被误共享；
  * - 一次最多 400 条，超出明确告诉调用方「还有更多」。
  */
-function browseProjectFiles(core, projectId, askedPath = '') {
-  const project = core.projects.get(projectId);
-  if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-  const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
-  if (!roots.length) throw new HttpError(409, '这个项目没有可用的工作目录', 'roots_empty');
-  const base = authorizeCwd(project.cwd || roots[0], roots).real;
-  const asked = String(askedPath || '');
-  if (!asked) {
-    // 空 = 项目根。
-  } else if (path.isAbsolute(asked)) {
-    throw new HttpError(400, '浏览路径必须是相对路径', 'browse_path_invalid');
-  }
-  const target = asked ? path.resolve(base, asked) : base;
-  let real;
-  try {
-    real = authorizeCwd(target, roots).real;
-  } catch {
-    // 越界与「不存在 / 不是目录」分开报，但不借报错泄露根外是否存在：
-    // 只有字面路径就在项目根内时才继续判断，其余一律按越界处理。
-    const lexical = path.resolve(target);
-    const inside = lexical === base || lexical.startsWith(`${base}${path.sep}`);
-    if (!inside) throw new HttpError(403, '这个路径不在项目的工作目录里', 'browse_forbidden');
-    let probe = null;
-    try {
-      probe = statSync(lexical);
-    } catch {
-      // 不存在就是不存在。
-    }
-    if (probe && !probe.isDirectory()) {
-      throw new HttpError(400, '只能浏览目录', 'browse_not_dir');
-    }
-    throw new HttpError(404, '这个目录不存在', 'browse_missing');
-  }
-  let info;
-  try {
-    info = statSync(real);
-  } catch {
-    throw new HttpError(404, '这个目录不存在', 'browse_missing');
-  }
-  if (!info.isDirectory()) throw new HttpError(400, '只能浏览目录', 'browse_not_dir');
-
-  const toRelative = (absolute) => path.relative(base, absolute).split(path.sep).join('/');
-  const entries = [];
-  let truncated = false;
-  // opendir + readSync 而不是 readdirSync：目录里可能有几十万项，
-  // 一次读进数组会把主线程卡住；这里只需要前 400 条。
-  let directory;
-  try {
-    directory = opendirSync(real);
-  } catch {
-    throw new HttpError(403, '这个目录不可读', 'browse_unreadable');
-  }
-  try {
-    for (;;) {
-      let item = null;
-      try {
-        item = directory.readSync();
-      } catch {
-        break;
-      }
-      if (!item) break;
-      if (entries.length >= 400) {
-        truncated = true;
-        break;
-      }
-      if (item.name === '.icolink') continue;
-      const full = path.join(real, item.name);
-      let child;
-      try {
-        child = lstatSync(full);
-      } catch {
-        continue;
-      }
-      // 链接不展开：它可能指到工作区外，列出来就会被当成可共享路径。
-      if (child.isSymbolicLink()) continue;
-      if (!child.isDirectory() && !child.isFile()) continue;
-      entries.push({
-        name: item.name,
-        path: toRelative(full),
-        type: child.isDirectory() ? 'dir' : 'file',
-        size: child.isFile() ? Number(child.size) || 0 : 0,
-      });
-    }
-  } finally {
-    try {
-      directory.closeSync();
-    } catch {
-      // 已经关掉了。
-    }
-  }
-  entries.sort((a, b) => (
-    a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)
-  ));
-
-  // 上一级：到项目根就停，不允许借「上一级」走出授权范围。
-  let parent = null;
-  if (toRelative(real) !== '') {
-    const up = path.dirname(real);
-    try {
-      authorizeCwd(up, roots);
-      parent = toRelative(up);
-    } catch {
-      parent = null;
-    }
-  }
-  return {
-    path: toRelative(real),
-    parent,
-    entries,
-    truncated,
-  };
-}
 
 /**
  * 启动本地服务。
@@ -453,13 +315,9 @@ function browseProjectFiles(core, projectId, askedPath = '') {
  */
 export async function startServer({ core, token, port = 0, host = '127.0.0.1', runtime = null }) {
   let boundPort = port;
-  const rateBuckets = new Map();
   // 导出是唯一会把「整份产物」读进内存的动作。同时跑两个就是在赌内存；
   // 这里单飞，第二个请求拿到 429，等第一个结束再来。
   let exportInFlight = false;
-  let updateCheckAt = 0;
-  let updateChecked = null;
-  let updateApplying = false;
 
   /**
    * 更新能力由外壳注入：打包运行时知道 resources/app 在哪、怎么重启；
@@ -507,17 +365,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   server.headersTimeout = 60_000;
   server.timeout = 0;
 
-  function checkRate(req) {
-    const key = req.socket.remoteAddress || 'local';
-    const now = Date.now();
-    const bucket = (rateBuckets.get(key) || []).filter((time) => now - time < RATE_WINDOW_MS);
-    if (bucket.length >= RATE_MAX_RUNS) {
-      throw new HttpError(429, '请求过于频繁，请稍后再试', 'rate_limited');
-    }
-    bucket.push(now);
-    rateBuckets.set(key, bucket);
-  }
-
   /** 导出单飞：同一时刻只允许一个导出，避免两个包同时把内存打满。 */
   async function withExportLock(task) {
     if (exportInFlight) {
@@ -542,6 +389,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const settingsRoutes = createSettingsRoutes({ core, publicHarness });
   const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
   const artifactRoutes = createArtifactRoutes({ core });
+  const shareRoutes = createShareRoutes({ core });
+  const updateRoutes = createUpdateRoutes({ appRuntime });
+  const uploadRoutes = createUploadRoutes({ core });
+  const runRoutes = createRunRoutes({ core });
   const mcpClientRoutes = createMcpClientRoutes({ core });
   const projectRoutes = createProjectRoutes({ core, withExportLock });
 
@@ -603,6 +454,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await settingsRoutes(req, res, { pathname, method })) return;
     if (await harnessRoutes(req, res, { url, pathname, method })) return;
     if (await artifactRoutes(req, res, { url, pathname, method })) return;
+    if (await shareRoutes(req, res, { url, pathname, method })) return;
+    if (await updateRoutes(req, res, { url, pathname, method })) return;
+    if (await uploadRoutes(req, res, { pathname, method })) return;
+    if (await runRoutes(req, res, { url, pathname, method })) return;
     if (await mcpClientRoutes(req, res, { pathname, method })) return;
     if (await projectRoutes(req, res, { pathname, method })) return;
 
@@ -653,652 +508,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         },
       });
       return;
-    }
-
-    /* ── 项目（P-309） ─────────────────────────────────── */
-
-    /* ── 跨项目共享（A-409） ───────────────────────────── */
-
-    if ((pathname.startsWith('/api/shares/') || /^\/api\/projects\/[^/]+\/shares(?:\/preview)?$/.test(pathname)) && !core.projectShares) {
-      throw new HttpError(409, '跨项目共享没有初始化', 'share_unavailable');
-    }
-
-    const shareMatch = /^\/api\/shares\/(shr_[a-z0-9]{8,20})$/.exec(pathname);
-    if (shareMatch) {
-      const shareId = shareMatch[1];
-      if (method !== 'DELETE') throw new HttpError(405, '只支持删除共享授权', 'method_not_allowed');
-      const result = core.projectShares?.revoke(shareId);
-      if (!result?.ok) throw new HttpError(404, '找不到这个共享授权', 'share_missing');
-      // 权限撤销要立刻生效：正在使用这条授权的运行一并取消，而不是等它跑完。
-      const canceled = [];
-      const cancelFailed = [];
-      for (const item of core.store.list(500)) {
-        const run = core.store.get(item.id);
-        if (!run || isTerminal(run.state)) continue;
-        if (!(Array.isArray(run.crossProject) ? run.crossProject : []).some((entry) => entry.shareId === shareId)) continue;
-        try {
-          core.orchestrator.cancel(run.id);
-          canceled.push(run.id);
-        } catch (error) {
-          // 别的进程持有的运行取消不了：这是「没有停」而不是「已停」，
-          // 不能悄悄从 canceledRuns 里消失。
-          cancelFailed.push({ runId: run.id, reason: error?.message || '取消失败' });
-        }
-      }
-      sendJson(res, 200, {
-        revoked: true, share: result.share, canceledRuns: canceled, cancelFailed,
-      });
-      // 撤销是权限变更里最该留痕的一种：它把「谁能读谁的数据」改回去了。
-      // 只记项目与路径条数，不记路径原文——审计要能长期保留。
-      core.audit?.append({
-        type: 'perm',
-        event: 'perm.change',
-        reason: 'share.revoke',
-        detail: {
-          shareId,
-          from: result.share.fromProjectId,
-          to: result.share.toProjectId,
-          paths: Array.isArray(result.share.paths) ? result.share.paths.length : 0,
-          canceled: canceled.length,
-        },
-      });
-      return;
-    }
-
-    // 共享表单的只读目录浏览（U04 尾项）：纯 Web 没有原生选择器，
-    // 只把「项目工作目录里有什么」列出来。与共享创建共用项目根校验：
-    // 浏览不到的地方，也共享不出去。
-    const projectBrowseMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/browse$/.exec(pathname);
-    if (projectBrowseMatch) {
-      if (method !== 'GET') throw new HttpError(405, '只支持 GET 浏览', 'method_not_allowed');
-      sendJson(res, 200, browseProjectFiles(
-        core,
-        projectBrowseMatch[1],
-        url.searchParams.get('path') || '',
-      ));
-      return;
-    }
-
-    // 共享创建前的预检（U03）：不落盘，返回规范路径、类型与目录里的疑似
-    // 凭据文件。与 create 共用同一套校验，预检报的错就是创建会报的错。
-    const projectSharePreviewMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/shares\/preview$/.exec(pathname);
-    if (projectSharePreviewMatch) {
-      if (method !== 'POST') throw new HttpError(405, '只支持 POST 预检', 'method_not_allowed');
-      const fromProjectId = projectSharePreviewMatch[1];
-      const project = core.projects.get(fromProjectId);
-      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-      const body = await readJsonBody(req);
-      sendJson(res, 200, core.projectShares.preview({
-        fromProjectId,
-        toProjectId: body.toProjectId,
-        paths: body.paths,
-      }));
-      return;
-    }
-
-    const projectShareMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/shares$/.exec(pathname);
-    if (projectShareMatch) {
-      const fromProjectId = projectShareMatch[1];
-      const project = core.projects.get(fromProjectId);
-      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-      if (method === 'GET') {
-        sendJson(res, 200, {
-          outgoing: core.projectShares.list({ fromProjectId }),
-          incoming: core.projectShares.list({ toProjectId: fromProjectId }),
-        });
-        return;
-      }
-      if (method === 'POST') {
-        const body = await readJsonBody(req);
-        const share = core.projectShares.create({
-          fromProjectId,
-          toProjectId: body.toProjectId,
-          paths: body.paths,
-          note: body.note,
-          // 目录里有疑似凭据时必须显式确认；界面上的勾选框就是这一位。
-          allowSensitive: body.allowSensitive === true,
-        });
-        // 建授权同样是权限变更：谁把哪个项目的数据授权给了谁、几条路径。
-        // 不记路径原文与备注——备注是自由文本，可能带客户名。
-        core.audit?.append({
-          type: 'perm',
-          event: 'perm.change',
-          reason: 'share.create',
-          detail: {
-            shareId: share.id,
-            from: share.fromProjectId,
-            to: share.toProjectId,
-            paths: share.paths.length,
-          },
-        });
-        sendJson(res, 201, { share });
-        return;
-      }
-      throw new HttpError(405, '不支持的方法', 'method_not_allowed');
-    }
-
-    if (pathname === '/api/update/check' && method === 'GET') {
-      const now = Date.now();
-      const force = url.searchParams.get('refresh') === '1';
-      if (!force && updateChecked && now - updateCheckAt < 30_000) {
-        sendJson(res, 200, { ...updateChecked, app: { version: APP_VERSION } });
-        return;
-      }
-      try {
-        updateChecked = await checkForUpdate(APP_VERSION);
-        updateCheckAt = now;
-      } catch (error) {
-        // 网络失败不是致命错误：界面只需要一句可读的原因，不要把 GitHub 的
-        // 原始响应或本机网络细节拼进去。
-        throw new HttpError(502, `检查更新失败：${error?.message || '网络不可用'}`, 'update_check_failed');
-      }
-      sendJson(res, 200, { ...updateChecked, app: { version: APP_VERSION } });
-      return;
-    }
-
-    if (pathname === '/api/update/apply' && method === 'POST') {
-      if (!appRuntime.canUpdate) {
-        throw new HttpError(501, '当前运行方式不支持自动更新', 'update_unsupported');
-      }
-      if (updateApplying) {
-        throw new HttpError(409, '更新正在进行中', 'update_busy');
-      }
-      // 闸门必须在这里就关上，不能等到「查完最新版」之后。
-      // 检查更新要打一次网络；两个请求同时到达时都能通过上面那行判断，
-      // 等它们各自回来再置位，两次 cpSync 就叠在同一个 appDir 上，
-      // 而先完成的那次会在 600ms 后 app.exit(0)——把另一次正写到一半的进程
-      // 直接杀掉，留下既不是旧版也不是新版、还没有回滚的目录。
-      updateApplying = true;
-      // 重启时锁要一直保持到进程退出，不然后台窗口在这 600ms 里还能再进来一次。
-      let releaseLock = true;
-      try {
-        // 不信任客户端传来的版本号：重新查一次 GitHub，确保要装的就是最新版。
-        const info = await checkForUpdate(APP_VERSION).catch((error) => {
-          throw new HttpError(502, `检查更新失败：${error?.message || '网络不可用'}`, 'update_check_failed');
-        });
-        if (!info.hasUpdate || !info.latest) {
-          throw new HttpError(409, '当前已是最新版本', 'already_latest');
-        }
-        const applied = await applyUpdate({
-          packaged: appRuntime.packaged,
-          appRoot: appRuntime.appRoot,
-          appDir: appRuntime.appDir,
-          release: info.latest,
-          log: (line) => console.log(`[icolink] 更新：${line}`),
-        });
-        updateChecked = null;
-        if (appRuntime.restart) releaseLock = false;
-        sendJson(res, 200, {
-          ok: true,
-          version: applied.version,
-          mode: applied.mode,
-          restarting: Boolean(appRuntime.restart),
-        });
-        // 先把响应写出去，再重启；否则前端只会看到连接被重置。
-        if (appRuntime.restart) setTimeout(() => appRuntime.restart(), 600);
-        return;
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        throw new HttpError(500, `更新失败：${error?.message || error}`, 'update_failed');
-      } finally {
-        if (releaseLock) updateApplying = false;
-      }
-    }
-
-    if (pathname === '/api/upload' && method === 'POST') {
-      // 落点必须由服务端按工作区白名单决定，不能让客户端指定任意目录：
-      // 这是整个应用里唯一「外部内容直接写盘」的入口。
-      // 注意：上传不接受「完全访问」授权。它是运行之外的独立动作，没有
-      // 「这一次任务」的上下文；把单次授权借给附件落盘等于绕过授权记录。
-      const roots = core.config.settings.workspaceRoots;
-      const uploadStartedAt = Date.now();
-      const result = await handleUpload(req, {
-        // 返回 { real, root }：uploads 落盘前要用 root 再核对一次归属，
-        // 而不是只信「刚才有人校验过」。
-        // 附件只落在工作区内；完全访问是 run 级授权，不对上传生效。
-        resolveCwd: (value) => authorizeCwd(value || roots[0] || process.cwd(), roots),
-      }).catch((error) => {
-        const code = error?.code;
-        // 只记原因和耗时：日志经常被贴进 issue，文件名和内容都不该出现在这里。
-        console.warn(`[icolink] 上传失败 ${code || 'unknown'} · ${Date.now() - uploadStartedAt}ms`);
-        if (code === 'too_large') {
-          throw new HttpError(413, `附件总量超过上限（${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB）`, 'upload_too_large');
-        }
-        if (code === 'bad_content_type') {
-          throw new HttpError(415, '上传格式不正确', 'upload_bad_type');
-        }
-        if (code === 'no_files') {
-          throw new HttpError(400, '没有收到任何文件', 'upload_empty');
-        }
-        if (code === 'unsafe_upload_path') {
-          // 上传目录里出现了符号链接 / Junction，或者 realpath 跑出了工作区。
-          // 这是必须让用户知道的拒绝，不能降级成「悄悄跳过」。
-          throw new HttpError(403, '上传目录包含链接或不在工作区内，已拒绝写入', 'upload_unsafe_path');
-        }
-        if (code === 'upload_dir_unsafe') {
-          // 整个目录在这一批的写入过程中被换掉：中止整批，而不是逐条跳过
-          // 之后返回一个「201 + 空列表」。
-          throw new HttpError(403, '上传目录在写入过程中被替换为链接，已中止这次上传', code);
-        }
-        if (code === 'upload_target_invalid') {
-          throw new HttpError(403, '无法确定上传落点：工作目录不可用', 'upload_target_invalid');
-        }
-        if (code === 'upload_quota_exceeded') {
-          // 507：这不是请求有错，是工作区里的上传目录装满了。清理旧批次后可重试。
-          throw new HttpError(507, error.message, code);
-        }
-        if (code === 'upload_aborted') {
-          throw new HttpError(400, '客户端在传完之前断开了', 'upload_aborted');
-        }
-        if (code === 'upload_busy') {
-          // 队列满或排队超时：429 让客户端知道「过一会儿再来」，而不是当成请求有错。
-          throw new HttpError(429, error.message, 'upload_busy');
-        }
-        if (code === 'upload_idle_timeout' || code === 'upload_total_timeout' || code === 'upload_stream_error') {
-          throw new HttpError(408, error.message, code);
-        }
-        if (typeof code === 'string' && code.startsWith('multipart_')) {
-          throw new HttpError(400, error.message, code);
-        }
-        throw error;
-      });
-      // 登记到产物索引（P-304）：附件在响应里只是一段 JSON，刷新页面就没了；
-      // 登记之后它才有可查询的类型、大小、哈希与预览入口。
-      // 登记失败不能让上传变成失败——文件已经落盘，丢的是元数据而不是文件。
-      if (core.artifacts) {
-        try {
-          result.files = await core.artifacts.registerUploads(result.files);
-        } catch (error) {
-          console.warn(`[icolink] 附件元数据没有登记：${error?.message || error}`);
-        }
-      }
-      console.log(`[icolink] 收到附件 ${result.files.length} 个 · ${result.dir} · ${Date.now() - uploadStartedAt}ms`);
-      sendJson(res, 201, result);
-      return;
-    }
-
-    if (pathname === '/api/run' && method === 'POST') {
-      checkRate(req);
-      const body = await readJsonBody(req);
-      // 项目（P-309）：先把「这次运行属于哪个项目、能用哪些目录」定下来。
-      // 项目只能收窄全局范围，所以这里校验过一次，orchestrator 再按全局根
-      // 校验第二次——两次都过，才说明 cwd 既在全局白名单里、也在项目范围内。
-      // 非字符串不能被当成「没给」：123 会静默退化成一次全局根运行。
-      const rawProjectId = body.projectId;
-      if (rawProjectId !== undefined && rawProjectId !== null && typeof rawProjectId !== 'string') {
-        throw new HttpError(400, '项目 id 必须是字符串', 'project_id_invalid');
-      }
-      const projectId = typeof rawProjectId === 'string' ? rawProjectId.trim() : '';
-      let project = null;
-      if (projectId) {
-        if (!/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
-          throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
-        }
-        project = core.projects.get(projectId);
-        if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-        if (project.archivedAt) {
-          throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
-        }
-      }
-      const globalRoots = core.config.settings.workspaceRoots;
-      const roots = project ? core.projects.rootsFor(project, globalRoots) : globalRoots;
-      if (!roots.length) {
-        throw new HttpError(
-          409,
-          project
-            ? '项目的文件范围已失效（全局工作区里已没有这些目录），请编辑项目后重试'
-            : '没有可用的工作目录：请先在设置里添加一个具体目录',
-          project ? 'project_roots_empty' : 'roots_empty',
-        );
-      }
-      const runCwd = authorizeCwd(body.cwd || project?.cwd || roots[0], roots).real;
-      // imports / dependsOnRuns 传了但不是数组时不能当成「没给」：用户以为
-      // 共享已生效，实际运行一条都没引用。这里与编排层各校验一次。
-      if (body.imports !== undefined && body.imports !== null && !Array.isArray(body.imports)) {
-        throw new HttpError(400, 'imports 必须是共享授权编号的数组', 'share_imports_invalid');
-      }
-      if (body.dependsOnRuns !== undefined && body.dependsOnRuns !== null && !Array.isArray(body.dependsOnRuns)) {
-        throw new HttpError(400, 'dependsOnRuns 必须是运行 id 的数组', 'dependency_invalid');
-      }
-      const run = await core.orchestrator.start({
-        prompt: body.prompt,
-        harnessIds: body.harnessIds,
-        mode: body.mode,
-        cwd: runCwd,
-        projectId: project?.id || '',
-        rounds: body.rounds,
-        synthesize: body.synthesize,
-        synthesizerId: body.synthesizerId,
-        timeoutMs: body.timeoutMs,
-        // 主管两次规划失败后的处置：默认 stop，只有显式传 broadcast 才退回旧行为。
-        // 不转发它，`orchestrator` 里那条广播分支就成了没有入口的死代码。
-        planFallback: body.planFallback,
-        // 本次协作用哪几个模型：{ harnessId: modelId }。优先级高于配置里的
-        // override.model，只影响这一次运行，不改用户已保存的设置。
-        models: body.models,
-        // 完全访问是「单次运行」的申请：设置里允许 + 本次显式确认，两件缺一不可。
-        // 授权结果会写进 run.permission，跑完就结束，不留任何全局状态。
-        fullAccess: body.fullAccess === true,
-        acknowledgeFullAccess: body.acknowledgeFullAccess === true,
-        // 本次是否额外跑一次模型评审（O-208）。设置里打开过就默认带上，
-        // 单次请求也可以显式关掉——它是额外一次 CLI 调用，要让人有得选。
-        qualityModelReview: body.qualityModelReview === true,
-        // 跨项目共享（A-409）：只接受共享授权编号。解析、归属校验与只读挂载
-        // 都在编排层做；这里原样转发，越权不会因为路由没看懂而被放行。
-        imports: Array.isArray(body.imports) ? body.imports : undefined,
-        // 跨项目任务依赖（A-409）：等这些运行结束再开始。
-        dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
-        // 输入材料（A-408）：这里只收敛形状，路径是否在工作目录内由编排层
-        // 用 realpath 校验——越界的材料会被拒绝，不会靠前端自觉。
-        // 超过上限**直接拒绝**，不静默切片：切掉的第 13 份既不在清单里、
-        // 也没有任何提示，正好违反「不允许静默忽略输入材料」。
-        materials: Array.isArray(body.materials)
-          ? (() => {
-            if (body.materials.length > 12) {
-              throw new HttpError(
-                400,
-                `一次最多带 12 份材料，本次 ${body.materials.length} 份；请分批或把长文档放进工作区`,
-                'materials_too_many',
-              );
-            }
-            return body.materials.map((item) => ({
-              path: typeof item?.path === 'string' ? item.path : '',
-              name: typeof item?.name === 'string' ? item.name : '',
-              textPath: typeof item?.textPath === 'string' ? item.textPath : '',
-              textStatus: typeof item?.textStatus === 'string' ? item.textStatus : '',
-              kind: typeof item?.kind === 'string' ? item.kind : '',
-              mediaCategory: typeof item?.mediaCategory === 'string' ? item.mediaCategory : '',
-              mediaType: typeof item?.mediaType === 'string' ? item.mediaType : '',
-            }));
-          })()
-          : undefined,
-      });
-      console.log(`[icolink] 新运行 ${run.id} · ${run.mode} · ${Array.isArray(body.harnessIds) ? body.harnessIds.length : 0} 个 Harness · 指令 ${String(run.prompt || '').length} 字`);
-      sendJson(res, 201, { run: publicRun(run) });
-      return;
-    }
-
-    // 分支（P-303）：改指令 / 执行者 / 模式 / 轮数，另起一支；原运行只读。
-    const branchMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/branch$/.exec(pathname);
-    if (branchMatch && method === 'POST') {
-      const body = await readJsonBody(req);
-      // 分支可以换 cwd，但不能换到项目范围之外；归档项目也不能借分支继续跑。
-      const parent = core.store.get(branchMatch[1]);
-      if (parent) assertProjectScope(core, parent.projectId, body.cwd || parent.cwd);
-      const run = await core.orchestrator.branchRun(branchMatch[1], {
-        prompt: typeof body?.prompt === 'string' ? body.prompt : '',
-        harnessIds: Array.isArray(body?.harnessIds)
-          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
-          : [],
-        mode: typeof body?.mode === 'string' ? body.mode : '',
-        rounds: body?.rounds,
-        cwd: typeof body?.cwd === 'string' ? body.cwd : '',
-        note: typeof body?.note === 'string' ? body.note : '',
-      });
-      sendJson(res, 201, { run: publicRun(run) });
-      return;
-    }
-
-    // 续跑（P-302）：只重跑没完成的任务，已完成成果以材料引用注入。
-    // 单独一条路由：它的语义是「从历史继续」，不是「再发一次指令」。
-    const resumeMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/.exec(pathname);
-    if (resumeMatch && method === 'POST') {
-      const body = await readJsonBody(req);
-      // 续跑沿用父运行的 cwd：项目范围后来被收窄时，旧目录可能已经不在范围内。
-      const parent = core.store.get(resumeMatch[1]);
-      if (parent) assertProjectScope(core, parent.projectId, parent.cwd);
-      const run = await core.orchestrator.resumeRun(resumeMatch[1], {
-        harnessIds: Array.isArray(body?.harnessIds)
-          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
-          : [],
-        note: typeof body?.note === 'string' ? body.note : '',
-      });
-      sendJson(res, 201, { run: publicRun(run) });
-      return;
-    }
-
-    // 人工接管（O-206）：对失败任务另起一次单任务运行。
-    // 放在 runMatch 之前：它的路径多一段，用同一个正则硬套会把 taskId 吞掉。
-    const retryMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/.exec(pathname);
-    if (retryMatch && method === 'POST') {
-      const body = await readJsonBody(req);
-      const original = core.store.get(retryMatch[1]);
-      if (original) assertProjectScope(core, original.projectId, original.cwd);
-      const run = await core.orchestrator.retryTask(retryMatch[1], retryMatch[2], {
-        note: typeof body?.note === 'string' ? body.note : '',
-        harnessId: typeof body?.harnessId === 'string' ? body.harnessId : '',
-      });
-      sendJson(res, 201, { run: publicRun(run) });
-      return;
-    }
-
-    // 重跑指定节点（A-404 第 13 条）：节点与它的下游一起重跑，上游成果复用。
-    // 放在 runMatch 之前，理由同 retry：路径多一段。
-    const rerunMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/.exec(pathname);
-    if (rerunMatch && method === 'POST') {
-      const body = await readJsonBody(req);
-      const original = core.store.get(rerunMatch[1]);
-      if (original) assertProjectScope(core, original.projectId, original.cwd);
-      const run = await core.orchestrator.rerunTask(rerunMatch[1], rerunMatch[2], {
-        note: typeof body?.note === 'string' ? body.note : '',
-        harnessIds: Array.isArray(body?.harnessIds)
-          ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
-          : [],
-      });
-      sendJson(res, 201, { run: publicRun(run) });
-      return;
-    }
-
-    const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events)?$/.exec(pathname);
-    if (runMatch) {
-      const runId = runMatch[1];
-      const action = runMatch[2] || '';
-
-      // 时间线向前翻页（U02）：快照只带最近 24 条，更早的按 seq 游标取。
-      // 内存里最多留 MAX_EVENTS 条；更早的完整历史在审计里，这里如实说明。
-      if (action === '/events' && method === 'GET') {
-        const run = core.store.get(runId)
-          || core.store.storage?.readRun?.(runId)
-          || null;
-        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-        const rawLimit = Number(url.searchParams.get('limit') ?? 50);
-        const limit = Number.isFinite(rawLimit)
-          ? Math.min(MAX_EVENTS, Math.max(1, Math.floor(rawLimit)))
-          : 50;
-        const beforeRaw = url.searchParams.get('before');
-        const before = beforeRaw == null ? null : Number(beforeRaw);
-        if (beforeRaw != null && !Number.isFinite(before)) {
-          throw new HttpError(400, 'before 必须是事件序号', 'bad_cursor');
-        }
-        const all = (Array.isArray(run.events) ? run.events : []).map(publicEvent).filter(Boolean);
-        const older = before == null ? all : all.filter((item) => item.seq < before);
-        const page = older.slice(-limit);
-        const hasMore = older.length > page.length;
-        sendJson(res, 200, {
-          events: page,
-          nextBefore: hasMore && page.length ? page[0].seq : null,
-          kept: all.length,
-          capped: all.length >= MAX_EVENTS,
-        });
-        return;
-      }
-
-      if (action === '/stream' && method === 'GET') {
-        const run = core.store.get(runId);
-        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-        res.writeHead(200, {
-          ...SECURITY_HEADERS,
-          'Content-Type': 'application/x-ndjson; charset=utf-8',
-          'X-Accel-Buffering': 'no',
-        });
-        res.flushHeaders?.();
-
-        let closed = false;
-        const send = (event) => {
-          if (closed) return;
-          try {
-            res.write(`${JSON.stringify(event)}\n`);
-          } catch {
-            closed = true;
-          }
-        };
-
-        send({ t: 'run', run: publicRun(run) });
-        if (isTerminal(run.state)) {
-          send({ t: 'end', run: publicRun(run) });
-          res.end();
-          return;
-        }
-
-        const unsubscribe = core.store.subscribe(runId, send);
-        const ping = setInterval(() => send({ t: 'ping' }), 15_000);
-        const cleanup = () => {
-          if (closed) return;
-          closed = true;
-          clearInterval(ping);
-          unsubscribe();
-        };
-        req.on('close', cleanup);
-        res.on('close', cleanup);
-        return;
-      }
-
-      if (action === '/cancel' && method === 'POST') {
-        const run = core.orchestrator.cancel(runId);
-        sendJson(res, 200, { run: publicRun(run) });
-        return;
-      }
-
-      if (action === '/budget' && method === 'POST') {
-        // 预算用尽且策略是 ask 时，运行会挂起等这一个请求（O-210 第 8 条）。
-        // 只接受两种动作：给钱继续，或者承认停下。别的写法一律当参数错，
-        // 不能猜用户想干什么。
-        const body = await readJsonBody(req);
-        const decision = typeof body?.action === 'string' ? body.action.trim().toLowerCase() : '';
-        if (decision === 'grant') {
-          const result = core.orchestrator.grantBudget(runId, body?.limits || {});
-          sendJson(res, 200, { run: publicRun(result.run), applied: result.applied });
-          return;
-        }
-        if (decision === 'deny' || decision === 'stop') {
-          const result = core.orchestrator.denyBudget(runId, typeof body?.reason === 'string' ? body.reason : '');
-          sendJson(res, 200, { run: publicRun(result.run) });
-          return;
-        }
-        throw new HttpError(400, 'action 只能是 grant 或 deny', 'budget_action_invalid');
-      }
-
-      if (action === '/knowledge' && method === 'POST') {
-        // 人工核验（O-209 第 11 条）：把 Agent 提交的「待验证 / 草稿」变成
-        // 可信结论，或者反过来标记争议。Agent 自己说了不算。
-        const body = await readJsonBody(req);
-        const entry = core.orchestrator.reviewKnowledge(runId, {
-          id: typeof body?.id === 'string' ? body.id : '',
-          action: typeof body?.action === 'string' ? body.action : '',
-          content: typeof body?.content === 'string' ? body.content : '',
-        });
-        sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
-        return;
-      }
-
-      if (action === '/workflow' && method === 'POST') {
-        // 把一次运行的任务图保存成模板（A-403 第 1 条）。
-        // 读原始记录而不是 publicRun：publicRun 会把任务描述截到 200 字，
-        // 保存下来的模板会丢掉真正的指令内容。
-        const body = await readJsonBody(req);
-        const run = core.store.get(runId);
-        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-        const raw = core.store.storage?.readRun?.(runId) || run;
-        // 有设计图就用设计图：运行图是编译产物，验证/条件/文件节点在那里
-        // 已经变成了普通任务的字段，存回去会丢掉整张画布的结构。
-        const design = raw?.design;
-        const graph = design && Array.isArray(design.tasks) && design.tasks.length
-          ? design
-          : raw?.graph;
-        if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
-          throw new HttpError(400, '这次运行没有任务图，无法保存为模板', 'run_without_graph');
-        }
-        const result = core.workflows.create({
-          name: typeof body?.name === 'string' && body.name.trim()
-            ? body.name
-            : `运行 ${runId} 的流程`,
-          description: typeof body?.description === 'string'
-            ? body.description
-            : String(run.prompt || '').slice(0, 200),
-          params: body?.params,
-          defaults: {
-            harnesses: run.harnessIds,
-            // 续跑的运行标的是 resume，模板里没有这个模式，按 lead 记录。
-            mode: run.mode === 'resume' ? 'lead' : run.mode,
-            rounds: run.rounds,
-            synthesize: run.synthesize,
-            timeoutSec: run.timeoutMs ? Math.round(run.timeoutMs / 1000) : 0,
-            budget: run.budget
-              ? { policy: run.budget.policy, limits: run.budget.limits }
-              : null,
-          },
-          promptTemplate: typeof body?.promptTemplate === 'string'
-            ? body.promptTemplate
-            : String(run.prompt || ''),
-          graph: { tasks: graph.tasks },
-        }, { harnessIds: knownHarnessIds(core) });
-        if (!result.ok) throw new HttpError(400, result.error, result.code);
-        sendJson(res, 201, { workflow: result.workflow });
-        return;
-      }
-
-      if (action === '/resume-plan' && method === 'GET') {
-        // 续跑预演：只算不跑。用户先看到「复用几个、重跑几个」再决定。
-        sendJson(res, 200, { plan: await core.orchestrator.resumePlanOf(runId) });
-        return;
-      }
-
-      if (action === '/artifacts' && method === 'GET') {
-        const run = core.store.get(runId);
-        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-        // 按需登记：运行记录只保存路径，产物的大小/类型/哈希在打开面板时
-        // 才算并写进索引。大小与 mtime 没变过的文件不会重复哈希。
-        // skipped 要一起返回：面板必须能分清「没有产出」与「产出被移走了」。
-        const indexed = await core.artifacts.indexRun(run);
-        sendJson(res, 200, {
-          artifacts: core.artifacts.list({ runId }),
-          skipped: indexed.skipped,
-        });
-        return;
-      }
-
-      if (action === '/knowledge' && method === 'GET') {
-        // 结构化知识（O-209）。只对「还在内存里的最近 20 次」可查：
-        // 更早的运行没有这一项，返回 404 比返回一个空数组诚实——
-        // 空数组会被读成「这次什么都没沉淀」。
-        const knowledge = core.orchestrator.knowledgeOf(runId);
-        if (!knowledge) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
-        sendJson(res, 200, { knowledge });
-        return;
-      }
-
-      if (action === '/board' && method === 'GET') {
-        const snapshot = core.board ? core.board.snapshot(runId) : null;
-        if (!snapshot) throw new HttpError(404, '这次运行没有黑板记录', 'board_missing');
-        sendJson(res, 200, { board: snapshot });
-        return;
-      }
-
-      if (!action && method === 'GET') {
-        const run = core.store.get(runId);
-        if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-        const outputs = {};
-        for (const step of run.steps) outputs[step.id] = String(step.output || '').slice(0, 6000);
-        sendJson(res, 200, {
-          run: publicRun(run),
-          outputs,
-          synthesisOutput: run.synthesis ? String(run.synthesis.output || '').slice(0, 6000) : '',
-          // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
-          // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
-          queue: core.orchestrator.queueStats(),
-        });
-        return;
-      }
     }
 
     throw new HttpError(404, '找不到该接口', 'not_found');
