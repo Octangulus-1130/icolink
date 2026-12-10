@@ -923,6 +923,14 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.match(await page.locator('#run-timeline-note').innerText(), /已加载 30 条/);
   assert.match(await page.locator('#run-timeline').innerText(), /事件 1/);
   assert.equal(await page.locator('#run-timeline-more').isHidden(), true, '翻到头后按钮应隐藏');
+  // VIS-06：减少动态效果时，过渡被压到接近 0，但状态仍由文字/颜色表达。
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await page.locator('#send-btn').evaluate(
+    (node) => getComputedStyle(node).transitionDuration,
+  );
+  assert.ok(Number.parseFloat(reduced) < 0.01, `reduced motion 应关闭过渡，实际 ${reduced}`);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
