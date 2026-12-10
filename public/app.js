@@ -13,13 +13,14 @@ import { askConfirm, bindConfirmDialog } from './confirm.js';
 import { localizeApiError } from './error-i18n.js';
 // Batch 4a：主入口只做装配，产物 / 工作空间 / 统计审计各自有控制器。
 import { elem } from './app/dom.js';
-import { extractLabel, formatBytes } from './app/format.js';
+import { extractLabel } from './app/format.js';
 import { createArtifactsController } from './app/controllers/artifacts.js';
 import { createWorkspaceController } from './app/controllers/workspace.js';
 import { createAuditController } from './app/controllers/audit.js';
 import { createProjectsController } from './app/controllers/projects.js';
 import { createHarnessesController } from './app/controllers/harnesses.js';
 import { createSettingsController } from './app/controllers/settings.js';
+import { createExportController } from './app/controllers/export.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -2459,75 +2460,7 @@ function openMaterials() {
 
 /* ── 导出（P-307） ────────────────────────────────────── */
 
-const EXPORT_ITEMS = [
-  ['report', 'Markdown 报告'],
-  ['json', 'JSON 结构化数据'],
-  ['records', '完整任务记录'],
-  ['inputs', '输入材料引用'],
-  ['artifacts', '生成附件打包'],
-  ['knowledge', '知识条目'],
-];
-
-function renderExportIncludes(selected) {
-  const frag = document.createDocumentFragment();
-  for (const [value, label] of EXPORT_ITEMS) {
-    const wrap = elem('label', 'check');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = value;
-    input.dataset.include = value;
-    input.checked = selected.includes(value);
-    wrap.append(input, elem('span', '', t(label)));
-    frag.append(wrap);
-  }
-  ui.exportIncludes.replaceChildren(frag);
-}
-
-function openExportDialog(target) {
-  state.exportTarget = target;
-  ui.exportSub.textContent =
-    target.kind === 'project' ? t('项目：{name}', { name: target.name }) : t('运行：{id}', { id: target.id });
-  renderExportIncludes(EXPORT_ITEMS.map(([value]) => value));
-  ui.exportDir.value = state.exportDir || '';
-  ui.exportNote.textContent = '';
-  showSheet(ui.exportDialog);
-}
-
-async function doExport() {
-  const target = state.exportTarget;
-  if (!target) return;
-  const include = [...ui.exportIncludes.querySelectorAll('input[data-include]')]
-    .filter((input) => input.checked)
-    .map((input) => input.value);
-  if (!include.length) {
-    toast(t('至少选择要导出的内容。'), 'error');
-    return;
-  }
-  ui.exportGo.disabled = true;
-  ui.exportNote.textContent = t('正在打包…');
-  try {
-    const endpoint =
-      target.kind === 'project'
-        ? `/api/projects/${encodeURIComponent(target.id)}/export`
-        : `/api/runs/${encodeURIComponent(target.id)}/export`;
-    const data = await api(endpoint, {
-      method: 'POST',
-      body: { include, dir: ui.exportDir.value.trim() },
-    });
-    if (ui.exportDir.value.trim()) state.exportDir = ui.exportDir.value.trim();
-    ui.exportNote.textContent = t('已导出：{path}（{size}）', {
-      path: data.path,
-      size: formatBytes(data.bytes),
-    });
-    toast(t('导出完成'));
-  } catch (error) {
-    ui.exportNote.textContent = errText(error);
-  } finally {
-    ui.exportGo.disabled = false;
-  }
-}
-
-/* ── 统计（P-310） ────────────────────────────────────── */
+/* ── 续跑 / 分支 ─────────────────────────────────────── */
 
 async function openResume() {
   const run = state.run;
@@ -3898,6 +3831,7 @@ let auditController = null;
 let projectsController = null;
 let harnessesController = null;
 let settingsController = null;
+let exportController = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
@@ -4029,6 +3963,17 @@ function bindEvents() {
   artifactsController.bind();
   workspaceController.bind();
   auditController.bind();
+  exportController = createExportController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    elem,
+    showSheet,
+    hideSheet,
+  });
+  exportController.bind();
   projectsController = createProjectsController({
     request: api,
     notify: toast,
@@ -4043,7 +3988,7 @@ function bindEvents() {
     refreshComposer,
     renderHistory,
     setMode,
-    openExport: openExportDialog,
+    openExport: (target) => exportController.open(target),
     showSheet,
     hideSheet,
   });
@@ -4114,17 +4059,7 @@ function bindEvents() {
   // 危险操作确认（UI-01）：同一套 dialog 与按钮顺序。
   bindConfirmDialog();
 
-  /* 导出（P-307） */
-  ui.exportBtn?.addEventListener('click', () => {
-    const run = state.run;
-    if (!run) return;
-    openExportDialog({ kind: 'run', id: run.id });
-  });
-  ui.exportGo?.addEventListener('click', () => {
-    doExport().catch(() => {});
-  });
-  ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
-  ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));
+  /* 导出（P-307）：由 export 控制器接管。 */
 
   ui.resumeBtn?.addEventListener('click', () => {
     openResume().catch(() => {});
