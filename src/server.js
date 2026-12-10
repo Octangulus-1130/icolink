@@ -9,7 +9,6 @@ import { randomBytes } from 'node:crypto';
 import { MODES, loginSpec } from './registry.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
-import { defaultMcpClient } from './mcp-permissions.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -19,16 +18,11 @@ import {
   originAllowed,
 } from './security.js';
 import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
-import {
-  buildProjectBundle,
-  defaultExportDir,
-  resolveExportDir,
-  writeBundle,
-} from './export.js';
+import { defaultExportDir } from './export.js';
 import { knownHarnessIds } from './workflows/launch.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
-import { sendExport, sendJson } from './http/response.js';
+import { sendJson } from './http/response.js';
 import { readJsonBody } from './http/body.js';
 import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
@@ -40,6 +34,8 @@ import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createHarnessRoutes } from './routes/harnesses.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
+import { createMcpClientRoutes } from './routes/mcp-clients.js';
+import { createProjectRoutes } from './routes/projects.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -546,6 +542,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const settingsRoutes = createSettingsRoutes({ core, publicHarness });
   const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
   const artifactRoutes = createArtifactRoutes({ core });
+  const mcpClientRoutes = createMcpClientRoutes({ core });
+  const projectRoutes = createProjectRoutes({ core, withExportLock });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -605,6 +603,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await settingsRoutes(req, res, { pathname, method })) return;
     if (await harnessRoutes(req, res, { url, pathname, method })) return;
     if (await artifactRoutes(req, res, { url, pathname, method })) return;
+    if (await mcpClientRoutes(req, res, { pathname, method })) return;
+    if (await projectRoutes(req, res, { pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -656,82 +656,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     }
 
     /* ── 项目（P-309） ─────────────────────────────────── */
-
-    // MCP 客户端权限（A-402 / C02）：此前只有 CLI，界面无法查看「这个客户端
-    // 到底能做什么」。权限变更必须进审计——HTTP 不能成为绕过那条规则的旁路。
-    const mcpClientMatch = /^\/api\/mcp-clients(?:\/([a-z0-9_-]{1,40}))?$/.exec(pathname);
-    if (mcpClientMatch) {
-      const clientId = mcpClientMatch[1] || '';
-      if (method === 'GET' && !clientId) {
-        sendJson(res, 200, {
-          // default 是内置身份，不可改；单独返回，界面才能把它标成「兼容旧版」。
-          default: defaultMcpClient(),
-          clients: core.config.mcpClients || [],
-        });
-        return;
-      }
-      if (method === 'POST' && !clientId) {
-        const body = await readJsonBody(req);
-        const result = core.config.upsertMcpClient(body);
-        const scopeSize = (value) => {
-          if (value === '*') return 'all';
-          return String(Array.isArray(value) ? value.length : 0);
-        };
-        core.audit?.append({
-          type: 'perm',
-          event: 'perm.change',
-          reason: result.created ? 'mcp.client.create' : 'mcp.client.update',
-          detail: {
-            client: result.client.id,
-            harnesses: scopeSize(result.client.allow?.harnesses),
-            projects: scopeSize(result.client.allow?.projects),
-            actions: Object.entries(result.client.actions || {})
-              .filter(([, on]) => on === true)
-              .map(([name]) => name)
-              .join(','),
-            confirm: result.client.requireConfirm === true,
-          },
-        });
-        sendJson(res, result.created ? 201 : 200, {
-          client: result.client,
-          created: result.created,
-        });
-        return;
-      }
-      if (method === 'DELETE' && clientId) {
-        const result = core.config.removeMcpClient(clientId);
-        core.audit?.append({
-          type: 'perm',
-          event: 'perm.change',
-          reason: 'mcp.client.remove',
-          detail: {
-            client: result.before.id,
-            actions: Object.entries(result.before.actions || {})
-              .filter(([, on]) => on === true)
-              .map(([name]) => name)
-              .join(','),
-          },
-        });
-        sendJson(res, 200, { removed: true });
-        return;
-      }
-      throw new HttpError(405, '不支持的方法', 'method_not_allowed');
-    }
-
-    if (pathname === '/api/projects' && method === 'GET') {
-      sendJson(res, 200, { projects: core.projects.list({ includeArchived: true }) });
-      return;
-    }
-
-    if (pathname === '/api/projects' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const result = core.projects.create(body, {
-        globalRoots: core.config.settings.workspaceRoots,
-      });
-      if (!result.ok) throw new HttpError(400, result.error, result.code);
-      sendJson(res, 201, { project: result.project });
-      return;
-    }
 
     /* ── 跨项目共享（A-409） ───────────────────────────── */
 
@@ -851,110 +775,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         return;
       }
       throw new HttpError(405, '不支持的方法', 'method_not_allowed');
-    }
-
-    const projectMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})(\/archive|\/runs|\/tasks|\/export)?$/.exec(pathname);
-    if (projectMatch) {
-      const projectId = projectMatch[1];
-      const action = projectMatch[2] || '';
-      const project = core.projects.get(projectId);
-      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
-
-      if (!action && method === 'GET') {
-        sendJson(res, 200, { project });
-        return;
-      }
-
-      if (!action && method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const result = core.projects.update(projectId, body, {
-          globalRoots: core.config.settings.workspaceRoots,
-        });
-        if (!result.ok) throw new HttpError(400, result.error, result.code);
-        sendJson(res, 200, { project: result.project });
-        return;
-      }
-
-      if (action === '/archive' && method === 'POST') {
-        const body = await readJsonBody(req);
-        // 只认显式的 false：没有 body 时按「归档」处理，与按钮语义一致。
-        const updated = core.projects.archive(projectId, body.archived !== false);
-        sendJson(res, 200, { project: updated });
-        return;
-      }
-
-      if (action === '/runs' && method === 'GET') {
-        // 历史仍以运行索引为准：项目只负责筛选，不另存一份。
-        sendJson(res, 200, {
-          runs: core.store.list(40).filter((run) => run.projectId === projectId),
-        });
-        return;
-      }
-
-      if (action === '/tasks' && method === 'GET') {
-        const rows = [];
-        for (const entry of core.store.list(40)) {
-          if (entry.projectId !== projectId) continue;
-          const run = core.store.get(entry.id);
-          if (!run?.graph?.tasks) continue;
-          for (const task of run.graph.tasks) {
-            rows.push({
-              runId: run.id,
-              runTitle: entry.title || '',
-              taskId: task.id,
-              title: task.title || task.id,
-              status: task.status || '',
-              harnessId: task.assignedHarness || '',
-              attempts: Number(task.attempts) || 0,
-              artifacts: Array.isArray(task.artifacts) ? task.artifacts.slice(0, 8) : [],
-              updatedAt: run.updatedAt || run.createdAt,
-            });
-          }
-        }
-        rows.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-        sendJson(res, 200, { tasks: rows });
-        return;
-      }
-
-      if (action === '/export' && method === 'POST') {
-        const body = await readJsonBody(req);
-        if (Array.isArray(body.include) && body.include.length === 0) {
-          throw new HttpError(400, '至少选择要导出的内容', 'export_include_empty');
-        }
-        const runs = core.store.list(40)
-          .filter((run) => run.projectId === projectId)
-          .map((run) => core.store.get(run.id))
-          .filter(Boolean);
-        if (!runs.length) {
-          throw new HttpError(400, '这个项目还没有运行记录，无法导出', 'project_empty');
-        }
-        await withExportLock(async () => {
-          // 先登记产出：导出要带附件，而附件元数据是按需索引的。
-          for (const run of runs) {
-            try {
-              await core.artifacts.indexRun(run);
-            } catch {
-              /* 单个运行的登记失败不阻断整包导出 */
-            }
-          }
-          const bundle = await buildProjectBundle({
-            project,
-            runs,
-            manager: core.artifacts,
-            knowledgeOf: (runId) => core.orchestrator.knowledgeOf(runId)?.entries || [],
-            include: body.include,
-          });
-          const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
-          const dir = resolveExportDir(core, typeof body.dir === 'string' ? body.dir : '', roots);
-          const written = await writeBundle({
-            entries: bundle.entries,
-            dir,
-            baseName: `icolink-${project.id}`,
-          });
-          sendExport(res, written, bundle.manifest);
-        });
-        return;
-      }
     }
 
     if (pathname === '/api/update/check' && method === 'GET') {
@@ -1097,10 +917,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    // 产物索引（P-304 / P-306）。三条只读入口：
-    //   GET /api/artifacts?runId=…        列出某次运行（或全部）的产物元数据
-    //   GET /api/artifacts/:id            单条元数据
-    //   GET /api/artifacts/:id/preview    分页读正文
     if (pathname === '/api/run' && method === 'POST') {
       checkRate(req);
       const body = await readJsonBody(req);
