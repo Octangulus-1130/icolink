@@ -63,3 +63,27 @@ test('UI-06 示例模板：英文界面取英文，未知语言回中文，不�
   assert.equal(exampleText(first, 'fr').name, first.name.zh);
   assert.equal(exampleText(null).name, '');
 });
+
+test('UI-06 示例模板：英文界面连节点标题与说明也取英文，不残留 *En 字段', () => {
+  for (const example of WORKFLOW_EXAMPLES) {
+    const zh = prepareExampleGraph(example, 'workbuddy', 'zh');
+    const en = prepareExampleGraph(example, 'workbuddy', 'en');
+    for (let index = 0; index < zh.tasks.length; index += 1) {
+      const zhTask = zh.tasks[index];
+      const enTask = en.tasks[index];
+      const source = example.graph.tasks[index];
+      assert.equal(zhTask.title, source.title);
+      if (source.titleEn) {
+        assert.equal(enTask.title, source.titleEn, `${example.id}/${source.id} 英文标题`);
+        assert.notEqual(enTask.title, source.title);
+      }
+      if (source.descriptionEn) {
+        assert.equal(enTask.description, source.descriptionEn, `${example.id}/${source.id} 英文说明`);
+      }
+      for (const task of [zhTask, enTask]) {
+        assert.equal('titleEn' in task, false, '提交给服务端的图不应带辅助字段');
+        assert.equal('descriptionEn' in task, false, '提交给服务端的图不应带辅助字段');
+      }
+    }
+  }
+});

@@ -13,6 +13,7 @@ import { t } from './i18n.js';
 import { decideRefresh, watchFormEdits } from './trigger-draft.js';
 import { remainingUnit, triggerHealth } from './trigger-health.js';
 import { askUnsaved } from './unsaved.js';
+import { askConfirm } from './confirm.js';
 
 const TYPE_LABEL = {
   schedule: '定时',
@@ -796,7 +797,14 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   async function remove() {
     if (!state.current) return;
-    if (!window.confirm(t('删除触发器「{name}」？运行记录不会被删除。', { name: state.current.name || state.current.id }))) return;
+    const ok = await askConfirm({
+      title: t('删除触发器'),
+      message: t('删除触发器「{name}」？', { name: state.current.name || state.current.id }),
+      detail: t('删除后不再监听；已经产生的运行记录会保留。'),
+      confirmLabel: t('删除触发器'),
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await request(`/api/triggers/${state.current.id}`, { method: 'DELETE' });
       state.current = null;

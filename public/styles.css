@@ -3379,6 +3379,13 @@ body[data-view="triggers"] .toolbar { display: none; }
 .wf-node .wf-node-join { color: var(--content-1, var(--content-2)); }
 .wf-node .wf-node-tpl { color: var(--content-3); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.btn-danger {
+  background: var(--err);
+  border-color: var(--err);
+  color: #fff;
+}
+.btn-danger:hover { filter: brightness(1.06); }
+
 /* 属性面板分组（U04）：分组标题把长表单切成可扫描的段。 */
 .wf-inspector .wf-section {
   margin: 14px 0 6px;

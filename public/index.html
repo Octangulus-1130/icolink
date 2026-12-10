@@ -1414,6 +1414,26 @@
   </div>
 </dialog>
 
+<dialog class="sheet sheet-narrow" id="confirm-dialog" aria-labelledby="confirm-title">
+  <div class="sheet-inner">
+    <header class="sheet-head">
+      <div class="sheet-head-text">
+        <h2 id="confirm-title" data-i18n="确认操作">确认操作</h2>
+        <p class="sheet-sub" id="confirm-message"></p>
+      </div>
+    </header>
+    <div class="sheet-body">
+      <p class="field-note" id="confirm-detail" hidden></p>
+    </div>
+    <footer class="sheet-foot">
+      <div class="foot-actions">
+        <button class="btn btn-quiet" id="confirm-cancel" type="button" data-i18n="取消">取消</button>
+        <button class="btn btn-primary" id="confirm-ok" type="button" data-i18n="确认">确认</button>
+      </div>
+    </footer>
+  </div>
+</dialog>
+
 <dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
   <form method="dialog" class="sheet-inner" id="settings-form">
     <header class="sheet-head">

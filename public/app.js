@@ -11,6 +11,8 @@ import { joinView } from './workflow-preview.js';
 import { createWorkflowEditor } from './workflows.js';
 import { createTriggersView } from './triggers.js';
 import { askUnsaved, bindUnsavedDialog } from './unsaved.js';
+import { askConfirm, bindConfirmDialog } from './confirm.js';
+import { localizeApiError } from './error-i18n.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -795,14 +797,19 @@ async function api(path, options = {}, attempt = 0) {
   }
   if (!response.ok) {
     let message = t('请求失败（{status}）', { status: response.status });
+    let code = 'http';
     try {
       const data = await response.json();
       if (data && typeof data.error === 'string') message = data.error;
+      if (data && typeof data.code === 'string') code = data.code;
     } catch {
       /* 响应不是 JSON */
     }
-    const error = new Error(message);
-    error.code = 'http';
+    // 服务端给的是稳定 code + 具体中文：英文界面按 code 说英文，中文界面保留
+    // 服务端那句最具体的说明。原文留在 serverMessage 里供技术详情使用。
+    const error = new Error(localizeApiError(code, message));
+    error.code = code;
+    error.serverMessage = message;
     throw error;
   }
   if (response.status === 204) return null;
@@ -1589,7 +1596,10 @@ async function apiUpload(form) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(data?.message || data?.error || t('上传失败（{status}）', { status: response.status }));
+    throw new Error(localizeApiError(
+      data?.code,
+      data?.message || data?.error || t('上传失败（{status}）', { status: response.status }),
+    ));
   }
   return data;
 }
@@ -1686,7 +1696,7 @@ async function downloadArtifact() {
     });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || t('下载失败'));
+      throw new Error(localizeApiError(data.code, data.error || t('下载失败')));
     }
     const blob = await response.blob();
     const name = String(preview.data?.artifact?.name || preview.data?.artifact?.path || 'artifact')
@@ -3068,7 +3078,14 @@ async function createShare() {
 
 async function revokeShare(share, project) {
   const name = projectNameOf(share.toProjectId);
-  if (!window.confirm(t('撤销对「{name}」的共享？正在使用它的运行会被取消。', { name }))) return;
+  const ok = await askConfirm({
+    title: t('撤销共享'),
+    message: t('撤销对「{name}」的共享？', { name }),
+    detail: t('正在使用它的运行会被取消；已经产生的产物不会回滚。'),
+    confirmLabel: t('撤销共享'),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     const data = await api(`/api/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
     const canceled = Array.isArray(data.canceledRuns) ? data.canceledRuns.length : 0;
@@ -4230,9 +4247,13 @@ async function applyRecovery() {
   if (!first) return;
   if (first.needsConfirmation) {
     // 中断时正在执行：写盘结果未知。重跑可能重复写同一批文件，必须问一句。
-    const ok = window.confirm(t('「{id}」在中断时正在执行，重跑可能重复写入文件。确认继续？', {
-      id: first.runId,
-    }));
+    const ok = await askConfirm({
+      title: t('继续中断的运行'),
+      message: t('「{id}」在中断时正在执行。', { id: first.runId }),
+      detail: t('重跑可能重复写入文件；不能确定写盘结果时，先检查产物再继续。'),
+      confirmLabel: t('继续运行'),
+      danger: true,
+    });
     if (!ok) return;
   }
   ui.recoveryApply.disabled = true;
@@ -4258,7 +4279,14 @@ async function applyRecovery() {
 async function dropRecovery() {
   const first = (state.recoveryEntries || [])[0];
   if (!first) return;
-  if (!window.confirm(t('忽略这次恢复？运行会保持失败记录，产出文件不会回滚。'))) return;
+  const ok = await askConfirm({
+    title: t('忽略这次恢复'),
+    message: t('忽略这次恢复？'),
+    detail: t('运行会保持失败记录，已经产生的产物不会回滚。'),
+    confirmLabel: t('忽略恢复'),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/recovery/${first.runId}`, { method: 'DELETE' });
     await loadRecovery();
@@ -4416,9 +4444,15 @@ async function send() {
   }));
 
   // 完全访问的第二次确认。勾选只是「想用」，真正发出去之前必须再点一次；
-  // 这里不用 toast 而是 confirm：它需要一次明确的、可取消的决定。
+  // 这里不用 toast 而是确认框：它需要一次明确的、可取消的决定。
   if (state.fullAccess) {
-    const ok = window.confirm(t('本次任务将以完全访问运行：Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型。确定继续？'));
+    const ok = await askConfirm({
+      title: t('以完全访问运行'),
+      message: t('本次任务将以完全访问运行。'),
+      detail: t('Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。'),
+      confirmLabel: t('仍然运行'),
+      danger: true,
+    });
     if (!ok) {
       state.fullAccess = false;
       ui.fullAccessToggle.checked = false;
@@ -5332,7 +5366,14 @@ async function saveMcpClient() {
 }
 
 async function deleteMcpClient(client) {
-  if (!window.confirm(t('删除客户端 {id}？该客户端的 MCP 连接会失去权限。', { id: client.id }))) return;
+  const ok = await askConfirm({
+    title: t('删除 MCP 客户端'),
+    message: t('删除客户端 {id}？', { id: client.id }),
+    detail: t('该客户端的 MCP 连接会立即失去权限；已经发生的调用记录不受影响。'),
+    confirmLabel: t('删除客户端'),
+    danger: true,
+  });
+  if (!ok) return;
   try {
     await api(`/api/mcp-clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' });
     toast(t('已删除客户端'));
@@ -5351,7 +5392,7 @@ const SETTINGS_ADVANCED_KEY = 'icolink.settings.advanced';
  * 层级只决定「默认看不看得见」；搜索优先于层级：输入关键词时命中项一律显示，
  * 并在分组左侧加一条强调线。这样「并发」「沙箱」这类词不用先知道它在哪一层。
  */
-function applySettingsFilter(rawQuery = '') {
+function applySettingsFilter(rawQuery = '', { scroll = false } = {}) {
   if (!ui.settingsDialog) return;
   const query = String(rawQuery || '').trim().toLowerCase();
   const advanced = ui.setAdvanced?.checked === true;
@@ -5378,7 +5419,8 @@ function applySettingsFilter(rawQuery = '') {
       ? (hits ? t('找到 {n} 个设置分组', { n: hits }) : t('没有匹配的设置；换个关键词试试。'))
       : '';
   }
-  if (first) first.scrollIntoView({ block: 'nearest' });
+  // 只在按回车时定位：每敲一个字就滚一次，输入过程会一直跳。
+  if (scroll && first) first.scrollIntoView({ block: 'nearest' });
 }
 
 function openSettings() {
@@ -6506,6 +6548,8 @@ function bindEvents() {
   });
   // 未保存修改（UI-01）：三选一的按钮与 Esc 统一在 unsaved.js 里绑一次。
   bindUnsavedDialog();
+  // 危险操作确认（UI-01）：同一套 dialog 与按钮顺序。
+  bindConfirmDialog();
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
   ui.projectExport?.addEventListener('click', () => {
@@ -6715,6 +6759,11 @@ function bindEvents() {
     applySettingsFilter(ui.setSearch?.value || '');
   });
   ui.setSearch?.addEventListener('input', () => applySettingsFilter(ui.setSearch.value));
+  ui.setSearch?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    applySettingsFilter(ui.setSearch.value, { scroll: true });
+  });
   // 运行概况（UI-04）：跳到任务视图，并把第一个失败/待人工的行滚到眼前。
   ui.roTasks?.addEventListener('click', () => {
     setRunView('tasks');

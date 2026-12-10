@@ -7,6 +7,7 @@ import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from './examples.
 import { explainNode } from './node-explain.js';
 import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
 import { askUnsaved } from './unsaved.js';
+import { askConfirm } from './confirm.js';
 import {
   JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
@@ -499,7 +500,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
       return;
     }
-    const text = exampleText(example, getLocale());
+    const locale = getLocale();
+    const text = exampleText(example, locale);
     button.disabled = true;
     try {
       // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
@@ -508,7 +510,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         body: {
           name: text.name,
           description: text.description,
-          graph: prepareExampleGraph(example, harness),
+          graph: prepareExampleGraph(example, harness, locale),
         },
       });
       await loadTemplates();
@@ -1512,8 +1514,15 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     const actions = h('div', 'wf-actions');
     const remove = h('button', 'btn btn-quiet', t('删除节点'));
     remove.type = 'button';
-    remove.addEventListener('click', () => {
-      if (!window.confirm(t('删除节点「{name}」？与它相连的线也会一起删除。', { name: node.title || node.id }))) return;
+    remove.addEventListener('click', async () => {
+      const ok = await askConfirm({
+        title: t('删除节点'),
+        message: t('删除节点「{name}」？', { name: node.title || node.id }),
+        detail: t('与它相连的线会一起删除；这一步已经产生的产物与运行记录不会回滚。'),
+        confirmLabel: t('删除节点'),
+        danger: true,
+      });
+      if (!ok) return;
       pushHistory();
       state.nodes = removeNodes(state.nodes, [node.id]);
       state.selectedId = '';
@@ -1908,9 +1917,14 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
     const taskId = mapped[0];
     const label = node.kind === 'verify' ? t('重跑被验证的任务') : t('重跑节点');
-    if (!window.confirm(t('{label}「{name}」以及它下游的所有节点？已完成的上游会直接复用。', {
-      label, name: node.title || node.id,
-    }))) return;
+    const ok = await askConfirm({
+      title: label,
+      message: t('{label}「{name}」以及它下游的所有节点？', { label, name: node.title || node.id }),
+      detail: t('下游会重新执行，可能重复写入文件；已完成的上游会直接复用。'),
+      confirmLabel: label,
+      danger: true,
+    });
+    if (!ok) return;
     state.rerunning = true;
     renderFooter();
     try {
@@ -2232,7 +2246,14 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       newDraft();
       return;
     }
-    if (!window.confirm(t('删除模板「{name}」？运行记录不会被删除。', { name: state.current.name }))) return;
+    const okDelete = await askConfirm({
+      title: t('删除模板'),
+      message: t('删除模板「{name}」？', { name: state.current.name }),
+      detail: t('模板删除后不可恢复；已有的运行记录与产物会保留。'),
+      confirmLabel: t('删除模板'),
+      danger: true,
+    });
+    if (!okDelete) return;
     try {
       await request(`/api/workflows/${state.current.id}`, { method: 'DELETE' });
       state.current = null;
@@ -2427,7 +2448,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     });
   });
 
-  dom.canvas.addEventListener('keydown', (event) => {
+  dom.canvas.addEventListener('keydown', async (event) => {
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
     const mod = event.ctrlKey || event.metaKey;
     // 撤销/重做（C04-2）：输入框里交给浏览器的原生撤销，不在这里抢。
@@ -2467,12 +2488,16 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       : (state.selectedId ? [state.selectedId] : []);
     if (targets.length) {
       event.preventDefault();
-      const question = targets.length > 1
-        ? t('删除选中的 {n} 个节点？与它们相连的线也会一起删除。', { n: targets.length })
-        : t('删除节点「{name}」？与它相连的线也会一起删除。', {
-          name: nodeById(targets[0])?.title || targets[0],
-        });
-      if (!window.confirm(question)) return;
+      const ok = await askConfirm({
+        title: targets.length > 1 ? t('删除选中的节点') : t('删除节点'),
+        message: targets.length > 1
+          ? t('删除选中的 {n} 个节点？', { n: targets.length })
+          : t('删除节点「{name}」？', { name: nodeById(targets[0])?.title || targets[0] }),
+        detail: t('与它们相连的线会一起删除；产物与运行记录不会回滚。'),
+        confirmLabel: targets.length > 1 ? t('删除 {n} 个节点', { n: targets.length }) : t('删除节点'),
+        danger: true,
+      });
+      if (!ok) return;
       pushHistory();
       state.nodes = removeNodes(state.nodes, targets);
       state.selectedId = '';

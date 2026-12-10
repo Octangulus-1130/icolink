@@ -22,18 +22,23 @@ export const WORKFLOW_EXAMPLES = [
           id: 'a',
           kind: 'agent',
           title: '方案 A',
+          titleEn: 'Option A',
           description: '独立完成一版方案，写清取舍与风险。',
+          descriptionEn: 'Draft one option independently; state the tradeoffs and risks.',
         },
         {
           id: 'b',
           kind: 'agent',
           title: '方案 B',
+          titleEn: 'Option B',
           description: '独立完成另一版方案，尽量与方案 A 走不同思路。',
+          descriptionEn: 'Draft a second option, deliberately taking a different angle from Option A.',
         },
         {
           id: 'j',
           kind: 'join',
           title: '两版都完成',
+          titleEn: 'Both options done',
           dependencies: ['a', 'b'],
           joinMode: 'all',
         },
@@ -41,7 +46,9 @@ export const WORKFLOW_EXAMPLES = [
           id: 'c',
           kind: 'agent',
           title: '合并结论',
+          titleEn: 'Merge the conclusions',
           description: '对比两版方案，列出共同点、差异与最终建议。',
+          descriptionEn: 'Compare the two options and list the common ground, differences, and final recommendation.',
           dependencies: ['j'],
         },
       ],
@@ -60,20 +67,26 @@ export const WORKFLOW_EXAMPLES = [
           id: 'x',
           kind: 'agent',
           title: '完成任务',
+          titleEn: 'Do the work',
           description: '按指令完成工作，并把关键结论写清楚。',
+          descriptionEn: 'Complete the task as instructed and write down the key conclusions.',
         },
         {
           id: 'v',
           kind: 'verify',
           title: '独立复核',
+          titleEn: 'Independent review',
           description: '检查结果是否完整、是否有事实错误；不通过时写清要改什么。',
+          descriptionEn: 'Check the result for completeness and factual errors; if it fails, say exactly what to change.',
           dependencies: ['x'],
         },
         {
           id: 'z',
           kind: 'agent',
           title: '收口',
+          titleEn: 'Final pass',
           description: '按复核意见修正，输出最终版本。',
+          descriptionEn: 'Apply the review notes and produce the final version.',
           dependencies: ['v'],
         },
       ],
@@ -92,12 +105,15 @@ export const WORKFLOW_EXAMPLES = [
           id: 'r',
           kind: 'agent',
           title: '审查',
+          titleEn: 'Review',
           description: '检查当前改动，最后一行明确写「通过」或「不通过」。',
+          descriptionEn: 'Inspect the current change and end with an explicit "pass" or "fail" line.',
         },
         {
           id: 'c',
           kind: 'condition',
           title: '通过了吗',
+          titleEn: 'Did it pass?',
           dependencies: ['r'],
           condition: { op: 'contains', value: '通过' },
         },
@@ -105,7 +121,9 @@ export const WORKFLOW_EXAMPLES = [
           id: 'p',
           kind: 'agent',
           title: '发布',
+          titleEn: 'Publish',
           description: '按审查结论完成发布前检查。',
+          descriptionEn: 'Run the pre-publish checks based on the review verdict.',
           dependencies: ['c'],
           branch: { ref: 'c', matches: true },
         },
@@ -113,7 +131,9 @@ export const WORKFLOW_EXAMPLES = [
           id: 'f',
           kind: 'agent',
           title: '返工',
+          titleEn: 'Rework',
           description: '按审查意见修正，并说明改了什么。',
+          descriptionEn: 'Apply the review notes and explain what changed.',
           dependencies: ['c'],
           branch: { ref: 'c', matches: false },
         },
@@ -134,10 +154,17 @@ export function exampleText(example, locale = 'zh') {
 /**
  * 生成可提交的图：验证节点必须写明「由谁验证」，而示例不该绑定某台机器的
  * Harness ID。创建时用本机第一个可用执行者补上；没有就留空，交给服务端报错。
+ * 英文界面取 titleEn / descriptionEn，节点正文不会在英文界面里残留中文。
  */
-export function prepareExampleGraph(example, harnessId = '') {
+export function prepareExampleGraph(example, harnessId = '', locale = 'zh') {
   const tasks = (example?.graph?.tasks || []).map((task) => {
     const copy = { ...task };
+    if (locale === 'en') {
+      if (copy.titleEn) copy.title = copy.titleEn;
+      if (copy.descriptionEn) copy.description = copy.descriptionEn;
+    }
+    delete copy.titleEn;
+    delete copy.descriptionEn;
     if (copy.kind === 'verify' && !copy.assignedHarness && harnessId) {
       copy.assignedHarness = harnessId;
     }

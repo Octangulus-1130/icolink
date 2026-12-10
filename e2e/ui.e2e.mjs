@@ -258,8 +258,10 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.locator('.wf-node[data-id="a"]').click();
   await page.locator('.wf-node[data-id="b"]').click({ modifiers: ['Shift'] });
   assert.equal(await page.locator('.wf-node.is-multi').count(), 1, '主选之外的节点标 is-multi');
-  page.once('dialog', (dialog) => dialog.accept());
   await page.locator('.wf-node[data-id="b"]').press('Delete');
+  await page.waitForSelector('#confirm-dialog[open]');
+  assert.match(await page.locator('#confirm-detail').innerText(), /相连的线/);
+  await page.click('#confirm-ok');
   await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 4);
   await page.locator('#wf-canvas').focus();
   await page.keyboard.press('Control+z');
@@ -613,11 +615,13 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.check('#share-allow-sensitive');
   assert.equal(await page.locator('#share-create').isDisabled(), false);
 
-  page.once('dialog', (dialog) => dialog.accept());
   await page.locator('#share-outgoing li')
     .filter({ hasText: 'B 项目' })
     .getByRole('button', { name: '撤销' })
     .click();
+  await page.waitForSelector('#confirm-dialog[open]');
+  assert.match(await page.locator('#confirm-message').innerText(), /B 项目/);
+  await page.click('#confirm-ok');
   await page.waitForFunction(
     () => document.querySelector('#share-outgoing')?.innerText.includes('还没有共享'),
   );

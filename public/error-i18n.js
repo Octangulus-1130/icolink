@@ -1,0 +1,188 @@
+/**
+ * 服务端错误码的英文文案（UI-01 / 全语言）。
+ *
+ * 服务端返回 `{ error, code }`：`error` 仍是当前最具体的中文说明，`code` 是
+ * 稳定标识。中文界面直接用 `error`（最具体）；英文界面优先按 `code` 说一句
+ * 可读的话，没有登记过的 code 退化成「把下划线换成空格」的可读标识，绝不把
+ * 中文原文丢给英文用户。
+ *
+ * 这里只放英文：其它语言的文案仍走 i18n.js 的既有词表与回退。
+ */
+
+import { getLocale } from './i18n.js';
+
+const EN = {
+  unauthorized: 'The service token is missing or invalid.',
+  not_found: 'Not found.',
+  method_not_allowed: 'This action is not allowed.',
+  bad_json: 'The request body is not valid JSON.',
+  bad_body: 'The request body is invalid.',
+  bad_host: 'The request origin is not allowed.',
+  bad_origin: 'The request origin is not allowed.',
+  body_too_large: 'The request body is too large.',
+  rate_limited: 'Too many requests; try again shortly.',
+  internal: 'The local service hit an internal error.',
+
+  run_missing: 'This run no longer exists.',
+  run_active: 'This run is still active.',
+  run_finished: 'This run has already finished.',
+  run_not_terminal: 'The run has not finished yet.',
+  run_running: 'The run is still running.',
+  run_without_graph: 'This run has no task graph.',
+  run_owned_elsewhere: 'Another window owns this run.',
+  run_id_invalid: 'Invalid run id.',
+  task_missing: 'This task does not exist.',
+  task_not_failed: 'Only failed tasks can be retried.',
+  step_missing: 'This step does not exist.',
+  budget_not_paused: 'The run is not waiting for a budget decision.',
+  budget_action_invalid: 'Unknown budget action.',
+  recovery_in_progress: 'Recovery is already in progress.',
+  rerun_in_progress: 'A rerun is already in progress.',
+  resume_impossible: 'This run cannot be resumed.',
+  checkpoint_missing: 'No checkpoint is available for this run.',
+
+  cwd_required: 'Choose a working directory first.',
+  cwd_missing: 'The working directory does not exist.',
+  cwd_not_dir: 'The working directory is not a directory.',
+  cwd_forbidden: 'The working directory is outside the allowed roots.',
+  cwd_unresolvable: 'The working directory cannot be resolved.',
+  root_too_broad: 'The allowed root is too broad.',
+  roots_empty: 'No allowed roots are configured.',
+  parent_cwd_missing: 'The parent workspace no longer exists.',
+  parent_cwd_unavailable: 'The parent workspace is unavailable.',
+  sandbox_unavailable: 'Sandbox isolation is required but unavailable on this machine.',
+  resource_limits_unavailable: 'Resource limits cannot be enforced on this machine.',
+
+  harness_missing: 'The selected harness is not installed.',
+  harness_unknown: 'Unknown harness.',
+  no_harness: 'Select at least one harness.',
+  invalid_harness: 'Invalid harness selection.',
+  not_detected: 'This harness is not detected on this machine.',
+  no_login: 'This harness has no login flow.',
+  no_terminal: 'A terminal is needed to log in, but none was found.',
+  model_not_supported: 'This model is not available.',
+  base_url_unsupported: 'This base URL is not supported.',
+
+  workflow_missing: 'This workflow no longer exists.',
+  workflow_invalid: 'The workflow is invalid.',
+  workflow_param_invalid: 'A workflow parameter is invalid.',
+  workflow_harness_required: 'A harness is required for this workflow.',
+  workflow_subflow_invalid: 'The referenced subflow is invalid.',
+  design_required: 'A workflow design is required.',
+  graph_empty: 'The task graph is empty.',
+  dependency_invalid: 'Task dependencies are invalid.',
+  dependency_missing: 'A dependency does not exist.',
+  dependency_cancelled: 'A dependency was cancelled.',
+  dependency_timeout: 'A dependency timed out.',
+  dependency_too_many: 'Too many dependencies.',
+
+  trigger_missing: 'This trigger no longer exists.',
+  trigger_blocked: 'This trigger cannot run right now.',
+  trigger_no_run: 'This trigger has no run to cancel.',
+  trigger_secret_invalid: 'The webhook secret is invalid.',
+  invalid_secret: 'The secret is invalid.',
+
+  project_missing: 'This project no longer exists.',
+  project_archived: 'This project is archived.',
+  project_id_invalid: 'Invalid project id.',
+  project_empty: 'The project has no files.',
+  project_roots_empty: 'The project has no allowed roots.',
+
+  share_missing: 'This share no longer exists.',
+  share_path_missing: 'A shared path does not exist.',
+  share_path_outside: 'A shared path is outside the project workspace.',
+  share_path_empty: 'A shared path is empty.',
+  share_paths_required: 'At least one shared path is required.',
+  share_paths_too_many: 'Too many shared paths.',
+  share_same_project: 'A project cannot share with itself.',
+  share_limit: 'The share limit has been reached.',
+  share_busy: 'Another share operation is in progress.',
+  share_lock_failed: 'Could not lock the share list.',
+  share_unavailable: 'Sharing is unavailable.',
+  share_not_granted: 'This share is not granted to the project.',
+  share_source_unavailable: 'The source project workspace is unavailable.',
+  share_source_roots_empty: 'The source project has no allowed roots.',
+  share_imports_invalid: 'The imported shares are invalid.',
+  share_imports_too_many: 'Too many imported shares.',
+
+  browse_forbidden: 'This path is outside the project workspace.',
+  browse_missing: 'This directory does not exist.',
+  browse_not_dir: 'Only directories can be browsed.',
+  browse_path_invalid: 'Browse paths must be relative.',
+  browse_unreadable: 'This directory cannot be read.',
+
+  mcp_client_missing: 'This MCP client no longer exists.',
+  mcp_client_invalid: 'Invalid MCP client configuration.',
+  mcp_client_limit: 'The MCP client limit has been reached.',
+  mcp_client_reserved: 'This MCP client id is reserved.',
+
+  upload_too_large: 'The file is too large.',
+  upload_empty: 'The file is empty.',
+  upload_busy: 'Another upload is in progress.',
+  upload_bad_type: 'This file type is not allowed.',
+  upload_aborted: 'The upload was aborted.',
+  upload_target_invalid: 'The upload target is invalid.',
+  upload_unsafe_path: 'The upload path is not allowed.',
+  material_missing: 'This material no longer exists.',
+  material_forbidden: 'This material is outside the allowed roots.',
+  material_too_large: 'This material is too large.',
+  artifact_not_found: 'This artifact no longer exists.',
+  artifact_forbidden: 'This artifact is outside the allowed roots.',
+
+  export_busy: 'An export is already running.',
+  export_dir_invalid: 'The export directory is invalid.',
+  export_dir_not_dir: 'The export target is not a directory.',
+  export_dir_unwritable: 'The export directory is not writable.',
+  export_dir_unreadable: 'The export directory cannot be read.',
+  export_include_empty: 'Select at least one thing to export.',
+
+  workspace_entry_missing: 'This workspace entry no longer exists.',
+  workspace_kind_invalid: 'Invalid workspace entry type.',
+  board_missing: 'The board does not exist.',
+  knowledge_missing: 'The knowledge entry does not exist.',
+  knowledge_entry_missing: 'The knowledge entry does not exist.',
+  knowledge_content_invalid: 'The knowledge entry content is invalid.',
+  knowledge_action_invalid: 'Unknown knowledge action.',
+  knowledge_disputed: 'This knowledge entry is disputed.',
+  cross_project_unavailable: 'Cross-project access is unavailable.',
+  cross_project_changed: 'The cross-project setup changed; reload and try again.',
+  bridge_unavailable: 'The desktop bridge is unavailable.',
+  bridge_unsupported: 'The desktop bridge does not support this action.',
+  bridge_needs_base_url: 'The desktop bridge needs a base URL first.',
+  update_busy: 'An update is already running.',
+  update_check_failed: 'The update check failed.',
+  update_failed: 'The update could not be completed.',
+  update_unsupported: 'Updates are not supported in this build.',
+  already_latest: 'Already up to date.',
+  unsafe_login_cmd: 'The login command is not allowed.',
+};
+
+/** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */
+function humanize(code) {
+  const text = String(code).replace(/_/g, ' ').trim();
+  if (!text) return '';
+  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+  return `${sentence}.`;
+}
+
+/**
+ * @param {string} code 服务端稳定错误码
+ * @param {string} fallback 服务端原文（中文，可能更具体）
+ * @param {string} locale 界面语言
+ * @returns {string} 该语言下的提示
+ */
+export function translateErrorCode(code, fallback, locale) {
+  if (locale !== 'en') return fallback;
+  if (code && EN[code]) return EN[code];
+  if (code) return humanize(code);
+  return fallback;
+}
+
+/**
+ * @param {string} code 服务端稳定错误码
+ * @param {string} fallback 服务端原文（中文，可能更具体）
+ * @returns {string} 当前界面语言下的提示
+ */
+export function localizeApiError(code, fallback) {
+  return translateErrorCode(code, fallback, getLocale());
+}

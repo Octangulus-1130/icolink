@@ -77,6 +77,10 @@ export const STATIC_FILES = new Map([
   ['/diagnostics.js', ['diagnostics.js', 'text/javascript; charset=utf-8']],
   // UI-01：未保存三选一被视图与编辑器共用，同样要登记。
   ['/unsaved.js', ['unsaved.js', 'text/javascript; charset=utf-8']],
+  // UI-01：危险操作确认也共用同一个 dialog。
+  ['/confirm.js', ['confirm.js', 'text/javascript; charset=utf-8']],
+  // 全语言：服务端错误码的英文文案。
+  ['/error-i18n.js', ['error-i18n.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
