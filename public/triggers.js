@@ -183,6 +183,8 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   /* ── 列表 ─────────────────────────────────────────────── */
 
+  const TYPE_TEXT = { schedule: '定时', file: '文件变化', webhook: '外部事件', manual: '仅手动' };
+
   function renderList() {
     if (!dom.list) return;
     dom.list.textContent = '';
@@ -201,20 +203,34 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       button.className = 'trg-item';
       button.dataset.id = trigger.id;
       const failed = trigger.lastState === 'FAILED' || trigger.lastState === 'TIMED_OUT';
-      if (failed) button.classList.add('is-failed');
-      else if (trigger.enabled) button.classList.add('is-on');
+      // 开关状态与「上次结果」是两条信息：圆点只表达开关，失败另用徽标与左侧细条。
+      if (trigger.enabled) button.classList.add('is-on');
       else button.classList.add('is-off');
+      if (failed) button.classList.add('is-failed');
       if (state.current?.id === trigger.id) button.classList.add('is-current');
 
       const dot = document.createElement('span');
       dot.className = 'trg-dot';
       const text = document.createElement('span');
       text.className = 'trg-item-text';
+      const head = document.createElement('span');
+      head.className = 'trg-item-head';
       const strong = document.createElement('strong');
       strong.textContent = trigger.name || trigger.id;
+      head.append(strong);
+      // 上次结果写成文字，不再只靠一颗圆点；失败与「已启用」是两件事。
+      if (trigger.lastState) {
+        const state = document.createElement('span');
+        state.className = 'trg-item-state';
+        state.dataset.state = trigger.lastState;
+        state.textContent = stateLabel(trigger.lastState);
+        head.append(state);
+      }
       const small = document.createElement('small');
-      small.textContent = subtitleOf(trigger);
-      text.append(strong, small);
+      const sub = subtitleOf(trigger);
+      const type = TYPE_TEXT[trigger.type] || '';
+      small.textContent = type && sub !== t(type) ? `${t(type)} · ${sub}` : sub;
+      text.append(head, small);
       button.append(dot, text);
       button.addEventListener('click', () => {
       select(trigger.id).catch((error) => notify(error.message, 'error'));
@@ -254,7 +270,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       FAILED: '失败',
       TIMED_OUT: '超时',
       CANCELLED: '已停止',
-      SKIPPED: '未启动',
+      SKIPPED: '已跳过',
     };
     return map[value] ? t(map[value]) : (value || t('已触发'));
   }
@@ -853,7 +869,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
         scope: trigger.files?.recursive !== false ? t('（含子目录）') : t('（仅根目录）'),
       });
     }
-    if (trigger.type === 'webhook') return t('等待外部调用 /fire。');
+    if (trigger.type === 'webhook') return t('外部系统 POST /fire 时会触发。');
     return t('不自动触发，只在你点「立即触发」时执行。');
   }
 
@@ -861,7 +877,16 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   function renderHealth(trigger) {
     const health = triggerHealth(trigger, { now: Date.now() });
     const meta = {
-      listening: { tone: 'ok', title: t('正在监听'), detail: listeningDetail(trigger) },
+      listening: {
+        tone: 'ok',
+        // webhook / manual 没有「监听」这回事，标题要说实话。
+        title: trigger.type === 'webhook'
+          ? t('等待外部调用')
+          : trigger.type === 'manual'
+            ? t('仅手动触发')
+            : t('正在监听'),
+        detail: listeningDetail(trigger),
+      },
       disabled: {
         tone: 'off',
         title: t('已停用'),
@@ -908,6 +933,30 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       frag.append(ul);
     }
     return frag;
+  }
+
+
+  /** 文件监听的路径、递归与限制：长路径必须能折行，不能撑开状态栏。 */
+  function renderFiles(trigger) {
+    const section = document.createElement('section');
+    section.className = 'trg-files';
+    const h = document.createElement('h3');
+    h.textContent = t('文件监听');
+    const list = document.createElement('ul');
+    list.className = 'trg-file-paths';
+    for (const one of trigger.files?.paths || []) {
+      const li = document.createElement('li');
+      li.textContent = one;
+      list.append(li);
+    }
+    const facts = document.createElement('p');
+    facts.className = 'field-note';
+    facts.textContent = [
+      trigger.files?.recursive !== false ? t('递归子目录') : t('仅根目录'),
+      t('去抖 {n} 秒', { n: Number(trigger.files?.debounceSec) || 0 }),
+    ].join(' · ');
+    section.append(h, list, facts);
+    return section;
   }
 
   /** Webhook 接入信息：把「怎么调」直接写出来，而不是让用户去翻 README。 */
@@ -1057,6 +1106,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     }
 
     if (trigger.type === 'webhook') dom.status.append(renderWebhook(trigger));
+    if (trigger.type === 'file') dom.status.append(renderFiles(trigger));
 
     if (Array.isArray(trigger.failures) && trigger.failures.length) {
       const title = document.createElement('h3');

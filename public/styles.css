@@ -3121,6 +3121,39 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-head-actions { margin-left: auto; display: flex; gap: var(--space-2); flex: none; }
 .trg-body { display: flex; flex: 1 1 auto; min-height: 0; }
 .trg-form { flex: 1 1 auto; min-width: 0; overflow: auto; padding: 16px; }
+/* 表单分区（VIS-05）：标题只做扫读锚点，不画卡片，避免「卡片套卡片」。 */
+.trg-section { padding: 16px 0; border-top: 1px solid var(--separator); }
+.trg-section:first-of-type { padding-top: 2px; border-top: 0; }
+.trg-section-title {
+  margin: 0 0 10px;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--content-2);
+}
+/* 触发方式决定条件字段；字段全被隐藏时整段收起，不留一个空标题。 */
+.trg-condition:not(:has(.field:not([hidden]))) { display: none; }
+.trg-advanced { padding-bottom: 8px; }
+.trg-advanced > summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  margin: 0 0 2px;
+}
+.trg-advanced > summary::-webkit-details-marker { display: none; }
+.trg-advanced > summary::before {
+  content: "›";
+  color: var(--content-3);
+  font-size: var(--text-md);
+  transition: transform 120ms ease;
+}
+.trg-advanced[open] > summary::before { transform: rotate(90deg); }
+.trg-advanced > summary .trg-section-title { margin: 0; }
+.trg-advanced-hint { font-size: var(--text-xs); color: var(--content-3); }
+.trg-advanced .trg-grid { margin-top: 12px; }
 .trg-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
@@ -3147,7 +3180,7 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-form .field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .field-wide { grid-column: 1 / -1; }
 .field-note { font-size: var(--text-xs); line-height: var(--leading-hint); color: var(--content-3); }
-.trg-enabled { margin-top: 2px; align-self: end; }
+.trg-enabled { margin-right: auto; align-self: center; }
 .trg-form-actions {
   position: sticky;
   bottom: -16px;
@@ -3186,23 +3219,33 @@ body[data-view="triggers"] .toolbar { display: none; }
   display: flex;
   align-items: flex-start;
   gap: var(--space-3);
-  padding: 10px 12px;
-  margin: 0 0 10px;
+  padding: 14px;
+  margin: 0 0 12px;
   border: 1px solid var(--separator);
+  border-left: 3px solid var(--content-3);
   border-radius: var(--radius-panel);
-  background: var(--sunken);
+  background: var(--surface);
 }
 .trg-health-dot {
-  width: var(--dot); height: var(--dot); flex: none;
-  margin-top: 4px; border-radius: 50%;
+  width: 8px; height: 8px; flex: none;
+  margin-top: 7px; border-radius: 50%;
   background: var(--content-3);
 }
-.trg-health.is-ok .trg-health-dot { background: var(--ok); }
-.trg-health.is-warn .trg-health-dot { background: var(--warn); }
-.trg-health.is-error .trg-health-dot { background: var(--err); }
-.trg-health-text strong { display: block; font-size: var(--text-sm); font-weight: 600; }
+.trg-health.is-ok { border-left-color: var(--ok); }
+.trg-health.is-warn {
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 4%, var(--surface));
+}
+.trg-health.is-error {
+  border-left-color: var(--err);
+  background: color-mix(in srgb, var(--err) 4%, var(--surface));
+}
+.trg-health.is-ok .trg-health-dot { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 14%, transparent); }
+.trg-health.is-warn .trg-health-dot { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-weak); }
+.trg-health.is-error .trg-health-dot { background: var(--err); box-shadow: 0 0 0 3px color-mix(in srgb, var(--err) 14%, transparent); }
+.trg-health-text strong { display: block; font-size: var(--text-lg); font-weight: 600; }
 .trg-health-text p {
-  margin: 3px 0 0; font-size: var(--text-xs); line-height: 1.55; color: var(--content-3);
+  margin: 4px 0 0; font-size: var(--text-sm); line-height: 1.55; color: var(--content-3);
 }
 .trg-health-reasons {
   list-style: none; margin: 0 0 12px; padding: 0;
@@ -3216,7 +3259,14 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-health-reasons li.is-error { color: var(--err); border-left-color: var(--err); }
 
 /* Webhook 接入信息：路径、两个头、去重窗口与可复制模板。 */
-.trg-webhook { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--separator); }
+.trg-webhook, .trg-files { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--separator); }
+.trg-files h3 { margin: 0 0 8px; font-size: var(--text-md); font-weight: 600; }
+.trg-file-paths { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.trg-file-paths li {
+  font: var(--text-xs)/1.5 var(--font-mono);
+  color: var(--content-2);
+  overflow-wrap: anywhere;
+}
 .trg-webhook h3 { margin: 0 0 8px; font-size: var(--text-md); font-weight: 600; }
 .trg-kv-code dd code {
   padding: 1px 4px; border-radius: 4px;
@@ -3228,7 +3278,7 @@ body[data-view="triggers"] .toolbar { display: none; }
   background: var(--sunken); border: 1px solid var(--separator);
   border-radius: var(--radius-control);
   font: var(--text-xs)/1.6 var(--font-mono); color: var(--content-2);
-  white-space: pre-wrap; word-break: break-all;
+  white-space: pre; overflow-x: auto; overflow-y: hidden;
 }
 .trg-webhook .field-note { margin: 8px 0 0; }
 
@@ -3369,8 +3419,14 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-item.is-current { background: var(--accent-weak); color: var(--accent-text); }
 .trg-dot { width: var(--dot); height: var(--dot); border-radius: 50%; flex: none; background: var(--content-3); }
 .trg-item.is-on .trg-dot { background: var(--ok); }
-.trg-item.is-failed .trg-dot { background: var(--err); }
+.trg-item.is-failed { box-shadow: inset 2px 0 0 var(--err); }
 .trg-item-text { min-width: 0; flex: 1 1 auto; }
+.trg-item-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.trg-item-head strong { flex: 1 1 auto; min-width: 0; }
+.trg-item-state { flex: none; font-size: var(--text-micro); color: var(--content-3); white-space: nowrap; }
+.trg-item-state[data-state="COMPLETED"] { color: var(--ok); }
+.trg-item-state[data-state="FAILED"], .trg-item-state[data-state="TIMED_OUT"] { color: var(--err); font-weight: 600; }
+.trg-item-state[data-state="RUNNING"] { color: var(--accent-text); }
 .trg-item strong {
   display: block;
   font: 500 var(--text-sm)/1.3 var(--font-ui);
@@ -3748,6 +3804,13 @@ body[data-view="triggers"] .toolbar { display: none; }
   }
   .wf-toolbar { flex-wrap: wrap; row-gap: 6px; }
   .wf-view-actions { flex-wrap: wrap; row-gap: 6px; }
+
+  /* 窄屏让整页滚动，而不是在表单里再套一层滚动条：分区多，内层滚动
+     会把「执行限制」藏得太深；状态面板自然落在表单之后。 */
+  .trg-pane { overflow: auto; }
+  .trg-body { flex: none; }
+  .trg-form { flex: none; overflow: visible; }
+  .trg-status { max-height: none; overflow: visible; }
 }
 @media (max-width: 560px) {
   .trg-status, .wf-inspector { max-height: 32vh; }

@@ -1550,6 +1550,17 @@ const EN = {
   '其他': 'Other',
   '可重试': 'Retryable',
   '需要修改配置': 'Fix configuration first',
+  '基本信息': 'Basics',
+  '触发条件': 'Trigger conditions',
+  '执行参数': 'Run parameters',
+  '执行限制': 'Execution limits',
+  '最小间隔、每小时上限、最长运行': 'Min interval, hourly cap, max runtime',
+  '仅根目录': 'Root only',
+  '去抖 {n} 秒': 'Debounce {n}s',
+  '文件监听': 'File watching',
+  '等待外部调用': 'Waiting for external calls',
+  '仅手动触发': 'Manual only',
+  '外部系统 POST /fire 时会触发。': 'Triggers when an external system POSTs to /fire.',
 };
 
 let locale = 'zh';

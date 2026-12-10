@@ -457,6 +457,10 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
   await page.click('#trg-list .trg-item');
   await page.waitForSelector('#trg-test:not([disabled])', { timeout: 5_000 });
+  // VIS-05：表单分区与「仅手动」健康标题；分区不是新字段，原有控件都还在。
+  assert.equal(await page.locator('.trg-section-title').count() >= 4, true);
+  assert.match(await page.locator('#trg-status').innerText(), /仅手动触发/);
+  assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /仅手动/);
   await page.click('#trg-test');
   await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
 
@@ -513,6 +517,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(await page.locator('#trg-secret').inputValue(), '', '编辑时不能回填明文口令');
   assert.match(await page.locator('#trg-secret-state').innerText(), /已设置口令/);
   assert.equal(await page.locator('#trg-secret-clear').isVisible(), true);
+  assert.match(await page.locator('.trg-health-text strong').innerText(), /等待外部调用/);
 
   // Webhook 接入信息（UI-03）：路径、两个头、去重窗口要直接写出来，
   // 不能让人去翻 README；口令仍然是只写字段，界面上只出现占位符。
@@ -568,6 +573,9 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#nav-triggers');
   await page.click(`#trg-list .trg-item[data-id="${fileTrigger.trigger.id}"]`);
   assert.equal(await page.locator('#trg-recursive').isChecked(), true);
+  const fileStatus = await page.locator('#trg-status').innerText();
+  assert.match(fileStatus, /文件监听/);
+  assert.match(fileStatus, /递归子目录/);
   // 未保存时测试/触发是禁用的：服务端只有旧配置，不能拿它冒充新配置。
   await page.fill('#trg-name', 'E2E 监听改名');
   assert.equal(await page.locator('#trg-test').isDisabled(), true, '未保存时不能测试旧配置');

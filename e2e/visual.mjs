@@ -73,6 +73,29 @@ function makeCore(dir) {
     limits: { minIntervalSec: 60, maxRunsPerHour: 6 },
   }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
   if (!trigger.ok) throw new Error(`视觉夹具触发器不合法：${trigger.error}`);
+  triggers.recordRun(trigger.trigger.id, { runId: 'run_visual', reason: '定时' });
+  triggers.recordOutcome(trigger.trigger.id, { runId: 'run_visual', state: 'COMPLETED' });
+
+  const webhook = triggers.create({
+    name: '构建完成回调',
+    workflowId: created.workflow.id,
+    type: 'webhook',
+    secret: 'visual-secret',
+  }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  if (!webhook.ok) throw new Error(`Webhook 夹具不合法：${webhook.error}`);
+  triggers.recordRun(webhook.trigger.id, { runId: 'run_wh', reason: '外部调用' });
+  triggers.recordOutcome(webhook.trigger.id, {
+    runId: 'run_wh', state: 'FAILED', error: '连接超时',
+  });
+
+  const file = triggers.create({
+    name: '文档变更巡检',
+    workflowId: created.workflow.id,
+    type: 'file',
+    files: { paths: ['src/', 'package.json'], recursive: true, debounceSec: 30 },
+  }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  if (!file.ok) throw new Error(`文件触发夹具不合法：${file.error}`);
+  triggers.recordSkip(file.trigger.id, { reason: '同一事件在去抖窗口内，已跳过' });
 
   const core = {
     config: {
@@ -110,7 +133,10 @@ function makeCore(dir) {
       start: async () => ({ id: 'run_visual', state: 'RUNNING', harnessIds: ['workbuddy'], steps: [] }),
     },
   };
-  return { core, trigger: trigger.trigger, workflow: created.workflow };
+  return {
+    core, trigger: trigger.trigger, webhook: webhook.trigger, file: file.trigger,
+    workflow: created.workflow,
+  };
 }
 
 async function launch() {
@@ -214,7 +240,7 @@ const SIZES = [
 async function main() {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-visual-')));
   fs.mkdirSync(OUT, { recursive: true });
-  const { core, trigger } = makeCore(dir);
+  const { core, trigger, webhook, file } = makeCore(dir);
   const token = 'visual-token-0123456789abcdef';
   const server = await startServer({ core, token, port: 0 });
   const browser = await launch();
@@ -294,6 +320,13 @@ async function main() {
       await page.waitForSelector(`#trg-list .trg-item[data-id="${trigger.id}"]`, { timeout: 10_000 });
       await page.click(`#trg-list .trg-item[data-id="${trigger.id}"]`);
       await shoot(page, `${scheme}-triggers`);
+
+      await page.click(`#trg-list .trg-item[data-id="${webhook.id}"]`);
+      await shoot(page, `${scheme}-triggers-webhook`);
+
+      await page.click(`#trg-list .trg-item[data-id="${file.id}"]`);
+      await shoot(page, `${scheme}-triggers-file`);
+
       await page.setViewportSize({ width: 760, height: 700 });
       await shoot(page, `${scheme}-triggers-760`);
       await page.setViewportSize({ width: 1440, height: 900 });
