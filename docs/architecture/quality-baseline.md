@@ -13,8 +13,9 @@
 | `npm run format` | Prettier 写入 | — |
 | `npm run format:check` | Prettier 只检查 | 暂不接 CI：195 个旧文件未格式化 |
 
-CI 只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在出现
-循环依赖时失败。等存量 warning 降下来，再把 `lint:strict` 接进门禁。
+代码质量作业只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在
+出现循环依赖时失败；单测、浏览器 E2E 与严格视觉审计由各自作业负责。等存量
+warning 降下来，再把 `lint:strict` 接进门禁。
 
 ## 当前基线
 
