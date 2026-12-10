@@ -1,6 +1,7 @@
 # 结构治理计划（Batch 1–5）
 
-基线：`162c98b`；Batch 0 后：`09fc781`；Batch 1 第一刀后：`6dafc22`。
+基线：`162c98b`；Batch 0 后：`09fc781`；Batch 1 第一刀后：`6dafc22`；
+store 抽离后：见 git 历史。
 
 原则：**一次只改一个边界，先补回归再搬代码**。不按行数切文件，只按业务
 归属切；安全边界（Host / Origin / 令牌 / 请求体限制 / 错误结构）始终保留
@@ -13,7 +14,7 @@
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 2,596 | 质量基线 | 路由模块化 |
 | `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
-| `src/store.js` | 2,189 | 质量基线 | 序列化/清洗抽离 |
+| `src/store.js` | 1,122 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 1,176 | Bridge 判断已抽到 `src/config/bridge.js` | Harness schema |
 | `public/workflows.js` | 2,583 | 质量基线 | 画布/Inspector/事件 |
 | `bin/icolink.js` | 1,253 | 质量基线 | 命令模块 |
@@ -23,13 +24,15 @@
 
 ### 1a. `store.js` 序列化/清洗
 
-先抽不依赖 Store 实例的部分：
+已完成：
 
 - `src/store/sanitizers.js`：`sanitizeBudget`、`sanitizeTaskGraph`、
   `sanitizeMaterials`、`sanitizeCitations`、`sanitizeNodeMap`、
-  `sanitizeStoredRun` / `sanitizeStoredStep`；
+  `sanitizeStoredRun` / `sanitizeStoredStep`、`collectFailures`；
 - `src/store/public-shape.js`：`publicRun`、`publicStep`、`publicGraph`、
-  `publicEvent`。
+  `publicEvent`；
+- `src/store/constants.js`：`MAX_EVENTS` / `MAX_STEP_OUTPUT`（Store 与清洗层
+  共用同一组上限）。
 
 约束：
 
@@ -37,8 +40,9 @@
 - 落盘字段名、截断上限、兼容逻辑逐字保持；
 - 不改变 `publicRun` 的字段集合（server / MCP / 导出共用）。
 
-验收：`test/store.test.js`、`test/b1*.test.js`、导出/API 相关用例全过；
-`store.js` 降到 1,500 行以下。
+验收：`test/b16-api.test.js`、`test/p301-output.test.js`、
+`test/audit-store-sink.test.js`、`test/lifecycle.test.js` 与全量单测通过；
+`store.js` 已降到 1,122 行。
 
 ### 1b. `config.js` Bridge 与 Harness 纯函数
 

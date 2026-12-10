@@ -5,6 +5,18 @@
 
 ## 未发布
 
+### Store 公开形状与清洗抽离（Batch 1 第三刀）
+
+- 新增 `src/store/`：`public-shape.js`（`publicRun` / `publicEvent` /
+  `publicGraph`）、`sanitizers.js`（落盘清洗与 `collectFailures`）、
+  `constants.js`（`MAX_EVENTS` / `MAX_STEP_OUTPUT`）。
+- `store.js` 从 2,189 行降到 1,122 行；`Store` 仍是唯一状态迁移入口，
+  `#record()` 的状态校验、事件发送与持久化调度全部留在类内。
+- 落盘字段名、截断上限与旧版本兼容规则逐字未改；`publicRun` 的字段集合
+  不变，原导出保持兼容。
+- 验证：全量单测 1,341 通过 / 0 失败 / 18 跳过；lint 0 error；依赖图
+  127 模块 / 0 环。
+
 ### 编排提示词抽离（Batch 1 第一刀）
 
 - 新增 `src/orchestrator/prompts.js`：提示词构造、任务图解析、协作上下文、
