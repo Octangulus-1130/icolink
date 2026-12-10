@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 6,166 | **Batch 4a/4b 部分完成**：产物 / 工作空间 / 统计审计 / 项目与共享 | settings+harnesses → sessions |
+| `public/app.js` | 6,149 | **Batch 4a/4b 部分完成**：产物 / 工作空间 / 统计审计 / 项目与共享 | settings+harnesses → sessions |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -80,7 +80,7 @@ store 抽离后：见 git 历史。
   预检（含疑似凭据确认）、建立与撤销；共享路径只写文本框，仍由预检把关。
 - 跨模块动作（刷新执行者/模式/输入区/历史、打开导出）由主入口以回调注入，
   控制器不反向 import `app.js`。
-- `app.js` 6,519 → **6,166** 行；`renderProjects` 的两个外部调用点改走
+- `app.js` 6,519 → **6,149** 行；`renderProjects` 的两个外部调用点改走
   控制器实例（`applyState` 与 `updateHeader` 同步项目选择处）。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6（原有项目弹窗与共享路径用例覆盖）；
   lint 0 error（163 warning，继续低于基线）；依赖图 0 环。

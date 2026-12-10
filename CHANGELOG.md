@@ -9,7 +9,7 @@
 
 - 项目下拉、项目对话框与跨项目共享（浏览 / 预检 / 建立 / 撤销）迁到
   `public/app/controllers/projects.js`；跨模块刷新由主入口注入回调。
-- `public/app.js` 6,519 → **6,166** 行。
+- `public/app.js` 6,519 → **6,149** 行。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环。
 
 ### 前端控制器拆分（Batch 4a）
