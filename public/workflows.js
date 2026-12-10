@@ -12,8 +12,12 @@ import { joinView, planView } from './workflow-preview.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const NODE_W = 190;
-// 网格吸附（U04）：与画布背景的 20px 点阵对齐，拖完不会停在半格上。
-const GRID = 20;
+// 网格吸附（U04）：与画布背景点阵同一步长。步长可按项目习惯切换（10/20/40），
+// 存在 localStorage 里，下次打开还是同一档——但它只影响「拖动贴哪一格」，
+// 不会把已经摆好的节点重排。
+const GRID_STEPS = [10, 20, 40];
+const GRID_DEFAULT = 20;
+const GRID_KEY = 'icolink.wf.grid';
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.6;
 const WORKFLOW_KEY = 'icolink.workflow';
@@ -128,6 +132,21 @@ function harnessLabel(item) {
   return item.detected ? item.id : `${item.id}${t('（未检测到）')}`;
 }
 
+/** 网格步长只接受 10/20/40：别的值会让吸附与背景点阵对不上。 */
+function normalizeGrid(value) {
+  const step = Number(value);
+  return GRID_STEPS.includes(step) ? step : GRID_DEFAULT;
+}
+
+/** 读上次选的步长。localStorage 在隐私模式下会抛，回落默认值即可。 */
+function readStoredGrid() {
+  try {
+    return normalizeGrid(window.localStorage.getItem(GRID_KEY));
+  } catch {
+    return GRID_DEFAULT;
+  }
+}
+
 export function createWorkflowEditor({ request, notify = () => {}, onClose = null } = {}) {
   const dom = {
     // 工作流现在是主区里的视图，不再是 <dialog>。
@@ -146,6 +165,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     minimapSvg: document.getElementById('wf-minimap-svg'),
     search: document.getElementById('wf-search'),
     searchCount: document.getElementById('wf-search-count'),
+    grid: document.getElementById('wf-grid'),
     problems: document.getElementById('wf-problems'),
     inspector: document.getElementById('wf-inspector'),
     zoom: document.getElementById('wf-zoom'),
@@ -201,6 +221,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     minimap: null,
     // 多选（U04）：Shift 点选；selectedId 仍是主选，属性面板只显示它。
     multi: new Set(),
+    // 网格步长（U04 尾项）：吸附与背景点阵共用；只影响拖动落点。
+    grid: readStoredGrid(),
   };
 
   const nodeById = (id) => state.nodes.find((node) => node.id === id) || null;
@@ -575,8 +597,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
    * 在 6px 内对齐。返回吸附后的位置与需要画出来的辅助线（世界坐标）。
    */
   function snapNode(node, position, el, exclude = null) {
-    let x = Math.round(position.x / GRID) * GRID;
-    let y = Math.round(position.y / GRID) * GRID;
+    let x = Math.round(position.x / state.grid) * state.grid;
+    let y = Math.round(position.y / state.grid) * state.grid;
     const height = el?.offsetHeight || 64;
     const others = state.nodes
       .filter((item) => item.id !== node.id && item.position && !(exclude && exclude.has(item.id)))
@@ -705,7 +727,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       const meta = h('div', 'wf-node-meta');
       if (node.kind === 'agent' || node.kind === 'verify') {
         meta.append(h('span', '', node.assignedHarness || t('自动分配')));
-      } else {
+      } else if (node.kind === 'input' || node.kind === 'output') {
+        // 文件节点没有别的信息，用类型当说明；汇合/子流程的标题徽标已经写了
+        // 类型，再重复一遍只会挤掉模板名和策略。
         meta.append(h('span', '', t(KINDS[node.kind]?.label || '')));
       }
       if (node.kind === 'join') {
@@ -1034,6 +1058,12 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     dom.world.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
     dom.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
     renderMinimap();
+  }
+
+  /** 背景点阵与吸附共用同一步长；只改这一处，CSS 与拖拽就不会各走一套。 */
+  function applyGrid() {
+    dom.canvas.style.setProperty('--wf-grid', `${state.grid}px`);
+    if (dom.grid) dom.grid.value = String(state.grid);
   }
 
   function zoomBy(factor) {
@@ -2193,6 +2223,17 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   dom.zoomIn.addEventListener('click', () => zoomBy(1.15));
   dom.zoomOut.addEventListener('click', () => zoomBy(1 / 1.15));
   dom.fit.addEventListener('click', fitView);
+  // 网格步长：背景点阵与吸附一起换档，已经摆好的节点不动。
+  dom.grid?.addEventListener('change', () => {
+    state.grid = normalizeGrid(dom.grid.value);
+    try {
+      window.localStorage.setItem(GRID_KEY, String(state.grid));
+    } catch {
+      // 隐私模式写不进去：本次会话仍然生效。
+    }
+    applyGrid();
+  });
+  applyGrid();
 
   // 画布：空白处拖动平移；点空白取消选择。
   dom.canvas.addEventListener('pointerdown', (event) => {

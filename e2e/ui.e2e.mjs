@@ -224,6 +224,18 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.deepEqual({ left: afterDrag.left, top: afterDrag.top }, beforeDrag, '取消拖动要回到原位');
   assert.equal(afterDrag.dragging, false, '拖动状态必须复位');
 
+  // 网格步长（U04 尾项）：换档后背景点阵立刻跟着变，并记住选择。
+  await page.selectOption('#wf-grid', '40');
+  const gridState = await page.evaluate(() => ({
+    css: getComputedStyle(document.getElementById('wf-canvas')).getPropertyValue('--wf-grid').trim(),
+    background: getComputedStyle(document.getElementById('wf-canvas')).backgroundSize,
+    stored: localStorage.getItem('icolink.wf.grid'),
+  }));
+  assert.equal(gridState.css, '40px');
+  assert.equal(gridState.background, '40px 40px');
+  assert.equal(gridState.stored, '40');
+  await page.selectOption('#wf-grid', '20');
+
   // 多选（U04）：Shift 点选两个节点 → 标 is-multi；Delete 批量删除后撤销回来。
   await page.locator('.wf-node[data-id="a"]').click();
   await page.locator('.wf-node[data-id="b"]').click({ modifiers: ['Shift'] });
@@ -398,6 +410,26 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.waitForSelector('#share-outgoing li', { timeout: 5_000 });
+
+  // 只读目录浏览（U04 尾项）：打开浏览器 → 进入 docs → 把目录加入共享路径。
+  // 纯 Web 没有原生选择器，这里验证服务端列目录与前端写回是同一条链。
+  await page.click('#share-browse');
+  await page.waitForSelector('#share-picker:not([hidden])', { timeout: 5_000 });
+  await page.waitForSelector('#share-picker-list .share-picker-item', { timeout: 5_000 });
+  const pickerRoot = await page.locator('#share-picker-list').innerText();
+  assert.match(pickerRoot, /docs/);
+  assert.equal(pickerRoot.includes('.icolink'), false, '内部目录不该出现在选择器里');
+  await page.locator('#share-picker-list .share-picker-name').filter({ hasText: 'docs' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('#share-picker-path')?.textContent.includes('docs'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#share-picker-list').innerText(), /report\.md/);
+  await page.click('#share-picker-add-dir');
+  assert.equal(await page.locator('#share-paths').inputValue(), 'docs');
+  await page.click('#share-picker-close');
+  assert.equal(await page.locator('#share-picker').isHidden(), true);
 
   await page.fill('#share-paths', 'docs');
   await page.selectOption('#share-target', target.project.id);

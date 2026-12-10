@@ -159,6 +159,15 @@ const ui = {
   shareTarget: document.getElementById('share-target'),
   sharePaths: document.getElementById('share-paths'),
   shareNote: document.getElementById('share-note'),
+  shareBrowse: document.getElementById('share-browse'),
+  sharePicker: document.getElementById('share-picker'),
+  sharePickerUp: document.getElementById('share-picker-up'),
+  sharePickerPath: document.getElementById('share-picker-path'),
+  sharePickerList: document.getElementById('share-picker-list'),
+  sharePickerClose: document.getElementById('share-picker-close'),
+  sharePickerAddDir: document.getElementById('share-picker-add-dir'),
+  sharePickerAddFiles: document.getElementById('share-picker-add-files'),
+  sharePickerHint: document.getElementById('share-picker-hint'),
   shareCreate: document.getElementById('share-create'),
   sharePreview: document.getElementById('share-preview'),
   sharePreviewResult: document.getElementById('share-preview-result'),
@@ -219,6 +228,7 @@ const ui = {
   artifactRange: document.getElementById('artifact-range'),
   artifactPrev: document.getElementById('artifact-prev'),
   artifactNext: document.getElementById('artifact-next'),
+  artifactDownload: document.getElementById('artifact-download'),
   closeArtifact: document.getElementById('close-artifact'),
   artifactDone: document.getElementById('artifact-done'),
   resumeBtn: document.getElementById('resume-btn'),
@@ -462,6 +472,8 @@ const state = {
   projects: [],
   projectId: '',
   projectDraft: '',
+  // 共享路径选择器（U04 尾项）：只读浏览项目目录，{path,parent,entries,picked}。
+  sharePicker: null,
   // 工作空间（P-308）最近一次拉到的快照；导出（P-307）的目标与默认目录。
   workspace: null,
   exportTarget: null,
@@ -1255,6 +1267,7 @@ async function openArtifactPreview(artifactId) {
   ui.artifactText.hidden = true;
   ui.artifactText.textContent = '';
   ui.artifactPager.hidden = true;
+  if (ui.artifactDownload) ui.artifactDownload.disabled = true;
   showSheet(ui.artifactDialog);
   await loadArtifactPage(0);
 }
@@ -1267,12 +1280,51 @@ async function loadArtifactPage(offset) {
     preview.data = data;
     renderArtifactPreview();
   } catch (error) {
+    if (ui.artifactDownload) ui.artifactDownload.disabled = true;
     ui.artifactTitle.textContent = t('读不出这个产物');
     ui.artifactFacts.replaceChildren();
     ui.artifactNote.hidden = false;
     ui.artifactNote.textContent = errText(error);
     ui.artifactText.hidden = true;
     ui.artifactPager.hidden = true;
+  }
+}
+
+/**
+ * 下载原件（U04 尾项）。
+ *
+ * 预览只读文件头部 2 MB；「预览窗口到此为止」之后必须有一条能拿到全文的路。
+ * 走 fetch 而不是 <a href>：下载接口要 Bearer 令牌，普通链接带不上。
+ */
+async function downloadArtifact() {
+  const preview = state.preview;
+  if (!preview?.id) return;
+  const button = ui.artifactDownload;
+  if (button) button.disabled = true;
+  try {
+    const response = await fetch(`/api/artifacts/${encodeURIComponent(preview.id)}/download`, {
+      headers: { Authorization: `Bearer ${state.token}` },
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || t('下载失败'));
+    }
+    const blob = await response.blob();
+    const name = String(preview.data?.artifact?.name || preview.data?.artifact?.path || 'artifact')
+      .split(/[\\/]/).pop() || 'artifact';
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name.replace(/[\\/:*?"<>|]+/g, '_');
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    toast(error?.message || errText(error), 'error');
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -1310,6 +1362,8 @@ function renderArtifactPreview() {
   const data = state.preview?.data;
   if (!data?.artifact) return;
   const item = data.artifact;
+  // 原件能读到才允许下载：binary / 读取失败时留给上面的错误分支处理。
+  if (ui.artifactDownload) ui.artifactDownload.disabled = false;
   const scopeText = { input: '输入材料', output: '任务产出', final: '最终交付' }[item.scope] || '任务产出';
   ui.artifactTitle.textContent = item.name;
   ui.artifactSub.textContent = item.path;
@@ -2290,6 +2344,125 @@ function shareInputPaths() {
     .split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
+/* ── 共享路径选择器（U04 尾项）────────────────────────────
+ * 纯 Web 没有原生文件选择器：服务端只读列一层目录，这里做导航与多选。
+ * 选择只写进「共享路径」文本框，不直接创建授权——预检与建立共享仍走原来的路。
+ */
+
+function resetSharePicker() {
+  state.sharePicker = null;
+  if (ui.sharePicker) ui.sharePicker.hidden = true;
+}
+
+function sharePickerNote(text) {
+  if (ui.sharePickerHint) ui.sharePickerHint.textContent = text || '';
+}
+
+async function loadShareDir(relative = '') {
+  if (!state.projectDraft) return;
+  sharePickerNote(t('正在读取目录…'));
+  try {
+    const data = await api(`/api/projects/${encodeURIComponent(state.projectDraft)}/browse?path=${encodeURIComponent(relative || '')}`);
+    state.sharePicker = {
+      path: typeof data.path === 'string' ? data.path : '',
+      parent: data.parent === null || typeof data.parent === 'string' ? data.parent : null,
+      entries: Array.isArray(data.entries) ? data.entries : [],
+      picked: new Set(),
+      truncated: data.truncated === true,
+    };
+  } catch (error) {
+    state.sharePicker = null;
+    sharePickerNote(errText(error));
+  }
+  renderSharePicker();
+}
+
+function renderSharePicker() {
+  if (!ui.sharePicker || ui.sharePicker.hidden) return;
+  const picker = state.sharePicker;
+  ui.sharePickerList.replaceChildren();
+  ui.sharePickerUp.disabled = !picker || picker.parent == null;
+  ui.sharePickerAddDir.disabled = !picker;
+  ui.sharePickerAddFiles.disabled = !picker || picker.picked.size === 0;
+  ui.sharePickerPath.textContent = picker?.path ? `/${picker.path}` : t('项目根目录');
+  if (!picker) return;
+  if (!picker.entries.length) {
+    const li = document.createElement('li');
+    li.className = 'share-picker-empty';
+    li.textContent = t('这个目录是空的');
+    ui.sharePickerList.append(li);
+  }
+  for (const entry of picker.entries) {
+    const li = document.createElement('li');
+    li.className = 'share-picker-item';
+    if (entry.type === 'dir') {
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'share-picker-name';
+      open.textContent = entry.name;
+      open.title = t('打开目录');
+      open.addEventListener('click', () => { loadShareDir(entry.path).catch(() => {}); });
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'btn btn-quiet btn-sm';
+      add.textContent = t('加入');
+      add.addEventListener('click', () => addSharePath(entry.path));
+      li.append(open, add);
+    } else {
+      const label = document.createElement('label');
+      label.className = 'share-picker-name';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = picker.picked.has(entry.path);
+      box.addEventListener('change', () => {
+        if (box.checked) picker.picked.add(entry.path);
+        else picker.picked.delete(entry.path);
+        ui.sharePickerAddFiles.disabled = picker.picked.size === 0;
+      });
+      const name = document.createElement('span');
+      name.textContent = entry.name;
+      label.append(box, name);
+      const size = document.createElement('span');
+      size.className = 'share-picker-size';
+      size.textContent = formatBytes(entry.size);
+      li.append(label, size);
+    }
+    ui.sharePickerList.append(li);
+  }
+  if (picker.truncated) {
+    const li = document.createElement('li');
+    li.className = 'share-picker-empty';
+    li.textContent = t('目录条目超过 400 个，只列了前 400 个。');
+    ui.sharePickerList.append(li);
+  }
+  sharePickerNote(t('只读浏览：选中后只写入共享路径，建立授权仍要预检。'));
+}
+
+function addSharePath(relative) {
+  const value = String(relative || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const existing = shareInputPaths();
+  const target = value || '.';
+  if (existing.includes(target)) {
+    sharePickerNote(t('这个路径已经在列表里了'));
+    return;
+  }
+  if (existing.length >= 8) {
+    sharePickerNote(t('一次最多共享 8 个路径'));
+    return;
+  }
+  ui.sharePaths.value = [...existing, target].join('\n');
+  clearSharePreview();
+  sharePickerNote(t('已加入 {n} 个路径', { n: existing.length + 1 }));
+}
+
+async function openSharePicker() {
+  if (!state.projectDraft) return;
+  ui.sharePicker.hidden = false;
+  state.sharePicker = null;
+  renderSharePicker();
+  await loadShareDir('');
+}
+
 function clearSharePreview() {
   if (!ui.sharePreviewResult) return;
   ui.sharePreviewResult.hidden = true;
@@ -2429,6 +2602,7 @@ function openProjectDialog(projectId = '') {
   const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
   state.projectDraft = project?.id || '';
   clearSharePreview();
+  resetSharePicker();
   ui.projectTitle.textContent = project ? t('编辑项目') : t('新建项目');
   ui.projectSub.textContent = project
     ? project.archivedAt ? t('已归档：历史仍可查，但不能发起新运行。') : t('项目之间不共享文件与历史。')
@@ -5540,6 +5714,7 @@ function bindEvents() {
     const data = state.preview?.data;
     if (data?.nextOffset != null) loadArtifactPage(data.nextOffset).catch(() => {});
   });
+  ui.artifactDownload?.addEventListener('click', () => { downloadArtifact().catch(() => {}); });
 
   /* 项目（P-309） */
   ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ui.projectSelect.value));
@@ -5549,6 +5724,18 @@ function bindEvents() {
   ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.shareCreate?.addEventListener('click', () => createShare());
   ui.sharePreview?.addEventListener('click', () => { previewShare().catch(() => {}); });
+  // 共享路径选择器：只读浏览 + 多选，结果写回文本框。
+  ui.shareBrowse?.addEventListener('click', () => { openSharePicker().catch(() => {}); });
+  ui.sharePickerClose?.addEventListener('click', resetSharePicker);
+  ui.sharePickerUp?.addEventListener('click', () => {
+    if (state.sharePicker?.parent != null) {
+      loadShareDir(state.sharePicker.parent).catch(() => {});
+    }
+  });
+  ui.sharePickerAddDir?.addEventListener('click', () => addSharePath(state.sharePicker?.path || ''));
+  ui.sharePickerAddFiles?.addEventListener('click', () => {
+    for (const path of [...(state.sharePicker?.picked || [])]) addSharePath(path);
+  });
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });
   ui.projectExport?.addEventListener('click', () => {

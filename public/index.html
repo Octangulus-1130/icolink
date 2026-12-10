@@ -313,6 +313,14 @@
               <input id="wf-search" type="search" maxlength="60" autocomplete="off" spellcheck="false" aria-label="搜索节点" title="搜索节点（Enter 定位第一个匹配）" data-i18n-placeholder="搜索节点…" data-i18n-aria="搜索节点" data-i18n-title="搜索节点（Enter 定位第一个匹配）">
               <span class="wf-search-count" id="wf-search-count" aria-live="polite"></span>
             </label>
+            <label class="wf-grid" title="网格步长（吸附与背景点阵）" data-i18n-title="网格步长（吸附与背景点阵）">
+              <span data-i18n="网格">网格</span>
+              <select id="wf-grid" aria-label="网格步长" data-i18n-aria="网格步长">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="40">40</option>
+              </select>
+            </label>
             <button class="btn btn-quiet btn-compact" id="wf-layout" type="button" data-i18n="自动布局">自动布局</button>
             <button class="icon-btn" id="wf-zoom-out" type="button" aria-label="缩小" title="缩小" data-i18n-aria="缩小" data-i18n-title="缩小">
               <svg class="ico"><use href="#i-win-min"/></svg>
@@ -618,6 +626,7 @@
     </div>
     <footer class="sheet-foot">
       <div class="foot-actions">
+        <button class="btn btn-quiet" id="artifact-download" type="button" data-i18n="下载原件" disabled>下载原件</button>
         <button class="btn btn-primary" id="artifact-done" type="button" data-i18n="完成">完成</button>
       </div>
     </footer>
@@ -747,10 +756,29 @@
             <span data-i18n="共享给">共享给</span>
             <select id="share-target"></select>
           </label>
-          <label class="field">
+          <div class="field">
             <span data-i18n="共享路径">共享路径</span>
             <textarea id="share-paths" rows="2" spellcheck="false" data-i18n-placeholder="每行一个，相对本项目工作目录"></textarea>
-          </label>
+            <div class="share-pick">
+              <button class="btn btn-quiet btn-compact" id="share-browse" type="button" data-i18n="浏览…">浏览…</button>
+              <span class="field-note" data-i18n="只读浏览本项目工作目录；链接与 .icolink 不会列出。">只读浏览本项目工作目录；链接与 .icolink 不会列出。</span>
+            </div>
+          </div>
+        </div>
+        <div class="share-picker" id="share-picker" hidden>
+          <div class="share-picker-bar">
+            <button class="btn btn-quiet btn-compact" id="share-picker-up" type="button" data-i18n="上一级">上一级</button>
+            <span class="share-picker-path" id="share-picker-path"></span>
+            <button class="icon-btn" id="share-picker-close" type="button" aria-label="关闭" title="关闭" data-i18n-aria="关闭" data-i18n-title="关闭">
+              <svg class="ico"><use href="#i-close"/></svg>
+            </button>
+          </div>
+          <ul class="share-picker-list" id="share-picker-list"></ul>
+          <div class="share-picker-foot">
+            <button class="btn btn-quiet btn-compact" id="share-picker-add-dir" type="button" data-i18n="加入当前目录">加入当前目录</button>
+            <button class="btn btn-quiet btn-compact" id="share-picker-add-files" type="button" data-i18n="加入选中的文件">加入选中的文件</button>
+            <span class="field-note" id="share-picker-hint"></span>
+          </div>
         </div>
         <div class="field-row">
           <label class="field">
