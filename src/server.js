@@ -70,6 +70,8 @@ export const STATIC_FILES = new Map([
   ['/trigger-status.js', ['trigger-status.js', 'text/javascript; charset=utf-8']],
   ['/pointer-gesture.js', ['pointer-gesture.js', 'text/javascript; charset=utf-8']],
   ['/workflow-preview.js', ['workflow-preview.js', 'text/javascript; charset=utf-8']],
+  // UI-04：错误诊断是独立模块。白名单漏一个，整个 app.js 都不会执行。
+  ['/diagnostics.js', ['diagnostics.js', 'text/javascript; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml; charset=utf-8']],
 ]);
 
