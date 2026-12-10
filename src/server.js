@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { lstatSync, opendirSync, statSync, createReadStream } from 'node:fs';
+import { lstatSync, opendirSync, statSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,6 @@ import { MODES, loginSpec } from './registry.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
 import { defaultMcpClient } from './mcp-permissions.js';
-import { readMaterialText, resolveMaterialFile } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
 import {
   HttpError,
@@ -30,7 +29,6 @@ import { knownHarnessIds } from './workflows/launch.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
 import { sendExport, sendJson } from './http/response.js';
-import { asHttpError } from './http/errors.js';
 import { readJsonBody } from './http/body.js';
 import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
@@ -41,6 +39,7 @@ import { createStatsRoutes } from './routes/stats.js';
 import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createHarnessRoutes } from './routes/harnesses.js';
+import { createArtifactRoutes } from './routes/artifacts.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -546,6 +545,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const workspaceRoutes = createWorkspaceRoutes({ core });
   const settingsRoutes = createSettingsRoutes({ core, publicHarness });
   const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
+  const artifactRoutes = createArtifactRoutes({ core });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -604,6 +604,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await workspaceRoutes(req, res, { pathname, method })) return;
     if (await settingsRoutes(req, res, { pathname, method })) return;
     if (await harnessRoutes(req, res, { url, pathname, method })) return;
+    if (await artifactRoutes(req, res, { url, pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -1100,158 +1101,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     //   GET /api/artifacts?runId=…        列出某次运行（或全部）的产物元数据
     //   GET /api/artifacts/:id            单条元数据
     //   GET /api/artifacts/:id/preview    分页读正文
-    if (pathname === '/api/artifacts' && method === 'GET') {
-      const runId = url.searchParams.get('runId') || '';
-      const scope = url.searchParams.get('scope') || '';
-      if (runId && !/^run_[A-Za-z0-9_-]{4,60}$/.test(runId)) {
-        throw new HttpError(400, 'runId 不合法', 'run_id_invalid');
-      }
-      sendJson(res, 200, {
-        artifacts: core.artifacts.list({ runId, scope }),
-        stats: core.artifacts.stats(),
-      });
-      return;
-    }
-
-    // 输入材料的正文预览（A-408）：界面要能让用户看到「系统到底读出了什么」。
-    // 一次只取一份、按次读：正文可能几十万字，塞进运行快照会把推送撑爆。
-    // 单步全文（C03-3）：运行快照每步只带 6000 字，长输出要点一下拿全。
-    const stepOutputMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);
-    if (stepOutputMatch && method === 'GET') {
-      const runId = stepOutputMatch[1];
-      const stepId = stepOutputMatch[2];
-      const run = core.store.get(runId)
-        || core.store.storage?.readRun?.(runId)
-        || null;
-      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-      const step = (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId)
-        || (run.synthesis?.id === stepId ? run.synthesis : null);
-      if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
-      const output = typeof step.output === 'string' ? step.output : '';
-      sendJson(res, 200, {
-        id: stepId,
-        output,
-        length: output.length,
-        truncated: step.truncated === true,
-      });
-      return;
-    }
-
-    // 材料原文件（C03-3）：只服务这次运行登记过的对象，不能变成任意文件读取。
-    const materialRawMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/raw$/.exec(pathname);
-    if (materialRawMatch && method === 'GET') {
-      const runId = materialRawMatch[1];
-      const materialId = materialRawMatch[2];
-      const run = core.store.get(runId)
-        || core.store.storage?.readRun?.(runId)
-        || null;
-      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-      const item = (Array.isArray(run.materials) ? run.materials : [])
-        .find((entry) => entry.id === materialId);
-      if (!item) throw new HttpError(404, '找不到这份材料', 'material_missing');
-      // 材料里存的是相对本次运行 cwd 的路径；从登记到预览之间文件还可能被换成
-      // 符号链接。直接 stat 会落到服务进程的 cwd 上，所以必须重新解析并复核归属。
-      const resolved = resolveMaterialFile(item, { cwd: run.cwd });
-      if (!resolved.ok) {
-        throw resolved.code === 'outside'
-          ? new HttpError(403, resolved.reason, 'material_forbidden')
-          : new HttpError(404, resolved.reason, 'material_missing');
-      }
-      if (resolved.size > 64 * 1024 * 1024) {
-        throw new HttpError(413, '材料文件超过 64 MB，界面上不预览', 'material_too_large');
-      }
-      const type = typeof item.mediaType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(item.mediaType)
-        ? item.mediaType
-        : 'application/octet-stream';
-      res.writeHead(200, {
-        ...SECURITY_HEADERS,
-        'Content-Type': type,
-        'Content-Length': resolved.size,
-        'Cache-Control': 'no-store',
-      });
-      createReadStream(resolved.real).on('error', () => {
-        try {
-          res.destroy();
-        } catch {
-          // 客户端已经断了。
-        }
-      }).pipe(res);
-      return;
-    }
-
-    const materialMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/text$/.exec(pathname);
-    if (materialMatch && method === 'GET') {
-      const [, materialRunId, materialId] = materialMatch;
-      const materialRun = core.store.get(materialRunId)
-        || core.store.storage?.readRun?.(materialRunId)
-        || null;
-      if (!materialRun) throw new HttpError(404, '找不到这次运行', 'run_missing');
-      const material = (Array.isArray(materialRun.materials) ? materialRun.materials : [])
-        .find((item) => item.id === materialId);
-      if (!material) throw new HttpError(404, '这次运行没有这份材料', 'material_missing');
-      const result = readMaterialText(material, { cwd: materialRun.cwd, maxChars: 20_000 });
-      // 没有正文不是 404：它是材料的一个状态（图片、空解析、文件已不在），
-      // 界面要照着 reason 说明，而不是显示一个「请求失败」。
-      sendJson(res, 200, {
-        material,
-        text: result.text,
-        truncated: result.truncated,
-        path: result.path,
-        reason: result.reason,
-      });
-      return;
-    }
-
-    const artifactMatch = /^\/api\/artifacts\/(art_[a-f0-9]{16})(\/preview|\/download)?$/.exec(pathname);
-    if (artifactMatch && method === 'GET') {
-      const artifactId = artifactMatch[1];
-      // 下载原件：预览只读前 2 MB，全文从这里取。流式发送，不把整份文件
-      // 读进内存；边界检查与预览共用同一套（授权根 / 链接 / inode）。
-      if (artifactMatch[2] === '/download') {
-        try {
-          const { artifact, file, size } = await core.artifacts.artifactFile(artifactId);
-          const name = path.basename(String(artifact?.name || artifact?.path || 'artifact'))
-            .replace(/[\r\n"\\]/g, '_');
-          const encoded = encodeURIComponent(name)
-            .replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
-          res.writeHead(200, {
-            ...SECURITY_HEADERS,
-            'Content-Type': 'application/octet-stream',
-            'Content-Length': String(size),
-            'Content-Disposition': `attachment; filename="artifact"; filename*=UTF-8''${encoded}`,
-            'Cache-Control': 'no-store',
-          });
-          const stream = createReadStream(file);
-          stream.on('error', () => res.destroy());
-          stream.pipe(res);
-        } catch (error) {
-          throw asHttpError(error);
-        }
-        return;
-      }
-      if (artifactMatch[2]) {
-        try {
-          // 只传用户真正给了的参数：`get()` 在没有该参数时返回 null，
-          // 而 Number(null) === 0 会被夹成最小页长 200，悄悄改变默认值。
-          const offset = url.searchParams.get('offset');
-          const limit = url.searchParams.get('limit');
-          const page = await core.artifacts.preview(artifactId, {
-            ...(offset == null ? {} : { offset }),
-            // 上限由产物层再夹一次：路由这一层不做「信任客户端」的假设。
-            ...(limit == null ? {} : { limit }),
-          });
-          sendJson(res, 200, page);
-        } catch (error) {
-          throw asHttpError(error);
-        }
-        return;
-      }
-      const artifact = core.artifacts.get(artifactId);
-      if (!artifact) throw new HttpError(404, '找不到这个产物', 'artifact_not_found');
-      sendJson(res, 200, { artifact });
-      return;
-    }
-
     if (pathname === '/api/run' && method === 'POST') {
       checkRate(req);
       const body = await readJsonBody(req);

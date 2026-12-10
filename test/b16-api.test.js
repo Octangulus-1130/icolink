@@ -396,3 +396,20 @@ test('B16 设置与 Harness 路由拆分后仍先校验令牌', async (t) => {
     assert.equal(response.status, 401, `${method} ${url} 应先要求令牌`);
   }
 });
+
+test('B16 产物与材料路由拆分后仍先校验令牌', async (t) => {
+  const root = tempDir(t);
+  const { base } = await boot(t, root);
+
+  const probes = [
+    '/api/artifacts',
+    '/api/artifacts/art_0123456789abcdef',
+    '/api/artifacts/art_0123456789abcdef/preview',
+    '/api/runs/run_abcdef/steps/step1/output',
+    '/api/runs/run_abcdef/materials/M1/text',
+    '/api/runs/run_abcdef/materials/M1/raw',
+  ];
+  for (const url of probes) {
+    assert.equal((await fetch(`${base}${url}`)).status, 401, `${url} 应先要求令牌`);
+  }
+});
