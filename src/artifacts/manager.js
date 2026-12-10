@@ -578,6 +578,23 @@ export class ArtifactManager {
   }
 
   /**
+   * 校验并返回原件的可读路径（下载用）。
+   *
+   * 与预览 / 导出共用同一套边界检查（授权根、链接、dev/ino），区别只是
+   * 不把文件读进内存：下载可能几十 MB，流式发出去即可。
+   */
+  async artifactFile(artifactId) {
+    if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) {
+      throw new ArtifactError('artifact_id_invalid', '产物 id 不合法', 400);
+    }
+    const record = this.#registry.get(artifactId);
+    if (!record) throw new ArtifactError('artifact_not_found', '找不到这个产物', 404);
+    const roots = await this.#rootsFor(record);
+    const info = await assertArtifactFile(record.path, { roots });
+    return { artifact: publicArtifact(record), file: info.real, size: Number(info.size) || 0 };
+  }
+
+  /**
    * 读取完整字节（P-307 导出）。
    *
    * 授权、符号链接与 dev/ino 复核全部复用预览那条路径；唯一的区别是

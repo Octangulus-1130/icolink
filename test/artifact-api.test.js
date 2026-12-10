@@ -46,6 +46,37 @@ async function boot(t, { roots, manager, store = { get: () => null } }) {
   return { base, auth, core };
 }
 
+test('U04 下载原件：越过 2 MB 预览窗口也能拿到完整字节', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'big.txt');
+  const body = 'a'.repeat(2 * 1024 * 1024 + 1024);
+  fs.writeFileSync(file, body);
+  const manager = new ArtifactManager({
+    file: path.join(dir, 'index.json'),
+    resolveRoots: () => [dir],
+  });
+  const [entry] = await manager.registerUploads([{ name: 'big.txt', path: file }]);
+  const { base, auth } = await boot(t, { roots: [dir], manager });
+
+  // 预览只读窗口：超过 2 MB 就标 partial，这是下载存在的理由。
+  const preview = await (await fetch(
+    `${base}/api/artifacts/${entry.artifactId}/preview`,
+    { headers: auth },
+  )).json();
+  assert.equal(preview.partial, true);
+
+  const anon = await fetch(`${base}/api/artifacts/${entry.artifactId}/download`);
+  assert.equal(anon.status, 401, '下载是文件内容，同样需要令牌');
+
+  const response = await fetch(`${base}/api/artifacts/${entry.artifactId}/download`, { headers: auth });
+  assert.equal(response.status, 200);
+  assert.match(String(response.headers.get('content-disposition')), /attachment/);
+  assert.equal(Number(response.headers.get('content-length')), Buffer.byteLength(body));
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal(bytes.length, Buffer.byteLength(body), '下载要是完整原件，不是预览窗口');
+  assert.equal(bytes.toString('utf8'), body);
+});
+
 test('P-306 预览需要令牌；带令牌时按 offset/limit 返回一页', async (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'log.txt');

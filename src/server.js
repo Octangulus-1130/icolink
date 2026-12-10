@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { lstatSync, mkdirSync, realpathSync, statSync, createReadStream } from 'node:fs';
+import { lstatSync, mkdirSync, opendirSync, realpathSync, statSync, createReadStream } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -476,6 +476,129 @@ async function openLoginTerminal(harness, cwd) {
 }
 
 /**
+ * 只读列一层目录（共享表单的「选择文件/目录」用）。
+ *
+ * 纯 Web 没有原生文件选择器，能做的是把「项目工作目录里有什么」如实列出来：
+ * - 只读，不返回文件内容，也不接受写操作；
+ * - 路径必须落在项目自己的根目录里（authorizeCwd 解析真实路径后再判）；
+ * - 链接一律跳过：链接可能指到根外，展开展示等于把边界交给攻击者；
+ * - `.icolink` 是内部目录（上传、会话），不列出来，避免被误共享；
+ * - 一次最多 400 条，超出明确告诉调用方「还有更多」。
+ */
+function browseProjectFiles(core, projectId, askedPath = '') {
+  const project = core.projects.get(projectId);
+  if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+  const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);
+  if (!roots.length) throw new HttpError(409, '这个项目没有可用的工作目录', 'roots_empty');
+  const base = authorizeCwd(project.cwd || roots[0], roots).real;
+  const asked = String(askedPath || '');
+  if (!asked) {
+    // 空 = 项目根。
+  } else if (path.isAbsolute(asked)) {
+    throw new HttpError(400, '浏览路径必须是相对路径', 'browse_path_invalid');
+  }
+  const target = asked ? path.resolve(base, asked) : base;
+  let real;
+  try {
+    real = authorizeCwd(target, roots).real;
+  } catch {
+    // 越界与「不存在 / 不是目录」分开报，但不借报错泄露根外是否存在：
+    // 只有字面路径就在项目根内时才继续判断，其余一律按越界处理。
+    const lexical = path.resolve(target);
+    const inside = lexical === base || lexical.startsWith(`${base}${path.sep}`);
+    if (!inside) throw new HttpError(403, '这个路径不在项目的工作目录里', 'browse_forbidden');
+    let probe = null;
+    try {
+      probe = statSync(lexical);
+    } catch {
+      // 不存在就是不存在。
+    }
+    if (probe && !probe.isDirectory()) {
+      throw new HttpError(400, '只能浏览目录', 'browse_not_dir');
+    }
+    throw new HttpError(404, '这个目录不存在', 'browse_missing');
+  }
+  let info;
+  try {
+    info = statSync(real);
+  } catch {
+    throw new HttpError(404, '这个目录不存在', 'browse_missing');
+  }
+  if (!info.isDirectory()) throw new HttpError(400, '只能浏览目录', 'browse_not_dir');
+
+  const toRelative = (absolute) => path.relative(base, absolute).split(path.sep).join('/');
+  const entries = [];
+  let truncated = false;
+  // opendir + readSync 而不是 readdirSync：目录里可能有几十万项，
+  // 一次读进数组会把主线程卡住；这里只需要前 400 条。
+  let directory;
+  try {
+    directory = opendirSync(real);
+  } catch {
+    throw new HttpError(403, '这个目录不可读', 'browse_unreadable');
+  }
+  try {
+    for (;;) {
+      let item = null;
+      try {
+        item = directory.readSync();
+      } catch {
+        break;
+      }
+      if (!item) break;
+      if (entries.length >= 400) {
+        truncated = true;
+        break;
+      }
+      if (item.name === '.icolink') continue;
+      const full = path.join(real, item.name);
+      let child;
+      try {
+        child = lstatSync(full);
+      } catch {
+        continue;
+      }
+      // 链接不展开：它可能指到工作区外，列出来就会被当成可共享路径。
+      if (child.isSymbolicLink()) continue;
+      if (!child.isDirectory() && !child.isFile()) continue;
+      entries.push({
+        name: item.name,
+        path: toRelative(full),
+        type: child.isDirectory() ? 'dir' : 'file',
+        size: child.isFile() ? Number(child.size) || 0 : 0,
+      });
+    }
+  } finally {
+    try {
+      directory.closeSync();
+    } catch {
+      // 已经关掉了。
+    }
+  }
+  entries.sort((a, b) => (
+    a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)
+  ));
+
+  // 上一级：到项目根就停，不允许借「上一级」走出授权范围。
+  let parent = null;
+  if (toRelative(real) !== '') {
+    const up = path.dirname(real);
+    try {
+      authorizeCwd(up, roots);
+      parent = toRelative(up);
+    } catch {
+      parent = null;
+    }
+  }
+  return {
+    path: toRelative(real),
+    parent,
+    entries,
+    truncated,
+  };
+}
+
+/**
  * 启动本地服务。
  * 绑定 127.0.0.1，端口默认由系统分配；令牌只在主进程内交给窗口，
  * 通过 URL fragment 传递，既不打印也不落盘。
@@ -781,6 +904,20 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           canceled: canceled.length,
         },
       });
+      return;
+    }
+
+    // 共享表单的只读目录浏览（U04 尾项）：纯 Web 没有原生选择器，
+    // 只把「项目工作目录里有什么」列出来。与共享创建共用项目根校验：
+    // 浏览不到的地方，也共享不出去。
+    const projectBrowseMatch = /^\/api\/projects\/(prj_[a-z0-9]{8,20})\/browse$/.exec(pathname);
+    if (projectBrowseMatch) {
+      if (method !== 'GET') throw new HttpError(405, '只支持 GET 浏览', 'method_not_allowed');
+      sendJson(res, 200, browseProjectFiles(
+        core,
+        projectBrowseMatch[1],
+        url.searchParams.get('path') || '',
+      ));
       return;
     }
 
@@ -1688,9 +1825,33 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       return;
     }
 
-    const artifactMatch = /^\/api\/artifacts\/(art_[a-f0-9]{16})(\/preview)?$/.exec(pathname);
+    const artifactMatch = /^\/api\/artifacts\/(art_[a-f0-9]{16})(\/preview|\/download)?$/.exec(pathname);
     if (artifactMatch && method === 'GET') {
       const artifactId = artifactMatch[1];
+      // 下载原件：预览只读前 2 MB，全文从这里取。流式发送，不把整份文件
+      // 读进内存；边界检查与预览共用同一套（授权根 / 链接 / inode）。
+      if (artifactMatch[2] === '/download') {
+        try {
+          const { artifact, file, size } = await core.artifacts.artifactFile(artifactId);
+          const name = path.basename(String(artifact?.name || artifact?.path || 'artifact'))
+            .replace(/[\r\n"\\]/g, '_');
+          const encoded = encodeURIComponent(name)
+            .replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(size),
+            'Content-Disposition': `attachment; filename="artifact"; filename*=UTF-8''${encoded}`,
+            'Cache-Control': 'no-store',
+          });
+          const stream = createReadStream(file);
+          stream.on('error', () => res.destroy());
+          stream.pipe(res);
+        } catch (error) {
+          throw asHttpError(error);
+        }
+        return;
+      }
       if (artifactMatch[2]) {
         try {
           // 只传用户真正给了的参数：`get()` 在没有该参数时返回 null，
