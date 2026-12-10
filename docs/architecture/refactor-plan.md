@@ -15,7 +15,7 @@ store 抽离后：见 git 历史。
 | `src/server.js` | 2,596 | 质量基线 | 路由模块化 |
 | `public/app.js` | 7,215 | 质量基线 | 控制器拆分 |
 | `src/store.js` | 1,122 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
-| `src/config.js` | 1,176 | Bridge 判断已抽到 `src/config/bridge.js` | Harness schema |
+| `src/config.js` | 957 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,583 | 质量基线 | 画布/Inspector/事件 |
 | `bin/icolink.js` | 1,253 | 质量基线 | 命令模块 |
 | `src/mcp-tools.js` | 795 | 质量基线 | 工具分组 |
@@ -46,10 +46,12 @@ store 抽离后：见 git 历史。
 
 ### 1b. `config.js` Bridge 与 Harness 纯函数
 
+已完成：
+
 - `src/config/bridge.js`：`endpointProtocolOf`、`decideBridge`、
   `bridgePlan`、`bridgeSuggestedFor`、`bridgeAppliesTo`；
-- `src/config/harness-schema.js`：`sanitizeCustomHarness`、参数/环境变量
-  清洗、模型与 URL 归一化。
+- `src/config/harness-schema.js`：`sanitizeCustomHarness`、`sanitizeCommand` /
+  参数与环境变量清洗、`parseBaseUrl`、`sanitizeModel`、`SECRET_KEYS`。
 
 约束：`config.js` 继续负责原子写入、备份、兼容迁移与实例状态；只搬纯函数，
 配置文件名与字段不变。

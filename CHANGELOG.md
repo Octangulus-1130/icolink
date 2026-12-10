@@ -5,6 +5,17 @@
 
 ## 未发布
 
+### Harness 配置清洗抽离（Batch 1 第四刀）
+
+- 新增 `src/config/harness-schema.js`：命令与参数清洗、环境变量白名单、
+  接口地址与模型名归一化、自定义 Harness 归一化与 `SECRET_KEYS` 迁出。
+- `config.js` 从 1,176 行降到 957 行；`ConfigStore` 的写入、备份、兼容迁移
+  与实例状态不动，`updateOverride` 等调用点全部走原函数。
+- 清掉协议转译函数迁出后遗留的一段孤立注释（`src/config/bridge.js` 已自带
+  同一函数的说明）。
+- 验证：全量单测 1,341 通过 / 0 失败 / 18 跳过；E2E 5/5；lint 0 error；
+  依赖图 128 模块 / 0 环。
+
 ### Store 公开形状与清洗抽离（Batch 1 第三刀）
 
 - 新增 `src/store/`：`public-shape.js`（`publicRun` / `publicEvent` /
