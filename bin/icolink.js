@@ -15,6 +15,8 @@ import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/b
 import { isTerminal } from '../src/status.js';
 import { readAudit } from '../src/audit/query.js';
 import { buildAuditExport } from '../src/audit/export.js';
+import { commandBudget } from './commands/budget.js';
+import { commandRecover } from './commands/recover.js';
 
 /** 人类可读的字节数。只用于 CLI 输出，不做精确换算。 */
 function formatBytes(value) {
@@ -753,74 +755,6 @@ async function commandAudit(argv) {
   if (result.unreadable) console.log(`（${result.unreadable} 个审计文件整份读不了：超过读取上限、不是普通文件或没有权限）`);
 }
 
-async function commandRecover(argv) {
-  const { flags, rest } = parseArgs(argv);
-  const action = rest[0] || 'list';
-  const core = createCore();
-
-  if (action === 'list') {
-    const entries = core.recovery.scan();
-    if (!entries.length) {
-      console.log('没有被打断的运行。');
-      return;
-    }
-    for (const entry of entries) {
-      const counts = entry.counts;
-      console.log(`${entry.runId}  ${entry.action === 'auto' ? '[可自动恢复]' : '[需确认]'}`);
-      console.log(`  ${String(entry.prompt || '').split('\n')[0].slice(0, 60)}`);
-      console.log(`  复用 ${counts.reuse} · 待跑 ${counts.pending} · 中断 ${counts.interrupted}`
-        + ` · 失败 ${counts.failed} · 阻塞 ${counts.blocked}`);
-      console.log(`  原因：${entry.reason}`);
-    }
-    console.log('');
-    console.log('恢复：icolink recover apply <runId>   放弃：icolink recover drop <runId>');
-    return;
-  }
-
-  const runId = rest[1];
-  if (!runId) {
-    console.error(`用法：icolink recover ${action} <runId>`);
-    process.exitCode = 1;
-    return;
-  }
-
-  if (action === 'drop') {
-    core.recovery.drop(runId);
-    console.log(`已放弃恢复 ${runId}，检查点已删除。`);
-    return;
-  }
-
-  if (action === 'apply') {
-    try {
-      const result = await core.recovery.recover(runId, {
-        force: flags.force === true,
-        reason: '命令行手动恢复',
-      });
-      if (result.needsConfirmation) {
-        console.error(`需要确认：${result.error}`);
-        console.error(`确认这一步可以重跑后再执行：icolink recover apply ${runId} --force`);
-        process.exitCode = 1;
-        return;
-      }
-      if (result.nothing) {
-        console.log(`无需恢复：${result.plan.reason}`);
-        return;
-      }
-      console.log(`已恢复为运行 ${result.run.id}`);
-      console.log(`复用 ${result.plan.reuse.length} 个已完成节点，重跑 `
-        + `${result.plan.interrupted.length + result.plan.failed.length + result.plan.pending.length} 个`);
-      return;
-    } catch (error) {
-      console.error(error?.message || error);
-      process.exitCode = 1;
-      return;
-    }
-  }
-
-  console.error(`未知子命令：${action}（可用：list / apply / drop）`);
-  process.exitCode = 1;
-}
-
 /**
  * 工作流模板管理（A-403）。
  *
@@ -1096,39 +1030,6 @@ async function commandResume(argv) {
   }
 }
 
-async function commandBudget(argv) {
-  const { flags, rest } = parseArgs(argv);
-  const runId = rest[0];
-  if (!runId) {
-    console.error('缺少运行 id。示例：icolink budget run_xxx --grant');
-    process.exitCode = 1;
-    return;
-  }
-  const core = createCore();
-  const grant = flags.grant === true || flags.grant === '';
-  const deny = flags.deny === true || flags.deny === '';
-  if (!grant && !deny) {
-    console.error('需要 --grant 或 --deny 之一。');
-    process.exitCode = 1;
-    return;
-  }
-  try {
-    const seconds = Number(flags.seconds);
-    const limits = grant && Number.isFinite(seconds) && seconds > 0
-      ? { maxDurationMs: Math.round(seconds) * 1000 }
-      : {};
-    const result = grant
-      ? core.orchestrator.grantBudget(runId, limits)
-      : core.orchestrator.denyBudget(runId, '命令行选择停止');
-    console.log(grant
-      ? `已授权继续：${result.applied?.join('；') || '预算已放宽'}`
-      : '已停止这次运行。');
-  } catch (error) {
-    console.error(String(error?.message || error));
-    process.exitCode = 1;
-  }
-}
-
 async function commandRun(argv) {
   const { flags, rest } = parseArgs(argv);
   const prompt = rest[0];
@@ -1206,11 +1107,11 @@ async function main() {
   if (command === 'run') return commandRun(argv);
   if (command === 'branch') return commandBranch(argv);
   if (command === 'resume') return commandResume(argv);
-  if (command === 'budget') return commandBudget(argv);
+  if (command === 'budget') return commandBudget(argv, { parseArgs });
   if (command === 'prune-branches') return commandPruneBranches(argv);
   if (command === 'mcp-clients') return commandMcpClients(argv);
   if (command === 'workflows') return commandWorkflows(argv);
-  if (command === 'recover') return commandRecover(argv);
+  if (command === 'recover') return commandRecover(argv, { parseArgs });
   if (command === 'audit') return commandAudit(argv);
   if (command === 'triggers') return commandTriggers(argv);
   if (command === 'mcp') {

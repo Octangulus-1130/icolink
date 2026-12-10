@@ -5,6 +5,15 @@
 
 ## 未发布
 
+### CLI 命令模块化起手（Batch 3e）
+
+- 新增 `bin/commands/budget.js` 与 `bin/commands/recover.js`：参数解析由主
+  入口注入，退出码仍写 `process.exitCode`，不在模块内 `process.exit`。
+- `bin/icolink.js` 从 1,253 行降到 1,154 行；主文件保留参数解析、分发与
+  其余命令，后续按 triggers/audit/workflows/mcp-clients 继续迁。
+- 验证：`budget` / `recover list` 冒烟正常；全量 1,346 通过 / 0 失败；
+  E2E 5/5；lint 0 error。
+
 ### MCP 派发工具迁出（Batch 3d）
 
 - 新增 `src/mcp-tools/dispatch.js`：幂等查重与占位、项目/工作区范围、配额、
