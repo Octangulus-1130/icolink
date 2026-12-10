@@ -24,7 +24,6 @@ export const FORBIDDEN_KEYS = Object.freeze([
 const FORBIDDEN = new Set(FORBIDDEN_KEYS);
 
 /** 控制字符与换行压成单空格：审计是一行一条，换行会撕开记录。 */
-// eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]+/g;
 
 /** 单字段上限。超出的部分不是「少记一点」，而是「记了也读不完」。 */

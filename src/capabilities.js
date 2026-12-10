@@ -226,7 +226,6 @@ function evidenceFor(text, patterns) {
 
 /** ANSI 颜色码会让正则和界面都出错，探测结果先洗一遍。 */
 export function stripAnsi(text) {
-  // eslint-disable-next-line no-control-regex
   return String(text || '').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
 }
 

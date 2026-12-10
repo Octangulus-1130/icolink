@@ -5,6 +5,20 @@
 
 ## 未发布
 
+### 代码质量基线（Batch 0）
+
+- 新增 ESLint 9 基线：0 error / 160 warning；复杂度、函数长度、文件长度先
+  以 warning 暴露。`npm run lint` 不阻断，`npm run lint:strict` 留给存量清零
+  后接门禁。
+- 新增 dependency-cruiser：122 个模块 / 392 条依赖，当前 0 循环依赖；规则为
+  error，出现新环会让 `npm run deps:check` 失败。
+- 新增 Prettier 配置与 `npm run format` / `format:check`；全仓 195 个旧文件
+  尚未格式化，暂不接 CI，后续按模块逐步格式化，避免制造掩盖结构改动的大 diff。
+- CI 新增「代码质量基线」作业：`lint` + `deps:check`。
+- 顺手清掉 `public/workflows.js` 中重复定义的 `centerNode`（旧定义被后一个
+  覆盖，属于死代码），以及 3 条失去作用的 eslint-disable。
+- 基线与收紧顺序见 `docs/architecture/quality-baseline.md`。
+
 ### 视觉回归工具可靠性（验收收尾 P2 / P3）
 
 - **严格审计入口**：新增 `npm run visual:check`。横向溢出、弹窗越界、遮罩

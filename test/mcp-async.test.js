@@ -284,6 +284,8 @@ test('A-401 预算与超时透传给编排层，不是被静默丢掉', async (t
 test('A-401 超时非法值不会变成无限等待：Infinity 回落到默认 5 分钟', async (t) => {
   const { core, started } = makeCore(t);
   await runTool(core, 'icolink_dispatch', {
+    // 故意的：1e400 在运行时是 Infinity，用来看非法超时会不会变成无限等待。
+    // eslint-disable-next-line no-loss-of-precision
     prompt: 'x', harnesses: ['a'], timeoutSec: 1e400,
   }, { profile: profile() });
   // clampInt 对非有限值取 fallback：Infinity 不是「很大的上限」，是非法输入。

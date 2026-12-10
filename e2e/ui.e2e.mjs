@@ -105,7 +105,6 @@ async function launchBrowser() {
   // 用本机已装的浏览器：不往仓库里下载一份 200MB 的 Chromium。
   for (const channel of ['chrome', 'msedge']) {
     try {
-      // eslint-disable-next-line no-await-in-loop
       return { browser: await chromium.launch({ channel, headless: true }), reason: '' };
     } catch {
       // 换下一个渠道

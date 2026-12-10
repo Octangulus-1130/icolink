@@ -710,17 +710,6 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     return matches;
   }
 
-  /** 把节点挪到画布中央：搜索定位与「定位失败节点」共用。 */
-  function centerNode(node) {
-    if (!node?.position) return;
-    const rect = dom.canvas.getBoundingClientRect();
-    state.pan = {
-      x: rect.width / 2 - (node.position.x + NODE_W / 2) * state.zoom,
-      y: rect.height / 2 - (node.position.y + 30) * state.zoom,
-    };
-    applyTransform();
-  }
-
   /**
    * 拖动落点（U04）：先贴 20px 网格，再与其它节点的左/中/右、上/中/下
    * 在 6px 内对齐。返回吸附后的位置与需要画出来的辅助线（世界坐标）。

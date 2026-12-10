@@ -1,0 +1,9 @@
+node_modules/
+e2e/shots/
+docs/
+zz/
+zz2/
+zz-etest/
+package-lock.json
+*.png
+*.md
