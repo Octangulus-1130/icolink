@@ -379,3 +379,20 @@ test('B16 触发器与恢复路由拆分后仍先校验令牌', async (t) => {
   assert.deepEqual(payload.entries, []);
   assert.equal(payload.degraded, '');
 });
+
+test('B16 设置与 Harness 路由拆分后仍先校验令牌', async (t) => {
+  const root = tempDir(t);
+  const { base } = await boot(t, root);
+
+  const probes = [
+    ['PATCH', '/api/settings'],
+    ['PATCH', '/api/secrets'],
+    ['POST', '/api/harnesses'],
+    ['GET', '/api/harnesses/example/capabilities'],
+    ['POST', '/api/detect'],
+  ];
+  for (const [method, url] of probes) {
+    const response = await fetch(`${base}${url}`, { method });
+    assert.equal(response.status, 401, `${method} ${url} 应先要求令牌`);
+  }
+});

@@ -6,11 +6,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
-import { MODES, clearDetectCache, loginSpec } from './registry.js';
-import { listModels } from './models.js';
+import { MODES, loginSpec } from './registry.js';
 import { NETWORK_BEHAVIOR } from './network.js';
 import { probeSandbox } from './sandbox/probe.js';
-import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { defaultMcpClient } from './mcp-permissions.js';
 import { readMaterialText, resolveMaterialFile } from './materials.js';
 import { HIGH_PRIVILEGE_ENV } from './runner.js';
@@ -31,7 +29,7 @@ import {
 import { knownHarnessIds } from './workflows/launch.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
-import { sendEmpty, sendExport, sendJson } from './http/response.js';
+import { sendExport, sendJson } from './http/response.js';
 import { asHttpError } from './http/errors.js';
 import { readJsonBody } from './http/body.js';
 import { createAuditRoutes } from './routes/audit.js';
@@ -41,6 +39,8 @@ import { createRecoveryRoutes } from './routes/recovery.js';
 import { createWorkflowRoutes } from './routes/workflows.js';
 import { createStatsRoutes } from './routes/stats.js';
 import { createWorkspaceRoutes } from './routes/workspace.js';
+import { createSettingsRoutes } from './routes/settings.js';
+import { createHarnessRoutes } from './routes/harnesses.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -462,7 +462,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   // 导出是唯一会把「整份产物」读进内存的动作。同时跑两个就是在赌内存；
   // 这里单飞，第二个请求拿到 429，等第一个结束再来。
   let exportInFlight = false;
-  let detectInflight = null;
   let updateCheckAt = 0;
   let updateChecked = null;
   let updateApplying = false;
@@ -545,6 +544,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const workflowRoutes = createWorkflowRoutes({ core });
   const statsRoutes = createStatsRoutes({ core });
   const workspaceRoutes = createWorkspaceRoutes({ core });
+  const settingsRoutes = createSettingsRoutes({ core, publicHarness });
+  const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -601,6 +602,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await workflowRoutes(req, res, { pathname, method })) return;
     if (await statsRoutes(req, res, { url, pathname, method })) return;
     if (await workspaceRoutes(req, res, { pathname, method })) return;
+    if (await settingsRoutes(req, res, { pathname, method })) return;
+    if (await harnessRoutes(req, res, { url, pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -1019,219 +1022,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       } finally {
         if (releaseLock) updateApplying = false;
       }
-    }
-
-    if (pathname === '/api/secrets' && method === 'PATCH') {
-      const body = await readJsonBody(req);
-      const key = typeof body.key === 'string' ? body.key : '';
-      const result = core.config.setSecret(key, typeof body.value === 'string' ? body.value : '');
-      if (!result) throw new HttpError(400, '不支持的密钥名', 'invalid_secret');
-      // 只回「是否已配置」，密钥本身不回传。
-      sendJson(res, 200, { secrets: core.config.secretsSummary() });
-      return;
-    }
-
-    if (pathname === '/api/detect' && method === 'POST') {
-      // 探测现在是并发异步的，不再独占事件循环，但也没必要让重复点击
-      // 叠加成一堆子进程。同一时刻只跑一次，后来者复用在跑的那次结果。
-      if (!detectInflight) {
-        detectInflight = (async () => {
-          await new Promise((resolve) => setImmediate(resolve));
-          clearDetectCache();
-          return (await core.config.listHarnessesAsync()).map(publicHarness);
-        })().finally(() => {
-          detectInflight = null;
-        });
-      }
-      sendJson(res, 200, { harnesses: await detectInflight });
-      return;
-    }
-
-    if (pathname === '/api/settings' && method === 'PATCH') {
-      const body = await readJsonBody(req);
-      const before = core.config.settings.historyRetentionRuns;
-      const beforeAudit = core.config.settings.auditRetentionDays;
-      const beforeFull = core.config.settings.allowFullAccess === true;
-      // 沙箱与资源上限的「降级」比开完全访问更隐蔽：required→off 之后每次
-      // 运行都裸跑，而界面上只是少了一行提示。变更必须进审计。
-      const beforeSandbox = core.config.settings.sandbox?.mode || 'off';
-      const beforeLimits = core.config.settings.resourceLimits?.mode || 'off';
-      const beforeRoots = Array.isArray(core.config.settings.workspaceRoots)
-        ? core.config.settings.workspaceRoots.length
-        : 0;
-      const settings = core.config.updateSettings(body);
-      // 保留策略改完当场生效（P-301）。只写配置文件的话，用户看到的是
-      // 「保存成功，但历史还是 40 条」，下次启动才变。
-      let retention = null;
-      if (settings.historyRetentionRuns !== before) {
-        retention = core.store.setRetention({ maxRuns: settings.historyRetentionRuns });
-      }
-      // 审计保留（A-410）同理：改小了要当场删，否则用户以为已经清了。
-      let auditPruned = null;
-      if (settings.auditRetentionDays !== beforeAudit && core.audit) {
-        core.audit.retentionDays = settings.auditRetentionDays;
-        auditPruned = core.audit.prune();
-      }
-      // 权限开关的变更进审计（A-410 第 5 条）。只记「改了什么」，
-      // 不记路径原文——审计文件要能长期保留。
-      if (core.audit) {
-        if (settings.allowFullAccess !== beforeFull) {
-          core.audit.append({
-            type: 'perm',
-            event: 'perm.change',
-            reason: 'allowFullAccess',
-            detail: {
-              before: beforeFull,
-              after: settings.allowFullAccess === true,
-              roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
-            },
-          });
-        }
-        const afterSandbox = settings.sandbox?.mode || 'off';
-        if (afterSandbox !== beforeSandbox) {
-          core.audit.append({
-            type: 'perm',
-            event: 'perm.change',
-            reason: 'sandbox.mode',
-            detail: {
-              before: beforeSandbox,
-              after: afterSandbox,
-              allowNetwork: settings.sandbox?.allowNetwork !== false,
-            },
-          });
-        }
-        const afterLimits = settings.resourceLimits?.mode || 'off';
-        if (afterLimits !== beforeLimits) {
-          core.audit.append({
-            type: 'perm',
-            event: 'perm.change',
-            reason: 'resourceLimits.mode',
-            detail: {
-              before: beforeLimits,
-              after: afterLimits,
-              roots: Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0,
-            },
-          });
-        }
-        const afterRoots = Array.isArray(settings.workspaceRoots) ? settings.workspaceRoots.length : 0;
-        if (afterRoots !== beforeRoots) {
-          // 只记数量：工作区根就是「谁的家目录」，原文不该落进长期文件。
-          core.audit.append({
-            type: 'perm',
-            event: 'perm.change',
-            reason: 'workspaceRoots',
-            detail: { before: beforeRoots, after: afterRoots },
-          });
-        }
-      }
-      // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
-      sendJson(res, 200, { settings, retention, audit: auditPruned });
-      return;
-    }
-
-    if (pathname === '/api/harnesses' && method === 'POST') {
-      const body = await readJsonBody(req);
-      const harness = core.config.addCustom(body);
-      if (!harness) throw new HttpError(400, '名称与启动命令不能为空', 'invalid_harness');
-      sendJson(res, 201, { harness: publicHarness(core.config.findHarness(harness.id)) });
-      return;
-    }
-
-    // 能力自检（O-203 / O-204）。
-    //
-    // GET 走缓存：详情页每次打开都请求一次，重复读 help 会白起十个子进程。
-    // POST 强制重测：用户刚升级完 CLI 时，缓存里的版本号已经对不上了。
-    // ?refresh=1 与 POST 等价，方便用 curl 触发而不必构造空 body。
-    const capsMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/capabilities$/.exec(pathname);
-    if (capsMatch && (method === 'GET' || method === 'POST')) {
-      const force = method === 'POST' || url.searchParams.get('refresh') === '1';
-      const result = await core.config.probeHarnessCapabilities(capsMatch[1], { refresh: force });
-      if (!result) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      sendJson(res, 200, result);
-      return;
-    }
-
-    // 运行时自检（O-204）：发一句最小指令，验证「能启动」之外还能真的跑通。
-    // 这是一次真实模型调用，必须显式 POST，绝不能挂在 GET 上被轮询误触发。
-    const selfCheckMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/self-check$/.exec(pathname);
-    if (selfCheckMatch && method === 'POST') {
-      const harness = core.config.findHarness(selfCheckMatch[1]);
-      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      if (!harness.detected) throw new HttpError(400, '先安装并让 icolink 检测到这个 Harness', 'not_detected');
-      // 跑在第一个已授权目录里：自检本身不写文件，但仍然不能给它一个没授权的 cwd。
-      const cwd = core.config.settings.workspaceRoots[0] || process.cwd();
-      // 自检也是一次真实的模型调用，不能因为「只是诊断」就绕过沙箱策略：
-      // 设置成 required 的机器上，点一下自检就会起一个未隔离的 CLI。
-      const sandboxPolicy = resolveSandboxPolicy({ requested: core.config.settings.sandbox });
-      if (sandboxPolicy.ok === false) {
-        throw new HttpError(409, `自检同样需要沙箱：${sandboxPolicy.reason}`, 'sandbox_unavailable');
-      }
-      const baseExecute = core.orchestrator.execute;
-      const execute = sandboxPolicy.mode === 'enforced'
-        ? (args) => baseExecute({
-          ...args,
-          sandbox: { policy: sandboxPolicy, readOnlyRoots: [path.join(cwd, '.git')] },
-        })
-        : baseExecute;
-      const result = await core.config.selfCheckHarness(selfCheckMatch[1], {
-        execute,
-        cwd,
-        timeoutMs: 60_000,
-      });
-      if (!result) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      sendJson(res, 200, result);
-      return;
-    }
-
-    const modelsMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/models$/.exec(pathname);
-    if (modelsMatch && method === 'GET') {
-      const harness = core.config.findHarness(modelsMatch[1]);
-      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      // 探测本身只跑 help / list / 一次 GET，但 codebuddy 的 help 要加载十几 MB
-      // 的 bundle，所以默认吃缓存（10 分钟）。?refresh=1 用于用户点「重新读取」时强制重跑。
-      // 密钥只进这一次请求头：模型清单接口普遍要鉴权，而它绝不能进日志。
-      const result = await listModels(harness, {
-        refresh: url.searchParams.get('refresh') === '1',
-        secrets: core.config.runtimeSecrets(harness) || {},
-        envPassthrough: harness.envPassthrough || [],
-      });
-      sendJson(res, 200, result);
-      return;
-    }
-
-    const loginMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})\/login$/.exec(pathname);
-    if (loginMatch && method === 'POST') {
-      const harness = core.config.findHarness(loginMatch[1]);
-      if (!harness) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      if (!harness.detected) throw new HttpError(400, '先安装并让 icolink 检测到这个 Harness', 'not_detected');
-      const cwd = core.config.settings.workspaceRoots[0] || process.cwd();
-      await openLoginTerminal(harness, cwd);
-      console.log(`[icolink] 打开登录终端 · ${harness.name}`);
-      sendJson(res, 200, { opened: true });
-      return;
-    }
-
-    const harnessMatch = /^\/api\/harnesses\/([A-Za-z0-9_-]{1,40})$/.exec(pathname);
-    if (harnessMatch && method === 'PATCH') {
-      const body = await readJsonBody(req);
-      const id = harnessMatch[1];
-      // 自定义 Harness 改的是配置本体，内置的只记一份覆盖项。
-      if (core.config.isCustom(id)) {
-        const updated = core.config.updateCustom(id, body);
-        if (!updated) throw new HttpError(400, '名称与启动命令不能为空', 'invalid_harness');
-        sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
-        return;
-      }
-      const override = core.config.updateOverride(id, body);
-      if (!override) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
-      return;
-    }
-    if (harnessMatch && method === 'DELETE') {
-      const removed = core.config.removeCustom(harnessMatch[1]);
-      if (!removed) throw new HttpError(404, '找不到这个自定义 Harness', 'harness_missing');
-      sendEmpty(res, 204);
-      return;
     }
 
     if (pathname === '/api/upload' && method === 'POST') {
