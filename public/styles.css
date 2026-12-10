@@ -54,6 +54,9 @@
   --err: #C42B1C;
   /* 实色填充上的文字/图标。与 --on-accent 分开：它还会落在成功、危险色上。 */
   --on-solid: #FFFFFF;
+  /* 状态实底（成功/警告/错误）上的文字。深色主题的状态色是亮色，
+     白字会掉到 2:1，这里必须翻成深色。 */
+  --on-status: #FFFFFF;
   /* 警告色的浅底，用于「完全访问」这类需要被看见但不该报警的选项。 */
   --warn-weak: rgba(138, 82, 0, 0.10);
   --warn-weak-2: rgba(138, 82, 0, 0.18);
@@ -132,6 +135,7 @@
     --warn: #FFB340;
     --err: #FF6961;
     --on-solid: #FFFFFF;
+    --on-status: #0B0B0D;
     --warn-weak: rgba(255, 179, 64, 0.14);
     --warn-weak-2: rgba(255, 179, 64, 0.24);
 
@@ -172,6 +176,7 @@
   --warn: #FFB340;
   --err: #FF6961;
   --on-solid: #FFFFFF;
+  --on-status: #0B0B0D;
   --warn-weak: rgba(255, 179, 64, 0.14);
   --warn-weak-2: rgba(255, 179, 64, 0.24);
 
@@ -1523,7 +1528,7 @@ body {
    用 --warn 单独染色，让它在四个并排的小控件里一眼能被认出来；
    未勾选时不动，否则指令台底部会一直飘着一块警告色。 */
 .check-warn input:checked { background: var(--warn); border-color: var(--warn); }
-.check-warn input:checked::after { border-color: var(--on-solid); }
+.check-warn input:checked::after { border-color: var(--on-status); }
 .check-warn input:focus-visible { outline-color: var(--warn); }
 .check-warn:has(input:checked) { color: var(--warn); background: var(--warn-weak); }
 .check-warn:has(input:checked):hover { background: var(--warn-weak-2); }
@@ -2855,7 +2860,7 @@ body.is-maximized #win-max .ico-restore { display: block; }
   font-variant-numeric: tabular-nums;
 }
 .nav-item[aria-current="page"] .nav-badge { background: var(--accent-weak-2); color: var(--accent-text); }
-.nav-item.is-alert .nav-badge { background: var(--err); color: var(--on-solid); }
+.nav-item.is-alert .nav-badge { background: var(--err); color: var(--on-status); }
 
 /* 每个目的地的侧栏正文。里面沿用原来的 section 排版（flex 列 + 各自滚动）。 */
 .sidebar-body { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; }
@@ -3036,7 +3041,7 @@ body[data-view="triggers"] .toolbar { display: none; }
 .wiz-steps li em { font-style: normal; overflow: hidden; text-overflow: ellipsis; }
 .wiz-steps li.is-current { background: var(--accent-weak); color: var(--accent-text); }
 .wiz-steps li.is-current span { background: var(--accent); color: var(--on-accent); }
-.wiz-steps li.is-done span { background: var(--ok); color: var(--on-solid); }
+.wiz-steps li.is-done span { background: var(--ok); color: var(--on-status); }
 .wiz-question { margin: 0 0 10px; font-size: var(--text-md); font-weight: 600; }
 .wiz-step .field { display: flex; flex-direction: column; gap: var(--space-2); margin: 0 0 12px; }
 .wiz-step .field > span { font-size: var(--text-sm); font-weight: 500; color: var(--content-2); }
@@ -3425,7 +3430,7 @@ body[data-view="triggers"] .toolbar { display: none; }
 .btn-danger {
   background: var(--err);
   border-color: var(--err);
-  color: var(--on-solid);
+  color: var(--on-status);
 }
 .btn-danger:hover { filter: brightness(1.06); }
 
