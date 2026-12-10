@@ -168,6 +168,8 @@ test('A-405 回退实现：逐个真实子目录挂监听，嵌套变化同样�
   t.after(() => watcher.close());
   assert.equal(watcher.kind, 'manual');
   assert.ok(watcher.dirs >= 3, `应当逐级挂上（root/pkg/inner），实际 ${watcher.dirs}`);
+  // 回退实现也是 fs.watch：macOS 刚挂上时第一次写入可能丢，等它落定再写。
+  await settle();
 
   fs.writeFileSync(path.join(nested, 'c.txt'), 'x');
   const hit = await waitFor(() => seen.some((item) => item.includes('c.txt')));
