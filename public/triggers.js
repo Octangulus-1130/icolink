@@ -11,7 +11,14 @@
 
 import { t } from './i18n.js';
 import { decideRefresh, watchFormEdits } from './trigger-draft.js';
-import { estimateNextRun } from './trigger-status.js';
+import { remainingUnit, triggerHealth } from './trigger-health.js';
+
+const TYPE_LABEL = {
+  schedule: '定时',
+  file: '文件变化',
+  webhook: '外部事件',
+  manual: '仅手动',
+};
 
 /** 每种触发方式的一句话说明。跟着语言走，所以是函数不是常量表。 */
 function typeHint(type) {
@@ -65,6 +72,28 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     testNote: document.getElementById('trg-test-note'),
     testClose: document.getElementById('trg-test-close'),
     closeTest: document.getElementById('close-trg-test'),
+    // 新建向导（UI-03）
+    wizard: document.getElementById('trg-wizard'),
+    wizProgress: document.getElementById('trg-wizard-progress'),
+    wizSteps: document.getElementById('trg-wizard-steps'),
+    wizName: document.getElementById('trg-wiz-name'),
+    wizWorkflow: document.getElementById('trg-wiz-workflow'),
+    wizParams: document.getElementById('trg-wiz-params'),
+    wizEvery: document.getElementById('trg-wiz-every'),
+    wizPaths: document.getElementById('trg-wiz-paths'),
+    wizRecursive: document.getElementById('trg-wiz-recursive'),
+    wizDebounce: document.getElementById('trg-wiz-debounce'),
+    wizSecret: document.getElementById('trg-wiz-secret'),
+    wizMinInterval: document.getElementById('trg-wiz-min-interval'),
+    wizMaxRuns: document.getElementById('trg-wiz-max-runs'),
+    wizPolicy: document.getElementById('trg-wiz-policy'),
+    wizBudgetMinutes: document.getElementById('trg-wiz-budget-minutes'),
+    wizSummary: document.getElementById('trg-wiz-summary'),
+    wizPrev: document.getElementById('trg-wizard-prev'),
+    wizNext: document.getElementById('trg-wizard-next'),
+    wizFinish: document.getElementById('trg-wizard-finish'),
+    wizSkip: document.getElementById('trg-wizard-skip'),
+    wizClose: document.getElementById('trg-wizard-close'),
   };
   if (!dom.form) return { open() {}, refresh() {} };
 
@@ -346,6 +375,210 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     if (dom.sub) dom.sub.textContent = typeHint(type);
   }
 
+  /* ── 新建向导（UI-03） ────────────────────────────────── */
+  //
+  // 直接摊开表单要用户同时回答「跑什么、什么时候跑、失败怎么办」，第一次
+  // 配置的人很容易停在一屏参数前。向导把同样的问题拆成四步，高级项收进
+  // 折叠区；最后仍写回主表单再走同一个 save()，不复制一套提交逻辑。
+
+  const wizard = { step: 1 };
+
+  function wizardType() {
+    return dom.wizard?.querySelector('input[name="trg-wiz-type"]:checked')?.value || 'schedule';
+  }
+
+  function wizardParamMap() {
+    const params = {};
+    for (const line of String(dom.wizParams?.value || '').split('\n')) {
+      const index = line.indexOf('=');
+      if (index <= 0) continue;
+      const key = line.slice(0, index).trim();
+      const value = line.slice(index + 1).trim();
+      if (key) params[key] = value;
+    }
+    return params;
+  }
+
+  function renderWizardWorkflows() {
+    if (!dom.wizWorkflow) return;
+    dom.wizWorkflow.textContent = '';
+    if (!state.workflows.length) {
+      dom.wizWorkflow.append(new Option(t('（还没有模板，先去工作流里建一份）'), ''));
+      return;
+    }
+    for (const item of state.workflows) {
+      dom.wizWorkflow.append(new Option(`${item.name} · v${item.version}`, item.id));
+    }
+    dom.wizWorkflow.value = state.workflows[0].id;
+  }
+
+  function syncWizardType() {
+    const type = wizardType();
+    for (const node of dom.wizard?.querySelectorAll('[data-wiz-for]') || []) {
+      node.hidden = node.dataset.wizFor !== type;
+    }
+    // :has() 不是所有内核都支持，选中态由类名决定。
+    for (const card of dom.wizard?.querySelectorAll('.wiz-card') || []) {
+      const radio = card.querySelector('input[name="trg-wiz-type"]');
+      card.classList.toggle('is-picked', Boolean(radio?.checked));
+    }
+  }
+
+  function suggestedWizardName() {
+    const option = dom.wizWorkflow?.selectedOptions?.[0];
+    const base = String(option?.textContent || '').split(' · v')[0].trim() || t('自动化');
+    return `${base} · ${t(TYPE_LABEL[wizardType()])}`;
+  }
+
+  function renderWizardStep() {
+    if (!dom.wizard) return;
+    const step = wizard.step;
+    if (dom.wizProgress) {
+      dom.wizProgress.textContent = t('第 {current} / {total} 步', { current: step, total: 4 });
+    }
+    for (const section of dom.wizard.querySelectorAll('[data-wiz-step]')) {
+      section.hidden = Number(section.dataset.wizStep) !== step;
+    }
+    for (const item of dom.wizSteps?.querySelectorAll('li') || []) {
+      const value = Number(item.dataset.step);
+      item.classList.toggle('is-current', value === step);
+      item.classList.toggle('is-done', value < step);
+    }
+    if (dom.wizPrev) dom.wizPrev.hidden = step === 1;
+    if (dom.wizNext) {
+      dom.wizNext.hidden = step === 4;
+      dom.wizNext.textContent = step === 3 ? t('下一步：确认') : t('下一步');
+    }
+    if (dom.wizFinish) dom.wizFinish.hidden = step !== 4;
+    if (step === 4) renderWizardSummary();
+  }
+
+  function renderWizardSummary() {
+    if (!dom.wizSummary) return;
+    dom.wizSummary.textContent = '';
+    const type = wizardType();
+    const workflow = state.workflows.find((item) => item.id === dom.wizWorkflow?.value);
+    const params = wizardParamMap();
+    const rows = [];
+    rows.push([t('名称'), dom.wizName?.value.trim() || suggestedWizardName()]);
+    rows.push([t('触发方式'), `${t(TYPE_LABEL[type])} · ${typeHint(type)}`]);
+    rows.push([t('模板'), workflow ? `${workflow.name} · v${workflow.version}` : t('未选择')]);
+    rows.push([t('参数'), Object.keys(params).length
+      ? t('{n} 个', { n: Object.keys(params).length })
+      : t('无')]);
+    if (type === 'schedule') {
+      rows.push([t('间隔'), formatEvery(Number(dom.wizEvery?.value) || 900)]);
+    }
+    if (type === 'file') {
+      const paths = String(dom.wizPaths?.value || '').split('\n')
+        .map((line) => line.trim()).filter(Boolean);
+      rows.push([t('监听路径'), paths.join('、') || t('未设置')]);
+      rows.push([t('递归子目录'), dom.wizRecursive?.checked ? t('是') : t('否')]);
+    }
+    if (type === 'webhook') {
+      rows.push([t('口令'), String(dom.wizSecret?.value || '').trim()
+        ? t('已设置')
+        : t('未设置（知道地址就能触发）')]);
+    }
+    rows.push([t('限频'), t('最小间隔 {min} 秒 · 每小时最多 {max} 次', {
+      min: Number(dom.wizMinInterval?.value) || 0,
+      max: Number(dom.wizMaxRuns?.value) || 1,
+    })]);
+    const minutes = Number(dom.wizBudgetMinutes?.value) || 0;
+    rows.push([t('预算'), minutes > 0 ? t('最长运行 {n} 分钟', { n: minutes }) : t('用全局设置')]);
+    for (const [label, value] of rows) {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      dd.textContent = value;
+      dom.wizSummary.append(dt, dd);
+    }
+  }
+
+  function openWizard() {
+    if (!dom.wizard) return;
+    wizard.step = 1;
+    if (dom.wizName) dom.wizName.value = '';
+    if (dom.wizParams) dom.wizParams.value = '';
+    if (dom.wizEvery) dom.wizEvery.value = '900';
+    if (dom.wizPaths) dom.wizPaths.value = '';
+    if (dom.wizRecursive) dom.wizRecursive.checked = true;
+    if (dom.wizDebounce) dom.wizDebounce.value = '30';
+    if (dom.wizSecret) dom.wizSecret.value = '';
+    if (dom.wizMinInterval) dom.wizMinInterval.value = '60';
+    if (dom.wizMaxRuns) dom.wizMaxRuns.value = '6';
+    if (dom.wizPolicy) dom.wizPolicy.value = 'stop';
+    if (dom.wizBudgetMinutes) dom.wizBudgetMinutes.value = '0';
+    const first = dom.wizard.querySelector('input[name="trg-wiz-type"][value="schedule"]');
+    if (first) first.checked = true;
+    renderWizardWorkflows();
+    syncWizardType();
+    renderWizardStep();
+    if (typeof dom.wizard.showModal === 'function') dom.wizard.showModal();
+    else dom.wizard.setAttribute('open', '');
+  }
+
+  function closeWizard() {
+    if (!dom.wizard) return;
+    if (typeof dom.wizard.close === 'function') dom.wizard.close();
+    else dom.wizard.removeAttribute('open');
+  }
+
+  function wizardNext() {
+    if (wizard.step === 2) {
+      if (!dom.wizWorkflow?.value) {
+        notify(t('先选一个工作流模板'), 'error');
+        dom.wizWorkflow?.focus();
+        return;
+      }
+      // 名字留空就给一个能认出来的默认值，省一步打字；之后随时能改。
+      if (!String(dom.wizName?.value || '').trim()) dom.wizName.value = suggestedWizardName();
+    }
+    if (wizard.step === 3 && wizardType() === 'file'
+      && !String(dom.wizPaths?.value || '').trim()) {
+      notify(t('文件触发器至少要有一个监听路径'), 'error');
+      dom.wizPaths?.focus();
+      return;
+    }
+    wizard.step = Math.min(4, wizard.step + 1);
+    renderWizardStep();
+  }
+
+  /** 把向导的答案写回主表单：提交仍只有 save() 一条路。 */
+  function applyWizardToForm() {
+    const type = wizardType();
+    dom.name.value = String(dom.wizName?.value || '').trim() || suggestedWizardName();
+    if (dom.workflow) dom.workflow.value = dom.wizWorkflow?.value || '';
+    dom.type.value = type;
+    dom.every.value = String(Number(dom.wizEvery?.value) || 900);
+    dom.paths.value = String(dom.wizPaths?.value || '');
+    if (dom.recursive) dom.recursive.checked = dom.wizRecursive ? dom.wizRecursive.checked : true;
+    dom.debounce.value = String(Number(dom.wizDebounce?.value) || 30);
+    dom.secret.value = String(dom.wizSecret?.value || '').trim();
+    dom.params.value = String(dom.wizParams?.value || '');
+    dom.minInterval.value = String(Number(dom.wizMinInterval?.value) || 0);
+    dom.maxRuns.value = String(Number(dom.wizMaxRuns?.value) || 1);
+    dom.policy.value = dom.wizPolicy?.value || 'stop';
+    dom.budgetMinutes.value = String(Number(dom.wizBudgetMinutes?.value) || 0);
+    dom.enabled.checked = true;
+    state.current = null;
+    state.clearSecret = false;
+    syncTypeFields();
+    // 程序化赋值不会触发 input/change：脏标记要自己打上，
+    // 这样保存失败时「有未保存修改」的提示是准的。
+    state.dirty = true;
+  }
+
+  async function finishWizard() {
+    applyWizardToForm();
+    const ok = await save();
+    if (!ok) return false;
+    closeWizard();
+    // 「保存并测试」不能只保存：校验一次，把能不能跑直接摊在眼前。
+    await testTrigger();
+    return true;
+  }
+
   function updateActions() {
     const has = Boolean(state.current);
     // 未保存时服务端只有旧配置：测试和触发都会跑「上一个版本」，必须禁用。
@@ -544,6 +777,176 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   /* ── 状态面板 ─────────────────────────────────────────── */
 
+  /** 跳过原因 → 一句能指导下一步的话。详情保留原文，英文界面也不吞证据。 */
+  function describeReason(reason) {
+    const detail = String(reason?.detail || '');
+    switch (reason?.code) {
+      case 'template-missing':
+        return t('绑定的模板已不存在，触发会被拒绝。');
+      case 'harness-missing':
+        return t('执行者已卸载：{list}', { list: detail });
+      case 'deduped':
+        return t('事件被去重：同一事件在去抖窗口内只算一次。');
+      case 'rate-limited':
+        return t('触发被限频：{detail}', { detail });
+      case 'watcher-invalid':
+        return t('文件监听路径无效：{detail}', { detail });
+      case 'partial-watch':
+        return t('监听范围不完整：{detail}', { detail });
+      case 'disabled':
+        return t('触发器已停用，自动触发不会跑。');
+      default:
+        return t('上次被跳过：{detail}', { detail });
+    }
+  }
+
+  function listeningDetail(trigger) {
+    if (trigger.type === 'schedule') {
+      return t('每 {span}检查一次；只在应用运行时生效。', {
+        span: formatEvery(trigger.schedule?.everySec),
+      });
+    }
+    if (trigger.type === 'file') {
+      const count = Array.isArray(trigger.files?.paths) ? trigger.files.paths.length : 0;
+      return t('正在监听 {n} 个路径{scope}。', {
+        n: count,
+        scope: trigger.files?.recursive !== false ? t('（含子目录）') : t('（仅根目录）'),
+      });
+    }
+    if (trigger.type === 'webhook') return t('等待外部调用 /fire。');
+    return t('不自动触发，只在你点「立即触发」时执行。');
+  }
+
+  /** 「现在到底在不在监听」：开关、调度、模板、执行者分开说，不合并成一句「已启用」。 */
+  function renderHealth(trigger) {
+    const health = triggerHealth(trigger, { now: Date.now() });
+    const meta = {
+      listening: { tone: 'ok', title: t('正在监听'), detail: listeningDetail(trigger) },
+      disabled: {
+        tone: 'off',
+        title: t('已停用'),
+        detail: t('自动触发不会跑；点「立即触发」仍可人工跑一次，但不会重新启用。'),
+      },
+      'not-armed': {
+        tone: 'warn',
+        title: t('未挂起'),
+        detail: t('定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。'),
+      },
+      blocked: {
+        tone: 'error',
+        title: t('已挂起，但现在跑不起来'),
+        detail: t('模板或执行者有问题，触发会被拒绝；先修好下面的原因。'),
+      },
+    };
+    const view = meta[health.state] || meta.listening;
+    const box = document.createElement('section');
+    box.className = `trg-health is-${view.tone}`;
+    box.dataset.state = health.state;
+    const dot = document.createElement('span');
+    dot.className = 'trg-health-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('div');
+    text.className = 'trg-health-text';
+    const strong = document.createElement('strong');
+    strong.textContent = view.title;
+    const p = document.createElement('p');
+    p.textContent = view.detail;
+    text.append(strong, p);
+    box.append(dot, text);
+
+    const frag = document.createDocumentFragment();
+    frag.append(box);
+    if (health.reasons.length) {
+      const ul = document.createElement('ul');
+      ul.className = 'trg-health-reasons';
+      for (const reason of health.reasons) {
+        const li = document.createElement('li');
+        li.className = `is-${reason.level || 'info'}`;
+        li.textContent = describeReason(reason);
+        ul.append(li);
+      }
+      frag.append(ul);
+    }
+    return frag;
+  }
+
+  /** Webhook 接入信息：把「怎么调」直接写出来，而不是让用户去翻 README。 */
+  function renderWebhook(trigger) {
+    const section = document.createElement('section');
+    section.className = 'trg-webhook';
+    const h = document.createElement('h3');
+    h.textContent = t('Webhook 接入信息');
+    const dl = document.createElement('dl');
+    dl.className = 'trg-kv trg-kv-code';
+    const row = (label, value, code = false) => {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      if (code) {
+        const el = document.createElement('code');
+        el.textContent = value;
+        dd.append(el);
+      } else {
+        dd.textContent = value;
+      }
+      dl.append(dt, dd);
+    };
+    row(t('请求方式'), 'POST');
+    row(t('接口路径'), `/api/triggers/${trigger.id}/fire`, true);
+    // 头名与取值分两行：挤在一行时 `<` 会断在行尾，看起来像没写完。
+    const headerRow = (label, header, value) => {
+      const dt = document.createElement('dt');
+      dt.textContent = label;
+      const dd = document.createElement('dd');
+      const code = document.createElement('code');
+      code.textContent = header;
+      dd.append(code, document.createElement('br'), document.createTextNode(value));
+      dl.append(dt, dd);
+    };
+    headerRow(t('鉴权'), 'Authorization', t('Bearer <服务令牌>'));
+    headerRow(t('口令'), 'x-icolink-trigger-secret', trigger.hasSecret
+      ? t('已设置（不回显）')
+      : t('未设置（知道地址就能触发）'));
+    row(t('事件去重'), t('eventId · 600 秒'));
+
+    const origin = (typeof location !== 'undefined' && location.origin)
+      ? location.origin
+      : 'http://127.0.0.1:<端口>';
+    const lines = [
+      `curl -X POST ${origin}/api/triggers/${trigger.id}/fire \\`,
+      '  -H "Authorization: Bearer <服务令牌>"',
+      '  -H "Content-Type: application/json"',
+    ];
+    if (trigger.hasSecret) lines.push('  -H "x-icolink-trigger-secret: <Webhook 口令>"');
+    lines.push('  -d \'{"reason":"外部事件","eventId":"evt-001"}\'');
+    const template = lines.join('\n');
+
+    const pre = document.createElement('pre');
+    pre.className = 'trg-curl';
+    pre.textContent = template;
+
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn btn-quiet btn-sm';
+    copy.textContent = t('复制请求模板');
+    copy.addEventListener('click', () => {
+      const done = () => notify(t('请求模板已复制'));
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(template).then(done)
+          .catch(() => notify(t('复制失败，请手动选中下面的模板'), 'error'));
+      } else {
+        notify(t('复制失败，请手动选中下面的模板'), 'error');
+      }
+    });
+
+    const note = document.createElement('p');
+    note.className = 'field-note';
+    note.textContent = t('把 <服务令牌>、<Webhook 口令> 与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。');
+
+    section.append(h, dl, pre, copy, note);
+    return section;
+  }
+
   function renderStatus() {
     if (!dom.status) return;
     dom.status.textContent = '';
@@ -555,6 +958,17 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       return;
     }
     const trigger = state.current;
+    const health = triggerHealth(trigger, { now: Date.now() });
+    dom.status.append(renderHealth(trigger));
+    // 「服务在跑」不是永久事实：关掉应用，定时器与文件监听就一起停了。
+    // 这句话要常驻，而不是只在出问题时才说。
+    if (health.state === 'listening' && (trigger.type === 'schedule' || trigger.type === 'file')) {
+      const note = document.createElement('p');
+      note.className = 'field-note trg-health-note';
+      note.textContent = t('能看到这个页面说明服务在运行；关掉应用后监听会一起停止。');
+      dom.status.append(note);
+    }
+
     const h = document.createElement('h3');
     h.textContent = t('状态');
     const dl = document.createElement('dl');
@@ -567,17 +981,25 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       dl.append(dt, dd);
     };
     row(t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
-    row(t('调度'), trigger.status?.armed ? t('运行中（桌面端）') : t('未挂起'));
     row(t('模板'), trigger.workflowName || trigger.workflowId);
     row(t('上次'), trigger.lastRunAt
       ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}`
       : t('还没跑过'));
-    const next = estimateNextRun(trigger);
-    if (next) {
-      // 「预计」两个字是必要的：调度器按间隔触发，没有持久化 nextAt。
-      row(t('下次（预计）'), next.overdue
-        ? t('已过预计时间，等待调度')
-        : formatTime(new Date(next.at).toISOString()));
+    if (health.next) {
+      if (health.next.overdue) {
+        row(t('下次（预计）'), t('已过预计时间，等待调度'));
+      } else {
+        const unit = remainingUnit(health.next.remainingMs);
+        const span = unit.unit === 'hour'
+          ? t('{n} 小时', { n: unit.n })
+          : unit.unit === 'minute'
+            ? t('{n} 分钟', { n: unit.n })
+            : t('{n} 秒', { n: unit.n });
+        row(t('下次（预计）'), t('{time} · 约 {span}后', {
+          time: formatTime(new Date(health.next.at).toISOString()),
+          span,
+        }));
+      }
     }
     if (trigger.lastRunAt) {
       row(t('触发原因'), trigger.lastReason || t('未记录'));
@@ -586,11 +1008,15 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
         : t('没有记录'));
     }
     if (trigger.lastError) row(t('原因'), trigger.lastError);
-    if (trigger.status?.templateMissing) row(t('注意'), t('模板已不存在，触发会被拒绝'));
-    if (trigger.status?.missingHarness?.length) {
-      row(t('注意'), t('执行者已卸载：{list}', { list: trigger.status.missingHarness.join('、') }));
-    }
     dom.status.append(h, dl);
+    if (health.next && !health.next.overdue) {
+      const note = document.createElement('p');
+      note.className = 'field-note';
+      note.textContent = t('这只是按上次运行加间隔的估计，不是保证执行时间。');
+      dom.status.append(note);
+    }
+
+    if (trigger.type === 'webhook') dom.status.append(renderWebhook(trigger));
 
     if (Array.isArray(trigger.failures) && trigger.failures.length) {
       const title = document.createElement('h3');
@@ -656,11 +1082,30 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   dom.testClose?.addEventListener('click', closeTestDialog);
   dom.closeTest?.addEventListener('click', closeTestDialog);
   dom.del?.addEventListener('click', remove);
+  // 新建走向导：四步回答完再落盘；不想用可以跳过，直接在表单里填。
   dom.add?.addEventListener('click', () => {
     if (state.dirty && !window.confirm(t('当前改动还没保存，新建会丢失。继续？'))) return;
+    openWizard();
+  });
+  dom.wizClose?.addEventListener('click', closeWizard);
+  dom.wizSkip?.addEventListener('click', () => {
+    closeWizard();
     newDraft();
     dom.name.focus();
   });
+  dom.wizPrev?.addEventListener('click', () => {
+    wizard.step = Math.max(1, wizard.step - 1);
+    renderWizardStep();
+  });
+  dom.wizNext?.addEventListener('click', wizardNext);
+  dom.wizFinish?.addEventListener('click', () => {
+    dom.wizFinish.disabled = true;
+    finishWizard().catch((error) => notify(error.message, 'error'))
+      .finally(() => { dom.wizFinish.disabled = false; });
+  });
+  for (const radio of dom.wizard?.querySelectorAll('input[name="trg-wiz-type"]') || []) {
+    radio.addEventListener('change', syncWizardType);
+  }
 
   syncTypeFields();
   newDraft();

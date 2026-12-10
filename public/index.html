@@ -487,7 +487,141 @@
       </div>
     </section>
 
-<footer class="composer" id="composer">
+<!-- 新建自动化向导（UI-03）：四步回答「跑什么、什么时候跑、失败怎么办、确认」。
+     藏在对话框里，主表单仍是编辑已有触发器的地方；不想用向导可以直接关掉。 -->
+    <dialog class="sheet sheet-narrow" id="trg-wizard" aria-labelledby="trg-wizard-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="trg-wizard-title" data-i18n="新建自动化">新建自动化</h2>
+            <p class="sheet-sub" id="trg-wizard-progress"></p>
+          </div>
+          <button class="icon-btn" id="trg-wizard-close" type="button" aria-label="关闭向导" title="关闭" data-i18n-aria="关闭向导" data-i18n-title="关闭">
+            <svg class="ico"><use href="#i-close"/></svg>
+          </button>
+        </header>
+        <div class="sheet-body wiz-body">
+          <ol class="wiz-steps" id="trg-wizard-steps" aria-hidden="true">
+            <li data-step="1"><span>1</span><em data-i18n="触发方式">触发方式</em></li>
+            <li data-step="2"><span>2</span><em data-i18n="执行什么">执行什么</em></li>
+            <li data-step="3"><span>3</span><em data-i18n="执行策略">执行策略</em></li>
+            <li data-step="4"><span>4</span><em data-i18n="确认">确认</em></li>
+          </ol>
+
+          <section class="wiz-step" data-wiz-step="1">
+            <p class="wiz-question" data-i18n="什么时候执行？">什么时候执行？</p>
+            <div class="wiz-cards" role="radiogroup" aria-label="触发方式" data-i18n-aria="触发方式">
+              <label class="wiz-card">
+                <input type="radio" name="trg-wiz-type" value="schedule" checked>
+                <strong data-i18n="定时执行">定时执行</strong>
+                <small data-i18n="每隔一段时间自动跑一次。">每隔一段时间自动跑一次。</small>
+              </label>
+              <label class="wiz-card">
+                <input type="radio" name="trg-wiz-type" value="file">
+                <strong data-i18n="文件变化">文件变化</strong>
+                <small data-i18n="指定文件或目录发生变化后跑。">指定文件或目录发生变化后跑。</small>
+              </label>
+              <label class="wiz-card">
+                <input type="radio" name="trg-wiz-type" value="webhook">
+                <strong data-i18n="外部事件">外部事件</strong>
+                <small data-i18n="收到外部 HTTP 请求时跑一次。">收到外部 HTTP 请求时跑一次。</small>
+              </label>
+              <label class="wiz-card">
+                <input type="radio" name="trg-wiz-type" value="manual">
+                <strong data-i18n="手动执行">手动执行</strong>
+                <small data-i18n="只有你点「立即触发」时才跑。">只有你点「立即触发」时才跑。</small>
+              </label>
+            </div>
+          </section>
+
+          <section class="wiz-step" data-wiz-step="2" hidden>
+            <p class="wiz-question" data-i18n="执行哪个工作流？">执行哪个工作流？</p>
+            <label class="field">
+              <span data-i18n="名称">名称</span>
+              <input type="text" id="trg-wiz-name" maxlength="60" autocomplete="off" data-i18n-placeholder="例如：每半小时巡检" placeholder="例如：每半小时巡检">
+            </label>
+            <label class="field">
+              <span data-i18n="模板">模板</span>
+              <select id="trg-wiz-workflow"></select>
+            </label>
+            <label class="field">
+              <span data-i18n="参数">参数</span>
+              <textarea id="trg-wiz-params" rows="3" data-i18n-placeholder="一行一个：target=登录模块" placeholder="一行一个：target=登录模块"></textarea>
+              <small class="field-note" data-i18n="模板里 {{参数名}} 用这些值替换。只有纯文本。"></small>
+            </label>
+          </section>
+
+          <section class="wiz-step" data-wiz-step="3" hidden>
+            <p class="wiz-question" data-i18n="按什么策略执行？">按什么策略执行？</p>
+            <label class="field" data-wiz-for="schedule">
+              <span data-i18n="每隔多少秒">每隔多少秒</span>
+              <input type="number" id="trg-wiz-every" min="60" max="604800" step="60" value="900" inputmode="numeric">
+              <small class="field-note" data-i18n="最小 60 秒。桌面端在跑的时候才生效。"></small>
+            </label>
+            <div class="field" data-wiz-for="file" hidden>
+              <span data-i18n="监听路径">监听路径</span>
+              <textarea id="trg-wiz-paths" rows="2" data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）" placeholder="一行一个：src/、package.json（相对工作目录）"></textarea>
+              <small class="field-note" data-i18n="相对路径按这次运行的工作目录解析；默认递归子目录。"></small>
+              <label class="trg-check-inline">
+                <input type="checkbox" id="trg-wiz-recursive" checked>
+                <span data-i18n="递归监听子目录">递归监听子目录</span>
+              </label>
+              <label class="field">
+                <span data-i18n="去抖（秒）">去抖（秒）</span>
+                <input type="number" id="trg-wiz-debounce" min="5" max="3600" step="5" value="30" inputmode="numeric">
+              </label>
+            </div>
+            <div class="field" data-wiz-for="webhook" hidden>
+              <span data-i18n="口令（可选）">口令（可选）</span>
+              <input type="text" id="trg-wiz-secret" maxlength="64" autocomplete="off" data-i18n-placeholder="留空表示不设口令" placeholder="留空表示不设口令">
+              <small class="field-note" data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。">设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。</small>
+            </div>
+            <details class="wiz-advanced" id="trg-wiz-advanced">
+              <summary data-i18n="高级设置（限频、预算）">高级设置（限频、预算）</summary>
+              <div class="wiz-advanced-grid">
+                <label class="field">
+                  <span data-i18n="最小间隔（秒）">最小间隔（秒）</span>
+                  <input type="number" id="trg-wiz-min-interval" min="0" max="3600" step="10" value="60" inputmode="numeric">
+                </label>
+                <label class="field">
+                  <span data-i18n="每小时上限">每小时上限</span>
+                  <input type="number" id="trg-wiz-max-runs" min="1" max="240" step="1" value="6" inputmode="numeric">
+                </label>
+                <label class="field">
+                  <span data-i18n="预算用尽时">预算用尽时</span>
+                  <select id="trg-wiz-policy">
+                    <option value="stop" data-i18n="停止">停止</option>
+                    <option value="ask" data-i18n="等授权">等授权</option>
+                    <option value="degrade" data-i18n="降级继续">降级继续</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="最长运行（分钟）">最长运行（分钟）</span>
+                  <input type="number" id="trg-wiz-budget-minutes" min="0" max="1440" step="5" value="0" inputmode="numeric">
+                  <small class="field-note" data-i18n="0 表示用全局设置。只能比全局更严。">0 表示用全局设置。只能比全局更严。</small>
+                </label>
+              </div>
+            </details>
+          </section>
+
+          <section class="wiz-step" data-wiz-step="4" hidden>
+            <p class="wiz-question" data-i18n="确认后保存">确认后保存</p>
+            <dl class="wiz-summary" id="trg-wiz-summary"></dl>
+            <p class="field-note" data-i18n="保存后可以直接测试一次；测试只校验，不会创建运行。">保存后可以直接测试一次；测试只校验，不会创建运行。</p>
+          </section>
+        </div>
+        <footer class="sheet-foot">
+          <button class="wiz-skip" id="trg-wizard-skip" type="button" data-i18n="不用向导，直接填表">不用向导，直接填表</button>
+          <div class="foot-actions">
+            <button class="btn btn-quiet" id="trg-wizard-prev" type="button" data-i18n="上一步">上一步</button>
+            <button class="btn btn-primary" id="trg-wizard-next" type="button" data-i18n="下一步">下一步</button>
+            <button class="btn btn-primary" id="trg-wizard-finish" type="button" hidden data-i18n="保存并测试">保存并测试</button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <footer class="composer" id="composer">
       <!-- 执行环境摘要（UI-04）：显示「这一次实际以什么权限/配置运行」，
            而不是设置页里选了什么。有风险时自动展开。 -->
       <details class="env-summary" id="env-summary">

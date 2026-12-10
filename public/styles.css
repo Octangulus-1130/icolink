@@ -2798,7 +2798,7 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-form-hint { font-size: var(--text-sm); color: var(--warn); }
 .trg-status {
   flex: none;
-  width: 300px;
+  width: 340px;
   overflow: auto;
   padding: 16px;
   border-left: 1px solid var(--separator);
@@ -2813,6 +2813,136 @@ body[data-view="triggers"] .toolbar { display: none; }
 .trg-failures li { font-size: var(--text-xs); line-height: 1.5; color: var(--err); }
 .trg-failures time { color: var(--content-3); margin-right: 4px; }
 .trg-note { margin: 10px 0 0; font-size: var(--text-sm); line-height: 1.6; color: var(--content-3); }
+
+/* 监听健康（UI-03）：先回答「现在在不在监听」，再说细节与原因。
+   开关打开不等于在跑——这一块就是把这个差别摆到最上面。 */
+.trg-health {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: 10px 12px;
+  margin: 0 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  background: var(--sunken);
+}
+.trg-health-dot {
+  width: var(--dot); height: var(--dot); flex: none;
+  margin-top: 4px; border-radius: 50%;
+  background: var(--content-3);
+}
+.trg-health.is-ok .trg-health-dot { background: var(--ok); }
+.trg-health.is-warn .trg-health-dot { background: var(--warn); }
+.trg-health.is-error .trg-health-dot { background: var(--err); }
+.trg-health-text strong { display: block; font-size: var(--text-sm); font-weight: 600; }
+.trg-health-text p {
+  margin: 3px 0 0; font-size: var(--text-xs); line-height: 1.55; color: var(--content-3);
+}
+.trg-health-reasons {
+  list-style: none; margin: 0 0 12px; padding: 0;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.trg-health-reasons li {
+  padding-left: 9px; border-left: 2px solid var(--separator);
+  font-size: var(--text-xs); line-height: 1.5; color: var(--content-3);
+}
+.trg-health-reasons li.is-warn { color: var(--warn); border-left-color: var(--warn); }
+.trg-health-reasons li.is-error { color: var(--err); border-left-color: var(--err); }
+
+/* Webhook 接入信息：路径、两个头、去重窗口与可复制模板。 */
+.trg-webhook { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--separator); }
+.trg-webhook h3 { margin: 0 0 8px; font-size: var(--text-md); font-weight: 600; }
+.trg-kv-code dd code {
+  padding: 1px 4px; border-radius: 4px;
+  background: var(--track); color: var(--content-2);
+  font: 11px/1.45 var(--font-mono); word-break: break-all;
+}
+.trg-curl {
+  margin: 10px 0 8px; padding: 10px;
+  background: var(--sunken); border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  font: 11px/1.6 var(--font-mono); color: var(--content-2);
+  white-space: pre-wrap; word-break: break-all;
+}
+.trg-webhook .field-note { margin: 8px 0 0; }
+
+/* 新建向导（UI-03）：四步、卡片式触发方式、高级项折叠。
+   宽度跟着 .sheet-narrow；560px 以下卡片改单列、步骤只留序号。 */
+.wiz-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.wiz-steps { list-style: none; display: flex; gap: 6px; margin: 0; padding: 0; }
+.wiz-steps li {
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px;
+  padding: 6px 8px; border-radius: var(--radius-control);
+  background: var(--sunken); color: var(--content-3);
+  font-size: var(--text-xs); white-space: nowrap; overflow: hidden;
+}
+.wiz-steps li span {
+  width: 18px; height: 18px; flex: none; display: grid; place-items: center;
+  border-radius: 50%; background: var(--track);
+  font-size: 10px; font-variant-numeric: tabular-nums;
+}
+.wiz-steps li em { font-style: normal; overflow: hidden; text-overflow: ellipsis; }
+.wiz-steps li.is-current { background: var(--accent-weak); color: var(--accent-text); }
+.wiz-steps li.is-current span { background: var(--accent); color: #fff; }
+.wiz-steps li.is-done span { background: var(--ok); color: #fff; }
+.wiz-question { margin: 0 0 10px; font-size: var(--text-md); font-weight: 600; }
+.wiz-step .field { display: flex; flex-direction: column; gap: var(--space-2); margin: 0 0 12px; }
+.wiz-step .field > span { font-size: var(--text-sm); font-weight: 500; color: var(--content-2); }
+.wiz-step .field input[type="text"],
+.wiz-step .field input[type="number"],
+.wiz-step .field select,
+.wiz-step .field textarea {
+  width: 100%; padding: 6px 8px;
+  border: 1px solid var(--separator); border-radius: var(--radius-control);
+  background: var(--surface); color: var(--content);
+  font: inherit; font-size: var(--text-sm);
+}
+.wiz-step .field textarea { resize: vertical; min-height: 56px; }
+.wiz-step .field input:focus-visible,
+.wiz-step .field select:focus-visible,
+.wiz-step .field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wiz-cards { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.wiz-card {
+  position: relative; display: flex; flex-direction: column; gap: 3px;
+  padding: 11px 12px; cursor: pointer;
+  border: 1px solid var(--separator); border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+.wiz-card:hover { background: var(--hover); }
+.wiz-card input {
+  position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+}
+.wiz-card strong { font-size: var(--text-sm); font-weight: 600; }
+.wiz-card small { font-size: var(--text-xs); line-height: 1.5; color: var(--content-3); }
+.wiz-card.is-picked { border-color: var(--accent); background: var(--accent-weak); }
+.wiz-card:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wiz-advanced {
+  margin: 0 0 12px; padding: 8px 12px;
+  border: 1px solid var(--separator); border-radius: var(--radius-panel);
+}
+.wiz-advanced summary {
+  cursor: pointer; font-size: var(--text-sm); font-weight: 500; color: var(--content-2);
+}
+.wiz-advanced-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; margin-top: 10px; }
+.wiz-advanced-grid .field { margin: 0; }
+.wiz-summary {
+  display: grid; grid-template-columns: 92px 1fr; gap: 8px 12px;
+  margin: 0 0 10px; font-size: var(--text-sm);
+}
+.wiz-summary dt { color: var(--content-3); }
+.wiz-summary dd { margin: 0; color: var(--content); word-break: break-word; }
+.wiz-skip {
+  margin-right: auto; padding: 0; border: 0; background: none;
+  color: var(--content-3); font-size: var(--text-xs); text-decoration: underline;
+  cursor: pointer;
+}
+.wiz-skip:hover { color: var(--content); }
+
+@media (max-width: 560px) {
+  .wiz-cards, .wiz-advanced-grid { grid-template-columns: 1fr; }
+  .wiz-steps li em { display: none; }
+  .wiz-steps li { justify-content: center; }
+}
 
 /* 侧栏里的触发器列表 */
 .trg-list { list-style: none; margin: 0; padding: 4px 6px 10px; overflow: auto; flex: 1 1 auto; }

@@ -350,7 +350,11 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     started: [],
     async start(input) {
       this.started.push(input);
-      return { id: 'run_e2e0002', state: 'RUNNING' };
+      // publicRun() 会读 harnessIds：缺了它路由会在运行已启动之后抛 500，
+      // 界面上就是「跑起来了但弹出服务内部错误」。夹具按真实形状给。
+      return {
+        id: 'run_e2e0002', state: 'RUNNING', harnessIds: ['claude'], tasks: [], steps: [],
+      };
     },
   };
   const core = {
@@ -459,6 +463,17 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.match(await page.locator('#trg-secret-state').innerText(), /已设置口令/);
   assert.equal(await page.locator('#trg-secret-clear').isVisible(), true);
 
+  // Webhook 接入信息（UI-03）：路径、两个头、去重窗口要直接写出来，
+  // 不能让人去翻 README；口令仍然是只写字段，界面上只出现占位符。
+  const webhookText = await page.locator('#trg-status').innerText();
+  assert.match(webhookText, /Webhook 接入信息/);
+  assert.match(webhookText, /\/api\/triggers\/trg_[a-z0-9]+\/fire/);
+  assert.match(webhookText, /Authorization/);
+  assert.match(webhookText, /Bearer/);
+  assert.match(webhookText, /x-icolink-trigger-secret/);
+  assert.match(webhookText, /600 秒/);
+  assert.equal(webhookText.includes('s3cret'), false, '界面上不能出现口令明文');
+
   await page.fill('#trg-name', 'E2E 口令改名');
   // 有未保存修改：测试/触发必须禁用，否则跑的是磁盘上的旧配置。
   assert.equal(await page.locator('#trg-fire').isDisabled(), true);
@@ -473,10 +488,17 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.waitForTimeout(300);
   assert.equal(orchestrator.started.length, beforeFire + 1, '设了口令也要能从界面手动触发');
 
-  // 停用后人工触发仍可跑一次，但不会重新启用。
-  core.triggers.setEnabled(secured.trigger.id, false);
-  await page.click('#nav-triggers');
-  await page.click(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
+  // 停用后人工触发仍可跑一次，但不会重新启用。用界面停用：既验证开关本身，
+  // 也验证健康块会立刻从「正在监听」变成「已停用」，而不是只写一句「已启用」。
+  await page.uncheck('#trg-enabled');
+  await page.click('#trg-save');
+  await page.waitForFunction(() => document.querySelector('#trg-form-hint')?.hidden === true);
+  await page.waitForFunction(
+    () => document.querySelector('.trg-health')?.textContent.includes('已停用'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(core.triggers.get(secured.trigger.id).enabled, false);
   const beforeManual = orchestrator.started.length;
   await page.click('#trg-fire');
   await page.waitForTimeout(300);
@@ -499,6 +521,33 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.waitForSelector('#trg-test-dialog[open]');
   assert.match(await page.locator('#trg-test-body').innerText(), /递归/);
   await page.click('#trg-test-close');
+
+  // 新建向导（UI-03）：四步走完再保存，保存后立刻测试一次。
+  // 触发方式用卡片选，不必先理解「schedule」是什么。
+  await page.click('#trg-new');
+  await page.waitForSelector('#trg-wizard[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#trg-wizard-progress').innerText(), /第 1 \/ 4 步/);
+  await page.locator('.wiz-card').filter({ hasText: '定时执行' }).click();
+  await page.click('#trg-wizard-next');
+  assert.match(await page.locator('#trg-wizard-progress').innerText(), /第 2 \/ 4 步/);
+  await page.fill('#trg-wiz-name', 'E2E 向导');
+  await page.selectOption('#trg-wiz-workflow', workflow.id);
+  await page.click('#trg-wizard-next');
+  await page.fill('#trg-wiz-every', '600');
+  await page.click('#trg-wizard-next');
+  const wizardSummary = await page.locator('#trg-wiz-summary').innerText();
+  assert.match(wizardSummary, /E2E 向导/);
+  assert.match(wizardSummary, /10 分钟/);
+  await page.click('#trg-wizard-finish');
+  // 「保存并测试」不能只保存：测试对话框要自己弹出来。
+  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 10_000 });
+  await page.click('#trg-test-close');
+  const wizCreated = core.triggers.list().find((item) => item.name === 'E2E 向导');
+  assert.ok(wizCreated, '向导保存后应该有一条触发器');
+  assert.equal(wizCreated.schedule.everySec, 600);
+  assert.equal(wizCreated.workflowId, workflow.id);
+  // 状态面板先回答「在不在监听」，而不是只写「已启用」。
+  assert.match(await page.locator('.trg-health').innerText(), /正在监听/);
 
   // 跨项目共享（U03/U05）：预检规范化路径 + 目录类型；撤销后列表与后端都清空。
   await page.click('#nav-sessions');
