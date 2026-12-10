@@ -42,8 +42,6 @@ test('静态白名单覆盖 public 下的每个 .js 模块', () => {
 
 test('静态白名单没有指向不存在的文件', () => {
   const names = new Set(listFiles(PUBLIC));
-  const missing = [...STATIC_FILES.values()]
-    .map(([file]) => file)
-    .filter((file) => !names.has(file));
+  const missing = [...STATIC_FILES.values()].map(([file]) => file).filter((file) => !names.has(file));
   assert.deepEqual([...new Set(missing)], [], `STATIC_FILES 指向了不存在的文件：${missing.join('、')}`);
 });

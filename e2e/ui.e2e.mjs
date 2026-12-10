@@ -36,33 +36,39 @@ const HARNESSES = ['workbuddy', 'dsh'];
 
 function seedTemplates(dir) {
   const store = new WorkflowStore(path.join(dir, 'workflows.json'));
-  const created = store.create(normalizeTemplate({
-    name: '子流程：取数',
-    defaults: { harnesses: ['workbuddy'] },
-    graph: {
-      tasks: [
-        { id: 'x', kind: 'agent', title: '取数', description: '把数据取回来' },
-        { id: 'y', kind: 'agent', title: '校验', description: '校验数据', dependencies: ['x'] },
-      ],
-    },
-  }), { harnessIds: HARNESSES });
+  const created = store.create(
+    normalizeTemplate({
+      name: '子流程：取数',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          { id: 'x', kind: 'agent', title: '取数', description: '把数据取回来' },
+          { id: 'y', kind: 'agent', title: '校验', description: '校验数据', dependencies: ['x'] },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   assert.equal(created.ok, true, created.error);
   const child = created.workflow;
 
-  store.create(normalizeTemplate({
-    name: '并行 + 汇合 + 子流程',
-    defaults: { harnesses: ['workbuddy'] },
-    graph: {
-      tasks: [
-        { id: 'a', kind: 'agent', title: '方案 A', description: '写 A' },
-        { id: 'b', kind: 'agent', title: '方案 B', description: '写 B' },
-        { id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'any', joinCount: 1 },
-        { id: 's', kind: 'subflow', title: '子流程', dependencies: [], templateId: child.id },
-    { id: 'd', kind: 'agent', title: '子流程收口', description: '整理子流程产出', dependencies: ['s'] },
-        { id: 'c', kind: 'agent', title: '收口', description: '汇总', dependencies: ['j'] },
-      ],
-    },
-  }), { harnessIds: HARNESSES });
+  store.create(
+    normalizeTemplate({
+      name: '并行 + 汇合 + 子流程',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          { id: 'a', kind: 'agent', title: '方案 A', description: '写 A' },
+          { id: 'b', kind: 'agent', title: '方案 B', description: '写 B' },
+          { id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'any', joinCount: 1 },
+          { id: 's', kind: 'subflow', title: '子流程', dependencies: [], templateId: child.id },
+          { id: 'd', kind: 'agent', title: '子流程收口', description: '整理子流程产出', dependencies: ['s'] },
+          { id: 'c', kind: 'agent', title: '收口', description: '汇总', dependencies: ['j'] },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   return store;
 }
 
@@ -81,7 +87,9 @@ function fakeCore(dir) {
         bridgeEndpoint: () => '',
       },
       projects: {
-        get: () => null, rootsFor: () => [dir], list: () => [],
+        get: () => null,
+        rootsFor: () => [dir],
+        list: () => [],
       },
       store: {
         file: path.join(dir, 'runs.json'),
@@ -185,10 +193,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   });
   assert.equal(disabledState.disabled, true, '未输入时发送按钮应禁用');
   assert.equal(disabledState.opacity, '1', '禁用按钮不应再整体降透明度');
-  assert.ok(
-    disabledState.ratio >= 4.5,
-    `禁用按钮文字对比度应 ≥ 4.5，实际 ${disabledState.ratio.toFixed(2)}`,
-  );
+  assert.ok(disabledState.ratio >= 4.5, `禁用按钮文字对比度应 ≥ 4.5，实际 ${disabledState.ratio.toFixed(2)}`);
 
   // 工作流视图：预置模板应该出现在侧栏，点开之后画布上有汇合与子流程节点。
   await page.click('#nav-workflows');
@@ -214,9 +219,9 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await page.locator('.wf-node .wf-node-icon svg use').count(), nodeCount);
   assert.equal(await page.locator('.wf-node .wf-node-status').count(), nodeCount);
   const canvasBox = await page.locator('#wf-canvas').boundingBox();
-  const nodeBoxes = await page.locator('.wf-node').evaluateAll(
-    (nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()),
-  );
+  const nodeBoxes = await page
+    .locator('.wf-node')
+    .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
   for (const box of nodeBoxes) {
     assert.ok(box.left >= canvasBox.x - 2, '节点应在画布内（左）');
     assert.ok(box.right <= canvasBox.x + canvasBox.width + 2, '节点应在画布内（右）');
@@ -228,7 +233,9 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   for (let index = 0; index < 7; index += 1) await page.click('#wf-zoom-out');
   await page.waitForSelector('.wf-canvas.is-zoom-far', { timeout: 5_000 });
   assert.equal(
-    await page.locator('.wf-node.kind-agent .wf-node-body').first()
+    await page
+      .locator('.wf-node.kind-agent .wf-node-body')
+      .first()
       .evaluate((node) => getComputedStyle(node).display),
     'none',
     '远景应隐藏节点说明',
@@ -286,12 +293,23 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.evaluate(() => {
     const node = document.querySelector('.wf-node[data-id="a"]');
     const rect = node.getBoundingClientRect();
-    node.dispatchEvent(new PointerEvent('pointerdown', {
-      bubbles: true, cancelable: true, button: 0, clientX: rect.left + 10, clientY: rect.top + 10,
-    }));
-    window.dispatchEvent(new PointerEvent('pointermove', {
-      bubbles: true, cancelable: true, clientX: rect.left + 120, clientY: rect.top + 120,
-    }));
+    node.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: rect.left + 10,
+        clientY: rect.top + 10,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + 120,
+        clientY: rect.top + 120,
+      }),
+    );
     window.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));
   });
   const afterDrag = await page.evaluate(() => {
@@ -328,7 +346,9 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 4);
   await page.locator('#wf-canvas').focus();
   await page.keyboard.press('Control+z');
-  await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 6, null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 6, null, {
+    timeout: 5_000,
+  });
 
   // 属性分组折叠（U04）：点节点后按段折叠，再展开。
   await page.locator('.wf-node[data-id="a"]').click();
@@ -416,10 +436,10 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const target = projects.create({ name: 'B 项目', cwd: beta, allowedRoots: [beta] }, { globalRoots });
   assert.equal(target.ok, true, target.error);
   // 预置一条 A → B 的共享，供撤销用例使用。
-  const projectShares = new ProjectShareStore(
-    path.join(base, 'shares.json'),
-    { projects, globalRoots: () => globalRoots },
-  );
+  const projectShares = new ProjectShareStore(path.join(base, 'shares.json'), {
+    projects,
+    globalRoots: () => globalRoots,
+  });
   projectShares.create({
     fromProjectId: created.project.id,
     toProjectId: target.project.id,
@@ -435,7 +455,11 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
       // publicRun() 会读 harnessIds：缺了它路由会在运行已启动之后抛 500，
       // 界面上就是「跑起来了但弹出服务内部错误」。夹具按真实形状给。
       return {
-        id: 'run_e2e0002', state: 'RUNNING', harnessIds: ['claude'], tasks: [], steps: [],
+        id: 'run_e2e0002',
+        state: 'RUNNING',
+        harnessIds: ['claude'],
+        tasks: [],
+        steps: [],
       };
     },
   };
@@ -489,7 +513,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.click('#trg-list .trg-item');
   await page.waitForSelector('#trg-test:not([disabled])', { timeout: 5_000 });
   // VIS-05：表单分区与「仅手动」健康标题；分区不是新字段，原有控件都还在。
-  assert.equal(await page.locator('.trg-section-title').count() >= 4, true);
+  assert.equal((await page.locator('.trg-section-title').count()) >= 4, true);
   assert.match(await page.locator('#trg-status').innerText(), /仅手动触发/);
   assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /仅手动/);
   await page.click('#trg-test');
@@ -532,13 +556,16 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   );
 
   // 口令只写 + 人工触发（复审 P1/P2）：编辑不能清空口令，界面也必须点得动。
-  const secured = core.triggers.create({
-    name: 'E2E 口令',
-    workflowId: workflow.id,
-    type: 'webhook',
-    secret: 's3cret',
-    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
-  }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  const secured = core.triggers.create(
+    {
+      name: 'E2E 口令',
+      workflowId: workflow.id,
+      type: 'webhook',
+      secret: 's3cret',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+    },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
   assert.equal(secured.ok, true, secured.error);
   // 已经切走过一次，这里没有脏标记：回会话再进触发器，强制刷新列表。
   await page.click('#nav-sessions');
@@ -593,12 +620,15 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.equal(core.triggers.get(secured.trigger.id).enabled, false);
 
   // 文件监听默认递归：测试结果要能看见「递归」，不是旧文案的「不递归」。
-  const fileTrigger = core.triggers.create({
-    name: 'E2E 监听',
-    workflowId: workflow.id,
-    type: 'file',
-    files: { paths: ['docs'], debounceSec: 30 },
-  }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  const fileTrigger = core.triggers.create(
+    {
+      name: 'E2E 监听',
+      workflowId: workflow.id,
+      type: 'file',
+      files: { paths: ['docs'], debounceSec: 30 },
+    },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
   assert.equal(fileTrigger.ok, true, fileTrigger.error);
   await page.click('#nav-sessions');
   await page.click('#nav-triggers');
@@ -655,14 +685,18 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   // 共享表单改竖排后，字段仍应全在；滚到底时标题与关闭按钮不能跟着滚走。
   assert.equal(await page.locator('#project-shares .share-compose .field').count(), 2);
   const sheetBody = page.locator('#project-dialog .sheet-body');
-  await sheetBody.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await sheetBody.evaluate((node) => {
+    node.scrollTop = node.scrollHeight;
+  });
   const headPinned = await page.locator('#project-dialog .sheet-head').evaluate((head) => {
     const rect = head.getBoundingClientRect();
     const dialog = head.closest('dialog').getBoundingClientRect();
     return rect.top >= dialog.top - 1 && rect.bottom <= dialog.bottom + 1;
   });
   assert.equal(headPinned, true, '对话框滚到底后标题不应滚出视口');
-  await sheetBody.evaluate((node) => { node.scrollTop = 0; });
+  await sheetBody.evaluate((node) => {
+    node.scrollTop = 0;
+  });
 
   // 只读目录浏览（U04 尾项）：打开浏览器 → 进入 docs → 把目录加入共享路径。
   // 纯 Web 没有原生选择器，这里验证服务端列目录与前端写回是同一条链。
@@ -698,15 +732,16 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   await page.check('#share-allow-sensitive');
   assert.equal(await page.locator('#share-create').isDisabled(), false);
 
-  await page.locator('#share-outgoing li')
+  await page
+    .locator('#share-outgoing li')
     .filter({ hasText: 'B 项目' })
     .getByRole('button', { name: '撤销' })
     .click();
   await page.waitForSelector('#confirm-dialog[open]');
   assert.match(await page.locator('#confirm-message').innerText(), /B 项目/);
   await page.click('#confirm-ok');
-  await page.waitForFunction(
-    () => document.querySelector('#share-outgoing')?.innerText.includes('还没有共享'),
+  await page.waitForFunction(() =>
+    document.querySelector('#share-outgoing')?.innerText.includes('还没有共享'),
   );
   assert.equal(projectShares.list({ fromProjectId: created.project.id }).length, 0);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
@@ -726,13 +761,17 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
 
   const core = {
     config: {
-      get settings() { return configStore.settings; },
+      get settings() {
+        return configStore.settings;
+      },
       mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
       listHarnessesAsync: async () => HARNESSES.map((id) => ({ id, name: id, detected: true })),
       findHarness: (id) => ({ id, name: id, detected: true }),
       secretsSummary: () => ({ detected: [], missing: [] }),
       bridgeEndpoint: () => '',
-      get mcpClients() { return configStore.mcpClients; },
+      get mcpClients() {
+        return configStore.mcpClients;
+      },
       upsertMcpClient: (raw) => configStore.upsertMcpClient(raw),
       removeMcpClient: (id) => configStore.removeMcpClient(id),
     },
@@ -796,7 +835,9 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   await page.fill('#mcp-client-max-active', '3');
   await page.fill('#mcp-client-max-per-minute', '20');
   await page.click('#mcp-client-save');
-  await page.waitForFunction(() => document.querySelector('#mcp-client-list')?.innerText.includes('Work（work）'));
+  await page.waitForFunction(() =>
+    document.querySelector('#mcp-client-list')?.innerText.includes('Work（work）'),
+  );
 
   const listText = await page.locator('#mcp-client-list').innerText();
   assert.match(listText, /活跃 3 \/ 每分钟 20/);
@@ -805,7 +846,8 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   assert.match(listText, /default（内置，只读）/);
 
   // 编辑：字段要回填，改完能保存。
-  await page.locator('#mcp-client-list li')
+  await page
+    .locator('#mcp-client-list li')
     .filter({ hasText: 'Work（work）' })
     .getByRole('button', { name: '编辑' })
     .click();
@@ -813,7 +855,9 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   assert.equal(await page.locator('#mcp-client-workspace-roots').inputValue(), base);
   await page.fill('#mcp-client-name', 'Work 2');
   await page.click('#mcp-client-save');
-  await page.waitForFunction(() => document.querySelector('#mcp-client-list')?.innerText.includes('Work 2（work）'));
+  await page.waitForFunction(() =>
+    document.querySelector('#mcp-client-list')?.innerText.includes('Work 2（work）'),
+  );
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -838,22 +882,56 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
     endedAt: new Date(baseAt + 60_000).toISOString(),
     steps: [
       {
-        id: 's1', taskId: 't1', harnessId: 'workbuddy', state: 'COMPLETED', label: '分析', deliverable: true, attempt: 1, durationMs: 1200, output: 'ok',
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '分析',
+        deliverable: true,
+        attempt: 1,
+        durationMs: 1200,
+        output: 'ok',
       },
       {
-        id: 's2', taskId: 't2', harnessId: 'workbuddy', state: 'FAILED', label: '实现', deliverable: true, attempt: 2, error: '命令失败', output: '',
+        id: 's2',
+        taskId: 't2',
+        harnessId: 'workbuddy',
+        state: 'FAILED',
+        label: '实现',
+        deliverable: true,
+        attempt: 2,
+        error: '命令失败',
+        output: '',
       },
     ],
     graph: {
       tasks: [
         {
-          id: 't1', title: '分析', status: 'COMPLETED', assignedHarness: 'workbuddy', dependencies: [], attempts: 1, artifacts: [],
+          id: 't1',
+          title: '分析',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
         },
         {
-          id: 't2', title: '实现', status: 'FAILED', assignedHarness: 'workbuddy', dependencies: ['t1'], attempts: 2, needsHuman: true, artifacts: [],
+          id: 't2',
+          title: '实现',
+          status: 'FAILED',
+          assignedHarness: 'workbuddy',
+          dependencies: ['t1'],
+          attempts: 2,
+          needsHuman: true,
+          artifacts: [],
         },
         {
-          id: 't3', title: '汇合', status: 'PENDING', dependencies: ['t2'], join: { mode: 'quorum', count: 2 }, artifacts: [],
+          id: 't3',
+          title: '汇合',
+          status: 'PENDING',
+          dependencies: ['t2'],
+          join: { mode: 'quorum', count: 2 },
+          artifacts: [],
         },
       ],
       nodeMap: {},
@@ -928,9 +1006,15 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.equal(await page.locator('.run-task.is-needs-human').count(), 1);
   assert.equal(await page.locator('.run-task.is-static').count(), 1, '没有输出卡片的行不应是按钮');
   const taskText = await page.locator('.run-task').allInnerTexts();
-  assert.ok(taskText.some((line) => line.includes('汇合') && line.includes('够数即可')), '任务行要显示汇合策略');
+  assert.ok(
+    taskText.some((line) => line.includes('汇合') && line.includes('够数即可')),
+    '任务行要显示汇合策略',
+  );
   // 错误诊断（UI-04）：任务行不再只甩原文，先给「标题 · 原因」。
-  assert.ok(taskText.some((line) => line.includes('执行失败 · 命令失败')), `错误应可读，实际：${taskText.join(' | ')}`);
+  assert.ok(
+    taskText.some((line) => line.includes('执行失败 · 命令失败')),
+    `错误应可读，实际：${taskText.join(' | ')}`,
+  );
 
   // 运行概况（UI-04）：完成/失败/总任务分开计数，主要问题与技术详情可见。
   await page.waitForSelector('#run-overview:not([hidden])');
@@ -939,16 +1023,16 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.match(overview, /失败/);
   assert.match(overview, /总任务/);
   assert.match(overview, /主要问题/);
-  assert.match(
-    await page.locator('#ro-technical-text').evaluate((el) => el.textContent),
-    /kind: /,
-  );
+  assert.match(await page.locator('#ro-technical-text').evaluate((el) => el.textContent), /kind: /);
   // VIS-04：堆叠条按状态分段；待人工只作为附注，不单独占一段。
   assert.equal(await page.locator('#ro-progress .ro-seg').count(), 3);
-  const segmentLabels = await page.locator('#ro-progress .ro-seg').evaluateAll(
-    (nodes) => nodes.map((node) => node.getAttribute('aria-label')),
+  const segmentLabels = await page
+    .locator('#ro-progress .ro-seg')
+    .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+  assert.ok(
+    segmentLabels.every((label) => /^.+ \d+ \/ 3（\d+%）$/.test(label)),
+    segmentLabels.join(' | '),
   );
-  assert.ok(segmentLabels.every((label) => /^.+ \d+ \/ 3（\d+%）$/.test(label)), segmentLabels.join(' | '));
   assert.match(await page.locator('#ro-progress-note').innerText(), /共 3 个任务/);
   assert.match(await page.locator('#ro-human').innerText(), /其中 1 个任务需要人工处理/);
   assert.match(await page.locator('#ro-problem-kind').innerText(), /执行失败/);
@@ -962,24 +1046,26 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.equal(await page.locator('#run-timeline li').count(), 24);
   assert.match(await page.locator('#run-timeline-note').innerText(), /已加载 24 条/);
   await page.click('#run-timeline-more');
-  await page.waitForFunction(() => document.querySelectorAll('#run-timeline li').length === 30, null, { timeout: 5_000 });
+  await page.waitForFunction(() => document.querySelectorAll('#run-timeline li').length === 30, null, {
+    timeout: 5_000,
+  });
   assert.match(await page.locator('#run-timeline-note').innerText(), /已加载 30 条/);
   assert.match(await page.locator('#run-timeline').innerText(), /事件 1/);
   assert.equal(await page.locator('#run-timeline-more').isHidden(), true, '翻到头后按钮应隐藏');
   // VIS-06：减少动态效果时，过渡被压到接近 0，但状态仍由文字/颜色表达。
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  const reduced = await page.locator('#send-btn').evaluate(
-    (node) => getComputedStyle(node).transitionDuration,
-  );
+  const reduced = await page
+    .locator('#send-btn')
+    .evaluate((node) => getComputedStyle(node).transitionDuration);
   assert.ok(Number.parseFloat(reduced) < 0.01, `reduced motion 应关闭过渡，实际 ${reduced}`);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
   // VIS-07：390px 下工具条只留图标，不能被挤出视口。
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(320);
-  const toolbarRight = await page.locator('.toolbar-actions').evaluate(
-    (node) => node.getBoundingClientRect().right,
-  );
+  const toolbarRight = await page
+    .locator('.toolbar-actions')
+    .evaluate((node) => node.getBoundingClientRect().right);
   assert.ok(toolbarRight <= 391, `工具条不应超出 390px，实际 ${toolbarRight}`);
   assert.equal(
     await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth <= 1),
@@ -1005,13 +1091,19 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
 
   const core = {
     config: {
-      get settings() { return configStore.settings; },
+      get settings() {
+        return configStore.settings;
+      },
       updateSettings: (patch) => configStore.updateSettings(patch),
       mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
       // 向导第二步要真的看到执行者：返回完整状态，而不是空列表。
-      listHarnessesAsync: async () => HARNESSES.map((id) => ({
-        id, name: id, detected: true, authStatus: 'ready',
-      })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({
+          id,
+          name: id,
+          detected: true,
+          authStatus: 'ready',
+        })),
       findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
       secretsSummary: () => ({ detected: [], missing: [] }),
       bridgeEndpoint: () => '',
@@ -1023,7 +1115,10 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
     triggerManager: {
       running: false,
       statusOf: () => ({
-        armed: false, templateMissing: false, missingHarness: [], label: '',
+        armed: false,
+        templateMissing: false,
+        missingHarness: [],
+        label: '',
       }),
     },
     projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
@@ -1035,7 +1130,10 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
     },
     orchestrator: {
       start: async () => ({
-        id: 'run_e2e0004', state: 'RUNNING', harnessIds: ['workbuddy'], steps: [],
+        id: 'run_e2e0004',
+        state: 'RUNNING',
+        harnessIds: ['workbuddy'],
+        steps: [],
       }),
     },
   };
@@ -1084,15 +1182,9 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   // 示例只填进输入框，不替用户发送。
   assert.match(await page.locator('#prompt').inputValue(), /两个执行者/);
   assert.equal(await page.locator('#onboard-card').isHidden(), true, '完成后入口卡片应消失');
-  assert.equal(
-    await page.evaluate(() => window.localStorage.getItem('icolink.onboarded')),
-    'done',
-  );
+  assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.onboarded')), 'done');
   assert.equal(configStore.settings.sandbox.mode, 'prefer');
-  assert.equal(
-    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
-    work,
-  );
+  assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.cwd')), work);
 
   // 设置 → 关于：随时可以重新打开；这次跳过，不改变已有配置。
   await page.click('#open-settings');
@@ -1110,15 +1202,14 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
   assert.match(await page.locator('#wf-example-dialog').innerText(), /并行评审/);
-  await page.locator('.wf-example')
+  await page
+    .locator('.wf-example')
     .filter({ hasText: '并行评审' })
     .getByRole('button', { name: '使用这个示例' })
     .click();
-  await page.waitForFunction(
-    () => !document.querySelector('#wf-example-dialog')?.open,
-    null,
-    { timeout: 10_000 },
-  );
+  await page.waitForFunction(() => !document.querySelector('#wf-example-dialog')?.open, null, {
+    timeout: 10_000,
+  });
   const created = core.workflows.list().find((item) => item.name === '并行评审');
   assert.ok(created, '示例应建成一份真模板');
   assert.equal(core.workflows.get(created.id).graph.tasks.length, 4);
@@ -1131,11 +1222,9 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#help-dialog[open]').count(), 0);
   await page.keyboard.press('Escape');
-  await page.waitForFunction(
-    () => !document.querySelector('#settings-dialog')?.open,
-    null,
-    { timeout: 5_000 },
-  );
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open, null, {
+    timeout: 5_000,
+  });
 
   // UI-07 窄屏：两栏改为上下堆叠，状态/配置落到下方，页面不横向溢出。
   await page.click('#nav-triggers');
@@ -1147,9 +1236,7 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
     await page.locator('.trg-body').evaluate((el) => getComputedStyle(el).flexDirection),
     'column',
   );
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  );
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(overflow <= 1, `窄屏不应横向溢出，实际多出 ${overflow}px`);
   const formBox = await page.locator('#trg-form').boundingBox();
   const statusBox = await page.locator('#trg-status').boundingBox();
@@ -1161,10 +1248,7 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.waitForSelector('.wf-body');
   await page.setViewportSize({ width: 760, height: 900 });
   await page.waitForTimeout(320);
-  assert.equal(
-    await page.locator('.wf-body').evaluate((el) => getComputedStyle(el).flexDirection),
-    'column',
-  );
+  assert.equal(await page.locator('.wf-body').evaluate((el) => getComputedStyle(el).flexDirection), 'column');
   const canvasBox = await page.locator('#wf-canvas').boundingBox();
   const inspectorBox = await page.locator('#wf-inspector').boundingBox();
   assert.ok(inspectorBox.y >= canvasBox.y + 100, '配置面板应落在画布下方');
@@ -1176,18 +1260,14 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.selectOption('#set-theme', 'dark');
   // 主题预览会改 CSS 变量；用 DOM 点击避开 Playwright 的稳定性重试。
   await page.evaluate(() => document.querySelector('#save-settings')?.click());
-  await page.waitForFunction(
-    () => document.documentElement.dataset.theme === 'dark',
-    null,
-    { timeout: 5_000 },
-  );
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', null, {
+    timeout: 5_000,
+  });
   await page.selectOption('#set-theme', 'light');
   await page.evaluate(() => document.querySelector('#save-settings')?.click());
-  await page.waitForFunction(
-    () => document.documentElement.dataset.theme === 'light',
-    null,
-    { timeout: 5_000 },
-  );
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', null, {
+    timeout: 5_000,
+  });
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
 
@@ -1248,7 +1328,15 @@ test('UI 冒烟：产物 / 工作空间 / 统计审计三个面板各自打开',
     endedAt: new Date(baseAt + 30_000).toISOString(),
     steps: [
       {
-        id: 's1', taskId: 't1', harnessId: 'workbuddy', state: 'COMPLETED', label: '产出', deliverable: true, attempt: 1, durationMs: 800, output: 'ok',
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '产出',
+        deliverable: true,
+        attempt: 1,
+        durationMs: 800,
+        output: 'ok',
       },
     ],
     graph: {
