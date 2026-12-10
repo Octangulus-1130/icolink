@@ -5,6 +5,18 @@
 
 ## 未发布
 
+### CLI 命令模块化收口（Batch 3 完成）
+
+- 新增 `bin/commands/run.js`（run / resume）与 `bin/commands/workspaces.js`
+  （app / list / branch / prune-branches）；`pad` / `displayWidth` 随 list
+  命令迁走，`ROOT` 只在需要它的模块里定义。
+- `bin/icolink.js` 从 1,253 行降到 **174** 行：只剩 `parseArgs`、命令分发、
+  `main` 与帮助文本。
+- 冒烟：`list`、`budget`、`recover list`、`audit status`、`triggers list`、
+  `workflows list`、`mcp-clients list` 均正常。
+- 验证：全量 1,346 通过 / 0 失败；E2E 5/5；lint 0 error；依赖图
+  160 模块 / 0 环。**Batch 3 完成。**
+
 ### CLI 工作流与 MCP 客户端命令迁出（Batch 3e 续）
 
 - 新增 `bin/commands/workflows.js`、`bin/commands/mcp-clients.js`；
