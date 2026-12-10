@@ -855,3 +855,113 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.equal(await page.locator('#run-timeline-more').isHidden(), true, '翻到头后按钮应隐藏');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
+
+test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打开', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-onboard-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const work = path.join(base, 'work');
+  fs.mkdirSync(work, { recursive: true });
+  const configFile = path.join(base, 'config.json');
+  fs.writeFileSync(configFile, '{}');
+  const configStore = new ConfigStore(
+    configFile,
+    path.join(base, 'capabilities.json'),
+    path.join(base, 'mcp-clients.json'),
+  );
+  configStore.updateSettings({ workspaceRoots: [work], sandbox: { mode: 'off' }, budget: {} });
+
+  const core = {
+    config: {
+      get settings() { return configStore.settings; },
+      updateSettings: (patch) => configStore.updateSettings(patch),
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      // 向导第二步要真的看到执行者：返回完整状态，而不是空列表。
+      listHarnessesAsync: async () => HARNESSES.map((id) => ({
+        id, name: id, detected: true, authStatus: 'ready',
+      })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    // 全新安装：没有项目、没有历史，向导入口才该出现。
+    workflows: new WorkflowStore(path.join(base, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+    },
+    orchestrator: {
+      start: async () => ({
+        id: 'run_e2e0004', state: 'RUNNING', harnessIds: ['workbuddy'], steps: [],
+      }),
+    },
+  };
+
+  const token = 'e2e-onboard-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+
+  // 首次进入只出现卡片，不自动弹模态。
+  await page.waitForSelector('#onboard-card:not([hidden])', { timeout: 10_000 });
+  assert.equal(await page.locator('#onboard[open]').count(), 0, '首次进入不该自动弹模态');
+
+  await page.click('#onboard-start');
+  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#onboard-progress').innerText(), /第 1 \/ 4 步/);
+  assert.equal(await page.locator('#onboard-cwd').inputValue(), work);
+
+  await page.click('#onboard-next');
+  assert.match(await page.locator('#onboard-progress').innerText(), /第 2 \/ 4 步/);
+  assert.match(await page.locator('#onboard-harness-list').innerText(), /workbuddy/);
+  assert.match(await page.locator('#onboard-harness-note').innerText(), /2 个可用/);
+
+  await page.click('#onboard-next');
+  assert.match(await page.locator('#onboard-progress').innerText(), /第 3 \/ 4 步/);
+  // 选「优先隔离」：保存后设置里应是 prefer，而不是悄悄留在 off。
+  await page.locator('.onboard-sandbox .wiz-card').filter({ hasText: '优先隔离' }).click();
+
+  await page.click('#onboard-next');
+  assert.match(await page.locator('#onboard-progress').innerText(), /第 4 \/ 4 步/);
+  await page.locator('.onboard-sample').filter({ hasText: '多执行者协作' }).click();
+  await page.click('#onboard-finish');
+  await page.waitForFunction(() => !document.querySelector('#onboard')?.open, null, { timeout: 5_000 });
+
+  // 示例只填进输入框，不替用户发送。
+  assert.match(await page.locator('#prompt').inputValue(), /两个执行者/);
+  assert.equal(await page.locator('#onboard-card').isHidden(), true, '完成后入口卡片应消失');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.onboarded')),
+    'done',
+  );
+  assert.equal(configStore.settings.sandbox.mode, 'prefer');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    work,
+  );
+
+  // 设置 → 关于：随时可以重新打开；这次跳过，不改变已有配置。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.click('#onboard-reopen');
+  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#settings-dialog[open]').count(), 0, '重新打开时应先收起设置');
+  assert.match(await page.locator('#onboard-progress').innerText(), /第 1 \/ 4 步/);
+  await page.click('#onboard-skip');
+  await page.waitForFunction(() => !document.querySelector('#onboard')?.open, null, { timeout: 5_000 });
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});

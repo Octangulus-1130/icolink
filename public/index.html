@@ -292,6 +292,18 @@
         <p class="empty-kicker" data-i18n="协作模式">协作模式</p>
         <h2 class="empty-mode" id="empty-mode-name"></h2>
         <p class="empty-desc" id="empty-mode-desc"></p>
+        <!-- 首次使用入口（UI-06）：不自动弹模态，先给一张卡片。
+             没有项目也完全能先跑一条指令——向导随时可跳过。 -->
+        <div class="onboard-card" id="onboard-card" hidden>
+          <div class="onboard-card-text">
+            <strong data-i18n="第一次用 icolink？">第一次用 icolink？</strong>
+            <p data-i18n="花一分钟：选工作目录、确认执行者、了解目录边界，再跑第一个任务。">花一分钟：选工作目录、确认执行者、了解目录边界，再跑第一个任务。</p>
+          </div>
+          <div class="onboard-card-actions">
+            <button class="btn btn-primary" id="onboard-start" type="button" data-i18n="开始快速开始">开始快速开始</button>
+            <button class="btn btn-quiet" id="onboard-dismiss" type="button" data-i18n="不再显示">不再显示</button>
+          </div>
+        </div>
       </section>
 
       <div class="channels" id="channels" role="region" aria-label="各 Harness 的实时输出" data-i18n-aria="各 Harness 的实时输出" hidden></div>
@@ -650,6 +662,89 @@
           <div class="foot-actions">
             <button class="btn btn-quiet" id="scope-picker-cancel" type="button" data-i18n="取消">取消</button>
             <button class="btn btn-primary" id="scope-picker-apply" type="button" data-i18n="应用">应用</button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <!-- 首次使用向导（UI-06）：四步，但每一步都能跳过。
+         不强迫配置沙箱、不强迫建项目：没有项目也能先跑一条简单任务。 -->
+    <dialog class="sheet sheet-onboard" id="onboard" aria-labelledby="onboard-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="onboard-title" data-i18n="快速开始">快速开始</h2>
+            <p class="sheet-sub" id="onboard-progress"></p>
+          </div>
+          <button class="icon-btn" id="onboard-close" type="button" aria-label="关闭快速开始" title="关闭" data-i18n-aria="关闭快速开始" data-i18n-title="关闭">
+            <svg class="ico"><use href="#i-close"/></svg>
+          </button>
+        </header>
+        <div class="sheet-body onboard-body">
+          <ol class="wiz-steps" id="onboard-steps" aria-hidden="true">
+            <li data-step="1"><span>1</span><em data-i18n="工作空间">Workspace</em></li>
+            <li data-step="2"><span>2</span><em data-i18n="执行者">Harnesses</em></li>
+            <li data-step="3"><span>3</span><em data-i18n="安全边界">Boundaries</em></li>
+            <li data-step="4"><span>4</span><em data-i18n="第一个任务">First task</em></li>
+          </ol>
+
+          <section class="wiz-step" data-onboard-step="1">
+            <p class="wiz-question" data-i18n="选择工作目录">选择工作目录</p>
+            <p class="onboard-intro" data-i18n="工作目录是 Agent 真正读写项目的位置；允许目录是它不能越过的边界。两者都不改变操作系统的文件权限。">工作目录是 Agent 真正读写项目的位置；允许目录是它不能越过的边界。两者都不改变操作系统的文件权限。</p>
+            <label class="field">
+              <span data-i18n="工作目录">工作目录</span>
+              <span class="field-with-pick">
+                <input id="onboard-cwd" type="text" spellcheck="false" placeholder="例如 D:/Projects/MyProject" data-i18n-placeholder="例如 D:/Projects/MyProject">
+                <button class="btn btn-quiet btn-sm" id="onboard-default-cwd" type="button" data-i18n="用默认目录">用默认目录</button>
+              </span>
+              <small class="field-note" id="onboard-cwd-note" data-i18n="留空表示沿用当前目录；之后可以在输入框左侧的目录按钮里随时更换。">留空表示沿用当前目录；之后可以在输入框左侧的目录按钮里随时更换。</small>
+            </label>
+          </section>
+
+          <section class="wiz-step" data-onboard-step="2" hidden>
+            <p class="wiz-question" data-i18n="确认执行者">确认执行者</p>
+            <p class="onboard-intro" data-i18n="icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。">icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。</p>
+            <ul class="onboard-harness-list" id="onboard-harness-list"></ul>
+            <p class="field-note" id="onboard-harness-note"></p>
+            <button class="btn btn-quiet btn-sm" id="onboard-redetect" type="button" data-i18n="重新检测">重新检测</button>
+          </section>
+
+          <section class="wiz-step" data-onboard-step="3" hidden>
+            <p class="wiz-question" data-i18n="了解安全边界">了解安全边界</p>
+            <p class="onboard-intro" data-i18n="工作目录白名单限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。">工作目录白名单限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。</p>
+            <div class="wiz-cards onboard-sandbox" id="onboard-sandbox">
+              <label class="wiz-card">
+                <input type="radio" name="onboard-sandbox" value="off" checked>
+                <strong data-i18n="不隔离（默认）">不隔离（默认）</strong>
+                <small data-i18n="只限制运行目录；CLI 继承当前用户权限。">只限制运行目录；CLI 继承当前用户权限。</small>
+              </label>
+              <label class="wiz-card">
+                <input type="radio" name="onboard-sandbox" value="prefer">
+                <strong data-i18n="优先隔离">优先隔离</strong>
+                <small data-i18n="有系统级机制就启用；没有就说明原因后按未隔离运行。">有系统级机制就启用；没有就说明原因后按未隔离运行。</small>
+              </label>
+              <label class="wiz-card">
+                <input type="radio" name="onboard-sandbox" value="required">
+                <strong data-i18n="强制隔离">强制隔离</strong>
+                <small data-i18n="本机做不到就拒绝启动，不静默降级。">本机做不到就拒绝启动，不静默降级。</small>
+              </label>
+            </div>
+            <p class="field-note" id="onboard-sandbox-note"></p>
+          </section>
+
+          <section class="wiz-step" data-onboard-step="4" hidden>
+            <p class="wiz-question" data-i18n="跑第一个任务">跑第一个任务</p>
+            <p class="onboard-intro" data-i18n="选一条示例，完成后会填入输入框；点「发送」才会真正启动。也可以先不运行。">选一条示例，完成后会填入输入框；点「发送」才会真正启动。也可以先不运行。</p>
+            <div class="onboard-samples" id="onboard-samples"></div>
+            <p class="field-note" id="onboard-note"></p>
+          </section>
+        </div>
+        <footer class="sheet-foot">
+          <button class="wiz-skip" id="onboard-skip" type="button" data-i18n="跳过，直接开始">跳过，直接开始</button>
+          <div class="foot-actions">
+            <button class="btn btn-quiet" id="onboard-prev" type="button" data-i18n="上一步">上一步</button>
+            <button class="btn btn-primary" id="onboard-next" type="button" data-i18n="下一步">下一步</button>
+            <button class="btn btn-primary" id="onboard-finish" type="button" hidden data-i18n="完成并填入任务">完成并填入任务</button>
           </div>
         </footer>
       </div>
@@ -1531,6 +1626,15 @@
           </div>
         </div>
         <p class="field-note update-note" id="update-note"></p>
+        <div class="about-row">
+          <div class="about-id">
+            <strong data-i18n="快速开始">快速开始</strong>
+            <span class="about-version" data-i18n="重新看一遍工作目录、执行者与安全边界">重新看一遍工作目录、执行者与安全边界</span>
+          </div>
+          <div class="about-actions">
+            <button class="btn" id="onboard-reopen" type="button" data-i18n="重新打开">重新打开</button>
+          </div>
+        </div>
       </section>
     </div>
 

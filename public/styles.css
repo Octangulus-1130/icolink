@@ -1104,6 +1104,66 @@ body {
   color: var(--content-2);
 }
 
+/* 首次使用入口（UI-06）：一张卡片而不是自动弹模态。
+   不打断正在看的界面，点一下才进四步向导。 */
+.onboard-card {
+  margin-top: 28px;
+  padding: 14px 16px;
+  max-width: 560px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  text-align: left;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+  background: var(--surface-2);
+}
+.onboard-card-text strong { display: block; font-size: var(--text-md); font-weight: 600; }
+.onboard-card-text p {
+  margin: 3px 0 0;
+  max-width: none;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  color: var(--content-3);
+}
+.onboard-card-actions { margin-left: auto; display: flex; gap: 6px; flex: none; }
+
+/* 快速开始：四步向导。宽度比通用窄对话框宽一点，容得下三张安全策略卡。 */
+.sheet-onboard { width: min(560px, calc(100vw - 32px)); }
+.onboard-body { display: flex; flex-direction: column; gap: var(--space-3); }
+.onboard-intro {
+  margin: 0 0 12px;
+  font-size: var(--text-sm);
+  line-height: 1.62;
+  color: var(--content-3);
+}
+.onboard-harness-list {
+  list-style: none; margin: 0 0 8px; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.onboard-harness {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--separator); border-radius: var(--radius-control);
+}
+.onboard-harness-dot {
+  width: var(--dot); height: var(--dot); flex: none;
+  border-radius: 50%; background: var(--content-3);
+}
+.onboard-harness.is-ok .onboard-harness-dot { background: var(--ok); }
+.onboard-harness.is-warn .onboard-harness-dot { background: var(--warn); }
+.onboard-harness strong { display: block; font-size: var(--text-sm); font-weight: 600; }
+.onboard-harness small {
+  font-size: var(--text-xs); color: var(--content-3); font-family: var(--font-mono);
+}
+.onboard-samples { display: flex; flex-direction: column; gap: 8px; }
+.onboard-sample { text-align: left; }
+
+@media (max-width: 560px) {
+  .onboard-card { flex-direction: column; align-items: stretch; }
+  .onboard-card-actions { margin-left: 0; }
+}
+
 /* ── 指令台 ─────────────────────────────────────────────── */
 
 .composer { flex: none; padding: 0 14px 14px; }

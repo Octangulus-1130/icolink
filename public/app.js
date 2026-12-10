@@ -17,6 +17,8 @@ const PROJECT_KEY = 'icolink.project';
 const SIDEBAR_KEY = 'icolink.sidebar';
 const LOCALE_KEY = 'icolink.locale';
 const THEME_KEY = 'icolink.theme';
+// 快速开始（UI-06）：完成或主动跳过都记一笔，之后只在设置里重新打开。
+const ONBOARD_KEY = 'icolink.onboarded';
 // 环境摘要只在第一次发现风险时自动展开，之后尊重用户自己的折叠。
 // 放在模块顶部：refreshComposer 在初始化阶段就会跑，晚于函数定义的 let 会 TDZ。
 let envAutoOpened = false;
@@ -263,6 +265,29 @@ const ui = {
   stage: document.getElementById('stage'),
   emptyState: document.getElementById('empty-state'),
   emptyModeName: document.getElementById('empty-mode-name'),
+  // 快速开始（UI-06）
+  onboardCard: document.getElementById('onboard-card'),
+  onboardStart: document.getElementById('onboard-start'),
+  onboardDismiss: document.getElementById('onboard-dismiss'),
+  onboardReopen: document.getElementById('onboard-reopen'),
+  onboardDialog: document.getElementById('onboard'),
+  onboardProgress: document.getElementById('onboard-progress'),
+  onboardSteps: document.getElementById('onboard-steps'),
+  onboardCwd: document.getElementById('onboard-cwd'),
+  onboardCwdNote: document.getElementById('onboard-cwd-note'),
+  onboardDefaultCwd: document.getElementById('onboard-default-cwd'),
+  onboardHarnessList: document.getElementById('onboard-harness-list'),
+  onboardHarnessNote: document.getElementById('onboard-harness-note'),
+  onboardRedetect: document.getElementById('onboard-redetect'),
+  onboardSandbox: document.getElementById('onboard-sandbox'),
+  onboardSandboxNote: document.getElementById('onboard-sandbox-note'),
+  onboardSamples: document.getElementById('onboard-samples'),
+  onboardNote: document.getElementById('onboard-note'),
+  onboardPrev: document.getElementById('onboard-prev'),
+  onboardNext: document.getElementById('onboard-next'),
+  onboardFinish: document.getElementById('onboard-finish'),
+  onboardSkip: document.getElementById('onboard-skip'),
+  onboardClose: document.getElementById('onboard-close'),
   emptyModeDesc: document.getElementById('empty-mode-desc'),
   channels: document.getElementById('channels'),
   runViews: document.getElementById('run-views'),
@@ -1237,6 +1262,267 @@ function syncRunControls() {
  * 空状态中央显示当前协作模式：名字给到最大字号，下面一句话说清它怎么跑。
  * 任务一开始 `#empty-state` 就整体隐藏，所以这段描述天然只在「还没开始时」出现。
  */
+/* ── 首次使用向导（UI-06） ───────────────────────────────
+   不自动弹模态：首次进入只在空状态里放一张卡片，点开才走四步。
+   每一步都可以跳过——没配沙箱、没建项目也能先跑一条简单任务。 */
+
+const ONBOARD_SAMPLES = [
+  {
+    id: 'explore',
+    title: '先看看这个目录',
+    desc: '让一个执行者读目录、总结项目；空目录就写一份 README。',
+    prompt: '在当前工作目录里列出文件，用 5 句话总结这个项目是做什么的；如果目录是空的，就创建 README.md 写一段简介。',
+  },
+  {
+    id: 'multi',
+    title: '试一次多执行者协作',
+    desc: '两个执行者各自描述项目结构，汇总者对比共同点与差异。',
+    prompt: '让两个执行者分别用三句话描述当前目录的项目结构，最后由汇总者列出两者的共同点与差异。',
+  },
+  {
+    id: 'none',
+    title: '先不运行',
+    desc: '直接进入界面，之后自己写第一条指令。',
+    prompt: '',
+  },
+];
+
+const onboardState = { step: 1, sandboxMode: 'off', sample: 'explore' };
+
+function onboardSamples() {
+  return ONBOARD_SAMPLES.map((item) => ({
+    ...item,
+    title: t(item.title),
+    desc: t(item.desc),
+    prompt: item.prompt ? t(item.prompt) : '',
+  }));
+}
+
+/** 首次使用的入口只在「真的什么都没有」时出现：有项目或有历史就不再打扰。 */
+function renderOnboardCard() {
+  if (!ui.onboardCard) return;
+  const done = prefs.get(ONBOARD_KEY, '') === 'done';
+  const firstRun = !state.projects.length && !state.runs.length;
+  ui.onboardCard.hidden = done || !firstRun;
+}
+
+function onboardStatus(item) {
+  if (!item.detected) return { tone: 'off', text: t('未检测到') };
+  if (item.authStatus === 'missing') return { tone: 'warn', text: t('缺凭据') };
+  if (item.authStatus === 'conflict') return { tone: 'warn', text: t('凭据不一致') };
+  if (item.authStatus === 'ready') return { tone: 'ok', text: t('可用') };
+  return { tone: 'ok', text: t('已检测到') };
+}
+
+function renderOnboardHarnesses() {
+  if (!ui.onboardHarnessList) return;
+  ui.onboardHarnessList.replaceChildren();
+  if (!state.harnesses.length) {
+    const li = document.createElement('li');
+    li.className = 'onboard-harness is-off';
+    li.textContent = t('还没有检测到任何执行者。');
+    ui.onboardHarnessList.append(li);
+  }
+  for (const item of state.harnesses) {
+    const status = onboardStatus(item);
+    const li = document.createElement('li');
+    li.className = `onboard-harness is-${status.tone}`;
+    const dot = document.createElement('span');
+    dot.className = 'onboard-harness-dot';
+    dot.setAttribute('aria-hidden', 'true');
+    const text = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = item.name || item.id;
+    const small = document.createElement('small');
+    small.textContent = `${item.id} · ${status.text}`;
+    text.append(strong, small);
+    li.append(dot, text);
+    ui.onboardHarnessList.append(li);
+  }
+  const usable = state.harnesses.filter(
+    (item) => item.detected && item.probeOk !== false && item.authStatus !== 'missing',
+  ).length;
+  ui.onboardHarnessNote.textContent = usable
+    ? t('{n} 个可用。', { n: usable })
+    : t('还没有可用执行者：可以先去 Harness 详情页登录，再回来重新检测；也可以跳过，之后再配。');
+}
+
+function renderOnboardSandbox() {
+  for (const radio of ui.onboardSandbox?.querySelectorAll('input[name="onboard-sandbox"]') || []) {
+    radio.checked = radio.value === onboardState.sandboxMode;
+    radio.closest('.wiz-card')?.classList.toggle('is-picked', radio.checked);
+  }
+  const info = state.sandbox || {};
+  if (!ui.onboardSandboxNote) return;
+  ui.onboardSandboxNote.textContent = info.available
+    ? t('本机可用机制：{mechanism}。它限制的是文件写入范围，读取与网络取决于机制。', {
+      mechanism: info.mechanism || 'sandbox',
+    })
+    : t('本机没有可用的系统级沙箱：选「强制」会拒绝启动，「优先」会退回未隔离运行。');
+}
+
+function renderOnboardSamples() {
+  if (!ui.onboardSamples) return;
+  ui.onboardSamples.replaceChildren();
+  for (const sample of onboardSamples()) {
+    const label = document.createElement('label');
+    label.className = 'wiz-card onboard-sample';
+    if (onboardState.sample === sample.id) label.classList.add('is-picked');
+    const radio = document.createElement('input');
+    radio.type = 'radio';
+    radio.name = 'onboard-sample';
+    radio.value = sample.id;
+    radio.checked = onboardState.sample === sample.id;
+    radio.addEventListener('change', () => {
+      onboardState.sample = sample.id;
+      for (const card of ui.onboardSamples.querySelectorAll('.onboard-sample')) {
+        card.classList.toggle('is-picked', card.querySelector('input')?.checked === true);
+      }
+      updateOnboardFinishLabel();
+    });
+    const strong = document.createElement('strong');
+    strong.textContent = sample.title;
+    const small = document.createElement('small');
+    small.textContent = sample.desc;
+    label.append(radio, strong, small);
+    ui.onboardSamples.append(label);
+  }
+}
+
+function updateOnboardFinishLabel() {
+  if (!ui.onboardFinish) return;
+  ui.onboardFinish.textContent = onboardState.sample === 'none'
+    ? t('完成')
+    : t('完成并填入任务');
+}
+
+function renderOnboardStep() {
+  if (!ui.onboardDialog) return;
+  const step = onboardState.step;
+  if (ui.onboardProgress) {
+    ui.onboardProgress.textContent = t('第 {current} / {total} 步', { current: step, total: 4 });
+  }
+  for (const section of ui.onboardDialog.querySelectorAll('[data-onboard-step]')) {
+    section.hidden = Number(section.dataset.onboardStep) !== step;
+  }
+  for (const item of ui.onboardSteps?.querySelectorAll('li') || []) {
+    const value = Number(item.dataset.step);
+    item.classList.toggle('is-current', value === step);
+    item.classList.toggle('is-done', value < step);
+  }
+  if (ui.onboardPrev) ui.onboardPrev.hidden = step === 1;
+  if (ui.onboardNext) {
+    ui.onboardNext.hidden = step === 4;
+    ui.onboardNext.textContent = step === 3 ? t('下一步：确认') : t('下一步');
+  }
+  if (ui.onboardFinish) ui.onboardFinish.hidden = step !== 4;
+  if (step === 2) renderOnboardHarnesses();
+  if (step === 3) renderOnboardSandbox();
+  if (step === 4) {
+    renderOnboardSamples();
+    updateOnboardFinishLabel();
+  }
+}
+
+function openOnboarding() {
+  if (!ui.onboardDialog) return;
+  onboardState.step = 1;
+  onboardState.sandboxMode = state.settings?.sandbox?.mode || 'off';
+  onboardState.sample = 'explore';
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
+  if (ui.onboardCwd) ui.onboardCwd.value = state.cwd || roots[0] || '';
+  if (ui.onboardCwdNote) {
+    ui.onboardCwdNote.textContent = t('留空表示沿用当前目录；之后可以在输入框左侧的目录按钮里随时更换。');
+  }
+  if (ui.onboardNote) ui.onboardNote.textContent = '';
+  renderOnboardStep();
+  if (typeof ui.onboardDialog.showModal === 'function') ui.onboardDialog.showModal();
+  else ui.onboardDialog.setAttribute('open', '');
+}
+
+function closeOnboarding() {
+  if (!ui.onboardDialog) return;
+  if (typeof ui.onboardDialog.close === 'function') ui.onboardDialog.close();
+  else ui.onboardDialog.removeAttribute('open');
+}
+
+/** 跳过与完成都记一笔：卡片不再出现，但设置里可以随时重新打开。 */
+function markOnboarded() {
+  prefs.set(ONBOARD_KEY, 'done');
+  renderOnboardCard();
+}
+
+function skipOnboarding() {
+  markOnboarded();
+  closeOnboarding();
+}
+
+async function finishOnboarding() {
+  const cwd = String(ui.onboardCwd?.value || '').trim();
+  const roots = Array.isArray(state.settings?.workspaceRoots)
+    ? [...state.settings.workspaceRoots]
+    : [];
+  let nextRoots = roots;
+  if (cwd && !roots.some((root) => insidePath(cwd, root))) {
+    if (roots.length >= 8) {
+      onboardState.step = 1;
+      ui.onboardCwdNote.textContent = t('允许目录最多 8 个，先在工作空间里删一个再添加。');
+      renderOnboardStep();
+      return false;
+    }
+    nextRoots = [...roots, cwd];
+  }
+  const currentMode = state.settings?.sandbox?.mode || 'off';
+  const patch = {};
+  if (nextRoots.join('\n') !== roots.join('\n')) patch.workspaceRoots = nextRoots;
+  if (onboardState.sandboxMode !== currentMode) {
+    patch.sandbox = { ...(state.settings?.sandbox || {}), mode: onboardState.sandboxMode };
+  }
+
+  ui.onboardFinish.disabled = true;
+  if (ui.onboardNote) ui.onboardNote.textContent = '';
+  try {
+    if (Object.keys(patch).length) {
+      const data = await api('/api/settings', { method: 'PATCH', body: patch });
+      state.settings = data.settings || state.settings;
+    }
+    const savedRoots = Array.isArray(state.settings?.workspaceRoots)
+      ? state.settings.workspaceRoots
+      : [];
+    if (cwd) {
+      if (savedRoots.some((root) => insidePath(cwd, root))) state.cwd = cwd;
+      else {
+        // 服务端会丢掉不存在/过宽的目录：回到第一步说清楚，而不是假装保存成功。
+        onboardState.step = 1;
+        ui.onboardCwdNote.textContent = t('这个目录不存在或不在允许范围内，换一个再试。');
+        renderOnboardStep();
+        return false;
+      }
+    }
+    prefs.set(CWD_KEY, state.cwd || '');
+    markOnboarded();
+    const sample = onboardSamples().find((item) => item.id === onboardState.sample);
+    if (sample?.prompt) {
+      ui.prompt.value = sample.prompt;
+      autosizePrompt();
+    }
+    refreshComposer();
+    closeOnboarding();
+    if (sample?.prompt) {
+      ui.prompt.focus();
+      toast(t('快速开始完成。确认执行者后点「发送」才会真正启动。'));
+    } else {
+      toast(t('快速开始完成。'));
+    }
+    return true;
+  } catch (error) {
+    if (ui.onboardNote) ui.onboardNote.textContent = errText(error);
+    return false;
+  } finally {
+    ui.onboardFinish.disabled = false;
+  }
+}
+
 function renderEmpty() {
   if (state.run) return;
   const mode = state.modes.find((item) => item.id === state.mode) || state.modes[0];
@@ -1244,6 +1530,7 @@ function renderEmpty() {
   ui.emptyModeName.textContent = t(mode.name);
   ui.emptyModeDesc.textContent = t(mode.hint || '');
   ui.emptyModeDesc.hidden = !mode.hint;
+  renderOnboardCard();
 }
 
 /* ── 附件：选文件 / 选文件夹 / 拖进来 ─────────────────────── */
@@ -6352,6 +6639,57 @@ function bindEvents() {
 
   ui.cwdBtn.addEventListener('click', openWorkspace);
   ui.openSettings.addEventListener('click', openSettings);
+
+  /* 快速开始（UI-06）：入口卡片 + 四步向导；关闭向导不标记完成，卡片仍在。 */
+  ui.onboardStart?.addEventListener('click', openOnboarding);
+  ui.onboardReopen?.addEventListener('click', () => {
+    hideSheet(ui.settingsDialog);
+    openOnboarding();
+  });
+  ui.onboardDismiss?.addEventListener('click', () => {
+    markOnboarded();
+    toast(t('之后可以在设置 → 关于里重新打开快速开始。'));
+  });
+  ui.onboardClose?.addEventListener('click', closeOnboarding);
+  ui.onboardSkip?.addEventListener('click', skipOnboarding);
+  ui.onboardPrev?.addEventListener('click', () => {
+    onboardState.step = Math.max(1, onboardState.step - 1);
+    renderOnboardStep();
+  });
+  ui.onboardNext?.addEventListener('click', () => {
+    onboardState.step = Math.min(4, onboardState.step + 1);
+    renderOnboardStep();
+  });
+  ui.onboardFinish?.addEventListener('click', () => {
+    finishOnboarding().catch((error) => toast(errText(error), 'error'));
+  });
+  ui.onboardDefaultCwd?.addEventListener('click', () => {
+    const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
+    ui.onboardCwd.value = roots[0] || state.cwd || '';
+    ui.onboardCwdNote.textContent = t('已填入默认目录；不存在会退回白名单里的第一项。');
+  });
+  for (const radio of ui.onboardSandbox?.querySelectorAll('input[name="onboard-sandbox"]') || []) {
+    radio.addEventListener('change', () => {
+      onboardState.sandboxMode = radio.value;
+      renderOnboardSandbox();
+    });
+  }
+  ui.onboardRedetect?.addEventListener('click', async () => {
+    ui.onboardRedetect.disabled = true;
+    try {
+      const data = await api('/api/detect', { method: 'POST' });
+      state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
+      pruneSelection();
+      renderHarnesses();
+      refreshComposer();
+      renderOnboardHarnesses();
+    } catch (error) {
+      ui.onboardHarnessNote.textContent = errText(error);
+    } finally {
+      ui.onboardRedetect.disabled = false;
+    }
+  });
+
   ui.setAdvanced?.addEventListener('change', () => {
     prefs.set(SETTINGS_ADVANCED_KEY, ui.setAdvanced.checked ? '1' : '0');
     applySettingsFilter(ui.setSearch?.value || '');
