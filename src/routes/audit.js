@@ -38,30 +38,31 @@ export function createAuditRoutes({ core, withExportLock }) {
       // 只在明确要求时合并：两条流的时间线交织后，游标分页的语义会变，
       // 不能让默认查询悄悄换一种排序。
       if (url.searchParams.get('mcp') === '1') {
-        const mcpFile = core.config?.file
-          ? path.join(path.dirname(core.config.file), 'mcp-audit.json')
-          : '';
+        const mcpFile = core.config?.file ? path.join(path.dirname(core.config.file), 'mcp-audit.json') : '';
         // 过滤条件与文件流完全一致：只按 type 判的话，「最近 7 天」
         // 还能看到去年的 MCP 调用。
-        const extra = readMcpAudit(mcpFile, { limit: 200 }).filter((record) => matchesAuditFilters(record, {
-          from: url.searchParams.get('from') || '',
-          to: url.searchParams.get('to') || '',
-          type: url.searchParams.get('type') || '',
-          event: url.searchParams.get('event') || '',
-          runId: url.searchParams.get('runId') || '',
-          harnessId: url.searchParams.get('harnessId') || '',
-          projectId: url.searchParams.get('projectId') || '',
-          outcome: url.searchParams.get('outcome') || '',
-          q: url.searchParams.get('q') || '',
-        }));
+        const extra = readMcpAudit(mcpFile, { limit: 200 }).filter((record) =>
+          matchesAuditFilters(record, {
+            from: url.searchParams.get('from') || '',
+            to: url.searchParams.get('to') || '',
+            type: url.searchParams.get('type') || '',
+            event: url.searchParams.get('event') || '',
+            runId: url.searchParams.get('runId') || '',
+            harnessId: url.searchParams.get('harnessId') || '',
+            projectId: url.searchParams.get('projectId') || '',
+            outcome: url.searchParams.get('outcome') || '',
+            q: url.searchParams.get('q') || '',
+          }),
+        );
         // 分页只对审计文件流有效：MCP 那份没有游标。带上游标时再并入，
         // 每一页都会重复同一批 MCP 记录；所以只在第一页合并，并说明原因。
         if (url.searchParams.get('cursor')) {
           result.mcp = 0;
           result.mcpNote = 'mcp_pagination_unsupported';
         } else {
-          result.records = [...result.records, ...extra]
-            .sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+          result.records = [...result.records, ...extra].sort((a, b) =>
+            String(b.at || '').localeCompare(String(a.at || '')),
+          );
           result.mcp = extra.length;
         }
       }
@@ -71,7 +72,12 @@ export function createAuditRoutes({ core, withExportLock }) {
 
     if (pathname === '/api/audit/status' && method === 'GET') {
       const status = core.audit?.status?.() || {
-        dir: '', writable: false, files: 0, fileNames: [], bytes: 0, lastError: '',
+        dir: '',
+        writable: false,
+        files: 0,
+        fileNames: [],
+        bytes: 0,
+        lastError: '',
       };
       // 观察者写坏了是「审计整体失效」，不能只让单条记录失败：
       // 把 store 侧的异常也带出来，界面与 CLI 才有得解释。
@@ -83,32 +89,33 @@ export function createAuditRoutes({ core, withExportLock }) {
       const format = url.searchParams.get('format') === 'csv' ? 'csv' : 'jsonl';
       // 与成果导出共用一把锁：导出要读整份文件并拼字符串，两个并发请求
       // 能把内存和事件循环同时打满（审计导出以前完全没有闸）。
-      const result = await withExportLock(async () => buildAuditExport(core.audit?.dir || '', {
-        format,
-        from: url.searchParams.get('from') || '',
-        to: url.searchParams.get('to') || '',
-        type: url.searchParams.get('type') || '',
-        event: url.searchParams.get('event') || '',
-        runId: url.searchParams.get('runId') || '',
-        harnessId: url.searchParams.get('harnessId') || '',
-        projectId: url.searchParams.get('projectId') || '',
-        outcome: url.searchParams.get('outcome') || '',
-        q: url.searchParams.get('q') || '',
-        // 与查询侧同一套掩码：导出是数据离开这台机器的最后一道口。
-        home: core.audit?.home || '',
-        roots: core.audit?.roots || [],
-        // 查询支持 ?mcp=1 时，导出也必须能拿到同一份数据——否则用户
-        // 按同样的筛选条件导出，会得到一份少了 MCP 记录的「全量」。
-        extraRecords: url.searchParams.get('mcp') === '1' && core.config?.file
-          ? readMcpAudit(path.join(path.dirname(core.config.file), 'mcp-audit.json'), { limit: 200 })
-          : [],
-      }));
+      const result = await withExportLock(async () =>
+        buildAuditExport(core.audit?.dir || '', {
+          format,
+          from: url.searchParams.get('from') || '',
+          to: url.searchParams.get('to') || '',
+          type: url.searchParams.get('type') || '',
+          event: url.searchParams.get('event') || '',
+          runId: url.searchParams.get('runId') || '',
+          harnessId: url.searchParams.get('harnessId') || '',
+          projectId: url.searchParams.get('projectId') || '',
+          outcome: url.searchParams.get('outcome') || '',
+          q: url.searchParams.get('q') || '',
+          // 与查询侧同一套掩码：导出是数据离开这台机器的最后一道口。
+          home: core.audit?.home || '',
+          roots: core.audit?.roots || [],
+          // 查询支持 ?mcp=1 时，导出也必须能拿到同一份数据——否则用户
+          // 按同样的筛选条件导出，会得到一份少了 MCP 记录的「全量」。
+          extraRecords:
+            url.searchParams.get('mcp') === '1' && core.config?.file
+              ? readMcpAudit(path.join(path.dirname(core.config.file), 'mcp-audit.json'), { limit: 200 })
+              : [],
+        }),
+      );
       const body = Buffer.from(result.text, 'utf8');
       res.writeHead(200, {
         ...SECURITY_HEADERS,
-        'Content-Type': format === 'csv'
-          ? 'text/csv; charset=utf-8'
-          : 'application/x-ndjson; charset=utf-8',
+        'Content-Type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/x-ndjson; charset=utf-8',
         'Content-Length': body.length,
         // 文件名只含 ASCII（日期范围），与成果导出同一套理由：
         // Node 的 header 不接受非 Latin-1 字符。
