@@ -298,6 +298,8 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   fs.mkdirSync(beta, { recursive: true });
   fs.writeFileSync(path.join(alpha, 'watch.txt'), 'x');
   fs.writeFileSync(path.join(alpha, 'docs', 'report.md'), '# 报告');
+  // 目录里有疑似凭据：预检必须让人显式确认，不能只给一条警告。
+  fs.writeFileSync(path.join(alpha, 'docs', '.env'), 'TOKEN=do-not-share');
 
   const globalRoots = [alpha, beta];
   const workflows = seedTemplates(alpha);
@@ -316,6 +318,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
     fromProjectId: created.project.id,
     toProjectId: target.project.id,
     paths: ['docs'],
+    allowSensitive: true,
   });
 
   const runs = new Map();
@@ -404,6 +407,64 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   );
   assert.equal(await page.locator('#trg-form-hint').isVisible(), true);
 
+  // 口令只写 + 人工触发（复审 P1/P2）：编辑不能清空口令，界面也必须点得动。
+  const secured = core.triggers.create({
+    name: 'E2E 口令',
+    workflowId: workflow.id,
+    type: 'webhook',
+    secret: 's3cret',
+    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+  }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  assert.equal(secured.ok, true, secured.error);
+  await page.click('#nav-triggers');
+  await page.waitForSelector(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
+  // 上一条用例留下了未保存草稿：切换会弹「继续？」确认。
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.click(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
+  assert.equal(await page.locator('#trg-secret').inputValue(), '', '编辑时不能回填明文口令');
+  assert.match(await page.locator('#trg-secret-state').innerText(), /已设置口令/);
+  assert.equal(await page.locator('#trg-secret-clear').isVisible(), true);
+
+  await page.fill('#trg-name', 'E2E 口令改名');
+  // 有未保存修改：测试/触发必须禁用，否则跑的是磁盘上的旧配置。
+  assert.equal(await page.locator('#trg-fire').isDisabled(), true);
+  assert.equal(await page.locator('#trg-test').isDisabled(), true);
+  await page.click('#trg-save');
+  await page.waitForFunction(() => document.querySelector('#trg-form-hint')?.hidden === true);
+  assert.equal(core.triggers.get(secured.trigger.id).name, 'E2E 口令改名');
+  assert.equal(core.triggers.get(secured.trigger.id).secret, 's3cret', '保存不能清掉口令');
+
+  const beforeFire = orchestrator.started.length;
+  await page.click('#trg-fire');
+  await page.waitForTimeout(300);
+  assert.equal(orchestrator.started.length, beforeFire + 1, '设了口令也要能从界面手动触发');
+
+  // 停用后人工触发仍可跑一次，但不会重新启用。
+  core.triggers.setEnabled(secured.trigger.id, false);
+  await page.click('#nav-triggers');
+  await page.click(`#trg-list .trg-item[data-id="${secured.trigger.id}"]`);
+  const beforeManual = orchestrator.started.length;
+  await page.click('#trg-fire');
+  await page.waitForTimeout(300);
+  assert.equal(orchestrator.started.length, beforeManual + 1);
+  assert.equal(core.triggers.get(secured.trigger.id).enabled, false);
+
+  // 文件监听默认递归：测试结果要能看见「递归」，不是旧文案的「不递归」。
+  const fileTrigger = core.triggers.create({
+    name: 'E2E 监听',
+    workflowId: workflow.id,
+    type: 'file',
+    files: { paths: ['docs'], debounceSec: 30 },
+  }, { workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  assert.equal(fileTrigger.ok, true, fileTrigger.error);
+  await page.click('#nav-triggers');
+  await page.click(`#trg-list .trg-item[data-id="${fileTrigger.trigger.id}"]`);
+  assert.equal(await page.locator('#trg-recursive').isChecked(), true);
+  await page.click('#trg-test');
+  await page.waitForSelector('#trg-test-dialog[open]');
+  assert.match(await page.locator('#trg-test-body').innerText(), /递归/);
+  await page.click('#trg-test-close');
+
   // 跨项目共享（U03/U05）：预检规范化路径 + 目录类型；撤销后列表与后端都清空。
   await page.click('#nav-sessions');
   await page.selectOption('#project-select', created.project.id);
@@ -439,6 +500,11 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   const docsReal = fs.realpathSync.native(path.join(alpha, 'docs'));
   assert.ok(previewText.includes(docsReal), `预检要显示规范化路径，实际：${previewText}`);
   assert.match(previewText, /目录/);
+  // 目录里有 .env：默认不允许直接创建，必须勾选确认。
+  assert.equal(await page.locator('#share-allow-wrap').isVisible(), true);
+  assert.equal(await page.locator('#share-create').isDisabled(), true);
+  await page.check('#share-allow-sensitive');
+  assert.equal(await page.locator('#share-create').isDisabled(), false);
 
   page.once('dialog', (dialog) => dialog.accept());
   await page.locator('#share-outgoing li')

@@ -37,10 +37,13 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     everyField: document.getElementById('trg-every-field'),
     paths: document.getElementById('trg-paths'),
     pathsField: document.getElementById('trg-paths-field'),
+    recursive: document.getElementById('trg-recursive'),
     debounce: document.getElementById('trg-debounce'),
     debounceField: document.getElementById('trg-debounce-field'),
     secret: document.getElementById('trg-secret'),
     secretField: document.getElementById('trg-secret-field'),
+    secretState: document.getElementById('trg-secret-state'),
+    secretClear: document.getElementById('trg-secret-clear'),
     params: document.getElementById('trg-params'),
     minInterval: document.getElementById('trg-min-interval'),
     maxRuns: document.getElementById('trg-max-runs'),
@@ -70,6 +73,8 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     workflows: [],
     current: null,
     dirty: false,
+    // 口令是只写字段：编辑时输入框永远为空，只有用户点「清除」才发 clearSecret。
+    clearSecret: false,
     loading: false,
     // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
     // 初值 null 而不是 ''：空列表的指纹就是 ''，用 '' 初始化会让第一次渲染
@@ -262,19 +267,36 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   /* ── 表单 ─────────────────────────────────────────────── */
 
+  /** 口令状态：摘要只有 hasSecret，没有明文，所以这里只说「有没有」。 */
+  function renderSecretState(hasSecret, clearing = false) {
+    if (dom.secretState) {
+      dom.secretState.textContent = clearing
+        ? t('保存后会清除口令。')
+        : (hasSecret ? t('已设置口令；留空表示保持不变。') : t('还没有设置口令。'));
+    }
+    if (dom.secretClear) {
+      dom.secretClear.hidden = !hasSecret || clearing;
+      dom.secretClear.disabled = clearing;
+    }
+  }
+
   function select(id, { keepDirty = false } = {}) {
     const trigger = state.triggers.find((item) => item.id === id);
     if (!trigger) return;
     if (state.dirty && !keepDirty && !window.confirm(t('当前改动还没保存，切换会丢失。继续？'))) return;
     state.current = trigger;
     state.dirty = false;
+    state.clearSecret = false;
     dom.name.value = trigger.name || '';
     if (dom.workflow) dom.workflow.value = trigger.workflowId || '';
     dom.type.value = trigger.type || 'manual';
     dom.every.value = String(trigger.schedule?.everySec ?? 900);
     dom.paths.value = (trigger.files?.paths || []).join('\n');
+    if (dom.recursive) dom.recursive.checked = trigger.files?.recursive !== false;
     dom.debounce.value = String(trigger.files?.debounceSec ?? 30);
-    dom.secret.value = trigger.secret || '';
+    // 摘要不含明文口令：永远从空开始，留空 = 保持原值。
+    dom.secret.value = '';
+    renderSecretState(trigger.hasSecret === true);
     dom.params.value = Object.entries(trigger.params || {})
       .map(([key, value]) => `${key}=${value}`).join('\n');
     dom.minInterval.value = String(trigger.limits?.minIntervalSec ?? 60);
@@ -293,13 +315,16 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   function newDraft() {
     state.current = null;
     state.dirty = false;
+    state.clearSecret = false;
     dom.name.value = '';
     if (dom.workflow) dom.workflow.value = state.workflows[0]?.id || '';
     dom.type.value = 'schedule';
     dom.every.value = '900';
     dom.paths.value = '';
+    if (dom.recursive) dom.recursive.checked = true;
     dom.debounce.value = '30';
     dom.secret.value = '';
+    renderSecretState(false);
     dom.params.value = '';
     dom.minInterval.value = '60';
     dom.maxRuns.value = '6';
@@ -323,9 +348,11 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
 
   function updateActions() {
     const has = Boolean(state.current);
-    dom.fire.disabled = !has;
+    // 未保存时服务端只有旧配置：测试和触发都会跑「上一个版本」，必须禁用。
+    const locked = !has || state.dirty;
+    dom.fire.disabled = locked;
+    dom.test.disabled = locked;
     dom.cancel.disabled = !has || !state.current?.lastRunId;
-    dom.test.disabled = !has;
     dom.del.disabled = !has;
   }
 
@@ -349,8 +376,12 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       files: {
         paths: String(dom.paths.value || '').split('\n').map((line) => line.trim()).filter(Boolean),
         debounceSec: Number(dom.debounce.value) || 30,
+        recursive: dom.recursive ? dom.recursive.checked : true,
       },
+      // 口令是只写字段：空串 = 保持原值（服务端语义），
+      // 只有点过「清除」才发 clearSecret。
       secret: String(dom.secret.value || '').trim(),
+      ...(state.clearSecret ? { clearSecret: true } : {}),
       limits: {
         minIntervalSec: Number(dom.minInterval.value) || 0,
         maxRunsPerHour: Number(dom.maxRuns.value) || 1,
@@ -381,6 +412,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
         : await request('/api/triggers', { method: 'POST', body: payload });
       state.current = data.trigger;
       state.dirty = false;
+      state.clearSecret = false;
       notify(t('已保存'));
       await refresh();
       if (data.trigger?.id) select(data.trigger.id, { keepDirty: true });
@@ -397,7 +429,9 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     try {
       const data = await request(`/api/triggers/${state.current.id}/fire`, {
         method: 'POST',
-        body: { reason: '桌面端手动触发' },
+        // manual：这是桌面端的人工操作，不该被 webhook 口令挡住；
+        // 外部调用不带这个字段，仍然要过口令。
+        body: { reason: '桌面端手动触发', manual: true },
       });
       if (data.skipped) notify(t('这次没有启动：{reason}', { reason: data.reason }));
       else notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
@@ -405,7 +439,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     } catch (error) {
       notify(error.message, 'error');
     } finally {
-      dom.fire.disabled = !state.current;
+      updateActions();
     }
   }
 
@@ -580,10 +614,30 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   watchFormEdits(dom.form, () => {
     state.dirty = true;
     dom.hint.hidden = false;
-    dom.hint.textContent = t('未保存');
+    dom.hint.textContent = t('有未保存修改：先保存，再测试或触发。');
+    // 服务端只有已保存的配置：按钮状态必须跟着脏标记走，不能让人以为
+    // 正在测试的是眼前这份草稿。
+    updateActions();
   });
   dom.type?.addEventListener('change', () => {
     syncTypeFields();
+  });
+  // 清除口令是一次显式操作：不点它，空输入框永远表示「保持原值」。
+  dom.secretClear?.addEventListener('click', () => {
+    state.clearSecret = true;
+    if (dom.secret) dom.secret.value = '';
+    renderSecretState(state.current?.hasSecret === true, true);
+    state.dirty = true;
+    dom.hint.hidden = false;
+    dom.hint.textContent = t('保存后会清除口令');
+    updateActions();
+  });
+  // 点了清除又输入新口令：以新口令为准，取消清除。
+  dom.secret?.addEventListener('input', () => {
+    if (String(dom.secret.value || '').trim() && state.clearSecret) {
+      state.clearSecret = false;
+      renderSecretState(state.current?.hasSecret === true);
+    }
   });
   dom.form.addEventListener('submit', save);
   dom.revert?.addEventListener('click', () => {

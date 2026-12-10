@@ -171,6 +171,8 @@ const ui = {
   shareCreate: document.getElementById('share-create'),
   sharePreview: document.getElementById('share-preview'),
   sharePreviewResult: document.getElementById('share-preview-result'),
+  shareAllowWrap: document.getElementById('share-allow-wrap'),
+  shareAllow: document.getElementById('share-allow-sensitive'),
   shareHint: document.getElementById('share-hint'),
   statsBtn: document.getElementById('stats-btn'),
   // 工作空间（P-308）
@@ -2467,6 +2469,8 @@ function clearSharePreview() {
   if (!ui.sharePreviewResult) return;
   ui.sharePreviewResult.hidden = true;
   ui.sharePreviewResult.replaceChildren();
+  if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = true;
+  if (ui.shareAllow) ui.shareAllow.checked = false;
 }
 
 /** 预检结果：规范路径、类型、大小，以及目录里的疑似凭据文件。 */
@@ -2514,6 +2518,12 @@ function renderSharePreview(data) {
   }
   ui.sharePreviewResult.replaceChildren(frag);
   ui.sharePreviewResult.hidden = false;
+  // 目录里有疑似凭据：创建前必须显式勾选。默认拒绝比「只警告」更接近
+  // 「凭据不扩散」的承诺。
+  const needsConfirmation = data.requiresSensitiveConfirmation === true;
+  if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = !needsConfirmation;
+  if (ui.shareAllow && !needsConfirmation) ui.shareAllow.checked = false;
+  if (ui.shareCreate) ui.shareCreate.disabled = needsConfirmation;
 }
 
 async function previewShare() {
@@ -2558,12 +2568,22 @@ async function createShare() {
     ui.shareHint.textContent = t('至少写一个共享路径。');
     return;
   }
+  // 预检发现目录里有疑似凭据时，必须勾选确认才能创建。
+  if (ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true) {
+    ui.shareHint.textContent = t('目录里有疑似凭据文件，先勾选确认再建立共享。');
+    return;
+  }
   ui.shareCreate.disabled = true;
   ui.shareHint.textContent = '';
   try {
     await api(`/api/projects/${encodeURIComponent(project.id)}/shares`, {
       method: 'POST',
-      body: { toProjectId, paths, note: ui.shareNote.value.trim() },
+      body: {
+        toProjectId,
+        paths,
+        note: ui.shareNote.value.trim(),
+        allowSensitive: ui.shareAllow?.checked === true,
+      },
     });
     ui.sharePaths.value = '';
     ui.shareNote.value = '';
@@ -2573,7 +2593,10 @@ async function createShare() {
   } catch (error) {
     ui.shareHint.textContent = errText(error);
   } finally {
-    ui.shareCreate.disabled = false;
+    // 需要确认时保持禁用，别让「刚失败又变可点」看起来像已经放行。
+    ui.shareCreate.disabled = Boolean(
+      ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true,
+    );
   }
 }
 
@@ -5735,6 +5758,9 @@ function bindEvents() {
   ui.sharePickerAddDir?.addEventListener('click', () => addSharePath(state.sharePicker?.path || ''));
   ui.sharePickerAddFiles?.addEventListener('click', () => {
     for (const path of [...(state.sharePicker?.picked || [])]) addSharePath(path);
+  });
+  ui.shareAllow?.addEventListener('change', () => {
+    if (ui.shareCreate) ui.shareCreate.disabled = ui.shareAllow.checked !== true;
   });
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => { toggleProjectArchive().catch(() => {}); });

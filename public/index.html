@@ -400,20 +400,26 @@
                 <input type="number" id="trg-every" min="60" max="604800" step="60" value="900" inputmode="numeric">
                 <small class="field-note" data-i18n="最小 60 秒。桌面端在跑的时候才生效。"></small>
               </label>
-              <label class="field field-wide" id="trg-paths-field" hidden>
+              <div class="field field-wide" id="trg-paths-field" hidden>
                 <span data-i18n="监听路径">监听路径</span>
                 <textarea id="trg-paths" rows="2" data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）" placeholder="一行一个：src/、package.json（相对工作目录）"></textarea>
-                <small class="field-note" data-i18n="相对路径按这次运行的工作目录解析；目录不递归。"></small>
-              </label>
+                <small class="field-note" data-i18n="相对路径按这次运行的工作目录解析；默认递归子目录。"></small>
+                <label class="trg-check-inline">
+                  <input type="checkbox" id="trg-recursive" checked>
+                  <span data-i18n="递归监听子目录">递归监听子目录</span>
+                </label>
+              </div>
               <label class="field" id="trg-debounce-field" hidden>
                 <span data-i18n="去抖（秒）">去抖（秒）</span>
                 <input type="number" id="trg-debounce" min="5" max="3600" step="5" value="30" inputmode="numeric">
               </label>
-              <label class="field field-wide" id="trg-secret-field" hidden>
+              <div class="field field-wide" id="trg-secret-field" hidden>
                 <span data-i18n="口令（可选）">口令（可选）</span>
-                <input type="text" id="trg-secret" maxlength="64" autocomplete="off">
+                <input type="text" id="trg-secret" maxlength="64" autocomplete="off" data-i18n-placeholder="留空表示保持不变" placeholder="留空表示保持不变">
+                <small class="field-note" id="trg-secret-state"></small>
                 <small class="field-note" data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。"></small>
-              </label>
+                <button class="btn btn-quiet btn-sm" id="trg-secret-clear" type="button" hidden data-i18n="清除已设置的口令">清除已设置的口令</button>
+              </div>
               <label class="field field-wide">
                 <span data-i18n="参数">参数</span>
                 <textarea id="trg-params" rows="3" data-i18n-placeholder="一行一个：target=登录模块" placeholder="一行一个：target=登录模块"></textarea>
@@ -787,6 +793,10 @@
           </label>
           <button class="btn btn-quiet" id="share-preview" type="button" data-i18n="预检">预检</button>
           <button class="btn btn-quiet" id="share-create" type="button" data-i18n="建立共享">建立共享</button>
+          <label class="check check-inline" id="share-allow-wrap" hidden>
+            <input type="checkbox" id="share-allow-sensitive">
+            <span data-i18n="我确认这些疑似凭据文件可以共享">我确认这些疑似凭据文件可以共享</span>
+          </label>
         </div>
         <div class="share-preview" id="share-preview-result" hidden></div>
         <p class="field-note" id="share-hint"></p>
@@ -1153,6 +1163,7 @@
       <section class="field-group">
         <h3 data-i18n="隔离与权限">隔离与权限</h3>
         <p class="field-note" data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。">沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。</p>
+        <p class="field-note is-warning" data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。">工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。</p>
         <div class="field-row">
           <label class="field">
             <span data-i18n="运行隔离">运行隔离</span>
@@ -1177,7 +1188,7 @@
 
       <section class="field-group">
         <h3 data-i18n="MCP 客户端">MCP clients</h3>
-        <p class="field-note" data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 为了兼容旧版拥有全部权限且不额外确认；建议给每个接入方建一个独立客户端，从最小权限开始。">每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 为了兼容旧版拥有全部权限且不额外确认；建议给每个接入方建一个独立客户端，从最小权限开始。</p>
+        <p class="field-note" data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。">每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。</p>
         <ul class="share-list" id="mcp-client-list"></ul>
         <div class="field-row">
           <label class="field">
@@ -1247,6 +1258,7 @@
               <input type="checkbox" id="mcp-client-confirm">
               <span data-i18n="需要 confirm: true">Require confirm: true</span>
             </span>
+            <small class="field-note" data-i18n="它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。">它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。</small>
           </label>
         </div>
         <div class="field-row">
