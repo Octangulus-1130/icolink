@@ -7050,13 +7050,15 @@ async function boot() {
   showBoot(t('正在连接本地服务'), t('读取 Harness 列表…'), false);
   try {
     const data = await api('/api/state');
-    applyState(data);
-    const locale = state.settings.locale === 'en' ? 'en' : 'zh';
+    // 先定语言再落地状态：applyState 会渲染项目下拉等动态文案，
+    // 晚于它的 localizeDom 只能救静态 DOM，救不回已经拼好的 <option>。
+    const locale = data.settings?.locale === 'en' ? 'en' : 'zh';
     if (locale !== getLocale()) {
       setLocale(locale);
       prefs.set(LOCALE_KEY, locale);
-      localizeDom();
     }
+    applyState(data);
+    localizeDom();
     applyTheme(state.settings.theme);
     renderModes();
     renderHarnesses();

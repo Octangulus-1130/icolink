@@ -27,3 +27,6 @@ preview_src.docx
 _*/
 _*.py
 _*.txt
+
+# 视觉回归截图（本地生成，不入库）
+e2e/shots/

@@ -341,6 +341,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state.settings = data.settings || {};
     state.maxConcurrent = Number(data.settings?.maxConcurrent) || 6;
     state.ready = true;
+    renderAddButtons();
   }
 
   async function loadTemplates() {
@@ -2300,28 +2301,33 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
 
   /* ── 顶部按钮 ────────────────────────────────────────── */
 
-  for (const kind of KIND_ORDER) {
-    const button = h('button', 'btn btn-quiet btn-compact', t(KINDS[kind].label));
-    button.type = 'button';
-    button.title = t(KINDS[kind].hint);
-    button.addEventListener('click', () => {
-      const node = createNode(kind);
-      node.id = nextNodeId(state.nodes);
-      node.title = `${t(KINDS[kind].label)} ${state.nodes.length + 1}`;
-      // 新节点放在视口中心附近，避免落在已有节点正下方看不见。
-      const rect = dom.canvas.getBoundingClientRect();
-      node.position = {
-        x: Math.round((rect.width / 2 - state.pan.x) / state.zoom - NODE_W / 2),
-        y: Math.round((rect.height / 2 - state.pan.y) / state.zoom - 30) + state.nodes.length * 8,
-      };
-      pushHistory();
-      state.nodes = [...state.nodes, node];
-      state.selectedId = node.id;
-      state.selectedEdge = null;
-      state.dirty = true;
-      render();
-    });
-    dom.add.append(button);
+  // 调色板文案在渲染时取 t()。编辑器是在 boot 设定语言之前构造的，
+  // 若在模块初始化时就把按钮拼好，英文界面会一直留着中文节点类型。
+  function renderAddButtons() {
+    dom.add.replaceChildren();
+    for (const kind of KIND_ORDER) {
+      const button = h('button', 'btn btn-quiet btn-compact', t(KINDS[kind].label));
+      button.type = 'button';
+      button.title = t(KINDS[kind].hint);
+      button.addEventListener('click', () => {
+        const node = createNode(kind);
+        node.id = nextNodeId(state.nodes);
+        node.title = `${t(KINDS[kind].label)} ${state.nodes.length + 1}`;
+        // 新节点放在视口中心附近，避免落在已有节点正下方看不见。
+        const rect = dom.canvas.getBoundingClientRect();
+        node.position = {
+          x: Math.round((rect.width / 2 - state.pan.x) / state.zoom - NODE_W / 2),
+          y: Math.round((rect.height / 2 - state.pan.y) / state.zoom - 30) + state.nodes.length * 8,
+        };
+        pushHistory();
+        state.nodes = [...state.nodes, node];
+        state.selectedId = node.id;
+        state.selectedEdge = null;
+        state.dirty = true;
+        render();
+      });
+      dom.add.append(button);
+    }
   }
 
   dom.newBtn.addEventListener('click', () => {
