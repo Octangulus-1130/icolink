@@ -34,6 +34,7 @@ const STATUS_TEXT = {
   failed: '失败',
   blocked: '未执行',
   skipped: '已跳过',
+  human: '待人工',
 };
 
 const RUN_STATE_TEXT = {
@@ -421,6 +422,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       /* 隐私模式下写不了，不影响使用 */
     }
     render();
+    // 打开模板先看全貌：7 个节点在 1080px 宽里默认会有一半在视野外。
+    fitView();
   }
 
   function renderTemplateList() {
@@ -558,6 +561,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     drawEdges();
     renderProblems();
     dom.canvasEmpty.hidden = state.nodes.length > 0;
+    // 有节点在跑/在等时进入 live：连线按「已走到 / 未走到」分层。
+    const live = Object.values(state.status || {}).some(
+      (item) => item?.state === 'running' || item?.state === 'pending',
+    );
+    dom.canvas.classList.toggle('is-live', live);
   }
 
   function nodeStatus(node) {
@@ -573,6 +581,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   }
 
   function nodeBody(node) {
+    // 汇合节点的信息是策略与依赖数，正文没有第二条可读内容；
+    // 留一句「还没有任务说明」只会占地方。
+    if (node.kind === 'join') return '';
     if (node.kind === 'condition') {
       const op = OP_TEXT[node.condition?.op] || '包含';
       return t('上游输出{op}「{value}」时走成立一侧', { op, value: node.condition?.value || '' });
@@ -592,8 +603,15 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   function applyStatusClass(el, node) {
     const info = nodeStatus(node);
     const map = {
-      ok: 'is-ok', failed: 'is-failed', blocked: 'is-blocked', skipped: 'is-skipped', running: 'is-running',
+      pending: 'is-pending',
+      running: 'is-running',
+      ok: 'is-ok',
+      failed: 'is-failed',
+      blocked: 'is-blocked',
+      skipped: 'is-skipped',
+      human: 'is-human',
     };
+    el.dataset.state = info.state;
     if (map[info.state]) el.classList.add(map[info.state]);
   }
 
@@ -790,9 +808,10 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         x: tx(node.position.x),
         y: ty(node.position.y),
         width: Math.max(3, NODE_W * scale),
-        height: Math.max(3, 46 * scale),
+        height: Math.max(3, 52 * scale),
         rx: 2,
-        class: node.id === state.selectedId ? 'mm-node is-selected' : 'mm-node',
+        class: `mm-node kind-${KINDS[node.kind] ? node.kind : 'agent'}${
+          node.id === state.selectedId ? ' is-selected' : ''}`,
       }));
     }
     frag.append(svgEl('rect', {
@@ -820,7 +839,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       // 键盘可达（C04-1）：Tab 进来、方向键换节点、Enter 编辑属性。
       el.tabIndex = 0;
       el.setAttribute('role', 'button');
-      el.setAttribute('aria-label', `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}`);
+      el.setAttribute('aria-label', `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}，${
+        t(STATUS_TEXT[nodeStatus(node).state] || '未运行')}`);
       el.addEventListener('keydown', (event) => onNodeKeydown(event, node));
       if (node.id === state.selectedId) el.classList.add('is-selected');
       else if (state.multi.has(node.id)) el.classList.add('is-multi');
@@ -830,18 +850,23 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       el.style.top = `${pos.y}px`;
 
       const head = h('div', 'wf-node-head');
+      const icon = h('span', 'wf-node-icon');
+      const glyph = svgEl('svg', { 'aria-hidden': 'true' });
+      glyph.append(svgEl('use', { href: `#i-kind-${KINDS[node.kind] ? node.kind : 'agent'}` }));
+      icon.append(glyph);
+      head.append(icon);
       head.append(h('span', 'wf-node-kind', t(KINDS[node.kind]?.label || '任务')));
-      head.append(h('span', 'wf-node-title', node.title || node.id));
+      // 状态放在标题行右侧，与类型徽标分离：颜色只表达状态，类型由色轨/图标承担。
+      head.append(statusBadge(node));
       el.append(head);
-      el.append(h('div', 'wf-node-body', nodeBody(node)));
+      el.append(h('div', 'wf-node-title', node.title || node.id));
+      const body = nodeBody(node);
+      if (body) el.append(h('div', 'wf-node-body', body));
 
       const meta = h('div', 'wf-node-meta');
-      if (node.kind === 'agent' || node.kind === 'verify') {
+      // verify 的正文已经写了「由谁复核」，meta 再写一遍是重复。
+      if (node.kind === 'agent') {
         meta.append(h('span', '', node.assignedHarness || t('自动分配')));
-      } else if (node.kind === 'input' || node.kind === 'output') {
-        // 文件节点没有别的信息，用类型当说明；汇合/子流程的标题徽标已经写了
-        // 类型，再重复一遍只会挤掉模板名和策略。
-        meta.append(h('span', '', t(KINDS[node.kind]?.label || '')));
       }
       if (node.kind === 'join') {
         // 汇合策略是「下游什么时候开始」的关键信息，直接挂在节点上。
@@ -861,8 +886,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       if ((node.dependencies || []).length) {
         meta.append(h('span', '', t('依赖 {n}', { n: node.dependencies.length })));
       }
-      meta.append(statusBadge(node));
-      el.append(meta);
+      if (meta.childElementCount) el.append(meta);
 
       const metaInfo = KINDS[node.kind] || KINDS.agent;
       if (metaInfo.inputs) {
@@ -1059,7 +1083,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         const classes = ['wf-edge'];
         if (branch === true) classes.push('is-true');
         if (branch === false) classes.push('is-false');
+        if (info?.state === 'ok') classes.push('is-done');
+        if (info?.state === 'running') classes.push('is-running');
+        if (info?.state === 'failed' || info?.state === 'human') classes.push('is-failed');
         if (info?.state === 'skipped') classes.push('is-skip');
+        if (info?.state === 'blocked') classes.push('is-blocked');
 
         const hit = svgEl('path', {
           d, class: 'wf-edge-hit', 'data-from': depId, 'data-to': node.id,
@@ -1082,7 +1110,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           const label = svgEl('text', {
             x: (a.x + b.x) / 2,
             y: (a.y + b.y) / 2 - 6,
-            class: 'wf-edge-label',
+            class: `wf-edge-label ${branch ? 'is-true' : 'is-false'}`,
             'text-anchor': 'middle',
           });
           label.textContent = t(branch ? '成立' : '不成立');
@@ -1168,6 +1196,15 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   function applyTransform() {
     dom.world.style.transform = `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`;
     dom.zoom.textContent = `${Math.round(state.zoom * 100)}%`;
+    // 45% 只留标题与状态点，70% 收成一行说明；100% 以上完整。
+    // 折叠会改变节点高度：跨档时必须重画连线，否则端口还对在旧的中线。
+    const far = state.zoom < 0.6;
+    const mid = state.zoom >= 0.6 && state.zoom < 0.85;
+    const bucketChanged = dom.canvas.classList.contains('is-zoom-far') !== far
+      || dom.canvas.classList.contains('is-zoom-mid') !== mid;
+    dom.canvas.classList.toggle('is-zoom-far', far);
+    dom.canvas.classList.toggle('is-zoom-mid', mid);
+    if (bucketChanged) drawEdges();
     renderMinimap();
   }
 
@@ -1814,6 +1851,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         const task = list[0];
         const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
         if (task.skipped === true) out[node.id] = { state: 'skipped' };
+        else if (task.needsHuman === true) out[node.id] = { state: 'human' };
         else if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
           out[node.id] = { state: 'failed' };
         } else if (last?.status === 'PASS') out[node.id] = { state: 'ok' };
@@ -1830,7 +1868,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
         } else out[node.id] = { state: 'pending' };
         continue;
       }
-      out[node.id] = { state: worstState(list) };
+      out[node.id] = list.some((task) => task.needsHuman === true)
+        ? { state: 'human' }
+        : { state: worstState(list) };
     }
     return out;
   }

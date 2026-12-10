@@ -145,6 +145,68 @@ async function shoot(page, name) {
   await page.screenshot({ path: path.join(OUT, `${name}.png`) });
 }
 
+
+/** 视觉画廊：用真实节点类拼出七种类型与七种状态，只用于 CSS 走查。 */
+async function captureGalleries(page, scheme) {
+  await page.evaluate(() => {
+    const kinds = [
+      ['agent', '任务', '方案评审', '独立写一版方案，说明取舍与风险。'],
+      ['verify', '验证', '独立复核', '由 dsh 复核，最多改 2 版'],
+      ['condition', '条件', '是否通过', '上游输出包含「通过」时走成立一侧'],
+      ['join', '汇合', '两版都完成', ''],
+      ['input', '文件输入', '需求文档', 'spec.md、notes.md'],
+      ['output', '文件产出', '交付报告', 'report.md'],
+      ['subflow', '子工作流', '复用评审流', '并行评审 · v3 · 7 个节点'],
+    ];
+    const canvas = document.querySelector('.wf-canvas');
+    const host = document.createElement('div');
+    host.id = 'visual-gallery';
+    host.style.cssText = 'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
+    for (const [kind, label, title, body] of kinds) {
+      const el = document.createElement('div');
+      el.className = `wf-node kind-${kind}`;
+      el.style.cssText = 'position:static;width:190px;';
+      el.innerHTML = `<div class="wf-node-head"><span class="wf-node-icon"><svg><use href="#i-kind-${kind}"/></svg></span><span class="wf-node-kind">${label}</span><span class="wf-node-status"><span class="dot"></span><span>未运行</span></span></div><div class="wf-node-title">${title}</div>${body ? `<div class="wf-node-body">${body}</div>` : ''}<div class="wf-node-meta"><span>workbuddy</span><span>依赖 2</span></div>`;
+      host.append(el);
+    }
+    canvas.append(host);
+  });
+  await page.locator('#visual-gallery').screenshot({ path: path.join(OUT, `${scheme}-kind-gallery.png`) });
+  await page.evaluate(() => document.querySelector('#visual-gallery')?.remove());
+
+  await page.evaluate(() => {
+    const states = [
+      ['is-pending', '等待'], ['is-running', '执行中'], ['is-ok', '完成'], ['is-failed', '失败'],
+      ['is-human', '待人工'], ['is-blocked', '未执行'], ['is-skipped', '已跳过'],
+    ];
+    const canvas = document.querySelector('.wf-canvas');
+    const host = document.createElement('div');
+    host.id = 'visual-gallery';
+    host.style.cssText = 'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
+    for (const [cls, text] of states) {
+      const el = document.createElement('div');
+      el.className = `wf-node kind-agent ${cls}`;
+      el.style.cssText = 'position:static;width:190px;';
+      el.innerHTML = `<div class="wf-node-head"><span class="wf-node-icon"><svg><use href="#i-kind-agent"/></svg></span><span class="wf-node-kind">任务</span><span class="wf-node-status"><span class="dot"></span><span>${text}</span></span></div><div class="wf-node-title">方案评审</div><div class="wf-node-body">独立写一版方案，说明取舍与风险。</div><div class="wf-node-meta"><span>workbuddy</span><span>依赖 2</span></div>`;
+      host.append(el);
+    }
+    canvas.append(host);
+  });
+  await page.locator('#visual-gallery').screenshot({ path: path.join(OUT, `${scheme}-status-gallery.png`) });
+  await page.evaluate(() => document.querySelector('#visual-gallery')?.remove());
+}
+
+/** 用界面上的加减按钮把缩放调到目标附近，顺便验证按钮本身。 */
+async function zoomTo(page, target) {
+  for (let step = 0; step < 16; step += 1) {
+    const current = Number((await page.locator('#wf-zoom').innerText()).replace('%', ''));
+    if (Math.abs(current - target) <= 4) return current;
+    await page.click(current < target ? '#wf-zoom-in' : '#wf-zoom-out');
+    await page.waitForTimeout(40);
+  }
+  return Number((await page.locator('#wf-zoom').innerText()).replace('%', ''));
+}
+
 const SIZES = [
   [1440, 900], [1280, 800], [1024, 768], [900, 700], [760, 700], [560, 700], [390, 844],
 ];
@@ -192,6 +254,36 @@ async function main() {
       await page.locator('.wf-template').first().click();
       await page.waitForSelector('.wf-node', { timeout: 10_000 });
       await shoot(page, `${scheme}-workflows`);
+
+      // 缩放矩阵：45 / 70 / 100 / 130 / 160。浅色全跑，深色只留 100%。
+      // 按钮按 1.15 倍步进，落点不一定正好是整数档；文件名用实际百分比，
+      // 矩阵覆盖 45%（远景）/ 70%（中景）/ 100% 左右 / 130% 左右 / 最大 160%。
+      for (const zoom of scheme === 'light' ? [45, 70, 100, 130, 160] : [100]) {
+        const actual = await zoomTo(page, zoom);
+        await shoot(page, `${scheme}-workflows-z${actual}`);
+      }
+
+      // 选中态与运行时连线：只验视觉，不改数据。
+      await zoomTo(page, 100);
+      await page.evaluate(() => document.querySelector('.wf-node.kind-condition')?.click());
+      await shoot(page, `${scheme}-workflows-selected`);
+      await page.evaluate(() => {
+        const canvas = document.querySelector('.wf-canvas');
+        canvas.classList.add('is-live');
+        const edges = [...document.querySelectorAll('.wf-edge')];
+        edges.forEach((edge, index) => {
+          edge.classList.add(['is-done', 'is-running', 'is-failed'][index % 3]);
+        });
+      });
+      await shoot(page, `${scheme}-edges-live`);
+      await page.evaluate(() => {
+        document.querySelector('.wf-canvas')?.classList.remove('is-live');
+        for (const edge of document.querySelectorAll('.wf-edge')) {
+          edge.classList.remove('is-done', 'is-running', 'is-failed');
+        }
+      });
+
+      await captureGalleries(page, scheme);
 
       await page.setViewportSize({ width: 760, height: 700 });
       await shoot(page, `${scheme}-workflows-760`);

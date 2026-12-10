@@ -178,6 +178,38 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '汇合节点应画出来');
   assert.equal(await page.locator('.wf-node.kind-subflow').count(), 1, '子工作流节点应画出来');
 
+  // VIS-03：统一节点结构（类型图标 + 状态徽标），且打开模板会自动适应画布。
+  const nodeCount = await page.locator('.wf-node').count();
+  assert.equal(await page.locator('.wf-node .wf-node-icon svg use').count(), nodeCount);
+  assert.equal(await page.locator('.wf-node .wf-node-status').count(), nodeCount);
+  const canvasBox = await page.locator('#wf-canvas').boundingBox();
+  const nodeBoxes = await page.locator('.wf-node').evaluateAll(
+    (nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()),
+  );
+  for (const box of nodeBoxes) {
+    assert.ok(box.left >= canvasBox.x - 2, '节点应在画布内（左）');
+    assert.ok(box.right <= canvasBox.x + canvasBox.width + 2, '节点应在画布内（右）');
+    assert.ok(box.top >= canvasBox.y - 2, '节点应在画布内（上）');
+    assert.ok(box.bottom <= canvasBox.y + canvasBox.height + 2, '节点应在画布内（下）');
+  }
+
+  // 远景（<60%）只留图标/标题/状态点；中景保留一行说明。
+  for (let index = 0; index < 7; index += 1) await page.click('#wf-zoom-out');
+  await page.waitForSelector('.wf-canvas.is-zoom-far', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('.wf-node.kind-agent .wf-node-body').first()
+      .evaluate((node) => getComputedStyle(node).display),
+    'none',
+    '远景应隐藏节点说明',
+  );
+  await page.click('#wf-fit');
+  await page.waitForFunction(() => !document.querySelector('.wf-canvas')?.classList.contains('is-zoom-far'));
+
+  // 连线选中：加粗 + 强调色，且不影响之后的节点操作。
+  await page.locator('#wf-edges .wf-edge-hit').first().click({ force: true });
+  await page.waitForSelector('#wf-edges .wf-edge.is-selected', { timeout: 5_000 });
+  assert.equal(await page.locator('#wf-edges .wf-edge.is-selected').count(), 1);
+
   // 节点上直接显示汇合策略与引用的模板（U04），不必点开属性面板。
   assert.match(await page.locator('.wf-node.kind-join').innerText(), /任一成功/);
   assert.match(await page.locator('.wf-node.kind-subflow').innerText(), /子流程：取数/);
