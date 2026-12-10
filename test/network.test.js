@@ -137,14 +137,18 @@ test('P-312 README 不再说「icolink 不发任何网络请求」', () => {
 test('P-312 设置页真的渲染了这份表，而不是只写在文档里', () => {
   const html = read('public/index.html');
   const app = read('public/app.js');
+  // Batch 4b：设置页的渲染已迁到独立控制器，断言跟着走，但必须确认主入口
+  // 真的装配了它——否则「文件里有渲染函数」只是一段死代码。
+  const settings = read('public/app/controllers/settings.js');
   assert.ok(html.includes('id="network-list"'), '设置页要有网络行为的容器');
-  assert.ok(app.includes('networkList'), '界面要把它渲染出来');
+  assert.ok(settings.includes('networkList'), '界面要把它渲染出来');
   // 渲染必须读服务端给的这份表，而不是前端另抄一份字符串。
-  assert.ok(app.includes('network?.behavior') || app.includes('network.behavior'),
+  assert.ok(settings.includes('network?.behavior') || settings.includes('network.behavior'),
     '界面应当消费 /api/state 里的 network.behavior');
   // 「什么时候发」也要显示：只写目标地址，用户还得回 README 找触发条件。
-  assert.ok(app.includes('network-when') && app.includes('NETWORK_TRIGGER_TEXT'),
+  assert.ok(settings.includes('network-when') && settings.includes('NETWORK_TRIGGER_TEXT'),
     '设置页要渲染触发时机，而不是只列目标');
+  assert.ok(app.includes('createSettingsController'), '主入口要装配设置控制器');
   assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'),
     '/api/state 要把这份表发给界面');
 

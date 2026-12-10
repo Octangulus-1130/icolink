@@ -47,6 +47,8 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/workspace.js', ['app/controllers/workspace.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/audit.js', ['app/controllers/audit.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/projects.js', ['app/controllers/projects.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/harnesses.js', ['app/controllers/harnesses.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/settings.js', ['app/controllers/settings.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
   // B06 把进度计算拆成了独立模块，app.js 里有 `import ... from './progress.js'`，
