@@ -5,6 +5,15 @@
 
 ## 未发布
 
+### 输入区控制器（Batch 4c-2）
+
+- 附件上传、chip 列表、拖拽、执行环境摘要与 composer 刷新迁到
+  `public/app/controllers/composer.js`；全局快捷键从附件绑定里拆出，
+  独立成 `bindGlobalKeys()`。
+- `public/app.js` 4,462 → **4,074** 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环；
+  视觉审计通过。
+
 ### 导出面板控制器（Batch 4c-1）
 
 - 运行与项目共用的导出面板迁到 `public/app/controllers/export.js`；

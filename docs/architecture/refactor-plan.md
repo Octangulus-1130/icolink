@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 4,462 | **Batch 4a/4b + 4c-1 完成**：产物 / 工作空间 / 统计审计 / 项目与共享 / Harness / 设置 / 导出 | 输入区 → 运行流 → 运行视图 → 动作 → 引导 |
+| `public/app.js` | 4,074 | **Batch 4a/4b + 4c-1/2 完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 | 运行流 → 运行视图 → 动作 → 引导 |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -110,19 +110,31 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning）；
   依赖图 169 模块 / 561 依赖 / 0 环。
 
+## Batch 4c-2 完成：输入区
+
+- `public/app/controllers/composer.js`：附件上传与 chip 列表（含抽取状态、
+  移除、点开预览）、文件/目录二选一菜单、整窗拖拽、执行环境摘要、
+  composer 刷新与合成人下拉；`envAutoOpened` 随摘要一起迁走。
+- **顺手修正一处历史错位**：`bindAttachments()` 里混着全局快捷键
+  （⌘1/2/3 切目的地、工作流 Esc 返回、模态让位）。它与附件无关，已拆成
+  独立 `bindGlobalKeys()`，留在主入口的导航层。
+- `app.js` 4,462 → **4,074** 行；`refreshComposer` 的 22 处调用与
+  `renderAttachments` 的外部调用改走控制器实例，三个既有控制器拿到的
+  `refreshComposer` 回调改为 `() => composerController.refresh()`。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning）；
+  依赖图 170 模块 / 566 依赖 / 0 环；`visual:check` 通过。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b / 4c-1 已完成。Batch 4c 余下按以下顺序，每次只做一格：
+Batch 3 / 4a / 4b / 4c-1/2 已完成。Batch 4c 余下按以下顺序，每次只做一格：
 
-1. **输入区**：附件上传与列表、环境摘要、composer 状态与发送前置检查 →
-   `controllers/composer.js`；`apiUpload` 与附件菜单跟着走。`refreshComposer`
-   会被多处调用，控制器暴露 `refresh()`，主入口原有调用点改为实例方法。
-2. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
-   `controllers/run-stream.js`。
-3. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
+1. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
+   `controllers/run-stream.js`。涉及 `followRun` / `pollRun` / `handleEvent` /
+   `stopStream` / `cancelRun` / `loadRun`，取消与断开路径必须逐条回归。
+2. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
    `controllers/run-view.js`。
-4. **运行级动作**：续跑、分支、存为模板 → `controllers/run-actions.js`。
-5. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
+3. **运行级动作**：续跑、分支、存为模板 → `controllers/run-actions.js`。
+4. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
    全局快捷键，目标 `app.js` ≤800 行。
 
 之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /
