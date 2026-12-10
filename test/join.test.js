@@ -408,6 +408,51 @@ test('续跑 done：已完成的分支数够数时，剩余分支失败不该把
   assert.equal(graph.ready().some((task) => task.id === 'j'), true, 'done 已满足 any，汇合照常可开跑');
 });
 
+test('Join 带 when：够数之后仍要过条件，条件不成立就跳过', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      {
+        id: 'j',
+        description: '汇合',
+        dependencies: ['a', 'b'],
+        join: { mode: 'any', count: 1 },
+        when: { ref: 'a', op: 'contains', value: '复核通过' },
+      },
+      { id: 'c', description: '收口', dependencies: ['j'] },
+    ],
+  }));
+  graph.start('a'); graph.complete('a', { output: '复核通过' });
+  const get = (id) => graph.get(id);
+  // 汇合策略只决定「什么时候开跑」；开跑前还要过 when，两件事不能互相顶替。
+  assert.equal(evaluateCondition(graph.get('j'), get, new Set()).action, 'run');
+
+  graph.get('a').output = '复核未通过';
+  assert.equal(evaluateCondition(graph.get('j'), get, new Set()).action, 'skip');
+});
+
+test('Join 之后的复核失败：只阻断自己的下游，不回卷已完成的汇合', () => {
+  const graph = new TaskGraph(normalizeGraph({
+    tasks: [
+      { id: 'a', description: 'A' },
+      { id: 'b', description: 'B' },
+      { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+      { id: 'c', description: '收口', dependencies: ['j'] },
+      { id: 'd', description: '收口之后', dependencies: ['c'] },
+    ],
+  }));
+  graph.start('a'); graph.complete('a', 'ok');
+  graph.start('j'); graph.complete('j', 'ok');
+  graph.start('c');
+  graph.get('c').needsHuman = true;
+  // 复核改了几版仍不通过：这是「需要人工处理」的失败，不是上游传播。
+  assert.deepEqual(graph.fail('c', '复核未通过'), ['d']);
+  assert.equal(graph.get('j').status, TASK_STATUS.COMPLETED, '已完成的汇合不能被下游失败回卷');
+  assert.equal(graph.get('d').status, TASK_STATUS.BLOCKED);
+  assert.equal(graph.get('c').needsHuman, true, '人工处理标记要保留');
+});
+
 test('Join 嵌套：内层汇合完成后再接外层汇合，分支迟到失败不会穿透两层', () => {
   const graph = new TaskGraph(normalizeGraph({
     tasks: [
