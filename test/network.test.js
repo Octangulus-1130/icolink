@@ -80,9 +80,7 @@ test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里�
 });
 
 test('P-312 代码里的每个 fetch 调用点都在表里登记，表里也没有幽灵条目', () => {
-  const declared = new Set(
-    NETWORK_BEHAVIOR.filter((entry) => entry.module).map((entry) => entry.module),
-  );
+  const declared = new Set(NETWORK_BEHAVIOR.filter((entry) => entry.module).map((entry) => entry.module));
   const actual = egressModules();
 
   for (const file of actual) {
@@ -103,9 +101,10 @@ test('P-312 README 的「网络行为」章节把每条外发请求说清楚', (
   const text = read('README.md');
   const start = text.indexOf('## 网络行为');
   assert.ok(start >= 0, 'README 必须有一节专门讲网络行为');
-  const section = text.slice(start, text.indexOf('\n## ', start + 1) === -1
-    ? undefined
-    : text.indexOf('\n## ', start + 1));
+  const section = text.slice(
+    start,
+    text.indexOf('\n## ', start + 1) === -1 ? undefined : text.indexOf('\n## ', start + 1),
+  );
 
   // 每条外发请求的目标都要在正文里出现，光写「会联网」不算说明。
   //
@@ -143,38 +142,48 @@ test('P-312 设置页真的渲染了这份表，而不是只写在文档里', ()
   assert.ok(html.includes('id="network-list"'), '设置页要有网络行为的容器');
   assert.ok(settings.includes('networkList'), '界面要把它渲染出来');
   // 渲染必须读服务端给的这份表，而不是前端另抄一份字符串。
-  assert.ok(settings.includes('network?.behavior') || settings.includes('network.behavior'),
-    '界面应当消费 /api/state 里的 network.behavior');
+  assert.ok(
+    settings.includes('network?.behavior') || settings.includes('network.behavior'),
+    '界面应当消费 /api/state 里的 network.behavior',
+  );
   // 「什么时候发」也要显示：只写目标地址，用户还得回 README 找触发条件。
-  assert.ok(settings.includes('network-when') && settings.includes('NETWORK_TRIGGER_TEXT'),
-    '设置页要渲染触发时机，而不是只列目标');
+  assert.ok(
+    settings.includes('network-when') && settings.includes('NETWORK_TRIGGER_TEXT'),
+    '设置页要渲染触发时机，而不是只列目标',
+  );
   assert.ok(app.includes('createSettingsController'), '主入口要装配设置控制器');
-  assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'),
-    '/api/state 要把这份表发给界面');
+  assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'), '/api/state 要把这份表发给界面');
 
   // 只检查「渲染函数存在」会漏掉真正的问题：首屏 applyState 没接住 network 时，
   // 设置页第一次打开是一个空列表，而所有字符串断言都是绿的。
-  const applyState = app.slice(app.indexOf('function applyState(data)'),
-    app.indexOf('function applyState(data)') + 4000);
-  assert.ok(applyState.includes('state.network'),
-    'applyState 要在首屏就把 network 接进 state，否则设置页第一次打开是空的');
+  const applyState = app.slice(
+    app.indexOf('function applyState(data)'),
+    app.indexOf('function applyState(data)') + 4000,
+  );
+  assert.ok(
+    applyState.includes('state.network'),
+    'applyState 要在首屏就把 network 接进 state，否则设置页第一次打开是空的',
+  );
 });
 
 test('P-312 更新检查要承认「更新到」也会打一次 Releases', () => {
   const entry = networkEntry('update-check');
   const triggers = triggerList(entry);
   assert.ok(triggers.includes('check-update-button'));
-  assert.ok(triggers.includes('apply-update-button'),
-    'apply 会在下载前重新确认最新版，这条不能只写「检查更新」');
+  assert.ok(
+    triggers.includes('apply-update-button'),
+    'apply 会在下载前重新确认最新版，这条不能只写「检查更新」',
+  );
 });
 
 test('P-312 README 有隐私一节，并指向数据与网络两处事实', () => {
   const text = read('README.md');
   const start = text.indexOf('## 隐私');
   assert.ok(start >= 0, 'P-312 要求更新隐私说明，README 需要独立的一节');
-  const section = text.slice(start, text.indexOf('\n## ', start + 1) === -1
-    ? undefined
-    : text.indexOf('\n## ', start + 1));
+  const section = text.slice(
+    start,
+    text.indexOf('\n## ', start + 1) === -1 ? undefined : text.indexOf('\n## ', start + 1),
+  );
 
   assert.match(section, /~\/\.icolink/, '要说清数据落在哪');
   assert.match(section, /网络行为/, '外发清单要指回网络行为一节');
