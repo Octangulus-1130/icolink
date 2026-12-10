@@ -355,6 +355,22 @@ const ui = {
   mcpClientHarnesses: document.getElementById('mcp-client-harnesses'),
   mcpClientProjects: document.getElementById('mcp-client-projects'),
   mcpClientModes: document.getElementById('mcp-client-modes'),
+  mcpClientHarnessesPick: document.getElementById('mcp-client-harnesses-pick'),
+  mcpClientProjectsPick: document.getElementById('mcp-client-projects-pick'),
+  mcpClientModesPick: document.getElementById('mcp-client-modes-pick'),
+  // 权限范围选择器（UI-05）
+  scopePicker: document.getElementById('scope-picker'),
+  scopePickerTitle: document.getElementById('scope-picker-title'),
+  scopePickerSub: document.getElementById('scope-picker-sub'),
+  scopePickerSearch: document.getElementById('scope-picker-search'),
+  scopePickerAllWrap: document.getElementById('scope-picker-all-wrap'),
+  scopePickerAll: document.getElementById('scope-picker-all'),
+  scopePickerList: document.getElementById('scope-picker-list'),
+  scopePickerNote: document.getElementById('scope-picker-note'),
+  scopePickerClear: document.getElementById('scope-picker-clear'),
+  scopePickerCancel: document.getElementById('scope-picker-cancel'),
+  scopePickerApply: document.getElementById('scope-picker-apply'),
+  scopePickerClose: document.getElementById('scope-picker-close'),
   mcpClientRead: document.getElementById('mcp-client-read'),
   mcpClientDispatch: document.getElementById('mcp-client-dispatch'),
   mcpClientCancel: document.getElementById('mcp-client-cancel'),
@@ -4677,6 +4693,130 @@ function scopeLabel(value) {
   return Array.isArray(value) && value.length ? value.join('、') : t('无');
 }
 
+/* ── 权限范围选择器（UI-05） ─────────────────────────────
+   MCP 的 allow.harnesses / projects / modes 在协议里是字符串数组（或 *）。
+   输入框仍是事实来源，这里只提供一次可搜索的勾选，避免用户背 ID。 */
+
+const MODE_NAME = {
+  broadcast: '广播',
+  roundtable: '圆桌',
+  relay: '接力',
+  lead: '主管',
+};
+
+const SCOPE_PICKER = {
+  harnesses: {
+    title: '允许的 Harness',
+    hint: '留空 = 不限制（服务端默认）；勾「允许全部」等于写 *。',
+    input: () => ui.mcpClientHarnesses,
+    items: () => (state.harnesses || []).map((item) => ({
+      id: item.id,
+      label: item.name || item.id,
+      note: item.detected ? t('可用') : t('未检测到'),
+    })),
+  },
+  projects: {
+    title: '允许的项目',
+    hint: '留空 = 仅允许不带项目的运行；勾「允许全部」等于写 *。',
+    input: () => ui.mcpClientProjects,
+    items: () => (state.projects || []).map((item) => ({
+      id: item.id,
+      label: item.name || item.id,
+      note: item.cwd || item.id,
+    })),
+  },
+  modes: {
+    title: '协作模式',
+    hint: '不选 = 服务端默认；勾「允许全部」等于写 *。',
+    input: () => ui.mcpClientModes,
+    items: () => (state.modes || []).map((item) => ({
+      id: item.id,
+      label: t(MODE_NAME[item.id] || '') || item.name || item.id,
+      note: item.id,
+    })),
+  },
+};
+
+const scopePickerState = { kind: '', selected: new Set(), wildcard: false };
+
+function openScopePicker(kind) {
+  const spec = SCOPE_PICKER[kind];
+  if (!spec || !ui.scopePicker) return;
+  scopePickerState.kind = kind;
+  const raw = String(spec.input()?.value || '').trim();
+  scopePickerState.wildcard = raw === '*';
+  scopePickerState.selected = new Set(
+    raw && raw !== '*' ? raw.split(',').map((item) => item.trim()).filter(Boolean) : [],
+  );
+  ui.scopePickerTitle.textContent = t(spec.title);
+  ui.scopePickerSub.textContent = t('勾选后点「应用」；结果写回输入框。');
+  ui.scopePickerAll.checked = scopePickerState.wildcard;
+  ui.scopePickerSearch.value = '';
+  ui.scopePickerNote.textContent = t(spec.hint);
+  renderScopePicker();
+  if (typeof ui.scopePicker.showModal === 'function') ui.scopePicker.showModal();
+  else ui.scopePicker.setAttribute('open', '');
+}
+
+function renderScopePicker() {
+  const spec = SCOPE_PICKER[scopePickerState.kind];
+  if (!spec || !ui.scopePickerList) return;
+  const query = String(ui.scopePickerSearch?.value || '').trim().toLowerCase();
+  ui.scopePickerList.replaceChildren();
+  const items = spec.items().filter((item) => !query
+    || item.label.toLowerCase().includes(query)
+    || item.id.toLowerCase().includes(query));
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.className = 'scope-picker-empty';
+    li.textContent = t('没有匹配的项。');
+    ui.scopePickerList.append(li);
+    return;
+  }
+  for (const item of items) {
+    const li = document.createElement('li');
+    const label = document.createElement('label');
+    const on = scopePickerState.selected.has(item.id);
+    label.className = `scope-picker-item${on ? ' is-on' : ''}`;
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = on;
+    // 「允许全部」时单项不可勾：* 与具体名单是互斥语义，不能同时保存。
+    box.disabled = scopePickerState.wildcard;
+    box.addEventListener('change', () => {
+      if (box.checked) scopePickerState.selected.add(item.id);
+      else scopePickerState.selected.delete(item.id);
+      label.classList.toggle('is-on', box.checked);
+    });
+    const name = document.createElement('span');
+    name.className = 'scope-picker-name';
+    name.textContent = item.label;
+    const note = document.createElement('small');
+    note.textContent = item.note || item.id;
+    label.append(box, name, note);
+    li.append(label);
+    ui.scopePickerList.append(li);
+  }
+}
+
+function closeScopePicker() {
+  if (!ui.scopePicker) return;
+  if (typeof ui.scopePicker.close === 'function') ui.scopePicker.close();
+  else ui.scopePicker.removeAttribute('open');
+}
+
+function applyScopePicker() {
+  const spec = SCOPE_PICKER[scopePickerState.kind];
+  if (!spec) return;
+  const input = spec.input();
+  if (input) {
+    input.value = scopePickerState.wildcard
+      ? '*'
+      : [...scopePickerState.selected].join(',');
+  }
+  closeScopePicker();
+}
+
 function editMcpClient(client) {
   state.mcpClientDraft = client;
   ui.mcpClientId.value = client.id;
@@ -6363,6 +6503,24 @@ function bindEvents() {
   // 联网开关同样影响「实际生效」那句话，改了要立刻重算说明。
   ui.setSandboxNetwork?.addEventListener('change', renderSandboxCapability);
   ui.mcpClientSave?.addEventListener('click', () => saveMcpClient());
+  // 权限范围选择器（UI-05）：三个输入框共用一套可搜索的勾选列表。
+  ui.mcpClientHarnessesPick?.addEventListener('click', () => openScopePicker('harnesses'));
+  ui.mcpClientProjectsPick?.addEventListener('click', () => openScopePicker('projects'));
+  ui.mcpClientModesPick?.addEventListener('click', () => openScopePicker('modes'));
+  ui.scopePickerSearch?.addEventListener('input', renderScopePicker);
+  ui.scopePickerAll?.addEventListener('change', () => {
+    scopePickerState.wildcard = ui.scopePickerAll.checked;
+    renderScopePicker();
+  });
+  ui.scopePickerClear?.addEventListener('click', () => {
+    scopePickerState.wildcard = false;
+    scopePickerState.selected.clear();
+    if (ui.scopePickerAll) ui.scopePickerAll.checked = false;
+    renderScopePicker();
+  });
+  ui.scopePickerApply?.addEventListener('click', applyScopePicker);
+  ui.scopePickerCancel?.addEventListener('click', closeScopePicker);
+  ui.scopePickerClose?.addEventListener('click', closeScopePicker);
   ui.mcpClientReset?.addEventListener('click', () => resetMcpClientForm());
   // 旧版全局透传只是一条历史记录，不再生效。清掉它需要一次明确的动作，
   // 免得下次启动又看到同一条提示。

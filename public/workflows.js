@@ -3,6 +3,7 @@
    textContent，不拼 HTML 字符串。 */
 
 import { t } from './i18n.js';
+import { explainNode } from './node-explain.js';
 import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js';
 import {
   JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
@@ -1183,8 +1184,47 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     return options;
   }
 
+  /** 节点说明卡（UI-05）：先讲「它会怎么走」，再给参数，不让人从字段反推语义。 */
+  function renderNodeExplain(node) {
+    const upstream = (node.dependencies || []).map((id) => nodeById(id)).filter(Boolean);
+    const info = explainNode(node, { upstream });
+    if (!info) return null;
+    const box = h('div', 'wf-explain');
+    box.append(h('strong', '', t('这个节点做什么')));
+    const say = (text, cls = '') => box.append(h('p', cls, text));
+
+    if (info.code === 'condition') {
+      if (info.params.value) {
+        say(t('当「{source}」的输出{op}「{value}」时，走「成立」一侧；否则走「不成立」一侧。', {
+          source: info.params.source || t('上游任务'),
+          op: t(OP_TEXT[info.params.op] || info.params.op),
+          value: info.params.value,
+        }));
+      } else {
+        say(t('还没有填匹配内容：填上之后，才能判断该走「成立」还是「不成立」。'));
+      }
+    } else if (info.code.startsWith('join-')) {
+      if (info.code === 'join-any') {
+        say(t('任意一个上游成功就继续；其余分支失败不影响下游。'));
+      } else if (info.code === 'join-quorum') {
+        say(t('至少 {n} 个上游成功才继续。', { n: info.params.count }));
+      } else {
+        say(t('全部 {n} 个上游都成功才继续。', { n: info.params.count }));
+      }
+      if (info.params.upstream.length) {
+        say(t('上游：{list}', { list: info.params.upstream.join('、') }), 'wf-explain-hint');
+      }
+      say(t('被条件跳过的分支不算成功。'), 'wf-explain-hint');
+    } else {
+      say(t(KINDS[node.kind]?.hint || ''));
+    }
+    return box;
+  }
+
   function renderNodePanel(node) {
     dom.inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
+    const explain = renderNodeExplain(node);
+    if (explain) dom.inspector.append(explain);
     const section = (title) => dom.inspector.append(h('h4', 'wf-section', t(title)));
     if (state.multi.size > 1) {
       dom.inspector.append(h('p', 'wf-hint', t('已选 {n} 个节点；拖动任一选中节点会一起移动，Delete 会一起删除。', { n: state.multi.size })));
@@ -1363,7 +1403,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
       })));
     }
 
-    dom.inspector.append(h('p', 'wf-hint', t(KINDS[node.kind]?.hint || '')));
+    dom.inspector.append(h('p', 'wf-hint', t('修改会立即反映在画布上；保存前不会影响已有运行。')));
 
     const actions = h('div', 'wf-actions');
     const remove = h('button', 'btn btn-quiet', t('删除节点'));

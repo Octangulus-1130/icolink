@@ -182,6 +182,15 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.match(await page.locator('.wf-node.kind-join').innerText(), /任一成功/);
   assert.match(await page.locator('.wf-node.kind-subflow').innerText(), /子流程：取数/);
 
+  // 节点说明（UI-05）：点开汇合，先用一句话说清「任一成功」与上游是谁，
+  // 而不是让人从 joinMode=any 反推。
+  await page.locator('.wf-node.kind-join').click();
+  await page.waitForSelector('.wf-explain', { timeout: 5_000 });
+  const joinExplain = await page.locator('.wf-explain').innerText();
+  assert.match(joinExplain, /任意一个上游成功就继续/);
+  assert.match(joinExplain, /上游：方案 A、方案 B/);
+  assert.match(joinExplain, /被条件跳过的分支不算成功/);
+
   // 小地图（U04）：节点矩形 + 视口矩形；点一下会平移画布。
   await page.waitForSelector('#wf-minimap:not([hidden])');
   assert.equal(await page.locator('#wf-minimap .mm-node').count(), 6);
@@ -618,7 +627,7 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
     config: {
       get settings() { return configStore.settings; },
       mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
-      listHarnessesAsync: async () => [],
+      listHarnessesAsync: async () => HARNESSES.map((id) => ({ id, name: id, detected: true })),
       findHarness: (id) => ({ id, name: id, detected: true }),
       secretsSummary: () => ({ detected: [], missing: [] }),
       bridgeEndpoint: () => '',
@@ -659,7 +668,29 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   // 新建一个最小权限客户端：只勾读取，显式配工作区根与配额。
   await page.fill('#mcp-client-id', 'work');
   await page.fill('#mcp-client-name', 'Work');
-  await page.fill('#mcp-client-harnesses', 'workbuddy');
+  // UI-05：Harness 不再手打 ID，用可搜索的勾选列表；结果仍写回原输入框。
+  await page.click('#mcp-client-harnesses-pick');
+  await page.waitForSelector('#scope-picker[open]', { timeout: 5_000 });
+  await page.fill('#scope-picker-search', 'work');
+  await page.waitForFunction(
+    () => document.querySelectorAll('#scope-picker-list .scope-picker-item').length === 1,
+  );
+  await page.locator('#scope-picker-list .scope-picker-item').first().click();
+  await page.fill('#scope-picker-search', 'dsh');
+  await page.waitForFunction(
+    () => document.querySelectorAll('#scope-picker-list .scope-picker-item').length === 1,
+  );
+  await page.locator('#scope-picker-list .scope-picker-item').first().click();
+  // 「允许全部」与具体名单互斥：勾上后单项应不可再编辑。
+  await page.check('#scope-picker-all');
+  assert.equal(
+    await page.locator('#scope-picker-list input[type="checkbox"]').first().isDisabled(),
+    true,
+    '允许全部时单项不能再勾',
+  );
+  await page.uncheck('#scope-picker-all');
+  await page.click('#scope-picker-apply');
+  assert.equal(await page.locator('#mcp-client-harnesses').inputValue(), 'workbuddy,dsh');
   await page.fill('#mcp-client-workspace-roots', base);
   await page.fill('#mcp-client-max-active', '3');
   await page.fill('#mcp-client-max-per-minute', '20');

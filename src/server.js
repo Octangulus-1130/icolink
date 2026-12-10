@@ -64,6 +64,7 @@ export const STATIC_FILES = new Map([
   // A-405：触发器视图与编辑器一样是独立模块。
   ['/triggers.js', ['triggers.js', 'text/javascript; charset=utf-8']],
   ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
+  ['/node-explain.js', ['node-explain.js', 'text/javascript; charset=utf-8']],
   // C03–C05：视图与交互继续拆模块，静态表必须同步；漏一个整页就不执行。
   ['/run-views.js', ['run-views.js', 'text/javascript; charset=utf-8']],
   ['/trigger-draft.js', ['trigger-draft.js', 'text/javascript; charset=utf-8']],

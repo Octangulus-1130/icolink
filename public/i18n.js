@@ -1389,6 +1389,32 @@ const EN = {
   '用全局设置': 'Use global setting',
   '未设置': 'Not set',
   '{n} 个': '{n}',
+
+  /* ── UI-05：节点说明 ─────────────────────────────────── */
+  '这个节点做什么': 'What this node does',
+  '上游任务': 'the upstream task',
+  '当「{source}」的输出{op}「{value}」时，走「成立」一侧；否则走「不成立」一侧。': 'When the output of "{source}" {op} "{value}", take the "matched" side; otherwise take the "not matched" side.',
+  '还没有填匹配内容：填上之后，才能判断该走「成立」还是「不成立」。': 'No match text yet: fill it in to decide which side to take.',
+  '任意一个上游成功就继续；其余分支失败不影响下游。': 'Continues as soon as any upstream succeeds; failures in other branches do not block downstream.',
+  '至少 {n} 个上游成功才继续。': 'Continues only after at least {n} upstreams succeed.',
+  '全部 {n} 个上游都成功才继续。': 'Continues only after all {n} upstreams succeed.',
+  '上游：{list}': 'Upstreams: {list}',
+  '被条件跳过的分支不算成功。': 'Branches skipped by a condition do not count as successes.',
+  '修改会立即反映在画布上；保存前不会影响已有运行。': 'Changes show on the canvas immediately; existing runs are unaffected until you save.',
+
+  /* ── UI-05：权限范围选择器 ───────────────────────────── */
+  '选择范围': 'Choose scope',
+  '关闭选择器': 'Close picker',
+  '搜索名称或 ID…': 'Search name or ID…',
+  '允许全部（*）': 'Allow all (*)',
+  '清空选择': 'Clear selection',
+  '应用': 'Apply',
+  '选择…': 'Choose…',
+  '勾选后点「应用」；结果写回输入框。': 'Tick the items and press Apply; the result is written back to the field.',
+  '没有匹配的项。': 'No matches.',
+  '留空 = 不限制（服务端默认）；勾「允许全部」等于写 *。': 'Empty = unlimited (server default); "Allow all" writes *.',
+  '留空 = 仅允许不带项目的运行；勾「允许全部」等于写 *。': 'Empty = only runs without a project; "Allow all" writes *.',
+  '不选 = 服务端默认；勾「允许全部」等于写 *。': 'Nothing selected = server default; "Allow all" writes *.',
 };
 
 let locale = 'zh';
