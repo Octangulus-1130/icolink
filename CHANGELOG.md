@@ -5,6 +5,17 @@
 
 ## 未发布
 
+### MCP 派发工具迁出（Batch 3d）
+
+- 新增 `src/mcp-tools/dispatch.js`：幂等查重与占位、项目/工作区范围、配额、
+  预算、等待与结果格式化整段迁出；权限入口仍只在 `runTool`。
+- `ctx` 同时承载调用上下文与纯函数依赖，不复制状态；`dispatch` 里对
+  runId/projectId 的写入改为 `setRun` / `setProject`，审计仍拿到正确 id。
+- `mcp-tools.js` 从 674 行降到 **494** 行，只剩身份/权限/幂等入口、
+  未知工具兜底与工具 schema。
+- 验证：MCP 相关 51 个用例通过；全量 1,346 通过 / 0 失败；E2E 5/5；
+  lint 0 error。
+
 ### MCP 预算决策迁出（Batch 3c）
 
 - `decide_budget` 并入 `src/mcp-tools/queries.js`；追加预算仍受全局 ceiling
