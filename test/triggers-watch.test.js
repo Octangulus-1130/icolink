@@ -34,6 +34,16 @@ async function waitFor(check, timeoutMs = 4000) {
   }
 }
 
+/**
+ * 等内核把 watch 真正挂上再写文件。
+ *
+ * macOS 的 FSEvents 在 watch 刚创建时可能还没生效：紧接着的第一次写入会被
+ * 丢掉（CI 的 macOS 作业红过一次）。这不是实现的问题，是测试的时序假设。
+ */
+function settle() {
+  return new Promise((resolve) => setTimeout(resolve, 250));
+}
+
 test('A-405 递归监听：子目录里的文件变化能被看到', async (t) => {
   const root = tempDir(t);
   const nested = path.join(root, 'src', 'deep');
@@ -42,6 +52,7 @@ test('A-405 递归监听：子目录里的文件变化能被看到', async (t) =
   const seen = [];
   const watcher = createPathWatcher(root, { onFile: (relative) => seen.push(relative) });
   t.after(() => watcher.close());
+  await settle();
 
   fs.writeFileSync(path.join(nested, 'a.txt'), 'x');
   const hit = await waitFor(() => seen.some((item) => item.includes('a.txt')));
@@ -75,6 +86,7 @@ test('A-405 单文件目标：直接盯文件也能触发（实际盯父目录�
   const watcher = createPathWatcher(file, { onFile: (relative) => seen.push(relative) });
   t.after(() => watcher.close());
   assert.equal(watcher.kind, 'file');
+  await settle();
 
   fs.writeFileSync(file, 'b');
   const hit = await waitFor(() => seen.length > 0);
@@ -91,6 +103,7 @@ test('A-405 单文件目标：编辑器式保存（写临时文件再 rename）�
   const seen = [];
   const watcher = createPathWatcher(file, { onFile: (relative) => seen.push(relative) });
   t.after(() => watcher.close());
+  await settle();
 
   const staging = path.join(root, '.doc.md.swp');
   fs.writeFileSync(staging, 'v2');
