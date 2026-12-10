@@ -5,6 +5,14 @@
 
 ## 未发布
 
+### CLI 触发器与审计命令迁出（Batch 3e 续）
+
+- 新增 `bin/commands/triggers.js` 与 `bin/commands/audit.js`；`waitForRun`
+  由主入口注入，`formatBytes` 随审计命令带走，`fs` 显式导入。
+- `bin/icolink.js` 从 1,154 行降到 **882** 行；命令模块合计 453 行。
+- 冒烟：`triggers list`、`audit status`、`budget`、`recover list` 均正常。
+- 验证：全量 1,346 通过 / 0 失败；E2E 5/5；lint 0 error。
+
 ### CLI 命令模块化起手（Batch 3e）
 
 - 新增 `bin/commands/budget.js` 与 `bin/commands/recover.js`：参数解析由主

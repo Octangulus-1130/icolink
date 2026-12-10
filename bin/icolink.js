@@ -8,23 +8,15 @@ import { createCore } from '../src/core.js';
 import { startMcpServer } from '../src/mcp.js';
 import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../src/mcp-permissions.js';
 import { renderTemplate } from '../src/workflows/schema.js';
-import { validateTrigger } from '../src/triggers/schema.js';
 import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../src/storage/branch-workspace.js';
 // CLI 的 run 子命令只用到终态判断：等待循环和最终输出都跟着统一状态走，
 // 否则命令行会一直等一个已经结束的运行（状态名改了，旧字符串比较永远为假）。
 import { isTerminal } from '../src/status.js';
-import { readAudit } from '../src/audit/query.js';
-import { buildAuditExport } from '../src/audit/export.js';
 import { commandBudget } from './commands/budget.js';
 import { commandRecover } from './commands/recover.js';
+import { commandTriggers } from './commands/triggers.js';
+import { commandAudit } from './commands/audit.js';
 
-/** 人类可读的字节数。只用于 CLI 输出，不做精确换算。 */
-function formatBytes(value) {
-  const n = Number(value) || 0;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VALUE_FLAGS = new Set([
@@ -497,270 +489,6 @@ async function commandMcpClients(argv) {
 }
 
 /** 自动触发器（A-405）。 */
-async function commandTriggers(argv) {
-  const { flags, rest } = parseArgs(argv);
-  const action = rest[0] || 'list';
-  const core = createCore();
-  const harnessIds = () => core.config.mergeHarnesses().map(({ merged }) => merged.id);
-
-  if (action === 'list') {
-    const items = core.triggers.list((id) => core.workflows.get(id)?.name || '');
-    if (!items.length) {
-      console.log('还没有触发器。先用 icolink triggers add <模板 id> --name 名字 --type schedule 建一个。');
-      return;
-    }
-    for (const item of items) {
-      const state = item.enabled ? '已启用' : '已停用';
-      const when = item.schedule
-        ? `每 ${item.schedule.everySec} 秒`
-        : (item.files ? `监听 ${item.files.paths.join('、')}` : '外部/手动');
-      console.log(`${item.id}  ${item.name}  · ${state} · ${when}`);
-      console.log(`  模板 ${item.workflowName || item.workflowId}`
-        + `${item.lastRunAt ? ` · 上次 ${item.lastState || '已触发'} ${item.lastRunAt}` : ' · 还没跑过'}`);
-      if (item.lastError) console.log(`  上次问题：${item.lastError}`);
-    }
-    return;
-  }
-
-  const id = rest[1];
-  if (action !== 'add' && !id) {
-    console.error(`用法：icolink triggers ${action} <id>`);
-    process.exitCode = 1;
-    return;
-  }
-
-  if (action === 'enable' || action === 'disable') {
-    const result = core.triggers.setEnabled(id, action === 'enable');
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    core.triggerManager.refresh();
-    console.log(`${action === 'enable' ? '已启用' : '已停用'} ${id}。`);
-    return;
-  }
-
-  if (action === 'rm') {
-    const result = core.triggers.remove(id);
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    core.triggerManager.refresh();
-    console.log(`已删除 ${id}。`);
-    return;
-  }
-
-  if (action === 'fire') {
-    // 手动触发也要等它跑完：这个进程就是编排层，直接退出会把运行掐断。
-    const result = await core.triggerManager.fire(id, {
-      reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
-    });
-    if (result.skipped) {
-      console.error(`这次没有启动：${result.reason}`);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(`已触发运行 ${result.run.id}，等待结束…`);
-    const final = await waitForRun(core, result.run.id);
-    console.log(`状态 ${final.state}${final.note ? ` · ${final.note}` : ''}`);
-    return;
-  }
-
-  if (action === 'add') {
-    const workflowId = rest[1];
-    if (!workflowId) {
-      console.error('用法：icolink triggers add <workflowId> --name 名字 --type schedule|file|webhook|manual');
-      process.exitCode = 1;
-      return;
-    }
-    let params = {};
-    if (flags.params !== undefined) {
-      try {
-        params = JSON.parse(String(flags.params));
-      } catch {
-        console.error('--params 需要一段 JSON');
-        process.exitCode = 1;
-        return;
-      }
-    }
-    const list = (value) => (typeof value === 'string'
-      ? String(value).split(',').map((item) => item.trim()).filter(Boolean)
-      : []);
-    const num = (value, fallback) => {
-      if (value === undefined) return fallback;
-      const parsed = Number(value);
-      return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
-    };
-    const result = core.triggers.create({
-      name: typeof flags.name === 'string' ? flags.name : '',
-      workflowId,
-      type: typeof flags.type === 'string' ? flags.type : 'manual',
-      enabled: flags.disabled !== true,
-      params,
-      projectId: typeof flags.project === 'string' ? flags.project : '',
-      cwd: typeof flags.cwd === 'string' ? flags.cwd : '',
-      harnesses: list(flags.harnesses),
-      schedule: { everySec: num(flags.every, 900) },
-      files: { paths: list(flags.paths), debounceSec: num(flags.debounce, 30) },
-      limits: {
-        minIntervalSec: num(flags['min-interval'], 60),
-        maxRunsPerHour: num(flags['max-runs'], 6),
-      },
-      secret: typeof flags.secret === 'string' ? flags.secret : '',
-    }, {
-      workflow: core.workflows.get(workflowId),
-      harnessIds: harnessIds(),
-      validate: (trigger, context) => validateTrigger(trigger, context),
-    });
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(`已创建触发器 ${result.trigger.id} · ${result.trigger.name}`);
-    console.log('定时与文件监听在桌面端运行时生效；命令行可以用 icolink triggers fire 立刻跑一次。');
-    return;
-  }
-
-  console.error(`未知子命令：${action}（可用：list / add / enable / disable / fire / rm）`);
-  process.exitCode = 1;
-}
-
-/**
- * 崩溃恢复（A-406）。
- *
- * 输出刻意写清「会重跑哪几个节点」：恢复不是「再跑一遍」，用户点下去之前
- * 应该知道哪些成果会复用、哪些会重做。
- */
-/**
- * 审计（A-410）：不启动服务也能看日志。
- *
- * `prune` 默认只列出会删什么，`--yes` 才真删——「按 30 天清理」这条命令
- * 一旦默认执行，用户第一次跑就少了半年的记录。
- */
-async function commandAudit(argv) {
-  const { flags, rest } = parseArgs(argv);
-  const action = rest[0] || 'list';
-  // 只读/半只读命令不自动清理：`audit list` 不该顺手删掉它正要列出的证据，
-  // `audit prune` 的 dry-run 也必须是「删之前」的状态；真正的 prune 由下面的
-  // 显式调用执行（带用户给的 --days / --yes）。
-  const core = createCore({ autoPruneAudit: false });
-  const dir = core.audit?.dir || '';
-
-  if (action === 'status') {
-    const status = core.audit?.status?.() || {
-      dir, files: 0, bytes: 0, retentionDays: 0, lastError: '', oldestAt: '', newestAt: '',
-    };
-    console.log(`目录：${status.dir || '(没有配置)'}`);
-    console.log(`文件：${status.files} 个 · ${formatBytes(status.bytes)}`);
-    console.log(`保留：${status.retentionDays} 天（0 = 永久）`);
-    if (status.oldestAt) {
-      console.log(`覆盖：${status.oldestAt.slice(0, 10)} → ${(status.newestAt || '').slice(0, 10)}`);
-    } else {
-      console.log('覆盖：（还没有记录）');
-    }
-    if (status.lastError) console.log(`写入错误：${status.lastError}`);
-    if (core.store?.observerError) console.log(`观察者错误：${core.store.observerError}`);
-    return;
-  }
-
-  if (action === 'prune') {
-    const days = flags.days === undefined ? undefined : Number(flags.days);
-    const dryRun = flags.yes !== true;
-    const result = core.audit.prune({ days, dryRun });
-    if (!result.removed.length) {
-      console.log('没有需要清理的文件。');
-      return;
-    }
-    console.log(dryRun ? '将要删除：' : '已删除：');
-    for (const name of result.removed) console.log(`  ${name}`);
-    console.log(`剩余 ${formatBytes(result.bytes)}`);
-    if (dryRun) console.log('加 --yes 才会真的删。');
-    return;
-  }
-
-  if (action === 'export') {
-    const format = flags.format === 'csv' ? 'csv' : 'jsonl';
-    const result = buildAuditExport(dir, {
-      format,
-      from: typeof flags.from === 'string' ? flags.from : '',
-      to: typeof flags.to === 'string' ? flags.to : '',
-      type: typeof flags.type === 'string' ? flags.type : '',
-      event: typeof flags.event === 'string' ? flags.event : '',
-      // CLI 习惯写 --run/--harness，HTTP 用 runId/harnessId；两种都收，
-      // 少一个别名就多一次「参数没生效但我不知道」。
-      runId: typeof flags.runId === 'string' ? flags.runId : (typeof flags.run === 'string' ? flags.run : ''),
-      harnessId: typeof flags.harnessId === 'string' ? flags.harnessId : (typeof flags.harness === 'string' ? flags.harness : ''),
-      projectId: typeof flags.projectId === 'string' ? flags.projectId : (typeof flags.project === 'string' ? flags.project : ''),
-      outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
-      q: typeof flags.q === 'string' ? flags.q : '',
-      // 与 /api/audit 同一套掩码：CLI 导出同样是数据离开这台机器的出口。
-      home: core.audit?.home || '',
-      roots: core.audit?.roots || [],
-    });
-    if (typeof flags.out === 'string' && flags.out) {
-      // 不覆盖已有文件：导出的是一段历史，覆盖掉就找不回来。
-      let target = flags.out;
-      let index = 2;
-      while (fs.existsSync(target)) {
-        target = `${flags.out.replace(/(\.[^.]+)$/, '')}-${index}$1`;
-        index += 1;
-      }
-      fs.writeFileSync(target, result.text, 'utf8');
-      console.log(`已导出 ${result.lines} 条到 ${target}`);
-      if (result.truncated) console.log('注意：触到上限，这份导出不是全量。');
-      return;
-    }
-    process.stdout.write(result.text);
-    return;
-  }
-
-  // 默认 list
-  const result = readAudit(dir, {
-    type: typeof flags.type === 'string' ? flags.type : '',
-    event: typeof flags.event === 'string' ? flags.event : '',
-    runId: typeof flags.runId === 'string' ? flags.runId : (typeof flags.run === 'string' ? flags.run : ''),
-    harnessId: typeof flags.harnessId === 'string' ? flags.harnessId : (typeof flags.harness === 'string' ? flags.harness : ''),
-    projectId: typeof flags.projectId === 'string' ? flags.projectId : (typeof flags.project === 'string' ? flags.project : ''),
-    outcome: typeof flags.outcome === 'string' ? flags.outcome : '',
-    q: typeof flags.q === 'string' ? flags.q : '',
-    from: typeof flags.from === 'string' ? flags.from : '',
-    to: typeof flags.to === 'string' ? flags.to : '',
-    limit: Number(flags.limit) || 50,
-  });
-  if (!result.records.length) {
-    console.log('没有匹配的审计记录。');
-    return;
-  }
-  if (flags.json) {
-    for (const record of result.records) console.log(JSON.stringify(record));
-    return;
-  }
-  for (const record of result.records) {
-    const scope = record.scope || {};
-    const who = [scope.runId, scope.harnessId].filter(Boolean).join(' · ');
-    const outcome = record.outcome ? ` [${record.outcome}]` : '';
-    console.log(`${record.at}  ${record.event}${outcome}`);
-    if (who) console.log(`  ${who}`);
-    if (record.reason) console.log(`  ${record.reason}`);
-    const detail = record.detail ? JSON.stringify(record.detail) : '';
-    if (detail) console.log(`  ${detail.slice(0, 140)}`);
-  }
-  if (result.truncated) console.log(`（扫描到上限 ${result.scanned} 行，用 --from/--to 收窄范围）`);
-  if (result.skipped) console.log(`（跳过 ${result.skipped} 行无法解析的记录）`);
-  // 整份文件读不了与「坏行」分开说：整月记录消失时不能只显示「跳过 1 行」。
-  if (result.unreadable) console.log(`（${result.unreadable} 个审计文件整份读不了：超过读取上限、不是普通文件或没有权限）`);
-}
-
-/**
- * 工作流模板管理（A-403）。
- *
- * 与「从运行保存」互补：这里是「已有模板的查看/导入导出/运行」，
- * 保存模板走界面或 HTTP（POST /api/runs/:id/workflow）。
- */
 async function commandWorkflows(argv) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
@@ -1112,8 +840,8 @@ async function main() {
   if (command === 'mcp-clients') return commandMcpClients(argv);
   if (command === 'workflows') return commandWorkflows(argv);
   if (command === 'recover') return commandRecover(argv, { parseArgs });
-  if (command === 'audit') return commandAudit(argv);
-  if (command === 'triggers') return commandTriggers(argv);
+  if (command === 'audit') return commandAudit(argv, { parseArgs });
+  if (command === 'triggers') return commandTriggers(argv, { parseArgs, waitForRun });
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
     // 关键：区分「没提供」与「提供了但是空」。`--client=` 与 `ICOLINK_MCP_CLIENT=' '`
