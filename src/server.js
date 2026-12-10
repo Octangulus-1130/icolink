@@ -22,14 +22,12 @@ import {
   originAllowed,
 } from './security.js';
 import { MAX_UPLOAD_BYTES, handleUpload } from './uploads.js';
-import { collectWorkspace } from './workspace.js';
 import {
   buildProjectBundle,
   defaultExportDir,
   resolveExportDir,
   writeBundle,
 } from './export.js';
-import { buildStats } from './stats.js';
 import { knownHarnessIds } from './workflows/launch.js';
 import { MAX_EVENTS, publicEvent, publicRun } from './store.js';
 import { isTerminal } from './status.js';
@@ -41,6 +39,8 @@ import { createExportRoutes } from './routes/export.js';
 import { createTriggerRoutes } from './routes/triggers.js';
 import { createRecoveryRoutes } from './routes/recovery.js';
 import { createWorkflowRoutes } from './routes/workflows.js';
+import { createStatsRoutes } from './routes/stats.js';
+import { createWorkspaceRoutes } from './routes/workspace.js';
 import { safeEqual } from './util.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 import { applyUpdate, checkForUpdate } from './update.js';
@@ -543,6 +543,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const triggerRoutes = createTriggerRoutes({ core });
   const recoveryRoutes = createRecoveryRoutes({ core });
   const workflowRoutes = createWorkflowRoutes({ core });
+  const statsRoutes = createStatsRoutes({ core });
+  const workspaceRoutes = createWorkspaceRoutes({ core });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -597,6 +599,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     if (await triggerRoutes(req, res, { pathname, method })) return;
     if (await recoveryRoutes(req, res, { pathname, method })) return;
     if (await workflowRoutes(req, res, { pathname, method })) return;
+    if (await statsRoutes(req, res, { url, pathname, method })) return;
+    if (await workspaceRoutes(req, res, { pathname, method })) return;
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
@@ -1628,86 +1632,6 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       });
       sendJson(res, 201, { run: publicRun(run) });
       return;
-    }
-
-    /* ── Agent 性能统计（P-310） ───────────────────────── */
-
-    if (pathname === '/api/stats' && method === 'GET') {
-      const projectId = url.searchParams.get('projectId') || '';
-      if (projectId && !/^prj_[a-z0-9]{8,20}$/.test(projectId)) {
-        throw new HttpError(400, '项目 id 不合法', 'project_id_invalid');
-      }
-      const daysParam = url.searchParams.get('days');
-      const days = daysParam == null || daysParam === '' ? 30 : Number(daysParam);
-      // 统计要覆盖**磁盘上保留的全部历史**（P-310），不是内存里最近那 40 条：
-      // 「过去 90 天这个 Agent 表现如何」读内存窗口只会得到一个假的完整性。
-      // 索引条目没有任务与步骤，所以仍然读完整记录——代价是一次目录扫描，
-      // 只在用户打开统计页时发生。
-      const history = core.store.historyRuns();
-      const runs = history.runs;
-      const stats = buildStats(runs, {
-        from: url.searchParams.get('from') || '',
-        to: url.searchParams.get('to') || '',
-        days: Number.isFinite(days) ? days : 30,
-        projectId,
-        // 把「这次统计读的是什么范围」一起带出去：数据完整性是统计的一部分，
-        // 只报比率不报覆盖范围，等于让用户相信自己没看到的那部分。
-        coverage: {
-          retentionRuns: core.config.settings.historyRetentionRuns,
-          scanned: runs.length,
-          degraded: history.degraded,
-          reason: history.reason || '',
-        },
-      });
-      sendJson(res, 200, { stats });
-      return;
-    }
-
-    /* ── 共享工作空间（P-308） ─────────────────────────── */
-
-    const workspaceMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/workspace(\/freeze|\/archive)?$/.exec(pathname);
-    if (workspaceMatch) {
-      const run = core.store.get(workspaceMatch[1]);
-      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-      const action = workspaceMatch[2] || '';
-
-      if (!action && method === 'GET') {
-        // 结束的运行第一次访问就冻结：用户「打开工作空间」这个动作，
-        // 本身就是「把这次结果定下来」的时机。
-        const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (action === '/freeze' && method === 'POST') {
-        if (!isTerminal(run.state)) {
-          throw new HttpError(409, '运行还没有结束，等它停下再冻结', 'run_not_terminal');
-        }
-        const result = await collectWorkspace(core, run, { freeze: true });
-        sendJson(res, 200, result);
-        return;
-      }
-
-      if (action === '/archive' && method === 'POST') {
-        if (!isTerminal(run.state)) {
-          throw new HttpError(409, '运行中不能归档条目', 'run_not_terminal');
-        }
-        const body = await readJsonBody(req);
-        const kind = body.kind === 'files' ? 'files' : (body.kind === 'knowledge' ? 'knowledge' : '');
-        if (!kind) {
-          throw new HttpError(400, 'kind 只能是 knowledge 或 files', 'workspace_kind_invalid');
-        }
-        // 还没有冻结时先冻一份：归档必须作用在一份确定的快照上。
-        await collectWorkspace(core, run, { freeze: true });
-        const updated = core.workspaces.archive(run.id, {
-          kind,
-          id: typeof body.id === 'string' ? body.id : '',
-          archived: body.archived !== false,
-        });
-        if (!updated) throw new HttpError(404, '找不到要归档的条目', 'workspace_entry_missing');
-        sendJson(res, 200, { workspace: updated, frozen: true });
-        return;
-      }
     }
 
     const runMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events)?$/.exec(pathname);
