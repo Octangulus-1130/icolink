@@ -87,7 +87,7 @@ export const QUERY_TOOLS = {
       return done(String(error?.message || error), true, error?.code || 'cancel_failed');
     }
   },
-    'icolink_board_read': (ctx) => {
+  icolink_board_read: (ctx) => {
     if (!core.board) return done('共享黑板未启用。', true, 'board_disabled');
     const { args, core, done, scoped, formatBoard, setRun } = ctx;
     const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
@@ -98,9 +98,9 @@ export const QUERY_TOOLS = {
       : 4000;
     const board = core.board.snapshot(resolved.run.id, { limitPerEntry: limit });
     return done(formatBoard(board), !board, board ? 'ok' : 'board_missing');
-    },
+  },
 
-    'icolink_workspace_read': async (ctx) => {
+  icolink_workspace_read: async (ctx) => {
     const { args, core, done, scoped, formatWorkspace, setRun } = ctx;
     const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
     if (resolved.error) return done(resolved.error, true, 'scope');
@@ -114,5 +114,41 @@ export const QUERY_TOOLS = {
     } catch (error) {
       return done(String(error?.message || error), true, error?.code || 'workspace_failed');
     }
-    },
+  },
+  icolink_decide_budget: (ctx) => {
+    const { args, core, done, scoped, setRun, clampLimits } = ctx;
+    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
+    if (resolved.error) return done(resolved.error, true, 'scope');
+    setRun(resolved.run);
+    if (args.action !== 'grant' && args.action !== 'deny') {
+      return done('action 只能是 grant 或 deny。', true, 'action_invalid');
+    }
+    try {
+      const result =
+        args.action === 'grant'
+          ? core.orchestrator.grantBudget(
+              resolved.run.id,
+              // 追加预算同样不能超过全局设置：否则有 budget 权限的客户端可以
+              // 一次一次把上限抬到 spec 的最大值。
+              clampLimits(
+                core.config.settings?.budget?.limits || {},
+                args.limits && typeof args.limits === 'object' ? args.limits : {},
+              ),
+            )
+          : core.orchestrator.denyBudget(resolved.run.id, 'MCP 客户端选择停止');
+      // 只回状态与预算：这个动作不需要 read 权限，返回正文就成了 read 的旁路。
+      const final = result.run;
+      return done(
+        [
+          `运行 ${final.id} · 状态 ${final.state}`,
+          final.budget?.limits ? `预算上限：${JSON.stringify(final.budget.limits)}` : '',
+          args.action === 'grant' ? '已追加预算，任务会继续。' : '已停止。',
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      );
+    } catch (error) {
+      return done(String(error?.message || error), true, error?.code || 'budget_failed');
+    }
+  },
 };

@@ -5,11 +5,20 @@
 
 ## 未发布
 
+### MCP 预算决策迁出（Batch 3c）
+
+- `decide_budget` 并入 `src/mcp-tools/queries.js`；追加预算仍受全局 ceiling
+  约束，拒绝仍走 `denyBudget`，只回状态与预算、不回正文。
+- `mcp-tools.js` 从 706 行降到 674 行，只剩 `runTool` 的权限入口、幂等、
+  配额与 `dispatch` 分支，以及工具 schema。
+- 验证：MCP 相关 51 个用例通过；全量 1,346 通过 / 0 失败；E2E 5/5；
+  lint 0 error。
+
 ### MCP 只读工具补齐（Batch 3b）
 
 - `board_read` 与 `workspace_read` 并入 `src/mcp-tools/queries.js`；
   MCP 读仍不冻结工作空间，只读调用不产生写入。
-- `mcp-tools.js` 从 736 行降到 678 行；剩 `dispatch`、预算决策与工具 schema。
+- `mcp-tools.js` 从 736 行降到 706 行；剩 `dispatch` 与工具 schema。
 - 验证：MCP 相关 51 个用例通过；全量 1,346 通过 / 0 失败；E2E 5/5；
   lint 0 error。
 

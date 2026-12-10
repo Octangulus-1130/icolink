@@ -455,7 +455,7 @@ export async function runTool(core, name, args, ctx = {}) {
   const queryTool = QUERY_TOOLS[name];
   if (queryTool) {
     return queryTool({
-      args, core, done, scoped, formatRun, formatBoard,
+      args, core, done, scoped, formatRun, formatBoard, clampLimits,
       setRun: (run) => { runId = run.id; projectId = run.projectId || projectId; },
     });
   }
@@ -668,38 +668,6 @@ export async function runTool(core, name, args, ctx = {}) {
       false,
       committed?.ok === false ? 'accepted_degraded' : 'accepted',
     );
-  }
-
-  if (name === 'icolink_decide_budget') {
-    const resolved = scoped({ runId: args.runId, projectId: args.projectId });
-    if (resolved.error) return done(resolved.error, true, 'scope');
-    runId = resolved.run.id;
-    projectId = resolved.run.projectId || projectId;
-    if (args.action !== 'grant' && args.action !== 'deny') {
-      return done('action 只能是 grant 或 deny。', true, 'action_invalid');
-    }
-    try {
-      const result = args.action === 'grant'
-        ? core.orchestrator.grantBudget(
-          runId,
-          // 追加预算同样不能超过全局设置：否则有 budget 权限的客户端可以
-          // 一次一次把上限抬到 spec 的最大值。
-          clampLimits(
-            core.config.settings?.budget?.limits || {},
-            args.limits && typeof args.limits === 'object' ? args.limits : {},
-          ),
-        )
-        : core.orchestrator.denyBudget(runId, 'MCP 客户端选择停止');
-      // 只回状态与预算：这个动作不需要 read 权限，返回正文就成了 read 的旁路。
-      const final = result.run;
-      return done([
-        `运行 ${final.id} · 状态 ${final.state}`,
-        final.budget?.limits ? `预算上限：${JSON.stringify(final.budget.limits)}` : '',
-        args.action === 'grant' ? '已追加预算，任务会继续。' : '已停止。',
-      ].filter(Boolean).join('\n'));
-    } catch (error) {
-      return done(String(error?.message || error), true, error?.code || 'budget_failed');
-    }
   }
 
   return done(`未知工具：${name}`, true, 'tool_unknown');
