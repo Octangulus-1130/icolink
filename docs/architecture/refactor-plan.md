@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 2,519 | **Batch 4a/4b + 4c 大部分完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 / 动作 / 引导 / 频道 / 运行视图 / 材料 | 运行流核心 → shell/boot → 历史与执行者列表 |
+| `public/app.js` | 1,322 | **Batch 4c 完成**：DOM 表、运行流、状态落地与列表渲染全部迁出 | shell 收口（bindEvents/setView/boot） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
