@@ -16,7 +16,7 @@ store 抽离后：见 git 历史。
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
-| `public/workflows.js` | 1,821 | **Batch 4d 进行中**：表单 / 状态 / 几何 / 连线 / 小地图 / 检查器 / 模板面板已迁出 | 节点渲染与事件绑定 |
+| `public/workflows.js` | 1,707 | **Batch 4d 基本完成**：表单 / 状态 / 几何 / 连线 / 小地图 / 卡片 / 状态栏 / 检查器 / 模板面板已迁出 | 画布事件（bindNode、平移缩放、连线）与保存轮询 |
 | `bin/icolink.js` | 206 | **Batch 3 完成**：`bin/commands/` 8 个命令模块 | — |
 | `src/mcp-tools.js` | 494 | **Batch 3 完成**：`queries.js` / `dispatch.js` | — |
 
@@ -159,20 +159,23 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
 `createShell({…}).start()`；视图切换、事件装配、启动与现场恢复都在
 `public/app/shell.js`。
 
-**Batch 4d（进行中）**：`public/workflows.js` 2,572 → **1,821** 行。
+**Batch 4d（基本完成）**：`public/workflows.js` 2,572 → **1,707** 行（-34%）。
 
-- 已迁出（`public/workflows/` 下六个模块）：
-  `fields.js`（表单构件与网格）、`status.js`（节点状态折算）、
-  `geometry.js`（端点、贝塞尔、吸附）、`edges.js`（连线层）、
-  `minimap.js`（小地图）、`inspector.js`（说明卡与属性面板，内部再按
-  内容/执行拆两段）、`template-panel.js`（模板设置）。
-- 还留在编辑器里的：`renderNodes`（93 行）、`bindNode`（113 行）、
-  平移/缩放/拖拽/连线的事件处理、`renderFooter`、`renderPreview`、保存与轮询。
-  这些共享同一份 `state`（缩放、选择、拖动、连线、多选），按计划
-  **不复制状态**，迁移时只把「画什么」外移、「谁持有状态」留在实例。
-- 下一步建议：先把 `renderNodes` 的节点卡片 DOM 构造拆成
-  `workflows/node-card.js`（输入 node + status + selected，输出元素），
-  `bindNode` 的指针手势随之留在编辑器；再收 `renderFooter` / `renderPreview`。
+迁出的九个模块都在 `public/workflows/`：`fields`（表单与网格）、`status`（节点状态
+折算）、`geometry`（端点/贝塞尔/吸附）、`edges`（连线层）、`minimap`（小地图）、
+`node-card`（节点卡片与状态类）、`footer-state`（状态栏判定）、`inspector`
+（说明卡与属性面板，内部再分内容/执行两段）、`template-panel`（模板设置）。
+
+留在编辑器里的都是**必须与画布状态同生共死**的部分：
+`bindNode` 的指针手势、平移/缩放、连线与多选、`renderPreview`、保存与轮询。
+它们共享 `state` 的 zoom/pan/selectedId/multi/connecting/dragging，按计划不复制。
+
+下一步的取舍：
+
+1. **转 Batch 5**（推荐）：`src/orchestrator.js` 2,843 行是审计里点名的第三处，
+   收益高于继续拆画布事件；4d 剩下的 `bindNode`（113 行）与 `renderPreview`
+   （复杂度 29）可以留到之后单独处理。
+2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
 再下一格是 **Batch 5**：`src/orchestrator.js`（2,843 行）先并发槽位，
 再运行前置，再协作策略，最后合成；每步都要有针对并发、取消、预算、恢复的回归。
