@@ -8,7 +8,7 @@ import { beginPointerGesture, cancelPointerGestures } from './pointer-gesture.js
 import { askUnsaved } from './unsaved.js';
 import { askConfirm } from './confirm.js';
 import {
-  JOIN_MODES, KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
+  KINDS, KIND_ORDER, autoLayout, connect, createNode, disconnect, ensurePositions,
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
 } from './workflow-model.js';
 import { joinView, planView } from './workflow-preview.js';
@@ -20,13 +20,13 @@ import {
   normalizeGrid,
   readStoredGrid,
   selectOf,
-  svgEl,
 } from './workflows/fields.js';
-import { RUN_STATE_TEXT, STATUS_TEXT, computeStatus } from './workflows/status.js';
-import { OP_TEXT, renderNodePanel } from './workflows/inspector.js';
+import { RUN_STATE_TEXT, computeStatus } from './workflows/status.js';
+import { renderNodePanel } from './workflows/inspector.js';
 import { renderTemplatePanel as renderTemplatePanelView } from './workflows/template-panel.js';
 import { NODE_W, snapPosition } from './workflows/geometry.js';
 import { drawEdges as drawEdgeLayer } from './workflows/edges.js';
+import { createNodeCard } from './workflows/node-card.js';
 import { renderMinimap as renderMinimapView } from './workflows/minimap.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
@@ -454,48 +454,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     return state.status[node.id] || { state: 'idle' };
   }
 
-  function statusBadge(node) {
-    const info = nodeStatus(node);
-    const span = h('span', 'wf-node-status');
-    span.append(h('span', 'dot'));
-    span.append(h('span', '', t(STATUS_TEXT[info.state] || '未运行')));
-    return span;
-  }
 
-  function nodeBody(node) {
-    // 汇合节点的信息是策略与依赖数，正文没有第二条可读内容；
-    // 留一句「还没有任务说明」只会占地方。
-    if (node.kind === 'join') return '';
-    if (node.kind === 'condition') {
-      const op = OP_TEXT[node.condition?.op] || '包含';
-      return t('上游输出{op}「{value}」时走成立一侧', { op, value: node.condition?.value || '' });
-    }
-    if (node.kind === 'input' || node.kind === 'output') {
-      return (node.files || []).length ? node.files.join('、') : t('还没有填写文件');
-    }
-    if (node.kind === 'verify') {
-      return t('由 {who} 复核，最多改 {n} 版', {
-        who: node.assignedHarness || t('未指定'),
-        n: node.reviewPolicy?.maxRevisions ?? 1,
-      });
-    }
-    return node.description || t('还没有任务说明');
-  }
 
-  function applyStatusClass(el, node) {
-    const info = nodeStatus(node);
-    const map = {
-      pending: 'is-pending',
-      running: 'is-running',
-      ok: 'is-ok',
-      failed: 'is-failed',
-      blocked: 'is-blocked',
-      skipped: 'is-skipped',
-      human: 'is-human',
-    };
-    el.dataset.state = info.state;
-    if (map[info.state]) el.classList.add(map[info.state]);
-  }
 
 
   /** 键盘连线：端口上 Enter 选起点，目标节点上 Enter 落点。 */
@@ -633,6 +593,21 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     });
   }
 
+  const cardCtx = {
+    get selectedId() {
+      return state.selectedId;
+    },
+    get multi() {
+      return state.multi;
+    },
+    get templates() {
+      return state.templates;
+    },
+    onKeydown: (event, node) => onNodeKeydown(event, node),
+    bind: (el, node) => bindNode(el, node),
+    statusOf: (node) => nodeStatus(node),
+  };
+
   function renderNodes() {
     dom.nodes.replaceChildren();
     // 多选集合只保留还存在的节点；主选换了（方向键、搜索、撤销）时收起多选。
@@ -641,85 +616,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     }
     state.multi = new Set([...state.multi].filter((id) => nodeById(id)));
     for (const node of state.nodes) {
-      const el = h('div', `wf-node kind-${node.kind}`);
-      el.dataset.id = node.id;
-      // 键盘可达（C04-1）：Tab 进来、方向键换节点、Enter 编辑属性。
-      el.tabIndex = 0;
-      el.setAttribute('role', 'button');
-      el.setAttribute('aria-label', `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}，${
-        t(STATUS_TEXT[nodeStatus(node).state] || '未运行')}`);
-      el.addEventListener('keydown', (event) => onNodeKeydown(event, node));
-      if (node.id === state.selectedId) el.classList.add('is-selected');
-      else if (state.multi.has(node.id)) el.classList.add('is-multi');
-      applyStatusClass(el, node);
-      const pos = node.position || { x: 40, y: 40 };
-      el.style.left = `${pos.x}px`;
-      el.style.top = `${pos.y}px`;
-
-      const head = h('div', 'wf-node-head');
-      const icon = h('span', 'wf-node-icon');
-      const glyph = svgEl('svg', { 'aria-hidden': 'true' });
-      glyph.append(svgEl('use', { href: `#i-kind-${KINDS[node.kind] ? node.kind : 'agent'}` }));
-      icon.append(glyph);
-      head.append(icon);
-      head.append(h('span', 'wf-node-kind', t(KINDS[node.kind]?.label || '任务')));
-      // 状态放在标题行右侧，与类型徽标分离：颜色只表达状态，类型由色轨/图标承担。
-      head.append(statusBadge(node));
-      el.append(head);
-      el.append(h('div', 'wf-node-title', node.title || node.id));
-      const body = nodeBody(node);
-      if (body) el.append(h('div', 'wf-node-body', body));
-
-      const meta = h('div', 'wf-node-meta');
-      // verify 的正文已经写了「由谁复核」，meta 再写一遍是重复。
-      if (node.kind === 'agent') {
-        meta.append(h('span', '', node.assignedHarness || t('自动分配')));
-      }
-      if (node.kind === 'join') {
-        // 汇合策略是「下游什么时候开始」的关键信息，直接挂在节点上。
-        const mode = JOIN_MODES[node.joinMode] || JOIN_MODES.all;
-        const need = node.joinMode === 'quorum'
-          ? ` ${Number(node.joinCount) || 0}/${(node.dependencies || []).length}`
-          : '';
-        meta.append(h('span', 'wf-node-join', `${t(mode.label)}${need}`));
-      }
-      if (node.kind === 'subflow') {
-        const template = (state.templates || []).find((item) => item.id === node.templateId);
-        const count = Number(template?.tasks);
-        meta.append(h('span', 'wf-node-tpl', template
-          ? `${template.name} · v${template.version}${Number.isFinite(count) ? ` · ${t('{n} 个节点', { n: count })}` : ''}`
-          : t('未选择模板')));
-      }
-      if ((node.dependencies || []).length) {
-        meta.append(h('span', '', t('依赖 {n}', { n: node.dependencies.length })));
-      }
-      if (meta.childElementCount) el.append(meta);
-
-      const metaInfo = KINDS[node.kind] || KINDS.agent;
-      if (metaInfo.inputs) {
-        const port = h('span', 'wf-port in');
-        port.title = t('入口');
-        el.append(port);
-      }
-      if (metaInfo.outputs) {
-        if (node.kind === 'condition') {
-          for (const matches of [true, false]) {
-            const port = h('span', `wf-port out ${matches ? 'true' : 'false'}`);
-            port.dataset.matches = matches ? 'true' : 'false';
-            port.title = t(matches ? '连到「成立」一侧' : '连到「不成立」一侧');
-            el.append(port);
-            el.append(h('span', `wf-port-label ${matches ? 'is-true' : 'is-false'}`, t(matches ? '成立' : '不成立')));
-          }
-        } else {
-          const port = h('span', 'wf-port out');
-          port.dataset.matches = 'true';
-          port.title = t('从入口拖到另一个节点');
-          el.append(port);
-        }
-      }
-
-      bindNode(el, node);
-      dom.nodes.append(el);
+      dom.nodes.append(createNodeCard(cardCtx, node));
     }
     // 重绘会重建节点元素：搜索高亮要按当前关键词重新贴回去。
     searchNodes(dom.search?.value || '');
