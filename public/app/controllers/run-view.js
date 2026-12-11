@@ -39,7 +39,17 @@ const deps = {};
 
 export function createRunViewController(ctx) {
   Object.assign(deps, ctx);
-  ({ ui, state, prefs, PROJECT_KEY, TERMINAL, RUN_TEXT, channelsController, composerController, projectsController } = ctx);
+  ({
+    ui,
+    state,
+    prefs,
+    PROJECT_KEY,
+    TERMINAL,
+    RUN_TEXT,
+    channelsController,
+    composerController,
+    projectsController,
+  } = ctx);
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
