@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,005 | **Batch 5 进行中**：十四块已迁出（含汇总单次尝试） | runStep 主体 / execute / cancel |
+| `src/orchestrator.js` | 1,968 | **Batch 5 进行中**：十五块已迁出（含终态判定） | runStep 主体 / cancel / start 族 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -189,6 +189,9 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
   落盘）从 `#runStep` 里摘出来——这是五段里唯一不碰取消信号的一段。
 - `synthesis-attempt` 把「换人后真正跑的那一趟」也搬了出去：建记录与卡片、
   拿槽、沙箱与资源上限、流式落盘、失败分类、引用校验。
+- `final-verdict`（12 项用例）把「成功 / 部分完成 / 失败 / 超时 / 取消」的折算
+  从 `#execute` 里摘出来；三处反直觉规则（拆解不算交付物、全跳过不是失败、
+  任务图结论优先）各有专门用例。
 - 剩：`#runStep` 主体（建 step / 闸门 / 拿槽 / 执行 + finally）、`#execute`、
   `cancel`、`start/branchRun/resumeRun/retryTask`。
 - 外移 `#runStep` 主体前的安全网（已就位）：
