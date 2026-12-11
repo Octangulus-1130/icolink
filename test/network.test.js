@@ -151,14 +151,18 @@ test('P-312 设置页真的渲染了这份表，而不是只写在文档里', ()
     settings.includes('network-when') && settings.includes('NETWORK_TRIGGER_TEXT'),
     '设置页要渲染触发时机，而不是只列目标',
   );
-  assert.ok(app.includes('createSettingsController'), '主入口要装配设置控制器');
+  // Batch 4c：事件装配迁到 app/shell.js，装配点也跟着走。
+  const shell = read('public/app/shell.js');
+  const state = read('public/app/session-list.js');
+  assert.ok(shell.includes('createSettingsController'), '外壳要装配设置控制器');
+  assert.ok(app.includes('createShell'), '主入口要启动外壳');
   assert.ok(read('src/server.js').includes('NETWORK_BEHAVIOR'), '/api/state 要把这份表发给界面');
 
   // 只检查「渲染函数存在」会漏掉真正的问题：首屏 applyState 没接住 network 时，
   // 设置页第一次打开是一个空列表，而所有字符串断言都是绿的。
-  const applyState = app.slice(
-    app.indexOf('function applyState(data)'),
-    app.indexOf('function applyState(data)') + 4000,
+  const applyState = state.slice(
+    state.indexOf('function applyState(data)'),
+    state.indexOf('function applyState(data)') + 4000,
   );
   assert.ok(
     applyState.includes('state.network'),

@@ -128,8 +128,12 @@ test('S-109 高权限变量清单只由 runner 维护，界面不另抄一份', 
   // 各走各的：界面不再警告，服务端还在按旧名单放行，谁也不会发现。
   const { readFileSync } = await import('node:fs');
   const appSource = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  // Batch 4c：/api/state 的落地已迁到 app/session-list.js；这里跟着看真正
+  // 消费清单的地方，同时确认主入口没有另抄一份常量。
+  const stateSource = readFileSync(new URL('../public/app/session-list.js', import.meta.url), 'utf8');
   assert.doesNotMatch(appSource, /^\s*const\s+HIGH_PRIVILEGE_ENV\s*=/m);
-  assert.match(appSource, /state\.highPrivilegeEnv/);
+  assert.doesNotMatch(stateSource, /^\s*const\s+HIGH_PRIVILEGE_ENV\s*=/m);
+  assert.match(stateSource, /state\.highPrivilegeEnv/);
 });
 
 /* ── S-110：指令传输 ─────────────────────────────────── */
