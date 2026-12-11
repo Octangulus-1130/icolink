@@ -17,7 +17,7 @@ export const OP_TEXT = {
 };
 
 /** 节点说明卡（UI-05）：先讲「它会怎么走」，再给参数，不让人从字段反推语义。 */
-export function renderNodeExplain(ctx, node) {
+function renderNodeExplain(ctx, node) {
   const { nodeById } = ctx;
   const upstream = (node.dependencies || []).map((id) => nodeById(id)).filter(Boolean);
   const info = explainNode(node, { upstream });

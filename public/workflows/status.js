@@ -26,7 +26,7 @@ export const RUN_STATE_TEXT = {
   CANCELLED: '已停止',
 };
 
-export function worstState(tasks) {
+function worstState(tasks) {
   if (!tasks.length) return 'idle';
   if (tasks.every((task) => task.skipped === true)) return 'skipped';
   if (tasks.some((task) => task.status === 'FAILED' || task.status === 'TIMED_OUT')) return 'failed';

@@ -17,7 +17,7 @@ const OP_TEXT = {
 };
 
 /** 状态 → 样式钩子（CSS 用小写语义名）。 */
-export function applyStatusClass(el, state) {
+function applyStatusClass(el, state) {
   const map = {
     pending: 'is-pending',
     running: 'is-running',
@@ -32,7 +32,7 @@ export function applyStatusClass(el, state) {
 }
 
 /** 标题行右侧的状态徽标：颜色只表达状态，类型由色轨与图标承担。 */
-export function statusBadge(state) {
+function statusBadge(state) {
   const span = h('span', 'wf-node-status');
   span.append(h('span', 'dot'));
   span.append(h('span', '', t(STATUS_TEXT[state] || '未运行')));
@@ -40,7 +40,7 @@ export function statusBadge(state) {
 }
 
 /** 卡片正文那一行字。 */
-export function nodeBody(node) {
+function nodeBody(node) {
   // 汇合节点的信息是策略与依赖数，正文没有第二条可读内容；
   // 留一句「还没有任务说明」只会占地方。
   if (node.kind === 'join') return '';

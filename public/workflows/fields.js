@@ -7,8 +7,8 @@ import { t } from '../i18n.js';
 // 网格吸附（U04）：与画布背景点阵同一步长。步长可按项目习惯切换（10/20/40），
 // 存在 localStorage 里，下次打开还是同一档——但它只影响「拖动贴哪一格」，
 // 不会把已经摆好的节点重排。
-export const GRID_STEPS = [10, 20, 40];
-export const GRID_DEFAULT = 20;
+const GRID_STEPS = [10, 20, 40];
+const GRID_DEFAULT = 20;
 export const GRID_KEY = 'icolink.wf.grid';
 
 export function h(tag, cls, text) {
