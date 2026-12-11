@@ -218,6 +218,18 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   const nodeCount = await page.locator('.wf-node').count();
   assert.equal(await page.locator('.wf-node .wf-node-icon svg use').count(), nodeCount);
   assert.equal(await page.locator('.wf-node .wf-node-status').count(), nodeCount);
+
+  // 检查器（Batch 4d）：点一个节点，右侧必须真的画出标题字段与说明卡，
+  // 而不是只有面板容器。节点面板迁到 workflows/inspector.js 后，这条是唯一回归。
+  await page.locator('.wf-node.kind-join').click();
+  await page.waitForFunction(
+    () => (document.querySelector('#wf-inspector')?.innerText || '').includes('标题'),
+    null,
+    { timeout: 5_000 },
+  );
+  const inspectorText = await page.locator('#wf-inspector').innerText();
+  assert.match(inspectorText, /这个节点做什么/, '说明卡应渲染');
+  assert.match(inspectorText, /汇合|全部|上游/, '汇合节点应说明判定方式');
   const canvasBox = await page.locator('#wf-canvas').boundingBox();
   const nodeBoxes = await page
     .locator('.wf-node')
