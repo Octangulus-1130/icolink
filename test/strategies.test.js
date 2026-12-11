@@ -148,3 +148,69 @@ test('接力：取消后不再派下一棒', async () => {
   });
   assert.deepEqual(ran, ['a']);
 });
+
+test('圆桌：轮数递减地把别人的发言喂进来，全员 [共识] 时提前收束', async () => {
+  const rounds = [];
+  const notes = [];
+  const { runRoundtable } = await import('../src/orchestrator/strategies.js');
+  await runRoundtable({
+    harnesses: [h('a', '甲'), h('b', '乙')],
+    prompt: '讨论',
+    rounds: 3,
+    synthesize: false,
+    synthesizer: h('a'),
+    settings: {},
+    runStep: async (harness, options) => {
+      rounds.push({ id: harness.id, round: options.round, hasPeer: options.hasPeerOutput });
+      // 第 1 轮各说各的，第 2 轮才收敛到 [共识]（标记必须在最后一行行尾）。
+      const verdict = options.round === 1 ? '[待议]' : '[共识]';
+      return { state: STATES.COMPLETED, output: `${harness.id} 的结论 ${verdict}` };
+    },
+    runSynthesis: async () => assert.fail('不该汇总'),
+    budgetGate: null,
+    noteRound: () => {},
+    isCancelled: () => ({ state: STATES.RUNNING }),
+    onNote: (note) => notes.push(note),
+  });
+  // 第 1 轮：两人都没有别人的发言；第 2 轮开始带上 peer
+  assert.deepEqual(
+    rounds.map((item) => [item.id, item.round, item.hasPeer]),
+    [
+      ['a', 1, false],
+      ['b', 1, false],
+      ['a', 2, true],
+      ['b', 2, true],
+    ],
+    '第 1 轮没有共识，第 2 轮全员共识后应停下、不再跑第 3 轮',
+  );
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /第 2 轮全员给出 \[共识\]/);
+});
+
+test('圆桌：轮次预算闸门拒绝时整场结束', async () => {
+  let gated = 0;
+  let ran = 0;
+  const { runRoundtable } = await import('../src/orchestrator/strategies.js');
+  await runRoundtable({
+    harnesses: [h('a')],
+    prompt: 'p',
+    rounds: 3,
+    synthesize: false,
+    synthesizer: h('a'),
+    settings: {},
+    runStep: async () => {
+      ran += 1;
+      return { state: STATES.COMPLETED, output: 'ok' };
+    },
+    runSynthesis: async () => {},
+    budgetGate: async () => {
+      gated += 1;
+      return gated < 2; // 第二轮开跑前拒绝
+    },
+    noteRound: () => {},
+    isCancelled: () => ({ state: STATES.RUNNING }),
+    onNote: () => {},
+  });
+  assert.equal(gated, 2, '每轮开跑前都要过一次闸门');
+  assert.equal(ran, 1, '被拒绝之后不再派发');
+});

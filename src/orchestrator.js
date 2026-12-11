@@ -20,7 +20,7 @@ import {
 } from './orchestrator/concurrency.js';
 import { envPolicyFor, resolvePermissionPolicy } from './orchestrator/permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './orchestrator/admission.js';
-import { runBroadcast, runRelay } from './orchestrator/strategies.js';
+import { runBroadcast, runRelay, runRoundtable } from './orchestrator/strategies.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -1926,85 +1926,29 @@ export class Orchestrator {
     });
   }
 
-  /**
-   * 圆桌：每轮把其他人上一轮的发言喂进来，让 Agent 互相回应而不是各写各的。
-   * 全员给出 [共识] 时提前收束，避免为了跑满轮次而重复劳动。
-   */
   async #roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer) {
-    let lastResults = [];
-    for (let round = 1; round <= rounds; round += 1) {
-      // 轮数是「已经开始的轮数」，在这一轮开跑前报，才能在开跑前就判超限。
-      const budget = this.budgets.get(runId);
-      if (budget) {
-        budget.noteRound(round);
-        this.#syncBudget(runId);
-        if (!(await this.#budgetGate(runId))) return;
-      }
-      const previous = lastResults;
-      const results = await Promise.all(harnesses.map((harness) => {
-        const others = previous.filter((item) => (
-          item.harnessId !== harness.id && String(item.output || '').trim()
-        ));
-        // 上一轮谁没吐字，要按人列出来。缺席的人只从名单里消失是不够的：
-        // 模型会自己把空位补成「还有一位没说话」。
-        const silent = round === 1 ? [] : harnesses
-          .filter((item) => item.id !== harness.id && !others.some((spoken) => spoken.harnessId === item.id))
-          .map((item) => item.name);
-        // 上一轮的发言按这个 Harness 的输入预算组装：完全相同的输出只发一次，
-        // 长文本压成首尾摘要，超出预算的部分不再重复注入（O-211）。
-        const roundBudget = resolveContextBudget({
-          harness,
-          settings: this.config?.settings,
-        });
-        const roundCtx = round === 1
-          ? { text: '', stats: null }
-          : buildTaskContext({
-            upstream: others.map((item) => ({
-              id: item.harnessId,
-              title: item.name,
-              output: item.output,
-              artifacts: item.artifacts || [],
-            })),
-            budgetChars: roundBudget.chars,
-          });
-        const stepPrompt = round === 1
-          ? prompt
-          : roundtablePrompt(
-            prompt,
-            round,
-            others,
-            silent,
-            roundCtx.text ? `其他人上一轮的发言：\n${roundCtx.text}` : '',
-          );
-        return this.#runStep(runId, harness, {
-          prompt: stepPrompt,
-          round,
-          context: roundCtx.stats,
-          // 真的有没有别人的发言，要作为事实传下去：roundtablePrompt 那边已经按
-          // others 是否为空改了措辞，协作前言不能还在说「已经附在后面」。
-          hasPeerOutput: others.length > 0,
-        });
-      }));
-      lastResults = results;
-
-      const run = this.store.get(runId);
-      if (!run || run.cancelled) return;
-
-      // 提前收束要三个条件同时成立：本轮所有参与者都真的跑完了、都有产出、
-      // 最后一行的结论都是 [共识]。results 与本轮 harnesses 一一对应，所以
-      // 「有人超时/空输出」会直接让 complete 为 false——以前分母只算有输出
-      // 的人，缺席者反而让剩下的人更容易凑成「全员同意」。
-      const complete = results.every((item) => (
-        item.state === STATES.COMPLETED && String(item.output || '').trim()
-      ));
-      const unanimous = complete && results.every((item) => roundtableVerdict(item.output) === 'CONSENSUS');
-      if (round < rounds && unanimous) {
-        this.store.updateRun(runId, { note: `第 ${round} 轮全员给出 [共识]，讨论提前结束` });
-        break;
-      }
-    }
-    if (synthesize) await this.#runSynthesis(runId, synthesizer, lastResults, prompt, harnesses);
+    return runRoundtable({
+      harnesses,
+      prompt,
+      rounds,
+      synthesize,
+      synthesizer,
+      settings: this.config?.settings,
+      runStep: (harness, options) => this.#runStep(runId, harness, options),
+      runSynthesis: (author, results, text, list) =>
+        this.#runSynthesis(runId, author, results, text, list),
+      budgetGate: this.budgets.get(runId)
+        ? async () => {
+          this.#syncBudget(runId);
+          return this.#budgetGate(runId);
+        }
+        : null,
+      noteRound: (round) => this.budgets.get(runId)?.noteRound(round),
+      isCancelled: () => this.store.get(runId),
+      onNote: (note) => this.store.updateRun(runId, { note }),
+    });
   }
+
 
   /**
    * 把上游任务的产出拼成下游任务的上下文（O-201 第 8 条「任务输出引用」）。
