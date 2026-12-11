@@ -273,3 +273,16 @@ public/app/
 3. `npm run lint` 不新增 warning，`npm run deps:check` 0 环；
 4. `npm test` + `npm run test:e2e` + `npm run visual:check`；
 5. 更新本文件与 `CHANGELOG.md` 的行数/告警刻度。
+
+### 调度骨架的所有权（动 `#runStep` / `#execute` / `cancel` 之前先看这张表）
+
+| 资源 | 谁创建 | 谁释放 | 不能外移的理由 |
+| --- | --- | --- | --- |
+| 运行级 `AbortController` | `#runStep`、`#attemptSynthesis` 各建一个 | 同一个函数的 `finally` | `cancel()` 靠 `controllers.size` 判断「还有没有人在跑」，漏删一个死信号会让整次运行永远收不了尾 |
+| 全局信号量 / Harness lane / 运行额度 | `#acquireSlots` | 返回的 `releaseSlots`，在 `finally` 里调 | 三条槽位要按「lane → 全局 → 预算」逆序归还；只搬 acquire 不搬 finally 必然泄漏（已有用例：三种终态后 `queueStats` 必须归零） |
+| 每运行临时表（`sandboxPlans` / `limitPlans` / `materialPrompts` / `materialsByRun` / `crossProjectChecks`） | `start()` | `#execute` 的 `finally` | 它们只对一趟运行有效，释放点必须与「模式跑完」同一处，否则重试会读到上一趟的沙箱结论 |
+| 预算账本 `budgets` | `start()` | 运行结束时 `#cleanup` | 闸门、记账、授权三处都读它，搬走任何一处都会出现「界面显示已授权、闸门仍判超限」 |
+
+推论：`#runStep` 主体可以外移，但必须**整段（含 finally）**搬，并且把
+`controllers()` 与 `releaseSlots` 的配对作为模块的返回契约；`cancel()` 与
+`start` 族留到最后，它们只依赖这些表，不依赖具体步骤实现。
