@@ -16,7 +16,7 @@ store 抽离后：见 git 历史。
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
-| `public/workflows.js` | 1,970 | **Batch 4d 进行中**：表单构件 / 状态折算 / 节点检查器 / 模板面板已迁出 | 画布渲染与事件绑定 |
+| `public/workflows.js` | 1,821 | **Batch 4d 进行中**：表单 / 状态 / 几何 / 连线 / 小地图 / 检查器 / 模板面板已迁出 | 节点渲染与事件绑定 |
 | `bin/icolink.js` | 206 | **Batch 3 完成**：`bin/commands/` 8 个命令模块 | — |
 | `src/mcp-tools.js` | 494 | **Batch 3 完成**：`queries.js` / `dispatch.js` | — |
 
@@ -159,17 +159,20 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
 `createShell({…}).start()`；视图切换、事件装配、启动与现场恢复都在
 `public/app/shell.js`。
 
-**Batch 4d（进行中）**：`public/workflows.js` 2,572 → **1,970** 行。
+**Batch 4d（进行中）**：`public/workflows.js` 2,572 → **1,821** 行。
 
-- 已迁出：`workflows/fields.js`（表单构件与网格）、`workflows/status.js`
-  （节点状态折算）、`workflows/inspector.js`（说明卡与节点属性面板，
-  再按「内容类 / 执行与产物类」拆成两段）、`workflows/template-panel.js`
-  （模板设置）。
+- 已迁出（`public/workflows/` 下六个模块）：
+  `fields.js`（表单构件与网格）、`status.js`（节点状态折算）、
+  `geometry.js`（端点、贝塞尔、吸附）、`edges.js`（连线层）、
+  `minimap.js`（小地图）、`inspector.js`（说明卡与属性面板，内部再按
+  内容/执行拆两段）、`template-panel.js`（模板设置）。
 - 还留在编辑器里的：`renderNodes`（93 行）、`bindNode`（113 行）、
-  `drawEdges`（86 行）、`renderMinimap`、`snapNode` 与拖拽/缩放/连线的
-  事件处理。这些共享同一份 `state`（缩放、选择、拖动、连线、多选），
-  按计划**不复制状态**：下一步是把「几何计算」抽成纯函数
-  （`geometry.js`：端点、贝塞尔路径、吸附），再考虑画布事件层。
+  平移/缩放/拖拽/连线的事件处理、`renderFooter`、`renderPreview`、保存与轮询。
+  这些共享同一份 `state`（缩放、选择、拖动、连线、多选），按计划
+  **不复制状态**，迁移时只把「画什么」外移、「谁持有状态」留在实例。
+- 下一步建议：先把 `renderNodes` 的节点卡片 DOM 构造拆成
+  `workflows/node-card.js`（输入 node + status + selected，输出元素），
+  `bindNode` 的指针手势随之留在编辑器；再收 `renderFooter` / `renderPreview`。
 
 再下一格是 **Batch 5**：`src/orchestrator.js`（2,843 行）先并发槽位，
 再运行前置，再协作策略，最后合成；每步都要有针对并发、取消、预算、恢复的回归。
