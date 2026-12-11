@@ -25,9 +25,15 @@ import {
 import { RUN_STATE_TEXT, STATUS_TEXT, computeStatus } from './workflows/status.js';
 import { OP_TEXT, renderNodePanel } from './workflows/inspector.js';
 import { renderTemplatePanel as renderTemplatePanelView } from './workflows/template-panel.js';
+import {
+  NODE_W,
+  edgePath,
+  inPoint as inPointOf,
+  outPoint as outPointOf,
+  snapPosition,
+} from './workflows/geometry.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
-const NODE_W = 190;
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.6;
 const WORKFLOW_KEY = 'icolink.workflow';
@@ -594,10 +600,8 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
    * 拖动落点（U04）：先贴 20px 网格，再与其它节点的左/中/右、上/中/下
    * 在 6px 内对齐。返回吸附后的位置与需要画出来的辅助线（世界坐标）。
    */
+  /** 拖动落点：尺寸从 DOM 量，算法在 workflows/geometry.js。 */
   function snapNode(node, position, el, exclude = null) {
-    let x = Math.round(position.x / state.grid) * state.grid;
-    let y = Math.round(position.y / state.grid) * state.grid;
-    const height = el?.offsetHeight || 64;
     const others = state.nodes
       .filter((item) => item.id !== node.id && item.position && !(exclude && exclude.has(item.id)))
       .map((item) => {
@@ -609,35 +613,12 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
           height: otherEl?.offsetHeight || 64,
         };
       });
-    const threshold = 6;
-    const guides = { x: null, y: null };
-    const axes = [
-      { values: [x, x + NODE_W / 2, x + NODE_W], targets: (box) => [box.x, box.x + box.width / 2, box.x + box.width] },
-      { values: [y, y + height / 2, y + height], targets: (box) => [box.y, box.y + box.height / 2, box.y + box.height] },
-    ];
-    const best = [null, null];
-    for (const box of others) {
-      for (let axis = 0; axis < 2; axis += 1) {
-        for (const value of axes[axis].values) {
-          for (const target of axes[axis].targets(box)) {
-            const delta = target - value;
-            if (Math.abs(delta) > threshold) continue;
-            if (!best[axis] || Math.abs(delta) < Math.abs(best[axis].delta)) {
-              best[axis] = { delta, target };
-            }
-          }
-        }
-      }
-    }
-    if (best[0]) {
-      x += best[0].delta;
-      guides.x = best[0].target;
-    }
-    if (best[1]) {
-      y += best[1].delta;
-      guides.y = best[1].target;
-    }
-    return { position: { x: Math.round(x), y: Math.round(y) }, guides };
+    return snapPosition({
+      position,
+      grid: state.grid,
+      selfHeight: el?.offsetHeight || 64,
+      others,
+    });
   }
 
   /**
@@ -906,25 +887,9 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     return el ? el.offsetHeight : 62;
   }
 
-  function outPoint(node, matches = null) {
-    const height = nodeHeight(node.id);
-    // 与 styles.css 里条件节点两个出端口的偏移保持一致（50% ∓ 16/18px），
-    // 否则连线会落在端口旁边几个像素处。
-    const y = matches === null ? height / 2 : (matches ? height / 2 - 16 : height / 2 + 18);
-    return { x: (node.position?.x || 0) + NODE_W + 2, y: (node.position?.y || 0) + y };
-  }
-
-  function inPoint(node) {
-    return {
-      x: node.position?.x || 0,
-      y: (node.position?.y || 0) + nodeHeight(node.id) / 2,
-    };
-  }
-
-  function edgePath(a, b) {
-    const dx = Math.max(40, Math.abs(b.x - a.x) * 0.45);
-    return `M ${a.x} ${a.y} C ${a.x + dx} ${a.y}, ${b.x - dx} ${b.y}, ${b.x} ${b.y}`;
-  }
+  // 端点的偏移规则（条件节点双出口）在 geometry.js；这里只负责量高度。
+  const outPoint = (node, matches = null) => outPointOf(node, nodeHeight(node.id), matches);
+  const inPoint = (node) => inPointOf(node, nodeHeight(node.id));
 
   function drawEdges() {
     const svg = dom.edges;

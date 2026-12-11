@@ -46,6 +46,7 @@ export const STATIC_FILES = new Map([
   ['/app/session-list.js', ['app/session-list.js', 'text/javascript; charset=utf-8']],
   ['/app/shell.js', ['app/shell.js', 'text/javascript; charset=utf-8']],
   ['/workflows/fields.js', ['workflows/fields.js', 'text/javascript; charset=utf-8']],
+  ['/workflows/geometry.js', ['workflows/geometry.js', 'text/javascript; charset=utf-8']],
   ['/workflows/status.js', ['workflows/status.js', 'text/javascript; charset=utf-8']],
   ['/workflows/inspector.js', ['workflows/inspector.js', 'text/javascript; charset=utf-8']],
   ['/workflows/template-panel.js', ['workflows/template-panel.js', 'text/javascript; charset=utf-8']],
