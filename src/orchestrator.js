@@ -1270,6 +1270,28 @@ export class Orchestrator {
     const knowledge = this.#knowledgeBrief(runId);
     const fullPrompt = [brief, preamble, knowledge, prompt].filter(Boolean).join('\n\n---\n\n');
 
+    const { result, stderrText } = await this.#runOnce(runId, { harness, step, fullPrompt });
+    if (result.state === STATES.CANCELLED) return { ...step, ...result };
+
+    return finishStep({
+      runId,
+      step,
+      harness,
+      taskId,
+      label,
+      result,
+      stderrText,
+      store: this.store,
+      board: this.board,
+      budget: this.budgets.get(runId) || null,
+      collectKnowledge: (entry) => this.#collectKnowledge(runId, entry),
+      syncBudget: () => this.#syncBudget(runId),
+      stopForBudget: (verdict) => this.#stopForBudget(runId, verdict),
+    });
+  }
+
+  /** 拿槽 → 执行 → 归还；控制器与槽位只在同一处配对（见 finally）。 */
+  async #runOnce(runId, { harness, step, fullPrompt }) {
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
     // 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
@@ -1311,7 +1333,7 @@ export class Orchestrator {
       // 漏掉它的后果不是内存泄漏这么轻：cancel() 靠 controllers.size 判断
       // 「还有没有人在跑」，留一个死信号会让整次运行永远收不了尾。
       this.#controllersFor(runId).delete(controller);
-      return { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' };
+      return { result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' }, stderrText: '' };
     }
     try {
       const run = this.store.get(runId);
@@ -1324,7 +1346,7 @@ export class Orchestrator {
           endedAt: nowIso(),
           error: '已取消',
         });
-        return { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: step.output || '', error: '已取消' };
+        return { result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: step.output || '', error: '已取消' }, stderrText: '' };
       }
 
       this.store.updateStep(runId, step.id, { state: STATES.RUNNING, startedAt: nowIso() });
@@ -1388,26 +1410,14 @@ export class Orchestrator {
       if (stored && !stored.output && result.output) {
         this.store.appendOutput(runId, step.id, result.output, 'out');
       }
-      return finishStep({
-        runId,
-        step,
-        harness,
-        taskId,
-        label,
-        result,
-        stderrText,
-        store: this.store,
-        board: this.board,
-        budget: this.budgets.get(runId) || null,
-        collectKnowledge: (entry) => this.#collectKnowledge(runId, entry),
-        syncBudget: () => this.#syncBudget(runId),
-        stopForBudget: (verdict) => this.#stopForBudget(runId, verdict),
-      });
+      return { result, stderrText };
     } finally {
       releaseSlots();
       this.#controllersFor(runId).delete(controller);
     }
+  
   }
+
 
   /**
    * 挂载前复核跨项目共享路径（A-409）。
