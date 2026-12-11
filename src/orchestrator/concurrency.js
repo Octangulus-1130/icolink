@@ -121,3 +121,44 @@ export function harnessLaneLimit(settings, harnessId) {
   const fallback = Number(settings?.defaultHarnessConcurrency);
   return Number.isFinite(fallback) && fallback >= 1 ? Math.min(8, Math.trunc(fallback)) : 1;
 }
+
+/**
+ * 依次拿 lane → 全局槽位 → 运行预算，返回幂等的归还函数。
+ *
+ * 顺序是有讲究的：运行预算排最后。先拿它再等全局槽，会让一个被预算卡住的
+ * 运行白占着额度，别的运行想帮也帮不上。
+ */
+export async function acquireSlots({ lane, sem, runSem = null, signal, onWait }) {
+  let laneHeld = false;
+  let slotHeld = false;
+  let runHeld = false;
+  try {
+    onWait?.('lane');
+    await lane.acquire({ signal });
+    laneHeld = true;
+    onWait?.('slot');
+    await sem.acquire({ signal });
+    slotHeld = true;
+    if (runSem) {
+      onWait?.('budget');
+      await runSem.acquire({ signal });
+      runHeld = true;
+    }
+  } catch (error) {
+    // 先还后拿的。这里不能用 finally：它在 throw 之后还会再跑一遍，
+    // 等于把根本没拿到的槽位也还了一次，active 直接算废。
+    if (runHeld) runSem.release();
+    if (slotHeld) sem.release();
+    if (laneHeld) lane.release();
+    throw error;
+  }
+  // 幂等：取消与分配同时发生时，调用方可能从两条路各还一次。
+  let returned = false;
+  return () => {
+    if (returned) return;
+    returned = true;
+    if (runHeld) runSem.release();
+    if (slotHeld) sem.release();
+    lane.release();
+  };
+}

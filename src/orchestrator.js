@@ -13,6 +13,7 @@ import { parseCitations, resolveCitations, citationsForRecord } from './citation
 import { clampInt, normalizeRounds, nowIso } from './util.js';
 import {
   Semaphore,
+  acquireSlots,
   harnessLaneLimit,
   isAbortError,
   queueCancelledError,
@@ -1398,42 +1399,15 @@ export class Orchestrator {
    * Harness 的积压任务把所有全局槽位占住，别的 Harness 闲着也进不来。
    */
   async #acquireSlots({ harnessId, signal, onWait, runSem = null }) {
-    const lane = this.#laneFor(harnessId);
-    let laneHeld = false;
-    let slotHeld = false;
-    let runHeld = false;
-    try {
-      onWait?.('lane');
-      await lane.acquire({ signal });
-      laneHeld = true;
-      onWait?.('slot');
-      await this.sem.acquire({ signal });
-      slotHeld = true;
-      // 并发预算排最后：它是每次运行自己的额度，先拿它再等全局槽，会让一个
-      // 被预算卡住的运行白占着额度，别的运行想帮也帮不上。
-      if (runSem) {
-        onWait?.('budget');
-        await runSem.acquire({ signal });
-        runHeld = true;
-      }
-    } catch (error) {
-      // 先还后拿的。这里不能用 finally：它在 throw 之后还会再跑一遍，
-      // 等于把根本没拿到的槽位也还了一次，active 直接算废。
-      if (runHeld) runSem.release();
-      if (slotHeld) this.sem.release();
-      if (laneHeld) lane.release();
-      throw error;
-    }
-    // 幂等：取消与分配同时发生时，调用方可能从两条路各还一次。
-    let returned = false;
-    return () => {
-      if (returned) return;
-      returned = true;
-      if (runHeld) runSem.release();
-      if (slotHeld) this.sem.release();
-      lane.release();
-    };
+    return acquireSlots({
+      lane: this.#laneFor(harnessId),
+      sem: this.sem,
+      runSem,
+      signal,
+      onWait,
+    });
   }
+
 
   async #runStep(runId, harness, {
     prompt,
