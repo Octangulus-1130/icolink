@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,707 | **Batch 5 进行中**：并发原语与槽位申请已迁到 `src/orchestrator/concurrency.js` | 运行前置 → 策略 → 合成 |
+| `src/orchestrator.js` | 2,670 | **Batch 5 第一阶段完成**：纯函数（提示词/并发/权限）已全部迁出，只剩类本身 | 运行前置 → 策略 → 合成 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -177,15 +177,21 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
    （复杂度 29）可以留到之后单独处理。
 2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
-**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,707** 行。
+**Batch 5（第一阶段完成）**：`src/orchestrator.js` 2,843 → **2,670** 行。
 
-- 已迁出：`src/orchestrator/concurrency.js`（164 行）——`Semaphore`（含排队
-  取消语义）、`harnessLaneLimit`、`acquireSlots`（lane → 全局槽 → 运行预算的
-  获取顺序与幂等归还）、`queueCancelledError` / `isAbortError`。
-  `orchestrator.js` 保留同名再导出，测试与核心模块的导入路径不变。
-- 下一步：`run-admission`（`start()` 里的输入校验、项目范围、权限与环境策略）
-  → `strategies/`（broadcast / relay / roundtable / lead）→ `synthesis`。
-  `#runStep` 与 `#execute` 共享大量运行状态，迁移时只把「算什么」外移。
+- 已迁出：`orchestrator/concurrency.js`（Semaphore、lane 上限、`acquireSlots`、
+  排队取消错误）与 `orchestrator/permissions.js`（`resolvePermissionPolicy`、
+  `envPolicyFor`）。加上既有的 `orchestrator/prompts.js`，**模块级纯函数
+  已经全部离开编排类**，文件里只剩 `class Orchestrator`。
+- 两份都保留同名再导出，调用方与测试的导入路径不变。
+- 下一步是审计里说的「最后才是运行策略」，顺序建议：
+  1. `run-admission`：`start()` 的输入校验、项目范围、共享与依赖解析。
+     注意它读写 `this.projects / this.store / this.projectShares`，抽的时候
+     要把这些依赖显式传入，而不是把整个 Orchestrator 传进去。
+  2. `strategies/`：broadcast / relay / roundtable / lead 四种模式。
+  3. `synthesis`：`#attemptSynthesis` 与引用重试。
+  `#runStep` / `#execute` 共享取消、预算、黑板与落库，迁移时只外移「算什么」，
+  状态与生命周期仍留在实例——和画布部分同一个原则。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
 `npm run lint` 0 error、`npm run deps:check` 0 环。
