@@ -9,8 +9,8 @@
 
 - `Semaphore`、单 Harness 的 lane 上限与槽位申请顺序迁到
   `src/orchestrator/concurrency.js`；`orchestrator.js` 保留同名导出。
-- 权限与环境策略、运行准入、广播/接力/圆桌三种策略随后也迁出；
-  `src/orchestrator.js` 2,843 → **2,553** 行。
+- 权限与环境策略、运行准入、广播/接力/圆桌三种策略、下游任务上下文随后也迁出；
+  `src/orchestrator.js` 2,843 → **2,517** 行。
 
 ### 工作流编辑器拆分（Batch 4d 进行中）
 
