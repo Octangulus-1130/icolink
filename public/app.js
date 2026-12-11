@@ -24,6 +24,7 @@ import { createChannelsController } from './app/controllers/channels.js';
 import { createMaterialsController } from './app/controllers/materials.js';
 import { createRunViewController } from './app/controllers/run-view.js';
 import { createRunStreamController } from './app/controllers/run-stream.js';
+import { createSessionList } from './app/session-list.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -420,421 +421,6 @@ async function api(path, options = {}, attempt = 0) {
 
 /* ── 状态落地 ───────────────────────────────────────────── */
 
-function applyState(data) {
-  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
-  state.modes =
-    Array.isArray(data.modes) && data.modes.length
-      ? data.modes
-      : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
-  state.settings = data.settings || {
-    maxConcurrent: 6,
-    defaultTimeoutMs: 300_000,
-    workspaceRoots: [],
-    locale: 'zh',
-    theme: 'system',
-    historyLimit: 12,
-    artifactRetentionDays: 30,
-    synthesizeByDefault: true,
-  };
-  state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
-  state.runs = Array.isArray(data.runs) ? data.runs : [];
-  // 项目（P-309）：恢复上次选择；项目已被删除/归档时回到「全部运行」，
-  // 而不是让侧栏停在一个不存在的 id 上筛出空列表。
-  state.projects = Array.isArray(data.projects) ? data.projects : [];
-  if (!state.exportDir) state.exportDir = data.defaults?.exportDir || '';
-  const savedProject = prefs.get(PROJECT_KEY, '');
-  if (!state.projectId && savedProject && state.projects.some((project) => project.id === savedProject)) {
-    state.projectId = savedProject;
-  }
-  if (state.projectId && !state.projects.some((project) => project.id === state.projectId)) {
-    state.projectId = '';
-  }
-  projectsController.render();
-  // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
-  // state.bridge 还是 null，转译层没起来也会显示成正常运行。
-  state.bridge = data.bridge || state.bridge;
-  // 网络行为台账（P-312）必须在这里也接一次：设置页可能在 refreshState
-  // 之前就打开，漏了这一行，网络清单会是一个空列表——而页面看起来完全正常。
-  state.network = data.network || state.network;
-  state.app = data.app || state.app;
-  state.sandbox = data.sandbox || state.sandbox;
-  state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
-  // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
-  if (!state.run) {
-    state.synthesize = state.settings.synthesizeByDefault !== false;
-    ui.synthToggle.checked = state.synthesize;
-  }
-
-  const roots = Array.isArray(state.settings.workspaceRoots) ? state.settings.workspaceRoots : [];
-  const savedCwd = prefs.get(CWD_KEY, '');
-  if (savedCwd && roots.some((root) => insidePath(savedCwd, root))) state.cwd = savedCwd;
-  else state.cwd = roots[0] || (data.defaults && data.defaults.cwd) || '';
-
-  const known = new Set(state.harnesses.map((item) => item.id));
-  state.selected = new Set([...state.selected].filter((id) => known.has(id)));
-  pruneSelection();
-
-  if (!state.selected.size) {
-    const visible = state.harnesses.filter((item) => item.detected);
-    // 缺凭据的先不自动勾上：勾了也发不出去，只会让人以为坏了。
-    const preferred = visible.filter((item) => item.enabled !== false && item.authStatus !== 'missing');
-    const pool = preferred.length ? preferred : visible;
-    state.selected = new Set(pool.slice(0, MAX_SELECT).map((item) => item.id));
-  }
-
-  if (!state.modes.some((mode) => mode.id === state.mode)) state.mode = state.modes[0].id;
-}
-
-/** 列表或检测结果变了之后，把不再能跑的 id 从勾选里摘掉。 */
-function pruneSelection() {
-  // 未安装/自检失败的可以留在列表里供配置，但不能继续占着勾选名额：
-  // 否则一按发送后端就是 400 harness_missing，用户根本看不出哪里错了。
-  const usable = new Set(
-    state.harnesses.filter((item) => item.detected && item.probeOk !== false).map((item) => item.id),
-  );
-  state.selected = new Set([...state.selected].filter((id) => usable.has(id)));
-}
-
-async function refreshState() {
-  const data = await api('/api/state');
-  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
-  state.runs = Array.isArray(data.runs) ? data.runs : state.runs;
-  state.settings = data.settings || state.settings;
-  state.highPrivilegeEnv = Array.isArray(data.highPrivilegeEnv)
-    ? data.highPrivilegeEnv.filter((name) => typeof name === 'string')
-    : state.highPrivilegeEnv;
-  state.secrets = data.secrets || state.secrets;
-  state.bridge = data.bridge || state.bridge;
-  // 网络行为台账（P-312）：服务端给什么就渲染什么，前端不另抄一份。
-  state.network = data.network || state.network;
-  state.app = data.app || state.app;
-  state.sandbox = data.sandbox || state.sandbox;
-  pruneSelection();
-  return data;
-}
-
-/* ── 渲染：模式 ─────────────────────────────────────────── */
-
-// 早期版本单列过「讨论」模式，语义已并进圆桌，历史记录要能照样显示。
-const LEGACY_MODE_NAMES = { discuss: '圆桌' };
-const LEGACY_MODE_IDS = { discuss: 'roundtable' };
-
-function normalizeModeId(id) {
-  return LEGACY_MODE_IDS[id] || id;
-}
-
-function modeName(id) {
-  const found = state.modes.find((mode) => mode.id === id);
-  return found ? t(found.name) : t(LEGACY_MODE_NAMES[id] || id);
-}
-
-function setMode(id) {
-  if (!state.modes.some((mode) => mode.id === id)) return;
-  state.mode = id;
-  const buttons = ui.modeList.querySelectorAll('.mode');
-  for (const button of buttons) {
-    const active = button.dataset.mode === id;
-    button.setAttribute('aria-checked', String(active));
-    button.tabIndex = active ? 0 : -1;
-  }
-  composerController.refresh();
-}
-
-function renderModes() {
-  const frag = document.createDocumentFragment();
-  for (const mode of state.modes) {
-    const button = elem('button', 'mode', t(mode.name));
-    button.type = 'button';
-    button.dataset.mode = mode.id;
-    button.setAttribute('role', 'radio');
-    const active = mode.id === state.mode;
-    button.setAttribute('aria-checked', String(active));
-    button.tabIndex = active ? 0 : -1;
-    button.title = t(mode.hint || '');
-    button.addEventListener('click', () => setMode(mode.id));
-    button.addEventListener('keydown', onModeKeydown);
-    frag.append(button);
-  }
-  ui.modeList.replaceChildren(frag);
-}
-
-function onModeKeydown(event) {
-  const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'];
-  if (!keys.includes(event.key)) return;
-  event.preventDefault();
-  const buttons = [...ui.modeList.querySelectorAll('.mode')];
-  if (!buttons.length) return;
-  const current = buttons.findIndex((button) => button.dataset.mode === state.mode);
-  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1;
-  const next = buttons[(current + step + buttons.length) % buttons.length];
-  if (next) {
-    setMode(next.dataset.mode);
-    next.focus();
-  }
-}
-
-/* ── 渲染：Harness 列表 ─────────────────────────────────── */
-
-/**
- * 侧栏名字下面那行小字：这一轮实际跑哪个模型。
- * 版本号和登录态曾经占着这一行，现在版本号收进 title、登录态交给右侧那个颜色点，
- * 小字只留模型名；阻塞状态（缺凭据/待登录/自检失败）仍然直接显示，
- * 否则用户看不出为什么这个 Harness 勾了也拿不到结果。
- */
-/**
- * 「当前用哪个模型」的唯一说法。侧栏小字和状态行都从这里取，
- * 同一个字段在两处给出互相矛盾的说法比不说更糟。
- */
-function modelLabel(harness) {
-  if (harness.modelApplies === false) return t('由 Harness 自己决定');
-  const model = String(harness.model || '').trim();
-  if (model) return model;
-  // 有模型环境变量但没填时，CLI 会用自己的默认值；靠 {model} 替换的那类
-  // 则会把空值原样塞进参数，这时候说「默认模型」是错的。
-  return harness.modelEnv ? t('默认模型') : t('未指定');
-}
-
-function harnessMeta(harness) {
-  if (!harness.detected) return t('未安装 · 找不到命令');
-  const model = modelLabel(harness);
-  if (harness.probeOk === false) return t('{model} · 自检失败', { model });
-  if (harness.authStatus === 'missing') return t('{model} · 缺凭据', { model });
-  if (harness.authStatus === 'conflict') return t('{model} · 凭据不一致', { model });
-  if (harness.authMode === 'login' && harness.authStatus !== 'ready') {
-    return t('{model} · 待登录', { model });
-  }
-  return model;
-}
-
-/** 协作目录里只放这台机器上真正能跑的东西；自定义的例外，否则填错路径就再也改不回来。 */
-function visibleHarnesses() {
-  return state.harnesses.filter((harness) => harness.detected || harness.custom || state.showMissing);
-}
-
-function renderHarnesses() {
-  const visible = visibleHarnesses();
-  const frag = document.createDocumentFragment();
-
-  for (const harness of visible) {
-    const available = Boolean(harness.detected) && harness.probeOk !== false;
-    const needsAuth = available && harness.authStatus === 'missing';
-    const needsFix = available && harness.authStatus === 'conflict';
-    const needsLogin = available && harness.authMode === 'login' && harness.authStatus !== 'ready';
-    const li = elem('li', 'harness');
-    li.dataset.id = harness.id;
-    if (!available) li.classList.add('is-unavailable');
-    if (needsAuth) li.classList.add('needs-key');
-
-    // 勾选和「打开配置」分成两个热区：点方框是让不让他参与协作，
-    // 点名字/图标才是配置它。混在一个 label 里会互相抢点击。
-    const pick = elem('label', 'harness-pick');
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = harness.id;
-    input.checked = state.selected.has(harness.id);
-    input.disabled = !available;
-    input.setAttribute(
-      'aria-label',
-      available
-        ? t('让 {name} 参与协作', { name: harness.name })
-        : t('{name}（未安装）', { name: harness.name }),
-    );
-    input.addEventListener('change', () => {
-      if (input.checked) {
-        if (state.selected.size >= MAX_SELECT) {
-          input.checked = false;
-          toast(t('一次最多协调 {n} 个 Harness。', { n: MAX_SELECT }), 'error');
-          return;
-        }
-        state.selected.add(harness.id);
-      } else {
-        state.selected.delete(harness.id);
-      }
-      composerController.refresh();
-    });
-    const box = elem('span', 'box');
-    box.append(icon('i-check'));
-    pick.append(input, box);
-
-    const main = elem('button', 'harness-main');
-    main.type = 'button';
-    // 小字让给了模型名，版本号退到悬停提示里。
-    const version = trimVersion(harness.version);
-    main.title = version
-      ? t('{name} · {version} · 打开配置', { name: harness.name, version })
-      : t('{name} · 打开配置', { name: harness.name });
-    const tile = elem('span', 'tile', harness.monogram || String(harness.name || '?').slice(0, 2));
-
-    const body = elem('span', 'harness-body');
-    const name = elem('span', 'h-name', harness.name);
-    if (harness.custom) name.append(elem('span', 'tag', t('自定义')));
-    if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
-    const meta = elem('span', 'h-meta', harnessMeta(harness));
-    // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
-    if (harness.authDetail) meta.title = harness.authDetail;
-    body.append(name, meta);
-
-    const dot = elem('span', 'dot');
-    if (available)
-      dot.classList.add(harness.probeOk === false || needsAuth || needsLogin || needsFix ? 'warn' : 'ok');
-
-    main.append(tile, body, dot);
-    main.addEventListener('click', () => harnessesController.open(harness.id));
-
-    li.append(pick, main);
-    frag.append(li);
-  }
-
-  if (!visible.length) {
-    const empty = elem('li', 'harness-empty');
-    empty.append(
-      elem('strong', '', t('没有检测到已安装的 Harness')),
-      elem('span', '', t('先安装一个 CLI，或点右上角的 + 添加自定义 Harness。')),
-    );
-    frag.append(empty);
-  }
-
-  ui.harnessList.replaceChildren(frag);
-  renderHarnessNote();
-}
-
-function renderHarnessNote() {
-  const total = visibleHarnesses();
-  const installed = total.filter((harness) => harness.detected).length;
-  const blocked = total.filter((harness) => harness.detected && harness.authStatus === 'missing').length;
-  // 统计只算本机真装了的：未安装的 authStatus 一律是 none，
-  // 不加 detected 这个条件会把它们算成「待登录」。
-  const login = total.filter(
-    (harness) => harness.detected && harness.authMode === 'login' && harness.authStatus !== 'ready',
-  ).length;
-  const failed = total.filter((harness) => harness.detected && harness.probeOk === false).length;
-  if (!installed) {
-    ui.harnessNote.textContent = t('本机没有可用的 Harness。');
-  } else {
-    // 「N 个已安装」数一眼就知道，不再占一行；这行只留需要动手处理的情况。
-    const bits = [];
-    if (blocked) bits.push(t('{n} 个缺凭据', { n: blocked }));
-    if (login) bits.push(t('{n} 个待登录', { n: login }));
-    if (failed) bits.push(t('{n} 个自检失败', { n: failed }));
-    ui.harnessNote.textContent = bits.join(' · ');
-  }
-  ui.harnessNote.hidden = !ui.harnessNote.textContent;
-  ui.harnessNote.title = t('只显示本机已安装的 Harness；点名字可以配置它。');
-
-  // 未安装的折叠成一行入口：默认不占地方，但需要时能找回来。
-  const missing = state.harnesses.filter((harness) => !harness.detected && !harness.custom).length;
-  ui.harnessMore.hidden = missing === 0;
-  if (missing) {
-    ui.harnessMore.textContent = state.showMissing
-      ? t('收起未安装的 {n} 个', { n: missing })
-      : t('另有 {n} 个未安装 · 显示', { n: missing });
-    ui.harnessMore.setAttribute('aria-expanded', String(state.showMissing));
-  }
-}
-
-/* ── 渲染：历史 ─────────────────────────────────────────── */
-
-function renderHistory() {
-  // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
-  const source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
-  const items = source.slice(0, state.historyLimit || 12);
-  if (!items.length) {
-    ui.historyList.replaceChildren(
-      elem('li', 'history-empty', state.projectId ? t('这个项目还没有会话') : t('还没有会话')),
-    );
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  for (const run of items) {
-    const li = elem('li');
-    const button = elem('button', 'history');
-    button.type = 'button';
-    if (run.id === state.currentRunId) button.classList.add('is-current');
-    // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
-    if (run.id === state.liveRunId) button.classList.add('is-live');
-
-    const dot = elem('span', 'dot');
-    if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
-    else if (run.state === 'COMPLETED' || !TERMINAL.has(run.state)) dot.classList.add('warn');
-
-    button.append(
-      dot,
-      elem('span', 'h-mode', modeName(run.mode)),
-      // 标题是服务端按规则概括出来的（去客套、去语气词、取第一句），
-      // 原句只进 tooltip：侧栏要的是一眼能分辨的短标签，不是一句话。
-      elem('span', 'h-prompt', run.title || firstLine(run.prompt) || t('（无指令）')),
-      elem('span', 'h-meta', relativeTime(run.createdAt)),
-    );
-    button.title = `${runText(run.state, run.outcome)} · ${run.prompt || ''}`;
-    button.addEventListener('click', () => {
-      runStreamController.loadRun(run.id).catch((error) => toast(errText(error), 'error'));
-    });
-    li.append(button);
-    frag.append(li);
-  }
-  ui.historyList.replaceChildren(frag);
-}
-
-/**
- * 把一个 run 的最新状态并进 state.runs。
- *
- * 新起的会话必须当场进列表：原来只有 /api/state 才会把新会话带回来，而它只在
- * 发起和结束时各取一次，于是整个运行期间侧栏里根本看不到这次会话 ——
- * 「运行中也能看到最近记录」这件事从第一步就不成立。
- * 已经存在的按原位更新，不挪到最前面：创建时间不会变，挪了反而打乱顺序。
- */
-function rememberRun(run) {
-  if (!run || !run.id) return;
-  const index = state.runs.findIndex((item) => item.id === run.id);
-  if (index === -1) state.runs.unshift(run);
-  else state.runs[index] = { ...state.runs[index], ...run };
-}
-
-/* ── 指令台状态 ─────────────────────────────────────────── */
-
-function selectedHarnesses() {
-  return state.harnesses.filter((harness) => state.selected.has(harness.id));
-}
-
-/**
- * 有没有会话在跑。看 liveRunId 而不是 state.run：翻历史时屏幕上那个是存档，
- * 不是它在跑。用 state.run 判断会让「翻一眼历史」把发送按钮解锁，进而能并发
- * 再起一次协作。
- */
-function isRunActive() {
-  return Boolean(state.liveRunId);
-}
-
-function canSend() {
-  return (
-    Boolean(state.token) &&
-    !state.busy &&
-    !isRunActive() &&
-    state.selected.size > 0 &&
-    selectedHarnesses().some((harness) => harness.authStatus !== 'missing') &&
-    ui.prompt.value.trim().length > 0
-  );
-}
-
-function syncRunControls() {
-  const active = isRunActive();
-  ui.stopBtn.hidden = !active;
-  ui.stopBtn.disabled = state.cancelPending;
-  // 侧栏那个「新建会话」恒定占位，只按「有没有会话可清空」开关，
-  // 免得它一会儿出现一会儿消失，把下面的最近记录顶来顶去。
-  ui.newBtn.disabled = !state.run;
-
-  const participants = state.run ? state.run.steps.length + (state.run.synthesis ? 1 : 0) : 0;
-  ui.boardBtn.hidden = participants === 0;
-  if (participants) ui.boardCount.textContent = String(participants);
-
-  document.title = active ? `● ${t('icolink · 协作台')}` : t('icolink · 协作台');
-}
-
-/**
- * 空状态中央显示当前协作模式：名字给到最大字号，下面一句话说清它怎么跑。
- * 任务一开始 `#empty-state` 就整体隐藏，所以这段描述天然只在「还没开始时」出现。
- */
 /* ── 首次使用向导（UI-06） ───────────────────────────────
    不自动弹模态：首次进入只在空状态里放一张卡片，点开才走四步。
    每一步都可以跳过——没配沙箱、没建项目也能先跑一条简单任务。 */
@@ -1073,6 +659,7 @@ let channelsController = null;
 let materialsController = null;
 let runViewController = null;
 let runStreamController = null;
+let sessionList = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
@@ -1146,6 +733,30 @@ function bindEvents() {
   ui.runSubtitle.setAttribute('aria-live', 'polite');
   ui.runSubtitle.setAttribute('aria-atomic', 'true');
 
+  sessionList = createSessionList({
+    ui,
+    state,
+    prefs,
+    PROJECT_KEY,
+    CWD_KEY,
+    MAX_SELECT,
+    TERMINAL,
+    clampInt,
+    api,
+    toast,
+    errText,
+    icon,
+    trimVersion,
+    firstLine,
+    relativeTime,
+    runText,
+    insidePath,
+    getProjectsController: () => projectsController,
+    getComposerController: () => composerController,
+    getHarnessesController: () => harnessesController,
+    getRunStreamController: () => runStreamController,
+  });
+
   ui.sendBtn.addEventListener('click', () => runStreamController.send());
   ui.stopBtn.addEventListener('click', () => runStreamController.cancelRun());
   // 工作流编辑器（A-404）：懒加载在第一次打开时才拉模板与 Harness，
@@ -1191,12 +802,12 @@ function bindEvents() {
     elem,
     extractLabel,
     openArtifact: (id) => artifactsController.openPreview(id),
-    selectedHarnesses,
-    isRunActive,
-    canSend,
+    selectedHarnesses: sessionList.selectedHarnesses,
+    isRunActive: sessionList.isRunActive,
+    canSend: sessionList.canSend,
     basename,
     renderEmpty,
-    syncRunControls,
+    syncRunControls: sessionList.syncRunControls,
   });
   runActionsController = createRunActionsController({
     request: api,
@@ -1221,8 +832,8 @@ function bindEvents() {
     insidePath,
     autosizePrompt,
     refreshComposer: () => composerController.refresh(),
-    renderHarnesses,
-    pruneSelection,
+    renderHarnesses: sessionList.renderHarnesses,
+    pruneSelection: sessionList.pruneSelection,
     hideSheet,
     openSettings: () => settingsController.open(),
   });
@@ -1284,10 +895,10 @@ function bindEvents() {
     projectKey: PROJECT_KEY,
     cwdKey: CWD_KEY,
     maxSelect: MAX_SELECT,
-    renderHarnesses,
+    renderHarnesses: sessionList.renderHarnesses,
     refreshComposer: () => composerController.refresh(),
-    renderHistory,
-    setMode,
+    renderHistory: sessionList.renderHistory,
+    setMode: sessionList.setMode,
     openExport: (target) => exportController.open(target),
     showSheet,
     hideSheet,
@@ -1308,14 +919,14 @@ function bindEvents() {
     composerController,
     projectsController,
     firstLine,
-    modeName,
+    modeName: sessionList.modeName,
     runText,
     stepText,
     relativeTime,
-    isRunActive,
+    isRunActive: sessionList.isRunActive,
     loadRun: (id) => runStreamController.loadRun(id),
-    renderHistory,
-    syncRunControls,
+    renderHistory: sessionList.renderHistory,
+    syncRunControls: sessionList.syncRunControls,
     refreshBoard: () => runStreamController.refreshBoard(),
     stopBoardRefresh: () => runStreamController.stopBoardRefresh(),
     showSheet,
@@ -1331,15 +942,15 @@ function bindEvents() {
     runViewController,
     channelsController,
     askConfirm,
-    canSend,
-    selectedHarnesses,
-    rememberRun,
-    renderHistory,
+    canSend: sessionList.canSend,
+    selectedHarnesses: sessionList.selectedHarnesses,
+    rememberRun: sessionList.rememberRun,
+    renderHistory: sessionList.renderHistory,
     autosizePrompt,
-    setMode,
-    normalizeModeId,
+    setMode: sessionList.setMode,
+    normalizeModeId: sessionList.normalizeModeId,
     showBoot,
-    syncRunControls,
+    syncRunControls: sessionList.syncRunControls,
   });
   harnessesController = createHarnessesController({
     request: api,
@@ -1350,12 +961,12 @@ function bindEvents() {
     elem,
     harnessById,
     trimVersion,
-    modelLabel,
+    modelLabel: sessionList.modelLabel,
     relativeTime,
     clampInt,
-    renderHarnesses,
-    pruneSelection,
-    refreshState,
+    renderHarnesses: sessionList.renderHarnesses,
+    pruneSelection: sessionList.pruneSelection,
+    refreshState: sessionList.refreshState,
     refreshComposer: () => composerController.refresh(),
     showSheet,
     hideSheet,
@@ -1371,7 +982,7 @@ function bindEvents() {
     clampInt,
     insidePath,
     applyTheme,
-    renderHistory,
+    renderHistory: sessionList.renderHistory,
     refreshComposer: () => composerController.refresh(),
     showSheet,
     hideSheet,
@@ -1498,7 +1109,7 @@ function bindEvents() {
 
   ui.harnessMore.addEventListener('click', () => {
     state.showMissing = !state.showMissing;
-    renderHarnesses();
+    sessionList.renderHarnesses();
     composerController.refresh();
   });
 
@@ -1513,8 +1124,8 @@ function bindEvents() {
     try {
       const data = await api('/api/detect', { method: 'POST' });
       state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
-      pruneSelection();
-      renderHarnesses();
+      sessionList.pruneSelection();
+      sessionList.renderHarnesses();
       composerController.refresh();
       toast(t('已重新探测本机 Harness。'));
     } catch (error) {
@@ -1574,7 +1185,7 @@ async function restoreActiveRun() {
     runStreamController.beginRun(data.run);
     state.liveRunId = active.id;
     runViewController.startHistoryWatch();
-    renderHistory();
+    sessionList.renderHistory();
     // beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是「没在跑」。
     // 这里补一次，否则接回现场的头一秒发送按钮是亮的。
     composerController.refresh();
@@ -1602,7 +1213,7 @@ async function restoreActiveRun() {
     // 发送按钮会亮着，用户很容易再发一条。锁住底栏，并把原因说出来。
     state.liveRunId = active.id;
     runViewController.startHistoryWatch();
-    renderHistory();
+    sessionList.renderHistory();
     composerController.refresh();
     toast(t('这一轮的现场没接上，它可能还在跑：先停止它，或者稍等再看。'), 'error');
   }
@@ -1632,12 +1243,12 @@ async function boot() {
       setLocale(locale);
       prefs.set(LOCALE_KEY, locale);
     }
-    applyState(data);
+    sessionList.applyState(data);
     localizeDom();
     applyTheme(state.settings.theme);
-    renderModes();
-    renderHarnesses();
-    renderHistory();
+    sessionList.renderModes();
+    sessionList.renderHarnesses();
+    sessionList.renderHistory();
     composerController.refresh();
     // 先把可能还在跑的会话接回来，再撤遮罩。反过来会留一帧「遮罩已消失、
     // 发送按钮是亮的」，而服务端其实还在跑上一轮 —— 那一帧足够点出一条新指令。

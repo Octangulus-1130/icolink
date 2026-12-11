@@ -1526,7 +1526,7 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
         // 先推一段增量，再收尾。用定时器让这两帧真的走过 SSE 解析路径。
         const chunk = setTimeout(() => {
           send({ t: 'chunk', stepId: 's1', d: '第一段输出。' });
-        }, 30);
+        }, 150);
         const end = setTimeout(() => {
           run.state = 'COMPLETED';
           run.outcome = 'ok';
@@ -1534,7 +1534,7 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
           run.steps[0].state = 'COMPLETED';
           run.steps[0].durationMs = 5_000;
           send({ t: 'end', run: publicRun(run) });
-        }, 90);
+        }, 600);
         return () => {
           clearTimeout(chunk);
           clearTimeout(end);
@@ -1583,15 +1583,15 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
 
   // 第一帧 run 事件就要画出参与者卡片；chunk 到达后正文里有内容。
   await page.waitForSelector('#channels .channel', { timeout: 10_000 });
+  assert.equal(await page.locator('#channels .channel').count(), 1);
+  // 运行中：「停止」可见、发送不可用。这两条要赶在增量到达之前断言。
+  assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
+  assert.equal(await sendBtn.isDisabled(), true, '运行中不应能再发一条');
   await page.waitForFunction(
     () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('第一段输出'),
     null,
     { timeout: 10_000 },
   );
-  assert.equal(await page.locator('#channels .channel').count(), 1);
-  // 运行中：「停止」可见、发送不可用。
-  assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
-  assert.equal(await sendBtn.isDisabled(), true, '运行中不应能再发一条');
 
   // end 之后：停止收起，输入框已清空，卡片保留最终内容。
   await page.waitForFunction(() => document.querySelector('#stop-btn')?.hidden === true, null, {
