@@ -57,16 +57,7 @@ export function renderNodeExplain(ctx, node) {
 }
 
 export function renderNodePanel(ctx, node) {
-  const {
-    inspector,
-    multiSize,
-    templates,
-    currentTemplateId,
-    updateNode,
-    harnessOptions,
-    nodeById,
-    removeNode,
-  } = ctx;
+  const { inspector, multiSize, updateNode, removeNode } = ctx;
 
   inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
   const explain = renderNodeExplain(ctx, node);
@@ -87,6 +78,23 @@ export function renderNodePanel(ctx, node) {
       textInput(node.title, (value) => updateNode({ title: value })),
     ),
   );
+
+  renderContentSections(ctx, node);
+  renderExecutionSections(ctx, node, section);
+
+  inspector.append(h('p', 'wf-hint', t('修改会立即反映在画布上；保存前不会影响已有运行。')));
+
+  const actions = h('div', 'wf-actions');
+  const remove = h('button', 'btn btn-quiet', t('删除节点'));
+  remove.type = 'button';
+  remove.addEventListener('click', () => removeNode(node));
+  actions.append(remove);
+  inspector.append(actions);
+}
+
+/** 内容类节点：执行说明 / 条件 / 汇合 / 子流程。 */
+function renderContentSections(ctx, node) {
+  const { inspector, templates, currentTemplateId, updateNode, nodeById } = ctx;
 
   if (node.kind === 'agent') {
     inspector.append(
@@ -199,6 +207,11 @@ export function renderNodePanel(ctx, node) {
       ),
     );
   }
+}
+
+/** 执行与产物类节点：输入输出、超时重试、复核、产物清单。 */
+function renderExecutionSections(ctx, node, section) {
+  const { inspector, updateNode, harnessOptions } = ctx;
 
   if (node.kind === 'input' || node.kind === 'output') {
     section('文件');
@@ -320,6 +333,13 @@ export function renderNodePanel(ctx, node) {
     );
   }
 
+  renderConditionHints(ctx, node);
+}
+
+/** 分支条件与直接执行条件：两条只读提示，不参与字段编辑。 */
+function renderConditionHints(ctx, node) {
+  const { inspector, nodeById } = ctx;
+
   if (node.branch) {
     const cond = nodeById(node.branch.ref);
     inspector.append(
@@ -346,13 +366,4 @@ export function renderNodePanel(ctx, node) {
       ),
     );
   }
-
-  inspector.append(h('p', 'wf-hint', t('修改会立即反映在画布上；保存前不会影响已有运行。')));
-
-  const actions = h('div', 'wf-actions');
-  const remove = h('button', 'btn btn-quiet', t('删除节点'));
-  remove.type = 'button';
-  remove.addEventListener('click', () => removeNode(node));
-  actions.append(remove);
-  inspector.append(actions);
 }
