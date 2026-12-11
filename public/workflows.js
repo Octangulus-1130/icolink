@@ -21,12 +21,13 @@ import {
   readStoredGrid,
   selectOf,
 } from './workflows/fields.js';
-import { RUN_STATE_TEXT, computeStatus } from './workflows/status.js';
+import { computeStatus } from './workflows/status.js';
 import { renderNodePanel } from './workflows/inspector.js';
 import { renderTemplatePanel as renderTemplatePanelView } from './workflows/template-panel.js';
 import { NODE_W, snapPosition } from './workflows/geometry.js';
 import { drawEdges as drawEdgeLayer } from './workflows/edges.js';
 import { createNodeCard } from './workflows/node-card.js';
+import { footerState } from './workflows/footer-state.js';
 import { renderMinimap as renderMinimapView } from './workflows/minimap.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
@@ -1040,31 +1041,19 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   }
 
   function renderFooter() {
-    const run = state.run;
-    dom.runState.className = 'wf-run-state';
-    if (!run) {
-      dom.runState.textContent = state.current?.id ? t('未运行') : t('保存后才能运行');
-    } else {
-      const tasks = run.graph?.tasks || [];
-      const failed = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
-      dom.runState.textContent = `${run.id} · ${t(RUN_STATE_TEXT[run.state] || run.state)}`
-        + (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
-      if (run.state === 'RUNNING' || run.state === 'QUEUED' || run.state === 'PENDING') {
-        dom.runState.classList.add('is-running');
-      } else if (failed) dom.runState.classList.add('is-failed');
-      else dom.runState.classList.add('is-ok');
-    }
     const node = nodeById(state.selectedId);
-    const mapped = node && run
-      ? (run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []))
-      : [];
-    // 条件跳过的节点不能单独重跑：那等于绕过条件。要跑就重跑条件的上游。
-    const skippedNode = node ? nodeStatus(node).state === 'skipped' : false;
-    dom.rerun.hidden = !(node && run && TERMINAL.has(run.state) && mapped.length && !skippedNode
-      && (node.kind === 'agent' || node.kind === 'verify'));
-    dom.rerun.disabled = state.rerunning;
-    dom.locate.hidden = !(run && (run.graph?.tasks || [])
-      .some((task) => task.status === 'FAILED' || task.status === 'BLOCKED'));
+    const view = footerState({
+      run: state.run,
+      hasCurrent: Boolean(state.current?.id),
+      node,
+      nodeState: node ? nodeStatus(node).state : '',
+      rerunning: state.rerunning,
+    });
+    dom.runState.className = `wf-run-state${view.tone ? ` ${view.tone}` : ''}`;
+    dom.runState.textContent = view.label;
+    dom.rerun.hidden = view.rerunHidden;
+    dom.rerun.disabled = view.rerunDisabled;
+    dom.locate.hidden = view.locateHidden;
   }
 
   function locateFailed() {
