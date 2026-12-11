@@ -189,28 +189,14 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
   落盘）从 `#runStep` 里摘出来——这是五段里唯一不碰取消信号的一段。
 - `synthesis-attempt` 把「换人后真正跑的那一趟」也搬了出去：建记录与卡片、
   拿槽、沙箱与资源上限、流式落盘、失败分类、引用校验。
-- 剩：`#attemptSynthesis`、`#runStep`、`#execute`、`cancel`、
-  `start/branchRun/resumeRun/retryTask`。它们共享取消信号、控制器集合与落库，
-  是调度骨架本身；下一步先把 `#runStep` 的职责拆成「建 step → 过闸门 → 拿槽 →
-  执行 → 收尾」五段，再决定哪几段外移。
-
-每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
-`npm run lint` 0 error、`npm run deps:check` 0 环。
-满足才提交，不叠下一格。
-
-## Batch 2：HTTP 路由模块化
-
-目标：`server.js` 只保留装配、统一中间件、安全校验与错误转换；路由模块
-只做「解析请求 → 调 core → 返回数据」。
-
-拆分顺序（从低耦合到高耦合）：
-
-1. `routes/audit.js`、`routes/harnesses.js`、`routes/settings.js`
-2. `routes/projects.js`、`routes/shares.js`
-3. `routes/workflows.js`、`routes/triggers.js`
-4. `routes/artifacts.js`、`routes/runs.js`（含 SSE、取消、导出）
-
-统一入口必须保留：
+- 剩：`#runStep` 主体（建 step / 闸门 / 拿槽 / 执行 + finally）、`#execute`、
+  `cancel`、`start/branchRun/resumeRun/retryTask`。
+- 外移 `#runStep` 主体前的安全网（已就位）：
+  - 排队中被取消：`B07-R` 三条（立刻收敛、lane 立即归还、多任务同时取消）；
+  - 执行中超时：`T-102` 接力超时中止、`lifecycle` 的 TIMED_OUT 终态；
+  - **槽位不泄漏**：新增「失败 / 超时 / 成功三种终态之后 queueStats 必须归零」，
+    专防 `releaseSlots` 漏调——这是把「拿槽 + 执行 + finally」整体外移时最容易
+    断的一根线。
 
 - Host / Origin / Bearer 校验；
 - `readJsonBody` 的大小上限与 JSON 错误；
