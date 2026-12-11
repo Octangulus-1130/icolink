@@ -24,6 +24,7 @@ import { runBroadcast, runRelay, runRoundtable } from './orchestrator/strategies
 import { createTaskExecutor } from './orchestrator/lead-execute.js';
 import { createQualityReviewer, createTaskReviewer } from './orchestrator/lead-review.js';
 import { persistGraph } from './orchestrator/graph-persist.js';
+import { runSynthesis } from './orchestrator/synthesis.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -69,10 +70,6 @@ export {
 // 引用校验可能要把正文读到注入上限之外：Agent 是从纯文本副本读全文的，
 // 它引用的行号可能落在我们注入时截掉的那一段。按需读全（有上限）。
 const CITATION_FULL_CHARS = 500_000;
-// 汇总最多试几个人。候选上界是参与者人数（最多 8），但每试一次都是一次完整的
-// 模型调用加一份最多 28k 字符的 prompt；三次足以覆盖「工具全关 / 限流 / 超时」
-// 这类互相独立的故障，再多就是拿用户的时间赌运气。
-const MAX_SYNTH_ATTEMPTS = 3;
 
 
 
@@ -1660,86 +1657,20 @@ export class Orchestrator {
    * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
    */
   async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null, sources = []) {
-    // 降级策略切掉了汇总时，这里必须真的不做（O-210 第 8 条）。放在入口而不是
-    // 每个调用点：四个模式都会走到这里，漏一处就等于降级没生效。
-    const budget = this.budgets.get(runId);
-    if (budget?.degraded?.skipSynthesis) {
-      this.store.updateRun(runId, { note: '预算用尽，已按降级策略跳过最终汇总' });
-      return null;
-    }
-    // 只认状态为 ok 的产出：失败或空的条目就算带了文字也不要，
-    // 那是报错信息而不是答案。
-    const usable = results.filter((item) => item.state === STATES.COMPLETED && item.output && item.output.trim());
-    if (!usable.length) {
-      this.store.updateRun(runId, { note: '没有可汇总的有效产出' });
-      return null;
-    }
-
-    // 候选顺序：用户点名的优先，其余真发过言的人按名单顺序兜底。
-    // spokenIds 由调用方给：主管模式里主管的拆解不在 results 里，光看 usable
-    // 会把点名的汇总者当成「没发过言」，汇总就静默换成了一个 worker。
-    // 纯函数那边同时接受 Set 和数组，这里也必须接受 —— 否则将来按签名传数组的
-    // 调用方会被静默降级成「没给」，点名的汇总者直接被排除出候选。
-    const spoken = spokenIds == null
-      ? new Set(usable.map((item) => item.harnessId))
-      : new Set(spokenIds);
-    const candidates = synthesisCandidates(synthesizer, spoken, harnesses);
-    if (!candidates.length) {
-      this.store.updateRun(runId, { note: '没有可汇总的有效产出' });
-      return null;
-    }
-
-    // 每次尝试失败都把原因写进 note：换人重试可能要跑好几分钟，中间一声不吭，
-    // 界面上就只是「汇总 · 正在运行」，谁也看不出第一个人已经跑空了。
-    // 成功之后再把 note 恢复成原文 —— note 不是汇总专用的，模式逻辑也在写它
-    // （「主管没有给出可解析的分工」「全员给出 [共识]，讨论提前结束」），
-    // 清空会把唯一能解释「这次为什么没拆解」的那句话抹掉。
-    const priorNote = String(this.store.get(runId)?.note || '');
-    let last = null;
-    let failures = 0;
-    for (const [index, author] of candidates.slice(0, MAX_SYNTH_ATTEMPTS).entries()) {
-      last = await this.#attemptSynthesis({ runId, author, usable, task, attempt: index + 1, sources });
-      // 用户点了停止就别再换人重试了，那不是故障。
-      if (last?.state === STATES.CANCELLED) break;
-      if (last?.state === STATES.COMPLETED) {
-        if (failures) this.store.updateRun(runId, { note: priorNote });
-        break;
-      }
-      failures += 1;
-      if (index + 1 < Math.min(candidates.length, MAX_SYNTH_ATTEMPTS)) {
-        const next = candidates[index + 1];
-        // 换人重试是一个真实的状态：RUNNING → RETRYING → RUNNING。
-        // 这段时间里没有任何进程在跑，如果还标着 RUNNING，界面会显示「输出中」
-        // 却一个字都不动。retry 快照同时记下「从谁换到谁」。
-        this.store.updateRun(runId, {
-          state: STATES.RETRYING,
-          reason: 'synthesis_retry',
-          retry: {
-            attempt: index + 1,
-            from: author.name,
-            fromId: author.id,
-            to: next.name,
-            toId: next.id,
-            reason: last?.reason || '',
-          },
-          note: `第 ${index + 1} 个汇总者没给出内容（${last?.error || '没有输出'}），正在换人重试`,
-        });
-      }
-    }
-
-    if (!last) return null;
-    if (last.state === STATES.CANCELLED) {
-      this.store.updateRun(runId, { note: '汇总已取消' });
-    } else if (last.state !== STATES.COMPLETED) {
-      const tried = failures > 1 ? `（试了 ${failures} 个 Harness）` : '';
-      // 追加而不是覆盖：这条运行可能同时留下了「有任务没过复核」或「预算用尽」，
-      // 直接盖掉会让用户只看到最后一个原因。
-      const prior = this.store.get(runId)?.note || '';
-      const extra = `汇总失败：${last.error || '没有输出'}${tried}`;
-      this.store.updateRun(runId, { note: prior ? `${prior}；${extra}` : extra });
-    }
-    return last;
+    return runSynthesis({
+      synthesizer,
+      results,
+      harnesses,
+      spokenIds,
+      task,
+      sources,
+      skipSynthesis: this.budgets.get(runId)?.degraded?.skipSynthesis === true,
+      getNote: () => this.store.get(runId)?.note || '',
+      updateRun: (patch) => this.store.updateRun(runId, patch),
+      attempt: (author, options) => this.#attemptSynthesis({ runId, author, ...options }),
+    });
   }
+
 
   /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
   /**
