@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 4,074 | **Batch 4a/4b + 4c-1/2 完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 | 运行流 → 运行视图 → 动作 → 引导 |
+| `public/app.js` | 3,352 | **Batch 4a/4b + 4c 大部分完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 / 动作 / 引导 / 频道 | 运行流核心 → 运行视图 → 收口 |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -124,26 +124,36 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（163 warning）；
   依赖图 170 模块 / 566 依赖 / 0 环；`visual:check` 通过。
 
+## Batch 4c-3/4/5 完成：动作、引导、频道
+
+- `controllers/run-actions.js`：续跑（计划 → 确认 → 跟随）、分支、存为模板；
+  `followRun` 由主入口注入，动作层不关心后续是 SSE 还是轮询。
+- `controllers/onboarding.js`：空状态入口卡片、四步向导、示例任务、F1/? 帮助。
+  这一块采用「整块搬移 + 依赖别名」的迁移方式，业务函数一行未改；
+  依赖放在模块作用域，单窗口只有一个实例。
+- `controllers/channels.js`：频道卡片创建/状态同步/增量字符/错误行/合成区。
+  纯渲染为主，下载单步输出与复制仍由主入口注入。
+- `app.js` 4,074 → **3,352** 行；`bindEvents` 只剩装配与导航类绑定。
+- **教训**：`channels.js` 第一次提交前漏登记 `STATIC_FILES`，静态白名单测试
+  立刻报「这些模块没登记」，E2E 全红——白名单式静态路由的代价，测试兜住了。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（162 warning）；
+  依赖图 173 模块 / 573 依赖 / 0 环；`visual:check` 通过。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b / 4c-1/2 已完成。Batch 4c 余下按以下顺序，每次只做一格：
+Batch 3 / 4a / 4b / 4c 大部分已完成。4c 余下按以下顺序，每次只做一格：
 
-1. **运行流**：channel 创建/同步/增量、合成区、轮询与 SSE、取消、加载运行 →
-   `controllers/run-stream.js`。涉及 `followRun` / `pollRun` / `handleEvent` /
-   `stopStream` / `cancelRun` / `loadRun`，取消与断开路径必须逐条回归。
+1. **运行流核心**：`followRun` / `pollRun` / `handleEvent` / `stopStream` /
+   `cancelRun` / `loadRun` / `apiBlob` / `downloadStepOutput` / `copyText` →
+   `controllers/run-stream.js`。取消、SSE 断开、轮询清理必须逐条回归。
 2. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
    `controllers/run-view.js`。
-3. **运行级动作**：续跑、分支、存为模板 → `controllers/run-actions.js`。
-4. **快速开始与帮助** → `controllers/onboarding.js`；最后收口 `boot()` 与
-   全局快捷键，目标 `app.js` ≤800 行。
+3. **收口**：`boot()`、`setView`、桌面外壳与剩余装配移到 `app/shell.js`，
+   目标 `app.js` ≤800 行。
 
 之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /
 inspector / template-panel；**Batch 5**：`orchestrator.js` 并发 → 前置 →
 策略 → 合成。
-3. **Batch 4d**：`public/workflows.js` 拆 canvas / canvas-events / edges /
-   inspector / template-panel；缩放、选择、拖动仍由单实例持有。
-4. **Batch 5**：`src/orchestrator.js` 先并发槽位，再运行前置，再策略，
-   最后合成；每步都要有针对并发、取消、预算、恢复的回归。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 5/5、
 `npm run lint` 0 error、`npm run deps:check` 0 环。不满足就回退，不叠下一格。

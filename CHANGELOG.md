@@ -5,6 +5,24 @@
 
 ## 未发布
 
+### 输出卡片与合成区控制器（Batch 4c-5）
+
+- 运行中的频道卡片、状态同步、增量字符、错误行与合成区迁到
+  `public/app/controllers/channels.js`；`app.js` 3,652 → **3,352** 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环；
+  视觉审计通过。
+
+### 快速开始与帮助控制器（Batch 4c-4）
+
+- 空状态入口卡片、四步向导、示例任务与 F1/? 帮助迁到
+  `public/app/controllers/onboarding.js`；`app.js` 3,975 → 3,652 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6（含首次向导）；lint 0 error。
+
+### 运行级动作控制器（Batch 4c-3）
+
+- 续跑 / 分支 / 存为模板迁到 `public/app/controllers/run-actions.js`；
+  `app.js` 4,074 → 3,975 行。
+
 ### 输入区控制器（Batch 4c-2）
 
 - 附件上传、chip 列表、拖拽、执行环境摘要与 composer 刷新迁到
