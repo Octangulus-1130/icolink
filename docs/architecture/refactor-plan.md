@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 1,968 | **Batch 5 进行中**：十五块已迁出（含终态判定） | runStep 主体 / cancel / start 族 |
+| `src/orchestrator.js` | 1,978 | **Batch 5 进行中**：十五块已迁出；`#runStep` 内部已收成「建 step / 闸门 / #runOnce / 收尾」 | cancel / start 族 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -282,6 +282,10 @@ public/app/
 | 全局信号量 / Harness lane / 运行额度 | `#acquireSlots` | 返回的 `releaseSlots`，在 `finally` 里调 | 三条槽位要按「lane → 全局 → 预算」逆序归还；只搬 acquire 不搬 finally 必然泄漏（已有用例：三种终态后 `queueStats` 必须归零） |
 | 每运行临时表（`sandboxPlans` / `limitPlans` / `materialPrompts` / `materialsByRun` / `crossProjectChecks`） | `start()` | `#execute` 的 `finally` | 它们只对一趟运行有效，释放点必须与「模式跑完」同一处，否则重试会读到上一趟的沙箱结论 |
 | 预算账本 `budgets` | `start()` | 运行结束时 `#cleanup` | 闸门、记账、授权三处都读它，搬走任何一处都会出现「界面显示已授权、闸门仍判超限」 |
+
+已落地的一半：执行段（建控制器 → 拿槽 → 执行 → finally 归还）已收进
+`#runOnce`，控制器与 `releaseSlots` 的配对只出现在那一处；`#runStep` 的复杂度
+告警（原 42）随之消失。外移成模块仍待做，但边界已经清楚了。
 
 推论：`#runStep` 主体可以外移，但必须**整段（含 finally）**搬，并且把
 `controllers()` 与 `releaseSlots` 的配对作为模块的返回契约；`cancel()` 与
