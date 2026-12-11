@@ -28,6 +28,7 @@ import { runSynthesis } from './orchestrator/synthesis.js';
 import { awaitDependencies } from './orchestrator/dependencies.js';
 import { createBudgetGate } from './orchestrator/budget-gate.js';
 import { finishStep } from './orchestrator/step-finish.js';
+import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -35,10 +36,9 @@ import { executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
 import { MODES, applyPermission, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
-import { OUTCOMES, STATES, boardStatusOf, isTerminal } from './status.js';
+import { OUTCOMES, STATES, isTerminal } from './status.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
-import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
@@ -60,7 +60,6 @@ import {
   roundtableVerdict,
   stepTimeoutMs,
   synthesisCandidates,
-  synthPrompt,
   withSeededMaterial,
   writeGuardHint,
 } from './orchestrator/prompts.js';
@@ -133,6 +132,22 @@ export class Orchestrator {
     // 才能随时读时钟判时长，store 里存的只是快照。
     this.budgets = new Map();
     // 等授权的运行：runId → resolve。用户点「继续」或「停止」时叫醒。
+    this.synthesisAttempt = createSynthesisAttempt({
+      store: this.store,
+      board: this.board,
+      controllers: (id) => this.#controllersFor(id),
+      acquireSlots: (harness, signal) => this.#acquireSlots({ harnessId: harness.id, signal }),
+      execute: (options) => this.execute(options),
+      effectiveHarness: (harness, run) => this.#effectiveHarness(harness, run),
+      envFor: (harness) => this.#envFor(harness),
+      secretsFor: (harness) => this.config.runtimeSecrets(harness),
+      verifyCrossProject: (id) => this.#verifyCrossProject(id),
+      citationsFor: (id, output) => this.#citationsFor(id, output),
+      materials: (id) => this.materialsByRun.get(id) || [],
+      sandboxPolicy: (id) => this.sandboxPlans.get(id) || null,
+      limitsPolicy: (id) => this.limitPlans.get(id) || null,
+      settings: this.config.settings,
+    });
     this.budgetGates = createBudgetGate({
       budgets: this.budgets,
       store: this.store,
@@ -1542,134 +1557,17 @@ export class Orchestrator {
   }
 
   async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [], citationRetry = false }) {
-    const synthesis = this.store.setSynthesis(runId, {
-      harnessId: author.id,
-      name: author.name,
-      monogram: author.monogram,
+    return this.synthesisAttempt({
+      runId,
+      author,
+      usable,
+      task,
       attempt,
+      sources,
+      citationRetry,
     });
-    if (!synthesis) return null;
-    // 每换一次人都会在黑板里多一张「汇总」卡片。编号写进 label，否则并排三张
-    // 文字完全一样，分不出哪张是跑空的第一次。
-    this.board?.declare(runId, { ...synthesis, label: attempt > 1 ? `汇总（第 ${attempt} 次）` : '汇总' });
-
-    const controller = new AbortController();
-    this.#controllersFor(runId).add(controller);
-    // 汇总同样是一次真实的 CLI 调用，必须和普通步骤共用同一道 Harness
-    // 闸门，否则「汇总」会和某个 worker 同时开两个会话。
-    let releaseSlots;
-    try {
-      releaseSlots = await this.#acquireSlots({ harnessId: author.id, signal: controller.signal });
-    } catch (error) {
-      // 换人换到一半被取消：这一趟根本没跑，收成 CANCELLED 而不是失败，
-      // 否则「取消」会被算进汇总失败清单，变成一次假的重试理由。
-      if (!isAbortError(error)) throw error;
-      this.store.updateSynthesis(runId, {
-        state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消', endedAt: nowIso(),
-      });
-      this.board?.markStatus(runId, synthesis.id, 'cancelled');
-      this.#controllersFor(runId).delete(controller);
-      return { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消' };
-    }
-    try {
-      const run = this.store.get(runId);
-      if (!run || run.cancelled) {
-        this.store.updateSynthesis(runId, { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消', endedAt: nowIso() });
-        // 黑板条目也要收尾，否则它会永远停在「尚未开始」。
-        this.board?.markStatus(runId, synthesis.id, 'cancelled');
-        return { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消' };
-      }
-      // 之前为了换人把 run 标成了 RETRYING；新一趟真的开跑了要回到 RUNNING，
-      // 否则运行会一直显示「正在重试」直到结束。
-      if (run.state === STATES.RETRYING) {
-        this.store.updateRun(runId, { state: STATES.RUNNING, reason: 'synthesis_started' });
-      }
-      // 汇总也是一次真实 spawn：共享路径同样要在挂载前复核。放在标 RUNNING
-      // 之前——复核失败时不该留下一条「运行中」的汇总记录。
-      this.#verifyCrossProject(runId);
-      this.store.updateSynthesis(runId, { state: STATES.RUNNING, startedAt: nowIso() });
-      this.board?.markStatus(runId, synthesis.id, 'running');
-      const result = await this.execute({
-        harness: this.#effectiveHarness(author, run),
-        prompt: synthPrompt(task, usable, { sources, materials: this.store.get(runId)?.materials || [] })
-          // A-408 严格引用模式：第一次没标来源，第二次把要求写在最后强调一遍。
-          + (citationRetry
-            ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
-            : ''),
-        cwd: run.cwd,
-        timeoutMs: stepTimeoutMs(run, author, this.config.settings?.defaultTimeoutMs),
-        signal: controller.signal,
-        secrets: this.config.runtimeSecrets(author),
-        extraEnv: this.#envFor(author),
-        envPassthrough: author.envPassthrough || [],
-        // 汇总是**另一次真实 CLI 调用**，必须和单步走同一份沙箱结论。
-        // 漏了这一行，`required` 下 worker 被包住、汇总者裸跑——正好是
-        // 「看起来隔离了」的反面。
-        sandbox: this.sandboxPlans.get(runId) || null,
-        // 资源上限同理：整次运行只结算一次策略，每一次真实 spawn（含汇总、
-        // 汇总重试、换人重试）都要带同一份，否则 `required` 只约束了 worker。
-        limitsPolicy: this.limitPlans.get(runId) || null,
-        onChunk: (text, stream) => {
-          this.store.appendSynthesis(runId, text, stream);
-          this.board?.append(runId, synthesis.id, text, stream);
-        },
-        onTool: (info) => this.store.recordToolCall(runId, synthesis.id, info),
-      });
-      this.board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
-      // 失败分类必须在**这一步**算：`executeHarness` 的返回值里没有 failure，
-      // 只把 result.failure 传下去永远是 null。汇总没有单独的 stderrText，
-      // 只能靠 error 与 output 两项，粒度比单步粗，但比空着强。
-      const synthesisFailure = result.state === STATES.COMPLETED
-        ? null
-        : classifyFailure({
-          error: result.error,
-          output: result.output,
-          status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
-        });
-      this.store.updateSynthesis(runId, {
-        state: result.state,
-        exitCode: result.exitCode,
-        error: result.error,
-        // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
-        reason: result.reason || '',
-        durationMs: result.durationMs,
-        truncated: result.truncated,
-        stdinMode: result.stdinMode,
-        // 汇总是另一次真实调用：它有没有被沙箱包住，记录里必须能看出来。
-        sandbox: result.sandbox || null,
-        // 资源限制同样要落进记录：否则「汇总有没有被限住」只能靠读代码回答。
-        limits: result.limits || null,
-        failure: synthesisFailure,
-        endedAt: nowIso(),
-      });
-      // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
-      // ——静默丢弃会让「结论可追溯」变成一句空话。
-      if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
-        const resolved = this.#citationsFor(runId, result.output);
-        const citable = (this.materialsByRun.get(runId) || []).filter((item) => item.text);
-        const policy = this.config.settings.citationPolicy || 'warn';
-        const hasValid = resolved.some((item) => item.valid);
-        if (citable.length && !hasValid && policy !== 'off') {
-          if (policy === 'strict' && !citationRetry) {
-            // 严格模式：再跑一次并把要求写在提示词最后；**只重试一次**，
-            // 不因为引用来回烧 token。
-            return this.#attemptSynthesis({
-              runId, author, usable, task, attempt: attempt + 1, sources, citationRetry: true,
-            });
-          }
-          this.store.updateRun(runId, {
-            note: policy === 'strict'
-              ? '严格引用模式下，结论仍未引用输入材料'
-              : '本次结论没有引用输入材料（设置里可改为严格模式）',
-          });
-        }
-      }
-      return result;
-    } finally {
-      releaseSlots();
-      this.#controllersFor(runId).delete(controller);
-    }
   }
+
 
   async #broadcast(runId, harnesses, prompt, synthesize, synthesizer) {
     return runBroadcast({
