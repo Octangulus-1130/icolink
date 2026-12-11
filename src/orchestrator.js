@@ -22,6 +22,7 @@ import { envPolicyFor, resolvePermissionPolicy } from './orchestrator/permission
 import { resolveGraphAndMode, resolveProjectScope } from './orchestrator/admission.js';
 import { runBroadcast, runRelay, runRoundtable } from './orchestrator/strategies.js';
 import { createTaskExecutor } from './orchestrator/lead-execute.js';
+import { createQualityReviewer, createTaskReviewer } from './orchestrator/lead-review.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -36,8 +37,6 @@ import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
-import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
-import { buildQualityPrompt, parseQualityReview } from './task-graph/quality.js';
 import {
   BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
 } from './budget.js';
@@ -2259,6 +2258,10 @@ export class Orchestrator {
       tasks: parsed.graph.tasks,
       progress: null,
     }, nodeMap);
+    // O-208 模型评审默认关闭：它是一次额外完整调用，不能让所有人替它买单。
+    const qualityReviewEnabled =
+      (qualityModelReview === true || this.config.settings.qualityModelReview === true)
+      && roster.length > 0;
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -2266,47 +2269,10 @@ export class Orchestrator {
       // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
       // 规划阶段已经校验过它在名单里。
       assign: assigner,
-      /**
-       * O-207 独立复核。
-       *
-       * 只对**显式指定了 reviewer 的任务**生效。计划里的措辞是「允许为关键任务
-       * 指定 Reviewer」——它是一个显式意图，不是默认行为：复核意味着每个任务多
-       * 一次完整的 CLI 调用（几十秒），把它默认打开等于让所有人替这个功能买单。
-       *
-       * 另外只在「有第二个人」时才有意义：自己审自己不是复核。
-       */
-      // 只要有点名复核的任务就装上 review。以前要求「至少两个 worker」，
-      // 结果是「主管 + 1 人」时任务写了 reviewer 也完全没审，而且没有任何记录——
-      // 正是这次要消除的静默跳过。挑不出独立的人时由 executor 记 UNREVIEWED。
-      review: async (task, {
-        executorId, revision, previousReview, output, artifacts,
-      }) => {
-        // 条件跳过（A-404）：任务根本没执行，占位输出不是「待复核的成果」。
-        // 不挡住的话，验证节点会对「【已跳过】…」启动一次完整复核，复核不过
-        // 还会把这条本来合法的跳过改成失败，连带下游全部阻塞。
-        if (task.skipped === true) return null;
-        if (!task.reviewer) return null;
-        const reviewerId = pickReviewer(task, roster, executorId);
-        // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
-        // 返回 null 会让记录里连一条审查痕迹都没有，事后看不出这里被跳过；
-        // 返回 UNREVIEWED 既能留痕，又不会被当成 PASS。
-        if (!reviewerId) {
-          return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: '没有独立的复核者（只剩执行者本人）' };
-        }
-        const reviewer = roster.find((worker) => worker.id === reviewerId);
-        if (!reviewer) return null;
-        const step = await this.#runStep(runId, reviewer, {
-          prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
-          role: 'worker',
-          label: `复核 ${task.title}`.slice(0, 40),
-          // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
-          deliverable: false,
-        });
-        if (step.state !== STATES.COMPLETED) {
-          return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: step.error || step.note || '' };
-        }
-        return parseReview(step.output);
-      },
+      review: createTaskReviewer({
+        roster,
+        runStep: (harness, options) => this.#runStep(runId, harness, options),
+      }),
       /**
        * O-208 模型评审。
        *
@@ -2318,19 +2284,11 @@ export class Orchestrator {
        * 汇总误判；但调用本身仍走 #runStep，所以并发闸门、超时、取消、落盘全都
        * 和其它步骤一致。
        */
-      qualityReview: (qualityModelReview === true
-        || this.config.settings.qualityModelReview === true) && roster.length
-        ? async (summary) => {
-          const reviewer = roster[0];
-          const step = await this.#runStep(runId, reviewer, {
-            prompt: buildQualityPrompt(summary),
-            role: 'worker',
-            label: '结果质量评审',
-            deliverable: false,
-          });
-          if (step.state !== STATES.COMPLETED) return null;
-          return parseQualityReview(step.output);
-        }
+      qualityReview: qualityReviewEnabled
+        ? createQualityReviewer({
+          roster,
+          runStep: (harness, options) => this.#runStep(runId, harness, options),
+        })
         : null,
       execute: createTaskExecutor({
         getRun: () => this.store.get(runId),

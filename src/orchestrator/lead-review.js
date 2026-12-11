@@ -1,0 +1,77 @@
+/* icolink · lead 模式下的复核与质量评审
+   两个「额外一次完整调用」的意图：
+   - review：任务点名了 reviewer 时，找一位独立的人复核这一份产出；
+   - qualityReview：用户显式打开时，让第一个人对整体结果做一次质量评审。
+
+   两者都不是交付物，算进「有没有结果」会让汇总误判；但调用本身仍走 runStep，
+   所以并发闸门、超时、取消、落盘与其它步骤一致。
+
+   迁移说明：两段回调从 #lead 的 runGraph 选项里搬出来，依赖改成显式参数。 */
+
+import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from '../task-graph/review.js';
+import { buildQualityPrompt, parseQualityReview } from '../task-graph/quality.js';
+import { STATES } from '../status.js';
+
+/**
+ * 独立复核。
+ *
+ * @param {object} deps
+ * @param {Array} deps.roster        可参与的成员
+ * @param {(harness:object, options:object)=>Promise<object>} deps.runStep
+ * @returns {(task:object, ctx:object)=>Promise<object|null>}
+ */
+export function createTaskReviewer({ roster, runStep }) {
+  return async (task, { executorId, previousReview, output, artifacts }) => {
+    // 条件跳过（A-404）：任务根本没执行，占位输出不是「待复核的成果」。
+    // 不挡住的话，验证节点会对「【已跳过】…」启动一次完整复核，复核不过
+    // 还会把这条本来合法的跳过改成失败，连带下游全部阻塞。
+    if (task.skipped === true) return null;
+    if (!task.reviewer) return null;
+    const reviewerId = pickReviewer(task, roster, executorId);
+    // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
+    // 返回 null 会让记录里连一条审查痕迹都没有，事后看不出这里被跳过；
+    // 返回 UNREVIEWED 既能留痕，又不会被当成 PASS。
+    if (!reviewerId) {
+      return {
+        status: REVIEW_STATUS.UNREVIEWED,
+        issues: [],
+        raw: '没有独立的复核者（只剩执行者本人）',
+      };
+    }
+    const reviewer = roster.find((worker) => worker.id === reviewerId);
+    if (!reviewer) return null;
+    const step = await runStep(reviewer, {
+      prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
+      role: 'worker',
+      label: `复核 ${task.title}`.slice(0, 40),
+      // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
+      deliverable: false,
+    });
+    if (step.state !== STATES.COMPLETED) {
+      return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: step.error || step.note || '' };
+    }
+    return parseReview(step.output);
+  };
+}
+
+/**
+ * 整体质量评审（O-208）。默认关闭，只有用户显式打开才会产生这个回调。
+ *
+ * @param {object} deps
+ * @param {Array} deps.roster
+ * @param {(harness:object, options:object)=>Promise<object>} deps.runStep
+ * @returns {(summary:string)=>Promise<object|null>}
+ */
+export function createQualityReviewer({ roster, runStep }) {
+  return async (summary) => {
+    const reviewer = roster[0];
+    const step = await runStep(reviewer, {
+      prompt: buildQualityPrompt(summary),
+      role: 'worker',
+      label: '结果质量评审',
+      deliverable: false,
+    });
+    if (step.state !== STATES.COMPLETED) return null;
+    return parseQualityReview(step.output);
+  };
+}
