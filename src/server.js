@@ -48,6 +48,7 @@ export const STATIC_FILES = new Map([
   ['/workflows/fields.js', ['workflows/fields.js', 'text/javascript; charset=utf-8']],
   ['/workflows/status.js', ['workflows/status.js', 'text/javascript; charset=utf-8']],
   ['/workflows/inspector.js', ['workflows/inspector.js', 'text/javascript; charset=utf-8']],
+  ['/workflows/template-panel.js', ['workflows/template-panel.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/run-stream.js', ['app/controllers/run-stream.js', 'text/javascript; charset=utf-8']],
   ['/app/format.js', ['app/format.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/artifacts.js', ['app/controllers/artifacts.js', 'text/javascript; charset=utf-8']],
