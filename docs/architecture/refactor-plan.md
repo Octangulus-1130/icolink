@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,609 | **Batch 5 进行中**：提示词/并发/权限/准入/广播接力已迁出 | 圆桌与 lead → 合成 → 步骤执行 |
+| `src/orchestrator.js` | 2,553 | **Batch 5 进行中**：提示词/并发/权限/准入/广播/接力/圆桌已迁出 | lead → 合成 → 步骤执行 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -177,22 +177,15 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
    （复杂度 29）可以留到之后单独处理。
 2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
-**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,609** 行。
+**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,553** 行。
 
-- 已迁出：
-  - `orchestrator/prompts.js`（既有）：提示词与规划文本
-  - `orchestrator/concurrency.js`：Semaphore、lane、`acquireSlots`、排队取消
-  - `orchestrator/permissions.js`：权限档位与环境策略
-  - `orchestrator/admission.js`：图与模式、项目范围
-  - `orchestrator/strategies.js`：`runBroadcast` / `runRelay`，靠注入的
-    `runStep / runSynthesis / onNote / isCancelled` 与外界交互
-- 新增 `test/strategies.test.js`（7 项）：广播的并发与汇总条件、接力的上下文
-  传递、失败即停、预算用尽单独说明、取消、空输出不覆盖上下文。
-  单测总数 1346 → **1353**。
-- 下一步：`#roundtable`（约 300 行，带轮次预算与 [共识] 提前收束）与
-  `#lead`（约 420 行，含规划、派工、preset 按图执行）；两者都依赖
-  `#runStep` / `#runSynthesis` / 预算闸门，抽的时候沿用 strategies.js 的
-  注入形状，不传 `this`。
+- 已迁出五个模块：`prompts`（既有）、`concurrency`、`permissions`、
+  `admission`、`strategies`（`runBroadcast` / `runRelay` / `runRoundtable`）。
+- `test/strategies.test.js` 从 7 项增到 9 项：圆桌的两轮收敛（第 1 轮 `[待议]`
+  → 第 2 轮 `[共识]` 后停止）与轮次闸门拒绝。单测总数 1355。
+- 下一步：`#lead`（约 420 行，规划 → 派工 → preset 按图执行）是最大的一块，
+  依赖 `#runStep` / `#runSynthesis` / 预算闸门 / 知识空间；抽法沿用
+  strategies.js 的注入形状。之后是 `synthesis` 与 `#runStep` / `#execute`。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
 `npm run lint` 0 error、`npm run deps:check` 0 环。
