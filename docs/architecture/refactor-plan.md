@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
+| `src/orchestrator.js` | 2,707 | **Batch 5 进行中**：并发原语与槽位申请已迁到 `src/orchestrator/concurrency.js` | 运行前置 → 策略 → 合成 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -177,8 +177,15 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
    （复杂度 29）可以留到之后单独处理。
 2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
-再下一格是 **Batch 5**：`src/orchestrator.js`（2,843 行）先并发槽位，
-再运行前置，再协作策略，最后合成；每步都要有针对并发、取消、预算、恢复的回归。
+**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,707** 行。
+
+- 已迁出：`src/orchestrator/concurrency.js`（164 行）——`Semaphore`（含排队
+  取消语义）、`harnessLaneLimit`、`acquireSlots`（lane → 全局槽 → 运行预算的
+  获取顺序与幂等归还）、`queueCancelledError` / `isAbortError`。
+  `orchestrator.js` 保留同名再导出，测试与核心模块的导入路径不变。
+- 下一步：`run-admission`（`start()` 里的输入校验、项目范围、权限与环境策略）
+  → `strategies/`（broadcast / relay / roundtable / lead）→ `synthesis`。
+  `#runStep` 与 `#execute` 共享大量运行状态，迁移时只把「算什么」外移。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
 `npm run lint` 0 error、`npm run deps:check` 0 环。

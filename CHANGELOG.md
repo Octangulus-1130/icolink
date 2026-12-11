@@ -5,6 +5,12 @@
 
 ## 未发布
 
+### 编排层并发原语拆分（Batch 5 开始）
+
+- `Semaphore`、单 Harness 的 lane 上限与槽位申请顺序迁到
+  `src/orchestrator/concurrency.js`；`orchestrator.js` 保留同名导出。
+- `src/orchestrator.js` 2,843 → **2,707** 行。
+
 ### 工作流编辑器拆分（Batch 4d 进行中）
 
 - 表单构件与网格步长、节点状态折算、节点属性面板、模板设置面板分别迁到
