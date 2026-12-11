@@ -20,6 +20,7 @@ import {
 } from './orchestrator/concurrency.js';
 import { envPolicyFor, resolvePermissionPolicy } from './orchestrator/permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './orchestrator/admission.js';
+import { runBroadcast, runRelay } from './orchestrator/strategies.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -51,7 +52,6 @@ import {
   leadGraphPrompt,
   materialCarryNote,
   parseGraphPlan,
-  relayPrompt,
   relaySlots,
   rosterOf,
   roundtablePrompt,
@@ -1902,36 +1902,28 @@ export class Orchestrator {
   }
 
   async #broadcast(runId, harnesses, prompt, synthesize, synthesizer) {
-    const results = await Promise.all(
-      harnesses.map((harness) => this.#runStep(runId, harness, { prompt })),
-    );
-    if (synthesize) await this.#runSynthesis(runId, synthesizer, results, prompt, harnesses);
-    return results;
+    return runBroadcast({
+      harnesses,
+      prompt,
+      synthesize,
+      synthesizer,
+      runStep: (harness, options) => this.#runStep(runId, harness, options),
+      runSynthesis: (author, results, text, list) =>
+        this.#runSynthesis(runId, author, results, text, list),
+    });
   }
 
   async #relay(runId, harnesses, prompt) {
-    let previous = '';
-    let previousName = '';
-    // 位置由 relaySlots 一次算清，循环体里不再出现任何下标运算：
-    // 「谁是最后一棒」是这里唯一容易写错的一行，别让它混在取 prompt、判空的逻辑里。
-    for (const { harness, isLast } of relaySlots(harnesses)) {
-      const run = this.store.get(runId);
-      if (!run || run.cancelled) return;
-      const stepPrompt = previous ? relayPrompt(prompt, previousName, previous) : prompt;
-      const result = await this.#runStep(runId, harness, { prompt: stepPrompt, isLast });
-      if (result.output && String(result.output).trim()) {
-        previous = result.output;
-        previousName = harness.name;
-      } else if (result.reason === 'budget_exceeded') {
-        // 预算收口与「跑挂」不是一回事：前者是「不再往下派」，后者是「这一棒没成功」。
-        // 都写成「没有产出」会让用户以为模型出了问题。
-        this.store.updateRun(runId, { note: '预算用尽，已按降级策略用已有产出收尾（接力未跑完）' });
-        return;
-      } else if (isTerminal(result.state) && result.state !== STATES.COMPLETED) {
-        this.store.updateRun(runId, { note: `${harness.name} 没有产出，接力在这里停下` });
-        return;
-      }
-    }
+    return runRelay({
+      harnesses,
+      prompt,
+      runStep: (harness, options) => this.#runStep(runId, harness, options),
+      onNote: (note) => this.store.updateRun(runId, { note }),
+      isCancelled: () => {
+        const run = this.store.get(runId);
+        return !run || run.cancelled;
+      },
+    });
   }
 
   /**
