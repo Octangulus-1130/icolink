@@ -21,7 +21,7 @@ import {
 import { envPolicyFor, resolvePermissionPolicy } from './orchestrator/permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './orchestrator/admission.js';
 import { runBroadcast, runRelay, runRoundtable } from './orchestrator/strategies.js';
-import { dependencyContext } from './orchestrator/context.js';
+import { createTaskExecutor } from './orchestrator/lead-execute.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -34,9 +34,7 @@ import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema
 import { runGraph } from './task-graph/executor.js';
 import { classifyFailure } from './task-graph/errors.js';
 import { createAssigner } from './task-graph/assign.js';
-import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from './task-graph/artifacts.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
-import { evaluateCondition } from './task-graph/condition.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from './task-graph/review.js';
 import { buildQualityPrompt, parseQualityReview } from './task-graph/quality.js';
@@ -2334,119 +2332,21 @@ export class Orchestrator {
           return parseQualityReview(step.output);
         }
         : null,
-      execute: async (task, ctx) => {
-        const run = this.store.get(runId);
-        if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
-
-        // 条件分支在**启动任何进程之前**求值。跳过要记进 skip 集合，
-        // 让这条分支的下游一起跳过；求值不了（引用丢了）按失败处理，
-        // 不能当成「不成立」安静地少跑一条路。
-        const conditionGuard = evaluateCondition(task, (id) => ctx.graph.get(id), skippedTasks);
-        // 有 when 且真的判出了结论：落一个标记，续跑才敢复用这个判断。
-        if (task.when && conditionGuard.action !== 'fail') task.conditionEvaluated = true;
-        if (conditionGuard.action === 'skip') {
-          skippedTasks.add(task.id);
-          task.skipped = true;
-          return { ok: true, output: `【已跳过】${conditionGuard.reason}`, artifacts: [] };
-        }
-        if (conditionGuard.action === 'fail') return { ok: false, error: conditionGuard.reason };
-
-        // 在**全部参与者**里找，而不是只在 workers 里：续跑可能只有一个人，
-        // 那时 workers 为空，按 workers 找会得到「找不到执行者」。
-        // 正常主管模式的规划已经保证任务只派给 workers，这一改不会放宽校验。
-        const harness = harnesses.find((item) => item.id === task.assignedHarness)
-          // 单人续跑没有分配器可用：任务里没写执行者（从未开跑过）时，
-          // 唯一的那个人就是执行者，不该报「找不到」。
-          || (harnesses.length === 1 ? harnesses[0] : null);
-        if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
-
-        // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。
-        const fixHint = ctx.previousReview
-          ? `\n\n## 复核意见（请据此修改后重做）\n${ctx.previousReview}`
-          : '';
-        // 注意变量名不能叫 prompt：会把外层那个用户任务遮住，且以它自己初始化
-        // 自己（TDZ 报错）。这里用 stepPrompt 明确区分。
-        // 上游材料按目标 Harness 的上下文预算组装（O-211）：有成品就给引用，
-        // 长文本压成摘要，重复内容只发一次。压缩记录跟着这一步一起落库。
-        const contextInfo = dependencyContext({
-          graph: ctx.graph,
-          task,
-          harness,
-          settings: this.config.settings,
-        });
-        // 重试/返工时把已产出的文件摆到它面前，减少重复创建（O-206 第 7 条）。
-        const guard = (ctx.attempt > 0 || ctx.revision > 0) ? writeGuardHint(task.artifacts) : '';
-        // 整体任务只给有界摘要，不再原样复制（O-202 第 9 条 / O-211）。
-        // 子任务要的是「我这一段做什么 + 必须遵守什么 + 上游给了什么」，
-        // 而不是把整份需求文档再读一遍。
-        const overview = globalBrief(prompt);
-        // A-408：材料清单（不含正文）跟着每个子任务走。没有它，子任务只会在
-        // 整体摘要里看到「有材料」四个字——那等于让每个人都重新去找一遍。
-        const materialManifest = this.materialPrompts.get(runId)?.manifest || '';
-        const stepPrompt = `${task.description}${contextInfo.text}${guard}${fixHint}`
-          + `\n\n（整体目标与约束，仅供对齐，不要重复实现：\n${overview}）`
-          + (materialManifest ? `\n\n${materialManifest}` : '');
-
-        const startedAtDate = new Date();
-        // 时间戳要在**调用 #runStep 之前**取：追踪的语义是「这段窗口内写过的
-        // 文件」，取晚了会漏掉刚开始那几毫秒。
-        const startedAtMs = startedAtDate.getTime();
-        let step;
-        let tracked;
-        try {
-          // O-212：先执行，再单次扫描「这之后写过的文件」。
-          // 之前这里填的是 `task.expectedOutput`——那是「期望产出什么」，被当成
-          // 「实际产出了什么」用，下游会被告知去读一个并不存在的文件。
-          //
-          // 注意不能用「执行前后各拍一次」的做法：那次前置快照会把 step 的注册
-          // 推迟一拍，run 会趁这个空隙被判成终态，随后 addStep 落空、整次运行
-          // 永远停在「进行中」。
-          step = await this.#runStep(runId, harness, {
-            prompt: stepPrompt,
-            role: 'worker',
-            label: task.title,
-            context: contextInfo.stats,
-            // 条目的「关联任务」靠它（O-209 第 8 条）：没有它，下游只能知道
-            // 「某个 Agent 说过」，无法回到具体哪一步。
-            taskId: task.id,
-          });
-          tracked = await collectRecentArtifacts(run.cwd, startedAtMs);
-        } catch (error) {
-          // 执行抛错时追踪结果仍带着已落盘的部分（O-206 第 3 条），
-          // 原样往上抛，让调度层保留中间成果。
-          const wrapped = new Error(String(error?.message || error));
-          wrapped.artifacts = error?.artifacts;
-          wrapped.status = error?.status;
-          throw wrapped;
-        }
-
-        // 带上 taskId：汇总前要按任务过滤掉「复核没过」的产出。
-        // 不这样做，一份被复核两次拒绝的东西照样会进最终答案。
-        collected.push({ ...step, taskId: task.id });
-        const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
-        task.artifacts = tracked.artifacts;
-        // 归因：同一文件被别的任务先认领时标成 shared，不当作本任务的独占成果。
-        const claims = this.fileClaims.get(runId) || new Map();
-        this.fileClaims.set(runId, claims);
-        const classified = classifyArtifacts(claims, task.id, tracked.artifacts);
-        task.artifactsShared = classified.shared;
-        attachProvenance(task, {
-          harnessId: harness.id,
-          files: tracked.artifacts,
-          shared: classified.shared,
-          tracked: tracked.tracked,
-          truncation: tracked.truncated,
-          startedAt: startedAtDate.toISOString(),
-          endedAt: new Date().toISOString(),
-        });
-
-        return {
-          ok: done,
-          output: step.output,
-          artifacts: tracked.artifacts,
-          error: done ? '' : (step.error || step.note || '没有产出'),
-        };
-      },
+      execute: createTaskExecutor({
+        getRun: () => this.store.get(runId),
+        runStep: (harness, options) => this.#runStep(runId, harness, options),
+        prompt,
+        harnesses,
+        settings: this.config.settings,
+        materialManifest: this.materialPrompts.get(runId)?.manifest || '',
+        fileClaims: () => {
+          const claims = this.fileClaims.get(runId) || new Map();
+          this.fileClaims.set(runId, claims);
+          return claims;
+        },
+        skippedTasks,
+        collected,
+      }),
       // 每有一个节点定局就落一份检查点：进程被杀掉时，重启后能知道
       // 「哪几步做完了、它们交出了哪些文件」，而不是从头再来。
       onProgress: (snapshot) => {
