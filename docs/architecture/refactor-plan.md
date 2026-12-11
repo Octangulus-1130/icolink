@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,266 | **Batch 5 进行中**：十块已迁出（含汇总策略） | attemptSynthesis / runStep / execute |
+| `src/orchestrator.js` | 2,145 | **Batch 5 进行中**：十二块已迁出（含依赖等待、预算闸门） | attemptSynthesis / runStep / execute |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -177,19 +177,18 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
    （复杂度 29）可以留到之后单独处理。
 2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
-**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,266** 行（-20%）。
+**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,145** 行（-24.5%）。
 
-- 已迁出十个模块：`prompts`、`concurrency`、`permissions`、`admission`、
+- 已迁出十二个模块：`prompts`、`concurrency`、`permissions`、`admission`、
   `strategies`、`context`、`lead-execute`、`lead-review`、`graph-persist`、
-  `synthesis`。
-- `test/synthesis.test.js`（6 项）覆盖：降级跳过、无可用产出、换人重试与 note 恢复、
-  取消即停、全失败追加原因、候选顺序。单测总数 1361。
-- 写测试时确认的一条规则：**「点名的汇总者」也必须先算进「发过言」**，
-  否则 `synthesisCandidates` 会把他排除（`#lead` 里显式把主管加进 spoken
-  正是为此）。这条已用断言锁住。
-- 剩：`#attemptSynthesis`（换人后真正跑那一步）、`#runStep`、`#execute`、
-  `#awaitDependencies`、取消与预算闸门。这几段共享运行生命周期，
-  建议一次性规划后再动。
+  `synthesis`、`dependencies`、`budget-gate`。
+- `budget-gate` 把「等授权」的 waiter 表收进模块：sync / gate / stop / pause /
+  grant / deny / settle。取消与清理里原本各自手写一遍的 waiter 收尾，现在都走
+  `settle`，少了两处容易漏的重复。
+- 剩：`#attemptSynthesis`、`#runStep`、`#execute`、`cancel`、
+  `start/branchRun/resumeRun/retryTask`。它们共享取消信号、控制器集合与落库，
+  是调度骨架本身；下一步先把 `#runStep` 的职责拆成「建 step → 过闸门 → 拿槽 →
+  执行 → 收尾」五段，再决定哪几段外移。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
 `npm run lint` 0 error、`npm run deps:check` 0 环。
