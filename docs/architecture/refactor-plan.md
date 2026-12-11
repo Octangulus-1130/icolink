@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 1,322 | **Batch 4c 完成**：DOM 表、运行流、状态落地与列表渲染全部迁出 | shell 收口（bindEvents/setView/boot） |
+| `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -154,23 +154,21 @@ store 抽离后：见 git 历史。
 
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b / 4c 大部分已完成。4c 余下：
+Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留常量、`state`、
+共享服务（api / toast / prefs / 格式化 / 对话框开关 / 主题）和一次
+`createShell({…}).start()`；视图切换、事件装配、启动与现场恢复都在
+`public/app/shell.js`。
 
-1. **运行流核心**：`followRun` / `pollRun` / `handleEvent` / `stopStream` /
-   `cancelRun` / `loadRun` / `apiBlob` / `downloadStepOutput` / `copyText` +
-   黑板（`openBoard` / `closeBoard` / `refreshBoard`）→ `controllers/run-stream.js`。
-   取消、SSE 断开、轮询清理必须逐条回归。
-2. **外壳收口**：`boot()`、`setView`、`applyTheme`、桌面外壳、全局快捷键 →
-   `app/shell.js`；`bindEvents` 只留装配。
-3. **剩余数据层**：`applyState`、`renderHarnesses`、`renderHistory`、模式选择 →
-   `app/session-list.js`（或同名控制器），最后把 `app.js` 压到 800 行内。
+下一格是 **Batch 4d**：`public/workflows.js`（2,572 行）拆成
+canvas / canvas-events / edges / inspector / template-panel。缩放、选择、
+拖动与连线状态仍由单实例持有，子模块只拿操作接口。
 
-之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /
-inspector / template-panel；**Batch 5**：`orchestrator.js` 并发 → 前置 →
-策略 → 合成。
+再下一格是 **Batch 5**：`src/orchestrator.js`（2,843 行）先并发槽位，
+再运行前置，再协作策略，最后合成；每步都要有针对并发、取消、预算、恢复的回归。
 
-每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 5/5、
-`npm run lint` 0 error、`npm run deps:check` 0 环。不满足就回退，不叠下一格。
+每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
+`npm run lint` 0 error、`npm run deps:check` 0 环。
+满足才提交，不叠下一格。
 
 ## Batch 2：HTTP 路由模块化
 
