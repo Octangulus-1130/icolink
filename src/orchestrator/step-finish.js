@@ -1,0 +1,92 @@
+/* icolink · 单步收尾
+   一步跑完之后要做的四件事：把产出收进知识空间、记账、给黑板贴状态、
+   把结果（含失败分类）落盘，然后把这一份结果交回调用方。
+
+   这段不碰取消信号与控制器——那些属于 #runStep 的排队与执行阶段，
+   所以它可以单独成文件：读到的都是这一步自己的结果，写出去的也只有这一条记录。 */
+
+import { classifyFailure } from '../task-graph/errors.js';
+import { STATES, boardStatusOf } from '../status.js';
+import { nowIso } from '../util.js';
+
+/**
+ * @param {object} deps
+ * @param {string} deps.runId
+ * @param {object} deps.step                建 step 时的记录
+ * @param {object} deps.harness
+ * @param {string} deps.taskId              对应任务（可为空）
+ * @param {string} deps.label
+ * @param {object} deps.result              执行器返回（state/exitCode/error/durationMs/…）
+ * @param {string} deps.stderrText          单独留存的 stderr（失败分类要用）
+ * @param {object} deps.store
+ * @param {object|null} deps.board
+ * @param {object|null} deps.budget
+ * @param {(entry:object)=>void} deps.collectKnowledge
+ * @param {()=>void} deps.syncBudget
+ * @param {(verdict:object)=>void} deps.stopForBudget
+ */
+export function finishStep({
+  runId,
+  step,
+  harness,
+  taskId,
+  label,
+  result,
+  stderrText,
+  store,
+  board,
+  budget,
+  collectKnowledge,
+  syncBudget,
+  stopForBudget,
+}) {
+  // 先把这一步说了什么收进知识空间，再记预算：collect 只做内存操作，
+  // 放在预算判定之前，被预算截断的那一刻也仍然留下它已经产出的事实。
+  collectKnowledge({ harness, taskId, label, result });
+  if (budget) {
+    budget.noteStep({
+      durationMs: result.durationMs,
+      outputChars: String(result.output || '').length,
+      harnessId: harness.id,
+    });
+    syncBudget();
+    // 只在「步前闸门」判是不够的：广播模式下所有任务同时开跑，没有下一个
+    // 闸门可等，输出超限就永远没人发现。所以跑完立刻再判一次。
+    // 这里只处理 stop：`pause` 需要一个明确的等待点，交给下一个闸门；
+    // 而 `degrade` 只是不再开新活，不需要打断眼前的这一步。
+    const verdictNow = budget.evaluate();
+    if (verdictNow.action === 'stop') stopForBudget(verdictNow);
+  }
+  board?.markStatus(runId, step.id, boardStatusOf(result.state, result.reason));
+  // 失败时把分类一起落盘：界面能直接说「鉴权失败，检查密钥」，
+  // 而不是把整段原始报文丢给用户去读。取消不是失败，不分类。
+  const failure =
+    result.state === STATES.FAILED || result.state === STATES.TIMED_OUT
+      ? classifyFailure({
+          error: result.error,
+          // CLI 的报错在 stderr 里，不在 error 里（后者只有「进程退出码 N」）。
+          stderr: stderrText || result.stderr,
+          output: result.output,
+          status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
+        })
+      : null;
+  store.updateStep(runId, step.id, {
+    state: result.state,
+    exitCode: result.exitCode,
+    error: result.error,
+    failure,
+    // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
+    reason: result.reason || '',
+    durationMs: result.durationMs,
+    truncated: result.truncated,
+    stdinMode: result.stdinMode,
+    // A-407：这一步到底隔离没有、用的什么机制、可写到哪。
+    sandbox: result.sandbox || null,
+    // A-407：这一步的资源上限（内存 / 进程数 / CPU）。
+    limits: result.limits || null,
+    endedAt: nowIso(),
+  });
+  // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被
+  // 判成两种结论（界面说鉴权、执行器说未知）。
+  return { ...step, ...result, stderr: stderrText || result.stderr || '' };
+}
