@@ -27,6 +27,7 @@ import { OP_TEXT, renderNodePanel } from './workflows/inspector.js';
 import { renderTemplatePanel as renderTemplatePanelView } from './workflows/template-panel.js';
 import { NODE_W, snapPosition } from './workflows/geometry.js';
 import { drawEdges as drawEdgeLayer } from './workflows/edges.js';
+import { renderMinimap as renderMinimapView } from './workflows/minimap.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const MIN_ZOOM = 0.45;
@@ -621,54 +622,15 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
    * 它是纯辅助视图（aria-hidden），键盘与读屏仍以画布节点为准。
    */
   function renderMinimap() {
-    if (!dom.minimap || !dom.minimapSvg) return;
-    const nodes = state.nodes.filter((node) => node.position);
-    dom.minimap.hidden = !nodes.length;
-    if (!nodes.length) {
-      dom.minimapSvg.replaceChildren();
-      state.minimap = null;
-      return;
-    }
-    const rect = dom.canvas.getBoundingClientRect();
-    const view = {
-      x: -state.pan.x / state.zoom,
-      y: -state.pan.y / state.zoom,
-      width: Math.max(200, rect.width / state.zoom),
-      height: Math.max(120, rect.height / state.zoom),
-    };
-    const minX = Math.min(view.x, ...nodes.map((node) => node.position.x)) - 30;
-    const minY = Math.min(view.y, ...nodes.map((node) => node.position.y)) - 30;
-    const maxX = Math.max(view.x + view.width, ...nodes.map((node) => node.position.x + NODE_W)) + 30;
-    const maxY = Math.max(view.y + view.height, ...nodes.map((node) => node.position.y + 90)) + 30;
-    const width = Math.max(1, maxX - minX);
-    const height = Math.max(1, maxY - minY);
-    const scale = Math.min(160 / width, 110 / height);
-    const ox = (160 - width * scale) / 2;
-    const oy = (110 - height * scale) / 2;
-    const tx = (value) => ox + (value - minX) * scale;
-    const ty = (value) => oy + (value - minY) * scale;
-    const frag = document.createDocumentFragment();
-    for (const node of nodes) {
-      frag.append(svgEl('rect', {
-        x: tx(node.position.x),
-        y: ty(node.position.y),
-        width: Math.max(3, NODE_W * scale),
-        height: Math.max(3, 52 * scale),
-        rx: 2,
-        class: `mm-node kind-${KINDS[node.kind] ? node.kind : 'agent'}${
-          node.id === state.selectedId ? ' is-selected' : ''}`,
-      }));
-    }
-    frag.append(svgEl('rect', {
-      x: tx(view.x),
-      y: ty(view.y),
-      width: Math.max(4, view.width * scale),
-      height: Math.max(4, view.height * scale),
-      rx: 2,
-      class: 'mm-view',
-    }));
-    dom.minimapSvg.replaceChildren(frag);
-    state.minimap = { minX, minY, scale, ox, oy };
+    state.minimap = renderMinimapView({
+      container: dom.minimap,
+      svg: dom.minimapSvg,
+      canvasRect: dom.canvas.getBoundingClientRect(),
+      pan: state.pan,
+      zoom: state.zoom,
+      nodes: state.nodes,
+      selectedId: state.selectedId,
+    });
   }
 
   function renderNodes() {
