@@ -29,6 +29,7 @@ import { awaitDependencies } from './orchestrator/dependencies.js';
 import { createBudgetGate } from './orchestrator/budget-gate.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
+import { finalVerdict } from './orchestrator/final-verdict.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -36,7 +37,7 @@ import { executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
 import { MODES, applyPermission, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
-import { OUTCOMES, STATES, isTerminal } from './status.js';
+import { STATES, isTerminal } from './status.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
 import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
@@ -1122,52 +1123,14 @@ export class Orchestrator {
       // 主管的「拆解任务」不算交付物：它只产出一份 JSON 分工。如果把它算进
       // 分母，三个 worker 全挂时竞态记录里还有一个 COMPLETED，整次任务就会
       // 被误判成「部分完成」——实际上一个字都没交出来。
-      const deliverables = run.steps.filter((step) => step.deliverable !== false);
-      const considered = deliverables.length ? deliverables : run.steps;
-      const states = considered.map((step) => step.state);
-      const bad = (state) => state === STATES.FAILED
-        || state === STATES.TIMED_OUT
-        || state === STATES.CANCELLED;
-      // 任务图的结论与 step 状态是两件事：执行成功、但复核两次都没过时，
-      // step 仍是 COMPLETED，图里那个任务是 FAILED。只看 step 会把这种运行
-      // 报成「完成 / ok」，用户拿到一份没过审的成果还以为它是好的。
-      const graphOutcome = this.graphOutcomes.get(runId) || null;
-      let final = STATES.COMPLETED;
-      let outcome = OUTCOMES.OK;
-      // 所有节点都在条件不成立的一侧：没有 step，但这不是失败。
-      // 不单独判的话会落进下面的 `!states.length`，一次正确的服务端分支
-      // 会被记成「失败」。
-      const graphTasks = run.graph?.tasks || [];
-      const allSkipped = graphTasks.length > 0
-        && graphTasks.every((task) => task.skipped === true && task.status === 'COMPLETED');
-      if (!states.length && allSkipped && !run.note) {
-        this.store.updateRun(runId, { note: '所有节点都在条件不成立的一侧，本次没有执行任何任务' });
-      }
-      if (run.cancelled) {
-        final = STATES.CANCELLED;
-        outcome = null;
-      } else if (!states.length && allSkipped) {
-        final = STATES.COMPLETED;
-        outcome = OUTCOMES.OK;
-      } else if (!states.length || states.every(bad)) {
-        // 全员都没跑成时，要再分一层：全部是超时，任务本身就是「超时」；
-        // 只要混入了别的失败原因，就只能笼统地说「失败」。
-        final = states.length && states.every((state) => state === STATES.TIMED_OUT)
-          ? STATES.TIMED_OUT
-          : STATES.FAILED;
-        outcome = null;
-      } else if (states.some(bad)) {
-        outcome = OUTCOMES.PARTIAL;
-      }
-      if (final === STATES.COMPLETED && graphOutcome && graphOutcome.ok === false) {
-        if (graphOutcome.allFailed) {
-          // 图里没有一个任务拿到可用成果（全失败 / 全被阻断），这次就是失败。
-          final = STATES.FAILED;
-          outcome = null;
-        } else {
-          outcome = OUTCOMES.PARTIAL;
-        }
-      }
+      // 终态判定在 orchestrator/final-verdict.js：step 状态、任务图结论、取消三者
+      // 一起折算，规则写在那个文件顶部。
+      const verdict = finalVerdict({
+        run,
+        graphOutcome: this.graphOutcomes.get(runId) || null,
+      });
+      if (verdict.note && !run.note) this.store.updateRun(runId, { note: verdict.note });
+
       // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对材料
       // 负责：不跑这一步，单 Agent 写的 `[M1]` 永远不会被校验，「最终引用了
       // 哪几条」在单人运行上不成立。汇总路径已经在 #attemptSynthesis 里做过。
@@ -1180,7 +1143,7 @@ export class Orchestrator {
           .join('\n\n');
         if (output) this.#citationsFor(runId, output, materialsForCitations);
       }
-      this.store.finishRun(runId, final, run.note || '', outcome);
+      this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome);
     } finally {
       // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
       this.board?.close(runId);
