@@ -13,7 +13,7 @@ store 抽离后：见 git 历史。
 | --- | ---: | --- | --- |
 | `src/orchestrator.js` | 2,843 | 提示词/纯解析已抽到 `src/orchestrator/prompts.js` | 并发槽位 → 运行前置 → 策略 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
-| `public/app.js` | 3,352 | **Batch 4a/4b + 4c 大部分完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 / 动作 / 引导 / 频道 | 运行流核心 → 运行视图 → 收口 |
+| `public/app.js` | 2,519 | **Batch 4a/4b + 4c 大部分完成**：产物 / 工作空间 / 统计审计 / 项目共享 / Harness / 设置 / 导出 / 输入区 / 动作 / 引导 / 频道 / 运行视图 / 材料 | 运行流核心 → shell/boot → 历史与执行者列表 |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
 | `src/config.js` | 958 | Bridge 与 Harness schema 已抽到 `src/config/` | `ConfigStore` 内部整理 |
 | `public/workflows.js` | 2,572 | 质量基线 | 画布/Inspector/事件 |
@@ -139,17 +139,31 @@ store 抽离后：见 git 历史。
 - 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error（162 warning）；
   依赖图 173 模块 / 573 依赖 / 0 环；`visual:check` 通过。
 
+## Batch 4c-6 完成：运行视图与材料
+
+- `controllers/run-view.js`（817 行）：标题与预算、运行概况、任务/时间线、
+  历史轮询、恢复条、质量面板。采用「整块搬移 + 模块级依赖注入」，
+  业务函数原样保留；`setRunView` / `applyRun` / `settleRunUI` / `mergeRunList` /
+  `loadOlderEvents` / 恢复三函数都对外暴露。
+- `controllers/materials.js`（159 行）：输入材料列表与按份预览（A-408）。
+  抽取时发现它被划进了运行区间，单独拆出——材料是独立功能，不该混在运行视图里。
+- `app.js` 3,352 → **2,519** 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6（任务视图与时间线用例直接覆盖）；
+  lint 0 error（162 warning）；依赖图 175 模块 / 580 依赖 / 0 环；
+  `visual:check` 通过。
+
 ## 续做顺序（下一轮直接从此处开始）
 
-Batch 3 / 4a / 4b / 4c 大部分已完成。4c 余下按以下顺序，每次只做一格：
+Batch 3 / 4a / 4b / 4c 大部分已完成。4c 余下：
 
 1. **运行流核心**：`followRun` / `pollRun` / `handleEvent` / `stopStream` /
-   `cancelRun` / `loadRun` / `apiBlob` / `downloadStepOutput` / `copyText` →
-   `controllers/run-stream.js`。取消、SSE 断开、轮询清理必须逐条回归。
-2. **运行视图**：概况、任务/时间线、历史 watch、恢复条、预算与质量面板 →
-   `controllers/run-view.js`。
-3. **收口**：`boot()`、`setView`、桌面外壳与剩余装配移到 `app/shell.js`，
-   目标 `app.js` ≤800 行。
+   `cancelRun` / `loadRun` / `apiBlob` / `downloadStepOutput` / `copyText` +
+   黑板（`openBoard` / `closeBoard` / `refreshBoard`）→ `controllers/run-stream.js`。
+   取消、SSE 断开、轮询清理必须逐条回归。
+2. **外壳收口**：`boot()`、`setView`、`applyTheme`、桌面外壳、全局快捷键 →
+   `app/shell.js`；`bindEvents` 只留装配。
+3. **剩余数据层**：`applyState`、`renderHarnesses`、`renderHistory`、模式选择 →
+   `app/session-list.js`（或同名控制器），最后把 `app.js` 压到 800 行内。
 
 之后 **Batch 4d**：`workflows.js` 拆 canvas / canvas-events / edges /
 inspector / template-panel；**Batch 5**：`orchestrator.js` 并发 → 前置 →

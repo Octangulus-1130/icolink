@@ -5,6 +5,15 @@
 
 ## 未发布
 
+### 运行视图与材料面板控制器（Batch 4c-6）
+
+- 标题/预算、运行概况、任务与时间线、历史轮询、恢复条、质量面板迁到
+  `public/app/controllers/run-view.js`；输入材料列表与预览迁到
+  `public/app/controllers/materials.js`。
+- `public/app.js` 3,352 → **2,519** 行。
+- 验证：全量 1,346 通过 / 0 失败；E2E 6/6；lint 0 error；依赖图 0 环；
+  视觉审计通过。
+
 ### 输出卡片与合成区控制器（Batch 4c-5）
 
 - 运行中的频道卡片、状态同步、增量字符、错误行与合成区迁到
