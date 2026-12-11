@@ -1461,3 +1461,149 @@ test('UI 冒烟：产物 / 工作空间 / 统计审计三个面板各自打开',
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
+
+test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复位', async (t) => {
+  // Batch 4c 的最后一格回归：send / followRun / handleEvent / appendChunk 迁移后，
+  // 点击发送仍然要建立 SSE、把增量画进卡片，并在 end 事件后收起「停止」。
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-send-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const at = Date.parse('2026-12-10T02:00:00.000Z');
+  const run = {
+    id: 'run_stream0001',
+    prompt: '请把结论写出来',
+    mode: 'broadcast',
+    cwd: base,
+    harnessIds: ['workbuddy'],
+    state: 'RUNNING',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(at).toISOString(),
+    steps: [
+      {
+        id: 's1',
+        harnessId: 'workbuddy',
+        state: 'RUNNING',
+        label: '输出',
+        attempt: 1,
+      },
+    ],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  let received = null;
+  const harness = {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    monogram: 'WB',
+    detected: true,
+    version: '1.0.0',
+    authStatus: 'ready',
+    authMode: 'none',
+  };
+  const core = {
+    workflows: new WorkflowStore(path.join(base, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [base], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [harness],
+      findHarness: (id) => (id === harness.id ? harness : null),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [],
+      historyRuns: () => ({ runs: [], degraded: false, reason: '' }),
+      subscribe: (id, send) => {
+        if (id !== run.id) return () => {};
+        // 先推一段增量，再收尾。用定时器让这两帧真的走过 SSE 解析路径。
+        const chunk = setTimeout(() => {
+          send({ t: 'chunk', stepId: 's1', d: '第一段输出。' });
+        }, 30);
+        const end = setTimeout(() => {
+          run.state = 'COMPLETED';
+          run.outcome = 'ok';
+          run.endedAt = new Date(at + 5_000).toISOString();
+          run.steps[0].state = 'COMPLETED';
+          run.steps[0].durationMs = 5_000;
+          send({ t: 'end', run: publicRun(run) });
+        }, 90);
+        return () => {
+          clearTimeout(chunk);
+          clearTimeout(end);
+        };
+      },
+    },
+    artifacts: { indexRun: async () => {}, list: () => [], stats: () => ({}) },
+    workspaces: { read: () => null, freeze: (_id, snapshot) => ({ snapshot, created: true }) },
+    board: { snapshot: () => null },
+    audit: { dir: '' },
+    orchestrator: {
+      start: async (input) => {
+        received = input;
+        run.state = 'RUNNING';
+        run.steps[0].state = 'RUNNING';
+        delete run.endedAt;
+        return run;
+      },
+      knowledgeOf: () => null,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+    },
+  };
+  const token = 'e2e-send-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  const sendBtn = page.locator('#send-btn');
+  assert.equal(await sendBtn.isDisabled(), true, '未输入时发送按钮应禁用');
+
+  await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await page.fill('#prompt', '请把结论写出来');
+  await page.waitForFunction(() => !document.querySelector('#send-btn').disabled);
+  await sendBtn.click();
+
+  // 第一帧 run 事件就要画出参与者卡片；chunk 到达后正文里有内容。
+  await page.waitForSelector('#channels .channel', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('第一段输出'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await page.locator('#channels .channel').count(), 1);
+  // 运行中：「停止」可见、发送不可用。
+  assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
+  assert.equal(await sendBtn.isDisabled(), true, '运行中不应能再发一条');
+
+  // end 之后：停止收起，输入框已清空，卡片保留最终内容。
+  await page.waitForFunction(() => document.querySelector('#stop-btn')?.hidden === true, null, {
+    timeout: 10_000,
+  });
+  await page.waitForFunction(
+    () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('第一段输出'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(received?.prompt, '请把结论写出来', '请求体应带上输入框里的指令');
+  assert.equal(received?.cwd, base, '请求体应带上工作目录');
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
