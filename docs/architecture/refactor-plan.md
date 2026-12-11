@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,417 | **Batch 5 进行中**：七块已迁出（提示词/并发/权限/准入/策略/上下文/任务执行） | lead 余下部分 → 合成 → 步骤执行 |
+| `src/orchestrator.js` | 2,375 | **Batch 5 进行中**：八块已迁出（含任务执行、复核与质量评审） | 合成 → 步骤执行 |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -177,17 +177,15 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
    （复杂度 29）可以留到之后单独处理。
 2. 若继续 4d：先 `renderPreview`（纯渲染，低风险），最后才是 `bindNode`。
 
-**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,417** 行（-15%）。
+**Batch 5（进行中）**：`src/orchestrator.js` 2,843 → **2,375** 行（-16.5%）。
 
-- 已迁出七个模块：`prompts`、`concurrency`、`permissions`、`admission`、
-  `strategies`、`context`、`lead-execute`（`createTaskExecutor`）。
-- `lead-execute` 把原来内联在 `#lead` 里的 execute 回调（113 行、捕获十来个变量）
-  变成显式依赖：`getRun / runStep / prompt / harnesses / settings /
-  materialManifest / fileClaims / skippedTasks / collected`。
-- `#lead` 余下的是规划与编排：主管拆解、规划修正一次、退化策略、`runGraph`
-  的 review / qualityReview / onProgress / onEvent 回调。下一步同样按回调逐个抽。
-- 之后：`synthesis`（`#runSynthesis` / `#attemptSynthesis`）与
-  `#runStep` / `#execute` 的细粒度收尾。
+- 已迁出八个模块：`prompts`、`concurrency`、`permissions`、`admission`、
+  `strategies`、`context`、`lead-execute`、`lead-review`。
+- `#lead` 现在只剩：主管拆解与一次规划修正、退化策略、`runGraph` 的
+  `onProgress`（检查点 + 图快照）与 `onEvent`（失败连带 / 复核用尽说明），
+  以及结束后的汇总编排。
+- 下一步：`synthesis`（`#runSynthesis` / `#attemptSynthesis`，含引用重试与
+  换人重试）→ `#runStep` / `#execute` 的细粒度收尾。
 
 每格的验收固定为：`npm test` 0 fail、`npm run test:e2e` 全绿、
 `npm run lint` 0 error、`npm run deps:check` 0 环。
