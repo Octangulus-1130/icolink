@@ -26,6 +26,7 @@ import { createQualityReviewer, createTaskReviewer } from './orchestrator/lead-r
 import { persistGraph } from './orchestrator/graph-persist.js';
 import { runSynthesis } from './orchestrator/synthesis.js';
 import { awaitDependencies } from './orchestrator/dependencies.js';
+import { createBudgetGate } from './orchestrator/budget-gate.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -131,7 +132,11 @@ export class Orchestrator {
     // 才能随时读时钟判时长，store 里存的只是快照。
     this.budgets = new Map();
     // 等授权的运行：runId → resolve。用户点「继续」或「停止」时叫醒。
-    this.budgetWaiters = new Map();
+    this.budgetGates = createBudgetGate({
+      budgets: this.budgets,
+      store: this.store,
+      controllersFor: (id) => this.#controllersFor(id),
+    });
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
     this.runSems = new Map();
@@ -950,11 +955,7 @@ export class Orchestrator {
     for (const controller of this.#controllersFor(runId)) controller.abort();
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
     // 不在这里叫醒，用户点了停止之后它会一直挂着。
-    const paused = this.budgetWaiters.get(runId);
-    if (paused) {
-      this.budgetWaiters.delete(runId);
-      paused.resolve(false);
-    }
+    this.budgetGates.settle(runId, false);
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -1009,11 +1010,7 @@ export class Orchestrator {
 
   /** 把账本快照写回会话记录：界面要在还在跑的时候就能看到用量（O-210 第 9 条）。 */
   #syncBudget(runId) {
-    const budget = this.budgets.get(runId);
-    if (!budget) return null;
-    const snapshot = budget.toJSON();
-    this.store.updateRun(runId, { budget: snapshot });
-    return snapshot;
+    return this.budgetGates.sync(runId);
   }
 
   /**
@@ -1026,68 +1023,12 @@ export class Orchestrator {
    * - `degrade`：不中断，只是不再开新轮次/不再汇总。
    */
   async #budgetGate(runId) {
-    const budget = this.budgets.get(runId);
-    if (!budget) return true;
-    let verdict = budget.evaluate();
-    if (verdict.action === 'continue') return true;
-
-    if (verdict.action === 'degrade') {
-      this.store.updateRun(runId, {
-        note: `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
-      });
-      this.#syncBudget(runId);
-      // 降级要真的**不再开新任务**，否则输出已经超了还在接着跑，下一步只会更超。
-      // 返回 false 但不标记取消：运行照常收尾，只是用已有产出做一个部分完成。
-      return false;
-    }
-
-    if (verdict.action === 'pause') {
-      await this.#pauseForBudget(runId, verdict);
-      // 醒来后重新判：授权是把上限放宽，用户也可能直接点了停止。
-      verdict = budget.evaluate();
-      return verdict.action === 'continue' || verdict.action === 'degrade';
-    }
-
-    this.#stopForBudget(runId, verdict);
-    return false;
+    return this.budgetGates.gate(runId);
   }
 
   /** 预算用尽 → 按停止处理。与用户主动停止共用取消路径，但理由必须分开记。 */
   #stopForBudget(runId, verdict) {
-    const breach = verdict?.breach || null;
-    const why = breach ? `${breach.label} ${breach.text}` : (verdict?.note || '预算用尽');
-    this.store.updateRun(runId, {
-      cancelled: true,
-      note: `预算用尽（${why}），已按停止策略结束`,
-      reason: 'budget_exceeded',
-    });
-    // 闸门通常拦在开新任务之前，但汇总或并发任务可能已经在跑——不 abort 的话
-    // 它们会继续烧预算，而界面上已经显示「已停止」。
-    for (const controller of this.#controllersFor(runId)) controller.abort();
-    const waiter = this.budgetWaiters.get(runId);
-    if (waiter) {
-      this.budgetWaiters.delete(runId);
-      waiter.resolve(false);
-    }
-    this.#syncBudget(runId);
-  }
-
-  /** 挂起等授权。并发的几个任务同时踩线时共用同一个等待，不能各压一个 Promise。 */
-  #pauseForBudget(runId, verdict) {
-    const budget = this.budgets.get(runId);
-    const breach = verdict?.breach || null;
-    if (budget) budget.paused = true;
-    this.store.updateRun(runId, {
-      note: `预算用尽（${breach ? `${breach.label} ${breach.text}` : '预算'}），等待授权继续`,
-    });
-    this.#syncBudget(runId);
-
-    const existing = this.budgetWaiters.get(runId);
-    if (existing) return existing.promise;
-    let resolve;
-    const promise = new Promise((settle) => { resolve = settle; });
-    this.budgetWaiters.set(runId, { promise, resolve });
-    return promise;
+    return this.budgetGates.stop(runId, verdict);
   }
 
   /**
@@ -1097,35 +1038,11 @@ export class Orchestrator {
    * 它还能继续跑。
    */
   grantBudget(runId, extra = {}) {
-    const budget = this.budgets.get(runId);
-    const run = this.store.get(runId);
-    if (!budget || !run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
-    if (!budget.paused) throw new HttpError(409, '这次运行没有在等待预算授权', 'budget_not_paused');
-
-    const result = budget.grant(extra && typeof extra === 'object' ? extra : {});
-    const waiter = this.budgetWaiters.get(runId);
-    if (waiter) {
-      this.budgetWaiters.delete(runId);
-      waiter.resolve(true);
-    }
-    this.store.updateRun(runId, {
-      note: `已授权追加预算：${result.applied.join('；') || '继续执行'}`,
-    });
-    this.#syncBudget(runId);
-    return { ...result, run: this.store.get(runId) };
+    return this.budgetGates.grant(runId, extra);
   }
 
-  /** 拒绝授权：等同停止。 */
   denyBudget(runId, reason = '') {
-    const budget = this.budgets.get(runId);
-    const run = this.store.get(runId);
-    if (!budget || !run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-    if (isTerminal(run.state)) throw new HttpError(409, '这次运行已经结束', 'run_finished');
-    if (!budget.paused) throw new HttpError(409, '这次运行没有在等待预算授权', 'budget_not_paused');
-    const decision = budget.deny(reason || '用户未授权追加预算');
-    this.#stopForBudget(runId, decision);
-    return { stopped: true, run: this.store.get(runId) };
+    return this.budgetGates.deny(runId, reason);
   }
 
   async #execute(runId, ctx) {
@@ -1262,11 +1179,7 @@ export class Orchestrator {
       this.runSems.delete(runId);
       this.fileClaims.delete(runId);
       this.graphOutcomes.delete(runId);
-      const waiter = this.budgetWaiters.get(runId);
-      if (waiter) {
-        this.budgetWaiters.delete(runId);
-        waiter.resolve(false);
-      }
+      this.budgetGates.settle(runId, false);
     }
   }
 
