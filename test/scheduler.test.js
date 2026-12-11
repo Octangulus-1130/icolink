@@ -97,8 +97,14 @@ function blockedOrchestrator(t, { harnesses = ['a'], maxConcurrent = 1 } = {}) {
       // 否则编排层会把一次取消记成成功。
       if (signal?.aborted) {
         return {
-          state: 'CANCELLED', reason: 'cancelled_by_user', output: '', exitCode: null,
-          durationMs: 1, error: '已取消', truncated: false, stdinMode: false,
+          state: 'CANCELLED',
+          reason: 'cancelled_by_user',
+          output: '',
+          exitCode: null,
+          durationMs: 1,
+          error: '已取消',
+          truncated: false,
+          stdinMode: false,
         };
       }
       return {
@@ -222,13 +228,21 @@ test('Semaphore 连续 100 次申请后取消：队列与计数全部归零', as
 test('B07-R 排队中的 step 被取消：不等前一个跑完，立刻收成 CANCELLED', { timeout: 15_000 }, async (t) => {
   const { orchestrator, store, calls, open } = blockedOrchestrator(t);
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   // 等甲真的占住槽位再提交乙。start() 只是把执行排进微任务，立刻提交会让
   // 两条同时抢槽位，谁先谁后不确定——那样断言「乙在排队」就成了赌运气。
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
   const second = await orchestrator.start({
-    prompt: '乙', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '乙',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(second.id)?.steps?.[0]?.state === 'QUEUED', '乙进入排队');
 
@@ -252,11 +266,19 @@ test('B07-R 排队中的 step 被取消：不等前一个跑完，立刻收成 C
 test('B07-R 取消排队的任务后 Harness lane 立刻归还', { timeout: 15_000 }, async (t) => {
   const { orchestrator, store, open } = blockedOrchestrator(t);
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
   const second = await orchestrator.start({
-    prompt: '乙', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '乙',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(second.id)?.steps?.[0]?.state === 'QUEUED', '乙进入排队');
 
@@ -271,14 +293,23 @@ test('B07-R 取消排队的任务后 Harness lane 立刻归还', { timeout: 15_0
   open(0);
   await waitRun(store, first.id);
   await waitFor(() => lane.active === 0, 'lane 归还');
-});test('B07-R 取消后立即提交新任务：能马上拿到槽位并跑完', { timeout: 15_000 }, async (t) => {
+});
+test('B07-R 取消后立即提交新任务：能马上拿到槽位并跑完', { timeout: 15_000 }, async (t) => {
   const { orchestrator, store, open } = blockedOrchestrator(t);
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
   const doomed = await orchestrator.start({
-    prompt: '乙', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '乙',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(doomed.id)?.steps?.[0]?.state === 'QUEUED', '乙进入排队');
   await orchestrator.cancel(doomed.id);
@@ -286,7 +317,11 @@ test('B07-R 取消排队的任务后 Harness lane 立刻归还', { timeout: 15_0
 
   // 取消没留下任何占位：放行甲之后，新任务应当立刻接上，而不是排在幽灵后面。
   const third = await orchestrator.start({
-    prompt: '丙', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '丙',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   open(0);
   await waitRun(store, first.id);
@@ -300,14 +335,24 @@ test('B07-R 取消排队的任务后 Harness lane 立刻归还', { timeout: 15_0
 test('B07-R 一次取消多个排队任务：全部立即收敛，不留 Controller', { timeout: 15_000 }, async (t) => {
   const { orchestrator, store, calls, open } = blockedOrchestrator(t, { maxConcurrent: 1 });
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
   const queued = [];
   for (const name of ['乙', '丙', '丁']) {
-    queued.push(await orchestrator.start({
-      prompt: name, harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
-    }));
+    queued.push(
+      await orchestrator.start({
+        prompt: name,
+        harnessIds: ['a'],
+        mode: 'broadcast',
+        synthesize: false,
+        cwd: os.tmpdir(),
+      }),
+    );
   }
   await waitFor(
     () => queued.every((run) => store.get(run.id)?.steps?.[0]?.state === 'QUEUED'),
@@ -335,7 +380,11 @@ test('B07-R 连续 20 轮「运行—取消」：槽位与队列始终归零', {
   const { orchestrator, store } = blockedOrchestrator(t);
   for (let index = 0; index < 20; index += 1) {
     const run = await orchestrator.start({
-      prompt: `第 ${index + 1} 轮`, harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+      prompt: `第 ${index + 1} 轮`,
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: os.tmpdir(),
     });
     // 槽位可能还是空的，于是这一轮直接进入 RUNNING；也可能上一轮的收尾还没完，
     // 于是它先排一会儿队。两种都是合法路径，不能只认其中一种。
@@ -352,7 +401,8 @@ test('B07-R 连续 20 轮「运行—取消」：槽位与队列始终归零', {
   }
 });
 
-test('B07-R 取消整次运行：排队 step 与汇总一起收尾，不留半截状态', { timeout: 15_000 }, async (t) => {  const { orchestrator, store, open } = blockedOrchestrator(t, { harnesses: ['a', 'b'], maxConcurrent: 1 });
+test('B07-R 取消整次运行：排队 step 与汇总一起收尾，不留半截状态', { timeout: 15_000 }, async (t) => {
+  const { orchestrator, store, open } = blockedOrchestrator(t, { harnesses: ['a', 'b'], maxConcurrent: 1 });
   const run = await orchestrator.start({
     prompt: '甲乙并行',
     harnessIds: ['a', 'b'],
@@ -380,7 +430,11 @@ test('queueStats 只报有活动的 lane，空闲时是一条空列表', async (
   assert.deepEqual(orchestrator.queueStats(), { global: { limit: 2, active: 0, waiting: 0 }, lanes: [] });
 
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
 
@@ -397,11 +451,19 @@ test('queueStats 只报有活动的 lane，空闲时是一条空列表', async (
 test('queueStats 反映 Harness lane 上的排队人数', { timeout: 15_000 }, async (t) => {
   const { orchestrator, store, open } = blockedOrchestrator(t);
   const first = await orchestrator.start({
-    prompt: '甲', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '甲',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(first.id)?.steps?.[0]?.state === 'RUNNING', '甲开跑');
   const second = await orchestrator.start({
-    prompt: '乙', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: '乙',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   await waitFor(() => store.get(second.id)?.steps?.[0]?.state === 'QUEUED', '乙在排队');
 
@@ -414,4 +476,53 @@ test('queueStats 反映 Harness lane 上的排队人数', { timeout: 15_000 }, a
   await waitRun(store, first.id);
   await orchestrator.cancel(second.id);
   await waitRun(store, second.id);
+});
+
+/* ── 收尾不泄漏：失败 / 超时 / 成功都要把槽位还回去 ────────── */
+
+test('B07-R 三种终态之后全局槽位与 lane 都归零', { timeout: 20_000 }, async (t) => {
+  const store = tempStore(t);
+  const registry = new Map([['a', { id: 'a', name: 'A', monogram: 'A', detected: true }]]);
+  const outcomes = [
+    // 失败、超时、成功各一次：任何一条路径漏掉 releaseSlots，下面第二条就会排队。
+    { state: 'FAILED', reason: 'error', output: '', exitCode: 1, durationMs: 1, error: '挂了' },
+    { state: 'TIMED_OUT', reason: 'timeout', output: '', exitCode: null, durationMs: 1, error: '超时' },
+    { state: 'COMPLETED', reason: 'ok', output: '好', exitCode: 0, durationMs: 1, error: '' },
+  ];
+  let index = 0;
+  const orchestrator = new Orchestrator({
+    store,
+    config: {
+      settings: { maxConcurrent: 1, defaultTimeoutMs: 60_000, workspaceRoots: [os.tmpdir()] },
+      findHarness: (id) => registry.get(id) || null,
+      runtimeSecrets: () => ({}),
+    },
+    board: null,
+    execute: async () => {
+      const next = outcomes[index];
+      index += 1;
+      return {
+        truncated: false,
+        stdinMode: false,
+        ...next,
+        // 缺字段时给默认值，避免 sanitizer 把它们写成 undefined
+        exitCode: next.exitCode ?? null,
+      };
+    },
+  });
+
+  for (const expected of outcomes) {
+    const run = await orchestrator.start({
+      harnessIds: ['a'],
+      prompt: `第 ${expected.state} 次`,
+      mode: 'broadcast',
+    });
+    const done = await waitRun(store, run.id);
+    assert.equal(done.state, expected.state, `终态应为 ${expected.state}`);
+    assert.deepEqual(
+      orchestrator.queueStats(),
+      { global: { limit: 1, active: 0, waiting: 0 }, lanes: [] },
+      `${expected.state} 之后不能留下未归还的槽位`,
+    );
+  }
 });
