@@ -22,6 +22,7 @@ import { createHarnessesController } from './app/controllers/harnesses.js';
 import { createSettingsController } from './app/controllers/settings.js';
 import { createExportController } from './app/controllers/export.js';
 import { createComposerController } from './app/controllers/composer.js';
+import { createRunActionsController } from './app/controllers/run-actions.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -2056,78 +2057,6 @@ function openMaterials() {
 
 /* ── 续跑 / 分支 ─────────────────────────────────────── */
 
-async function openResume() {
-  const run = state.run;
-  if (!run) return;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/resume-plan`);
-    const plan = data?.plan;
-    // 不可行时直接把原因说出来：这里再弹一个框只会多一次点击。
-    if (!plan || !plan.ok) {
-      toast(plan?.summary || t('这次运行无法续跑'));
-      return;
-    }
-    state.resumeId = run.id;
-    ui.resumeSummary.textContent = plan.summary || '';
-    showSheet(ui.resumeDialog);
-  } catch (error) {
-    toast(error.message || String(error));
-  }
-}
-
-async function doResume() {
-  const id = state.resumeId;
-  if (!id) return;
-  ui.resumeGo.disabled = true;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} });
-    hideSheet(ui.resumeDialog);
-    if (data?.run) {
-      followRun(data.run.id);
-      toast(t('已开始续跑'));
-    }
-  } catch (error) {
-    toast(error.message || String(error));
-  } finally {
-    ui.resumeGo.disabled = false;
-  }
-}
-
-function openBranch() {
-  const run = state.run;
-  if (!run) return;
-  ui.branchPrompt.value = run.prompt || '';
-  ui.branchMode.value = '';
-  showSheet(ui.branchDialog);
-  // 打开就落在要改的地方：默认焦点跑到关闭按钮上，键盘用户得先 Tab 一圈。
-  ui.branchPrompt.focus();
-  ui.branchPrompt.setSelectionRange(ui.branchPrompt.value.length, ui.branchPrompt.value.length);
-}
-
-async function doBranch() {
-  const run = state.run;
-  if (!run) return;
-  ui.branchGo.disabled = true;
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(run.id)}/branch`, {
-      method: 'POST',
-      body: {
-        prompt: ui.branchPrompt.value.trim(),
-        mode: ui.branchMode.value,
-      },
-    });
-    hideSheet(ui.branchDialog);
-    if (data?.run) {
-      followRun(data.run.id);
-      toast(t('已创建分支'));
-    }
-  } catch (error) {
-    toast(error.message || String(error));
-  } finally {
-    ui.branchGo.disabled = false;
-  }
-}
-
 function updateHeader(run) {
   // 标题用原始指令的第一行，而不是侧栏那份标题摘要：摘要为了列表整齐会截到
   // 十几个字，放到详情页的 h1 上就变成「明明有空间却只显示半句」。
@@ -3427,6 +3356,7 @@ let harnessesController = null;
 let settingsController = null;
 let exportController = null;
 let composerController = null;
+let runActionsController = null;
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 let currentView = '';
 let switchingView = false;
@@ -3538,6 +3468,17 @@ function bindEvents() {
     renderEmpty,
     syncRunControls,
   });
+  runActionsController = createRunActionsController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    showSheet,
+    hideSheet,
+    followRun,
+  });
+  runActionsController.bind();
   artifactsController = createArtifactsController({
     request: api,
     notify: toast,
@@ -3671,50 +3612,10 @@ function bindEvents() {
   bindConfirmDialog();
 
   /* 导出（P-307）：由 export 控制器接管。 */
+  /* 续跑 / 分支 / 存为模板：由 run-actions 控制器接管。 */
 
-  ui.resumeBtn?.addEventListener('click', () => {
-    openResume().catch(() => {});
-  });
-  ui.resumeGo?.addEventListener('click', () => {
-    doResume().catch(() => {});
-  });
-  ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
-  ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
-  ui.branchBtn?.addEventListener('click', () => openBranch());
   ui.recoveryApply?.addEventListener('click', () => applyRecovery());
   ui.recoveryDrop?.addEventListener('click', () => dropRecovery());
-  ui.saveTemplateBtn?.addEventListener('click', () => {
-    if (!state.run) return;
-    // 默认名字取指令的第一行：用户十有八九会改，但空白输入框更糟。
-    const suggestion = String(state.run.prompt || '')
-      .trim()
-      .split('\n')[0]
-      .slice(0, 28);
-    ui.saveTemplateName.value = suggestion || t('运行 {id} 的流程', { id: state.run.id });
-    ui.saveTemplateDialog.returnValue = '';
-    ui.saveTemplateDialog.showModal();
-    ui.saveTemplateName.focus();
-    ui.saveTemplateName.select();
-  });
-  ui.saveTemplateDialog?.addEventListener('close', async () => {
-    if (ui.saveTemplateDialog.returnValue !== 'ok' || !state.run) return;
-    const name = String(ui.saveTemplateName.value || '').trim();
-    if (!name) {
-      toast(t('模板需要一个名字'), 'error');
-      return;
-    }
-    try {
-      const data = await api(`/api/runs/${state.run.id}/workflow`, { method: 'POST', body: { name } });
-      toast(t('已保存为模板「{name}」，可在顶部「工作流」里打开。', { name: data.workflow.name }));
-    } catch (error) {
-      toast(errText(error), 'error');
-    }
-  });
-  ui.branchGo?.addEventListener('click', () => {
-    doBranch().catch(() => {});
-  });
-  ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
-  ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeQuality?.addEventListener('click', () => ui.qualityDialog.close());
   ui.qualityDone?.addEventListener('click', () => ui.qualityDialog.close());
   ui.boardBtn.addEventListener('click', () => {

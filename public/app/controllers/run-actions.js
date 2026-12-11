@@ -1,0 +1,144 @@
+/* icolink · 运行级动作（P-302 / P-303 / P-301）
+   续跑、分支与「存为模板」：三件事都从当前运行出发，但都不属于运行流本身。
+
+   边界：新运行真正开始跟随后续事件的部分在运行流控制器里，这里只通过
+   `followRun(id)` 交出去；调用方不关心它是 SSE 还是轮询。 */
+
+import { t } from '../../i18n.js';
+
+export function createRunActionsController(ctx) {
+  return {
+    openResume: () => openResume(ctx),
+    openBranch: () => openBranch(ctx),
+    bind: () => bind(ctx),
+  };
+}
+
+async function openResume(ctx) {
+  const { request, state, ui, notify, showSheet } = ctx;
+  const run = state.run;
+  if (!run) return;
+  try {
+    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/resume-plan`);
+    const plan = data?.plan;
+    // 不可行时直接把原因说出来：这里再弹一个框只会多一次点击。
+    if (!plan || !plan.ok) {
+      notify(plan?.summary || t('这次运行无法续跑'));
+      return;
+    }
+    state.resumeId = run.id;
+    ui.resumeSummary.textContent = plan.summary || '';
+    showSheet(ui.resumeDialog);
+  } catch (error) {
+    notify(error.message || String(error));
+  }
+}
+
+async function doResume(ctx) {
+  const { request, state, ui, notify, hideSheet, followRun } = ctx;
+  const id = state.resumeId;
+  if (!id) return;
+  ui.resumeGo.disabled = true;
+  try {
+    const data = await request(`/api/runs/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} });
+    hideSheet(ui.resumeDialog);
+    if (data?.run) {
+      followRun(data.run.id);
+      notify(t('已开始续跑'));
+    }
+  } catch (error) {
+    notify(error.message || String(error));
+  } finally {
+    ui.resumeGo.disabled = false;
+  }
+}
+
+function openBranch(ctx) {
+  const { state, ui, showSheet } = ctx;
+  const run = state.run;
+  if (!run) return;
+  ui.branchPrompt.value = run.prompt || '';
+  ui.branchMode.value = '';
+  showSheet(ui.branchDialog);
+  // 打开就落在要改的地方：默认焦点跑到关闭按钮上，键盘用户得先 Tab 一圈。
+  ui.branchPrompt.focus();
+  ui.branchPrompt.setSelectionRange(ui.branchPrompt.value.length, ui.branchPrompt.value.length);
+}
+
+async function doBranch(ctx) {
+  const { request, state, ui, notify, hideSheet, followRun } = ctx;
+  const run = state.run;
+  if (!run) return;
+  ui.branchGo.disabled = true;
+  try {
+    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/branch`, {
+      method: 'POST',
+      body: {
+        prompt: ui.branchPrompt.value.trim(),
+        mode: ui.branchMode.value,
+      },
+    });
+    hideSheet(ui.branchDialog);
+    if (data?.run) {
+      followRun(data.run.id);
+      notify(t('已创建分支'));
+    }
+  } catch (error) {
+    notify(error.message || String(error));
+  } finally {
+    ui.branchGo.disabled = false;
+  }
+}
+
+async function saveAsTemplate(ctx) {
+  const { request, state, ui, notify, errorText } = ctx;
+  if (!state.run) return;
+  const name = String(ui.saveTemplateName.value || '').trim();
+  if (!name) {
+    notify(t('模板需要一个名字'), 'error');
+    return;
+  }
+  try {
+    const data = await request(`/api/runs/${state.run.id}/workflow`, { method: 'POST', body: { name } });
+    notify(t('已保存为模板「{name}」，可在顶部「工作流」里打开。', { name: data.workflow.name }));
+  } catch (error) {
+    notify(errorText(error), 'error');
+  }
+}
+
+function bind(ctx) {
+  const { state, ui, hideSheet } = ctx;
+  ui.resumeBtn?.addEventListener('click', () => {
+    openResume(ctx).catch(() => {});
+  });
+  ui.resumeGo?.addEventListener('click', () => {
+    doResume(ctx).catch(() => {});
+  });
+  ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
+  ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
+
+  ui.branchBtn?.addEventListener('click', () => openBranch(ctx));
+  ui.branchGo?.addEventListener('click', () => {
+    doBranch(ctx).catch(() => {});
+  });
+  ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
+  ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));
+
+  ui.saveTemplateBtn?.addEventListener('click', () => {
+    if (!state.run) return;
+    // 默认名字取指令的第一行：用户十有八九会改，但空白输入框更糟。
+    const suggestion = String(state.run.prompt || '')
+      .trim()
+      .split('\n')[0]
+      .slice(0, 28);
+    ui.saveTemplateName.value = suggestion || t('运行 {id} 的流程', { id: state.run.id });
+    ui.saveTemplateDialog.returnValue = '';
+    ui.saveTemplateDialog.showModal();
+    ui.saveTemplateName.focus();
+    ui.saveTemplateName.select();
+  });
+  ui.saveTemplateDialog?.addEventListener('close', () => {
+    if (ui.saveTemplateDialog.returnValue !== 'ok' || !state.run) return;
+    saveAsTemplate(ctx);
+  });
+}
