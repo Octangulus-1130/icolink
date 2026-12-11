@@ -11,7 +11,7 @@ store 抽离后：见 git 历史。
 
 | 模块 | 行数 | 已做 | 下一步 |
 | --- | ---: | --- | --- |
-| `src/orchestrator.js` | 2,145 | **Batch 5 进行中**：十二块已迁出（含依赖等待、预算闸门） | attemptSynthesis / runStep / execute |
+| `src/orchestrator.js` | 2,107 | **Batch 5 进行中**：十三块已迁出（含单步收尾） | attemptSynthesis / runStep 主体 / execute |
 | `src/server.js` | 593 | **Batch 2 完成**：`src/http/` + 16 组领域路由；handle 仅剩闸门/state/分发 | `orchestrator` 并发（Batch 5） |
 | `public/app.js` | 604 | **Batch 4c 完成**：`app.js` 只剩常量、state、共享服务与一次装配 | —（主入口达标） |
 | `src/store.js` | 1,123 | 公开形状与清洗已抽到 `src/store/` | `Store` 状态机内部整理 |
@@ -185,6 +185,8 @@ Batch 4c 已完成。`public/app.js` 7,215 → **604** 行，主入口只保留�
 - `budget-gate` 把「等授权」的 waiter 表收进模块：sync / gate / stop / pause /
   grant / deny / settle。取消与清理里原本各自手写一遍的 waiter 收尾，现在都走
   `settle`，少了两处容易漏的重复。
+- `step-finish` 把单步收尾（知识、预算记账与跑后复判、黑板状态、失败分类、
+  落盘）从 `#runStep` 里摘出来——这是五段里唯一不碰取消信号的一段。
 - 剩：`#attemptSynthesis`、`#runStep`、`#execute`、`cancel`、
   `start/branchRun/resumeRun/retryTask`。它们共享取消信号、控制器集合与落库，
   是调度骨架本身；下一步先把 `#runStep` 的职责拆成「建 step → 过闸门 → 拿槽 →
