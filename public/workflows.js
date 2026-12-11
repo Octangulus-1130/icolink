@@ -13,40 +13,28 @@ import {
   nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
 } from './workflow-model.js';
 import { joinView, planView } from './workflow-preview.js';
+import {
+  GRID_KEY,
+  field,
+  harnessLabel,
+  h,
+  linesOf,
+  listToText,
+  normalizeGrid,
+  numberInput,
+  readStoredGrid,
+  selectOf,
+  svgEl,
+  textArea,
+  textInput,
+} from './workflows/fields.js';
+import { RUN_STATE_TEXT, STATUS_TEXT, computeStatus } from './workflows/status.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 const NODE_W = 190;
-// 网格吸附（U04）：与画布背景点阵同一步长。步长可按项目习惯切换（10/20/40），
-// 存在 localStorage 里，下次打开还是同一档——但它只影响「拖动贴哪一格」，
-// 不会把已经摆好的节点重排。
-const GRID_STEPS = [10, 20, 40];
-const GRID_DEFAULT = 20;
-const GRID_KEY = 'icolink.wf.grid';
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.6;
 const WORKFLOW_KEY = 'icolink.workflow';
-
-const STATUS_TEXT = {
-  idle: '未运行',
-  pending: '等待',
-  running: '执行中',
-  ok: '完成',
-  failed: '失败',
-  blocked: '未执行',
-  skipped: '已跳过',
-  human: '待人工',
-};
-
-const RUN_STATE_TEXT = {
-  PENDING: '准备中',
-  QUEUED: '已排队',
-  RUNNING: '进行中',
-  RETRYING: '正在重试',
-  COMPLETED: '已完成',
-  FAILED: '失败',
-  TIMED_OUT: '超时',
-  CANCELLED: '已停止',
-};
 
 const OP_TEXT = {
   contains: '包含',
@@ -54,103 +42,6 @@ const OP_TEXT = {
   equals: '等于',
   matches: '匹配',
 };
-
-function h(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
-function svgEl(tag, attrs = {}) {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
-  return node;
-}
-
-/** 一行「标签 + 控件 + 说明」。控件是表单元素时用 label，否则用 div：
- *  把一组复选框包进 label 会形成嵌套标签，点空白处会误触第一个选项。 */
-function field(label, control, note) {
-  const tag = /^(INPUT|TEXTAREA|SELECT)$/.test(control.tagName) ? 'label' : 'div';
-  const wrap = h(tag, 'field');
-  wrap.append(h('span', '', label));
-  wrap.append(control);
-  if (note) wrap.append(h('span', 'field-note', note));
-  return wrap;
-}
-
-function textInput(value, onInput, attrs = {}) {
-  const input = h('input');
-  input.type = 'text';
-  input.value = value == null ? '' : String(value);
-  input.spellcheck = false;
-  if (attrs.placeholder) input.placeholder = attrs.placeholder;
-  if (attrs.maxLength) input.maxLength = attrs.maxLength;
-  input.addEventListener('input', () => onInput(input.value));
-  return input;
-}
-
-function numberInput(value, onInput, { min = 0, max = 9999, step = 1 } = {}) {
-  const input = h('input');
-  input.type = 'number';
-  input.min = String(min);
-  input.max = String(max);
-  input.step = String(step);
-  input.value = value == null ? '' : String(value);
-  input.inputMode = 'numeric';
-  input.addEventListener('input', () => {
-    const n = Number(input.value);
-    onInput(Number.isFinite(n) ? n : null);
-  });
-  return input;
-}
-
-function textArea(value, onInput, rows = 4) {
-  const area = h('textarea');
-  area.rows = rows;
-  area.spellcheck = false;
-  area.value = value == null ? '' : String(value);
-  area.addEventListener('input', () => onInput(area.value));
-  return area;
-}
-
-function selectOf(options, value, onChange) {
-  const select = h('select');
-  for (const item of options) select.append(new Option(item.label, item.value));
-  select.value = value == null ? '' : String(value);
-  select.addEventListener('change', () => onChange(select.value));
-  return select;
-}
-
-function linesOf(value) {
-  return String(value || '')
-    .split('\n')
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function listToText(list) {
-  return Array.isArray(list) ? list.join('\n') : '';
-}
-
-function harnessLabel(item) {
-  return item.detected ? item.id : `${item.id}${t('（未检测到）')}`;
-}
-
-/** 网格步长只接受 10/20/40：别的值会让吸附与背景点阵对不上。 */
-function normalizeGrid(value) {
-  const step = Number(value);
-  return GRID_STEPS.includes(step) ? step : GRID_DEFAULT;
-}
-
-/** 读上次选的步长。localStorage 在隐私模式下会抛，回落默认值即可。 */
-function readStoredGrid() {
-  try {
-    return normalizeGrid(window.localStorage.getItem(GRID_KEY));
-  } catch {
-    return GRID_DEFAULT;
-  }
-}
 
 export function createWorkflowEditor({ request, notify = () => {}, onClose = null } = {}) {
   const dom = {
@@ -1814,55 +1705,6 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
   }
 
   /* ── 运行状态 ────────────────────────────────────────── */
-
-  function worstState(tasks) {
-    if (!tasks.length) return 'idle';
-    if (tasks.every((task) => task.skipped === true)) return 'skipped';
-    if (tasks.some((task) => task.status === 'FAILED' || task.status === 'TIMED_OUT')) return 'failed';
-    if (tasks.some((task) => task.status === 'BLOCKED' || task.status === 'CANCELLED')) return 'blocked';
-    if (tasks.some((task) => task.status === 'RUNNING')) return 'running';
-    if (tasks.every((task) => task.status === 'COMPLETED')) return 'ok';
-    return 'pending';
-  }
-
-  function computeStatus(nodes, run) {
-    const tasks = new Map((run?.graph?.tasks || []).map((task) => [task.id, task]));
-    const map = run?.graph?.nodeMap || {};
-    const out = {};
-    for (const node of nodes) {
-      const ids = Array.isArray(map[node.id]) ? map[node.id] : (tasks.has(node.id) ? [node.id] : []);
-      const list = ids.map((id) => tasks.get(id)).filter(Boolean);
-      if (!list.length) {
-        out[node.id] = { state: 'idle' };
-        continue;
-      }
-      if (node.kind === 'verify') {
-        const task = list[0];
-        const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
-        if (task.skipped === true) out[node.id] = { state: 'skipped' };
-        else if (task.needsHuman === true) out[node.id] = { state: 'human' };
-        else if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
-          out[node.id] = { state: 'failed' };
-        } else if (last?.status === 'PASS') out[node.id] = { state: 'ok' };
-        else if (last?.status === 'UNREVIEWED') out[node.id] = { state: 'blocked' };
-        else if (task.status === 'RUNNING') out[node.id] = { state: 'running' };
-        else if (task.status === 'BLOCKED' || task.status === 'CANCELLED') out[node.id] = { state: 'blocked' };
-        else out[node.id] = { state: task.status === 'COMPLETED' ? 'ok' : 'pending' };
-        continue;
-      }
-      if (node.kind === 'condition') {
-        if (list.some((task) => task.status === 'RUNNING')) out[node.id] = { state: 'running' };
-        else if (list.every((task) => TERMINAL.has(task.status))) {
-          out[node.id] = { state: list.every((task) => task.skipped === true) ? 'skipped' : 'ok' };
-        } else out[node.id] = { state: 'pending' };
-        continue;
-      }
-      out[node.id] = list.some((task) => task.needsHuman === true)
-        ? { state: 'human' }
-        : { state: worstState(list) };
-    }
-    return out;
-  }
 
   function startPolling(runId) {
     stopPolling();
