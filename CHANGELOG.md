@@ -10,7 +10,7 @@
 - 运行路由按端点拆开（`handleRuns` 复杂度 158 → 0）；`start` 的输入归一迁到
   `src/orchestrator/run-spec.js`（`start` 351 行 → 约 110 行）；`mcp-clients`
   按动作拆开（复杂度 76 → 0）。行为、错误码、退出码均未改变。
-- 清掉全部 20 处未使用变量与三处死常量；ESLint 警告 160 → **111**，
+- 清掉全部 20 处未使用变量与三处死常量；ESLint 警告 160 → **109**，
   `no-unused-vars` 归零；单测 1,391 / 0 失败。
 - 第二轮继续拆四处：`audit` 命令（68 → 0）、审计事件映射（81 → 0）、
   `branchRun`（51 → 0）、`config.updateOverride`（72 → 0）。
@@ -20,6 +20,7 @@
   全局最坏函数降到 `src/bridge.js` 的 146。
 - 第五轮：触发器视图拆出格式化、四步向导与测试结果渲染，1,068 → 768 行；
   新增的三个模块需同时登记 `STATIC_FILES`。
+- 第六轮：能力自检（64 → 0）与续跑计划（61 → 0）按阶段拆开。
 - 移除 `npm run format:check`：全仓 192 个文件未格式化，一次全仓格式化还会
   暴露 288 + 102 条缺失的英文映射（`test/i18n.test.js` 会红）。`format`
   保留为手工工具；恢复门禁的顺序写在 `docs/architecture/quality-baseline.md`。
