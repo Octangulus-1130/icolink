@@ -629,6 +629,48 @@ function trackWarnings(review, res, wantsStream) {
   return { noteWarn, applyWarnings };
 }
 
+/**
+ * 上游回完整 JSON（多半是网关不认 stream 参数）时，把它折成同序的 block 列表。
+ * 返回 `{ok:true, blocks}` 或 `{ok:false, error}`：调用方统一走 fail()，
+ * 免得每个校验点都在 handler 里写一遍「回错误并 return」。
+ */
+function jsonChoiceBlocks(data) {
+  if (!data || !Array.isArray(data.choices) || !data.choices.length) {
+    return { ok: false, error: '上游返回的 JSON 缺少 choices' };
+  }
+  const choice = data.choices[0] || {};
+  const message = choice.message || {};
+  if (message.tool_calls !== undefined && message.tool_calls !== null
+    && !Array.isArray(message.tool_calls)) {
+    return { ok: false, error: '上游返回的 tool_calls 不是数组' };
+  }
+  const blocks = [];
+  if (typeof message.content === 'string' && message.content) {
+    blocks.push({ type: 'text', text: message.content });
+  }
+  if (blocks.length + (message.tool_calls || []).length > BRIDGE_LIMITS.maxToolSlots) {
+    return { ok: false, error: '上游一次返回的工具调用过多，已停止转发' };
+  }
+  for (const call of message.tool_calls || []) {
+    // 上游给的 arguments 必须是 JSON 对象。坏 JSON 不能降级成 {}：
+    // 那会让调用方拿一个「没有参数的工具调用」去执行。
+    const parsed = normalizeToolArguments(call?.function?.arguments);
+    if (!parsed.ok) {
+      return { ok: false, error: `上游返回的工具参数不是合法 JSON（${call?.function?.name || '未命名工具'}）` };
+    }
+    if (parsed.json.length > BRIDGE_LIMITS.maxToolArguments) {
+      return { ok: false, error: '上游返回的工具参数超过 1 MB 上限，已停止转发' };
+    }
+    blocks.push({
+      type: 'tool_use',
+      id: String(call.id || '').slice(0, BRIDGE_LIMITS.maxNameChars),
+      name: String(call.function?.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
+      input: parsed.json,
+    });
+  }
+  return { ok: true, blocks };
+}
+
 export function createBridge({ getUpstream }) {
   const token = randomBytes(16).toString('hex');
   let server = null;
@@ -843,39 +885,12 @@ export function createBridge({ getUpstream }) {
         return;
       }
       const choice = data.choices[0] || {};
-      const message = choice.message || {};
-      if (message.tool_calls !== undefined && message.tool_calls !== null
-        && !Array.isArray(message.tool_calls)) {
-        fail('上游返回的 tool_calls 不是数组');
+      const converted = jsonChoiceBlocks(data);
+      if (!converted.ok) {
+        fail(converted.error);
         return;
       }
-      const whole = [];
-      if (typeof message.content === 'string' && message.content) {
-        whole.push({ type: 'text', text: message.content });
-      }
-      if (whole.length + (message.tool_calls || []).length > BRIDGE_LIMITS.maxToolSlots) {
-        fail('上游一次返回的工具调用过多，已停止转发');
-        return;
-      }
-      for (const call of message.tool_calls || []) {
-        // 上游给的 arguments 必须是 JSON 对象。坏 JSON 不能降级成 {}：
-        // 那会让调用方拿一个「没有参数的工具调用」去执行。
-        const parsed = normalizeToolArguments(call?.function?.arguments);
-        if (!parsed.ok) {
-          fail(`上游返回的工具参数不是合法 JSON（${call?.function?.name || '未命名工具'}）`);
-          return;
-        }
-        if (parsed.json.length > BRIDGE_LIMITS.maxToolArguments) {
-          fail('上游返回的工具参数超过 1 MB 上限，已停止转发');
-          return;
-        }
-        whole.push({
-          type: 'tool_use',
-          id: String(call.id || '').slice(0, BRIDGE_LIMITS.maxNameChars),
-          name: String(call.function?.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
-          input: parsed.json,
-        });
-      }
+      const whole = converted.blocks;
       whole.forEach((block, slot) => {
         const contentBlock = block.type === 'tool_use'
           ? { type: 'tool_use', id: block.id, name: block.name, input: {} }
