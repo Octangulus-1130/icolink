@@ -464,6 +464,14 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     }
   }
 
+  // 领域路由按顺序尝试，命中即返回。顺序有意义：具体的先于泛化的，
+  // 例如 exportRoutes 要在 runRoutes 之前，避免 /api/runs/:id/export 被泛化路由截走。
+  const DOMAIN_ROUTES = [
+    auditRoutes, exportRoutes, triggerRoutes, recoveryRoutes, workflowRoutes,
+    statsRoutes, workspaceRoutes, settingsRoutes, harnessRoutes, artifactRoutes,
+    shareRoutes, updateRoutes, uploadRoutes, runRoutes, mcpClientRoutes, projectRoutes,
+  ];
+
   async function handle(req, res) {
     if (!hostAllowed(req.headers.host, boundPort)) {
       throw new HttpError(403, '拒绝非本机 Host 的请求', 'bad_host');
@@ -503,22 +511,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       throw new HttpError(403, '拒绝跨站请求', 'bad_origin');
     }
 
-    if (await auditRoutes(req, res, { url, pathname, method })) return;
-    if (await exportRoutes(req, res, { pathname, method })) return;
-    if (await triggerRoutes(req, res, { pathname, method })) return;
-    if (await recoveryRoutes(req, res, { pathname, method })) return;
-    if (await workflowRoutes(req, res, { pathname, method })) return;
-    if (await statsRoutes(req, res, { url, pathname, method })) return;
-    if (await workspaceRoutes(req, res, { pathname, method })) return;
-    if (await settingsRoutes(req, res, { pathname, method })) return;
-    if (await harnessRoutes(req, res, { url, pathname, method })) return;
-    if (await artifactRoutes(req, res, { url, pathname, method })) return;
-    if (await shareRoutes(req, res, { url, pathname, method })) return;
-    if (await updateRoutes(req, res, { url, pathname, method })) return;
-    if (await uploadRoutes(req, res, { pathname, method })) return;
-    if (await runRoutes(req, res, { url, pathname, method })) return;
-    if (await mcpClientRoutes(req, res, { pathname, method })) return;
-    if (await projectRoutes(req, res, { pathname, method })) return;
+    for (const route of DOMAIN_ROUTES) {
+      if (await route(req, res, { url, pathname, method })) return;
+    }
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
