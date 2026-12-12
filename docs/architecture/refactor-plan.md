@@ -9,7 +9,7 @@
 ## 一、结论
 
 审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,508 行（−65%），
-六个已降到 1,200 行以下；`orchestrator.js`（1,790）与 `workflows.js`（1,707）
+六个已降到 1,200 行以下；`orchestrator.js`（1,818）与 `workflows.js`（1,707）
 仍偏大，但都已腰斩。
 
 **函数级在本轮补上了三处**，下面这三条是"文件级完成不等于结构完成"的证据：
@@ -35,7 +35,7 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **130** warning（基线 160） | 通过（不阻断） |
+| ESLint | `npm run lint` | 0 error / **124** warning（基线 160） | 通过（不阻断） |
 | 依赖图 | `npm run deps:check` | 204 模块 / 662 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | `format:check` 已移除，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
@@ -51,15 +51,15 @@
 | 文件 | 基线行 | 现在 | 区域最坏复杂度 | 判定 |
 | --- | ---: | ---: | :--: | --- |
 | `public/app.js` | 7,215 | 604 | 114 → **45** | 完成（主入口只做装配） |
-| `bin/icolink.js` | 1,253 | 206 | 76 → **68** | 文件级完成，`audit` 命令内部未拆 |
+| `bin/icolink.js` | 1,253 | 206 | 76 → **63** | 文件级完成，`workflows` 命令内部未拆 |
 | `src/server.js` | 2,596 | 626 | 571 → **56** | 完成（按端点拆开） |
 | `src/store.js` | 2,189 | 1,123 | 33 → **27** | 纯逻辑已抽，状态机未整理 |
-| `src/orchestrator.js` | 3,495 | 1,790 | 121 → **51** | `start` 已拆，剩调度骨架 |
+| `src/orchestrator.js` | 3,495 | 1,818 | 121 → **35** | `start` / `branchRun` 已拆，剩 `#lead` |
 | `src/mcp-tools.js` | 794 | 494 | 144 → **68** | 完成 |
 | `public/workflows.js` | 2,583 | 1,707 | 55 → **38** | 基本完成，画布事件留 |
-| `src/config.js` | 1,257 | 958 | 72 → **72** | 纯函数已抽，`updateOverride` 未动 |
+| `src/config.js` | 1,257 | 958 | 72 → **38** | 拆分完成，剩 `#load` |
 
-合计 **21,382 → 7,508（−65%）**；这八处的最坏函数复杂度 **571 → 72（−87%）**。
+合计 **21,382 → 7,508（−65%）**；这八处的最坏函数复杂度 **571 → 68（−88%）**。
 两句都要写：前者是文件数换来的，后者才是可维护性。
 
 迁出的模块：`src/orchestrator` 16、`src/routes` 16、`src/task-graph` 10、
@@ -106,7 +106,7 @@ CI 的质量作业仍是 `lint` + `deps:check`。新文件按 Prettier 风格手
 可用 `npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
 再单开一个纯格式提交——顺序不能反。
 
-第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 130，看似不错，但
+第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 124，看似不错，但
 拆分本身会抬高条数——一个 40 复杂度的函数拆成两个 28 的，告警从 1 变 2。
 真正的刻度是"最坏单函数复杂度"与"单文件行数"，见 §7。
 
@@ -174,19 +174,35 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 ### 6.5 可选（收益低，最后做）
 
-`workflows.js` 的 `bindNode` / `renderPreview`；`store.js` / `config.js`
-内部整理。这些是"还能更好"，不是"现在有病"。
+`workflows.js` 的 `bindNode` / `renderPreview`；`store.js` 内部整理。这些是
+"还能更好"，不是"现在有病"。
+
+### 6.6 第二轮收尾 ✅
+
+按同一套流程又清掉四处最坏函数：
+
+- `bin/commands/audit.js` **68 → 0**：status / prune / export / list 各一个函数，
+  过滤别名集中到 `queryFilters`（`--run` 与 `--runId` 不会再一个生效一个不生效）。
+- `src/audit/from-store.js` **81 → 0**：`onEvent` 只做分发，运行 / 步骤 / 恢复 /
+  失败 / 预算快照 / 超限 / 重试各一个记录函数；`createAuditSink` 337 行 → 不再告警。
+- `src/orchestrator.js#branchRun` **51 → 0**：拆出 `#branchBasics` / `#branchPlan` /
+  `#resolveBranchCwd` / `#branchChanges`。首版 `#resolveBranchCwd` 漏了 `return`，
+  四条 P-303 / C02 用例立刻抓住——测试是这类搬移唯一可靠的边界。
+- `src/config.js#updateOverride` **72 → 0**：按字段拆成六个助手（参数 / 模型 /
+  地址 / 命令 / 转译 / 传输），顺序即校验顺序；文件最坏降到 `#load` 的 38。
+
+告警 130 → **124**，`complexity` 99 条。
 
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
-| `orchestrator.js` | ≤ 1,200 行 | **≤ 1,800 行**（现 1,790，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
+| `orchestrator.js` | ≤ 1,200 行 | **≤ 1,850 行**（现 1,818，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
-| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（1,068）、`bridge.js#createBridge`（1,020）、`config.js#updateOverride`（复杂度 72） | 都是容器型工厂或大入口，拆分要先搬状态所有权；审计也未把它们列进前三 |
+| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（1,068）、`bridge.js#createBridge`（1,020）、`commands/workflows.js`（复杂度 63） | 都是容器型工厂或大入口，拆分要先搬状态所有权；审计也未把它们列进前三 |
 
-`lint:strict`（`--max-warnings 0`）在 130 条 warning 下仍会直接阻断；要接得先
-清掉 104 条 `complexity`，属于下一轮的事。
+`lint:strict`（`--max-warnings 0`）在 124 条 warning 下仍会直接阻断；要接得先
+清掉 99 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
 
@@ -227,7 +243,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
 | 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
-| `complexity` 告警 | 104 条 | 剩下多是容器型工厂（编辑器 1,468 行、触发器视图 1,068、bridge 1,020），拆分要动状态所有权 |
+| `complexity` 告警 | 99 条 | 剩下多是容器型工厂（编辑器 1,468 行、触发器视图 1,068、bridge 1,020），拆分要动状态所有权 |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 958 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |

@@ -11,7 +11,7 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 130 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 124 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
 | `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 203） |
 | `npm run format` | Prettier 写入 | —（手工用；`format:check` 已移除） |
@@ -24,11 +24,11 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **130** warning。
+- 基线 0 error / 160 warning；当前 0 error / **124** warning。
 - 基线规则分布（`→` 后为当前值）：
-  - `complexity`：102 → **104**
+  - `complexity`：102 → **99**
   - `no-unused-vars`：23 → **0**
-  - `max-lines-per-function`：20 → 16
+  - `max-lines-per-function`：20 → 15
   - `max-lines`：15 → 10
 - 基线告警最集中的文件：
   - `src/orchestrator.js`（16）
@@ -47,17 +47,18 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 | 区域 | 基线最坏复杂度 | 当前 | 现在的位置 |
 | --- | ---: | ---: | --- |
 | 路由 | 571 | **56** | `src/routes/artifacts.js` |
-| 编排 | 121 | **51** | `src/orchestrator.js#branchRun` |
+| 编排 | 121 | **35** | `src/orchestrator.js#lead` |
 | 前端主控 | 114 | **45** | `public/app/controllers/composer.js` |
 | 工作流编辑器 | 55 | **38** | `public/workflows/node-card.js` |
 | MCP 工具 | 144 | **68** | `src/mcp-tools/dispatch.js` |
-| CLI | 76 | **68** | `bin/commands/audit.js` |
-| 配置 | 72 | **72** | `src/config.js#updateOverride` |
+| CLI | 76 | **63** | `bin/commands/workflows.js` |
+| 配置 | 72 | **38** | `src/config.js` 的 `#load` |
 | 存储 | 33 | **27** | `src/store.js` |
 
 门禁：改动文件的单函数复杂度 ≤ 40、单文件 ≤ 800 行；存量白名单见
-`refactor-plan.md` §7。只剩 `config.js#updateOverride`（72）一处与基线完全持平，
-其余都在下降；`routes/runs.js` 从 158 归零、`commands/mcp-clients.js` 从 76 归零。
+`refactor-plan.md` §7。八处里已经没有与基线持平的项目：`routes/runs.js` 从
+158 归零、`commands/mcp-clients.js` 从 76 归零、`config.js#updateOverride`
+从 72 归零。
 
 ### 循环依赖
 
@@ -79,8 +80,9 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 1. 新增/拆出的文件按 Prettier 风格写，`npx prettier --check <file>` 通过。
 2. 每完成一个结构批次，把对应文件的**最坏单函数复杂度**压到 40 以下；
    不再以"清空告警条数"为目标（拆分会让条数上升）。
-3. `routes/runs.js`（158）与 `commands/mcp-clients.js`（76）已归零；下一个是
-   `config.js#updateOverride`（72）与 `commands/audit.js`（68）。
+3. `routes/runs.js`（158）、`commands/mcp-clients.js`（76）、`commands/audit.js`（68）
+   与 `config.js#updateOverride`（72）已归零；下一个是 `mcp-tools/dispatch.js`（68）
+   与 `commands/workflows.js`（63）。
 4. `format:check` 不恢复，除非上面"格式化"的三步走完。
 
 ## 不做的事
