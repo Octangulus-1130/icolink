@@ -595,36 +595,16 @@ export class Orchestrator {
     });
     if (!plan.ok) throw new HttpError(409, describeResume(plan), 'resume_impossible');
 
-    const asked = Array.isArray(harnessIds) && harnessIds.length ? harnessIds : parent.harnessIds;
-    const usable = asked
-      .map((id) => this.config.findHarness(id))
-      .filter((item) => item && item.detected)
-      .map((item) => item.id);
+    const usable = this.#resumeHarnesses(parent, harnessIds);
     if (!usable.length) {
       throw new HttpError(400, '原运行的执行者都已不可用，请先选一个再续跑', 'no_harness');
     }
-
     const human = String(note || '').trim().slice(0, 2000);
     // 把核对结论写进指令与运行说明：用户要知道「哪些任务被重新执行了、
     // 哪些文件没读到」，否则他会以为这次续跑完整复用了历史成果。
-    const materialNotes = [];
-    if (demoted.length) {
-      materialNotes.push(`这些已完成任务的产出文件已经不在了，本次重新执行：${demoted.join('、')}`);
-    }
-    if (missing.length) {
-      const listed = missing.slice(0, 8).map((item) => item.path).join('、');
-      materialNotes.push(`有 ${missing.length} 个复用文件缺失（${listed}${missing.length > 8 ? ' 等' : ''}），已从材料清单里移除`);
-    }
+    const materialNotes = this.#resumeNotes(demoted, missing);
     const carry = materialCarryNote(parent);
-    const prompt = [
-      focusTaskId
-        ? `重新执行节点「${focusTaskId}」及其下游：${describeResume(plan)}。`
-        : `续跑：${describeResume(plan)}。`,
-      parent.prompt ? `原任务：${globalBrief(parent.prompt)}` : '',
-      materialNotes.length ? `成果核对：${materialNotes.join('；')}` : '',
-      carry ? `材料：${carry}` : '',
-      human ? `补充说明（优先遵守）：\n${human}` : '',
-    ].filter(Boolean).join('\n\n');
+    const prompt = this.#resumePrompt({ parent, plan, focusTaskId, materialNotes, carry, human });
 
     const started = await this.start({
       prompt,
@@ -669,6 +649,45 @@ export class Orchestrator {
     return this.store.get(started.id);
   }
 
+  /** 续跑用哪些执行者：显式名单优先，其余只保留本机确实探测到的。 */
+  #resumeHarnesses(parent, harnessIds) {
+    const asked = Array.isArray(harnessIds) && harnessIds.length ? harnessIds : parent.harnessIds;
+    return asked
+      .map((id) => this.config.findHarness(id))
+      .filter((item) => item && item.detected)
+      .map((item) => item.id);
+  }
+
+  /** 成果核对结论：哪些被重新执行、哪些文件没读到。 */
+  #resumeNotes(demoted, missing) {
+    const notes = [];
+    if (demoted.length) {
+      notes.push('这些已完成任务的产出文件已经不在了，本次重新执行：' + demoted.join('、'));
+    }
+    if (missing.length) {
+      const listed = missing.slice(0, 8).map((item) => item.path).join('、');
+      notes.push(
+        '有 ' + missing.length + ' 个复用文件缺失（' + listed
+        + (missing.length > 8 ? ' 等' : '') + '），已从材料清单里移除',
+      );
+    }
+    return notes;
+  }
+
+  /** 续跑指令：节点/整图、原任务、核对结论、材料、补充说明，空行分段。 */
+  #resumePrompt({ parent, plan, focusTaskId, materialNotes, carry, human }) {
+    const head = focusTaskId
+      ? '重新执行节点「' + focusTaskId + '」及其下游：' + describeResume(plan) + '。'
+      : '续跑：' + describeResume(plan) + '。';
+    return [
+      head,
+      parent.prompt ? '原任务：' + globalBrief(parent.prompt) : '',
+      materialNotes.length ? '成果核对：' + materialNotes.join('；') : '',
+      carry ? '材料：' + carry : '',
+      human ? '补充说明（优先遵守）：\n' + human : '',
+    ].filter(Boolean).join('\n\n');
+  }
+
   /**
    * 人工接管一个失败的任务（O-206 第 6 条）。
    *
@@ -688,21 +707,12 @@ export class Orchestrator {
     const failed = task.status === 'FAILED' || task.status === 'CANCELLED' || task.needsHuman;
     if (!failed) throw new HttpError(409, '这个任务没有失败，不需要接管', 'task_not_failed');
 
-    const wanted = String(harnessId || task.assignedHarness || '').trim();
-    const ids = wanted && this.config.findHarness(wanted) ? [wanted] : [...run.harnessIds].slice(0, 1);
+    const ids = this.#retryHarnesses(run, task, harnessId);
     if (!ids.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
 
+
     const human = String(note || '').trim().slice(0, 2000);
-    const prompt = [
-      `这是对一次失败任务的人工接管重跑。原任务：${task.title || task.id}`,
-      '',
-      task.description || task.title || '',
-      human ? `\n人工补充说明（优先遵守）：\n${human}` : '',
-      '',
-      `背景：原运行 ${runId} 的 ${taskId} 没有完成${task.error ? `，原因是「${task.error}」` : ''}。`,
-      '请针对上述原因重新完成这件任务，不要扩大范围。',
-      '如果原任务已经产出过文件，先读再改，不要重复创建同名文件。',
-    ].filter(Boolean).join('\n');
+    const prompt = this.#retryPrompt({ runId, taskId, task, human });
 
     return this.start({
       prompt,
@@ -719,6 +729,27 @@ export class Orchestrator {
         ? { fullAccess: true, acknowledgeFullAccess: true }
         : {}),
     });
+  }
+
+  /** 接管用谁执行：显式指定优先，否则沿用原任务、再退回原运行的首个执行者。 */
+  #retryHarnesses(run, task, harnessId) {
+    const wanted = String(harnessId || task.assignedHarness || '').trim();
+    return wanted && this.config.findHarness(wanted) ? [wanted] : [...run.harnessIds].slice(0, 1);
+  }
+
+  /** 接管指令：原任务、补充说明、失败原因与“先读再改”的边界。 */
+  #retryPrompt({ runId, taskId, task, human }) {
+    const reason = task.error ? '，原因是「' + task.error + '」' : '';
+    return [
+      '这是对一次失败任务的人工接管重跑。原任务：' + (task.title || task.id),
+      '',
+      task.description || task.title || '',
+      human ? '\n人工补充说明（优先遵守）：\n' + human : '',
+      '',
+      '背景：原运行 ' + runId + ' 的 ' + taskId + ' 没有完成' + reason + '。',
+      '请针对上述原因重新完成这件任务，不要扩大范围。',
+      '如果原任务已经产出过文件，先读再改，不要重复创建同名文件。',
+    ].filter(Boolean).join('\n');
   }
 
   /**
