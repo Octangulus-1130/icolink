@@ -42,15 +42,28 @@ function hasEgressLine(text) {
   });
 }
 
-/** 顶层入口的源文件清单（文件名，不含目录）。 */
+/** src/ 与 public/ 下的全部 .js，返回相对路径（子目录带 `/`）。 */
+function sourceFiles() {
+  const out = [];
+  const walk = (root, dir, prefix) => {
+    for (const entry of readdirSync(path.join(ROOT, root, dir), { withFileTypes: true })) {
+      const rel = `${prefix}${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(root, path.join(dir, entry.name), `${rel}/`);
+        continue;
+      }
+      if (entry.name.endsWith('.js')) out.push({ root, rel });
+    }
+  };
+  for (const root of ['src', 'public']) walk(root, '', '');
+  return out;
+}
+
+/** 发了请求的源文件清单（相对 `src/` 或 `public/`，子目录带 `/`）。 */
 function egressModules() {
   const out = new Set();
-  for (const dir of ['src', 'public']) {
-    const full = path.join(ROOT, dir);
-    for (const name of readdirSync(full)) {
-      if (!name.endsWith('.js')) continue;
-      if (hasEgressLine(readFileSync(path.join(full, name), 'utf8'))) out.add(name);
-    }
+  for (const { root, rel } of sourceFiles()) {
+    if (hasEgressLine(readFileSync(path.join(ROOT, root, rel), 'utf8'))) out.add(rel);
   }
   return out;
 }
@@ -93,7 +106,14 @@ test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里�
     if (entry.kind === 'external') {
       assert.equal(entry.module, null, `${entry.id} 由 CLI 发出，不该挂在我们自己的模块上`);
     } else {
-      assert.ok(entry.module, `${entry.id} 是我们自己发的，必须写明是哪个模块`);
+      const modules = modulesOf(entry).filter((item) => typeof item === 'string' && item);
+      assert.ok(modules.length > 0, `${entry.id} 是我们自己发的，必须写明是哪个模块`);
+      for (const item of modules) {
+        assert.ok(
+          !item.startsWith('/') && !item.includes('..'),
+          `${entry.id} 的 module 必须是 src/ 或 public/ 下的相对路径：${item}`,
+        );
+      }
     }
   }
   assert.ok(remoteEntries().length >= 3, '外发请求至少要交代三条：转译上游、模型清单、更新');

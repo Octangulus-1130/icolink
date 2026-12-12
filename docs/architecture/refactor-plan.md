@@ -277,9 +277,9 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   错误信封）、`bridge/upstream-url.js`（两个方向的端点拼接）、
   `bridge/convert-forward.js` / `convert-reverse.js`（形状转换，`bridge.js`
   继续 re-export，测试导入面不变）。
-- `src/network.js` 的 `relay-upstream` 改为数组登记两个中继；
-  `test/network.test.js` 支持按 `src/` / `public/` 相对路径核对「登记的模块
-  真的含 fetch」，顶层文件的检查强度不变。
+- `src/network.js` 的 `local-api` 与 `relay-upstream` 改为数组登记（界面的
+  四个控制器、两个方向的中继）；`test/network.test.js` 递归核对 `src/` 与
+  `public/` 下每个含 fetch 的模块，漏登记与幽灵条目两侧都保留。
 - 告警 97 → **91**；单测 1,391/0、E2E 7/7、视觉通过、依赖图 213/686/0。
 
 ## 七、目标调整

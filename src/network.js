@@ -14,10 +14,10 @@
  *   把它算进自己这边，等于替别人担保。
  *
  * `module` 记的是「**谁发的**」，不是「谁接的」：回环请求是界面发出的（服务端
- * 只负责监听），所以 `local-api` 挂的是 `app.js` 而不是 `server.js`。这一点很
- * 容易写反，写反之后 `test/network.test.js` 的反向检查会立刻发现——它要求
- * 登记的每个模块真的含有一个发请求的调用点。同一行为由多个模块发出时用数组，
- * 路径相对 `src/` 或 `public/`，子目录带 `/`（例如 `bridge/relay-forward.js`）。
+ * 只负责监听），所以 `local-api` 挂的是界面的几个模块，而不是 `server.js`。
+ * 这一点很容易写反，写反之后 `test/network.test.js` 的反向检查会立刻发现——
+ * 它要求登记的每个模块真的含有一个发请求的调用点。同一行为由多个模块发出时
+ * 用数组，路径相对 `src/` 或 `public/`，子目录带 `/`（例如 `bridge/relay-forward.js`）。
  *
  * 这一条是当初写错的：README 开头曾写着「icolink 自己不发任何网络请求」。
  * 检查更新、模型清单、转译层的上游请求都由 icolink 发出，那句话是假的。
@@ -53,7 +53,14 @@ export const NETWORK_BEHAVIOR = [
   {
     id: 'local-api',
     kind: 'local',
-    module: 'app.js',
+    // 界面拆成控制器后，请求由主入口与四个控制器分别发出；都走同一个本地服务。
+    module: [
+      'app.js',
+      'app/controllers/artifacts.js',
+      'app/controllers/audit.js',
+      'app/controllers/composer.js',
+      'app/controllers/run-stream.js',
+    ],
     target: '127.0.0.1:随机端口',
     trigger: 'always',
     note: {
