@@ -4,13 +4,11 @@ import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
 import {
-  MATERIAL_LIMITS,
-  assembleMaterials, buildMaterialsPrompt, needsVision as materialsNeedsVision,
   readMaterialText, summarizeMaterials,
 } from './materials.js';
 import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
 
-import { clampInt, normalizeRounds, nowIso } from './util.js';
+import { normalizeRounds, nowIso } from './util.js';
 import {
   Semaphore,
   acquireSlots,
@@ -19,7 +17,6 @@ import {
   queueCancelledError,
 } from './orchestrator/concurrency.js';
 import { envPolicyFor, resolvePermissionPolicy } from './orchestrator/permissions.js';
-import { resolveGraphAndMode, resolveProjectScope } from './orchestrator/admission.js';
 import { runBroadcast, runRelay, runRoundtable } from './orchestrator/strategies.js';
 import { createTaskExecutor } from './orchestrator/lead-execute.js';
 import { createQualityReviewer, createTaskReviewer } from './orchestrator/lead-review.js';
@@ -31,11 +28,12 @@ import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
 import { effectiveHarness } from './orchestrator/harness-overrides.js';
+import { buildRunSpec } from './orchestrator/run-spec.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
 import { executeHarness } from './runner.js';
-import { HttpError, assertCwd } from './security.js';
+import { HttpError } from './security.js';
 import { MODES, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
 import { STATES, isTerminal } from './status.js';
@@ -44,12 +42,8 @@ import { runGraph } from './task-graph/executor.js';
 import { createAssigner } from './task-graph/assign.js';
 import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph/resume.js';
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
-import {
-  BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits,
-} from './budget.js';
 import { ENTRY_TYPES, KnowledgeSpace, STAGE, VERIFICATION } from './knowledge.js';
 import {
-  buildCrossProjectPrompt,
   collabBrief,
   globalBrief,
   inheritedImports,
@@ -212,197 +206,22 @@ export class Orchestrator {
     // 转换层可能还在 listen 的半路上。等它一下，免得第一次运行就因为端点还没
     // 生出来而静默回落到直连——那种「开关开着却没用上」最难自查。
     await this.bridge?.ready?.();
-    const ids = Array.isArray(input.harnessIds)
-      ? [...new Set(input.harnessIds.filter((id) => typeof id === 'string'))].slice(0, 8)
-      : [];
-    if (!ids.length) throw new HttpError(400, '至少选择一个 Harness', 'no_harness');
-
-    // 转译已开启但本机端点没起来时，绝不能让运行「回落直连上游」：协议不匹配
-    // 的那一侧会直接 404/400，而界面还写着自动转译已开——这比报错更难查。
-    for (const id of ids) {
-      const harness = this.config.findHarness(id);
-      if (harness?.bridge && !this.config.bridgeEndpoint(id)) {
-        throw new HttpError(503, '协议转译已开启，但转译层没有启动；重启 icolink 或先关闭转译再试', 'bridge_unavailable');
-      }
-    }
-
-    const harnesses = ids.map((id) => this.config.findHarness(id)).filter(Boolean);
-    if (harnesses.length !== ids.length) {
-      throw new HttpError(400, '存在无法识别的 Harness', 'harness_unknown');
-    }
-    const missing = harnesses.filter((item) => !item.detected);
-    if (missing.length) {
-      throw new HttpError(400, `这些 Harness 没有安装：${missing.map((item) => item.name).join('、')}`, 'harness_missing');
-    }
-
-    // 本次任务临时指定的模型只作用于这一次：克隆一份，不回写配置。
-    // 用户「这一次想用 A、下一次想用 B」是常态，为此改一次全局设置再改回来
-    // 既费事又容易忘了还原。
-    const picked = input.models && typeof input.models === 'object' ? input.models : {};
-    // 材料里的图片要求「能看图的参与者」，因此这里可能被过滤成子集。let 而非 const。
-    let effective = harnesses.map((item) => {
-      const want = picked[item.id];
-      if (typeof want !== 'string') return item;
-      const model = want.trim().slice(0, 80);
-      // 与 config.sanitizeModel 同口径：这个值可能被替换进命令行参数。
-      if (!model || /[\u0000\r\n"%]/.test(model)) return item;
-      // 没有落地方式的 Harness 收下这个值只会造成「界面写着在用、请求没带」。
-      if (!item.modelApplies) return item;
-      return { ...item, model };
-    });
-
-    const prompt = String(input.prompt || '').trim();
-    if (!prompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
-    if (prompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
-
-    // 图与模式的解析在 orchestrator/admission.js：有图一律 lead，图必须先校验。
-    const { graph, mode } = resolveGraphAndMode(input);
-    // 项目范围（P-309）：三个入口（HTTP / CLI / 人工接管）共用同一份校验。
-    const { project, projectId, projectRoots } = resolveProjectScope(input, {
+    const spec = buildRunSpec(input, {
+      config: this.config,
       projects: this.projects,
-      workspaceRoots: this.config.settings.workspaceRoots,
+      projectShares: this.projectShares,
+      store: this.store,
     });
-    // 权限是「这一次」的：每次 start() 都重新解析，不缓存上一次的结论。
-    // 旧版把 fullAccess 放在 settings 里，打开一次之后每一轮都自动带上，
-    // 用户以为自己只是给某个任务放行——那正是「默默保留临时授权」。
-    const permission = resolvePermissionPolicy(input, this.config.settings);
-    const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
-      fullAccess: permission.mode === 'full',
-    });
-
-    // ── A-409：跨项目共享（只读） ─────────────────────────────
-    //
-    // 只接受**显式授权编号**：没有默认共享，也不按路径猜测。解析时会重新确认
-    // 「授权仍然指向目标项目」「路径还在源项目范围内」——授权建好之后源项目
-    // 的文件可能被移动或换成链接。
-    // 传了字符串/对象却在路由层被当成「没给」，用户会以为共享生效了。
-    if (input.imports !== undefined && input.imports !== null && !Array.isArray(input.imports)) {
-      throw new HttpError(400, 'imports 必须是共享授权编号的数组', 'share_imports_invalid');
-    }
-    const askedImports = Array.isArray(input.imports) ? input.imports : [];
-    const crossProject = askedImports.length
-      ? (() => {
-        if (!this.projectShares) {
-          throw new HttpError(409, '跨项目共享没有初始化（需要项目存储）', 'cross_project_unavailable');
-        }
-        return this.projectShares.resolveImports(askedImports, { projectId: project?.id || '' });
-      })()
-      : [];
-    const crossSection = crossProject.length
-      ? buildCrossProjectPrompt(crossProject, (id) => this.projects?.get?.(id)?.name || '')
-      : '';
-    // ── A-409：跨项目任务依赖 ───────────────────────────────
-    //
-    // 运行可以显式声明「等另一条运行结束再开始」。只记录 id 与它开始时的状态；
-    // 等待发生在 #execute 里（不阻塞 start 的返回），失败/超时都会让本次运行
-    // 以依赖失败收尾，而不是悄悄照跑。
-    if (input.dependsOnRuns !== undefined && input.dependsOnRuns !== null && !Array.isArray(input.dependsOnRuns)) {
-      throw new HttpError(400, 'dependsOnRuns 必须是运行 id 的数组', 'dependency_invalid');
-    }
-    const askedDeps = Array.isArray(input.dependsOnRuns) ? input.dependsOnRuns : [];
-    if (askedDeps.length > 8) {
-      throw new HttpError(400, '最多依赖 8 条运行', 'dependency_too_many');
-    }
-    const dependsOn = [];
-    for (const rawId of [...new Set(askedDeps.map((item) => String(item || '').trim()).filter(Boolean))]) {
-      if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(rawId)) {
-        throw new HttpError(400, `依赖的运行 id 不合法：${rawId}`, 'dependency_invalid');
-      }
-      const dep = this.store.get(rawId) || this.store.ensureRun?.(rawId) || null;
-      if (!dep) throw new HttpError(400, `依赖的运行 ${rawId} 不存在`, 'dependency_missing');
-      dependsOn.push({ runId: dep.id, projectId: dep.projectId || '', stateAtStart: dep.state });
-    }
-    if (askedDeps.length && !dependsOn.length) {
-      throw new HttpError(400, 'dependsOnRuns 里没有合法的运行 id', 'dependency_invalid');
-    }
-
-    // ── A-408：输入材料 ──────────────────────────────────────
-    //
-    // 材料在这里统一登记（路径校验、状态、抽取正文），而不是让前端把路径
-    // 直接拼进指令。理由见 src/materials.js 的注释：没有登记就没有审计，
-    // 没有能力筛选就会把图片发给只会读文本的 CLI。
-    // 超过上限就拒绝，不静默切片：第 13 份被丢掉时，用户看到的清单里
-    // 根本没有它，也不知道自己少了什么。路由层也拦一次，这里是第二个入口
-    // （分支 / 续跑 / 测试都直接调 start）。
-    const askedMaterials = Array.isArray(input.materials) ? input.materials : [];
-    if (askedMaterials.length > MATERIAL_LIMITS.maxFiles) {
-      throw new HttpError(
-        400,
-        `一次最多带 ${MATERIAL_LIMITS.maxFiles} 份材料，这次给了 ${askedMaterials.length} 份`,
-        'materials_too_many',
-      );
-    }
-    const materials = askedMaterials.length
-      ? assembleMaterials(askedMaterials, { cwd })
-      : [];
-    if (materials.length && materialsNeedsVision(materials)) {
-      // 图片只能交给声明过图片输入能力的参与者：能力画像里 imageInput === true。
-      // unknown / false 都不算——把图发给读不了的 CLI，等于静默丢掉一张图。
-      const profiles = typeof this.config.capabilityProfiles === 'function'
-        ? this.config.capabilityProfiles()
-        : {};
-      const capable = effective.filter((harness) => profiles?.[harness.id]?.entries?.imageInput?.value === true);
-      if (!capable.length) {
-        const images = materials.filter((item) => item.mediaCategory === 'image').length;
-        throw new HttpError(
-          409,
-          `这次任务带了 ${images} 张图片，但没有任何参与者声明了图片输入能力（能力画像里 imageInput 未确认）；`
-            + '请换一个支持多模态的 Harness，或移除图片后重试',
-          'materials_need_vision',
-        );
-      }
-      // 只保留能看图的：文本任务本来还能给更多人做，但材料是整批交给本次运行的。
-      effective = capable;
-    }
-    // 两个版本：规划阶段连正文一起给（主管要先知道材料里有什么），
-    // 子任务只给清单与路径（同一份正文注入 N 次纯属浪费）。
-    const materialPrompts = materials.length
-      ? {
-        full: buildMaterialsPrompt(materials, { inlineText: true }),
-        manifest: buildMaterialsPrompt(materials),
-      }
-      : null;
-    // 跨项目段与材料段合并成一份：两者都进规划、都以 manifest 形式进子任务。
-    const promptSections = (crossSection || materialPrompts)
-      ? {
-        full: [crossSection, materialPrompts?.full].filter(Boolean).join('\n\n'),
-        manifest: [crossSection, materialPrompts?.manifest].filter(Boolean).join('\n\n'),
-      }
-      : null;
-    // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
-    const envPolicy = {};
-    for (const harness of effective) envPolicy[harness.id] = envPolicyFor(harness);
-    // 用筛选后的名单判定：视觉筛选把参与者收到 1 人时，再跑一次「汇总自己」
-    // 只是一次白付的模型调用，而且那一份 prompt 里只有一个人说过的话。
-    const synthesize = input.synthesize !== false && effective.length > 1;
-    // 汇总也要用本次选定的模型：用原始 harnesses 会让汇总那一步退回已保存的
-    // 模型，同一轮里前后换了模型，对比就失去意义。
-    const synthesizer = effective.find((item) => item.id === input.synthesizerId) || effective[0];
+    const {
+      harnesses, effective, prompt, graph, mode, projectId, projectRoots, permission,
+      cwd, crossProject, dependsOn, materials, promptSections, envPolicy,
+      synthesize, synthesizer, askedTimeout, budget,
+    } = spec;
 
     if (this.sem.limit !== this.config.settings.maxConcurrent) {
       // 原地调，不换对象：排队中的 step 还挂在旧的 Promise 上。
       this.sem.setLimit(this.config.settings.maxConcurrent);
     }
-
-    // 只有显式给了超时才算「用户指定的上限」；没给就留 0，交给每个 Harness
-    // 自己的配置（见 stepTimeoutMs）。老写法把全局默认也塞进 run.timeoutMs，
-    // 于是「没指定」和「指定成全局默认」变成同一个值，谁也没法再区分。
-    const askedTimeout = input.timeoutMs == null || String(input.timeoutMs).trim() === ''
-      ? null
-      : clampInt(input.timeoutMs, 10_000, 3_600_000, 0);
-
-    // 预算（O-210）：设置里的默认，加上这次请求的覆盖。两处都没写就是
-    // 「不设上限」——默认值不能凭空长出一条用户没设过的限制。
-    const budget = new RunBudget({
-      limits: resolveLimits(this.config.settings, input.budget || {}),
-      policy: normalizePolicy(
-        input.budget?.policy ?? this.config.settings?.budget?.policy,
-        BUDGET_POLICIES.STOP,
-      ),
-    });
-    // 参与者人数在建账时就已知，不等第一个任务开跑。上限写 3 而名单有 5 个人时，
-    // 用户应该立刻看到「超了」，而不是跑到第三个人才停。
-    budget.noteAgents(harnesses.map((item) => item.id));
 
     const run = this.store.createRun({
       prompt,
@@ -461,7 +280,54 @@ export class Orchestrator {
       this.store.updateRun(run.id, { materials: summarizeMaterials(materials) });
     }
 
-    // A-407：沙箱计划在这里结算一次，整次运行共用。
+    this.#planSandbox(run, { input, permission, projectRoots, cwd, crossProject });
+    await this.#planLimits(run, input);
+
+    // 材料驻留内存要放在所有「可能拒绝启动」的校验之后：沙箱或限额不满足时
+    // 这里会抛 409，#execute 根本不会跑，它的 finally 也就不会清理——
+    // 正文留在 Map 里，反复失败会一直积累。
+    if (materials.length) {
+      // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
+      this.materialsByRun.set(run.id, materials);
+    }
+    // 跨项目路径的 dev/ino 快照：每次 spawn 前复核，防止 resolve 之后被换掉。
+    if (crossProject.length) this.crossProjectChecks.set(run.id, crossProject);
+    // 材料段与跨项目段都要进规划/子任务；只带 imports 时也要挂上。
+    if (promptSections) this.materialPrompts.set(run.id, promptSections);
+
+    this.#execute(run.id, {
+      harnesses: effective,
+      // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
+      prompt: promptSections ? `${prompt}\n\n${promptSections.full}` : prompt,
+      mode,
+      rounds: run.rounds,
+      synthesize,
+      synthesizer,
+      dependsOn,
+      // O-208 模型评审的开关跟着这一趟走：ctx 是 #execute 唯一的输入面，
+      // 不放在这里，#execute 里就读不到（它没有 input 这个变量）。
+      qualityModelReview: input.qualityModelReview === true,
+      // 续跑计划只在这一次请求里有效，不落进 ctx 之外的任何全局状态。
+      resume: input.resumePlan || null,
+      // 模板带来的现成任务图（A-403）；与 resume 互斥，正常不会同时出现。
+      graph,
+      // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
+      nodeMap: this.#nodeMapOf(input),
+    })
+      .catch((error) => {
+        // 已经收尾的运行不再改写：用户取消时 cancel() 会先把状态落成
+        // CANCELLED（等待依赖时没有控制器，走的就是这条路），随后这里若
+        // 再写 FAILED，界面会把「我停的」显示成「它失败了」。
+        const current = this.store.get(run.id);
+        if (current && isTerminal(current.state)) return;
+        this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
+      });
+
+    return this.store.get(run.id);
+  }
+
+  // A-407：沙箱计划在 start() 里结算一次，整次运行共用。
+  #planSandbox(run, { input, permission, projectRoots, cwd, crossProject }) {
     // 完全访问的运行**绕过沙箱**（那本来就是「把文件权限交给模型」），但结论里
     // 必须写明「本次未隔离」——不能让用户以为两层都开了。
     // 只读额外挂工作区根与 .git：Agent 在沙箱里仍要读得到同仓其它目录，
@@ -495,8 +361,10 @@ export class Orchestrator {
       this.store.finishRun(run.id, STATES.FAILED, sandboxPolicy.reason || '要求沙箱但无法提供');
       throw new HttpError(409, sandboxPolicy.reason || '要求沙箱但本机没有可用机制', 'sandbox_unavailable');
     }
+  }
 
-    // A-407：资源上限同样在 start() 结算一次。要求和实际能力分开说清楚。
+  // A-407：资源上限同样在 start() 结算一次。要求和实际能力分开说清楚。
+  async #planLimits(run, input) {
     const requestedLimits = input.resourceLimits ?? this.config.settings.resourceLimits;
     let limitsCapability = typeof this.limitsProbe === 'function'
       ? this.limitsProbe()
@@ -514,50 +382,14 @@ export class Orchestrator {
       throw new HttpError(409, limitsPolicy.reason || '要求资源上限但本机没有可用机制', 'resource_limits_unavailable');
     }
     if (limitsPolicy.mode === 'enforced') this.limitPlans.set(run.id, limitsPolicy);
+  }
 
-    // 材料驻留内存要放在所有「可能拒绝启动」的校验之后：沙箱或限额不满足时
-    // 这里会抛 409，#execute 根本不会跑，它的 finally 也就不会清理——
-    // 正文留在 Map 里，反复失败会一直积累。
-    if (materials.length) {
-      // 引用校验要读正文：摘要版没有 text，留一份完整的只读副本在内存里。
-      this.materialsByRun.set(run.id, materials);
-    }
-    // 跨项目路径的 dev/ino 快照：每次 spawn 前复核，防止 resolve 之后被换掉。
-    if (crossProject.length) this.crossProjectChecks.set(run.id, crossProject);
-    // 材料段与跨项目段都要进规划/子任务；只带 imports 时也要挂上。
-    if (promptSections) this.materialPrompts.set(run.id, promptSections);
-
-    this.#execute(run.id, {
-      harnesses: effective,
-      // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
-      prompt: promptSections ? `${prompt}\n\n${promptSections.full}` : prompt,
-      mode,
-      rounds: run.rounds,
-      synthesize,
-      synthesizer,
-      dependsOn,
-      // O-208 模型评审的开关跟着这一趟走：ctx 是 #execute 唯一的输入面，
-      // 不放在这里，#execute 里就读不到（它没有 input 这个变量）。
-      qualityModelReview: input.qualityModelReview === true,
-      // 续跑计划只在这一次请求里有效，不落进 ctx 之外的任何全局状态。
-      resume: input.resumePlan || null,
-      // 模板带来的现成任务图（A-403）；与 resume 互斥，正常不会同时出现。
-      graph,
-      // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
-      nodeMap: input.nodeMap && typeof input.nodeMap === 'object'
-        ? input.nodeMap
-        : (input.graph?.nodeMap && typeof input.graph.nodeMap === 'object' ? input.graph.nodeMap : null),
-    })
-      .catch((error) => {
-        // 已经收尾的运行不再改写：用户取消时 cancel() 会先把状态落成
-        // CANCELLED（等待依赖时没有控制器，走的就是这条路），随后这里若
-        // 再写 FAILED，界面会把「我停的」显示成「它失败了」。
-        const current = this.store.get(run.id);
-        if (current && isTerminal(current.state)) return;
-        this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
-      });
-
-    return this.store.get(run.id);
+  // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
+  // 显式传入优先，其次才看模板图里带的映射。
+  #nodeMapOf(input) {
+    if (input.nodeMap && typeof input.nodeMap === 'object') return input.nodeMap;
+    const fromGraph = input.graph?.nodeMap;
+    return fromGraph && typeof fromGraph === 'object' ? fromGraph : null;
   }
 
   /**
@@ -1826,7 +1658,6 @@ export class Orchestrator {
 
     // 走到这里 parsed.graph 已通过校验：无环、依赖存在、执行者都在名单里。
     const collected = [];
-    let revisionCount = 0;
     // 条件分支（A-404）：本轮被跳过的任务。下游据此级联跳过——
     // 不记下来的话，一条不成立的分支只会在第一个节点停住，后面照跑。
     const skippedTasks = new Set();
@@ -1908,7 +1739,6 @@ export class Orchestrator {
             note: `任务「${event.taskId}」失败，连带 ${event.blocked.length} 个后续任务未执行`,
           });
         }
-        if (event.type === 'task_revision') revisionCount += 1;
         if (event.type === 'task_review_exhausted') {
           // O-207 第 9 条：改到上限还不过，明确告诉用户「这里需要你看一眼」，
           // 而不是让他以为已经通过。

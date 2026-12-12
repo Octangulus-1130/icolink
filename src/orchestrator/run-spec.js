@@ -1,0 +1,283 @@
+/**
+ * 运行前置：把一次 `start(input)` 的原始请求，归并成编排层可以直接消费的 spec。
+ *
+ * 这里只做**只读的归一与校验**：不落库、不建运行、不动调度器。所有会拒绝
+ * 启动的判断（harness 未安装、bridge 没起、prompt 超长、材料超限、共享授权
+ * 无效、依赖不存在、图片没有能看图的参与者）都在这一层收敛，错误码与拆分前
+ * 逐字一致——路由和 CLI 都靠这些 code 给用户提示。
+ *
+ * 之所以单独成模块：这些规则可以脱离 Orchestrator 的实例状态单测，
+ * `start()` 只剩「登记 + 起跑」。每一步一个函数，顺序即校验顺序：
+ * 参与者 → 范围 → 共享 → 依赖 → 材料 → 运行参数 → 预算。
+ */
+
+import { MATERIAL_LIMITS, assembleMaterials, buildMaterialsPrompt, needsVision } from '../materials.js';
+import { clampInt } from '../util.js';
+import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
+import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
+import { HttpError, assertCwd } from '../security.js';
+import { buildCrossProjectPrompt } from './prompts.js';
+import { BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits } from '../budget.js';
+
+/**
+ * 参与者：名单去重截断、转译端点检查、安装状态、本次模型覆盖。
+ * @returns {{ harnesses: object[], effective: object[] }}
+ */
+function selectHarnesses(input, config) {
+  const ids = Array.isArray(input.harnessIds)
+    ? [...new Set(input.harnessIds.filter((id) => typeof id === 'string'))].slice(0, 8)
+    : [];
+  if (!ids.length) throw new HttpError(400, '至少选择一个 Harness', 'no_harness');
+
+  // 转译已开启但本机端点没起来时，绝不能让运行「回落直连上游」：协议不匹配
+  // 的那一侧会直接 404/400，而界面还写着自动转译已开——这比报错更难查。
+  for (const id of ids) {
+    const harness = config.findHarness(id);
+    if (harness?.bridge && !config.bridgeEndpoint(id)) {
+      throw new HttpError(
+        503,
+        '协议转译已开启，但转译层没有启动；重启 icolink 或先关闭转译再试',
+        'bridge_unavailable',
+      );
+    }
+  }
+
+  const harnesses = ids.map((id) => config.findHarness(id)).filter(Boolean);
+  if (harnesses.length !== ids.length) {
+    throw new HttpError(400, '存在无法识别的 Harness', 'harness_unknown');
+  }
+  const missing = harnesses.filter((item) => !item.detected);
+  if (missing.length) {
+    throw new HttpError(
+      400,
+      `这些 Harness 没有安装：${missing.map((item) => item.name).join('、')}`,
+      'harness_missing',
+    );
+  }
+
+  // 本次任务临时指定的模型只作用于这一次：克隆一份，不回写配置。
+  // 用户「这一次想用 A、下一次想用 B」是常态，为此改一次全局设置再改回来
+  // 既费事又容易忘了还原。
+  const picked = input.models && typeof input.models === 'object' ? input.models : {};
+  const effective = harnesses.map((item) => {
+    const want = picked[item.id];
+    if (typeof want !== 'string') return item;
+    const model = want.trim().slice(0, 80);
+    // 与 config.sanitizeModel 同口径：这个值可能被替换进命令行参数。
+    if (!model || /[\u0000\r\n"%]/.test(model)) return item;
+    // 没有落地方式的 Harness 收下这个值只会造成「界面写着在用、请求没带」。
+    if (!item.modelApplies) return item;
+    return { ...item, model };
+  });
+  return { harnesses, effective };
+}
+
+/**
+ * 指令、任务图、项目范围、权限与 cwd。四项都走 admission/security 里
+ * 已有的实现，这里只决定调用顺序——顺序本身就是校验顺序。
+ */
+function resolveScope(input, { config, projects }) {
+  const prompt = String(input.prompt || '').trim();
+  if (!prompt) throw new HttpError(400, '指令不能为空', 'prompt_required');
+  if (prompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
+
+  // 图与模式的解析在 orchestrator/admission.js：有图一律 lead，图必须先校验。
+  const { graph, mode } = resolveGraphAndMode(input);
+  // 项目范围（P-309）：三个入口（HTTP / CLI / 人工接管）共用同一份校验。
+  const { project, projectId, projectRoots } = resolveProjectScope(input, {
+    projects,
+    workspaceRoots: config.settings.workspaceRoots,
+  });
+  // 权限是「这一次」的：每次 start() 都重新解析，不缓存上一次的结论。
+  // 旧版把 fullAccess 放在 settings 里，打开一次之后每一轮都自动带上，
+  // 用户以为自己只是给某个任务放行——那正是「默默保留临时授权」。
+  const permission = resolvePermissionPolicy(input, config.settings);
+  const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
+    fullAccess: permission.mode === 'full',
+  });
+  return { prompt, graph, mode, project, projectId, projectRoots, permission, cwd };
+}
+
+/**
+ * 跨项目共享（A-409，只读）。
+ *
+ * 只接受**显式授权编号**：没有默认共享，也不按路径猜测。解析时会重新确认
+ * 「授权仍然指向目标项目」「路径还在源项目范围内」——授权建好之后源项目
+ * 的文件可能被移动或换成链接。
+ * 传了字符串/对象却在路由层被当成「没给」，用户会以为共享生效了。
+ */
+function resolveShared(input, { projectShares, projects, project }) {
+  if (input.imports !== undefined && input.imports !== null && !Array.isArray(input.imports)) {
+    throw new HttpError(400, 'imports 必须是共享授权编号的数组', 'share_imports_invalid');
+  }
+  const asked = Array.isArray(input.imports) ? input.imports : [];
+  if (!asked.length) return { crossProject: [], crossSection: '' };
+  if (!projectShares) {
+    throw new HttpError(409, '跨项目共享没有初始化（需要项目存储）', 'cross_project_unavailable');
+  }
+  const crossProject = projectShares.resolveImports(asked, { projectId: project?.id || '' });
+  const crossSection = buildCrossProjectPrompt(crossProject, (id) => projects?.get?.(id)?.name || '');
+  return { crossProject, crossSection };
+}
+
+/**
+ * 跨项目任务依赖（A-409）。
+ *
+ * 运行可以显式声明「等另一条运行结束再开始」。只记录 id 与它开始时的状态；
+ * 等待发生在 #execute 里（不阻塞 start 的返回），失败/超时都会让本次运行
+ * 以依赖失败收尾，而不是悄悄照跑。
+ */
+function resolveDependencies(input, store) {
+  if (
+    input.dependsOnRuns !== undefined &&
+    input.dependsOnRuns !== null &&
+    !Array.isArray(input.dependsOnRuns)
+  ) {
+    throw new HttpError(400, 'dependsOnRuns 必须是运行 id 的数组', 'dependency_invalid');
+  }
+  const asked = Array.isArray(input.dependsOnRuns) ? input.dependsOnRuns : [];
+  if (asked.length > 8) throw new HttpError(400, '最多依赖 8 条运行', 'dependency_too_many');
+
+  const dependsOn = [];
+  for (const rawId of [...new Set(asked.map((item) => String(item || '').trim()).filter(Boolean))]) {
+    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(rawId)) {
+      throw new HttpError(400, `依赖的运行 id 不合法：${rawId}`, 'dependency_invalid');
+    }
+    const dep = store.get(rawId) || store.ensureRun?.(rawId) || null;
+    if (!dep) throw new HttpError(400, `依赖的运行 ${rawId} 不存在`, 'dependency_missing');
+    dependsOn.push({ runId: dep.id, projectId: dep.projectId || '', stateAtStart: dep.state });
+  }
+  if (asked.length && !dependsOn.length) {
+    throw new HttpError(400, 'dependsOnRuns 里没有合法的运行 id', 'dependency_invalid');
+  }
+  return dependsOn;
+}
+
+/**
+ * 输入材料（A-408）。
+ *
+ * 材料在这里统一登记（路径校验、状态、抽取正文），而不是让前端把路径
+ * 直接拼进指令。理由见 src/materials.js：没有登记就没有审计，没有能力
+ * 筛选就会把图片发给只会读文本的 CLI。
+ *
+ * 超过上限就拒绝，不静默切片：第 13 份被丢掉时，用户看到的清单里根本
+ * 没有它，也不知道自己少了什么。路由层也拦一次，这里是第二个入口
+ * （分支 / 续跑 / 测试都直接调 start）。
+ */
+function resolveMaterials(input, { config, cwd, effective, crossSection }) {
+  const asked = Array.isArray(input.materials) ? input.materials : [];
+  if (asked.length > MATERIAL_LIMITS.maxFiles) {
+    throw new HttpError(
+      400,
+      `一次最多带 ${MATERIAL_LIMITS.maxFiles} 份材料，这次给了 ${asked.length} 份`,
+      'materials_too_many',
+    );
+  }
+  const materials = asked.length ? assembleMaterials(asked, { cwd }) : [];
+  let picked = effective;
+  if (materials.length && needsVision(materials)) {
+    // 图片只能交给声明过图片输入能力的参与者：能力画像里 imageInput === true。
+    // unknown / false 都不算——把图发给读不了的 CLI，等于静默丢掉一张图。
+    const profiles = typeof config.capabilityProfiles === 'function' ? config.capabilityProfiles() : {};
+    picked = effective.filter((harness) => profiles?.[harness.id]?.entries?.imageInput?.value === true);
+    if (!picked.length) {
+      const images = materials.filter((item) => item.mediaCategory === 'image').length;
+      throw new HttpError(
+        409,
+        `这次任务带了 ${images} 张图片，但没有任何参与者声明了图片输入能力（能力画像里 imageInput 未确认）；` +
+          '请换一个支持多模态的 Harness，或移除图片后重试',
+        'materials_need_vision',
+      );
+    }
+  }
+  // 两个版本：规划阶段连正文一起给（主管要先知道材料里有什么），
+  // 子任务只给清单与路径（同一份正文注入 N 次纯属浪费）。
+  const materialPrompts = materials.length
+    ? {
+        full: buildMaterialsPrompt(materials, { inlineText: true }),
+        manifest: buildMaterialsPrompt(materials),
+      }
+    : null;
+  // 跨项目段与材料段合并成一份：两者都进规划、都以 manifest 形式进子任务。
+  const promptSections =
+    crossSection || materialPrompts
+      ? {
+          full: [crossSection, materialPrompts?.full].filter(Boolean).join('\n\n'),
+          manifest: [crossSection, materialPrompts?.manifest].filter(Boolean).join('\n\n'),
+        }
+      : null;
+  return { effective: picked, materials, promptSections };
+}
+
+/** 环境变量名单、是否汇总、由谁汇总。 */
+function resolveRuntime(input, effective) {
+  // 记「名单」不记值：变量值可能就是密钥，不能因为要审计就落进会话文件。
+  const envPolicy = {};
+  for (const harness of effective) envPolicy[harness.id] = envPolicyFor(harness);
+  // 用筛选后的名单判定：视觉筛选把参与者收到 1 人时，再跑一次「汇总自己」
+  // 只是一次白付的模型调用，而且那一份 prompt 里只有一个人说过的话。
+  const synthesize = input.synthesize !== false && effective.length > 1;
+  // 汇总也要用本次选定的模型：用原始 harnesses 会让汇总那一步退回已保存的
+  // 模型，同一轮里前后换了模型，对比就失去意义。
+  const synthesizer = effective.find((item) => item.id === input.synthesizerId) || effective[0];
+  return { envPolicy, synthesize, synthesizer };
+}
+
+/**
+ * 只有显式给了超时才算「用户指定的上限」；没给就留 0，交给每个 Harness
+ * 自己的配置（见 stepTimeoutMs）。老写法把全局默认也塞进 run.timeoutMs，
+ * 于是「没指定」和「指定成全局默认」变成同一个值，谁也没法再区分。
+ */
+function resolveTimeout(input) {
+  if (input.timeoutMs == null || String(input.timeoutMs).trim() === '') return null;
+  return clampInt(input.timeoutMs, 10_000, 3_600_000, 0);
+}
+
+/**
+ * 预算（O-210）：设置里的默认，加上这次请求的覆盖。两处都没写就是
+ * 「不设上限」——默认值不能凭空长出一条用户没设过的限制。
+ */
+function resolveBudget(input, config, harnesses) {
+  const budget = new RunBudget({
+    limits: resolveLimits(config.settings, input.budget || {}),
+    policy: normalizePolicy(input.budget?.policy ?? config.settings?.budget?.policy, BUDGET_POLICIES.STOP),
+  });
+  // 参与者人数在建账时就已知，不等第一个任务开跑。上限写 3 而名单有 5 个人时，
+  // 用户应该立刻看到「超了」，而不是跑到第三个人才停。
+  budget.noteAgents(harnesses.map((item) => item.id));
+  return budget;
+}
+
+/**
+ * @param {object} input 运行请求（HTTP body / CLI 参数归一后的对象）
+ * @param {{ config: object, projects: object, projectShares: object, store: object }} deps
+ * @returns {object} spec：execution-ready 的参与者、范围、材料、权限与预算
+ */
+export function buildRunSpec(input, deps) {
+  const { config } = deps;
+  const { harnesses, effective } = selectHarnesses(input, config);
+  const scope = resolveScope(input, deps);
+  const { crossProject, crossSection } = resolveShared(input, {
+    projectShares: deps.projectShares,
+    projects: deps.projects,
+    project: scope.project,
+  });
+  const dependsOn = resolveDependencies(input, deps.store);
+  const prepared = resolveMaterials(input, {
+    config,
+    cwd: scope.cwd,
+    effective,
+    crossSection,
+  });
+  const runtime = resolveRuntime(input, prepared.effective);
+  return {
+    harnesses,
+    ...scope,
+    ...prepared,
+    ...runtime,
+    crossProject,
+    dependsOn,
+    askedTimeout: resolveTimeout(input),
+    budget: resolveBudget(input, config, harnesses),
+  };
+}
