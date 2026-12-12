@@ -384,16 +384,46 @@ function blocksOfOpenAI(content) {
   return blocks;
 }
 
-export function toAnthropicRequest(body, report) {
-  if (!body || typeof body !== 'object') {
-    return { model: '', max_tokens: 4096, messages: [], stream: false };
+/** assistant 消息里的工具调用：对象原样用，字符串按 JSON 解析（坏 JSON 留警告）。 */
+function assistantBlocks(message, report) {
+  const blocks = blocksOfOpenAI(message.content);
+  for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+    const raw = call?.function?.arguments;
+    let input = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      // 有些客户端直接给对象（非标准但意图明确），原样使用即可，
+      // 不要 JSON.parse 一个对象再 catch 成 {}。
+      input = raw;
+    } else {
+      const parsed = normalizeToolArguments(raw);
+      if (parsed.ok) {
+        input = JSON.parse(parsed.json);
+      } else {
+        // 预检已经把这种请求拦成 400 了（见 protocols.js），这里只是不让
+        // 直接调用转换函数的代码拿到一个会抛异常的半成品。仍然要留痕：
+        // 静默换成 {} 会让工具以空参数执行。
+        report?.warn?.('tool_arguments_invalid');
+      }
+    }
+    blocks.push({
+      type: 'tool_use',
+      id: call.id,
+      name: String(call.function?.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
+      input,
+    });
   }
+  return blocks;
+}
+
+/**
+ * 逐条消息转换。Anthropic 要求同一轮的多个 tool_result 放在一条 user 消息里；
+ * 连续 push 多条 user 会被上游判成角色不交替。
+ */
+function convertMessages(body, report) {
   const systemParts = [];
   const messages = [];
   let pendingToolResults = [];
 
-  // Anthropic 要求同一轮的多个 tool_result 放在一条 user 消息里；连续 push
-  // 多条 user 会被上游判成角色不交替。
   const flushToolResults = () => {
     if (!pendingToolResults.length) return;
     messages.push({ role: 'user', content: pendingToolResults });
@@ -417,32 +447,7 @@ export function toAnthropicRequest(body, report) {
     }
     flushToolResults();
     if (message.role === 'assistant') {
-      const blocks = blocksOfOpenAI(message.content);
-      for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
-        const raw = call?.function?.arguments;
-        let input = {};
-        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-          // 有些客户端直接给对象（非标准但意图明确），原样使用即可，
-          // 不要 JSON.parse 一个对象再 catch 成 {}。
-          input = raw;
-        } else {
-          const parsed = normalizeToolArguments(raw);
-          if (parsed.ok) {
-            input = JSON.parse(parsed.json);
-          } else {
-            // 预检已经把这种请求拦成 400 了（见 protocols.js），这里只是不让
-            // 直接调用转换函数的代码拿到一个会抛异常的半成品。仍然要留痕：
-            // 静默换成 {} 会让工具以空参数执行。
-            report?.warn?.('tool_arguments_invalid');
-          }
-        }
-        blocks.push({
-          type: 'tool_use',
-          id: call.id,
-          name: String(call.function?.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
-          input,
-        });
-      }
+      const blocks = assistantBlocks(message, report);
       if (blocks.length) messages.push({ role: 'assistant', content: blocks });
       continue;
     }
@@ -450,25 +455,60 @@ export function toAnthropicRequest(body, report) {
     if (blocks.length) messages.push({ role: 'user', content: blocks });
   }
   flushToolResults();
+  return { systemParts, messages };
+}
 
-  // Anthropic 没有 JSON 模式，只能用一句系统指令表达同样的意图。
-  // 这不是等价物：json_object 能保证语法，提示词只能尽量。
+/**
+ * Anthropic 没有 JSON 模式，只能用一句系统指令表达同样的意图。
+ * 这不是等价物：json_object 能保证语法，提示词只能尽量。
+ */
+function formatInstruction(body, report) {
   const format = body.response_format?.type;
   if (format === 'json_object') {
-    systemParts.push('请只输出一个合法的 JSON 对象，不要包含 Markdown 代码块或任何解释文字。');
-  } else if (format === 'json_schema') {
-    const schema = body.response_format?.json_schema?.schema;
-    // 不美化：缩进会让序列化结果随嵌套深度近似平方增长。
-    let serialized = '{}';
-    try {
-      serialized = JSON.stringify(schema ?? {});
-    } catch {
-      report?.warn?.('response_format_degraded');
-      serialized = '{}';
-    }
-    systemParts.push(`请只输出一个合法的 JSON，并且符合下面的 JSON Schema：\n${serialized}`);
-    report?.warn?.('response_format_degraded');
+    return '请只输出一个合法的 JSON 对象，不要包含 Markdown 代码块或任何解释文字。';
   }
+  if (format !== 'json_schema') return '';
+  const schema = body.response_format?.json_schema?.schema;
+  // 不美化：缩进会让序列化结果随嵌套深度近似平方增长。
+  let serialized = '{}';
+  try {
+    serialized = JSON.stringify(schema ?? {});
+  } catch {
+    report?.warn?.('response_format_degraded');
+    serialized = '{}';
+  }
+  report?.warn?.('response_format_degraded');
+  return '请只输出一个合法的 JSON，并且符合下面的 JSON Schema：\n' + serialized;
+}
+
+/** OpenAI 的 tools / tool_choice → Anthropic 的 tools / tool_choice。 */
+function convertTools(body) {
+  if (!Array.isArray(body.tools) || !body.tools.length) return {};
+  const tools = body.tools
+    .filter((tool) => tool?.function?.name)
+    .map((tool) => ({
+      name: tool.function.name,
+      ...(tool.function.description ? { description: tool.function.description } : {}),
+      input_schema: tool.function.parameters || { type: 'object', properties: {} },
+    }));
+  const pick = body.tool_choice;
+  let toolChoice;
+  if (pick === 'required') toolChoice = { type: 'any' };
+  else if (pick === 'none') toolChoice = { type: 'none' };
+  else if (pick && typeof pick === 'object' && pick.function?.name) {
+    toolChoice = { type: 'tool', name: pick.function.name };
+  }
+  return { tools, toolChoice };
+}
+
+export function toAnthropicRequest(body, report) {
+  if (!body || typeof body !== 'object') {
+    return { model: '', max_tokens: 4096, messages: [], stream: false };
+  }
+  const { systemParts, messages } = convertMessages(body, report);
+  const instruction = formatInstruction(body, report);
+  if (instruction) systemParts.push(instruction);
+  const { tools, toolChoice } = convertTools(body);
 
   const payload = {
     model: body.model,
@@ -491,21 +531,8 @@ export function toAnthropicRequest(body, report) {
   if (Array.isArray(body.stop) && body.stop.length) {
     payload.stop_sequences = body.stop.slice(0, BRIDGE_LIMITS.stopSequences['anthropic-messages']);
   }
-  if (Array.isArray(body.tools) && body.tools.length) {
-    payload.tools = body.tools
-      .filter((tool) => tool?.function?.name)
-      .map((tool) => ({
-        name: tool.function.name,
-        ...(tool.function.description ? { description: tool.function.description } : {}),
-        input_schema: tool.function.parameters || { type: 'object', properties: {} },
-      }));
-    const pick = body.tool_choice;
-    if (pick === 'required') payload.tool_choice = { type: 'any' };
-    else if (pick === 'none') payload.tool_choice = { type: 'none' };
-    else if (pick && typeof pick === 'object' && pick.function?.name) {
-      payload.tool_choice = { type: 'tool', name: pick.function.name };
-    }
-  }
+  if (tools) payload.tools = tools;
+  if (toolChoice) payload.tool_choice = toolChoice;
   return payload;
 }
 
