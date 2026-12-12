@@ -5,6 +5,17 @@
 
 ## 未发布
 
+### 结构治理收尾（Batch 6）
+
+- 运行路由按端点拆开（`handleRuns` 复杂度 158 → 0）；`start` 的输入归一迁到
+  `src/orchestrator/run-spec.js`（`start` 351 行 → 约 110 行）；`mcp-clients`
+  按动作拆开（复杂度 76 → 0）。行为、错误码、退出码均未改变。
+- 清掉全部 20 处未使用变量与三处死常量；ESLint 警告 160 → **130**，
+  `no-unused-vars` 归零；单测 1,391 / 0 失败。
+- 移除 `npm run format:check`：全仓 192 个文件未格式化，一次全仓格式化还会
+  暴露 288 + 102 条缺失的英文映射（`test/i18n.test.js` 会红）。`format`
+  保留为手工工具；恢复门禁的顺序写在 `docs/architecture/quality-baseline.md`。
+
 ### 编排层并发原语拆分（Batch 5 开始）
 
 - `Semaphore`、单 Harness 的 lane 上限与槽位申请顺序迁到

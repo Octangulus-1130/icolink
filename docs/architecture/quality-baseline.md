@@ -5,17 +5,16 @@
 
 本文保留"基线快照"与"当前读数"两组数字；结构治理的结论、偏差与剩余工作见
 [`refactor-plan.md`](./refactor-plan.md)。下文"基线"指 `09fc781`，"当前"指
-2026-12-12 的 `430671c`。
+2026-12-12 收尾后的 `main`。
 
 ## 工具与入口
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 157 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 130 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
 | `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 203） |
-| `npm run format` | Prettier 写入 | — |
-| `npm run format:check` | Prettier 只检查 | 暂不接 CI：基线 195 → 当前 **192** 个文件未格式化 |
+| `npm run format` | Prettier 写入 | —（手工用；`format:check` 已移除） |
 
 代码质量作业只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在
 出现循环依赖时失败；单测、浏览器 E2E 与严格视觉审计由各自作业负责。等存量
@@ -25,11 +24,11 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **157** warning。
+- 基线 0 error / 160 warning；当前 0 error / **130** warning。
 - 基线规则分布（`→` 后为当前值）：
-  - `complexity`：102 → **107**
-  - `no-unused-vars`：23 → 21
-  - `max-lines-per-function`：20 → 19
+  - `complexity`：102 → **104**
+  - `no-unused-vars`：23 → **0**
+  - `max-lines-per-function`：20 → 16
   - `max-lines`：15 → 10
 - 基线告警最集中的文件：
   - `src/orchestrator.js`（16）
@@ -47,17 +46,18 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 | 区域 | 基线最坏复杂度 | 当前 | 现在的位置 |
 | --- | ---: | ---: | --- |
-| 路由 | 571 | **158** | `src/routes/runs.js#handleRuns` |
-| 编排 | 121 | **99** | `src/orchestrator.js#start` |
+| 路由 | 571 | **56** | `src/routes/artifacts.js` |
+| 编排 | 121 | **51** | `src/orchestrator.js#branchRun` |
 | 前端主控 | 114 | **45** | `public/app/controllers/composer.js` |
 | 工作流编辑器 | 55 | **38** | `public/workflows/node-card.js` |
 | MCP 工具 | 144 | **68** | `src/mcp-tools/dispatch.js` |
-| CLI | 76 | **76** | `bin/commands/mcp-clients.js` |
+| CLI | 76 | **68** | `bin/commands/audit.js` |
 | 配置 | 72 | **72** | `src/config.js#updateOverride` |
 | 存储 | 33 | **27** | `src/store.js` |
 
 门禁：改动文件的单函数复杂度 ≤ 40、单文件 ≤ 800 行；存量白名单见
-`refactor-plan.md` §7。三个没降的（158 / 76 / 72）是下一步的对象。
+`refactor-plan.md` §7。只剩 `config.js#updateOverride`（72）一处与基线完全持平，
+其余都在下降；`routes/runs.js` 从 158 归零、`commands/mcp-clients.js` 从 76 归零。
 
 ### 循环依赖
 
@@ -67,20 +67,21 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 ### 格式化
 
 - Prettier 已配置（单引号、分号、110 列、保留现有换行符）。
-- 基线 195 个文件未格式化，当前 **192** 个——只跟着改动的文件推进，总量几乎
-  没动。**一次性全仓格式化仍不做**：会制造数千行与业务无关的 diff，掩盖真正
-  的结构改动。
-- 但现状是"脚本在、门禁不在、数字不降"，必须在 `refactor-plan.md` §6.4 里
-  做一次决定：要么单开一个纯格式提交后接入 CI，要么删掉 `format:check`。
+- 全仓仍有 192 个文件未格式化。试过一次 `npm run format`：190 个文件、
+  +17,414 / −8,613 行，并让 `test/i18n.test.js` 当场变红——`index.html` 288 条、
+  `public/` 模块 102 条文案没有英文映射，此前被引号风格挡住了扫描。
+- 结论：**不接全仓格式化**。`format:check` 已从 `package.json` 移除，`format`
+  保留为手工工具；新文件用 `npx prettier --check <file>` 自查。
+- 要恢复门禁，顺序不能反：补英文映射 → 单开一个纯格式提交 → 再进 CI。
 
 ## 收紧顺序
 
-1. 新增/拆出的文件必须通过 `format:check` 与 `lint`。
+1. 新增/拆出的文件按 Prettier 风格写，`npx prettier --check <file>` 通过。
 2. 每完成一个结构批次，把对应文件的**最坏单函数复杂度**压到 40 以下；
    不再以"清空告警条数"为目标（拆分会让条数上升）。
-3. 三个存量热点（`routes/runs.js` 158、`commands/mcp-clients.js` 76、
-   `config.js` 72）处理完后，才讨论 `lint:strict`。
-4. `format:check` 先定去留，再谈接入 CI。
+3. `routes/runs.js`（158）与 `commands/mcp-clients.js`（76）已归零；下一个是
+   `config.js#updateOverride`（72）与 `commands/audit.js`（68）。
+4. `format:check` 不恢复，除非上面"格式化"的三步走完。
 
 ## 不做的事
 

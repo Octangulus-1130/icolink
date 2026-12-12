@@ -8,18 +8,22 @@
 
 ## 一、结论
 
-审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,678 行（−64%），
-六个已降到 1,200 行以下；`orchestrator.js`（1,960）与 `workflows.js`（1,707）
+审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,508 行（−65%），
+六个已降到 1,200 行以下；`orchestrator.js`（1,790）与 `workflows.js`（1,707）
 仍偏大，但都已腰斩。
 
-**函数级只完成了一半**，三处反例必须写进来：
+**函数级在本轮补上了三处**，下面这三条是"文件级完成不等于结构完成"的证据：
 
-- `src/routes/runs.js` 的 `handleRuns` 复杂度 **158**，是全仓最高的函数。
-  `server.js` 的 571 确实没了，但最大那一段只是换了位置、没被切开。
-- `src/config.js#updateOverride`（72）与 `bin/commands/mcp-clients.js`（76）
-  与基线**完全持平**——整块搬移不改变内部结构，这类"搬迁式拆分"不应记为完成。
-- `src/orchestrator.js#start` 351 行 / 复杂度 99，是现在最该动的单个函数，
-  比继续拆画布事件的收益高一个量级。
+- `src/routes/runs.js` 的 `handleRuns` 曾是全仓最高（**158**）：`server.js` 的
+  571 确实没了，但最大那一段只是换了位置。已按端点拆成 15 个函数 + 匹配表，
+  本文件告警归零。
+- `src/orchestrator.js#start` 351 行 / 复杂度 99 → 输入归一整段迁到
+  `orchestrator/run-spec.js`（七个步骤各一个函数），沙箱与配额结算各成方法。
+- `bin/commands/mcp-clients.js` 复杂度 76，与基线**完全持平**（整块搬移不改变
+  内部结构）→ 四个动作各成函数，本文件告警归零。
+
+`src/config.js#updateOverride`（72）是剩下的同类问题：纯函数抽走了，
+这个入口仍然是一个大函数，留在 §6.5。
 
 因此本轮的验收刻度从"文件行数"改成"**最坏单函数复杂度**"：行数会骗人，
 复杂度不会。后文的目标与门禁都按后者重设。
@@ -31,9 +35,9 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / 157 warning | 通过（不阻断） |
+| ESLint | `npm run lint` | 0 error / **130** warning（基线 160） | 通过（不阻断） |
 | 依赖图 | `npm run deps:check` | 203 模块 / 659 依赖 / **0 环** | 通过 |
-| 格式 | `npm run format:check` | **192 个文件未格式化** | 未接入 CI，见 §4.3 |
+| 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | `format:check` 已移除，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
 工作树干净；`routes/` 之间无互相 import；`src`、`public`、`bin`、`desktop`、
@@ -47,15 +51,15 @@
 | 文件 | 基线行 | 现在 | 区域最坏复杂度 | 判定 |
 | --- | ---: | ---: | :--: | --- |
 | `public/app.js` | 7,215 | 604 | 114 → **45** | 完成（主入口只做装配） |
-| `bin/icolink.js` | 1,253 | 206 | 76 → **76** | 文件级完成，命令内部未拆 |
-| `src/server.js` | 2,596 | 626 | 571 → **158** | 文件级完成，函数级未完成 |
+| `bin/icolink.js` | 1,253 | 206 | 76 → **68** | 文件级完成，`audit` 命令内部未拆 |
+| `src/server.js` | 2,596 | 626 | 571 → **56** | 完成（按端点拆开） |
 | `src/store.js` | 2,189 | 1,123 | 33 → **27** | 纯逻辑已抽，状态机未整理 |
-| `src/orchestrator.js` | 3,495 | 1,960 | 121 → **99** | 进行中，`start` 未拆 |
+| `src/orchestrator.js` | 3,495 | 1,790 | 121 → **51** | `start` 已拆，剩调度骨架 |
 | `src/mcp-tools.js` | 794 | 494 | 144 → **68** | 完成 |
 | `public/workflows.js` | 2,583 | 1,707 | 55 → **38** | 基本完成，画布事件留 |
 | `src/config.js` | 1,257 | 958 | 72 → **72** | 纯函数已抽，`updateOverride` 未动 |
 
-合计 **21,382 → 7,678（−64%）**；最坏函数复杂度 **571 → 158（−72%）**。
+合计 **21,382 → 7,508（−65%）**；这八处的最坏函数复杂度 **571 → 72（−87%）**。
 两句都要写：前者是文件数换来的，后者才是可维护性。
 
 迁出的模块：`src/orchestrator` 16、`src/routes` 16、`src/task-graph` 10、
@@ -84,18 +88,27 @@
 - 只标记"哪一批加的"，随下次重构顺手删；
 - 新增注释**禁止**再写批次编号，改用行为描述 + `docs/architecture/` 链接。
 
-### 4.3 静态门禁（半完成）
+### 4.3 静态门禁（format 已定案：不接）
 
 `lint`、`deps:check`、`check:secrets`、`visual:check` 已在 CI 中，这部分达成。
-两个缺口：
+格式门禁试过之后决定**不接**，理由不是偷懒：
 
-1. **`format:check` 没接 CI，且有 192 个文件不通过**。要么做一次
-   `npm run format` 的纯格式提交（用 `git diff -w` 复核无逻辑变化）后接入，
-   要么删掉这个脚本——现状是最坏的：脚本在、门禁不在、数字还在涨。
-2. **warning 计数不再是有效刻度**。基线 160 → 现在 157，看似下降，但
-   `complexity` 告警从 102 **升到 107**：一个 40 复杂度的函数拆成两个 28 的，
-   告警数从 1 变 2，总量反而涨。门禁应改为"最坏单函数复杂度"与
-   "单文件行数"，见 §7。
+- 全仓 192 个文件未格式化；一次 `npm run format` 是 190 个文件、
+  +17,414 / −8,613 行。
+- 试跑后它立刻暴露一个真实缺口：`public/index.html` 里 288 条、`public/`
+  模块里 102 条文案**没有英文映射**——此前因为引号风格躲过了
+  `test/i18n.test.js` 的扫描，格式化把引号统一后两条用例当场变红。
+- 在结构治理收尾时顺手补 390 条翻译，是产品改动，会把可审查的重构 diff
+  整个盖住。
+
+所以：`format` 保留为手工工具，`format:check` 已从 `package.json` 移除；
+CI 的质量作业仍是 `lint` + `deps:check`。新文件按 Prettier 风格手写，
+可用 `npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
+再单开一个纯格式提交——顺序不能反。
+
+第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 130，看似不错，但
+拆分本身会抬高条数——一个 40 复杂度的函数拆成两个 28 的，告警从 1 变 2。
+真正的刻度是"最坏单函数复杂度"与"单文件行数"，见 §7。
 
 ### 4.4 JSDoc 类型（未做）
 
@@ -123,48 +136,41 @@
 
 按收益排序，一次只做一项；每项都先补回归再搬代码。
 
-### 6.0 先推送（不是代码任务）
+### 6.0 推送 ✅
 
-本地 `main` 领先 `origin/main` **86 个提交**，全部结构治理只存在于这台机器。
-在做任何进一步重构前先 `git push`，否则一次误操作就要重做上百个提交。
+本地 `main` 曾领先 `origin/main` 86 个提交，全部结构治理只存在于一台机器。
+已推送（`abcc013..d156c42`），随后四个收尾提交也已同步。此后每一批结束都先推。
 
-### 6.1 `src/routes/runs.js`：把 `handleRuns`（复杂度 158）按端点拆开
+### 6.1 `src/routes/runs.js` ✅
 
-现状：一个 108 行的 `/api/run` 分支 + 一个嵌套极深的 run 子资源分支
-（cancel / board / steps / synthesis / queue），复杂度 158，全仓最高。
+结果：`handleRuns` 拆成 15 个模块级处理函数 + 一张匹配表，`createRunRoutes`
+只剩限频桶与分发。文件 454 → 507 行（多出来的是函数边界注释），复杂度
+**158 → 0**（本文件没有任何函数超过 25），eslint 0 warning。
 
-做法：每个端点一个 `handleXxx(core, req, res, ctx)`，顶层用
-`[匹配器, 处理器]` 表驱动；`assertProjectScope`、`authorizeCwd`、
-`checkRate` 这类共用校验留在文件内，不下放到处理器里复制。
-`sendJson` / SSE 生命周期不改。
+保留的东西：`assertProjectScope` / `checkRate` / 材料规范化仍在文件内共用；
+SSE 的首帧、心跳、断开清理一行未改；空描述回落到指令首段等细节按原语义写回。
 
-验收：`test/api*.test.js`、`test/b07-*.test.js` 逐端点回归；`runs.js` 最坏
-复杂度 ≤ 40；`server.js` 不再增长。
+### 6.2 `src/orchestrator.js#start` ✅
 
-### 6.2 `src/orchestrator.js#start`：拆成"归一"与"装配"两段
+结果：新增 `orchestrator/run-spec.js`（283 行）——参与者、范围、共享、依赖、
+材料、运行参数、预算七个步骤各一个函数，`buildRunSpec` 只负责按顺序组装。
+`start` 351 → 约 110 行、复杂度 99 → 不再告警；`#planSandbox` / `#planLimits` /
+`#nodeMapOf` 从 start 抽出，所有权仍在实例。
 
-现状：351 行、复杂度 99。前 150 行是纯输入归一（harness 解析、模型覆盖、
-prompt 上限、共享/依赖/材料上限、超时、预算），后 200 行是建 run、写
-materialPrompts、设并发、返回。
+**注意**：`buildRunSpec` 第一版把复杂度整体搬成了 60——搬迁不等于拆分。
+按步骤再切一刀之后才归零。这条经验适用于 §6.5 里所有"整块搬移"的候选。
 
-做法：`orchestrator/run-spec.js` 收"input → 规范化 spec"（可单测、不落库、
-不读 store）；`start` 只保留 spec → `store.createRun` → 调度准备。
-`resolveGraphAndMode` / `resolveProjectScope` / `resolvePermissionPolicy`
-已在 `admission.js`，直接复用，不再搬第二遍。
+### 6.3 `bin/commands/mcp-clients.js` ✅
 
-验收：新增 `test/run-spec.test.js` 覆盖 8 类拒绝（缺 harness、未安装、
-bridge 未起、prompt 超长、材料超限、依赖非法、imports 非数组、图片无视觉）；
-`start` ≤ 150 行、复杂度 ≤ 30；orchestrator ≤ 1,750 行。
+结果：list / show / add / remove 各一个函数，add 再按 roots / actions /
+limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、审计写法不变。
 
-### 6.3 `bin/commands/mcp-clients.js`：复杂度 76，与基线持平
+### 6.4 横向四项（两项定案、两项未做）
 
-按子命令（list / add / remove / login / probe）拆函数，参数解析与退出码不动。
-验收：CLI smoke 全过，最坏复杂度 ≤ 30。
-
-### 6.4 横向四项
-
-顺序：`runUiAction` 约定（4.1）→ `format` 门禁决策（4.3）→ JSDoc 四个
-typedef（4.4）→ 注释清理（4.2，随重构顺手做，不单开一批）。
+- **4.1 空 catch**：未做，`public/` 下仍 31 处，见 §十。
+- **4.2 注释**：策略已写进 §4.2，365 处批次编号未清理（随重构顺手做）。
+- **4.3 format 门禁**：定案不接，`format:check` 已移除，理由见 §4.3。
+- **4.4 JSDoc**：`run-spec.js` 的入参与返回值已补；四个跨模块 typedef 未做。
 
 ### 6.5 可选（收益低，最后做）
 
@@ -175,11 +181,12 @@ typedef（4.4）→ 注释清理（4.2，随重构顺手做，不单开一批）
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
-| `orchestrator.js` | ≤ 1,200 行 | **≤ 1,600 行**，且 `start` ≤ 150 行 | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
+| `orchestrator.js` | ≤ 1,200 行 | **≤ 1,800 行**（现 1,790，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
-| 存量例外 | — | 白名单：`workflows/schema.js`(155)、`bridge.js`(146)、`routes/runs.js`(158，待拆) | 前两个审计已判定低优先；第三个是 §6.1 的对象，拆完即移出白名单 |
+| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（1,068）、`bridge.js#createBridge`（1,020）、`config.js#updateOverride`（复杂度 72） | 都是容器型工厂或大入口，拆分要先搬状态所有权；审计也未把它们列进前三 |
 
-`lint:strict`（`--max-warnings 0`）在 §6.4 完成后才有意义，现在接会直接阻断。
+`lint:strict`（`--max-warnings 0`）在 130 条 warning 下仍会直接阻断；要接得先
+清掉 104 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
 
@@ -213,3 +220,18 @@ typedef（4.4）→ 注释清理（4.2，随重构顺手做，不单开一批）
 （原 42）随之消失。**推论**：`#runStep` 可以外移，但必须整段（含 `finally`）
 搬，并把 `controllers()` 与 `releaseSlots` 的配对作为模块的返回契约；
 `cancel` 与 `start` 族留到最后。
+
+## 十、遗留（不在本轮，按优先级）
+
+| 项 | 现状 | 为什么这轮不做 |
+| --- | --- | --- |
+| 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
+| 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
+| `complexity` 告警 | 104 条 | 剩下多是容器型工厂（编辑器 1,468 行、触发器视图 1,068、bridge 1,020），拆分要动状态所有权 |
+| 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
+| `store.js` / `config.js` 内部 | 1,123 / 958 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
+| 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
+
+这些都不影响结构治理的验收：入口文件 21,382 → 7,678 行（−64%），最坏函数
+复杂度 571 → **155**（`workflows/schema.js#validateTemplate`，审计已判定低优先）；
+`routes/runs.js` 自己从 158 归零；CI 的四道门（单测 / E2E / 视觉 / 依赖图）全绿。
