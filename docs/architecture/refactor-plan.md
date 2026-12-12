@@ -20,6 +20,32 @@ store 抽离后：见 git 历史。
 | `bin/icolink.js` | 206 | **Batch 3 完成**：`bin/commands/` 8 个命令模块 | — |
 | `src/mcp-tools.js` | 494 | **Batch 3 完成**：`queries.js` / `dispatch.js` | — |
 
+## 进度总览（2026-12-12）
+
+基线 `162c98b` → 当前。八个入口文件合计 **21,382 → 7,678 行（-64%）**：
+
+| 文件 | 基线 | 现在 | 缩减 | 状态 |
+| --- | ---: | ---: | ---: | --- |
+| `public/app.js` | 7,215 | 604 | 92% | Batch 4c 完成 |
+| `bin/icolink.js` | 1,253 | 206 | 84% | Batch 3 完成 |
+| `src/server.js` | 2,596 | 626 | 76% | Batch 2 完成 |
+| `src/store.js` | 2,189 | 1,123 | 49% | 序列化/清洗已抽出 |
+| `src/orchestrator.js` | 3,495 | 1,960 | 44% | Batch 5 进行中（16 模块） |
+| `src/mcp-tools.js` | 794 | 494 | 38% | Batch 3 完成 |
+| `public/workflows.js` | 2,583 | 1,707 | 34% | Batch 4d 基本完成（剩画布交互） |
+| `src/config.js` | 1,257 | 958 | 24% | bridge / harness schema 已抽出 |
+
+模块（各自职责见对应目录）：`src/orchestrator` 16、`src/routes` 16、
+`src/task-graph` 10、`public/workflows` 9、`bin/commands` 8、`src/audit` 6、
+`public/app` 5、`src/sandbox` 4、`src/http` 3、`src/store` 3、`src/config` 2、
+`src/mcp-tools` 2。
+
+单测：本轮开始时 1,346 通过 → 现在 **1,391 通过 / 0 失败**（18 跳过）。
+E2E 7/7、lint 0 error（157 warning，低于基线 161）、依赖图 203 模块 / 659 依赖 / 0 环。
+
+批次完成度：Batch 1–3 100%；Batch 4 ≈95%（画布交互仍在 `workflows.js`）；
+Batch 5 ≈85%（剩 `cancel` 与 `start/branchRun/resumeRun/retryTask`）。
+
 ## Batch 1（续）：纯逻辑抽离
 
 ### 1a. `store.js` 序列化/清洗
