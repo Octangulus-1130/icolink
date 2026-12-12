@@ -509,10 +509,11 @@ export function toAnthropicRequest(body, report) {
   return payload;
 }
 
-export function toOpenAIResponse(data, model, report) {
+/** 把 Anthropic 的 content 块分成正文与工具调用；不支持的块只留一条警告。 */
+function collectOpenAIBlocks(content, report) {
   const texts = [];
   const toolCalls = [];
-  for (const block of Array.isArray(data?.content) ? data.content : []) {
+  for (const block of Array.isArray(content) ? content : []) {
     if (block?.type === 'text' && block.text) texts.push(block.text);
     else if (block?.type === 'tool_use') {
       toolCalls.push({
@@ -527,6 +528,11 @@ export function toOpenAIResponse(data, model, report) {
       report?.warn?.('unsupported_block');
     }
   }
+  return { texts, toolCalls };
+}
+
+export function toOpenAIResponse(data, model, report) {
+  const { texts, toolCalls } = collectOpenAIBlocks(data?.content, report);
   const message = { role: 'assistant', content: texts.join('') || (toolCalls.length ? null : '') };
   if (toolCalls.length) message.tool_calls = toolCalls;
   const input = Number(data?.usage?.input_tokens) || 0;
@@ -553,9 +559,6 @@ function scrubSecrets(text, key, upstream) {
   return out;
 }
 
-/**
- * 建一个转换层实例。`getUpstream(id)` 每次请求才读，改了地址不用重建。
- */
 /** 读请求体：超限 413、JSON 坏 400；失败时已经写好响应，返回 undefined。 */
 async function readJsonBody(req, res, { maxBody, sendError }) {
   const declared = Number(req.headers['content-length'] || 0);
@@ -671,6 +674,9 @@ function jsonChoiceBlocks(data) {
   return { ok: true, blocks };
 }
 
+/**
+ * 建一个转换层实例。`getUpstream(id)` 每次请求才读，改了地址不用重建。
+ */
 export function createBridge({ getUpstream }) {
   const token = randomBytes(16).toString('hex');
   let server = null;
