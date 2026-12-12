@@ -79,6 +79,10 @@ export const STATIC_FILES = new Map([
   ['/workflows.js', ['workflows.js', 'text/javascript; charset=utf-8']],
   // A-405：触发器视图与编辑器一样是独立模块。
   ['/triggers.js', ['triggers.js', 'text/javascript; charset=utf-8']],
+  // Batch 6：触发器视图拆出的格式化、向导与测试结果三个模块。
+  ['/triggers-format.js', ['triggers-format.js', 'text/javascript; charset=utf-8']],
+  ['/triggers-wizard.js', ['triggers-wizard.js', 'text/javascript; charset=utf-8']],
+  ['/trigger-test-view.js', ['trigger-test-view.js', 'text/javascript; charset=utf-8']],
   ['/workflow-model.js', ['workflow-model.js', 'text/javascript; charset=utf-8']],
   ['/node-explain.js', ['node-explain.js', 'text/javascript; charset=utf-8']],
   ['/examples.js', ['examples.js', 'text/javascript; charset=utf-8']],
