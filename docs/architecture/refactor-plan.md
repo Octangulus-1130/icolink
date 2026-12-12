@@ -36,12 +36,12 @@
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
 | ESLint | `npm run lint` | 0 error / **130** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 203 模块 / 659 依赖 / **0 环** | 通过 |
+| 依赖图 | `npm run deps:check` | 204 模块 / 662 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | `format:check` 已移除，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
 工作树干净；`routes/` 之间无互相 import；`src`、`public`、`bin`、`desktop`、
-`scripts` 五个目录下 183 个 `.js` 文件，除三个 CLI 入口外**无孤儿模块**。
+`scripts` 五个目录下 184 个 `.js` 文件，除三个 CLI 入口外**无孤儿模块**。
 
 ## 三、八个入口文件：行数与最坏复杂度
 
