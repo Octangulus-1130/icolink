@@ -904,10 +904,12 @@ export function createBridge({ getUpstream }) {
       },
     });
 
-    // 上游回的是完整 JSON（多半是不认 stream 参数的网关）：把它拆成同序的
-    // block 事件交给 send，流客户端拿到的仍是一条正常的 Anthropic 流，
-    // 而不是「200 + 空正文」。这一步不做的话，正文和 tool_use 会被静默吞掉。
-    if (!/text\/event-stream/i.test(response.headers.get('content-type') || '')) {
+    /**
+     * 上游回完整 JSON（多半是不认 stream 参数的网关）：拆成同序的 block 事件
+     * 交给 send，流客户端拿到的仍是一条正常的 Anthropic 流。
+     */
+    async function relayJsonBody(response) {
+
       const { text: raw, truncated } = await readBodyLimited(response, MAX_JSON_BODY, armIdle);
       let data;
       try {
@@ -964,6 +966,12 @@ export function createBridge({ getUpstream }) {
       });
       send('message_stop', { type: 'message_stop' });
       finish();
+      return;
+    
+    }
+
+    if (!/text\/event-stream/i.test(response.headers.get('content-type') || '')) {
+      await relayJsonBody(response);
       return;
     }
 
