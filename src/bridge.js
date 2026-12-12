@@ -556,6 +556,79 @@ function scrubSecrets(text, key, upstream) {
 /**
  * 建一个转换层实例。`getUpstream(id)` 每次请求才读，改了地址不用重建。
  */
+/** 读请求体：超限 413、JSON 坏 400；失败时已经写好响应，返回 undefined。 */
+async function readJsonBody(req, res, { maxBody, sendError }) {
+  const declared = Number(req.headers['content-length'] || 0);
+  if (declared > maxBody) {
+    res.writeHead(413, { 'content-type': 'application/json' });
+    res.end(sendError('请求体过大'));
+    return undefined;
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBody) {
+      res.writeHead(413, { 'content-type': 'application/json' });
+      res.end(sendError('请求体过大'));
+      return undefined;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  } catch {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(sendError('请求体不是合法 JSON'));
+    return undefined;
+  }
+}
+
+/**
+ * 客户端断开 + 上游空闲/总时长两道闸。
+ * 断开时要立刻掐掉上游，否则网关那边会按 token 继续跑到超时；不能用 req 的
+ * close，它在请求体读完时就触发了。空闲计时器每收到一块流就重置。
+ */
+function createUpstreamGuard(res) {
+  const clientGone = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) clientGone.abort();
+  });
+  const upstreamAbort = new AbortController();
+  let idleTimer = null;
+  let maxTimer = null;
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => upstreamAbort.abort(new Error('upstream_idle')), UPSTREAM_IDLE_TIMEOUT_MS);
+    if (typeof idleTimer.unref === 'function') idleTimer.unref();
+  };
+  const clearTimers = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    if (maxTimer) clearTimeout(maxTimer);
+    idleTimer = null;
+    maxTimer = null;
+  };
+  armIdle();
+  maxTimer = setTimeout(() => upstreamAbort.abort(new Error('upstream_max')), UPSTREAM_MAX_MS);
+  if (typeof maxTimer.unref === 'function') maxTimer.unref();
+  return { clientGone, upstreamAbort, armIdle, clearTimers };
+}
+
+/** 预检警告：先写响应头；流已开始后只能追加 SSE 注释行。 */
+function trackWarnings(review, res, wantsStream) {
+  const codes = new Set(review.warnings.map((item) => item.code));
+  const applyWarnings = () => {
+    if (codes.size) res.setHeader('x-icolink-warnings', [...codes].join(','));
+  };
+  const noteWarn = (code) => {
+    if (codes.has(code)) return;
+    codes.add(code);
+    if (wantsStream && res.headersSent) res.write(`: icolink-warning ${code}\n\n`);
+  };
+  applyWarnings();
+  return { noteWarn, applyWarnings };
+}
+
 export function createBridge({ getUpstream }) {
   const token = randomBytes(16).toString('hex');
   let server = null;
@@ -563,32 +636,11 @@ export function createBridge({ getUpstream }) {
   let starting = null;
 
   const handleMessages = async (req, res, harnessId) => {
-    const declared = Number(req.headers['content-length'] || 0);
-    if (declared > MAX_BODY) {
-      res.writeHead(413, { 'content-type': 'application/json' });
-      res.end(anthropicError('invalid_request_error', '请求体过大'));
-      return;
-    }
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > MAX_BODY) {
-        res.writeHead(413, { 'content-type': 'application/json' });
-        res.end(anthropicError('invalid_request_error', '请求体过大'));
-        return;
-      }
-      chunks.push(chunk);
-    }
-
-    let body;
-    try {
-      body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-    } catch {
-      res.writeHead(400, { 'content-type': 'application/json' });
-      res.end(anthropicError('invalid_request_error', '请求体不是合法 JSON'));
-      return;
-    }
+    const body = await readJsonBody(req, res, {
+      maxBody: MAX_BODY,
+      sendError: (message) => anthropicError('invalid_request_error', message),
+    });
+    if (body === undefined) return;
 
     // 预检必须在读上游、发任何字节之前：不支持的块要在这里 400，
     // 而不是先转发一份缺了图片的请求、再让模型按错误前提回答。
@@ -606,18 +658,9 @@ export function createBridge({ getUpstream }) {
       return;
     }
     const wantsStream = body.stream === true;
-    const warningCodes = new Set(review.warnings.map((item) => item.code));
-    const applyWarnings = () => {
-      if (warningCodes.size) res.setHeader('x-icolink-warnings', [...warningCodes].join(','));
-    };
     // 流式响应的头已经发出去了，之后才发现的降级只能走 SSE 注释行。
     // 注释按 SSE 规范会被客户端忽略，不会破坏事件解析。
-    const noteWarn = (code) => {
-      if (warningCodes.has(code)) return;
-      warningCodes.add(code);
-      if (wantsStream && res.headersSent) res.write(`: icolink-warning ${code}\n\n`);
-    };
-    applyWarnings();
+    const { noteWarn, applyWarnings } = trackWarnings(review, res, wantsStream);
 
     const upstream = String(getUpstream(harnessId) || '');
     if (!upstream) {
@@ -635,33 +678,8 @@ export function createBridge({ getUpstream }) {
 
     // 客户端断开（用户点停止、关掉窗口）时要立刻掐掉上游，否则网关那边会
     // 按 token 继续跑到超时。不能用 req 的 close：它在请求体读完时就触发了。
-    const clientGone = new AbortController();
-    res.on('close', () => {
-      if (!res.writableFinished) clientGone.abort();
-    });
-
     // 空闲计时器：每收到一块流数据就重置。总上限只兜底，不参与正常判断。
-    const upstreamAbort = new AbortController();
-    let idleTimer = null;
-    let maxTimer = null;
-    const armIdle = () => {
-      if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => {
-        upstreamAbort.abort(new Error('upstream_idle'));
-      }, UPSTREAM_IDLE_TIMEOUT_MS);
-      if (typeof idleTimer.unref === 'function') idleTimer.unref();
-    };
-    const clearUpstreamTimers = () => {
-      if (idleTimer) clearTimeout(idleTimer);
-      if (maxTimer) clearTimeout(maxTimer);
-      idleTimer = null;
-      maxTimer = null;
-    };
-    armIdle();
-    maxTimer = setTimeout(() => {
-      upstreamAbort.abort(new Error('upstream_max'));
-    }, UPSTREAM_MAX_MS);
-    if (typeof maxTimer.unref === 'function') maxTimer.unref();
+    const { clientGone, upstreamAbort, armIdle, clearTimers } = createUpstreamGuard(res);
 
     let response;
     try {
@@ -676,7 +694,7 @@ export function createBridge({ getUpstream }) {
         signal: AbortSignal.any([upstreamAbort.signal, clientGone.signal]),
       });
     } catch (error) {
-      clearUpstreamTimers();
+      clearTimers();
       const message = upstreamAbort.signal.aborted
         ? (String(upstreamAbort.signal.reason?.message || '') === 'upstream_max'
           ? '上游请求超过 2 小时总上限'
@@ -693,7 +711,7 @@ export function createBridge({ getUpstream }) {
       // 这次请求就再也没有截止时间——改动之前那个 600 秒的 AbortSignal.timeout
       // 至少还兜着这一层。计时器活着时，到点 abort 会让 response.text() 直接失败。
       const { text } = await readBodyLimited(response, MAX_ERROR_BODY, armIdle);
-      clearUpstreamTimers();
+      clearTimers();
       // 错误类型按调用方（Anthropic）的词汇表给：CLI 靠 type 决定是重试还是
       // 提示用户改密钥。上游的 type 是 OpenAI 词汇（rate_limit_exceeded 之类），
       // 直接塞过去它不认识。
@@ -742,7 +760,7 @@ export function createBridge({ getUpstream }) {
     };
 
     const finish = () => {
-      clearUpstreamTimers();
+      clearTimers();
       if (wantsStream) {
         res.end();
         return;
@@ -776,7 +794,7 @@ export function createBridge({ getUpstream }) {
     };
 
     const fail = (message) => {
-      clearUpstreamTimers();
+      clearTimers();
       if (wantsStream) {
         if (!res.headersSent) res.writeHead(200, { 'content-type': 'text/event-stream' });
         send('error', { type: 'error', error: { type: 'api_error', message } });
@@ -813,7 +831,7 @@ export function createBridge({ getUpstream }) {
         fail(truncated ? '上游响应超过 16 MB 上限' : '上游返回的不是合法 JSON');
         return;
       }
-      clearUpstreamTimers();
+      clearTimers();
       // HTTP 200 + {"error":...} 是网关的常见形状（额度、鉴权、内容审核）。
       // 不认它，就会变成「200 + 空回答」，问题全被藏起来。
       if (data?.error) {
@@ -1023,7 +1041,7 @@ export function createBridge({ getUpstream }) {
     }
 
     closeText();
-    clearUpstreamTimers();
+    clearTimers();
     for (const [slot, item] of [...tools.entries()].sort((a, b) => a[0] - b[0])) {
       if (!item.name) continue;
       // 分片拼起来的参数必须能解析成对象；否则客户端拿到的是一个会抛
