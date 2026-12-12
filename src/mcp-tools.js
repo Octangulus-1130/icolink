@@ -262,27 +262,38 @@ export function checkWorkspaceScope({ run, projectId = '' } = {}) {
  *
  * @returns {{run: object} | {error: string}}
  */
-export function resolveScopedRun(core, { runId = '', projectId = '', latest = false } = {}) {
+/** 两个 id 都只接受字符串：0/false/[] 不能被当成「省略」去落到 latest。 */
+function invalidIdParams({ runId, projectId }) {
   if (projectId !== undefined && projectId !== null && typeof projectId !== 'string') {
     return { error: '项目 id 必须是字符串。' };
   }
-  // runId 同理：0/false/[] 不能被当成「省略」去落到 latest。
   if (runId !== undefined && runId !== null && typeof runId !== 'string') {
     return { error: '运行 id 必须是字符串。' };
   }
+  return null;
+}
+
+/** 省略 runId 时按项目（或不属于任何项目）取最新一条。 */
+function latestScopedRun(core, asked) {
+  // 窗口要跟着保留上限走：上限调到 500 时只看最新 40 条，会让「省略 runId」
+  // 在项目运行排在 40 条之外时错误地报「没有记录」。
+  const window = Math.max(40, Number(core?.store?.storage?.maxRuns) || 40);
+  const candidates = core.store.list(window);
+  const hit = asked
+    ? candidates.find((item) => item.projectId === asked)
+    : candidates.find((item) => !item.projectId);
+  return hit ? core.store.get(hit.id) : null;
+}
+
+export function resolveScopedRun(core, { runId = '', projectId = '', latest = false } = {}) {
+  const invalid = invalidIdParams({ runId, projectId });
+  if (invalid) return invalid;
+
   const asked = typeof projectId === 'string' ? projectId.trim() : '';
   const want = typeof runId === 'string' ? runId.trim() : '';
   let run = want ? core.store.get(want) : null;
-  if (!run && !want && latest) {
-    // 窗口要跟着保留上限走：上限调到 500 时只看最新 40 条，会让「省略 runId」
-    // 在项目运行排在 40 条之外时错误地报「没有记录」。
-    const window = Math.max(40, Number(core?.store?.storage?.maxRuns) || 40);
-    const candidates = core.store.list(window);
-    const hit = asked
-      ? candidates.find((item) => item.projectId === asked)
-      : candidates.find((item) => !item.projectId);
-    run = hit ? core.store.get(hit.id) : null;
-  }
+  if (!run && !want && latest) run = latestScopedRun(core, asked);
+
   if (!run) {
     if (want) return { error: '找不到这次运行。' };
     return {
