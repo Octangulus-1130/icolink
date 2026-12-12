@@ -365,118 +365,129 @@ export function ensurePositions(nodes) {
  * 服务端仍然是唯一权威——这里漏掉的，保存时会被拒；这里报出来的，
  * 用户不用等一次往返才知道。
  */
-export function validateDraft(nodes) {
-  const problems = [];
-  const list = Array.isArray(nodes) ? nodes : [];
-  if (!list.length) return [{ nodeId: '', message: '画布是空的：先添加一个任务节点' }];
-  const byId = new Map();
-  for (const node of list) {
-    if (byId.has(node.id)) problems.push({ nodeId: node.id, message: `节点 id 重复：${node.id}` });
-    byId.set(node.id, node);
+function checkDraftDependencies(node, label, { byId, problems }) {
+  for (const dep of node.dependencies || []) {
+    if (!byId.has(dep)) problems.push({ nodeId: node.id, message: `${label} 依赖的 ${dep} 不存在` });
+    if (dep === node.id) problems.push({ nodeId: node.id, message: `${label} 连到了自己` });
   }
-  const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
+}
 
-  for (const node of list) {
-    const label = `「${node.title || node.id}」`;
-    if (!node.title) problems.push({ nodeId: node.id, message: `${node.id} 没有标题` });
-    for (const dep of node.dependencies || []) {
-      if (!byId.has(dep)) problems.push({ nodeId: node.id, message: `${label} 依赖的 ${dep} 不存在` });
-      if (dep === node.id) problems.push({ nodeId: node.id, message: `${label} 连到了自己` });
-    }
-    if (node.kind === 'agent') {
-      if (!node.description) problems.push({ nodeId: node.id, message: `${label} 还没有写任务说明` });
-      if (node.branch) {
-        const cond = byId.get(node.branch.ref);
-        if (!cond || cond.kind !== 'condition') {
-          problems.push({ nodeId: node.id, message: `${label} 的分支来源不是条件节点` });
-        } else if (!(node.dependencies || []).includes(node.branch.ref)) {
-          problems.push({ nodeId: node.id, message: `${label} 没有连到条件节点` });
-        }
-      }
-      // 与服务端同一条规则：汇合策略作用在整个依赖集合上，再挂别的执行节点
-      // 就没有「等哪几条」的唯一解。文件输入/产出不算执行依赖，不受影响。
-      const execDeps = (node.dependencies || [])
-        .map((id) => byId.get(id))
-        .filter((dep) => dep && dep.kind !== 'input' && dep.kind !== 'output');
-      if (execDeps.some((dep) => dep.kind === 'join') && execDeps.length > 1) {
-        problems.push({
-          nodeId: node.id,
-          message: `${label} 同时依赖汇合与其它节点：汇合策略只能作用于它收拢的分支`,
-        });
-      }
-    } else if (node.kind === 'condition') {
-      if ((node.dependencies || []).length !== 1) {
-        problems.push({ nodeId: node.id, message: `${label} 只能连一个上游任务` });
-      } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
-        problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
-      }
-      if (!node.condition?.value) problems.push({ nodeId: node.id, message: `${label} 还没填要匹配的内容` });
-      if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 还没有连出分支` });
-    } else if (node.kind === 'verify') {
-      if ((node.dependencies || []).length !== 1) {
-        problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
-      } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
-        problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
-      }
-      if (!node.assignedHarness) problems.push({ nodeId: node.id, message: `${label} 还没选验证者` });
-    } else if (node.kind === 'input') {
-      if ((node.dependencies || []).length) problems.push({ nodeId: node.id, message: `${label} 不能有上游` });
-      if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
-      if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 没有连到任务` });
-      for (const target of dependentsOf(node.id)) {
-        if (target.kind !== 'agent') problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
-      }
-    } else if (node.kind === 'output') {
-      if ((node.dependencies || []).length !== 1) {
-        problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
-      }
-      if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
-    } else if (node.kind === 'subflow') {
-      if (!node.templateId) {
-        problems.push({ nodeId: node.id, message: `子工作流${label} 还没有选择要引用的模板` });
-      }
-      for (const dep of node.dependencies || []) {
-        const up = byId.get(dep);
-        if (up && up.kind !== 'agent' && up.kind !== 'input') {
-          problems.push({ nodeId: node.id, message: `${label} 的上游只能是任务或文件输入节点` });
-        }
-      }
-      if (!dependentsOf(node.id).length) {
-        problems.push({ nodeId: node.id, message: `子工作流${label} 还没有连到任务` });
-      }
-      for (const target of dependentsOf(node.id)) {
-        if (target.kind !== 'agent') {
-          problems.push({ nodeId: node.id, message: `子工作流${label} 只能连到任务节点` });
-        }
-      }
-    } else if (node.kind === 'join') {
-      const ups = node.dependencies || [];
-      if (ups.length < 2) {
-        problems.push({ nodeId: node.id, message: `${label} 至少要连两个上游任务` });
-      }
-      for (const dep of ups) {
-        if (byId.get(dep)?.kind !== 'agent') {
-          problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
-        }
-      }
-      if (node.joinMode === 'quorum') {
-        const count = Number(node.joinCount) || 0;
-        if (count < 1 || count > Math.max(2, ups.length)) {
-          problems.push({ nodeId: node.id, message: `${label} 的成功数量要落在 1..${Math.max(2, ups.length)}` });
-        }
-      }
-      if (!dependentsOf(node.id).length) {
-        problems.push({ nodeId: node.id, message: `${label} 还没有连到任务` });
-      }
-      for (const target of dependentsOf(node.id)) {
-        if (target.kind !== 'agent') {
-          problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
-        }
-      }
+function checkAgentDraft(node, { label, byId, problems }) {
+  if (!node.description) problems.push({ nodeId: node.id, message: `${label} 还没有写任务说明` });
+  if (node.branch) {
+    const cond = byId.get(node.branch.ref);
+    if (!cond || cond.kind !== 'condition') {
+      problems.push({ nodeId: node.id, message: `${label} 的分支来源不是条件节点` });
+    } else if (!(node.dependencies || []).includes(node.branch.ref)) {
+      problems.push({ nodeId: node.id, message: `${label} 没有连到条件节点` });
     }
   }
+  // 与服务端同一条规则：汇合策略作用在整个依赖集合上，再挂别的执行节点
+  // 就没有「等哪几条」的唯一解。文件输入/产出不算执行依赖，不受影响。
+  const execDeps = (node.dependencies || [])
+    .map((id) => byId.get(id))
+    .filter((dep) => dep && dep.kind !== 'input' && dep.kind !== 'output');
+  if (execDeps.some((dep) => dep.kind === 'join') && execDeps.length > 1) {
+    problems.push({
+      nodeId: node.id,
+      message: `${label} 同时依赖汇合与其它节点：汇合策略只能作用于它收拢的分支`,
+    });
+  }
+}
 
-  // 环：DFS。只报一次，指出环上的节点。
+function checkConditionDraft(node, { label, byId, dependentsOf, problems }) {
+  if ((node.dependencies || []).length !== 1) {
+    problems.push({ nodeId: node.id, message: `${label} 只能连一个上游任务` });
+  } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+    problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+  }
+  if (!node.condition?.value) problems.push({ nodeId: node.id, message: `${label} 还没填要匹配的内容` });
+  if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 还没有连出分支` });
+}
+
+function checkVerifyDraft(node, { label, byId, problems }) {
+  if ((node.dependencies || []).length !== 1) {
+    problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
+  } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
+    problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+  }
+  if (!node.assignedHarness) problems.push({ nodeId: node.id, message: `${label} 还没选验证者` });
+}
+
+function checkInputDraft(node, { label, dependentsOf, problems }) {
+  if ((node.dependencies || []).length) problems.push({ nodeId: node.id, message: `${label} 不能有上游` });
+  if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
+  if (!dependentsOf(node.id).length) problems.push({ nodeId: node.id, message: `${label} 没有连到任务` });
+  for (const target of dependentsOf(node.id)) {
+    if (target.kind !== 'agent') problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
+  }
+}
+
+function checkOutputDraft(node, { label, problems }) {
+  if ((node.dependencies || []).length !== 1) {
+    problems.push({ nodeId: node.id, message: `${label} 必须且只能连一个任务` });
+  }
+  if (!(node.files || []).length) problems.push({ nodeId: node.id, message: `${label} 还没填文件` });
+}
+
+function checkSubflowDraft(node, { label, byId, dependentsOf, problems }) {
+  if (!node.templateId) {
+    problems.push({ nodeId: node.id, message: `子工作流${label} 还没有选择要引用的模板` });
+  }
+  for (const dep of node.dependencies || []) {
+    const up = byId.get(dep);
+    if (up && up.kind !== 'agent' && up.kind !== 'input') {
+      problems.push({ nodeId: node.id, message: `${label} 的上游只能是任务或文件输入节点` });
+    }
+  }
+  if (!dependentsOf(node.id).length) {
+    problems.push({ nodeId: node.id, message: `子工作流${label} 还没有连到任务` });
+  }
+  for (const target of dependentsOf(node.id)) {
+    if (target.kind !== 'agent') {
+      problems.push({ nodeId: node.id, message: `子工作流${label} 只能连到任务节点` });
+    }
+  }
+}
+
+function checkJoinDraft(node, { label, byId, dependentsOf, problems }) {
+  const ups = node.dependencies || [];
+  if (ups.length < 2) {
+    problems.push({ nodeId: node.id, message: `${label} 至少要连两个上游任务` });
+  }
+  for (const dep of ups) {
+    if (byId.get(dep)?.kind !== 'agent') {
+      problems.push({ nodeId: node.id, message: `${label} 的上游必须是任务节点` });
+    }
+  }
+  if (node.joinMode === 'quorum') {
+    const count = Number(node.joinCount) || 0;
+    if (count < 1 || count > Math.max(2, ups.length)) {
+      problems.push({ nodeId: node.id, message: `${label} 的成功数量要落在 1..${Math.max(2, ups.length)}` });
+    }
+  }
+  if (!dependentsOf(node.id).length) {
+    problems.push({ nodeId: node.id, message: `${label} 还没有连到任务` });
+  }
+  for (const target of dependentsOf(node.id)) {
+    if (target.kind !== 'agent') {
+      problems.push({ nodeId: node.id, message: `${label} 只能连到任务节点` });
+    }
+  }
+}
+
+const DRAFT_VALIDATORS = {
+  agent: checkAgentDraft,
+  condition: checkConditionDraft,
+  verify: checkVerifyDraft,
+  input: checkInputDraft,
+  output: checkOutputDraft,
+  subflow: checkSubflowDraft,
+  join: checkJoinDraft,
+};
+
+/** 环：DFS。只报一次，指出环上的节点。 */
+function checkCycle(list, byId, problems) {
   const state = new Map();
   const stack = [];
   const walk = (id) => {
@@ -504,5 +515,27 @@ export function validateDraft(nodes) {
       break;
     }
   }
+}
+
+export function validateDraft(nodes) {
+  const problems = [];
+  const list = Array.isArray(nodes) ? nodes : [];
+  if (!list.length) return [{ nodeId: '', message: '画布是空的：先添加一个任务节点' }];
+  const byId = new Map();
+  for (const node of list) {
+    if (byId.has(node.id)) problems.push({ nodeId: node.id, message: `节点 id 重复：${node.id}` });
+    byId.set(node.id, node);
+  }
+  const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
+  const ctx = { byId, dependentsOf, problems };
+
+  for (const node of list) {
+    const label = `「${node.title || node.id}」`;
+    if (!node.title) problems.push({ nodeId: node.id, message: `${node.id} 没有标题` });
+    checkDraftDependencies(node, label, ctx);
+    DRAFT_VALIDATORS[node.kind]?.(node, { ...ctx, label });
+  }
+
+  checkCycle(list, byId, problems);
   return problems;
 }
