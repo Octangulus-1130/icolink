@@ -11,7 +11,7 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 121 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 116 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
 | `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 203） |
 | `npm run format` | Prettier 写入 | —（手工用；`format:check` 已移除） |
@@ -24,11 +24,11 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **121** warning。
+- 基线 0 error / 160 warning；当前 0 error / **116** warning。
 - 基线规则分布（`→` 后为当前值）：
-  - `complexity`：102 → **97**
+  - `complexity`：102 → **93**
   - `no-unused-vars`：23 → **0**
-  - `max-lines-per-function`：20 → 14
+  - `max-lines-per-function`：20 → 13
   - `max-lines`：15 → 10
 - 基线告警最集中的文件：
   - `src/orchestrator.js`（16）
@@ -56,9 +56,8 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 | 存储 | 33 | **27** | `src/store.js` |
 
 门禁：改动文件的单函数复杂度 ≤ 40、单文件 ≤ 800 行；存量白名单见
-`refactor-plan.md` §7。八处里已经没有与基线持平的项目：`routes/runs.js` 从
-158 归零、`commands/mcp-clients.js` 从 76 归零、`config.js#updateOverride`
-从 72 归零。
+`refactor-plan.md` §7。全局最坏已是 `src/bridge.js#createBridge`（146），
+八处入口里最高的是 `routes/artifacts.js`（56）。
 
 ### 循环依赖
 
