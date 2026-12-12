@@ -1642,21 +1642,48 @@ export class Orchestrator {
     }));
   }
 
-  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null, qualityModelReview = false) {
-    const [lead, ...workers] = harnesses;
-    // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
-    // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
-    // 对每个 Harness 都非空），每个任务都会被判「没有满足任务要求的执行者」——
-    // execute 一次都不会被调用。测试里的假配置没有能力画像，正好绕过了这条路径。
-    const roster = preset ? harnesses : workers;
-    const assigner = this.#buildAssigner(roster);
-    // 有分配器时允许规划里不写执行者（由能力匹配决定）；没有时必须写全。
-    const planOpts = { requireHarness: !assigner };
+  /** 模型评审是额外一次完整调用：只有显式打开且确实有参与者才启用。 */
+  #qualityReviewEnabled(flag, roster) {
+    return (flag === true || this.config.settings.qualityModelReview === true) && roster.length > 0;
+  }
 
-    // 排产不是交付物：它只产出一份 JSON。判断整次任务有没有结果时要排除，
-    // 否则主管成功、worker 全挂也会被算成「部分完成」。
-    const planningOpts = { role: 'lead', deliverable: false };
+  /** 每个节点定局就落检查点与图快照：轮询能看到 Pending → Running → Completed。 */
+  #leadProgress(runId, nodeMap) {
+    return (snapshot) => {
+      this.checkpoints?.write(this.store.get(runId), {
+        ...snapshot,
+        // nodeMap 不在图快照里，但恢复出来的运行要靠它贴状态。
+        nodeMap,
+      });
+      this.#writeGraphSnapshot(runId, snapshot, nodeMap);
+    };
+  }
 
+  /** 任务级事件只做两件事：失败连带说明、复核改满提示。 */
+  #leadEvent(runId) {
+    return (event) => {
+      if (event.type === 'task_failed' && event.blocked?.length) {
+        this.store.updateRun(runId, {
+          note: '任务「' + event.taskId + '」失败，连带 ' + event.blocked.length + ' 个后续任务未执行',
+        });
+      }
+      if (event.type === 'task_review_exhausted') {
+        // O-207 第 9 条：改到上限还不过，明确告诉用户「这里需要你看一眼」，
+        // 而不是让他以为已经通过。
+        this.store.updateRun(runId, {
+          note: '任务「' + event.taskId + '」改满 ' + event.revisions + ' 次仍未通过复核，已标记为待人工确认',
+        });
+      }
+    };
+  }
+
+  /**
+   * 拿到任务图：续跑直接用历史图，其余请主管拆解；两次不合法就按设置退化或停止。
+   * 返回 { stopped: true } 表示这条路径已经把运行收掉，调用方直接返回。
+   */
+  async #leadPlan(runId, {
+    lead, workers, prompt, preset, planOpts, planningOpts, planFallback, synthesize, harnesses,
+  }) {
     let plan;
     let parsed;
 
@@ -1674,7 +1701,7 @@ export class Orchestrator {
             STATES.FAILED,
             `续跑计划无法转成任务图：${verdict.problems.slice(0, 3).join('；')}`,
           );
-          return;
+          return { stopped: true };
         }
         parsed = { ok: true, graph };
       } catch (error) {
@@ -1683,14 +1710,14 @@ export class Orchestrator {
           STATES.FAILED,
           `续跑计划无法转成任务图：${String(error?.message || error)}`,
         );
-        return;
+        return { stopped: true };
       }
       // 没有「拆解」这一步，用一个空壳占位：后面只会用到它的 state 与 output。
       plan = { state: STATES.COMPLETED, output: '' };
     } else {
       if (!workers.length) {
         await this.#runStep(runId, lead, { prompt, role: 'lead', label: '单独执行' });
-        return;
+        return { stopped: true };
       }
       plan = await this.#runStep(runId, lead, {
         prompt: leadGraphPrompt(prompt, workers),
@@ -1729,7 +1756,7 @@ export class Orchestrator {
             workers.map((harness) => this.#runStep(runId, harness, { prompt })),
           );
           if (synthesize) await this.#runSynthesis(runId, lead, results, prompt, harnesses);
-          return;
+          return { stopped: true };
         }
         // 默认停止：不执行任何子任务，把具体错误留在运行说明里，让人改规划后重跑。
         // 这里用 finishRun 而不是只写 note：#execute 看到终态就会跳过收尾判定，
@@ -1740,9 +1767,34 @@ export class Orchestrator {
           `主管两次都没给出合法的任务图：${why}。已停止，未执行任何子任务。`
             + '如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。',
         );
-        return;
+        return { stopped: true };
       }
     }
+
+
+    return { plan, parsed };
+  }
+
+  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null, qualityModelReview = false) {
+    const [lead, ...workers] = harnesses;
+    // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
+    // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
+    // 对每个 Harness 都非空），每个任务都会被判「没有满足任务要求的执行者」——
+    // execute 一次都不会被调用。测试里的假配置没有能力画像，正好绕过了这条路径。
+    const roster = preset ? harnesses : workers;
+    const assigner = this.#buildAssigner(roster);
+    // 有分配器时允许规划里不写执行者（由能力匹配决定）；没有时必须写全。
+    const planOpts = { requireHarness: !assigner };
+
+    // 排产不是交付物：它只产出一份 JSON。判断整次任务有没有结果时要排除，
+    // 否则主管成功、worker 全挂也会被算成「部分完成」。
+    const planningOpts = { role: 'lead', deliverable: false };
+
+    const planned = await this.#leadPlan(runId, {
+      lead, workers, prompt, preset, planOpts, planningOpts, planFallback, synthesize, harnesses,
+    });
+    if (planned.stopped) return;
+    const { plan, parsed } = planned;
 
     // 走到这里 parsed.graph 已通过校验：无环、依赖存在、执行者都在名单里。
     const collected = [];
@@ -1763,9 +1815,7 @@ export class Orchestrator {
       progress: null,
     }, nodeMap);
     // O-208 模型评审默认关闭：它是一次额外完整调用，不能让所有人替它买单。
-    const qualityReviewEnabled =
-      (qualityModelReview === true || this.config.settings.qualityModelReview === true)
-      && roster.length > 0;
+    const qualityReviewEnabled = this.#qualityReviewEnabled(qualityModelReview, roster);
     const outcome = await runGraph(parsed.graph, {
       // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
       // 这里只是「同时能推进几个任务」的上界。
@@ -1809,32 +1859,8 @@ export class Orchestrator {
         skippedTasks,
         collected,
       }),
-      // 每有一个节点定局就落一份检查点：进程被杀掉时，重启后能知道
-      // 「哪几步做完了、它们交出了哪些文件」，而不是从头再来。
-      onProgress: (snapshot) => {
-        this.checkpoints?.write(this.store.get(runId), {
-          ...snapshot,
-          // nodeMap 不在图快照里，但恢复出来的运行要靠它贴状态。
-          nodeMap,
-        });
-        // 每有一个节点定局就刷新 run.graph：轮询才能看到任务从 Pending
-        // 变成 Running / Completed，而不是等整次运行结束才一次性亮起。
-        this.#writeGraphSnapshot(runId, snapshot, nodeMap);
-      },
-      onEvent: (event) => {
-        if (event.type === 'task_failed' && event.blocked?.length) {
-          this.store.updateRun(runId, {
-            note: `任务「${event.taskId}」失败，连带 ${event.blocked.length} 个后续任务未执行`,
-          });
-        }
-        if (event.type === 'task_review_exhausted') {
-          // O-207 第 9 条：改到上限还不过，明确告诉用户「这里需要你看一眼」，
-          // 而不是让他以为已经通过。
-          this.store.updateRun(runId, {
-            note: `任务「${event.taskId}」改满 ${event.revisions} 次仍未通过复核，已标记为待人工确认`,
-          });
-        }
-      },
+      onProgress: this.#leadProgress(runId, nodeMap),
+      onEvent: this.#leadEvent(runId),
     });
 
     // 任务图与质量报告先落盘，**再**判断要不要早退（O-201/O-208）。
