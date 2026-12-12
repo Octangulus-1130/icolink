@@ -439,6 +439,53 @@ export class Orchestrator {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
 
+    const { nextPrompt, usable } = this.#branchBasics(parent, { prompt, harnessIds });
+    const { finalMode, finalRounds } = this.#branchPlan(parent, { mode, rounds });
+
+
+    // 分支默认不再沿用父运行的工作目录（C02 / P-303）：两条运行共用一个可写
+    // 目录时，分支改文件就是直接覆盖原运行的成果——而「不覆盖原成果」正是
+    // 分支这个功能存在的理由。用户显式给了 cwd 就按用户的来。
+    const { finalCwd, workspace } = await this.#resolveBranchCwd(parent, cwd);
+    const changes = this.#branchChanges(parent, {
+      nextPrompt, usable, finalMode, finalRounds, cwd, finalCwd,
+    });
+
+
+    const human = String(note || '').trim().slice(0, 2000);
+    const composed = human ? `${nextPrompt}\n\n补充说明（优先遵守）：\n${human}` : nextPrompt;
+    if (composed.length > 20000) {
+      throw new HttpError(400, '指令加上补充说明超过 20000 字', 'prompt_too_long');
+    }
+    const started = await this.start({
+      prompt: composed,
+      harnessIds: usable,
+      mode: finalMode,
+      rounds: finalRounds,
+      cwd: finalCwd,
+      synthesize: parent.synthesize,
+      parentRunId: parent.id,
+      // A-409：分支沿用父运行的跨项目授权编号（同一项目、同一批数据），
+      // 不是新授权——撤销过的会在解析时被拒绝。
+      ...(inheritedImports(parent).length ? { imports: inheritedImports(parent) } : {}),
+      // 分支属于同一个项目：换参数不是换项目。
+      projectId: parent.projectId || '',
+      branchOf: { runId: parent.id, at: nowIso(), changes },
+    });
+    const workspaceNote = workspace
+      ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件`
+        + `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
+      : '';
+    const carry = materialCarryNote(parent);
+    this.store.updateRun(started.id, {
+      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`
+        + `${workspaceNote}${carry ? `；${carry}` : ''}`,
+    });
+    return this.store.get(started.id);
+  }
+
+  /** 分支的指令与执行者：显式参数优先，否则沿用父运行。 */
+  #branchBasics(parent, { prompt, harnessIds }) {
     const nextPrompt = String(prompt || '').trim() || parent.prompt;
     if (!nextPrompt) throw new HttpError(400, '分支的指令不能为空', 'prompt_required');
     if (nextPrompt.length > 20000) throw new HttpError(400, '指令过长，上限 20000 字', 'prompt_too_long');
@@ -448,8 +495,11 @@ export class Orchestrator {
       .map((id) => this.config.findHarness(id))
       .filter((item) => item && item.detected)
       .map((item) => item.id);
-    if (!usable.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
+    if (!usable.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');    return { nextPrompt, usable };
+  }
 
+  /** 分支的模式与轮数：父运行可能是 resume，那不是可选的协作模式。 */
+  #branchPlan(parent, { mode, rounds }) {
     // 父运行可能是续跑（mode=resume）：它不是可选的协作模式，分支时退回
     // 「有任务图就按主管模式跑，否则广播」。
     const askedMode = normalizeMode(mode || parent.mode);
@@ -458,10 +508,15 @@ export class Orchestrator {
       : (parent.graph?.tasks?.length ? 'lead' : 'broadcast');
     const finalRounds = rounds == null || String(rounds).trim() === ''
       ? parent.rounds
-      : normalizeRounds(rounds);
-    // 分支默认不再沿用父运行的工作目录（C02 / P-303）：两条运行共用一个可写
-    // 目录时，分支改文件就是直接覆盖原运行的成果——而「不覆盖原成果」正是
-    // 分支这个功能存在的理由。用户显式给了 cwd 就按用户的来。
+      : normalizeRounds(rounds);    return { finalMode, finalRounds };
+  }
+
+  /**
+   * 分支的工作目录（C02 / P-303）：默认不沿用父运行的可写目录。
+   * 两条运行共用一个可写目录时，分支改文件就是直接覆盖原运行的成果，
+   * 而「不覆盖原成果」正是分支存在的理由。用户显式给了 cwd 就按用户的来。
+   */
+  async #resolveBranchCwd(parent, cwd) {
     let finalCwd = String(cwd || '').trim();
     let workspace = null;
     if (!finalCwd) {
@@ -500,7 +555,11 @@ export class Orchestrator {
         );
       }
     }
+    return { finalCwd, workspace };
+  }
 
+  /** 只有**用户显式换了目录**才算改动；自动建的分支工作区是系统行为。 */
+  #branchChanges(parent, { nextPrompt, usable, finalMode, finalRounds, cwd, finalCwd }) {
     const changes = [];
     if (nextPrompt !== parent.prompt) changes.push('prompt');
     // 按集合比，不按顺序：`--with b,a` 与原 `[a,b]` 是同一次分工，
@@ -510,38 +569,7 @@ export class Orchestrator {
     if (finalRounds !== parent.rounds) changes.push('rounds');
     // 只有**用户显式换了目录**才算「改动」。自动建的分支工作区是系统行为，
     // 记进改动清单会让用户以为自己指定过目录。
-    if (String(cwd || '').trim() && finalCwd !== parent.cwd) changes.push('cwd');
-
-    const human = String(note || '').trim().slice(0, 2000);
-    const composed = human ? `${nextPrompt}\n\n补充说明（优先遵守）：\n${human}` : nextPrompt;
-    if (composed.length > 20000) {
-      throw new HttpError(400, '指令加上补充说明超过 20000 字', 'prompt_too_long');
-    }
-    const started = await this.start({
-      prompt: composed,
-      harnessIds: usable,
-      mode: finalMode,
-      rounds: finalRounds,
-      cwd: finalCwd,
-      synthesize: parent.synthesize,
-      parentRunId: parent.id,
-      // A-409：分支沿用父运行的跨项目授权编号（同一项目、同一批数据），
-      // 不是新授权——撤销过的会在解析时被拒绝。
-      ...(inheritedImports(parent).length ? { imports: inheritedImports(parent) } : {}),
-      // 分支属于同一个项目：换参数不是换项目。
-      projectId: parent.projectId || '',
-      branchOf: { runId: parent.id, at: nowIso(), changes },
-    });
-    const workspaceNote = workspace
-      ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件`
-        + `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
-      : '';
-    const carry = materialCarryNote(parent);
-    this.store.updateRun(started.id, {
-      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`
-        + `${workspaceNote}${carry ? `；${carry}` : ''}`,
-    });
-    return this.store.get(started.id);
+    if (String(cwd || '').trim() && finalCwd !== parent.cwd) changes.push('cwd');    return changes;
   }
 
   /**
