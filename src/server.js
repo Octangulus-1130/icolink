@@ -127,39 +127,25 @@ function sandboxSummary() {
   };
 }
 
-function publicHarness(harness) {
-  const auth = harness.auth || null;
+function publicAuth(harness, auth) {
   return {
-    id: harness.id,
-    name: harness.name,
-    monogram: harness.monogram,
-    detected: harness.detected,
-    probeOk: harness.probeOk !== false,
-    // 凭据冲突的一句话说明（多条引用指向不同密钥）。空串表示没有冲突。
-    authDetail: harness.authDetail || '',
-    authUsesStore: Boolean(harness.authUsesStore),
+    // 下面几项只用于界面呈现，不参与任何执行决策。
+    authStatus: harness.authStatus || 'none',
+    authMode: auth?.mode || 'none',
+    authHint: auth?.hint || '',
+    needsKey: auth?.mode === 'env' ? auth.envKeys || [] : [],
+    // 只有账号登录型、且本机确实找到了可执行文件，才给「打开登录终端」。
+    loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
+  };
+}
+
+function publicBridge(harness) {
+  return {
     baseUrlVia: harness.baseUrlVia || '',
     bridgeSuggested: harness.bridgeSuggested !== false,
     bridgeMode: harness.bridgeMode || 'auto',
     bridgeReason: harness.bridgeReason || '',
     bridgeAuto: harness.bridgeAuto === true,
-    version: harness.version,
-    enabled: harness.enabled,
-    note: harness.note,
-    experimental: Boolean(harness.experimental),
-    custom: Boolean(harness.custom),
-    model: harness.model || '',
-    // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
-    // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。
-    modelApplies: harness.modelApplies !== false,
-    // 模型名靠一份 --patch overlay 落地（dsh）。界面据此解释「改了会写到哪里」，
-    // 而不是含糊地说「保存后生效」。
-    modelViaPatch: Boolean(harness.modelPatch),
-    // 自定义接口地址：baseUrlEnv 为空表示这个 CLI 没有可用的地址开关，
-    // 界面据此决定要不要显示输入框，避免给出一个填了也不生效的框。
-    baseUrl: harness.baseUrl || '',
-    baseUrlEnv: harness.baseUrlEnv || '',
-    modelEnv: harness.modelEnv || '',
     // 协议转译：applies 决定有没有这个开关，bridge 是当前开着没有。
     // 端点地址（带一次性令牌）不往外发，界面只需要知道走没走转译。
     bridgeApplies: Boolean(harness.bridgeApplies),
@@ -167,9 +153,11 @@ function publicHarness(harness) {
     promptTransport: harness.promptTransport === 'stdin' ? 'stdin' : 'argv',
     // 旧字段保留给还没更新的调用方；新代码只看 promptTransport。
     promptMode: harness.promptTransport === 'stdin' ? 'stdin' : 'arg',
-    // 这个 Harness 被授权透传的环境变量名与黑名单。只有名字，没有值。
-    envPassthrough: Array.isArray(harness.envPassthrough) ? harness.envPassthrough : [],
-    envBlocked: Array.isArray(harness.envBlocked) ? harness.envBlocked : [],
+  };
+}
+
+function publicLaunch(harness) {
+  return {
     timeoutMs: harness.timeoutMs,
     command: harness.command,
     // 详情页要显示真正会被执行的那条路径，而不是预设里的短名字。
@@ -186,18 +174,51 @@ function publicHarness(harness) {
         ? harness.args
         : [],
     launchOverridden: Boolean(harness.launchOverridden),
-    // 下面几项只用于界面呈现，不参与任何执行决策。
-    authStatus: harness.authStatus || 'none',
-    authMode: auth?.mode || 'none',
-    authHint: auth?.hint || '',
-    needsKey: auth?.mode === 'env' ? auth.envKeys || [] : [],
-    // 只有账号登录型、且本机确实找到了可执行文件，才给「打开登录终端」。
-    loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
+  };
+}
+
+/** 这个 Harness 被授权透传的环境变量名与黑名单。只有名字，没有值。 */
+function publicEnv(harness) {
+  return {
+    envPassthrough: Array.isArray(harness.envPassthrough) ? harness.envPassthrough : [],
+    envBlocked: Array.isArray(harness.envBlocked) ? harness.envBlocked : [],
+  };
+}
+
+function publicHarness(harness) {
+  const auth = harness.auth || null;
+  return {
+    id: harness.id,
+    name: harness.name,
+    monogram: harness.monogram,
+    detected: harness.detected,
+    probeOk: harness.probeOk !== false,
+    // 凭据冲突的一句话说明（多条引用指向不同密钥）。空串表示没有冲突。
+    authDetail: harness.authDetail || '',
+    authUsesStore: Boolean(harness.authUsesStore),
+    version: harness.version,
+    enabled: harness.enabled,
+    note: harness.note,
+    experimental: Boolean(harness.experimental),
+    custom: Boolean(harness.custom),
+    model: harness.model || '',
+    // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
+    // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。
+    modelApplies: harness.modelApplies !== false,
+    // 模型名靠一份 --patch overlay 落地（dsh）。界面据此解释「改了会写到哪里」。
+    modelViaPatch: Boolean(harness.modelPatch),
+    // 自定义接口地址：baseUrlEnv 为空表示这个 CLI 没有可用的地址开关。
+    baseUrl: harness.baseUrl || '',
+    baseUrlEnv: harness.baseUrlEnv || '',
+    modelEnv: harness.modelEnv || '',
     installRoot: harness.resolvedRoot || '',
     missingHint: harness.missingHint || '',
-    // 能力自检的统计。只给数字，完整画像走 /api/harnesses/:id/capabilities——
-    // 详情页一次只看一个 Harness，没理由让每次状态轮询都背着十份画像。
+    // 能力自检的统计。只给数字，完整画像走 /api/harnesses/:id/capabilities。
     capabilitySummary: harness.capabilitySummary || null,
+    ...publicAuth(harness, auth),
+    ...publicBridge(harness),
+    ...publicLaunch(harness),
+    ...publicEnv(harness),
   };
 }
 
