@@ -937,18 +937,13 @@ export class Orchestrator {
   }
 
   async #execute(runId, ctx) {
-    const {
-      harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
-      nodeMap = null, qualityModelReview = false, dependsOn = [],
-    } = ctx;
-    // 材料正文只对本次运行有效，`#execute` 的 finally 会把它删掉；引用校验
-    // 在那之后还要用（单 Agent 运行的最终结论也要校验），先留一份引用。
+    const { synthesize } = ctx;
+    // 材料正文只对本次运行有效，收尾时会删掉；引用校验在那之后还要用，先留一份引用。
     const materialsForCitations = this.materialsByRun.get(runId) || [];
     // 交到调度器手上和真的开跑是两步：中间可能还压着别的运行。
     this.store.updateRun(runId, { state: STATES.QUEUED, reason: 'dispatch' });
     this.store.updateRun(runId, { state: STATES.RUNNING, startedAt: nowIso(), reason: 'started' });
     // 除了圆桌，其余模式都是「一轮定胜负」；圆桌会在每轮开头自己再报一次。
-    // 不报的话轮数上限永远读到 0，等于没设。
     const budget = this.budgets.get(runId);
     if (budget) {
       budget.noteRound(1);
@@ -958,82 +953,94 @@ export class Orchestrator {
       try {
         // A-409：跨项目任务依赖。等待发生在开跑之前，超时/失败都按依赖失败收尾，
         // 不静默忽略——「等的人还没准备好就开跑」比报错更糟。
-        if (dependsOn.length) await this.#awaitDependencies(runId, dependsOn);
-        if (mode === 'relay') await this.#relay(runId, harnesses, prompt);
-        else if (mode === 'roundtable') await this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
-        else if (mode === 'lead') {
-          // graph 非空时走 #lead 的 preset 分支：不再请主管重新拆解。
-          await this.#lead(
-            runId, harnesses, prompt, synthesize,
-            this.store.get(runId)?.planFallback,
-            graph,
-            nodeMap,
-            qualityModelReview,
-          );
-        }
-        else if (mode === 'resume') {
-          await this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume, nodeMap, qualityModelReview);
-        }
-        else await this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
+        if (ctx.dependsOn?.length) await this.#awaitDependencies(runId, ctx.dependsOn);
+        await this.#dispatchMode(runId, ctx);
       } finally {
-        this.controllers.delete(runId);
-        // 沙箱计划随运行结束一起释放；它只对这一趟有效。
-        this.sandboxPlans.delete(runId);
-        this.limitPlans.delete(runId);
-        // 材料清单同样只对这一次运行有效（正文可能很大，不该长期驻留）。
-        this.materialPrompts.delete(runId);
-        this.materialsByRun.delete(runId);
-        this.crossProjectChecks.delete(runId);
+        this.#releaseRunResources(runId);
       }
-
-      const run = this.store.get(runId);
-      if (!run) return;
-      if (isTerminal(run.state)) return;
-
-      // 单个 Agent 的失败不等于整个任务失败：三个人里挂了一个，剩下的交出了
-      // 可用产出，这次运行就是 COMPLETED + partial。只有全员都没拿到东西
-      // （或一个 step 都没跑成）才算 FAILED。
-      //
-      // 主管的「拆解任务」不算交付物：它只产出一份 JSON 分工。如果把它算进
-      // 分母，三个 worker 全挂时竞态记录里还有一个 COMPLETED，整次任务就会
-      // 被误判成「部分完成」——实际上一个字都没交出来。
-      // 终态判定在 orchestrator/final-verdict.js：step 状态、任务图结论、取消三者
-      // 一起折算，规则写在那个文件顶部。
-      const verdict = finalVerdict({
-        run,
-        graphOutcome: this.graphOutcomes.get(runId) || null,
-      });
-      if (verdict.note && !run.note) this.store.updateRun(runId, { note: verdict.note });
-
-      // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对材料
-      // 负责：不跑这一步，单 Agent 写的 `[M1]` 永远不会被校验，「最终引用了
-      // 哪几条」在单人运行上不成立。汇总路径已经在 #attemptSynthesis 里做过。
-      if (!synthesize && materialsForCitations.length && !run.citations) {
-        const output = (run.steps || [])
-          .filter((step) => step.deliverable !== false
-            && step.state === STATES.COMPLETED
-            && String(step.output || '').trim())
-          .map((step) => step.output)
-          .join('\n\n');
-        if (output) this.#citationsFor(runId, output, materialsForCitations);
-      }
-      this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome);
+      this.#finalizeRun(runId, { synthesize, materialsForCitations });
     } finally {
-      // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
-      this.board?.close(runId);
-      // 预算也要结账：冻结时长、写最后一份快照，然后放掉活对象。
-      // 快照留在会话记录里，界面之后读到的仍是「这次到底用了多少」。
-      const budget = this.budgets.get(runId);
-      if (budget) {
-        budget.finish();
-        this.#syncBudget(runId);
-      }
-      this.budgets.delete(runId);
-      this.runSems.delete(runId);
-      this.fileClaims.delete(runId);
-      this.graphOutcomes.delete(runId);
-      this.budgetGates.settle(runId, false);
+      this.#settleRun(runId);
     }
+  }
+
+  /** 按协作模式分派；graph 非空时 lead 走 preset 分支，不再请主管重新拆解。 */
+  async #dispatchMode(runId, ctx) {
+    const {
+      harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
+      nodeMap = null, qualityModelReview = false,
+    } = ctx;
+    if (mode === 'relay') return this.#relay(runId, harnesses, prompt);
+    if (mode === 'roundtable') {
+      return this.#roundtable(runId, harnesses, prompt, rounds, synthesize, synthesizer);
+    }
+    if (mode === 'lead') {
+      return this.#lead(
+        runId, harnesses, prompt, synthesize,
+        this.store.get(runId)?.planFallback,
+        graph,
+        nodeMap,
+        qualityModelReview,
+      );
+    }
+    if (mode === 'resume') {
+      return this.#lead(runId, harnesses, prompt, synthesize, 'stop', resume, nodeMap, qualityModelReview);
+    }
+    return this.#broadcast(runId, harnesses, prompt, synthesize, synthesizer);
+  }
+
+  /** 沙箱、材料这类「只对这一趟有效」的内存，运行一结束就放掉。 */
+  #releaseRunResources(runId) {
+    this.controllers.delete(runId);
+    this.sandboxPlans.delete(runId);
+    this.limitPlans.delete(runId);
+    this.materialPrompts.delete(runId);
+    this.materialsByRun.delete(runId);
+    this.crossProjectChecks.delete(runId);
+  }
+
+  /**
+   * 终态判定与引用校验。单个 Agent 失败不等于整体失败：三人里挂一个、
+   * 剩下交出了可用产出，就是 COMPLETED + partial；规则在 final-verdict.js。
+   */
+  #finalizeRun(runId, { synthesize, materialsForCitations }) {
+    const run = this.store.get(runId);
+    if (!run) return;
+    if (isTerminal(run.state)) return;
+    const verdict = finalVerdict({
+      run,
+      graphOutcome: this.graphOutcomes.get(runId) || null,
+    });
+    if (verdict.note && !run.note) this.store.updateRun(runId, { note: verdict.note });
+    // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对材料
+    // 负责：不跑这一步，单 Agent 写的 [M1] 永远不会被校验。
+    if (!synthesize && materialsForCitations.length && !run.citations) {
+      const output = (run.steps || [])
+        .filter((step) => step.deliverable !== false
+          && step.state === STATES.COMPLETED
+          && String(step.output || '').trim())
+        .map((step) => step.output)
+        .join('\n\n');
+      if (output) this.#citationsFor(runId, output, materialsForCitations);
+    }
+    this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome);
+  }
+
+  /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
+  #settleRun(runId) {
+    // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
+    this.board?.close(runId);
+    // 预算也要结账：冻结时长、写最后一份快照，然后放掉活对象。
+    const budget = this.budgets.get(runId);
+    if (budget) {
+      budget.finish();
+      this.#syncBudget(runId);
+    }
+    this.budgets.delete(runId);
+    this.runSems.delete(runId);
+    this.fileClaims.delete(runId);
+    this.graphOutcomes.delete(runId);
+    this.budgetGates.settle(runId, false);
   }
 
   /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */
@@ -1174,41 +1181,10 @@ export class Orchestrator {
     // 「排队」有两种：等同一 Harness 的闸门，和等全局并发槽。分开记下来，
     // 界面才能说清「它在等谁」——两者都显示成「排队」时，用户没法判断是不是卡死。
     this.store.updateStep(runId, step.id, { state: STATES.QUEUED, waitingOn: 'lane' });
-    let releaseSlots;
-    try {
-      releaseSlots = await this.#acquireSlots({
-        harnessId: harness.id,
-        // 复用这个 step 自己的 controller：cancel() 本来就会 abort 它，排队中的
-        // 任务因此能被叫醒。以前这个信号只交给子进程，排队的这段时间里等于没人听。
-        signal: controller.signal,
-        onWait: (where) => this.store.updateStep(runId, step.id, { waitingOn: where }),
-        // 并发预算是每次运行自己的额度（O-210 第 5 条）。没设这一项时为 null，
-        // 行为与以前完全一致。
-        runSem: this.runSems.get(runId) || null,
-      });
-      const runSem = this.runSems.get(runId);
-      const budget = this.budgets.get(runId);
-      if (runSem && budget) {
-        // 峰值并发由账本自己维护：瞬时值会漏掉那些「开了 0.2 秒就结束」的任务。
-        budget.setConcurrent(runSem.stats().active);
-        this.#syncBudget(runId);
-      }
-    } catch (error) {
-      // 排队期间被取消：一个 token 都没跑，直接收成 CANCELLED，不留失败记录。
-      if (!isAbortError(error)) throw error;
-      this.store.updateStep(runId, step.id, {
-        state: STATES.CANCELLED,
-        reason: 'cancelled_by_user',
-        error: '已取消',
-        endedAt: nowIso(),
-      });
-      this.board?.markStatus(runId, step.id, 'cancelled');
-      // 这个 controller 是上面刚登记的，还没进 try/finally，必须在这里摘掉。
-      // 漏掉它的后果不是内存泄漏这么轻：cancel() 靠 controllers.size 判断
-      // 「还有没有人在跑」，留一个死信号会让整次运行永远收不了尾。
-      this.#controllersFor(runId).delete(controller);
-      return { result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' }, stderrText: '' };
-    }
+    const acquired = await this.#acquireStepSlots(runId, step, harness, controller);
+    if (acquired.cancelled) return acquired.cancelled;
+    const { releaseSlots } = acquired;
+
     try {
       const run = this.store.get(runId);
       // 取消可能发生在排队期间：那时 step 已经被 cancel() 收成 CANCELLED，
@@ -1292,6 +1268,58 @@ export class Orchestrator {
   
   }
 
+
+  /**
+   * 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
+   * 如果先占全局槽位再排同一个 Harness 的队，一个 Harness 的积压任务
+   * 会把所有全局槽位占住，别的 Harness 即使闲着也进不来。
+   *
+   * 「排队」有两种：等同一 Harness 的闸门，和等全局并发槽。分开记下来，
+   * 界面才能说清「它在等谁」——两者都显示成「排队」时，用户没法判断是不是卡死。
+   */
+  async #acquireStepSlots(runId, step, harness, controller) {
+    this.store.updateStep(runId, step.id, { state: STATES.QUEUED, waitingOn: 'lane' });
+    try {
+      const releaseSlots = await this.#acquireSlots({
+        harnessId: harness.id,
+        // 复用这个 step 自己的 controller：cancel() 本来就会 abort 它，排队中的
+        // 任务因此能被叫醒。以前这个信号只交给子进程，排队的这段时间里等于没人听。
+        signal: controller.signal,
+        onWait: (where) => this.store.updateStep(runId, step.id, { waitingOn: where }),
+        // 并发预算是每次运行自己的额度（O-210 第 5 条）。没设这一项时为 null，
+        // 行为与以前完全一致。
+        runSem: this.runSems.get(runId) || null,
+      });
+      const runSem = this.runSems.get(runId);
+      const budget = this.budgets.get(runId);
+      if (runSem && budget) {
+        // 峰值并发由账本自己维护：瞬时值会漏掉那些「开了 0.2 秒就结束」的任务。
+        budget.setConcurrent(runSem.stats().active);
+        this.#syncBudget(runId);
+      }
+      return { releaseSlots };
+    } catch (error) {
+      // 排队期间被取消：一个 token 都没跑，直接收成 CANCELLED，不留失败记录。
+      if (!isAbortError(error)) throw error;
+      this.store.updateStep(runId, step.id, {
+        state: STATES.CANCELLED,
+        reason: 'cancelled_by_user',
+        error: '已取消',
+        endedAt: nowIso(),
+      });
+      this.board?.markStatus(runId, step.id, 'cancelled');
+      // 这个 controller 是上面刚登记的，还没进 try/finally，必须在这里摘掉。
+      // 漏掉它的后果不是内存泄漏这么轻：cancel() 靠 controllers.size 判断
+      // 「还有没有人在跑」，留一个死信号会让整次运行永远收不了尾。
+      this.#controllersFor(runId).delete(controller);
+      return {
+        cancelled: {
+          result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' },
+          stderrText: '',
+        },
+      };
+    }
+  }
 
   /**
    * 挂载前复核跨项目共享路径（A-409）。

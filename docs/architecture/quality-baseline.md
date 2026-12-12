@@ -11,7 +11,7 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 101 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 99 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
 | `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 203） |
 | `npm run format` | Prettier 写入 | —（手工用；`format:check` 已移除） |
@@ -24,9 +24,9 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **101** warning。
+- 基线 0 error / 160 warning；当前 0 error / **99** warning。
 - 基线规则分布（`→` 后为当前值）：
-  - `complexity`：102 → **79**
+  - `complexity`：102 → **77**
   - `no-unused-vars`：23 → **0**
   - `max-lines-per-function`：20 → 13
   - `max-lines`：15 → 9
