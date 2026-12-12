@@ -35,8 +35,8 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **116** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 204 模块 / 662 依赖 / **0 环** | 通过 |
+| ESLint | `npm run lint` | 0 error / **111** warning（基线 160） | 通过（不阻断） |
+| 依赖图 | `npm run deps:check` | 207 模块 / 668 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | `format:check` 已移除，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
@@ -106,7 +106,7 @@ CI 的质量作业仍是 `lint` + `deps:check`。新文件按 Prettier 风格手
 可用 `npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
 再单开一个纯格式提交——顺序不能反。
 
-第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 116，看似不错，但
+第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 111，看似不错，但
 拆分本身会抬高条数——一个 40 复杂度的函数拆成两个 28 的，告警从 1 变 2。
 真正的刻度是"最坏单函数复杂度"与"单文件行数"，见 §7。
 
@@ -216,6 +216,25 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 全局最坏函数从 155 降到 **146**（`src/bridge.js#createBridge`），告警 116 条。
 
+### 6.9 第五轮：触发器视图 ✅（工厂仍超长）
+
+`public/triggers.js` 是最后一个千行闭包。这一轮按「先渲染、再控制器」的顺序，
+先拆出三块：
+
+- `triggers-format.js`：类型标签、时间/间隔/状态文案、跳过原因——纯函数，
+  视图与向导共用，避免两处口径漂移。
+- `triggers-wizard.js`：四步向导；dom / state / save / testTrigger 全部显式传入，
+  向导不自己发请求，也不持有调度。
+- `trigger-test-view.js`：`/test` 返回的 checks 与 plan 渲染。
+
+结果：`triggers.js` 1,068 → **768 行**，告警 6 → **1**（只剩工厂行数）。
+新模块必须同时登记进 `STATIC_FILES`，否则浏览器 404、整个 app.js 不执行——
+`test/static-files.test.js` 与 `test/static.test.js` 各有一条用例专门拦这个。
+
+剩下的 768 行是 refresh / select / save / fire / test / remove 与事件装配；
+要清掉最后一条告警，需要把控制器也搬到模块里（工厂只留 DOM 与接线），
+留作下一轮。告警 116 → **111**。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
@@ -224,8 +243,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
 | 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（1,068）、`bridge.js#createBridge`（1,020）、`routes/artifacts.js`（复杂度 56） | 都是容器型工厂或大入口，拆分要先搬状态所有权；审计也未把它们列进前三 |
 
-`lint:strict`（`--max-warnings 0`）在 116 条 warning 下仍会直接阻断；要接得先
-清掉 93 条 `complexity`，属于下一轮的事。
+`lint:strict`（`--max-warnings 0`）在 111 条 warning 下仍会直接阻断；要接得先
+清掉 89 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
 
@@ -266,7 +285,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
 | 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
-| `complexity` 告警 | 93 条 | 剩下多是容器型工厂（编辑器 1,468 行、触发器视图 1,068、bridge 1,020），拆分要动状态所有权 |
+| `complexity` 告警 | 89 条 | 剩下多是容器型工厂（编辑器 1,468 行、bridge 1,020、触发器控制器 768），拆分要动状态所有权 |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 958 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
