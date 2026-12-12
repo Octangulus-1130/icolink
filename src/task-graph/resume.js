@@ -91,42 +91,27 @@ function findCycle(pending, byId) {
  *
  * `ok: false` 时 `problems` 说明原因，调用方应当停下来给用户看，而不是硬跑。
  */
-export function buildResumePlan(run, { demote = [] } = {}) {
-  const demoted = new Set((Array.isArray(demote) ? demote : []).map((id) => text(id, 40)).filter(Boolean));
-  const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
-  const steps = Array.isArray(run?.steps) ? run.steps : [];
-  const problems = [];
+function rejectPlan(kind, detail) {
+  return { ok: false, tasks: [], completed: [], artifacts: [], problems: [{ kind, detail }] };
+}
 
-  if (!tasks.length) {
-    return {
-      ok: false,
-      tasks: [],
-      completed: [],
-      artifacts: [],
-      problems: [{ kind: 'no_graph', detail: '这次运行没有任务图，无法按任务续跑' }],
-    };
-  }
+function nothingToResume({ completed, skipped, detail }) {
+  return {
+    ok: false,
+    tasks: [],
+    completed,
+    artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
+    skipped,
+    problems: [{ kind: 'nothing_to_resume', detail }],
+  };
+}
 
-  // 落盘的图最多留 16 个任务。被裁掉的那部分里如果还有没做完的，这里看不见——
-  // 汇总起来就成了「所有任务都已完成」，而父运行其实还有活。宁可拒绝，也不猜。
-  if (Number(run?.graph?.truncated) > 0) {
-    return {
-      ok: false,
-      tasks: [],
-      completed: [],
-      artifacts: [],
-      problems: [{
-        kind: 'graph_truncated',
-        detail: `这次运行只记录了前 ${tasks.length} 个任务，另外 ${run.graph.truncated} 个没有存下来，无法安全续跑`,
-      }],
-    };
-  }
-
-  const byId = new Map(tasks.map((task) => [text(task?.id, 40), task]).filter(([id]) => id));
+/** 把父运行的任务分成「可复用」「要重跑」「条件跳过」三堆。 */
+function classifyTasks({ tasks, demoted, steps }) {
   const completed = [];
   const pending = new Set();
-
   const skippedByCondition = new Set();
+
   for (const task of tasks) {
     const id = text(task?.id, 40);
     if (!id) continue;
@@ -151,42 +136,25 @@ export function buildResumePlan(run, { demote = [] } = {}) {
       pending.add(id);
     }
   }
+  return { completed, pending, skippedByCondition };
+}
 
-  if (!pending.size) {
-    const skipped = [...skippedByCondition];
-    return {
-      ok: false,
-      tasks: [],
-      completed,
-      artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
-      skipped,
-      problems: [{
-        kind: 'nothing_to_resume',
-        detail: skipped.length
-          ? '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分'
-          : '所有任务都已完成，没有需要继续的部分',
-      }],
-    };
-  }
-
-  const cycle = findCycle(pending, byId);
-  if (cycle.length) {
-    problems.push({ kind: 'cycle', detail: `任务依赖成环：${cycle.join(' → ')}`, taskIds: cycle });
-  }
-
-  /**
-   * 条件分支（A-404）：决定不成立的一侧不该被续跑。
-   *
-   * 判断依据是**父运行的记录**，不是重新比较输出：落盘时完整输出被截成
-   * 120 字摘要，拿它重判会和运行时的 8000 字比较得出不同结论（关键词在
-   * 后面时误判为「不成立」，反向条件还会误判为「成立」）。
-   *
-   * - 父运行里 skip 过 → 不执行（它属于不成立的一侧）；
-   * - 父运行里执行过（COMPLETED/FAILED/TIMED_OUT）→ 条件当时已判定成立，
-   *   清掉 `when`，新图里没有上游任务也不会再求值；
-   * - 从没跑过（PENDING/CANCELLED/BLOCKED）→ 没有记录可依据，报错让人
-   *   连同条件上游一起重跑，不猜。
-   */
+/**
+ * 条件分支（A-404）：决定不成立的一侧不该被续跑。
+ *
+ * 判断依据是**父运行的记录**，不是重新比较输出：落盘时完整输出被截成
+ * 120 字摘要，拿它重判会和运行时的 8000 字比较得出不同结论（关键词在
+ * 后面时误判为「不成立」，反向条件还会误判为「成立」）。
+ *
+ * - 父运行里 skip 过 → 不执行（它属于不成立的一侧）；
+ * - 父运行里执行过（COMPLETED/FAILED/TIMED_OUT）→ 条件当时已判定成立，
+ *   清掉 `when`，新图里没有上游任务也不会再求值；
+ * - 从没跑过（PENDING/CANCELLED/BLOCKED）→ 没有记录可依据，报错让人
+ *   连同条件上游一起重跑，不猜。
+ *
+ * 返回「条件已判定成立」的任务 id 集合。
+ */
+function prunePending({ pending, byId, skippedByCondition, problems }) {
   const conditionDecided = new Set();
   const unverifiedReported = new Set();
   let pruned = true;
@@ -225,102 +193,141 @@ export function buildResumePlan(run, { demote = [] } = {}) {
       });
     }
   }
+  return conditionDecided;
+}
+
+/** 把一个待跑任务按运行时认识的结构摊平（依赖收敛、汇合策略、复用材料）。 */
+function planTask(task, { id, pending, completedById, conditionDecided, problems }) {
+  const dependencies = [];
+  const seeded = [];
+
+  for (const depId of task.dependencies || []) {
+    const dep = text(depId, 40);
+    if (!dep) continue;
+    if (pending.has(dep)) {
+      dependencies.push(dep);
+      continue;
+    }
+    const seed = completedById.get(dep);
+    if (seed) {
+      seeded.push({
+        taskId: seed.id,
+        title: seed.title,
+        artifacts: [...seed.artifacts],
+        outputDigest: seed.outputDigest,
+      });
+      continue;
+    }
+    // 既不在待跑集合、也不是可复用成果：这条依赖无从满足。
+    problems.push({
+      kind: 'missing_dependency',
+      taskId: id,
+      detail: `任务「${id}」依赖的「${dep}」既没有完成，也不在可以重跑的列表里`,
+    });
+  }
+
+  // 汇合策略：依赖集合被重建之后，判定方式也得跟着带过来，
+  // 否则 any 汇合续跑后变成「都等齐」，永远等不到。
+  // done 是累计的：上一张图里已经成功的分支（task.join.done）+ 这次变成
+  // 材料的依赖。只写 seeded.length 会在「续跑的续跑」里把更早的成功丢掉。
+  let joinPolicy = null;
+  if (task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')) {
+    const count = Math.max(1, Math.min(32, Number(task.join.count) || 1));
+    const carried = Math.max(0, Number(task.join.done) || 0);
+    const done = Math.min(count, carried + seeded.length);
+    joinPolicy = { mode: task.join.mode, count, ...(done > 0 ? { done } : {}) };
+  }
+
+  return {
+    id,
+    title: text(task.title, 60),
+    description: text(task.description, 4000),
+    assignedHarness: text(task.assignedHarness, 40),
+    requires: Array.isArray(task.requires) ? task.requires.slice(0, 9) : [],
+    expectedOutput: Array.isArray(task.expectedOutput) ? task.expectedOutput.slice(0, 16) : [],
+    reviewer: text(task.reviewer, 40),
+    reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
+      ? { maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0 }
+      : { maxRevisions: 0 },
+    retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
+      ? {
+        maxAttempts: Number(task.retryPolicy.maxAttempts) || 1,
+        fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+      }
+      : undefined,
+    dependencies,
+    join: joinPolicy,
+    // 条件执行（A-404）：上游会重跑时保留条件；上游已完成、条件已在
+    // 计划阶段判定成立时清空——新图里没有那个上游任务，留着只会在
+    // 运行时被判成「引用不存在」而失败。
+    when: task.when && typeof task.when === 'object' && !conditionDecided.has(id)
+      ? {
+        ref: text(task.when.ref, 40),
+        op: text(task.when.op, 16),
+        value: text(task.when.value, 200),
+        negate: task.when.negate === true,
+      }
+      : null,
+    // 复用的材料：不是依赖边，是「这些文件已经存在，直接读」。
+    seeded,
+    needsHuman: task.needsHuman === true,
+    previousError: text(task.error, 300),
+  };
+}
+
+export function buildResumePlan(run, { demote = [] } = {}) {
+  const demoted = new Set((Array.isArray(demote) ? demote : []).map((id) => text(id, 40)).filter(Boolean));
+  const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  const problems = [];
+
+  if (!tasks.length) {
+    return rejectPlan('no_graph', '这次运行没有任务图，无法按任务续跑');
+  }
+  // 落盘的图最多留 16 个任务。被裁掉的那部分里如果还有没做完的，这里看不见——
+  // 汇总起来就成了「所有任务都已完成」，而父运行其实还有活。宁可拒绝，也不猜。
+  if (Number(run?.graph?.truncated) > 0) {
+    return rejectPlan(
+      'graph_truncated',
+      `这次运行只记录了前 ${tasks.length} 个任务，另外 ${run.graph.truncated} 个没有存下来，无法安全续跑`,
+    );
+  }
+
+  const byId = new Map(tasks.map((task) => [text(task?.id, 40), task]).filter(([id]) => id));
+  const { completed, pending, skippedByCondition } = classifyTasks({ tasks, demoted, steps });
+
+  if (!pending.size) {
+    const skipped = [...skippedByCondition];
+    return nothingToResume({
+      completed,
+      skipped,
+      detail: skipped.length
+        ? '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分'
+        : '所有任务都已完成，没有需要继续的部分',
+    });
+  }
+
+  const cycle = findCycle(pending, byId);
+  if (cycle.length) {
+    problems.push({ kind: 'cycle', detail: `任务依赖成环：${cycle.join(' → ')}`, taskIds: cycle });
+  }
+
+  const conditionDecided = prunePending({ pending, byId, skippedByCondition, problems });
 
   if (!pending.size && skippedByCondition.size) {
-    return {
-      ok: false,
-      tasks: [],
+    return nothingToResume({
       completed,
-      artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
       skipped: [...skippedByCondition],
-      problems: [{
-        kind: 'nothing_to_resume',
-        detail: '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分',
-      }],
-    };
+      detail: '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分',
+    });
   }
 
   const completedById = new Map(completed.map((item) => [item.id, item]));
   const planned = [];
-
   for (const id of pending) {
     const task = byId.get(id);
     if (!task) continue;
-    const dependencies = [];
-    const seeded = [];
-
-    for (const depId of task.dependencies || []) {
-      const dep = text(depId, 40);
-      if (!dep) continue;
-      if (pending.has(dep)) {
-        dependencies.push(dep);
-        continue;
-      }
-      const seed = completedById.get(dep);
-      if (seed) {
-        seeded.push({
-          taskId: seed.id,
-          title: seed.title,
-          artifacts: [...seed.artifacts],
-          outputDigest: seed.outputDigest,
-        });
-        continue;
-      }
-      // 既不在待跑集合、也不是可复用成果：这条依赖无从满足。
-      problems.push({
-        kind: 'missing_dependency',
-        taskId: id,
-        detail: `任务「${id}」依赖的「${dep}」既没有完成，也不在可以重跑的列表里`,
-      });
-    }
-
-    // 汇合策略：依赖集合被重建之后，判定方式也得跟着带过来，
-    // 否则 any 汇合续跑后变成「都等齐」，永远等不到。
-    // done 是累计的：上一张图里已经成功的分支（task.join.done）+ 这次变成
-    // 材料的依赖。只写 seeded.length 会在「续跑的续跑」里把更早的成功丢掉。
-    let joinPolicy = null;
-    if (task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')) {
-      const count = Math.max(1, Math.min(32, Number(task.join.count) || 1));
-      const carried = Math.max(0, Number(task.join.done) || 0);
-      const done = Math.min(count, carried + seeded.length);
-      joinPolicy = { mode: task.join.mode, count, ...(done > 0 ? { done } : {}) };
-    }
-
-    planned.push({
-      id,
-      title: text(task.title, 60),
-      description: text(task.description, 4000),
-      assignedHarness: text(task.assignedHarness, 40),
-      requires: Array.isArray(task.requires) ? task.requires.slice(0, 9) : [],
-      expectedOutput: Array.isArray(task.expectedOutput) ? task.expectedOutput.slice(0, 16) : [],
-      reviewer: text(task.reviewer, 40),
-      reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
-        ? { maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0 }
-        : { maxRevisions: 0 },
-      retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
-        ? {
-          maxAttempts: Number(task.retryPolicy.maxAttempts) || 1,
-          fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
-        }
-        : undefined,
-      dependencies,
-      join: joinPolicy,
-      // 条件执行（A-404）：上游会重跑时保留条件；上游已完成、条件已在
-      // 计划阶段判定成立时清空——新图里没有那个上游任务，留着只会在
-      // 运行时被判成「引用不存在」而失败。
-      when: task.when && typeof task.when === 'object' && !conditionDecided.has(id)
-        ? {
-          ref: text(task.when.ref, 40),
-          op: text(task.when.op, 16),
-          value: text(task.when.value, 200),
-          negate: task.when.negate === true,
-        }
-        : null,
-      // 复用的材料：不是依赖边，是「这些文件已经存在，直接读」。
-      seeded,
-      needsHuman: task.needsHuman === true,
-      previousError: text(task.error, 300),
-    });
+    planned.push(planTask(task, { id, pending, completedById, conditionDecided, problems }));
   }
 
   return {
