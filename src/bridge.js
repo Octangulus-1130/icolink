@@ -143,6 +143,62 @@ function normalizeToolArguments(raw) {
  * `report.warn(code)` 只记录「降到什么程度」，不负责拦请求：拦不拦由
  * protocols.js 的预检决定（那里能看到完整路径，错误信息更具体）。
  */
+/** 一条消息里的 block 归类：正文/图片、工具调用、工具结果。 */
+function collectOpenAIParts(message, warn) {
+  // 文本与图片要保持原有顺序：多模态消息里「先图后文」和「先文后图」
+  // 对模型的影响不同，拆成两条消息会把顺序改掉。
+  const parts = [];
+  const toolCalls = [];
+  const toolResults = [];
+  for (const block of Array.isArray(message?.content) ? message.content : []) {
+    if (block?.type === 'text' && typeof block.text === 'string') {
+      parts.push({ type: 'text', text: block.text });
+    } else if (block?.type === 'image') {
+      const part = openAIImagePart(block);
+      if (part) parts.push(part);
+      else warn('unsupported_image_source');
+    } else if (block?.type === 'tool_use') {
+      toolCalls.push({
+        id: block.id,
+        type: 'function',
+        function: {
+          name: String(block.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
+          arguments: JSON.stringify(block.input || {}),
+        },
+      });
+    } else if (block?.type === 'tool_result') {
+      // is_error 在 OpenAI 的 tool 消息里没有对应字段。丢掉它，模型会把
+      // 「命令失败了」当成「命令输出就是这个」——所以宁可加一个显式前缀。
+      const bodyText = textOf(block.content) || JSON.stringify(block.content ?? '');
+      toolResults.push({
+        role: 'tool',
+        tool_call_id: block.tool_use_id,
+        content: block.is_error === true ? '[tool_error] ' + bodyText : bodyText,
+      });
+    } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
+      warn('thinking_block_dropped');
+    } else if (block?.type) {
+      warn('unsupported_block');
+    }
+  }
+  return { parts, toolCalls, toolResults };
+}
+
+/** 按 OpenAI 的顺序落消息：tool 消息必须紧跟对应的 tool_calls，反了会被拒。 */
+function assembleOpenAIMessage(message, { parts, toolCalls, toolResults }) {
+  const out = [];
+  if (toolResults.length) out.push(...toolResults);
+  if (!parts.length && !toolCalls.length) return out;
+  const hasImage = parts.some((part) => part.type === 'image_url');
+  const content = hasImage
+    ? parts
+    : (parts.map((part) => part.text).join('\n') || null);
+  const entry = { role: message.role, content };
+  if (toolCalls.length) entry.tool_calls = toolCalls;
+  out.push(entry);
+  return out;
+}
+
 function toOpenAIMessages(body, report) {
   const warn = (code) => report?.warn?.(code);
   const messages = [];
@@ -154,53 +210,7 @@ function toOpenAIMessages(body, report) {
       messages.push({ role: message.role, content: message.content });
       continue;
     }
-    // 文本与图片要保持原有顺序：多模态消息里「先图后文」和「先文后图」
-    // 对模型的影响不同，拆成两条消息会把顺序改掉。
-    const parts = [];
-    const toolCalls = [];
-    const toolResults = [];
-    for (const block of Array.isArray(message?.content) ? message.content : []) {
-      if (block?.type === 'text' && typeof block.text === 'string') {
-        parts.push({ type: 'text', text: block.text });
-      } else if (block?.type === 'image') {
-        const part = openAIImagePart(block);
-        if (part) parts.push(part);
-        else warn('unsupported_image_source');
-      } else if (block?.type === 'tool_use') {
-        toolCalls.push({
-          id: block.id,
-          type: 'function',
-          function: {
-          name: String(block.name || '').slice(0, BRIDGE_LIMITS.maxNameChars),
-          arguments: JSON.stringify(block.input || {}),
-        },
-        });
-      } else if (block?.type === 'tool_result') {
-        // is_error 在 OpenAI 的 tool 消息里没有对应字段。丢掉它，模型会把
-        // 「命令失败了」当成「命令输出就是这个」——所以宁可加一个显式前缀。
-        const bodyText = textOf(block.content) || JSON.stringify(block.content ?? '');
-        toolResults.push({
-          role: 'tool',
-          tool_call_id: block.tool_use_id,
-          content: block.is_error === true ? `[tool_error] ${bodyText}` : bodyText,
-        });
-      } else if (block?.type === 'thinking' || block?.type === 'redacted_thinking') {
-        warn('thinking_block_dropped');
-      } else if (block?.type) {
-        warn('unsupported_block');
-      }
-    }
-    // tool 消息必须紧跟对应的 tool_calls，顺序反了 OpenAI 会拒。
-    if (toolResults.length) messages.push(...toolResults);
-    if (parts.length || toolCalls.length) {
-      const hasImage = parts.some((part) => part.type === 'image_url');
-      const content = hasImage
-        ? parts
-        : (parts.map((part) => part.text).join('\n') || null);
-      const entry = { role: message.role, content };
-      if (toolCalls.length) entry.tool_calls = toolCalls;
-      messages.push(entry);
-    }
+    messages.push(...assembleOpenAIMessage(message, collectOpenAIParts(message, warn)));
   }
   return messages;
 }

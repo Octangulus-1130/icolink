@@ -10,7 +10,7 @@
 - 运行路由按端点拆开（`handleRuns` 复杂度 158 → 0）；`start` 的输入归一迁到
   `src/orchestrator/run-spec.js`（`start` 351 行 → 约 110 行）；`mcp-clients`
   按动作拆开（复杂度 76 → 0）。行为、错误码、退出码均未改变。
-- 清掉全部 20 处未使用变量与三处死常量；ESLint 警告 160 → **107**，
+- 清掉全部 20 处未使用变量与三处死常量；ESLint 警告 160 → **106**，
   `no-unused-vars` 归零；单测 1,391 / 0 失败。
 - 第二轮继续拆四处：`audit` 命令（68 → 0）、审计事件映射（81 → 0）、
   `branchRun`（51 → 0）、`config.updateOverride`（72 → 0）。
