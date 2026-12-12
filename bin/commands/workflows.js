@@ -6,7 +6,6 @@ import fs from 'node:fs';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { renderTemplate } from '../../src/workflows/schema.js';
-import { reportRun } from '../report-run.js';
 import { waitForRun } from '../wait-run.js';
 
 export async function commandWorkflows(argv, { parseArgs }) {

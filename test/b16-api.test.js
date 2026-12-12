@@ -202,7 +202,7 @@ test('B16 工作空间：结束后自动冻结，归档需要真实条目', asyn
 test('B16 导出：默认目录可写，指定到授权范围外返回 403', async (t) => {
   const root = tempDir(t);
   const outside = tempDir(t, 'icolink-b16-outside-');
-  const { base, auth, json, core } = await boot(t, root);
+  const { base, json, core } = await boot(t, root);
   const run = core.store.createRun({
     prompt: '导出测试',
     mode: 'lead',
@@ -230,7 +230,7 @@ test('B16 导出：默认目录可写，指定到授权范围外返回 403', asy
 test('B16 导出目录可以不存在但必须建在授权根内：根外链接拒绝，根内链接放行', async (t) => {
   const root = tempDir(t);
   const outside = tempDir(t, 'icolink-b16-link-');
-  const { base, auth, json, core } = await boot(t, root);
+  const { base, json, core } = await boot(t, root);
   const run = core.store.createRun({
     prompt: '导出目录测试',
     mode: 'lead',

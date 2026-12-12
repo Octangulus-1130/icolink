@@ -120,7 +120,7 @@ test('P-305 超过单份解析预算的文档在排队之前就判 too_large', (
 
 /* ── 预处理 ─────────────────────────────────────────────── */
 
-test('P-305 改名成 .bin 的 docx 仍能抽出正文，并记录提取器版本与哈希', async (t) => {
+test('P-305 改名成 .bin 的 docx 仍能抽出正文，并记录提取器版本与哈希', async () => {
   const docx = makeDocx('改名之后仍然读得出来');
   const result = await preprocessAttachment(docx, '报告.bin');
   assert.equal(result.status, ATTACHMENT_STATUS.EXTRACTED);

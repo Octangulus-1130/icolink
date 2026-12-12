@@ -152,7 +152,7 @@ function dedupeKey(text) {
  * @param {(item: object) => string} [input.refOf] 把一段产出映射成可追溯的位置
  */
 export function buildTaskContext({
-  task = null,
+  task: _task = null,
   upstream = [],
   history = [],
   budgetChars = DEFAULT_INPUT_CHARS,

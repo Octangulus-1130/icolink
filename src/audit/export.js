@@ -8,7 +8,6 @@
  * 有界扫描），导出要的是「这一段时间的全部」。用分页循环拼，会在总行数
  * 超过扫描上限时永远拿不到更早的记录——一个看起来成功、实际少了一半的导出。
  */
-import path from 'node:path';
 
 import { maskRecord } from './redact.js';
 import { normalizeAuditRecord } from './schema.js';

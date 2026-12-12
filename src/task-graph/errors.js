@@ -130,7 +130,7 @@ function errorPart(failure) {
   return output.length <= 1200 ? output : '';
 }
 
-function permanentReason(kind, text) {
+function permanentReason(kind, _text) {
   switch (kind) {
     case FAILURE_KIND.MISSING:
       return '找不到可执行命令：检查这个 Harness 的安装与命令配置';

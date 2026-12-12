@@ -2,9 +2,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const IS_WIN = process.platform === 'win32';
 
 // 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
@@ -864,7 +861,7 @@ export function authStatusFor(harness, secrets) {
 /**
  * 凭据冲突时给用户看的一句话。空串表示没有冲突。
  */
-export function credentialConflictDetail(harness, secrets) {
+export function credentialConflictDetail(harness, _secrets) {
   const refs = harness?.auth?.credentialRefs;
   if (!refs) return '';
   const values = readCredentialRefs(expandHome(refs.file), refs.keys || []) || {};

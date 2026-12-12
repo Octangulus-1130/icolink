@@ -1125,7 +1125,6 @@ export function createBridge({ getUpstream }) {
     // 只做头部换名，密钥不落地。
     const key = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '')
       || String(req.headers['x-api-key'] || '');
-    const root = trimSlash(upstream);
     const clientGone = new AbortController();
     res.on('close', () => {
       if (!res.writableFinished) clientGone.abort();

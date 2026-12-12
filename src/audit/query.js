@@ -149,7 +149,6 @@ export function readAudit(dir, {
 } = {}) {
   const files = selectAuditFiles(dir, { from, to });
   const wanted = clampInt(limit, 1, MAX_LIMIT, 200);
-  const needle = String(q || '').trim().toLowerCase().slice(0, 100);
   const cap = clampInt(maxScanLines, 100, MAX_SCAN_LINES, MAX_SCAN_LINES);
 
   const rows = [];

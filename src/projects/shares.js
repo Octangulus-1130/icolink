@@ -16,7 +16,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync,
+  closeSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync,
 } from 'node:fs';
 import path from 'node:path';
 

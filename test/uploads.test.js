@@ -254,7 +254,7 @@ test('S-104 分段总数在解析时就截止：第 81 段被拒，不再继续�
   const boundary = 'b-parts';
   // 用 filename="" 的段（浏览器「没选文件」的空 input）：它们照样占一个分段，
   // 但不算文件。改成 81 个真实文件的话会先撞上 64 个文件的闸，测不到分段上限。
-  const parts = Array.from({ length: MAX_MULTIPART_PARTS + 1 }, (_, index) => ({
+  const parts = Array.from({ length: MAX_MULTIPART_PARTS + 1 }, (_, _index) => ({
     filename: '',
     data: '',
   }));

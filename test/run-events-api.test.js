@@ -1,9 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-
 import { startServer } from '../src/server.js';
 
 /**
@@ -12,12 +8,6 @@ import { startServer } from '../src/server.js';
  * 运行快照只带最近 24 条事件，时间线要能「加载更早」而不重复、不漏。
  * 接口按事件序号（seq）做游标：`before` 之前、取最近 `limit` 条，返回升序。
  */
-
-function tempDir(t) {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-events-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function makeEvents(count) {
   return Array.from({ length: count }, (_, index) => ({

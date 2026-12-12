@@ -318,13 +318,6 @@ export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
 
 /* ── 设计图 → 执行图（A-404） ───────────────────────────── */
 
-const OP_LABEL = {
-  contains: '包含',
-  notContains: '不包含',
-  equals: '等于',
-  matches: '匹配',
-};
-
 function addFiles(map, id, files) {
   if (!files.length) return;
   const current = map.get(id) || [];

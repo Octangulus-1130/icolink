@@ -177,7 +177,7 @@ function parseModelJson(payload) {
  * 得到的是 `https://host/models`——一个回首页 HTML 的地址，JSON 解析必然失败，
  * 界面上就变成「这个 CLI 不提供模型清单」。dsh 自己就是这么拼的，所以它读不到。
  */
-async function listModelsViaHttp(harness, spec, secrets, key, options) {
+async function listModelsViaHttp(harness, spec, secrets, key, _options) {
   const base = String(harness?.baseUrl || harness?.defaultBaseUrl || '').replace(/\/+$/, '');
   if (!/^https?:\/\//i.test(base)) {
     return { models: normalizeModels(spec.fallback), source: 'unavailable' };

@@ -19,7 +19,7 @@
 import { TaskGraph } from './graph.js';
 import { TASK_STATUS } from './schema.js';
 import { backoffMs, classifyFailure } from './errors.js';
-import { REVIEW_STATUS, isApproved, needsRevision } from './review.js';
+import { REVIEW_STATUS, isApproved } from './review.js';
 import { assessQuality } from './quality.js';
 
 /** 合并产物清单并去重。失败重试时两轮的成果要合在一起，不是覆盖。 */
