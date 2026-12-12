@@ -569,7 +569,8 @@ export class Orchestrator {
     if (finalRounds !== parent.rounds) changes.push('rounds');
     // 只有**用户显式换了目录**才算「改动」。自动建的分支工作区是系统行为，
     // 记进改动清单会让用户以为自己指定过目录。
-    if (String(cwd || '').trim() && finalCwd !== parent.cwd) changes.push('cwd');    return changes;
+    if (String(cwd || '').trim() && finalCwd !== parent.cwd) changes.push('cwd');
+    return changes;
   }
 
   /**

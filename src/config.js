@@ -263,6 +263,134 @@ function sanitizeSettings(raw) {
 
 
 
+/** 参数覆盖：null 清掉；旧默认值不再写回；返回「模型名还用不用得上」。 */
+function applyArgsOverride(next, preset, patch) {
+  // args / command 传 null 表示「清掉这条覆盖」，回落到预设原值。
+  // 参数必须先落位：下面判断「模型名还用不用得上」，要看保存之后的样子。
+  // 用改之前的参数判断会犯两个反向的错——同一次提交里加 {model} 和模型名被
+  // 误拒，删掉 {model} 时又留着一条用不上的模型名。
+  if (patch?.args === null) delete next.args;
+  else if (Array.isArray(patch?.args) && patch.args.length) {
+    const args = sanitizeStaticArgs(patch.args);
+    // 旧默认值不该再被写回去，否则每次保存都把「禁用工具」重新钉上。
+    if (args && args.length && isLegacyToolsDisabled(preset, args)) delete next.args;
+    else if (args && args.length) next.args = args;
+  }
+  const effectiveArgs = next.args || preset.args;
+  const modelApplies = modelAppliesTo(preset, effectiveArgs);  return modelApplies;
+}
+
+
+/** 模型名：换成没有落地方式的名字要拒绝；删掉 {model} 时静默收掉。 */
+function applyModelOverride(next, patch, current, modelApplies) {
+  if (typeof patch?.model === 'string') {
+    const model = sanitizeModel(patch.model);
+    // 换成另一个名字、又没有落地方式时直接拒绝：界面上写着在用某个模型，
+    // 实际请求根本没带这个值，是最难自查的一类失败。
+    // 但值没变、只是跟着表单一起回来的，说明用户正在删掉 {model}：
+    // 那不是「设置模型」，静默丢掉即可。
+    if (model && model !== current.model && !modelApplies) {
+      throw new HttpError(400, '这个 Harness 不支持设置模型名', 'model_not_supported');
+    }
+    if (model && modelApplies) next.model = model;
+    else delete next.model;
+  }
+  // 参数里已经不剩 {model} 了，留着的模型名就是死配置。
+  if (next.model && !modelApplies) delete next.model;}
+
+
+/** 接口地址：null/空串回落官方；没有开关的预设直接拒绝。 */
+function applyBaseUrlOverride(next, preset, patch) {
+  // 传 null 或空串都表示「用回官方地址」。
+  if (patch?.baseUrl === null) delete next.baseUrl;
+  else if (typeof patch?.baseUrl === 'string') {
+    const text = patch.baseUrl.trim();
+    if (!text) delete next.baseUrl;
+    else {
+      // 没有地址开关的 Harness 收下这个值，只会变成看不见、用不上、
+      // 也清不掉的死配置，所以同样直接拒绝。
+      if (!preset.baseUrlEnv) {
+        throw new HttpError(400, '这个 Harness 没有可用的接口地址开关', 'base_url_unsupported');
+      }
+      const parsed = parseBaseUrl(text);
+      // 非空但格式不对时必须报出来。静默丢弃会让界面显示「已保存」、
+      // 实际还跑在官方地址上，是最难自查的一类失败。
+      if (!parsed.url) throw new HttpError(400, parsed.message, parsed.code);
+      next.baseUrl = parsed.url;
+    }
+  }}
+
+
+/** 启动命令：等于当前可执行文件时按「恢复默认」处理。 */
+function applyCommandOverride(next, preset, patch) {
+  if (patch?.command === null) delete next.command;
+  else if (typeof patch?.command === 'string' && patch.command.trim()) {
+    const command = sanitizeCommand(patch.command);
+    // 表单里「启动命令」显示的就是 harness.command，对 workbuddy 这类
+    // command 取 process.execPath 的预设来说，它天生就是一个绝对路径。
+    // 用户只改模型名/超时也会把它一起提交回来，这时落库毫无意义，
+    // 反而会在下次换安装位置后变成一条指向空路径的覆盖。
+    // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
+    if (command && isStaleSelfCommand(preset, command)) delete next.command;
+    else if (command) next.command = command;
+  }}
+
+
+/** 协议转译：地址没了就一起收掉，避免「开着但没地方转发」。 */
+function applyBridgeOverride(next, preset, patch) {
+  // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
+  // 地址被清空时连同开关一起收掉，否则会留下一条「打开着但没地方转发」的配置，
+  // 用户下次跑起来只看到一句 503，很难联想到是这里。
+  if (!next.baseUrl) { delete next.bridge; delete next.bridgeMode; }
+  if (patch?.bridgeMode === 'auto' || patch?.bridgeMode === 'on' || patch?.bridgeMode === 'off') {
+    const mode = patch.bridgeMode;
+    if (mode === 'on') {
+      if (!bridgeAppliesTo(preset)) {
+        throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
+      }
+      if (!next.baseUrl) {
+        throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
+      }
+    }
+    next.bridgeMode = mode;
+    // 新字段优先，避免旧值继续覆盖自动判断。
+    delete next.bridge;
+  } else if (typeof patch?.bridge === 'boolean') {
+    if (patch.bridge) {
+      if (!bridgeAppliesTo(preset)) {
+        throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
+      }
+      if (!next.baseUrl) {
+        throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
+      }
+      next.bridge = true;
+      delete next.bridgeMode;
+    } else { delete next.bridge; delete next.bridgeMode; }
+  }}
+
+
+/** 传输方式、环境变量与超时。 */
+function applyTransportOverride(next, patch) {
+  const transport = sanitizePromptTransport(patch?.promptTransport ?? patch?.promptMode);
+  if (transport) next.promptTransport = transport;
+  // 传 null 表示「清空这份授权」，空数组同义：两者都回到「一个都不额外透传」。
+  if (patch?.envPassthrough === null) delete next.envPassthrough;
+  else if (Array.isArray(patch?.envPassthrough)) {
+    const names = sanitizeEnvNames(patch.envPassthrough);
+    if (names.length) next.envPassthrough = names;
+    else delete next.envPassthrough;
+  }
+  if (patch?.envBlocked === null) delete next.envBlocked;
+  else if (Array.isArray(patch?.envBlocked)) {
+    const names = sanitizeEnvNames(patch.envBlocked, 16);
+    if (names.length) next.envBlocked = names;
+    else delete next.envBlocked;
+  }
+  if (Number.isFinite(Number(patch?.timeoutMs))) {
+    next.timeoutMs = clampInt(patch.timeoutMs, 10_000, 3_600_000, 300_000);
+  }}
+
+
 export class ConfigStore {
   constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE, mcpClientsFile = '') {
     this.file = file;
@@ -504,109 +632,13 @@ export class ConfigStore {
     const current = this.data.overrides[id] || {};
     const next = { ...current };
     if (typeof patch?.enabled === 'boolean') next.enabled = patch.enabled;
-    // args / command 传 null 表示「清掉这条覆盖」，回落到预设原值。
-    // 参数必须先落位：下面判断「模型名还用不用得上」，要看保存之后的样子。
-    // 用改之前的参数判断会犯两个反向的错——同一次提交里加 {model} 和模型名被
-    // 误拒，删掉 {model} 时又留着一条用不上的模型名。
-    if (patch?.args === null) delete next.args;
-    else if (Array.isArray(patch?.args) && patch.args.length) {
-      const args = sanitizeStaticArgs(patch.args);
-      // 旧默认值不该再被写回去，否则每次保存都把「禁用工具」重新钉上。
-      if (args && args.length && isLegacyToolsDisabled(preset, args)) delete next.args;
-      else if (args && args.length) next.args = args;
-    }
-    const effectiveArgs = next.args || preset.args;
-    const modelApplies = modelAppliesTo(preset, effectiveArgs);
-    if (typeof patch?.model === 'string') {
-      const model = sanitizeModel(patch.model);
-      // 换成另一个名字、又没有落地方式时直接拒绝：界面上写着在用某个模型，
-      // 实际请求根本没带这个值，是最难自查的一类失败。
-      // 但值没变、只是跟着表单一起回来的，说明用户正在删掉 {model}：
-      // 那不是「设置模型」，静默丢掉即可。
-      if (model && model !== current.model && !modelApplies) {
-        throw new HttpError(400, '这个 Harness 不支持设置模型名', 'model_not_supported');
-      }
-      if (model && modelApplies) next.model = model;
-      else delete next.model;
-    }
-    // 参数里已经不剩 {model} 了，留着的模型名就是死配置。
-    if (next.model && !modelApplies) delete next.model;
-    // 传 null 或空串都表示「用回官方地址」。
-    if (patch?.baseUrl === null) delete next.baseUrl;
-    else if (typeof patch?.baseUrl === 'string') {
-      const text = patch.baseUrl.trim();
-      if (!text) delete next.baseUrl;
-      else {
-        // 没有地址开关的 Harness 收下这个值，只会变成看不见、用不上、
-        // 也清不掉的死配置，所以同样直接拒绝。
-        if (!preset.baseUrlEnv) {
-          throw new HttpError(400, '这个 Harness 没有可用的接口地址开关', 'base_url_unsupported');
-        }
-        const parsed = parseBaseUrl(text);
-        // 非空但格式不对时必须报出来。静默丢弃会让界面显示「已保存」、
-        // 实际还跑在官方地址上，是最难自查的一类失败。
-        if (!parsed.url) throw new HttpError(400, parsed.message, parsed.code);
-        next.baseUrl = parsed.url;
-      }
-    }
-    if (patch?.command === null) delete next.command;
-    else if (typeof patch?.command === 'string' && patch.command.trim()) {
-      const command = sanitizeCommand(patch.command);
-      // 表单里「启动命令」显示的就是 harness.command，对 workbuddy 这类
-      // command 取 process.execPath 的预设来说，它天生就是一个绝对路径。
-      // 用户只改模型名/超时也会把它一起提交回来，这时落库毫无意义，
-      // 反而会在下次换安装位置后变成一条指向空路径的覆盖。
-      // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
-      if (command && isStaleSelfCommand(preset, command)) delete next.command;
-      else if (command) next.command = command;
-    }
+    const modelApplies = applyArgsOverride(next, preset, patch);
+    applyModelOverride(next, patch, current, modelApplies);
+    applyBaseUrlOverride(next, preset, patch);
+    applyCommandOverride(next, preset, patch);
     // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
-    // 地址被清空时连同开关一起收掉，否则会留下一条「打开着但没地方转发」的配置，
-    // 用户下次跑起来只看到一句 503，很难联想到是这里。
-    if (!next.baseUrl) { delete next.bridge; delete next.bridgeMode; }
-    if (patch?.bridgeMode === 'auto' || patch?.bridgeMode === 'on' || patch?.bridgeMode === 'off') {
-      const mode = patch.bridgeMode;
-      if (mode === 'on') {
-        if (!bridgeAppliesTo(preset)) {
-          throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
-        }
-        if (!next.baseUrl) {
-          throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
-        }
-      }
-      next.bridgeMode = mode;
-      // 新字段优先，避免旧值继续覆盖自动判断。
-      delete next.bridge;
-    } else if (typeof patch?.bridge === 'boolean') {
-      if (patch.bridge) {
-        if (!bridgeAppliesTo(preset)) {
-          throw new HttpError(400, '这个 Harness 用不上协议转译', 'bridge_unsupported');
-        }
-        if (!next.baseUrl) {
-          throw new HttpError(400, '先填接口地址：转译层要知道往哪里转发', 'bridge_needs_base_url');
-        }
-        next.bridge = true;
-        delete next.bridgeMode;
-      } else { delete next.bridge; delete next.bridgeMode; }
-    }
-    const transport = sanitizePromptTransport(patch?.promptTransport ?? patch?.promptMode);
-    if (transport) next.promptTransport = transport;
-    // 传 null 表示「清空这份授权」，空数组同义：两者都回到「一个都不额外透传」。
-    if (patch?.envPassthrough === null) delete next.envPassthrough;
-    else if (Array.isArray(patch?.envPassthrough)) {
-      const names = sanitizeEnvNames(patch.envPassthrough);
-      if (names.length) next.envPassthrough = names;
-      else delete next.envPassthrough;
-    }
-    if (patch?.envBlocked === null) delete next.envBlocked;
-    else if (Array.isArray(patch?.envBlocked)) {
-      const names = sanitizeEnvNames(patch.envBlocked, 16);
-      if (names.length) next.envBlocked = names;
-      else delete next.envBlocked;
-    }
-    if (Number.isFinite(Number(patch?.timeoutMs))) {
-      next.timeoutMs = clampInt(patch.timeoutMs, 10_000, 3_600_000, 300_000);
-    }
+    applyBridgeOverride(next, preset, patch);
+    applyTransportOverride(next, patch);
     // 全部字段都清掉时不留空对象：`'command' in override` 之类的判断会被
     // 一个空壳带偏，配置文件里攒一堆 `{}` 也没法看。
     if (Object.keys(next).length) this.data.overrides[id] = next;
