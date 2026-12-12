@@ -30,12 +30,13 @@ import { createBudgetGate } from './orchestrator/budget-gate.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
+import { effectiveHarness } from './orchestrator/harness-overrides.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
 import { executeHarness } from './runner.js';
 import { HttpError, assertCwd } from './security.js';
-import { MODES, applyPermission, normalizeMode } from './registry.js';
+import { MODES, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
 import { STATES, isTerminal } from './status.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from './task-graph/schema.js';
@@ -172,29 +173,10 @@ export class Orchestrator {
     this.graphOutcomes = new Map();
   }
 
-  /**
-   * 按本次运行的权限重算启动参数。
-   *
-   * 完全访问要动两处才真的生效：cwd 白名单（在 start 里按 run.cwd 判）与
-   * CLI 自己的权限模式（args 里的 acceptEdits / bypassPermissions）。
-   * 后者不能写回磁盘，也不能在配置合并时算——否则一次「这次用完全访问」
-   * 会永久改掉往后每一次调用的参数。这里按 run.permission 临时算一份。
-   */
   #effectiveHarness(harness, run) {
-    let next = harness;
-    if (run?.permission?.mode === 'full' && harness?.permission) {
-      const args = applyPermission(harness.args, harness.permission, true);
-      if (args !== harness.args) next = { ...next, args };
-    }
-    // 开了转译时，CLI 要连的是本机转译层，而不是上游：正向靠环境变量，
-    // 写进 provider 的那种（dsh）只能靠这里把地址换成转译层端点，
-    // 否则 overlay 会把上游地址直接写进去，转译层根本没参与。
-    if (next?.bridge === true && next.baseUrlEnv) {
-      const endpoint = this.config.bridgeEndpoint(next.id);
-      if (endpoint) next = { ...next, baseUrlForCli: endpoint };
-    }
-    return next;
+    return effectiveHarness(harness, run, (id) => this.config.bridgeEndpoint(id));
   }
+
 
   /** 取某个 Harness 的并发闸门；上限就地调整，避免丢弃还在排队的任务。 */
   #laneFor(harnessId) {
