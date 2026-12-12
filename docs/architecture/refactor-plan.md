@@ -1,15 +1,15 @@
 # 结构治理：定稿与收尾
 
-基线 `162c98b` · 当前 `4b97e3d`（本地 `main`，领先 `origin/main` 86 个提交）· 2026-12-12
+基线 `162c98b` · 当前 `main`（第 3 批完成后，`a2acf60` 起）· 2026-12-13
 
-这份文件取代此前按批次追加的记录。审计基线以来共 113 个提交、115 个文件、
-+22,016 / −14,711 行，全部收敛到下面几张表；过程叙述留在 git 历史与
+这份文件取代此前按批次追加的记录。审计基线以来共 147 个提交、140 个文件、
++25,050 / −17,016 行，全部收敛到下面几张表；过程叙述留在 git 历史与
 `CHANGELOG.md`，这里只保留结论、偏差和还要做的事。
 
 ## 一、结论
 
-审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,508 行（−65%），
-六个已降到 1,200 行以下；`orchestrator.js`（1,818）与 `workflows.js`（1,707）
+审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,685 行（−64%），
+六个已降到 1,200 行以下；`orchestrator.js`（1,904）与 `workflows.js`（1,707）
 仍偏大，但都已腰斩。
 
 **函数级在本轮补上了三处**，下面这三条是"文件级完成不等于结构完成"的证据：
@@ -35,9 +35,9 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **97** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 207 模块 / 668 依赖 / **0 环** | 通过 |
-| 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | `format:check` 已移除，见 §4.3 |
+| ESLint | `npm run lint` | 0 error / **91** warning（基线 160） | 通过（不阻断） |
+| 依赖图 | `npm run deps:check` | 213 模块 / 686 依赖 / **0 环** | 通过 |
+| 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | 脚本已恢复、不进 CI，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
 工作树干净；`routes/` 之间无互相 import；`src`、`public`、`bin`、`desktop`、
@@ -101,9 +101,10 @@
 - 在结构治理收尾时顺手补 390 条翻译，是产品改动，会把可审查的重构 diff
   整个盖住。
 
-所以：`format` 保留为手工工具，`format:check` 已从 `package.json` 移除；
-CI 的质量作业仍是 `lint` + `deps:check`。新文件按 Prettier 风格手写，
-可用 `npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
+所以：`format` 保留为手工工具。第 1 批把 `format:check` 脚本加回了
+`package.json`（方便逐文件自查），但**不进 CI**；CI 的质量作业仍是
+`lint` + `deps:check`。新文件按 Prettier 风格手写，可用
+`npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
 再单开一个纯格式提交——顺序不能反。
 
 第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 97，看似不错，但
@@ -247,13 +248,47 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 告警 111 → **109**（complexity 87）。
 
+### 6.11 第 1–2 批：外围收口 ✅
+
+- `server.js#handle` **32 → 0**：16 条串行 if 换成 `DOMAIN_ROUTES` 顺序表，
+  安全前置（Host / Origin / Token / 静态资源）顺序不变；`startServer` 也随之
+  降到 200 行以下。`package.json` 补回 `format:check`（不进 CI）。
+- `orchestrator#resumeRun` **28 → 0**（`#resumeHarnesses` / `#resumeNotes` /
+  `#resumePrompt`）、`#retryTask` **26 → 0**（`#retryHarnesses` / `#retryPrompt`）。
+- `#execute` **27 → 0**（`#dispatchMode` / `#releaseRunResources` /
+  `#finalizeRun` / `#settleRun`）、`#runOnce` **27 → 0**（排队取槽整段搬进
+  `#acquireStepSlots`）、`#lead` **35 → 0**（`#leadPlan` + 进度/事件/评审开关）。
+  并发表与控制器配对未动，`queueStats` 归零的用例仍是边界。
+- 告警 105 → **97**；单测 1,391/0。
+
+### 6.12 第 3 批：bridge 双向中继 ✅
+
+`src/bridge.js` 1,798 → **167 行**，6 条告警全部归零：
+
+- `bridge/relay-forward.js`：`createForwardHandler` 只做「读体 → 预检 → 找上游 →
+  发请求 → 选出口」；流式与整包 JSON 分别由 `relayForwardStream` /
+  `relayForwardJson` 处理；SSE 的文本、工具分片、用量各一个
+  `applyTextDelta` / `applyToolDeltas` / `applyUsage`。原复杂度 75 → 0。
+- `bridge/relay-reverse.js`：`createReverseHandler` 同构；事件按
+  `message_start` / `content_block_start|delta|stop` / `message_delta` /
+  `message_stop` 各一个处理函数，收尾分「收到 stop」与「没收到 stop」两条。
+  原复杂度 146 → 0。
+- 共用件抽到三个叶子模块：`bridge/wire.js`（限额、读体、上游闸门、告警、
+  错误信封）、`bridge/upstream-url.js`（两个方向的端点拼接）、
+  `bridge/convert-forward.js` / `convert-reverse.js`（形状转换，`bridge.js`
+  继续 re-export，测试导入面不变）。
+- `src/network.js` 的 `relay-upstream` 改为数组登记两个中继；
+  `test/network.test.js` 支持按 `src/` / `public/` 相对路径核对「登记的模块
+  真的含 fetch」，顶层文件的检查强度不变。
+- 告警 97 → **91**；单测 1,391/0、E2E 7/7、视觉通过、依赖图 213/686/0。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
 | `orchestrator.js` | ≤ 1,200 行 | **≤ 1,850 行**（现 1,818，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
-| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（1,068）、`bridge.js#createBridge`（1,020）、`routes/artifacts.js`（复杂度 56） | 都是容器型工厂或大入口，拆分要先搬状态所有权；审计也未把它们列进前三 |
+| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（768 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 前三者是容器型工厂或大入口，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
 
 `lint:strict`（`--max-warnings 0`）在 97 条 warning 下仍会直接阻断；要接得先
 清掉 75 条 `complexity`，属于下一轮的事。
@@ -297,11 +332,12 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
 | 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
-| `complexity` 告警 | 75 条 | 剩下多是容器型工厂（编辑器 1,468 行、bridge 1,020、触发器控制器 768），拆分要动状态所有权 |
+| `complexity` 告警 | 74 条，其中 >40 的 14 处 | 剩下多是容器型工厂（编辑器 1,468 行、触发器控制器 768）与白名单里的 `task-graph/executor`（60）；再拆要动状态所有权 |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 958 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
 
-这些都不影响结构治理的验收：入口文件 21,382 → 7,678 行（−64%），最坏函数
-复杂度 571 → **146**（`src/bridge.js#createBridge`，下一个量级）；
+这些都不影响结构治理的验收：入口文件 21,382 → 7,685 行（−64%），八处入口的
+最坏函数复杂度 571 → **56**（`routes/artifacts.js`）；全仓最高现为
+`task-graph/executor.js` 的 **60**（白名单，审计明确不拆）；
 `routes/runs.js` 自己从 158 归零；CI 的四道门（单测 / E2E / 视觉 / 依赖图）全绿。

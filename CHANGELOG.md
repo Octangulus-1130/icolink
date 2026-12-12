@@ -24,6 +24,11 @@
 - 移除 `npm run format:check`：全仓 192 个文件未格式化，一次全仓格式化还会
   暴露 288 + 102 条缺失的英文映射（`test/i18n.test.js` 会红）。`format`
   保留为手工工具；恢复门禁的顺序写在 `docs/architecture/quality-baseline.md`。
+- 第 1–3 批收尾：`server` 的路由分发改为表驱动（`handle` 32 → 0）；
+  `orchestrator` 的 `resumeRun` / `retryTask` / `#execute` / `#runOnce` /
+  `#lead` 按阶段拆开；协议转译层按方向拆到 `src/bridge/`（`bridge.js`
+  1,798 → 167 行），两个流式 handler 的复杂度 75 / 146 归零。`format:check`
+  脚本加回 `package.json`，但不进 CI。ESLint 警告 160 → **91**；单测 1,391 / 0。
 
 ### 编排层并发原语拆分（Batch 5 开始）
 

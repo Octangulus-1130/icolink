@@ -1428,7 +1428,8 @@ src/extract-worker.js 抽取线程的入口（阶段与结果的消息协议）
 src/config.js         配置读写与所有输入的校验
 src/appinfo.js        版本号的唯一来源：读 package.json，供服务、MCP、界面共用
 src/update.js         检查 GitHub Releases、校验与暂存、备份回滚后覆盖
-src/bridge.js         本机协议转译：Anthropic Messages ⇄ OpenAI Chat Completions
+src/bridge.js         本机协议转译的装配、路由与监听生命周期
+src/bridge/           转译线路（wire）、地址拼接、双向转换与两个方向的中继
 src/protocols.js      转译协议模型：能力表、请求预检、上游错误映射
 src/workflows/        工作流模板：模型与校验（schema.js）、存储（store.js）
 src/recovery.js       崩溃恢复：检查点、可恢复性判定、恢复执行
