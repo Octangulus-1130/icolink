@@ -16,7 +16,8 @@
  * `module` 记的是「**谁发的**」，不是「谁接的」：回环请求是界面发出的（服务端
  * 只负责监听），所以 `local-api` 挂的是 `app.js` 而不是 `server.js`。这一点很
  * 容易写反，写反之后 `test/network.test.js` 的反向检查会立刻发现——它要求
- * 登记的每个模块真的含有一个发请求的调用点。
+ * 登记的每个模块真的含有一个发请求的调用点。同一行为由多个模块发出时用数组，
+ * 路径相对 `src/` 或 `public/`，子目录带 `/`（例如 `bridge/relay-forward.js`）。
  *
  * 这一条是当初写错的：README 开头曾写着「icolink 自己不发任何网络请求」。
  * 检查更新、模型清单、转译层的上游请求都由 icolink 发出，那句话是假的。
@@ -41,7 +42,7 @@ export const NETWORK_TRIGGERS = [
  * @typedef {object} NetworkEntry
  * @property {string} id      稳定标识，界面与文档都引用它
  * @property {'local'|'remote'|'external'} kind
- * @property {string|null} module 发请求的模块；`external` 为 null（不归我们发）
+ * @property {string|string[]|null} module 发请求的模块（相对 src/ 或 public/，子目录带 `/`）；`external` 为 null（不归我们发）
  * @property {string} target  目标地址（可以是占位描述）
  * @property {string|string[]} trigger 见 NETWORK_TRIGGERS；同一请求有多个入口时用数组
  * @property {{zh: string, en: string}} note 一句话说明，两种语言都写
@@ -63,7 +64,8 @@ export const NETWORK_BEHAVIOR = [
   {
     id: 'relay-upstream',
     kind: 'remote',
-    module: 'bridge.js',
+    // 正向与反向各有一个中继文件，两个都会打上游。
+    module: ['bridge/relay-forward.js', 'bridge/relay-reverse.js'],
     target: '该 Harness 的接口地址',
     trigger: 'relay-enabled',
     note: {

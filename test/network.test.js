@@ -33,23 +33,43 @@ const read = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
 /** 真的会发请求的调用点。`fetchImpl` 是更新模块为了可测而包的一层，同样算外发。 */
 const EGRESS = /\bfetch(?:Impl)?\s*\(/;
 
-/** 发了请求的源文件清单（文件名，不含目录）。注释里的示例不算。 */
+/** 某段源码里有没有真的发请求。注释里的示例不算。 */
+function hasEgressLine(text) {
+  return text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return false;
+    return EGRESS.test(line);
+  });
+}
+
+/** 顶层入口的源文件清单（文件名，不含目录）。 */
 function egressModules() {
   const out = new Set();
   for (const dir of ['src', 'public']) {
     const full = path.join(ROOT, dir);
     for (const name of readdirSync(full)) {
       if (!name.endsWith('.js')) continue;
-      const text = readFileSync(path.join(full, name), 'utf8');
-      const hit = text.split(/\r?\n/).some((line) => {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return false;
-        return EGRESS.test(line);
-      });
-      if (hit) out.add(name);
+      if (hasEgressLine(readFileSync(path.join(full, name), 'utf8'))) out.add(name);
     }
   }
   return out;
+}
+
+/** 登记项可能挂在多个模块上（同一行为由两个方向的中继分别发出）。 */
+const modulesOf = (entry) => (Array.isArray(entry.module) ? entry.module : [entry.module]);
+
+/** 登记的模块路径相对 src/ 或 public/，子目录带 `/`（例如 bridge/relay-forward.js）。 */
+function moduleHasEgress(relative) {
+  for (const dir of ['src', 'public']) {
+    let text;
+    try {
+      text = readFileSync(path.join(ROOT, dir, relative), 'utf8');
+    } catch {
+      continue;
+    }
+    return hasEgressLine(text);
+  }
+  return false;
 }
 
 test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里、两种语言都写了说明', () => {
@@ -80,7 +100,7 @@ test('P-312 网络行为表合法：id 唯一、分类与触发都在枚举里�
 });
 
 test('P-312 代码里的每个 fetch 调用点都在表里登记，表里也没有幽灵条目', () => {
-  const declared = new Set(NETWORK_BEHAVIOR.filter((entry) => entry.module).map((entry) => entry.module));
+  const declared = new Set(NETWORK_BEHAVIOR.flatMap((entry) => (entry.module ? modulesOf(entry) : [])));
   const actual = egressModules();
 
   for (const file of actual) {
@@ -91,7 +111,7 @@ test('P-312 代码里的每个 fetch 调用点都在表里登记，表里也没�
   }
   for (const file of declared) {
     assert.ok(
-      actual.has(file),
+      moduleHasEgress(file),
       `src/network.js 登记了 ${file}，但它已经不发请求了。删掉这条，别让文档留在过去。`,
     );
   }
