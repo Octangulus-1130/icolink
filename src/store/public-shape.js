@@ -8,6 +8,12 @@
 import { summarizeTitle } from '../title.js';
 import { buildArtifactIndex } from '../storage/records.js';
 
+/**
+ * 一条事件的对外投影。
+ *
+ * @param {object} event
+ * @returns {import('../types.js').PublicEvent|null}
+ */
 export function publicEvent(event) {
   if (!event || typeof event !== 'object') return null;
   return {
@@ -78,7 +84,12 @@ function publicStep(step) {
   };
 }
 
-/** 对外快照永不携带大段输出，输出只走 chunk 事件，避免每次更新都重传。 */
+/**
+ * 对外快照永不携带大段输出，输出只走 chunk 事件，避免每次更新都重传。
+ *
+ * @param {import('../types.js').RunRecord|null} run
+ * @returns {import('../types.js').PublicRun|null}
+ */
 export function publicRun(run) {
   if (!run) return null;
   return {

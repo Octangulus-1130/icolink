@@ -404,6 +404,14 @@ export class Store {
     }
   }
 
+  /**
+   * 新建一条运行记录并推第一条事件。
+   *
+   * 入参是编排层归一过的启动参数（见 `orchestrator/run-spec.js`），不是 HTTP body。
+   *
+   * @param {object} input
+   * @returns {import('./types.js').RunRecord}
+   */
   createRun(input) {
     const run = {
       id: newId('run_'),
@@ -614,6 +622,12 @@ export class Store {
     };
   }
 
+  /**
+   * 内存里的运行记录。不读盘：历史记录要走 `ensureRun()` 或 `historyRuns()`。
+   *
+   * @param {string} runId
+   * @returns {import('./types.js').RunRecord|null}
+   */
   get(runId) {
     return this.runs.get(runId) || null;
   }
@@ -625,7 +639,7 @@ export class Store {
    * `storage.readRun` 列出它，但 `updateRun`/`finishRun`/`setRecovery` 都以
    * `this.runs` 为前提，后面必然 404。续跑之前先把记录装进内存，写路径才成立。
    *
-   * @returns {object|null} 内存里的运行记录（读不到返回 null）
+   * @returns {import('./types.js').RunRecord|null} 内存里的运行记录（读不到返回 null）
    */
   ensureRun(runId) {
     const cached = this.runs.get(runId);
@@ -784,6 +798,12 @@ export class Store {
     return adopted;
   }
 
+  /**
+   * 最近的运行记录：活跃的始终可见，其余按创建时间倒序。
+   *
+   * @param {number} [limit]
+   * @returns {import('./types.js').RunRecord[]}
+   */
   list(limit = 20) {
     const all = [...this.runs.values()]
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));

@@ -196,6 +196,11 @@ function publicEnv(harness) {
   };
 }
 
+/**
+ * `/api/state` 的 Harness 投影：只给界面要用的那部分，密钥与凭据引用一概不出。
+ *
+ * @param {import('./types.js').HarnessProfile} harness
+ */
 function publicHarness(harness) {
   const auth = harness.auth || null;
   return {

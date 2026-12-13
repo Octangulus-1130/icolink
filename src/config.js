@@ -809,7 +809,12 @@ export class ConfigStore {
     };
   }
 
-  /** 汇总探测结果，附带当前可用的密钥。同步：给脚本、单测和 MCP 用。 */
+  /**
+   * 汇总探测结果，附带当前可用的密钥。同步：给脚本、单测和 MCP 用。
+   *
+   * @param {{probe?: boolean}} [options] `probe: false` 只确认命令能解析，不起子进程
+   * @returns {import('./types.js').HarnessProfile[]}
+   */
   listHarnesses(options = {}) {
     const context = { secrets: this.data.secrets };
     return this.mergeHarnesses().map(({ merged, override }) =>
@@ -953,6 +958,12 @@ export class ConfigStore {
     return Object.keys(out).length ? out : null;
   }
 
+  /**
+   * 按 id 取一个 Harness 的完整画像；找不到返回 null。
+   *
+   * @param {string} id
+   * @returns {import('./types.js').HarnessProfile|null}
+   */
   findHarness(id) {
     return this.listHarnesses().find((item) => item.id === id) || null;
   }

@@ -147,6 +147,13 @@ function normalizeStats(raw) {
   };
 }
 
+/**
+ * 归一化一条触发器记录。字段与上限见 `TRIGGER_LIMITS`。
+ *
+ * @param {object} raw
+ * @param {{id?: string}} [options] 已存在的 id 才会保留；新建时传空串
+ * @returns {import('../types.js').Trigger}
+ */
 export function normalizeTrigger(raw, { id = '' } = {}) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const type = TRIGGER_TYPES.includes(source.type) ? source.type : 'manual';

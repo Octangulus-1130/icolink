@@ -202,6 +202,14 @@ export class Orchestrator {
     return this.controllers.get(runId);
   }
 
+  /**
+   * 启动一次运行：归一请求 → 建记录 → 交给调度，返回已登记的那条记录。
+   *
+   * 入参是原始请求（HTTP body / CLI 参数归一后的对象），归一在 `run-spec.js`。
+   *
+   * @param {object} input
+   * @returns {Promise<import('./types.js').RunRecord>}
+   */
   async start(input) {
     // 转换层可能还在 listen 的半路上。等它一下，免得第一次运行就因为端点还没
     // 生出来而静默回落到直连——那种「开关开着却没用上」最难自查。

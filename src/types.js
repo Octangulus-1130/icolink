@@ -1,0 +1,404 @@
+/**
+ * 跨模块共用的数据结构（只有 JSDoc 类型，没有运行时导出）。
+ *
+ * 用法是注释里的类型引用，不产生 import（从别的目录引用时按相对路径写）：
+ *
+ *     @returns {import('./types.js').PublicRun}
+ *
+ * 为什么单开一个文件：这些结构横跨 store / orchestrator / config /
+ * mcp-permissions / triggers / workflows，写进任何一个实现文件，都会让另一个
+ * 方向多出一条「为了类型而依赖实现」的边。类型不是运行时依赖，集中一处也能
+ * 让「对外到底承诺了哪些字段」一眼看完。
+ *
+ * 字段名与截断上限以各自的清洗/投影函数为准，改字段时两处一起改：
+ * - `RunRecord` / `StepRecord` ← `store/sanitizers.js`（sanitizeStoredRun / sanitizeStoredStep）
+ * - `PublicRun` / `PublicStep` / `PublicEvent` ← `store/public-shape.js`
+ * - `TaskSnapshot` / `TaskGraph` ← `task-graph/schema.js` + `store/sanitizers.js`
+ * - `HarnessProfile` ← `config.js#decorateHarness`（含 registry.js#inspectHarness）
+ * - `Trigger` ← `triggers/schema.js#normalizeTrigger`
+ * - `WorkflowTemplate` / `DesignTask` ← `workflows/schema.js`
+ * - `McpClientProfile` ← `mcp-permissions.js#sanitizeMcpClient`
+ */
+
+export {};
+
+/* ── 运行记录：内存与落盘的那一份 ─────────────────────────── */
+
+/**
+ * 一个步骤（某个 Harness 的一次真实调用）。
+ *
+ * 与 `PublicStep` 的区别只在 `output`：对外快照不携带正文，正文走 chunk 事件。
+ * `state` 的取值见 `status.js#STATES`，不是小写字符串。
+ *
+ * @typedef {object} StepRecord
+ * @property {string} id `stp_` 前缀
+ * @property {string} harnessId 执行者 id
+ * @property {string} name 展示名
+ * @property {string} monogram 两个字母的标记
+ * @property {string} role `member` / `lead` / `synthesis`（由调用方决定）
+ * @property {number} round 第几轮（1 起）
+ * @property {number} attempt 第几次尝试（含第一次，1 起）
+ * @property {string} label 用户可读的一句话说明
+ * @property {{kind: string, reason: string, retryable: boolean}|null} failure 失败分类；成功/取消为 null
+ * @property {string} taskId 对应任务图的哪个任务；空串表示广播/接力这类没有图的任务
+ * @property {boolean} deliverable false 表示这一步是排产（主管的拆解），不是交付物
+ * @property {string} state `STATES` 之一
+ * @property {string|null} stateAt 最后一次状态变化时间
+ * @property {'lane'|'slot'|null} waitingOn 排队时在等什么
+ * @property {string|null} startedAt
+ * @property {string|null} endedAt
+ * @property {number|null} durationMs
+ * @property {number|null} exitCode
+ * @property {string} error 面向人的错误句子（已截断）
+ * @property {string} reason 结构化退出原因；判断时读它，不要匹配 error 里的中文
+ * @property {boolean} truncated 输出是否被截断
+ * @property {boolean} stdinMode 是否走 stdin 传 prompt
+ * @property {string} output 完整输出（落盘上限见 `store/constants.js`）
+ * @property {object|null} context 上下文压缩统计；null 表示没有注入材料
+ * @property {object|null} sandbox 沙箱结论；null 表示没记录，不等于没隔离
+ * @property {object|null} limits 资源上限；null 表示没记录
+ */
+
+/**
+ * 一条运行记录（Store 内存里的那一份，也是落盘形状）。
+ *
+ * 所有对外出口都先过 `publicRun()`：直接用这个类型的地方只有 Store、
+ * 编排层与审计。`events` 已经是对外形状（`#pushEvent` 时就投影过），
+ * 但 `steps[].output` 还在——所以它不能直接发给界面。
+ *
+ * @typedef {object} RunRecord
+ * @property {string} id `run_` 前缀
+ * @property {string} prompt 原始任务描述（已脱敏、截断）
+ * @property {string} mode `MODES` 之一：broadcast / relay / roundtable / lead
+ * @property {string} projectId `prj_…`；空串表示「没有指定项目」，不是默认项目
+ * @property {string|null} parentRunId 续跑/分支的来源运行
+ * @property {object|null} resumedFrom 恢复血缘：原因、第几次、从哪里续
+ * @property {object|null} branchOf 分支来源：从哪条运行分出来、改了哪些参数
+ * @property {string} cwd 运行工作目录
+ * @property {number} ownerPid 哪个进程在跑；跨进程取消靠它判断归属
+ * @property {string[]} harnessIds 本次参与者
+ * @property {string} state `STATES` 之一
+ * @property {'ok'|'partial'|null} outcome 只有 COMPLETED 才有意义
+ * @property {string} note 收尾说明（由编排层写入）
+ * @property {boolean} cancelled 是否被取消
+ * @property {number} rounds 讨论轮数
+ * @property {boolean} synthesize 是否汇总
+ * @property {string|null} synthesizerId 汇总执行者
+ * @property {number} timeoutMs 单步超时；0 表示没指定，用各 Harness 自己的配置
+ * @property {boolean} timeoutExplicit 0 是「没指定」还是「用户明确写的」
+ * @property {object|null} budget 预算快照；null 表示没有记录
+ * @property {'stop'|'broadcast'} planFallback 规划失败后的处置
+ * @property {TaskGraph|null} graph 任务图快照
+ * @property {object|null} design 设计图（模板运行时才有）
+ * @property {object[]|null} materials 输入材料清单（不存正文）
+ * @property {object[]|null} crossProject 跨项目数据流向
+ * @property {string[]|null} dependsOn 依赖的其他运行
+ * @property {object[]|null} citations 结论对材料的引用
+ * @property {object|null} recovery 恢复结论
+ * @property {object|null} quality 质量报告
+ * @property {object[]} sources 汇总的来源索引
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ * @property {string|null} startedAt
+ * @property {string|null} endedAt
+ * @property {object|null} permission 授权快照；null 表示「当时没有记录」，不是默认权限
+ * @property {object} envPolicy 注入子进程的变量名（不含值）
+ * @property {PublicEvent[]} events 最近的状态事件（上限见 `store/constants.js`）
+ * @property {number} seq 事件序号
+ * @property {object[]} failures 单个 Agent 的失败清单（不是整次任务失败）
+ * @property {object|null} retry 重试上下文：第几次、从谁换到谁
+ * @property {StepRecord[]} steps 已登记的步骤
+ * @property {StepRecord|null} synthesis 汇总步骤
+ */
+
+/* ── 对外快照：HTTP / MCP / 导出共用的边界 ───────────────── */
+
+/**
+ * 状态事件。`detail` / `attempt` / `childRunId` 只在有值时出现，
+ * 既有事件的形状保持不变。
+ *
+ * @typedef {object} PublicEvent
+ * @property {number} seq
+ * @property {string} at
+ * @property {string} kind `run` / `step` / `task`
+ * @property {string} id
+ * @property {string} name
+ * @property {string} harnessId
+ * @property {string|null} from 状态迁移前的那一档
+ * @property {string} state
+ * @property {string} reason
+ * @property {boolean} rejected 被状态机拒绝的回退（只应出现在排查里）
+ * @property {string} attempted 被拒绝时想迁到哪一档
+ * @property {string} [detail] 恢复事件的原因（≤300 字）
+ * @property {number} [attempt] 恢复的第几次
+ * @property {string} [childRunId] 恢复到哪条运行
+ */
+
+/**
+ * 步骤的对外投影：没有 `output`，只给长度。
+ *
+ * @typedef {object} PublicStep
+ * @property {string} id
+ * @property {string} harnessId
+ * @property {string} name
+ * @property {string} monogram
+ * @property {string} role
+ * @property {number} round
+ * @property {number} attempt
+ * @property {string} label
+ * @property {object|null} failure
+ * @property {string} taskId
+ * @property {boolean} deliverable
+ * @property {string} state
+ * @property {string|null} stateAt
+ * @property {'lane'|'slot'|null} waitingOn
+ * @property {string|null} startedAt
+ * @property {string|null} endedAt
+ * @property {number|null} durationMs
+ * @property {number|null} exitCode
+ * @property {string} error
+ * @property {string} reason
+ * @property {boolean} truncated
+ * @property {boolean} stdinMode
+ * @property {number} outputLength 正文字符数；正文本身不在这里
+ * @property {object|null} context
+ * @property {object|null} limits
+ */
+
+/**
+ * `publicRun()` 的返回值：界面、MCP、导出看到的运行。
+ *
+ * 与 `RunRecord` 的差别都是刻意的：多了 `title`（按当前规则即时概括，不落盘）、
+ * `artifacts`（产物索引）；`graph.tasks[].description` 截到 200 字；
+ * `events` 只带最近 24 条；`steps[].output` 换成 `outputLength`。
+ *
+ * @typedef {object} PublicRun
+ * @property {string} id
+ * @property {string} prompt
+ * @property {string} projectId
+ * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
+ * @property {string} mode
+ * @property {string|null} parentRunId
+ * @property {object|null} resumedFrom
+ * @property {object|null} branchOf
+ * @property {string} cwd
+ * @property {string[]} harnessIds
+ * @property {string} state
+ * @property {'ok'|'partial'|null} outcome
+ * @property {string} note
+ * @property {boolean} cancelled
+ * @property {number} rounds
+ * @property {boolean} synthesize
+ * @property {string|null} synthesizerId
+ * @property {number} timeoutMs
+ * @property {object|null} budget
+ * @property {'stop'|'broadcast'} planFallback
+ * @property {TaskGraph|null} graph
+ * @property {object|null} recovery
+ * @property {object[]} artifacts 产物索引（`buildArtifactIndex`）
+ * @property {object[]|null} materials
+ * @property {object[]|null} citations
+ * @property {object[]|null} crossProject 只有引用与路径条数，不含绝对路径
+ * @property {string[]|null} dependsOn
+ * @property {object|null} quality
+ * @property {object[]} sources
+ * @property {string} createdAt
+ * @property {string|null} startedAt
+ * @property {string|null} endedAt
+ * @property {string} updatedAt
+ * @property {object|null} permission
+ * @property {object} envPolicy
+ * @property {object[]} failures
+ * @property {PublicEvent[]} events 最近 24 条
+ * @property {object|null} retry
+ * @property {PublicStep[]} steps
+ * @property {PublicStep|null} synthesis
+ */
+
+/* ── 任务图 ──────────────────────────────────────────────── */
+
+/**
+ * 任务图里的一个节点。
+ *
+ * 前一段是 `normalizeTask` 产出的执行字段；`ok` / `needsHuman` / `skipped`
+ * 等是执行器跑起来之后才写的运行时字段，所以都标成可选。`status` 取值见
+ * `task-graph/schema.js#TASK_STATUS`。
+ *
+ * @typedef {object} TaskSnapshot
+ * @property {string} id
+ * @property {string} title
+ * @property {string} description
+ * @property {string|null} assignedHarness 空表示「还没指定」，由分配器或用户决定
+ * @property {string[]} dependencies
+ * @property {string[]} requires 能力需求（词表 key）
+ * @property {string[]} expectedOutput
+ * @property {string[]} inputArtifacts
+ * @property {{ref: string, op: string, value: string, negate: boolean}|null} when 条件执行
+ * @property {{mode: 'any'|'quorum', count: number, done?: number}|null} join 汇合策略；null 等于「都完成」
+ * @property {boolean} recoverySafe 崩溃后重跑是否安全
+ * @property {boolean} conditionEvaluated 条件是否真的求过值
+ * @property {string} status `TASK_STATUS` 之一
+ * @property {{maxAttempts: number, fallbackHarness: string|null}} retryPolicy
+ * @property {string|null} reviewer
+ * @property {{maxRevisions: number}} reviewPolicy
+ * @property {number} attempts 已尝试次数
+ * @property {string} error
+ * @property {string} output
+ * @property {string[]} artifacts
+ * @property {object[]} history 每一轮的失败原因与换人记录
+ * @property {object[]} reviews 审查意见，一次修订一条
+ * @property {object|null} provenance 谁产出的、什么时候、产出了哪些文件
+ * @property {boolean} [ok] 执行器收尾时写的成败标记
+ * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理
+ * @property {boolean} [skipped] 条件不满足而跳过（与「完成」分开）
+ * @property {string} [outputDigest] 输出摘要
+ * @property {object} [assignmentReasons] 分配理由
+ * @property {string[]} [sharedArtifacts]
+ * @property {boolean} [artifactsShared]
+ */
+
+/**
+ * 任务图快照。
+ *
+ * 运行时（`normalizeGraph`）与落盘快照（`sanitizeTaskGraph`）共用一个名字：
+ * 前者带 `maxTasks` / `declared`，后者带 `nodeMap` / `truncated` / `ok` /
+ * `progress`，所以这些字段都是可选的。
+ *
+ * @typedef {object} TaskGraph
+ * @property {TaskSnapshot[]} tasks
+ * @property {Object<string, string[]>} [nodeMap] 设计节点 → 运行时任务 id（验证节点会映射到被验证的任务）
+ * @property {number} [maxTasks] 规划时的节点上限
+ * @property {number} [declared] 原始条数：判断「是不是被截断了」
+ * @property {number} [truncated] 被裁掉的任务数
+ * @property {boolean} [ok] 质检结论
+ * @property {Object<string, number>|null} [progress] 进度统计
+ */
+
+/**
+ * 模板里的设计节点：`TaskSnapshot` 加上画布需要的那些字段。
+ *
+ * @typedef {TaskSnapshot & DesignTaskFields} DesignTask
+ */
+
+/**
+ * @typedef {object} DesignTaskFields
+ * @property {'agent'|'input'|'output'|'condition'|'join'|'verify'|'subflow'} kind
+ * @property {{x: number, y: number}} position
+ * @property {string[]} files 输入/输出节点绑定的文件
+ * @property {object|null} condition 条件节点表达式
+ * @property {object|null} branch 分支节点
+ * @property {'all'|'any'|'quorum'|null} joinMode
+ * @property {number} joinCount
+ * @property {string} templateId 子流程引用的模板 id
+ */
+
+/* ── 配置 ────────────────────────────────────────────────── */
+
+/**
+ * 一个 Harness 的完整画像：预设 + 用户覆盖 + 探测结论 + 前端要用的推导。
+ *
+ * 由 `config.js#listHarnesses()` 产出；`server.js#publicHarness` 再从中挑一部分
+ * 给 `/api/state`。`auth` 里可能含凭据引用，但**永远不含密钥值**。
+ *
+ * @typedef {object} HarnessProfile
+ * @property {string} id
+ * @property {string} name
+ * @property {string} monogram
+ * @property {string} command 启动命令（可能已被用户覆盖）
+ * @property {string[]} args
+ * @property {string[]} [versionArgs] 探测版本用的参数
+ * @property {string[]} [helpArgs] 读能力用的参数（子命令下的 --help）
+ * @property {string[]} [probeArgs] 显式覆盖的探测参数
+ * @property {string[]} [probePrefix]
+ * @property {'argv'|'stdin'} promptTransport
+ * @property {number} timeoutMs
+ * @property {string} [baseUrlEnv] 自定义地址注入的变量名；空表示这个 CLI 没有
+ * @property {'env'|'provider-overlay'} [baseUrlVia]
+ * @property {string} [modelEnv]
+ * @property {'anthropic'|'openai'|string} [wire] CLI 说的协议
+ * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: string[], credentialRef?: string}} auth
+ * @property {string} note
+ * @property {Object<string, string>} [env] 预设声明的环境变量
+ * @property {string[]} envPassthrough
+ * @property {string[]} envBlocked
+ * @property {boolean} [enabled]
+ * @property {string|null} resolvedCommand 实际解析到的可执行文件
+ * @property {boolean} detected 是否安装
+ * @property {string} version
+ * @property {boolean} probeOk
+ * @property {string} authStatus `none` / `ok` / `missing` / …
+ * @property {string} authDetail 凭据冲突的一句话说明；空串表示没有冲突
+ * @property {boolean} authUsesStore 这个 CLI 是否以自己的凭据库为准
+ * @property {string} model 配的模型名；用不上时已被清空
+ * @property {boolean} modelApplies 模型名会不会真的传给 CLI
+ * @property {boolean} [modelPatch] 模型名是否靠 overlay 落地
+ * @property {boolean} bridgeApplies 界面上有没有转译开关
+ * @property {boolean} bridgeSuggested
+ * @property {'off'|'on'|string} bridgeMode
+ * @property {boolean} bridgeAuto
+ * @property {string} bridgeReason
+ * @property {boolean} bridge 现在开着没有
+ * @property {boolean} launchOverridden 启动命令/参数是否被改过
+ * @property {{confirmed: number, declared: number, unknown: number, total: number, source: string, at: string, stale: boolean, runtime: object|null, runtimeNote: string}} capabilitySummary
+ */
+
+/**
+ * 一个 MCP 客户端的权限画像（身份）。`default` 是内置身份，配置里不能覆盖。
+ *
+ * `allow.*` 与 `actions.*` 是两道独立的闸：前者管「能碰哪些对象」，
+ * 后者管「能做哪些动作」，两个都要过。
+ *
+ * @typedef {object} McpClientProfile
+ * @property {string} id 小写字母/数字/-/_，2–32 字
+ * @property {string} name
+ * @property {boolean} implicit 是否由「没指定客户端」推出来的
+ * @property {{harnesses: string[]|'*', projects: string[]|'*', workspaceRoots: string[], modes: string[]|'*'}} allow
+ * @property {{read: boolean, dispatch: boolean, cancel: boolean, budget: boolean}} actions
+ * @property {{maxActiveRuns: number, maxDispatchesPerMinute: number}} limits 0 表示不限
+ * @property {boolean} requireConfirm
+ */
+
+/* ── 模板与触发器 ────────────────────────────────────────── */
+
+/**
+ * 一个工作流模板（画布上保存下来的那份设计图）。
+ *
+ * @typedef {object} WorkflowTemplate
+ * @property {string} id `wf_` 前缀
+ * @property {string} name
+ * @property {string} description
+ * @property {number} version 每次保存自增
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ * @property {Object<string, object>} params 运行参数声明
+ * @property {{harnesses: string[], mode: string, rounds: number, synthesize: boolean, timeoutSec: number}} defaults
+ * @property {string} promptTemplate
+ * @property {{tasks: DesignTask[], declared: number}} graph
+ */
+
+/**
+ * 一条自动触发器：什么时候跑 + 跑哪个模板 + 用什么参数/预算。
+ *
+ * 触发器自己不执行任何东西，启动走 `workflows/launch.js`（与 HTTP 同一套校验）。
+ * `secret` 只在 `type === 'webhook'` 时有意义，且**从不回传**给界面
+ * （对外摘要由 `triggerSummary` 生成）。
+ *
+ * @typedef {object} Trigger
+ * @property {string} id `trg_` 前缀
+ * @property {string} name
+ * @property {string} workflowId
+ * @property {'schedule'|'file'|'webhook'|'manual'} type 只取一种，不叠加
+ * @property {boolean} enabled
+ * @property {Object<string, string|number|boolean>} params 只收标量
+ * @property {string} projectId
+ * @property {string} cwd
+ * @property {string[]} harnesses
+ * @property {{everySec: number}} schedule
+ * @property {{paths: string[], debounceSec: number, recursive: boolean}} files
+ * @property {{minIntervalSec: number, maxRunsPerHour: number}} limits
+ * @property {{policy: string, limits: object}|null} budget
+ * @property {string} secret Webhook 口令；不落对外摘要
+ * @property {string} createdAt
+ * @property {string} updatedAt
+ * @property {{lastRunAt: string, lastRunId: string, lastReason: string, lastState: string, lastError: string, runs: object[], failures: object[], runTimes: number[]}} stats
+ */

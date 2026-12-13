@@ -415,7 +415,7 @@ function formatAccepted(run, { replayed = false } = {}) {
  * @param {object} core createCore() 的产物
  * @param {string} name 工具名
  * @param {object} args 调用参数（不可信）
- * @param {{profile?: object, idempotency?: object, audit?: object}} ctx
+ * @param {{profile?: import('./types.js').McpClientProfile, idempotency?: object, audit?: object}} ctx
  * @returns {Promise<{content: Array<{type: string, text: string}>, isError?: true}>}
  */
 export async function runTool(core, name, args, ctx = {}) {

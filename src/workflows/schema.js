@@ -289,6 +289,13 @@ function normalizeDefaults(raw) {
  * `id` 由调用方在「新建」时留空、在「更新/导入」时传入；这里不生成随机 id，
  * 是为了让「导入同一份模板两次」能由 store 决定是覆盖还是新建。
  */
+/**
+ * 归一化一个工作流模板：设计图、参数声明与默认值。
+ *
+ * @param {object} raw
+ * @param {{id?: string, version?: number}} [options] 已存在的 id/版本才会保留
+ * @returns {import('../types.js').WorkflowTemplate}
+ */
 export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const rawTasks = Array.isArray(source.graph?.tasks) ? source.graph.tasks : [];

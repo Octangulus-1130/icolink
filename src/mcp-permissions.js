@@ -43,6 +43,8 @@ const CLIENT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
  *
  * `implicit: true` 会被记进审计，用来区分「用户显式配了权限」与
  * 「还按老方式在用」。这条记录是后续收紧权限时唯一的依据。
+ *
+ * @returns {import('./types.js').McpClientProfile}
  */
 export function defaultMcpClient() {
   return {
@@ -99,6 +101,12 @@ function sanitizeActions(raw) {
  *
  * id 只允许小写：Windows 的文件系统与 URL 都不区分大小写，允许大写会让
  * 「Work / work」变成两个看起来一样、权限却不同的身份。
+ */
+/**
+ * 把一份不可信的配置收敛成权限画像；id 不合法时返回 null（整条拒绝）。
+ *
+ * @param {object} raw
+ * @returns {import('./types.js').McpClientProfile|null}
  */
 export function sanitizeMcpClient(raw) {
   if (!raw || typeof raw !== 'object') return null;
@@ -161,6 +169,8 @@ export function findMcpClient(clients, id) {
  *
  * 指定了不存在的 id 时**不能**回落到 default：那等于把「我把这个客户端
  * 限制成只读」变成「它拥有全部权限」，而且用户看不到任何报错。
+ *
+ * @returns {{client: import('./types.js').McpClientProfile, implicit: boolean}|{error: string}}
  */
 export function resolveMcpClient(clients, id) {
   const wanted = typeof id === 'string' ? id.trim().toLowerCase() : '';

@@ -164,6 +164,13 @@ function stringList(value, limit = GRAPH_LIMITS.maxArtifacts) {
  *
  * `index` 只用于生成兜底 id 与标题，不参与任何字段的含义。
  */
+/**
+ * 归一化一个任务节点。
+ *
+ * @param {object} raw
+ * @param {number} [index]
+ * @returns {import('../types.js').TaskSnapshot}
+ */
 export function normalizeTask(raw, index = 0) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const fallbackId = `task-${index + 1}`;
