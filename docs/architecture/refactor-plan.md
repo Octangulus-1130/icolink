@@ -127,8 +127,9 @@
 
 `test/types.test.js` 把"注释与代码对得上"变成断言：类型引用必须解析到真实
 声明；六个有纯函数产出的类型（`PublicRun` / `PublicStep` / `PublicEvent` /
-`TaskSnapshot` / `Trigger` / `WorkflowTemplate`）字段与产出逐一比对；
-`types.js` 不允许出现运行时导出。实测改名或漏声明字段都会让它变红。
+`TaskSnapshot` / `Trigger` / `WorkflowTemplate`）字段与产出逐一比对，
+`TaskSnapshot` 还比对运行时、落盘、对外三种投影；`types.js` 不允许出现运行时
+导出。它只守字段名，不守可选性——后者靠逐字段对实现核对（见 §6.15）。
 
 ## 五、与原审计方案的偏差（有意为之，不再回改）
 
@@ -354,6 +355,15 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   `runTool` 的 `ctx.profile`、`publicHarness`。
 - 守卫反向验证过：把 `PublicRun` 写成 `PublicRunX`、删掉 `PublicRun.title`
   或 `Trigger.workflowId` 的声明，对应用例分别变红；恢复后 3/3。
+- 独立审查（code-reviewer）又按语义抓出四组错误，已改：`dependsOn` 是
+  `{runId, projectId, stateAtStart}[]`（不是字符串数组）；`DesignTask` 原先
+  交叉整个 `TaskSnapshot`，但设计节点不含运行状态，改成 `Pick` 13 个执行意图
+  字段、`position` 允许 null；`TaskSnapshot` 的 `output` / `history` /
+  `inputArtifacts` / 重试与复核策略在落盘或对外投影里不存在，统一标为可选，
+  `artifactsShared` 是 `{path, owner}[]`；`modelPatch` / `credentialRefs` 是
+  对象，`authStatus` 取 `none/ready/missing/conflict/unknown`，`PublicEvent.kind`
+  没有 `task`，`WorkflowTemplate.params` 是数组。测试只守字段名，可选性靠这次
+  逐字段核对。
 - 纯注释 + 测试，行为零改动：单测 1,412（1,394 通过 / +3 条），lint 87 不变，
   依赖图 225/713/0（多出的模块是 `types.js`，没有新增边）。
 

@@ -6,11 +6,14 @@
  *
  * 1. 每处 `import('./x.js').Name` 都指向真实文件里真实声明过的 `@typedef`；
  * 2. 有纯函数产出的六个类型（PublicRun / PublicStep / PublicEvent /
- *    TaskSnapshot / Trigger / WorkflowTemplate），声明字段与产出完全一致——
+ *    TaskSnapshot / Trigger / WorkflowTemplate），声明字段与产出完全一致；
+ *    TaskSnapshot 还会比对运行时、落盘、对外三种投影——
  *    加字段忘了写类型、或者类型里留着早被删掉的字段，都会红；
  * 3. 十二个跨模块类型都在，且 `types.js` 保持「只有类型、没有运行时导出」。
  *
- * 不做的事：不校验每个 `@property` 的类型是否精确（那需要真正的类型检查器）。
+ * 不做的事：不校验每个 `@property` 的类型是否精确，也不校验可选性——那需要
+ * 真正的类型检查器。`optional` 是人工维护的允许清单：它只保证「字段名不漂移」，
+ * 不保证「这个字段在某一层一定存在」。
  */
 
 import assert from 'node:assert/strict';
@@ -19,6 +22,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { sanitizeTaskGraph } from '../src/store/sanitizers.js';
 import { publicEvent, publicRun } from '../src/store/public-shape.js';
 import { normalizeTask } from '../src/task-graph/schema.js';
 import { normalizeTrigger } from '../src/triggers/schema.js';
@@ -147,12 +151,39 @@ const RUN_SAMPLE = {
   steps: [],
 };
 
+/** TaskSnapshot 在三种投影里都可能缺席的字段：运行时没写、或落盘/对外被裁掉。 */
+const TASK_OPTIONAL = [
+  // 执行器跑起来才写
+  'ok',
+  'needsHuman',
+  'skipped',
+  'outputDigest',
+  'assignmentReasons',
+  'sharedArtifacts',
+  'artifactsShared',
+  // 只有运行时与落盘有，对外快照裁掉
+  'requires',
+  'expectedOutput',
+  'inputArtifacts',
+  'when',
+  'retryPolicy',
+  'reviewer',
+  'reviewPolicy',
+  'recoverySafe',
+  'conditionEvaluated',
+  // 只存在于运行时内存，落盘换成 outputDigest
+  'output',
+  'history',
+];
+
+const GRAPH_SAMPLE = { ...RUN_SAMPLE, graph: { tasks: [{ id: 'task-1' }] } };
+
 /**
  * 类型 → 真实产出函数的对照表。
  *
  * 只列「有纯函数能造出一份完整样本」的类型；`RunRecord` / `StepRecord` /
  * `DesignTask` 由 Store 与画布维护，样本要起临时目录，留给各自的单测。
- * `optional` 是运行时才有值的字段（执行器写入或条件出现），不算漂移。
+ * `optional` 是投影时才缺失的字段，不算漂移。
  */
 const FIELD_CONTRACTS = [
   { type: 'PublicRun', keys: () => Object.keys(publicRun(RUN_SAMPLE)) },
@@ -168,16 +199,21 @@ const FIELD_CONTRACTS = [
   },
   {
     type: 'TaskSnapshot',
+    label: '运行时',
     keys: () => Object.keys(normalizeTask({})),
-    optional: [
-      'ok',
-      'needsHuman',
-      'skipped',
-      'outputDigest',
-      'assignmentReasons',
-      'sharedArtifacts',
-      'artifactsShared',
-    ],
+    optional: TASK_OPTIONAL,
+  },
+  {
+    type: 'TaskSnapshot',
+    label: '落盘',
+    keys: () => Object.keys(sanitizeTaskGraph({ tasks: [{ id: 'task-1' }] }).tasks[0]),
+    optional: TASK_OPTIONAL,
+  },
+  {
+    type: 'TaskSnapshot',
+    label: '对外',
+    keys: () => Object.keys(publicRun(GRAPH_SAMPLE).graph.tasks[0]),
+    optional: TASK_OPTIONAL,
   },
   { type: 'Trigger', keys: () => Object.keys(normalizeTrigger({})) },
   { type: 'WorkflowTemplate', keys: () => Object.keys(normalizeTemplate({})) },
@@ -187,7 +223,8 @@ test('有产出函数的类型，字段与实际产出完全一致', () => {
   const all = typedefsOf(fs.readFileSync(TYPES_FILE, 'utf8'));
   const problems = [];
 
-  for (const { type, keys, optional = [] } of FIELD_CONTRACTS) {
+  for (const { type, label, keys, optional = [] } of FIELD_CONTRACTS) {
+    const name = label ? `${type}（${label}）` : type;
     const declared = all.get(type);
     if (!declared) {
       problems.push(`缺少类型：${type}`);
@@ -195,11 +232,11 @@ test('有产出函数的类型，字段与实际产出完全一致', () => {
     }
     const actual = keys();
     for (const key of actual) {
-      if (!declared.has(key)) problems.push(`${type} 缺字段（产出里已有）：${key}`);
+      if (!declared.has(key)) problems.push(`${name} 缺字段（产出里已有）：${key}`);
     }
     for (const key of declared) {
       if (!actual.includes(key) && !optional.includes(key)) {
-        problems.push(`${type} 多声明了不存在的字段：${key}`);
+        problems.push(`${name} 多声明了不存在的字段：${key}`);
       }
     }
   }

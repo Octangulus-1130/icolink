@@ -27,8 +27,9 @@ export {};
 /**
  * 一个步骤（某个 Harness 的一次真实调用）。
  *
- * 与 `PublicStep` 的区别只在 `output`：对外快照不携带正文，正文走 chunk 事件。
- * `state` 的取值见 `status.js#STATES`，不是小写字符串。
+ * 与 `PublicStep` 的区别是 `output` 换成 `outputLength`，且对外快照不带
+ * `sandbox`：正文走 chunk 事件，沙箱结论只留在本地。`state` 的取值见
+ * `status.js#STATES`，不是小写字符串。
  *
  * @typedef {object} StepRecord
  * @property {string} id `stp_` 前缀
@@ -92,7 +93,7 @@ export {};
  * @property {object|null} design 设计图（模板运行时才有）
  * @property {object[]|null} materials 输入材料清单（不存正文）
  * @property {object[]|null} crossProject 跨项目数据流向
- * @property {string[]|null} dependsOn 依赖的其他运行
+ * @property {Array<{runId: string, projectId: string, stateAtStart: string}>|null} dependsOn 依赖的其他运行与启动时状态
  * @property {object[]|null} citations 结论对材料的引用
  * @property {object|null} recovery 恢复结论
  * @property {object|null} quality 质量报告
@@ -199,7 +200,7 @@ export {};
  * @property {object[]|null} materials
  * @property {object[]|null} citations
  * @property {object[]|null} crossProject 只有引用与路径条数，不含绝对路径
- * @property {string[]|null} dependsOn
+ * @property {Array<{runId: string, projectId: string, stateAtStart: string}>|null} dependsOn
  * @property {object|null} quality
  * @property {object[]} sources
  * @property {string} createdAt
@@ -220,9 +221,11 @@ export {};
 /**
  * 任务图里的一个节点。
  *
- * 前一段是 `normalizeTask` 产出的执行字段；`ok` / `needsHuman` / `skipped`
- * 等是执行器跑起来之后才写的运行时字段，所以都标成可选。`status` 取值见
- * `task-graph/schema.js#TASK_STATUS`。
+ * 三种投影共用一个类型，按**最全的运行时形状**声明：`normalizeTask` 与执行器
+ * 产出的字段最全；落盘（`sanitizeTaskGraph`）把 `output` 换成 `outputDigest`，
+ * 并裁掉 `history` / `inputArtifacts`；对外（`publicGraph`）再裁掉 `requires` /
+ * `expectedOutput` / `when` 与重试、复核策略。被裁掉的一律标为可选——按最全的
+ * 形状读，缺的那一层就是没有。`status` 取值见 `task-graph/schema.js#TASK_STATUS`。
  *
  * @typedef {object} TaskSnapshot
  * @property {string} id
@@ -230,31 +233,31 @@ export {};
  * @property {string} description
  * @property {string|null} assignedHarness 空表示「还没指定」，由分配器或用户决定
  * @property {string[]} dependencies
- * @property {string[]} requires 能力需求（词表 key）
- * @property {string[]} expectedOutput
- * @property {string[]} inputArtifacts
- * @property {{ref: string, op: string, value: string, negate: boolean}|null} when 条件执行
+ * @property {string[]} [requires] 能力需求（词表 key）；对外快照不带
+ * @property {string[]} [expectedOutput] 对外快照不带
+ * @property {string[]} [inputArtifacts] 落盘与对外都不带
+ * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外快照不带
  * @property {{mode: 'any'|'quorum', count: number, done?: number}|null} join 汇合策略；null 等于「都完成」
- * @property {boolean} recoverySafe 崩溃后重跑是否安全
- * @property {boolean} conditionEvaluated 条件是否真的求过值
+ * @property {boolean} [recoverySafe] 崩溃后重跑是否安全；对外快照不带
+ * @property {boolean} [conditionEvaluated] 条件是否真的求过值；对外快照不带
  * @property {string} status `TASK_STATUS` 之一
- * @property {{maxAttempts: number, fallbackHarness: string|null}} retryPolicy
- * @property {string|null} reviewer
- * @property {{maxRevisions: number}} reviewPolicy
+ * @property {{maxAttempts: number, fallbackHarness: string|null}|null} [retryPolicy] 旧记录或对外快照为 null / 缺失
+ * @property {string|null} [reviewer] 对外快照不带
+ * @property {{maxRevisions: number}} [reviewPolicy] 对外快照不带
  * @property {number} attempts 已尝试次数
  * @property {string} error
- * @property {string} output
+ * @property {string} [output] 完整输出；落盘与对外都不带（对外给 outputDigest）
  * @property {string[]} artifacts
- * @property {object[]} history 每一轮的失败原因与换人记录
+ * @property {object[]} [history] 每一轮的失败原因与换人记录；落盘与对外都不带
  * @property {object[]} reviews 审查意见，一次修订一条
  * @property {object|null} provenance 谁产出的、什么时候、产出了哪些文件
  * @property {boolean} [ok] 执行器收尾时写的成败标记
  * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理
  * @property {boolean} [skipped] 条件不满足而跳过（与「完成」分开）
- * @property {string} [outputDigest] 输出摘要
- * @property {object} [assignmentReasons] 分配理由
- * @property {string[]} [sharedArtifacts]
- * @property {boolean} [artifactsShared]
+ * @property {string} [outputDigest] 输出摘要（落盘、对外用）
+ * @property {string[]} [assignmentReasons] 分配理由（落盘、对外用）
+ * @property {string[]} [sharedArtifacts] 共享文件的路径列表
+ * @property {Array<{path: string, owner: string}>} [artifactsShared] 共享文件与归属
  */
 
 /**
@@ -275,15 +278,20 @@ export {};
  */
 
 /**
- * 模板里的设计节点：`TaskSnapshot` 加上画布需要的那些字段。
+ * 模板里的设计节点：`normalizeTask` 的**子集** + 画布字段。
  *
- * @typedef {TaskSnapshot & DesignTaskFields} DesignTask
+ * 不是完整的 `TaskSnapshot`：`normalizeDesignTask` 只保留执行意图，不含
+ * `status` / `attempts` / `output` / `artifacts` 等运行时字段。用 Pick 明确
+ * 列出这 13 个字段，而不是交叉整个 `TaskSnapshot`——后者会让读类型的人以为
+ * 模板里也有运行状态。
+ *
+ * @typedef {Pick<TaskSnapshot, 'id'|'title'|'description'|'assignedHarness'|'dependencies'|'requires'|'expectedOutput'|'inputArtifacts'|'when'|'recoverySafe'|'retryPolicy'|'reviewer'|'reviewPolicy'> & DesignTaskFields} DesignTask
  */
 
 /**
  * @typedef {object} DesignTaskFields
  * @property {'agent'|'input'|'output'|'condition'|'join'|'verify'|'subflow'} kind
- * @property {{x: number, y: number}} position
+ * @property {{x: number, y: number}|null} position 未布局时为 null，由界面自动布局
  * @property {string[]} files 输入/输出节点绑定的文件
  * @property {object|null} condition 条件节点表达式
  * @property {object|null} branch 分支节点
@@ -316,7 +324,7 @@ export {};
  * @property {'env'|'provider-overlay'} [baseUrlVia]
  * @property {string} [modelEnv]
  * @property {string} [wire] CLI 说的协议（`anthropic` / `openai`）
- * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: string[], credentialRef?: string}} [auth] 凭据方式；自定义 Harness 可能没有
+ * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: {file: string, keys?: string[]}}} [auth] 凭据方式；自定义 Harness 可能没有
  * @property {string} [note]
  * @property {Object<string, string>} [env] 预设声明的环境变量
  * @property {string[]} envPassthrough
@@ -331,7 +339,7 @@ export {};
  * @property {boolean} authUsesStore 这个 CLI 是否以自己的凭据库为准
  * @property {string} model 配的模型名；用不上时已被清空
  * @property {boolean} modelApplies 模型名会不会真的传给 CLI
- * @property {boolean} [modelPatch] 模型名是否靠 overlay 落地
+ * @property {object} [modelPatch] 模型 overlay 的生成规格（flag / file / yaml 等），不是布尔；是否生效看 modelApplies
  * @property {boolean} bridgeApplies 界面上有没有转译开关
  * @property {boolean} bridgeSuggested
  * @property {'off'|'on'|'auto'} bridgeMode
