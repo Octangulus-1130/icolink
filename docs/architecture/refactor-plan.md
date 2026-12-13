@@ -8,7 +8,7 @@
 ## 一、结论
 
 审计点名的八处入口，**文件级完成**：合计 21,382 → 6,219 行（−71%），
-七个已降到 1,200 行以下；只剩 `orchestrator.js`（1,904）仍偏大，但它已腰斩，
+七个已降到 1,200 行以下；只剩 `orchestrator.js`（2,028）仍偏大，但它已腰斩，
 剩下的是调度骨架的所有权（见 §7）。
 
 **函数级在本轮补上了三处**，下面这三条是"文件级完成不等于结构完成"的证据：
@@ -31,14 +31,14 @@
 
 | 检查 | 命令 | 结果 | 判定 |
 | --- | --- | --- | --- |
-| 单元与集成 | `npm test` | 1,412 项：1,394 通过 / 0 失败 / 18 跳过 | 通过 |
+| 单元与集成 | `npm test` | 1,426 项：1,408 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **96** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 225 模块 / 713 依赖 / **0 环** | 通过 |
+| ESLint | `npm run lint` | 0 error / **92** warning（基线 160） | 通过（不阻断） |
+| 依赖图 | `npm run deps:check` | 226 模块 / 724 依赖 / **0 环** | 通过 |
 | 格式 | `npm run format:check` | 189 个文件全部符合 Prettier 配置 | 通过（CI 已接，见 §6.16） |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
-| 远端 CI | `gh run view 49104384118` | 8 个作业全绿（head `dd8815f`） | 通过 |
+| 远端 CI | 本批推送后的 run | 8 个作业全绿（发布版 `ca36309` 已验证） | 通过 |
 
 工作树干净；`routes/` 之间无互相 import；`src`、`public`、`bin`、`desktop`、
 `scripts` 五个目录下 205 个 `.js` 文件，除三个 CLI 入口外**无孤儿模块**。
@@ -54,7 +54,7 @@
 | `bin/icolink.js` | 1,253 | 206 | 76 → **35** | 完成（命令均按动作拆开） |
 | `src/server.js` | 2,596 | 646 | 571 → **56** | 完成（按端点拆开） |
 | `src/store.js` | 2,189 | 1,123 | 33 → **27** | 纯逻辑已抽，状态机未整理 |
-| `src/orchestrator.js` | 3,495 | 1,904 | 121 → **35** | `start` / `branchRun` / `#lead` 均已拆 |
+| `src/orchestrator.js` | 3,495 | 2,028 | 121 → **35** | `start` / `branchRun` / `#lead` 均已拆 |
 | `src/mcp-tools.js` | 794 | 505 | 144 → **27** | 完成 |
 | `public/workflows.js` | 2,583 | 241 | 55 → **38** | 完成（只留装配与生命周期接线） |
 | `src/config.js` | 1,257 | 990 | 72 → **38** | 拆分完成，剩 `#load` |
@@ -67,17 +67,14 @@
 `public/app/controllers` 14、`src/sandbox` 4、`src/http` 3、`src/store` 3、
 `src/config` 2、`src/mcp-tools` 2。
 
-## 四、审计的四个横向项：三项未做，一项只做了一半
+## 四、审计的四个横向项（4.1 / 4.3 / 4.4 已落地，4.2 待清理）
 
-### 4.1 空 catch（未处理）
+### 4.1 空 catch（已修：`1261195`）
 
-`public/` 下仍有 **31 处** `.catch(() => {})` 或等价写法，与审计时的 ~30 处
-持平。拆分只是让它们散到了各控制器里，问题没变。
-
-做法不是逐个删，而是先立约定：新增 `runUiAction(fn, { label })` 包装器，
-用户主动操作（保存 / 导出 / 共享 / 恢复）必须给出 toast 或表单错误；
-后台轮询允许静默但要留诊断；权限、状态、持久化错误不得无声忽略。
-原有 31 处按此分类，只改"用户主动操作"那一类。
+`public/` 下的 31 处 `.catch(() => {})` 已全部收口。新增
+`public/app/action-runner.js`：26 处用户主动操作走 `runUiAction(fn, { label })`
+（toast「{动作}失败：{原因}」），5 处后台刷新走 `noteBackgroundError`
+（控制台诊断）；`test/ui-static.test.js` 增加了「public 下不得有空 catch」守卫。
 
 ### 4.2 注释（策略未定）
 
@@ -103,7 +100,7 @@
 （`823f46b`，189 个文件，+17,080 / −8,382）→ CI 加 `format:check`（`a56d414`）。
 
 代价只有行数口径的警告：`max-lines` 7 → 11、`max-lines-per-function` 7 → 12，
-总数 87 → 96；`complexity` 仍是 73，最坏单函数仍是 60。这是「warning 计数
+总数 87 → 96（第 9 批后 92）；`complexity` 仍是 73（第 9 批后 69），最坏单函数仍是 60。这是「warning 计数
 不是有效刻度」的又一例。
 
 第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 97，看似不错，但
@@ -179,9 +176,9 @@ SSE 的首帧、心跳、断开清理一行未改；空描述回落到指令首�
 结果：list / show / add / remove 各一个函数，add 再按 roots / actions /
 limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、审计写法不变。
 
-### 6.4 横向四项（两项定案、两项未做）
+### 6.4 横向四项（三项落地、一项待清理）
 
-- **4.1 空 catch**：未做，`public/` 下仍 31 处，见 §十。
+- **4.1 空 catch**：已完成（`1261195`），31 处收口，见 §4.1。
 - **4.2 注释**：策略已写进 §4.2，365 处批次编号未清理（随重构顺手做）。
 - **4.3 format 门禁**：第 7 批已接进 CI（`a56d414`），见 §6.16。
 - **4.4 JSDoc**：第 6 批完成，12 个跨模块类型集中到 `src/types.js`，见 §6.15。
@@ -386,12 +383,12 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
-| `orchestrator.js` | ≤ 1,200 行 | **≤ 2,000 行**（现 1,904，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
+| `orchestrator.js` | ≤ 1,200 行 | **≤ 2,000 行**（现 2,028，略超 28 行；`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
 | 存量例外 | — | `template-panel.js#renderTemplatePanel`（291 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 模板设置是长表单，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
 
-`lint:strict`（`--max-warnings 0`）在 96 条 warning 下仍会直接阻断；要接得先
-清掉 73 条 `complexity`，属于下一轮的事。
+`lint:strict`（`--max-warnings 0`）在 92 条 warning 下仍会直接阻断；要接得先
+清掉 69 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
 
@@ -430,9 +427,9 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 | 项 | 现状 | 为什么这轮不做 |
 | --- | --- | --- |
-| 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
+| 空 catch | 已完成：31 处收口（`1261195`） | — |
 | 英文映射 | 已核对：0 条缺口 | 原判断是测试解析器失配，不是缺翻译（见 §4.3） |
-| `complexity` 告警 | 73 条，其中 >40 的 14 处 | 剩下是组件级视图（`node-card` 38、`status` 34、`footer-state` 26）与白名单里的 `task-graph/executor`（60）；容器型工厂只剩模板设置面板（291 行） |
+| `complexity` 告警 | 69 条，其中 >40 的 10 处 | 剩下是组件级视图（`composer` 45、`run-view` 45、`harnesses` 43）与白名单里的 `task-graph/executor`（60）、`routes/artifacts`（56）；容器型工厂只剩模板设置面板（291 行） |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 990 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 已完成：189 个文件（`823f46b`） | — |
@@ -450,16 +447,20 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 ### 状态
 
-- 版本 `2.0.0-beta.4`；`main` 与 `origin/main` 同步，工作树干净。
+- 版本 `2.0.0-beta.5`；`main` 与 `origin/main` 同步，工作树干净。
 - 七批全部完成：路由表驱动、orchestrator 分阶段、bridge / workflows /
   triggers 三个大文件拆分、12 个跨模块 JSDoc 类型、全仓格式基线 +
   CI `format:check`。
-- 质量读数：单测 1,419（1,401 通过 / 18 跳过）、E2E 7/7、视觉通过、
-  `lint` 0 error / 96 warning、`deps:check` 0 环、`format:check` 通过、
-  `check:secrets` 干净；CI 全部作业绿。
+- 质量读数：单测 1,426（1,408 通过 / 18 跳过）、E2E 7/7、视觉通过、
+  `lint` 0 error / 92 warning、`deps:check` 226 模块 / 724 依赖 / 0 环、
+  `format:check` 通过、`check:secrets` 干净；CI 全部作业绿。
 - 审计修复：H1 `/api/state` 改发投影（`e007218`）、H2 31 处空 catch 收口
   （`1261195`）；报告见 `docs/architecture/audit-2026-12-13.md`。
-- 目录边界：`src` 225 个模块、0 环；除三个 CLI 入口外无孤儿模块。
+- 最后一轮审计优化：`routes/triggers` / `routes/workflows` 按端点拆函数，
+  `stats.buildStats` 与 `audit/export.buildAuditExport` 拆出收集/渲染辅助函数；
+  新增 `test/mcp-protocol.test.js` 7 条协议级用例。告警 96 → 92（complexity
+  73 → 69），单测 1,426（1,408 通过 / 18 跳过）。
+- 目录边界：`src` 226 个模块、724 条依赖、0 环；除三个 CLI 入口外无孤儿模块。
 
 ### 仓库卫生
 
@@ -470,7 +471,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 ### 有意没做（按优先级）
 
 1. **`lint:strict`**：环境禁止放宽 ESLint 配置，而 `complexity` 仍是 25
-   （计划 §7 的门禁是 40）。在 25 下清零要拆 96 条，包含 §八 明确不拆的
+   （计划 §7 的门禁是 40）。在 25 下清零要拆 92 条，包含 §八 明确不拆的
    executor / runner / orchestrator / i18n / 测试。三条路：放开配置权限后
    对齐到 40；或分批拆到 25；或先加「告警总数不得增加」的棘轮（见 §十）。
 2. **批次编号注释 365 处**：按 §4.2 随下次触碰顺手删，不单开批次。

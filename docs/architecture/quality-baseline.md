@@ -11,9 +11,9 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 96 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 92 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
-| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 225） |
+| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 226） |
 | `npm run format:check` | Prettier 只读检查 | 是：quality 作业（第 7 批接入） |
 | `npm run format` | Prettier 写入 | —（手工工具） |
 
@@ -25,9 +25,9 @@
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **96** warning。
+- 基线 0 error / 160 warning；当前 0 error / **92** warning。
 - 基线规则分布（`→` 后为当前值）：
-  - `complexity`：102 → **73**
+  - `complexity`：102 → **69**
   - `no-unused-vars`：23 → **0**
   - `max-lines-per-function`：20 → 12
   - `max-lines`：15 → 11
@@ -66,7 +66,7 @@
 
 ### 循环依赖
 
-- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **225 模块 / 713 条依赖 / 0 环**。
+- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **226 模块 / 724 条依赖 / 0 环**。
 - 规则已设为 `error`：新增环会让 `deps:check` 直接失败。
 
 ### 格式化
