@@ -1,6 +1,6 @@
 # 结构治理：定稿与收尾
 
-基线 `162c98b` · 当前 `main`（第 6 批完成后）· 2026-12-13
+基线 `162c98b` · 当前 `main`（第 7 批完成后）· 2026-12-13
 
 这份文件取代此前按批次追加的记录。过程叙述留在 git 历史与 `CHANGELOG.md`，
 这里只保留结论、偏差和还要做的事。
@@ -34,9 +34,9 @@
 | 单元与集成 | `npm test` | 1,412 项：1,394 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **87** warning（基线 160） | 通过（不阻断） |
+| ESLint | `npm run lint` | 0 error / **96** warning（基线 160） | 通过（不阻断） |
 | 依赖图 | `npm run deps:check` | 225 模块 / 713 依赖 / **0 环** | 通过 |
-| 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | 脚本已恢复、不进 CI，见 §4.3 |
+| 格式 | `npm run format:check` | 189 个文件全部符合 Prettier 配置 | 通过（CI 已接，见 §6.16） |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 | 远端 CI | `gh run view 49104384118` | 8 个作业全绿（head `dd8815f`） | 通过 |
 
@@ -88,24 +88,23 @@
 - 只标记"哪一批加的"，随下次重构顺手删；
 - 新增注释**禁止**再写批次编号，改用行为描述 + `docs/architecture/` 链接。
 
-### 4.3 静态门禁（format 已定案：不接）
+### 4.3 静态门禁（format 第 7 批已接）
 
-`lint`、`deps:check`、`check:secrets`、`visual:check` 已在 CI 中，这部分达成。
-格式门禁试过之后决定**不接**，理由不是偷懒：
+`lint`、`deps:check`、`check:secrets`、`visual:check` 已在 CI 中；第 7 批把
+`format:check` 也接了进来。
 
-- 全仓 192 个文件未格式化；一次 `npm run format` 是 190 个文件、
-  +17,414 / −8,613 行。
-- 试跑后它立刻暴露一个真实缺口：`public/index.html` 里 288 条、`public/`
-  模块里 102 条文案**没有英文映射**——此前因为引号风格躲过了
-  `test/i18n.test.js` 的扫描，格式化把引号统一后两条用例当场变红。
-- 在结构治理收尾时顺手补 390 条翻译，是产品改动，会把可审查的重构 diff
-  整个盖住。
+原判断「格式化会暴露 390 条缺失英文映射」是**误诊**。真实原因在测试解析器：
+`test/i18n.test.js` 的 `enKeys` 只认带引号的键，而 Prettier 会把合法标识符的
+引号去掉——中文也是合法标识符（`'侧边栏':` → `侧边栏:`）。格式化后整张 EN 表
+被读空，两条用例把「所有文案」都报成缺口，看起来像缺了 390 条翻译。
 
-所以：`format` 保留为手工工具。第 1 批把 `format:check` 脚本加回了
-`package.json`（方便逐文件自查），但**不进 CI**；CI 的质量作业仍是
-`lint` + `deps:check`。新文件按 Prettier 风格手写，可用
-`npx prettier --check <file>` 自查。要接全仓门禁，先补英文映射，
-再单开一个纯格式提交——顺序不能反。
+修正解析器（两种键都认）之后，格式化后的静态与动态用例都是 **0 缺口**，
+不需要补任何翻译。顺序因此是：先修解析器（`06e63fd`）→ 单开一个纯格式提交
+（`823f46b`，189 个文件，+17,080 / −8,382）→ CI 加 `format:check`（`a56d414`）。
+
+代价只有行数口径的警告：`max-lines` 7 → 11、`max-lines-per-function` 7 → 12，
+总数 87 → 96；`complexity` 仍是 73，最坏单函数仍是 60。这是「warning 计数
+不是有效刻度」的又一例。
 
 第二个结论：**warning 计数不是有效刻度**。本轮从 160 降到 97，看似不错，但
 拆分本身会抬高条数——一个 40 复杂度的函数拆成两个 28 的，告警从 1 变 2。
@@ -184,7 +183,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 - **4.1 空 catch**：未做，`public/` 下仍 31 处，见 §十。
 - **4.2 注释**：策略已写进 §4.2，365 处批次编号未清理（随重构顺手做）。
-- **4.3 format 门禁**：定案不接，`format:check` 已移除，理由见 §4.3。
+- **4.3 format 门禁**：第 7 批已接进 CI（`a56d414`），见 §6.16。
 - **4.4 JSDoc**：第 6 批完成，12 个跨模块类型集中到 `src/types.js`，见 §6.15。
 
 ### 6.5 可选（收益低，最后做）
@@ -266,7 +265,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 
 - `server.js#handle` **32 → 0**：16 条串行 if 换成 `DOMAIN_ROUTES` 顺序表，
   安全前置（Host / Origin / Token / 静态资源）顺序不变；`startServer` 也随之
-  降到 200 行以下。`package.json` 补回 `format:check`（不进 CI）。
+  降到 200 行以下。`package.json` 补回 `format:check`（第 7 批才进 CI）。
 - `orchestrator#resumeRun` **28 → 0**（`#resumeHarnesses` / `#resumeNotes` /
   `#resumePrompt`）、`#retryTask` **26 → 0**（`#retryHarnesses` / `#retryPrompt`）。
 - `#execute` **27 → 0**（`#dispatchMode` / `#releaseRunResources` /
@@ -371,6 +370,18 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   49104384118 的八个作业（依赖漏洞、视觉审计、测试 ×4、浏览器冒烟、质量基线）
   全部通过。
 
+### 6.16 第 7 批：格式基线与 format:check ✅
+
+- 先修 `test/i18n.test.js#enKeys`：兼容 Prettier 去掉标识符引号（中文也算），
+  否则格式化后 EN 表被读空、两条用例假红。实测真实缺口为 **0**，不需要翻译。
+- `prettier --write .`：189 个文件，+17,080 / −8,382；唯一手工调整是
+  `test/mcp-async.test.js` 的 `eslint-disable-next-line` 随对象展开移到
+  `timeoutSec: 1e400` 上方（原先它罩着同一行的三个字段）。
+- CI：`quality` 作业在 ESLint 与循环依赖之间增加 `npm run format:check`
+  （`a56d414`），格式与操作系统无关，不占 test 矩阵。
+- 警告 87 → 96（新增全是 `max-lines` / `max-lines-per-function` 的行数口径），
+  `complexity` 73 不变，最坏单函数仍是 60；单测 1,394/0、E2E 7/7、视觉通过。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
@@ -379,7 +390,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
 | 存量例外 | — | `template-panel.js#renderTemplatePanel`（291 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 模板设置是长表单，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
 
-`lint:strict`（`--max-warnings 0`）在 87 条 warning 下仍会直接阻断；要接得先
+`lint:strict`（`--max-warnings 0`）在 96 条 warning 下仍会直接阻断；要接得先
 清掉 73 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
@@ -420,13 +431,14 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | 项 | 现状 | 为什么这轮不做 |
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
-| 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
+| 英文映射 | 已核对：0 条缺口 | 原判断是测试解析器失配，不是缺翻译（见 §4.3） |
 | `complexity` 告警 | 73 条，其中 >40 的 14 处 | 剩下是组件级视图（`node-card` 38、`status` 34、`footer-state` 26）与白名单里的 `task-graph/executor`（60）；容器型工厂只剩模板设置面板（291 行） |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 990 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
-| 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
+| 全仓格式化 | 已完成：189 个文件（`823f46b`） | — |
 
 这些都不影响结构治理的验收：入口文件 21,382 → 6,219 行（−71%），八处入口的
 最坏函数复杂度 571 → **56**（`routes/artifacts.js`）；全仓最高现为
 `task-graph/executor.js` 的 **60**（白名单，审计明确不拆）；
-`routes/runs.js` 自己从 158 归零；CI 的四道门（单测 / E2E / 视觉 / 依赖图）全绿。
+`routes/runs.js` 自己从 158 归零；CI 的五道门（单测 / E2E / 视觉 / 依赖图 /
+格式）全绿。

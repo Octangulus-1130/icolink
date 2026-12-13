@@ -11,25 +11,28 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 87 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 96 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
 | `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 225） |
-| `npm run format` | Prettier 写入 | —（手工用；`format:check` 脚本已恢复但不进 CI） |
+| `npm run format:check` | Prettier 只读检查 | 是：quality 作业（第 7 批接入） |
+| `npm run format` | Prettier 写入 | —（手工工具） |
 
-代码质量作业只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在
-出现循环依赖时失败；单测、浏览器 E2E 与严格视觉审计由各自作业负责。等存量
-warning 降下来，再把 `lint:strict` 接进门禁。
+代码质量作业运行 `lint`、`format:check` 与 `deps:check`：`lint` 报告 warning 但
+不失败，后两者在格式不符或出现循环依赖时失败；单测、浏览器 E2E 与严格视觉
+审计由各自作业负责。等存量 warning 降下来，再把 `lint:strict` 接进门禁。
 
 ## 基线快照（`09fc781`）
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **87** warning。
+- 基线 0 error / 160 warning；当前 0 error / **96** warning。
 - 基线规则分布（`→` 后为当前值）：
   - `complexity`：102 → **73**
   - `no-unused-vars`：23 → **0**
-  - `max-lines-per-function`：20 → 7
-  - `max-lines`：15 → 7
+  - `max-lines-per-function`：20 → 12
+  - `max-lines`：15 → 11
+- 第 7 批全仓格式化后，两项按行计数的规则从 7 抬到 12 / 从 7 抬到 11：
+  对象与参数被展开，行数变多，但 `complexity` 与最坏单函数（60）都没变。
 - 基线告警最集中的文件：
   - `src/orchestrator.js`（16）
   - `public/app.js`（15）
@@ -69,13 +72,14 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 ### 格式化
 
 - Prettier 已配置（单引号、分号、110 列、保留现有换行符）。
-- 全仓仍有 192 个文件未格式化。试过一次 `npm run format`：190 个文件、
-  +17,414 / −8,613 行，并让 `test/i18n.test.js` 当场变红——`index.html` 288 条、
-  `public/` 模块 102 条文案没有英文映射，此前被引号风格挡住了扫描。
-- 结论：**不接全仓格式化**。第 1 批把 `format:check` 脚本加回了
-  `package.json`（逐文件自查用），但不进 CI；`format` 保留为手工工具，
-  新文件用 `npx prettier --check <file>` 自查。
-- 要恢复门禁，顺序不能反：补英文映射 → 单开一个纯格式提交 → 再进 CI。
+- 第 7 批完成全仓基线：`prettier --write .` 改 189 个文件，+17,080 / −8,382；
+  `format:check` 已进 CI 的 quality 作业。
+- 原「格式化会让 390 条文案缺英文映射」是误诊：`enKeys` 只认带引号的键，
+  Prettier 去掉中文键的引号后整张 EN 表被读空。修正解析器后真实缺口为 **0**，
+  不需要补任何翻译。
+- 顺序（已执行）：修解析器（`06e63fd`）→ 纯格式提交（`823f46b`）→
+  CI 接 `format:check`（`a56d414`）。新文件仍可单独
+  `npx prettier --check <file>` 自查。
 
 ## 收紧顺序
 
@@ -88,7 +92,7 @@ warning 降下来，再把 `lint:strict` 接进门禁。
    `bridge.js` 的两个中继（75 / 146）、`workflows.js` 的编辑器（1,468 行）、
    `triggers.js` 的视图工厂（768 行）均已归零；余下最高的是
    `task-graph/executor.js`（60，白名单）与 `routes/artifacts.js`（56）。
-4. `format:check` 不恢复，除非上面"格式化"的三步走完。
+4. `format:check` 已恢复并进 CI（第 7 批）；新增文件直接按 Prettier 落盘即可。
 
 ## 不做的事
 
