@@ -191,6 +191,11 @@ jobs:
         run: npm ci
       - name: ESLint 基线
         run: npm run lint
+      # 格式是确定性检查：Prettier 版本与配置都锁在 package.json / .prettierrc，
+      # 同一份代码在任何平台都应通过。放在 quality 作业里而不是 test 矩阵：
+      # 格式与操作系统无关，跑四遍只是浪费机器时间。
+      - name: 格式基线
+        run: npm run format:check
       - name: 循环依赖
         run: npm run deps:check
 
