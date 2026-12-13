@@ -37,6 +37,10 @@
   `triggers-view.js`），`triggers.js` 898 → **245 行**、`createTriggersView`
   768 行 → 200 行以下；刷新/切换/保存/触发/取消/测试/删除的行为与文案不变。
   ESLint 警告 88 → **87**；单测 1,391 / 0、E2E 7/7、视觉通过。
+- 第 6 批：给 12 个跨模块数据结构补 JSDoc 类型（运行记录、对外快照、任务图、
+  Harness / MCP 配置、模板与触发器），集中在 `src/types.js`（无运行时导出），
+  并新增 `test/types.test.js` 校验类型引用与 `PublicRun` 字段不漂移。行为零
+  改动；单测 1,394 / 0。
 
 ### 编排层并发原语拆分（Batch 5 开始）
 

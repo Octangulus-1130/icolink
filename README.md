@@ -1435,6 +1435,7 @@ src/workflows/        工作流模板：模型与校验（schema.js）、存储�
 src/recovery.js       崩溃恢复：检查点、可恢复性判定、恢复执行
 src/triggers/         自动触发器：模型（schema.js）、存储（store.js）、调度与执行（manager.js）
 src/store.js          运行状态与落盘
+src/types.js          跨模块数据结构的 JSDoc 类型（无运行时导出）
 src/security.js       Host/Origin/路径白名单/安全响应头
 src/mcp.js            MCP stdio server：传输、身份、审计装配
 src/mcp-tools.js      MCP 工具的 schema 与执行（异步 dispatch、事件游标、取消）

@@ -1,6 +1,6 @@
 # 结构治理：定稿与收尾
 
-基线 `162c98b` · 当前 `main`（第 5 批完成后）· 2026-12-13
+基线 `162c98b` · 当前 `main`（第 6 批完成后）· 2026-12-13
 
 这份文件取代此前按批次追加的记录。过程叙述留在 git 历史与 `CHANGELOG.md`，
 这里只保留结论、偏差和还要做的事。
@@ -27,20 +27,20 @@
 因此本轮的验收刻度从"文件行数"改成"**最坏单函数复杂度**"：行数会骗人，
 复杂度不会。后文的目标与门禁都按后者重设。
 
-## 二、验收快照（2026-12-12，本地 `main`）
+## 二、验收快照（2026-12-13，本地 `main`）
 
 | 检查 | 命令 | 结果 | 判定 |
 | --- | --- | --- | --- |
-| 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
+| 单元与集成 | `npm test` | 1,412 项：1,394 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
 | ESLint | `npm run lint` | 0 error / **87** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 224 模块 / 713 依赖 / **0 环** | 通过 |
+| 依赖图 | `npm run deps:check` | 225 模块 / 713 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | 脚本已恢复、不进 CI，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
 工作树干净；`routes/` 之间无互相 import；`src`、`public`、`bin`、`desktop`、
-`scripts` 五个目录下 184 个 `.js` 文件，除三个 CLI 入口外**无孤儿模块**。
+`scripts` 五个目录下 205 个 `.js` 文件，除三个 CLI 入口外**无孤儿模块**。
 
 ## 三、八个入口文件：行数与最坏复杂度
 
@@ -110,12 +110,24 @@
 拆分本身会抬高条数——一个 40 复杂度的函数拆成两个 28 的，告警从 1 变 2。
 真正的刻度是"最坏单函数复杂度"与"单文件行数"，见 §7。
 
-### 4.4 JSDoc 类型（未做）
+### 4.4 JSDoc 类型（第 6 批完成）
 
-全仓仅 **1 处** `@typedef`。优先给四个跨模块结构补类型，别铺开：
-`RunRecord`、`TaskSnapshot`、`PublicRun`（`publicRun()` 的返回值）、
-`HarnessProfile`。落点是 `src/store.js`、`src/orchestrator.js`、
-`src/mcp-tools.js`、`src/server.js` 的公共出入参。
+全仓原本只有 **1 处** `@typedef`（`src/network.js` 的 `NetworkEntry`）。第 6 批
+把跨模块结构集中到 `src/types.js`，共 **12 个**：运行记录 `RunRecord` /
+`StepRecord`，对外快照 `PublicRun` / `PublicStep` / `PublicEvent`，任务图
+`TaskSnapshot` / `TaskGraph` / `DesignTask`，配置 `HarnessProfile` /
+`McpClientProfile`，模板与触发器 `WorkflowTemplate` / `Trigger`。
+
+比原计划多出的 8 个不是"铺开"：`PublicRun` 的 `steps` / `events` / `graph`
+必须能指名到具体结构；`TaskGraph` / `DesignTask` 是 `TaskSnapshot` 的容器与
+模板态；`Trigger` / `WorkflowTemplate` / `McpClientProfile` 是界面与 MCP 的
+公共承诺，跨三个以上模块。落点是各模块的公共出入参（`createRun` /
+`publicRun` / `normalizeTask` / `listHarnesses` / `sanitizeMcpClient` /
+`start` / `publicHarness` 等），不是给每个函数补注释。
+
+`test/types.test.js` 把"注释与代码对得上"变成断言：类型引用必须解析到真实
+声明；`PublicRun` 的字段与 `publicRun()` 实际返回的 40 个键完全一致；
+`types.js` 不允许出现运行时导出。实测改名或漏声明字段都会让它变红。
 
 ## 五、与原审计方案的偏差（有意为之，不再回改）
 
@@ -170,7 +182,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - **4.1 空 catch**：未做，`public/` 下仍 31 处，见 §十。
 - **4.2 注释**：策略已写进 §4.2，365 处批次编号未清理（随重构顺手做）。
 - **4.3 format 门禁**：定案不接，`format:check` 已移除，理由见 §4.3。
-- **4.4 JSDoc**：`run-spec.js` 的入参与返回值已补；四个跨模块 typedef 未做。
+- **4.4 JSDoc**：第 6 批完成，12 个跨模块类型集中到 `src/types.js`，见 §6.15。
 
 ### 6.5 可选（收益低，最后做）
 
@@ -325,6 +337,25 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 控制器 ctx 漏传 `t`，点「测试」时 toast「t is not a function」（与第 4 批
 `runtime` 同类，仍是 E2E 抓出）。
 
+### 6.15 第 6 批：JSDoc typedef ✅
+
+新增 `src/types.js`（只有类型，`export {}` 是唯一的运行时语句）与
+`test/types.test.js`：
+
+- 12 个跨模块类型：运行记录（`RunRecord` / `StepRecord`）、对外快照
+  （`PublicRun` / `PublicStep` / `PublicEvent`）、任务图（`TaskSnapshot` /
+  `TaskGraph` / `DesignTask`）、配置（`HarnessProfile` / `McpClientProfile`）、
+  模板与触发器（`WorkflowTemplate` / `Trigger`）。
+- 落点是公共出入参：`Store#createRun/get/list/ensureRun`、`publicRun` /
+  `publicEvent`、`normalizeTask`、`listHarnesses` / `findHarness`、
+  `normalizeTrigger`、`normalizeTemplate`、`sanitizeMcpClient` /
+  `defaultMcpClient` / `resolveMcpClient`、`Orchestrator#start`、
+  `runTool` 的 `ctx.profile`、`publicHarness`。
+- 守卫反向验证过：把 `PublicRun` 写成 `PublicRunX`、删掉 `title` 的声明，
+  对应用例分别变红；恢复后 3/3。
+- 纯注释 + 测试，行为零改动：单测 1,412（1,394 通过 / +3 条），lint 87 不变，
+  依赖图 225/713/0（多出的模块是 `types.js`，没有新增边）。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
@@ -339,7 +370,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 ## 八、明确不做
 
 - 不引入 TypeScript 或构建工具。零依赖、前端零构建是明确取舍，JSDoc +
-  ESLint + 依赖图足够。
+  ESLint + 依赖图 + 类型守门测试足够。
 - 不把配置拆成多个 JSON 文件。原子写入、备份、兼容迁移的价值高于物理分离。
 - 不动 `src/runner.js` 的执行生命周期（进程树终止、输出限制、脱敏、资源归还
   集中管理本身是对的）。

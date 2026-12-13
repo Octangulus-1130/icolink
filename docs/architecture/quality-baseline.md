@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 87 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
-| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 224） |
+| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 225） |
 | `npm run format` | Prettier 写入 | —（手工用；`format:check` 脚本已恢复但不进 CI） |
 
 代码质量作业只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在
@@ -63,7 +63,7 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### 循环依赖
 
-- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **224 模块 / 713 条依赖 / 0 环**。
+- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **225 模块 / 713 条依赖 / 0 环**。
 - 规则已设为 `error`：新增环会让 `deps:check` 直接失败。
 
 ### 格式化
@@ -93,6 +93,9 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 ## 不做的事
 
 - 不引入 TypeScript 或打包器；当前零构建是明确取舍。
+- 不做全仓类型检查：`src/types.js` 的 JSDoc 只描述跨模块结构，由
+  `test/types.test.js` 守住「引用能解析、`PublicRun` 字段不漂移」；单个函数
+  内部不追求逐行类型注释。
 - 不为拆而拆：`task-graph/`、`audit/`、`artifacts/`、`storage/`、
   `mcp-permissions.js` 等边界清楚的部分保持不动。`task-graph/executor.js`
   的内层箭头复杂度 60 因此作为白名单保留，不计入「≤ 40」门禁。
