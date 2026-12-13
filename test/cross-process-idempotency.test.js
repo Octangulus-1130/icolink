@@ -26,25 +26,30 @@ function childScript() {
   `;
 }
 
-function runChild(file) {
+function runChild(file, onClaimed) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', childScript(), file], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
     let err = '';
+    let claimed = false;
     child.stdout.on('data', (chunk) => {
       out += chunk;
+      // 等到第一行结果真的写出来再通知调用方。固定 sleep 会让「子进程冷启动
+      // 慢」被误判成「锁没生效」——Windows Node 20 上实测会超过 250ms。
+      if (!claimed && out.includes('\n')) {
+        claimed = true;
+        onClaimed?.();
+        // 第一个进程拿到结果后就可以收掉，不用等它的保活定时器。
+        setTimeout(() => child.kill(), 900);
+      }
     });
     child.stderr.on('data', (chunk) => {
       err += chunk;
     });
     child.on('error', reject);
     child.on('close', () => resolve({ out, err }));
-    // 第一个进程拿到结果后就可以收掉，不用等它的保活定时器。
-    child.stdout.on('data', () => {
-      setTimeout(() => child.kill(), 900);
-    });
   });
 }
 
@@ -53,9 +58,14 @@ test('C05 跨进程幂等：同一键同时 claim，只有一个拿到 reserved'
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'idem.json');
 
-  const first = runChild(file);
-  // 给第一个进程一点时间把锁与 pending 行落盘。
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  // 同步点：第一个子进程已经写完 claim 结果，第二个才开始。固定等待在这里
+  // 是竞态——慢机器上第二个会先占位，测试就会报「第一个应拿到占位」。
+  let markClaimed;
+  const firstClaimed = new Promise((resolve) => {
+    markClaimed = resolve;
+  });
+  const first = runChild(file, markClaimed);
+  await firstClaimed;
   const second = runChild(file);
 
   const [a, b] = await Promise.all([first, second]);
