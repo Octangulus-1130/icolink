@@ -32,6 +32,8 @@ npm start            # 等同 electron .
 
 ```bash
 node bin/icolink.js list     # 本机检测到哪些 Harness，是否可用
+node bin/icolink.js doctor   # 体检：数据、Harness、备份、磁盘、触发器
+node bin/icolink.js backup   # 备份 ~/.icolink（含配置与运行记录）
 node bin/icolink.js run "梳理这个模块的耦合点" --with claude,codex --mode broadcast
 node bin/icolink.js mcp      # 以 MCP server 方式启动，供其他 Agent 调用
 ```
@@ -54,6 +56,10 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 `npm run doctor` 就是用来回答「我改的东西进去了没有」的。它比对源码与安装目录的**内容指纹**——不是时间戳，`cpSync` 会把时间戳一起带过去，`touch` 一下也会让它变，两个方向都会给出错误结论。不一致时它会列出具体哪几个文件没进到产物里，并以非零码退出。
 
 **默认落点在用户目录，不在项目里**——原因见下面「桌面快捷方式」一节：工作区这棵树受宿主的进程创建策略管制，装在这里的 exe 双击起不来。脚本会拒绝把成品装进项目目录，也会拒绝清空一个「不是它自己装出来的」目录（防止 `--out` 指错时把别的东西删掉）。
+
+**用起来之后**：数据在 `~/.icolink`；安装、体检、备份/恢复、升级/降级、卸载
+与触发器限制见 [`docs/operations.md`](docs/operations.md)。第一次使用先跑
+`icolink doctor`，再 `icolink backup` 生成第一份备份。
 
 ## 四种协作模式
 

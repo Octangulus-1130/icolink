@@ -1,0 +1,144 @@
+# 运维手册：安装、体检、备份与恢复
+
+面向「准备把它用起来」的人。当前版本是 `2.0.0-beta.5`，适合开发者本人日常使用
+与小范围受控试用；面向普通用户公开发布前还缺安装包、更新签名与真实 Harness
+兼容性验证（见文末清单）。
+
+源码目录里命令写作 `node bin/icolink.js <命令>`；打包后的命令行入口是
+`icolink <命令>`。
+
+## 安装
+
+### 从源码
+
+需要 Node ≥ 20.11（`package.json` 的 `engines`）与 npm。
+
+```bash
+npm ci
+npm run build        # 打包到 %LOCALAPPDATA%\Programs\icolink 并重写快捷方式
+npm run doctor       # 只读检查：快捷方式跑的是不是当前源码
+```
+
+`npm run build` 只装到用户目录，不需要管理员权限；`--out` 可以换落点，但不要
+指向项目目录（宿主的进程创建策略会让装在这里的 exe 起不来）。
+
+### 打包目录
+
+`npm run package` 生成的目录可以整体拷到另一台 Windows 机器，目标机不需要
+Node。拷走后快捷方式仍需在新机器上重建（`npm run shortcut`，或手动指向
+`icolink.exe`）。
+
+## 第一次使用
+
+1. 启动应用，左栏会探测本机 CLI；没装 Harness 时先装一个。
+2. 在设置里配置模型、凭据与执行参数；不确定的保持默认。
+3. 跑 `icolink doctor`（源码目录用 `node bin/icolink.js doctor`）：
+   数据目录、配置、运行记录、Harness、审计、备份、磁盘与触发器会逐项给出
+   结论；有 `✗` 先修，`!` 是提醒。
+4. 生成第一份备份：`icolink backup`。
+5. 先用一个只读任务验证链路（例如「梳理这个模块的耦合点」），确认 Harness
+   的登录、模型与输出都正常，再放开写操作。
+
+权限建议：默认只开工作区权限，不要长期启用完全访问；自动化任务不要直接接到
+有破坏性权限的环境。
+
+## 数据放在哪
+
+默认 `~/.icolink`（可用 `ICOLINK_HOME` 改）。
+
+| 路径 | 内容 | 敏感性 |
+| --- | --- | --- |
+| `config.json` | 设置、Harness 覆盖、密钥 | **含凭据** |
+| `sessions.json` | 运行记录（含步骤与输出摘要） | 含任务内容 |
+| `workflows.json` | 工作流模板 | 含任务设计 |
+| `triggers.json` | 自动触发器与口令 | **含口令** |
+| `projects.json` / `project-shares.json` | 项目与跨项目共享授权 | 含路径 |
+| `artifacts/` | 产物索引与文件 | 含产出 |
+| `audit/` | 审计日志（按月） | 已脱敏，仍属内部记录 |
+| `board/` | 共享黑板 | 含任务内容 |
+| `mcp-clients.json` | MCP 客户端权限 | 权限边界 |
+| `mcp-audit.json` / `mcp-idempotency.json` | MCP 调用审计与幂等键 | 内部记录 |
+| `patches/` | 补丁暂存 | 含代码 |
+
+备份默认落在 `~/icolink-backups/`（数据目录旁边，不在里面）。
+
+## 备份与恢复
+
+```bash
+icolink backup                          # 备份到 ~/icolink-backups/icolink-<时间>
+icolink backup --out D:\backups\icolink-1   # 指定落点（目录必须为空）
+icolink restore <备份目录> --yes         # 恢复（必须先退出应用）
+```
+
+备份是一个带 `manifest.json` 的目录，逐个文件记录 SHA-256；恢复前会先校验
+清单与每个文件的哈希，任何缺失或篡改都会拒绝覆盖。恢复前还会自动把当前数据
+备份到 `~/icolink-backups/pre-restore-<时间>`，恢复失败时人还能退回去。
+
+注意事项：
+
+- **备份包含配置与凭据**，按密钥文件保管：不要放进公开仓库，建议放在加密盘。
+- 恢复前退出 icolink（包括桌面应用与后台触发器），否则运行中的进程会继续写。
+- 备份不压缩；要带走就自己打包整个目录。
+- 建议每周一次，并在升级、改触发器、批量导入工作流之前各做一次。
+- 恢复后跑一次 `icolink doctor`，确认配置、运行记录与 Harness 都正常。
+
+## 升级与降级
+
+升级（源码安装）：
+
+```bash
+git pull --ff-only
+npm ci
+npm run build
+npm run doctor                  # 构建指纹：安装目录是不是当前源码
+node bin/icolink.js doctor      # 运行时体检
+```
+
+升级前先 `icolink backup`。数据格式以 `package.json` 版本为准；跨 beta 版本
+升级不保证向后兼容，出问题用备份恢复。
+
+降级：`git checkout <旧 tag>` 后重跑 `npm ci && npm run build`；旧版本可能读不懂
+新版本写的数据，降级前同样先备份，必要时恢复旧备份。不要用旧版本直接写新数据
+目录——`v1.2.0-beta` 出过一次 40 条记录被写成空壳的事故。
+
+## 卸载
+
+Windows：
+
+1. 删除 `%LOCALAPPDATA%\Programs\icolink`；
+2. 删除桌面/开始菜单里的快捷方式；
+3. 数据默认保留在 `~/.icolink`，备份在 `~/icolink-backups`；确认不再需要后再删，
+   删之前先备份。
+
+源码安装：删除仓库目录即可；数据目录同样独立保留。
+
+## 自动触发器的限制
+
+触发器的定时与文件监听依赖桌面应用启动的本地服务。**关闭应用后不会继续调度**，
+它不是常驻后台服务。需要长时间运行的任务，要么保持应用打开，要么用系统计划
+任务在需要时启动一次 `icolink triggers fire <id>`。
+
+## 故障排查
+
+先跑 `icolink doctor`，多数问题会直接指出是哪一类：
+
+| 现象 | 先看 | 常见原因 |
+| --- | --- | --- |
+| 界面打不开 / 白屏 | `npm run doctor` | 安装目录不是当前源码，重跑 `npm run build` |
+| 左栏没有 Harness | `node bin/icolink.js list` | PATH 里没有命令、只装了占位 shim、未登录 |
+| 任务一跑就失败 | 运行详情里的错误分类 | 凭据过期、模型不可用、工作区权限 |
+| 数据读不出来 | `icolink doctor` | `config.json` / `sessions.json` 损坏；从备份恢复 |
+| 触发器不执行 | 应用是否在运行 | 关窗后服务停止；这是当前设计限制 |
+| 更新失败 | 更新对话框的错误 | 网络、下载体积、回滚失败；当前没有签名校验 |
+
+日志：从终端用 `npm start` 启动可以看到主进程与服务端输出；打包版没有单独的
+日志文件，这是发布前还需要补的一项。
+
+## 发布前还缺什么
+
+- [ ] 真实 Harness 兼容性测试（安装 2–3 种 CLI，跑完整链路并记录版本）
+- [ ] 更新包签名与摘要校验（需要独立密钥与发布流程）
+- [ ] Windows 安装包与卸载器（当前是目录 + 快捷方式）
+- [ ] 安装 → 升级 → 降级 → 卸载的完整演练
+- [ ] 数据恢复演练（用真实备份恢复到干净目录）
+- [ ] 首次启动引导（Harness 自动发现与配置）
