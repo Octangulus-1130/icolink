@@ -5,8 +5,9 @@
  * 把「注释与代码对得上」变成可执行断言：
  *
  * 1. 每处 `import('./x.js').Name` 都指向真实文件里真实声明过的 `@typedef`；
- * 2. `PublicRun` 声明的字段与 `publicRun()` 实际返回的键完全一致——加字段忘了
- *    写类型、或者类型里留着一个早被删掉的字段，都会红；
+ * 2. 有纯函数产出的六个类型（PublicRun / PublicStep / PublicEvent /
+ *    TaskSnapshot / Trigger / WorkflowTemplate），声明字段与产出完全一致——
+ *    加字段忘了写类型、或者类型里留着早被删掉的字段，都会红；
  * 3. 十二个跨模块类型都在，且 `types.js` 保持「只有类型、没有运行时导出」。
  *
  * 不做的事：不校验每个 `@property` 的类型是否精确（那需要真正的类型检查器）。
@@ -18,7 +19,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { publicRun } from '../src/store/public-shape.js';
+import { publicEvent, publicRun } from '../src/store/public-shape.js';
+import { normalizeTask } from '../src/task-graph/schema.js';
+import { normalizeTrigger } from '../src/triggers/schema.js';
+import { normalizeTemplate } from '../src/workflows/schema.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = path.join(ROOT, 'src');
@@ -126,32 +130,81 @@ test('JSDoc 类型引用都指向真实存在且声明过的类型', () => {
   assert.deepEqual(problems, [], `类型引用有问题：\n${problems.join('\n')}`);
 });
 
-test('PublicRun 与 publicRun() 返回的字段完全一致', () => {
-  const declared = typedefsOf(fs.readFileSync(TYPES_FILE, 'utf8')).get('PublicRun');
-  assert.ok(declared && declared.size > 0, 'src/types.js 里没有 PublicRun');
+const RUN_SAMPLE = {
+  id: 'run_sample',
+  prompt: '整理一下这次改动',
+  projectId: '',
+  cwd: '/tmp',
+  harnessIds: ['claude'],
+  state: 'PENDING',
+  mode: 'lead',
+  note: '',
+  rounds: 1,
+  synthesize: false,
+  synthesizerId: null,
+  timeoutMs: 0,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  steps: [],
+};
 
-  const sample = {
-    id: 'run_sample',
-    prompt: '整理一下这次改动',
-    projectId: '',
-    cwd: '/tmp',
-    harnessIds: ['claude'],
-    state: 'PENDING',
-    mode: 'lead',
-    note: '',
-    rounds: 1,
-    synthesize: false,
-    synthesizerId: null,
-    timeoutMs: 0,
-    createdAt: '2026-01-01T00:00:00.000Z',
-    steps: [],
-  };
-  const actual = new Set(Object.keys(publicRun(sample)));
-  const missing = [...actual].filter((key) => !declared.has(key));
-  const extra = [...declared].filter((key) => !actual.has(key));
+/**
+ * 类型 → 真实产出函数的对照表。
+ *
+ * 只列「有纯函数能造出一份完整样本」的类型；`RunRecord` / `StepRecord` /
+ * `DesignTask` 由 Store 与画布维护，样本要起临时目录，留给各自的单测。
+ * `optional` 是运行时才有值的字段（执行器写入或条件出现），不算漂移。
+ */
+const FIELD_CONTRACTS = [
+  { type: 'PublicRun', keys: () => Object.keys(publicRun(RUN_SAMPLE)) },
+  {
+    type: 'PublicStep',
+    keys: () => Object.keys(publicRun({ ...RUN_SAMPLE, steps: [{ id: 'stp_1' }] }).steps[0]),
+  },
+  {
+    type: 'PublicEvent',
+    keys: () =>
+      Object.keys(publicEvent({ seq: 1, at: 'now', kind: 'run', id: 'run_sample', state: 'PENDING' })),
+    optional: ['detail', 'attempt', 'childRunId'],
+  },
+  {
+    type: 'TaskSnapshot',
+    keys: () => Object.keys(normalizeTask({})),
+    optional: [
+      'ok',
+      'needsHuman',
+      'skipped',
+      'outputDigest',
+      'assignmentReasons',
+      'sharedArtifacts',
+      'artifactsShared',
+    ],
+  },
+  { type: 'Trigger', keys: () => Object.keys(normalizeTrigger({})) },
+  { type: 'WorkflowTemplate', keys: () => Object.keys(normalizeTemplate({})) },
+];
 
-  assert.deepEqual(missing, [], `PublicRun 缺字段（publicRun 已经返回）：${missing.join(', ')}`);
-  assert.deepEqual(extra, [], `PublicRun 多声明了不存在的字段：${extra.join(', ')}`);
+test('有产出函数的类型，字段与实际产出完全一致', () => {
+  const all = typedefsOf(fs.readFileSync(TYPES_FILE, 'utf8'));
+  const problems = [];
+
+  for (const { type, keys, optional = [] } of FIELD_CONTRACTS) {
+    const declared = all.get(type);
+    if (!declared) {
+      problems.push(`缺少类型：${type}`);
+      continue;
+    }
+    const actual = keys();
+    for (const key of actual) {
+      if (!declared.has(key)) problems.push(`${type} 缺字段（产出里已有）：${key}`);
+    }
+    for (const key of declared) {
+      if (!actual.includes(key) && !optional.includes(key)) {
+        problems.push(`${type} 多声明了不存在的字段：${key}`);
+      }
+    }
+  }
+
+  assert.deepEqual(problems, [], `类型与产出不一致：\n${problems.join('\n')}`);
 });
 
 test('跨模块类型齐全，types.js 没有运行时导出', () => {

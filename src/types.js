@@ -35,11 +35,11 @@ export {};
  * @property {string} harnessId 执行者 id
  * @property {string} name 展示名
  * @property {string} monogram 两个字母的标记
- * @property {string} role `member` / `lead` / `synthesis`（由调用方决定）
+ * @property {string} role `member`（默认）/ `lead` / `worker` / `synthesis`
  * @property {number} round 第几轮（1 起）
- * @property {number} attempt 第几次尝试（含第一次，1 起）
+ * @property {number} [attempt] 第几次尝试（含第一次，1 起；重试后才有）
  * @property {string} label 用户可读的一句话说明
- * @property {{kind: string, reason: string, retryable: boolean}|null} failure 失败分类；成功/取消为 null
+ * @property {{kind: string, reason: string, retryable: boolean}|null} [failure] 失败分类；成功/取消为 null
  * @property {string} taskId 对应任务图的哪个任务；空串表示广播/接力这类没有图的任务
  * @property {boolean} deliverable false 表示这一步是排产（主管的拆解），不是交付物
  * @property {string} state `STATES` 之一
@@ -54,17 +54,17 @@ export {};
  * @property {boolean} truncated 输出是否被截断
  * @property {boolean} stdinMode 是否走 stdin 传 prompt
  * @property {string} output 完整输出（落盘上限见 `store/constants.js`）
- * @property {object|null} context 上下文压缩统计；null 表示没有注入材料
- * @property {object|null} sandbox 沙箱结论；null 表示没记录，不等于没隔离
- * @property {object|null} limits 资源上限；null 表示没记录
+ * @property {object|null} [context] 上下文压缩统计；null 表示没有注入材料
+ * @property {object|null} [sandbox] 沙箱结论；null 表示没记录，不等于没隔离
+ * @property {object|null} [limits] 资源上限；null 表示没记录
  */
 
 /**
  * 一条运行记录（Store 内存里的那一份，也是落盘形状）。
  *
  * 所有对外出口都先过 `publicRun()`：直接用这个类型的地方只有 Store、
- * 编排层与审计。`events` 已经是对外形状（`#pushEvent` 时就投影过），
- * 但 `steps[].output` 还在——所以它不能直接发给界面。
+ * 编排层与审计。`events` 在内存里是**原始事件**（`publicEvent` 只在推流与
+ * 读盘时投影），`steps[].output` 也还在——所以它不能直接发给界面。
  *
  * @typedef {object} RunRecord
  * @property {string} id `run_` 前缀
@@ -103,7 +103,7 @@ export {};
  * @property {string|null} endedAt
  * @property {object|null} permission 授权快照；null 表示「当时没有记录」，不是默认权限
  * @property {object} envPolicy 注入子进程的变量名（不含值）
- * @property {PublicEvent[]} events 最近的状态事件（上限见 `store/constants.js`）
+ * @property {object[]} events 原始状态事件；对外投影见 `PublicEvent`
  * @property {number} seq 事件序号
  * @property {object[]} failures 单个 Agent 的失败清单（不是整次任务失败）
  * @property {object|null} retry 重试上下文：第几次、从谁换到谁
@@ -120,7 +120,7 @@ export {};
  * @typedef {object} PublicEvent
  * @property {number} seq
  * @property {string} at
- * @property {string} kind `run` / `step` / `task`
+ * @property {string} kind `run` / `step` / `synthesis` / `recovery`
  * @property {string} id
  * @property {string} name
  * @property {string} harnessId
@@ -315,9 +315,9 @@ export {};
  * @property {string} [baseUrlEnv] 自定义地址注入的变量名；空表示这个 CLI 没有
  * @property {'env'|'provider-overlay'} [baseUrlVia]
  * @property {string} [modelEnv]
- * @property {'anthropic'|'openai'|string} [wire] CLI 说的协议
- * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: string[], credentialRef?: string}} auth
- * @property {string} note
+ * @property {string} [wire] CLI 说的协议（`anthropic` / `openai`）
+ * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: string[], credentialRef?: string}} [auth] 凭据方式；自定义 Harness 可能没有
+ * @property {string} [note]
  * @property {Object<string, string>} [env] 预设声明的环境变量
  * @property {string[]} envPassthrough
  * @property {string[]} envBlocked
@@ -326,7 +326,7 @@ export {};
  * @property {boolean} detected 是否安装
  * @property {string} version
  * @property {boolean} probeOk
- * @property {string} authStatus `none` / `ok` / `missing` / …
+ * @property {'none'|'ready'|'missing'|'conflict'|'unknown'} authStatus 凭据状态；`none` 表示这个 CLI 不需要凭据
  * @property {string} authDetail 凭据冲突的一句话说明；空串表示没有冲突
  * @property {boolean} authUsesStore 这个 CLI 是否以自己的凭据库为准
  * @property {string} model 配的模型名；用不上时已被清空
@@ -334,7 +334,7 @@ export {};
  * @property {boolean} [modelPatch] 模型名是否靠 overlay 落地
  * @property {boolean} bridgeApplies 界面上有没有转译开关
  * @property {boolean} bridgeSuggested
- * @property {'off'|'on'|string} bridgeMode
+ * @property {'off'|'on'|'auto'} bridgeMode
  * @property {boolean} bridgeAuto
  * @property {string} bridgeReason
  * @property {boolean} bridge 现在开着没有
@@ -370,7 +370,7 @@ export {};
  * @property {number} version 每次保存自增
  * @property {string} createdAt
  * @property {string} updatedAt
- * @property {Object<string, object>} params 运行参数声明
+ * @property {Array<{name: string, label: string, type: string, required: boolean, default: string|number|boolean|null, options: string[], pattern: string, maxLength: number}>} params 运行参数声明（数组，已去重）
  * @property {{harnesses: string[], mode: string, rounds: number, synthesize: boolean, timeoutSec: number}} defaults
  * @property {string} promptTemplate
  * @property {{tasks: DesignTask[], declared: number}} graph

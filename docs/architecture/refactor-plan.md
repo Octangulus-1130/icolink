@@ -126,7 +126,8 @@
 `start` / `publicHarness` 等），不是给每个函数补注释。
 
 `test/types.test.js` 把"注释与代码对得上"变成断言：类型引用必须解析到真实
-声明；`PublicRun` 的字段与 `publicRun()` 实际返回的 40 个键完全一致；
+声明；六个有纯函数产出的类型（`PublicRun` / `PublicStep` / `PublicEvent` /
+`TaskSnapshot` / `Trigger` / `WorkflowTemplate`）字段与产出逐一比对；
 `types.js` 不允许出现运行时导出。实测改名或漏声明字段都会让它变红。
 
 ## 五、与原审计方案的偏差（有意为之，不再回改）
@@ -351,8 +352,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   `normalizeTrigger`、`normalizeTemplate`、`sanitizeMcpClient` /
   `defaultMcpClient` / `resolveMcpClient`、`Orchestrator#start`、
   `runTool` 的 `ctx.profile`、`publicHarness`。
-- 守卫反向验证过：把 `PublicRun` 写成 `PublicRunX`、删掉 `title` 的声明，
-  对应用例分别变红；恢复后 3/3。
+- 守卫反向验证过：把 `PublicRun` 写成 `PublicRunX`、删掉 `PublicRun.title`
+  或 `Trigger.workflowId` 的声明，对应用例分别变红；恢复后 3/3。
 - 纯注释 + 测试，行为零改动：单测 1,412（1,394 通过 / +3 条），lint 87 不变，
   依赖图 225/713/0（多出的模块是 `types.js`，没有新增边）。
 
