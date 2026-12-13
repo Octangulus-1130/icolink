@@ -12,6 +12,8 @@ import { commandMcpClients } from './commands/mcp-clients.js';
 import { commandWorkflows } from './commands/workflows.js';
 import { commandRun, commandResume } from './commands/run.js';
 import { commandApp, commandBranch, commandList, commandPruneBranches } from './commands/workspaces.js';
+import { commandBackup, commandRestore } from './commands/backup.js';
+import { commandDoctor } from './commands/doctor.js';
 import { waitForRun } from './wait-run.js';
 
 const VALUE_FLAGS = new Set([
@@ -64,6 +66,7 @@ const HELP = `icolink · 本地多 Harness 协作台
 用法
   icolink app [--dev]                       以桌面应用方式启动（默认）
   icolink list [--json]                     列出本机 Harness 及安装状态
+  icolink doctor [--json]                   体检：数据目录、配置、Harness、备份、磁盘、触发器
   icolink run "<指令>" --with claude,codex  直接用命令行发起一次协作
                         [--mode broadcast|roundtable|relay|lead]
                         [--cwd .] [--rounds 4] [--timeout 600]
@@ -96,6 +99,8 @@ const HELP = `icolink · 本地多 Harness 协作台
        筛选参数与 list 相同；导出不受 --limit 影响（按时间范围全量，有字节闸）
   icolink audit status                      实际覆盖范围、写入错误
   icolink audit prune [--days 30] [--yes]   清理整月文件（默认只列出）
+  icolink backup [--out 目录] [--json]      备份 ~/.icolink（配置、运行、工作流、触发器、审计）
+  icolink restore <备份目录> --yes          从备份恢复（先退出应用；当前数据会自动保留一份）
   icolink workflows list                    列出工作流模板
   icolink workflows show <id>               查看一份模板的完整 JSON
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
@@ -156,6 +161,7 @@ async function main() {
   }
   if (command === 'app') return commandApp(argv, { parseArgs });
   if (command === 'list') return commandList(argv, { parseArgs });
+  if (command === 'doctor') return commandDoctor(argv, { parseArgs });
   if (command === 'run') return commandRun(argv, { parseArgs });
   if (command === 'branch') return commandBranch(argv, { parseArgs });
   if (command === 'resume') return commandResume(argv, { parseArgs });
@@ -165,6 +171,8 @@ async function main() {
   if (command === 'workflows') return commandWorkflows(argv, { parseArgs });
   if (command === 'recover') return commandRecover(argv, { parseArgs });
   if (command === 'audit') return commandAudit(argv, { parseArgs });
+  if (command === 'backup') return commandBackup(argv, { parseArgs });
+  if (command === 'restore') return commandRestore(argv, { parseArgs });
   if (command === 'triggers') return commandTriggers(argv, { parseArgs, waitForRun });
   if (command === 'mcp') {
     const { flags } = parseArgs(argv);
