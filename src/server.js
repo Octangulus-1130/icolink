@@ -29,6 +29,7 @@ import { createRunRoutes } from './routes/runs.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { safeEqual } from './util.js';
+import { publicRun } from './store/public-shape.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 
 const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -556,7 +557,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         projects: core.projects ? core.projects.list({ includeArchived: true }) : [],
         // 高权限变量清单由 runner 唯一维护，界面拿这份去标红，不各自抄一份。
         highPrivilegeEnv: [...HIGH_PRIVILEGE_ENV],
-        runs: core.store.list(40),
+        // 必须是 publicRun 投影，不能直接发原始记录：steps[].output 单步上限
+        // 2 MB，而界面每 3 秒轮询一次、拿到的只是列表摘要。正文走 chunk 事件与
+        // /api/runs/:id/steps/:stepId/output 按需读取。
+        runs: core.store.list(40).map(publicRun),
         defaults: {
           cwd: settings.workspaceRoots[0],
           // 导出默认落点（P-307）：界面把它显示出来，用户不必去猜文件在哪。
