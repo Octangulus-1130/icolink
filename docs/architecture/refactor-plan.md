@@ -442,3 +442,46 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 `task-graph/executor.js` 的 **60**（白名单，审计明确不拆）；
 `routes/runs.js` 自己从 158 归零；CI 的五道门（单测 / E2E / 视觉 / 依赖图 /
 格式）全绿。
+
+## 十一、收尾与移交（2026-12-13）
+
+结构治理到此关闭，不再开新批次。这一节留给之后接手的人：现在是什么状态、
+哪些事是有意没做、继续做该从哪里下手。
+
+### 状态
+
+- 版本 `2.0.0-beta.4`；`main` 与 `origin/main` 同步，工作树干净。
+- 七批全部完成：路由表驱动、orchestrator 分阶段、bridge / workflows /
+  triggers 三个大文件拆分、12 个跨模块 JSDoc 类型、全仓格式基线 +
+  CI `format:check`。
+- 质量读数：单测 1,412（1,394 通过 / 18 跳过）、E2E 7/7、视觉通过、
+  `lint` 0 error / 96 warning、`deps:check` 0 环、`format:check` 通过、
+  `check:secrets` 干净；CI 全部作业绿。
+- 目录边界：`src` 225 个模块、0 环；除三个 CLI 入口外无孤儿模块。
+
+### 仓库卫生
+
+- `b10` 已并入 `main`（本地与远端都还在），确认后可删。
+- `backup-audit-rewrite` 未合并，是审计改写前的备份；确认不再需要后再删。
+- `zz/`、`zz2/`、`zz-etest/` 是本地实验目录，已在 `.gitignore` 里，不进仓库。
+
+### 有意没做（按优先级）
+
+1. **空 catch 31 处**：先定 `runUiAction(fn, { label })` 的交互约定，只改
+   「用户主动操作」那一类。这是下一件真正值得做的事（见 §4.1）。
+2. **`lint:strict`**：环境禁止放宽 ESLint 配置，而 `complexity` 仍是 25
+   （计划 §7 的门禁是 40）。在 25 下清零要拆 96 条，包含 §八 明确不拆的
+   executor / runner / orchestrator / i18n / 测试。三条路：放开配置权限后
+   对齐到 40；或分批拆到 25；或先加「告警总数不得增加」的棘轮（见 §十）。
+3. **批次编号注释 365 处**：按 §4.2 随下次触碰顺手删，不单开批次。
+4. **`store.js` / `config.js` 内部**：收益低于风险，不建议继续拆。
+
+### 继续工作的入口
+
+- 批次动作与门禁：§九；调度骨架的所有权表在同节末尾，动
+  `#runStep` / `#execute` / `cancel` 之前先读。
+- 质量读数与工具：`docs/architecture/quality-baseline.md`。
+- 本地跑全套：`npm test`、`npm run test:e2e`、`npm run visual:check`、
+  `npm run lint`、`npm run deps:check`、`npm run format:check`、
+  `npm run check:secrets`。
+- 看远端 CI：`gh run list`（gh 不在 PATH，路径见 `.workbuddy/memory/MEMORY.md`）。

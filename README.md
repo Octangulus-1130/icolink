@@ -276,19 +276,25 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 依赖只有一份真值：`package-lock.json`。CI 用 `npm ci` 而不是 `npm install`——两者不一致时
 它直接失败，而不是装出第三棵树。「在我机器上是好的」这件事，先从这里排掉一半。
 
-`.github/workflows/ci.yml` 干四件事：
+`.github/workflows/ci.yml` 分五个作业：
 
 - **测试**：Windows 跑 Node 20 与 22，Linux / macOS 各跑 22。Windows 是主运行环境；
   另外两个平台的价值不在「再测一遍」，而在覆盖差异部分——符号链接与 Junction、
   路径大小写、进程树清理、ACL 都只有特定平台才有。需要提权的 5 条符号链接用例
-  在 Windows runner 上会自己 skip，不会把流水线染红。
-- **凭据检查**：`npm run check:secrets` 用 `git ls-files` 扫已跟踪文件。`test/` 被显式排除，
-  因为测试必须写出「长得像密钥」的合成样本才能验证脱敏；除此之外不接受任何白名单。
-- **依赖漏洞**：单独一个作业跑 `npm audit --audit-level=high`。只对 high / critical 失败——
-  moderate 级在传递依赖里几乎必然存在，拿它卡流水线只会训练大家忽略红色。
-- **沙箱边界**（A-407）：ubuntu 作业装 `bubblewrap`、macOS 作业用自带 `sandbox-exec`，
-  单独跑一次 `test/sandbox-boundary.test.js` 并把 `# tests/pass/fail/skipped` 打进日志——
-  全量输出里看不出「这条是 skip 还是真跑」。Windows 上没有机制，用例自己 skip。
+  在 Windows runner 上会自己 skip，不会把流水线染红。同一个作业里先跑
+  `npm run check:secrets`：用 `git ls-files` 扫已跟踪文件，`test/` 显式排除，
+  因为测试必须写出「长得像密钥」的合成样本才能验证脱敏。Linux / macOS 还会单独跑
+  一次 `test/sandbox-boundary.test.js` 并把 `# tests/pass/fail/skipped` 打进日志——
+  全量输出里看不出「这条是 skip 还是真跑」；Windows 没有标准库可达的机制，用例自己 skip。
+- **浏览器冒烟**：windows-latest 用真实页面跑 `npm run test:e2e`；没有浏览器时
+  失败而不是跳过——「跳过」在 CI 里等于没验证。
+- **视觉审计**：ubuntu 跑 `npm run visual:check`，检查溢出、越界与遮罩；截图作为
+  产物保留 7 天，失败时也留。
+- **代码质量基线**：`npm run lint`（0 error；warning 逐批下降，不阻断）、
+  `npm run format:check`（Prettier 基线，格式与平台无关）、`npm run deps:check`
+  （循环依赖 0 环）。
+- **依赖漏洞**：单独一个作业跑 `npm audit --audit-level=high`。只对 high / critical
+  失败——moderate 级在传递依赖里几乎必然存在，拿它卡流水线只会训练大家忽略红色。
 - **不用任何 secrets**：整个流程没有 `secrets.*`，提交权限也只给 `contents: read`。
   CI 里没有可泄露的东西，是最省事的防泄露方式。
 
