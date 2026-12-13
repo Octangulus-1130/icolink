@@ -103,12 +103,57 @@ export function buildAuditExport(
   } = {},
 ) {
   const files = selectAuditFiles(dir, { from, to });
+  const filters = { type, event, runId, harnessId, projectId, outcome, from, to };
   const needle = String(q || '')
     .trim()
     .toLowerCase()
     .slice(0, 100);
-  const capRecords = Math.max(1, Math.min(Number(maxRecords) || MAX_EXPORT_RECORDS, MAX_EXPORT_RECORDS));
-  const capBytes = Math.max(1024, Math.min(Number(maxBytes) || MAX_EXPORT_BYTES, MAX_EXPORT_BYTES));
+  const capRecords = capRecordsOf(maxRecords);
+  const capBytes = capBytesOf(maxBytes);
+
+  const collected = collectAudit(dir, files, { filters, needle, home, roots, capRecords });
+  const merged = mergeExtra(collected, {
+    extraRecords,
+    filters,
+    needle,
+    home,
+    roots,
+    capRecords,
+  });
+  const generatedAt = now().toISOString();
+  const stamp = stampOf(from, to);
+  const meta = {
+    truncated: merged.truncated,
+    skipped: merged.skipped,
+    unreadable: collected.unreadable,
+    files: files.map((file) => file.name),
+    stamp,
+  };
+
+  return format === 'csv'
+    ? renderCsv(merged.records, { ...meta, capBytes })
+    : renderJsonl(merged.records, { ...meta, capBytes, generatedAt, filters });
+}
+
+function capRecordsOf(value) {
+  return Math.max(1, Math.min(Number(value) || MAX_EXPORT_RECORDS, MAX_EXPORT_RECORDS));
+}
+
+function capBytesOf(value) {
+  return Math.max(1024, Math.min(Number(value) || MAX_EXPORT_BYTES, MAX_EXPORT_BYTES));
+}
+
+function stampOf(from, to) {
+  return `${(from || '').slice(0, 10) || 'all'}-${(to || '').slice(0, 10) || 'now'}`.replace(
+    /[^0-9a-z-]/gi,
+    '',
+  );
+}
+
+/**
+ * 从审计目录按时间倒序收集：触顶时保留最近发生的记录（与查询同一策略），
+ * 收集完再整体反转成时间升序。
+ */ function collectAudit(dir, files, { filters, needle, home, roots, capRecords }) {
   const records = [];
   let truncated = false;
   let skipped = 0;
@@ -116,8 +161,6 @@ export function buildAuditExport(
   // 否则一个 20 MB 的月份文件会以一个不起眼的 skipped=1 悄悄消失。
   let unreadable = 0;
 
-  // 从**最新**的文件往里读：触顶时保留最近发生的记录（与查询同一策略）。
-  // 收集完再整体反转成时间升序输出。
   for (let fileIndex = files.length - 1; fileIndex >= 0; fileIndex -= 1) {
     const file = files[fileIndex];
     const text = readAuditFile(dir, file.name);
@@ -133,14 +176,8 @@ export function buildAuditExport(
         truncated = true;
         break;
       }
-      let record = null;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        skipped += 1;
-        continue;
-      }
-      if (!record || typeof record !== 'object') {
+      const record = parseLine(line);
+      if (!record) {
         skipped += 1;
         continue;
       }
@@ -151,81 +188,95 @@ export function buildAuditExport(
         skipped += 1;
         continue;
       }
-      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to }))
-        continue;
-      if (needle) {
-        const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
-        if (!hay.includes(needle)) continue;
-      }
+      if (!keepRecord(clean, filters, needle)) continue;
       records.push(clean);
     }
     if (truncated) break;
   }
   // 逆序收集 → 反转成升序：导出的读者期待「从旧到新」。
   records.reverse();
+  return { records, truncated, skipped, unreadable };
+}
 
-  // 外部流按同一套过滤并入，再整体按时间排序。条数仍受 capRecords 约束，
-  // 超了从**最旧**的一端切（与文件流一致：保留最近发生的）。
-  if (Array.isArray(extraRecords) && extraRecords.length) {
-    for (const record of extraRecords) {
-      const clean = harden(record, { home, roots });
-      if (!clean) {
-        skipped += 1;
-        continue;
-      }
-      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to }))
-        continue;
-      if (needle) {
-        const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
-        if (!hay.includes(needle)) continue;
-      }
-      records.push(clean);
-    }
-    records.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
-    if (records.length > capRecords) {
-      records.splice(0, records.length - capRecords);
-      truncated = true;
-    }
+function parseLine(line) {
+  try {
+    const record = JSON.parse(line);
+    return record && typeof record === 'object' ? record : null;
+  } catch {
+    return null;
   }
+}
 
-  const generatedAt = now().toISOString();
-  const filters = { from, to, type, event, runId, harnessId, projectId, outcome, q };
-  const stamp = `${(from || '').slice(0, 10) || 'all'}-${(to || '').slice(0, 10) || 'now'}`.replace(
-    /[^0-9a-z-]/gi,
-    '',
-  );
+function keepRecord(clean, filters, needle) {
+  if (!matchesAuditFilters(clean, filters)) return false;
+  if (!needle) return true;
+  const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
+  return hay.includes(needle);
+}
 
-  if (format === 'csv') {
-    const lines = [CSV_COLUMNS.join(',')];
-    // CSV 以前直接 join 返回，完全绕过字节闸：200k 条就能把内存打满。
-    // 现在与 jsonl 走同一道闸，并且是**增量**计数，不做「拼完再退」。
-    let bytes = Buffer.byteLength(lines[0]) + 1;
-    let cut = false;
-    for (const record of records) {
-      const row = flatten(record);
-      const line = CSV_COLUMNS.map((column) => csvCell(row[column])).join(',');
-      const size = Buffer.byteLength(line) + 1;
-      if (bytes + size > capBytes) {
-        cut = true;
-        break;
-      }
-      lines.push(line);
-      bytes += size;
-    }
-    const text = `${lines.join('\n')}\n`;
-    return {
-      text,
-      format: 'csv',
-      lines: lines.length - 1,
-      truncated: truncated || cut,
-      skipped,
-      unreadable,
-      files: files.map((file) => file.name),
-      filename: `icolink-audit-${stamp}.csv`,
-      byteLength: Buffer.byteLength(text),
-    };
+/**
+ * 外部流按同一套过滤并入，再整体按时间排序。条数仍受 capRecords 约束，
+ * 超了从**最旧**的一端切（与文件流一致：保留最近发生的）。
+ */
+function mergeExtra(
+  { records, truncated, skipped },
+  { extraRecords, filters, needle, home, roots, capRecords },
+) {
+  if (!Array.isArray(extraRecords) || !extraRecords.length) {
+    return { records, truncated, skipped };
   }
+  for (const record of extraRecords) {
+    const clean = harden(record, { home, roots });
+    if (!clean) {
+      skipped += 1;
+      continue;
+    }
+    if (!keepRecord(clean, filters, needle)) continue;
+    records.push(clean);
+  }
+  records.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+  if (records.length > capRecords) {
+    records.splice(0, records.length - capRecords);
+    truncated = true;
+  }
+  return { records, truncated, skipped };
+}
 
+function renderCsv(records, { capBytes, truncated, skipped, unreadable, files, stamp }) {
+  const lines = [CSV_COLUMNS.join(',')];
+  // CSV 以前直接 join 返回，完全绕过字节闸：200k 条就能把内存打满。
+  // 现在与 jsonl 走同一道闸，并且是**增量**计数，不做「拼完再退」。
+  let bytes = Buffer.byteLength(lines[0]) + 1;
+  let cut = false;
+  for (const record of records) {
+    const row = flatten(record);
+    const line = CSV_COLUMNS.map((column) => csvCell(row[column])).join(',');
+    const size = Buffer.byteLength(line) + 1;
+    if (bytes + size > capBytes) {
+      cut = true;
+      break;
+    }
+    lines.push(line);
+    bytes += size;
+  }
+  const text = `${lines.join('\n')}\n`;
+  return {
+    text,
+    format: 'csv',
+    lines: lines.length - 1,
+    truncated: truncated || cut,
+    skipped,
+    unreadable,
+    files,
+    filename: `icolink-audit-${stamp}.csv`,
+    byteLength: Buffer.byteLength(text),
+  };
+}
+
+function renderJsonl(
+  records,
+  { capBytes, truncated, skipped, unreadable, files, stamp, generatedAt, filters },
+) {
   const header = JSON.stringify({
     type: 'export.header',
     v: 1,
@@ -272,7 +323,7 @@ export function buildAuditExport(
     truncated: truncated || cut,
     skipped,
     unreadable,
-    files: files.map((file) => file.name),
+    files,
     filename: `icolink-audit-${stamp}.jsonl`,
     byteLength: Buffer.byteLength(text),
   };

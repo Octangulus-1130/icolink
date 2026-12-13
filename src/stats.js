@@ -152,11 +152,47 @@ export function buildStats(
   { from = '', to = '', days = 30, projectId = '', now = Date.now(), coverage = null } = {},
 ) {
   const range = resolveRange({ from, to, days }, now);
-  const selected = (Array.isArray(runs) ? runs : [])
+  const all = Array.isArray(runs) ? runs : [];
+  const selected = all
     .filter((run) => run && typeof run === 'object')
     .filter((run) => (projectId ? run.projectId === projectId : true))
     .filter((run) => inRange(run, range));
+  const collected = collect(selected);
+  const overall = summarize(collected.tasks, collected.steps);
 
+  const result = {
+    schema: STATS_SCHEMA,
+    generatedAt: isoAt(now),
+    range: { from: range.from, to: range.to, days: Number.isFinite(Number(days)) ? Number(days) : 30 },
+    projectId: projectId || '',
+    // 没有任何运行时不编造比率：insufficient 让界面显示「暂无数据」。
+    insufficient: selected.length === 0,
+    source: describeSource({ coverage, runs: all, selected }),
+    overall: {
+      runs: {
+        total: selected.length,
+        completed: countState(selected, 'COMPLETED'),
+        failed: countState(selected, 'FAILED'),
+        cancelled: countState(selected, 'CANCELLED'),
+        avgDurationMs: mean(runDurations(selected)),
+      },
+      ...overall,
+      tokens: tokenSummary(collected),
+      cost: costSummary(collected),
+    },
+    byHarness: groupRows(collected.byHarness, 'harnessId'),
+    byTaskType: groupRows(collected.byTaskType, 'type'),
+  };
+
+  // Harness 的顺序要稳定：按任务数降序、同数按 id。图表读到一半顺序变化
+  // 会让人以为数据变了。
+  result.byHarness.sort((a, b) => b.tasks.total - a.tasks.total || a.harnessId.localeCompare(b.harnessId));
+  result.byTaskType.sort((a, b) => b.tasks.total - a.tasks.total || a.type.localeCompare(b.type));
+  return result;
+}
+
+/** 把选中运行摊平成任务、步骤与两个维度的分组。 */
+function collect(runs) {
   const tasks = [];
   const steps = [];
   let tokensKnown = 0;
@@ -166,7 +202,7 @@ export function buildStats(
   const byHarness = new Map();
   const byTaskType = new Map();
 
-  for (const run of selected) {
+  for (const run of runs) {
     const runTasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
     const runSteps = Array.isArray(run.steps) ? run.steps : [];
     tasks.push(...runTasks);
@@ -184,89 +220,79 @@ export function buildStats(
     }
 
     for (const task of runTasks) {
-      const harness = task.assignedHarness || UNTYPED;
-      if (!byHarness.has(harness)) byHarness.set(harness, { tasks: [], steps: [] });
-      byHarness.get(harness).tasks.push(task);
-
-      const type = taskTypeOf(task);
-      if (!byTaskType.has(type)) byTaskType.set(type, { tasks: [], steps: [] });
-      byTaskType.get(type).tasks.push(task);
+      groupOf(byHarness, task.assignedHarness || UNTYPED).tasks.push(task);
+      groupOf(byTaskType, taskTypeOf(task)).tasks.push(task);
     }
     for (const step of runSteps) {
-      const harness = step.harnessId || UNTYPED;
-      if (!byHarness.has(harness)) byHarness.set(harness, { tasks: [], steps: [] });
-      byHarness.get(harness).steps.push(step);
+      groupOf(byHarness, step.harnessId || UNTYPED).steps.push(step);
     }
   }
+  return { tasks, steps, tokensKnown, tokensTotal, costKnown, costTotal, byHarness, byTaskType };
+}
 
-  const overall = summarize(tasks, steps);
-  const runDurations = selected
+/** 取分组，没有就建一个；任务与步骤两个数组各自累加。 */
+function groupOf(map, key) {
+  if (!map.has(key)) map.set(key, { tasks: [], steps: [] });
+  return map.get(key);
+}
+
+function countState(runs, state) {
+  return runs.filter((run) => run.state === state).length;
+}
+
+function runDurations(runs) {
+  return runs
     .map((run) => {
       const start = Date.parse(run.startedAt || '');
       const end = Date.parse(run.endedAt || '');
       return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : NaN;
     })
     .filter((value) => Number.isFinite(value));
+}
 
-  const result = {
-    schema: STATS_SCHEMA,
-    generatedAt: isoAt(now),
-    range: { from: range.from, to: range.to, days: Number.isFinite(Number(days)) ? Number(days) : 30 },
-    projectId: projectId || '',
-    // 没有任何运行时不编造比率：insufficient 让界面显示「暂无数据」。
-    insufficient: selected.length === 0,
-    source: {
-      runs: selected.length,
-      // 数据完整性本身就是统计结论的一部分（P-310）：只说比率、不说
-      // 「这些数字覆盖了什么」，用户没法判断 90 天里的曲线是不是只算了最近 40 次。
-      scanned: Number(coverage?.scanned) || (Array.isArray(runs) ? runs.length : 0),
-      retentionRuns: Number(coverage?.retentionRuns) || 0,
-      degraded: Boolean(coverage?.degraded),
-      note: coverage?.degraded
-        ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），` +
-          '本次只统计了可读到的运行；结论可能不完整。'
-        : `统计覆盖磁盘上保留的历史运行（保留上限 ${Number(coverage?.retentionRuns) || 0} 条，` +
-          `本次读到 ${Number(coverage?.scanned) || 0} 条，落在所选范围内 ${selected.length} 条）；` +
-          '更早的记录按保留策略已清理，不参与统计。',
-    },
-    overall: {
-      runs: {
-        total: selected.length,
-        completed: selected.filter((run) => run.state === 'COMPLETED').length,
-        failed: selected.filter((run) => run.state === 'FAILED').length,
-        cancelled: selected.filter((run) => run.state === 'CANCELLED').length,
-        avgDurationMs: mean(runDurations),
-      },
-      ...overall,
-      tokens: {
-        known: tokensKnown > 0,
-        value: tokensKnown > 0 ? tokensTotal : null,
-        runsWithData: tokensKnown,
-        note: tokensKnown > 0 ? '' : '运行的 CLI 没有回报 token 用量',
-      },
-      cost: {
-        known: costKnown > 0,
-        value: costKnown > 0 ? costTotal : null,
-        runsWithData: costKnown,
-        currency: 'USD',
-        note: costKnown > 0 ? '' : '没有费用数据；不按字符数估算',
-      },
-    },
-    byHarness: [...byHarness.entries()].map(([harnessId, group]) => ({
-      harnessId,
-      ...summarize(group.tasks, group.steps),
-    })),
-    byTaskType: [...byTaskType.entries()].map(([type, group]) => ({
-      type,
-      ...summarize(group.tasks, group.steps),
-    })),
+function tokenSummary({ tokensKnown, tokensTotal }) {
+  return {
+    known: tokensKnown > 0,
+    value: tokensKnown > 0 ? tokensTotal : null,
+    runsWithData: tokensKnown,
+    note: tokensKnown > 0 ? '' : '运行的 CLI 没有回报 token 用量',
   };
+}
 
-  // Harness 的顺序要稳定：按任务数降序、同数按 id。图表读到一半顺序变化
-  // 会让人以为数据变了。
-  result.byHarness.sort((a, b) => b.tasks.total - a.tasks.total || a.harnessId.localeCompare(b.harnessId));
-  result.byTaskType.sort((a, b) => b.tasks.total - a.tasks.total || a.type.localeCompare(b.type));
-  return result;
+function costSummary({ costKnown, costTotal }) {
+  return {
+    known: costKnown > 0,
+    value: costKnown > 0 ? costTotal : null,
+    runsWithData: costKnown,
+    currency: 'USD',
+    note: costKnown > 0 ? '' : '没有费用数据；不按字符数估算',
+  };
+}
+
+function describeSource({ coverage, runs, selected }) {
+  const scanned = Number(coverage?.scanned) || runs.length;
+  const retentionRuns = Number(coverage?.retentionRuns) || 0;
+  return {
+    runs: selected.length,
+    // 数据完整性本身就是统计结论的一部分（P-310）：只说比率、不说
+    // 「这些数字覆盖了什么」，用户没法判断 90 天里的曲线是不是只算了最近 40 次。
+    scanned,
+    retentionRuns,
+    degraded: Boolean(coverage?.degraded),
+    note: coverage?.degraded
+      ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），` +
+        '本次只统计了可读到的运行；结论可能不完整。'
+      : `统计覆盖磁盘上保留的历史运行（保留上限 ${retentionRuns} 条，` +
+        `本次读到 ${scanned} 条，落在所选范围内 ${selected.length} 条）；` +
+        '更早的记录按保留策略已清理，不参与统计。',
+  };
+}
+
+function groupRows(map, key) {
+  return [...map.entries()].map(([id, group]) => ({
+    [key]: id,
+    ...summarize(group.tasks, group.steps),
+  }));
 }
 
 /** 给 MCP / CLI 的一行摘要。 */
