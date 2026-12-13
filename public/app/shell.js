@@ -12,6 +12,7 @@ import { askUnsaved, bindUnsavedDialog } from '../unsaved.js';
 import { askConfirm, bindConfirmDialog } from '../confirm.js';
 import { elem } from './dom.js';
 import { extractLabel } from './format.js';
+import { createActionRunner, noteBackgroundError } from './action-runner.js';
 import { createArtifactsController } from './controllers/artifacts.js';
 import { createWorkspaceController } from './controllers/workspace.js';
 import { createAuditController } from './controllers/audit.js';
@@ -71,6 +72,7 @@ let roleText;
 let downloadStepOutput;
 let copyText;
 let readToken;
+let runAction;
 
 let workflowEditor = null;
 let triggersView = null;
@@ -140,6 +142,7 @@ export function createShell(ctx) {
     copyText,
     readToken,
   } = ctx);
+  runAction = createActionRunner({ notify: toast, errorText: errText });
   return {
     start() {
       bindEvents();
@@ -579,7 +582,7 @@ function bindEvents() {
   ui.closeQuality?.addEventListener('click', () => ui.qualityDialog.close());
   ui.qualityDone?.addEventListener('click', () => ui.qualityDialog.close());
   ui.boardBtn.addEventListener('click', () => {
-    runStreamController.openBoard().catch(() => {});
+    runAction(() => runStreamController.openBoard(), { label: '打开黑板' });
   });
   ui.closeBoard.addEventListener('click', () => runStreamController.closeBoard());
   ui.boardDone.addEventListener('click', () => runStreamController.closeBoard());
@@ -657,7 +660,7 @@ function bindEvents() {
     });
   });
   ui.roArtifacts?.addEventListener('click', () => {
-    artifactsController.open().catch(() => {});
+    runAction(() => artifactsController.open(), { label: '打开产物' });
   });
 
   ui.harnessMore.addEventListener('click', () => {
@@ -812,7 +815,7 @@ async function boot() {
     // 让它跟首屏并行，而不是先把窗口挡住再加载。
     setView(prefs.get(VIEW_KEY, 'sessions'));
     // 恢复提示不挡住启动：慢一点出现也比让用户盯着遮罩强。
-    runViewController.loadRecovery().catch(() => {});
+    runViewController.loadRecovery().catch((error) => noteBackgroundError('恢复提示加载', error));
     composerController.refresh();
     const narrow = window.matchMedia('(max-width: 900px)');
     const savedSidebar = prefs.get(SIDEBAR_KEY, '');

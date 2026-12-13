@@ -12,12 +12,14 @@ import { t } from '../../i18n.js';
 import { localizeApiError } from '../../error-i18n.js';
 import { elem } from '../dom.js';
 import { extractLabel, formatBytes } from '../format.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createArtifactsController(ctx) {
+  const runAction = createActionRunner(ctx);
   return {
     open: () => open(ctx),
     openPreview: (artifactId) => openPreview(ctx, artifactId),
-    bind: () => bind(ctx),
+    bind: () => bind(ctx, runAction),
   };
 }
 
@@ -297,10 +299,10 @@ async function open(ctx) {
   }
 }
 
-function bind(ctx) {
-  const { ui, notify, errorText, state, hideSheet } = ctx;
+function bind(ctx, runAction) {
+  const { ui, state, hideSheet } = ctx;
   ui.artifactsBtn?.addEventListener('click', () => {
-    open(ctx).catch((error) => notify(errorText(error), 'error'));
+    runAction(() => open(ctx), { label: '打开产物' });
   });
   ui.artifactsDone?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
   ui.closeArtifacts?.addEventListener('click', () => hideSheet(ui.artifactsDialog));
@@ -310,17 +312,21 @@ function bind(ctx) {
   ui.closeArtifact?.addEventListener('click', () => hideSheet(ui.artifactDialog));
   ui.artifactPrev?.addEventListener('click', () => {
     const data = state.preview?.data;
-    if (data) loadPage(ctx, Math.max(0, data.offset - data.limit)).catch(() => {});
+    if (data) {
+      runAction(() => loadPage(ctx, Math.max(0, data.offset - data.limit)), { label: '加载产物' });
+    }
   });
   ui.artifactNext?.addEventListener('click', () => {
     const data = state.preview?.data;
-    if (data?.nextOffset != null) loadPage(ctx, data.nextOffset).catch(() => {});
+    if (data?.nextOffset != null) {
+      runAction(() => loadPage(ctx, data.nextOffset), { label: '加载产物' });
+    }
   });
   ui.artifactDownload?.addEventListener('click', () => {
-    download(ctx).catch(() => {});
+    runAction(() => download(ctx), { label: '下载产物' });
   });
   // 运行概况里的「产物」入口与工具栏按钮是同一件事。
   ui.roArtifacts?.addEventListener('click', () => {
-    open(ctx).catch(() => {});
+    runAction(() => open(ctx), { label: '打开产物' });
   });
 }

@@ -7,18 +7,20 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createAuditController(ctx) {
   // 分页游标是这一块自己的状态：复制一份依赖，换实例就从头读，不串状态，
   // 也不改调用方传进来的对象。
   const local = { ...ctx, cursor: '' };
+  const runAction = createActionRunner(local);
   return {
     openStats: () => openStats(local),
     loadStats: () => loadStats(local),
     loadAudit: (options) => loadAudit(local, options),
     exportAudit: () => exportAudit(local),
     setTab: (name) => setTab(local, name),
-    bind: () => bind(local),
+    bind: () => bind(local, runAction),
   };
 }
 
@@ -323,14 +325,14 @@ async function exportAudit(ctx) {
   }
 }
 
-function bind(ctx) {
+function bind(ctx, runAction) {
   const { ui, hideSheet } = ctx;
   /* 统计（P-310） */
   ui.statsBtn?.addEventListener('click', () => {
-    openStats(ctx).catch(() => {});
+    runAction(() => openStats(ctx), { label: '打开统计' });
   });
   ui.statsDays?.addEventListener('change', () => {
-    loadStats(ctx).catch(() => {});
+    runAction(() => loadStats(ctx), { label: '加载统计' });
   });
   ui.statsDone?.addEventListener('click', () => hideSheet(ui.statsDialog));
   ui.closeStats?.addEventListener('click', () => hideSheet(ui.statsDialog));
@@ -338,19 +340,19 @@ function bind(ctx) {
   ui.tabStats?.addEventListener('click', () => setTab(ctx, 'stats'));
   ui.tabAudit?.addEventListener('click', () => setTab(ctx, 'audit'));
   ui.auditDays?.addEventListener('change', () => {
-    loadAudit(ctx, { reset: true }).catch(() => {});
+    runAction(() => loadAudit(ctx, { reset: true }), { label: '加载审计记录' });
   });
   ui.auditType?.addEventListener('change', () => {
-    loadAudit(ctx, { reset: true }).catch(() => {});
+    runAction(() => loadAudit(ctx, { reset: true }), { label: '加载审计记录' });
   });
   ui.auditMore?.addEventListener('click', () => {
-    loadAudit(ctx).catch(() => {});
+    runAction(() => loadAudit(ctx), { label: '加载审计记录' });
   });
   ui.auditExport?.addEventListener('click', () => {
-    exportAudit(ctx).catch(() => {});
+    runAction(() => exportAudit(ctx), { label: '导出审计' });
   });
   // 关键词按回车或失焦再查：每敲一个字都请求一次，扫描成本不值。
   ui.auditQ?.addEventListener('change', () => {
-    loadAudit(ctx, { reset: true }).catch(() => {});
+    runAction(() => loadAudit(ctx, { reset: true }), { label: '加载审计记录' });
   });
 }

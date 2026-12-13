@@ -1723,6 +1723,26 @@ const EN = {
   等待外部调用: 'Waiting for external calls',
   仅手动触发: 'Manual only',
   '外部系统 POST /fire 时会触发。': 'Triggers when an external system POSTs to /fire.',
+  // H2：用户操作失败时的「哪件事 + 为什么」。标签本身也走 t()。
+  加载产物: 'Load artifacts',
+  下载产物: 'Download artifact',
+  打开产物: 'Open artifact',
+  打开统计: 'Open stats',
+  加载统计: 'Load stats',
+  加载审计记录: 'Load audit log',
+  导出审计: 'Export audit log',
+  加载共享目录: 'Load shared folder',
+  保存项目: 'Save project',
+  预览共享: 'Preview share',
+  选择共享目录: 'Choose shared folder',
+  打开续跑: 'Open resume',
+  加载工作空间: 'Load workspace',
+  刷新工作空间: 'Refresh workspace',
+  冻结工作空间: 'Freeze workspace',
+  打开黑板: 'Open board',
+  打开恢复的运行: 'Open resumed run',
+  '{label}失败：{reason}': '{label} failed: {reason}',
+  '操作失败：{reason}': 'Action failed: {reason}',
 };
 
 let locale = 'zh';

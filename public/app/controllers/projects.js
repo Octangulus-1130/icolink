@@ -9,12 +9,16 @@
 import { t } from '../../i18n.js';
 import { askConfirm } from '../../confirm.js';
 import { formatBytes } from '../format.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createProjectsController(ctx) {
+  // runAction 挂在 ctx 上：共享目录列表是动态生成的按钮，渲染函数只拿得到
+  // ctx，不必把包装器一路穿过 loadShareDir / renderSharePicker。
+  const local = { ...ctx, runAction: createActionRunner(ctx) };
   return {
-    render: () => renderProjects(ctx),
-    select: (projectId) => applyProjectSelection(ctx, projectId),
-    bind: () => bind(ctx),
+    render: () => renderProjects(local),
+    select: (projectId) => applyProjectSelection(local, projectId),
+    bind: () => bind(local),
   };
 }
 
@@ -221,7 +225,7 @@ function renderSharePicker(ctx) {
       open.textContent = entry.name;
       open.title = t('打开目录');
       open.addEventListener('click', () => {
-        loadShareDir(ctx, entry.path).catch(() => {});
+        ctx.runAction(() => loadShareDir(ctx, entry.path), { label: '加载共享目录' });
       });
       const add = document.createElement('button');
       add.type = 'button';
@@ -560,21 +564,21 @@ function bind(ctx) {
   ui.projectNew?.addEventListener('click', () => openProjectDialog(ctx, ''));
   ui.projectEdit?.addEventListener('click', () => openProjectDialog(ctx, state.projectId));
   ui.projectSave?.addEventListener('click', () => {
-    saveProject(ctx).catch(() => {});
+    ctx.runAction(() => saveProject(ctx), { label: '保存项目' });
   });
   ui.projectCancel?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.shareCreate?.addEventListener('click', () => createShare(ctx));
   ui.sharePreview?.addEventListener('click', () => {
-    previewShare(ctx).catch(() => {});
+    ctx.runAction(() => previewShare(ctx), { label: '预览共享' });
   });
   // 共享路径选择器：只读浏览 + 多选，结果写回文本框。
   ui.shareBrowse?.addEventListener('click', () => {
-    openSharePicker(ctx).catch(() => {});
+    ctx.runAction(() => openSharePicker(ctx), { label: '选择共享目录' });
   });
   ui.sharePickerClose?.addEventListener('click', () => resetSharePicker(ctx));
   ui.sharePickerUp?.addEventListener('click', () => {
     if (state.sharePicker?.parent != null) {
-      loadShareDir(ctx, state.sharePicker.parent).catch(() => {});
+      ctx.runAction(() => loadShareDir(ctx, state.sharePicker.parent), { label: '加载共享目录' });
     }
   });
   ui.sharePickerAddDir?.addEventListener('click', () => addSharePath(ctx, state.sharePicker?.path || ''));
@@ -586,7 +590,7 @@ function bind(ctx) {
   });
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => {
-    toggleProjectArchive(ctx).catch(() => {});
+    ctx.runAction(() => toggleProjectArchive(ctx), { label: '归档项目' });
   });
   ui.projectExport?.addEventListener('click', () => {
     const project = state.projects.find((item) => item.id === state.projectDraft);

@@ -9,13 +9,15 @@
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { formatBytes } from '../format.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createWorkspaceController(ctx) {
+  const runAction = createActionRunner(ctx);
   return {
     open: () => open(ctx),
     load: () => load(ctx),
     render: (data) => render(ctx, data),
-    bind: () => bind(ctx),
+    bind: () => bind(ctx, runAction),
   };
 }
 
@@ -216,16 +218,16 @@ async function archive(ctx, kind, id, archived) {
   render(ctx, { workspace: data.workspace, frozen: true });
 }
 
-function bind(ctx) {
-  const { ui, notify, errorText, hideSheet } = ctx;
+function bind(ctx, runAction) {
+  const { ui, hideSheet } = ctx;
   ui.workspaceBtn?.addEventListener('click', () => {
-    open(ctx).catch((error) => notify(errorText(error), 'error'));
+    runAction(() => open(ctx), { label: '加载工作空间' });
   });
   ui.wsRefresh?.addEventListener('click', () => {
-    load(ctx).catch(() => {});
+    runAction(() => load(ctx), { label: '刷新工作空间' });
   });
   ui.wsFreeze?.addEventListener('click', () => {
-    freeze(ctx).catch(() => {});
+    runAction(() => freeze(ctx), { label: '冻结工作空间' });
   });
   ui.wsDone?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));
   ui.closeWorkspace?.addEventListener('click', () => hideSheet(ui.sharedWsDialog));

@@ -8,11 +8,13 @@
 
 import { t } from '../../i18n.js';
 import { formatBytes } from '../format.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createExportController(ctx) {
+  const runAction = createActionRunner(ctx);
   return {
     open: (target) => open(ctx, target),
-    bind: () => bind(ctx),
+    bind: () => bind(ctx, runAction),
   };
 }
 
@@ -91,7 +93,7 @@ async function doExport(ctx) {
   }
 }
 
-function bind(ctx) {
+function bind(ctx, runAction) {
   const { state, ui, hideSheet } = ctx;
   ui.exportBtn?.addEventListener('click', () => {
     const run = state.run;
@@ -99,7 +101,7 @@ function bind(ctx) {
     open(ctx, { kind: 'run', id: run.id });
   });
   ui.exportGo?.addEventListener('click', () => {
-    doExport(ctx).catch(() => {});
+    runAction(() => doExport(ctx), { label: '导出' });
   });
   ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
   ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));

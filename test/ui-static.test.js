@@ -72,3 +72,17 @@ test('C05 UI 静态：前端模块的相对导入文件都存在', () => {
   assert.ok(count > 5, `只解析到 ${count} 个导入`);
   assert.deepEqual(missing, [], `导入的文件不存在：\n${missing.join('\n')}`);
 });
+
+test('H2 UI 静态：public 下没有空 catch，失败必须有出口', () => {
+  // 用户主动操作走 runUiAction（toast），后台刷新走 noteBackgroundError
+  // （控制台诊断）。两种都行，唯独不能再出现「吞掉」。
+  const hits = [];
+  for (const { file, text } of SOURCES) {
+    text.split('\n').forEach((line, index) => {
+      if (/catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\(\)\s*=>\s*\{\s*\}\)/.test(line)) {
+        hits.push(`${file}:${index + 1}`);
+      }
+    });
+  }
+  assert.deepEqual(hits, [], `这些空 catch 会把失败吞掉：\n${hits.join('\n')}`);
+});

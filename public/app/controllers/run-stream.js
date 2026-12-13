@@ -8,6 +8,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { noteBackgroundError } from '../action-runner.js';
 
 let ui;
 let state;
@@ -339,7 +340,7 @@ async function cancelRun() {
   try {
     const data = await api(`/api/runs/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' });
     if (state.run && state.run.id === targetId) runViewController.applyRun(data.run);
-    runViewController.refreshHistory().catch(() => {});
+    runViewController.refreshHistory().catch((error) => noteBackgroundError('取消后刷新历史', error));
   } catch (error) {
     if (error.code !== 'unauthorized') toast(errText(error), 'error');
   } finally {
@@ -453,7 +454,7 @@ function scheduleBoardRefresh() {
   // 仍然是 true，光看它会一直去轮询一个早就归档的黑板。
   if (!state.run || state.run.id !== state.liveRunId) return;
   state.boardTimer = window.setInterval(() => {
-    refreshBoard().catch(() => {});
+    refreshBoard().catch((error) => noteBackgroundError('黑板轮询', error));
   }, 2000);
 }
 

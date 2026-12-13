@@ -5,12 +5,14 @@
    `followRun(id)` 交出去；调用方不关心它是 SSE 还是轮询。 */
 
 import { t } from '../../i18n.js';
+import { createActionRunner } from '../action-runner.js';
 
 export function createRunActionsController(ctx) {
+  const runAction = createActionRunner(ctx);
   return {
     openResume: () => openResume(ctx),
     openBranch: () => openBranch(ctx),
-    bind: () => bind(ctx),
+    bind: () => bind(ctx, runAction),
   };
 }
 
@@ -106,20 +108,20 @@ async function saveAsTemplate(ctx) {
   }
 }
 
-function bind(ctx) {
+function bind(ctx, runAction) {
   const { state, ui, hideSheet } = ctx;
   ui.resumeBtn?.addEventListener('click', () => {
-    openResume(ctx).catch(() => {});
+    runAction(() => openResume(ctx), { label: '打开续跑' });
   });
   ui.resumeGo?.addEventListener('click', () => {
-    doResume(ctx).catch(() => {});
+    runAction(() => doResume(ctx), { label: '续跑' });
   });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
 
   ui.branchBtn?.addEventListener('click', () => openBranch(ctx));
   ui.branchGo?.addEventListener('click', () => {
-    doBranch(ctx).catch(() => {});
+    runAction(() => doBranch(ctx), { label: '创建分支' });
   });
   ui.branchCancel?.addEventListener('click', () => hideSheet(ui.branchDialog));
   ui.closeBranch?.addEventListener('click', () => hideSheet(ui.branchDialog));

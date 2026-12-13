@@ -11,6 +11,7 @@ import { elem } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
+import { createActionRunner, noteBackgroundError } from '../action-runner.js';
 
 let ui;
 let state;
@@ -21,6 +22,7 @@ let RUN_TEXT;
 let api;
 let toast;
 let errText;
+let runAction;
 let firstLine;
 let modeName;
 let runText;
@@ -53,6 +55,7 @@ export function createRunViewController(ctx) {
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
+  runAction = createActionRunner({ notify: toast, errorText: errText });
   firstLine = ctx.firstLine;
   modeName = ctx.modeName;
   runText = ctx.runText;
@@ -656,8 +659,8 @@ function settleRunUI(run, options = {}) {
   }
   // 运行结束后停掉轮询，但如果面板还开着，再取一次最终状态。
   stopBoardRefresh();
-  if (state.boardOpen) refreshBoard().catch(() => {});
-  refreshHistory().catch(() => {});
+  if (state.boardOpen) refreshBoard().catch((error) => noteBackgroundError('黑板刷新', error));
+  refreshHistory().catch((error) => noteBackgroundError('历史刷新', error));
 }
 
 /**
@@ -731,7 +734,7 @@ async function applyRecovery() {
     else toast(t('已恢复为运行 {id}。', { id: data.run?.id || '' }));
     await loadRecovery();
     await refreshHistory();
-    if (data.run?.id) loadRun(data.run.id).catch(() => {});
+    if (data.run?.id) runAction(() => loadRun(data.run.id), { label: '打开恢复的运行' });
   } catch (error) {
     toast(errText(error), 'error');
     // 失败也重扫一次：可能已经被别的窗口处理掉了。
