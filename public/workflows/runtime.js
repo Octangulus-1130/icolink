@@ -1,0 +1,503 @@
+/* icolink · 工作流运行侧
+   保存、运行参数、预演、启动与轮询、失败定位、单节点重跑、删除模板。
+   编辑状态仍由编辑器实例持有；这里只按传入的请求与渲染动作工作。
+
+   迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx；
+   renderPreview 原本一个函数里堆了事实区与任务区，这里拆成两段。 */
+
+import { t } from '../i18n.js';
+import { planView, joinView } from '../workflow-preview.js';
+import { nodesToTasks, validateDraft } from '../workflow-model.js';
+import { askConfirm } from '../confirm.js';
+import { field, h, selectOf } from './fields.js';
+import { computeStatus } from './status.js';
+import { footerState } from './footer-state.js';
+
+const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
+
+async function save(ctx, { silent = false } = {}) {
+  const { state, request, notify, t, loadTemplates, render, renderProblems } = ctx;
+  if (!state.current) return false;
+  if (!String(state.current.name || '').trim()) {
+    notify(t('模板需要一个名字'), 'error');
+    return false;
+  }
+  const problems = validateDraft(state.nodes);
+  if (problems.length) {
+    state.problems = problems;
+    renderProblems();
+    notify(t(problems[0].message), 'error');
+    return false;
+  }
+  const payload = {
+    name: state.current.name,
+    description: state.current.description || '',
+    params: state.current.params || [],
+    defaults: state.current.defaults || {},
+    promptTemplate: state.current.promptTemplate || '',
+    graph: { tasks: nodesToTasks(state.nodes) },
+  };
+  try {
+    const data = state.current.id
+      ? await request(`/api/workflows/${state.current.id}`, { method: 'PATCH', body: payload })
+      : await request('/api/workflows', { method: 'POST', body: payload });
+    state.current = data.workflow;
+    state.dirty = false;
+    state.problems = [];
+    await loadTemplates();
+    render();
+    if (!silent) notify(t('已保存'));
+    return true;
+  } catch (error) {
+    notify(error.message, 'error');
+    return false;
+  }
+}
+
+function askParams(ctx, params) {
+  const { t } = ctx;
+  return new Promise((resolve) => {
+    const dialog = h('dialog', 'sheet wf-param-dialog');
+    const inner = h('div', 'sheet-inner');
+    const head = h('header', 'sheet-head');
+    const headText = h('div', 'sheet-head-text');
+    headText.append(h('h2', '', t('运行参数')));
+    headText.append(h('p', 'sheet-sub', t('这些值会替换模板里的 {{参数名}}。')));
+    head.append(headText);
+    const closeBtn = h('button', 'icon-btn', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', t('取消'));
+    closeBtn.addEventListener('click', () => dialog.close());
+    head.append(closeBtn);
+    inner.append(head);
+
+    const body = h('div', 'sheet-body');
+    const controls = new Map();
+    for (const param of params) {
+      let control;
+      if (param.type === 'boolean') {
+        control = h('input');
+        control.type = 'checkbox';
+        control.checked = param.default === true;
+      } else if (param.type === 'enum') {
+        control = selectOf(
+          [{ value: '', label: '—' }, ...(param.options || []).map((value) => ({ value, label: value }))],
+          param.default == null ? '' : String(param.default),
+          () => {},
+        );
+      } else if (param.type === 'number') {
+        control = h('input');
+        control.type = 'number';
+        control.value = param.default == null ? '' : String(param.default);
+      } else {
+        control = h('input');
+        control.type = 'text';
+        control.value = param.default == null ? '' : String(param.default);
+        control.spellcheck = false;
+      }
+      controls.set(param, control);
+      body.append(field(param.label || param.name, control, param.required ? t('必填') : ''));
+    }
+    inner.append(body);
+
+    const foot = h('footer', 'sheet-foot');
+    let result = null;
+    const cancel = h('button', 'btn btn-quiet', t('取消'));
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => {
+      result = null;
+      dialog.close();
+    });
+    const start = h('button', 'btn btn-primary', t('开始运行'));
+    start.type = 'button';
+    start.addEventListener('click', () => {
+      const values = {};
+      for (const [param, control] of controls) {
+        if (param.type === 'boolean') values[param.name] = control.checked;
+        else if (control.value !== '') values[param.name] = control.value;
+      }
+      result = values;
+      dialog.close();
+    });
+    foot.append(cancel, start);
+    inner.append(foot);
+    dialog.append(inner);
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(result);
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+function startPolling(ctx, runId) {
+  const { state, request, notify, loadTemplates, renderCanvas } = ctx;
+  stopPolling(ctx);
+  const tick = async () => {
+    try {
+      const data = await request(`/api/runs/${runId}`);
+      state.run = data.run;
+      state.status = computeStatus(state.nodes, data.run);
+      if (!state.dragging) renderCanvas();
+      ctx.run.renderFooter();
+      if (TERMINAL.has(data.run.state)) {
+        stopPolling(ctx);
+        await loadTemplates();
+      }
+    } catch (error) {
+      stopPolling(ctx);
+      // 服务端的错误文本始终是中文，不随界面语言变；用文本判断「运行被清理」
+      // 比拿本地的「找不到」文案去比更可靠。
+      if (!String(error.message || '').includes('找不到')) notify(error.message, 'error');
+    }
+  };
+  tick();
+  state.runTimer = window.setInterval(tick, 1400);
+}
+
+function stopPolling(ctx) {
+  const { state } = ctx;
+  if (state.runTimer) window.clearInterval(state.runTimer);
+  state.runTimer = 0;
+}
+
+function renderFooter(ctx) {
+  const { dom, state, nodeById, nodeStatus } = ctx;
+  const node = nodeById(state.selectedId);
+  const view = footerState({
+    run: state.run,
+    hasCurrent: Boolean(state.current?.id),
+    node,
+    nodeState: node ? nodeStatus(node).state : '',
+    rerunning: state.rerunning,
+  });
+  dom.runState.className = `wf-run-state${view.tone ? ` ${view.tone}` : ''}`;
+  dom.runState.textContent = view.label;
+  dom.rerun.hidden = view.rerunHidden;
+  dom.rerun.disabled = view.rerunDisabled;
+  dom.locate.hidden = view.locateHidden;
+}
+
+function locateFailed(ctx) {
+  const { state, notify, t, render } = ctx;
+  const { centerNode } = ctx.view;
+  for (const wanted of ['failed', 'blocked']) {
+    for (const node of state.nodes) {
+      if (state.status[node.id]?.state === wanted) {
+        state.selectedId = node.id;
+        state.selectedEdge = null;
+        render();
+        centerNode(node);
+        return;
+      }
+    }
+  }
+  notify(t('这次运行没有失败的节点。'));
+}
+
+async function rerunSelected(ctx) {
+  const { state, nodeById, request, notify, t, renderCanvas } = ctx;
+  const { renderFooter, startPolling } = ctx.run;
+  const node = nodeById(state.selectedId);
+  const run = state.run;
+  if (!node || !run) return;
+  const mapped = run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []);
+  if (!mapped.length) {
+    notify(t('这个节点没有对应的任务，不能单独重跑。'), 'error');
+    return;
+  }
+  const taskId = mapped[0];
+  const label = node.kind === 'verify' ? t('重跑被验证的任务') : t('重跑节点');
+  const ok = await askConfirm({
+    title: label,
+    message: t('{label}「{name}」以及它下游的所有节点？', { label, name: node.title || node.id }),
+    detail: t('下游会重新执行，可能重复写入文件；已完成的上游会直接复用。'),
+    confirmLabel: label,
+    danger: true,
+  });
+  if (!ok) return;
+  state.rerunning = true;
+  renderFooter();
+  try {
+    const data = await request(`/api/runs/${run.id}/tasks/${encodeURIComponent(taskId)}/rerun`, {
+      method: 'POST',
+      body: {},
+    });
+    state.run = data.run;
+    state.runId = data.run.id;
+    state.status = computeStatus(state.nodes, data.run);
+    renderCanvas();
+    renderFooter();
+    startPolling(data.run.id);
+  } catch (error) {
+    notify(error.message, 'error');
+  } finally {
+    state.rerunning = false;
+    renderFooter();
+  }
+}
+
+function closePreview(ctx) {
+  const { dom } = ctx;
+  if (typeof dom.previewDialog?.close === 'function') dom.previewDialog.close();
+  else dom.previewDialog?.removeAttribute('open');
+}
+
+function previewProblems(ctx, data) {
+  const { t } = ctx;
+  const list = document.createElement('ul');
+  list.className = 'wf-preview-list';
+  const problems = Array.isArray(data?.problems) && data.problems.length ? data.problems : [t('原因未知')];
+  for (const problem of problems) {
+    const li = document.createElement('li');
+    li.textContent = problem;
+    list.append(li);
+  }
+  return list;
+}
+
+/** 预演的事实区：模式、执行者、目录、预算、实际隔离。 */
+function previewFacts(summary) {
+  const facts = document.createElement('ul');
+  facts.className = 'wf-preview-facts';
+  const fact = (label, value) => {
+    const li = document.createElement('li');
+    const strong = document.createElement('span');
+    strong.textContent = `${label}：`;
+    li.append(strong, document.createTextNode(value));
+    facts.append(li);
+  };
+  // 有任务图时启动固定按图执行（lead）；这一条由服务端计划给出，不是猜的。
+  fact(t('模式'), summary.mode === 'lead' ? t('按任务图执行（lead 模式）') : summary.mode || t('未指定'));
+  if (summary.harnessIds.length) fact(t('候选执行者'), summary.harnessIds.join('、'));
+  if (summary.autoAssigned) {
+    fact(t('自动分配'), t('{n} 个任务没有指定执行者，由编排层在候选里分配', { n: summary.autoAssigned }));
+  }
+  if (summary.cwd) fact(t('工作目录'), summary.cwd);
+  if (summary.projectId) fact(t('项目'), summary.projectId);
+  fact(t('预算'), summary.budget ? t('已设置') : t('不限'));
+  const sandbox = summary.sandbox;
+  if (sandbox) {
+    // 「用户选了什么」与「本机实际能做到什么」分开说：required 也只是要求，
+    // 界面不能因为用户选了 required 就显示成「已隔离」。
+    fact(
+      t('实际隔离'),
+      sandbox.ok === false
+        ? t('要求隔离但本机做不到：{reason}', { reason: sandbox.reason || t('未知原因') })
+        : sandbox.mode === 'enforced'
+          ? t('已隔离（{mechanism}）', { mechanism: sandbox.mechanism || 'sandbox' })
+          : t('未隔离'),
+    );
+    if (sandbox.mode === 'enforced') {
+      fact(t('读取范围'), sandbox.readScope === 'unrestricted' ? t('读取不受限') : t('读取受限'));
+    }
+  }
+  return facts;
+}
+
+/** 预演的任务区：每行一个任务，带依赖、汇合与条件。 */
+function previewTasks(tasks) {
+  const list = document.createElement('ul');
+  list.className = 'wf-preview-list';
+  for (const task of tasks) {
+    const li = document.createElement('li');
+    const badge = document.createElement('span');
+    badge.className = 'wf-preview-kind';
+    badge.textContent = task.autoAssign ? t('自动分配') : task.harness;
+    const title = document.createElement('strong');
+    title.textContent = task.title || task.id;
+    const meta = document.createElement('span');
+    meta.className = 'wf-preview-meta';
+    const bits = [];
+    if (task.dependencies.length) bits.push(t('依赖 {list}', { list: task.dependencies.join('、') }));
+    if (task.join) {
+      const join = joinView(task.join);
+      bits.push(t('汇合：{label}', { label: t(join.label) + (join.count ? ` ${join.count}` : '') }));
+    }
+    if (task.when) {
+      bits.push(
+        t('条件：{ref} {op} {value}', {
+          ref: task.when.ref,
+          op: task.when.op,
+          value: task.when.value,
+        }),
+      );
+    }
+    meta.textContent = bits.join(' · ');
+    li.append(badge, title, meta);
+    list.append(li);
+  }
+  return list;
+}
+
+function renderPreview(ctx, data) {
+  const { dom, t } = ctx;
+  // 预演失败时「去运行」置灰：那份计划启动必然失败，别让人再点一次。
+  if (dom.previewRun) dom.previewRun.disabled = !data?.ok;
+  if (!data?.ok) {
+    dom.previewSub.textContent = t('预演失败：这份流程现在不能启动');
+    dom.previewBody.replaceChildren(previewProblems(ctx, data));
+    dom.previewNote.textContent = data?.code ? String(data.code) : '';
+    return;
+  }
+
+  const view = planView(data.plan);
+  const { summary } = view;
+  dom.previewSub.textContent = t('{n} 个任务 · {c} 个条件 · {j} 个汇合', {
+    n: summary.total,
+    c: summary.conditional,
+    j: summary.joins,
+  });
+  const frag = document.createDocumentFragment();
+  frag.append(previewFacts(summary));
+  frag.append(previewTasks(view.tasks));
+  dom.previewBody.replaceChildren(frag);
+  const notes = [t('条件分支的真实走向要等上游输出后才能确定；这里只标出可能路径。')];
+  if (summary.subflows) notes.push(t('子工作流已展开为普通任务。'));
+  dom.previewNote.textContent = notes.join(' ');
+}
+
+async function openPreview(ctx) {
+  const { dom, state, request, notify, t, renderProblems } = ctx;
+  const problems = validateDraft(state.nodes);
+  if (problems.length) {
+    state.problems = problems;
+    renderProblems();
+    notify(t(problems[0].message), 'error');
+    return;
+  }
+  // 预览与运行一样要参数：子工作流的必填参数、参数联动都在同一处校验。
+  const templateParams = state.current?.params || [];
+  let values = {};
+  if (templateParams.length) {
+    const asked = await askParams(ctx, templateParams);
+    if (asked === null) return;
+    values = asked;
+  }
+  let data = null;
+  try {
+    data = await request('/api/workflows/preview', {
+      method: 'POST',
+      body: {
+        // 已保存过的模板带上 id：子工作流自引用与模板名才说得准。
+        templateId: state.current?.id || '',
+        design: {
+          name: state.current?.name || '',
+          description: state.current?.description || '',
+          defaults: state.current?.defaults || {},
+          params: templateParams,
+          graph: { tasks: nodesToTasks(state.nodes) },
+        },
+        params: values,
+      },
+    });
+  } catch (error) {
+    notify(error.message, 'error');
+    return;
+  }
+  renderPreview(ctx, data);
+  if (typeof dom.previewDialog?.showModal === 'function') dom.previewDialog.showModal();
+  else dom.previewDialog?.setAttribute('open', '');
+}
+
+async function runTemplate(ctx) {
+  const { state, request, notify, t, renderCanvas } = ctx;
+  const { save: saveNow, renderFooter, startPolling } = ctx.run;
+  if (state.dirty || !state.current?.id) {
+    const wasDirty = state.dirty;
+    const ok = await saveNow({ silent: true });
+    if (!ok) return;
+    // 运行前会先保存：必须说出来，否则用户不知道实际跑的是刚保存的版本。
+    if (wasDirty) notify(t('已保存当前修改，正在启动'));
+  }
+  if (!state.current?.id) return;
+  const params = state.current.params || [];
+  let values = {};
+  if (params.length) {
+    const asked = await askParams(ctx, params);
+    if (asked === null) return;
+    values = asked;
+  }
+  try {
+    const data = await request(`/api/workflows/${state.current.id}/run`, {
+      method: 'POST',
+      body: { params: values },
+    });
+    state.run = data.run;
+    state.runId = data.run.id;
+    state.status = computeStatus(state.nodes, data.run);
+    state.selectedEdge = null;
+    renderCanvas();
+    renderFooter();
+    startPolling(data.run.id);
+  } catch (error) {
+    notify(error.message, 'error');
+  }
+}
+
+async function removeTemplate(ctx) {
+  const { state, request, notify, t, loadTemplates } = ctx;
+  const { confirmDiscard, newDraft, selectTemplate } = ctx.templates;
+  if (!state.current?.id) {
+    if (!(await confirmDiscard(t('当前修改还没保存，清空会丢失。')))) return;
+    newDraft();
+    return;
+  }
+  const okDelete = await askConfirm({
+    title: t('删除模板'),
+    message: t('删除模板「{name}」？', { name: state.current.name }),
+    detail: t('模板删除后不可恢复；已有的运行记录与产物会保留。'),
+    confirmLabel: t('删除模板'),
+    danger: true,
+  });
+  if (!okDelete) return;
+  try {
+    await request(`/api/workflows/${state.current.id}`, { method: 'DELETE' });
+    state.current = null;
+    state.dirty = false;
+    await loadTemplates();
+    if (state.templates.length) await selectTemplate(state.templates[0].id);
+    else newDraft();
+    notify(t('已删除'));
+  } catch (error) {
+    notify(error.message, 'error');
+  }
+}
+
+/**
+ * @param {object} ctx
+ * @param {object} ctx.dom
+ * @param {object} ctx.state
+ * @param {Function} ctx.request
+ * @param {Function} ctx.notify
+ * @param {Function} ctx.nodeById
+ * @param {(node:object)=>{state:string}} ctx.nodeStatus
+ * @param {()=>Promise<void>} ctx.loadTemplates
+ * @param {()=>void} ctx.render
+ * @param {()=>void} ctx.renderCanvas
+ * @param {()=>void} ctx.renderProblems
+ * @param {{centerNode:Function}} ctx.view
+ * @param {{confirmDiscard:Function,newDraft:Function,selectTemplate:Function}} ctx.templates
+ */
+export function createWorkflowRuntime(ctx) {
+  // 运行侧内部互调（保存 → 运行时启动、重跑 → 轮询）走同一份引用，
+  // 不再各建一套。
+  const run = {
+    save: (opts) => save(ctx, opts),
+    renderFooter: () => renderFooter(ctx),
+    startPolling: (runId) => startPolling(ctx, runId),
+  };
+  ctx.run = run;
+  return {
+    save: run.save,
+    stopPolling: () => stopPolling(ctx),
+    renderFooter: run.renderFooter,
+    locateFailed: () => locateFailed(ctx),
+    rerunSelected: () => rerunSelected(ctx),
+    openPreview: () => openPreview(ctx),
+    closePreview: () => closePreview(ctx),
+    runTemplate: () => runTemplate(ctx),
+    removeTemplate: () => removeTemplate(ctx),
+  };
+}

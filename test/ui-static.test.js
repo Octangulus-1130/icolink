@@ -17,7 +17,19 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
 const read = (file) => fs.readFileSync(path.join(ROOT, file), 'utf8');
 const HTML = read('public/index.html');
-const MODULES = fs.readdirSync(PUBLIC).filter((file) => file.endsWith('.js')).sort();
+
+/** public 下所有前端模块（递归）：子目录里的模块也要算进来。 */
+function moduleFiles(dir = '', prefix = '') {
+  const out = [];
+  for (const entry of fs.readdirSync(path.join(PUBLIC, dir), { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...moduleFiles(path.join(dir, entry.name), rel));
+    else if (entry.name.endsWith('.js')) out.push(rel);
+  }
+  return out;
+}
+
+const MODULES = moduleFiles().sort();
 const SOURCES = MODULES.map((file) => ({ file, text: read(`public/${file}`) }));
 
 test('C05 UI 静态：index.html 的 id 不重复', () => {
@@ -53,7 +65,8 @@ test('C05 UI 静态：前端模块的相对导入文件都存在', () => {
     const specs = [...text.matchAll(/^import[^'"]*['"](\.[^'"]+)['"]/gm)].map((match) => match[1]);
     count += specs.length;
     for (const spec of specs) {
-      if (!fs.existsSync(path.join(PUBLIC, spec))) missing.push(`${file} -> ${spec}`);
+      // 相对导入相对「该文件自己的目录」，子目录模块不能用 public 根来解。
+      if (!fs.existsSync(path.join(PUBLIC, path.dirname(file), spec))) missing.push(`${file} -> ${spec}`);
     }
   }
   assert.ok(count > 5, `只解析到 ${count} 个导入`);

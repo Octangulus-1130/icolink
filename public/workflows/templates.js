@@ -1,0 +1,248 @@
+/* icolink · 工作流模板生命周期
+   左侧模板列表、新建草稿、切换模板、使用示例、未保存守卫。
+   节点与选择状态仍由编辑器实例持有；这里只按传入的动作重置与渲染。
+
+   迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
+
+import { getLocale } from '../i18n.js';
+import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from '../examples.js';
+import { askUnsaved } from '../unsaved.js';
+import { createNode, ensurePositions, nextNodeId, nodesFromTemplate } from '../workflow-model.js';
+import { h } from './fields.js';
+
+const WORKFLOW_KEY = 'icolink.workflow';
+
+function defaultHarnesses(ctx) {
+  const { state } = ctx;
+  return state.harnesses
+    .filter((item) => item.detected)
+    .map((item) => item.id)
+    .slice(0, 2);
+}
+
+function newDraft(ctx) {
+  const { state, t, cancelPointerGestures, stopPolling, render } = ctx;
+  // 换模板前先收掉拖动：旧节点马上要从 DOM 移除，手势不能继续改它。
+  cancelPointerGestures('template-switch');
+  stopPolling();
+  const first = createNode('agent', { x: 80, y: 80 });
+  first.id = nextNodeId([]);
+  first.title = t('任务 1');
+  state.current = {
+    id: '',
+    name: t('未命名工作流'),
+    description: '',
+    version: 1,
+    params: [],
+    defaults: {
+      harnesses: defaultHarnesses(ctx),
+      mode: 'lead',
+      rounds: 3,
+      synthesize: true,
+      timeoutSec: 0,
+      budget: null,
+    },
+    promptTemplate: '',
+  };
+  state.nodes = [first];
+  state.selectedId = first.id;
+  state.selectedEdge = null;
+  // 空白草稿不算「未保存」：刚打开工作流视图时自动建的那一个节点，
+  // 不该让「使用示例 / 离开视图」弹一句「修改会丢失」。
+  state.dirty = false;
+  state.history = [];
+  state.future = [];
+  state.keyboardConnect = null;
+  state.problems = [];
+  state.status = {};
+  state.run = null;
+  state.runId = '';
+  state.zoom = 1;
+  state.pan = { x: 24, y: 24 };
+  render();
+}
+
+async function selectTemplate(ctx, id) {
+  const { state, request, cancelPointerGestures, stopPolling, render } = ctx;
+  const { fitView } = ctx.view;
+  const data = await request(`/api/workflows/${id}`);
+  cancelPointerGestures('template-switch');
+  stopPolling();
+  state.current = data.workflow;
+  state.nodes = ensurePositions(nodesFromTemplate(data.workflow));
+  state.selectedId = '';
+  state.selectedEdge = null;
+  state.dirty = false;
+  state.history = [];
+  state.future = [];
+  state.keyboardConnect = null;
+  state.problems = [];
+  state.status = {};
+  state.run = null;
+  state.runId = '';
+  state.zoom = 1;
+  state.pan = { x: 24, y: 24 };
+  try {
+    window.localStorage.setItem(WORKFLOW_KEY, id);
+  } catch {
+    /* 隐私模式下写不了，不影响使用 */
+  }
+  render();
+  // 打开模板先看全貌：7 个节点在 1080px 宽里默认会有一半在视野外。
+  fitView();
+}
+
+function renderTemplateList(ctx) {
+  const { dom, state, t } = ctx;
+  dom.templates.replaceChildren();
+  dom.count.textContent = state.templates.length ? String(state.templates.length) : '';
+  dom.sideEmpty.hidden = state.templates.length > 0;
+  for (const item of state.templates) {
+    const li = h('li');
+    const button = h('button', 'wf-template');
+    button.type = 'button';
+    if (state.current?.id === item.id) button.classList.add('is-current');
+    button.append(h('strong', '', item.name || item.id));
+    button.append(h('span', '', `v${item.version} · ${t('{n} 个节点', { n: item.tasks })}`));
+    button.addEventListener('click', () => {
+      switchTemplate(ctx, item.id).catch((error) => ctx.notify(error.message, 'error'));
+    });
+    li.append(button);
+    dom.templates.append(li);
+  }
+}
+
+/** 验证节点必须指定审查者；示例不绑定机器，取本机第一个真正可用的。 */
+function firstUsableHarnessId(ctx) {
+  const { state } = ctx;
+  const item = state.harnesses.find(
+    (harness) => harness.detected && harness.probeOk !== false && harness.authStatus !== 'missing',
+  );
+  return item?.id || '';
+}
+
+function renderExamples(ctx) {
+  const { dom, t } = ctx;
+  if (!dom.exampleList) return;
+  dom.exampleList.replaceChildren();
+  for (const example of WORKFLOW_EXAMPLES) {
+    const text = exampleText(example, getLocale());
+    const card = h('div', 'wf-example');
+    const body = h('div', 'wf-example-text');
+    body.append(h('strong', '', text.name));
+    body.append(h('p', '', text.description));
+    body.append(
+      h(
+        'small',
+        'wf-example-meta',
+        t('{n} 个节点', {
+          n: example.graph.tasks.length,
+        }),
+      ),
+    );
+    const use = h('button', 'btn btn-primary btn-sm', t('使用这个示例'));
+    use.type = 'button';
+    use.addEventListener('click', () => {
+      createFromExample(ctx, example, use).catch((error) => ctx.notify(error.message, 'error'));
+    });
+    card.append(body, use);
+    dom.exampleList.append(card);
+  }
+  dom.exampleNote.classList.remove('is-error');
+  dom.exampleNote.textContent = t('示例会建成新模板，不会改动现有模板。');
+}
+
+/**
+ * 视图内的「未保存」守卫（UI-01）：换模板 / 新建 / 用示例 / 清空都走同一套
+ * 三选一，不再用 confirm 把「取消」和「放弃」混成一个按钮。
+ * @returns {Promise<boolean>} 是否可以继续
+ */
+async function confirmDiscard(ctx, message) {
+  const { state, t, save } = ctx;
+  if (!state.dirty) return true;
+  const choice = await askUnsaved({ message, saveLabel: t('保存并继续') });
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return save({ silent: true });
+  return true;
+}
+
+async function switchTemplate(ctx, id) {
+  const { t } = ctx;
+  if (!(await confirmDiscard(ctx, t('当前修改还没保存，切换会丢失。')))) return;
+  await selectTemplate(ctx, id);
+}
+
+async function createFromExample(ctx, example, button) {
+  const { dom, request, notify, t, reloadTemplates } = ctx;
+  if (!(await confirmDiscard(ctx, t('当前修改还没保存，使用示例会丢失。')))) return;
+  const harness = firstUsableHarnessId(ctx);
+  if (!harness) {
+    dom.exampleNote.classList.add('is-error');
+    dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
+    return;
+  }
+  const locale = getLocale();
+  const text = exampleText(example, locale);
+  button.disabled = true;
+  try {
+    // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
+    const data = await request('/api/workflows', {
+      method: 'POST',
+      body: {
+        name: text.name,
+        description: text.description,
+        graph: prepareExampleGraph(example, harness, locale),
+      },
+    });
+    await reloadTemplates();
+    await selectTemplate(ctx, data.workflow.id);
+    closeExamples(ctx);
+    notify(t('已从示例创建「{name}」', { name: text.name }));
+  } catch (error) {
+    dom.exampleNote.classList.add('is-error');
+    dom.exampleNote.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function openExamples(ctx) {
+  const { dom } = ctx;
+  renderExamples(ctx);
+  if (typeof dom.exampleDialog?.showModal === 'function') dom.exampleDialog.showModal();
+  else dom.exampleDialog?.setAttribute('open', '');
+}
+
+function closeExamples(ctx) {
+  const { dom } = ctx;
+  if (!dom.exampleDialog) return;
+  if (typeof dom.exampleDialog.close === 'function') dom.exampleDialog.close();
+  else dom.exampleDialog.removeAttribute('open');
+}
+
+/**
+ * @param {object} ctx
+ * @param {object} ctx.dom
+ * @param {object} ctx.state
+ * @param {Function} ctx.request
+ * @param {Function} ctx.notify
+ * @param {Function} ctx.t
+ * @param {()=>void} ctx.cancelPointerGestures
+ * @param {()=>void} ctx.stopPolling
+ * @param {()=>void} ctx.render
+ * @param {{fitView:Function}} ctx.view
+ * @param {()=>Promise<boolean>} ctx.save
+ * @param {()=>Promise<void>} ctx.reloadTemplates
+ */
+export function createWorkflowTemplates(ctx) {
+  return {
+    renderTemplateList: () => renderTemplateList(ctx),
+    newDraft: () => newDraft(ctx),
+    selectTemplate: (id) => selectTemplate(ctx, id),
+    switchTemplate: (id) => switchTemplate(ctx, id),
+    confirmDiscard: (message) => confirmDiscard(ctx, message),
+    openExamples: () => openExamples(ctx),
+    closeExamples: () => closeExamples(ctx),
+    createFromExample: (example, button) => createFromExample(ctx, example, button),
+  };
+}

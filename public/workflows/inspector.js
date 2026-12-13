@@ -6,8 +6,19 @@
 
 import { t } from '../i18n.js';
 import { explainNode } from '../node-explain.js';
-import { JOIN_MODES, KINDS } from '../workflow-model.js';
-import { field, h, linesOf, listToText, numberInput, selectOf, textArea, textInput } from './fields.js';
+import { JOIN_MODES, KINDS, disconnect, removeNodes } from '../workflow-model.js';
+import {
+  field,
+  h,
+  harnessLabel,
+  linesOf,
+  listToText,
+  numberInput,
+  selectOf,
+  textArea,
+  textInput,
+} from './fields.js';
+import { renderTemplatePanel as renderTemplatePanelView } from './template-panel.js';
 
 export const OP_TEXT = {
   contains: '包含',
@@ -366,4 +377,142 @@ function renderConditionHints(ctx, node) {
       ),
     );
   }
+}
+
+/**
+ * 右侧面板的编排：有选中连线就画连线面板，选中节点就画节点表单，
+ * 否则画模板设置。状态仍由编辑器实例持有，这里只读写传入的 state 与动作。
+ */
+export function createInspectorPanel(ctx) {
+  const { dom, state, nodeById, pushHistory, markDirty, render, renderNodes, drawEdges } = ctx;
+
+  /** 检查器模块拿到的能力：面板只读快照、只调这一组动作。 */
+  const inspectorCtx = {
+    inspector: dom.inspector,
+    get multiSize() {
+      return state.multi.size;
+    },
+    get templates() {
+      return state.templates;
+    },
+    get currentTemplateId() {
+      return state.current?.id || '';
+    },
+    updateNode,
+    harnessOptions,
+    nodeById,
+    removeNode(node) {
+      pushHistory();
+      state.nodes = removeNodes(state.nodes, [node.id]);
+      state.selectedId = '';
+      state.multi.delete(node.id);
+      state.dirty = true;
+      render();
+    },
+  };
+
+  function renderInspector() {
+    dom.inspector.replaceChildren();
+    if (state.selectedEdge) {
+      renderEdgePanel();
+      return;
+    }
+    const node = nodeById(state.selectedId);
+    if (node) {
+      renderNodePanel(inspectorCtx, node);
+      groupInspectorSections();
+    } else {
+      renderTemplatePanelView({
+        inspector: dom.inspector,
+        current: state.current,
+        harnesses: state.harnesses,
+        markDirty,
+        renderInspector,
+      });
+    }
+  }
+
+  function renderEdgePanel() {
+    const { from, to } = state.selectedEdge;
+    const source = nodeById(from);
+    const target = nodeById(to);
+    dom.inspector.append(h('h3', '', t('连线')));
+    dom.inspector.append(h('p', 'wf-hint', `${source?.title || from} → ${target?.title || to}`));
+    dom.inspector.append(h('p', 'wf-hint', t('删除这条连线不会删除节点。')));
+    const actions = h('div', 'wf-actions');
+    const remove = h('button', 'btn btn-quiet', t('删除连线'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      pushHistory();
+      state.nodes = disconnect(state.nodes, from, to).nodes;
+      state.selectedEdge = null;
+      state.dirty = true;
+      render();
+    });
+    actions.append(remove);
+    dom.inspector.append(actions);
+  }
+
+  function updateNode(patch, { rerender = false } = {}) {
+    const node = nodeById(state.selectedId);
+    if (!node) return;
+    Object.assign(node, patch);
+    state.dirty = true;
+    // 输入框正在编辑时只重画节点卡片与连线，不重建配置面板——
+    // 重建会让光标跳出输入框。
+    renderNodes();
+    drawEdges();
+    if (rerender) renderInspector();
+    markDirty();
+  }
+
+  function harnessOptions(value) {
+    const options = [{ label: t('不指定（自动分配）'), value: '' }];
+    const known = new Set();
+    // 已安装的排前面：10 个 Harness 里通常只有 2 个可用，按注册表顺序排
+    // 会让用户先看到一屏「未检测到」。
+    const ordered = [...state.harnesses].sort(
+      (a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)),
+    );
+    for (const item of ordered) {
+      known.add(item.id);
+      options.push({ label: harnessLabel(item), value: item.id });
+    }
+    // 模板里引用了这台机器没有的 Harness：仍然显示出来，否则下拉框会
+    // 静默把它改成第一个，用户以为权限被改了。
+    if (value && !known.has(value)) options.push({ label: `${value}${t('（未检测到）')}`, value });
+    return options;
+  }
+
+  /**
+   * 把分段标题变成可折叠的 <details>（U04）：从标题开始，到下一个标题或
+   * 底部动作区为止，都收进同一个折叠块。动作按钮留在外面，收起时也能删除。
+   */
+  function groupInspectorSections() {
+    const headings = [...dom.inspector.children].filter((el) => el.classList?.contains('wf-section'));
+    for (const heading of headings) {
+      if (!heading.isConnected) continue;
+      const details = document.createElement('details');
+      details.className = 'wf-inspector-section';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.className = 'wf-section';
+      summary.textContent = heading.textContent;
+      heading.replaceWith(details);
+      details.append(summary);
+      let sibling = details.nextSibling;
+      while (sibling) {
+        if (
+          sibling.nodeType === 1 &&
+          (sibling.classList?.contains('wf-section') || sibling.classList?.contains('wf-actions'))
+        )
+          break;
+        const next = sibling.nextSibling;
+        details.append(sibling);
+        sibling = next;
+      }
+    }
+  }
+
+  return { renderInspector };
 }

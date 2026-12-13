@@ -400,6 +400,13 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   assert.equal(await page.locator('#unsaved-dialog[open]').count(), 0);
   assert.equal(await page.locator('.wf-node.kind-join').count(), 1, '取消后应留在原模板');
 
+  // 示例对话框：列表渲染与关闭（模板生命周期迁到 workflows/templates.js 后的回归）。
+  await page.click('#wf-examples');
+  await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
+  assert.ok(await page.locator('#wf-example-list .wf-example').count() > 0, '示例列表应有卡片');
+  await page.click('#wf-example-close');
+  assert.equal(await page.locator('#wf-example-dialog[open]').count(), 0);
+
   // 未保存修改（UI-01）：自动布局会改节点位置 → dirty；切视图必须询问。
   await page.click('#wf-layout');
   await page.click('#nav-sessions');
