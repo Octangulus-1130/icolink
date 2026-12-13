@@ -51,8 +51,16 @@ function fingerprint(output) {
 
 /** 没有扩展名但确实是文件的常见名字。 */
 const EXTENSIONLESS_FILES = new Set([
-  'makefile', 'dockerfile', 'containerfile', 'procfile', 'jenkinsfile',
-  'license', 'readme', 'changelog', 'gitignore', 'dockerignore',
+  'makefile',
+  'dockerfile',
+  'containerfile',
+  'procfile',
+  'jenkinsfile',
+  'license',
+  'readme',
+  'changelog',
+  'gitignore',
+  'dockerignore',
 ]);
 
 /** 期望产出里哪些是文件。没有分隔符、也没有字母扩展名的，按「结论」看。 */
@@ -76,7 +84,10 @@ export function runRuleChecks(graph) {
   const checks = [];
   const push = (id, level, detail, taskId = '') => {
     checks.push({
-      id, level, detail, taskId,
+      id,
+      level,
+      detail,
+      taskId,
     });
   };
 
@@ -87,7 +98,11 @@ export function runRuleChecks(graph) {
   const blocked = tasks.filter((task) => task.status === 'BLOCKED');
 
   if (failed.length) {
-    push('failed_tasks', CHECK_LEVEL.ERROR, `有 ${failed.length} 个任务失败：${failed.map((t) => t.id).join('、')}`);
+    push(
+      'failed_tasks',
+      CHECK_LEVEL.ERROR,
+      `有 ${failed.length} 个任务失败：${failed.map((t) => t.id).join('、')}`,
+    );
   }
   if (blocked.length) {
     // BLOCKED 不是这些任务自己的错，但它意味着这次结果不完整。
@@ -105,15 +120,22 @@ export function runRuleChecks(graph) {
     if (!expected.length) continue;
     // 统一成正斜杠再比：模型写 `tmp-exp/hello2.txt`，Windows 上实际记录是
     // `tmp-exp\hello2.txt`。不归一化就会把真实产出判成「没产出」。
-    const norm = (value) => String(value || '').replace(/\\/g, '/').toLowerCase();
+    const norm = (value) =>
+      String(value || '')
+        .replace(/\\/g, '/')
+        .toLowerCase();
     const lower = actual.map(norm);
     const missing = expected.filter((want) => {
       const needle = norm(want);
       return !lower.some((have) => have === needle || have.endsWith(`/${needle}`));
     });
     if (missing.length) {
-      push('missing_expected', CHECK_LEVEL.ERROR,
-        `任务 ${task.id} 声明要产出 ${missing.join('、')}，但没有记录到这些文件`, task.id);
+      push(
+        'missing_expected',
+        CHECK_LEVEL.ERROR,
+        `任务 ${task.id} 声明要产出 ${missing.join('、')}，但没有记录到这些文件`,
+        task.id,
+      );
     }
   }
 
@@ -128,8 +150,12 @@ export function runRuleChecks(graph) {
   for (const task of completed) {
     const info = task.provenance;
     if (info && info.tracked === false) {
-      push('untracked', CHECK_LEVEL.WARN,
-        `任务 ${task.id} 的产出没有被追踪到（目录不可读或过大），来源未知`, task.id);
+      push(
+        'untracked',
+        CHECK_LEVEL.WARN,
+        `任务 ${task.id} 的产出没有被追踪到（目录不可读或过大），来源未知`,
+        task.id,
+      );
     }
   }
 
@@ -140,8 +166,12 @@ export function runRuleChecks(graph) {
     if (fp.length < 30) continue;
     const prev = seen.get(fp);
     if (prev) {
-      push('duplicate_output', CHECK_LEVEL.WARN,
-        `任务 ${prev} 与任务 ${task.id} 的输出开头完全相同，疑似重复内容`, task.id);
+      push(
+        'duplicate_output',
+        CHECK_LEVEL.WARN,
+        `任务 ${prev} 与任务 ${task.id} 的输出开头完全相同，疑似重复内容`,
+        task.id,
+      );
     } else {
       seen.set(fp, task.id);
     }
@@ -152,7 +182,9 @@ export function runRuleChecks(graph) {
   const claims = new Map();
   for (const task of tasks) {
     if (task.skipped === true) continue;
-    for (const want of (Array.isArray(task.expectedOutput) ? task.expectedOutput : []).filter(looksLikeFile)) {
+    for (const want of (Array.isArray(task.expectedOutput) ? task.expectedOutput : []).filter(
+      looksLikeFile,
+    )) {
       const key = want.toLowerCase();
       if (!claims.has(key)) claims.set(key, []);
       claims.get(key).push(task.id);
@@ -186,9 +218,7 @@ export function assessQuality(graph, { modelReview = null } = {}) {
   else if (warnings > 0) verdict = VERDICT.ATTENTION;
 
   // 给用户看的理由必须具体到「哪个任务、缺了什么」，不是「质量不高」。
-  const reasons = checks
-    .filter((check) => check.level !== CHECK_LEVEL.INFO)
-    .map((check) => check.detail);
+  const reasons = checks.filter((check) => check.level !== CHECK_LEVEL.INFO).map((check) => check.detail);
 
   return {
     verdict,
@@ -222,9 +252,9 @@ export function buildQualityPrompt(task) {
     text(task?.prompt, 4000),
     '',
     '## 各任务的产物',
-    ...(Array.isArray(task?.results) ? task.results : []).map((item) => (
-      `### ${item.id}：${text(item.title, 80)}\n${text(item.output, 1500) || '（空）'}`
-    )),
+    ...(Array.isArray(task?.results) ? task.results : []).map(
+      (item) => `### ${item.id}：${text(item.title, 80)}\n${text(item.output, 1500) || '（空）'}`,
+    ),
     '',
     '只输出 JSON，不要解释。格式：',
     '{"coversRequest":true,"contradictions":["…"],"actionable":"具体说明","notes":"其他观察"}',
@@ -247,7 +277,9 @@ export function parseQualityReview(raw) {
       return {
         coversRequest: parsed?.coversRequest === true,
         contradictions: (Array.isArray(parsed?.contradictions) ? parsed.contradictions : [])
-          .map((item) => text(item, 300)).filter(Boolean).slice(0, 10),
+          .map((item) => text(item, 300))
+          .filter(Boolean)
+          .slice(0, 10),
         actionable: text(parsed?.actionable, 600),
         notes: text(parsed?.notes, 600),
       };

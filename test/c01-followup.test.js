@@ -32,9 +32,8 @@ test('C01 收尾：roots 形状不对时是 403，不是 TypeError', async (t) =
   for (const roots of [null, undefined, 'C:\\work', 42, {}, [null, 42]]) {
     await assert.rejects(
       () => assertArtifactFile(file, { roots }),
-      (error) => error instanceof ArtifactError
-        && error.code === 'artifact_forbidden'
-        && error.status === 403,
+      (error) =>
+        error instanceof ArtifactError && error.code === 'artifact_forbidden' && error.status === 403,
       `roots=${JSON.stringify(roots)} 应当得到 403 artifact_forbidden`,
     );
   }

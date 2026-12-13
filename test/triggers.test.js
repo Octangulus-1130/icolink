@@ -8,9 +8,7 @@ import { Store } from '../src/store.js';
 import { WorkflowStore } from '../src/workflows/store.js';
 import { TriggerStore } from '../src/triggers/store.js';
 import { TriggerManager } from '../src/triggers/manager.js';
-import {
-  normalizeTrigger, triggerSummary, validateTrigger, TRIGGER_LIMITS,
-} from '../src/triggers/schema.js';
+import { normalizeTrigger, triggerSummary, validateTrigger, TRIGGER_LIMITS } from '../src/triggers/schema.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -26,9 +24,15 @@ function template(overrides = {}) {
     defaults: { harnesses: ['workbuddy'] },
     params: [{ name: 'target', type: 'string', default: '登录模块' }],
     graph: {
-      tasks: [{
-        id: 't1', kind: 'agent', title: '看一遍', description: '检查 {{target}}', assignedHarness: 'workbuddy',
-      }],
+      tasks: [
+        {
+          id: 't1',
+          kind: 'agent',
+          title: '看一遍',
+          description: '检查 {{target}}',
+          assignedHarness: 'workbuddy',
+        },
+      ],
     },
     ...overrides,
   };
@@ -86,7 +90,14 @@ function setup(t) {
   const manager = new TriggerManager({ core, store: triggers });
   core.triggerManager = manager;
   return {
-    dir, store, workflows, triggers, manager, core, orchestrator, workflowId: created.workflow.id,
+    dir,
+    store,
+    workflows,
+    triggers,
+    manager,
+    core,
+    orchestrator,
+    workflowId: created.workflow.id,
   };
 }
 
@@ -119,42 +130,58 @@ test('A-405 模型：默认值收敛，类型与时间间隔有边界', () => {
 
 test('A-405 模型：缺名字、缺模板、文件触发没路径、执行者不存在都被拒', () => {
   const ok = validateTrigger(normalizeTrigger({ name: 'x', workflowId: 'wf_abcdefgh' }), {
-    workflow: {}, harnessIds: HARNESSES,
+    workflow: {},
+    harnessIds: HARNESSES,
   });
   assert.equal(ok.ok, true, ok.problems.join('；'));
 
   const missing = validateTrigger(normalizeTrigger({ workflowId: 'wf_abcdefgh' }), {
-    workflow: {}, harnessIds: HARNESSES,
+    workflow: {},
+    harnessIds: HARNESSES,
   });
   assert.equal(missing.ok, false);
   assert.match(missing.problems.join('；'), /需要一个名字/);
 
   const noWorkflow = validateTrigger(normalizeTrigger({ name: 'x', workflowId: 'wf_abcdefgh' }), {
-    workflow: null, harnessIds: HARNESSES,
+    workflow: null,
+    harnessIds: HARNESSES,
   });
   assert.equal(noWorkflow.ok, false);
   assert.match(noWorkflow.problems.join('；'), /模板不存在/);
 
-  const fileTrigger = validateTrigger(normalizeTrigger({
-    name: 'x', workflowId: 'wf_abcdefgh', type: 'file',
-  }), { workflow: {}, harnessIds: HARNESSES });
+  const fileTrigger = validateTrigger(
+    normalizeTrigger({
+      name: 'x',
+      workflowId: 'wf_abcdefgh',
+      type: 'file',
+    }),
+    { workflow: {}, harnessIds: HARNESSES },
+  );
   assert.equal(fileTrigger.ok, false);
   assert.match(fileTrigger.problems.join('；'), /至少一个路径/);
 
-  const unknownHarness = validateTrigger(normalizeTrigger({
-    name: 'x', workflowId: 'wf_abcdefgh', harnesses: ['ghost'],
-  }), { workflow: {}, harnessIds: HARNESSES });
+  const unknownHarness = validateTrigger(
+    normalizeTrigger({
+      name: 'x',
+      workflowId: 'wf_abcdefgh',
+      harnesses: ['ghost'],
+    }),
+    { workflow: {}, harnessIds: HARNESSES },
+  );
   assert.equal(unknownHarness.ok, false);
   assert.match(unknownHarness.problems.join('；'), /执行者不存在/);
 });
 
 test('A-405 模型：摘要带上次结果，不带参数与预算', () => {
-  const trigger = normalizeTrigger({
-    name: 'x',
-    workflowId: 'wf_abcdefgh',
-    params: { a: 1 },
-    stats: { lastState: 'FAILED', lastError: '炸了' },
-  }, { id: 'trg_abcdefgh' });
+  const trigger = normalizeTrigger(
+    {
+      name: 'x',
+      workflowId: 'wf_abcdefgh',
+      params: { a: 1 },
+      stats: { lastState: 'FAILED', lastError: '炸了' },
+    },
+    { id: 'trg_abcdefgh' },
+  );
   const summary = triggerSummary(trigger, '每日巡检');
   assert.equal(summary.workflowName, '每日巡检');
   assert.equal(summary.lastState, 'FAILED');
@@ -166,9 +193,14 @@ test('A-405 模型：摘要带上次结果，不带参数与预算', () => {
 
 test('A-405 存储：创建、开关、删除，统计不会被局部更新清空', (t) => {
   const { triggers, workflowId } = setup(t);
-  const created = triggers.create({ name: '定时巡检', workflowId, type: 'schedule' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const created = triggers.create(
+    { name: '定时巡检', workflowId, type: 'schedule' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(created.ok, true, created.error);
   const id = created.trigger.id;
   assert.match(id, /^trg_/);
@@ -177,9 +209,15 @@ test('A-405 存储：创建、开关、删除，统计不会被局部更新清�
   assert.equal(triggers.get(id).stats.lastRunId, 'run_x');
 
   // 只改名字：运行统计必须留着，否则「上次跑成没成」会凭空消失。
-  const renamed = triggers.update(id, { name: '改了名' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const renamed = triggers.update(
+    id,
+    { name: '改了名' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(renamed.ok, true, renamed.error);
   assert.equal(triggers.get(id).stats.lastRunId, 'run_x');
   assert.equal(triggers.get(id).name, '改了名');
@@ -194,9 +232,14 @@ test('A-405 存储：创建、开关、删除，统计不会被局部更新清�
 
 test('A-405 存储：绑定不存在的模板拒绝创建', (t) => {
   const { triggers } = setup(t);
-  const result = triggers.create({ name: 'x', workflowId: 'wf_zzzzzzzz' }, {
-    workflow: null, harnessIds: HARNESSES, validate,
-  });
+  const result = triggers.create(
+    { name: 'x', workflowId: 'wf_zzzzzzzz' },
+    {
+      workflow: null,
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(result.ok, false);
   assert.equal(result.code, 'trigger_invalid');
 });
@@ -208,18 +251,24 @@ test('A-405 存储：损坏文件先备份再按空表启动', (t) => {
   const store = new TriggerStore(file);
   store.load();
   assert.equal(store.all().length, 0);
-  assert.equal(fs.readdirSync(dir).some((name) => name.includes('.corrupt-')), true);
+  assert.equal(
+    fs.readdirSync(dir).some((name) => name.includes('.corrupt-')),
+    true,
+  );
 });
 
 /* ── 触发执行 ─────────────────────────────────────────── */
 
 test('A-405 触发：跑起来、记下原因与运行 id', async (t) => {
-  const {
-    triggers, manager, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({ name: '手动巡检', workflowId, type: 'manual' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const { triggers, manager, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    { name: '手动巡检', workflowId, type: 'manual' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   const id = created.trigger.id;
 
   const result = await manager.fire(id, { reason: '手动触发' });
@@ -236,12 +285,16 @@ test('A-405 触发：跑起来、记下原因与运行 id', async (t) => {
 });
 
 test('A-405 触发：同一事件在去抖窗口内只跑一次', async (t) => {
-  const {
-    triggers, manager, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({
-    name: '文件触发', workflowId, type: 'file', files: { paths: ['a.txt'], debounceSec: 60 },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const { triggers, manager, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    {
+      name: '文件触发',
+      workflowId,
+      type: 'file',
+      files: { paths: ['a.txt'], debounceSec: 60 },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   const id = created.trigger.id;
 
   const first = await manager.fire(id, { reason: '文件变化', eventKey: 'file:1' });
@@ -254,12 +307,15 @@ test('A-405 触发：同一事件在去抖窗口内只跑一次', async (t) => {
 
 test('A-405 触发：最小间隔与每小时次数两道闸', async (t) => {
   const { triggers, manager, workflowId } = setup(t);
-  const tight = triggers.create({
-    name: '严格',
-    workflowId,
-    type: 'manual',
-    limits: { minIntervalSec: 120, maxRunsPerHour: 1 },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const tight = triggers.create(
+    {
+      name: '严格',
+      workflowId,
+      type: 'manual',
+      limits: { minIntervalSec: 120, maxRunsPerHour: 1 },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   const id = tight.trigger.id;
 
   assert.equal((await manager.fire(id)).skipped, undefined);
@@ -271,12 +327,15 @@ test('A-405 触发：最小间隔与每小时次数两道闸', async (t) => {
 });
 
 test('A-405 触发：模板失效时不动进程，把原因写回触发器', async (t) => {
-  const {
-    triggers, manager, workflows, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({ name: 'x', workflowId, type: 'manual' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const { triggers, manager, workflows, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    { name: 'x', workflowId, type: 'manual' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   workflows.remove(workflowId);
 
   const result = await manager.fire(created.trigger.id);
@@ -300,33 +359,50 @@ test('A-405 触发：模板引用了已卸载的执行者，触发被拒', async
     },
     projects: { get: () => null, rootsFor: () => [dir] },
   };
-  const created = workflows.create(template({
-    defaults: { harnesses: ['workbuddy'] },
-    graph: {
-      tasks: [{
-        id: 't1', kind: 'agent', title: 'x', description: 'x', assignedHarness: 'dsh',
-      }],
-    },
-  }), { harnessIds: HARNESSES });
+  const created = workflows.create(
+    template({
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          {
+            id: 't1',
+            kind: 'agent',
+            title: 'x',
+            description: 'x',
+            assignedHarness: 'dsh',
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   assert.equal(created.ok, true, created.error);
 
   const localTriggers = new TriggerStore(path.join(dir, 'triggers2.json'));
   const localManager = new TriggerManager({ core, store: localTriggers });
-  const trigger = localTriggers.create({ name: 'x', workflowId: created.workflow.id }, {
-    workflow: created.workflow, harnessIds: HARNESSES, validate,
-  });
+  const trigger = localTriggers.create(
+    { name: 'x', workflowId: created.workflow.id },
+    {
+      workflow: created.workflow,
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   const result = await localManager.fire(trigger.trigger.id);
   assert.equal(result.skipped, true);
   assert.match(result.reason, /执行者不存在/);
 });
 
 test('A-405 触发：运行失败写回触发器，并进失败环', async (t) => {
-  const {
-    triggers, manager, workflowId, store,
-  } = setup(t);
-  const created = triggers.create({ name: '会失败', workflowId }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const { triggers, manager, workflowId, store } = setup(t);
+  const created = triggers.create(
+    { name: '会失败', workflowId },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   const id = created.trigger.id;
 
   const result = await manager.fire(id, { reason: '定时' });
@@ -345,12 +421,15 @@ test('A-405 触发：运行失败写回触发器，并进失败环', async (t) =
 });
 
 test('A-405 触发：手动取消最近一次运行', async (t) => {
-  const {
-    triggers, manager, workflowId, store,
-  } = setup(t);
-  const created = triggers.create({ name: '可取消', workflowId }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const { triggers, manager, workflowId, store } = setup(t);
+  const created = triggers.create(
+    { name: '可取消', workflowId },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   const result = await manager.fire(created.trigger.id);
   const cancelled = manager.cancelLast(created.trigger.id);
   assert.equal(cancelled.run.state, 'CANCELLED');
@@ -359,21 +438,27 @@ test('A-405 触发：手动取消最近一次运行', async (t) => {
 
 test('A-405 触发：没跑过就取消会明确报错', (t) => {
   const { triggers, manager, workflowId } = setup(t);
-  const created = triggers.create({ name: 'x', workflowId }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const created = triggers.create(
+    { name: 'x', workflowId },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.throws(() => manager.cancelLast(created.trigger.id), /还没有跑过/);
 });
 
 test('A-405 触发：预算只能比全局更严', async (t) => {
-  const {
-    triggers, manager, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({
-    name: '大预算',
-    workflowId,
-    budget: { policy: 'degrade', limits: { maxDurationMs: 86_400_000 } },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const { triggers, manager, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    {
+      name: '大预算',
+      workflowId,
+      budget: { policy: 'degrade', limits: { maxDurationMs: 86_400_000 } },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   await manager.fire(created.trigger.id);
   // 全局是 stop / 5 分钟：触发器不能把它放宽。
   assert.equal(orchestrator.started[0].budget.policy, 'stop');
@@ -396,15 +481,16 @@ async function boot(t) {
 }
 
 test('A-405 HTTP：创建、列出、停用、删除', async (t) => {
-  const {
-    base, auth, workflowId,
-  } = await boot(t);
+  const { base, auth, workflowId } = await boot(t);
 
   const created = await fetch(`${base}/api/triggers`, {
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
-      name: '外部事件', workflowId, type: 'webhook', limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+      name: '外部事件',
+      workflowId,
+      type: 'webhook',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
     }),
   });
   assert.equal(created.status, 201);
@@ -419,7 +505,9 @@ test('A-405 HTTP：创建、列出、停用、删除', async (t) => {
   assert.equal(body.running, true, '服务起来后调度器应当在跑');
 
   const disabled = await fetch(`${base}/api/triggers/${trigger.id}`, {
-    method: 'PATCH', headers: auth, body: JSON.stringify({ enabled: false }),
+    method: 'PATCH',
+    headers: auth,
+    body: JSON.stringify({ enabled: false }),
   });
   assert.equal(disabled.status, 200);
   const afterDisable = await (await fetch(`${base}/api/triggers`, { headers: auth })).json();
@@ -432,9 +520,7 @@ test('A-405 HTTP：创建、列出、停用、删除', async (t) => {
 });
 
 test('A-405 HTTP：外部事件入口要带对口令，同一 eventId 只跑一次', async (t) => {
-  const {
-    base, auth, workflowId, orchestrator,
-  } = await boot(t);
+  const { base, auth, workflowId, orchestrator } = await boot(t);
   const created = await fetch(`${base}/api/triggers`, {
     method: 'POST',
     headers: auth,
@@ -449,20 +535,26 @@ test('A-405 HTTP：外部事件入口要带对口令，同一 eventId 只跑一�
   const { trigger } = await created.json();
 
   const denied = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ reason: '外部' }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ reason: '外部' }),
   });
   assert.equal(denied.status, 401);
   assert.equal(orchestrator.started.length, 0, '口令不对不能启动');
 
   const headers = { ...auth, 'x-icolink-trigger-secret': 's3cret' };
   const fired = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
-    method: 'POST', headers, body: JSON.stringify({ reason: '外部事件', eventId: 'evt-1' }),
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ reason: '外部事件', eventId: 'evt-1' }),
   });
   assert.equal(fired.status, 201);
   assert.equal(orchestrator.started.length, 1);
 
   const again = await fetch(`${base}/api/triggers/${trigger.id}/fire`, {
-    method: 'POST', headers, body: JSON.stringify({ reason: '外部事件', eventId: 'evt-1' }),
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ reason: '外部事件', eventId: 'evt-1' }),
   });
   assert.equal(again.status, 200);
   const againBody = await again.json();
@@ -471,9 +563,7 @@ test('A-405 HTTP：外部事件入口要带对口令，同一 eventId 只跑一�
 });
 
 test('A-405 HTTP：桌面端人工触发不被口令挡住，外部调用仍然要口令', async (t) => {
-  const {
-    base, auth, workflowId, orchestrator,
-  } = await boot(t);
+  const { base, auth, workflowId, orchestrator } = await boot(t);
   const created = await fetch(`${base}/api/triggers`, {
     method: 'POST',
     headers: auth,
@@ -576,12 +666,15 @@ test('A-405 HTTP：权限不足的模板不能创建触发器', async (t) => {
 });
 
 test('A-405 触发：停用之后外部事件也叫不动', async (t) => {
-  const {
-    triggers, manager, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({ name: '停用的', workflowId, type: 'webhook' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const { triggers, manager, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    { name: '停用的', workflowId, type: 'webhook' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   triggers.setEnabled(created.trigger.id, false);
 
   const result = await manager.fire(created.trigger.id);
@@ -592,13 +685,16 @@ test('A-405 触发：停用之后外部事件也叫不动', async (t) => {
 
 test('A-405 口令只写：摘要不带明文，编辑不清空，clearSecret 才清除', (t) => {
   const { triggers, workflows, workflowId } = setup(t);
-  const created = triggers.create({
-    name: '有口令',
-    workflowId,
-    type: 'webhook',
-    secret: 's3cret',
-    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const created = triggers.create(
+    {
+      name: '有口令',
+      workflowId,
+      type: 'webhook',
+      secret: 's3cret',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   assert.equal(created.ok, true, created.error);
 
   const summary = triggerSummary(created.trigger, '每日巡检');
@@ -606,36 +702,55 @@ test('A-405 口令只写：摘要不带明文，编辑不清空，clearSecret �
   assert.equal(Object.prototype.hasOwnProperty.call(summary, 'secret'), false, '摘要不能带明文');
 
   // 前端编辑时口令栏永远是空的：空串必须表示「保持原值」。
-  const renamed = triggers.update(created.trigger.id, { name: '改名', secret: '' }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  const renamed = triggers.update(
+    created.trigger.id,
+    { name: '改名', secret: '' },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(renamed.ok, true, renamed.error);
   assert.equal(triggers.get(created.trigger.id).secret, 's3cret', '改个名字不能把口令清掉');
 
   // 完全不传 secret（CLI / 第三方客户端）也一样。
-  triggers.update(created.trigger.id, { name: '再改名' }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  triggers.update(
+    created.trigger.id,
+    { name: '再改名' },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(triggers.get(created.trigger.id).secret, 's3cret');
 
   // 只有显式的 clearSecret 才清除。
-  triggers.update(created.trigger.id, { clearSecret: true }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  triggers.update(
+    created.trigger.id,
+    { clearSecret: true },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(triggers.get(created.trigger.id).secret, '');
   assert.equal(triggerSummary(triggers.get(created.trigger.id)).hasSecret, false);
 });
 
 test('A-405 触发：停用后人工触发能跑一次，外部事件仍然不动', async (t) => {
-  const {
-    triggers, manager, workflows, workflowId, orchestrator,
-  } = setup(t);
-  const created = triggers.create({
-    name: '停用但要临时跑',
-    workflowId,
-    type: 'webhook',
-    limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const { triggers, manager, workflows, workflowId, orchestrator } = setup(t);
+  const created = triggers.create(
+    {
+      name: '停用但要临时跑',
+      workflowId,
+      type: 'webhook',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 10 },
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   triggers.setEnabled(created.trigger.id, false);
 
   const auto = await manager.fire(created.trigger.id);
@@ -655,17 +770,26 @@ test('A-405 触发：停用后人工触发能跑一次，外部事件仍然不�
 
 test('A-405 文件监听：默认递归，显式关闭后要落盘并出现在摘要里', (t) => {
   const { triggers, workflows, workflowId } = setup(t);
-  const created = triggers.create({
-    name: '递归默认',
-    workflowId,
-    type: 'file',
-    files: { paths: ['src'], debounceSec: 30 },
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const created = triggers.create(
+    {
+      name: '递归默认',
+      workflowId,
+      type: 'file',
+      files: { paths: ['src'], debounceSec: 30 },
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   assert.equal(created.trigger.files.recursive, true, '默认递归：用户写 src/ 期待整棵树');
 
-  const off = triggers.update(created.trigger.id, { files: { paths: ['src'], debounceSec: 30, recursive: false } }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  const off = triggers.update(
+    created.trigger.id,
+    { files: { paths: ['src'], debounceSec: 30, recursive: false } },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(off.ok, true, off.error);
   assert.equal(triggers.get(created.trigger.id).files.recursive, false);
   assert.equal(triggerSummary(triggers.get(created.trigger.id)).files.recursive, false);
@@ -674,13 +798,16 @@ test('A-405 文件监听：默认递归，显式关闭后要落盘并出现在�
 test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t) => {
   const { dir, store, triggers, manager } = setup(t);
   const workflows = new WorkflowStore(path.join(dir, 'workflows.json'));
-  const created = workflows.create(template({
-    // 一份被导入的模板可以带一份很宽的预算。
-    defaults: {
-      harnesses: ['workbuddy'],
-      budget: { policy: 'degrade', limits: { maxDurationMs: 86_400_000 } },
-    },
-  }), { harnessIds: HARNESSES });
+  const created = workflows.create(
+    template({
+      // 一份被导入的模板可以带一份很宽的预算。
+      defaults: {
+        harnesses: ['workbuddy'],
+        budget: { policy: 'degrade', limits: { maxDurationMs: 86_400_000 } },
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   assert.equal(created.ok, true, created.error);
 
   const started = [];
@@ -691,7 +818,12 @@ test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t
     orchestrator: {
       async start(input) {
         started.push(input);
-        const run = store.createRun({ prompt: input.prompt, mode: input.mode, cwd: input.cwd, harnessIds: input.harnessIds });
+        const run = store.createRun({
+          prompt: input.prompt,
+          mode: input.mode,
+          cwd: input.cwd,
+          harnessIds: input.harnessIds,
+        });
         store.updateRun(run.id, { state: 'RUNNING' });
         return store.get(run.id);
       },
@@ -704,9 +836,14 @@ test('A-405 触发：模板自带的预算也要按全局设置夹紧', async (t
     projects: { get: () => null, rootsFor: () => [dir] },
   };
   const localManager = new TriggerManager({ core, store: triggers });
-  const trigger = triggers.create({ name: '用模板预算', workflowId: created.workflow.id }, {
-    workflow: created.workflow, harnessIds: HARNESSES, validate,
-  });
+  const trigger = triggers.create(
+    { name: '用模板预算', workflowId: created.workflow.id },
+    {
+      workflow: created.workflow,
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   await localManager.fire(trigger.trigger.id);
   assert.equal(started[0].budget.policy, 'stop', '模板不能把 degrade 带上');
   assert.equal(started[0].budget.limits.maxDurationMs, 300_000, '24 小时被压回 5 分钟');
@@ -723,9 +860,14 @@ test('A-405 配置热重载：CLI 停用后服务端读到新值，写回不复�
   service.load();
   cli.load();
 
-  const created = cli.create({ name: '外部建的', workflowId: 'wf_abcdefgh', type: 'manual' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const created = cli.create(
+    { name: '外部建的', workflowId: 'wf_abcdefgh', type: 'manual' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(service.reloadIfChanged(), true, '文件变了要重载');
   assert.equal(service.get(created.trigger.id)?.name, '外部建的');
 
@@ -742,13 +884,22 @@ test('A-405 配置热重载：CLI 停用后服务端读到新值，写回不复�
 
 test('A-405 每小时上限不再被 10 条展示环封顶', async (t) => {
   const { triggers, manager, workflowId } = setup(t);
-  const created = triggers.create({
-    name: '高频', workflowId, type: 'manual', limits: { minIntervalSec: 0, maxRunsPerHour: 12 },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const created = triggers.create(
+    {
+      name: '高频',
+      workflowId,
+      type: 'manual',
+      limits: { minIntervalSec: 0, maxRunsPerHour: 12 },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   const id = created.trigger.id;
   const now = Date.now();
   for (let index = 0; index < 11; index += 1) {
-    triggers.recordRun(id, { runId: `run_seed000${index}`, at: new Date(now - (index + 1) * 1000).toISOString() });
+    triggers.recordRun(id, {
+      runId: `run_seed000${index}`,
+      at: new Date(now - (index + 1) * 1000).toISOString(),
+    });
   }
   // 展示环只留 10 条，但小时计数有 11 条；上限 12 时第 12 次必须放行。
   assert.equal(triggers.get(id).stats.runs.length, 10);
@@ -761,9 +912,15 @@ test('A-405 监听路径越界：不挂监听，并把原因写回触发器', (t
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-trg-out-'));
   t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
   const relative = path.relative(dir, outside);
-  const created = triggers.create({
-    name: '越界监听', workflowId, type: 'file', files: { paths: [relative] },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const created = triggers.create(
+    {
+      name: '越界监听',
+      workflowId,
+      type: 'file',
+      files: { paths: [relative] },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   assert.equal(created.ok, true, created.error);
 
   manager.start();
@@ -783,9 +940,14 @@ test('A-405 结算回写不复活 CLI 的停用（recordOutcome 也先对齐磁�
   const cli = new TriggerStore(file);
   service.load();
   cli.load();
-  const created = cli.create({ name: 'x', workflowId: 'wf_abcdefgh', type: 'manual' }, {
-    workflow: {}, harnessIds: HARNESSES, validate,
-  });
+  const created = cli.create(
+    { name: 'x', workflowId: 'wf_abcdefgh', type: 'manual' },
+    {
+      workflow: {},
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   cli.setEnabled(created.trigger.id, false);
   // 服务端没显式 reload，直接走运行结束的结算回写。
   service.recordOutcome(created.trigger.id, { runId: 'run_x', state: 'COMPLETED' });
@@ -795,9 +957,7 @@ test('A-405 结算回写不复活 CLI 的停用（recordOutcome 也先对齐磁�
 });
 
 test('A-405 没有可用工作区范围时不挂监听', (t) => {
-  const {
-    triggers, workflowId, store, dir,
-  } = setup(t);
+  const { triggers, workflowId, store, dir } = setup(t);
   const core = {
     store,
     workflows: { get: () => ({}), list: () => [] },
@@ -808,9 +968,16 @@ test('A-405 没有可用工作区范围时不挂监听', (t) => {
   core.triggerManager = manager;
   // 没有项目、全局工作区也为空：roots 为空，监听必须拒绝而不是放行。
   fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
-  const created = triggers.create({
-    name: '空范围', workflowId, type: 'file', cwd: dir, files: { paths: ['a.txt'] },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const created = triggers.create(
+    {
+      name: '空范围',
+      workflowId,
+      type: 'file',
+      cwd: dir,
+      files: { paths: ['a.txt'] },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   manager.start();
   try {
     assert.match(triggers.get(created.trigger.id).stats.lastError, /没有可用的工作区范围/);
@@ -822,16 +989,17 @@ test('A-405 没有可用工作区范围时不挂监听', (t) => {
 /* ── 复核第三轮：定时锚点、保护预算、设置接线 ───────────── */
 
 test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动耗时拦下', async (t) => {
-  const {
-    triggers, workflows, store, orchestrator, workflowId,
-  } = setup(t);
-  const created = triggers.create({
-    name: '每分钟',
-    workflowId,
-    type: 'schedule',
-    schedule: { everySec: 60 },
-    limits: { minIntervalSec: 60, maxRunsPerHour: 10 },
-  }, { workflow: {}, harnessIds: HARNESSES, validate });
+  const { triggers, workflows, store, orchestrator, workflowId } = setup(t);
+  const created = triggers.create(
+    {
+      name: '每分钟',
+      workflowId,
+      type: 'schedule',
+      schedule: { everySec: 60 },
+      limits: { minIntervalSec: 60, maxRunsPerHour: 10 },
+    },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
   assert.equal(created.ok, true, created.error);
 
   const handles = [];
@@ -847,8 +1015,14 @@ test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动�
       },
       projects: { get: () => null, rootsFor: () => [] },
     },
-    setIntervalImpl: (fn, ms) => { const handle = { fn, ms, cleared: false }; handles.push(handle); return handle; },
-    clearIntervalImpl: (handle) => { if (handle) handle.cleared = true; },
+    setIntervalImpl: (fn, ms) => {
+      const handle = { fn, ms, cleared: false };
+      handles.push(handle);
+      return handle;
+    },
+    clearIntervalImpl: (handle) => {
+      if (handle) handle.cleared = true;
+    },
   });
   const realNow = Date.now;
   const base = Math.floor(realNow() / 60000) * 60000;
@@ -862,7 +1036,11 @@ test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动�
     for (let index = 0; index < 100 && !triggers.get(created.trigger.id).stats.lastRunAt; index += 1) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    assert.equal(triggers.get(created.trigger.id).stats.lastRunAt, new Date(base).toISOString(), JSON.stringify(triggers.get(created.trigger.id).stats));
+    assert.equal(
+      triggers.get(created.trigger.id).stats.lastRunAt,
+      new Date(base).toISOString(),
+      JSON.stringify(triggers.get(created.trigger.id).stats),
+    );
 
     // 下一拍：真实耗时只加 5ms，不该被「不足 60 秒」拦下。
     clock = base + 60000 + 5;
@@ -885,9 +1063,14 @@ test('A-405 定时触发用计划时刻，且下一拍不会被自己的启动�
 
 test('U03 测试触发：返回检查清单与运行计划，且不创建运行、不记触发', async (t) => {
   const { triggers, manager, core, workflows, workflowId } = setup(t);
-  const created = triggers.create({ name: '测试用', workflowId, type: 'manual' }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  const created = triggers.create(
+    { name: '测试用', workflowId, type: 'manual' },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   assert.equal(created.ok, true, created.error);
 
   const result = await manager.test(created.trigger.id);
@@ -902,9 +1085,14 @@ test('U03 测试触发：返回检查清单与运行计划，且不创建运行�
 
 test('U03 测试触发：模板被删后给出与真实触发一致的原因', async (t) => {
   const { triggers, manager, workflows, workflowId } = setup(t);
-  const created = triggers.create({ name: '模板没了', workflowId }, {
-    workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate,
-  });
+  const created = triggers.create(
+    { name: '模板没了', workflowId },
+    {
+      workflow: workflows.get(workflowId),
+      harnessIds: HARNESSES,
+      validate,
+    },
+  );
   workflows.remove(workflowId);
   const result = await manager.test(created.trigger.id);
   assert.equal(result.ok, false);
@@ -915,17 +1103,29 @@ test('U03 测试触发：模板被删后给出与真实触发一致的原因', a
 test('U03 测试触发：文件监听路径要落在授权根内，缺失路径明确报错', async (t) => {
   const { dir, triggers, manager, workflows, workflowId } = setup(t);
   fs.writeFileSync(path.join(dir, 'watch.txt'), 'x');
-  const okTrigger = triggers.create({
-    name: '盯文件', workflowId, type: 'file', files: { paths: ['watch.txt'], debounceSec: 5 },
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const okTrigger = triggers.create(
+    {
+      name: '盯文件',
+      workflowId,
+      type: 'file',
+      files: { paths: ['watch.txt'], debounceSec: 5 },
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   assert.equal(okTrigger.ok, true, okTrigger.error);
   const okResult = await manager.test(okTrigger.trigger.id);
   assert.equal(okResult.ok, true, JSON.stringify(okResult.checks));
   assert.ok(okResult.checks.some((item) => item.level === 'ok' && /监听路径 watch\.txt/.test(item.label)));
 
-  const badTrigger = triggers.create({
-    name: '盯不存在的', workflowId, type: 'file', files: { paths: ['missing.txt'], debounceSec: 5 },
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const badTrigger = triggers.create(
+    {
+      name: '盯不存在的',
+      workflowId,
+      type: 'file',
+      files: { paths: ['missing.txt'], debounceSec: 5 },
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   assert.equal(badTrigger.ok, true, badTrigger.error);
   const badResult = await manager.test(badTrigger.trigger.id);
   assert.equal(badResult.ok, false);
@@ -934,16 +1134,29 @@ test('U03 测试触发：文件监听路径要落在授权根内，缺失路径�
 
 test('U03 测试触发：webhook 口令状态与最近事件都要说出来', async (t) => {
   const { triggers, manager, workflows, workflowId } = setup(t);
-  const secured = triggers.create({
-    name: '有口令', workflowId, type: 'webhook', secret: 's3cret',
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const secured = triggers.create(
+    {
+      name: '有口令',
+      workflowId,
+      type: 'webhook',
+      secret: 's3cret',
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   const securedResult = await manager.test(secured.trigger.id);
   assert.ok(securedResult.checks.some((item) => /webhook 口令/.test(item.label) && item.level === 'ok'));
-  assert.ok(securedResult.checks.some((item) => /最近一次事件/.test(item.label) && /还没有收到/.test(item.detail)));
+  assert.ok(
+    securedResult.checks.some((item) => /最近一次事件/.test(item.label) && /还没有收到/.test(item.detail)),
+  );
 
-  const open = triggers.create({
-    name: '没口令', workflowId, type: 'webhook',
-  }, { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate });
+  const open = triggers.create(
+    {
+      name: '没口令',
+      workflowId,
+      type: 'webhook',
+    },
+    { workflow: workflows.get(workflowId), harnessIds: HARNESSES, validate },
+  );
   const openResult = await manager.test(open.trigger.id);
   assert.ok(openResult.checks.some((item) => /webhook 口令/.test(item.label) && item.level === 'warn'));
 });

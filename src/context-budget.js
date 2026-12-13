@@ -85,9 +85,7 @@ export function resolveContextBudget({ harness = null, settings = null } = {}) {
  * 标记里必须写清**省了多少字、原文在哪**：只写「已省略」等于让读者相信
  * 一段他无法核对的摘要（第 7、8 条）。
  */
-export function summarizeText(text, {
-  limit = 1_200, head = 700, ref = '', reason = '',
-} = {}) {
+export function summarizeText(text, { limit = 1_200, head = 700, ref = '', reason = '' } = {}) {
   const value = String(text ?? '');
   if (value.length <= limit) {
     return { text: value, action: null, from: value.length, to: value.length };
@@ -97,9 +95,7 @@ export function summarizeText(text, {
   // 的路径配上 limit=240，摘要反而变成 487 字——「压缩」成了放大。
   const overhead = 48 + where.length;
   const refBudget = Math.max(0, limit - overhead - 20);
-  const safeRef = ref && ref.length > refBudget
-    ? `${ref.slice(0, Math.max(0, refBudget - 1))}…`
-    : ref;
+  const safeRef = ref && ref.length > refBudget ? `${ref.slice(0, Math.max(0, refBudget - 1))}…` : ref;
   const pointer = safeRef ? `原文见 ${safeRef}` : '原文仍在本次运行记录里';
 
   let keep = Math.max(2, limit - overhead - pointer.length);
@@ -135,7 +131,9 @@ export function summarizeText(text, {
 
 /** 归一化一段文本用于判重：只比内容，不比首尾空白与行尾差异。 */
 function dedupeKey(text) {
-  return String(text || '').replace(/\r\n/g, '\n').trim();
+  return String(text || '')
+    .replace(/\r\n/g, '\n')
+    .trim();
 }
 
 /**
@@ -158,9 +156,10 @@ export function buildTaskContext({
   budgetChars = DEFAULT_INPUT_CHARS,
   refOf = null,
 } = {}) {
-  const budget = Number.isFinite(Number(budgetChars)) && Number(budgetChars) > 0
-    ? Math.floor(Number(budgetChars))
-    : DEFAULT_INPUT_CHARS;
+  const budget =
+    Number.isFinite(Number(budgetChars)) && Number(budgetChars) > 0
+      ? Math.floor(Number(budgetChars))
+      : DEFAULT_INPUT_CHARS;
 
   const actions = [];
   const blocks = [];
@@ -220,11 +219,11 @@ export function buildTaskContext({
     if (artifacts.length) {
       const excerpt = raw
         ? summarizeText(raw, {
-          limit: Math.max(120, Math.min(240, left - 160)),
-          head: 200,
-          ref,
-          reason: '这里只给开头摘录',
-        })
+            limit: Math.max(120, Math.min(240, left - 160)),
+            head: 200,
+            ref,
+            reason: '这里只给开头摘录',
+          })
         : { text: '', action: null, from: 0, to: 0 };
       const body = `产出文件：${artifacts.join('、')}\n请直接读取这些文件，不要依赖下面的摘录。${excerpt.text ? `\n\n${excerpt.text}` : ''}`;
       pushBlock(`【${label}】\n${body}`);
@@ -280,9 +279,10 @@ export function buildTaskContext({
     const excerpt = summarizeText(raw, { limit, head: Math.floor(limit * 0.7), ref });
     pushBlock(`【${label}】\n${excerpt.text}`);
     actions.push({
-      action: excerpt.action === CONTEXT_ACTIONS.SUMMARY && limit <= MIN_EXCERPT * 2
-        ? CONTEXT_ACTIONS.TRUNCATE
-        : CONTEXT_ACTIONS.SUMMARY,
+      action:
+        excerpt.action === CONTEXT_ACTIONS.SUMMARY && limit <= MIN_EXCERPT * 2
+          ? CONTEXT_ACTIONS.TRUNCATE
+          : CONTEXT_ACTIONS.SUMMARY,
       source: String(item?.id || ''),
       from: raw.length,
       to: excerpt.text.length,
@@ -339,10 +339,13 @@ export function describeContextStats(stats) {
     counts.set(action.action, (counts.get(action.action) || 0) + 1);
   }
   const parts = [];
-  if (counts.get(CONTEXT_ACTIONS.REFERENCE)) parts.push(`${counts.get(CONTEXT_ACTIONS.REFERENCE)} 项改为引用`);
+  if (counts.get(CONTEXT_ACTIONS.REFERENCE))
+    parts.push(`${counts.get(CONTEXT_ACTIONS.REFERENCE)} 项改为引用`);
   if (counts.get(CONTEXT_ACTIONS.SUMMARY)) parts.push(`${counts.get(CONTEXT_ACTIONS.SUMMARY)} 项压缩为摘要`);
-  if (counts.get(CONTEXT_ACTIONS.TRUNCATE)) parts.push(`${counts.get(CONTEXT_ACTIONS.TRUNCATE)} 项进一步截断`);
-  if (counts.get(CONTEXT_ACTIONS.DEDUPE)) parts.push(`${counts.get(CONTEXT_ACTIONS.DEDUPE)} 项重复内容未重发`);
+  if (counts.get(CONTEXT_ACTIONS.TRUNCATE))
+    parts.push(`${counts.get(CONTEXT_ACTIONS.TRUNCATE)} 项进一步截断`);
+  if (counts.get(CONTEXT_ACTIONS.DEDUPE))
+    parts.push(`${counts.get(CONTEXT_ACTIONS.DEDUPE)} 项重复内容未重发`);
   if (counts.get(CONTEXT_ACTIONS.DROP)) parts.push(`${counts.get(CONTEXT_ACTIONS.DROP)} 项因预算不足未展开`);
   if (!parts.length) return `上下文 ${stats.usedChars} / ${stats.budgetChars} 字`;
   return `上下文 ${stats.usedChars} / ${stats.budgetChars} 字：${parts.join('、')}`;

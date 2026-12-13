@@ -11,11 +11,7 @@
  * 比报错难查得多，所以这里一次把传递闭包全标掉。
  */
 
-import {
-  TASK_STATUS,
-  isSatisfied,
-  isTerminal,
-} from './schema.js';
+import { TASK_STATUS, isSatisfied, isTerminal } from './schema.js';
 
 export class TaskGraph {
   #byId = new Map();
@@ -54,9 +50,7 @@ export class TaskGraph {
    * 拿它去满足 any 会让下游在什么都没产出的情况下开跑。
    */
   ready() {
-    return this.#tasks.filter((task) => (
-      task.status === TASK_STATUS.PENDING && this.#depsSatisfied(task)
-    ));
+    return this.#tasks.filter((task) => task.status === TASK_STATUS.PENDING && this.#depsSatisfied(task));
   }
 
   #depsSatisfied(task) {
@@ -267,8 +261,7 @@ export class TaskGraph {
       if (task.status === TASK_STATUS.COMPLETED) {
         if (task.skipped === true) out.skipped += 1;
         else out.completed += 1;
-      }
-      else if (task.status === TASK_STATUS.FAILED) out.failed += 1;
+      } else if (task.status === TASK_STATUS.FAILED) out.failed += 1;
       else if (task.status === TASK_STATUS.BLOCKED) out.blocked += 1;
       else if (task.status === TASK_STATUS.CANCELLED) out.cancelled += 1;
       else if (task.status === TASK_STATUS.RUNNING) out.running += 1;
@@ -332,20 +325,20 @@ export class TaskGraph {
         // artifacts 反推——和 reviewer 那次是同一类错。
         provenance: task.provenance
           ? {
-            harnessId: task.provenance.harnessId || '',
-            startedAt: task.provenance.startedAt || '',
-            endedAt: task.provenance.endedAt || '',
-            tracked: Boolean(task.provenance.tracked),
-            truncated: Boolean(task.provenance.truncated),
-            sharedCount: Number(task.provenance.sharedCount) || 0,
-            artifacts: (task.provenance.artifacts || []).slice(0, 16).map((item) => ({
-              path: String(item.path || ''),
-              by: String(item.by || ''),
-              at: String(item.at || ''),
-              shared: Boolean(item.shared),
-              ...(item.claimedBy ? { claimedBy: String(item.claimedBy) } : {}),
-            })),
-          }
+              harnessId: task.provenance.harnessId || '',
+              startedAt: task.provenance.startedAt || '',
+              endedAt: task.provenance.endedAt || '',
+              tracked: Boolean(task.provenance.tracked),
+              truncated: Boolean(task.provenance.truncated),
+              sharedCount: Number(task.provenance.sharedCount) || 0,
+              artifacts: (task.provenance.artifacts || []).slice(0, 16).map((item) => ({
+                path: String(item.path || ''),
+                by: String(item.by || ''),
+                at: String(item.at || ''),
+                shared: Boolean(item.shared),
+                ...(item.claimedBy ? { claimedBy: String(item.claimedBy) } : {}),
+              })),
+            }
           : null,
         // 审查历史只留「第几版、结论是什么」。完整意见太长，且重复内容多；
         // 要追到底可以去看那一步的 review step。

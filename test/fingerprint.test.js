@@ -12,7 +12,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {
-  APP_FILES, FINGERPRINT_FILE, computeAppFingerprint, describeDrift, hashApp, listAppFiles,
+  APP_FILES,
+  FINGERPRINT_FILE,
+  computeAppFingerprint,
+  describeDrift,
+  hashApp,
+  listAppFiles,
 } from '../scripts/app-fingerprint.mjs';
 
 function tempDir(t, prefix = 'icolink-fp-') {

@@ -70,7 +70,9 @@ function makeZip(entries) {
 }
 
 function docx(text) {
-  return makeZip([{ name: 'word/document.xml', data: `<w:document><w:p><w:t>${text}</w:t></w:p></w:document>` }]);
+  return makeZip([
+    { name: 'word/document.xml', data: `<w:document><w:p><w:t>${text}</w:t></w:p></w:document>` },
+  ]);
 }
 
 /* ── 假线程：确定性触发超时 / 崩溃 / 排队 ───────────────── */
@@ -123,7 +125,9 @@ function fakePool({ limits = {}, script } = {}) {
   const pool = new ExtractPool({
     limits,
     spawnWorker: () => {
-      const worker = new FakeWorker(script ? (self, message) => script(self, message, workers.length - 1) : null);
+      const worker = new FakeWorker(
+        script ? (self, message) => script(self, message, workers.length - 1) : null,
+      );
       workers.push(worker);
       return worker;
     },
@@ -142,7 +146,9 @@ test('S-108 真线程：docx 的正文能穿过消息协议回到主线程', asy
 });
 
 test('S-108 抽不出可信文本是一个正常结论，不是故障', async () => {
-  const outcome = await extractTextInWorker(Buffer.from('PK\x03\x04 坏掉的容器'), 'a.docx', { timeoutMs: 10_000 });
+  const outcome = await extractTextInWorker(Buffer.from('PK\x03\x04 坏掉的容器'), 'a.docx', {
+    timeoutMs: 10_000,
+  });
   assert.equal(outcome.status, EXTRACT_STATUS.EMPTY, '应当报 empty，而不是 crashed');
   assert.equal(outcome.text, undefined);
   await resetExtractPoolForTest();
@@ -190,7 +196,12 @@ test('S-108 崩溃：线程自己挂了也只影响本次任务，下一次换�
         self.emit('error', new Error('模拟原生栈溢出'));
         return;
       }
-      self.emit('message', { type: 'result', id: message.id, ok: true, result: { text: '崩溃之后的正文', kind: 'docx' } });
+      self.emit('message', {
+        type: 'result',
+        id: message.id,
+        ok: true,
+        result: { text: '崩溃之后的正文', kind: 'docx' },
+      });
     },
   });
   const first = await pool.extract(Buffer.from('x'), 'boom.docx');
@@ -207,7 +218,9 @@ test('S-108 崩溃：线程自己挂了也只影响本次任务，下一次换�
 test('S-108 worker 尚未开工就退出：同样按崩溃上报，不能挂住', async () => {
   const { pool } = fakePool({
     limits: { concurrency: 1 },
-    script: (self) => { self.emit('exit', 3); },
+    script: (self) => {
+      self.emit('exit', 3);
+    },
   });
   const outcome = await pool.extract(Buffer.from('x'), 'a.docx');
   assert.equal(outcome.status, EXTRACT_STATUS.CRASHED);
@@ -219,7 +232,7 @@ test('S-108 worker 尚未开工就退出：同样按崩溃上报，不能挂住'
 test('S-108 并发上限：超出的任务排队，前一个完成后再派给同一个线程', async () => {
   const { pool, workers } = fakePool({
     limits: { concurrency: 1 },
-    script: () => {},   // 先都不回，手工控制时序
+    script: () => {}, // 先都不回，手工控制时序
   });
   const first = pool.extract(Buffer.from('x'), 'a.docx', { timeoutMs: 5_000 });
   assert.equal(pool.stats().busy, 1);
@@ -228,10 +241,20 @@ test('S-108 并发上限：超出的任务排队，前一个完成后再派给�
   assert.equal(workers.length, 1, '排队不该多开线程');
 
   // 手工让第一条返回：第二个任务应被派给同一个线程。
-  workers[0].emit('message', { type: 'result', id: workers[0].posted[0].id, ok: true, result: { text: '第一个', kind: 'docx' } });
+  workers[0].emit('message', {
+    type: 'result',
+    id: workers[0].posted[0].id,
+    ok: true,
+    result: { text: '第一个', kind: 'docx' },
+  });
   assert.equal((await first).status, EXTRACT_STATUS.EXTRACTED);
   assert.equal(workers[0].posted.length, 2, '第二个任务要被派出去');
-  workers[0].emit('message', { type: 'result', id: workers[0].posted[1].id, ok: true, result: { text: '第二个', kind: 'docx' } });
+  workers[0].emit('message', {
+    type: 'result',
+    id: workers[0].posted[1].id,
+    ok: true,
+    result: { text: '第二个', kind: 'docx' },
+  });
   assert.equal((await second).text, '第二个');
   assert.equal(pool.stats().waiting, 0);
   await pool.close();
@@ -294,10 +317,13 @@ test('S-108 附件落盘不受抽取影响：抽不出文本时文件仍在，�
   try {
     const good = docx('落盘之后还能抽出正文');
     const bad = Buffer.from('PK\x03\x04 坏掉的 docx');
-    const result = await saveUploads([
-      { name: 'good.docx', data: good },
-      { name: 'bad.docx', data: bad },
-    ], cwd);
+    const result = await saveUploads(
+      [
+        { name: 'good.docx', data: good },
+        { name: 'bad.docx', data: bad },
+      ],
+      cwd,
+    );
     const [goodEntry, badEntry] = result.files;
 
     assert.equal(goodEntry.textStatus, EXTRACT_STATUS.EXTRACTED);
@@ -319,11 +345,18 @@ test('S-108 附件落盘不受抽取影响：抽不出文本时文件仍在，�
 test('S-108 批次解析预算用完：剩下的附件只记 deadline，不再逐个等到超时', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'icolink-extract-'));
   try {
-    const result = await saveUploads([
-      { name: 'a.docx', data: docx('第一份文档的正文') },
-      { name: 'b.docx', data: docx('第二份文档的正文') },
-    ], cwd, { extractBudgetMs: 0 });
-    assert.deepEqual(result.files.map((entry) => entry.textStatus), ['deadline', 'deadline']);
+    const result = await saveUploads(
+      [
+        { name: 'a.docx', data: docx('第一份文档的正文') },
+        { name: 'b.docx', data: docx('第二份文档的正文') },
+      ],
+      cwd,
+      { extractBudgetMs: 0 },
+    );
+    assert.deepEqual(
+      result.files.map((entry) => entry.textStatus),
+      ['deadline', 'deadline'],
+    );
     for (const entry of result.files) assert.ok(existsSync(entry.path), '预算用尽不影响附件落盘');
   } finally {
     await resetExtractPoolForTest();

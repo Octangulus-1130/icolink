@@ -15,7 +15,10 @@ function clock(start = 1_000_000) {
   let now = start;
   return {
     now: () => now,
-    advance: (ms) => { now += ms; return now; },
+    advance: (ms) => {
+      now += ms;
+      return now;
+    },
   };
 }
 
@@ -23,7 +26,10 @@ test('O-210 未设上限时全部为 unset，判定是继续', () => {
   const budget = new RunBudget({ limits: {} });
   const rows = budget.usage();
   assert.equal(rows.length, 7);
-  assert.ok(rows.every((row) => row.status === 'unset'), '没设上限的项不能被画成 ok 或超限');
+  assert.ok(
+    rows.every((row) => row.status === 'unset'),
+    '没设上限的项不能被画成 ok 或超限',
+  );
   assert.equal(budget.evaluate().action, 'continue');
 });
 

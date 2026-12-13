@@ -15,7 +15,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  PRESETS, applyPermission, authStatusFor, credentialConflictDetail, inspectHarness, readCredentialRefs, runAsNodeEnv,
+  PRESETS,
+  applyPermission,
+  authStatusFor,
+  credentialConflictDetail,
+  inspectHarness,
+  readCredentialRefs,
+  runAsNodeEnv,
 } from '../src/registry.js';
 
 /** 造一棵假的安装树；relFile 为相对安装根的入口文件路径。 */
@@ -140,21 +146,40 @@ test('Windows 路径大小写不同也算同一个可执行文件', () => {
 
 test('换成真正的 CLI 或纯 node 运行时：不要乱塞这个变量', () => {
   assert.equal(runAsNodeEnv('codebuddy', {}, WIN_RUNTIME).ELECTRON_RUN_AS_NODE, undefined);
-  assert.equal(runAsNodeEnv('C://Apps//icolink//icolink.exe', {}, { ...WIN_RUNTIME, electron: false }).ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(
+    runAsNodeEnv('C://Apps//icolink//icolink.exe', {}, { ...WIN_RUNTIME, electron: false })
+      .ELECTRON_RUN_AS_NODE,
+    undefined,
+  );
 });
 
 test('原有环境变量要原样带走，不能被补丁覆盖掉', () => {
-  const env = runAsNodeEnv('C://Apps//icolink//icolink.exe', { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' }, WIN_RUNTIME);
+  const env = runAsNodeEnv(
+    'C://Apps//icolink//icolink.exe',
+    { CODEBUDDY_FORCE_LITE_WB_BUNDLE: '1' },
+    WIN_RUNTIME,
+  );
   assert.equal(env.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1');
   assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
 });
-
 
 /* ── dsh 凭据一致性（本次 Invalid token 事故的回归）────────── */
 
 function writeRefs(dir, lines) {
   const file = path.join(dir, '.credentials.yaml');
-  writeFileSync(file, ['version: 1', 'records:', '  x:', '    kind: grant', 'refs:', ...lines.map((line) => `  ${line}`), ''].join('\n'), 'utf8');
+  writeFileSync(
+    file,
+    [
+      'version: 1',
+      'records:',
+      '  x:',
+      '    kind: grant',
+      'refs:',
+      ...lines.map((line) => `  ${line}`),
+      '',
+    ].join('\n'),
+    'utf8',
+  );
   return file;
 }
 
@@ -211,7 +236,6 @@ test('dsh 凭据：refs 段只读到自己的键，不会吃进后面的顶层�
   const refs = readCredentialRefs(file, ['DEEPSEEK_API_KEY']);
   assert.equal(refs.DEEPSEEK_API_KEY, 'sk-a');
 });
-
 
 /*
  * 契约测试：只要一个 Harness 接受自定义接口地址，就必须说明这个地址

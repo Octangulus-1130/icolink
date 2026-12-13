@@ -33,7 +33,14 @@ import { redact } from './util.js';
 export const EXPORT_SCHEMA = 1;
 
 /** 可选的导出内容。顺序即界面上的顺序。 */
-export const EXPORT_INCLUDES = Object.freeze(['report', 'json', 'records', 'inputs', 'artifacts', 'knowledge']);
+export const EXPORT_INCLUDES = Object.freeze([
+  'report',
+  'json',
+  'records',
+  'inputs',
+  'artifacts',
+  'knowledge',
+]);
 
 export const EXPORT_LIMITS = Object.freeze({
   maxArtifacts: 200,
@@ -45,7 +52,6 @@ export const EXPORT_LIMITS = Object.freeze({
   maxInputs: 64,
   maxProjectRuns: 20,
 });
-
 
 function exportedText(value, max) {
   return redact(String(value ?? '')).slice(0, max);
@@ -97,7 +103,10 @@ function formatBytes(value) {
 
 /** 只保留叶子名并收窄字符集：它会进 ZIP 条目名，不能带 `../`。 */
 export function safeEntryName(value, fallback = 'file') {
-  const leaf = String(value || '').split(/[\\/]/).pop() || '';
+  const leaf =
+    String(value || '')
+      .split(/[\\/]/)
+      .pop() || '';
   const cleaned = leaf
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/[<>:"|?*]/g, '_')
@@ -257,10 +266,17 @@ function renderTaskLines(run) {
   const lines = [];
   for (const task of tasks) {
     const harness = task.assignedHarness ? ` · ${mdText(task.assignedHarness, 40)}` : '';
-    lines.push(`- [${task.status || '?'}] ${mdText(task.title || task.id, 120)}${harness} · 尝试 ${task.attempts || 0} 次`);
+    lines.push(
+      `- [${task.status || '?'}] ${mdText(task.title || task.id, 120)}${harness} · 尝试 ${task.attempts || 0} 次`,
+    );
     if (task.error) lines.push(`  - 失败原因：${mdText(task.error, 400)}`);
     if (Array.isArray(task.artifacts) && task.artifacts.length) {
-      lines.push(`  - 产出：${task.artifacts.slice(0, 8).map((file) => mdText(file, 200)).join('、')}`);
+      lines.push(
+        `  - 产出：${task.artifacts
+          .slice(0, 8)
+          .map((file) => mdText(file, 200))
+          .join('、')}`,
+      );
     }
   }
   return lines;
@@ -301,14 +317,18 @@ export function renderReport({ run, artifacts = [], knowledge = [], exportedAt, 
   if (Array.isArray(run.failures) && run.failures.length) {
     lines.push('## 失败清单', '');
     for (const failure of run.failures.slice(0, 20)) {
-      lines.push(`- ${mdText(failure.harnessId || '?', 40)} · ${mdText(failure.kind || '失败', 40)} · ${mdText(failure.reason || failure.message || '', 300)}`);
+      lines.push(
+        `- ${mdText(failure.harnessId || '?', 40)} · ${mdText(failure.kind || '失败', 40)} · ${mdText(failure.reason || failure.message || '', 300)}`,
+      );
     }
     lines.push('');
   }
   if (artifacts.length) {
     lines.push('## 产出文件', '');
     for (const file of artifacts.slice(0, 200)) {
-      lines.push(`- \`${mdText(file.path, 400)}\` · ${formatBytes(file.size)}${file.taskId ? ` · 任务 ${mdText(file.taskId, 40)}` : ''}`);
+      lines.push(
+        `- \`${mdText(file.path, 400)}\` · ${formatBytes(file.size)}${file.taskId ? ` · 任务 ${mdText(file.taskId, 40)}` : ''}`,
+      );
     }
     lines.push('');
   }
@@ -385,7 +405,8 @@ async function runEntries({
     const real = realOf(item.path);
     return Boolean(real) && isInsideRoot(runCwd, real);
   };
-  const allArtifacts = manager.list({ runId: run.id })
+  const allArtifacts = manager
+    .list({ runId: run.id })
     .filter((item) => item.scope !== 'input' && owned(item));
   const artifacts = allArtifacts.slice(0, EXPORT_LIMITS.maxArtifacts);
   if (allArtifacts.length > artifacts.length) {
@@ -464,7 +485,11 @@ async function runEntries({
           redactedText,
         });
       } catch (error) {
-        skipped.push({ reason: error?.code || 'artifact_unreadable', path: item.path, artifactId: item.artifactId });
+        skipped.push({
+          reason: error?.code || 'artifact_unreadable',
+          path: item.path,
+          artifactId: item.artifactId,
+        });
       }
     }
   } else {
@@ -511,13 +536,16 @@ async function runEntries({
   };
 
   if (include.has('report')) {
-    pushEntry(`${prefix}report.md`, renderReport({
-      run,
-      artifacts,
-      knowledge,
-      exportedAt,
-      projectId: run.projectId,
-    }));
+    pushEntry(
+      `${prefix}report.md`,
+      renderReport({
+        run,
+        artifacts,
+        knowledge,
+        exportedAt,
+        projectId: run.projectId,
+      }),
+    );
   }
   if (include.has('json') || include.has('records')) {
     // 整份记录递归脱敏：graph / note / quality 同样可能回显 prompt 里的密钥。
@@ -538,28 +566,46 @@ async function runEntries({
     );
   }
   if (include.has('inputs')) {
-    pushEntry(`${prefix}inputs.json`, JSON.stringify(redactDeep(inputs.map((item) => ({
-      artifactId: item.artifactId,
-      name: item.name,
-      path: item.path,
-      size: item.size,
-      mediaType: item.mediaType,
-      sha256: item.sha256,
-      textStatus: item.extractStatus,
-      note: '输入材料以引用形式记录；原件未打进包内。',
-    }))), null, 2));
+    pushEntry(
+      `${prefix}inputs.json`,
+      JSON.stringify(
+        redactDeep(
+          inputs.map((item) => ({
+            artifactId: item.artifactId,
+            name: item.name,
+            path: item.path,
+            size: item.size,
+            mediaType: item.mediaType,
+            sha256: item.sha256,
+            textStatus: item.extractStatus,
+            note: '输入材料以引用形式记录；原件未打进包内。',
+          })),
+        ),
+        null,
+        2,
+      ),
+    );
   }
   if (include.has('knowledge')) {
-    pushEntry(`${prefix}knowledge.json`, JSON.stringify(redactDeep(knowledge.map((entry) => ({
-      id: entry.id,
-      type: entry.type,
-      content: exportedText(entry.content, 1200),
-      stage: entry.stage,
-      verification: entry.verification,
-      sourceHarness: entry.sourceHarness,
-      sourceTask: entry.sourceTask,
-      createdAt: entry.createdAt,
-    }))), null, 2));
+    pushEntry(
+      `${prefix}knowledge.json`,
+      JSON.stringify(
+        redactDeep(
+          knowledge.map((entry) => ({
+            id: entry.id,
+            type: entry.type,
+            content: exportedText(entry.content, 1200),
+            stage: entry.stage,
+            verification: entry.verification,
+            sourceHarness: entry.sourceHarness,
+            sourceTask: entry.sourceTask,
+            createdAt: entry.createdAt,
+          })),
+        ),
+        null,
+        2,
+      ),
+    );
   }
   pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactDeep(files), null, 2));
   // manifest 始终写：它是这个包的说明书，不能因为预算刚好用尽而消失。
@@ -653,11 +699,15 @@ export async function buildProjectBundle({
 
   entries.push({
     name: 'project.json',
-    data: JSON.stringify({
-      ...project,
-      // 项目备注是用户输入，可能被粘进过密钥；导出前同样要过一遍。
-      note: exportedText(project.note || '', 400),
-    }, null, 2),
+    data: JSON.stringify(
+      {
+        ...project,
+        // 项目备注是用户输入，可能被粘进过密钥；导出前同样要过一遍。
+        note: exportedText(project.note || '', 400),
+      },
+      null,
+      2,
+    ),
   });
   entries.push({ name: 'index.json', data: JSON.stringify(redactDeep(index), null, 2) });
   entries.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });

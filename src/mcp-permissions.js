@@ -1,6 +1,4 @@
-import {
-  appendFileSync, existsSync, readFileSync, renameSync, writeFileSync,
-} from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { clampInt } from './util.js';
 
 /**
@@ -61,7 +59,10 @@ export function defaultMcpClient() {
     // 「默认什么都能干」等于把派发、取消、预算调整的决定权交给它。
     // 要跑任务就建一个具名客户端，按需开放 dispatch / cancel / budget。
     actions: {
-      read: true, dispatch: false, cancel: false, budget: false,
+      read: true,
+      dispatch: false,
+      cancel: false,
+      budget: false,
     },
     // 内置身份也要有配额：它是「升级前等价」的默认，不是「无限」。
     limits: { maxActiveRuns: 12, maxDispatchesPerMinute: 60 },
@@ -119,19 +120,26 @@ export function sanitizeMcpClient(raw) {
     implicit: false,
     allow: {
       harnesses: sanitizeScope(raw.allow?.harnesses, {
-        maxItems: 16, maxLength: 40, pattern: /^[A-Za-z0-9_-]{1,40}$/,
+        maxItems: 16,
+        maxLength: 40,
+        pattern: /^[A-Za-z0-9_-]{1,40}$/,
       }),
       projects: sanitizeScope(raw.allow?.projects, {
-        maxItems: 24, maxLength: 30, pattern: /^prj_[a-z0-9]{8,20}$/,
+        maxItems: 24,
+        maxLength: 30,
+        pattern: /^prj_[a-z0-9]{8,20}$/,
       }),
       // 工作区根：只做形状检查（长度/数量）。它是否真的在全局根以内，
       // 要等实际请求时对真实路径比对——配置加载时 realpath 可能失败，
       // 一次磁盘抖动不该把整份权限表判死。
       workspaceRoots: sanitizeScope(raw.allow?.workspaceRoots, {
-        maxItems: 8, maxLength: 400,
+        maxItems: 8,
+        maxLength: 400,
       }),
       modes: sanitizeScope(raw.allow?.modes, {
-        maxItems: MCP_MODES.length, maxLength: 20, allowed: MCP_MODES,
+        maxItems: MCP_MODES.length,
+        maxLength: 20,
+        allowed: MCP_MODES,
       }),
     },
     actions: sanitizeActions(raw.actions),
@@ -183,8 +191,9 @@ export function resolveMcpClient(clients, id) {
   if (!client) {
     const known = (Array.isArray(clients) ? clients : []).map((item) => item.id);
     return {
-      error: `没有名为 ${wanted} 的 MCP 客户端配置。`
-        + (known.length ? `已有：${known.join('、')}。` : '先执行 icolink mcp-clients add 创建。'),
+      error:
+        `没有名为 ${wanted} 的 MCP 客户端配置。` +
+        (known.length ? `已有：${known.join('、')}。` : '先执行 icolink mcp-clients add 创建。'),
     };
   }
   return { client, implicit: false };
@@ -254,9 +263,8 @@ export function checkToolPermission(profile, toolName, args = {}) {
   // 动作与范围白名单，以及不要把不可信模型直接接到这台 MCP 上。
   // grant 会追加预算（等于放开成本/时长闸），和 dispatch 同级；deny 是收紧，
   // 不需要确认。
-  const needsConfirm = action === 'dispatch'
-    || action === 'cancel'
-    || (action === 'budget' && args?.action === 'grant');
+  const needsConfirm =
+    action === 'dispatch' || action === 'cancel' || (action === 'budget' && args?.action === 'grant');
   if (client.requireConfirm && needsConfirm) {
     if (args?.confirm !== true) {
       return deny('confirm_required', `客户端 ${client.id} 要求高风险操作显式确认：请带上 confirm: true。`);
@@ -347,10 +355,7 @@ export function checkQuota(profile, usage = {}) {
   }
   const maxRate = Number(limits.maxDispatchesPerMinute) || 0;
   if (maxRate > 0 && Number(usage.recent) >= maxRate) {
-    return deny(
-      'quota_rate',
-      `客户端 ${profile.id} 最近一分钟提交次数已达上限 ${maxRate}。稍后再试。`,
-    );
+    return deny('quota_rate', `客户端 ${profile.id} 最近一分钟提交次数已达上限 ${maxRate}。稍后再试。`);
   }
   return { ok: true };
 }
@@ -414,10 +419,14 @@ export class McpAuditLog {
     try {
       const whole = JSON.parse(trimmed);
       if (whole && (Array.isArray(whole.calls) || Array.isArray(whole.changes))) {
-        this.calls = (Array.isArray(whole.calls) ? whole.calls.filter(Boolean) : [])
-          .map((item) => ({ type: 'call', ...item }));
-        this.changes = (Array.isArray(whole.changes) ? whole.changes.filter(Boolean) : [])
-          .map((item) => ({ type: 'change', ...item }));
+        this.calls = (Array.isArray(whole.calls) ? whole.calls.filter(Boolean) : []).map((item) => ({
+          type: 'call',
+          ...item,
+        }));
+        this.changes = (Array.isArray(whole.changes) ? whole.changes.filter(Boolean) : []).map((item) => ({
+          type: 'change',
+          ...item,
+        }));
         this.#trim();
         // 旧文件末尾没有换行，直接 append 会拼到最后一行 `}` 上，整份文件
         // 从此读不出来。读进来就立刻改成一行一条。
@@ -568,7 +577,7 @@ export class McpAuditLog {
 /** 变更历史只存摘要：完整对象里将来可能加字段，日志不该跟着膨胀。 */
 function summarizeClient(client) {
   if (!client || typeof client !== 'object') return null;
-  const scope = (value) => (isWildcard(value) ? MCP_WILDCARD : (Array.isArray(value) ? [...value] : []));
+  const scope = (value) => (isWildcard(value) ? MCP_WILDCARD : Array.isArray(value) ? [...value] : []);
   return {
     id: String(client.id || ''),
     name: String(client.name || '').slice(0, 60),

@@ -26,16 +26,17 @@ import { dispatchTool } from './mcp-tools/dispatch.js';
  * 工作区、Harness 三类范围都要过 profile 的检查。
  */
 
-
 export const TOOLS = [
   {
     name: 'icolink_list_harnesses',
-    description: '列出本机可用的 Agent harness，包含是否已安装、版本、凭据状态与用途说明。结果会按当前客户端的权限过滤。',
+    description:
+      '列出本机可用的 Agent harness，包含是否已安装、版本、凭据状态与用途说明。结果会按当前客户端的权限过滤。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'icolink_dispatch',
-    description: '提交一条任务并立即返回 runId（默认异步）。之后用 icolink_get_run 查状态、icolink_get_events 读增量事件、icolink_cancel 取消。传 wait:true 可保持旧的阻塞行为。这是高权限入口：会在本机启动 CLI 并访问工作目录。',
+    description:
+      '提交一条任务并立即返回 runId（默认异步）。之后用 icolink_get_run 查状态、icolink_get_events 读增量事件、icolink_cancel 取消。传 wait:true 可保持旧的阻塞行为。这是高权限入口：会在本机启动 CLI 并访问工作目录。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -52,16 +53,23 @@ export const TOOLS = [
         },
         cwd: { type: 'string', description: '工作目录，必须位于允许的根目录内' },
         projectId: { type: 'string', description: '项目 id（P-309）；给了就只在该项目的文件范围内运行' },
-        rounds: { type: 'integer', minimum: 1, maximum: MAX_ROUNDS, description: `圆桌的轮数，默认 ${DEFAULT_ROUNDS}` },
+        rounds: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_ROUNDS,
+          description: `圆桌的轮数，默认 ${DEFAULT_ROUNDS}`,
+        },
         synthesize: { type: 'boolean', description: '结束后是否让主管汇总，默认 true' },
         timeoutSec: { type: 'integer', minimum: 10, maximum: 3600, description: '单步超时秒数' },
         budget: {
           type: 'object',
-          description: '这次运行的预算，例如 {"policy":"stop","limits":{"maxDurationMs":600000,"maxOutputChars":50000}}',
+          description:
+            '这次运行的预算，例如 {"policy":"stop","limits":{"maxDurationMs":600000,"maxOutputChars":50000}}',
         },
         idempotencyKey: {
           type: 'string',
-          description: '幂等键：同一个键重复提交只会创建一次运行，返回原来的 runId。8–128 个字符，允许字母数字与 _ : . -',
+          description:
+            '幂等键：同一个键重复提交只会创建一次运行，返回原来的 runId。8–128 个字符，允许字母数字与 _ : . -',
         },
         wait: {
           type: 'boolean',
@@ -91,14 +99,24 @@ export const TOOLS = [
   },
   {
     name: 'icolink_get_events',
-    description: '按游标读取一次运行的增量事件（状态变化：任务/步骤的排队、开始、完成、失败、重试）。用 afterSeq 避免重复返回；返回里的 nextSeq 作为下一次的游标。流式正文不在事件里，用 get_run 或 board_read。',
+    description:
+      '按游标读取一次运行的增量事件（状态变化：任务/步骤的排队、开始、完成、失败、重试）。用 afterSeq 避免重复返回；返回里的 nextSeq 作为下一次的游标。流式正文不在事件里，用 get_run 或 board_read。',
     inputSchema: {
       type: 'object',
       properties: {
         runId: { type: 'string' },
         projectId: { type: 'string', description: '项目 id；运行属于项目时必须带上' },
-        afterSeq: { type: 'integer', minimum: 0, description: '只返回 seq 大于它的记录；省略或 0 表示从头读' },
-        limit: { type: 'integer', minimum: 1, maximum: MAX_EVENT_PAGE, description: `本次最多返回多少条，默认 50，最大 ${MAX_EVENT_PAGE}` },
+        afterSeq: {
+          type: 'integer',
+          minimum: 0,
+          description: '只返回 seq 大于它的记录；省略或 0 表示从头读',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_EVENT_PAGE,
+          description: `本次最多返回多少条，默认 50，最大 ${MAX_EVENT_PAGE}`,
+        },
       },
       required: ['runId'],
       additionalProperties: false,
@@ -106,7 +124,8 @@ export const TOOLS = [
   },
   {
     name: 'icolink_cancel',
-    description: '取消一次正在运行或排队的任务。停止是协作式的：进程收到中止信号后会走收尾，可能还需要一点时间才变成终态。',
+    description:
+      '取消一次正在运行或排队的任务。停止是协作式的：进程收到中止信号后会走收尾，可能还需要一点时间才变成终态。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -123,7 +142,8 @@ export const TOOLS = [
   },
   {
     name: 'icolink_decide_budget',
-    description: '一次运行因预算用尽挂起（run.budget.paused）时，授权追加预算（grant）或直接停止（deny）。只能对正在等授权的运行使用。',
+    description:
+      '一次运行因预算用尽挂起（run.budget.paused）时，授权追加预算（grant）或直接停止（deny）。只能对正在等授权的运行使用。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -132,7 +152,8 @@ export const TOOLS = [
         action: { type: 'string', enum: ['grant', 'deny'], description: 'grant 追加预算继续；deny 停止' },
         limits: {
           type: 'object',
-          description: 'grant 时追加的量，例如 {"maxDurationMs":600000,"maxOutputChars":50000}；省略则各项放宽一倍',
+          description:
+            'grant 时追加的量，例如 {"maxDurationMs":600000,"maxOutputChars":50000}；省略则各项放宽一倍',
         },
       },
       required: ['runId', 'action'],
@@ -141,7 +162,8 @@ export const TOOLS = [
   },
   {
     name: 'icolink_board_read',
-    description: '读取一次运行的共享黑板：所有参与者（含各自派发的 subagent）的实时输出。运行中可反复调用以获取别人的最新进展。',
+    description:
+      '读取一次运行的共享黑板：所有参与者（含各自派发的 subagent）的实时输出。运行中可反复调用以获取别人的最新进展。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -159,7 +181,8 @@ export const TOOLS = [
   },
   {
     name: 'icolink_workspace_read',
-    description: '读取一次运行的共享工作空间：任务状态、产物文件元数据、各 Agent 成果、知识与黑板摘要。只返回元数据，不读取文件正文；范围受项目与工作区权限约束。',
+    description:
+      '读取一次运行的共享工作空间：任务状态、产物文件元数据、各 Agent 成果、知识与黑板摘要。只返回元数据，不读取文件正文；范围受项目与工作区权限约束。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,7 +223,9 @@ function formatBoard(board) {
   ].filter(Boolean);
   for (const entry of board.entries || []) {
     const status = entry.status || 'waiting';
-    lines.push(`--- ${entry.name}${entry.label ? ` · ${entry.label}` : ''} · ${status} · ${entry.chars || 0} 字 ---`);
+    lines.push(
+      `--- ${entry.name}${entry.label ? ` · ${entry.label}` : ''} · ${status} · ${entry.chars || 0} 字 ---`,
+    );
     lines.push(String(entry.excerpt || '（暂无输出）').trim());
     lines.push('');
   }
@@ -364,12 +389,10 @@ export function createQuota(core) {
  * 的那一个：数值取小，策略只能更保守。
  */
 // 预算夹紧放在 budget.js：触发器（A-405）也要用同一套「只能更严」的规则。
-const clampBudgetToSettings = (settings, requested) => (
-  clampBudgetToCeiling(settings?.budget || {}, requested)
-);
-const clampLimits = (ceilingRaw, askedRaw) => (
-  clampBudgetToCeiling({ limits: ceilingRaw || {} }, { limits: askedRaw || {} })?.limits || {}
-);
+const clampBudgetToSettings = (settings, requested) =>
+  clampBudgetToCeiling(settings?.budget || {}, requested);
+const clampLimits = (ceilingRaw, askedRaw) =>
+  clampBudgetToCeiling({ limits: ceilingRaw || {} }, { limits: askedRaw || {} })?.limits || {};
 
 /**
  * 判断一个真实目录是否落在给定根里。
@@ -385,9 +408,11 @@ function rootOf(real, list) {
     return authorizeCwd(real, list).root;
   } catch {
     const target = path.resolve(real);
-    return list
-      .map((root) => path.resolve(root))
-      .find((root) => target === root || target.startsWith(root + path.sep)) || null;
+    return (
+      list
+        .map((root) => path.resolve(root))
+        .find((root) => target === root || target.startsWith(root + path.sep)) || null
+    );
   }
 }
 
@@ -439,7 +464,7 @@ export async function runTool(core, name, args, ctx = {}) {
       runId,
       projectId,
       ok: !isError,
-      code: isError ? (code || 'error') : (code || 'ok'),
+      code: isError ? code || 'error' : code || 'ok',
     });
     return isError
       ? { content: [{ type: 'text', text: String(text) }], isError: true }
@@ -467,24 +492,48 @@ export async function runTool(core, name, args, ctx = {}) {
   const queryTool = QUERY_TOOLS[name];
   if (queryTool) {
     return queryTool({
-      args, core, done, scoped, formatRun, formatBoard, clampLimits,
-      setRun: (run) => { runId = run.id; projectId = run.projectId || projectId; },
+      args,
+      core,
+      done,
+      scoped,
+      formatRun,
+      formatBoard,
+      clampLimits,
+      setRun: (run) => {
+        runId = run.id;
+        projectId = run.projectId || projectId;
+      },
     });
   }
 
   if (name === 'icolink_dispatch') {
     return dispatchTool({
-      ...ctx, args, core, profile, done,
-      setRun: (run) => { runId = run.id; projectId = run.projectId || projectId; },
-      setProject: (id) => { projectId = id; },
-      formatAccepted, formatRun, clampBudgetToSettings,
-      idempotencyKeyValid, fingerprintDispatch, checkQuota, waitForRun,
+      ...ctx,
+      args,
+      core,
+      profile,
+      done,
+      setRun: (run) => {
+        runId = run.id;
+        projectId = run.projectId || projectId;
+      },
+      setProject: (id) => {
+        projectId = id;
+      },
+      formatAccepted,
+      formatRun,
+      clampBudgetToSettings,
+      idempotencyKeyValid,
+      fingerprintDispatch,
+      checkQuota,
+      waitForRun,
     });
   }
 
   if (name === 'icolink_list_harnesses') {
     // probe:false：只读客户端不该因为「看一眼列表」就在本机起进程。
-    const list = core.config.listHarnesses({ probe: false })
+    const list = core.config
+      .listHarnesses({ probe: false })
       .filter((item) => scopeAllows(profile.allow?.harnesses, item.id))
       .map((item) => ({
         id: item.id,
@@ -494,11 +543,17 @@ export async function runTool(core, name, args, ctx = {}) {
         authStatus: item.authStatus || 'none',
         note: item.note,
       }));
-    return done(JSON.stringify({
-      clientId: profile.id,
-      filtered: profile.allow?.harnesses !== '*',
-      harnesses: list,
-    }, null, 2));
+    return done(
+      JSON.stringify(
+        {
+          clientId: profile.id,
+          filtered: profile.allow?.harnesses !== '*',
+          harnesses: list,
+        },
+        null,
+        2,
+      ),
+    );
   }
 
   return done(`未知工具：${name}`, true, 'tool_unknown');

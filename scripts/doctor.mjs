@@ -49,8 +49,8 @@ export function lnkPointsTo(lnkPath, exePath) {
   }
 
   // 两种编码都试：LinkInfo 里的 LocalBasePath 是 ANSI，Unicode 字段是 UTF-16LE。
-  const mentions = (text) => ['utf16le', 'latin1']
-    .some((encoding) => buffer.indexOf(Buffer.from(text, encoding)) !== -1);
+  const mentions = (text) =>
+    ['utf16le', 'latin1'].some((encoding) => buffer.indexOf(Buffer.from(text, encoding)) !== -1);
 
   return mentions(path.dirname(exePath)) && mentions(path.basename(exePath));
 }

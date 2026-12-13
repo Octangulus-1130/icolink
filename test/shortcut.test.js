@@ -6,9 +6,7 @@
  * （npm run shortcut）覆盖，没有别的办法在单元测试里复刻。
  */
 import assert from 'node:assert/strict';
-import {
-  mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -168,9 +166,12 @@ test('父目录不存在时提前报错，别让用户只看到「系统拒绝�
   const root = tempRoot(t);
   const shell = fakeShell();
   assert.throws(
-    () => writeShortcut({
-      shell, lnkPath: path.join(root, 'nope', 'a.lnk'), exePath: 'C:\\a\\icolink.exe',
-    }),
+    () =>
+      writeShortcut({
+        shell,
+        lnkPath: path.join(root, 'nope', 'a.lnk'),
+        exePath: 'C:\\a\\icolink.exe',
+      }),
     /目录不存在/,
   );
   assert.equal(shell.calls.length, 0);

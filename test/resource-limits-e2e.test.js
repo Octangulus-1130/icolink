@@ -69,7 +69,11 @@ test('A-407 资源上限端到端：超用内存的进程会被真正限制', as
       reason: '',
     },
   });
-  assert.notEqual(limited.state, 'COMPLETED', `512 MB 的申请不该在 64 MB 限额下完成（输出：${limited.output}）`);
+  assert.notEqual(
+    limited.state,
+    'COMPLETED',
+    `512 MB 的申请不该在 64 MB 限额下完成（输出：${limited.output}）`,
+  );
   assert.equal(/ALLOCATED/.test(limited.output), false, '限额生效时不该打印分配成功');
   assert.equal(limited.limits?.mode, 'enforced');
 });

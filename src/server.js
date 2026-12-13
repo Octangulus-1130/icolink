@@ -483,9 +483,22 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   // 领域路由按顺序尝试，命中即返回。顺序有意义：具体的先于泛化的，
   // 例如 exportRoutes 要在 runRoutes 之前，避免 /api/runs/:id/export 被泛化路由截走。
   const DOMAIN_ROUTES = [
-    auditRoutes, exportRoutes, triggerRoutes, recoveryRoutes, workflowRoutes,
-    statsRoutes, workspaceRoutes, settingsRoutes, harnessRoutes, artifactRoutes,
-    shareRoutes, updateRoutes, uploadRoutes, runRoutes, mcpClientRoutes, projectRoutes,
+    auditRoutes,
+    exportRoutes,
+    triggerRoutes,
+    recoveryRoutes,
+    workflowRoutes,
+    statsRoutes,
+    workspaceRoutes,
+    settingsRoutes,
+    harnessRoutes,
+    artifactRoutes,
+    shareRoutes,
+    updateRoutes,
+    uploadRoutes,
+    runRoutes,
+    mcpClientRoutes,
+    projectRoutes,
   ];
 
   async function handle(req, res) {

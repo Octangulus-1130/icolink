@@ -14,7 +14,11 @@ function tempDir(t, prefix = 'icolink-audit-') {
 }
 
 function readLines(file) {
-  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  return fs
+    .readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
 }
 
 /** 固定时钟：跨月/清理都按这个时间算，测试不依赖真实日期。 */
@@ -34,12 +38,14 @@ test('审计：追加顺序稳定，文件内序号单调递增', (t) => {
   assert.deepEqual(files, ['audit-2026-02.jsonl']);
   const lines = readLines(path.join(dir, files[0]));
   assert.equal(lines.length, 3);
-  assert.deepEqual(lines.map((item) => item.n), [1, 2, 3]);
-  assert.deepEqual(lines.map((item) => item.at), [
-    '2026-02-27T10:00:00.000Z',
-    '2026-02-27T10:00:01.000Z',
-    '2026-02-27T10:00:02.000Z',
-  ]);
+  assert.deepEqual(
+    lines.map((item) => item.n),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    lines.map((item) => item.at),
+    ['2026-02-27T10:00:00.000Z', '2026-02-27T10:00:01.000Z', '2026-02-27T10:00:02.000Z'],
+  );
 });
 
 test('审计：跨月写到新文件，不追加到上个月', (t) => {
@@ -51,7 +57,10 @@ test('审计：跨月写到新文件，不追加到上个月', (t) => {
   now = new Date('2026-02-01T00:00:01Z');
   log.append({ type: 'run', event: 'run.created', at: '2026-02-01T00:00:01.000Z' });
 
-  const files = fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl')).sort();
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .sort();
   assert.deepEqual(files, ['audit-2026-01.jsonl', 'audit-2026-02.jsonl']);
   assert.equal(readLines(path.join(dir, 'audit-2026-01.jsonl')).length, 1);
   assert.equal(readLines(path.join(dir, 'audit-2026-02.jsonl')).length, 1);
@@ -71,12 +80,18 @@ test('审计：单文件超限溢出到 .p2，序号在同月内连续', (t) => 
       detail: { name: 'bash', ms: 12, note: 'x'.repeat(60) },
     });
   }
-  const files = fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl')).sort();
+  const files = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .sort();
   assert.ok(files.length >= 2, `应当溢出，实际只有 ${files.join(',')}`);
   assert.ok(files.includes('audit-2026-02.jsonl'));
   assert.ok(files.includes('audit-2026-02.p2.jsonl'));
   const all = files.flatMap((name) => readLines(path.join(dir, name)));
-  assert.deepEqual(all.map((item) => item.n), Array.from({ length: 12 }, (_, i) => i + 1));
+  assert.deepEqual(
+    all.map((item) => item.n),
+    Array.from({ length: 12 }, (_, i) => i + 1),
+  );
 });
 
 test('审计：单条超长按三级截断，truncated 置位', (t) => {
@@ -133,11 +148,10 @@ test('审计：两个实例交替追加，互不覆盖', (t) => {
   a.append({ type: 'run', event: 'run.end', at: '2026-02-10T00:00:02.000Z' });
   const lines = readLines(path.join(dir, 'audit-2026-02.jsonl'));
   assert.equal(lines.length, 3);
-  assert.deepEqual(lines.map((item) => item.at), [
-    '2026-02-10T00:00:00.000Z',
-    '2026-02-10T00:00:01.000Z',
-    '2026-02-10T00:00:02.000Z',
-  ]);
+  assert.deepEqual(
+    lines.map((item) => item.at),
+    ['2026-02-10T00:00:00.000Z', '2026-02-10T00:00:01.000Z', '2026-02-10T00:00:02.000Z'],
+  );
 });
 
 test('审计：清理只删整月且早于保留期的文件，当月永不删', (t) => {
@@ -147,7 +161,10 @@ test('审计：清理只删整月且早于保留期的文件，当月永不删',
   fs.writeFileSync(path.join(dir, 'audit-2026-02.jsonl'), '');
   const log = new AuditLog(dir, { now: clock('2026-02-27T10:00:00Z'), retentionDays: 30 });
   const result = log.prune();
-  const left = fs.readdirSync(dir).filter((name) => name.endsWith('.jsonl')).sort();
+  const left = fs
+    .readdirSync(dir)
+    .filter((name) => name.endsWith('.jsonl'))
+    .sort();
   assert.deepEqual(left, ['audit-2026-01.jsonl', 'audit-2026-02.jsonl']);
   assert.deepEqual(result.removed, ['audit-2025-11.jsonl']);
 });
@@ -205,7 +222,10 @@ test('A-410 写入：运行期按写入次数触发清理（长驻进程不必�
   const dir = tempDir(t);
   const log = new AuditLog(dir, { now: clock('2026-02-10T00:00:00Z'), pruneEveryWrites: 1 });
   let pruned = 0;
-  log.prune = () => { pruned += 1; return { removed: [], bytes: 0, oldestAt: '', newestAt: '' }; };
+  log.prune = () => {
+    pruned += 1;
+    return { removed: [], bytes: 0, oldestAt: '', newestAt: '' };
+  };
   log.append({ type: 'run', event: 'run.state' });
   assert.equal(pruned, 1, '写满阈值后应当清理一次');
 });

@@ -75,21 +75,52 @@ const IS_WIN = process.platform === 'win32';
  */
 const BASE_ENV_NAMES = [
   // Windows 进程与命令解析
-  'PATH', 'PATHEXT', 'SystemRoot', 'SystemDrive', 'windir', 'ComSpec',
+  'PATH',
+  'PATHEXT',
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
   // 临时目录与用户目录：CLI 的登录态、缓存、配置都落在这里
-  'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-  'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ProgramFiles', 'ProgramFiles(x86)',
-  'CommonProgramFiles', 'CommonProgramFiles(x86)',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
   // 系统信息：部分 CLI 用它选择二进制（x64/arm64）
-  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER',
-  'OS', 'USERNAME', 'USERDOMAIN',
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'PROCESSOR_IDENTIFIER',
+  'OS',
+  'USERNAME',
+  'USERDOMAIN',
   // 语言与终端
-  'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
   // 代理：企业网络里没有它 CLI 连不上网关
-  'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY',
-  'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
   // 自定义 CA：公司网关常见
-  'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
   'XDG_RUNTIME_DIR',
 ];
 
@@ -119,11 +150,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
  * `XXX_API_KEY` 不会多泄露什么，而挡掉它会让「密钥只在环境里、不写进配置文件」
  * 这种更安全的用法变得不可能。
  */
-const ENV_DENY = [
-  /^NODE_OPTIONS$/i,
-  /^NODE_PATH$/i,
-  /^ELECTRON_/i,
-];
+const ENV_DENY = [/^NODE_OPTIONS$/i, /^NODE_PATH$/i, /^ELECTRON_/i];
 
 /**
  * 构造子进程环境：白名单继承 + 本次显式注入。
@@ -235,7 +262,8 @@ function secretValuesOf(env) {
 // 只把一句报错当正文打出来（实测 WorkBuddy：`Custom model custom-local:xxx
 // has no endpoint url configured…`）。不拦下来，这句话就会被当成某位 Agent 的
 // 发言，一路汇总进最终答案，用户看到的是一份「有条有理的胡说」。
-const SETUP_FAILURE = /(authentication required|please use \/login|not logged in|missing_credential|no api key|invalid api key|api key not set|unauthorized|has no endpoint url configured|no endpoint url|model not configured|invalid model)/i;
+const SETUP_FAILURE =
+  /(authentication required|please use \/login|not logged in|missing_credential|no api key|invalid api key|api key not set|unauthorized|has no endpoint url configured|no endpoint url|model not configured|invalid model)/i;
 
 function looksLikeSetupFailure(text) {
   const value = String(text || '').trim();
@@ -251,10 +279,14 @@ function looksLikeSetupFailure(text) {
  * 的命令、再把 `{prompt}` 放进 args，模型输出就会成为一段被执行的脚本。
  * 这里按 basename 识别，一律改走 stdin。
  */
-const INTERPRETER = /^(?:cmd|powershell|pwsh|bash|sh|zsh|dash|ksh|wsl|node|nodejs|python|pythonw|python3|perl|ruby|php|deno|bun|java|dotnet)(?:\.exe)?$/i;
+const INTERPRETER =
+  /^(?:cmd|powershell|pwsh|bash|sh|zsh|dash|ksh|wsl|node|nodejs|python|pythonw|python3|perl|ruby|php|deno|bun|java|dotnet)(?:\.exe)?$/i;
 
 function isInterpreter(file) {
-  const base = String(file || '').split(/[\\/]/).pop() || '';
+  const base =
+    String(file || '')
+      .split(/[\\/]/)
+      .pop() || '';
   return INTERPRETER.test(base);
 }
 
@@ -441,7 +473,10 @@ export function providerOverlay(spec, provider, baseUrl) {
     const line = block[i];
     const deep = line.length - line.trimStart().length;
     if (deep !== indent + 2) continue;
-    if (line.trim() === `${provider}:`) { keyAt = i; break; }
+    if (line.trim() === `${provider}:`) {
+      keyAt = i;
+      break;
+    }
   }
   if (keyAt < 0) return '';
 
@@ -449,7 +484,10 @@ export function providerOverlay(spec, provider, baseUrl) {
   for (let i = keyAt + 1; i < block.length; i += 1) {
     const line = block[i];
     const deep = line.length - line.trimStart().length;
-    if (line.trim() && deep <= indent + 2) { end = i; break; }
+    if (line.trim() && deep <= indent + 2) {
+      end = i;
+      break;
+    }
   }
   let replaced = false;
   for (let i = keyAt + 1; i < end; i += 1) {
@@ -504,9 +542,7 @@ function modelPatchPath(harness, model) {
   const providerBlock = providerOverlay(spec, provider, endpoint);
   // 没选模型时也要写 provider 块：转译端点必须落进 provider 的 baseURL，
   // 否则「界面显示自动转译已开」而实际请求绕过转译层。
-  const modelBlock = model
-    ? template.replace(/\{provider\}/g, provider).replace(/\{model\}/g, model)
-    : '';
+  const modelBlock = model ? template.replace(/\{provider\}/g, provider).replace(/\{model\}/g, model) : '';
   const content = [providerBlock, modelBlock].filter(Boolean).join(String.fromCharCode(10));
   if (!content) return '';
   try {
@@ -544,11 +580,8 @@ export function buildInvocation(harness, prompt) {
   // 显式声明的传输方式优先；旧字段 promptMode 仍能读，避免老配置失效。
   // shim / 解释器两条路强制 stdin：命令行走 cmd.exe 时，任何引号与百分号
   // 都可能被二次解析，把用户指令拼进去等于让它变成一段被执行的命令。
-  const declared = harness.promptTransport
-    || (harness.promptMode === 'stdin' ? 'stdin' : 'argv');
-  const promptMode = (shim || interpreter)
-    ? 'stdin'
-    : (declared === 'stdin' ? 'stdin' : 'argv');
+  const declared = harness.promptTransport || (harness.promptMode === 'stdin' ? 'stdin' : 'argv');
+  const promptMode = shim || interpreter ? 'stdin' : declared === 'stdin' ? 'stdin' : 'argv';
   const hasPromptPlaceholder = harness.args.some((arg) => String(arg).includes('{prompt}'));
   const useStdin = promptMode === 'stdin' || !hasPromptPlaceholder;
 
@@ -604,13 +637,12 @@ export function buildInvocation(harness, prompt) {
   // spawn 直接 E2BIG/ENAMETOOLONG——用户看到的是「点了发送跑不起来」，
   // 没有任何可诊断的信息。这里提前判一次，并把原因写成一句话。
   if (!useStdin) {
-    const total = resolved.length
-      + args.reduce((sum, item) => sum + String(item).length + 1, 0);
+    const total = resolved.length + args.reduce((sum, item) => sum + String(item).length + 1, 0);
     const limit = IS_WIN ? 30_000 : 120_000;
     if (total > limit) {
       const error = new Error(
-        `指令与材料合计 ${total} 字符，超过${IS_WIN ? ' Windows 命令行' : '单参数'}上限（${limit}）。`
-        + '请减少内联材料，或把长文档放进工作区让 Agent 自己读。',
+        `指令与材料合计 ${total} 字符，超过${IS_WIN ? ' Windows 命令行' : '单参数'}上限（${limit}）。` +
+          '请减少内联材料，或把长文档放进工作区让 Agent 自己读。',
       );
       error.code = 'prompt_too_long';
       throw error;
@@ -684,10 +716,20 @@ export function killTree(child, onFail, deps = {}) {
  * 优先级高于预设里的同名变量：否则 CLI 还是直奔网关，转译层白开。
  */
 export function executeHarness({
-  harness, prompt, cwd, timeoutMs, signal, onChunk, onTool, secrets, extraEnv, envPassthrough,
+  harness,
+  prompt,
+  cwd,
+  timeoutMs,
+  signal,
+  onChunk,
+  onTool,
+  secrets,
+  extraEnv,
+  envPassthrough,
   // 仅测试注入：真实流程里 kill 失败需要 15 秒才能观察到兜底，
   // 而「kill 一直不生效」本身无法用真实进程稳定制造。
-  killTreeImpl, killGraceMs,
+  killTreeImpl,
+  killGraceMs,
   // A-407：沙箱策略由编排层结算（off / enforced / 要求但不可用）。
   // `readOnlyRoots` 是除系统目录外还要只读挂进去的目录（工作区根、.git）。
   sandbox = null,
@@ -713,7 +755,10 @@ export function executeHarness({
     let killFailure = '';
     // A-407：沙箱结论。必须和其它生命周期变量一起前置声明——`finish` 可能在
     // spawn 之前就被调用（参数不合法），那时它也要能读到一个确定的值。
-    let sandboxInfo = { mode: 'off', reason: sandbox?.policy?.reason || sandbox?.bypassReason || '未要求沙箱' };
+    let sandboxInfo = {
+      mode: 'off',
+      reason: sandbox?.policy?.reason || sandbox?.bypassReason || '未要求沙箱',
+    };
     // A-407：资源上限的结论也在 spawn 之前结算，失败同样不 spawn。
     let limitsInfo = { mode: 'off', reason: limitsPolicy?.reason || '未要求资源上限' };
 
@@ -836,8 +881,8 @@ export function executeHarness({
           // 超时引发的终止失败仍然算超时；只是「取消后杀不掉」才归失败。
           timedOut ? STATES.TIMED_OUT : STATES.FAILED,
           null,
-          `已请求终止（${why}），但进程 ${graceMs / 1000} 秒内没有退出，`
-            + `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
+          `已请求终止（${why}），但进程 ${graceMs / 1000} 秒内没有退出，` +
+            `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
           'kill_timeout',
         );
       }, graceMs);
@@ -894,10 +939,20 @@ export function executeHarness({
       });
       if (!launch) {
         // 探测到了机制却构造不出参数：同样按「不可用」处理，不退回裸跑。
-        finish(STATES.FAILED, null, `沙箱机制 ${sandbox.policy.mechanism} 没有可用的参数构造`, 'sandbox_unavailable');
+        finish(
+          STATES.FAILED,
+          null,
+          `沙箱机制 ${sandbox.policy.mechanism} 没有可用的参数构造`,
+          'sandbox_unavailable',
+        );
         return;
       }
-      invocation = { ...invocation, command: launch.command, args: launch.args, windowsVerbatimArguments: false };
+      invocation = {
+        ...invocation,
+        command: launch.command,
+        args: launch.args,
+        windowsVerbatimArguments: false,
+      };
       sandboxInfo = {
         mode: 'enforced',
         mechanism: launch.mechanism,
@@ -912,7 +967,12 @@ export function executeHarness({
     // 排在沙箱之后：systemd-run 包住的是「沙箱进程 + 它派生的子进程」整棵树，
     // 内存与进程数才统计得全。要求上限但本机做不到时不 spawn。
     if (limitsPolicy && limitsPolicy.ok === false) {
-      finish(STATES.FAILED, null, limitsPolicy.reason || '要求资源上限但本机无法提供', 'resource_limits_unavailable');
+      finish(
+        STATES.FAILED,
+        null,
+        limitsPolicy.reason || '要求资源上限但本机无法提供',
+        'resource_limits_unavailable',
+      );
       return;
     }
     if (limitsPolicy?.mode === 'enforced') {
@@ -924,17 +984,28 @@ export function executeHarness({
         scope: limitsPolicy.scope || 'user',
       });
       if (!wrapped) {
-        finish(STATES.FAILED, null, `资源上限后端 ${limitsPolicy.backend} 没有可用的参数构造`, 'resource_limits_unavailable');
+        finish(
+          STATES.FAILED,
+          null,
+          `资源上限后端 ${limitsPolicy.backend} 没有可用的参数构造`,
+          'resource_limits_unavailable',
+        );
         return;
       }
-      invocation = { ...invocation, command: wrapped.command, args: wrapped.args, windowsVerbatimArguments: false };
+      invocation = {
+        ...invocation,
+        command: wrapped.command,
+        args: wrapped.args,
+        windowsVerbatimArguments: false,
+      };
       limitsInfo = { mode: 'enforced', backend: wrapped.backend, limits: wrapped.limits };
     }
 
     // 桌面应用里 process.execPath 是 icolink.exe。WorkBuddy 的 Node 入口若按默认
     // 方式启动，会被当成「再开一个应用」而立刻失败；只有确实在跑 Electron 本体时才打开这个开关。
-    const sameBinary = invocation.command === process.execPath
-      || (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
+    const sameBinary =
+      invocation.command === process.execPath ||
+      (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
     if (process.versions.electron && sameBinary) env.ELECTRON_RUN_AS_NODE = '1';
 
     try {
@@ -1011,9 +1082,19 @@ export function executeHarness({
       if (outputLimitKind) {
         if (outputLimitKind === 'raw') {
           const mb = Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024);
-          finish(STATES.FAILED, code, `原始输出超过 ${mb} MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树`, 'output_limit_raw');
+          finish(
+            STATES.FAILED,
+            code,
+            `原始输出超过 ${mb} MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树`,
+            'output_limit_raw',
+          );
         } else {
-          finish(STATES.FAILED, code, '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止', 'output_limit_chars');
+          finish(
+            STATES.FAILED,
+            code,
+            '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止',
+            'output_limit_chars',
+          );
         }
         return;
       }
@@ -1021,23 +1102,38 @@ export function executeHarness({
         const silent = Math.round((Date.now() - lastDataAt) / 1000);
         if (timeoutKind === 'hard') {
           const minutes = Math.round(hardLimitMs / 60_000);
-          finish(STATES.TIMED_OUT, code, output.trim()
-            ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-            : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_hard');
+          finish(
+            STATES.TIMED_OUT,
+            code,
+            output.trim()
+              ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
+              : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`,
+            'timeout_hard',
+          );
           return;
         }
         const seconds = Math.round(idleLimitMs / 1000);
         // 空输出和「说了一半」不是一回事：前者多半卡在模型或网络上，
         // 后者往往是这一步真的需要更长时间。只写「超时」会让两种都无从下手。
-        finish(STATES.TIMED_OUT, code, output.trim()
-          ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-          : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`, 'timeout_idle');
+        finish(
+          STATES.TIMED_OUT,
+          code,
+          output.trim()
+            ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
+            : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`,
+          'timeout_idle',
+        );
         return;
       }
       // 被信号杀死时 code 是 null。写成「进程退出码 null」既不是我们发起的
       // 取消，也不是普通非零退出，而是崩溃或被系统清理，得单独说清楚。
       if (code === null && signalName) {
-        finish(STATES.FAILED, null, `进程被信号 ${signalName} 终止（不是 icolink 主动取消，可能是崩溃或被系统清理）`, 'crashed');
+        finish(
+          STATES.FAILED,
+          null,
+          `进程被信号 ${signalName} 终止（不是 icolink 主动取消，可能是崩溃或被系统清理）`,
+          'crashed',
+        );
         return;
       }
       if (code !== 0) {
@@ -1047,15 +1143,25 @@ export function executeHarness({
       // 未登录、缺凭据、模型没配好时，不少 CLI 照样以 0 退出，只在输出里留一句提示。
       // 这种「假成功」会把协作结论和汇总都带偏，必须按失败上报。
       if (looksLikeSetupFailure(output)) {
-        finish(STATES.FAILED, code, '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出', 'not_ready');
+        finish(
+          STATES.FAILED,
+          code,
+          '这个 Harness 还没就绪（登录、凭据或模型配置缺一项），本次没有拿到真正的产出',
+          'not_ready',
+        );
         return;
       }
       if (!output.trim()) {
         // 空输出的原因不止一种，别一律往 stdin 上推。指令走 argv 的 CLI 根本
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
-        finish(STATES.FAILED, code, invocation.stdioPrompt
-          ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
-          : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。', 'empty_output');
+        finish(
+          STATES.FAILED,
+          code,
+          invocation.stdioPrompt
+            ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
+            : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。',
+          'empty_output',
+        );
         return;
       }
       finish(STATES.COMPLETED, code, '', 'ok');

@@ -88,7 +88,5 @@ export function explainFailure(failure, fallbackText = '') {
 /** 给任务行用的一行摘要：标题 + 原因，原文留在 title 属性里。 */
 export function shortFailureText(failure, fallbackText = '') {
   const info = explainFailure(failure, fallbackText);
-  return info.raw && info.raw !== info.title
-    ? `${info.title} · ${info.raw}`
-    : info.title;
+  return info.raw && info.raw !== info.title ? `${info.title} · ${info.raw}` : info.title;
 }

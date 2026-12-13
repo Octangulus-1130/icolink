@@ -56,7 +56,15 @@ export const KINDS = Object.freeze({
   },
 });
 
-export const KIND_ORDER = Object.freeze(['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow']);
+export const KIND_ORDER = Object.freeze([
+  'agent',
+  'verify',
+  'condition',
+  'input',
+  'output',
+  'join',
+  'subflow',
+]);
 
 /** 汇合策略：all 是默认（都等齐），any 任一成功，quorum 够数即可。 */
 export const JOIN_MODES = Object.freeze({
@@ -146,16 +154,17 @@ export function nodesFromTemplate(template) {
     files: Array.isArray(task.files) ? [...task.files] : [],
     condition: task.condition
       ? { ...task.condition }
-      : (task.kind === 'condition' ? { op: 'contains', value: '' } : null),
+      : task.kind === 'condition'
+        ? { op: 'contains', value: '' }
+        : null,
     branch: task.branch ? { ...task.branch } : null,
-    joinMode: task.kind === 'join' ? (task.joinMode || 'all') : null,
-    joinCount: task.kind === 'join' ? (Number(task.joinCount) || 0) : 0,
+    joinMode: task.kind === 'join' ? task.joinMode || 'all' : null,
+    joinCount: task.kind === 'join' ? Number(task.joinCount) || 0 : 0,
     templateId: task.kind === 'subflow' ? String(task.templateId || '') : '',
-    position: task.position
-      && Number.isFinite(Number(task.position.x))
-      && Number.isFinite(Number(task.position.y))
-      ? { x: Number(task.position.x), y: Number(task.position.y) }
-      : null,
+    position:
+      task.position && Number.isFinite(Number(task.position.x)) && Number.isFinite(Number(task.position.y))
+        ? { x: Number(task.position.x), y: Number(task.position.y) }
+        : null,
   }));
 }
 
@@ -236,8 +245,10 @@ export function connect(nodes, fromId, toId, { matches = true } = {}) {
   if (from.kind === 'input' && to.kind !== 'agent' && to.kind !== 'subflow') {
     return { ok: false, nodes, error: '文件输入只能连到任务或子工作流节点' };
   }
-  if ((to.kind === 'verify' || to.kind === 'condition' || to.kind === 'output' || to.kind === 'join')
-    && from.kind !== 'agent') {
+  if (
+    (to.kind === 'verify' || to.kind === 'condition' || to.kind === 'output' || to.kind === 'join') &&
+    from.kind !== 'agent'
+  ) {
     return { ok: false, nodes, error: `${metaOf(to).label}只能由任务节点连入` };
   }
   // 汇合节点的出口只接任务：往下接验证/条件/产出都说不清「谁在等谁」。

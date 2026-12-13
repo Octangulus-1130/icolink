@@ -35,13 +35,16 @@ test('P-309 创建项目：cwd 与文件范围必须落在全局根内', (t) => 
   const work = path.join(base, 'work');
   fs.mkdirSync(work);
   const { store } = makeStore(t, [base]);
-  const result = store.create({
-    name: '公司仓库',
-    cwd: work,
-    allowedRoots: [work],
-    defaultHarnessIds: ['codex', 'claude'],
-    defaultMode: 'lead',
-  }, { globalRoots: [base] });
+  const result = store.create(
+    {
+      name: '公司仓库',
+      cwd: work,
+      allowedRoots: [work],
+      defaultHarnessIds: ['codex', 'claude'],
+      defaultMode: 'lead',
+    },
+    { globalRoots: [base] },
+  );
 
   assert.equal(result.ok, true);
   assert.match(result.project.id, /^prj_[a-z0-9]{8,20}$/);
@@ -59,18 +62,27 @@ test('P-309 项目不能扩大全局授权：根或 cwd 越界都要拒绝', (t)
   fs.mkdirSync(work);
 
   const { store } = makeStore(t, [base]);
-  const badCwd = store.create({ name: '越界目录', cwd: outside, allowedRoots: [outside] }, { globalRoots: [base] });
+  const badCwd = store.create(
+    { name: '越界目录', cwd: outside, allowedRoots: [outside] },
+    { globalRoots: [base] },
+  );
   assert.equal(badCwd.ok, false);
   assert.equal(badCwd.code, 'project_cwd_forbidden');
 
-  const badRoot = store.create({ name: '越界根', cwd: work, allowedRoots: [outside] }, { globalRoots: [base] });
+  const badRoot = store.create(
+    { name: '越界根', cwd: work, allowedRoots: [outside] },
+    { globalRoots: [base] },
+  );
   assert.equal(badRoot.ok, false);
   assert.equal(badRoot.code, 'project_root_forbidden');
 
   // cwd 在全局内、但不在项目自己的文件范围里：项目边界从第一刻就是假的。
   const other = path.join(base, 'other');
   fs.mkdirSync(other);
-  const outsideRoots = store.create({ name: '范围不含 cwd', cwd: work, allowedRoots: [other] }, { globalRoots: [base] });
+  const outsideRoots = store.create(
+    { name: '范围不含 cwd', cwd: work, allowedRoots: [other] },
+    { globalRoots: [base] },
+  );
   assert.equal(outsideRoots.ok, false);
   assert.equal(outsideRoots.code, 'project_cwd_outside_roots');
 });
@@ -86,7 +98,10 @@ test('P-309 默认项目与归档：归档后不再出现在列表，但历史�
   assert.equal(result.ok, true);
   const archived = store.archive(result.project.id, true);
   assert.ok(archived.archivedAt);
-  assert.deepEqual(store.list().map((p) => p.id), [DEFAULT_PROJECT_ID]);
+  assert.deepEqual(
+    store.list().map((p) => p.id),
+    [DEFAULT_PROJECT_ID],
+  );
   assert.equal(store.list({ includeArchived: true }).length, 2);
   assert.ok(store.get(result.project.id), '归档不等于删除，按 id 仍要能取到');
 
@@ -136,7 +151,10 @@ test('P-309 非默认项目范围为空时失败关闭，默认项目才沿用�
   const sub = path.join(base, 'sub');
   fs.mkdirSync(sub);
   const { store } = makeStore(t, [base]);
-  const project = store.create({ name: '收窄', cwd: sub, allowedRoots: [sub] }, { globalRoots: [base] }).project;
+  const project = store.create(
+    { name: '收窄', cwd: sub, allowedRoots: [sub] },
+    { globalRoots: [base] },
+  ).project;
 
   // 模拟配置被改坏 / 旧版本写成空数组：非默认项目不能因此获得全部全局根。
   assert.deepEqual(store.rootsFor({ ...project, allowedRoots: [] }, [base]), []);
@@ -154,9 +172,12 @@ test('P-309 项目根在运行期被换成链接时失败关闭', (t) => {
   const sub = path.join(base, 'proj');
   fs.mkdirSync(sub);
   const { store } = makeStore(t, [base, outside]);
-  const project = store.create({ name: '链接测试', cwd: sub, allowedRoots: [sub] }, {
-    globalRoots: [base, outside],
-  }).project;
+  const project = store.create(
+    { name: '链接测试', cwd: sub, allowedRoots: [sub] },
+    {
+      globalRoots: [base, outside],
+    },
+  ).project;
 
   // 把项目根换成指向 outside 的链接。全局根同时包含 outside，若不比对
   // realpath 是否还是原目录，链接目标就会被当成授权目录。

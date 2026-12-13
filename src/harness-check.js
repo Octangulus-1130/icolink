@@ -27,11 +27,13 @@ export const CHECK_STATUS = Object.freeze({
 });
 
 /** 自检用的最小指令。要求固定回答，才能一眼看出「跑通了」还是「回了别的东西」。 */
-export const SELF_CHECK_PROMPT = '这是一次连通性自检。请只回复两个字母：OK。不要使用任何工具，不要读写文件，不要解释。';
+export const SELF_CHECK_PROMPT =
+  '这是一次连通性自检。请只回复两个字母：OK。不要使用任何工具，不要读写文件，不要解释。';
 export const SELF_CHECK_EXPECT = 'OK';
 
 /** 深度自检（`deep: true`）用的结构化输出指令：只考「能不能按格式回 JSON」。 */
-export const SELF_CHECK_JSON_PROMPT = '这是一次结构化输出自检。请只输出一行 JSON：{"ok":true}。不要解释，不要使用工具，不要读写文件。';
+export const SELF_CHECK_JSON_PROMPT =
+  '这是一次结构化输出自检。请只输出一行 JSON：{"ok":true}。不要解释，不要使用工具，不要读写文件。';
 
 /**
  * 单项能力的结论。
@@ -46,7 +48,10 @@ export const ABILITY_STATUS = Object.freeze({
 });
 
 function digest(text, max = 120) {
-  return String(text || '').replace(/\s+/g, ' ').trim().slice(0, max);
+  return String(text || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
 }
 
 /**
@@ -61,8 +66,9 @@ function digest(text, max = 120) {
 /** 参数存在性：只认本机 probe 到的项。预设声明的不算「验证过」。 */
 function argsStage(profile) {
   if (!profile?.entries) return { ok: false, detail: '没有探测记录' };
-  const probed = Object.values(profile.entries)
-    .filter((item) => item?.source === 'probe' && item.value === true).length;
+  const probed = Object.values(profile.entries).filter(
+    (item) => item?.source === 'probe' && item.value === true,
+  ).length;
   if (probed > 0) return { ok: true, detail: `本机帮助里确认了 ${probed} 项能力` };
   return { ok: false, detail: '帮助里没有确认任何能力（可能未探测或该 CLI 不打印帮助）' };
 }
@@ -95,7 +101,9 @@ async function functionalStage({ harness, execute, cwd, timeoutMs, signal, start
       // 自检不需要密钥；也不该因为某个 Harness 没授权而判它不可用。
       secrets: {},
       extraEnv: {},
-      onChunk: () => { chunks += 1; },
+      onChunk: () => {
+        chunks += 1;
+      },
     });
     const output = String(result?.output || '');
     const ok = result?.state === 'COMPLETED' && output.trim().length > 0;
@@ -103,8 +111,8 @@ async function functionalStage({ harness, execute, cwd, timeoutMs, signal, start
       ok,
       detail: ok
         ? `返回了 ${output.trim().length} 个字符`
-        : (result?.error || result?.reason || `状态 ${result?.state || '未知'}`),
-      durationMs: Number(result?.durationMs) || (Date.now() - started),
+        : result?.error || result?.reason || `状态 ${result?.state || '未知'}`,
+      durationMs: Number(result?.durationMs) || Date.now() - started,
       digest: digest(output),
       // 有没有按约定回 OK 是「模型是否听话」，不是「连通性」。只记录，不参与判定：
       // 有些 CLI 会加一句「好的，OK」，那同样说明它跑通了。
@@ -210,11 +218,17 @@ async function deepStructured({ harness, execute, cwd, timeoutMs, signal }) {
       }
     }
     if (parsed && parsed.ok === true) {
-      return { status: ABILITY_STATUS.VERIFIED, detail: '按约定回了 {"ok":true}', durationMs: Date.now() - started };
+      return {
+        status: ABILITY_STATUS.VERIFIED,
+        detail: '按约定回了 {"ok":true}',
+        durationMs: Date.now() - started,
+      };
     }
     return {
       status: ABILITY_STATUS.FAILED,
-      detail: parsed ? '回了 JSON，但内容不是 {"ok":true}' : `没有回出可解析的 JSON：${digest(output, 80) || '（空）'}`,
+      detail: parsed
+        ? '回了 JSON，但内容不是 {"ok":true}'
+        : `没有回出可解析的 JSON：${digest(output, 80) || '（空）'}`,
       durationMs: Date.now() - started,
     };
   } catch (error) {
@@ -254,9 +268,13 @@ export async function runSelfCheck({
 /** 一句话结论，给界面与日志用。 */
 export function describeSelfCheck(result) {
   switch (result?.status) {
-    case CHECK_STATUS.VERIFIED: return '已实测：参数、启动、功能三级都通过';
-    case CHECK_STATUS.PARTIAL: return '部分验证：CLI 能启动，但未能完成一次真实调用';
-    case CHECK_STATUS.FAILED: return '未通过：CLI 无法启动';
-    default: return '未做运行时验证';
+    case CHECK_STATUS.VERIFIED:
+      return '已实测：参数、启动、功能三级都通过';
+    case CHECK_STATUS.PARTIAL:
+      return '部分验证：CLI 能启动，但未能完成一次真实调用';
+    case CHECK_STATUS.FAILED:
+      return '未通过：CLI 无法启动';
+    default:
+      return '未做运行时验证';
   }
 }

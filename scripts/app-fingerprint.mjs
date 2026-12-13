@@ -150,8 +150,8 @@ export function describeDrift(sourceRoot, appDir) {
 
   // 总指纹由 files 表决定，所以正常情况下两者同步。仍然把三个明细一起纳入
   // 判断：万一出现「指纹文件被手写成了当前源码值」这种局面，也不会被判成一致。
-  const ok = source.digest === installed
-    && changed.length === 0 && missing.length === 0 && extra.length === 0;
+  const ok =
+    source.digest === installed && changed.length === 0 && missing.length === 0 && extra.length === 0;
 
   return {
     ok,

@@ -113,10 +113,14 @@ export class WorkflowStore {
   }
 
   #save() {
-    this.#writeJson(this.#file, {
-      version: SCHEMA_VERSION,
-      workflows: [...this.#items.values()],
-    }, 0o600);
+    this.#writeJson(
+      this.#file,
+      {
+        version: SCHEMA_VERSION,
+        workflows: [...this.#items.values()],
+      },
+      0o600,
+    );
   }
 
   /**
@@ -166,7 +170,9 @@ export class WorkflowStore {
     // 子工作流要能查「引用的模板在不在」：模板库自己就是那份清单。
     // 同时把模板库当解析器交进去：保存时就按展开后的整图校验一次，
     // 别等用户点运行才发现「展开后超过 32 个任务 / 子图里有悬空依赖」。
-    const templateIds = this.list().map((item) => item.id).filter((id) => id !== template.id);
+    const templateIds = this.list()
+      .map((item) => item.id)
+      .filter((id) => id !== template.id);
     const verdict = validateTemplate(template, {
       harnessIds,
       templateIds,
@@ -203,13 +209,16 @@ export class WorkflowStore {
     const existing = this.get(id);
     if (!existing) return { ok: false, error: '找不到这个模板', code: 'workflow_missing' };
     const source = patch && typeof patch === 'object' ? patch : {};
-    const merged = normalizeTemplate({
-      ...existing,
-      ...source,
-      // 显式给了 graph 就用新的；没给就保留原来的图。
-      graph: source.graph && typeof source.graph === 'object' ? source.graph : existing.graph,
-      createdAt: existing.createdAt,
-    }, { id: existing.id, version: existing.version + 1 });
+    const merged = normalizeTemplate(
+      {
+        ...existing,
+        ...source,
+        // 显式给了 graph 就用新的；没给就保留原来的图。
+        graph: source.graph && typeof source.graph === 'object' ? source.graph : existing.graph,
+        createdAt: existing.createdAt,
+      },
+      { id: existing.id, version: existing.version + 1 },
+    );
     const checked = this.#check(merged, harnessIds);
     if (!checked.ok) return checked;
     return this.#commit(() => {
@@ -235,10 +244,13 @@ export class WorkflowStore {
     if (this.#items.size >= WORKFLOW_LIMITS.maxTemplates) {
       return { ok: false, error: `模板最多 ${WORKFLOW_LIMITS.maxTemplates} 个`, code: 'workflow_limit' };
     }
-    const copy = normalizeTemplate({
-      ...existing,
-      name: `${existing.name}（副本）`,
-    }, { id: newWorkflowId(), version: 1 });
+    const copy = normalizeTemplate(
+      {
+        ...existing,
+        name: `${existing.name}（副本）`,
+      },
+      { id: newWorkflowId(), version: 1 },
+    );
     const checked = this.#check(copy, harnessIds);
     if (!checked.ok) return checked;
     return this.#commit(() => {

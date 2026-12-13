@@ -475,9 +475,13 @@ export class Board {
     const entry = state.entries.get(stepId);
     if (!entry || entry.chars >= PER_FILE_LIMIT) return null;
 
-    const body = stream === 'sub'
-      ? String(text).split(/(?<=\n)/).map((line) => (line ? `> ${line}` : line)).join('')
-      : String(text);
+    const body =
+      stream === 'sub'
+        ? String(text)
+            .split(/(?<=\n)/)
+            .map((line) => (line ? `> ${line}` : line))
+            .join('')
+        : String(text);
 
     const key = `${stepId}:${stream}`;
     const buffer = state.pending.get(key) || '';
@@ -575,16 +579,19 @@ export class Board {
       '## 参与者',
     ];
     for (const entry of state.entries.values()) {
-      const stateText = {
-        waiting: '尚未开始',
-        running: '输出中',
-        ok: '已完成',
-        failed: '失败',
-        empty: '无输出',
-        timed_out: '超时',
-        cancelled: '已取消',
-      }[entry.status] || entry.status;
-      lines.push(`- ${entry.name}${entry.label ? ` · ${entry.label}` : ''}（${stateText}，${entry.chars} 字）→ ${entry.file}`);
+      const stateText =
+        {
+          waiting: '尚未开始',
+          running: '输出中',
+          ok: '已完成',
+          failed: '失败',
+          empty: '无输出',
+          timed_out: '超时',
+          cancelled: '已取消',
+        }[entry.status] || entry.status;
+      lines.push(
+        `- ${entry.name}${entry.label ? ` · ${entry.label}` : ''}（${stateText}，${entry.chars} 字）→ ${entry.file}`,
+      );
     }
     lines.push('', '## 各参与者最新片段');
     for (const entry of state.entries.values()) {

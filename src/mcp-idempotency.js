@@ -1,7 +1,14 @@
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, closeSync, existsSync, openSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync,
+  appendFileSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { clampInt } from './util.js';
 
@@ -60,7 +67,10 @@ export function idempotencyKeyValid(key) {
  */
 export function fingerprintDispatch(args = {}) {
   const harnesses = Array.isArray(args.harnesses)
-    ? args.harnesses.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean)
+    ? args.harnesses
+        .filter((item) => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter(Boolean)
     : [];
   const ordered = args.mode === 'relay' ? harnesses : [...harnesses].sort();
   const payload = {
@@ -78,9 +88,15 @@ export function fingerprintDispatch(args = {}) {
 }
 
 export class IdempotencyStore {
-  constructor(file, {
-    ttlMs = TTL_MS, maxEntries = MAX_ENTRIES, now = () => Date.now(), lockWaitMs = APPEND_LOCK_WAIT_MS,
-  } = {}) {
+  constructor(
+    file,
+    {
+      ttlMs = TTL_MS,
+      maxEntries = MAX_ENTRIES,
+      now = () => Date.now(),
+      lockWaitMs = APPEND_LOCK_WAIT_MS,
+    } = {},
+  ) {
     this.file = file;
     this.ttlMs = clampInt(ttlMs, 60_000, 7 * 24 * 60 * 60 * 1000, TTL_MS);
     this.maxEntries = clampInt(maxEntries, 20, 5000, MAX_ENTRIES);
@@ -310,8 +326,9 @@ export class IdempotencyStore {
     // 按「记住的时间」取最新 N 条，而不是按插入顺序：压缩时会把盘上别的
     // 进程写的条目合并进来，它们的插入顺序在末尾、时间却可能更早，按顺序
     // 裁会先删掉真正最新的那几条。
-    const ordered = [...this.entries.entries()]
-      .sort((a, b) => (Number(a[1].at) || 0) - (Number(b[1].at) || 0));
+    const ordered = [...this.entries.entries()].sort(
+      (a, b) => (Number(a[1].at) || 0) - (Number(b[1].at) || 0),
+    );
     this.entries = new Map(ordered.slice(-this.maxEntries));
   }
 
@@ -406,7 +423,10 @@ export class IdempotencyStore {
       token = acquired.token;
     }
     this.pending.set(key, {
-      hash: hash || '', at: this.now(), lock, token,
+      hash: hash || '',
+      at: this.now(),
+      lock,
+      token,
     });
     // 落一行 pending：其它进程（以及本进程重启后）能看出「有人正在提交」。
     const persisted = this.#append({ key, pending: true, hash: hash || '', at: this.now() });
@@ -539,7 +559,10 @@ export class IdempotencyStore {
       // 内存里已经有这条：本进程内重试仍会复用同一个 runId；跨进程/重启后
       // 不保证，调用方必须把「没有落盘」这件事告诉用户。
       return {
-        key, runId, ok: false, error: this.lastError || '未知错误',
+        key,
+        runId,
+        ok: false,
+        error: this.lastError || '未知错误',
       };
     }
     return { key, runId, ok: true };

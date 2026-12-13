@@ -91,9 +91,10 @@ function readWindowState() {
 
 function writeWindowState() {
   if (!mainWindow || mainWindow.isDestroyed() || !STATE_FILE) return;
-  const bounds = mainWindow.isMaximized() || mainWindow.isFullScreen()
-    ? mainWindow.getNormalBounds()
-    : mainWindow.getBounds();
+  const bounds =
+    mainWindow.isMaximized() || mainWindow.isFullScreen()
+      ? mainWindow.getNormalBounds()
+      : mainWindow.getBounds();
   const payload = {
     x: bounds.x,
     y: bounds.y,
@@ -309,34 +310,40 @@ function emitShortcutResult(payload) {
 function writeShortcutAndExit() {
   const { name } = parseShortcutArgs(process.argv);
 
-  app.whenReady().then(() => {
-    try {
-      assertShortcutName(name);
-      // 桌面目录交给系统判断，OneDrive 重定向过也不会写错地方。
-      const target = path.join(app.getPath('desktop'), `${name}.lnk`);
-      const done = writeShortcut({
-        shell,
-        lnkPath: target,
-        exePath: process.execPath,
-        // 打包后 ROOT 就是 resources/app，图标在它下面的 public/ 里。
-        appRoot: ROOT,
-      });
-      emitShortcutResult({
-        ok: true, lnkPath: done.lnkPath, target: done.target, size: done.size,
-      });
-      app.exit(0);
-    } catch (error) {
-      const message = error?.message || String(error);
+  app
+    .whenReady()
+    .then(() => {
+      try {
+        assertShortcutName(name);
+        // 桌面目录交给系统判断，OneDrive 重定向过也不会写错地方。
+        const target = path.join(app.getPath('desktop'), `${name}.lnk`);
+        const done = writeShortcut({
+          shell,
+          lnkPath: target,
+          exePath: process.execPath,
+          // 打包后 ROOT 就是 resources/app，图标在它下面的 public/ 里。
+          appRoot: ROOT,
+        });
+        emitShortcutResult({
+          ok: true,
+          lnkPath: done.lnkPath,
+          target: done.target,
+          size: done.size,
+        });
+        app.exit(0);
+      } catch (error) {
+        const message = error?.message || String(error);
+        emitShortcutResult({ ok: false, error: message });
+        console.error(`icolink: ${message}`);
+        app.exit(1);
+      }
+    })
+    .catch((error) => {
+      const message = error?.stack || String(error);
       emitShortcutResult({ ok: false, error: message });
       console.error(`icolink: ${message}`);
       app.exit(1);
-    }
-  }).catch((error) => {
-    const message = error?.stack || String(error);
-    emitShortcutResult({ ok: false, error: message });
-    console.error(`icolink: ${message}`);
-    app.exit(1);
-  });
+    });
 }
 
 app.on('before-quit', async (event) => {
@@ -363,7 +370,10 @@ app.on('before-quit', async (event) => {
   try {
     const { active, failed } = cancelActiveRuns(core?.orchestrator, core?.store?.list(50));
     if (failed.length) {
-      console.warn('[icolink] 关窗时有运行没能取消：', failed.map((item) => `${item.id} ${item.error}`).join('；'));
+      console.warn(
+        '[icolink] 关窗时有运行没能取消：',
+        failed.map((item) => `${item.id} ${item.error}`).join('；'),
+      );
     }
     if (active.length) await new Promise((resolve) => setTimeout(resolve, 700));
   } catch {
@@ -394,8 +404,11 @@ if (mode === 'shortcut') {
   // 这里必须直接退出，走 app.quit() 会进入 before-quit 的异步收尾而挂住。
   app.exit(0);
 } else {
-  app.whenReady().then(boot).catch((error) => {
-    dialog.showErrorBox('icolink 启动失败', String(error?.stack || error));
-    app.exit(1);
-  });
+  app
+    .whenReady()
+    .then(boot)
+    .catch((error) => {
+      dialog.showErrorBox('icolink 启动失败', String(error?.stack || error));
+      app.exit(1);
+    });
 }

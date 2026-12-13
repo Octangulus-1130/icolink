@@ -15,11 +15,17 @@ function tempDir(t, prefix = 'icolink-audit-perm-') {
 
 function readAll(auditDir) {
   if (!fs.existsSync(auditDir)) return [];
-  return fs.readdirSync(auditDir)
+  return fs
+    .readdirSync(auditDir)
     .filter((name) => name.endsWith('.jsonl'))
     .sort()
-    .flatMap((name) => fs.readFileSync(path.join(auditDir, name), 'utf8')
-      .split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(auditDir, name), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    );
 }
 
 async function boot(t) {
@@ -100,17 +106,32 @@ test('保留联动：调小审计保留天数会当场删除整月文件并回 r
 test('MCP 合并：?mcp=1 时把调用与权限变更并进同一视图', async (t) => {
   const { base, token, dataDir } = await boot(t);
   const mcpFile = path.join(dataDir, 'mcp-audit.json');
-  fs.writeFileSync(mcpFile, [
-    JSON.stringify({
-      type: 'call', at: '2026-02-20T10:00:00.000Z', clientId: 'work',
-      tool: 'icolink_dispatch', action: 'dispatch', runId: 'run_abcd1234',
-      projectId: '', ok: true, code: '', note: '',
-    }),
-    JSON.stringify({
-      type: 'change', at: '2026-02-20T11:00:00.000Z', actor: 'cli',
-      clientId: 'work', change: 'update', before: null, after: null,
-    }),
-  ].join('\n'));
+  fs.writeFileSync(
+    mcpFile,
+    [
+      JSON.stringify({
+        type: 'call',
+        at: '2026-02-20T10:00:00.000Z',
+        clientId: 'work',
+        tool: 'icolink_dispatch',
+        action: 'dispatch',
+        runId: 'run_abcd1234',
+        projectId: '',
+        ok: true,
+        code: '',
+        note: '',
+      }),
+      JSON.stringify({
+        type: 'change',
+        at: '2026-02-20T11:00:00.000Z',
+        actor: 'cli',
+        clientId: 'work',
+        change: 'update',
+        before: null,
+        after: null,
+      }),
+    ].join('\n'),
+  );
 
   const res = await fetch(`${base}/api/audit?mcp=1&type=tool`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -127,10 +148,20 @@ test('MCP 合并：?mcp=1 时把调用与权限变更并进同一视图', async 
 
 test('MCP 合并：默认查询不合并，避免改变分页语义', async (t) => {
   const { base, token, dataDir } = await boot(t);
-  fs.writeFileSync(path.join(dataDir, 'mcp-audit.json'), `${JSON.stringify({
-    type: 'call', at: '2026-02-20T10:00:00.000Z', clientId: 'work',
-    tool: 'icolink_dispatch', action: 'dispatch', runId: '', ok: true, code: '', note: '',
-  })}\n`);
+  fs.writeFileSync(
+    path.join(dataDir, 'mcp-audit.json'),
+    `${JSON.stringify({
+      type: 'call',
+      at: '2026-02-20T10:00:00.000Z',
+      clientId: 'work',
+      tool: 'icolink_dispatch',
+      action: 'dispatch',
+      runId: '',
+      ok: true,
+      code: '',
+      note: '',
+    })}\n`,
+  );
 
   const res = await fetch(`${base}/api/audit`, {
     headers: { Authorization: `Bearer ${token}` },

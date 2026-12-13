@@ -33,7 +33,10 @@ const CANDIDATES = [
 
 test('O-205 证据：四种等级不能混淆', () => {
   const p = profile({
-    jsonOutput: 'probe', streaming: 'declared', tools: false, mcp: null,
+    jsonOutput: 'probe',
+    streaming: 'declared',
+    tools: false,
+    mcp: null,
   });
   assert.equal(evidenceOf(p, 'jsonOutput'), EVIDENCE.PROVEN);
   assert.equal(evidenceOf(p, 'streaming'), EVIDENCE.DECLARED);
@@ -114,7 +117,14 @@ test('O-205 排序：历史完成率高的优先', () => {
 
 test('O-205 排序：分数相同时按 id 稳定排序，不能这次甲下次乙', () => {
   const first = assignHarness({ requires: [] }, CANDIDATES, {});
-  const second = assignHarness({ requires: [] }, [{ id: 'b', name: '乙' }, { id: 'a', name: '甲' }], {});
+  const second = assignHarness(
+    { requires: [] },
+    [
+      { id: 'b', name: '乙' },
+      { id: 'a', name: '甲' },
+    ],
+    {},
+  );
   assert.equal(first.harnessId, second.harnessId, '同样的输入必须得到同样的选择');
 });
 
@@ -142,7 +152,10 @@ test('O-205 指定：点名的人被明确淘汰时改用别人，并说明', ()
 
 test('O-205 理由：全是未验证能力时必须说出来，不能包装成「已确认」', () => {
   const result = assignHarness({ requires: ['jsonOutput', 'tools'] }, [CANDIDATES[0]], {});
-  assert.ok(result.reasons.some((line) => line.includes('没有验证依据')), result.reasons.join('|'));
+  assert.ok(
+    result.reasons.some((line) => line.includes('没有验证依据')),
+    result.reasons.join('|'),
+  );
   assert.ok(result.reasons.every((line) => !line.includes('已实测确认')));
 });
 
@@ -185,7 +198,13 @@ test('O-205 接入：一个都不满足时返回 null，让调度层记成失败
 test('O-206 分配器要认调度器传来的备用执行者，不能被任务默认值盖回去', async () => {
   let seen = null;
   const assign = createAssigner(async () => {
-    seen = { candidates: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }], profiles: {} };
+    seen = {
+      candidates: [
+        { id: 'a', name: '甲' },
+        { id: 'b', name: '乙' },
+      ],
+      profiles: {},
+    };
     return seen;
   });
   const task = { id: 't1', requires: [], assignedHarness: 'a' };

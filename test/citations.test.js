@@ -16,7 +16,10 @@ const MATERIALS = [
 
 test('A-408 引用解析：三种写法都能认，重复的只留一次', () => {
   const refs = parseCitations('据材料 [M1]；另见 [M1:2-3] 与重复 [M1:2-3]，以及 [M2:5]');
-  assert.deepEqual(refs.map((item) => item.raw), ['[M1]', '[M1:2-3]', '[M2:5]']);
+  assert.deepEqual(
+    refs.map((item) => item.raw),
+    ['[M1]', '[M1:2-3]', '[M2:5]'],
+  );
 });
 
 test('A-408 引用解析：单行会归一成 from=to，无行号时 from=0', () => {
@@ -56,10 +59,13 @@ test('A-408 引用校验：不存在的编号、没有正文的材料都判无�
 });
 
 test('A-408 引用落库：条数有界、无效引用保留原因', () => {
-  const resolved = resolveCitations([
-    { id: 'M1', from: 1, to: 1 },
-    { id: 'M9', from: 0, to: 0 },
-  ], MATERIALS);
+  const resolved = resolveCitations(
+    [
+      { id: 'M1', from: 1, to: 1 },
+      { id: 'M9', from: 0, to: 0 },
+    ],
+    MATERIALS,
+  );
   const record = citationsForRecord(resolved);
   assert.equal(record.length, 2);
   assert.equal(record[0].valid, true);
@@ -72,12 +78,14 @@ test('A-408 引用校验：正文被截断时，越界行号不能报「这份�
   // Agent 读的是全文（纯文本副本），它引用第 200 行是合理的；但内存里的
   // 正文只注入了前 12000 字。把「我们读过的行数」说成「这份材料的总行数」
   // 会把一条正确的引用记成造假。
-  const truncated = [{
-    id: 'M1',
-    status: 'text',
-    truncated: true,
-    text: Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行`).join('\n'),
-  }];
+  const truncated = [
+    {
+      id: 'M1',
+      status: 'text',
+      truncated: true,
+      text: Array.from({ length: 120 }, (_, i) => `第 ${i + 1} 行`).join('\n'),
+    },
+  ];
   const [resolved] = resolveCitations([{ id: 'M1', from: 200, to: 201 }], truncated);
   assert.equal(resolved.valid, false);
   assert.match(resolved.reason, /可校验范围/);

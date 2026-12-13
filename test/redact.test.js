@@ -36,7 +36,10 @@ async function withTempDir(fn) {
     // 另一个进程拿着，立刻删就是 EBUSY。重试几次即可，别把它当测试失败——
     // 这条曾经随机红过，看起来像脱敏有问题，其实只是清理撞车。
     await rm(dir, {
-      recursive: true, force: true, maxRetries: 5, retryDelay: 50,
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 50,
     });
   }
 }
@@ -201,7 +204,14 @@ test('S-112 黑板落盘：Agent 回显的令牌与指令原文都要被抹掉',
       assert.doesNotMatch(entry, /gateway-token-9f3a2b7c/, '黑板正文里出现了明文密钥');
 
       const names = await readdir(path.join(dir, 'run_secret'));
-      const index = await readFile(path.join(dir, 'run_secret', names.find((name) => name.endsWith('.json'))), 'utf8');
+      const index = await readFile(
+        path.join(
+          dir,
+          'run_secret',
+          names.find((name) => name.endsWith('.json')),
+        ),
+        'utf8',
+      );
       assert.doesNotMatch(index, /gateway-token-9f3a2b7c/, '黑板索引里出现了明文密钥');
     });
   } finally {

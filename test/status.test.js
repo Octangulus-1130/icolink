@@ -15,14 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Store, publicRun } from '../src/store.js';
-import {
-  STATES,
-  TASK_STATES,
-  canTransition,
-  isActive,
-  isTerminal,
-  normalizeState,
-} from '../src/status.js';
+import { STATES, TASK_STATES, canTransition, isActive, isTerminal, normalizeState } from '../src/status.js';
 
 function tempStore(t) {
   const file = path.join(os.tmpdir(), `icolink-status-${randomUUID()}.json`);
@@ -55,8 +48,14 @@ function makeRun(store) {
 
 test('F-105 八种基础状态齐全，且只有四种终态', () => {
   assert.deepEqual([...TASK_STATES].sort(), [
-    'CANCELLED', 'COMPLETED', 'FAILED', 'PENDING',
-    'QUEUED', 'RETRYING', 'RUNNING', 'TIMED_OUT',
+    'CANCELLED',
+    'COMPLETED',
+    'FAILED',
+    'PENDING',
+    'QUEUED',
+    'RETRYING',
+    'RUNNING',
+    'TIMED_OUT',
   ]);
   const terminal = TASK_STATES.filter((state) => isTerminal(state));
   assert.deepEqual(terminal.sort(), ['CANCELLED', 'COMPLETED', 'FAILED', 'TIMED_OUT']);

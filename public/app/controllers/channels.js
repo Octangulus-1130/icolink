@@ -15,13 +15,27 @@ let ROLE_TEXT;
 let STEP_TEXT;
 const deps = {};
 
-function stateTone(...args) { return deps.stateTone(...args); }
-function stepText(...args) { return deps.stepText(...args); }
-function roleText(...args) { return deps.roleText(...args); }
-function formatDuration(...args) { return deps.formatDuration(...args); }
-function icon(...args) { return deps.icon(...args); }
-function downloadStepOutput(...args) { return deps.downloadStepOutput(...args); }
-function copyText(...args) { return deps.copyText(...args); }
+function stateTone(...args) {
+  return deps.stateTone(...args);
+}
+function stepText(...args) {
+  return deps.stepText(...args);
+}
+function roleText(...args) {
+  return deps.roleText(...args);
+}
+function formatDuration(...args) {
+  return deps.formatDuration(...args);
+}
+function icon(...args) {
+  return deps.icon(...args);
+}
+function downloadStepOutput(...args) {
+  return deps.downloadStepOutput(...args);
+}
+function copyText(...args) {
+  return deps.copyText(...args);
+}
 
 export function createChannelsController(ctx) {
   Object.assign(deps, ctx);

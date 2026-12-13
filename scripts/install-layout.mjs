@@ -59,8 +59,8 @@ export function resolveInstallDir(argv = [], env = process.env) {
   const fallback = defaultInstallDir(env);
   if (!fallback) {
     throw new Error(
-      'LOCALAPPDATA 不可用（未设置、相对路径或网络路径），无法确定安装目录；'
-      + '用 --out <绝对目录> 显式指定。',
+      'LOCALAPPDATA 不可用（未设置、相对路径或网络路径），无法确定安装目录；' +
+        '用 --out <绝对目录> 显式指定。',
     );
   }
   return fallback;

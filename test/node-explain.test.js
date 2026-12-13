@@ -49,9 +49,12 @@ test('UI-05 汇合 quorum：至少 2，负数/NaN 不产生「至少 0 个」', 
 });
 
 test('UI-05 汇合：上游名单原样带回，供界面写「来自谁」', () => {
-  const info = explainNode({ kind: 'join', joinMode: 'all' }, {
-    upstream: [{ id: 'a', title: '审查' }, '构建', { id: 'c' }],
-  });
+  const info = explainNode(
+    { kind: 'join', joinMode: 'all' },
+    {
+      upstream: [{ id: 'a', title: '审查' }, '构建', { id: 'c' }],
+    },
+  );
   assert.deepEqual(info.params.upstream, ['审查', '构建', 'c']);
 });
 

@@ -60,7 +60,7 @@ export function stateLabel(value) {
     CANCELLED: '已停止',
     SKIPPED: '已跳过',
   };
-  return map[value] ? t(map[value]) : (value || t('已触发'));
+  return map[value] ? t(map[value]) : value || t('已触发');
 }
 
 /** 跳过原因 → 一句能指导下一步的话。详情保留原文，英文界面也不吞证据。 */

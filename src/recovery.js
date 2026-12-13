@@ -30,9 +30,13 @@ const MAX_CHECKPOINTS = 50;
 const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
-const list = (value, maxItems, maxLength) => (Array.isArray(value)
-  ? value.filter((item) => typeof item === 'string').slice(0, maxItems).map((item) => item.slice(0, maxLength))
-  : []);
+const list = (value, maxItems, maxLength) =>
+  Array.isArray(value)
+    ? value
+        .filter((item) => typeof item === 'string')
+        .slice(0, maxItems)
+        .map((item) => item.slice(0, maxLength))
+    : [];
 
 /** 检查点里的任务：与落盘图同一个形状，续跑计划可以直接读。 */
 function compactTask(task) {
@@ -50,37 +54,41 @@ function compactTask(task) {
     // 复核与重试策略也要带：丢了它们，恢复出来的任务会静默跳过复核、
     // 备用执行者也失效——用户以为「接着跑」，实际换了另一套规则。
     reviewer: text(task.reviewer, 40),
-    reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
-      ? { maxRevisions: Math.max(0, Math.min(8, Number(task.reviewPolicy.maxRevisions) || 0)) }
-      : { maxRevisions: 0 },
-    retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
-      ? {
-        maxAttempts: Math.max(1, Math.min(5, Number(task.retryPolicy.maxAttempts) || 1)),
-        fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
-      }
-      : null,
+    reviewPolicy:
+      task.reviewPolicy && typeof task.reviewPolicy === 'object'
+        ? { maxRevisions: Math.max(0, Math.min(8, Number(task.reviewPolicy.maxRevisions) || 0)) }
+        : { maxRevisions: 0 },
+    retryPolicy:
+      task.retryPolicy && typeof task.retryPolicy === 'object'
+        ? {
+            maxAttempts: Math.max(1, Math.min(5, Number(task.retryPolicy.maxAttempts) || 1)),
+            fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+          }
+        : null,
     artifacts: list(task.artifacts, 12, 200),
     attempts: Number.isFinite(Number(task.attempts)) ? Number(task.attempts) : 0,
     error: text(task.error, 200),
     needsHuman: task.needsHuman === true,
     skipped: task.skipped === true,
     conditionEvaluated: task.conditionEvaluated === true,
-    when: task.when && typeof task.when === 'object'
-      ? {
-        ref: text(task.when.ref, 40),
-        op: text(task.when.op, 16),
-        value: text(task.when.value, 200),
-        negate: task.when.negate === true,
-      }
-      : null,
+    when:
+      task.when && typeof task.when === 'object'
+        ? {
+            ref: text(task.when.ref, 40),
+            op: text(task.when.op, 16),
+            value: text(task.when.value, 200),
+            negate: task.when.negate === true,
+          }
+        : null,
     // 汇合策略同样要带回：丢了它，恢复出来的图会退回「都等齐」。
-    join: task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
-      ? {
-        mode: task.join.mode,
-        count: Math.max(1, Math.min(32, Number(task.join.count) || 1)),
-        ...(task.join.done ? { done: Math.min(task.join.done, Number(task.join.count) || 1) } : {}),
-      }
-      : null,
+    join:
+      task.join && (task.join.mode === 'any' || task.join.mode === 'quorum')
+        ? {
+            mode: task.join.mode,
+            count: Math.max(1, Math.min(32, Number(task.join.count) || 1)),
+            ...(task.join.done ? { done: Math.min(task.join.done, Number(task.join.count) || 1) } : {}),
+          }
+        : null,
     // 完整输出不进检查点：每任务 4000 字 × 32 个，写一次就是 128 KB，
     // 而恢复判断只用得到状态与文件引用。摘要足够表明「它交出过东西」。
     outputDigest: text(task.output ?? task.outputDigest, 120),
@@ -93,9 +101,7 @@ function compactTask(task) {
 /** 从运行 + 图快照造一份检查点。 */
 export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() } = {}) {
   if (!run || !snapshot) return null;
-  const tasks = (Array.isArray(snapshot.tasks) ? snapshot.tasks : [])
-    .map(compactTask)
-    .filter(Boolean);
+  const tasks = (Array.isArray(snapshot.tasks) ? snapshot.tasks : []).map(compactTask).filter(Boolean);
   return {
     schema: CHECKPOINT_SCHEMA,
     runId: run.id,
@@ -130,8 +136,9 @@ export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() 
 export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
   // 非对象项直接跳过：一份「合法 JSON、错误形状」的检查点不该让整个
   // 恢复列表 500，那样前端连提示条都出不来。
-  const tasks = (Array.isArray(checkpoint?.tasks) ? checkpoint.tasks : [])
-    .filter((task) => task && typeof task === 'object' && typeof task.id === 'string');
+  const tasks = (Array.isArray(checkpoint?.tasks) ? checkpoint.tasks : []).filter(
+    (task) => task && typeof task === 'object' && typeof task.id === 'string',
+  );
   const reuse = [];
   const pending = [];
   const interrupted = [];
@@ -406,7 +413,8 @@ export class CheckpointStore {
           at = 0;
         }
         return { full, at };
-      }).sort((a, b) => b.at - a.at);
+      })
+      .sort((a, b) => b.at - a.at);
     let removed = 0;
     // 受保护项占总量：预算要扣掉它们，否则「50 份上限」会被保护项顶穿。
     const present = new Set(names.map((name) => name.replace(/\.json$/, '')));
@@ -435,9 +443,7 @@ export class RecoveryManager {
   /** 正在恢复中的运行：并发请求只允许一个真的动手。 */
   #inflight = new Set();
 
-  constructor({
-    store, orchestrator, checkpoints, autoResume = false, maxAutoAttempts = 1,
-  }) {
+  constructor({ store, orchestrator, checkpoints, autoResume = false, maxAutoAttempts = 1 }) {
     this.store = store;
     this.orchestrator = orchestrator;
     this.checkpoints = checkpoints;
@@ -528,7 +534,9 @@ export class RecoveryManager {
   /** 自动恢复所有 `auto` 条目。默认关闭，只在显式开启时调用。 */
   async autoRecoverAll({ limit = 3 } = {}) {
     const done = [];
-    for (const entry of this.scan().filter((item) => item.action === 'auto').slice(0, limit)) {
+    for (const entry of this.scan()
+      .filter((item) => item.action === 'auto')
+      .slice(0, limit)) {
       try {
         const result = await this.recover(entry.runId, { reason: '进程异常退出后自动恢复' });
         done.push({ runId: entry.runId, ok: result.ok !== false, childRunId: result.run?.id || null });
@@ -597,7 +605,8 @@ export class RecoveryManager {
     };
     let result = tryCreate();
     if (result.ok) return result;
-    if (result.code !== 'EEXIST') return { ok: false, path: '', reason: `无法创建恢复锁：${result.error?.message || result.error}` };
+    if (result.code !== 'EEXIST')
+      return { ok: false, path: '', reason: `无法创建恢复锁：${result.error?.message || result.error}` };
     // 锁可能是崩溃进程留下的：读 pid，进程已死就清掉重试一次。
     try {
       const pid = Number(fs.readFileSync(file, 'utf8').trim());
@@ -657,7 +666,10 @@ export class RecoveryManager {
         blocked: [...plan.interrupted, ...plan.failed, ...plan.blocked],
       });
       return {
-        ok: false, needsConfirmation: true, plan, error: plan.reason,
+        ok: false,
+        needsConfirmation: true,
+        plan,
+        error: plan.reason,
       };
     }
 
@@ -776,9 +788,10 @@ export class RecoveryManager {
   }
 
   /** 在运行记录上写恢复结论，并推一条事件。 */
-  #settle(run, {
-    state, reason, plan = null, childRunId = '', blocked = [], at = new Date().toISOString(), attempt = 0,
-  }) {
+  #settle(
+    run,
+    { state, reason, plan = null, childRunId = '', blocked = [], at = new Date().toISOString(), attempt = 0 },
+  ) {
     const recovery = {
       state,
       reason: String(reason || '').slice(0, 300),
@@ -788,12 +801,12 @@ export class RecoveryManager {
       blocked: blocked.slice(0, 12),
       counts: plan
         ? {
-          reuse: plan.reuse.length,
-          pending: plan.pending.length,
-          interrupted: plan.interrupted.length,
-          failed: plan.failed.length,
-          blocked: plan.blocked.length,
-        }
+            reuse: plan.reuse.length,
+            pending: plan.pending.length,
+            interrupted: plan.interrupted.length,
+            failed: plan.failed.length,
+            blocked: plan.blocked.length,
+          }
         : null,
     };
     this.store.setRecovery(run.id, recovery);

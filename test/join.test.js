@@ -18,9 +18,7 @@ import { TASK_STATUS, normalizeGraph, normalizeTask } from '../src/task-graph/sc
 import { TaskGraph } from '../src/task-graph/graph.js';
 import { evaluateCondition } from '../src/task-graph/condition.js';
 import { compileWorkflowTasks, normalizeTemplate, validateTemplate } from '../src/workflows/schema.js';
-import {
-  KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft,
-} from '../public/workflow-model.js';
+import { KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft } from '../public/workflow-model.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -52,9 +50,15 @@ function templateWith(joinMode, joinCount = 2) {
 test('Join 归一化：all 不落字段，any 固定 1，quorum 夹到 1..32', () => {
   assert.equal(normalizeTask({ join: { mode: 'all' } }).join, null);
   assert.deepEqual(normalizeTask({ join: { mode: 'any', count: 9 } }).join, { mode: 'any', count: 1 });
-  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 2.7 } }).join, { mode: 'quorum', count: 2 });
+  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 2.7 } }).join, {
+    mode: 'quorum',
+    count: 2,
+  });
   assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 0 } }).join, { mode: 'quorum', count: 1 });
-  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 99 } }).join, { mode: 'quorum', count: 32 });
+  assert.deepEqual(normalizeTask({ join: { mode: 'quorum', count: 99 } }).join, {
+    mode: 'quorum',
+    count: 32,
+  });
   // 不认识的写法一律当 all：宁可退回「都等齐」，也不要凭猜放行。
   assert.equal(normalizeTask({ join: { mode: 'some' } }).join, null);
   assert.equal(normalizeTask({}).join, null);
@@ -63,37 +67,61 @@ test('Join 归一化：all 不落字段，any 固定 1，quorum 夹到 1..32', (
 /* ── graph：就绪判定 ───────────────────────────────────── */
 
 function joinGraph(mode, count) {
-  return new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      { id: 'c', description: 'C' },
-      { id: 'd', description: '汇合后收口', dependencies: ['a', 'b', 'c'], join: { mode, count } },
-    ],
-  }));
+  return new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        { id: 'c', description: 'C' },
+        { id: 'd', description: '汇合后收口', dependencies: ['a', 'b', 'c'], join: { mode, count } },
+      ],
+    }),
+  );
 }
 
 test('Join all：三条分支都完成才放行（与旧行为一致）', () => {
   const graph = joinGraph('all', 1);
-  graph.start('a'); graph.complete('a', 'ok');
-  graph.start('b'); graph.complete('b', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'd'), false);
-  graph.start('c'); graph.complete('c', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'd'), true);
+  graph.start('a');
+  graph.complete('a', 'ok');
+  graph.start('b');
+  graph.complete('b', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    false,
+  );
+  graph.start('c');
+  graph.complete('c', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    true,
+  );
 });
 
 test('Join any：一条分支完成就放行，其余还在跑也不等', () => {
   const graph = joinGraph('any', 1);
-  graph.start('a'); graph.complete('a', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'd'), true, 'any 不该等其余分支');
+  graph.start('a');
+  graph.complete('a', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    true,
+    'any 不该等其余分支',
+  );
 });
 
 test('Join quorum：够数的瞬间放行，差一个就继续等', () => {
   const graph = joinGraph('quorum', 2);
-  graph.start('a'); graph.complete('a', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'd'), false);
-  graph.start('b'); graph.complete('b', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'd'), true);
+  graph.start('a');
+  graph.complete('a', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    false,
+  );
+  graph.start('b');
+  graph.complete('b', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    true,
+  );
 });
 
 /* ── graph：失败传播 ───────────────────────────────────── */
@@ -130,7 +158,11 @@ test('Join any：跳过的分支不算「成功」', () => {
   // 条件不成立被跳过：状态是 COMPLETED，但它是 skipped。
   graph.complete('a', '');
   graph.get('a').skipped = true;
-  assert.equal(graph.ready().some((task) => task.id === 'd'), false, '跳过的分支不该满足 any');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'd'),
+    false,
+    '跳过的分支不该满足 any',
+  );
 });
 
 test('快照保留 join：落盘/推送丢了它，续跑就变成「都等齐」', () => {
@@ -151,7 +183,10 @@ test('编译 join：下游拿到全部分支依赖与汇合策略', () => {
   assert.deepEqual(c.join, { mode: 'any', count: 1 });
   // 汇合节点本身不产生任务，映射到它牵起来的分支，画布据此显示聚合状态。
   assert.deepEqual([...nodeMap.j].sort(), ['a', 'b']);
-  assert.equal(tasks.some((task) => task.id === 'j'), false);
+  assert.equal(
+    tasks.some((task) => task.id === 'j'),
+    false,
+  );
 });
 
 test('编译 join：all 不带策略字段，行为与普通依赖一致', () => {
@@ -198,11 +233,23 @@ test('画布：join 节点带策略字段往返，不丢配置', () => {
 test('画布：汇合节点的出口只接任务，也不能连回自己的上游', () => {
   const nodes = nodesFromTemplate(templateWith('any'));
   const fresh = {
-    id: 'z', kind: 'agent', title: '新任务', description: '收口之后再做一步',
-    dependencies: [], requires: [], expectedOutput: [], inputArtifacts: [],
+    id: 'z',
+    kind: 'agent',
+    title: '新任务',
+    description: '收口之后再做一步',
+    dependencies: [],
+    requires: [],
+    expectedOutput: [],
+    inputArtifacts: [],
     retryPolicy: { maxAttempts: 2, fallbackHarness: null },
-    reviewPolicy: { maxRevisions: 1 }, when: null, branch: null, files: [],
-    condition: null, joinMode: null, joinCount: 0, position: null,
+    reviewPolicy: { maxRevisions: 1 },
+    when: null,
+    branch: null,
+    files: [],
+    condition: null,
+    joinMode: null,
+    joinCount: 0,
+    position: null,
   };
   const toAgent = connect([...nodes, fresh], 'j', 'z', {});
   assert.equal(toAgent.ok, true, '汇合 → 任务应允许');
@@ -219,7 +266,10 @@ test('画布自检：汇合只有一个上游或数量超过上游数会报出�
   join.dependencies = ['a'];
   join.joinCount = 2;
   const problems = validateDraft(nodes);
-  assert.ok(problems.some((item) => /汇合/.test(item.message)), '应提示汇合配置有问题');
+  assert.ok(
+    problems.some((item) => /汇合/.test(item.message)),
+    '应提示汇合配置有问题',
+  );
 });
 
 /* ── 持久化与续跑 ─────────────────────────────────────── */
@@ -244,7 +294,11 @@ test('汇合策略过一遍磁盘：运行图与设计图都不能丢', async ()
           { id: 'a', title: 'A', status: 'PENDING' },
           { id: 'b', title: 'B', status: 'PENDING' },
           {
-            id: 'c', title: '收口', status: 'PENDING', dependencies: ['a', 'b'], join: { mode: 'quorum', count: 2 },
+            id: 'c',
+            title: '收口',
+            status: 'PENDING',
+            dependencies: ['a', 'b'],
+            join: { mode: 'quorum', count: 2 },
           },
         ],
       },
@@ -253,7 +307,12 @@ test('汇合策略过一遍磁盘：运行图与设计图都不能丢', async ()
           { id: 'a', kind: 'agent', title: 'A' },
           { id: 'b', kind: 'agent', title: 'B' },
           {
-            id: 'j', kind: 'join', title: '汇合', dependencies: ['a', 'b'], joinMode: 'quorum', joinCount: 2,
+            id: 'j',
+            kind: 'join',
+            title: '汇合',
+            dependencies: ['a', 'b'],
+            joinMode: 'quorum',
+            joinCount: 2,
           },
           { id: 'c', kind: 'agent', title: '收口', dependencies: ['j'] },
         ],
@@ -277,42 +336,72 @@ test('汇合策略过一遍磁盘：运行图与设计图都不能丢', async ()
 
 test('续跑带出的 done：any 汇合不必把已满足的条件重新等一遍', () => {
   // 上一张图里 a 成功、b 失败；续跑时 a 变成材料，b 要重跑。
-  const byTask = (join) => new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'b', description: '重跑 B' },
-      { id: 'c', description: '收口', dependencies: ['b'], join },
-    ],
-  }));
+  const byTask = (join) =>
+    new TaskGraph(
+      normalizeGraph({
+        tasks: [
+          { id: 'b', description: '重跑 B' },
+          { id: 'c', description: '收口', dependencies: ['b'], join },
+        ],
+      }),
+    );
 
   const carried = byTask({ mode: 'any', count: 1, done: 1 });
-  assert.equal(carried.ready().some((task) => task.id === 'c'), true, 'any 已经满足过，应立即开跑');
+  assert.equal(
+    carried.ready().some((task) => task.id === 'c'),
+    true,
+    'any 已经满足过，应立即开跑',
+  );
 
   const lost = byTask({ mode: 'any', count: 1 });
-  assert.equal(lost.ready().some((task) => task.id === 'c'), false, '丢了 done 就会重新等 b');
+  assert.equal(
+    lost.ready().some((task) => task.id === 'c'),
+    false,
+    '丢了 done 就会重新等 b',
+  );
 
   // quorum 3：已成功 1 个，剩两条都得成功，不能因为依赖变少就放宽。
-  const quorum = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'b', description: 'B' },
-      { id: 'd', description: 'D' },
-      { id: 'e', description: '收口', dependencies: ['b', 'd'], join: { mode: 'quorum', count: 3, done: 1 } },
-    ],
-  }));
-  quorum.start('b'); quorum.complete('b', 'ok');
-  assert.equal(quorum.ready().some((task) => task.id === 'e'), false);
-  quorum.start('d'); quorum.complete('d', 'ok');
-  assert.equal(quorum.ready().some((task) => task.id === 'e'), true);
+  const quorum = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'b', description: 'B' },
+        { id: 'd', description: 'D' },
+        {
+          id: 'e',
+          description: '收口',
+          dependencies: ['b', 'd'],
+          join: { mode: 'quorum', count: 3, done: 1 },
+        },
+      ],
+    }),
+  );
+  quorum.start('b');
+  quorum.complete('b', 'ok');
+  assert.equal(
+    quorum.ready().some((task) => task.id === 'e'),
+    false,
+  );
+  quorum.start('d');
+  quorum.complete('d', 'ok');
+  assert.equal(
+    quorum.ready().some((task) => task.id === 'e'),
+    true,
+  );
 });
 
 test('done 随快照落盘：1 不会变成 0', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'b', description: 'B' },
-      { id: 'c', description: 'C', dependencies: ['b'], join: { mode: 'any', count: 1, done: 1 } },
-    ],
-  }));
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'b', description: 'B' },
+        { id: 'c', description: 'C', dependencies: ['b'], join: { mode: 'any', count: 1, done: 1 } },
+      ],
+    }),
+  );
   assert.deepEqual(graph.snapshot().tasks.find((task) => task.id === 'c').join, {
-    mode: 'any', count: 1, done: 1,
+    mode: 'any',
+    count: 1,
+    done: 1,
   });
 });
 
@@ -320,20 +409,26 @@ test('done 随快照落盘：1 不会变成 0', () => {
 
 /** a、b 两条分支汇合进 j，j 之后再接 c：专门测「汇合下游」的传播。 */
 function joinedChain() {
-  return new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
-      { id: 'c', description: '收口', dependencies: ['j'] },
-    ],
-  }));
+  return new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+        { id: 'c', description: '收口', dependencies: ['j'] },
+      ],
+    }),
+  );
 }
 
 test('Join any：汇合已经开跑后另一条分支失败，不能阻断它的下游', () => {
   const graph = joinedChain();
-  graph.start('a'); graph.complete('a', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'j'), true);
+  graph.start('a');
+  graph.complete('a', 'ok');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'j'),
+    true,
+  );
   graph.start('j');
 
   // 这正是 any 汇合的常态：第一条分支成功后汇合就开跑，其余分支还在飞。
@@ -343,13 +438,19 @@ test('Join any：汇合已经开跑后另一条分支失败，不能阻断它的
   assert.equal(graph.get('c').status, TASK_STATUS.PENDING, '汇合的下游不该被连带 BLOCKED');
 
   graph.complete('j', 'ok');
-  assert.equal(graph.ready().some((task) => task.id === 'c'), true, '汇合完成后下游照常放行');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'c'),
+    true,
+    '汇合完成后下游照常放行',
+  );
 });
 
 test('Join any：汇合已经完成、另一条分支随后失败，不能把下游标成阻断', () => {
   const graph = joinedChain();
-  graph.start('a'); graph.complete('a', 'ok');
-  graph.start('j'); graph.complete('j', 'ok');
+  graph.start('a');
+  graph.complete('a', 'ok');
+  graph.start('j');
+  graph.complete('j', 'ok');
 
   // 并发窗口里下游还没被调度（PENDING），这时另一条分支才失败。
   // 已完成的汇合是「成功节点」，失败传播必须在这里停住——继续往下走会把
@@ -357,12 +458,17 @@ test('Join any：汇合已经完成、另一条分支随后失败，不能把下
   assert.deepEqual(graph.fail('b', '迟到的失败'), []);
   assert.equal(graph.get('j').status, TASK_STATUS.COMPLETED, '已成功的汇合是传播屏障');
   assert.equal(graph.get('c').status, TASK_STATUS.PENDING, '已完成汇合的下游不该被连带 BLOCKED');
-  assert.equal(graph.ready().some((task) => task.id === 'c'), true, '下游仍然可以照常执行');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'c'),
+    true,
+    '下游仍然可以照常执行',
+  );
 });
 
 test('Join any：一支被跳过、另一支失败，凑不出成功就阻断下游', () => {
   const graph = joinedChain();
-  graph.start('a'); graph.complete('a', '');
+  graph.start('a');
+  graph.complete('a', '');
   // 条件分支被跳过：它「完成」了，但不算一次成功。
   graph.get('a').skipped = true;
   assert.deepEqual(graph.fail('b', '另一支挂了'), ['j', 'c']);
@@ -371,19 +477,26 @@ test('Join any：一支被跳过、另一支失败，凑不出成功就阻断下
 });
 
 test('Join quorum：跳过 + 失败让成功数不够时，汇合与下游一起阻断', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      { id: 'd', description: 'D' },
-      {
-        id: 'j', description: '汇合', dependencies: ['a', 'b', 'd'], join: { mode: 'quorum', count: 2 },
-      },
-      { id: 'c', description: '收口', dependencies: ['j'] },
-    ],
-  }));
-  graph.start('a'); graph.complete('a', 'ok');
-  graph.start('b'); graph.complete('b', '');
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        { id: 'd', description: 'D' },
+        {
+          id: 'j',
+          description: '汇合',
+          dependencies: ['a', 'b', 'd'],
+          join: { mode: 'quorum', count: 2 },
+        },
+        { id: 'c', description: '收口', dependencies: ['j'] },
+      ],
+    }),
+  );
+  graph.start('a');
+  graph.complete('a', 'ok');
+  graph.start('b');
+  graph.complete('b', '');
   graph.get('b').skipped = true;
   // 2/3：a 成功、b 跳过、d 失败 → 只有 1 个成功，凑不够。
   assert.deepEqual(graph.fail('d', '挂了'), ['j', 'c']);
@@ -391,39 +504,51 @@ test('Join quorum：跳过 + 失败让成功数不够时，汇合与下游一起
 });
 
 test('续跑 done：已完成的分支数够数时，剩余分支失败不该把汇合判死', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'b', description: 'B' },
-      {
-        id: 'j', description: '汇合', dependencies: ['b'], join: { mode: 'any', count: 1, done: 1 },
-      },
-      { id: 'c', description: '收口', dependencies: ['j'] },
-    ],
-  }));
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'b', description: 'B' },
+        {
+          id: 'j',
+          description: '汇合',
+          dependencies: ['b'],
+          join: { mode: 'any', count: 1, done: 1 },
+        },
+        { id: 'c', description: '收口', dependencies: ['j'] },
+      ],
+    }),
+  );
   // 上一张图里已经有一条分支成功（done=1），这次只剩 b；b 挂了也不影响
   // 「any 已经满足」这个事实——把汇合判死等于让续跑白丢上一轮成果。
   assert.deepEqual(graph.fail('b', '挂了'), []);
   assert.equal(graph.get('j').status, TASK_STATUS.PENDING);
   assert.equal(graph.get('c').status, TASK_STATUS.PENDING);
-  assert.equal(graph.ready().some((task) => task.id === 'j'), true, 'done 已满足 any，汇合照常可开跑');
+  assert.equal(
+    graph.ready().some((task) => task.id === 'j'),
+    true,
+    'done 已满足 any，汇合照常可开跑',
+  );
 });
 
 test('Join 带 when：够数之后仍要过条件，条件不成立就跳过', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      {
-        id: 'j',
-        description: '汇合',
-        dependencies: ['a', 'b'],
-        join: { mode: 'any', count: 1 },
-        when: { ref: 'a', op: 'contains', value: '复核通过' },
-      },
-      { id: 'c', description: '收口', dependencies: ['j'] },
-    ],
-  }));
-  graph.start('a'); graph.complete('a', { output: '复核通过' });
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        {
+          id: 'j',
+          description: '汇合',
+          dependencies: ['a', 'b'],
+          join: { mode: 'any', count: 1 },
+          when: { ref: 'a', op: 'contains', value: '复核通过' },
+        },
+        { id: 'c', description: '收口', dependencies: ['j'] },
+      ],
+    }),
+  );
+  graph.start('a');
+  graph.complete('a', { output: '复核通过' });
   const get = (id) => graph.get(id);
   // 汇合策略只决定「什么时候开跑」；开跑前还要过 when，两件事不能互相顶替。
   assert.equal(evaluateCondition(graph.get('j'), get, new Set()).action, 'run');
@@ -433,17 +558,21 @@ test('Join 带 when：够数之后仍要过条件，条件不成立就跳过', (
 });
 
 test('Join 之后的复核失败：只阻断自己的下游，不回卷已完成的汇合', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
-      { id: 'c', description: '收口', dependencies: ['j'] },
-      { id: 'd', description: '收口之后', dependencies: ['c'] },
-    ],
-  }));
-  graph.start('a'); graph.complete('a', 'ok');
-  graph.start('j'); graph.complete('j', 'ok');
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        { id: 'j', description: '汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+        { id: 'c', description: '收口', dependencies: ['j'] },
+        { id: 'd', description: '收口之后', dependencies: ['c'] },
+      ],
+    }),
+  );
+  graph.start('a');
+  graph.complete('a', 'ok');
+  graph.start('j');
+  graph.complete('j', 'ok');
   graph.start('c');
   graph.get('c').needsHuman = true;
   // 复核改了几版仍不通过：这是「需要人工处理」的失败，不是上游传播。
@@ -454,20 +583,25 @@ test('Join 之后的复核失败：只阻断自己的下游，不回卷已完成
 });
 
 test('Join 嵌套：内层汇合完成后再接外层汇合，分支迟到失败不会穿透两层', () => {
-  const graph = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'A' },
-      { id: 'b', description: 'B' },
-      { id: 'j1', description: '内层汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
-      { id: 'c', description: '内层收口', dependencies: ['j1'] },
-      { id: 'd', description: 'D' },
-      { id: 'j2', description: '外层汇合', dependencies: ['c', 'd'], join: { mode: 'any', count: 1 } },
-      { id: 'e', description: '外层收口', dependencies: ['j2'] },
-    ],
-  }));
-  graph.start('a'); graph.complete('a', 'ok');
-  graph.start('j1'); graph.complete('j1', 'ok');
-  graph.start('c'); graph.complete('c', 'ok');
+  const graph = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'A' },
+        { id: 'b', description: 'B' },
+        { id: 'j1', description: '内层汇合', dependencies: ['a', 'b'], join: { mode: 'any', count: 1 } },
+        { id: 'c', description: '内层收口', dependencies: ['j1'] },
+        { id: 'd', description: 'D' },
+        { id: 'j2', description: '外层汇合', dependencies: ['c', 'd'], join: { mode: 'any', count: 1 } },
+        { id: 'e', description: '外层收口', dependencies: ['j2'] },
+      ],
+    }),
+  );
+  graph.start('a');
+  graph.complete('a', 'ok');
+  graph.start('j1');
+  graph.complete('j1', 'ok');
+  graph.start('c');
+  graph.complete('c', 'ok');
 
   // b 迟到失败：内层已成功，不该穿透到 c；外层已有一条成功，也不该判死。
   assert.deepEqual(graph.fail('b', '迟到'), []);
@@ -477,7 +611,10 @@ test('Join 嵌套：内层汇合完成后再接外层汇合，分支迟到失败
   // d 也失败：外层仍有 c 成功，e 照常可跑。
   assert.deepEqual(graph.fail('d', '也挂了'), []);
   assert.equal(graph.get('e').status, TASK_STATUS.PENDING);
-  assert.equal(graph.ready().some((task) => task.id === 'j2'), true);
+  assert.equal(
+    graph.ready().some((task) => task.id === 'j2'),
+    true,
+  );
 });
 
 test('Join any：上游全部被跳过时放行进调度，交给条件求值标成跳过', () => {
@@ -490,7 +627,10 @@ test('Join any：上游全部被跳过时放行进调度，交给条件求值标
   // 跳过不算成功，所以汇合不能被「满足」；但也不能永远 PENDING——
   // 收尾时它会被当成「依赖无法满足」取消，一次「两支都没走到」的流程
   // 会变成整次运行失败。放它过去，condition.js 会按「上游被跳过」跳过它。
-  assert.equal(graph.ready().some((task) => task.id === 'j'), true);
+  assert.equal(
+    graph.ready().some((task) => task.id === 'j'),
+    true,
+  );
 });
 
 test('校验 join：任务同时依赖汇合与其它执行节点要拒绝', () => {
@@ -526,12 +666,28 @@ function ifElseTemplate(joinMode = 'any') {
     graph: {
       tasks: [
         { id: 'a', kind: 'agent', title: 'A', description: '做 A' },
-        { id: 'c1', kind: 'condition', title: '条件', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'] },
         {
-          id: 'b', kind: 'agent', title: 'B', description: '成立时', dependencies: ['c1'], branch: { ref: 'c1', matches: true },
+          id: 'c1',
+          kind: 'condition',
+          title: '条件',
+          condition: { op: 'contains', value: 'PASS' },
+          dependencies: ['a'],
         },
         {
-          id: 'd', kind: 'agent', title: 'D', description: '不成立时', dependencies: ['c1'], branch: { ref: 'c1', matches: false },
+          id: 'b',
+          kind: 'agent',
+          title: 'B',
+          description: '成立时',
+          dependencies: ['c1'],
+          branch: { ref: 'c1', matches: true },
+        },
+        {
+          id: 'd',
+          kind: 'agent',
+          title: 'D',
+          description: '不成立时',
+          dependencies: ['c1'],
+          branch: { ref: 'c1', matches: false },
         },
         { id: 'j', kind: 'join', title: '合流', dependencies: ['b', 'd'], joinMode },
         { id: 'e', kind: 'agent', title: '继续', description: '汇总', dependencies: ['j'] },
@@ -587,5 +743,3 @@ test('Join quorum：被跳过的分支不算成功，凑不够就开始不了', 
   const task = { id: 'e', dependencies: ['b', 'd'], join: { mode: 'quorum', count: 2 } };
   assert.equal(evaluateCondition(task, (id) => byId.get(id), new Set(['d'])).action, 'skip');
 });
-
-

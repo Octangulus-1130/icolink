@@ -55,9 +55,11 @@ export function parseCitations(text) {
  * @param {{excerptChars?: number}} options
  */
 export function resolveCitations(refs, materials, { excerptChars = CITATION_LIMITS.excerptChars } = {}) {
-  const byId = new Map((Array.isArray(materials) ? materials : [])
-    .filter((item) => item && item.id)
-    .map((item) => [item.id, item]));
+  const byId = new Map(
+    (Array.isArray(materials) ? materials : [])
+      .filter((item) => item && item.id)
+      .map((item) => [item.id, item]),
+  );
 
   return (Array.isArray(refs) ? refs : []).map((ref) => {
     const base = { id: ref.id, from: ref.from || 0, to: ref.to || 0 };
@@ -77,7 +79,8 @@ export function resolveCitations(refs, materials, { excerptChars = CITATION_LIMI
     const total = lines.length;
     let from = Number(ref.from) > 0 ? Number(ref.from) : 1;
     // 只写 `[M1]` 时摘开头几行即可：它表达的是「来自这份材料」，不是精确行。
-    let to = Number(ref.to) > 0 ? Number(ref.to) : (Number(ref.from) > 0 ? Number(ref.from) : Math.min(total, 5));
+    let to =
+      Number(ref.to) > 0 ? Number(ref.to) : Number(ref.from) > 0 ? Number(ref.from) : Math.min(total, 5);
     if (from > total || to < from) {
       return {
         ...base,
@@ -97,7 +100,10 @@ export function resolveCitations(refs, materials, { excerptChars = CITATION_LIMI
       to,
       valid: true,
       reason: '',
-      excerpt: lines.slice(from - 1, to).join('\n').slice(0, excerptChars),
+      excerpt: lines
+        .slice(from - 1, to)
+        .join('\n')
+        .slice(0, excerptChars),
     };
   });
 }

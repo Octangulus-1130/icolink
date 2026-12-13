@@ -148,7 +148,10 @@ test('T-102 广播：正常并行执行，三份产出都落到 COMPLETED', asyn
   assert.equal(run.state, 'COMPLETED');
   assert.equal(run.outcome, 'ok');
   assert.equal(run.steps.length, 3);
-  assert.deepEqual(run.steps.map((step) => step.state), ['COMPLETED', 'COMPLETED', 'COMPLETED']);
+  assert.deepEqual(
+    run.steps.map((step) => step.state),
+    ['COMPLETED', 'COMPLETED', 'COMPLETED'],
+  );
   assert.deepEqual(seen.sort(), ['a', 'b', 'c']);
   assert.deepEqual(run.failures, []);
 });
@@ -173,9 +176,7 @@ test('T-102 广播：多个 Harness 超时，超时是独立状态而不是普�
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙'), makeHarness('c', '丙')];
   const env = bench(t, {
     harnesses,
-    execute: async ({ harness }) => (
-      harness.id === 'c' ? ok(harness) : timedOut()
-    ),
+    execute: async ({ harness }) => (harness.id === 'c' ? ok(harness) : timedOut()),
   });
   const run = await env.run({ prompt: '做点事', mode: 'broadcast', synthesize: false });
 
@@ -250,7 +251,11 @@ test('T-102 接力：上一棒产出确实传进下一棒，最后一棒不再�
   });
   const run = await env.run({ prompt: '接力做点事', mode: 'relay', synthesize: true });
 
-  assert.deepEqual(calls.map((item) => item.id), ['a', 'b', 'c'], '接力必须按名单顺序执行');
+  assert.deepEqual(
+    calls.map((item) => item.id),
+    ['a', 'b', 'c'],
+    '接力必须按名单顺序执行',
+  );
   assert.match(calls[1].prompt, /第a棒产出/, '第二棒没看到第一棒的产出');
   assert.match(calls[2].prompt, /第b棒产出/, '第三棒没看到第二棒的产出');
   assert.equal(run.synthesis, null, '接力最后一棒就是成品，不该再跑汇总');
@@ -321,8 +326,14 @@ test('T-102 接力：参与者名单按运行快照，换配置不串到已完�
 
   assert.deepEqual(first.harnessIds, ['a', 'b']);
   assert.deepEqual(second.harnessIds, ['a', 'c']);
-  assert.deepEqual(first.steps.map((step) => step.harnessId), ['a', 'b']);
-  assert.deepEqual(second.steps.map((step) => step.harnessId), ['a', 'c']);
+  assert.deepEqual(
+    first.steps.map((step) => step.harnessId),
+    ['a', 'b'],
+  );
+  assert.deepEqual(
+    second.steps.map((step) => step.harnessId),
+    ['a', 'c'],
+  );
 });
 
 /* ── 圆桌 ───────────────────────────────────────────── */
@@ -460,10 +471,13 @@ test('T-102 主管：合法分工按人分组执行，主管自己收口', async
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
-        return ok(harness, plan([
-          { harness: 'b', title: '数据部分', instruction: '统计一下 7f21' },
-          { harness: 'c', title: '结论部分', instruction: '写成一段话 7f21' },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { harness: 'b', title: '数据部分', instruction: '统计一下 7f21' },
+            { harness: 'c', title: '结论部分', instruction: '写成一段话 7f21' },
+          ]),
+        );
       }
       if (prompt.includes(SYNTH_MARK)) {
         synthCalls.push(harness.id);
@@ -490,10 +504,13 @@ test('T-102 主管：缺执行者字段时整份分工被拒，默认停止而�
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
-        return ok(harness, plan([
-          { title: '漏了执行者', instruction: '不该被静默分给第一个人' },
-          { harness: 'b', title: '正常项', instruction: '这个可以跑' },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { title: '漏了执行者', instruction: '不该被静默分给第一个人' },
+            { harness: 'b', title: '正常项', instruction: '这个可以跑' },
+          ]),
+        );
       }
       called.push({ id: harness.id, prompt });
       return ok(harness);
@@ -536,10 +553,13 @@ test('T-102 主管：重复子任务照单执行，不静默去重', async (t) =
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
-        return ok(harness, plan([
-          { harness: 'b', title: '同一件事', instruction: '重复的任务 5d0a' },
-          { harness: 'b', title: '同一件事', instruction: '重复的任务 5d0a' },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { harness: 'b', title: '同一件事', instruction: '重复的任务 5d0a' },
+            { harness: 'b', title: '同一件事', instruction: '重复的任务 5d0a' },
+          ]),
+        );
       }
       workerCalls.push(prompt);
       return ok(harness);
@@ -560,10 +580,13 @@ test('T-102 主管：循环依赖被识别出来，不会把队列挂死', async
       if (harness.id === 'a' && prompt.includes('拆解')) {
         // 用真实 id 写出环：t1 等 t2，t2 又等 t1。旧版会以「不支持 dependsOn」
         // 整份拒掉；现在依赖是合法的，必须靠环检测拦下来。
-        return ok(harness, plan([
-          { id: 't1', harness: 'b', title: 'B', instruction: 'B 依赖 C', dependencies: ['t2'] },
-          { id: 't2', harness: 'c', title: 'C', instruction: 'C 依赖 B', dependencies: ['t1'] },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { id: 't1', harness: 'b', title: 'B', instruction: 'B 依赖 C', dependencies: ['t2'] },
+            { id: 't2', harness: 'c', title: 'C', instruction: 'C 依赖 B', dependencies: ['t1'] },
+          ]),
+        );
       }
       called.push(harness.id);
       return ok(harness);
@@ -584,10 +607,13 @@ test('T-102 主管：单个子任务失败，其余结果仍然汇总', async (t
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
-        return ok(harness, plan([
-          { harness: 'b', title: '会失败', instruction: '失败项 1a2b' },
-          { harness: 'c', title: '会成功', instruction: '成功项 3c4d' },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { harness: 'b', title: '会失败', instruction: '失败项 1a2b' },
+            { harness: 'c', title: '会成功', instruction: '成功项 3c4d' },
+          ]),
+        );
       }
       if (prompt.includes(SYNTH_MARK)) return ok(harness, '汇总了成功项');
       return harness.id === 'b' ? failed(harness) : ok(harness, '成功项产出');
@@ -633,9 +659,7 @@ test('T-102 主管：汇总者失败时换 worker 重试，主管的拆解仍算
         return ok(harness, plan([{ harness: 'b', title: '执行', instruction: '干活 2b3c' }]));
       }
       if (prompt.includes(SYNTH_MARK)) {
-        return harness.id === 'a'
-          ? empty()
-          : ok(harness, 'worker 代打的汇总');
+        return harness.id === 'a' ? empty() : ok(harness, 'worker 代打的汇总');
       }
       return ok(harness, 'worker 产出');
     },
@@ -654,11 +678,14 @@ test('T-102 主管：全部子任务成功时，状态与产出都对得上', as
     harnesses,
     execute: async ({ harness, prompt }) => {
       if (harness.id === 'a' && prompt.includes('拆解')) {
-        return ok(harness, plan([
-          { harness: 'b', title: 'B', instruction: 'B 的活 7a1' },
-          { harness: 'c', title: 'C', instruction: 'C 的活 7a2' },
-          { harness: 'b', title: 'B2', instruction: 'B 的第二件活 7a3' },
-        ]));
+        return ok(
+          harness,
+          plan([
+            { harness: 'b', title: 'B', instruction: 'B 的活 7a1' },
+            { harness: 'c', title: 'C', instruction: 'C 的活 7a2' },
+            { harness: 'b', title: 'B2', instruction: 'B 的第二件活 7a3' },
+          ]),
+        );
       }
       if (prompt.includes(SYNTH_MARK)) return ok(harness, '最终答案');
       return ok(harness, `${harness.name} 的产出`);

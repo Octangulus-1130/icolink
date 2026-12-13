@@ -88,9 +88,10 @@ export function evaluateCondition(task, getTask, skipped = new Set()) {
     }
   } else {
     const carried = Math.max(0, Number(task.join.done) || 0);
-    const need = task.join.mode === 'any'
-      ? 1
-      : Math.min(Math.max(1, Number(task.join.count) || 1), deps.length + carried);
+    const need =
+      task.join.mode === 'any'
+        ? 1
+        : Math.min(Math.max(1, Number(task.join.count) || 1), deps.length + carried);
     let done = carried;
     for (const id of deps) {
       const up = typeof getTask === 'function' ? getTask(id) : null;

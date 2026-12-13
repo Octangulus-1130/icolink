@@ -88,8 +88,17 @@ test('codebuddy：九项由 help 确认，且每条都带得出证据行', () =>
   const profile = buildProfile({ harnessId: 'workbuddy', helpText: CODEBUDDY_HELP, version: '2.181.0' });
   // 新增的三项里，会话隔离没有任何 help 模式，因此不可能来自 probe；
   // 其余旧九项仍然必须逐条拿到证据。
-  for (const key of ['stdinPrompt', 'streaming', 'jsonOutput', 'tools', 'permissionModes',
-    'resume', 'extraDirs', 'mcp', 'modelSelect']) {
+  for (const key of [
+    'stdinPrompt',
+    'streaming',
+    'jsonOutput',
+    'tools',
+    'permissionModes',
+    'resume',
+    'extraDirs',
+    'mcp',
+    'modelSelect',
+  ]) {
     assert.equal(profile.entries[key].source, 'probe', `${key} 应来自实测`);
     assert.ok(profile.entries[key].evidence.length > 0, `${key} 缺少证据`);
   }
@@ -266,13 +275,17 @@ test('缓存里的 source 被伪造时按 unknown 处理，不让界面显示假
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-caps-'));
   const file = path.join(dir, 'capabilities.json');
   try {
-    writeFileSync(file, JSON.stringify({
-      dsh: {
-        harnessId: 'dsh',
-        entries: { tools: { value: true, source: 'imaginary' } },
-        summary: { confirmed: 9, declared: 0, unknown: 0, total: 9 },
-      },
-    }), 'utf8');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        dsh: {
+          harnessId: 'dsh',
+          entries: { tools: { value: true, source: 'imaginary' } },
+          summary: { confirmed: 9, declared: 0, unknown: 0, total: 9 },
+        },
+      }),
+      'utf8',
+    );
     const stored = new CapabilityCache(file).get('dsh');
     assert.equal(stored.entries.tools.source, 'unknown');
     assert.equal(stored.entries.tools.value, null);

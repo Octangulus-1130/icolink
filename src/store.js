@@ -1,27 +1,10 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import {
-  HOME_DATA_DIR,
-  MAX_ROUNDS,
-  clampInt,
-  newId,
-  normalizeRounds,
-  nowIso,
-  redact,
-} from './util.js';
+import { HOME_DATA_DIR, MAX_ROUNDS, clampInt, newId, normalizeRounds, nowIso, redact } from './util.js';
 import { summarizeTitle } from './title.js';
-import {
-  RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry,
-} from './storage/records.js';
+import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
 import { SessionFiles } from './storage/session-files.js';
-import {
-  OUTCOMES,
-  STATES,
-  canTransition,
-  isActive,
-  isTerminal,
-  normalizeState,
-} from './status.js';
+import { OUTCOMES, STATES, canTransition, isActive, isTerminal, normalizeState } from './status.js';
 import { MAX_EVENTS, MAX_STEP_OUTPUT } from './store/constants.js';
 import { publicEvent, publicRun } from './store/public-shape.js';
 import {
@@ -173,7 +156,9 @@ export class Store {
     const activeAll = sanitized.filter((run) => !isTerminal(run.state)).sort(newestFirst);
     const active = activeAll.slice(0, MAX_ACTIVE_LOAD);
     if (activeAll.length > active.length) {
-      console.warn(`[icolink] 非终态记录过多（${activeAll.length}），本次只加载最新的 ${MAX_ACTIVE_LOAD} 条；其余保留在磁盘上。`);
+      console.warn(
+        `[icolink] 非终态记录过多（${activeAll.length}），本次只加载最新的 ${MAX_ACTIVE_LOAD} 条；其余保留在磁盘上。`,
+      );
     }
     const terminal = sanitized.filter((run) => isTerminal(run.state)).sort(newestFirst);
     const room = Math.max(0, this.storage.maxRuns - active.length);
@@ -214,7 +199,9 @@ export class Store {
       const entries = [...this.runs.values()].map(toIndexEntry);
       this.archivedLegacy = this.storage.archiveLegacy();
       this.storage.saveIndex(entries);
-      console.warn(`[icolink] 会话记录已迁移到分文件存储，原文件保留为 ${this.archivedLegacy || '(未备份)'}。`);
+      console.warn(
+        `[icolink] 会话记录已迁移到分文件存储，原文件保留为 ${this.archivedLegacy || '(未备份)'}。`,
+      );
       return;
     }
 
@@ -341,7 +328,10 @@ export class Store {
         output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
       })),
       synthesis: run.synthesis
-        ? { ...redactFields(run.synthesis), output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT) }
+        ? {
+            ...redactFields(run.synthesis),
+            output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT),
+          }
         : null,
       // 产物索引不是新的事实来源，是 `graph.tasks[].artifacts` 的投影：
       // 读的时候不必自己反推「这个文件是谁写的」。
@@ -382,9 +372,7 @@ export class Store {
     // 正在跑的记录不参与裁剪：删掉一条 running，用户回来只会看到「它不见了」。
     // 代价是极端情况下（并发 12 条 + 上限 5）会短暂超限，这是可接受的：
     // 丢正在进行的记录比多占几 MB 严重得多。
-    const protectedIds = [...this.runs.values()]
-      .filter((run) => !isTerminal(run.state))
-      .map((run) => run.id);
+    const protectedIds = [...this.runs.values()].filter((run) => !isTerminal(run.state)).map((run) => run.id);
     try {
       // prune 现在把「删不掉的」单独交回：删不掉的那条要留在索引里，
       // 否则重启时它会被当成索引外记录重新扫回来——看起来像已删记录复活。
@@ -419,9 +407,10 @@ export class Store {
       mode: input.mode,
       // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
       // 不是「默认项目」——两者在筛选时要分开，否则旧记录会被算进某个项目。
-      projectId: typeof input.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(input.projectId)
-        ? input.projectId
-        : '',
+      projectId:
+        typeof input.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(input.projectId)
+          ? input.projectId
+          : '',
       cwd: input.cwd,
       harnessIds: [...input.harnessIds],
       // 统一状态：创建即 PENDING，交给调度器时转 QUEUED。
@@ -458,9 +447,10 @@ export class Store {
       // 汇总的来源索引：跑完之后「结论来自哪个任务」要靠它。
       sources: sanitizeSources(input.sources),
       // 血缘（P-302）：续跑出来的运行要能指回原运行，原运行保持只读。
-      parentRunId: typeof input.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(input.parentRunId)
-        ? input.parentRunId
-        : null,
+      parentRunId:
+        typeof input.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(input.parentRunId)
+          ? input.parentRunId
+          : null,
       resumedFrom: sanitizeResume(input.resumedFrom),
       branchOf: sanitizeBranch(input.branchOf),
       // 预算是「这一次花了多少、上限多少」的快照（O-210）。开跑前的第一份只有
@@ -584,20 +574,16 @@ export class Store {
         skipped += 1;
       }
     }
-    const ordered = sanitized
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const ordered = sanitized.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     // 磁盘 + 内存合并：落盘是防抖的，刚落定的那条运行磁盘上可能还没有，
     // 内存里的那份也可能是更新的快照。同 id 以内存为准——它一定是较新的。
     const byId = new Map(ordered.map((run) => [run.id, run]));
     for (const run of this.runs.values()) byId.set(run.id, run);
-    const merged = [...byId.values()]
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const merged = [...byId.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const active = merged.filter((run) => !isTerminal(run.state));
     // 活跃运行优先，且不允许 limit 超过保留上限造成无界返回。
     const cap = Math.max(this.storage.maxRuns, active.length);
-    const asked = Number(limit) > 0
-      ? Math.min(Math.max(1, Math.trunc(Number(limit))), cap)
-      : cap;
+    const asked = Number(limit) > 0 ? Math.min(Math.max(1, Math.trunc(Number(limit))), cap) : cap;
     // 统计同样不能只按 createdAt 切：较新的终态记录会把活跃运行挤出 cap。
     const picked = new Set();
     for (const run of active) {
@@ -612,9 +598,11 @@ export class Store {
     const degraded = Boolean(loaded?.unsupported) || missing > 0 || skipped > 0;
     const reason = loaded?.unsupported
       ? '索引格式无法识别'
-      : (missing > 0
+      : missing > 0
         ? `有 ${missing} 条记录文件丢失`
-        : (skipped > 0 ? `跳过 ${skipped} 条损坏记录` : ''));
+        : skipped > 0
+          ? `跳过 ${skipped} 条损坏记录`
+          : '';
     return {
       runs: merged.filter((run) => picked.has(run.id)),
       degraded,
@@ -780,10 +768,16 @@ export class Store {
         step.endedAt = step.endedAt || endedAt;
       }
       if (run.synthesis && isActive(run.synthesis.state)) {
-        this.#record(run, 'synthesis', run.synthesis, finalState === STATES.CANCELLED ? STATES.CANCELLED : STATES.FAILED, {
-          reason: 'orphan',
-          at: endedAt,
-        });
+        this.#record(
+          run,
+          'synthesis',
+          run.synthesis,
+          finalState === STATES.CANCELLED ? STATES.CANCELLED : STATES.FAILED,
+          {
+            reason: 'orphan',
+            at: endedAt,
+          },
+        );
         run.synthesis.error = reason;
         run.synthesis.endedAt = run.synthesis.endedAt || endedAt;
       }
@@ -805,8 +799,9 @@ export class Store {
    * @returns {import('./types.js').RunRecord[]}
    */
   list(limit = 20) {
-    const all = [...this.runs.values()]
-      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    const all = [...this.runs.values()].sort((a, b) =>
+      String(b.createdAt).localeCompare(String(a.createdAt)),
+    );
     const active = all.filter((run) => !isTerminal(run.state));
     // 活跃运行必须始终可见：上限 4、并发 6 时，正在跑的 6 条一条都不能被隐藏。
     // 只抬高 cap 不够——按 createdAt 统一切的话，较新的终态记录仍会把活跃的挤出去。
@@ -844,9 +839,10 @@ export class Store {
   updateRun(runId, patch) {
     const run = this.runs.get(runId);
     if (!run) return null;
-    if (patch.state) this.#record(run, 'run', run, normalizeState(patch.state, run.state), {
-      reason: patch.reason || '',
-    });
+    if (patch.state)
+      this.#record(run, 'run', run, normalizeState(patch.state, run.state), {
+        reason: patch.reason || '',
+      });
     if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
     if (patch.note !== undefined) run.note = String(patch.note).slice(0, 400);
     // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
@@ -933,16 +929,26 @@ export class Store {
           durationMs: patch.durationMs,
           exitCode: patch.exitCode,
           truncated: patch.truncated,
-          failure: patch.failure && typeof patch.failure === 'object'
-            ? { kind: patch.failure.kind || '', retryable: patch.failure.retryable === true }
-            : undefined,
+          failure:
+            patch.failure && typeof patch.failure === 'object'
+              ? { kind: patch.failure.kind || '', retryable: patch.failure.retryable === true }
+              : undefined,
         },
       });
     }
     if (patch.waitingOn !== undefined) step.waitingOn = patch.waitingOn || null;
     const allowed = [
-      'startedAt', 'endedAt', 'durationMs', 'exitCode',
-      'error', 'reason', 'truncated', 'stdinMode', 'output', 'label', 'round',
+      'startedAt',
+      'endedAt',
+      'durationMs',
+      'exitCode',
+      'error',
+      'reason',
+      'truncated',
+      'stdinMode',
+      'output',
+      'label',
+      'round',
       // 失败分类（kind / reason / retryable）：排查与界面都直接用它，
       // 不必再从 error 文案里截取关键词。
       'failure',
@@ -1002,8 +1008,9 @@ export class Store {
     if (!run) return;
     // 汇总也是一次 Harness 调用：它不在 steps 里，但在 synthesis 上，
     // 找不到就把 scope 里的 stepId 留空，而不是当成「没有这一步」。
-    const step = (run.steps || []).find((item) => item.id === stepId)
-      || (run.synthesis && run.synthesis.id === stepId ? run.synthesis : null);
+    const step =
+      (run.steps || []).find((item) => item.id === stepId) ||
+      (run.synthesis && run.synthesis.id === stepId ? run.synthesis : null);
     this.#notify('onToolCall', run, step, info && typeof info === 'object' ? info : {});
   }
 
@@ -1099,8 +1106,17 @@ export class Store {
     // `sandbox` / `failure` 与单步同一套字段：汇总是另一次真实调用，
     // 记录里看不到它有没有隔离、失败属于哪一类，就等于白跑。
     for (const key of [
-      'startedAt', 'endedAt', 'durationMs', 'exitCode', 'error', 'reason', 'truncated', 'stdinMode',
-      'sandbox', 'failure', 'limits',
+      'startedAt',
+      'endedAt',
+      'durationMs',
+      'exitCode',
+      'error',
+      'reason',
+      'truncated',
+      'stdinMode',
+      'sandbox',
+      'failure',
+      'limits',
     ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
@@ -1124,7 +1140,7 @@ export class Store {
     this.dirty.add(runId);
     const next = normalizeState(state, STATES.FAILED);
     this.#record(run, 'run', run, next, { reason: outcome || '' });
-    run.outcome = next === STATES.COMPLETED ? (outcome || OUTCOMES.OK) : null;
+    run.outcome = next === STATES.COMPLETED ? outcome || OUTCOMES.OK : null;
     run.endedAt = nowIso();
     if (note) run.note = String(note).slice(0, 400);
     this.#collectFailures(run);
@@ -1140,4 +1156,3 @@ export class Store {
     return () => this.bus.off(runId, listener);
   }
 }
-

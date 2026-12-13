@@ -48,7 +48,11 @@ export function prepareWorkflowRun(core, template, body = {}) {
   });
   if (!rendered.ok) {
     if (rendered.stage === 'expand') {
-      throw new HttpError(400, `子工作流无法展开：${rendered.problems.join('；')}`, 'workflow_subflow_invalid');
+      throw new HttpError(
+        400,
+        `子工作流无法展开：${rendered.problems.join('；')}`,
+        'workflow_subflow_invalid',
+      );
     }
     throw new HttpError(400, `参数不合法：${rendered.problems.join('；')}`, 'workflow_param_invalid');
   }
@@ -58,7 +62,11 @@ export function prepareWorkflowRun(core, template, body = {}) {
   }
 
   // 项目与工作目录的校验与 /api/run 同一套：模板不能成为绕过项目范围的入口。
-  if (payload.projectId !== undefined && payload.projectId !== null && typeof payload.projectId !== 'string') {
+  if (
+    payload.projectId !== undefined &&
+    payload.projectId !== null &&
+    typeof payload.projectId !== 'string'
+  ) {
     throw new HttpError(400, '项目 ID 必须是字符串', 'project_id_invalid');
   }
   const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
@@ -82,9 +90,7 @@ export function prepareWorkflowRun(core, template, body = {}) {
   // 预算：不管来自请求还是模板，都要按全局设置夹一次。
   // 只夹请求里的那份是不够的——一份导入的模板可以带 `degrade` + 24 小时，
   // 触发器不填预算时就直接沿用了它，无人值守跑上一整天。
-  const askedBudget = payload.budget && typeof payload.budget === 'object'
-    ? payload.budget
-    : rendered.budget;
+  const askedBudget = payload.budget && typeof payload.budget === 'object' ? payload.budget : rendered.budget;
   const budget = askedBudget
     ? clampBudgetToCeiling(core.config.settings?.budget || {}, askedBudget)
     : undefined;
@@ -108,7 +114,10 @@ export function prepareWorkflowRun(core, template, body = {}) {
     dependsOnRuns: Array.isArray(payload.dependsOnRuns) ? payload.dependsOnRuns : undefined,
     // 给调用方判断用的上下文（触发器要记「这一次用的是哪个项目/目录」）。
     meta: {
-      projectId: project?.id || '', cwd: runCwd, harnessIds, templateId: template.id,
+      projectId: project?.id || '',
+      cwd: runCwd,
+      harnessIds,
+      templateId: template.id,
       imports: Array.isArray(payload.imports) ? payload.imports.length : 0,
     },
   };
@@ -174,11 +183,17 @@ export function previewWorkflowRun(core, template, body = {}) {
   } catch (error) {
     if (error instanceof HttpError) {
       return {
-        ok: false, status: error.status, code: error.code || '', problems: [error.message],
+        ok: false,
+        status: error.status,
+        code: error.code || '',
+        problems: [error.message],
       };
     }
     return {
-      ok: false, status: 500, code: 'preview_failed', problems: [String(error?.message || error)],
+      ok: false,
+      status: 500,
+      code: 'preview_failed',
+      problems: [String(error?.message || error)],
     };
   }
 }

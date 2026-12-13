@@ -37,7 +37,11 @@ function profile(overrides = {}) {
     ...overrides,
     allow: { ...base.allow, ...(overrides.allow || {}) },
     actions: {
-      read: true, dispatch: true, cancel: true, budget: true, ...(overrides.actions || {}),
+      read: true,
+      dispatch: true,
+      cancel: true,
+      budget: true,
+      ...(overrides.actions || {}),
     },
   };
 }
@@ -45,7 +49,10 @@ function profile(overrides = {}) {
 test('A-402 内置 default 是只读身份：派发/取消/预算默认关闭', () => {
   const client = defaultMcpClient();
   assert.deepEqual(client.actions, {
-    read: true, dispatch: false, cancel: false, budget: false,
+    read: true,
+    dispatch: false,
+    cancel: false,
+    budget: false,
   });
   assert.equal(client.requireConfirm, true, '只读身份也保持高风险确认');
   assert.match(client.name, /只读/);
@@ -57,13 +64,12 @@ test('A-402 客户端 id 规则：小写、长度、default 不可被配置覆�
   assert.equal(sanitizeMcpClient({ id: 'has space' }), null, '不允许空格');
   assert.equal(sanitizeMcpClient({ id: 'ok-id_1' }).id, 'ok-id_1');
 
-  const list = sanitizeMcpClients([
-    { id: 'default' },
-    { id: 'work' },
-    { id: 'work' },
-    { id: 'bad id' },
-  ]);
-  assert.deepEqual(list.map((item) => item.id), ['work'], 'default 不能出现在表里，重复只留一条');
+  const list = sanitizeMcpClients([{ id: 'default' }, { id: 'work' }, { id: 'work' }, { id: 'bad id' }]);
+  assert.deepEqual(
+    list.map((item) => item.id),
+    ['work'],
+    'default 不能出现在表里，重复只留一条',
+  );
 });
 
 test('A-402 范围清洗：非法项丢弃而不是整条拒绝，但只认真正的 true', () => {
@@ -109,9 +115,15 @@ test('A-402 身份解析：未指定用 default，指定未知 id 必须报错�
 test('A-402 动作权限：只读客户端不能 dispatch，未知工具一律拒绝', () => {
   const readOnly = profile({ actions: { read: true, dispatch: false, cancel: false, budget: false } });
   assert.equal(checkToolPermission(readOnly, 'icolink_get_run', {}).ok, true);
-  assert.equal(checkToolPermission(readOnly, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'] }).code, 'action_forbidden');
+  assert.equal(
+    checkToolPermission(readOnly, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'] }).code,
+    'action_forbidden',
+  );
   assert.equal(checkToolPermission(readOnly, 'icolink_make_coffee', {}).code, 'tool_unknown');
-  assert.equal(checkToolPermission(readOnly, 'icolink_decide_budget', { runId: 'r' }).code, 'action_forbidden');
+  assert.equal(
+    checkToolPermission(readOnly, 'icolink_decide_budget', { runId: 'r' }).code,
+    'action_forbidden',
+  );
 });
 
 test('A-402 高风险确认：requireConfirm 打开后 dispatch/cancel 必须带 confirm:true', () => {
@@ -134,7 +146,10 @@ test('A-402 Harness 白名单：越界直接拒绝，且检查发生在启动之
     checkToolPermission(limited, 'icolink_dispatch', { prompt: 'x', harnesses: ['claude'] }).ok,
     true,
   );
-  const denied = checkToolPermission(limited, 'icolink_dispatch', { prompt: 'x', harnesses: ['claude', 'codex'] });
+  const denied = checkToolPermission(limited, 'icolink_dispatch', {
+    prompt: 'x',
+    harnesses: ['claude', 'codex'],
+  });
   assert.equal(denied.code, 'harness_forbidden');
   assert.match(denied.message, /codex/);
 });
@@ -152,14 +167,26 @@ test('A-402 模式白名单：不传 mode 时按实际默认值 broadcast 校验
 
 test('A-402 项目白名单：数组是白名单，空数组只允许「无项目」运行', () => {
   const oneProject = profile({ allow: { projects: ['prj_abcdefgh'] } });
-  assert.equal(checkToolPermission(oneProject, 'icolink_get_run', {}).ok, true, '读操作不带项目参数时由运行级检查兜底');
+  assert.equal(
+    checkToolPermission(oneProject, 'icolink_get_run', {}).ok,
+    true,
+    '读操作不带项目参数时由运行级检查兜底',
+  );
 
   assert.equal(
-    checkToolPermission(oneProject, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'], projectId: 'prj_abcdefgh' }).ok,
+    checkToolPermission(oneProject, 'icolink_dispatch', {
+      prompt: 'x',
+      harnesses: ['a'],
+      projectId: 'prj_abcdefgh',
+    }).ok,
     true,
   );
   assert.equal(
-    checkToolPermission(oneProject, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'], projectId: 'prj_zzzzzzzz' }).code,
+    checkToolPermission(oneProject, 'icolink_dispatch', {
+      prompt: 'x',
+      harnesses: ['a'],
+      projectId: 'prj_zzzzzzzz',
+    }).code,
     'project_forbidden',
   );
   assert.equal(
@@ -169,9 +196,16 @@ test('A-402 项目白名单：数组是白名单，空数组只允许「无项�
   );
 
   const noProjects = profile({ allow: { projects: [] } });
-  assert.equal(checkToolPermission(noProjects, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'] }).ok, true);
   assert.equal(
-    checkToolPermission(noProjects, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'], projectId: 'prj_abcdefgh' }).code,
+    checkToolPermission(noProjects, 'icolink_dispatch', { prompt: 'x', harnesses: ['a'] }).ok,
+    true,
+  );
+  assert.equal(
+    checkToolPermission(noProjects, 'icolink_dispatch', {
+      prompt: 'x',
+      harnesses: ['a'],
+      projectId: 'prj_abcdefgh',
+    }).code,
     'project_forbidden',
   );
 });
@@ -196,7 +230,9 @@ test('A-402 工作区收窄：空清单表示跟随全局，非空按真实路�
   assert.equal(checkWorkspaceAccess(follow, '/x/y', () => null).ok, true, '空不是「什么都不允许」');
 
   const narrowed = profile({ allow: { workspaceRoots: ['/work'] } });
-  const hit = checkWorkspaceAccess(narrowed, '/work/sub', (real, roots) => (roots.includes('/work') ? '/work' : null));
+  const hit = checkWorkspaceAccess(narrowed, '/work/sub', (real, roots) =>
+    roots.includes('/work') ? '/work' : null,
+  );
   assert.equal(hit.ok, true);
   const miss = checkWorkspaceAccess(narrowed, '/other', () => null);
   assert.equal(miss.code, 'cwd_forbidden');
@@ -208,7 +244,13 @@ test('A-402 审计：调用与权限变更落盘，环形裁剪，不留 prompt'
   const audit = new McpAuditLog(file, { maxCalls: 20, maxChanges: 20 });
 
   for (let index = 0; index < 25; index += 1) {
-    audit.recordCall({ clientId: 'work', tool: 'icolink_get_run', action: 'read', runId: `run_${index}`, ok: true });
+    audit.recordCall({
+      clientId: 'work',
+      tool: 'icolink_get_run',
+      action: 'read',
+      runId: `run_${index}`,
+      ok: true,
+    });
   }
   audit.recordChange({
     actor: 'cli',
@@ -220,13 +262,22 @@ test('A-402 审计：调用与权限变更落盘，环形裁剪，不留 prompt'
 
   // 追加日志：另一个进程（另一个实例）刚写的一条不能被覆盖。
   const other = new McpAuditLog(file, { maxCalls: 20, maxChanges: 20 });
-  other.recordCall({ clientId: 'other', tool: 'icolink_get_run', action: 'read', runId: 'run_from_other', ok: true });
+  other.recordCall({
+    clientId: 'other',
+    tool: 'icolink_get_run',
+    action: 'read',
+    runId: 'run_from_other',
+    ok: true,
+  });
 
   const again = new McpAuditLog(file, { maxCalls: 20, maxChanges: 20 });
   const recent = again.recent({ calls: 25, changes: 5 });
   assert.equal(recent.calls.length, 20, '超过上限要环形裁剪');
   assert.equal(recent.calls.at(-1).runId, 'run_from_other', '多进程写入的条目必须保留');
-  assert.ok(recent.calls.some((item) => item.runId === 'run_24'), '本进程写过的仍在');
+  assert.ok(
+    recent.calls.some((item) => item.runId === 'run_24'),
+    '本进程写过的仍在',
+  );
   assert.equal(recent.changes.length, 1);
   assert.deepEqual(recent.changes[0].after.harnesses, ['claude']);
   assert.equal(JSON.stringify(recent.calls).includes('prompt'), false, '审计不能复制 prompt');
@@ -275,7 +326,10 @@ test('A-402 配置持久化：upsert 返回前后值，default 不可覆盖，re
 
   const removed = config.removeMcpClient('work');
   assert.equal(removed.before.id, 'work');
-  assert.deepEqual(new ConfigStore(file).mcpClients.map((item) => item.id), ['late']);
+  assert.deepEqual(
+    new ConfigStore(file).mcpClients.map((item) => item.id),
+    ['late'],
+  );
   assert.throws(() => config.removeMcpClient('work'), /找不到/);
   assert.throws(() => config.removeMcpClient('default'), /default/);
 });
@@ -292,14 +346,26 @@ test('A-402 审计旧格式迁移：读入整份 JSON 后追加，不破坏已�
   const dir = tempDir(t);
   const file = path.join(dir, 'mcp-audit.json');
   // 旧版 atomicWriteJson 写出的整份对象，末尾没有换行。
-  fs.writeFileSync(file, JSON.stringify({
-    version: 1,
-    calls: [{
-      at: '2026-12-08T00:00:00Z', clientId: 'old', tool: 'icolink_get_run', action: 'read',
-      runId: 'run_old', projectId: '', ok: true, code: 'ok', note: '',
-    }],
-    changes: [],
-  }));
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      calls: [
+        {
+          at: '2026-12-08T00:00:00Z',
+          clientId: 'old',
+          tool: 'icolink_get_run',
+          action: 'read',
+          runId: 'run_old',
+          projectId: '',
+          ok: true,
+          code: 'ok',
+          note: '',
+        },
+      ],
+      changes: [],
+    }),
+  );
 
   const audit = new McpAuditLog(file);
   audit.recordCall({ clientId: 'new', tool: 'icolink_list_harnesses', action: 'read', ok: true });
@@ -308,5 +374,8 @@ test('A-402 审计旧格式迁移：读入整份 JSON 后追加，不破坏已�
   const again = new McpAuditLog(file);
   const recent = again.recent({ calls: 10 });
   assert.equal(recent.calls.length, 2);
-  assert.deepEqual(recent.calls.map((item) => item.clientId), ['old', 'new']);
+  assert.deepEqual(
+    recent.calls.map((item) => item.clientId),
+    ['old', 'new'],
+  );
 });

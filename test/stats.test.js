@@ -164,11 +164,16 @@ test('P-310 按时间范围与项目筛选，范围外的不参与', () => {
 });
 
 test('P-310 复核记录不完整时通过率为未知，而不是 100%', () => {
-  const stats = buildStats([
-    run({
-      graph: { tasks: [task({ reviews: [] }), task({ id: 'task-002', reviews: [{ status: 'UNREVIEWED' }] })] },
-    }),
-  ], { days: 30, now: NOW });
+  const stats = buildStats(
+    [
+      run({
+        graph: {
+          tasks: [task({ reviews: [] }), task({ id: 'task-002', reviews: [{ status: 'UNREVIEWED' }] })],
+        },
+      }),
+    ],
+    { days: 30, now: NOW },
+  );
   assert.equal(stats.overall.reviewer.reviewed, 0);
   assert.equal(stats.overall.reviewer.passRate, null);
 });

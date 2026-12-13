@@ -20,7 +20,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { defaultTrust, findBinary, probeSandbox } from '../src/sandbox/probe.js';
-import { DEFAULT_SANDBOX_POLICY, normalizeSandboxPolicy, resolveSandboxPolicy } from '../src/sandbox/policy.js';
+import {
+  DEFAULT_SANDBOX_POLICY,
+  normalizeSandboxPolicy,
+  resolveSandboxPolicy,
+} from '../src/sandbox/policy.js';
 import { buildSandboxLaunch } from '../src/sandbox/launch.js';
 
 const CWD = path.resolve('/work/project');
@@ -97,7 +101,9 @@ test('A-407 探测：装了 firejail 但不会构造参数，不能当它可用'
 
 test('A-407 findBinary：按 PATH 与扩展名找，找不到就空串', () => {
   const posix = findBinary('bwrap', {
-    platform: 'linux', pathValue: '/usr/local/bin:/usr/bin', exists: existsOnly(['/usr/bin/bwrap']),
+    platform: 'linux',
+    pathValue: '/usr/local/bin:/usr/bin',
+    exists: existsOnly(['/usr/bin/bwrap']),
   });
   assert.equal(posix, '/usr/bin/bwrap');
   assert.equal(findBinary('bwrap', { platform: 'linux', pathValue: '/bin', exists: existsOnly([]) }), '');
@@ -172,14 +178,24 @@ test('A-407 参数构造：bwrap 把工作目录挂成可写、系统目录只�
 
 test('A-407 参数构造：允许联网时 bwrap 用 --share-net 把网络还回去', () => {
   const launch = buildSandboxLaunch({
-    mechanism: 'bwrap', mechanismPath: '/usr/bin/bwrap', command: 'claude', args: [], cwd: CWD, allowNetwork: true,
+    mechanism: 'bwrap',
+    mechanismPath: '/usr/bin/bwrap',
+    command: 'claude',
+    args: [],
+    cwd: CWD,
+    allowNetwork: true,
   });
   assert.ok(launch.args.includes('--share-net'));
 });
 
 test('A-407 参数构造：sandbox-exec 的 profile 收紧写权限与网络', () => {
   const launch = buildSandboxLaunch({
-    mechanism: 'sandbox-exec', mechanismPath: '/usr/bin/sandbox-exec', command: 'claude', args: ['-p', 'hi'], cwd: CWD, allowNetwork: false,
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: 'claude',
+    args: ['-p', 'hi'],
+    cwd: CWD,
+    allowNetwork: false,
   });
   assert.ok(launch);
   const profile = launch.args[1];
@@ -208,7 +224,12 @@ test('A-407 参数构造：非系统安装的 CLI 要把安装目录只读挂进
   assert.equal(binds.includes('relative/path'), false);
   // sandbox-exec 靠 allow default 读得到，不需要额外挂载：profile 里不该出现它。
   const mac = buildSandboxLaunch({
-    mechanism: 'sandbox-exec', mechanismPath: '/usr/bin/sandbox-exec', command: `${toolchain}/node`, args: [], cwd: CWD, readOnlyRoots: [toolchain],
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: `${toolchain}/node`,
+    args: [],
+    cwd: CWD,
+    readOnlyRoots: [toolchain],
   });
   assert.ok(mac);
   assert.equal(mac.args[1].includes(toolchain), false, 'profile 不该把工具目录写进去');
@@ -231,7 +252,11 @@ test('A-407 参数构造：没有绝对机制路径就拒绝，不退回按名�
   for (const mechanismPath of ['', 'bwrap', './bwrap']) {
     assert.equal(
       buildSandboxLaunch({
-        mechanism: 'bwrap', mechanismPath, command: 'claude', args: [], cwd: CWD,
+        mechanism: 'bwrap',
+        mechanismPath,
+        command: 'claude',
+        args: [],
+        cwd: CWD,
       }),
       null,
       `mechanismPath「${mechanismPath}」不该通过`,
@@ -276,7 +301,6 @@ test('A-407 参数构造：SBPL 里的引号与反斜杠被转义，目录名注
   assert.equal(profile.includes('(allow file-write* (subpath "/"))'), false);
   assert.ok(profile.includes('\\"'), '双引号应当被转义');
 });
-
 
 test('A-407 信任判定：同 uid 可替换的二进制不算隔离边界', () => {
   // Windows 没有 uid 语义：宁可判不可信，也不能给一个查不出属主的「已隔离」。

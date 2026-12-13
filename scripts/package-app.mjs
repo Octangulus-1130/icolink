@@ -15,14 +15,19 @@
  * 是本脚本装出来的」。校验放在 assertSafeOut()，别把这条规则散到各处。
  */
 import {
-  cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  APP_FILES, FINGERPRINT_FILE, computeAppFingerprint,
-} from './app-fingerprint.mjs';
+import { APP_FILES, FINGERPRINT_FILE, computeAppFingerprint } from './app-fingerprint.mjs';
 import { EXE_NAME, resolveInstallDir } from './install-layout.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -100,8 +105,7 @@ function dirSize(dir) {
  */
 function inside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === ''
-    || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }
 
 /**
@@ -116,8 +120,8 @@ export function assertSafeOut(out) {
 
   if (inside(target, ROOT)) {
     throw new Error(
-      `拒绝装到项目目录里：${target}\n`
-      + '工作区这棵树受宿主的进程创建策略管制，装在这里的 exe 双击起不来。换一个项目外的目录。',
+      `拒绝装到项目目录里：${target}\n` +
+        '工作区这棵树受宿主的进程创建策略管制，装在这里的 exe 双击起不来。换一个项目外的目录。',
     );
   }
   if (inside(ROOT, target) || inside(RUNTIME, target)) {
@@ -132,7 +136,9 @@ export function assertSafeOut(out) {
     process.env.ProgramFiles,
     process.env['ProgramFiles(x86)'],
     process.env.ProgramData,
-  ].filter(Boolean).map((item) => path.resolve(item));
+  ]
+    .filter(Boolean)
+    .map((item) => path.resolve(item));
   for (const dir of systemDirs) {
     if (inside(target, dir)) {
       throw new Error(`拒绝使用 ${target} 作为安装目录：它落在系统目录 ${dir} 里。`);
@@ -156,9 +162,9 @@ export function assertSafeOut(out) {
   const hasVersion = existsSync(path.join(target, 'version'));
   if (!hasExe || !hasVersion) {
     throw new Error(
-      `拒绝清空 ${target}：它不像本脚本装出来的目录`
-      + `（需要同时有 ${EXE_NAME} 和 version，实际 ${hasExe ? '只有 exe' : hasVersion ? '只有 version' : '两个都没有'}）。\n`
-      + '确认路径没写错；确实想装到那里的话，先手动清空或换一个空目录。',
+      `拒绝清空 ${target}：它不像本脚本装出来的目录` +
+        `（需要同时有 ${EXE_NAME} 和 version，实际 ${hasExe ? '只有 exe' : hasVersion ? '只有 version' : '两个都没有'}）。\n` +
+        '确认路径没写错；确实想装到那里的话，先手动清空或换一个空目录。',
     );
   }
 }
@@ -289,7 +295,9 @@ function main() {
   console.log(`  成品   ${exe}`);
   console.log(`  应用   ${app}`);
   console.log(`  体积   ${megabytes} MB`);
-  console.log(`  方式   ${full ? '重建（运行时版本有变化）' : `增量${reused ? '，exe 沿用' : '，首次写入 exe'}`}`);
+  console.log(
+    `  方式   ${full ? '重建（运行时版本有变化）' : `增量${reused ? '，exe 沿用' : '，首次写入 exe'}`}`,
+  );
   console.log(`  指纹   ${fingerprint.slice(0, 16)}…`);
   console.log('');
   console.log('  接下来执行 npm run shortcut，把桌面快捷方式指过来。');
@@ -304,8 +312,9 @@ function report(error) {
   const code = error?.code || '';
   let message = error?.message || String(error);
   if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') {
-    message = `装不上：${error.path || '目标目录'} 正被占用。`
-      + '先退出正在运行的 icolink（包括后台残留进程），再跑一次 npm run package。';
+    message =
+      `装不上：${error.path || '目标目录'} 正被占用。` +
+      '先退出正在运行的 icolink（包括后台残留进程），再跑一次 npm run package。';
   } else if (code === 'ENOSPC') {
     message = '装不上：磁盘空间不够。这份成品约 350 MB，清出空间后再试。';
   }

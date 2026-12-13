@@ -38,7 +38,10 @@ function readZip(buffer) {
   const out = new Map();
   let eocd = -1;
   for (let at = buffer.length - 22; at >= 0; at -= 1) {
-    if (buffer.readUInt32LE(at) === 0x06054b50) { eocd = at; break; }
+    if (buffer.readUInt32LE(at) === 0x06054b50) {
+      eocd = at;
+      break;
+    }
   }
   assert.ok(eocd >= 0, '找不到 ZIP 结束目录');
   const count = buffer.readUInt16LE(eocd + 10);
@@ -77,23 +80,27 @@ function sampleRun(overrides = {}) {
     createdAt: '2026-12-08T00:00:00.000Z',
     endedAt: '2026-12-08T00:10:00.000Z',
     graph: {
-      tasks: [{
-        id: 'task-001',
-        title: '整理',
-        status: 'COMPLETED',
-        assignedHarness: 'alpha',
-        attempts: 1,
-        artifacts: ['notes.md'],
-        error: '',
-      }],
+      tasks: [
+        {
+          id: 'task-001',
+          title: '整理',
+          status: 'COMPLETED',
+          assignedHarness: 'alpha',
+          attempts: 1,
+          artifacts: ['notes.md'],
+          error: '',
+        },
+      ],
     },
-    steps: [{
-      id: 'stp_0001',
-      harnessId: 'alpha',
-      name: '甲',
-      state: 'COMPLETED',
-      output: `整理完成。临时密钥 ${SECRET} 不应出现在导出里。`,
-    }],
+    steps: [
+      {
+        id: 'stp_0001',
+        harnessId: 'alpha',
+        name: '甲',
+        state: 'COMPLETED',
+        output: `整理完成。临时密钥 ${SECRET} 不应出现在导出里。`,
+      },
+    ],
     synthesis: null,
     failures: [],
     events: [{ kind: 'run', id: 'run_export0001', state: 'COMPLETED', at: '2026-12-08T00:10:00.000Z' }],
@@ -168,7 +175,7 @@ function makeArtifacts(dir) {
 
 function fakeManager(artifacts) {
   return {
-    list: ({ scope } = {}) => artifacts.filter((item) => (!scope || item.scope === scope)),
+    list: ({ scope } = {}) => artifacts.filter((item) => !scope || item.scope === scope),
     readArtifactBytes: async (artifactId) => {
       const item = artifacts.find((entry) => entry.artifactId === artifactId);
       if (!item) throw new Error('不该读这个文件');
@@ -209,22 +216,31 @@ test('P-307 一次运行的包：六类内容齐全，文本脱敏，凭据文�
       prompt: `把 ${path.join(dir, 'brief.md')} 整理成报告`,
     }),
     manager: fakeManager(artifactFixtures),
-    knowledge: [{
-      id: 'knowledge-001',
-      type: 'conclusion',
-      content: '结论里也不能有密钥 ' + SECRET,
-      stage: 'confirmed',
-      verification: 'verified',
-      sourceHarness: 'alpha',
-      sourceTask: 'task-001',
-      createdAt: '2026-12-08T00:00:00.000Z',
-    }],
+    knowledge: [
+      {
+        id: 'knowledge-001',
+        type: 'conclusion',
+        content: '结论里也不能有密钥 ' + SECRET,
+        stage: 'confirmed',
+        verification: 'verified',
+        sourceHarness: 'alpha',
+        sourceTask: 'task-001',
+        createdAt: '2026-12-08T00:00:00.000Z',
+      },
+    ],
     exportedAt: '2026-12-08T03:00:00.000Z',
   });
   const entries = readZip(buildZip(bundle.entries));
   for (const name of [
-    'report.md', 'run.json', 'records/tasks.json', 'records/events.json', 'records/steps.json',
-    'inputs.json', 'knowledge.json', 'artifacts.json', 'manifest.json',
+    'report.md',
+    'run.json',
+    'records/tasks.json',
+    'records/events.json',
+    'records/steps.json',
+    'inputs.json',
+    'knowledge.json',
+    'artifacts.json',
+    'manifest.json',
   ]) {
     assert.ok(entries.has(name), `缺少 ${name}`);
   }
@@ -242,7 +258,11 @@ test('P-307 一次运行的包：六类内容齐全，文本脱敏，凭据文�
   assert.ok(notes.bundledAs.startsWith('artifacts/'));
   const png = artifacts.find((item) => item.name === 'pic.png');
   assert.deepEqual([...entries.get(png.bundledAs)], [0x89, 0x50, 0x4e, 0x47], '二进制按原字节打包');
-  assert.equal(artifacts.some((item) => item.name === '.env'), false, '凭据文件不进包');
+  assert.equal(
+    artifacts.some((item) => item.name === '.env'),
+    false,
+    '凭据文件不进包',
+  );
 
   const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
   assert.equal(manifest.kind, 'run');

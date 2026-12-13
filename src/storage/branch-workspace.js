@@ -71,7 +71,12 @@ export async function prepareBranchWorkspace(parentCwd, { artifacts = [], limits
     }
   }
 
-  const dir = path.join(root, '.icolink', 'branches', `branch-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`);
+  const dir = path.join(
+    root,
+    '.icolink',
+    'branches',
+    `branch-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`,
+  );
   await fs.mkdir(dir, { recursive: true });
   // 建完复核一次：中间任何一级被换成链接，这里能发现，而不是把文件写到外面。
   const realDir = await fs.realpath(dir);
@@ -153,12 +158,15 @@ export async function prepareBranchWorkspace(parentCwd, { artifacts = [], limits
  *
  * @returns {Promise<{base: string, branches: object[], keep: object[], removable: object[], skipped: object[]}>}
  */
-export async function inspectBranchWorkspaces(parentCwd, {
-  keep = BRANCH_WORKSPACE_LIMITS.keep,
-  maxAgeDays = BRANCH_WORKSPACE_LIMITS.maxAgeDays,
-  protect = [],
-  now = Date.now(),
-} = {}) {
+export async function inspectBranchWorkspaces(
+  parentCwd,
+  {
+    keep = BRANCH_WORKSPACE_LIMITS.keep,
+    maxAgeDays = BRANCH_WORKSPACE_LIMITS.maxAgeDays,
+    protect = [],
+    now = Date.now(),
+  } = {},
+) {
   const asked = path.resolve(String(parentCwd || '.'));
   let root;
   try {

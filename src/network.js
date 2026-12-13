@@ -30,12 +30,12 @@ export const NETWORK_KINDS = ['local', 'remote', 'external'];
  * 触发时机。界面要把它翻译成人话，所以这里是固定枚举而不是自由文本。
  */
 export const NETWORK_TRIGGERS = [
-  'always',              // 应用一启动就在
-  'relay-enabled',       // 该 Harness 开了协议转译
-  'model-picker',        // 打开模型选择器
+  'always', // 应用一启动就在
+  'relay-enabled', // 该 Harness 开了协议转译
+  'model-picker', // 打开模型选择器
   'check-update-button', // 点「检查更新」
   'apply-update-button', // 点「更新到 x.y.z」
-  'any-task',            // 跑任意任务时（由 CLI 发出）
+  'any-task', // 跑任意任务时（由 CLI 发出）
 ];
 
 /**

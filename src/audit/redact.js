@@ -12,13 +12,38 @@ import { redact } from '../util.js';
 
 /** 键名命中即整键丢弃：这些字段一旦进审计，保留策略在隐私上就形同虚设。 */
 export const FORBIDDEN_KEYS = Object.freeze([
-  'prompt', 'output', 'stdout', 'stderr', 'argv', 'cmd', 'command',
-  'env', 'envs', 'headers', 'authorization', 'cookie', 'cookies',
-  'token', 'key', 'apikey', 'api_key', 'secret', 'password', 'passwd',
-  'body', 'params', 'content', 'text', 'input', 'messages', 'attachment',
+  'prompt',
+  'output',
+  'stdout',
+  'stderr',
+  'argv',
+  'cmd',
+  'command',
+  'env',
+  'envs',
+  'headers',
+  'authorization',
+  'cookie',
+  'cookies',
+  'token',
+  'key',
+  'apikey',
+  'api_key',
+  'secret',
+  'password',
+  'passwd',
+  'body',
+  'params',
+  'content',
+  'text',
+  'input',
+  'messages',
+  'attachment',
   // 这三个最可能承载上游原文：`error`/`message` 是异常文本，`stack` 带代码行。
   // 审计只记分类（reason 短码），要正文就该去看运行记录。
-  'error', 'message', 'stack',
+  'error',
+  'message',
+  'stack',
 ]);
 
 const FORBIDDEN = new Set(FORBIDDEN_KEYS);
@@ -35,7 +60,9 @@ export const MAX_FIELD_CHARS = 160;
  * 先脱敏再截断：反过来的话，一个被截断的密钥前缀谁都认不出，等于漏了半条。
  */
 export function redactAuditText(value, maxLen = MAX_FIELD_CHARS) {
-  const text = redact(String(value ?? '')).replace(CONTROL, ' ').trim();
+  const text = redact(String(value ?? ''))
+    .replace(CONTROL, ' ')
+    .trim();
   if (text.length <= maxLen) return text;
   return `${text.slice(0, Math.max(0, maxLen - 1))}…`;
 }
@@ -74,7 +101,10 @@ function prefixPattern(prefix) {
   // POSIX 绝对路径的前导 `/` 在 split 时会丢：`/home/alice` 必须匹配
   // 以 `/` 开头的文本，否则整条掩码都不会命中（边界用例抓到的）。
   const absolute = /^[\\/]/.test(raw);
-  const parts = raw.replace(/[\\/]+$/, '').split(/[\\/]+/).filter(Boolean);
+  const parts = raw
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]+/)
+    .filter(Boolean);
   if (!parts.length) return '';
   const head = /^[A-Za-z]:$/.test(parts[0])
     ? `(?:${escapeRegExp(parts[0])}|\\/${parts[0][0]})`

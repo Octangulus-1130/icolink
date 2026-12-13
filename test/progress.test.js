@@ -84,9 +84,10 @@ test('F-106 不提供百分比：没有可靠分母就不猜', () => {
   assert.equal(Object.hasOwn(progress, 'percent'), false);
   assert.equal(Object.hasOwn(progress, 'progress'), false);
   // 允许字段就是这些：多一个「大概到哪了」的字段迟早会被拿去画进度条。
-  assert.deepEqual(Object.keys(progress).sort(), [
-    'completed', 'round', 'rounds', 'running', 'total', 'updatedAt', 'waiting', 'retry',
-  ].sort());
+  assert.deepEqual(
+    Object.keys(progress).sort(),
+    ['completed', 'round', 'rounds', 'running', 'total', 'updatedAt', 'waiting', 'retry'].sort(),
+  );
 });
 
 test('F-106 缺字段的运行不会把进度算崩', () => {

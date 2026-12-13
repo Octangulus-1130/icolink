@@ -32,7 +32,9 @@ test('模型名只在有落地方式时才算数', () => {
     assert.equal(pick(store, 'workbuddy').modelApplies, true);
     // DSH 两样都没有，但模型写在它自己的 profile 里，可以靠 --patch 覆盖。
     assert.equal(pick(store, 'dsh').modelApplies, true);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('给不读模型名的 Harness 设模型会被拒绝，而不是留下死配置', () => {
@@ -46,7 +48,9 @@ test('给不读模型名的 Harness 设模型会被拒绝，而不是留下死�
     );
     assert.equal(pick(store, 'codex').model, '');
     assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.codex || {}), false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('一次提交里同时加 {model} 和模型名，按保存后的参数判定', () => {
@@ -60,7 +64,9 @@ test('一次提交里同时加 {model} 和模型名，按保存后的参数判�
     const dsh = pick(store, 'dsh');
     assert.equal(dsh.model, 'deepseek-v3');
     assert.equal(dsh.modelApplies, true);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('删掉 {model} 时不会误报错，用不上的模型名被丢弃', () => {
@@ -73,7 +79,9 @@ test('删掉 {model} 时不会误报错，用不上的模型名被丢弃', () =>
     assert.equal(codex.modelApplies, false);
     assert.equal(codex.model, '');
     assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.codex || {}), false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('没有地址开关的 Harness 收不下自定义地址', () => {
@@ -83,7 +91,9 @@ test('没有地址开关的 Harness 收不下自定义地址', () => {
       () => store.updateOverride('ollama', { baseUrl: 'https://gw.example.com' }),
       (error) => error.code === 'base_url_unsupported',
     );
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('接口地址按 URL 解析，挡住 userinfo 与残缺写法', () => {
@@ -109,7 +119,9 @@ test('接口地址按 URL 解析，挡住 userinfo 与残缺写法', () => {
         `应当拒收 ${value}`,
       );
     }
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('存下来的是规范化后的地址', () => {
@@ -120,7 +132,9 @@ test('存下来的是规范化后的地址', () => {
     assert.equal(pick(store, 'dsh').env.DEEPSEEK_BASE_URL, 'http://gw.example.com/v1');
     store.updateOverride('dsh', { baseUrl: 'http:///gw.example.com' });
     assert.equal(pick(store, 'dsh').baseUrl, 'http://gw.example.com/');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('合法地址会落进子进程环境变量', () => {
@@ -132,7 +146,9 @@ test('合法地址会落进子进程环境变量', () => {
     assert.equal(dsh.env.DEEPSEEK_BASE_URL, 'https://api.example.com/v1');
     // 预设自带的 env 不能被覆盖掉。
     assert.equal(dsh.env.ELECTRON_RUN_AS_NODE, '1');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('清空地址即回落到官方端点', () => {
@@ -142,13 +158,19 @@ test('清空地址即回落到官方端点', () => {
     store.updateOverride('dsh', { baseUrl: '' });
     assert.equal(pick(store, 'dsh').baseUrl, undefined);
     assert.equal(pick(store, 'dsh').env.DEEPSEEK_BASE_URL, undefined);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('自定义 Harness 的模型名同样要求参数里有 {model}', () => {
   const { store, done } = freshStore();
   try {
-    const usable = store.addCustom({ name: 'demo', command: 'node', args: ['{prompt}', '--model', '{model}'] });
+    const usable = store.addCustom({
+      name: 'demo',
+      command: 'node',
+      args: ['{prompt}', '--model', '{model}'],
+    });
     const plain = store.addCustom({ name: 'plain', command: 'node', args: ['{prompt}'] });
     assert.equal(pick(store, usable.id).modelApplies, true);
     assert.equal(pick(store, plain.id).modelApplies, false);
@@ -161,7 +183,9 @@ test('自定义 Harness 的模型名同样要求参数里有 {model}', () => {
     // 新建时就不适用模型名的，不该把值留在配置里。
     const dead = store.addCustom({ name: 'dead', command: 'node', args: ['{prompt}'], model: 'ghost' });
     assert.equal(pick(store, dead.id).model, '');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('自定义 Harness 的同一次提交与移除 {model} 都不误报', () => {
@@ -175,28 +199,39 @@ test('自定义 Harness 的同一次提交与移除 {model} 都不误报', () =>
     store.updateCustom(item.id, { args: ['{prompt}'], model: 'm1' });
     assert.equal(pick(store, item.id).model, '');
     assert.equal(pick(store, item.id).modelApplies, false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('读盘时静默丢弃非法值，不把死配置当成在用', () => {
   const { file, done } = freshStore();
   try {
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: {},
-      secrets: {},
-      overrides: {
-        codex: { model: 'm' },
-        claude: { baseUrl: 'good.example.com' },
-      },
-      custom: [],
-    }, null, 2));
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: {},
+          secrets: {},
+          overrides: {
+            codex: { model: 'm' },
+            claude: { baseUrl: 'good.example.com' },
+          },
+          custom: [],
+        },
+        null,
+        2,
+      ),
+    );
     const store = new ConfigStore(file);
     assert.equal(pick(store, 'dsh').baseUrl, undefined);
     assert.equal(pick(store, 'claude').baseUrl, undefined);
     assert.equal(pick(store, 'codex').model, '');
     assert.equal(pick(store, 'codex').modelApplies, false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('启动命令等于当前可执行文件时不落库，避免换位置后变成死覆盖', () => {
@@ -209,30 +244,41 @@ test('启动命令等于当前可执行文件时不落库，避免换位置后�
     const saved = JSON.parse(readFileSync(file, 'utf8')).overrides.workbuddy;
     assert.equal('command' in saved, false, '动态命令不该被持久化');
     assert.equal(saved.model, 'deepseek-flash', '同一次提交里的其他字段要照常保存');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('指向已不存在文件的自身命令覆盖会在读盘时自愈', () => {
   const { file, done } = freshStore();
   try {
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: {},
-      secrets: {},
-      overrides: {
-        workbuddy: {
-          command: path.join(tmpdir(), 'no-such-install', 'icolink.exe'),
-          model: 'deepseek-flash',
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: {},
+          secrets: {},
+          overrides: {
+            workbuddy: {
+              command: path.join(tmpdir(), 'no-such-install', 'icolink.exe'),
+              model: 'deepseek-flash',
+            },
+          },
+          custom: [],
         },
-      },
-      custom: [],
-    }, null, 2));
+        null,
+        2,
+      ),
+    );
     const store = new ConfigStore(file);
     const wb = pick(store, 'workbuddy');
     assert.equal(wb.command, process.execPath, 'command 要回落到预设的动态值');
     assert.equal('command' in (store.data.overrides.workbuddy || {}), false);
     assert.equal(wb.model, 'deepseek-flash', '其余覆盖项不能被连带丢掉');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('用户指定别的可执行文件时覆盖照常保留', () => {
@@ -256,7 +302,9 @@ test('覆盖项清空后不留下空对象', () => {
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).overrides.claude.model, 'claude-sonnet-4-5');
     store.updateOverride('claude', { model: '' });
     assert.equal('claude' in JSON.parse(readFileSync(file, 'utf8')).overrides, false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('WorkBuddy 预设带上 lite-wb 变量，且能追加自定义地址', () => {
@@ -269,7 +317,9 @@ test('WorkBuddy 预设带上 lite-wb 变量，且能追加自定义地址', () =
     assert.equal(after.env.CODEBUDDY_BASE_URL, 'https://gw.example.com/v1');
     // 两个变量必须共存：少了 lite-wb 那一项，`-p` 会去 require 不存在的产物。
     assert.equal(after.env.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 /* ── 协议转译 ─────────────────────────────────────────── */
@@ -286,7 +336,9 @@ test('只有说 Anthropic 协议的 Harness 才给转译开关', () => {
       () => store.updateOverride('workbuddy', { baseUrl: 'https://gw.example.com', bridge: true }),
       (error) => error.code === 'bridge_unsupported',
     );
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('开转译但没有上游地址时拒绝，而不是留下跑不起来的开关', () => {
@@ -296,7 +348,9 @@ test('开转译但没有上游地址时拒绝，而不是留下跑不起来的�
       () => store.updateOverride('dsh', { bridge: true }),
       (error) => error.code === 'bridge_needs_base_url',
     );
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('同一次提交里填地址并开转译可以一次生效', () => {
@@ -309,7 +363,9 @@ test('同一次提交里填地址并开转译可以一次生效', () => {
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).overrides.dsh.bridge, true);
     // 上游就是保存下来的那个网关地址，转换层照着它转发。
     assert.equal(store.bridgeUpstream('dsh'), 'https://api.example.com/v1');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('清空地址会连带关掉转译', () => {
@@ -321,7 +377,9 @@ test('清空地址会连带关掉转译', () => {
     assert.equal(store.bridgeUpstream('dsh'), '');
     // 配置里不能留下「开着但没有上游」的组合。
     assert.equal('bridge' in (JSON.parse(readFileSync(file, 'utf8')).overrides.dsh || {}), false);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('没开转译的 Harness 不会被转译层接走', () => {
@@ -332,7 +390,9 @@ test('没开转译的 Harness 不会被转译层接走', () => {
     assert.equal(store.bridgeUpstream('dsh'), '');
     // 没挂转换层时端点一律为空，调用方据此回落到直连。
     assert.equal(store.bridgeEndpoint('dsh'), '');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('挂上转换层后端点按 Harness 分开', () => {
@@ -343,26 +403,37 @@ test('挂上转换层后端点按 Harness 分开', () => {
     assert.equal(store.bridgeEndpoint('claude'), 'http://127.0.0.1:1/tok/claude');
     store.attachBridge(null);
     assert.equal(store.bridgeEndpoint('dsh'), '');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('读盘时没有地址的转译开关同样被丢弃', () => {
   const { file, done } = freshStore();
   try {
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: {},
-      secrets: {},
-      overrides: {
-        dsh: { bridge: true },
-        claude: { bridge: true, baseUrl: 'https://gw.example.com/v1' },
-      },
-      custom: [],
-    }, null, 2));
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: {},
+          secrets: {},
+          overrides: {
+            dsh: { bridge: true },
+            claude: { bridge: true, baseUrl: 'https://gw.example.com/v1' },
+          },
+          custom: [],
+        },
+        null,
+        2,
+      ),
+    );
     const store = new ConfigStore(file);
     assert.equal(pick(store, 'dsh').bridge, false);
     assert.equal(pick(store, 'claude').bridge, true);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('完全访问：设置里只开「允许申请」，不会自动改任何 Harness 的启动参数', () => {
@@ -388,36 +459,55 @@ test('完全访问：设置里只开「允许申请」，不会自动改任何 H
       pick(store, 'workbuddy').args.includes('acceptEdits'),
       '关掉开关必须回到 acceptEdits，不能变成单向闸',
     );
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('旧 fullAccess 迁移成 allowFullAccess：只认布尔 true，且不自动发放权限', () => {
   const { store, file, done } = freshStore();
   try {
     // 直接写盘，模拟手改配置或旧版本留下的脏值。
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: { fullAccess: 'true' },
-      secrets: {},
-      overrides: {},
-      custom: [],
-    }, null, 2));
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: { fullAccess: 'true' },
+          secrets: {},
+          overrides: {},
+          custom: [],
+        },
+        null,
+        2,
+      ),
+    );
     const reloaded = new ConfigStore(file);
     assert.equal(reloaded.settings.allowFullAccess, false, '字符串不能把能力开关打开');
     assert.equal(reloaded.settings.fullAccess, undefined, '旧字段应被迁移掉');
 
     // 旧版本里真正的 true：迁移成「允许申请」，但运行参数仍是安全模式。
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: { fullAccess: true },
-      secrets: {},
-      overrides: {},
-      custom: [],
-    }, null, 2));
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: { fullAccess: true },
+          secrets: {},
+          overrides: {},
+          custom: [],
+        },
+        null,
+        2,
+      ),
+    );
     const migrated = new ConfigStore(file);
     assert.equal(migrated.settings.allowFullAccess, true, '旧用户的意图要保留');
     assert.ok(
-      migrated.listHarnesses().find((h) => h.id === 'workbuddy').args.includes('acceptEdits'),
+      migrated
+        .listHarnesses()
+        .find((h) => h.id === 'workbuddy')
+        .args.includes('acceptEdits'),
       '迁移不能顺手把参数改成 bypassPermissions',
     );
 
@@ -429,7 +519,9 @@ test('旧 fullAccess 迁移成 allowFullAccess：只认布尔 true，且不自�
     // 旧客户端还在发 fullAccess：只改字段名，语义已经收窄成「允许申请」。
     store.updateSettings({ fullAccess: true });
     assert.equal(store.settings.allowFullAccess, true);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('autoResume 默认关闭，且只认严格的 true（它是「启动时自己起进程」的授权）', () => {
@@ -450,10 +542,13 @@ test('autoResume 默认关闭，且只认严格的 true（它是「启动时自�
     store.updateSettings({ autoResume: true });
     const reloaded = new ConfigStore(file);
     assert.equal(reloaded.settings.autoResume, true);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
-test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {  const { store, done } = freshStore();
+test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {
+  const { store, done } = freshStore();
   try {
     assert.equal(store.settings.defaultHarnessConcurrency, 1);
     assert.deepEqual(store.settings.harnessConcurrency, {});
@@ -465,25 +560,34 @@ test('每个 Harness 的并发上限默认 1，非法项被丢弃', () => {  con
     assert.equal(store.settings.defaultHarnessConcurrency, 3);
     // 带空格的 id、0 都丢掉；99 钳到上限 8。
     assert.deepEqual(store.settings.harnessConcurrency, { codex: 2, claude: 8 });
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
 
 test('读盘时清掉的旧默认参数要写回磁盘，别留一条误导人的 --tools ""', () => {
   const { file, done } = freshStore();
   try {
     // 这是用户机器上真实存在过的形态：老版本把 --tools '' 当成默认值存了下来。
-    writeFileSync(file, JSON.stringify({
-      version: 1,
-      settings: {},
-      secrets: {},
-      overrides: {
-        workbuddy: {
-          args: ['{entry}', '-p', '{prompt}', '--output-format', 'stream-json', '--tools', ''],
-          model: 'deepseek-flash',
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          version: 1,
+          settings: {},
+          secrets: {},
+          overrides: {
+            workbuddy: {
+              args: ['{entry}', '-p', '{prompt}', '--output-format', 'stream-json', '--tools', ''],
+              model: 'deepseek-flash',
+            },
+          },
+          custom: [],
         },
-      },
-      custom: [],
-    }, null, 2));
+        null,
+        2,
+      ),
+    );
 
     const store = new ConfigStore(file);
     // 内存里必须用预设参数（带 --tools default），否则 AI 还是碰不到文件。
@@ -494,9 +598,10 @@ test('读盘时清掉的旧默认参数要写回磁盘，别留一条误导人�
     assert.equal(onDisk.overrides.workbuddy.args, undefined, '这条覆盖应该已经从磁盘上消失');
     // 别的字段不能顺手一起清掉：模型名是用户自己选的。
     assert.equal(onDisk.overrides.workbuddy.model, 'deepseek-flash');
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });
-
 
 /*
  * 「学校是 OpenAI 端点，所以必须转译」是个常见误解：转译是否可用，取决于
@@ -505,16 +610,20 @@ test('读盘时清掉的旧默认参数要写回磁盘，别留一条误导人�
 function dshProfile(api) {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-bridge-'));
   const file = path.join(dir, 'cordis.patch.yml');
-  writeFileSync(file, [
-    '- id: llm-pi-ai',
-    '  config:',
-    '    providers:',
-    '      westlake:',
-    `        api: ${api}`,
-    '        baseURL: https://hpc-api.westlake.edu.cn/v1',
-    '        models:',
-    '        - id: deepseek-flash',
-  ].join(String.fromCharCode(10)), 'utf8');
+  writeFileSync(
+    file,
+    [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      westlake:',
+      `        api: ${api}`,
+      '        baseURL: https://hpc-api.westlake.edu.cn/v1',
+      '        models:',
+      '        - id: deepseek-flash',
+    ].join(String.fromCharCode(10)),
+    'utf8',
+  );
   return { dir, file };
 }
 
@@ -539,7 +648,6 @@ test('转译建议：provider 说 Anthropic Messages 时建议开启', (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(bridgeSuggestedFor(dshHarness(file)), true);
 });
-
 
 /* ── 转译自动判定：看 provider 协议与端点协议是否一致 ── */
 
@@ -599,5 +707,7 @@ test('maxAutoAttempts 夹在 1..5，非法值回落到默认', () => {
     assert.equal(store.settings.maxAutoAttempts, 1, '0 会让自动恢复永不触发，夹到 1');
     store.updateSettings({ maxAutoAttempts: 'many' });
     assert.equal(store.settings.maxAutoAttempts, 1);
-  } finally { done(); }
+  } finally {
+    done();
+  }
 });

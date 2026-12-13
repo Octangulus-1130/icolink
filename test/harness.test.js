@@ -11,12 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  HIGH_PRIVILEGE_ENV,
-  buildChildEnv,
-  buildInvocation,
-  executeHarness,
-} from '../src/runner.js';
+import { HIGH_PRIVILEGE_ENV, buildChildEnv, buildInvocation, executeHarness } from '../src/runner.js';
 
 /** 临时改 process.env，结束后原样恢复（含「本来不存在」）。 */
 function withEnv(pairs, fn) {
@@ -64,17 +59,20 @@ function harness(patch = {}) {
 /* ── S-109：环境变量隔离 ─────────────────────────────── */
 
 test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
-  withEnv({
-    SSH_AUTH_SOCK: '/tmp/agent.sock',
-    GIT_SSH_COMMAND: 'ssh -i /home/me/.ssh/id_ed25519',
-  }, () => {
-    const env = buildChildEnv({ harness: harness(), passthrough: [] });
-    assert.equal(env.SSH_AUTH_SOCK, undefined, 'SSH agent 是高权限变量，默认不能给');
-    assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
-    // 基础变量要留着，而且留的必须是父进程那一份：子进程连 CLI 都找不到时，
-    // 报错会是一句「spawn my-agent ENOENT」，看起来像配置错，其实是 PATH 丢了。
-    assert.equal(envValue(env, 'PATH'), envValue(process.env, 'PATH'), '基础变量仍应保留');
-  });
+  withEnv(
+    {
+      SSH_AUTH_SOCK: '/tmp/agent.sock',
+      GIT_SSH_COMMAND: 'ssh -i /home/me/.ssh/id_ed25519',
+    },
+    () => {
+      const env = buildChildEnv({ harness: harness(), passthrough: [] });
+      assert.equal(env.SSH_AUTH_SOCK, undefined, 'SSH agent 是高权限变量，默认不能给');
+      assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
+      // 基础变量要留着，而且留的必须是父进程那一份：子进程连 CLI 都找不到时，
+      // 报错会是一句「spawn my-agent ENOENT」，看起来像配置错，其实是 PATH 丢了。
+      assert.equal(envValue(env, 'PATH'), envValue(process.env, 'PATH'), '基础变量仍应保留');
+    },
+  );
 });
 
 test('S-109 只有该 Harness 显式授权时才注入高权限变量，别的 Harness 不受影响', () => {
@@ -108,18 +106,21 @@ test('S-109 同一个变量同时出现在两份清单里：按黑名单算', ()
 });
 
 test('S-109 执行类变量即便点名也不透传（NODE_OPTIONS / NODE_PATH / ELECTRON_*）', () => {
-  withEnv({
-    NODE_OPTIONS: '--require ./evil.js',
-    NODE_PATH: '/tmp/modules',
-    ELECTRON_RUN_AS_NODE: '1',
-  }, () => {
-    const env = buildChildEnv({
-      harness: harness({ envPassthrough: ['NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE'] }),
-    });
-    assert.equal(env.NODE_OPTIONS, undefined);
-    assert.equal(env.NODE_PATH, undefined);
-    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, '预设注入的开关不能被父进程的同名变量顶掉');
-  });
+  withEnv(
+    {
+      NODE_OPTIONS: '--require ./evil.js',
+      NODE_PATH: '/tmp/modules',
+      ELECTRON_RUN_AS_NODE: '1',
+    },
+    () => {
+      const env = buildChildEnv({
+        harness: harness({ envPassthrough: ['NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE'] }),
+      });
+      assert.equal(env.NODE_OPTIONS, undefined);
+      assert.equal(env.NODE_PATH, undefined);
+      assert.equal(env.ELECTRON_RUN_AS_NODE, undefined, '预设注入的开关不能被父进程的同名变量顶掉');
+    },
+  );
 });
 
 test('S-109 高权限变量清单只由 runner 维护，界面不另抄一份', async () => {
@@ -159,11 +160,14 @@ test('S-110 旧字段 promptMode=arg 仍按 argv 处理，老配置不会失效'
 });
 
 test('S-110 解释器命令强制 stdin：即便声明了 argv 也不把指令拼进命令行', () => {
-  const inv = buildInvocation(harness({
-    command: process.execPath,
-    args: ['-e', 'console.log(1)', '{prompt}'],
-    promptTransport: 'argv',
-  }), 'rm -rf /');
+  const inv = buildInvocation(
+    harness({
+      command: process.execPath,
+      args: ['-e', 'console.log(1)', '{prompt}'],
+      promptTransport: 'argv',
+    }),
+    'rm -rf /',
+  );
   assert.equal(inv.stdioPrompt, true);
   assert.ok(!inv.args.includes('rm -rf /'));
 });
@@ -190,7 +194,9 @@ test('S-110 指令不进入普通日志（console.log 里没有原文）', { tim
   const marker = 'PROMPT-MARKER-6b1f0c';
   const seen = [];
   const original = console.log;
-  console.log = (...args) => { seen.push(args.map(String).join(' ')); };
+  console.log = (...args) => {
+    seen.push(args.map(String).join(' '));
+  };
   try {
     await executeHarness({
       harness: harness({

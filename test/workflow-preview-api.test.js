@@ -36,7 +36,9 @@ async function boot(t) {
     },
     // 预演只读这些；给出了 orchestrator 反而能证明它没被调用（见下面用例）。
     orchestrator: {
-      start: () => { throw new Error('预演不能启动运行'); },
+      start: () => {
+        throw new Error('预演不能启动运行');
+      },
     },
     config: {
       settings: { workspaceRoots: [dir], budget: {}, sandbox: { mode: 'off' } },
@@ -69,7 +71,11 @@ test('U01 预演接口：返回编译后的任务、模式与执行者候选，�
         tasks: [
           { id: 'a', kind: 'agent', title: '分析', description: '分析需求' },
           {
-            id: 'b', kind: 'agent', title: '实现', description: '实现模块', dependencies: ['a'],
+            id: 'b',
+            kind: 'agent',
+            title: '实现',
+            description: '实现模块',
+            dependencies: ['a'],
           },
         ],
       },
@@ -79,7 +85,10 @@ test('U01 预演接口：返回编译后的任务、模式与执行者候选，�
   const data = await response.json();
   assert.equal(data.ok, true, JSON.stringify(data.problems || []));
   assert.equal(data.plan.mode, 'lead', '有任务图就必须按 lead 执行，预演要说清');
-  assert.deepEqual(data.plan.tasks.map((task) => task.id), ['a', 'b']);
+  assert.deepEqual(
+    data.plan.tasks.map((task) => task.id),
+    ['a', 'b'],
+  );
   assert.deepEqual(data.plan.harnessIds, ['workbuddy']);
   assert.equal(data.plan.tasks[0].harness, '', '没指定执行者的任务要留空，界面标自动分配');
   assert.ok(data.plan.sandbox, '预演要带实际沙箱结论');
@@ -103,15 +112,16 @@ test('U01 预演接口：没有默认 Harness 时给出与启动一致的原因'
 
 test('U01 预演接口：子工作流会真的展开成普通任务', async (t) => {
   const ctx = await boot(t);
-  const child = ctx.store.create(normalizeTemplate({
-    name: '子流程',
-    defaults: { harnesses: ['workbuddy'] },
-    graph: {
-      tasks: [
-        { id: 'x', kind: 'agent', title: '子步骤', description: '子任务' },
-      ],
-    },
-  }), { harnessIds: HARNESSES });
+  const child = ctx.store.create(
+    normalizeTemplate({
+      name: '子流程',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [{ id: 'x', kind: 'agent', title: '子步骤', description: '子任务' }],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   assert.equal(child.ok, true, child.error);
 
   const response = await preview(ctx, {

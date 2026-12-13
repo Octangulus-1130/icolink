@@ -48,18 +48,27 @@ test('U02 事件分页：默认取最近一页，游标向前翻不重不漏', a
 
   const first = await (await fetchEvents(ctx, '?limit=50')).json();
   assert.equal(first.events.length, 50);
-  assert.deepEqual(first.events.map((item) => item.seq), Array.from({ length: 50 }, (_, i) => i + 11));
+  assert.deepEqual(
+    first.events.map((item) => item.seq),
+    Array.from({ length: 50 }, (_, i) => i + 11),
+  );
   assert.equal(first.nextBefore, 11, '还有更早的事件时给出下一页游标');
   assert.equal(first.kept, 60);
   assert.equal(first.capped, false);
 
   const second = await (await fetchEvents(ctx, '?limit=50&before=11')).json();
-  assert.deepEqual(second.events.map((item) => item.seq), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(
+    second.events.map((item) => item.seq),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  );
   assert.equal(second.nextBefore, null, '翻到头之后不再给游标');
 
   const seen = [...first.events, ...second.events].map((item) => item.seq);
   assert.equal(new Set(seen).size, seen.length, '两页之间不能重复');
-  assert.deepEqual(seen.sort((a, b) => a - b), makeEvents(60).map((item) => item.seq));
+  assert.deepEqual(
+    seen.sort((a, b) => a - b),
+    makeEvents(60).map((item) => item.seq),
+  );
 });
 
 test('U02 事件分页：limit 夹在 1..200，before 非法时 400', async (t) => {

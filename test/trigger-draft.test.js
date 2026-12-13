@@ -88,14 +88,19 @@ test('C01-1 dirty 跟踪用表单级委托：input 与 change 都算，解绑后
       handlers.set(type, [...(handlers.get(type) || []), fn]);
     },
     removeEventListener(type, fn) {
-      handlers.set(type, (handlers.get(type) || []).filter((item) => item !== fn));
+      handlers.set(
+        type,
+        (handlers.get(type) || []).filter((item) => item !== fn),
+      );
     },
     dispatch(type) {
       for (const fn of handlers.get(type) || []) fn();
     },
   };
   let calls = 0;
-  const off = watchFormEdits(form, () => { calls += 1; });
+  const off = watchFormEdits(form, () => {
+    calls += 1;
+  });
   // 工作流下拉框只会发 change：只绑 input 的旧实现漏掉的正是这一条。
   form.dispatch('change');
   form.dispatch('input');
@@ -106,7 +111,9 @@ test('C01-1 dirty 跟踪用表单级委托：input 与 change 都算，解绑后
 });
 
 test('C01-1 watchFormEdits 对不存在的表单是空操作', () => {
-  const off = watchFormEdits(null, () => { throw new Error('不该被调用'); });
+  const off = watchFormEdits(null, () => {
+    throw new Error('不该被调用');
+  });
   assert.equal(typeof off, 'function');
   off();
 });

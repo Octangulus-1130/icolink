@@ -61,12 +61,7 @@ function normalizeParams(raw) {
 function normalizeSchedule(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   return {
-    everySec: clampInt(
-      source.everySec,
-      TRIGGER_LIMITS.scheduleMinSec,
-      TRIGGER_LIMITS.scheduleMaxSec,
-      900,
-    ),
+    everySec: clampInt(source.everySec, TRIGGER_LIMITS.scheduleMinSec, TRIGGER_LIMITS.scheduleMaxSec, 900),
   };
 }
 
@@ -109,31 +104,33 @@ function normalizeBudget(raw) {
 function normalizeStats(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const runs = Array.isArray(source.runs)
-    ? source.runs.filter((item) => item && typeof item === 'object')
-      .slice(0, TRIGGER_LIMITS.maxRunsKept)
-      .map((item) => ({
-        at: text(item.at, 40),
-        runId: text(item.runId, 40),
-        reason: text(item.reason, 120),
-        ok: item.ok !== false,
-      }))
+    ? source.runs
+        .filter((item) => item && typeof item === 'object')
+        .slice(0, TRIGGER_LIMITS.maxRunsKept)
+        .map((item) => ({
+          at: text(item.at, 40),
+          runId: text(item.runId, 40),
+          reason: text(item.reason, 120),
+          ok: item.ok !== false,
+        }))
     : [];
   const failures = Array.isArray(source.failures)
-    ? source.failures.filter((item) => item && typeof item === 'object')
-      .slice(0, TRIGGER_LIMITS.maxFailuresKept)
-      .map((item) => ({
-        at: text(item.at, 40),
-        runId: text(item.runId, 40),
-        error: text(item.error, 200),
-      }))
+    ? source.failures
+        .filter((item) => item && typeof item === 'object')
+        .slice(0, TRIGGER_LIMITS.maxFailuresKept)
+        .map((item) => ({
+          at: text(item.at, 40),
+          runId: text(item.runId, 40),
+          error: text(item.error, 200),
+        }))
     : [];
   // 小时窗口的触发时刻。**不能复用 runs 环**：那个环只留 10 条用于展示，
   // 拿它数「一小时内几次」会把上限 240 静默压成 10。这里按 240 条上限保留。
   const runTimes = Array.isArray(source.runTimes)
     ? source.runTimes
-      .map((item) => Number(item))
-      .filter((item) => Number.isFinite(item) && item > 0)
-      .slice(-TRIGGER_LIMITS.maxRunsPerHourCeiling)
+        .map((item) => Number(item))
+        .filter((item) => Number.isFinite(item) && item > 0)
+        .slice(-TRIGGER_LIMITS.maxRunsPerHourCeiling)
     : [];
   return {
     lastRunAt: text(source.lastRunAt, 40),
@@ -168,8 +165,13 @@ export function normalizeTrigger(raw, { id = '' } = {}) {
     projectId: text(source.projectId, 30),
     cwd: text(source.cwd, 400),
     harnesses: Array.isArray(source.harnesses)
-      ? [...new Set(source.harnesses.filter((item) => typeof item === 'string' && item.trim())
-        .map((item) => item.trim().slice(0, 40)))].slice(0, 8)
+      ? [
+          ...new Set(
+            source.harnesses
+              .filter((item) => typeof item === 'string' && item.trim())
+              .map((item) => item.trim().slice(0, 40)),
+          ),
+        ].slice(0, 8)
       : [],
     schedule: normalizeSchedule(source.schedule),
     files: normalizeFiles(source.files),

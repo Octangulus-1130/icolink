@@ -36,12 +36,7 @@ import {
 } from './metadata.js';
 import { ArtifactRegistry } from './registry.js';
 import { readArtifactBytes as readFileBytes, readPreviewSlice } from './storage.js';
-import {
-  ArtifactError,
-  assertArtifactFile,
-  normalizeRoots,
-  sameFileState,
-} from './validation.js';
+import { ArtifactError, assertArtifactFile, normalizeRoots, sameFileState } from './validation.js';
 import { buildArtifactIndex } from '../storage/records.js';
 import { isInsideRoot, isTooBroadRoot } from '../security.js';
 
@@ -97,13 +92,13 @@ function publicArtifact(record) {
     versions: Array.isArray(record.history) ? record.history.map((item) => ({ ...item })) : [],
     text: record.text
       ? {
-        kind: record.text.kind,
-        status: record.text.status,
-        chars: record.text.chars,
-        extractorVersion: record.text.extractorVersion,
-        // 路径要能点到磁盘上，但不在预览响应里重复给出绝对路径的副本。
-        hasTextPath: Boolean(record.text.path),
-      }
+          kind: record.text.kind,
+          status: record.text.status,
+          chars: record.text.chars,
+          extractorVersion: record.text.extractorVersion,
+          // 路径要能点到磁盘上，但不在预览响应里重复给出绝对路径的副本。
+          hasTextPath: Boolean(record.text.path),
+        }
       : null,
   };
 }
@@ -116,9 +111,10 @@ function publicArtifact(record) {
  */
 function nextHistory(previous, state) {
   const list = Array.isArray(previous?.history) ? [...previous.history] : [];
-  if (previous && (previous.sha256 !== state.sha256
-    || previous.size !== state.size
-    || previous.mtimeMs !== state.mtimeMs)) {
+  if (
+    previous &&
+    (previous.sha256 !== state.sha256 || previous.size !== state.size || previous.mtimeMs !== state.mtimeMs)
+  ) {
     list.push({
       sha256: previous.sha256 || '',
       size: previous.size || 0,
@@ -165,9 +161,7 @@ export class ArtifactManager {
     this.#registry = registry || new ArtifactRegistry(file, { maxEntries });
     this.#resolveRoots = typeof resolveRoots === 'function' ? resolveRoots : () => [];
     this.#isRunRootAllowed = typeof isRunRootAllowed === 'function' ? isRunRootAllowed : () => '';
-    this.#retentionDays = typeof retentionDays === 'function'
-      ? retentionDays
-      : () => retentionDays;
+    this.#retentionDays = typeof retentionDays === 'function' ? retentionDays : () => retentionDays;
     const hashCap = Number(maxHashBytes);
     this.#hashMaxBytes = Number.isFinite(hashCap) && hashCap > 0 ? hashCap : ARTIFACT_LIMITS.maxHashBytes;
     const budget = Number(hashBudgetBytes);
@@ -273,17 +267,18 @@ export class ArtifactManager {
 
       const media = entry.mediaType
         ? {
-          mediaType: entry.mediaType,
-          category: entry.mediaCategory || '',
-          kind: entry.kind || '',
-          detectedBy: entry.detectedBy || 'content',
-        }
+            mediaType: entry.mediaType,
+            category: entry.mediaCategory || '',
+            kind: entry.kind || '',
+            detectedBy: entry.detectedBy || 'content',
+          }
         : await sniffFile(info.real, entry.name);
 
       // 优先用上传链路已经算好的哈希：附件刚在内存里，重算一遍纯属浪费。
-      const sha = typeof entry.sha256 === 'string' && /^[a-f0-9]{64}$/.test(entry.sha256)
-        ? entry.sha256
-        : await sha256File(info.real, { maxBytes: this.#hashMaxBytes });
+      const sha =
+        typeof entry.sha256 === 'string' && /^[a-f0-9]{64}$/.test(entry.sha256)
+          ? entry.sha256
+          : await sha256File(info.real, { maxBytes: this.#hashMaxBytes });
 
       const artifactId = artifactIdOf(info.real);
       const previous = this.#registry.get(artifactId);
@@ -312,13 +307,13 @@ export class ArtifactManager {
         history: nextHistory(previous, { sha256: sha, size: info.size, mtimeMs: info.mtimeMs }),
         text: entry.textPath
           ? {
-            // 可读副本与原件同目录。它也走一次校验：索引里的路径同样不可信。
-            path: entry.textPath,
-            kind: entry.textKind || media.kind || '',
-            status: entry.textStatus || '',
-            chars: Number(entry.textChars) || 0,
-            extractorVersion: entry.extractorVersion || '',
-          }
+              // 可读副本与原件同目录。它也走一次校验：索引里的路径同样不可信。
+              path: entry.textPath,
+              kind: entry.textKind || media.kind || '',
+              status: entry.textStatus || '',
+              chars: Number(entry.textChars) || 0,
+              extractorVersion: entry.extractorVersion || '',
+            }
           : null,
         extractStatus: entry.textStatus || '',
       };
@@ -376,7 +371,8 @@ export class ArtifactManager {
    * 发起两次「最多 200 个文件 × 16 MB」的哈希。
    */
   async indexRun(run) {
-    if (!run || typeof run.id !== 'string') return { artifacts: [], skipped: [], indexedAt: new Date().toISOString() };
+    if (!run || typeof run.id !== 'string')
+      return { artifacts: [], skipped: [], indexedAt: new Date().toISOString() };
     const running = this.#indexing.get(run.id);
     if (running) return running;
     const task = this.#indexRun(run).finally(() => this.#indexing.delete(run.id));
@@ -440,25 +436,28 @@ export class ArtifactManager {
       if (seenIds.has(artifactId)) continue;
       seenIds.add(artifactId);
       const previous = this.#registry.get(artifactId);
-      if (previous
-        && sameFileState(previous, info)
-        && previous.taskId === (item.taskId || '')
-        && previous.sourceHarness === (item.harnessId || '')
-        && previous.shared === (item.shared === true)
+      if (
+        previous &&
+        sameFileState(previous, info) &&
+        previous.taskId === (item.taskId || '') &&
+        previous.sourceHarness === (item.harnessId || '') &&
+        previous.shared === (item.shared === true) &&
         // 项目归属也算「变了」：B16 之前登记的老记录 projectId 为空，
         // 不补这一次，导出会按「不属于这个项目」把产物全部跳过。
-        && (previous.projectId || '') === (run.projectId || '')) {
+        (previous.projectId || '') === (run.projectId || '')
+      ) {
         continue;
       }
 
       const media = await sniffFile(info.real, item.path);
       // 同一个文件被两个任务认领时，哈希只需要算一次：按 key 复用。
-      let sha = previous && sameFileState(previous, info) && previous.sha256
-        ? previous.sha256
-        : '';
-      if (!sha && info.size > 0
-        && info.size <= this.#hashMaxBytes
-        && info.size <= this.#hashBudgetBytes - hashedBytes) {
+      let sha = previous && sameFileState(previous, info) && previous.sha256 ? previous.sha256 : '';
+      if (
+        !sha &&
+        info.size > 0 &&
+        info.size <= this.#hashMaxBytes &&
+        info.size <= this.#hashBudgetBytes - hashedBytes
+      ) {
         sha = await sha256File(info.real, { maxBytes: this.#hashMaxBytes });
         if (sha) hashedBytes += info.size;
       }
@@ -529,9 +528,7 @@ export class ArtifactManager {
     const info = await assertArtifactFile(record.path, { roots });
 
     const wantsText = isTextMediaType(record.mediaType);
-    const extracted = record.text?.path && record.text.status === 'extracted'
-      ? record.text.path
-      : '';
+    const extracted = record.text?.path && record.text.status === 'extracted' ? record.text.path : '';
 
     let source = '';
     let sourceInfo = info;
@@ -614,7 +611,8 @@ export class ArtifactManager {
   }
 
   /** 标记为最终交付（P-307 导出时会调用；现在只提供入口）。 */
-  setScope(artifactId, scope = 'final') {    if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) {
+  setScope(artifactId, scope = 'final') {
+    if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) {
       throw new ArtifactError('artifact_id_invalid', '产物 id 不合法', 400);
     }
     if (!['input', 'output', 'final'].includes(scope)) {

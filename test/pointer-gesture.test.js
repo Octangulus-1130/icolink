@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  activeGestureCount, beginPointerGesture, cancelPointerGestures,
-} from '../public/pointer-gesture.js';
+import { activeGestureCount, beginPointerGesture, cancelPointerGestures } from '../public/pointer-gesture.js';
 
 /**
  * C01-3：指针手势必须有统一的结束路径。
@@ -25,7 +23,10 @@ function fakeTarget(name = 'target') {
     },
     removeEventListener(type, fn) {
       const list = handlers.get(type) || [];
-      handlers.set(type, list.filter((item) => item !== fn));
+      handlers.set(
+        type,
+        list.filter((item) => item !== fn),
+      );
     },
     dispatch(type, event = {}) {
       for (const fn of [...(handlers.get(type) || [])]) fn({ type, ...event });
@@ -49,7 +50,9 @@ test('C01-3 pointermove 正常转发，pointerup 结束并清空全部监听', (
     moveTarget: target,
     keyTarget: target,
     onMove: (event) => moves.push(event.x),
-    onEnd: () => { ended += 1; },
+    onEnd: () => {
+      ended += 1;
+    },
   });
   assert.equal(target.count('pointermove'), 1);
   assert.equal(target.count('pointerup'), 1);
@@ -73,7 +76,9 @@ test('C01-3 pointercancel 走取消路径：不触发 onEnd，只回调一次 on
   beginPointerGesture({
     moveTarget: target,
     keyTarget: target,
-    onEnd: () => { ended += 1; },
+    onEnd: () => {
+      ended += 1;
+    },
     onCancel: (reason) => reasons.push(reason),
   });
   target.dispatch('pointercancel');
@@ -120,10 +125,14 @@ test('C01-3 显式 cancel 与视图切换：所有活跃手势一起收掉，且
   const second = fakeTarget();
   const reasons = [];
   const a = beginPointerGesture({
-    moveTarget: first, keyTarget: first, onCancel: (reason) => reasons.push(`a:${reason}`),
+    moveTarget: first,
+    keyTarget: first,
+    onCancel: (reason) => reasons.push(`a:${reason}`),
   });
   beginPointerGesture({
-    moveTarget: second, keyTarget: second, onCancel: (reason) => reasons.push(`b:${reason}`),
+    moveTarget: second,
+    keyTarget: second,
+    onCancel: (reason) => reasons.push(`b:${reason}`),
   });
   assert.equal(activeGestureCount(), 2);
 

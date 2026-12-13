@@ -46,7 +46,9 @@ function createPlainParser() {
  */
 function argKeysOf(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
-  return Object.keys(input).filter((key) => typeof key === 'string' && key.length <= 40).slice(0, 12);
+  return Object.keys(input)
+    .filter((key) => typeof key === 'string' && key.length <= 40)
+    .slice(0, 12);
 }
 
 function createClaudeJsonParser({ onTool = null } = {}) {
@@ -163,7 +165,5 @@ function createClaudeJsonParser({ onTool = null } = {}) {
 }
 
 export function createStreamParser(format, { onTool = null } = {}) {
-  return format === 'claude-json'
-    ? createClaudeJsonParser({ onTool })
-    : createPlainParser();
+  return format === 'claude-json' ? createClaudeJsonParser({ onTool }) : createPlainParser();
 }

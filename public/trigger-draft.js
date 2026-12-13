@@ -14,16 +14,12 @@
  * - 当前触发器被删了、但有草稿 → 留成新建草稿，别静默清空；
  * - 新建草稿没保存 → 保留，不被列表第一条替换。
  */
-export function decideRefresh({
-  currentId = '', dirty = false, ids = [], firstId = '',
-} = {}) {
+export function decideRefresh({ currentId = '', dirty = false, ids = [], firstId = '' } = {}) {
   const list = Array.isArray(ids) ? ids : [];
   const exists = Boolean(currentId) && list.includes(currentId);
 
   if (exists) {
-    return dirty
-      ? { action: 'keep-current', id: currentId }
-      : { action: 'select', id: currentId };
+    return dirty ? { action: 'keep-current', id: currentId } : { action: 'select', id: currentId };
   }
 
   if (currentId) {

@@ -78,7 +78,10 @@ test('O-208 quality=false 时根本不跑评审', async () => {
   const result = await runGraph(graph(), {
     execute: okExecute,
     quality: false,
-    qualityReview: async () => { called += 1; return { coversRequest: true }; },
+    qualityReview: async () => {
+      called += 1;
+      return { coversRequest: true };
+    },
   });
   assert.equal(called, 0);
   assert.equal(result.quality, null);

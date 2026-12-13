@@ -69,9 +69,11 @@ const WEIGHTS = Object.freeze({
  * @param {string} [ctx.prefer] 用户点名的执行者；只要它没被硬性淘汰就一定选它
  * @returns {{harnessId: string|null, reasons: string[], rejected: object[], ranking: object[]}}
  */
-export function assignHarness(task, candidates, {
-  profiles = {}, load = {}, history = {}, prefer = '',
-} = {}) {
+export function assignHarness(
+  task,
+  candidates,
+  { profiles = {}, load = {}, history = {}, prefer = '' } = {},
+) {
   const roster = Array.isArray(candidates) ? candidates : [];
   const requires = Array.isArray(task?.requires) ? task.requires : [];
   const rejected = [];
@@ -105,12 +107,13 @@ export function assignHarness(task, candidates, {
     const past = history[candidate.id];
     const successRate = past && past.total > 0 ? past.ok / past.total : null;
 
-    const score = 50
-      + proven * WEIGHTS.proven
-      + declared * WEIGHTS.declared
-      + unknown * WEIGHTS.unknown
-      - busy * WEIGHTS.load
-      + (successRate === null ? 0 : successRate * WEIGHTS.history);
+    const score =
+      50 +
+      proven * WEIGHTS.proven +
+      declared * WEIGHTS.declared +
+      unknown * WEIGHTS.unknown -
+      busy * WEIGHTS.load +
+      (successRate === null ? 0 : successRate * WEIGHTS.history);
 
     ranking.push({
       id: candidate.id,
@@ -129,18 +132,17 @@ export function assignHarness(task, candidates, {
 
   // 排序：分数高的在前；分数相同时，未验证项少的优先（更确定），再按 id 稳定排序——
   // 不稳定排序会让同一次任务在两次运行里换人，用户会以为系统「记不住」。
-  ranking.sort((a, b) => (
-    b.score - a.score
-    || a.unknown - b.unknown
-    || a.id.localeCompare(b.id)
-  ));
+  ranking.sort((a, b) => b.score - a.score || a.unknown - b.unknown || a.id.localeCompare(b.id));
 
   if (!ranking.length) {
-    reasons.push(requires.length
-      ? `没有任何一个执行者满足这些能力要求：${requires.join('、')}`
-      : '当前没有可用的执行者');
+    reasons.push(
+      requires.length ? `没有任何一个执行者满足这些能力要求：${requires.join('、')}` : '当前没有可用的执行者',
+    );
     return {
-      harnessId: null, reasons, rejected, ranking,
+      harnessId: null,
+      reasons,
+      rejected,
+      ranking,
     };
   }
 
@@ -150,7 +152,10 @@ export function assignHarness(task, candidates, {
     if (picked) {
       reasons.push(`按你的指定选了 ${picked.name}`);
       return {
-        harnessId: picked.id, reasons, rejected, ranking,
+        harnessId: picked.id,
+        reasons,
+        rejected,
+        ranking,
       };
     }
     reasons.push(`${prefer} 不满足任务的硬性能力要求，已改用其他执行者`);
@@ -173,7 +178,10 @@ export function assignHarness(task, candidates, {
     reasons.push(`另有 ${ranking.length - 1} 个候选，按分数排序`);
   }
   return {
-    harnessId: top.id, reasons, rejected, ranking,
+    harnessId: top.id,
+    reasons,
+    rejected,
+    ranking,
   };
 }
 

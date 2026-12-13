@@ -28,13 +28,16 @@ test('A-410 掩码：工作区根按长优先，且同样要边界匹配', () =>
 });
 
 test('A-410 掩码：reason 里的绝对路径也要被掩掉', () => {
-  const masked = maskRecord({
-    at: '2026-12-09T00:00:00.000Z',
-    type: 'run',
-    event: 'run.end',
-    reason: '分支工作区 /work/proj/branch-1（复制 3 个文件）',
-    scope: { runId: 'run_abcd1234' },
-  }, { roots: ['/work'] });
+  const masked = maskRecord(
+    {
+      at: '2026-12-09T00:00:00.000Z',
+      type: 'run',
+      event: 'run.end',
+      reason: '分支工作区 /work/proj/branch-1（复制 3 个文件）',
+      scope: { runId: 'run_abcd1234' },
+    },
+    { roots: ['/work'] },
+  );
   assert.equal(masked.reason.includes('/work/proj'), false);
   assert.match(masked.reason, /<root:1>\/proj\/branch-1/);
 });

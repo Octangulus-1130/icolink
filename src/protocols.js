@@ -55,12 +55,30 @@ export const PROTOCOL_MODEL = Object.freeze({
       request: {
         roles: ['user', 'assistant'],
         system: '顶层 system 字段（字符串或文本块数组）',
-        contentBlocks: ['text', 'image', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking', 'document', 'server_tool_use', 'web_search_tool_result'],
+        contentBlocks: [
+          'text',
+          'image',
+          'tool_use',
+          'tool_result',
+          'thinking',
+          'redacted_thinking',
+          'document',
+          'server_tool_use',
+          'web_search_tool_result',
+        ],
         required: ['model', 'max_tokens', 'messages'],
       },
       response: {
         contentBlocks: ['text', 'tool_use', 'thinking', 'redacted_thinking'],
-        events: ['message_start', 'content_block_start', 'content_block_delta', 'content_block_stop', 'message_delta', 'message_stop', 'error'],
+        events: [
+          'message_start',
+          'content_block_start',
+          'content_block_delta',
+          'content_block_stop',
+          'message_delta',
+          'message_stop',
+          'error',
+        ],
       },
     },
     [PROTOCOL_OPENAI]: {
@@ -89,22 +107,54 @@ export const PROTOCOL_MODEL = Object.freeze({
         { key: 'system', support: 'converted', note: '顶层 system → system 消息（多段用空行连接）' },
         { key: 'image-base64', support: 'converted', note: 'image/base64 → image_url data URI' },
         { key: 'image-url', support: 'converted', note: 'image/url → image_url { url }' },
-        { key: 'tool-use', support: 'converted', note: 'tool_use → tool_calls（input 序列化成 JSON 字符串）' },
-        { key: 'tool-result', support: 'converted', note: 'tool_result → role:tool，紧跟同轮 tool_calls 之前' },
-        { key: 'tool-result-is-error', support: 'degraded', note: 'is_error 没有对应字段，正文前加 [tool_error] 前缀' },
-        { key: 'tool-result-image', support: 'unsupported', note: 'OpenAI 的 tool 消息只收文本，图片无法忠实表达 → 400' },
-        { key: 'thinking', support: 'degraded', note: 'thinking / redacted_thinking 丢弃并给出警告，正文不受影响' },
+        {
+          key: 'tool-use',
+          support: 'converted',
+          note: 'tool_use → tool_calls（input 序列化成 JSON 字符串）',
+        },
+        {
+          key: 'tool-result',
+          support: 'converted',
+          note: 'tool_result → role:tool，紧跟同轮 tool_calls 之前',
+        },
+        {
+          key: 'tool-result-is-error',
+          support: 'degraded',
+          note: 'is_error 没有对应字段，正文前加 [tool_error] 前缀',
+        },
+        {
+          key: 'tool-result-image',
+          support: 'unsupported',
+          note: 'OpenAI 的 tool 消息只收文本，图片无法忠实表达 → 400',
+        },
+        {
+          key: 'thinking',
+          support: 'degraded',
+          note: 'thinking / redacted_thinking 丢弃并给出警告，正文不受影响',
+        },
         { key: 'thinking-parameter', support: 'degraded', note: 'thinking.enabled 参数无对应物，丢弃并警告' },
         { key: 'document', support: 'unsupported', note: 'OpenAI Chat 没有文档块 → 400，请先抽文本或转图片' },
-        { key: 'server-tool', support: 'unsupported', note: 'server_tool_use / web_search 结果是 Anthropic 侧执行记录 → 400' },
+        {
+          key: 'server-tool',
+          support: 'unsupported',
+          note: 'server_tool_use / web_search 结果是 Anthropic 侧执行记录 → 400',
+        },
         { key: 'citations', support: 'degraded', note: '正文保留，引用标注丢弃并警告' },
         { key: 'cache-control', support: 'ignored', note: '缓存提示只影响计费与延迟，不参与语义' },
         { key: 'metadata', support: 'ignored', note: 'user_id 等元数据不转发' },
         { key: 'max-tokens', support: 'converted', note: '必填；超过 32768 时按上限转发并警告' },
         { key: 'stop-sequences', support: 'converted', note: 'OpenAI 只收 4 个，多出的截断并警告' },
         { key: 'tool-choice', support: 'converted', note: 'any→required、tool→指定函数、none→none' },
-        { key: 'parallel-tool-use', support: 'degraded', note: 'disable_parallel_tool_use 无法强制，警告后忽略' },
-        { key: 'reasoning-content', support: 'degraded', note: '上游的 reasoning_content 不进正文，丢弃并警告' },
+        {
+          key: 'parallel-tool-use',
+          support: 'degraded',
+          note: 'disable_parallel_tool_use 无法强制，警告后忽略',
+        },
+        {
+          key: 'reasoning-content',
+          support: 'degraded',
+          note: '上游的 reasoning_content 不进正文，丢弃并警告',
+        },
       ],
     },
     [DIRECTION_REVERSE]: {
@@ -115,18 +165,46 @@ export const PROTOCOL_MODEL = Object.freeze({
         { key: 'text', support: 'native', note: 'content 字符串与 text 分片' },
         { key: 'system', support: 'converted', note: 'system / developer → 顶层 system' },
         { key: 'image-url', support: 'converted', note: 'image_url（data URI 或 http(s)）→ image 块' },
-        { key: 'tool-calls', support: 'converted', note: 'tool_calls → tool_use；arguments 必须是 JSON 对象，否则 400' },
-        { key: 'tool-result', support: 'converted', note: 'role:tool → tool_result，连续多条合并成一条 user 消息' },
-        { key: 'tool-result-image', support: 'unsupported', note: 'Anthropic 的 tool_result 图片无法从 OpenAI tool 消息表达 → 400' },
+        {
+          key: 'tool-calls',
+          support: 'converted',
+          note: 'tool_calls → tool_use；arguments 必须是 JSON 对象，否则 400',
+        },
+        {
+          key: 'tool-result',
+          support: 'converted',
+          note: 'role:tool → tool_result，连续多条合并成一条 user 消息',
+        },
+        {
+          key: 'tool-result-image',
+          support: 'unsupported',
+          note: 'Anthropic 的 tool_result 图片无法从 OpenAI tool 消息表达 → 400',
+        },
         { key: 'tool-choice', support: 'converted', note: 'required→any、指定函数→tool、none→none' },
-        { key: 'max-tokens', support: 'converted', note: '缺省补 4096 并警告；max_completion_tokens 视同 max_tokens' },
-        { key: 'response-format-json', support: 'converted', note: 'json_object → 在 system 末尾追加「只输出 JSON」的要求' },
-        { key: 'response-format-schema', support: 'degraded', note: 'json_schema 只能把结构写成文字提示，警告后降级' },
+        {
+          key: 'max-tokens',
+          support: 'converted',
+          note: '缺省补 4096 并警告；max_completion_tokens 视同 max_tokens',
+        },
+        {
+          key: 'response-format-json',
+          support: 'converted',
+          note: 'json_object → 在 system 末尾追加「只输出 JSON」的要求',
+        },
+        {
+          key: 'response-format-schema',
+          support: 'degraded',
+          note: 'json_schema 只能把结构写成文字提示，警告后降级',
+        },
         { key: 'n', support: 'unsupported', note: '只支持 n=1；要多个候选请分多次请求 → 400' },
         { key: 'input-audio', support: 'unsupported', note: 'Anthropic Messages 没有音频输入 → 400' },
         { key: 'file', support: 'unsupported', note: 'OpenAI 的 file 分片没有等价物 → 400' },
         { key: 'logprobs', support: 'ignored', note: 'Anthropic 不返回对数概率，警告后忽略' },
-        { key: 'parallel-tool-calls', support: 'degraded', note: 'parallel_tool_calls=false 无法强制，警告后忽略' },
+        {
+          key: 'parallel-tool-calls',
+          support: 'degraded',
+          note: 'parallel_tool_calls=false 无法强制，警告后忽略',
+        },
       ],
     },
   },
@@ -174,15 +252,23 @@ function checkAnthropicImage(block, path, fatal) {
   }
   if (source.type === 'base64') {
     if (!BRIDGE_LIMITS.imageMediaTypes.includes(String(source.media_type || ''))) {
-      push(fatal, 'unsupported_image_media', `${path}.source.media_type`,
+      push(
+        fatal,
+        'unsupported_image_media',
+        `${path}.source.media_type`,
         `不支持的图片类型：${String(source.media_type || '（未声明）')}`,
-        `支持 ${BRIDGE_LIMITS.imageMediaTypes.join(' / ')}`);
+        `支持 ${BRIDGE_LIMITS.imageMediaTypes.join(' / ')}`,
+      );
     }
     if (typeof source.data !== 'string' || !source.data) {
       push(fatal, 'image_data_missing', `${path}.source.data`, '图片 base64 数据为空');
     } else if (source.data.length > BRIDGE_LIMITS.maxImageBytes) {
-      push(fatal, 'image_too_large', `${path}.source.data`,
-        `单张图片超过 ${Math.round(BRIDGE_LIMITS.maxImageBytes / 1024 / 1024)} MB 上限`);
+      push(
+        fatal,
+        'image_too_large',
+        `${path}.source.data`,
+        `单张图片超过 ${Math.round(BRIDGE_LIMITS.maxImageBytes / 1024 / 1024)} MB 上限`,
+      );
     }
     return;
   }
@@ -192,8 +278,13 @@ function checkAnthropicImage(block, path, fatal) {
     }
     return;
   }
-  push(fatal, 'unsupported_image_source', `${path}.source.type`,
-    `不支持的图片来源：${String(source.type)}`, '只支持 base64 与 url');
+  push(
+    fatal,
+    'unsupported_image_source',
+    `${path}.source.type`,
+    `不支持的图片来源：${String(source.type)}`,
+    '只支持 base64 与 url',
+  );
 }
 
 function checkAnthropicToolResult(block, path, fatal, warnings) {
@@ -211,19 +302,32 @@ function checkAnthropicToolResult(block, path, fatal, warnings) {
       } else if (part.type === 'image') {
         // OpenAI 的 role:tool 消息只能装文本。硬塞 image_url 会被上游拒或静默丢，
         // 那样模型会以为工具没返回图片，继续按「没有截图」推理。
-        push(fatal, 'unsupported_tool_result_image', at,
+        push(
+          fatal,
+          'unsupported_tool_result_image',
+          at,
           '工具结果的图片无法转给 OpenAI（tool 消息只收文本）',
-          '把图片另存为附件后作为 user 图片消息发送，或先让工具返回文字描述');
+          '把图片另存为附件后作为 user 图片消息发送，或先让工具返回文字描述',
+        );
       } else if (part.type !== 'text' || typeof part.text !== 'string') {
         push(fatal, 'tool_result_content_invalid', at, `不支持的 tool_result 内容块：${String(part?.type)}`);
       }
     });
   } else if (content !== undefined && content !== null) {
-    push(fatal, 'tool_result_content_invalid', `${path}.content`, 'tool_result 的 content 必须是字符串或内容块数组');
+    push(
+      fatal,
+      'tool_result_content_invalid',
+      `${path}.content`,
+      'tool_result 的 content 必须是字符串或内容块数组',
+    );
   }
   if (block.is_error === true) {
-    push(warnings, 'tool_result_error_flag_dropped', `${path}.is_error`,
-      'is_error 没有对应字段，改为在正文前加 [tool_error]');
+    push(
+      warnings,
+      'tool_result_error_flag_dropped',
+      `${path}.is_error`,
+      'is_error 没有对应字段，改为在正文前加 [tool_error]',
+    );
   }
 }
 
@@ -248,8 +352,13 @@ function analyzeAnthropic(body) {
         return;
       }
       if (message.role !== 'user' && message.role !== 'assistant') {
-        push(fatal, 'unsupported_role', `${at}.role`,
-          `不支持的 role：${String(message.role)}`, 'system 请放在顶层 system 字段');
+        push(
+          fatal,
+          'unsupported_role',
+          `${at}.role`,
+          `不支持的 role：${String(message.role)}`,
+          'system 请放在顶层 system 字段',
+        );
         return;
       }
       const content = message.content;
@@ -295,14 +404,22 @@ function analyzeAnthropic(body) {
             push(warnings, 'thinking_block_dropped', path, '思考块不会转发给 OpenAI 上游，正文不受影响');
             break;
           case 'document':
-            push(fatal, 'unsupported_document', path,
+            push(
+              fatal,
+              'unsupported_document',
+              path,
               'OpenAI Chat 没有文档块，无法忠实转换',
-              '先把 PDF/文本抽成 text 块，或把页面转成图片块');
+              '先把 PDF/文本抽成 text 块，或把页面转成图片块',
+            );
             break;
           case 'server_tool_use':
           case 'web_search_tool_result':
-            push(fatal, 'unsupported_server_tool', path,
-              `Anthropic 侧的工具执行记录（${String(block.type)}）没有 OpenAI 等价物`);
+            push(
+              fatal,
+              'unsupported_server_tool',
+              path,
+              `Anthropic 侧的工具执行记录（${String(block.type)}）没有 OpenAI 等价物`,
+            );
             break;
           default:
             push(fatal, 'unsupported_block', path, `不支持的 content block：${String(block.type)}`);
@@ -348,8 +465,12 @@ function analyzeAnthropic(body) {
     } else if (pick.type === 'tool' && (typeof pick.name !== 'string' || !pick.name)) {
       push(fatal, 'tool_choice_invalid', 'tool_choice.name', 'tool_choice.type=tool 时必须给 name');
     } else if (pick.disable_parallel_tool_use === true) {
-      push(warnings, 'parallel_tool_calls_not_enforced', 'tool_choice.disable_parallel_tool_use',
-        'OpenAI 上游无法强制禁用并行工具，已忽略');
+      push(
+        warnings,
+        'parallel_tool_calls_not_enforced',
+        'tool_choice.disable_parallel_tool_use',
+        'OpenAI 上游无法强制禁用并行工具，已忽略',
+      );
     }
   }
 
@@ -359,21 +480,31 @@ function analyzeAnthropic(body) {
 
   const max = Number(body.max_tokens);
   if (body.max_tokens === undefined || body.max_tokens === null) {
-    push(fatal, 'max_tokens_required', 'max_tokens',
-      'Anthropic Messages 要求 max_tokens 必填', '例如 4096');
+    push(fatal, 'max_tokens_required', 'max_tokens', 'Anthropic Messages 要求 max_tokens 必填', '例如 4096');
   } else if (!Number.isFinite(max) || max <= 0) {
     push(fatal, 'max_tokens_invalid', 'max_tokens', 'max_tokens 必须是正数');
   } else if (max > BRIDGE_LIMITS.maxOutputTokens) {
-    push(warnings, 'max_tokens_clamped', 'max_tokens',
-      `max_tokens 超过转换层上限 ${BRIDGE_LIMITS.maxOutputTokens}，将按上限转发`);
+    push(
+      warnings,
+      'max_tokens_clamped',
+      'max_tokens',
+      `max_tokens 超过转换层上限 ${BRIDGE_LIMITS.maxOutputTokens}，将按上限转发`,
+    );
   }
 
   if (body.stop_sequences !== undefined && body.stop_sequences !== null) {
-    if (!Array.isArray(body.stop_sequences) || body.stop_sequences.some((item) => typeof item !== 'string' || !item)) {
+    if (
+      !Array.isArray(body.stop_sequences) ||
+      body.stop_sequences.some((item) => typeof item !== 'string' || !item)
+    ) {
       push(fatal, 'stop_sequences_invalid', 'stop_sequences', 'stop_sequences 必须是非空字符串数组');
     } else if (body.stop_sequences.length > BRIDGE_LIMITS.stopSequences[PROTOCOL_OPENAI]) {
-      push(warnings, 'stop_sequences_clamped', 'stop_sequences',
-        `OpenAI 最多接受 ${BRIDGE_LIMITS.stopSequences[PROTOCOL_OPENAI]} 个停用词，多出的会被丢掉`);
+      push(
+        warnings,
+        'stop_sequences_clamped',
+        'stop_sequences',
+        `OpenAI 最多接受 ${BRIDGE_LIMITS.stopSequences[PROTOCOL_OPENAI]} 个停用词，多出的会被丢掉`,
+      );
     }
   }
 
@@ -407,7 +538,8 @@ function checkOpenAIContentPart(part, path, fatal) {
   switch (part.type) {
     case 'text':
     case 'input_text':
-      if (typeof part.text !== 'string') push(fatal, 'unsupported_content_part', `${path}.text`, 'text 分片缺少 text');
+      if (typeof part.text !== 'string')
+        push(fatal, 'unsupported_content_part', `${path}.text`, 'text 分片缺少 text');
       break;
     case 'image_url': {
       const url = typeof part.image_url === 'string' ? part.image_url : part.image_url?.url;
@@ -420,16 +552,29 @@ function checkOpenAIContentPart(part, path, fatal) {
         const meta = comma < 0 ? '' : url.slice(5, comma);
         const media = meta.split(';')[0].toLowerCase();
         if (!BRIDGE_LIMITS.imageMediaTypes.includes(media)) {
-          push(fatal, 'unsupported_image_media', `${path}.image_url.url`,
+          push(
+            fatal,
+            'unsupported_image_media',
+            `${path}.image_url.url`,
             `不支持的 data URI 类型：${media || '（未声明）'}`,
-            `支持 ${BRIDGE_LIMITS.imageMediaTypes.join(' / ')}`);
+            `支持 ${BRIDGE_LIMITS.imageMediaTypes.join(' / ')}`,
+          );
         } else if (!/;base64/i.test(meta)) {
           // 非 base64 的 data URI 转不成 Anthropic 的 image.source。
-          push(fatal, 'unsupported_image_source', `${path}.image_url.url`,
-            'data URI 必须是 base64 编码', '用 data:image/png;base64,… 的形式');
+          push(
+            fatal,
+            'unsupported_image_source',
+            `${path}.image_url.url`,
+            'data URI 必须是 base64 编码',
+            '用 data:image/png;base64,… 的形式',
+          );
         } else if (comma >= 0 && url.length - comma > BRIDGE_LIMITS.maxImageBytes) {
-          push(fatal, 'image_too_large', `${path}.image_url.url`,
-            `单张图片超过 ${Math.round(BRIDGE_LIMITS.maxImageBytes / 1024 / 1024)} MB 上限`);
+          push(
+            fatal,
+            'image_too_large',
+            `${path}.image_url.url`,
+            `单张图片超过 ${Math.round(BRIDGE_LIMITS.maxImageBytes / 1024 / 1024)} MB 上限`,
+          );
         }
       } else {
         push(fatal, 'unsupported_image_source', `${path}.image_url.url`, '图片必须是 http(s) 或 data URI');
@@ -452,7 +597,12 @@ function checkToolArguments(call, path, fatal) {
   if (args === undefined || args === null || args === '') return;
   if (isObject(args)) return;
   if (typeof args !== 'string') {
-    push(fatal, 'tool_arguments_invalid', `${path}.function.arguments`, 'function.arguments 必须是 JSON 字符串');
+    push(
+      fatal,
+      'tool_arguments_invalid',
+      `${path}.function.arguments`,
+      'function.arguments 必须是 JSON 字符串',
+    );
     return;
   }
   let parsed;
@@ -460,13 +610,23 @@ function checkToolArguments(call, path, fatal) {
     parsed = JSON.parse(args);
   } catch {
     // 不能退回 {}：那会让工具以「没有参数」执行，比报错危险得多。
-    push(fatal, 'tool_arguments_invalid', `${path}.function.arguments`,
-      '工具参数不是合法 JSON，无法安全转换', '检查客户端是否正确序列化了 arguments');
+    push(
+      fatal,
+      'tool_arguments_invalid',
+      `${path}.function.arguments`,
+      '工具参数不是合法 JSON，无法安全转换',
+      '检查客户端是否正确序列化了 arguments',
+    );
     return;
   }
   if (!isObject(parsed)) {
-    push(fatal, 'tool_arguments_not_object', `${path}.function.arguments`,
-      '工具参数必须是 JSON 对象', `收到的是 ${Array.isArray(parsed) ? 'array' : typeof parsed}`);
+    push(
+      fatal,
+      'tool_arguments_not_object',
+      `${path}.function.arguments`,
+      '工具参数必须是 JSON 对象',
+      `收到的是 ${Array.isArray(parsed) ? 'array' : typeof parsed}`,
+    );
   }
 }
 
@@ -501,18 +661,32 @@ function analyzeOpenAI(body) {
           message.content.forEach((part, index) => {
             const partPath = `${at}.content[${index}]`;
             if (isObject(part) && part.type === 'image_url') {
-              push(fatal, 'unsupported_tool_result_image', partPath,
-                '工具结果的图片无法转成 Anthropic 的 tool_result');
+              push(
+                fatal,
+                'unsupported_tool_result_image',
+                partPath,
+                '工具结果的图片无法转成 Anthropic 的 tool_result',
+              );
             } else {
               checkOpenAIContentPart(part, partPath, fatal);
             }
           });
-        } else if (typeof message.content !== 'string' && message.content !== null && message.content !== undefined) {
+        } else if (
+          typeof message.content !== 'string' &&
+          message.content !== null &&
+          message.content !== undefined
+        ) {
           push(fatal, 'content_invalid', `${at}.content`, 'tool 消息的 content 必须是字符串或文本分片数组');
         }
       } else if (Array.isArray(message.content)) {
-        message.content.forEach((part, index) => checkOpenAIContentPart(part, `${at}.content[${index}]`, fatal));
-      } else if (typeof message.content !== 'string' && message.content !== null && message.content !== undefined) {
+        message.content.forEach((part, index) =>
+          checkOpenAIContentPart(part, `${at}.content[${index}]`, fatal),
+        );
+      } else if (
+        typeof message.content !== 'string' &&
+        message.content !== null &&
+        message.content !== undefined
+      ) {
         push(fatal, 'content_invalid', `${at}.content`, 'content 必须是字符串或分片数组');
       }
 
@@ -561,32 +735,56 @@ function analyzeOpenAI(body) {
         tooDeep = true;
       }
       if (tooDeep || typeof serialized !== 'string') {
-        push(fatal, 'response_format_invalid', 'response_format.json_schema.schema',
-          'schema 无法序列化（嵌套过深或含循环引用）');
+        push(
+          fatal,
+          'response_format_invalid',
+          'response_format.json_schema.schema',
+          'schema 无法序列化（嵌套过深或含循环引用）',
+        );
       } else if (serialized.length > BRIDGE_LIMITS.maxSchemaBytes) {
-        push(fatal, 'response_format_too_large', 'response_format.json_schema.schema',
-          `schema 超过 ${Math.round(BRIDGE_LIMITS.maxSchemaBytes / 1024)} KB，无法拼进 system 提示`);
+        push(
+          fatal,
+          'response_format_too_large',
+          'response_format.json_schema.schema',
+          `schema 超过 ${Math.round(BRIDGE_LIMITS.maxSchemaBytes / 1024)} KB，无法拼进 system 提示`,
+        );
       } else {
-        push(warnings, 'response_format_degraded', 'response_format',
-          'json_schema 只能写成文字提示，结构约束不保证');
+        push(
+          warnings,
+          'response_format_degraded',
+          'response_format',
+          'json_schema 只能写成文字提示，结构约束不保证',
+        );
       }
     } else if (kind !== 'json_object' && kind !== 'text') {
-      push(fatal, 'response_format_invalid', 'response_format.type', `不支持的 response_format：${String(kind)}`);
+      push(
+        fatal,
+        'response_format_invalid',
+        'response_format.type',
+        `不支持的 response_format：${String(kind)}`,
+      );
     }
   }
 
   const rawMax = body.max_tokens ?? body.max_completion_tokens;
   if (rawMax === undefined || rawMax === null) {
-    push(warnings, 'max_tokens_defaulted', 'max_tokens',
-      'Anthropic 要求 max_tokens，未提供时按 4096 转发');
+    push(warnings, 'max_tokens_defaulted', 'max_tokens', 'Anthropic 要求 max_tokens，未提供时按 4096 转发');
   } else {
     const max = Number(rawMax);
     if (!Number.isFinite(max) || max <= 0) {
-      push(fatal, 'max_tokens_invalid', body.max_tokens !== undefined ? 'max_tokens' : 'max_completion_tokens',
-        'max_tokens 必须是正数');
+      push(
+        fatal,
+        'max_tokens_invalid',
+        body.max_tokens !== undefined ? 'max_tokens' : 'max_completion_tokens',
+        'max_tokens 必须是正数',
+      );
     } else if (max > BRIDGE_LIMITS.maxOutputTokens) {
-      push(warnings, 'max_tokens_clamped', 'max_tokens',
-        `max_tokens 超过转换层上限 ${BRIDGE_LIMITS.maxOutputTokens}，将按上限转发`);
+      push(
+        warnings,
+        'max_tokens_clamped',
+        'max_tokens',
+        `max_tokens 超过转换层上限 ${BRIDGE_LIMITS.maxOutputTokens}，将按上限转发`,
+      );
     }
   }
 
@@ -614,8 +812,12 @@ function analyzeOpenAI(body) {
   }
 
   if (body.parallel_tool_calls === false) {
-    push(warnings, 'parallel_tool_calls_not_enforced', 'parallel_tool_calls',
-      'Anthropic 无法强制单工具调用，已忽略');
+    push(
+      warnings,
+      'parallel_tool_calls_not_enforced',
+      'parallel_tool_calls',
+      'Anthropic 无法强制单工具调用，已忽略',
+    );
   }
   if (body.logprobs === true || Number(body.top_logprobs) > 0) {
     push(warnings, 'logprobs_ignored', 'logprobs', 'Anthropic 不返回对数概率');
@@ -626,7 +828,12 @@ function analyzeOpenAI(body) {
       push(fatal, 'tools_invalid', 'tools', 'tools 必须是数组');
     } else {
       body.tools.forEach((tool, index) => {
-        if (!isObject(tool) || !isObject(tool.function) || typeof tool.function.name !== 'string' || !tool.function.name) {
+        if (
+          !isObject(tool) ||
+          !isObject(tool.function) ||
+          typeof tool.function.name !== 'string' ||
+          !tool.function.name
+        ) {
           push(fatal, 'tool_without_name', `tools[${index}]`, '工具必须有 function.name');
         }
       });
@@ -637,7 +844,8 @@ function analyzeOpenAI(body) {
   if (pick !== undefined && pick !== null) {
     const allowed = ['auto', 'none', 'required'];
     if (typeof pick === 'string') {
-      if (!allowed.includes(pick)) push(fatal, 'tool_choice_invalid', 'tool_choice', `不支持的 tool_choice：${pick}`);
+      if (!allowed.includes(pick))
+        push(fatal, 'tool_choice_invalid', 'tool_choice', `不支持的 tool_choice：${pick}`);
     } else if (isObject(pick)) {
       if (pick.type !== 'function' || typeof pick.function?.name !== 'string' || !pick.function.name) {
         push(fatal, 'tool_choice_invalid', 'tool_choice', 'tool_choice 只支持 function 类型并指定函数名');

@@ -97,7 +97,10 @@ function codedError(code, message) {
  * 绝对路径。这里一律只取最后一段，再把 Windows 不允许的字符换掉。
  */
 export function safeFileName(raw) {
-  const leaf = String(raw || '').split(/[\\/]/).pop() || '';
+  const leaf =
+    String(raw || '')
+      .split(/[\\/]/)
+      .pop() || '';
   let name = leaf
     .replace(/[\u0000-\u001f\u007f-\u009f<>:"|?*]/g, '_')
     // 双向控制字符不改字符本身，只改显示顺序：`invoice\u202Etxt.exe`
@@ -300,7 +303,10 @@ export function parseMultipart(buffer, boundary, options = {}) {
       }
     } else if (nameMatch) {
       if (body.length > limits.fieldBytes) {
-        throw codedError('multipart_field_too_large', `表单字段超过 ${Math.round(limits.fieldBytes / 1024)} KB`);
+        throw codedError(
+          'multipart_field_too_large',
+          `表单字段超过 ${Math.round(limits.fieldBytes / 1024)} KB`,
+        );
       }
       const key = nameMatch[1].toLowerCase();
       if (!fields.has(key) && fields.size >= limits.fields) {
@@ -455,8 +461,8 @@ async function reserveUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes, byte
     const used = Math.round(total / 1024 / 1024);
     const pending = Math.round((reserved + planned) / 1024 / 1024);
     throw unsafePath(
-      `上传目录已占用 ${used} MB，本次与正在写入的共 ${pending} MB，`
-        + `超过 ${Math.round(limit / 1024 / 1024)} MB 上限；请清理 ${root} 下的旧批次后再上传`,
+      `上传目录已占用 ${used} MB，本次与正在写入的共 ${pending} MB，` +
+        `超过 ${Math.round(limit / 1024 / 1024)} MB 上限；请清理 ${root} 下的旧批次后再上传`,
       'upload_quota_exceeded',
     );
   }
@@ -570,20 +576,21 @@ function acquireSlot(limits = UPLOAD_LIMITS) {
     return Promise.resolve();
   }
   if (uploadWaiters.length >= limits.waiters) {
-    return Promise.reject(codedError(
-      'upload_busy',
-      `上传队列已满（同时处理 ${limits.parallel} 个，最多再等 ${limits.waiters} 个），请稍后再试`,
-    ));
+    return Promise.reject(
+      codedError(
+        'upload_busy',
+        `上传队列已满（同时处理 ${limits.parallel} 个，最多再等 ${limits.waiters} 个），请稍后再试`,
+      ),
+    );
   }
   return new Promise((resolve, reject) => {
     const waiter = { resolve, reject, timer: null };
     waiter.timer = setTimeout(() => {
       const at = uploadWaiters.indexOf(waiter);
       if (at !== -1) uploadWaiters.splice(at, 1);
-      reject(codedError(
-        'upload_busy',
-        `等待上传槽位超过 ${Math.round(limits.queueMs / 1000)} 秒，请稍后再试`,
-      ));
+      reject(
+        codedError('upload_busy', `等待上传槽位超过 ${Math.round(limits.queueMs / 1000)} 秒，请稍后再试`),
+      );
     }, limits.queueMs);
     uploadWaiters.push(waiter);
   });
@@ -625,10 +632,13 @@ async function withUploadSlot(task, limits = UPLOAD_LIMITS) {
  */
 export async function saveUploads(files, cwd, options = {}) {
   const {
-    root = '', onBeforeWrite = null, extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs,
+    root = '',
+    onBeforeWrite = null,
+    extractBudgetMs = UPLOAD_LIMITS.extractBudgetMs,
     uploadsBytes = UPLOAD_LIMITS.uploadsBytes,
     // OCR 的注入点：测试要在没有 tesseract 的机器上验证两条分支（有引擎 / 没引擎）。
-    ocrDetection = null, ocrImpl = null,
+    ocrDetection = null,
+    ocrImpl = null,
   } = options;
   const realCwd = await realpath(cwd);
   // 授权根来自工作区白名单（server 层算好传进来），不是请求里那个字符串。
@@ -676,7 +686,9 @@ export async function saveUploads(files, cwd, options = {}) {
         // 但「目录权限」是继承来的保证，文件自身的 mode 才是它自己的边界；
         // Windows 上忽略 mode，靠 ACL 继承父目录。
         written = await writeUnique(realDir, file.name, file.data, {
-          expectedReal: realDir, onBeforeWrite, mode: 0o600,
+          expectedReal: realDir,
+          onBeforeWrite,
+          mode: 0o600,
         });
       } catch (error) {
         // 文件名越界属于「这一条不要」，记一笔继续；upload_dir_unsafe（目录被
@@ -703,7 +715,10 @@ export async function saveUploads(files, cwd, options = {}) {
       });
       // 真的排进 OCR 了才扣预算：没装引擎（ocr_unavailable）与「张数已用完」
       // （ocr_budget）都是「没跑」，扣了会让计数比实际用掉的少。
-      if (prepared.textKind === 'ocr' || ['ocr_empty', 'ocr_timeout', 'ocr_failed'].includes(String(prepared.status || ''))) {
+      if (
+        prepared.textKind === 'ocr' ||
+        ['ocr_empty', 'ocr_timeout', 'ocr_failed'].includes(String(prepared.status || ''))
+      ) {
         ocrBudget -= 1;
       }
       entry.mediaType = prepared.mediaType;
@@ -746,12 +761,10 @@ export async function saveUploads(files, cwd, options = {}) {
 async function writeExtractedText(written, prepared, realDir) {
   try {
     // 名字里保留原名，用户一眼能对上是哪个附件抽出来的。
-    return await writeUnique(
-      realDir,
-      `${written.target}.extracted.txt`,
-      prepared.text,
-      { encoding: 'utf8', expectedReal: realDir },
-    );
+    return await writeUnique(realDir, `${written.target}.extracted.txt`, prepared.text, {
+      encoding: 'utf8',
+      expectedReal: realDir,
+    });
   } catch (error) {
     // 目录在写入时被换成链接（upload_dir_unsafe）不是「副本没写成」，
     // 而是整批上传都必须中止：吞掉它等于把一次链接攻击降级成一条状态码。
@@ -766,14 +779,16 @@ async function writeExtractedText(written, prepared, realDir) {
  * `resolveCwd` 由调用方注入（server 层要用 assertCwd 走工作区白名单），
  * 这里不自己决定写到哪里——落点是最危险的一环，不该由这个模块独断。
  */
-export async function handleUpload(req, {
-  resolveCwd,
-  maxBytes = MAX_UPLOAD_BYTES,
-  limits = UPLOAD_LIMITS,
-} = {}) {
+export async function handleUpload(
+  req,
+  { resolveCwd, maxBytes = MAX_UPLOAD_BYTES, limits = UPLOAD_LIMITS } = {},
+) {
   const boundary = boundaryOf(req.headers['content-type']);
   if (!boundary) {
-    throw codedError('bad_content_type', 'Content-Type 不是合法的 multipart/form-data（缺少可用的 boundary）');
+    throw codedError(
+      'bad_content_type',
+      'Content-Type 不是合法的 multipart/form-data（缺少可用的 boundary）',
+    );
   }
 
   // 声明了体积就先拒：不必占住槽位、读到一半才发现超限。声明值不可信，
@@ -793,7 +808,7 @@ export async function handleUpload(req, {
     // 授权工作区根。只拿字符串时无法再核对归属，所以这里两种都兼容。
     const target = resolveCwd(fields.get('cwd') || '');
     const real = typeof target === 'string' ? target : target?.real;
-    const root = typeof target === 'string' ? '' : (target?.root || '');
+    const root = typeof target === 'string' ? '' : target?.root || '';
     if (!real) throw codedError('upload_target_invalid', '无法确定上传落点');
     return saveUploads(files, real, { root });
   }, limits);

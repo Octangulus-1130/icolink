@@ -34,14 +34,17 @@ export const WATCH_LIMITS = Object.freeze({
  *   recursive?: boolean, limits?: object}} options
  * @returns {{close: () => void, kind: 'file'|'native'|'manual'|'flat', dirs: number, truncated: boolean}}
  */
-export function createPathWatcher(target, {
-  onFile = null,
-  onSkip = null,
-  onError = null,
-  // 默认递归：用户写的 `watch .` 期待的是整棵树。要旧行为可以显式设 false。
-  recursive = true,
-  limits = {},
-} = {}) {
+export function createPathWatcher(
+  target,
+  {
+    onFile = null,
+    onSkip = null,
+    onError = null,
+    // 默认递归：用户写的 `watch .` 期待的是整棵树。要旧行为可以显式设 false。
+    recursive = true,
+    limits = {},
+  } = {},
+) {
   const caps = { ...WATCH_LIMITS, ...limits };
   const info = fs.lstatSync(target);
 
@@ -78,15 +81,23 @@ export function createPathWatcher(target, {
   if (!info.isDirectory()) {
     const dir = path.dirname(target);
     const base = path.basename(target);
-    const watcher = bindError(fs.watch(dir, { persistent: false }, (event, filename) => {
-      const name = String(filename || '');
-      // 名字为空（部分平台不报）时按「可能就是它」放行：宁可多触发一次，
-      // 也不要在不报文件名的平台上永远不触发。
-      if (name && name !== base) return;
-      emit(name || base);
-    }));
+    const watcher = bindError(
+      fs.watch(dir, { persistent: false }, (event, filename) => {
+        const name = String(filename || '');
+        // 名字为空（部分平台不报）时按「可能就是它」放行：宁可多触发一次，
+        // 也不要在不报文件名的平台上永远不触发。
+        if (name && name !== base) return;
+        emit(name || base);
+      }),
+    );
     return {
-      close: () => { try { watcher.close(); } catch { /* 已关闭 */ } },
+      close: () => {
+        try {
+          watcher.close();
+        } catch {
+          /* 已关闭 */
+        }
+      },
       kind: 'file',
       dirs: 1,
       truncated: false,
@@ -95,9 +106,17 @@ export function createPathWatcher(target, {
 
   // 只要根目录：不递归，一个 watcher 就够。
   if (recursive === false) {
-    const watcher = bindError(fs.watch(target, { persistent: false }, (event, filename) => emit(String(filename || ''))));
+    const watcher = bindError(
+      fs.watch(target, { persistent: false }, (event, filename) => emit(String(filename || ''))),
+    );
     return {
-      close: () => { try { watcher.close(); } catch { /* 已关闭 */ } },
+      close: () => {
+        try {
+          watcher.close();
+        } catch {
+          /* 已关闭 */
+        }
+      },
       kind: 'flat',
       dirs: 1,
       truncated: false,
@@ -106,9 +125,19 @@ export function createPathWatcher(target, {
 
   // 平台原生递归：macOS / Windows。
   try {
-    const watcher = bindError(fs.watch(target, { persistent: false, recursive: true }, (event, filename) => emit(String(filename || ''))));
+    const watcher = bindError(
+      fs.watch(target, { persistent: false, recursive: true }, (event, filename) =>
+        emit(String(filename || '')),
+      ),
+    );
     return {
-      close: () => { try { watcher.close(); } catch { /* 已关闭 */ } },
+      close: () => {
+        try {
+          watcher.close();
+        } catch {
+          /* 已关闭 */
+        }
+      },
       kind: 'native',
       dirs: 1,
       truncated: false,
@@ -129,9 +158,10 @@ export function createPathWatcher(target, {
  * 导出它是为了让 Linux 上真正跑的那条路径也能在 Windows/macOS 上被测到——
  * 只在 CI 的 Linux 作业里覆盖，等于本地改坏了也不知道。
  */
-export function createManualWatcher(target, {
-  onFile = null, onSkip = null, onError = null, limits = {},
-} = {}) {
+export function createManualWatcher(
+  target,
+  { onFile = null, onSkip = null, onError = null, limits = {} } = {},
+) {
   const caps = { ...WATCH_LIMITS, ...limits };
   const emit = (relative) => {
     if (typeof onFile !== 'function') return;
@@ -202,7 +232,9 @@ export function createManualWatcher(target, {
   addDir(target, 0);
   if (truncated && typeof onSkip === 'function') {
     try {
-      onSkip({ reason: `目录过多或层级过深，只监听了前 ${dirs.size} 个目录（上限 ${caps.maxDirs} 个 / 深度 ${caps.maxDepth}）` });
+      onSkip({
+        reason: `目录过多或层级过深，只监听了前 ${dirs.size} 个目录（上限 ${caps.maxDirs} 个 / 深度 ${caps.maxDepth}）`,
+      });
     } catch {
       /* 同上 */
     }

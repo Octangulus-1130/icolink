@@ -77,8 +77,9 @@ export const SANDBOX_MECHANISMS = Object.freeze([
 ]);
 
 /** Windows 上没有任何标准库可达的系统级机制——如实声明，不留一个假的条目。 */
-export const WINDOWS_NOTE = 'Windows 需要 Job Object / AppContainer 等 Win32 API，Node 标准库不可达；'
-  + '本项目不为此引入原生依赖，因此 Windows 上系统级沙箱不可用。';
+export const WINDOWS_NOTE =
+  'Windows 需要 Job Object / AppContainer 等 Win32 API，Node 标准库不可达；' +
+  '本项目不为此引入原生依赖，因此 Windows 上系统级沙箱不可用。';
 
 /**
  * 在 PATH 里找一个可执行文件。
@@ -86,19 +87,26 @@ export const WINDOWS_NOTE = 'Windows 需要 Job Object / AppContainer 等 Win32 
  * Windows 要试 PATHEXT 的组合；POSIX 直接按名字找并用 X_OK 校验。
  * 注入 `exists` 是为了测试：探测逻辑不该依赖本机装没装那些工具。
  */
-export function findBinary(binary, {
-  platform = process.platform,
-  pathValue = process.env.PATH || '',
-  exists = defaultExists,
-} = {}) {
+export function findBinary(
+  binary,
+  { platform = process.platform, pathValue = process.env.PATH || '', exists = defaultExists } = {},
+) {
   if (!binary) return '';
   // 按**目标平台**的路径规则拼接：测试会在 Windows 上模拟 Linux，
   // 直接用宿主平台的 path.join 会拼出反斜杠，探测结论就跟着错。
   const join = platform === 'win32' ? path.win32.join : path.posix.join;
-  const dirs = String(pathValue).split(platform === 'win32' ? ';' : ':').filter(Boolean);
-  const exts = platform === 'win32'
-    ? ['', ...String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)]
-    : [''];
+  const dirs = String(pathValue)
+    .split(platform === 'win32' ? ';' : ':')
+    .filter(Boolean);
+  const exts =
+    platform === 'win32'
+      ? [
+          '',
+          ...String(process.env.PATHEXT || '.EXE;.CMD;.BAT')
+            .split(';')
+            .filter(Boolean),
+        ]
+      : [''];
   for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = join(dir, binary + ext);
@@ -184,7 +192,13 @@ export function defaultTrust(file, platform = process.platform, statImpl = fs.st
 
 function resolveBinary(found, { platform = process.platform, trust = defaultTrust } = {}) {
   if (!found) {
-    return { path: '', writableByOthers: false, realpathFailed: false, trusted: false, trustReason: '未找到' };
+    return {
+      path: '',
+      writableByOthers: false,
+      realpathFailed: false,
+      trusted: false,
+      trustReason: '未找到',
+    };
   }
   let resolved = found;
   let realpathFailed = false;
@@ -239,30 +253,27 @@ export function probeSandbox({
   // 那个文件，realpath 必然失败。允许整段替换路径解析，只为测试用。
   resolve = null,
 } = {}) {
-  const mechanisms = SANDBOX_MECHANISMS
-    .filter((item) => item.platforms.includes(platform))
-    .map((item) => {
-      const found = findBinary(item.binary, { platform, pathValue, exists });
-      const resolved = typeof resolve === 'function'
-        ? resolve(found)
-        : resolveBinary(found, { platform, trust });
-      return {
-        id: item.id,
-        label: item.label,
-        available: Boolean(found),
-        buildable: item.buildable === true,
-        path: resolved.path,
-        // 探测到了路径但拿不到实路径：不可信，按「不可用」对待。
-        writableByOthers: resolved.writableByOthers,
-        realpathFailed: resolved.realpathFailed,
-        // trusted=false 的成因写清楚：界面与 409 的文案都靠它。
-        trusted: resolved.trusted,
-        trustReason: resolved.trustReason,
-        levels: [...item.levels],
-        readScope: item.readScope || 'restricted',
-        note: item.note,
-      };
-    });
+  const mechanisms = SANDBOX_MECHANISMS.filter((item) => item.platforms.includes(platform)).map((item) => {
+    const found = findBinary(item.binary, { platform, pathValue, exists });
+    const resolved =
+      typeof resolve === 'function' ? resolve(found) : resolveBinary(found, { platform, trust });
+    return {
+      id: item.id,
+      label: item.label,
+      available: Boolean(found),
+      buildable: item.buildable === true,
+      path: resolved.path,
+      // 探测到了路径但拿不到实路径：不可信，按「不可用」对待。
+      writableByOthers: resolved.writableByOthers,
+      realpathFailed: resolved.realpathFailed,
+      // trusted=false 的成因写清楚：界面与 409 的文案都靠它。
+      trusted: resolved.trusted,
+      trustReason: resolved.trustReason,
+      levels: [...item.levels],
+      readScope: item.readScope || 'restricted',
+      note: item.note,
+    };
+  });
 
   // 只有「装了 + 会正确调用 + 二进制可信」才算可用。装了 firejail 但没有可靠
   // 参数构造，或者 bwrap 是从 ~/.local/bin 里找到的（同 uid 可替换），把它当成
@@ -276,9 +287,15 @@ export function probeSandbox({
   else if (!best && untrusted.length) {
     // 装了但不可信：这不是「没装」，用户按提示装第二遍也没用。必须说清
     // 是属主/权限的问题，以及正确的装法（root 所有 + 不可被同组改写）。
-    note = `检测到 ${untrusted.map((item) => item.label).join(' / ')}，但不能作为隔离边界：`
-      + `${untrusted.map((item) => item.trustReason).filter(Boolean).join('；') || '二进制不可信'}。`
-      + '请安装发行版提供的版本（属主为 root、不可被同组或其他用户改写）。';
+    note =
+      `检测到 ${untrusted.map((item) => item.label).join(' / ')}，但不能作为隔离边界：` +
+      `${
+        untrusted
+          .map((item) => item.trustReason)
+          .filter(Boolean)
+          .join('；') || '二进制不可信'
+      }。` +
+      '请安装发行版提供的版本（属主为 root、不可被同组或其他用户改写）。';
   } else if (!best) {
     const known = mechanisms.map((item) => item.label).join(' / ') || '本平台无已知机制';
     note = `没有可直接使用的沙箱工具（候选：${known}）；安装 bwrap（Linux）或确认 sandbox-exec（macOS）存在后重试。`;

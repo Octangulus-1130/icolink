@@ -19,7 +19,15 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -47,7 +55,9 @@ const APP_FILES = ['package.json', 'src', 'public', 'desktop', 'bin'];
 /* ── 版本比较 ─────────────────────────────────────────── */
 
 function parseVersion(value) {
-  const text = String(value || '').trim().replace(/^v/i, '');
+  const text = String(value || '')
+    .trim()
+    .replace(/^v/i, '');
   const matched = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(text);
   if (!matched) return null;
   return {
@@ -127,9 +137,11 @@ export async function checkForUpdate(currentVersion, { fetchImpl = fetch } = {})
       const remaining = response.headers?.get?.('x-ratelimit-remaining');
       const reset = Number(response.headers?.get?.('x-ratelimit-reset') || 0);
       const waitMinutes = reset > 0 ? Math.max(1, Math.ceil((reset * 1000 - Date.now()) / 60_000)) : 0;
-      throw new Error(remaining === '0'
-        ? `GitHub 接口限流了（未登录每小时 60 次）${waitMinutes ? `，约 ${waitMinutes} 分钟后恢复` : '，过一会儿再试'}`
-        : 'GitHub 拒绝了这次请求（403），可能被限流或网络受限，过一会儿再试');
+      throw new Error(
+        remaining === '0'
+          ? `GitHub 接口限流了（未登录每小时 60 次）${waitMinutes ? `，约 ${waitMinutes} 分钟后恢复` : '，过一会儿再试'}`
+          : 'GitHub 拒绝了这次请求（403），可能被限流或网络受限，过一会儿再试',
+      );
     }
     throw new Error(`GitHub 返回 ${response.status}`);
   }
@@ -192,7 +204,11 @@ async function download(url) {
     if (done) break;
     size += value.length;
     if (size > MAX_DOWNLOAD_BYTES) {
-      try { await reader.cancel(); } catch { /* 已经断了 */ }
+      try {
+        await reader.cancel();
+      } catch {
+        /* 已经断了 */
+      }
       throw new Error('更新包超过体积上限');
     }
     chunks.push(Buffer.from(value));
@@ -292,7 +308,11 @@ function run(command, args, cwd, timeoutMs = 180_000) {
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
     const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* 已退出 */ }
+      try {
+        child.kill();
+      } catch {
+        /* 已退出 */
+      }
       reject(new Error(`${command} 超时`));
     }, timeoutMs);
     if (typeof timer.unref === 'function') timer.unref();
@@ -370,7 +390,11 @@ function stageFromZip(zip, expectedVersion) {
       writeFileSync(full, data);
       count += 1;
     }
-    if (!count || !existsSync(path.join(stage, 'package.json')) || !existsSync(path.join(stage, 'src', 'server.js'))) {
+    if (
+      !count ||
+      !existsSync(path.join(stage, 'package.json')) ||
+      !existsSync(path.join(stage, 'src', 'server.js'))
+    ) {
       throw new Error('更新包内容不完整');
     }
     const version = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8')).version;
@@ -443,15 +467,18 @@ async function applyPackagedUpdate({ appDir, release, log }) {
       if (!existsSync(source)) continue;
       cpSync(source, path.join(appDir, item), { recursive: true, force: true });
     }
-    writeFileSync(path.join(appDir, '.fingerprint'), fingerprintApp(appDir), { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(path.join(appDir, '.fingerprint'), fingerprintApp(appDir), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
   } catch (error) {
     try {
       restoreBackup(appDir, backup);
     } catch (rollbackError) {
       keepBackup = true;
       throw new Error(
-        `${error?.message || error}；回滚也失败了（${rollbackError?.message || rollbackError}），`
-        + `旧版本备份保留在 ${backup}，可手工拷回 ${appDir}`,
+        `${error?.message || error}；回滚也失败了（${rollbackError?.message || rollbackError}），` +
+          `旧版本备份保留在 ${backup}，可手工拷回 ${appDir}`,
       );
     }
     throw error;

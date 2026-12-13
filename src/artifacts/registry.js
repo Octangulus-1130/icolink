@@ -153,8 +153,9 @@ export class ArtifactRegistry {
   findDuplicates(sha256, exceptId = '') {
     this.#ensureLoaded();
     if (!sha256) return [];
-    return [...this.#records.values()]
-      .filter((record) => record.sha256 === sha256 && record.artifactId !== exceptId);
+    return [...this.#records.values()].filter(
+      (record) => record.sha256 === sha256 && record.artifactId !== exceptId,
+    );
   }
 
   /**
@@ -189,9 +190,7 @@ export class ArtifactRegistry {
     this.#records = map;
     this.#persist(now);
 
-    return records
-      .map((record) => this.#records.get(record?.artifactId))
-      .filter(Boolean);
+    return records.map((record) => this.#records.get(record?.artifactId)).filter(Boolean);
   }
 
   remove(artifactId) {
@@ -222,9 +221,7 @@ export class ArtifactRegistry {
     if (this.#blocked) return [];
     const keep = new Set((Array.isArray(protectedRunIds) ? protectedRunIds : []).filter(Boolean));
     const days = Number(retentionDays);
-    const cutoff = Number.isFinite(days) && days > 0
-      ? now - days * 24 * 60 * 60 * 1000
-      : null;
+    const cutoff = Number.isFinite(days) && days > 0 ? now - days * 24 * 60 * 60 * 1000 : null;
     const removed = [];
     for (const record of [...this.#records.values()]) {
       if (record.runId && keep.has(record.runId)) continue;

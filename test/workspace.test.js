@@ -14,12 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import {
-  WORKSPACE_SCHEMA,
-  WorkspaceStore,
-  buildWorkspace,
-  collectWorkspace,
-} from '../src/workspace.js';
+import { WORKSPACE_SCHEMA, WorkspaceStore, buildWorkspace, collectWorkspace } from '../src/workspace.js';
 
 function tempDir(t, prefix = 'icolink-workspace-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -125,7 +120,11 @@ test('P-308 工作空间聚合任务、文件、成果归属、知识与黑板',
     artifacts: sampleArtifacts(),
     knowledge: [
       ...sampleKnowledge(),
-      { ...sampleKnowledge()[0], id: 'knowledge-003', content: '密钥 sk-abcdefghijklmnopqrstuvwx 不该出现在快照里' },
+      {
+        ...sampleKnowledge()[0],
+        id: 'knowledge-003',
+        content: '密钥 sk-abcdefghijklmnopqrstuvwx 不该出现在快照里',
+      },
     ],
     board: {
       entries: [
@@ -140,7 +139,12 @@ test('P-308 工作空间聚合任务、文件、成果归属、知识与黑板',
   assert.equal(snapshot.frozenAt, '');
   assert.equal(snapshot.tasks.length, 2);
   assert.deepEqual(snapshot.stats.tasks, {
-    total: 2, completed: 1, failed: 1, blocked: 0, running: 0, other: 0,
+    total: 2,
+    completed: 1,
+    failed: 1,
+    blocked: 0,
+    running: 0,
+    other: 0,
   });
   assert.equal(snapshot.stats.files.total, 2);
   assert.equal(snapshot.stats.files.input, 1);
@@ -169,10 +173,13 @@ test('P-308 冻结幂等：第二次冻结不会覆盖第一次的事实', (t) =
   assert.equal(first.created, true);
   assert.ok(first.snapshot.frozenAt);
 
-  const second = store.freeze(run.id, buildWorkspace({
-    run: sampleRun({ state: 'FAILED', outcome: null }),
-    artifacts: [],
-  }));
+  const second = store.freeze(
+    run.id,
+    buildWorkspace({
+      run: sampleRun({ state: 'FAILED', outcome: null }),
+      artifacts: [],
+    }),
+  );
   assert.equal(second.created, false);
   assert.equal(second.snapshot.state, 'COMPLETED', '已冻结的快照不能被后一次调用改写');
   assert.equal(second.snapshot.files.length, 2);
@@ -185,11 +192,14 @@ test('P-308 归档只改标记：条目必须存在，历史事实不变', (t) =
   const dir = tempDir(t);
   const store = new WorkspaceStore(dir);
   const run = sampleRun();
-  store.freeze(run.id, buildWorkspace({
-    run,
-    artifacts: sampleArtifacts(),
-    knowledge: sampleKnowledge(),
-  }));
+  store.freeze(
+    run.id,
+    buildWorkspace({
+      run,
+      artifacts: sampleArtifacts(),
+      knowledge: sampleKnowledge(),
+    }),
+  );
 
   const archived = store.archive(run.id, {
     kind: 'files',
@@ -198,7 +208,10 @@ test('P-308 归档只改标记：条目必须存在，历史事实不变', (t) =
   });
   assert.ok(archived);
   assert.equal(archived.files.find((file) => file.artifactId === 'art_bbbbbbbbbbbbbbbb').archived, true);
-  assert.equal(archived.files.find((file) => file.artifactId === 'art_bbbbbbbbbbbbbbbb').sha256, 'b'.repeat(64));
+  assert.equal(
+    archived.files.find((file) => file.artifactId === 'art_bbbbbbbbbbbbbbbb').sha256,
+    'b'.repeat(64),
+  );
   assert.equal(archived.stats.files.archived, 1);
   assert.equal(archived.frozenAt, store.read(run.id).frozenAt, '归档不能改冻结时间');
 
@@ -209,7 +222,11 @@ test('P-308 归档只改标记：条目必须存在，历史事实不变', (t) =
   });
   assert.equal(knowledge.knowledge.find((entry) => entry.id === 'knowledge-002').archived, true);
 
-  assert.equal(store.archive(run.id, { kind: 'files', id: 'art_ffffffffffffffff' }), null, '不存在的条目不能被归档');
+  assert.equal(
+    store.archive(run.id, { kind: 'files', id: 'art_ffffffffffffffff' }),
+    null,
+    '不存在的条目不能被归档',
+  );
   assert.equal(store.archive(run.id, { kind: 'wrong', id: 'x' }), null);
 });
 
@@ -220,7 +237,9 @@ test('P-308 运行结束后第一次访问就冻结，之后不再重新登记�
   const core = {
     workspaces: store,
     artifacts: {
-      indexRun: async (run) => { calls.push(run.id); },
+      indexRun: async (run) => {
+        calls.push(run.id);
+      },
       list: () => sampleArtifacts(),
     },
     orchestrator: { knowledgeOf: () => ({ entries: sampleKnowledge() }) },

@@ -26,8 +26,10 @@ import { attachProvenance } from '../src/task-graph/artifacts.js';
 import { runGraph } from '../src/task-graph/executor.js';
 import { buildReviewPrompt, pickReviewer } from '../src/task-graph/review.js';
 
-
-const delay = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const delay = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 /** 一张最小的合法图：三个任务，c 依赖 a 与 b。 */
 function diamond() {
@@ -43,9 +45,15 @@ function diamond() {
 /* ── schema：归一化 ─────────────────────────────────────── */
 
 test('O-201 归一化：缺省字段补齐，超长字段裁剪，非法 id 用兜底序号', () => {
-  const task = normalizeTask({
-    id: 'has space!', title: 'x'.repeat(200), instruction: '照这里的描述做', dependencies: ['a', 'a', 'b'],
-  }, 2);
+  const task = normalizeTask(
+    {
+      id: 'has space!',
+      title: 'x'.repeat(200),
+      instruction: '照这里的描述做',
+      dependencies: ['a', 'a', 'b'],
+    },
+    2,
+  );
   assert.equal(task.id, 'task-3', '不合法 id 应替换为 task-<序号>');
   assert.equal(task.title.length, GRAPH_LIMITS.maxTitleChars);
   assert.equal(task.description, '照这里的描述做', 'instruction 是 description 的别名');
@@ -60,7 +68,8 @@ test('O-201 归一化：dependsOn / needs 与 dependencies 等价', () => {
 
 test('O-201 归一化：节点数超过硬上限时截断，但记下原始条数', () => {
   const tasks = Array.from({ length: GRAPH_LIMITS.hardMaxTasks + 10 }, (_, i) => ({
-    id: `t${i}`, description: 'x',
+    id: `t${i}`,
+    description: 'x',
   }));
   const graph = normalizeGraph({ tasks });
   assert.equal(graph.tasks.length, GRAPH_LIMITS.hardMaxTasks);
@@ -76,37 +85,48 @@ test('O-201 校验：空图被拒', () => {
 });
 
 test('O-201 校验：重复 id 被拒，且点名是哪个', () => {
-  const result = validateGraph(normalizeGraph({
-    tasks: [{ id: 'a', description: 'x' }, { id: 'a', description: 'y' }],
-  }));
+  const result = validateGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'x' },
+        { id: 'a', description: 'y' },
+      ],
+    }),
+  );
   assert.equal(result.ok, false);
   assert.ok(result.problems.some((p) => p.includes('重复') && p.includes('a')));
 });
 
 test('O-201 校验：依赖不存在的任务被拒', () => {
-  const result = validateGraph(normalizeGraph({
-    tasks: [{ id: 'a', description: 'x', dependencies: ['ghost'] }],
-  }));
+  const result = validateGraph(
+    normalizeGraph({
+      tasks: [{ id: 'a', description: 'x', dependencies: ['ghost'] }],
+    }),
+  );
   assert.equal(result.ok, false);
   assert.ok(result.problems.some((p) => p.includes('ghost')));
 });
 
 test('O-201 校验：自依赖被拒', () => {
-  const result = validateGraph(normalizeGraph({
-    tasks: [{ id: 'a', description: 'x', dependencies: ['a'] }],
-  }));
+  const result = validateGraph(
+    normalizeGraph({
+      tasks: [{ id: 'a', description: 'x', dependencies: ['a'] }],
+    }),
+  );
   assert.equal(result.ok, false);
   assert.ok(result.problems.some((p) => p.includes('依赖了自己')));
 });
 
 test('O-201 校验：循环依赖被拒，并且把环路径写出来', () => {
-  const result = validateGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'x', dependencies: ['c'] },
-      { id: 'b', description: 'y', dependencies: ['a'] },
-      { id: 'c', description: 'z', dependencies: ['b'] },
-    ],
-  }));
+  const result = validateGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'x', dependencies: ['c'] },
+        { id: 'b', description: 'y', dependencies: ['a'] },
+        { id: 'c', description: 'z', dependencies: ['b'] },
+      ],
+    }),
+  );
   assert.equal(result.ok, false);
   const line = result.problems.find((p) => p.includes('循环'));
   assert.ok(line, '必须明确说是循环依赖');
@@ -147,28 +167,40 @@ test('O-201 校验：正常的菱形图通过', () => {
 
 test('O-201 状态：初始只有无依赖的任务就绪', () => {
   const graph = new TaskGraph(diamond());
-  assert.deepEqual(graph.ready().map((t) => t.id), ['a', 'b']);
+  assert.deepEqual(
+    graph.ready().map((t) => t.id),
+    ['a', 'b'],
+  );
 });
 
 test('O-201 状态：多后继等同一组前置——只完成一半时不放行', () => {
   const g = new TaskGraph(diamond());
   g.start('a');
   g.complete('a', { output: 'A 的结果', artifacts: ['a.md'] });
-  assert.deepEqual(g.ready().map((t) => t.id), ['b'], 'c 要等 a 和 b 都完成');
+  assert.deepEqual(
+    g.ready().map((t) => t.id),
+    ['b'],
+    'c 要等 a 和 b 都完成',
+  );
   g.start('b');
   g.complete('b');
-  assert.deepEqual(g.ready().map((t) => t.id), ['c']);
+  assert.deepEqual(
+    g.ready().map((t) => t.id),
+    ['c'],
+  );
 });
 
 test('O-201 状态：失败传播是传递的，不能只标记直接后继', () => {
-  const g = new TaskGraph(normalizeGraph({
-    tasks: [
-      { id: 'a', description: 'x' },
-      { id: 'b', description: 'y', dependencies: ['a'] },
-      { id: 'c', description: 'z', dependencies: ['b'] },
-      { id: 'd', description: '无关', dependencies: [] },
-    ],
-  }));
+  const g = new TaskGraph(
+    normalizeGraph({
+      tasks: [
+        { id: 'a', description: 'x' },
+        { id: 'b', description: 'y', dependencies: ['a'] },
+        { id: 'c', description: 'z', dependencies: ['b'] },
+        { id: 'd', description: '无关', dependencies: [] },
+      ],
+    }),
+  );
   const blocked = g.fail('a', '炸了');
   assert.deepEqual(blocked.sort(), ['b', 'c'], 'b 与 c 都必须被传递阻断');
   assert.equal(g.get('c').status, TASK_STATUS.BLOCKED);
@@ -213,7 +245,9 @@ test('O-201 调度：无依赖任务真的并行（按并发峰值断言，不�
   let peak = 0;
   const graph = normalizeGraph({
     tasks: [
-      { id: 'a', description: 'x' }, { id: 'b', description: 'y' }, { id: 'c', description: 'z' },
+      { id: 'a', description: 'x' },
+      { id: 'b', description: 'y' },
+      { id: 'c', description: 'z' },
     ],
   });
   const result = await runGraph(graph, {
@@ -342,7 +376,10 @@ test('O-207 复核：没指定 reviewer 的任务不触发复核', async () => {
   const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
   const result = await runGraph(graph, {
     execute: async () => ({ ok: true, output: '做完了' }),
-    review: async () => { reviewed += 1; return null; },
+    review: async () => {
+      reviewed += 1;
+      return null;
+    },
   });
   assert.equal(reviewed, 1, '回调会被问一次');
   assert.equal(result.graph.get('a').reviews.length, 0, '但返回 null 表示不审，不该留记录');
@@ -363,7 +400,10 @@ test('O-207 复核：REQUEST_CHANGES 会带着意见重做一版', async () => {
     review: async () => {
       reviewed += 1;
       return reviewed === 1
-        ? { status: 'REQUEST_CHANGES', issues: [{ severity: 'high', description: '缺测试', suggestion: '补上' }] }
+        ? {
+            status: 'REQUEST_CHANGES',
+            issues: [{ severity: 'high', description: '缺测试', suggestion: '补上' }],
+          }
         : { status: 'PASS', issues: [] };
     },
   });
@@ -384,7 +424,10 @@ test('O-207 复核：改满上限仍不过时阻断下游，交给人而不是�
   });
   const result = await runGraph(graph, {
     execute: async () => ({ ok: true, output: '还是不行' }),
-    review: async () => ({ status: 'REQUEST_CHANGES', issues: [{ severity: 'medium', description: '不够好' }] }),
+    review: async () => ({
+      status: 'REQUEST_CHANGES',
+      issues: [{ severity: 'medium', description: '不够好' }],
+    }),
   });
   const task = result.graph.get('a');
   assert.equal(result.stats.reviewExhausted, 1);
@@ -401,7 +444,10 @@ test('O-207 复核：REJECT 直接失败，不再重做', async () => {
     tasks: [{ id: 'a', description: 'x', reviewer: 'r', reviewPolicy: { maxRevisions: 3 } }],
   });
   const result = await runGraph(graph, {
-    execute: async () => { executions += 1; return { ok: true, output: '方向错了' }; },
+    execute: async () => {
+      executions += 1;
+      return { ok: true, output: '方向错了' };
+    },
     review: async () => ({ status: 'REJECT', issues: [{ severity: 'high', description: '做错方向' }] }),
   });
   assert.equal(executions, 1, '方向性错误改措辞没用');
@@ -424,7 +470,9 @@ test('O-201 调度：没有执行者时失败并说清原因，不假装跑过',
   const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
   const result = await runGraph(graph, {
     assign: () => null,
-    execute: async () => { throw new Error('不该被调用'); },
+    execute: async () => {
+      throw new Error('不该被调用');
+    },
   });
   assert.equal(result.ok, false);
   assert.match(result.graph.get('a').error, /没有满足任务要求的执行者/);
@@ -531,7 +579,10 @@ test('O-206 maxAttempts 是总尝试次数：默认 2 表示失败后再试一�
   let attempts = 0;
   const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x' }] });
   const result = await runGraph(graph, {
-    execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+    execute: async () => {
+      attempts += 1;
+      return { ok: false, error: '执行超时' };
+    },
   });
   assert.equal(attempts, 2, '默认值必须真的带来一次重试，否则「默认重试」是句空话');
   assert.equal(result.graph.get('a').attempts, 2);
@@ -543,7 +594,10 @@ test('O-206 maxAttempts: 1 表示不重试，0 按 1 读', async () => {
     let attempts = 0;
     const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x', retryPolicy: policy }] });
     await runGraph(graph, {
-      execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+      execute: async () => {
+        attempts += 1;
+        return { ok: false, error: '执行超时' };
+      },
     });
     assert.equal(attempts, 1, `${JSON.stringify(policy)} 只该跑一次`);
   }
@@ -553,11 +607,13 @@ test('O-206 maxAttempts 超过硬上限时被夹到 5，不会无限重试', asy
   let attempts = 0;
   const graph = normalizeGraph({ tasks: [{ id: 'a', description: 'x', retryPolicy: { maxAttempts: 99 } }] });
   await runGraph(graph, {
-    execute: async () => { attempts += 1; return { ok: false, error: '执行超时' }; },
+    execute: async () => {
+      attempts += 1;
+      return { ok: false, error: '执行超时' };
+    },
   });
   assert.equal(attempts, 5);
 });
-
 
 test('O-212 快照保留来源追踪，而不是只留在内存里', () => {
   const graph = new TaskGraph(normalizeGraph({ tasks: [{ id: 'a', description: '写文件' }] }));
@@ -579,9 +635,7 @@ test('O-212 快照保留来源追踪，而不是只留在内存里', () => {
 
 test('A-404 调度：条件跳过的任务不进入复核，也不计入完成数', async () => {
   const graph = normalizeGraph({
-    tasks: [
-      { id: 'a', description: '做点事', reviewer: 'r1', reviewPolicy: { maxRevisions: 1 } },
-    ],
+    tasks: [{ id: 'a', description: '做点事', reviewer: 'r1', reviewPolicy: { maxRevisions: 1 } }],
   });
   let reviewed = 0;
   const result = await runGraph(graph, {

@@ -21,7 +21,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { Orchestrator, Semaphore, collabBrief, globalBrief, harnessLaneLimit, parseGraphPlan, relaySlots, rosterOf, roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates, writeGuardHint } from '../src/orchestrator.js';
+import {
+  Orchestrator,
+  Semaphore,
+  collabBrief,
+  globalBrief,
+  harnessLaneLimit,
+  parseGraphPlan,
+  relaySlots,
+  rosterOf,
+  roundtablePrompt,
+  roundtableVerdict,
+  stepTimeoutMs,
+  synthesisCandidates,
+  writeGuardHint,
+} from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 import { CheckpointStore } from '../src/recovery.js';
 
@@ -211,23 +225,35 @@ test('接力位置：只有最后一棒是最后一棒', () => {
   // 这条守的是曾经的真实故障：用「名单里还有没有别人」判断末棒，结果每一棒
   // 都被告知自己是最后一棒。名单是所有参与者，跟谁排在最后是两回事。
   const slots = relaySlots([{ id: 'a' }, { id: 'b' }, { id: 'c' }]);
-  assert.deepEqual(slots.map((slot) => slot.isLast), [false, false, true]);
+  assert.deepEqual(
+    slots.map((slot) => slot.isLast),
+    [false, false, true],
+  );
   assert.equal(slots.filter((slot) => slot.isLast).length, 1, '只能有一个末棒');
   // 一个人跑接力时，它既是第一棒也是最后一棒。
-  assert.deepEqual(relaySlots([{ id: 'only' }]).map((slot) => slot.isLast), [true]);
+  assert.deepEqual(
+    relaySlots([{ id: 'only' }]).map((slot) => slot.isLast),
+    [true],
+  );
   assert.deepEqual(relaySlots([]), []);
 });
 
 test('汇总候选：点名的人排第一，其余按名单顺序兜底', () => {
   const roster = [{ id: 'wb' }, { id: 'dsh' }, { id: 'other' }];
   const order = synthesisCandidates({ id: 'dsh' }, ['wb', 'dsh'], roster);
-  assert.deepEqual(order.map((item) => item.id), ['dsh', 'wb']);
+  assert.deepEqual(
+    order.map((item) => item.id),
+    ['dsh', 'wb'],
+  );
 });
 
 test('汇总候选：点名的人这一轮没发过言就直接跳过', () => {
   const roster = [{ id: 'wb' }, { id: 'dsh' }];
   const order = synthesisCandidates({ id: 'wb' }, ['dsh'], roster);
-  assert.deepEqual(order.map((item) => item.id), ['dsh']);
+  assert.deepEqual(
+    order.map((item) => item.id),
+    ['dsh'],
+  );
 });
 
 test('汇总候选：没人发过言时为空，同一个人不重复出现', () => {
@@ -235,7 +261,10 @@ test('汇总候选：没人发过言时为空，同一个人不重复出现', ()
   assert.deepEqual(synthesisCandidates({ id: 'wb' }, [], roster), []);
   // 名单里重复出现的同一个 id 只留一次，否则会对着同一个人重试两遍。
   const order = synthesisCandidates({ id: 'wb' }, ['wb', 'dsh'], roster);
-  assert.deepEqual(order.map((item) => item.id), ['wb', 'dsh']);
+  assert.deepEqual(
+    order.map((item) => item.id),
+    ['wb', 'dsh'],
+  );
 });
 
 test('每条协作前言都带上这三条硬要求', () => {
@@ -277,12 +306,16 @@ function makeHarness(id, name) {
 function makeGate(capacity) {
   let arrived = 0;
   let open;
-  const opened = new Promise((resolve) => { open = resolve; });
+  const opened = new Promise((resolve) => {
+    open = resolve;
+  });
   return async function enter() {
     arrived += 1;
     if (arrived >= capacity) open();
     let timer;
-    const timeout = new Promise((resolve) => { timer = setTimeout(resolve, 300); });
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, 300);
+    });
     await Promise.race([opened, timeout]);
     clearTimeout(timer);
   };
@@ -351,7 +384,13 @@ test('汇总：点名的人跑空就换下一个，attempt 如实记下来', asy
     execute: async ({ harness, prompt }) => {
       if (!prompt.includes(SYNTH_MARK)) return okStep(harness);
       if (harness.id === 'a') {
-        return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '', error: '一个字都没写' };
+        return {
+          ...okStep(harness),
+          state: 'FAILED',
+          reason: 'empty_output',
+          output: '',
+          error: '一个字都没写',
+        };
       }
       // 换到第二个人时，界面上应该已经能看到「正在换人重试」。
       noteDuringRetry = store.get(ref.runId)?.note || '';
@@ -454,13 +493,14 @@ test('圆桌轮数：上界 12、默认 4，越界与非法值都有确定结果
     execute: async ({ harness }) => okStep(harness),
   });
 
-  const start = (rounds) => orchestrator.start({
-    prompt: '做点事',
-    harnessIds: ['a'],
-    mode: 'roundtable',
-    rounds,
-    cwd: roots[0],
-  });
+  const start = (rounds) =>
+    orchestrator.start({
+      prompt: '做点事',
+      harnessIds: ['a'],
+      mode: 'roundtable',
+      rounds,
+      cwd: roots[0],
+    });
 
   // 12 是上限本身，必须原样落地：曾经编排层放到 12、store 又压回 4，
   // 界面上填 12 跑出来还是 4 轮，谁也不知道是被哪一层吃掉的。
@@ -531,20 +571,29 @@ test('F-101：漏写 harness 时报校验错误，不再默认分给第一个人
 });
 
 test('F-101：未知执行者明确报错，并点出是哪个任务', () => {
-  const plan = parseGraphPlan('{"tasks":[{"id":"a","description":"做点事","assignedHarness":"copilot"}]}', ROSTER);
+  const plan = parseGraphPlan(
+    '{"tasks":[{"id":"a","description":"做点事","assignedHarness":"copilot"}]}',
+    ROSTER,
+  );
   assert.equal(plan.ok, false);
   assert.ok(plan.problems.some((p) => p.includes('a') && p.includes('找不到执行者')));
 });
 
 test('F-101：精确 id 与唯一名称都能解析', () => {
-  const plan = parseGraphPlan(JSON.stringify({
-    tasks: [
-      { id: 'a', description: 'A', assignedHarness: 'codex' },
-      { id: 'b', description: 'B', assignedHarness: 'Claude Code' },
-    ],
-  }), ROSTER);
+  const plan = parseGraphPlan(
+    JSON.stringify({
+      tasks: [
+        { id: 'a', description: 'A', assignedHarness: 'codex' },
+        { id: 'b', description: 'B', assignedHarness: 'Claude Code' },
+      ],
+    }),
+    ROSTER,
+  );
   assert.deepEqual(plan.problems, []);
-  assert.deepEqual(plan.graph.tasks.map((item) => item.assignedHarness), ['codex', 'claude']);
+  assert.deepEqual(
+    plan.graph.tasks.map((item) => item.assignedHarness),
+    ['codex', 'claude'],
+  );
 });
 
 test('F-101：重名 Harness 要求改用 id，不能挑第一个', () => {
@@ -681,7 +730,8 @@ test('F-102：有人跑空时不算全员共识，必须跑满轮次', async (t)
     config: fakeConfig(harnesses, roots),
     board: null,
     execute: async ({ harness }) => {
-      if (harness.id === 'b') return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '' };
+      if (harness.id === 'b')
+        return { ...okStep(harness), state: 'FAILED', reason: 'empty_output', output: '' };
       return { ...okStep(harness), output: '同意\n[共识]' };
     },
   });
@@ -797,7 +847,9 @@ test('F-104：调整上限不能丢掉已经排队的任务', async () => {
   await sem.acquire();
 
   let admitted = false;
-  const waiting = sem.acquire().then(() => { admitted = true; });
+  const waiting = sem.acquire().then(() => {
+    admitted = true;
+  });
   await tick();
   assert.equal(admitted, false, '满员时应当排队');
 
@@ -809,7 +861,9 @@ test('F-104：调整上限不能丢掉已经排队的任务', async () => {
   // 降限不打断在跑的，但不再放新的进来。
   sem.setLimit(1);
   let blocked = false;
-  const again = sem.acquire().then(() => { blocked = true; });
+  const again = sem.acquire().then(() => {
+    blocked = true;
+  });
   sem.release();
   await tick();
   assert.equal(blocked, false, '降到 1 之后、active 仍为 1 时不该再放行');
@@ -840,8 +894,20 @@ test('F-104：同一个 Harness 的两次运行不会同时开进程', async (t)
   });
 
   const [one, two] = await Promise.all([
-    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
-    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({
+      prompt: '一',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
+    orchestrator.start({
+      prompt: '二',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
   ]);
   await Promise.all([waitRun(store, one.id), waitRun(store, two.id)]);
 
@@ -873,8 +939,20 @@ test('F-104：显式放宽后才会并行，不同 Harness 之间不受影响', 
   });
 
   const [one, two] = await Promise.all([
-    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
-    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({
+      prompt: '一',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
+    orchestrator.start({
+      prompt: '二',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
   ]);
   await Promise.all([waitRun(store, one.id), waitRun(store, two.id)]);
 
@@ -919,9 +997,27 @@ test('S-103 取消后 Harness lane、全局槽位与排队任务全部收敛', a
   });
 
   const runs = await Promise.all([
-    orchestrator.start({ prompt: '一', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
-    orchestrator.start({ prompt: '二', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
-    orchestrator.start({ prompt: '三', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0] }),
+    orchestrator.start({
+      prompt: '一',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
+    orchestrator.start({
+      prompt: '二',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
+    orchestrator.start({
+      prompt: '三',
+      harnessIds: ['a'],
+      mode: 'broadcast',
+      synthesize: false,
+      cwd: roots[0],
+    }),
   ]);
 
   // 等第一个真的进到 execute：此时另外两个已经排在 lane 上。
@@ -1005,7 +1101,10 @@ test('O-210 输出超限按停止策略收场，note 说清是哪一项', async 
   const snapshot = publicRun(done).budget;
   assert.equal(snapshot.status, 'exceeded');
   assert.equal(snapshot.usage.find((row) => row.key === 'maxOutputChars').status, 'exceeded');
-  assert.ok(snapshot.events.some((event) => event.kind === 'stop'), '超限必须留痕');
+  assert.ok(
+    snapshot.events.some((event) => event.kind === 'stop'),
+    '超限必须留痕',
+  );
 });
 
 test('O-210 ask 策略挂起等授权，授权后继续跑完', async (t) => {
@@ -1036,7 +1135,10 @@ test('O-210 ask 策略挂起等授权，授权后继续跑完', async (t) => {
   let paused = null;
   for (let i = 0; i < 200; i += 1) {
     const run = store.get(started.id);
-    if (run?.budget?.paused) { paused = run; break; }
+    if (run?.budget?.paused) {
+      paused = run;
+      break;
+    }
     if (run && TERMINAL_STATES.has(run.state)) break;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
@@ -1115,7 +1217,11 @@ test('O-210 degrade 策略不中断，只跳过汇总', async (t) => {
   assert.equal(done.state, 'COMPLETED', '降级是收口，不是中断');
   assert.equal(done.outcome, 'partial', '少了一棒与汇总，不能算完整完成');
   assert.match(done.note, /降级|跳过最终汇总/);
-  assert.equal(calls.some((call) => call.prompt.includes('汇总')), false, '降级后不该再起汇总');
+  assert.equal(
+    calls.some((call) => call.prompt.includes('汇总')),
+    false,
+    '降级后不该再起汇总',
+  );
 });
 
 test('O-210 没设预算时不出现任何限制，也不写预算事件', async (t) => {
@@ -1155,7 +1261,12 @@ test('O-211 主管模式按预算压缩上游材料，并把压缩记录挂到�
     store,
     // 输入预算压到 1200 字：甲那 4000 字的产出必须被摘要，否则下游会被整段淹没。
     config: {
-      settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: roots, context: { inputChars: 1200 } },
+      settings: {
+        maxConcurrent: 2,
+        defaultTimeoutMs: 60_000,
+        workspaceRoots: roots,
+        context: { inputChars: 1200 },
+      },
       findHarness: (id) => harnesses.find((item) => item.id === id) || null,
       runtimeSecrets: () => ({}),
     },
@@ -1172,7 +1283,11 @@ test('O-211 主管模式按预算压缩上游材料，并把压缩记录挂到�
         };
       }
       prompts.push({ id: harness.id, prompt });
-      if (harness.id === 'a') return { ...okStep(harness), output: `关键约束：必须保留这段。\n${'中间正文'.repeat(1000)}\n结论：可以发布。` };
+      if (harness.id === 'a')
+        return {
+          ...okStep(harness),
+          output: `关键约束：必须保留这段。\n${'中间正文'.repeat(1000)}\n结论：可以发布。`,
+        };
       return okStep(harness);
     },
   });
@@ -1356,9 +1471,10 @@ test('O-209 人工可以把提交的条目标成已验证或有争议', async (t
   const orchestrator = new Orchestrator({
     store,
     config: fakeConfig(harnesses, roots),
-    execute: async ({ harness }) => (harness.id === 'a'
-      ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
-      : okStep(harness)),
+    execute: async ({ harness }) =>
+      harness.id === 'a'
+        ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
+        : okStep(harness),
   });
 
   const started = await orchestrator.start({
@@ -1406,20 +1522,23 @@ test('O-207 复核耗尽：任务图 FAILED，run 不能再报成完成', async 
         return {
           ...okStep(harness),
           output: JSON.stringify({
-            tasks: [{
-              id: 't1',
-              description: '实现登录',
-              assignedHarness: 'a',
-              reviewer: 'r',
-              reviewPolicy: { maxRevisions: 1 },
-            }],
+            tasks: [
+              {
+                id: 't1',
+                description: '实现登录',
+                assignedHarness: 'a',
+                reviewer: 'r',
+                reviewPolicy: { maxRevisions: 1 },
+              },
+            ],
           }),
         };
       }
       if (harness.id === 'r') {
         return {
           ...okStep(harness),
-          output: '{"status":"REQUEST_CHANGES","issues":[{"severity":"high","description":"没有处理失败分支"}]}',
+          output:
+            '{"status":"REQUEST_CHANGES","issues":[{"severity":"high","description":"没有处理失败分支"}]}',
         };
       }
       return { ...okStep(harness), output: '还是没改好' };
@@ -1455,9 +1574,14 @@ test('O-207 只有主管加一个 worker 时，点名复核也不会静默跳过
         return {
           ...okStep(harness),
           output: JSON.stringify({
-            tasks: [{
-              id: 't1', description: '做点事', assignedHarness: 'a', reviewer: 'a',
-            }],
+            tasks: [
+              {
+                id: 't1',
+                description: '做点事',
+                assignedHarness: 'a',
+                reviewer: 'a',
+              },
+            ],
           }),
         };
       }
@@ -1486,9 +1610,10 @@ test('O-209 有争议的条目不能直接标成已确认', async (t) => {
   const orchestrator = new Orchestrator({
     store,
     config: fakeConfig(harnesses, roots),
-    execute: async ({ harness }) => (harness.id === 'a'
-      ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
-      : okStep(harness)),
+    execute: async ({ harness }) =>
+      harness.id === 'a'
+        ? { ...okStep(harness), output: '```knowledge\n{"type":"fact","content":"端口是 5173"}\n```' }
+        : okStep(harness),
   });
   const started = await orchestrator.start({
     prompt: '做点事',
@@ -1595,7 +1720,10 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
 
   assert.match(synthPromptSeen, /输入材料索引/, '汇总者要看到材料编号');
   assert.match(synthPromptSeen, /\[?M1\]?：需求\.txt/, '材料编号与文件名要能对上');
-  assert.deepEqual((done.materials || []).map((item) => item.id), ['M1']);
+  assert.deepEqual(
+    (done.materials || []).map((item) => item.id),
+    ['M1'],
+  );
   // 引用要真的被校验：合法的落到行号与摘录，编出来的编号判无效并留原因。
   const citations = done.citations || [];
   const valid = citations.find((item) => item.id === 'M1');
@@ -1632,7 +1760,11 @@ function citationHarnessFixture(t, { citationPolicy, outputs }) {
     },
   });
   return {
-    roots, materialPath, store, orchestrator, synthPrompts,
+    roots,
+    materialPath,
+    store,
+    orchestrator,
+    synthPrompts,
   };
 }
 
@@ -1666,7 +1798,10 @@ test('A-408 strict：重试一次并强调引用要求；引上了就不留提�
   const run = await runWithMaterial(t, fixture);
   assert.equal(fixture.synthPrompts.length, 2, 'strict 应当重试一次');
   assert.match(fixture.synthPrompts[1], /引用要求（重要）/);
-  assert.equal((run.citations || []).some((item) => item.valid), true);
+  assert.equal(
+    (run.citations || []).some((item) => item.valid),
+    true,
+  );
   assert.equal(/没有引用输入材料/.test(run.note || ''), false);
 });
 
@@ -1711,7 +1846,10 @@ test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t
     execute: async ({ harness, prompt }) => {
       prompts.push({ id: harness.id, prompt });
       // 第一轮给一份远超预算的产出，第二轮必须看到压缩后的版本。
-      return { ...okStep(harness), output: `开头结论：可用。\n${'中间论述'.repeat(600)}\n结尾风险：需要灰度。` };
+      return {
+        ...okStep(harness),
+        output: `开头结论：可用。\n${'中间论述'.repeat(600)}\n结尾风险：需要灰度。`,
+      };
     },
   });
 
@@ -1851,7 +1989,12 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
       tasks: [
         { id: 't1', title: '读需求', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['docs/req.md'] },
         {
-          id: 't2', title: '写实现', status: 'FAILED', assignedHarness: 'a', dependencies: ['t1'], error: '执行超时',
+          id: 't2',
+          title: '写实现',
+          status: 'FAILED',
+          assignedHarness: 'a',
+          dependencies: ['t1'],
+          error: '执行超时',
         },
       ],
     },
@@ -1865,8 +2008,14 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
   const plan = await orchestrator.resumePlanOf(run.id);
   assert.equal(store.list().length, before, '预演不该创建新运行');
   assert.equal(plan.ok, true);
-  assert.deepEqual(plan.tasks.map((item) => item.id), ['t2']);
-  assert.deepEqual(plan.tasks[0].seeded.map((item) => item.taskId), ['t1']);
+  assert.deepEqual(
+    plan.tasks.map((item) => item.id),
+    ['t2'],
+  );
+  assert.deepEqual(
+    plan.tasks[0].seeded.map((item) => item.taskId),
+    ['t1'],
+  );
   assert.equal(plan.tasks[0].previousError, '执行超时');
   assert.match(plan.summary, /复用 1 个已完成任务/);
   assert.equal(plan.parentRunId, run.id);
@@ -1898,8 +2047,14 @@ test('C02/P-302 预演也核对成果：文件没了就把任务算作要重跑�
   // deliveries/... 不存在：预演必须与执行时一样把 t1 降级，而不是说「复用 1 个」。
   const plan = await orchestrator.resumePlanOf(run.id);
   assert.deepEqual(plan.demoted, ['t1']);
-  assert.deepEqual(plan.tasks.map((item) => item.id), ['t1', 't2']);
-  assert.deepEqual(plan.missing.map((item) => item.path), ['docs/gone.md']);
+  assert.deepEqual(
+    plan.tasks.map((item) => item.id),
+    ['t1', 't2'],
+  );
+  assert.deepEqual(
+    plan.missing.map((item) => item.path),
+    ['docs/gone.md'],
+  );
   assert.match(plan.summary, /已不存在/);
   assert.equal(store.list().length, before, '预演仍然不该创建运行');
 });
@@ -1920,20 +2075,34 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
   });
 
   const parent = store.createRun({
-    prompt: '把登录功能做完', mode: 'lead', harnessIds: ['a'], cwd: roots[0],
+    prompt: '把登录功能做完',
+    mode: 'lead',
+    harnessIds: ['a'],
+    cwd: roots[0],
   });
   store.updateRun(parent.id, {
     graph: {
       tasks: [
         {
-          id: 't1', title: '读需求', description: '读需求并整理约束', status: 'COMPLETED',
-          assignedHarness: 'a', artifacts: ['docs/req.md'], outputDigest: '需求已梳理',
+          id: 't1',
+          title: '读需求',
+          description: '读需求并整理约束',
+          status: 'COMPLETED',
+          assignedHarness: 'a',
+          artifacts: ['docs/req.md'],
+          outputDigest: '需求已梳理',
         },
         {
-          id: 't2', title: '写实现', description: '实现登录接口', status: 'FAILED',
-          assignedHarness: 'a', dependencies: ['t1'], error: '执行超时',
+          id: 't2',
+          title: '写实现',
+          description: '实现登录接口',
+          status: 'FAILED',
+          assignedHarness: 'a',
+          dependencies: ['t1'],
+          error: '执行超时',
           // 复核与重试策略必须跨「续跑」保留：丢了就等于静默取消复核。
-          reviewer: 'a', reviewPolicy: { maxRevisions: 2 },
+          reviewer: 'a',
+          reviewPolicy: { maxRevisions: 2 },
           retryPolicy: { maxAttempts: 1, fallbackHarness: null },
         },
       ],
@@ -1951,7 +2120,10 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
 
   assert.equal(snapshot.mode, 'resume');
   assert.equal(snapshot.parentRunId, parent.id);
-  assert.deepEqual(snapshot.resumedFrom.tasks.map((item) => item.id), ['t1']);
+  assert.deepEqual(
+    snapshot.resumedFrom.tasks.map((item) => item.id),
+    ['t1'],
+  );
   assert.deepEqual(snapshot.resumedFrom.artifacts, ['docs/req.md']);
   assert.equal(done.state, 'COMPLETED');
 
@@ -1962,7 +2134,11 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
   assert.match(prompts[0], /执行超时/, '上次失败原因要带过去');
   assert.doesNotMatch(prompts[0], /读需求并整理约束/, '已完成任务不该被重新执行');
 
-  assert.deepEqual(snapshot.graph.tasks.map((item) => item.id), ['t2'], '新图只含要重跑的任务');
+  assert.deepEqual(
+    snapshot.graph.tasks.map((item) => item.id),
+    ['t2'],
+    '新图只含要重跑的任务',
+  );
 
   // 落盘之后再读：复核人、修订上限、重试策略都要还在（P-302 审查发现的丢字段）。
   const saved = store.get(done.id).graph.tasks[0];
@@ -2011,7 +2187,10 @@ test('P-303 分支：改指令与模式另起一支，原运行只读', async (t
   });
 
   const parent = store.createRun({
-    prompt: '原任务：解释一下这个模块', mode: 'broadcast', harnessIds: ['a'], cwd: roots[0],
+    prompt: '原任务：解释一下这个模块',
+    mode: 'broadcast',
+    harnessIds: ['a'],
+    cwd: roots[0],
   });
   store.finishRun(parent.id, 'COMPLETED', '完成', 'ok');
 
@@ -2067,7 +2246,12 @@ test('P-303 分支：父运行是续跑模式时，退回主管或广播而不�
     execute: async ({ harness }) => okStep(harness),
   });
 
-  const parent = store.createRun({ prompt: '续跑出来的运行', mode: 'resume', harnessIds: ['a'], cwd: roots[0] });
+  const parent = store.createRun({
+    prompt: '续跑出来的运行',
+    mode: 'resume',
+    harnessIds: ['a'],
+    cwd: roots[0],
+  });
   store.finishRun(parent.id, 'COMPLETED', '完成', 'ok');
 
   const branch = await orchestrator.branchRun(parent.id, {});
@@ -2157,7 +2341,11 @@ test('失败步骤带分类：界面能直接说「鉴权失败」而不是只�
   });
 
   const started = await orchestrator.start({
-    prompt: '做点事', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: roots[0],
+    prompt: '做点事',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
   });
   const done = await waitRun(store, started.id);
   const step = publicRun(done).steps[0];
@@ -2195,9 +2383,14 @@ test('C02/P-309 非法项目 ID 直接 400，绝不退化成「无项目的全�
 
   for (const bad of ['../../etc', 'prj_不合规', 'x', 42, { id: 'prj_abcdefgh' }]) {
     await assert.rejects(
-      () => orchestrator.start({
-        prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: bad,
-      }),
+      () =>
+        orchestrator.start({
+          prompt: 'x',
+          harnessIds: ['a'],
+          mode: 'broadcast',
+          cwd: roots[0],
+          projectId: bad,
+        }),
       (error) => error.status === 400 && error.code === 'project_id_invalid',
       `projectId=${JSON.stringify(bad)} 应当被拒绝`,
     );
@@ -2207,15 +2400,24 @@ test('C02/P-309 非法项目 ID 直接 400，绝不退化成「无项目的全�
 
   // 形状合法但项目不存在：404，同样不许退化成全局。
   await assert.rejects(
-    () => orchestrator.start({
-      prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: 'prj_abcdefgh',
-    }),
+    () =>
+      orchestrator.start({
+        prompt: 'x',
+        harnessIds: ['a'],
+        mode: 'broadcast',
+        cwd: roots[0],
+        projectId: 'prj_abcdefgh',
+      }),
     (error) => error.status === 404 && error.code === 'project_missing',
   );
 
   // 不传 / 空串仍然是合法的「不指定项目」——这是既有调用方的主路径。
   const started = await orchestrator.start({
-    prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0], projectId: '',
+    prompt: 'x',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd: roots[0],
+    projectId: '',
   });
   assert.ok(started.id);
   await waitRun(store, started.id);
@@ -2229,7 +2431,10 @@ test('C02/P-302 续跑的已完成成果被删掉时，重跑那个任务而不�
   const harnesses = [makeHarness('a', '甲')];
 
   const parent = store.createRun({
-    prompt: '先读需求再写实现', mode: 'lead', harnessIds: ['a'], cwd: dir,
+    prompt: '先读需求再写实现',
+    mode: 'lead',
+    harnessIds: ['a'],
+    cwd: dir,
   });
   store.updateRun(parent.id, {
     graph: {
@@ -2285,7 +2490,10 @@ test('C02/P-303 分支默认不和父运行共用工作目录，父目录一个�
   });
 
   const parent = await orchestrator.start({
-    prompt: '原任务', harnessIds: ['a'], mode: 'broadcast', cwd: dir,
+    prompt: '原任务',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd: dir,
   });
   await waitRun(store, parent.id);
   fs.rmSync(path.join(dir, 'branch-out.txt'), { force: true });
@@ -2330,7 +2538,10 @@ test('C02/P-303 分支：显式指定与父运行相同的目录会被拒绝', a
   });
 
   const parent = await orchestrator.start({
-    prompt: '原任务', harnessIds: ['a'], mode: 'broadcast', cwd: dir,
+    prompt: '原任务',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd: dir,
   });
   await waitRun(store, parent.id);
   const before = store.list().length;
@@ -2445,7 +2656,10 @@ test('A-406 检查点：每个节点定局后落一份，进程被杀也能知�
   assert.ok(checkpoint, '跑完也要留一份：它是这次运行的执行快照');
   assert.equal(checkpoint.tasks.length, 2);
   assert.deepEqual(checkpoint.nodeMap, { t1: ['t1'], t2: ['t2'] }, '状态要能贴回设计节点');
-  assert.deepEqual(checkpoint.tasks.map((item) => item.status), ['COMPLETED', 'COMPLETED']);
+  assert.deepEqual(
+    checkpoint.tasks.map((item) => item.status),
+    ['COMPLETED', 'COMPLETED'],
+  );
   assert.equal(checkpoint.cwd, fs.realpathSync.native(roots[0]), '恢复要沿用原来的工作目录');
 });
 
@@ -2458,7 +2672,9 @@ test('A-406 检查点：节点开始执行时就落盘，崩溃后能看出它�
   const checkpoints = new CheckpointStore(dir);
 
   let release = () => {};
-  const gate = new Promise((resolve) => { release = resolve; });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   const orchestrator = new Orchestrator({
     store,
     config: fakeConfig(harnesses, roots),

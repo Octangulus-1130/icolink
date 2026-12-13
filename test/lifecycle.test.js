@@ -125,10 +125,7 @@ test('B01 stdout 与 stderr 合计超预算即终止，单条流本身并未超�
   assert.equal(result.state, 'FAILED');
   assert.equal(result.reason, 'output_limit_raw', '应当是跨流合计触发，而不是单流或字符上限');
   assert.equal(result.truncated, true);
-  assert.ok(
-    result.output.length < 256,
-    `脱敏后的正文不该留在 output，实际 ${result.output.length} 字`,
-  );
+  assert.ok(result.output.length < 256, `脱敏后的正文不该留在 output，实际 ${result.output.length} 字`);
   assert.doesNotMatch(result.output, /AAAA|BBBB/);
 });
 
@@ -162,30 +159,56 @@ test('B01 killTree：taskkill 启动失败与非零退出如实上报，找不�
 
   // 1. spawn 同步抛错
   let report = '';
-  killTree(fakeChild(), (message) => { report = message; }, {
-    ...win,
-    spawnImpl() { throw new Error('EACCES'); },
-  });
+  killTree(
+    fakeChild(),
+    (message) => {
+      report = message;
+    },
+    {
+      ...win,
+      spawnImpl() {
+        throw new Error('EACCES');
+      },
+    },
+  );
   assert.match(report, /taskkill 无法启动.*EACCES/);
 
   // 2. spawn 返回的对象异步报 error
   report = '';
   const faulty = new EventEmitter();
-  killTree(fakeChild(), (message) => { report = message; }, { ...win, spawnImpl: () => faulty });
+  killTree(
+    fakeChild(),
+    (message) => {
+      report = message;
+    },
+    { ...win, spawnImpl: () => faulty },
+  );
   faulty.emit('error', new Error('spawn ENOENT'));
   assert.match(report, /taskkill 无法启动.*ENOENT/);
 
   // 3. taskkill 非零退出（128 之外）
   report = '';
   const failing = new EventEmitter();
-  killTree(fakeChild(), (message) => { report = message; }, { ...win, spawnImpl: () => failing });
+  killTree(
+    fakeChild(),
+    (message) => {
+      report = message;
+    },
+    { ...win, spawnImpl: () => failing },
+  );
   failing.emit('close', 5);
   assert.match(report, /taskkill 退出码 5/);
 
   // 4. 128 = 进程已经没了，不算终止失败
   report = '';
   const gone = new EventEmitter();
-  killTree(fakeChild(), (message) => { report = message; }, { ...win, spawnImpl: () => gone });
+  killTree(
+    fakeChild(),
+    (message) => {
+      report = message;
+    },
+    { ...win, spawnImpl: () => gone },
+  );
   gone.emit('close', 128);
   assert.equal(report, '');
 
@@ -193,7 +216,10 @@ test('B01 killTree：taskkill 启动失败与非零退出如实上报，找不�
   let spawned = 0;
   killTree({ pid: 1, exitCode: 0, signalCode: null }, () => {}, {
     ...win,
-    spawnImpl() { spawned += 1; return new EventEmitter(); },
+    spawnImpl() {
+      spawned += 1;
+      return new EventEmitter();
+    },
   });
   assert.equal(spawned, 0);
 });
@@ -205,30 +231,52 @@ test('B01 killTree：POSIX 先收进程组，失败再退到单进程，两边�
   const calls = [];
   killTree(fakeChild(321), () => assert.fail('收掉了就不该上报'), {
     ...posix,
-    killImpl(pid, signalName) { calls.push([pid, signalName]); },
+    killImpl(pid, signalName) {
+      calls.push([pid, signalName]);
+    },
   });
   assert.deepEqual(calls, [[-321, 'SIGKILL']]);
 
   // 2. 进程组失败，单进程成功：不上报
   const child = fakeChild(322);
   let fellBack = false;
-  child.kill = (signalName) => { fellBack = signalName === 'SIGKILL'; };
+  child.kill = (signalName) => {
+    fellBack = signalName === 'SIGKILL';
+  };
   let report = '';
-  killTree(child, (message) => { report = message; }, {
-    ...posix,
-    killImpl() { throw new Error('ESRCH group'); },
-  });
+  killTree(
+    child,
+    (message) => {
+      report = message;
+    },
+    {
+      ...posix,
+      killImpl() {
+        throw new Error('ESRCH group');
+      },
+    },
+  );
   assert.equal(fellBack, true);
   assert.equal(report, '');
 
   // 3. 两边都失败：把进程组的错误报上去
   const doomed = fakeChild(323);
-  doomed.kill = () => { throw new Error('EPERM single'); };
+  doomed.kill = () => {
+    throw new Error('EPERM single');
+  };
   report = '';
-  killTree(doomed, (message) => { report = message; }, {
-    ...posix,
-    killImpl() { throw new Error('ESRCH group'); },
-  });
+  killTree(
+    doomed,
+    (message) => {
+      report = message;
+    },
+    {
+      ...posix,
+      killImpl() {
+        throw new Error('ESRCH group');
+      },
+    },
+  );
   assert.match(report, /ESRCH group/);
 });
 
@@ -289,38 +337,43 @@ test('B01 超时后全局信号量与 Harness lane 归还，排队任务能继�
       await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 80)));
       return timesOut
         ? {
-          state: 'TIMED_OUT',
-          reason: 'timeout_idle',
-          output: '',
-          exitCode: null,
-          durationMs: 80,
-          error: '超时（0 秒没有新输出）',
-          truncated: false,
-          stdinMode: false,
-        }
+            state: 'TIMED_OUT',
+            reason: 'timeout_idle',
+            output: '',
+            exitCode: null,
+            durationMs: 80,
+            error: '超时（0 秒没有新输出）',
+            truncated: false,
+            stdinMode: false,
+          }
         : {
-          state: 'COMPLETED',
-          reason: 'ok',
-          output: '第二棒跑完了',
-          exitCode: 0,
-          durationMs: 5,
-          error: '',
-          truncated: false,
-          stdinMode: false,
-        };
+            state: 'COMPLETED',
+            reason: 'ok',
+            output: '第二棒跑完了',
+            exitCode: 0,
+            durationMs: 5,
+            error: '',
+            truncated: false,
+            stdinMode: false,
+          };
     },
   });
 
   const first = await orchestrator.start({
-    prompt: 'SLOW-MARKER', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: 'SLOW-MARKER',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
   const second = await orchestrator.start({
-    prompt: 'FAST-MARKER', harnessIds: ['a'], mode: 'broadcast', synthesize: false, cwd: os.tmpdir(),
+    prompt: 'FAST-MARKER',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: os.tmpdir(),
   });
-  const [firstRun, secondRun] = await Promise.all([
-    waitRun(store, first.id),
-    waitRun(store, second.id),
-  ]);
+  const [firstRun, secondRun] = await Promise.all([waitRun(store, first.id), waitRun(store, second.id)]);
 
   assert.equal(firstRun.state, 'TIMED_OUT');
   assert.equal(entered, 2, '第一棒超时后第二棒没有拿到槽位');
@@ -350,7 +403,9 @@ test('运行中的任务图在第一个任务开始后就能读到', { timeout: 
   const store = new Store(path.join(dir, 'sessions.json'));
   const harness = { id: 'a', name: '甲', monogram: '甲', detected: true, timeoutMs: 60_000 };
   let release = () => {};
-  const gate = new Promise((resolve) => { release = resolve; });
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
   let entered = false;
   const orchestrator = new Orchestrator({
     store,

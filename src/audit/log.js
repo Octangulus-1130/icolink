@@ -12,8 +12,20 @@
  * 为什么清理只删整个文件：删行要重写文件，回到第一条的问题。
  */
 import {
-  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync,
-  openSync, readSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeSync,
 } from 'node:fs';
 import path from 'node:path';
 
@@ -55,17 +67,20 @@ function parseFile(name) {
 }
 
 export class AuditLog {
-  constructor(dir, {
-    retentionDays = 30,
-    maxFileBytes = MAX_FILE_BYTES,
-    maxTotalBytes = MAX_TOTAL_BYTES,
-    now = () => new Date(),
-    home = '',
-    roots = [],
-    // 运行期清理：长驻进程不重启时，保留期与总量闸不能只在启动时跑一次。
-    pruneEveryWrites = 500,
-    pruneEveryMs = 10 * 60 * 1000,
-  } = {}) {
+  constructor(
+    dir,
+    {
+      retentionDays = 30,
+      maxFileBytes = MAX_FILE_BYTES,
+      maxTotalBytes = MAX_TOTAL_BYTES,
+      now = () => new Date(),
+      home = '',
+      roots = [],
+      // 运行期清理：长驻进程不重启时，保留期与总量闸不能只在启动时跑一次。
+      pruneEveryWrites = 500,
+      pruneEveryMs = 10 * 60 * 1000,
+    } = {},
+  ) {
     this.dir = dir;
     this.retentionDays = clampInt(retentionDays, 0, 3650, 30);
     this.maxFileBytes = clampInt(maxFileBytes, 1024, 256 * 1024 * 1024, MAX_FILE_BYTES);
@@ -378,7 +393,9 @@ export class AuditLog {
         }
       }, 0),
       oldestAt: (() => {
-        const at = left.length ? (this.#edgeAt(left[0].name, true) || monthStart(left[0].month).toISOString()) : '';
+        const at = left.length
+          ? this.#edgeAt(left[0].name, true) || monthStart(left[0].month).toISOString()
+          : '';
         return at;
       })(),
       newestAt: (() => {
@@ -410,7 +427,7 @@ export class AuditLog {
       bytes,
       retentionDays: this.retentionDays,
       oldestAt: files.length
-        ? (this.#edgeAt(files[0].name, true) || monthStart(files[0].month).toISOString())
+        ? this.#edgeAt(files[0].name, true) || monthStart(files[0].month).toISOString()
         : '',
       newestAt: (() => {
         if (!files.length) return '';

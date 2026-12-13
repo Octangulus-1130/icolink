@@ -68,14 +68,21 @@ export function detectLimitBackend({
   const command = spec ? findBinary(spec.binary, options) : '';
   if (command) {
     return {
-      available: true, command, backend: spec.id, note: spec.note,
+      available: true,
+      command,
+      backend: spec.id,
+      note: spec.note,
     };
   }
-  const note = platform === 'linux'
-    ? '没有找到 systemd-run（或当前环境没有用户级 systemd）；资源上限不可用'
-    : `${platform} 上没有标准库可达的资源上限机制（Windows 需要 Job Object，macOS 无等价工具）`;
+  const note =
+    platform === 'linux'
+      ? '没有找到 systemd-run（或当前环境没有用户级 systemd）；资源上限不可用'
+      : `${platform} 上没有标准库可达的资源上限机制（Windows 需要 Job Object，macOS 无等价工具）`;
   return {
-    available: false, command: '', backend: '', note,
+    available: false,
+    command: '',
+    backend: '',
+    note,
   };
 }
 
@@ -112,9 +119,13 @@ export function buildLimitedCommand({
     command: 'systemd-run',
     args: [
       ...(scope === 'user' ? ['--user'] : []),
-      '--quiet', '--wait', '--pipe',
+      '--quiet',
+      '--wait',
+      '--pipe',
       ...props,
-      '--', command, ...(Array.isArray(args) ? args : []),
+      '--',
+      command,
+      ...(Array.isArray(args) ? args : []),
     ],
     backend,
     limits: normalized,
@@ -158,8 +169,9 @@ export async function probeLimitRuntime({
 
   // 标记必须在分配之前落地，且用 writeFileSync 同步写：进程被 OOM 杀掉时，
   // 异步写可能还在缓冲区里，「标记不在」就会被误读成「没启动」。
-  const script = "require('fs').writeFileSync(process.env.ICOLINK_LIMIT_PROBE,'1');"
-    + "const buf=Buffer.alloc(256*1024*1024,1);console.log('ALLOCATED',buf.length)";
+  const script =
+    "require('fs').writeFileSync(process.env.ICOLINK_LIMIT_PROBE,'1');" +
+    "const buf=Buffer.alloc(256*1024*1024,1);console.log('ALLOCATED',buf.length)";
   const run = (scope, props) => {
     const marker = path.join(
       os.tmpdir(),
@@ -167,9 +179,14 @@ export async function probeLimitRuntime({
     );
     const args = [
       ...(scope === 'user' ? ['--user'] : []),
-      '--quiet', '--wait', '--pipe',
+      '--quiet',
+      '--wait',
+      '--pipe',
       ...props,
-      '--', nodePath, '-e', script,
+      '--',
+      nodePath,
+      '-e',
+      script,
     ];
     const result = spawnImpl(detection.command, args, {
       timeout: timeoutMs,
@@ -220,11 +237,12 @@ export async function probeLimitRuntime({
       continue;
     }
     // 对照组都跑不起来（没有用户级 systemd / 权限不足）：换下一种。
-    const controlOk = Boolean(control.result)
-      && !control.result.error
-      && control.result.status === 0
-      && reached(control)
-      && allocated(control);
+    const controlOk =
+      Boolean(control.result) &&
+      !control.result.error &&
+      control.result.status === 0 &&
+      reached(control) &&
+      allocated(control);
     cleanup(control.marker);
     if (!controlOk) continue;
     let bound;
@@ -243,8 +261,9 @@ export async function probeLimitRuntime({
     ...detection,
     runtime: false,
     scope: '',
-    note: 'systemd-run 存在，但当前环境的 cgroup 限制不生效（用户级 systemd 未委派 memory 控制器，'
-      + '或权限不足）；资源上限不可用',
+    note:
+      'systemd-run 存在，但当前环境的 cgroup 限制不生效（用户级 systemd 未委派 memory 控制器，' +
+      '或权限不足）；资源上限不可用',
   };
 }
 
@@ -258,7 +277,11 @@ export function resolveLimitsPolicy({ requested = null, probe = null } = {}) {
   const limits = normalizeResourceLimits(requested);
   if (!limitsRequested(limits)) {
     return {
-      ok: true, mode: 'off', backend: '', limits, reason: '未要求资源上限',
+      ok: true,
+      mode: 'off',
+      backend: '',
+      limits,
+      reason: '未要求资源上限',
     };
   }
   const capability = probe || detectLimitBackend();

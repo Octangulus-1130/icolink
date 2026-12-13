@@ -21,7 +21,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-
 const TASK_DONE = 'COMPLETED';
 
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
@@ -128,7 +127,10 @@ function classifyTasks({ tasks, demoted, steps }) {
         id,
         title: text(task.title, 80),
         artifacts: Array.isArray(task.artifacts)
-          ? task.artifacts.filter((f) => typeof f === 'string').slice(0, 8).map((f) => f.slice(0, 200))
+          ? task.artifacts
+              .filter((f) => typeof f === 'string')
+              .slice(0, 8)
+              .map((f) => f.slice(0, 200))
           : [],
         outputDigest: digestOf(task, lastStepFor(steps, id)),
       });
@@ -246,28 +248,31 @@ function planTask(task, { id, pending, completedById, conditionDecided, problems
     requires: Array.isArray(task.requires) ? task.requires.slice(0, 9) : [],
     expectedOutput: Array.isArray(task.expectedOutput) ? task.expectedOutput.slice(0, 16) : [],
     reviewer: text(task.reviewer, 40),
-    reviewPolicy: task.reviewPolicy && typeof task.reviewPolicy === 'object'
-      ? { maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0 }
-      : { maxRevisions: 0 },
-    retryPolicy: task.retryPolicy && typeof task.retryPolicy === 'object'
-      ? {
-        maxAttempts: Number(task.retryPolicy.maxAttempts) || 1,
-        fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
-      }
-      : undefined,
+    reviewPolicy:
+      task.reviewPolicy && typeof task.reviewPolicy === 'object'
+        ? { maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0 }
+        : { maxRevisions: 0 },
+    retryPolicy:
+      task.retryPolicy && typeof task.retryPolicy === 'object'
+        ? {
+            maxAttempts: Number(task.retryPolicy.maxAttempts) || 1,
+            fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
+          }
+        : undefined,
     dependencies,
     join: joinPolicy,
     // 条件执行（A-404）：上游会重跑时保留条件；上游已完成、条件已在
     // 计划阶段判定成立时清空——新图里没有那个上游任务，留着只会在
     // 运行时被判成「引用不存在」而失败。
-    when: task.when && typeof task.when === 'object' && !conditionDecided.has(id)
-      ? {
-        ref: text(task.when.ref, 40),
-        op: text(task.when.op, 16),
-        value: text(task.when.value, 200),
-        negate: task.when.negate === true,
-      }
-      : null,
+    when:
+      task.when && typeof task.when === 'object' && !conditionDecided.has(id)
+        ? {
+            ref: text(task.when.ref, 40),
+            op: text(task.when.op, 16),
+            value: text(task.when.value, 200),
+            negate: task.when.negate === true,
+          }
+        : null,
     // 复用的材料：不是依赖边，是「这些文件已经存在，直接读」。
     seeded,
     needsHuman: task.needsHuman === true,
@@ -418,7 +423,9 @@ export async function planResumeWithCheck(run, { cwd = '', exists, demote = [] }
   const totalByTask = new Map();
   for (const task of first.tasks) {
     for (const seed of Array.isArray(task.seeded) ? task.seeded : []) {
-      const total = Array.isArray(seed.artifacts) ? seed.artifacts.filter((file) => typeof file === 'string' && file).length : 0;
+      const total = Array.isArray(seed.artifacts)
+        ? seed.artifacts.filter((file) => typeof file === 'string' && file).length
+        : 0;
       if (!total) continue;
       totalByTask.set(seed.taskId, (totalByTask.get(seed.taskId) || 0) + total);
     }
@@ -427,7 +434,9 @@ export async function planResumeWithCheck(run, { cwd = '', exists, demote = [] }
   for (const item of check.missing) {
     missingByTask.set(item.taskId, (missingByTask.get(item.taskId) || 0) + 1);
   }
-  const demoted = [...missingByTask.keys()].filter((id) => (missingByTask.get(id) || 0) >= (totalByTask.get(id) || 0));
+  const demoted = [...missingByTask.keys()].filter(
+    (id) => (missingByTask.get(id) || 0) >= (totalByTask.get(id) || 0),
+  );
 
   const plan = demoted.length
     ? buildResumePlan(run, { demote: [...new Set([...forced, ...demoted])] })
@@ -438,7 +447,8 @@ export async function planResumeWithCheck(run, { cwd = '', exists, demote = [] }
   const missingPaths = new Set(check.missing.map((item) => item.path));
   for (const task of plan.tasks) {
     for (const seed of Array.isArray(task.seeded) ? task.seeded : []) {
-      if (Array.isArray(seed.artifacts)) seed.artifacts = seed.artifacts.filter((file) => !missingPaths.has(file));
+      if (Array.isArray(seed.artifacts))
+        seed.artifacts = seed.artifacts.filter((file) => !missingPaths.has(file));
     }
   }
 
@@ -449,14 +459,21 @@ export async function planResumeWithCheck(run, { cwd = '', exists, demote = [] }
 export function describeResume(plan) {
   if (!plan) return '';
   if (!plan.ok) {
-    return plan.problems.map((item) => item.detail).filter(Boolean).join('；') || '无法续跑';
+    return (
+      plan.problems
+        .map((item) => item.detail)
+        .filter(Boolean)
+        .join('；') || '无法续跑'
+    );
   }
   const done = plan.completed.length;
   const todo = plan.tasks.length;
   const files = plan.artifacts.length;
   const skipped = Array.isArray(plan.skipped) ? plan.skipped.length : 0;
-  return `复用 ${done} 个已完成任务${files ? `（${files} 个文件）` : ''}，继续执行 ${todo} 个未完成任务`
-    + (skipped ? `；${skipped} 个任务在条件不成立的一侧，本次不执行` : '');
+  return (
+    `复用 ${done} 个已完成任务${files ? `（${files} 个文件）` : ''}，继续执行 ${todo} 个未完成任务` +
+    (skipped ? `；${skipped} 个任务在条件不成立的一侧，本次不执行` : '')
+  );
 }
 
 /**
@@ -469,9 +486,7 @@ export function describeResume(plan) {
  */
 export function descendantsOf(tasks, ids) {
   const list = Array.isArray(tasks) ? tasks.filter((task) => task && typeof task.id === 'string') : [];
-  const roots = (Array.isArray(ids) ? ids : [ids])
-    .map((id) => text(id, 40))
-    .filter(Boolean);
+  const roots = (Array.isArray(ids) ? ids : [ids]).map((id) => text(id, 40)).filter(Boolean);
   const wanted = new Set();
   const queue = [...roots];
   // 先收集「谁依赖了当前节点」的反向边，再 BFS。

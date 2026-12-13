@@ -107,14 +107,17 @@ function makeFixture(root) {
     note: '官网与文档',
   });
   if (!first.ok) throw new Error(`项目 A 初始化失败：${first.error}`);
-  const second = core.projects.create({
-    name: '数据台',
-    cwd: lab,
-    allowedRoots: [lab],
-    defaultHarnessIds: HARNESSES,
-    defaultMode: 'broadcast',
-    note: '指标与看板',
-  }, { globalRoots: [root] });
+  const second = core.projects.create(
+    {
+      name: '数据台',
+      cwd: lab,
+      allowedRoots: [lab],
+      defaultHarnessIds: HARNESSES,
+      defaultMode: 'broadcast',
+      note: '指标与看板',
+    },
+    { globalRoots: [root] },
+  );
   if (!second.ok) throw new Error(`项目 B 初始化失败：${second.error}`);
 
   core.projectShares.create({
@@ -124,40 +127,65 @@ function makeFixture(root) {
     note: '接口约定与文案',
   });
 
-  const created = core.workflows.create(normalizeTemplate({
-    name: '发布前评审',
-    description: '取需求、写方案、独立复核，通过后出交付报告。',
-    defaults: { harnesses: HARNESSES, mode: 'lead', rounds: 2, synthesize: true },
-    graph: {
-      tasks: [
-        { id: 'brief', kind: 'input', title: '需求文档', files: ['spec.md', 'notes.md'] },
-        {
-          id: 'draft', kind: 'agent', title: '方案评审', description: '独立写一版方案，说明取舍与风险。', dependencies: ['brief'],
-        },
-        {
-          id: 'check',
-          kind: 'verify',
-          title: '独立复核',
-          description: '由 workbuddy 复核，最多改 2 版',
-          dependencies: ['draft'],
-          assignedHarness: HARNESSES[0],
-        },
-        {
-          // 条件节点的上游必须是 agent：它读的是那个任务的文本输出。
-          id: 'gate', kind: 'condition', title: '是否通过', dependencies: ['draft'], condition: { op: 'contains', value: '通过' },
-        },
-        {
-          id: 'ship', kind: 'agent', title: '整理交付', description: '把结论整理成报告。', dependencies: ['gate'], branch: { ref: 'gate', matches: true },
-        },
-        {
-          id: 'final', kind: 'output', title: '交付报告', files: ['report.md'], dependencies: ['ship'],
-        },
-        {
-          id: 'rework', kind: 'agent', title: '返工', description: '按意见修正。', dependencies: ['gate'], branch: { ref: 'gate', matches: false },
-        },
-      ],
-    },
-  }), { harnessIds: HARNESSES });
+  const created = core.workflows.create(
+    normalizeTemplate({
+      name: '发布前评审',
+      description: '取需求、写方案、独立复核，通过后出交付报告。',
+      defaults: { harnesses: HARNESSES, mode: 'lead', rounds: 2, synthesize: true },
+      graph: {
+        tasks: [
+          { id: 'brief', kind: 'input', title: '需求文档', files: ['spec.md', 'notes.md'] },
+          {
+            id: 'draft',
+            kind: 'agent',
+            title: '方案评审',
+            description: '独立写一版方案，说明取舍与风险。',
+            dependencies: ['brief'],
+          },
+          {
+            id: 'check',
+            kind: 'verify',
+            title: '独立复核',
+            description: '由 workbuddy 复核，最多改 2 版',
+            dependencies: ['draft'],
+            assignedHarness: HARNESSES[0],
+          },
+          {
+            // 条件节点的上游必须是 agent：它读的是那个任务的文本输出。
+            id: 'gate',
+            kind: 'condition',
+            title: '是否通过',
+            dependencies: ['draft'],
+            condition: { op: 'contains', value: '通过' },
+          },
+          {
+            id: 'ship',
+            kind: 'agent',
+            title: '整理交付',
+            description: '把结论整理成报告。',
+            dependencies: ['gate'],
+            branch: { ref: 'gate', matches: true },
+          },
+          {
+            id: 'final',
+            kind: 'output',
+            title: '交付报告',
+            files: ['report.md'],
+            dependencies: ['ship'],
+          },
+          {
+            id: 'rework',
+            kind: 'agent',
+            title: '返工',
+            description: '按意见修正。',
+            dependencies: ['gate'],
+            branch: { ref: 'gate', matches: false },
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   if (!created.ok) throw new Error(`真实运行夹具模板不合法：${created.error}`);
 
   // 只替换最外层的 Harness 执行：真实编排、真实落盘、真实轮询都保留。
@@ -167,8 +195,14 @@ function makeFixture(root) {
     for (let tick = 0; tick < 12; tick += 1) {
       if (signal?.aborted) {
         return {
-          state: STATES.CANCELLED, output: '', error: '已取消', exitCode: null,
-          durationMs: Date.now() - started, reason: 'cancelled_by_user', truncated: false, stdinMode: '',
+          state: STATES.CANCELLED,
+          output: '',
+          error: '已取消',
+          exitCode: null,
+          durationMs: Date.now() - started,
+          reason: 'cancelled_by_user',
+          truncated: false,
+          stdinMode: '',
         };
       }
       if (tick === 2) onChunk?.('正在读需求与上游结论…\n', 'out');
@@ -216,8 +250,12 @@ async function shoot(page, name) {
     let dialogOutside = '';
     if (dialog) {
       const rect = dialog.getBoundingClientRect();
-      if (rect.left < -1 || rect.right > window.innerWidth + 1
-        || rect.top < -1 || rect.bottom > window.innerHeight + 1) {
+      if (
+        rect.left < -1 ||
+        rect.right > window.innerWidth + 1 ||
+        rect.top < -1 ||
+        rect.bottom > window.innerHeight + 1
+      ) {
         dialogOutside = `${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
       }
     }
@@ -341,18 +379,39 @@ async function main() {
     try {
       await page.waitForSelector('.wf-node.is-running', { timeout: 15_000 });
     } catch (error) {
-      const runState = await page.locator('#wf-run-state').innerText().catch(() => '');
+      const runState = await page
+        .locator('#wf-run-state')
+        .innerText()
+        .catch(() => '');
       console.log('RUNSTATE', runState);
       const runId = runState.split(' · ')[0];
       const stored = core.store.get(runId);
       console.log('NOTE', stored?.note);
-      console.log('GRAPH', JSON.stringify({
-        tasks: (stored?.graph?.tasks || []).map((task) => ({ id: task.id, status: task.status })),
-        nodeMap: stored?.graph?.nodeMap || null,
-      }, null, 2));
-      console.log('NODES', JSON.stringify(await page.locator('.wf-node').evaluateAll(
-        (nodes) => nodes.map((node) => ({ cls: node.className, state: node.dataset.state, text: node.innerText.slice(0, 40) })),
-      ), null, 2));
+      console.log(
+        'GRAPH',
+        JSON.stringify(
+          {
+            tasks: (stored?.graph?.tasks || []).map((task) => ({ id: task.id, status: task.status })),
+            nodeMap: stored?.graph?.nodeMap || null,
+          },
+          null,
+          2,
+        ),
+      );
+      console.log(
+        'NODES',
+        JSON.stringify(
+          await page.locator('.wf-node').evaluateAll((nodes) =>
+            nodes.map((node) => ({
+              cls: node.className,
+              state: node.dataset.state,
+              text: node.innerText.slice(0, 40),
+            })),
+          ),
+          null,
+          2,
+        ),
+      );
       await page.screenshot({ path: path.join(OUT, 'real-workflows-failed.png') });
       throw error;
     }
@@ -364,7 +423,10 @@ async function main() {
       await page.evaluate(() => document.querySelector('#wf-zoom-in')?.click());
       await page.waitForTimeout(80);
     }
-    await shoot(page, `real-workflows-live-z${(await page.locator('#wf-zoom').innerText()).replace('%', '')}`);
+    await shoot(
+      page,
+      `real-workflows-live-z${(await page.locator('#wf-zoom').innerText()).replace('%', '')}`,
+    );
 
     // 运行详情：真实任务列表与状态条。工作流模块起的运行不会写进主应用的
     // state.runs，刷新一次让侧栏从 /api/state 读到它；模板运行没有归属项目，

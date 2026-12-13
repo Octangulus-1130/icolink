@@ -1,12 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  CHECK_STATUS,
-  SELF_CHECK_PROMPT,
-  describeSelfCheck,
-  runSelfCheck,
-} from '../src/harness-check.js';
+import { CHECK_STATUS, SELF_CHECK_PROMPT, describeSelfCheck, runSelfCheck } from '../src/harness-check.js';
 
 const harness = { id: 'a', name: '甲', detected: true, version: '1.2.3' };
 const probedProfile = {
@@ -58,7 +53,10 @@ test('O-204 没装或启动不了直接判失败，且不再花一次调用', as
   const result = await runSelfCheck({
     harness: { id: 'b', detected: false, version: '' },
     profile: probedProfile,
-    execute: async () => { called += 1; return { state: 'COMPLETED', output: 'OK' }; },
+    execute: async () => {
+      called += 1;
+      return { state: 'COMPLETED', output: 'OK' };
+    },
   });
   assert.equal(result.status, CHECK_STATUS.FAILED);
   assert.equal(called, 0, '启动都不成功就不该再调模型');
@@ -76,7 +74,9 @@ test('O-204 执行器抛错也要收成一条失败原因，不让异常冒出�
   const result = await runSelfCheck({
     harness,
     profile: probedProfile,
-    execute: async () => { throw new Error('spawn EACCES'); },
+    execute: async () => {
+      throw new Error('spawn EACCES');
+    },
   });
   assert.equal(result.status, CHECK_STATUS.PARTIAL);
   assert.match(result.stages.functional.detail, /EACCES/);

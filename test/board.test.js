@@ -179,7 +179,12 @@ function removeDirLink(linkPath) {
     fs.unlinkSync(linkPath);
   } catch (error) {
     if (error?.code === 'ENOENT') return;
-    if (error?.code === 'EPERM' || error?.code === 'EACCES' || error?.code === 'EISDIR' || error?.code === 'EINVAL') {
+    if (
+      error?.code === 'EPERM' ||
+      error?.code === 'EACCES' ||
+      error?.code === 'EISDIR' ||
+      error?.code === 'EINVAL'
+    ) {
       fs.rmdirSync(linkPath);
       return;
     }
@@ -278,7 +283,11 @@ test('S-113 写 index.json 不跟随链接：链接被替换成普通文件，�
   // declare 会重写 index.json。
   board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
   assert.equal(fs.readFileSync(victim, 'utf8'), 'ORIGINAL', '不能顺着链接改到外部文件');
-  assert.equal(fs.lstatSync(path.join(dir, 'index.json')).isSymbolicLink(), false, '链接要被换成真正的索引文件');
+  assert.equal(
+    fs.lstatSync(path.join(dir, 'index.json')).isSymbolicLink(),
+    false,
+    '链接要被换成真正的索引文件',
+  );
 });
 
 test('S-113 追加输出不跟随链接：链接被跳过，外部文件不变', (t) => {

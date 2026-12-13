@@ -2,8 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  autoLayout, connect, createNode, disconnect, ensurePositions,
-  nextNodeId, nodesFromTemplate, nodesToTasks, removeNodes, validateDraft,
+  autoLayout,
+  connect,
+  createNode,
+  disconnect,
+  ensurePositions,
+  nextNodeId,
+  nodesFromTemplate,
+  nodesToTasks,
+  removeNodes,
+  validateDraft,
 } from '../public/workflow-model.js';
 
 function node(kind, id, extra = {}) {
@@ -13,20 +21,27 @@ function node(kind, id, extra = {}) {
 test('A-404 画布模型：节点与模板互转不丢字段', () => {
   const template = {
     graph: {
-      tasks: [{
-        id: 't1',
-        kind: 'agent',
-        title: '实现',
-        description: '做点什么',
-        assignedHarness: 'workbuddy',
-        dependencies: ['i1'],
-        position: { x: 120, y: 40 },
-        retryPolicy: { maxAttempts: 3, fallbackHarness: 'dsh' },
-        reviewPolicy: { maxRevisions: 2 },
-        expectedOutput: ['a.md'],
-      }, {
-        id: 'i1', kind: 'input', title: '输入', files: ['spec.md'], dependencies: [],
-      }],
+      tasks: [
+        {
+          id: 't1',
+          kind: 'agent',
+          title: '实现',
+          description: '做点什么',
+          assignedHarness: 'workbuddy',
+          dependencies: ['i1'],
+          position: { x: 120, y: 40 },
+          retryPolicy: { maxAttempts: 3, fallbackHarness: 'dsh' },
+          reviewPolicy: { maxRevisions: 2 },
+          expectedOutput: ['a.md'],
+        },
+        {
+          id: 'i1',
+          kind: 'input',
+          title: '输入',
+          files: ['spec.md'],
+          dependencies: [],
+        },
+      ],
     },
   };
   const nodes = nodesFromTemplate(template);
@@ -60,10 +75,7 @@ test('A-404 画布模型：连线的方向、重复、成环与分支都被拦�
 
   const branch = connect(nodes, 'c', 'b', { matches: false });
   assert.equal(branch.ok, true, '普通依赖之外可以再加一条条件分支');
-  assert.deepEqual(
-    [...branch.nodes.find((item) => item.id === 'b').dependencies].sort(),
-    ['a', 'c'],
-  );
+  assert.deepEqual([...branch.nodes.find((item) => item.id === 'b').dependencies].sort(), ['a', 'c']);
   assert.deepEqual(branch.nodes.find((item) => item.id === 'b').branch, { ref: 'c', matches: false });
 
   // 同一节点不能同时属于两个条件分支。
@@ -109,13 +121,20 @@ test('A-404 画布模型：自检能报出缺说明、条件缺分支、成环�
   assert.match(validateDraft([])[0].message, /画布是空的/);
 
   const noDescription = [node('agent', 'a', { title: '任务' })];
-  assert.match(validateDraft(noDescription).map((item) => item.message).join('；'), /还没有写任务说明/);
+  assert.match(
+    validateDraft(noDescription)
+      .map((item) => item.message)
+      .join('；'),
+    /还没有写任务说明/,
+  );
 
   const condition = [
     node('agent', 'a', { description: '做' }),
     node('condition', 'c', { dependencies: ['a'], condition: { op: 'contains', value: '' } }),
   ];
-  const messages = validateDraft(condition).map((item) => item.message).join('；');
+  const messages = validateDraft(condition)
+    .map((item) => item.message)
+    .join('；');
   assert.match(messages, /还没填要匹配的内容/);
   assert.match(messages, /还没有连出分支/);
 
@@ -123,7 +142,12 @@ test('A-404 画布模型：自检能报出缺说明、条件缺分支、成环�
     node('agent', 'a', { description: '做', dependencies: ['b'] }),
     node('agent', 'b', { description: '做', dependencies: ['a'] }),
   ];
-  assert.match(validateDraft(cycle).map((item) => item.message).join('；'), /成环/);
+  assert.match(
+    validateDraft(cycle)
+      .map((item) => item.message)
+      .join('；'),
+    /成环/,
+  );
 });
 
 test('A-404 画布模型：新节点 id 不与已有冲突', () => {

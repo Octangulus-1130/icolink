@@ -56,7 +56,9 @@ export function resolveRange({ from = '', to = '', days = 30 } = {}, now = Date.
   const dayCount = Number.isFinite(rawDays) ? Math.min(3650, Math.max(0, rawDays)) : 30;
   const fromMs = Number.isFinite(Date.parse(from))
     ? Date.parse(from)
-    : (dayCount > 0 ? toMs - dayCount * DAY_MS : null);
+    : dayCount > 0
+      ? toMs - dayCount * DAY_MS
+      : null;
   return { fromMs, toMs, from: isoAt(fromMs), to: isoAt(toMs) };
 }
 
@@ -82,7 +84,9 @@ function stepTimedOut(step) {
 
 /** 一组任务 + 相关步骤的核心指标。任务类型 / Harness 两个维度共用。 */
 function summarize(tasks, steps) {
-  const terminal = tasks.filter((task) => ['COMPLETED', 'FAILED', 'BLOCKED', 'CANCELLED'].includes(task.status));
+  const terminal = tasks.filter((task) =>
+    ['COMPLETED', 'FAILED', 'BLOCKED', 'CANCELLED'].includes(task.status),
+  );
   const completed = tasks.filter((task) => task.status === 'COMPLETED').length;
   const failed = tasks.filter((task) => task.status === 'FAILED').length;
   const blocked = tasks.filter((task) => task.status === 'BLOCKED').length;
@@ -91,15 +95,19 @@ function summarize(tasks, steps) {
 
   // UNREVIEWED 表示「审查没跑成」，不是一次审查结论。把它算进分母会把
   // 通过率稀释成一个既不代表通过、也不代表没审的数字。
-  const realReviews = (task) => (Array.isArray(task.reviews) ? task.reviews : [])
-    .filter((review) => review && ['PASS', 'REQUEST_CHANGES', 'REJECT'].includes(review.status));
+  const realReviews = (task) =>
+    (Array.isArray(task.reviews) ? task.reviews : []).filter(
+      (review) => review && ['PASS', 'REQUEST_CHANGES', 'REJECT'].includes(review.status),
+    );
   const reviewed = tasks.filter((task) => realReviews(task).length > 0);
   const passed = reviewed.filter((task) => {
     const list = realReviews(task);
     return list[list.length - 1]?.status === 'PASS';
   }).length;
 
-  const durations = steps.map((step) => Number(step.durationMs)).filter((value) => Number.isFinite(value) && value >= 0);
+  const durations = steps
+    .map((step) => Number(step.durationMs))
+    .filter((value) => Number.isFinite(value) && value >= 0);
   const outputs = steps.map((step) => String(step.output || '').length);
   const timeouts = steps.filter(stepTimedOut).length;
 
@@ -139,9 +147,10 @@ function summarize(tasks, steps) {
  * @param {Array<object>} runs 完整运行记录（不是索引条目）
  * @param {{from?: string, to?: string, days?: number, projectId?: string, now?: number}} options
  */
-export function buildStats(runs = [], {
-  from = '', to = '', days = 30, projectId = '', now = Date.now(), coverage = null,
-} = {}) {
+export function buildStats(
+  runs = [],
+  { from = '', to = '', days = 30, projectId = '', now = Date.now(), coverage = null } = {},
+) {
   const range = resolveRange({ from, to, days }, now);
   const selected = (Array.isArray(runs) ? runs : [])
     .filter((run) => run && typeof run === 'object')
@@ -214,11 +223,11 @@ export function buildStats(runs = [], {
       retentionRuns: Number(coverage?.retentionRuns) || 0,
       degraded: Boolean(coverage?.degraded),
       note: coverage?.degraded
-        ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），`
-          + '本次只统计了可读到的运行；结论可能不完整。'
-        : `统计覆盖磁盘上保留的历史运行（保留上限 ${Number(coverage?.retentionRuns) || 0} 条，`
-          + `本次读到 ${Number(coverage?.scanned) || 0} 条，落在所选范围内 ${selected.length} 条）；`
-          + '更早的记录按保留策略已清理，不参与统计。',
+        ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），` +
+          '本次只统计了可读到的运行；结论可能不完整。'
+        : `统计覆盖磁盘上保留的历史运行（保留上限 ${Number(coverage?.retentionRuns) || 0} 条，` +
+          `本次读到 ${Number(coverage?.scanned) || 0} 条，落在所选范围内 ${selected.length} 条）；` +
+          '更早的记录按保留策略已清理，不参与统计。',
     },
     overall: {
       runs: {
@@ -255,12 +264,8 @@ export function buildStats(runs = [], {
 
   // Harness 的顺序要稳定：按任务数降序、同数按 id。图表读到一半顺序变化
   // 会让人以为数据变了。
-  result.byHarness.sort((a, b) => (
-    b.tasks.total - a.tasks.total || a.harnessId.localeCompare(b.harnessId)
-  ));
-  result.byTaskType.sort((a, b) => (
-    b.tasks.total - a.tasks.total || a.type.localeCompare(b.type)
-  ));
+  result.byHarness.sort((a, b) => b.tasks.total - a.tasks.total || a.harnessId.localeCompare(b.harnessId));
+  result.byTaskType.sort((a, b) => b.tasks.total - a.tasks.total || a.type.localeCompare(b.type));
   return result;
 }
 
@@ -271,5 +276,8 @@ export function describeStats(stats) {
   const rate = stats.overall.tasks.successRate;
   const rateText = rate == null ? '未知' : `${Math.round(rate * 100)}%`;
   return `运行 ${stats.overall.runs.total} 次 · 任务成功率 ${rateText} · 平均单步耗时 ${
-    stats.overall.execution.avgDurationMs == null ? '未知' : `${Math.round(stats.overall.execution.avgDurationMs)} ms`}`;
+    stats.overall.execution.avgDurationMs == null
+      ? '未知'
+      : `${Math.round(stats.overall.execution.avgDurationMs)} ms`
+  }`;
 }

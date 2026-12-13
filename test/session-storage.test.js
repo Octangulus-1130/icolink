@@ -44,18 +44,20 @@ test('P-301 v1 的 sessions.json 能迁移，并留下可回退的备份', (t) =
   const file = path.join(dir, 'sessions.json');
   const legacy = {
     version: 1,
-    runs: [{
-      id: 'run_legacy0001',
-      prompt: '旧记录里的任务',
-      mode: 'relay',
-      cwd: dir,
-      harnessIds: ['a'],
-      state: 'COMPLETED',
-      outcome: 'ok',
-      createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-01T00:00:10.000Z',
-      steps: [{ id: 'stp_legacy0001', harnessId: 'a', name: '甲', state: 'COMPLETED', output: '旧产出' }],
-    }],
+    runs: [
+      {
+        id: 'run_legacy0001',
+        prompt: '旧记录里的任务',
+        mode: 'relay',
+        cwd: dir,
+        harnessIds: ['a'],
+        state: 'COMPLETED',
+        outcome: 'ok',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:10.000Z',
+        steps: [{ id: 'stp_legacy0001', harnessId: 'a', name: '甲', state: 'COMPLETED', output: '旧产出' }],
+      },
+    ],
   };
   fs.writeFileSync(file, JSON.stringify(legacy), 'utf8');
 
@@ -120,7 +122,10 @@ test('P-301 索引丢了能从 runs 目录自愈，坏掉的单条不连累其�
   // 自愈后索引要重新写出来，否则下次启动还是得扫
   const index = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(index.schema, 2);
-  assert.deepEqual(index.runs.map((item) => item.id), [alive.id]);
+  assert.deepEqual(
+    index.runs.map((item) => item.id),
+    [alive.id],
+  );
 });
 
 test('P-301 索引里有条目但文件不在时，不把空记录塞给界面', (t) => {
@@ -137,7 +142,11 @@ test('P-301 索引里有条目但文件不在时，不把空记录塞给界面',
   assert.ok(reloaded.get(kept.id));
   assert.equal(reloaded.get(dropped.id), null);
   const index = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual(index.runs.map((item) => item.id), [kept.id], '索引要按实际存在的文件重建');
+  assert.deepEqual(
+    index.runs.map((item) => item.id),
+    [kept.id],
+    '索引要按实际存在的文件重建',
+  );
 });
 
 test('P-301 条数上限只裁终态记录，正在跑的一条都不许删', (t) => {
@@ -182,14 +191,16 @@ test('P-301 产物索引把文件连回任务与步骤', (t) => {
   const run = makeRun(store, { mode: 'lead' });
   store.updateRun(run.id, {
     graph: {
-      tasks: [{
-        id: 't1',
-        title: '实现登录',
-        status: 'COMPLETED',
-        assignedHarness: 'a',
-        artifacts: ['src/login.js', 'out/login.md'],
-        artifactsShared: [{ path: 'out/login.md', owner: 't0' }],
-      }],
+      tasks: [
+        {
+          id: 't1',
+          title: '实现登录',
+          status: 'COMPLETED',
+          assignedHarness: 'a',
+          artifacts: ['src/login.js', 'out/login.md'],
+          artifactsShared: [{ path: 'out/login.md', owner: 't0' }],
+        },
+      ],
     },
   });
   const step = store.addStep(run.id, { harnessId: 'a', name: '甲', taskId: 't1' });
@@ -239,8 +250,14 @@ test('P-301 落盘不留临时文件', (t) => {
   store.persist();
   const names = runFiles(dir);
   assert.ok(names.length > 0);
-  assert.deepEqual(names.filter((name) => name.endsWith('.tmp')), []);
-  assert.deepEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')), []);
+  assert.deepEqual(
+    names.filter((name) => name.endsWith('.tmp')),
+    [],
+  );
+  assert.deepEqual(
+    fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')),
+    [],
+  );
 });
 
 /* ── 审查发现的回归点（B1 / M1 / M8）────────────────────── */
@@ -299,13 +316,15 @@ test('P-301 只在共享列表里的文件也要进产物索引', () => {
   const run = {
     id: 'run_y',
     graph: {
-      tasks: [{
-        id: 't1',
-        assignedHarness: 'a',
-        artifacts: ['a.md', 'b.md'],
-        // 第 3 个文件只出现在共享列表：按并集遍历才不会漏掉
-        artifactsShared: [{ path: 'c.md', owner: 't0' }],
-      }],
+      tasks: [
+        {
+          id: 't1',
+          assignedHarness: 'a',
+          artifacts: ['a.md', 'b.md'],
+          // 第 3 个文件只出现在共享列表：按并集遍历才不会漏掉
+          artifactsShared: [{ path: 'c.md', owner: 't0' }],
+        },
+      ],
     },
     steps: [],
   };
@@ -349,10 +368,14 @@ test('P-301 旧程序回写的空壳 v1 不能覆盖已有记录（本次事故�
   store.persist();
 
   // 复刻事故现场：1.0.0-beta.2 读不懂新索引，按 v1 整份写回，prompt 与步骤全空。
-  fs.writeFileSync(file, JSON.stringify({
-    version: 1,
-    runs: [{ id: run.id, prompt: '', mode: 'broadcast', harnessIds: ['a'], steps: [] }],
-  }), 'utf8');
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      runs: [{ id: run.id, prompt: '', mode: 'broadcast', harnessIds: ['a'], steps: [] }],
+    }),
+    'utf8',
+  );
 
   const reloaded = new Store(file);
   const kept = reloaded.get(run.id);

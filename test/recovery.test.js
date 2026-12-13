@@ -5,9 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { Store } from '../src/store.js';
-import {
-  CheckpointStore, RecoveryManager, buildCheckpoint, planRecovery,
-} from '../src/recovery.js';
+import { CheckpointStore, RecoveryManager, buildCheckpoint, planRecovery } from '../src/recovery.js';
 
 function tempDir(t, prefix = 'icolink-rec-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -71,11 +69,9 @@ test('A-406 判定：中断时正在执行的节点默认要人确认（可能�
 });
 
 test('A-406 判定：标了「可安全重跑」的中断节点允许自动恢复', () => {
-  const plan = planRecovery(checkpoint([
-    task('a', 'COMPLETED'),
-    task('b', 'RUNNING', { recoverySafe: true }),
-    task('c', 'PENDING'),
-  ]));
+  const plan = planRecovery(
+    checkpoint([task('a', 'COMPLETED'), task('b', 'RUNNING', { recoverySafe: true }), task('c', 'PENDING')]),
+  );
   assert.equal(plan.action, 'auto');
   assert.deepEqual(plan.interrupted, ['b']);
 });
@@ -90,9 +86,11 @@ test('A-406 判定：中断前已失败 / 被阻塞的节点需要人确认', ()
 });
 
 test('A-406 判定：已经自动恢复过一次的，再崩就转人工', () => {
-  const plan = planRecovery(checkpoint([task('a', 'COMPLETED'), task('b', 'PENDING')], {
-    recovery: { attempt: 1, state: 'resumed' },
-  }));
+  const plan = planRecovery(
+    checkpoint([task('a', 'COMPLETED'), task('b', 'PENDING')], {
+      recovery: { attempt: 1, state: 'resumed' },
+    }),
+  );
   assert.equal(plan.action, 'manual');
   assert.match(plan.reason, /已经自动恢复过 1 次/);
 });
@@ -117,9 +115,15 @@ test('A-406 检查点：落盘、读回、删除，且不复制完整输出', (t
     createdAt: new Date().toISOString(),
   };
   const snapshot = {
-    tasks: [{
-      id: 'a', title: 'A', status: 'COMPLETED', output: '很长很长的输出'.repeat(200), artifacts: ['x.md'],
-    }],
+    tasks: [
+      {
+        id: 'a',
+        title: 'A',
+        status: 'COMPLETED',
+        output: '很长很长的输出'.repeat(200),
+        artifacts: ['x.md'],
+      },
+    ],
     nodeMap: { a: ['a'] },
     progress: { completed: 1 },
   };
@@ -143,9 +147,12 @@ test('A-406 检查点：超过上限时只保留最近的', (t) => {
   const dir = tempDir(t);
   const store = new CheckpointStore(dir);
   for (let index = 0; index < 6; index += 1) {
-    store.write({ id: `run_keep${index}`, cwd: dir, harnessIds: ['a'] }, {
-      tasks: [task('a', 'PENDING')],
-    });
+    store.write(
+      { id: `run_keep${index}`, cwd: dir, harnessIds: ['a'] },
+      {
+        tasks: [task('a', 'PENDING')],
+      },
+    );
   }
   assert.equal(store.list().length, 6);
   const removed = store.prune(3);
@@ -154,13 +161,16 @@ test('A-406 检查点：超过上限时只保留最近的', (t) => {
 });
 
 test('A-406 检查点：设计图与恢复次数随检查点保留', () => {
-  const cp = buildCheckpoint({
-    id: 'run_test0001',
-    cwd: os.tmpdir(),
-    harnessIds: ['a'],
-    design: { tasks: [{ id: 'a', kind: 'agent' }] },
-    recovery: { attempt: 1 },
-  }, { tasks: [task('a', 'RUNNING', { recoverySafe: true })] });
+  const cp = buildCheckpoint(
+    {
+      id: 'run_test0001',
+      cwd: os.tmpdir(),
+      harnessIds: ['a'],
+      design: { tasks: [{ id: 'a', kind: 'agent' }] },
+      recovery: { attempt: 1 },
+    },
+    { tasks: [task('a', 'RUNNING', { recoverySafe: true })] },
+  );
   assert.equal(cp.design.tasks[0].kind, 'agent');
   assert.equal(cp.recovery.attempt, 1);
   assert.equal(cp.tasks[0].recoverySafe, true);
@@ -202,7 +212,11 @@ function setup(t) {
   orchestrator.store = store;
   const recovery = new RecoveryManager({ store, orchestrator, checkpoints });
   return {
-    dir, store, checkpoints, orchestrator, recovery,
+    dir,
+    store,
+    checkpoints,
+    orchestrator,
+    recovery,
   };
 }
 
@@ -350,9 +364,7 @@ async function boot(t, dir) {
 
 test('A-406 HTTP：列表只报告，恢复要显式 POST，未确认返回 409', async (t) => {
   const dir = tempDir(t);
-  const {
-    base, auth, store, checkpoints,
-  } = await boot(t, dir);
+  const { base, auth, store, checkpoints } = await boot(t, dir);
   const run = store.createRun({ prompt: '被打断', mode: 'lead', cwd: dir, harnessIds: ['a'] });
   checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'RUNNING'), task('c', 'PENDING')] });
 
@@ -368,7 +380,9 @@ test('A-406 HTTP：列表只报告，恢复要显式 POST，未确认返回 409'
   assert.equal(store.get(run.id).state, 'PENDING');
 
   const denied = await fetch(`${base}/api/recovery/${run.id}`, {
-    method: 'POST', headers: auth, body: JSON.stringify({}),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({}),
   });
   assert.equal(denied.status, 409);
   const deniedBody = await denied.json();
@@ -376,7 +390,9 @@ test('A-406 HTTP：列表只报告，恢复要显式 POST，未确认返回 409'
   assert.match(deniedBody.error, /正在执行/);
 
   const forced = await fetch(`${base}/api/recovery/${run.id}`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ force: true, reason: '确认过了' }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ force: true, reason: '确认过了' }),
   });
   assert.equal(forced.status, 201);
   const forcedBody = await forced.json();
@@ -386,9 +402,7 @@ test('A-406 HTTP：列表只报告，恢复要显式 POST，未确认返回 409'
 
 test('A-406 HTTP：放弃恢复会删掉检查点', async (t) => {
   const dir = tempDir(t);
-  const {
-    base, auth, store, checkpoints,
-  } = await boot(t, dir);
+  const { base, auth, store, checkpoints } = await boot(t, dir);
   const run = store.createRun({ prompt: '被打断', mode: 'lead', cwd: dir, harnessIds: ['a'] });
   checkpoints.write(run, { tasks: [task('a', 'PENDING')] });
 
@@ -415,14 +429,16 @@ test('A-406 恢复：检查点补齐续跑需要的描述与复核策略', async
   const { store, checkpoints, recovery, orchestrator } = setup(t);
   const run = store.createRun({ prompt: 'x', mode: 'lead', cwd: os.tmpdir(), harnessIds: ['a'] });
   checkpoints.write(run, {
-    tasks: [task('a', 'PENDING', {
-      description: '照这份说明做事，别只看标题',
-      reviewer: 'r1',
-      reviewPolicy: { maxRevisions: 2 },
-      retryPolicy: { maxAttempts: 3, fallbackHarness: 'b' },
-      requires: ['node'],
-      expectedOutput: ['out.md'],
-    })],
+    tasks: [
+      task('a', 'PENDING', {
+        description: '照这份说明做事，别只看标题',
+        reviewer: 'r1',
+        reviewPolicy: { maxRevisions: 2 },
+        retryPolicy: { maxAttempts: 3, fallbackHarness: 'b' },
+        requires: ['node'],
+        expectedOutput: ['out.md'],
+      }),
+    ],
   });
 
   await recovery.recover(run.id, { reason: '测试' });
@@ -439,17 +455,30 @@ test('A-406 恢复：畸形检查点不让列表整体失败', (t) => {
   const dir = tempDir(t);
   const checkpoints = new CheckpointStore(path.join(dir, 'checkpoints'));
   fs.mkdirSync(checkpoints.dir, { recursive: true });
-  fs.writeFileSync(path.join(checkpoints.dir, 'run_bad00001.json'), JSON.stringify({
-    schema: 1, runId: 'run_bad00001', tasks: [null, 'x', { id: 'a', status: 'PENDING' }],
-  }));
+  fs.writeFileSync(
+    path.join(checkpoints.dir, 'run_bad00001.json'),
+    JSON.stringify({
+      schema: 1,
+      runId: 'run_bad00001',
+      tasks: [null, 'x', { id: 'a', status: 'PENDING' }],
+    }),
+  );
   const store = new Store(path.join(dir, 'sessions.json'));
   const run = store.createRun({ prompt: 'x', mode: 'lead', cwd: dir, harnessIds: ['a'] });
   // 把检查点改挂到真实运行上，确认坏条目被跳过而不是抛错。
-  fs.writeFileSync(path.join(checkpoints.dir, `${run.id}.json`), JSON.stringify({
-    schema: 1, runId: run.id, tasks: [null, 'x', { id: 'a', status: 'PENDING' }], harnessIds: ['a'],
-  }));
+  fs.writeFileSync(
+    path.join(checkpoints.dir, `${run.id}.json`),
+    JSON.stringify({
+      schema: 1,
+      runId: run.id,
+      tasks: [null, 'x', { id: 'a', status: 'PENDING' }],
+      harnessIds: ['a'],
+    }),
+  );
   const recovery = new RecoveryManager({
-    store, orchestrator: fakeOrchestrator(), checkpoints,
+    store,
+    orchestrator: fakeOrchestrator(),
+    checkpoints,
   });
   const entries = recovery.scan();
   assert.equal(entries.length, 1);
@@ -460,7 +489,10 @@ test('A-406 恢复：畸形检查点不让列表整体失败', (t) => {
 
 test('A-406 autoResume 没打开时什么都不做，并且说清是「没跑」而不是「跑了 0 个」', async () => {
   const recovery = new RecoveryManager({
-    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: false,
+    store: {},
+    orchestrator: fakeOrchestrator(),
+    checkpoints: {},
+    autoResume: false,
   });
   const result = await recovery.maybeAutoRecover();
   assert.deepEqual(result, { skipped: true, done: [] });
@@ -468,7 +500,10 @@ test('A-406 autoResume 没打开时什么都不做，并且说清是「没跑」
 
 test('A-406 autoResume 打开后只自动续跑 action=auto 的条目，需要确认的不动', async () => {
   const recovery = new RecoveryManager({
-    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: true,
+    store: {},
+    orchestrator: fakeOrchestrator(),
+    checkpoints: {},
+    autoResume: true,
   });
   const scanned = [
     { runId: 'run_auto000001', action: 'auto' },
@@ -492,11 +527,16 @@ test('A-406 autoResume 打开后只自动续跑 action=auto 的条目，需要�
 
 test('A-406 自动恢复按 limit 截断，不会一次把历史攒下的全部放出来', async () => {
   const recovery = new RecoveryManager({
-    store: {}, orchestrator: fakeOrchestrator(), checkpoints: {}, autoResume: true,
+    store: {},
+    orchestrator: fakeOrchestrator(),
+    checkpoints: {},
+    autoResume: true,
   });
-  recovery.scan = () => Array.from({ length: 5 }, (_, index) => ({
-    runId: `run_auto00000${index}`, action: 'auto',
-  }));
+  recovery.scan = () =>
+    Array.from({ length: 5 }, (_, index) => ({
+      runId: `run_auto00000${index}`,
+      action: 'auto',
+    }));
   const recovered = [];
   recovery.recover = async (runId) => {
     recovered.push(runId);
@@ -525,7 +565,13 @@ test('A-406 恢复：运行只存在于磁盘时也能恢复，不删检查点',
   const checkpoints = new CheckpointStore(dir);
   const runId = 'run_disk0001';
   const run = {
-    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+    id: runId,
+    state: 'FAILED',
+    cancelled: false,
+    cwd: os.tmpdir(),
+    prompt: 'x',
+    harnessIds: ['a'],
+    recovery: null,
   };
   const store = diskOnlyStore(run);
   checkpoints.write(run, {
@@ -544,21 +590,32 @@ test('A-406 恢复：运行只存在于磁盘时也能恢复，不删检查点',
 
   assert.equal(result.ok, true);
   assert.deepEqual(resumed, [runId], '应当真的走到续跑，而不是报 run_missing');
-  assert.equal(fs.existsSync(path.join(checkpoints.dir, `${runId}.json`)), false, '恢复成功后清理检查点是预期行为');
+  assert.equal(
+    fs.existsSync(path.join(checkpoints.dir, `${runId}.json`)),
+    false,
+    '恢复成功后清理检查点是预期行为',
+  );
 });
 
 test('A-406 恢复：运行彻底找不到时只报 404，绝不删检查点', async (t) => {
   const dir = tempDir(t);
   const checkpoints = new CheckpointStore(dir);
   const runId = 'run_disk0002';
-  checkpoints.write({ id: runId, state: 'FAILED', cwd: os.tmpdir() }, {
-    tasks: [task('a', 'PENDING')],
-    progress: null,
-  });
+  checkpoints.write(
+    { id: runId, state: 'FAILED', cwd: os.tmpdir() },
+    {
+      tasks: [task('a', 'PENDING')],
+      progress: null,
+    },
+  );
   const store = diskOnlyStore(null);
   const recovery = new RecoveryManager({
     store,
-    orchestrator: { resumeRun: async () => { throw new Error('不该被调用'); } },
+    orchestrator: {
+      resumeRun: async () => {
+        throw new Error('不该被调用');
+      },
+    },
     checkpoints,
   });
   await assert.rejects(
@@ -577,22 +634,31 @@ test('A-406 跨进程恢复锁：另一个进程恢复中时，本进程拿到 4
   const checkpoints = new CheckpointStore(dir);
   const runId = 'run_lock0001';
   const run = {
-    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+    id: runId,
+    state: 'FAILED',
+    cancelled: false,
+    cwd: os.tmpdir(),
+    prompt: 'x',
+    harnessIds: ['a'],
+    recovery: null,
   };
   checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')], progress: null });
 
   let release;
-  const gate = new Promise((resolve) => { release = resolve; });
-  const makeManager = () => new RecoveryManager({
-    store: diskOnlyStore(run),
-    orchestrator: {
-      resumeRun: async () => {
-        await gate;
-        return { id: 'run_child0002', state: 'QUEUED' };
-      },
-    },
-    checkpoints,
+  const gate = new Promise((resolve) => {
+    release = resolve;
   });
+  const makeManager = () =>
+    new RecoveryManager({
+      store: diskOnlyStore(run),
+      orchestrator: {
+        resumeRun: async () => {
+          await gate;
+          return { id: 'run_child0002', state: 'QUEUED' };
+        },
+      },
+      checkpoints,
+    });
   const first = makeManager();
   const second = makeManager();
 
@@ -607,7 +673,10 @@ test('A-406 跨进程恢复锁：另一个进程恢复中时，本进程拿到 4
   await inflight;
   // 锁释放后应当可以再次恢复（此时运行已被恢复，plan 为 nothing 或被清理）。
   await assert.rejects(
-    () => second.recover(runId).catch((error) => { throw error; }),
+    () =>
+      second.recover(runId).catch((error) => {
+        throw error;
+      }),
     (error) => error.status === 404 || error.status === 409,
     '第二次恢复要么已完成（404），要么仍被判定进行中（409）',
   );
@@ -620,12 +689,22 @@ test('A-406 恢复失败会把 attempt 写回检查点，自动恢复不再无�
   const checkpoints = new CheckpointStore(dir);
   const runId = 'run_fail0001';
   const run = {
-    id: runId, state: 'FAILED', cancelled: false, cwd: os.tmpdir(), prompt: 'x', harnessIds: ['a'], recovery: null,
+    id: runId,
+    state: 'FAILED',
+    cancelled: false,
+    cwd: os.tmpdir(),
+    prompt: 'x',
+    harnessIds: ['a'],
+    recovery: null,
   };
   checkpoints.write(run, { tasks: [task('a', 'COMPLETED'), task('b', 'PENDING')], progress: null });
   const recovery = new RecoveryManager({
     store: diskOnlyStore(run),
-    orchestrator: { resumeRun: async () => { throw new Error('执行者都卸载了'); } },
+    orchestrator: {
+      resumeRun: async () => {
+        throw new Error('执行者都卸载了');
+      },
+    },
     checkpoints,
   });
   await assert.rejects(() => recovery.recover(runId), /执行者都卸载了/);
@@ -640,9 +719,13 @@ test('A-406 检查点裁剪：受保护的（待恢复）不会被数量闸删�
   const dir = tempDir(t);
   const checkpoints = new CheckpointStore(dir);
   for (const id of ['run_prune1', 'run_prune2', 'run_prune3']) {
-    checkpoints.write({ id, state: 'FAILED', cwd: os.tmpdir() }, {
-      tasks: [task('a', 'PENDING')], progress: null,
-    });
+    checkpoints.write(
+      { id, state: 'FAILED', cwd: os.tmpdir() },
+      {
+        tasks: [task('a', 'PENDING')],
+        progress: null,
+      },
+    );
   }
   // 最早写入的那份最旧；保护它之后，max=1 也不能删它。
   const oldest = checkpoints.list().slice(-1)[0];
@@ -657,9 +740,13 @@ test('A-406 检查点写失败会留下 degraded 信号，不再静默降级', (
   const dir = path.join(parent, 'checkpoints');
   fs.writeFileSync(dir, 'not a dir');
   const checkpoints = new CheckpointStore(dir);
-  const out = checkpoints.write({ id: 'run_deg0001', state: 'FAILED', cwd: os.tmpdir() }, {
-    tasks: [task('a', 'PENDING')], progress: null,
-  });
+  const out = checkpoints.write(
+    { id: 'run_deg0001', state: 'FAILED', cwd: os.tmpdir() },
+    {
+      tasks: [task('a', 'PENDING')],
+      progress: null,
+    },
+  );
   assert.ok(out, '调用方仍拿到检查点对象（不打断运行）');
   assert.ok(checkpoints.degraded, '必须留下降级原因');
 });
@@ -683,9 +770,13 @@ test('A-406 检查点裁剪：受保护项占用预算，总量不超上限', (t
   const dir = tempDir(t);
   const checkpoints = new CheckpointStore(dir);
   for (const id of ['run_budget1', 'run_budget2', 'run_budget3', 'run_budget4']) {
-    checkpoints.write({ id, state: 'FAILED', cwd: os.tmpdir() }, {
-      tasks: [task('a', 'PENDING')], progress: null,
-    });
+    checkpoints.write(
+      { id, state: 'FAILED', cwd: os.tmpdir() },
+      {
+        tasks: [task('a', 'PENDING')],
+        progress: null,
+      },
+    );
     // 让 mtime 有先后：后面的更新，裁剪时应保留更新的。
     const full = path.join(checkpoints.dir, `${id}.json`);
     const stamp = new Date(Date.now() + Number(id.slice(-1)) * 1000);

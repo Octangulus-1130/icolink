@@ -5,7 +5,8 @@ import path from 'node:path';
 const IS_WIN = process.platform === 'win32';
 
 // 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
-const LOOKS_UNINSTALLED = /(?:was not found|not recognized|command not found|no such file|is not installed|ENOENT)/i;
+const LOOKS_UNINSTALLED =
+  /(?:was not found|not recognized|command not found|no such file|is not installed|ENOENT)/i;
 
 const DEFAULT_RUNTIME = {
   electron: Boolean(process.versions.electron),
@@ -25,8 +26,9 @@ const DEFAULT_RUNTIME = {
  * runtime 只是给测试留的注入点，默认取当前进程的真实值。
  */
 export function runAsNodeEnv(command, env = {}, runtime = DEFAULT_RUNTIME) {
-  const sameBinary = command === runtime.execPath
-    || (runtime.isWin && String(command).toLowerCase() === String(runtime.execPath).toLowerCase());
+  const sameBinary =
+    command === runtime.execPath ||
+    (runtime.isWin && String(command).toLowerCase() === String(runtime.execPath).toLowerCase());
   if (runtime.electron && sameBinary) return { ...env, ELECTRON_RUN_AS_NODE: '1' };
   return { ...env };
 }
@@ -230,10 +232,7 @@ export const PRESETS = [
       '%LOCALAPPDATA%/Programs/workbuddy',
       '%PROGRAMFILES%/WorkBuddy',
     ],
-    entryCandidates: [
-      'resources/app.asar.unpacked/cli/bin/codebuddy',
-      'resources/app/cli/bin/codebuddy',
-    ],
+    entryCandidates: ['resources/app.asar.unpacked/cli/bin/codebuddy', 'resources/app/cli/bin/codebuddy'],
     command: process.execPath,
     // `--tools default` 才会真的给 CLI 装上内置工具（Bash/Read/Edit/Write…），
     // 协作才可能落到本机文件与命令上；留空串时它只能对话。
@@ -242,10 +241,15 @@ export const PRESETS = [
     // 不用 bypassPermissions：它把权限判断整个关掉，风险不对等；用户若确实需要，
     // 可以在详情页里自己把参数补上。
     args: [
-      '{entry}', '-p', '{prompt}',
-      '--output-format', 'stream-json',
-      '--tools', 'default',
-      '--permission-mode', 'acceptEdits',
+      '{entry}',
+      '-p',
+      '{prompt}',
+      '--output-format',
+      'stream-json',
+      '--tools',
+      'default',
+      '--permission-mode',
+      'acceptEdits',
     ],
     // 界面上那个「完全访问」开关就改这一段：safe 只允许在工作目录内改动，
     // full 是 bypassPermissions（CLI 侧不再做任何权限判断）。
@@ -433,8 +437,14 @@ function templatesOf(preset) {
 
 /** 按版本号降序比较：`5.12.3` > `5.9.10` > `5.9.2`，非数字段先切开再逐段比。 */
 function compareVersionDesc(a, b) {
-  const pa = String(a).split(/[^\d]+/).filter(Boolean).map(Number);
-  const pb = String(b).split(/[^\d]+/).filter(Boolean).map(Number);
+  const pa = String(a)
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map(Number);
+  const pb = String(b)
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map(Number);
   const len = Math.max(pa.length, pb.length);
   for (let i = 0; i < len; i += 1) {
     const va = pa[i] ?? 0;
@@ -489,9 +499,10 @@ function materialize(preset) {
     for (const rel of preset.entryCandidates || []) {
       const entry = path.join(root, ...String(rel).split('/'));
       if (!existsSync(entry)) continue;
-      const fill = (text) => String(text)
-        .replace(/\{root\}/g, root)
-        .replace(/\{entry\}/g, entry);
+      const fill = (text) =>
+        String(text)
+          .replace(/\{root\}/g, root)
+          .replace(/\{entry\}/g, entry);
       return {
         ...preset,
         ...templates,
@@ -551,10 +562,12 @@ export function applyPermission(args, spec, full) {
 
 /** where/which 的输出里第一行就是一个真实路径。 */
 function pickPath(stdout) {
-  return String(stdout || '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)[0] || '';
+  return (
+    String(stdout || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)[0] || ''
+  );
 }
 
 /**
@@ -591,13 +604,21 @@ function runOnce(command, args, { timeout = 3500, env = process.env } = {}) {
     };
     // 上限 64 KB：`--version` 的输出只有一行，收多了纯属浪费内存。
     const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* 已经退出 */ }
+      try {
+        child.kill();
+      } catch {
+        /* 已经退出 */
+      }
       finish(-1);
     }, timeout);
     timer.unref?.();
 
-    child.stdout?.on('data', (chunk) => { if (stdout.length < 65536) stdout += chunk; });
-    child.stderr?.on('data', (chunk) => { if (stderr.length < 65536) stderr += chunk; });
+    child.stdout?.on('data', (chunk) => {
+      if (stdout.length < 65536) stdout += chunk;
+    });
+    child.stderr?.on('data', (chunk) => {
+      if (stderr.length < 65536) stderr += chunk;
+    });
     child.on('error', () => finish(-1));
     child.on('close', (code) => finish(code == null ? -1 : code));
   });
@@ -611,7 +632,9 @@ export function resolveCommand(command) {
   // 这条路径被编排层直接调用，堵在这里就是堵住「开始跑」那一下。
   if (cached) {
     if (Date.now() - cached.at >= DETECT_TTL_MS) {
-      resolveCommandAsync(command).catch(() => { /* 后台刷新失败就继续用旧值 */ });
+      resolveCommandAsync(command).catch(() => {
+        /* 后台刷新失败就继续用旧值 */
+      });
     }
     return cached.value;
   }
@@ -662,10 +685,11 @@ const versionKey = (command, args, env) => `ver:${command}:${args.join('\u0000')
 /** 从一次子进程输出里还原出版本号与是否成功。 */
 function versionFrom(result) {
   const text = `${result.stdout || ''}\n${result.stderr || ''}`;
-  const version = String(text)
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)[0] || '';
+  const version =
+    String(text)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)[0] || '';
   return { version: version.slice(0, 80), ok: result.status === 0 };
 }
 
@@ -678,7 +702,9 @@ export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
   // 前台的这条路径就永远不会为了「可能变了」去堵事件循环。
   if (cached) {
     if (Date.now() - cached.at >= DETECT_TTL_MS) {
-      probeVersionAsync(command, { args, env }).catch(() => { /* 后台刷新失败就继续用旧值 */ });
+      probeVersionAsync(command, { args, env }).catch(() => {
+        /* 后台刷新失败就继续用旧值 */
+      });
     }
     return cached.value;
   }
@@ -721,7 +747,9 @@ export function probeVersionAsync(command, { args = ['--version'], env = {} } = 
       detectCache.set(key, { at: Date.now(), value });
       return value;
     })
-    .finally(() => { inFlightProbes.delete(key); });
+    .finally(() => {
+      inFlightProbes.delete(key);
+    });
   inFlightProbes.set(key, task);
   return task;
 }
@@ -737,11 +765,12 @@ export function probeVersionAsync(command, { args = ['--version'], env = {} } = 
 export function helpArgsOf(harness) {
   if (!harness || typeof harness !== 'object') return [];
   if (Array.isArray(harness.helpArgs) && harness.helpArgs.length) return harness.helpArgs;
-  const base = Array.isArray(harness.probeArgs) && harness.probeArgs.length
-    ? harness.probeArgs
-    : (Array.isArray(harness.versionArgs) && harness.versionArgs.length
-      ? harness.versionArgs
-      : ['--help']);
+  const base =
+    Array.isArray(harness.probeArgs) && harness.probeArgs.length
+      ? harness.probeArgs
+      : Array.isArray(harness.versionArgs) && harness.versionArgs.length
+        ? harness.versionArgs
+        : ['--help'];
   const at = base.lastIndexOf('--version');
   return at === -1 ? [...base, '--help'] : [...base.slice(0, at), '--help'];
 }
@@ -806,7 +835,10 @@ export function readCredentialRefs(file, keys) {
     const out = {};
     let inRefs = false;
     for (const line of text.split('\n')) {
-      if (line.trim() === 'refs:') { inRefs = true; continue; }
+      if (line.trim() === 'refs:') {
+        inRefs = true;
+        continue;
+      }
       if (inRefs && /^\S/.test(line)) break;
       if (!inRefs) continue;
       const match = /^\s+([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
@@ -828,15 +860,21 @@ export function authStatusFor(harness, secrets) {
   const auth = harness.auth;
   if (!auth) return 'none';
   if (auth.mode === 'env') {
-    const provided = (auth.envKeys || [])
-      .map((key) => String(secrets?.[key] || envValue(key) || '').trim())
-      .find(Boolean) || '';
+    const provided =
+      (auth.envKeys || []).map((key) => String(secrets?.[key] || envValue(key) || '').trim()).find(Boolean) ||
+      '';
     if (auth.credentialRefs) {
       const refs = readCredentialRefs(
         expandHome(auth.credentialRefs.file),
         auth.credentialRefs.keys || auth.envKeys || [],
       );
-      const values = [...new Set(Object.values(refs || {}).map((v) => String(v || '').trim()).filter(Boolean))];
+      const values = [
+        ...new Set(
+          Object.values(refs || {})
+            .map((v) => String(v || '').trim())
+            .filter(Boolean),
+        ),
+      ];
       // 只比「库里的多条引用是否互相打架」。**不**拿它和设置里的密钥比：
       // 两者是两条独立通道（设置注入环境变量、库给桌面端），用官方 key 配设置、
       // 库里留学校 key 是合法组合，不该报冲突。
@@ -865,7 +903,13 @@ export function credentialConflictDetail(harness, _secrets) {
   const refs = harness?.auth?.credentialRefs;
   if (!refs) return '';
   const values = readCredentialRefs(expandHome(refs.file), refs.keys || []) || {};
-  const distinct = [...new Set(Object.values(values).map((v) => String(v || '').trim()).filter(Boolean))];
+  const distinct = [
+    ...new Set(
+      Object.values(values)
+        .map((v) => String(v || '').trim())
+        .filter(Boolean),
+    ),
+  ];
   const keys = Object.keys(values).filter((key) => values[key]);
   if (distinct.length > 1) {
     return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值`;
@@ -904,9 +948,10 @@ function probePlan(harness) {
   }
 
   const env = runAsNodeEnv(prepared.command, prepared.env || {});
-  const probeArgs = prepared.probeArgs && prepared.probeArgs.length
-    ? prepared.probeArgs
-    : [...(prepared.probePrefix || []), ...(prepared.versionArgs || ['--version'])];
+  const probeArgs =
+    prepared.probeArgs && prepared.probeArgs.length
+      ? prepared.probeArgs
+      : [...(prepared.probePrefix || []), ...(prepared.versionArgs || ['--version'])];
   return {
     prepared,
     command: prepared.command,
@@ -948,11 +993,12 @@ export function inspectHarness(harness, context = {}, options = {}) {
   const resolved = resolveCommand(plan.command);
   // `probe: false` 只确认命令能否解析，不为了版本号去 spawn 一次子进程。
   // 只读的 MCP 客户端不该因为「看一眼列表」就在本机起进程。
-  const probe = options.probe === false
-    ? { version: '', ok: Boolean(resolved), skipped: true }
-    : (resolved && plan.measurable
-      ? probeVersion(resolved, { args: plan.args, env: plan.env })
-      : { version: '', ok: Boolean(resolved) });
+  const probe =
+    options.probe === false
+      ? { version: '', ok: Boolean(resolved), skipped: true }
+      : resolved && plan.measurable
+        ? probeVersion(resolved, { args: plan.args, env: plan.env })
+        : { version: '', ok: Boolean(resolved) };
   return finishInspect(plan, resolved, probe, context);
 }
 
@@ -964,9 +1010,10 @@ export async function inspectHarnessAsync(harness, context = {}) {
   const plan = probePlan(harness);
   if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
   const resolved = await resolveCommandAsync(plan.command);
-  const probe = resolved && plan.measurable
-    ? await probeVersionAsync(resolved, { args: plan.args, env: plan.env })
-    : { version: '', ok: Boolean(resolved) };
+  const probe =
+    resolved && plan.measurable
+      ? await probeVersionAsync(resolved, { args: plan.args, env: plan.env })
+      : { version: '', ok: Boolean(resolved) };
   return finishInspect(plan, resolved, probe, context);
 }
 

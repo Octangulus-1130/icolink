@@ -33,8 +33,12 @@ function runChild(file) {
     });
     let out = '';
     let err = '';
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.stderr.on('data', (chunk) => { err += chunk; });
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+    });
     child.on('error', reject);
     child.on('close', () => resolve({ out, err }));
     // 第一个进程拿到结果后就可以收掉，不用等它的保活定时器。

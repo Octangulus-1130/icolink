@@ -57,18 +57,20 @@ async function boot(t, root) {
       });
     },
     knowledgeOf: () => ({
-      entries: [{
-        id: 'knowledge-001',
-        type: 'conclusion',
-        content: '接口用 REST',
-        stage: 'confirmed',
-        verification: 'verified',
-        sourceHarness: 'h1',
-        sourceTask: 'task-001',
-        references: [],
-        createdAt: '2026-12-08T00:00:00.000Z',
-        updatedAt: '2026-12-08T00:00:00.000Z',
-      }],
+      entries: [
+        {
+          id: 'knowledge-001',
+          type: 'conclusion',
+          content: '接口用 REST',
+          stage: 'confirmed',
+          verification: 'verified',
+          sourceHarness: 'h1',
+          sourceTask: 'task-001',
+          references: [],
+          createdAt: '2026-12-08T00:00:00.000Z',
+          updatedAt: '2026-12-08T00:00:00.000Z',
+        },
+      ],
       counts: { total: 1, confirmed: 1, disputed: 0 },
     }),
     queueStats: () => ({}),
@@ -300,9 +302,12 @@ test('B16 导出目录可以不存在但必须建在授权根内：根外链接�
 test('B16 统计只返回计数，项目导出带项目清单', async (t) => {
   const root = tempDir(t);
   const { base, auth, json, core } = await boot(t, root);
-  const project = core.projects.create({ name: '统计项目', cwd: root, allowedRoots: [root] }, {
-    globalRoots: [root],
-  }).project;
+  const project = core.projects.create(
+    { name: '统计项目', cwd: root, allowedRoots: [root] },
+    {
+      globalRoots: [root],
+    },
+  ).project;
   const run = core.store.createRun({
     prompt: '这段指令不该出现在统计里',
     mode: 'lead',

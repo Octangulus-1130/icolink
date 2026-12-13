@@ -109,10 +109,16 @@ test('C03/P-310 磁盘与内存合并：刚落定的运行不会从统计里消�
 
   // 新开一条只存在内存里（还没 persist）的运行。
   const fresh = store.createRun({
-    prompt: '刚刚开始的任务', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    prompt: '刚刚开始的任务',
+    mode: 'broadcast',
+    harnessIds: ['a'],
+    cwd: os.tmpdir(),
   });
   const history = store.historyRuns();
-  assert.ok(history.runs.some((run) => run.id === fresh.id), '内存里的新运行要出现在历史里');
+  assert.ok(
+    history.runs.some((run) => run.id === fresh.id),
+    '内存里的新运行要出现在历史里',
+  );
   assert.equal(history.runs.length, 4);
 });
 
@@ -184,7 +190,6 @@ test('C03/P-308 不属于任何项目的运行照旧可读，匹配的项目也�
   );
 });
 
-
 test('C03/P-301 调小保留条数不能删掉运行中的记录，磁盘与索引一起收', (t) => {
   const dir = tempDir(t);
   const { make } = storeAt(t, dir);
@@ -192,7 +197,10 @@ test('C03/P-301 调小保留条数不能删掉运行中的记录，磁盘与索�
   seedRuns(store, 10);
 
   const live = store.createRun({
-    prompt: '正在跑的任务', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    prompt: '正在跑的任务',
+    mode: 'broadcast',
+    harnessIds: ['a'],
+    cwd: os.tmpdir(),
   });
   store.updateRun(live.id, { state: 'RUNNING' });
   // 故意让它成为最老的一条：按 createdAt 裁的话它第一个被删。
@@ -213,12 +221,21 @@ test('C03/P-301 调小保留条数不能删掉运行中的记录，磁盘与索�
 
 test('C03/P-308 MCP 其他入口同样守项目边界，省略 runId 也只落到无项目运行', () => {
   const projectRun = {
-    id: 'run_proj0001', projectId: 'prj_abcdefgh', state: 'COMPLETED', steps: [],
+    id: 'run_proj0001',
+    projectId: 'prj_abcdefgh',
+    state: 'COMPLETED',
+    steps: [],
   };
   const plainRun = {
-    id: 'run_plain0001', projectId: '', state: 'COMPLETED', steps: [],
+    id: 'run_plain0001',
+    projectId: '',
+    state: 'COMPLETED',
+    steps: [],
   };
-  const map = new Map([[projectRun.id, projectRun], [plainRun.id, plainRun]]);
+  const map = new Map([
+    [projectRun.id, projectRun],
+    [plainRun.id, plainRun],
+  ]);
   const core = {
     store: {
       get: (id) => map.get(id) || null,
@@ -231,9 +248,13 @@ test('C03/P-308 MCP 其他入口同样守项目边界，省略 runId 也只落�
 
   // get_run / board_read / decide_budget 共用这一个入口：只给 runId 时必须拒绝。
   assert.match(resolveScopedRun(core, { runId: projectRun.id }).error, /projectId/);
-  assert.equal(resolveScopedRun(core, {
-    runId: projectRun.id, projectId: 'prj_abcdefgh',
-  }).run, projectRun);
+  assert.equal(
+    resolveScopedRun(core, {
+      runId: projectRun.id,
+      projectId: 'prj_abcdefgh',
+    }).run,
+    projectRun,
+  );
   assert.match(
     resolveScopedRun(core, { runId: projectRun.id, projectId: 'prj_zzzzzzzz' }).error,
     /不属于该项目/,
@@ -251,7 +272,6 @@ test('C03/P-308 MCP 其他入口同样守项目边界，省略 runId 也只落�
   assert.match(resolveScopedRun(core, { runId: 'run_missing' }).error, /找不到/);
 });
 
-
 test('C03/P-301 活跃运行多于保留上限时，列表与重启都不能丢', (t) => {
   const dir = tempDir(t);
   const { make } = storeAt(t, dir);
@@ -259,7 +279,10 @@ test('C03/P-301 活跃运行多于保留上限时，列表与重启都不能丢'
   const active = [];
   for (let index = 0; index < 3; index += 1) {
     const run = store.createRun({
-      prompt: `并发 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+      prompt: `并发 ${index + 1}`,
+      mode: 'broadcast',
+      harnessIds: ['a'],
+      cwd: os.tmpdir(),
     });
     store.updateRun(run.id, { state: 'RUNNING' });
     active.push(run.id);
@@ -304,7 +327,10 @@ test('C03/P-310 坏记录与非法索引 id 不让启动或统计崩掉', (t) =>
   const store = make({ maxRuns: 40 });
   const [keep] = seedRuns(store, 1);
   const broken = store.createRun({
-    prompt: '坏记录', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    prompt: '坏记录',
+    mode: 'broadcast',
+    harnessIds: ['a'],
+    cwd: os.tmpdir(),
   });
   store.updateRun(broken.id, { state: 'COMPLETED', outcome: 'ok' });
   store.persist();
@@ -340,7 +366,6 @@ test('C03/P-310 索引无法识别时，统计必须标降级而不是报「0 �
   assert.deepEqual(history.runs, []);
 });
 
-
 test('C03/P-301 统计与列表都按活跃优先：较新的终态不能把运行中的挤出去', (t) => {
   const dir = tempDir(t);
   const { make } = storeAt(t, dir);
@@ -348,7 +373,10 @@ test('C03/P-301 统计与列表都按活跃优先：较新的终态不能把运�
 
   for (let index = 0; index < 3; index += 1) {
     const done = store.createRun({
-      prompt: `完成 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+      prompt: `完成 ${index + 1}`,
+      mode: 'broadcast',
+      harnessIds: ['a'],
+      cwd: os.tmpdir(),
     });
     store.finishRun(done.id, 'COMPLETED', '完成', 'ok');
     // 让终态记录比活跃记录更新。
@@ -357,7 +385,10 @@ test('C03/P-301 统计与列表都按活跃优先：较新的终态不能把运�
   const active = [];
   for (let index = 0; index < 2; index += 1) {
     const run = store.createRun({
-      prompt: `运行 ${index + 1}`, mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+      prompt: `运行 ${index + 1}`,
+      mode: 'broadcast',
+      harnessIds: ['a'],
+      cwd: os.tmpdir(),
     });
     store.updateRun(run.id, { state: 'RUNNING' });
     run.createdAt = new Date(Date.now() - (index + 1) * 1000).toISOString();
@@ -366,8 +397,11 @@ test('C03/P-301 统计与列表都按活跃优先：较新的终态不能把运�
 
   const history = store.historyRuns();
   assert.equal(history.runs.length, 2);
-  assert.deepEqual(new Set(history.runs.map((run) => run.id)), new Set(active),
-    'cap 只按 createdAt 切会把活跃运行挤出统计');
+  assert.deepEqual(
+    new Set(history.runs.map((run) => run.id)),
+    new Set(active),
+    'cap 只按 createdAt 切会把活跃运行挤出统计',
+  );
   assert.equal(store.list(2).length, 2);
   assert.ok(store.list(2).every((run) => active.includes(run.id)));
 });

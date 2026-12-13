@@ -32,7 +32,10 @@ test('C02/P-303 分支工作区：新建在 .icolink/branches 下，只复制清
 
   const workspace = await prepareBranchWorkspace(root, { artifacts: ['docs/req.md'] });
 
-  assert.ok(workspace.dir.startsWith(path.join(root, '.icolink', 'branches')), '工作区要落在授权根内的 .icolink 下');
+  assert.ok(
+    workspace.dir.startsWith(path.join(root, '.icolink', 'branches')),
+    '工作区要落在授权根内的 .icolink 下',
+  );
   assert.equal(fs.readFileSync(path.join(workspace.dir, 'docs', 'req.md'), 'utf8'), '需求');
   assert.equal(fs.existsSync(path.join(workspace.dir, 'unrelated.txt')), false, '没在清单里的文件不复制');
   // 父目录里的原文件必须还在，而且没被改动。
@@ -49,16 +52,13 @@ test('C02/P-303 分支工作区：越界、缺失、非文件都跳过并说明�
   fs.writeFileSync(path.join(root, 'ok.txt'), '正常');
 
   const workspace = await prepareBranchWorkspace(root, {
-    artifacts: [
-      'ok.txt',
-      path.join(outside, 'secret.txt'),
-      'missing.txt',
-      'folder',
-    ],
+    artifacts: ['ok.txt', path.join(outside, 'secret.txt'), 'missing.txt', 'folder'],
   });
 
   assert.deepEqual(workspace.copied, ['ok.txt']);
-  const reasons = Object.fromEntries(workspace.skipped.map((item) => [path.basename(item.path), item.reason]));
+  const reasons = Object.fromEntries(
+    workspace.skipped.map((item) => [path.basename(item.path), item.reason]),
+  );
   assert.equal(reasons['secret.txt'], 'outside', '工作区外的文件不能借分支搬进来');
   assert.equal(reasons['missing.txt'], 'missing');
   assert.equal(reasons.folder, 'not_file');
@@ -76,7 +76,10 @@ test('C02/P-303 分支工作区：超预算就跳过，不静默少复制', asyn
   });
 
   assert.deepEqual(workspace.copied, [], '预算不够时一个都不复制');
-  assert.deepEqual(workspace.skipped.map((item) => item.reason), ['budget', 'budget']);
+  assert.deepEqual(
+    workspace.skipped.map((item) => item.reason),
+    ['budget', 'budget'],
+  );
 });
 
 test('C02/P-303 分支工作区：符号链接不跟随', async (t) => {
@@ -114,7 +117,15 @@ test('C02/P-303 分支工作区：中间目录是链接时，不把外部文件�
   assert.equal(fs.existsSync(path.join(workspace.dir, 'linkdir', 'secret.txt')), false);
 
   // 先拆链接，避免临时目录清理时跟进去。
-  try { fs.rmdirSync(linkDir); } catch { try { fs.unlinkSync(linkDir); } catch { /* ignore */ } }
+  try {
+    fs.rmdirSync(linkDir);
+  } catch {
+    try {
+      fs.unlinkSync(linkDir);
+    } catch {
+      /* ignore */
+    }
+  }
 });
 
 test('C02/P-303 分支工作区：.icolink 本身是链接时拒绝，而不是把目录建到外面', async (t) => {
@@ -128,13 +139,18 @@ test('C02/P-303 分支工作区：.icolink 本身是链接时拒绝，而不是�
     return;
   }
 
-  await assert.rejects(
-    () => prepareBranchWorkspace(root, { artifacts: [] }),
-    /符号链接/,
-  );
+  await assert.rejects(() => prepareBranchWorkspace(root, { artifacts: [] }), /符号链接/);
   assert.equal(fs.existsSync(path.join(outside, 'branches')), false, '不能在工作区外建目录');
 
-  try { fs.rmdirSync(dot); } catch { try { fs.unlinkSync(dot); } catch { /* ignore */ } }
+  try {
+    fs.rmdirSync(dot);
+  } catch {
+    try {
+      fs.unlinkSync(dot);
+    } catch {
+      /* ignore */
+    }
+  }
 });
 
 test('C02/P-303 清理：默认只列不删，活跃目录受保护，非本模块目录不碰', async (t) => {
@@ -158,14 +174,23 @@ test('C02/P-303 清理：默认只列不删，活跃目录受保护，非本模�
   fs.mkdirSync(foreign);
 
   const plan = await inspectBranchWorkspaces(root, {
-    keep: 1, maxAgeDays: 30, protect: [live], now,
+    keep: 1,
+    maxAgeDays: 30,
+    protect: [live],
+    now,
   });
-  assert.deepEqual(plan.removable.map((item) => item.name), ['branch-old-22334455']);
+  assert.deepEqual(
+    plan.removable.map((item) => item.name),
+    ['branch-old-22334455'],
+  );
   assert.ok(plan.skipped.some((item) => item.name === 'branch-live-33445566' && item.reason === 'active'));
   assert.equal(fs.existsSync(old), true, '列清单不能删除任何东西');
 
   const done = await pruneBranchWorkspaces(root, {
-    keep: 1, maxAgeDays: 30, protect: [live], now,
+    keep: 1,
+    maxAgeDays: 30,
+    protect: [live],
+    now,
   });
   assert.deepEqual(done.removed, ['branch-old-22334455']);
   assert.equal(fs.existsSync(old), false);

@@ -81,31 +81,19 @@ export const CAPABILITIES = Object.freeze([
     key: 'tools',
     label: '非交互下调工具',
     hint: '能读写文件、执行命令，而不只是对话',
-    patterns: [
-      /--tools\b/i,
-      /--allowed[-_]?tools\b/i,
-      /--disallowed[-_]?tools\b/i,
-    ],
+    patterns: [/--tools\b/i, /--allowed[-_]?tools\b/i, /--disallowed[-_]?tools\b/i],
   },
   {
     key: 'permissionModes',
     label: '权限档位可切换',
     hint: '有工作区/完全访问这类权限开关',
-    patterns: [
-      /--permission-mode\b/i,
-      /--dangerously-skip-permissions/i,
-      /--sandbox\b/i,
-    ],
+    patterns: [/--permission-mode\b/i, /--dangerously-skip-permissions/i, /--sandbox\b/i],
   },
   {
     key: 'resume',
     label: '会话可恢复',
     hint: '能接着上一次会话继续，而不是每次从零开始',
-    patterns: [
-      /--resume\b/i,
-      /--continue\b/i,
-      /--session-id\b/i,
-    ],
+    patterns: [/--resume\b/i, /--continue\b/i, /--session-id\b/i],
   },
   {
     key: 'extraDirs',
@@ -216,7 +204,8 @@ function evidenceFor(text, patterns) {
     const at = typeof match.index === 'number' ? match.index : 0;
     const lineStart = text.lastIndexOf('\n', at) + 1;
     const lineEnd = text.indexOf('\n', at);
-    const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
+    const line = text
+      .slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
       .replace(/\s+/g, ' ')
       .trim();
     return line.slice(0, 160);
@@ -314,21 +303,21 @@ export function profileIsStale(profile, version) {
   return then !== now;
 }
 
-
 /**
  * 运行时自检结果（O-204）。只保留三级结论与最小证据，不存完整输出。
  */
 function sanitizeRuntime(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const stage = (value) => (value && typeof value === 'object'
-    ? {
-      ok: value.ok === true,
-      detail: typeof value.detail === 'string' ? value.detail.slice(0, 160) : '',
-      durationMs: Number.isFinite(Number(value.durationMs)) ? Number(value.durationMs) : 0,
-      digest: typeof value.digest === 'string' ? value.digest.slice(0, 120) : '',
-      matched: value.matched === true,
-    }
-    : { ok: false, detail: '', durationMs: 0 });
+  const stage = (value) =>
+    value && typeof value === 'object'
+      ? {
+          ok: value.ok === true,
+          detail: typeof value.detail === 'string' ? value.detail.slice(0, 160) : '',
+          durationMs: Number.isFinite(Number(value.durationMs)) ? Number(value.durationMs) : 0,
+          digest: typeof value.digest === 'string' ? value.digest.slice(0, 120) : '',
+          matched: value.matched === true,
+        }
+      : { ok: false, detail: '', durationMs: 0 };
   return {
     at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
     status: ['verified', 'partial', 'failed', 'unknown'].includes(raw.status) ? raw.status : 'unknown',

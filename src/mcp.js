@@ -2,9 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { APP_VERSION } from './appinfo.js';
 import { HOME_DATA_DIR } from './util.js';
-import {
-  McpAuditLog, defaultMcpClient, resolveMcpClient, sanitizeMcpClients,
-} from './mcp-permissions.js';
+import { McpAuditLog, defaultMcpClient, resolveMcpClient, sanitizeMcpClients } from './mcp-permissions.js';
 import { IdempotencyStore } from './mcp-idempotency.js';
 import { TOOLS, createQuota, runTool } from './mcp-tools.js';
 
@@ -41,9 +39,7 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
   }
   const profile = resolved.client;
   const audit = new McpAuditLog(auditFile || path.join(dataDir, 'mcp-audit.json'));
-  const idempotency = new IdempotencyStore(
-    idempotencyFile || path.join(dataDir, 'mcp-idempotency.json'),
-  );
+  const idempotency = new IdempotencyStore(idempotencyFile || path.join(dataDir, 'mcp-idempotency.json'));
   const quota = createQuota(core);
   // 协议要求先 initialize 再调用工具；未握手就调说明客户端不对，直接拒绝
   // 比让它「碰巧能用」更容易排查。
@@ -105,7 +101,11 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
     const active = currentProfile();
     if (!active) {
       audit.recordCall({
-        clientId: profile.id, tool: 'permission_reload', action: 'deny', ok: false, code: 'client_revoked',
+        clientId: profile.id,
+        tool: 'permission_reload',
+        action: 'deny',
+        ok: false,
+        code: 'client_revoked',
       });
       reply(id, {
         content: [{ type: 'text', text: '这个客户端的权限配置已被删除或改名，拒绝继续调用。' }],

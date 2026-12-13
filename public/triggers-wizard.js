@@ -13,9 +13,16 @@ import { t } from './i18n.js';
 /** 每次打开都从同一组默认值开始，避免上一次的输入漏进来。 */
 function resetFields(dom) {
   const defaults = [
-    ['wizName', ''], ['wizParams', ''], ['wizEvery', '900'], ['wizPaths', ''],
-    ['wizDebounce', '30'], ['wizSecret', ''], ['wizMinInterval', '60'],
-    ['wizMaxRuns', '6'], ['wizPolicy', 'stop'], ['wizBudgetMinutes', '0'],
+    ['wizName', ''],
+    ['wizParams', ''],
+    ['wizEvery', '900'],
+    ['wizPaths', ''],
+    ['wizDebounce', '30'],
+    ['wizSecret', ''],
+    ['wizMinInterval', '60'],
+    ['wizMaxRuns', '6'],
+    ['wizPolicy', 'stop'],
+    ['wizBudgetMinutes', '0'],
   ];
   for (const [key, value] of defaults) {
     if (dom[key]) dom[key].value = value;
@@ -24,7 +31,15 @@ function resetFields(dom) {
 }
 
 export function createTriggersWizard({
-  dom, state, typeHint, typeLabel, formatEvery, notify, syncTypeFields, save, testTrigger,
+  dom,
+  state,
+  typeHint,
+  typeLabel,
+  formatEvery,
+  notify,
+  syncTypeFields,
+  save,
+  testTrigger,
 }) {
   const wizard = { step: 1 };
 
@@ -71,7 +86,10 @@ export function createTriggersWizard({
 
   function suggestedWizardName() {
     const option = dom.wizWorkflow?.selectedOptions?.[0];
-    const base = String(option?.textContent || '').split(' · v')[0].trim() || t('自动化');
+    const base =
+      String(option?.textContent || '')
+        .split(' · v')[0]
+        .trim() || t('自动化');
     return `${base} · ${t(typeLabel[wizardType()])}`;
   }
 
@@ -81,27 +99,34 @@ export function createTriggersWizard({
     rows.push([t('名称'), dom.wizName?.value.trim() || suggestedWizardName()]);
     rows.push([t('触发方式'), `${t(typeLabel[type])} · ${typeHint(type)}`]);
     rows.push([t('模板'), workflow ? `${workflow.name} · v${workflow.version}` : t('未选择')]);
-    rows.push([t('参数'), Object.keys(params).length
-      ? t('{n} 个', { n: Object.keys(params).length })
-      : t('无')]);
+    rows.push([
+      t('参数'),
+      Object.keys(params).length ? t('{n} 个', { n: Object.keys(params).length }) : t('无'),
+    ]);
     if (type === 'schedule') {
       rows.push([t('间隔'), formatEvery(Number(dom.wizEvery?.value) || 900)]);
     }
     if (type === 'file') {
-      const paths = String(dom.wizPaths?.value || '').split('\n')
-        .map((line) => line.trim()).filter(Boolean);
+      const paths = String(dom.wizPaths?.value || '')
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean);
       rows.push([t('监听路径'), paths.join('、') || t('未设置')]);
       rows.push([t('递归子目录'), dom.wizRecursive?.checked ? t('是') : t('否')]);
     }
     if (type === 'webhook') {
-      rows.push([t('口令'), String(dom.wizSecret?.value || '').trim()
-        ? t('已设置')
-        : t('未设置（知道地址就能触发）')]);
+      rows.push([
+        t('口令'),
+        String(dom.wizSecret?.value || '').trim() ? t('已设置') : t('未设置（知道地址就能触发）'),
+      ]);
     }
-    rows.push([t('限频'), t('最小间隔 {min} 秒 · 每小时最多 {max} 次', {
-      min: Number(dom.wizMinInterval?.value) || 0,
-      max: Number(dom.wizMaxRuns?.value) || 1,
-    })]);
+    rows.push([
+      t('限频'),
+      t('最小间隔 {min} 秒 · 每小时最多 {max} 次', {
+        min: Number(dom.wizMinInterval?.value) || 0,
+        max: Number(dom.wizMaxRuns?.value) || 1,
+      }),
+    ]);
     const minutes = Number(dom.wizBudgetMinutes?.value) || 0;
     rows.push([t('预算'), minutes > 0 ? t('最长运行 {n} 分钟', { n: minutes }) : t('用全局设置')]);
     return rows;
@@ -173,8 +198,7 @@ export function createTriggersWizard({
       // 名字留空就给一个能认出来的默认值，省一步打字；之后随时能改。
       if (!String(dom.wizName?.value || '').trim()) dom.wizName.value = suggestedWizardName();
     }
-    if (wizard.step === 3 && wizardType() === 'file'
-      && !String(dom.wizPaths?.value || '').trim()) {
+    if (wizard.step === 3 && wizardType() === 'file' && !String(dom.wizPaths?.value || '').trim()) {
       notify(t('文件触发器至少要有一个监听路径'), 'error');
       dom.wizPaths?.focus();
       return;
@@ -243,6 +267,13 @@ export function createTriggersWizard({
   }
 
   return {
-    open, close, next, prev, syncType: syncWizardType, renderStep: renderWizardStep, applyToForm, finish,
+    open,
+    close,
+    next,
+    prev,
+    syncType: syncWizardType,
+    renderStep: renderWizardStep,
+    applyToForm,
+    finish,
   };
 }

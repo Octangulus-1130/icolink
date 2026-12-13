@@ -25,11 +25,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import {
-  DIRECTION_FORWARD,
-  DIRECTION_REVERSE,
-  PROTOCOL_MODEL,
-} from '../src/protocols.js';
+import { DIRECTION_FORWARD, DIRECTION_REVERSE, PROTOCOL_MODEL } from '../src/protocols.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
@@ -104,7 +100,7 @@ test('P-311 每条能力行都登记了测试证据的线索', () => {
       assert.ok(
         Array.isArray(registered[feature.key]) && registered[feature.key].length,
         `${direction} / ${feature.key} 没有登记证据线索。新增能力行时，` +
-        '请同时写下「用什么词能在测试里找到它」，否则这条能力就是一句声明。',
+          '请同时写下「用什么词能在测试里找到它」，否则这条能力就是一句声明。',
       );
     }
   }

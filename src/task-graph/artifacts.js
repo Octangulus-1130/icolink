@@ -277,23 +277,28 @@ export function classifyArtifacts(claims, taskId, files = []) {
   return { owned, shared };
 }
 
-export function attachProvenance(task, {
-  harnessId = '',
-  files = null,
-  shared = [],
-  tracked = false,
-  truncation = false,
-  startedAt = '',
-  endedAt = '',
-} = {}) {
+export function attachProvenance(
+  task,
+  {
+    harnessId = '',
+    files = null,
+    shared = [],
+    tracked = false,
+    truncation = false,
+    startedAt = '',
+    endedAt = '',
+  } = {},
+) {
   if (!task) return null;
   const at = endedAt || new Date().toISOString();
   // 显式收 file 清单而不是读 `task.artifacts`：调度层随后会用 `complete()`
   // 覆盖那个字段，时序上晚一步就会记进一份和最终结果对不上的清单。
-  const list = Array.isArray(files) ? files : (Array.isArray(task.artifacts) ? task.artifacts : []);
-  const claimedByOthers = new Map((Array.isArray(shared) ? shared : [])
-    .filter((item) => item && typeof item.path === 'string')
-    .map((item) => [item.path, String(item.owner || '')]));
+  const list = Array.isArray(files) ? files : Array.isArray(task.artifacts) ? task.artifacts : [];
+  const claimedByOthers = new Map(
+    (Array.isArray(shared) ? shared : [])
+      .filter((item) => item && typeof item.path === 'string')
+      .map((item) => [item.path, String(item.owner || '')]),
+  );
   task.provenance = {
     harnessId,
     startedAt,

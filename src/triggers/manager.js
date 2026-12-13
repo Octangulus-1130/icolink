@@ -164,7 +164,9 @@ export class TriggerManager {
           eventKey: `schedule:${trigger.id}:${bucket}`,
           dedupeSec: Math.max(1, trigger.schedule.everySec),
           at: scheduledAt,
-        }).catch(() => { /* fire 自己会记失败 */ });
+        }).catch(() => {
+          /* fire 自己会记失败 */
+        });
       }, every);
       // 定时器不该拖住进程退出：这是后台能力，不是主循环。
       timer.unref?.();
@@ -174,10 +176,11 @@ export class TriggerManager {
     if (trigger.type === 'file') {
       // 相对路径按「这条触发器自己的工作目录」解析。用服务进程的 cwd 解析，
       // 桌面端与命令行会指向不同文件——用户以为在盯 A，实际盯的是 B。
-      const base = trigger.cwd
-        || this.#core.projects?.get?.(trigger.projectId)?.cwd
-        || this.#core.config.settings.workspaceRoots?.[0]
-        || process.cwd();
+      const base =
+        trigger.cwd ||
+        this.#core.projects?.get?.(trigger.projectId)?.cwd ||
+        this.#core.config.settings.workspaceRoots?.[0] ||
+        process.cwd();
       const roots = this.#rootsFor(trigger);
       for (const target of trigger.files.paths) {
         const resolved = path.resolve(base, target);
@@ -204,12 +207,15 @@ export class TriggerManager {
                 // 去抖窗口内只算一次；不同子目录里的同名文件也不会互相吞。
                 eventKey: `file:${trigger.id}:${resolved}:${relative}`,
                 dedupeSec: trigger.files.debounceSec,
-              }).catch(() => { /* fire 自己会记失败 */ });
+              }).catch(() => {
+                /* fire 自己会记失败 */
+              });
             },
             onSkip: ({ reason }) => this.#store.recordSkip(trigger.id, { reason }),
-            onError: (error) => this.#store.recordSkip(trigger.id, {
-              reason: `监听 ${resolved} 出错：${error?.message || error}`,
-            }),
+            onError: (error) =>
+              this.#store.recordSkip(trigger.id, {
+                reason: `监听 ${resolved} 出错：${error?.message || error}`,
+              }),
           });
           this.#watchers.set(`${trigger.id}:${resolved}`, watcher);
         } catch (error) {
@@ -246,9 +252,10 @@ export class TriggerManager {
     }
   }
 
-  async #fireUnlocked(id, {
-    reason = '手动触发', eventKey = '', dedupeSec = 60, at = '', manual = false,
-  } = {}) {
+  async #fireUnlocked(
+    id,
+    { reason = '手动触发', eventKey = '', dedupeSec = 60, at = '', manual = false } = {},
+  ) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
     // 停用挡住的是**自动**入口（定时 / 文件 / 外部事件）。桌面端点「立即触发」
@@ -280,16 +287,18 @@ export class TriggerManager {
     //    （runs 只有 10 条，用它计数会把上限 240 静默压成 10）。
     const nowMs = Date.now();
     const lastAt = Date.parse(trigger.stats.lastRunAt || '');
-    if (Number.isFinite(lastAt) && trigger.limits.minIntervalSec > 0
-      && nowMs - lastAt < trigger.limits.minIntervalSec * 1000) {
+    if (
+      Number.isFinite(lastAt) &&
+      trigger.limits.minIntervalSec > 0 &&
+      nowMs - lastAt < trigger.limits.minIntervalSec * 1000
+    ) {
       const wait = Math.ceil((trigger.limits.minIntervalSec * 1000 - (nowMs - lastAt)) / 1000);
       const why = `距离上次触发不足 ${trigger.limits.minIntervalSec} 秒，还要等 ${wait} 秒`;
       this.#store.recordSkip(trigger.id, { reason: why });
       releaseKey?.();
       return { skipped: true, reason: why };
     }
-    const recent = (trigger.stats.runTimes || [])
-      .filter((stamp) => nowMs - Number(stamp) < 3600_000).length;
+    const recent = (trigger.stats.runTimes || []).filter((stamp) => nowMs - Number(stamp) < 3600_000).length;
     if (recent >= trigger.limits.maxRunsPerHour) {
       const why = `一小时内已触发 ${recent} 次，达到上限 ${trigger.limits.maxRunsPerHour}`;
       this.#store.recordSkip(trigger.id, { reason: why });
@@ -388,7 +397,11 @@ export class TriggerManager {
       if (preview.ok) {
         plan = preview.plan;
         const harnesses = plan.harnessIds.length ? plan.harnessIds.join('、') : '未指定';
-        add('ok', '权限与模板', `${plan.tasks.length} 个任务 · 执行者 ${harnesses} · 模式 ${plan.mode || '未指定'}`);
+        add(
+          'ok',
+          '权限与模板',
+          `${plan.tasks.length} 个任务 · 执行者 ${harnesses} · 模式 ${plan.mode || '未指定'}`,
+        );
         if (plan.sandbox?.ok === false) {
           add('error', '沙箱', plan.sandbox.reason || '要求隔离但本机做不到');
         }
@@ -401,10 +414,11 @@ export class TriggerManager {
       if (!trigger.files.paths.length) {
         add('error', '监听路径', '文件触发器没有配置路径');
       } else {
-        const base = trigger.cwd
-          || this.#core.projects?.get?.(trigger.projectId)?.cwd
-          || this.#core.config.settings.workspaceRoots?.[0]
-          || process.cwd();
+        const base =
+          trigger.cwd ||
+          this.#core.projects?.get?.(trigger.projectId)?.cwd ||
+          this.#core.config.settings.workspaceRoots?.[0] ||
+          process.cwd();
         const roots = this.#rootsFor(trigger);
         for (const target of trigger.files.paths) {
           const resolved = path.resolve(base, target);
@@ -412,15 +426,14 @@ export class TriggerManager {
           const recursive = trigger.files.recursive !== false;
           // Linux 没有原生递归：回退实现有目录数与深度上限，界面要说出来，
           // 不能让人以为整棵树永远都被完整监听。
-          const linuxNote = recursive && process.platform === 'linux'
-            ? '；Linux 回退实现最多 512 个目录 / 深度 8，超出会记录'
-            : '';
+          const linuxNote =
+            recursive && process.platform === 'linux'
+              ? '；Linux 回退实现最多 512 个目录 / 深度 8，超出会记录'
+              : '';
           add(
             verdict.ok ? 'ok' : 'error',
             `监听路径 ${target}`,
-            verdict.ok
-              ? `${verdict.path}（${recursive ? '递归' : '仅根目录'}${linuxNote}）`
-              : verdict.reason,
+            verdict.ok ? `${verdict.path}（${recursive ? '递归' : '仅根目录'}${linuxNote}）` : verdict.reason,
           );
         }
       }
@@ -475,7 +488,12 @@ export class TriggerManager {
       this.#store.recordOutcome(triggerId, {
         runId,
         state: run.state,
-        error: run.note || (run.failures || []).map((item) => item.reason).filter(Boolean).join('；'),
+        error:
+          run.note ||
+          (run.failures || [])
+            .map((item) => item.reason)
+            .filter(Boolean)
+            .join('；'),
       });
       // 这次运行被恢复过：盯住恢复出来的子运行，否则触发器会永远停在
       // 「父运行失败」上，而实际工作还在继续。

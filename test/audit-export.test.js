@@ -15,7 +15,11 @@ function tempDir(t, prefix = 'icolink-export-') {
 
 function record(at, extra = {}) {
   return {
-    v: 1, at, type: 'run', event: 'run.state', n: 1,
+    v: 1,
+    at,
+    type: 'run',
+    event: 'run.state',
+    n: 1,
     scope: { runId: 'run_abcd1234' },
     ...extra,
   };
@@ -30,15 +34,15 @@ function writeMonth(dir, month, records) {
 
 test('导出：jsonl 头尾哨兵行，行数与实际一致', (t) => {
   const dir = tempDir(t);
-  writeMonth(dir, '2026-02', [
-    record('2026-02-01T00:00:00.000Z'),
-    record('2026-02-02T00:00:00.000Z'),
-  ]);
+  writeMonth(dir, '2026-02', [record('2026-02-01T00:00:00.000Z'), record('2026-02-02T00:00:00.000Z')]);
   const result = buildAuditExport(dir, {
     format: 'jsonl',
     now: () => new Date('2026-02-28T12:00:00Z'),
   });
-  const lines = result.text.trim().split('\n').map((line) => JSON.parse(line));
+  const lines = result.text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   assert.equal(lines[0].type, 'export.header');
   assert.equal(lines[0].records, 2);
   assert.equal(lines[1].event, 'run.state');
@@ -55,7 +59,10 @@ test('导出：筛选条件写进头行，结果按条件收敛', (t) => {
     record('2026-02-02T00:00:00.000Z', { type: 'agent', event: 'agent.spawn' }),
   ]);
   const result = buildAuditExport(dir, { type: 'agent' });
-  const lines = result.text.trim().split('\n').map((line) => JSON.parse(line));
+  const lines = result.text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   assert.equal(lines[0].filters.type, 'agent');
   assert.equal(result.lines, 1);
   assert.equal(lines[1].event, 'agent.spawn');
@@ -97,7 +104,10 @@ test('导出：旧文件里的密钥在导出时被再脱敏一次', (t) => {
 test('导出：空目录给出头尾齐全的空文件，而不是报错', (t) => {
   const dir = tempDir(t);
   const result = buildAuditExport(dir, {});
-  const lines = result.text.trim().split('\n').map((line) => JSON.parse(line));
+  const lines = result.text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].records, 0);
   assert.equal(lines[1].lines, 0);
@@ -120,16 +130,18 @@ test('导出：坏行跳过并写进尾行，不让整份导出失败', (t) => {
 
 test('导出：嵌套/禁用字段被丢弃，路径与 reason 都被掩码', (t) => {
   const dir = tempDir(t);
-  writeMonth(dir, '2026-02', [record('2026-02-01T00:00:00.000Z', {
-    reason: '工作区 /work/proj（复制 3 个文件）',
-    detail: {
-      argv: ['--token', 'sk-live-abcdefghijklmnop'],
-      headers: { authorization: 'Bearer secret' },
-      prompt: '用户的完整提示词',
-      tool: 'read',
-    },
-    scope: { runId: 'run_abcd1234', file: '/home/alice/.ssh/id_rsa' },
-  })]);
+  writeMonth(dir, '2026-02', [
+    record('2026-02-01T00:00:00.000Z', {
+      reason: '工作区 /work/proj（复制 3 个文件）',
+      detail: {
+        argv: ['--token', 'sk-live-abcdefghijklmnop'],
+        headers: { authorization: 'Bearer secret' },
+        prompt: '用户的完整提示词',
+        tool: 'read',
+      },
+      scope: { runId: 'run_abcd1234', file: '/home/alice/.ssh/id_rsa' },
+    }),
+  ]);
   const result = buildAuditExport(dir, {
     format: 'jsonl',
     home: '/home/alice',
@@ -148,9 +160,11 @@ test('导出：嵌套/禁用字段被丢弃，路径与 reason 都被掩码', (t
 
 test('导出：CSV 公式前缀被中和', (t) => {
   const dir = tempDir(t);
-  writeMonth(dir, '2026-02', [record('2026-02-01T00:00:00.000Z', {
-    reason: '=HYPERLINK("http://evil","click")',
-  })]);
+  writeMonth(dir, '2026-02', [
+    record('2026-02-01T00:00:00.000Z', {
+      reason: '=HYPERLINK("http://evil","click")',
+    }),
+  ]);
   const result = buildAuditExport(dir, { format: 'csv' });
   const dataLine = result.text.trim().split('\n')[1];
   assert.ok(dataLine.includes("'=HYPERLINK"), `公式必须被中和：${dataLine}`);
@@ -164,17 +178,30 @@ test('导出：触顶时保留**最新**记录，并按时间升序输出', (t) 
     record('2026-02-03T00:00:00.000Z', { reason: 'r3' }),
   ]);
   const result = buildAuditExport(dir, { format: 'jsonl', maxRecords: 2 });
-  const lines = result.text.trim().split('\n').map((line) => JSON.parse(line));
+  const lines = result.text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   const data = lines.filter((item) => item.type !== 'export.header' && item.type !== 'export.footer');
-  assert.deepEqual(data.map((item) => item.reason), ['r2', 'r3'], '应当保留最近两条，且升序输出');
+  assert.deepEqual(
+    data.map((item) => item.reason),
+    ['r2', 'r3'],
+    '应当保留最近两条，且升序输出',
+  );
   assert.equal(result.truncated, true);
 });
 
 test('导出：at 缺失的记录不被伪造时间', (t) => {
   const dir = tempDir(t);
-  writeMonth(dir, '2026-02', [{
-    v: 1, type: 'run', event: 'run.state', n: 9, scope: { runId: 'run_abcd1234' },
-  }]);
+  writeMonth(dir, '2026-02', [
+    {
+      v: 1,
+      type: 'run',
+      event: 'run.state',
+      n: 9,
+      scope: { runId: 'run_abcd1234' },
+    },
+  ]);
   const result = buildAuditExport(dir, { format: 'jsonl' });
   const line = JSON.parse(result.text.trim().split('\n')[1]);
   assert.equal(line.at, '');
@@ -190,13 +217,23 @@ test('A-410 导出：?mcp=1 时外部流的记录并入，且与文件流共享�
   const extraRecords = [
     // 在范围内：应该出现
     {
-      v: 1, at: '2026-02-15T00:00:00.000Z', type: 'tool', event: 'tool.call', outcome: 'ok',
-      scope: { runId: 'run_abcd1234' }, detail: { tool: 'search', action: 'call' },
+      v: 1,
+      at: '2026-02-15T00:00:00.000Z',
+      type: 'tool',
+      event: 'tool.call',
+      outcome: 'ok',
+      scope: { runId: 'run_abcd1234' },
+      detail: { tool: 'search', action: 'call' },
     },
     // 范围外：同一个 from/to 也必须把它过滤掉
     {
-      v: 1, at: '2025-12-01T00:00:00.000Z', type: 'tool', event: 'tool.call', outcome: 'ok',
-      scope: { runId: 'run_abcd1234' }, detail: { tool: 'old', action: 'call' },
+      v: 1,
+      at: '2025-12-01T00:00:00.000Z',
+      type: 'tool',
+      event: 'tool.call',
+      outcome: 'ok',
+      scope: { runId: 'run_abcd1234' },
+      detail: { tool: 'old', action: 'call' },
     },
   ];
   const out = buildAuditExport(dir, {
@@ -205,7 +242,10 @@ test('A-410 导出：?mcp=1 时外部流的记录并入，且与文件流共享�
     to: '2026-02-28T23:59:59.999Z',
     extraRecords,
   });
-  const rows = out.text.trim().split('\n').map((line) => JSON.parse(line));
+  const rows = out.text
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
   const tools = rows.filter((item) => item.event === 'tool.call');
   assert.equal(tools.length, 1, '范围外的 MCP 记录不该出现');
   assert.equal(tools[0].detail.tool, 'search');

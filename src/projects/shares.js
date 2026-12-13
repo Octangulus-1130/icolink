@@ -15,9 +15,7 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
-import {
-  closeSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync,
-} from 'node:fs';
+import { closeSync, openSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 import { HttpError, SENSITIVE_FILE_RE, isInsideRoot } from '../security.js';
@@ -196,10 +194,14 @@ export class ProjectShareStore {
   #save() {
     // durable：临时文件 + fsync + rename。共享授权是权限决定，掉电后不该
     // 「复活」或「凭空消失」；普通 atomicWriteJson 只保证 rename 原子。
-    writeJsonDurable(this.#file, {
-      version: SHARE_SCHEMA,
-      shares: [...this.#items.values()],
-    }, { mode: 0o600 });
+    writeJsonDurable(
+      this.#file,
+      {
+        version: SHARE_SCHEMA,
+        shares: [...this.#items.values()],
+      },
+      { mode: 0o600 },
+    );
     this.#stamp = this.#fileStamp();
   }
 
@@ -237,16 +239,24 @@ export class ProjectShareStore {
     try {
       return action();
     } finally {
-      try { closeSync(fd); } catch { /* 已关闭 */ }
-      try { unlinkSync(lock); } catch { /* 已被清理 */ }
+      try {
+        closeSync(fd);
+      } catch {
+        /* 已关闭 */
+      }
+      try {
+        unlinkSync(lock);
+      } catch {
+        /* 已被清理 */
+      }
     }
   }
 
   list({ fromProjectId = '', toProjectId = '' } = {}) {
     this.#ensure();
     return [...this.#items.values()]
-      .filter((item) => (!fromProjectId || item.fromProjectId === fromProjectId))
-      .filter((item) => (!toProjectId || item.toProjectId === toProjectId))
+      .filter((item) => !fromProjectId || item.fromProjectId === fromProjectId)
+      .filter((item) => !toProjectId || item.toProjectId === toProjectId)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
@@ -329,7 +339,10 @@ export class ProjectShareStore {
         const scan = scanSensitiveEntries(real);
         if (scan.files.length) {
           warnings.push({
-            path: real, files: scan.files, scanned: scan.scanned, truncated: scan.truncated,
+            path: real,
+            files: scan.files,
+            scanned: scan.scanned,
+            truncated: scan.truncated,
           });
         }
       }
@@ -411,13 +424,15 @@ export class ProjectShareStore {
     // 里面）很容易踩到，建的时候拒绝，比运行时解释「为什么它其实能写」
     // 更诚实。目标自己就在共享目录里时，这条共享本来也没有意义。
     const targetRoots = this.#projects.rootsFor(to, this.#globalRoots());
-    const overlaps = resolved.some((file) => targetRoots.some((root) => {
-      try {
-        return isInsideRoot(file, realpathSync.native(root));
-      } catch {
-        return false;
-      }
-    }));
+    const overlaps = resolved.some((file) =>
+      targetRoots.some((root) => {
+        try {
+          return isInsideRoot(file, realpathSync.native(root));
+        } catch {
+          return false;
+        }
+      }),
+    );
     if (overlaps) {
       throw new HttpError(
         400,
@@ -426,7 +441,11 @@ export class ProjectShareStore {
       );
     }
     return {
-      payload, from, to, toProjectId, resolved,
+      payload,
+      from,
+      to,
+      toProjectId,
+      resolved,
     };
   }
 
@@ -451,11 +470,14 @@ export class ProjectShareStore {
       }
     }
     if (sensitiveDirs.length && payload.allowSensitive !== true) {
-      const names = sensitiveDirs.flatMap((item) => item.files).slice(0, 6).join('、');
+      const names = sensitiveDirs
+        .flatMap((item) => item.files)
+        .slice(0, 6)
+        .join('、');
       throw new HttpError(
         400,
-        `共享目录里有疑似凭据文件（${names}${names.length >= 6 ? ' 等' : ''}）；`
-          + '确认这些文件可以共享，请显式允许后再创建',
+        `共享目录里有疑似凭据文件（${names}${names.length >= 6 ? ' 等' : ''}）；` +
+          '确认这些文件可以共享，请显式允许后再创建',
         'share_sensitive_files',
       );
     }

@@ -59,7 +59,11 @@ test('A-407 策略生效：用沙箱命令替换原命令，并带上只读目�
     cwd: dir,
     sandbox: {
       policy: {
-        ok: true, mode: 'enforced', mechanism: 'bwrap', allowNetwork: false, reason: '使用 bwrap 隔离',
+        ok: true,
+        mode: 'enforced',
+        mechanism: 'bwrap',
+        allowNetwork: false,
+        reason: '使用 bwrap 隔离',
       },
       readOnlyRoots: [dir, path.join(dir, '.git')],
     },
@@ -99,7 +103,11 @@ test('A-407 探测到了机制却构造不出参数：同样不 spawn，不退�
     cwd: dir,
     sandbox: {
       policy: {
-        ok: true, mode: 'enforced', mechanism: 'firejail', allowNetwork: true, reason: '',
+        ok: true,
+        mode: 'enforced',
+        mechanism: 'firejail',
+        allowNetwork: true,
+        reason: '',
       },
     },
     sandboxBuild: () => null,
@@ -120,7 +128,11 @@ test('A-407 未要求隔离（含完全访问绕过）：照常跑，但结果�
     cwd: dir,
     sandbox: {
       policy: {
-        ok: true, mode: 'off', mechanism: '', allowNetwork: true, reason: '完全访问：本次不套沙箱（未隔离）',
+        ok: true,
+        mode: 'off',
+        mechanism: '',
+        allowNetwork: true,
+        reason: '完全访问：本次不套沙箱（未隔离）',
       },
     },
   });
@@ -135,7 +147,9 @@ test('A-407 完全不传 sandbox：保持旧行为，且明确记录「未要求
   const dir = tempDir(t);
   const marker = path.join(dir, 'ran.txt');
   const result = await executeHarness({
-    harness: markerHarness(marker), prompt: 'hi', cwd: dir,
+    harness: markerHarness(marker),
+    prompt: 'hi',
+    cwd: dir,
   });
   assert.equal(result.state, 'COMPLETED');
   assert.equal(result.sandbox.mode, 'off');

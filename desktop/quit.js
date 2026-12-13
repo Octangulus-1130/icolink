@@ -15,8 +15,9 @@ import { isTerminal } from '../src/status.js';
 
 /** 只保留「还没结束」的运行。`state` 是唯一权威字段。 */
 export function activeRunsOf(runs) {
-  return (Array.isArray(runs) ? runs : [])
-    .filter((run) => run && typeof run.state === 'string' && !isTerminal(run.state));
+  return (Array.isArray(runs) ? runs : []).filter(
+    (run) => run && typeof run.state === 'string' && !isTerminal(run.state),
+  );
 }
 
 /**

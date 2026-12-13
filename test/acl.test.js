@@ -66,7 +66,10 @@ test('ACL_SUPPORTED 与平台一致', () => {
 
 test('pinWindowsAcl 去掉 Everyone，目录仍可正常写入', { skip: onlyWindows }, (t) => {
   const dir = tempDir(t);
-  if (!grantEveryone(dir)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
+  if (!grantEveryone(dir)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
   assert.deepEqual(broadAclEntries(readAclSddl(dir)), ['Everyone'], '前置条件：Everyone 已授权');
 
   resetAclCacheForTest();
@@ -100,7 +103,10 @@ test('配置目录写入时即固定 ACL：atomicWriteJson 不依赖继承', { s
   const dir = tempDir(t);
   // 读不到 ACL 时必须 skip 而不是继续：`broadAclEntries('')` 恰好是 []，
   // 下面那条「不能留给 Everyone」会静默通过——假绿比红更糟。
-  if (!grantEveryone(dir)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
+  if (!grantEveryone(dir)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
   resetAclCacheForTest();
   atomicWriteJson(path.join(dir, 'config.json'), { hello: 'world' }, 0o600, { pinAcl: true });
   // 落盘不等 icacls（见 acl.js 的异步收紧），测试必须等后台排队的动作完成。
@@ -116,7 +122,10 @@ test('Board 建根目录与运行目录时固定 ACL', { skip: onlyWindows }, as
   // 下面 `dir.startsWith(root)` 拿原始路径比会在带 8.3 短名的机器上假红。
   const root = fs.realpathSync.native(raw);
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
+  if (!grantEveryone(root)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
   assert.deepEqual(broadAclEntries(readAclSddl(root)), ['Everyone'], '前置条件：根目录已放开');
 
   resetAclCacheForTest();
@@ -152,9 +161,15 @@ test('运行目录创建后不再随父目录继承放宽', { skip: onlyWindows 
   // 这里强制固定一次并检查结果：固定不了就 skip（环境不具备），固定成功后再
   // 验证「父目录变宽，子目录不跟」——要测的是继承断开的效果，不是调度时机。
   const pin = pinWindowsAcl(dir, { force: true });
-  if (!pin.ok) { t.skip(`这台机器无法固定 ACL：${pin.reason || '未知原因'}`); return; }
+  if (!pin.ok) {
+    t.skip(`这台机器无法固定 ACL：${pin.reason || '未知原因'}`);
+    return;
+  }
 
   // 事后把根目录放开——已经被固定的运行目录不该跟着变宽。
-  if (!grantEveryone(root)) { t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件'); return; }
+  if (!grantEveryone(root)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
   assert.deepEqual(broadAclEntries(readAclSddl(dir)), [], '运行目录的 ACE 已是显式项，不该随父目录放宽');
 });

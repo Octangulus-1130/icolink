@@ -38,13 +38,25 @@ test('--write-shortcut 压过单实例锁，而且压根不去取锁', () => {
 });
 
 test('拿到锁就正常启动，拿不到就交棒给已有实例', () => {
-  assert.equal(routeMode(['icolink.exe'], () => true), 'boot');
-  assert.equal(routeMode(['icolink.exe'], () => false), 'delegate');
+  assert.equal(
+    routeMode(['icolink.exe'], () => true),
+    'boot',
+  );
+  assert.equal(
+    routeMode(['icolink.exe'], () => false),
+    'delegate',
+  );
 });
 
 test('别的开关不影响分流：--dev 仍然是正常启动', () => {
-  assert.equal(routeMode(['icolink.exe', '--dev'], () => true), 'boot');
-  assert.equal(routeMode(['icolink.exe', '--dev'], () => false), 'delegate');
+  assert.equal(
+    routeMode(['icolink.exe', '--dev'], () => true),
+    'boot',
+  );
+  assert.equal(
+    routeMode(['icolink.exe', '--dev'], () => false),
+    'delegate',
+  );
 });
 
 /* ── 落点 ───────────────────────────────────────────────── */
@@ -70,7 +82,10 @@ test('LOCALAPPDATA 缺失或是相对路径时不瞎猜，直接报错让人给 
 
 test('--out 优先于默认落点', { skip: onlyWindows }, () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' };
-  assert.equal(resolveInstallDir(['--out', 'D:\\Apps\\icolink'], env), path.win32.resolve('D:\\Apps\\icolink'));
+  assert.equal(
+    resolveInstallDir(['--out', 'D:\\Apps\\icolink'], env),
+    path.win32.resolve('D:\\Apps\\icolink'),
+  );
 });
 
 test('--out 不允许网络路径、设备路径、盘符根', { skip: onlyWindows }, () => {

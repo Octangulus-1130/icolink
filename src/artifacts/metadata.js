@@ -90,12 +90,14 @@ const TEXT_SUBTYPES = {
 /** 这些 mediaType 可以直接按文本读。预览面板据此决定要不要显示正文。 */
 export function isTextMediaType(mediaType) {
   const value = String(mediaType || '');
-  return value.startsWith('text/')
-    || value === 'application/json'
-    || value === 'application/x-ndjson'
-    || value === 'application/xml'
-    || value === 'application/yaml'
-    || value === 'image/svg+xml';
+  return (
+    value.startsWith('text/') ||
+    value === 'application/json' ||
+    value === 'application/x-ndjson' ||
+    value === 'application/xml' ||
+    value === 'application/yaml' ||
+    value === 'image/svg+xml'
+  );
 }
 
 export function extOf(fileName) {
@@ -106,12 +108,13 @@ export function extOf(fileName) {
 
 /** 只留叶子名并收窄字符集：这份字符串会进 JSON、界面和路由。 */
 export function normalizeName(value) {
-  const leaf = String(value || '').split(/[\\/]/).pop() || '';
+  const leaf =
+    String(value || '')
+      .split(/[\\/]/)
+      .pop() || '';
   // bidi 控制符（U+202A–E、U+2066–9）与零宽连接符能把 `exe.txt` 在界面上
   // 显示成 `txt.exe`；控制字符同理。展示层不做转义，就在入口剥掉。
-  const cleaned = leaf
-    .replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
-    .trim();
+  const cleaned = leaf.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
   return (cleaned || 'file').slice(0, ARTIFACT_LIMITS.maxNameChars);
 }
 
@@ -127,9 +130,7 @@ export function normalizeName(value) {
  * 两条记录，而「它在哪一步变成交付物」只是一次状态变化。
  */
 export function artifactIdOf(absPath) {
-  const key = process.platform === 'win32'
-    ? String(absPath || '').toLowerCase()
-    : String(absPath || '');
+  const key = process.platform === 'win32' ? String(absPath || '').toLowerCase() : String(absPath || '');
   return `art_${createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
 }
 
@@ -294,9 +295,11 @@ export function sniffMedia(buffer, fileName = '') {
   }
 
   // ZIP 的三种头：普通条目、空包、跨卷标记。
-  if (startsWith(buffer, [0x50, 0x4b, 0x03, 0x04])
-    || startsWith(buffer, [0x50, 0x4b, 0x05, 0x06])
-    || startsWith(buffer, [0x50, 0x4b, 0x07, 0x08])) {
+  if (
+    startsWith(buffer, [0x50, 0x4b, 0x03, 0x04]) ||
+    startsWith(buffer, [0x50, 0x4b, 0x05, 0x06]) ||
+    startsWith(buffer, [0x50, 0x4b, 0x07, 0x08])
+  ) {
     const kind = detectOoxmlKind(buffer);
     if (kind) {
       return { mediaType: OOXML_MIME[kind], category: 'ooxml', kind, detectedBy: 'content' };

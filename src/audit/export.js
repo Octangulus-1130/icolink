@@ -19,7 +19,16 @@ export const MAX_EXPORT_RECORDS = 200000;
 export const MAX_EXPORT_BYTES = 32 * 1024 * 1024;
 
 const CSV_COLUMNS = [
-  'at', 'type', 'event', 'outcome', 'runId', 'stepId', 'harnessId', 'actor', 'reason', 'detail',
+  'at',
+  'type',
+  'event',
+  'outcome',
+  'runId',
+  'stepId',
+  'harnessId',
+  'actor',
+  'reason',
+  'detail',
 ];
 
 /** CSV 转义：含逗号/引号/换行时加引号，内部引号双写。 */
@@ -31,8 +40,6 @@ function csvCell(value) {
   if (!/[",\n\r]/.test(neutralized)) return neutralized;
   return `"${neutralized.replace(/"/g, '""')}"`;
 }
-
-
 
 /**
  * 导出的每一行都重走一遍「读侧」的处理：白名单化 + 路径掩码 + 凭据脱敏。
@@ -70,21 +77,36 @@ function flatten(record) {
  * 头行写明筛选条件与生成时间，尾行写明行数与是否被截断。没有尾行
  * 或者尾行 truncated=true，读的人立刻知道这份导出不能当全量用。
  */
-export function buildAuditExport(dir, {
-  format = 'jsonl',
-  from = '', to = '', type = '', event = '', runId = '', harnessId = '', projectId = '',
-  outcome = '', q = '', now = () => new Date(),
-  // 导出与读侧共用同一套掩码：不传 home/roots 时按「不掩码」处理（旧调用方），
-  // 生产路径（server / CLI）都必须传，否则导出文件里会留绝对路径。
-  home = '', roots = [],
-  maxRecords = MAX_EXPORT_RECORDS,
-  maxBytes = MAX_EXPORT_BYTES,
-  // 另一条流（MCP 的调用与权限变更）不在这台目录里，但「同一个筛选条件
-  // 查询看得到、导出拿不到」是说不过去的：由调用方读好传进来。
-  extraRecords = [],
-} = {}) {
+export function buildAuditExport(
+  dir,
+  {
+    format = 'jsonl',
+    from = '',
+    to = '',
+    type = '',
+    event = '',
+    runId = '',
+    harnessId = '',
+    projectId = '',
+    outcome = '',
+    q = '',
+    now = () => new Date(),
+    // 导出与读侧共用同一套掩码：不传 home/roots 时按「不掩码」处理（旧调用方），
+    // 生产路径（server / CLI）都必须传，否则导出文件里会留绝对路径。
+    home = '',
+    roots = [],
+    maxRecords = MAX_EXPORT_RECORDS,
+    maxBytes = MAX_EXPORT_BYTES,
+    // 另一条流（MCP 的调用与权限变更）不在这台目录里，但「同一个筛选条件
+    // 查询看得到、导出拿不到」是说不过去的：由调用方读好传进来。
+    extraRecords = [],
+  } = {},
+) {
   const files = selectAuditFiles(dir, { from, to });
-  const needle = String(q || '').trim().toLowerCase().slice(0, 100);
+  const needle = String(q || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 100);
   const capRecords = Math.max(1, Math.min(Number(maxRecords) || MAX_EXPORT_RECORDS, MAX_EXPORT_RECORDS));
   const capBytes = Math.max(1024, Math.min(Number(maxBytes) || MAX_EXPORT_BYTES, MAX_EXPORT_BYTES));
   const records = [];
@@ -129,7 +151,8 @@ export function buildAuditExport(dir, {
         skipped += 1;
         continue;
       }
-      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
+      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to }))
+        continue;
       if (needle) {
         const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
         if (!hay.includes(needle)) continue;
@@ -150,7 +173,8 @@ export function buildAuditExport(dir, {
         skipped += 1;
         continue;
       }
-      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to })) continue;
+      if (!matchesAuditFilters(clean, { type, event, runId, harnessId, projectId, outcome, from, to }))
+        continue;
       if (needle) {
         const hay = `${clean.reason || ''} ${JSON.stringify(clean.detail || {})}`.toLowerCase();
         if (!hay.includes(needle)) continue;
@@ -166,8 +190,10 @@ export function buildAuditExport(dir, {
 
   const generatedAt = now().toISOString();
   const filters = { from, to, type, event, runId, harnessId, projectId, outcome, q };
-  const stamp = `${(from || '').slice(0, 10) || 'all'}-${(to || '').slice(0, 10) || 'now'}`
-    .replace(/[^0-9a-z-]/gi, '');
+  const stamp = `${(from || '').slice(0, 10) || 'all'}-${(to || '').slice(0, 10) || 'now'}`.replace(
+    /[^0-9a-z-]/gi,
+    '',
+  );
 
   if (format === 'csv') {
     const lines = [CSV_COLUMNS.join(',')];
@@ -201,7 +227,11 @@ export function buildAuditExport(dir, {
   }
 
   const header = JSON.stringify({
-    type: 'export.header', v: 1, at: generatedAt, filters, records: records.length,
+    type: 'export.header',
+    v: 1,
+    at: generatedAt,
+    filters,
+    records: records.length,
   });
   const parts = [header];
   let bytes = Buffer.byteLength(header) + 1;
@@ -221,11 +251,18 @@ export function buildAuditExport(dir, {
     bytes += size;
   }
   const realLines = parts.length - 1;
-  parts.push(JSON.stringify({
-    type: 'export.footer', v: 1, at: generatedAt, lines: realLines,
-    truncated: truncated || cut, skipped, unreadable,
-    ...(cut ? { reason: 'byte_cap' } : {}),
-  }));
+  parts.push(
+    JSON.stringify({
+      type: 'export.footer',
+      v: 1,
+      at: generatedAt,
+      lines: realLines,
+      truncated: truncated || cut,
+      skipped,
+      unreadable,
+      ...(cut ? { reason: 'byte_cap' } : {}),
+    }),
+  );
   const text = `${parts.join('\n')}\n`;
 
   return {

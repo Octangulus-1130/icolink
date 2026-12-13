@@ -94,10 +94,9 @@ export class SessionFiles {
     // 目录名跟着索引文件走，而不是一律叫 runs/：
     // 正式数据目录下它是 `~/.icolink/runs`；测试与调试常常把索引放在临时目录，
     // 若都写进同一个 runs/，几十个 Store 会互相看见对方的记录（并且互相裁剪）。
-    this.runsDir = options.runsDir
-      || (path.basename(indexFile) === 'sessions.json'
-        ? path.join(this.dir, 'runs')
-        : `${indexFile}.runs`);
+    this.runsDir =
+      options.runsDir ||
+      (path.basename(indexFile) === 'sessions.json' ? path.join(this.dir, 'runs') : `${indexFile}.runs`);
     this.maxRuns = maxRuns;
     this.maxBytes = maxBytes;
     // 本进程的启动时间。裁剪时用它区分「我加载之前就存在的老记录」和
@@ -169,9 +168,14 @@ export class SessionFiles {
       //
       // 非空时必须「确有内容」才算 v1：全空的 prompt + 0 步骤是**降级程序
       // 读不懂新索引后回写出来的空壳**，把它当 v1 会拿空记录覆盖真正的运行文件。
-      const looksLikeRecords = index.runs.length === 0 || index.runs.some((item) => item
-        && ((Array.isArray(item.steps) && item.steps.length > 0)
-          || (typeof item.prompt === 'string' && item.prompt.trim().length > 0)));
+      const looksLikeRecords =
+        index.runs.length === 0 ||
+        index.runs.some(
+          (item) =>
+            item &&
+            ((Array.isArray(item.steps) && item.steps.length > 0) ||
+              (typeof item.prompt === 'string' && item.prompt.trim().length > 0)),
+        );
       if (!('schema' in index) && index.version === 1 && looksLikeRecords) {
         return { records: index.runs, legacy: true, repaired: false, missing: 0 };
       }

@@ -21,9 +21,8 @@ export function progressOf(run) {
   // 中途停下时 seen 会小于 rounds，这是事实，不该补齐成满轮。
   const round = Math.min(Math.max(1, seen || 1), rounds);
 
-  const retry = run?.state === 'RETRYING' && run?.retry?.to
-    ? { from: run.retry.from || '', to: run.retry.to }
-    : null;
+  const retry =
+    run?.state === 'RETRYING' && run?.retry?.to ? { from: run.retry.from || '', to: run.retry.to } : null;
 
   return {
     total: steps.length,

@@ -127,8 +127,12 @@ function readZip(buffer, wanted = () => true) {
     if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff) continue;
     // 目录里记录的解压后大小在 inflate 前就能判断，先挡掉最直白的一类炸弹。
     if (uncompressedSize > EXTRACT_LIMITS.maxEntryBytes) continue;
-    if (uncompressedSize > 0 && compressedSize > 0
-      && uncompressedSize / compressedSize > EXTRACT_LIMITS.maxRatio) continue;
+    if (
+      uncompressedSize > 0 &&
+      compressedSize > 0 &&
+      uncompressedSize / compressedSize > EXTRACT_LIMITS.maxRatio
+    )
+      continue;
 
     const localNameLen = buffer.readUInt16LE(localAt + 26);
     const localExtraLen = buffer.readUInt16LE(localAt + 28);
@@ -174,12 +178,11 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 function decodeEntities(text) {
   return String(text).replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body) => {
     if (body[0] === '#') {
-      const code = body[1] === 'x' || body[1] === 'X'
-        ? Number.parseInt(body.slice(2), 16)
-        : Number.parseInt(body.slice(1), 10);
-      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : match;
+      const code =
+        body[1] === 'x' || body[1] === 'X'
+          ? Number.parseInt(body.slice(2), 16)
+          : Number.parseInt(body.slice(1), 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
     }
     return ENTITIES[body.toLowerCase()] ?? match;
   });
@@ -200,15 +203,17 @@ function xmlToText(xml) {
     .replace(/<\/w:tr>/g, '\n')
     .replace(/<\/w:tc>/g, '\t')
     .replace(/<[^>]+>/g, '');
-  return decodeEntities(text)
-    .replace(/\r/g, '')
-    // 单元格里必然有个段落，于是每个 `</w:p></w:tc>` 都会留下「换行+制表符」。
-    // 不收拾它就变成「张三\n\t29」——一行一个字段竖着排，表格彻底读不出来。
-    // 段落结束紧跟单元格结束，本来就该只是一个分隔符。
-    .replace(/\n\t/g, '\t')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return (
+    decodeEntities(text)
+      .replace(/\r/g, '')
+      // 单元格里必然有个段落，于是每个 `</w:p></w:tc>` 都会留下「换行+制表符」。
+      // 不收拾它就变成「张三\n\t29」——一行一个字段竖着排，表格彻底读不出来。
+      // 段落结束紧跟单元格结束，本来就该只是一个分隔符。
+      .replace(/\n\t/g, '\t')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
 }
 
 /** 只要 `<a:t>` 里的文字（ppt 的文本框）。 */
@@ -257,7 +262,7 @@ function workbookToText(zip) {
         let value = '';
         if (type === 's') {
           const index = Number(/<v>([\s\S]*?)<\/v>/.exec(body)?.[1]);
-          value = Number.isInteger(index) ? (shared[index] || '') : '';
+          value = Number.isInteger(index) ? shared[index] || '' : '';
         } else if (type === 'inlineStr') {
           value = xmlToText(body).replace(/\n/g, ' ');
         } else if (type === 'str' || type === 'b' || type === 'n' || type === '') {
@@ -382,10 +387,12 @@ function extractPdfStrings(content) {
   const literal = /\((?:\\.|[^\\()])*\)/g;
   let matched = literal.exec(content);
   while (matched) {
-    out.push(matched[0]
-      .slice(1, -1)
-      .replace(/\\([nrtbf()\\])/g, (m, ch) => PDF_ESCAPES[ch] ?? ch)
-      .replace(/\\([0-7]{1,3})/g, (m, oct) => String.fromCharCode(Number.parseInt(oct, 8))));
+    out.push(
+      matched[0]
+        .slice(1, -1)
+        .replace(/\\([nrtbf()\\])/g, (m, ch) => PDF_ESCAPES[ch] ?? ch)
+        .replace(/\\([0-7]{1,3})/g, (m, oct) => String.fromCharCode(Number.parseInt(oct, 8))),
+    );
     matched = literal.exec(content);
   }
   return out.join(' ');

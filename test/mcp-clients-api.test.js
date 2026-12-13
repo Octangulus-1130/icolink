@@ -24,10 +24,16 @@ function tempDir(t) {
 
 function readAudit(dir) {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir)
+  return fs
+    .readdirSync(dir)
     .filter((name) => name.endsWith('.jsonl'))
-    .flatMap((name) => fs.readFileSync(path.join(dir, name), 'utf8')
-      .split('\n').filter(Boolean).map((line) => JSON.parse(line)));
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(dir, name), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    );
 }
 
 async function boot(t) {
@@ -45,7 +51,10 @@ async function boot(t) {
   const server = await startServer({ core: { config, audit }, token, port: 0 });
   t.after(() => server.close());
   return {
-    config, auditDir, token, base: `http://127.0.0.1:${server.port}`,
+    config,
+    auditDir,
+    token,
+    base: `http://127.0.0.1:${server.port}`,
   };
 }
 

@@ -65,10 +65,9 @@ export function createCore({
   }
   // 项目（P-309）与运行记录同一个数据目录。项目是配置，整份读写；
   // 全局工作区根由 config 提供，项目只能在其中收窄。
-  const projects = new ProjectStore(
-    path.join(path.dirname(sessionsFile), 'projects.json'),
-    { globalRoots: () => config.settings.workspaceRoots },
-  );
+  const projects = new ProjectStore(path.join(path.dirname(sessionsFile), 'projects.json'), {
+    globalRoots: () => config.settings.workspaceRoots,
+  });
   try {
     projects.ensureDefault();
   } catch (error) {
@@ -77,10 +76,10 @@ export function createCore({
   }
   // 跨项目共享（A-409）：显式授权单独一份文件。默认没有任何共享；
   // 运行要读别的项目数据，必须逐条引用这里建好的授权。
-  const projectShares = new ProjectShareStore(
-    path.join(path.dirname(sessionsFile), 'project-shares.json'),
-    { projects, globalRoots: () => config.settings.workspaceRoots },
-  );
+  const projectShares = new ProjectShareStore(path.join(path.dirname(sessionsFile), 'project-shares.json'), {
+    projects,
+    globalRoots: () => config.settings.workspaceRoots,
+  });
   try {
     projectShares.load();
   } catch (error) {
@@ -121,9 +120,7 @@ export function createCore({
   // 30 天的保留策略对最近 40 条永远不会生效。
   try {
     artifacts.prune({
-      protectedRunIds: [...store.runs.values()]
-        .filter((run) => !isTerminal(run.state))
-        .map((run) => run.id),
+      protectedRunIds: [...store.runs.values()].filter((run) => !isTerminal(run.state)).map((run) => run.id),
     });
   } catch (error) {
     // 索引写在只读目录 / 磁盘满不该让整个应用起不来。元数据可以重建，
@@ -146,7 +143,13 @@ export function createCore({
   // 可能正写着，检查点必须能独立、原子地更新；跑完也就该删，不占历史空间。
   const checkpoints = new CheckpointStore(path.join(path.dirname(sessionsFile), 'checkpoints'));
   const orchestrator = new Orchestrator({
-    store, config, board, bridge, projects, checkpoints, projectShares,
+    store,
+    config,
+    board,
+    bridge,
+    projects,
+    checkpoints,
+    projectShares,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后
@@ -169,8 +172,20 @@ export function createCore({
   }
 
   const core = {
-    config, store, board, orchestrator, bridge, artifacts, projects, workspaces, workflows,
-    checkpoints, recovery, triggers, audit, projectShares,
+    config,
+    store,
+    board,
+    orchestrator,
+    bridge,
+    artifacts,
+    projects,
+    workspaces,
+    workflows,
+    checkpoints,
+    recovery,
+    triggers,
+    audit,
+    projectShares,
   };
   // 调度器要读 core 里的模板与编排层，而 core 又要把它挂出去：先建对象再挂，
   // 避免两边互相构造。

@@ -41,9 +41,7 @@ async function boot(t, run) {
 const RUN = {
   id: 'run_output01',
   cwd: '',
-  steps: [
-    { id: 's1', state: 'COMPLETED', output: 'x'.repeat(8000) },
-  ],
+  steps: [{ id: 's1', state: 'COMPLETED', output: 'x'.repeat(8000) }],
   synthesis: null,
   materials: [],
 };
@@ -118,7 +116,13 @@ test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', 
     linked = false;
   }
   if (linked) {
-    materials.push({ id: 'M3', name: 'link.png', path: 'link.png', mediaType: 'image/png', mediaCategory: 'image' });
+    materials.push({
+      id: 'M3',
+      name: 'link.png',
+      path: 'link.png',
+      mediaType: 'image/png',
+      mediaCategory: 'image',
+    });
   }
   const run = { ...RUN, cwd: dir, materials };
   const { base, token } = await boot(t, run);

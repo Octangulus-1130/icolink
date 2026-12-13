@@ -88,12 +88,20 @@ export class ExtractPool {
    *   永远 resolve（不 reject）：一次抽不出文本不该让整批上传变成异常。
    */
   extract(buffer, name, { timeoutMs, signal, kind = '' } = {}) {
-    if (this.#closed) return Promise.resolve(failed(EXTRACT_STATUS.CRASHED, 'extract_pool_closed', '抽取池已关闭'));
+    if (this.#closed)
+      return Promise.resolve(failed(EXTRACT_STATUS.CRASHED, 'extract_pool_closed', '抽取池已关闭'));
     if (!Buffer.isBuffer(buffer) || !buffer.length) return Promise.resolve({ status: EXTRACT_STATUS.EMPTY });
     if (buffer.length > this.#limits.maxBytesPerTask) {
-      return Promise.resolve(failed(EXTRACT_STATUS.TOO_LARGE, 'extract_too_large', `附件超过 ${this.#limits.maxBytesPerTask} 字节`));
+      return Promise.resolve(
+        failed(
+          EXTRACT_STATUS.TOO_LARGE,
+          'extract_too_large',
+          `附件超过 ${this.#limits.maxBytesPerTask} 字节`,
+        ),
+      );
     }
-    if (signal?.aborted) return Promise.resolve(failed(EXTRACT_STATUS.CANCELLED, 'extract_cancelled', '上传已取消'));
+    if (signal?.aborted)
+      return Promise.resolve(failed(EXTRACT_STATUS.CANCELLED, 'extract_cancelled', '上传已取消'));
 
     return new Promise((resolve) => {
       const job = {
@@ -140,19 +148,22 @@ export class ExtractPool {
     }
     const slots = [...this.#slots];
     this.#slots.clear();
-    await Promise.all(slots.map(async (slot) => {
-      // 正在跑的任务必须在这里结算：terminate 之后 'exit' 回调会因为 slot.dead
-      // 而跳过崩溃处理，于是那条 Promise 只能等自己的超时计时器——关池子却让
-      // 调用方多等 8 秒，是最容易被写成「偶发卡顿」的那种 bug。
-      if (slot.job) this.#settle(slot, failed(EXTRACT_STATUS.CANCELLED, 'extract_pool_closed', '抽取池已关闭'));
-      slot.dead = true;
-      this.#clearIdle(slot);
-      try {
-        await slot.worker.terminate();
-      } catch {
-        /* 已经死掉的线程 terminate 会抛，收尾时不必再报 */
-      }
-    }));
+    await Promise.all(
+      slots.map(async (slot) => {
+        // 正在跑的任务必须在这里结算：terminate 之后 'exit' 回调会因为 slot.dead
+        // 而跳过崩溃处理，于是那条 Promise 只能等自己的超时计时器——关池子却让
+        // 调用方多等 8 秒，是最容易被写成「偶发卡顿」的那种 bug。
+        if (slot.job)
+          this.#settle(slot, failed(EXTRACT_STATUS.CANCELLED, 'extract_pool_closed', '抽取池已关闭'));
+        slot.dead = true;
+        this.#clearIdle(slot);
+        try {
+          await slot.worker.terminate();
+        } catch {
+          /* 已经死掉的线程 terminate 会抛，收尾时不必再报 */
+        }
+      }),
+    );
   }
 
   #idleSlot() {
@@ -196,8 +207,14 @@ export class ExtractPool {
     }
     job.timer = setTimeout(() => {
       if (slot.job !== job) return;
-      this.#settle(slot, failed(EXTRACT_STATUS.TIMEOUT, 'extract_timeout',
-        `解析超过 ${Math.round(job.timeoutMs / 1000)} 秒仍未结束`));
+      this.#settle(
+        slot,
+        failed(
+          EXTRACT_STATUS.TIMEOUT,
+          'extract_timeout',
+          `解析超过 ${Math.round(job.timeoutMs / 1000)} 秒仍未结束`,
+        ),
+      );
       // 超时只能靠终止线程：同步解析没有能让它自己停下的检查点。
       this.#retire(slot);
     }, job.timeoutMs);
@@ -208,9 +225,18 @@ export class ExtractPool {
 
     try {
       // 注意：没有第二个参数（transferList）。见文件头的说明。
-      slot.worker.postMessage({ type: 'extract', id: job.id, name: job.name, kind: job.kind, data: job.data });
+      slot.worker.postMessage({
+        type: 'extract',
+        id: job.id,
+        name: job.name,
+        kind: job.kind,
+        data: job.data,
+      });
     } catch (error) {
-      this.#settle(slot, failed(EXTRACT_STATUS.CRASHED, 'extract_post_failed', String(error?.message || error)));
+      this.#settle(
+        slot,
+        failed(EXTRACT_STATUS.CRASHED, 'extract_post_failed', String(error?.message || error)),
+      );
       this.#retire(slot);
     }
   }
@@ -223,8 +249,11 @@ export class ExtractPool {
     if (message.type !== 'result') return;
     let outcome;
     if (!message.ok) {
-      outcome = failed(EXTRACT_STATUS.CRASHED, message.error?.code || 'extract_failed',
-        message.error?.message || '解析器报错');
+      outcome = failed(
+        EXTRACT_STATUS.CRASHED,
+        message.error?.code || 'extract_failed',
+        message.error?.message || '解析器报错',
+      );
     } else if (!message.result) {
       outcome = { status: EXTRACT_STATUS.EMPTY };
     } else {

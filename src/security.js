@@ -25,7 +25,8 @@ function normalize(value) {
  * 目录共享不逐层扫描——那要在每次建授权时遍历整棵树，成本与收益不成比例；
  * 文档里写清「共享目录里的 .env 会被读走」，让用户自己决定。
  */
-export const SENSITIVE_FILE_RE = /(^|[\\/])(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..*)?|\.npmrc|\.netrc|secrets?\.(?:json|ya?ml|txt)|[^\\/]+\.(?:pem|key|p12|pfx|jks))$/i;
+export const SENSITIVE_FILE_RE =
+  /(^|[\\/])(?:\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?|credentials(?:\..*)?|\.npmrc|\.netrc|secrets?\.(?:json|ya?ml|txt)|[^\\/]+\.(?:pem|key|p12|pfx|jks))$/i;
 
 export function isInsideRoot(root, target) {
   const base = normalize(root);
@@ -152,7 +153,11 @@ export function assertCwd(requested, roots, options = {}) {
 export function authorizeCwd(requested, roots, options = {}) {
   const fullAccess = options.fullAccess === true;
   if (!fullAccess && (!Array.isArray(roots) || roots.length === 0)) {
-    throw new HttpError(500, '没有可用的工作目录：请在工作空间里添加一个具体目录（不能是磁盘根或主目录）', 'roots_empty');
+    throw new HttpError(
+      500,
+      '没有可用的工作目录：请在工作空间里添加一个具体目录（不能是磁盘根或主目录）',
+      'roots_empty',
+    );
   }
   const real = resolveExistingDir(requested);
   if (fullAccess) return { real, root: real, fullAccess: true };
@@ -180,18 +185,18 @@ export function authorizeCwd(requested, roots, options = {}) {
 export function hostAllowed(hostHeader, port) {
   if (typeof hostHeader !== 'string' || !hostHeader) return false;
   const host = hostHeader.trim().toLowerCase();
-  return host === `127.0.0.1:${port}`
-    || host === `localhost:${port}`
-    || host === `[::1]:${port}`;
+  return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
 }
 
 /** 状态变更请求必须是同源页面发起的，挡掉跨站表单与 fetch。 */
 export function originAllowed(originHeader, port) {
   if (!originHeader) return true; // 非浏览器客户端（curl / MCP）不带 Origin
   const value = String(originHeader).trim().toLowerCase();
-  return value === `http://127.0.0.1:${port}`
-    || value === `http://localhost:${port}`
-    || value === `http://[::1]:${port}`;
+  return (
+    value === `http://127.0.0.1:${port}` ||
+    value === `http://localhost:${port}` ||
+    value === `http://[::1]:${port}`
+  );
 }
 
 export const SECURITY_HEADERS = {

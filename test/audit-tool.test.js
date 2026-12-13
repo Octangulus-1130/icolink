@@ -36,9 +36,7 @@ function userToolResult(id, isError = false) {
   return line({
     type: 'user',
     message: {
-      content: [
-        { type: 'tool_result', tool_use_id: id, is_error: isError, content: '读到了 3 行' },
-      ],
+      content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: '读到了 3 行' }],
     },
   });
 }
@@ -46,11 +44,17 @@ function userToolResult(id, isError = false) {
 function readRecords(dir) {
   const auditDir = path.join(dir, 'audit');
   if (!fs.existsSync(auditDir)) return [];
-  return fs.readdirSync(auditDir)
+  return fs
+    .readdirSync(auditDir)
     .filter((name) => name.endsWith('.jsonl'))
     .sort()
-    .flatMap((name) => fs.readFileSync(path.join(auditDir, name), 'utf8')
-      .split('\n').filter(Boolean).map((item) => JSON.parse(item)));
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(auditDir, name), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((item) => JSON.parse(item)),
+    );
 }
 
 test('解析器：tool_use 与 tool_result 配对后回调一次，带工具名与参数键名', () => {
@@ -98,7 +102,10 @@ test('解析器：纯文本格式没有工具事件，也不报错', () => {
 test('解析器：文本输出不受影响，工具噪声仍然不进正文', () => {
   const parser = createStreamParser('claude-json', { onTool: () => {} });
   const segments = parser.push(assistantToolUse('toolu_4', 'Read', { file_path: '/tmp/a.md' }));
-  assert.deepEqual(segments.map((item) => item.text), ['我先看一下。\n']);
+  assert.deepEqual(
+    segments.map((item) => item.text),
+    ['我先看一下。\n'],
+  );
 });
 
 test('接线：recordToolCall 落一条 tool.call，参数值不进审计', (t) => {
@@ -121,7 +128,12 @@ test('接线：recordToolCall 落一条 tool.call，参数值不进审计', (t) 
   });
 
   const record = readRecords(dir).find((item) => item.event === 'tool.call');
-  assert.ok(record, `应落一条 tool.call，实际：${readRecords(dir).map((x) => x.event).join(',')}`);
+  assert.ok(
+    record,
+    `应落一条 tool.call，实际：${readRecords(dir)
+      .map((x) => x.event)
+      .join(',')}`,
+  );
   assert.equal(record.type, 'tool');
   assert.equal(record.outcome, 'ok');
   assert.equal(record.scope.runId, run.id);
@@ -142,7 +154,13 @@ test('接线：工具失败记为 failed，未知 run 不抛', (t) => {
 
   const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['claude'] });
   const step = store.addStep(run.id, { harnessId: 'claude', name: '成员一' });
-  store.recordToolCall(run.id, step.id, { name: 'Bash', argKeys: ['command'], ms: 30, ok: false, phase: 'end' });
+  store.recordToolCall(run.id, step.id, {
+    name: 'Bash',
+    argKeys: ['command'],
+    ms: 30,
+    ok: false,
+    phase: 'end',
+  });
   store.recordToolCall('run_missing', 'stp_missing', { name: 'Read', phase: 'end' });
 
   const records = readRecords(dir).filter((item) => item.event === 'tool.call');
@@ -221,7 +239,8 @@ test('审计：工具名与参数键名只留标识符形态，凭据形态的�
   });
 
   const file = path.join(dir, 'audit');
-  const record = fs.readdirSync(file)
+  const record = fs
+    .readdirSync(file)
     .filter((name) => name.endsWith('.jsonl'))
     .flatMap((name) => fs.readFileSync(path.join(file, name), 'utf8').split('\n').filter(Boolean))
     .map((line) => JSON.parse(line))

@@ -43,7 +43,10 @@ test.after(() => {
   for (const dir of TEMP_DIRS.splice(0)) {
     try {
       fs.rmSync(dir, {
-        recursive: true, force: true, maxRetries: 20, retryDelay: 50,
+        recursive: true,
+        force: true,
+        maxRetries: 20,
+        retryDelay: 50,
       });
     } catch {
       /* 清理失败不该再让一次已经跑完的测试变红 */
@@ -64,7 +67,9 @@ async function boot(t, { roots, manager, store = { get: () => null } }) {
   const started = await startServer({ core, token, port: 0 });
   // 必须 await：Node 20 上只是「返回」一个 close Promise 时，文件结束时
   // keep-alive 连接还没收完，整组测试会挂到超时。
-  t.after(async () => { await started.close(); });
+  t.after(async () => {
+    await started.close();
+  });
   const base = `http://127.0.0.1:${started.port}`;
   const auth = { Authorization: `Bearer ${token}` };
   return { base, auth, core };
@@ -83,10 +88,9 @@ test('U04 下载原件：越过 2 MB 预览窗口也能拿到完整字节', asyn
   const { base, auth } = await boot(t, { roots: [dir], manager });
 
   // 预览只读窗口：超过 2 MB 就标 partial，这是下载存在的理由。
-  const preview = await (await fetch(
-    `${base}/api/artifacts/${entry.artifactId}/preview`,
-    { headers: auth },
-  )).json();
+  const preview = await (
+    await fetch(`${base}/api/artifacts/${entry.artifactId}/preview`, { headers: auth })
+  ).json();
   assert.equal(preview.partial, true);
 
   const anon = await fetch(`${base}/api/artifacts/${entry.artifactId}/download`);
@@ -135,7 +139,9 @@ test('P-306 预览需要令牌；带令牌时按 offset/limit 返回一页', asy
   const missing = await fetch(`${base}/api/artifacts/art_${'0'.repeat(16)}/preview`, { headers: auth });
   assert.equal(missing.status, 404, '找不到就是 404，不是 500');
 
-  const invalid = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview?offset=abc`, { headers: auth });
+  const invalid = await fetch(`${base}/api/artifacts/${entry.artifactId}/preview?offset=abc`, {
+    headers: auth,
+  });
   assert.equal(invalid.status, 200, '写坏的 offset 回落到 0，不该让预览整体失败');
 });
 
@@ -194,7 +200,10 @@ test('P-304 运行产出接口按需登记，并把「文件已被移走」如�
   assert.equal(body.artifacts.length, 1);
   assert.equal(body.artifacts[0].name, 'out.md');
   assert.equal(body.artifacts[0].scope, 'output');
-  assert.deepEqual(body.skipped.map((item) => item.reason), ['missing']);
+  assert.deepEqual(
+    body.skipped.map((item) => item.reason),
+    ['missing'],
+  );
 
   const list = await fetch(`${base}/api/artifacts?runId=${run.id}`, { headers: auth });
   const listed = await list.json();
@@ -208,16 +217,18 @@ test('P-304 索引指向授权范围外的文件时，预览返回 403 而不是
   const file = path.join(outside, 'secret.txt');
   fs.writeFileSync(file, '不该被读到');
   const registry = new ArtifactRegistry(path.join(root, 'index.json'));
-  registry.upsertMany([{
-    artifactId: artifactIdOf(file),
-    scope: 'input',
-    name: 'secret.txt',
-    mediaType: 'text/plain',
-    size: 15,
-    path: file,
-    createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
-  }]);
+  registry.upsertMany([
+    {
+      artifactId: artifactIdOf(file),
+      scope: 'input',
+      name: 'secret.txt',
+      mediaType: 'text/plain',
+      size: 15,
+      path: file,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    },
+  ]);
   const manager = new ArtifactManager({ registry, resolveRoots: () => [root] });
   const { base, auth } = await boot(t, { roots: [root], manager });
 
@@ -260,10 +271,12 @@ test('P-306 用别名路径登记的附件，preview 仍能按真实路径读回
     file: path.join(base, 'index.json'),
     resolveRoots: () => [real],
   });
-  const [entry] = await manager.registerUploads([{
-    name: 'note.txt',
-    path: path.join(alias, 'sub', 'note.txt'),
-  }]);
+  const [entry] = await manager.registerUploads([
+    {
+      name: 'note.txt',
+      path: path.join(alias, 'sub', 'note.txt'),
+    },
+  ]);
   assert.match(entry.artifactId, /^art_[a-f0-9]{16}$/, '别名路径必须拿得到 artifactId');
 
   const { base: url, auth } = await boot(t, { roots: [real], manager });

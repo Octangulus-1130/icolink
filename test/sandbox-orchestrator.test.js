@@ -19,8 +19,16 @@ import { Store } from '../src/store.js';
 function tempStore(t) {
   const file = path.join(os.tmpdir(), `icolink-sbx-orch-${randomUUID()}.json`);
   t.after(() => {
-    try { fs.unlinkSync(file); } catch { /* 可能没落盘 */ }
-    try { fs.rmSync(`${file}.runs`, { recursive: true, force: true }); } catch { /* 可能没建 */ }
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* 可能没落盘 */
+    }
+    try {
+      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 可能没建 */
+    }
   });
   return new Store(file);
 }
@@ -41,8 +49,14 @@ function fakeConfig(roots, settings = {}) {
 }
 
 const OK_STEP = {
-  state: 'COMPLETED', reason: 'ok', output: '好了', exitCode: 0,
-  durationMs: 3, error: '', truncated: false, stdinMode: true,
+  state: 'COMPLETED',
+  reason: 'ok',
+  output: '好了',
+  exitCode: 0,
+  durationMs: 3,
+  error: '',
+  truncated: false,
+  stdinMode: true,
 };
 
 async function waitRun(store, id) {
@@ -62,14 +76,24 @@ test('A-407 设置要求隔离但本机没有机制：start() 直接 409，且�
     config: fakeConfig(roots, { sandbox: { mode: 'required' } }),
     board: null,
     // 确定性模拟「本机没有机制」，不依赖跑测试的机器装没装 bwrap。
-    sandboxProbe: () => ({ platform: 'test', best: '', levels: [], note: '本机没有可用机制', mechanisms: [] }),
+    sandboxProbe: () => ({
+      platform: 'test',
+      best: '',
+      levels: [],
+      note: '本机没有可用机制',
+      mechanisms: [],
+    }),
     execute: async () => OK_STEP,
   });
 
   await assert.rejects(
-    () => orchestrator.start({
-      prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0],
-    }),
+    () =>
+      orchestrator.start({
+        prompt: 'x',
+        harnessIds: ['a'],
+        mode: 'broadcast',
+        cwd: roots[0],
+      }),
     (error) => error.status === 409 && error.code === 'sandbox_unavailable',
   );
   const [run] = store.list(5);
@@ -87,7 +111,11 @@ test('A-407 策略生效：计划传给执行器，只读目录含工作区根�
     config: fakeConfig(roots, { sandbox: { mode: 'required', allowNetwork: false } }),
     board: null,
     sandboxProbe: () => ({
-      platform: 'test', best: 'bwrap', levels: ['filesystem', 'network', 'process'], note: '', mechanisms: [],
+      platform: 'test',
+      best: 'bwrap',
+      levels: ['filesystem', 'network', 'process'],
+      note: '',
+      mechanisms: [],
     }),
     execute: async (options) => {
       seen.push(options.sandbox);
@@ -96,7 +124,10 @@ test('A-407 策略生效：计划传给执行器，只读目录含工作区根�
   });
 
   const started = await orchestrator.start({
-    prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: roots[0],
+    prompt: 'x',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd: roots[0],
   });
   await waitRun(store, started.id);
 
@@ -130,7 +161,11 @@ test('A-407 完全访问绕过沙箱，但结论写明「未隔离」', async (t
     board: null,
     // 即使本机有机制，完全访问也不该套沙箱。
     sandboxProbe: () => ({
-      platform: 'test', best: 'bwrap', levels: ['filesystem'], note: '', mechanisms: [],
+      platform: 'test',
+      best: 'bwrap',
+      levels: ['filesystem'],
+      note: '',
+      mechanisms: [],
     }),
     execute: async (options) => {
       seen.push(options.sandbox);

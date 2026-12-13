@@ -35,24 +35,32 @@ function tempDir(t, prefix = 'icolink-lim-') {
 }
 
 const OK_DETECTION = {
-  available: true, command: '/usr/bin/systemd-run', backend: 'systemd-run', note: '',
+  available: true,
+  command: '/usr/bin/systemd-run',
+  backend: 'systemd-run',
+  note: '',
 };
 const NONE_DETECTION = {
-  available: false, command: '', backend: '', note: '没有 systemd-run',
+  available: false,
+  command: '',
+  backend: '',
+  note: '没有 systemd-run',
 };
 
 test('A-407 资源上限：归一化会夹紧，0 表示不限', () => {
   assert.deepEqual(normalizeResourceLimits({}), { memoryMb: 0, tasks: 0, cpuPercent: 0 });
   assert.equal(limitsRequested({}), false);
-  assert.deepEqual(
-    normalizeResourceLimits({ memoryMb: 512, tasks: 32, cpuPercent: 150 }),
-    { memoryMb: 512, tasks: 32, cpuPercent: 150 },
-  );
+  assert.deepEqual(normalizeResourceLimits({ memoryMb: 512, tasks: 32, cpuPercent: 150 }), {
+    memoryMb: 512,
+    tasks: 32,
+    cpuPercent: 150,
+  });
   // 负数与非法值都回落到 0；超上限被夹到边界。
-  assert.deepEqual(
-    normalizeResourceLimits({ memoryMb: -1, tasks: 'x', cpuPercent: 99999 }),
-    { memoryMb: 0, tasks: 0, cpuPercent: 400 },
-  );
+  assert.deepEqual(normalizeResourceLimits({ memoryMb: -1, tasks: 'x', cpuPercent: 99999 }), {
+    memoryMb: 0,
+    tasks: 0,
+    cpuPercent: 400,
+  });
 });
 
 test('A-407 资源上限：探测按平台给结论，没有后端时说明原因', () => {
@@ -89,7 +97,10 @@ test('A-407 资源上限：参数构造把三项限制拼成 -p，并原样承�
 
 test('A-407 资源上限：没要求或未知后端时不构造（调用方按不支持处理）', () => {
   assert.equal(buildLimitedCommand({ command: 'x', args: [], limits: {} }), null);
-  assert.equal(buildLimitedCommand({ command: 'x', args: [], limits: { memoryMb: 1 }, backend: 'nope' }), null);
+  assert.equal(
+    buildLimitedCommand({ command: 'x', args: [], limits: { memoryMb: 1 }, backend: 'nope' }),
+    null,
+  );
 });
 
 test('A-407 资源上限：运行时探测要做真实自检，不认「只是有二进制」', async () => {
@@ -283,14 +294,23 @@ test('A-407 编排层：设置要求上限且后端可用时，计划传给执�
   const dir = tempDir(t);
   const store = new Store(path.join(os.tmpdir(), `icolink-lim-orch-${randomUUID()}.json`));
   t.after(() => {
-    try { fs.unlinkSync(store.file || ''); } catch { /* 忽略 */ }
+    try {
+      fs.unlinkSync(store.file || '');
+    } catch {
+      /* 忽略 */
+    }
   });
   const seen = [];
   const harness = { id: 'a', name: '甲', monogram: '甲', detected: true, timeoutMs: 60_000 };
   const orchestrator = new Orchestrator({
     store,
     config: {
-      settings: { maxConcurrent: 2, defaultTimeoutMs: 60_000, workspaceRoots: [dir], resourceLimits: { memoryMb: 256 } },
+      settings: {
+        maxConcurrent: 2,
+        defaultTimeoutMs: 60_000,
+        workspaceRoots: [dir],
+        resourceLimits: { memoryMb: 256 },
+      },
       findHarness: (id) => (id === 'a' ? harness : null),
       runtimeSecrets: () => ({}),
     },
@@ -299,13 +319,22 @@ test('A-407 编排层：设置要求上限且后端可用时，计划传给执�
     execute: async (options) => {
       seen.push(options.limitsPolicy);
       return {
-        state: 'COMPLETED', reason: 'ok', output: '好了', exitCode: 0,
-        durationMs: 3, error: '', truncated: false, stdinMode: true,
+        state: 'COMPLETED',
+        reason: 'ok',
+        output: '好了',
+        exitCode: 0,
+        durationMs: 3,
+        error: '',
+        truncated: false,
+        stdinMode: true,
       };
     },
   });
   const started = await orchestrator.start({
-    prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: dir,
+    prompt: 'x',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd: dir,
   });
   for (let index = 0; index < 400; index += 1) {
     const run = store.get(started.id);
@@ -335,9 +364,14 @@ test('A-407 编排层：要求上限但本机不支持时 start() 直接 409', a
     },
   });
   await assert.rejects(
-    () => orchestrator.start({
-      prompt: 'x', harnessIds: ['a'], mode: 'broadcast', cwd: dir, resourceLimits: { memoryMb: 256 },
-    }),
+    () =>
+      orchestrator.start({
+        prompt: 'x',
+        harnessIds: ['a'],
+        mode: 'broadcast',
+        cwd: dir,
+        resourceLimits: { memoryMb: 256 },
+      }),
     (error) => error.status === 409 && error.code === 'resource_limits_unavailable',
   );
 });
@@ -346,11 +380,23 @@ test('A-407 编排层：最终汇总也是一次真实 CLI，必须带同一份�
   const dir = tempDir(t);
   const store = new Store(path.join(os.tmpdir(), `icolink-lim-synth-${randomUUID()}.json`));
   t.after(() => {
-    try { fs.unlinkSync(store.file || ''); } catch { /* 忽略 */ }
-    try { fs.rmSync(`${store.file}.runs`, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    try {
+      fs.unlinkSync(store.file || '');
+    } catch {
+      /* 忽略 */
+    }
+    try {
+      fs.rmSync(`${store.file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 忽略 */
+    }
   });
   const harness = (id, name) => ({
-    id, name, monogram: name.slice(0, 1), detected: true, timeoutMs: 60_000,
+    id,
+    name,
+    monogram: name.slice(0, 1),
+    detected: true,
+    timeoutMs: 60_000,
   });
   const seen = [];
   const orchestrator = new Orchestrator({
@@ -379,14 +425,19 @@ test('A-407 编排层：最终汇总也是一次真实 CLI，必须带同一份�
         truncated: false,
         stdinMode: true,
         // 与 runner 一致：把这次 spawn 的隔离结论带回来，记录层才能落盘。
-        limits: options.limitsPolicy?.mode === 'enforced'
-          ? { mode: 'enforced', backend: options.limitsPolicy.backend, limits: options.limitsPolicy.limits }
-          : { mode: 'off' },
+        limits:
+          options.limitsPolicy?.mode === 'enforced'
+            ? { mode: 'enforced', backend: options.limitsPolicy.backend, limits: options.limitsPolicy.limits }
+            : { mode: 'off' },
       };
     },
   });
   const started = await orchestrator.start({
-    prompt: 'x', harnessIds: ['a', 'b'], mode: 'broadcast', cwd: dir, synthesize: true,
+    prompt: 'x',
+    harnessIds: ['a', 'b'],
+    mode: 'broadcast',
+    cwd: dir,
+    synthesize: true,
   });
   for (let index = 0; index < 400; index += 1) {
     const run = store.get(started.id);

@@ -14,7 +14,14 @@ export const AUDIT_SCHEMA_VERSION = 1;
 
 /** 封闭词表：新增类型必须同时改这里与读侧的分组，不能靠自由字符串。 */
 export const AUDIT_TYPES = Object.freeze([
-  'run', 'agent', 'tool', 'budget', 'perm', 'error', 'recovery', 'audit',
+  'run',
+  'agent',
+  'tool',
+  'budget',
+  'perm',
+  'error',
+  'recovery',
+  'audit',
 ]);
 
 export const AUDIT_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'skipped', 'unknown']);
@@ -49,9 +56,7 @@ function id(value) {
 function normalizeScope(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out = {};
-  for (const key of [
-    'runId', 'projectId', 'stepId', 'taskId', 'parentRunId', 'triggerId',
-  ]) {
+  for (const key of ['runId', 'projectId', 'stepId', 'taskId', 'parentRunId', 'triggerId']) {
     const value = id(raw[key]);
     if (value) out[key] = value;
   }
@@ -68,9 +73,7 @@ function normalizeScope(raw) {
 
 function normalizeActor(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const kind = ['user', 'mcp', 'trigger', 'orchestrator', 'cli', 'system'].includes(raw.kind)
-    ? raw.kind
-    : '';
+  const kind = ['user', 'mcp', 'trigger', 'orchestrator', 'cli', 'system'].includes(raw.kind) ? raw.kind : '';
   if (!kind) return null;
   const out = { kind };
   const who = text(raw.id, 40);

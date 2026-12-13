@@ -18,11 +18,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 
-import {
-  Orchestrator,
-  envPolicyFor,
-  resolvePermissionPolicy,
-} from '../src/orchestrator.js';
+import { Orchestrator, envPolicyFor, resolvePermissionPolicy } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 import { authorizeCwd } from '../src/security.js';
 import { handleUpload, UPLOAD_LIMITS, resetUploadSlotsForTest } from '../src/uploads.js';
@@ -112,13 +108,14 @@ test('S-111 默认关闭：设置没允许时申请完全访问直接拒绝，�
   });
 
   await assert.rejects(
-    () => orchestrator.start({
-      prompt: '做点事',
-      harnessIds: ['a'],
-      cwd: outer,
-      fullAccess: true,
-      acknowledgeFullAccess: true,
-    }),
+    () =>
+      orchestrator.start({
+        prompt: '做点事',
+        harnessIds: ['a'],
+        cwd: outer,
+        fullAccess: true,
+        acknowledgeFullAccess: true,
+      }),
     (error) => error.status === 403 && error.code === 'full_access_disabled',
   );
   assert.equal(store.list().length, 0, '被拒的申请不能留下一条「排队中」的记录');
@@ -138,15 +135,17 @@ test('S-111 只认布尔 true：字符串、数字、设置里的 "true" 都不�
   }
   // 设置里的值同样只认布尔：配置文件被手改成 "true" 不能打开这道闸。
   assert.throws(
-    () => resolvePermissionPolicy({ fullAccess: true, acknowledgeFullAccess: true }, { allowFullAccess: 'true' }),
+    () =>
+      resolvePermissionPolicy({ fullAccess: true, acknowledgeFullAccess: true }, { allowFullAccess: 'true' }),
     (error) => error.code === 'full_access_disabled',
   );
   // 确认字段也一样：`acknowledgeFullAccess: 1` 不是「我确认了」。
   assert.throws(
-    () => resolvePermissionPolicy(
-      { fullAccess: true, acknowledgeFullAccess: 1 },
-      { allowFullAccess: true, workspaceRoots: [] },
-    ),
+    () =>
+      resolvePermissionPolicy(
+        { fullAccess: true, acknowledgeFullAccess: 1 },
+        { allowFullAccess: true, workspaceRoots: [] },
+      ),
     (error) => error.code === 'full_access_unacknowledged',
   );
 });
@@ -270,10 +269,15 @@ test('S-111 授权快照落盘：重启后仍能看出当时是谁批的，且�
 
   const orchestrator = new Orchestrator({
     store,
-    config: fakeConfig([harness('a', {
-      envPassthrough: ['ICOLINK_TEST_SECRET', 'SSH_AUTH_SOCK'],
-      envBlocked: ['HTTP_PROXY'],
-    })], { workspaceRoots: [root], allowFullAccess: true }),
+    config: fakeConfig(
+      [
+        harness('a', {
+          envPassthrough: ['ICOLINK_TEST_SECRET', 'SSH_AUTH_SOCK'],
+          envBlocked: ['HTTP_PROXY'],
+        }),
+      ],
+      { workspaceRoots: [root], allowFullAccess: true },
+    ),
     board: null,
     execute: async ({ harness: item }) => okStep(item),
   });
@@ -327,23 +331,25 @@ test('S-111 上传不接受完全访问：请求体里的 fullAccess 没有通�
   resetUploadSlotsForTest();
 
   const boundary = 'b-perm';
-  const body = Buffer.from([
-    `--${boundary}`,
-    'Content-Disposition: form-data; name="cwd"',
-    '',
-    outer,
-    `--${boundary}`,
-    'Content-Disposition: form-data; name="fullAccess"',
-    '',
-    'true',
-    `--${boundary}`,
-    'Content-Disposition: form-data; name="file"; filename="note.txt"',
-    'Content-Type: text/plain',
-    '',
-    'hello',
-    `--${boundary}--`,
-    '',
-  ].join('\r\n'));
+  const body = Buffer.from(
+    [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="cwd"',
+      '',
+      outer,
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="fullAccess"',
+      '',
+      'true',
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="note.txt"',
+      'Content-Type: text/plain',
+      '',
+      'hello',
+      `--${boundary}--`,
+      '',
+    ].join('\r\n'),
+  );
 
   const req = new PassThrough();
   req.on('error', () => {});
@@ -352,14 +358,15 @@ test('S-111 上传不接受完全访问：请求体里的 fullAccess 没有通�
 
   let received = null;
   await assert.rejects(
-    () => handleUpload(req, {
-      // 与 server 的 /api/upload 一致：不带 fullAccess 选项。
-      resolveCwd: (value) => {
-        received = value;
-        return authorizeCwd(value, [root]);
-      },
-      limits: { ...UPLOAD_LIMITS },
-    }),
+    () =>
+      handleUpload(req, {
+        // 与 server 的 /api/upload 一致：不带 fullAccess 选项。
+        resolveCwd: (value) => {
+          received = value;
+          return authorizeCwd(value, [root]);
+        },
+        limits: { ...UPLOAD_LIMITS },
+      }),
     (error) => error.status === 403 && error.code === 'cwd_forbidden',
   );
   // 解析器只把 cwd 交给落点决策，整张字段表（含 fullAccess）不往下传。

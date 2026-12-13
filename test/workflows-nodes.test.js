@@ -7,7 +7,10 @@ import path from 'node:path';
 import { startServer } from '../src/server.js';
 import { WorkflowStore } from '../src/workflows/store.js';
 import {
-  compileWorkflowTasks, normalizeTemplate, renderTemplate, validateTemplate,
+  compileWorkflowTasks,
+  normalizeTemplate,
+  renderTemplate,
+  validateTemplate,
 } from '../src/workflows/schema.js';
 import { evaluateCondition, matchOutput } from '../src/task-graph/condition.js';
 import { descendantsOf, planResumeWithCheck } from '../src/task-graph/resume.js';
@@ -191,9 +194,7 @@ test('A-404 条件求值：四种比较、取反、级联跳过与无法求值',
   assert.equal(matchOutput('结果 PASS', { op: 'contains', value: 'PASS', negate: true }), false);
   assert.equal(matchOutput('结果 FAIL', { op: 'contains', value: 'PASS', negate: true }), true);
 
-  const graph = new Map([
-    ['a', { id: 'a', status: 'COMPLETED', output: 'PASS', dependencies: [] }],
-  ]);
+  const graph = new Map([['a', { id: 'a', status: 'COMPLETED', output: 'PASS', dependencies: [] }]]);
   const get = (id) => graph.get(id) || null;
 
   const run = { id: 't', dependencies: ['a'], when: { ref: 'a', op: 'contains', value: 'PASS' } };
@@ -206,13 +207,15 @@ test('A-404 条件求值：四种比较、取反、级联跳过与无法求值',
   assert.equal(evaluateCondition({ id: 'v', dependencies: ['t2'] }, get, new Set(['t2'])).action, 'skip');
   // 条件引用的任务不存在：失败，而不是安静跳过。
   assert.equal(
-    evaluateCondition({ id: 'w', dependencies: [], when: { ref: 'ghost', op: 'contains', value: 'x' } }, get).action,
+    evaluateCondition({ id: 'w', dependencies: [], when: { ref: 'ghost', op: 'contains', value: 'x' } }, get)
+      .action,
     'fail',
   );
   // 引用存在但没成功。
   graph.set('c', { id: 'c', status: 'FAILED', output: '', dependencies: [] });
   assert.equal(
-    evaluateCondition({ id: 'z', dependencies: ['c'], when: { ref: 'c', op: 'contains', value: 'x' } }, get).action,
+    evaluateCondition({ id: 'z', dependencies: ['c'], when: { ref: 'c', op: 'contains', value: 'x' } }, get)
+      .action,
     'fail',
   );
 });
@@ -300,7 +303,10 @@ test('A-404 HTTP：带分支的模板启动时透传 when、reviewer 与 nodeMap
       start: async (input) => {
         started.push(input);
         return {
-          id: 'run_wfnode01', state: 'RUNNING', mode: input.mode, graph: input.graph,
+          id: 'run_wfnode01',
+          state: 'RUNNING',
+          mode: input.mode,
+          graph: input.graph,
         };
       },
     },
@@ -312,13 +318,17 @@ test('A-404 HTTP：带分支的模板启动时透传 when、reviewer 与 nodeMap
   const auth = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
 
   const created = await fetch(`${base}/api/workflows`, {
-    method: 'POST', headers: auth, body: JSON.stringify(branchSample()),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify(branchSample()),
   });
   assert.equal(created.status, 201, await created.clone().text());
   const { workflow } = await created.json();
 
   const response = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ params: { target: '登录模块' } }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ params: { target: '登录模块' } }),
   });
   assert.equal(response.status, 201, await response.clone().text());
   assert.equal(started.length, 1);
@@ -340,11 +350,15 @@ test('A-404 HTTP：重跑节点调用编排层并返回新运行', async (t) => 
       listHarnessesAsync: async () => [],
     },
     store: {
-      get: (id) => (id === 'run_rerun001'
-        ? {
-          id, state: 'COMPLETED', projectId: '', cwd: dir,
-        }
-        : null),
+      get: (id) =>
+        id === 'run_rerun001'
+          ? {
+              id,
+              state: 'COMPLETED',
+              projectId: '',
+              cwd: dir,
+            }
+          : null,
       storage: { readRun: () => null },
     },
     projects: { get: () => null, rootsFor: () => [dir] },
@@ -352,7 +366,12 @@ test('A-404 HTTP：重跑节点调用编排层并返回新运行', async (t) => 
       rerunTask: async (runId, taskId, options) => {
         calls.push({ runId, taskId, options });
         return {
-          id: 'run_rerun002', state: 'QUEUED', projectId: '', cwd: dir, steps: [], harnessIds: [],
+          id: 'run_rerun002',
+          state: 'QUEUED',
+          projectId: '',
+          cwd: dir,
+          steps: [],
+          harnessIds: [],
         };
       },
     },
@@ -364,7 +383,9 @@ test('A-404 HTTP：重跑节点调用编排层并返回新运行', async (t) => 
   const auth = { Authorization: `Bearer ${token}`, 'content-type': 'application/json' };
 
   const response = await fetch(`${base}/api/runs/run_rerun001/tasks/t2/rerun`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ note: '换个思路' }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ note: '换个思路' }),
   });
   assert.equal(response.status, 201, await response.clone().text());
   const body = await response.json();
@@ -389,7 +410,13 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
     graph: {
       tasks: [
         {
-          id: 'a', title: 'A', description: 'a', status: 'COMPLETED', output: '结果 PASS', dependencies: [], artifacts: [],
+          id: 'a',
+          title: 'A',
+          description: 'a',
+          status: 'COMPLETED',
+          output: '结果 PASS',
+          dependencies: [],
+          artifacts: [],
         },
         {
           id: 'b',
@@ -399,7 +426,10 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
           conditionEvaluated: true,
           dependencies: ['a'],
           when: {
-            ref: 'a', op: 'contains', value: 'PASS', negate: false,
+            ref: 'a',
+            op: 'contains',
+            value: 'PASS',
+            negate: false,
           },
           artifacts: [],
         },
@@ -413,7 +443,10 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
           conditionEvaluated: true,
           dependencies: ['a'],
           when: {
-            ref: 'a', op: 'contains', value: 'FAIL', negate: false,
+            ref: 'a',
+            op: 'contains',
+            value: 'FAIL',
+            negate: false,
           },
           artifacts: [],
         },
@@ -424,7 +457,10 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
   // 重跑 B：条件成立，但新图里没有 A，条件应在计划阶段判定并清空。
   const first = await planResumeWithCheck(run, { demote: ['b'], exists: async () => true });
   assert.equal(first.plan.ok, true, first.plan.problems.map((item) => item.detail).join('；'));
-  assert.deepEqual(first.plan.tasks.map((task) => task.id), ['b']);
+  assert.deepEqual(
+    first.plan.tasks.map((task) => task.id),
+    ['b'],
+  );
   assert.equal(first.plan.tasks[0].when, null);
 
   // 重跑 C：条件不成立，不执行；计划直接说明没有可执行的部分。
@@ -435,7 +471,8 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
 
   // 重跑条件上游：跳过的分支要复活并重新求值，不能被永久钉在 skipped。
   const revive = await planResumeWithCheck(run, {
-    demote: ['a', 'b', 'c'], exists: async () => true,
+    demote: ['a', 'b', 'c'],
+    exists: async () => true,
   });
   assert.equal(revive.plan.ok, true, revive.plan.problems.map((item) => item.detail).join('；'));
   assert.deepEqual(revive.plan.tasks.map((item) => item.id).sort(), ['a', 'b', 'c']);
@@ -448,7 +485,13 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
     graph: {
       tasks: [
         {
-          id: 'a', title: 'A', description: 'a', status: 'COMPLETED', output: 'PASS', dependencies: [], artifacts: [],
+          id: 'a',
+          title: 'A',
+          description: 'a',
+          status: 'COMPLETED',
+          output: 'PASS',
+          dependencies: [],
+          artifacts: [],
         },
         {
           id: 'd',
@@ -457,7 +500,10 @@ test('A-404 续跑：条件已在上游决定时，成立的节点不再带条�
           status: 'FAILED',
           dependencies: ['a'],
           when: {
-            ref: 'a', op: 'contains', value: 'PASS', negate: false,
+            ref: 'a',
+            op: 'contains',
+            value: 'PASS',
+            negate: false,
           },
           artifacts: [],
         },
@@ -538,14 +584,16 @@ test('A-404 条件格式：缺 ref 的 when 被拒绝，不静默变成无条件
     name: '坏条件',
     defaults: { harnesses: ['workbuddy'] },
     graph: {
-      tasks: [{
-        id: 't1',
-        kind: 'agent',
-        title: '任务',
-        description: '做点事',
-        assignedHarness: 'workbuddy',
-        when: { value: 'PASS' },
-      }],
+      tasks: [
+        {
+          id: 't1',
+          kind: 'agent',
+          title: '任务',
+          description: '做点事',
+          assignedHarness: 'workbuddy',
+          when: { value: 'PASS' },
+        },
+      ],
     },
   });
   const verdict = validateTemplate(template, { harnessIds: HARNESSES });
@@ -561,16 +609,37 @@ test('A-404 分支汇合：同时依赖两条分支的任务被拒绝，而不�
       tasks: [
         { id: 'a', kind: 'agent', title: 'A', description: '做 A', assignedHarness: 'workbuddy' },
         {
-          id: 'c1', kind: 'condition', title: '条件', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'],
+          id: 'c1',
+          kind: 'condition',
+          title: '条件',
+          condition: { op: 'contains', value: 'PASS' },
+          dependencies: ['a'],
         },
         {
-          id: 'b', kind: 'agent', title: 'B', description: '成立时', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: true },
+          id: 'b',
+          kind: 'agent',
+          title: 'B',
+          description: '成立时',
+          assignedHarness: 'workbuddy',
+          dependencies: ['c1'],
+          branch: { ref: 'c1', matches: true },
         },
         {
-          id: 'd', kind: 'agent', title: 'D', description: '不成立时', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: false },
+          id: 'd',
+          kind: 'agent',
+          title: 'D',
+          description: '不成立时',
+          assignedHarness: 'workbuddy',
+          dependencies: ['c1'],
+          branch: { ref: 'c1', matches: false },
         },
         {
-          id: 'e', kind: 'agent', title: '汇合', description: '两边都做完', assignedHarness: 'workbuddy', dependencies: ['b', 'd'],
+          id: 'e',
+          kind: 'agent',
+          title: '汇合',
+          description: '两边都做完',
+          assignedHarness: 'workbuddy',
+          dependencies: ['b', 'd'],
         },
       ],
     },
@@ -592,15 +661,34 @@ test('A-404 设计图随运行落盘：重开数据目录后仍能还原节点�
     graph: {
       tasks: [
         { id: 'a', title: '实现', description: '做', status: 'COMPLETED' },
-        { id: 'b', title: '发布', description: '发', status: 'COMPLETED', when: { ref: 'a', op: 'contains', value: 'PASS' } },
+        {
+          id: 'b',
+          title: '发布',
+          description: '发',
+          status: 'COMPLETED',
+          when: { ref: 'a', op: 'contains', value: 'PASS' },
+        },
       ],
       nodeMap: { c1: ['b'] },
     },
     design: {
       tasks: [
         { id: 'a', kind: 'agent', title: '实现', description: '做', position: { x: 1, y: 2 } },
-        { id: 'c1', kind: 'condition', title: '是否通过', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'] },
-        { id: 'b', kind: 'agent', title: '发布', description: '发', dependencies: ['c1'], branch: { ref: 'c1', matches: true } },
+        {
+          id: 'c1',
+          kind: 'condition',
+          title: '是否通过',
+          condition: { op: 'contains', value: 'PASS' },
+          dependencies: ['a'],
+        },
+        {
+          id: 'b',
+          kind: 'agent',
+          title: '发布',
+          description: '发',
+          dependencies: ['c1'],
+          branch: { ref: 'c1', matches: true },
+        },
       ],
       nodeMap: { a: ['a'], c1: ['b'], b: ['b'] },
     },
@@ -612,7 +700,10 @@ test('A-404 设计图随运行落盘：重开数据目录后仍能还原节点�
   assert.ok(reloaded?.design, '设计图要落盘');
   assert.equal(reloaded.design.tasks.length, 3);
   assert.equal(reloaded.design.tasks.find((node) => node.id === 'c1').kind, 'condition');
-  assert.deepEqual(reloaded.design.tasks.find((node) => node.id === 'b').branch, { ref: 'c1', matches: true });
+  assert.deepEqual(reloaded.design.tasks.find((node) => node.id === 'b').branch, {
+    ref: 'c1',
+    matches: true,
+  });
   assert.deepEqual(reloaded.design.tasks.find((node) => node.id === 'a').position, { x: 1, y: 2 });
   assert.deepEqual(reloaded.design.nodeMap, { a: ['a'], c1: ['b'], b: ['b'] });
 });
@@ -624,7 +715,10 @@ test('A-404 设计图清洗：普通运行不带设计图，坏数据被丢弃',
   assert.equal(plain.design, null, '普通运行不占这份体积');
 
   const broken = store.createRun({
-    prompt: 'y', mode: 'lead', cwd: dir, harnessIds: ['workbuddy'],
+    prompt: 'y',
+    mode: 'lead',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
     design: { tasks: [{ kind: 'agent' }, null, 'x'] },
   });
   assert.equal(broken.design, null, '没有 id 的节点不算设计图');
@@ -637,10 +731,20 @@ test('A-406 模板编译：可安全重跑标记传到执行任务上', () => {
     graph: {
       tasks: [
         {
-          id: 'a', kind: 'agent', title: '只读核对', description: '核对', assignedHarness: 'workbuddy', recoverySafe: true,
+          id: 'a',
+          kind: 'agent',
+          title: '只读核对',
+          description: '核对',
+          assignedHarness: 'workbuddy',
+          recoverySafe: true,
         },
         {
-          id: 'b', kind: 'agent', title: '写文件', description: '写', assignedHarness: 'workbuddy', dependencies: ['a'],
+          id: 'b',
+          kind: 'agent',
+          title: '写文件',
+          description: '写',
+          assignedHarness: 'workbuddy',
+          dependencies: ['a'],
         },
       ],
     },

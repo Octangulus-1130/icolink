@@ -100,9 +100,7 @@ export function browseProjectFiles(core, projectId, askedPath = '') {
       // 已经关掉了。
     }
   }
-  entries.sort((a, b) => (
-    a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)
-  ));
+  entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
 
   // 上一级：到项目根就停，不允许借「上一级」走出授权范围。
   let parent = null;

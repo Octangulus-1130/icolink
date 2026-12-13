@@ -32,7 +32,10 @@ test('A-408 文本材料：正文内联，状态是 text', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'notes.md');
   fs.writeFileSync(file, '# 说明\n这是一段文字');
-  const [item] = assembleMaterials([{ path: file, name: 'notes.md', textStatus: 'text', mediaCategory: 'text' }], { cwd: dir });
+  const [item] = assembleMaterials(
+    [{ path: file, name: 'notes.md', textStatus: 'text', mediaCategory: 'text' }],
+    { cwd: dir },
+  );
   assert.equal(item.id, 'M1');
   assert.equal(item.status, MATERIAL_STATUS.TEXT);
   assert.match(item.text, /这是一段文字/);
@@ -46,9 +49,19 @@ test('A-408 抽取材料：读纯文本副本，并保留两份路径的引用�
   const text = path.join(dir, 'report.pdf.extracted.txt');
   fs.writeFileSync(raw, '%PDF-1.4 fake');
   fs.writeFileSync(text, '抽取出来的正文');
-  const [item] = assembleMaterials([{
-    path: raw, name: 'report.pdf', textStatus: 'extracted', textPath: text, kind: 'pdf', mediaCategory: 'pdf',
-  }], { cwd: dir });
+  const [item] = assembleMaterials(
+    [
+      {
+        path: raw,
+        name: 'report.pdf',
+        textStatus: 'extracted',
+        textPath: text,
+        kind: 'pdf',
+        mediaCategory: 'pdf',
+      },
+    ],
+    { cwd: dir },
+  );
   assert.equal(item.status, MATERIAL_STATUS.EXTRACTED);
   assert.equal(item.text, '抽取出来的正文');
   assert.equal(item.textChars, 7);
@@ -60,9 +73,18 @@ test('A-408 图片：不是 unsupported，而是 image + 明确原因', (t) => {
   const dir = tempDir(t);
   const png = path.join(dir, 'shot.png');
   fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-  const items = assembleMaterials([{
-    path: png, name: 'shot.png', textStatus: 'unsupported', mediaCategory: 'image', mediaType: 'image/png',
-  }], { cwd: dir });
+  const items = assembleMaterials(
+    [
+      {
+        path: png,
+        name: 'shot.png',
+        textStatus: 'unsupported',
+        mediaCategory: 'image',
+        mediaType: 'image/png',
+      },
+    ],
+    { cwd: dir },
+  );
   assert.equal(items[0].status, MATERIAL_STATUS.IMAGE);
   assert.match(items[0].reason, /图片不做 OCR/);
   assert.equal(needsVision(items), true);
@@ -72,10 +94,13 @@ test('A-408 没有正文的解析结果：写明原因，不冒充读过', (t) =
   const dir = tempDir(t);
   const file = path.join(dir, 'scan.pdf');
   fs.writeFileSync(file, '%PDF-1.4');
-  const items = assembleMaterials([
-    { path: file, name: 'scan.pdf', textStatus: 'empty', mediaCategory: 'pdf' },
-    { path: file, name: 'timeout.pdf', textStatus: 'timeout', mediaCategory: 'pdf' },
-  ], { cwd: dir });
+  const items = assembleMaterials(
+    [
+      { path: file, name: 'scan.pdf', textStatus: 'empty', mediaCategory: 'pdf' },
+      { path: file, name: 'timeout.pdf', textStatus: 'timeout', mediaCategory: 'pdf' },
+    ],
+    { cwd: dir },
+  );
   assert.equal(items[0].status, MATERIAL_STATUS.EMPTY);
   assert.match(items[0].reason, /没有可信正文/);
   assert.equal(items[0].text, '');
@@ -93,10 +118,13 @@ test('A-408 路径越界与文件不存在：拒绝并说清原因', (t) => {
   const outsideDir = tempDir(t);
   const outside = path.join(outsideDir, 'secret.txt');
   fs.writeFileSync(outside, '不该被读到');
-  const items = assembleMaterials([
-    { path: outside, name: 'secret.txt', textStatus: 'text' },
-    { path: path.join(dir, 'missing.txt'), name: 'missing.txt', textStatus: 'text' },
-  ], { cwd: dir });
+  const items = assembleMaterials(
+    [
+      { path: outside, name: 'secret.txt', textStatus: 'text' },
+      { path: path.join(dir, 'missing.txt'), name: 'missing.txt', textStatus: 'text' },
+    ],
+    { cwd: dir },
+  );
   assert.equal(items[0].status, MATERIAL_STATUS.OUTSIDE);
   assert.match(items[0].reason, /工作目录内/);
   assert.equal(items[0].text, '');
@@ -167,14 +195,16 @@ test('A-408 段级预算：被切掉正文的材料要逐条标「有截断」�
 });
 
 test('A-408 段级预算：单份材料没被切时不该误标「有截断」', () => {
-  const items = [{
-    id: 'M1',
-    name: 'a.txt',
-    status: MATERIAL_STATUS.TEXT,
-    textChars: 100,
-    truncated: false,
-    text: 'y'.repeat(100),
-  }];
+  const items = [
+    {
+      id: 'M1',
+      name: 'a.txt',
+      status: MATERIAL_STATUS.TEXT,
+      textChars: 100,
+      truncated: false,
+      text: 'y'.repeat(100),
+    },
+  ];
   const prompt = buildMaterialsPrompt(items, { inlineText: true });
   assert.equal(prompt.includes('有截断'), false);
   assert.match(prompt, /<material id="M1">/);

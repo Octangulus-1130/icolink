@@ -26,9 +26,7 @@ function els() {
  *   confirmLabel?: string, cancelLabel?: string, danger?: boolean}} [options]
  * @returns {Promise<boolean>}
  */
-export function askConfirm({
-  title, message, detail = '', confirmLabel, cancelLabel, danger = false,
-} = {}) {
+export function askConfirm({ title, message, detail = '', confirmLabel, cancelLabel, danger = false } = {}) {
   return new Promise((resolve) => {
     const ui = els();
     if (!ui.dialog) {

@@ -116,10 +116,13 @@ test('空的 filename 段要跳过：没选文件时浏览器仍会送一段空�
 test('落盘写在 .icolink/uploads 下，同名文件加序号而不是覆盖', async () => {
   const cwd = tempDir();
   try {
-    const result = await saveUploads([
-      { name: 'same.txt', data: Buffer.from('one') },
-      { name: 'same.txt', data: Buffer.from('two') },
-    ], cwd);
+    const result = await saveUploads(
+      [
+        { name: 'same.txt', data: Buffer.from('one') },
+        { name: 'same.txt', data: Buffer.from('two') },
+      ],
+      cwd,
+    );
     assert.equal(result.files.length, 2);
     assert.equal(result.files[0].name, 'same.txt');
     assert.equal(result.files[1].name, 'same (1).txt');
@@ -195,7 +198,8 @@ test('并发上传同名文件时互不干扰：每批各自一个目录，内�
   try {
     const batches = await Promise.all(
       ['one', 'two', 'three', 'four', 'five'].map((text) =>
-        saveUploads([{ name: 'same.txt', data: Buffer.from(text) }], cwd)),
+        saveUploads([{ name: 'same.txt', data: Buffer.from(text) }], cwd),
+      ),
     );
     assert.equal(new Set(batches.map((item) => item.dir)).size, batches.length, '目录不能撞车');
     for (const [index, batch] of batches.entries()) {
@@ -212,10 +216,13 @@ test('单个文件超过上限时记进 skipped，不落盘', async () => {
   const cwd = tempDir();
   try {
     const oversized = Buffer.alloc(MAX_UPLOAD_FILE_BYTES + 1, 0x61);
-    const result = await saveUploads([
-      { name: 'huge.txt', data: oversized },
-      { name: 'ok.txt', data: Buffer.from('ok') },
-    ], cwd);
+    const result = await saveUploads(
+      [
+        { name: 'huge.txt', data: oversized },
+        { name: 'ok.txt', data: Buffer.from('ok') },
+      ],
+      cwd,
+    );
     assert.equal(result.files.length, 1, '只有超限的那个被挡下');
     assert.equal(result.files[0].name, 'ok.txt');
     assert.equal(result.skipped, 1);
@@ -233,10 +240,12 @@ function multipartBody(boundary, parts) {
   for (const part of parts) {
     chunks.push(Buffer.from(`--${boundary}\r\n`));
     if (part.filename !== undefined) {
-      chunks.push(Buffer.from(
-        `Content-Disposition: form-data; name="${part.name || 'file'}"; filename="${part.filename}"\r\n`
-        + 'Content-Type: application/octet-stream\r\n\r\n',
-      ));
+      chunks.push(
+        Buffer.from(
+          `Content-Disposition: form-data; name="${part.name || 'file'}"; filename="${part.filename}"\r\n` +
+            'Content-Type: application/octet-stream\r\n\r\n',
+        ),
+      );
       const data = part.data === undefined ? '' : part.data;
       chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(String(data)));
     } else {
@@ -356,7 +365,9 @@ test('S-104 第 65 个文件在解析阶段就被拒，且不再解析后面的�
   // 在第 65 个文件处停下，才会是 multipart_too_many_files。
   const padded = Buffer.concat([
     head.subarray(0, head.length - closing.length),
-    Buffer.from(`--${boundary}\r\nX-Pad: ${'a'.repeat(UPLOAD_LIMITS.headerBytes + 64)}\r\n\r\nv\r\n--${boundary}--\r\n`),
+    Buffer.from(
+      `--${boundary}\r\nX-Pad: ${'a'.repeat(UPLOAD_LIMITS.headerBytes + 64)}\r\n\r\nv\r\n--${boundary}--\r\n`,
+    ),
   ]);
   assert.throws(
     () => parseMultipart(padded, boundary),
@@ -450,7 +461,11 @@ test('S-105 绝对超时：一直在发数据也不能无限拖下去', async ()
 test('S-105 队列满直接拒绝，不把请求挂住', async () => {
   resetUploadSlotsForTest();
   const opts = uploadOpts(tmpdir(), {
-    parallel: 1, waiters: 1, queueMs: 5_000, idleMs: 5_000, totalMs: 5_000,
+    parallel: 1,
+    waiters: 1,
+    queueMs: 5_000,
+    idleMs: 5_000,
+    totalMs: 5_000,
   });
   const first = makeUploadReq(Buffer.from('x'), { hang: true });
   const firstDone = handleUpload(first, opts).catch((error) => error);
@@ -470,7 +485,11 @@ test('S-105 队列满直接拒绝，不把请求挂住', async () => {
 test('S-105 排队超时：等到上限还没轮到就放弃', async () => {
   resetUploadSlotsForTest();
   const opts = uploadOpts(tmpdir(), {
-    parallel: 1, waiters: 4, queueMs: 40, idleMs: 5_000, totalMs: 5_000,
+    parallel: 1,
+    waiters: 4,
+    queueMs: 40,
+    idleMs: 5_000,
+    totalMs: 5_000,
   });
   const first = makeUploadReq(Buffer.from('x'), { hang: true });
   const firstDone = handleUpload(first, opts).catch((error) => error);
@@ -599,13 +618,20 @@ test('S-106 检查与写入之间目录被换成链接：这次上传失败并�
         if (!makeDirLink(outside, dir)) return;
         swapped = true;
       },
-    }).then(() => null, (error_) => error_);
+    }).then(
+      () => null,
+      (error_) => error_,
+    );
 
     if (!swapped) {
       t.skip('当前环境不允许创建目录链接');
       return;
     }
-    assert.equal(error?.code, 'upload_dir_unsafe', '不能把「写到了外面」当成成功，也不能降级成「跳过这一条」');
+    assert.equal(
+      error?.code,
+      'upload_dir_unsafe',
+      '不能把「写到了外面」当成成功，也不能降级成「跳过这一条」',
+    );
     assert.equal(existsSync(path.join(outside, 'a.txt')), false, '写到外面的文件要回滚');
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -707,11 +733,9 @@ test('上传配额：已有 + 本批刚好等于上限时放行，不多算', as
   try {
     mkdirSync(path.join(uploads, 'old-batch'), { recursive: true });
     writeFileSync(path.join(uploads, 'old-batch', 'old.bin'), Buffer.alloc(40));
-    const result = await saveUploads(
-      [{ name: 'new.bin', data: Buffer.alloc(60) }],
-      cwd,
-      { uploadsBytes: 100 },
-    );
+    const result = await saveUploads([{ name: 'new.bin', data: Buffer.alloc(60) }], cwd, {
+      uploadsBytes: 100,
+    });
     assert.equal(result.files.length, 1);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
@@ -723,11 +747,7 @@ test('上传配额：并发批次不能各自按同一份旧占用一起通过',
   try {
     // 上限只装得下一个 60 B 批次。没有预留时，两个请求会同时读到 0 B
     // 然后都通过；有预留时第二个必须看见第一个的占用。
-    const batch = () => saveUploads(
-      [{ name: 'x.bin', data: Buffer.alloc(60) }],
-      cwd,
-      { uploadsBytes: 100 },
-    );
+    const batch = () => saveUploads([{ name: 'x.bin', data: Buffer.alloc(60) }], cwd, { uploadsBytes: 100 });
     const settled = await Promise.allSettled([batch(), batch()]);
     const ok = settled.filter((item) => item.status === 'fulfilled');
     const failed = settled.filter((item) => item.status === 'rejected');

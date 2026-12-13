@@ -19,8 +19,12 @@ export function nowIso() {
  * 哈希之后长度恒等，比较耗时才只与内容有关。
  */
 export function safeEqual(a, b) {
-  const left = createHash('sha256').update(String(a ?? ''), 'utf8').digest();
-  const right = createHash('sha256').update(String(b ?? ''), 'utf8').digest();
+  const left = createHash('sha256')
+    .update(String(a ?? ''), 'utf8')
+    .digest();
+  const right = createHash('sha256')
+    .update(String(b ?? ''), 'utf8')
+    .digest();
   return timingSafeEqual(left, right);
 }
 
@@ -336,10 +340,7 @@ export class StreamRedactor {
     let cut = this.buffer.length - holdback;
     // 退到最近的空白：凭据都是不含空白的连续串，切在空白处就保证没有任何
     // 一条凭据横跨切口。`{prompt}` 之类正常文本也因此不会被中间劈开。
-    const space = Math.max(
-      this.buffer.lastIndexOf(' ', cut),
-      this.buffer.lastIndexOf('\t', cut),
-    );
+    const space = Math.max(this.buffer.lastIndexOf(' ', cut), this.buffer.lastIndexOf('\t', cut));
     // 整行没有空白的长数据（一行压缩过的 JSON）不该被这条规则拖住：
     // 只有最近空白还在强制放行窗口内才采纳它。
     if (space > this.buffer.length - FORCE_FLUSH) cut = space + 1;

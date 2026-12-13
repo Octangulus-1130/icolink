@@ -21,13 +21,19 @@ test('关窗收尾：只挑没结束的运行，判据是 state', () => {
     run('run_d', 'FAILED'),
     run('run_e', 'PENDING'),
   ];
-  assert.deepEqual(activeRunsOf(runs).map((item) => item.id), ['run_a', 'run_b', 'run_e']);
+  assert.deepEqual(
+    activeRunsOf(runs).map((item) => item.id),
+    ['run_a', 'run_b', 'run_e'],
+  );
 });
 
 test('关窗收尾：没有 state 的记录不会被误当成活跃运行', () => {
   // 旧记录带的是 status；拿它判断会得出「在跑」，但那条运行其实早结束了。
   const runs = [{ id: 'run_x', status: 'running' }, null, {}, run('run_y', 'RUNNING')];
-  assert.deepEqual(activeRunsOf(runs).map((item) => item.id), ['run_y']);
+  assert.deepEqual(
+    activeRunsOf(runs).map((item) => item.id),
+    ['run_y'],
+  );
 });
 
 test('关窗收尾：非数组/空值不抛错', () => {

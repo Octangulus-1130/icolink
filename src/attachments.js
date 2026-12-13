@@ -105,19 +105,23 @@ export function classifyAttachment(buffer, name, { maxBytes = ATTACHMENT_LIMITS.
  *   `deadline` 是整批上传的截止时间戳（毫秒）。到点之后不再排队。
  * @returns {Promise<object>} 永远 resolve：解析失败是一条状态，不是异常。
  */
-export async function preprocessAttachment(buffer, name, {
-  deadline = 0,
-  timeoutMs = ATTACHMENT_LIMITS.timeoutMs,
-  maxBytes = ATTACHMENT_LIMITS.maxExtractBytes,
-  // OCR（A-408）：只有真的落盘拿到路径时才能跑（引擎按文件读）。
-  // 注入点是为了测试——本机没装 tesseract 时也要能验证接线。
-  filePath = '',
-  ocrImpl = runOcr,
-  ocrDetection = null,
-  ocrMaxBytes = OCR_LIMITS.maxBytes,
-  // 这一批还剩几张可 OCR（由上传流程递减）。用完就明确记一笔，不静默跳过。
-  ocrBudget = Number.POSITIVE_INFINITY,
-} = {}) {
+export async function preprocessAttachment(
+  buffer,
+  name,
+  {
+    deadline = 0,
+    timeoutMs = ATTACHMENT_LIMITS.timeoutMs,
+    maxBytes = ATTACHMENT_LIMITS.maxExtractBytes,
+    // OCR（A-408）：只有真的落盘拿到路径时才能跑（引擎按文件读）。
+    // 注入点是为了测试——本机没装 tesseract 时也要能验证接线。
+    filePath = '',
+    ocrImpl = runOcr,
+    ocrDetection = null,
+    ocrMaxBytes = OCR_LIMITS.maxBytes,
+    // 这一批还剩几张可 OCR（由上传流程递减）。用完就明确记一笔，不静默跳过。
+    ocrBudget = Number.POSITIVE_INFINITY,
+  } = {},
+) {
   const detected = classifyAttachment(buffer, name, { maxBytes });
   const size = Buffer.isBuffer(buffer) ? buffer.length : 0;
   const withinHash = size > 0 && size <= ATTACHMENT_LIMITS.maxHashBytes;
@@ -167,13 +171,14 @@ export async function preprocessAttachment(buffer, name, {
         chars: outcome.chars,
       };
     }
-    const status = outcome.status === OCR_STATUS.UNAVAILABLE
-      ? ATTACHMENT_STATUS.OCR_UNAVAILABLE
-      : outcome.status === OCR_STATUS.EMPTY
-        ? ATTACHMENT_STATUS.OCR_EMPTY
-        : outcome.status === OCR_STATUS.TIMEOUT
-          ? ATTACHMENT_STATUS.OCR_TIMEOUT
-          : ATTACHMENT_STATUS.OCR_FAILED;
+    const status =
+      outcome.status === OCR_STATUS.UNAVAILABLE
+        ? ATTACHMENT_STATUS.OCR_UNAVAILABLE
+        : outcome.status === OCR_STATUS.EMPTY
+          ? ATTACHMENT_STATUS.OCR_EMPTY
+          : outcome.status === OCR_STATUS.TIMEOUT
+            ? ATTACHMENT_STATUS.OCR_TIMEOUT
+            : ATTACHMENT_STATUS.OCR_FAILED;
     return { ...base, status };
   }
 

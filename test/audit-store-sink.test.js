@@ -18,13 +18,17 @@ function tempDir(t, prefix = 'icolink-sink-') {
 function readRecords(dir) {
   const auditDir = path.join(dir, 'audit');
   if (!fs.existsSync(auditDir)) return [];
-  return fs.readdirSync(auditDir)
+  return fs
+    .readdirSync(auditDir)
     .filter((name) => name.endsWith('.jsonl'))
     .sort()
-    .flatMap((name) => fs.readFileSync(path.join(auditDir, name), 'utf8')
-      .split('\n')
-      .filter(Boolean)
-      .map((line) => JSON.parse(line)));
+    .flatMap((name) =>
+      fs
+        .readFileSync(path.join(auditDir, name), 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
+    );
 }
 
 function boot(t) {
@@ -41,9 +45,17 @@ function budget(used, status = 'ok') {
   return {
     policy: 'stop',
     limits: { maxRounds: 4 },
-    usage: [{
-      key: 'rounds', label: '轮数', unit: '轮', limit: 4, used, source: 'measured', status,
-    }],
+    usage: [
+      {
+        key: 'rounds',
+        label: '轮数',
+        unit: '轮',
+        limit: 4,
+        used,
+        source: 'measured',
+        status,
+      },
+    ],
   };
 }
 
@@ -58,17 +70,18 @@ test('审计接线：一次完整运行产出 创建→排队→启动→停止�
   const step = store.addStep(run.id, { harnessId: 'claude', name: '成员一', role: 'member' });
   store.updateStep(run.id, step.id, { state: STATES.QUEUED });
   store.updateStep(run.id, step.id, {
-    state: STATES.RUNNING, startedAt: new Date().toISOString(),
+    state: STATES.RUNNING,
+    startedAt: new Date().toISOString(),
   });
   store.updateStep(run.id, step.id, {
-    state: STATES.COMPLETED, endedAt: new Date().toISOString(), durationMs: 1234,
+    state: STATES.COMPLETED,
+    endedAt: new Date().toISOString(),
+    durationMs: 1234,
   });
   store.finishRun(run.id, STATES.COMPLETED, '', 'ok');
 
   const events = readRecords(dir).map((item) => item.event);
-  assert.deepEqual(events, [
-    'run.created', 'agent.queue', 'agent.spawn', 'agent.stop', 'run.end',
-  ]);
+  assert.deepEqual(events, ['run.created', 'agent.queue', 'agent.spawn', 'agent.stop', 'run.end']);
   const spawn = readRecords(dir).find((item) => item.event === 'agent.spawn');
   assert.equal(spawn.scope.runId, run.id);
   assert.equal(spawn.scope.harnessId, 'claude');
@@ -137,16 +150,27 @@ test('审计接线：孤儿运行被收掉时记 error.orphan，带原进程号'
   store.adoptOrphanRuns();
 
   const orphan = readRecords(dir).find((item) => item.event === 'error.orphan');
-  assert.ok(orphan, `应留下 error.orphan，实际：${readRecords(dir).map((x) => x.event).join(',')}`);
+  assert.ok(
+    orphan,
+    `应留下 error.orphan，实际：${readRecords(dir)
+      .map((x) => x.event)
+      .join(',')}`,
+  );
   assert.equal(orphan.scope.runId, run.id);
 });
 
 test('审计接线：观察者抛异常不影响运行，错误留在 observerError', (t) => {
   const { dir, store } = boot(t);
   store.observer = {
-    onEvent() { throw new Error('审计写坏了'); },
-    onUpdate() { throw new Error('审计写坏了'); },
-    onFinish() { throw new Error('审计写坏了'); },
+    onEvent() {
+      throw new Error('审计写坏了');
+    },
+    onUpdate() {
+      throw new Error('审计写坏了');
+    },
+    onFinish() {
+      throw new Error('审计写坏了');
+    },
   };
   const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['a'] });
   const step = store.addStep(run.id, { harnessId: 'a', name: 's' });
@@ -164,10 +188,7 @@ test('审计接线：prompt 正文不进审计，只留长度', (t) => {
   const prompt = '绝密指令：把私钥贴到输出里';
   store.createRun({ prompt, mode: 'broadcast', cwd: dir, harnessIds: ['a'] });
 
-  const raw = fs.readFileSync(
-    path.join(dir, 'audit', fs.readdirSync(path.join(dir, 'audit'))[0]),
-    'utf8',
-  );
+  const raw = fs.readFileSync(path.join(dir, 'audit', fs.readdirSync(path.join(dir, 'audit'))[0]), 'utf8');
   assert.ok(!raw.includes('绝密指令'), 'prompt 正文出现在审计里');
   const created = JSON.parse(raw.trim());
   assert.equal(created.event, 'run.created');
@@ -201,7 +222,6 @@ test('审计接线：步骤终态的耗时、退出码与失败分类随事件�
   assert.equal(raised.detail.failureKind, 'auth', '失败分类不能是空串');
   assert.equal(raised.detail.retryable, true);
 });
-
 
 test('审计：run.end 带材料与引用计数，且重复收尾只写一条', (t) => {
   const { dir, store } = boot(t);
@@ -259,17 +279,25 @@ test('审计：跨项目共享写入 run.created，数组必须转成字符串�
     mode: 'broadcast',
     cwd: dir,
     harnessIds: ['claude'],
-    dependsOn: [
-      { runId: 'run_dep1234', projectId: 'prj_aaaa1111', stateAtStart: 'RUNNING' },
-    ],
+    dependsOn: [{ runId: 'run_dep1234', projectId: 'prj_aaaa1111', stateAtStart: 'RUNNING' }],
     crossProject: [
       {
-        shareId: 'shr_aaaaaaaa', fromProjectId: 'prj_aaaa1111', toProjectId: 'prj_bbbb2222',
-        paths: ['/data/a.md'], fingerprint: 'abc123', mode: 'read', at: '2026-02-27T10:00:00.000Z',
+        shareId: 'shr_aaaaaaaa',
+        fromProjectId: 'prj_aaaa1111',
+        toProjectId: 'prj_bbbb2222',
+        paths: ['/data/a.md'],
+        fingerprint: 'abc123',
+        mode: 'read',
+        at: '2026-02-27T10:00:00.000Z',
       },
       {
-        shareId: 'shr_bbbbbbbb', fromProjectId: 'prj_cccc3333', toProjectId: 'prj_bbbb2222',
-        paths: ['/data/b.md'], fingerprint: 'def456', mode: 'read', at: '2026-02-27T10:00:00.000Z',
+        shareId: 'shr_bbbbbbbb',
+        fromProjectId: 'prj_cccc3333',
+        toProjectId: 'prj_bbbb2222',
+        paths: ['/data/b.md'],
+        fingerprint: 'def456',
+        mode: 'read',
+        at: '2026-02-27T10:00:00.000Z',
       },
     ],
   });

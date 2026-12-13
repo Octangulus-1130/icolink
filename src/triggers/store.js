@@ -1,13 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, renameSync, statSync, readFileSync } from 'node:fs';
 import { atomicWriteJson, readJsonFile } from '../util.js';
-import {
-  TRIGGER_ID_RE,
-  TRIGGER_LIMITS,
-  newTriggerId,
-  normalizeTrigger,
-  triggerSummary,
-} from './schema.js';
+import { TRIGGER_ID_RE, TRIGGER_LIMITS, newTriggerId, normalizeTrigger, triggerSummary } from './schema.js';
 
 /**
  * 触发器的持久化（A-405）。
@@ -119,10 +113,14 @@ export class TriggerStore {
   }
 
   #save() {
-    atomicWriteJson(this.#file, {
-      version: SCHEMA_VERSION,
-      triggers: [...this.#items.values()],
-    }, 0o600);
+    atomicWriteJson(
+      this.#file,
+      {
+        version: SCHEMA_VERSION,
+        triggers: [...this.#items.values()],
+      },
+      0o600,
+    );
     this.#rememberStamp();
   }
 
@@ -258,9 +256,15 @@ export class TriggerStore {
     }
     if (failed) {
       // 失败环不区分新旧：哪一次失败都值得留下。
-      trigger.stats.failures = [{
-        at, runId, error: String(error || state).slice(0, 200),
-      }].concat(trigger.stats.failures).slice(0, TRIGGER_LIMITS.maxFailuresKept);
+      trigger.stats.failures = [
+        {
+          at,
+          runId,
+          error: String(error || state).slice(0, 200),
+        },
+      ]
+        .concat(trigger.stats.failures)
+        .slice(0, TRIGGER_LIMITS.maxFailuresKept);
       const entry = trigger.stats.runs.find((item) => item.runId === runId);
       if (entry) entry.ok = false;
     }

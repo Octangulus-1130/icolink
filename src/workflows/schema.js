@@ -1,6 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import {
-  GRAPH_LIMITS, WHEN_OPS, isSafePattern, normalizeGraph, normalizeTask, validateGraph,
+  GRAPH_LIMITS,
+  WHEN_OPS,
+  isSafePattern,
+  normalizeGraph,
+  normalizeTask,
+  validateGraph,
 } from '../task-graph/schema.js';
 import { MODES } from '../registry.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
@@ -54,7 +59,15 @@ export const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
 
 const templateIdOf = (template) => (WORKFLOW_ID_RE.test(String(template?.id || '')) ? template.id : '');
 export const PARAM_TYPES = Object.freeze(['string', 'number', 'boolean', 'enum']);
-export const NODE_KINDS = Object.freeze(['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow']);
+export const NODE_KINDS = Object.freeze([
+  'agent',
+  'verify',
+  'condition',
+  'input',
+  'output',
+  'join',
+  'subflow',
+]);
 export const NODE_KIND_LABEL = Object.freeze({
   agent: '任务',
   verify: '验证',
@@ -109,8 +122,10 @@ function normalizeParam(raw) {
   let options = [];
   if (type === 'enum') {
     const list = Array.isArray(raw.options) ? raw.options : [];
-    options = [...new Set(list.map((item) => text(item, 60)).filter(Boolean))]
-      .slice(0, WORKFLOW_LIMITS.maxEnumOptions);
+    options = [...new Set(list.map((item) => text(item, 60)).filter(Boolean))].slice(
+      0,
+      WORKFLOW_LIMITS.maxEnumOptions,
+    );
     // 枚举没有可选项就没有意义：宁可拒绝这一个参数，也不生成一个永远校验不过的模板。
     if (!options.length) return null;
   }
@@ -134,9 +149,7 @@ function normalizeParam(raw) {
     default: normalizeParamDefault(type, raw.default, options),
     options,
     pattern,
-    maxLength: type === 'string'
-      ? clampInt(raw.maxLength, 1, WORKFLOW_LIMITS.maxStringParam, 200)
-      : 0,
+    maxLength: type === 'string' ? clampInt(raw.maxLength, 1, WORKFLOW_LIMITS.maxStringParam, 200) : 0,
   };
 }
 
@@ -227,9 +240,7 @@ function normalizeJoinNode(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const mode = JOIN_MODES.includes(source.joinMode) ? source.joinMode : 'all';
   const asked = Number(source.joinCount);
-  const count = mode === 'all'
-    ? 0
-    : (mode === 'any' ? 1 : clampInt(asked, 1, GRAPH_LIMITS.hardMaxTasks, 2));
+  const count = mode === 'all' ? 0 : mode === 'any' ? 1 : clampInt(asked, 1, GRAPH_LIMITS.hardMaxTasks, 2);
   return { joinMode: mode, joinCount: count };
 }
 
@@ -239,11 +250,12 @@ function normalizeDesignTask(raw, index) {
   // 有 files 字段就以它为准，哪怕是空数组：旧模板可能同时带着
   // inputArtifacts/expectedOutput，用 `??` 回退会让「清空文件」保存后
   // 又从旧字段复活。
-  const files = kind === 'input' || kind === 'output'
-    ? (Object.hasOwn(raw || {}, 'files')
-      ? fileList(raw.files)
-      : fileList(kind === 'input' ? raw?.inputArtifacts : raw?.expectedOutput))
-    : [];
+  const files =
+    kind === 'input' || kind === 'output'
+      ? Object.hasOwn(raw || {}, 'files')
+        ? fileList(raw.files)
+        : fileList(kind === 'input' ? raw?.inputArtifacts : raw?.expectedOutput)
+      : [];
   return {
     ...designTask(base),
     kind,
@@ -261,8 +273,13 @@ function normalizeDesignTask(raw, index) {
 function normalizeDefaults(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const harnesses = Array.isArray(source.harnesses)
-    ? [...new Set(source.harnesses.filter((item) => typeof item === 'string' && item.trim())
-      .map((item) => item.trim().slice(0, 40)))].slice(0, 8)
+    ? [
+        ...new Set(
+          source.harnesses
+            .filter((item) => typeof item === 'string' && item.trim())
+            .map((item) => item.trim().slice(0, 40)),
+        ),
+      ].slice(0, 8)
     : [];
   const timeout = Number(source.timeoutSec);
   return {
@@ -271,15 +288,14 @@ function normalizeDefaults(raw) {
     rounds: clampInt(source.rounds, 1, 12, 3),
     synthesize: source.synthesize !== false,
     // 0 = 不指定，交给全局默认。夹到 10–3600，0 是合法值。
-    timeoutSec: Number.isFinite(timeout) && timeout > 0
-      ? clampInt(timeout, 10, 3600, 0)
-      : 0,
-    budget: source.budget && typeof source.budget === 'object'
-      ? {
-        policy: normalizePolicy(source.budget.policy, 'stop'),
-        limits: normalizeLimits(source.budget.limits || {}),
-      }
-      : null,
+    timeoutSec: Number.isFinite(timeout) && timeout > 0 ? clampInt(timeout, 10, 3600, 0) : 0,
+    budget:
+      source.budget && typeof source.budget === 'object'
+        ? {
+            policy: normalizePolicy(source.budget.policy, 'stop'),
+            limits: normalizeLimits(source.budget.limits || {}),
+          }
+        : null,
   };
 }
 
@@ -312,9 +328,10 @@ export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
     updatedAt: now,
     params: normalizeParams(source.params),
     defaults: normalizeDefaults(source.defaults),
-    promptTemplate: typeof source.promptTemplate === 'string'
-      ? source.promptTemplate.slice(0, WORKFLOW_LIMITS.maxPromptChars)
-      : '',
+    promptTemplate:
+      typeof source.promptTemplate === 'string'
+        ? source.promptTemplate.slice(0, WORKFLOW_LIMITS.maxPromptChars)
+        : '',
     graph: {
       tasks,
       // 原始条数：用来判断「是不是被截断了」，与运行图同一个口径。
@@ -453,12 +470,14 @@ function agentWhen(node, { kindOf, branchWhen }, deps) {
 function taskNotes(node, { deps, join, inputs, outputs }) {
   const notes = [];
   if (inputs.length) {
-    notes.push(`可用输入文件（相对工作目录，先读再动手；读不到就说明情况，不要编造内容）：\n${inputs.map((f) => `- ${f}`).join('\n')}`);
+    notes.push(
+      `可用输入文件（相对工作目录，先读再动手；读不到就说明情况，不要编造内容）：\n${inputs.map((f) => `- ${f}`).join('\n')}`,
+    );
   }
   if (node.branch) {
     notes.push(
-      `这是条件分支的「${node.branch.matches !== false ? '成立' : '不成立'}」一侧：`
-      + '只有上游输出满足条件时才会执行；被跳过时不要把它当成失败。',
+      `这是条件分支的「${node.branch.matches !== false ? '成立' : '不成立'}」一侧：` +
+        '只有上游输出满足条件时才会执行；被跳过时不要把它当成失败。',
     );
   }
   if (outputs.length) {
@@ -466,9 +485,9 @@ function taskNotes(node, { deps, join, inputs, outputs }) {
   }
   if (join) {
     notes.push(
-      `这是一个汇合节点之后的任务：上游 ${deps.size} 条分支里`
-      + `${join.mode === 'any' ? '任意一条成功' : `够 ${join.count} 条成功`}就会开始，`
-      + '未完成的分支不会等你；需要它们的成果时先检查文件在不在。',
+      `这是一个汇合节点之后的任务：上游 ${deps.size} 条分支里` +
+        `${join.mode === 'any' ? '任意一条成功' : `够 ${join.count} 条成功`}就会开始，` +
+        '未完成的分支不会等你；需要它们的成果时先检查文件在不在。',
     );
   }
   return notes;
@@ -498,7 +517,15 @@ export function compileWorkflowTasks(designTasks) {
   const nodeMap = {};
 
   const ctx = {
-    nodeMap, byId, dependentsOf, extraInputs, extraOutputs, reviewers, branchWhen, joinBranches, kindOf,
+    nodeMap,
+    byId,
+    dependentsOf,
+    extraInputs,
+    extraOutputs,
+    reviewers,
+    branchWhen,
+    joinBranches,
+    kindOf,
   };
   for (const node of list) NODE_COLLECTORS[node.kind]?.(node, ctx);
 
@@ -635,8 +662,12 @@ function validateVerifyNode(node, { label, byId, problems, tasks }) {
     const up = byId.get(node.dependencies[0]);
     if (!up || up.kind !== 'agent') problems.push(`${label} 的上游必须是任务节点`);
     if (up && up.reviewer) problems.push(`任务「${up.title || up.id}」已经有复核者，不能再挂验证节点`);
-    const others = tasks.filter((item) => item.kind === 'verify'
-      && item.id !== node.id && (item.dependencies || [])[0] === node.dependencies[0]);
+    const others = tasks.filter(
+      (item) =>
+        item.kind === 'verify' &&
+        item.id !== node.id &&
+        (item.dependencies || [])[0] === node.dependencies[0],
+    );
     if (others.length) problems.push(`任务「${up?.title || node.dependencies[0]}」挂了多个验证节点`);
   }
   if (!node.assignedHarness) problems.push(`${label} 需要指定由谁验证`);
@@ -700,9 +731,7 @@ function validateJoinNode(node, { label, byId, problems, dependentsOf }) {
   }
 }
 
-function validateSubflowNode(node, {
-  label, byId, problems, dependentsOf, template, templateIds,
-}) {
+function validateSubflowNode(node, { label, byId, problems, dependentsOf, template, templateIds }) {
   if (!node.templateId) {
     problems.push(`${label} 还没有选择要引用的模板`);
   } else if (templateIdOf(template) && node.templateId === templateIdOf(template)) {
@@ -805,10 +834,7 @@ function checkCompiledGraph(tasks, { problems, resolve }) {
   if (!compiled) return;
   // 模板的节点上限就是执行层的硬上限（32）；不传的话 std 默认是 8，
   // 9 个任务的设计图会在保存时被判「超过上限」。
-  const graph = normalizeGraph(
-    { tasks: compiled.tasks },
-    { maxTasks: GRAPH_LIMITS.hardMaxTasks },
-  );
+  const graph = normalizeGraph({ tasks: compiled.tasks }, { maxTasks: GRAPH_LIMITS.hardMaxTasks });
   const verdict = validateGraph(graph);
   if (!verdict.ok) problems.push(...verdict.problems);
   if (!compiled.tasks.length) problems.push('这张图里没有可执行的任务节点');
@@ -845,9 +871,10 @@ function checkHarnessRefs(tasks, template, { problems, harnessIds, checkDefaults
  * `harnessIds` 必须由调用方给出（config 是唯一事实来源）。空列表不是
  * 「跳过检查」，而是「这台机器没有任何 Harness」——模板同样不可执行。
  */
-export function validateTemplate(template, {
-  harnessIds = [], checkDefaults = true, templateIds = null, resolve = null,
-} = {}) {
+export function validateTemplate(
+  template,
+  { harnessIds = [], checkDefaults = true, templateIds = null, resolve = null } = {},
+) {
   const problems = [];
   if (!template || typeof template !== 'object') {
     return { ok: false, problems: ['模板不是对象'] };
@@ -972,9 +999,7 @@ function renderDesignNode(node, values) {
     title: renderText(node.title, values),
     description: renderText(node.description, values),
     files: (node.files || []).map((file) => renderText(file, values)),
-    condition: node.condition
-      ? { ...node.condition, value: renderText(node.condition.value, values) }
-      : null,
+    condition: node.condition ? { ...node.condition, value: renderText(node.condition.value, values) } : null,
   };
 }
 
@@ -993,9 +1018,10 @@ function renderDesignNode(node, values) {
  * 返回 `{tasks, problems, aliases}`。`aliases` 是「子节点 id → 展开后的
  * 全部节点 id」，编译后用它补画布映射。
  */
-export function expandDesign(nodes, {
-  resolve = null, depth = 0, values = {}, templateId = '', checkParams = true,
-} = {}) {
+export function expandDesign(
+  nodes,
+  { resolve = null, depth = 0, values = {}, templateId = '', checkParams = true } = {},
+) {
   const list = Array.isArray(nodes) ? nodes : [];
   if (!list.some((node) => node.kind === 'subflow')) {
     return { tasks: list, problems: [], aliases: new Map() };
@@ -1017,12 +1043,13 @@ export function expandDesign(nodes, {
     const label = `子工作流「${node.title || node.id}」`;
     // 失败时留一个占位的任务节点：整张图不该因为一个坏节点只剩半张，
     // 用户也要能在画布上看见「问题出在这里」。
-    const stub = (note) => out.push({
-      ...node,
-      kind: 'agent',
-      templateId: '',
-      description: node.description || `${label}：${note}`,
-    });
+    const stub = (note) =>
+      out.push({
+        ...node,
+        kind: 'agent',
+        templateId: '',
+        description: node.description || `${label}：${note}`,
+      });
 
     const refId = node.templateId || '';
     if (!refId) {
@@ -1087,12 +1114,14 @@ export function expandDesign(nodes, {
         // 条件分支的引用也要跟着改名，否则展开后指向一个不存在的节点。
         // 直接条件（when.ref）同理：它指向上游任务，漏改会在启动校验时报
         // 「执行条件引用了不存在的任务」，含条件的子模板直接跑不起来。
-        branch: item.branch && childIds.has(item.branch.ref)
-          ? { ...item.branch, ref: prefix + item.branch.ref }
-          : item.branch,
-        when: item.when && childIds.has(item.when.ref)
-          ? { ...item.when, ref: prefix + item.when.ref }
-          : item.when,
+        branch:
+          item.branch && childIds.has(item.branch.ref)
+            ? { ...item.branch, ref: prefix + item.branch.ref }
+            : item.branch,
+        when:
+          item.when && childIds.has(item.when.ref)
+            ? { ...item.when, ref: prefix + item.when.ref }
+            : item.when,
       };
     });
     for (const item of renamed) used.add(item.id);
@@ -1111,12 +1140,8 @@ export function expandDesign(nodes, {
       continue;
     }
     const dependedOn = new Set(compiled.tasks.flatMap((task) => task.dependencies));
-    const entryIds = compiled.tasks
-      .filter((task) => !task.dependencies.length)
-      .map((task) => task.id);
-    const exitIds = compiled.tasks
-      .filter((task) => !dependedOn.has(task.id))
-      .map((task) => task.id);
+    const entryIds = compiled.tasks.filter((task) => !task.dependencies.length).map((task) => task.id);
+    const exitIds = compiled.tasks.filter((task) => !dependedOn.has(task.id)).map((task) => task.id);
     if (!exitIds.length) {
       // 全是任务却找不到出口，只可能是子图里有环。照实拒绝，别把半张图接上。
       problems.push(`${label} 展开后没有可执行的任务节点`);
@@ -1127,13 +1152,18 @@ export function expandDesign(nodes, {
     // 父级上游接到入口任务上。入口在编译后一定是 Agent（文件节点不产生边），
     // 所以「文件输入不能有上游」这条语义不会被破坏。
     const withParents = parentDeps.length
-      ? renamed.map((item) => (entryIds.includes(item.id)
-        ? { ...item, dependencies: [...new Set([...(item.dependencies || []), ...parentDeps])] }
-        : item))
+      ? renamed.map((item) =>
+          entryIds.includes(item.id)
+            ? { ...item, dependencies: [...new Set([...(item.dependencies || []), ...parentDeps])] }
+            : item,
+        )
       : renamed;
 
     replace.set(node.id, exitIds);
-    aliases.set(node.id, renamed.map((item) => item.id));
+    aliases.set(
+      node.id,
+      renamed.map((item) => item.id),
+    );
     out.push(...withParents);
   }
 
@@ -1167,7 +1197,9 @@ export function renderTemplate(template, input = {}, { resolve = null } = {}) {
   // 子工作流在编译前展开：执行层看到的必须是一张普通任务图，
   // 调度器、复核、条件与汇合都不用知道「子工作流」这个概念。
   const expanded = expandDesign(rendered, {
-    resolve, values, templateId: template.id || '',
+    resolve,
+    values,
+    templateId: template.id || '',
   });
   if (expanded.problems.length) {
     // stage 让调用方把「参数不对」与「子工作流展开不了」分开报：
@@ -1189,8 +1221,9 @@ export function renderTemplate(template, input = {}, { resolve = null } = {}) {
       problems: ['这张图里没有可执行的任务节点（只有文件或条件节点）'],
     };
   }
-  const prompt = renderText(template.promptTemplate, values)
-    || `按工作流模板「${template.name}」执行 ${compiled.tasks.length} 个任务。`;
+  const prompt =
+    renderText(template.promptTemplate, values) ||
+    `按工作流模板「${template.name}」执行 ${compiled.tasks.length} 个任务。`;
   return {
     ok: true,
     values,

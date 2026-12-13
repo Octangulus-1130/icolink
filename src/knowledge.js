@@ -188,9 +188,7 @@ export class KnowledgeSpace {
     return entry;
   }
 
-  list({
-    type = '', stage = '', verification = '', task = '',
-  } = {}) {
+  list({ type = '', stage = '', verification = '', task = '' } = {}) {
     const out = [];
     for (const entry of this.entries.values()) {
       if (type && entry.type !== type) continue;
@@ -218,24 +216,23 @@ export class KnowledgeSpace {
       return 3;
     };
     const ordered = [...this.entries.values()]
-      .sort((a, b) => (rank(a) - rank(b)) || (b.createdAt.localeCompare(a.createdAt)))
+      .sort((a, b) => rank(a) - rank(b) || b.createdAt.localeCompare(a.createdAt))
       .slice(0, limit);
     if (!ordered.length) return '';
     const lines = ordered.map((entry) => {
-      const mark = entry.verification === VERIFICATION.VERIFIED
-        ? '已确认'
-        : (entry.verification === VERIFICATION.DISPUTED ? '有争议' : '待验证');
+      const mark =
+        entry.verification === VERIFICATION.VERIFIED
+          ? '已确认'
+          : entry.verification === VERIFICATION.DISPUTED
+            ? '有争议'
+            : '待验证';
       const stage = entry.stage === STAGE.CONFIRMED ? '' : '（草稿）';
-      const body = entry.content.length > maxContent
-        ? `${entry.content.slice(0, maxContent)}…`
-        : entry.content;
+      const body =
+        entry.content.length > maxContent ? `${entry.content.slice(0, maxContent)}…` : entry.content;
       const from = entry.sourceHarness ? ` · 来自 ${entry.sourceHarness}` : '';
       return `- ${entry.id} [${TYPE_LABELS[entry.type]}]（${mark}）${stage}${from}：${body}`;
     });
-    return [
-      '## 已知条目（可直接引用，引用时写 @条目ID）',
-      ...lines,
-    ].join('\n');
+    return ['## 已知条目（可直接引用，引用时写 @条目ID）', ...lines].join('\n');
   }
 
   /**

@@ -36,7 +36,7 @@ function makeZip(entries) {
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0, 6);
     local.writeUInt16LE(method, 8);
-    local.writeUInt32LE(0, 14);           // crc
+    local.writeUInt32LE(0, 14); // crc
     local.writeUInt32LE(body.length, 18);
     local.writeUInt32LE(raw.length, 22);
     local.writeUInt16LE(name.length, 26);
@@ -47,9 +47,9 @@ function makeZip(entries) {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);          // flags
+    central.writeUInt16LE(0, 8); // flags
     central.writeUInt16LE(method, 10);
-    central.writeUInt32LE(0, 16);         // crc
+    central.writeUInt32LE(0, 16); // crc
     central.writeUInt32LE(body.length, 20);
     central.writeUInt32LE(raw.length, 24);
     central.writeUInt16LE(name.length, 28);
@@ -125,7 +125,11 @@ test('docx：实体被还原，脚注跟在正文后面', () => {
 
 test('docx：deflate 压缩的条目也能解', () => {
   const zip = makeZip([
-    { name: 'word/document.xml', data: '<w:document><w:p><w:t>这一段是压缩过的正文</w:t></w:p></w:document>', deflate: true },
+    {
+      name: 'word/document.xml',
+      data: '<w:document><w:p><w:t>这一段是压缩过的正文</w:t></w:p></w:document>',
+      deflate: true,
+    },
   ]);
   const out = extractText(zip, 'a.docx');
   assert.ok(out);
@@ -179,7 +183,9 @@ test('pdf：FlateDecode 流里的字面串能抠出来', () => {
 
 test('pdf：只有二进制、没有可读句子时返回 null，不交假文本', () => {
   // 一堆高位字节：解压得出来，但一个可读字符都没有。
-  const garbage = Array.from({ length: 600 }, () => String.fromCharCode(0x80 + (Math.floor(Math.random() * 0x40)))).join('');
+  const garbage = Array.from({ length: 600 }, () =>
+    String.fromCharCode(0x80 + Math.floor(Math.random() * 0x40)),
+  ).join('');
   const pdf = makePdf(`(${garbage.slice(0, 200)}) Tj`);
   assert.equal(extractText(pdf, 'a.pdf'), null);
 });
@@ -188,12 +194,16 @@ test('pdf：只有二进制、没有可读句子时返回 null，不交假文本
 
 test('截断的 / 不是 ZIP 的 docx 返回 null，而不是抛错', () => {
   assert.equal(extractText(Buffer.from('not a zip at all'), 'a.docx'), null);
-  const zip = makeZip([{ name: 'word/document.xml', data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>' }]);
+  const zip = makeZip([
+    { name: 'word/document.xml', data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>' },
+  ]);
   assert.equal(extractText(zip.subarray(0, 40), 'a.docx'), null);
 });
 
 test('抽出来太短（空白文档）返回 null：写个空 txt 只会让模型以为有内容', () => {
-  const zip = makeZip([{ name: 'word/document.xml', data: '<w:document><w:p><w:t>短</w:t></w:p></w:document>' }]);
+  const zip = makeZip([
+    { name: 'word/document.xml', data: '<w:document><w:p><w:t>短</w:t></w:p></w:document>' },
+  ]);
   assert.equal(extractText(zip, 'a.docx'), null);
 });
 
@@ -214,10 +224,12 @@ function centralOffset(zip) {
 }
 
 test('zip 炸弹：目录声明解压后超过单项上限时整条跳过', () => {
-  const zip = makeZip([{
-    name: 'word/document.xml',
-    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
-  }]);
+  const zip = makeZip([
+    {
+      name: 'word/document.xml',
+      data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+    },
+  ]);
   const at = centralOffset(zip);
   // 只改声明值，不动真实数据：预检必须在 inflate 之前就把它挡掉。
   zip.writeUInt32LE(EXTRACT_LIMITS.maxEntryBytes + 1, at + 24);
@@ -225,11 +237,13 @@ test('zip 炸弹：目录声明解压后超过单项上限时整条跳过', () =
 });
 
 test('zip 炸弹：压缩比超过上限的条目不解压', () => {
-  const zip = makeZip([{
-    name: 'word/document.xml',
-    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
-    deflate: true,
-  }]);
+  const zip = makeZip([
+    {
+      name: 'word/document.xml',
+      data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+      deflate: true,
+    },
+  ]);
   const at = centralOffset(zip);
   const declaredBytes = EXTRACT_LIMITS.maxEntryBytes - 1024;
   zip.writeUInt32LE(declaredBytes, at + 24);
@@ -244,7 +258,7 @@ test('zip 炸弹：目录谎报 1 字节、实际解压 32 MB 时由 maxOutputLe
   const payload = 'A'.repeat(EXTRACT_LIMITS.maxEntryBytes + 1024);
   const zip = makeZip([{ name: 'word/document.xml', data: payload, deflate: true }]);
   const at = centralOffset(zip);
-  zip.writeUInt32LE(1, at + 24);           // 谎报解压后大小
+  zip.writeUInt32LE(1, at + 24); // 谎报解压后大小
   assert.equal(extractText(zip, 'a.docx'), null, '超预算的条目要被丢掉，不能撑爆内存');
 });
 
@@ -302,10 +316,12 @@ function makePdfWithStreams(texts) {
   const parts = [Buffer.from('%PDF-1.4\n', 'latin1')];
   texts.forEach((text, index) => {
     const body = deflateSync(Buffer.from(text, 'latin1'));
-    parts.push(Buffer.from(
-      `${index + 1} 0 obj\n<< /Length ${body.length} /Filter /FlateDecode >>\nstream\n`,
-      'latin1',
-    ));
+    parts.push(
+      Buffer.from(
+        `${index + 1} 0 obj\n<< /Length ${body.length} /Filter /FlateDecode >>\nstream\n`,
+        'latin1',
+      ),
+    );
     parts.push(body);
     parts.push(Buffer.from('\nendstream\nendobj\n', 'latin1'));
   });
@@ -316,15 +332,25 @@ function makePdfWithStreams(texts) {
 test('S-107 预算表就是唯一来源：正文长度上限也必须在表里查得到', () => {
   assert.equal(typeof EXTRACT_LIMITS.maxTextChars, 'number');
   assert.equal(typeof EXTRACT_LIMITS.maxScanBytes, 'number');
-  for (const key of ['maxZipEntries', 'maxEntryBytes', 'maxTotalBytes', 'maxRatio',
-    'maxInflateAttempts', 'maxPdfStreams', 'maxPdfStreamBytes', 'maxPdfTotalBytes']) {
+  for (const key of [
+    'maxZipEntries',
+    'maxEntryBytes',
+    'maxTotalBytes',
+    'maxRatio',
+    'maxInflateAttempts',
+    'maxPdfStreams',
+    'maxPdfStreamBytes',
+    'maxPdfTotalBytes',
+  ]) {
     assert.equal(typeof EXTRACT_LIMITS[key], 'number', `${key} 必须集中定义`);
   }
 });
 
 test('S-107 正文长度按 maxTextChars 截断，不是解多少给多少', () => {
   const body = '正'.repeat(EXTRACT_LIMITS.maxTextChars + 5000);
-  const zip = makeZip([{ name: 'word/document.xml', data: `<w:document><w:p><w:t>${body}</w:t></w:p></w:document>` }]);
+  const zip = makeZip([
+    { name: 'word/document.xml', data: `<w:document><w:p><w:t>${body}</w:t></w:p></w:document>` },
+  ]);
   const out = extractText(zip, 'a.docx');
   assert.ok(out);
   assert.equal(out.text.length, EXTRACT_LIMITS.maxTextChars, '超长正文要被截到上限');
@@ -371,10 +397,12 @@ test('S-107 压缩比:恰好等于上限放行，超过才跳过', () => {
 });
 
 test('S-107 压缩体积声明为 0 时不做除法：畸形容器不能把检查变成 NaN', () => {
-  const zip = makeZip([{ name: 'word/document.xml', data: '<w:document><w:p><w:t>空的容器</w:t></w:p></w:document>' }]);
+  const zip = makeZip([
+    { name: 'word/document.xml', data: '<w:document><w:p><w:t>空的容器</w:t></w:p></w:document>' },
+  ]);
   const at = centralOffset(zip);
-  zip.writeUInt32LE(0, at + 20);   // compressedSize
-  zip.writeUInt32LE(0, at + 24);   // uncompressedSize
+  zip.writeUInt32LE(0, at + 20); // compressedSize
+  zip.writeUInt32LE(0, at + 24); // uncompressedSize
   // 比例检查必须被 `> 0` 守住，否则 0/0 是 NaN，NaN > 200 为 false 也就罢了，
   // 真出问题的是把 NaN 一路带进 maxOutputLength。
   assert.equal(extractText(zip, 'a.docx'), null, '声明 0/0 的条目解不出正文，如实返回 null');
@@ -399,10 +427,12 @@ test('S-107 PDF 累计流预算用完之后停止解压', () => {
 });
 
 test('S-107 损坏容器：目录指针越界、本地头签名不对、EOCD 缺失都只返回 null', () => {
-  const good = makeZip([{
-    name: 'word/document.xml',
-    data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
-  }]);
+  const good = makeZip([
+    {
+      name: 'word/document.xml',
+      data: '<w:document><w:p><w:t>正文正文正文</w:t></w:p></w:document>',
+    },
+  ]);
 
   const pastEnd = Buffer.from(good);
   const eocdAt = pastEnd.length - 22;
@@ -425,12 +455,13 @@ test('S-107 解压失败后不残留状态：连打 12 个炸弹，正常文档�
     const bomb = makeZip([{ name: 'word/document.xml', data: payload, deflate: true }]);
     assert.equal(extractText(bomb, 'bomb.docx'), null);
   }
-  const normal = makeZip([{
-    name: 'word/document.xml',
-    data: '<w:document><w:p><w:t>炸弹之后的正常正文</w:t></w:p></w:document>',
-  }]);
+  const normal = makeZip([
+    {
+      name: 'word/document.xml',
+      data: '<w:document><w:p><w:t>炸弹之后的正常正文</w:t></w:p></w:document>',
+    },
+  ]);
   const out = extractText(normal, 'after.docx');
   assert.ok(out, '预算状态不能跨调用累积');
   assert.match(out.text, /炸弹之后的正常正文/);
 });
-

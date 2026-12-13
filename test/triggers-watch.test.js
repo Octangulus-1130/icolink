@@ -58,8 +58,10 @@ test('A-405 递归监听：子目录里的文件变化能被看到', async (t) =
   const hit = await waitFor(() => seen.some((item) => item.includes('a.txt')));
   assert.ok(hit, `子目录变化应当触发，实际收到：${JSON.stringify(seen)}`);
   // 相对路径里应当能看出它在深层目录，而不是被压成裸文件名。
-  assert.ok(seen.some((item) => item.includes('deep') && item.includes('a.txt')),
-    `事件应带相对路径，实际：${JSON.stringify(seen)}`);
+  assert.ok(
+    seen.some((item) => item.includes('deep') && item.includes('a.txt')),
+    `事件应带相对路径，实际：${JSON.stringify(seen)}`,
+  );
 });
 
 test('A-405 递归监听：新建子目录后往里写也能抓到', async (t) => {
@@ -112,7 +114,10 @@ test('A-405 单文件目标：编辑器式保存（写临时文件再 rename）�
   const hit = await waitFor(() => seen.length > 0);
   assert.ok(hit, `rename 覆盖也应当触发，实际收到：${JSON.stringify(seen)}`);
   // 中间态文件名不该被当成目标文件上报。
-  assert.equal(seen.every((item) => item !== '.doc.md.swp'), true);
+  assert.equal(
+    seen.every((item) => item !== '.doc.md.swp'),
+    true,
+  );
 });
 
 test('A-405 recursive:false 时退回只盯根目录，且形态可辨认', (t) => {
@@ -174,7 +179,10 @@ test('A-405 回退实现：逐个真实子目录挂监听，嵌套变化同样�
   fs.writeFileSync(path.join(nested, 'c.txt'), 'x');
   const hit = await waitFor(() => seen.some((item) => item.includes('c.txt')));
   assert.ok(hit, `回退实现也要能看到深层变化，实际：${JSON.stringify(seen)}`);
-  assert.ok(seen.some((item) => item.includes('inner')), '相对路径应当带层级');
+  assert.ok(
+    seen.some((item) => item.includes('inner')),
+    '相对路径应当带层级',
+  );
 });
 
 test('A-405 回退实现：目录数超限时标记 truncated 并回调 onSkip', (t) => {

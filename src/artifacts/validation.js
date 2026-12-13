@@ -148,8 +148,7 @@ export async function assertArtifactFile(file, { roots = [], allowMissing = fals
   //
   // 形状守卫保留：以前这里是 `roots.find(...)`，传入 null 会抛 TypeError，
   // 而旧的 insideAnyRoot 会把非数组当成空列表返回 403。对外一致的结论是 403。
-  const list = (Array.isArray(roots) ? roots : [])
-    .filter((root) => !isFilesystemRoot(root));
+  const list = (Array.isArray(roots) ? roots : []).filter((root) => !isFilesystemRoot(root));
   let matched = list.find((root) => isInsideRoot(root, real)) || '';
   if (!matched) {
     const canonical = await canonicalRootsFor(roots, list);
@@ -219,7 +218,8 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
     hashSkipped: raw.hashSkipped === true,
     path: raw.path,
     // 注册时的运行目录。只在该运行的权限允许时才会被当作额外授权根。
-    root: typeof raw.root === 'string' && raw.root.length <= 4096 && path.isAbsolute(raw.root) ? raw.root : '',
+    root:
+      typeof raw.root === 'string' && raw.root.length <= 4096 && path.isAbsolute(raw.root) ? raw.root : '',
     projectId: asText(raw.projectId, 40),
     runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(raw.runId || '')) ? raw.runId : '',
     taskId: asText(raw.taskId, 40),
@@ -233,8 +233,13 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
   };
 
   const text = raw.text;
-  if (text && typeof text === 'object'
-    && typeof text.path === 'string' && text.path.length <= 4096 && path.isAbsolute(text.path)) {
+  if (
+    text &&
+    typeof text === 'object' &&
+    typeof text.path === 'string' &&
+    text.path.length <= 4096 &&
+    path.isAbsolute(text.path)
+  ) {
     record.text = {
       path: text.path,
       kind: asText(text.kind, 20),
@@ -250,15 +255,15 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
   // 用户要的是「它改过几次、上一次是什么样」，不是完整版本库。
   record.history = Array.isArray(raw.history)
     ? raw.history
-      .filter((item) => item && typeof item === 'object')
-      .slice(-5)
-      .map((item) => ({
-        sha256: typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) ? item.sha256 : '',
-        size: Number.isFinite(Number(item.size)) ? Math.max(0, Math.trunc(Number(item.size))) : 0,
-        mtimeMs: Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0,
-        updatedAt: asDate(item.updatedAt, ''),
-        runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(item.runId || '')) ? item.runId : '',
-      }))
+        .filter((item) => item && typeof item === 'object')
+        .slice(-5)
+        .map((item) => ({
+          sha256: typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256) ? item.sha256 : '',
+          size: Number.isFinite(Number(item.size)) ? Math.max(0, Math.trunc(Number(item.size))) : 0,
+          mtimeMs: Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0,
+          updatedAt: asDate(item.updatedAt, ''),
+          runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(item.runId || '')) ? item.runId : '',
+        }))
     : [];
   return record;
 }

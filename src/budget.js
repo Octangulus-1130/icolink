@@ -67,9 +67,12 @@ export function normalizeLimits(raw) {
     }
     // 只认真正的数字或纯数字字符串。Number(true) === 1、Number([2]) === 2，
     // 用 Number() 会把「写错了」悄悄变成一个有效上限。
-    const numeric = typeof value === 'number'
-      ? value
-      : (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()) ? Number(value) : NaN);
+    const numeric =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim())
+          ? Number(value)
+          : NaN;
     if (!Number.isFinite(numeric) || numeric <= 0) {
       limits[spec.key] = null;
       continue;
@@ -100,9 +103,8 @@ export function clampBudgetToCeiling(ceilingRaw, requested) {
   if (!requested || typeof requested !== 'object') return undefined;
   // 调用方传进来的可能是 `{policy, limits}`，也可能只是 limits 本身。
   // 认错了会把上限当成「没设」，于是夹紧静默失效——这正是要防的事。
-  const ceilingLimits = ceilingRaw && typeof ceilingRaw === 'object' && ceilingRaw.limits
-    ? ceilingRaw.limits
-    : (ceilingRaw || {});
+  const ceilingLimits =
+    ceilingRaw && typeof ceilingRaw === 'object' && ceilingRaw.limits ? ceilingRaw.limits : ceilingRaw || {};
   const ceiling = normalizeLimits(ceilingLimits);
   const asked = normalizeLimits(requested.limits || requested);
   const limits = {};
@@ -110,12 +112,10 @@ export function clampBudgetToCeiling(ceilingRaw, requested) {
     const value = asked[spec.key];
     if (value == null) continue;
     const cap = ceiling[spec.key];
-    limits[spec.key] = (cap != null && Number(cap) < Number(value)) ? cap : value;
+    limits[spec.key] = cap != null && Number(cap) < Number(value) ? cap : value;
   }
   const ceilingPolicy = normalizePolicy(ceilingRaw?.policy, BUDGET_POLICIES.STOP);
-  const askedPolicy = requested.policy
-    ? normalizePolicy(requested.policy, ceilingPolicy)
-    : ceilingPolicy;
+  const askedPolicy = requested.policy ? normalizePolicy(requested.policy, ceilingPolicy) : ceilingPolicy;
   return { policy: moreConservativePolicy(ceilingPolicy, askedPolicy), limits };
 }
 
@@ -141,9 +141,10 @@ export function humanMs(ms) {
 function describe(spec, used, limit) {
   if (spec.key === 'maxDurationMs') return `${humanMs(used)} / ${humanMs(limit)}`;
   if (spec.key === 'maxCostUsd') return `$${Number(used).toFixed(4)} / $${Number(limit).toFixed(2)}`;
-  const fmt = (n) => (spec.key === 'maxOutputChars' || spec.key === 'maxTokens'
-    ? Math.round(n).toLocaleString('en-US')
-    : String(Math.round(n)));
+  const fmt = (n) =>
+    spec.key === 'maxOutputChars' || spec.key === 'maxTokens'
+      ? Math.round(n).toLocaleString('en-US')
+      : String(Math.round(n));
   return `${fmt(used)} / ${fmt(limit)} ${spec.unit}`;
 }
 
@@ -199,9 +200,7 @@ export class RunBudget {
   }
 
   get elapsedMs() {
-    return this.endedAt == null
-      ? Math.max(0, this.now() - this.startedAt)
-      : this.used.durationMs;
+    return this.endedAt == null ? Math.max(0, this.now() - this.startedAt) : this.used.durationMs;
   }
 
   #event(kind, spec, detail = '') {
@@ -275,7 +274,7 @@ export class RunBudget {
    * 「用了 0 token」，比「不知道」更容易误导。
    */
   noteUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
-    const kind = source === 'estimated' ? 'estimated' : (source === 'measured' ? 'measured' : 'unknown');
+    const kind = source === 'estimated' ? 'estimated' : source === 'measured' ? 'measured' : 'unknown';
     const t = Number(tokens);
     if (Number.isFinite(t) && t >= 0) {
       this.usageTokens = {
@@ -359,9 +358,12 @@ export class RunBudget {
         source,
         status,
         note,
-        text: limit == null
-          ? (source === 'unknown' ? '未知' : `${Math.round(used)} ${spec.unit}`)
-          : describe(spec, used, limit),
+        text:
+          limit == null
+            ? source === 'unknown'
+              ? '未知'
+              : `${Math.round(used)} ${spec.unit}`
+            : describe(spec, used, limit),
       });
     };
 
@@ -530,9 +532,7 @@ export class RunBudget {
       limits: { ...this.limits },
       usage: rows,
       // 给一个总判定，界面不必自己遍历：ok / warning / exceeded。
-      status: breached.length
-        ? 'exceeded'
-        : (rows.some((row) => row.status === 'warning') ? 'warning' : 'ok'),
+      status: breached.length ? 'exceeded' : rows.some((row) => row.status === 'warning') ? 'warning' : 'ok',
       // 有上限但判定不了的项：界面必须显式提示，不能画成通过。
       unknown: rows.filter((row) => row.status === 'unknown').map((row) => row.key),
       decision: this.decision ? { ...this.decision, breach: this.decision.breach || null } : null,

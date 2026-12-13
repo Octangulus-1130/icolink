@@ -22,7 +22,10 @@ function tempStore(t) {
 
 function makeRun(store) {
   const run = store.createRun({
-    prompt: '写一份长报告', mode: 'broadcast', harnessIds: ['a'], cwd: os.tmpdir(),
+    prompt: '写一份长报告',
+    mode: 'broadcast',
+    harnessIds: ['a'],
+    cwd: os.tmpdir(),
   });
   const step = store.addStep(run.id, { harnessId: 'a', name: '甲' });
   return { runId: run.id, stepId: step.id };

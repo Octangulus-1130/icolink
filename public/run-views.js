@@ -27,7 +27,7 @@ export function buildTaskRows(run) {
         id: task.id || '',
         title: task.title || task.id || '',
         harness: task.assignedHarness || step?.harnessId || '',
-        state: skipped ? 'SKIPPED' : (task.status || step?.state || 'PENDING'),
+        state: skipped ? 'SKIPPED' : task.status || step?.state || 'PENDING',
         skipped,
         dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
         attempts: Number(task.attempts) || Number(step?.attempt) || 1,
@@ -71,9 +71,7 @@ export function mergeTimelineRows(current, incoming) {
   const merged = new Map();
   for (const row of Array.isArray(current) ? current : []) merged.set(keyOf(row), row);
   for (const row of Array.isArray(incoming) ? incoming : []) merged.set(keyOf(row), row);
-  return [...merged.values()].sort(
-    (a, b) => String(a.at).localeCompare(String(b.at)) || a.seq - b.seq,
-  );
+  return [...merged.values()].sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.seq - b.seq);
 }
 
 /**

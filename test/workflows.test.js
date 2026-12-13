@@ -25,9 +25,7 @@ function sample(overrides = {}) {
   return {
     name: '修 bug 的固定流程',
     description: '定位 → 修复 → 复核',
-    params: [
-      { name: 'target', label: '目标模块', type: 'string', required: true, maxLength: 40 },
-    ],
+    params: [{ name: 'target', label: '目标模块', type: 'string', required: true, maxLength: 40 }],
     defaults: {
       harnesses: ['workbuddy'],
       mode: 'lead',
@@ -119,14 +117,16 @@ test('A-403 模板模型：归一化只保留设计字段，参数按类型收�
       { name: 'bad name!', type: 'string' },
     ],
     graph: {
-      tasks: [{
-        id: 't1',
-        title: '定位',
-        description: '看 {{target}}',
-        status: 'COMPLETED',
-        output: '某次运行的输出',
-        attempts: 3,
-      }],
+      tasks: [
+        {
+          id: 't1',
+          title: '定位',
+          description: '看 {{target}}',
+          status: 'COMPLETED',
+          output: '某次运行的输出',
+          attempts: 3,
+        },
+      ],
     },
   });
   assert.equal(template.params.length, 4, '非法参数名被丢弃');
@@ -136,20 +136,29 @@ test('A-403 模板模型：归一化只保留设计字段，参数按类型收�
 });
 
 test('A-403 模板校验：拒绝不存在的 Harness、悬空依赖与空图', () => {
-  const badHarness = normalizeTemplate(sample({
-    defaults: { harnesses: ['ghost'] },
-  }));
+  const badHarness = normalizeTemplate(
+    sample({
+      defaults: { harnesses: ['ghost'] },
+    }),
+  );
   const verdict = validateTemplate(badHarness, { harnessIds: HARNESSES });
   assert.equal(verdict.ok, false);
   assert.match(verdict.problems.join('；'), /默认 Harness 不存在：ghost/);
 
-  const dangling = normalizeTemplate(sample({
-    graph: {
-      tasks: [{
-        id: 't1', title: 'a', description: '做点什么', dependencies: ['nope'],
-      }],
-    },
-  }));
+  const dangling = normalizeTemplate(
+    sample({
+      graph: {
+        tasks: [
+          {
+            id: 't1',
+            title: 'a',
+            description: '做点什么',
+            dependencies: ['nope'],
+          },
+        ],
+      },
+    }),
+  );
   const second = validateTemplate(dangling, { harnessIds: HARNESSES });
   assert.equal(second.ok, false);
   assert.match(second.problems.join('；'), /nope/);
@@ -159,14 +168,16 @@ test('A-403 模板校验：拒绝不存在的 Harness、悬空依赖与空图', 
 });
 
 test('A-403 参数校验：必填、数字、枚举、格式', () => {
-  const params = normalizeTemplate(sample({
-    params: [
-      { name: 'target', type: 'string', required: true },
-      { name: 'depth', type: 'enum', options: ['浅', '深'] },
-      { name: 'retries', type: 'number' },
-      { name: 'slug', type: 'string', pattern: '^[a-z-]+$' },
-    ],
-  })).params;
+  const params = normalizeTemplate(
+    sample({
+      params: [
+        { name: 'target', type: 'string', required: true },
+        { name: 'depth', type: 'enum', options: ['浅', '深'] },
+        { name: 'retries', type: 'number' },
+        { name: 'slug', type: 'string', pattern: '^[a-z-]+$' },
+      ],
+    }),
+  ).params;
 
   const missing = validateParams(params, {});
   assert.equal(missing.ok, false);
@@ -296,14 +307,18 @@ test('A-403 HTTP：创建模板并在启动时渲染参数、透传默认值', a
   const { base, auth } = await boot(t, core);
 
   const created = await fetch(`${base}/api/workflows`, {
-    method: 'POST', headers: auth, body: JSON.stringify(sample()),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify(sample()),
   });
   assert.equal(created.status, 201);
   const { workflow } = await created.json();
   assert.match(workflow.id, /^wf_/);
 
   const runResponse = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ params: { target: '登录模块' } }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ params: { target: '登录模块' } }),
   });
   assert.equal(runResponse.status, 201);
   const { run } = await runResponse.json();
@@ -321,12 +336,16 @@ test('A-403 HTTP：缺必填参数返回 400，不创建运行', async (t) => {
   const { core, started } = fakeCore(t, dir);
   const { base, auth } = await boot(t, core);
   const created = await fetch(`${base}/api/workflows`, {
-    method: 'POST', headers: auth, body: JSON.stringify(sample()),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify(sample()),
   });
   const { workflow } = await created.json();
 
   const response = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ params: {} }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ params: {} }),
   });
   assert.equal(response.status, 400);
   const body = await response.json();
@@ -355,7 +374,9 @@ test('A-403 HTTP：复制、导出、导入、删除', async (t) => {
   const { core } = fakeCore(t, dir);
   const { base, auth } = await boot(t, core);
   const created = await fetch(`${base}/api/workflows`, {
-    method: 'POST', headers: auth, body: JSON.stringify(sample()),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify(sample()),
   });
   const { workflow } = await created.json();
 
@@ -369,7 +390,9 @@ test('A-403 HTTP：复制、导出、导入、删除', async (t) => {
   assert.equal(document.schema, 'icolink.workflow/1');
 
   const imported = await fetch(`${base}/api/workflows/import`, {
-    method: 'POST', headers: auth, body: JSON.stringify(document),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify(document),
   });
   assert.equal(imported.status, 201);
   const importedBody = await imported.json();
@@ -399,14 +422,22 @@ test('A-403 HTTP：从运行的任务图保存为模板，描述不被 200 字�
     timeoutMs: 600000,
     budget: { policy: 'stop', limits: { maxDurationMs: 600000 } },
     graph: {
-      tasks: [{
-        id: 't1', title: '定位', description: longText, assignedHarness: 'workbuddy', dependencies: [],
-      }],
+      tasks: [
+        {
+          id: 't1',
+          title: '定位',
+          description: longText,
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+        },
+      ],
     },
   });
 
   const response = await fetch(`${base}/api/runs/run_wfseed001/workflow`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ name: '来自运行' }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ name: '来自运行' }),
   });
   assert.equal(response.status, 201);
   const { workflow } = await response.json();
@@ -420,10 +451,18 @@ test('A-403 HTTP：没有任务图的运行不能保存为模板', async (t) => 
   const { core, runs } = fakeCore(t, dir);
   const { base, auth } = await boot(t, core);
   runs.set('run_wfseed002', {
-    id: 'run_wfseed002', state: 'COMPLETED', mode: 'broadcast', prompt: 'x', cwd: dir, harnessIds: ['workbuddy'], graph: null,
+    id: 'run_wfseed002',
+    state: 'COMPLETED',
+    mode: 'broadcast',
+    prompt: 'x',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    graph: null,
   });
   const response = await fetch(`${base}/api/runs/run_wfseed002/workflow`, {
-    method: 'POST', headers: auth, body: '{}',
+    method: 'POST',
+    headers: auth,
+    body: '{}',
   });
   assert.equal(response.status, 400);
   assert.equal((await response.json()).code, 'run_without_graph');
@@ -445,19 +484,43 @@ test('A-404 HTTP：模板跑出来的运行存回模板，节点类型与分支�
       graph: {
         tasks: [
           {
-            id: 'a', kind: 'agent', title: '实现', description: '做 {{target}}', assignedHarness: 'workbuddy',
+            id: 'a',
+            kind: 'agent',
+            title: '实现',
+            description: '做 {{target}}',
+            assignedHarness: 'workbuddy',
           },
           {
-            id: 'c1', kind: 'condition', title: '是否通过', condition: { op: 'contains', value: 'PASS' }, dependencies: ['a'],
+            id: 'c1',
+            kind: 'condition',
+            title: '是否通过',
+            condition: { op: 'contains', value: 'PASS' },
+            dependencies: ['a'],
           },
           {
-            id: 'b', kind: 'agent', title: '发布', description: '发布', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: true },
+            id: 'b',
+            kind: 'agent',
+            title: '发布',
+            description: '发布',
+            assignedHarness: 'workbuddy',
+            dependencies: ['c1'],
+            branch: { ref: 'c1', matches: true },
           },
           {
-            id: 'd', kind: 'agent', title: '返工', description: '返工', assignedHarness: 'workbuddy', dependencies: ['c1'], branch: { ref: 'c1', matches: false },
+            id: 'd',
+            kind: 'agent',
+            title: '返工',
+            description: '返工',
+            assignedHarness: 'workbuddy',
+            dependencies: ['c1'],
+            branch: { ref: 'c1', matches: false },
           },
           {
-            id: 'o1', kind: 'output', title: '报告', files: ['report.md'], dependencies: ['b'],
+            id: 'o1',
+            kind: 'output',
+            title: '报告',
+            files: ['report.md'],
+            dependencies: ['b'],
           },
         ],
       },
@@ -467,18 +530,25 @@ test('A-404 HTTP：模板跑出来的运行存回模板，节点类型与分支�
   const { workflow } = await created.json();
 
   const runResponse = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ params: { target: '登录模块' } }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ params: { target: '登录模块' } }),
   });
   assert.equal(runResponse.status, 201);
   const { run } = await runResponse.json();
 
   // 运行图是编译产物：里面没有 kind，条件变成了 when。
   const compiled = run.graph.tasks;
-  assert.equal(compiled.some((task) => task.kind === undefined), true);
+  assert.equal(
+    compiled.some((task) => task.kind === undefined),
+    true,
+  );
   assert.equal(compiled.find((task) => task.id === 'b').when.negate, false);
 
   const saved = await fetch(`${base}/api/runs/${run.id}/workflow`, {
-    method: 'POST', headers: auth, body: JSON.stringify({ name: '从运行存回来' }),
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ name: '从运行存回来' }),
   });
   assert.equal(saved.status, 201);
   const { workflow: roundTrip } = await saved.json();

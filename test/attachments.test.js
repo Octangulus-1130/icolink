@@ -18,11 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 
-import {
-  ATTACHMENT_STATUS,
-  classifyAttachment,
-  preprocessAttachment,
-} from '../src/attachments.js';
+import { ATTACHMENT_STATUS, classifyAttachment, preprocessAttachment } from '../src/attachments.js';
 import { resetExtractPoolForTest } from '../src/extract-pool.js';
 import { saveUploads } from '../src/uploads.js';
 
@@ -75,17 +71,16 @@ function makeZip(entries) {
 }
 
 function makeDocx(text = '这段正文只存在于 document.xml 里') {
-  return makeZip([{
-    name: 'word/document.xml',
-    data: `<w:document><w:body><w:p>${text}</w:p></w:body></w:document>`,
-    deflate: true,
-  }]);
+  return makeZip([
+    {
+      name: 'word/document.xml',
+      data: `<w:document><w:body><w:p>${text}</w:p></w:body></w:document>`,
+      deflate: true,
+    },
+  ]);
 }
 
-const PNG = Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  Buffer.alloc(32),
-]);
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
 
 /* ── 分类 ───────────────────────────────────────────────── */
 
@@ -158,15 +153,25 @@ test('P-305 上传链路按内容处理：改名文档抽文本、文本直读�
   try {
     const docx = makeDocx('上传时就该认出这是 docx');
     const text = Buffer.from('这份说明不需要抽取');
-    const result = await saveUploads([
-      { name: '报告.bin', data: docx },
-      { name: '说明.docx', data: text },
-      { name: '图.png', data: PNG },
-    ], cwd, {
-      // 这条用例测的是「按内容分类」，不该随机器装没装 tesseract 改变结论：
-      // 注入「没有引擎」，把 OCR 环境变量从断言里摘出去。
-      ocrDetection: { available: false, command: '', backend: '', languages: 'eng', note: '测试注入：无引擎' },
-    });
+    const result = await saveUploads(
+      [
+        { name: '报告.bin', data: docx },
+        { name: '说明.docx', data: text },
+        { name: '图.png', data: PNG },
+      ],
+      cwd,
+      {
+        // 这条用例测的是「按内容分类」，不该随机器装没装 tesseract 改变结论：
+        // 注入「没有引擎」，把 OCR 环境变量从断言里摘出去。
+        ocrDetection: {
+          available: false,
+          command: '',
+          backend: '',
+          languages: 'eng',
+          note: '测试注入：无引擎',
+        },
+      },
+    );
 
     const [renamed, plain, image] = result.files;
     assert.equal(renamed.textStatus, 'extracted');
@@ -192,7 +197,13 @@ test('P-305 上传链路按内容处理：改名文档抽文本、文本直读�
 
     // 有引擎时：OCR 出来的文字与「抽取正文」同权，落一份纯文本副本。
     const withEngine = await saveUploads([{ name: '图2.png', data: PNG }], cwd, {
-      ocrDetection: { available: true, command: 'tesseract', backend: 'tesseract', languages: 'eng', note: '' },
+      ocrDetection: {
+        available: true,
+        command: 'tesseract',
+        backend: 'tesseract',
+        languages: 'eng',
+        note: '',
+      },
       ocrImpl: async () => ({ status: 'ok', text: '图片里的字', chars: 5, reason: '', durationMs: 3 }),
     });
     const [scanned] = withEngine.files;

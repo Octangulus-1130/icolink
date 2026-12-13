@@ -18,35 +18,73 @@ const RUN = {
   graph: {
     tasks: [
       {
-        id: 't1', title: '分析需求', status: 'COMPLETED', assignedHarness: 'claude',
-        dependencies: [], attempts: 1, artifacts: [{ path: 'a.md' }], skipped: false,
+        id: 't1',
+        title: '分析需求',
+        status: 'COMPLETED',
+        assignedHarness: 'claude',
+        dependencies: [],
+        attempts: 1,
+        artifacts: [{ path: 'a.md' }],
+        skipped: false,
       },
       {
-        id: 't2', title: '实现模块', status: 'FAILED', assignedHarness: 'codex',
-        dependencies: ['t1'], attempts: 2, error: '命令失败', needsHuman: true,
+        id: 't2',
+        title: '实现模块',
+        status: 'FAILED',
+        assignedHarness: 'codex',
+        dependencies: ['t1'],
+        attempts: 2,
+        error: '命令失败',
+        needsHuman: true,
       },
       {
-        id: 't3', title: '补充测试', status: 'PENDING', assignedHarness: 'codex',
-        dependencies: ['t2'], skipped: true,
+        id: 't3',
+        title: '补充测试',
+        status: 'PENDING',
+        assignedHarness: 'codex',
+        dependencies: ['t2'],
+        skipped: true,
       },
     ],
   },
   steps: [
     {
-      id: 's1', taskId: 't1', harnessId: 'claude', state: 'COMPLETED',
-      durationMs: 1200, startedAt: '2026-12-09T10:00:05.000Z', endedAt: '2026-12-09T10:00:06.200Z',
+      id: 's1',
+      taskId: 't1',
+      harnessId: 'claude',
+      state: 'COMPLETED',
+      durationMs: 1200,
+      startedAt: '2026-12-09T10:00:05.000Z',
+      endedAt: '2026-12-09T10:00:06.200Z',
     },
     {
-      id: 's2', taskId: 't2', harnessId: 'codex', state: 'FAILED',
-      durationMs: 800, error: '退出码 1', startedAt: '2026-12-09T10:00:10.000Z',
+      id: 's2',
+      taskId: 't2',
+      harnessId: 'codex',
+      state: 'FAILED',
+      durationMs: 800,
+      error: '退出码 1',
+      startedAt: '2026-12-09T10:00:10.000Z',
     },
   ],
   events: [
     {
-      seq: 2, at: '2026-12-09T10:00:10.000Z', kind: 'step', id: 's2', name: '实现模块', harnessId: 'codex', state: 'RUNNING',
+      seq: 2,
+      at: '2026-12-09T10:00:10.000Z',
+      kind: 'step',
+      id: 's2',
+      name: '实现模块',
+      harnessId: 'codex',
+      state: 'RUNNING',
     },
     {
-      seq: 1, at: '2026-12-09T10:00:05.000Z', kind: 'step', id: 's1', name: '分析需求', harnessId: 'claude', state: 'RUNNING',
+      seq: 1,
+      at: '2026-12-09T10:00:05.000Z',
+      kind: 'step',
+      id: 's1',
+      name: '分析需求',
+      harnessId: 'claude',
+      state: 'RUNNING',
     },
   ],
 };
@@ -54,7 +92,10 @@ const RUN = {
 test('C03-2 任务行合并任务图与步骤：耗时、错误、产物数、重试都取到', () => {
   const rows = buildTaskRows(RUN);
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows.map((row) => row.id), ['t1', 't2', 't3']);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['t1', 't2', 't3'],
+  );
 
   assert.equal(rows[0].state, 'COMPLETED');
   assert.equal(rows[0].harness, 'claude');
@@ -75,7 +116,11 @@ test('U02 任务行保留汇合策略与人工处理标记：界面据此决定�
     graph: {
       tasks: [
         {
-          id: 'a', title: 'A', status: 'COMPLETED', dependencies: [], join: null,
+          id: 'a',
+          title: 'A',
+          status: 'COMPLETED',
+          dependencies: [],
+          join: null,
         },
         {
           id: 'b',
@@ -104,7 +149,6 @@ test('U02 没有任务图时兜底行没有汇合策略', () => {
   assert.equal(rows[0].join, null);
 });
 
-
 test('C03-2 没有任务图（广播/接力）：用交付步骤兜底，不显示排产步骤', () => {
   const rows = buildTaskRows({
     steps: [
@@ -121,7 +165,10 @@ test('C03-2 没有任务图（广播/接力）：用交付步骤兜底，不显�
 
 test('C03-2 时间线按时间升序，同毫秒按 seq 排', () => {
   const rows = buildTimelineRows(RUN);
-  assert.deepEqual(rows.map((row) => row.id), ['s1', 's2']);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['s1', 's2'],
+  );
   assert.equal(rows[0].state, 'RUNNING');
 });
 
@@ -132,24 +179,54 @@ test('U02 没有事件时用步骤时间兜底，不能让时间线空着', () =
       { id: 's1', harnessId: 'a', state: 'COMPLETED', startedAt: '2026-12-09T10:00:00.000Z' },
     ],
   });
-  assert.deepEqual(rows.map((row) => row.id), ['s1', 's2']);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ['s1', 's2'],
+  );
   assert.equal(rows[1].state, 'FAILED');
 });
 
 test('U02 时间线合并：按 at+seq 升序，重复事件用新快照覆盖', () => {
-  const older = [{
-    at: '2026-12-09T10:00:01.000Z', seq: 1, kind: 'step', id: 's1', name: 'A', harnessId: '', state: 'RUNNING', reason: '',
-  }];
+  const older = [
+    {
+      at: '2026-12-09T10:00:01.000Z',
+      seq: 1,
+      kind: 'step',
+      id: 's1',
+      name: 'A',
+      harnessId: '',
+      state: 'RUNNING',
+      reason: '',
+    },
+  ];
   const incoming = [
     {
-      at: '2026-12-09T10:00:01.000Z', seq: 1, kind: 'step', id: 's1', name: 'A', harnessId: '', state: 'COMPLETED', reason: '',
+      at: '2026-12-09T10:00:01.000Z',
+      seq: 1,
+      kind: 'step',
+      id: 's1',
+      name: 'A',
+      harnessId: '',
+      state: 'COMPLETED',
+      reason: '',
     },
     {
-      at: '2026-12-09T10:00:02.000Z', seq: 2, kind: 'step', id: 's2', name: 'B', harnessId: '', state: 'RUNNING', reason: '',
+      at: '2026-12-09T10:00:02.000Z',
+      seq: 2,
+      kind: 'step',
+      id: 's2',
+      name: 'B',
+      harnessId: '',
+      state: 'RUNNING',
+      reason: '',
     },
   ];
   const merged = mergeTimelineRows(older, incoming);
-  assert.deepEqual(merged.map((row) => row.seq), [1, 2], '按时间升序、不重复');
+  assert.deepEqual(
+    merged.map((row) => row.seq),
+    [1, 2],
+    '按时间升序、不重复',
+  );
   assert.equal(merged[0].state, 'COMPLETED', '重复事件以新快照为准');
 });
 
@@ -181,15 +258,22 @@ test('UI-04 运行概况分桶：状态桶互斥求和等于总数，待人工�
     other: 0,
     total: 9,
   });
-  const stateSum = counts.done + counts.failed + counts.skipped
-    + counts.blocked + counts.active + counts.other;
+  const stateSum =
+    counts.done + counts.failed + counts.skipped + counts.blocked + counts.active + counts.other;
   assert.equal(stateSum, counts.total, '状态桶之和应等于总任务数');
   assert.ok(counts.waiting <= counts.total, '待人工是子集，不能超过总数');
 });
 
 test('UI-04 运行概况分桶：空输入与未知状态不炸', () => {
   assert.deepEqual(overviewCounts(null), {
-    done: 0, failed: 0, skipped: 0, blocked: 0, active: 0, waiting: 0, other: 0, total: 0,
+    done: 0,
+    failed: 0,
+    skipped: 0,
+    blocked: 0,
+    active: 0,
+    waiting: 0,
+    other: 0,
+    total: 0,
   });
   const counts = overviewCounts([{ state: 'CANCELLED' }, { state: undefined }]);
   assert.equal(counts.total, 2);

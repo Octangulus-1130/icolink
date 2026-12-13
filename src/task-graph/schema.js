@@ -112,15 +112,14 @@ function normalizeJoin(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.mode !== 'any' && raw.mode !== 'quorum') return null;
   const asked = Number(raw.count);
-  const count = raw.mode === 'any'
-    ? 1
-    : Math.min(Math.max(1, Number.isFinite(asked) ? Math.floor(asked) : 1), GRAPH_LIMITS.hardMaxTasks);
+  const count =
+    raw.mode === 'any'
+      ? 1
+      : Math.min(Math.max(1, Number.isFinite(asked) ? Math.floor(asked) : 1), GRAPH_LIMITS.hardMaxTasks);
   // `done` 只出现在续跑图里：原来依赖的已完成任务变成了材料、不再有依赖边，
   // 但它们确实满足过汇合条件。不带这个数，any 汇合会重新等一遍剩下的分支。
   const askedDone = Number(raw.done);
-  const done = Number.isFinite(askedDone)
-    ? Math.min(Math.max(0, Math.floor(askedDone)), count)
-    : 0;
+  const done = Number.isFinite(askedDone) ? Math.min(Math.max(0, Math.floor(askedDone)), count) : 0;
   return { mode: raw.mode, count, ...(done > 0 ? { done } : {}) };
 }
 
@@ -180,10 +179,9 @@ export function normalizeTask(raw, index = 0) {
   // 依赖字段有三种写法：`dependencies`（计划里的）、`dependsOn`（模型爱写的）、
   // `needs`。全都认，但归一化之后只留一个名字，后面的逻辑不必到处判断。
   const rawDeps = source.dependencies ?? source.dependsOn ?? source.needs;
-  const dependencies = stringList(
-    Array.isArray(rawDeps) ? rawDeps : [],
-    GRAPH_LIMITS.hardMaxTasks,
-  ).map((item) => text(item, GRAPH_LIMITS.maxIdChars));
+  const dependencies = stringList(Array.isArray(rawDeps) ? rawDeps : [], GRAPH_LIMITS.hardMaxTasks).map(
+    (item) => text(item, GRAPH_LIMITS.maxIdChars),
+  );
 
   // 总尝试次数：至少 1。传 0 按 1 读（「一次都不跑」不是合法配置），但**不**
   // 落回默认值——用户明确说「不要重试」时，替他试一次是违背意图的。
@@ -198,9 +196,10 @@ export function normalizeTask(raw, index = 0) {
   // 审查者（O-207 第 1 条）：留空表示由调度层挑一个不是执行者的人。
   const reviewer = text(source.reviewer, 40);
   const revisions = Number(source?.reviewPolicy?.maxRevisions);
-  const maxRevisions = Number.isFinite(revisions) && revisions >= 0
-    ? Math.min(Math.floor(revisions), GRAPH_LIMITS.hardMaxReviewRevisions)
-    : GRAPH_LIMITS.defaultMaxRevisions;
+  const maxRevisions =
+    Number.isFinite(revisions) && revisions >= 0
+      ? Math.min(Math.floor(revisions), GRAPH_LIMITS.hardMaxReviewRevisions)
+      : GRAPH_LIMITS.defaultMaxRevisions;
 
   return {
     id,

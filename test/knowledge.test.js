@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {
-  ENTRY_TYPES,
-  KnowledgeSpace,
-  STAGE,
-  VERIFICATION,
-} from '../src/knowledge.js';
+import { ENTRY_TYPES, KnowledgeSpace, STAGE, VERIFICATION } from '../src/knowledge.js';
 
 /** 每次 +1 秒的时钟：时间字段要能区分先后，否则排序断言没有意义。 */
 function clock(start = Date.parse('2026-12-07T10:00:00Z')) {
   let now = start;
-  return { now: () => now, tick: () => { now += 1000; return now; } };
+  return {
+    now: () => now,
+    tick: () => {
+      now += 1000;
+      return now;
+    },
+  };
 }
 
 test('O-209 五类条目都能建，字段齐全', () => {

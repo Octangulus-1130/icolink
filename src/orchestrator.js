@@ -3,9 +3,7 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
-import {
-  readMaterialText, summarizeMaterials,
-} from './materials.js';
+import { readMaterialText, summarizeMaterials } from './materials.js';
 import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
 
 import { normalizeRounds, nowIso } from './util.js';
@@ -61,16 +59,21 @@ import {
 } from './orchestrator/prompts.js';
 
 export {
-  collabBrief, globalBrief, parseGraphPlan, relaySlots, rosterOf,
-  roundtablePrompt, roundtableVerdict, stepTimeoutMs, synthesisCandidates, writeGuardHint,
+  collabBrief,
+  globalBrief,
+  parseGraphPlan,
+  relaySlots,
+  rosterOf,
+  roundtablePrompt,
+  roundtableVerdict,
+  stepTimeoutMs,
+  synthesisCandidates,
+  writeGuardHint,
 };
 
 // 引用校验可能要把正文读到注入上限之外：Agent 是从纯文本副本读全文的，
 // 它引用的行号可能落在我们注入时截掉的那一段。按需读全（有上限）。
 const CITATION_FULL_CHARS = 500_000;
-
-
-
 
 /**
  * 一次运行实际带进子进程的环境变量「名单」（不含值）。
@@ -79,10 +82,15 @@ const CITATION_FULL_CHARS = 500_000;
  * 等于把「只在内存里过一次」的东西永久留在磁盘上。
  */
 
-
 export class Orchestrator {
   constructor({
-    store, config, board, bridge, projects = null, execute = executeHarness, checkpoints = null,
+    store,
+    config,
+    board,
+    bridge,
+    projects = null,
+    execute = executeHarness,
+    checkpoints = null,
     // A-409：跨项目共享授权。没有它时 `imports` 会被拒绝（不会静默忽略）。
     projectShares = null,
     // A-407：探测函数可注入。测试要在任意平台上确定性地模拟「有 / 没有机制」，
@@ -171,7 +179,6 @@ export class Orchestrator {
     return effectiveHarness(harness, run, (id) => this.config.bridgeEndpoint(id));
   }
 
-
   /** 取某个 Harness 的并发闸门；上限就地调整，避免丢弃还在排队的任务。 */
   #laneFor(harnessId) {
     const limit = harnessLaneLimit(this.config.settings, harnessId);
@@ -221,9 +228,24 @@ export class Orchestrator {
       store: this.store,
     });
     const {
-      harnesses, effective, prompt, graph, mode, projectId, projectRoots, permission,
-      cwd, crossProject, dependsOn, materials, promptSections, envPolicy,
-      synthesize, synthesizer, askedTimeout, budget,
+      harnesses,
+      effective,
+      prompt,
+      graph,
+      mode,
+      projectId,
+      projectRoots,
+      permission,
+      cwd,
+      crossProject,
+      dependsOn,
+      materials,
+      promptSections,
+      envPolicy,
+      synthesize,
+      synthesizer,
+      askedTimeout,
+      budget,
     } = spec;
 
     if (this.sem.limit !== this.config.settings.maxConcurrent) {
@@ -321,15 +343,14 @@ export class Orchestrator {
       graph,
       // 设计节点到任务的映射（A-404）：只用于把运行状态贴回编辑器。
       nodeMap: this.#nodeMapOf(input),
-    })
-      .catch((error) => {
-        // 已经收尾的运行不再改写：用户取消时 cancel() 会先把状态落成
-        // CANCELLED（等待依赖时没有控制器，走的就是这条路），随后这里若
-        // 再写 FAILED，界面会把「我停的」显示成「它失败了」。
-        const current = this.store.get(run.id);
-        if (current && isTerminal(current.state)) return;
-        this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
-      });
+    }).catch((error) => {
+      // 已经收尾的运行不再改写：用户取消时 cancel() 会先把状态落成
+      // CANCELLED（等待依赖时没有控制器，走的就是这条路），随后这里若
+      // 再写 FAILED，界面会把「我停的」显示成「它失败了」。
+      const current = this.store.get(run.id);
+      if (current && isTerminal(current.state)) return;
+      this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
+    });
 
     return this.store.get(run.id);
   }
@@ -342,19 +363,19 @@ export class Orchestrator {
     // 写权限依然只有 cwd。
     const sandboxRequested = input.sandbox ?? this.config.settings.sandbox;
     // 注入口接受「函数或对象」：测试传函数最方便，调用方也可能已经有现成结果。
-    const sandboxCapability = typeof this.sandboxProbe === 'function'
-      ? this.sandboxProbe()
-      : (this.sandboxProbe || undefined);
-    const sandboxPolicy = permission.mode === 'full'
-      ? {
-        ok: true,
-        mode: 'off',
-        mechanism: '',
-        levels: [],
-        allowNetwork: true,
-        reason: '完全访问：本次不套沙箱（未隔离）',
-      }
-      : resolveSandboxPolicy({ requested: sandboxRequested, probe: sandboxCapability });
+    const sandboxCapability =
+      typeof this.sandboxProbe === 'function' ? this.sandboxProbe() : this.sandboxProbe || undefined;
+    const sandboxPolicy =
+      permission.mode === 'full'
+        ? {
+            ok: true,
+            mode: 'off',
+            mechanism: '',
+            levels: [],
+            allowNetwork: true,
+            reason: '完全访问：本次不套沙箱（未隔离）',
+          }
+        : resolveSandboxPolicy({ requested: sandboxRequested, probe: sandboxCapability });
     const sandboxReadOnly = [...projectRoots];
     if (cwd && typeof cwd === 'string') sandboxReadOnly.push(path.join(cwd, '.git'));
     // A-409：共享路径只进**只读**列表，绝不改变 cwd 或写权限。
@@ -374,9 +395,8 @@ export class Orchestrator {
   // A-407：资源上限同样在 start() 结算一次。要求和实际能力分开说清楚。
   async #planLimits(run, input) {
     const requestedLimits = input.resourceLimits ?? this.config.settings.resourceLimits;
-    let limitsCapability = typeof this.limitsProbe === 'function'
-      ? this.limitsProbe()
-      : (this.limitsProbe || undefined);
+    let limitsCapability =
+      typeof this.limitsProbe === 'function' ? this.limitsProbe() : this.limitsProbe || undefined;
     // 没有注入探测就真跑一次 systemd-run 试探——只在要求了上限时才付这个成本。
     // 「二进制在」不等于「能建 cgroup」，不试探就会放行一个根本不生效的启动。
     if (limitsCapability === undefined && limitsRequested(requestedLimits)) {
@@ -387,7 +407,11 @@ export class Orchestrator {
     if (limitsPolicy.ok === false) {
       this.limitPlans.delete(run.id);
       this.store.finishRun(run.id, STATES.FAILED, limitsPolicy.reason || '要求资源上限但无法提供');
-      throw new HttpError(409, limitsPolicy.reason || '要求资源上限但本机没有可用机制', 'resource_limits_unavailable');
+      throw new HttpError(
+        409,
+        limitsPolicy.reason || '要求资源上限但本机没有可用机制',
+        'resource_limits_unavailable',
+      );
     }
     if (limitsPolicy.mode === 'enforced') this.limitPlans.set(run.id, limitsPolicy);
   }
@@ -419,8 +443,9 @@ export class Orchestrator {
     const { plan, demoted, missing } = await planResumeWithCheck(run, { cwd: run.cwd });
     let summary = describeResume(plan);
     if (missing.length) {
-      summary += `；${missing.length} 个历史成果文件已不存在`
-        + (demoted.length ? `，${demoted.length} 个任务将重新执行` : '，已从材料清单移除');
+      summary +=
+        `；${missing.length} 个历史成果文件已不存在` +
+        (demoted.length ? `，${demoted.length} 个任务将重新执行` : '，已从材料清单移除');
     }
     return {
       ...plan,
@@ -441,26 +466,32 @@ export class Orchestrator {
    * 没有改动时也允许（相当于「以原参数再跑一次」），但会在说明里写「未改参数」，
    * 不会假装这是一次新任务。
    */
-  async branchRun(parentRunId, {
-    prompt = '', harnessIds = [], mode = '', rounds = null, cwd = '', note = '',
-  } = {}) {
+  async branchRun(
+    parentRunId,
+    { prompt = '', harnessIds = [], mode = '', rounds = null, cwd = '', note = '' } = {},
+  ) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
 
     const { nextPrompt, usable } = this.#branchBasics(parent, { prompt, harnessIds });
     const { finalMode, finalRounds } = this.#branchPlan(parent, { mode, rounds });
 
-
     // 分支默认不再沿用父运行的工作目录（C02 / P-303）：两条运行共用一个可写
     // 目录时，分支改文件就是直接覆盖原运行的成果——而「不覆盖原成果」正是
     // 分支这个功能存在的理由。用户显式给了 cwd 就按用户的来。
     const { finalCwd, workspace } = await this.#resolveBranchCwd(parent, cwd);
     const changes = this.#branchChanges(parent, {
-      nextPrompt, usable, finalMode, finalRounds, cwd, finalCwd,
+      nextPrompt,
+      usable,
+      finalMode,
+      finalRounds,
+      cwd,
+      finalCwd,
     });
 
-
-    const human = String(note || '').trim().slice(0, 2000);
+    const human = String(note || '')
+      .trim()
+      .slice(0, 2000);
     const composed = human ? `${nextPrompt}\n\n补充说明（优先遵守）：\n${human}` : nextPrompt;
     if (composed.length > 20000) {
       throw new HttpError(400, '指令加上补充说明超过 20000 字', 'prompt_too_long');
@@ -481,13 +512,14 @@ export class Orchestrator {
       branchOf: { runId: parent.id, at: nowIso(), changes },
     });
     const workspaceNote = workspace
-      ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件`
-        + `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
+      ? `；分支工作区 ${workspace.dir}（复制 ${workspace.copied.length} 个文件` +
+        `${workspace.skipped.length ? `，跳过 ${workspace.skipped.length} 个` : ''}）`
       : '';
     const carry = materialCarryNote(parent);
     this.store.updateRun(started.id, {
-      note: `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}`
-        + `${workspaceNote}${carry ? `；${carry}` : ''}`,
+      note:
+        `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}` +
+        `${workspaceNote}${carry ? `；${carry}` : ''}`,
     });
     return this.store.get(started.id);
   }
@@ -503,7 +535,8 @@ export class Orchestrator {
       .map((id) => this.config.findHarness(id))
       .filter((item) => item && item.detected)
       .map((item) => item.id);
-    if (!usable.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');    return { nextPrompt, usable };
+    if (!usable.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
+    return { nextPrompt, usable };
   }
 
   /** 分支的模式与轮数：父运行可能是 resume，那不是可选的协作模式。 */
@@ -513,10 +546,12 @@ export class Orchestrator {
     const askedMode = normalizeMode(mode || parent.mode);
     const finalMode = MODES.some((item) => item.id === askedMode)
       ? askedMode
-      : (parent.graph?.tasks?.length ? 'lead' : 'broadcast');
-    const finalRounds = rounds == null || String(rounds).trim() === ''
-      ? parent.rounds
-      : normalizeRounds(rounds);    return { finalMode, finalRounds };
+      : parent.graph?.tasks?.length
+        ? 'lead'
+        : 'broadcast';
+    const finalRounds =
+      rounds == null || String(rounds).trim() === '' ? parent.rounds : normalizeRounds(rounds);
+    return { finalMode, finalRounds };
   }
 
   /**
@@ -534,15 +569,21 @@ export class Orchestrator {
       if (!String(parent.cwd || '').trim()) {
         throw new HttpError(400, '原运行没有工作目录，分支请显式指定 cwd', 'parent_cwd_missing');
       }
-      const artifacts = [...new Set(
-        (Array.isArray(parent.graph?.tasks) ? parent.graph.tasks : [])
-          .flatMap((task) => (Array.isArray(task?.artifacts) ? task.artifacts : []))
-          .filter((file) => typeof file === 'string' && file),
-      )];
+      const artifacts = [
+        ...new Set(
+          (Array.isArray(parent.graph?.tasks) ? parent.graph.tasks : [])
+            .flatMap((task) => (Array.isArray(task?.artifacts) ? task.artifacts : []))
+            .filter((file) => typeof file === 'string' && file),
+        ),
+      ];
       try {
         workspace = await prepareBranchWorkspace(parent.cwd, { artifacts });
       } catch (error) {
-        throw new HttpError(400, `原运行的工作目录不可用：${error?.message || error}`, 'parent_cwd_unavailable');
+        throw new HttpError(
+          400,
+          `原运行的工作目录不可用：${error?.message || error}`,
+          'parent_cwd_unavailable',
+        );
       }
       finalCwd = workspace.dir;
     } else if (String(parent.cwd || '').trim()) {
@@ -555,7 +596,7 @@ export class Orchestrator {
           return path.resolve(String(value || ''));
         }
       };
-      if (await canon(finalCwd) === await canon(parent.cwd)) {
+      if ((await canon(finalCwd)) === (await canon(parent.cwd))) {
         throw new HttpError(
           400,
           '分支不能与父运行共用同一个工作目录；不传 cwd 会自动建独立工作区',
@@ -589,9 +630,10 @@ export class Orchestrator {
    *
    * 计划不可行时抛 409 并把原因说清楚——硬跑只会得到一次更难解释的失败。
    */
-  async resumeRun(parentRunId, {
-    harnessIds = [], note = '', demote = [], focusTaskId = '', recovery = null,
-  } = {}) {
+  async resumeRun(
+    parentRunId,
+    { harnessIds = [], note = '', demote = [], focusTaskId = '', recovery = null } = {},
+  ) {
     const parent = this.store.get(parentRunId);
     if (!parent) throw new HttpError(404, '找不到这次运行', 'run_missing');
     // 成果核对（C02）：历史记录说「已完成」不代表文件还在。先核对再排计划，
@@ -607,7 +649,9 @@ export class Orchestrator {
     if (!usable.length) {
       throw new HttpError(400, '原运行的执行者都已不可用，请先选一个再续跑', 'no_harness');
     }
-    const human = String(note || '').trim().slice(0, 2000);
+    const human = String(note || '')
+      .trim()
+      .slice(0, 2000);
     // 把核对结论写进指令与运行说明：用户要知道「哪些任务被重新执行了、
     // 哪些文件没读到」，否则他会以为这次续跑完整复用了历史成果。
     const materialNotes = this.#resumeNotes(demoted, missing);
@@ -621,12 +665,14 @@ export class Orchestrator {
       cwd: parent.cwd || undefined,
       synthesize: plan.tasks.length > 1,
       resumePlan: {
-        tasks: plan.tasks.map((task) => withSeededMaterial({
-          ...task,
-          // 原执行者已经卸载 / 不在本次名单里时置空：分配器会重新挑，
-          // 单人时由执行者回落兜住。留着旧 id 只会得到「找不到执行者」。
-          assignedHarness: usable.includes(task.assignedHarness) ? task.assignedHarness : '',
-        })),
+        tasks: plan.tasks.map((task) =>
+          withSeededMaterial({
+            ...task,
+            // 原执行者已经卸载 / 不在本次名单里时置空：分配器会重新挑，
+            // 单人时由执行者回落兜住。留着旧 id 只会得到「找不到执行者」。
+            assignedHarness: usable.includes(task.assignedHarness) ? task.assignedHarness : '',
+          }),
+        ),
       },
       parentRunId: parent.id,
       projectId: parent.projectId || '',
@@ -673,10 +719,17 @@ export class Orchestrator {
       notes.push('这些已完成任务的产出文件已经不在了，本次重新执行：' + demoted.join('、'));
     }
     if (missing.length) {
-      const listed = missing.slice(0, 8).map((item) => item.path).join('、');
+      const listed = missing
+        .slice(0, 8)
+        .map((item) => item.path)
+        .join('、');
       notes.push(
-        '有 ' + missing.length + ' 个复用文件缺失（' + listed
-        + (missing.length > 8 ? ' 等' : '') + '），已从材料清单里移除',
+        '有 ' +
+          missing.length +
+          ' 个复用文件缺失（' +
+          listed +
+          (missing.length > 8 ? ' 等' : '') +
+          '），已从材料清单里移除',
       );
     }
     return notes;
@@ -693,7 +746,9 @@ export class Orchestrator {
       materialNotes.length ? '成果核对：' + materialNotes.join('；') : '',
       carry ? '材料：' + carry : '',
       human ? '补充说明（优先遵守）：\n' + human : '',
-    ].filter(Boolean).join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   /**
@@ -718,8 +773,9 @@ export class Orchestrator {
     const ids = this.#retryHarnesses(run, task, harnessId);
     if (!ids.length) throw new HttpError(400, '没有可用的执行者', 'no_harness');
 
-
-    const human = String(note || '').trim().slice(0, 2000);
+    const human = String(note || '')
+      .trim()
+      .slice(0, 2000);
     const prompt = this.#retryPrompt({ runId, taskId, task, human });
 
     return this.start({
@@ -733,9 +789,7 @@ export class Orchestrator {
       // A-409：共享授权也沿用原运行的那几条（重新校验，不扩大范围）。
       ...(inheritedImports(run).length ? { imports: inheritedImports(run) } : {}),
       // 沿用原运行的权限档位：接管不是一次新的授权申请。
-      ...(run.permission?.mode === 'full'
-        ? { fullAccess: true, acknowledgeFullAccess: true }
-        : {}),
+      ...(run.permission?.mode === 'full' ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
     });
   }
 
@@ -757,7 +811,9 @@ export class Orchestrator {
       '背景：原运行 ' + runId + ' 的 ' + taskId + ' 没有完成' + reason + '。',
       '请针对上述原因重新完成这件任务，不要扩大范围。',
       '如果原任务已经产出过文件，先读再改，不要重复创建同名文件。',
-    ].filter(Boolean).join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
 
   /**
@@ -782,15 +838,11 @@ export class Orchestrator {
     }
     // 规划阶段很快结束，锁只保护那一小段；真正长期占着工作区的是新起的
     // 子运行。它还在跑时再点一次重跑，两个进程会同时写同一个目录。
-    const activeChild = this.store.list(500).find(
-      (item) => item?.parentRunId === runId && !isTerminal(item.state),
-    );
+    const activeChild = this.store
+      .list(500)
+      .find((item) => item?.parentRunId === runId && !isTerminal(item.state));
     if (activeChild) {
-      throw new HttpError(
-        409,
-        `这个运行已经有一个重跑在进行中（${activeChild.id}）`,
-        'rerun_in_progress',
-      );
+      throw new HttpError(409, `这个运行已经有一个重跑在进行中（${activeChild.id}）`, 'rerun_in_progress');
     }
     this.rerunning.add(runId);
     try {
@@ -975,8 +1027,16 @@ export class Orchestrator {
   /** 按协作模式分派；graph 非空时 lead 走 preset 分支，不再请主管重新拆解。 */
   async #dispatchMode(runId, ctx) {
     const {
-      harnesses, prompt, mode, rounds, synthesize, synthesizer, resume = null, graph = null,
-      nodeMap = null, qualityModelReview = false,
+      harnesses,
+      prompt,
+      mode,
+      rounds,
+      synthesize,
+      synthesizer,
+      resume = null,
+      graph = null,
+      nodeMap = null,
+      qualityModelReview = false,
     } = ctx;
     if (mode === 'relay') return this.#relay(runId, harnesses, prompt);
     if (mode === 'roundtable') {
@@ -984,7 +1044,10 @@ export class Orchestrator {
     }
     if (mode === 'lead') {
       return this.#lead(
-        runId, harnesses, prompt, synthesize,
+        runId,
+        harnesses,
+        prompt,
+        synthesize,
         this.store.get(runId)?.planFallback,
         graph,
         nodeMap,
@@ -1024,9 +1087,10 @@ export class Orchestrator {
     // 负责：不跑这一步，单 Agent 写的 [M1] 永远不会被校验。
     if (!synthesize && materialsForCitations.length && !run.citations) {
       const output = (run.steps || [])
-        .filter((step) => step.deliverable !== false
-          && step.state === STATES.COMPLETED
-          && String(step.output || '').trim())
+        .filter(
+          (step) =>
+            step.deliverable !== false && step.state === STATES.COMPLETED && String(step.output || '').trim(),
+        )
         .map((step) => step.output)
         .join('\n\n');
       if (output) this.#citationsFor(runId, output, materialsForCitations);
@@ -1058,10 +1122,12 @@ export class Orchestrator {
     return collabBrief({
       total,
       // 自定义 Harness 不校验名称唯一，两个同名的会读成「另有 Foo、Foo」。
-      peers: [...new Set(executors
-        .filter((id) => id !== harness.id)
-        .map((id) => this.config.findHarness(id)?.name || id))],
-      leadName: leadId ? (this.config.findHarness(leadId)?.name || leadId) : '',
+      peers: [
+        ...new Set(
+          executors.filter((id) => id !== harness.id).map((id) => this.config.findHarness(id)?.name || id),
+        ),
+      ],
+      leadName: leadId ? this.config.findHarness(leadId)?.name || leadId : '',
       mode: run.mode,
       rounds: run.rounds,
       role,
@@ -1095,23 +1161,26 @@ export class Orchestrator {
     });
   }
 
-
-  async #runStep(runId, harness, {
-    prompt,
-    role = 'member',
-    round = 1,
-    label = '',
-    isLast = false,
-    hasPeerOutput = true,
-    // 默认这一步真的产出交付物；只有「拆解任务」这类排产步骤会显式关掉。
-    deliverable = true,
-    // 上下文压缩记录（O-211）。跟着这一步落库，用户问「为什么只看到两行」
-    // 时，答案就在这一行旁边，不用去翻日志。
-    context = null,
-    // 这一步对应任务图里的哪个任务（O-209 第 8 条：条目要能关联回任务）。
-    // 广播/接力没有任务图，留空即可。
-    taskId = '',
-  }) {
+  async #runStep(
+    runId,
+    harness,
+    {
+      prompt,
+      role = 'member',
+      round = 1,
+      label = '',
+      isLast = false,
+      hasPeerOutput = true,
+      // 默认这一步真的产出交付物；只有「拆解任务」这类排产步骤会显式关掉。
+      deliverable = true,
+      // 上下文压缩记录（O-211）。跟着这一步落库，用户问「为什么只看到两行」
+      // 时，答案就在这一行旁边，不用去翻日志。
+      context = null,
+      // 这一步对应任务图里的哪个任务（O-209 第 8 条：条目要能关联回任务）。
+      // 广播/接力没有任务图，留空即可。
+      taskId = '',
+    },
+  ) {
     // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
     // 建了再拦，记录里就有一条「预算用尽，未执行」，用户能对账「本来要派几个、
     // 实际跑了几个」。黑板上不登记它——没开始的任务不该出现在协作现场。
@@ -1127,7 +1196,14 @@ export class Orchestrator {
       // 于是「图知道派了什么」和「步骤记录」之间断了一条边。
       taskId,
     });
-    if (!step) return { harnessId: harness.id, name: harness.name, state: STATES.FAILED, output: '', error: '状态丢失' };
+    if (!step)
+      return {
+        harnessId: harness.id,
+        name: harness.name,
+        state: STATES.FAILED,
+        output: '',
+        error: '状态丢失',
+      };
 
     if (context) this.store.updateStep(runId, step.id, { context });
 
@@ -1152,7 +1228,15 @@ export class Orchestrator {
     const preamble = this.board?.preamble(runId, step) || '';
     // 顺序是「协作语境 → 可用材料 → 具体任务」：先给身份和写法，
     // 再给能查的目录，最后才是要回答的那件事。
-    const brief = this.#collabBrief({ run: this.store.get(runId), harness, role, round, label, isLast, hasPeerOutput });
+    const brief = this.#collabBrief({
+      run: this.store.get(runId),
+      harness,
+      role,
+      round,
+      label,
+      isLast,
+      hasPeerOutput,
+    });
     // 结构化知识放在任务之前：它是「已经确认过的事实」，属于背景，
     // 而不是这一轮要回答的问题。没有条目时只注入提交约定——不然 Agent
     // 永远不知道该往哪儿写。
@@ -1204,7 +1288,16 @@ export class Orchestrator {
           endedAt: nowIso(),
           error: '已取消',
         });
-        return { result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: step.output || '', error: '已取消' }, stderrText: '' };
+        return {
+          result: {
+            ...step,
+            state: STATES.CANCELLED,
+            reason: 'cancelled_by_user',
+            output: step.output || '',
+            error: '已取消',
+          },
+          stderrText: '',
+        };
       }
 
       this.store.updateStep(runId, step.id, { state: STATES.RUNNING, startedAt: nowIso() });
@@ -1273,9 +1366,7 @@ export class Orchestrator {
       releaseSlots();
       this.#controllersFor(runId).delete(controller);
     }
-  
   }
-
 
   /**
    * 先拿 Harness 闸门，再拿全局闸门。顺序必须统一，否则两边会互相等：
@@ -1322,7 +1413,13 @@ export class Orchestrator {
       this.#controllersFor(runId).delete(controller);
       return {
         cancelled: {
-          result: { ...step, state: STATES.CANCELLED, reason: 'cancelled_by_user', output: '', error: '已取消' },
+          result: {
+            ...step,
+            state: STATES.CANCELLED,
+            reason: 'cancelled_by_user',
+            output: '',
+            error: '已取消',
+          },
           stderrText: '',
         },
       };
@@ -1388,7 +1485,6 @@ export class Orchestrator {
     return awaitDependencies({ runId, dependsOn, store: this.store });
   }
 
-
   /**
    * 汇总。选人和执行拆成两层，是因为「谁有资格汇总」和「这个人这一趟跑不跑得通」
    * 是两件事：前者在跑之前就能判断（这一轮有没有发过言），后者只有跑完才知道
@@ -1410,7 +1506,6 @@ export class Orchestrator {
     });
   }
 
-
   /** 请一位 Harness 汇总一次。失败照常返回结果，由调用方决定要不要换人。 */
   /**
    * 把结论里对材料的引用落库。无效引用也保留并附原因——静默丢弃会让
@@ -1421,7 +1516,7 @@ export class Orchestrator {
    * 的引用记成造假。所以对**被引用且被截断**的那几份，按需把正文读全。
    */
   #citationsFor(runId, output, materials = null) {
-    const list = Array.isArray(materials) ? materials : (this.materialsByRun.get(runId) || []);
+    const list = Array.isArray(materials) ? materials : this.materialsByRun.get(runId) || [];
     if (!list.length) return [];
     const refs = parseCitations(output);
     if (!refs.length) return [];
@@ -1451,7 +1546,6 @@ export class Orchestrator {
     });
   }
 
-
   async #broadcast(runId, harnesses, prompt, synthesize, synthesizer) {
     return runBroadcast({
       harnesses,
@@ -1459,8 +1553,7 @@ export class Orchestrator {
       synthesize,
       synthesizer,
       runStep: (harness, options) => this.#runStep(runId, harness, options),
-      runSynthesis: (author, results, text, list) =>
-        this.#runSynthesis(runId, author, results, text, list),
+      runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
     });
   }
 
@@ -1486,22 +1579,18 @@ export class Orchestrator {
       synthesizer,
       settings: this.config?.settings,
       runStep: (harness, options) => this.#runStep(runId, harness, options),
-      runSynthesis: (author, results, text, list) =>
-        this.#runSynthesis(runId, author, results, text, list),
+      runSynthesis: (author, results, text, list) => this.#runSynthesis(runId, author, results, text, list),
       budgetGate: this.budgets.get(runId)
         ? async () => {
-          this.#syncBudget(runId);
-          return this.#budgetGate(runId);
-        }
+            this.#syncBudget(runId);
+            return this.#budgetGate(runId);
+          }
         : null,
       noteRound: (round) => this.budgets.get(runId)?.noteRound(round),
       isCancelled: () => this.store.get(runId),
       onNote: (note) => this.store.updateRun(runId, { note }),
     });
   }
-
-
-
 
   /**
    * 结构化知识摘要（O-209 第 1-12 条的总入口）。
@@ -1558,7 +1647,6 @@ export class Orchestrator {
       setOutcome: (record) => this.graphOutcomes.set(runId, record),
     });
   }
-
 
   /**
    * 把一步的产出收进知识空间：Agent 提交的条目、它引用了谁、以及失败。
@@ -1618,7 +1706,11 @@ export class Orchestrator {
       if (!next) throw new HttpError(400, '内容不能为空', 'knowledge_content_invalid');
       return next;
     }
-    throw new HttpError(400, 'action 只能是 verify / dispute / confirm / draft / edit', 'knowledge_action_invalid');
+    throw new HttpError(
+      400,
+      'action 只能是 verify / dispute / confirm / draft / edit',
+      'knowledge_action_invalid',
+    );
   }
 
   /**
@@ -1641,10 +1733,9 @@ export class Orchestrator {
       profiles,
       // 负载每次派活时现取（O-205）：开始时拍一份快照，跑到后面就会拿过时的
       // 数字分活，把新活继续堆给已经满载的那个人。
-      load: Object.fromEntries(workers.map((worker) => [
-        worker.id,
-        this.harnessSems.get(worker.id)?.stats().active || 0,
-      ])),
+      load: Object.fromEntries(
+        workers.map((worker) => [worker.id, this.harnessSems.get(worker.id)?.stats().active || 0]),
+      ),
       // 历史完成率暂时不传：`sessions.json` 里没有按 Harness 汇总的成功/失败，
       // 编一个 0.5 会让排序看起来有依据，其实是假的。等统计（P-310）出来再接。
     }));
@@ -1689,9 +1780,10 @@ export class Orchestrator {
    * 拿到任务图：续跑直接用历史图，其余请主管拆解；两次不合法就按设置退化或停止。
    * 返回 { stopped: true } 表示这条路径已经把运行收掉，调用方直接返回。
    */
-  async #leadPlan(runId, {
-    lead, workers, prompt, preset, planOpts, planningOpts, planFallback, synthesize, harnesses,
-  }) {
+  async #leadPlan(
+    runId,
+    { lead, workers, prompt, preset, planOpts, planningOpts, planFallback, synthesize, harnesses },
+  ) {
     let plan;
     let parsed;
 
@@ -1772,18 +1864,26 @@ export class Orchestrator {
         this.store.finishRun(
           runId,
           STATES.FAILED,
-          `主管两次都没给出合法的任务图：${why}。已停止，未执行任何子任务。`
-            + '如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。',
+          `主管两次都没给出合法的任务图：${why}。已停止，未执行任何子任务。` +
+            '如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。',
         );
         return { stopped: true };
       }
     }
 
-
     return { plan, parsed };
   }
 
-  async #lead(runId, harnesses, prompt, synthesize, planFallback = 'stop', preset = null, nodeMap = null, qualityModelReview = false) {
+  async #lead(
+    runId,
+    harnesses,
+    prompt,
+    synthesize,
+    planFallback = 'stop',
+    preset = null,
+    nodeMap = null,
+    qualityModelReview = false,
+  ) {
     const [lead, ...workers] = harnesses;
     // 续跑没有「主管」这个角色：全体参与者都是执行者。若仍按 workers 建分配器，
     // 单人续跑会拿到一个 candidates 为空的分配器（真实配置里 capabilityProfiles
@@ -1799,7 +1899,15 @@ export class Orchestrator {
     const planningOpts = { role: 'lead', deliverable: false };
 
     const planned = await this.#leadPlan(runId, {
-      lead, workers, prompt, preset, planOpts, planningOpts, planFallback, synthesize, harnesses,
+      lead,
+      workers,
+      prompt,
+      preset,
+      planOpts,
+      planningOpts,
+      planFallback,
+      synthesize,
+      harnesses,
     });
     if (planned.stopped) return;
     const { plan, parsed } = planned;
@@ -1818,10 +1926,14 @@ export class Orchestrator {
     });
     // 先落一份初始图：从第一秒起，画布与任务列表就能把状态贴回节点。
     // 这里给的是 normalized 任务（runGraph 内部才会包成 TaskGraph）。
-    this.#writeGraphSnapshot(runId, {
-      tasks: parsed.graph.tasks,
-      progress: null,
-    }, nodeMap);
+    this.#writeGraphSnapshot(
+      runId,
+      {
+        tasks: parsed.graph.tasks,
+        progress: null,
+      },
+      nodeMap,
+    );
     // O-208 模型评审默认关闭：它是一次额外完整调用，不能让所有人替它买单。
     const qualityReviewEnabled = this.#qualityReviewEnabled(qualityModelReview, roster);
     const outcome = await runGraph(parsed.graph, {
@@ -1848,9 +1960,9 @@ export class Orchestrator {
        */
       qualityReview: qualityReviewEnabled
         ? createQualityReviewer({
-          roster,
-          runStep: (harness, options) => this.#runStep(runId, harness, options),
-        })
+            roster,
+            runStep: (harness, options) => this.#runStep(runId, harness, options),
+          })
         : null,
       execute: createTaskExecutor({
         getRun: () => this.store.get(runId),
@@ -1887,24 +1999,28 @@ export class Orchestrator {
     if (synthesize && collected.length) {
       // 复核没过、等人工确认的任务，产出不能进最终答案：它已经被独立复核
       // 明确判为「还需要改」，混进汇总等于把问题原样交回给用户。
-      const pendingIds = new Set((outcome.graph?.snapshot?.().tasks || [])
-        .filter((task) => task.needsHuman)
-        .map((task) => task.id));
+      const pendingIds = new Set(
+        (outcome.graph?.snapshot?.().tasks || []).filter((task) => task.needsHuman).map((task) => task.id),
+      );
       const usable = collected.filter((step) => !pendingIds.has(step.taskId));
       // 来源索引：汇总要能写「这句来自哪个任务」，事后也能据此回到原始输出。
-      const sources = usable.map((step) => ({
-        id: step.taskId || '',
-        harnessId: step.harnessId || '',
-        name: step.name || '',
-        artifacts: Array.isArray(step.artifacts) ? step.artifacts.slice(0, 6) : [],
-      })).filter((item) => item.id);
+      const sources = usable
+        .map((step) => ({
+          id: step.taskId || '',
+          harnessId: step.harnessId || '',
+          name: step.name || '',
+          artifacts: Array.isArray(step.artifacts) ? step.artifacts.slice(0, 6) : [],
+        }))
+        .filter((item) => item.id);
       if (sources.length) this.store.updateRun(runId, { sources });
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟
       // 那个 worker 说「你这份产出会交回主管，由它并进最终答案」。
-      const spoken = new Set(usable
-        .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
-        .map((item) => item.harnessId));
+      const spoken = new Set(
+        usable
+          .filter((item) => item.state === STATES.COMPLETED && String(item.output || '').trim())
+          .map((item) => item.harnessId),
+      );
       if (plan.state === STATES.COMPLETED && String(plan.output || '').trim()) spoken.add(lead.id);
       await this.#runSynthesis(runId, lead, usable, prompt, harnesses, spoken, sources);
     }

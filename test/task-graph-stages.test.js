@@ -24,10 +24,20 @@ import {
 } from '../src/task-graph/artifacts.js';
 import { backoffMs, classifyFailure } from '../src/task-graph/errors.js';
 import {
-  REVIEW_STATUS, buildReviewPrompt, isApproved, needsRevision, parseReview, pickReviewer,
+  REVIEW_STATUS,
+  buildReviewPrompt,
+  isApproved,
+  needsRevision,
+  parseReview,
+  pickReviewer,
 } from '../src/task-graph/review.js';
 import {
-  CHECK_LEVEL, VERDICT, assessQuality, buildQualityPrompt, parseQualityReview, runRuleChecks,
+  CHECK_LEVEL,
+  VERDICT,
+  assessQuality,
+  buildQualityPrompt,
+  parseQualityReview,
+  runRuleChecks,
 } from '../src/task-graph/quality.js';
 
 function tempDir(t) {
@@ -284,19 +294,23 @@ test('O-207 解析：解析不了就是「未审查」，绝不冒充通过', ()
 });
 
 test('O-207 解析：PASS 却带 high 级问题时按需要修改处理', () => {
-  const result = parseReview(JSON.stringify({
-    status: 'PASS',
-    issues: [{ severity: 'high', description: '缺少关键论证' }],
-  }));
+  const result = parseReview(
+    JSON.stringify({
+      status: 'PASS',
+      issues: [{ severity: 'high', description: '缺少关键论证' }],
+    }),
+  );
   assert.equal(result.status, REVIEW_STATUS.REQUEST_CHANGES);
   assert.ok(result.problems.length, '这种自相矛盾要说出来');
 });
 
 test('O-207 解析：严重程度不认识时降级为 medium，不丢问题', () => {
-  const result = parseReview(JSON.stringify({
-    status: 'REQUEST_CHANGES',
-    issues: [{ severity: 'catastrophic', description: '有问题' }],
-  }));
+  const result = parseReview(
+    JSON.stringify({
+      status: 'REQUEST_CHANGES',
+      issues: [{ severity: 'catastrophic', description: '有问题' }],
+    }),
+  );
   assert.equal(result.issues[0].severity, 'medium');
 });
 
@@ -320,11 +334,17 @@ function graph(tasks) {
 }
 
 test('O-208 规则：声明要产出的文件没出现，报 error 并点名', () => {
-  const { checks } = runRuleChecks(graph([
-    {
-      id: 'a', status: 'COMPLETED', expectedOutput: ['report.md'], artifacts: [], output: '写了',
-    },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        expectedOutput: ['report.md'],
+        artifacts: [],
+        output: '写了',
+      },
+    ]),
+  );
   const hit = checks.find((check) => check.id === 'missing_expected');
   assert.ok(hit);
   assert.equal(hit.level, CHECK_LEVEL.ERROR);
@@ -332,32 +352,56 @@ test('O-208 规则：声明要产出的文件没出现，报 error 并点名', (
 });
 
 test('O-208 规则：无扩展名的常见文件（Makefile / Dockerfile）仍按文件校验', () => {
-  const { checks } = runRuleChecks(graph([
-    { id: 'a', status: 'COMPLETED', expectedOutput: ['Makefile', 'Dockerfile'], artifacts: [], output: '写了' },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        expectedOutput: ['Makefile', 'Dockerfile'],
+        artifacts: [],
+        output: '写了',
+      },
+    ]),
+  );
   const hit = checks.find((check) => check.id === 'missing_expected');
   assert.ok(hit, '这两个是真文件，缺了要报');
   assert.match(hit.detail, /Makefile/);
 });
 
 test('O-208 规则：产出文件带目录前缀也算命中', () => {
-  const { checks } = runRuleChecks(graph([
-    {
-      id: 'a', status: 'COMPLETED', expectedOutput: ['report.md'], artifacts: ['out/report.md'], output: '写了',
-    },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        expectedOutput: ['report.md'],
+        artifacts: ['out/report.md'],
+        output: '写了',
+      },
+    ]),
+  );
   assert.equal(checks.filter((check) => check.id === 'missing_expected').length, 0);
 });
 
 test('O-208 规则：expectedOutput 写的是结论时，不按文件校验（真实模型验收回归）', () => {
-  const { checks } = runRuleChecks(graph([
-    {
-      id: 't1', status: 'COMPLETED', expectedOutput: ['文本回复：OK'], artifacts: [], output: 'OK',
-    },
-    {
-      id: 't2', status: 'COMPLETED', expectedOutput: ['v1.2', '结论：可以上线'], artifacts: [], output: '可以上线',
-    },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 't1',
+        status: 'COMPLETED',
+        expectedOutput: ['文本回复：OK'],
+        artifacts: [],
+        output: 'OK',
+      },
+      {
+        id: 't2',
+        status: 'COMPLETED',
+        expectedOutput: ['v1.2', '结论：可以上线'],
+        artifacts: [],
+        output: '可以上线',
+      },
+    ]),
+  );
   assert.equal(
     checks.filter((check) => check.id === 'missing_expected').length,
     0,
@@ -367,47 +411,80 @@ test('O-208 规则：expectedOutput 写的是结论时，不按文件校验（�
 
 test('O-208 规则：两个任务输出开头完全相同，判为疑似重复', () => {
   const same = '这是一段足够长的开头用来判断两个任务是不是在说同一件事，我们需要超过三十个字符';
-  const { checks } = runRuleChecks(graph([
-    { id: 'a', status: 'COMPLETED', output: same, artifacts: [] },
-    { id: 'b', status: 'COMPLETED', output: same, artifacts: [] },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      { id: 'a', status: 'COMPLETED', output: same, artifacts: [] },
+      { id: 'b', status: 'COMPLETED', output: same, artifacts: [] },
+    ]),
+  );
   assert.ok(checks.some((check) => check.id === 'duplicate_output'));
 });
 
 test('O-208 规则：多个任务声明同一个产出文件会被指出来', () => {
-  const { checks } = runRuleChecks(graph([
-    {
-      id: 'a', status: 'COMPLETED', expectedOutput: ['x.md'], artifacts: ['x.md'], output: 'A',
-    },
-    {
-      id: 'b', status: 'COMPLETED', expectedOutput: ['x.md'], artifacts: ['x.md'], output: 'B',
-    },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        expectedOutput: ['x.md'],
+        artifacts: ['x.md'],
+        output: 'A',
+      },
+      {
+        id: 'b',
+        status: 'COMPLETED',
+        expectedOutput: ['x.md'],
+        artifacts: ['x.md'],
+        output: 'B',
+      },
+    ]),
+  );
   assert.ok(checks.some((check) => check.id === 'shared_output'));
 });
 
 test('O-208 结论：有 error 就是 defective，只有 warn 才是 attention', () => {
-  const bad = assessQuality(graph([{
-    id: 'a', status: 'FAILED', output: '', artifacts: [],
-  }]));
+  const bad = assessQuality(
+    graph([
+      {
+        id: 'a',
+        status: 'FAILED',
+        output: '',
+        artifacts: [],
+      },
+    ]),
+  );
   assert.equal(bad.verdict, VERDICT.DEFECTIVE);
 
-  const warn = assessQuality(graph([
-    {
-      id: 'a', status: 'COMPLETED', output: '有内容', artifacts: [], provenance: { tracked: false },
-    },
-  ]));
+  const warn = assessQuality(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        output: '有内容',
+        artifacts: [],
+        provenance: { tracked: false },
+      },
+    ]),
+  );
   assert.equal(warn.verdict, VERDICT.ATTENTION);
 });
 
 test('O-208 关键约束：模型评审不参与结论', () => {
   // 规则全过，但模型评审说「不覆盖需求」——结论仍然是 ok。
-  const clean = graph([{
-    id: 'a', status: 'COMPLETED', output: '完整答案', artifacts: [],
-  }]);
+  const clean = graph([
+    {
+      id: 'a',
+      status: 'COMPLETED',
+      output: '完整答案',
+      artifacts: [],
+    },
+  ]);
   const withModel = assessQuality(clean, {
     modelReview: {
-      coversRequest: false, contradictions: ['自相矛盾'], actionable: '', notes: '',
+      coversRequest: false,
+      contradictions: ['自相矛盾'],
+      actionable: '',
+      notes: '',
     },
   });
   assert.equal(withModel.verdict, VERDICT.OK, 'AI 自评分不能决定任务成败');
@@ -415,9 +492,15 @@ test('O-208 关键约束：模型评审不参与结论', () => {
 });
 
 test('O-208 关键约束：规则不过时，模型说好也救不回来', () => {
-  const broken = graph([{
-    id: 'a', status: 'COMPLETED', expectedOutput: ['r.md'], artifacts: [], output: 'x',
-  }]);
+  const broken = graph([
+    {
+      id: 'a',
+      status: 'COMPLETED',
+      expectedOutput: ['r.md'],
+      artifacts: [],
+      output: 'x',
+    },
+  ]);
   const result = assessQuality(broken, { modelReview: { coversRequest: true, contradictions: [] } });
   assert.equal(result.verdict, VERDICT.DEFECTIVE);
 });
@@ -469,11 +552,17 @@ test('O-212 并发归因：同一文件被别的任务先认领时标 shared', (
 
 test('O-208 规则：Windows 反斜杠与正斜杠视为同一个文件（真机验收回归）', () => {
   const winPath = `tmp-exp${String.fromCharCode(92)}hello2.txt`;
-  const { checks } = runRuleChecks(graph([
-    {
-      id: 'a', status: 'COMPLETED', expectedOutput: ['tmp-exp/hello2.txt'], artifacts: [winPath], output: '写了',
-    },
-  ]));
+  const { checks } = runRuleChecks(
+    graph([
+      {
+        id: 'a',
+        status: 'COMPLETED',
+        expectedOutput: ['tmp-exp/hello2.txt'],
+        artifacts: [winPath],
+        output: '写了',
+      },
+    ]),
+  );
   assert.equal(
     checks.filter((check) => check.id === 'missing_expected').length,
     0,

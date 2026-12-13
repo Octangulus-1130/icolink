@@ -21,9 +21,7 @@ import {
   validateTemplate,
 } from '../src/workflows/schema.js';
 import { normalizeGraph, validateGraph } from '../src/task-graph/schema.js';
-import {
-  KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft,
-} from '../public/workflow-model.js';
+import { KINDS, connect, nodesToTasks, nodesFromTemplate, validateDraft } from '../public/workflow-model.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -35,7 +33,13 @@ function childTemplate() {
     params: [{ name: 'topic', label: '主题', type: 'string', required: true, maxLength: 40 }],
     graph: {
       tasks: [
-        { id: 'x', kind: 'agent', title: '子-调研 {{topic}}', description: '调研 {{topic}}', dependencies: [] },
+        {
+          id: 'x',
+          kind: 'agent',
+          title: '子-调研 {{topic}}',
+          description: '调研 {{topic}}',
+          dependencies: [],
+        },
         { id: 'y', kind: 'agent', title: '子-成稿', description: '写 {{topic}}', dependencies: ['x'] },
       ],
     },
@@ -71,10 +75,18 @@ function fileChildTemplate() {
       tasks: [
         { id: 'in', kind: 'input', title: '输入', files: ['data.csv'] },
         {
-          id: 'work', kind: 'agent', title: '处理', description: '处理数据', dependencies: ['in'],
+          id: 'work',
+          kind: 'agent',
+          title: '处理',
+          description: '处理数据',
+          dependencies: ['in'],
         },
         {
-          id: 'out', kind: 'output', title: '输出', files: ['result.csv'], dependencies: ['work'],
+          id: 'out',
+          kind: 'output',
+          title: '输出',
+          files: ['result.csv'],
+          dependencies: ['work'],
         },
       ],
     },
@@ -125,15 +137,23 @@ test('子工作流展开：Agent → Output 的出口是 Agent，下游不会找
       tasks: [
         { id: 'work', kind: 'agent', title: '处理', description: '处理' },
         {
-          id: 'out', kind: 'output', title: '输出', files: ['result.csv'], dependencies: ['work'],
+          id: 'out',
+          kind: 'output',
+          title: '输出',
+          files: ['result.csv'],
+          dependencies: ['work'],
         },
       ],
     },
   });
   child.id = 'wf_abcdefgh';
-  const rendered = renderTemplate(fileParentTemplate({ withUpstream: false }), {}, {
-    resolve: lookup({ wf_abcdefgh: child }),
-  });
+  const rendered = renderTemplate(
+    fileParentTemplate({ withUpstream: false }),
+    {},
+    {
+      resolve: lookup({ wf_abcdefgh: child }),
+    },
+  );
   assert.equal(rendered.ok, true, rendered.problems?.join('；'));
   const byId = new Map(rendered.graph.tasks.map((task) => [task.id, task]));
   assert.deepEqual(byId.get('c').dependencies, ['f1_work']);
@@ -192,9 +212,13 @@ test('子工作流展开：只有文件节点、没有任务时明确报错', ()
 test('子工作流展开：子任务加前缀，父级上下游接到子图入口/出口', () => {
   const child = childTemplate();
   child.id = 'wf_abcdefgh';
-  const rendered = renderTemplate(parentTemplate(), { topic: '发布' }, {
-    resolve: lookup({ wf_abcdefgh: child }),
-  });
+  const rendered = renderTemplate(
+    parentTemplate(),
+    { topic: '发布' },
+    {
+      resolve: lookup({ wf_abcdefgh: child }),
+    },
+  );
 
   assert.equal(rendered.ok, true, rendered.problems?.join('；'));
   const byId = new Map(rendered.graph.tasks.map((task) => [task.id, task]));
@@ -215,9 +239,13 @@ test('子工作流展开：子任务加前缀，父级上下游接到子图入�
 test('子工作流展开：画布映射把子节点指到它展开出来的全部任务', () => {
   const child = childTemplate();
   child.id = 'wf_abcdefgh';
-  const rendered = renderTemplate(parentTemplate(), { topic: '发布' }, {
-    resolve: lookup({ wf_abcdefgh: child }),
-  });
+  const rendered = renderTemplate(
+    parentTemplate(),
+    { topic: '发布' },
+    {
+      resolve: lookup({ wf_abcdefgh: child }),
+    },
+  );
   assert.deepEqual([...rendered.graph.nodeMap.s].sort(), ['f1_x', 'f1_y']);
   // 子节点本身不产生任务，但设计图里仍在——画布要能把它画出来。
   assert.ok(rendered.design.tasks.some((node) => node.kind === 'subflow'));
@@ -238,11 +266,19 @@ test('子工作流：缺模板、自引用、嵌套都明确报错而不是静�
   const nestedChild = childTemplate();
   nestedChild.id = 'wf_abcdefgh';
   nestedChild.graph.tasks.push({
-    id: 'z', kind: 'subflow', title: '再套一层', dependencies: ['y'], templateId: 'wf_other0001',
+    id: 'z',
+    kind: 'subflow',
+    title: '再套一层',
+    dependencies: ['y'],
+    templateId: 'wf_other0001',
   });
-  const nested = renderTemplate(parentTemplate(), { topic: 'x' }, {
-    resolve: lookup({ wf_abcdefgh: nestedChild, wf_other0001: childTemplate() }),
-  });
+  const nested = renderTemplate(
+    parentTemplate(),
+    { topic: 'x' },
+    {
+      resolve: lookup({ wf_abcdefgh: nestedChild, wf_other0001: childTemplate() }),
+    },
+  );
   assert.equal(nested.ok, false);
   assert.match(nested.problems.join('；'), /嵌套|一层/);
 });
@@ -251,9 +287,13 @@ test('子工作流：子模板的必填参数不能靠父级默认值蒙混过�
   const child = childTemplate();
   child.id = 'wf_abcdefgh';
   child.params = [{ name: 'audience', label: '读者', type: 'string', required: true }];
-  const out = renderTemplate(parentTemplate(), { topic: 'x' }, {
-    resolve: lookup({ wf_abcdefgh: child }),
-  });
+  const out = renderTemplate(
+    parentTemplate(),
+    { topic: 'x' },
+    {
+      resolve: lookup({ wf_abcdefgh: child }),
+    },
+  );
   assert.equal(out.ok, false);
   assert.match(out.problems.join('；'), /读者/);
 });
@@ -391,7 +431,11 @@ test('设计图落盘保留模板引用：跑完再存为模板不会变成「�
         tasks: [
           { id: 'a', kind: 'agent', title: 'A' },
           {
-            id: 's', kind: 'subflow', title: '子流程', dependencies: ['a'], templateId: 'wf_abcdefgh',
+            id: 's',
+            kind: 'subflow',
+            title: '子流程',
+            dependencies: ['a'],
+            templateId: 'wf_abcdefgh',
           },
         ],
       },
@@ -444,8 +488,11 @@ test('子工作流展开：子模板的直接条件（when.ref）跟着改名，
   const out = renderTemplate(parentRef(), {}, { resolve: lookup({ wf_abcdefgh: child }) });
   assert.equal(out.ok, true, out.problems?.join('；'));
   const y = out.graph.tasks.find((task) => task.id === 'f1_y');
-  assert.deepEqual(y.when, { ref: 'f1_x', op: 'contains', value: 'ok', negate: false },
-    'when.ref 必须指向改名后的上游，否则启动校验直接失败');
+  assert.deepEqual(
+    y.when,
+    { ref: 'f1_x', op: 'contains', value: 'ok', negate: false },
+    'when.ref 必须指向改名后的上游，否则启动校验直接失败',
+  );
 
   const verdict = validateGraph(normalizeGraph(out.graph));
   assert.equal(verdict.ok, true, verdict.problems?.join('；'));
@@ -481,40 +528,48 @@ test('保存时展开校验：子图撑过 32 个任务会被拒，正常大小�
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-subflow-save-')));
   try {
     const store = new WorkflowStore(path.join(dir, 'workflows.json'));
-    const chain = (count) => Array.from({ length: count }, (_, index) => ({
-      id: `t${index + 1}`,
-      kind: 'agent',
-      title: `T${index + 1}`,
-      description: `第 ${index + 1} 步`,
-      dependencies: index ? [`t${index}`] : [],
-    }));
-    const templateOf = (name, childId) => normalizeTemplate({
-      name,
-      defaults: { harnesses: ['workbuddy'] },
-      graph: {
-        tasks: [
-          { id: 's1', kind: 'subflow', title: 'S1', templateId: childId },
-          { id: 's2', kind: 'subflow', title: 'S2', templateId: childId },
-          { id: 'c1', kind: 'agent', title: 'C1', description: '收口 A', dependencies: ['s1'] },
-          { id: 'c2', kind: 'agent', title: 'C2', description: '收口 B', dependencies: ['s2'] },
-        ],
-      },
-    });
+    const chain = (count) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `t${index + 1}`,
+        kind: 'agent',
+        title: `T${index + 1}`,
+        description: `第 ${index + 1} 步`,
+        dependencies: index ? [`t${index}`] : [],
+      }));
+    const templateOf = (name, childId) =>
+      normalizeTemplate({
+        name,
+        defaults: { harnesses: ['workbuddy'] },
+        graph: {
+          tasks: [
+            { id: 's1', kind: 'subflow', title: 'S1', templateId: childId },
+            { id: 's2', kind: 'subflow', title: 'S2', templateId: childId },
+            { id: 'c1', kind: 'agent', title: 'C1', description: '收口 A', dependencies: ['s1'] },
+            { id: 'c2', kind: 'agent', title: 'C2', description: '收口 B', dependencies: ['s2'] },
+          ],
+        },
+      });
 
-    const small = store.create(normalizeTemplate({
-      name: '小子图',
-      defaults: { harnesses: ['workbuddy'] },
-      graph: { tasks: chain(2) },
-    }), { harnessIds: HARNESSES });
+    const small = store.create(
+      normalizeTemplate({
+        name: '小子图',
+        defaults: { harnesses: ['workbuddy'] },
+        graph: { tasks: chain(2) },
+      }),
+      { harnessIds: HARNESSES },
+    );
     assert.equal(small.ok, true, small.error);
     const fine = store.create(templateOf('两个小子图', small.workflow.id), { harnessIds: HARNESSES });
     assert.equal(fine.ok, true, fine.error);
 
-    const big = store.create(normalizeTemplate({
-      name: '大子图',
-      defaults: { harnesses: ['workbuddy'] },
-      graph: { tasks: chain(20) },
-    }), { harnessIds: HARNESSES });
+    const big = store.create(
+      normalizeTemplate({
+        name: '大子图',
+        defaults: { harnesses: ['workbuddy'] },
+        graph: { tasks: chain(20) },
+      }),
+      { harnessIds: HARNESSES },
+    );
     assert.equal(big.ok, true, big.error);
     const tooBig = store.create(templateOf('两个大子图', big.workflow.id), { harnessIds: HARNESSES });
     assert.equal(tooBig.ok, false, '两个 20 任务的子图展开后 42 个任务，保存时就该拒');
@@ -523,5 +578,3 @@ test('保存时展开校验：子图撑过 32 个任务会被拒，正常大小�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-

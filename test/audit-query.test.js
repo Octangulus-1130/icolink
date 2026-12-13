@@ -15,7 +15,11 @@ function tempDir(t, prefix = 'icolink-query-') {
 
 function record(at, extra = {}) {
   return {
-    v: 1, at, type: 'run', event: 'run.state', n: 1,
+    v: 1,
+    at,
+    type: 'run',
+    event: 'run.state',
+    n: 1,
     scope: { runId: 'run_abcd1234' },
     ...extra,
   };
@@ -37,15 +41,21 @@ test('查询：按时间范围选文件，不依赖「本月＝当期」', (t) =
   // 两端各多带相邻一个月：文件名按月来自**写入时刻**，记录 at 来自事件时刻，
   // 23:59:5x 的事件会写进次月文件；只读当月的范围会永远查不到它。
   assert.deepEqual(
-    selectAuditFiles(dir, { from: '2026-02-01T00:00:00.000Z', to: '2026-02-28T00:00:00.000Z' })
-      .map((file) => file.name),
+    selectAuditFiles(dir, { from: '2026-02-01T00:00:00.000Z', to: '2026-02-28T00:00:00.000Z' }).map(
+      (file) => file.name,
+    ),
     ['audit-2026-01.jsonl', 'audit-2026-02.jsonl', 'audit-2026-03.jsonl'],
   );
   // 记录本身仍按 at 精确过滤：多带文件不等于放宽结果。
   const result = readAudit(dir, {
-    from: '2026-02-01T00:00:00.000Z', to: '2026-02-28T00:00:00.000Z', limit: 10,
+    from: '2026-02-01T00:00:00.000Z',
+    to: '2026-02-28T00:00:00.000Z',
+    limit: 10,
   });
-  assert.deepEqual(result.records.map((item) => item.at), ['2026-02-05T00:00:00.000Z']);
+  assert.deepEqual(
+    result.records.map((item) => item.at),
+    ['2026-02-05T00:00:00.000Z'],
+  );
   assert.equal(selectAuditFiles(dir, {}).length, 3);
 });
 
@@ -57,11 +67,10 @@ test('查询：结果按时间倒序，最新在前', (t) => {
     record('2026-02-02T00:00:00.000Z'),
   ]);
   const result = readAudit(dir, { limit: 10 });
-  assert.deepEqual(result.records.map((item) => item.at), [
-    '2026-02-03T00:00:00.000Z',
-    '2026-02-02T00:00:00.000Z',
-    '2026-02-01T00:00:00.000Z',
-  ]);
+  assert.deepEqual(
+    result.records.map((item) => item.at),
+    ['2026-02-03T00:00:00.000Z', '2026-02-02T00:00:00.000Z', '2026-02-01T00:00:00.000Z'],
+  );
 });
 
 test('查询：按 type / runId / harnessId 过滤', (t) => {
@@ -69,10 +78,14 @@ test('查询：按 type / runId / harnessId 过滤', (t) => {
   writeMonth(dir, '2026-02', [
     record('2026-02-01T00:00:00.000Z', { type: 'run' }),
     record('2026-02-02T00:00:00.000Z', {
-      type: 'agent', event: 'agent.spawn', scope: { runId: 'run_abcd1234', harnessId: 'claude' },
+      type: 'agent',
+      event: 'agent.spawn',
+      scope: { runId: 'run_abcd1234', harnessId: 'claude' },
     }),
     record('2026-02-03T00:00:00.000Z', {
-      type: 'agent', event: 'agent.spawn', scope: { runId: 'run_other999', harnessId: 'codex' },
+      type: 'agent',
+      event: 'agent.spawn',
+      scope: { runId: 'run_other999', harnessId: 'codex' },
     }),
   ]);
   assert.equal(readAudit(dir, { type: 'agent' }).records.length, 2);
@@ -118,9 +131,9 @@ test('查询：坏行被跳过并计数，不影响其它记录', (t) => {
 
 test('查询：超出扫描上限时明确标记 truncated', (t) => {
   const dir = tempDir(t);
-  const many = Array.from({ length: 300 }, (_, i) => record(
-    `2026-02-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`,
-  ));
+  const many = Array.from({ length: 300 }, (_, i) =>
+    record(`2026-02-01T00:00:${String(i % 60).padStart(2, '0')}.000Z`),
+  );
   writeMonth(dir, '2026-02', many);
   // 把上限压到 100（clampInt 的下限）来触发截断
   const result = readAudit(dir, { limit: 10, maxScanLines: 100 });
@@ -146,9 +159,15 @@ async function bootApi(t) {
     audit: {
       dir: auditDir,
       status: () => ({
-        dir: auditDir, writable: true, files: 1, fileNames: ['audit-2026-02.jsonl'],
-        bytes: 120, retentionDays: 30,
-        oldestAt: '2026-02-01T00:00:00.000Z', newestAt: '2026-02-01T00:00:00.000Z', lastError: '',
+        dir: auditDir,
+        writable: true,
+        files: 1,
+        fileNames: ['audit-2026-02.jsonl'],
+        bytes: 120,
+        retentionDays: 30,
+        oldestAt: '2026-02-01T00:00:00.000Z',
+        newestAt: '2026-02-01T00:00:00.000Z',
+        lastError: '',
       }),
     },
     store: { observerError: '' },
@@ -217,8 +236,10 @@ test('A-410 查询：游标不在扫描窗口时明确报 staleCursor，不假�
 
 test('A-410 查询：at 缺失的记录不落进任何指定时间窗', (t) => {
   const dir = tempDir(t);
-  fs.writeFileSync(path.join(dir, 'audit-2026-02.jsonl'),
-    `${JSON.stringify({ v: 1, type: 'run', event: 'run.state', reason: '没有时间' })}\n`);
+  fs.writeFileSync(
+    path.join(dir, 'audit-2026-02.jsonl'),
+    `${JSON.stringify({ v: 1, type: 'run', event: 'run.state', reason: '没有时间' })}\n`,
+  );
   const all = readAudit(dir, {});
   assert.equal(all.records.length, 1, '不带时间范围时仍然可读');
   const ranged = readAudit(dir, { from: '2026-01-01T00:00:00.000Z', to: '2026-12-31T00:00:00.000Z' });

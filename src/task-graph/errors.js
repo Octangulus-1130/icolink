@@ -41,8 +41,14 @@ const TRANSIENT = [
   // 它归 BILLING，见下面的永久故障表。
   // `quota exceeded` 是「这一分钟用超了」，退避重试是对的；真正的余额问题
   // 另有 `insufficient_quota` / 402 / 余额不足，归 BILLING。
-  { kind: FAILURE_KIND.RATE_LIMIT, pattern: /rate.?limit|too many requests|quota exceeded|\b429\b|限流|请求过于频繁/ },
-  { kind: FAILURE_KIND.NETWORK, pattern: /econnreset|etimedout|enotfound|eai_again|socket hang up|network|连接被重置|网络/ },
+  {
+    kind: FAILURE_KIND.RATE_LIMIT,
+    pattern: /rate.?limit|too many requests|quota exceeded|\b429\b|限流|请求过于频繁/,
+  },
+  {
+    kind: FAILURE_KIND.NETWORK,
+    pattern: /econnreset|etimedout|enotfound|eai_again|socket hang up|network|连接被重置|网络/,
+  },
   // 注意不要把「进程退出码 N」算作崩溃：任何非零退出都有这句话，把它当崩溃
   // 等于给所有不认识的失败开了一张「可重试」的通行证，违反白名单重试的初衷。
   { kind: FAILURE_KIND.CRASH, pattern: /crash|segmentation|out of memory|heap out|signal|崩溃/ },
@@ -54,16 +60,40 @@ const TRANSIENT = [
  * 例如「权限被拒绝：超时」这种混合文本，真正要修的是权限。
  */
 const PERMANENT = [
-  { kind: FAILURE_KIND.MISSING, pattern: /enoent|command not found|不是内部或外部命令|找不到命令|no such file/ },
-  { kind: FAILURE_KIND.PERMISSION, pattern: /eacces|eperm|permission denied|access is denied|权限不足|拒绝访问/ },
+  {
+    kind: FAILURE_KIND.MISSING,
+    pattern: /enoent|command not found|不是内部或外部命令|找不到命令|no such file/,
+  },
+  {
+    kind: FAILURE_KIND.PERMISSION,
+    pattern: /eacces|eperm|permission denied|access is denied|权限不足|拒绝访问/,
+  },
   // 鉴权的说法各家不同：`Invalid token`（dsh 的实际报错）、`invalid api key`、
   // `Your api key is invalid`（语序相反）都出现过。只写 `invalid api key` 一条，
   // 真实报错会被判成 unknown——验收时就是这么漏掉的。
-  { kind: FAILURE_KIND.AUTH, pattern: /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/ },
-  { kind: FAILURE_KIND.BILLING, pattern: /insufficient balance|insufficient_quota|insufficient quota|payment required|credit balance is too low|\b402\b|余额不足|额度不足|欠费|请充值/ },
-  { kind: FAILURE_KIND.CONTEXT, pattern: /context length|context window|maximum context|too many tokens|reduce the length|输入过长|上下文.{0,6}(?:超|过长)/ },
-  { kind: FAILURE_KIND.MODEL, pattern: /model not found|unknown model|no such model|invalid model|模型不存在|不支持的模型/ },
-  { kind: FAILURE_KIND.BAD_ARGUMENT, pattern: /invalid (?:argument|option)|unknown option|unrecognized argument|参数错误|未知选项/ },
+  {
+    kind: FAILURE_KIND.AUTH,
+    pattern:
+      /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/,
+  },
+  {
+    kind: FAILURE_KIND.BILLING,
+    pattern:
+      /insufficient balance|insufficient_quota|insufficient quota|payment required|credit balance is too low|\b402\b|余额不足|额度不足|欠费|请充值/,
+  },
+  {
+    kind: FAILURE_KIND.CONTEXT,
+    pattern:
+      /context length|context window|maximum context|too many tokens|reduce the length|输入过长|上下文.{0,6}(?:超|过长)/,
+  },
+  {
+    kind: FAILURE_KIND.MODEL,
+    pattern: /model not found|unknown model|no such model|invalid model|模型不存在|不支持的模型/,
+  },
+  {
+    kind: FAILURE_KIND.BAD_ARGUMENT,
+    pattern: /invalid (?:argument|option)|unknown option|unrecognized argument|参数错误|未知选项/,
+  },
 ];
 
 /**
@@ -80,11 +110,7 @@ const PERMANENT = [
  * @returns {{retryable: boolean, kind: string, reason: string}}
  */
 export function classifyFailure(failure = {}) {
-  const text = [
-    failure.error,
-    failure.message,
-    errorPart(failure),
-  ].filter(Boolean).join('\n').toLowerCase();
+  const text = [failure.error, failure.message, errorPart(failure)].filter(Boolean).join('\n').toLowerCase();
 
   // 状态码优先：抽取池与执行器已经给出了结构化结论，不必再从文本里猜。
   if (failure.status === 'timeout') {
@@ -178,5 +204,5 @@ function transientReason(kind) {
  */
 export function backoffMs(attempt, base = 1000, cap = 8000) {
   const n = Math.max(0, Number(attempt) || 0);
-  return Math.min(cap, base * (2 ** n));
+  return Math.min(cap, base * 2 ** n);
 }

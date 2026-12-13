@@ -119,17 +119,30 @@ function searchable(record) {
  * 之前 MCP 合并只判 `type`：选「最近 7 天」还能看到去年的 MCP 调用，
  * 而导出根本不支持合并——同一个筛选条件，查询和导出不是同一份数据。
  */
-export function matchesAuditFilters(record, {
-  from = '', to = '', type = '', event = '', runId = '', harnessId = '',
-  projectId = '', outcome = '', q = '',
-} = {}) {
+export function matchesAuditFilters(
+  record,
+  {
+    from = '',
+    to = '',
+    type = '',
+    event = '',
+    runId = '',
+    harnessId = '',
+    projectId = '',
+    outcome = '',
+    q = '',
+  } = {},
+) {
   if (!record || typeof record !== 'object') return false;
   if (!matchOne(record, { type, event, runId, harnessId, projectId, outcome })) return false;
   // `at` 缺失/非法时不能「不满足条件就算通过」：那会让坏时间记录出现在任何
   // 时间窗里。既然调用方给了时间范围，无法定位时间的记录就不该算命中。
   if (from && (!record.at || record.at < from)) return false;
   if (to && (!record.at || record.at > to)) return false;
-  const needle = String(q || '').trim().toLowerCase().slice(0, 100);
+  const needle = String(q || '')
+    .trim()
+    .toLowerCase()
+    .slice(0, 100);
   if (needle && !searchable(record).includes(needle)) return false;
   return true;
 }
@@ -140,13 +153,27 @@ export function matchesAuditFilters(record, {
  * 返回值里刻意带上 `scanned` / `skipped` / `truncated` / `files`：
  * 用户看到的必须是「实际读了什么」，而不是「以为读了什么」。
  */
-export function readAudit(dir, {
-  from = '', to = '', type = '', event = '', runId = '', harnessId = '', projectId = '',
-  outcome = '', q = '', limit = 200, cursor = '', maxScanLines = MAX_SCAN_LINES,
-  // 读侧也要掩码：文件可能来自旧版本，也可能被人改过。写入时掩过不代表
-  // 读到的就是掩过的。
-  home = '', roots = [],
-} = {}) {
+export function readAudit(
+  dir,
+  {
+    from = '',
+    to = '',
+    type = '',
+    event = '',
+    runId = '',
+    harnessId = '',
+    projectId = '',
+    outcome = '',
+    q = '',
+    limit = 200,
+    cursor = '',
+    maxScanLines = MAX_SCAN_LINES,
+    // 读侧也要掩码：文件可能来自旧版本，也可能被人改过。写入时掩过不代表
+    // 读到的就是掩过的。
+    home = '',
+    roots = [],
+  } = {},
+) {
   const files = selectAuditFiles(dir, { from, to });
   const wanted = clampInt(limit, 1, MAX_LIMIT, 200);
   const cap = clampInt(maxScanLines, 100, MAX_SCAN_LINES, MAX_SCAN_LINES);
@@ -202,9 +229,20 @@ export function readAudit(dir, {
       const masked = maskRecord(clean, { home, roots });
       // 与 matchesAuditFilters 同一份判定（含 at 缺失时不落进任何时间窗），
       // 不再在这里手抄第二份：两份逻辑迟早漂移。
-      if (!matchesAuditFilters(masked, {
-        type, event, runId, harnessId, projectId, outcome, from, to, q,
-      })) continue;
+      if (
+        !matchesAuditFilters(masked, {
+          type,
+          event,
+          runId,
+          harnessId,
+          projectId,
+          outcome,
+          from,
+          to,
+          q,
+        })
+      )
+        continue;
       rows.push({ record: masked, file: file.name, line: index + 1 });
     }
     if (truncated) break;
@@ -230,12 +268,17 @@ export function readAudit(dir, {
     if (!cursorAt && !cursorFile && !cursorLine) {
       staleCursor = true;
     } else {
-      const cursorRow = { record: { at: cursorAt || '' }, file: cursorFile || '', line: Number(cursorLine) || 0 };
-      const cursorIndex = rows.findIndex((row) => (
-        String(row.record.at || '') === String(cursorRow.record.at)
-        && row.file === cursorRow.file
-        && row.line === cursorRow.line
-      ));
+      const cursorRow = {
+        record: { at: cursorAt || '' },
+        file: cursorFile || '',
+        line: Number(cursorLine) || 0,
+      };
+      const cursorIndex = rows.findIndex(
+        (row) =>
+          String(row.record.at || '') === String(cursorRow.record.at) &&
+          row.file === cursorRow.file &&
+          row.line === cursorRow.line,
+      );
       if (cursorIndex === -1) {
         // 游标行本身不在当前窗口（文件被清理/新增记录把它挤出扫描上限）：
         // 从第一页重扫并明确标记，避免「空页 → 假装没有更多」。
@@ -247,9 +290,10 @@ export function readAudit(dir, {
     }
   }
   const page = rows.slice(start, start + wanted);
-  const next = page.length === wanted && start + wanted < rows.length
-    ? `${page[page.length - 1].record.at}|${page[page.length - 1].file}|${page[page.length - 1].line}`
-    : '';
+  const next =
+    page.length === wanted && start + wanted < rows.length
+      ? `${page[page.length - 1].record.at}|${page[page.length - 1].file}|${page[page.length - 1].line}`
+      : '';
 
   return {
     records: page.map((row) => row.record),
@@ -262,7 +306,7 @@ export function readAudit(dir, {
     staleCursor,
     truncated,
     files: files.map((file) => file.name),
-    reason: truncated ? 'scan_capped' : (staleCursor ? 'cursor_stale' : ''),
+    reason: truncated ? 'scan_capped' : staleCursor ? 'cursor_stale' : '',
   };
 }
 

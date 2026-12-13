@@ -70,10 +70,11 @@ export function readImageSize(head) {
       }
       const marker = buffer[offset + 1];
       const length = buffer.readUInt16BE(offset + 2);
-      const isSof = (marker >= 0xc0 && marker <= 0xc3)
-        || (marker >= 0xc5 && marker <= 0xc7)
-        || (marker >= 0xc9 && marker <= 0xcb)
-        || (marker >= 0xcd && marker <= 0xcf);
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
       if (isSof) {
         return {
           height: buffer.readUInt16BE(offset + 5),
@@ -124,8 +125,9 @@ export function detectOcr({
     command: '',
     backend: '',
     languages,
-    note: '没有找到 tesseract；图片不做 OCR，会按原文件交给支持图片输入的 Harness（'
-      + '安装 tesseract 后重试，或设置 ICOLINK_OCR_LANGS 指定语言）',
+    note:
+      '没有找到 tesseract；图片不做 OCR，会按原文件交给支持图片输入的 Harness（' +
+      '安装 tesseract 后重试，或设置 ICOLINK_OCR_LANGS 指定语言）',
   };
 }
 
@@ -153,7 +155,9 @@ function cleanText(raw) {
  * 解析不出来时返回空数组，调用方回落到原始文本（旧行为）。
  */
 function parseTsvRows(text) {
-  const lines = String(text || '').split(/\r?\n/).filter(Boolean);
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .filter(Boolean);
   if (lines.length < 2) return [];
   const header = lines[0].split('\t');
   const index = {
@@ -226,12 +230,15 @@ function layoutFromRows(rows) {
  * @param {{detection?: object, timeoutMs?: number, maxBytes?: number, spawnImpl?: Function}} options
  * @returns {Promise<{status: string, text: string, chars: number, reason: string, durationMs: number}>}
  */
-export async function runOcr(file, {
-  detection = null,
-  timeoutMs = OCR_LIMITS.timeoutMs,
-  maxBytes = OCR_LIMITS.maxBytes,
-  spawnImpl = spawn,
-} = {}) {
+export async function runOcr(
+  file,
+  {
+    detection = null,
+    timeoutMs = OCR_LIMITS.timeoutMs,
+    maxBytes = OCR_LIMITS.maxBytes,
+    spawnImpl = spawn,
+  } = {},
+) {
   const engine = detection || detectOcr();
   if (!engine.available) {
     return { status: OCR_STATUS.UNAVAILABLE, text: '', chars: 0, reason: engine.note, durationMs: 0 };
@@ -249,14 +256,14 @@ export async function runOcr(file, {
       fs.closeSync(fd);
     }
     const size = readImageSize(head);
-    if (size && size.width > 0 && size.height > 0
-      && size.width * size.height > OCR_LIMITS.maxPixels) {
+    if (size && size.width > 0 && size.height > 0 && size.width * size.height > OCR_LIMITS.maxPixels) {
       return {
         status: OCR_STATUS.TOO_LARGE,
         text: '',
         chars: 0,
-        reason: `图片 ${size.width}×${size.height} 超过像素上限`
-          + `（${Math.round(OCR_LIMITS.maxPixels / 1e6)} 百万），未送 OCR`,
+        reason:
+          `图片 ${size.width}×${size.height} 超过像素上限` +
+          `（${Math.round(OCR_LIMITS.maxPixels / 1e6)} 百万），未送 OCR`,
         durationMs: 0,
       };
     }
@@ -291,15 +298,21 @@ export async function runOcr(file, {
     }, timeoutMs);
 
     try {
-      child = spawnImpl(engine.command, [
-        file,
-        'stdout',
-        '-l', engine.languages,
-        // PSM 3 = 全自动分页；对单张截图/扫描件最稳。
-        '--psm', '3',
-        // 要带坐标的 TSV：纯文本会把列边界抹平，表格/双栏就没法读了。
-        'tsv',
-      ], { windowsHide: true });
+      child = spawnImpl(
+        engine.command,
+        [
+          file,
+          'stdout',
+          '-l',
+          engine.languages,
+          // PSM 3 = 全自动分页；对单张截图/扫描件最稳。
+          '--psm',
+          '3',
+          // 要带坐标的 TSV：纯文本会把列边界抹平，表格/双栏就没法读了。
+          'tsv',
+        ],
+        { windowsHide: true },
+      );
     } catch (error) {
       finish(OCR_STATUS.FAILED, '', `无法启动 OCR 引擎：${error?.message || error}`);
       return;
@@ -319,7 +332,11 @@ export async function runOcr(file, {
     child.on('close', (code) => {
       if (timedOut) return;
       if (code !== 0) {
-        finish(OCR_STATUS.FAILED, '', `OCR 引擎退出码 ${code}${stderr ? `：${stderr.trim().slice(0, 300)}` : ''}`);
+        finish(
+          OCR_STATUS.FAILED,
+          '',
+          `OCR 引擎退出码 ${code}${stderr ? `：${stderr.trim().slice(0, 300)}` : ''}`,
+        );
         return;
       }
       // 优先按 TSV 重排；解析不出来（老引擎/被裁剪的输出）就回落到原始文本。

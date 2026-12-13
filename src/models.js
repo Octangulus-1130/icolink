@@ -41,7 +41,9 @@ function fillTemplates(list, harness) {
   const root = harness?.resolvedRoot || '';
   const out = [];
   for (const raw of list || []) {
-    const text = String(raw).replace(/\{entry\}/g, entry).replace(/\{root\}/g, root);
+    const text = String(raw)
+      .replace(/\{entry\}/g, entry)
+      .replace(/\{root\}/g, root);
     if (/\{(?:entry|root)\}/.test(text)) return null;
     out.push(text);
   }
@@ -74,7 +76,11 @@ function runCapture(command, args, env, passthrough, harness) {
     };
     const timer = setTimeout(() => {
       // 超时后必须真的收掉：help 卡住时子进程会一直占着句柄。
-      try { child.kill(); } catch { /* 已退出 */ }
+      try {
+        child.kill();
+      } catch {
+        /* 已退出 */
+      }
       finish({ ok: false, text, reason: 'timeout' });
     }, TIMEOUT_MS);
     if (typeof timer.unref === 'function') timer.unref();
@@ -85,11 +91,13 @@ function runCapture(command, args, env, passthrough, harness) {
     child.stdout.on('data', collect);
     child.stderr.on('data', collect);
     child.on('error', (error) => finish({ ok: false, text, reason: error?.message || 'spawn failed' }));
-    child.on('close', (code) => finish({
-      ok: code === 0,
-      text,
-      reason: code === 0 ? '' : `exit ${code}`,
-    }));
+    child.on('close', (code) =>
+      finish({
+        ok: code === 0,
+        text,
+        reason: code === 0 ? '' : `exit ${code}`,
+      }),
+    );
   });
 }
 
@@ -121,7 +129,10 @@ function parseHelp(text, pattern) {
   if (!(regex instanceof RegExp)) return [];
   const matched = String(text || '').match(regex);
   if (!matched || !matched[1]) return [];
-  return matched[1].split(',').map((item) => item.trim()).filter(Boolean);
+  return matched[1]
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
 /** 从多行输出里按行抓（例如 `ollama list` 的表格）。 */
@@ -135,7 +146,9 @@ function parseLines(text, linePattern, skipLines) {
     }
   }
   if (!(regex instanceof RegExp)) return [];
-  const lines = String(text || '').split(/\r?\n/).slice(Math.max(0, Number(skipLines) || 0));
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .slice(Math.max(0, Number(skipLines) || 0));
   const out = [];
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -155,8 +168,11 @@ function parseLines(text, linePattern, skipLines) {
 function parseModelJson(payload) {
   const rows = Array.isArray(payload)
     ? payload
-    : (Array.isArray(payload?.data) ? payload.data
-      : (Array.isArray(payload?.models) ? payload.models : null));
+    : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.models)
+        ? payload.models
+        : null;
   if (!rows) return [];
   const out = [];
   for (const row of rows) {
@@ -276,9 +292,10 @@ export async function listModels(harness, options = {}) {
   const source = spec.via === 'lines' ? 'lines' : 'help';
   let models = [];
   if (result.ok || result.text) {
-    models = spec.via === 'lines'
-      ? parseLines(result.text, spec.linePattern, spec.skipLines)
-      : parseHelp(result.text, spec.pattern);
+    models =
+      spec.via === 'lines'
+        ? parseLines(result.text, spec.linePattern, spec.skipLines)
+        : parseHelp(result.text, spec.pattern);
   }
   models = normalizeModels(models);
 

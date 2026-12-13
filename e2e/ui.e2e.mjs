@@ -403,7 +403,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   // 示例对话框：列表渲染与关闭（模板生命周期迁到 workflows/templates.js 后的回归）。
   await page.click('#wf-examples');
   await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
-  assert.ok(await page.locator('#wf-example-list .wf-example').count() > 0, '示例列表应有卡片');
+  assert.ok((await page.locator('#wf-example-list .wf-example').count()) > 0, '示例列表应有卡片');
   await page.click('#wf-example-close');
   assert.equal(await page.locator('#wf-example-dialog[open]').count(), 0);
 

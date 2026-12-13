@@ -48,22 +48,25 @@ function mergeArtifacts(existing, incoming) {
  * @param {AbortSignal} [options.signal]
  * @param {(event: object) => void} [options.onEvent]
  */
-export async function runGraph(normalized, {
-  execute,
-  assign = null,
-  review = null,
-  quality = true,
-  // 模型评审（O-208 第 7 条）：规则校验之外的主观判断。由调用方注入，因为
-  // 「用哪个 Harness、走不走闸门」是编排层的决定；不注入就保持 null。
-  qualityReview = null,
-  concurrency = 4,
-  signal = null,
-  onEvent = null,
-  // 节点级进度（A-406）：每个节点定局后交出一份快照，由编排层写成检查点。
-  // 与 onEvent 分开：事件是给界面/事件流用的高频信号，快照是给崩溃恢复用的
-  // 低频存档，两者的调用时机与体积要求都不一样。
-  onProgress = null,
-} = {}) {
+export async function runGraph(
+  normalized,
+  {
+    execute,
+    assign = null,
+    review = null,
+    quality = true,
+    // 模型评审（O-208 第 7 条）：规则校验之外的主观判断。由调用方注入，因为
+    // 「用哪个 Harness、走不走闸门」是编排层的决定；不注入就保持 null。
+    qualityReview = null,
+    concurrency = 4,
+    signal = null,
+    onEvent = null,
+    // 节点级进度（A-406）：每个节点定局后交出一份快照，由编排层写成检查点。
+    // 与 onEvent 分开：事件是给界面/事件流用的高频信号，快照是给崩溃恢复用的
+    // 低频存档，两者的调用时机与体积要求都不一样。
+    onProgress = null,
+  } = {},
+) {
   if (typeof execute !== 'function') throw new Error('runGraph 需要 execute 回调');
   const graph = new TaskGraph(normalized);
   /**
@@ -74,7 +77,12 @@ export async function runGraph(normalized, {
    * 而它可能已经写了一半文件。记下「它开始过」，才轮得到幂等守卫说话。
    */
   const settled = new Set([
-    'task_start', 'task_retry', 'task_done', 'task_failed', 'task_cancelled', 'task_review_exhausted',
+    'task_start',
+    'task_retry',
+    'task_done',
+    'task_failed',
+    'task_cancelled',
+    'task_review_exhausted',
   ]);
   const emit = (event) => {
     if (onProgress && settled.has(event?.type)) {
@@ -92,10 +100,10 @@ export async function runGraph(normalized, {
     }
   };
 
-  const limit = Math.max(1, Math.min(
-    Number.isFinite(concurrency) ? Math.floor(concurrency) : 4,
-    Math.max(graph.size, 1),
-  ));
+  const limit = Math.max(
+    1,
+    Math.min(Number.isFinite(concurrency) ? Math.floor(concurrency) : 4, Math.max(graph.size, 1)),
+  );
   const stats = {
     started: 0,
     completed: 0,
@@ -150,7 +158,10 @@ export async function runGraph(normalized, {
         const fallback = task.retryPolicy?.fallbackHarness;
         if (attempt > 0 && fallback && fallback !== harnessId) {
           emit({
-            type: 'task_fallback', taskId: task.id, from: harnessId, to: fallback,
+            type: 'task_fallback',
+            taskId: task.id,
+            from: harnessId,
+            to: fallback,
           });
           harnessId = fallback;
         }
@@ -175,13 +186,22 @@ export async function runGraph(normalized, {
         graph.start(task.id, harnessId);
         stats.started += 1;
         emit({
-          type: 'task_start', taskId: task.id, harnessId, attempt: attempt + 1, revision,
+          type: 'task_start',
+          taskId: task.id,
+          harnessId,
+          attempt: attempt + 1,
+          revision,
         });
 
         let result;
         try {
           result = await execute(task, {
-            graph, harnessId, attempt, revision, previousReview, signal,
+            graph,
+            harnessId,
+            attempt,
+            revision,
+            previousReview,
+            signal,
           });
         } catch (error) {
           // 追踪层在抛错时会带上已经落盘的中间成果：任务失败但产出了一半，
@@ -203,7 +223,11 @@ export async function runGraph(normalized, {
             graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
             stats.skipped += 1;
             emit({
-              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, skipped: true,
+              type: 'task_done',
+              taskId: task.id,
+              harnessId,
+              artifacts: task.artifacts,
+              skipped: true,
             });
             return;
           }
@@ -213,7 +237,10 @@ export async function runGraph(normalized, {
             graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
             stats.completed += 1;
             emit({
-              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts,
+              type: 'task_done',
+              taskId: task.id,
+              harnessId,
+              artifacts: task.artifacts,
             });
             return;
           }
@@ -241,7 +268,10 @@ export async function runGraph(normalized, {
             graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
             stats.completed += 1;
             emit({
-              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts,
+              type: 'task_done',
+              taskId: task.id,
+              harnessId,
+              artifacts: task.artifacts,
             });
             return;
           }
@@ -256,14 +286,22 @@ export async function runGraph(normalized, {
             outputDigest: String(result.output || '').slice(0, 1200),
           });
           emit({
-            type: 'task_review', taskId: task.id, status, revision, issues: task.reviews.at(-1).issues,
+            type: 'task_review',
+            taskId: task.id,
+            status,
+            revision,
+            issues: task.reviews.at(-1).issues,
           });
 
           if (isApproved(status)) {
             graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
             stats.completed += 1;
             emit({
-              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, reviewed: true,
+              type: 'task_done',
+              taskId: task.id,
+              harnessId,
+              artifacts: task.artifacts,
+              reviewed: true,
             });
             return;
           }
@@ -273,7 +311,11 @@ export async function runGraph(normalized, {
             graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
             stats.completed += 1;
             emit({
-              type: 'task_done', taskId: task.id, harnessId, artifacts: task.artifacts, reviewed: false,
+              type: 'task_done',
+              taskId: task.id,
+              harnessId,
+              artifacts: task.artifacts,
+              reviewed: false,
             });
             return;
           }
@@ -308,7 +350,10 @@ export async function runGraph(normalized, {
           stats.revised += 1;
           previousReview = formatIssues(verdict?.issues);
           emit({
-            type: 'task_revision', taskId: task.id, revision, executorId: harnessId,
+            type: 'task_revision',
+            taskId: task.id,
+            revision,
+            executorId: harnessId,
           });
           continue;
         }
@@ -352,7 +397,11 @@ export async function runGraph(normalized, {
         attempt += 1;
         stats.retried += 1;
         emit({
-          type: 'task_retry', taskId: task.id, attempt: attempt + 1, error: lastError, reason: verdictInfo.reason,
+          type: 'task_retry',
+          taskId: task.id,
+          attempt: attempt + 1,
+          error: lastError,
+          reason: verdictInfo.reason,
         });
         await pause(backoffMs(attempt - 1));
       }
@@ -369,7 +418,10 @@ export async function runGraph(normalized, {
       stats.failed += 1;
       stats.blocked += blocked.length;
       emit({
-        type: 'task_failed', taskId: task.id, error: lastError, blocked,
+        type: 'task_failed',
+        taskId: task.id,
+        error: lastError,
+        blocked,
       });
     } finally {
       running.delete(task.id);
@@ -412,11 +464,12 @@ export async function runGraph(normalized, {
   const progress = graph.progress();
   // 条件跳过的任务不算「完成」，但也不该让整张图变失败：
   // 「该做的都做了，另一支不需要做」是一次成功。
-  const ok = graph.size > 0
-    && progress.failed === 0
-    && progress.blocked === 0
-    && progress.cancelled === 0
-    && progress.completed + progress.skipped === graph.size;
+  const ok =
+    graph.size > 0 &&
+    progress.failed === 0 &&
+    progress.blocked === 0 &&
+    progress.cancelled === 0 &&
+    progress.completed + progress.skipped === graph.size;
 
   // O-208：收尾时跑一次规则校验。结论只由规则决定；模型评审若能拿到就作为
   // 附加信息带出去。`quality: false` 时不跑——单测里大量假 execute 产出的
@@ -427,14 +480,15 @@ export async function runGraph(normalized, {
   let modelReview = null;
   if (quality && typeof qualityReview === 'function') {
     try {
-      modelReview = await qualityReview({
-        prompt: normalized?.prompt || '',
-        results: graph.tasks.map((task) => ({
-          id: task.id,
-          title: task.title || '',
-          output: String(task.output || ''),
-        })),
-      }) || null;
+      modelReview =
+        (await qualityReview({
+          prompt: normalized?.prompt || '',
+          results: graph.tasks.map((task) => ({
+            id: task.id,
+            title: task.title || '',
+            output: String(task.output || ''),
+          })),
+        })) || null;
     } catch {
       modelReview = null;
     }
@@ -442,20 +496,28 @@ export async function runGraph(normalized, {
   const qualityReport = quality ? assessQuality(graph, { modelReview }) : null;
   if (qualityReport && qualityReport.verdict !== 'ok') {
     emit({
-      type: 'quality_attention', verdict: qualityReport.verdict, reasons: qualityReport.reasons,
+      type: 'quality_attention',
+      verdict: qualityReport.verdict,
+      reasons: qualityReport.reasons,
     });
   }
 
   emit({ type: 'graph_done', progress, ok });
   return {
-    graph, stats, progress, ok, quality: qualityReport,
+    graph,
+    stats,
+    progress,
+    ok,
+    quality: qualityReport,
   };
 }
 
 /** 睡一会儿。signal 中止时不提前唤醒也没关系——外层每轮都会检查 aborted。 */
 function pause(ms) {
   if (!ms) return Promise.resolve();
-  return new Promise((resolve) => { setTimeout(resolve, ms); });
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** 取第一条问题的描述，用来给失败原因一个具体说法。 */
@@ -469,9 +531,11 @@ function firstIssue(issues) {
 function formatIssues(issues) {
   const list = Array.isArray(issues) ? issues : [];
   if (!list.length) return '复核要求修改，但没有给出具体问题。请自查是否完整覆盖了任务要求。';
-  return list.map((item, index) => {
-    const severity = item?.severity ? `[${item.severity}] ` : '';
-    const suggestion = item?.suggestion ? `（建议：${item.suggestion}）` : '';
-    return `${index + 1}. ${severity}${item?.description || ''}${suggestion}`;
-  }).join('\n');
+  return list
+    .map((item, index) => {
+      const severity = item?.severity ? `[${item.severity}] ` : '';
+      const suggestion = item?.suggestion ? `（建议：${item.suggestion}）` : '';
+      return `${index + 1}. ${severity}${item?.description || ''}${suggestion}`;
+    })
+    .join('\n');
 }

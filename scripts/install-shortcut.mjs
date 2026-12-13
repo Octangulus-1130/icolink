@@ -59,9 +59,9 @@ export function resolveRunner({ installDir, exists = existsSync, stat = lstatSyn
 const SIZE = 32;
 const SS = 4; // 每个像素 4×4 超采样，边缘才不会锯齿
 
-const BLUE_TOP = [0x0A, 0x6C, 0xD6];
-const BLUE_BOTTOM = [0x00, 0x45, 0x8F];
-const WHITE = [0xFF, 0xFF, 0xFF];
+const BLUE_TOP = [0x0a, 0x6c, 0xd6];
+const BLUE_BOTTOM = [0x00, 0x45, 0x8f];
+const WHITE = [0xff, 0xff, 0xff];
 
 function insideRoundRect(x, y, x0, y0, x1, y1, r) {
   const cx = Math.min(Math.max(x, x0 + r), x1 - r);
@@ -113,11 +113,12 @@ function renderIconPixels() {
           const px = x + (sx + 0.5) / SS;
           const py = y + (sy + 0.5) / SS;
           if (insideRoundRect(px, py, 0.5, 0.5, 31.5, 31.5, 7)) bg += 1;
-          const onLink = satellites.some((n) => (
-            distToSegment(px, py, center.cx, center.cy, n.cx, n.cy) <= 0.8
-          ));
-          const onNode = satellites.some((n) => insideDisc(px, py, n.cx, n.cy, n.r))
-            || insideDisc(px, py, center.cx, center.cy, center.r);
+          const onLink = satellites.some(
+            (n) => distToSegment(px, py, center.cx, center.cy, n.cx, n.cy) <= 0.8,
+          );
+          const onNode =
+            satellites.some((n) => insideDisc(px, py, n.cx, n.cy, n.r)) ||
+            insideDisc(px, py, center.cx, center.cy, center.r);
           if (onLink || onNode) fg += 1;
         }
       }
@@ -207,10 +208,12 @@ function runWriter(runner, name) {
 
     timer = setTimeout(() => {
       child.kill();
-      finish(new Error(
-        `等了 ${WRITE_TIMEOUT_MS / 1000} 秒还没结束。这个成品可能不认识 --write-shortcut`
-        + '（旧版本会把参数当成普通启动，开窗后不退出），先 npm run package 重装一份。',
-      ));
+      finish(
+        new Error(
+          `等了 ${WRITE_TIMEOUT_MS / 1000} 秒还没结束。这个成品可能不认识 --write-shortcut` +
+            '（旧版本会把参数当成普通启动，开窗后不退出），先 npm run package 重装一份。',
+        ),
+      );
     }, WRITE_TIMEOUT_MS);
 
     child.on('error', finish);
@@ -223,7 +226,10 @@ function runWriter(runner, name) {
 
 /** 成品在 stdout 上回报一行 JSON；从后往前找，前面可能混着别的输出。 */
 function parsePayload(text) {
-  const lines = String(text || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     try {
       return JSON.parse(lines[index]);

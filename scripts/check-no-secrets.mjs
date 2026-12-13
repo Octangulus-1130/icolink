@@ -45,8 +45,23 @@ const MAX_BYTES = 2 * 1024 * 1024;
 
 /** 明显不是文本的后缀直接跳过，避免把二进制读成乱码再误判。 */
 const BINARY_EXT = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.exe', '.dll', '.node',
-  '.zip', '.gz', '.pdf', '.woff', '.woff2', '.ttf', '.icns', '.asar',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.exe',
+  '.dll',
+  '.node',
+  '.zip',
+  '.gz',
+  '.pdf',
+  '.woff',
+  '.woff2',
+  '.ttf',
+  '.icns',
+  '.asar',
 ]);
 
 function trackedFiles(root) {

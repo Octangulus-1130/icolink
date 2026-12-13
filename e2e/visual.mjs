@@ -63,72 +63,121 @@ function makeCore(dir) {
   });
 
   const workflows = new WorkflowStore(path.join(dir, 'workflows.json'));
-  const created = workflows.create(normalizeTemplate({
-    name: '并行评审',
-    description: '两个执行者各写一版，汇合后合并结论。',
-    defaults: { harnesses: ['workbuddy'], mode: 'lead', rounds: 2, synthesize: true },
-    graph: {
-      tasks: [
-        { id: 'a', kind: 'agent', title: '方案 A', description: '独立写一版方案，说明取舍与风险。' },
-        { id: 'b', kind: 'agent', title: '方案 B', description: '换一种思路再写一版。' },
-        { id: 'j', kind: 'join', title: '两版都完成', dependencies: ['a', 'b'], joinMode: 'all' },
-        { id: 'c', kind: 'agent', title: '合并结论', description: '对比两版，最后一行写「通过」或「不通过」。', dependencies: ['j'] },
-        { id: 'k', kind: 'condition', title: '是否通过', dependencies: ['c'], condition: { op: 'contains', value: '通过' } },
-        { id: 'p', kind: 'agent', title: '发布', description: '完成发布前检查。', dependencies: ['k'], branch: { ref: 'k', matches: true } },
-        { id: 'f', kind: 'agent', title: '返工', description: '按意见修正。', dependencies: ['k'], branch: { ref: 'k', matches: false } },
-      ],
-    },
-  }), { harnessIds: HARNESSES });
+  const created = workflows.create(
+    normalizeTemplate({
+      name: '并行评审',
+      description: '两个执行者各写一版，汇合后合并结论。',
+      defaults: { harnesses: ['workbuddy'], mode: 'lead', rounds: 2, synthesize: true },
+      graph: {
+        tasks: [
+          { id: 'a', kind: 'agent', title: '方案 A', description: '独立写一版方案，说明取舍与风险。' },
+          { id: 'b', kind: 'agent', title: '方案 B', description: '换一种思路再写一版。' },
+          { id: 'j', kind: 'join', title: '两版都完成', dependencies: ['a', 'b'], joinMode: 'all' },
+          {
+            id: 'c',
+            kind: 'agent',
+            title: '合并结论',
+            description: '对比两版，最后一行写「通过」或「不通过」。',
+            dependencies: ['j'],
+          },
+          {
+            id: 'k',
+            kind: 'condition',
+            title: '是否通过',
+            dependencies: ['c'],
+            condition: { op: 'contains', value: '通过' },
+          },
+          {
+            id: 'p',
+            kind: 'agent',
+            title: '发布',
+            description: '完成发布前检查。',
+            dependencies: ['k'],
+            branch: { ref: 'k', matches: true },
+          },
+          {
+            id: 'f',
+            kind: 'agent',
+            title: '返工',
+            description: '按意见修正。',
+            dependencies: ['k'],
+            branch: { ref: 'k', matches: false },
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
   if (!created.ok) throw new Error(`视觉夹具模板不合法：${created.error}`);
 
   const projects = new ProjectStore(path.join(dir, 'projects.json'), { globalRoots: () => [dir] });
   projects.create({ name: '示例项目', cwd: dir, allowedRoots: [dir] }, { globalRoots: [dir] });
 
   const triggers = new TriggerStore(path.join(dir, 'triggers.json'));
-  const trigger = triggers.create({
-    name: '每半小时巡检',
-    workflowId: created.workflow.id,
-    type: 'schedule',
-    schedule: { everySec: 1800 },
-    limits: { minIntervalSec: 60, maxRunsPerHour: 6 },
-  }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  const trigger = triggers.create(
+    {
+      name: '每半小时巡检',
+      workflowId: created.workflow.id,
+      type: 'schedule',
+      schedule: { everySec: 1800 },
+      limits: { minIntervalSec: 60, maxRunsPerHour: 6 },
+    },
+    { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
   if (!trigger.ok) throw new Error(`视觉夹具触发器不合法：${trigger.error}`);
   triggers.recordRun(trigger.trigger.id, { runId: 'run_visual', reason: '定时' });
   triggers.recordOutcome(trigger.trigger.id, { runId: 'run_visual', state: 'COMPLETED' });
 
-  const webhook = triggers.create({
-    name: '构建完成回调',
-    workflowId: created.workflow.id,
-    type: 'webhook',
-    secret: 'visual-secret',
-  }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  const webhook = triggers.create(
+    {
+      name: '构建完成回调',
+      workflowId: created.workflow.id,
+      type: 'webhook',
+      secret: 'visual-secret',
+    },
+    { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
   if (!webhook.ok) throw new Error(`Webhook 夹具不合法：${webhook.error}`);
   triggers.recordRun(webhook.trigger.id, { runId: 'run_wh', reason: '外部调用' });
   triggers.recordOutcome(webhook.trigger.id, {
-    runId: 'run_wh', state: 'FAILED', error: '连接超时',
+    runId: 'run_wh',
+    state: 'FAILED',
+    error: '连接超时',
   });
 
-  const file = triggers.create({
-    name: '文档变更巡检',
-    workflowId: created.workflow.id,
-    type: 'file',
-    files: { paths: ['src/', 'package.json'], recursive: true, debounceSec: 30 },
-  }, { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger });
+  const file = triggers.create(
+    {
+      name: '文档变更巡检',
+      workflowId: created.workflow.id,
+      type: 'file',
+      files: { paths: ['src/', 'package.json'], recursive: true, debounceSec: 30 },
+    },
+    { workflow: created.workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
   if (!file.ok) throw new Error(`文件触发夹具不合法：${file.error}`);
   triggers.recordSkip(file.trigger.id, { reason: '同一事件在去抖窗口内，已跳过' });
 
   const core = {
     config: {
-      get settings() { return configStore.settings; },
+      get settings() {
+        return configStore.settings;
+      },
       updateSettings: (patch) => configStore.updateSettings(patch),
       mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
-      listHarnessesAsync: async () => HARNESSES.map((id) => ({
-        id, name: id, detected: true, authStatus: 'ready', version: '1.0.0',
-      })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({
+          id,
+          name: id,
+          detected: true,
+          authStatus: 'ready',
+          version: '1.0.0',
+        })),
       findHarness: (id) => ({ id, name: id, detected: true }),
       secretsSummary: () => ({ detected: [], missing: [] }),
       bridgeEndpoint: () => '',
-      get mcpClients() { return configStore.mcpClients; },
+      get mcpClients() {
+        return configStore.mcpClients;
+      },
       upsertMcpClient: (raw) => configStore.upsertMcpClient(raw),
     },
     workflows,
@@ -154,7 +203,10 @@ function makeCore(dir) {
     },
   };
   return {
-    core, trigger: trigger.trigger, webhook: webhook.trigger, file: file.trigger,
+    core,
+    trigger: trigger.trigger,
+    webhook: webhook.trigger,
+    file: file.trigger,
     workflow: created.workflow,
   };
 }
@@ -194,8 +246,12 @@ async function shoot(page, name) {
     let dialogOutside = '';
     if (dialog) {
       const rect = dialog.getBoundingClientRect();
-      if (rect.left < -1 || rect.right > window.innerWidth + 1
-        || rect.top < -1 || rect.bottom > window.innerHeight + 1) {
+      if (
+        rect.left < -1 ||
+        rect.right > window.innerWidth + 1 ||
+        rect.top < -1 ||
+        rect.bottom > window.innerHeight + 1
+      ) {
         dialogOutside = `${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`;
       }
     }
@@ -224,7 +280,6 @@ async function openView(page, view) {
   await page.waitForTimeout(220);
 }
 
-
 /** 视觉画廊：用真实节点类拼出七种类型与七种状态，只用于 CSS 走查。 */
 async function captureGalleries(page, scheme) {
   await page.evaluate(() => {
@@ -240,7 +295,8 @@ async function captureGalleries(page, scheme) {
     const canvas = document.querySelector('.wf-canvas');
     const host = document.createElement('div');
     host.id = 'visual-gallery';
-    host.style.cssText = 'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
+    host.style.cssText =
+      'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
     for (const [kind, label, title, body] of kinds) {
       const el = document.createElement('div');
       el.className = `wf-node kind-${kind}`;
@@ -255,13 +311,19 @@ async function captureGalleries(page, scheme) {
 
   await page.evaluate(() => {
     const states = [
-      ['is-pending', '等待'], ['is-running', '执行中'], ['is-ok', '完成'], ['is-failed', '失败'],
-      ['is-human', '待人工'], ['is-blocked', '未执行'], ['is-skipped', '已跳过'],
+      ['is-pending', '等待'],
+      ['is-running', '执行中'],
+      ['is-ok', '完成'],
+      ['is-failed', '失败'],
+      ['is-human', '待人工'],
+      ['is-blocked', '未执行'],
+      ['is-skipped', '已跳过'],
     ];
     const canvas = document.querySelector('.wf-canvas');
     const host = document.createElement('div');
     host.id = 'visual-gallery';
-    host.style.cssText = 'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
+    host.style.cssText =
+      'position:absolute;left:16px;top:16px;z-index:9999;background:var(--surface);display:grid;grid-template-columns:repeat(4,190px);gap:14px;padding:16px;border:1px solid var(--separator);border-radius:10px;';
     for (const [cls, text] of states) {
       const el = document.createElement('div');
       el.className = `wf-node kind-agent ${cls}`;
@@ -287,7 +349,13 @@ async function zoomTo(page, target) {
 }
 
 const SIZES = [
-  [1440, 900], [1280, 800], [1024, 768], [900, 700], [760, 700], [560, 700], [390, 844],
+  [1440, 900],
+  [1280, 800],
+  [1024, 768],
+  [900, 700],
+  [760, 700],
+  [560, 700],
+  [390, 844],
 ];
 
 async function main() {
@@ -298,9 +366,9 @@ async function main() {
   const server = await startServer({ core, token, port: 0 });
   const browser = await launch();
   if (!browser) {
-    console.error(STRICT
-      ? '没有可用的 Chrome / Edge，严格视觉验收失败。'
-      : '没有可用的 Chrome / Edge，跳过视觉截图。');
+    console.error(
+      STRICT ? '没有可用的 Chrome / Edge，严格视觉验收失败。' : '没有可用的 Chrome / Edge，跳过视觉截图。',
+    );
     server.close();
     fs.rmSync(dir, { recursive: true, force: true });
     process.exit(STRICT ? 1 : 0);

@@ -34,9 +34,14 @@ test('UI-03 启用且已挂起：算「正在监听」，下次按上次 + 间�
 });
 
 test('UI-03 停用优先于「未挂起」：说的是停用，不是服务没跑', () => {
-  const health = triggerHealth({
-    ...base, enabled: false, status: { ...base.status, armed: false },
-  }, { now: NOW });
+  const health = triggerHealth(
+    {
+      ...base,
+      enabled: false,
+      status: { ...base.status, armed: false },
+    },
+    { now: NOW },
+  );
   assert.equal(health.state, 'disabled');
   // 停用时不编造下次时间：用户不会按一个不会发生的时刻去等。
   assert.equal(health.next, null);
@@ -50,15 +55,23 @@ test('UI-03 启用但调度没挂起：明确是「服务/调度没在跑」，�
 });
 
 test('UI-03 模板没了 / 执行者卸载：标成「挂起了也跑不起来」', () => {
-  const noTemplate = triggerHealth({
-    ...base, status: { ...base.status, templateMissing: true },
-  }, { now: NOW });
+  const noTemplate = triggerHealth(
+    {
+      ...base,
+      status: { ...base.status, templateMissing: true },
+    },
+    { now: NOW },
+  );
   assert.equal(noTemplate.state, 'blocked');
   assert.equal(noTemplate.reasons[0].code, 'template-missing');
 
-  const noHarness = triggerHealth({
-    ...base, status: { ...base.status, missingHarness: ['claude', 'codex'] },
-  }, { now: NOW });
+  const noHarness = triggerHealth(
+    {
+      ...base,
+      status: { ...base.status, missingHarness: ['claude', 'codex'] },
+    },
+    { now: NOW },
+  );
   assert.equal(noHarness.state, 'blocked');
   assert.equal(noHarness.reasons[0].code, 'harness-missing');
   assert.match(noHarness.reasons[0].detail, /claude/);

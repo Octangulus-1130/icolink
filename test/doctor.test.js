@@ -47,10 +47,7 @@ test('ANSI 存的 LocalBasePath 也认', (t) => {
 
 test('指向别的目录时判不过', (t) => {
   const other = path.join('C:', 'Users', 'someone', 'Desktop', 'Workbuddy', 'dist', 'icolink');
-  const file = tempLnk(t, [
-    Buffer.from(other, 'utf16le'),
-    Buffer.from('icolink.exe', 'utf16le'),
-  ]);
+  const file = tempLnk(t, [Buffer.from(other, 'utf16le'), Buffer.from('icolink.exe', 'utf16le')]);
   assert.equal(lnkPointsTo(file, EXE), false);
 });
 

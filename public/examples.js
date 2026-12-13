@@ -48,7 +48,8 @@ export const WORKFLOW_EXAMPLES = [
           title: '合并结论',
           titleEn: 'Merge the conclusions',
           description: '对比两版方案，列出共同点、差异与最终建议。',
-          descriptionEn: 'Compare the two options and list the common ground, differences, and final recommendation.',
+          descriptionEn:
+            'Compare the two options and list the common ground, differences, and final recommendation.',
           dependencies: ['j'],
         },
       ],
@@ -77,7 +78,8 @@ export const WORKFLOW_EXAMPLES = [
           title: '独立复核',
           titleEn: 'Independent review',
           description: '检查结果是否完整、是否有事实错误；不通过时写清要改什么。',
-          descriptionEn: 'Check the result for completeness and factual errors; if it fails, say exactly what to change.',
+          descriptionEn:
+            'Check the result for completeness and factual errors; if it fails, say exactly what to change.',
           dependencies: ['x'],
         },
         {

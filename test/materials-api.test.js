@@ -37,9 +37,15 @@ test('A-408 材料正文：带令牌按份返回，未授权不放行', async (t
   const run = {
     id: 'run_mat0001',
     cwd,
-    materials: [{
-      id: 'M1', name: 'r.pdf', status: 'extracted', textPath: 'r.pdf.extracted.txt', textChars: 9,
-    }],
+    materials: [
+      {
+        id: 'M1',
+        name: 'r.pdf',
+        status: 'extracted',
+        textPath: 'r.pdf.extracted.txt',
+        textChars: 9,
+      },
+    ],
   };
   const { base, auth } = await boot(t, { run });
 
@@ -59,9 +65,14 @@ test('A-408 图片材料：没有正文也要说清原因，而不是报请求�
   const run = {
     id: 'run_mat0002',
     cwd,
-    materials: [{
-      id: 'M1', name: 'shot.png', status: 'image', reason: '图片不做 OCR，会按原始文件交给支持图片输入的 Harness',
-    }],
+    materials: [
+      {
+        id: 'M1',
+        name: 'shot.png',
+        status: 'image',
+        reason: '图片不做 OCR，会按原始文件交给支持图片输入的 Harness',
+      },
+    ],
   };
   const { base, auth } = await boot(t, { run });
   const res = await fetch(`${base}/api/runs/${run.id}/materials/M1/text`, { headers: auth });

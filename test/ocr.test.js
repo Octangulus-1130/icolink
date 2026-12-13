@@ -13,9 +13,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import {
-  OCR_LIMITS, OCR_STATUS, detectOcr, runOcr,
-} from '../src/ocr.js';
+import { OCR_LIMITS, OCR_STATUS, detectOcr, runOcr } from '../src/ocr.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'ocr-sample.png');
@@ -95,8 +93,10 @@ test('A-408 OCR：超时会杀掉子进程并记 timeout', async () => {
 test('A-408 OCR：TSV 输出按块/行重排，列间距保留成两个空格', async () => {
   // 两行两列：第二列的 left 远离第一列末尾 → 判为列间距（双空格）；
   // 第二块与第一块之间要有空行。
-  const header = 'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
-  const row = (block, par, line, word, left, width, text) => ['5', '1', block, par, line, word, left, '10', width, '24', '95', text].join('\t');
+  const header =
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext';
+  const row = (block, par, line, word, left, width, text) =>
+    ['5', '1', block, par, line, word, left, '10', width, '24', '95', text].join('\t');
   const tsv = [
     header,
     row(1, 1, 1, 1, 10, 40, '姓名'),

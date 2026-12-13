@@ -118,18 +118,24 @@ export function sanitizeProject(raw, { now = nowIso() } = {}) {
   const name = text(raw.name, 60);
   if (!name) return null;
   const allowedRoots = Array.isArray(raw.allowedRoots)
-    ? [...new Set(raw.allowedRoots
-      .filter((value) => typeof value === 'string' && value.length <= 400 && path.isAbsolute(value))
-      .slice(0, 8))]
+    ? [
+        ...new Set(
+          raw.allowedRoots
+            .filter((value) => typeof value === 'string' && value.length <= 400 && path.isAbsolute(value))
+            .slice(0, 8),
+        ),
+      ]
     : [];
   const harnessIds = Array.isArray(raw.defaultHarnessIds)
-    ? [...new Set(raw.defaultHarnessIds
-      .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
-      .slice(0, 8))]
+    ? [
+        ...new Set(
+          raw.defaultHarnessIds
+            .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
+            .slice(0, 8),
+        ),
+      ]
     : [];
-  const cwd = typeof raw.cwd === 'string' && raw.cwd.length <= 400 && path.isAbsolute(raw.cwd)
-    ? raw.cwd
-    : '';
+  const cwd = typeof raw.cwd === 'string' && raw.cwd.length <= 400 && path.isAbsolute(raw.cwd) ? raw.cwd : '';
   const createdAt = asDate(raw.createdAt, now);
   return {
     id: raw.id,
@@ -297,9 +303,13 @@ export class ProjectStore {
     if (!rootsCheck.ok) return rootsCheck;
 
     const harnessIds = Array.isArray(input.defaultHarnessIds)
-      ? [...new Set(input.defaultHarnessIds
-        .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
-        .slice(0, 8))]
+      ? [
+          ...new Set(
+            input.defaultHarnessIds
+              .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
+              .slice(0, 8),
+          ),
+        ]
       : [];
     const now = nowIso();
     const project = {
@@ -307,9 +317,7 @@ export class ProjectStore {
       name,
       cwd: cwdCheck.cwd,
       // 没填文件范围时，默认就是「工作目录所在的那一层」。
-      allowedRoots: rootsCheck.roots.length
-        ? rootsCheck.roots
-        : [cwdCheck.cwd],
+      allowedRoots: rootsCheck.roots.length ? rootsCheck.roots : [cwdCheck.cwd],
       defaultHarnessIds: harnessIds,
       defaultMode: MODE_IDS.has(input.defaultMode) ? input.defaultMode : 'broadcast',
       note: text(input.note, 400),
@@ -349,15 +357,17 @@ export class ProjectStore {
       if (!rootsCheck.ok) return rootsCheck;
       // 清空文件范围不等于「放开全部目录」：非默认项目退回它自己的工作目录，
       // 默认项目（cwd 为空）才保留空数组表示「沿用全局」。
-      next.allowedRoots = rootsCheck.roots.length
-        ? rootsCheck.roots
-        : (next.cwd ? [next.cwd] : []);
+      next.allowedRoots = rootsCheck.roots.length ? rootsCheck.roots : next.cwd ? [next.cwd] : [];
     }
     if (patch.defaultHarnessIds !== undefined) {
       next.defaultHarnessIds = Array.isArray(patch.defaultHarnessIds)
-        ? [...new Set(patch.defaultHarnessIds
-          .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
-          .slice(0, 8))]
+        ? [
+            ...new Set(
+              patch.defaultHarnessIds
+                .filter((value) => typeof value === 'string' && HARNESS_ID_RE.test(value))
+                .slice(0, 8),
+            ),
+          ]
         : [];
     }
     if (patch.defaultMode !== undefined) {

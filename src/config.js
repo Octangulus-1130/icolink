@@ -1,12 +1,6 @@
 import path from 'node:path';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import {
-  HOME_DATA_DIR,
-  asStringArray,
-  atomicWriteJson,
-  clampInt,
-  readJsonFile,
-} from './util.js';
+import { HOME_DATA_DIR, asStringArray, atomicWriteJson, clampInt, readJsonFile } from './util.js';
 import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
 import { describeSelfCheck, runSelfCheck } from './harness-check.js';
 import {
@@ -177,9 +171,12 @@ function sanitizeHarnessConcurrency(raw) {
     if (!/^[A-Za-z0-9_.-]{1,40}$/.test(id)) continue;
     // 只收真正的数字或纯数字字符串：Number(true) === 1、Number([2]) === 2，
     // 用 Number() 会把「写错了」当成有效配置。
-    const numeric = typeof value === 'number'
-      ? value
-      : (typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : NaN);
+    const numeric =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && /^\d+$/.test(value)
+          ? Number(value)
+          : NaN;
     const limit = Math.trunc(numeric);
     if (!Number.isFinite(limit) || limit < 1) continue;
     out[id] = Math.min(8, limit);
@@ -193,14 +190,10 @@ function sanitizeSettings(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const roots = asStringArray(source.workspaceRoots, { maxItems: 8, maxLength: 400 }) ?? [];
   // 落成真实路径后再判「过宽」：链接指向 home 的情况，字面字符串看不出来。
-  const usable = roots
-    .map(canonicalRoot)
-    .filter((value) => value && !isTooBroadRoot(value));
+  const usable = roots.map(canonicalRoot).filter((value) => value && !isTooBroadRoot(value));
   // 兜底的 cwd 也可能是根目录（从 C:\ 启动时），过不了同样的检查就留空，
   // 让 assertCwd 用 roots_empty 明确报错，而不是悄悄放开整个盘。
-  const fallback = base.workspaceRoots
-    .map(canonicalRoot)
-    .filter((value) => value && !isTooBroadRoot(value));
+  const fallback = base.workspaceRoots.map(canonicalRoot).filter((value) => value && !isTooBroadRoot(value));
   return {
     maxConcurrent: clampInt(source.maxConcurrent, 1, 12, base.maxConcurrent),
     defaultHarnessConcurrency: clampInt(
@@ -218,21 +211,15 @@ function sanitizeSettings(raw) {
     // 保留策略与展示条数分开校验：上限比展示大得多（统计要靠它）。
     historyRetentionRuns: normalizeRetentionRuns(source.historyRetentionRuns, base.historyRetentionRuns),
     // 0 是合法值（永久保留）；负数与写错的值回落到默认 30 天。
-    artifactRetentionDays: sanitizeRetentionDays(
-      source.artifactRetentionDays,
-      base.artifactRetentionDays,
-    ),
+    artifactRetentionDays: sanitizeRetentionDays(source.artifactRetentionDays, base.artifactRetentionDays),
     // 审计保留（A-410）。同一套「0 = 永久」语义，上限放到 3650 天。
-    auditRetentionDays: sanitizeRetentionDays(
-      source.auditRetentionDays,
-      base.auditRetentionDays,
-    ),
-    synthesizeByDefault: source.synthesizeByDefault === undefined
-      ? base.synthesizeByDefault
-      : Boolean(source.synthesizeByDefault),
-    qualityModelReview: source.qualityModelReview === undefined
-      ? base.qualityModelReview
-      : Boolean(source.qualityModelReview),
+    auditRetentionDays: sanitizeRetentionDays(source.auditRetentionDays, base.auditRetentionDays),
+    synthesizeByDefault:
+      source.synthesizeByDefault === undefined
+        ? base.synthesizeByDefault
+        : Boolean(source.synthesizeByDefault),
+    qualityModelReview:
+      source.qualityModelReview === undefined ? base.qualityModelReview : Boolean(source.qualityModelReview),
     // 安全开关只认严格的 true：字符串 "false"、1、"no" 都不该把「启动时自动起
     // CLI 进程」这件事打开。这不是宽容解析的场合。
     autoResume: source.autoResume === undefined ? base.autoResume : source.autoResume === true,
@@ -260,9 +247,6 @@ function sanitizeSettings(raw) {
   };
 }
 
-
-
-
 /** 参数覆盖：null 清掉；旧默认值不再写回；返回「模型名还用不用得上」。 */
 function applyArgsOverride(next, preset, patch) {
   // args / command 传 null 表示「清掉这条覆盖」，回落到预设原值。
@@ -277,9 +261,9 @@ function applyArgsOverride(next, preset, patch) {
     else if (args && args.length) next.args = args;
   }
   const effectiveArgs = next.args || preset.args;
-  const modelApplies = modelAppliesTo(preset, effectiveArgs);  return modelApplies;
+  const modelApplies = modelAppliesTo(preset, effectiveArgs);
+  return modelApplies;
 }
-
 
 /** 模型名：换成没有落地方式的名字要拒绝；删掉 {model} 时静默收掉。 */
 function applyModelOverride(next, patch, current, modelApplies) {
@@ -296,8 +280,8 @@ function applyModelOverride(next, patch, current, modelApplies) {
     else delete next.model;
   }
   // 参数里已经不剩 {model} 了，留着的模型名就是死配置。
-  if (next.model && !modelApplies) delete next.model;}
-
+  if (next.model && !modelApplies) delete next.model;
+}
 
 /** 接口地址：null/空串回落官方；没有开关的预设直接拒绝。 */
 function applyBaseUrlOverride(next, preset, patch) {
@@ -318,8 +302,8 @@ function applyBaseUrlOverride(next, preset, patch) {
       if (!parsed.url) throw new HttpError(400, parsed.message, parsed.code);
       next.baseUrl = parsed.url;
     }
-  }}
-
+  }
+}
 
 /** 启动命令：等于当前可执行文件时按「恢复默认」处理。 */
 function applyCommandOverride(next, preset, patch) {
@@ -333,15 +317,18 @@ function applyCommandOverride(next, preset, patch) {
     // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
     if (command && isStaleSelfCommand(preset, command)) delete next.command;
     else if (command) next.command = command;
-  }}
-
+  }
+}
 
 /** 协议转译：地址没了就一起收掉，避免「开着但没地方转发」。 */
 function applyBridgeOverride(next, preset, patch) {
   // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
   // 地址被清空时连同开关一起收掉，否则会留下一条「打开着但没地方转发」的配置，
   // 用户下次跑起来只看到一句 503，很难联想到是这里。
-  if (!next.baseUrl) { delete next.bridge; delete next.bridgeMode; }
+  if (!next.baseUrl) {
+    delete next.bridge;
+    delete next.bridgeMode;
+  }
   if (patch?.bridgeMode === 'auto' || patch?.bridgeMode === 'on' || patch?.bridgeMode === 'off') {
     const mode = patch.bridgeMode;
     if (mode === 'on') {
@@ -365,9 +352,12 @@ function applyBridgeOverride(next, preset, patch) {
       }
       next.bridge = true;
       delete next.bridgeMode;
-    } else { delete next.bridge; delete next.bridgeMode; }
-  }}
-
+    } else {
+      delete next.bridge;
+      delete next.bridgeMode;
+    }
+  }
+}
 
 /** 传输方式、环境变量与超时。 */
 function applyTransportOverride(next, patch) {
@@ -388,8 +378,8 @@ function applyTransportOverride(next, patch) {
   }
   if (Number.isFinite(Number(patch?.timeoutMs))) {
     next.timeoutMs = clampInt(patch.timeoutMs, 10_000, 3_600_000, 300_000);
-  }}
-
+  }
+}
 
 export class ConfigStore {
   constructor(file = CONFIG_FILE, capabilitiesFile = CAPABILITIES_FILE, mcpClientsFile = '') {
@@ -521,7 +511,8 @@ export class ConfigStore {
         // 旧字段 promptMode 一并接住：配置里写的是 'arg'，归一化成 'argv'。
         const transport = sanitizePromptTransport(value.promptTransport ?? value.promptMode);
         if (transport) entry.promptTransport = transport;
-        if (Array.isArray(value.envPassthrough)) entry.envPassthrough = sanitizeEnvNames(value.envPassthrough);
+        if (Array.isArray(value.envPassthrough))
+          entry.envPassthrough = sanitizeEnvNames(value.envPassthrough);
         if (Array.isArray(value.envBlocked)) entry.envBlocked = sanitizeEnvNames(value.envBlocked, 16);
         if (Number.isFinite(Number(value.timeoutMs))) {
           entry.timeoutMs = clampInt(value.timeoutMs, 10_000, 3_600_000, 300_000);
@@ -565,7 +556,8 @@ export class ConfigStore {
    */
   upsertMcpClient(raw) {
     const client = sanitizeMcpClient(raw);
-    if (!client) throw new HttpError(400, 'MCP 客户端配置不合法：id 只允许小写字母、数字、- 和 _', 'mcp_client_invalid');
+    if (!client)
+      throw new HttpError(400, 'MCP 客户端配置不合法：id 只允许小写字母、数字、- 和 _', 'mcp_client_invalid');
     if (client.id === 'default') {
       // default 是内置身份，不能被外部配置覆盖——否则「没指定客户端」的
       // 含义会随配置漂移，审计里也分不清是内置还是自建。
@@ -677,9 +669,10 @@ export class ConfigStore {
     const current = this.data.custom[index];
     // 自定义 Harness 没有环境变量通道，模型名只能靠参数里的 {model}。
     // 判定要用「保存之后的参数」：用户可能在同一次提交里既加 {model} 又填模型名。
-    const nextArgs = Array.isArray(patch?.args) && patch.args.length
-      ? (sanitizeStaticArgs(patch.args) ?? current.args)
-      : current.args;
+    const nextArgs =
+      Array.isArray(patch?.args) && patch.args.length
+        ? (sanitizeStaticArgs(patch.args) ?? current.args)
+        : current.args;
     const modelGiven = typeof patch?.model === 'string' ? patch.model.trim() : '';
     // 换成另一个名字、又没有落地方式才拒绝。值没变说明用户正在删 {model}，
     // 那不是「设置模型」，放行之后下面会把用不上的值丢掉。
@@ -772,16 +765,18 @@ export class ConfigStore {
     // 这里刻意不触发探测——列表页每次刷新都跑十个 --help，没人受得了；
     // 真正读 help 只发生在用户点「检测能力」时。
     const stored = this.capabilityCache.get(inspected.id);
-    const profile = stored || buildProfile({
-      harnessId: inspected.id,
-      declared: declaredFromPreset(merged),
-      version: inspected.version,
-    });
+    const profile =
+      stored ||
+      buildProfile({
+        harnessId: inspected.id,
+        declared: declaredFromPreset(merged),
+        version: inspected.version,
+      });
     return {
       ...inspected,
       // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
       // 比空着更糟。配置里的原值不动，等参数里出现 {model} 时它会重新生效。
-      model: modelApplies ? (inspected.model || '') : '',
+      model: modelApplies ? inspected.model || '' : '',
       modelApplies,
       // 转译层：applies 决定界面上有没有这个开关，on 是它现在开着没有。
       bridgeApplies,
@@ -818,7 +813,8 @@ export class ConfigStore {
   listHarnesses(options = {}) {
     const context = { secrets: this.data.secrets };
     return this.mergeHarnesses().map(({ merged, override }) =>
-      this.decorateHarness(inspectHarness(merged, context, options), merged, override));
+      this.decorateHarness(inspectHarness(merged, context, options), merged, override),
+    );
   }
 
   /**
@@ -836,11 +832,13 @@ export class ConfigStore {
     const out = {};
     for (const { merged } of this.mergeHarnesses()) {
       const stored = this.capabilityCache.get(merged.id);
-      out[merged.id] = stored || buildProfile({
-        harnessId: merged.id,
-        declared: declaredFromPreset(merged),
-        version: '',
-      });
+      out[merged.id] =
+        stored ||
+        buildProfile({
+          harnessId: merged.id,
+          declared: declaredFromPreset(merged),
+          version: '',
+        });
     }
     return out;
   }
@@ -860,8 +858,11 @@ export class ConfigStore {
     const context = { secrets: this.data.secrets };
     const pending = [];
     for (const { merged, override } of this.mergeHarnesses()) {
-      pending.push(inspectHarnessAsync(merged, context)
-        .then((inspected) => this.decorateHarness(inspected, merged, override)));
+      pending.push(
+        inspectHarnessAsync(merged, context).then((inspected) =>
+          this.decorateHarness(inspected, merged, override),
+        ),
+      );
       await new Promise((resolve) => setImmediate(resolve));
     }
     return Promise.all(pending);
@@ -887,11 +888,13 @@ export class ConfigStore {
     const harness = (await this.listHarnessesAsync()).find((item) => item.id === id);
     if (!harness) return null;
     const stored = this.capabilityCache.get(id);
-    const profile = stored || buildProfile({
-      harnessId: id,
-      declared: declaredFromPreset(harness),
-      version: harness.version,
-    });
+    const profile =
+      stored ||
+      buildProfile({
+        harnessId: id,
+        declared: declaredFromPreset(harness),
+        version: harness.version,
+      });
     const runtime = await runSelfCheck({
       harness,
       profile,
@@ -932,7 +935,7 @@ export class ConfigStore {
     });
     // 读失败时不要把「只剩声明」的结果落盘：那会把上一次真实探测的结果覆盖掉，
     // 用户下次打开详情页会以为能力退化了。宁可不更新，也不能倒退。
-    const capabilities = help.ok ? (this.capabilityCache.set(id, profile) || profile) : profile;
+    const capabilities = help.ok ? this.capabilityCache.set(id, profile) || profile : profile;
     return {
       capabilities,
       probed: help.ok,

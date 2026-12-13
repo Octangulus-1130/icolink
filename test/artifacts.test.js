@@ -79,7 +79,13 @@ function makeZip(entries) {
 }
 
 function makeDocx(text = '产物的正文') {
-  return makeZip([{ name: 'word/document.xml', data: `<w:document><w:body><w:p>${text}</w:p></w:body></w:document>`, deflate: true }]);
+  return makeZip([
+    {
+      name: 'word/document.xml',
+      data: `<w:document><w:body><w:p>${text}</w:p></w:body></w:document>`,
+      deflate: true,
+    },
+  ]);
 }
 
 function record(overrides = {}) {
@@ -104,11 +110,7 @@ test('P-304 类型识别看内容：改名的 docx 仍然是 docx，纯文本不
   const docx = makeDocx();
   assert.equal(sniffMedia(docx, 'actually-a-pdf.pdf').kind, 'docx', '内容优先于后缀');
   assert.equal(sniffMedia(docx, 'x.bin').category, 'ooxml', '改名成 .bin 也要认出来');
-  assert.deepEqual(
-    zipEntryNames(docx),
-    ['word/document.xml'],
-    '中央目录要能只读名字，不解压',
-  );
+  assert.deepEqual(zipEntryNames(docx), ['word/document.xml'], '中央目录要能只读名字，不解压');
 
   const pdf = Buffer.from('%PDF-1.7\n假装是一份 PDF');
   assert.equal(sniffMedia(pdf, 'notes.txt').mediaType, 'application/pdf');
@@ -148,12 +150,14 @@ test('P-304 索引落盘后能读回；损坏的文件改名备份，不静默�
   const dir = tempDir(t);
   const file = path.join(dir, 'artifacts', 'index.json');
   const registry = new ArtifactRegistry(file);
-  registry.upsertMany([record({
-    artifactId: `art_${'b'.repeat(16)}`,
-    path: path.join(dir, 'a.txt'),
-    createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
-  })]);
+  registry.upsertMany([
+    record({
+      artifactId: `art_${'b'.repeat(16)}`,
+      path: path.join(dir, 'a.txt'),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }),
+  ]);
 
   const again = new ArtifactRegistry(file);
   assert.equal(again.all().length, 1);
@@ -170,20 +174,24 @@ test('P-304 同一条记录被两个进程各写一次时，later 的那次不�
   const dir = tempDir(t);
   const file = path.join(dir, 'index.json');
   const a = new ArtifactRegistry(file);
-  a.upsertMany([record({
-    artifactId: `art_${'c'.repeat(16)}`,
-    path: path.join(dir, 'a.txt'),
-    createdAt: '2026-12-01T00:00:00.000Z',
-    updatedAt: '2026-12-01T00:00:00.000Z',
-  })]);
+  a.upsertMany([
+    record({
+      artifactId: `art_${'c'.repeat(16)}`,
+      path: path.join(dir, 'a.txt'),
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }),
+  ]);
   const b = new ArtifactRegistry(file);
-  b.upsertMany([record({
-    artifactId: `art_${'c'.repeat(16)}`,
-    path: path.join(dir, 'a.txt'),
-    name: 'renamed.txt',
-    createdAt: '2026-12-08T00:00:00.000Z',
-    updatedAt: '2026-12-08T00:00:00.000Z',
-  })]);
+  b.upsertMany([
+    record({
+      artifactId: `art_${'c'.repeat(16)}`,
+      path: path.join(dir, 'a.txt'),
+      name: 'renamed.txt',
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    }),
+  ]);
   assert.equal(b.get(`art_${'c'.repeat(16)}`).createdAt, '2026-12-01T00:00:00.000Z');
 });
 
@@ -192,13 +200,15 @@ test('P-304 保留策略只清索引记录，不删用户的文件', (t) => {
   const file = path.join(dir, 'real.txt');
   fs.writeFileSync(file, '成果');
   const registry = new ArtifactRegistry(path.join(dir, 'index.json'));
-  registry.upsertMany([record({
-    artifactId: artifactIdOf(file),
-    path: file,
-    size: 6,
-    createdAt: '2020-01-01T00:00:00.000Z',
-    updatedAt: '2020-01-01T00:00:00.000Z',
-  })]);
+  registry.upsertMany([
+    record({
+      artifactId: artifactIdOf(file),
+      path: file,
+      size: 6,
+      createdAt: '2020-01-01T00:00:00.000Z',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    }),
+  ]);
   const manager = new ArtifactManager({ registry, resolveRoots: () => [dir], retentionDays: 30 });
   const removed = manager.prune();
   assert.deepEqual(removed, [artifactIdOf(file)]);
@@ -298,7 +308,10 @@ test('P-304 运行产出按相对路径登记，../ 出界的那条被跳过', a
   assert.equal(result.artifacts[0].taskId, 'task-001');
   assert.equal(result.artifacts[0].sourceHarness, 'h1');
   assert.equal(result.artifacts[0].sha256, sha256Buffer(Buffer.from('# 结果')));
-  assert.deepEqual(result.skipped.map((item) => item.reason), ['outside_run']);
+  assert.deepEqual(
+    result.skipped.map((item) => item.reason),
+    ['outside_run'],
+  );
 });
 
 /* ── 预览 ───────────────────────────────────────────────── */
@@ -334,14 +347,16 @@ test('P-306 有抽取副本时读副本；副本没了退回原件，原件不�
     file: path.join(dir, 'index.json'),
     resolveRoots: () => [dir],
   });
-  const [entry] = await manager.registerUploads([{
-    name: 'a.docx',
-    path: file,
-    textPath: copied,
-    textKind: 'docx',
-    textStatus: 'extracted',
-    textChars: 6,
-  }]);
+  const [entry] = await manager.registerUploads([
+    {
+      name: 'a.docx',
+      path: file,
+      textPath: copied,
+      textKind: 'docx',
+      textStatus: 'extracted',
+      textChars: 6,
+    },
+  ]);
   const page = await manager.preview(entry.artifactId);
   assert.equal(page.kind, 'extracted');
   assert.equal(page.text, '抽出来的正文');
@@ -356,10 +371,10 @@ test('P-306 有抽取副本时读副本；副本没了退回原件，原件不�
 test('P-306 二进制不会被硬解成乱码', async (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'pic.png');
-  fs.writeFileSync(file, Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    Buffer.alloc(32),
-  ]));
+  fs.writeFileSync(
+    file,
+    Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]),
+  );
   const manager = new ArtifactManager({
     file: path.join(dir, 'index.json'),
     resolveRoots: () => [dir],
@@ -378,10 +393,7 @@ test('P-304 记录被移出授权范围后，预览明确拒绝而不是读到�
   const registry = new ArtifactRegistry(path.join(root, 'index.json'));
   registry.upsertMany([record({ artifactId: artifactIdOf(file), path: file, size: 15 })]);
   const manager = new ArtifactManager({ registry, resolveRoots: () => [root] });
-  await assert.rejects(
-    manager.preview(artifactIdOf(file)),
-    (error) => error.code === 'artifact_forbidden',
-  );
+  await assert.rejects(manager.preview(artifactIdOf(file)), (error) => error.code === 'artifact_forbidden');
 });
 
 test('P-304 完全访问的运行：只有它自己的权限快照能放行 cwd', async (t) => {
@@ -425,12 +437,14 @@ test('P-304 索引条数超过上限时裁掉最旧的，不让文件无限增�
   const registry = new ArtifactRegistry(path.join(dir, 'index.json'), { maxEntries: 50 });
   const records = [];
   for (let i = 0; i < 60; i += 1) {
-    records.push(record({
-      artifactId: artifactIdOf(path.join(dir, `f${i}.txt`)),
-      path: path.join(dir, `f${i}.txt`),
-      createdAt: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
-      updatedAt: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
-    }));
+    records.push(
+      record({
+        artifactId: artifactIdOf(path.join(dir, `f${i}.txt`)),
+        path: path.join(dir, `f${i}.txt`),
+        createdAt: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+        updatedAt: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+      }),
+    );
   }
   registry.upsertMany(records);
   assert.equal(registry.all().length, 50);
@@ -482,24 +496,28 @@ test('P-304 另一个进程裁掉的记录不会被本进程的写入复活', (t
   const file = path.join(dir, 'index.json');
   const oldId = `art_${'d'.repeat(16)}`;
   const a = new ArtifactRegistry(file);
-  a.upsertMany([record({
-    artifactId: oldId,
-    path: path.join(dir, 'old.txt'),
-    createdAt: '2020-01-01T00:00:00.000Z',
-    updatedAt: '2020-01-01T00:00:00.000Z',
-  })]);
+  a.upsertMany([
+    record({
+      artifactId: oldId,
+      path: path.join(dir, 'old.txt'),
+      createdAt: '2020-01-01T00:00:00.000Z',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    }),
+  ]);
   // B 在 A 裁剪之前读到了这条记录。
   const b = new ArtifactRegistry(file);
   b.load();
   a.prune({ retentionDays: 30 });
   assert.equal(a.get(oldId), null);
 
-  b.upsertMany([record({
-    artifactId: `art_${'e'.repeat(16)}`,
-    path: path.join(dir, 'new.txt'),
-    createdAt: '2026-12-08T00:00:00.000Z',
-    updatedAt: '2026-12-08T00:00:00.000Z',
-  })]);
+  b.upsertMany([
+    record({
+      artifactId: `art_${'e'.repeat(16)}`,
+      path: path.join(dir, 'new.txt'),
+      createdAt: '2026-12-08T00:00:00.000Z',
+      updatedAt: '2026-12-08T00:00:00.000Z',
+    }),
+  ]);
 
   const disk = new ArtifactRegistry(file);
   disk.load();
@@ -546,7 +564,9 @@ test('P-304 大文件预览：窗口读完要明确标记，不能冒充全文',
   // 翻到窗口末尾：下一页按钮会变灰，但界面靠 windowExhausted 说清「到此为止」，
   // 而不是让用户以为 10 KB 的文件只有 4096 字。
   const last = await readPreviewSlice(file, {
-    maxBytes: 4096, offset: first.total - 100, limit: 200,
+    maxBytes: 4096,
+    offset: first.total - 100,
+    limit: 200,
   });
   assert.equal(last.partial, true);
   assert.equal(last.windowExhausted, true);
@@ -624,10 +644,12 @@ test('P-304 用别名路径登记附件：必须拿得到 artifactId，记录落
     file: path.join(base, 'index.json'),
     resolveRoots: () => [real],
   });
-  const [entry] = await manager.registerUploads([{
-    name: 'note.txt',
-    path: path.join(alias, 'sub', 'note.txt'),
-  }]);
+  const [entry] = await manager.registerUploads([
+    {
+      name: 'note.txt',
+      path: path.join(alias, 'sub', 'note.txt'),
+    },
+  ]);
   assert.equal(entry.registered, true, `登记失败：${entry.registerReason || ''}`);
   assert.match(entry.artifactId, /^art_[a-f0-9]{16}$/);
 

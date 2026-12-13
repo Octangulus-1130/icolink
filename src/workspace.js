@@ -61,7 +61,9 @@ function publicKnowledge(entry, archived = new Set()) {
     sourceTask: text(entry.sourceTask, 40),
     stage: text(entry.stage, 20),
     verification: text(entry.verification, 20),
-    references: Array.isArray(entry.references) ? entry.references.slice(0, 12).map((ref) => text(ref, 40)) : [],
+    references: Array.isArray(entry.references)
+      ? entry.references.slice(0, 12).map((ref) => text(ref, 40))
+      : [],
     createdAt: text(entry.createdAt, 40),
     updatedAt: text(entry.updatedAt, 40),
     archived: archived.has(text(entry.id, 40)),
@@ -127,9 +129,7 @@ export function buildWorkspace({
   const archivedKnowledge = new Set(Array.isArray(archived.knowledge) ? archived.knowledge : []);
   const archivedFiles = new Set(Array.isArray(archived.files) ? archived.files : []);
 
-  const tasks = (Array.isArray(run.graph?.tasks) ? run.graph.tasks : [])
-    .map(publicTask)
-    .filter(Boolean);
+  const tasks = (Array.isArray(run.graph?.tasks) ? run.graph.tasks : []).map(publicTask).filter(Boolean);
 
   const files = (Array.isArray(artifacts) ? artifacts : []).map((item) => ({
     artifactId: text(item.artifactId, 40),
@@ -308,9 +308,10 @@ export class WorkspaceStore {
     if (!key) return null;
     // 只允许归档快照里真实存在的条目：否则一次拼错的 id 会悄悄写进
     // `archived` 数组，永远匹配不到任何东西，却让快照多了一条假记录。
-    const known = kind === 'knowledge'
-      ? (snapshot.knowledge || []).some((entry) => entry.id === key)
-      : (snapshot.files || []).some((file) => file.artifactId === key);
+    const known =
+      kind === 'knowledge'
+        ? (snapshot.knowledge || []).some((entry) => entry.id === key)
+        : (snapshot.files || []).some((file) => file.artifactId === key);
     if (!known) return null;
     const current = new Set(Array.isArray(snapshot.archived?.[kind]) ? snapshot.archived[kind] : []);
     if (archived) current.add(key);
@@ -404,9 +405,11 @@ export function formatWorkspace(snapshot) {
   const lines = [
     `工作空间 ${snapshot.runId}${snapshot.projectId ? ` · 项目 ${snapshot.projectId}` : ''}`,
     `状态 ${snapshot.state}${snapshot.outcome ? ` (${snapshot.outcome})` : ''} · ${
-      snapshot.frozenAt ? `已冻结 ${snapshot.frozenAt}` : '实时视图（运行未结束）'}`,
+      snapshot.frozenAt ? `已冻结 ${snapshot.frozenAt}` : '实时视图（运行未结束）'
+    }`,
     `任务：${snapshot.stats.tasks.completed}/${snapshot.stats.tasks.total} 完成 · 失败 ${
-      snapshot.stats.tasks.failed} · 阻断 ${snapshot.stats.tasks.blocked}`,
+      snapshot.stats.tasks.failed
+    } · 阻断 ${snapshot.stats.tasks.blocked}`,
     '',
     `文件（${snapshot.stats.files.total}）：`,
   ];

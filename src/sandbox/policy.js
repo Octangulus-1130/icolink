@@ -31,13 +31,14 @@ export function normalizeSandboxPolicy(raw, base = DEFAULT_SANDBOX_POLICY) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const rawMode = source.mode === undefined ? base.mode : String(source.mode).trim().toLowerCase();
   const mode = SANDBOX_MODES.includes(rawMode) ? rawMode : base.mode;
-  const allowNetwork = source.allowNetwork === undefined
-    ? base.allowNetwork === true
-    : source.allowNetwork === true;
+  const allowNetwork =
+    source.allowNetwork === undefined ? base.allowNetwork === true : source.allowNetwork === true;
   return {
     mode,
     allowNetwork,
-    ...(SANDBOX_MODES.includes(rawMode) ? {} : { reason: `未知的沙箱模式「${rawMode}」，按 ${base.mode} 处理` }),
+    ...(SANDBOX_MODES.includes(rawMode)
+      ? {}
+      : { reason: `未知的沙箱模式「${rawMode}」，按 ${base.mode} 处理` }),
   };
 }
 
@@ -56,9 +57,10 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
   // 枚举外的值**不能静默回落 off**：用户写了「require」「strict」这类拼错时，
   // 他要的是「必须有沙箱」，而回落 off 会给他一次未隔离的真实运行，只在
   // reason 里留一句话。与「要求隔离但做不到」同等对待：拒绝启动。
-  const rawMode = requested && typeof requested === 'object' && requested.mode !== undefined
-    ? String(requested.mode).trim().toLowerCase()
-    : '';
+  const rawMode =
+    requested && typeof requested === 'object' && requested.mode !== undefined
+      ? String(requested.mode).trim().toLowerCase()
+      : '';
   if (rawMode && !SANDBOX_MODES.includes(rawMode)) {
     return {
       ok: false,
@@ -109,13 +111,12 @@ export function resolveSandboxPolicy({ requested = null, probe = null } = {}) {
   // 机制找到了，但二进制本身不可信（拿不到实路径 / 同组或其他用户可写）：
   // 这种「enforced」是假的，任何人都能换掉那个文件。失败关闭优先。
   const bestInfo = (capability.mechanisms || []).find((item) => item.id === capability.best) || null;
-  const distrust = bestInfo
-    && (bestInfo.trusted === false || bestInfo.realpathFailed || bestInfo.writableByOthers)
-    ? `沙箱程序不可信（${bestInfo.path || '未知路径'}：${
-      bestInfo.trustReason
-      || (bestInfo.writableByOthers ? '同组或其他用户可写' : '无法解析实路径')
-    }）`
-    : '';
+  const distrust =
+    bestInfo && (bestInfo.trusted === false || bestInfo.realpathFailed || bestInfo.writableByOthers)
+      ? `沙箱程序不可信（${bestInfo.path || '未知路径'}：${
+          bestInfo.trustReason || (bestInfo.writableByOthers ? '同组或其他用户可写' : '无法解析实路径')
+        }）`
+      : '';
   if (distrust) {
     if (policy.mode === 'required') {
       return {

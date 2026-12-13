@@ -12,8 +12,7 @@
 
 import { OUTCOMES, STATES } from '../status.js';
 
-const isBad = (state) =>
-  state === STATES.FAILED || state === STATES.TIMED_OUT || state === STATES.CANCELLED;
+const isBad = (state) => state === STATES.FAILED || state === STATES.TIMED_OUT || state === STATES.CANCELLED;
 
 /**
  * @param {object} input
@@ -35,8 +34,7 @@ export function finalVerdict({ run, graphOutcome = null }) {
   // 不单独判的话会落进下面的 !states.length，一次正确的服务端分支会被记成失败。
   const graphTasks = run.graph?.tasks || [];
   const allSkipped =
-    graphTasks.length > 0 &&
-    graphTasks.every((task) => task.skipped === true && task.status === 'COMPLETED');
+    graphTasks.length > 0 && graphTasks.every((task) => task.skipped === true && task.status === 'COMPLETED');
   if (!states.length && allSkipped && !run.note) {
     note = '所有节点都在条件不成立的一侧，本次没有执行任何任务';
   }
@@ -50,9 +48,8 @@ export function finalVerdict({ run, graphOutcome = null }) {
   } else if (!states.length || states.every(isBad)) {
     // 全员都没跑成时再分一层：全部是超时，任务本身就是「超时」；
     // 只要混入别的失败原因，就只能笼统地说「失败」。
-    state = states.length && states.every((item) => item === STATES.TIMED_OUT)
-      ? STATES.TIMED_OUT
-      : STATES.FAILED;
+    state =
+      states.length && states.every((item) => item === STATES.TIMED_OUT) ? STATES.TIMED_OUT : STATES.FAILED;
     outcome = null;
   } else if (states.some(isBad)) {
     outcome = OUTCOMES.PARTIAL;

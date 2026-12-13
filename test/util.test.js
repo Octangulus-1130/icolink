@@ -23,13 +23,7 @@ function feed(redactor, text, chunkSize) {
 
 test('完整私钥只留一行占位符，正文一个字都不出去', () => {
   const redactor = new StreamRedactor();
-  const pem = [
-    '-----BEGIN RSA PRIVATE KEY-----',
-    BODY,
-    BODY,
-    '-----END RSA PRIVATE KEY-----',
-    '',
-  ].join('\n');
+  const pem = ['-----BEGIN RSA PRIVATE KEY-----', BODY, BODY, '-----END RSA PRIVATE KEY-----', ''].join('\n');
 
   const out = redactor.push(pem) + redactor.flush();
   assert.match(out, /\[已隐藏:私钥\]/);
@@ -40,8 +34,7 @@ test('完整私钥只留一行占位符，正文一个字都不出去', () => {
 
 test('BEGIN 标记被拆到两个数据块也能识别', () => {
   const redactor = new StreamRedactor();
-  const out = redactor.push('-----BEGIN RSA PRIV')
-    + redactor.push(`ATE KEY-----\n${BODY}\n`);
+  const out = redactor.push('-----BEGIN RSA PRIV') + redactor.push(`ATE KEY-----\n${BODY}\n`);
 
   assert.match(out, /\[已隐藏:私钥\]/);
   assert.doesNotMatch(out, /MIIEvQ/);
@@ -50,9 +43,10 @@ test('BEGIN 标记被拆到两个数据块也能识别', () => {
 
 test('END 标记被拆块时也能正确结束，后面的正常文本照常输出', () => {
   const redactor = new StreamRedactor();
-  const out = redactor.push(`-----BEGIN PRIVATE KEY-----\n${BODY}\n`)
-    + redactor.push('AAAA-----END PRIV')
-    + redactor.push('ATE KEY-----\n后续正常输出\n');
+  const out =
+    redactor.push(`-----BEGIN PRIVATE KEY-----\n${BODY}\n`) +
+    redactor.push('AAAA-----END PRIV') +
+    redactor.push('ATE KEY-----\n后续正常输出\n');
 
   assert.doesNotMatch(out, /MIIEvQ/);
   assert.match(out, /后续正常输出/);
@@ -95,10 +89,7 @@ test('SEC-011：只有 BEGIN、后续几 MB 无换行时缓冲区仍然有界', 
   for (let i = 0; i < body.length; i += 64 * 1024) {
     out += redactor.push(body.slice(i, i + 64 * 1024));
     // 每一块进来之后都必须立刻回到有界状态，而不是等 flush 才收。
-    assert.ok(
-      redactor.buffer.length <= 256,
-      `缓冲区必须有界，实际 ${redactor.buffer.length}`,
-    );
+    assert.ok(redactor.buffer.length <= 256, `缓冲区必须有界，实际 ${redactor.buffer.length}`);
   }
 
   out += redactor.flush();

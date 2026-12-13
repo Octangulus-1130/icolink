@@ -11,7 +11,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import {
-  buildChildEnv, createByteBudget, dshProviderFrom, executeHarness, OUTPUT_LIMITS, providerOverlay,
+  buildChildEnv,
+  createByteBudget,
+  dshProviderFrom,
+  executeHarness,
+  OUTPUT_LIMITS,
+  providerOverlay,
 } from '../src/runner.js';
 
 function withEnv(patch, run) {
@@ -130,10 +135,7 @@ test('SEC-012：原始输出超过预算时终止子进程，不进入脱敏器'
   assert.match(result.error, /OUTPUT_LIMIT_EXCEEDED/);
   assert.match(result.error, /原始输出/);
   assert.equal(result.truncated, true);
-  assert.ok(
-    result.output.length < 256,
-    `私钥正文不该进入 output，实际 ${result.output.length} 字`,
-  );
+  assert.ok(result.output.length < 256, `私钥正文不该进入 output，实际 ${result.output.length} 字`);
   assert.doesNotMatch(result.output, /AAAA/);
 });
 
@@ -200,10 +202,14 @@ test('S-103 error 与 close 先后到达时只收敛一次，文案不被改写�
 
 test('S-103 取消：reason 是 cancelled，不会被写成超时', async () => {
   const controller = new AbortController();
-  const pending = runLifecycle('setTimeout(() => {}, 60000)', {}, {
-    signal: controller.signal,
-    timeoutMs: 20_000,
-  });
+  const pending = runLifecycle(
+    'setTimeout(() => {}, 60000)',
+    {},
+    {
+      signal: controller.signal,
+      timeoutMs: 20_000,
+    },
+  );
   setTimeout(() => controller.abort(), 120);
   const result = await pending;
   assert.equal(result.state, 'CANCELLED');
@@ -253,8 +259,6 @@ test(
     assert.match(result.error, /调用参数不合法/);
   },
 );
-
-
 
 /* ── dsh 的 provider 选择（GUI 用 westlake、icolink 用 deepseek-official 的回归）── */
 
@@ -310,10 +314,15 @@ test('dsh provider：profile 自己点名了 agent-default-model 就以它为准
 });
 
 test('dsh provider：读不到 profile 时才回落', () => {
-  const spec = { providerFrom: { file: 'C:/definitely-not-here.yml', id: 'agent-default-model', fallback: 'deepseek-official' } };
+  const spec = {
+    providerFrom: {
+      file: 'C:/definitely-not-here.yml',
+      id: 'agent-default-model',
+      fallback: 'deepseek-official',
+    },
+  };
   assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'deepseek-official');
 });
-
 
 test('dsh 接口地址：写进选中的 provider，而不是只改环境变量', (t) => {
   const { dir, file } = patchFile([

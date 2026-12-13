@@ -44,24 +44,44 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
     '--die-with-parent',
     '--unshare-all',
     ...(allowNetwork ? ['--share-net'] : []),
-    '--dev', '/dev',
-    '--proc', '/proc',
-    '--tmpfs', '/tmp',
-    '--ro-bind', '/usr', '/usr',
-    '--ro-bind-try', '/bin', '/bin',
-    '--ro-bind-try', '/sbin', '/sbin',
-    '--ro-bind-try', '/lib', '/lib',
-    '--ro-bind-try', '/lib32', '/lib32',
-    '--ro-bind-try', '/lib64', '/lib64',
-    '--ro-bind-try', '/etc', '/etc',
+    '--dev',
+    '/dev',
+    '--proc',
+    '/proc',
+    '--tmpfs',
+    '/tmp',
+    '--ro-bind',
+    '/usr',
+    '/usr',
+    '--ro-bind-try',
+    '/bin',
+    '/bin',
+    '--ro-bind-try',
+    '/sbin',
+    '/sbin',
+    '--ro-bind-try',
+    '/lib',
+    '/lib',
+    '--ro-bind-try',
+    '/lib32',
+    '/lib32',
+    '--ro-bind-try',
+    '/lib64',
+    '/lib64',
+    '--ro-bind-try',
+    '/etc',
+    '/etc',
     // 命令行工具自己不一定是系统装的：nvm / setup-node / ~/.local/bin 都在
     // /usr 之外。只挂系统目录的话，沙箱里连可执行文件都找不到，表现为
     // 「bwrap 启动失败」，很容易被误读成隔离机制不可用。
     ...outsideRoots.flatMap((root) => ['--ro-bind-try', root, root]),
-    '--bind', cwd, cwd,
+    '--bind',
+    cwd,
+    cwd,
     // cwd 内的只读路径必须在 `--bind cwd` **之后**再挂一次，否则被它盖掉。
     ...insideRoots.flatMap((root) => ['--ro-bind-try', root, root]),
-    '--chdir', cwd,
+    '--chdir',
+    cwd,
     '--',
     command,
     ...args,
@@ -124,13 +144,20 @@ export function buildSandboxLaunch({
   if (!cwd || typeof cwd !== 'string') return null;
   if (!mechanismPath || !path.isAbsolute(mechanismPath)) return null;
   const list = Array.isArray(args) ? args.map((item) => String(item)) : [];
-  const extraRoots = (Array.isArray(readOnlyRoots) ? readOnlyRoots : [])
-    .filter((root) => typeof root === 'string' && root && path.isAbsolute(root));
+  const extraRoots = (Array.isArray(readOnlyRoots) ? readOnlyRoots : []).filter(
+    (root) => typeof root === 'string' && root && path.isAbsolute(root),
+  );
 
   if (mechanism === 'bwrap') {
     return {
       command: mechanismPath,
-      args: bwrapArgs({ command, args: list, cwd, allowNetwork: allowNetwork !== false, readOnlyRoots: extraRoots }),
+      args: bwrapArgs({
+        command,
+        args: list,
+        cwd,
+        allowNetwork: allowNetwork !== false,
+        readOnlyRoots: extraRoots,
+      }),
       mechanism,
       // 明确告诉调用方：可写的只有这一个目录（外加沙箱内的 tmpfs /tmp）。
       writableRoots: [cwd],
@@ -139,13 +166,18 @@ export function buildSandboxLaunch({
   if (mechanism === 'sandbox-exec') {
     return {
       command: mechanismPath,
-      args: ['-p', sandboxExecProfile({
-        cwd,
-        allowNetwork: allowNetwork !== false,
-        // 只有 cwd 的后代需要单独收回；祖先/旁系本来就被「只允许写 cwd」
-        // 挡住了，对祖先再加 deny 会反过来把 cwd 也变成只读。
-        denyWriteRoots: extraRoots.filter((root) => isWithin(cwd, root)),
-      }), command, ...list],
+      args: [
+        '-p',
+        sandboxExecProfile({
+          cwd,
+          allowNetwork: allowNetwork !== false,
+          // 只有 cwd 的后代需要单独收回；祖先/旁系本来就被「只允许写 cwd」
+          // 挡住了，对祖先再加 deny 会反过来把 cwd 也变成只读。
+          denyWriteRoots: extraRoots.filter((root) => isWithin(cwd, root)),
+        }),
+        command,
+        ...list,
+      ],
       mechanism,
       writableRoots: [cwd, '/tmp'],
     };

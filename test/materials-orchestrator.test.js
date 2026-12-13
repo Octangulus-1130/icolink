@@ -20,8 +20,16 @@ import { MATERIAL_STATUS } from '../src/materials.js';
 function tempStore(t) {
   const file = path.join(os.tmpdir(), `icolink-mat-orch-${randomUUID()}.json`);
   t.after(() => {
-    try { fs.unlinkSync(file); } catch { /* 可能没落盘 */ }
-    try { fs.rmSync(`${file}.runs`, { recursive: true, force: true }); } catch { /* 可能没建 */ }
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      /* 可能没落盘 */
+    }
+    try {
+      fs.rmSync(`${file}.runs`, { recursive: true, force: true });
+    } catch {
+      /* 可能没建 */
+    }
   });
   return new Store(file);
 }
@@ -47,8 +55,14 @@ function fakeConfig(roots, { imageCapable = false, capabilities = {} } = {}) {
 }
 
 const OK_STEP = {
-  state: 'COMPLETED', reason: 'ok', output: '好了', exitCode: 0,
-  durationMs: 3, error: '', truncated: false, stdinMode: true,
+  state: 'COMPLETED',
+  reason: 'ok',
+  output: '好了',
+  exitCode: 0,
+  durationMs: 3,
+  error: '',
+  truncated: false,
+  stdinMode: true,
 };
 
 async function waitRun(store, id) {
@@ -74,15 +88,22 @@ test('A-408 带图片但没有参与者声明图片输入：拒绝运行并说�
   });
 
   await assert.rejects(
-    () => orchestrator.start({
-      prompt: '看图说话',
-      harnessIds: ['a'],
-      mode: 'broadcast',
-      cwd,
-      materials: [{
-        path: png, name: 'shot.png', textStatus: 'unsupported', mediaCategory: 'image', mediaType: 'image/png',
-      }],
-    }),
+    () =>
+      orchestrator.start({
+        prompt: '看图说话',
+        harnessIds: ['a'],
+        mode: 'broadcast',
+        cwd,
+        materials: [
+          {
+            path: png,
+            name: 'shot.png',
+            textStatus: 'unsupported',
+            mediaCategory: 'image',
+            mediaType: 'image/png',
+          },
+        ],
+      }),
     (error) => error.status === 409 && error.code === 'materials_need_vision',
   );
 });
@@ -181,7 +202,10 @@ test('A-408 没有材料时保持旧行为（不注入清单、不落字段）',
     },
   });
   const started = await orchestrator.start({
-    prompt: '普通任务', harnessIds: ['a'], mode: 'broadcast', cwd,
+    prompt: '普通任务',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    cwd,
   });
   const run = await waitRun(store, started.id);
   assert.equal(run.materials, null);

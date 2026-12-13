@@ -46,7 +46,12 @@ function run(command, args) {
 }
 
 function firstLine(text) {
-  return String(text || '').trim().split(/\r?\n/).filter(Boolean)[0] || '未知原因';
+  return (
+    String(text || '')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)[0] || '未知原因'
+  );
 }
 
 /**
@@ -135,13 +140,18 @@ const pendingPins = new Map();
 
 function execAcl(command, args) {
   return new Promise((resolve) => {
-    execFile(command, args, {
-      windowsHide: true,
-      timeout: 15_000,
-      encoding: 'utf8',
-    }, (error, stdout, stderr) => {
-      resolve({ error, stdout, stderr });
-    });
+    execFile(
+      command,
+      args,
+      {
+        windowsHide: true,
+        timeout: 15_000,
+        encoding: 'utf8',
+      },
+      (error, stdout, stderr) => {
+        resolve({ error, stdout, stderr });
+      },
+    );
   });
 }
 

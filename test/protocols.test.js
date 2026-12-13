@@ -45,18 +45,30 @@ test('P-311 能力表覆盖计划要求的检查点', () => {
     ...PROTOCOL_MODEL.directions[DIRECTION_REVERSE].features.map((item) => item.key),
   ]);
   for (const required of [
-    'text', 'system',
-    'image-base64', 'image-url',
-    'tool-use', 'tool-calls', 'tool-result', 'tool-result-is-error',
-    'max-tokens', 'stop-sequences',
-    'thinking', 'document', 'input-audio', 'n',
+    'text',
+    'system',
+    'image-base64',
+    'image-url',
+    'tool-use',
+    'tool-calls',
+    'tool-result',
+    'tool-result-is-error',
+    'max-tokens',
+    'stop-sequences',
+    'thinking',
+    'document',
+    'input-audio',
+    'n',
   ]) {
     assert.ok(keys.has(required), `能力表缺少 ${required}`);
   }
   // 上限必须真的被声明出来，而不是散在代码里的魔法数字。
   assert.equal(BRIDGE_LIMITS.maxOutputTokens, 32_768);
   assert.equal(BRIDGE_LIMITS.stopSequences['openai-chat'], 4);
-  assert.deepEqual([...BRIDGE_LIMITS.imageMediaTypes], ['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+  assert.deepEqual(
+    [...BRIDGE_LIMITS.imageMediaTypes],
+    ['image/png', 'image/jpeg', 'image/gif', 'image/webp'],
+  );
 });
 
 test('P-311 纯文本请求没有 FATAL，也没有无谓警告', () => {
@@ -67,7 +79,13 @@ test('P-311 纯文本请求没有 FATAL，也没有无谓警告', () => {
     messages: [
       { role: 'user', content: '你好' },
       { role: 'assistant', content: [{ type: 'text', text: '在' }] },
-      { role: 'user', content: [{ type: 'text', text: '继续' }, { type: 'text', text: '第二段' }] },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '继续' },
+          { type: 'text', text: '第二段' },
+        ],
+      },
     ],
   });
   assert.deepEqual(review.fatal, []);
@@ -99,23 +117,27 @@ test('P-311 缺 max_tokens / 超上限 / 停用词过多：一个必报错，两
 test('P-311 图片：base64 与 URL 都能转，格式不支持时明确报错', () => {
   const ok = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 16,
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'text', text: '看图' },
-        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
-        { type: 'image', source: { type: 'url', url: 'https://example.com/a.png' } },
-      ],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '看图' },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } },
+          { type: 'image', source: { type: 'url', url: 'https://example.com/a.png' } },
+        ],
+      },
+    ],
   });
   assert.deepEqual(ok.fatal, []);
 
   const tiff = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 16,
-    messages: [{
-      role: 'user',
-      content: [{ type: 'image', source: { type: 'base64', media_type: 'image/tiff', data: 'AAAA' } }],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [{ type: 'image', source: { type: 'base64', media_type: 'image/tiff', data: 'AAAA' } }],
+      },
+    ],
   });
   assert.deepEqual(codes(tiff.fatal), ['unsupported_image_media']);
   assert.equal(tiff.fatal[0].path, 'messages[0].content[0].source.media_type');
@@ -130,15 +152,19 @@ test('P-311 图片：base64 与 URL 都能转，格式不支持时明确报错',
 test('P-311 tool_result：文本能转，图片必须拒绝，is_error 只降级', () => {
   const text = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 16,
-    messages: [{
-      role: 'user',
-      content: [{
-        type: 'tool_result',
-        tool_use_id: 'tu_1',
-        content: [{ type: 'text', text: 'ok' }],
-        is_error: true,
-      }],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_1',
+            content: [{ type: 'text', text: 'ok' }],
+            is_error: true,
+          },
+        ],
+      },
+    ],
   });
   assert.deepEqual(text.fatal, []);
   assert.deepEqual(codes(text.warnings), ['tool_result_error_flag_dropped']);
@@ -146,14 +172,21 @@ test('P-311 tool_result：文本能转，图片必须拒绝，is_error 只降级
 
   const image = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 16,
-    messages: [{
-      role: 'user',
-      content: [{
-        type: 'tool_result',
-        tool_use_id: 'tu_1',
-        content: [{ type: 'text', text: '截图' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA' } }],
-      }],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: 'tu_1',
+            content: [
+              { type: 'text', text: '截图' },
+              { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA' } },
+            ],
+          },
+        ],
+      },
+    ],
   });
   assert.deepEqual(codes(image.fatal), ['unsupported_tool_result_image']);
   assert.equal(image.fatal[0].path, 'messages[0].content[0].content[1]');
@@ -162,7 +195,14 @@ test('P-311 tool_result：文本能转，图片必须拒绝，is_error 只降级
 test('P-311 没有等价物的块一律 FATAL，思考块只警告', () => {
   const document = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 16,
-    messages: [{ role: 'user', content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AA' } }] }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AA' } },
+        ],
+      },
+    ],
   });
   assert.deepEqual(codes(document.fatal), ['unsupported_document']);
   assert.equal(document.fatal[0].path, 'messages[0].content[0]');
@@ -223,7 +263,9 @@ test('P-311 反向：合法请求（图片 + 工具调用）零 FATAL', () => {
       {
         role: 'assistant',
         content: null,
-        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } }],
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'search', arguments: '{"q":"x"}' } },
+        ],
       },
       { role: 'tool', tool_call_id: 'call_1', content: '结果' },
     ],
@@ -237,33 +279,39 @@ test('P-311 反向：合法请求（图片 + 工具调用）零 FATAL', () => {
 test('P-311 反向：工具参数不是 JSON 对象时必须报错，不能退回 {}', () => {
   const broken = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    messages: [{
-      role: 'assistant',
-      content: null,
-      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{"cmd": ' } }],
-    }],
+    messages: [
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '{"cmd": ' } }],
+      },
+    ],
   });
   assert.deepEqual(codes(broken.fatal), ['tool_arguments_invalid']);
   assert.equal(broken.fatal[0].path, 'messages[0].tool_calls[0].function.arguments');
 
   const array = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    messages: [{
-      role: 'assistant',
-      content: null,
-      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '[1,2]' } }],
-    }],
+    messages: [
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: '[1,2]' } }],
+      },
+    ],
   });
   assert.deepEqual(codes(array.fatal), ['tool_arguments_not_object']);
 
   // 空参数是合法的（无参数工具），不能误伤。
   const empty = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    messages: [{
-      role: 'assistant',
-      content: null,
-      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ping', arguments: '' } }],
-    }],
+    messages: [
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'ping', arguments: '' } }],
+      },
+    ],
   });
   assert.deepEqual(empty.fatal, []);
 });
@@ -298,11 +346,19 @@ test('P-311 反向：temperature 超 1、parallel_tool_calls、logprobs 都是�
     messages: [{ role: 'user', content: 'hi' }],
   });
   assert.deepEqual(review.fatal, []);
-  assert.deepEqual(codes(review.warnings), ['temperature_clamped', 'parallel_tool_calls_not_enforced', 'logprobs_ignored']);
+  assert.deepEqual(codes(review.warnings), [
+    'temperature_clamped',
+    'parallel_tool_calls_not_enforced',
+    'logprobs_ignored',
+  ]);
 });
 
 test('P-311 错误映射：状态码 → 对端类型，正文取 message，纯文本保留', () => {
-  const auth = mapUpstreamError(DIRECTION_FORWARD, 401, JSON.stringify({ error: { message: 'Invalid key', type: 'invalid_api_key' } }));
+  const auth = mapUpstreamError(
+    DIRECTION_FORWARD,
+    401,
+    JSON.stringify({ error: { message: 'Invalid key', type: 'invalid_api_key' } }),
+  );
   assert.equal(auth.type, 'authentication_error');
   assert.equal(auth.message, 'Invalid key');
   assert.equal(auth.upstreamType, 'invalid_api_key');
@@ -342,7 +398,9 @@ test('P-311 顶层不是对象时返回 body_invalid，而不是抛异常', () =
 test('P-311 反向 data URI：只收 base64 且类型在允许列表内', () => {
   const html = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:text/html;base64,AAAA' } }] }],
+    messages: [
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:text/html;base64,AAAA' } }] },
+    ],
   });
   assert.deepEqual(codes(html.fatal), ['unsupported_image_media']);
 
@@ -356,7 +414,10 @@ test('P-311 反向 data URI：只收 base64 且类型在允许列表内', () => 
 test('P-311 反向：json_schema 过大或嵌套过深都要在转发前拒绝', () => {
   const big = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    response_format: { type: 'json_schema', json_schema: { schema: { type: 'object', description: 'x'.repeat(70_000) } } },
+    response_format: {
+      type: 'json_schema',
+      json_schema: { schema: { type: 'object', description: 'x'.repeat(70_000) } },
+    },
     messages: [{ role: 'user', content: 'x' }],
   });
   assert.deepEqual(codes(big.fatal), ['response_format_too_large']);
@@ -387,11 +448,13 @@ test('P-311 反向：tool_calls 不是数组时拒绝，字符串不会被逐字
 test('P-311 反向：对象型 arguments 视为合法（转换器直接用对象）', () => {
   const review = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    messages: [{
-      role: 'assistant',
-      content: null,
-      tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: { cmd: 'ls' } } }],
-    }],
+    messages: [
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'run', arguments: { cmd: 'ls' } } }],
+      },
+    ],
   });
   assert.deepEqual(review.fatal, []);
 });
@@ -407,14 +470,18 @@ test('P-311 反向：对象型 arguments 视为合法（转换器直接用对象
 test('P-311 citations：正文保留、引用标注丢弃并警告', () => {
   const review = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 64,
-    messages: [{
-      role: 'user',
-      content: [{
-        type: 'text',
-        text: '带引用标注的正文',
-        citations: [{ type: 'char_location', cited_text: 'x', document_index: 0 }],
-      }],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: '带引用标注的正文',
+            citations: [{ type: 'char_location', cited_text: 'x', document_index: 0 }],
+          },
+        ],
+      },
+    ],
   });
   assert.deepEqual(review.fatal, [], '引用标注不是致命项：正文还在');
   assert.deepEqual(codes(review.warnings), ['citations_dropped']);
@@ -427,10 +494,12 @@ test('P-311 cache_control 与 metadata 属于「只忽略不报」：既不拦�
   const review = analyzeRequest(DIRECTION_FORWARD, {
     max_tokens: 64,
     metadata: { user_id: 'u_1' },
-    messages: [{
-      role: 'user',
-      content: [{ type: 'text', text: '带缓存提示的正文', cache_control: { type: 'ephemeral' } }],
-    }],
+    messages: [
+      {
+        role: 'user',
+        content: [{ type: 'text', text: '带缓存提示的正文', cache_control: { type: 'ephemeral' } }],
+      },
+    ],
   });
   assert.deepEqual(review.fatal, []);
   assert.deepEqual(review.warnings, []);

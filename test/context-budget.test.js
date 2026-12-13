@@ -11,7 +11,10 @@ import {
 } from '../src/context-budget.js';
 
 test('O-211 输入预算：Harness 自己的 > 全局 > 默认，且说清来源', () => {
-  const own = resolveContextBudget({ harness: { inputBudgetChars: 8000 }, settings: { context: { inputChars: 12_000 } } });
+  const own = resolveContextBudget({
+    harness: { inputBudgetChars: 8000 },
+    settings: { context: { inputChars: 12_000 } },
+  });
   assert.equal(own.chars, 8000);
   assert.equal(own.source, 'harness');
 
@@ -26,7 +29,10 @@ test('O-211 输入预算：Harness 自己的 > 全局 > 默认，且说清来源
 });
 
 test('O-211 写错的预算值不被采纳', () => {
-  const budget = resolveContextBudget({ harness: { inputBudgetChars: 0 }, settings: { context: { inputChars: -5 } } });
+  const budget = resolveContextBudget({
+    harness: { inputBudgetChars: 0 },
+    settings: { context: { inputChars: -5 } },
+  });
   assert.equal(budget.source, 'default');
 });
 
@@ -84,7 +90,9 @@ test('O-211 预算紧张时压缩上游，低优先级历史先丢', () => {
     history: [{ id: 'old', title: '旧记录', output: 'y'.repeat(3000) }],
     budgetChars: 1200,
   });
-  const summary = stats.actions.find((item) => item.action === CONTEXT_ACTIONS.SUMMARY || item.action === CONTEXT_ACTIONS.TRUNCATE);
+  const summary = stats.actions.find(
+    (item) => item.action === CONTEXT_ACTIONS.SUMMARY || item.action === CONTEXT_ACTIONS.TRUNCATE,
+  );
   assert.ok(summary, '上游放不下要摘要，不能整段照抄');
   const dropped = stats.actions.find((item) => item.action === CONTEXT_ACTIONS.DROP);
   assert.ok(dropped, '预算已被上游用完之后，历史不该再挤进来');

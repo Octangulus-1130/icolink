@@ -39,14 +39,8 @@ async function boot(t) {
   }
 
   const globalRoots = [alpha];
-  const projects = new ProjectStore(
-    path.join(base, 'projects.json'),
-    { globalRoots: () => globalRoots },
-  );
-  const created = projects.create(
-    { name: 'A 项目', cwd: alpha, allowedRoots: [alpha] },
-    { globalRoots },
-  );
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
+  const created = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
   assert.equal(created.ok, true, created.error);
   const core = {
     projects,
@@ -81,12 +75,22 @@ test('U04 浏览：列出项目根，目录在前，不暴露绝对路径与内�
   const response = await browse(ctx);
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.deepEqual(data.entries.map((item) => item.name), ['docs', 'root.txt']);
-  assert.deepEqual(data.entries.map((item) => item.type), ['dir', 'file']);
+  assert.deepEqual(
+    data.entries.map((item) => item.name),
+    ['docs', 'root.txt'],
+  );
+  assert.deepEqual(
+    data.entries.map((item) => item.type),
+    ['dir', 'file'],
+  );
   assert.equal(data.entries[0].path, 'docs', '返回相对路径，前端直接写进共享路径');
   assert.equal(data.path, '');
   assert.equal(data.parent, null);
-  assert.equal(data.entries.some((item) => item.name === '.icolink'), false, '内部目录不该被共享');
+  assert.equal(
+    data.entries.some((item) => item.name === '.icolink'),
+    false,
+    '内部目录不该被共享',
+  );
 });
 
 test('U04 浏览：进入子目录后 parent 指回上一级', async (t) => {
@@ -94,7 +98,10 @@ test('U04 浏览：进入子目录后 parent 指回上一级', async (t) => {
   const docs = await (await browse(ctx, 'docs')).json();
   assert.equal(docs.path, 'docs');
   assert.deepEqual(docs.parent, '');
-  assert.deepEqual(docs.entries.map((item) => item.name), ['deep', 'a.md']);
+  assert.deepEqual(
+    docs.entries.map((item) => item.name),
+    ['deep', 'a.md'],
+  );
 
   const deep = await (await browse(ctx, 'docs/deep')).json();
   assert.equal(deep.parent, 'docs');
@@ -129,7 +136,11 @@ test('U04 浏览：链接不展开，也不允许借它走到根外', async (t) 
     return;
   }
   const root = await (await browse(ctx)).json();
-  assert.equal(root.entries.some((item) => item.name === 'escape'), false, '链接不该出现在列表里');
+  assert.equal(
+    root.entries.some((item) => item.name === 'escape'),
+    false,
+    '链接不该出现在列表里',
+  );
 
   const throughLink = await browse(ctx, 'escape');
   assert.notEqual(throughLink.status, 200, '顺着链接浏览必须被拒绝');

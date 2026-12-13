@@ -20,11 +20,21 @@ test('U01 预演视图：服务端计划原样转成行，自动分配与条件/
     subflows: 1,
     budget: { policy: 'stop' },
     sandbox: {
-      ok: true, mode: 'off', mechanism: '', readScope: '', allowNetwork: true, reason: '',
+      ok: true,
+      mode: 'off',
+      mechanism: '',
+      readScope: '',
+      allowNetwork: true,
+      reason: '',
     },
     tasks: [
       {
-        id: 'f1_a', title: '子任务 A', harness: 'claude', dependencies: [], join: null, when: null,
+        id: 'f1_a',
+        title: '子任务 A',
+        harness: 'claude',
+        dependencies: [],
+        join: null,
+        when: null,
       },
       {
         id: 'b',
