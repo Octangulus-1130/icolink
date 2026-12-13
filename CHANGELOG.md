@@ -29,6 +29,10 @@
   `#lead` 按阶段拆开；协议转译层按方向拆到 `src/bridge/`（`bridge.js`
   1,798 → 167 行），两个流式 handler 的复杂度 75 / 146 归零。`format:check`
   脚本加回 `package.json`，但不进 CI。ESLint 警告 160 → **91**；单测 1,391 / 0。
+- 第 4 批：工作流编辑器拆到 `public/workflows/`（画布、交互、面板、模板、
+  运行、工具栏与 DOM/状态/历史/生命周期），`workflows.js` 1,707 → **241 行**，
+  `createWorkflowEditor` 1,468 行 → 200 行以下；状态仍由单个编辑器实例持有。
+  ESLint 警告 91 → **88**；单测 1,391 / 0、E2E 7/7、视觉通过。
 
 ### 编排层并发原语拆分（Batch 5 开始）
 

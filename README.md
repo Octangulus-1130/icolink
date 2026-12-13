@@ -1441,7 +1441,8 @@ src/mcp-tools.js      MCP 工具的 schema 与执行（异步 dispatch、事件�
 src/mcp-permissions.js MCP 客户端权限模型与审计
 src/mcp-idempotency.js MCP 提交的幂等键（落盘、TTL、内容指纹）
 public/               界面（原生 HTML/CSS/JS，无构建步骤）
-  app.js              全部交互逻辑
+  app.js              应用装配与外壳接线
+  workflows/          工作流编辑器：画布、交互、面板、模板、运行与工具栏
   i18n.js             中文原文当键 + EN 映射表，t() 与 localizeDom()
   theme.js            <head> 里同步执行：首帧就把 data-theme 落好
   styles.css          设计令牌（明暗各一套）与所有样式

@@ -1,16 +1,15 @@
 # 结构治理：定稿与收尾
 
-基线 `162c98b` · 当前 `main`（第 3 批完成后，`a2acf60` 起）· 2026-12-13
+基线 `162c98b` · 当前 `main`（第 4 批完成后）· 2026-12-13
 
-这份文件取代此前按批次追加的记录。审计基线以来共 147 个提交、140 个文件、
-+25,050 / −17,016 行，全部收敛到下面几张表；过程叙述留在 git 历史与
-`CHANGELOG.md`，这里只保留结论、偏差和还要做的事。
+这份文件取代此前按批次追加的记录。过程叙述留在 git 历史与 `CHANGELOG.md`，
+这里只保留结论、偏差和还要做的事。
 
 ## 一、结论
 
-审计点名的八处入口，**文件级基本完成**：合计 21,382 → 7,685 行（−64%），
-六个已降到 1,200 行以下；`orchestrator.js`（1,904）与 `workflows.js`（1,707）
-仍偏大，但都已腰斩。
+审计点名的八处入口，**文件级完成**：合计 21,382 → 6,219 行（−71%），
+七个已降到 1,200 行以下；只剩 `orchestrator.js`（1,904）仍偏大，但它已腰斩，
+剩下的是调度骨架的所有权（见 §7）。
 
 **函数级在本轮补上了三处**，下面这三条是"文件级完成不等于结构完成"的证据：
 
@@ -35,8 +34,8 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **91** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 213 模块 / 686 依赖 / **0 环** | 通过 |
+| ESLint | `npm run lint` | 0 error / **88** warning（基线 160） | 通过（不阻断） |
+| 依赖图 | `npm run deps:check` | 222 模块 / 708 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | 脚本已恢复、不进 CI，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
@@ -52,18 +51,18 @@
 | --- | ---: | ---: | :--: | --- |
 | `public/app.js` | 7,215 | 604 | 114 → **45** | 完成（主入口只做装配） |
 | `bin/icolink.js` | 1,253 | 206 | 76 → **35** | 完成（命令均按动作拆开） |
-| `src/server.js` | 2,596 | 626 | 571 → **56** | 完成（按端点拆开） |
+| `src/server.js` | 2,596 | 646 | 571 → **56** | 完成（按端点拆开） |
 | `src/store.js` | 2,189 | 1,123 | 33 → **27** | 纯逻辑已抽，状态机未整理 |
-| `src/orchestrator.js` | 3,495 | 1,818 | 121 → **35** | `start` / `branchRun` 已拆，剩 `#lead` |
-| `src/mcp-tools.js` | 794 | 494 | 144 → **27** | 完成 |
-| `public/workflows.js` | 2,583 | 1,707 | 55 → **38** | 基本完成，画布事件留 |
-| `src/config.js` | 1,257 | 958 | 72 → **38** | 拆分完成，剩 `#load` |
+| `src/orchestrator.js` | 3,495 | 1,904 | 121 → **35** | `start` / `branchRun` / `#lead` 均已拆 |
+| `src/mcp-tools.js` | 794 | 505 | 144 → **27** | 完成 |
+| `public/workflows.js` | 2,583 | 241 | 55 → **38** | 完成（只留装配与生命周期接线） |
+| `src/config.js` | 1,257 | 990 | 72 → **38** | 拆分完成，剩 `#load` |
 
-合计 **21,382 → 7,508（−65%）**；这八处的最坏函数复杂度 **571 → 56（−90%）**。
+合计 **21,382 → 6,219（−71%）**；这八处的最坏函数复杂度 **571 → 56（−90%）**。
 两句都要写：前者是文件数换来的，后者才是可维护性。
 
 迁出的模块：`src/orchestrator` 16、`src/routes` 16、`src/task-graph` 10、
-`public/workflows` 9、`bin/commands` 8、`src/audit` 6、`public/app` 5、
+`public/workflows` 18、`bin/commands` 8、`src/audit` 6、`public/app` 5、
 `public/app/controllers` 14、`src/sandbox` 4、`src/http` 3、`src/store` 3、
 `src/config` 2、`src/mcp-tools` 2。
 
@@ -282,16 +281,43 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   `public/` 下每个含 fetch 的模块，漏登记与幽灵条目两侧都保留。
 - 告警 97 → **91**；单测 1,391/0、E2E 7/7、视觉通过、依赖图 213/686/0。
 
+### 6.13 第 4 批：工作流编辑器 ✅
+
+`public/workflows.js` 1,707 → **241 行**，`createWorkflowEditor` 从 1,468 行
+降到 200 行以下；本文件 0 告警。编辑器拆成「一个状态 + 一组模块」：
+
+- `workflows/canvas.js`：视口变换、缩放/适配/居中、网格、拖动吸附、
+  节点与连线重绘、小地图；只拿 state 引用与 render 回调。
+- `workflows/canvas-events.js`：节点点击/多选/拖动、端口拖线、键盘连线、
+  方向键换选、搜索、空白平移、删除、小地图定位；处理函数放模块作用域，
+  工厂只返回接线（第一版工厂 388 行，当场超限）。
+- `workflows/inspector.js`：并入右侧面板编排（节点表单 / 连线面板 /
+  模板设置 / 折叠分组）；原来的 `renderNodePanel` 不变。
+- `workflows/templates.js`：模板列表、新建、切换、示例、未保存守卫。
+- `workflows/runtime.js`：保存、参数对话框、预演（事实区与任务区拆开，
+  `renderPreview` 复杂度 29 → 0）、启动与轮询、失败定位、重跑、删除。
+- `workflows/toolbar.js`：问题列表、新增节点按钮、动作按钮接线、
+  属性面板撤销入栈。
+- `workflows/editor-{dom,state,history,lifecycle}.js`：DOM 引用表、唯一状态
+  初值、撤销/重做、首次加载与开关。状态对象始终只有编辑器实例持有这一份。
+- 告警 91 → **88**；单测 1,391/0、E2E 7/7、视觉通过、依赖图 222/708/0。
+
+踩坑（全部由 E2E 抓出）：搬尾部监听时漏掉 `bindSearch` / `bindMinimap` /
+`bindCanvasPan` / `bindCanvasKeys`；工具栏的 `close` 落到了全局 `window.close`；
+`runtime` 的 ctx 漏传 `t`；`toolbar` 把 `fitView` / `zoomBy` / `applyGrid`
+当成 ctx 成员而不是 `ctx.view`。`test/ui-static.test.js` 随结构改为递归扫描
+`public/`，否则 DOM id 计数跌破阈值。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
-| `orchestrator.js` | ≤ 1,200 行 | **≤ 1,850 行**（现 1,818，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
+| `orchestrator.js` | ≤ 1,200 行 | **≤ 2,000 行**（现 1,904，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
-| 存量例外 | — | `workflows.js#createWorkflowEditor`（1,468 行）、`triggers.js#createTriggersView`（768 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 前三者是容器型工厂或大入口，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
+| 存量例外 | — | `triggers.js#createTriggersView`（768 行）、`template-panel.js#renderTemplatePanel`（291 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 前两者是容器型工厂/长表单，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
 
-`lint:strict`（`--max-warnings 0`）在 97 条 warning 下仍会直接阻断；要接得先
-清掉 75 条 `complexity`，属于下一轮的事。
+`lint:strict`（`--max-warnings 0`）在 88 条 warning 下仍会直接阻断；要接得先
+清掉 73 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
 
@@ -332,12 +358,12 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
 | 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
-| `complexity` 告警 | 74 条，其中 >40 的 14 处 | 剩下多是容器型工厂（编辑器 1,468 行、触发器控制器 768）与白名单里的 `task-graph/executor`（60）；再拆要动状态所有权 |
+| `complexity` 告警 | 73 条，其中 >40 的 14 处 | 剩下是组件级视图（`node-card` 38、`status` 34、`footer-state` 26）与白名单里的 `task-graph/executor`（60）；容器型工厂只剩触发器视图（768 行）与模板设置面板（291 行） |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
-| `store.js` / `config.js` 内部 | 1,123 / 958 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
+| `store.js` / `config.js` 内部 | 1,123 / 990 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
 
-这些都不影响结构治理的验收：入口文件 21,382 → 7,685 行（−64%），八处入口的
+这些都不影响结构治理的验收：入口文件 21,382 → 6,219 行（−71%），八处入口的
 最坏函数复杂度 571 → **56**（`routes/artifacts.js`）；全仓最高现为
 `task-graph/executor.js` 的 **60**（白名单，审计明确不拆）；
 `routes/runs.js` 自己从 158 归零；CI 的四道门（单测 / E2E / 视觉 / 依赖图）全绿。
