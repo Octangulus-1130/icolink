@@ -481,6 +481,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - 批次动作与门禁：§九；调度骨架的所有权表在同节末尾，动
   `#runStep` / `#execute` / `cancel` 之前先读。
 - 质量读数与工具：`docs/architecture/quality-baseline.md`。
+- 全量审计（2026-12-13，`426eb09`）：`docs/architecture/audit-2026-12-13.md`，
+  0 Critical / 2 High / 4 Medium / 4 Low。
 - 本地跑全套：`npm test`、`npm run test:e2e`、`npm run visual:check`、
   `npm run lint`、`npm run deps:check`、`npm run format:check`、
   `npm run check:secrets`。
