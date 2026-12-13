@@ -11,9 +11,9 @@
 
 | 命令 | 作用 | 当前是否阻断 |
 | --- | --- | --- |
-| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 88 warning |
+| `npm run lint` | ESLint 9 + 复杂度/文件长度规则 | 否：0 error，基线 160 → 当前 87 warning |
 | `npm run lint:strict` | 同上，`--max-warnings 0` | 是：留给存量清完后的门禁 |
-| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 222） |
+| `npm run deps:check` | dependency-cruiser 循环依赖检查 | 是：0 个环（基线 122 模块 → 当前 224） |
 | `npm run format` | Prettier 写入 | —（手工用；`format:check` 脚本已恢复但不进 CI） |
 
 代码质量作业只运行 `lint` 与 `deps:check`：前者报告 warning 但不失败，后者在
@@ -24,11 +24,11 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 
 ### ESLint
 
-- 基线 0 error / 160 warning；当前 0 error / **88** warning。
+- 基线 0 error / 160 warning；当前 0 error / **87** warning。
 - 基线规则分布（`→` 后为当前值）：
   - `complexity`：102 → **73**
   - `no-unused-vars`：23 → **0**
-  - `max-lines-per-function`：20 → 8
+  - `max-lines-per-function`：20 → 7
   - `max-lines`：15 → 7
 - 基线告警最集中的文件：
   - `src/orchestrator.js`（16）
@@ -58,12 +58,12 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 门禁：改动文件的单函数复杂度 ≤ 40、单文件 ≤ 800 行；存量白名单见
 `refactor-plan.md` §7。全局最坏现为 `src/task-graph/executor.js` 的 **60**
 （白名单，审计明确不拆 `task-graph/`），八处入口里最高的是
-`routes/artifacts.js`（56）；`src/bridge/` 与 `public/workflows.js`（装配层）
-都已无告警。
+`routes/artifacts.js`（56）；`src/bridge/`、`public/workflows.js` 与
+`public/triggers.js`（装配层）都已无告警。
 
 ### 循环依赖
 
-- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **222 模块 / 708 条依赖 / 0 环**。
+- 基线 122 个模块 / 392 条依赖 / 0 个环；当前 **224 模块 / 713 条依赖 / 0 环**。
 - 规则已设为 `error`：新增环会让 `deps:check` 直接失败。
 
 ### 格式化
@@ -85,9 +85,9 @@ warning 降下来，再把 `lint:strict` 接进门禁。
 3. 四个历史热点（`routes/runs.js` 158、`commands/mcp-clients.js` 76、
    `commands/audit.js` 68、`config.js#updateOverride` 72）与
    `mcp-tools/dispatch.js`（68）、`commands/workflows.js`（63）、
-   `bridge.js` 的两个中继（75 / 146）、`workflows.js` 的编辑器（1,468 行）
-   均已归零；余下最高的是 `task-graph/executor.js`（60，白名单）与
-   `routes/artifacts.js`（56）。
+   `bridge.js` 的两个中继（75 / 146）、`workflows.js` 的编辑器（1,468 行）、
+   `triggers.js` 的视图工厂（768 行）均已归零；余下最高的是
+   `task-graph/executor.js`（60，白名单）与 `routes/artifacts.js`（56）。
 4. `format:check` 不恢复，除非上面"格式化"的三步走完。
 
 ## 不做的事

@@ -33,6 +33,10 @@
   运行、工具栏与 DOM/状态/历史/生命周期），`workflows.js` 1,707 → **241 行**，
   `createWorkflowEditor` 1,468 行 → 200 行以下；状态仍由单个编辑器实例持有。
   ESLint 警告 91 → **88**；单测 1,391 / 0、E2E 7/7、视觉通过。
+- 第 5 批：触发器视图拆成「控制器 + 渲染 + 装配」（`triggers-controller.js` /
+  `triggers-view.js`），`triggers.js` 898 → **245 行**、`createTriggersView`
+  768 行 → 200 行以下；刷新/切换/保存/触发/取消/测试/删除的行为与文案不变。
+  ESLint 警告 88 → **87**；单测 1,391 / 0、E2E 7/7、视觉通过。
 
 ### 编排层并发原语拆分（Batch 5 开始）
 

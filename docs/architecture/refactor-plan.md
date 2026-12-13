@@ -1,6 +1,6 @@
 # 结构治理：定稿与收尾
 
-基线 `162c98b` · 当前 `main`（第 4 批完成后）· 2026-12-13
+基线 `162c98b` · 当前 `main`（第 5 批完成后）· 2026-12-13
 
 这份文件取代此前按批次追加的记录。过程叙述留在 git 历史与 `CHANGELOG.md`，
 这里只保留结论、偏差和还要做的事。
@@ -34,8 +34,8 @@
 | 单元与集成 | `npm test` | 1,409 项：1,391 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
-| ESLint | `npm run lint` | 0 error / **88** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 222 模块 / 708 依赖 / **0 环** | 通过 |
+| ESLint | `npm run lint` | 0 error / **87** warning（基线 160） | 通过（不阻断） |
+| 依赖图 | `npm run deps:check` | 224 模块 / 713 依赖 / **0 环** | 通过 |
 | 格式 | `npx prettier --check <file>` | 全仓 192 个文件未格式化 | 脚本已恢复、不进 CI，见 §4.3 |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 
@@ -308,15 +308,32 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 当成 ctx 成员而不是 `ctx.view`。`test/ui-static.test.js` 随结构改为递归扫描
 `public/`，否则 DOM id 计数跌破阈值。
 
+### 6.14 第 5 批：触发器控制器 ✅
+
+`public/triggers.js` 898 → **245 行**，`createTriggersView` 768 行 → 200 行以下；
+本文件 0 告警：
+
+- `triggers-controller.js`：刷新、切换、保存、立即触发、取消最近一次、
+  只校验的测试、删除，以及未保存守卫与「先保存再动作」；请求与状态迁移原样。
+- `triggers-view.js`：侧栏列表、工作流下拉框、口令状态、表单回填/新建、
+  动作按钮可用性、状态面板（健康、文件监听、Webhook 接入信息）。
+- `triggers.js`：DOM、唯一状态、四步向导与事件接线，加 15 秒可见性轮询。
+- 告警 88 → **87**（`max-lines-per-function` 8 → 7）；单测 1,391/0、E2E 7/7、
+  视觉通过、依赖图 224/713/0。
+
+踩坑：新视图模块的导出 `createTriggersView` 与对外工厂同名，用别名导入；
+控制器 ctx 漏传 `t`，点「测试」时 toast「t is not a function」（与第 4 批
+`runtime` 同类，仍是 E2E 抓出）。
+
 ## 七、目标调整
 
 | 项目 | 原目标 | 调整后 | 理由 |
 | --- | --- | --- | --- |
 | `orchestrator.js` | ≤ 1,200 行 | **≤ 2,000 行**（现 1,904，`start` 约 110 行） | 剩下的是调度骨架（controllers / slots / budgets 的所有权）。再往下切就会把三张表拆散，违反"共享状态不复制"——这正是审计自己警告的过度重构 |
 | 主门禁 | warning 总数下降 | **最坏单函数复杂度**：改动文件 ≤ 40；单文件 ≤ 800 行 | warning 计数会被"拆分本身"抬高（见 §4.3），不能当刻度 |
-| 存量例外 | — | `triggers.js#createTriggersView`（768 行）、`template-panel.js#renderTemplatePanel`（291 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 前两者是容器型工厂/长表单，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
+| 存量例外 | — | `template-panel.js#renderTemplatePanel`（291 行）、`routes/artifacts.js`（56）、`task-graph/executor.js#runGraph` 的内层箭头（60） | 模板设置是长表单，拆分要先搬状态所有权；executor 属审计明确「不要拆」的 `task-graph/`，60 作为白名单保留 |
 
-`lint:strict`（`--max-warnings 0`）在 88 条 warning 下仍会直接阻断；要接得先
+`lint:strict`（`--max-warnings 0`）在 87 条 warning 下仍会直接阻断；要接得先
 清掉 73 条 `complexity`，属于下一轮的事。
 
 ## 八、明确不做
@@ -358,7 +375,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | --- | --- | --- |
 | 空 catch | `public/` 下 31 处 | 要先定 `runUiAction` 的交互约定，会改 UI 行为，不能混进重构 |
 | 英文映射 | 静态 288 条 + 动态 102 条缺 EN | 格式化时暴露的存量；属产品文案，不是结构问题 |
-| `complexity` 告警 | 73 条，其中 >40 的 14 处 | 剩下是组件级视图（`node-card` 38、`status` 34、`footer-state` 26）与白名单里的 `task-graph/executor`（60）；容器型工厂只剩触发器视图（768 行）与模板设置面板（291 行） |
+| `complexity` 告警 | 73 条，其中 >40 的 14 处 | 剩下是组件级视图（`node-card` 38、`status` 34、`footer-state` 26）与白名单里的 `task-graph/executor`（60）；容器型工厂只剩模板设置面板（291 行） |
 | 批次编号注释 | 365 处 | 按 §4.2 随重构顺手删，不单开一批 |
 | `store.js` / `config.js` 内部 | 1,123 / 990 行 | 纯函数已抽出，剩下是状态机与实例状态，收益低于风险 |
 | 全仓格式化 | 192 个文件 | 必须先补完英文映射，否则 `test/i18n.test.js` 会红（见 §4.3） |
