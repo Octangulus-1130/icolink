@@ -39,8 +39,12 @@ function unescapeLiteral(raw) {
  */
 function enKeys(source) {
   const keys = [];
-  for (const match of source.matchAll(/^\s*'((?:[^'\\]|\\.)*)':/gm)) {
-    keys.push(unescapeLiteral(match[1]));
+  // 两种键都要认：手写时统一带引号，Prettier 会把「合法标识符」的引号去掉——
+  // 中文同样是合法标识符（`侧边栏: 'Sidebar'`）。只认带引号的那种，全仓格式化
+  // 之后整张表会被读空，测试就变成「所有文案都没翻译」的假红。
+  const entry = /^\s*(?:'((?:[^'\\]|\\.)*)'|([\p{ID_Start}$][\p{ID_Continue}$]*))\s*:/gmu;
+  for (const match of source.matchAll(entry)) {
+    keys.push(unescapeLiteral(match[1] ?? match[2]));
   }
   return keys;
 }
