@@ -16,6 +16,9 @@
 - 新增 `npm run package:installer`：NSIS 按用户安装包（exe），安装时可选目录，
   自带卸载器；静默安装用 `/S /D=<目录>`。便携 ZIP、安装包与摘要已附到
   `v2.0.0-beta.5` Release。
+- 安装包与内嵌 `icolink.exe` 支持 Authenticode 签名（`--thumbprint`）。本版用
+  自签名测试证书验证链路，公共信任仍需正式证书。
+- 完成 beta.4 ↔ beta.5 覆盖安装演练：版本切换正确，用户数据与卸载流程无损。
 - 新增 `npm run compat`：用本机已装 CLI 跑真实链路；默认只列计划，`--yes`
   才调用，使用临时数据目录，不污染用户运行记录。
 

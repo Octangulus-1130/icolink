@@ -69,9 +69,29 @@ icolink-2.0.0-beta.5-setup-x64.exe /S /D=D:\Apps\icolink
 安装目录里的 `uninstall.exe`（`/S` 静默卸载，保留用户数据）；交互卸载会
 询问是否同时删除 `~/.icolink` 与 `~/icolink-backups`。
 
-安装包未签名，Windows SmartScreen 可能提示。演练记录：静默安装到临时目录
-（自定义目录生效），`icolink.cmd doctor` 通过；卸载后目录与卸载项移除，
-用户数据 40 条运行不受影响。
+安装包已用自签名测试证书签名，但证书不受公共信任，SmartScreen 仍可能提示。
+演练记录：静默安装到临时目录（自定义目录生效），`icolink.cmd doctor` 通过；
+卸载后目录与卸载项移除，用户数据 40 条运行不受影响。
+
+### 代码签名
+
+构建时传证书指纹，安装包与内嵌的 `icolink.exe` 都会签：
+
+```bash
+node scripts/package-installer.mjs --thumbprint <证书指纹>
+# 或设置 ICOLINK_SIGN_THUMBPRINT
+```
+
+- 签名工具用 Windows SDK 的 `signtool`；证书需在当前用户证书存储里。
+- 本机测试证书：`CN=icolink beta (self-signed)`，指纹
+  `3797FC05765DA8F76746CAE9908F4071F8B66609`，材料在
+  `%USERPROFILE%\.icolink-signing`（`.cer`；PFX 未导出，可在证书管理器里
+  带密码导出）。
+- **自签名不等于公共信任**：`Get-AuthenticodeSignature` 会显示
+  `UnknownError`（自签名根不受信任），SmartScreen 仍可能提示。不要为了消除
+  提示把测试证书装进系统根——那会让本机信任用它签的任何程序。
+- 正式发布需换 OV/EV 代码签名证书或 Azure Trusted Signing；导入证书后传指纹，
+  并加时间戳（`--timestamp https://<TSA>`）。
 
 ## 第一次使用
 
@@ -161,6 +181,17 @@ node bin/icolink.js doctor      # 运行时体检
 新版本写的数据，降级前同样先备份，必要时恢复旧备份。不要用旧版本直接写新数据
 目录——`v1.2.0-beta` 出过一次 40 条记录被写成空壳的事故。
 
+覆盖安装演练（2026-12-14）：
+
+- beta.4 安装包 → 覆盖装 beta.5 → 再覆盖装 beta.4，每一步 `build-info.json`
+  版本都正确，`icolink.exe --version` 正常；
+- 全程 `~/.icolink/sessions.json` 哈希不变（40 条运行），卸载后目录与卸载项
+  清除、数据保留；
+- beta.4 安装包用当前 NSIS 模板封装 `v2.0.0-beta.4` 成品（该版本 Release 没有
+  资产），演练的是覆盖安装与数据保留，不是 beta.4 官方安装器；
+- 覆盖安装不会删除旧版本多出的文件，降级后安装目录可能有残留；不影响启动，
+  但跨 beta 降级仍建议先备份。
+
 ## 卸载
 
 Windows：
@@ -198,8 +229,8 @@ Windows：
 
 - [x] 可携带 ZIP 与安装/卸载演练（`npm run package:portable`）
 - [x] Windows 安装包与卸载器（NSIS，按用户安装，安装时可选目录）
+- [x] 安装 → 升级 → 降级 → 卸载演练（beta.4 ↔ beta.5 覆盖安装）
 - [x] 真实 Harness 兼容性工具（`npm run compat`；实跑结果按机器而异）
-- [ ] 更新包签名与摘要校验（需要独立密钥与发布流程）
-- [ ] 安装 → 升级 → 降级 → 卸载的完整演练（安装/卸载已做，升级/降级未做）
+- [ ] 更新包签名与摘要校验（安装包自签名流程已通；正式证书与更新包校验未做）
 - [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
 - [ ] 首次启动引导（Harness 自动发现与配置）
