@@ -146,3 +146,25 @@
 `# POSIX 上无法在不放弃日志写入的前提下阻止 rename…`）。
 
 作业清单：代码质量基线、测试 ×4、浏览器冒烟、视觉审计、依赖漏洞检查。
+
+## 七、跨平台 CI 抓到的一处真实竞态（已修）
+
+第一次推送本批代码后，macOS 作业红了一次：
+
+```
+无法登记数据目录 /Users/runner/work/_temp/icolink-home：
+ENOENT: no such file or directory, open '…/icolink-home.active/lock.lock'
+```
+
+不是测试环境问题，是**租约名册目录的并发删除**：`tidyRegistry()` 在租约清空后
+会删掉整个 `<dataDir>.active`。多个进程共用同一个数据目录时（桌面端 + MCP + CLI，
+或 CI 里共用 `ICOLINK_HOME` 的测试进程），A 刚 `mkdir` 完、B 的释放把空目录删掉，
+A 的 `open(..., 'wx')` 就拿到 ENOENT；Windows 上的同一竞态表现为 EPERM。
+
+修复（`c3ecc2c`）：新增 `withRegistryDir()`，把「建目录 + 原子创建」包成一次可重试
+操作（ENOENT / EPERM / EBUSY / EACCES 视为瞬时冲突，最多重试 6 次）；锁文件创建、
+租约写入 + 改名都走它。新增跨进程用例：父子进程各做 40 次 acquire/release 共用同
+一个数据目录，断言双方都不失败。
+
+这条不在 T01/T02 的清单里，是 T03 要求「跨平台 CI 必须真跑」的直接收益。
+
