@@ -93,6 +93,22 @@ node scripts/package-installer.mjs --thumbprint <证书指纹>
 - 正式发布需换 OV/EV 代码签名证书或 Azure Trusted Signing；导入证书后传指纹，
   并加时间戳（`--timestamp https://<TSA>`）。
 
+### 更新清单签名
+
+自动更新只接受带独立 Ed25519 签名的发布：
+
+```bash
+npm run package:update          # dist/icolink-<版本>-update.zip
+node scripts/sign-update.mjs dist/SHA256SUMS.txt
+# 生成 dist/SHA256SUMS.txt.sig
+```
+
+私钥默认在 `%USERPROFILE%\.icolink-update-signing\update-key.pem`（不进仓库、
+不进构建产物）；公钥内嵌在 `src/update-key.js`。Release 必须同时上传
+`icolink-<版本>-update.zip`、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.sig`。
+更新器先验证清单签名，再核对 update ZIP 的 SHA-256，任何一步缺失或不匹配
+都会拒绝安装。
+
 ## 第一次使用
 
 1. 启动应用，左栏会探测本机 CLI；没装 Harness 时先装一个。
