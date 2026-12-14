@@ -1,6 +1,9 @@
 # 依赖
 node_modules/
 
+# 发布产物（便携 ZIP 与 SHA-256）
+/dist/
+
 # 运行时数据：会话、上传、黑板、模型补丁
 .icolink/
 

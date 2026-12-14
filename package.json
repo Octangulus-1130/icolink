@@ -16,6 +16,8 @@
     "app": "electron .",
     "dev": "electron . --dev",
     "package": "node scripts/package-app.mjs",
+    "package:portable": "node scripts/package-portable.mjs",
+    "compat": "node scripts/compat-harnesses.mjs",
     "shortcut": "node scripts/install-shortcut.mjs",
     "build": "node scripts/package-app.mjs && node scripts/install-shortcut.mjs",
     "doctor": "node scripts/doctor.mjs",
