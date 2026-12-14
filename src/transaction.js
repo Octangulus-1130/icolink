@@ -25,34 +25,54 @@
  * 6. **旧目录不能无条件删。** 只有新目录校验通过才删；删不掉就记 `pendingCleanup`，
  *    日志留着，下次再清。
  *
- * ## 断电语义（本轮不做承诺）
+ * ## 落盘顺序（T08）
  *
- * 这里只对**日志文件**做 fsync，对父目录的目录项没有同步。因此它能覆盖「进程被杀 /
- * 异常退出」，不能承诺「突然断电后一定恢复到正确状态」——目录 rename 的元数据可能
- * 还在缓存里。目录级持久化（POSIX 目录 fsync、Windows 的平台差异）是下一批 T08 的
- * 内容，文档与注释都不得超出这里真实具备的保证。
+ * 每一步都按「先让事实成立并落盘，再做下一步破坏性操作」排：
+ *
+ * 1. 写 PREPARED 日志：临时文件 → `fsync` 文件 → `rename` → **`fsync` 父目录**；
+ * 2. `target → old` 改名 → **同步父目录**；
+ * 3. 写 OLD_MOVED 日志（含父目录同步）；
+ * 4. `stage → target` 改名 → **同步父目录**；
+ * 5. 写 NEW_INSTALLED → 按描述符复核 → 写 VERIFIED（含父目录同步）；
+ * 6. **这时才**删旧目录，删完同步父目录；
+ * 7. 写 COMMITTED → 删日志 → 同步父目录。
+ *
+ * 目录同步真的失败（EIO 一类）时立刻抛 `DurabilityError` 并保留现场：旧目录不会被删、
+ * 日志不会被删；下一次恢复按日志收尾。平台/文件系统不支持目录同步（Windows、部分
+ * 网络盘）时**显式降级**，把 `durability` 记进日志与结果，绝不宣称断电安全。
+ *
+ * ## 保证等级（别把它读成同一档）
+ *
+ * | 故障 | 能力 | 依据 |
+ * | --- | --- | --- |
+ * | 进程被杀 / 异常退出 / `Ctrl+C` | 能自动恢复 | 日志先在磁盘上，恢复按事实判断 |
+ * | 突然断电（POSIX） | 目录项已同步，日志与关键 rename 都落盘后才会做下一步 | `fsync` 父目录 |
+ * | 突然断电（Windows） | **只保证文件级**：目录项由 NTFS 决定 | 显式降级，不承诺 |
+ *
+ * 「已同步」不等于「已经证明」：这些保证来自 POSIX 的 `fsync(dir)` 语义，本仓库
+ * 没有在真实断电/文件系统故障注入环境下验证过。极端情况（磁盘掉电缓存、坏道）仍然
+ * 需要人工按 `docs/operations.md`「事务恢复」处理。
  */
 
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  readSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeSync,
-} from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { appFingerprint } from './app-fingerprint.js';
+import { DurabilityError } from './durability.js';
+import {
+  JOURNAL_VERSION,
+  advance,
+  newContext,
+  noteSyncSoft,
+  probeDurability,
+  removeDir,
+  removeJournal,
+  renameDurable,
+  renameSafe,
+  writeJournal,
+} from './transaction-fs.js';
+import { resolveEntry, verifyRestoreTree } from './transaction-verify.js';
 
 export const TXN_STATES = Object.freeze({
   /** 日志已写，目录还没动。 */
@@ -85,13 +105,13 @@ export const RECOVERY_STATES = Object.freeze({
   INVALID: 'invalid',
 });
 
-const JOURNAL_VERSION = 2;
 const JOURNAL_SUFFIX = '.txn.json';
-/** 校验问题最多列这么多条：再多也读不完，日志与报错都会失控。 */
-const MAX_PROBLEMS = 6;
-const READ_BUFFER = 256 * 1024;
-const NOFOLLOW = fsConstants.O_NOFOLLOW || 0;
 const HASH_RE = /^[a-f0-9]{64}$/i;
+
+/** 旧目录 / 隔离目录名里的时间戳 + 短随机串：同一毫秒里连开两个事务也不会撞。 */
+function stamp() {
+  return `${Date.now()}-${randomUUID().slice(0, 6)}`;
+}
 
 /* ── 路径与日志文件 ───────────────────────────────────── */
 
@@ -113,75 +133,6 @@ function isDirectory(value) {
   } catch {
     return false;
   }
-}
-
-function renameSafe(from, to) {
-  try {
-    renameSync(from, to);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function removeDir(dir) {
-  try {
-    rmSync(dir, { recursive: true, force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * 删日志。失败不抛：调用方要把「删日志失败」和「事务失败」分开报告。
- *
- * 日志已经成为终态（COMMITTED / ROLLED_BACK）时，删不掉只是留下一条可诊断记录；
- * 事务本身是成功的，不能因为清理残留就把结果改判成失败。
- */
-function removeJournal(file) {
-  try {
-    rmSync(file, { force: true });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function stamp() {
-  return `${Date.now()}-${randomUUID().slice(0, 6)}`;
-}
-
-/* ── 日志读写 ─────────────────────────────────────────── */
-
-/**
- * 原子写日志：临时文件 + fsync + rename。
- *
- * fsync 覆盖的是「日志内容与这个文件自身的元数据」。父目录的目录项没有同步，
- * 见文件头的「断电语义」。
- */
-function writeJournal(file, journal) {
-  const payload = `${JSON.stringify(
-    { ...journal, version: JOURNAL_VERSION, updatedAt: new Date().toISOString() },
-    null,
-    2,
-  )}\n`;
-  const temp = `${file}.tmp`;
-  const fd = openSync(temp, 'w', 0o600);
-  try {
-    writeSync(fd, payload);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(temp, file);
-}
-
-/** 推进状态；返回新的日志对象（调用方继续持有它，后续写入不会丢字段）。 */
-function advance(file, journal, state, extra = {}) {
-  const next = { ...journal, ...extra, state };
-  writeJournal(file, next);
-  return next;
 }
 
 /**
@@ -229,25 +180,6 @@ function parseJournal(file) {
 
 /* ── 校验描述符 ───────────────────────────────────────── */
 
-/** 描述符里的相对路径解析到 root 下，并确认没有越界。 */
-function resolveEntry(root, rel) {
-  if (typeof rel !== 'string' || !rel) throw new Error('事务记录里有空路径');
-  if (rel.includes('\0')) throw new Error(`事务记录里有 NUL 字符：${rel}`);
-  // 清单统一用 POSIX 相对路径；反斜杠在 Windows 上同样是分隔符，不能只按 `/` 分段。
-  if (rel.includes('\\')) throw new Error(`事务记录里有反斜杠路径：${rel}`);
-  if (/^[A-Za-z]:/.test(rel) || rel.startsWith('/') || path.isAbsolute(rel) || path.win32.isAbsolute(rel)) {
-    throw new Error(`事务记录里有绝对路径：${rel}`);
-  }
-  const parts = rel.split('/');
-  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
-    throw new Error(`事务记录里有越界路径：${rel}`);
-  }
-  const base = path.resolve(root);
-  const full = path.resolve(base, ...parts);
-  if (!full.startsWith(`${base}${path.sep}`)) throw new Error(`事务记录里有越界路径：${rel}`);
-  return full;
-}
-
 function validateExpect(kind, expect) {
   const problems = [];
   if (!expect || typeof expect !== 'object') return ['事务日志缺少校验描述符'];
@@ -282,141 +214,6 @@ function validateExpect(kind, expect) {
     return problems;
   }
   return [`未知事务类型：${kind}`];
-}
-
-/** 逐级 lstat：父目录必须是真目录，叶子必须是普通文件（不跟随链接）。 */
-function inspectEntry(root, rel) {
-  const parts = rel.split('/');
-  let current = path.resolve(root);
-  for (let index = 0; index < parts.length; index += 1) {
-    current = path.join(current, parts[index]);
-    const shown = parts.slice(0, index + 1).join('/');
-    const leaf = index === parts.length - 1;
-    let info;
-    try {
-      info = lstatSync(current);
-    } catch {
-      return { ok: false, missing: true, problem: `缺少 ${shown}` };
-    }
-    if (info.isSymbolicLink()) return { ok: false, problem: `符号链接 ${shown}` };
-    if (leaf ? !info.isFile() : !info.isDirectory()) return { ok: false, problem: `不是普通文件 ${shown}` };
-    if (leaf) return { ok: true, info, full: current };
-  }
-  return { ok: false, problem: `空路径 ${rel}` };
-}
-
-function sha256FileSync(file) {
-  const hash = createHash('sha256');
-  const fd = openSync(file, fsConstants.O_RDONLY | NOFOLLOW);
-  try {
-    const buffer = Buffer.allocUnsafe(READ_BUFFER);
-    for (;;) {
-      const read = readSync(fd, buffer, 0, buffer.length, null);
-      if (!read) break;
-      hash.update(buffer.subarray(0, read));
-    }
-  } finally {
-    closeSync(fd);
-  }
-  return hash.digest('hex');
-}
-
-/**
- * 恢复事务的校验：文件在、是普通文件、大小与哈希都对、路径仍在正式目录里，
- * 并且目录里**没有清单之外的东西**。
- *
- * 只算「存在」是不够的：目录被换过、内容被改过、多出同名链接，都必须在这里失败。
- * 只查清单内文件同样不够：多出来的文件没有任何哈希能证明它该在那儿，留着就等于
- * 把「谁都能往暂存目录里塞一个文件」变成「会原样装进正式目录」。
- */
-function verifyRestoreTree(root, expect) {
-  const problems = [];
-  const files = Array.isArray(expect?.files) ? expect.files : [];
-  if (!files.length) return { ok: false, problems: ['描述符里没有文件清单'], checked: 0 };
-  for (const item of files) {
-    if (problems.length >= MAX_PROBLEMS) break;
-    let full;
-    try {
-      full = resolveEntry(root, item.path);
-    } catch (error) {
-      problems.push(error.message);
-      continue;
-    }
-    const shape = inspectEntry(root, item.path);
-    if (!shape.ok) {
-      problems.push(shape.problem);
-      continue;
-    }
-    if (shape.info.size !== item.size) {
-      problems.push(`大小不符 ${item.path}（${shape.info.size} != ${item.size}）`);
-      continue;
-    }
-    let digest;
-    try {
-      digest = sha256FileSync(full);
-    } catch (error) {
-      problems.push(`读不了 ${item.path}：${error?.message || error}`);
-      continue;
-    }
-    if (digest !== String(item.sha256).toLowerCase()) problems.push(`哈希不符 ${item.path}`);
-  }
-  // 清单内已经不对时不再走整棵树：报错信息已经够用，而且树可能本来就不全。
-  if (!problems.length) problems.push(...unexpectedEntries(root, files));
-  return { ok: problems.length === 0, problems, checked: files.length };
-}
-
-/**
- * 找出恢复目标里不在清单内的条目。
- *
- * 允许的只有两样：清单里的文件，以及它们的祖先目录。其余一律报出来——空目录、
- * 额外文件、符号链接都不属于这份备份。备份时的 `listFiles()` 只记录普通文件、
- * 不记录空目录，所以「允许集合」是可复算的，不需要额外存一份树。
- */
-function unexpectedEntries(root, files) {
-  const expectedFiles = new Set(files.map((item) => String(item.path)));
-  const expectedDirs = new Set();
-  for (const item of files) {
-    const parts = String(item.path).split('/');
-    let rel = '';
-    for (let index = 0; index < parts.length - 1; index += 1) {
-      rel = rel ? `${rel}/${parts[index]}` : parts[index];
-      expectedDirs.add(rel);
-    }
-  }
-  const found = [];
-  const walk = (rel) => {
-    if (found.length >= MAX_PROBLEMS) return;
-    const here = rel ? path.join(root, ...rel.split('/')) : root;
-    let entries;
-    try {
-      entries = readdirSync(here, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (found.length >= MAX_PROBLEMS) return;
-      const child = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isSymbolicLink()) {
-        found.push(`清单外的符号链接 ${child}`);
-        continue;
-      }
-      if (entry.isDirectory()) {
-        if (!expectedDirs.has(child)) {
-          found.push(`清单外的目录 ${child}`);
-          continue;
-        }
-        walk(child);
-        continue;
-      }
-      if (!entry.isFile()) {
-        found.push(`清单外的特殊文件 ${child}`);
-        continue;
-      }
-      if (!expectedFiles.has(child)) found.push(`清单外的文件 ${child}`);
-    }
-  };
-  walk('');
-  return found;
 }
 
 function verifyAppTree(root, expect) {
@@ -524,7 +321,7 @@ function result(state, action, detail = {}) {
 }
 
 /** 清理旧目录与继承来的待清理目录；返回删不掉的路径。 */
-function cleanupTrash(journal) {
+function cleanupTrash(journal, ctx) {
   const pending = [];
   const seen = new Set();
   const candidates = [
@@ -536,7 +333,13 @@ function cleanupTrash(journal) {
     if (!item || seen.has(item)) continue;
     seen.add(item);
     if (!existsSync(item)) continue;
-    if (!removeDir(item)) pending.push(item);
+    if (!removeDir(item, ctx.ops)) {
+      pending.push(item);
+      continue;
+    }
+    // 删除也要落盘：否则断电后旧目录会「复活」，而日志可能已经删了。
+    // 这一步失败不中止（删除已经发生），只记档——下一次恢复会重清。
+    noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(item)), `删除 ${path.basename(item)}`);
   }
   return pending;
 }
@@ -546,10 +349,10 @@ function cleanupTrash(journal) {
  *
  * 这里绝不「删不掉也当成功」——日志保留时，下一次恢复会重新走一遍清理。
  */
-function commitJournal(file, journal, note, say) {
-  const pending = cleanupTrash(journal);
+function commitJournal(file, journal, note, say, ctx) {
+  const pending = cleanupTrash(journal, ctx);
   if (pending.length) {
-    const next = advance(file, journal, TXN_STATES.VERIFIED, { pendingCleanup: pending });
+    const next = advance(file, journal, TXN_STATES.VERIFIED, ctx, { pendingCleanup: pending });
     say(`${note} 但旧目录删不掉，已记录待清理：${pending.join('、')}`);
     return result(RECOVERY_STATES.RECOVERED, 'commit-pending-cleanup', {
       journal: next,
@@ -559,8 +362,9 @@ function commitJournal(file, journal, note, say) {
       pendingCleanup: pending,
     });
   }
-  advance(file, journal, TXN_STATES.COMMITTED, { pendingCleanup: [] });
-  const cleaned = removeJournal(file);
+  advance(file, journal, TXN_STATES.COMMITTED, ctx, { pendingCleanup: [] });
+  const cleaned = removeJournal(file, ctx.ops);
+  if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除事务日志');
   if (!cleaned) say(`事务日志删不掉，已保留（COMMITTED），下次启动会再清：${file}`);
   say(note);
   return result(RECOVERY_STATES.COMMITTED, 'commit', {
@@ -578,8 +382,10 @@ function commitJournal(file, journal, note, say) {
  * 目录）。这时正式目录内容是对的，但残留还在磁盘上，所以**不能删日志**：记进
  * `trash`，下一次恢复重试清理。
  */
-function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover = [] } = {}) {
-  if (!renameSafe(journal.old, dir)) {
+function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover = [] } = {}, ctx) {
+  // 旧目录放回也要同步父目录：这一步不落盘，断电后可能「日志说回滚了、目录没回」。
+  // 同步真的失败时判 blocked（保留日志），不能假装回滚完成。
+  if (!renameSafe(journal.old, dir, ctx.ops)) {
     say('旧目录放回失败，现场保留。');
     return result(RECOVERY_STATES.BLOCKED, 'rollback-failed', {
       journal,
@@ -589,9 +395,21 @@ function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover 
       problems: ['旧目录 rename 失败（可能被占用或权限不足）'],
     });
   }
+  const sync = ctx.ops.dirSync(path.dirname(dir));
+  if (!sync.ok && sync.supported) {
+    say('旧目录已放回，但父目录同步失败，现场无法确认落盘。');
+    return result(RECOVERY_STATES.BLOCKED, 'rollback-sync-failed', {
+      journal,
+      journalFile: file,
+      target: dir,
+      reason: `旧目录已放回 ${dir}，但父目录同步失败：${sync.reason}`,
+      problems: ['目录项同步失败，回滚结果是否落盘无法确定'],
+    });
+  }
+  noteSyncSoft(ctx, sync, '回滚');
   const trash = [...new Set([...(journal.trash || []), ...leftover].filter(Boolean))];
   if (trash.length) {
-    const next = advance(file, journal, TXN_STATES.ROLLED_BACK, { trash, pendingCleanup: trash });
+    const next = advance(file, journal, TXN_STATES.ROLLED_BACK, ctx, { trash, pendingCleanup: trash });
     say(`${note} 还有 ${trash.length} 项残留没清掉，日志保留，下次恢复重试。`);
     return result(RECOVERY_STATES.RECOVERED, 'rollback-pending-cleanup', {
       journal: next,
@@ -601,8 +419,9 @@ function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover 
       pendingCleanup: trash,
     });
   }
-  advance(file, journal, TXN_STATES.ROLLED_BACK);
-  const cleaned = removeJournal(file);
+  advance(file, journal, TXN_STATES.ROLLED_BACK, ctx);
+  const cleaned = removeJournal(file, ctx.ops);
+  if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除事务日志');
   if (!cleaned) say(`事务日志删不掉，已保留（ROLLED_BACK），下次启动会再清：${file}`);
   say(note);
   return result(RECOVERY_STATES.ROLLED_BACK, 'rollback', {
@@ -621,12 +440,13 @@ function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover 
  * 必须留给人工。
  *
  * @param {string} target 正式目录（也可以直接给日志文件路径）
- * @param {{log?: (message: string) => void}} [options]
+ * @param {{log?: (message: string) => void, deps?: object}} [options]
  */
-export function recoverTransaction(target, { log = null } = {}) {
+export function recoverTransaction(target, { log = null, deps = null } = {}) {
   const dir = path.resolve(target);
   const file = transactionFileFor(dir);
   const say = (message) => log?.(message);
+  const ctx = newContext(deps);
   const parsed = parseJournal(file);
   if (parsed.missing) return result(RECOVERY_STATES.NONE, 'none', { target: dir });
   if (!parsed.ok) {
@@ -648,11 +468,26 @@ export function recoverTransaction(target, { log = null } = {}) {
       problems,
     });
   }
-  return planRecovery({ dir, file, journal, say });
+  try {
+    return planRecovery({ dir, file, journal, say, ctx });
+  } catch (error) {
+    // 目录同步真的失败：现场是否落盘无法确定，按 blocked 收场并保留日志。
+    if (error instanceof DurabilityError) {
+      say(`恢复中止：${error.message}。日志与现场都保留。`);
+      return result(RECOVERY_STATES.BLOCKED, 'durability-failed', {
+        journal,
+        journalFile: file,
+        target: dir,
+        reason: error.message,
+        problems: ['目录项同步失败，现场是否落盘无法确定'],
+      });
+    }
+    throw error;
+  }
 }
 
 /** 恢复的分支表。拆成独立函数只为让每个分支都能单独读懂。 */
-function planRecovery({ dir, file, journal, say }) {
+function planRecovery({ dir, file, journal, say, ctx }) {
   const facts = {
     target: isDirectory(journal.target),
     stage: existsSync(journal.stage),
@@ -662,7 +497,7 @@ function planRecovery({ dir, file, journal, say }) {
   // 0) 终态残片：目录早已处理完，只是日志没删掉。删日志前先把记在案上的残留
   //    清一遍——「终态」是说目录替换结束了，不是说明残留一定清干净了。
   if (journal.state === TXN_STATES.COMMITTED || journal.state === TXN_STATES.ROLLED_BACK) {
-    const pending = cleanupTrash(journal);
+    const pending = cleanupTrash(journal, ctx);
     if (pending.length) {
       say(`终态事务仍有 ${pending.length} 项残留没清掉，保留日志等下次重试：${pending.join('、')}`);
       return result(RECOVERY_STATES.RECOVERED, 'cleanup-pending', {
@@ -673,7 +508,8 @@ function planRecovery({ dir, file, journal, say }) {
         pendingCleanup: pending,
       });
     }
-    const cleaned = removeJournal(file);
+    const cleaned = removeJournal(file, ctx.ops);
+    if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除终态日志');
     if (!cleaned) say(`终态事务日志删不掉，继续保持：${file}`);
     const state =
       journal.state === TXN_STATES.COMMITTED ? RECOVERY_STATES.COMMITTED : RECOVERY_STATES.ROLLED_BACK;
@@ -702,7 +538,7 @@ function planRecovery({ dir, file, journal, say }) {
         problems: ['现场与事务记录不一致：没有可回滚的旧目录，也没有已就位的正式目录'],
       });
     }
-    if (!removeDir(journal.stage)) {
+    if (!removeDir(journal.stage, ctx.ops)) {
       return result(RECOVERY_STATES.BLOCKED, 'discard-stage-failed', {
         journal,
         journalFile: file,
@@ -711,8 +547,9 @@ function planRecovery({ dir, file, journal, say }) {
         problems: ['无法清理暂存目录'],
       });
     }
-    advance(file, journal, TXN_STATES.ROLLED_BACK);
-    const cleaned = removeJournal(file);
+    noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(journal.stage)), '丢弃暂存目录');
+    advance(file, journal, TXN_STATES.ROLLED_BACK, ctx);
+    const cleaned = removeJournal(file, ctx.ops);
     say('上次替换还没开始，已丢弃暂存目录。');
     return result(RECOVERY_STATES.ROLLED_BACK, 'discard-stage', {
       journal,
@@ -723,17 +560,18 @@ function planRecovery({ dir, file, journal, say }) {
   }
 
   // 2) 两边都在：新目录已就位，旧目录还没删。
-  if (facts.target && facts.old) return recoverBoth({ dir, file, journal, say });
+  if (facts.target && facts.old) return recoverBoth({ dir, file, journal, say, ctx });
 
   // 3) 正式目录不在、旧目录在：换名做到一半。
-  if (!facts.target && facts.old) return recoverOldOnly({ dir, file, journal, say });
+  if (!facts.target && facts.old) return recoverOldOnly({ dir, file, journal, say, ctx });
 
   // 4) 正式目录在、旧目录不在。
-  if (facts.target) return recoverTargetOnly({ dir, file, journal, say });
+  if (facts.target) return recoverTargetOnly({ dir, file, journal, say, ctx });
 
   // 5) 三个目录都不在：PREPARED 阶段是残片，其余状态说明有人动过现场。
   if (journal.state === TXN_STATES.PREPARED) {
-    const cleaned = removeJournal(file);
+    const cleaned = removeJournal(file, ctx.ops);
+    if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除残片日志');
     say('事务还没开始，相关目录都不在，清掉残片。');
     return result(RECOVERY_STATES.ROLLED_BACK, 'drop', {
       journal,
@@ -752,12 +590,13 @@ function planRecovery({ dir, file, journal, say }) {
 }
 
 /** 新目录已就位：校验通过就提交，不通过就隔离新版、放回旧版。 */
-function recoverBoth({ dir, file, journal, say }) {
+function recoverBoth({ dir, file, journal, say, ctx }) {
   const verified = verifyInstalled(journal);
-  if (verified.ok) return commitJournal(file, journal, '上次替换已完成：新目录校验通过，收尾清理。', say);
+  if (verified.ok)
+    return commitJournal(file, journal, '上次替换已完成：新目录校验通过，收尾清理。', say, ctx);
 
   const failedPath = `${dir}.failed-${stamp()}`;
-  if (!renameSafe(dir, failedPath)) {
+  if (!renameDurable(dir, failedPath, ctx, '隔离校验不通过的新目录')) {
     say('新目录校验不通过，且无法隔离现场。');
     return result(RECOVERY_STATES.BLOCKED, 'quarantine-failed', {
       journal,
@@ -767,16 +606,23 @@ function recoverBoth({ dir, file, journal, say }) {
       problems: verified.problems,
     });
   }
-  return rollbackTo(file, dir, journal, say, {
-    note: '上次替换的新目录校验不通过，已把旧目录放回。',
-    quarantined: failedPath,
-  });
+  return rollbackTo(
+    file,
+    dir,
+    journal,
+    say,
+    {
+      note: '上次替换的新目录校验不通过，已把旧目录放回。',
+      quarantined: failedPath,
+    },
+    ctx,
+  );
 }
 
 /** 正式目录不在、旧目录在：暂存目录可信就继续换名，否则回滚。 */
-function recoverOldOnly({ dir, file, journal, say }) {
+function recoverOldOnly({ dir, file, journal, say, ctx }) {
   if (!existsSync(journal.stage)) {
-    return rollbackTo(file, dir, journal, say, { note: '上次替换中断，已把旧目录放回正式位置。' });
+    return rollbackTo(file, dir, journal, say, { note: '上次替换中断，已把旧目录放回正式位置。' }, ctx);
   }
   const stageCheck = verifyTree(journal, journal.stage);
   if (!stageCheck.ok) {
@@ -784,19 +630,27 @@ function recoverOldOnly({ dir, file, journal, say }) {
     // 改名失败时它还得留在磁盘上，于是这次回滚不算「收尾干净」：日志保留，
     // 把原路径记成待清理，下一次恢复再试——不能隔离却说成已解决。
     const failedPath = `${journal.stage}.failed-${stamp()}`;
-    const quarantined = renameSafe(journal.stage, failedPath);
+    const quarantined = renameSafe(journal.stage, failedPath, ctx.ops);
+    if (quarantined) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(failedPath)), '隔离暂存目录');
     say(
       quarantined
         ? '暂存目录校验不通过，已隔离并回滚。'
         : '暂存目录校验不通过，且隔离失败：保留原路径待清理。',
     );
-    return rollbackTo(file, dir, journal, say, {
-      note: '上次替换的暂存目录校验不通过，已把旧目录放回。',
-      quarantined: quarantined ? failedPath : '',
-      leftover: quarantined ? [] : [journal.stage],
-    });
+    return rollbackTo(
+      file,
+      dir,
+      journal,
+      say,
+      {
+        note: '上次替换的暂存目录校验不通过，已把旧目录放回。',
+        quarantined: quarantined ? failedPath : '',
+        leftover: quarantined ? [] : [journal.stage],
+      },
+      ctx,
+    );
   }
-  if (!renameSafe(journal.stage, dir)) {
+  if (!renameDurable(journal.stage, dir, ctx, '暂存目录换名到正式位置')) {
     return result(RECOVERY_STATES.BLOCKED, 'roll-forward-failed', {
       journal,
       journalFile: file,
@@ -816,14 +670,15 @@ function recoverOldOnly({ dir, file, journal, say }) {
       problems: installed.problems,
     });
   }
-  return commitJournal(file, journal, '上次替换中断在两次换名之间：已把新目录换到位。', say);
+  return commitJournal(file, journal, '上次替换中断在两次换名之间：已把新目录换到位。', say, ctx);
 }
 
 /** 正式目录在、旧目录不在：可能已提交，也可能只是日志残片。 */
-function recoverTargetOnly({ dir, file, journal, say }) {
+function recoverTargetOnly({ dir, file, journal, say, ctx }) {
   if (journal.state === TXN_STATES.PREPARED) {
     // 还没开始换名、暂存目录也不在了：正式目录就是原来那份，清掉日志即可。
-    const cleaned = removeJournal(file);
+    const cleaned = removeJournal(file, ctx.ops);
+    if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除事务日志');
     say('事务还没开始换名，正式目录保持原样，清掉日志。');
     return result(RECOVERY_STATES.ROLLED_BACK, 'discard', {
       journal,
@@ -833,7 +688,7 @@ function recoverTargetOnly({ dir, file, journal, say }) {
     });
   }
   const verified = verifyInstalled(journal);
-  if (verified.ok) return commitJournal(file, journal, '上次替换已完成，清理残留日志。', say);
+  if (verified.ok) return commitJournal(file, journal, '上次替换已完成，清理残留日志。', say, ctx);
   return result(RECOVERY_STATES.BLOCKED, 'keep', {
     journal,
     journalFile: file,
@@ -867,11 +722,11 @@ function blockedMessage(dir, prior) {
  * 现场的证据。返回的 `pendingCleanup` 由调用方继承到新事务的日志里。
  *
  * @param {string} target
- * @param {{log?: (message: string) => void}} [options]
+ * @param {{log?: (message: string) => void, deps?: object}} [options]
  */
-export function prepareTarget(target, { log = null } = {}) {
+export function prepareTarget(target, { log = null, deps = null } = {}) {
   const dir = path.resolve(target);
-  const prior = recoverTransaction(dir, { log });
+  const prior = recoverTransaction(dir, { log, deps });
   if (prior.state === RECOVERY_STATES.BLOCKED || prior.state === RECOVERY_STATES.INVALID) {
     throw new Error(blockedMessage(dir, prior));
   }
@@ -879,8 +734,9 @@ export function prepareTarget(target, { log = null } = {}) {
 }
 
 /** 收尾旧事务并确认目标可以开新事务；`prior` 只用于复用同一租约内的收尾结果。 */
-function readyForInstall(dir, prior, log) {
-  const ready = prior && prior.target && samePath(prior.target, dir) ? prior : prepareTarget(dir, { log });
+function readyForInstall(dir, prior, log, deps) {
+  const ready =
+    prior && prior.target && samePath(prior.target, dir) ? prior : prepareTarget(dir, { log, deps });
   if (ready.state === RECOVERY_STATES.BLOCKED || ready.state === RECOVERY_STATES.INVALID) {
     throw new Error(blockedMessage(dir, ready));
   }
@@ -903,9 +759,9 @@ function readyForInstall(dir, prior, log) {
  *
  * @param {{target: string, stage: string, kind: 'restore'|'update'|'install',
  *          expect: object, log?: (message: string) => void,
- *          prior?: object}} options
+ *          prior?: object, deps?: object}} options
  */
-export function installDirectory({ target, stage, kind, expect, log = null, prior = null }) {
+export function installDirectory({ target, stage, kind, expect, log = null, prior = null, deps = null }) {
   const dir = path.resolve(target);
   const prepared = path.resolve(stage);
   const describe = validateExpect(kind, expect);
@@ -919,11 +775,15 @@ export function installDirectory({ target, stage, kind, expect, log = null, prio
   // 写一份新日志覆盖旧日志，等于把唯一能说明现场的证据丢掉。
   // 调用方已经收尾过（`prior` 且目标一致）就复用它，避免同一个大目录算两遍哈希；
   // 判定一条都不跳过。
-  const ready = readyForInstall(dir, prior, log);
+  const ready = readyForInstall(dir, prior, log, deps);
   const trash = [...(ready.pendingCleanup || [])];
 
   mkdirSync(path.dirname(dir), { recursive: true });
   const file = transactionFileFor(dir);
+  const ctx = newContext(deps);
+  // 动手之前先确认父目录能不能同步：同步不了的话，后面每一次换名都只是「看起来
+  // 生效」。这一步失败会在任何目录操作之前抛出，现场一点没动。
+  const durability = probeDurability(path.dirname(dir), ctx);
   let journal = {
     version: JOURNAL_VERSION,
     id: randomUUID(),
@@ -933,64 +793,87 @@ export function installDirectory({ target, stage, kind, expect, log = null, prio
     old: `${dir}.old-${stamp()}`,
     expect,
     trash,
+    durability,
     state: TXN_STATES.PREPARED,
     startedAt: new Date().toISOString(),
   };
-  writeJournal(file, journal);
+  writeJournal(file, journal, ctx);
+
+  const report = () => ({
+    level: ctx.dur.degraded ? 'fsync-only' : journal.durability?.level || 'fsync-dir',
+    degraded: ctx.dur.degraded,
+    reason: ctx.dur.reason || journal.durability?.reason || '',
+  });
 
   let movedOld = false;
-  if (existsSync(dir)) {
-    if (!renameSafe(dir, journal.old)) {
-      // 旧目录改名失败：正式目录原样还在，日志保留在 PREPARED，状态可读。
-      throw new Error(`无法把正式目录改名到 ${journal.old}，事务未开始：${dir}`);
+  try {
+    if (existsSync(dir)) {
+      if (!renameDurable(dir, journal.old, ctx, '正式目录改名为旧目录')) {
+        // 旧目录改名失败：正式目录原样还在，日志保留在 PREPARED，状态可读。
+        throw new Error(`无法把正式目录改名到 ${journal.old}，事务未开始：${dir}`);
+      }
+      movedOld = true;
+      journal = advance(file, journal, TXN_STATES.OLD_MOVED, ctx);
     }
-    movedOld = true;
-    journal = advance(file, journal, TXN_STATES.OLD_MOVED);
-  }
 
-  if (!renameSafe(prepared, dir)) {
-    if (movedOld) {
-      if (!renameSafe(journal.old, dir)) {
+    if (!renameDurable(prepared, dir, ctx, '暂存目录换名到正式位置')) {
+      if (movedOld) {
+        if (!renameDurable(journal.old, dir, ctx, '旧目录放回')) {
+          throw new Error(
+            `替换失败，且旧目录没能放回。旧目录仍在 ${journal.old}，可手工改名回 ${dir}（日志：${file}）`,
+          );
+        }
+        journal = advance(file, journal, TXN_STATES.ROLLED_BACK, ctx);
+      }
+      removeJournal(file, ctx.ops);
+      throw new Error(`无法把暂存目录改名到 ${dir}`);
+    }
+    journal = advance(file, journal, TXN_STATES.NEW_INSTALLED, ctx);
+
+    const verified = verifyInstalled(journal);
+    if (!verified.ok) {
+      const failedPath = `${dir}.failed-${stamp()}`;
+      if (!renameDurable(dir, failedPath, ctx, '隔离校验不通过的新目录')) {
+        // 隔离失败：日志留在 NEW_INSTALLED，正式目录保持原样（内容是新的但不可信）。
         throw new Error(
-          `替换失败，且旧目录没能放回。旧目录仍在 ${journal.old}，可手工改名回 ${dir}（日志：${file}）`,
+          `新目录校验不通过，且无法隔离现场。正式目录 ${dir} 需要人工检查（${verified.problems.join('；')}）`,
         );
       }
-      journal = advance(file, journal, TXN_STATES.ROLLED_BACK);
-    }
-    removeJournal(file);
-    throw new Error(`无法把暂存目录改名到 ${dir}`);
-  }
-  journal = advance(file, journal, TXN_STATES.NEW_INSTALLED);
-
-  const verified = verifyInstalled(journal);
-  if (!verified.ok) {
-    const failedPath = `${dir}.failed-${stamp()}`;
-    if (!renameSafe(dir, failedPath)) {
-      // 隔离失败：日志留在 NEW_INSTALLED，正式目录保持原样（内容是新的但不可信）。
+      if (movedOld && !renameDurable(journal.old, dir, ctx, '旧目录放回')) {
+        throw new Error(
+          `新目录校验不通过，隔离成功，但旧目录没能放回。旧目录仍在 ${journal.old}（日志：${file}）`,
+        );
+      }
+      if (movedOld) journal = advance(file, journal, TXN_STATES.ROLLED_BACK, ctx);
+      removeJournal(file, ctx.ops);
       throw new Error(
-        `新目录校验不通过，且无法隔离现场。正式目录 ${dir} 需要人工检查（${verified.problems.join('；')}）`,
+        `新目录校验不通过，已回滚（坏的那份在 ${failedPath}；问题：${verified.problems.join('；')}）`,
       );
     }
-    if (movedOld && !renameSafe(journal.old, dir)) {
-      throw new Error(
-        `新目录校验不通过，隔离成功，但旧目录没能放回。旧目录仍在 ${journal.old}（日志：${file}）`,
-      );
-    }
-    if (movedOld) journal = advance(file, journal, TXN_STATES.ROLLED_BACK);
-    removeJournal(file);
-    throw new Error(`新目录校验不通过，已回滚（坏的那份在 ${failedPath}）`);
-  }
-  journal = advance(file, journal, TXN_STATES.VERIFIED);
+    // 先让「新目录已验证」这件事落盘，再删旧目录：目录项同步失败会在这里抛出，
+    // 旧目录因此一定还在。
+    journal = advance(file, journal, TXN_STATES.VERIFIED, ctx);
 
-  const pending = cleanupTrash(journal);
-  if (pending.length) {
-    journal = advance(file, journal, TXN_STATES.VERIFIED, { pendingCleanup: pending });
-    log?.(`旧目录暂时删不掉，已记录待清理，下次启动会重试：${pending.join('、')}`);
-    return { target: dir, old: journal.old, cleared: false, pendingCleanup: pending };
+    const pending = cleanupTrash(journal, ctx);
+    if (pending.length) {
+      journal = advance(file, journal, TXN_STATES.VERIFIED, ctx, { pendingCleanup: pending });
+      log?.(`旧目录暂时删不掉，已记录待清理，下次启动会重试：${pending.join('、')}`);
+      return { target: dir, old: journal.old, cleared: false, pendingCleanup: pending, durability: report() };
+    }
+    journal = advance(file, journal, TXN_STATES.COMMITTED, ctx, { pendingCleanup: [] });
+    const cleaned = removeJournal(file, ctx.ops);
+    if (cleaned) noteSyncSoft(ctx, ctx.ops.dirSync(path.dirname(file)), '删除事务日志');
+    if (!cleaned) log?.(`事务日志删不掉，已保留（COMMITTED），下次启动会再清：${file}`);
+    return { target: dir, old: journal.old, cleared: true, pendingCleanup: [], durability: report() };
+  } catch (error) {
+    if (error instanceof DurabilityError) {
+      throw new DurabilityError(`${error.message}；事务日志留在 ${file}，下一次恢复会按它收尾。`, {
+        code: error.code,
+        cause: error,
+      });
+    }
+    throw error;
   }
-  journal = advance(file, journal, TXN_STATES.COMMITTED, { pendingCleanup: [] });
-  if (!removeJournal(file)) log?.(`事务日志删不掉，已保留（COMMITTED），下次启动会再清：${file}`);
-  return { target: dir, old: journal.old, cleared: true, pendingCleanup: [] };
 }
 
 /** 读取日志（doctor 与诊断用）。损坏时返回 `{state:'invalid', problems}`。 */
