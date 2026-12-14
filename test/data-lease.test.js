@@ -25,6 +25,7 @@ import {
   acquireMaintenanceLease,
   acquireWriteLease,
   activeProcesses,
+  hasRegistry,
   holdsMaintenanceLease,
   withMaintenanceLease,
   withWriteLease,
@@ -340,4 +341,172 @@ test('短锁残留（持有者已死）不会把数据目录永久锁死', async
   assert.ok(lease.token);
   lease.release();
   assert.equal(fs.existsSync(lockFile), false, '残片锁应被接管并清掉');
+});
+
+/* ── T05：handle 释放的幂等性 ─────────────────────────── */
+
+/*
+ * 共享计数只有一个，handle 却可以有多个。重复释放同一个 handle 要是也去减计数，
+ * 外层多放一次就会把内层还在用的租约删掉：租约文件消失 → 维护租约以为目录空闲 →
+ * 备份与写进程同时跑。下面每条都只盯这一件事。
+ */
+
+test('T05 单 handle 重复释放：第二次调用没有任何副作用', (t) => {
+  const dataDir = tempDir(t);
+  const lease = acquireWriteLease(dataDir, '测试写');
+  assert.equal(leaseFiles(dataDir).length, 1);
+
+  lease.release();
+  assert.equal(leaseFiles(dataDir).length, 0, '第一次释放删掉租约');
+  assert.doesNotThrow(() => lease.release(), '重复释放不能抛错');
+  assert.equal(leaseFiles(dataDir).length, 0);
+  assert.equal(hasRegistry(dataDir), false, '空名册目录应被收掉');
+
+  // 释放干净之后目录必须还能正常用。
+  const again = acquireWriteLease(dataDir, '测试写');
+  assert.equal(leaseFiles(dataDir).length, 1);
+  again.release();
+});
+
+test('T05 两层嵌套：外层重复释放不会摘掉内层还在用的租约', (t) => {
+  const dataDir = tempDir(t);
+  const outer = acquireWriteLease(dataDir, '外层');
+  const inner = acquireWriteLease(dataDir, '内层');
+  assert.equal(leaseFiles(dataDir).length, 1, '嵌套只写一份');
+
+  outer.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '内层还在用');
+  outer.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '外层重复释放不能再摘一份');
+  assert.equal(outer.token, inner.token);
+
+  // 内层仍然有效：此刻不能有维护租约。
+  assert.throws(() => acquireMaintenanceLease(dataDir, '备份'), DataDirBusyError);
+
+  inner.release();
+  assert.equal(leaseFiles(dataDir).length, 0);
+});
+
+test('T05 两层嵌套：内层重复释放不会摘掉外层的租约', (t) => {
+  const dataDir = tempDir(t);
+  const outer = acquireWriteLease(dataDir, '外层');
+  const inner = acquireWriteLease(dataDir, '内层');
+
+  inner.release();
+  assert.equal(leaseFiles(dataDir).length, 1);
+  inner.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '内层重复释放不能让外层陪葬');
+  assert.throws(() => acquireMaintenanceLease(dataDir, '备份'), DataDirBusyError);
+
+  outer.release();
+  assert.equal(leaseFiles(dataDir).length, 0);
+});
+
+test('T05 三层乱序释放：只有最后一个有效 handle 释放才删文件', (t) => {
+  const dataDir = tempDir(t);
+  const first = acquireWriteLease(dataDir, '一');
+  const second = acquireWriteLease(dataDir, '二');
+  const third = acquireWriteLease(dataDir, '三');
+
+  second.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '还剩两个');
+  first.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '还剩一个');
+  // 已经放过的那个再放一次，不能把最后一个的租约一起摘掉。
+  second.release();
+  first.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '乱序 + 重复都不能提前删');
+  third.release();
+  assert.equal(leaseFiles(dataDir).length, 0, '最后一个释放后才删');
+});
+
+test('T05 已释放的 handle 不能再影响另一个 handle', (t) => {
+  const dataDir = tempDir(t);
+  const first = acquireWriteLease(dataDir, '一');
+  const second = acquireWriteLease(dataDir, '二');
+
+  first.release();
+  first.release();
+  first.release();
+  assert.equal(leaseFiles(dataDir).length, 1, '另一个 handle 仍然持有');
+
+  second.release();
+  second.release();
+  assert.equal(leaseFiles(dataDir).length, 0);
+  assert.doesNotThrow(() => first.release(), '全部释放后再调用也安全');
+});
+
+test('T05 维护租约嵌套：重复释放同样不会提前摘掉外层', (t) => {
+  const dataDir = tempDir(t);
+  const outer = acquireMaintenanceLease(dataDir, '备份');
+  const inner = acquireMaintenanceLease(dataDir, '恢复');
+  assert.equal(holdsMaintenanceLease(dataDir), true);
+
+  inner.release();
+  inner.release();
+  assert.equal(leaseFiles(dataDir).length, 1);
+  assert.equal(holdsMaintenanceLease(dataDir), true, '外层维护租约仍然有效');
+
+  outer.release();
+  assert.equal(leaseFiles(dataDir).length, 0);
+  assert.equal(holdsMaintenanceLease(dataDir), false);
+});
+
+test('T05 新进程仍然能发现有效的租约（重复释放之后）', async (t) => {
+  const dataDir = tempDir(t);
+  const outer = acquireWriteLease(dataDir, '外层');
+  const inner = acquireWriteLease(dataDir, '内层');
+  outer.release();
+  outer.release();
+
+  // 换成另一个进程来问：它只能看文件，看不到我们的内存计数。
+  const child = await runChild(`
+    import { acquireMaintenanceLease } from ${JSON.stringify(LEASE_MODULE)};
+    try {
+      acquireMaintenanceLease(${JSON.stringify(dataDir)}, '备份').release();
+      console.log('granted');
+    } catch (error) {
+      console.log('refused:' + error.code);
+    }
+  `);
+  assert.equal(child.code, 0, child.stderr);
+  assert.equal(child.stdout, 'refused:DATA_DIR_BUSY', '内层还在写，别的进程不能开维护');
+
+  inner.release();
+  const after = await runChild(`
+    import { acquireMaintenanceLease } from ${JSON.stringify(LEASE_MODULE)};
+    try {
+      acquireMaintenanceLease(${JSON.stringify(dataDir)}, '备份').release();
+      console.log('granted');
+    } catch (error) {
+      console.log('refused:' + error.code);
+    }
+  `);
+  assert.equal(after.stdout, 'granted', '全部释放后应当可以维护');
+});
+
+test('T05 释放时删不掉文件：计数不被打乱，下一次进短锁顺手清掉', (t) => {
+  if (process.platform === 'win32') {
+    t.diagnostic('Windows 上 chmod 不改变 ACL，无法只让 unlink 失败，本用例只在 POSIX 注入');
+    return;
+  }
+  const dataDir = tempDir(t);
+  const lease = acquireWriteLease(dataDir, '测试写');
+  assert.equal(leaseFiles(dataDir).length, 1);
+
+  // 名册目录只读：unlink 会 EACCES，但释放本身不能抛、也不能把计数搞乱。
+  fs.chmodSync(registry(dataDir), 0o500);
+  try {
+    assert.doesNotThrow(() => lease.release());
+  } finally {
+    fs.chmodSync(registry(dataDir), 0o700);
+  }
+  assert.equal(leaseFiles(dataDir).length, 1, '删不掉就留着，但计数已经归零');
+  assert.doesNotThrow(() => lease.release(), '重复释放仍然安全');
+
+  // 下一次取租约进短锁时会先清掉这份「自己放掉但没删掉」的租约。
+  const again = acquireWriteLease(dataDir, '测试写');
+  assert.equal(leaseFiles(dataDir).length, 1, '旧残留被清掉，只剩新的一份');
+  again.release();
+  assert.equal(leaseFiles(dataDir).length, 0);
 });

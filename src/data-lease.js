@@ -72,6 +72,15 @@ const LOCK_STALE_MS = 15_000;
  */
 const held = new Map();
 
+/**
+ * 本进程已经释放、但文件没删掉的租约（占用、权限、瞬时冲突）。
+ *
+ * 计数不受影响（释放只减一次），但文件还在，活 PID 会让它被当成「有人还在写」。
+ * 下一次进短锁时按路径重试删除；删不掉也没关系——进程退出后它会变成死租约，
+ * 由 `sweepStale()` 收掉。
+ */
+const abandonedLeases = new Set();
+
 export class DataDirBusyError extends Error {
   /**
    * @param {string} message 面向用户的一句话
@@ -273,6 +282,17 @@ function liveLeases(dataDir, { excludeTokens = [] } = {}) {
 /** 死租约与半截文件只在短锁里清：锁外清理可能与别人的登记撞上。 */
 function sweepStale(dataDir) {
   const dir = registryDir(dataDir);
+  // 先清「本进程已经释放、但上次没删掉」的那几份：它们是我们自己放掉的，
+  // 活 PID 也不代表有人还在写。
+  for (const file of abandonedLeases) {
+    if (path.dirname(file) !== dir) continue;
+    try {
+      unlinkSync(file);
+      abandonedLeases.delete(file);
+    } catch {
+      /* 仍然删不掉：留着，下次再试 */
+    }
+  }
   for (const name of leaseNames(dataDir)) {
     const file = path.join(dir, name);
     const entry = readLease(file);
@@ -341,13 +361,19 @@ function whoOf(holders) {
 function makeHandle(dataDir, token, kind, role) {
   const dir = registryDir(dataDir);
   const file = leaseFile(dataDir, token);
+  // 每个 handle 自己记「放过了没有」。共享计数只有一个，重复释放必须什么都不做：
+  // 否则外层多放一次就会把内层还在用的那份一起减掉，租约文件提前消失，维护租约
+  // 随即以为目录空闲——两个写者与一次备份同时跑。
+  let released = false;
   return {
     token,
     kind,
     role,
     file,
-    /** 释放一次。嵌套获取时只减计数，归零才真正删文件。 */
+    /** 释放一次。嵌套获取时只减计数，归零才真正删文件；重复调用没有任何副作用。 */
     release() {
+      if (released) return;
+      released = true;
       const current = held.get(dir);
       if (current && current.token === token) {
         current.count -= 1;
@@ -357,7 +383,10 @@ function makeHandle(dataDir, token, kind, role) {
       try {
         unlinkSync(file);
       } catch {
-        /* 已经被当成死租约清理 */
+        // 已经被当成死租约清理，或者删不掉（占用、权限）。计数已经在上面减过且
+        // 不会再减，所以「删不掉」只会留下一份多余的租约文件，不会打乱计数。
+        // 记下来：下一次进短锁时顺手清掉，免得它在维护租约看来是个活着的写者。
+        abandonedLeases.add(file);
       }
       tidyRegistry(dir);
     },
