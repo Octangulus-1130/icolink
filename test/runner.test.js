@@ -10,6 +10,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -529,6 +530,66 @@ test('S-103 收尾只执行一次：无换行的最后一行不会重复进 outp
   const result = await runLifecycle('process.stdout.write("tail-without-newline")');
   assert.equal(result.state, 'COMPLETED');
   assert.equal(result.output, 'tail-without-newline');
+});
+
+/* ── T07：取消之后不留存活进程 ─────────────────────────── */
+
+/**
+ * 取消路径最终走 `killTree`：Windows 是 `taskkill /T`，POSIX 是杀进程组。
+ * 只断言 state 等于 CANCELLED 是不够的——它只证明 Promise 收尾了，不证明进程没了。
+ * 这里让子进程再派生一个孙进程，把两个 pid 写到文件里，取消后逐个查存在性。
+ */
+async function waitForFile(file, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (existsSync(file)) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+async function waitForDeath(pid, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (!alive) return true;
+    if (Date.now() > deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+test('T07 运行中取消：子进程与它派生的孙进程都不留存活', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cancel-tree-'));
+  const pidFile = path.join(dir, 'pids.json');
+  const script = [
+    "const fs = require('node:fs');",
+    "const { spawn } = require('node:child_process');",
+    "const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });",
+    `fs.writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify({ pid: process.pid, gpid: grand.pid }));`,
+    'setTimeout(() => {}, 60000);',
+  ].join(' ');
+  try {
+    const controller = new AbortController();
+    const pending = runLifecycle(script, {}, { signal: controller.signal, timeoutMs: 30_000 });
+    assert.equal(await waitForFile(pidFile), true, '子进程没有按时报出 pid');
+    const { pid, gpid } = JSON.parse(readFileSync(pidFile, 'utf8'));
+    assert.ok(pid > 0 && gpid > 0);
+
+    controller.abort();
+    const result = await pending;
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.reason, 'cancelled');
+
+    assert.equal(await waitForDeath(pid), true, `取消后子进程 ${pid} 仍存活`);
+    assert.equal(await waitForDeath(gpid), true, `取消后孙进程 ${gpid} 仍存活，进程树没有收干净`);
+  } finally {
+    cleanupQuiet(dir);
+  }
 });
 
 test(
