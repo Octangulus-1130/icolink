@@ -12,6 +12,7 @@ import { inspectBranchWorkspaces, pruneBranchWorkspaces } from '../../src/storag
 import { isTerminal } from '../../src/status.js';
 import { reportRun } from '../report-run.js';
 import { waitForRun } from '../wait-run.js';
+import { withWrite } from './lease.js';
 
 function displayWidth(value) {
   let width = 0;
@@ -132,29 +133,34 @@ export async function commandBranch(argv, { parseArgs }) {
     return;
   }
   const core = createCore();
-  try {
-    const run = await core.orchestrator.branchRun(runId, {
-      prompt: flags.prompt ? String(flags.prompt) : '',
-      harnessIds: flags.with
-        ? String(flags.with)
-            .split(',')
-            .map((id) => id.trim())
-            .filter(Boolean)
-        : [],
-      mode: flags.mode ? String(flags.mode) : '',
-      rounds: flags.rounds,
-      cwd: flags.cwd ? String(flags.cwd) : '',
-      note: flags.note ? String(flags.note) : '',
-    });
-    console.log(`已创建分支：${run.id}（原运行 ${runId}）`);
-    console.log(
-      run.branchOf?.changes?.length ? `改动：${run.branchOf.changes.join('、')}` : '改动：无（按原参数重跑）',
-    );
-    reportRun(await waitForRun(core, run.id), run.id);
-  } catch (error) {
-    console.error(String(error?.message || error));
-    process.exitCode = 1;
-  }
+  // 分支会新建一次运行并写运行记录：整段持写入租约。
+  return withWrite(core, 'CLI 分支', async () => {
+    try {
+      const run = await core.orchestrator.branchRun(runId, {
+        prompt: flags.prompt ? String(flags.prompt) : '',
+        harnessIds: flags.with
+          ? String(flags.with)
+              .split(',')
+              .map((id) => id.trim())
+              .filter(Boolean)
+          : [],
+        mode: flags.mode ? String(flags.mode) : '',
+        rounds: flags.rounds,
+        cwd: flags.cwd ? String(flags.cwd) : '',
+        note: flags.note ? String(flags.note) : '',
+      });
+      console.log(`已创建分支：${run.id}（原运行 ${runId}）`);
+      console.log(
+        run.branchOf?.changes?.length
+          ? `改动：${run.branchOf.changes.join('、')}`
+          : '改动：无（按原参数重跑）',
+      );
+      reportRun(await waitForRun(core, run.id), run.id);
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+    }
+  });
 }
 
 /**

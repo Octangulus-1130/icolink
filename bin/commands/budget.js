@@ -7,6 +7,7 @@
 
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
+import { withWrite } from './lease.js';
 
 export async function commandBudget(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
@@ -24,16 +25,19 @@ export async function commandBudget(argv, { parseArgs }) {
     process.exitCode = 1;
     return;
   }
-  try {
-    const seconds = Number(flags.seconds);
-    const limits =
-      grant && Number.isFinite(seconds) && seconds > 0 ? { maxDurationMs: Math.round(seconds) * 1000 } : {};
-    const result = grant
-      ? core.orchestrator.grantBudget(runId, limits)
-      : core.orchestrator.denyBudget(runId, '命令行选择停止');
-    console.log(grant ? `已授权继续：${result.applied?.join('；') || '预算已放宽'}` : '已停止这次运行。');
-  } catch (error) {
-    console.error(String(error?.message || error));
-    process.exitCode = 1;
-  }
+  // 授权与拒绝都会改运行记录里的预算账本：这是写操作，要登记。
+  return withWrite(core, 'CLI 预算', async () => {
+    try {
+      const seconds = Number(flags.seconds);
+      const limits =
+        grant && Number.isFinite(seconds) && seconds > 0 ? { maxDurationMs: Math.round(seconds) * 1000 } : {};
+      const result = grant
+        ? core.orchestrator.grantBudget(runId, limits)
+        : core.orchestrator.denyBudget(runId, '命令行选择停止');
+      console.log(grant ? `已授权继续：${result.applied?.join('；') || '预算已放宽'}` : '已停止这次运行。');
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+    }
+  });
 }

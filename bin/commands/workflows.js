@@ -10,6 +10,10 @@ import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { renderTemplate } from '../../src/workflows/schema.js';
 import { waitForRun } from '../wait-run.js';
+import { withWrite } from './lease.js';
+
+/** 会写模板库或运行记录的动作；其余（list / show / export）只读。 */
+const WRITE_ACTIONS = new Set(['save', 'import', 'copy', 'rm', 'run']);
 
 function fail(message) {
   console.error(message);
@@ -216,7 +220,13 @@ export async function commandWorkflows(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
   const core = createCore();
+  const run = () => dispatch(core, action, flags, rest);
+  // 写动作统一持租约：删除/导入/复制模板与按模板起跑都会改数据目录。
+  if (WRITE_ACTIONS.has(action)) return withWrite(core, 'CLI 工作流', run);
+  return run();
+}
 
+function dispatch(core, action, flags, rest) {
   if (action === 'list') return listAction(core);
   if (action === 'show') return showAction(core, rest);
   if (action === 'save') return saveAction(core, flags, rest);

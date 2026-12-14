@@ -19,7 +19,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertDataDirIdle } from './data-lease.js';
+import { holdsMaintenanceLease, withMaintenanceLease } from './data-lease.js';
 
 export const BACKUP_FORMAT = 1;
 
@@ -76,15 +76,30 @@ async function assertDataDir(dataDir) {
 /**
  * 创建一份备份。
  *
- * @param {{dataDir: string, outDir: string, version?: string, now?: number}} options
+ * `lease` 只给恢复流程内部用：它已经持有维护租约，再取一次会撞上自己。
+ * 其余调用方一律走默认值——备份的「检查空闲 + 开始复制」必须在同一把
+ * 维护租约里完成，否则检查完到复制之间还会有新写进程进来。
+ *
+ * @param {{dataDir: string, outDir: string, version?: string, now?: number, lease?: boolean}} options
  * @returns {Promise<{outDir: string, manifest: object}>}
  */
-export async function createBackup({ dataDir, outDir, version = '', now = Date.now() }) {
+export async function createBackup({ dataDir, outDir, version = '', now = Date.now(), lease = true }) {
   await assertDataDir(dataDir);
+  if (!lease) {
+    // 「跳过取租约」只有一个合法理由：调用方已经在维护租约里。没有这个前提，
+    // 跳过就是绕过了唯一的互斥机制。
+    if (!holdsMaintenanceLease(dataDir)) {
+      throw new Error('内部错误：备份跳过租约时必须由维护租约包裹');
+    }
+    return copyDataDir({ dataDir, outDir, version, now });
+  }
+  return withMaintenanceLease(dataDir, '备份', () => copyDataDir({ dataDir, outDir, version, now }));
+}
+
+async function copyDataDir({ dataDir, outDir, version, now }) {
   // 应用还在跑时逐文件复制，会得到「旧索引 + 新分文件」这种不一致快照；
   // 每个文件的哈希都对，但它不代表任何一个时刻。宁可不备份，也不给用户
   // 一份看起来成功、恢复后却自相矛盾的备份。
-  assertDataDirIdle(dataDir, '备份');
   const target = path.resolve(outDir);
   try {
     const existing = await fs.readdir(target);
@@ -259,6 +274,8 @@ async function safetyBackupFor({ target, backupRoot, stamp, version, now }) {
       outDir: path.join(backupRoot, `pre-restore-${stamp}`),
       version,
       now,
+      // 恢复过程已经持有维护租约，这份内部备份复用它，不再另取一次。
+      lease: false,
     });
     return result.outDir;
   } catch (error) {
@@ -301,6 +318,10 @@ async function swapDataDir(target, stage, old) {
 /**
  * 恢复一份备份。
  *
+ * 校验放在取租约之前：几 GB 的备份要逐个算哈希，那段时间不必禁止写入。
+ * 真正会动文件的整段（展开、安全备份、换目录）在维护租约里，中途任何新写
+ * 进程都会被拒绝启动，不会出现「恢复完又被旧内存状态写回去」。
+ *
  * @param {{backupDir: string, dataDir: string, backupRoot?: string, now?: number}} options
  * @returns {Promise<{restored: number, safetyBackup: string|null}>}
  */
@@ -322,9 +343,13 @@ export async function restoreBackup({
   }
 
   // 恢复会整体替换数据目录，运行中的服务持有旧内存状态，恢复后会继续写盘，
-  // 把结果又覆盖回去。必须在动任何文件之前拒绝。
-  assertDataDirIdle(dataDir, '恢复');
+  // 把结果又覆盖回去。维护租约同时拒绝「已经在写」和「现在开始写」两类进程。
+  return withMaintenanceLease(dataDir, '恢复', () =>
+    restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now }),
+  );
+}
 
+async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now }) {
   const target = await resolveRestoreTarget(dataDir);
   const parent = path.dirname(target);
   await fs.mkdir(parent, { recursive: true, mode: 0o700 });

@@ -6,9 +6,8 @@
  */
 
 import process from 'node:process';
-import path from 'node:path';
 import { createCore } from '../../src/core.js';
-import { registerActiveProcess } from '../../src/data-lease.js';
+import { withWrite } from './lease.js';
 
 export async function commandRecover(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
@@ -48,40 +47,43 @@ export async function commandRecover(argv, { parseArgs }) {
   }
 
   if (action === 'drop') {
-    core.recovery.drop(runId);
-    console.log(`已放弃恢复 ${runId}，检查点已删除。`);
-    return;
+    // 放弃恢复会删检查点：同样是对数据目录的写操作。
+    return withWrite(core, 'CLI 恢复', async () => {
+      core.recovery.drop(runId);
+      console.log(`已放弃恢复 ${runId}，检查点已删除。`);
+    });
   }
 
   if (action === 'apply') {
-    // 恢复会写数据目录：登记活动进程，避免同一时间被备份/恢复。
-    process.once('exit', registerActiveProcess(path.dirname(core.store.file), 'CLI 恢复'));
-    try {
-      const result = await core.recovery.recover(runId, {
-        force: flags.force === true,
-        reason: '命令行手动恢复',
-      });
-      if (result.needsConfirmation) {
-        console.error(`需要确认：${result.error}`);
-        console.error(`确认这一步可以重跑后再执行：icolink recover apply ${runId} --force`);
+    // 恢复会写运行记录与检查点：整段持写入租约，备份/恢复期间不允许开跑。
+    return withWrite(core, 'CLI 恢复', async () => {
+      try {
+        const result = await core.recovery.recover(runId, {
+          force: flags.force === true,
+          reason: '命令行手动恢复',
+        });
+        if (result.needsConfirmation) {
+          console.error(`需要确认：${result.error}`);
+          console.error(`确认这一步可以重跑后再执行：icolink recover apply ${runId} --force`);
+          process.exitCode = 1;
+          return;
+        }
+        if (result.nothing) {
+          console.log(`无需恢复：${result.plan.reason}`);
+          return;
+        }
+        console.log(`已恢复为运行 ${result.run.id}`);
+        console.log(
+          `复用 ${result.plan.reuse.length} 个已完成节点，重跑 ` +
+            `${result.plan.interrupted.length + result.plan.failed.length + result.plan.pending.length} 个`,
+        );
+        return;
+      } catch (error) {
+        console.error(error?.message || error);
         process.exitCode = 1;
         return;
       }
-      if (result.nothing) {
-        console.log(`无需恢复：${result.plan.reason}`);
-        return;
-      }
-      console.log(`已恢复为运行 ${result.run.id}`);
-      console.log(
-        `复用 ${result.plan.reuse.length} 个已完成节点，重跑 ` +
-          `${result.plan.interrupted.length + result.plan.failed.length + result.plan.pending.length} 个`,
-      );
-      return;
-    } catch (error) {
-      console.error(error?.message || error);
-      process.exitCode = 1;
-      return;
-    }
+    });
   }
 
   console.error(`未知子命令：${action}（可用：list / apply / drop）`);

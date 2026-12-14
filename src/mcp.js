@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { APP_VERSION } from './appinfo.js';
-import { registerActiveProcess } from './data-lease.js';
+import { acquireWriteLease } from './data-lease.js';
 import { HOME_DATA_DIR } from './util.js';
 import { McpAuditLog, defaultMcpClient, resolveMcpClient, sanitizeMcpClients } from './mcp-permissions.js';
 import { IdempotencyStore } from './mcp-idempotency.js';
@@ -40,12 +40,17 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
     return null;
   }
   const profile = resolved.client;
-  // MCP 也是长驻写进程：登记到数据目录名册，备份/恢复会据此拒绝。
+  // MCP 也是长驻写进程：取写入租约，备份/恢复据此拒绝；取不到就**拒绝启动**。
+  // 「登记失败也继续服务」等于让这个进程在名册之外写盘，备份会以为目录空闲。
+  let lease;
   try {
-    registerActiveProcess(dataDir, 'MCP 服务');
-  } catch {
-    /* 登记失败不阻断 MCP；只是备份守卫少看到这一个进程 */
+    lease = acquireWriteLease(dataDir, 'MCP 服务');
+  } catch (error) {
+    console.error(`[icolink] MCP 服务无法启动：${error?.message || error}`);
+    process.exitCode = 1;
+    return null;
   }
+  process.once('exit', lease.release);
   const audit = new McpAuditLog(auditFile || path.join(dataDir, 'mcp-audit.json'));
   const idempotency = new IdempotencyStore(idempotencyFile || path.join(dataDir, 'mcp-idempotency.json'));
   const quota = createQuota(core);

@@ -10,6 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../../src/mcp-permissions.js';
+import { withWrite } from './lease.js';
 
 /** 把一个 --xxx 的取值解析成「`*` 或字符串数组」。不传返回 undefined（保持原值）。 */
 function parseScope(value) {
@@ -217,8 +218,14 @@ export async function commandMcpClients(argv, { parseArgs }) {
 
   if (action === 'list') return listAction(clients);
   if (action === 'show') return showAction(clients, rest);
-  if (action === 'add') return addAction({ core, audit, clients, flags, rest });
-  if (action === 'remove') return removeAction({ core, audit, rest });
+  // add / remove 改的是权限表与审计，两处都在数据目录里：必须登记写入租约。
+  // 备份期间改权限，恢复后会被旧快照覆盖回去——用户以为撤销了，实际又回来了。
+  if (action === 'add') {
+    return withWrite(core, 'CLI MCP 权限', () => addAction({ core, audit, clients, flags, rest }));
+  }
+  if (action === 'remove') {
+    return withWrite(core, 'CLI MCP 权限', () => removeAction({ core, audit, rest }));
+  }
 
   fail(`未知子命令：${action}（可用：list / show / add / remove）`);
 }

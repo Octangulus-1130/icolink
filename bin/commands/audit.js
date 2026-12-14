@@ -11,6 +11,7 @@ import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { readAudit } from '../../src/audit/query.js';
 import { buildAuditExport } from '../../src/audit/export.js';
+import { withWrite } from './lease.js';
 
 /** 人类可读的字节数。只用于 CLI 输出，不做精确换算。 */
 function formatBytes(value) {
@@ -153,7 +154,11 @@ export async function commandAudit(argv, { parseArgs }) {
   const dir = core.audit?.dir || '';
 
   if (action === 'status') return auditStatus(core, dir);
-  if (action === 'prune') return auditPrune(core, flags);
+  if (action === 'prune') {
+    // dry-run 只读，不必占租约；带 --yes 才是真的删文件。
+    if (flags.yes !== true) return auditPrune(core, flags);
+    return withWrite(core, 'CLI 审计清理', () => auditPrune(core, flags));
+  }
   if (action === 'export') return auditExport(core, dir, flags);
   return auditList(dir, flags);
 }

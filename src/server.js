@@ -28,8 +28,8 @@ import { createUploadRoutes } from './routes/uploads.js';
 import { createRunRoutes } from './routes/runs.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
-import { safeEqual } from './util.js';
-import { registerActiveProcess } from './data-lease.js';
+import { safeEqual, HOME_DATA_DIR } from './util.js';
+import { acquireWriteLease } from './data-lease.js';
 import { publicRun } from './store/public-shape.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 
@@ -382,14 +382,75 @@ async function openLoginTerminal(harness, cwd) {
  * - 一次最多 400 条，超出明确告诉调用方「还有更多」。
  */
 
-/** 登记数据目录活动；失败只记日志，不阻断服务启动。 */
+/**
+ * 这个 core 的数据目录。
+ *
+ * 优先用 store 的落盘索引，其次会话文件；都没有时退回 `HOME_DATA_DIR`——
+ * 与 MCP 侧同一套判断。测试里的假 core 只带 `get()`，退回默认目录比「不登记」
+ * 更安全：宁可多登记一份，也不要给出一条「因为找不到路径所以跳过」的口子。
+ */
+function dataDirOf(core) {
+  const indexFile = core?.store?.storage?.indexFile;
+  if (typeof indexFile === 'string' && indexFile) return path.dirname(indexFile);
+  const sessionFile = core?.store?.file;
+  if (typeof sessionFile === 'string' && sessionFile) return path.dirname(sessionFile);
+  return HOME_DATA_DIR;
+}
+
+/**
+ * 登记数据目录的写入租约；失败即**拒绝启动**。
+ *
+ * 以前这里失败只写一行日志就继续跑：名册上少了这个进程，备份会以为目录空闲，
+ * 在服务写盘的同时复制出一份混合快照。租约拿不到只有两种原因——维护租约正在
+ * 备份/恢复，或者名册目录不可写；两种都不该「先跑起来再说」。
+ */
 function acquireServerLease(core) {
+  const dataDir = dataDirOf(core);
   try {
-    return registerActiveProcess(path.dirname(core.store.file), '桌面服务');
+    return acquireWriteLease(dataDir, '桌面服务');
   } catch (error) {
-    console.error('[icolink] 数据目录活动登记失败：', error?.message || error);
-    return () => {};
+    if (error?.code === 'DATA_DIR_BUSY') throw error;
+    throw new Error(`无法登记数据目录 ${dataDir}：${error?.message || error}`);
   }
+}
+
+/**
+ * 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动
+ * `action === 'auto'` 的条目——需要人工确认的那些不会自己开跑。
+ * 不 await：恢复要起子进程，让它和首屏探测并行，窗口先能被打开。
+ */
+function startAutoRecovery(core) {
+  if (core.config.settings.autoResume !== true) return;
+  Promise.resolve(core.recovery?.maybeAutoRecover?.())
+    .then((result) => {
+      if (result && !result.skipped && result.done?.length) {
+        const ok = result.done.filter((item) => item.ok).length;
+        console.log(`[icolink] 自动恢复：${ok}/${result.done.length} 次运行已续跑`);
+      }
+    })
+    .catch((error) => console.error('[icolink] 自动恢复失败：', error?.message || error));
+}
+
+/**
+ * 开始监听并等到端口真的绑上。
+ *
+ * 抽出来只为一件事：让 `startServer` 里的租约「取 → try → 失败归还」保持一目了然。
+ */
+function listenOnce(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      const address = server.address();
+      resolve(address && typeof address === 'object' ? address.port : port);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
 }
 
 /**
@@ -618,21 +679,17 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     throw new HttpError(404, '找不到该接口', 'not_found');
   }
 
-  await new Promise((resolve, reject) => {
-    const onError = (error) => {
-      server.off('listening', onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off('error', onError);
-      const address = server.address();
-      if (address && typeof address === 'object') boundPort = address.port;
-      resolve();
-    };
-    server.once('error', onError);
-    server.once('listening', onListening);
-    server.listen(port, host);
-  });
+  // 登记必须**早于监听**：HTTP 一起来就会有写请求，而备份可能正在这个窗口里
+  // 复制目录。触发器与自动恢复也在登记之后才启动，它们同样会写盘。
+  // 拿不到租约（维护中 / 名册不可写）就直接失败，不做「先跑起来再说」。
+  const serverLease = acquireServerLease(core);
+  try {
+    boundPort = await listenOnce(server, port, host);
+  } catch (error) {
+    // 监听失败时进程不会返回实例，close() 也就永远不会被调用：租约在这里还回去。
+    serverLease.release();
+    throw error;
+  }
 
   const url = `http://127.0.0.1:${boundPort}/#t=${token}`;
 
@@ -655,20 +712,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   // 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动
   // `action === 'auto'` 的条目——需要人工确认的那些不会自己开跑。
   // 不 await：恢复要起子进程，让它和首屏探测并行，窗口先能被打开。
-  if (core.config.settings.autoResume === true) {
-    Promise.resolve(core.recovery?.maybeAutoRecover?.())
-      .then((result) => {
-        if (result && !result.skipped && result.done?.length) {
-          const ok = result.done.filter((item) => item.ok).length;
-          console.log(`[icolink] 自动恢复：${ok}/${result.done.length} 次运行已续跑`);
-        }
-      })
-      .catch((error) => console.error('[icolink] 自动恢复失败：', error?.message || error));
-  }
-
-  // 登记「这个数据目录正在被服务端使用」。备份/恢复读这本名册：有活进程时
-  // 拒绝操作，避免不一致快照或恢复后被内存状态重新覆盖。
-  const releaseLease = acquireServerLease(core);
+  startAutoRecovery(core);
 
   // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
@@ -690,7 +734,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       } catch {
         /* 停不下来也要把服务关掉 */
       }
-      releaseLease();
+      serverLease.release();
       const closed = new Promise((resolve) => server.close(resolve));
       // keep-alive 连接不会因为 close() 自己断开：Node 20 上实测会把关闭
       // 一直挂到超时（CI 的 windows-latest · node 20 因此卡满 20 分钟）。

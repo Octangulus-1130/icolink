@@ -5,6 +5,7 @@
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { validateTrigger } from '../../src/triggers/schema.js';
+import { withWrite } from './lease.js';
 export async function commandTriggers(argv, { parseArgs, waitForRun }) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
@@ -42,43 +43,47 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
   }
 
   if (action === 'enable' || action === 'disable') {
-    const result = core.triggers.setEnabled(id, action === 'enable');
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    core.triggerManager.refresh();
-    console.log(`${action === 'enable' ? '已启用' : '已停用'} ${id}。`);
-    return;
+    return withWrite(core, 'CLI 触发器', () => {
+      const result = core.triggers.setEnabled(id, action === 'enable');
+      if (!result.ok) {
+        console.error(result.error);
+        process.exitCode = 1;
+        return;
+      }
+      core.triggerManager.refresh();
+      console.log(`${action === 'enable' ? '已启用' : '已停用'} ${id}。`);
+    });
   }
 
   if (action === 'rm') {
-    const result = core.triggers.remove(id);
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    core.triggerManager.refresh();
-    console.log(`已删除 ${id}。`);
-    return;
+    return withWrite(core, 'CLI 触发器', () => {
+      const result = core.triggers.remove(id);
+      if (!result.ok) {
+        console.error(result.error);
+        process.exitCode = 1;
+        return;
+      }
+      core.triggerManager.refresh();
+      console.log(`已删除 ${id}。`);
+    });
   }
 
   if (action === 'fire') {
     // 手动触发也要等它跑完：这个进程就是编排层，直接退出会把运行掐断。
-    const result = await core.triggerManager.fire(id, {
-      reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
+    // 整段持写入租约——它会一直往运行记录里写，直到运行结束。
+    return withWrite(core, 'CLI 触发器', async () => {
+      const result = await core.triggerManager.fire(id, {
+        reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
+      });
+      if (result.skipped) {
+        console.error(`这次没有启动：${result.reason}`);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`已触发运行 ${result.run.id}，等待结束…`);
+      const final = await waitForRun(core, result.run.id);
+      console.log(`状态 ${final.state}${final.note ? ` · ${final.note}` : ''}`);
     });
-    if (result.skipped) {
-      console.error(`这次没有启动：${result.reason}`);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(`已触发运行 ${result.run.id}，等待结束…`);
-    const final = await waitForRun(core, result.run.id);
-    console.log(`状态 ${final.state}${final.note ? ` · ${final.note}` : ''}`);
-    return;
   }
 
   if (action === 'add') {
@@ -112,38 +117,39 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
       const parsed = Number(value);
       return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
     };
-    const result = core.triggers.create(
-      {
-        name: typeof flags.name === 'string' ? flags.name : '',
-        workflowId,
-        type: typeof flags.type === 'string' ? flags.type : 'manual',
-        enabled: flags.disabled !== true,
-        params,
-        projectId: typeof flags.project === 'string' ? flags.project : '',
-        cwd: typeof flags.cwd === 'string' ? flags.cwd : '',
-        harnesses: list(flags.harnesses),
-        schedule: { everySec: num(flags.every, 900) },
-        files: { paths: list(flags.paths), debounceSec: num(flags.debounce, 30) },
-        limits: {
-          minIntervalSec: num(flags['min-interval'], 60),
-          maxRunsPerHour: num(flags['max-runs'], 6),
+    return withWrite(core, 'CLI 触发器', () => {
+      const result = core.triggers.create(
+        {
+          name: typeof flags.name === 'string' ? flags.name : '',
+          workflowId,
+          type: typeof flags.type === 'string' ? flags.type : 'manual',
+          enabled: flags.disabled !== true,
+          params,
+          projectId: typeof flags.project === 'string' ? flags.project : '',
+          cwd: typeof flags.cwd === 'string' ? flags.cwd : '',
+          harnesses: list(flags.harnesses),
+          schedule: { everySec: num(flags.every, 900) },
+          files: { paths: list(flags.paths), debounceSec: num(flags.debounce, 30) },
+          limits: {
+            minIntervalSec: num(flags['min-interval'], 60),
+            maxRunsPerHour: num(flags['max-runs'], 6),
+          },
+          secret: typeof flags.secret === 'string' ? flags.secret : '',
         },
-        secret: typeof flags.secret === 'string' ? flags.secret : '',
-      },
-      {
-        workflow: core.workflows.get(workflowId),
-        harnessIds: harnessIds(),
-        validate: (trigger, context) => validateTrigger(trigger, context),
-      },
-    );
-    if (!result.ok) {
-      console.error(result.error);
-      process.exitCode = 1;
-      return;
-    }
-    console.log(`已创建触发器 ${result.trigger.id} · ${result.trigger.name}`);
-    console.log('定时与文件监听在桌面端运行时生效；命令行可以用 icolink triggers fire 立刻跑一次。');
-    return;
+        {
+          workflow: core.workflows.get(workflowId),
+          harnessIds: harnessIds(),
+          validate: (trigger, context) => validateTrigger(trigger, context),
+        },
+      );
+      if (!result.ok) {
+        console.error(result.error);
+        process.exitCode = 1;
+        return;
+      }
+      console.log(`已创建触发器 ${result.trigger.id} · ${result.trigger.name}`);
+      console.log('定时与文件监听在桌面端运行时生效；命令行可以用 icolink triggers fire 立刻跑一次。');
+    });
   }
 
   console.error(`未知子命令：${action}（可用：list / add / enable / disable / fire / rm）`);
