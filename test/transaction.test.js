@@ -843,3 +843,92 @@ test('T01 日志把 trash 指向目标目录之外：判 invalid，不执行删�
   assert.equal(read(path.join(victim, 'marker.txt')), 'keep-me');
   assert.equal(fs.existsSync(file), true);
 });
+
+test('T02 暂存目录里多出清单外的文件：拒绝安装，回滚并隔离', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'new');
+  const old = makeVersion(path.join(root, 'data.old-test'), 'old');
+  fs.writeFileSync(path.join(stage, 'extra-injected.txt'), 'not-in-the-backup');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED,
+    stage,
+    old,
+    expect: expectOf(stage, ['marker.txt', 'config.json']), // 清单里没有 extra 那一份
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.ROLLED_BACK, '清单外的内容不能被一起装上');
+  assert.equal(read(path.join(target, 'marker.txt')), 'old');
+  assert.equal(fs.existsSync(path.join(target, 'extra-injected.txt')), false);
+  assert.equal(fs.existsSync(stage), false, '不可信的暂存目录要隔离走');
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('T02 正式目录里多出清单外的目录：判不符，回滚', (t) => {
+  const root = tempDir(t);
+  const target = makeVersion(path.join(root, 'data'), 'new');
+  fs.mkdirSync(path.join(target, 'rogue'));
+  fs.writeFileSync(path.join(target, 'rogue', 'payload.txt'), 'payload');
+  const old = makeVersion(path.join(root, 'data.old-test'), 'old');
+  seedJournal(target, {
+    state: TXN_STATES.NEW_INSTALLED,
+    stage: path.join(root, 'data.stage-gone'),
+    old,
+    expect: expectOf(target, ['marker.txt', 'config.json']),
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.ROLLED_BACK);
+  assert.equal(read(path.join(target, 'marker.txt')), 'old', '只有清单内文件才是「恢复成功」');
+});
+
+test('T02 清单内文件与祖先目录都在时，严格比对不会误伤正常恢复', (t) => {
+  const root = tempDir(t);
+  const target = makeVersion(path.join(root, 'data'), 'new');
+  const old = makeVersion(path.join(root, 'data.old-test'), 'old');
+  // 带子目录的清单：恢复结果里允许存在「祖先目录」，只有多出来的条目才算异常。
+  write(path.join(target, 'artifacts', 'a.json'), '{"a":1}\n');
+  seedJournal(target, {
+    state: TXN_STATES.VERIFIED,
+    stage: path.join(root, 'data.stage-gone'),
+    old,
+    expect: expectOf(target, ['marker.txt', 'config.json', 'artifacts/a.json']),
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.COMMITTED);
+  assert.equal(fs.existsSync(old), false);
+  assert.equal(fs.existsSync(transactionFileFor(target)), false);
+});
+
+test('T01 传入别处目标的 prior 不能跳过恢复：blocked 现场照样拦', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'only-copy');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED,
+    stage,
+    old: path.join(root, 'data.old-test'),
+    expect: expectOf(stage),
+  });
+  const fresh = makeVersion(path.join(root, 'data.stage-new'), 'new');
+  const elsewhere = { state: RECOVERY_STATES.NONE, target: path.join(root, 'other') };
+
+  assert.throws(
+    () =>
+      installDirectory({
+        target,
+        stage: fresh,
+        kind: 'restore',
+        expect: expectOf(fresh),
+        prior: elsewhere,
+      }),
+    /未解决的事务/,
+  );
+  assert.equal(fs.existsSync(file), true);
+  assert.equal(read(file).includes(TXN_STATES.OLD_MOVED), true, '旧日志不能被新事务覆盖');
+});

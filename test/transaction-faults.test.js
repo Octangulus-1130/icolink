@@ -285,4 +285,7 @@ test('T03 安装器：现有旧事务未处理时不覆盖日志', (t) => {
 
   assert.throws(() => installApp(out), /未解决的事务/);
   assert.equal(read(file), before);
+  // 被拒绝时不能把刚展开的暂存目录留在资源目录里：它没有任何日志指向它。
+  const leftovers = fs.readdirSync(path.join(out, 'resources')).filter((name) => name.startsWith('app.new-'));
+  assert.deepEqual(leftovers, [], '安装器要收掉自己造的暂存目录');
 });

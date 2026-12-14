@@ -43,6 +43,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   readSync,
   renameSync,
   rmSync,
@@ -321,9 +322,12 @@ function sha256FileSync(file) {
 }
 
 /**
- * 恢复事务的校验：文件在、是普通文件、大小与哈希都对、路径仍在正式目录里。
+ * 恢复事务的校验：文件在、是普通文件、大小与哈希都对、路径仍在正式目录里，
+ * 并且目录里**没有清单之外的东西**。
  *
  * 只算「存在」是不够的：目录被换过、内容被改过、多出同名链接，都必须在这里失败。
+ * 只查清单内文件同样不够：多出来的文件没有任何哈希能证明它该在那儿，留着就等于
+ * 把「谁都能往暂存目录里塞一个文件」变成「会原样装进正式目录」。
  */
 function verifyRestoreTree(root, expect) {
   const problems = [];
@@ -356,7 +360,63 @@ function verifyRestoreTree(root, expect) {
     }
     if (digest !== String(item.sha256).toLowerCase()) problems.push(`哈希不符 ${item.path}`);
   }
+  // 清单内已经不对时不再走整棵树：报错信息已经够用，而且树可能本来就不全。
+  if (!problems.length) problems.push(...unexpectedEntries(root, files));
   return { ok: problems.length === 0, problems, checked: files.length };
+}
+
+/**
+ * 找出恢复目标里不在清单内的条目。
+ *
+ * 允许的只有两样：清单里的文件，以及它们的祖先目录。其余一律报出来——空目录、
+ * 额外文件、符号链接都不属于这份备份。备份时的 `listFiles()` 只记录普通文件、
+ * 不记录空目录，所以「允许集合」是可复算的，不需要额外存一份树。
+ */
+function unexpectedEntries(root, files) {
+  const expectedFiles = new Set(files.map((item) => String(item.path)));
+  const expectedDirs = new Set();
+  for (const item of files) {
+    const parts = String(item.path).split('/');
+    let rel = '';
+    for (let index = 0; index < parts.length - 1; index += 1) {
+      rel = rel ? `${rel}/${parts[index]}` : parts[index];
+      expectedDirs.add(rel);
+    }
+  }
+  const found = [];
+  const walk = (rel) => {
+    if (found.length >= MAX_PROBLEMS) return;
+    const here = rel ? path.join(root, ...rel.split('/')) : root;
+    let entries;
+    try {
+      entries = readdirSync(here, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (found.length >= MAX_PROBLEMS) return;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) {
+        found.push(`清单外的符号链接 ${child}`);
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (!expectedDirs.has(child)) {
+          found.push(`清单外的目录 ${child}`);
+          continue;
+        }
+        walk(child);
+        continue;
+      }
+      if (!entry.isFile()) {
+        found.push(`清单外的特殊文件 ${child}`);
+        continue;
+      }
+      if (!expectedFiles.has(child)) found.push(`清单外的文件 ${child}`);
+    }
+  };
+  walk('');
+  return found;
 }
 
 function verifyAppTree(root, expect) {
@@ -818,6 +878,15 @@ export function prepareTarget(target, { log = null } = {}) {
   return prior;
 }
 
+/** 收尾旧事务并确认目标可以开新事务；`prior` 只用于复用同一租约内的收尾结果。 */
+function readyForInstall(dir, prior, log) {
+  const ready = prior && prior.target && samePath(prior.target, dir) ? prior : prepareTarget(dir, { log });
+  if (ready.state === RECOVERY_STATES.BLOCKED || ready.state === RECOVERY_STATES.INVALID) {
+    throw new Error(blockedMessage(dir, ready));
+  }
+  return ready;
+}
+
 /**
  * 把 `stage` 换到 `target`，全过程写日志。
  *
@@ -827,10 +896,16 @@ export function prepareTarget(target, { log = null } = {}) {
  *
  * 目标上有 `blocked` / `invalid` 的旧事务时直接抛错，不写新日志覆盖旧日志。
  *
+ * `prior` 只给「刚在同一个维护租约里跑过 `prepareTarget`」的调用方（恢复流程）用：
+ * 大目录按描述符复核要重算全量哈希，连着算两遍纯属浪费。传进来仍然要过同样的
+ * blocked / invalid 判定，而且必须是**同一个目标**的结果——拿别的目录的收尾结果
+ * 来跳过恢复，等于把拦截关掉。
+ *
  * @param {{target: string, stage: string, kind: 'restore'|'update'|'install',
- *          expect: object, log?: (message: string) => void}} options
+ *          expect: object, log?: (message: string) => void,
+ *          prior?: object}} options
  */
-export function installDirectory({ target, stage, kind, expect, log = null }) {
+export function installDirectory({ target, stage, kind, expect, log = null, prior = null }) {
   const dir = path.resolve(target);
   const prepared = path.resolve(stage);
   const describe = validateExpect(kind, expect);
@@ -842,8 +917,10 @@ export function installDirectory({ target, stage, kind, expect, log = null }) {
 
   // 上一次没走完的替换先收尾。收尾失败（blocked / invalid）时必须停在这里：
   // 写一份新日志覆盖旧日志，等于把唯一能说明现场的证据丢掉。
-  const prior = prepareTarget(dir, { log });
-  const trash = [...(prior.pendingCleanup || [])];
+  // 调用方已经收尾过（`prior` 且目标一致）就复用它，避免同一个大目录算两遍哈希；
+  // 判定一条都不跳过。
+  const ready = readyForInstall(dir, prior, log);
+  const trash = [...(ready.pendingCleanup || [])];
 
   mkdirSync(path.dirname(dir), { recursive: true });
   const file = transactionFileFor(dir);

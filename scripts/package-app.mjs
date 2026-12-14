@@ -228,13 +228,27 @@ export function installApp(out) {
 
   // 校验描述符随事务日志落盘：换名后与崩溃后的下一次构建都按这个指纹复核，
   // 不再依赖本次构建进程里的闭包。
-  installDirectory({
-    target: app,
-    stage,
-    kind: 'install',
-    expect: { kind: 'install', fingerprint },
-    log: (message) => console.log(`  ${message}`),
-  });
+  try {
+    installDirectory({
+      target: app,
+      stage,
+      kind: 'install',
+      expect: { kind: 'install', fingerprint },
+      log: (message) => console.log(`  ${message}`),
+    });
+  } catch (error) {
+    // 换名失败时暂存目录是我造的，得由我收掉，否则下次构建只会换一个名字再来一份。
+    // 但只有「正式目录还在」才可以删：旧目录没能放回时，暂存目录可能是唯一的一份
+    // 应用代码，留给人工，别拿清理换掉现场。
+    if (existsSync(app) && existsSync(stage)) {
+      rmSync(stage, { recursive: true, force: true });
+    } else if (existsSync(stage)) {
+      throw new Error(
+        `${error.message}\n暂存目录 ${stage} 与正式目录 ${app} 至少有一个缺了，先按 docs/operations.md「事务恢复」处理，暂时留着这一份。`,
+      );
+    }
+    throw error;
+  }
   return { app, fingerprint };
 }
 

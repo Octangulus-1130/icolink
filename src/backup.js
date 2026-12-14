@@ -412,7 +412,8 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
   // 上一次恢复到一半被杀：先按事务日志收尾（继续换名或把旧目录放回），
   // 再开始这一次。目标被卡住（blocked / invalid）时在暂存前就失败——
   // 不然要先把几 GB 文件复制一遍才发现根本不能动。
-  prepareTarget(target, { log: (message) => console.error(`[icolink] ${message}`) });
+  const say = (message) => console.error(`[icolink] ${message}`);
+  const prior = prepareTarget(target, { log: say });
   const stamp = `${stampOf(now)}-${randomUUID().slice(0, 8)}`;
   const stage = path.join(parent, `${path.basename(target)}.restore-${stamp}`);
   await fs.rm(stage, { recursive: true, force: true });
@@ -439,7 +440,10 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
       stage,
       kind: 'restore',
       expect: { kind: 'restore', files: checked.manifest.files },
-      log: (message) => console.error(`[icolink] ${message}`),
+      log: say,
+      // 上面刚按同一份日志收过尾，这里复用结果：大目录按描述符复核要重算全量
+      // 哈希，没必要在换名之前再算一遍。
+      prior,
     });
     return { restored: checked.manifest.files.length, safetyBackup };
   } catch (error) {
