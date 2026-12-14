@@ -118,13 +118,31 @@
 5. Windows 上「旧目录删不掉」很常见（Electron 占着文件）。此时事务结果记
    `recovered`，日志保留；下一次恢复或更新会重试清理，不影响使用。
 
-## 六、验收读数（2026-12-14，本地 Windows）
+## 六、验收读数
+
+本地（Windows，2026-12-14）：
 
 | 检查 | 结果 |
 | --- | --- |
 | `node --test test/transaction.test.js test/transaction-faults.test.js` | 35 项全部通过（含 8 条故障注入） |
 | `node --test test/backup.test.js` | 16 项全部通过 |
-| 全量单测（分三批） | 1,539 项：1,521 通过 / 0 失败 / 18 跳过 |
+| 全量单测（分三批跑） | 1,539 项：1,521 通过 / 0 失败 / 18 跳过 |
 | `npm run lint` | 0 error / 90 warning（与上一批基线相同） |
-| `npm run deps:check` | 243 模块 / 812 依赖 / 0 环 |
-| 跨平台 CI | 见推送后的运行记录（本文档随后补一行 run id） |
+| `npm run deps:check` | 244 模块 / 817 依赖 / 0 环 |
+| `npm run test:e2e` / `visual:check` | 7/7 通过 / 视觉审计通过 |
+| `format:check` / `check:secrets` | 通过 / 未发现凭据 |
+
+跨平台 CI（推送 `ef2e2e7` 后的 run **49268109115**，8 个作业全绿）：
+
+| 平台 | 单测 | 失败 | 跳过 | 说明 |
+| --- | --- | --- | --- | --- |
+| ubuntu-latest · node 22 | 1,539 | 0 | 13 | F02 / F05 真实注入；F03 / F04 按平台跳过 |
+| macos-latest · node 22 | 1,539 | 0 | 14 | 同上（多一条 macOS 既有的跳过） |
+| windows-latest · node 22 | 1,539 | 0 | 9 | F03 / F04 真实注入；F02 / F05 按平台跳过 |
+| windows-latest · node 20 | 1,539 | 0 | 9 | 同上 |
+
+跳过数的差异正好对应「哪些故障只在某个平台能真实制造」：这不是漏测，每一条跳过
+都会在测试输出里写明原因（CI 日志里可以看到 `# Windows 上 chmod 不生效…` 与
+`# POSIX 上无法在不放弃日志写入的前提下阻止 rename…`）。
+
+作业清单：代码质量基线、测试 ×4、浏览器冒烟、视觉审计、依赖漏洞检查。

@@ -563,7 +563,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 [`transaction-recovery-2026-12-14.md`](transaction-recovery-2026-12-14.md)。
 
 读数：单测 1,539（1,521 通过 / 18 跳过）、`lint` 0 error / 90 warning、
-`deps:check` 243 模块 / 812 依赖 / 0 环。
+`deps:check` 244 模块 / 817 依赖 / 0 环；CI run 49268109115 八项全绿
+（1,539 项，三平台 0 失败）。
 
 **明确没做**：目录级 `fsync` 与 Windows 持久性差异（T08 单独做）；本地故障注入
 不能代替真实断电验证，文档已按这个口径改写。
