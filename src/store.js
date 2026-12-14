@@ -311,14 +311,14 @@ export class Store {
     return {
       schema: RUN_SCHEMA,
       ...run,
-      prompt: redact(run.prompt).slice(0, 4000),
+      prompt: redact(String(run.prompt || '')).slice(0, 4000),
       note: redact(String(run.note || '')),
       // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
       // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
       events: Array.isArray(run.events) ? run.events.map(redactFields) : run.events,
       failures: Array.isArray(run.failures) ? run.failures.map(redactFields) : run.failures,
       retry: run.retry ? redactFields(run.retry) : run.retry,
-      steps: run.steps.map((step) => ({
+      steps: (Array.isArray(run.steps) ? run.steps : []).map((step) => ({
         ...redactFields(step),
         // failure 是嵌套对象，redactFields 只洗顶层字符串；reason 走一次脱敏，
         // 免得将来某个 kind 的说明回填了原始报文。
@@ -412,7 +412,7 @@ export class Store {
           ? input.projectId
           : '',
       cwd: input.cwd,
-      harnessIds: [...input.harnessIds],
+      harnessIds: Array.isArray(input.harnessIds) ? [...input.harnessIds] : [],
       // 统一状态：创建即 PENDING，交给调度器时转 QUEUED。
       state: STATES.PENDING,
       // 只有 COMPLETED 才写 outcome；其余终态由 state 本身说明问题。
@@ -758,7 +758,7 @@ export class Store {
       const finalState = run.cancelled ? STATES.CANCELLED : STATES.FAILED;
       const reason = run.cancelled ? '已停止' : note;
       const endedAt = nowIso();
-      for (const step of run.steps) {
+      for (const step of Array.isArray(run.steps) ? run.steps : []) {
         if (!isActive(step.state)) continue;
         this.#record(run, 'step', step, step.cancelled || run.cancelled ? STATES.CANCELLED : STATES.FAILED, {
           reason: 'orphan',
@@ -824,15 +824,17 @@ export class Store {
         // 侧栏按项目筛选（P-309）读的是这条列表，不是落盘索引；
         // 少这一项，界面会永远显示「这个项目还没有会话」。
         projectId: run.projectId || '',
+        // 重跑查重要按父运行筛选；摘要行缺这个字段会让查重永远落空。
+        parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,
         state: run.state,
         outcome: run.outcome || null,
         createdAt: run.createdAt,
         updatedAt: run.updatedAt || run.createdAt,
         endedAt: run.endedAt,
-        prompt: run.prompt.slice(0, 120),
-        title: summarizeTitle(run.prompt),
-        harnessIds: [...run.harnessIds],
-        stepCount: run.steps.length,
+        prompt: String(run.prompt || '').slice(0, 120),
+        title: summarizeTitle(run.prompt || ''),
+        harnessIds: Array.isArray(run.harnessIds) ? [...run.harnessIds] : [],
+        stepCount: Array.isArray(run.steps) ? run.steps.length : 0,
       }));
   }
 
@@ -918,7 +920,7 @@ export class Store {
   updateStep(runId, stepId, patch) {
     const run = this.runs.get(runId);
     if (!run) return null;
-    const step = run.steps.find((item) => item.id === stepId);
+    const step = (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId);
     if (!step) return null;
     if (patch.state) {
       this.#record(run, 'step', step, normalizeState(patch.state, step.state), {
@@ -983,7 +985,7 @@ export class Store {
   appendOutput(runId, stepId, text, stream = 'out') {
     const run = this.runs.get(runId);
     if (!run) return;
-    const step = run.steps.find((item) => item.id === stepId);
+    const step = (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId);
     if (!step) return;
     const chunk = String(text ?? '');
     if (!chunk) return;

@@ -18,7 +18,7 @@ export const QUERY_TOOLS = {
     const run = resolved.run;
     setRun(run);
     const outputs = {};
-    for (const step of run.steps) outputs[step.id] = step.output;
+    for (const step of Array.isArray(run.steps) ? run.steps : []) outputs[step.id] = step.output;
     if (run.synthesis) outputs[run.synthesis.id] = run.synthesis.output;
     return done(formatRun(run, outputs));
   },

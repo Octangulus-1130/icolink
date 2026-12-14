@@ -437,7 +437,9 @@ function getRun(req, res, { core, runId }) {
   const run = core.store.get(runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const outputs = {};
-  for (const step of run.steps) outputs[step.id] = String(step.output || '').slice(0, 6000);
+  for (const step of Array.isArray(run.steps) ? run.steps : []) {
+    outputs[step.id] = String(step.output || '').slice(0, 6000);
+  }
   sendJson(res, 200, {
     run: publicRun(run),
     outputs,

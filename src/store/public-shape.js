@@ -166,9 +166,9 @@ export function publicRun(run) {
     envPolicy: run.envPolicy || {},
     // 单个 Agent 的失败与整个任务失败是两件事：前者收进 failures，
     // 后者由 state=FAILED 表达。前端不该再把所有 step 失败都算成任务失败。
-    failures: (run.failures || []).map((item) => ({ ...item })),
+    failures: Array.isArray(run.failures) ? run.failures.map((item) => ({ ...item })) : [],
     // 只带最近 24 条：够界面画出「谁失败了、换谁重试」，又不至于每次快照重传全程。
-    events: (run.events || []).slice(-24).map(publicEvent).filter(Boolean),
+    events: Array.isArray(run.events) ? run.events.slice(-24).map(publicEvent).filter(Boolean) : [],
     // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
     // 让人能解释「为什么最终答案是另一个 Harness 给的」。
     retry: run.retry ? { ...run.retry } : null,

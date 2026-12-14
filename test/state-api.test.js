@@ -52,12 +52,15 @@ function fakeRun(id) {
   };
 }
 
-async function boot(t, runs) {
+async function boot(t, runs, summaries = null) {
   const dir = tempDir(t);
   const token = 'state-api-token';
   const core = {
     store: {
-      list: () => runs,
+      // 生产里的 list() 返回摘要行（没有 steps）；get() 才拿完整记录。
+      // 测试默认让 list 返回完整记录，专门用 summaries 参数模拟摘要形态。
+      list: () => summaries || runs,
+      get: (id) => runs.find((run) => run.id === id) || null,
       file: path.join(dir, 'sessions.json'),
     },
     config: {
@@ -90,6 +93,36 @@ test('H1 /api/state 发 publicRun：带 outputLength，不带 steps[].output', a
   assert.equal(data.runs[0].steps[0].outputLength, OUTPUT.length);
   assert.equal('output' in data.runs[0].steps[0], false, '投影里不应再带正文');
   assert.equal(text.includes('TOP-SECRET-OUTPUT'), false, '响应体里不应出现正文');
+});
+
+test('H1 /api/state 对摘要行先取完整记录，保留步骤元数据', async (t) => {
+  const full = fakeRun('run_state03');
+  const summary = {
+    id: full.id,
+    mode: full.mode,
+    projectId: full.projectId,
+    state: full.state,
+    outcome: full.outcome || null,
+    createdAt: full.createdAt,
+    updatedAt: full.createdAt,
+    endedAt: null,
+    prompt: '整理一下这次改动',
+    title: '整理一下这次改动',
+    harnessIds: ['claude'],
+    stepCount: 1,
+  };
+  const { base, token } = await boot(t, [full], [summary]);
+
+  const response = await fetch(`${base}/api/state`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 200);
+  const text = await response.text();
+  const data = JSON.parse(text);
+
+  assert.equal(data.runs[0].steps.length, 1, '摘要行必须按 id 取回完整记录再投影');
+  assert.equal(data.runs[0].steps[0].outputLength, OUTPUT.length);
+  assert.equal(text.includes('TOP-SECRET-OUTPUT'), false, '投影后仍不能带正文');
 });
 
 test('H1 /api/state 仍然需要令牌', async (t) => {

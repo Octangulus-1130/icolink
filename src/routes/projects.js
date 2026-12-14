@@ -73,7 +73,7 @@ export function createProjectRoutes({ core, withExportLock }) {
         for (const entry of core.store.list(40)) {
           if (entry.projectId !== projectId) continue;
           const run = core.store.get(entry.id);
-          if (!run?.graph?.tasks) continue;
+          if (!Array.isArray(run?.graph?.tasks)) continue;
           for (const task of run.graph.tasks) {
             rows.push({
               runId: run.id,

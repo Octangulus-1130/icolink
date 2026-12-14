@@ -482,7 +482,7 @@ function syncRunControls() {
   // 免得它一会儿出现一会儿消失，把下面的最近记录顶来顶去。
   ui.newBtn.disabled = !state.run;
 
-  const participants = state.run ? state.run.steps.length + (state.run.synthesis ? 1 : 0) : 0;
+  const participants = state.run ? (state.run.steps?.length || 0) + (state.run.synthesis ? 1 : 0) : 0;
   ui.boardBtn.hidden = participants === 0;
   if (participants) ui.boardCount.textContent = String(participants);
 

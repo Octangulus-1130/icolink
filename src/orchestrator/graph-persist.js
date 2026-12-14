@@ -17,7 +17,7 @@
 export function persistGraph({ runId, outcome, nodeMap = null, store, setOutcome }) {
   const snapshot = outcome?.graph?.snapshot?.();
   if (!snapshot) return;
-  const tasks = snapshot.tasks.map((task) => ({
+  const tasks = (Array.isArray(snapshot.tasks) ? snapshot.tasks : []).map((task) => ({
     ...task,
     ok: task.status === 'COMPLETED',
   }));

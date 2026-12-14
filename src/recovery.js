@@ -770,7 +770,7 @@ export class RecoveryManager {
 
   /** 把检查点里的节点状态与设计图回灌进运行记录。 */
   #rehydrate(run, checkpoint) {
-    const tasks = checkpoint.tasks.map((task) => ({
+    const tasks = (Array.isArray(checkpoint.tasks) ? checkpoint.tasks : []).map((task) => ({
       ...task,
       // 恢复前把中断中的节点标成失败：否则续跑会把它当成「还在跑」而阻塞下游。
       status: task.status === 'RUNNING' || task.status === 'RETRYING' ? 'FAILED' : task.status,

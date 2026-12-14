@@ -561,7 +561,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 必须是 publicRun 投影，不能直接发原始记录：steps[].output 单步上限
         // 2 MB，而界面每 3 秒轮询一次、拿到的只是列表摘要。正文走 chunk 事件与
         // /api/runs/:id/steps/:stepId/output 按需读取。
-        runs: core.store.list(40).map(publicRun),
+        // store.list() 返回的是侧栏摘要行（没有 steps）。这里必须按 id 取回
+        // 完整记录再投影，否则 publicRun 会把摘要当成完整 run：要么 500，
+        // 要么把步骤元数据丢成空数组。记录文件缺失时退回摘要行，至少不崩。
+        runs: core.store.list(40).map((summary) => {
+          const full = typeof core.store.get === 'function' ? core.store.get(summary.id) : null;
+          return publicRun(full || summary);
+        }),
         defaults: {
           cwd: settings.workspaceRoots[0],
           // 导出默认落点（P-307）：界面把它显示出来，用户不必去猜文件在哪。

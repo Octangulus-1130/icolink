@@ -912,7 +912,7 @@ export class Orchestrator {
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
     // abort 处理，由 runner 回报 CANCELLED。
     const at = nowIso();
-    for (const step of run.steps) {
+    for (const step of Array.isArray(run.steps) ? run.steps : []) {
       if (step.state !== STATES.PENDING && step.state !== STATES.QUEUED) continue;
       this.store.updateStep(runId, step.id, {
         state: STATES.CANCELLED,
@@ -1623,7 +1623,7 @@ export class Orchestrator {
    */
   #writeGraphSnapshot(runId, snapshot, nodeMap = null) {
     if (!snapshot) return;
-    const tasks = snapshot.tasks.map((task) => ({
+    const tasks = (Array.isArray(snapshot.tasks) ? snapshot.tasks : []).map((task) => ({
       ...task,
       ok: task.status === STATES.COMPLETED,
     }));

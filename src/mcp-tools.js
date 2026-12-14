@@ -202,7 +202,7 @@ export function formatRun(run, outputs = {}) {
     `目录：${run.cwd}`,
   ];
   if (run.note) lines.push(`说明：${run.note}`);
-  for (const step of run.steps) {
+  for (const step of Array.isArray(run.steps) ? run.steps : []) {
     lines.push('', `--- ${step.name} · ${step.state}${step.error ? ` · ${step.error}` : ''} ---`);
     lines.push(String(outputs[step.id] || step.output || '（无输出）').slice(0, 8000));
   }

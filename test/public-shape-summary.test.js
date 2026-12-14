@@ -23,3 +23,9 @@ test('摘要记录缺少 harnessIds 时返回空数组', () => {
   const view = publicRun({ ...summary, harnessIds: undefined });
   assert.deepEqual(view.harnessIds, []);
 });
+
+test('events/failures 不是数组时按空数组投影', () => {
+  const view = publicRun({ ...summary, events: {}, failures: {} });
+  assert.deepEqual(view.events, []);
+  assert.deepEqual(view.failures, []);
+});

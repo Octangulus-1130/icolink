@@ -745,7 +745,7 @@ async function restoreActiveRun() {
     // beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是「没在跑」。
     // 这里补一次，否则接回现场的头一秒发送按钮是亮的。
     composerController.refresh();
-    for (const step of data.run.steps) {
+    for (const step of Array.isArray(data.run?.steps) ? data.run.steps : []) {
       const text = (data.outputs && data.outputs[step.id]) || '';
       if (!text) continue;
       channelsController.replaceChannelText(step.id, text);

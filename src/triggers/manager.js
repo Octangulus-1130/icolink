@@ -396,7 +396,8 @@ export class TriggerManager {
       });
       if (preview.ok) {
         plan = preview.plan;
-        const harnesses = plan.harnessIds.length ? plan.harnessIds.join('、') : '未指定';
+        const harnesses =
+          Array.isArray(plan.harnessIds) && plan.harnessIds.length ? plan.harnessIds.join('、') : '未指定';
         add(
           'ok',
           '权限与模板',

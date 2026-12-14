@@ -270,7 +270,8 @@ function previewFacts(summary) {
   };
   // 有任务图时启动固定按图执行（lead）；这一条由服务端计划给出，不是猜的。
   fact(t('模式'), summary.mode === 'lead' ? t('按任务图执行（lead 模式）') : summary.mode || t('未指定'));
-  if (summary.harnessIds.length) fact(t('候选执行者'), summary.harnessIds.join('、'));
+  if (Array.isArray(summary.harnessIds) && summary.harnessIds.length)
+    fact(t('候选执行者'), summary.harnessIds.join('、'));
   if (summary.autoAssigned) {
     fact(t('自动分配'), t('{n} 个任务没有指定执行者，由编排层在候选里分配', { n: summary.autoAssigned }));
   }

@@ -614,12 +614,12 @@ function applyRun(run) {
   state.run = run;
   state.currentRunId = run.id;
 
-  for (const step of run.steps) channelsController.syncChannel(step);
+  for (const step of Array.isArray(run.steps) ? run.steps : []) channelsController.syncChannel(step);
   channelsController.syncChannelLayout(run);
   channelsController.syncSynthesis(run);
   renderRunViews(run);
 
-  const hasSteps = run.steps.length > 0;
+  const hasSteps = Array.isArray(run.steps) && run.steps.length > 0;
   // 只要这个 run 已经建立就让出舞台，不再等第一个字符到达——
   // 否则排队那几秒里中央还挂着模式说明，看着像没发出去。
   ui.emptyState.hidden = true;
