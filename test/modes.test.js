@@ -459,6 +459,60 @@ test('T-102 圆桌：最大轮数 12 时轮次编号与步数完全一致', asyn
   assert.equal(Math.max(...run.steps.map((step) => step.round)), run.rounds);
 });
 
+test('R05 圆桌预算降级：不再开新轮、不是取消、按降级计划跳过汇总', async (t) => {
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const calls = [];
+  const env = bench(t, {
+    harnesses,
+    execute: async ({ harness, prompt }) => {
+      calls.push({ id: harness.id, synth: String(prompt || '').includes(SYNTH_MARK) });
+      // 每人 600 字：第 1 轮结束时累计 1200 字，超过 1000 的上限。
+      return ok(harness, `${harness.name}：${'论'.repeat(596)}`);
+    },
+  });
+  const run = await env.run({
+    prompt: '讨论一下',
+    mode: 'roundtable',
+    rounds: 4,
+    synthesize: true,
+    budget: { policy: 'degrade', limits: { maxOutputChars: 1000 } },
+  });
+
+  assert.equal(calls.length, 2, '第 1 轮跑完就降级，不再开第 2 轮');
+  assert.equal(run.steps.length, 2);
+  assert.ok(!run.cancelled, '降级不是取消');
+  assert.equal(
+    calls.filter((item) => item.synth).length,
+    0,
+    'maxOutputChars 的降级计划要求跳过汇总，策略层必须照办',
+  );
+  assert.match(String(run.note), /预算用尽/);
+  assert.match(String(run.note), /跳过最终汇总/);
+});
+
+test('R05 圆桌预算停止：标记取消，不再派发也不汇总', async (t) => {
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const calls = [];
+  const env = bench(t, {
+    harnesses,
+    execute: async ({ harness, prompt }) => {
+      calls.push({ id: harness.id, synth: String(prompt || '').includes(SYNTH_MARK) });
+      return ok(harness, `${harness.name}：${'论'.repeat(596)}`);
+    },
+  });
+  const run = await env.run({
+    prompt: '讨论一下',
+    mode: 'roundtable',
+    rounds: 4,
+    synthesize: true,
+    budget: { policy: 'stop', limits: { maxOutputChars: 1000 } },
+  });
+
+  assert.equal(run.cancelled, true, '停止策略要标记取消');
+  assert.equal(calls.filter((item) => item.synth).length, 0, '停止之后不能再起汇总');
+  assert.match(String(run.note), /停止策略/);
+});
+
 /* ── 主管 ───────────────────────────────────────────── */
 
 const plan = (tasks) => `这是分工：\n${JSON.stringify({ subtasks: tasks })}\n完毕`;

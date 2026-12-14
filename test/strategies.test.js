@@ -214,3 +214,90 @@ test('圆桌：轮次预算闸门拒绝时整场结束', async () => {
   assert.equal(gated, 2, '每轮开跑前都要过一次闸门');
   assert.equal(ran, 1, '被拒绝之后不再派发');
 });
+
+test('R05 圆桌：预算降级后不再开新轮，把已有产出交给汇总收尾', async () => {
+  let gated = 0;
+  const rounds = [];
+  const synthesized = [];
+  const { runRoundtable } = await import('../src/orchestrator/strategies.js');
+  await runRoundtable({
+    harnesses: [h('a'), h('b')],
+    prompt: '讨论',
+    rounds: 4,
+    synthesize: true,
+    synthesizer: h('a'),
+    settings: {},
+    runStep: async (harness, options) => {
+      rounds.push({ id: harness.id, round: options.round });
+      return { state: STATES.COMPLETED, output: `${harness.id} 第 ${options.round} 轮` };
+    },
+    runSynthesis: async (author, list) => {
+      synthesized.push({ author: author.id, count: list.length });
+    },
+    budgetGate: async () => {
+      gated += 1;
+      // 第 1 轮开跑前放行，第 2 轮开跑前降级。
+      return gated < 2 ? { action: 'continue' } : { action: 'degrade' };
+    },
+    noteRound: () => {},
+    isCancelled: () => ({ state: STATES.RUNNING }),
+    onNote: () => {},
+  });
+
+  assert.deepEqual(
+    rounds.map((item) => item.round),
+    [1, 1],
+    '降级之后不再开第 2 轮',
+  );
+  assert.deepEqual(synthesized, [{ author: 'a', count: 2 }], '已有的一轮产出仍要收尾汇总');
+});
+
+test('R05 圆桌：降级发生在第一轮（还没有产出）时不汇总', async () => {
+  let ran = 0;
+  const { runRoundtable } = await import('../src/orchestrator/strategies.js');
+  await runRoundtable({
+    harnesses: [h('a')],
+    prompt: '讨论',
+    rounds: 3,
+    synthesize: true,
+    synthesizer: h('a'),
+    settings: {},
+    runStep: async () => {
+      ran += 1;
+      return { state: STATES.COMPLETED, output: 'ok' };
+    },
+    runSynthesis: async () => assert.fail('没有产出时不该汇总'),
+    budgetGate: async () => ({ action: 'degrade' }),
+    noteRound: () => {},
+    isCancelled: () => ({ state: STATES.RUNNING }),
+    onNote: () => {},
+  });
+  assert.equal(ran, 0, '降级在第一轮开跑前就生效');
+});
+
+test('R05 圆桌：停止策略不汇总（与降级区分开）', async () => {
+  let gated = 0;
+  let ran = 0;
+  const { runRoundtable } = await import('../src/orchestrator/strategies.js');
+  await runRoundtable({
+    harnesses: [h('a')],
+    prompt: '讨论',
+    rounds: 3,
+    synthesize: true,
+    synthesizer: h('a'),
+    settings: {},
+    runStep: async () => {
+      ran += 1;
+      return { state: STATES.COMPLETED, output: 'ok' };
+    },
+    runSynthesis: async () => assert.fail('停止策略不做汇总'),
+    budgetGate: async () => {
+      gated += 1;
+      return gated < 2 ? { action: 'continue' } : { action: 'stop' };
+    },
+    noteRound: () => {},
+    isCancelled: () => ({ state: STATES.RUNNING }),
+    onNote: () => {},
+  });
+  assert.equal(ran, 1);
+});

@@ -61,6 +61,12 @@ export async function runRelay({ harnesses, prompt, runStep, onNote, isCancelled
 /**
  * 圆桌：每轮把其他人上一轮的发言喂进来，让 Agent 互相回应而不是各写各的。
  * 全员给出 [共识] 时提前收束，避免为了跑满轮次而重复劳动。
+ *
+ * 预算三态在这里的落点：
+ * - `stop` / `pause`：运行已经取消或挂起，既不从开新轮，也不做汇总；
+ * - `degrade`：不再开新轮，但**保留已经跑出来的结果**交回汇总。
+ *   汇总做不做由预算的降级计划（`skipSynthesis`）决定，策略层不替它决定——
+ *   以前这里直接 return，等于把「用已有产出收尾」变成了「连收尾都省了」。
  */
 export async function runRoundtable({
   harnesses,
@@ -77,6 +83,7 @@ export async function runRoundtable({
   onNote,
 }) {
   let lastResults = [];
+  let degraded = false;
   for (let round = 1; round <= rounds; round += 1) {
     // 轮数是「已经开始的轮数」，在这一轮开跑前报，才能在开跑前就判超限。
     const budget = budgetGate ? { noteRound } : null;
@@ -84,8 +91,11 @@ export async function runRoundtable({
       budget.noteRound(round);
 
       const gate = await budgetGate();
-      // degrade 与 stop 都不再开新轮次；区别由编排层记在步骤与运行说明里。
-      if (gate.action !== 'continue') return;
+      if (gate.action !== 'continue') {
+        if (gate.action !== 'degrade') return;
+        degraded = true;
+        break;
+      }
     }
     const previous = lastResults;
     const results = await Promise.all(
@@ -159,5 +169,10 @@ export async function runRoundtable({
       break;
     }
   }
-  if (synthesize) await runSynthesis(synthesizer, lastResults, prompt, harnesses);
+  // 降级发生在第一轮且没有任何产出时不做汇总：那只会把「预算用尽」的说明
+  // 覆盖成「没有可汇总的有效产出」，用户反而看不出发生了什么。
+  const nothingToWrapUp = degraded && lastResults.length === 0;
+  if (synthesize && !nothingToWrapUp) {
+    await runSynthesis(synthesizer, lastResults, prompt, harnesses);
+  }
 }
