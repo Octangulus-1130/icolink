@@ -421,6 +421,14 @@ export class IdempotencyStore {
       const acquired = this.#acquireClaimLock(lock);
       if (!acquired.ok) return { pending: true };
       token = acquired.token;
+      // 锁前查到的可能是陈旧结果：另一个进程可能刚好在这两步之间提交了
+      // 同一个键。拿到锁必须**重新读一遍**，确认仍未命中才写 pending；
+      // 只凭锁前的查询结果写占位，会让一次已完成的提交被第二次派发。
+      const again = this.lookup(key, hash);
+      if (again) {
+        this.#releaseFileLock(lock, token);
+        return again;
+      }
     }
     this.pending.set(key, {
       hash: hash || '',

@@ -38,6 +38,7 @@ export function createSynthesisAttempt(deps) {
     sandboxPolicy,
     limitsPolicy,
     settings,
+    cwdGuard,
   } = deps;
 
   const attempt = async ({
@@ -113,6 +114,8 @@ export function createSynthesisAttempt(deps) {
             ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
             : ''),
         cwd: run.cwd,
+        // 汇总也是一次真实 spawn，必须与 worker 一样在启动前复核工作目录。
+        cwdGuard: () => cwdGuard(runId),
         timeoutMs: stepTimeoutMs(run, author, settings?.defaultTimeoutMs),
         signal: controller.signal,
         secrets: secretsFor(author),

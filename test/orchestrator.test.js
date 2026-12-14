@@ -1737,6 +1737,50 @@ test('N03 任务图协调器还在时，停止请求不提前终结运行', (t) 
   assert.equal(settled.state, 'CANCELLED', '没有协调器时才由 cancel 收尾');
 });
 
+test('N16 预算 degrade 记跳过，不把任务判成失败或取消', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-degrade-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const started = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '做 A', assignedHarness: 'a' },
+              { id: 't2', description: '做 B', assignedHarness: 'b', dependencies: ['t1'] },
+              { id: 't3', description: '做 C', assignedHarness: 'a', dependencies: ['t2'] },
+            ],
+          }),
+        };
+      }
+      started.push(harness.id);
+      return { ...okStep(harness), output: 'x'.repeat(600) };
+    },
+  });
+
+  const run = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+    budget: { policy: 'degrade', limits: { maxOutputChars: 1000 } },
+  });
+  const done = await waitRun(store, run.id);
+
+  assert.notEqual(done.state, 'CANCELLED', '降级不是取消');
+  const tasks = done.graph.tasks;
+  assert.equal(tasks[2].skipped, true, '超出预算的节点应记跳过');
+  assert.equal(tasks[2].status, 'COMPLETED', '跳过不是失败，否则下游会被错误阻断');
+  assert.equal(started.length, 2, '降级后不再启动新 Harness');
+});
+
 test('O-209 有争议的条目不能直接标成已确认', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knc-'))];
   t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));

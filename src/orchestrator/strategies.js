@@ -41,10 +41,15 @@ export async function runRelay({ harnesses, prompt, runStep, onNote, isCancelled
     if (result.output && String(result.output).trim()) {
       previous = result.output;
       previousName = harness.name;
-    } else if (result.reason === 'budget_exceeded') {
+    } else if (result.reason === 'budget_exceeded' || result.reason === 'budget_degraded') {
       // 预算收口与「跑挂」不是一回事：前者是「不再往下派」，后者是「这一棒没成功」。
-      // 都写成「没有产出」会让用户以为模型出了问题。
-      onNote('预算用尽，已按降级策略用已有产出收尾（接力未跑完）');
+      // 都写成「没有产出」会让用户以为模型出了问题。stop 与 degrade 都要说清，
+      // 但 degrade 的说明里不能出现「取消」。
+      onNote(
+        result.reason === 'budget_degraded'
+          ? '预算用尽，已按降级策略用已有产出收尾（接力未跑完）'
+          : '预算用尽，已按停止策略用已有产出收尾（接力未跑完）',
+      );
       return;
     } else if (isTerminal(result.state) && result.state !== STATES.COMPLETED) {
       onNote(`${harness.name} 没有产出，接力在这里停下`);
@@ -78,7 +83,9 @@ export async function runRoundtable({
     if (budget) {
       budget.noteRound(round);
 
-      if (!(await budgetGate())) return;
+      const gate = await budgetGate();
+      // degrade 与 stop 都不再开新轮次；区别由编排层记在步骤与运行说明里。
+      if (gate.action !== 'continue') return;
     }
     const previous = lastResults;
     const results = await Promise.all(

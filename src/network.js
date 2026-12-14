@@ -106,11 +106,11 @@ export const NETWORK_BEHAVIOR = [
     id: 'update-download',
     kind: 'remote',
     module: 'update.js',
-    target: 'codeload.github.com',
+    target: 'github.com / objects.githubusercontent.com',
     trigger: 'apply-update-button',
     note: {
-      zh: '点了「更新到 x.y.z」之后才下载 zipball，校验域名与体积后覆盖安装目录。',
-      en: 'Only after you press “Update to x.y.z”: downloads the zipball, checks domain and size, then replaces the install directory.',
+      zh: '点了「更新到 x.y.z」之后才下载三件发布资产：SHA256SUMS.txt、SHA256SUMS.txt.sig 与 icolink-<版本>-update.zip（经 GitHub 的下载地址与 CDN 重定向）。先验证 Ed25519 清单签名，再核对 ZIP 的 SHA-256，最后只替换应用代码目录；任何一步失败都不会安装。',
+      en: 'Only after you press “Update to x.y.z”: downloads three release assets — SHA256SUMS.txt, SHA256SUMS.txt.sig and icolink-<version>-update.zip (via GitHub download URLs and CDN redirects). It verifies the Ed25519 manifest signature, then the ZIP SHA-256, and only replaces the application code directory; any failure aborts the install.',
     },
   },
   {

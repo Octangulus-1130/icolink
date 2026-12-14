@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -167,6 +167,42 @@ function runLifecycle(script, patch = {}, extra = {}) {
     ...extra,
   });
 }
+
+test('N15 spawn 前复核工作目录：授权失效时拒绝启动', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cwd-guard-'));
+  const marker = path.join(dir, 'started.txt');
+  try {
+    const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`;
+    const result = await executeHarness({
+      harness: lifecycleHarness(script),
+      prompt: 'hi',
+      cwd: dir,
+      envPassthrough: [],
+      // 模拟：授权之后目录被换成指向工作区外的链接。
+      cwdGuard: () => {
+        throw new Error('该目录不在允许的工作目录范围内');
+      },
+    });
+    assert.equal(result.state, 'FAILED');
+    assert.equal(result.reason, 'cwd_changed');
+    assert.match(result.error, /工作目录授权已失效/);
+    assert.equal(existsSync(marker), false, '复核失败时不能启动子进程');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('N17 跨 chunk 的 UTF-8 汉字不会被拆成替换字符', async () => {
+  const script = [
+    'const b = Buffer.from("中文测试", "utf8");',
+    'process.stdout.write(b.subarray(0, 2));',
+    'setTimeout(() => process.stdout.write(b.subarray(2)), 20);',
+  ].join('');
+  const result = await runLifecycle(script);
+  assert.equal(result.state, 'COMPLETED');
+  assert.equal(result.output.trim(), '中文测试');
+  assert.doesNotMatch(result.output, /\uFFFD/, '不能出现解码替换字符');
+});
 
 test('S-103 正常退出：reason 是 ok', async () => {
   const result = await runLifecycle('process.stdout.write("done\\n")');

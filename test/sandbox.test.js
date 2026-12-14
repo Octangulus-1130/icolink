@@ -379,4 +379,17 @@ test('A-409 参数构造：sandbox-exec 必须把 cwd 内的只读路径重新 d
   });
   const denyLines = outside.args[1].match(/\(deny file-write\* \(subpath/g) || [];
   assert.equal(denyLines.length, 0, '祖先目录不该被 deny（会把 cwd 一起锁成只读）');
+
+  // `..secret` 是 cwd 下的合法子目录，不是父目录；按 startsWith('..') 判断
+  // 会把它漏出 denyWriteRoots，嵌套共享目录又变成可写。
+  const dotted = path.join(CWD, '..secret');
+  const nested = buildSandboxLaunch({
+    mechanism: 'sandbox-exec',
+    mechanismPath: '/usr/bin/sandbox-exec',
+    command: 'claude',
+    args: [],
+    cwd: CWD,
+    readOnlyRoots: [dotted],
+  });
+  assert.ok(nested.args[1].includes(dotted.replace(/\\/g, '\\\\')), '`..secret` 必须纳入只读约束');
 });

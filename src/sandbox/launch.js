@@ -26,10 +26,12 @@ export const BUILDABLE_MECHANISMS = Object.freeze(['bwrap', 'sandbox-exec']);
  *
  * `/lib64`、`/sbin` 在部分发行版不存在：用 `--ro-bind-try`，缺了也不报错。
  */
-/** 严格后代判定：`rel !== ''` 排除自身，`..` 排除祖先与旁系。 */
+/** 严格后代判定：`rel !== ''` 排除自身，`..` 只排除真正的父目录。 */
 function isWithin(cwd, root) {
   const rel = path.relative(cwd, root);
-  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  // 不能写成 rel.startsWith('..')：`..secret` 是合法子目录名，不是父目录。
+  // 按 `..` + 分隔符判断，才只挡住祖先与旁系。
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {

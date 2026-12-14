@@ -40,7 +40,7 @@ function harness({ policy = BUDGET_POLICIES.STOP, limits = {} } = {}) {
 
 test('闸门：没设预算时直接放行', async () => {
   const { gate } = harness();
-  assert.equal(await gate.gate('r1'), true);
+  assert.deepEqual(await gate.gate('r1'), { action: 'continue' });
 });
 
 test('闸门：degrade 只收口，不标记取消', async () => {
@@ -49,7 +49,7 @@ test('闸门：degrade 只收口，不标记取消', async () => {
     limits: { maxOutputChars: 1000 },
   });
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
-  assert.equal(await gate.gate('r1'), false, '降级要真的不再开新任务');
+  assert.deepEqual(await gate.gate('r1'), { action: 'degrade' }, '降级要真的不再开新任务');
   assert.equal(runs.get('r1').cancelled, undefined, 'degrade 不是取消');
   assert.ok(
     patches.some((patch) => /预算用尽/.test(patch.note || '')),
@@ -60,7 +60,7 @@ test('闸门：degrade 只收口，不标记取消', async () => {
 test('闸门：stop 标记取消并 abort 在跑的控制器', async () => {
   const { gate, runs, aborted, runAborted, budgets } = harness({ limits: { maxOutputChars: 1000 } });
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
-  assert.equal(await gate.gate('r1'), false);
+  assert.deepEqual(await gate.gate('r1'), { action: 'stop' });
   assert.equal(runs.get('r1').cancelled, true);
   assert.equal(runs.get('r1').reason, 'budget_exceeded');
   assert.equal(aborted.length, 1, '已经开跑的进程必须被中止');
@@ -76,16 +76,16 @@ test('闸门：ask 挂起等授权，grant 之后放行', async () => {
   assert.equal(runs.get('r1').cancelled, undefined, '等待授权期间不能被判成取消');
   const result = gate.grant('r1', { maxOutputChars: 9000 });
   assert.ok(result.applied.length > 0);
-  assert.equal(await pending, true, '授权后闸门应放行');
+  assert.deepEqual(await pending, { action: 'continue' }, '授权后闸门应放行');
 });
 
-test('闸门：ask 挂起时用户取消 → settle 后闸门返回 false', async () => {
+test('闸门：ask 挂起时用户取消 → settle 后闸门返回 stop', async () => {
   const { gate, budgets } = harness({ policy: BUDGET_POLICIES.ASK, limits: { maxOutputChars: 1000 } });
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
   const pending = gate.gate('r1');
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(gate.settle('r1', false), true, '有等待者时 settle 应命中');
-  assert.equal(await pending, false);
+  assert.deepEqual(await pending, { action: 'stop' });
   assert.equal(gate.settle('r1', false), false, '重复 settle 是空操作');
 });
 

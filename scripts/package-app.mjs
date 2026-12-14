@@ -225,9 +225,29 @@ function installApp(out) {
   writeFileSync(path.join(stage, BUILD_INFO_FILE), `${JSON.stringify(buildInfo(fingerprint), null, 2)}\n`);
 
   // 换名前 stage 已经完整；rename 失败（被占用）时 app 原样还在。
-  if (existsSync(app)) renameSync(app, old);
-  renameSync(stage, app);
-  rmSync(old, { recursive: true, force: true });
+  let movedOld = false;
+  if (existsSync(app)) {
+    renameSync(app, old);
+    movedOld = true;
+  }
+  try {
+    renameSync(stage, app);
+  } catch (error) {
+    // 第二步失败时 app 位置是空的。不把 old 放回去，下一次构建开头的
+    // `rmSync(old)` 会把唯一还能启动的旧版本删掉。
+    if (movedOld) {
+      try {
+        renameSync(old, app);
+      } catch (rollbackError) {
+        throw new Error(
+          `安装目录替换失败（${error?.message || error}），旧目录也没能放回。` +
+            `旧版本仍在 ${old}，可手工改名回 ${app}（${rollbackError?.message || rollbackError}）`,
+        );
+      }
+    }
+    throw error;
+  }
+  if (movedOld) rmSync(old, { recursive: true, force: true });
   return { app, fingerprint };
 }
 

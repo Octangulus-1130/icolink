@@ -23,6 +23,30 @@ function tempDir(t) {
   return dir;
 }
 
+test('N19 拿到锁后要重读磁盘：锁前的陈旧查询不能覆盖已提交结果', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'idem.json');
+  const first = new IdempotencyStore(file);
+  assert.equal(first.claim('task-race', 'hash-r').reserved, true);
+  assert.equal(first.commit('task-race', 'run_done', 'hash-r').ok, true);
+
+  const second = new IdempotencyStore(file);
+  const original = second.lookup.bind(second);
+  let calls = 0;
+  // 模拟「锁前查不到、拿锁后另一个进程已经提交」的时序：第一次 lookup 返回
+  // null，进入临界区后的第二次必须读到 replayed。
+  second.lookup = (key, hash) => {
+    calls += 1;
+    return calls === 1 ? null : original(key, hash);
+  };
+
+  const result = second.claim('task-race', 'hash-r');
+  assert.equal(calls, 2, '拿锁后必须再查一次');
+  assert.equal(result.replayed, true);
+  assert.equal(result.runId, 'run_done');
+  assert.equal(second.pending.size, 0, '命中后不能留下 pending 占位');
+});
+
 test('C01-2 幂等文件不可写时 claim 拒绝占位，且不留下锁', (t) => {
   const dir = tempDir(t);
   const file = path.join(dir, 'idem.json');

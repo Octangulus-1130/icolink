@@ -74,37 +74,48 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
     return promise;
   }
 
+  function degrade(runId, verdict) {
+    store.updateRun(runId, {
+      note: `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
+    });
+    sync(runId);
+  }
+
   /**
-   * 过闸门。返回 true 表示可以继续；false 表示「这一轮不要再开新任务」。
+   * 过闸门。返回结构化三态，而不是一个布尔值：
+   * - `{action:'continue'}`：可以继续；
+   * - `{action:'degrade'}`：用已有产出收尾，不再开新任务，但**不是取消**；
+   * - `{action:'stop'}`：运行已被标记取消。
    *
-   * 注意 false 的两种含义不同：degrade 是「用已有产出收尾」，stop 是「已取消」。
-   * 调用方只看返回值决定要不要继续派活，区分由运行状态承担。
+   * 以前 stop 与 degrade 都返回 false，调用方只能一律写成 CANCELLED，
+   * 降级策略最终在任务图里表现成失败。
    */
   async function gate(runId) {
     const budget = budgets.get(runId);
-    if (!budget) return true;
+    if (!budget) return { action: 'continue' };
     let verdict = budget.evaluate();
-    if (verdict.action === 'continue') return true;
+    if (verdict.action === 'continue') return { action: 'continue' };
 
     if (verdict.action === 'degrade') {
-      store.updateRun(runId, {
-        note: `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
-      });
-      sync(runId);
-      // 降级要真的**不再开新任务**，否则输出已经超了还在接着跑，下一步只会更超。
-      // 返回 false 但不标记取消：运行照常收尾，只是用已有产出做一个部分完成。
-      return false;
+      degrade(runId, verdict);
+      return { action: 'degrade' };
     }
 
     if (verdict.action === 'pause') {
       await pause(runId, verdict);
       // 醒来后重新判：授权是把上限放宽，用户也可能直接点了停止。
       verdict = budget.evaluate();
-      return verdict.action === 'continue' || verdict.action === 'degrade';
+      if (verdict.action === 'continue') return { action: 'continue' };
+      if (verdict.action === 'degrade') {
+        degrade(runId, verdict);
+        return { action: 'degrade' };
+      }
+      // 仍是 pause 说明等到的不是「追加预算」而是取消（settle(false)）。
+      return { action: 'stop' };
     }
 
     stop(runId, verdict);
-    return false;
+    return { action: 'stop' };
   }
 
   /**

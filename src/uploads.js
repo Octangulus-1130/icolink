@@ -398,15 +398,26 @@ function planUploadBytes(files) {
 }
 
 /**
- * 正在写、还没落完的批次占用。
+ * 正在写、还没落完的批次占用，按上传根分别统计。
  *
  * 只在本进程内有效：上传由同一个服务器进程处理，这就够了。没有它时，
  * 多个并发上传会各自读到「旧的已占用」，然后一起通过检查——配额被绕过。
+ *
+ * 不能用一个全局数字：工作区 A 的未完成上传会算进工作区 B 的配额，B 被
+ * 错误拒绝。键用规范化真实路径，Windows 上大小写不敏感。
  */
-let reservedUploadBytes = 0;
+const reservedUploadBytes = new Map();
 
-function releaseUploadBytes(bytes) {
-  reservedUploadBytes = Math.max(0, reservedUploadBytes - Math.max(0, Number(bytes) || 0));
+function uploadRootKey(root) {
+  const resolved = path.resolve(root);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function releaseUploadBytes(root, bytes) {
+  const key = uploadRootKey(root);
+  const left = Math.max(0, (reservedUploadBytes.get(key) || 0) - Math.max(0, Number(bytes) || 0));
+  if (left) reservedUploadBytes.set(key, left);
+  else reservedUploadBytes.delete(key);
 }
 
 /**
@@ -455,7 +466,8 @@ async function measureUploadBytes(root) {
 async function reserveUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes, bytes = 0) {
   const total = await measureUploadBytes(root);
   const planned = Math.max(0, Number(bytes) || 0);
-  const reserved = reservedUploadBytes;
+  const key = uploadRootKey(root);
+  const reserved = reservedUploadBytes.get(key) || 0;
   const projected = total + reserved + planned;
   if (projected > limit) {
     const used = Math.round(total / 1024 / 1024);
@@ -466,7 +478,7 @@ async function reserveUploadQuota(root, limit = UPLOAD_LIMITS.uploadsBytes, byte
       'upload_quota_exceeded',
     );
   }
-  reservedUploadBytes = reserved + planned;
+  reservedUploadBytes.set(key, reserved + planned);
 }
 
 function numberedName(name, index) {
@@ -746,7 +758,7 @@ export async function saveUploads(files, cwd, options = {}) {
     return { dir: realDir, files: saved, skipped, skippedReasons };
   } finally {
     // 成功、跳过、异常都要把预留还回去；泄漏一次就会让后续上传被误拒。
-    releaseUploadBytes(plannedBytes);
+    releaseUploadBytes(uploadsRoot, plannedBytes);
   }
 }
 

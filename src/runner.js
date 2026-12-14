@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
 import { createStreamParser } from './parsers.js';
@@ -734,6 +735,9 @@ export function executeHarness({
   // `readOnlyRoots` 是除系统目录外还要只读挂进去的目录（工作区根、.git）。
   sandbox = null,
   sandboxBuild = buildSandboxLaunch,
+  // 授权复核钩子：授权时 realpath 与真正 spawn 之间，目录可能被移动并换成
+  // 指向工作区外的链接。这个钩子由编排层提供，紧贴 spawn 再解析一次。
+  cwdGuard = null,
   // A-407：资源上限（内存 / 进程数 / CPU）。与沙箱叠加：先包沙箱，再套上限。
   limitsPolicy = null,
   limitsBuild = buildLimitedCommand,
@@ -741,6 +745,13 @@ export function executeHarness({
   return new Promise((resolve) => {
     const startedAt = Date.now();
     const redactor = new StreamRedactor();
+    // 数据块边界不保证落在 UTF-8 字符边界上：一个汉字被拆成两个 chunk 时，
+    // 各自 toString('utf8') 会得到两个替换字符。用流式解码器把半个字符留到
+    // 下一块，close 时再 end() 冲掉尾部。
+    const decoders = {
+      out: new StringDecoder('utf8'),
+      err: new StringDecoder('utf8'),
+    };
 
     // 生命周期状态全部前置声明：finish 是唯一出口，而它可能在 spawn 之前
     // 就被调用（参数不合法），这些变量必须在那时已经就位。
@@ -808,6 +819,17 @@ export function executeHarness({
       // 执行时缓冲已经空了，重复走一遍只是把「清理」变成了两遍。
       if (flushed) return;
       flushed = true;
+      // 先把解码器里剩下的半个字符/尾部字节交给脱敏器，再冲脱敏器与解析器。
+      // 顺序不能反：后到的字节必须排在已缓冲文本之后。
+      for (const name of ['err', 'out']) {
+        let tail = '';
+        try {
+          tail = decoders[name].end();
+        } catch {
+          tail = '';
+        }
+        if (tail) redactor.push(tail);
+      }
       const segments = [];
       const rest = redactor.flush();
       if (rest) {
@@ -897,6 +919,28 @@ export function executeHarness({
       terminate('用户取消');
     };
     signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    // 紧贴 spawn 复核工作目录：授权时 realpath 与此刻可能已经不同。
+    // 目录被移走、原路径换成指向工作区外的链接，都会在这里被拦下。
+    if (typeof cwdGuard === 'function') {
+      try {
+        cwdGuard();
+      } catch (error) {
+        finish(STATES.FAILED, null, `工作目录授权已失效：${error?.message || error}`, 'cwd_changed');
+        return;
+      }
+    }
+
+    // 紧贴 spawn 复核工作目录：授权时 realpath 与此刻可能已经不同。
+    // 目录被移走、原路径换成指向工作区外的链接，都会在这里被拦下。
+    if (typeof cwdGuard === 'function') {
+      try {
+        cwdGuard();
+      } catch (error) {
+        finish(STATES.FAILED, null, `工作目录授权已失效：${error?.message || error}`, 'cwd_changed');
+        return;
+      }
+    }
 
     try {
       invocation = buildInvocation(harness, prompt);
@@ -1046,7 +1090,7 @@ export function executeHarness({
         terminate(`原始输出超过 ${Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024)} MB 上限`);
         return;
       }
-      const safe = redactor.push(buffer.toString('utf8'));
+      const safe = redactor.push(decoders[streamName].write(buffer));
       if (!safe) return;
       lastDataAt = Date.now();
       armIdle();

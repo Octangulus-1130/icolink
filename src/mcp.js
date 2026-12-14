@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { APP_VERSION } from './appinfo.js';
+import { registerActiveProcess } from './data-lease.js';
 import { HOME_DATA_DIR } from './util.js';
 import { McpAuditLog, defaultMcpClient, resolveMcpClient, sanitizeMcpClients } from './mcp-permissions.js';
 import { IdempotencyStore } from './mcp-idempotency.js';
@@ -39,6 +40,12 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
     return null;
   }
   const profile = resolved.client;
+  // MCP 也是长驻写进程：登记到数据目录名册，备份/恢复会据此拒绝。
+  try {
+    registerActiveProcess(dataDir, 'MCP 服务');
+  } catch {
+    /* 登记失败不阻断 MCP；只是备份守卫少看到这一个进程 */
+  }
   const audit = new McpAuditLog(auditFile || path.join(dataDir, 'mcp-audit.json'));
   const idempotency = new IdempotencyStore(idempotencyFile || path.join(dataDir, 'mcp-idempotency.json'));
   const quota = createQuota(core);

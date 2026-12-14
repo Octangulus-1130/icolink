@@ -727,6 +727,27 @@ test('上传配额：已有占用要加上本批大小，不能只看上传前�
   }
 });
 
+test('N32 不同工作区的并发上传不共享预留量', async () => {
+  const a = tempDir();
+  const b = tempDir();
+  try {
+    // 两个工作区各自 60 B，上限各 100 B。旧实现用一个全局预留，
+    // 第二个工作区会看到 A 的 60 B 而误判超限。
+    const settled = await Promise.allSettled([
+      saveUploads([{ name: 'a.bin', data: Buffer.alloc(60) }], a, { uploadsBytes: 100 }),
+      saveUploads([{ name: 'b.bin', data: Buffer.alloc(60) }], b, { uploadsBytes: 100 }),
+    ]);
+    assert.deepEqual(
+      settled.map((item) => item.status),
+      ['fulfilled', 'fulfilled'],
+      '不同工作区应各自独立计算配额',
+    );
+  } finally {
+    rmSync(a, { recursive: true, force: true });
+    rmSync(b, { recursive: true, force: true });
+  }
+});
+
 test('上传配额：已有 + 本批刚好等于上限时放行，不多算', async () => {
   const cwd = tempDir();
   const uploads = path.join(cwd, '.icolink', 'uploads');

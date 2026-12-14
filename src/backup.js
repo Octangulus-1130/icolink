@@ -14,10 +14,12 @@
  * 备份是一个带 manifest 的目录，用户要压缩自己压即可。
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+
+import { assertDataDirIdle } from './data-lease.js';
 
 export const BACKUP_FORMAT = 1;
 
@@ -79,6 +81,10 @@ async function assertDataDir(dataDir) {
  */
 export async function createBackup({ dataDir, outDir, version = '', now = Date.now() }) {
   await assertDataDir(dataDir);
+  // 应用还在跑时逐文件复制，会得到「旧索引 + 新分文件」这种不一致快照；
+  // 每个文件的哈希都对，但它不代表任何一个时刻。宁可不备份，也不给用户
+  // 一份看起来成功、恢复后却自相矛盾的备份。
+  assertDataDirIdle(dataDir, '备份');
   const target = path.resolve(outDir);
   try {
     const existing = await fs.readdir(target);
@@ -124,11 +130,34 @@ export async function createBackup({ dataDir, outDir, version = '', now = Date.n
 
 function assertSafeRelative(rel) {
   if (typeof rel !== 'string' || !rel) throw new Error('备份清单里有空路径');
-  if (path.isAbsolute(rel)) throw new Error(`备份清单里有绝对路径：${rel}`);
+  if (rel.includes('\0')) throw new Error(`备份清单里有 NUL 字符：${rel}`);
+  // 清单统一用 POSIX 相对路径。反斜杠在 Windows 上同样是分隔符，只按 `/`
+  // 分段会让 `..\\evil` 混过去，随后 path.join 又把它解释成父目录。
+  if (rel.includes('\\')) throw new Error(`备份清单里有反斜杠路径：${rel}`);
+  if (/^[A-Za-z]:/.test(rel) || rel.startsWith('/') || path.isAbsolute(rel) || path.win32.isAbsolute(rel)) {
+    throw new Error(`备份清单里有绝对路径：${rel}`);
+  }
   const parts = rel.split('/');
-  if (parts.some((part) => part === '..' || part === '')) {
+  // `.` 与 `..` 都是路径段，不是普通文件名；空段来自 `a//b` 或结尾斜杠。
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
     throw new Error(`备份清单里有越界路径：${rel}`);
   }
+}
+
+/**
+ * 把清单里的相对路径解析到 root 下，并再次确认没有越界。
+ *
+ * 前面已经拒绝了 `..`、盘符与反斜杠；这里用 resolve 兜住所有平台差异，
+ * 作为最后一道包含性检查。
+ */
+function resolveInside(root, rel) {
+  const base = path.resolve(root);
+  const full = path.resolve(base, ...rel.split('/'));
+  const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+  if (full !== base && !full.startsWith(prefix)) {
+    throw new Error(`备份清单里有越界路径：${rel}`);
+  }
+  return full;
 }
 
 /** 读取并校验清单形状；不含文件内容校验。 */
@@ -168,7 +197,7 @@ export async function verifyBackup(backupDir) {
   const missing = [];
   const tampered = [];
   for (const item of manifest.files) {
-    const file = path.join(backupDir, ...item.path.split('/'));
+    const file = resolveInside(backupDir, item.path);
     let stat;
     try {
       stat = await fs.stat(file);
@@ -183,6 +212,90 @@ export async function verifyBackup(backupDir) {
     if ((await sha256File(file)) !== item.sha256.toLowerCase()) tampered.push(item.path);
   }
   return { ok: !missing.length && !tampered.length, missing, tampered, manifest };
+}
+
+/**
+ * 恢复一份备份。
+ *
+ * @param {{backupDir: string, dataDir: string, backupRoot?: string, now?: number}} options
+ * @returns {Promise<{restored: number, safetyBackup: string|null}>}
+ */
+/** 数据目录可能是符号链接：恢复替换它指向的真实目录，保留链接本身。 */
+async function resolveRestoreTarget(dataDir) {
+  const asked = path.resolve(dataDir);
+  let target = asked;
+  try {
+    target = await fs.realpath(asked);
+  } catch {
+    /* 还不存在：按字面路径创建 */
+  }
+  try {
+    if (!(await fs.stat(target)).isDirectory()) throw new Error(`数据目录不是文件夹：${target}`);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  return target;
+}
+
+/** 把备份完整展开到暂存目录，逐个校验；不动现有数据目录。 */
+async function stageRestoreFiles(backupDir, stage, files) {
+  for (const item of files) {
+    const source = resolveInside(backupDir, item.path);
+    const destination = resolveInside(stage, item.path);
+    await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+    await fs.copyFile(source, destination);
+    await fs.chmod(destination, 0o600).catch(() => {});
+    if ((await sha256File(destination)) !== item.sha256.toLowerCase()) {
+      throw new Error(`恢复后校验失败：${item.path}`);
+    }
+  }
+}
+
+/** 恢复前给当前数据做一份安全备份；全新目录返回 null。 */
+async function safetyBackupFor({ target, backupRoot, stamp, version, now }) {
+  try {
+    const result = await createBackup({
+      dataDir: target,
+      outDir: path.join(backupRoot, `pre-restore-${stamp}`),
+      version,
+      now,
+    });
+    return result.outDir;
+  } catch (error) {
+    if (!/数据目录不存在/.test(String(error?.message))) throw error;
+    return null;
+  }
+}
+
+/** 同盘 rename 整体换目录；第二步失败时把旧目录放回。 */
+async function swapDataDir(target, stage, old) {
+  let movedOld = false;
+  try {
+    await fs.rename(target, old);
+    movedOld = true;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  try {
+    await fs.rename(stage, target);
+  } catch (error) {
+    if (movedOld) {
+      try {
+        await fs.rename(old, target);
+      } catch (rollbackError) {
+        throw new Error(
+          `恢复失败（${error?.message || error}），且旧数据目录没能放回。` +
+            `旧目录仍在 ${old}，可手工改名回 ${target}（${rollbackError?.message || rollbackError}）`,
+        );
+      }
+    }
+    throw error;
+  }
+  if (movedOld) {
+    // 安全备份已经有一份完整副本；旧目录删不掉（被杀毒/索引占用）也不影响
+    // 恢复结果，留着比再抛错更安全。
+    await fs.rm(old, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -208,32 +321,35 @@ export async function restoreBackup({
     throw new Error(`备份校验失败：${detail}。拒绝覆盖当前数据。`);
   }
 
-  // 恢复前先备份当前数据：用户点错、备份本身有问题时还能退回去。
-  let safetyBackup = null;
+  // 恢复会整体替换数据目录，运行中的服务持有旧内存状态，恢复后会继续写盘，
+  // 把结果又覆盖回去。必须在动任何文件之前拒绝。
+  assertDataDirIdle(dataDir, '恢复');
+
+  const target = await resolveRestoreTarget(dataDir);
+  const parent = path.dirname(target);
+  await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+  const stamp = `${stampOf(now)}-${randomUUID().slice(0, 8)}`;
+  const stage = path.join(parent, `${path.basename(target)}.restore-${stamp}`);
+  const old = path.join(parent, `${path.basename(target)}.replaced-${stamp}`);
+  await fs.rm(stage, { recursive: true, force: true });
+  await fs.mkdir(stage, { recursive: true, mode: 0o700 });
+
   try {
-    await assertDataDir(dataDir);
-    const result = await createBackup({
-      dataDir,
-      outDir: path.join(backupRoot, `pre-restore-${stampOf(now)}`),
+    // 先在一个全新目录里完整展开并校验。成功之前不碰现有数据目录：
+    // 中途磁盘满、文件被占用，最多留下一个暂存目录，原数据保持原样。
+    // 这同时挡掉了「沿目标目录里的符号链接写出去」——暂存目录是新建的。
+    await stageRestoreFiles(backupDir, stage, checked.manifest.files);
+    const safetyBackup = await safetyBackupFor({
+      target,
+      backupRoot,
+      stamp,
       version: checked.manifest.version,
       now,
     });
-    safetyBackup = result.outDir;
+    await swapDataDir(target, stage, old);
+    return { restored: checked.manifest.files.length, safetyBackup };
   } catch (error) {
-    if (!/数据目录不存在/.test(String(error?.message))) throw error;
-    // 全新机器上恢复：没有当前数据可备份，直接建目录。
+    await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
-
-  await fs.mkdir(dataDir, { recursive: true, mode: 0o700 });
-  for (const item of checked.manifest.files) {
-    const source = path.join(backupDir, ...item.path.split('/'));
-    const destination = path.join(dataDir, ...item.path.split('/'));
-    await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    await fs.copyFile(source, destination);
-    await fs.chmod(destination, 0o600).catch(() => {});
-    if ((await sha256File(destination)) !== item.sha256.toLowerCase()) {
-      throw new Error(`恢复后校验失败：${item.path}。当前数据的安全备份在 ${safetyBackup || '（无）'}`);
-    }
-  }
-  return { restored: checked.manifest.files.length, safetyBackup };
 }

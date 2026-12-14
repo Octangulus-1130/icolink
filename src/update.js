@@ -464,8 +464,11 @@ function stageFromZip(zip, expectedVersion) {
       throw new Error('更新包内容不完整');
     }
     const version = JSON.parse(readFileSync(path.join(stage, 'package.json'), 'utf8')).version;
-    if (compareVersions(version, expectedVersion) < 0) {
-      throw new Error(`更新包版本 ${version} 低于目标 ${expectedVersion}`);
+    // 必须**完全一致**：签名只证明「这是发布者签的」，不证明「Release 标签
+    // 写的版本就是包内版本」。只拒绝低版本时，标签 beta.8 + 包内 beta.9
+    // 也能装上，更新界面与最终版本从此对不上。
+    if (compareVersions(version, expectedVersion) !== 0) {
+      throw new Error(`更新包版本 ${version} 与目标 ${expectedVersion} 不一致`);
     }
     return { stage, version };
   } catch (error) {
@@ -482,40 +485,81 @@ export function stageUpdateZip(buffer, expectedVersion) {
   return stageFromZip(readZipEntries(buffer), expectedVersion);
 }
 
-/** 目录换名；跨卷时退回「复制 + 删除」（temp 与安装目录可能不在同一个盘）。 */
-function moveDir(from, to) {
-  try {
-    renameSync(from, to);
-  } catch (error) {
-    if (error?.code !== 'EXDEV') throw error;
-    cpSync(from, to, { recursive: true, force: true });
-    rmSync(from, { recursive: true, force: true });
-  }
-}
-
 /**
- * 把备份整份还原成 appDir。
+ * 用暂存目录里的代码重建一份完整应用目录，再整体换名。
  *
- * 用「换名」而不是「覆盖合并」：cpSync 只增不减——新版本里多出来的文件
- * （改过名的旧模块、新建的目录）会原样留在原地，得到一个既不是旧版也不是
- * 新版的目录，而 `.fingerprint` 还停在旧值上，连诊断脚本都看不出来。
- * 先把 appDir 挪开，备份才有地方还原回去。
+ * 不能逐目录 `cpSync(..., {force:true})` 到现有安装目录：cpSync 只增不减，
+ * 新版本删掉的文件会永远留着，最后得到一个既不是新版也不是旧版的目录，
+ * 而 `.fingerprint` 还按这个混合目录重新算，诊断也看不出来。
+ *
+ * 新目录与旧目录放在同一盘、同一父目录下，换名是原子的；回滚就是把旧目录
+ * 改回来，不需要跨盘复制（跨盘复制失败正是「回滚也回不去」的来源）。
+ *
+ * @param {string} stage 已解包并校验过的更新暂存目录
+ * @param {string} appDir 实际运行的 resources/app
+ * @returns {{fingerprint: string}}
  */
-function restoreBackup(appDir, backup) {
-  const doomed = `${appDir}.broken-${Date.now()}`;
-  moveDir(appDir, doomed);
+export function installStagedApp(stage, appDir) {
+  const parent = path.dirname(appDir);
+  const base = path.basename(appDir);
+  const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const next = path.join(parent, `${base}.new-${stamp}`);
+  const old = path.join(parent, `${base}.old-${stamp}`);
+
+  rmSync(next, { recursive: true, force: true });
+  mkdirSync(next, { recursive: true });
+  for (const item of APP_FILES) {
+    const source = path.join(stage, item);
+    if (!existsSync(source)) throw new Error(`更新包缺少 ${item}，已拒绝安装`);
+    cpSync(source, path.join(next, item), { recursive: true });
+  }
+  const fingerprint = fingerprintApp(next);
+  writeFileSync(path.join(next, '.fingerprint'), `${fingerprint}\n`, { encoding: 'utf8', mode: 0o600 });
+
+  // build-info 不是应用代码，但它是排查时唯一能回答「装的是哪一版」的文件。
+  // 保留运行时信息，只把随代码变化的三项更新掉。
   try {
-    moveDir(backup, appDir);
+    const infoPath = path.join(appDir, 'build-info.json');
+    const info = JSON.parse(readFileSync(infoPath, 'utf8'));
+    info.version = JSON.parse(readFileSync(path.join(next, 'package.json'), 'utf8')).version;
+    info.fingerprint = fingerprint;
+    info.builtAt = new Date().toISOString();
+    writeFileSync(path.join(next, 'build-info.json'), `${JSON.stringify(info, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+  } catch {
+    /* 旧目录没有 build-info（源码安装）时不必造一份 */
+  }
+
+  let movedOld = false;
+  try {
+    renameSync(appDir, old);
+    movedOld = true;
   } catch (error) {
-    // 还原失败就把现场放回去，至少给用户留一个能启动的版本。
-    try {
-      moveDir(doomed, appDir);
-    } catch {
-      /* 只能把原始错误抛出去 */
+    if (error?.code !== 'ENOENT') {
+      rmSync(next, { recursive: true, force: true });
+      throw error;
     }
+  }
+  try {
+    renameSync(next, appDir);
+  } catch (error) {
+    if (movedOld) {
+      try {
+        renameSync(old, appDir);
+      } catch (rollbackError) {
+        throw new Error(
+          `更新安装失败（${error?.message || error}），且旧目录没能放回。` +
+            `旧版本仍在 ${old}，可手工改名回 ${appDir}（${rollbackError?.message || rollbackError}）`,
+        );
+      }
+    }
+    rmSync(next, { recursive: true, force: true });
     throw error;
   }
-  rmSync(doomed, { recursive: true, force: true });
+  if (movedOld) rmSync(old, { recursive: true, force: true });
+  return { fingerprint };
 }
 
 async function applyPackagedUpdate({ appDir, release, log }) {
@@ -543,41 +587,13 @@ async function applyPackagedUpdate({ appDir, release, log }) {
     throw new Error('更新包哈希与已签名清单不一致，已拒绝安装');
   }
   const { stage, version } = stageUpdateZip(zipBuffer, release.version);
-  const backup = path.join(tmpdir(), `icolink-backup-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   try {
-    log?.(`备份当前版本到 ${backup}`);
-    cpSync(appDir, backup, { recursive: true });
-  } catch (error) {
-    rmSync(stage, { recursive: true, force: true });
-    throw error;
-  }
-
-  // 回滚失败时备份必须留下：那是用户唯一能手工恢复的东西。
-  let keepBackup = false;
-  try {
-    for (const item of APP_FILES) {
-      const source = path.join(stage, item);
-      if (!existsSync(source)) continue;
-      cpSync(source, path.join(appDir, item), { recursive: true, force: true });
-    }
-    writeFileSync(path.join(appDir, '.fingerprint'), fingerprintApp(appDir), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-  } catch (error) {
-    try {
-      restoreBackup(appDir, backup);
-    } catch (rollbackError) {
-      keepBackup = true;
-      throw new Error(
-        `${error?.message || error}；回滚也失败了（${rollbackError?.message || rollbackError}），` +
-          `旧版本备份保留在 ${backup}，可手工拷回 ${appDir}`,
-      );
-    }
-    throw error;
+    log?.(`安装 ${version}`);
+    // 重建完整目录再换名：不向正在使用的目录逐文件覆盖，删掉的文件不会
+    // 残留，失败时回滚也不需要跨盘复制。
+    installStagedApp(stage, appDir);
   } finally {
     rmSync(stage, { recursive: true, force: true });
-    if (!keepBackup) rmSync(backup, { recursive: true, force: true });
   }
   return { version, mode: 'packaged' };
 }

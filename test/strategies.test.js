@@ -205,7 +205,7 @@ test('圆桌：轮次预算闸门拒绝时整场结束', async () => {
     runSynthesis: async () => {},
     budgetGate: async () => {
       gated += 1;
-      return gated < 2; // 第二轮开跑前拒绝
+      return gated < 2 ? { action: 'continue' } : { action: 'stop' }; // 第二轮开跑前拒绝
     },
     noteRound: () => {},
     isCancelled: () => ({ state: STATES.RUNNING }),

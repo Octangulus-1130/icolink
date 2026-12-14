@@ -29,6 +29,7 @@ import { createRunRoutes } from './routes/runs.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { safeEqual } from './util.js';
+import { registerActiveProcess } from './data-lease.js';
 import { publicRun } from './store/public-shape.js';
 import { APP_ROOT, APP_VERSION } from './appinfo.js';
 
@@ -381,6 +382,16 @@ async function openLoginTerminal(harness, cwd) {
  * - 一次最多 400 条，超出明确告诉调用方「还有更多」。
  */
 
+/** 登记数据目录活动；失败只记日志，不阻断服务启动。 */
+function acquireServerLease(core) {
+  try {
+    return registerActiveProcess(path.dirname(core.store.file), '桌面服务');
+  } catch (error) {
+    console.error('[icolink] 数据目录活动登记失败：', error?.message || error);
+    return () => {};
+  }
+}
+
 /**
  * 启动本地服务。
  * 绑定 127.0.0.1，端口默认由系统分配；令牌只在主进程内交给窗口，
@@ -655,6 +666,10 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       .catch((error) => console.error('[icolink] 自动恢复失败：', error?.message || error));
   }
 
+  // 登记「这个数据目录正在被服务端使用」。备份/恢复读这本名册：有活进程时
+  // 拒绝操作，避免不一致快照或恢复后被内存状态重新覆盖。
+  const releaseLease = acquireServerLease(core);
+
   // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
   // 首屏不必为「装没装 CLI」多等一次。
@@ -675,6 +690,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       } catch {
         /* 停不下来也要把服务关掉 */
       }
+      releaseLease();
       const closed = new Promise((resolve) => server.close(resolve));
       // keep-alive 连接不会因为 close() 自己断开：Node 20 上实测会把关闭
       // 一直挂到超时（CI 的 windows-latest · node 20 因此卡满 20 分钟）。

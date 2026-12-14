@@ -129,6 +129,11 @@ export function createTaskExecutor(deps) {
     // 不这样做，一份被复核两次拒绝的东西照样会进最终答案。
     collected.push({ ...step, taskId: task.id });
     const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
+    // 预算降级不是执行失败：这一步没有跑，但已有产出仍要收尾。按「跳过」
+    // 返回，任务图会记 skipped，而不是 FAILED/BLOCKED。
+    if (step.reason === 'budget_degraded') {
+      return { ok: true, skipped: true, output: '【预算降级，未执行】', artifacts: [] };
+    }
     task.artifacts = tracked.artifacts;
     // 归因：同一文件被别的任务先认领时标成 shared，不当作本任务的独占成果。
     const claims = fileClaims();

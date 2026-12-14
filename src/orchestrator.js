@@ -31,7 +31,7 @@ export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
 import { executeHarness } from './runner.js';
-import { HttpError } from './security.js';
+import { assertCwd, HttpError } from './security.js';
 import { MODES, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
 import { STATES, isTerminal } from './status.js';
@@ -154,6 +154,7 @@ export class Orchestrator {
       sandboxPolicy: (id) => this.sandboxPlans.get(id) || null,
       limitsPolicy: (id) => this.limitPlans.get(id) || null,
       settings: this.config.settings,
+      cwdGuard: (id) => this.#assertRunCwd(id),
     });
     this.budgetGates = createBudgetGate({
       budgets: this.budgets,
@@ -1219,19 +1220,26 @@ export class Orchestrator {
 
     if (context) this.store.updateStep(runId, step.id, { context });
 
-    if (!(await this.#budgetGate(runId))) {
+    const gate = await this.#budgetGate(runId);
+    if (gate.action !== 'continue') {
+      // stop 与 degrade 必须分开写：降级不是「取消」，任务图应把它当跳过，
+      // 继续用已有产出收尾；写成一个状态会让降级策略表现为失败。
+      const degraded = gate.action === 'degrade';
+      const reason = degraded ? 'budget_degraded' : 'budget_exceeded';
+      const error = degraded ? '预算降级，未执行' : '预算用尽，未执行';
       this.store.updateStep(runId, step.id, {
         state: STATES.CANCELLED,
-        reason: 'budget_exceeded',
-        error: '预算用尽，未执行',
+        reason,
+        error,
         endedAt: nowIso(),
       });
       return {
         ...step,
         state: STATES.CANCELLED,
-        reason: 'budget_exceeded',
+        reason,
         output: '',
-        error: '预算用尽，未执行',
+        error,
+        degraded,
       };
     }
 
@@ -1354,6 +1362,8 @@ export class Orchestrator {
         sandbox: this.sandboxPlans.get(runId) || null,
         // A-407：资源上限（enforced 才传，未要求就是 null）。
         limitsPolicy: this.limitPlans.get(runId) || null,
+        // 授权时与 spawn 时可能不是同一个真实目录，启动前再核一次。
+        cwdGuard: () => this.#assertRunCwd(runId),
         onChunk: (text, stream) => {
           // 单独留一份 stderr：失败分类要用它。合并后的 output 可能是几万字
           // 正文，从里面猜报错会把「报告里提到 429」当成限流。
@@ -1389,6 +1399,21 @@ export class Orchestrator {
     this.runSignals.set(runId, controller);
     if (this.store.get(runId)?.cancelled) controller.abort();
     return controller;
+  }
+
+  /**
+   * spawn 前复核工作目录。
+   *
+   * 创建运行时校验过一次，但真正启动子进程之前，原目录可能被移走、原路径
+   * 可能被换成指向工作区外的链接。Runner 会在 spawn 前调用这里，用**此刻**
+   * 的 realpath 重新比对白名单。完全访问的运行只要求目录仍存在。
+   */
+  #assertRunCwd(runId) {
+    const run = this.store.get(runId);
+    if (!run?.cwd) return;
+    assertCwd(run.cwd, this.config.settings.workspaceRoots, {
+      fullAccess: run.permission?.mode === 'full',
+    });
   }
 
   /** 把 runner 返回的取消落成步骤终态；非取消结果是 no-op。 */

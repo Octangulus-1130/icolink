@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 import { BACKUP_FORMAT, createBackup, readManifest, restoreBackup, verifyBackup } from '../src/backup.js';
 
@@ -104,4 +105,77 @@ test('恢复：全新目录直接展开，没有安全备份', async (t) => {
   assert.equal(result.restored, 3);
   assert.equal(result.safetyBackup, null);
   assert.match(await fsp.readFile(path.join(fresh, 'sessions.json'), 'utf8'), /run_1/);
+});
+
+test('N28 清单里的反斜杠路径被拒绝（Windows 分隔符穿越）', async (t) => {
+  const outDir = tempDir(t);
+  for (const evil of ['..\\evil.txt', 'sub\\..\\..\\evil.txt', 'C:\\evil.txt', 'a/./b']) {
+    await fsp.writeFile(
+      path.join(outDir, 'manifest.json'),
+      JSON.stringify({
+        format: BACKUP_FORMAT,
+        app: 'icolink',
+        files: [{ path: evil, size: 1, sha256: 'a'.repeat(64) }],
+      }),
+    );
+    await assert.rejects(() => readManifest(outDir), /备份清单/, `${evil} 必须被拒绝`);
+  }
+});
+
+test('N27 恢复是整体替换：备份里没有的新文件不会残留', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await createBackup({ dataDir, outDir });
+
+  await fsp.writeFile(path.join(dataDir, 'newer.json'), '{"new":true}\n');
+  await restoreBackup({ backupDir: outDir, dataDir });
+
+  await assert.rejects(() => fsp.stat(path.join(dataDir, 'newer.json')), /ENOENT/);
+  assert.match(await fsp.readFile(path.join(dataDir, 'config.json'), 'utf8'), /"version":1/);
+});
+
+test('N22 恢复不沿目标目录里的符号链接写出数据目录', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  const outside = tempDir(t, 'icolink-outside-');
+  await seed(dataDir);
+  await createBackup({ dataDir, outDir });
+
+  // 把 artifacts 换成指向外部的链接。逐文件覆盖会顺着它写到 outside。
+  await fsp.rm(path.join(dataDir, 'artifacts'), { recursive: true, force: true });
+  await fsp.symlink(outside, path.join(dataDir, 'artifacts'), 'junction');
+
+  await restoreBackup({ backupDir: outDir, dataDir });
+
+  assert.equal(fs.lstatSync(path.join(dataDir, 'artifacts')).isSymbolicLink(), false);
+  assert.match(await fsp.readFile(path.join(dataDir, 'artifacts', 'index.json'), 'utf8'), /items/);
+  await assert.rejects(() => fsp.stat(path.join(outside, 'index.json')), /ENOENT/);
+});
+
+test('N21/N39 有活进程时拒绝备份与恢复', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  t.after(() => child.kill());
+  const registry = `${dataDir}.active`;
+  await fsp.mkdir(registry, { recursive: true });
+  await fsp.writeFile(
+    path.join(registry, `${child.pid}.json`),
+    JSON.stringify({ pid: child.pid, role: '测试服务', startedAt: new Date().toISOString() }),
+  );
+
+  await assert.rejects(() => createBackup({ dataDir, outDir }), /仍在运行/);
+  const backup = path.join(tempDir(t), 'backup');
+  // 先在没有活进程时做一份合法备份，再验证恢复守卫。
+  fs.rmSync(registry, { recursive: true, force: true });
+  await createBackup({ dataDir, outDir: backup });
+  fs.mkdirSync(registry, { recursive: true });
+  fs.writeFileSync(
+    path.join(registry, `${child.pid}.json`),
+    JSON.stringify({ pid: child.pid, role: '测试服务', startedAt: new Date().toISOString() }),
+  );
+  await assert.rejects(() => restoreBackup({ backupDir: backup, dataDir }), /仍在运行/);
 });
