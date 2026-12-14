@@ -1,8 +1,8 @@
 # 运维手册：安装、体检、备份与恢复
 
-面向「准备把它用起来」的人。当前版本是 `2.0.0-beta.5`，适合开发者本人日常使用
-与小范围受控试用；面向普通用户公开发布前还缺安装包、更新签名与真实 Harness
-兼容性验证（见文末清单）。
+面向「准备把它用起来」的人。当前版本是 `2.0.0-beta.8`，适合开发者本人日常使用
+与小范围受控试用；正式公开发布前还缺受公共信任的代码签名证书与更广泛的真实
+Harness 兼容性验证（见文末清单）。
 
 源码目录里命令写作 `node bin/icolink.js <命令>`；打包后的命令行入口是
 `icolink <命令>`。
@@ -62,7 +62,7 @@ D 盘等任意有写权限的目录；按用户安装，不需要管理员。交
 静默安装（可用于自定义目录，或批量部署）：
 
 ```bat
-icolink-2.0.0-beta.5-setup-x64.exe /S /D=D:\Apps\icolink
+icolink-2.0.0-beta.8-setup-x64.exe /S /D=D:\Apps\icolink
 ```
 
 `/D=` 必须是最后一个参数，路径不要加引号；静默安装不建快捷方式。卸载用
@@ -104,10 +104,22 @@ node scripts/sign-update.mjs dist/SHA256SUMS.txt
 ```
 
 私钥默认在 `%USERPROFILE%\.icolink-update-signing\update-key.pem`（不进仓库、
-不进构建产物）；公钥内嵌在 `src/update-key.js`。Release 必须同时上传
-`icolink-<版本>-update.zip`、`SHA256SUMS.txt` 和 `SHA256SUMS.txt.sig`。
-更新器先验证清单签名，再核对 update ZIP 的 SHA-256，任何一步缺失或不匹配
-都会拒绝安装。
+不进构建产物，**必须单独备份**：丢了之后旧版本无法验证新签名，只能换钥发版）；
+公钥内嵌在 `src/update-key.js`。
+
+发布 Release 时必须同时上传三件资产，缺一不可：
+
+1. `icolink-<版本>-update.zip`（`npm run package:update`，约 1 MB，只含
+   `package.json` / `src` / `public` / `desktop` / `bin`）；
+2. `SHA256SUMS.txt`（构建脚本会写入 update ZIP 的 SHA-256）；
+3. `SHA256SUMS.txt.sig`（用上面的私钥对清单签名）。
+
+更新器先验证清单签名，再核对 update ZIP 的 SHA-256，最后检查包内确有
+`package.json`、`src/server.js` 与 `bin/icolink.js`；任何一步缺失或不匹配都会
+拒绝安装。更新只替换应用代码，不动 Electron 运行时与用户数据。
+
+**版本边界**：只有 beta.8 及以后的更新器会验签。beta.7 及更早版本需要先手动
+安装一次 beta.8，之后的自动更新才会走签名校验。
 
 ## 第一次使用
 
@@ -236,7 +248,7 @@ Windows：
 | 任务一跑就失败 | 运行详情里的错误分类 | 凭据过期、模型不可用、工作区权限 |
 | 数据读不出来 | `icolink doctor` | `config.json` / `sessions.json` 损坏；从备份恢复 |
 | 触发器不执行 | 应用是否在运行 | 关窗后服务停止；这是当前设计限制 |
-| 更新失败 | 更新对话框的错误 | 网络、下载体积、回滚失败；当前没有签名校验 |
+| 更新失败 | 更新对话框的错误 | 签名缺失/不匹配、哈希不一致、网络、下载体积、回滚失败 |
 
 日志：从终端用 `npm start` 启动可以看到主进程与服务端输出；打包版没有单独的
 日志文件，这是发布前还需要补的一项。
@@ -247,6 +259,10 @@ Windows：
 - [x] Windows 安装包与卸载器（NSIS，按用户安装，安装时可选目录）
 - [x] 安装 → 升级 → 降级 → 卸载演练（beta.4 ↔ beta.5 覆盖安装）
 - [x] 真实 Harness 兼容性工具（`npm run compat`；实跑结果按机器而异）
-- [ ] 更新包签名与摘要校验（安装包自签名流程已通；正式证书与更新包校验未做）
+- [x] 更新包签名与摘要校验（Ed25519 清单签名 + update ZIP 哈希 + 包内
+      `bin/icolink.js` 完整性检查）
+- [ ] 更新链路真实安装演练（打包 → 验签 → 解包 → 覆盖安装 → 启动自检，
+      目前由 `test/update-zip.test.js` 覆盖打包与解包，尚未做跨版本真实升级）
+- [ ] 受公共信任的代码签名证书（当前为自签名测试证书）
 - [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
 - [ ] 首次启动引导（Harness 自动发现与配置）
