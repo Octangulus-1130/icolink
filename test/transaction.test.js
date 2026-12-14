@@ -703,3 +703,143 @@ test('T02 旧更新事务的指纹对不上：先按旧规则回滚，再允许�
 test('T02 运行时指纹与构建脚本指纹在仓库根上算出的值一致', () => {
   assert.equal(appFingerprint(ROOT), computeAppFingerprint(ROOT));
 });
+
+/* ── 现场不一致：唯一副本与残留 ───────────────────────── */
+
+test('T01 正式目录与旧目录都不在：只剩暂存目录时不得丢弃（唯一副本）', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'only-copy');
+  const old = path.join(root, 'data.old-test'); // 从未存在
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED,
+    stage,
+    old,
+    expect: expectOf(stage),
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.BLOCKED, '没有可回滚的旧目录时不能当成回滚成功');
+  assert.equal(fs.existsSync(stage), true, '暂存目录可能是仅剩的一份数据，必须保留');
+  assert.equal(read(path.join(stage, 'marker.txt')), 'only-copy');
+  assert.equal(fs.existsSync(file), true, '日志必须保留，否则下次无从判断');
+  assert.match(result.problems.join('；'), /现场与事务记录不一致/);
+
+  // 再调一次：仍停在同一处，不能再做任何删除（不能「第二次就当成没事了」）。
+  const again = recoverTransaction(target);
+  assert.equal(again.state, RECOVERY_STATES.BLOCKED);
+  assert.equal(fs.existsSync(stage), true);
+  assert.equal(fs.existsSync(file), true);
+});
+
+test('T01 旧目录位置被普通文件占住：同样判 blocked，不动任何路径', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'only-copy');
+  const old = path.join(root, 'data.old-test');
+  fs.writeFileSync(old, 'not-a-directory');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.NEW_INSTALLED,
+    stage,
+    old,
+    expect: expectOf(stage),
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.BLOCKED);
+  assert.equal(read(old), 'not-a-directory', '占住旧目录位置的东西不能被动');
+  assert.equal(fs.existsSync(stage), true);
+  assert.equal(fs.existsSync(file), true);
+});
+
+test('T01 回滚已落盘、只差清日志：仍丢弃暂存目录并收尾（不误判成 blocked）', (t) => {
+  const root = tempDir(t);
+  const target = makeVersion(path.join(root, 'data'), 'restored-old');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'never-installed');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED, // 崩在「旧目录已放回、状态还没写」之间
+    stage,
+    old: path.join(root, 'data.old-test'),
+    expect: expectOf(stage),
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.ROLLED_BACK);
+  assert.equal(read(path.join(target, 'marker.txt')), 'restored-old', '正式目录必须原样保留');
+  assert.equal(fs.existsSync(stage), false, '没能生效的暂存副本丢弃，不装上去');
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('T01 blocked 现场拒绝新事务（跨平台，不依赖占用目录）', (t) => {
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'only-copy');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED,
+    stage,
+    old: path.join(root, 'data.old-test'),
+    expect: expectOf(stage),
+  });
+  const before = read(file);
+  const fresh = makeVersion(path.join(root, 'data.stage-new'), 'new');
+
+  assert.throws(
+    () => installDirectory({ target, stage: fresh, kind: 'restore', expect: expectOf(fresh) }),
+    /未解决的事务/,
+  );
+  assert.equal(read(file), before, '旧日志不允许被覆盖');
+  assert.equal(read(path.join(stage, 'marker.txt')), 'only-copy', '旧暂存目录也不能被动');
+  assert.equal(fs.existsSync(fresh), true, '被拒绝时不能动新的暂存目录');
+});
+
+test('T01 暂存目录无法隔离：回滚成功但日志保留，下一次恢复再清残留', async (t) => {
+  if (!WIN) {
+    t.diagnostic('POSIX 上 rename 只受父目录写权限影响，本用例只在 Windows 注入');
+    return;
+  }
+  const root = tempDir(t);
+  const target = path.join(root, 'data');
+  const stage = makeVersion(path.join(root, 'data.stage-test'), 'tampered');
+  const old = makeVersion(path.join(root, 'data.old-test'), 'old');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.OLD_MOVED,
+    stage,
+    old,
+    expect: expectOf(makeVersion(path.join(root, 'expected'), 'expected')), // 与 stage 不符
+  });
+  const release = await holdCwd(t, stage); // 让 stage → stage.failed-* 改名失败
+
+  const first = recoverTransaction(target);
+  assert.equal(first.state, RECOVERY_STATES.RECOVERED, '回滚成功但残留没清掉，不能报 rolled_back');
+  assert.equal(read(path.join(target, 'marker.txt')), 'old', '旧目录必须已经放回');
+  assert.equal(fs.existsSync(stage), true, '隔离失败时残留仍在');
+  assert.equal(fs.existsSync(file), true, '日志必须保留，把残留记在案上');
+  assert.deepEqual(first.pendingCleanup, [stage]);
+
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const second = recoverTransaction(target);
+  assert.equal(second.state, RECOVERY_STATES.ROLLED_BACK);
+  assert.equal(fs.existsSync(stage), false, '解除占用后应把残留清掉');
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('T01 日志把 trash 指向目标目录之外：判 invalid，不执行删除', (t) => {
+  const root = tempDir(t);
+  const target = makeVersion(path.join(root, 'data'), 'old');
+  const victim = makeVersion(path.join(root, 'victim'), 'keep-me');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.COMMITTED,
+    trash: [victim],
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.INVALID, '被改过的日志不能拿来当删除指令');
+  assert.equal(fs.existsSync(victim), true);
+  assert.equal(read(path.join(victim, 'marker.txt')), 'keep-me');
+  assert.equal(fs.existsSync(file), true);
+});

@@ -76,7 +76,7 @@ export const RECOVERY_STATES = Object.freeze({
   COMMITTED: 'committed',
   /** 旧目录已成功放回正式位置。 */
   ROLLED_BACK: 'rolled_back',
-  /** 中断事务已推进到可用状态，但还有旧目录待清理（日志保留）。 */
+  /** 中断事务已推进到可用状态，但还有残留（旧目录 / 隔离不掉的暂存目录）待清理；日志保留。 */
   RECOVERED: 'recovered',
   /** 有现场，但无法安全继续或回滚；日志保留，需要人工处理。 */
   BLOCKED: 'blocked',
@@ -401,26 +401,44 @@ function verifyInstalled(journal) {
  * 防止损坏或被篡改的日志把恢复动作引向无关目录：stage / old 只能落在目标同一个
  * 父目录下、名字必须以 `<目标名>.` 开头。这条规则同时挡住 `C:\\Windows` 这种值。
  */
+function layoutProblem(value, dir, key) {
+  if (typeof value !== 'string' || !value) return `日志缺少 ${key}`;
+  const parent = path.dirname(dir);
+  const base = path.basename(dir);
+  const resolved = path.resolve(value);
+  if (!samePath(path.dirname(resolved), parent)) return `${key} 不在目标同一目录：${resolved}`;
+  if (!path.basename(resolved).startsWith(`${base}.`)) return `${key} 命名不符合事务布局：${resolved}`;
+  if (samePath(resolved, dir)) return `${key} 不能等于目标目录`;
+  return '';
+}
+
 function validateJournal(journal, dir) {
   const problems = [];
   if (!samePath(journal.target, dir)) {
     problems.push(`日志目标 ${journal.target} 与当前目标 ${dir} 不一致`);
     return problems;
   }
-  const parent = path.dirname(dir);
-  const base = path.basename(dir);
   for (const key of ['stage', 'old']) {
-    const value = journal[key];
-    if (typeof value !== 'string' || !value) {
-      problems.push(`日志缺少 ${key}`);
+    const problem = layoutProblem(journal[key], dir, key);
+    if (problem) problems.push(problem);
+  }
+  // `trash` / `pendingCleanup` 里的路径会被直接 rm：它们和 stage/old 一样必须落在
+  // 目标同一个父目录下、名字带 `<目标>.` 前缀。否则一份被改过的日志就能让恢复
+  // 去删任意目录——「现场证据」和「删除指令」是两种东西，不能都听日志的。
+  for (const key of ['trash', 'pendingCleanup']) {
+    const list = journal[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) {
+      problems.push(`日志的 ${key} 不是数组`);
       continue;
     }
-    const resolved = path.resolve(value);
-    if (!samePath(path.dirname(resolved), parent)) problems.push(`${key} 不在目标同一目录：${resolved}`);
-    if (!path.basename(resolved).startsWith(`${base}.`)) {
-      problems.push(`${key} 命名不符合事务布局：${resolved}`);
+    for (let index = 0; index < list.length; index += 1) {
+      const problem = layoutProblem(list[index], dir, `${key}[${index}]`);
+      if (problem) {
+        problems.push(problem);
+        break;
+      }
     }
-    if (samePath(resolved, dir)) problems.push(`${key} 不能等于目标目录`);
   }
   if (samePath(journal.stage, journal.old)) problems.push('stage 与 old 不能是同一个目录');
   if (!Object.values(TXN_STATES).includes(journal.state)) {
@@ -448,8 +466,16 @@ function result(state, action, detail = {}) {
 /** 清理旧目录与继承来的待清理目录；返回删不掉的路径。 */
 function cleanupTrash(journal) {
   const pending = [];
-  for (const item of [journal.old, ...(Array.isArray(journal.trash) ? journal.trash : [])]) {
-    if (!item || !existsSync(item)) continue;
+  const seen = new Set();
+  const candidates = [
+    journal.old,
+    ...(Array.isArray(journal.trash) ? journal.trash : []),
+    ...(Array.isArray(journal.pendingCleanup) ? journal.pendingCleanup : []),
+  ];
+  for (const item of candidates) {
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    if (!existsSync(item)) continue;
     if (!removeDir(item)) pending.push(item);
   }
   return pending;
@@ -485,8 +511,14 @@ function commitJournal(file, journal, note, say) {
   });
 }
 
-/** 回滚到旧目录：旧目录放回成功才算成功，失败保留现场。 */
-function rollbackTo(file, dir, journal, say, { note, quarantined = '' } = {}) {
+/**
+ * 回滚到旧目录：旧目录放回成功才算成功，失败保留现场。
+ *
+ * `leftover` 是「回滚成功了、但还有搬不走的残留」（例如校验不过又隔离不掉的暂存
+ * 目录）。这时正式目录内容是对的，但残留还在磁盘上，所以**不能删日志**：记进
+ * `trash`，下一次恢复重试清理。
+ */
+function rollbackTo(file, dir, journal, say, { note, quarantined = '', leftover = [] } = {}) {
   if (!renameSafe(journal.old, dir)) {
     say('旧目录放回失败，现场保留。');
     return result(RECOVERY_STATES.BLOCKED, 'rollback-failed', {
@@ -495,6 +527,18 @@ function rollbackTo(file, dir, journal, say, { note, quarantined = '' } = {}) {
       target: dir,
       reason: `旧目录 ${journal.old} 没能放回 ${dir}`,
       problems: ['旧目录 rename 失败（可能被占用或权限不足）'],
+    });
+  }
+  const trash = [...new Set([...(journal.trash || []), ...leftover].filter(Boolean))];
+  if (trash.length) {
+    const next = advance(file, journal, TXN_STATES.ROLLED_BACK, { trash, pendingCleanup: trash });
+    say(`${note} 还有 ${trash.length} 项残留没清掉，日志保留，下次恢复重试。`);
+    return result(RECOVERY_STATES.RECOVERED, 'rollback-pending-cleanup', {
+      journal: next,
+      journalFile: file,
+      target: dir,
+      reason: quarantined ? `${note}（坏的那份在 ${quarantined}）` : note,
+      pendingCleanup: trash,
     });
   }
   advance(file, journal, TXN_STATES.ROLLED_BACK);
@@ -555,8 +599,20 @@ function planRecovery({ dir, file, journal, say }) {
     old: isDirectory(journal.old),
   };
 
-  // 0) 终态残片：目录早已处理完，只是日志没删掉。
+  // 0) 终态残片：目录早已处理完，只是日志没删掉。删日志前先把记在案上的残留
+  //    清一遍——「终态」是说目录替换结束了，不是说明残留一定清干净了。
   if (journal.state === TXN_STATES.COMMITTED || journal.state === TXN_STATES.ROLLED_BACK) {
+    const pending = cleanupTrash(journal);
+    if (pending.length) {
+      say(`终态事务仍有 ${pending.length} 项残留没清掉，保留日志等下次重试：${pending.join('、')}`);
+      return result(RECOVERY_STATES.RECOVERED, 'cleanup-pending', {
+        journal,
+        journalFile: file,
+        target: dir,
+        reason: `上次事务已是终态（${journal.state}），但残留删不掉`,
+        pendingCleanup: pending,
+      });
+    }
     const cleaned = removeJournal(file);
     if (!cleaned) say(`终态事务日志删不掉，继续保持：${file}`);
     const state =
@@ -569,8 +625,23 @@ function planRecovery({ dir, file, journal, say }) {
     });
   }
 
-  // 1) 换名还没开始：stage 在、old 不在。正式目录没被动过，丢弃暂存目录即可。
+  // 1) 换名还没在磁盘上发生：stage 在、old 不在。
+  //
+  //    能丢暂存目录的前提是「正式目录还在」（换名没开始，或者回滚已经把旧目录放回
+  //    且崩在清日志之前）——两者之一成立时，丢掉的只是一份尚未生效的副本。
+  //    如果正式目录和旧目录都不在，暂存目录可能就是**仅剩的一份数据**：
+  //    这时候删它就是拿用户数据去换一次「干净」，必须停下来。
   if (facts.stage && !facts.old) {
+    if (!facts.target && journal.state !== TXN_STATES.PREPARED) {
+      say('正式目录与旧目录都不在，暂存目录可能是仅剩的一份数据，未做任何删除。');
+      return result(RECOVERY_STATES.BLOCKED, 'keep', {
+        journal,
+        journalFile: file,
+        target: dir,
+        reason: `正式目录 ${dir} 与旧目录 ${journal.old} 都不在，暂存目录 ${journal.stage} 可能是仅剩的副本`,
+        problems: ['现场与事务记录不一致：没有可回滚的旧目录，也没有已就位的正式目录'],
+      });
+    }
     if (!removeDir(journal.stage)) {
       return result(RECOVERY_STATES.BLOCKED, 'discard-stage-failed', {
         journal,
@@ -650,10 +721,19 @@ function recoverOldOnly({ dir, file, journal, say }) {
   const stageCheck = verifyTree(journal, journal.stage);
   if (!stageCheck.ok) {
     // 暂存目录本身不可信：改名留证，别让它留在原地被当成下一次的候选。
-    renameSafe(journal.stage, `${journal.stage}.failed-${stamp()}`);
-    say('暂存目录校验不通过，已隔离并回滚。');
+    // 改名失败时它还得留在磁盘上，于是这次回滚不算「收尾干净」：日志保留，
+    // 把原路径记成待清理，下一次恢复再试——不能隔离却说成已解决。
+    const failedPath = `${journal.stage}.failed-${stamp()}`;
+    const quarantined = renameSafe(journal.stage, failedPath);
+    say(
+      quarantined
+        ? '暂存目录校验不通过，已隔离并回滚。'
+        : '暂存目录校验不通过，且隔离失败：保留原路径待清理。',
+    );
     return rollbackTo(file, dir, journal, say, {
       note: '上次替换的暂存目录校验不通过，已把旧目录放回。',
+      quarantined: quarantined ? failedPath : '',
+      leftover: quarantined ? [] : [journal.stage],
     });
   }
   if (!renameSafe(journal.stage, dir)) {
