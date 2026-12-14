@@ -299,6 +299,34 @@ test('服务端与 MCP 在维护期间拒绝启动（fail-closed）', async (t) 
   assert.match(child.stdout, /mcp:refused/);
 });
 
+test('多进程共用同一个数据目录：对方收掉空目录不会让取租约失败', async (t) => {
+  // 名册目录在租约清空后会被删掉。两个进程交替 acquire/release 时，
+  // 一方刚 mkdir 完、另一方把空目录删掉，open(..., 'wx') 会拿到 ENOENT——
+  // 这正是 CI 上 macOS 那一次的真实原因（多个测试进程共用 ICOLINK_HOME）。
+  const dataDir = tempDir(t);
+  const child = runChild(`
+    import { acquireWriteLease } from ${JSON.stringify(LEASE_MODULE)};
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        const lease = acquireWriteLease(${JSON.stringify(dataDir)}, '子进程');
+        lease.release();
+      } catch (error) {
+        console.log('ERR:' + (error.code || error.message));
+        break;
+      }
+    }
+    console.log('DONE');
+  `);
+  for (let i = 0; i < 40; i += 1) {
+    const lease = acquireWriteLease(dataDir, '父进程');
+    lease.release();
+  }
+  const out = await child;
+  assert.equal(out.code, 0, out.stderr);
+  assert.match(out.stdout, /DONE/, '子进程必须跑完全部循环');
+  assert.doesNotMatch(out.stdout, /ERR:/, `子进程不该失败：${out.stdout}`);
+});
+
 test('短锁残留（持有者已死）不会把数据目录永久锁死', async (t) => {
   const dataDir = tempDir(t);
   fs.mkdirSync(registry(dataDir), { recursive: true });

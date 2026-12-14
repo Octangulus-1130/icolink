@@ -139,16 +139,43 @@ function lockIsStale(lockFile) {
   }
 }
 
+/** 「一方在删、一方在建」时可能出现的瞬时错误码。 */
+const TRANSIENT_FS_ERRORS = new Set(['ENOENT', 'EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * 在名册目录里做一次原子创建，容忍「目录刚被另一个进程收掉」。
+ *
+ * `tidyRegistry()` 会在租约清空后删掉整个 `.active` 目录。多个进程共用同一个数据
+ * 目录时（桌面端 + MCP + CLI，或 CI 里共用 ICOLINK_HOME 的测试进程），A 刚
+ * `mkdir` 完、B 的释放把空目录删掉，A 的 `open(..., 'wx')` 就会拿到 ENOENT。
+ * 这不是致命错误，重建目录再试一次即可；连续失败才说明真的写不进去。
+ */
+function withRegistryDir(dir, run) {
+  let lastError = null;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return run();
+    } catch (error) {
+      // ENOENT：目录刚被对方收掉；EPERM / EBUSY / EACCES：Windows 上「一方在删、
+      // 一方在建」的共享冲突。都是瞬时的，重建目录后立刻重试。
+      if (!TRANSIENT_FS_ERRORS.has(error?.code)) throw error;
+      lastError = error;
+      sleepSync(5);
+    }
+  }
+  throw lastError;
+}
+
 /** @returns {() => void} 释放函数，重复调用无害。 */
 function acquireShortLock(dataDir) {
   const dir = registryDir(dataDir);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockFile = lockFileOf(dir);
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     let fd = null;
     try {
-      fd = openSync(lockFile, 'wx', 0o600);
+      fd = withRegistryDir(dir, () => openSync(lockFile, 'wx', 0o600));
     } catch (error) {
       if (error?.code !== 'EEXIST') throw error;
       if (lockIsStale(lockFile)) {
@@ -285,8 +312,11 @@ function writeLease(dataDir, token, kind, role) {
   };
   // 先写临时文件再改名：读的人不会看到半截 JSON，清理方也能按 .tmp 收尸。
   const temp = path.join(dir, `${token}${TMP_SUFFIX}`);
-  writeFileSync(temp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600 });
-  renameSync(temp, file);
+  // 写临时文件与改名放在同一个重试里：目录可能在两步之间被对方收掉。
+  withRegistryDir(dir, () => {
+    writeFileSync(temp, `${JSON.stringify(payload)}\n`, { encoding: 'utf8', mode: 0o600 });
+    renameSync(temp, file);
+  });
   return file;
 }
 
