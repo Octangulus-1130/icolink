@@ -3,6 +3,14 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.0.0-beta.7
+
+- 加固运行记录边界：`/api/state` 先按摘要 id 取回完整运行再 `publicRun`，
+  恢复历史步骤元数据；`store.list()` 摘要补 `parentRunId`，重跑查重恢复有效。
+- 地毯式加固可选数组访问：`steps/events/failures/harnessIds/graph.tasks`、
+  审计/恢复/任务图快照、MCP 与前端直接遍历均加数组守卫；新增摘要记录与
+  非数组字段的回归测试。
+
 ## 2.0.0-beta.6
 
 - 修复升级/重启后启动页显示「连不上本地服务 / 服务内部错误」：`sessions.json`
