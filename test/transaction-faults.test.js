@@ -128,14 +128,25 @@ function unblockParent(dir) {
   }
 }
 
+/** 起一个占住目录的子进程：ready 文件出现才算占住，释放时等它真的退出。 */
 async function holdCwd(t, dir) {
-  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
-    cwd: dir,
-    stdio: 'ignore',
+  const ready = path.join(os.tmpdir(), `icolink-hold-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  const code = `require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ok'); setTimeout(() => {}, 60000);`;
+  const holder = spawn(process.execPath, ['-e', code], { cwd: dir, stdio: 'ignore' });
+  const exited = new Promise((resolve) => holder.once('exit', resolve));
+  t.after(() => {
+    holder.kill();
+    fs.rmSync(ready, { force: true });
   });
-  t.after(() => holder.kill());
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return () => holder.kill();
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (fs.existsSync(ready)) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  fs.rmSync(ready, { force: true });
+  return async () => {
+    holder.kill();
+    await exited;
+  };
 }
 
 /* ── T03 故障注入（真实文件系统） ─────────────────────── */

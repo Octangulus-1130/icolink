@@ -129,24 +129,43 @@ function seedJournal(target, fields = {}) {
 }
 
 /**
+ * 起一个「占住目录」的子进程。
+ *
+ * 不能用固定 sleep：CI 或全量并行时子进程 300 ms 内没起来是常事，于是「本该删不掉」
+ * 的目录被删掉了，用例变成偶发红。也不能靠「试着 rename 一下」来探测——探测本身会
+ * 把目录改名，子进程正好在这时 `chdir`/继承 cwd 就会失败。
+ *
+ * 这里让子进程把 cwd 设好之后写一个 ready 文件：文件出现 = 目录已经被占住。
+ * 释放时等它真的退出（exit 事件），进程没了句柄才真的放开。
+ */
+async function startDirHolder(t, dir) {
+  const ready = path.join(os.tmpdir(), `icolink-hold-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  const code = `require('node:fs').writeFileSync(${JSON.stringify(ready)}, 'ok'); setTimeout(() => {}, 60000);`;
+  const holder = spawn(process.execPath, ['-e', code], { cwd: dir, stdio: 'ignore' });
+  const exited = new Promise((resolve) => holder.once('exit', resolve));
+  t.after(() => {
+    holder.kill();
+    fs.rmSync(ready, { force: true });
+  });
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (fs.existsSync(ready)) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  fs.rmSync(ready, { force: true });
+  return async () => {
+    holder.kill();
+    await exited;
+  };
+}
+
+/**
  * 让目录「动不了」：Windows 用子进程占住 CWD（rename EPERM / rm EBUSY），
  * POSIX 用只读子目录（rm -r EACCES）。只影响删除，不影响同父目录写日志。
  *
  * @returns {Promise<() => Promise<void>>} 解除占用
  */
 async function blockRemoval(t, dir) {
-  if (WIN) {
-    const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
-      cwd: dir,
-      stdio: 'ignore',
-    });
-    t.after(() => holder.kill());
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return async () => {
-      holder.kill();
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    };
-  }
+  if (WIN) return startDirHolder(t, dir);
   const locked = path.join(dir, 'locked');
   fs.mkdirSync(locked, { recursive: true });
   fs.writeFileSync(path.join(locked, 'x'), 'x');
@@ -162,13 +181,7 @@ async function blockRemoval(t, dir) {
 
 /** 子进程占住 CWD，阻止 rename / 删除。Windows 专用。 */
 async function holdCwd(t, dir) {
-  const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {
-    cwd: dir,
-    stdio: 'ignore',
-  });
-  t.after(() => holder.kill());
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  return () => holder.kill();
+  return startDirHolder(t, dir);
 }
 
 /* ── 基本路径 ─────────────────────────────────────────── */
@@ -819,8 +832,7 @@ test('T01 暂存目录无法隔离：回滚成功但日志保留，下一次恢�
   assert.equal(fs.existsSync(file), true, '日志必须保留，把残留记在案上');
   assert.deepEqual(first.pendingCleanup, [stage]);
 
-  release();
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await release();
   const second = recoverTransaction(target);
   assert.equal(second.state, RECOVERY_STATES.ROLLED_BACK);
   assert.equal(fs.existsSync(stage), false, '解除占用后应把残留清掉');

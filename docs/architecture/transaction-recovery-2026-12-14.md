@@ -215,14 +215,21 @@ A 的 `open(..., 'wx')` 就拿到 ENOENT；Windows 上的同一竞态表现为 E
 + `backup.test.js` 共 **57 项全部通过**（原 51 项 + 新增 6 项）。跨平台 CI 需要重新
 跑一次才算数——本表只记录本机实测，不替代 CI。
 
-全量单测复跑（分三批，本机）：**1,546 项 / 1,525 通过 / 18 跳过 / 3 失败**。三条失败
-都**不在**本批的影响范围，且已在干净 `HEAD`（`956df56` 的独立 worktree）上复现：
+全量单测复跑（本机，单进程串行会挂住，因此逐用例 45 s 超时 + 强制退出）：
+**1,550 项 / 1,529 通过 / 18 跳过 / 3 失败**。三条失败都**不在**本批的影响范围，
+且已在干净 `HEAD`（`956df56` 的独立 worktree）上复现：
 
 | 失败用例 | 性质 |
 | --- | --- |
 | `S-110 解释器命令强制 stdin` | 本机 node 是 Electron 起的，`process.execPath` 是 `DeepSeek Harness.exe`，`isInterpreter()` 认不出；换成真正的 `node.exe` 即通过 |
 | `P-311 反向：json_schema 过大或嵌套过深` | 干净 HEAD 上同样失败，与本批无关 |
 | `A-405 回退实现：逐个真实子目录挂监听` | 干净 HEAD 上同样失败，与本批无关 |
+
+全量跑还替本批抓到一处**测试自身的偶发红**：`blockRemoval()` / `holdCwd()` 靠
+「spawn 子进程占住 CWD + 固定 sleep 300 ms」制造「删不掉」。并行跑时子进程 300 ms
+内常常还没起来，目录于是真的被删掉，`T01 旧目录删不掉` 偶发失败。改成子进程把 cwd
+设好后写一个 ready 文件、测试等到文件出现；释放时 `kill()` 后等 `exit` 事件——占住
+与放开都变成可观察的事实，不再靠睡够。连跑三次 61 项全绿。
 
 `transaction.js` 在整个仓库里只被 `backup.js` / `update.js` / `doctor.js` /
 `scripts/package-app.mjs` 引用，另外两条用例所在的 `protocols.test.js` 与
