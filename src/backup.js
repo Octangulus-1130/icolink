@@ -15,12 +15,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
+import { constants as fsConstants, createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { holdsMaintenanceLease, withMaintenanceLease } from './data-lease.js';
-import { installDirectory, recoverTransaction } from './transaction.js';
+import { installDirectory, prepareTarget } from './transaction.js';
 
 export const BACKUP_FORMAT = 1;
 
@@ -410,8 +410,9 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
   const parent = path.dirname(target);
   await fs.mkdir(parent, { recursive: true, mode: 0o700 });
   // 上一次恢复到一半被杀：先按事务日志收尾（继续换名或把旧目录放回），
-  // 再开始这一次。不先收尾就直接暂存，等于把两批文件叠在同一个位置上。
-  recoverTransaction(target, { log: (message) => console.error(`[icolink] ${message}`) });
+  // 再开始这一次。目标被卡住（blocked / invalid）时在暂存前就失败——
+  // 不然要先把几 GB 文件复制一遍才发现根本不能动。
+  prepareTarget(target, { log: (message) => console.error(`[icolink] ${message}`) });
   const stamp = `${stampOf(now)}-${randomUUID().slice(0, 8)}`;
   const stage = path.join(parent, `${path.basename(target)}.restore-${stamp}`);
   await fs.rm(stage, { recursive: true, force: true });
@@ -431,14 +432,13 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
     });
     // 换名走事务日志：崩在两次 rename 之间时，下一次恢复或启动能自己收尾，
     // 不会留下「正式目录不存在、旧目录还在」这种没人认领的状态。
+    // 校验描述符（每个文件的大小与 SHA-256）随事务日志落盘：换名后要按它复核，
+    // 崩溃后下一次恢复也要按它复核，两者都不能只凭「目录存在」。
     installDirectory({
       target,
       stage,
       kind: 'restore',
-      expect: { files: checked.manifest.files.length },
-      // 换名后按清单核对文件是否都在：暂存目录已经整体校验过，这里确认的是
-      // 「换过去的就是那一份」，顺带挡掉把别的目录换进来的情况。
-      verify: (dir) => checked.manifest.files.every((item) => existsSync(resolveInside(dir, item.path))),
+      expect: { kind: 'restore', files: checked.manifest.files },
       log: (message) => console.error(`[icolink] ${message}`),
     });
     return { restored: checked.manifest.files.length, safetyBackup };

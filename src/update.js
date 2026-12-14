@@ -18,19 +18,11 @@
 
 import { createHash, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { APP_FILES, FINGERPRINT_FILE, appFingerprint } from './app-fingerprint.js';
 import { APP_REPO } from './appinfo.js';
 import { installDirectory } from './transaction.js';
 import { UPDATE_PUBLIC_KEY } from './update-key.js';
@@ -42,6 +34,11 @@ const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_ZIP_ENTRY_BYTES = 16 * 1024 * 1024;
 const MAX_ZIP_TOTAL_BYTES = 48 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 2048;
+/** ZIP 与清单的整包哈希（不是应用指纹，别和 app-fingerprint 混用）。 */
+function sha256(buffer) {
+  return createHash('sha256').update(buffer).digest('hex');
+}
+
 const ALLOWED_HOSTS = new Set([
   'api.github.com',
   'github.com',
@@ -49,9 +46,6 @@ const ALLOWED_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ]);
-
-/** 会被装进 resources/app 的顶层条目，与 scripts/app-fingerprint.mjs 保持一致。 */
-const APP_FILES = ['package.json', 'src', 'public', 'desktop', 'bin'];
 
 /* ── 版本比较 ─────────────────────────────────────────── */
 
@@ -368,47 +362,6 @@ function run(command, args, cwd, timeoutMs = 180_000) {
   });
 }
 
-function sha256(buffer) {
-  return createHash('sha256').update(buffer).digest('hex');
-}
-
-/** 与 scripts/app-fingerprint.mjs 同一套算法；安装目录里没有 scripts/ 时靠它现场算。 */
-function fingerprintApp(root) {
-  const files = [];
-  const walk = (rel) => {
-    const full = rel ? path.join(root, ...rel.split('/')) : root;
-    let entries;
-    try {
-      entries = readdirSync(full, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (childRel === '.fingerprint') continue;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) walk(childRel);
-      else if (entry.isFile()) files.push(childRel);
-    }
-  };
-  for (const item of APP_FILES) {
-    const full = path.join(root, item);
-    if (!existsSync(full)) continue;
-    const info = statSync(full);
-    if (info.isDirectory()) walk(item);
-    else if (info.isFile()) files.push(item);
-  }
-  files.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const lines = files.map((rel) => {
-    try {
-      return `${rel}\u0000${sha256(readFileSync(path.join(root, ...rel.split('/'))))}`;
-    } catch {
-      return `${rel}\u0000unreadable`;
-    }
-  });
-  return sha256(lines.join('\n'));
-}
-
 /**
  * 找出 ZIP 条目的公共顶层目录；只有**所有**文件都在同一个顶层目录下才返回它。
  *
@@ -529,8 +482,8 @@ export function installStagedApp(stage, appDir, log = null) {
     if (!existsSync(source)) throw new Error(`更新包缺少 ${item}，已拒绝安装`);
     cpSync(source, path.join(next, item), { recursive: true });
   }
-  const fingerprint = fingerprintApp(next);
-  writeFileSync(path.join(next, '.fingerprint'), `${fingerprint}\n`, { encoding: 'utf8', mode: 0o600 });
+  const fingerprint = appFingerprint(next);
+  writeFileSync(path.join(next, FINGERPRINT_FILE), `${fingerprint}\n`, { encoding: 'utf8', mode: 0o600 });
 
   // build-info 不是应用代码，但它是排查时唯一能回答「装的是哪一版」的文件。
   // 保留运行时信息，只把随代码变化的三项更新掉。
@@ -548,14 +501,13 @@ export function installStagedApp(stage, appDir, log = null) {
     /* 旧目录没有 build-info（源码安装）时不必造一份 */
   }
 
+  // 校验描述符随日志落盘：换名后（以及崩溃后下一次恢复）都按这个指纹复核，
+  // 不再依赖本次调用里的闭包。旧更新事务也永远用它自己的指纹验证。
   installDirectory({
     target: appDir,
     stage: next,
     kind: 'update',
-    expect: { fingerprint },
-    // 换名后按指纹确认「装上去的确实是刚重建的那份」：指纹也算进了路径之外
-    // 的全部文件内容，比「目录存在」强得多。
-    verify: (dir, journal) => fingerprintApp(dir) === (journal?.expect?.fingerprint || fingerprint),
+    expect: { kind: 'update', fingerprint },
     log,
   });
   return { fingerprint };

@@ -226,13 +226,13 @@ export function installApp(out) {
   // 算出两个值，增量更新的判断也就失去意义了。
   writeFileSync(path.join(stage, BUILD_INFO_FILE), `${JSON.stringify(buildInfo(fingerprint), null, 2)}\n`);
 
+  // 校验描述符随事务日志落盘：换名后与崩溃后的下一次构建都按这个指纹复核，
+  // 不再依赖本次构建进程里的闭包。
   installDirectory({
     target: app,
     stage,
     kind: 'install',
-    expect: { fingerprint },
-    // 换名后按指纹复核：装上去的必须就是刚算过的那一份。
-    verify: (dir, journal) => computeAppFingerprint(dir) === (journal?.expect?.fingerprint || fingerprint),
+    expect: { kind: 'install', fingerprint },
     log: (message) => console.log(`  ${message}`),
   });
   return { app, fingerprint };

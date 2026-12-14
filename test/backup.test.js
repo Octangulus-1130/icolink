@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 import { BACKUP_FORMAT, createBackup, readManifest, restoreBackup, verifyBackup } from '../src/backup.js';
+import { transactionFileFor } from '../src/transaction.js';
 
 function tempDir(t, prefix = 'icolink-backup-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -269,4 +270,39 @@ test('N21/N39 有活进程时拒绝备份与恢复', async (t) => {
     JSON.stringify({ pid: child.pid, role: '测试服务', startedAt: new Date().toISOString() }),
   );
   await assert.rejects(() => restoreBackup({ backupDir: backup, dataDir }), /仍在运行/);
+});
+
+test('T02 目标目录上有损坏的事务日志：拒绝恢复，当前数据不动', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await createBackup({ dataDir, outDir });
+
+  // 模拟上一次恢复到一半、日志还坏了：此时任何新恢复都必须停下来。
+  await fsp.writeFile(transactionFileFor(dataDir), '{ broken');
+  await assert.rejects(() => restoreBackup({ backupDir: outDir, dataDir }), /未解决的事务/);
+
+  assert.match(await fsp.readFile(path.join(dataDir, 'config.json'), 'utf8'), /"version":1/);
+  assert.equal(
+    await fsp.readFile(transactionFileFor(dataDir), 'utf8'),
+    '{ broken',
+    '损坏的日志不能被覆盖或删除',
+  );
+});
+
+test('T02 恢复成功后不留事务日志与暂存目录', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await createBackup({ dataDir, outDir });
+  await fsp.writeFile(path.join(dataDir, 'newer.json'), '{"new":true}\n');
+
+  await restoreBackup({ backupDir: outDir, dataDir });
+
+  assert.equal(fs.existsSync(transactionFileFor(dataDir)), false, '事务日志必须清掉');
+  const base = path.basename(dataDir);
+  const leftovers = fs
+    .readdirSync(path.dirname(dataDir))
+    .filter((name) => name.startsWith(`${base}.`) && name !== `${base}.active`);
+  assert.deepEqual(leftovers, [], '不留下 .restore-* / .old-* / .failed-* 之类旁路目录');
 });

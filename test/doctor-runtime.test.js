@@ -113,22 +113,29 @@ test('体检：没有未完成事务时是 ok，换了名的现场没收回时�
   const clean = await collectDoctor({ dataDir, ...base });
   assert.equal(byId(clean, 'transaction').level, 'ok');
 
-  // 模拟「恢复到一半」：日志停在 OLD_MOVED，旧目录还在、正式目录不在。
+  // 模拟「换名做到一半」：日志停在 OLD_MOVED，旧目录还在。
   const old = path.join(path.dirname(dataDir), `${path.basename(dataDir)}.old-test`);
   await fsp.mkdir(old, { recursive: true });
   await fsp.writeFile(
     `${dataDir}.txn.json`,
     JSON.stringify({
-      version: 1,
+      version: 2,
       id: 't',
-      kind: 'restore',
+      kind: 'update',
       target: dataDir,
-      stage: `${dataDir}.restore-test`,
+      stage: `${dataDir}.new-test`,
       old,
+      expect: { kind: 'update', fingerprint: 'a'.repeat(64) },
       state: 'OLD_MOVED',
     }),
   );
   const broken = await collectDoctor({ dataDir, ...base });
   assert.equal(byId(broken, 'transaction').level, 'warn');
   assert.match(byId(broken, 'transaction').title, /没有收尾/);
+
+  // 日志损坏：不能当成「没有事务」，必须 fail 并要求人工看。
+  await fsp.writeFile(`${dataDir}.txn.json`, '{ not json');
+  const corrupt = await collectDoctor({ dataDir, ...base });
+  assert.equal(byId(corrupt, 'transaction').level, 'fail');
+  assert.match(byId(corrupt, 'transaction').title, /损坏/);
 });
