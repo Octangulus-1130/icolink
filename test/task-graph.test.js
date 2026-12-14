@@ -530,6 +530,30 @@ test('O-201 调度：取消后不再启动新任务', async () => {
   assert.equal(result.ok, false);
 });
 
+test('N02 调度：执行器报告运行已取消时按 CANCELLED 结算，不记 FAILED', async () => {
+  const controller = new AbortController();
+  const started = [];
+  const graph = normalizeGraph({
+    tasks: Array.from({ length: 3 }, (_, i) => ({ id: `t${i}`, description: 'x' })),
+  });
+  const result = await runGraph(graph, {
+    concurrency: 1,
+    signal: controller.signal,
+    execute: async (task) => {
+      started.push(task.id);
+      controller.abort();
+      return { ok: false, cancelled: true, error: '运行已取消' };
+    },
+  });
+
+  assert.deepEqual(started, ['t0'], '取消后不能再起新任务');
+  assert.equal(result.graph.get('t0').status, TASK_STATUS.CANCELLED, '取消不是失败');
+  assert.equal(result.stats.failed, 0, '不能记 FAILED');
+  assert.equal(result.stats.blocked, 0, '不能产生 BLOCKED');
+  assert.equal(result.stats.cancelled, 3, '已启动与未启动的节点都要计入取消统计');
+  assert.equal(result.progress.cancelled, 3, '统计要与图进度一致');
+});
+
 test('O-201 调度：事件流能还原出每个任务的开与终', async () => {
   const events = [];
   await runGraph(diamond(), {

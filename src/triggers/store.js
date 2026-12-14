@@ -21,6 +21,44 @@ import { TRIGGER_ID_RE, TRIGGER_LIMITS, newTriggerId, normalizeTrigger, triggerS
 const SCHEMA_VERSION = 1;
 const MAX_FILE_BYTES = 512 * 1024;
 
+/** 等锁的上限：临界区只有一次小文件读写，5 秒足够。 */
+const LOCK_WAIT_MS = 5000;
+/** 读不出持锁 PID 时按 mtime 兜底：30 秒还没释放，才认为它陈旧。 */
+const LOCK_UNKNOWN_STALE_MS = 30_000;
+/**
+ * 持锁 PID 看起来还活着，但锁已经握了 10 分钟。
+ *
+ * 临界区不可能这么慢；更常见的是进程崩溃后 PID 被系统复用，导致一个
+ * 死锁永远“看起来有人持有”。给一个远高于正常持锁时间的上限，避免
+ * 陈旧锁把写入永久堵死。
+ */
+const LOCK_MAX_HOLD_MS = 600_000;
+
+/**
+ * 锁文件的持有者是否还活着。
+ *
+ * @returns {boolean|null} true=活着，false=已退出，null=读不出/判断不了
+ */
+function lockOwnerAlive(lock) {
+  let pid = 0;
+  try {
+    pid = Number.parseInt(readFileSync(lock, 'utf8').trim(), 10);
+  } catch {
+    return null;
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM：进程存在但没有信号权限，仍然算活着（保守处理）。
+    if (error?.code === 'EPERM') return true;
+    if (error?.code === 'ESRCH') return false;
+    return null;
+  }
+}
+
 export class TriggerStore {
   #file;
 
@@ -33,9 +71,21 @@ export class TriggerStore {
   /** 上次读到/写下的文件 mtime，用于发现「别的进程改了配置」。 */
   #stamp = 0;
 
-  constructor(file) {
+  #lockWaitMs;
+
+  #unknownStaleMs;
+
+  #maxHoldMs;
+
+  constructor(
+    file,
+    { lockWaitMs = LOCK_WAIT_MS, unknownStaleMs = LOCK_UNKNOWN_STALE_MS, maxHoldMs = LOCK_MAX_HOLD_MS } = {},
+  ) {
     if (typeof file !== 'string' || !file) throw new Error('TriggerStore 需要文件路径');
     this.#file = file;
+    this.#lockWaitMs = lockWaitMs;
+    this.#unknownStaleMs = unknownStaleMs;
+    this.#maxHoldMs = maxHoldMs;
   }
 
   get file() {
@@ -143,7 +193,7 @@ export class TriggerStore {
    */
   #withLock(fn) {
     const lock = `${this.#file}.lock`;
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + this.#lockWaitMs;
     for (;;) {
       try {
         const fd = openSync(lock, 'wx', 0o600);
@@ -155,9 +205,21 @@ export class TriggerStore {
         break;
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
-        // 持锁进程崩了会留下永久锁：超过 10 秒视为陈旧，删掉重试。
+        // 只按 mtime 回收会误删活锁：持锁进程可能只是慢（网络盘、长 GC、
+        // 系统换页），超过时间窗后另一进程闯进临界区，互斥就失效了。
+        // 先看持锁 PID：已退出就立即回收；还活着就不抢；读不出 PID 或
+        // 疑似 PID 被复用时才按 mtime 兜底。
+        const owner = lockOwnerAlive(lock);
+        let age = Infinity;
         try {
-          if (Date.now() - statSync(lock).mtimeMs > 10_000) unlinkSync(lock);
+          age = Date.now() - statSync(lock).mtimeMs;
+        } catch {
+          /* 锁刚好被释放 */
+        }
+        try {
+          if (owner === false) unlinkSync(lock);
+          else if (owner === null && age > this.#unknownStaleMs) unlinkSync(lock);
+          else if (owner === true && age > this.#maxHoldMs) unlinkSync(lock);
         } catch {
           /* 锁刚好被释放 */
         }

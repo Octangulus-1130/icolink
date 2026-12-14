@@ -409,10 +409,33 @@ function fingerprintApp(root) {
   return sha256(lines.join('\n'));
 }
 
+/**
+ * 找出 ZIP 条目的公共顶层目录；只有**所有**文件都在同一个顶层目录下才返回它。
+ *
+ * GitHub 的源码 zipball 是 `icolink-<ref>/...`，可以直接剥；发布脚本打的是
+ * 扁平包（`package.json`、`src/...` 直接在根），不能剥。以前无条件把第一个
+ * 路径段当前缀，扁平包排序后第一个是 `bin/...`，于是 prefix 变成 `bin`：
+ * `bin/` 被削成 `commands/...` 后被 APP_FILES 过滤掉，更新"成功"但 CLI
+ * 仍是旧版本——完整性检查只要求 package.json 和 src/server.js，发现不了。
+ */
+export function zipRootPrefix(names) {
+  const files = (Array.isArray(names) ? names : []).filter(
+    (name) => typeof name === 'string' && name && !name.endsWith('/'),
+  );
+  if (!files.length) return '';
+  // 根目录直接有文件（扁平包）→ 没有公共前缀可剥。
+  if (!files.every((name) => name.includes('/'))) return '';
+  const roots = new Set(files.map((name) => name.split('/')[0]));
+  if (roots.size !== 1) return '';
+  const [root] = roots;
+  if (!root || root === '.' || root === '..') return '';
+  return `${root}/`;
+}
+
 function stageFromZip(zip, expectedVersion) {
   const names = [...zip.keys()];
   if (!names.length) throw new Error('更新包里没有任何文件');
-  const prefix = names[0].split('/')[0];
+  const prefix = zipRootPrefix(names);
   const stage = path.join(tmpdir(), `icolink-update-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   mkdirSync(stage, { recursive: true });
 
@@ -421,7 +444,7 @@ function stageFromZip(zip, expectedVersion) {
   try {
     let count = 0;
     for (const [name, data] of zip) {
-      const rel = name.startsWith(`${prefix}/`) ? name.slice(prefix.length + 1) : name;
+      const rel = prefix && name.startsWith(prefix) ? name.slice(prefix.length) : name;
       if (!rel || rel.endsWith('/')) continue;
       if (!APP_FILES.some((item) => rel === item || rel.startsWith(`${item}/`))) continue;
       const full = path.join(stage, ...rel.split('/'));
@@ -433,7 +456,10 @@ function stageFromZip(zip, expectedVersion) {
     if (
       !count ||
       !existsSync(path.join(stage, 'package.json')) ||
-      !existsSync(path.join(stage, 'src', 'server.js'))
+      !existsSync(path.join(stage, 'src', 'server.js')) ||
+      // CLI 入口也是应用的一部分。少了它宁可整包拒绝，也不能覆盖一半后
+      // 让桌面端与 CLI 跑在不同版本上。
+      !existsSync(path.join(stage, 'bin', 'icolink.js'))
     ) {
       throw new Error('更新包内容不完整');
     }
@@ -446,6 +472,14 @@ function stageFromZip(zip, expectedVersion) {
     rmSync(stage, { recursive: true, force: true });
     throw error;
   }
+}
+
+/**
+ * 从 ZIP 字节解到暂存目录。安装流程与回归测试共用同一条路径，
+ * 避免「测试解包器」和「真实解包器」各写一份、只测到假实现。
+ */
+export function stageUpdateZip(buffer, expectedVersion) {
+  return stageFromZip(readZipEntries(buffer), expectedVersion);
 }
 
 /** 目录换名；跨卷时退回「复制 + 删除」（temp 与安装目录可能不在同一个盘）。 */
@@ -508,9 +542,7 @@ async function applyPackagedUpdate({ appDir, release, log }) {
   if (sha256(zipBuffer) !== expected) {
     throw new Error('更新包哈希与已签名清单不一致，已拒绝安装');
   }
-  const zip = readZipEntries(zipBuffer);
-  const { stage, version } = stageFromZip(zip, release.version);
-
+  const { stage, version } = stageUpdateZip(zipBuffer, release.version);
   const backup = path.join(tmpdir(), `icolink-backup-${Date.now()}-${Math.random().toString(16).slice(2)}`);
   try {
     log?.(`备份当前版本到 ${backup}`);

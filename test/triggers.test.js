@@ -1040,6 +1040,76 @@ test('B06 两个进程同时创建触发器不会互相覆盖', async (t) => {
   assert.deepEqual(names, ['并发丙', '并发乙', '并发甲'].sort(), '三个进程的创建都要保留');
 });
 
+test('N04 持锁进程已退出时立即回收锁，不按 mtime 空等', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await new Promise((resolve) => child.on('exit', resolve));
+  fs.writeFileSync(`${file}.lock`, String(child.pid));
+
+  const store = new TriggerStore(file, { lockWaitMs: 800 });
+  const started = Date.now();
+  const result = store.create(
+    { name: '回收死锁', workflowId: 'wf_abcdefgh', type: 'manual' },
+    { harnessIds: [], validate: () => ({ ok: true }) },
+  );
+  assert.equal(result.ok, true, result.error);
+  assert.ok(Date.now() - started < 600, '持锁进程已退出，应立即回收而不是等超时');
+});
+
+test('N04 活着的持锁进程不会被 mtime 误判为陈旧', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, String(process.pid));
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+
+  const store = new TriggerStore(file, { lockWaitMs: 150 });
+  assert.throws(
+    () =>
+      store.create(
+        { name: '不该抢锁', workflowId: 'wf_abcdefgh', type: 'manual' },
+        { harnessIds: [], validate: () => ({ ok: true }) },
+      ),
+    /另一个进程/,
+    '活锁即使 mtime 很旧也不能被删',
+  );
+  assert.equal(fs.existsSync(lock), true, '活锁文件要保留');
+});
+
+test('N04 读不出 PID 时才退回 mtime 兜底', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, 'not-a-pid');
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+
+  const store = new TriggerStore(file, { lockWaitMs: 800, unknownStaleMs: 1000 });
+  const result = store.create(
+    { name: '兜底回收', workflowId: 'wf_abcdefgh', type: 'manual' },
+    { harnessIds: [], validate: () => ({ ok: true }) },
+  );
+  assert.equal(result.ok, true, result.error);
+});
+
+test('N04 持锁 PID 被复用时，超过最大持有时间可回收', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const lock = `${file}.lock`;
+  fs.writeFileSync(lock, String(process.pid));
+  const old = new Date(Date.now() - 60_000);
+  fs.utimesSync(lock, old, old);
+
+  const store = new TriggerStore(file, { lockWaitMs: 800, maxHoldMs: 1000 });
+  const result = store.create(
+    { name: 'PID 复用回收', workflowId: 'wf_abcdefgh', type: 'manual' },
+    { harnessIds: [], validate: () => ({ ok: true }) },
+  );
+  assert.equal(result.ok, true, result.error);
+});
+
 test('A-405 没有可用工作区范围时不挂监听', (t) => {
   const { triggers, workflowId, store, dir } = setup(t);
   const core = {

@@ -16,6 +16,7 @@ function harness({ policy = BUDGET_POLICIES.STOP, limits = {} } = {}) {
   const runs = new Map();
   const patches = [];
   const aborted = [];
+  const runAborted = [];
   const store = {
     get: (id) => runs.get(id) || null,
     updateRun: (id, patch) => {
@@ -32,8 +33,9 @@ function harness({ policy = BUDGET_POLICIES.STOP, limits = {} } = {}) {
     budgets,
     store,
     controllersFor: () => [{ abort: () => aborted.push(1) }],
+    abortRun: (id) => runAborted.push(id),
   });
-  return { gate, runs, patches, aborted, budgets };
+  return { gate, runs, patches, aborted, runAborted, budgets };
 }
 
 test('闸门：没设预算时直接放行', async () => {
@@ -56,12 +58,13 @@ test('闸门：degrade 只收口，不标记取消', async () => {
 });
 
 test('闸门：stop 标记取消并 abort 在跑的控制器', async () => {
-  const { gate, runs, aborted, budgets } = harness({ limits: { maxOutputChars: 1000 } });
+  const { gate, runs, aborted, runAborted, budgets } = harness({ limits: { maxOutputChars: 1000 } });
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
   assert.equal(await gate.gate('r1'), false);
   assert.equal(runs.get('r1').cancelled, true);
   assert.equal(runs.get('r1').reason, 'budget_exceeded');
   assert.equal(aborted.length, 1, '已经开跑的进程必须被中止');
+  assert.deepEqual(runAborted, ['r1'], '任务图级信号也要中止，否则调度器会继续派发');
 });
 
 test('闸门：ask 挂起等授权，grant 之后放行', async () => {

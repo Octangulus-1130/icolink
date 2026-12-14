@@ -1666,6 +1666,77 @@ test('B04 取消运行会停止任务图并取消正在执行的节点', async (
   assert.equal(started, 2, '取消后不能再派发新的 Harness 调用');
 });
 
+test('N02 预算停止会中止任务图，剩余节点记 CANCELLED 而不是 FAILED', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-budget-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  const started = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '做 A', assignedHarness: 'a' },
+              { id: 't2', description: '做 B', assignedHarness: 'b', dependencies: ['t1'] },
+              { id: 't3', description: '做 C', assignedHarness: 'a', dependencies: ['t2'] },
+            ],
+          }),
+        };
+      }
+      started.push(harness.id);
+      return { ...okStep(harness), output: 'x'.repeat(600) };
+    },
+  });
+
+  const run = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+    budget: { limits: { maxOutputChars: 1000 } },
+  });
+  const done = await waitRun(store, run.id);
+
+  assert.equal(done.state, 'CANCELLED');
+  assert.match(done.note, /预算用尽/);
+  assert.deepEqual(
+    done.graph.tasks.map((task) => task.status),
+    ['COMPLETED', 'COMPLETED', 'CANCELLED'],
+    '预算停止后的节点不能记成 FAILED/BLOCKED',
+  );
+  assert.equal(started.length, 2, '预算用尽后不能再启动新的 Harness');
+});
+
+test('N03 任务图协调器还在时，停止请求不提前终结运行', (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cancel-window-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => okStep(harness),
+  });
+  const run = store.createRun({ prompt: '做点事', mode: 'lead', harnessIds: ['a'], cwd: roots[0] });
+  const controller = new AbortController();
+  orchestrator.runSignals.set(run.id, controller);
+
+  const pending = orchestrator.cancel(run.id);
+  assert.equal(controller.signal.aborted, true, '图信号要被中止');
+  assert.equal(pending.cancelled, true);
+  assert.notEqual(pending.state, 'CANCELLED', '协调器还在，不能提前写终态');
+
+  orchestrator.runSignals.delete(run.id);
+  const settled = orchestrator.cancel(run.id);
+  assert.equal(settled.state, 'CANCELLED', '没有协调器时才由 cancel 收尾');
+});
+
 test('O-209 有争议的条目不能直接标成已确认', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knc-'))];
   t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));

@@ -364,6 +364,15 @@ export async function runGraph(
           continue;
         }
 
+        // 运行已经被取消：执行器回的不是「任务失败」。把它当失败会写入
+        // FAILED/BLOCKED，取消统计也会跟着错；这里按取消结算。
+        if (result?.cancelled === true) {
+          graph.cancel(task.id, '已取消');
+          stats.cancelled += 1;
+          emit({ type: 'task_cancelled', taskId: task.id });
+          return;
+        }
+
         // 执行失败：先分类，再决定要不要重试（O-206 第 1 条）。
         absorb(result?.artifacts);
         lastError = String(result?.error || '执行失败');
@@ -436,7 +445,11 @@ export async function runGraph(
 
   while (!graph.isSettled()) {
     if (signal?.aborted) {
-      graph.cancelAll('已取消');
+      // cancelAll 返回它真正改掉的节点。只改图不计数会让 outcome.stats 与
+      // graph.progress() 对不上：进度里是 5 个取消，统计里只记了 1 个。
+      const cancelled = graph.cancelAll('已取消');
+      stats.cancelled += cancelled.length;
+      for (const id of cancelled) emit({ type: 'task_cancelled', taskId: id, reason: '已取消' });
       break;
     }
     // 填满并发：每轮重新取 ready()，因为上一轮可能刚好有任务完成、放出了后继。

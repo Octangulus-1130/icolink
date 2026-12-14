@@ -41,7 +41,8 @@ export function createTaskExecutor(deps) {
 
   return async (task, ctx) => {
     const run = getRun();
-    if (!run || run.cancelled) return { ok: false, error: '运行已取消' };
+    // 带 `cancelled` 标记：任务图要把它记成「取消」，而不是一次普通执行失败。
+    if (!run || run.cancelled) return { ok: false, cancelled: true, error: '运行已取消' };
 
     // 条件分支在**启动任何进程之前**求值。跳过要记进 skip 集合，
     // 让这条分支的下游一起跳过；求值不了（引用丢了）按失败处理，
@@ -148,6 +149,9 @@ export function createTaskExecutor(deps) {
       output: step.output,
       artifacts: tracked.artifacts,
       error: done ? '' : step.error || step.note || '没有产出',
+      // 预算停止/用户取消都会让步骤以 CANCELLED 收尾。调度层据此按取消
+      // 结算，而不是再记一次「执行失败」。
+      cancelled: step.state === STATES.CANCELLED,
     };
   };
 }

@@ -13,8 +13,9 @@ import { isTerminal } from '../status.js';
  * @param {Map} deps.budgets                        runId → RunBudget
  * @param {object} deps.store                       运行存储
  * @param {(runId:string)=>Iterable} deps.controllersFor  该运行的活动控制器
+ * @param {(runId:string)=>void} [deps.abortRun]    中止整次运行（任务图级信号）
  */
-export function createBudgetGate({ budgets, store, controllersFor }) {
+export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
   const waiters = new Map();
 
   /** 把最新额度写回运行快照，界面上的进度条读它。 */
@@ -46,6 +47,10 @@ export function createBudgetGate({ budgets, store, controllersFor }) {
     // 闸门通常拦在开新任务之前，但汇总或并发任务可能已经在跑——不 abort 的话
     // 它们会继续烧预算，而界面上已经显示「已停止」。
     for (const controller of controllersFor(runId)) controller.abort();
+    // 只 abort 子进程不够：任务图调度器看到 signal 才会停止派发尚未启动的节点。
+    // 少了这一步，预算停止后调度器仍会把剩余节点逐个派出去，每个都返回
+    // 「运行已取消」，最后记成一堆 FAILED/BLOCKED。
+    abortRun?.(runId);
     settle(runId, false);
     sync(runId);
   }

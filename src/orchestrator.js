@@ -159,6 +159,9 @@ export class Orchestrator {
       budgets: this.budgets,
       store: this.store,
       controllersFor: (id) => this.#controllersFor(id),
+      // 预算停止与手动停止必须走同一个运行级取消入口：任务图还在派发时，
+      // 只 abort 子进程会让剩余节点被记成失败而不是取消。
+      abortRun: (id) => this.runSignals.get(id)?.abort(),
     });
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
@@ -938,8 +941,13 @@ export class Orchestrator {
 
     // 没有控制器还挂着 running 的 step，说明它已经是孤儿（进程重开过、或者
     // 子进程早就没了但状态没回写）。这时不能等它自己收敛 —— 它永远不会收敛。
+    //
+    // 但「没有子进程」不等于「没人在跑」：任务图协调器可能正处在两次派发
+    // 之间（手上暂时没有控制器），它还要把取消落到图与统计上。只要
+    // runSignals 还在，终态就交给协调器写，否则会出现「运行已取消、任务图
+    // 还在收尾」的时间窗。
     const controllers = this.#controllersFor(runId);
-    if (!controllers.size) {
+    if (!controllers.size && !this.runSignals.has(runId)) {
       this.store.finishRun(runId, STATES.CANCELLED, '已停止', null);
     }
     return this.store.get(runId);
