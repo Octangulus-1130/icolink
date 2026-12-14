@@ -108,7 +108,7 @@ export function publicRun(run) {
     // 分支的成果与它彻底分开，只靠这两个字段指回去。
     branchOf: run.branchOf || null,
     cwd: run.cwd,
-    harnessIds: [...run.harnessIds],
+    harnessIds: Array.isArray(run.harnessIds) ? [...run.harnessIds] : [],
     state: run.state,
     // 只有跑完（COMPLETED）才有意义：ok 还是 partial。失败原因另见 failures。
     outcome: run.outcome || null,
@@ -172,7 +172,7 @@ export function publicRun(run) {
     // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
     // 让人能解释「为什么最终答案是另一个 Harness 给的」。
     retry: run.retry ? { ...run.retry } : null,
-    steps: run.steps.map(publicStep),
+    steps: Array.isArray(run.steps) ? run.steps.map(publicStep) : [],
     synthesis: publicStep(run.synthesis),
   };
 }
