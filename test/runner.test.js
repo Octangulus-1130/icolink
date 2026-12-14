@@ -6,7 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -189,6 +197,82 @@ test('N15 spawn 前复核工作目录：授权失效时拒绝启动', async () =
     assert.equal(existsSync(marker), false, '复核失败时不能启动子进程');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('R04 工作目录复核只做一次，而且排在沙箱/资源上限结算之后', async () => {
+  let calls = 0;
+  const ok = await runLifecycle(
+    'process.stdout.write("ok\\n")',
+    {},
+    {
+      cwdGuard: () => {
+        calls += 1;
+      },
+    },
+  );
+  assert.equal(ok.state, 'COMPLETED');
+  assert.equal(calls, 1, '复核只能有一次：重复检查会让人以为有两道防线');
+
+  let sandboxCalls = 0;
+  const sandboxOff = await runLifecycle(
+    'process.stdout.write("never\\n")',
+    {},
+    {
+      cwdGuard: () => {
+        sandboxCalls += 1;
+      },
+      // 要求沙箱但本机没有：结论在复核之前结算，所以复核根本不该被调用。
+      sandbox: { policy: { ok: false, reason: '这台机器没有可用的沙箱' } },
+    },
+  );
+  assert.equal(sandboxOff.reason, 'sandbox_unavailable');
+  assert.equal(sandboxCalls, 0, '沙箱不可用时不该先做目录复核');
+
+  let limitCalls = 0;
+  const limitOff = await runLifecycle(
+    'process.stdout.write("never\\n")',
+    {},
+    {
+      cwdGuard: () => {
+        limitCalls += 1;
+      },
+      limitsPolicy: { ok: false, reason: '本机没有可用的资源上限后端' },
+    },
+  );
+  assert.equal(limitOff.reason, 'resource_limits_unavailable');
+  assert.equal(limitCalls, 0, '资源上限不可用时不该先做目录复核');
+});
+
+test('R04 目录被换成指向工作区外的链接时，复核拦在 spawn 之前', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-cwd-swap-'));
+  const work = path.join(root, 'work');
+  const outside = path.join(root, 'outside');
+  mkdirSync(work);
+  mkdirSync(outside);
+  const marker = path.join(outside, 'started.txt');
+  try {
+    // 授权时那是 work；执行前它被换成指向 outside 的链接。
+    rmSync(work, { recursive: true, force: true });
+    symlinkSync(outside, work, 'junction');
+
+    const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`;
+    const result = await executeHarness({
+      harness: lifecycleHarness(script),
+      prompt: 'hi',
+      cwd: work,
+      envPassthrough: [],
+      // orchestrator 的 #assertRunCwd 就是这条判断：realpath 必须等于授权时的路径。
+      cwdGuard: () => {
+        if (realpathSync(work) !== work) throw new Error('该目录不在允许的工作目录范围内');
+      },
+    });
+
+    assert.equal(result.state, 'FAILED');
+    assert.equal(result.reason, 'cwd_changed');
+    assert.equal(existsSync(marker), false, '换过链接之后不能启动子进程');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

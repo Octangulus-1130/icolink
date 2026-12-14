@@ -920,28 +920,6 @@ export function executeHarness({
     };
     signal?.addEventListener?.('abort', onAbort, { once: true });
 
-    // 紧贴 spawn 复核工作目录：授权时 realpath 与此刻可能已经不同。
-    // 目录被移走、原路径换成指向工作区外的链接，都会在这里被拦下。
-    if (typeof cwdGuard === 'function') {
-      try {
-        cwdGuard();
-      } catch (error) {
-        finish(STATES.FAILED, null, `工作目录授权已失效：${error?.message || error}`, 'cwd_changed');
-        return;
-      }
-    }
-
-    // 紧贴 spawn 复核工作目录：授权时 realpath 与此刻可能已经不同。
-    // 目录被移走、原路径换成指向工作区外的链接，都会在这里被拦下。
-    if (typeof cwdGuard === 'function') {
-      try {
-        cwdGuard();
-      } catch (error) {
-        finish(STATES.FAILED, null, `工作目录授权已失效：${error?.message || error}`, 'cwd_changed');
-        return;
-      }
-    }
-
     try {
       invocation = buildInvocation(harness, prompt);
     } catch (error) {
@@ -1051,6 +1029,25 @@ export function executeHarness({
       invocation.command === process.execPath ||
       (IS_WIN && String(invocation.command).toLowerCase() === String(process.execPath).toLowerCase());
     if (process.versions.electron && sameBinary) env.ELECTRON_RUN_AS_NODE = '1';
+
+    // 复核工作目录：授权时 realpath 与此刻可能已经不同，目录被移走、原路径换成
+    // 指向工作区外的链接，都在这里拦下。
+    //
+    // 位置必须**紧贴 spawn**：沙箱与资源上限的包装（上面的两次 invocation 替换）
+    // 也要先结算完，否则「复核通过 → 包装失败 → 换一条命令启动」中间还有一段
+    // 没人看着的路。原来这段检查写了两遍、而且都在构造参数之前，等于两处都没
+    // 贴着真正的启动点。
+    //
+    // 这仍不能彻底消除操作系统解析路径时的 TOCTOU 窗口，要彻底解决得拿目录句柄
+    // 或文件 ID 做授权，属于另一个量级的改动。
+    if (typeof cwdGuard === 'function') {
+      try {
+        cwdGuard();
+      } catch (error) {
+        finish(STATES.FAILED, null, `工作目录授权已失效：${error?.message || error}`, 'cwd_changed');
+        return;
+      }
+    }
 
     try {
       child = spawn(invocation.command, invocation.args, {
