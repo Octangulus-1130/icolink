@@ -546,3 +546,24 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
    事务日志能保证崩溃后可恢复。这一条改动面与验证成本都远超本轮，明确留给
    下一轮；运维手册已写清现状与手工恢复步骤。
 2. **`lint:strict`**：仍受 `complexity: 25` 限制，理由同 §十一。
+
+## 十三、第一批事务可靠性（T01–T03，2026-12-14）
+
+上一轮 R03 的事务日志只解决「崩在两次 rename 之间能收尾」，复核又发现三处缺口：
+恢复失败仍会删日志、恢复没有持久化校验、以及「旧事务被新事务的规则校验」。
+本轮把事务状态机当基础设施重做，**第二批（T04–T06）等第一批验收通过后再开始**。
+
+| 批次 | 落点 | 结论 |
+| --- | --- | --- |
+| T01 | `src/transaction.js` 状态机 + `prepareTarget` | 日志只在 `committed` / `rolled_back` 删除；`blocked` / `invalid` 保留并阻断新事务；`recovered` 记 `pendingCleanup` |
+| T02 | 日志 v2 校验描述符 + `src/app-fingerprint.js` | 恢复按文件清单（路径/大小/SHA-256）、更新按指纹；恢复不再接收调用方 `verify` 闭包；v1 更新日志可迁移，v1 恢复日志判 `invalid` |
+| T03 | `test/transaction-faults.test.js` | 13 个故障场景，Windows 用子进程 CWD 注入 rename/rm 失败，POSIX 用只读目录注入；未注入的显式 `t.diagnostic` |
+
+验收记录（状态机表、故障矩阵、持久性边界）单独成文：
+[`transaction-recovery-2026-12-14.md`](transaction-recovery-2026-12-14.md)。
+
+读数：单测 1,539（1,521 通过 / 18 跳过）、`lint` 0 error / 90 warning、
+`deps:check` 243 模块 / 812 依赖 / 0 环。
+
+**明确没做**：目录级 `fsync` 与 Windows 持久性差异（T08 单独做）；本地故障注入
+不能代替真实断电验证，文档已按这个口径改写。
