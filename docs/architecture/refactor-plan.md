@@ -31,11 +31,11 @@
 
 | 检查 | 命令 | 结果 | 判定 |
 | --- | --- | --- | --- |
-| 单元与集成 | `npm test` | 1,466 项：1,448 通过 / 0 失败 / 18 跳过 | 通过 |
+| 单元与集成 | `npm test` | 1,477 项：1,459 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
 | ESLint | `npm run lint` | 0 error / **92** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 239 模块 / 784 依赖 / **0 环** | 通过 |
+| 依赖图 | `npm run deps:check` | 241 模块 / 791 依赖 / **0 环** | 通过 |
 | 格式 | `npm run format:check` | 189 个文件全部符合 Prettier 配置 | 通过（CI 已接，见 §6.16） |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 | 远端 CI | 本批推送后的 run | 8 个作业全绿（发布版 `ca36309` 已验证） | 通过 |
@@ -451,8 +451,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - 七批全部完成：路由表驱动、orchestrator 分阶段、bridge / workflows /
   triggers 三个大文件拆分、12 个跨模块 JSDoc 类型、全仓格式基线 +
   CI `format:check`。
-- 质量读数：单测 1,466（1,448 通过 / 18 跳过）、E2E 7/7、视觉通过、
-  `lint` 0 error / 92 warning、`deps:check` 239 模块 / 784 依赖 / 0 环、
+- 质量读数：单测 1,477（1,459 通过 / 18 跳过）、E2E 7/7、视觉通过、
+  `lint` 0 error / 92 warning、`deps:check` 241 模块 / 791 依赖 / 0 环、
   `format:check` 通过、`check:secrets` 干净；CI 全部作业绿。
 - 审计修复：H1 `/api/state` 改发投影（`e007218`）、H2 31 处空 catch 收口
   （`1261195`）；报告见 `docs/architecture/audit-2026-12-13.md`。
@@ -467,8 +467,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   SHA-256），`npm run compat` 用真实 CLI 跑链路；单测 1,442（+6）。
 - 安装包：`npm run package:installer`（NSIS，安装时可选目录、带卸载器），
   便携 ZIP / 安装包 / `SHA256SUMS.txt` 已附到 `v2.0.0-beta.5` Release；
-  安装包与内嵌 exe 自签名，beta.4 ↔ beta.5 覆盖安装演练通过；单测 1,466。
-- 目录边界：`src` 239 个模块、772 条依赖、0 环；除三个 CLI 入口外无孤儿模块。
+  安装包与内嵌 exe 自签名，beta.4 ↔ beta.5 覆盖安装演练通过；单测 1,477。
+- 目录边界：`src` 241 个模块、772 条依赖、0 环；除三个 CLI 入口外无孤儿模块。
 
 ### 仓库卫生
 
