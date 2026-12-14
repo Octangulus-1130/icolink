@@ -15,7 +15,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -25,6 +25,8 @@ export const BACKUP_FORMAT = 1;
 
 const LOCK_RE = /\.lock(?:\.[^\\/]*)?$/;
 const SKIP_DIRS = new Set(['tmp', '.cache', '.tmp']);
+/** O_NOFOLLOW 只有 POSIX 有；Windows 上取 0，靠逐级 lstat 拦住链接。 */
+const NOFOLLOW = fsConstants.O_NOFOLLOW || 0;
 
 /** 备份目录默认落在数据目录旁边的 `icolink-backups/`，不塞进数据目录里。 */
 export function defaultBackupRoot(dataDir) {
@@ -178,11 +180,21 @@ function resolveInside(root, rel) {
 /** 读取并校验清单形状；不含文件内容校验。 */
 export async function readManifest(backupDir) {
   const file = path.join(backupDir, 'manifest.json');
+  // 清单本身也可能是链接：指向别处的同名文件同样能把「验证」变成读取工具。
+  let info;
+  try {
+    info = await fs.lstat(file);
+  } catch {
+    throw new Error(`不是一份 icolink 备份：找不到 ${file}`);
+  }
+  if (info.isSymbolicLink() || !info.isFile()) {
+    throw new Error(`备份清单不是普通文件：${file}`);
+  }
   let raw;
   try {
     raw = await fs.readFile(file, 'utf8');
   } catch {
-    throw new Error(`不是一份 icolink 备份：找不到 ${file}`);
+    throw new Error(`不是一份 icolink 备份：读不了 ${file}`);
   }
   let manifest;
   try {
@@ -204,6 +216,39 @@ export async function readManifest(backupDir) {
 }
 
 /**
+ * 逐级确认「备份目录里的这条相对路径」是普通文件，中途没有符号链接。
+ *
+ * 清单只写明相对路径，备份目录却是用户给的：攻击者可以把 `config.json`
+ * 做成指向 `~/.ssh/id_rsa` 的链接，或者把整个 `artifacts/` 换成指向别处的
+ * 目录。`stat` 与 `copyFile` 都会顺着链接走，验证器与恢复器于是变成了
+ * 「读目录外文件」的通道——目标目录的链接问题已经修过，源这边同样要拒绝。
+ *
+ * 返回 `{ok:false, missing:true}` 让调用方把它记进「缺少」，其余一律抛错：
+ * 链接与特殊文件是攻击面，不该和「这份备份不完整」共用一条提示。
+ */
+async function inspectSourcePath(root, rel) {
+  const parts = rel.split('/');
+  let current = path.resolve(root);
+  for (let index = 0; index < parts.length; index += 1) {
+    current = path.join(current, parts[index]);
+    const shown = parts.slice(0, index + 1).join('/');
+    const isLeaf = index === parts.length - 1;
+    let info;
+    try {
+      info = await fs.lstat(current);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { ok: false, missing: true };
+      throw error;
+    }
+    if (info.isSymbolicLink()) throw new Error(`备份里含符号链接，已拒绝：${shown}`);
+    if (isLeaf ? !info.isFile() : !info.isDirectory()) {
+      throw new Error(`备份里有非普通文件，已拒绝：${shown}`);
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * 校验备份：文件是否齐全、大小与哈希是否一致。
  * 不通过时把差异全部列出来，而不是遇到第一个就停。
  */
@@ -212,6 +257,11 @@ export async function verifyBackup(backupDir) {
   const missing = [];
   const tampered = [];
   for (const item of manifest.files) {
+    const shape = await inspectSourcePath(backupDir, item.path);
+    if (!shape.ok) {
+      missing.push(item.path);
+      continue;
+    }
     const file = resolveInside(backupDir, item.path);
     let stat;
     try {
@@ -252,13 +302,49 @@ async function resolveRestoreTarget(dataDir) {
   return target;
 }
 
+/**
+ * 从备份里读出一个普通文件写进暂存目录。
+ *
+ * 用 `O_NOFOLLOW` 打开源文件：POSIX 上链接会在 open 时直接 ELOOP，比「先
+ * lstat 再 copy」少一个 TOCTOU 窗口；Windows 没有这个标志，靠前面逐级
+ * lstat 兜住。写入后还要按清单再算一次哈希，内容对不上同样整份拒绝。
+ */
+async function copySourceFile(source, destination, rel) {
+  let handle;
+  try {
+    handle = await fs.open(source, fsConstants.O_RDONLY | NOFOLLOW);
+  } catch (error) {
+    if (error?.code === 'ELOOP' || error?.code === 'EMLINK') {
+      throw new Error(`备份里含符号链接，已拒绝：${rel}`);
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error(`备份里有非普通文件，已拒绝：${rel}`);
+    const target = await fs.open(destination, 'w', 0o600);
+    try {
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+        if (!bytesRead) break;
+        await target.write(buffer, 0, bytesRead);
+      }
+    } finally {
+      await target.close();
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 /** 把备份完整展开到暂存目录，逐个校验；不动现有数据目录。 */
 async function stageRestoreFiles(backupDir, stage, files) {
   for (const item of files) {
     const source = resolveInside(backupDir, item.path);
     const destination = resolveInside(stage, item.path);
     await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    await fs.copyFile(source, destination);
+    await copySourceFile(source, destination, item.path);
     await fs.chmod(destination, 0o600).catch(() => {});
     if ((await sha256File(destination)) !== item.sha256.toLowerCase()) {
       throw new Error(`恢复后校验失败：${item.path}`);

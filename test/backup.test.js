@@ -153,6 +153,97 @@ test('N22 恢复不沿目标目录里的符号链接写出数据目录', async (
   await assert.rejects(() => fsp.stat(path.join(outside, 'index.json')), /ENOENT/);
 });
 
+/** 造一份合法备份，再把其中某个路径换掉；返回备份目录。 */
+async function tamperWith(t, replace) {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await createBackup({ dataDir, outDir });
+  await replace(outDir);
+  return outDir;
+}
+
+/** 环境不允许建文件链接时返回 false（Windows 未开开发者模式的普通用户）。 */
+function symlinkRefused(error) {
+  return ['EPERM', 'EACCES', 'UNKNOWN'].includes(error?.code);
+}
+
+test('R02 备份源文件是指向目录外的符号链接时，校验与恢复都拒绝', async (t) => {
+  const outside = tempDir(t, 'icolink-secret-');
+  const secret = path.join(outside, 'secret.txt');
+  // 内容与被替换掉的那份完全一致：只靠哈希发现不了，必须先拒链接。
+  await fsp.writeFile(secret, '{"version":1}\n');
+  let linked = false;
+
+  const outDir = await tamperWith(t, async (dir) => {
+    const target = path.join(dir, 'config.json');
+    await fsp.rm(target, { force: true });
+    try {
+      await fsp.symlink(secret, target, 'file');
+      linked = true;
+    } catch (error) {
+      if (!symlinkRefused(error)) throw error;
+    }
+  });
+
+  if (!linked) {
+    t.diagnostic('当前环境不允许创建文件符号链接，跳过文件级用例');
+    return;
+  }
+  await assert.rejects(() => verifyBackup(outDir), /符号链接/);
+  const dataDir = tempDir(t);
+  await assert.rejects(() => restoreBackup({ backupDir: outDir, dataDir }), /符号链接/);
+  // 拒绝必须发生在读内容之前：目录外的文件没有被复制进任何暂存目录。
+  assert.equal(fs.existsSync(path.join(dataDir, 'config.json')), false);
+});
+
+test('R02 备份里父目录被换成指向外部的链接时拒绝（目录链接同样解析）', async (t) => {
+  const outside = tempDir(t, 'icolink-secret-');
+  await fsp.writeFile(path.join(outside, 'index.json'), '{"items":[]}\n');
+
+  const outDir = await tamperWith(t, async (dir) => {
+    await fsp.rm(path.join(dir, 'artifacts'), { recursive: true, force: true });
+    await fsp.symlink(outside, path.join(dir, 'artifacts'), 'junction');
+  });
+
+  await assert.rejects(() => verifyBackup(outDir), /符号链接/);
+  const dataDir = tempDir(t);
+  await assert.rejects(() => restoreBackup({ backupDir: outDir, dataDir }), /符号链接/);
+  assert.equal(fs.existsSync(path.join(dataDir, 'artifacts', 'index.json')), false);
+});
+
+test('R02 清单本身是符号链接时拒绝', async (t) => {
+  let linked = false;
+  const outDir = await tamperWith(t, async (dir) => {
+    const manifest = path.join(dir, 'manifest.json');
+    const real = path.join(dir, 'manifest.real.json');
+    await fsp.rename(manifest, real);
+    try {
+      await fsp.symlink(real, manifest, 'file');
+      linked = true;
+    } catch (error) {
+      if (!symlinkRefused(error)) throw error;
+    }
+  });
+  if (!linked) {
+    t.diagnostic('当前环境不允许创建文件符号链接，跳过清单链接用例');
+    return;
+  }
+  await assert.rejects(() => readManifest(outDir), /不是普通文件/);
+});
+
+test('R02 清单里的路径被换成目录时拒绝（非普通文件）', async (t) => {
+  // 与文件链接命中同一段判断，但在任何平台上都能造出来：Windows 没有
+  // 开发者模式时建不了文件链接，这条保证「叶子必须是普通文件」始终被测到。
+  const outDir = await tamperWith(t, async (dir) => {
+    await fsp.rm(path.join(dir, 'config.json'), { force: true });
+    await fsp.mkdir(path.join(dir, 'config.json'));
+  });
+  await assert.rejects(() => verifyBackup(outDir), /非普通文件/);
+  const dataDir = tempDir(t);
+  await assert.rejects(() => restoreBackup({ backupDir: outDir, dataDir }), /非普通文件/);
+});
+
 test('N21/N39 有活进程时拒绝备份与恢复', async (t) => {
   const dataDir = tempDir(t);
   const outDir = path.join(tempDir(t), 'out');
