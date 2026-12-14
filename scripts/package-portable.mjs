@@ -1,5 +1,5 @@
 /**
- * 生成可携带 ZIP（Windows x64）。
+ * 生成可携带 ZIP（Windows x64），同时供安装包脚本复用 staging。
  *
  * 复用 `package-app.mjs` 的成品目录，但装在系统临时目录：那个脚本明确拒绝
  * 把成品装进项目目录（宿主进程创建策略会让 exe 起不来）。压完就删临时目录，
@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { upsertSum } from './release-sums.mjs';
 import { createZip, sha256File } from './zip-dir.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +32,7 @@ function packageJson() {
   return JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 }
 
-function writePortableExtras(staging, version) {
+export function writePortableExtras(staging, version) {
   const note = `icolink ${version} · 便携版（Windows x64）
 
 1. 把整个目录解压到一个你有写权限的位置，不要在压缩包里直接双击。
@@ -58,6 +59,23 @@ function writePortableExtras(staging, version) {
   writeFileSync(path.join(staging, 'icolink.cmd'), cmd, 'utf8');
 }
 
+/** 生成一份带 `icolink.cmd` 与安装说明的成品目录；调用方负责清理。 */
+export function preparePortableStaging(version) {
+  const staging = mkdtempSync(path.join(os.tmpdir(), 'icolink-portable-'));
+  console.log(`打包到临时目录：${staging}`);
+  const result = spawnSync(
+    process.execPath,
+    [path.join(ROOT, 'scripts', 'package-app.mjs'), '--out', staging],
+    { stdio: 'inherit' },
+  );
+  if (result.status !== 0) {
+    rmSync(staging, { recursive: true, force: true });
+    throw new Error('package-app 失败，未生成成品目录');
+  }
+  writePortableExtras(staging, version);
+  return staging;
+}
+
 function main() {
   const pkg = packageJson();
   const version = pkg.version || '0.0.0';
@@ -65,22 +83,13 @@ function main() {
     argValue('out', path.join(ROOT, 'dist', `icolink-${version}-portable-win-x64.zip`)),
   );
   const keep = process.argv.includes('--keep');
-  const staging = mkdtempSync(path.join(os.tmpdir(), 'icolink-portable-'));
+  const staging = preparePortableStaging(version);
 
   try {
-    console.log(`打包便携版到临时目录：${staging}`);
-    const result = spawnSync(
-      process.execPath,
-      [path.join(ROOT, 'scripts', 'package-app.mjs'), '--out', staging],
-      { stdio: 'inherit' },
-    );
-    if (result.status !== 0) throw new Error('package-app 失败，未生成 ZIP');
-
-    writePortableExtras(staging, version);
     const zipped = createZip({ dir: staging, outFile: out });
     const hash = sha256File(out);
     const sums = path.join(path.dirname(out), 'SHA256SUMS.txt');
-    writeFileSync(sums, `${hash}  ${path.basename(out)}\n`, 'utf8');
+    upsertSum(sums, out);
 
     const megabytes = (statSync(out).size / 1024 / 1024).toFixed(1);
     console.log('');
@@ -98,9 +107,11 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(`便携包生成失败：${error?.message || error}`);
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(`便携包生成失败：${error?.message || error}`);
+    process.exitCode = 1;
+  }
 }
