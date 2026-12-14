@@ -166,6 +166,14 @@ function lifecycleHarness(script, patch = {}) {
   };
 }
 
+function cleanupQuiet(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  } catch {
+    /* 回归时子进程可能还占着目录：清理失败不该掩盖断言失败 */
+  }
+}
+
 function runLifecycle(script, patch = {}, extra = {}) {
   return executeHarness({
     harness: lifecycleHarness(script, patch),
@@ -196,7 +204,7 @@ test('N15 spawn 前复核工作目录：授权失效时拒绝启动', async () =
     assert.match(result.error, /工作目录授权已失效/);
     assert.equal(existsSync(marker), false, '复核失败时不能启动子进程');
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    cleanupQuiet(dir);
   }
 });
 
@@ -335,6 +343,166 @@ test('S-103 取消：reason 是 cancelled，不会被写成超时', async () => 
   assert.equal(result.state, 'CANCELLED');
   assert.equal(result.reason, 'cancelled');
   assert.equal(result.error, '已取消');
+});
+
+/* ── T04：启动之前就被取消 ─────────────────────────────────
+ *
+ * 已经 abort 的 signal 不会因为新注册监听器而补发事件。原来 executeHarness
+ * 只挂监听器、不查状态，于是「上游先取消、这一步后启动」会一路走到 spawn：
+ * 子进程真的被拉起来，还占着 Harness lane 与全局槽位，直到超时或被杀。
+ */
+
+test('T04 预取消的 signal：返回 CANCELLED，子进程一次都不启动', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-preabort-'));
+  const marker = path.join(dir, 'started.txt');
+  let sandboxCalls = 0;
+  let limitCalls = 0;
+  let guardCalls = 0;
+  try {
+    const controller = new AbortController();
+    controller.abort();
+
+    const result = await executeHarness({
+      harness: lifecycleHarness(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`),
+      prompt: 'hi',
+      cwd: dir,
+      envPassthrough: [],
+      signal: controller.signal,
+      // 要求沙箱与资源上限：预取消时这两步都不该被构造。
+      sandbox: { policy: { mode: 'enforced', mechanism: 'bwrap', ok: true } },
+      sandboxBuild: () => {
+        sandboxCalls += 1;
+        return { command: 'bwrap', args: [], mechanism: 'bwrap', writableRoots: [] };
+      },
+      limitsPolicy: { mode: 'enforced', backend: 'systemd-run', limits: { memoryMb: 256 } },
+      limitsBuild: () => {
+        limitCalls += 1;
+        return { command: 'systemd-run', args: [] };
+      },
+      cwdGuard: () => {
+        guardCalls += 1;
+      },
+    });
+
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.reason, 'cancelled');
+    assert.equal(result.error, '已取消');
+    assert.equal(result.exitCode, null);
+    assert.equal(existsSync(marker), false, '预取消不能启动子进程');
+    assert.equal(sandboxCalls, 0, '预取消不该构造沙箱启动参数');
+    assert.equal(limitCalls, 0, '预取消不该包装资源上限');
+    assert.equal(guardCalls, 0, '预取消不该再做目录复核');
+    assert.ok(result.durationMs < 1000, `预取消应立即返回，实际 ${result.durationMs}ms`);
+  } finally {
+    cleanupQuiet(dir);
+  }
+});
+
+test('T04 沙箱构造阶段被取消：不 spawn，取消不被「沙箱不可用」覆盖', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-abort-sandbox-'));
+  const marker = path.join(dir, 'started.txt');
+  try {
+    const controller = new AbortController();
+    const result = await executeHarness({
+      harness: lifecycleHarness(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`),
+      prompt: 'hi',
+      cwd: dir,
+      envPassthrough: [],
+      signal: controller.signal,
+      sandbox: { policy: { mode: 'enforced', mechanism: 'bwrap', ok: true } },
+      // 边构造边取消，构造本身也失败：取消已经收敛，后来的失败不能覆盖它。
+      sandboxBuild: () => {
+        controller.abort();
+        return null;
+      },
+    });
+    assert.equal(result.state, 'CANCELLED', '取消优先于沙箱不可用');
+    assert.equal(result.reason, 'cancelled');
+    assert.equal(existsSync(marker), false, '构造阶段取消后不能再 spawn');
+  } finally {
+    cleanupQuiet(dir);
+  }
+});
+
+test('T04 资源上限包装阶段被取消：不 spawn', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-abort-limits-'));
+  const marker = path.join(dir, 'started.txt');
+  try {
+    const controller = new AbortController();
+    const result = await executeHarness({
+      harness: lifecycleHarness(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`),
+      prompt: 'hi',
+      cwd: dir,
+      envPassthrough: [],
+      signal: controller.signal,
+      limitsPolicy: { mode: 'enforced', backend: 'systemd-run', limits: { memoryMb: 256 } },
+      limitsBuild: () => {
+        controller.abort();
+        return null;
+      },
+    });
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.reason, 'cancelled');
+    assert.equal(existsSync(marker), false, '包装阶段取消后不能再 spawn');
+  } finally {
+    cleanupQuiet(dir);
+  }
+});
+
+test('T04 目录复核里被取消（复核本身通过）：仍然不 spawn', async () => {
+  // 关键差别：前面的构造步骤是「先 abort、再返回 null」，那种情况本来就会
+  // 提前 return。这里回调**成功返回**，代码会继续往下走——如果 spawn 之前
+  // 不再看一眼 signal，子进程照样会被拉起来，而 Promise 早已以 CANCELLED
+  // 收敛，没人再管这个进程。
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-abort-guard-'));
+  const marker = path.join(dir, 'started.txt');
+  try {
+    const controller = new AbortController();
+    const result = await executeHarness({
+      harness: lifecycleHarness(`require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'x')`),
+      prompt: 'hi',
+      cwd: dir,
+      envPassthrough: [],
+      signal: controller.signal,
+      cwdGuard: () => {
+        controller.abort();
+      },
+    });
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.reason, 'cancelled');
+    assert.equal(existsSync(marker), false, '取消之后绝不能再 spawn');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T04 运行中重复取消：只终止一次、只收尾一次', async () => {
+  const controller = new AbortController();
+  let kills = 0;
+  const pending = runLifecycle(
+    'setTimeout(() => {}, 60000)',
+    {},
+    {
+      signal: controller.signal,
+      timeoutMs: 20_000,
+      // 数「终止」被发起几次：重复收尾会让 killTree 跑两遍，真实环境里
+      // 第二遍是在同一棵已经被收掉的进程树上再 taskkill 一次。
+      killTreeImpl: (child) => {
+        kills += 1;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          /* 已经退出 */
+        }
+      },
+    },
+  );
+  setTimeout(() => controller.abort(), 120);
+  setTimeout(() => controller.abort(), 260);
+  const result = await pending;
+  assert.equal(result.state, 'CANCELLED');
+  assert.equal(result.reason, 'cancelled');
+  assert.equal(kills, 1, `终止只能发起一次，实际 ${kills} 次`);
 });
 
 test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async () => {

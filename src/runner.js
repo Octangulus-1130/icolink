@@ -920,6 +920,15 @@ export function executeHarness({
     };
     signal?.addEventListener?.('abort', onAbort, { once: true });
 
+    // 已经取消的 signal 不会因为新注册监听器而**补发** abort 事件：上游先取消、
+    // 这一步后启动时，监听器永远等不到回调，函数会一路走到 spawn，起一个注定
+    // 被遗弃的子进程（还占着 Harness lane 与全局槽位）。注册完立刻查一次状态，
+    // 此时 invocation / 沙箱 / 上限都还没结算，也还没有任何外部副作用。
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
     try {
       invocation = buildInvocation(harness, prompt);
     } catch (error) {
@@ -1049,6 +1058,15 @@ export function executeHarness({
       }
     }
 
+    // 取消也可能发生在上面这段里：参数构造、沙箱结算、资源上限包装与目录复核
+    // 都是同步代码，事件循环没机会转，但注入进去的构造函数（sandboxBuild /
+    // limitsBuild / cwdGuard）可以主动 abort。取消已经发生就绝不再 spawn——
+    // 「已取消」的步骤不该真的拉起一个外部命令。
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
     try {
       child = spawn(invocation.command, invocation.args, {
         cwd,
@@ -1061,6 +1079,18 @@ export function executeHarness({
       });
     } catch (error) {
       finish(STATES.FAILED, null, `无法启动进程：${error.message}`, 'spawn_error');
+      return;
+    }
+
+    // spawn 是同步的，但收敛可能已经发生在它之前（构造阶段被取消）。此时子进程
+    // 已经起来了：必须立刻收掉并返回——下面还要挂空闲计时器与 30 分钟硬上限，
+    // 而 `finish` 已经执行过、不会再清它们，进程会为一个早已结束的步骤多活半小时。
+    if (settled) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* 已经退出 */
+      }
       return;
     }
 
