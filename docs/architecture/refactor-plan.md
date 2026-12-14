@@ -496,3 +496,52 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
   `npm run lint`、`npm run deps:check`、`npm run format:check`、
   `npm run check:secrets`。
 - 看远端 CI：`gh run list`（gh 不在 PATH，路径见 `.workbuddy/memory/MEMORY.md`）。
+
+## 十二、第三轮审计修复（R01–R06，2026-12-14）
+
+第二轮修复（N01–N39）核验后留下的五个缺陷，按「先数据一致性、再安全边界、
+最后一般功能」的顺序处理。版本号不动，仍在 `2.0.0-beta.8` 的未发布区。
+
+| 批次 | 落点 | 结论 |
+| --- | --- | --- |
+| R01 租约 | `src/data-lease.js` 重写；服务端/MCP/CLI 全部接入；`bin/commands/lease.js` | 写入租约与维护租约互斥，短锁 + 唯一 token；服务端在 listen/触发器/自动恢复之前登记，取不到即拒绝启动 |
+| R02 备份源 | `src/backup.js#inspectSourcePath` / `copySourceFile` | 清单、清单文件与每一级父目录 lstat；`O_NOFOLLOW` 打开源文件 |
+| R03 事务 | 新增 `src/transaction.js`；恢复/更新/安装器共用；`doctor` 加 transaction | 日志五态、以磁盘事实为准；安装器不再无条件删唯一旧目录；N25 严格 SemVer |
+| R04 复核 | `src/runner.js` | 删掉重复的 cwdGuard，唯一一次移到最终 `spawn()` 之前 |
+| R05 圆桌 | `src/orchestrator/strategies.js#runRoundtable` | degrade 不再直接结束：保留已有轮次交回汇总，是否汇总交给 `skipSynthesis` |
+| R06 文档 | `docs/operations.md`、`CHANGELOG.md`、本节 | 租约与事务恢复写进运维手册；测试与读数更新 |
+
+### 验收快照（2026-12-14，本地 `main`）
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 单元与集成 | `npm test`（分三批跑，见下） | 1,516 项：1,498 通过 / 0 失败 / 18 跳过 |
+| 浏览器冒烟 | `npm run test:e2e` | 7/7 |
+| 严格视觉审计 | `npm run visual:check` | 通过 |
+| ESLint | `npm run lint` | 0 error / **90** warning（beta.8 基线 92） |
+| 依赖图 | `npm run deps:check` | 243 模块 / 812 依赖 / **0 环** |
+| 格式 / 密钥 | `format:check`、`check:secrets` | 通过 / 未发现凭据 |
+
+分三批跑是环境限制，不是项目要求：本机的「安全删除」外壳会拦截一次删除几千个
+临时目录的批量操作，`npm test` 一次性跑会被它掐掉（表现为 `state lock timeout`
+或整条命令被 SIGTERM）。按文件首字母分 `test/[a-d]*` / `[e-m]*` / `[n-z]*`
+三次跑，结果等价；CI 上仍是一次 `npm test`。
+
+### 新增测试
+
+- `test/data-lease.test.js`（12 条）：双向互斥、先立标记再查写入者（子进程）、
+  活/死进程清理、token 释放不误删、服务端与 MCP 的 fail-closed、残片短锁。
+- `test/transaction.test.js`（14 条）：五个崩溃点的恢复、校验失败回滚留证、
+  跨目录/缺暂存拒绝、更新与安装器的断点恢复。
+- 其余增量：`test/backup.test.js` +4（备份源链接/非普通文件）、
+  `test/update-zip.test.js` +1（非法 SemVer）、`test/runner.test.js` +2
+  （复核次数与位置、目录被换成链接）、`test/strategies.test.js` +3 与
+  `test/modes.test.js` +2（圆桌降级/停止）、`test/doctor-runtime.test.js` +1。
+
+### 有意没做
+
+1. **Windows 独立更新进程**：需要单独的可执行入口、退出正在运行的应用、
+   替换 `resources/app` 后再拉起。当前是「运行中换目录，换不动就失败并回滚」，
+   事务日志能保证崩溃后可恢复。这一条改动面与验证成本都远超本轮，明确留给
+   下一轮；运维手册已写清现状与手工恢复步骤。
+2. **`lint:strict`**：仍受 `complexity: 25` 限制，理由同 §十一。
