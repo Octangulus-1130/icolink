@@ -6,7 +6,10 @@
  * 恢复后会出现「运行还在、工作流模板没了」这种半截状态。
  *
  * 三条硬约束：
- * - 备份包含凭据（config.json 里的密钥），目录按 0700、文件按 0600 写；
+ * - 备份包含凭据（config.json 里的密钥），目录按 0700、文件按 0600 写，并且
+ *   **写完要回读确认**——POSIX 看权限位与属主，Windows 看 DACL 里还有没有
+ *   Everyone / Authenticated Users / Users。收紧失败就不许报成功，
+ *   细节都在 `backup-permissions.js`；
  * - 恢复前必须验证清单里的每个文件，损坏或越界路径直接拒绝；
  * - 恢复前先给当前数据目录做一份安全备份，恢复失败时人还能退回去。
  *
@@ -20,6 +23,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { holdsMaintenanceLease, withMaintenanceLease } from './data-lease.js';
+import {
+  BACKUP_DIR_MODE,
+  BACKUP_FILE_MODE,
+  prepareBackupDir,
+  protectBackupFile,
+  protectBackupSubdir,
+  verifyBackupPermissions,
+} from './backup-permissions.js';
 import { installDirectory, prepareTarget } from './transaction.js';
 
 export const BACKUP_FORMAT = 1;
@@ -83,10 +94,21 @@ async function assertDataDir(dataDir) {
  * 其余调用方一律走默认值——备份的「检查空闲 + 开始复制」必须在同一把
  * 维护租约里完成，否则检查完到复制之间还会有新写进程进来。
  *
+ * `deps` 是平台调用的注入点，**只给测试**：真实文件系统造不出「chmod 必然失败」
+ * 「ACL 回读为空」这类现场，而这几条失败路径恰恰是 fail-closed 的关键。生产调用
+ * 一律不传，走 `backup-permissions.js` 里的默认实现。
+ *
  * @param {{dataDir: string, outDir: string, version?: string, now?: number, lease?: boolean}} options
  * @returns {Promise<{outDir: string, manifest: object}>}
  */
-export async function createBackup({ dataDir, outDir, version = '', now = Date.now(), lease = true }) {
+export async function createBackup({
+  dataDir,
+  outDir,
+  version = '',
+  now = Date.now(),
+  lease = true,
+  deps = null,
+}) {
   await assertDataDir(dataDir);
   if (!lease) {
     // 「跳过取租约」只有一个合法理由：调用方已经在维护租约里。没有这个前提，
@@ -94,56 +116,123 @@ export async function createBackup({ dataDir, outDir, version = '', now = Date.n
     if (!holdsMaintenanceLease(dataDir)) {
       throw new Error('内部错误：备份跳过租约时必须由维护租约包裹');
     }
-    return copyDataDir({ dataDir, outDir, version, now });
+    return copyDataDir({ dataDir, outDir, version, now, deps });
   }
-  return withMaintenanceLease(dataDir, '备份', () => copyDataDir({ dataDir, outDir, version, now }));
+  return withMaintenanceLease(dataDir, '备份', () => copyDataDir({ dataDir, outDir, version, now, deps }));
 }
 
-async function copyDataDir({ dataDir, outDir, version, now }) {
+/**
+ * 备份失败时收拾自己造出来的东西。
+ *
+ * 两条界线必须同时守住：
+ * - 目录是我们建的 → 整份删掉，别留半份「看起来能用」的备份；
+ * - 目录是用户早先建好的空目录 → 只删本次写进去的文件，目录本身留着，
+ *   更不许碰它原来的内容（它本来必须是空的，但「本来空」不等于「可以删」）。
+ *
+ * 删除失败不掩盖原始错误：把删不掉的路径回报给调用方，由它写进错误信息。
+ *
+ * @returns {Promise<string[]>} 没能清理掉的路径
+ */
+async function cleanupPartialBackup(target, { createdByUs, written }) {
+  if (createdByUs) {
+    try {
+      await fs.rm(target, { recursive: true, force: true });
+      return [];
+    } catch {
+      return [target];
+    }
+  }
+  const residue = [];
+  const dirs = new Set();
+  for (const file of [...written].reverse()) {
+    try {
+      await fs.rm(file, { force: true });
+      dirs.add(path.dirname(file));
+    } catch {
+      residue.push(file);
+    }
+  }
+  // 深处先删：空目录才收得掉，非空会失败，那是别人的东西，留着。
+  for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
+    if (path.resolve(dir) === target) continue;
+    try {
+      await fs.rmdir(dir);
+    } catch {
+      /* 非空或已被删：不用管 */
+    }
+  }
+  return residue;
+}
+
+async function copyDataDir({ dataDir, outDir, version, now, deps = null }) {
   // 应用还在跑时逐文件复制，会得到「旧索引 + 新分文件」这种不一致快照；
   // 每个文件的哈希都对，但它不代表任何一个时刻。宁可不备份，也不给用户
   // 一份看起来成功、恢复后却自相矛盾的备份。
   const target = path.resolve(outDir);
+  // 目录本身、已存在的空目录的旧权限、符号链接，都在这里一次性处理：
+  // 收紧不到位就直接抛，不会先复制一堆文件再发现存不了。
+  const prepared = await prepareBackupDir(target, { deps });
+  const written = [];
+  const touchedDirs = new Set();
   try {
-    const existing = await fs.readdir(target);
-    if (existing.length) throw new Error(`备份目录不是空的：${target}`);
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-  await fs.mkdir(target, { recursive: true, mode: 0o700 });
+    const files = [];
+    let totalBytes = 0;
+    for (const rel of await listFiles(dataDir)) {
+      const source = path.join(dataDir, rel);
+      const destination = path.join(target, rel);
+      const parent = path.dirname(destination);
+      await fs.mkdir(parent, { recursive: true, mode: BACKUP_DIR_MODE });
+      // 递归 mkdir 可能一次建出多层，都要收紧：只收紧根目录挡不住组和其他用户
+      // 进入子目录（文件本身是 0600，但目录列表同样是信息）。
+      for (let dir = parent; dir !== target && dir.startsWith(`${target}${path.sep}`);) {
+        if (!touchedDirs.has(dir)) {
+          touchedDirs.add(dir);
+          await protectBackupSubdir(dir, { deps });
+        }
+        dir = path.dirname(dir);
+      }
+      await fs.copyFile(source, destination);
+      written.push(destination);
+      // copyFile 不保留权限位；备份里可能含密钥，必须收紧到仅本人可读。
+      await protectBackupFile(destination, { deps });
+      const stat = await fs.stat(destination);
+      files.push({
+        path: rel.split(path.sep).join('/'),
+        size: stat.size,
+        sha256: await sha256File(destination),
+      });
+      totalBytes += stat.size;
+    }
 
-  const files = [];
-  let totalBytes = 0;
-  for (const rel of await listFiles(dataDir)) {
-    const source = path.join(dataDir, rel);
-    const destination = path.join(target, rel);
-    await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-    await fs.copyFile(source, destination);
-    // copyFile 不保留权限位；备份里可能含密钥，必须收紧到仅本人可读。
-    await fs.chmod(destination, 0o600).catch(() => {});
-    const stat = await fs.stat(destination);
-    files.push({
-      path: rel.split(path.sep).join('/'),
-      size: stat.size,
-      sha256: await sha256File(destination),
+    const manifest = {
+      format: BACKUP_FORMAT,
+      app: 'icolink',
+      version,
+      createdAt: new Date(now).toISOString(),
+      source: dataDir,
+      files,
+      totals: { files: files.length, bytes: totalBytes },
+    };
+    const manifestFile = path.join(target, 'manifest.json');
+    await fs.writeFile(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: BACKUP_FILE_MODE,
     });
-    totalBytes += stat.size;
-  }
+    written.push(manifestFile);
+    await protectBackupFile(manifestFile, { deps });
 
-  const manifest = {
-    format: BACKUP_FORMAT,
-    app: 'icolink',
-    version,
-    createdAt: new Date(now).toISOString(),
-    source: dataDir,
-    files,
-    totals: { files: files.length, bytes: totalBytes },
-  };
-  await fs.writeFile(path.join(target, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  return { outDir: target, manifest };
+    // 最后整体复核一次：收紧动作是否真的落地，以回读为准，不以调用成功为准。
+    const proof = await verifyBackupPermissions(target, written, { deps });
+    if (!proof.ok) throw new Error(`备份权限校验未通过：${proof.problems.join('；')}`);
+    return { outDir: target, manifest };
+  } catch (error) {
+    const residue = await cleanupPartialBackup(target, { createdByUs: prepared.created, written });
+    const message = `${error?.message || error}${
+      residue.length ? `\n未能清理的残留（请手工删除）：${residue.join('、')}` : ''
+    }`;
+    const wrapped = new Error(message, { cause: error });
+    throw wrapped;
+  }
 }
 
 function assertSafeRelative(rel) {

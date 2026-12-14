@@ -21,6 +21,7 @@ import {
   broadAclEntries,
   pinWindowsAcl,
   readAclSddl,
+  readAclSddlMany,
   resetAclCacheForTest,
   waitForAclPins,
 } from '../src/acl.js';
@@ -97,6 +98,24 @@ test('broadAclEntries 不把 deny 和 Administrators 算成宽主体', { skip: o
   // 只断言解析逻辑本身：SY/BA 是正常主体，不该被当成问题。
   assert.deepEqual(broadAclEntries('D:(D;OICI;FR;;;WD)'), [], 'deny Everyone 不是风险');
   assert.deepEqual(broadAclEntries('D:(A;OICI;FR;;;AU)'), ['Authenticated Users']);
+});
+
+test('readAclSddlMany 一次读多个路径，结果与入参一格对一格', { skip: onlyWindows }, (t) => {
+  const loose = tempDir(t);
+  const tight = tempDir(t);
+  if (!grantEveryone(loose)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
+  const missing = path.join(loose, 'not-here');
+
+  const [looseSddl, tightSddl, missingSddl] = readAclSddlMany([loose, tight, missing]);
+
+  assert.ok(looseSddl, '第一项必须读得到');
+  assert.ok(tightSddl, '第二项必须读得到');
+  assert.deepEqual(broadAclEntries(looseSddl), ['Everyone'], '放开过的目录要能被识别出来');
+  assert.deepEqual(broadAclEntries(tightSddl), [], '没放松过的目录不该有宽主体');
+  assert.equal(missingSddl, '', '读不到的路径只让那一格为空，不影响其它格');
 });
 
 test('配置目录写入时即固定 ACL：atomicWriteJson 不依赖继承', { skip: onlyWindows }, async (t) => {

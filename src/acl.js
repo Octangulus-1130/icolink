@@ -81,6 +81,49 @@ export function readAclSddl(target) {
 }
 
 /**
+ * 一次读多个路径的 DACL（SDDL）。返回与入参等长的数组，读不到的项是空串。
+ *
+ * 为什么要批量：`Get-Acl` 每次都要起一个 PowerShell，实测单次 1.5 秒上下。
+ * 备份收尾要同时证明「目录被钉住」和「子文件继承了它」，逐个读会把一次备份
+ * 拖成十几秒；打包成一次调用后，开销与文件数量无关。
+ *
+ * 输出用 `<序号>\t<SDDL>` 逐行给出：路径本身可能含奇怪字符，不能拿它当分隔符；
+ * 某个路径读失败时只让那一行 SDDL 为空，不影响其它行。
+ */
+export function readAclSddlMany(targets) {
+  const list = [...targets];
+  if (!ACL_SUPPORTED || !list.length) return list.map(() => '');
+  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
+  const script = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
+    '$i = 0;',
+    `foreach ($p in @(${list.map(quote).join(',')})) {`,
+    "  try { $s = (Get-Acl -LiteralPath $p).Sddl } catch { $s = '' }",
+    '  Write-Output ($i.ToString() + [char]9 + $s);',
+    '  $i++',
+    '}',
+  ].join(' ');
+  let text = '';
+  try {
+    // 保留制表符与换行，其余控制字符（含 BOM、遗留 \0）一律滤掉。
+    text = String(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])).replace(
+      /[^\x09\x20-\x7e\r\n]/g,
+      '',
+    );
+  } catch {
+    return list.map(() => '');
+  }
+  const out = list.map(() => '');
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^(\d+)\t(.*)$/.exec(line.trim());
+    if (!match) continue;
+    const index = Number(match[1]);
+    if (Number.isInteger(index) && index >= 0 && index < out.length) out[index] = match[2].trim();
+  }
+  return out;
+}
+
+/**
  * SDDL 里是否存在「允许 Everyone / Authenticated Users / Users」的 ACE。
  * 返回命中的主体名（去重），空数组表示这部分合规。
  */

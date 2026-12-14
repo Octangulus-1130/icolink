@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 
 import { BACKUP_FORMAT, createBackup, readManifest, restoreBackup, verifyBackup } from '../src/backup.js';
+import { broadAclEntries, readAclSddl } from '../src/acl.js';
 import { transactionFileFor } from '../src/transaction.js';
 
 function tempDir(t, prefix = 'icolink-backup-') {
@@ -305,4 +306,298 @@ test('T02 恢复成功后不留事务日志与暂存目录', async (t) => {
     .readdirSync(path.dirname(dataDir))
     .filter((name) => name.startsWith(`${base}.`) && name !== `${base}.active`);
   assert.deepEqual(leftovers, [], '不留下 .restore-* / .old-* / .failed-* 之类旁路目录');
+});
+
+/* ── T06：备份目录与备份文件的权限保护 ───────────────── */
+
+/*
+ * 备份里含凭据，所以「复制完了」不等于「可以报成功」。这里分两套判据：
+ * - POSIX：权限位是权威，目录 0700、文件 0600、属主是自己；
+ * - Windows：chmod 什么也不做，靠 DACL——目录要断开继承（SDDL 带 D:P）且没有
+ *   Everyone / Authenticated Users / Users，子文件继承这套显式 ACE。
+ *
+ * 失败注入用 deps 替换单个平台调用（真实文件系统上造不出 chmod 失败）；
+ * 其余断言仍然落在真实目录上。
+ */
+
+const onlyPosix = process.platform === 'win32' ? '该用例在 Windows 上没有权限位语义' : false;
+const onlyWindows = process.platform === 'win32' ? false : '该用例只在 Windows 上有 DACL';
+
+/**
+ * 故意把目录放开给 Everyone（Windows 前置条件）。
+ * 返回 false 表示这台机器读不到 ACL：调用方应 skip，而不是把「读不到」当成合规。
+ */
+function grantEveryone(dir) {
+  execFileSync('icacls', [dir, '/grant', '*S-1-1-0:(OI)(CI)R'], { stdio: 'pipe' });
+  let sddl = '';
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    sddl = readAclSddl(dir);
+    if (broadAclEntries(sddl).includes('Everyone')) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  if (!sddl) return false;
+  throw new Error(`前置条件未建立：Everyone 已授权，但 SDDL 里解析不到宽主体。SDDL=${sddl}`);
+}
+
+function modeOf(target) {
+  return fs.statSync(target).mode & 0o777;
+}
+
+/** 目录树里所有文件（不含根）。 */
+function filesUnder(root) {
+  const out = [];
+  const walk = (rel) => {
+    for (const entry of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const next = rel ? path.join(rel, entry.name) : entry.name;
+      if (entry.isDirectory()) walk(next);
+      else out.push(next);
+    }
+  };
+  walk('');
+  return out;
+}
+
+test('T06 新建备份目录：目录 0700、文件 0600，子目录同样收紧', { skip: onlyPosix }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await createBackup({ dataDir, outDir });
+
+  assert.equal(modeOf(outDir), 0o700, '备份根目录必须只有本人可进');
+  assert.equal(modeOf(path.join(outDir, 'artifacts')), 0o700, '子目录也要收紧，不能靠根目录挡');
+  for (const rel of filesUnder(outDir)) {
+    assert.equal(modeOf(path.join(outDir, rel)), 0o600, `${rel} 必须只有本人可读写`);
+  }
+});
+
+test('T06 已存在的空目录权限过宽：备份时真正收紧，而不是 mkdir 一下算完', { skip: onlyPosix }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await fsp.mkdir(outDir, { recursive: true });
+  await fsp.chmod(outDir, 0o777);
+  assert.equal(modeOf(outDir), 0o777, '前置条件：旧目录已经放开');
+
+  await createBackup({ dataDir, outDir });
+
+  assert.equal(modeOf(outDir), 0o700, '已存在目录的旧权限必须被真正改掉');
+  for (const rel of filesUnder(outDir)) {
+    assert.equal(modeOf(path.join(outDir, rel)), 0o600, `${rel} 必须只有本人可读写`);
+  }
+});
+
+test('T06 目录 chmod 失败：拒绝报告成功，且不留下刚建的空目录', { skip: onlyPosix }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          chmod: async (target, mode) => {
+            if (path.resolve(target) === path.resolve(outDir)) {
+              throw Object.assign(new Error('EPERM: 模拟 chmod 失败'), { code: 'EPERM' });
+            }
+            return fsp.chmod(target, mode);
+          },
+        },
+      }),
+    /无法收紧备份目录权限/,
+  );
+  assert.equal(fs.existsSync(outDir), false, '刚建出来又没加固成功的空目录要收掉');
+});
+
+test('T06 文件 chmod 失败：拒绝成功，并清掉本次写进去的内容', { skip: onlyPosix }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          chmod: async (target, mode) => {
+            if (path.basename(String(target)) === 'config.json') {
+              throw Object.assign(new Error('EPERM: 模拟 chmod 失败'), { code: 'EPERM' });
+            }
+            return fsp.chmod(target, mode);
+          },
+        },
+      }),
+    /无法收紧备份文件权限/,
+  );
+  assert.equal(fs.existsSync(outDir), false, '权限没做到位的半份备份不能留在磁盘上');
+});
+
+test('T06 在用户已有的空目录里失败：只清本次文件，目录与原有内容都保留', { skip: onlyPosix }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await fsp.mkdir(outDir, { recursive: true, mode: 0o700 });
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          chmod: async (target, mode) => {
+            if (path.basename(String(target)) === 'sessions.json') {
+              throw Object.assign(new Error('EACCES: 模拟 chmod 失败'), { code: 'EACCES' });
+            }
+            return fsp.chmod(target, mode);
+          },
+        },
+      }),
+    /无法收紧备份文件权限/,
+  );
+  assert.equal(fs.existsSync(outDir), true, '用户自己建的目录不能被顺手删掉');
+  assert.deepEqual(fs.readdirSync(outDir), [], '本次写进去的文件要清掉');
+});
+
+test('T06 输出目录是符号链接：拒绝，不写穿到链接指向的目录', async (t) => {
+  const dataDir = tempDir(t);
+  const host = tempDir(t);
+  const real = path.join(host, 'real');
+  await fsp.mkdir(real);
+  const link = path.join(host, 'out');
+  await seed(dataDir);
+  try {
+    // Windows 上建目录符号链接要管理员/开发者模式，junction 不需要，而且
+    // lstat 同样把它报成符号链接——正好用来验「不写穿」。
+    await fsp.symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'UNKNOWN'].includes(error?.code)) {
+      t.skip('这台机器不允许创建目录链接');
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(() => createBackup({ dataDir, outDir: link }), /不能是符号链接/);
+  assert.deepEqual(fs.readdirSync(real), [], '链接指向的目录不能被写入任何东西');
+});
+
+test('T06 权限校验不通过时不会误删用户原有内容', async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await fsp.mkdir(outDir, { recursive: true });
+  await fsp.writeFile(path.join(outDir, 'keep-me.txt'), 'user-data');
+
+  await assert.rejects(() => createBackup({ dataDir, outDir }), /不是空的/);
+  assert.equal(await fsp.readFile(path.join(outDir, 'keep-me.txt'), 'utf8'), 'user-data');
+});
+
+test('T06 Windows：已存在目录对 Everyone 开放时，备份后 DACL 真正收紧', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await fsp.mkdir(outDir, { recursive: true });
+  if (!grantEveryone(outDir)) {
+    t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
+    return;
+  }
+  assert.deepEqual(broadAclEntries(readAclSddl(outDir)), ['Everyone'], '前置条件：Everyone 已授权');
+
+  await createBackup({ dataDir, outDir });
+
+  assert.deepEqual(broadAclEntries(readAclSddl(outDir)), [], '备份目录不能继续对 Everyone 开放');
+  const sample = path.join(outDir, 'manifest.json');
+  assert.deepEqual(broadAclEntries(readAclSddl(sample)), [], '备份文件不能继续对 Everyone 开放');
+});
+
+test('T06 Windows：ACL 设置失败时拒绝报告成功', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: { pinAcl: () => ({ ok: false, reason: '模拟 icacls 失败' }) },
+      }),
+    /无法收紧备份目录的 ACL/,
+  );
+  assert.equal(fs.existsSync(outDir), false, '加固失败的目录不能留在磁盘上');
+});
+
+test('T06 Windows：ACL 回读不通过时拒绝报告成功（不看命令退出码）', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          // icacls 假装成功，但回读出来的 DACL 还带着 Everyone —— 必须判失败。
+          pinAcl: () => ({ ok: true, reason: 'pinned' }),
+          readAclMany: (targets) => targets.map(() => 'O:SYG:SYD:(A;;FA;;;WD)'),
+          readAcl: () => 'O:SYG:SYD:(A;;FA;;;WD)',
+        },
+      }),
+    /权限保护未完成|权限校验未通过/,
+  );
+  assert.equal(fs.existsSync(outDir), false);
+});
+
+const CLEAN_DIR_SDDL = 'O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)';
+const BROAD_FILE_SDDL = 'O:SYG:SYD:(A;;FA;;;WD)';
+
+test('T06 Windows：子文件 ACL 没继承到收紧结果时，整份备份作废', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          pinAcl: () => ({ ok: true, reason: 'pinned' }),
+          readAcl: () => CLEAN_DIR_SDDL,
+          // 目录是干净的，但抽样到的子文件还是 Everyone 可读。
+          readAclMany: (targets) =>
+            targets.map((_, index) => (index === 0 ? CLEAN_DIR_SDDL : BROAD_FILE_SDDL)),
+        },
+      }),
+    /权限校验未通过/,
+  );
+  assert.equal(fs.existsSync(outDir), false, '子文件没保护住的备份不能留下');
+});
+
+test('T06 Windows：用户自己建的空目录里失败时，只清本次文件、目录保留', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  await seed(dataDir);
+  await fsp.mkdir(outDir, { recursive: true });
+
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          pinAcl: () => ({ ok: true, reason: 'pinned' }),
+          readAcl: () => CLEAN_DIR_SDDL,
+          readAclMany: (targets) =>
+            targets.map((_, index) => (index === 0 ? CLEAN_DIR_SDDL : BROAD_FILE_SDDL)),
+        },
+      }),
+    /权限校验未通过/,
+  );
+  assert.equal(fs.existsSync(outDir), true, '用户建的目录不能被顺手删掉');
+  assert.deepEqual(fs.readdirSync(outDir), [], '本次写进去的文件要清掉');
 });
