@@ -9,7 +9,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -81,6 +81,44 @@ test('isInsideRoot 不把「同前缀的兄弟目录」算进来', () => {
     assert.equal(isInsideRoot(root, `${root}-evil`), false, '前缀相同但不在根内，不能放过');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isTooBroadRoot：数据目录不能落在工作区里面', () => {
+  const root = tempDir();
+  const data = path.join(root, '.icolink-state');
+  mkdirSync(data);
+  try {
+    assert.equal(isTooBroadRoot(root, data), true, '工作区包含数据目录必须拒绝');
+    const work = path.join(root, 'work');
+    mkdirSync(work);
+    assert.equal(isTooBroadRoot(work, data), false, '互不包含的普通子目录应放行');
+    const nested = path.join(data, 'nested');
+    mkdirSync(nested);
+    assert.equal(isTooBroadRoot(nested, data), true, '工作区位于数据目录内必须拒绝');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('isTooBroadRoot：符号链接解析后形成的包含关系也要拒绝', () => {
+  const root = tempDir();
+  const data = path.join(root, 'data');
+  mkdirSync(data);
+  const link = path.join(tempDir(), 'link-to-root');
+  try {
+    // Windows 上目录 symlink 常要管理员；junction 不需要。两个平台都用
+    // 'junction' 作为类型，POSIX 会忽略第三个参数。
+    symlinkSync(root, link, 'junction');
+  } catch {
+    rmSync(root, { recursive: true, force: true });
+    return; // 无权限创建链接的环境跳过，不让 CI 假红
+  }
+  try {
+    assert.equal(isTooBroadRoot(link, data), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(link, { recursive: true, force: true });
   }
 });
 

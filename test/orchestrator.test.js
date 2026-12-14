@@ -1027,6 +1027,15 @@ test('S-103 取消后 Harness lane、全局槽位与排队任务全部收敛', a
   for (const run of runs) orchestrator.cancel(run.id);
   await Promise.all(runs.map((run) => waitRun(store, run.id)));
 
+  // B01：取消不能只收敛 run，已经进入 RUNNING 的 step 也必须落终态。
+  for (const run of runs) {
+    const done = store.get(run.id);
+    for (const step of done.steps) {
+      assert.notEqual(step.state, 'RUNNING', `取消后 ${run.id}/${step.id} 仍停在 RUNNING`);
+      assert.ok(step.endedAt, `取消后 ${run.id}/${step.id} 缺少 endedAt`);
+    }
+  }
+
   const lane = orchestrator.harnessSems.get('a');
   assert.equal(orchestrator.sem.active, 0, '全局槽位没有归还');
   assert.equal(orchestrator.sem.queue.length, 0, '全局队列还有等待者');
@@ -1600,6 +1609,61 @@ test('O-207 只有主管加一个 worker 时，点名复核也不会静默跳过
   const task = publicRun(done).graph.tasks[0];
   assert.equal(task.reviews.length, 1, '点了名就必须留下审查记录');
   assert.equal(task.reviews[0].status, 'UNREVIEWED', '没人可换时记未审查，不冒充通过');
+  assert.equal(task.needsHuman, true, '未复核必须留给人看');
+  assert.equal(publicRun(done).state, 'FAILED', '未复核不能把运行报成完成');
+});
+
+test('B04 取消运行会停止任务图并取消正在执行的节点', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-cancel-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const store = tempStore(t);
+  let started = 0;
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt, signal }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '做 A', assignedHarness: 'a' },
+              { id: 't2', description: '做 B', assignedHarness: 'b' },
+            ],
+          }),
+        };
+      }
+      started += 1;
+      if (!signal?.aborted) {
+        await new Promise((resolve) => signal?.addEventListener('abort', resolve, { once: true }));
+      }
+      return { ...okStep(harness), state: 'CANCELLED', reason: 'cancelled', output: '', error: '已取消' };
+    },
+  });
+
+  const run = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  for (let i = 0; i < 100 && started < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(started, 2, '两个独立节点应并行启动');
+  orchestrator.cancel(run.id);
+  const done = await waitRun(store, run.id);
+
+  assert.equal(done.state, 'CANCELLED');
+  assert.ok(Array.isArray(done.graph?.tasks), '取消后任务图仍要落盘');
+  assert.deepEqual(
+    done.graph.tasks.map((task) => task.status),
+    ['CANCELLED', 'CANCELLED'],
+    '取消不能把节点记成 FAILED/BLOCKED',
+  );
+  assert.equal(started, 2, '取消后不能再派发新的 Harness 调用');
 });
 
 test('O-209 有争议的条目不能直接标成已确认', async (t) => {
@@ -2062,7 +2126,7 @@ test('C02/P-302 预演也核对成果：文件没了就把任务算作要重跑�
 test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血缘', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-e2e-'))];
   t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
-  const harnesses = [makeHarness('a', '甲')];
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
   const orchestrator = new Orchestrator({
@@ -2070,6 +2134,10 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
     config: fakeConfig(harnesses, roots),
     execute: async ({ harness, prompt }) => {
       prompts.push(prompt);
+      // 独立复核返回合法 PASS；执行任务照常返回产出。
+      if (prompt.includes('你是一名独立复核者')) {
+        return { ...okStep(harness), output: '{"status":"PASS","issues":[]}' };
+      }
       return okStep(harness);
     },
   });
@@ -2077,7 +2145,7 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
   const parent = store.createRun({
     prompt: '把登录功能做完',
     mode: 'lead',
-    harnessIds: ['a'],
+    harnessIds: ['a', 'b'],
     cwd: roots[0],
   });
   store.updateRun(parent.id, {
@@ -2101,7 +2169,7 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
           dependencies: ['t1'],
           error: '执行超时',
           // 复核与重试策略必须跨「续跑」保留：丢了就等于静默取消复核。
-          reviewer: 'a',
+          reviewer: 'b',
           reviewPolicy: { maxRevisions: 2 },
           retryPolicy: { maxAttempts: 1, fallbackHarness: null },
         },
@@ -2127,12 +2195,16 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
   assert.deepEqual(snapshot.resumedFrom.artifacts, ['docs/req.md']);
   assert.equal(done.state, 'COMPLETED');
 
-  assert.equal(prompts.length, 1, '只该执行未完成的那个任务');
-  assert.match(prompts[0], /实现登录接口/);
-  assert.match(prompts[0], /docs\/req\.md/, '要告诉执行者复用哪些文件');
-  assert.match(prompts[0], /不要重新创建/);
-  assert.match(prompts[0], /执行超时/, '上次失败原因要带过去');
-  assert.doesNotMatch(prompts[0], /读需求并整理约束/, '已完成任务不该被重新执行');
+  assert.equal(prompts.length, 2, '一个执行任务 + 一次独立复核');
+  const taskPrompt = prompts.find((item) => item.includes('实现登录接口')) || '';
+  assert.match(taskPrompt, /docs\/req\.md/, '要告诉执行者复用哪些文件');
+  assert.match(taskPrompt, /不要重新创建/);
+  assert.match(taskPrompt, /执行超时/, '上次失败原因要带过去');
+  assert.doesNotMatch(taskPrompt, /读需求并整理约束/, '已完成任务不该被重新执行');
+  assert.ok(
+    prompts.some((item) => item.includes('你是一名独立复核者')),
+    '保留的 reviewer 必须真的触发复核',
+  );
 
   assert.deepEqual(
     snapshot.graph.tasks.map((item) => item.id),
@@ -2142,7 +2214,7 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
 
   // 落盘之后再读：复核人、修订上限、重试策略都要还在（P-302 审查发现的丢字段）。
   const saved = store.get(done.id).graph.tasks[0];
-  assert.equal(saved.reviewer, 'a');
+  assert.equal(saved.reviewer, 'b');
   assert.equal(saved.reviewPolicy.maxRevisions, 2);
   assert.equal(saved.retryPolicy.maxAttempts, 1);
 

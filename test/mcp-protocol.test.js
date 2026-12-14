@@ -138,6 +138,44 @@ test('MCP 协议：半行不会提前触发解析，补全换行后才响应', a
   assert.equal(pong.id, 6);
 });
 
+test('B08 MCP 协议：同长度、同 mtime 的权限收紧仍会刷新', async (t) => {
+  const dir = tempDir(t);
+  const mcpFile = path.join(dir, 'mcp.json');
+  const probe = {
+    id: 'probe',
+    name: 'Probe',
+    allow: { harnesses: '*', projects: '*', modes: '*' },
+    actions: { read: true, budget: false },
+  };
+  const revoked = {
+    ...probe,
+    actions: { read: false, budget: true },
+  };
+  const initial = JSON.stringify({ clients: [probe] });
+  const changed = JSON.stringify({ clients: [revoked] });
+  assert.equal(initial.length, changed.length, '构造的用例必须等长，才能证明不是 size 变化触发');
+  fs.writeFileSync(mcpFile, initial);
+
+  const s = boot(t, { clientId: 'probe', clients: [probe], mcpFile });
+  s.send({ jsonrpc: '2.0', id: 10, method: 'initialize', params: {} });
+  assert.equal((await s.next()).id, 10);
+
+  const before = fs.statSync(mcpFile);
+  fs.writeFileSync(mcpFile, changed);
+  // 把 mtime 拨回原值，模拟低精度文件系统上同一时间窗口内的修改。
+  fs.utimesSync(mcpFile, before.atime, before.mtime);
+
+  s.send({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'tools/call',
+    params: { name: 'list_runs', arguments: {} },
+  });
+  const reply = await s.next();
+  assert.equal(reply.id, 11);
+  assert.equal(reply.result.isError, true, '权限已被收紧为 read:false，调用必须被拒绝');
+});
+
 test('MCP 协议：未知方法返回 -32601', async (t) => {
   const s = boot(t);
   s.send({ jsonrpc: '2.0', id: 7, method: 'no/such/method' });

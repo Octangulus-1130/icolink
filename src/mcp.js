@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { APP_VERSION } from './appinfo.js';
 import { HOME_DATA_DIR } from './util.js';
@@ -58,24 +59,22 @@ export function startMcpServer({ core, clientId = '', auditFile = '', idempotenc
   let cached = { key: '', profile };
   function currentProfile() {
     if (!mcpFile) return cached.profile;
-    let stat = null;
+    let rawText = '';
     try {
-      stat = statSync(mcpFile);
+      rawText = readFileSync(mcpFile, 'utf8');
     } catch {
-      stat = null;
-    }
-    if (!stat) {
       // 没有权限文件：内置身份仍然有效（default 不可配置，与升级前一致）；
       // 显式指定的客户端则拒绝——它的配置确实不在了。
       if (clientId === '' || clientId === 'default') return defaultMcpClient();
       cached = { key: '', profile: null };
       return null;
     }
-    // mtime 在低精度文件系统（FAT、部分网络盘）上可能相同，带上 size 更稳。
-    const key = `${stat.mtimeMs}:${stat.size}`;
+    // 用内容指纹而不是 mtime+size：FAT/网络盘的时间精度可能很低，
+    // 同长度、同一时间窗口内的权限收紧会被误判成「没变化」。
+    const key = createHash('sha256').update(rawText).digest('hex');
     if (key === cached.key) return cached.profile;
     try {
-      const raw = JSON.parse(readFileSync(mcpFile, 'utf8'));
+      const raw = JSON.parse(rawText);
       const next = resolveMcpClient(sanitizeMcpClients(raw?.clients), clientId);
       cached = { key, profile: next.error ? null : next.client };
     } catch {

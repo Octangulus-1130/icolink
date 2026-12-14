@@ -8,8 +8,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync, sign } from 'node:crypto';
 
-import { compareVersions, checkForUpdate } from '../src/update.js';
+import { compareVersions, checkForUpdate, parseSums, verifyUpdateSignature } from '../src/update.js';
 
 function release(tag, extra = {}) {
   return {
@@ -42,6 +43,24 @@ test('版本比较：预发布低于同号正式版，序号按数字比', () =>
 test('版本比较：认不出的写法一律当成相等，不要乱判升级', () => {
   assert.equal(compareVersions('not-a-version', '1.0.0'), 0);
   assert.equal(compareVersions('', '1.0.0'), 0);
+});
+
+test('B07 更新清单：Ed25519 签名通过，篡改/坏签名拒绝', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const sums = [
+    'a'.repeat(64) + '  icolink-2.0.0-update.zip',
+    'b'.repeat(64) + '  icolink-2.0.0-setup.exe',
+  ].join('\n');
+  const signature = sign(null, Buffer.from(sums), privateKey).toString('base64');
+
+  assert.equal(verifyUpdateSignature(sums, signature, publicKey), true);
+  assert.deepEqual([...parseSums(sums).keys()], ['icolink-2.0.0-update.zip', 'icolink-2.0.0-setup.exe']);
+  assert.equal(
+    verifyUpdateSignature(`${sums}\n${'c'.repeat(64)}  evil.zip`, signature, publicKey),
+    false,
+    '清单被追加内容后签名必须失效',
+  );
+  assert.equal(verifyUpdateSignature(sums, 'not-base64', publicKey), false);
 });
 
 test('正式版用户不会被推到预发布版', async () => {

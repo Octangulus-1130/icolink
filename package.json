@@ -1,6 +1,6 @@
 {
   "name": "icolink",
-  "version": "2.0.0-beta.7",
+  "version": "2.0.0-beta.8",
   "private": true,
   "description": "在一台机器上同时调度多个 AI Agent harness，并把它们组织成一次协作。",
   "type": "module",
@@ -34,7 +34,8 @@
     "visual": "node e2e/visual.mjs",
     "visual:check": "node e2e/visual.mjs --check",
     "visual:live": "node e2e/visual-run.mjs",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "package:update": "node scripts/package-update.mjs"
   },
   "keywords": [
     "agent",

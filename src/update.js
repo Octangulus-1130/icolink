@@ -16,7 +16,7 @@
  * - 版本必须真的比当前新，避免被一个旧 tag 覆盖。
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import {
   cpSync,
@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { APP_REPO } from './appinfo.js';
+import { UPDATE_PUBLIC_KEY } from './update-key.js';
 
 const RELEASES_URL = `https://api.github.com/repos/${APP_REPO}/releases?per_page=30`;
 const USER_AGENT = 'icolink-updater';
@@ -164,6 +165,16 @@ export async function checkForUpdate(currentVersion, { fetchImpl = fetch } = {})
       publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
       prerelease: release.prerelease === true,
       zipball: typeof release.zipball_url === 'string' ? release.zipball_url : '',
+      // 更新器只认有独立签名的 release；这里把资产名和 HTTPS 地址带出去，
+      // 真正验签/校验发生在 applyPackagedUpdate，而不是「检查更新」阶段。
+      assets: Array.isArray(release.assets)
+        ? release.assets
+            .filter(
+              (asset) =>
+                asset && typeof asset.name === 'string' && typeof asset.browser_download_url === 'string',
+            )
+            .map((asset) => ({ name: asset.name.slice(0, 200), url: asset.browser_download_url }))
+        : [],
     },
   };
 }
@@ -219,6 +230,35 @@ async function download(url) {
 const EOCD_SIG = 0x06054b50;
 const CENTRAL_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
+
+/** 解析 `sha256  filename` 清单；返回 Map<文件名, 小写哈希>。 */
+export function parseSums(text) {
+  const out = new Map();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const matched = /^([a-f0-9]{64})\s+\*?(.+?)\s*$/i.exec(line.trim());
+    if (matched) out.set(matched[2], matched[1].toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * 验证发布清单的 Ed25519 分离签名。
+ *
+ * 公钥内嵌在应用里；私钥只在发布者机器上。不能用「和 ZIP 放在同一个
+ * Release 的 SHA256」替代——那和 ZIP 同源，仓库被攻破时一起被换掉。
+ */
+export function verifyUpdateSignature(data, signature, publicKey = UPDATE_PUBLIC_KEY) {
+  try {
+    return verify(
+      null,
+      Buffer.from(data),
+      publicKey,
+      Buffer.from(String(signature || '').replace(/\s+/g, ''), 'base64'),
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** GitHub 的源码包是标准 ZIP；这里只需要「按名字取出全部文件」。 */
 function readZipEntries(buffer) {
@@ -445,9 +485,30 @@ function restoreBackup(appDir, backup) {
 }
 
 async function applyPackagedUpdate({ appDir, release, log }) {
-  const zipUrl = release.zipball || `https://codeload.github.com/${APP_REPO}/zip/refs/tags/${release.tag}`;
-  log?.(`下载 ${release.tag}`);
-  const zip = readZipEntries(await download(zipUrl));
+  const assets = Array.isArray(release.assets) ? release.assets : [];
+  const sumsAsset = assets.find((asset) => asset.name === 'SHA256SUMS.txt');
+  const sigAsset = assets.find((asset) => asset.name === 'SHA256SUMS.txt.sig');
+  const updateName = `icolink-${release.version}-update.zip`;
+  const zipAsset = assets.find((asset) => asset.name === updateName);
+  if (!sumsAsset || !sigAsset || !zipAsset) {
+    throw new Error('更新包缺少发布者签名或 update ZIP，已拒绝安装');
+  }
+
+  log?.(`验证 ${release.tag} 的发布者签名`);
+  const sumsText = (await download(sumsAsset.url)).toString('utf8');
+  const signature = (await download(sigAsset.url)).toString('utf8');
+  if (!verifyUpdateSignature(sumsText, signature)) {
+    throw new Error('更新包签名验证失败，已拒绝安装');
+  }
+  const expected = parseSums(sumsText).get(updateName);
+  if (!expected) throw new Error('发布清单里没有这个更新包，已拒绝安装');
+
+  log?.(`下载 ${updateName}`);
+  const zipBuffer = await download(zipAsset.url);
+  if (sha256(zipBuffer) !== expected) {
+    throw new Error('更新包哈希与已签名清单不一致，已拒绝安装');
+  }
+  const zip = readZipEntries(zipBuffer);
   const { stage, version } = stageFromZip(zip, release.version);
 
   const backup = path.join(tmpdir(), `icolink-backup-${Date.now()}-${Math.random().toString(16).slice(2)}`);

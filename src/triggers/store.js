@@ -1,5 +1,14 @@
 import { createHash } from 'node:crypto';
-import { existsSync, renameSync, statSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { atomicWriteJson, readJsonFile } from '../util.js';
 import { TRIGGER_ID_RE, TRIGGER_LIMITS, newTriggerId, normalizeTrigger, triggerSummary } from './schema.js';
 
@@ -124,6 +133,53 @@ export class TriggerStore {
     this.#rememberStamp();
   }
 
+  /**
+   * 跨进程读—改—写锁。
+   *
+   * atomicWriteJson 只保证「不会写出半份 JSON」，不保证「两个进程各自读到
+   * 旧表再整表覆盖」不会互相丢更新。服务端与 CLI 共用 triggers.json，
+   * recordOutcome / recordRun 这类后台回写也走这里；必须把
+   * 「重读磁盘 → 修改内存 → 写回」整体放进锁里。
+   */
+  #withLock(fn) {
+    const lock = `${this.#file}.lock`;
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      try {
+        const fd = openSync(lock, 'wx', 0o600);
+        try {
+          writeFileSync(fd, String(process.pid));
+        } finally {
+          closeSync(fd);
+        }
+        break;
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        // 持锁进程崩了会留下永久锁：超过 10 秒视为陈旧，删掉重试。
+        try {
+          if (Date.now() - statSync(lock).mtimeMs > 10_000) unlinkSync(lock);
+        } catch {
+          /* 锁刚好被释放 */
+        }
+        if (Date.now() > deadline) {
+          throw new Error('触发器文件正在被另一个进程修改，请稍后重试');
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+    try {
+      // 必须是锁内重读：调用方进入锁之前读到的可能是旧表。
+      this.reloadIfChanged();
+      return fn();
+    } finally {
+      try {
+        unlinkSync(lock);
+      } catch {
+        /* 已经释放 */
+      }
+    }
+  }
+
   /** 列表要带模板名：只给一个 wf_xxx，界面还得再查一次才能显示。 */
   list(workflowNameOf = () => '') {
     this.#ensure();
@@ -144,6 +200,10 @@ export class TriggerStore {
   }
 
   create(raw, { workflow = null, harnessIds = [], validate } = {}) {
+    return this.#withLock(() => this.#create(raw, { workflow, harnessIds, validate }));
+  }
+
+  #create(raw, { workflow = null, harnessIds = [], validate } = {}) {
     this.#ensure();
     // 写回是整表覆盖：先对齐磁盘，避免把别的进程刚做的改动顶掉。
     this.reloadIfChanged();
@@ -168,6 +228,10 @@ export class TriggerStore {
   }
 
   update(id, patch, { workflow = null, harnessIds = [], validate } = {}) {
+    return this.#withLock(() => this.#update(id, patch, { workflow, harnessIds, validate }));
+  }
+
+  #update(id, patch, { workflow = null, harnessIds = [], validate } = {}) {
     this.#ensure();
     this.reloadIfChanged();
     const existing = this.get(id);
@@ -197,6 +261,10 @@ export class TriggerStore {
   }
 
   setEnabled(id, enabled) {
+    return this.#withLock(() => this.#setEnabled(id, enabled));
+  }
+
+  #setEnabled(id, enabled) {
     this.#ensure();
     this.reloadIfChanged();
     const existing = this.get(id);
@@ -208,6 +276,10 @@ export class TriggerStore {
   }
 
   remove(id) {
+    return this.#withLock(() => this.#remove(id));
+  }
+
+  #remove(id) {
     this.#ensure();
     this.reloadIfChanged();
     const key = String(id || '');
@@ -219,6 +291,10 @@ export class TriggerStore {
 
   /** 记一次「真的启动了运行」。频率限制读的就是这份记录。 */
   recordRun(id, { runId, reason, at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordRun(id, { runId, reason, at }));
+  }
+
+  #recordRun(id, { runId, reason, at = new Date().toISOString() }) {
     // 结算类写入最容易复活别人的改动（运行结束回写整表）：先对齐磁盘。
     this.reloadIfChanged();
     const trigger = this.get(id);
@@ -241,8 +317,35 @@ export class TriggerStore {
     return trigger;
   }
 
+  /**
+   * 恢复运行产生子运行后，把触发器的「当前运行」从父运行改指向子运行。
+   *
+   * 只在 lastRunId 仍等于父运行时改：如果这期间触发器又启动了新运行，
+   * 不能被旧的恢复链覆盖回去。
+   */
+  retargetRun(id, fromRunId, toRunId) {
+    return this.#withLock(() => this.#retargetRun(id, fromRunId, toRunId));
+  }
+
+  #retargetRun(id, fromRunId, toRunId) {
+    this.reloadIfChanged();
+    const trigger = this.get(id);
+    if (!trigger) return null;
+    if (trigger.stats.lastRunId !== fromRunId) return trigger;
+    trigger.stats.lastRunId = String(toRunId || '').slice(0, 40);
+    trigger.stats.lastState = 'RUNNING';
+    trigger.stats.lastError = '';
+    trigger.updatedAt = new Date().toISOString();
+    this.#save();
+    return trigger;
+  }
+
   /** 记录最终状态；失败时同时进 failures 环，供界面与 CLI 显示。 */
   recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordOutcome(id, { runId, state, error, at }));
+  }
+
+  #recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
     this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
@@ -274,6 +377,10 @@ export class TriggerStore {
 
   /** 记录一次「没跑成」的触发（频率限制、模板失效、权限不足…）。 */
   recordSkip(id, { reason, at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordSkip(id, { reason, at }));
+  }
+
+  #recordSkip(id, { reason, at = new Date().toISOString() }) {
     this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;

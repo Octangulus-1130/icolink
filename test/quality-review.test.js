@@ -56,6 +56,33 @@ test('O-208 注入了 qualityReview 时，评审结果进报告但不改结论',
   assert.equal(result.quality.verdict, 'ok');
 });
 
+test('B03 强制复核 UNREVIEWED 不能当作完成或质量 OK', async () => {
+  const result = await runGraph(
+    normalizeGraph({
+      tasks: [{ id: 'a', description: '做 A', reviewer: 'reviewer-1' }],
+    }),
+    {
+      execute: async () => ({ ok: true, output: '产出', artifacts: [] }),
+      review: async () => ({
+        status: 'UNREVIEWED',
+        issues: [],
+        raw: '没有独立的复核者',
+      }),
+      quality: true,
+    },
+  );
+  const task = result.graph.tasks.find((item) => item.id === 'a');
+  assert.equal(task.status, 'FAILED', '未完成复核不能进入 COMPLETED');
+  assert.equal(task.needsHuman, true, '未复核要留给人看');
+  assert.equal(result.stats.completed, 0);
+  assert.equal(result.stats.reviewUnreviewed, 1);
+  assert.notEqual(result.quality.verdict, 'ok', '质量结论不能把未复核判成 OK');
+  assert.ok(
+    result.quality.ruleChecks.checks.some((check) => check.id === 'unreviewed_review'),
+    '质量报告要有明确的未复核错误项',
+  );
+});
+
 test('O-208 评审抛错时静默降级为 null，收尾不受影响', async () => {
   const result = await runGraph(graph(), {
     execute: okExecute,

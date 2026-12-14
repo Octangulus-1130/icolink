@@ -109,6 +109,20 @@ export function runRuleChecks(graph) {
     push('blocked_tasks', CHECK_LEVEL.INFO, `有 ${blocked.length} 个任务因上游失败未执行`);
   }
 
+  // 要求独立复核但没审成：不能因为任务状态被写成 COMPLETED 就当作通过。
+  // 这是质量结论的硬错误，不是提示——「没审」和「审过没问题」是两件事。
+  for (const task of tasks) {
+    if (task.skipped === true || !Array.isArray(task.reviews)) continue;
+    const unreviewed = task.reviews.find((review) => review?.status === 'UNREVIEWED');
+    if (!unreviewed) continue;
+    push(
+      'unreviewed_review',
+      CHECK_LEVEL.ERROR,
+      `任务 ${task.id} 要求独立复核，但复核未完成：${unreviewed.raw || '没有独立复核者'}`,
+      task.id,
+    );
+  }
+
   // 第 2 条：声明要产出的文件，是不是真的产出了。
   for (const task of completed) {
     const declared = Array.isArray(task.expectedOutput) ? task.expectedOutput : [];

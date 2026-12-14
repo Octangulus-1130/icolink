@@ -122,6 +122,9 @@ export class Orchestrator {
     // 的 6 个任务占满全局槽位、其它 Harness 一个都排不进来」的头阻塞。
     this.harnessSems = new Map();
     this.controllers = new Map();
+    // 任务图调度器的运行级信号：cancel() 必须让 runGraph 停止派发，
+    // 而不是只 abort 已经拿到控制器的子进程。每条 #lead 运行一个。
+    this.runSignals = new Map();
     // A-407：每次运行的沙箱计划（策略结论 + 额外只读目录）。放在内存里而不是
     // 落盘：它是「这一次怎么起进程」的即时结论，探测结果本来就可能随机器变化。
     // 运行结束时删掉，避免长期驻留。
@@ -903,6 +906,7 @@ export class Orchestrator {
       );
     }
     this.store.updateRun(runId, { cancelled: true, note: '已请求停止', reason: 'cancel_requested' });
+    this.runSignals.get(runId)?.abort();
     for (const controller of this.#controllersFor(runId)) controller.abort();
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
     // 不在这里叫醒，用户点了停止之后它会一直挂着。
@@ -1353,6 +1357,9 @@ export class Orchestrator {
         // 其余由子进程粒度的 agent.spawn / agent.stop 兜底。
         onTool: (info) => this.store.recordToolCall(runId, step.id, info),
       });
+      // runner 可能把取消作为结果返回（不是抛异常）。这条路径以前直接
+      // return，Store 里的 step 会永远停在 RUNNING；这里必须先结算再返回。
+      this.#settleCancelledStep(runId, step, result);
       // 账要按**实测**记：output 是脱敏后的最终文本，durationMs 是子进程真实耗时。
       // 用请求前的时间戳去减会把排队时间也算成执行时间，那不是这一步的成本。
       // 执行器可能只返回最终文本、不通过 onChunk 流式上报（自定义执行器，
@@ -1366,6 +1373,26 @@ export class Orchestrator {
       releaseSlots();
       this.#controllersFor(runId).delete(controller);
     }
+  }
+
+  /** 为一条 lead 运行建图级取消信号；规划阶段已点停止时直接预中止。 */
+  #runController(runId) {
+    const controller = new AbortController();
+    this.runSignals.set(runId, controller);
+    if (this.store.get(runId)?.cancelled) controller.abort();
+    return controller;
+  }
+
+  /** 把 runner 返回的取消落成步骤终态；非取消结果是 no-op。 */
+  #settleCancelledStep(runId, step, result) {
+    if (result?.state !== STATES.CANCELLED) return;
+    this.store.updateStep(runId, step.id, {
+      state: STATES.CANCELLED,
+      reason: result.reason || 'cancelled_by_user',
+      error: result.error || '已取消',
+      endedAt: nowIso(),
+    });
+    this.board?.markStatus(runId, step.id, 'cancelled');
   }
 
   /**
@@ -1936,52 +1963,61 @@ export class Orchestrator {
     );
     // O-208 模型评审默认关闭：它是一次额外完整调用，不能让所有人替它买单。
     const qualityReviewEnabled = this.#qualityReviewEnabled(qualityModelReview, roster);
-    const outcome = await runGraph(parsed.graph, {
-      // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
-      // 这里只是「同时能推进几个任务」的上界。
-      concurrency: Math.max(1, preset ? harnesses.length : workers.length),
-      // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
-      // 规划阶段已经校验过它在名单里。
-      assign: assigner,
-      review: createTaskReviewer({
-        roster,
-        runStep: (harness, options) => this.#runStep(runId, harness, options),
-      }),
-      /**
-       * O-208 模型评审。
-       *
-       * 与上面的独立复核同理：这是**额外一次完整 CLI 调用**，只有用户显式打开
-       * （设置里的 `qualityModelReview`，或本次请求带 `qualityModelReview: true`）
-       * 才发起。默认关闭，不让所有人替这个功能买单。
-       *
-       * 记成 `deliverable: false` 的一步：它不产出交付物，算进「有没有结果」会让
-       * 汇总误判；但调用本身仍走 #runStep，所以并发闸门、超时、取消、落盘全都
-       * 和其它步骤一致。
-       */
-      qualityReview: qualityReviewEnabled
-        ? createQualityReviewer({
-            roster,
-            runStep: (harness, options) => this.#runStep(runId, harness, options),
-          })
-        : null,
-      execute: createTaskExecutor({
-        getRun: () => this.store.get(runId),
-        runStep: (harness, options) => this.#runStep(runId, harness, options),
-        prompt,
-        harnesses,
-        settings: this.config.settings,
-        materialManifest: this.materialPrompts.get(runId)?.manifest || '',
-        fileClaims: () => {
-          const claims = this.fileClaims.get(runId) || new Map();
-          this.fileClaims.set(runId, claims);
-          return claims;
-        },
-        skippedTasks,
-        collected,
-      }),
-      onProgress: this.#leadProgress(runId, nodeMap),
-      onEvent: this.#leadEvent(runId),
-    });
+    const graphController = this.#runController(runId);
+    let outcome;
+    try {
+      outcome = await runGraph(parsed.graph, {
+        // 运行级取消：cancel() 会 abort 这个信号，runGraph 据此停止派发，
+        // 并把未启动/执行中的节点按取消结算，而不是逐个记成失败。
+        signal: graphController.signal,
+        // 并行度取参与者人数：真正的限流在 #runStep 里的 lane 与全局信号量，
+        // 这里只是「同时能推进几个任务」的上界。
+        concurrency: Math.max(1, preset ? harnesses.length : workers.length),
+        // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
+        // 规划阶段已经校验过它在名单里。
+        assign: assigner,
+        review: createTaskReviewer({
+          roster,
+          runStep: (harness, options) => this.#runStep(runId, harness, options),
+        }),
+        /**
+         * O-208 模型评审。
+         *
+         * 与上面的独立复核同理：这是**额外一次完整 CLI 调用**，只有用户显式打开
+         * （设置里的 `qualityModelReview`，或本次请求带 `qualityModelReview: true`）
+         * 才发起。默认关闭，不让所有人替这个功能买单。
+         *
+         * 记成 `deliverable: false` 的一步：它不产出交付物，算进「有没有结果」会让
+         * 汇总误判；但调用本身仍走 #runStep，所以并发闸门、超时、取消、落盘全都
+         * 和其它步骤一致。
+         */
+        qualityReview: qualityReviewEnabled
+          ? createQualityReviewer({
+              roster,
+              runStep: (harness, options) => this.#runStep(runId, harness, options),
+            })
+          : null,
+        execute: createTaskExecutor({
+          getRun: () => this.store.get(runId),
+          runStep: (harness, options) => this.#runStep(runId, harness, options),
+          prompt,
+          harnesses,
+          settings: this.config.settings,
+          materialManifest: this.materialPrompts.get(runId)?.manifest || '',
+          fileClaims: () => {
+            const claims = this.fileClaims.get(runId) || new Map();
+            this.fileClaims.set(runId, claims);
+            return claims;
+          },
+          skippedTasks,
+          collected,
+        }),
+        onProgress: this.#leadProgress(runId, nodeMap),
+        onEvent: this.#leadEvent(runId),
+      });
+    } finally {
+      this.runSignals.delete(runId);
+    }
 
     // 任务图与质量报告先落盘，**再**判断要不要早退（O-201/O-208）。
     // 顺序很要紧：一个任务都没跑成时（多半是每个任务都卡在同一个原因上，

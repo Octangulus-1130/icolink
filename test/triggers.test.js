@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 import { Store } from '../src/store.js';
 import { WorkflowStore } from '../src/workflows/store.js';
@@ -954,6 +955,89 @@ test('A-405 结算回写不复活 CLI 的停用（recordOutcome 也先对齐磁�
   const fresh = new TriggerStore(file);
   fresh.load();
   assert.equal(fresh.get(created.trigger.id)?.enabled, false, '结算回写不能复活已停用的触发器');
+});
+
+test('B05 启动时对账：父运行已终态且已恢复，触发器改跟子运行', (t) => {
+  const { store, triggers, manager, workflowId } = setup(t);
+  const created = triggers.create(
+    { name: '恢复对账', workflowId, type: 'manual' },
+    { workflow: {}, harnessIds: HARNESSES, validate },
+  );
+  assert.equal(created.ok, true, created.error);
+  const id = created.trigger.id;
+
+  const parent = store.createRun({
+    prompt: '父运行',
+    mode: 'broadcast',
+    harnessIds: HARNESSES,
+    cwd: path.dirname(triggers.file),
+  });
+  const child = store.createRun({
+    prompt: '恢复出来的子运行',
+    mode: 'broadcast',
+    harnessIds: HARNESSES,
+    cwd: path.dirname(triggers.file),
+  });
+  store.finishRun(child.id, 'COMPLETED', '完成', 'ok');
+  store.setRecovery(parent.id, {
+    state: 'resumed',
+    reason: '进程退出后恢复',
+    childRunId: child.id,
+    at: new Date().toISOString(),
+  });
+  store.finishRun(parent.id, 'FAILED', '父运行失败');
+  triggers.recordRun(id, { runId: parent.id, reason: 'manual' });
+  assert.equal(triggers.get(id).stats.lastRunId, parent.id);
+
+  manager.start();
+  try {
+    const after = triggers.get(id);
+    assert.equal(after.stats.lastRunId, child.id, '应指向恢复出来的子运行');
+    assert.equal(after.stats.lastState, 'COMPLETED', '父运行失败不能盖住子运行结局');
+    assert.equal(after.stats.lastError, '');
+    assert.equal(after.stats.failures[0]?.runId, parent.id, '父运行失败仍要留在失败环');
+  } finally {
+    manager.stop();
+  }
+});
+
+test('B06 两个进程同时创建触发器不会互相覆盖', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'triggers.json');
+  const moduleUrl = new URL('../src/triggers/store.js', import.meta.url).href;
+  const runChild = (name) =>
+    new Promise((resolve, reject) => {
+      const code = `
+        import { TriggerStore } from ${JSON.stringify(moduleUrl)};
+        const store = new TriggerStore(${JSON.stringify(file)});
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        const result = store.create(
+          { name: ${JSON.stringify(name)}, workflowId: 'wf_abcdefgh', type: 'manual' },
+          { harnessIds: [], validate: () => ({ ok: true }) },
+        );
+        process.exit(result.ok ? 0 : 2);
+      `;
+      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+        cwd: process.cwd(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      child.on('exit', (codeValue) => {
+        if (codeValue === 0) resolve();
+        else reject(new Error(`子进程失败（${codeValue}）：${stderr}`));
+      });
+    });
+
+  await Promise.all([runChild('并发甲'), runChild('并发乙'), runChild('并发丙')]);
+  const fresh = new TriggerStore(file);
+  const names = fresh
+    .all()
+    .map((item) => item.name)
+    .sort();
+  assert.deepEqual(names, ['并发丙', '并发乙', '并发甲'].sort(), '三个进程的创建都要保留');
 });
 
 test('A-405 没有可用工作区范围时不挂监听', (t) => {

@@ -76,7 +76,7 @@ const SYSTEM_DIRS = [
  * 判定分三层：字面比较挡直白写法；realpath 挡 junction/符号链接；
  * 「home 的祖先」挡 `C:\Users` 这类换个写法就绕过去的情形。
  */
-export function isTooBroadRoot(value) {
+export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
   if (typeof value !== 'string' || !value.trim()) return true;
   const absolute = path.resolve(value.trim());
   // 存在就先解析真实路径：指向 home 或根的链接，只看字面字符串发现不了。
@@ -107,13 +107,15 @@ export function isTooBroadRoot(value) {
 
   // icolink 自己的数据目录（config.json / sessions / audit）不能当工作区：
   // 里面有模型密钥与会话记录，一旦成为工作区，共享授权和材料都能把它读走。
-  let dataDir = HOME_DATA_DIR;
+  // 两个方向都要挡：工作区在数据目录里面，或工作区把数据目录包在里面。
+  let resolvedData = dataDir;
   try {
-    dataDir = realpathSync.native(HOME_DATA_DIR);
+    resolvedData = realpathSync.native(dataDir);
   } catch {
     /* 还没建出来：按字面判断 */
   }
-  if (isInsideRoot(normalize(dataDir), candidate)) return true;
+  const dataRoot = normalize(resolvedData);
+  if (isInsideRoot(dataRoot, candidate) || isInsideRoot(candidate, dataRoot)) return true;
 
   for (const dir of SYSTEM_DIRS) {
     let realDir;

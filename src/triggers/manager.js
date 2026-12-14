@@ -55,6 +55,10 @@ export class TriggerManager {
     if (this.#running) return;
     this.#running = true;
     this.refresh();
+    // 上次进程退出时，触发器可能还停在 RUNNING / 指向一个已经被
+    // adoptOrphanRuns 收敛成终态的父运行。启动时先对账，否则列表会一直
+    // 显示“运行中”，cancel 入口也指着一条不存在的活运行。
+    this.#reconcileTrackedRuns();
     // 服务端与 CLI 共用 triggers.json：CLI 停用/删除后，服务端必须重载并重建
     // 定时器，否则会按旧配置继续触发，下一次写回还会把 CLI 的改动覆盖掉。
     this.#storeWatcher = this.interval(() => {
@@ -469,6 +473,41 @@ export class TriggerManager {
   }
 
   /**
+   * 启动时把触发器指向的运行与 Store 对齐。
+   *
+   * adoptOrphanRuns 会先把上次进程留下的非终态运行收敛成 FAILED；触发器
+   * 内存/磁盘里的 lastState 仍是 RUNNING。这里不重新订阅的话，界面会永远
+   * 显示运行中，而那条运行其实已经结束。
+   */
+  #reconcileTrackedRuns() {
+    for (const trigger of this.#store.all()) {
+      const runId = trigger.stats?.lastRunId;
+      if (!runId) continue;
+      const run = this.#core.store.get(runId);
+      if (!run) continue;
+      if (isTerminal(run.state)) {
+        this.#store.recordOutcome(trigger.id, {
+          runId,
+          state: run.state,
+          error:
+            run.note ||
+            (Array.isArray(run.failures) ? run.failures : [])
+              .map((item) => item.reason)
+              .filter(Boolean)
+              .join('；'),
+        });
+        const child = run.recovery?.childRunId;
+        if (child && child !== runId) {
+          this.#store.retargetRun(trigger.id, runId, child);
+          this.#watchOutcome(trigger.id, child);
+        }
+      } else {
+        this.#watchOutcome(trigger.id, runId);
+      }
+    }
+  }
+
+  /**
    * 盯一次运行的结局，把成功/失败写回触发器。
    *
    * 「支持失败通知」在这个工具里就是这条：触发器列表上直接显示上次的失败原因，
@@ -486,20 +525,30 @@ export class TriggerManager {
       done = true;
       off?.();
       this.#unsubs.delete(runId);
-      this.#store.recordOutcome(triggerId, {
-        runId,
-        state: run.state,
-        error:
-          run.note ||
-          (run.failures || [])
-            .map((item) => item.reason)
-            .filter(Boolean)
-            .join('；'),
-      });
+      try {
+        this.#store.recordOutcome(triggerId, {
+          runId,
+          state: run.state,
+          error:
+            run.note ||
+            (run.failures || [])
+              .map((item) => item.reason)
+              .filter(Boolean)
+              .join('；'),
+        });
+      } catch (error) {
+        // 进程/测试收尾时数据目录可能已被删掉；不要在事件回调里抛未捕获异常。
+        // 运行中仍然要把错误说出来，否则“记录没写进去”会无声无息。
+        if (this.#running) console.error('[icolink] 触发器结局回写失败：', error?.message || error);
+      }
       // 这次运行被恢复过：盯住恢复出来的子运行，否则触发器会永远停在
-      // 「父运行失败」上，而实际工作还在继续。
+      // 「父运行失败」上，而实际工作还在继续。先把 lastRunId 重定向到
+      // 子运行，后续 recordOutcome 才会被当作“最近一次”写回。
       const child = run.recovery?.childRunId;
-      if (child && child !== runId) this.#watchOutcome(triggerId, child);
+      if (child && child !== runId) {
+        this.#store.retargetRun(triggerId, runId, child);
+        this.#watchOutcome(triggerId, child);
+      }
     };
     off = store.subscribe(runId, (event) => {
       const kind = event?.t;

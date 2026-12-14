@@ -117,6 +117,8 @@ export async function runGraph(
     revised: 0,
     /** 改到上限仍不过、需要人看一眼的任务数（O-207 第 9 条）。 */
     reviewExhausted: 0,
+    /** 要求复核但没审成（没有独立复核者、进程失败、JSON 非法）。 */
+    reviewUnreviewed: 0,
   };
   const running = new Map();
 
@@ -281,6 +283,7 @@ export async function runGraph(
             revision,
             status,
             issues: Array.isArray(verdict?.issues) ? verdict.issues : [],
+            raw: String(verdict?.raw || '').slice(0, 300),
             at: new Date().toISOString(),
             // 只存摘要：完整输出已经在 task.output 里，审查记录再存一份纯属浪费。
             outputDigest: String(result.output || '').slice(0, 1200),
@@ -307,17 +310,20 @@ export async function runGraph(
           }
 
           if (status === REVIEW_STATUS.UNREVIEWED) {
-            // 审查没跑成本身不是任务的问题。完成，但不加「已复核」这个标签。
-            graph.complete(task.id, { output: result.output, artifacts: task.artifacts });
-            stats.completed += 1;
+            // 任务点名要独立复核，但复核没有真正发生（没有独立的人、
+            // 复核进程失败、返回非法 JSON）。这不是「审过了」，不能
+            // 当作完成放行；否则质量报告会把一份未经复核的产出判成 OK。
+            task.needsHuman = true;
+            lastError = `任务要求独立复核，但复核未完成：${task.reviews.at(-1)?.raw || '没有独立复核者'}`;
+            stats.reviewUnreviewed += 1;
             emit({
-              type: 'task_done',
+              type: 'task_unreviewed',
               taskId: task.id,
               harnessId,
-              artifacts: task.artifacts,
-              reviewed: false,
+              reason: task.reviews.at(-1)?.raw || '',
+              needsHuman: true,
             });
-            return;
+            break;
           }
 
           if (status === REVIEW_STATUS.REJECT) {
