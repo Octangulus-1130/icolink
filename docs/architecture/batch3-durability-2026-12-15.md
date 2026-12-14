@@ -72,15 +72,17 @@ T08 要解决的是「饿了么式」的老问题：文件 fsync 了，但**目�
 | 受影响集群（transaction / durability / faults / backup / update / install / doctor / lease） | 144 项：138 通过 / 0 失败 / 6 跳过 |
 | 全量 | 1,583 项：1,557 通过 / 23 跳过 / 3 失败（三条为既有环境性失败，见第二批记录） |
 
-跨平台 CI（run #216 `313c13b` / #217 空提交重跑）：
+跨平台 CI（run **#218** @ `45159d9`，代码与 `313c13b` 完全一致，只多了本文件）：
+**8 个作业全部成功**。
 
 | 作业 | 结果 |
 | --- | --- |
 | 测试 ubuntu-latest · node 22 | 成功 —— POSIX 目录同步与 5 条 POSIX 备份权限用例在 Linux 上真跑 |
+| 测试 macos-latest · node 22 | 成功 |
 | 测试 windows-latest · node 22 / node 20 | 成功 |
 | 代码质量基线 / 浏览器冒烟 / 视觉审计 / 依赖漏洞检查 | 成功 |
-| 测试 **macos-latest** · node 22 | **被平台取消**（两次）：`runner_name` 为空、0 个步骤、排队 15 分钟后 cancelled |
 
-macOS 那两条不是代码问题：空提交重跑（代码树与 `313c13b` 完全一致）结果一样，且
-GitHub 状态页当时是 `All Systems Operational`。**T08 在 macOS 上的作业仍待平台重排**，
-本文件不把它记成通过。
+在此之前有两次尝试（#216 @ `313c13b`、#217 @ 空提交）都只有 macOS 作业被**平台取消**：
+`runner_name` 为空、0 个步骤、排队 15 分钟后 cancelled，其余 7 项全绿。第三次（#218）
+同样的代码树跑通了，说明是 macOS 托管 runner 的瞬时容量问题，与改动无关。
+
