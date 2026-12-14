@@ -28,6 +28,26 @@ npm run doctor       # 只读检查：快捷方式跑的是不是当前源码
 Node。拷走后快捷方式仍需在新机器上重建（`npm run shortcut`，或手动指向
 `icolink.exe`）。
 
+### 便携 ZIP（推荐给小范围试用）
+
+```bash
+npm run package:portable
+```
+
+生成 `dist/icolink-<版本>-portable-win-x64.zip`（约 155 MB）与
+`SHA256SUMS.txt`。ZIP 里是完整的 Electron 运行时、应用代码、`icolink.cmd`
+与安装说明：
+
+- 解压到任意可写目录，双击 `icolink.exe`；
+- `icolink.cmd` 用自带的 Electron 跑 CLI，目标机不需要 Node；
+- 不写注册表、不建快捷方式，数据仍在 `%USERPROFILE%\.icolink`；
+- 卸载：退出应用，删除解压目录；数据目录与备份要单独删。
+
+演练记录（2026-12-14，`2.0.0-beta.5`）：ZIP 155.4 MB / 292 个文件；
+解压后 `icolink.cmd doctor` 通过（2 个 Harness、40 条运行），
+`icolink.cmd backup` 生成 143 个文件 / 1.2 MB；删除解压目录后数据目录与
+备份仍在，`doctor` 仍全绿。
+
 ## 第一次使用
 
 1. 启动应用，左栏会探测本机 CLI；没装 Harness 时先装一个。
@@ -81,6 +101,21 @@ icolink restore <备份目录> --yes         # 恢复（必须先退出应用）
 - 备份不压缩；要带走就自己打包整个目录。
 - 建议每周一次，并在升级、改触发器、批量导入工作流之前各做一次。
 - 恢复后跑一次 `icolink doctor`，确认配置、运行记录与 Harness 都正常。
+
+## 真实 Harness 兼容性测试
+
+单测与 CI 不能证明第三方 CLI 升级后仍然兼容。`npm run compat` 用本机已装的
+CLI 跑一条只读小任务，验证完整链路：
+
+```bash
+npm run compat                         # 只列计划，不调用
+npm run compat -- --yes                # 真实调用（可能消耗额度）
+npm run compat -- --only claude --timeout 120
+```
+
+每次运行使用临时 `ICOLINK_HOME`（复制 `config.json`，不写用户运行记录），
+结束后删除。报告只有状态、失败分类、耗时与输出量，不含 prompt 正文。
+这会真实消耗各家 CLI 的额度；先看 `--plan` 会跑哪些再决定。
 
 ## 升级与降级
 
@@ -136,9 +171,10 @@ Windows：
 
 ## 发布前还缺什么
 
-- [ ] 真实 Harness 兼容性测试（安装 2–3 种 CLI，跑完整链路并记录版本）
+- [x] 可携带 ZIP 与安装/卸载演练（`npm run package:portable`）
+- [x] 真实 Harness 兼容性工具（`npm run compat`；实跑结果按机器而异）
 - [ ] 更新包签名与摘要校验（需要独立密钥与发布流程）
-- [ ] Windows 安装包与卸载器（当前是目录 + 快捷方式）
-- [ ] 安装 → 升级 → 降级 → 卸载的完整演练
-- [ ] 数据恢复演练（用真实备份恢复到干净目录）
+- [ ] Windows 安装包与卸载器（当前是便携 ZIP + 目录）
+- [ ] 安装 → 升级 → 降级 → 卸载的完整演练（ZIP 的安装/卸载已做，升级/降级未做）
+- [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
 - [ ] 首次启动引导（Harness 自动发现与配置）

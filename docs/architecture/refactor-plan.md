@@ -31,11 +31,11 @@
 
 | 检查 | 命令 | 结果 | 判定 |
 | --- | --- | --- | --- |
-| 单元与集成 | `npm test` | 1,436 项：1,418 通过 / 0 失败 / 18 跳过 | 通过 |
+| 单元与集成 | `npm test` | 1,442 项：1,424 通过 / 0 失败 / 18 跳过 | 通过 |
 | 浏览器冒烟 | `npm run test:e2e` | 7/7 | 通过 |
 | 严格视觉审计 | `npm run visual:check` | 无溢出、越界或遮罩 | 通过 |
 | ESLint | `npm run lint` | 0 error / **92** warning（基线 160） | 通过（不阻断） |
-| 依赖图 | `npm run deps:check` | 230 模块 / 740 依赖 / **0 环** | 通过 |
+| 依赖图 | `npm run deps:check` | 233 模块 / 755 依赖 / **0 环** | 通过 |
 | 格式 | `npm run format:check` | 189 个文件全部符合 Prettier 配置 | 通过（CI 已接，见 §6.16） |
 | 密钥扫描 | `npm run check:secrets` | CI 内通过 | 通过 |
 | 远端 CI | 本批推送后的 run | 8 个作业全绿（发布版 `ca36309` 已验证） | 通过 |
@@ -451,8 +451,8 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - 七批全部完成：路由表驱动、orchestrator 分阶段、bridge / workflows /
   triggers 三个大文件拆分、12 个跨模块 JSDoc 类型、全仓格式基线 +
   CI `format:check`。
-- 质量读数：单测 1,436（1,418 通过 / 18 跳过）、E2E 7/7、视觉通过、
-  `lint` 0 error / 92 warning、`deps:check` 230 模块 / 740 依赖 / 0 环、
+- 质量读数：单测 1,442（1,424 通过 / 18 跳过）、E2E 7/7、视觉通过、
+  `lint` 0 error / 92 warning、`deps:check` 233 模块 / 755 依赖 / 0 环、
   `format:check` 通过、`check:secrets` 干净；CI 全部作业绿。
 - 审计修复：H1 `/api/state` 改发投影（`e007218`）、H2 31 处空 catch 收口
   （`1261195`）；报告见 `docs/architecture/audit-2026-12-13.md`。
@@ -463,7 +463,9 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - 可运维性准备：新增 `icolink doctor`（数据/配置/Harness/审计/备份/磁盘/
   触发器体检）与 `icolink backup` / `restore`（SHA-256 清单 + 恢复前安全备份），
   运维手册在 `docs/operations.md`；单测 1,436（+10）。
-- 目录边界：`src` 230 个模块、740 条依赖、0 环；除三个 CLI 入口外无孤儿模块。
+- 可携带与兼容性：`npm run package:portable` 生成 ZIP（含 `icolink.cmd` 与
+  SHA-256），`npm run compat` 用真实 CLI 跑链路；单测 1,442（+6）。
+- 目录边界：`src` 233 个模块、755 条依赖、0 环；除三个 CLI 入口外无孤儿模块。
 
 ### 仓库卫生
 

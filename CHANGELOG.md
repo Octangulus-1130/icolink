@@ -11,6 +11,10 @@
   SHA-256 清单，恢复前校验并在覆盖前自动保留当前数据。
 - 运维手册补齐安装、首次使用、备份/恢复、升级/降级、卸载与故障排查：
   [`docs/operations.md`](docs/operations.md)。
+- 新增 `npm run package:portable`：生成可携带 ZIP（含 `icolink.cmd`、安装说明
+  与 `SHA256SUMS`）。已在 `2.0.0-beta.5` 上完成解压、体检、备份与删除演练。
+- 新增 `npm run compat`：用本机已装 CLI 跑真实链路；默认只列计划，`--yes`
+  才调用，使用临时数据目录，不污染用户运行记录。
 
 ## 2.0.0-beta.5 — 结构治理收尾与失败可见性
 
