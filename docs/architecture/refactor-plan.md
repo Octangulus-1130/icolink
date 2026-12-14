@@ -521,6 +521,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 | ESLint | `npm run lint` | 0 error / **90** warning（beta.8 基线 92） |
 | 依赖图 | `npm run deps:check` | 243 模块 / 812 依赖 / **0 环** |
 | 格式 / 密钥 | `format:check`、`check:secrets` | 通过 / 未发现凭据 |
+| 远端 CI | 推送 `f3f2679` 后的 run `49254401998` | 8 个作业全绿（视觉审计、测试 ×4、质量基线、依赖漏洞、浏览器冒烟） |
 
 分三批跑是环境限制，不是项目要求：本机的「安全删除」外壳会拦截一次删除几千个
 临时目录的批量操作，`npm test` 一次性跑会被它掐掉（表现为 `state lock timeout`
