@@ -143,6 +143,13 @@ export function verifyRestoreTree(root, expect) {
   const problems = [];
   const files = Array.isArray(expect?.files) ? expect.files : [];
   if (!files.length) return { ok: false, problems: ['描述符里没有文件清单'], checked: 0 };
+  // 根目录本身必须是真目录：如果它是个链接，下面逐文件的 lstat 会**穿过链接**
+  // 去校验链接目标里的内容，看起来一切正常，实际上校验的根本不是数据目录。
+  try {
+    if (lstatSync(root).isSymbolicLink()) return { ok: false, problems: [`${root} 是符号链接`], checked: 0 };
+  } catch (error) {
+    return { ok: false, problems: [`读不了 ${root}：${error?.message || error}`], checked: 0 };
+  }
   for (const item of files) {
     if (problems.length >= MAX_PROBLEMS) break;
     let full;

@@ -55,7 +55,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { appFingerprint } from './app-fingerprint.js';
@@ -127,9 +127,17 @@ function samePath(left, right) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+/**
+ * 「这个路径本身是不是一个真目录」。
+ *
+ * 用 `lstat` 而不是 `stat`：符号链接 / Windows junction 会被 `stat` 跟进去，于是
+ * 「正式目录是个链接」会被当成正常目录——恢复据此把**链接指向的外部目录**当成
+ * 正式数据、通过校验、再把真实的旧副本删掉（实测：报 committed，旧目录消失）。
+ * 链接不算「目录在这儿」，恢复必须按「现场不一致」处理。
+ */
 function isDirectory(value) {
   try {
-    return statSync(value).isDirectory();
+    return lstatSync(value).isDirectory();
   } catch {
     return false;
   }

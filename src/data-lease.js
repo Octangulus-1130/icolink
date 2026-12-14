@@ -43,6 +43,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmdirSync,
   statSync,
@@ -95,8 +96,31 @@ export class DataDirBusyError extends Error {
   }
 }
 
+/**
+ * 数据目录的规范形式：能解析就解析真实路径，解析不了就退回「父目录真实 + 名字」。
+ *
+ * 名册目录是按这个字符串分键的。如果只做 `path.resolve`，同一个数据目录的两种写法
+ * （经过 junction / 符号链接的路径 vs 真实路径）会得到**两个互不相干的名册**：
+ * 一边拿着维护租约，另一边照样能拿到写入租约，互斥直接失效（实测成立）。
+ * 父目录那一层也要解析：数据目录可能还没建出来，但它的父目录可能本身就是链接
+ * （macOS 的 `/tmp` 就是）。
+ */
+function canonicalDataDir(dataDir) {
+  const resolved = path.resolve(dataDir);
+  try {
+    return realpathSync.native(resolved);
+  } catch {
+    /* 还不存在：解析父目录 */
+  }
+  try {
+    return path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved));
+  } catch {
+    return resolved;
+  }
+}
+
 function registryDir(dataDir) {
-  return `${path.resolve(dataDir)}.active`;
+  return `${canonicalDataDir(dataDir)}.active`;
 }
 
 function leaseFile(dataDir, token) {

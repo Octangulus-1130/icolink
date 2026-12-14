@@ -11,7 +11,17 @@
  * - Windows：只能做到文件级，`dirSync` 返回 `fsync-only`，如实记账，不假装。
  */
 
-import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
 import path from 'node:path';
 
 import { DurabilityError, durabilityProfile, syncDirectory } from './durability.js';
@@ -31,6 +41,9 @@ const DEFAULT_OPS = {
   closeSync,
   renameSync,
   rmSync,
+  lstatSync,
+  rmdirSync,
+  unlinkSync,
   dirSync: (dir) => syncDirectory(dir),
 };
 
@@ -99,7 +112,37 @@ export function renameDurable(from, to, ctx, what) {
   return true;
 }
 
+/**
+ * 删除一个路径。**遇到链接只删链接本身**。
+ *
+ * `rmSync(path, { recursive: true })` 在 Windows 上会穿过 junction：实测删掉链接的
+ * 同时，把链接目标里的文件也删了。日志里的 old / trash / pendingCleanup 全部来自
+ * 可被改写的 json，这个行为等于「一份日志就能删掉数据目录之外的内容」。所以先
+ * `lstat`：是链接就只摘链接（`rmdir` 处理目录链接、`unlink` 处理文件链接）。
+ */
 export function removeDir(dir, ops = DEFAULT_OPS) {
+  const lstat = ops.lstatSync || lstatSync;
+  const rmdir = ops.rmdirSync || rmdirSync;
+  const unlink = ops.unlinkSync || unlinkSync;
+  let info;
+  try {
+    info = lstat(dir);
+  } catch {
+    return false;
+  }
+  if (info.isSymbolicLink()) {
+    try {
+      rmdir(dir);
+      return true;
+    } catch {
+      try {
+        unlink(dir);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
   try {
     ops.rmSync(dir, { recursive: true, force: true });
     return true;
