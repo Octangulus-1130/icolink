@@ -84,8 +84,8 @@ Promise 收尾了，不证明进程真的没了。新用例让子进程再派生
 
 | 用例 | 真实原因 | 判定 |
 | --- | --- | --- |
-| `S-110 解释器命令强制 stdin`（harness.test.js:171） | 本机的 node 是 Electron 起的，`process.execPath` 是 `DeepSeek Harness.exe`，`isInterpreter()` 按 basename 认不出；测试直接拿 `process.execPath` 当「解释器」用 | 环境差异。CI 的 node 二进制名就是 `node`，按第一批记录的读数是通过的（那份 CI 日志我没有独立复核） |
-| `P-311 反向：json_schema 嵌套过深`（protocols.test.js:436） | 8000 层嵌套在 Node 24 上 `JSON.stringify` **不再抛栈溢出**（实测成功、长度 72,002），于是先撞上 64 KB 上限，被归为 `response_format_too_large` 而不是 `response_format_invalid`。两者都在转发前拒绝，只是错误码不同 | Node 版本差异（CI 用 20/22，按同一份记录通过）。本机这条属于「引擎行为变了」，不是本批改出来的 |
+| `S-110 解释器命令强制 stdin`（harness.test.js:171） | 本机的 node 是 Electron 起的，`process.execPath` 是 `DeepSeek Harness.exe`，`isInterpreter()` 按 basename 认不出；测试直接拿 `process.execPath` 当「解释器」用 | 环境差异。CI 用真正的 node 二进制，本次 run 49313902457 上该用例是绿的 |
+| `P-311 反向：json_schema 嵌套过深`（protocols.test.js:436） | 8000 层嵌套在 Node 24 上 `JSON.stringify` **不再抛栈溢出**（实测成功、长度 72,002），于是先撞上 64 KB 上限，被归为 `response_format_too_large` 而不是 `response_format_invalid`。两者都在转发前拒绝，只是错误码不同 | Node 版本差异（CI 用 node 20/22，本次 run 上是绿的）。本机这条属于「引擎行为变了」，不是本批改出来的 |
 | `A-405 回退实现：逐个真实子目录挂监听`（triggers-watch.test.js:166） | 清理临时目录时 `ENOTEMPTY`：监听回调还在往目录里写，`rmSync` 与它撞上 | Windows 上的测试清理竞争，偶发；与租约/备份/事务三块没有调用关系 |
 
 另有两处观察，供后续单独处理（不属于本批）：
@@ -95,10 +95,33 @@ Promise 收尾了，不证明进程真的没了。新用例让子进程再派生
 - `S-110` 那条用例把 `process.execPath` 当解释器示例，换到「node 不是原生二进制」
   的环境就会红；改成显式写 `node` / `node.exe` 更稳。
 
-## 七、还没验证的（不当作通过）
+## 七、跨平台 CI 读数（推送 `f3c77a4` 之后）
 
-1. **Linux / macOS 作业没有在本批提交上跑过**。本文件的全部读数都是 Windows 本机；
-   T06 的 POSIX 权限用例、T04 在 POSIX 上的进程组回收，只有 CI 能证明。
-2. **T08（断电持久性）尚未开始**：事务日志只 fsync 文件，目录项没有同步，
+run **49313902457**（第 214 次，`main` @ `f3c77a4`）：**8 个作业全部成功**。
+
+| 作业 | 结果 |
+| --- | --- |
+| 测试 (ubuntu-latest · node 22) | 成功 |
+| 测试 (macos-latest · node 22) | 成功 |
+| 测试 (windows-latest · node 22) | 成功 |
+| 测试 (windows-latest · node 20) | 成功 |
+| 代码质量基线 | 成功 |
+| 浏览器冒烟（真实页面） | 成功 |
+| 视觉审计（严格） | 成功 |
+| 依赖漏洞检查 | 成功 |
+
+这一轮 CI 把 §二–§四 里「本机 skip」的部分补上了：那 5 条 POSIX 备份权限用例在
+Linux / macOS 上真跑并通过；Windows 的 DACL 用例在 node 20 与 22 上都跑过；
+`T07` 新加的「取消不留进程树」在三个平台都过（POSIX 上走的是杀进程组那条路径）。
+
+§六 那 3 条在本机红的用例，在 CI 上是绿的——这正是「本机运行时与本项目 CI 的
+node 不同」的直接证据，不是它们被绕过。
+
+## 八、还没验证的（不当作通过）
+
+1. **T08（断电持久性）尚未开始**：事务日志只 fsync 文件，目录项没有同步，
    代码与文档都只承诺「进程被杀 / 异常退出」这一档。
-3. 未做：T09 的最终地毯式复审（依赖本批 CI 通过之后）。
+2. **T09 最终地毯式复审**尚未做：它要求对本批改动过的所有模块再做一次全库回归，
+   并复查安全边界（恢复不沿链接写出、事务日志不引导任意路径、预取消不拉起进程）。
+   本文件只覆盖 T07 列出的三组场景。
+
