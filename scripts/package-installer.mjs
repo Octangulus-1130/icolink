@@ -17,8 +17,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { preparePortableStaging } from './package-portable.mjs';
+import { preparePortableStaging, writePortableExtras } from './package-portable.mjs';
 import { upsertSum } from './release-sums.mjs';
+import { signFile } from './sign-windows.mjs';
 import { sha256File } from './zip-dir.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -47,14 +48,26 @@ function nsisDirOf(makensis) {
 }
 
 function main() {
-  const version = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const version = argValue('version', pkg.version);
+  const thumbprint = argValue('thumbprint', process.env.ICOLINK_SIGN_THUMBPRINT || '');
+  const timestamp = argValue('timestamp', process.env.ICOLINK_SIGN_TIMESTAMP || '');
   const makensis = findMakensis();
   if (!makensis) {
     throw new Error('找不到 makensis。装 NSIS 3.x，或用 --makensis <路径> / 环境变量 MAKENSIS 指定。');
   }
   const out = path.resolve(argValue('out', path.join(ROOT, 'dist', `icolink-${version}-setup-x64.exe`)));
   const keep = process.argv.includes('--keep');
-  const staging = preparePortableStaging(version);
+  const stagingArg = argValue('staging', '');
+  const externalStaging = Boolean(stagingArg);
+  const staging = externalStaging ? path.resolve(stagingArg) : preparePortableStaging(version);
+  if (externalStaging) writePortableExtras(staging, version);
+  if (thumbprint) {
+    console.log('签名应用主程序 …');
+    signFile(path.join(staging, 'icolink.exe'), { thumbprint, timestamp });
+  } else {
+    console.log('未提供签名证书，安装包将保持未签名。');
+  }
   // NSIS 的 Unicode 安装器要求脚本带 UTF-8 BOM；仓库文件保持无 BOM，编译时补。
   const nsiDir = mkdtempSync(path.join(os.tmpdir(), 'icolink-nsi-'));
   const nsi = path.join(nsiDir, 'installer.nsi');
@@ -78,6 +91,10 @@ function main() {
     if (!existsSync(out)) throw new Error(`编译成功但找不到产物：${out}`);
     const header = readFileSync(out).subarray(0, 2).toString('latin1');
     if (header !== 'MZ') throw new Error(`产物不是 Windows 可执行文件：${out}`);
+    if (thumbprint) {
+      console.log('签名安装包 …');
+      signFile(out, { thumbprint, timestamp });
+    }
 
     const sums = path.join(path.dirname(out), 'SHA256SUMS.txt');
     upsertSum(sums, out);
@@ -94,7 +111,7 @@ function main() {
     console.log('');
   } finally {
     rmSync(nsiDir, { recursive: true, force: true });
-    if (keep) console.log(`临时目录保留：${staging}`);
+    if (keep || externalStaging) console.log(`临时目录保留：${staging}`);
     else rmSync(staging, { recursive: true, force: true });
   }
 }
