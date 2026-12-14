@@ -47,6 +47,7 @@ npm run build        # 打包 + 重写桌面快捷方式（改完源码就用这
 npm run package      # 只装到 %LOCALAPPDATA%\Programs\icolink
 npm run package -- --out D:\Apps\icolink    # 换落点
 npm run package:portable                    # 生成 dist\icolink-<版本>-portable-win-x64.zip
+npm run package:installer                   # 生成 dist\icolink-<版本>-setup-x64.exe
 npm run doctor       # 只读检查：桌面跑的是不是当前源码
 ```
 

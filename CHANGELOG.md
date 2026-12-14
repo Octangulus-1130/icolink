@@ -13,6 +13,9 @@
   [`docs/operations.md`](docs/operations.md)。
 - 新增 `npm run package:portable`：生成可携带 ZIP（含 `icolink.cmd`、安装说明
   与 `SHA256SUMS`）。已在 `2.0.0-beta.5` 上完成解压、体检、备份与删除演练。
+- 新增 `npm run package:installer`：NSIS 按用户安装包（exe），安装时可选目录，
+  自带卸载器；静默安装用 `/S /D=<目录>`。便携 ZIP、安装包与摘要已附到
+  `v2.0.0-beta.5` Release。
 - 新增 `npm run compat`：用本机已装 CLI 跑真实链路；默认只列计划，`--yes`
   才调用，使用临时数据目录，不污染用户运行记录。
 

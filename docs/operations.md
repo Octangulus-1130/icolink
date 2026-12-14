@@ -48,6 +48,31 @@ npm run package:portable
 `icolink.cmd backup` 生成 143 个文件 / 1.2 MB；删除解压目录后数据目录与
 备份仍在，`doctor` 仍全绿。
 
+### 安装包（exe）
+
+```bash
+npm run package:installer
+```
+
+生成 `dist/icolink-<版本>-setup-x64.exe`（约 152 MB）。双击后第二个页面就是
+**选择安装位置**：默认 `%LOCALAPPDATA%\Programs\icolink`，可以点「浏览」选
+D 盘等任意有写权限的目录；按用户安装，不需要管理员。交互安装会创建桌面/
+开始菜单快捷方式与卸载项；完成页可直接启动。
+
+静默安装（可用于自定义目录，或批量部署）：
+
+```bat
+icolink-2.0.0-beta.5-setup-x64.exe /S /D=D:\Apps\icolink
+```
+
+`/D=` 必须是最后一个参数，路径不要加引号；静默安装不建快捷方式。卸载用
+安装目录里的 `uninstall.exe`（`/S` 静默卸载，保留用户数据）；交互卸载会
+询问是否同时删除 `~/.icolink` 与 `~/icolink-backups`。
+
+安装包未签名，Windows SmartScreen 可能提示。演练记录：静默安装到临时目录
+（自定义目录生效），`icolink.cmd doctor` 通过；卸载后目录与卸载项移除，
+用户数据 40 条运行不受影响。
+
 ## 第一次使用
 
 1. 启动应用，左栏会探测本机 CLI；没装 Harness 时先装一个。
@@ -172,9 +197,9 @@ Windows：
 ## 发布前还缺什么
 
 - [x] 可携带 ZIP 与安装/卸载演练（`npm run package:portable`）
+- [x] Windows 安装包与卸载器（NSIS，按用户安装，安装时可选目录）
 - [x] 真实 Harness 兼容性工具（`npm run compat`；实跑结果按机器而异）
 - [ ] 更新包签名与摘要校验（需要独立密钥与发布流程）
-- [ ] Windows 安装包与卸载器（当前是便携 ZIP + 目录）
-- [ ] 安装 → 升级 → 降级 → 卸载的完整演练（ZIP 的安装/卸载已做，升级/降级未做）
+- [ ] 安装 → 升级 → 降级 → 卸载的完整演练（安装/卸载已做，升级/降级未做）
 - [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
 - [ ] 首次启动引导（Harness 自动发现与配置）
