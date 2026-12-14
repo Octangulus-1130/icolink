@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { packUpdate } from '../scripts/package-update.mjs';
 import { createZip } from '../scripts/zip-dir.mjs';
-import { installStagedApp, stageUpdateZip, zipRootPrefix } from '../src/update.js';
+import { assertSameVersion, installStagedApp, stageUpdateZip, zipRootPrefix } from '../src/update.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -102,6 +102,29 @@ test('N25 更新包版本必须与 Release 完全一致', (t) => {
     () => stageUpdateZip(fs.readFileSync(zipPath), '9.9.8'),
     /不一致/,
     '高版本包也不能冒充低版本 Release',
+  );
+});
+
+test('N25 包内版本不是合法 SemVer 时拒绝（解析失败不等于相等）', (t) => {
+  const dir = tempDir(t);
+  const tree = path.join(dir, 'tree');
+  // `9.9` 不是 SemVer。旧实现里 compareVersions('9.9','9.9.9') 返回 0，
+  // 「完全一致」的检查因此放行了一个版本号根本不成立的包。
+  write(path.join(tree, 'package.json'), JSON.stringify({ version: '9.9' }));
+  write(path.join(tree, 'src', 'server.js'), '// server\n');
+  write(path.join(tree, 'bin', 'icolink.js'), '// cli\n');
+
+  const zipPath = path.join(dir, 'bad-version.zip');
+  createZip({ dir: tree, outFile: zipPath });
+  assert.throws(
+    () => stageUpdateZip(fs.readFileSync(zipPath), '9.9.9'),
+    /不是合法的 SemVer/,
+    '包内版本非法时必须整包拒绝，而不是按「相等」放过',
+  );
+  assert.throws(
+    () => assertSameVersion('banana', 'banana'),
+    /不是合法的 SemVer/,
+    '两边都非法同样是非法：不能因为两边一样就认为身份匹配',
   );
 });
 

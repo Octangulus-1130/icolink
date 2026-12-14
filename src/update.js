@@ -24,7 +24,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -33,6 +32,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { APP_REPO } from './appinfo.js';
+import { installDirectory } from './transaction.js';
 import { UPDATE_PUBLIC_KEY } from './update-key.js';
 
 const RELEASES_URL = `https://api.github.com/repos/${APP_REPO}/releases?per_page=30`;
@@ -432,6 +432,23 @@ export function zipRootPrefix(names) {
   return `${root}/`;
 }
 
+/**
+ * 身份校验：包内版本必须与 Release **完全一致**。
+ *
+ * 不能复用 `compareVersions(...) !== 0`：那个函数在任一版本解析失败时返回 0
+ * （「不新」），更新检查据此决定「不升级」是对的；但这里问的是「是不是同一个
+ * 版本」——把「解析不了」映射成「相等」，等于让一个版本号根本不是 SemVer 的
+ * 包通过身份校验。两处语义不同，必须先确认两边都合法。
+ */
+export function assertSameVersion(actual, expected) {
+  if (!parseVersion(actual) || !parseVersion(expected)) {
+    throw new Error(`更新包版本号不是合法的 SemVer：${actual}（目标 ${expected}）`);
+  }
+  if (compareVersions(actual, expected) !== 0) {
+    throw new Error(`更新包版本 ${actual} 与目标 ${expected} 不一致`);
+  }
+}
+
 function stageFromZip(zip, expectedVersion) {
   const names = [...zip.keys()];
   if (!names.length) throw new Error('更新包里没有任何文件');
@@ -467,9 +484,7 @@ function stageFromZip(zip, expectedVersion) {
     // 必须**完全一致**：签名只证明「这是发布者签的」，不证明「Release 标签
     // 写的版本就是包内版本」。只拒绝低版本时，标签 beta.8 + 包内 beta.9
     // 也能装上，更新界面与最终版本从此对不上。
-    if (compareVersions(version, expectedVersion) !== 0) {
-      throw new Error(`更新包版本 ${version} 与目标 ${expectedVersion} 不一致`);
-    }
+    assertSameVersion(version, expectedVersion);
     return { stage, version };
   } catch (error) {
     rmSync(stage, { recursive: true, force: true });
@@ -492,19 +507,20 @@ export function stageUpdateZip(buffer, expectedVersion) {
  * 新版本删掉的文件会永远留着，最后得到一个既不是新版也不是旧版的目录，
  * 而 `.fingerprint` 还按这个混合目录重新算，诊断也看不出来。
  *
- * 新目录与旧目录放在同一盘、同一父目录下，换名是原子的；回滚就是把旧目录
- * 改回来，不需要跨盘复制（跨盘复制失败正是「回滚也回不去」的来源）。
+ * 新目录与旧目录放在同一盘、同一父目录下，换名是原子的；换名本身走
+ * `installDirectory` 的事务日志——崩在两次 rename 之间时，下次安装或
+ * `icolink doctor` 能按日志把旧目录放回去，而不是留下一个空的 app 目录。
  *
  * @param {string} stage 已解包并校验过的更新暂存目录
  * @param {string} appDir 实际运行的 resources/app
+ * @param {(message: string) => void} [log]
  * @returns {{fingerprint: string}}
  */
-export function installStagedApp(stage, appDir) {
+export function installStagedApp(stage, appDir, log = null) {
   const parent = path.dirname(appDir);
   const base = path.basename(appDir);
   const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const next = path.join(parent, `${base}.new-${stamp}`);
-  const old = path.join(parent, `${base}.old-${stamp}`);
 
   rmSync(next, { recursive: true, force: true });
   mkdirSync(next, { recursive: true });
@@ -532,33 +548,16 @@ export function installStagedApp(stage, appDir) {
     /* 旧目录没有 build-info（源码安装）时不必造一份 */
   }
 
-  let movedOld = false;
-  try {
-    renameSync(appDir, old);
-    movedOld = true;
-  } catch (error) {
-    if (error?.code !== 'ENOENT') {
-      rmSync(next, { recursive: true, force: true });
-      throw error;
-    }
-  }
-  try {
-    renameSync(next, appDir);
-  } catch (error) {
-    if (movedOld) {
-      try {
-        renameSync(old, appDir);
-      } catch (rollbackError) {
-        throw new Error(
-          `更新安装失败（${error?.message || error}），且旧目录没能放回。` +
-            `旧版本仍在 ${old}，可手工改名回 ${appDir}（${rollbackError?.message || rollbackError}）`,
-        );
-      }
-    }
-    rmSync(next, { recursive: true, force: true });
-    throw error;
-  }
-  if (movedOld) rmSync(old, { recursive: true, force: true });
+  installDirectory({
+    target: appDir,
+    stage: next,
+    kind: 'update',
+    expect: { fingerprint },
+    // 换名后按指纹确认「装上去的确实是刚重建的那份」：指纹也算进了路径之外
+    // 的全部文件内容，比「目录存在」强得多。
+    verify: (dir, journal) => fingerprintApp(dir) === (journal?.expect?.fingerprint || fingerprint),
+    log,
+  });
   return { fingerprint };
 }
 

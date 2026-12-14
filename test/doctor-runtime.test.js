@@ -101,3 +101,34 @@ test('体检：数据目录不可写时失败', async (t) => {
   assert.equal(report.ok, false);
   assert.equal(byId(report, 'data').level, 'fail');
 });
+
+test('体检：没有未完成事务时是 ok，换了名的现场没收回时提醒', async (t) => {
+  const dataDir = tempDir(t);
+  await seed(dataDir);
+  const base = {
+    harnesses: [{ id: 'claude', detected: true }],
+    backupRoot: path.join(tempDir(t, 'icolink-backups-'), 'none'),
+    statfs: bigDisk,
+  };
+  const clean = await collectDoctor({ dataDir, ...base });
+  assert.equal(byId(clean, 'transaction').level, 'ok');
+
+  // 模拟「恢复到一半」：日志停在 OLD_MOVED，旧目录还在、正式目录不在。
+  const old = path.join(path.dirname(dataDir), `${path.basename(dataDir)}.old-test`);
+  await fsp.mkdir(old, { recursive: true });
+  await fsp.writeFile(
+    `${dataDir}.txn.json`,
+    JSON.stringify({
+      version: 1,
+      id: 't',
+      kind: 'restore',
+      target: dataDir,
+      stage: `${dataDir}.restore-test`,
+      old,
+      state: 'OLD_MOVED',
+    }),
+  );
+  const broken = await collectDoctor({ dataDir, ...base });
+  assert.equal(byId(broken, 'transaction').level, 'warn');
+  assert.match(byId(broken, 'transaction').title, /没有收尾/);
+});

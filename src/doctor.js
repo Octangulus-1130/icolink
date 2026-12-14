@@ -9,8 +9,11 @@
  * 退出码结束；提醒项只是提醒，不阻断。
  */
 
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+
+import { pendingTransaction } from './transaction.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MIN_NODE = [20, 11, 0];
@@ -239,6 +242,26 @@ async function checkDisk(dataDir, statfs) {
  *   loadError?: string,
  * }} options
  */
+/**
+ * 上次恢复/构建有没有留下没走完的目录替换事务。
+ *
+ * 日志还在就说明上一次换名没做完（崩溃、断电、强杀）。它会在下一次恢复或
+ * 构建时自动收尾，但用户需要先知道「现在这份数据可能不是完整的一份」——
+ * 目标目录都不在了就是 fail，否则按 warn 提醒。
+ */
+function checkTransaction(dataDir) {
+  const journal = pendingTransaction(dataDir);
+  if (!journal) return check('transaction', 'ok', '没有未完成的目录替换');
+  const targetGone = !existsSync(journal.target);
+  return check(
+    'transaction',
+    targetGone ? 'fail' : 'warn',
+    `上次目录替换没有收尾（${journal.state}）`,
+    `目标 ${journal.target} · 旧目录 ${journal.old}`,
+    '再运行一次恢复（或重新构建/更新）会按日志自动收尾；步骤见 docs/operations.md「事务恢复」。',
+  );
+}
+
 export async function collectDoctor({
   dataDir,
   version = '',
@@ -259,6 +282,7 @@ export async function collectDoctor({
     checkHarnesses(harnesses),
     ...(audit ? [checkAudit(audit)] : []),
     await checkBackup(backupRoot, now),
+    checkTransaction(dataDir),
     await checkTriggers(dataDir),
     await checkDisk(dataDir, statfs),
   ].filter(Boolean);

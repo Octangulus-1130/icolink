@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_FILES, FINGERPRINT_FILE, computeAppFingerprint } from './app-fingerprint.mjs';
 import { EXE_NAME, resolveInstallDir } from './install-layout.mjs';
+import { installDirectory } from '../src/transaction.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -201,14 +202,15 @@ function copyRuntime(out) {
  * 直接 rmSync(app) 再拷的话，中途失败（磁盘满、被杀毒软件锁住某个 .js、Ctrl+C）
  * 会留下「exe 完整、resources/app 残缺」的安装——而 version 没变，下次增量不会
  * 自愈，双击就是黑屏或直接退出，正好复现这次要修的症状。
+ *
+ * 换名走 `installDirectory` 的事务日志：即使构建进程在两次 rename 之间被杀，
+ * 下一次构建也能按日志把旧目录放回，而不是从「app 不存在」重新猜。
  */
-function installApp(out) {
+export function installApp(out) {
   const app = path.join(out, 'resources', 'app');
-  const stage = `${app}.new`;
-  const old = `${app}.old`;
+  const stage = `${app}.new-${Date.now()}-${process.pid}`;
 
   rmSync(stage, { recursive: true, force: true });
-  rmSync(old, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
   for (const item of APP_FILES) {
     cpSync(path.join(ROOT, item), path.join(stage, item), { recursive: true });
@@ -224,30 +226,15 @@ function installApp(out) {
   // 算出两个值，增量更新的判断也就失去意义了。
   writeFileSync(path.join(stage, BUILD_INFO_FILE), `${JSON.stringify(buildInfo(fingerprint), null, 2)}\n`);
 
-  // 换名前 stage 已经完整；rename 失败（被占用）时 app 原样还在。
-  let movedOld = false;
-  if (existsSync(app)) {
-    renameSync(app, old);
-    movedOld = true;
-  }
-  try {
-    renameSync(stage, app);
-  } catch (error) {
-    // 第二步失败时 app 位置是空的。不把 old 放回去，下一次构建开头的
-    // `rmSync(old)` 会把唯一还能启动的旧版本删掉。
-    if (movedOld) {
-      try {
-        renameSync(old, app);
-      } catch (rollbackError) {
-        throw new Error(
-          `安装目录替换失败（${error?.message || error}），旧目录也没能放回。` +
-            `旧版本仍在 ${old}，可手工改名回 ${app}（${rollbackError?.message || rollbackError}）`,
-        );
-      }
-    }
-    throw error;
-  }
-  if (movedOld) rmSync(old, { recursive: true, force: true });
+  installDirectory({
+    target: app,
+    stage,
+    kind: 'install',
+    expect: { fingerprint },
+    // 换名后按指纹复核：装上去的必须就是刚算过的那一份。
+    verify: (dir, journal) => computeAppFingerprint(dir) === (journal?.expect?.fingerprint || fingerprint),
+    log: (message) => console.log(`  ${message}`),
+  });
   return { app, fingerprint };
 }
 
@@ -277,17 +264,23 @@ function installExe(out) {
 
 /** 整棵重建：先把旧目录挪开再建新的，中途失败不至于删到一半。 */
 function rebuild(out) {
-  if (existsSync(out)) {
-    const old = `${out}.old`;
+  if (!existsSync(out)) {
+    // 上一次重建崩在「旧目录已改名、新目录还没建」之间：不要在这里删任何东西，
+    // `installApp` 的事务日志会把那份旧目录认回来。
+    mkdirSync(out, { recursive: true });
+    return;
+  }
+  const old = `${out}.old`;
+  // 顺序有讲究：只有当前的 out 还在，清掉上一次残留的 .old 才是安全的。
+  // 反过来说，out 已经不在时，.old 很可能是唯一还能启动的一份。
+  rmSync(old, { recursive: true, force: true });
+  // 目录被占用时这一步就抛，旧目录原样还在，不会留下半残的安装。
+  renameSync(out, old);
+  try {
     rmSync(old, { recursive: true, force: true });
-    // 目录被占用时这一步就抛，旧目录原样还在，不会留下半残的安装。
-    renameSync(out, old);
-    try {
-      rmSync(old, { recursive: true, force: true });
-    } catch {
-      // exe 正在跑的时候删不掉（Windows 锁文件）。新安装已经就位，留着不碍事。
-      console.log(`  注意：${old} 里有文件被占用，没能删干净，稍后手动删除。`);
-    }
+  } catch {
+    // exe 正在跑的时候删不掉（Windows 锁文件）。新安装已经就位，留着不碍事。
+    console.log(`  注意：${old} 里有文件被占用，没能删干净，稍后手动删除。`);
   }
   mkdirSync(out, { recursive: true });
 }

@@ -15,11 +15,12 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream, existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { holdsMaintenanceLease, withMaintenanceLease } from './data-lease.js';
+import { installDirectory, recoverTransaction } from './transaction.js';
 
 export const BACKUP_FORMAT = 1;
 
@@ -370,37 +371,6 @@ async function safetyBackupFor({ target, backupRoot, stamp, version, now }) {
   }
 }
 
-/** 同盘 rename 整体换目录；第二步失败时把旧目录放回。 */
-async function swapDataDir(target, stage, old) {
-  let movedOld = false;
-  try {
-    await fs.rename(target, old);
-    movedOld = true;
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error;
-  }
-  try {
-    await fs.rename(stage, target);
-  } catch (error) {
-    if (movedOld) {
-      try {
-        await fs.rename(old, target);
-      } catch (rollbackError) {
-        throw new Error(
-          `恢复失败（${error?.message || error}），且旧数据目录没能放回。` +
-            `旧目录仍在 ${old}，可手工改名回 ${target}（${rollbackError?.message || rollbackError}）`,
-        );
-      }
-    }
-    throw error;
-  }
-  if (movedOld) {
-    // 安全备份已经有一份完整副本；旧目录删不掉（被杀毒/索引占用）也不影响
-    // 恢复结果，留着比再抛错更安全。
-    await fs.rm(old, { recursive: true, force: true }).catch(() => {});
-  }
-}
-
 /**
  * 恢复一份备份。
  *
@@ -439,9 +409,11 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
   const target = await resolveRestoreTarget(dataDir);
   const parent = path.dirname(target);
   await fs.mkdir(parent, { recursive: true, mode: 0o700 });
+  // 上一次恢复到一半被杀：先按事务日志收尾（继续换名或把旧目录放回），
+  // 再开始这一次。不先收尾就直接暂存，等于把两批文件叠在同一个位置上。
+  recoverTransaction(target, { log: (message) => console.error(`[icolink] ${message}`) });
   const stamp = `${stampOf(now)}-${randomUUID().slice(0, 8)}`;
   const stage = path.join(parent, `${path.basename(target)}.restore-${stamp}`);
-  const old = path.join(parent, `${path.basename(target)}.replaced-${stamp}`);
   await fs.rm(stage, { recursive: true, force: true });
   await fs.mkdir(stage, { recursive: true, mode: 0o700 });
 
@@ -457,7 +429,18 @@ async function restoreUnderLease({ backupDir, checked, dataDir, backupRoot, now 
       version: checked.manifest.version,
       now,
     });
-    await swapDataDir(target, stage, old);
+    // 换名走事务日志：崩在两次 rename 之间时，下一次恢复或启动能自己收尾，
+    // 不会留下「正式目录不存在、旧目录还在」这种没人认领的状态。
+    installDirectory({
+      target,
+      stage,
+      kind: 'restore',
+      expect: { files: checked.manifest.files.length },
+      // 换名后按清单核对文件是否都在：暂存目录已经整体校验过，这里确认的是
+      // 「换过去的就是那一份」，顺带挡掉把别的目录换进来的情况。
+      verify: (dir) => checked.manifest.files.every((item) => existsSync(resolveInside(dir, item.path))),
+      log: (message) => console.error(`[icolink] ${message}`),
+    });
     return { restored: checked.manifest.files.length, safetyBackup };
   } catch (error) {
     await fs.rm(stage, { recursive: true, force: true }).catch(() => {});
