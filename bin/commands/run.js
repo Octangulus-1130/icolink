@@ -3,10 +3,19 @@
  */
 
 import process from 'node:process';
+import path from 'node:path';
 import { createCore } from '../../src/core.js';
+import { registerActiveProcess } from '../../src/data-lease.js';
 import { reportRun } from '../report-run.js';
 import { waitForRun } from '../wait-run.js';
 import { isTerminal } from '../../src/status.js';
+
+/** CLI 运行同样会写数据目录：登记到名册，备份/恢复会据此拒绝。 */
+function leaseDataDir(core, role) {
+  const release = registerActiveProcess(path.dirname(core.store.file), role);
+  process.once('exit', release);
+  return release;
+}
 
 export async function commandResume(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
@@ -17,6 +26,7 @@ export async function commandResume(argv, { parseArgs }) {
     return;
   }
   const core = createCore();
+  leaseDataDir(core, 'CLI 续跑');
   try {
     const plan = await core.orchestrator.resumePlanOf(runId);
     if (!plan.ok) {
@@ -61,6 +71,7 @@ export async function commandRun(argv, { parseArgs }) {
   }
 
   const core = createCore();
+  leaseDataDir(core, 'CLI 运行');
   const run = await core.orchestrator.start({
     prompt,
     harnessIds: ids,

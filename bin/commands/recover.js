@@ -6,7 +6,9 @@
  */
 
 import process from 'node:process';
+import path from 'node:path';
 import { createCore } from '../../src/core.js';
+import { registerActiveProcess } from '../../src/data-lease.js';
 
 export async function commandRecover(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
@@ -52,6 +54,8 @@ export async function commandRecover(argv, { parseArgs }) {
   }
 
   if (action === 'apply') {
+    // 恢复会写数据目录：登记活动进程，避免同一时间被备份/恢复。
+    process.once('exit', registerActiveProcess(path.dirname(core.store.file), 'CLI 恢复'));
     try {
       const result = await core.recovery.recover(runId, {
         force: flags.force === true,
