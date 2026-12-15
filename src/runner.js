@@ -899,13 +899,25 @@ export function executeHarness({
       });
       killTimer = setTimeout(() => {
         const detail = killFailure ? `；终止命令报告：${killFailure}` : '';
+        // 终止请求发出之后信号才变成 aborted（超时兜底期间用户又点了停止）：
+        // 取消优先。和 close 分支同一口径——那里先看 signal.aborted，再看超时。
+        // 不这么判的话，同一次「用户取消 + 杀不掉」会得到两种结论：进程恰好
+        // 退出是 CANCELLED，靠兜底收尾是 FAILED。
+        //
+        // 但不是「只要 aborted 就算取消」：输出越界这类终止已经在先，用户随后
+        // 点停止不能把一次真实的失败改写成取消。所以只在「这次终止本来就是
+        // 取消」或「只是超时、用户又喊停」时按取消结算。
+        const byUser = why === '用户取消';
+        const timedOutNow = timeoutKind !== '';
+        const cancelledNow = signal?.aborted === true && (byUser || timedOutNow);
+        const label = cancelledNow && !byUser ? `${why}；随后用户取消` : why;
         finish(
-          // 超时引发的终止失败仍然算超时；只是「取消后杀不掉」才归失败。
-          timedOut ? STATES.TIMED_OUT : STATES.FAILED,
+          // 超时引发的终止失败仍然算超时；「取消后杀不掉」从来不是执行失败。
+          cancelledNow ? STATES.CANCELLED : timedOut ? STATES.TIMED_OUT : STATES.FAILED,
           null,
-          `已请求终止（${why}），但进程 ${graceMs / 1000} 秒内没有退出，` +
+          `已请求终止（${label}），但进程 ${graceMs / 1000} 秒内没有退出，` +
             `可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}`,
-          'kill_timeout',
+          cancelledNow ? 'cancelled' : 'kill_timeout',
         );
       }, graceMs);
     };

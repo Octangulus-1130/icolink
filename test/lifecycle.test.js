@@ -296,8 +296,11 @@ test('B01 kill 一直不生效：kill_timeout 兜底 resolve 并带上残留进�
 
   try {
     assert.ok(pid > 0, '没有拿到子进程号');
-    assert.equal(result.state, 'FAILED');
-    assert.equal(result.reason, 'kill_timeout', 'kill 不生效时必须走兜底，不能一直挂着');
+    // 取消就是取消：终止命令失败不该把这一次改写成「执行失败」。
+    // 否则同一次用户操作会得到两种结论——进程恰好退出是 CANCELLED，
+    // 靠兜底收尾是 FAILED，而用户看到的是「它跑挂了」。
+    assert.equal(result.state, 'CANCELLED');
+    assert.equal(result.reason, 'cancelled', 'kill 不生效时必须走兜底，不能一直挂着');
     assert.match(result.error, /0\.2 秒内没有退出/);
     assert.match(result.error, new RegExp(`pid ${pid}`));
   } finally {

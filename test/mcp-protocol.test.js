@@ -60,11 +60,20 @@ function boot(t, { clientId = '', clients = [], mcpFile = '' } = {}) {
     stderr += chunk;
   });
 
-  const next = (timeout = 5000) =>
+  // 等的是「必须回来的那条响应」，所以放宽等待不会掩盖错误结论：超时只会把
+  // 一次慢启动判成失败（本机实测过：同时跑十几个测试文件时，导入整棵模块树
+  // 能超过 5 秒，报的却是「等待 MCP 响应超时」）。「不该有响应」的用例走的是
+  // 下面的 silently()，不经过这里。
+  const next = (timeout = 20_000) =>
     queue.length
       ? Promise.resolve(queue.shift())
       : new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('等待 MCP 响应超时')), timeout);
+          const timer = setTimeout(() => {
+            // 把子进程自己的 stderr 带上：只报「超时」时，一次启动失败
+            // （例如数据目录被别的进程占着）看起来和「协议不回包」一模一样。
+            const tail = stderr.trim().split('\n').slice(-3).join(' / ');
+            reject(new Error(`等待 MCP 响应超时${tail ? `：${tail}` : '（子进程没有任何 stderr）'}`));
+          }, timeout);
           waiters.push((message) => {
             clearTimeout(timer);
             resolve(message);

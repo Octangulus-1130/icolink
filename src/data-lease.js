@@ -391,6 +391,21 @@ function whoOf(holders) {
     .join('、');
 }
 
+/**
+ * 「这些登记其实是死的」时怎么办。
+ *
+ * 存活判断只有一道 PID 探针，而 PID 会被系统复用：重启之后同一个号很可能
+ * 已经发给别的进程，探针于是把一份崩溃残留读成「还活着」。这里**不改判据**
+ * （误删活租约的代价是两个写者加一次备份同时跑，比多等一次严重得多），
+ * 而是在拒绝启动时把人工恢复路径写清楚：谁占着、登记在哪儿、确认之后删哪个。
+ */
+function staleHint(dataDir) {
+  return (
+    `\n如果确认这些进程早已不存在（例如重启后 PID 被系统复用），` +
+    `可删掉 ${registryDir(dataDir)} 下对应的 .lease.json 后重试。`
+  );
+}
+
 function makeHandle(dataDir, token, kind, role) {
   const dir = registryDir(dataDir);
   const file = leaseFile(dataDir, token);
@@ -500,7 +515,7 @@ export function acquireMaintenanceLease(dataDir, action = '维护') {
     const otherMaintenance = liveLeases(dataDir).filter((item) => item.kind === 'maintenance');
     if (otherMaintenance.length) {
       throw new DataDirBusyError(
-        `数据目录正在${whoOf(otherMaintenance)}，不能同时再${action}。等它结束后重试。`,
+        `数据目录正在${whoOf(otherMaintenance)}，不能同时再${action}。等它结束后重试。` + staleHint(dataDir),
         { action, holders: otherMaintenance },
       );
     }
@@ -517,7 +532,8 @@ export function acquireMaintenanceLease(dataDir, action = '维护') {
       tidyRegistry(dir);
       throw new DataDirBusyError(
         `检测到 icolink 仍在运行：${whoOf(writers)}。` +
-          `请先退出应用与 MCP 服务再${action}，否则数据会被覆盖或写成混合状态。`,
+          `请先退出应用与 MCP 服务再${action}，否则数据会被覆盖或写成混合状态。` +
+          staleHint(dataDir),
         { action, holders: writers },
       );
     }
@@ -541,7 +557,8 @@ export function assertDataDirIdle(dataDir, action) {
   if (!active.length) return;
   throw new DataDirBusyError(
     `检测到 icolink 仍在运行：${whoOf(active)}。` +
-      `请先退出应用与 MCP 服务再${action}，否则数据会被覆盖或写成混合状态。`,
+      `请先退出应用与 MCP 服务再${action}，否则数据会被覆盖或写成混合状态。` +
+      staleHint(dataDir),
     { action, holders: active },
   );
 }

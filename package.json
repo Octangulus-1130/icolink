@@ -24,7 +24,7 @@
     "doctor": "node scripts/doctor.mjs",
     "list": "node bin/icolink.js list",
     "mcp": "node bin/icolink.js mcp",
-    "test": "node --test",
+    "test": "node scripts/test-run.mjs",
     "lint": "eslint .",
     "lint:strict": "eslint . --max-warnings 0",
     "deps:check": "depcruise --config .dependency-cruiser.cjs src public bin desktop scripts",

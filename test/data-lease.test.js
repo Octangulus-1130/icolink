@@ -153,8 +153,13 @@ test('活着的其他进程持租约时，维护租约拒绝并列出 PID 与角
       error instanceof DataDirBusyError &&
       error.message.includes(`PID ${child.pid}`) &&
       error.message.includes('测试服务') &&
-      /仍在运行/.test(error.message),
-    '错误里要能看出是谁在跑',
+      /仍在运行/.test(error.message) &&
+      // PID 会被系统复用：探针只能说「这个号还活着」。判据不能放宽（误删活租约
+      // 等于两个写者与一次备份同时跑），但拒绝时必须给出人工恢复路径——
+      // 谁占着、登记在哪个目录、确认之后删什么。
+      error.message.includes('.active') &&
+      /\.lease\.json/.test(error.message),
+    '错误里要能看出是谁在跑，也要说清残留登记怎么处理',
   );
   // 拒绝之后不能留下自己的标记，否则下一次备份会以为有别的维护在跑。
   assert.equal(

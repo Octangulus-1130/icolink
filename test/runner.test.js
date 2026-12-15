@@ -526,6 +526,48 @@ test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async 
   assert.equal(alive, false, `超时收尾后 pid ${pid} 仍然存活`);
 });
 
+test('T02 超时兜底期间用户取消：终态按取消算，不留下超时', { timeout: 40_000 }, async () => {
+  const controller = new AbortController();
+  let captured = null;
+  const pending = runLifecycle(
+    'console.log("PID=" + process.pid); setTimeout(() => {}, 60000);',
+    {},
+    {
+      signal: controller.signal,
+      // 空闲上限最小 5 秒（见 runner 的 idleLimitMs）：这里要走「超时先触发、
+      // 取消后到」的先后顺序，只能等这 5 秒。
+      timeoutMs: 1,
+      killGraceMs: 2_000,
+      // 杀不掉：close 永远不会来，收尾只能靠宽限计时器。
+      killTreeImpl: (child) => {
+        captured = child;
+      },
+    },
+  );
+  // 5 秒时超时终止开始，宽限到 7 秒；5.4 秒时用户点停止。
+  setTimeout(() => controller.abort(), 5_400);
+  const result = await pending;
+  const pid = Number((result.output.match(/PID=(\d+)/) || [])[1]);
+  try {
+    assert.equal(result.state, 'CANCELLED', '取消晚于超时也要按取消结算');
+    assert.equal(result.reason, 'cancelled');
+    assert.match(result.error, /随后用户取消/, '两个原因都要留在文案里，别只报一个');
+  } finally {
+    try {
+      captured?.kill('SIGKILL');
+    } catch {
+      /* 已经退出 */
+    }
+    if (pid > 0) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* 已经退出 */
+      }
+    }
+  }
+});
+
 test('S-103 收尾只执行一次：无换行的最后一行不会重复进 output', async () => {
   const result = await runLifecycle('process.stdout.write("tail-without-newline")');
   assert.equal(result.state, 'COMPLETED');
