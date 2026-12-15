@@ -12,7 +12,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,10 +30,49 @@ function argValue(name, fallback) {
   return index >= 0 && process.argv[index + 1] ? process.argv[index + 1] : fallback;
 }
 
+/**
+ * `--define KEY=VALUE` 原样转成 `/DKEY=VALUE`。
+ *
+ * 只为一件事：让安装器演练能把注册表位置换成独立的键（`REG_ROOT` /
+ * `UNINST_KEY`），不去覆盖用户真实安装留下的 InstallDir 与 DisplayVersion。
+ */
+function defineArgs() {
+  const out = [];
+  for (let index = 0; index < process.argv.length; index += 1) {
+    if (process.argv[index] !== '--define') continue;
+    const value = process.argv[index + 1];
+    // 写错就报错，不能静默丢掉：演练靠这两个键把注册表写到别处，丢一个就会
+    // 覆盖用户真实的 Software\icolink，而安装器不会有任何提示。
+    if (!value || !value.includes('=')) {
+      throw new Error(`--define 需要 KEY=VALUE，收到：${value === undefined ? '(缺参数)' : value}`);
+    }
+    out.push(`/D${value}`);
+  }
+  return out;
+}
+
+/** 按用户安装的 NSIS（winget 默认落在 %LOCALAPPDATA%\Programs\nsis\<版本>\Bin）。 */
+function perUserNsis() {
+  const base = process.env.LOCALAPPDATA || '';
+  if (!base) return [];
+  const root = path.join(base, 'Programs', 'nsis');
+  try {
+    // 多个版本时取最新的那个（目录名形如 nsis-3.11）；文件系统顺序不可依赖。
+    return readdirSync(root)
+      .filter((name) => /^nsis-\d/.test(name))
+      .sort()
+      .reverse()
+      .map((name) => path.join(root, name, 'Bin', 'makensis.exe'));
+  } catch {
+    return [];
+  }
+}
+
 function findMakensis() {
   const candidates = [
     argValue('makensis', ''),
     process.env.MAKENSIS || '',
+    ...perUserNsis(),
     path.join(ROOT, '..', '_scratch', 'nsis-tool', 'nsis-3.10', 'Bin', 'makensis.exe'),
     path.join(ROOT, '..', '_scratch', 'nsis', 'Bin', 'makensis.exe'),
     'C:\\Program Files (x86)\\NSIS\\makensis.exe',
@@ -81,7 +120,7 @@ function main() {
     console.log(`编译安装包：${out}`);
     const result = spawnSync(
       makensis,
-      ['/V2', `/DAPP_VERSION=${version}`, `/DSTAGING=${staging}`, `/DOUTFILE=${out}`, nsi],
+      ['/V2', `/DAPP_VERSION=${version}`, `/DSTAGING=${staging}`, `/DOUTFILE=${out}`, ...defineArgs(), nsi],
       {
         stdio: 'inherit',
         env: { ...process.env, NSISDIR: nsisDirOf(makensis) },

@@ -5,9 +5,20 @@
 ; - 静默安装不建快捷方式，便于在临时目录做安装/卸载演练；
 ; - 卸载默认保留 ~/.icolink 与 icolink-backups，询问后才删；
 ; - 未签名，SmartScreen 可能提示，这是发布前还要补的一项。
+;
+; 覆盖安装（升级）要处理三件事，缺任何一件都会「装完看起来成功、其实坏了」：
+; 1. 应用正在运行时 icolink.exe 被占用，File 写不进去 —— 先关掉（交互式询问，
+;    静默式先软后硬），关不掉就中止，不留下半套文件；
+; 2. 新版本删掉的文件不会因为 File /r 消失 —— 旧 asar / dll / locale 残留会让
+;    启动行为取决于「哪份先被加载」。目标目录确认是 icolink 的安装时整目录重建；
+; 3. 目标目录不是空的、又不是 icolink 的目录时，绝不先删：只提示后追加内容。
 
 Unicode true
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
+!include "StrFunc.nsh"
+
+${Using:StrFunc} StrLoc
 
 !ifndef APP_VERSION
   !define APP_VERSION "0.0.0"
@@ -18,12 +29,23 @@ Unicode true
 !ifndef OUTFILE
   !define OUTFILE "icolink-setup.exe"
 !endif
+!ifndef EXE_NAME
+  !define EXE_NAME "icolink.exe"
+!endif
+; 注册表位置允许 /D 覆盖：演练（test/installer-upgrade.test.js）用独立的键，
+; 不去碰用户真实安装留下的 InstallDir / DisplayVersion。
+!ifndef REG_ROOT
+  !define REG_ROOT "Software\icolink"
+!endif
+!ifndef UNINST_KEY
+  !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink"
+!endif
 
 Name "icolink ${APP_VERSION}"
 Caption "icolink ${APP_VERSION} 安装"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\icolink"
-InstallDirRegKey HKCU "Software\icolink" "InstallDir"
+InstallDirRegKey HKCU "${REG_ROOT}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID zlib
 ShowInstDetails show
@@ -31,7 +53,7 @@ ShowUninstDetails show
 BrandingText "icolink"
 
 !define MUI_ABORTWARNING
-!define MUI_FINISHPAGE_RUN "$INSTDIR\icolink.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE_NAME}"
 !define MUI_FINISHPAGE_RUN_TEXT "启动 icolink"
 !define MUI_DIRECTORYPAGE_TEXT_TOP "选择 icolink 的安装位置。默认在用户目录，不需要管理员权限；要装到 D 盘等位置，点「浏览」选择你有写权限的目录。用户数据始终保存在 %USERPROFILE%\.icolink，不会随安装目录变化。"
 !insertmacro MUI_PAGE_WELCOME
@@ -43,8 +65,106 @@ BrandingText "icolink"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
+Var ExistingVersion
+Var Running
+
+Function .onInit
+  ReadRegStr $ExistingVersion HKCU "${UNINST_KEY}" "DisplayVersion"
+FunctionEnd
+
+; 进程是否在跑。用系统自带的 tasklist，不引入 NSIS 插件：插件要额外的 dll，
+; 发布链路里多一个「忘了带」就会静默失效。
+Function DetectRunning
+  StrCpy $Running ""
+  nsExec::ExecToStack '"$SYSDIR\tasklist.exe" /FI "IMAGENAME eq ${EXE_NAME}" /FO CSV /NH'
+  Pop $0
+  Pop $1
+  ${StrLoc} $2 $1 "${EXE_NAME}" ">"
+  StrCmp $2 "" +2
+    StrCpy $Running "1"
+FunctionEnd
+
+; 保证安装前没有实例占着文件。交互式：先问，再软关（taskkill 不带 /F 发 WM_CLOSE）；
+; 静默式（/S，脚本与演练用）：先软关，关不掉再强杀，并且等文件句柄真的释放。
+Function EnsureClosed
+  ${Do}
+    Call DetectRunning
+    ${If} $Running == ""
+      ${ExitDo}
+    ${EndIf}
+    ${If} ${Silent}
+      DetailPrint "icolink 正在运行，先关闭它 …"
+      nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${EXE_NAME}'
+      Sleep 1500
+      Call DetectRunning
+      ${If} $Running != ""
+        nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${EXE_NAME}'
+        Sleep 1500
+        Call DetectRunning
+      ${EndIf}
+      ; 静默安装没有界面可以提示：关不掉就中止，退出码非 0。
+      ; 放过去只会得到「旧 exe + 新资源 + 新版本号」的混合安装。
+      ${If} $Running != ""
+        Abort "安装中止：icolink 仍在运行，文件被占用。请先退出应用再重试。"
+      ${EndIf}
+      ${ExitDo}
+    ${Else}
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+        "icolink 正在运行。继续安装需要先关闭它：未保存的对话与正在执行的任务会中断。$\r$\n$\r$\n请关闭 icolink（托盘图标 → 退出）后点「重试」。" \
+        IDRETRY closeNow
+      Abort "安装已取消：请先退出 icolink 再安装。"
+      closeNow:
+        nsExec::Exec '"$SYSDIR\taskkill.exe" /IM ${EXE_NAME}'
+        Sleep 1500
+    ${EndIf}
+  ${Loop}
+FunctionEnd
+
 Section "icolink" SecMain
   SetShellVarContext current
+  Call EnsureClosed
+
+  ; 目标目录属于谁：ours = 旧版 icolink（可以整目录重建）。
+  ;
+  ; 判据必须同时有 exe 与 resources\app.asar —— 只看 uninstall.exe 是危险的：
+  ; 那是 Windows 上最常见的文件名之一（便携软件、别的安装器都会留一份），
+  ; 一旦据此整目录删除，用户手滑选错文件夹就会丢数据。判定不了就按 foreign 处理，
+  ; 只追加不删除。
+  ${If} ${FileExists} "$INSTDIR\${EXE_NAME}"
+  ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+    StrCpy $3 "ours"
+  ${Else}
+    StrCpy $3 ""
+    FindFirst $0 $1 "$INSTDIR\*.*"
+    ${If} $1 != ""
+      StrCpy $3 "foreign"
+    ${EndIf}
+    FindClose $0
+  ${EndIf}
+
+  ${If} $3 == "foreign"
+    ${IfNot} ${Silent}
+      MessageBox MB_OKCANCEL|MB_ICONQUESTION \
+        "目标目录不是空的，而且看起来不是 icolink 的安装位置：$\r$\n$INSTDIR$\r$\n$\r$\n继续会把文件装进去，但不会删除目录里已有的内容。" \
+        IDOK +2
+      Abort "安装已取消：请换一个空目录，或选择原来的安装位置。"
+    ${EndIf}
+  ${EndIf}
+
+  ${If} $3 == "ours"
+    DetailPrint "检测到已有安装，清理旧版本文件 …"
+    RMDir /r "$INSTDIR"
+  ${EndIf}
+  CreateDirectory "$INSTDIR"
+
+  ${If} $ExistingVersion != ""
+    ${If} $ExistingVersion == "${APP_VERSION}"
+      DetailPrint "已安装同一版本 ${APP_VERSION}，重新写入文件"
+    ${Else}
+      DetailPrint "升级：$ExistingVersion → ${APP_VERSION}"
+    ${EndIf}
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   File /r "${STAGING}\*.*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -52,30 +172,32 @@ Section "icolink" SecMain
   ; 静默安装（/S）不碰桌面与开始菜单：演练可以装到临时目录而不影响现有快捷方式。
   IfSilent noShortcuts
     CreateDirectory "$SMPROGRAMS\icolink"
-    CreateShortcut "$SMPROGRAMS\icolink\icolink.lnk" "$INSTDIR\icolink.exe" "" "$INSTDIR\icolink.exe" 0
+    CreateShortcut "$SMPROGRAMS\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
     CreateShortcut "$SMPROGRAMS\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
-    CreateShortcut "$DESKTOP\icolink.lnk" "$INSTDIR\icolink.exe" "" "$INSTDIR\icolink.exe" 0
+    CreateShortcut "$DESKTOP\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
   noShortcuts:
 
-  WriteRegStr HKCU "Software\icolink" "InstallDir" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "DisplayName" "icolink"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "DisplayVersion" "${APP_VERSION}"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "Publisher" "icolink"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "DisplayIcon" "$INSTDIR\icolink.exe"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "NoModify" 1
-  WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "NoRepair" 1
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink" "URLInfoAbout" "https://github.com/Octangulus-1130/icolink"
+  WriteRegStr HKCU "${REG_ROOT}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "icolink"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "icolink"
+  WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${EXE_NAME}"
+  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+  WriteRegStr HKCU "${UNINST_KEY}" "URLInfoAbout" "https://github.com/Octangulus-1130/icolink"
 SectionEnd
 
 Section "Uninstall"
   SetShellVarContext current
+  ; 卸载时也先让实例退出：RMDir /r 对占用的文件只会静默跳过，留下半个目录。
+  ; 这里用 /F：托盘里的 Electron 应用没有窗口可关，软关对它无效。
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${EXE_NAME}'
+  Sleep 2000
   Delete "$DESKTOP\icolink.lnk"
   RMDir /r "$SMPROGRAMS\icolink"
-  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink"
-  DeleteRegKey HKCU "Software\icolink"
 
   ; 静默卸载不弹窗，默认保留数据；交互式卸载才询问。
   IfSilent keepData
@@ -87,4 +209,16 @@ Section "Uninstall"
   keepData:
 
   RMDir /r "$INSTDIR"
+
+  ; 先删文件、再删登记：文件删不干净（仍被占用）时保留卸载项，用户关掉应用
+  ; 还能再卸一次；反过来会得到「卸载项没了、目录还在」的孤儿安装。
+  IfFileExists "$INSTDIR\${EXE_NAME}" filesLocked
+    DeleteRegKey HKCU "${UNINST_KEY}"
+    DeleteRegKey HKCU "${REG_ROOT}"
+    Goto uninstallDone
+  filesLocked:
+    IfSilent uninstallDone
+      MessageBox MB_ICONEXCLAMATION \
+        "部分文件没能删除，可能仍被占用：$\r$\n$INSTDIR$\r$\n$\r$\n卸载项已保留；关闭 icolink 后可以再运行一次卸载。"
+  uninstallDone:
 SectionEnd
