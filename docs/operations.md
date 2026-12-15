@@ -292,13 +292,20 @@ cat ~/.icolink.txn.json                         # 目标 / 暂存 / 旧目录分
 
 ### 断电能做到什么、做不到什么
 
-日志文件本身会 `fsync`，所以「进程被杀 / 异常退出」之后能按上面的规则恢复。
-但目录改名（`rename`）的元数据**没有**做父目录同步，突然断电时可能丢失：那种情况下
-系统会按磁盘事实判断，必要时报 `blocked` 让人介入，**不承诺自动恢复到断电前状态**。
+两种故障要分开说，它们的保证不一样：
 
-目录级持久化（POSIX 目录 `fsync`、Windows 的差异）是下一批 T08 的内容；在那之前，
-不要把这套机制当成「断电安全」。故障注入矩阵与每个状态的磁盘现场见
-[`docs/architecture/transaction-recovery-2026-12-14.md`](architecture/transaction-recovery-2026-12-14.md)。
+- **进程被杀 / 崩溃 / 异常退出**（三个平台）：事务日志已经落盘，下一次恢复能按它
+  判断「继续换名」还是「把旧目录放回」。这一条是实测过的，故障注入矩阵与每个状态
+  的磁盘现场见
+  [`docs/architecture/transaction-recovery-2026-12-14.md`](architecture/transaction-recovery-2026-12-14.md)。
+- **突然断电**（丢掉磁盘缓存）：POSIX 上日志与关键改名之后都同步了父目录，顺序是
+  「先落盘、再做下一步」；Windows 只能做到文件级（`fsync-only`，目录项由 NTFS
+  决定），不支持目录同步的文件系统显式降级。两档都写进事务日志的 `durability`。
+
+**没有做真实断电验证**：上面的结论来自 `fsync` 语义与调用顺序测试，不是「拔掉电源
+再开机」的实测。要把它升级成保证，需要在文件系统故障注入环境或虚拟机里跑一遍。
+平台能力表与失败策略见
+[`docs/architecture/batch3-durability-2026-12-15.md`](architecture/batch3-durability-2026-12-15.md)。
 
 Windows 上的应用更新目前仍在运行中的进程里换目录（Electron 会占住文件，
 换不动就失败并回滚）。改成独立更新进程需要单独的可执行入口与重启编排，
