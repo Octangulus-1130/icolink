@@ -76,16 +76,38 @@ const SYSTEM_DIRS = [
  * 判定分三层：字面比较挡直白写法；realpath 挡 junction/符号链接；
  * 「home 的祖先」挡 `C:\Users` 这类换个写法就绕过去的情形。
  */
+/**
+ * 解析真实路径；路径不存在时，解析**最近的已存在祖先**再把剩余部分拼回去。
+ *
+ * `realpathSync` 对不存在的路径直接抛错，调用方只能退回字面比较——而字面比较
+ * 在「父级是短名或符号链接」时必然对不上：数据目录解析成
+ * `C:\Users\runneradmin\AppData\Local\Temp\x`，候选写成
+ * `C:\Users\RUNNER~1\AppData\Local\Temp\x\audit`（还不存在），两串永远不比配，
+ * 「把数据目录（或其子目录）当工作区」就被判成合法。CI 上就是这样红的。
+ */
+function realpathLoose(value) {
+  const absolute = path.resolve(value);
+  let current = absolute;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = realpathSync.native(current);
+      return tail.length ? path.join(real, ...tail) : real;
+    } catch {
+      const parent = path.dirname(current);
+      // 到根还解析不了（盘符不存在之类）：按字面返回，交给上层判据。
+      if (parent === current) return absolute;
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
   if (typeof value !== 'string' || !value.trim()) return true;
   const absolute = path.resolve(value.trim());
-  // 存在就先解析真实路径：指向 home 或根的链接，只看字面字符串发现不了。
-  let real = absolute;
-  try {
-    real = realpathSync.native(absolute);
-  } catch {
-    /* 不存在：按字面判断，交给 isUsableRoot 去拦 */
-  }
+  // 存在就解析真实路径；不存在就解析父级再拼回去（见 realpathLoose 的注释）。
+  const real = realpathLoose(absolute);
   const root = path.parse(real).root;
   if (!root) return true;
   // 注意不要对 root 调 normalize()：它内部会 path.resolve，而 `C:` 在
@@ -112,7 +134,9 @@ export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
   try {
     resolvedData = realpathSync.native(dataDir);
   } catch {
-    /* 还没建出来：按字面判断 */
+    // 数据目录还没建出来，或父级是短名/链接：同样按「祖先解析 + 拼回」处理，
+    // 否则候选与数据目录会一半解析、一半字面，判据失效。
+    resolvedData = realpathLoose(dataDir);
   }
   const dataRoot = normalize(resolvedData);
   if (isInsideRoot(dataRoot, candidate) || isInsideRoot(candidate, dataRoot)) return true;

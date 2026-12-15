@@ -122,6 +122,31 @@ test('isTooBroadRoot：符号链接解析后形成的包含关系也要拒绝', 
   }
 });
 
+test('isTooBroadRoot：父级是链接、子路径还不存在时也要判出包含关系', (t) => {
+  const base = tempDir();
+  const realData = path.join(base, 'real-data');
+  mkdirSync(realData, { recursive: true });
+  const link = path.join(base, 'link-data');
+  try {
+    symlinkSync(realData, link, 'junction');
+  } catch {
+    t.skip('本机建不出目录链接（Windows 需要开发者模式或管理员）');
+    rmSync(base, { recursive: true, force: true });
+    return;
+  }
+  try {
+    // `audit` 还不存在：realpath 会失败。以前这里退回字面比较，于是
+    // 「链接路径下的数据目录子项」与「真实路径的数据目录」永远比不上，
+    // 把数据目录当工作区也能通过（CI 的短名临时目录上就是这样红的）。
+    assert.equal(isTooBroadRoot(path.join(link, 'audit'), realData), true);
+    assert.equal(isTooBroadRoot(path.join(link, 'audit'), link), true);
+    // 相邻目录仍然合法：别把「包含」判成「什么都挡」。
+    assert.equal(isTooBroadRoot(path.join(base, 'not-data'), realData), false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('isTooBroadRoot：icolink 自己的数据目录不能当工作区（里面有密钥与会话）', () => {
   // 用**代码实际使用的**数据目录，而不是拼一个 ~/.icolink：CI 会用
   // ICOLINK_HOME 重定向数据目录，写死字面量会在那种环境里断言错误的路径。
