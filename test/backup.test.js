@@ -601,3 +601,38 @@ test('T06 Windows：用户自己建的空目录里失败时，只清本次文件
   assert.equal(fs.existsSync(outDir), true, '用户建的目录不能被顺手删掉');
   assert.deepEqual(fs.readdirSync(outDir), [], '本次写进去的文件要清掉');
 });
+
+test('T09 Windows：文件数不超过 64 时逐个核对 DACL，不是只抽 3 个', { skip: onlyWindows }, async (t) => {
+  const dataDir = tempDir(t);
+  const outDir = path.join(tempDir(t), 'out');
+  // 比原来的抽样窗口（3）多：只有把每个文件都核到，才会发现最后一个的问题。
+  for (let index = 0; index < 6; index += 1) {
+    await fsp.writeFile(path.join(dataDir, `f${index}.json`), `{"i":${index}}\n`);
+  }
+
+  const checked = [];
+  await assert.rejects(
+    () =>
+      createBackup({
+        dataDir,
+        outDir,
+        deps: {
+          pinAcl: () => ({ ok: true, reason: 'pinned' }),
+          readAcl: () => CLEAN_DIR_SDDL,
+          readAclMany: (targets) => {
+            checked.push(...targets);
+            return targets.map((target, index) => {
+              if (index === 0) return CLEAN_DIR_SDDL;
+              return target.endsWith('f5.json') ? BROAD_FILE_SDDL : CLEAN_DIR_SDDL;
+            });
+          },
+        },
+      }),
+    /权限校验未通过/,
+  );
+  assert.ok(
+    checked.some((item) => item.endsWith('f5.json')),
+    '第 6 个文件也必须被核对',
+  );
+  assert.equal(fs.existsSync(outDir), false, '没通过校验的备份不能留在磁盘上');
+});

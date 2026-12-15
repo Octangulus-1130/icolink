@@ -160,9 +160,14 @@ test('S-110 旧字段 promptMode=arg 仍按 argv 处理，老配置不会失效'
 });
 
 test('S-110 解释器命令强制 stdin：即便声明了 argv 也不把指令拼进命令行', () => {
+  // 不要用 `process.execPath` 当「解释器」的样本：判断是按 basename 做的，
+  // 而 node 未必叫 node（Electron 起的进程里它叫 `DeepSeek Harness.exe`，
+  // 那时这条用例会与断言无关地变红）。这里只调 buildInvocation，不 spawn，
+  // 所以直接写名字即可。
+  const command = process.platform === 'win32' ? 'node.exe' : 'node';
   const inv = buildInvocation(
     harness({
-      command: process.execPath,
+      command,
       args: ['-e', 'console.log(1)', '{prompt}'],
       promptTransport: 'argv',
     }),

@@ -191,9 +191,11 @@ async function copyDataDir({ dataDir, outDir, version, now, deps = null }) {
         }
         dir = path.dirname(dir);
       }
-      await fs.copyFile(source, destination);
+      // 用带 O_NOFOLLOW 的复制，而不是 fs.copyFile：copyFile 会跟随链接，于是
+      // 「列目录时还是普通文件、复制时被换成链接」的同 uid 竞态会读到目录外。
+      await copySourceFile(source, destination, rel);
       written.push(destination);
-      // copyFile 不保留权限位；备份里可能含密钥，必须收紧到仅本人可读。
+      // copySourceFile 以 0600 新建目标文件；这里再收紧一次并回读确认。
       await protectBackupFile(destination, { deps });
       const stat = await fs.stat(destination);
       files.push({
@@ -401,18 +403,21 @@ async function resolveRestoreTarget(dataDir) {
  */
 async function copySourceFile(source, destination, rel) {
   let handle;
+  let target = null;
   try {
+    // O_NOFOLLOW：POSIX 上链接会在 open 时直接 ELOOP，比「先 lstat 再 copy」
+    // 少一个 TOCTOU 窗口；Windows 没有这个标志，靠调用方逐级 lstat 兜住。
     handle = await fs.open(source, fsConstants.O_RDONLY | NOFOLLOW);
   } catch (error) {
     if (error?.code === 'ELOOP' || error?.code === 'EMLINK') {
-      throw new Error(`备份里含符号链接，已拒绝：${rel}`);
+      throw new Error(`源文件是符号链接，已拒绝：${rel}`);
     }
     throw error;
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error(`备份里有非普通文件，已拒绝：${rel}`);
-    const target = await fs.open(destination, 'w', 0o600);
+    if (!info.isFile()) throw new Error(`源文件不是普通文件，已拒绝：${rel}`);
+    target = await fs.open(destination, 'w', 0o600);
     try {
       const buffer = Buffer.allocUnsafe(64 * 1024);
       for (;;) {
@@ -434,8 +439,10 @@ async function stageRestoreFiles(backupDir, stage, files) {
     const source = resolveInside(backupDir, item.path);
     const destination = resolveInside(stage, item.path);
     await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
+    // copySourceFile 已经用 0600 新建目标文件（umask 只会更紧），不需要再 chmod。
+    // 原来那行 `chmod(...).catch(() => {})` 会静默吞掉失败，与备份侧的 fail-closed
+    // 口径不一致；去掉它反而没有可失败的步骤。
     await copySourceFile(source, destination, item.path);
-    await fs.chmod(destination, 0o600).catch(() => {});
     if ((await sha256File(destination)) !== item.sha256.toLowerCase()) {
       throw new Error(`恢复后校验失败：${item.path}`);
     }

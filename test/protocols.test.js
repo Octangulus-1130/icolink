@@ -422,15 +422,17 @@ test('P-311 反向：json_schema 过大或嵌套过深都要在转发前拒绝',
   });
   assert.deepEqual(codes(big.fatal), ['response_format_too_large']);
 
-  let deep = {};
-  const root = deep;
-  for (let i = 0; i < 8000; i += 1) {
-    deep.next = {};
-    deep = deep.next;
-  }
+  // 无法序列化（循环引用）→ 必须在转发前拒绝。
+  //
+  // 这里不能靠「嵌套 8000 层让 JSON.stringify 栈溢出」：那是引擎实现细节——
+  // V8 在 Node 24 上能序列化十万层（实测），于是同一个用例会先撞上 64 KB 上限，
+  // 得到 too_large 而不是 invalid。循环引用是确定性的「无法序列化」，与引擎无关；
+  // 产品侧对这种情况的判词本来也写着「嵌套过深或含循环引用」。
+  const circular = { type: 'object' };
+  circular.self = circular;
   const tooDeep = analyzeRequest(DIRECTION_REVERSE, {
     max_tokens: 8,
-    response_format: { type: 'json_schema', json_schema: { schema: root } },
+    response_format: { type: 'json_schema', json_schema: { schema: circular } },
     messages: [{ role: 'user', content: 'x' }],
   });
   assert.deepEqual(codes(tooDeep.fatal), ['response_format_invalid']);

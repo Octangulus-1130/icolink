@@ -266,13 +266,28 @@ function verifyInstalled(journal) {
  * 防止损坏或被篡改的日志把恢复动作引向无关目录：stage / old 只能落在目标同一个
  * 父目录下、名字必须以 `<目标名>.` 开头。这条规则同时挡住 `C:\\Windows` 这种值。
  */
+/**
+ * 事务自己会生成的兄弟目录名。日志里的 stage / old / trash 只允许落在这个集合里。
+ *
+ * 光有「同父目录 + `<目标>.` 前缀」还不够：那等于把 `<目标>.bak`（用户自己起的
+ * 备份名）、`<目标>.anything` 都划进了可以 `rm -rf` 的范围。日志是可被改写的
+ * 文件，删除指令的来源越窄越好——真实前缀只有下面这五个，全由我们自己生成；
+ * 带不带 `-` 后缀都收（测试夹具与早期版本用过裸名）。
+ */
+const SIBLING_KINDS = ['old', 'new', 'stage', 'restore', 'failed'];
+
 function layoutProblem(value, dir, key) {
   if (typeof value !== 'string' || !value) return `日志缺少 ${key}`;
   const parent = path.dirname(dir);
   const base = path.basename(dir);
   const resolved = path.resolve(value);
   if (!samePath(path.dirname(resolved), parent)) return `${key} 不在目标同一目录：${resolved}`;
-  if (!path.basename(resolved).startsWith(`${base}.`)) return `${key} 命名不符合事务布局：${resolved}`;
+  const name = path.basename(resolved);
+  const prefix = `${base}.`;
+  if (!name.startsWith(prefix)) return `${key} 命名不符合事务布局：${resolved}`;
+  const kind = name.slice(prefix.length);
+  const known = SIBLING_KINDS.some((item) => kind === item || kind.startsWith(`${item}-`));
+  if (!known) return `${key} 不是事务自己生成的目录名：${resolved}`;
   if (samePath(resolved, dir)) return `${key} 不能等于目标目录`;
   return '';
 }

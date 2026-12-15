@@ -917,6 +917,25 @@ test('T02 清单内文件与祖先目录都在时，严格比对不会误伤正�
   assert.equal(fs.existsSync(transactionFileFor(target)), false);
 });
 
+test('T09 日志里的 trash 指向同前缀兄弟目录（.bak）：判 invalid，不删除', (t) => {
+  const root = tempDir(t);
+  const target = makeVersion(path.join(root, 'data'), 'old');
+  // 用户自己的备份目录，名字只是碰巧以「目标名.」开头。
+  const userBackup = makeVersion(path.join(root, 'data.bak'), 'user-data');
+  const { file } = seedJournal(target, {
+    state: TXN_STATES.COMMITTED,
+    trash: [userBackup],
+  });
+
+  const result = recoverTransaction(target);
+
+  assert.equal(result.state, RECOVERY_STATES.INVALID, '删除指令只能来自事务自己生成的名字');
+  assert.match(result.problems.join('；'), /不是事务自己生成的目录名/);
+  assert.equal(fs.existsSync(userBackup), true, '用户的备份目录不能被删');
+  assert.equal(read(path.join(userBackup, 'marker.txt')), 'user-data');
+  assert.equal(fs.existsSync(file), true, '日志保留，交人工确认');
+});
+
 test('T01 传入别处目标的 prior 不能跳过恢复：blocked 现场照样拦', (t) => {
   const root = tempDir(t);
   const target = path.join(root, 'data');

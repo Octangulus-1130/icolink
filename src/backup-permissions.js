@@ -29,8 +29,14 @@ import { ACL_SUPPORTED, broadAclEntries, pinWindowsAcl, readAclSddl, readAclSddl
 export const BACKUP_DIR_MODE = 0o700;
 /** 备份文件：仅所有者可读写。 */
 export const BACKUP_FILE_MODE = 0o600;
-/** Windows 上抽查多少个文件的 DACL 作为「子文件确实继承了」的证据。 */
-const ACL_SAMPLE = 3;
+/**
+ * Windows 上一次最多核对多少个文件的 DACL。
+ *
+ * 路径是打包进**一次** PowerShell 调用的，所以核对 64 个与核对 3 个的进程开销
+ * 几乎一样；之前的 3 是白白少给了证据。超过这个数才退回等距抽样——再往上命令
+ * 行长度和单次调用的耗时开始不可控。
+ */
+const ACL_SAMPLE = 64;
 
 /**
  * 平台调用的注入点。
@@ -211,10 +217,17 @@ export async function protectBackupFile(file, { deps } = {}) {
 
 /* ── 整体复核 ─────────────────────────────────────────── */
 
-/** Windows 上不必逐个文件跑 Get-Acl：等距抽几个，够证明继承生效。 */
+/**
+ * Windows 上不必逐个文件跑 Get-Acl 进程，但也不必只抽 3 个：路径是一次调用带上的，
+ * 文件数不超过 `ACL_SAMPLE` 时**全部核对**，超过才等距抽样。
+ */
 function sample(list) {
   if (list.length <= ACL_SAMPLE) return [...list];
-  return [list[0], list[Math.floor(list.length / 2)], list[list.length - 1]];
+  const picked = [];
+  for (let index = 0; index < ACL_SAMPLE; index += 1) {
+    picked.push(list[Math.round((index * (list.length - 1)) / (ACL_SAMPLE - 1))]);
+  }
+  return [...new Set(picked)];
 }
 
 /**
