@@ -36,12 +36,22 @@ const BROAD_SIDS = ['*S-1-1-0', '*S-1-5-11', '*S-1-5-32-545'];
 
 const pinned = new Set();
 
-function run(command, args) {
+/**
+ * 读 ACL 的超时。
+ *
+ * 15 秒对 `icacls` 够用，对**起一个 PowerShell 再 Get-Acl** 不够：CI 的 Windows
+ * runner 在负载高时实测超过 15 秒，于是回读为空 → 备份按「无法证明安全」失败
+ * （run #223 上真实发生过）。读 ACL 是安全前置条件，宁可多等一会儿，也不要因为
+ * 一次慢调用把备份判死。
+ */
+const ACL_READ_TIMEOUT_MS = 60_000;
+
+function run(command, args, timeout = 15_000) {
   return execFileSync(command, args, {
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
-    timeout: 15_000,
+    timeout,
   });
 }
 
@@ -63,6 +73,15 @@ function firstLine(text) {
  */
 export function readAclSddl(target) {
   if (!ACL_SUPPORTED) return '';
+  // 慢机器上第一次可能超时/被拦：读不到就再试一次。两次都空才算「无法证明」。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const text = readAclSddlOnce(target);
+    if (text) return text;
+  }
+  return '';
+}
+
+function readAclSddlOnce(target) {
   const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
   // 显式钉住输出编码。SDDL 是纯 ASCII，但 PowerShell 的 stdout 编码随环境走：
   // CI 上曾出现按 UTF-16 落出来的情况，Node 按 utf8 解码后每个字符都夹一个
@@ -72,7 +91,9 @@ export function readAclSddl(target) {
   try {
     // 再把非可打印 ASCII 全部滤掉：SDDL 的定义域里没有它们，换行、BOM、
     // 遗留的 \0 一律是传输噪声，留着只会让解析在下游莫名其妙地失败。
-    return String(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]))
+    return String(
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], ACL_READ_TIMEOUT_MS),
+    )
       .replace(/[^\x20-\x7e]/g, '')
       .trim();
   } catch {
@@ -93,6 +114,16 @@ export function readAclSddl(target) {
 export function readAclSddlMany(targets) {
   const list = [...targets];
   if (!ACL_SUPPORTED || !list.length) return list.map(() => '');
+  // 全都没读到时重试一次：那通常意味着这一次 PowerShell 调用本身出了问题
+  // （超时、被安全软件拦），而不是这些路径真的都没有 ACL。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const out = readAclSddlManyOnce(list);
+    if (out.some(Boolean)) return out;
+  }
+  return list.map(() => '');
+}
+
+function readAclSddlManyOnce(list) {
   const quote = (value) => `'${String(value).replace(/'/g, "''")}'`;
   const script = [
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;',
@@ -106,10 +137,9 @@ export function readAclSddlMany(targets) {
   let text = '';
   try {
     // 保留制表符与换行，其余控制字符（含 BOM、遗留 \0）一律滤掉。
-    text = String(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script])).replace(
-      /[^\x09\x20-\x7e\r\n]/g,
-      '',
-    );
+    text = String(
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], ACL_READ_TIMEOUT_MS),
+    ).replace(/[^\x09\x20-\x7e\r\n]/g, '');
   } catch {
     return list.map(() => '');
   }
