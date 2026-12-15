@@ -75,8 +75,9 @@ icolink-2.0.0-beta.9-setup-x64.exe /S /D=D:\Apps\icolink
 - 安装前检测 `icolink.exe` 是否在运行：交互式提示先关闭再点「重试」；
   静默式（`/S`）先 `taskkill`（软关），关不掉再 `/F`，之后再用 `tasklist` 复核，
   **仍关不掉就中止**（退出码非 0）——不会留下「旧 exe + 新资源」的混合安装；
-- 目标目录同时有 `icolink.exe` 与 `resources\app.asar`（确认是旧版 icolink）时
-  **整目录重建**，新版本删掉的文件不会残留——这一点和自动更新安装的做法一致。
+- 目标目录同时有 `icolink.exe` 与**应用目录**（`resources\app\package.json`，
+  老打包方式是 `resources\app.asar`）时——确认是旧版 icolink——**整目录重建**，
+  新版本删掉的文件不会残留，这一点和自动更新安装的做法一致。
   只看 `uninstall.exe` 不算数：那是 Windows 上最常见的文件名之一，据此删目录会
   让选错文件夹的用户丢数据；
 - 目标目录不是空的、又不属于 icolink 时，只提示后追加内容，不会删除已有文件；

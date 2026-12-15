@@ -126,13 +126,18 @@ Section "icolink" SecMain
 
   ; 目标目录属于谁：ours = 旧版 icolink（可以整目录重建）。
   ;
-  ; 判据必须同时有 exe 与 resources\app.asar —— 只看 uninstall.exe 是危险的：
-  ; 那是 Windows 上最常见的文件名之一（便携软件、别的安装器都会留一份），
-  ; 一旦据此整目录删除，用户手滑选错文件夹就会丢数据。判定不了就按 foreign 处理，
-  ; 只追加不删除。
+  ; 判据必须同时有 exe 与**应用目录**（`resources\app\package.json`，或老打包方式的
+  ; `resources\app.asar`）——只看 uninstall.exe 是危险的：那是 Windows 上最常见的
+  ; 文件名之一（便携软件、别的安装器都会留一份），一旦据此整目录删除，用户手滑
+  ; 选错文件夹就会丢数据。判定不了就按 foreign 处理，只追加不删除。
   ${If} ${FileExists} "$INSTDIR\${EXE_NAME}"
-  ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
-    StrCpy $3 "ours"
+    ${If} ${FileExists} "$INSTDIR\resources\app\package.json"
+      StrCpy $3 "ours"
+    ${ElseIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      StrCpy $3 "ours"
+    ${Else}
+      StrCpy $3 "foreign"
+    ${EndIf}
   ${Else}
     StrCpy $3 ""
     FindFirst $0 $1 "$INSTDIR\*.*"

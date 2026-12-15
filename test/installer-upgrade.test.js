@@ -111,18 +111,25 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
 
   stage(staging, {
     [EXE]: 'v1 exe',
-    'resources/app.asar': 'asar v1',
+    // 真实打包产物是 `resources\app\` 目录（不是 app.asar）。演练必须用同一种形状，
+    // 否则会测出「判定通过」而真实升级走进「外部目录」分支——第一版就是这样漏的。
+    'resources/app/package.json': '{"name":"icolink","version":"1.0.0-test"}',
+    'resources/app/src/server.js': 'v1 server',
     'locales/zh-CN.pak': 'locale v1',
   });
   const setup1 = path.join(base, 'setup1.exe');
   buildInstaller(ctx, staging, '1.0.0-test', setup1);
   install(setup1, inst);
-  assert.equal(fs.readFileSync(path.join(inst, 'resources/app.asar'), 'utf8'), 'asar v1');
+  assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v1 server');
 
   // 旧版本多出来的文件，以及新版本里已经删掉的文件：都必须消失。
   fs.writeFileSync(path.join(inst, 'old-version.dll'), 'stale');
   fs.rmSync(path.join(staging, 'locales/zh-CN.pak'));
-  fs.writeFileSync(path.join(staging, 'resources/app.asar'), 'asar v2');
+  fs.writeFileSync(path.join(staging, 'resources/app/src/server.js'), 'v2 server');
+  fs.writeFileSync(
+    path.join(staging, 'resources/app/package.json'),
+    '{"name":"icolink","version":"2.0.0-test"}',
+  );
   fs.writeFileSync(path.join(staging, 'resources/new.txt'), 'new');
   const setup2 = path.join(base, 'setup2.exe');
   buildInstaller(ctx, staging, '2.0.0-test', setup2);
@@ -130,7 +137,7 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
 
   assert.equal(fs.existsSync(path.join(inst, 'old-version.dll')), false, '旧版本残留文件应被清掉');
   assert.equal(fs.existsSync(path.join(inst, 'locales/zh-CN.pak')), false, '新版本已删除的文件不该留下');
-  assert.equal(fs.readFileSync(path.join(inst, 'resources/app.asar'), 'utf8'), 'asar v2');
+  assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v2 server');
   assert.equal(fs.readFileSync(path.join(inst, 'resources/new.txt'), 'utf8'), 'new');
 
   // 非 icolink 的目录：只追加，不删除用户已有的文件。这里特意放一个
