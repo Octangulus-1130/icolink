@@ -172,8 +172,15 @@ function lockIsStale(lockFile) {
   }
 }
 
-/** 「一方在删、一方在建」时可能出现的瞬时错误码。 */
-const TRANSIENT_FS_ERRORS = new Set(['ENOENT', 'EPERM', 'EBUSY', 'EACCES']);
+/**
+ * 「一方在删、一方在建」时可能出现的瞬时错误码。
+ *
+ * `EINVAL` / `ENOTDIR` 是 macOS（APFS）上的同一类症状：名册目录被对方 `rmdir`
+ * 掉的瞬间，`open(..., 'wx')` 与 `rename` 可能报这两个码而不是 `ENOENT`
+ * （CI run 49436373348 上实测）。参数是固定的，不存在「写错了」这一说；重试会
+ * 重建目录再试，**重试完仍然失败就照原样抛出**，不吞。
+ */
+const TRANSIENT_FS_ERRORS = new Set(['ENOENT', 'ENOTDIR', 'EPERM', 'EBUSY', 'EACCES', 'EINVAL']);
 
 /**
  * 在名册目录里做一次原子创建，容忍「目录刚被另一个进程收掉」。
@@ -185,16 +192,18 @@ const TRANSIENT_FS_ERRORS = new Set(['ENOENT', 'EPERM', 'EBUSY', 'EACCES']);
  */
 function withRegistryDir(dir, run) {
   let lastError = null;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       return run();
     } catch (error) {
-      // ENOENT：目录刚被对方收掉；EPERM / EBUSY / EACCES：Windows 上「一方在删、
-      // 一方在建」的共享冲突。都是瞬时的，重建目录后立刻重试。
+      // 只重试上面那类「目录刚被收掉」的瞬时错误；EEXIST（锁被别人持有）
+      // 之类有语义的错误立刻抛给调用方。
       if (!TRANSIENT_FS_ERRORS.has(error?.code)) throw error;
       lastError = error;
-      sleepSync(5);
+      // 退避逐次加长：两边都用固定 5ms 的节奏重试时，容易和对方的删除动作同拍
+      // （livelock），越跑越撞。8 次最坏合计 180ms，只在高竞争时发生。
+      sleepSync(5 + attempt * 5);
     }
   }
   throw lastError;

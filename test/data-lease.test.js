@@ -312,7 +312,9 @@ test('多进程共用同一个数据目录：对方收掉空目录不会让取�
         const lease = acquireWriteLease(${JSON.stringify(dataDir)}, '子进程');
         lease.release();
       } catch (error) {
-        console.log('ERR:' + (error.code || error.message));
+        // 把 syscall 与路径一起带出来：只打一个错误码，下一次复现还是得猜。
+        const where = [error.syscall, error.path].filter(Boolean).join(' ');
+        console.log('ERR:' + (error.code || '?') + ':' + (error.message || error) + (where ? ' @' + where : ''));
         break;
       }
     }
