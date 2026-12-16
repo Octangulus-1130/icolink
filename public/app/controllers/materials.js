@@ -5,6 +5,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { materialReasonText, serverNoteText } from '../format.js';
 
 let ui;
 let state;
@@ -13,10 +14,10 @@ let apiBlob;
 let toast;
 let errText;
 let showSheet;
-const deps = {};
+// 预览请求代号（R2-08）：换了一份材料 / 关闭弹窗 / 重开，都要作废在途的响应。
+let previewSeq = 0;
 
 export function createMaterialsController(ctx) {
-  Object.assign(deps, ctx);
   ({ ui, state } = ctx);
   api = ctx.request;
   apiBlob = ctx.apiBlob;
@@ -49,7 +50,7 @@ function materialStatusText(item) {
     case 'missing':
       return t('文件已不在');
     case 'outside':
-      return t('不在工作目录');
+      return t('不在运行目录');
     default:
       return item?.status || t('未知状态');
   }
@@ -67,11 +68,14 @@ function renderMaterialRows(run) {
       const meta = elem(
         'span',
         'artifact-meta',
-        [materialStatusText(item), item.reason].filter(Boolean).join(' · '),
+        [materialStatusText(item), materialReasonText(item)].filter(Boolean).join(' · '),
       );
       row.append(name, meta);
       const open = () => {
-        openMaterialText(run, item).catch((error) => toast(errText(error), 'error'));
+        openMaterialText(run, item).catch((error) => {
+          // 已经关掉面板的旧请求失败，不再弹一条无处安放的红框。
+          if (ui.materialsDialog?.open) toast(errText(error), 'error');
+        });
       };
       row.addEventListener('click', open);
       row.addEventListener('keydown', (event) => {
@@ -87,6 +91,8 @@ function renderMaterialRows(run) {
 }
 
 function clearMaterialPreview() {
+  // 先作废在途请求：关闭弹窗或点另一份材料后，晚到的响应不许再写 DOM（R2-08）。
+  previewSeq += 1;
   if (!ui.materialImage) return;
   const url = ui.materialImage.dataset.url;
   if (url) {
@@ -103,34 +109,44 @@ function clearMaterialPreview() {
 
 /** 按份拉正文：运行快照里只有引用，正文在磁盘上按需读。 */
 async function openMaterialText(run, item) {
+  clearMaterialPreview();
   ui.materialNote.hidden = true;
   ui.materialText.hidden = true;
   ui.materialText.textContent = '';
-  clearMaterialPreview();
+  const seq = (previewSeq += 1);
+  // 请求回来的前提：还是最后点的那一份，而且面板仍开着。
+  const alive = () => seq === previewSeq && ui.materialsDialog?.open;
+  const showNote = (text) => {
+    if (!alive()) return;
+    ui.materialNote.textContent = text;
+    ui.materialNote.hidden = false;
+  };
   // 图片先按原始文件预览；OCR 抽出正文时再往下走，两种信息都保留。
   if (item.mediaCategory === 'image' && ui.materialImage) {
     try {
       const blob = await apiBlob(
         `/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/raw`,
       );
+      if (!alive()) return;
       const url = URL.createObjectURL(blob);
       ui.materialImage.src = url;
       ui.materialImage.dataset.url = url;
       ui.materialImage.alt = item.name || '';
       ui.materialImage.hidden = false;
-      ui.materialNote.textContent = t('按原始文件预览；识别状态见上面的条目。');
-      ui.materialNote.hidden = false;
+      showNote(t('按原始文件预览；识别状态见上面的条目。'));
     } catch (error) {
-      ui.materialNote.textContent = errText(error);
-      ui.materialNote.hidden = false;
+      showNote(errText(error));
+      return;
     }
     if (item.status !== 'extracted') return;
   }
   const data = await api(
     `/api/runs/${encodeURIComponent(run.id)}/materials/${encodeURIComponent(item.id)}/text`,
   );
-  if (data?.reason) {
-    ui.materialNote.textContent = data.reason;
+  if (!alive()) return;
+  const noteText = serverNoteText(data?.reason);
+  if (noteText) {
+    ui.materialNote.textContent = noteText;
     ui.materialNote.hidden = false;
   }
   if (data?.text) {

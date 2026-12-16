@@ -19,6 +19,7 @@ import {
   applyPermission,
   authStatusFor,
   credentialConflictDetail,
+  credentialConflictKeys,
   inspectHarness,
   readCredentialRefs,
   runAsNodeEnv,
@@ -94,6 +95,10 @@ test('两个位置都没有时如实报告未安装，不编一个路径出来',
     const result = inspectHarness(presetFor(root));
     assert.equal(result.detectedByInstall, false);
     assert.equal(result.resolvedEntry, undefined);
+    // C-10：英文界面按稳定 code + 根目录列表拼句，不再查含真实路径的中文整句。
+    assert.equal(result.missingCode, 'harness_install_missing');
+    assert.deepEqual(result.missingRoots, [root]);
+    assert.match(result.missingHint, /没有在这些位置找到安装/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -201,6 +206,7 @@ test('dsh 凭据：两条引用指向不同密钥时判为冲突', (t) => {
   const harness = dshHarness(file);
   assert.equal(authStatusFor(harness, {}), 'conflict');
   assert.match(credentialConflictDetail(harness, {}), /指向不同的密钥/);
+  assert.deepEqual(credentialConflictKeys(harness), ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY']);
 });
 
 test('dsh 凭据：设置里的密钥与库不同不算冲突（两条独立通道）', (t) => {
@@ -222,6 +228,7 @@ test('dsh 凭据：引用一致且与设置一致时就绪；读不到文件时�
   const harness = dshHarness(file);
   assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-same' }), 'ready');
   assert.equal(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-same' }), '');
+  assert.deepEqual(credentialConflictKeys(harness), []);
 
   const missing = dshHarness(path.join(dir, 'nope.yaml'));
   assert.equal(authStatusFor(missing, { DEEPSEEK_API_KEY: 'sk-any' }), 'ready');

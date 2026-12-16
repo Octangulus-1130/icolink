@@ -7,13 +7,7 @@
 import { t } from '../i18n.js';
 import { field, h, harnessLabel, numberInput, selectOf, textArea, textInput } from './fields.js';
 
-export function renderTemplatePanel(ctx) {
-  const { inspector, current, harnesses, markDirty, renderInspector } = ctx;
-  const state = { current, harnesses };
-  const dom = { inspector };
-
-  dom.inspector.append(h('h3', '', state.current?.id ? t('模板设置') : t('新建模板')));
-
+function appendTemplateBasics(dom, state, markDirty) {
   dom.inspector.append(
     field(
       t('名称'),
@@ -52,7 +46,9 @@ export function renderTemplatePanel(ctx) {
       t('任务说明之外的整体背景，会交给每个执行者对齐方向。'),
     ),
   );
+}
 
+function appendDefaultsSection(dom, state, markDirty) {
   /* 执行默认值 */
   const defaults = state.current.defaults || (state.current.defaults = {});
   const section = h('div', 'wf-section');
@@ -166,130 +162,138 @@ export function renderTemplatePanel(ctx) {
   );
   section.append(budgetRow);
   dom.inspector.append(section);
+}
 
+function paramDefaultControl(param, markDirty) {
+  if (param.type === 'boolean') {
+    return selectOf(
+      [
+        { value: '', label: '—' },
+        { value: 'true', label: 'true' },
+        { value: 'false', label: 'false' },
+      ],
+      param.default === true ? 'true' : param.default === false ? 'false' : '',
+      (value) => {
+        param.default = value === '' ? null : value === 'true';
+        markDirty();
+      },
+    );
+  }
+  if (param.type === 'enum') {
+    return selectOf(
+      [{ value: '', label: '—' }, ...(param.options || []).map((value) => ({ value, label: value }))],
+      param.default == null ? '' : String(param.default),
+      (value) => {
+        param.default = value === '' ? null : value;
+        markDirty();
+      },
+    );
+  }
+  return textInput(param.default == null ? '' : param.default, (value) => {
+    param.default = value === '' ? null : value;
+    markDirty();
+  });
+}
+
+function appendParamRow(tbody, param, index, tools) {
+  const { state, markDirty, renderInspector } = tools;
+  const row = h('tr');
+
+  const nameCell = h('td');
+  nameCell.append(
+    textInput(
+      param.name,
+      (value) => {
+        param.name = value;
+        if (!param.label) param.label = value;
+        markDirty();
+      },
+      { placeholder: 'target', maxLength: 32 },
+    ),
+  );
+  row.append(nameCell);
+
+  const typeCell = h('td');
+  typeCell.append(
+    selectOf(
+      ['string', 'number', 'boolean', 'enum'].map((value) => ({ value, label: value })),
+      param.type || 'string',
+      (value) => {
+        param.type = value;
+        if (value === 'enum' && !(param.options || []).length) param.options = [''];
+        param.default = null;
+        markDirty();
+        renderInspector();
+      },
+    ),
+  );
+  row.append(typeCell);
+
+  const requiredCell = h('td');
+  const required = h('input');
+  required.type = 'checkbox';
+  required.checked = param.required === true;
+  required.addEventListener('change', () => {
+    param.required = required.checked;
+    markDirty();
+  });
+  requiredCell.append(required);
+  row.append(requiredCell);
+
+  const defaultCell = h('td');
+  defaultCell.append(paramDefaultControl(param, markDirty));
+  row.append(defaultCell);
+
+  const actionCell = h('td');
+  const remove = h('button', 'wf-param-row-remove', '×');
+  remove.type = 'button';
+  remove.title = t('删除参数');
+  remove.addEventListener('click', () => {
+    state.current.params.splice(index, 1);
+    markDirty();
+    renderInspector();
+  });
+  actionCell.append(remove);
+  row.append(actionCell);
+  tbody.append(row);
+
+  if (param.type === 'enum') {
+    const optionsRow = h('tr');
+    const cell = h('td');
+    cell.colSpan = 5;
+    const optionsField = field(
+      t('可选值（逗号分隔）'),
+      textInput((param.options || []).join(','), (value) => {
+        param.options = value
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        markDirty();
+      }),
+    );
+    optionsField.style.marginBottom = '4px';
+    cell.append(optionsField);
+    optionsRow.append(cell);
+    tbody.append(optionsRow);
+  }
+}
+
+function appendParamsSection(dom, state, markDirty, renderInspector) {
   /* 参数 */
   const paramSection = h('div', 'wf-section');
   paramSection.append(h('h3', '', t('启动参数')));
   const table = h('table', 'wf-params-table');
   const thead = h('thead');
   const headRow = h('tr');
-  for (const label of [t('名称'), t('类型'), t('必填'), t('默认值'), '']) headRow.append(h('th', '', label));
+  for (const label of [t('名称'), t('类型'), t('必填'), t('默认值'), '']) {
+    headRow.append(h('th', '', label));
+  }
   thead.append(headRow);
   table.append(thead);
   const tbody = h('tbody');
+  const tools = { state, markDirty, renderInspector };
   (state.current.params || []).forEach((param, index) => {
-    const row = h('tr');
-
-    const nameCell = h('td');
-    nameCell.append(
-      textInput(
-        param.name,
-        (value) => {
-          param.name = value;
-          if (!param.label) param.label = value;
-          markDirty();
-        },
-        { placeholder: 'target', maxLength: 32 },
-      ),
-    );
-    row.append(nameCell);
-
-    const typeCell = h('td');
-    typeCell.append(
-      selectOf(
-        ['string', 'number', 'boolean', 'enum'].map((value) => ({ value, label: value })),
-        param.type || 'string',
-        (value) => {
-          param.type = value;
-          if (value === 'enum' && !(param.options || []).length) param.options = [''];
-          param.default = null;
-          markDirty();
-          renderInspector();
-        },
-      ),
-    );
-    row.append(typeCell);
-
-    const requiredCell = h('td');
-    const required = h('input');
-    required.type = 'checkbox';
-    required.checked = param.required === true;
-    required.addEventListener('change', () => {
-      param.required = required.checked;
-      markDirty();
-    });
-    requiredCell.append(required);
-    row.append(requiredCell);
-
-    const defaultCell = h('td');
-    if (param.type === 'boolean') {
-      defaultCell.append(
-        selectOf(
-          [
-            { value: '', label: '—' },
-            { value: 'true', label: 'true' },
-            { value: 'false', label: 'false' },
-          ],
-          param.default === true ? 'true' : param.default === false ? 'false' : '',
-          (value) => {
-            param.default = value === '' ? null : value === 'true';
-            markDirty();
-          },
-        ),
-      );
-    } else if (param.type === 'enum') {
-      defaultCell.append(
-        selectOf(
-          [{ value: '', label: '—' }, ...(param.options || []).map((value) => ({ value, label: value }))],
-          param.default == null ? '' : String(param.default),
-          (value) => {
-            param.default = value === '' ? null : value;
-            markDirty();
-          },
-        ),
-      );
-    } else {
-      defaultCell.append(
-        textInput(param.default == null ? '' : param.default, (value) => {
-          param.default = value === '' ? null : value;
-          markDirty();
-        }),
-      );
-    }
-    row.append(defaultCell);
-
-    const actionCell = h('td');
-    const remove = h('button', 'wf-param-row-remove', '×');
-    remove.type = 'button';
-    remove.title = t('删除参数');
-    remove.addEventListener('click', () => {
-      state.current.params.splice(index, 1);
-      markDirty();
-      renderInspector();
-    });
-    actionCell.append(remove);
-    row.append(actionCell);
-    tbody.append(row);
-
-    if (param.type === 'enum') {
-      const optionsRow = h('tr');
-      const cell = h('td');
-      cell.colSpan = 5;
-      const optionsField = field(
-        t('可选值（逗号分隔）'),
-        textInput((param.options || []).join(','), (value) => {
-          param.options = value
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean);
-          markDirty();
-        }),
-      );
-      optionsField.style.marginBottom = '4px';
-      cell.append(optionsField);
-      optionsRow.append(cell);
-      tbody.append(optionsRow);
-    }
+    appendParamRow(tbody, param, index, tools);
   });
   table.append(tbody);
   paramSection.append(table);
@@ -315,7 +319,17 @@ export function renderTemplatePanel(ctx) {
   });
   paramSection.append(add);
   dom.inspector.append(paramSection);
+}
 
+export function renderTemplatePanel(ctx) {
+  const { inspector, current, harnesses, markDirty, renderInspector } = ctx;
+  const state = { current, harnesses };
+  const dom = { inspector };
+
+  dom.inspector.append(h('h3', '', state.current?.id ? t('模板设置') : t('新建模板')));
+  appendTemplateBasics(dom, state, markDirty);
+  appendDefaultsSection(dom, state, markDirty);
+  appendParamsSection(dom, state, markDirty, renderInspector);
   dom.inspector.append(
     h('p', 'wf-hint', t('保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。')),
   );

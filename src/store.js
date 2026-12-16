@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { HOME_DATA_DIR, MAX_ROUNDS, clampInt, newId, normalizeRounds, nowIso, redact } from './util.js';
+import { sanitizeNoteParts } from './note-parts.js';
 import { summarizeTitle } from './title.js';
 import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
 import { SessionFiles } from './storage/session-files.js';
@@ -418,6 +419,7 @@ export class Store {
       // 只有 COMPLETED 才写 outcome；其余终态由 state 本身说明问题。
       outcome: null,
       note: '',
+      noteParts: [],
       cancelled: false,
       rounds: normalizeRounds(input.rounds),
       synthesize: Boolean(input.synthesize),
@@ -559,6 +561,8 @@ export class Store {
         runs: [...this.runs.values()],
         degraded: true,
         reason: '历史记录读取失败',
+        reasonCode: 'history_read_failed',
+        reasonParams: {},
       };
     }
     const raw = Array.isArray(loaded?.records) ? loaded.records : [];
@@ -603,10 +607,22 @@ export class Store {
         : skipped > 0
           ? `跳过 ${skipped} 条损坏记录`
           : '';
+    // 稳定 code + 参数（C-10）：reason 仍是中文原句给非界面消费者；界面在
+    // 英文语言下按 code 拼句，不会把「有 3 条记录文件丢失」原样丢进英文页面。
+    const reasonCode = loaded?.unsupported
+      ? 'history_index_unsupported'
+      : missing > 0
+        ? 'history_records_missing'
+        : skipped > 0
+          ? 'history_records_skipped'
+          : '';
+    const reasonParams = missing > 0 ? { missing } : skipped > 0 ? { skipped } : {};
     return {
       runs: merged.filter((run) => picked.has(run.id)),
       degraded,
       reason,
+      reasonCode,
+      reasonParams,
     };
   }
 
@@ -785,6 +801,7 @@ export class Store {
       run.outcome = finalState === STATES.COMPLETED ? OUTCOMES.OK : null;
       run.endedAt = run.endedAt || endedAt;
       run.note = reason.slice(0, 400);
+      run.noteParts = [];
       this.#collectFailures(run);
       adopted.push(run.id);
     }
@@ -846,7 +863,12 @@ export class Store {
         reason: patch.reason || '',
       });
     if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
-    if (patch.note !== undefined) run.note = String(patch.note).slice(0, 400);
+    if (patch.note !== undefined) {
+      run.note = String(patch.note).slice(0, 400);
+      // 新文本没带结构化片段时必须一并清掉旧片段：否则界面会拿旧 code
+      // 把新说明渲染成上一句（先「预算用尽」，后「汇总取消」）。
+      run.noteParts = sanitizeNoteParts(patch.noteParts);
+    }
     // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
     // 一份 PDF 的全文撑大，正文本来就有独立副本。
     if (patch.materials !== undefined) run.materials = sanitizeMaterials(patch.materials);
@@ -1134,7 +1156,7 @@ export class Store {
    * 重复收尾是允许的：取消请求和编排层的 finally 都可能走到这里，第二次
    * 只补时间与说明，不再产生一条同状态事件。
    */
-  finishRun(runId, state, note = '', outcome = null) {
+  finishRun(runId, state, note = '', outcome = null, noteParts = null) {
     const run = this.runs.get(runId);
     if (!run) return null;
     // 同状态二次收尾时 #record 不产生事件（也就没人标脏），但 outcome / note /
@@ -1144,7 +1166,10 @@ export class Store {
     this.#record(run, 'run', run, next, { reason: outcome || '' });
     run.outcome = next === STATES.COMPLETED ? outcome || OUTCOMES.OK : null;
     run.endedAt = nowIso();
-    if (note) run.note = String(note).slice(0, 400);
+    if (note) {
+      run.note = String(note).slice(0, 400);
+      run.noteParts = sanitizeNoteParts(noteParts);
+    }
     this.#collectFailures(run);
     // 收尾时 outcome / endedAt 才刚被赋值——事件那一刻还读不到，所以单独通知。
     this.#notify('onFinish', run);

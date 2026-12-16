@@ -8,6 +8,7 @@
 import { MAX_ROUNDS, clampInt, normalizeRounds, nowIso, redact } from '../util.js';
 import { OUTCOMES, STATES, isTerminal, normalizeState } from '../status.js';
 import { MAX_EVENTS, MAX_STEP_OUTPUT } from './constants.js';
+import { sanitizeNoteParams, sanitizeNoteParts, sanitizeReasonItems } from '../note-parts.js';
 import { publicEvent } from './public-shape.js';
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
@@ -99,6 +100,7 @@ export function sanitizeStoredRun(item) {
     state,
     outcome,
     note: typeof item.note === 'string' ? item.note.slice(0, 400) : '',
+    noteParts: sanitizeNoteParts(item.noteParts),
     cancelled: Boolean(item.cancelled),
     rounds: normalizeRounds(item.rounds),
     synthesize: Boolean(item.synthesize),
@@ -427,6 +429,12 @@ export function sanitizeMaterials(raw) {
       mediaCategory: typeof item.mediaCategory === 'string' ? item.mediaCategory.slice(0, 20) : '',
       status: typeof item.status === 'string' ? item.status.slice(0, 20) : '',
       reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
+      ...(typeof item.reasonCode === 'string' && item.reasonCode
+        ? {
+            reasonCode: item.reasonCode.slice(0, 60),
+            reasonParams: sanitizeNoteParams(item.reasonParams),
+          }
+        : {}),
       path: typeof item.path === 'string' ? item.path.slice(0, 400) : '',
       textPath: typeof item.textPath === 'string' ? item.textPath.slice(0, 400) : '',
       textChars: Number.isFinite(Number(item.textChars)) ? Math.max(0, Number(item.textChars)) : 0,
@@ -681,6 +689,8 @@ export function sanitizeRecovery(raw) {
   return {
     state: RECOVERY_STATES.has(raw.state) ? raw.state : 'manual',
     reason: text(raw.reason, 300),
+    reasonCode: text(raw.reasonCode, 60),
+    reasonParams: sanitizeNoteParams(raw.reasonParams),
     at: text(raw.at, 40),
     attempt: clampInt(raw.attempt, 0, 20, 0),
     childRunId: text(raw.childRunId, 40),
@@ -839,6 +849,8 @@ export function sanitizeQuality(raw) {
   return {
     verdict: ['ok', 'attention', 'defective'].includes(raw.verdict) ? raw.verdict : 'attention',
     reasons,
+    // 结构化理由（第三轮 B-01）：id + taskId + params，界面按语言拼句。
+    reasonItems: sanitizeReasonItems(raw.reasonItems),
     // 模型评分只作附加信息，缺了就留 null——不补 0，那会被读成「评分为零」。
     modelReview:
       raw.modelReview && typeof raw.modelReview === 'object'

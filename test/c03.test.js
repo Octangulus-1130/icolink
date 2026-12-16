@@ -136,6 +136,8 @@ test('C03/P-310 统计说明里写明覆盖范围，而不是假装数据完整'
   assert.equal(stats.source.scanned, 5);
   assert.equal(stats.source.retentionRuns, 60);
   assert.equal(stats.source.degraded, false);
+  assert.equal(stats.source.code, 'stats_source_coverage');
+  assert.deepEqual(stats.source.params, { retentionRuns: 60, scanned: 5, selected: 5 });
   assert.match(stats.source.note, /保留上限 60/);
   assert.match(stats.source.note, /本次读到 5 条/);
   assert.doesNotMatch(stats.source.note, /最多 40 条/, '不能再写死 40');
@@ -155,11 +157,14 @@ test('C03/P-310 历史读不出来时降级成内存快照，并在说明里承�
 
   const history = store.historyRuns();
   assert.equal(history.degraded, true);
+  assert.equal(history.reasonCode, 'history_read_failed');
   assert.equal(history.runs.length, 3, '降级时退回内存里的那几条');
   const stats = buildStats(history.runs, {
     days: 0,
     coverage: { retentionRuns: 10, scanned: history.runs.length, degraded: true },
   });
+  assert.equal(stats.source.code, 'stats_source_degraded');
+  assert.equal(stats.source.params.reason, '读取失败');
   assert.match(stats.source.note, /读取失败/);
 });
 

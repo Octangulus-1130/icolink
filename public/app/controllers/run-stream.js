@@ -7,8 +7,9 @@
    这些都是从 app.js 原样搬过来的，行为没有改。 */
 
 import { t } from '../../i18n.js';
-import { elem } from '../dom.js';
+import { elem, openSheet } from '../dom.js';
 import { noteBackgroundError } from '../action-runner.js';
+import { syncRunProjectNote } from '../ui.js';
 
 let ui;
 let state;
@@ -27,12 +28,13 @@ let normalizeModeId;
 let showBoot;
 let syncRunControls;
 let composerController;
+let adoptLiveRun;
 let runViewController;
 let channelsController;
-const deps = {};
+// 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
+let boardSeq = 0;
 
 export function createRunStreamController(ctx) {
-  Object.assign(deps, ctx);
   ({ ui, state, TERMINAL, composerController, runViewController, channelsController } = ctx);
   api = ctx.request;
   toast = ctx.notify;
@@ -47,6 +49,7 @@ export function createRunStreamController(ctx) {
   normalizeModeId = ctx.normalizeModeId;
   showBoot = ctx.showBoot;
   syncRunControls = ctx.syncRunControls;
+  adoptLiveRun = ctx.adoptLiveRun;
   return {
     send,
     beginRun,
@@ -94,6 +97,7 @@ function resetStage() {
   // 时间线分页状态跟着这一次运行走；换会话时清空，避免把上一份游标带过去。
   state.timelineRunId = '';
   state.timelineRows = [];
+  runViewController.resetRenderCaches?.();
   state.timelineCursor = null;
   state.timelineKept = 0;
   state.timelineCapped = false;
@@ -105,6 +109,13 @@ function resetStage() {
   ui.synthMeta.textContent = '';
   ui.copySynth.disabled = true;
   ui.stopBtn.hidden = true;
+  // 上一次运行的概况卡与预算条也属于「台上这一幕」：空状态上方还挂着旧数字，
+  // 「查看任务 / 查看已有产物」点下去也无处可去（R2-02）。
+  if (ui.runOverview) ui.runOverview.hidden = true;
+  if (ui.budgetStrip) {
+    ui.budgetStrip.hidden = true;
+    ui.budgetStrip.replaceChildren();
+  }
   // 运行级动作全部收起：新会话还没有成果、没有工作空间，也没有可导出的东西。
   for (const node of [
     ui.qualityBtn,
@@ -115,15 +126,19 @@ function resetStage() {
     ui.boardBtn,
     ui.workspaceBtn,
     ui.exportBtn,
+    ui.runMore,
+    ui.runMoreMenu,
   ]) {
     if (node) node.hidden = true;
   }
+  ui.runMoreBtn?.setAttribute('aria-expanded', 'false');
   ui.newBtn.disabled = true;
   ui.runTitle.textContent = t('新会话');
   ui.runTitle.title = '';
   ui.runSubtitle.textContent = t('选择 Harness，写下一条指令。');
   ui.runProgress.hidden = true;
   ui.runProgress.textContent = '';
+  syncRunProjectNote({ state, ui });
 }
 
 function beginRun(run) {
@@ -197,6 +212,8 @@ async function send() {
         // 只传一次：跑完就作废，下一条任务要重新勾选、重新确认。
         ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
       },
+      // 起运行可能包含服务端的准备工作，比普通请求宽松。
+      timeout: 120_000,
     });
     ui.prompt.value = '';
     autosizePrompt();
@@ -208,9 +225,7 @@ async function send() {
     ui.fullAccessToggle.checked = false;
     beginRun(data.run);
     // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
-    state.liveRunId = data.run.id;
-    runViewController.startHistoryWatch();
-    renderHistory();
+    adoptLiveRun?.(data.run.id);
     followRun(data.run.id);
   } catch (error) {
     if (error.code !== 'unauthorized') toast(errText(error), 'error');
@@ -220,15 +235,20 @@ async function send() {
   }
 }
 
+function stopPollTimer() {
+  if (state.pollTimer) window.clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+  state.pollFailures = 0;
+  // 代号递增：已经在途的那一次轮询回来时不再写界面、也不再续订计时器。
+  state.pollGen = (state.pollGen || 0) + 1;
+}
+
 function stopStream() {
   if (state.stream) {
     state.stream.abort();
     state.stream = null;
   }
-  if (state.pollTimer) {
-    window.clearInterval(state.pollTimer);
-    state.pollTimer = null;
-  }
+  stopPollTimer();
 }
 
 function handleEvent(line) {
@@ -297,20 +317,53 @@ function followRun(runId) {
   })();
 }
 
+const POLL_INTERVAL_MS = 1800;
+const POLL_MAX_BACKOFF_MS = 15000;
+
+/** 轮询的舞台还属于这一次运行吗：切了会话或 liveRunId 换人就停（R2-25）。 */
+function pollStale(runId) {
+  return state.run?.id !== runId || (state.liveRunId && state.liveRunId !== runId);
+}
+
+/** 轮询失败时在运行标题下给一句可见的重试提示（成功后 applyRun 会重写这一行）。 */
+function showPollNote(error) {
+  if (!ui.runProgress) return;
+  ui.runProgress.textContent = t('实时刷新失败（{reason}），正在自动重试…', {
+    reason: errText(error),
+  });
+  ui.runProgress.hidden = false;
+}
+
 function pollRun(runId) {
-  if (state.pollTimer) window.clearInterval(state.pollTimer);
+  stopPollTimer();
+  const gen = state.pollGen;
   toast(t('实时连接中断，改为定时刷新。'), 'error');
-  state.pollTimer = window.setInterval(async () => {
+  const alive = () => gen === state.pollGen;
+  const schedule = (delay) => {
+    if (!alive()) return;
+    if (state.pollTimer) window.clearTimeout(state.pollTimer);
+    state.pollTimer = window.setTimeout(tick, delay);
+  };
+  const stop = () => {
+    if (alive()) stopPollTimer();
+  };
+  async function tick() {
+    state.pollTimer = null;
+    if (!alive()) return;
+    if (pollStale(runId)) {
+      stop();
+      return;
+    }
     try {
       const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
-      // stopStream 只清计时器，已经在途的请求取消不掉。这条响应可能在用户点了
-      // 侧栏另一条历史之后才回来，没有这道守卫它会把舞台抢回旧的那一次：
-      // 频道区刚被 resetStage 清空，回来的是一份旧快照，看着像内容自己消失了。
-      if (state.run?.id !== runId) {
-        window.clearInterval(state.pollTimer);
-        state.pollTimer = null;
+      // stopStream / 换台之后在途请求取消不掉：代号或舞台不匹配就整份丢弃，
+      // 不能把舞台抢回旧的那一次，也不能再续订计时器（R2-25）。
+      if (!alive()) return;
+      if (pollStale(runId)) {
+        stop();
         return;
       }
+      state.pollFailures = 0;
       // 排产实况是全局的，不属于这一个 run，所以接口是平铺返回的。
       // 挂回 run 上只是为了让渲染路径只有一个入口（runViewController.applyRun(run)）。
       runViewController.applyRun(data.queue ? { ...data.run, queue: data.queue } : data.run);
@@ -319,16 +372,28 @@ function pollRun(runId) {
           channelsController.replaceChannelText(stepId, text);
       }
       if (TERMINAL.has(data.run.state)) {
-        window.clearInterval(state.pollTimer);
-        state.pollTimer = null;
+        stop();
         runViewController.settleRunUI(data.run);
+        return;
       }
+      schedule(POLL_INTERVAL_MS);
     } catch (error) {
-      window.clearInterval(state.pollTimer);
-      state.pollTimer = null;
-      if (error.code !== 'unauthorized') toast(errText(error), 'error');
+      if (!alive()) return;
+      if (error?.code === 'unauthorized' || pollStale(runId)) {
+        stop();
+        return;
+      }
+      // 一次瞬时失败不该让界面永久停在旧快照：计数并退避重试（1.8s → 3.6s → … 封顶 15s）。
+      state.pollFailures = (state.pollFailures || 0) + 1;
+      showPollNote(error);
+      const backoff = Math.min(
+        POLL_MAX_BACKOFF_MS,
+        POLL_INTERVAL_MS * 2 ** Math.min(state.pollFailures - 1, 4),
+      );
+      schedule(backoff);
     }
-  }, 1800);
+  }
+  schedule(POLL_INTERVAL_MS);
 }
 
 async function cancelRun() {
@@ -387,8 +452,12 @@ async function loadRun(runId) {
     channelsController.appendSynth(data.synthesisOutput);
     ui.copySynth.disabled = false;
   }
-  if (!TERMINAL.has(data.run.state)) followRun(runId);
-  else runViewController.settleRunUI(data.run, { silent: true });
+  if (!TERMINAL.has(data.run.state)) {
+    // 从历史点开一条仍在跑（可能是别的窗口/视图启动）的会话：必须认领 liveRunId，
+    // 否则界面显示运行中、发送按钮却是亮的，再点发送还会掐断这条流（R2-01）。
+    adoptLiveRun?.(runId);
+    followRun(runId);
+  } else runViewController.settleRunUI(data.run, { silent: true });
 }
 
 /* ── 共享黑板 ───────────────────────────────────────────── */
@@ -465,18 +534,22 @@ function stopBoardRefresh() {
 
 async function openBoard() {
   if (!state.run) return;
+  const seq = (boardSeq += 1);
   state.boardOpen = true;
-  if (typeof ui.boardDialog.showModal === 'function') ui.boardDialog.showModal();
-  else ui.boardDialog.setAttribute('open', '');
+  openSheet(ui.boardDialog);
   try {
     await refreshBoard();
   } catch (error) {
+    if (seq !== boardSeq || !state.boardOpen || !ui.boardDialog.open) return;
     ui.boardBody.replaceChildren(elem('p', 'field-note', errText(error)));
   }
+  // 首次读取返回前用户已经关闭（或又打开了一轮）：不能再把 2 秒轮询挂起来（R2-22）。
+  if (seq !== boardSeq || !state.boardOpen || !ui.boardDialog.open) return;
   scheduleBoardRefresh();
 }
 
 function closeBoard() {
+  boardSeq += 1;
   state.boardOpen = false;
   stopBoardRefresh();
   if (ui.boardDialog.open) ui.boardDialog.close();

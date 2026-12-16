@@ -313,6 +313,9 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
         : {
             status: MATERIAL_STATUS.FAILED,
             reason: `未知的解析状态「${textOf(rawStatus, 40) || '(空)'}」`,
+            // 稳定 code + 参数（第三轮 B-05）：英文界面按模板拼句。
+            reasonCode: 'material_unknown_status',
+            reasonParams: { status: textOf(rawStatus, 40) || '(空)' },
           };
     const record = {
       ...base,
@@ -320,6 +323,7 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       kind: base.kind || textOf(raw.kind, 20),
       status: rule.status,
       reason: rule.reason,
+      ...(rule.reasonCode ? { reasonCode: rule.reasonCode, reasonParams: rule.reasonParams } : {}),
     };
 
     // 内容类型同样不信请求体。只挡「PNG 标成 text」是不够的：把图片标成
@@ -337,6 +341,8 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
         // 客户端说「这是文本」不算数：按文件头改判，并写明原因。
         record.status = sniffed.category === 'image' ? MATERIAL_STATUS.IMAGE : MATERIAL_STATUS.UNSUPPORTED;
         record.reason = `内容实际是 ${sniffed.mediaType}，不是文本；已按原文件处理`;
+        record.reasonCode = 'material_sniffed_binary';
+        record.reasonParams = { mediaType: sniffed.mediaType || '' };
       } else if (record.status === MATERIAL_STATUS.UNSUPPORTED && sniffed.category === 'image') {
         record.status = MATERIAL_STATUS.IMAGE;
         record.reason = '图片不做 OCR，会按原始文件交给支持图片输入的 Harness';
@@ -416,6 +422,9 @@ export function summarizeMaterials(materials) {
     mediaCategory: textOf(item?.mediaCategory, 20),
     status: textOf(item?.status, 20),
     reason: textOf(item?.reason, 200),
+    ...(item?.reasonCode
+      ? { reasonCode: textOf(item.reasonCode, 60), reasonParams: item.reasonParams || {} }
+      : {}),
     path: textOf(item?.path, 400),
     textPath: textOf(item?.textPath, 400),
     textChars: Number.isFinite(Number(item?.textChars)) ? Number(item.textChars) : 0,

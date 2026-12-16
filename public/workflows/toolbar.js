@@ -71,7 +71,7 @@ function renderAddButtons(ctx) {
 }
 
 function bindToolbar(ctx) {
-  const { dom, state, notify, confirmDiscard, newDraft, save } = ctx;
+  const { dom, state, notify, errorText, confirmDiscard, newDraft, save } = ctx;
   const { openExamples, closeExamples, openPreview, closePreview, runTemplate, removeTemplate } = ctx;
   const { locateFailed, rerunSelected, pushHistory, render } = ctx;
   const { fitView, zoomBy, applyGrid } = ctx.view;
@@ -81,13 +81,13 @@ function bindToolbar(ctx) {
       .then((ok) => {
         if (ok) newDraft();
       })
-      .catch((error) => notify(error.message, 'error'));
+      .catch((error) => notify(errorText(error), 'error'));
   });
   dom.examplesBtn?.addEventListener('click', openExamples);
   dom.exampleClose?.addEventListener('click', closeExamples);
   dom.save.addEventListener('click', () => save());
   dom.preview?.addEventListener('click', () => {
-    openPreview().catch((error) => notify(error.message, 'error'));
+    openPreview().catch((error) => notify(errorText(error), 'error'));
   });
   dom.previewCancel?.addEventListener('click', closePreview);
   dom.closePreview?.addEventListener('click', closePreview);
@@ -110,6 +110,19 @@ function bindToolbar(ctx) {
   dom.zoomIn.addEventListener('click', () => zoomBy(1.15));
   dom.zoomOut.addEventListener('click', () => zoomBy(1 / 1.15));
   dom.fit.addEventListener('click', fitView);
+  // 配置面板可收起：画布在 1080 宽窗口里不再只剩一半；收起后自动适应一次。
+  dom.inspectorToggle?.addEventListener('click', () => {
+    const nextHidden = !dom.inspector.hidden;
+    dom.inspector.hidden = nextHidden;
+    dom.view?.classList.toggle('is-inspector-hidden', nextHidden);
+    const label = nextHidden ? t('展开配置面板') : t('收起配置面板');
+    dom.inspectorToggle.setAttribute('aria-expanded', String(!nextHidden));
+    dom.inspectorToggle.setAttribute('aria-label', label);
+    dom.inspectorToggle.title = label;
+    if (nextHidden && state.nodes.length) {
+      window.requestAnimationFrame(() => fitView());
+    }
+  });
   // 网格步长：背景点阵与吸附一起换档，已经摆好的节点不动。
   dom.grid?.addEventListener('change', () => {
     state.grid = normalizeGrid(dom.grid.value);

@@ -9,17 +9,19 @@
    产物自己的入口走，不再堆在主入口的 bindEvents 里。 */
 
 import { t } from '../../i18n.js';
-import { localizeApiError } from '../../error-i18n.js';
-import { elem } from '../dom.js';
+import { elem, saveBlob } from '../dom.js';
 import { extractLabel, formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
+import { handleApiResponse } from '../../error-i18n.js';
 
 export function createArtifactsController(ctx) {
-  const runAction = createActionRunner(ctx);
+  // 清单 / 预览 / 预览翻页各自的序号（R2-09）：旧请求回来时不许再写面板。
+  const local = { ...ctx, artifactsSeq: 0, previewSeq: 0, pageSeq: 0 };
+  const runAction = createActionRunner(local);
   return {
-    open: () => open(ctx),
-    openPreview: (artifactId) => openPreview(ctx, artifactId),
-    bind: () => bind(ctx, runAction),
+    open: () => open(local),
+    openPreview: (artifactId) => openPreview(local, artifactId),
+    bind: () => bind(local, runAction),
   };
 }
 
@@ -32,7 +34,9 @@ export function createArtifactsController(ctx) {
 async function openPreview(ctx, artifactId) {
   const { state, ui, showSheet } = ctx;
   if (!artifactId) return;
-  state.preview = { id: artifactId, data: null };
+  // 每次打开都是一个新的预览对象：旧预览的在途翻页按对象比对直接失效。
+  const seq = (ctx.previewSeq = (ctx.previewSeq || 0) + 1);
+  state.preview = { id: artifactId, data: null, seq };
   ui.artifactTitle.textContent = t('正在读取…');
   ui.artifactSub.textContent = '';
   ui.artifactFacts.replaceChildren();
@@ -49,13 +53,20 @@ async function loadPage(ctx, offset) {
   const { request, state, ui, errorText } = ctx;
   const preview = state.preview;
   if (!preview) return;
+  const seq = (ctx.pageSeq = (ctx.pageSeq || 0) + 1);
+  // 翻页请求在途时先禁掉两个按钮，连点不会对同一段/不同段发两次（R2-09）。
+  if (ui.artifactPrev) ui.artifactPrev.disabled = true;
+  if (ui.artifactNext) ui.artifactNext.disabled = true;
+  const current = () => seq === ctx.pageSeq && state.preview === preview && ui.artifactDialog?.open;
   try {
     const data = await request(
       `/api/artifacts/${encodeURIComponent(preview.id)}/preview?offset=${Math.max(0, offset)}&limit=20000`,
     );
+    if (!current()) return;
     preview.data = data;
     renderPreview(ctx);
   } catch (error) {
+    if (!current()) return;
     if (ui.artifactDownload) ui.artifactDownload.disabled = true;
     ui.artifactTitle.textContent = t('读不出这个产物');
     ui.artifactFacts.replaceChildren();
@@ -70,40 +81,63 @@ async function loadPage(ctx, offset) {
  * 下载原件（U04 尾项）。
  *
  * 预览只读文件头部 2 MB；「预览窗口到此为止」之后必须有一条能拿到全文的路。
- * 走 fetch 而不是 <a href>：下载接口要 Bearer 令牌，普通链接带不上。
+ * 下载要 Bearer 令牌，只能 fetch；响应处理与审计导出共用 handleApiResponse
+ * （C-01）：401 回启动页、离线亮连接条、错误按 code 本地化；120 秒超时并
+ * 在 finally 恢复按钮（换份 / 重开预览后旧请求不再改按钮状态）。
  */
 async function download(ctx) {
-  const { state, ui, notify, errorText } = ctx;
+  const { state, ui, notify, errorText, http } = ctx;
   const preview = state.preview;
   if (!preview?.id) return;
   const button = ui.artifactDownload;
-  if (button) button.disabled = true;
+  if (button?.disabled) return;
+  const seq = ctx.previewSeq;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 120_000);
   try {
-    const response = await fetch(`/api/artifacts/${encodeURIComponent(preview.id)}/download`, {
-      headers: { Authorization: `Bearer ${state.token}` },
-      cache: 'no-store',
-    });
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(localizeApiError(data.code, data.error || t('下载失败')));
+    let response;
+    try {
+      response = await fetch(`/api/artifacts/${encodeURIComponent(preview.id)}/download`, {
+        headers: { Authorization: `Bearer ${state.token}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch {
+      if (controller.signal.aborted) {
+        const error = new Error(t('请求超时，本地服务没有在预期时间内响应'));
+        error.code = 'timeout';
+        throw error;
+      }
+      http.setConn(false);
+      const error = new Error(t('连不上本地服务，进程可能已经退出了'));
+      error.code = 'offline';
+      throw error;
     }
-    const blob = await response.blob();
+    const blob = await handleApiResponse(response, {
+      showBoot: http.showBoot,
+      setConn: http.setConn,
+      timeoutAborted: controller.signal.aborted,
+      blob: true,
+    });
     const name =
       String(preview.data?.artifact?.name || preview.data?.artifact?.path || 'artifact')
         .split(/[\\/]/)
         .pop() || 'artifact';
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name.replace(/[\\/:*?"<>|]+/g, '_');
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const filename = name.replace(/[\\/:*?"<>|]+/g, '_');
+    saveBlob(blob, filename);
   } catch (error) {
-    notify(error?.message || errorText(error), 'error');
+    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
   } finally {
-    if (button) button.disabled = false;
+    window.clearTimeout(timer);
+    // 预览已换份 / 重新打开时，按钮状态归新预览管，旧请求不能把它提前放开。
+    if (button && state.preview === preview && seq === ctx.previewSeq) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -270,13 +304,17 @@ async function open(ctx) {
   const { request, state, ui, showSheet } = ctx;
   const run = state.run;
   if (!run) return;
+  const runId = run.id;
+  const seq = (ctx.artifactsSeq = (ctx.artifactsSeq || 0) + 1);
   const fallback = rowsFromRun(run);
   renderRows(ctx, fallback);
   ui.artifactsSub.textContent = fallback.length ? t('{n} 个文件', { n: fallback.length }) : '';
   showSheet(ui.artifactsDialog);
 
   try {
-    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/artifacts`);
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/artifacts`);
+    // 面板关了、换了运行、或又点开了一次：这份旧索引不能再覆盖当前内容（R2-09）。
+    if (seq !== ctx.artifactsSeq || state.run?.id !== runId || !ui.artifactsDialog.open) return;
     const indexed = (Array.isArray(data.artifacts) ? data.artifacts : []).map((item) => ({
       path: item.path,
       artifactId: item.artifactId,

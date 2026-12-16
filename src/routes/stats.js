@@ -36,6 +36,8 @@ export function createStatsRoutes({ core }) {
           scanned: runs.length,
           degraded: history.degraded,
           reason: history.reason || '',
+          reasonCode: history.reasonCode || '',
+          reasonParams: history.reasonParams || null,
         },
       });
       sendJson(res, 200, { stats });

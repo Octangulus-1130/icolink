@@ -15,13 +15,16 @@ function fakeStore({ self = { id: 'r1', state: STATES.RUNNING }, deps = {} } = {
   const runs = new Map([['r1', self]]);
   for (const [id, run] of Object.entries(deps)) runs.set(id, run);
   const notes = [];
+  const parts = [];
   return {
     notes,
+    parts,
     get: (id) => runs.get(id) || null,
     peekRun: (id) => runs.get(id) || null,
     ensureRun: () => null,
     updateRun: (id, patch) => {
       if (patch.note) notes.push(patch.note);
+      if (patch.noteParts) parts.push(...patch.noteParts);
       const current = runs.get(id);
       if (current) runs.set(id, { ...current, ...patch });
     },
@@ -34,6 +37,8 @@ test('依赖：立刻完成的依赖直接通过，并留下两条说明', async
   await awaitDependencies({ runId: 'r1', dependsOn: [{ runId: 'd1' }], store });
   assert.match(store.notes[0], /等待 1 个依赖/);
   assert.match(store.notes.at(-1), /依赖运行已完成/);
+  assert.equal(store.parts[0].code, 'dependencies_waiting');
+  assert.deepEqual(store.parts[0].params, { count: 1, ids: ['d1'] });
 });
 
 test('依赖：依赖失败就抛 dependency_failed，不静默照跑', async () => {

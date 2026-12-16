@@ -82,12 +82,15 @@ function looksLikeFile(name) {
 export function runRuleChecks(graph) {
   const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
   const checks = [];
-  const push = (id, level, detail, taskId = '') => {
+  // params 是结构化参数（A-10 收尾扩展）：界面按 id + params 拼当前语言的
+  // 说明，detail 仍是中文整句，兼容日志、导出与既有断言。
+  const push = (id, level, detail, taskId = '', params = {}) => {
     checks.push({
       id,
       level,
       detail,
       taskId,
+      params,
     });
   };
 
@@ -102,11 +105,15 @@ export function runRuleChecks(graph) {
       'failed_tasks',
       CHECK_LEVEL.ERROR,
       `有 ${failed.length} 个任务失败：${failed.map((t) => t.id).join('、')}`,
+      '',
+      { count: failed.length, ids: failed.map((item) => item.id) },
     );
   }
   if (blocked.length) {
     // BLOCKED 不是这些任务自己的错，但它意味着这次结果不完整。
-    push('blocked_tasks', CHECK_LEVEL.INFO, `有 ${blocked.length} 个任务因上游失败未执行`);
+    push('blocked_tasks', CHECK_LEVEL.INFO, `有 ${blocked.length} 个任务因上游失败未执行`, '', {
+      count: blocked.length,
+    });
   }
 
   // 要求独立复核但没审成：不能因为任务状态被写成 COMPLETED 就当作通过。
@@ -120,6 +127,7 @@ export function runRuleChecks(graph) {
       CHECK_LEVEL.ERROR,
       `任务 ${task.id} 要求独立复核，但复核未完成：${unreviewed.raw || '没有独立复核者'}`,
       task.id,
+      { taskId: task.id, raw: unreviewed.raw || '' },
     );
   }
 
@@ -149,6 +157,7 @@ export function runRuleChecks(graph) {
         CHECK_LEVEL.ERROR,
         `任务 ${task.id} 声明要产出 ${missing.join('、')}，但没有记录到这些文件`,
         task.id,
+        { taskId: task.id, files: missing },
       );
     }
   }
@@ -156,7 +165,9 @@ export function runRuleChecks(graph) {
   // 空输出：完成但没有内容，多半是模型敷衍或输出被截断。
   for (const task of completed) {
     if (!text(task.output)) {
-      push('empty_output', CHECK_LEVEL.ERROR, `任务 ${task.id} 已完成但输出为空`, task.id);
+      push('empty_output', CHECK_LEVEL.ERROR, `任务 ${task.id} 已完成但输出为空`, task.id, {
+        taskId: task.id,
+      });
     }
   }
 
@@ -169,6 +180,7 @@ export function runRuleChecks(graph) {
         CHECK_LEVEL.WARN,
         `任务 ${task.id} 的产出没有被追踪到（目录不可读或过大），来源未知`,
         task.id,
+        { taskId: task.id },
       );
     }
   }
@@ -185,6 +197,7 @@ export function runRuleChecks(graph) {
         CHECK_LEVEL.WARN,
         `任务 ${prev} 与任务 ${task.id} 的输出开头完全相同，疑似重复内容`,
         task.id,
+        { prev, taskId: task.id },
       );
     } else {
       seen.set(fp, task.id);
@@ -206,7 +219,10 @@ export function runRuleChecks(graph) {
   }
   for (const [file, owners] of claims) {
     if (owners.length > 1 && new Set(owners).size > 1) {
-      push('shared_output', CHECK_LEVEL.WARN, `${owners.join('、')} 都声明要产出 ${file}，可能互相覆盖`);
+      push('shared_output', CHECK_LEVEL.WARN, `${owners.join('、')} 都声明要产出 ${file}，可能互相覆盖`, '', {
+        owners,
+        file,
+      });
     }
   }
 
@@ -232,7 +248,14 @@ export function assessQuality(graph, { modelReview = null } = {}) {
   else if (warnings > 0) verdict = VERDICT.ATTENTION;
 
   // 给用户看的理由必须具体到「哪个任务、缺了什么」，不是「质量不高」。
-  const reasons = checks.filter((check) => check.level !== CHECK_LEVEL.INFO).map((check) => check.detail);
+  const listed = checks.filter((check) => check.level !== CHECK_LEVEL.INFO);
+  const reasons = listed.map((check) => check.detail);
+  // 结构化理由（第三轮 B-01）：同一条理由的 id + params，英文界面按 code 拼句。
+  const reasonItems = listed.map((check) => ({
+    id: check.id,
+    taskId: check.taskId || '',
+    params: check.params || {},
+  }));
 
   return {
     verdict,
@@ -241,6 +264,7 @@ export function assessQuality(graph, { modelReview = null } = {}) {
     // 只作辅助信息。界面应标成「AI 评审意见」，不能写成「质量分不及格」。
     modelReview: modelReview || null,
     reasons,
+    reasonItems,
     // 一句话概括，给日志与汇总用。
     summary: summarize(verdict, errors, warnings),
   };

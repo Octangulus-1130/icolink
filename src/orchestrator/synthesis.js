@@ -9,6 +9,7 @@
    真正的调用（并发闸门、预算、取消、落库）由注入的 attempt() 完成。 */
 
 import { STATES } from '../status.js';
+import { notePatch } from '../note-parts.js';
 import { synthesisCandidates } from './prompts.js';
 
 /** 汇总最多试几个人。每试一次都是一次完整调用加一份大 prompt，三次足够覆盖
@@ -23,6 +24,7 @@ const MAX_SYNTH_ATTEMPTS = 3;
  * @param {Array|Set|null} deps.spokenIds    真正发过言的人（含主管的拆解）
  * @param {boolean} deps.skipSynthesis       预算降级是否要求跳过汇总
  * @param {()=>string} deps.getNote          当前运行 note（成功后可恢复）
+ * @param {()=>Array} [deps.getNoteParts]    当前运行 note 的结构化片段（A-10 收尾）
  * @param {(patch:object)=>void} deps.updateRun
  * @param {(author:object, options:object)=>Promise<object|null>} deps.attempt
  */
@@ -35,6 +37,7 @@ export async function runSynthesis({
   sources = [],
   skipSynthesis = false,
   getNote,
+  getNoteParts = () => [],
   updateRun,
   attempt,
 }) {
@@ -70,6 +73,7 @@ export async function runSynthesis({
   // （「主管没有给出可解析的分工」「全员给出 [共识]，讨论提前结束」），
   // 清空会把唯一能解释「这次为什么没拆解」的那句话抹掉。
   const priorNote = String(getNote() || '');
+  const priorParts = Array.isArray(getNoteParts()) ? [...getNoteParts()] : [];
   let last = null;
   let failures = 0;
   for (const [index, author] of candidates.slice(0, MAX_SYNTH_ATTEMPTS).entries()) {
@@ -77,7 +81,7 @@ export async function runSynthesis({
     // 用户点了停止就别再换人重试了，那不是故障。
     if (last?.state === STATES.CANCELLED) break;
     if (last?.state === STATES.COMPLETED) {
-      if (failures) updateRun({ note: priorNote });
+      if (failures) updateRun({ note: priorNote, noteParts: priorParts });
       break;
     }
     failures += 1;
@@ -97,7 +101,11 @@ export async function runSynthesis({
           toId: next.id,
           reason: last?.reason || '',
         },
-        note: `第 ${index + 1} 个汇总者没给出内容（${last?.error || '没有输出'}），正在换人重试`,
+        ...notePatch(
+          'synthesis_retry',
+          { index: index + 1, error: last?.error || '' },
+          `第 ${index + 1} 个汇总者没给出内容（${last?.error || '没有输出'}），正在换人重试`,
+        ),
       });
     }
   }
@@ -111,7 +119,9 @@ export async function runSynthesis({
     // 直接盖掉会让用户只看到最后一个原因。
     const prior = getNote() || '';
     const extra = `汇总失败：${last.error || '没有输出'}${tried}`;
-    updateRun({ note: prior ? `${prior}；${extra}` : extra });
+    const parts = Array.isArray(getNoteParts()) ? [...getNoteParts()] : [];
+    parts.push({ code: 'synthesis_failed', params: { error: last.error || '', failures } });
+    updateRun({ note: prior ? `${prior}；${extra}` : extra, noteParts: parts });
   }
   return last;
 }

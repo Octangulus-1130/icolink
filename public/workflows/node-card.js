@@ -71,28 +71,13 @@ function nodeBody(node) {
  * @param {(el:HTMLElement, node:object)=>void} ctx.bind   指针手势
  * @param {(node:object)=>{state:string}} ctx.statusOf
  */
-export function createNodeCard(ctx, node) {
-  const { selectedId, multi, templates, onKeydown, bind, statusOf } = ctx;
-  const info = statusOf(node);
-  const el = h('div', `wf-node kind-${node.kind}`);
-  el.dataset.id = node.id;
-  // 键盘可达（C04-1）：Tab 进来、方向键换节点、Enter 编辑属性。
-  el.tabIndex = 0;
-  el.setAttribute('role', 'button');
-  el.setAttribute(
-    'aria-label',
-    `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}，${t(
-      STATUS_TEXT[info.state] || '未运行',
-    )}`,
-  );
-  el.addEventListener('keydown', (event) => onKeydown(event, node));
-  if (node.id === selectedId) el.classList.add('is-selected');
-  else if (multi.has(node.id)) el.classList.add('is-multi');
-  applyStatusClass(el, info.state);
-  const pos = node.position || { x: 40, y: 40 };
-  el.style.left = `${pos.x}px`;
-  el.style.top = `${pos.y}px`;
+function nodeCardLabel(node, info) {
+  return `${node.title || node.id}，${t(KINDS[node.kind]?.label || '任务')}，${t(
+    STATUS_TEXT[info.state] || '未运行',
+  )}`;
+}
 
+function appendNodeHead(el, node, info) {
   const head = h('div', 'wf-node-head');
   const icon = h('span', 'wf-node-icon');
   const glyph = svgEl('svg', { 'aria-hidden': 'true' });
@@ -103,67 +88,88 @@ export function createNodeCard(ctx, node) {
   // 状态放在标题行右侧，与类型徽标分离：颜色只表达状态，类型由色轨/图标承担。
   head.append(statusBadge(info.state));
   el.append(head);
-  el.append(h('div', 'wf-node-title', node.title || node.id));
-  const body = nodeBody(node);
-  if (body) el.append(h('div', 'wf-node-body', body));
+}
 
+function templateMetaText(node, templates) {
+  const template = (templates || []).find((item) => item.id === node.templateId);
+  if (!template) return t('未选择模板');
+  const count = Number(template.tasks);
+  const countText = Number.isFinite(count) ? ` · ${t('{n} 个节点', { n: count })}` : '';
+  return `${template.name} · v${template.version}${countText}`;
+}
+
+function joinMetaText(node) {
+  // 汇合策略是「下游什么时候开始」的关键信息，直接挂在节点上。
+  const mode = JOIN_MODES[node.joinMode] || JOIN_MODES.all;
+  const need =
+    node.joinMode === 'quorum' ? ` ${Number(node.joinCount) || 0}/${(node.dependencies || []).length}` : '';
+  return `${t(mode.label)}${need}`;
+}
+
+function appendNodeMeta(el, node, templates) {
   const meta = h('div', 'wf-node-meta');
   // verify 的正文已经写了「由谁复核」，meta 再写一遍是重复。
   if (node.kind === 'agent') {
     meta.append(h('span', '', node.assignedHarness || t('自动分配')));
   }
-  if (node.kind === 'join') {
-    // 汇合策略是「下游什么时候开始」的关键信息，直接挂在节点上。
-    const mode = JOIN_MODES[node.joinMode] || JOIN_MODES.all;
-    const need =
-      node.joinMode === 'quorum' ? ` ${Number(node.joinCount) || 0}/${(node.dependencies || []).length}` : '';
-    meta.append(h('span', 'wf-node-join', `${t(mode.label)}${need}`));
-  }
-  if (node.kind === 'subflow') {
-    const template = (templates || []).find((item) => item.id === node.templateId);
-    const count = Number(template?.tasks);
-    meta.append(
-      h(
-        'span',
-        'wf-node-tpl',
-        template
-          ? `${template.name} · v${template.version}${
-              Number.isFinite(count) ? ` · ${t('{n} 个节点', { n: count })}` : ''
-            }`
-          : t('未选择模板'),
-      ),
-    );
-  }
+  if (node.kind === 'join') meta.append(h('span', 'wf-node-join', joinMetaText(node)));
+  if (node.kind === 'subflow') meta.append(h('span', 'wf-node-tpl', templateMetaText(node, templates)));
   if ((node.dependencies || []).length) {
     meta.append(h('span', '', t('依赖 {n}', { n: node.dependencies.length })));
   }
   if (meta.childElementCount) el.append(meta);
+}
 
-  const metaInfo = KINDS[node.kind] || KINDS.agent;
+function appendConditionPorts(el) {
+  for (const matches of [true, false]) {
+    const port = h('span', `wf-port out ${matches ? 'true' : 'false'}`);
+    port.dataset.matches = matches ? 'true' : 'false';
+    port.title = t(matches ? '连到「成立」一侧' : '连到「不成立」一侧');
+    el.append(port);
+    el.append(h('span', `wf-port-label ${matches ? 'is-true' : 'is-false'}`, t(matches ? '成立' : '不成立')));
+  }
+}
+
+function appendNodePorts(el, node, metaInfo) {
   if (metaInfo.inputs) {
     const port = h('span', 'wf-port in');
     port.title = t('入口');
     el.append(port);
   }
-  if (metaInfo.outputs) {
-    if (node.kind === 'condition') {
-      for (const matches of [true, false]) {
-        const port = h('span', `wf-port out ${matches ? 'true' : 'false'}`);
-        port.dataset.matches = matches ? 'true' : 'false';
-        port.title = t(matches ? '连到「成立」一侧' : '连到「不成立」一侧');
-        el.append(port);
-        el.append(
-          h('span', `wf-port-label ${matches ? 'is-true' : 'is-false'}`, t(matches ? '成立' : '不成立')),
-        );
-      }
-    } else {
-      const port = h('span', 'wf-port out');
-      port.dataset.matches = 'true';
-      port.title = t('从入口拖到另一个节点');
-      el.append(port);
-    }
+  if (!metaInfo.outputs) return;
+  if (node.kind === 'condition') {
+    appendConditionPorts(el);
+    return;
   }
+  const port = h('span', 'wf-port out');
+  port.dataset.matches = 'true';
+  port.title = t('从入口拖到另一个节点');
+  el.append(port);
+}
 
+export function createNodeCard(ctx, node) {
+  const { selectedId, multi, templates, onKeydown, bind, statusOf } = ctx;
+  const info = statusOf(node);
+  const el = h('div', `wf-node kind-${node.kind}`);
+  el.dataset.id = node.id;
+  // 键盘可达（C04-1）：Tab 进来、方向键换节点、Enter 编辑属性。
+  el.tabIndex = 0;
+  el.setAttribute('role', 'button');
+  el.setAttribute('aria-label', nodeCardLabel(node, info));
+  el.addEventListener('keydown', (event) => onKeydown(event, node));
+  if (node.id === selectedId) el.classList.add('is-selected');
+  else if (multi.has(node.id)) el.classList.add('is-multi');
+  applyStatusClass(el, info.state);
+  const pos = node.position || { x: 40, y: 40 };
+  el.style.left = `${pos.x}px`;
+  el.style.top = `${pos.y}px`;
+
+  appendNodeHead(el, node, info);
+  el.append(h('div', 'wf-node-title', node.title || node.id));
+  const body = nodeBody(node);
+  if (body) el.append(h('div', 'wf-node-body', body));
+  appendNodeMeta(el, node, templates);
+  appendNodePorts(el, node, KINDS[node.kind] || KINDS.agent);
   bind(el, node);
   return el;
 }

@@ -5,6 +5,7 @@ import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
 import { readMaterialText, summarizeMaterials } from './materials.js';
 import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
+import { notePatch } from './note-parts.js';
 
 import { normalizeRounds, nowIso } from './util.js';
 import {
@@ -356,7 +357,9 @@ export class Orchestrator {
       // 再写 FAILED，界面会把「我停的」显示成「它失败了」。
       const current = this.store.get(run.id);
       if (current && isTerminal(current.state)) return;
-      this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败');
+      this.store.finishRun(run.id, STATES.FAILED, error?.message || '编排失败', null, [
+        { code: 'orchestration_failed', params: {} },
+      ]);
     });
 
     return this.store.get(run.id);
@@ -394,7 +397,9 @@ export class Orchestrator {
     if (sandboxPolicy.ok === false) {
       // 策略要求隔离但本机做不到：直接拒绝，不 spawn、不留一条「跑过了」的记录。
       this.sandboxPlans.delete(run.id);
-      this.store.finishRun(run.id, STATES.FAILED, sandboxPolicy.reason || '要求沙箱但无法提供');
+      this.store.finishRun(run.id, STATES.FAILED, sandboxPolicy.reason || '要求沙箱但无法提供', null, [
+        { code: 'sandbox_unavailable', params: {} },
+      ]);
       throw new HttpError(409, sandboxPolicy.reason || '要求沙箱但本机没有可用机制', 'sandbox_unavailable');
     }
   }
@@ -413,7 +418,9 @@ export class Orchestrator {
     const limitsPolicy = resolveLimitsPolicy({ requested: requestedLimits, probe: limitsCapability });
     if (limitsPolicy.ok === false) {
       this.limitPlans.delete(run.id);
-      this.store.finishRun(run.id, STATES.FAILED, limitsPolicy.reason || '要求资源上限但无法提供');
+      this.store.finishRun(run.id, STATES.FAILED, limitsPolicy.reason || '要求资源上限但无法提供', null, [
+        { code: 'limits_unavailable', params: {} },
+      ]);
       throw new HttpError(
         409,
         limitsPolicy.reason || '要求资源上限但本机没有可用机制',
@@ -454,9 +461,32 @@ export class Orchestrator {
         `；${missing.length} 个历史成果文件已不存在` +
         (demoted.length ? `，${demoted.length} 个任务将重新执行` : '，已从材料清单移除');
     }
+    // 结构化摘要（第三轮 B-02）：弹窗按 code 拼当前语言，summary 保留给旧客户端。
+    const summaryParts = plan.ok
+      ? [
+          {
+            code: 'resume_reused',
+            params: {
+              done: plan.completed.length,
+              files: plan.artifacts.length,
+              todo: plan.tasks.length,
+              skipped: Array.isArray(plan.skipped) ? plan.skipped.length : 0,
+            },
+          },
+          ...(missing.length
+            ? [
+                {
+                  code: 'resume_plan_missing',
+                  params: { missing: missing.length, demoted: demoted.length },
+                },
+              ]
+            : []),
+        ]
+      : [];
     return {
       ...plan,
       summary,
+      summaryParts,
       parentRunId: run.id,
       demoted,
       missing,
@@ -527,6 +557,19 @@ export class Orchestrator {
       note:
         `分支自 ${parent.id}${changes.length ? `，改动：${changes.join('、')}` : '，未改参数'}` +
         `${workspaceNote}${carry ? `；${carry}` : ''}`,
+      noteParts: [
+        {
+          code: 'run_branched',
+          params: {
+            parentId: parent.id,
+            changes,
+            workspace: workspace
+              ? { dir: workspace.dir, copied: workspace.copied.length, skipped: workspace.skipped.length }
+              : null,
+            carry: Array.isArray(parent.materials) ? parent.materials.length : 0,
+          },
+        },
+      ],
     });
     return this.store.get(started.id);
   }
@@ -661,7 +704,8 @@ export class Orchestrator {
       .slice(0, 2000);
     // 把核对结论写进指令与运行说明：用户要知道「哪些任务被重新执行了、
     // 哪些文件没读到」，否则他会以为这次续跑完整复用了历史成果。
-    const materialNotes = this.#resumeNotes(demoted, missing);
+    const resumeNotes = this.#resumeNotes(demoted, missing);
+    const materialNotes = resumeNotes.texts;
     const carry = materialCarryNote(parent);
     const prompt = this.#resumePrompt({ parent, plan, focusTaskId, materialNotes, carry, human });
 
@@ -706,6 +750,19 @@ export class Orchestrator {
     });
     this.store.updateRun(started.id, {
       note: materialNotes.length ? materialNotes.join('；') : describeResume(plan),
+      noteParts: materialNotes.length
+        ? resumeNotes.parts
+        : [
+            {
+              code: 'resume_reused',
+              params: {
+                done: plan.completed.length,
+                files: plan.artifacts.length,
+                todo: plan.tasks.length,
+                skipped: Array.isArray(plan.skipped) ? plan.skipped.length : 0,
+              },
+            },
+          ],
     });
     return this.store.get(started.id);
   }
@@ -721,16 +778,18 @@ export class Orchestrator {
 
   /** 成果核对结论：哪些被重新执行、哪些文件没读到。 */
   #resumeNotes(demoted, missing) {
-    const notes = [];
+    const texts = [];
+    const parts = [];
     if (demoted.length) {
-      notes.push('这些已完成任务的产出文件已经不在了，本次重新执行：' + demoted.join('、'));
+      texts.push('这些已完成任务的产出文件已经不在了，本次重新执行：' + demoted.join('、'));
+      parts.push({ code: 'resume_demoted', params: { ids: demoted.slice(0, 24) } });
     }
     if (missing.length) {
       const listed = missing
         .slice(0, 8)
         .map((item) => item.path)
         .join('、');
-      notes.push(
+      texts.push(
         '有 ' +
           missing.length +
           ' 个复用文件缺失（' +
@@ -738,8 +797,16 @@ export class Orchestrator {
           (missing.length > 8 ? ' 等' : '') +
           '），已从材料清单里移除',
       );
+      parts.push({
+        code: 'resume_missing',
+        params: {
+          count: missing.length,
+          paths: missing.slice(0, 8).map((item) => item.path),
+          more: missing.length > 8,
+        },
+      });
     }
-    return notes;
+    return { texts, parts };
   }
 
   /** 续跑指令：节点/整图、原任务、核对结论、材料、补充说明，空行分段。 */
@@ -1108,7 +1175,7 @@ export class Orchestrator {
         .join('\n\n');
       if (output) this.#citationsFor(runId, output, materialsForCitations);
     }
-    this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome);
+    this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome, run.noteParts || []);
   }
 
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
@@ -1561,6 +1628,7 @@ export class Orchestrator {
       sources,
       skipSynthesis: this.budgets.get(runId)?.degraded?.skipSynthesis === true,
       getNote: () => this.store.get(runId)?.note || '',
+      getNoteParts: () => this.store.get(runId)?.noteParts || [],
       updateRun: (patch) => this.store.updateRun(runId, patch),
       attempt: (author, options) => this.#attemptSynthesis({ runId, author, ...options }),
     });
@@ -1622,7 +1690,8 @@ export class Orchestrator {
       harnesses,
       prompt,
       runStep: (harness, options) => this.#runStep(runId, harness, options),
-      onNote: (note) => this.store.updateRun(runId, { note }),
+      onNote: (note, code, params) =>
+        this.store.updateRun(runId, code ? notePatch(code, params, note) : { note }),
       isCancelled: () => {
         const run = this.store.get(runId);
         return !run || run.cancelled;
@@ -1648,7 +1717,8 @@ export class Orchestrator {
         : null,
       noteRound: (round) => this.budgets.get(runId)?.noteRound(round),
       isCancelled: () => this.store.get(runId),
-      onNote: (note) => this.store.updateRun(runId, { note }),
+      onNote: (note, code, params) =>
+        this.store.updateRun(runId, code ? notePatch(code, params, note) : { note }),
     });
   }
 
@@ -1822,16 +1892,26 @@ export class Orchestrator {
   #leadEvent(runId) {
     return (event) => {
       if (event.type === 'task_failed' && event.blocked?.length) {
-        this.store.updateRun(runId, {
-          note: '任务「' + event.taskId + '」失败，连带 ' + event.blocked.length + ' 个后续任务未执行',
-        });
+        this.store.updateRun(
+          runId,
+          notePatch(
+            'lead_task_failed',
+            { taskId: event.taskId, blocked: event.blocked.length },
+            '任务「' + event.taskId + '」失败，连带 ' + event.blocked.length + ' 个后续任务未执行',
+          ),
+        );
       }
       if (event.type === 'task_review_exhausted') {
         // O-207 第 9 条：改到上限还不过，明确告诉用户「这里需要你看一眼」，
         // 而不是让他以为已经通过。
-        this.store.updateRun(runId, {
-          note: '任务「' + event.taskId + '」改满 ' + event.revisions + ' 次仍未通过复核，已标记为待人工确认',
-        });
+        this.store.updateRun(
+          runId,
+          notePatch(
+            'lead_review_exhausted',
+            { taskId: event.taskId, revisions: event.revisions },
+            '任务「' + event.taskId + '」改满 ' + event.revisions + ' 次仍未通过复核，已标记为待人工确认',
+          ),
+        );
       }
     };
   }
@@ -1860,6 +1940,8 @@ export class Orchestrator {
             runId,
             STATES.FAILED,
             `续跑计划无法转成任务图：${verdict.problems.slice(0, 3).join('；')}`,
+            null,
+            [{ code: 'resume_graph_invalid', params: {} }],
           );
           return { stopped: true };
         }
@@ -1869,6 +1951,8 @@ export class Orchestrator {
           runId,
           STATES.FAILED,
           `续跑计划无法转成任务图：${String(error?.message || error)}`,
+          null,
+          [{ code: 'resume_graph_invalid', params: {} }],
         );
         return { stopped: true };
       }
@@ -1890,9 +1974,14 @@ export class Orchestrator {
     // O-202 第 11 条：非法规划给一次修正机会。只给一次——模型连续两次写不对，
     // 第三次大概率还是不对，而每一次都是一次完整的 CLI 调用（几十秒）。
     if (!parsed.ok) {
-      this.store.updateRun(runId, {
-        note: `主管的任务图没有通过校验（${parsed.problems[0]}），正在请它修正一次`,
-      });
+      this.store.updateRun(
+        runId,
+        notePatch(
+          'lead_plan_invalid',
+          { problem: parsed.problems[0] },
+          `主管的任务图没有通过校验（${parsed.problems[0]}），正在请它修正一次`,
+        ),
+      );
       const fixed = await this.#runStep(runId, lead, {
         prompt: leadGraphPrompt(prompt, workers, { problems: parsed.problems, previous: plan.output }),
         label: '修正分工',
@@ -1909,9 +1998,14 @@ export class Orchestrator {
         if (planFallback === 'broadcast') {
           // 显式选择退化时才广播。旧版把这里当默认，结果是一次错误的规划
           // 自动变成「所有人各做一遍」——编程任务里就是几个 Agent 同时改同一批文件。
-          this.store.updateRun(runId, {
-            note: `主管两次都没给出合法的任务图（${why}），已按你的设置退化为广播`,
-          });
+          this.store.updateRun(
+            runId,
+            notePatch(
+              'lead_plan_fallback',
+              { why },
+              `主管两次都没给出合法的任务图（${why}），已按你的设置退化为广播`,
+            ),
+          );
           const results = await Promise.all(
             workers.map((harness) => this.#runStep(runId, harness, { prompt })),
           );
@@ -1926,6 +2020,8 @@ export class Orchestrator {
           STATES.FAILED,
           `主管两次都没给出合法的任务图：${why}。已停止，未执行任何子任务。` +
             '如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。',
+          null,
+          [{ code: 'lead_plan_gave_up', params: {} }],
         );
         return { stopped: true };
       }

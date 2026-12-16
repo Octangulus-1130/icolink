@@ -113,6 +113,8 @@ export function publicRun(run) {
     // 只有跑完（COMPLETED）才有意义：ok 还是 partial。失败原因另见 failures。
     outcome: run.outcome || null,
     note: run.note,
+    // 运行说明的结构化片段（A-10 收尾）：界面按当前语言拼句用。
+    noteParts: Array.isArray(run.noteParts) ? run.noteParts : [],
     cancelled: Boolean(run.cancelled),
     rounds: run.rounds,
     synthesize: Boolean(run.synthesize),

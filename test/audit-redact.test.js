@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { maskPath, maskRecord } from '../src/audit/redact.js';
+import { normalizeAuditRecord } from '../src/audit/schema.js';
 
 test('A-410 掩码：前缀必须落在路径分隔符边界上', () => {
   const home = '/home/alice';
@@ -40,4 +41,18 @@ test('A-410 掩码：reason 里的绝对路径也要被掩掉', () => {
   );
   assert.equal(masked.reason.includes('/work/proj'), false);
   assert.match(masked.reason, /<root:1>\/proj\/branch-1/);
+});
+
+test('B-07 审计记录：结构化原因 reasonParts 保留并脱敏', () => {
+  const record = normalizeAuditRecord({
+    type: 'run',
+    event: 'run.end',
+    at: '2026-12-16T00:00:00.000Z',
+    reason: '预算用尽（Rounds 3 / 2），已按停止策略结束',
+    reasonParts: [{ code: 'budget_stopped', params: { breach: { key: 'maxRounds', used: 3, limit: 2 } } }],
+  });
+  assert.ok(record && Array.isArray(record.reasonParts));
+  assert.equal(record.reasonParts[0].code, 'budget_stopped');
+  assert.equal(record.reasonParts[0].params.breach.used, 3);
+  assert.ok(!JSON.stringify(record.reasonParts).includes('undefined'));
 });

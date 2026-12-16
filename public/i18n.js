@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 词表是单文件数据字典：集中在一个表里才能用静态测试保证中英文键一一对应。 */
 /* icolink · 界面文案
  *
  * 中文原文直接当键：调用处读起来还是中文，切换语言只是多一层查表。
@@ -12,6 +13,7 @@ const EN = {
   侧边栏: 'Sidebar',
   折叠侧边栏: 'Collapse sidebar',
   展开侧边栏: 'Expand sidebar',
+  跳到主内容: 'Skip to main content',
   协作模式: 'Mode',
   '重新探测 Harness': 'Detect harnesses again',
   重新探测: 'Detect again',
@@ -32,8 +34,6 @@ const EN = {
   显示高级设置: 'Show advanced settings',
   搜索设置: 'Search settings',
   '搜索设置（并发、沙箱、预算…）': 'Search settings (concurrency, sandbox, budget…)',
-  '找到 {n} 个设置分组': 'Found {n} settings section(s)',
-  '没有匹配的设置；换个关键词试试。': 'No matching settings; try another keyword.',
   // UI-04：运行概况、执行环境与错误诊断
   本次运行概况: 'Run summary',
   主要问题: 'Main issue',
@@ -70,8 +70,8 @@ const EN = {
   '设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。':
     'The sandbox is preferred, but this machine has no usable mechanism: this run will proceed unisolated.',
   '这些执行者未检测到：{list}': 'These harnesses were not detected: {list}',
-  '还没有选择工作目录：发送前会要求选择。':
-    'No working folder selected yet; you will be asked before sending.',
+  '还没有设置运行目录：发送前会要求选择。':
+    "No run directory yet: you'll be asked to choose one before sending.",
   '这是临时故障，可以稍后重试。': 'This looks transient; retry later.',
   '这类失败通常不会自己恢复，先按下面的技术详情修配置再重试。':
     'This usually does not recover by itself; fix the configuration from the technical details before retrying.',
@@ -117,8 +117,6 @@ const EN = {
   '判断不出端点协议，默认关闭；确有必要再手动开启。':
     'The endpoint protocol is unclear, so it stays off; turn it on manually only if you are sure.',
   '先填接口地址，才能判断要不要转译。': 'Fill in an endpoint first; only then can the protocol be compared.',
-  '当前 provider 是 OpenAI 格式，通常不需要转译；切回内置 provider 才可能需要。':
-    'The selected provider already speaks OpenAI, so translation is usually unnecessary; it may matter if you switch back to the built-in provider.',
   '会写进它当前使用的 provider；换 provider 也照样生效。':
     'Written into the provider it currently uses; still applies if you switch providers.',
   '通过环境变量 {name} 传给 CLI。': 'Passed to the CLI through the {name} environment variable.',
@@ -143,7 +141,7 @@ const EN = {
   未做文本抽取: 'No text extraction',
   没有可信正文: 'No reliable text',
   超出解析预算: 'Over the parsing budget',
-  不在工作目录: 'Outside the working directory',
+  不在运行目录: 'Outside the run directory',
   未知状态: 'Unknown status',
   // 「解析失败」「文件已不在」已有词条，直接复用，别在这里重复定义。
   '只显示前 {n} 字。': 'Showing the first {n} characters.',
@@ -164,7 +162,6 @@ const EN = {
   沿用原模式: 'Same mode',
   创建分支: 'Create branch',
   已创建分支: 'Branch created',
-  创建分支失败: 'Could not create the branch',
   /* ── 产物预览（P-306） ───────────────────────────────── */
   附件内容: 'Attachment contents',
   '正在读取…': 'Reading…',
@@ -200,7 +197,6 @@ const EN = {
   未抽出正文: 'No extractable text',
   解析超时: 'Extraction timed out',
   解析失败: 'Extraction failed',
-  解析排队已满: 'Extraction queue is full',
   超过解析上限: 'Over the extraction limit',
   超出本批解析预算: 'Batch extraction budget used up',
   正文副本未写成: 'Text copy not written',
@@ -249,7 +245,6 @@ const EN = {
   黑板: 'Board',
   停止: 'Stop',
   新建会话: 'New session',
-  '各 Harness 的实时输出': 'Live output from each harness',
   汇总: 'Summary',
   复制: 'Copy',
   复制全文: 'Copy all',
@@ -260,17 +255,10 @@ const EN = {
   '描述任务。': 'Describe the task.',
   汇总者: 'Summarizer',
   自动: 'Auto',
-  选择工作目录: 'Choose working directory',
+  选择运行目录: 'Choose a run directory',
   选择目录: 'Choose folder',
   结束后汇总: 'Summarize at the end',
-  '默认勾选「结束后汇总」': 'Enable summarize by default',
   完全访问: 'Full access',
-  '允许 Harness 在工作区之外读写；等于把本机文件权限交给模型':
-    'Let harnesses read and write outside the workspace — this hands your local file permissions to the model',
-  '已开启完全访问：Harness 可以读写工作区之外的文件。':
-    'Full access on: harnesses can read and write outside the workspace.',
-  '已关闭完全访问：Harness 只能在工作区内改动。':
-    'Full access off: harnesses are limited to the workspace again.',
   新会话默认: 'New sessions',
   轮数: 'Rounds',
   '默认单步超时（秒）': 'Default step timeout (s)',
@@ -375,6 +363,7 @@ const EN = {
   '另一个会话还在运行：可以先停止它，或者在最近记录里点回那一条。':
     'Another session is still running. Stop it first, or pick it from Recent to go back.',
   '实时连接中断，改为定时刷新。': 'Live connection lost, falling back to polling.',
+  '实时刷新失败（{reason}），正在自动重试…': 'Live refresh failed ({reason}); retrying automatically…',
   '本次协作{status}{note}': 'This run {status}{note}',
   '：{note}': ': {note}',
   '已重新探测本机 Harness。': 'Harnesses re-detected.',
@@ -410,8 +399,6 @@ const EN = {
     'How many tasks one CLI may run at once. Default 1: most CLIs share a single login and session directory, so parallel runs interfere. Different harnesses still run in parallel.',
   '单步超时（秒）': 'Step timeout (s)',
   透传环境变量: 'Extra environment variables',
-  '子进程默认只继承 PATH、临时目录、代理等系统变量。需要额外读取的变量名用逗号分隔填在这里；不要把密钥写进来。':
-    'Child processes inherit only system variables such as PATH, temp folders and proxies. Add any extra variable names here, separated by commas; never put secrets here.',
   允许为单次任务开启: 'Allow per-task opt-in',
   '打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。':
     'Turn this on to show the “Full access for this task” switch in the composer. Every task still needs its own tick and confirmation. Turning it off leaves running tasks alone; new runs can only use the workspace.',
@@ -428,8 +415,6 @@ const EN = {
   本次完全访问: 'Full access for this task',
   '只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次':
     'Applies to this task only: lets harnesses read and write outside the workspace. You will be asked to confirm again before sending.',
-  '本次任务将以完全访问运行：Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型。确定继续？':
-    'This task will run with full access: harnesses may read and write any file outside the workspace, effectively handing this machine’s file permissions to the model. Continue?',
   '默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。':
     'Standard input is the default: the instruction never enters the command line, other local users cannot see it, and quotes or newlines are not a concern. Choose command argument only when this CLI does not read stdin.',
   '命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。':
@@ -481,7 +466,6 @@ const EN = {
   /* ── Harness 详情 ───────────────────────────────────── */
   当前状态: 'Status',
   登录与凭据: 'Sign-in & credentials',
-  启动配置: 'Launch settings',
   启动命令: 'Launch command',
   '参数模板，一行一个；{prompt} 会被替换成指令':
     'Arguments, one per line; {prompt} is replaced by the instruction',
@@ -491,16 +475,17 @@ const EN = {
   模型名: 'Model name',
   附件: 'Attach',
   文件夹: 'Folder',
-  上传文件或文件夹: 'Attach files or a folder',
   选择文件: 'Choose files',
   选择文件夹: 'Choose a folder',
   移除附件: 'Remove attachment',
   已转文本: 'text copy',
-  '已抽出纯文本：{path}': 'Plain text extracted at {path}',
-  '上传失败（{status}）': 'Upload failed ({status})',
+  '上传失败：服务返回的格式不正确': 'Upload failed: the service returned an unexpected response.',
   '正在上传 {n} 个文件…': 'Uploading {n} files…',
   '正在上传 {name}…': 'Uploading {name}…',
-  '有 {n} 个文件超出数量上限，没有上传。': '{n} files exceeded the count limit and were not uploaded.',
+  '切换项目后已清空旧项目的附件（{n} 个）。':
+    'Switched project; cleared {n} attachment(s) from the previous project.',
+  '项目或运行目录在传输期间已切换，这次上传没有加入当前会话。':
+    'The project or run directory changed during the upload, so it was not added to this session.',
   '有 {n} 个文件没有上传：{why}': '{n} files were not uploaded: {why}',
   '有 {n} 个文件没有上传。': '{n} files were not uploaded.',
   '超出数量上限 {n} 个': '{n} exceeded the count limit',
@@ -530,7 +515,6 @@ const EN = {
   接口地址不能带用户名或密码: 'The base URL must not contain a username or password',
   '这个 Harness 没有可用的接口地址开关': 'This harness has no base URL switch',
   协议转译: 'Protocol relay',
-  '转成 OpenAI 格式': 'Convert to OpenAI format',
   '这个 Harness 用不上协议转译': 'This harness cannot use the protocol relay',
   '先填接口地址：转译层要知道往哪里转发': 'Fill in the base URL first: the relay needs a destination',
   恢复默认: 'Restore defaults',
@@ -549,14 +533,37 @@ const EN = {
   '正在读取帮助信息…': 'Reading --help…',
   '能力检测失败：{reason}': 'Capability probe failed: {reason}',
   标准输入接收指令: 'Reads prompt from stdin',
+  '指令可以走 stdin，不出现在命令行参数里':
+    'The prompt can go through stdin instead of command-line arguments',
   流式输出: 'Streaming output',
+  '执行过程中就能看到输出，而不是等结束才吐一次': 'Shows output while it runs, not only at the end',
   结构化结果: 'Structured output',
+  '能输出 JSON / 事件流，便于程序解析': 'Can emit JSON or an event stream for tooling',
   非交互下调工具: 'Tools in non-interactive mode',
+  '能读写文件、执行命令，而不只是对话': 'Can read and write files and run commands, not just chat',
   权限档位可切换: 'Switchable permission modes',
+  '有工作区/完全访问这类权限开关': 'Has workspace / full-access permission switches',
   会话可恢复: 'Resumable sessions',
+  '能接着上一次会话继续，而不是每次从零开始': 'Can continue a previous session instead of starting over',
   可追加授权目录: 'Extra writable directories',
+  单次任务里额外开一个目录的读写权限: 'Can grant one extra directory per run',
   '可挂 MCP': 'MCP support',
+  '能加载 MCP server 扩展工具': 'Can load MCP servers for extra tools',
   可按任务选模型: 'Per-run model selection',
+  '每次调用都能指定模型，而不是只能改全局配置': 'Can choose a model per run instead of editing global config',
+  可发现模型清单: 'Model list discovery',
+  '能列出当前账号可用的模型，而不是只能手填一个名字':
+    'Can list the models available to the account instead of typing a name',
+  图片输入: 'Image input',
+  '能把图片作为输入交给模型（多模态）': 'Can pass images to the model (multimodal)',
+  并发会话隔离: 'Concurrent session isolation',
+  '同时跑多个任务时互不串会话，决定同一个 Harness 能不能并发':
+    'Keeps concurrent tasks in separate sessions; decides whether this harness can run in parallel',
+  未检测到安装: 'No installation detected',
+  没有可执行的命令: 'No command to run',
+  '入口尚未定位，先完成安装检测': 'The entry point is not located yet; complete installation detection first',
+  帮助信息为空: 'The help text is empty',
+  '没有在这些位置找到安装：{roots}': 'No installation found in these locations: {roots}',
   保存: 'Save',
   入口脚本: 'Entry script',
   实际命令: 'Resolved command',
@@ -605,7 +612,6 @@ const EN = {
   '已重新检测。': 'Re-detected.',
   '已恢复预设的命令与参数。': 'Preset command and arguments restored.',
   '已移除「{name}」': 'Removed {name}',
-  '移除后无法恢复，确定要移除「{name}」吗？': 'This cannot be undone. Remove {name}?',
 
   /* ── 添加自定义 Harness ─────────────────────────────── */
   'D:\\tools\\agent.exe 或 agent': 'D:\\tools\\agent.exe or agent',
@@ -618,13 +624,13 @@ const EN = {
   '已添加「{name}」': 'Added {name}',
 
   /* ── 工作空间 ───────────────────────────────────────── */
-  工作空间: 'Workspace',
-  本次工作目录: 'Working directory',
-  允许目录里的任意一个: 'Any allowed folder',
-  '允许的工作目录，每行一个': 'Allowed folders, one per line',
+  运行工作空间: 'Run workspace',
+
+  必须在授权目录内: 'Must be inside an allowed directory',
+  '授权目录（每行一个）': 'Allowed directories (one per line)',
   '{n} 个目录不存在，已忽略。': 'Folders not found (ignored): {n}.',
-  '这个工作目录不在允许范围内，已改用白名单里的第一项。':
-    'That folder is not allowed; using the first allowed one instead.',
+  '这个运行目录不在授权目录内，已改用授权目录里的第一项。':
+    'That run directory is outside the allowed directories; switched to the first allowed directory.',
 
   /* ── 启动与错误 ─────────────────────────────────────── */
   启动信息缺失: 'Launch info missing',
@@ -637,6 +643,9 @@ const EN = {
   令牌已失效: 'Token expired',
   '关掉窗口重新打开 icolink。': 'Close the window and reopen icolink.',
   '请求失败（{status}）': 'Request failed ({status})',
+  '请求超时，本地服务没有在预期时间内响应':
+    'The request timed out; the local service did not respond in time.',
+  服务返回了无法解析的内容: 'The local service returned a response that could not be read.',
 
   /* ── 后端提供的模式与预设说明 ───────────────────────── */
   广播: 'Broadcast',
@@ -662,6 +671,8 @@ const EN = {
   'WorkBuddy 自带的 codebuddy CLI，非交互打印模式':
     'WorkBuddy built-in codebuddy CLI, non-interactive print mode',
   'DeepSeek Harness 的 headless 单轮模式': 'DeepSeek Harness headless single turn',
+  '需要 DeepSeek API Key；dsh 以自己的凭据库为准，改 key 要改那里':
+    'Needs a DeepSeek API key; dsh uses its own credential store, so change the key there',
   '自定义 Harness': 'Custom harness',
   '在终端里运行 claude，按提示用 Anthropic 账号完成授权。':
     'Run claude in a terminal and authorize with your Anthropic account.',
@@ -673,7 +684,6 @@ const EN = {
   '运行 qwen，按提示用 Qwen 账号登录。': 'Run qwen and sign in with your Qwen account.',
   '在终端里运行一次 codebuddy 并完成账号登录，之后即可非交互调用。':
     'Run codebuddy once in a terminal and sign in; non-interactive calls work afterwards.',
-  '需要 DeepSeek API Key 才能发起模型调用': 'A DeepSeek API key is required',
 
   /* ── 服务端错误 ─────────────────────────────────────── */
   缺少或无效的启动令牌: 'Missing or invalid launch token',
@@ -715,6 +725,9 @@ const EN = {
   /* ── 项目（P-309） ─────────────────────────────────── */
   全部运行: 'All runs',
   默认项目: 'Default project',
+  未归属项目: 'No project',
+  '当前舞台显示的是「{runProject}」的运行，不属于所选项目「{project}」。':
+    'The stage shows a run from “{runProject}”, which does not belong to the selected project “{project}”.',
   项目名称不能为空: 'Project name cannot be empty',
   未标注: 'Untyped',
   '（已归档）': ' (archived)',
@@ -725,10 +738,10 @@ const EN = {
   管理当前项目: 'Manage current project',
   '已归档：历史仍可查，但不能发起新运行。': 'Archived: history stays readable, but new runs are blocked.',
   '项目之间不共享文件与历史。': 'Projects do not share files or history.',
-  '给这个项目一个独立的工作目录和默认执行者。':
-    'Give this project its own working folder and default harnesses.',
-  工作目录: 'Working folder',
-  文件范围: 'File scope',
+  '给这个项目一个独立的项目目录和默认执行者。':
+    'Give this project its own project directory and default harnesses.',
+  运行目录: 'Run directory',
+  项目文件范围: 'Project file scope',
   '默认 Harness': 'Default harnesses',
   默认协作模式: 'Default mode',
   备注: 'Note',
@@ -742,7 +755,7 @@ const EN = {
   '运行：{id}': 'Run: {id}',
 
   /* ── 共享工作空间（P-308） ─────────────────────────── */
-  共享工作空间: 'Shared workspace',
+
   任务状态: 'Task status',
   文件: 'Files',
   'Agent 成果': 'Agent outputs',
@@ -798,7 +811,7 @@ const EN = {
   今天: 'Today',
   关键词: 'Keyword',
   在已脱敏的字段里找: 'Search redacted fields',
-  '审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作区根做了掩码。':
+  '审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。':
     'Audit stores summaries only: instructions, outputs and command arguments never reach disk, and paths are masked against your home folder and workspace roots.',
   加载更多: 'Load more',
   '导出 jsonl': 'Export jsonl',
@@ -856,6 +869,15 @@ const EN = {
   按任务类型: 'By task type',
   重试: 'Retries',
   '数据来源：{note}': 'Source: {note}',
+  '数据来源：统计覆盖磁盘上保留的历史运行（保留上限 {retentionRuns} 条，本次读到 {scanned} 条，落在所选范围内 {selected} 条）；更早的记录按保留策略已清理，不参与统计。':
+    'Source: covers the runs kept on disk by the retention policy (limit {retentionRuns}, {scanned} read now, {selected} in the selected range); older records were pruned and are not included.',
+  '数据来源：历史记录读取不完整（{reason}），本次只统计了可读到的运行；结论可能不完整。':
+    'Source: history could not be read in full ({reason}); only readable runs were counted, so the result may be incomplete.',
+  索引格式无法识别: 'Index format not recognized',
+  '有 {missing} 条记录文件丢失': '{missing} record files are missing',
+  '跳过 {skipped} 条损坏记录': 'Skipped {skipped} corrupt records',
+  历史记录读取失败: 'Failed to read history',
+  读取失败: 'read failed',
   '所选范围内没有运行记录，暂时无法统计。': 'No runs in the selected range; stats are unavailable.',
   '{from} 至 {to}': '{from} to {to}',
   '正在统计…': 'Crunching numbers…',
@@ -902,19 +924,16 @@ const EN = {
   '{n} 小时': '{n} hours',
   '{n} 分钟': '{n} minutes',
   '（还没有模板，先去工作流里建一份）': '(No templates yet. Create one under Workflows first.)',
-  '当前改动还没保存，切换会丢失。继续？': 'The current changes are unsaved and will be lost. Continue?',
   触发器需要一个名字: 'The trigger needs a name',
   先选一个工作流模板: 'Pick a workflow template first',
   '这次没有启动：{reason}': 'Not started: {reason}',
   '已启动运行 {id}': 'Started run {id}',
   那次运行已经结束了: 'That run has already finished',
   已请求停止: 'Stop requested',
-  '删除触发器「{name}」？运行记录不会被删除。': 'Delete trigger "{name}"? Run history is kept.',
   开关: 'State',
   已启用: 'Enabled',
   已停用: 'Disabled',
   调度: 'Scheduler',
-  '运行中（桌面端）': 'Active (desktop app)',
   上次: 'Last run',
   还没跑过: 'Never run',
   原因: 'Reason',
@@ -922,7 +941,6 @@ const EN = {
   '模板已不存在，触发会被拒绝': 'The template is gone; firing will be refused',
   '执行者已卸载：{list}': 'Executors no longer installed: {list}',
   最近失败: 'Recent failures',
-  '当前改动还没保存，新建会丢失。继续？': 'The current changes are unsaved and will be lost. Continue?',
   未挂起: 'Not armed',
   进行中: 'Running',
   失败: 'Failed',
@@ -949,13 +967,11 @@ const EN = {
   每多少秒: 'Every (seconds)',
   '最小 60 秒。桌面端在跑的时候才生效。': 'Minimum 60 seconds. Only active while the desktop app is running.',
   监听路径: 'Paths to watch',
-  '一行一个：src/、package.json（相对工作目录）':
-    'One per line: src/, package.json (relative to the working directory)',
-  '相对路径按这次运行的工作目录解析；目录不递归。':
-    "Relative paths resolve against the run's working directory; directories are not watched recursively.",
+  '一行一个：src/、package.json（相对运行目录）':
+    'One per line: src/, package.json (relative to the run directory)',
   '去抖（秒）': 'Debounce (seconds)',
-  '相对路径按这次运行的工作目录解析；默认递归子目录。':
-    'Relative paths resolve against this run’s working folder; subfolders are watched recursively by default.',
+  '相对路径按运行目录解析；默认递归子目录。':
+    'Relative paths resolve against the run directory; subdirectories are included by default.',
   递归监听子目录: 'Watch subfolders recursively',
   '已设置口令；留空表示保持不变。': 'A secret is set; leave blank to keep it.',
   '保存后会清除口令。': 'The secret will be cleared when you save.',
@@ -984,12 +1000,8 @@ const EN = {
   '上一次运行被打断：已完成 {reuse} 个节点，还有 {rest} 个没跑完。':
     'The last run was interrupted: {reuse} nodes finished, {rest} left.',
   '有 {n} 次运行被打断，可以接着执行。': '{n} runs were interrupted and can be continued.',
-  '「{id}」在中断时正在执行，重跑可能重复写入文件。确认继续？':
-    '"{id}" was running when the process died; re-running it may write the same files twice. Continue?',
   '没有需要继续的部分。': 'Nothing left to continue.',
   '已恢复为运行 {id}。': 'Resumed as run {id}.',
-  '忽略这次恢复？运行会保持失败记录，产出文件不会回滚。':
-    'Ignore this recovery? The run stays failed and produced files are not rolled back.',
   '可安全重跑（崩溃恢复时自动重试）': 'Safe to re-run (retried automatically after a crash)',
   '只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。':
     'Only tick read-only or naturally idempotent steps. Un-ticked steps need confirmation after an interruption.',
@@ -1012,8 +1024,6 @@ const EN = {
     'Inspect the upstream output and choose the true or false side',
   把已有文件交给下游任务读: 'Give existing files to downstream tasks',
   要求上游任务交付这些文件: 'Require the upstream task to deliver these files',
-  '当前修改还没保存，清空会丢失。继续？': 'The current changes are unsaved and will be lost. Continue?',
-  文件输入只能连到任务节点: 'File input can only connect to a task node',
   '连到「成立」一侧': 'Connect to the "true" side',
   '连到「不成立」一侧': 'Connect to the "false" side',
   成立: 'True',
@@ -1024,9 +1034,41 @@ const EN = {
   这条边已经存在: 'This connection already exists',
   这条边会让流程成环: 'This connection would create a cycle',
   这个节点已经属于另一个条件分支: 'This node already belongs to another conditional branch',
+  '{kind}不能作为起点': '{kind} cannot be the source',
+  '{kind}没有入口': '{kind} has no input',
+  文件输入只能连到任务或子工作流节点: 'File inputs can only connect to task or subflow nodes',
+  '{kind}只能由任务节点连入': 'Only a task node can connect into {kind}',
+  汇合只能连到任务节点: 'A join can only connect to a task node',
+  子工作流只能由任务或文件输入连入: 'A subflow can only be connected from a task or file input',
+  子工作流只能连到任务节点: 'A subflow can only connect to a task node',
+  '「{label}」 依赖的 {dep} 不存在': '"{label}" depends on {dep}, which does not exist',
+  '「{label}」 连到了自己': '"{label}" connects to itself',
+  '「{label}」 还没有写任务说明': '"{label}" has no task instructions yet',
+  '「{label}」 的分支来源不是条件节点': '"{label}" has a branch source that is not a condition node',
+  '「{label}」 没有连到条件节点': '"{label}" is not connected to a condition node',
+  '「{label}」 同时依赖汇合与其它节点：汇合策略只能作用于它收拢的分支':
+    '"{label}" depends on a join and other nodes at once; a join policy can only apply to the branches it gathers',
+  '「{label}」 只能连一个上游任务': '"{label}" can only depend on one upstream task',
+  '「{label}」 的上游必须是任务节点': '"{label}" must depend on a task node',
+  '「{label}」 还没填要匹配的内容': '"{label}" has no value to match yet',
+  '「{label}」 还没有连出分支': '"{label}" has no outgoing branch yet',
+  '「{label}」 必须且只能连一个任务': '"{label}" must depend on exactly one task',
+  '「{label}」 还没选验证者': '"{label}" has no verifier selected yet',
+  '「{label}」 不能有上游': '"{label}" cannot have upstream dependencies',
+  '「{label}」 还没填文件': '"{label}" has no files yet',
+  '「{label}」 没有连到任务': '"{label}" is not connected to a task',
+  '「{label}」 还没有连到任务': '"{label}" is not connected to a task yet',
+  '「{label}」 只能连到任务节点': '"{label}" can only connect to a task node',
+  '子工作流「{label}」 还没有选择要引用的模板': 'Subflow "{label}" has no template selected yet',
+  '「{label}」 的上游只能是任务或文件输入节点': '"{label}" can only depend on a task or file input node',
+  '子工作流「{label}」 还没有连到任务': 'Subflow "{label}" is not connected to a task yet',
+  '子工作流「{label}」 只能连到任务节点': 'Subflow "{label}" can only connect to a task node',
+  '「{label}」 至少要连两个上游任务': '"{label}" needs at least two upstream tasks',
+  '「{label}」 的成功数量要落在 1..{max}': '"{label}" success count must be within 1..{max}',
+  '流程成环：{path}': 'Cycle detected: {path}',
+  '节点 id 重复：{id}': 'Duplicate node id: {id}',
+  '{id} 没有标题': '{id} has no title',
   工作流模板: 'Workflow templates',
-  '还没有模板。点「新建」从一张空白画布开始。':
-    'No templates yet. Click "New" to start from an empty canvas.',
   工作流画布: 'Workflow canvas',
   '添加一个任务节点开始，或者从左侧选择一份模板。':
     'Add a task node to start, or pick a template on the left.',
@@ -1055,6 +1097,8 @@ const EN = {
   缩小: 'Zoom out',
   未保存: 'Unsaved',
   有未保存的修改: 'Unsaved changes',
+  '切换语言会重新加载界面，当前视图未保存的修改会丢失。':
+    'Changing the language reloads the interface; unsaved changes in the current view will be lost.',
   确认操作: 'Confirm',
   撤销共享: 'Revoke share',
   '正在使用它的运行会被取消；已经产生的产物不会回滚。':
@@ -1068,8 +1112,6 @@ const EN = {
   'Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。':
     "Harnesses can read and write any file outside the workspace, effectively handing this machine's file permissions to the model; applies only to this run.",
   仍然运行: 'Run anyway',
-  '与它相连的线会一起删除；这一步已经产生的产物与运行记录不会回滚。':
-    'Connected edges are removed too; artifacts and run records already produced are not rolled back.',
   '下游会重新执行，可能重复写入文件；已完成的上游会直接复用。':
     'Downstream tasks run again and may write the same files twice; completed upstream tasks are reused as-is.',
   删除模板: 'Delete template',
@@ -1117,11 +1159,9 @@ const EN = {
   '你修改了触发器配置，离开后这些修改会丢失。': 'You changed this trigger; leaving will discard the changes.',
   '已保存当前修改，正在启动': 'Saved your changes, starting now',
   '（未检测到）': ' (not detected)',
-  '有未保存的修改，关闭会丢失。确定关闭？': 'There are unsaved changes. Close anyway?',
   '任务 1': 'Task 1',
   未命名工作流: 'Untitled workflow',
   '{n} 个节点': '{n} nodes',
-  '当前修改还没保存，切换会丢失。继续？': 'The current changes are unsaved and will be lost. Continue?',
   '上游输出{op}「{value}」时走成立一侧': 'Takes the "true" side when the upstream output {op} "{value}"',
   还没有填写文件: 'No files yet',
   '由 {who} 复核，最多改 {n} 版': 'Reviewed by {who}, up to {n} revisions',
@@ -1145,7 +1185,7 @@ const EN = {
   '检查的任务：{name}': 'Checks task: {name}',
   '还没有连接上游任务：从上游任务拉一条线到这个节点。':
     'No upstream task yet: drag a line from a task into this node.',
-  '一行一个，相对工作目录。': 'One per line, relative to the working directory.',
+  '一行一个，相对运行目录。': 'One per line, relative to the run directory.',
   验证者: 'Verifier',
   '验证者最好不是执行者本人。': 'The verifier should be someone other than the executor.',
   最多尝试次数: 'Max attempts',
@@ -1164,7 +1204,6 @@ const EN = {
   '这个任务带有直接执行条件（{ref} {op}「{value}」）。':
     'This task has a direct condition ({ref} {op} "{value}").',
   删除节点: 'Delete node',
-  '删除节点「{name}」？与它相连的线也会一起删除。': 'Delete node "{name}"? Its connections are removed too.',
   模板设置: 'Template settings',
   新建模板: 'New template',
   整体目标: 'Overall goal',
@@ -1193,16 +1232,12 @@ const EN = {
   '这个节点没有对应的任务，不能单独重跑。': 'This node has no matching task and cannot be re-run alone.',
   重跑被验证的任务: 'Re-run the verified task',
   重跑节点: 'Re-run node',
-  '{label}「{name}」以及它下游的所有节点？已完成的上游会直接复用。':
-    '{label} "{name}" and all downstream nodes? Completed upstream work is reused.',
   模板需要一个名字: 'The template needs a name',
   已保存: 'Saved',
   运行参数: 'Run parameters',
   '这些值会替换模板里的 {{参数名}}。': 'These values replace {{name}} placeholders in the template.',
   开始运行: 'Start run',
-  '删除模板「{name}」？运行记录不会被删除。': 'Delete template "{name}"? Run history is kept.',
   已删除: 'Deleted',
-  '当前修改还没保存，新建会丢失。继续？': 'The current changes are unsaved and will be lost. Continue?',
 
   /* ── 隔离与权限（C02） ─────────────────────────────── */
   隔离与权限: 'Isolation & permissions',
@@ -1234,9 +1269,6 @@ const EN = {
   '本机机制不支持网络隔离，这一项不会生效。':
     'The available mechanism does not isolate the network; this setting has no effect.',
   读取不受限: 'reads unrestricted',
-  '当前未启用。': 'Currently disabled.',
-  '本机可用：{mechanism}；隔离维度：{levels}；读取范围：{read}。{prefix}':
-    'Available on this machine: {mechanism}; isolation levels: {levels}; read scope: {read}. {prefix}',
 
   /* ── 跨项目共享（C02） ─────────────────────────────── */
   跨项目共享: 'Cross-project sharing',
@@ -1247,8 +1279,8 @@ const EN = {
   共享给: 'Share with',
   共享路径: 'Paths',
   '浏览…': 'Browse…',
-  '只读浏览本项目工作目录；链接与 .icolink 不会列出。':
-    'Read-only browse of this project’s workspace; links and .icolink are not listed.',
+  '只读浏览本项目目录；链接与 .icolink 不会列出。':
+    "Read-only browse of this project's directory; symlinks and .icolink are not listed.",
   上一级: 'Up',
   加入当前目录: 'Add current folder',
   加入选中的文件: 'Add selected files',
@@ -1266,7 +1298,7 @@ const EN = {
   这个路径已经在列表里了: 'That path is already in the list',
   '一次最多共享 8 个路径': 'At most 8 paths per share',
   '已加入 {n} 个路径': 'Added {n} path(s)',
-  '每行一个，相对本项目工作目录': "One per line, relative to this project's working directory",
+  '每行一个，相对本项目目录': "One per line, relative to this project's directory",
   共享备注: 'Sharing note',
   建立共享: 'Create share',
   '还没有共享。': 'No shares yet.',
@@ -1278,21 +1310,17 @@ const EN = {
   '先选一个目标项目。': 'Choose a target project first.',
   '至少写一个共享路径。': 'Enter at least one path to share.',
   已建立共享: 'Share created',
-  '撤销对「{name}」的共享？正在使用它的运行会被取消。':
-    'Revoke sharing with "{name}"? Runs currently using it will be cancelled.',
   已撤销共享: 'Share revoked',
   '撤销后取消的运行：{count} 个': 'Runs cancelled by the revoke: {count}',
 
   /* ── MCP 客户端权限（C02） ─────────────────────────── */
   'MCP 客户端': 'MCP clients',
-  '每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 为了兼容旧版拥有全部权限且不额外确认；建议给每个接入方建一个独立客户端，从最小权限开始。':
-    'Each client is an independent permission set: which harnesses, projects and actions it may use. The built-in default keeps full access without extra confirmation for backward compatibility; create a separate client per integration and start from least privilege.',
   '客户端 id': 'Client id',
   显示名: 'Display name',
   '允许的 Harness': 'Allowed harnesses',
   允许的项目: 'Allowed projects',
   动作: 'Actions',
-  允许的工作区根: 'Allowed workspace roots',
+  授权目录: 'Allowed directories',
   '每行一个；留空 = 跟随全局，不额外收窄': 'One per line; empty follows the global roots without narrowing',
   '配额：活跃任务': 'Concurrent runs',
   '留空 = 默认 8；0 = 不限': 'Empty = default 8; 0 = unlimited',
@@ -1305,8 +1333,6 @@ const EN = {
   配额: 'Quota',
   '活跃 {n} / 每分钟 {m}': 'active {n} / per minute {m}',
   默认: 'Default',
-  'default（内置，全权限，兼容旧版）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 无确认':
-    'default (built-in, full access, kept for backward compatibility): harnesses {h} · projects {p} · modes {m} · actions {a} · quota {quota} · no confirmation',
   读取: 'Read',
   派发: 'Dispatch',
   高风险确认: 'High-risk confirmation',
@@ -1324,13 +1350,9 @@ const EN = {
   '* 或 broadcast,lead': '* or broadcast,lead',
   无: 'None',
   编辑: 'Edit',
-  'default（内置）：全部 Harness、全部项目、全部动作，兼容旧版。':
-    'default (built-in): all harnesses, all projects, all actions, kept for backward compatibility.',
   '正在编辑 {id}；改 id 请新建一个。': 'Editing {id}; create a new client to change the id.',
   '先填客户端 id。': 'Enter a client id first.',
   客户端已保存: 'Client saved',
-  '删除客户端 {id}？该客户端的 MCP 连接会失去权限。':
-    'Delete client {id}? Its MCP connections will lose access.',
   已删除客户端: 'Client deleted',
 
   /* ── 触发器草稿与实时状态（C01-1 / C03-1） ───────────── */
@@ -1364,23 +1386,16 @@ const EN = {
   预演: 'Preview',
   运行预演: 'Run preview',
   去运行: 'Go to run',
-  '{total} 个节点 · {executable} 个可执行 · {conditional} 个条件 · {reviewers} 个复核':
-    '{total} nodes · {executable} executable · {conditional} conditional · {reviewers} reviews',
   并发上限: 'Concurrency cap',
   协作轮数: 'Rounds',
   不限: 'Unlimited',
   已设置: 'Configured',
   沙箱: 'Sandbox',
-  '{mechanism}（{mode}）': '{mechanism} ({mode})',
   未启用: 'Disabled',
   '不可用（{mode}）': 'Unavailable ({mode})',
-  执行者不可用: 'Harness unavailable',
   条件执行: 'Conditional',
   可执行: 'Executable',
   不执行: 'Not executed',
-  '（不可用）': ' (unavailable)',
-  '有执行者当前不可用；运行会在启动时失败或换人。':
-    'Some harnesses are currently unavailable; the run will fail to start or switch executors.',
   从这个出口开始连线: 'Start connecting from this output',
   '已选起点：切到目标节点按 Enter 连接，Escape 取消':
     'Start point selected: move to the target node and press Enter to connect, Escape to cancel',
@@ -1412,8 +1427,6 @@ const EN = {
   需要人工处理: 'Needs a human',
   '这一步没有独立的输出卡片：依赖、状态与产物见本行':
     'This step has no separate output card; dependencies, state and artifacts are on this row',
-  '时间线基于运行快照，最多保留最近 {n} 条事件；完整历史请查看审计记录。':
-    'The timeline is based on the run snapshot and keeps only the latest {n} events; see the audit log for the full history.',
   加载更早的事件: 'Load earlier events',
   '正在加载…': 'Loading…',
   '时间线已加载 {n} 条；快照只带最近 24 条，更早的完整历史见审计记录。':
@@ -1441,8 +1454,6 @@ const EN = {
   重试与复核: 'Retry & review',
   输入与产物: 'Inputs & artifacts',
   '小地图：点击定位': 'Minimap: click to jump',
-  '删除选中的 {n} 个节点？与它们相连的线也会一起删除。':
-    'Delete the {n} selected nodes? Their edges will be removed too.',
   '已选 {n} 个节点；拖动任一选中节点会一起移动，Delete 会一起删除。':
     '{n} nodes selected; dragging any of them moves the group, and Delete removes them together.',
   '这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。':
@@ -1487,7 +1498,6 @@ const EN = {
   '正在监听 {n} 个路径{scope}。': 'Watching {n} path(s){scope}.',
   '（含子目录）': ' (including subdirectories)',
   '（仅根目录）': ' (root only)',
-  '等待外部调用 /fire。': 'Waiting for an external call to /fire.',
   '不自动触发，只在你点「立即触发」时执行。': 'Does not run automatically; only when you click "Fire now".',
   '绑定的模板已不存在，触发会被拒绝。': 'The bound template no longer exists; triggers will be rejected.',
   '事件被去重：同一事件在去抖窗口内只算一次。':
@@ -1587,26 +1597,26 @@ const EN = {
 
   /* ── UI-06：首次使用向导 ─────────────────────────────── */
   '第一次用 icolink？': 'First time with icolink?',
-  '花一分钟：选工作目录、确认执行者、了解目录边界，再跑第一个任务。':
-    'Take one minute: pick a workspace, confirm a harness, learn the directory boundary, then run your first task.',
+  '花一分钟：选运行目录、确认执行者、了解目录边界，再跑第一个任务。':
+    'A minute: pick a run directory, confirm harnesses, learn the boundaries, then run your first task.',
   开始快速开始: 'Start quick start',
   不再显示: "Don't show again",
   快速开始: 'Quick start',
   关闭快速开始: 'Close quick start',
   安全边界: 'Boundaries',
   第一个任务: 'First task',
-  '工作目录是 Agent 真正读写项目的位置；允许目录是它不能越过的边界。两者都不改变操作系统的文件权限。':
-    'The working directory is where the agent actually reads and writes; allowed folders are the boundary it cannot cross. Neither changes OS file permissions.',
+  '运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。':
+    'The run directory is where the agent actually reads and writes the project; allowed directories are the boundary it cannot cross. Neither changes OS file permissions.',
   '例如 D:/Projects/MyProject': 'e.g. D:/Projects/MyProject',
   用默认目录: 'Use default folder',
-  '留空表示沿用当前目录；之后可以在输入框左侧的目录按钮里随时更换。':
-    'Empty keeps the current directory; change it later from the folder button left of the prompt.',
+  '留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。':
+    'Leave empty to keep the current run directory; you can change it anytime from the directory button next to the composer.',
   确认执行者: 'Confirm harnesses',
   'icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。':
     'icolink ships no model: it calls Agent CLIs already installed on this machine. One usable harness is enough to start.',
   了解安全边界: 'Understand the boundaries',
-  '工作目录白名单限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。':
-    'The workspace allowlist limits where the agent starts, not OS-level file access. With the sandbox off, the CLI keeps your user permissions.',
+  '授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。':
+    "Allowed directories limit where the agent starts, not file access at the OS level. With the sandbox off, CLIs still inherit the current user's file permissions.",
   '不隔离（默认）': 'No isolation (default)',
   '只限制运行目录；CLI 继承当前用户权限。':
     'Only the run directory is limited; the CLI inherits your user permissions.',
@@ -1621,12 +1631,12 @@ const EN = {
     'Pick a sample; it will be placed in the prompt and only starts when you press Send. You can also skip running.',
   '跳过，直接开始': 'Skip and start',
   完成并填入任务: 'Finish and fill the task',
-  '重新看一遍工作目录、执行者与安全边界': 'Review the working directory, harnesses and boundaries again',
+  '重新看一遍运行目录、执行者与安全边界': 'Review the run directory, harnesses and boundaries again',
   重新打开: 'Reopen',
   '{n} 个可用。': '{n} usable.',
   '之后可以在设置 → 关于里重新打开快速开始。': 'You can reopen quick start later under Settings → About.',
-  '允许目录最多 8 个，先在工作空间里删一个再添加。':
-    'At most 8 allowed folders; remove one under Workspace before adding another.',
+  '授权目录最多 8 个，先在「运行目录与授权目录」里删一个再添加。':
+    'Up to 8 allowed directories; remove one in "Run directory & allowed directories" first.',
   凭据不一致: 'Credential conflict',
   '已填入默认目录；不存在会退回白名单里的第一项。':
     'Filled the default folder; if it does not exist the first allowed folder is used.',
@@ -1642,8 +1652,8 @@ const EN = {
   '还没有可用执行者：可以先去 Harness 详情页登录，再回来重新检测；也可以跳过，之后再配。':
     'No usable harness yet: sign in from the harness details page, then come back and re-detect; or skip and configure later.',
   '还没有检测到任何执行者。': 'No harness detected yet.',
-  '这个目录不存在或不在允许范围内，换一个再试。':
-    'That folder does not exist or is not allowed; try another one.',
+  '这个目录不存在或不在授权目录内，换一个再试。':
+    'That directory does not exist or is outside the allowed directories; try another.',
   先看看这个目录: 'Look around this folder',
   '让一个执行者读目录、总结项目；空目录就写一份 README。':
     'Have one agent read the folder and summarise the project; write a README if it is empty.',
@@ -1666,8 +1676,6 @@ const EN = {
     'Examples become new templates; existing templates are not changed.',
   使用这个示例: 'Use this example',
   '已从示例创建「{name}」': 'Created "{name}" from an example',
-  '当前修改还没保存，使用示例会丢失。继续？':
-    'Your changes are not saved; using an example will discard them. Continue?',
   '还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。':
     'No usable harness yet: sign in or add one from the harness details page, then come back.',
   帮助: 'Help',
@@ -1677,8 +1685,8 @@ const EN = {
   三个词: 'Three terms',
   '本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。':
     'An Agent CLI already installed on this machine. icolink ships no model; it handles orchestration, permissions and records.',
-  '这一次 Agent 真正读写的位置。允许目录是它不能越过的边界；白名单不是操作系统隔离。':
-    'Where this run actually reads and writes. Allowed folders are the boundary it cannot cross; the allowlist is not OS isolation.',
+  '这一次 Agent 真正读写的位置。授权目录是它不能越过的边界；白名单不是操作系统隔离。':
+    'Where this agent actually reads and writes. Allowed directories are the boundary it cannot cross; they are not OS isolation.',
   '广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。':
     'Broadcast, roundtable, relay, lead: how one instruction is split across several agents.',
   常见操作: 'Common tasks',
@@ -1693,8 +1701,8 @@ const EN = {
   'MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。':
     'MCP: let other agents call icolink over local MCP; the built-in identity is read-only.',
   边界: 'Boundaries',
-  '工作目录白名单限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。':
-    'The workspace allowlist limits where the agent starts, not file access; with the sandbox off the CLI keeps your user permissions. Use a restricted account or VM for untrusted agents.',
+  '授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。':
+    "Allowed directories limit the start location, not file access; with the sandbox off, CLIs inherit the current user's permissions. For untrusted agents, use a restricted account or a VM.",
   重新打开快速开始: 'Reopen quick start',
   打开设置: 'Open settings',
   键盘: 'Keyboard',
@@ -1743,6 +1751,318 @@ const EN = {
   打开恢复的运行: 'Open resumed run',
   '{label}失败：{reason}': '{label} failed: {reason}',
   '操作失败：{reason}': 'Action failed: {reason}',
+  运行目录与授权目录: 'Run directory & allowed directories',
+  '运行目录：{path}': 'Run directory: {path}',
+  设置运行目录与授权目录: 'Set run and allowed directories',
+  '选择目录…': 'Choose folder…',
+  '添加目录…': 'Add folder…',
+  '留空会使用授权目录里的第一项。': 'Leave empty to use the first allowed directory.',
+  '还没有授权目录：先在下面填写至少一个。': 'No allowed directories yet: add at least one below.',
+  '在授权目录内。': 'Inside an allowed directory.',
+  '不在授权目录内：保存时会改用授权目录里的第一项。':
+    'Outside the allowed directories: saving will fall back to the first allowed directory.',
+  '在授权目录内，可以继续。': 'Inside an allowed directory; you can continue.',
+  '不在授权目录内：完成快速开始时会把它加入授权目录。':
+    'Outside the allowed directories: finishing setup will add it to the allowed directories.',
+  '授权目录最多 8 个。': 'Up to 8 allowed directories.',
+  项目目录: 'Project directory',
+  '找到 {n} 组设置': 'Found {n} settings section(s)',
+  没有匹配的设置: 'No matching settings',
+  执行选项: 'Run options',
+  '1–12 的整数': 'Whole number, 1–12',
+  更多附件方式: 'More attachment options',
+  添加文件: 'Attach files',
+  会话配置: 'Session setup',
+  '写一条指令，开始这次协作': 'Write a prompt to start this collaboration',
+  '在左侧勾选参与协作的 Harness': 'Pick the harnesses that join on the left',
+  '在左侧确认或调整参与协作的 Harness（可用项已默认勾选）':
+    'Check or adjust the harnesses on the left (available ones are selected by default)',
+  '将并行发送给 {n} 个 Harness': 'Sending in parallel to {n} harnesses',
+  '将发送给 {n} 个 Harness': 'Sending to {n} harnesses',
+  '在下方描述任务；需要时附带材料、调整执行选项':
+    'Describe the task below; attach materials or adjust run options if needed',
+  '点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步':
+    'Click Send or press Enter; switch to Tasks or Timeline to watch each step',
+  当前协作模式: 'Current mode',
+  更多: 'More',
+  '按当前配置立刻创建一次运行（会记入「最近」）':
+    'Start a run with the current config now (recorded in Recent)',
+  只停止正在进行的那一次触发运行: 'Stop only the trigger run that is in progress',
+  '测试（不启动）': 'Test (no run)',
+  '只校验模板、执行者、目录与口令，不创建运行':
+    'Validates template, harnesses, folders and token only; creates no run',
+  '启用状态随「保存」生效。': 'Enabled state takes effect on Save.',
+  收起配置面板: 'Collapse settings panel',
+  展开配置面板: 'Expand settings panel',
+  '{mode} · 已选 {n}': '{mode} · {n} selected',
+  '上次 · {state}': 'Last · {state}',
+  配置面板: 'Settings panel',
+  节点: 'Node',
+  先在画布上选择一个节点: 'Select a node on the canvas first',
+  手动填写模型名: 'Enter a model name manually',
+  新建自动化步骤: 'New automation steps',
+  快速开始步骤: 'Setup steps',
+  运行结果: 'Run results',
+
+  /* ── A-10：服务端静态原因、材料/失败说明与触发器跳过原因 ── */
+  '所有节点都在条件不成立的一侧，本次没有执行任何任务':
+    'Every node was on the false side of its condition; no task ran',
+  上次退出时没有收尾: 'The previous session exited without finishing this run',
+  '依赖运行已完成，开始执行': 'Dependency runs finished; starting now',
+  '预算用尽，已按降级策略跳过最终汇总':
+    'Budget exhausted; final synthesis was skipped under the degrade policy',
+  没有可汇总的有效产出: 'No usable output to synthesize',
+  汇总已取消: 'Synthesis cancelled',
+  '进程中断，准备恢复': 'Process interrupted; preparing recovery',
+  '严格引用模式下，结论仍未引用输入材料':
+    'Even under strict citation mode, the conclusion does not cite the input materials',
+  '本次结论没有引用输入材料（设置里可改为严格模式）':
+    'The conclusion does not cite the input materials (strict mode is available in settings)',
+  编排失败: 'Orchestration failed',
+  解析队列已满: 'The extraction queue is full',
+  '解析跑完了，但没有可信正文（常见于扫描件、只嵌入字体的 PDF）':
+    'Parsing finished but produced no trustworthy text (common for scans or font-embedded PDFs)',
+  '这类文件不做文本抽取，只能把原文件路径交给 Harness':
+    'This file type is not text-extracted; only the original path is given to the harness',
+  '超过单份解析预算，没有尝试抽取': 'Exceeds the per-file extraction budget; extraction was not attempted',
+  '这一批的解析预算已经用完，没有轮到它': 'The batch extraction budget ran out before this file',
+  解析线程崩溃: 'Extraction worker crashed',
+  '解析池忙，本次没有排上': 'Extraction pool is busy; this file was not processed',
+  解析被取消: 'Extraction was cancelled',
+  '正文抽出来了，但纯文本副本没写成': 'Text was extracted but the plain-text copy was not written',
+  '本机没有 OCR 引擎；图片按原文件交给支持图片输入的 Harness':
+    'No OCR engine on this machine; the image is passed as a file to a vision-capable harness',
+  'OCR 跑完了，但没有识别出文字（模糊、纯图形或语言包不匹配）':
+    'OCR finished but recognized no text (blurry, graphic-only, or missing language data)',
+  'OCR 引擎出错': 'OCR engine failed',
+  '本次上传的 OCR 张数已用完；这张按原文件交给支持图片输入的 Harness':
+    'The OCR quota for this upload is used up; this image is passed as a file to a vision-capable harness',
+  这份材料没有可用的原文件: 'This material has no usable source file',
+  '工作目录不可用，拒绝读取材料文件': 'The working directory is unavailable; material files cannot be read',
+  材料文件不存在或不可读: 'The material file is missing or unreadable',
+  '材料文件不在工作目录内，拒绝读取': 'The material file is outside the working directory; reading refused',
+  材料不是普通文件: 'The material is not a regular file',
+  这份材料没有可查看的正文: 'This material has no viewable text',
+  正文读取失败: 'Failed to read text',
+  '工作目录不可用，无法确认材料归属':
+    'The working directory is unavailable; material ownership cannot be verified',
+  '材料不在本次运行的工作目录内，未纳入':
+    "The material is outside this run's working directory and was excluded",
+  '文件不存在或不可读（可能已被移动或删除）':
+    'The file is missing or unreadable (it may have been moved or deleted)',
+  '执行超时，可以重试': 'Timed out; you can retry',
+  '找不到可执行命令：检查这个 Harness 的安装与命令配置':
+    'Command not found: check this harness installation and command settings',
+  '权限不足：检查工作目录的读写权限': 'Permission denied: check read/write access to the working directory',
+  '鉴权失败：检查这个 Harness 的密钥或登录状态':
+    'Authentication failed: check this harness key or sign-in state',
+  '参数不被接受：检查这个 Harness 的启动参数': 'Arguments rejected: check this harness launch arguments',
+  '额度或余额不足：充值或换一把有额度的密钥，重试不会有用':
+    'Quota or balance exhausted: top up or use a key with quota; retrying will not help',
+  '输入超过模型的上下文上限：缩短指令或上游材料，或换更大上下文的模型':
+    'Input exceeds the model context limit: shorten the prompt or upstream materials, or use a larger-context model',
+  '模型名不被接受：检查这个 Harness 配置的模型是否存在':
+    'Model name rejected: check that the model configured for this harness exists',
+  这类失败还没有专门的说明: 'No specific explanation for this kind of failure yet',
+  '触发了限流，可以稍后重试': 'Rate limited; try again later',
+  '网络抖动，可以重试': 'Network glitch; you can retry',
+  '执行进程异常退出，可以重试': 'Process exited unexpectedly; you can retry',
+  '没有产出内容，可以重试': 'No output produced; you can retry',
+  可以重试: 'You can retry',
+  '未知错误（不自动重试）': 'Unknown error (no automatic retry)',
+  上一次触发还在启动中: 'The previous trigger is still starting',
+  触发器已停用: 'This trigger is disabled',
+  同一事件已在去抖窗口内触发过: 'This event already fired within the debounce window',
+  '距离上次触发不足 {min} 秒，还要等 {wait} 秒':
+    'Less than {min} seconds since the last trigger; wait {wait} more seconds',
+  '一小时内已触发 {recent} 次，达到上限 {max}':
+    'Triggered {recent} times in the last hour, reaching the limit of {max}',
+  '绑定的模板 {templateId} 已经不存在': 'The bound workflow {templateId} no longer exists',
+  '{keys} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值':
+    '{keys} point to different keys; one of them is stale. This version prefers the value in the store.',
+
+  /* ── A-10 收尾：运行说明 / 触发器原因的稳定 code 模板 ── */
+  '没有可降级的内容，按停止处理': 'Nothing could be degraded; stopping the run',
+  用户未授权追加预算: 'The user did not authorize extra budget',
+  预算用尽: 'Budget exhausted',
+  '{label} 放宽到 {value}': '{label} raised to {value}',
+  '，改动：{changes}': ', changes: {changes}',
+  '，未改参数': ', parameters unchanged',
+  '；分支工作区 {dir}（复制 {copied} 个文件{skipped}）':
+    '; branch workspace {dir} ({copied} files copied{skipped})',
+  '，跳过 {n} 个': ', {n} skipped',
+  '；原运行带了 {count} 份输入材料，本次没有自动继承；需要时请按原路径读取，或重新上传后再发起。':
+    '; the original run carried {count} input files, which were not inherited; read them from the original paths or upload them again if needed.',
+  '（{files} 个文件）': ' ({files} files)',
+  '；{n} 个任务在条件不成立的一侧，本次不执行':
+    '; {n} tasks sit on the false side of a condition and will not run',
+  '进程被中断，已恢复': 'The interrupted run was recovered',
+  没有输出: 'no output',
+  '（试了 {n} 个 Harness）': ' (tried {n} harnesses)',
+  总时长: 'Total duration',
+  '参与 Agent': 'Agents',
+  输出总量: 'Output',
+  并发任务: 'Concurrent tasks',
+  不再开启新的协作轮: 'Do not start new collaboration rounds',
+  '跳过最终汇总，直接用已有产出收尾': 'Skip final synthesis and wrap up with the output so far',
+  '并发降到 1': 'Limit concurrency to 1',
+  不再引入新的执行者: 'Do not introduce new agents',
+  '预算用尽（{why}），已按停止策略结束': 'Budget exhausted ({why}); stopped under the stop policy',
+  '预算用尽（{why}），等待授权继续': 'Budget exhausted ({why}); waiting for authorization to continue',
+  '预算用尽（{label}）：{changes}': 'Budget exhausted ({label}): {changes}',
+  '已授权追加预算：{applied}': 'Extra budget authorized: {applied}',
+  '等待 {count} 个依赖运行结束：{ids}': 'Waiting for {count} dependent runs to finish: {ids}',
+  '第 {index} 个汇总者没给出内容（{error}），正在换人重试':
+    'Summarizer #{index} produced nothing ({error}); trying the next one',
+  '汇总失败：{error}{tried}': 'Synthesis failed: {error}{tried}',
+  '{count} 个任务复核到修改上限仍未通过，需要人工处理：{titles}':
+    '{count} tasks still failed review after the revision limit; manual attention needed: {titles}',
+  '质量检查：{reason}': 'Quality check failed; open the quality report for details.',
+  '{name} 没有产出，接力在这里停下': '{name} produced no output; the relay stopped here',
+  '第 {round} 轮全员给出 [共识]，讨论提前结束':
+    'All participants reached [CONSENSUS] in round {round}; the discussion ended early',
+  '任务「{taskId}」失败，连带 {blocked} 个后续任务未执行':
+    'Task "{taskId}" failed; {blocked} downstream tasks were not run',
+  '任务「{taskId}」改满 {revisions} 次仍未通过复核，已标记为待人工确认':
+    'Task "{taskId}" still failed review after {revisions} revisions; marked as needing manual confirmation',
+  '主管的任务图没有通过校验（{problem}），正在请它修正一次':
+    'The lead task graph failed validation; asking the lead to fix it once',
+  '主管两次都没给出合法的任务图（{why}），已按你的设置退化为广播':
+    'The lead failed twice to produce a valid task graph; falling back to broadcast as configured',
+  '主管两次都没给出合法的任务图：{why}。已停止，未执行任何子任务。如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。':
+    'The lead failed twice to produce a valid task graph. The run was stopped without executing any subtask; set planFallback=broadcast in the request to send the original task to everyone instead.',
+  '续跑计划无法转成任务图：{detail}': 'The resume plan could not be converted into a task graph',
+  '编排失败：{detail}': 'Orchestration failed; see the logs for details.',
+  要求沙箱但无法提供: 'Sandbox isolation was requested but is not available on this machine',
+  要求资源上限但无法提供: 'Resource limits were requested but are not available on this machine',
+  '这些已完成任务的产出文件已经不在了，本次重新执行：{ids}':
+    'These completed tasks no longer have their output files; re-running them now: {ids}',
+  '有 {count} 个复用文件缺失（{paths}），已从材料清单里移除':
+    '{count} reused files are missing ({paths}); removed from the material list',
+  '复用 {done} 个已完成任务{files}，继续执行 {todo} 个未完成任务{skipped}':
+    'Reused {done} completed tasks{files}; continuing with {todo} unfinished tasks{skipped}',
+  '恢复：{reason}': 'Recovered: {reason}',
+  '分支自 {parentId}{changes}{workspace}{carry}': 'Branched from {parentId}{changes}{workspace}{carry}',
+  '这次运行还没拆解出任务，直接重新发起即可':
+    'This run was interrupted before any task was planned; start it again',
+  '已经自动恢复过 {attempt} 次，再崩一次就不再自动重试':
+    'Already auto-recovered {attempt} times; one more crash and it will not retry automatically',
+  '任务「{tasks}」在中断时正在执行，无法确定是否已写入文件':
+    'Task(s) "{tasks}" were running when interrupted; it is unknown whether their files were written',
+  '任务「{tasks}」的结束原因无法自动判断':
+    'The end state of task(s) "{tasks}" could not be determined automatically',
+  '任务「{tasks}」在中断前已经失败，重跑前请先确认原因':
+    'Task(s) "{tasks}" had already failed before the interruption; check the cause before re-running',
+  '被中断的任务已标记可重跑，继续执行剩余 {total} 个节点':
+    'Interrupted tasks are marked safe to re-run; continuing with the remaining {total} nodes',
+  '继续执行剩余 {pending} 个节点（已复用的成果不重跑）':
+    'Continuing with the remaining {pending} nodes (reused output is not re-run)',
+  '所有节点都已完成，没有需要恢复的部分': 'All nodes are already complete; nothing to recover',
+  '定时触发（每 {sec} 秒）': 'Scheduled trigger (every {sec} seconds)',
+  '文件变化：{path}': 'File changed: {path}',
+  '无法监听 {target}：路径不存在或不可访问':
+    'Cannot watch {target}: the path does not exist or is not accessible',
+  '无法监听 {target}：没有可用的工作区范围': 'Cannot watch {target}: no workspace scope is available',
+  '无法监听 {target}：不在授权的工作区范围内':
+    'Cannot watch {target}: outside the authorized workspace scope',
+  '监听 {target} 出错：{error}': 'Error watching {target}: {error}',
+  '无法监听 {target}：{error}': 'Cannot watch {target}: {error}',
+  手动触发: 'Manual trigger',
+  桌面端手动触发: 'Manual trigger from the desktop app',
+  '目录过多或层级过深，只监听了前 {dirs} 个目录（上限 {maxDirs} 个 / 深度 {maxDepth}）':
+    'Too many directories or too deep; only the first {dirs} directories are watched (limit {maxDirs} dirs / depth {maxDepth})',
+  '预算用尽，已按降级策略用已有产出收尾（接力未跑完）':
+    'Budget exhausted; wrapped up with the output so far under the degrade policy (relay did not finish)',
+  '预算用尽，已按停止策略用已有产出收尾（接力未跑完）':
+    'Budget exhausted; wrapped up with the output so far under the stop policy (relay did not finish)',
+  用户放弃了恢复: 'The user dismissed recovery',
+  上次退出时这次运行没有收尾: 'The previous session exited without finishing this run',
+  进程异常退出后自动恢复: 'Auto-recovered after the process exited unexpectedly',
+
+  /* ── 第三轮审计修复 B-01 ~ B-07：质量/续跑/材料/事件/自检模板 ── */
+  '{missing} 个历史成果文件已不存在{action}': '{missing} historical output files no longer exist{action}',
+  '，{n} 个任务将重新执行': ', {n} tasks will be re-run',
+  '，已从材料清单移除': ', removed from the material list',
+  '这次运行没有任务图，无法按任务续跑': 'This run has no task graph and cannot be resumed by task',
+  '这次运行只记录了前 {tasks} 个任务，另外 {truncated} 个没有存下来，无法安全续跑':
+    'Only the first {tasks} tasks of this run were recorded; {truncated} more were not saved, so it cannot be resumed safely',
+  '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分':
+    'All remaining tasks sit on the false side of their conditions; nothing needs to run',
+  '所有任务都已完成，没有需要继续的部分': 'All tasks are already complete; there is nothing to continue',
+  '任务「{taskId}」没有条件求值记录（上游「{whenRef}」不会重跑），请连同条件上游一起重跑':
+    'Task "{taskId}" has no condition evaluation record (upstream "{whenRef}" will not re-run); re-run the conditional upstream together with it',
+  '任务「{taskId}」依赖的「{dep}」既没有完成，也不在可以重跑的列表里':
+    'Task "{taskId}" depends on "{dep}", which is neither complete nor in the re-run list',
+  '任务依赖成环：{path}': 'Task dependencies form a cycle: {path}',
+  '有 {count} 个任务失败：{ids}': '{count} tasks failed: {ids}',
+  '有 {count} 个任务因上游失败未执行': '{count} tasks were not run because upstream failed',
+  '任务 {taskId} 要求独立复核，但复核未完成':
+    'Task {taskId} requires independent review, but the review was not completed',
+  '任务 {taskId} 声明要产出 {files}，但没有记录到这些文件':
+    'Task {taskId} declared output files {files}, but none were recorded',
+  '任务 {taskId} 已完成但输出为空': 'Task {taskId} completed with empty output',
+  '任务 {taskId} 的产出没有被追踪到（目录不可读或过大），来源未知':
+    'Output of task {taskId} was not tracked (directory unreadable or too large); origin unknown',
+  '任务 {prev} 与任务 {taskId} 的输出开头完全相同，疑似重复内容':
+    'Task {prev} and task {taskId} have identical output openings; likely duplicated content',
+  '{owners} 都声明要产出 {file}，可能互相覆盖':
+    '{owners} all declare output {file}; they may overwrite each other',
+  '未知的解析状态「{status}」': 'Unknown extraction status "{status}"',
+  '内容实际是 {mediaType}，不是文本；已按原文件处理':
+    'The content is actually {mediaType}, not text; kept as an original file',
+  '图片不做 OCR，会按原始文件交给支持图片输入的 Harness':
+    'Images are not OCRed; the original file is passed to a harness that supports image input',
+  排队派发: 'Queued',
+  开始执行: 'Started',
+  开始汇总: 'Synthesis started',
+  汇总换人重试: 'Synthesis retry',
+  用户取消: 'Cancelled by user',
+  预算降级: 'Budget degraded',
+  上次退出时未收尾: 'Orphaned by previous exit',
+  状态回退被拒绝: 'State regression rejected',
+  总时长超时: 'Hard timeout',
+  空闲超时: 'Idle timeout',
+  终止超时: 'Termination timeout',
+  输出超过原始字节上限: 'Raw output byte limit exceeded',
+  输出超过字数上限: 'Output character limit exceeded',
+  进程被信号终止: 'Process killed by signal',
+  'Harness 未就绪': 'Harness not ready',
+  进程非零退出: 'Non-zero exit code',
+  指令过长: 'Prompt too long',
+  调用参数不合法: 'Invalid invocation',
+  资源上限不可用: 'Resource limits unavailable',
+  工作目录授权失效: 'Working directory authorization expired',
+  无法启动进程: 'Failed to spawn process',
+  找不到命令: 'Command not found',
+  进程错误: 'Process error',
+  已恢复: 'Recovered',
+  等待人工确认: 'Waiting for manual confirmation',
+  无需恢复: 'Nothing to recover',
+  已忽略恢复: 'Recovery dismissed',
+  恢复失败: 'Recovery failed',
+  '自动触发不会跑；「立即触发」仍可人工跑一次（不会重新启用自动触发）':
+    'Automatic triggering will not run; "Trigger now" still works manually (without re-enabling automatic triggering)',
+  权限与模板: 'Permissions and workflow',
+  '{tasks} 个任务 · 执行者 {harnesses} · 模式 {mode}': '{tasks} tasks · harnesses {harnesses} · mode {mode}',
+  要求隔离但本机做不到: 'Isolation was requested but is not available on this machine',
+  当前设置无法启动这个工作流: 'This workflow cannot be started with the current trigger settings',
+  文件触发器没有配置路径: 'This file trigger has no configured paths',
+  '监听路径 {target}': 'Watch path {target}',
+  'webhook 口令': 'Webhook secret',
+  '已配置：/fire 必须带匹配的 x-icolink-trigger-secret':
+    'Configured: /fire must include the matching x-icolink-trigger-secret header',
+  '未配置：知道地址就能触发': 'Not configured: anyone who knows the URL can trigger it',
+  最近一次事件: 'Latest event',
+  '{eventId} · {at}（同一 eventId 在 600 秒内只跑一次）':
+    '{eventId} · {at} (the same eventId runs only once within 600 seconds)',
+  本进程内还没有收到过事件: 'No events received in this process yet',
+  '每 {everySec} 秒；只在桌面端常驻时生效':
+    'Every {everySec} seconds; only active while the desktop app is running',
+  递归: 'recursive',
+  '；Linux 回退实现最多 512 个目录 / 深度 8，超出会记录':
+    '; Linux fallback watches at most 512 directories / depth 8; truncation is recorded',
+  '{path}（{scope}{linuxNote}）': '{path} ({scope}{linuxNote})',
+  监听路径不可用: 'The watch path is unavailable',
 };
 
 let locale = 'zh';

@@ -90,18 +90,18 @@ function findCycle(pending, byId) {
  *
  * `ok: false` 时 `problems` 说明原因，调用方应当停下来给用户看，而不是硬跑。
  */
-function rejectPlan(kind, detail) {
-  return { ok: false, tasks: [], completed: [], artifacts: [], problems: [{ kind, detail }] };
+function rejectPlan(kind, detail, params = {}) {
+  return { ok: false, tasks: [], completed: [], artifacts: [], problems: [{ kind, detail, params }] };
 }
 
-function nothingToResume({ completed, skipped, detail }) {
+function nothingToResume({ completed, skipped, detail, params = {} }) {
   return {
     ok: false,
     tasks: [],
     completed,
     artifacts: [...new Set(completed.flatMap((item) => item.artifacts))],
     skipped,
-    problems: [{ kind: 'nothing_to_resume', detail }],
+    problems: [{ kind: 'nothing_to_resume', detail, params }],
   };
 }
 
@@ -192,6 +192,7 @@ function prunePending({ pending, byId, skippedByCondition, problems }) {
         kind: 'condition_unverified',
         taskId: id,
         detail: `任务「${id}」没有条件求值记录（上游「${task.when.ref}」不会重跑），请连同条件上游一起重跑`,
+        params: { taskId: id, whenRef: task.when.ref },
       });
     }
   }
@@ -225,6 +226,7 @@ function planTask(task, { id, pending, completedById, conditionDecided, problems
       kind: 'missing_dependency',
       taskId: id,
       detail: `任务「${id}」依赖的「${dep}」既没有完成，也不在可以重跑的列表里`,
+      params: { taskId: id, dep },
     });
   }
 
@@ -295,6 +297,7 @@ export function buildResumePlan(run, { demote = [] } = {}) {
     return rejectPlan(
       'graph_truncated',
       `这次运行只记录了前 ${tasks.length} 个任务，另外 ${run.graph.truncated} 个没有存下来，无法安全续跑`,
+      { tasks: tasks.length, truncated: Number(run.graph.truncated) || 0 },
     );
   }
 
@@ -309,12 +312,18 @@ export function buildResumePlan(run, { demote = [] } = {}) {
       detail: skipped.length
         ? '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分'
         : '所有任务都已完成，没有需要继续的部分',
+      params: { variant: skipped.length ? 'skipped' : 'done' },
     });
   }
 
   const cycle = findCycle(pending, byId);
   if (cycle.length) {
-    problems.push({ kind: 'cycle', detail: `任务依赖成环：${cycle.join(' → ')}`, taskIds: cycle });
+    problems.push({
+      kind: 'cycle',
+      detail: `任务依赖成环：${cycle.join(' → ')}`,
+      taskIds: cycle,
+      params: { path: cycle.join(' → ') },
+    });
   }
 
   const conditionDecided = prunePending({ pending, byId, skippedByCondition, problems });
@@ -324,6 +333,7 @@ export function buildResumePlan(run, { demote = [] } = {}) {
       completed,
       skipped: [...skippedByCondition],
       detail: '剩下的任务都在条件不成立的一侧，本次没有需要执行的部分',
+      params: { variant: 'skipped' },
     });
   }
 

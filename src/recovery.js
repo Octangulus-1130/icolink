@@ -4,6 +4,7 @@ import { HttpError } from './security.js';
 import { atomicWriteJson } from './util.js';
 import { pidAlive } from './store.js';
 import { isTerminal } from './status.js';
+import { notePatch } from './note-parts.js';
 
 /**
  * 工作流自动恢复（A-406）。
@@ -128,11 +129,37 @@ export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() 
  * 可恢复性判定（纯函数）。
  *
  * @returns {{action: 'auto'|'manual'|'nothing', reuse: string[], pending: string[],
- *   interrupted: string[], failed: string[], blocked: string[], reason: string}}
+ *   interrupted: string[], failed: string[], blocked: string[], reason: string,
+ *   reasonCode: string, reasonParams: object}}
  *   - `auto`：没有任何未知状态的节点，可以直接续跑；
  *   - `manual`：有节点在崩溃瞬间正在执行、或已经失败，需要人确认后才重跑；
  *   - `nothing`：没有可继续的部分（全完成，或压根还没拆解任务）。
  */
+/** 自动续跑的一句说明与稳定 code（A-10 收尾）：独立函数，避免判定函数变复杂。 */
+function autoResumeReason(interruptedCount, pendingCount) {
+  if (interruptedCount > 0) {
+    const total = pendingCount + interruptedCount;
+    return {
+      reason: `被中断的任务已标记可重跑，继续执行剩余 ${total} 个节点`,
+      reasonCode: 'recovery_resume_interrupted',
+      reasonParams: { total, pending: pendingCount },
+    };
+  }
+  return {
+    reason: `继续执行剩余 ${pendingCount} 个节点（已复用的成果不重跑）`,
+    reasonCode: 'recovery_resume_pending',
+    reasonParams: { total: pendingCount, pending: pendingCount },
+  };
+}
+
+/** 恢复结论的结构化字段：外部给的原因按 custom 记，否则沿用计划里的 code。 */
+function recoveryReasonRef(reason, plan) {
+  if (reason) {
+    return { reasonCode: 'recovery_custom', reasonParams: { text: String(reason).slice(0, 120) } };
+  }
+  return { reasonCode: plan.reasonCode || '', reasonParams: plan.reasonParams || {} };
+}
+
 export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
   // 非对象项直接跳过：一份「合法 JSON、错误形状」的检查点不该让整个
   // 恢复列表 500，那样前端连提示条都出不来。
@@ -178,6 +205,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       failed,
       blocked,
       reason: '这次运行还没拆解出任务，直接重新发起即可',
+      reasonCode: 'recovery_no_tasks',
+      reasonParams: {},
     };
   }
 
@@ -191,6 +220,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       failed,
       blocked,
       reason: `已经自动恢复过 ${attempt} 次，再崩一次就不再自动重试`,
+      reasonCode: 'recovery_attempts_exhausted',
+      reasonParams: { attempt },
     };
   }
 
@@ -208,6 +239,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       failed,
       blocked,
       reason: `任务「${unsafe.join('、')}」在中断时正在执行，无法确定是否已写入文件`,
+      reasonCode: 'recovery_unsafe_tasks',
+      reasonParams: { tasks: unsafe.slice(0, 24) },
     };
   }
   if (blocked.length) {
@@ -219,6 +252,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       failed,
       blocked,
       reason: `任务「${blocked.join('、')}」的结束原因无法自动判断`,
+      reasonCode: 'recovery_blocked_tasks',
+      reasonParams: { tasks: blocked.slice(0, 24) },
     };
   }
   if (failed.length) {
@@ -230,6 +265,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       failed,
       blocked,
       reason: `任务「${failed.join('、')}」在中断前已经失败，重跑前请先确认原因`,
+      reasonCode: 'recovery_failed_tasks',
+      reasonParams: { tasks: failed.slice(0, 24) },
     };
   }
   if (pending.length || interrupted.length) {
@@ -240,9 +277,7 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
       interrupted,
       failed,
       blocked,
-      reason: interrupted.length
-        ? `被中断的任务已标记可重跑，继续执行剩余 ${pending.length + interrupted.length} 个节点`
-        : `继续执行剩余 ${pending.length} 个节点（已复用的成果不重跑）`,
+      ...autoResumeReason(interrupted.length, pending.length),
     };
   }
   return {
@@ -253,6 +288,8 @@ export function planRecovery(checkpoint, { maxAutoAttempts = 1 } = {}) {
     failed,
     blocked,
     reason: '所有节点都已完成，没有需要恢复的部分',
+    reasonCode: 'recovery_nothing_to_resume',
+    reasonParams: {},
   };
 }
 
@@ -687,6 +724,8 @@ export class RecoveryManager {
       state: 'resumed',
       fromRunId: run.id,
       reason: reason || plan.reason,
+      // 稳定 code + 参数（A-10 收尾）：界面按当前语言拼恢复说明，不反查中文整句。
+      ...recoveryReasonRef(reason, plan),
       attempt,
       at: new Date().toISOString(),
       // 恢复时重跑的范围：中断的（可能半写）与失败的任务。已完成的上游复用。
@@ -699,7 +738,15 @@ export class RecoveryManager {
     try {
       child = await this.orchestrator.resumeRun(run.id, {
         harnessIds: checkpoint.harnessIds,
-        note: `恢复：${recovery.reason}`,
+        ...notePatch(
+          'run_recovered',
+          {
+            reasonCode: recovery.reasonCode,
+            reasonParams: recovery.reasonParams,
+            reason: recovery.reason,
+          },
+          `恢复：${recovery.reason}`,
+        ),
         recovery,
       });
     } catch (error) {

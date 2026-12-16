@@ -7,6 +7,7 @@
    单窗口应用只有一个实例，所以依赖放在模块作用域是安全的。 */
 
 import { t } from '../../i18n.js';
+import { openSheet, pickDirectory } from '../dom.js';
 
 let ui;
 let state;
@@ -196,6 +197,8 @@ function renderOnboardStep() {
     const value = Number(item.dataset.step);
     item.classList.toggle('is-current', value === step);
     item.classList.toggle('is-done', value < step);
+    if (value === step) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
   }
   if (ui.onboardPrev) ui.onboardPrev.hidden = step === 1;
   if (ui.onboardNext) {
@@ -211,6 +214,20 @@ function renderOnboardStep() {
   }
 }
 
+/** 首次向导第 1 步：说明当前值与授权目录的关系（不代替服务端校验）。 */
+function renderOnboardCwdNote() {
+  if (!ui.onboardCwdNote) return;
+  const value = String(ui.onboardCwd?.value || '').trim();
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
+  if (!value) {
+    ui.onboardCwdNote.textContent = t('留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。');
+    return;
+  }
+  ui.onboardCwdNote.textContent = roots.some((root) => insidePath(value, root))
+    ? t('在授权目录内，可以继续。')
+    : t('不在授权目录内：完成快速开始时会把它加入授权目录。');
+}
+
 function openOnboarding() {
   if (!ui.onboardDialog) return;
   onboardState.step = 1;
@@ -218,13 +235,10 @@ function openOnboarding() {
   onboardState.sample = 'explore';
   const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
   if (ui.onboardCwd) ui.onboardCwd.value = state.cwd || roots[0] || '';
-  if (ui.onboardCwdNote) {
-    ui.onboardCwdNote.textContent = t('留空表示沿用当前目录；之后可以在输入框左侧的目录按钮里随时更换。');
-  }
+  renderOnboardCwdNote();
   if (ui.onboardNote) ui.onboardNote.textContent = '';
   renderOnboardStep();
-  if (typeof ui.onboardDialog.showModal === 'function') ui.onboardDialog.showModal();
-  else ui.onboardDialog.setAttribute('open', '');
+  openSheet(ui.onboardDialog);
   // 打开后把焦点放到第一步的输入框：默认焦点会落在右上角关闭按钮上。
   ui.onboardCwd?.focus();
 }
@@ -246,25 +260,51 @@ function skipOnboarding() {
   closeOnboarding();
 }
 
-async function finishOnboarding() {
-  const cwd = String(ui.onboardCwd?.value || '').trim();
-  const roots = Array.isArray(state.settings?.workspaceRoots) ? [...state.settings.workspaceRoots] : [];
-  let nextRoots = roots;
-  if (cwd && !roots.some((root) => insidePath(cwd, root))) {
-    if (roots.length >= 8) {
-      onboardState.step = 1;
-      ui.onboardCwdNote.textContent = t('允许目录最多 8 个，先在工作空间里删一个再添加。');
-      renderOnboardStep();
-      return false;
-    }
-    nextRoots = [...roots, cwd];
+/** 把向导里填的目录并进授权目录：已有或不需要追加时原样返回。 */
+function onboardRootsWith(cwd, roots) {
+  if (!cwd || roots.some((root) => insidePath(cwd, root))) {
+    return { nextRoots: roots, tooMany: false };
   }
+  if (roots.length >= 8) return { nextRoots: roots, tooMany: true };
+  return { nextRoots: [...roots, cwd], tooMany: false };
+}
+
+function onboardSettingsPatch(roots, nextRoots) {
   const currentMode = state.settings?.sandbox?.mode || 'off';
   const patch = {};
   if (nextRoots.join('\n') !== roots.join('\n')) patch.workspaceRoots = nextRoots;
   if (onboardState.sandboxMode !== currentMode) {
     patch.sandbox = { ...(state.settings?.sandbox || {}), mode: onboardState.sandboxMode };
   }
+  return patch;
+}
+
+function applyOnboardSample(sample) {
+  if (!sample?.prompt) return;
+  ui.prompt.value = sample.prompt;
+  autosizePrompt();
+}
+
+function focusAfterOnboard(sample) {
+  if (sample?.prompt) {
+    ui.prompt.focus();
+    toast(t('快速开始完成。确认执行者后点「发送」才会真正启动。'));
+  } else {
+    toast(t('快速开始完成。'));
+  }
+}
+
+async function finishOnboarding() {
+  const cwd = String(ui.onboardCwd?.value || '').trim();
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? [...state.settings.workspaceRoots] : [];
+  const { nextRoots, tooMany } = onboardRootsWith(cwd, roots);
+  if (tooMany) {
+    onboardState.step = 1;
+    ui.onboardCwdNote.textContent = t('授权目录最多 8 个，先在「运行目录与授权目录」里删一个再添加。');
+    renderOnboardStep();
+    return false;
+  }
+  const patch = onboardSettingsPatch(roots, nextRoots);
 
   ui.onboardFinish.disabled = true;
   if (ui.onboardNote) ui.onboardNote.textContent = '';
@@ -274,31 +314,21 @@ async function finishOnboarding() {
       state.settings = data.settings || state.settings;
     }
     const savedRoots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
-    if (cwd) {
-      if (savedRoots.some((root) => insidePath(cwd, root))) state.cwd = cwd;
-      else {
-        // 服务端会丢掉不存在/过宽的目录：回到第一步说清楚，而不是假装保存成功。
-        onboardState.step = 1;
-        ui.onboardCwdNote.textContent = t('这个目录不存在或不在允许范围内，换一个再试。');
-        renderOnboardStep();
-        return false;
-      }
+    if (cwd && !savedRoots.some((root) => insidePath(cwd, root))) {
+      // 服务端会丢掉不存在/过宽的目录：回到第一步说清楚，而不是假装保存成功。
+      onboardState.step = 1;
+      ui.onboardCwdNote.textContent = t('这个目录不存在或不在授权目录内，换一个再试。');
+      renderOnboardStep();
+      return false;
     }
+    if (cwd) state.cwd = cwd;
     prefs.set(cwdKey, state.cwd || '');
     markOnboarded();
     const sample = onboardSamples().find((item) => item.id === onboardState.sample);
-    if (sample?.prompt) {
-      ui.prompt.value = sample.prompt;
-      autosizePrompt();
-    }
+    applyOnboardSample(sample);
     refreshComposer();
     closeOnboarding();
-    if (sample?.prompt) {
-      ui.prompt.focus();
-      toast(t('快速开始完成。确认执行者后点「发送」才会真正启动。'));
-    } else {
-      toast(t('快速开始完成。'));
-    }
+    focusAfterOnboard(sample);
     return true;
   } catch (error) {
     if (ui.onboardNote) ui.onboardNote.textContent = errText(error);
@@ -312,8 +342,7 @@ async function finishOnboarding() {
 
 function openHelp() {
   if (!ui.helpDialog) return;
-  if (typeof ui.helpDialog.showModal === 'function') ui.helpDialog.showModal();
-  else ui.helpDialog.setAttribute('open', '');
+  openSheet(ui.helpDialog);
 }
 
 function closeHelp() {
@@ -333,8 +362,13 @@ document.addEventListener('keydown', (event) => {
   const asked = event.key === 'F1' || (event.key === '?' && !isTypingTarget(event.target));
   if (!asked) return;
   event.preventDefault();
-  if (ui.helpDialog?.open) closeHelp();
-  else openHelp();
+  if (ui.helpDialog?.open) {
+    closeHelp();
+    return;
+  }
+  // 其他弹窗（确认框、设置、项目…）开着时不叠帮助：盖住确认框会让 Esc 与焦点层级错乱（R2-19）。
+  if (document.querySelector('dialog[open]')) return;
+  openHelp();
 });
 
 function bindOnboarding(ctx) {
@@ -367,6 +401,22 @@ function bindOnboarding(ctx) {
     ui.onboardCwd.value = roots[0] || state.cwd || '';
     ui.onboardCwdNote.textContent = t('已填入默认目录；不存在会退回白名单里的第一项。');
   });
+  ui.onboardCwd?.addEventListener('input', renderOnboardCwdNote);
+  // 原生目录选择：只在桌面壳里出现；是否加入授权仍按原来的完成流程走。
+  const desktopPicker = window.icolinkDesktop;
+  if (typeof desktopPicker?.pickDirectory === 'function' && ui.onboardPickCwd) {
+    ui.onboardPickCwd.hidden = false;
+    ui.onboardPickCwd.addEventListener('click', async () => {
+      try {
+        const dir = await pickDirectory();
+        if (!dir) return;
+        ui.onboardCwd.value = dir;
+        renderOnboardCwdNote();
+      } catch (error) {
+        ui.onboardCwdNote.textContent = errText(error) || String(error);
+      }
+    });
+  }
   for (const radio of ui.onboardSandbox?.querySelectorAll('input[name="onboard-sandbox"]') || []) {
     radio.addEventListener('change', () => {
       onboardState.sandboxMode = radio.value;
@@ -376,7 +426,7 @@ function bindOnboarding(ctx) {
   ui.onboardRedetect?.addEventListener('click', async () => {
     ui.onboardRedetect.disabled = true;
     try {
-      const data = await api('/api/detect', { method: 'POST' });
+      const data = await api('/api/detect', { method: 'POST', timeout: 120_000 });
       state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
       pruneSelection();
       renderHarnesses();

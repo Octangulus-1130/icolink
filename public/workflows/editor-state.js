@@ -19,6 +19,17 @@ export function createEditorState() {
     run: null,
     runId: '',
     runTimer: 0,
+    // 轮询代号：停表 / 换模板 / 重跑都递增，在途的旧快照回来一律丢弃（R2-05/10）。
+    pollSeq: 0,
+    // 在途锁（R2-04）：保存 / 运行 / 预演各自独立，防止连点重复提交与二次 showModal。
+    saving: false,
+    runPending: false,
+    previewPending: false,
+    // 删除模板 / 从示例创建也是用户可连点的写操作（A-09）。
+    deletingTemplate: false,
+    exampleCreating: false,
+    // 模板选择序号（R2-10）：连点两个模板时只有最后点的那份响应能落地。
+    templateSeq: 0,
     rerunning: false,
     zoom: 1,
     pan: { x: 24, y: 24 },

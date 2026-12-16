@@ -179,6 +179,19 @@ export function maskTextPaths(value, { home = '', roots = [] } = {}) {
  * 两处用同一套分隔符通配（prefixPattern），否则 `C:\x` 与 `C:/x` 会得到
  * 两种不同的掩码结果——「三处共用」就变成了三处各写一遍。
  */
+/** 结构化原因的参数里也可能有绝对路径：读侧同样逐层掩码（第三轮 B-07）。 */
+function maskPartValue(value, context, depth = 0) {
+  if (typeof value === 'string') return maskTextPaths(value, context);
+  if (depth >= 4) return value;
+  if (Array.isArray(value)) return value.map((item) => maskPartValue(item, context, depth + 1));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) out[key] = maskPartValue(item, context, depth + 1);
+    return out;
+  }
+  return value;
+}
+
 export function maskRecord(record, { home = '', roots = [] } = {}) {
   if (!record || typeof record !== 'object') return record;
   if (!home && !(roots && roots.length)) return record;
@@ -201,6 +214,13 @@ export function maskRecord(record, { home = '', roots = [] } = {}) {
   // 之前只掩 scope/detail，路径就从 reason 里永久落进审计文件。
   if (typeof out.reason === 'string' && out.reason) {
     out.reason = maskTextPaths(out.reason, { home, roots });
+  }
+  if (Array.isArray(out.reasonParts)) {
+    const context = { home, roots };
+    out.reasonParts = out.reasonParts.map((part) => ({
+      code: part?.code || '',
+      params: maskPartValue(part?.params || {}, context),
+    }));
   }
   return out;
 }

@@ -52,7 +52,7 @@ export async function runRelay({ harnesses, prompt, runStep, onNote, isCancelled
       );
       return;
     } else if (isTerminal(result.state) && result.state !== STATES.COMPLETED) {
-      onNote(`${harness.name} 没有产出，接力在这里停下`);
+      onNote(`${harness.name} 没有产出，接力在这里停下`, 'relay_empty', { name: harness.name });
       return;
     }
   }
@@ -165,7 +165,7 @@ export async function runRoundtable({
     );
     const unanimous = complete && results.every((item) => roundtableVerdict(item.output) === 'CONSENSUS');
     if (round < rounds && unanimous) {
-      onNote(`第 ${round} 轮全员给出 [共识]，讨论提前结束`);
+      onNote(`第 ${round} 轮全员给出 [共识]，讨论提前结束`, 'roundtable_consensus', { round });
       break;
     }
   }

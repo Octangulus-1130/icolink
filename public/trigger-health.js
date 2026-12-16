@@ -8,6 +8,21 @@
  * 纯函数、不碰 DOM：判定逻辑要能被单测直接覆盖，界面只负责翻译与排版。
  */
 
+/** 结构化的跳过码 → 健康原因码（A-10 收尾）。有稳定 code 时不猜中文。 */
+const SKIP_CODE_MAP = {
+  trigger_disabled: 'disabled',
+  trigger_deduped: 'deduped',
+  trigger_min_interval: 'rate-limited',
+  trigger_max_runs: 'rate-limited',
+  trigger_template_missing: 'template-missing',
+  watch_missing: 'watcher-invalid',
+  watch_no_scope: 'watcher-invalid',
+  watch_outside: 'watcher-invalid',
+  watch_runtime_error: 'watcher-invalid',
+  watch_error: 'watcher-invalid',
+  watch_truncated: 'partial-watch',
+};
+
 /** 最近一次跳过原因 → 稳定的原因码。顺序有意义：限频文案里也含「秒」。 */
 const SKIP_RULES = [
   { code: 'disabled', match: /已停用/ },
@@ -38,6 +53,20 @@ function classifySkip(reason) {
  *   next: {at: number, overdue: boolean, remainingMs: number}|null,
  * }}
  */
+/** 跳过原因条目：有稳定 code 时带上结构化字段，供界面按语言拼句。 */
+function skipReason(trigger) {
+  const skipCode = String(trigger.lastSkipCode || '');
+  const detail = String(trigger.lastError || '');
+  const code = SKIP_CODE_MAP[skipCode] || classifySkip(detail);
+  if (!skipCode) return { code, level: 'warn', detail };
+  return {
+    code,
+    level: 'warn',
+    detail,
+    skip: { lastSkipCode: skipCode, lastSkipParams: trigger.lastSkipParams || {}, lastError: detail },
+  };
+}
+
 export function triggerHealth(trigger, { now = Date.now(), serviceRunning = true } = {}) {
   if (!trigger) return { state: 'disabled', reasons: [], next: null };
   const status = trigger.status || {};
@@ -53,13 +82,7 @@ export function triggerHealth(trigger, { now = Date.now(), serviceRunning = true
   }
 
   // 只有「跳过」才需要解释「为什么没跑」；成功或失败的原因面板另有展示。
-  if (trigger.lastState === 'SKIPPED') {
-    reasons.push({
-      code: classifySkip(trigger.lastError),
-      level: 'warn',
-      detail: String(trigger.lastError || ''),
-    });
-  }
+  if (trigger.lastState === 'SKIPPED') reasons.push(skipReason(trigger));
 
   let state = 'listening';
   if (trigger.enabled === false) state = 'disabled';

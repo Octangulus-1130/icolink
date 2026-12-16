@@ -131,12 +131,22 @@ export class TriggerManager {
     try {
       real = fs.realpathSync.native(target);
     } catch {
-      return { ok: false, reason: `无法监听 ${target}：路径不存在或不可访问` };
+      return {
+        ok: false,
+        reason: `无法监听 ${target}：路径不存在或不可访问`,
+        code: 'watch_missing',
+        params: { target },
+      };
     }
     if (!roots.length) {
       // 项目 allowedRoots 为空时 projects.rootsFor 会返回 []：这时「没有范围」
       // 不等于「不受限」，监听应当拒绝并说明原因。
-      return { ok: false, reason: `无法监听 ${target}：没有可用的工作区范围` };
+      return {
+        ok: false,
+        reason: `无法监听 ${target}：没有可用的工作区范围`,
+        code: 'watch_no_scope',
+        params: { target },
+      };
     }
     const inside = roots.some((root) => {
       try {
@@ -147,7 +157,12 @@ export class TriggerManager {
       }
     });
     if (!inside) {
-      return { ok: false, reason: `无法监听 ${target}：不在授权的工作区范围内` };
+      return {
+        ok: false,
+        reason: `无法监听 ${target}：不在授权的工作区范围内`,
+        code: 'watch_outside',
+        params: { target },
+      };
     }
     return { ok: true, path: real };
   }
@@ -164,6 +179,8 @@ export class TriggerManager {
         const scheduledAt = new Date(bucket * every).toISOString();
         this.fire(trigger.id, {
           reason: `定时触发（每 ${trigger.schedule.everySec} 秒）`,
+          reasonCode: 'trigger_reason_schedule',
+          reasonParams: { everySec: trigger.schedule.everySec },
           // 同一时间桶只算一次：定时器抖动不会造成两次运行。
           eventKey: `schedule:${trigger.id}:${bucket}`,
           dedupeSec: Math.max(1, trigger.schedule.everySec),
@@ -191,7 +208,11 @@ export class TriggerManager {
         // 路径先过授权：越界的不挂监听，但要在触发器上留下原因。
         const verdict = this.#authorizeWatchPath(resolved, roots);
         if (!verdict.ok) {
-          this.#store.recordSkip(trigger.id, { reason: verdict.reason });
+          this.#store.recordSkip(trigger.id, {
+            reason: verdict.reason,
+            code: verdict.code,
+            params: verdict.params,
+          });
           continue;
         }
         try {
@@ -207,6 +228,8 @@ export class TriggerManager {
               const suffix = relative ? `/${relative}` : '';
               this.fire(trigger.id, {
                 reason: `文件变化：${resolved}${suffix}`,
+                reasonCode: 'trigger_reason_file',
+                reasonParams: { path: resolved, relative: relative || '' },
                 // 键里带路径与相对文件名：同一次保存会连着来好几个事件，
                 // 去抖窗口内只算一次；不同子目录里的同名文件也不会互相吞。
                 eventKey: `file:${trigger.id}:${resolved}:${relative}`,
@@ -215,10 +238,17 @@ export class TriggerManager {
                 /* fire 自己会记失败 */
               });
             },
-            onSkip: ({ reason }) => this.#store.recordSkip(trigger.id, { reason }),
+            onSkip: (info) =>
+              this.#store.recordSkip(trigger.id, {
+                reason: info.reason,
+                code: info.code || 'watch_truncated',
+                params: info.params || {},
+              }),
             onError: (error) =>
               this.#store.recordSkip(trigger.id, {
                 reason: `监听 ${resolved} 出错：${error?.message || error}`,
+                code: 'watch_runtime_error',
+                params: { target: resolved, error: String(error?.message || error).slice(0, 120) },
               }),
           });
           this.#watchers.set(`${trigger.id}:${resolved}`, watcher);
@@ -226,6 +256,8 @@ export class TriggerManager {
           // 路径不存在/无权限：记下来，别让一条烂路径把整个 refresh 打断。
           this.#store.recordSkip(trigger.id, {
             reason: `无法监听 ${resolved}：${error?.message || error}`,
+            code: 'watch_error',
+            params: { target: resolved, error: String(error?.message || error).slice(0, 120) },
           });
         }
       }
@@ -246,7 +278,7 @@ export class TriggerManager {
     // 同一触发器同时只允许一次「启动中」：去重与限频都是先读后写，
     // 两个并发请求会各自读到「还没触发过」，然后各起一轮。
     if (this.#firing.has(id)) {
-      return { skipped: true, reason: '上一次触发还在启动中' };
+      return { skipped: true, reason: '上一次触发还在启动中', reasonCode: 'trigger_firing' };
     }
     this.#firing.add(id);
     try {
@@ -258,14 +290,22 @@ export class TriggerManager {
 
   async #fireUnlocked(
     id,
-    { reason = '手动触发', eventKey = '', dedupeSec = 60, at = '', manual = false } = {},
+    {
+      reason = '手动触发',
+      reasonCode = reason === '手动触发' ? 'trigger_reason_manual' : '',
+      reasonParams = {},
+      eventKey = '',
+      dedupeSec = 60,
+      at = '',
+      manual = false,
+    } = {},
   ) {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
     // 停用挡住的是**自动**入口（定时 / 文件 / 外部事件）。桌面端点「立即触发」
     // 是一次显式的人工操作，允许跑一次，但不会因此重新启用自动触发。
     if (!trigger.enabled && !manual) {
-      return { skipped: true, reason: '触发器已停用' };
+      return { skipped: true, reason: '触发器已停用', reasonCode: 'trigger_disabled' };
     }
 
     // 1) 去重：同一事件在窗口内只跑一次。放在最前面，因为它最省事也最该先判。
@@ -274,7 +314,7 @@ export class TriggerManager {
       const now = Date.now();
       const last = this.#seen.get(eventKey);
       if (last && now - last < Math.max(1, dedupeSec) * 1000) {
-        return { skipped: true, reason: '同一事件已在去抖窗口内触发过' };
+        return { skipped: true, reason: '同一事件已在去抖窗口内触发过', reasonCode: 'trigger_deduped' };
       }
       this.#seen.set(eventKey, now);
       // 启动失败时要撤回这个键：一次「模板暂时不可用」不该把同一个 eventId
@@ -298,16 +338,34 @@ export class TriggerManager {
     ) {
       const wait = Math.ceil((trigger.limits.minIntervalSec * 1000 - (nowMs - lastAt)) / 1000);
       const why = `距离上次触发不足 ${trigger.limits.minIntervalSec} 秒，还要等 ${wait} 秒`;
-      this.#store.recordSkip(trigger.id, { reason: why });
+      this.#store.recordSkip(trigger.id, {
+        reason: why,
+        code: 'trigger_min_interval',
+        params: { min: trigger.limits.minIntervalSec, wait },
+      });
       releaseKey?.();
-      return { skipped: true, reason: why };
+      return {
+        skipped: true,
+        reason: why,
+        reasonCode: 'trigger_min_interval',
+        reasonParams: { min: trigger.limits.minIntervalSec, wait },
+      };
     }
     const recent = (trigger.stats.runTimes || []).filter((stamp) => nowMs - Number(stamp) < 3600_000).length;
     if (recent >= trigger.limits.maxRunsPerHour) {
       const why = `一小时内已触发 ${recent} 次，达到上限 ${trigger.limits.maxRunsPerHour}`;
-      this.#store.recordSkip(trigger.id, { reason: why });
+      this.#store.recordSkip(trigger.id, {
+        reason: why,
+        code: 'trigger_max_runs',
+        params: { recent, max: trigger.limits.maxRunsPerHour },
+      });
       releaseKey?.();
-      return { skipped: true, reason: why };
+      return {
+        skipped: true,
+        reason: why,
+        reasonCode: 'trigger_max_runs',
+        reasonParams: { recent, max: trigger.limits.maxRunsPerHour },
+      };
     }
 
     // 3) 权限与模板校验：与 HTTP 路由同一个入口（launchWorkflow）。
@@ -315,9 +373,18 @@ export class TriggerManager {
     const template = this.#core.workflows?.get?.(trigger.workflowId);
     if (!template) {
       const why = `绑定的模板 ${trigger.workflowId} 已经不存在`;
-      this.#store.recordSkip(trigger.id, { reason: why });
+      this.#store.recordSkip(trigger.id, {
+        reason: why,
+        code: 'trigger_template_missing',
+        params: { templateId: trigger.workflowId },
+      });
       releaseKey?.();
-      return { skipped: true, reason: why };
+      return {
+        skipped: true,
+        reason: why,
+        reasonCode: 'trigger_template_missing',
+        reasonParams: { templateId: trigger.workflowId },
+      };
     }
 
     let launched = null;
@@ -331,7 +398,11 @@ export class TriggerManager {
       });
     } catch (error) {
       const why = error?.message || String(error);
-      this.#store.recordSkip(trigger.id, { reason: why });
+      this.#store.recordSkip(trigger.id, {
+        reason: why,
+        code: error?.code || 'trigger_blocked',
+        params: {},
+      });
       releaseKey?.();
       // 权限/参数问题不是崩溃：把原因交回调用方，不抛异常（定时器里没人接）。
       // 带上原始状态码与错误码：HTTP 层才能区分「限频稍后重试」与「权限拒绝，
@@ -347,6 +418,8 @@ export class TriggerManager {
     this.#store.recordRun(trigger.id, {
       runId: launched.run.id,
       reason,
+      code: reasonCode,
+      params: reasonParams,
       // 定时触发用计划时刻：用启动完成时刻当锚点，会让「每 60 秒 + 最小间隔 60 秒」
       // 每次都差几毫秒，于是隔一拍被限频，实际频率减半。
       ...(at ? { at } : {}),
@@ -380,16 +453,25 @@ export class TriggerManager {
     const trigger = this.#store.get(id);
     if (!trigger) throw new HttpError(404, '找不到这个触发器', 'trigger_missing');
     const checks = [];
-    const add = (level, label, detail = '') => checks.push({ level, label, detail });
+    // code + params 是给界面的稳定结构（第三轮 B-03）：label/detail 保持中文原文兼容。
+    const add = (level, label, detail = '', code = '', params = {}) =>
+      checks.push({ level, label, detail, ...(code ? { code, params } : {}) });
 
     if (!trigger.enabled) {
-      add('warn', '触发器已停用', '自动触发不会跑；「立即触发」仍可人工跑一次（不会重新启用自动触发）');
+      add(
+        'warn',
+        '触发器已停用',
+        '自动触发不会跑；「立即触发」仍可人工跑一次（不会重新启用自动触发）',
+        'trg_test_disabled',
+      );
     }
 
     const template = this.#core.workflows?.get?.(trigger.workflowId) || null;
     let plan = null;
     if (!template) {
-      add('error', '模板', `绑定的模板 ${trigger.workflowId} 已经不存在`);
+      add('error', '模板', `绑定的模板 ${trigger.workflowId} 已经不存在`, 'trg_test_template_missing', {
+        templateId: trigger.workflowId,
+      });
     } else {
       const preview = previewWorkflowRun(this.#core, template, {
         params: trigger.params,
@@ -406,18 +488,24 @@ export class TriggerManager {
           'ok',
           '权限与模板',
           `${plan.tasks.length} 个任务 · 执行者 ${harnesses} · 模式 ${plan.mode || '未指定'}`,
+          'trg_test_ready',
+          {
+            tasks: plan.tasks.length,
+            harnessIds: Array.isArray(plan.harnessIds) ? plan.harnessIds : [],
+            mode: plan.mode || '',
+          },
         );
         if (plan.sandbox?.ok === false) {
-          add('error', '沙箱', plan.sandbox.reason || '要求隔离但本机做不到');
+          add('error', '沙箱', plan.sandbox.reason || '要求隔离但本机做不到', 'trg_test_sandbox_failed');
         }
       } else {
-        add('error', '权限与模板', (preview.problems || ['原因未知']).join('；'));
+        add('error', '权限与模板', (preview.problems || ['原因未知']).join('；'), 'trg_test_blocked');
       }
     }
 
     if (trigger.type === 'file') {
       if (!trigger.files.paths.length) {
-        add('error', '监听路径', '文件触发器没有配置路径');
+        add('error', '监听路径', '文件触发器没有配置路径', 'trg_test_no_paths');
       } else {
         const base =
           trigger.cwd ||
@@ -439,6 +527,17 @@ export class TriggerManager {
             verdict.ok ? 'ok' : 'error',
             `监听路径 ${target}`,
             verdict.ok ? `${verdict.path}（${recursive ? '递归' : '仅根目录'}${linuxNote}）` : verdict.reason,
+            'trg_test_watch',
+            {
+              target,
+              ok: verdict.ok === true,
+              path: verdict.path || '',
+              recursive,
+              linux: process.platform === 'linux',
+              verdictCode: verdict.code || '',
+              verdictParams: verdict.params || {},
+              reason: verdict.reason || '',
+            },
           );
         }
       }
@@ -449,6 +548,7 @@ export class TriggerManager {
         trigger.secret ? 'ok' : 'warn',
         'webhook 口令',
         trigger.secret ? '已配置：/fire 必须带匹配的 x-icolink-trigger-secret' : '未配置：知道地址就能触发',
+        trigger.secret ? 'trg_test_webhook_secret_ok' : 'trg_test_webhook_secret_warn',
       );
       const prefix = `webhook:${trigger.id}:`;
       let last = null;
@@ -462,11 +562,15 @@ export class TriggerManager {
         last
           ? `${last.eventId} · ${new Date(last.at).toISOString()}（同一 eventId 在 600 秒内只跑一次）`
           : '本进程内还没有收到过事件',
+        last ? 'trg_test_webhook_events_last' : 'trg_test_webhook_events_none',
+        last ? { eventId: last.eventId, at: new Date(last.at).toISOString() } : {},
       );
     }
 
     if (trigger.type === 'schedule') {
-      add('info', '定时', `每 ${trigger.schedule.everySec} 秒；只在桌面端常驻时生效`);
+      add('info', '定时', `每 ${trigger.schedule.everySec} 秒；只在桌面端常驻时生效`, 'trg_test_schedule', {
+        everySec: trigger.schedule.everySec,
+      });
     }
 
     return { ok: checks.every((item) => item.level !== 'error'), checks, plan };
@@ -495,6 +599,7 @@ export class TriggerManager {
               .map((item) => item.reason)
               .filter(Boolean)
               .join('；'),
+          parts: run.noteParts || [],
         });
         const child = run.recovery?.childRunId;
         if (child && child !== runId) {
@@ -535,6 +640,7 @@ export class TriggerManager {
               .map((item) => item.reason)
               .filter(Boolean)
               .join('；'),
+          parts: run.noteParts || [],
         });
       } catch (error) {
         // 进程/测试收尾时数据目录可能已被删掉；不要在事件回调里抛未捕获异常。

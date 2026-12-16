@@ -214,6 +214,7 @@ function publicHarness(harness) {
     probeOk: harness.probeOk !== false,
     // 凭据冲突的一句话说明（多条引用指向不同密钥）。空串表示没有冲突。
     authDetail: harness.authDetail || '',
+    authDetailKeys: Array.isArray(harness.authDetailKeys) ? harness.authDetailKeys : [],
     authUsesStore: Boolean(harness.authUsesStore),
     version: harness.version,
     enabled: harness.enabled,
@@ -231,7 +232,11 @@ function publicHarness(harness) {
     baseUrlEnv: harness.baseUrlEnv || '',
     modelEnv: harness.modelEnv || '',
     installRoot: harness.resolvedRoot || '',
+    // missingHint 是中文整句（向后兼容）；英文界面用稳定的 missingCode + 根目录
+    // 列表在前端按当前语言拼句，不依赖穷举磁盘路径的翻译表。
     missingHint: harness.missingHint || '',
+    missingCode: harness.missingCode || '',
+    missingRoots: Array.isArray(harness.missingRoots) ? harness.missingRoots : [],
     // 能力自检的统计。只给数字，完整画像走 /api/harnesses/:id/capabilities。
     capabilitySummary: harness.capabilitySummary || null,
     ...publicAuth(harness, auth),

@@ -232,8 +232,15 @@ export function createManualWatcher(
   addDir(target, 0);
   if (truncated && typeof onSkip === 'function') {
     try {
+      const detail = {
+        dirs: dirs.size,
+        maxDirs: caps.maxDirs,
+        maxDepth: caps.maxDepth,
+      };
       onSkip({
         reason: `目录过多或层级过深，只监听了前 ${dirs.size} 个目录（上限 ${caps.maxDirs} 个 / 深度 ${caps.maxDepth}）`,
+        code: 'watch_truncated',
+        params: detail,
       });
     } catch {
       /* 同上 */

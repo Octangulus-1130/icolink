@@ -1,3 +1,4 @@
+import { sanitizeNoteParams, sanitizeNoteParts } from '../note-parts.js';
 import { randomBytes } from 'node:crypto';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { clampInt } from '../util.js';
@@ -136,8 +137,14 @@ function normalizeStats(raw) {
     lastRunAt: text(source.lastRunAt, 40),
     lastRunId: text(source.lastRunId, 40),
     lastReason: text(source.lastReason, 120),
+    // 触发原因 / 跳过原因的稳定 code + 参数（A-10 收尾）：界面按语言拼句。
+    lastReasonCode: text(source.lastReasonCode, 60),
+    lastReasonParams: sanitizeNoteParams(source.lastReasonParams),
     lastState: text(source.lastState, 20),
     lastError: text(source.lastError, 200),
+    lastErrorParts: sanitizeNoteParts(source.lastErrorParts),
+    lastSkipCode: text(source.lastSkipCode, 60),
+    lastSkipParams: sanitizeNoteParams(source.lastSkipParams),
     runs,
     failures,
     runTimes,
@@ -244,6 +251,11 @@ export function triggerSummary(trigger, workflowName = '') {
     lastRunId: trigger.stats.lastRunId,
     lastState: trigger.stats.lastState,
     lastError: trigger.stats.lastError,
+    lastErrorParts: Array.isArray(trigger.stats.lastErrorParts) ? trigger.stats.lastErrorParts : [],
+    lastSkipCode: trigger.stats.lastSkipCode || '',
+    lastSkipParams: trigger.stats.lastSkipParams || {},
+    lastReasonCode: trigger.stats.lastReasonCode || '',
+    lastReasonParams: trigger.stats.lastReasonParams || {},
     // 最近一次为什么触发（手动/定时/文件/webhook）与最近失败：状态面板
     // 要回答「它刚才为什么跑、为什么没跑成」，不能只给一个状态字。
     lastReason: trigger.stats.lastReason,

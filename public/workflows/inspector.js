@@ -67,7 +67,7 @@ function renderNodeExplain(ctx, node) {
   return box;
 }
 
-export function renderNodePanel(ctx, node) {
+function renderNodePanel(ctx, node) {
   const { inspector, multiSize, updateNode, removeNode } = ctx;
 
   inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
@@ -230,7 +230,7 @@ function renderExecutionSections(ctx, node, section) {
       field(
         t('文件'),
         textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
-        t('一行一个，相对工作目录。'),
+        t('一行一个，相对运行目录。'),
       ),
     );
   }
@@ -411,6 +411,10 @@ export function createInspectorPanel(ctx) {
     },
   };
 
+  // 「节点 / 模板」两级页签：'' 表示自动（有选中节点看节点，否则看模板）。
+  let inspectorTab = '';
+  let lastNodeId = '';
+
   function renderInspector() {
     dom.inspector.replaceChildren();
     if (state.selectedEdge) {
@@ -418,12 +422,71 @@ export function createInspectorPanel(ctx) {
       return;
     }
     const node = nodeById(state.selectedId);
-    if (node) {
-      renderNodePanel(inspectorCtx, node);
-      groupInspectorSections();
+    // 选了另一个节点就回到「节点」页；没有选中时回到「模板」页。
+    if (node && node.id !== lastNodeId) inspectorTab = 'node';
+    if (!node) inspectorTab = '';
+    lastNodeId = node?.id || '';
+    const showNode = Boolean(node) && inspectorTab !== 'template';
+
+    const nodeTabId = 'wf-inspector-tab-node';
+    const templateTabId = 'wf-inspector-tab-template';
+    const panelId = 'wf-inspector-body';
+    const tabs = h('div', 'wf-inspector-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', t('配置面板'));
+    const nodeTab = h('button', showNode ? 'wf-inspector-tab is-active' : 'wf-inspector-tab', t('节点'));
+    nodeTab.type = 'button';
+    nodeTab.id = nodeTabId;
+    nodeTab.setAttribute('role', 'tab');
+    nodeTab.setAttribute('aria-selected', showNode ? 'true' : 'false');
+    nodeTab.setAttribute('aria-controls', panelId);
+    nodeTab.tabIndex = showNode ? 0 : -1;
+    nodeTab.disabled = !node;
+    if (!node) nodeTab.title = t('先在画布上选择一个节点');
+    const templateTab = h('button', showNode ? 'wf-inspector-tab' : 'wf-inspector-tab is-active', t('模板'));
+    templateTab.type = 'button';
+    templateTab.id = templateTabId;
+    templateTab.setAttribute('role', 'tab');
+    templateTab.setAttribute('aria-selected', showNode ? 'false' : 'true');
+    templateTab.setAttribute('aria-controls', panelId);
+    templateTab.tabIndex = showNode ? -1 : 0;
+
+    // 页签切换后旧按钮会被整块替换：重新聚焦新页签，键盘用户不会把焦点丢在 body。
+    const chooseTab = (tab, focus = false) => {
+      if (tab === 'node' && !node) return;
+      if (inspectorTab !== tab) {
+        inspectorTab = tab;
+        renderInspector();
+      }
+      if (focus) dom.inspector.querySelector(`#${tab === 'node' ? nodeTabId : templateTabId}`)?.focus();
+    };
+    nodeTab.addEventListener('click', () => chooseTab('node'));
+    templateTab.addEventListener('click', () => chooseTab('template'));
+    // 与其他页签同一套键位（A-06）：方向键换页签、Home/End 跳到首尾。
+    tabs.addEventListener('keydown', (event) => {
+      if (!node || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const current = showNode ? 'node' : 'template';
+      let next = current;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        next = current === 'node' ? 'template' : 'node';
+      } else if (event.key === 'Home') next = 'node';
+      else next = 'template';
+      chooseTab(next, true);
+    });
+    tabs.append(nodeTab, templateTab);
+
+    const body = h('div', 'wf-inspector-body');
+    body.id = panelId;
+    body.setAttribute('role', 'tabpanel');
+    body.setAttribute('aria-labelledby', showNode ? nodeTabId : templateTabId);
+    dom.inspector.append(tabs, body);
+    if (showNode) {
+      renderNodePanel({ ...inspectorCtx, inspector: body }, node);
+      groupInspectorSections(body);
     } else {
       renderTemplatePanelView({
-        inspector: dom.inspector,
+        inspector: body,
         current: state.current,
         harnesses: state.harnesses,
         markDirty,
@@ -488,8 +551,8 @@ export function createInspectorPanel(ctx) {
    * 把分段标题变成可折叠的 <details>（U04）：从标题开始，到下一个标题或
    * 底部动作区为止，都收进同一个折叠块。动作按钮留在外面，收起时也能删除。
    */
-  function groupInspectorSections() {
-    const headings = [...dom.inspector.children].filter((el) => el.classList?.contains('wf-section'));
+  function groupInspectorSections(container) {
+    const headings = [...container.children].filter((el) => el.classList?.contains('wf-section'));
     for (const heading of headings) {
       if (!heading.isConnected) continue;
       const details = document.createElement('details');

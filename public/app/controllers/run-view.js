@@ -5,42 +5,37 @@
    迁移说明：函数体从 app.js 原样搬来，依赖经 ctx 注入、别名保持原调用名。 */
 
 import { t } from '../../i18n.js';
-import { buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts } from '../../run-views.js';
+import {
+  buildTaskRows,
+  buildTimelineRows,
+  mergeTimelineRows,
+  OVERVIEW_KIND_TEXT,
+  overviewCounts,
+  overviewBuckets,
+  overviewStats,
+  taskRowsSignature,
+  timelineRowsSignature,
+} from '../../run-views.js';
 import { progressOf } from '../../progress.js';
-import { elem } from '../dom.js';
+import { elem, openSheet, setButtonsBusy } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
+import { syncRunProjectNote } from '../ui.js';
+import { eventReasonText, qualityReasonLines, runNoteText } from '../format.js';
 
-let ui;
-let state;
-let prefs;
-let PROJECT_KEY;
-let TERMINAL;
-let RUN_TEXT;
-let api;
-let toast;
-let errText;
-let runAction;
-let firstLine;
-let modeName;
-let runText;
-let stepText;
-let relativeTime;
-let isRunActive;
-let loadRun;
-let renderHistory;
-let syncRunControls;
-let refreshBoard;
-let stopBoardRefresh;
-let channelsController;
-let composerController;
-let projectsController;
-const deps = {};
-
+let ui, state, prefs, PROJECT_KEY, TERMINAL, RUN_TEXT;
+let api, toast, errText, runAction;
+let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
+let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
+let channelsController, composerController, projectsController, recoveryBusy;
+// 渲染指纹（R2-16）与恢复条在途标志（C-05）。
+let tasksSig = '',
+  timelineSig = '',
+  roCountsSig = '',
+  roProgressSig = '';
 export function createRunViewController(ctx) {
-  Object.assign(deps, ctx);
   ({
     ui,
     state,
@@ -67,6 +62,7 @@ export function createRunViewController(ctx) {
   syncRunControls = ctx.syncRunControls;
   refreshBoard = ctx.refreshBoard;
   stopBoardRefresh = ctx.stopBoardRefresh;
+  startIdleHistoryWatch();
   return {
     updateHeader,
     applyRun,
@@ -79,6 +75,7 @@ export function createRunViewController(ctx) {
     renderRecoveryBadge,
     setRunView,
     loadOlderEvents,
+    resetRenderCaches,
     applyRecovery,
     dropRecovery,
     refreshBudget: renderBudget,
@@ -124,48 +121,47 @@ function canBranchRun() {
 /* ── 输入材料（A-408） ─────────────────────────────────── */
 
 /** 材料状态的界面文案。状态码来自 src/materials.js，这里只负责说出来。 */
-function updateHeader(run) {
-  // 标题用原始指令的第一行，而不是侧栏那份标题摘要：摘要为了列表整齐会截到
-  // 十几个字，放到详情页的 h1 上就变成「明明有空间却只显示半句」。
-  const title = firstLine(run.prompt) || run.title || t('新会话');
-  ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
-  ui.runTitle.title = run.prompt || '';
+/** 「更多」里全是隐藏项时，连入口一起收起。 */
+function syncRunMore(ui) {
+  if (!ui.runMore) return;
+  const moreEmpty =
+    ui.resumeBtn.hidden && ui.saveTemplateBtn.hidden && ui.branchBtn.hidden && ui.exportBtn.hidden;
+  ui.runMore.hidden = moreEmpty;
+  if (moreEmpty && ui.runMoreMenu) {
+    ui.runMoreMenu.hidden = true;
+    ui.runMoreBtn?.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function hasQualityIssue(run) {
+  return Boolean(run.quality && run.quality.verdict && run.quality.verdict !== 'ok');
+}
+
+/** 运行抬头的事实串：模式、参与者、状态、任务数、质量、血缘与备注。 */
+function headerSummaryParts(run) {
   const parts = [modeName(run.mode)];
   if (Array.isArray(run.harnessIds)) parts.push(t('{n} 个参与者', { n: run.harnessIds.length }));
   parts.push(runText(run.state, run.outcome));
-  // 任务图与质量：跑完之后最常问的两件事——「拆成了几步」「有没有问题」。
-  // 只在有数据时才写，老记录没有这些字段。
   if (Array.isArray(run.graph?.tasks) && run.graph.tasks.length) {
     parts.push(t('{n} 个任务', { n: run.graph.tasks.length }));
   }
-  if (run.quality && run.quality.verdict && run.quality.verdict !== 'ok') {
+  if (hasQualityIssue(run)) {
     parts.push(
       t('质量：{verdict}', {
         verdict: run.quality.verdict === 'defective' ? t('有问题') : t('需要留意'),
       }),
     );
   }
-  // 只有「有问题」才给入口：一切正常时多一个按钮只是噪声。
-  if (ui.qualityBtn) {
-    ui.qualityBtn.hidden = !(run.quality && run.quality.verdict && run.quality.verdict !== 'ok');
-  }
-  // 血缘（P-302 / P-303）：一眼看出这次是接着谁跑的。
   if (run.parentRunId) {
     const short = String(run.parentRunId).slice(-6);
     parts.push(run.branchOf ? t('分支自 {id}', { id: short }) : t('续跑自 {id}', { id: short }));
   }
-  if (run.note) parts.push(run.note);
-  ui.runSubtitle.textContent = parts.join(' · ');
+  if (runNoteText(run)) parts.push(runNoteText(run));
+  return parts;
+}
 
-  // 运行级动作：只在看存档时出现。跑着的时候露出「续跑」只会让人误点。
-  const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
-  ui.artifactsBtn.hidden = artifacts.length === 0;
-  // 输入材料（A-408）：带过材料才露出入口，数字就是材料份数。
-  const materials = Array.isArray(run.materials) ? run.materials : [];
-  ui.materialsBtn.hidden = materials.length === 0;
-  if (ui.materialsCount) ui.materialsCount.textContent = materials.length ? String(materials.length) : '';
-  // 打开历史运行时，项目选择跟着它走：否则侧栏还筛着 A 项目，
-  // 输入区却在 B 项目的目录里，下一条指令会落错地方。
+/** 打开历史运行时，项目选择跟着它走：否则输入区目录与当前运行的归属会打架。 */
+function syncHeaderProject(run) {
   if (
     run.projectId &&
     run.projectId !== state.projectId &&
@@ -176,6 +172,25 @@ function updateHeader(run) {
     projectsController.render();
     renderHistory();
   }
+}
+
+function updateHeader(run) {
+  // 标题用原始指令的第一行，而不是侧栏那份标题摘要：摘要为了列表整齐会截到
+  // 十几个字，放到详情页的 h1 上就变成「明明有空间却只显示半句」。
+  const title = firstLine(run.prompt) || run.title || t('新会话');
+  ui.runTitle.textContent = title.length > 46 ? `${title.slice(0, 45)}…` : title;
+  ui.runTitle.title = run.prompt || '';
+  ui.runSubtitle.textContent = headerSummaryParts(run).join(' · ');
+  // 只有「有问题」才给入口：一切正常时多一个按钮只是噪声。
+  if (ui.qualityBtn) ui.qualityBtn.hidden = !hasQualityIssue(run);
+
+  // 运行级动作：只在看存档时出现。跑着的时候露出「续跑」只会让人误点。
+  const artifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
+  ui.artifactsBtn.hidden = artifacts.length === 0;
+  const materials = Array.isArray(run.materials) ? run.materials : [];
+  ui.materialsBtn.hidden = materials.length === 0;
+  if (ui.materialsCount) ui.materialsCount.textContent = materials.length ? String(materials.length) : '';
+  syncHeaderProject(run);
   if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
   ui.resumeBtn.hidden = !canResumeRun();
   // 存为模板：跑完的、有任务图的运行才谈得上「把流程留下来」。
@@ -189,6 +204,7 @@ function updateHeader(run) {
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
   ui.exportBtn.hidden = false;
+  syncRunMore(ui);
 
   const progress = runProgressText(run);
   ui.runProgress.textContent = progress;
@@ -268,7 +284,7 @@ function openQuality() {
   ui.qualitySub.textContent =
     quality.verdict === 'defective' ? t('规则检查发现需要修正的问题') : t('规则检查发现需要留意的地方');
   const frag = document.createDocumentFragment();
-  const reasons = Array.isArray(quality.reasons) ? quality.reasons : [];
+  const reasons = qualityReasonLines(quality);
   if (!reasons.length) {
     frag.append(elem('p', 'field-note', t('这次检查没有记下具体原因。')));
   } else {
@@ -290,8 +306,7 @@ function openQuality() {
     ),
   );
   ui.qualityBody.replaceChildren(frag);
-  if (typeof ui.qualityDialog.showModal === 'function') ui.qualityDialog.showModal();
-  else ui.qualityDialog.setAttribute('open', '');
+  openSheet(ui.qualityDialog);
 }
 
 /* ── 运行视图：对话 / 任务 / 时间线（C03-2） ─────────────── */
@@ -303,6 +318,7 @@ function setRunView(view) {
     const active = button.dataset.runView === next;
     button.classList.toggle('is-active', active);
     button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
   }
   const chat = next === 'chat';
   const hasSteps = Boolean(state.run?.steps?.length);
@@ -313,34 +329,24 @@ function setRunView(view) {
   syncTimelineControls();
 }
 
-/**
- * 运行概况（UI-04）：把「完成 / 失败 / 跳过 / 阻断 / 待人工」分开报，
- * 再指出主要问题与下一步。一个「完成率」会把失败混进「完成」里。
- */
-function renderRunOverview(run, rows) {
-  if (!ui.runOverview) return;
-  const list = Array.isArray(rows) ? rows : [];
-  const steps = Array.isArray(run?.steps) ? run.steps : [];
-  const show = Boolean(run) && (list.length > 0 || steps.length > 0);
-  ui.runOverview.hidden = !show;
-  if (!show) return;
+function renderOverviewState(run) {
+  if (!ui.roState) return;
+  const runState = String(run.state || '').toUpperCase();
+  ui.roState.hidden = !runState;
+  ui.roState.dataset.state = runState;
+  ui.roState.textContent = t(RUN_TEXT[runState] || runState);
+}
 
-  const counts = overviewCounts(list);
-  if (ui.roState) {
-    const runState = String(run.state || '').toUpperCase();
-    ui.roState.hidden = !runState;
-    ui.roState.dataset.state = runState;
-    ui.roState.textContent = t(RUN_TEXT[runState] || runState);
-  }
-
-  const stats = [];
-  if (counts.done) stats.push([counts.done, t('完成'), 'ok']);
-  if (counts.failed) stats.push([counts.failed, t('失败'), 'failed']);
-  if (counts.skipped) stats.push([counts.skipped, t('跳过'), 'skipped']);
-  if (counts.blocked) stats.push([counts.blocked, t('阻断'), 'blocked']);
-  if (counts.active) stats.push([counts.active, t('进行中'), 'active']);
-  if (counts.other) stats.push([counts.other, t('其他'), 'other']);
-  stats.push([counts.total, t('总任务'), 'total']);
+function renderOverviewCounts(counts) {
+  if (!ui.roCounts) return;
+  const stats = overviewStats(counts).map(({ kind, value }) => [
+    value,
+    t(OVERVIEW_KIND_TEXT[kind] || kind),
+    kind,
+  ]);
+  const countsSig = JSON.stringify(stats);
+  if (countsSig === roCountsSig) return;
+  roCountsSig = countsSig;
   ui.roCounts.replaceChildren(
     ...stats.map(([value, label, kind]) => {
       const box = elem('div', `ro-stat ro-${kind}`);
@@ -348,31 +354,44 @@ function renderRunOverview(run, rows) {
       return box;
     }),
   );
+}
 
-  // 堆叠条：每段宽度严格按数量占比；待人工是失败/阻断的子集，不单独占段。
-  const buckets = [
-    ['done', counts.done, t('完成'), 'ok'],
-    ['failed', counts.failed, t('失败'), 'failed'],
-    ['active', counts.active, t('进行中'), 'active'],
-    ['blocked', counts.blocked, t('阻断'), 'blocked'],
-    ['skipped', counts.skipped, t('跳过'), 'skipped'],
-    ['other', counts.other, t('其他'), 'other'],
-  ].filter(([, value]) => value > 0);
-  if (ui.roProgress) {
-    ui.roProgress.hidden = !counts.total;
-    ui.roProgress.replaceChildren(
-      ...buckets.map(([, value, label, kind]) => {
-        const percent = Math.round((value / counts.total) * 100);
-        const seg = elem('span', `ro-seg ro-seg-${kind}`);
-        seg.style.width = `${(value / counts.total) * 100}%`;
-        seg.tabIndex = 0;
-        seg.setAttribute('role', 'img');
-        seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
-        seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
-        return seg;
-      }),
-    );
+function renderOverviewProgress(counts) {
+  if (!ui.roProgress) return;
+  ui.roProgress.hidden = !counts.total;
+  const buckets = overviewBuckets(counts);
+  const progressSig =
+    JSON.stringify(buckets.map(({ kind, value }) => [kind, value, t(OVERVIEW_KIND_TEXT[kind])])) +
+    `|${counts.total}`;
+  if (progressSig === roProgressSig) return;
+  const active = document.activeElement;
+  const focusedKind =
+    active && ui.roProgress.contains(active) && active.classList?.contains('ro-seg')
+      ? active.dataset.kind || ''
+      : '';
+  roProgressSig = progressSig;
+  ui.roProgress.replaceChildren(
+    ...buckets.map(({ kind, value }) => {
+      const label = t(OVERVIEW_KIND_TEXT[kind]);
+      const percent = Math.round((value / counts.total) * 100);
+      const seg = elem('span', `ro-seg ro-seg-${kind}`);
+      seg.style.width = `${(value / counts.total) * 100}%`;
+      seg.tabIndex = 0;
+      seg.dataset.kind = kind;
+      seg.setAttribute('role', 'img');
+      seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
+      seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
+      return seg;
+    }),
+  );
+  if (focusedKind) {
+    [...ui.roProgress.querySelectorAll('.ro-seg')]
+      .find((seg) => seg.dataset.kind === focusedKind)
+      ?.focus({ preventScroll: true });
   }
+}
+
+function renderOverviewNotes(counts) {
   if (ui.roProgressNote) {
     ui.roProgressNote.hidden = !counts.total;
     ui.roProgressNote.textContent = counts.total
@@ -385,7 +404,9 @@ function renderRunOverview(run, rows) {
       ? t('其中 {n} 个任务需要人工处理，不会自动重试。', { n: counts.waiting })
       : '';
   }
+}
 
+function renderOverviewProblem(run, list) {
   // 主要问题只挑一条：同一次运行里五个失败并列，用户只会更不知道先修哪个。
   const bad = list.find((row) => row.failure || ['FAILED', 'TIMED_OUT'].includes(String(row.state)));
   const runError = String(run.error || '');
@@ -406,21 +427,41 @@ function renderRunOverview(run, rows) {
     }
   }
   if (ui.roProblem) ui.roProblem.hidden = !info;
-  if (info) {
-    if (ui.roProblemHelp) ui.roProblemHelp.textContent = info.help;
-    if (ui.roTechnical) ui.roTechnical.hidden = !info.raw;
-    if (ui.roTechnicalText) {
-      ui.roTechnicalText.textContent = [
-        info.raw,
-        `kind: ${info.kind}`,
-        `retryable: ${info.retryable}`,
-        bad?.stepId ? `step: ${bad.stepId}` : '',
-        run.id ? `run: ${run.id}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
+  if (!info) return;
+  if (ui.roProblemHelp) ui.roProblemHelp.textContent = info.help;
+  if (ui.roTechnical) ui.roTechnical.hidden = !info.raw;
+  if (ui.roTechnicalText) {
+    ui.roTechnicalText.textContent = [
+      info.raw,
+      `kind: ${info.kind}`,
+      `retryable: ${info.retryable}`,
+      bad?.stepId ? `step: ${bad.stepId}` : '',
+      run.id ? `run: ${run.id}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
+}
+
+/**
+ * 运行概况（UI-04）：把「完成 / 失败 / 跳过 / 阻断 / 待人工」分开报，
+ * 再指出主要问题与下一步。一个「完成率」会把失败混进「完成」里。
+ */
+function renderRunOverview(run, rows) {
+  if (!ui.runOverview) return;
+  const list = Array.isArray(rows) ? rows : [];
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  const show = Boolean(run) && (list.length > 0 || steps.length > 0);
+  ui.runOverview.hidden = !show;
+  if (!show) return;
+
+  const counts = overviewCounts(list);
+  renderOverviewState(run);
+  renderOverviewCounts(counts);
+  renderOverviewProgress(counts);
+  renderOverviewNotes(counts);
+  renderOverviewProblem(run, list);
+
   const canTasks = list.length > 0;
   if (ui.roActions) ui.roActions.hidden = !canTasks;
   if (ui.roTasks) ui.roTasks.hidden = !canTasks;
@@ -428,43 +469,41 @@ function renderRunOverview(run, rows) {
   if (ui.roArtifacts) ui.roArtifacts.hidden = ui.artifactsBtn?.hidden !== false;
 }
 
-function renderRunViews(run) {
-  if (!ui.runViews) return;
-  const tasks = buildTaskRows(run);
-  renderRunOverview(run, tasks);
-  const incoming = buildTimelineRows(run);
-  if (state.timelineRunId !== run.id) {
-    // 换了一次运行：时间线从头开始；快照满 24 条才认为「可能还有更早的」。
-    state.timelineRunId = run.id;
-    state.timelineRows = incoming;
-    const events = Array.isArray(run.events) ? run.events : [];
-    state.timelineCursor = events.length >= 24 ? Number(events[0]?.seq) : null;
-    if (!Number.isFinite(state.timelineCursor)) state.timelineCursor = null;
-    state.timelineKept = 0;
-    state.timelineCapped = false;
-  } else {
-    // 同一运行的轮询：合并快照里更新过的事件，保留已加载的更早分页。
-    state.timelineRows = mergeTimelineRows(state.timelineRows, incoming);
-  }
-  const timeline = state.timelineRows;
-  const has = tasks.length > 0 || timeline.length > 0;
-  ui.runViews.hidden = !has;
-  if (!has) {
-    ui.runTasks.replaceChildren();
-    ui.runTimeline.replaceChildren();
-    if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
-    if (ui.runTimelineMore) ui.runTimelineMore.hidden = true;
-    setRunView('chat');
-    return;
-  }
+/** 舞台被 resetStage 清空时作废渲染指纹（R2-16）：否则重开同一条运行会跳过重建。 */
+function resetRenderCaches() {
+  tasksSig = '';
+  timelineSig = '';
+  roCountsSig = '';
+  roProgressSig = '';
+}
 
+function focusedTaskStep() {
+  const active = document.activeElement;
+  if (!active || !ui.runTasks?.contains(active)) return '';
+  const row = active.closest?.('.run-task');
+  return row?.dataset?.stepId || '';
+}
+
+function restoreTaskFocus(stepId) {
+  if (!stepId) return;
+  const target = [...(ui.runTasks?.querySelectorAll('.run-task[data-step-id]') || [])].find(
+    (item) => item.dataset.stepId === stepId,
+  );
+  if (target) target.focus({ preventScroll: true });
+}
+
+/** 构建全部任务行（R2-16 抽出：渲染入口只负责比对指纹与恢复焦点）。 */
+function buildTaskList(tasks) {
   const taskFrag = document.createDocumentFragment();
   for (const row of tasks) {
     // 只有能定位到 Agent 输出卡片的才做成按钮。条件/文件/汇合这类没有独立
     // Step 的节点用普通展示行——按钮点了没反应，比不可点更让人困惑。
     const interactive = Boolean(row.stepId);
     const item = document.createElement(interactive ? 'button' : 'div');
-    if (interactive) item.type = 'button';
+    if (interactive) {
+      item.type = 'button';
+      item.dataset.stepId = row.stepId;
+    }
     item.className = interactive ? 'run-task' : 'run-task is-static';
     item.dataset.state = row.state;
     if (row.needsHuman) item.classList.add('is-needs-human');
@@ -524,39 +563,86 @@ function renderRunViews(run) {
     }
     taskFrag.append(item);
   }
-  ui.runTasks.replaceChildren(taskFrag);
+  return taskFrag;
+}
+
+function renderRunViews(run) {
+  if (!ui.runViews) return;
+  const tasks = buildTaskRows(run);
+  renderRunOverview(run, tasks);
+  const incoming = buildTimelineRows(run);
+  if (state.timelineRunId !== run.id) {
+    // 换了一次运行：时间线从头开始；快照满 24 条才认为「可能还有更早的」。
+    state.timelineRunId = run.id;
+    state.timelineRows = incoming;
+    const events = Array.isArray(run.events) ? run.events : [];
+    state.timelineCursor = events.length >= 24 ? Number(events[0]?.seq) : null;
+    if (!Number.isFinite(state.timelineCursor)) state.timelineCursor = null;
+    state.timelineKept = 0;
+    state.timelineCapped = false;
+  } else {
+    // 同一运行的轮询：合并快照里更新过的事件，保留已加载的更早分页。
+    state.timelineRows = mergeTimelineRows(state.timelineRows, incoming);
+  }
+  const timeline = state.timelineRows;
+  const has = tasks.length > 0 || timeline.length > 0;
+  ui.runViews.hidden = !has;
+  if (!has) {
+    ui.runTasks.replaceChildren();
+    ui.runTimeline.replaceChildren();
+    tasksSig = '';
+    timelineSig = '';
+    roCountsSig = '';
+    roProgressSig = '';
+    if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
+    if (ui.runTimelineMore) ui.runTimelineMore.hidden = true;
+    setRunView('chat');
+    return;
+  }
+
+  const nextTasksSig = taskRowsSignature(run.id, tasks);
+  if (nextTasksSig !== tasksSig) {
+    const focusStep = focusedTaskStep();
+    ui.runTasks.replaceChildren(buildTaskList(tasks));
+    tasksSig = nextTasksSig;
+    restoreTaskFocus(focusStep);
+  }
   renderTimelineList();
   setRunView(state.runView);
 }
 
 /** 时间线列表与「加载更早」按钮共用同一份 state.timelineRows。 */
 function renderTimelineList() {
-  const items = state.timelineRows.map((row) => {
-    const li = document.createElement('li');
-    li.dataset.state = row.state || '';
-    li.dataset.kind = row.kind || '';
-    const dot = document.createElement('span');
-    dot.className = 'tl-dot';
-    const time = document.createElement('span');
-    time.className = 'tl-time';
-    time.textContent = row.at
-      ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-      : '';
-    const text = document.createElement('span');
-    text.className = 'tl-text';
-    text.textContent = [row.name || row.id || row.kind, row.harnessId, stepText(row.state)]
-      .filter(Boolean)
-      .join(' · ');
-    li.append(dot, time, text);
-    if (row.reason) {
-      const reason = document.createElement('span');
-      reason.className = 'tl-reason';
-      reason.textContent = row.reason;
-      li.append(reason);
-    }
-    return li;
-  });
-  ui.runTimeline.replaceChildren(...items);
+  const sig = timelineRowsSignature(state.timelineRunId, state.timelineRows);
+  if (sig !== timelineSig) {
+    timelineSig = sig;
+    const items = state.timelineRows.map((row) => {
+      const li = document.createElement('li');
+      li.dataset.state = row.state || '';
+      li.dataset.kind = row.kind || '';
+      const dot = document.createElement('span');
+      dot.className = 'tl-dot';
+      const time = document.createElement('span');
+      time.className = 'tl-time';
+      time.textContent = row.at
+        ? new Date(row.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        : '';
+      const text = document.createElement('span');
+      text.className = 'tl-text';
+      text.textContent = [row.name || row.id || row.kind, row.harnessId, stepText(row.state)]
+        .filter(Boolean)
+        .join(' · ');
+      li.append(dot, time, text);
+      if (row.reason) {
+        const reason = document.createElement('span');
+        reason.className = 'tl-reason';
+        reason.textContent = eventReasonText(row.reason);
+        li.append(reason);
+      }
+      return li;
+    });
+    ui.runTimeline.replaceChildren(...items);
+  }
   syncTimelineControls();
 }
 
@@ -630,6 +716,7 @@ function applyRun(run) {
   updateHeader(run);
   syncRunControls();
   composerController.refresh();
+  syncRunProjectNote({ state, ui });
 }
 
 function settleRunUI(run, options = {}) {
@@ -652,7 +739,7 @@ function settleRunUI(run, options = {}) {
     toast(
       t('本次协作{status}{note}', {
         status: runText(run.state, run.outcome),
-        note: run.note ? t('：{note}', { note: run.note }) : '',
+        note: runNoteText(run) ? t('：{note}', { note: runNoteText(run) }) : '',
       }),
       'error',
     );
@@ -681,15 +768,22 @@ function mergeRunList(list) {
  * 只提示、不自动开跑：一次只读巡检不该在后台启动一队 CLI。用户点「继续执行」
  * 才真正创建恢复运行；需要确认的（中断时正在写的节点）先问一句。
  */
+function setRecoveryBusy(busy) {
+  recoveryBusy = busy;
+  setButtonsBusy([ui.recoveryApply, ui.recoveryDrop], busy);
+}
+
 async function loadRecovery() {
   if (!ui.recoveryBar) return;
   let entries = [];
   try {
     const data = await api('/api/recovery');
     entries = Array.isArray(data.entries) ? data.entries : [];
-  } catch {
-    // 老服务端没有这个接口：当作「没有可恢复的运行」，不打扰用户。
-    ui.recoveryBar.hidden = true;
+  } catch (error) {
+    // 老服务端没有这个接口（404）才是「没有可恢复的运行」。其它失败
+    // （断网、超时、500）不能静默：留下诊断并保留恢复条现状（C-04）。
+    if (error?.status === 404 || error?.code === 'not_found') ui.recoveryBar.hidden = true;
+    else noteBackgroundError('恢复提示加载', error);
     return;
   }
   state.recoveryEntries = entries;
@@ -712,7 +806,7 @@ async function loadRecovery() {
 
 async function applyRecovery() {
   const first = (state.recoveryEntries || [])[0];
-  if (!first) return;
+  if (!first || recoveryBusy) return;
   if (first.needsConfirmation) {
     // 中断时正在执行：写盘结果未知。重跑可能重复写同一批文件，必须问一句。
     const ok = await askConfirm({
@@ -722,9 +816,9 @@ async function applyRecovery() {
       confirmLabel: t('继续运行'),
       danger: true,
     });
-    if (!ok) return;
+    if (!ok || recoveryBusy) return;
   }
-  ui.recoveryApply.disabled = true;
+  setRecoveryBusy(true);
   try {
     const data = await api(`/api/recovery/${first.runId}`, {
       method: 'POST',
@@ -740,13 +834,13 @@ async function applyRecovery() {
     // 失败也重扫一次：可能已经被别的窗口处理掉了。
     await loadRecovery();
   } finally {
-    ui.recoveryApply.disabled = false;
+    setRecoveryBusy(false);
   }
 }
 
 async function dropRecovery() {
   const first = (state.recoveryEntries || [])[0];
-  if (!first) return;
+  if (!first || recoveryBusy) return;
   const ok = await askConfirm({
     title: t('忽略这次恢复'),
     message: t('忽略这次恢复？'),
@@ -754,12 +848,15 @@ async function dropRecovery() {
     confirmLabel: t('忽略恢复'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || recoveryBusy) return;
+  setRecoveryBusy(true);
   try {
     await api(`/api/recovery/${first.runId}`, { method: 'DELETE' });
     await loadRecovery();
   } catch (error) {
     toast(errText(error), 'error');
+  } finally {
+    setRecoveryBusy(false);
   }
 }
 
@@ -817,6 +914,41 @@ function stopHistoryWatch() {
   state.historyTimer = null;
   // 停表也作废在途的那一次：它回来时不该再动任何状态。
   state.watchSeq += 1;
+}
+
+function runsSignature(list) {
+  return (Array.isArray(list) ? list : [])
+    .map((run) => [run.id, run.state, run.outcome || '', run.title || '', run.projectId || ''].join(':'))
+    .join('|');
+}
+
+/** 空闲时只在列表真的变了才重绘，避免每 15 秒无谓重建侧栏。 */
+async function refreshHistoryIfChanged() {
+  try {
+    const data = await api('/api/state');
+    if (!Array.isArray(data.runs)) return;
+    const before = runsSignature(state.runs);
+    mergeRunList(data.runs);
+    if (runsSignature(state.runs) !== before) renderHistory();
+  } catch {
+    /* 下一轮再试；不打断当前输入 */
+  }
+}
+
+let idleHistoryTimer = null;
+
+/**
+ * 停留在会话视图且没有活动运行时，慢速补一次最近记录（R2-12 剩余）：
+ * 触发器调度或别的窗口新建的运行，不必等下一次发送/刷新才出现在侧栏。
+ */
+function startIdleHistoryWatch() {
+  if (idleHistoryTimer) return;
+  idleHistoryTimer = window.setInterval(() => {
+    if (document.body.dataset.view !== 'sessions') return;
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    if (state.liveRunId) return; // 有活动运行时由 3 秒的 startHistoryWatch 负责
+    refreshHistoryIfChanged();
+  }, 15000);
 }
 
 /** 侧栏「会话」上的待恢复计数：别的视图里也能看见有事等着。 */

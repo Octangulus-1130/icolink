@@ -17,8 +17,16 @@ import { createWorkflowTemplates } from './workflows/templates.js';
 import { createWorkflowRuntime } from './workflows/runtime.js';
 import { createToolbar } from './workflows/toolbar.js';
 
-export function createWorkflowEditor({ request, notify = () => {}, onClose = null } = {}) {
+export function createWorkflowEditor({
+  request,
+  notify = () => {},
+  errorText = null,
+  onClose = null,
+  onRunStarted = null,
+} = {}) {
   const dom = editorDom();
+  // 错误文案统一过外层注入的 errorText（R2-28）：英文界面不混入服务端中文。
+  const errText = (error) => (errorText ? errorText(error) : t(error?.message || error || ''));
 
   const state = createEditorState();
 
@@ -132,6 +140,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state,
     request,
     notify,
+    errorText: errText,
     t,
     cancelPointerGestures,
     stopPolling: () => runtime?.stopPolling(),
@@ -150,6 +159,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state,
     request,
     notify,
+    errorText: errText,
     t,
     nodeById,
     nodeStatus,
@@ -159,6 +169,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     renderProblems: () => toolbar.renderProblems(),
     view: canvasView,
     templates: { confirmDiscard, newDraft, selectTemplate },
+    onRunStarted,
   });
   const {
     save,
@@ -176,6 +187,7 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     dom,
     state,
     notify,
+    errorText: errText,
     confirmDiscard,
     newDraft,
     save,
@@ -200,10 +212,12 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     state,
     request,
     notify,
+    errorText: errText,
     t,
     cancelPointerGestures,
     stopPolling,
     onClose,
+    resumePolling: () => runtime.resumePolling(),
     selectTemplate,
     newDraft,
     renderAddButtons,
@@ -223,9 +237,11 @@ export function createWorkflowEditor({ request, notify = () => {}, onClose = nul
     isDirty: () => state.dirty,
     saveNow: () => save({ silent: true }),
     discard: async () => {
-      state.dirty = false;
+      // 先确认重新载入成功再清 dirty：请求失败时仍留在原视图，必须继续视为有改动（R2-13）。
       if (state.current?.id) await selectTemplate(state.current.id);
       else newDraft();
+      state.dirty = false;
+      return true;
     },
     describeDirty: () => t('你修改了工作流画布或设置，离开后这些修改会丢失。'),
   };

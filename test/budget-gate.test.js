@@ -51,10 +51,10 @@ test('闸门：degrade 只收口，不标记取消', async () => {
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
   assert.deepEqual(await gate.gate('r1'), { action: 'degrade' }, '降级要真的不再开新任务');
   assert.equal(runs.get('r1').cancelled, undefined, 'degrade 不是取消');
-  assert.ok(
-    patches.some((patch) => /预算用尽/.test(patch.note || '')),
-    '要留下一条「预算用尽」的说明',
-  );
+  const degradePatch = patches.find((patch) => /预算用尽/.test(patch.note || ''));
+  assert.ok(degradePatch, '要留下一条「预算用尽」的说明');
+  assert.equal(degradePatch.noteParts?.[0]?.code, 'budget_degraded');
+  assert.ok(degradePatch.noteParts[0].params.actions.includes('skip_synthesis'));
 });
 
 test('闸门：stop 标记取消并 abort 在跑的控制器', async () => {

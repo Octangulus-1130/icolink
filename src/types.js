@@ -81,6 +81,7 @@ export {};
  * @property {string} state `STATES` 之一
  * @property {'ok'|'partial'|null} outcome 只有 COMPLETED 才有意义
  * @property {string} note 收尾说明（由编排层写入）
+ * @property {Array<{code: string, params: object}>} [noteParts] 说明的结构化片段（A-10 收尾），界面按语言拼句
  * @property {boolean} cancelled 是否被取消
  * @property {number} rounds 讨论轮数
  * @property {boolean} synthesize 是否汇总
@@ -187,6 +188,7 @@ export {};
  * @property {string} state
  * @property {'ok'|'partial'|null} outcome
  * @property {string} note
+ * @property {Array<{code: string, params: object}>} [noteParts] 说明的结构化片段（A-10 收尾）
  * @property {boolean} cancelled
  * @property {number} rounds
  * @property {boolean} synthesize
@@ -336,6 +338,7 @@ export {};
  * @property {boolean} probeOk
  * @property {'none'|'ready'|'missing'|'conflict'|'unknown'} authStatus 凭据状态；`none` 表示这个 CLI 不需要凭据
  * @property {string} authDetail 凭据冲突的一句话说明；空串表示没有冲突
+ * @property {string[]} [authDetailKeys] 冲突涉及的凭据键；界面按语言拼句（A-10）
  * @property {boolean} authUsesStore 这个 CLI 是否以自己的凭据库为准
  * @property {string} model 配的模型名；用不上时已被清空
  * @property {boolean} modelApplies 模型名会不会真的传给 CLI

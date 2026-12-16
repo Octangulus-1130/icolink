@@ -8,11 +8,14 @@
    「本次工作目录」对话框管的是 workspaceRoots，与运行工作空间不是一回事。 */
 
 import { t } from '../../i18n.js';
+import { bindWorkspacePicker, fillWorkspaceForm, pathLines, setUpdateNote } from '../ui.js';
+import { openSheet, runOnceWithBusy } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
+import { confirmReloadDiscard } from '../../unsaved.js';
 
 export function createSettingsController(ctx) {
   // 范围选择器是这块自己的 UI 状态；复制一份依赖，避免污染调用方对象。
-  const local = { ...ctx, scopePicker: { kind: '', selected: new Set(), wildcard: false } };
+  const local = { ...ctx, scopePicker: { kind: '', selected: new Set(), wildcard: false }, mcpSeq: 0 };
   return {
     open: () => openSettings(local),
     openWorkspace: () => openWorkspaceDialog(local),
@@ -235,8 +238,9 @@ function openScopePicker(ctx, kind) {
   ui.scopePickerSearch.value = '';
   ui.scopePickerNote.textContent = t(spec.hint);
   renderScopePicker(ctx);
-  if (typeof ui.scopePicker.showModal === 'function') ui.scopePicker.showModal();
-  else ui.scopePicker.setAttribute('open', '');
+  openSheet(ui.scopePicker);
+  // 打开就落在搜索框：列表可能很长，默认焦点在关闭按钮上还得先 Tab 一圈。
+  ui.scopePickerSearch?.focus();
 }
 
 function renderScopePicker(ctx) {
@@ -345,100 +349,108 @@ function mcpLimitsText(limits) {
   return t('活跃 {n} / 每分钟 {m}', { n: show(active), m: show(perMinute) });
 }
 
+function enabledMcpActions(actions) {
+  return Object.entries(actions || {})
+    .filter(([, on]) => on === true)
+    .map(([name]) => name);
+}
+
+function builtinMcpRow(builtin) {
+  const row = document.createElement('li');
+  // default 是内置身份：这里用服务端返回的真实权限表渲染，而不是一句固定的
+  // 文案——用户要能看见它到底能做什么、配额多少。
+  const actions = builtin?.actions || {};
+  // 按真实动作集说话：内置身份现在是只读，不能再写成「全权限」。
+  const readOnly = !actions.dispatch && !actions.cancel && !actions.budget;
+  row.className = readOnly ? 'share-empty' : 'share-empty is-warning';
+  if (!builtin) {
+    row.textContent = t('default（内置，只读）：只能读列表与状态；要跑任务请建具名客户端。');
+    return row;
+  }
+  const names = enabledMcpActions(actions);
+  const scope = {
+    h: scopeLabel(builtin.allow?.harnesses),
+    p: scopeLabel(builtin.allow?.projects),
+    m: scopeLabel(builtin.allow?.modes),
+    quota: mcpLimitsText(builtin.limits),
+    confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
+  };
+  row.textContent = readOnly
+    ? t(
+        'default（内置，只读）：Harness {h} · 项目 {p} · 模式 {m} · 配额 {quota} · 高风险确认{confirm}。要跑任务请建具名客户端。',
+        scope,
+      )
+    : t(
+        'default（内置，可派发）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 高风险确认{confirm}',
+        { ...scope, a: names.length ? names.join(' / ') : t('无') },
+      );
+  return row;
+}
+
+function mcpClientDetailText(client) {
+  const actions = enabledMcpActions(client.actions);
+  const roots = client.allow?.workspaceRoots;
+  const parts = [
+    `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}`,
+    `${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}`,
+    `${t('协作模式')}: ${scopeLabel(client.allow?.modes)}`,
+    `${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}`,
+    `${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}`,
+    `${t('配额')}: ${mcpLimitsText(client.limits)}`,
+  ];
+  if (client.requireConfirm) parts.push(t('需要 confirm: true'));
+  return parts.join(' · ');
+}
+
+function mcpClientRow(ctx, client) {
+  const li = document.createElement('li');
+  const main = document.createElement('div');
+  main.className = 'share-main';
+  const title = document.createElement('strong');
+  title.textContent = client.name && client.name !== client.id ? `${client.name}（${client.id}）` : client.id;
+  const detail = document.createElement('span');
+  detail.className = 'share-paths';
+  detail.textContent = mcpClientDetailText(client);
+  main.append(title, detail);
+
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.className = 'btn btn-quiet btn-sm';
+  edit.textContent = t('编辑');
+  edit.addEventListener('click', () => editMcpClient(ctx, client));
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'btn btn-quiet btn-sm';
+  remove.textContent = t('删除');
+  remove.addEventListener('click', () => deleteMcpClient(ctx, client, remove));
+
+  const ops = document.createElement('div');
+  ops.append(edit, remove);
+  li.append(main, ops);
+  return li;
+}
+
 function renderMcpClients(ctx, data) {
   const { ui } = ctx;
   if (!ui.mcpClientList) return;
-  const rows = [];
-  // default 是内置身份：这里用服务端返回的真实权限表渲染，而不是一句固定的
-  // 文案——用户要能看见它到底能做什么、配额多少。
-  const builtin = data?.default;
-  const builtinRow = document.createElement('li');
-  const builtinActions = builtin?.actions || {};
-  // 按真实动作集说话：内置身份现在是只读，不能再写成「全权限」。
-  const readOnly = !builtinActions.dispatch && !builtinActions.cancel && !builtinActions.budget;
-  builtinRow.className = readOnly ? 'share-empty' : 'share-empty is-warning';
-  if (builtin) {
-    const actions = Object.entries(builtinActions)
-      .filter(([, on]) => on === true)
-      .map(([name]) => name);
-    builtinRow.textContent = readOnly
-      ? t(
-          'default（内置，只读）：Harness {h} · 项目 {p} · 模式 {m} · 配额 {quota} · 高风险确认{confirm}。要跑任务请建具名客户端。',
-          {
-            h: scopeLabel(builtin.allow?.harnesses),
-            p: scopeLabel(builtin.allow?.projects),
-            m: scopeLabel(builtin.allow?.modes),
-            quota: mcpLimitsText(builtin.limits),
-            confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
-          },
-        )
-      : t(
-          'default（内置，可派发）：Harness {h} · 项目 {p} · 模式 {m} · 动作 {a} · 配额 {quota} · 高风险确认{confirm}',
-          {
-            h: scopeLabel(builtin.allow?.harnesses),
-            p: scopeLabel(builtin.allow?.projects),
-            m: scopeLabel(builtin.allow?.modes),
-            a: actions.length ? actions.join(' / ') : t('无'),
-            quota: mcpLimitsText(builtin.limits),
-            confirm: builtin.requireConfirm ? t('已开启') : t('未开启'),
-          },
-        );
-  } else {
-    builtinRow.textContent = t('default（内置，只读）：只能读列表与状态；要跑任务请建具名客户端。');
-  }
-  rows.push(builtinRow);
-
-  for (const client of data?.clients || []) {
-    const li = document.createElement('li');
-    const main = document.createElement('div');
-    main.className = 'share-main';
-    const title = document.createElement('strong');
-    title.textContent =
-      client.name && client.name !== client.id ? `${client.name}（${client.id}）` : client.id;
-    const detail = document.createElement('span');
-    detail.className = 'share-paths';
-    const actions = Object.entries(client.actions || {})
-      .filter(([, on]) => on === true)
-      .map(([name]) => name);
-    const roots = client.allow?.workspaceRoots;
-    detail.textContent =
-      `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}` +
-      ` · ${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}` +
-      ` · ${t('协作模式')}: ${scopeLabel(client.allow?.modes)}` +
-      ` · ${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}` +
-      ` · ${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}` +
-      ` · ${t('配额')}: ${mcpLimitsText(client.limits)}` +
-      (client.requireConfirm ? ` · ${t('需要 confirm: true')}` : '');
-    main.append(title, detail);
-
-    const edit = document.createElement('button');
-    edit.type = 'button';
-    edit.className = 'btn btn-quiet btn-sm';
-    edit.textContent = t('编辑');
-    edit.addEventListener('click', () => editMcpClient(ctx, client));
-
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'btn btn-quiet btn-sm';
-    remove.textContent = t('删除');
-    remove.addEventListener('click', () => deleteMcpClient(ctx, client));
-
-    const ops = document.createElement('div');
-    ops.append(edit, remove);
-    li.append(main, ops);
-    rows.push(li);
-  }
+  const rows = [builtinMcpRow(data?.default)];
+  for (const client of data?.clients || []) rows.push(mcpClientRow(ctx, client));
   ui.mcpClientList.replaceChildren(...rows);
 }
 
 async function loadMcpClients(ctx) {
   const { request, state, ui, errorText } = ctx;
   if (!ui.mcpClientList) return;
+  const seq = (ctx.mcpSeq = (ctx.mcpSeq || 0) + 1);
   try {
     const data = await request('/api/mcp-clients');
+    // 旧列表晚到不许覆盖新结果（重开设置 / 刚保存 / 刚删除）（R2-09）。
+    if (seq !== ctx.mcpSeq || !ui.settingsDialog?.open) return;
     state.mcpClients = data;
     renderMcpClients(ctx, data);
   } catch (error) {
+    if (seq !== ctx.mcpSeq || !ui.settingsDialog?.open) return;
     ui.mcpClientHint.textContent = errorText(error);
   }
 }
@@ -502,7 +514,7 @@ async function saveMcpClient(ctx) {
   }
 }
 
-async function deleteMcpClient(ctx, client) {
+async function deleteMcpClient(ctx, client, button = null) {
   const { request, state, ui, notify, errorText } = ctx;
   const ok = await askConfirm({
     title: t('删除 MCP 客户端'),
@@ -512,14 +524,17 @@ async function deleteMcpClient(ctx, client) {
     danger: true,
   });
   if (!ok) return;
-  try {
-    await request(`/api/mcp-clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' });
-    notify(t('已删除客户端'));
-    if (state.mcpClientDraft?.id === client.id) resetMcpClientForm(ctx);
-    await loadMcpClients(ctx);
-  } catch (error) {
-    ui.mcpClientHint.textContent = errorText(error);
-  }
+  // 在途保护（R2-31）：DELETE 没回来前同一行不再发第二次请求。
+  await runOnceWithBusy(ctx, 'mcpDeleting', button, async () => {
+    try {
+      await request(`/api/mcp-clients/${encodeURIComponent(client.id)}`, { method: 'DELETE' });
+      notify(t('已删除客户端'));
+      if (state.mcpClientDraft?.id === client.id) resetMcpClientForm(ctx);
+      await loadMcpClients(ctx);
+    } catch (error) {
+      ui.mcpClientHint.textContent = errorText(error);
+    }
+  });
 }
 
 /* ── 设置 ───────────────────────────────────────────────── */
@@ -539,13 +554,19 @@ function applySettingsFilter(ctx, rawQuery = '', { scroll = false } = {}) {
     .trim()
     .toLowerCase();
   const showAdvanced = ui.setAdvanced ? ui.setAdvanced.checked : false;
+  // 搜索覆盖全部设置组，不只高级组：常用项（语言、主题、预算、保留条数）
+  // 同样要能被搜到、并在不匹配时让位。只有「无搜索词」时才按层级折叠。
+  const groups = [...ui.settingsForm.querySelectorAll('.field-group')];
   let hits = 0;
-  for (const group of ui.settingsForm.querySelectorAll('[data-tier="advanced"]')) {
-    const text = group.textContent.toLowerCase();
-    const matched = query ? text.includes(query) : true;
-    const visible = query ? matched : showAdvanced || group.dataset.tier !== 'advanced';
-    group.hidden = !visible;
-    if (query && matched) hits += 1;
+  for (const group of groups) {
+    const isAdvanced = group.dataset.tier === 'advanced';
+    if (!query) {
+      group.hidden = isAdvanced && !showAdvanced;
+      continue;
+    }
+    const matched = group.textContent.toLowerCase().includes(query);
+    group.hidden = !matched;
+    if (matched) hits += 1;
   }
   if (ui.setSearchNote) {
     ui.setSearchNote.hidden = !query;
@@ -556,9 +577,7 @@ function applySettingsFilter(ctx, rawQuery = '', { scroll = false } = {}) {
       : '';
   }
   if (query && scroll) {
-    const first = [...ui.settingsForm.querySelectorAll('[data-tier="advanced"]')].find(
-      (group) => !group.hidden,
-    );
+    const first = groups.find((group) => !group.hidden);
     first?.scrollIntoView({ block: 'nearest' });
   }
 }
@@ -631,8 +650,7 @@ function openSettings(ctx) {
   if (ui.setAdvanced) ui.setAdvanced.checked = prefs.get(SETTINGS_ADVANCED_KEY, '0') === '1';
   if (ui.setSearch) ui.setSearch.value = '';
   applySettingsFilter(ctx, '');
-  if (typeof ui.settingsDialog.showModal === 'function') ui.settingsDialog.showModal();
-  else ui.settingsDialog.setAttribute('open', '');
+  openSheet(ui.settingsDialog);
   ui.setLocale.focus();
 }
 
@@ -659,6 +677,7 @@ async function saveSettings(ctx) {
     refreshComposer,
     localeKey,
   } = ctx;
+  if (ui.saveSettings.disabled) return;
   const next = {
     maxConcurrent: clampInt(ui.setConcurrent.value, 1, 12, 6),
     defaultHarnessConcurrency: clampInt(ui.setHarnessConcurrent.value, 1, 8, 1),
@@ -704,6 +723,9 @@ async function saveSettings(ctx) {
   ui.saveSettings.disabled = true;
   ui.settingsNote.textContent = '';
   try {
+    // R2-15：切换语言会整页重载；当前视图（工作流/触发器）有未保存改动时先问三选一。
+    const reloadOk = next.locale === previousLocale || (await confirmReloadDiscard(ctx.dirtyGuard?.()));
+    if (!reloadOk) return;
     const data = await request('/api/settings', { method: 'PATCH', body: next });
     state.settings = data.settings;
     state.historyLimit = clampInt(data.settings.historyLimit, 4, 40, 12);
@@ -742,13 +764,6 @@ async function saveSettings(ctx) {
 
 /* ── 关于与更新 ─────────────────────────────────────────── */
 
-function setUpdateNote(ctx, text, tone = '') {
-  const { ui } = ctx;
-  ui.updateNote.textContent = text;
-  ui.updateNote.classList.toggle('is-error', tone === 'error');
-  ui.updateNote.classList.toggle('is-ok', tone === 'ok');
-}
-
 async function checkUpdates(ctx) {
   const { request, state, ui, errorText } = ctx;
   if (ui.checkUpdate.disabled) return;
@@ -757,7 +772,7 @@ async function checkUpdates(ctx) {
   setUpdateNote(ctx, t('正在检查更新…'));
   try {
     // refresh=1 绕过服务端 30 秒缓存：用户点了一次，就该真的去问一次。
-    const data = await request('/api/update/check?refresh=1');
+    const data = await request('/api/update/check?refresh=1', { timeout: 120_000 });
     state.update = data;
     const current = data.current || state.app?.version || '';
     if (data.hasUpdate && data.latest) {
@@ -792,7 +807,7 @@ async function applyUpdateNow(ctx) {
   ui.checkUpdate.disabled = true;
   setUpdateNote(ctx, t('正在下载并应用更新，完成后会自动重启…'));
   try {
-    const data = await request('/api/update/apply', { method: 'POST', body: {} });
+    const data = await request('/api/update/apply', { method: 'POST', body: {}, timeout: 300_000 });
     setUpdateNote(ctx, t('已更新到 {version}，正在重启…', { version: data.version || '' }), 'ok');
     notify(t('更新完成，正在重启 icolink。'), 'ok');
   } catch (error) {
@@ -806,11 +821,8 @@ async function applyUpdateNow(ctx) {
 /* ── 工作目录：只负责目录，不掺别的设置 ─────────────────── */
 
 function openWorkspaceDialog(ctx) {
-  const { state, ui, showSheet } = ctx;
-  const roots = state.settings?.workspaceRoots || [];
-  ui.wsCwd.value = state.cwd || roots[0] || '';
-  ui.wsRoots.value = roots.join('\n');
-  ui.wsNote.textContent = '';
+  const { ui, showSheet } = ctx;
+  fillWorkspaceForm(ctx);
   showSheet(ui.workspaceDialog);
   ui.wsCwd.focus();
   ui.wsCwd.select();
@@ -823,14 +835,13 @@ function closeWorkspaceDialog(ctx) {
 
 async function saveWorkspace(ctx) {
   const { request, state, ui, prefs, notify, errorText, insidePath, refreshComposer, cwdKey } = ctx;
+  // Enter 处理器会直接调过来，按钮的 disabled 拦不住它（R2-07）。
+  if (ui.wsSave.disabled) return;
   const wanted = ui.wsCwd.value.trim();
-  const roots = ui.wsRoots.value
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 8);
+  const roots = pathLines(ui.wsRoots.value).slice(0, 8);
   ui.wsSave.disabled = true;
   ui.wsNote.textContent = '';
+  for (const field of [ui.wsCwd, ui.wsRoots]) field?.removeAttribute('aria-invalid');
   try {
     const data = await request('/api/settings', { method: 'PATCH', body: { workspaceRoots: roots } });
     state.settings = data.settings;
@@ -844,9 +855,12 @@ async function saveWorkspace(ctx) {
     const dropped = roots.length - savedRoots.length;
     if (dropped > 0) notify(t('{n} 个目录不存在，已忽略。', { n: dropped }), 'error');
     else if (wanted && state.cwd !== wanted)
-      notify(t('这个工作目录不在允许范围内，已改用白名单里的第一项。'), 'error');
+      notify(t('这个运行目录不在授权目录内，已改用授权目录里的第一项。'), 'error');
   } catch (error) {
-    if (error.code !== 'unauthorized') ui.wsNote.textContent = errorText(error);
+    if (error.code !== 'unauthorized') {
+      ui.wsNote.textContent = errorText(error);
+      for (const field of [ui.wsCwd, ui.wsRoots]) field?.setAttribute('aria-invalid', 'true');
+    }
   } finally {
     ui.wsSave.disabled = false;
   }
@@ -942,11 +956,12 @@ function bind(ctx) {
   ui.workspaceDialog
     .querySelector('.icon-btn[data-close]')
     ?.addEventListener('click', () => closeWorkspaceDialog(ctx));
-  for (const field of [ui.wsCwd, ui.wsRoots]) {
-    field.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' || event.shiftKey) return;
-      event.preventDefault();
-      saveWorkspace(ctx);
-    });
-  }
+  // 只有单行「运行目录」按 Enter 才提交；「授权目录」是多行文本，Enter 必须留给
+  // 换行（过去整张表单被顺手保存关闭，多目录几乎无法逐行录入）。输入法选词回车不算。
+  ui.wsCwd?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    saveWorkspace(ctx);
+  });
+  bindWorkspacePicker(ctx);
 }

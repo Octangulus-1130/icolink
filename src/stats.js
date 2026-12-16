@@ -272,19 +272,30 @@ function costSummary({ costKnown, costTotal }) {
 function describeSource({ coverage, runs, selected }) {
   const scanned = Number(coverage?.scanned) || runs.length;
   const retentionRuns = Number(coverage?.retentionRuns) || 0;
+  const degraded = Boolean(coverage?.degraded);
   return {
     runs: selected.length,
     // 数据完整性本身就是统计结论的一部分（P-310）：只说比率、不说
     // 「这些数字覆盖了什么」，用户没法判断 90 天里的曲线是不是只算了最近 40 次。
     scanned,
     retentionRuns,
-    degraded: Boolean(coverage?.degraded),
-    note: coverage?.degraded
+    degraded,
+    note: degraded
       ? `历史记录读取不完整（${coverage?.reason || '读取失败'}），` +
         '本次只统计了可读到的运行；结论可能不完整。'
       : `统计覆盖磁盘上保留的历史运行（保留上限 ${retentionRuns} 条，` +
         `本次读到 ${scanned} 条，落在所选范围内 ${selected.length} 条）；` +
         '更早的记录按保留策略已清理，不参与统计。',
+    // 稳定 code + 参数（C-10）：note 是中文整句（CLI/旧客户端/中文回退照用），
+    // 界面在英文下用 code + params 套前端模板翻译，不把中文插值句丢过去。
+    code: degraded ? 'stats_source_degraded' : 'stats_source_coverage',
+    params: degraded
+      ? {
+          reason: coverage?.reason || '读取失败',
+          reasonCode: coverage?.reasonCode || '',
+          reasonParams: coverage?.reasonParams || null,
+        }
+      : { retentionRuns, scanned, selected: selected.length },
   };
 }
 

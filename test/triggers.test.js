@@ -344,6 +344,9 @@ test('A-405 触发：模板失效时不动进程，把原因写回触发器', as
   assert.match(result.reason, /已经不存在/);
   assert.equal(orchestrator.started.length, 0, '校验没过就不能启动');
   assert.equal(triggers.get(created.trigger.id).stats.lastState, 'SKIPPED');
+  assert.equal(result.reasonCode, 'trigger_template_missing');
+  assert.equal(triggers.get(created.trigger.id).stats.lastSkipCode, 'trigger_template_missing');
+  assert.deepEqual(triggers.get(created.trigger.id).stats.lastSkipParams, { templateId: workflowId });
 });
 
 test('A-405 触发：模板引用了已卸载的执行者，触发被拒', async (t) => {

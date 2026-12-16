@@ -132,6 +132,64 @@ function createChannel(step) {
   };
 }
 
+function channelMetaBits(step, key) {
+  const bits = [];
+  if (step.role && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
+  if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
+  if (step.label) bits.push(step.label);
+  // 排队要说清在等谁。两种队列都写「排队」时，用户没法判断是正常排队还是卡住。
+  if (key === 'QUEUED' && step.waitingOn === 'lane') {
+    // 再补一个队长：只有「在等」而没有「前面还有几个人」时，用户无从判断
+    // 是刚排上还是已经等了十分钟。这个数字包含自己。
+    const lane = state.run?.queue?.lanes?.find((item) => item.id === step.harnessId);
+    bits.push(
+      lane && lane.waiting > 1
+        ? t('等同一 Harness 收工') + t('（该 Harness {n} 个排队）', { n: lane.waiting })
+        : t('等同一 Harness 收工'),
+    );
+  } else if (key === 'QUEUED' && step.waitingOn === 'slot') {
+    bits.push(t('等全局并发槽'));
+  }
+  return bits.join(' · ') || t('参与');
+}
+
+function channelDurationText(step, key) {
+  const ms = Number(step.durationMs);
+  if (key === 'RUNNING' && (!Number.isFinite(ms) || ms < 1000)) return t('正在计时');
+  if (Number.isFinite(ms)) return formatDuration(ms);
+  return '—';
+}
+
+function channelPlaceholderText(step, key) {
+  if (key === 'PENDING' || key === 'QUEUED') return t('等待启动…');
+  if (key === 'RUNNING' || key === 'RETRYING') return t('正在启动…');
+  if (key === 'FAILED' && step.reason === 'empty_output') return t('这个 Harness 没有返回内容。');
+  if (key === 'FAILED') return t('没有拿到输出。');
+  if (key === 'TIMED_OUT') return t('超时后被终止，没有留下完整输出。');
+  if (key === 'CANCELLED') return t('已停止。');
+  return '';
+}
+
+function channelErrorText(step, key) {
+  if (!step.error || !['FAILED', 'TIMED_OUT', 'CANCELLED'].includes(key)) return '';
+  // 原始报错照旧显示，另起一行给分类结论：「鉴权失败：检查密钥」比
+  // 一整段 JSON 更能让人知道下一步做什么。
+  const hint = step.failure && step.failure.reason ? `\n${t(step.failure.reason)}` : '';
+  return `${step.error}${hint}`;
+}
+
+function scrollChannelToBottom(channel, key) {
+  // 收尾时补一帧到底：流式输出很快，最后一次 rAF 可能被终态更新抢先。
+  if (!channel.follow.value || !TERMINAL.has(key)) return;
+  if (channel.raf) {
+    cancelAnimationFrame(channel.raf);
+    channel.raf = 0;
+  }
+  requestAnimationFrame(() => {
+    channel.body.scrollTop = channel.body.scrollHeight;
+  });
+}
+
 function syncChannel(step) {
   let channel = state.channels.get(step.id);
   if (!channel) {
@@ -147,58 +205,18 @@ function syncChannel(step) {
   channel.root.dataset.state = tone;
   channel.status.dataset.state = tone;
   channel.statusText.textContent = stepText(key, step.reason);
-
-  const bits = [];
-  if (step.role && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
-  if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
-  if (step.label) bits.push(step.label);
-  // 排队要说清在等谁。两种队列都写「排队」时，用户没法判断是正常排队还是卡住。
-  if (key === 'QUEUED' && step.waitingOn === 'lane') {
-    // 再补一个队长：只有「在等」而没有「前面还有几个人」时，用户无从判断
-    // 是刚排上还是已经等了十分钟。这个数字包含自己。
-    const lane = state.run?.queue?.lanes?.find((item) => item.id === step.harnessId);
-    bits.push(
-      lane && lane.waiting > 1
-        ? t('等同一 Harness 收工') + t('（该 Harness {n} 个排队）', { n: lane.waiting })
-        : t('等同一 Harness 收工'),
-    );
-  } else if (key === 'QUEUED' && step.waitingOn === 'slot') bits.push(t('等全局并发槽'));
-  channel.sub.textContent = bits.join(' · ') || t('参与');
-
-  const ms = Number(step.durationMs);
-  if (key === 'RUNNING' && (!Number.isFinite(ms) || ms < 1000)) channel.duration.textContent = t('正在计时');
-  else if (Number.isFinite(ms)) channel.duration.textContent = formatDuration(ms);
-  else channel.duration.textContent = '—';
+  channel.sub.textContent = channelMetaBits(step, key);
+  channel.duration.textContent = channelDurationText(step, key);
 
   if (!channel.chars) {
-    if (key === 'PENDING' || key === 'QUEUED') setPlaceholder(channel.pre, t('等待启动…'));
-    else if (key === 'RUNNING' || key === 'RETRYING') setPlaceholder(channel.pre, t('正在启动…'));
-    else if (key === 'FAILED' && step.reason === 'empty_output')
-      setPlaceholder(channel.pre, t('这个 Harness 没有返回内容。'));
-    else if (key === 'FAILED') setPlaceholder(channel.pre, t('没有拿到输出。'));
-    else if (key === 'TIMED_OUT') setPlaceholder(channel.pre, t('超时后被终止，没有留下完整输出。'));
-    else if (key === 'CANCELLED') setPlaceholder(channel.pre, t('已停止。'));
+    const placeholder = channelPlaceholderText(step, key);
+    if (placeholder) setPlaceholder(channel.pre, placeholder);
   }
 
-  if (step.error && (key === 'FAILED' || key === 'TIMED_OUT' || key === 'CANCELLED')) {
-    // 原始报错照旧显示，另起一行给分类结论：「鉴权失败：检查密钥」比
-    // 一整段 JSON 更能让人知道下一步做什么。
-    const hint = step.failure && step.failure.reason ? `\n${step.failure.reason}` : '';
-    showChannelError(channel, `${step.error}${hint}`);
-  } else {
-    clearChannelError(channel);
-  }
-
-  // 收尾时补一帧到底：流式输出很快，最后一次 rAF 可能被终态更新抢先。
-  if (channel.follow.value && TERMINAL.has(key)) {
-    if (channel.raf) {
-      cancelAnimationFrame(channel.raf);
-      channel.raf = 0;
-    }
-    requestAnimationFrame(() => {
-      channel.body.scrollTop = channel.body.scrollHeight;
-    });
-  }
+  const errorText = channelErrorText(step, key);
+  if (errorText) showChannelError(channel, errorText);
+  else clearChannelError(channel);
+  scrollChannelToBottom(channel, key);
 
   channel.copy.disabled = !channel.chars;
   channel.download.disabled = !channel.chars;

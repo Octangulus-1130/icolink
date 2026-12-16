@@ -165,7 +165,12 @@ async function fireTrigger({ core }, req, res, trigger) {
     if (result.code === 'trigger_blocked') {
       throw new HttpError(500, result.reason, 'trigger_blocked');
     }
-    sendJson(res, 200, { skipped: true, reason: result.reason });
+    sendJson(res, 200, {
+      skipped: true,
+      reason: result.reason,
+      ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+      ...(result.reasonParams ? { reasonParams: result.reasonParams } : {}),
+    });
     return true;
   }
   // 与其它运行接口一样只回公开形状：内部记录里有 design、permission

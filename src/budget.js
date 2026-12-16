@@ -449,21 +449,29 @@ export class RunBudget {
    */
   #degradePlan(breach) {
     const actions = [];
+    // 稳定动作码与中文说明一一对应（A-10 收尾）：界面按当前语言拼句，
+    // 不再去反查运行时拼出来的整句。
+    const codes = [];
     if (breach.key === 'maxRounds' && this.used.rounds > 0) {
       actions.push('不再开启新的协作轮');
+      codes.push('new_rounds');
     }
     if (breach.key === 'maxOutputChars' || breach.key === 'maxRounds') {
       actions.push('跳过最终汇总，直接用已有产出收尾');
+      codes.push('skip_synthesis');
     }
     if (breach.key === 'maxConcurrent' && this.used.peakConcurrent > 1) {
       actions.push('并发降到 1');
+      codes.push('concurrency_one');
     }
     if (breach.key === 'maxAgents') {
       actions.push('不再引入新的执行者');
+      codes.push('no_new_agents');
     }
     if (!actions.length) return null;
     return {
       reason: actions.join('；'),
+      actions: codes,
       stopNewRounds: true,
       skipSynthesis: breach.key === 'maxOutputChars' || breach.key === 'maxRounds',
       concurrency: breach.key === 'maxConcurrent' ? 1 : null,
@@ -480,6 +488,8 @@ export class RunBudget {
   grant(extra = {}) {
     const added = normalizeLimits(extra);
     const applied = [];
+    // 结构化结果（A-10 收尾）：界面用 key + 数值拼当前语言的句子。
+    const appliedItems = [];
     for (const spec of LIMIT_SPECS) {
       const delta = added[spec.key];
       if (delta == null) continue;
@@ -488,6 +498,7 @@ export class RunBudget {
       if (current == null) continue;
       this.limits[spec.key] = Math.min(spec.max, current + delta);
       applied.push(`${spec.label} +${delta}`);
+      appliedItems.push({ key: spec.key, delta });
     }
     // 一项都没加成时，也要让运行能往前走：否则用户点了「继续」却什么都没发生。
     if (!applied.length && this.decision?.breach) {
@@ -498,12 +509,13 @@ export class RunBudget {
         // 默认翻倍。这不是精确控制，是「我认了，继续」的最小可用语义。
         this.limits[key] = current == null ? null : Math.min(spec.max, Math.max(current * 2, current + 1));
         applied.push(`${spec.label} 放宽到 ${this.limits[key]}`);
+        if (current != null) appliedItems.push({ key: spec.key, widenedTo: this.limits[key] });
       }
     }
     this.decision = null;
     this.paused = false;
     this.#event('grant', null, applied.join('；') || '已授权继续');
-    return { ok: applied.length > 0, applied, limits: { ...this.limits } };
+    return { ok: applied.length > 0, applied, appliedItems, limits: { ...this.limits } };
   }
 
   /** 拒绝授权：等同停止。 */

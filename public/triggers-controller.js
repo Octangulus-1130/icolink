@@ -11,13 +11,45 @@ import { decideRefresh } from './trigger-draft.js';
 import { askUnsaved } from './unsaved.js';
 import { askConfirm } from './confirm.js';
 import { renderTestResult } from './trigger-test-view.js';
+import { localizeApiError } from './error-i18n.js';
 
 async function refresh(ctx, { quiet = false } = {}) {
-  const { dom, state, request, notify, t, view } = ctx;
-  if (state.loading) return;
+  const { state } = ctx;
+  // 有一轮在飞不能静默 return（R2-06）：保存后的 await refresh() 会被跳过，
+  // 列表里没有刚保存的触发器；排队等当前这轮结束后再补跑一轮。
+  if (state.refreshPromise) {
+    state.refreshAgain = true;
+    if (!quiet) state.refreshQueuedQuiet = false;
+    await state.refreshPromise;
+    // 发起者可能已经按 refreshAgain 补跑了一轮：等那轮结束再返回。
+    if (state.refreshPromise) return state.refreshPromise;
+    return undefined;
+  }
+  const run = loadTriggers(ctx, { quiet });
+  state.refreshPromise = run;
   state.loading = true;
   try {
+    await run;
+  } finally {
+    state.loading = false;
+    if (state.refreshPromise === run) state.refreshPromise = null;
+  }
+  if (state.refreshAgain) {
+    state.refreshAgain = false;
+    const queuedQuiet = state.refreshQueuedQuiet;
+    state.refreshQueuedQuiet = true;
+    await refresh(ctx, { quiet: queuedQuiet });
+  }
+}
+
+async function loadTriggers(ctx, { quiet = false } = {}) {
+  const { dom, state, request, notify, errorText, t, view } = ctx;
+  // 保存 / 删除会让在飞的那一轮数据过期：代次变了就整份丢弃（R2-06），
+  // 不许拿旧列表去执行 decideRefresh（否则刚保存的那条会被当成「已删除」）。
+  const gen = state.refreshGen || 0;
+  try {
     const [triggers, workflows] = await Promise.all([request('/api/triggers'), request('/api/workflows')]);
+    if (gen !== (state.refreshGen || 0)) return;
     state.triggers = Array.isArray(triggers.triggers) ? triggers.triggers : [];
     state.workflows = Array.isArray(workflows.workflows) ? workflows.workflows : [];
     view.renderList();
@@ -58,10 +90,9 @@ async function refresh(ctx, { quiet = false } = {}) {
       view.newDraft();
     }
   } catch (error) {
+    if (gen !== (state.refreshGen || 0)) return;
     // 后台刷新失败不弹红框：15 秒一次会把「连不上」刷成一屏噪音。
-    if (!quiet) notify(error.message, 'error');
-  } finally {
-    state.loading = false;
+    if (!quiet) notify(errorText(error), 'error');
   }
 }
 
@@ -131,8 +162,9 @@ function collect(ctx) {
 }
 
 async function save(ctx, event, { silent = false } = {}) {
-  const { dom, state, request, notify, t } = ctx;
+  const { dom, state, request, notify, errorText, t } = ctx;
   event?.preventDefault();
+  if (state.saving) return false;
   const payload = collect(ctx);
   if (!payload.name) {
     notify(t('触发器需要一个名字'), 'error');
@@ -144,6 +176,7 @@ async function save(ctx, event, { silent = false } = {}) {
     dom.workflow?.focus();
     return false;
   }
+  state.saving = true;
   dom.save.disabled = true;
   try {
     const data = state.current
@@ -152,15 +185,24 @@ async function save(ctx, event, { silent = false } = {}) {
     state.current = data.trigger;
     state.dirty = false;
     state.clearSecret = false;
+    // 推进刷新代次作废在途的旧刷新，并把刚保存的这条先合进本地列表：
+    // 即使下一轮刷新还没回来，select 也能找到它（R2-06）。
+    state.refreshGen = (state.refreshGen || 0) + 1;
+    if (data.trigger?.id) {
+      const at = state.triggers.findIndex((item) => item.id === data.trigger.id);
+      if (at === -1) state.triggers = [data.trigger, ...state.triggers];
+      else state.triggers[at] = data.trigger;
+      select(ctx, data.trigger.id, { keepDirty: true });
+    }
     if (!silent) notify(t('已保存'));
     await refresh(ctx);
-    if (data.trigger?.id) select(ctx, data.trigger.id, { keepDirty: true });
     return true;
   } catch (error) {
     // 失败保留草稿：dirty 不动，用户改完还能再存。
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
     return false;
   } finally {
+    state.saving = false;
     dom.save.disabled = false;
   }
 }
@@ -178,54 +220,93 @@ async function saveBeforeAction(ctx, message) {
   return true;
 }
 
+/** 跳过/拒绝原因：优先用服务端稳定 code 拼当前语言，旧响应再走 code 或原文（A-10）。 */
+function skipReasonText(ctx, data) {
+  const { t } = ctx;
+  const params = data?.reasonParams || {};
+  switch (data?.reasonCode) {
+    case 'trigger_firing':
+      return t('上一次触发还在启动中');
+    case 'trigger_disabled':
+      return t('触发器已停用');
+    case 'trigger_deduped':
+      return t('同一事件已在去抖窗口内触发过');
+    case 'trigger_min_interval':
+      return t('距离上次触发不足 {min} 秒，还要等 {wait} 秒', params);
+    case 'trigger_max_runs':
+      return t('一小时内已触发 {recent} 次，达到上限 {max}', params);
+    case 'trigger_template_missing':
+      return t('绑定的模板 {templateId} 已经不存在', params);
+    default:
+      if (data?.code) return localizeApiError(data.code, data?.reason || '');
+      return t(data?.reason || '未知原因');
+  }
+}
+
 async function fire(ctx) {
-  const { dom, state, request, notify, t, view } = ctx;
-  if (!state.current) return;
-  if (!(await saveBeforeAction(ctx, t('已保存当前修改，正在触发')))) return;
-  dom.fire.disabled = true;
+  const { state, request, notify, errorText, t, view } = ctx;
+  if (!state.current || state.firing) return;
+  // 在途状态放在 state 上（C-02）：15 秒后台刷新会调用 updateActions，
+  // 只设 dom.disabled 会被重新算回可点，慢请求期间就能重复触发。
+  state.firing = true;
+  view.updateActions();
   try {
+    if (!(await saveBeforeAction(ctx, t('已保存当前修改，正在触发')))) return;
     const data = await request(`/api/triggers/${state.current.id}/fire`, {
       method: 'POST',
       // manual：这是桌面端的人工操作，不该被 webhook 口令挡住；
       // 外部调用不带这个字段，仍然要过口令。
       body: { reason: '桌面端手动触发', manual: true },
+      timeout: 120_000,
     });
-    if (data.skipped) notify(t('这次没有启动：{reason}', { reason: data.reason }));
-    else notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
+    if (data.skipped) notify(t('这次没有启动：{reason}', { reason: skipReasonText(ctx, data) }));
+    else {
+      notify(t('已启动运行 {id}', { id: data.run?.id || '' }));
+      // 触发器发起的运行也要认领：会话侧的发送锁、停止按钮与历史列表都得知道（R2-01）。
+      if (data.run?.id) ctx.onRunStarted?.(data.run.id, data.run);
+    }
     await refresh(ctx);
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
   } finally {
+    state.firing = false;
     view.updateActions();
   }
 }
 
 async function cancelLast(ctx) {
-  const { state, request, notify, t } = ctx;
-  if (!state.current) return;
+  const { state, request, notify, errorText, t, view } = ctx;
+  if (!state.current || state.cancelPending) return;
+  state.cancelPending = true;
+  view.updateActions();
   try {
     const data = await request(`/api/triggers/${state.current.id}/cancel`, { method: 'POST', body: {} });
     notify(data.already ? t('那次运行已经结束了') : t('已请求停止'));
     await refresh(ctx);
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
+  } finally {
+    state.cancelPending = false;
+    view.updateActions();
   }
 }
 
 /* ── 测试触发（U03）：只校验，不启动运行 ───────────────── */
 
 async function testTrigger(ctx) {
-  const { dom, state, request, notify, t } = ctx;
-  if (!state.current) return;
-  if (!(await saveBeforeAction(ctx, t('已保存当前修改，正在测试')))) return;
-  dom.test.disabled = true;
+  const { dom, state, request, notify, errorText, t, view } = ctx;
+  if (!state.current || state.testing) return;
+  state.testing = true;
+  view.updateActions();
   try {
+    if (!(await saveBeforeAction(ctx, t('已保存当前修改，正在测试')))) return;
     const result = await request(`/api/triggers/${state.current.id}/test`, { method: 'POST', body: {} });
     renderTestResult(dom, result);
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
   } finally {
-    dom.test.disabled = !state.current;
+    state.testing = false;
+    view.updateActions();
   }
 }
 
@@ -236,8 +317,8 @@ function closeTestDialog(ctx) {
 }
 
 async function remove(ctx) {
-  const { state, request, notify, t } = ctx;
-  if (!state.current) return;
+  const { state, request, notify, errorText, t, view } = ctx;
+  if (!state.current || state.removing) return;
   const ok = await askConfirm({
     title: t('删除触发器'),
     message: t('删除触发器「{name}」？', { name: state.current.name || state.current.id }),
@@ -245,14 +326,21 @@ async function remove(ctx) {
     confirmLabel: t('删除触发器'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || state.removing) return;
+  // 删除在途同样锁住按钮（C-05），刷新回来也不放开。
+  state.removing = true;
+  view.updateActions();
   try {
     await request(`/api/triggers/${state.current.id}`, { method: 'DELETE' });
     state.current = null;
+    state.refreshGen = (state.refreshGen || 0) + 1;
     notify(t('已删除'));
     await refresh(ctx);
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
+  } finally {
+    state.removing = false;
+    view.updateActions();
   }
 }
 

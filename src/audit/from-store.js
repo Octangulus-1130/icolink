@@ -252,6 +252,21 @@ function appendRecoveryAudit(audit, at, event, run) {
         ? 'skipped'
         : 'unknown',
     reason: recovery.reason || '',
+    // 结构化原因（第三轮 B-07）：英文审计按 code 拼恢复说明，旧客户端仍读 reason。
+    ...(recovery.reasonCode
+      ? {
+          reasonParts: [
+            {
+              code: 'run_recovered',
+              params: {
+                reasonCode: recovery.reasonCode,
+                reasonParams: recovery.reasonParams || {},
+                reason: recovery.reason || '',
+              },
+            },
+          ],
+        }
+      : {}),
     detail: {
       state: recovery.state || '',
       from: recovery.fromRunId || '',
@@ -408,6 +423,10 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
       // 沙箱拒绝启动这类 0 步失败，outcome 是 null、只有 note 里有原因。
       // 不回落的话，审计里就只剩一条「失败，没有原因」。
       reason: run.outcome || run.note || '',
+      // 运行备注的结构化片段（第三轮 B-07）：英文审计能拼出原因而不是整行消失。
+      ...(!run.outcome && Array.isArray(run.noteParts) && run.noteParts.length
+        ? { reasonParts: run.noteParts }
+        : {}),
       detail: {
         state: run.state || '',
         durationMs: run.startedAt ? Math.max(0, Date.parse(at) - Date.parse(run.startedAt)) : 0,

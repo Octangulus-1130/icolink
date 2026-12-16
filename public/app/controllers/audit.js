@@ -6,13 +6,16 @@
    过滤——**能显示什么，在写入时就已经决定了**。 */
 
 import { t } from '../../i18n.js';
-import { elem } from '../dom.js';
+import { elem, saveBlob } from '../dom.js';
 import { createActionRunner } from '../action-runner.js';
+import { handleApiResponse } from '../../error-i18n.js';
+import { auditReasonText, statsSourceText } from '../format.js';
 
 export function createAuditController(ctx) {
   // 分页游标是这一块自己的状态：复制一份依赖，换实例就从头读，不串状态，
   // 也不改调用方传进来的对象。
-  const local = { ...ctx, cursor: '' };
+  // 序号与在途标志（R2-09）：快速改范围 / 连点加载更多时旧响应一律丢弃。
+  const local = { ...ctx, cursor: '', statsSeq: 0, auditSeq: 0, auditLoading: false, exportPending: false };
   const runAction = createActionRunner(local);
   return {
     openStats: () => openStats(local),
@@ -118,7 +121,7 @@ function renderStats(ctx, stats) {
       [t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试')],
       typeRows,
     ),
-    elem('p', 'hint', t('数据来源：{note}', { note: stats.source?.note || '' })),
+    elem('p', 'hint', statsSourceText(stats)),
   );
 }
 
@@ -126,10 +129,14 @@ async function loadStats(ctx) {
   const { request, state, ui, errorText } = ctx;
   const query = new URLSearchParams({ days: ui.statsDays.value || '30' });
   if (state.projectId) query.set('projectId', state.projectId);
+  const seq = (ctx.statsSeq = (ctx.statsSeq || 0) + 1);
   try {
-    const data = await request(`/api/stats?${query.toString()}`);
+    const data = await request(`/api/stats?${query.toString()}`, { timeout: 120_000 });
+    // 快速改「时间范围」时，先发的请求晚回不能覆盖后选范围的结果（R2-09）。
+    if (seq !== ctx.statsSeq) return;
     renderStats(ctx, data.stats);
   } catch (error) {
+    if (seq !== ctx.statsSeq) return;
     ui.statsBody.replaceChildren(elem('p', 'hint', errorText(error)));
   }
 }
@@ -168,6 +175,8 @@ function setTab(ctx, name) {
   ui.tabAudit.classList.toggle('is-active', audit);
   ui.tabStats.setAttribute('aria-selected', String(!audit));
   ui.tabAudit.setAttribute('aria-selected', String(audit));
+  ui.tabStats.tabIndex = audit ? -1 : 0;
+  ui.tabAudit.tabIndex = audit ? 0 : -1;
   ui.statsPanel.hidden = audit;
   ui.auditPanel.hidden = !audit;
   ui.auditExport.hidden = !audit;
@@ -226,7 +235,8 @@ function auditRow(record) {
   const scope = record.scope || {};
   const meta = [scope.runId, scope.harnessId, scope.taskId || scope.stepId].filter(Boolean).join(' · ');
   if (meta) row.append(elem('div', 'audit-meta', meta));
-  if (record.reason) row.append(elem('div', 'audit-reason', record.reason));
+  const reason = auditReasonText(record);
+  if (reason) row.append(elem('div', 'audit-reason', reason));
   if (record.detail) {
     const detail = { ...record.detail };
     // truncated 是「这条记录被压缩过」的技术标记，不是业务字段；
@@ -235,15 +245,50 @@ function auditRow(record) {
     delete detail.truncated;
     const text = Object.entries(detail)
       .filter(([, value]) => value !== '' && value !== null && value !== false)
-      .map(([key, value]) => `${key}=${value === true ? '是' : value}`)
+      .map(([key, value]) => `${key}=${value === true ? t('是') : value}`)
       .join(' · ');
     if (text) row.append(elem('div', 'audit-detail', trimmed ? `${text} · ${t('（已截断）')}` : text));
   }
   return row;
 }
 
+/** 「实际读了什么」：扫描上限、跳过的坏行、读不了的月份文件（R2-09 抽出来降复杂度）。 */
+function auditScanNotes(data) {
+  const notes = [];
+  if (data.scanned) notes.push(t('扫描 {n} 行', { n: data.scanned }));
+  if (data.skipped) notes.push(t('跳过 {n} 行无法解析', { n: data.skipped }));
+  if (data.unreadable) notes.push(t('{n} 个审计文件整份读不了', { n: data.unreadable }));
+  if (data.truncated) notes.push(t('已到扫描上限，收窄时间范围能看到更早的记录'));
+  if (data.staleCursor) notes.push(t('自上次翻页以来审计文件有变化，重新打开面板可从头读'));
+  return notes;
+}
+
+/** 审计健康：写盘失败时列表只会显示「没有记录」，必须单独说清。 */
+async function auditHealthNote(ctx, seq) {
+  try {
+    const health = await ctx.request('/api/audit/status');
+    if (seq !== ctx.auditSeq) return '';
+    if (health?.writable === false || health?.lastError) {
+      return health.writable === false
+        ? t('审计当前不可写：{msg}', { msg: health.lastError || '' })
+        : t('审计写入曾失败：{msg}', { msg: health.lastError });
+    }
+  } catch {
+    /* 状态读不到不影响列表本身 */
+  }
+  return '';
+}
+
 async function loadAudit(ctx, { reset = false } = {}) {
   const { request, ui, errorText } = ctx;
+  // 加载更多在途时再点直接忽略；筛选/翻页共用一个序号，后发起的独占（R2-09）。
+  if (!reset && ctx.auditLoading) return;
+  const seq = (ctx.auditSeq = (ctx.auditSeq || 0) + 1);
+  ctx.auditLoading = true;
+  if (ui.auditMore) {
+    ui.auditMore.disabled = true;
+    if (!reset) ui.auditMore.textContent = t('正在加载…');
+  }
   if (reset) {
     ctx.cursor = '';
     ui.auditBody.replaceChildren(elem('p', 'hint', t('正在读取审计…')));
@@ -254,6 +299,7 @@ async function loadAudit(ctx, { reset = false } = {}) {
     const data = await request(
       `/api/audit?${auditQuery(ui, reset || !ctx.cursor ? {} : { cursor: ctx.cursor })}`,
     );
+    if (seq !== ctx.auditSeq) return;
     const rows = (data.records || []).map(auditRow);
     if (reset || !ctx.cursor) ui.auditBody.replaceChildren(...rows);
     else ui.auditBody.append(...rows);
@@ -263,66 +309,116 @@ async function loadAudit(ctx, { reset = false } = {}) {
       ui.auditBody.replaceChildren(elem('p', 'hint', t('所选范围内还没有审计记录。')));
     }
     // 把「实际读了什么」说清楚：扫描上限、跳过的坏行，都不是用户能猜到的。
-    const notes = [];
-    if (data.scanned) notes.push(t('扫描 {n} 行', { n: data.scanned }));
-    if (data.skipped) notes.push(t('跳过 {n} 行无法解析', { n: data.skipped }));
-    // 整份文件读不了与「坏行」是两件事：一个月份文件可能整个消失。
-    if (data.unreadable) notes.push(t('{n} 个审计文件整份读不了', { n: data.unreadable }));
-    if (data.truncated) notes.push(t('已到扫描上限，收窄时间范围能看到更早的记录'));
-    if (data.staleCursor) notes.push(t('自上次翻页以来审计文件有变化，重新打开面板可从头读'));
-    // 审计健康：写盘失败时列表只会显示「没有记录」，必须单独说清。
-    try {
-      const health = await request('/api/audit/status');
-      if (health?.writable === false || health?.lastError) {
-        notes.unshift(
-          health.writable === false
-            ? t('审计当前不可写：{msg}', { msg: health.lastError || '' })
-            : t('审计写入曾失败：{msg}', { msg: health.lastError }),
-        );
-      }
-    } catch {
-      /* 状态读不到不影响列表本身 */
-    }
+    const notes = auditScanNotes(data);
+    const healthNote = await auditHealthNote(ctx, seq);
+    if (seq !== ctx.auditSeq) return;
+    if (healthNote) notes.unshift(healthNote);
     ui.auditNote.textContent = notes.join(' · ');
   } catch (error) {
+    if (seq !== ctx.auditSeq) return;
     ui.auditBody.replaceChildren(elem('p', 'hint', errorText(error)));
+  } finally {
+    if (seq === ctx.auditSeq) {
+      ctx.auditLoading = false;
+      if (ui.auditMore) {
+        ui.auditMore.disabled = false;
+        ui.auditMore.textContent = t('加载更多');
+      }
+    }
   }
 }
 
 async function exportAudit(ctx) {
-  const { ui, notify, token } = ctx;
+  const { ui, notify, errorText, token, http } = ctx;
+  // 在途禁用（R2-23）：连点两次不该发两个导出请求。
+  if (ctx.exportPending) return;
+  ctx.exportPending = true;
+  const button = ui.auditExport;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
   // 必须走 fetch + Bearer：服务端的令牌只认 header，window.open 会 401
-  // 且没有任何提示（用户只会看到「下载没反应」）。
+  // 且没有任何提示（用户只会看到「下载没反应」）。响应处理交给共享
+  // handleApiResponse（C-01）：401 回启动页、离线亮连接条、错误按 code 本地化。
   const query = auditQuery(ui, { format: 'jsonl' });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 120_000);
   try {
-    const response = await fetch(`/api/audit/export?${query.toString()}`, {
-      headers: { Authorization: `Bearer ${token()}` },
-      cache: 'no-store',
-    });
-    if (!response.ok) {
-      notify(t('导出失败：{msg}', { msg: `HTTP ${response.status}` }));
+    let response;
+    try {
+      response = await fetch(`/api/audit/export?${query.toString()}`, {
+        headers: { Authorization: `Bearer ${token()}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch {
+      if (controller.signal.aborted) {
+        notify(t('导出失败：{msg}', { msg: t('请求超时，本地服务没有在预期时间内响应') }), 'error');
+      } else {
+        http.setConn(false);
+        notify(t('导出失败：{msg}', { msg: t('连不上本地服务，进程可能已经退出了') }), 'error');
+      }
       return;
     }
-    const blob = await response.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
+    let blob;
+    try {
+      blob = await handleApiResponse(response, {
+        showBoot: http.showBoot,
+        setConn: http.setConn,
+        timeoutAborted: controller.signal.aborted,
+        blob: true,
+      });
+    } catch (error) {
+      if (error?.code !== 'unauthorized') {
+        const reason = controller.signal.aborted
+          ? t('请求超时，本地服务没有在预期时间内响应')
+          : errorText(error);
+        notify(t('导出失败：{msg}', { msg: reason }), 'error');
+      }
+      return;
+    }
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = /filename="([^"]+)"/.exec(disposition);
-    link.download = match ? match[1] : 'icolink-audit.jsonl';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+    const filename = match ? match[1] : 'icolink-audit.jsonl';
+    saveBlob(blob, filename);
     const lines = response.headers.get('X-Audit-Lines') || '0';
     notify(
       response.headers.get('X-Audit-Truncated') === '1'
         ? t('已导出 {n} 条（触到上限，不是全量）', { n: lines })
         : t('已导出 {n} 条', { n: lines }),
     );
-  } catch {
-    notify(t('导出失败，检查本地服务是否还在运行'));
+  } finally {
+    window.clearTimeout(timer);
+    ctx.exportPending = false;
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
   }
+}
+
+/** 统计/审计页签的方向键 / Home / End（R2-18），与运行视图页签保持同一套键位。 */
+function bindTabs(ctx) {
+  const { ui } = ctx;
+  const list = ui.tabStats?.closest('[role="tablist"]');
+  const tabs = [ui.tabStats, ui.tabAudit].filter(Boolean);
+  if (!list || tabs.length < 2) return;
+  list.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const current = Math.max(
+      0,
+      tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true'),
+    );
+    let next = current;
+    if (event.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else next = tabs.length - 1;
+    event.preventDefault();
+    setTab(ctx, next === 1 ? 'audit' : 'stats');
+    tabs[next].focus();
+  });
 }
 
 function bind(ctx, runAction) {
@@ -339,6 +435,7 @@ function bind(ctx, runAction) {
   /* 审计（A-410）：页签与筛选共用一套加载 */
   ui.tabStats?.addEventListener('click', () => setTab(ctx, 'stats'));
   ui.tabAudit?.addEventListener('click', () => setTab(ctx, 'audit'));
+  bindTabs(ctx);
   ui.auditDays?.addEventListener('change', () => {
     runAction(() => loadAudit(ctx, { reset: true }), { label: '加载审计记录' });
   });

@@ -5,6 +5,8 @@
  * 在服务端，这里不重新解释「能不能跑」，只负责把结论说清楚。
  */
 import { t } from './i18n.js';
+import { openSheet } from './app/dom.js';
+import { triggerTestCheckText } from './triggers-format.js';
 
 function checkListView(checks) {
   const list = document.createElement('ul');
@@ -12,10 +14,11 @@ function checkListView(checks) {
   for (const check of Array.isArray(checks) ? checks : []) {
     const li = document.createElement('li');
     li.className = `trg-check is-${check.level || 'info'}`;
+    const text = triggerTestCheckText(check);
     const label = document.createElement('strong');
-    label.textContent = check.label || '';
+    label.textContent = text.label || '';
     const detail = document.createElement('span');
-    detail.textContent = check.detail || '';
+    detail.textContent = text.detail || '';
     li.append(label, detail);
     list.append(li);
   }
@@ -45,7 +48,7 @@ function planFactsView(plan) {
   fact(t('任务'), String(plan.tasks?.length || 0));
   fact(t('模式'), plan.mode || t('未指定'));
   fact(t('候选执行者'), (plan.harnessIds || []).join('、') || t('未指定'));
-  fact(t('工作目录'), plan.cwd || t('未指定'));
+  fact(t('运行目录'), plan.cwd || t('未指定'));
   fact(t('预算'), plan.budget ? t('已设置') : t('不限'));
   if (plan.sandbox) fact(t('实际隔离'), sandboxFact(plan.sandbox));
   return facts;
@@ -58,6 +61,5 @@ export function renderTestResult(dom, result) {
   if (result?.plan) frag.append(planFactsView(result.plan));
   dom.testBody.replaceChildren(frag);
   dom.testNote.textContent = t('测试只校验，不会创建运行，也不占去重与限频窗口。');
-  if (typeof dom.testDialog?.showModal === 'function') dom.testDialog.showModal();
-  else dom.testDialog?.setAttribute('open', '');
+  openSheet(dom.testDialog);
 }

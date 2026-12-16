@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { atomicWriteJson, readJsonFile } from '../util.js';
+import { sanitizeNoteParams, sanitizeNoteParts } from '../note-parts.js';
 import { TRIGGER_ID_RE, TRIGGER_LIMITS, newTriggerId, normalizeTrigger, triggerSummary } from './schema.js';
 
 /**
@@ -352,11 +353,11 @@ export class TriggerStore {
   }
 
   /** 记一次「真的启动了运行」。频率限制读的就是这份记录。 */
-  recordRun(id, { runId, reason, at = new Date().toISOString() }) {
-    return this.#withLock(() => this.#recordRun(id, { runId, reason, at }));
+  recordRun(id, { runId, reason, code = '', params = {}, at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordRun(id, { runId, reason, code, params, at }));
   }
 
-  #recordRun(id, { runId, reason, at = new Date().toISOString() }) {
+  #recordRun(id, { runId, reason, code = '', params = {}, at = new Date().toISOString() }) {
     // 结算类写入最容易复活别人的改动（运行结束回写整表）：先对齐磁盘。
     this.reloadIfChanged();
     const trigger = this.get(id);
@@ -365,6 +366,11 @@ export class TriggerStore {
     trigger.stats.lastRunAt = at;
     trigger.stats.lastRunId = runId;
     trigger.stats.lastReason = String(reason || '').slice(0, 120);
+    trigger.stats.lastReasonCode = String(code || '').slice(0, 60);
+    trigger.stats.lastReasonParams = sanitizeNoteParams(params);
+    trigger.stats.lastSkipCode = '';
+    trigger.stats.lastSkipParams = {};
+    trigger.stats.lastErrorParts = [];
     trigger.stats.lastState = 'RUNNING';
     trigger.stats.runs = [{ at, runId, reason: String(reason || '').slice(0, 120), ok: true }]
       .concat(trigger.stats.runs)
@@ -403,11 +409,11 @@ export class TriggerStore {
   }
 
   /** 记录最终状态；失败时同时进 failures 环，供界面与 CLI 显示。 */
-  recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
-    return this.#withLock(() => this.#recordOutcome(id, { runId, state, error, at }));
+  recordOutcome(id, { runId, state, error = '', parts = [], at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordOutcome(id, { runId, state, error, parts, at }));
   }
 
-  #recordOutcome(id, { runId, state, error = '', at = new Date().toISOString() }) {
+  #recordOutcome(id, { runId, state, error = '', parts = [], at = new Date().toISOString() }) {
     this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
@@ -418,6 +424,8 @@ export class TriggerStore {
     if (latest) {
       trigger.stats.lastState = String(state || '').slice(0, 20);
       trigger.stats.lastError = failed ? String(error || state).slice(0, 200) : '';
+      // 运行说明的结构化片段（第三轮 B-04）：英文界面按 code 拼失败原因。
+      trigger.stats.lastErrorParts = failed ? sanitizeNoteParts(parts) : [];
     }
     if (failed) {
       // 失败环不区分新旧：哪一次失败都值得留下。
@@ -438,11 +446,11 @@ export class TriggerStore {
   }
 
   /** 记录一次「没跑成」的触发（频率限制、模板失效、权限不足…）。 */
-  recordSkip(id, { reason, at = new Date().toISOString() }) {
-    return this.#withLock(() => this.#recordSkip(id, { reason, at }));
+  recordSkip(id, { reason, code = '', params = {}, at = new Date().toISOString() }) {
+    return this.#withLock(() => this.#recordSkip(id, { reason, code, params, at }));
   }
 
-  #recordSkip(id, { reason, at = new Date().toISOString() }) {
+  #recordSkip(id, { reason, code = '', params = {}, at = new Date().toISOString() }) {
     this.reloadIfChanged();
     const trigger = this.get(id);
     if (!trigger) return null;
@@ -451,6 +459,8 @@ export class TriggerStore {
     // 反复重试）不该每次都重写整份文件。
     if (trigger.stats.lastState === 'SKIPPED' && trigger.stats.lastError === text) return trigger;
     trigger.stats.lastError = text;
+    trigger.stats.lastSkipCode = String(code || '').slice(0, 60);
+    trigger.stats.lastSkipParams = sanitizeNoteParams(params);
     trigger.stats.lastState = 'SKIPPED';
     trigger.updatedAt = at;
     this.#save();

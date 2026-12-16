@@ -7,6 +7,7 @@
  */
 
 import { t } from './i18n.js';
+import { openSheet } from './app/dom.js';
 
 let pending = null;
 
@@ -52,7 +53,7 @@ export function askConfirm({ title, message, detail = '', confirmLabel, cancelLa
     if (ui.cancel) ui.cancel.textContent = cancelLabel || t('取消');
     pending = resolve;
     if (typeof ui.dialog.showModal === 'function') {
-      if (!ui.dialog.open) ui.dialog.showModal();
+      openSheet(ui.dialog);
     } else {
       ui.dialog.setAttribute('open', '');
     }

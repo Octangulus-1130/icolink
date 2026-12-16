@@ -3,9 +3,8 @@
 
 import { t } from './i18n.js';
 import { createShell } from './app/shell.js';
-import { localizeApiError } from './error-i18n.js';
 // Batch 4a：主入口只做装配，产物 / 工作空间 / 统计审计各自有控制器。
-import { elem } from './app/dom.js';
+import { elem, openSheet as showSheet, saveBlob } from './app/dom.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const TOKEN_KEY = 'icolink.token';
@@ -25,6 +24,9 @@ const MAX_RENDER = 400_000;
 // 拿回来的只有这么多，超了就要在卡片里标一句，别让中间那段凭空消失。
 const RESTORE_LIMIT = 6000;
 const MAX_SELECT = 8;
+// 普通请求的默认超时（R2-24）：本地服务卡死时也要让按钮恢复，
+// 长任务（起运行、打包导出、更新检查、上传）在调用处单独放宽或关闭。
+const API_TIMEOUT_MS = 60_000;
 
 const RUN_TEXT = {
   PENDING: '准备中',
@@ -81,6 +83,7 @@ function stateTone(state, reason = '') {
 }
 
 import { ui } from './app/ui.js';
+import { handleApiResponse } from './error-i18n.js';
 
 const state = {
   token: '',
@@ -156,6 +159,9 @@ const state = {
   budgetPending: false,
   stream: null,
   pollTimer: null,
+  // 轮询代号与连续失败次数（R2-25）：失败后退避重试，代号作废旧计时器与在途请求。
+  pollGen: 0,
+  pollFailures: 0,
   // 任务中心（C03-2）：对话之外的两个视图。
   runView: 'chat',
   // 时间线分页（U02）：快照只有最近 24 条，更早的按 seq 游标取。
@@ -234,16 +240,49 @@ function basename(value) {
   return parts.length ? parts[parts.length - 1] : String(value || '');
 }
 
+/**
+ * 词法上判断 child 是否位于 parent 目录内（只用于界面提示与默认值选择，不是权限校验）。
+ * 统一分隔符并折叠 `.` / `..`：`C:\root\..\other` 不会再被字符串前缀误判为在 root 内（R2-37）；
+ * 相对路径与绝对路径不互相包含；大小写按 Windows 习惯忽略。
+ */
 function insidePath(child, parent) {
-  const norm = (value) =>
-    String(value || '')
-      .replace(/\//g, '\\')
-      .replace(/\\+$/, '')
-      .toLowerCase();
-  const target = norm(child);
-  const root = norm(parent);
-  if (!target || !root) return false;
-  return target === root || target.startsWith(`${root}\\`);
+  const normalize = (value) => {
+    const raw = String(value || '')
+      .trim()
+      .replace(/\\/g, '/');
+    if (!raw) return null;
+    let prefix = '';
+    let rest = raw;
+    const drive = /^([A-Za-z]:)\/?/.exec(raw);
+    if (drive) {
+      prefix = `${drive[1].toLowerCase()}/`;
+      rest = raw.slice(drive[0].length);
+    } else if (raw.startsWith('//')) {
+      prefix = '//';
+      rest = raw.slice(2);
+    } else if (raw.startsWith('/')) {
+      prefix = '/';
+      rest = raw.slice(1);
+    }
+    const parts = [];
+    for (const part of rest.split('/')) {
+      if (!part || part === '.') continue;
+      if (part === '..') {
+        if (parts.length) parts.pop();
+        else if (!prefix) parts.push('..');
+        else return null; // 越过根目录：不可能在目录内
+      } else {
+        parts.push(part.toLowerCase());
+      }
+    }
+    return { prefix, parts };
+  };
+  const target = normalize(child);
+  const root = normalize(parent);
+  if (!target || !root || target.prefix !== root.prefix) return false;
+  if (target.parts.includes('..') || root.parts.includes('..')) return false;
+  if (target.parts.length < root.parts.length) return false;
+  return root.parts.every((part, index) => target.parts[index] === part);
 }
 
 function trimVersion(value) {
@@ -350,54 +389,71 @@ function hideBoot() {
   ui.window.hidden = false;
 }
 
+function timeoutError() {
+  const error = new Error(t('请求超时，本地服务没有在预期时间内响应'));
+  error.code = 'timeout';
+  return error;
+}
+
+function offlineError() {
+  setConn(false);
+  const error = new Error(t('连不上本地服务，进程可能已经退出了'));
+  error.code = 'offline';
+  return error;
+}
+
+function requestTimeoutMs(options) {
+  if (options.timeout === undefined) return API_TIMEOUT_MS;
+  const value = Number(options.timeout);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** fetch 的初始化参数：FormData 上传不能手写 Content-Type（会顶掉 boundary）。 */
+function requestInit(options, controller) {
+  const hasBody = options.body !== undefined;
+  const isForm = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  return {
+    method: options.method || 'GET',
+    headers: {
+      Authorization: `Bearer ${state.token}`,
+      ...(hasBody && !isForm ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: hasBody ? (isForm ? options.body : JSON.stringify(options.body)) : undefined,
+    cache: 'no-store',
+    signal: controller?.signal,
+  };
+}
+
+/**
+ * 统一请求入口。
+ *
+ * - 选项里的 `timeout` 是毫秒数，0 表示不设超时，缺省 60 秒（R2-24）；
+ * - `body` 可以是普通对象（按 JSON 发送）或 FormData（附件上传，R2-26）。
+ */
 async function api(path, options = {}, attempt = 0) {
   const method = options.method || 'GET';
-  const hasBody = options.body !== undefined;
-  let response;
+  const timeoutMs = requestTimeoutMs(options);
+  const controller = timeoutMs > 0 ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : 0;
   try {
-    response = await fetch(path, {
-      method,
-      headers: {
-        Authorization: `Bearer ${state.token}`,
-        ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: hasBody ? JSON.stringify(options.body) : undefined,
-      cache: 'no-store',
-    });
-  } catch {
-    // 浏览器可能复用了一条服务端已回收的连接，只读请求重试一次即可。
-    if (method === 'GET' && attempt === 0) return api(path, options, 1);
-    setConn(false);
-    const error = new Error(t('连不上本地服务，进程可能已经退出了'));
-    error.code = 'offline';
-    throw error;
-  }
-  setConn(true);
-  if (response.status === 401) {
-    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
-    const error = new Error(t('令牌已失效'));
-    error.code = 'unauthorized';
-    throw error;
-  }
-  if (!response.ok) {
-    let message = t('请求失败（{status}）', { status: response.status });
-    let code = 'http';
+    let response;
     try {
-      const data = await response.json();
-      if (data && typeof data.error === 'string') message = data.error;
-      if (data && typeof data.code === 'string') code = data.code;
+      response = await fetch(path, requestInit(options, controller));
     } catch {
-      /* 响应不是 JSON */
+      if (controller?.signal.aborted) throw timeoutError();
+      // 浏览器可能复用了一条服务端已回收的连接，只读请求重试一次即可。
+      if (method === 'GET' && attempt === 0) return await api(path, options, 1);
+      throw offlineError();
     }
-    // 服务端给的是稳定 code + 具体中文：英文界面按 code 说英文，中文界面保留
-    // 服务端那句最具体的说明。原文留在 serverMessage 里供技术详情使用。
-    const error = new Error(localizeApiError(code, message));
-    error.code = code;
-    error.serverMessage = message;
-    throw error;
+    // 响应状态、错误本地化与 JSON 解析统一交给共享实现（R2-24 / R2-26）。
+    return await handleApiResponse(response, {
+      showBoot,
+      setConn,
+      timeoutAborted: Boolean(controller?.signal.aborted),
+    });
+  } finally {
+    if (timer) window.clearTimeout(timer);
   }
-  if (response.status === 204) return null;
-  return response.json();
 }
 
 /* ── 状态落地 ───────────────────────────────────────────── */
@@ -416,37 +472,30 @@ async function api(path, options = {}, attempt = 0) {
 
 /** 二进制读取：图片预览要走 Blob，不能按 JSON 解。 */
 async function apiBlob(path, attempt = 0) {
-  let response;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    response = await fetch(path, {
-      headers: { Authorization: `Bearer ${state.token}` },
-      cache: 'no-store',
-    });
-  } catch {
-    if (attempt === 0) return apiBlob(path, 1);
-    setConn(false);
-    const error = new Error(t('连不上本地服务，进程可能已经退出了'));
-    error.code = 'offline';
-    throw error;
-  }
-  setConn(true);
-  if (response.status === 401) {
-    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
-    const error = new Error('unauthorized');
-    error.code = 'unauthorized';
-    throw error;
-  }
-  if (!response.ok) {
-    let message = `HTTP ${response.status}`;
+    let response;
     try {
-      const data = await response.json();
-      message = data?.error || message;
+      response = await fetch(path, {
+        headers: { Authorization: `Bearer ${state.token}` },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
     } catch {
-      // 二进制错误页没有 JSON：保留状态码。
+      if (controller.signal.aborted) throw timeoutError();
+      if (attempt === 0) return await apiBlob(path, 1);
+      throw offlineError();
     }
-    throw new Error(message);
+    return await handleApiResponse(response, {
+      showBoot,
+      setConn,
+      timeoutAborted: controller.signal.aborted,
+      blob: true,
+    });
+  } finally {
+    window.clearTimeout(timer);
   }
-  return response.blob();
 }
 
 /** 单步全文下载（C03-3）。快照里只有前 6000 字，这里按需拿完整输出。 */
@@ -459,17 +508,11 @@ async function downloadStepOutput(step, button) {
       `/api/runs/${encodeURIComponent(run.id)}/steps/${encodeURIComponent(step.id)}/output`,
     );
     const blob = new Blob([data?.output || ''], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${String(step.label || step.name || step.id || 'output').replace(
+    const filename = `${String(step.label || step.name || step.id || 'output').replace(
       /[\\/:*?"<>|]+/g,
       '_',
     )}.txt`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveBlob(blob, filename);
   } catch (error) {
     toast(errText(error), 'error');
   } finally {
@@ -522,12 +565,7 @@ function applyTheme(mode) {
  *
  * 台账里只放机器可读的分类，翻译留在界面这一层：分类是数据，措辞是界面。
  */
-/* ── 对话框开关：四个控制器共用同一份实现 ─────────────── */
-
-function showSheet(dialog) {
-  if (typeof dialog.showModal === 'function') dialog.showModal();
-  else dialog.setAttribute('open', '');
-}
+/* ── 对话框开关：统一入口在 app/dom.js#openSheet（R2-34） ── */
 
 function hideSheet(dialog) {
   if (dialog.open) dialog.close();
@@ -580,6 +618,7 @@ createShell({
   errText,
   showBoot,
   hideBoot,
+  setConn,
   showSheet,
   hideSheet,
   harnessById,

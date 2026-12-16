@@ -12,12 +12,14 @@ import { formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
 
 export function createWorkspaceController(ctx) {
-  const runAction = createActionRunner(ctx);
+  // 加载序号与冻结在途标志（R2-09）：换运行 / 关闭后旧响应不许再写面板。
+  const local = { ...ctx, workspaceSeq: 0, freezePending: false, loadPending: false };
+  const runAction = createActionRunner(local);
   return {
-    open: () => open(ctx),
-    load: () => load(ctx),
-    render: (data) => render(ctx, data),
-    bind: () => bind(ctx, runAction),
+    open: () => open(local),
+    load: () => load(local),
+    render: (data) => render(local, data),
+    bind: () => bind(local, runAction),
   };
 }
 
@@ -33,19 +35,41 @@ async function open(ctx) {
   ui.wsKnowledge.replaceChildren();
   ui.wsBoard.textContent = '';
   showSheet(ui.sharedWsDialog);
-  await load(ctx);
+  // 打开面板必须总能发起自己的加载：上一次加载可能还在途（A-07），不能复用它的 pending。
+  await load(ctx, { force: true });
 }
 
-async function load(ctx) {
+async function load(ctx, { force = false } = {}) {
   const { request, state, ui, errorText } = ctx;
   const run = state.run;
-  if (!run) return;
+  if (!run || (ctx.loadPending && !force)) return;
+  const runId = run.id;
+  const seq = (ctx.workspaceSeq = (ctx.workspaceSeq || 0) + 1);
+  const current = () => seq === ctx.workspaceSeq && state.run?.id === runId && ui.sharedWsDialog?.open;
+  // 刷新在途禁用（R2-31）：连点「刷新」只发一次，读完后恢复。
+  ctx.loadPending = true;
+  if (ui.wsRefresh) {
+    ui.wsRefresh.disabled = true;
+    ui.wsRefresh.setAttribute('aria-busy', 'true');
+  }
   try {
-    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/workspace`);
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/workspace`);
+    // 面板关闭 / 换了一条运行 / 又刷新一次：旧快照直接丢弃（R2-09）。
+    if (!current()) return;
     state.workspace = data.workspace;
     render(ctx, data);
   } catch (error) {
+    if (!current()) return;
     ui.wsStats.textContent = errorText(error);
+  } finally {
+    // 被新的打开/刷新请求取代时，旧请求不能提前把忙态放开（A-07）。
+    if (seq === ctx.workspaceSeq) {
+      ctx.loadPending = false;
+      if (ui.wsRefresh) {
+        ui.wsRefresh.disabled = false;
+        ui.wsRefresh.removeAttribute('aria-busy');
+      }
+    }
   }
 }
 
@@ -60,7 +84,13 @@ function wsArchiveButton(ctx, kind, id, archived) {
   const button = elem('button', 'mini', archived ? t('取消归档') : t('归档'));
   button.type = 'button';
   button.addEventListener('click', () => {
-    archive(ctx, kind, id, !archived).catch((error) => notify(errorText(error), 'error'));
+    if (button.disabled) return;
+    button.disabled = true;
+    archive(ctx, kind, id, !archived)
+      .catch((error) => notify(errorText(error), 'error'))
+      .finally(() => {
+        button.disabled = false;
+      });
   });
   return button;
 }
@@ -190,19 +220,27 @@ function renderBoard(ctx, workspace) {
 }
 
 async function freeze(ctx) {
-  const { request, state, notify, errorText } = ctx;
+  const { request, state, ui, notify, errorText } = ctx;
   const run = state.run;
   if (!run) return;
+  if (ctx.freezePending) return;
+  ctx.freezePending = true;
+  const runId = run.id;
+  if (ui.wsFreeze) ui.wsFreeze.disabled = true;
   try {
-    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/workspace/freeze`, {
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/workspace/freeze`, {
       method: 'POST',
       body: {},
     });
+    if (state.run?.id !== runId) return;
     state.workspace = data.workspace;
     render(ctx, data);
     notify(data.created ? t('已冻结快照') : t('这份快照之前已经冻结'));
   } catch (error) {
     notify(errorText(error), 'error');
+  } finally {
+    ctx.freezePending = false;
+    if (ui.wsFreeze && !ui.wsFreeze.hidden) ui.wsFreeze.disabled = state.workspace?.live === true;
   }
 }
 
@@ -210,10 +248,13 @@ async function archive(ctx, kind, id, archived) {
   const { request, state } = ctx;
   const run = state.run;
   if (!run) return;
-  const data = await request(`/api/runs/${encodeURIComponent(run.id)}/workspace/archive`, {
+  const runId = run.id;
+  const data = await request(`/api/runs/${encodeURIComponent(runId)}/workspace/archive`, {
     method: 'POST',
     body: { kind, id, archived },
   });
+  // 期间换了运行就不许把旧运行的工作空间写进当前面板（R2-09）。
+  if (state.run?.id !== runId) return;
   state.workspace = data.workspace;
   render(ctx, { workspace: data.workspace, frozen: true });
 }

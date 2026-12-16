@@ -5,51 +5,80 @@
    `followRun(id)` 交出去；调用方不关心它是 SSE 还是轮询。 */
 
 import { t } from '../../i18n.js';
+import { resumeSummaryText } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
+import { openSheet } from '../dom.js';
 
 export function createRunActionsController(ctx) {
-  const runAction = createActionRunner(ctx);
+  // 私有在途标志（C-05）：续跑方案请求与存模板在返回前不重复发起。
+  const local = {
+    ...ctx,
+    runAction: createActionRunner(ctx),
+    resumeOpening: false,
+    templateSaving: false,
+  };
   return {
-    openResume: () => openResume(ctx),
-    openBranch: () => openBranch(ctx),
-    bind: () => bind(ctx, runAction),
+    openResume: () => openResume(local),
+    openBranch: () => openBranch(local),
+    bind: () => bind(local, local.runAction),
   };
 }
 
 async function openResume(ctx) {
-  const { request, state, ui, notify, showSheet } = ctx;
+  const { request, state, ui, notify, errorText, showSheet } = ctx;
   const run = state.run;
-  if (!run) return;
+  if (!run || ctx.resumeOpening) return;
+  const runId = run.id;
+  ctx.resumeOpening = true;
+  if (ui.resumeBtn) {
+    ui.resumeBtn.disabled = true;
+    ui.resumeBtn.setAttribute('aria-busy', 'true');
+  }
   try {
-    const data = await request(`/api/runs/${encodeURIComponent(run.id)}/resume-plan`);
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/resume-plan`);
+    // 在途期间用户可能已经翻到别的运行：旧方案不能再弹框，更不能把
+    // resumeId 指回旧运行——否则一点确认续跑的就是已经离开的那一条（A-02）。
+    if (state.run?.id !== runId) return;
     const plan = data?.plan;
     // 不可行时直接把原因说出来：这里再弹一个框只会多一次点击。
     if (!plan || !plan.ok) {
-      notify(plan?.summary || t('这次运行无法续跑'));
+      notify(resumeSummaryText(plan) || t('这次运行无法续跑'));
       return;
     }
-    state.resumeId = run.id;
-    ui.resumeSummary.textContent = plan.summary || '';
+    state.resumeId = runId;
+    ui.resumeSummary.textContent = resumeSummaryText(plan);
     showSheet(ui.resumeDialog);
   } catch (error) {
-    notify(error.message || String(error));
+    notify(errorText(error), 'error');
+  } finally {
+    ctx.resumeOpening = false;
+    if (ui.resumeBtn) {
+      ui.resumeBtn.disabled = false;
+      ui.resumeBtn.removeAttribute('aria-busy');
+    }
   }
 }
 
 async function doResume(ctx) {
-  const { request, state, ui, notify, hideSheet, followRun } = ctx;
+  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun } = ctx;
   const id = state.resumeId;
   if (!id) return;
   ui.resumeGo.disabled = true;
   try {
-    const data = await request(`/api/runs/${encodeURIComponent(id)}/resume`, { method: 'POST', body: {} });
+    const data = await request(`/api/runs/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+      body: {},
+      timeout: 120_000,
+    });
     hideSheet(ui.resumeDialog);
     if (data?.run) {
+      // 新运行已经在服务端跑起来了：立刻认领，否则停止按钮不出现、发送按钮还亮着（R2-01）。
+      adoptLiveRun?.(data.run.id, data.run);
       followRun(data.run.id);
       notify(t('已开始续跑'));
     }
   } catch (error) {
-    notify(error.message || String(error));
+    notify(errorText(error), 'error');
   } finally {
     ui.resumeGo.disabled = false;
   }
@@ -68,7 +97,7 @@ function openBranch(ctx) {
 }
 
 async function doBranch(ctx) {
-  const { request, state, ui, notify, hideSheet, followRun } = ctx;
+  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun } = ctx;
   const run = state.run;
   if (!run) return;
   ui.branchGo.disabled = true;
@@ -79,14 +108,16 @@ async function doBranch(ctx) {
         prompt: ui.branchPrompt.value.trim(),
         mode: ui.branchMode.value,
       },
+      timeout: 120_000,
     });
     hideSheet(ui.branchDialog);
     if (data?.run) {
+      adoptLiveRun?.(data.run.id, data.run);
       followRun(data.run.id);
       notify(t('已创建分支'));
     }
   } catch (error) {
-    notify(error.message || String(error));
+    notify(errorText(error), 'error');
   } finally {
     ui.branchGo.disabled = false;
   }
@@ -94,17 +125,28 @@ async function doBranch(ctx) {
 
 async function saveAsTemplate(ctx) {
   const { request, state, ui, notify, errorText } = ctx;
-  if (!state.run) return;
+  if (!state.run || ctx.templateSaving) return;
   const name = String(ui.saveTemplateName.value || '').trim();
   if (!name) {
     notify(t('模板需要一个名字'), 'error');
     return;
+  }
+  ctx.templateSaving = true;
+  if (ui.saveTemplateBtn) {
+    ui.saveTemplateBtn.disabled = true;
+    ui.saveTemplateBtn.setAttribute('aria-busy', 'true');
   }
   try {
     const data = await request(`/api/runs/${state.run.id}/workflow`, { method: 'POST', body: { name } });
     notify(t('已保存为模板「{name}」，可在顶部「工作流」里打开。', { name: data.workflow.name }));
   } catch (error) {
     notify(errorText(error), 'error');
+  } finally {
+    ctx.templateSaving = false;
+    if (ui.saveTemplateBtn) {
+      ui.saveTemplateBtn.disabled = false;
+      ui.saveTemplateBtn.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -135,7 +177,7 @@ function bind(ctx, runAction) {
       .slice(0, 28);
     ui.saveTemplateName.value = suggestion || t('运行 {id} 的流程', { id: state.run.id });
     ui.saveTemplateDialog.returnValue = '';
-    ui.saveTemplateDialog.showModal();
+    openSheet(ui.saveTemplateDialog);
     ui.saveTemplateName.focus();
     ui.saveTemplateName.select();
   });

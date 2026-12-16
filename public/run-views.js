@@ -10,6 +10,53 @@
  * 任务行：优先用任务图，缺步骤时补空；没有任务图（广播/接力）时退回
  * 交付步骤（deliverable !== false），排产步骤不占任务位。
  */
+function firstOf(fallback, ...values) {
+  for (const value of values) if (value) return value;
+  return fallback;
+}
+
+function taskRow(task, step) {
+  // 条件分支的任务即使被调度器标成 COMPLETED，也仍然是「跳过」。
+  // 状态归一放在这里，任务行、状态条、计数才不会各读各的。
+  const skipped = task.skipped === true;
+  return {
+    id: firstOf('', task.id),
+    title: firstOf('', task.title, task.id),
+    harness: firstOf('', task.assignedHarness, step?.harnessId),
+    state: skipped ? 'SKIPPED' : firstOf('PENDING', task.status, step?.state),
+    skipped,
+    dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
+    attempts: firstOf(1, Number(task.attempts), Number(step?.attempt)),
+    durationMs: firstOf(0, Number(step?.durationMs)),
+    error: firstOf('', task.error, step?.error),
+    failure: firstOf(null, step?.failure, task.failure),
+    artifactCount: Array.isArray(task.artifacts) ? task.artifacts.length : 0,
+    stepId: firstOf('', step?.id),
+    needsHuman: !skipped && task.needsHuman === true,
+    // 汇合策略（C04）：任务视图要能说清「它在等几条分支、够几条就开跑」。
+    join: firstOf(null, task.join),
+  };
+}
+
+function stepRow(step) {
+  return {
+    id: step.taskId || step.id || '',
+    title: step.label || step.name || step.id || '',
+    harness: step.harnessId || '',
+    state: step.state || '',
+    skipped: false,
+    dependencies: [],
+    attempts: Number(step.attempt) || 1,
+    durationMs: Number(step.durationMs) || 0,
+    error: step.error || '',
+    failure: step.failure || null,
+    artifactCount: 0,
+    stepId: step.id || '',
+    needsHuman: false,
+    join: null,
+  };
+}
+
 export function buildTaskRows(run) {
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const byTask = new Map();
@@ -18,48 +65,9 @@ export function buildTaskRows(run) {
   }
   const tasks = run?.graph?.tasks;
   if (Array.isArray(tasks) && tasks.length) {
-    return tasks.map((task) => {
-      const step = byTask.get(task.id) || null;
-      // 条件分支的任务即使被调度器标成 COMPLETED，也仍然是「跳过」。
-      // 状态归一放在这里，任务行、状态条、计数才不会各读各的。
-      const skipped = task.skipped === true;
-      return {
-        id: task.id || '',
-        title: task.title || task.id || '',
-        harness: task.assignedHarness || step?.harnessId || '',
-        state: skipped ? 'SKIPPED' : task.status || step?.state || 'PENDING',
-        skipped,
-        dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
-        attempts: Number(task.attempts) || Number(step?.attempt) || 1,
-        durationMs: Number(step?.durationMs) || 0,
-        error: task.error || step?.error || '',
-        failure: step?.failure || task.failure || null,
-        artifactCount: Array.isArray(task.artifacts) ? task.artifacts.length : 0,
-        stepId: step?.id || '',
-        needsHuman: !skipped && task.needsHuman === true,
-        // 汇合策略（C04）：任务视图要能说清「它在等几条分支、够几条就开跑」。
-        join: task.join || null,
-      };
-    });
+    return tasks.map((task) => taskRow(task, byTask.get(task.id) || null));
   }
-  return steps
-    .filter((step) => step && step.deliverable !== false)
-    .map((step) => ({
-      id: step.taskId || step.id || '',
-      title: step.label || step.name || step.id || '',
-      harness: step.harnessId || '',
-      state: step.state || '',
-      skipped: false,
-      dependencies: [],
-      attempts: Number(step.attempt) || 1,
-      durationMs: Number(step.durationMs) || 0,
-      error: step.error || '',
-      failure: step.failure || null,
-      artifactCount: 0,
-      stepId: step.id || '',
-      needsHuman: false,
-      join: null,
-    }));
+  return steps.filter((step) => step && step.deliverable !== false).map(stepRow);
 }
 
 /**
@@ -110,6 +118,47 @@ export function overviewCounts(rows) {
   };
 }
 
+/** 概况数字卡/堆叠段的文案键（由界面按当前语言 t()）。 */
+export const OVERVIEW_KIND_TEXT = {
+  ok: '完成',
+  failed: '失败',
+  skipped: '跳过',
+  blocked: '阻断',
+  active: '进行中',
+  other: '其他',
+  total: '总任务',
+};
+
+/**
+ * 概况数字卡（UI-04）：按固定顺序只给出非零项，最后总是总数。
+ * 文案与语言无关，由渲染层按 kind 查表后 t()，这里只保证计算可测。
+ */
+export function overviewStats(counts) {
+  const rows = [
+    ['ok', counts.done],
+    ['failed', counts.failed],
+    ['skipped', counts.skipped],
+    ['blocked', counts.blocked],
+    ['active', counts.active],
+    ['other', counts.other],
+  ];
+  const stats = rows.filter(([, value]) => value > 0).map(([kind, value]) => ({ kind, value }));
+  stats.push({ kind: 'total', value: counts.total });
+  return stats;
+}
+
+/** 堆叠条的段：固定顺序（完成/失败/进行中/阻断/跳过/其他），只保留非零值。 */
+export function overviewBuckets(counts) {
+  return [
+    { kind: 'ok', value: counts.done },
+    { kind: 'failed', value: counts.failed },
+    { kind: 'active', value: counts.active },
+    { kind: 'blocked', value: counts.blocked },
+    { kind: 'skipped', value: counts.skipped },
+    { kind: 'other', value: counts.other },
+  ].filter((item) => item.value > 0);
+}
+
 /**
  * 时间线行：事件已经是按发生顺序记的，但快照只带最近 24 条，仍按 at+seq
  * 排一次；没有事件（老记录 / 刚开始跑）时用步骤的开始/结束时间兜底。
@@ -145,4 +194,43 @@ export function buildTimelineRows(run) {
     }
   }
   return rows.sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.seq - b.seq);
+}
+
+/** 任务行的渲染指纹（R2-16）：同一运行的快照内容没变时跳过 DOM 重建。 */
+export function taskRowsSignature(runId, rows) {
+  return JSON.stringify([
+    runId,
+    (Array.isArray(rows) ? rows : []).map((row) => [
+      row.id,
+      row.title,
+      row.state,
+      row.needsHuman ? 1 : 0,
+      row.harness || '',
+      row.attempts,
+      row.durationMs || 0,
+      row.dependencies,
+      row.join || null,
+      row.artifactCount,
+      row.stepId || '',
+      row.error || '',
+      row.failure || null,
+    ]),
+  ]);
+}
+
+/** 时间线行的渲染指纹（R2-16）。 */
+export function timelineRowsSignature(runId, rows) {
+  return JSON.stringify([
+    runId || '',
+    (Array.isArray(rows) ? rows : []).map((row) => [
+      row.at || '',
+      row.seq ?? '',
+      row.kind || '',
+      row.id || '',
+      row.name || '',
+      row.harnessId || '',
+      row.state || '',
+      row.reason || '',
+    ]),
+  ]);
 }

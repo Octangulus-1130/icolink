@@ -36,6 +36,31 @@ function worstState(tasks) {
   return 'pending';
 }
 
+function verifyState(task) {
+  const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
+  if (task.skipped === true) return { state: 'skipped' };
+  if (task.needsHuman === true) return { state: 'human' };
+  if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
+    return { state: 'failed' };
+  }
+  if (last?.status === 'PASS') return { state: 'ok' };
+  if (last?.status === 'UNREVIEWED') return { state: 'blocked' };
+  if (task.status === 'RUNNING') return { state: 'running' };
+  if (task.status === 'BLOCKED' || task.status === 'CANCELLED') return { state: 'blocked' };
+  return { state: task.status === 'COMPLETED' ? 'ok' : 'pending' };
+}
+
+function conditionState(list) {
+  if (list.some((task) => task.status === 'RUNNING')) return { state: 'running' };
+  if (!list.every((task) => TERMINAL.has(task.status))) return { state: 'pending' };
+  return { state: list.every((task) => task.skipped === true) ? 'skipped' : 'ok' };
+}
+
+function defaultState(list) {
+  if (list.some((task) => task.needsHuman === true)) return { state: 'human' };
+  return { state: worstState(list) };
+}
+
 export function computeStatus(nodes, run) {
   const tasks = new Map((run?.graph?.tasks || []).map((task) => [task.id, task]));
   const map = run?.graph?.nodeMap || {};
@@ -45,32 +70,13 @@ export function computeStatus(nodes, run) {
     const list = ids.map((id) => tasks.get(id)).filter(Boolean);
     if (!list.length) {
       out[node.id] = { state: 'idle' };
-      continue;
+    } else if (node.kind === 'verify') {
+      out[node.id] = verifyState(list[0]);
+    } else if (node.kind === 'condition') {
+      out[node.id] = conditionState(list);
+    } else {
+      out[node.id] = defaultState(list);
     }
-    if (node.kind === 'verify') {
-      const task = list[0];
-      const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
-      if (task.skipped === true) out[node.id] = { state: 'skipped' };
-      else if (task.needsHuman === true) out[node.id] = { state: 'human' };
-      else if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
-        out[node.id] = { state: 'failed' };
-      } else if (last?.status === 'PASS') out[node.id] = { state: 'ok' };
-      else if (last?.status === 'UNREVIEWED') out[node.id] = { state: 'blocked' };
-      else if (task.status === 'RUNNING') out[node.id] = { state: 'running' };
-      else if (task.status === 'BLOCKED' || task.status === 'CANCELLED') out[node.id] = { state: 'blocked' };
-      else out[node.id] = { state: task.status === 'COMPLETED' ? 'ok' : 'pending' };
-      continue;
-    }
-    if (node.kind === 'condition') {
-      if (list.some((task) => task.status === 'RUNNING')) out[node.id] = { state: 'running' };
-      else if (list.every((task) => TERMINAL.has(task.status))) {
-        out[node.id] = { state: list.every((task) => task.skipped === true) ? 'skipped' : 'ok' };
-      } else out[node.id] = { state: 'pending' };
-      continue;
-    }
-    out[node.id] = list.some((task) => task.needsHuman === true)
-      ? { state: 'human' }
-      : { state: worstState(list) };
   }
   return out;
 }

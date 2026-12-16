@@ -463,6 +463,10 @@ test('O-208 质量：规则校验能指出缺了哪个文件，且模型评分�
   });
   assert.equal(result.quality.verdict, 'defective');
   assert.ok(result.quality.reasons.some((line) => line.includes('report.md')));
+  const reasonItem = result.quality.reasonItems.find((entry) => entry.id === 'missing_expected');
+  assert.ok(reasonItem, '质量理由要带结构化的 id + 参数');
+  assert.equal(reasonItem.params.taskId, 'a');
+  assert.deepEqual(reasonItem.params.files, ['report.md']);
   assert.equal(result.quality.modelReview, null, '没做模型评审时不该凭空有分数');
 });
 

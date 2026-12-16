@@ -11,10 +11,12 @@ import { formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
 
 export function createExportController(ctx) {
-  const runAction = createActionRunner(ctx);
+  // exportSeq 区分每一次「打开导出弹窗」（A-08）：旧目标的响应不能写进新面板。
+  const local = { ...ctx, exportSeq: 0 };
+  const runAction = createActionRunner(local);
   return {
-    open: (target) => open(ctx, target),
-    bind: () => bind(ctx, runAction),
+    open: (target) => open(local, target),
+    bind: () => bind(local, runAction),
   };
 }
 
@@ -46,6 +48,7 @@ function renderIncludes(ctx, selected) {
 
 function open(ctx, target) {
   const { state, ui, showSheet } = ctx;
+  ctx.exportSeq = (ctx.exportSeq || 0) + 1;
   state.exportTarget = target;
   ui.exportSub.textContent =
     target.kind === 'project' ? t('项目：{name}', { name: target.name }) : t('运行：{id}', { id: target.id });
@@ -55,13 +58,18 @@ function open(ctx, target) {
   );
   ui.exportDir.value = state.exportDir || '';
   ui.exportNote.textContent = '';
+  // 上一次导出的在途请求不会替新弹窗恢复按钮：打开就重置成可点。
+  if (ui.exportGo) {
+    ui.exportGo.disabled = false;
+    ui.exportGo.removeAttribute('aria-busy');
+  }
   showSheet(ui.exportDialog);
 }
 
 async function doExport(ctx) {
   const { request, state, ui, notify, errorText } = ctx;
   const target = state.exportTarget;
-  if (!target) return;
+  if (!target || ui.exportGo.disabled) return;
   const include = [...ui.exportIncludes.querySelectorAll('input[data-include]')]
     .filter((input) => input.checked)
     .map((input) => input.value);
@@ -69,27 +77,38 @@ async function doExport(ctx) {
     notify(t('至少选择要导出的内容。'), 'error');
     return;
   }
+  const seq = ctx.exportSeq || 0;
   ui.exportGo.disabled = true;
+  ui.exportGo.setAttribute('aria-busy', 'true');
   ui.exportNote.textContent = t('正在打包…');
   try {
     const endpoint =
       target.kind === 'project'
         ? `/api/projects/${encodeURIComponent(target.id)}/export`
         : `/api/runs/${encodeURIComponent(target.id)}/export`;
+    const dir = ui.exportDir.value.trim();
     const data = await request(endpoint, {
       method: 'POST',
-      body: { include, dir: ui.exportDir.value.trim() },
+      body: { include, dir },
+      // 打包可能耗时（含附件压缩），比普通请求宽松。
+      timeout: 120_000,
     });
-    if (ui.exportDir.value.trim()) state.exportDir = ui.exportDir.value.trim();
+    // 期间关掉弹窗并为另一个目标重开：旧响应不能写进新面板（A-08）。
+    if (seq !== ctx.exportSeq) return;
+    // 记忆以输入框为准：清空后导出走默认目录，下次打开也不该回填旧值（R2-29）。
+    state.exportDir = dir;
     ui.exportNote.textContent = t('已导出：{path}（{size}）', {
       path: data.path,
       size: formatBytes(data.bytes),
     });
     notify(t('导出完成'));
   } catch (error) {
-    ui.exportNote.textContent = errorText(error);
+    if (seq === ctx.exportSeq) ui.exportNote.textContent = errorText(error);
   } finally {
-    ui.exportGo.disabled = false;
+    if (seq === ctx.exportSeq) {
+      ui.exportGo.disabled = false;
+      ui.exportGo.removeAttribute('aria-busy');
+    }
   }
 }
 

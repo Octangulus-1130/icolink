@@ -9,6 +9,7 @@ import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from '../examples
 import { askUnsaved } from '../unsaved.js';
 import { createNode, ensurePositions, nextNodeId, nodesFromTemplate } from '../workflow-model.js';
 import { h } from './fields.js';
+import { openSheet } from '../app/dom.js';
 
 const WORKFLOW_KEY = 'icolink.workflow';
 
@@ -22,6 +23,8 @@ function defaultHarnesses(ctx) {
 
 function newDraft(ctx) {
   const { state, t, cancelPointerGestures, stopPolling, render } = ctx;
+  // 新建草稿也要作废在途的模板切换（R2-10）。
+  state.templateSeq = (state.templateSeq || 0) + 1;
   // 换模板前先收掉拖动：旧节点马上要从 DOM 移除，手势不能继续改它。
   cancelPointerGestures('template-switch');
   stopPolling();
@@ -65,7 +68,10 @@ function newDraft(ctx) {
 async function selectTemplate(ctx, id) {
   const { state, request, cancelPointerGestures, stopPolling, render } = ctx;
   const { fitView } = ctx.view;
+  const seq = (state.templateSeq = (state.templateSeq || 0) + 1);
   const data = await request(`/api/workflows/${id}`);
+  // 连点两个模板时只有最后点的那份能落地：先点的请求晚回也不许覆盖画布（R2-10）。
+  if (seq !== state.templateSeq) return;
   cancelPointerGestures('template-switch');
   stopPolling();
   state.current = data.workflow;
@@ -105,7 +111,7 @@ function renderTemplateList(ctx) {
     button.append(h('strong', '', item.name || item.id));
     button.append(h('span', '', `v${item.version} · ${t('{n} 个节点', { n: item.tasks })}`));
     button.addEventListener('click', () => {
-      switchTemplate(ctx, item.id).catch((error) => ctx.notify(error.message, 'error'));
+      switchTemplate(ctx, item.id).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
     });
     li.append(button);
     dom.templates.append(li);
@@ -143,7 +149,7 @@ function renderExamples(ctx) {
     const use = h('button', 'btn btn-primary btn-sm', t('使用这个示例'));
     use.type = 'button';
     use.addEventListener('click', () => {
-      createFromExample(ctx, example, use).catch((error) => ctx.notify(error.message, 'error'));
+      createFromExample(ctx, example, use).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
     });
     card.append(body, use);
     dom.exampleList.append(card);
@@ -172,45 +178,58 @@ async function switchTemplate(ctx, id) {
   await selectTemplate(ctx, id);
 }
 
-async function createFromExample(ctx, example, button) {
-  const { dom, request, notify, t, reloadTemplates } = ctx;
-  if (!(await confirmDiscard(ctx, t('当前修改还没保存，使用示例会丢失。')))) return;
-  const harness = firstUsableHarnessId(ctx);
-  if (!harness) {
-    dom.exampleNote.classList.add('is-error');
-    dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
-    return;
+function setExampleButtonsBusy(ctx, activeButton, busy) {
+  for (const item of ctx.dom.exampleList?.querySelectorAll('button') || []) {
+    item.disabled = busy;
+    if (busy && item === activeButton) item.setAttribute('aria-busy', 'true');
+    else item.removeAttribute('aria-busy');
   }
-  const locale = getLocale();
-  const text = exampleText(example, locale);
-  button.disabled = true;
+}
+
+async function createFromExample(ctx, example, button) {
+  const { dom, request, notify, errorText, t, reloadTemplates, state } = ctx;
+  // 一份示例创建在途时，对话框里其它示例按钮也不能再发起第二轮（A-09）。
+  if (state.exampleCreating) return;
+  state.exampleCreating = true;
+  setExampleButtonsBusy(ctx, button, true);
   try {
-    // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
-    const data = await request('/api/workflows', {
-      method: 'POST',
-      body: {
-        name: text.name,
-        description: text.description,
-        graph: prepareExampleGraph(example, harness, locale),
-      },
-    });
-    await reloadTemplates();
-    await selectTemplate(ctx, data.workflow.id);
-    closeExamples(ctx);
-    notify(t('已从示例创建「{name}」', { name: text.name }));
-  } catch (error) {
-    dom.exampleNote.classList.add('is-error');
-    dom.exampleNote.textContent = error.message;
+    if (!(await confirmDiscard(ctx, t('当前修改还没保存，使用示例会丢失。')))) return;
+    const harness = firstUsableHarnessId(ctx);
+    if (!harness) {
+      dom.exampleNote.classList.add('is-error');
+      dom.exampleNote.textContent = t('还没有可用的执行者：先在 Harness 详情页登录或添加，再回来使用示例。');
+      return;
+    }
+    const locale = getLocale();
+    const text = exampleText(example, locale);
+    try {
+      // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
+      const data = await request('/api/workflows', {
+        method: 'POST',
+        body: {
+          name: text.name,
+          description: text.description,
+          graph: prepareExampleGraph(example, harness, locale),
+        },
+      });
+      await reloadTemplates();
+      await selectTemplate(ctx, data.workflow.id);
+      closeExamples(ctx);
+      notify(t('已从示例创建「{name}」', { name: text.name }));
+    } catch (error) {
+      dom.exampleNote.classList.add('is-error');
+      dom.exampleNote.textContent = errorText(error);
+    }
   } finally {
-    button.disabled = false;
+    state.exampleCreating = false;
+    setExampleButtonsBusy(ctx, button, false);
   }
 }
 
 function openExamples(ctx) {
   const { dom } = ctx;
   renderExamples(ctx);
-  if (typeof dom.exampleDialog?.showModal === 'function') dom.exampleDialog.showModal();
-  else dom.exampleDialog?.setAttribute('open', '');
+  openSheet(dom.exampleDialog);
 }
 
 function closeExamples(ctx) {

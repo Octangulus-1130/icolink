@@ -209,3 +209,17 @@ test('A-408 段级预算：单份材料没被切时不该误标「有截断」',
   assert.equal(prompt.includes('有截断'), false);
   assert.match(prompt, /<material id="M1">/);
 });
+
+test('B-05 未知解析状态：原因带稳定 code 与参数，供英文界面拼句', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'data.txt');
+  fs.writeFileSync(file, 'hello');
+  const [item] = assembleMaterials(
+    [{ path: file, name: 'data.txt', textStatus: 'weird-status', mediaCategory: 'text' }],
+    { cwd: dir },
+  );
+  assert.equal(item.status, MATERIAL_STATUS.FAILED);
+  assert.match(item.reason, /未知的解析状态/);
+  assert.equal(item.reasonCode, 'material_unknown_status');
+  assert.deepEqual(item.reasonParams, { status: 'weird-status' });
+});

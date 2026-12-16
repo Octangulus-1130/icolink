@@ -50,6 +50,7 @@ export function editorDom() {
     zoomIn: document.getElementById('wf-zoom-in'),
     zoomOut: document.getElementById('wf-zoom-out'),
     fit: document.getElementById('wf-fit'),
+    inspectorToggle: document.getElementById('wf-inspector-toggle'),
   };
 
   return dom;

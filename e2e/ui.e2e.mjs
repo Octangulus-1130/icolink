@@ -428,7 +428,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.check('#set-advanced');
   assert.equal(await page.locator('#set-search-note').isHidden(), true);
   const advancedText = await page.locator('#settings-dialog').innerText();
-  assert.match(advancedText, /允许的工作区根/);
+  assert.match(advancedText, /授权目录/);
   assert.match(advancedText, /配额：活跃任务/);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
@@ -1071,6 +1071,9 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.match(await page.locator('#run-timeline-note').innerText(), /已加载 30 条/);
   assert.match(await page.locator('#run-timeline').innerText(), /事件 1/);
   assert.equal(await page.locator('#run-timeline-more').isHidden(), true, '翻到头后按钮应隐藏');
+
+  await assertRunTabKeyboard(page);
+
   // VIS-06：减少动态效果时，过渡被压到接近 0，但状态仍由文字/颜色表达。
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const reduced = await page
@@ -1179,11 +1182,11 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
 
   await page.click('#onboard-start');
   await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
-  assert.match(await page.locator('#onboard-progress').innerText(), /第 1 \/ 4 步/);
+  await assertOnboardStep(page, 1);
   assert.equal(await page.locator('#onboard-cwd').inputValue(), work);
 
   await page.click('#onboard-next');
-  assert.match(await page.locator('#onboard-progress').innerText(), /第 2 \/ 4 步/);
+  await assertOnboardStep(page, 2);
   assert.match(await page.locator('#onboard-harness-list').innerText(), /workbuddy/);
   assert.match(await page.locator('#onboard-harness-note').innerText(), /2 个可用/);
 
@@ -1624,5 +1627,5255 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   assert.equal(received?.prompt, '请把结论写出来', '请求体应带上输入框里的指令');
   assert.equal(received?.cwd, base, '请求体应带上工作目录');
 
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索覆盖全部设置组', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  // 页面要真的列出执行者：覆盖成带 Harness 的配置（fakeCore 默认返回空列表）。
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-desktop-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  // ── 普通浏览器：没有桌面桥时目录按钮必须藏着；设置搜索覆盖常用组 ──
+  const plain = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const plainErrors = [];
+  plain.on('pageerror', (error) => plainErrors.push(String(error)));
+  await plain.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await plain.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  await plain.click('#cwd-btn');
+  await plain.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await plain.locator('#ws-cwd-pick').isVisible(), false, '浏览器里没有原生选择器，按钮应隐藏');
+  assert.match(await plain.locator('#ws-cwd-note').innerText(), /在授权目录内|不在授权目录内|留空/);
+  // 连续两次打开（showSheet 判重）：不能抛 InvalidStateError。
+  await plain.evaluate(() => {
+    const btn = document.getElementById('cwd-btn');
+    document.getElementById('workspace-dialog').close();
+    btn.click();
+    btn.click();
+  });
+  await plain.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await plain.click('#workspace-dialog [data-close]');
+  await plain.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+
+  await plain.click('#open-settings');
+  await plain.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  assert.equal(await plain.locator('#set-locale').isVisible(), true);
+  assert.equal(await plain.locator('#mcp-client-id').isVisible(), false);
+  await plain.fill('#set-search', '主题');
+  assert.equal(await plain.locator('#set-locale').isVisible(), true, '命中的常用组应保留');
+  assert.equal(
+    await plain.locator('#settings-form .field-group').nth(1).isVisible(),
+    false,
+    '不匹配的常用组也应隐藏，而不是永远全露',
+  );
+  assert.match(await plain.locator('#set-search-note').innerText(), /找到 1 组设置/);
+  await plain.fill('#set-search', 'mcp');
+  assert.equal(await plain.locator('#mcp-client-id').isVisible(), true, '搜索命中高级组时自动显示');
+  await plain.fill('#set-search', '');
+  assert.equal(await plain.locator('#mcp-client-id').isVisible(), false, '清空后恢复高级设置的显示偏好');
+  assert.equal(await plain.locator('#set-locale').isVisible(), true);
+
+  await plain.click('#settings-dialog .icon-btn[data-close]');
+  await plain.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+  assert.equal(
+    await plain.evaluate(() => document.activeElement?.id || ''),
+    'open-settings',
+    '关闭弹窗后焦点应回到打开它的按钮',
+  );
+  assert.deepEqual(plainErrors, [], '普通页面不应有未捕获异常');
+  await plain.close();
+
+  // ── 带桌面桥（模拟 preload）：窗口按钮一次只发一次 IPC；选择器只填值 ──
+  const desk = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const deskErrors = [];
+  desk.on('pageerror', (error) => deskErrors.push(String(error)));
+  await desk.addInitScript(() => {
+    window.__calls = { minimize: 0, toggleMaximize: 0, close: 0, ready: 0, picks: [], listeners: [] };
+    window.__picked = 'D:/Work/Run';
+    window.icolinkDesktop = {
+      minimize: () => {
+        window.__calls.minimize += 1;
+      },
+      toggleMaximize: () => {
+        window.__calls.toggleMaximize += 1;
+      },
+      close: () => {
+        window.__calls.close += 1;
+      },
+      ready: () => {
+        window.__calls.ready += 1;
+      },
+      onMaximizedChange: (callback) => {
+        window.__calls.listeners.push(callback);
+        return () => {};
+      },
+      pickDirectory: () => {
+        window.__calls.picks.push(window.__picked);
+        return Promise.resolve(window.__picked);
+      },
+    };
+  });
+  await desk.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await desk.waitForSelector('#win-controls:not([hidden])', { timeout: 10_000 });
+  await desk.click('#win-min');
+  await desk.click('#win-max');
+  await desk.click('#win-close');
+  const calls = await desk.evaluate(() => ({
+    minimize: window.__calls.minimize,
+    toggleMaximize: window.__calls.toggleMaximize,
+    close: window.__calls.close,
+    ready: window.__calls.ready,
+    listeners: window.__calls.listeners.length,
+  }));
+  assert.deepEqual(
+    calls,
+    { minimize: 1, toggleMaximize: 1, close: 1, ready: 1, listeners: 1 },
+    '窗口按钮每个只应发一次 IPC，状态监听只注册一次',
+  );
+  await desk.evaluate(() => window.__calls.listeners[0](true));
+  assert.equal(await desk.evaluate(() => document.body.classList.contains('is-maximized')), true);
+  assert.equal(await desk.getAttribute('#win-max', 'aria-label'), '还原');
+
+  await desk.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await desk.click('#cwd-btn');
+  await desk.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await desk.locator('#ws-cwd-pick').isVisible(), true, '桌面壳里应显示原生选择按钮');
+  await desk.click('#ws-cwd-pick');
+  assert.equal(await desk.inputValue('#ws-cwd'), 'D:/Work/Run', '选中的目录应自动填入运行目录');
+  assert.match(
+    await desk.locator('#ws-cwd-note').innerText(),
+    /不在授权目录内/,
+    '不在授权目录里时应提示保存会被改写，而不是假装没问题',
+  );
+  await desk.click('#ws-roots-pick');
+  const roots = await desk.inputValue('#ws-roots');
+  assert.ok(roots.split('\n').includes('D:/Work/Run'), '「添加目录」只追加到授权目录文本框');
+  assert.match(await desk.locator('#ws-cwd-note').innerText(), /在授权目录内/, '加入后关系提示应更新');
+  // 取消选择：什么都不改。
+  await desk.evaluate(() => {
+    window.__picked = null;
+  });
+  const before = await desk.inputValue('#ws-roots');
+  await desk.click('#ws-roots-pick');
+  assert.equal(await desk.inputValue('#ws-roots'), before, '取消选择不应改动表单');
+
+  assert.deepEqual(deskErrors, [], '桌面桥页面不应有未捕获异常');
+});
+
+test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存模板回车走保存', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-dialogs-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  // 1) 静态清点：除「必须二选一」的确认框外，每个 dialog 都应有 data-close 入口；
+  //    确认类两个反而不能挂 data-close（不能给用户一条绕开选择的静默关闭路径）。
+  const audit = await page.evaluate(() => {
+    const exempt = new Set(['confirm-dialog', 'unsaved-dialog']);
+    const missing = [];
+    const unexpected = [];
+    for (const dialog of document.querySelectorAll('dialog')) {
+      const hasClose = Boolean(dialog.querySelector('[data-close]'));
+      if (!exempt.has(dialog.id) && !hasClose) missing.push(dialog.id);
+      if (exempt.has(dialog.id) && hasClose) unexpected.push(dialog.id);
+    }
+    return { total: document.querySelectorAll('dialog').length, missing, unexpected };
+  });
+  assert.ok(audit.total >= 25, '静态 dialog 数量不对劲：' + audit.total);
+  assert.deepEqual(audit.missing, [], '这些弹窗缺少 data-close 入口：' + audit.missing.join('、'));
+  assert.deepEqual(audit.unexpected, [], '确认类弹窗不应有 data-close：' + audit.unexpected.join('、'));
+
+  // 2) 帮助弹窗：按钮打开 → X 关闭 → 焦点回到帮助按钮。
+  await page.click('#open-help');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.click('#help-close');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+  assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'open-help');
+
+  // 3) 帮助弹窗：F1 打开 → Esc 关闭 → 焦点回到触发前的位置。
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+  assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'open-help');
+
+  // 4) 运行目录与授权目录弹窗：Esc 关闭，焦点回触发按钮。
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'cwd-btn');
+
+  // 5) 存为模板弹窗：在名称框按回车应命中「保存」（returnValue=ok），
+  //    不能落到 DOM 里排在前面的「取消」上静默丢输入。
+  assert.equal(
+    await page.evaluate(() => {
+      const dialog = document.getElementById('save-template-dialog');
+      dialog.returnValue = '';
+      document.getElementById('save-template-name').value = '回车测试';
+      dialog.showModal();
+      const input = document.getElementById('save-template-name');
+      input.focus();
+      input.select();
+      return dialog.open;
+    }),
+    true,
+  );
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => !document.getElementById('save-template-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  assert.equal(
+    await page.evaluate(() => document.getElementById('save-template-dialog').returnValue),
+    'ok',
+    '回车应走保存',
+  );
+
+  // 6) 连续开关同一弹窗不残留：#cwd-btn 连点两次不能抛 InvalidStateError，X 关一次就干净。
+  await page.evaluate(() => {
+    const btn = document.getElementById('cwd-btn');
+    btn.click();
+    btn.click();
+  });
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.click('#workspace-dialog [data-close]');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：输入区分层——执行选项独立成组、附件直连选择器、轮数非法保留上次值', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-composer-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  // 1) 执行选项与「目录 / 附件 / 发送」分成两块：标签可见，不靠折叠藏。
+  assert.equal(await page.locator('#composer-options').isVisible(), true);
+  const optionsText = await page.locator('#composer-options').innerText();
+  assert.match(optionsText, /执行选项/);
+  assert.match(optionsText, /结束后汇总/);
+  const barText = await page.locator('.composer-bar').innerText();
+  assert.doesNotMatch(barText, /结束后汇总/, '执行选项不应再和发送挤在同一行');
+
+  // 2) 附件：主按钮直接开文件选择器；箭头才展开「文件 / 文件夹」菜单。
+  const probe = await page.evaluate(() => {
+    const input = document.getElementById('attach-input');
+    let clicked = 0;
+    const original = input.click;
+    input.click = () => {
+      clicked += 1;
+    };
+    document.getElementById('attach-btn').click();
+    const menuAfterMain = document.getElementById('attach-menu').hidden;
+    document.getElementById('attach-toggle').click();
+    const menuAfterToggle = document.getElementById('attach-menu').hidden;
+    const expanded = document.getElementById('attach-toggle').getAttribute('aria-expanded');
+    document.getElementById('attach-toggle').click();
+    const menuAfterSecondToggle = document.getElementById('attach-menu').hidden;
+    input.click = original;
+    return { clicked, menuAfterMain, menuAfterToggle, expanded, menuAfterSecondToggle };
+  });
+  assert.deepEqual(probe, {
+    clicked: 1,
+    menuAfterMain: true,
+    menuAfterToggle: false,
+    expanded: 'true',
+    menuAfterSecondToggle: true,
+  });
+
+  // 3) 圆桌模式的轮数：非法值保留上一次合法值并提示，而不是静默回到 4。
+  await page.click('#mode-list [data-mode="roundtable"]');
+  await page.waitForSelector('#rounds-field:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.inputValue('#rounds-input'), '4');
+  assert.equal(await page.locator('#rounds-hint').innerText(), '1–12 的整数');
+  await page.fill('#rounds-input', '7');
+  await page.locator('#rounds-input').press('Tab');
+  assert.equal(await page.inputValue('#rounds-input'), '7', '合法值应被接受');
+  await page.fill('#rounds-input', '99');
+  await page.locator('#rounds-input').press('Tab');
+  assert.equal(await page.inputValue('#rounds-input'), '7', '越界值应退回上一次合法值');
+  assert.equal(await page.getAttribute('#rounds-input', 'aria-invalid'), 'true');
+  await page.waitForFunction(
+    () => !document.getElementById('rounds-input')?.hasAttribute('aria-invalid'),
+    null,
+    { timeout: 5_000 },
+  );
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态是引导、工具栏分组、检查器页签', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-ia4-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  // 1) 侧栏：配置折叠摘要带当前模式与已选数量；收起后刷新仍记得。
+  assert.equal(await page.evaluate(() => document.getElementById('session-setup').open), true);
+  // 摘要在 composer 首轮刷新后才填上：等它出现，别和启动时序赛跑。
+  await page.waitForFunction(
+    () => /广播 · 已选 [0-9]+/.test(document.getElementById('setup-brief')?.textContent || ''),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.match(await page.locator('#setup-brief').innerText(), /广播 · 已选 [0-9]+/);
+  await page.click('.setup-summary');
+  await page.waitForFunction(() => !document.getElementById('session-setup')?.open, null, {
+    timeout: 3_000,
+  });
+  // details 的 toggle 事件是异步派发的：等偏好确实写入 localStorage 再刷新，
+  // 否则重载可能抢在写入之前读到旧值（测试时序，不是产品行为）。
+  await page.waitForFunction(() => window.localStorage.getItem('icolink.session.setup') === '0');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  // 刷新后配置区仍收着，所以不能等 Harness 复选框可见——等启动完成后的摘要文字。
+  await page.waitForFunction(
+    () => (document.getElementById('setup-brief')?.textContent || '').includes('广播'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(
+    await page.evaluate(() => document.getElementById('session-setup').open),
+    false,
+    '配置折叠状态应记住',
+  );
+  // 统计是全局入口：在品牌行，不在「最近」标题里。
+  const statsPlacement = await page.evaluate(() => ({
+    inBrand: Boolean(document.querySelector('.brand #stats-btn')),
+    inHistory: Boolean(document.querySelector('.section-history #stats-btn')),
+  }));
+  assert.deepEqual(statsPlacement, { inBrand: true, inHistory: false });
+
+  // 2) 空状态：行动引导三行 + 一行当前模式；旧海报结构不再出现。
+  const emptyAudit = await page.evaluate(() => ({
+    steps: document.querySelectorAll('#empty-state .empty-steps li').length,
+    graphic: document.querySelectorAll('#empty-state .empty-graphic').length,
+    mode: document.getElementById('empty-mode-name')?.textContent?.trim(),
+  }));
+  assert.deepEqual(emptyAudit, { steps: 3, graphic: 0, mode: '广播' });
+
+  // 3) 运行工具栏：结果族与「更多」菜单分开；更多菜单可打开、Esc 收回焦点。
+  const menuProbe = await page.evaluate(() => {
+    const more = document.getElementById('run-more');
+    const btn = document.getElementById('run-more-btn');
+    document.getElementById('resume-btn').hidden = false;
+    more.hidden = false;
+    btn.click();
+    const opened = !document.getElementById('run-more-menu').hidden;
+    const expanded = btn.getAttribute('aria-expanded');
+    const focusInMenu = document.activeElement?.closest('#run-more-menu') !== null;
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const closedByEsc = document.getElementById('run-more-menu').hidden;
+    const focusBack = document.activeElement?.id;
+    const results = ['quality-btn', 'materials-btn', 'artifacts-btn', 'workspace-btn', 'board-btn'].every(
+      (id) => document.getElementById('run-result-actions')?.contains(document.getElementById(id)),
+    );
+    const moreItems = ['resume-btn', 'save-template-btn', 'branch-btn', 'export-btn'].every((id) =>
+      document.getElementById('run-more-menu')?.contains(document.getElementById(id)),
+    );
+    return { opened, expanded, focusInMenu, closedByEsc, focusBack, results, moreItems };
+  });
+  assert.deepEqual(menuProbe, {
+    opened: true,
+    expanded: 'true',
+    focusInMenu: true,
+    closedByEsc: true,
+    focusBack: 'run-more-btn',
+    results: true,
+    moreItems: true,
+  });
+
+  // 4) 工作流检查器：节点 / 模板两级页签；面板可收起，画布变宽。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+  const initialTab = await page.evaluate(() => ({
+    active: document.querySelector('#wf-inspector .wf-inspector-tab.is-active')?.textContent?.trim(),
+    nodeDisabled: document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.disabled,
+    templateText: (document.getElementById('wf-inspector')?.innerText || '').includes('模板设置'),
+  }));
+  assert.deepEqual(initialTab, { active: '模板', nodeDisabled: true, templateText: true });
+  await page.locator('.wf-node.kind-join').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.classList.contains('is-active'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#wf-inspector').innerText(), /标题/);
+  // 切到「模板」：节点仍选中，但面板换成模板设置；再切回节点。
+  await page.locator('#wf-inspector .wf-inspector-tab').nth(1).click();
+  assert.match(await page.locator('#wf-inspector').innerText(), /模板设置/);
+  assert.equal(
+    await page
+      .locator('#wf-inspector .wf-inspector-tab')
+      .nth(1)
+      .evaluate((el) => el.classList.contains('is-active')),
+    true,
+  );
+  await page.locator('#wf-inspector .wf-inspector-tab').nth(0).click();
+  assert.match(await page.locator('#wf-inspector').innerText(), /标题/);
+
+  const before = await page.locator('#wf-canvas').boundingBox();
+  await page.click('#wf-inspector-toggle');
+  assert.equal(await page.locator('#wf-inspector').isVisible(), false);
+  assert.equal(await page.getAttribute('#wf-inspector-toggle', 'aria-expanded'), 'false');
+  const after = await page.locator('#wf-canvas').boundingBox();
+  assert.ok(after.width > before.width + 100, '收起配置面板后画布应明显变宽');
+  await page.click('#wf-inspector-toggle');
+  assert.equal(await page.locator('#wf-inspector').isVisible(), true);
+  assert.equal(await page.getAttribute('#wf-inspector-toggle', 'aria-expanded'), 'true');
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、重复 ID、非法 tabindex', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-a11y-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+
+  const scan = async (surface) => {
+    const issues = await page.evaluate(() => {
+      const out = [];
+      const nameOf = (el) => {
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (aria) return aria;
+        const by = el.getAttribute('aria-labelledby');
+        if (by) {
+          const text = by
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent || '')
+            .join(' ')
+            .trim();
+          if (text) return text;
+        }
+        if (el.closest('label')) return (el.closest('label').textContent || '').trim();
+        return (el.textContent || '').trim();
+      };
+      const fieldName = (el) => {
+        const aria = (el.getAttribute('aria-label') || '').trim();
+        if (aria) return aria;
+        const by = el.getAttribute('aria-labelledby');
+        if (by) {
+          const text = by
+            .split(/\s+/)
+            .map((id) => document.getElementById(id)?.textContent || '')
+            .join(' ')
+            .trim();
+          if (text) return text;
+        }
+        const wrap = el.closest('label');
+        if (wrap) return (wrap.textContent || '').trim();
+        const forLabel = el.id && document.querySelector(`label[for="${el.id}"]`);
+        return forLabel ? (forLabel.textContent || '').trim() : '';
+      };
+      for (const btn of document.querySelectorAll('button')) {
+        // 隐藏按钮（由脚本按状态填字）在显示前不要求可访问名。
+        if (btn.hidden || btn.closest('[hidden]')) continue;
+        if (!nameOf(btn)) out.push('button 无可访问名：' + (btn.id || btn.className || '(无标识)'));
+      }
+      for (const field of document.querySelectorAll('input, select, textarea')) {
+        if (['hidden', 'file'].includes(field.type)) continue;
+        if (!fieldName(field))
+          out.push('控件无关联标签或标签为空：' + (field.id || field.name || field.type));
+      }
+      const ids = [...document.querySelectorAll('[id]')].map((el) => el.id);
+      const dup = [...new Set(ids.filter((id, index) => ids.indexOf(id) !== index))];
+      if (dup.length) out.push('重复 id：' + dup.join('、'));
+      // 只查可交互控件：进度段等图形说明的 title 可以比 aria-label 更细。
+      for (const el of document.querySelectorAll(
+        'button[aria-label][title], input[aria-label][title], select[aria-label][title], textarea[aria-label][title], a[aria-label][title]',
+      )) {
+        if (el.getAttribute('aria-label') !== el.getAttribute('title')) {
+          out.push('aria-label 与 title 不一致：' + (el.id || el.tagName));
+        }
+      }
+      for (const el of document.querySelectorAll('[tabindex]')) {
+        if (Number.isNaN(Number(el.getAttribute('tabindex')))) {
+          out.push('非法 tabindex：' + (el.id || el.tagName));
+        }
+      }
+      return out;
+    });
+    assert.deepEqual(issues, [], `${surface} 的无障碍扫描有问题：\n${issues.join('\n')}`);
+  };
+
+  // 1) 会话页（含侧栏、输入区、全部静态弹窗）；2) 设置弹窗 + 显示高级设置；
+  await scan('会话页');
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.check('#set-advanced');
+  await scan('设置（含高级）');
+  await page.keyboard.press('Escape');
+
+  // 3) Harness 详情弹窗与项目弹窗
+  await page.locator('#harness-list .harness-main').first().click();
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  await scan('Harness 详情');
+  await page.keyboard.press('Escape');
+  await page.click('#project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await scan('项目弹窗');
+  await page.keyboard.press('Escape');
+
+  // 4) 工作流视图（画布 + 选中节点后的检查器）
+  await page.click('#nav-workflows');
+  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+  await page.locator('.wf-node.kind-join').click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.classList.contains('is-active'),
+    null,
+    { timeout: 5_000 },
+  );
+  await scan('工作流（节点检查器）');
+
+  // 5) 触发器视图
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await scan('触发器');
+
+  // 6) 图标去重：几个关键按钮不再共用同一个图标符号
+  const iconRefs = await page.evaluate(() => {
+    const icon = (id) => document.getElementById(id)?.querySelector('use')?.getAttribute('href') || '';
+    return {
+      stats: icon('stats-btn'),
+      projectEdit: icon('project-edit'),
+      materials: icon('materials-btn'),
+      artifacts: icon('artifacts-btn'),
+      workspace: icon('workspace-btn'),
+      board: icon('board-btn'),
+      resume: icon('resume-btn'),
+      refresh: icon('refresh-harness'),
+      saveTemplate: icon('save-template-btn'),
+      exportBtn: icon('export-btn'),
+    };
+  });
+  assert.notEqual(iconRefs.stats, '#i-spark', '统计不应再用类似 AI 的星火图标');
+  assert.notEqual(iconRefs.projectEdit, '#i-gear', '项目编辑与设置不应共用齿轮');
+  assert.notEqual(iconRefs.materials, iconRefs.artifacts, '材料与产出不应共用文件夹');
+  assert.notEqual(iconRefs.workspace, iconRefs.board, '运行工作空间与黑板不应共用图标');
+  assert.notEqual(iconRefs.resume, iconRefs.refresh, '续跑与重新探测不应共用刷新图标');
+  assert.notEqual(iconRefs.saveTemplate, iconRefs.exportBtn, '存为模板与导出不应共用图标');
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+/** 运行视图页签（A-02）：aria-controls 指向面板；方向键 / Home / End 切换并带走焦点。 */
+async function assertRunTabKeyboard(page) {
+  // 页签语义与键盘（A-02）：aria-controls 指向对应面板；方向键 / Home / End 切换并带走焦点。
+  const tabAria = await page.evaluate(() => ({
+    chat: document.getElementById('run-tab-chat')?.getAttribute('aria-controls'),
+    tasks: document.getElementById('run-tab-tasks')?.getAttribute('aria-controls'),
+    timeline: document.getElementById('run-tab-timeline')?.getAttribute('aria-controls'),
+    tasksRole: document.getElementById('run-tasks')?.getAttribute('role'),
+  }));
+  assert.deepEqual(tabAria, {
+    chat: 'channels',
+    tasks: 'run-tasks',
+    timeline: 'run-timeline',
+    tasksRole: 'tabpanel',
+  });
+  const activeTab = () =>
+    page.evaluate(() => document.querySelector('button[data-run-view].is-active')?.dataset.runView || '');
+  await page.locator('button[data-run-view="timeline"]').focus();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await activeTab(), 'tasks');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.runView || ''), 'tasks');
+  await page.locator('button[data-run-view="tasks"]').focus();
+  await page.keyboard.press('Home');
+  assert.equal(await activeTab(), 'chat');
+  await page.keyboard.press('End');
+  assert.equal(await activeTab(), 'timeline');
+}
+
+/** 首次向导第 n 步：进度文案 + 步骤条对读屏可见 + 只给当前步标 aria-current="step"。 */
+async function assertOnboardStep(page, step) {
+  assert.match(await page.locator('#onboard-progress').innerText(), new RegExp(`第 ${step} / 4 步`));
+  assert.equal(await page.getAttribute('#onboard-steps', 'aria-hidden'), null);
+  const states = await page.evaluate(() =>
+    [...document.querySelectorAll('#onboard-steps li[data-step]')].map((li) => [
+      li.dataset.step,
+      li.getAttribute('aria-current'),
+    ]),
+  );
+  for (const [value, current] of states) {
+    assert.equal(current, Number(value) === step ? 'step' : null, `第 ${step} 步的 aria-current`);
+  }
+}
+
+test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、快捷键尊重弹窗', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2a-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = Date.parse('2026-12-10T03:00:00.000Z');
+  const run = {
+    id: 'run_active01',
+    prompt: '历史里的一条运行',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 30_000).toISOString(),
+    budget: {
+      policy: 'stop',
+      usage: [{ label: '时长', text: '1 / 60 秒', status: 'ok', limit: 60, note: '' }],
+    },
+    steps: [
+      {
+        id: 's1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '输出',
+        attempt: 1,
+        durationMs: 1000,
+        output: 'ok',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '任务一',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: true,
+      progress: {},
+    },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  let startCalls = 0;
+  const core = {
+    workflows: new WorkflowStore(path.join(dir, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(dir, 'runs.json'),
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [publicRun(run)],
+      subscribe: () => () => {},
+    },
+    orchestrator: {
+      start: async () => {
+        startCalls += 1;
+        return run;
+      },
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+  };
+  const token = 'e2e-r2a-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+
+  await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await page.fill('#prompt', '这条指令不该从弹窗背后被快捷键发出去');
+  await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
+
+  // R2-03：弹窗打开时 Ctrl+Enter 不得触发发送（否则弹窗背后会真的起一次运行）。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('Control+Enter');
+  await page.waitForTimeout(350);
+  assert.equal(startCalls, 0, '弹窗打开时快捷键不应发送');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+
+  // R2-02：加载一条已完成运行 → 概况与预算条可见；新建会话必须一起收起。
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+  assert.equal(await page.locator('#budget-strip').isHidden(), false, '这条运行的预算条应显示');
+  await page.click('#new-btn');
+  await page.waitForSelector('#empty-state:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#run-overview').isHidden(), true, '新建会话应收起旧概况');
+  assert.equal(await page.locator('#budget-strip').isHidden(), true, '新建会话应收起旧预算条');
+  assert.equal(await page.locator('#budget-strip').evaluate((el) => el.children.length), 0);
+
+  // R2-01：同一 id 的会话在服务端变成 RUNNING 后，从历史点开必须认领 liveRunId：
+  // 停止按钮出现、发送按钮锁住（而不是看起来还能再发一条）。
+  run.state = 'RUNNING';
+  run.steps[0].state = 'RUNNING';
+  delete run.endedAt;
+  await page.click('#history-list .history');
+  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === false, null, {
+    timeout: 10_000,
+  });
+  assert.equal(await page.locator('#send-btn').isDisabled(), true, '认领活动运行后发送必须锁住');
+  assert.equal(startCalls, 0);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——工作流保存/预演防连点、模板切换旧响应不覆盖画布', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2b-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core, store } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const templates = store.list();
+  const slowTpl = templates.find((item) => item.name === '子流程：取数');
+  const fastTpl = templates.find((item) => item.name.includes('并行'));
+  const token = 'e2e-r2b-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let delaySwitches = false;
+  let patchCount = 0;
+  let previewCount = 0;
+  await page.route(/\/api\/workflows\/[^/]+$/, async (route) => {
+    const method = route.request().method();
+    const url = route.request().url();
+    if (delaySwitches && method === 'GET') {
+      if (url.endsWith(`/${slowTpl.id}`)) await new Promise((resolve) => setTimeout(resolve, 350));
+      else if (url.endsWith(`/${fastTpl.id}`)) await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    if (method === 'PATCH') {
+      patchCount += 1;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    await route.continue();
+  });
+  await page.route('**/api/workflows/preview', async (route) => {
+    previewCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.continue();
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+
+  // R2-10：先点慢模板再点快模板，后点的必须赢；慢模板晚到的响应不许覆盖画布。
+  delaySwitches = true;
+  await page.locator('#wf-templates .wf-template', { hasText: '子流程：取数' }).click();
+  await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('.wf-template.is-current strong')?.textContent.includes('并行'),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForTimeout(450);
+  assert.match(
+    await page.locator('.wf-template.is-current strong').innerText(),
+    /并行/,
+    '先点的慢响应不能把当前模板换回去',
+  );
+
+  // R2-04：保存按钮在途禁用，连点两次只发一次 PATCH，完成后恢复可点。
+  await page.evaluate(() => {
+    const button = document.getElementById('wf-save');
+    button.click();
+    button.click();
+  });
+  assert.equal(await page.locator('#wf-save').isDisabled(), true, '保存在途应禁用按钮');
+  assert.equal(await page.getAttribute('#wf-save', 'aria-busy'), 'true');
+  await page.waitForFunction(() => document.getElementById('wf-save')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  await page.waitForTimeout(150);
+  assert.equal(patchCount, 1, '保存连点只应发一次 PATCH');
+
+  // R2-04：预演连点两次只发一次请求，第二次不会因为对话框已开而抛 InvalidStateError。
+  await page.evaluate(() => {
+    const button = document.getElementById('wf-preview');
+    button.click();
+    button.click();
+  });
+  assert.equal(await page.locator('#wf-preview').isDisabled(), true, '预演在途应禁用按钮');
+  await page.waitForSelector('#wf-preview-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(() => document.getElementById('wf-preview')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  await page.waitForTimeout(200);
+  assert.equal(previewCount, 1, '预演连点只应发一次请求');
+  const toasts = await page.evaluate(() => document.querySelector('.toasts')?.innerText || '');
+  assert.equal(toasts.includes('InvalidStateError'), false, '不应把 DOMException 当成预演失败提示');
+  await page.click('#wf-preview-cancel');
+  await page.waitForFunction(() => !document.querySelector('#wf-preview-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——离开工作流停轮询，回来接着看并收敛到完成', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2p-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-r2p-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let runState = 'RUNNING';
+  let runGets = 0;
+  const statusRun = () => ({
+    id: 'run_wf0001',
+    prompt: '工作流运行',
+    mode: 'lead',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: runState,
+    createdAt: new Date().toISOString(),
+    endedAt: runState === 'RUNNING' ? undefined : new Date().toISOString(),
+    steps: [],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  });
+  await page.route(/\/api\/workflows\/[^/]+\/run$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fulfill({ status: 201, json: { run: statusRun() } });
+  });
+  await page.route(/\/api\/runs\/run_wf0001$/, async (route) => {
+    runGets += 1;
+    await route.fulfill({ status: 200, json: { run: statusRun() } });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await page.click('#wf-run');
+  await page.waitForFunction(
+    () => document.getElementById('wf-run-state')?.textContent.includes('进行中'),
+    null,
+    {
+      timeout: 5_000,
+    },
+  );
+  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
+
+  // 离开工作流：suspend 停掉轮询（运行本身没停），之后不该再请求这条运行。
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  await page.waitForTimeout(180);
+  const whileAway = runGets;
+  await page.waitForTimeout(1700);
+  assert.equal(runGets, whileAway, '离开工作流后不应继续轮询');
+
+  // 回来：open() 早退也要恢复轮询，状态不能冻结在离开那一刻。
+  await page.click('#nav-workflows');
+  await page.waitForFunction(
+    () => document.getElementById('wf-run-state')?.textContent.includes('进行中'),
+    null,
+  );
+  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
+  await page.waitForTimeout(1600);
+  assert.ok(runGets > whileAway, '回到工作流后应恢复轮询');
+
+  runState = 'COMPLETED';
+  await page.waitForFunction(
+    () => document.getElementById('wf-run-state')?.textContent.includes('已完成'),
+    null,
+    { timeout: 6_000 },
+  );
+  const atFinish = runGets;
+  await page.waitForTimeout(1700);
+  assert.equal(runGets, atFinish, '运行完成后轮询应停止');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——触发器保存遇到在途刷新不被旧列表替换', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2t-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  fs.mkdirSync(alpha, { recursive: true });
+  const workflows = seedTemplates(alpha);
+  const workflow = workflows.list()[0];
+  const runs = new Map();
+  const triggerStore = new TriggerStore(path.join(base, 'triggers.json'));
+  const core = {
+    workflows,
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    triggers: triggerStore,
+    config: {
+      settings: { workspaceRoots: [alpha], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [],
+      findHarness: (id) => ({ id, name: id, detected: true }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: (id) => runs.get(id) || null,
+      storage: { readRun: (id) => runs.get(id) || null },
+      list: () => [],
+    },
+    orchestrator: {
+      started: [],
+      start: async () => ({
+        id: 'run_e2e0003',
+        state: 'RUNNING',
+        harnessIds: ['workbuddy'],
+        tasks: [],
+        steps: [],
+      }),
+    },
+  };
+  const manager = new TriggerManager({ core, store: core.triggers });
+  core.triggerManager = manager;
+  const created = triggerStore.create(
+    { name: '旧名字触发器', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-r2t-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let holdNextGet = false;
+  let heldSnapshot = false;
+  let getCount = 0;
+  let releaseHeld = null;
+  const gate = new Promise((resolve) => {
+    releaseHeld = resolve;
+  });
+  await page.route('**/api/triggers', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    getCount += 1;
+    if (!holdNextGet) return route.continue();
+    holdNextGet = false;
+    // 先把「保存之前」的旧列表抓到手，等保存完成后再放回去——模拟在途的 15 秒刷新。
+    const response = await route.fetch();
+    heldSnapshot = true;
+    await gate;
+    await route.fulfill({ response });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-triggers');
+  await page.waitForSelector(`#trg-list .trg-item[data-id="${created.trigger.id}"]`, { timeout: 10_000 });
+  await page.click(`#trg-list .trg-item[data-id="${created.trigger.id}"]`);
+  await page.waitForFunction(
+    (id) => document.querySelector('.trg-item.is-current')?.dataset.id === id,
+    created.trigger.id,
+  );
+
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  holdNextGet = true;
+  await page.click('#nav-triggers');
+  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
+  const deadline = Date.now() + 5000;
+  while (!heldSnapshot && Date.now() < deadline) await page.waitForTimeout(30);
+  assert.equal(heldSnapshot, true, '应有一轮刷新被按住在途');
+  const getsAtHold = getCount;
+
+  await page.fill('#trg-name', '改名后的触发器');
+  await page.click('#trg-save');
+  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '改名后的触发器', null, {
+    timeout: 5_000,
+  });
+  assert.equal(triggerStore.get(created.trigger.id).name, '改名后的触发器', '保存应已落盘');
+
+  // 放行旧快照：它属于上一代数据，必须整份丢弃；排队的新刷新随后把列表更新到最新。
+  releaseHeld();
+  const deadline2 = Date.now() + 6000;
+  while (getCount < getsAtHold + 1 && Date.now() < deadline2) await page.waitForTimeout(30);
+  await page.waitForTimeout(300);
+  assert.equal(
+    await page.inputValue('#trg-name'),
+    '改名后的触发器',
+    '旧刷新晚到不能把表单切回旧名字或其他触发器',
+  );
+  assert.match(await page.locator('#trg-list .trg-item.is-current').innerText(), /改名后的触发器/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——Enter 不绕过禁用态，授权目录可正常换行', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2f-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const token = 'e2e-r2f-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let addPosts = 0;
+  let settingPatches = 0;
+  await page.route('**/api/harnesses', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    addPosts += 1;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({
+      status: 201,
+      json: { harness: { id: 'custom_e2e01', name: '我的自定义', detected: true, custom: true } },
+    });
+  });
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    settingPatches += 1;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.fulfill({ status: 200, json: { settings: { workspaceRoots: [dir] } } });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#add-harness', { timeout: 10_000 });
+
+  // R2-07a：添加 Harness 的 Enter 处理器绕过按钮禁用 → 现在请求在途时重入直接返回。
+  await page.click('#add-harness');
+  await page.waitForSelector('#add-dialog[open]', { timeout: 5_000 });
+  await page.fill('#add-name', '我的自定义');
+  await page.fill('#add-command', 'node');
+  await page.locator('#add-name').press('Enter');
+  await page.locator('#add-name').press('Enter');
+  assert.equal(await page.locator('#add-submit').isDisabled(), true, '添加在途应禁用按钮');
+  await page.waitForFunction(() => !document.querySelector('#add-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  await page.waitForTimeout(150);
+  assert.equal(addPosts, 1, '连按 Enter 只应创建一次');
+
+  // R2-07b：授权目录是多行文本，Enter 只换行、不触发整表保存；运行目录仍可 Enter 提交且防重入。
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await page.fill('#ws-roots', dir);
+  await page.locator('#ws-roots').press('End');
+  await page.locator('#ws-roots').press('Enter');
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#workspace-dialog').evaluate((el) => el.open), true);
+  assert.ok((await page.inputValue('#ws-roots')).endsWith('\n'), 'Enter 应在授权目录里换行');
+  assert.equal(settingPatches, 0, '在授权目录按 Enter 不应保存');
+  await page.fill('#ws-cwd', dir);
+  await page.locator('#ws-cwd').press('Enter');
+  await page.locator('#ws-cwd').press('Enter');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  await page.waitForTimeout(150);
+  assert.equal(settingPatches, 1, '运行目录连按 Enter 只应保存一次');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——材料预览与统计筛选用序号丢弃晚到的旧响应', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2o-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = Date.parse('2026-12-10T04:00:00.000Z');
+  const run = {
+    id: 'run_mat0001',
+    prompt: '乱序响应测试',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 20_000).toISOString(),
+    steps: [
+      {
+        id: 's1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '输出',
+        attempt: 1,
+        durationMs: 800,
+        output: 'ok',
+      },
+    ],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [
+      { id: 'm1', name: 'A.txt', path: path.join(dir, 'A.txt'), status: 'text', textChars: 10 },
+      { id: 'm2', name: 'B.txt', path: path.join(dir, 'B.txt'), status: 'text', textChars: 10 },
+    ],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  const core = {
+    workflows: new WorkflowStore(path.join(dir, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () => [],
+      findHarness: (id) => ({ id, name: id, detected: true }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(dir, 'runs.json'),
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [publicRun(run)],
+    },
+    orchestrator: { start: async () => run, queueStats: () => ({ global: { active: 0 }, lanes: [] }) },
+  };
+  const token = 'e2e-r2o-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await page.route('**/api/runs/run_mat0001/materials/m1/text', async (route) => {
+    await wait(300);
+    await route.fulfill({ status: 200, json: { text: 'MATERIAL-A' } });
+  });
+  await page.route('**/api/runs/run_mat0001/materials/m2/text', async (route) => {
+    await wait(25);
+    await route.fulfill({ status: 200, json: { text: 'MATERIAL-B' } });
+  });
+  await page.route('**/api/stats?*', async (route) => {
+    const days = new URL(route.request().url()).searchParams.get('days');
+    const from = days === '7' ? '2026-02-07' : '2026-02-01';
+    await wait(days === '7' ? 25 : 300);
+    await route.fulfill({
+      status: 200,
+      json: {
+        stats: {
+          range: { from: `${from}T00:00:00.000Z`, to: '2026-02-28T00:00:00.000Z' },
+          insufficient: true,
+        },
+      },
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#materials-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#materials-btn');
+  await page.waitForSelector('#materials-dialog[open]', { timeout: 5_000 });
+  const rows = page.locator('#material-list .artifact');
+  assert.equal(await rows.count(), 2);
+
+  // R2-08a：先点慢的 A、再点快的 B；A 晚到不许把正文改回去。
+  await rows.nth(0).click();
+  await rows.nth(1).click();
+  await page.waitForFunction(
+    () => document.getElementById('material-text')?.textContent === 'MATERIAL-B',
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForTimeout(400);
+  assert.equal(await page.locator('#material-text').innerText(), 'MATERIAL-B', '旧材料的晚到响应应被丢弃');
+
+  // R2-08b：打开慢的 A 后立刻关闭弹窗，响应回来不许再写 DOM。
+  await rows.nth(0).click();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#materials-dialog')?.open);
+  await page.waitForTimeout(450);
+  assert.equal(await page.locator('#material-text').evaluate((el) => el.textContent), '');
+  assert.equal(await page.locator('#material-note').isHidden(), true, '关闭后的旧响应不应显示提示');
+
+  // R2-09a：统计先发默认 30 天（慢），马上切 7 天（快）；旧范围晚到不能覆盖新范围。
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.selectOption('#stats-days', '7');
+  await page.waitForFunction(
+    () => document.getElementById('stats-sub')?.textContent.includes('2026-02-07'),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForTimeout(400);
+  assert.match(
+    await page.locator('#stats-sub').innerText(),
+    /2026-02-07/,
+    '30 天的旧响应不应覆盖 7 天的结果',
+  );
+  await page.click('#stats-done');
+  await page.waitForFunction(() => !document.querySelector('#stats-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——工作流放弃修改失败时保留草稿并提示', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2u-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core, store } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  const fastTpl = store.list().find((item) => item.name.includes('并行'));
+  const token = 'e2e-r2u-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
+  await page.waitForFunction(
+    () => document.querySelector('.wf-template.is-current strong')?.textContent.includes('并行'),
+    null,
+    { timeout: 5_000 },
+  );
+  // 加一个节点让草稿变脏。
+  await page.locator('#wf-add button').first().click();
+  await page.waitForFunction(() => document.getElementById('wf-sub')?.textContent.includes('未保存'));
+
+  // 放弃修改要重新拉模板；让这次请求失败：必须留在原视图、继续算「有改动」，并给出错误提示。
+  await page.route(`**/api/workflows/${fastTpl.id}`, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({ status: 500, json: { error: '服务暂时不可用', code: 'busy' } });
+  });
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  await page.click('#unsaved-discard');
+  await page.waitForSelector('.toasts .toast.is-error', { timeout: 5_000 });
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#view-workflows').isVisible(), true, '放弃失败应留在工作流视图');
+  assert.match(await page.locator('#wf-sub').innerText(), /未保存/, '失败后仍应视为有未保存改动');
+
+  // 再点离开仍要弹未保存确认（旧实现会因 dirty 被提前清掉而直接离开）。
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  await page.click('#unsaved-cancel');
+  assert.equal(await page.locator('#view-workflows').isVisible(), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——项目归档保留未保存输入，F1 不叠在弹窗上', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2a2-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  fs.mkdirSync(alpha, { recursive: true });
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => [alpha] });
+  const created = projects.create(
+    { name: 'A 项目', cwd: alpha, allowedRoots: [alpha] },
+    { globalRoots: [alpha] },
+  );
+  assert.equal(created.ok, true, created.error);
+  const projectId = created.project.id;
+  const projectShares = new ProjectShareStore(path.join(base, 'shares.json'), {
+    projects,
+    globalRoots: () => [alpha],
+  });
+  const core = {
+    workflows: seedTemplates(alpha),
+    projects,
+    projectShares,
+    config: {
+      settings: { workspaceRoots: [alpha], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+    },
+    orchestrator: { start: async () => ({ id: 'run_x', state: 'COMPLETED' }) },
+  };
+  const token = 'e2e-r2a2-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let archivePosts = 0;
+  await page.route(/\/api\/projects\/[^/]+\/archive$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    archivePosts += 1;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await route.continue();
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector(`#project-select option[value="${id}"]`)),
+    projectId,
+    { timeout: 10_000 },
+  );
+  await page.selectOption('#project-select', projectId);
+  await page.click('#project-edit');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await page.fill('#project-name', '未保存的新名字');
+  await page.fill('#project-note', '未保存的备注');
+  await page.click('#project-archive');
+  assert.equal(await page.locator('#project-archive').isDisabled(), true, '归档在途应禁用按钮');
+  await page.evaluate(() => {
+    document.getElementById('project-archive').click();
+  });
+  await page.waitForFunction(
+    () => document.getElementById('project-sub')?.textContent.includes('已归档'),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForTimeout(120);
+  assert.equal(archivePosts, 1, '归档连点只应发一次请求');
+  assert.equal(await page.inputValue('#project-name'), '未保存的新名字', '归档不能重开弹窗冲掉输入');
+  assert.equal(await page.inputValue('#project-note'), '未保存的备注');
+  assert.equal(await page.locator('#project-archive').innerText(), '取消归档');
+  assert.equal(await page.locator('#project-export').isHidden(), true);
+  assert.equal(await page.locator('#project-archive').isDisabled(), false);
+
+  await page.click('#project-archive');
+  await page.waitForFunction(
+    () => document.getElementById('project-archive')?.textContent.trim() === '归档项目',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(archivePosts, 2);
+  assert.match(await page.locator('#project-sub').innerText(), /项目之间不共享/);
+  assert.equal(await page.inputValue('#project-name'), '未保存的新名字', '取消归档同样保留输入');
+  await page.click('#project-cancel');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
+
+  // R2-19：设置弹窗开着时按 F1 不得再叠一个帮助框；没有弹窗时 F1 仍可开关帮助。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('F1');
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#help-dialog').evaluate((el) => el.open), false);
+  assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('F1');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——关闭黑板后不再启动轮询', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2b2-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = Date.parse('2026-12-10T05:00:00.000Z');
+  const run = {
+    id: 'run_board01',
+    prompt: '黑板轮询测试',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'RUNNING',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(at).toISOString(),
+    steps: [{ id: 's1', harnessId: 'workbuddy', state: 'RUNNING', label: '输出', attempt: 1 }],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  const core = {
+    workflows: new WorkflowStore(path.join(dir, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+    },
+    store: {
+      file: path.join(dir, 'runs.json'),
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [publicRun(run)],
+      subscribe: () => () => {},
+    },
+    orchestrator: {
+      start: async () => run,
+      queueStats: () => ({ global: { active: 1, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+  };
+  const token = 'e2e-r2b2-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let boardGets = 0;
+  await page.route('**/api/runs/run_board01/board', async (route) => {
+    boardGets += 1;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await route.fulfill({
+      status: 200,
+      json: { board: { dir: dir, entries: [{ name: 'WorkBuddy', status: 'running', excerpt: '写着呢' }] } },
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#board-btn:not([hidden])', { timeout: 10_000 });
+
+  // 打开后立刻关闭（首次读取还没回来）：不应留下每 2 秒的后台请求。
+  await page.click('#board-btn');
+  await page.waitForSelector('#board-dialog[open]', { timeout: 5_000 });
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#board-dialog')?.open);
+  await page.waitForTimeout(2600);
+  assert.equal(boardGets, 1, '关闭黑板后不应启动轮询');
+
+  // 保持打开时轮询照常工作；关闭后停掉。
+  await page.click('#board-btn');
+  await page.waitForSelector('#board-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(() => true);
+  const deadline = Date.now() + 4500;
+  while (boardGets < 3 && Date.now() < deadline) await page.waitForTimeout(60);
+  assert.ok(boardGets >= 3, '打开期间应持续刷新黑板');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#board-dialog')?.open);
+  const afterClose = boardGets;
+  await page.waitForTimeout(2300);
+  assert.equal(boardGets, afterClose, '关闭后轮询应停止');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+/* ── Batch 3（R2-23/24/25/26/27/28/29/31）夹具助手 ─────────────── */
+
+function makeMinimalRun(dir, overrides = {}) {
+  const at = Date.parse('2026-12-10T06:00:00.000Z');
+  return {
+    id: 'run_b3default',
+    prompt: 'Batch 3 测试',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 20_000).toISOString(),
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '输出',
+        attempt: 1,
+        durationMs: 800,
+        output: 'ok',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '输出',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: true,
+      progress: {},
+    },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+    ...overrides,
+  };
+}
+
+function minimalCore(dir, runs, extras = {}) {
+  const list = Array.isArray(runs) ? runs : runs ? [runs] : [];
+  const { settings = {}, config = {}, ...rest } = extras;
+  return {
+    workflows: new WorkflowStore(path.join(dir, 'workflows.json')),
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      settings: { workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {}, ...settings },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: () => '',
+      ...config,
+    },
+    store: {
+      file: path.join(dir, 'runs.json'),
+      get: (id) => list.find((item) => item.id === id) || null,
+      storage: { readRun: (id) => list.find((item) => item.id === id) || null },
+      list: () => list.map((item) => publicRun(item)),
+      historyRuns: () => ({ runs: list, degraded: false, reason: '' }),
+      subscribe: () => () => {},
+    },
+    orchestrator: {
+      start: async () => list[0] || { id: 'run_x', state: 'RUNNING' },
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+    ...rest,
+  };
+}
+
+test('UI 冒烟：可靠性——审计导出在途禁用与失败反馈，导出目录清空后不回填', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2e3-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, { id: 'run_audit001' });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-r2e3-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let exportCalls = 0;
+  await page.route(/\/api\/audit\/export\?/, async (route) => {
+    exportCalls += 1;
+    if (exportCalls === 1) {
+      await wait(300);
+      await route.fulfill({
+        status: 200,
+        headers: {
+          'Content-Type': 'application/x-ndjson',
+          'Content-Disposition': 'attachment; filename="audit.jsonl"',
+          'X-Audit-Lines': '3',
+        },
+        body: '{"a":1}\n{"a":2}\n{"a":3}\n',
+      });
+    } else {
+      await wait(200);
+      await route.fulfill({ status: 500, json: { error: '审计目录不可写', code: 'internal' } });
+    }
+  });
+  await page.route(/\/api\/audit\?/, (route) =>
+    route.fulfill({ status: 200, json: { records: [], scanned: 0 } }),
+  );
+  await page.route(/\/api\/audit\/status$/, (route) =>
+    route.fulfill({ status: 200, json: { writable: true } }),
+  );
+  let exportPosts = 0;
+  await page.route(/\/api\/runs\/run_audit001\/export$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    exportPosts += 1;
+    await route.fulfill({ status: 200, json: { path: path.join(dir, 'out'), bytes: 2048 } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+
+  // R2-23：导出在途禁用 + aria-busy，连点只发一次；完成后恢复。
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.click('#tab-audit');
+  await page.waitForFunction(
+    () => !(document.getElementById('audit-body')?.textContent || '').includes('正在读取审计'),
+    null,
+    { timeout: 5_000 },
+  );
+  const auditExport = page.locator('#audit-export');
+  const downloadPromise = page.waitForEvent('download');
+  await auditExport.click();
+  assert.equal(await auditExport.isDisabled(), true, '导出在途应禁用按钮');
+  assert.equal(await auditExport.getAttribute('aria-busy'), 'true');
+  await auditExport.evaluate((el) => el.click());
+  const download = await downloadPromise;
+  assert.equal(download.suggestedFilename(), 'audit.jsonl');
+  await page.waitForFunction(
+    () => document.querySelector('.toast')?.textContent?.includes('已导出 3 条'),
+    null,
+    {
+      timeout: 5_000,
+    },
+  );
+  assert.equal(exportCalls, 1, '连点不应发第二次导出');
+  assert.equal(await auditExport.isDisabled(), false, '导出完成后按钮应恢复');
+
+  // R2-23：失败走错误 toast 且按钮恢复。
+  await auditExport.click();
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('导出失败：审计目录不可写'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(exportCalls, 2);
+  assert.equal(await auditExport.isDisabled(), false);
+  await page.click('#stats-done');
+  await page.waitForFunction(() => !document.querySelector('#stats-dialog')?.open);
+
+  // R2-29：导出目录记住非空值；清空后成功导出，再打开不得回填旧目录。
+  const openExport = async () => {
+    await page.click('#run-more-btn');
+    await page.click('#export-btn');
+    await page.waitForSelector('#export-dialog[open]', { timeout: 5_000 });
+  };
+  const doExport = async () => {
+    await page.click('#export-go');
+    await page.waitForFunction(
+      () => (document.getElementById('export-note')?.textContent || '').includes('已导出'),
+      null,
+      { timeout: 5_000 },
+    );
+  };
+  await openExport();
+  await page.fill('#export-dir', 'C:////out////b3');
+  await doExport();
+  assert.equal(exportPosts, 1);
+  await page.click('#export-cancel');
+  await page.waitForFunction(() => !document.querySelector('#export-dialog')?.open);
+
+  await openExport();
+  assert.equal(await page.inputValue('#export-dir'), 'C:////out////b3', '应记住上次导出目录');
+  await page.fill('#export-dir', '');
+  await doExport();
+  assert.equal(exportPosts, 2);
+  await page.click('#export-cancel');
+  await page.waitForFunction(() => !document.querySelector('#export-dialog')?.open);
+
+  await openExport();
+  assert.equal(await page.inputValue('#export-dir'), '', '清空后不应回填旧目录');
+  await page.click('#export-cancel');
+  await page.waitForFunction(() => !document.querySelector('#export-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——并发上传占位互不清除，异常响应友好，401 回到启动页', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2u-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const files = ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map((name) => {
+    const full = path.join(dir, name);
+    fs.writeFileSync(full, name);
+    return full;
+  });
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2u-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let uploadCalls = 0;
+  await page.route(/\/api\/upload$/, async (route) => {
+    uploadCalls += 1;
+    const current = uploadCalls;
+    if (current === 1) {
+      await wait(450);
+      await route.fulfill({
+        status: 200,
+        json: { files: [{ name: 'a.txt', path: files[0], textStatus: 'text', mediaType: 'text/plain' }] },
+      });
+    } else if (current === 2) {
+      await wait(120);
+      await route.fulfill({
+        status: 200,
+        json: { files: [{ name: 'b.txt', path: files[1], textStatus: 'text', mediaType: 'text/plain' }] },
+      });
+    } else if (current === 3) {
+      await route.fulfill({ status: 200, json: {} });
+    } else {
+      await route.fulfill({ status: 401, json: { error: '令牌已失效', code: 'unauthorized' } });
+    }
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#prompt', { timeout: 10_000 });
+
+  // R2-27：两批上传并发；先完成的一批不能把另一批的「正在上传…」占位冲掉。
+  await page.setInputFiles('#attach-input', files[0]);
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 1);
+  await page.setInputFiles('#attach-input', files[1]);
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 2, null, {
+    timeout: 3_000,
+  });
+  // 第二批（120ms）先回来：b.txt 挂上，同时第一批的占位还在。
+  await page.waitForFunction(
+    () =>
+      document.getElementById('attach-list')?.textContent.includes('b.txt') &&
+      document.querySelectorAll('#attach-list .is-pending').length === 1,
+    null,
+    { timeout: 3_000 },
+  );
+  // 第一批（450ms）回来：占位全部消失，两个附件都在且不重复。
+  await page.waitForFunction(
+    () =>
+      document.getElementById('attach-list')?.textContent.includes('a.txt') &&
+      document.querySelectorAll('#attach-list .is-pending').length === 0,
+    null,
+    { timeout: 3_000 },
+  );
+  assert.equal(await page.locator('#attach-list .attach-chip').count(), 2, '两个附件各一个 chip');
+  assert.equal(await page.locator('#attach-list .attach-chip.is-pending').count(), 0);
+
+  // R2-26：200 但格式不对 → 给出可读错误，不抛 TypeError，占位清理。
+  await page.setInputFiles('#attach-input', files[2]);
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('上传失败：服务返回的格式不正确'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 0);
+  assert.equal(await page.locator('#attach-list .attach-chip').count(), 2, '失败的上传不新增附件');
+
+  // R2-26：令牌失效时与其它请求一致，弹出启动页而不是只在输入区弹一条。
+  await page.setInputFiles('#attach-input', files[3]);
+  await page.waitForSelector('#boot:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#boot-title').innerText(), '令牌已失效');
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 0);
+  assert.equal(uploadCalls, 4);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——轮询失败一次不再永久停摆，退避重试并收敛到完成', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2p-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, { id: 'run_poll0001', state: 'RUNNING' });
+  delete run.endedAt;
+  delete run.outcome;
+  run.steps[0].state = 'RUNNING';
+  run.graph.tasks[0].status = 'RUNNING';
+  const done = makeMinimalRun(dir, { id: 'run_poll0001' });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-r2p-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let streamCalls = 0;
+  await page.route(/\/api\/runs\/run_poll0001\/stream$/, (route) => {
+    streamCalls += 1;
+    return route.fulfill({ status: 500, json: { error: '流不可用', code: 'internal' } });
+  });
+  let gets = 0;
+  await page.route(/\/api\/runs\/run_poll0001$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    gets += 1;
+    if (gets === 1) return route.fulfill({ status: 200, json: { run, outputs: {} } });
+    if (gets === 2) {
+      await wait(30);
+      return route.fulfill({ status: 500, json: { error: '服务暂时不可用', code: 'internal' } });
+    }
+    return route.fulfill({ status: 200, json: { run: done, outputs: { s1: 'ok' } } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 10_000 });
+
+  // 实时流 500 → 降级轮询；第 2 次 GET 500：不能就此停表，应显示重试提示并继续。
+  await page.waitForFunction(
+    () => (document.getElementById('run-progress')?.textContent || '').includes('自动重试'),
+    null,
+    { timeout: 6_000 },
+  );
+  assert.equal(streamCalls, 1, '实时流失败后应进入轮询');
+  assert.equal(gets, 2, '第一次轮询拿到 500');
+  assert.match(await page.locator('#run-progress').innerText(), /服务暂时不可用/);
+
+  // 退避 3.6 秒后再拉一次：这次返回 COMPLETED，界面收敛且停止轮询。
+  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
+    timeout: 10_000,
+  });
+  assert.equal(gets, 3, '失败后应自动重试并拿到终态');
+  assert.equal(
+    (await page.locator('#run-progress').evaluate((el) => el.textContent)).includes('自动重试'),
+    false,
+    '成功后应清掉重试提示',
+  );
+  await page.waitForTimeout(2400);
+  assert.equal(gets, 3, '终态后不应继续轮询');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——英文界面下触发器与工作流错误不混入中文', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2en-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  fs.mkdirSync(alpha, { recursive: true });
+  const workflows = seedTemplates(alpha);
+  const workflow = workflows.list()[0];
+  const triggerStore = new TriggerStore(path.join(base, 'triggers.json'));
+  const core = {
+    workflows,
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    triggers: triggerStore,
+    config: {
+      settings: { locale: 'en', workspaceRoots: [alpha], sandbox: { mode: 'off' }, budget: {} },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: '',
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+      subscribe: () => () => {},
+    },
+    orchestrator: {
+      start: async () => ({ id: 'run_x', state: 'RUNNING', harnessIds: ['workbuddy'], tasks: [], steps: [] }),
+      knowledgeOf: () => null,
+    },
+  };
+  const manager = new TriggerManager({ core, store: core.triggers });
+  core.triggerManager = manager;
+  const created = triggerStore.create(
+    { name: '旧名字触发器', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-r2en-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem('icolink.locale', 'en');
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  });
+
+  await page.route(/\/api\/triggers\/trg_[a-z0-9]+$/, (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    return route.fulfill({ status: 500, json: { error: '磁盘已满，保存失败', code: 'internal' } });
+  });
+  await page.route(/\/api\/workflows\/wf_[a-z0-9]+$/, (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    return route.fulfill({ status: 500, json: { error: '磁盘已满，保存失败', code: 'internal' } });
+  });
+  await page.route(/\/api\/workflows$/, (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    return route.fulfill({ status: 500, json: { error: '磁盘已满，保存失败', code: 'internal' } });
+  });
+  const noCjk = (text) => /[\u4e00-\u9fff]/.test(text) === false;
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#nav-triggers', { timeout: 10_000 });
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+
+  // 触发器保存失败：英文界面显示英文错误，而不是服务端中文原文。
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
+    timeout: 10_000,
+  });
+  await page.click('#trg-list .trg-item[data-id="' + created.trigger.id + '"]');
+  await page.waitForFunction(
+    (id) => document.querySelector('.trg-item.is-current')?.dataset.id === id,
+    created.trigger.id,
+  );
+  await page.fill('#trg-name', 'Renamed trigger');
+  await page.click('#trg-save');
+  await page.waitForSelector('.toast.is-error', { timeout: 5_000 });
+  const triggerToast = await page.locator('.toast.is-error').last().innerText();
+  assert.equal(noCjk(triggerToast), true, '触发器错误混入中文：' + triggerToast);
+  assert.match(triggerToast, /internal error/);
+  await page.click('#trg-revert');
+  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '旧名字触发器');
+
+  // 工作流保存失败：同样走 errorText。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
+  await page.click('#wf-save');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('internal error'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  const workflowToast = await page.locator('.toast.is-error').last().innerText();
+  assert.equal(noCjk(workflowToast), true, '工作流错误混入中文：' + workflowToast);
+
+  // 示例创建失败的 exampleNote 也走 errorText。
+  await page.click('#wf-examples');
+  await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
+  await page.locator('#wf-example-list .wf-example button').first().click();
+  await page.waitForSelector('#wf-example-note.is-error', { timeout: 5_000 });
+  const noteText = await page.locator('#wf-example-note').innerText();
+  assert.equal(noCjk(noteText), true, '示例错误混入中文：' + noteText);
+  assert.match(noteText, /internal error/);
+  await page.click('#wf-example-close');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——取消触发器最近运行与刷新工作空间都在途禁用', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2c-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workflows = seedTemplates(dir);
+  const workflow = workflows.list()[0];
+  const triggerStore = new TriggerStore(path.join(dir, 'triggers.json'));
+  const run = makeMinimalRun(dir, { id: 'run_ws0001' });
+  const core = minimalCore(dir, run, { workflows, triggers: triggerStore });
+  const manager = new TriggerManager({ core, store: triggerStore });
+  core.triggerManager = manager;
+  const created = triggerStore.create(
+    { name: '取消测试触发器', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(created.ok, true, created.error);
+  triggerStore.recordRun(created.trigger.id, { runId: 'run_old0001', reason: 'manual' });
+  const token = 'e2e-r2c-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let cancelCalls = 0;
+  await page.route(/\/api\/triggers\/trg_[a-z0-9]+\/cancel$/, async (route) => {
+    cancelCalls += 1;
+    await wait(300);
+    await route.fulfill({ status: 200, json: { canceled: true, already: false } });
+  });
+  let wsGets = 0;
+  await page.route(/\/api\/runs\/run_ws0001\/workspace$/, async (route) => {
+    wsGets += 1;
+    if (wsGets > 1) await wait(300);
+    await route.fulfill({
+      status: 200,
+      json: {
+        workspace: {
+          live: false,
+          frozenAt: new Date().toISOString(),
+          stats: { tasks: { completed: 1, total: 1 }, files: { total: 0 }, knowledge: { total: 0 } },
+          tasks: [],
+          files: [],
+          outputs: [],
+          knowledge: [],
+          board: { entries: [], chars: 0 },
+        },
+      },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#nav-triggers', { timeout: 10_000 });
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
+    timeout: 10_000,
+  });
+  await page.click('#trg-list .trg-item[data-id="' + created.trigger.id + '"]');
+  await page.waitForSelector('#trg-cancel:not([disabled])', { timeout: 5_000 });
+
+  // R2-31：取消在途禁用 + aria-busy；连点只发一次。
+  await page.click('#trg-cancel');
+  assert.equal(await page.locator('#trg-cancel').isDisabled(), true, '取消在途应禁用按钮');
+  assert.equal(await page.locator('#trg-cancel').getAttribute('aria-busy'), 'true');
+  await page.locator('#trg-cancel').evaluate((el) => el.click());
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已请求停止')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(cancelCalls, 1, '连点不应发第二次取消请求');
+  await page.waitForFunction(() => document.getElementById('trg-cancel')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+
+  // R2-31：工作空间「刷新」在途禁用 + aria-busy；连点只发一次。
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#workspace-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#workspace-btn');
+  await page.waitForSelector('#shared-workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('ws-stats')?.textContent || '').includes('1/1 个任务完成'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(wsGets, 1);
+  await page.click('#ws-refresh');
+  assert.equal(await page.locator('#ws-refresh').isDisabled(), true, '刷新在途应禁用按钮');
+  assert.equal(await page.locator('#ws-refresh').getAttribute('aria-busy'), 'true');
+  await page.locator('#ws-refresh').evaluate((el) => el.click());
+  await page.waitForTimeout(400);
+  assert.equal(wsGets, 2, '连点刷新只应发一次请求');
+  await page.waitForFunction(() => document.getElementById('ws-refresh')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——删除 MCP 客户端与撤销共享都在途禁用', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2m-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  const beta = path.join(base, 'beta');
+  fs.mkdirSync(path.join(alpha, 'docs'), { recursive: true });
+  fs.mkdirSync(beta, { recursive: true });
+  fs.writeFileSync(path.join(alpha, 'docs', 'report.md'), '# ok');
+  const globalRoots = [alpha, beta];
+  const configFile = path.join(base, 'config.json');
+  fs.writeFileSync(configFile, '{}');
+  const configStore = new ConfigStore(
+    configFile,
+    path.join(base, 'capabilities.json'),
+    path.join(base, 'mcp-clients.json'),
+  );
+  configStore.updateSettings({ workspaceRoots: globalRoots, sandbox: { mode: 'off' }, budget: {} });
+  configStore.upsertMcpClient({
+    id: 'work',
+    name: 'Work',
+    allow: { harnesses: '*' },
+    actions: { read: true },
+  });
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
+  const projectA = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
+  const projectB = projects.create({ name: 'B 项目', cwd: beta, allowedRoots: [beta] }, { globalRoots });
+  assert.equal(projectA.ok, true, projectA.error);
+  assert.equal(projectB.ok, true, projectB.error);
+  const projectShares = new ProjectShareStore(path.join(base, 'shares.json'), {
+    projects,
+    globalRoots: () => globalRoots,
+  });
+  projectShares.create({
+    fromProjectId: projectA.project.id,
+    toProjectId: projectB.project.id,
+    paths: ['docs'],
+  });
+  const core = {
+    workflows: seedTemplates(alpha),
+    projects,
+    projectShares,
+    triggers: new TriggerStore(path.join(base, 'triggers.json')),
+    config: {
+      get settings() {
+        return configStore.settings;
+      },
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: '',
+      get mcpClients() {
+        return configStore.mcpClients;
+      },
+      upsertMcpClient: (raw) => configStore.upsertMcpClient(raw),
+      removeMcpClient: (id) => configStore.removeMcpClient(id),
+    },
+    store: {
+      file: path.join(base, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+      subscribe: () => () => {},
+    },
+    orchestrator: {
+      start: async () => ({ id: 'run_x', state: 'RUNNING', harnessIds: ['workbuddy'], tasks: [], steps: [] }),
+      knowledgeOf: () => null,
+    },
+  };
+  const token = 'e2e-r2m-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let shareDeletes = 0;
+  await page.route(/\/api\/shares\/shr_[a-z0-9]+$/, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    shareDeletes += 1;
+    await wait(300);
+    return route.continue();
+  });
+  let mcpDeletes = 0;
+  await page.route(/\/api\/mcp-clients\/work$/, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    mcpDeletes += 1;
+    await wait(300);
+    return route.continue();
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
+    projectA.project.id,
+    { timeout: 10_000 },
+  );
+  await page.selectOption('#project-select', projectA.project.id);
+  await page.click('#project-edit');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#share-outgoing button', { timeout: 10_000 });
+  assert.match(await page.locator('#share-outgoing').innerText(), /共享给 B 项目/);
+
+  // R2-31：撤销共享在途禁用 + aria-busy；连点只发一次 DELETE。
+  await page.click('#share-outgoing button');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-ok');
+  await page.waitForFunction(
+    () => document.querySelector('#share-outgoing button')?.disabled === true,
+    null,
+    {
+      timeout: 5_000,
+    },
+  );
+  assert.equal(await page.locator('#share-outgoing button').getAttribute('aria-busy'), 'true');
+  await page.locator('#share-outgoing button').evaluate((el) => el.click());
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已撤销共享')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(shareDeletes, 1, '连点不应发第二次撤销请求');
+  await page.waitForFunction(
+    () => (document.getElementById('share-outgoing')?.textContent || '').includes('还没有共享'),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.click('#project-cancel');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
+
+  // R2-31：删除 MCP 客户端在途禁用 + aria-busy；连点只发一次 DELETE。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.check('#set-advanced');
+  await page.waitForFunction(
+    () => (document.getElementById('mcp-client-list')?.innerText || '').includes('Work（work）'),
+    null,
+    { timeout: 10_000 },
+  );
+  const row = page.locator('#mcp-client-list li').filter({ hasText: 'Work（work）' });
+  await row.getByRole('button', { name: '删除' }).click();
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-ok');
+  await page.waitForFunction(
+    () => {
+      const item = [...document.querySelectorAll('#mcp-client-list li')].find((li) =>
+        li.textContent.includes('Work（work）'),
+      );
+      const button = item?.querySelector('button:last-of-type');
+      return button?.disabled === true;
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await row.getByRole('button', { name: '删除' }).getAttribute('aria-busy'), 'true');
+  await row.getByRole('button', { name: '删除' }).evaluate((el) => el.click());
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已删除客户端')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(mcpDeletes, 1, '连点不应发第二次删除请求');
+  await page.waitForFunction(
+    () => !(document.getElementById('mcp-client-list')?.innerText || '').includes('Work（work）'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——请求超时会中止并恢复按钮、给出可读错误', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2to-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2to-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.clock.install();
+  let patchCalls = 0;
+  await page.route(/\/api\/settings$/, (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    patchCalls += 1;
+    // 本地服务卡住不响应：等前端的超时计时器主动中止这次 fetch。
+    return new Promise(() => {});
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.click('#save-settings');
+  assert.equal(patchCalls, 1);
+  assert.equal(await page.locator('#save-settings').isDisabled(), true, '请求在途应禁用保存');
+
+  await page.clock.fastForward(61_000);
+  await page.waitForFunction(() => document.getElementById('save-settings')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  const note = await page.locator('#settings-note').innerText();
+  assert.match(note, /请求超时/, '超时应给出可读提示，实际：' + note);
+  assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——切换项目清空旧附件并提示舞台归属，传输中切换的上传不挂到新项目', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2prj-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  const beta = path.join(base, 'beta');
+  fs.mkdirSync(alpha, { recursive: true });
+  fs.mkdirSync(beta, { recursive: true });
+  const localFile = path.join(alpha, 'note.txt');
+  fs.writeFileSync(localFile, 'hello');
+  const globalRoots = [alpha, beta];
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
+  const projectA = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
+  const projectB = projects.create({ name: 'B 项目', cwd: beta, allowedRoots: [beta] }, { globalRoots });
+  assert.equal(projectA.ok, true, projectA.error);
+  assert.equal(projectB.ok, true, projectB.error);
+  const runA = makeMinimalRun(alpha, {
+    id: 'run_prjA0001',
+    prompt: 'A 项目的运行',
+    projectId: projectA.project.id,
+  });
+  const runB = makeMinimalRun(beta, {
+    id: 'run_prjB0001',
+    prompt: 'B 项目的运行',
+    projectId: projectB.project.id,
+  });
+  const core = minimalCore(base, [runA, runB], {
+    projects,
+    settings: { workspaceRoots: globalRoots },
+  });
+  const token = 'e2e-r2prj-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let uploads = 0;
+  await page.route(/\/api\/upload$/, async (route) => {
+    uploads += 1;
+    if (uploads === 1) {
+      await route.fulfill({
+        status: 200,
+        json: { files: [{ name: 'a.txt', path: path.join(alpha, 'a.txt'), textStatus: 'text' }] },
+      });
+      return;
+    }
+    await wait(350);
+    await route.fulfill({
+      status: 200,
+      json: { files: [{ name: 'late.txt', path: path.join(alpha, 'late.txt'), textStatus: 'text' }] },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
+    projectA.project.id,
+    { timeout: 10_000 },
+  );
+  await page.selectOption('#project-select', projectA.project.id);
+  await page.waitForFunction(
+    () => (document.getElementById('history-list')?.textContent || '').includes('A 项目的运行'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.click('#history-list .history');
+  await page.waitForFunction(
+    () => document.getElementById('run-title')?.textContent.includes('A 项目的运行'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await page.locator('#run-project-note').isHidden(), true);
+
+  // A 项目下上传一个附件。
+  await page.setInputFiles('#attach-input', localFile);
+  await page.waitForFunction(
+    () => (document.getElementById('attach-list')?.textContent || '').includes('a.txt'),
+    null,
+    { timeout: 5_000 },
+  );
+
+  // R2-11：切到 B 项目 → 旧附件清掉并有提示；舞台仍可查看 A 的运行，但明确标出归属。
+  await page.selectOption('#project-select', projectB.project.id);
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast')].some((node) =>
+        node.textContent.includes('切换项目后已清空旧项目的附件（1 个）'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#attach-list .attach-chip').count(), 0, '旧项目附件应被清空');
+  await page.waitForSelector('#run-project-note:not([hidden])', { timeout: 5_000 });
+  const note = await page.locator('#run-project-note').innerText();
+  assert.match(note, /A 项目/);
+  assert.match(note, /B 项目/);
+  assert.match(await page.locator('#run-title').innerText(), /A 项目的运行/, '切换项目不销毁正在查看的舞台');
+
+  // 切回「全部运行」：舞台运行在全部记录里，不该继续提示归属不符。
+  await page.selectOption('#project-select', '');
+  await page.waitForFunction(() => document.getElementById('run-project-note')?.hidden === true);
+
+  // R2-11：上传在途时切换项目，返回结果不挂到新项目的输入区。
+  await page.selectOption('#project-select', projectA.project.id);
+  await page.waitForSelector('#run-project-note', { state: 'hidden', timeout: 5_000 });
+  await page.setInputFiles('#attach-input', localFile);
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 1, null, {
+    timeout: 3_000,
+  });
+  await page.selectOption('#project-select', projectB.project.id);
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('传输期间已切换'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 0);
+  assert.equal(await page.locator('#attach-list .attach-chip').count(), 0, '跨项目返回的上传结果应被丢弃');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——拖拽上传只在会话视图且没有弹窗时生效', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2dr-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const triggers = new TriggerStore(path.join(dir, 'triggers.json'));
+  const core = minimalCore(dir, null, { triggers });
+  core.triggerManager = new TriggerManager({ core, store: triggers });
+  const token = 'e2e-r2dr-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  let uploads = 0;
+  await page.route(/\/api\/upload$/, async (route) => {
+    uploads += 1;
+    await route.fulfill({
+      status: 200,
+      json: { files: [{ name: 'drop.txt', path: path.join(dir, 'drop.txt'), textStatus: 'text' }] },
+    });
+  });
+  const drag = (type) =>
+    page.evaluate((eventType) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hello'], 'drop.txt', { type: 'text/plain' }));
+      const event = new DragEvent(eventType, {
+        bubbles: true,
+        cancelable: true,
+        dataTransfer: dt,
+      });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }, type);
+  const dropping = () =>
+    page.evaluate(() => document.getElementById('composer')?.classList.contains('is-dropping'));
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#prompt', { timeout: 10_000 });
+
+  // 工作流视图：拖入既不亮高亮也不上传，但仍要阻止默认导航/打开文件。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates', { timeout: 10_000 });
+  await drag('dragenter');
+  assert.equal(await dropping(), false, '非会话视图不应亮拖拽高亮');
+  assert.equal(await drag('drop'), true, '非会话视图的 drop 仍需 preventDefault');
+  await wait(250);
+  assert.equal(uploads, 0, '工作流视图里拖入文件不应上传');
+
+  // 触发器视图同样忽略。
+  await page.click('#nav-triggers');
+  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
+  await drag('drop');
+  await wait(250);
+  assert.equal(uploads, 0, '触发器视图里拖入文件不应上传');
+
+  // 会话视图但被弹窗挡住：仍然不上传。
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await drag('drop');
+  await wait(250);
+  assert.equal(uploads, 0, '弹窗打开时拖入文件不应上传');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+
+  // 会话视图且没有弹窗：拖入亮高亮、放下后上传并挂成附件。
+  assert.equal(await drag('dragenter'), true);
+  assert.equal(await dropping(), true, '会话视图应给出拖拽高亮');
+  assert.equal(await drag('drop'), true);
+  await page.waitForFunction(
+    () => (document.getElementById('attach-list')?.textContent || '').includes('drop.txt'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(uploads, 1);
+  assert.equal(await dropping(), false, '放下后高亮应熄灭');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——切换语言触发重载前先走未保存守卫', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2lc-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const configFile = path.join(dir, 'config.json');
+  fs.writeFileSync(configFile, '{}');
+  const configStore = new ConfigStore(
+    configFile,
+    path.join(dir, 'capabilities.json'),
+    path.join(dir, 'mcp-clients.json'),
+  );
+  configStore.updateSettings({ locale: 'zh', workspaceRoots: [dir], sandbox: { mode: 'off' }, budget: {} });
+  const workflows = seedTemplates(dir);
+  const template = workflows.list().find((item) => item.name.includes('并行'));
+  const core = {
+    workflows,
+    projects: { get: () => null, rootsFor: (_project, roots) => roots, list: () => [] },
+    config: {
+      get settings() {
+        return configStore.settings;
+      },
+      updateSettings: (patch) => configStore.updateSettings(patch),
+      mergeHarnesses: () => HARNESSES.map((id) => ({ merged: { id, name: id, detected: true } })),
+      listHarnessesAsync: async () =>
+        HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+      findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+      secretsSummary: () => ({ detected: [], missing: [] }),
+      bridgeEndpoint: '',
+    },
+    store: {
+      file: path.join(dir, 'runs.json'),
+      get: () => null,
+      storage: { readRun: () => null },
+      list: () => [],
+      subscribe: () => () => {},
+      setRetention: () => null,
+    },
+    orchestrator: {
+      start: async () => ({ id: 'run_x', state: 'RUNNING', harnessIds: ['workbuddy'], tasks: [], steps: [] }),
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+  };
+  const token = 'e2e-r2lc-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  const alreadyParallel = await page
+    .locator('#wf-inspector input')
+    .first()
+    .inputValue()
+    .then((value) => value.includes('并行'));
+  if (!alreadyParallel) {
+    const loaded = page.waitForResponse(
+      (response) =>
+        /\/api\/workflows\/[^/]+$/.test(new URL(response.url()).pathname) &&
+        response.request().method() === 'GET',
+    );
+    await page.locator('#wf-templates .wf-template', { hasText: '并行' }).click();
+    await loaded;
+  }
+  // 等模板真正加载并重绘完检查器，避免点击与编辑赛跑（慢请求会把刚改的名字覆盖回去）。
+  await page.waitForFunction(
+    () => (document.querySelector('#wf-inspector input')?.value || '').includes('并行'),
+    null,
+    { timeout: 5_000 },
+  );
+  // 在模板设置里改名（合法且会被保存的改动），让画布进入「未保存」。
+  await page.locator('#wf-inspector input').first().fill('并行 + 改名');
+  await page.waitForFunction(() => document.getElementById('wf-sub')?.textContent.includes('未保存'));
+
+  // R2-15：有未保存工作流改动时改语言保存 → 先弹三选一，而不是直接整页刷新。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.selectOption('#set-locale', 'en');
+  await page.click('#save-settings');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  assert.equal(configStore.settings.locale, 'zh', '未确认前不应提交设置');
+
+  // 选「取消」：不提交、不重载，设置框与草稿都还在。
+  await page.click('#unsaved-cancel');
+  await page.waitForFunction(() => !document.querySelector('#unsaved-dialog')?.open);
+  await wait(200);
+  assert.equal(configStore.settings.locale, 'zh');
+  assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
+  assert.equal(await page.locator('#save-settings').isDisabled(), false, '取消后保存按钮应恢复');
+  assert.match(await page.locator('#wf-sub').innerText(), /未保存/, '取消后工作流草稿应保留');
+
+  // 选「保存并继续」：先保存工作流，再保存设置，最后按新语言整页重载。
+  await page.click('#save-settings');
+  await page.waitForSelector('#unsaved-dialog[open]', { timeout: 5_000 });
+  const reloaded = page.waitForEvent('load');
+  await page.click('#unsaved-save');
+  await reloaded;
+  await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
+  assert.equal(await page.evaluate(() => document.documentElement.lang), 'en');
+  assert.equal(configStore.settings.locale, 'en');
+  assert.equal(
+    workflows.list().find((item) => item.id === template.id).name,
+    '并行 + 改名',
+    '选择保存并继续时，工作流改动应已落盘',
+  );
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  assert.equal(
+    (await page.locator('#wf-sub').innerText()).includes('未保存'),
+    false,
+    '保存后不应再显示未保存',
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——停在会话视图时后台新运行会出现在最近记录', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2bg-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runs = [];
+  const core = minimalCore(dir, runs);
+  const token = 'e2e-r2bg-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.clock.install();
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#prompt', { timeout: 10_000 });
+  await page.waitForFunction(() =>
+    (document.getElementById('history-list')?.textContent || '').includes('还没有会话'),
+  );
+
+  // 后台（触发器 / 另一个窗口）新建运行：用户一直停在会话视图，没发指令也没切视图。
+  runs.push(
+    makeMinimalRun(dir, {
+      id: 'run_bg0001',
+      prompt: '后台触发的运行',
+      title: '后台触发的运行',
+    }),
+  );
+  await page.clock.fastForward(16000);
+  await page.waitForFunction(
+    () => (document.getElementById('history-list')?.textContent || '').includes('后台触发的运行'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#history-list .history').count(), 1);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——运行目录关系提示按规范化路径判断而不是字符串前缀', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2pp-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2pp-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  const inside = () =>
+    page.waitForFunction(() => {
+      const note = document.getElementById('ws-cwd-note');
+      return note && !note.classList.contains('is-error') && note.textContent.includes('在授权目录内');
+    });
+  const outside = () =>
+    page.waitForFunction(() => {
+      const note = document.getElementById('ws-cwd-note');
+      return note && note.classList.contains('is-error') && note.textContent.includes('不在授权目录内');
+    });
+
+  await page.fill('#ws-roots', 'C:/Work/Root');
+  // 子目录再 .. 回到 root：仍在授权目录内。
+  await page.fill('#ws-cwd', 'C:/Work/Root/Sub/..');
+  await inside();
+  assert.equal(await page.locator('#ws-cwd-note').innerText(), '在授权目录内。');
+  // R2-37：root\..\Other 过去会被字符串前缀误判为「在授权目录内」。
+  await page.fill('#ws-cwd', 'C:/Work/Root/../Other');
+  await outside();
+  // 同名前缀的兄弟目录不算在内。
+  await page.fill('#ws-cwd', 'C:/Work/Root2');
+  await outside();
+  // 连续上跳越过 root。
+  await page.fill('#ws-cwd', 'C:/Work/Root/Sub/../../Other');
+  await outside();
+  // 相对路径不冒充绝对目录的子路径。
+  await page.fill('#ws-cwd', 'C:/Work/Root/../Root/Sub');
+  await inside();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——原生目录选择在途只开一个对话框，项目与工作区共用', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2pk-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2pk-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.addInitScript(() => {
+    window.__pickCalls = 0;
+    window.__resolvePick = null;
+    window.icolinkDesktop = {
+      minimize: () => {},
+      toggleMaximize: () => {},
+      close: () => {},
+      ready: () => {},
+      onMaximizedChange: () => () => {},
+      pickDirectory: () => {
+        window.__pickCalls += 1;
+        return new Promise((resolve) => {
+          window.__resolvePick = resolve;
+        });
+      },
+    };
+  });
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#ws-cwd-pick').isVisible(), true);
+
+  // 连点两个选择按钮：底层只调用一次 pickDirectory，两个输入框拿到同一个结果。
+  await page.click('#ws-cwd-pick');
+  await page.waitForFunction(() => window.__pickCalls === 1);
+  await page.click('#ws-roots-pick');
+  await page.waitForTimeout(120);
+  assert.equal(await page.evaluate(() => window.__pickCalls), 1, '在途时第二次选择应复用在途请求');
+  await page.evaluate(() => window.__resolvePick('C:/Shared/Dir'));
+  await page.waitForFunction(() => document.getElementById('ws-cwd')?.value === 'C:/Shared/Dir');
+  await page.waitForFunction(() =>
+    (document.getElementById('ws-roots')?.value || '').split('\n').includes('C:/Shared/Dir'),
+  );
+
+  // 结束后锁释放：下一次点击会发起新的选择；取消不改输入框。
+  await page.click('#ws-cwd-pick');
+  await page.waitForFunction(() => window.__pickCalls === 2);
+  await page.evaluate(() => window.__resolvePick(null));
+  await page.waitForTimeout(120);
+  assert.equal(await page.inputValue('#ws-cwd'), 'C:/Shared/Dir', '取消选择不应改动表单');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+
+  // 项目弹窗的原生选择也走同一个在途锁入口。
+  await page.click('#project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#project-cwd-pick').isVisible(), true);
+  await page.click('#project-cwd-pick');
+  await page.waitForFunction(() => window.__pickCalls === 3);
+  await page.evaluate(() => window.__resolvePick('C:/Shared/Proj'));
+  await page.waitForFunction(() => document.getElementById('project-cwd')?.value === 'C:/Shared/Proj');
+  await page.click('#project-cancel');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围，空状态文案与默认行为一致', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2sc-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2sc-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => /广播 · 已选 2/.test(document.getElementById('setup-brief')?.textContent || ''),
+    null,
+    { timeout: 10_000 },
+  );
+
+  // R2-33：保留默认全选与广播，但在发送按钮旁明确写出范围，并作为按钮的描述。
+  assert.equal(
+    await page.locator('#harness-list .harness input[type="checkbox"]:checked').count(),
+    2,
+    '首次仍默认勾选全部可用 Harness（保留快速路径）',
+  );
+  const scope = page.locator('#send-scope');
+  assert.equal(await scope.isVisible(), true, '多执行者时发送按钮旁应显示范围');
+  assert.equal(await scope.innerText(), '将并行发送给 2 个 Harness');
+  assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), 'send-scope');
+  assert.match(
+    await page.locator('#empty-state .empty-steps li').first().innerText(),
+    /可用项已默认勾选/,
+    '空状态第 1 步应如实说明已默认勾选，而不是要求用户从头勾选',
+  );
+
+  // 切到接力：范围文案不再说「并行」，但仍说清会发给 2 个 Harness。
+  await page.click('#mode-list [data-mode="relay"]');
+  await page.waitForFunction(
+    () => document.getElementById('send-scope')?.textContent === '将发送给 2 个 Harness',
+    null,
+    { timeout: 5_000 },
+  );
+  await page.click('#mode-list [data-mode="broadcast"]');
+  await page.waitForFunction(
+    () => document.getElementById('send-scope')?.textContent === '将并行发送给 2 个 Harness',
+  );
+
+  // 只选一个时不显示范围提示，也不给按钮挂多余描述。
+  await page.locator('#harness-list .harness input[type="checkbox"]').nth(1).uncheck();
+  await page.waitForFunction(() => document.getElementById('send-scope')?.hidden === true, null, {
+    timeout: 5_000,
+  });
+  assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), null);
+  assert.match(await page.locator('#setup-brief').innerText(), /已选 1/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样遵守单活跃约束并可停止', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2sa-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workflows = seedTemplates(dir);
+  const runs = [];
+  const core = minimalCore(dir, runs, { workflows });
+  const token = 'e2e-r2sa-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const run = makeMinimalRun(dir, {
+    id: 'run_wf0002',
+    prompt: '工作流运行',
+    mode: 'lead',
+    harnessIds: ['workbuddy'],
+    state: 'RUNNING',
+    steps: [],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+  });
+  delete run.endedAt;
+  delete run.outcome;
+  let workflowPosts = 0;
+  let cancelPosts = 0;
+  await page.route(/\/api\/workflows\/[^/]+\/run$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    workflowPosts += 1;
+    if (!runs.length) runs.push(run);
+    return route.fulfill({ status: 201, json: { run } });
+  });
+  await page.route(/\/api\/runs\/run_wf0002\/cancel$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    cancelPosts += 1;
+    run.state = 'CANCELLED';
+    run.endedAt = new Date().toISOString();
+    return route.fulfill({ status: 200, json: { run } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#prompt', { timeout: 10_000 });
+  await page.fill('#prompt', '等这条结束再发');
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template.is-current', { timeout: 10_000 });
+  await page.click('#wf-run');
+  await page.waitForFunction(
+    () => (document.getElementById('wf-run-state')?.textContent || '').includes('进行中'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(workflowPosts, 1);
+
+  // 单活跃语义（产品决定）：工作流启动的运行在会话侧也算「正在跑的那一条」。
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  await page.waitForFunction(
+    () => (document.getElementById('history-list')?.textContent || '').includes('工作流运行'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#send-btn').isDisabled(), true, '有活动运行时不允许再发一条');
+  assert.equal(await page.locator('#send-label').innerText(), '运行中');
+  assert.equal(await page.locator('#stop-btn').isVisible(), true, '会话侧应能直接停止这条运行');
+  assert.match(await page.locator('#mode-hint').innerText(), /另一个会话还在运行/);
+
+  await page.click('#stop-btn');
+  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
+    timeout: 8_000,
+  });
+  assert.equal(cancelPosts, 1);
+  await page.waitForFunction(() => document.getElementById('send-btn')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.equal(await page.locator('#send-label').innerText(), '发送');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍——历史列表刷新不重建未变化的节点，变化后恢复焦点', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2hf-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const liveRun = makeMinimalRun(dir, {
+    id: 'run_focus01',
+    prompt: '正在跑的会话',
+    title: '正在跑的会话',
+    state: 'RUNNING',
+  });
+  delete liveRun.endedAt;
+  delete liveRun.outcome;
+  liveRun.steps[0].state = 'RUNNING';
+  liveRun.graph.tasks[0].status = 'RUNNING';
+  const runs = [liveRun];
+  const core = minimalCore(dir, runs);
+  const token = 'e2e-r2hf-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.route(new RegExp('/api/runs/run_focus01/stream$'), (route) =>
+    route.fulfill({ status: 500, json: { error: '流不可用', code: 'internal' } }),
+  );
+  await page.route(new RegExp('/api/runs/run_focus01$'), (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({ status: 200, json: { run: liveRun, outputs: {} } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 10_000 });
+  await page.locator('#history-list .history').first().focus();
+  await page.evaluate(() => {
+    window.__histNode = document.querySelector('#history-list .history');
+  });
+  await page.waitForTimeout(3600);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset?.runId || ''),
+    'run_focus01',
+    '内容未变的轮询不应让焦点丢失',
+  );
+  assert.equal(
+    await page.evaluate(() => document.querySelector('#history-list .history') === window.__histNode),
+    true,
+    '内容未变的轮询不应重建历史列表',
+  );
+
+  runs.push(makeMinimalRun(dir, { id: 'run_bg002', prompt: '后台新增的会话', title: '后台新增的会话' }));
+  await page.waitForFunction(
+    () => (document.getElementById('history-list')?.textContent || '').includes('后台新增的会话'),
+    null,
+    { timeout: 8_000 },
+  );
+  assert.equal(
+    await page.evaluate(() => document.querySelector('#history-list .history') === window.__histNode),
+    false,
+    '内容变化后应重建列表',
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset?.runId || ''),
+    'run_focus01',
+    '重建后焦点应回到原来那条',
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍——任务行刷新保留焦点，运行更多与附件菜单支持方向键', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2tk-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const currentRun = makeMinimalRun(dir, {
+    id: 'run_focus02',
+    prompt: '两步骤任务',
+    title: '两步骤任务',
+    mode: 'lead',
+    state: 'RUNNING',
+  });
+  delete currentRun.endedAt;
+  delete currentRun.outcome;
+  currentRun.steps = [
+    {
+      id: 's1',
+      taskId: 't1',
+      harnessId: 'workbuddy',
+      state: 'RUNNING',
+      label: '第一步',
+      attempt: 1,
+      durationMs: 0,
+      output: '',
+    },
+    {
+      id: 's2',
+      taskId: 't2',
+      harnessId: 'workbuddy',
+      state: 'PENDING',
+      label: '第二步',
+      attempt: 1,
+      durationMs: 0,
+      output: '',
+    },
+  ];
+  currentRun.graph.tasks = [
+    {
+      id: 't1',
+      title: '第一步',
+      status: 'RUNNING',
+      assignedHarness: 'workbuddy',
+      dependencies: [],
+      attempts: 1,
+      artifacts: [],
+    },
+    {
+      id: 't2',
+      title: '第二步',
+      status: 'PENDING',
+      assignedHarness: 'workbuddy',
+      dependencies: ['t1'],
+      attempts: 1,
+      artifacts: [],
+    },
+  ];
+  const runs = [currentRun];
+  const core = minimalCore(dir, runs);
+  const token = 'e2e-r2tk-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.route(new RegExp('/api/runs/run_focus02/stream$'), (route) =>
+    route.fulfill({ status: 500, json: { error: '流不可用', code: 'internal' } }),
+  );
+  await page.route(new RegExp('/api/runs/run_focus02$'), (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    return route.fulfill({ status: 200, json: { run: currentRun, outputs: {} } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('button[data-run-view="tasks"]');
+  await page.waitForSelector('.run-task[data-step-id="s1"]', { timeout: 10_000 });
+  await page.locator('.run-task[data-step-id="s1"]').focus();
+  await page.evaluate(() => {
+    window.__taskNode = document.querySelector('.run-task[data-step-id="s1"]');
+  });
+  await page.waitForTimeout(2200);
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset?.stepId || ''),
+    's1',
+    '内容未变的任务刷新不应让焦点丢失',
+  );
+  assert.equal(
+    await page.evaluate(() => document.querySelector('.run-task[data-step-id="s1"]') === window.__taskNode),
+    true,
+    '内容未变的轮询不应重建任务行',
+  );
+
+  currentRun.graph.tasks[1].title = '第二步（已更新）';
+  currentRun.graph.tasks[1].status = 'COMPLETED';
+  currentRun.steps[1].label = '第二步（已更新）';
+  currentRun.steps[1].state = 'COMPLETED';
+  await page.waitForFunction(
+    () => (document.getElementById('run-tasks')?.textContent || '').includes('第二步（已更新）'),
+    null,
+    { timeout: 8_000 },
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset?.stepId || ''),
+    's1',
+    '任务重建后焦点应回到原来那一行',
+  );
+  assert.equal(
+    await page.evaluate(() => document.querySelector('.run-task[data-step-id="s1"]') === window.__taskNode),
+    false,
+    '任务内容变化后应重建',
+  );
+
+  currentRun.state = 'COMPLETED';
+  currentRun.outcome = 'ok';
+  currentRun.endedAt = new Date().toISOString();
+  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
+    timeout: 8_000,
+  });
+  // 运行结束后重新点开这条存档：完成态的「更多」里才会出现「存为模板」等多项。
+  await page.click('#new-btn');
+  await page.waitForSelector('#empty-state:not([hidden])', { timeout: 5_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-more-btn', { state: 'visible', timeout: 5_000 });
+  // 重开同一条运行必须重新画出任务行（指纹缓存不能跨 resetStage 残留）。
+  await page.click('button[data-run-view="tasks"]');
+  await page.waitForSelector('.run-task[data-step-id="s1"]', { timeout: 5_000 });
+
+  await page.locator('#run-more-btn').focus();
+
+  await page.locator('#run-more-btn').focus();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  const menuIds = await page
+    .locator('#run-more-menu button:visible')
+    .evaluateAll((els) => els.map((el) => el.id));
+  assert.ok(menuIds.length >= 2, '更多菜单应至少有 2 个可见项，实际：' + menuIds.join(','));
+  assert.equal(await page.evaluate(() => document.activeElement?.id), menuIds[0]);
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), menuIds[1]);
+  await page.keyboard.press('End');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), menuIds[menuIds.length - 1]);
+  await page.keyboard.press('Home');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), menuIds[0]);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === true);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'run-more-btn');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  await page.keyboard.press('End');
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === true);
+
+  await page.click('#new-btn');
+  await page.waitForSelector('#attach-toggle', { state: 'visible', timeout: 5_000 });
+  await page.locator('#attach-toggle').focus();
+  await page.keyboard.press('ArrowDown');
+  await page.waitForFunction(() => document.getElementById('attach-menu')?.hidden === false);
+  const acts = await page
+    .locator('#attach-menu button:visible')
+    .evaluateAll((els) => els.map((el) => el.dataset.act));
+  assert.deepEqual(acts, ['files', 'dir']);
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.act || ''), 'files');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.act || ''), 'dir');
+  await page.keyboard.press('Home');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.act || ''), 'files');
+  await page.keyboard.press('End');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.act || ''), 'dir');
+  await page.keyboard.press('Home');
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset?.act || ''), 'files');
+  await page.keyboard.press('Tab');
+  assert.equal(
+    await page.evaluate(() => document.getElementById('attach-menu')?.hidden),
+    false,
+    'Tab 还在菜单内不应收起',
+  );
+  await page.keyboard.press('Tab');
+  await page.waitForFunction(() => document.getElementById('attach-menu')?.hidden === true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍——统计页签方向键与 tab 语义，项目保存错误带 aria-invalid', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2tb-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, { id: 'run_tabs01' });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-r2tb-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.route(new RegExp('/api/stats[?]'), (route) =>
+    route.fulfill({ status: 200, json: { stats: { insufficient: true } } }),
+  );
+  await page.route(new RegExp('/api/audit[?]'), (route) =>
+    route.fulfill({ status: 200, json: { records: [], scanned: 0 } }),
+  );
+  await page.route(new RegExp('/api/audit/status$'), (route) =>
+    route.fulfill({ status: 200, json: { writable: true } }),
+  );
+  let projectPosts = 0;
+  await page.route(new RegExp('/api/projects$'), (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    projectPosts += 1;
+    return route.fulfill({ status: 409, json: { error: '项目名称已存在', code: 'conflict' } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+
+  assert.equal(await page.getAttribute('#tab-stats', 'aria-controls'), 'stats-panel');
+  assert.equal(await page.getAttribute('#tab-audit', 'aria-controls'), 'audit-panel');
+  assert.equal(await page.getAttribute('#tab-stats', 'tabindex'), '0');
+  assert.equal(await page.getAttribute('#tab-audit', 'tabindex'), '-1');
+  assert.equal(await page.getAttribute('#stats-panel', 'role'), 'tabpanel');
+  assert.equal(await page.getAttribute('#stats-panel', 'aria-labelledby'), 'tab-stats');
+  assert.equal(await page.getAttribute('#audit-panel', 'role'), 'tabpanel');
+  assert.equal(await page.getAttribute('#audit-panel', 'aria-labelledby'), 'tab-audit');
+
+  await page.locator('#tab-stats').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(
+    () => document.getElementById('tab-audit')?.getAttribute('aria-selected') === 'true',
+  );
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-audit');
+  assert.equal(await page.getAttribute('#tab-audit', 'tabindex'), '0');
+  assert.equal(await page.getAttribute('#tab-stats', 'tabindex'), '-1');
+  assert.equal(await page.evaluate(() => document.getElementById('stats-panel')?.hidden), true);
+  assert.equal(await page.evaluate(() => document.getElementById('audit-panel')?.hidden), false);
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(
+    () => document.getElementById('tab-stats')?.getAttribute('aria-selected') === 'true',
+  );
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-stats');
+  await page.keyboard.press('End');
+  await page.waitForFunction(
+    () => document.getElementById('tab-audit')?.getAttribute('aria-selected') === 'true',
+  );
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-audit');
+  await page.keyboard.press('Home');
+  await page.waitForFunction(
+    () => document.getElementById('tab-stats')?.getAttribute('aria-selected') === 'true',
+  );
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'tab-stats');
+  await page.click('#stats-done');
+  await page.waitForFunction(() => !document.querySelector('#stats-dialog')?.open);
+
+  await page.click('#project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.getAttribute('#project-hint', 'role'), 'alert');
+  assert.equal(await page.getAttribute('#project-name', 'aria-describedby'), 'project-hint');
+  await page.fill('#project-name', '重复项目');
+  await page.click('#project-save');
+  await page.waitForFunction(
+    () => (document.getElementById('project-hint')?.textContent || '').includes('项目名称已存在'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(projectPosts, 1);
+  assert.equal(await page.getAttribute('#project-name', 'aria-invalid'), 'true');
+  assert.equal(await page.getAttribute('#project-save', 'aria-describedby'), 'project-hint');
+  await page.click('#project-cancel');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
+  await page.click('#project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.getAttribute('#project-name', 'aria-invalid'),
+    null,
+    '重开弹窗应清除上次的无效标记',
+  );
+  await page.click('#project-cancel');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍——触发器后台刷新内容未变时不重建列表，焦点留在原项', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2tg-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workflows = seedTemplates(dir);
+  const workflow = workflows.list()[0];
+  const triggerStore = new TriggerStore(path.join(dir, 'triggers.json'));
+  const core = minimalCore(dir, null, { workflows, triggers: triggerStore });
+  const manager = new TriggerManager({ core, store: triggerStore });
+  core.triggerManager = manager;
+  const created = triggerStore.create(
+    { name: '焦点保留触发器', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-r2tg-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.clock.install();
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
+    timeout: 10_000,
+  });
+  await page.click('#trg-list .trg-item[data-id="' + created.trigger.id + '"]');
+  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '焦点保留触发器', null, {
+    timeout: 5_000,
+  });
+  await page.locator('#trg-list .trg-item[data-id="' + created.trigger.id + '"]').focus();
+  await page.evaluate(() => {
+    window.__trgNode = document.querySelector('#trg-list .trg-item.is-current');
+  });
+  const refreshed = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/triggers' && response.request().method() === 'GET',
+  );
+  await page.clock.fastForward(16_000);
+  await refreshed;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.equal(
+    await page.evaluate(() => document.querySelector('#trg-list .trg-item.is-current') === window.__trgNode),
+    true,
+    '内容未变的后台刷新不应重建触发器列表',
+  );
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.dataset?.id || ''),
+    created.trigger.id,
+    '后台刷新不应让焦点丢失',
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+async function waitForNode(predicate, timeout = 4000) {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeout) throw new Error('condition timeout');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+test('UI 冒烟：可靠性——产物下载接入统一请求层（失败可读、离线亮连接条、401 回启动页）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2dl-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, { id: 'run_dl0001', prompt: '下载产物' });
+  // publicRun 的 artifacts 索引来自任务图里的产出路径。
+  run.graph.tasks[0].artifacts = ['out/report.md'];
+  const core = minimalCore(dir, run);
+  const token = 'e2e-r2dl-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  await page.route(/\/api\/runs\/run_dl0001\/artifacts$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        artifacts: [
+          {
+            path: 'out/report.md',
+            artifactId: 'art_dl0001',
+            taskId: 't1',
+            sourceHarness: 'workbuddy',
+            size: 12,
+            shared: false,
+          },
+        ],
+        skipped: [],
+      },
+    }),
+  );
+  await page.route(/\/api\/artifacts\/art_dl0001\/preview\?/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        artifact: {
+          name: 'report.md',
+          path: 'out/report.md',
+          mediaType: 'text/markdown',
+          size: 12,
+          scope: 'output',
+        },
+        kind: 'extracted',
+        text: 'hello world',
+        offset: 0,
+        limit: 20000,
+        total: 11,
+        partial: false,
+        nextOffset: null,
+      },
+    }),
+  );
+  let downloads = 0;
+  await page.route(/\/api\/artifacts\/art_dl0001\/download$/, async (route) => {
+    downloads += 1;
+    if (downloads === 1) {
+      await wait(280);
+      return route.fulfill({ status: 500, json: { error: '文件读不出来', code: 'internal' } });
+    }
+    if (downloads === 2) return route.abort('failed');
+    return route.fulfill({ status: 401, json: { error: '令牌已失效', code: 'unauthorized' } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#artifacts-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#artifacts-btn');
+  await page.waitForSelector('#artifacts-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#artifact-list .artifact.is-openable', { timeout: 5_000 });
+  await page.click('#artifact-list .artifact.is-openable');
+  await page.waitForSelector('#artifact-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#artifact-download:not([disabled])', { timeout: 5_000 });
+  const download = page.locator('#artifact-download');
+
+  // 服务端失败：按钮在途禁用 + aria-busy，错误本地化，结束后恢复。
+  await download.click();
+  assert.equal(await download.isDisabled(), true);
+  assert.equal(await download.getAttribute('aria-busy'), 'true');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('文件读不出来'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(downloads, 1);
+  assert.equal(await download.isDisabled(), false);
+  assert.equal(await download.getAttribute('aria-busy'), null);
+
+  // 断网：apiBlob 重试一次后给出「连不上」并亮起连接条。
+  await download.click();
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('连不上本地服务'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(downloads, 2, '断网应只发这一次请求并给出可读错误');
+  await page.waitForSelector('#conn-bar:not([hidden])', { timeout: 5_000 });
+  assert.equal(await download.isDisabled(), false);
+
+  // 401：与其它请求一致回到启动页，按钮同样恢复。
+  await download.click();
+  await page.waitForSelector('#boot:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#boot-title').innerText(), '令牌已失效');
+  assert.equal(downloads, 3);
+  assert.equal(await download.isDisabled(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——审计导出断网亮连接条、401 回启动页', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2ae-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, { id: 'run_ae0001' });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-r2ae-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let exportCalls = 0;
+  await page.route(/\/api\/audit\/export\?/, (route) => {
+    exportCalls += 1;
+    if (exportCalls === 1) return route.abort('failed');
+    return route.fulfill({ status: 401, json: { error: '令牌已失效', code: 'unauthorized' } });
+  });
+  await page.route(/\/api\/audit\?/, (route) =>
+    route.fulfill({ status: 200, json: { records: [], scanned: 0 } }),
+  );
+  await page.route(/\/api\/audit\/status$/, (route) =>
+    route.fulfill({ status: 200, json: { writable: true } }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.click('#tab-audit');
+  await page.waitForFunction(
+    () => !(document.getElementById('audit-body')?.textContent || '').includes('正在读取审计'),
+    null,
+    { timeout: 5_000 },
+  );
+  const auditExport = page.locator('#audit-export');
+
+  // 断网：给出「导出失败：连不上…」并亮连接条，按钮恢复（不再只提示检查服务）。
+  await auditExport.click();
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast.is-error')].some((node) =>
+        node.textContent.includes('导出失败：连不上本地服务'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(exportCalls, 1);
+  await page.waitForSelector('#conn-bar:not([hidden])', { timeout: 5_000 });
+  assert.equal(await auditExport.isDisabled(), false);
+
+  // 401：回启动页，不再在设置/弹窗里留一个普通错误 toast。
+  await auditExport.click();
+  await page.waitForSelector('#boot:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#boot-title').innerText(), '令牌已失效');
+  assert.equal(exportCalls, 2);
+  assert.equal(await auditExport.isDisabled(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——触发器触发/测试/删除在途不会被 15 秒刷新放开', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2ts-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workflows = seedTemplates(dir);
+  const workflow = workflows.list()[0];
+  const triggerStore = new TriggerStore(path.join(dir, 'triggers.json'));
+  const core = minimalCore(dir, null, { workflows, triggers: triggerStore });
+  core.triggerManager = new TriggerManager({ core, store: triggerStore });
+  const created = triggerStore.create(
+    { name: '在途触发器', workflowId: workflow.id, type: 'manual' },
+    { workflow, harnessIds: HARNESSES, validate: validateTrigger },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-r2ts-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await page.clock.install();
+
+  let fireCalls = 0;
+  let releaseFire = null;
+  await page.route(/\/api\/triggers\/trg_[a-z0-9]+\/fire$/, async (route) => {
+    fireCalls += 1;
+    await new Promise((resolve) => {
+      releaseFire = resolve;
+    });
+    return route.fulfill({ status: 200, json: { skipped: true, reason: '测试跳过' } });
+  });
+  let testCalls = 0;
+  let releaseTest = null;
+  await page.route(/\/api\/triggers\/trg_[a-z0-9]+\/test$/, async (route) => {
+    testCalls += 1;
+    await new Promise((resolve) => {
+      releaseTest = resolve;
+    });
+    return route.fulfill({ status: 200, json: { ok: true, checks: [] } });
+  });
+  let deleteCalls = 0;
+  let releaseDelete = null;
+  await page.route(/\/api\/triggers\/trg_[a-z0-9]+$/, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    deleteCalls += 1;
+    await new Promise((resolve) => {
+      releaseDelete = resolve;
+    });
+    return route.fulfill({ status: 200, json: { ok: true } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-list .trg-item[data-id="' + created.trigger.id + '"]', {
+    timeout: 10_000,
+  });
+  await page.click('#trg-list .trg-item[data-id="' + created.trigger.id + '"]');
+  await page.waitForFunction(() => document.getElementById('trg-name')?.value === '在途触发器', null, {
+    timeout: 5_000,
+  });
+  await page.waitForSelector('#trg-fire:not([disabled])', { timeout: 5_000 });
+
+  // 立即触发：请求未返回前，15 秒后台刷新不能把按钮恢复成可点。
+  const fireReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && /\/api\/triggers\/[^/]+\/fire$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#trg-fire');
+  await fireReq;
+  await waitForNode(() => fireCalls === 1 && Boolean(releaseFire));
+  assert.equal(await page.locator('#trg-fire').isDisabled(), true);
+  assert.equal(await page.locator('#trg-fire').getAttribute('aria-busy'), 'true');
+  const refresh1 = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/triggers' && response.request().method() === 'GET',
+  );
+  await page.clock.fastForward(16_000);
+  await refresh1;
+  await wait(120);
+  assert.equal(await page.locator('#trg-fire').isDisabled(), true, '刷新不应放开在途的触发按钮');
+  assert.equal(await page.locator('#trg-fire').getAttribute('aria-busy'), 'true');
+  assert.equal(fireCalls, 1, '在途期间不应发出第二次触发请求');
+  const afterFire = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/triggers' && response.request().method() === 'GET',
+  );
+  releaseFire();
+  await afterFire;
+  await page.waitForFunction(() => document.getElementById('trg-fire')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.ok(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('测试跳过')),
+    ),
+  );
+
+  // 测试：15 秒刷新同样不能放开测试按钮，结束后恢复并弹出结果。
+  const testReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && /\/api\/triggers\/[^/]+\/test$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#trg-test');
+  await testReq;
+  await waitForNode(() => testCalls === 1 && Boolean(releaseTest));
+  assert.equal(await page.locator('#trg-test').isDisabled(), true);
+  assert.equal(await page.locator('#trg-test').getAttribute('aria-busy'), 'true');
+  const refresh2 = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/triggers' && response.request().method() === 'GET',
+  );
+  await page.clock.fastForward(16_000);
+  await refresh2;
+  await wait(120);
+  assert.equal(await page.locator('#trg-test').isDisabled(), true, '刷新不应放开在途的测试按钮');
+  assert.equal(testCalls, 1);
+  releaseTest();
+  await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#trg-test').isDisabled(), false);
+  await page.click('#close-trg-test');
+  await page.waitForFunction(() => !document.querySelector('#trg-test-dialog')?.open);
+
+  // 删除：确认后的 DELETE 在途禁用 + aria-busy，连点不会发第二次。
+  const delReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'DELETE' && /\/api\/triggers\/[^/]+$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#trg-delete');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-ok');
+  await delReq;
+  await waitForNode(() => deleteCalls === 1 && Boolean(releaseDelete));
+  assert.equal(await page.locator('#trg-delete').isDisabled(), true);
+  assert.equal(await page.locator('#trg-delete').getAttribute('aria-busy'), 'true');
+  await page.locator('#trg-delete').evaluate((el) => el.click());
+  await wait(120);
+  assert.equal(deleteCalls, 1, '删除在途时不应再发起请求');
+  releaseDelete();
+  await wait(220);
+  assert.ok(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已删除')),
+    ),
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——共享预检与创建互相锁定，改路径会作废旧预检', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2sh-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const alpha = path.join(base, 'alpha');
+  const beta = path.join(base, 'beta');
+  fs.mkdirSync(path.join(alpha, 'docs'), { recursive: true });
+  fs.mkdirSync(beta, { recursive: true });
+  fs.writeFileSync(path.join(alpha, 'docs', 'report.md'), '# ok');
+  const globalRoots = [alpha, beta];
+  const projects = new ProjectStore(path.join(base, 'projects.json'), { globalRoots: () => globalRoots });
+  const projectA = projects.create({ name: 'A 项目', cwd: alpha, allowedRoots: [alpha] }, { globalRoots });
+  const projectB = projects.create({ name: 'B 项目', cwd: beta, allowedRoots: [beta] }, { globalRoots });
+  assert.equal(projectA.ok, true, projectA.error);
+  assert.equal(projectB.ok, true, projectB.error);
+  const projectShares = new ProjectShareStore(path.join(base, 'shares.json'), {
+    projects,
+    globalRoots: () => globalRoots,
+  });
+  const core = minimalCore(base, null, {
+    projects,
+    projectShares,
+    settings: { workspaceRoots: globalRoots },
+  });
+  const token = 'e2e-r2sh-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const previewPayload = {
+    fromProjectId: projectA.project.id,
+    toProjectId: projectB.project.id,
+    paths: [{ path: 'docs', type: 'dir', size: 0 }],
+    warnings: [],
+    requiresSensitiveConfirmation: false,
+  };
+  let previewCalls = 0;
+  let releasePreview = null;
+  await page.route(/\/api\/projects\/[^/]+\/shares\/preview$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    previewCalls += 1;
+    await new Promise((resolve) => {
+      releasePreview = resolve;
+    });
+    return route.fulfill({ status: 200, json: previewPayload });
+  });
+  let createCalls = 0;
+  let releaseCreate = null;
+  await page.route(/\/api\/projects\/[^/]+\/shares$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    createCalls += 1;
+    await new Promise((resolve) => {
+      releaseCreate = resolve;
+    });
+    return route.fulfill({ status: 201, json: { share: { id: 'shr_new001' } } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
+    projectA.project.id,
+    { timeout: 10_000 },
+  );
+  await page.selectOption('#project-select', projectA.project.id);
+  await page.click('#project-edit');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector('#share-target option[value="' + id + '"]')),
+    projectB.project.id,
+    { timeout: 10_000 },
+  );
+  await page.fill('#share-paths', 'docs');
+
+  // 预检在途：两个按钮都锁定；此时改路径会作废旧预检（响应回来也不显示）。
+  releasePreview = null;
+  const previewReq = page.waitForRequest(
+    (request) => request.method() === 'POST' && /\/shares\/preview$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#share-preview');
+  await previewReq;
+  await waitForNode(() => previewCalls === 1 && Boolean(releasePreview));
+  assert.equal(await page.locator('#share-preview').isDisabled(), true);
+  assert.equal(await page.locator('#share-preview').getAttribute('aria-busy'), 'true');
+  assert.equal(await page.locator('#share-create').isDisabled(), true, '预检在途时创建也必须禁用');
+  assert.equal(await page.locator('#share-create').getAttribute('aria-busy'), 'false');
+  await page.fill('#share-paths', 'docs/other');
+  await page.waitForFunction(() => document.getElementById('share-preview-result')?.hidden === true);
+  assert.equal(await page.locator('#share-preview').isDisabled(), false, '改路径后旧预检作废，可重新预检');
+  releasePreview();
+  await wait(160);
+  assert.equal(previewCalls, 1);
+  assert.equal(
+    await page.evaluate(() => document.getElementById('share-preview-result')?.hidden),
+    true,
+    '旧路径的预检响应不应出现在界面上',
+  );
+
+  // 第二次预检：成功后展示结果并放开两个按钮。
+  previewPayload.paths = [{ path: 'docs/other', type: 'dir', size: 0 }];
+  releasePreview = null;
+  const previewReq2 = page.waitForRequest(
+    (request) => request.method() === 'POST' && /\/shares\/preview$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#share-preview');
+  await previewReq2;
+  await waitForNode(() => previewCalls === 2 && Boolean(releasePreview));
+  assert.equal(await page.locator('#share-create').isDisabled(), true);
+  releasePreview();
+  await page.waitForFunction(() => document.getElementById('share-preview-result')?.hidden === false);
+  assert.match(await page.locator('#share-preview-result').innerText(), /docs\/other/);
+  assert.equal(await page.locator('#share-preview').isDisabled(), false);
+  assert.equal(await page.locator('#share-create').isDisabled(), false);
+
+  // 改路径清空已显示的预检；创建在途时两个按钮一起锁，连点只发一次 POST。
+  await page.fill('#share-paths', 'docs');
+  await page.waitForFunction(() => document.getElementById('share-preview-result')?.hidden === true);
+  releaseCreate = null;
+  const createReq = page.waitForRequest(
+    (request) => request.method() === 'POST' && /\/shares$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#share-create');
+  await createReq;
+  await waitForNode(() => createCalls === 1 && Boolean(releaseCreate));
+  assert.equal(await page.locator('#share-create').isDisabled(), true);
+  assert.equal(await page.locator('#share-create').getAttribute('aria-busy'), 'true');
+  assert.equal(await page.locator('#share-preview').isDisabled(), true, '创建在途时预检也应禁用');
+  await page.locator('#share-create').evaluate((el) => el.click());
+  await wait(120);
+  assert.equal(createCalls, 1, '连点不应发第二次创建请求');
+  releaseCreate();
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已建立共享')),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.waitForFunction(() => document.getElementById('share-create')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.equal(await page.locator('#share-preview').isDisabled(), false);
+  assert.equal(await page.locator('#share-paths').inputValue(), '');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——恢复加载失败留诊断，恢复/忽略在途锁住两个按钮', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2rc-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-r2rc-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  const logs = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  page.on('console', (message) => logs.push(message.text()));
+
+  let recoveryMode = 'error';
+  const entries = [
+    {
+      runId: 'run_rec0001',
+      counts: { reuse: 1, pending: 0, interrupted: 1, failed: 0 },
+      needsConfirmation: false,
+    },
+  ];
+  await page.route(/\/api\/recovery$/, (route) => {
+    if (recoveryMode === 'error') {
+      return route.fulfill({ status: 500, json: { error: '恢复记录读不出来', code: 'internal' } });
+    }
+    return route.fulfill({ status: 200, json: { entries } });
+  });
+
+  // C-04：500 不能当成「没有可恢复的运行」静默吞掉，应留下后台诊断。
+  const firstLoad = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/recovery');
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await firstLoad;
+  await waitForNode(() => logs.some((line) => line.includes('恢复提示加载失败')));
+  assert.equal(
+    await page.evaluate(() => document.getElementById('recovery-bar')?.hidden),
+    true,
+    '加载失败时不应假装有恢复条',
+  );
+
+  // 服务恢复后重开页面：恢复条出现。
+  recoveryMode = 'ok';
+  const secondLoad = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/recovery');
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await secondLoad;
+  await page.waitForSelector('#recovery-bar:not([hidden])', { timeout: 10_000 });
+  assert.match(await page.locator('#recovery-text').innerText(), /上一次运行被打断/);
+
+  // C-05：忽略在途时两个按钮都禁用 + aria-busy；重复点击不再发 DELETE。
+  let deleteCalls = 0;
+  let releaseDelete = null;
+  await page.route(/\/api\/recovery\/run_rec0001$/, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    deleteCalls += 1;
+    await new Promise((resolve) => {
+      releaseDelete = resolve;
+    });
+    return route.fulfill({ status: 200, json: { ok: true } });
+  });
+  const delReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'DELETE' && /\/api\/recovery\/run_rec0001$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#recovery-drop');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-ok');
+  await delReq;
+  await waitForNode(() => deleteCalls === 1 && Boolean(releaseDelete));
+  assert.equal(await page.locator('#recovery-drop').isDisabled(), true);
+  assert.equal(await page.locator('#recovery-drop').getAttribute('aria-busy'), 'true');
+  assert.equal(await page.locator('#recovery-apply').isDisabled(), true, '同一在途锁应覆盖继续按钮');
+  await page.locator('#recovery-drop').evaluate((el) => el.click());
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(deleteCalls, 1, '在途时不应再发 DELETE');
+  releaseDelete();
+  await page.waitForFunction(() => document.getElementById('recovery-drop')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  assert.equal(await page.locator('#recovery-apply').isDisabled(), false);
+  assert.equal(await page.locator('#recovery-drop').getAttribute('aria-busy'), 'false');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：更新——检查更新显示新版本，应用更新在途禁用并给出重启提示', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09u-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-c09u-0123456789abcdef';
+  // 测试环境默认没有更新外壳；显式声明可更新，才能走到「检查 → 应用」路径。
+  const server = await startServer({ core, token, port: 0, runtime: { canUpdate: true } });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let applyCalls = 0;
+  await page.route(/\/api\/update\/check\?refresh=1$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { current: '1.0.0', hasUpdate: true, latest: { version: '1.2.0' } },
+    }),
+  );
+  await page.route(/\/api\/update\/apply$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    applyCalls += 1;
+    await wait(260);
+    return route.fulfill({ status: 200, json: { version: '1.2.0' } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.click('#check-update');
+  await page.waitForFunction(
+    () => (document.getElementById('update-note')?.textContent || '').includes('发现新版本 1.2.0'),
+    null,
+    { timeout: 5_000 },
+  );
+  const note = await page.locator('#update-note').innerText();
+  assert.match(note, /当前 1\.0\.0/);
+  assert.equal(await page.locator('#apply-update').isVisible(), true);
+  assert.equal(await page.locator('#apply-update').innerText(), '更新到 1.2.0');
+  assert.equal(await page.locator('#check-update').isDisabled(), false);
+
+  await page.click('#apply-update');
+  assert.equal(await page.locator('#apply-update').isDisabled(), true, '应用更新在途应禁用');
+  assert.equal(await page.locator('#check-update').isDisabled(), true);
+  assert.match(await page.locator('#update-note').innerText(), /正在下载并应用更新/);
+  await page.waitForFunction(
+    () => (document.getElementById('update-note')?.textContent || '').includes('已更新到 1.2.0'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(applyCalls, 1);
+  assert.ok(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.toast')].some((node) =>
+        node.textContent.includes('更新完成，正在重启 icolink。'),
+      ),
+    ),
+  );
+  assert.equal(await page.locator('#apply-update').isDisabled(), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：Harness 详情保存覆盖项，环境变量密钥可保存与清除', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09h-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const harness = {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    monogram: 'WB',
+    detected: true,
+    probeOk: true,
+    version: '1.0.0',
+    custom: false,
+    enabled: true,
+    model: '',
+    modelApplies: true,
+    baseUrl: '',
+    baseUrlEnv: '',
+    baseUrlVia: '',
+    command: 'workbuddy',
+    resolvedCommand: 'workbuddy',
+    commandTemplate: 'workbuddy',
+    args: ['--prompt', '{prompt}'],
+    argTemplate: ['--prompt', '{prompt}'],
+    timeoutMs: 300000,
+    authStatus: 'missing',
+    auth: { mode: 'env', envKeys: ['WORKBUDDY_KEY'], hint: '' },
+    bridgeApplies: false,
+    bridgeMode: 'auto',
+  };
+  let secretValue = '';
+  const core = minimalCore(dir, null, {
+    config: {
+      listHarnessesAsync: async () => [harness],
+      findHarness: (id) => (id === harness.id ? harness : null),
+      secretsSummary: () => ({ WORKBUDDY_KEY: Boolean(secretValue) }),
+    },
+  });
+  const token = 'e2e-c09h-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.route(/\/api\/harnesses\/workbuddy\/capabilities$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { capabilities: { entries: {}, summary: {}, source: 'preset' }, error: '' },
+    }),
+  );
+  await page.route(/\/api\/harnesses\/workbuddy\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, json: { models: [], source: 'unavailable', reason: 'no_models' } }),
+  );
+  let patchBody = null;
+  await page.route(/\/api\/harnesses\/workbuddy$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    patchBody = route.request().postDataJSON();
+    Object.assign(harness, {
+      command: patchBody.command,
+      commandTemplate: patchBody.command,
+      resolvedCommand: patchBody.command,
+      args: patchBody.args,
+      argTemplate: patchBody.args,
+      timeoutMs: patchBody.timeoutMs,
+    });
+    return route.fulfill({ status: 200, json: { harness: null } });
+  });
+  const secretBodies = [];
+  await page.route(/\/api\/secrets$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    const body = route.request().postDataJSON();
+    secretBodies.push(body);
+    secretValue = body.value || '';
+    return route.fulfill({
+      status: 200,
+      json: { secrets: { WORKBUDDY_KEY: Boolean(secretValue) } },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
+    timeout: 10_000,
+  });
+  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  // 启动命令/超时收在「高级选项」折叠里，先展开再编辑。
+  await page.click('#hd-adv summary');
+  await page.waitForSelector('#hd-command', { state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('#hd-command').inputValue(), 'workbuddy');
+
+  // 保存启动覆盖项：PATCH 期间禁用按钮，成功后刷新详情并提示已保存。
+  await page.fill('#hd-command', 'workbuddy-next');
+  await page.fill('#hd-timeout', '420');
+  await page.click('#hd-save');
+  await page.waitForFunction(
+    () => (document.getElementById('hd-note')?.textContent || '').includes('已保存。'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(patchBody.command, 'workbuddy-next');
+  assert.deepEqual(patchBody.args, ['--prompt', '{prompt}']);
+  assert.equal(patchBody.timeoutMs, 420000);
+  assert.equal(patchBody.promptTransport, 'argv');
+  assert.equal(await page.locator('#hd-command').inputValue(), 'workbuddy-next');
+  assert.equal(await page.locator('#hd-save').isDisabled(), false);
+
+  // 密钥保存：env 型 Harness 的输入框 → 保存后状态变「已配置」并出现清除按钮。
+  await page.waitForSelector('#hd-auth-group:not([hidden])', { timeout: 5_000 });
+  await page.waitForSelector('.key-row', { timeout: 5_000 });
+  assert.equal(await page.locator('.key-row .key-state').innerText(), '未配置');
+  await page.fill('.key-row input[type="password"]', 'sk-e2e-secret');
+  await page.click('.key-actions button:not(.btn-quiet)');
+  await page.waitForFunction(
+    () => document.querySelector('.key-row .key-state')?.textContent === '已配置',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(secretBodies[0], { key: 'WORKBUDDY_KEY', value: 'sk-e2e-secret' });
+  assert.ok(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('.toast')].some((node) =>
+        node.textContent.includes('WORKBUDDY_KEY 已保存'),
+      ),
+    ),
+  );
+
+  // 密钥清除：留空提交，状态回到「未配置」，清除按钮消失。
+  await page.click('.key-actions button.btn-quiet');
+  await page.waitForFunction(
+    () => document.querySelector('.key-row .key-state')?.textContent === '未配置',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(secretBodies[1], { key: 'WORKBUDDY_KEY', value: '' });
+  assert.equal(await page.locator('.key-actions button.btn-quiet').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#harness-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：运行动作——续跑先取方案，确认后在途禁用并认领新运行', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09r-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const oldRun = makeMinimalRun(dir, { id: 'run_rs0001', prompt: '原来的任务' });
+  const newRun = {
+    id: 'run_rs0002',
+    prompt: '原来的任务',
+    mode: 'broadcast',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'RUNNING',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date().toISOString(),
+    steps: [],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  const core = minimalCore(dir, oldRun);
+  const token = 'e2e-c09r-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  await page.route(/\/api\/runs\/run_rs0001\/resume-plan$/, async (route) => {
+    await wait(180);
+    return route.fulfill({ status: 200, json: { plan: { ok: true, summary: '可复用 1 个已完成节点' } } });
+  });
+  let resumeBody = null;
+  await page.route(/\/api\/runs\/run_rs0001\/resume$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    resumeBody = route.request().postDataJSON();
+    await wait(220);
+    return route.fulfill({ status: 200, json: { run: newRun } });
+  });
+  await page.route(/\/api\/runs\/run_rs0002\/stream$/, (route) =>
+    route.fulfill({ status: 500, json: { error: '流不可用', code: 'internal' } }),
+  );
+  await page.route(/\/api\/runs\/run_rs0002$/, (route) =>
+    route.fulfill({ status: 200, json: { run: newRun, outputs: {} } }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#run-more-btn');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  const planReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'GET' &&
+      /\/api\/runs\/run_rs0001\/resume-plan$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#resume-btn');
+  await planReq;
+  assert.equal(
+    await page.evaluate(() => document.getElementById('resume-btn')?.disabled),
+    true,
+    '方案请求在途时续跑入口应禁用',
+  );
+  assert.equal(
+    await page.evaluate(() => document.getElementById('resume-btn')?.getAttribute('aria-busy')),
+    'true',
+  );
+  await page.waitForSelector('#resume-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#resume-summary').innerText(), /可复用 1 个已完成节点/);
+  assert.equal(await page.locator('#resume-btn').isDisabled(), false);
+
+  const resumeReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && /\/api\/runs\/run_rs0001\/resume$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#resume-go');
+  await resumeReq;
+  assert.equal(await page.locator('#resume-go').isDisabled(), true, '续跑请求在途应禁用确认按钮');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已开始续跑')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(resumeBody && Object.keys(resumeBody).length, 0);
+  assert.equal(await page.evaluate(() => document.querySelector('#resume-dialog')?.open), false);
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#send-btn').isDisabled(), true, '新运行应被认领，发送按钮锁定');
+  assert.equal(await page.locator('#resume-go').isDisabled(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：运行动作——分支可改指令与模式，创建在途禁用并认领新运行', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09b-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const oldRun = makeMinimalRun(dir, { id: 'run_br0001', prompt: '原始指令' });
+  const newRun = {
+    id: 'run_br0002',
+    prompt: '换一种做法',
+    mode: 'relay',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'RUNNING',
+    rounds: 1,
+    synthesize: false,
+    createdAt: new Date().toISOString(),
+    steps: [],
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+    progress: {},
+  };
+  const core = minimalCore(dir, oldRun);
+  const token = 'e2e-c09b-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let branchBody = null;
+  await page.route(/\/api\/runs\/run_br0001\/branch$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    branchBody = route.request().postDataJSON();
+    await wait(220);
+    return route.fulfill({ status: 200, json: { run: newRun } });
+  });
+  await page.route(/\/api\/runs\/run_br0002\/stream$/, (route) =>
+    route.fulfill({ status: 500, json: { error: '流不可用', code: 'internal' } }),
+  );
+  await page.route(/\/api\/runs\/run_br0002$/, (route) =>
+    route.fulfill({ status: 200, json: { run: newRun, outputs: {} } }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#run-more-btn');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  await page.click('#branch-btn');
+  await page.waitForSelector('#branch-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#branch-prompt').inputValue(), '原始指令');
+  assert.equal(await page.locator('#branch-mode').inputValue(), '');
+  await page.fill('#branch-prompt', '  换一种做法  ');
+  await page.selectOption('#branch-mode', 'relay');
+  const branchReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && /\/api\/runs\/run_br0001\/branch$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#branch-go');
+  await branchReq;
+  assert.equal(await page.locator('#branch-go').isDisabled(), true, '分支请求在途应禁用确认按钮');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('已创建分支')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(branchBody.prompt, '换一种做法');
+  assert.equal(branchBody.mode, 'relay');
+  assert.equal(await page.evaluate(() => document.querySelector('#branch-dialog')?.open), false);
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#send-btn').isDisabled(), true, '新分支应被认领，发送按钮锁定');
+  assert.equal(await page.locator('#branch-go').isDisabled(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：质量弹窗列出规则原因与模型评审分数', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09q-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, {
+    id: 'run_ql0001',
+    prompt: '检查质量',
+    outcome: 'partial',
+    quality: {
+      verdict: 'defective',
+      reasons: ['缺少测试覆盖', '结论与附件不一致'],
+      modelReview: { verdict: '需要留意', score: 72 },
+    },
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-c09q-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#quality-btn:not([hidden])', { timeout: 10_000 });
+  assert.match(await page.locator('#run-subtitle').innerText(), /质量：有问题/);
+  await page.click('#quality-btn');
+  await page.waitForSelector('#quality-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#quality-sub').innerText(), '规则检查发现需要修正的问题');
+  const items = await page.locator('#quality-body .quality-list li').allInnerTexts();
+  assert.deepEqual(items, ['缺少测试覆盖', '结论与附件不一致']);
+  const body = await page.locator('#quality-body').innerText();
+  assert.match(body, /模型评审：需要留意/);
+  assert.match(body, /72 分/);
+  await page.click('#quality-done');
+  await page.waitForFunction(() => !document.querySelector('#quality-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：恢复条确认后继续运行，在途禁用并在成功后打开恢复的运行', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09rc-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const resumedRun = makeMinimalRun(dir, { id: 'run_recnew1', prompt: '恢复后的运行' });
+  const core = minimalCore(dir, resumedRun);
+  const token = 'e2e-c09rc-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let recoveryMode = 'entries';
+  await page.route(/\/api\/recovery$/, (route) => {
+    if (recoveryMode === 'entries') {
+      return route.fulfill({
+        status: 200,
+        json: {
+          entries: [
+            {
+              runId: 'run_rec0001',
+              counts: { reuse: 2, pending: 0, interrupted: 1, failed: 0 },
+              needsConfirmation: true,
+            },
+          ],
+        },
+      });
+    }
+    return route.fulfill({ status: 200, json: { entries: [] } });
+  });
+  let postBody = null;
+  await page.route(/\/api\/recovery\/run_rec0001$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    postBody = route.request().postDataJSON();
+    await wait(200);
+    recoveryMode = 'empty';
+    return route.fulfill({ status: 200, json: { run: { id: 'run_recnew1' } } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#recovery-bar:not([hidden])', { timeout: 10_000 });
+  assert.match(await page.locator('#recovery-text').innerText(), /上一次运行被打断/);
+  await page.click('#recovery-apply');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#confirm-message').innerText(), /run_rec0001/);
+  const postReq = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && /\/api\/recovery\/run_rec0001$/.test(new URL(request.url()).pathname),
+  );
+  await page.click('#confirm-ok');
+  await page.waitForFunction(() => document.getElementById('recovery-apply')?.disabled === true, null, {
+    timeout: 5_000,
+  });
+  await postReq;
+  assert.equal(await page.locator('#recovery-drop').isDisabled(), true, '继续在途时忽略也应禁用');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast')].some((node) =>
+        node.textContent.includes('已恢复为运行 run_recnew1。'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(postBody.force, true);
+  assert.equal(postBody.reason, '桌面端确认恢复');
+  await page.waitForFunction(() => document.getElementById('recovery-bar')?.hidden === true, null, {
+    timeout: 5_000,
+  });
+  await page.waitForFunction(
+    () => (document.getElementById('run-title')?.textContent || '').includes('恢复后的运行'),
+    null,
+    { timeout: 8_000 },
+  );
+  await page.waitForFunction(() => document.getElementById('recovery-apply')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  await wait(80);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——续跑方案在途切运行，旧方案不再弹框（A-02）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-a02-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runA = makeMinimalRun(dir, { id: 'run_a2old', prompt: '运行 A' });
+  const runB = makeMinimalRun(dir, { id: 'run_a2new', prompt: '运行 B' });
+  const core = minimalCore(dir, [runA, runB]);
+  const token = 'e2e-a02-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let releasePlan;
+  const gate = new Promise((resolve) => {
+    releasePlan = resolve;
+  });
+  let startedResolve;
+  const started = new Promise((resolve) => {
+    startedResolve = resolve;
+  });
+  await page.route(/\/api\/runs\/run_a2old\/resume-plan$/, async (route) => {
+    startedResolve();
+    await gate;
+    await route.fulfill({
+      status: 200,
+      json: { plan: { ok: true, summary: '旧运行的续跑方案' } },
+    });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list [data-run-id="run_a2old"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 A');
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#run-more-btn');
+  await page.click('#resume-btn');
+  await started;
+
+  // 方案请求还挂着，用户已经切到另一条运行。
+  await page.click('#history-list [data-run-id="run_a2new"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 B');
+  releasePlan();
+  await page.waitForTimeout(200);
+
+  assert.equal(
+    await page.evaluate(() => document.querySelector('#resume-dialog')?.open),
+    false,
+    '旧运行的续跑方案不能再弹到新运行上',
+  );
+  assert.equal(await page.locator('#resume-btn').isDisabled(), false, '在途锁最终应恢复');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——工作空间与导出换目标重开后旧响应不写新面板（A-07 / A-08）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-a07-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runA = makeMinimalRun(dir, { id: 'run_a7old', prompt: '运行 A' });
+  const runB = makeMinimalRun(dir, { id: 'run_a7new', prompt: '运行 B' });
+  const core = minimalCore(dir, [runA, runB]);
+  const token = 'e2e-a07-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let wsRelease;
+  const wsGate = new Promise((resolve) => {
+    wsRelease = resolve;
+  });
+  let wsStartedResolve;
+  const wsStarted = new Promise((resolve) => {
+    wsStartedResolve = resolve;
+  });
+  let wsBRequests = 0;
+  await page.route(/\/api\/runs\/run_a7old\/workspace$/, async (route) => {
+    wsStartedResolve();
+    await wsGate;
+    await route.fulfill({
+      status: 200,
+      json: {
+        workspace: {
+          live: false,
+          frozenAt: new Date().toISOString(),
+          stats: { tasks: { completed: 0, total: 0 }, files: { total: 0 }, knowledge: { total: 0 } },
+          tasks: [],
+          files: [],
+          outputs: [],
+          knowledge: [],
+          board: { entries: [], chars: 0 },
+        },
+      },
+    });
+  });
+  await page.route(/\/api\/runs\/run_a7new\/workspace$/, async (route) => {
+    wsBRequests += 1;
+    await route.fulfill({
+      status: 200,
+      json: {
+        workspace: {
+          live: false,
+          frozenAt: new Date().toISOString(),
+          stats: { tasks: { completed: 1, total: 1 }, files: { total: 0 }, knowledge: { total: 0 } },
+          tasks: [],
+          files: [],
+          outputs: [],
+          knowledge: [],
+          board: { entries: [], chars: 0 },
+        },
+      },
+    });
+  });
+
+  let exportRelease;
+  const exportGate = new Promise((resolve) => {
+    exportRelease = resolve;
+  });
+  let exportStartedResolve;
+  const exportStarted = new Promise((resolve) => {
+    exportStartedResolve = resolve;
+  });
+  await page.route(/\/api\/runs\/run_a7old\/export$/, async (route) => {
+    exportStartedResolve();
+    await exportGate;
+    await route.fulfill({ status: 200, json: { path: path.join(dir, 'old.zip'), bytes: 1024 } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list [data-run-id="run_a7old"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 A');
+
+  // A-07：A 的工作空间加载在途时关闭，切到 B 重开必须真的发起 B 的加载。
+  await page.click('#workspace-btn');
+  await page.waitForSelector('#shared-workspace-dialog[open]', { timeout: 5_000 });
+  await wsStarted;
+  await page.click('#close-workspace');
+  await page.waitForFunction(() => !document.querySelector('#shared-workspace-dialog')?.open);
+  await page.click('#history-list [data-run-id="run_a7new"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 B');
+  await page.click('#workspace-btn');
+  await page.waitForFunction(
+    () => (document.getElementById('ws-stats')?.textContent || '').includes('1/1 个任务完成'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(wsBRequests, 1, 'B 的工作空间应真正发出自己的加载请求');
+  wsRelease();
+  await page.waitForTimeout(150);
+  assert.match(await page.locator('#ws-stats').innerText(), /1\/1 个任务完成/, 'A 的旧响应不能覆盖 B 的面板');
+  await page.click('#ws-done');
+  await page.waitForFunction(() => !document.querySelector('#shared-workspace-dialog')?.open);
+
+  // A-08：A 的导出在途时关闭，切到 B 重开导出弹窗，旧结果不能写进 B 的弹窗。
+  await page.click('#history-list [data-run-id="run_a7old"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 A');
+  await page.click('#run-more-btn');
+  await page.click('#export-btn');
+  await page.waitForSelector('#export-dialog[open]', { timeout: 5_000 });
+  await page.click('#export-go');
+  await exportStarted;
+  await page.click('#close-export');
+  await page.waitForFunction(() => !document.querySelector('#export-dialog')?.open);
+  await page.click('#history-list [data-run-id="run_a7new"]');
+  await page.waitForFunction(() => document.getElementById('run-title')?.textContent === '运行 B');
+  await page.click('#run-more-btn');
+  await page.click('#export-btn');
+  await page.waitForSelector('#export-dialog[open]', { timeout: 5_000 });
+  exportRelease();
+  await page.waitForTimeout(200);
+  assert.equal(await page.locator('#export-note').innerText(), '', 'A 的导出结果不能写进 B 的导出弹窗');
+  assert.equal(await page.locator('#export-go').isDisabled(), false, 'B 的导出按钮应保持可点');
+  await page.click('#export-cancel');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无障碍——跳过链接目标随视图切换、检查器页签方向键、参数弹窗有名称（A-04 / A-05 / A-06）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-a04-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  // 触发器视图也要打开一次（验证 skip link 目标），给两个最小字段避免 500 噪声。
+  core.triggers = { list: () => [] };
+  core.triggerManager = { statusOf: () => ({ state: 'idle' }), running: false, refresh() {} };
+  const created = core.workflows.create(
+    normalizeTemplate({
+      name: '带参数模板',
+      defaults: { harnesses: ['workbuddy'] },
+      params: [{ name: 'topic', label: '主题', type: 'string', required: true }],
+      graph: {
+        tasks: [{ id: 'p1', kind: 'agent', title: '写主题', description: '围绕 {{topic}} 写一段说明' }],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-a04-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list, #prompt', { timeout: 10_000 });
+  const skipHref = () => page.evaluate(() => document.getElementById('skip-link')?.getAttribute('href'));
+  assert.equal(await skipHref(), '#stage', '会话视图的跳过链接指向 #stage');
+
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  assert.equal(await skipHref(), '#view-workflows', '工作流视图的跳过链接应指向当前视图');
+  assert.equal(
+    await page.evaluate(() => document.getElementById('view-workflows')?.getAttribute('tabindex')),
+    '-1',
+  );
+  const items = page.locator('#wf-templates button');
+  const count = await items.count();
+  let selectedParams = false;
+  for (let index = 0; index < count; index += 1) {
+    if ((await items.nth(index).innerText()).includes('带参数')) {
+      await items.nth(index).click();
+      selectedParams = true;
+      break;
+    }
+  }
+  assert.equal(selectedParams, true, '应能选中带参数模板');
+  await page.waitForSelector('#wf-inspector-tab-node', { timeout: 10_000 });
+
+  // A-05：有参数时点预演，先弹出的运行参数对话框必须有可访问名。
+  await page.click('#wf-preview');
+  await page.waitForSelector('dialog.wf-param-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('dialog.wf-param-dialog').getAttribute('aria-labelledby'),
+    'wf-param-title',
+  );
+  assert.equal(await page.locator('#wf-param-title').innerText(), '运行参数');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('dialog.wf-param-dialog'));
+
+  // A-06：检查器页签支持方向键切换、roving tabindex 与 tabpanel 关联。
+  await page.click('.wf-node.kind-agent');
+  await page.waitForSelector('#wf-inspector-tab-node', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#wf-inspector-body').getAttribute('role'),
+    'tabpanel',
+    '检查器内容应为 tabpanel',
+  );
+  assert.equal(
+    await page.locator('#wf-inspector-body').getAttribute('aria-labelledby'),
+    'wf-inspector-tab-node',
+  );
+  assert.equal(await page.locator('#wf-inspector-tab-node').getAttribute('tabindex'), '0');
+  assert.equal(await page.locator('#wf-inspector-tab-template').getAttribute('tabindex'), '-1');
+  await page.locator('#wf-inspector-tab-node').focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.activeElement?.id === 'wf-inspector-tab-template');
+  assert.equal(await page.locator('#wf-inspector-tab-template').getAttribute('aria-selected'), 'true');
+  assert.equal(
+    await page.locator('#wf-inspector-body').getAttribute('aria-labelledby'),
+    'wf-inspector-tab-template',
+  );
+  await page.keyboard.press('ArrowLeft');
+  await page.waitForFunction(() => document.activeElement?.id === 'wf-inspector-tab-node');
+  assert.equal(await page.locator('#wf-inspector-tab-node').getAttribute('aria-selected'), 'true');
+
+  await page.click('#nav-triggers');
+  await page.waitForFunction(() => document.body.dataset.view === 'triggers');
+  assert.equal(await skipHref(), '#view-triggers', '触发器视图的跳过链接应指向当前视图');
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  assert.equal(await skipHref(), '#stage');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——示例创建与删除模板在途禁用（A-09）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-a09-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  core.config.listHarnessesAsync = async () =>
+    HARNESSES.map((id) => ({
+      id,
+      name: id,
+      detected: true,
+      probeOk: true,
+      enabled: true,
+      authStatus: 'ready',
+    }));
+  const token = 'e2e-a09-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let postCount = 0;
+  let postRelease;
+  const postGate = new Promise((resolve) => {
+    postRelease = resolve;
+  });
+  let postStartedResolve;
+  const postStarted = new Promise((resolve) => {
+    postStartedResolve = resolve;
+  });
+  await page.route(/\/api\/workflows$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    postCount += 1;
+    postStartedResolve();
+    await postGate;
+    return route.continue();
+  });
+
+  let deleteCount = 0;
+  let deleteRelease;
+  const deleteGate = new Promise((resolve) => {
+    deleteRelease = resolve;
+  });
+  let deleteStartedResolve;
+  const deleteStarted = new Promise((resolve) => {
+    deleteStartedResolve = resolve;
+  });
+  await page.route(/\/api\/workflows\/wf_[a-z0-9]+$/, async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    deleteCount += 1;
+    deleteStartedResolve();
+    await deleteGate;
+    return route.continue();
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list', { timeout: 10_000 });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  await page.click('#wf-examples');
+  await page.waitForSelector('#wf-example-dialog[open]', { timeout: 5_000 });
+  const buttons = page.locator('#wf-example-list .wf-example button');
+  assert.ok((await buttons.count()) >= 2, '示例对话框应至少有两张卡');
+  await buttons.first().click();
+  await postStarted;
+  assert.equal(await buttons.first().getAttribute('aria-busy'), 'true');
+  assert.equal(await buttons.nth(1).isDisabled(), true, '一份示例在途时其它示例按钮也应禁用');
+  await buttons.nth(1).evaluate((el) => el.click());
+  await page.waitForTimeout(80);
+  assert.equal(postCount, 1, '在途时另一张卡不能发第二次创建');
+  postRelease();
+  await page.waitForFunction(() => !document.querySelector('#wf-example-dialog')?.open, null, {
+    timeout: 10_000,
+  });
+
+  await page.waitForSelector('#wf-delete:not([hidden])', { timeout: 10_000 });
+  await page.click('#wf-delete');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-ok');
+  await deleteStarted;
+  assert.equal(await page.locator('#wf-delete').isDisabled(), true, '删除在途应禁用按钮');
+  assert.equal(await page.locator('#wf-delete').getAttribute('aria-busy'), 'true');
+  await page.evaluate(() => document.getElementById('wf-delete')?.click());
+  await page.waitForTimeout(80);
+  assert.equal(deleteCount, 1, '删除在途时再点不能发第二次 DELETE');
+  deleteRelease();
+  await page.waitForFunction(() => document.getElementById('wf-delete')?.disabled === false, null, {
+    timeout: 10_000,
+  });
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：英文界面——质量理由、时间线事件原因、续跑摘要按 code 拼句（B-01 / B-02 / B-06）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-b012-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = '2026-12-10T06:00:10.000Z';
+  const run = makeMinimalRun(dir, {
+    id: 'run_b012en',
+    prompt: 'English structured messages',
+    quality: {
+      verdict: 'defective',
+      reasons: ['中文旧理由不应显示'],
+      reasonItems: [
+        { id: 'failed_tasks', taskId: '', params: { count: 1, ids: ['t1'] } },
+        { id: 'missing_expected', taskId: 't1', params: { taskId: 't1', files: ['report.md'] } },
+      ],
+      modelReview: null,
+    },
+    events: [
+      {
+        seq: 1,
+        at,
+        kind: 'run',
+        id: 'run_b012en',
+        name: '',
+        harnessId: '',
+        from: 'RUNNING',
+        state: 'CANCELLED',
+        reason: 'budget_exceeded',
+      },
+    ],
+  });
+  const core = minimalCore(dir, run, { settings: { locale: 'en' } });
+  const token = 'e2e-b012-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.addInitScript(() => {
+    try {
+      window.localStorage.setItem('icolink.locale', 'en');
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  });
+  await page.route(/\/api\/runs\/run_b012en\/resume-plan$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        plan: {
+          ok: true,
+          summary: '中文摘要不应显示',
+          summaryParts: [{ code: 'resume_reused', params: { done: 1, files: 2, todo: 1, skipped: 0 } }],
+          completed: [{ id: 't1' }],
+          tasks: [{ id: 't2' }],
+          artifacts: ['a.txt', 'b.txt'],
+          skipped: [],
+        },
+      },
+    }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#quality-btn:not([hidden])', { timeout: 10_000 });
+
+  // B-01：英文界面质量弹窗按 reasonItems 拼句，不显示中文旧理由。
+  await page.click('#quality-btn');
+  await page.waitForSelector('#quality-dialog[open]', { timeout: 5_000 });
+  const qualityItems = await page.locator('#quality-body .quality-list li').allInnerTexts();
+  assert.deepEqual(qualityItems, [
+    '1 tasks failed: t1',
+    'Task t1 declared output files report.md, but none were recorded',
+  ]);
+  assert.equal(/[\u4e00-\u9fff]/.test(await page.locator('#quality-body').innerText()), false);
+  await page.click('#quality-done');
+  await page.waitForFunction(() => !document.querySelector('#quality-dialog')?.open);
+
+  // B-06：时间线事件原因显示本地化短句，而不是内部 code。
+  await page.click('#run-tab-timeline');
+  await page.waitForSelector('#run-timeline .tl-reason', { timeout: 5_000 });
+  assert.equal(await page.locator('#run-timeline .tl-reason').first().innerText(), 'Budget exhausted');
+
+  // B-02：续跑弹窗按 summaryParts 拼英文摘要，而不是服务端中文 summary。
+  await page.click('#run-more-btn');
+  await page.click('#resume-btn');
+  await page.waitForSelector('#resume-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#resume-summary').innerText(),
+    'Reused 1 completed tasks (2 files); continuing with 1 unfinished tasks',
+  );
+  await page.click('#resume-cancel');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

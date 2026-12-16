@@ -80,6 +80,7 @@ test('P-302 没有任务图时不能按任务续跑', () => {
   const plan = buildResumePlan({ id: 'run_x', steps: [] });
   assert.equal(plan.ok, false);
   assert.equal(plan.problems[0].kind, 'no_graph');
+  assert.deepEqual(plan.problems[0].params, {});
 });
 
 test('P-302 依赖一个不存在的任务时停下来报清楚', () => {
@@ -87,6 +88,7 @@ test('P-302 依赖一个不存在的任务时停下来报清楚', () => {
   assert.equal(plan.ok, false);
   assert.equal(plan.problems[0].kind, 'missing_dependency');
   assert.match(plan.problems[0].detail, /ghost/);
+  assert.deepEqual(plan.problems[0].params, { taskId: 't1', dep: 'ghost' });
 });
 
 test('P-302 未完成任务之间成环时拒绝，并指出环上有谁', () => {
@@ -139,6 +141,7 @@ test('P-302 任务图被截断时拒绝，而不是假装「全部完成」', ()
   assert.equal(plan.ok, false);
   assert.equal(plan.problems[0].kind, 'graph_truncated');
   assert.match(plan.problems[0].detail, /另外 3 个/);
+  assert.deepEqual(plan.problems[0].params, { tasks: 1, truncated: 3 });
 });
 
 /* ── C02 / P-302：续跑之前先核对成果还在不在 ─────────────

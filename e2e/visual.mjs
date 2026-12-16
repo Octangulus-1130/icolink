@@ -22,6 +22,7 @@ import { ProjectStore } from '../src/projects.js';
 import { TriggerStore } from '../src/triggers/store.js';
 import { validateTrigger } from '../src/triggers/schema.js';
 import { ConfigStore } from '../src/config.js';
+import { publicRun } from '../src/store.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 const OUT = path.join(process.cwd(), 'e2e', 'shots');
@@ -44,6 +45,100 @@ function backdropProblem(color) {
   if (alpha < 0.2) return `遮罩透明度不足：${color}`;
   if (r > 8 || g > 8 || b > 8) return `遮罩不是深色：${color}`;
   return '';
+}
+
+/** 视觉夹具里那条已完成、带失败/待人工节点的运行记录。 */
+function visualRun(dir) {
+  const baseAt = Date.parse('2026-12-10T00:00:00.000Z');
+  return {
+    id: 'run_view01',
+    prompt: '查看任务视图',
+    mode: 'lead',
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'partial',
+    note: '',
+    rounds: 1,
+    synthesize: false,
+    cancelled: false,
+    timeoutMs: 0,
+    createdAt: new Date(baseAt).toISOString(),
+    endedAt: new Date(baseAt + 60_000).toISOString(),
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '分析',
+        deliverable: true,
+        attempt: 1,
+        durationMs: 1200,
+        output: 'ok',
+      },
+      {
+        id: 's2',
+        taskId: 't2',
+        harnessId: 'workbuddy',
+        state: 'FAILED',
+        label: '实现',
+        deliverable: true,
+        attempt: 2,
+        error: '命令失败',
+        output: '',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '分析',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+        },
+        {
+          id: 't2',
+          title: '实现',
+          status: 'FAILED',
+          assignedHarness: 'workbuddy',
+          dependencies: ['t1'],
+          attempts: 2,
+          needsHuman: true,
+          artifacts: [],
+        },
+        {
+          id: 't3',
+          title: '汇合',
+          status: 'PENDING',
+          dependencies: ['t2'],
+          join: { mode: 'quorum', count: 2 },
+          artifacts: [],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: false,
+      progress: {},
+    },
+    events: Array.from({ length: 30 }, (_, index) => ({
+      seq: index + 1,
+      at: new Date(baseAt + index * 1000).toISOString(),
+      kind: 'step',
+      id: `e${index + 1}`,
+      name: `事件 ${index + 1}`,
+      harnessId: 'workbuddy',
+      state: 'RUNNING',
+      reason: '',
+    })),
+    materials: [],
+    citations: [],
+    crossProject: [],
+    failures: [],
+  };
 }
 
 function makeCore(dir) {
@@ -157,6 +252,7 @@ function makeCore(dir) {
   if (!file.ok) throw new Error(`文件触发夹具不合法：${file.error}`);
   triggers.recordSkip(file.trigger.id, { reason: '同一事件在去抖窗口内，已跳过' });
 
+  const run = visualRun(dir);
   const core = {
     config: {
       get settings() {
@@ -194,12 +290,14 @@ function makeCore(dir) {
     },
     store: {
       file: path.join(dir, 'runs.json'),
-      get: () => null,
-      storage: { readRun: () => null },
-      list: () => [],
+      get: (id) => (id === run.id ? run : null),
+      storage: { readRun: (id) => (id === run.id ? run : null) },
+      list: () => [publicRun(run)],
     },
     orchestrator: {
       start: async () => ({ id: 'run_visual', state: 'RUNNING', harnessIds: ['workbuddy'], steps: [] }),
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
     },
   };
   return {
@@ -349,13 +447,19 @@ async function zoomTo(page, target) {
 }
 
 const SIZES = [
+  [1920, 1080],
   [1440, 900],
   [1280, 800],
+  [1280, 600],
   [1024, 768],
   [900, 700],
   [760, 700],
+  // 1440×900 在 200% 页面缩放下的等效 CSS 视口（R2-36）。
+  [720, 450],
   [560, 700],
   [390, 844],
+  [360, 800],
+  [320, 640],
 ];
 
 async function main() {
@@ -393,6 +497,8 @@ async function main() {
       }
 
       await page.setViewportSize({ width: 1440, height: 900 });
+      await ensureSidebar(page);
+      await captureRunDetail(page, scheme);
       await ensureSidebar(page);
       await page.click('#nav-workflows');
       await page.waitForSelector('.wf-template', { timeout: 10_000 });
@@ -464,6 +570,8 @@ async function main() {
       await shoot(page, `${scheme}-help`);
       await page.keyboard.press('Escape');
 
+      await captureFormDialogs(page, scheme);
+
       // 夹具里已有项目与触发器，首次卡片不会出现；从设置 → 关于重新打开。
       await ensureSidebar(page);
       await page.click('#open-settings');
@@ -474,14 +582,17 @@ async function main() {
       await page.setViewportSize({ width: 390, height: 844 });
       await shoot(page, `${scheme}-onboard-390`);
 
+      await captureStates(page, scheme);
+      await captureStress(page, scheme);
+
       console.log(`完成 ${scheme}`);
       await page.close();
     }
 
-    // 尺寸矩阵补充：工作流 / 触发器 / 设置在 560 与 390 下的表现（浅色）。
-    for (const width of [560, 390]) {
+    // 尺寸矩阵补充：工作流 / 触发器 / 设置 / 弹窗在 560、390 与 320 下的表现（浅色）。
+    for (const width of [560, 390, 320]) {
       const page = await browser.newPage({
-        viewport: { width, height: width === 390 ? 844 : 700 },
+        viewport: { width, height: width === 560 ? 700 : width === 390 ? 844 : 640 },
         colorScheme: 'light',
       });
       await page.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
@@ -509,65 +620,24 @@ async function main() {
       await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
       await shoot(page, `light-help-${width}`);
       await page.keyboard.press('Escape');
+
+      // 窄屏下的高密度表单弹窗（R2-36）：运行目录/授权目录与项目编辑。
+      if (width !== 560) {
+        await page.waitForTimeout(200);
+        await page.evaluate(() => document.querySelector('#cwd-btn')?.click());
+        await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+        await shoot(page, `light-workspace-dialog-${width}`);
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(200);
+        await page.evaluate(() => document.querySelector('#project-new')?.click());
+        await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+        await shoot(page, `light-project-dialog-${width}`);
+        await page.keyboard.press('Escape');
+      }
       await page.close();
     }
 
-    // 英文：只截关键页，用来抓文本截断与控件宽度异常。
-    const en = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
-    await en.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
-    await en.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-    await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await en.evaluate(async (value) => {
-      await fetch('/api/settings', {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${value}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ locale: 'en' }),
-      });
-    }, token);
-    await en.evaluate(() => window.localStorage.setItem('icolink.locale', 'en'));
-    await en.reload({ waitUntil: 'domcontentloaded' });
-    await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await shoot(en, 'en-sessions-1440');
-
-    await en.setViewportSize({ width: 390, height: 844 });
-    await shoot(en, 'en-sessions-390');
-    await openView(en, 'triggers');
-    await en.waitForSelector('#trg-list .trg-item', { state: 'attached', timeout: 10_000 });
-    await en.evaluate(() => document.querySelector('#trg-list .trg-item')?.click());
-    await shoot(en, 'en-triggers-390');
-    await en.setViewportSize({ width: 1440, height: 900 });
-
-    await ensureSidebar(en);
-    await en.click('#nav-workflows');
-    await en.waitForSelector('.wf-template', { timeout: 10_000 });
-    await en.locator('.wf-template').first().click();
-    await en.waitForSelector('.wf-node', { timeout: 10_000 });
-    await shoot(en, 'en-workflows');
-
-    await ensureSidebar(en);
-    await en.click('#nav-triggers');
-    await en.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
-    await en.click('#trg-list .trg-item');
-    await shoot(en, 'en-triggers');
-
-    await ensureSidebar(en);
-    await en.click('#open-settings');
-    await en.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-    await shoot(en, 'en-settings');
-    await en.keyboard.press('Escape');
-
-    await en.keyboard.press('F1');
-    await en.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-    await shoot(en, 'en-help');
-    await en.keyboard.press('Escape');
-
-    await ensureSidebar(en);
-    await en.click('#open-settings');
-    await en.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-    await en.click('#onboard-reopen');
-    await en.waitForSelector('#onboard[open]', { timeout: 5_000 });
-    await shoot(en, 'en-onboard');
-    console.log('完成 en');
+    await captureEnglish(browser, server, token);
   } finally {
     await browser.close();
     server.close();
@@ -587,3 +657,179 @@ main().catch((error) => {
   console.error(error);
   process.exit(1);
 });
+
+/** 运行目录/授权目录弹窗与项目弹窗：字段最密的两个表单，单独验溢出与滚动。 */
+async function captureFormDialogs(page, scheme) {
+  await ensureSidebar(page);
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#cwd-btn:not([hidden])', { timeout: 5_000 });
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  await shoot(page, `${scheme}-workspace-dialog`);
+  await page.keyboard.press('Escape');
+
+  await ensureSidebar(page);
+  await page.click('#project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await shoot(page, `${scheme}-project-dialog`);
+  await page.keyboard.press('Escape');
+}
+
+/** 已完成但部分失败的运行详情：概况 + 任务行（失败 / 待人工）的视觉状态。 */
+async function captureRunDetail(page, scheme) {
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+  await page.click('button[data-run-view="tasks"]');
+  await page.waitForSelector('.run-task', { timeout: 10_000 });
+  await shoot(page, `${scheme}-run-failed`);
+  await page.setViewportSize({ width: 760, height: 700 });
+  await shoot(page, `${scheme}-run-failed-760`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // 760px 那一步把侧栏自动收起了；恢复宽度不会自己弹回来，先确保侧栏可见。
+  await ensureSidebar(page);
+  // 回到新会话，后续截图流程继续按原假设走。
+  await page.click('#new-btn');
+  await page.waitForSelector('#empty-state:not([hidden])', { timeout: 5_000 });
+}
+
+/** 加载态（R2-36）：拦住统计请求，让弹窗停在「正在统计…」时截图审计。 */
+async function captureStates(page, scheme) {
+  if (await page.evaluate(() => Boolean(document.querySelector('dialog[open]')))) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openView(page, 'sessions');
+  await ensureSidebar(page);
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.evaluate(() => document.querySelector('#history-list .history')?.click());
+  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+  const statsPattern = new RegExp('/api/stats[?]');
+  // 用一个闸门把响应挂住：截完加载态再放行并等处理器收尾，避免 unroute 时请求被继续。
+  let releaseStats;
+  const gate = new Promise((resolve) => {
+    releaseStats = resolve;
+  });
+  let statsHandled;
+  const handled = new Promise((resolve) => {
+    statsHandled = resolve;
+  });
+  await page.route(statsPattern, async (route) => {
+    await gate;
+    try {
+      await route.fulfill({ status: 200, json: { stats: { insufficient: true } } });
+    } catch (error) {
+      console.warn('stats 路由已完成：', error.message);
+    } finally {
+      statsHandled();
+    }
+  });
+  await page.evaluate(() => document.querySelector('#stats-btn')?.click());
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await shoot(page, `${scheme}-stats-loading`);
+  releaseStats();
+  await handled;
+  await page.unroute(statsPattern);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+}
+
+/** 超长文本压力夹具（R2-36）：不改服务端数据，只拉长已渲染的可见文案。 */
+async function captureStress(page, scheme) {
+  await ensureSidebar(page);
+  await openView(page, 'sessions');
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.evaluate(() => document.querySelector('#history-list .history')?.click());
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+  await page.evaluate(() => {
+    const long =
+      '超长文本压力测试：这条标题故意写得很长，用来检查截断、换行与操作按钮是否被挤出视口，而不是假设短文案总是成立。';
+    const set = (selector, text) => {
+      document.querySelectorAll(selector).forEach((node) => {
+        node.textContent = text;
+      });
+    };
+    set('#run-title', long);
+    set('#run-subtitle', long + ' · 广播 · 2 个参与者 · 已完成');
+    set('#history-list .history .h-prompt', long);
+    set('.run-task .rt-title', long);
+    set('.trg-item strong', long);
+  });
+  await page.evaluate(() => document.querySelector('button[data-run-view="tasks"]')?.click());
+  await page.waitForTimeout(220);
+  await shoot(page, `${scheme}-stress-long-text`);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await shoot(page, `${scheme}-stress-long-text-390`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ensureSidebar(page);
+  await openView(page, 'triggers');
+  await page.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
+  await page.evaluate(() => {
+    const long =
+      '超长触发器名称压力测试：用来确认侧栏列表与状态区不会把失败的徽标挤出屏幕，也不会产生横向滚动条。';
+    document.querySelectorAll('#trg-list .trg-item strong').forEach((node) => {
+      node.textContent = long;
+    });
+  });
+  await shoot(page, `${scheme}-stress-triggers-long`);
+}
+
+/** 英文界面关键页：用来抓文本截断与控件宽度异常（R2-36 矩阵的一部分）。 */
+async function captureEnglish(browser, server, token) {
+  // 英文：只截关键页，用来抓文本截断与控件宽度异常。
+  const en = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
+  await en.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
+  await en.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
+  await en.evaluate(async (value) => {
+    await fetch('/api/settings', {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${value}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locale: 'en' }),
+    });
+  }, token);
+  await en.evaluate(() => window.localStorage.setItem('icolink.locale', 'en'));
+  await en.reload({ waitUntil: 'domcontentloaded' });
+  await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
+  await shoot(en, 'en-sessions-1440');
+
+  await en.setViewportSize({ width: 390, height: 844 });
+  await shoot(en, 'en-sessions-390');
+  await openView(en, 'triggers');
+  await en.waitForSelector('#trg-list .trg-item', { state: 'attached', timeout: 10_000 });
+  await en.evaluate(() => document.querySelector('#trg-list .trg-item')?.click());
+  await shoot(en, 'en-triggers-390');
+  await en.setViewportSize({ width: 1440, height: 900 });
+
+  await ensureSidebar(en);
+  await en.click('#nav-workflows');
+  await en.waitForSelector('.wf-template', { timeout: 10_000 });
+  await en.locator('.wf-template').first().click();
+  await en.waitForSelector('.wf-node', { timeout: 10_000 });
+  await shoot(en, 'en-workflows');
+
+  await ensureSidebar(en);
+  await en.click('#nav-triggers');
+  await en.waitForSelector('#trg-list .trg-item', { timeout: 10_000 });
+  await en.click('#trg-list .trg-item');
+  await shoot(en, 'en-triggers');
+
+  await ensureSidebar(en);
+  await en.click('#open-settings');
+  await en.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await shoot(en, 'en-settings');
+  await en.keyboard.press('Escape');
+
+  await en.keyboard.press('F1');
+  await en.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await shoot(en, 'en-help');
+  await en.keyboard.press('Escape');
+
+  await ensureSidebar(en);
+  await en.click('#open-settings');
+  await en.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await en.click('#onboard-reopen');
+  await en.waitForSelector('#onboard[open]', { timeout: 5_000 });
+  await shoot(en, 'en-onboard');
+  console.log('完成 en');
+}

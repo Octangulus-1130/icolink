@@ -18,30 +18,30 @@ const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
  * @param {string} input.nodeState         选中节点的状态（idle/pending/…）
  * @param {boolean} input.rerunning        是否正在提交重跑
  */
-export function footerState({ run, hasCurrent, node, nodeState, rerunning }) {
-  let label;
-  let tone = '';
+function runFooterStatus(run, hasCurrent) {
   if (!run) {
-    label = hasCurrent ? t('未运行') : t('保存后才能运行');
-  } else {
-    const tasks = run.graph?.tasks || [];
-    const failed = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
-    label =
-      `${run.id} · ${t(RUN_STATE_TEXT[run.state] || run.state)}` +
-      (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
-    if (run.state === 'RUNNING' || run.state === 'QUEUED' || run.state === 'PENDING') {
-      tone = 'is-running';
-    } else if (failed) {
-      tone = 'is-failed';
-    } else {
-      tone = 'is-ok';
-    }
+    return { label: hasCurrent ? t('未运行') : t('保存后才能运行'), tone: '' };
   }
+  const tasks = run.graph?.tasks || [];
+  const failed = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
+  const label =
+    `${run.id} · ${t(RUN_STATE_TEXT[run.state] || run.state)}` +
+    (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
+  if (run.state === 'RUNNING' || run.state === 'QUEUED' || run.state === 'PENDING') {
+    return { label, tone: 'is-running' };
+  }
+  return { label, tone: failed ? 'is-failed' : 'is-ok' };
+}
 
-  const mapped = node && run ? run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []) : [];
+function mappedTaskIds(run, node) {
+  if (!node || !run) return [];
+  return run.graph?.nodeMap?.[node.id] || (node.kind === 'agent' ? [node.id] : []);
+}
+
+function rerunIsHidden(node, run, nodeState, mapped) {
   // 条件跳过的节点不能单独重跑：那等于绕过条件。要跑就重跑条件的上游。
   const skipped = nodeState === 'skipped';
-  const rerunHidden = !(
+  return !(
     node &&
     run &&
     TERMINAL.has(run.state) &&
@@ -49,9 +49,22 @@ export function footerState({ run, hasCurrent, node, nodeState, rerunning }) {
     !skipped &&
     (node.kind === 'agent' || node.kind === 'verify')
   );
-  const locateHidden = !(
+}
+
+function locateIsHidden(run) {
+  return !(
     run && (run.graph?.tasks || []).some((task) => task.status === 'FAILED' || task.status === 'BLOCKED')
   );
+}
 
-  return { label, tone, rerunHidden, rerunDisabled: rerunning, locateHidden };
+export function footerState({ run, hasCurrent, node, nodeState, rerunning }) {
+  const { label, tone } = runFooterStatus(run, hasCurrent);
+  const mapped = mappedTaskIds(run, node);
+  return {
+    label,
+    tone,
+    rerunHidden: rerunIsHidden(node, run, nodeState, mapped),
+    rerunDisabled: rerunning,
+    locateHidden: locateIsHidden(run),
+  };
 }

@@ -204,6 +204,17 @@ function registerIpc() {
     const win = fromSender(event);
     if (win) win.webContents.send('icolink:maximized', win.isMaximized());
   });
+  // 原生目录选择：只负责「挑一个目录并把路径回给界面」，不读文件、不写文件、
+  // 不碰授权。路径是否可用、是否允许运行，仍由原有服务端校验决定。
+  ipcMain.handle('icolink:pick-directory', async (event) => {
+    const win = fromSender(event);
+    if (!win) return null;
+    const result = await dialog.showOpenDialog(win, {
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths?.length) return null;
+    return result.filePaths[0];
+  });
 }
 
 async function boot() {

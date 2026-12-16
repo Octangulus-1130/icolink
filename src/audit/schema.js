@@ -8,6 +8,7 @@
  * 与 `run.events` 的关系：那是内存里的最近 200 条（会被裁掉），这是落盘的长期流。
  * 两者不是副本关系；审计不依赖前者重建，前者也不因为审计存在而变大。
  */
+import { sanitizeNoteParts } from '../note-parts.js';
 import { redactAuditText, sanitizeDetail } from './redact.js';
 
 export const AUDIT_SCHEMA_VERSION = 1;
@@ -53,6 +54,30 @@ function id(value) {
   return ID_RE.test(out) ? out : '';
 }
 
+/** 结构化原因的字符串参数也要脱敏：它们会写进长期保留的审计文件（第三轮 B-07）。 */
+function scrubPartValue(value, depth = 0) {
+  if (typeof value === 'string') return redactAuditText(value, 200);
+  if (depth >= 3) return '';
+  if (Array.isArray(value)) {
+    return value.slice(0, 20).map((item) => scrubPartValue(item, depth + 1));
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value).slice(0, 12)) {
+      out[String(key).slice(0, 24)] = scrubPartValue(item, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+function scrubReasonParts(raw) {
+  return sanitizeNoteParts(raw).map((part) => ({
+    code: part.code,
+    params: scrubPartValue(part.params || {}),
+  }));
+}
+
 function normalizeScope(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const out = {};
@@ -95,6 +120,7 @@ export function normalizeAuditRecord(raw, { now = () => new Date() } = {}) {
   if (!type) return null;
   const event = EVENT_RE.test(String(raw.event || '')) ? String(raw.event) : '';
   if (!event) return null;
+  const reasonParts = scrubReasonParts(raw.reasonParts);
 
   // `now: null` = 不允许回填时间。读侧用这个：文件里的 `at` 缺失或格式不对时，
   // 硬填一个「当前时间」等于伪造证据时间（旧记录会跳到时间线最顶部）。
@@ -110,6 +136,7 @@ export function normalizeAuditRecord(raw, { now = () => new Date() } = {}) {
       ...(normalizeScope(raw.scope) ? { scope: normalizeScope(raw.scope) } : {}),
       ...(AUDIT_OUTCOMES.includes(raw.outcome) ? { outcome: raw.outcome } : {}),
       ...(text(raw.reason, 160) ? { reason: text(raw.reason, 160) } : {}),
+      ...(reasonParts.length ? { reasonParts } : {}),
       ...(sanitizeDetail(raw.detail) ? { detail: sanitizeDetail(raw.detail) } : {}),
     };
   }
@@ -130,13 +157,18 @@ export function normalizeAuditRecord(raw, { now = () => new Date() } = {}) {
   if (AUDIT_OUTCOMES.includes(raw.outcome)) record.outcome = raw.outcome;
   const reason = text(raw.reason, 160);
   if (reason) record.reason = reason;
+  if (reasonParts.length) record.reasonParts = reasonParts;
 
   const detail = sanitizeDetail(raw.detail);
   if (detail) record.detail = detail;
 
   // 标记「这条记录经过脱敏」。不标记的话，读的人无法区分
   // 「本来就是占位符」与「这里原本有东西被换掉了」。
-  if (record.reason?.includes('[已隐藏') || JSON.stringify(record.detail || {}).includes('[已隐藏')) {
+  if (
+    record.reason?.includes('[已隐藏') ||
+    JSON.stringify(record.detail || {}).includes('[已隐藏') ||
+    JSON.stringify(record.reasonParts || []).includes('[已隐藏')
+  ) {
     record.redacted = true;
   }
   return record;

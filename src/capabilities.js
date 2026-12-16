@@ -138,6 +138,22 @@ export const CAPABILITIES = Object.freeze([
 ]);
 
 export const CAPABILITY_KEYS = Object.freeze(CAPABILITIES.map((item) => item.key));
+
+/**
+ * 能力自检失败时的短提示。
+ *
+ * 这些原文会经 `/api/harnesses/:id/capabilities` 的 `error` 字段回到界面，
+ * 由前端 `t(meta.error)` 查 EN 表——所以这里是词表的唯一来源，`test/i18n.test.js`
+ * 也直接导入本表做反向覆盖断言，避免再出现「界面上新加了一句、中文表里有、
+ * 英文表忘了」的漏网。
+ */
+export const PROBE_ERRORS = Object.freeze({
+  notDetected: '未检测到安装',
+  noCommand: '没有可执行的命令',
+  notLocated: '入口尚未定位，先完成安装检测',
+  emptyHelp: '帮助信息为空',
+});
+
 const BY_KEY = new Map(CAPABILITIES.map((item) => [item.key, item]));
 
 /** 把任意写法收敛成 true / false / 缺省。缺省不等于 false，不能乱补。 */

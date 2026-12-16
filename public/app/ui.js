@@ -1,14 +1,27 @@
-/* icolink · DOM 引用表
+/* icolink · DOM 引用表与会话壳层 DOM 助手（C-08）
    一次性把 index.html 里用到的节点查出来，之后全部用 ui.xxx 访问。
 
-   这里只做查表，不放任何逻辑：节点名与用例的对应关系保持一比一，
-   迁移只是把这张表从 app.js 挪出来，行为不变。
+   这里只保留查表与依赖这些节点的表单/菜单助手：
+   syncRunProjectNote（舞台归属提示）、pathLines、工作区表单校验与目录选择绑定、
+   setUpdateNote、运行「更多」菜单键盘。
+   统一响应处理已搬到 error-i18n.js（handleApiResponse），按钮在途锁与原生
+   目录选择已搬到 app/dom.js（runOnceWithBusy / setButtonsBusy / pickDirectory）；
+   它们都是白名单里的既有模块，不新增 public 文件。
+
+   约束（R2-34 / C-08）：只放 DOM 查表与壳层 DOM helper，不再放业务状态、
+   请求处理或新功能——优先放已有职责模块；确需新增文件时另开任务改白名单。
    注意：app.js 以 type="module" 加载（defer），模块求值时 DOM 已就绪。 */
+
+import { t } from '../i18n.js';
+import { canPickDirectory, pickDirectory } from './dom.js';
 
 export const ui = {
   window: document.getElementById('window'),
+  skipLink: document.getElementById('skip-link'),
   sidebar: document.getElementById('sidebar'),
   scrim: document.getElementById('scrim'),
+  sessionSetup: document.getElementById('session-setup'),
+  setupBrief: document.getElementById('setup-brief'),
   hideSidebar: document.getElementById('hide-sidebar'),
   showSidebar: document.getElementById('show-sidebar'),
   modeList: document.getElementById('mode-list'),
@@ -34,9 +47,11 @@ export const ui = {
   sideTriggers: document.getElementById('side-triggers'),
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
+  runProjectNote: document.getElementById('run-project-note'),
   runProgress: document.getElementById('run-progress'),
   budgetStrip: document.getElementById('budget-strip'),
   selectionChip: document.getElementById('selection-chip'),
+  sendScope: document.getElementById('send-scope'),
   boardBtn: document.getElementById('board-btn'),
   boardCount: document.getElementById('board-count'),
   artifactsBtn: document.getElementById('artifacts-btn'),
@@ -68,7 +83,9 @@ export const ui = {
   projectSub: document.getElementById('project-sub'),
   projectName: document.getElementById('project-name'),
   projectCwd: document.getElementById('project-cwd'),
+  projectCwdPick: document.getElementById('project-cwd-pick'),
   projectRoots: document.getElementById('project-roots'),
+  projectRootsPick: document.getElementById('project-roots-pick'),
   projectHarness: document.getElementById('project-harness'),
   projectMode: document.getElementById('project-mode'),
   projectNote: document.getElementById('project-note'),
@@ -181,6 +198,9 @@ export const ui = {
   branchCancel: document.getElementById('branch-cancel'),
   closeBranch: document.getElementById('close-branch'),
   stopBtn: document.getElementById('stop-btn'),
+  runMore: document.getElementById('run-more'),
+  runMoreBtn: document.getElementById('run-more-btn'),
+  runMoreMenu: document.getElementById('run-more-menu'),
   newBtn: document.getElementById('new-btn'),
   stage: document.getElementById('stage'),
   emptyState: document.getElementById('empty-state'),
@@ -196,6 +216,7 @@ export const ui = {
   onboardCwd: document.getElementById('onboard-cwd'),
   onboardCwdNote: document.getElementById('onboard-cwd-note'),
   onboardDefaultCwd: document.getElementById('onboard-default-cwd'),
+  onboardPickCwd: document.getElementById('onboard-pick-cwd'),
   onboardHarnessList: document.getElementById('onboard-harness-list'),
   onboardHarnessNote: document.getElementById('onboard-harness-note'),
   onboardRedetect: document.getElementById('onboard-redetect'),
@@ -253,10 +274,12 @@ export const ui = {
   cwdLabel: document.getElementById('cwd-label'),
   composer: document.getElementById('composer'),
   attachBtn: document.getElementById('attach-btn'),
+  attachToggle: document.getElementById('attach-toggle'),
   attachPicker: document.getElementById('attach-picker'),
   attachMenu: document.getElementById('attach-menu'),
   attachInput: document.getElementById('attach-input'),
   attachDirInput: document.getElementById('attach-dir-input'),
+  composerOptions: document.getElementById('composer-options'),
   attachList: document.getElementById('attach-list'),
   synthField: document.getElementById('synth-field'),
   synthToggle: document.getElementById('synth-toggle'),
@@ -266,6 +289,7 @@ export const ui = {
   fullAccessToggle: document.getElementById('full-access-toggle'),
   roundsField: document.getElementById('rounds-field'),
   roundsInput: document.getElementById('rounds-input'),
+  roundsHint: document.getElementById('rounds-hint'),
   sendBtn: document.getElementById('send-btn'),
   sendLabel: document.getElementById('send-label'),
   boot: document.getElementById('boot'),
@@ -410,9 +434,175 @@ export const ui = {
   workspaceDialog: document.getElementById('workspace-dialog'),
   workspaceForm: document.getElementById('workspace-form'),
   wsCwd: document.getElementById('ws-cwd'),
+  wsCwdPick: document.getElementById('ws-cwd-pick'),
+  wsCwdNote: document.getElementById('ws-cwd-note'),
   wsRoots: document.getElementById('ws-roots'),
+  wsRootsPick: document.getElementById('ws-roots-pick'),
   wsNote: document.getElementById('ws-note'),
   wsSave: document.getElementById('ws-save'),
   settingsNote: document.getElementById('settings-note'),
   saveSettings: document.getElementById('save-settings'),
 };
+
+/** 舞台上的运行不属于当前所选项目时给出可见提示（R2-11）；切回「全部运行」时不提示。 */
+export function syncRunProjectNote(ctx) {
+  const { state, ui } = ctx;
+  const note = ui.runProjectNote;
+  if (!note) return;
+  const run = state.run;
+  const projectId = state.projectId || '';
+  if (!run || !projectId || (run.projectId || '') === projectId) {
+    note.hidden = true;
+    note.textContent = '';
+    return;
+  }
+  const runProject = state.projects.find((item) => item.id === run.projectId);
+  const current = state.projects.find((item) => item.id === projectId);
+  note.textContent = t('当前舞台显示的是「{runProject}」的运行，不属于所选项目「{project}」。', {
+    runProject: runProject?.name || run.projectId || t('未归属项目'),
+    project: current?.name || projectId,
+  });
+  note.hidden = false;
+}
+
+export function pathLines(value) {
+  return String(value ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** 运行目录与授权目录的关系提示：只做词法规范化后的包含判断，不声称目录真的存在或授权已通过。 */
+function syncWorkspaceValidity(ctx) {
+  const { ui, insidePath } = ctx;
+  if (!ui.wsCwdNote) return;
+  const wanted = String(ui.wsCwd?.value || '').trim();
+  const roots = pathLines(ui.wsRoots?.value);
+  const inRoot = wanted !== '' && roots.length > 0 && roots.some((root) => insidePath(wanted, root));
+  let note = '';
+  if (!wanted) note = t('留空会使用授权目录里的第一项。');
+  else if (!roots.length) note = t('还没有授权目录：先在下面填写至少一个。');
+  else if (inRoot) note = t('在授权目录内。');
+  else note = t('不在授权目录内：保存时会改用授权目录里的第一项。');
+  ui.wsCwdNote.textContent = note;
+  ui.wsCwdNote.classList.toggle('is-error', wanted !== '' && roots.length > 0 && !inRoot);
+}
+
+/** 「检查更新」区的状态文案（正常 / 错误 / 成功三种语气）。 */
+export function setUpdateNote(ctx, text, tone = '') {
+  const note = ctx.ui.updateNote;
+  note.textContent = text;
+  note.classList.toggle('is-error', tone === 'error');
+  note.classList.toggle('is-ok', tone === 'ok');
+}
+
+/** 打开「运行目录与授权目录」对话框时，把当前状态填进表单并刷新关系提示。 */
+export function fillWorkspaceForm(ctx) {
+  const { state, ui } = ctx;
+  const roots = state.settings?.workspaceRoots || [];
+  ui.wsCwd.value = state.cwd || roots[0] || '';
+  ui.wsRoots.value = roots.join('\n');
+  ui.wsNote.textContent = '';
+  for (const field of [ui.wsCwd, ui.wsRoots]) field?.removeAttribute('aria-invalid');
+  syncWorkspaceValidity(ctx);
+}
+
+export function bindWorkspacePicker(ctx) {
+  const { ui } = ctx;
+  for (const field of [ui.wsCwd, ui.wsRoots]) {
+    field?.addEventListener('input', () => syncWorkspaceValidity(ctx));
+  }
+  if (!canPickDirectory()) return;
+  if (ui.wsCwdPick) ui.wsCwdPick.hidden = false;
+  if (ui.wsRootsPick) ui.wsRootsPick.hidden = false;
+  const report = (error) => ctx.notify(ctx.errorText(error) || String(error), 'error');
+
+  ui.wsCwdPick?.addEventListener('click', async () => {
+    try {
+      const dir = await pickDirectory();
+      if (!dir) return;
+      ui.wsCwd.value = dir;
+      syncWorkspaceValidity(ctx);
+    } catch (error) {
+      report(error);
+    }
+  });
+
+  // 授权目录：只把选中的目录追加进文本框，点「保存」并经过服务端校验才算数。
+  ui.wsRootsPick?.addEventListener('click', async () => {
+    try {
+      const dir = await pickDirectory();
+      if (!dir) return;
+      const lines = pathLines(ui.wsRoots.value);
+      if (!lines.includes(dir)) lines.push(dir);
+      if (lines.length > 8) {
+        ui.wsNote.textContent = t('授权目录最多 8 个。');
+        return;
+      }
+      ui.wsRoots.value = lines.join('\n');
+      syncWorkspaceValidity(ctx);
+    } catch (error) {
+      report(error);
+    }
+  });
+}
+
+/** 运行工具栏「更多」菜单（续跑 / 存为模板 / 分支 / 导出）：打开、点外部收起、Esc 还焦点。 */
+export function bindRunMoreMenu() {
+  const more = ui.runMore;
+  const btn = ui.runMoreBtn;
+  const menu = ui.runMoreMenu;
+  if (!more || !btn || !menu) return;
+  const items = () => [...menu.querySelectorAll('button:not([hidden]):not([disabled])')];
+  const setOpen = (open) => {
+    if (open && more.hidden) return;
+    menu.hidden = !open;
+    more.classList.toggle('is-open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) items()[0]?.focus();
+  };
+  const moveFocus = (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const list = items();
+    if (!list.length) return;
+    event.preventDefault();
+    const current = list.indexOf(document.activeElement);
+    let next = current;
+    if (event.key === 'ArrowDown') next = (current + 1) % list.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + list.length) % list.length;
+    else if (event.key === 'Home') next = 0;
+    else next = list.length - 1;
+    list[next].focus();
+  };
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    setOpen(menu.hidden !== false);
+  });
+  btn.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' && menu.hidden !== false) {
+      event.preventDefault();
+      setOpen(true);
+    }
+  });
+  menu.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('button')) setOpen(false);
+  });
+  // R2-17：role=menu 的键盘模型——方向键/Home/End 在可见菜单项间循环。
+  menu.addEventListener('keydown', moveFocus);
+  // Tab 或点击把焦点移出菜单区域时收起；移回触发按钮则保持打开。
+  more.addEventListener('focusout', (event) => {
+    if (menu.hidden !== false) return;
+    if (event.relatedTarget instanceof Node && more.contains(event.relatedTarget)) return;
+    setOpen(false);
+  });
+  document.addEventListener('click', (event) => {
+    if (!(event.target instanceof Node && more.contains(event.target))) setOpen(false);
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && menu.hidden === false) {
+      setOpen(false);
+      btn.focus();
+    }
+  });
+  window.addEventListener('blur', () => setOpen(false));
+}

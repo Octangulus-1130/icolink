@@ -789,3 +789,18 @@ test('A-406 检查点裁剪：受保护项占用预算，总量不超上限', (t
   assert.notEqual(checkpoints.read('run_budget4'), null, '受保护项必须留下');
   assert.equal(checkpoints.list().length, 2, '总量应回到上限');
 });
+
+test('恢复计划：每一条原因都带稳定 code 与参数（A-10 收尾）', () => {
+  const allDone = planRecovery(checkpoint([task('a', 'COMPLETED')]));
+  assert.equal(allDone.reasonCode, 'recovery_nothing_to_resume');
+  const pending = planRecovery(checkpoint([task('a', 'COMPLETED'), task('b', 'PENDING')]));
+  assert.equal(pending.reasonCode, 'recovery_resume_pending');
+  assert.deepEqual(pending.reasonParams, { total: 1, pending: 1 });
+  const unsafe = planRecovery(checkpoint([task('a', 'RUNNING')]));
+  assert.equal(unsafe.reasonCode, 'recovery_unsafe_tasks');
+  assert.deepEqual(unsafe.reasonParams, { tasks: ['a'] });
+  const attempts = planRecovery(checkpoint([task('a', 'COMPLETED'), task('b', 'PENDING')]), {
+    maxAutoAttempts: 1,
+  });
+  assert.equal(attempts.reasonCode, 'recovery_resume_pending', '首次恢复未达上限');
+});

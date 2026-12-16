@@ -9,6 +9,7 @@
 
 import { HttpError } from '../security.js';
 import { STATES, isTerminal } from '../status.js';
+import { notePatch } from '../note-parts.js';
 
 const POLL_MS = 250;
 const TIMEOUT_MS = 30 * 60 * 1000;
@@ -23,7 +24,11 @@ export async function awaitDependencies({ runId, dependsOn, store }) {
   const deadline = Date.now() + TIMEOUT_MS;
   const ids = dependsOn.map((item) => item.runId);
   store.updateRun(runId, {
-    note: `等待 ${ids.length} 个依赖运行结束：${ids.join('、')}`.slice(0, 400),
+    ...notePatch(
+      'dependencies_waiting',
+      { count: ids.length, ids: ids.slice(0, 12) },
+      `等待 ${ids.length} 个依赖运行结束：${ids.join('、')}`.slice(0, 400),
+    ),
   });
   for (const dep of dependsOn) {
     for (;;) {

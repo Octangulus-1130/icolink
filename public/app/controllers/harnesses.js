@@ -10,6 +10,7 @@
    因为执行者列表、运行详情都要用同一份查找。 */
 
 import { t } from '../../i18n.js';
+import { missingHintText } from '../format.js';
 
 export function createHarnessesController(ctx) {
   return {
@@ -25,6 +26,12 @@ function setAddNote(ctx, text, isError) {
   const { ui } = ctx;
   ui.addNote.textContent = text;
   ui.addNote.classList.toggle('is-error', Boolean(isError));
+  // 错误同时标到两个必填框上（R2-21）：读屏聚焦输入框时会报 invalid。
+  for (const field of [ui.addName, ui.addCommand]) {
+    if (!field) continue;
+    if (isError) field.setAttribute('aria-invalid', 'true');
+    else field.removeAttribute('aria-invalid');
+  }
 }
 
 function openAdd(ctx) {
@@ -47,6 +54,9 @@ function closeAdd(ctx) {
 async function addCustomHarness(ctx) {
   const { request, ui, state, notify, errorText, refreshState, renderHarnesses, refreshComposer, clampInt } =
     ctx;
+  // Enter 处理器直接调这里、绕过了按钮的 disabled（R2-07）：请求在途时重入直接返回，
+  // 不能靠浏览器拦截点击来防重复提交。
+  if (ui.addSubmit.disabled) return;
   const name = ui.addName.value.trim();
   const command = ui.addCommand.value.trim();
   const rawArgs = ui.addArgs.value.trim();
@@ -299,15 +309,8 @@ function syncEnvWarnings(ctx) {
     : '';
 }
 
-function renderHarnessDetail(ctx) {
-  const { state, ui, harnessById, trimVersion, modelLabel } = ctx;
-  const harness = harnessById(state.detailId);
-  if (!harness) return;
-
-  ui.hdTile.textContent = harness.monogram || String(harness.name || '?').slice(0, 2);
-  ui.hdTitle.textContent = harness.name;
-  ui.hdSub.textContent = harness.custom ? t('自定义') : t('内置预设');
-
+function renderHarnessStatus(ctx, harness) {
+  const { ui, trimVersion, modelLabel } = ctx;
   const available = harness.detected && harness.probeOk !== false;
   const statusText = !harness.detected ? t('未安装') : harness.probeOk === false ? t('自检失败') : t('可用');
   const location = harness.resolvedEntry
@@ -319,13 +322,17 @@ function renderHarnessDetail(ctx) {
     location,
   ];
   if (harness.installRoot) rows.push(statusRow(ctx, t('安装位置'), harness.installRoot));
-  if (harness.missingHint) rows.push(statusRow(ctx, t('说明'), t(harness.missingHint)));
+  const missingHint = missingHintText(harness);
+  if (missingHint) rows.push(statusRow(ctx, t('说明'), missingHint));
   // 「获取当前使用的模型名称」的落点：能确定就写出来，确定不了就明说
   // 由 Harness 自己决定，而不是含糊地显示成「默认模型」。
   rows.push(statusRow(ctx, t('当前模型'), modelLabel(harness), harness.model ? 'ok' : undefined));
   ui.hdStatus.replaceChildren(...rows);
   renderHarnessAuth(ctx, harness);
+}
 
+function renderHarnessLaunchFields(ctx, harness) {
+  const { ui } = ctx;
   ui.hdCommand.value = harness.commandTemplate || harness.command || '';
   ui.hdArgs.value = formatArgTemplate(harness.argTemplate || harness.args);
   ui.hdPromptMode.value = harness.promptTransport === 'stdin' ? 'stdin' : 'argv';
@@ -335,7 +342,10 @@ function renderHarnessDetail(ctx) {
   ui.hdEnvBlocked.value = (Array.isArray(harness.envBlocked) ? harness.envBlocked : []).join('\n');
   syncEnvWarnings(ctx);
   ui.hdTimeout.value = String(Math.round(Number(harness.timeoutMs || 300_000) / 1000));
+}
 
+function renderHarnessModel(ctx, harness) {
+  const { state, ui } = ctx;
   // 模型：以前只在参数里出现 {model} 时才显示，导致 WorkBuddy / DSH 这类
   // 靠自身配置选模型的 Harness 里，用户根本找不到「当前用哪个模型」。
   // 现在恒常显示，能不能改由 modelApplies 决定。
@@ -362,23 +372,25 @@ function renderHarnessDetail(ctx) {
     fillModelSelect(ui, [], '');
     syncModelManual(ui);
   }
+}
 
+function renderHarnessBaseUrl(ctx, harness) {
+  const { ui } = ctx;
   ui.hdBaseUrl.value = harness.baseUrl || '';
   ui.hdBaseUrlField.hidden = !harness.baseUrlEnv;
   // 说清这个地址是怎么进到 CLI 里的。用户不需要知道细节，但需要知道
   // 「填了会不会生效」——上一版就是因为只走环境变量而自建 provider 不读它。
-  if (ui.hdBaseUrlNote) {
-    if (harness.baseUrlVia === 'provider-overlay') {
-      ui.hdBaseUrlNote.textContent = t('会写进它当前使用的 provider；换 provider 也照样生效。');
-    } else if (harness.baseUrlVia === 'env') {
-      ui.hdBaseUrlNote.textContent = t('通过环境变量 {name} 传给 CLI。', { name: harness.baseUrlEnv });
-    } else {
-      ui.hdBaseUrlNote.textContent = '';
-    }
+  if (!ui.hdBaseUrlNote) return;
+  if (harness.baseUrlVia === 'provider-overlay') {
+    ui.hdBaseUrlNote.textContent = t('会写进它当前使用的 provider；换 provider 也照样生效。');
+  } else if (harness.baseUrlVia === 'env') {
+    ui.hdBaseUrlNote.textContent = t('通过环境变量 {name} 传给 CLI。', { name: harness.baseUrlEnv });
+  } else {
+    ui.hdBaseUrlNote.textContent = '';
   }
-  // 转译开关只在协议对得上时出现；其余情况连这个框都不用显示。
-  ui.hdBridgeField.hidden = !harness.bridgeApplies;
-  ui.hdBridgeMode.value = harness.bridgeMode || 'auto';
+}
+
+function harnessBridgeHint(harness, state) {
   // 只在勾了转译、但转译层没起来的时候说一句；正常状态不必解释。
   // 转译只在「CLI 发 Anthropic、目标只收 OpenAI」时才有意义。dsh 的地址是
   // 写进 provider 的，而自建 provider 多半本来就是 OpenAI 形状——这时勾上
@@ -386,20 +398,40 @@ function renderHarnessDetail(ctx) {
   // 把「为什么自动开/关」写出来：只给一个开关，用户没法判断它是不是对的。
   const reason = harness.bridgeReason || '';
   const mode = harness.bridgeMode || 'auto';
-  let bridgeHint = '';
-  if (mode === 'on') bridgeHint = t('已强制开启。');
-  else if (mode === 'off') bridgeHint = t('已强制关闭。');
-  else if (reason === 'mismatch') bridgeHint = t('自动开启：provider 发 Anthropic，端点只收 OpenAI。');
-  else if (reason === 'matched') bridgeHint = t('自动关闭：两边协议一致。');
-  else if (reason === 'mismatch_reverse')
-    bridgeHint = t('自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。');
-  else if (reason === 'unknown') bridgeHint = t('判断不出端点协议，默认关闭；确有必要再手动开启。');
-  else if (reason === 'no_url') bridgeHint = t('先填接口地址，才能判断要不要转译。');
+  let hint = '';
+  if (mode === 'on') hint = t('已强制开启。');
+  else if (mode === 'off') hint = t('已强制关闭。');
+  else if (reason === 'mismatch') hint = t('自动开启：provider 发 Anthropic，端点只收 OpenAI。');
+  else if (reason === 'matched') hint = t('自动关闭：两边协议一致。');
+  else if (reason === 'mismatch_reverse') {
+    hint = t('自动开启：provider 发 OpenAI，端点只收 Anthropic（反向转译）。');
+  } else if (reason === 'unknown') {
+    hint = t('判断不出端点协议，默认关闭；确有必要再手动开启。');
+  } else if (reason === 'no_url') hint = t('先填接口地址，才能判断要不要转译。');
   if (harness.bridge && state.bridge && state.bridge.running === false) {
-    bridgeHint = t('转译层没有启动，请求直接发出。');
+    hint = t('转译层没有启动，请求直接发出。');
   }
-  ui.hdBridgeNote.textContent = bridgeHint;
+  return hint;
+}
+
+function renderHarnessDetail(ctx) {
+  const { state, ui, harnessById } = ctx;
+  const harness = harnessById(state.detailId);
+  if (!harness) return;
+
+  ui.hdTile.textContent = harness.monogram || String(harness.name || '?').slice(0, 2);
+  ui.hdTitle.textContent = harness.name;
+  ui.hdSub.textContent = harness.custom ? t('自定义') : t('内置预设');
+  renderHarnessStatus(ctx, harness);
+  renderHarnessLaunchFields(ctx, harness);
+  renderHarnessModel(ctx, harness);
+  renderHarnessBaseUrl(ctx, harness);
+  // 转译开关只在协议对得上时出现；其余情况连这个框都不用显示。
+  ui.hdBridgeField.hidden = !harness.bridgeApplies;
+  ui.hdBridgeMode.value = harness.bridgeMode || 'auto';
+  ui.hdBridgeNote.textContent = harnessBridgeHint(harness, state);
   ui.hdNote.textContent = '';
+  for (const field of [ui.hdCommand, ui.hdArgs]) field?.removeAttribute('aria-invalid');
   ui.hdRemove.hidden = !harness.custom;
   // 自定义 Harness 的配置本身就是原值，没有「覆盖层」可清。
   ui.hdReset.hidden = Boolean(harness.custom) || !harness.launchOverridden;
@@ -565,8 +597,10 @@ async function saveHarnessDetail(ctx) {
   const harness = harnessById(state.detailId);
   if (!harness) return;
   const command = ui.hdCommand.value.trim();
+  for (const field of [ui.hdCommand, ui.hdArgs]) field?.removeAttribute('aria-invalid');
   if (!command) {
     ui.hdNote.textContent = t('启动命令不能为空。');
+    ui.hdCommand.setAttribute('aria-invalid', 'true');
     return;
   }
   // 服务端会丢掉带引号的参数（cmd 命令行里没法安全转义）。
@@ -579,6 +613,7 @@ async function saveHarnessDetail(ctx) {
     ui.hdNote.textContent = t('参数里不能带双引号；要传空参数就单独写一行 "" 。问题行：{line}', {
       line: suspicious,
     });
+    ui.hdArgs.setAttribute('aria-invalid', 'true');
     return;
   }
   const args = parseArgTemplate(ui.hdArgs.value);
@@ -703,7 +738,7 @@ async function recheckHarness(ctx) {
   ui.hdRecheck.disabled = true;
   ui.hdNote.textContent = '';
   try {
-    const data = await request('/api/detect', { method: 'POST' });
+    const data = await request('/api/detect', { method: 'POST', timeout: 120_000 });
     state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
     pruneSelection();
     renderHarnesses();
@@ -781,7 +816,8 @@ function bind(ctx) {
   ui.addDialog.addEventListener('close', () => setAddNote(ctx, '', false));
   for (const field of [ui.addName, ui.addCommand, ui.addArgs]) {
     field.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter') return;
+      // 输入法选词的回车不是提交（与输入框 Enter 发送同一规则）。
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       addCustomHarness(ctx);
     });

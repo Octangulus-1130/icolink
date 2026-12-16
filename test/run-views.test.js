@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildTaskRows, buildTimelineRows, mergeTimelineRows, overviewCounts } from '../public/run-views.js';
+import {
+  buildTaskRows,
+  buildTimelineRows,
+  mergeTimelineRows,
+  overviewCounts,
+  overviewStats,
+  overviewBuckets,
+  OVERVIEW_KIND_TEXT,
+} from '../public/run-views.js';
 
 /**
  * C03-2：运行详情从「只有对话」扩成任务视图与时间线。
@@ -308,4 +316,26 @@ test('UI-04 条件分支跳过：COMPLETED + skipped 必须进跳过桶', () => 
     counts.done + counts.failed + counts.skipped + counts.blocked + counts.active + counts.other,
     counts.total,
   );
+});
+
+test('UI-04 概况统计与堆叠段：只输出非零项、顺序固定、总数恒在', () => {
+  const counts = { done: 2, failed: 1, skipped: 0, blocked: 0, active: 1, waiting: 1, other: 0, total: 4 };
+  assert.deepEqual(overviewStats(counts), [
+    { kind: 'ok', value: 2 },
+    { kind: 'failed', value: 1 },
+    { kind: 'active', value: 1 },
+    { kind: 'total', value: 4 },
+  ]);
+  assert.deepEqual(overviewBuckets(counts), [
+    { kind: 'ok', value: 2 },
+    { kind: 'failed', value: 1 },
+    { kind: 'active', value: 1 },
+  ]);
+  // 每个 kind 都能在文案表里查到：界面按当前语言 t()，不能漏键。
+  for (const { kind } of overviewStats(counts)) assert.ok(OVERVIEW_KIND_TEXT[kind]);
+  for (const { kind } of overviewBuckets(counts)) assert.ok(OVERVIEW_KIND_TEXT[kind]);
+
+  const empty = overviewCounts([]);
+  assert.deepEqual(overviewStats(empty), [{ kind: 'total', value: 0 }]);
+  assert.deepEqual(overviewBuckets(empty), []);
 });

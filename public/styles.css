@@ -49,6 +49,9 @@
      --accent-weak 染过的行上掉到 4.21:1），深色下更差：3.46:1 / 2.69:1。
      这里压深一点点，浅色全场景 4.63:1 起步，肉眼看不出和 --accent 的差别。 */
   --accent-text: #0060c0;
+  /* 键盘焦点环专用的颜色。浅色下与 --accent 相同（对白底 5.57:1）；深色下
+     单独提亮，避免 #1a6fd0 对 --surface-2 只有 3.03:1 的临界余量（R2-20）。 */
+  --focus-ring: #0066cc;
 
   --ok: #0e7a3c;
   --warn: #8a5200;
@@ -148,6 +151,8 @@
     --on-accent: #ffffff;
     /* 深色下 --accent 当文字只有 3.64:1，压不住深底，文字用这一档亮蓝。 */
     --accent-text: #6bb4ff;
+    /* 深色焦点环：对 #212125 8.85:1、对 #26262b 8.30:1、对 #161619 9.96:1。 */
+    --focus-ring: #8ec5ff;
 
     --ok: #4cd07d;
     --warn: #ffb340;
@@ -195,6 +200,8 @@
   --on-accent: #ffffff;
   /* 深色下 --accent 当文字只有 3.64:1，压不住深底，文字用这一档亮蓝。 */
   --accent-text: #6bb4ff;
+  /* 深色焦点环：对 #212125 8.85:1、对 #26262b 8.30:1、对 #161619 9.96:1。 */
+  --focus-ring: #8ec5ff;
 
   --ok: #4cd07d;
   --warn: #ffb340;
@@ -294,7 +301,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-xs);
 }
@@ -529,7 +536,7 @@ body {
   background: transparent;
 }
 .icon-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .icon-btn .ico {
@@ -634,7 +641,7 @@ body {
   cursor: pointer;
 }
 .harness-main:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -670,7 +677,7 @@ body {
   opacity: 1;
 }
 .harness input:focus-visible + .box {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .harness input:disabled + .box {
@@ -915,6 +922,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* 项目归属提示（R2-11）：舞台还停在别的项目的运行时，明确说出来而不是静默混用。 */
+.titles .run-project-note {
+  font-size: var(--text-xs);
+  color: var(--warn);
+}
+
 /* 预算条（O-210）。只在设了上限时出现，所以它可以占一行而不显得空。
    颜色只区分三种「需要人看一眼」的状态：正常不抢注意力，接近上限提醒，
    超了与未知都要显眼——尤其未知，它不是「没问题」。 */
@@ -996,6 +1009,28 @@ body {
 
 /* ── 舞台 ───────────────────────────────────────────────── */
 
+/* 跳到主内容的链接（C-07）：平时藏在视口上方，键盘聚焦时才露出来。
+   放在 .window 内，启动页（window[hidden]）期间不会出现在 Tab 顺序里。 */
+.skip-link {
+  position: fixed;
+  top: -64px;
+  left: 12px;
+  z-index: 100;
+  padding: 8px 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  color: var(--content);
+  font-size: var(--text-sm);
+  text-decoration: none;
+  box-shadow: var(--shadow-raised);
+}
+.skip-link:focus {
+  top: 10px;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 .stage {
   flex: 1;
   min-height: 0;
@@ -1003,6 +1038,11 @@ body {
   flex-direction: column;
   gap: var(--space-5);
   padding: 14px;
+}
+/* skip link 的落点：程序化聚焦不需要再画一圈大轮廓。 */
+.stage:focus,
+.view:focus {
+  outline: none;
 }
 
 .channels {
@@ -1277,7 +1317,7 @@ body {
   background: var(--surface-2);
 }
 .artifact.is-openable:focus-visible {
-  outline: 2px solid var(--accent, currentColor);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -1864,7 +1904,7 @@ body {
   height: 100%;
 }
 .ro-seg:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .ro-seg-ok {
@@ -2025,7 +2065,7 @@ body {
   border-color: var(--accent, currentColor);
 }
 .attach-chip.is-openable:focus-visible {
-  outline: 2px solid var(--accent, currentColor);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 /* 「未提取 / 超时」这类状态用中性色：它们是事实，不是错误警报。 */
@@ -2091,6 +2131,22 @@ body {
   align-items: center;
   gap: var(--space-3);
   margin-left: auto;
+}
+
+/* 发送范围提示（R2-33）：放在发送按钮左侧，字号比正文小一号，不抢注意力但始终可见。 */
+.send-scope {
+  max-width: 230px;
+  font-size: var(--text-xs);
+  color: var(--content-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .send-scope {
+    max-width: 96px;
+  }
 }
 
 .pill {
@@ -2227,7 +2283,7 @@ body {
   transform: rotate(-45deg) translateY(-1px);
 }
 .check input:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -2328,7 +2384,7 @@ body {
   transform: translateY(0.5px);
 }
 .btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .btn:disabled {
@@ -2497,7 +2553,8 @@ body {
   padding: 14px 12px 14px 18px;
   border-bottom: 1px solid var(--separator);
 }
-.sheet-head h2 {
+.sheet-head h2,
+.sheet-head h1 {
   margin: 0;
   font-size: var(--text-lg);
   font-weight: 600;
@@ -2830,7 +2887,7 @@ body {
 .field input:focus,
 .field select:focus,
 .field textarea:focus {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 0;
   border-color: transparent;
 }
@@ -2950,15 +3007,12 @@ body {
   .titles p {
     display: none;
   }
-  /* 这里原来藏着 .chip：那会儿它挂在工具栏上，窗口一窄就跟运行控制抢地方。
-     现在它跟着侧栏抬头走，侧栏窄屏是 280px 的浮层，标题 + 计数 + 两个图标
-     完全放得下，再藏就把唯一的选中反馈藏没了。 */
-  .composer-left .check span {
-    display: none;
-  }
-  /* 窄屏只剩控件本身：说明性的字一藏，一行还放得下轮数和汇总者。 */
-  .picker > span {
-    display: none;
+  /* 输入区的「结束后汇总」「汇总者」「本次完全访问」标签在窄屏不再隐藏：
+     只剩一个勾选框和一个只写着「自动」的下拉，用户不知道自己在选什么。
+     放不下就让它换行——.composer-left 本来就是 flex-wrap: wrap。 */
+  .composer-options {
+    padding: 4px 10px 0;
+    row-gap: var(--space-2);
   }
   .field-row {
     flex-direction: column;
@@ -3359,7 +3413,7 @@ body.is-app .win-controls {
   background: var(--track);
 }
 .win-btn:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -3px;
 }
 
@@ -3550,7 +3604,7 @@ body.is-maximized #win-max .ico-restore {
   font-size: var(--text-sm);
 }
 .project-select:focus-visible {
-  outline: 2px solid var(--accent, currentColor);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 
@@ -4557,7 +4611,7 @@ body.is-maximized #win-max .ico-restore {
   color: var(--content);
 }
 .nav-item:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .nav-item[aria-current='page'] {
@@ -4677,6 +4731,7 @@ body[data-view='triggers'] .toolbar {
   padding: 14px 16px 12px;
   border-bottom: 1px solid var(--separator);
 }
+.trg-head-text h1,
 .trg-head-text h2 {
   margin: 0;
   font-size: var(--text-xl);
@@ -4796,7 +4851,7 @@ body[data-view='triggers'] .toolbar {
 .trg-form .field input:focus-visible,
 .trg-form .field select:focus-visible,
 .trg-form .field textarea:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .field-wide {
@@ -5112,7 +5167,7 @@ body[data-view='triggers'] .toolbar {
 .wiz-step .field input:focus-visible,
 .wiz-step .field select:focus-visible,
 .wiz-step .field textarea:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .wiz-cards {
@@ -5155,7 +5210,7 @@ body[data-view='triggers'] .toolbar {
   background: var(--accent-weak);
 }
 .wiz-card:focus-within {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .wiz-advanced {
@@ -5326,7 +5381,7 @@ body[data-view='triggers'] .toolbar {
   background: var(--hover);
 }
 .trg-item:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 .trg-item.is-current {
@@ -5430,7 +5485,7 @@ body[data-view='triggers'] .toolbar {
   font-weight: 600;
 }
 .sheet-tab:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
   border-radius: var(--radius-xs);
 }
@@ -5934,7 +5989,7 @@ body[data-view='triggers'] .toolbar {
   font-size: var(--text-sm);
 }
 .wf-search input:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 .wf-search-count {
@@ -6247,6 +6302,306 @@ body[data-view='triggers'] .toolbar {
 /* 键盘焦点（C04-1）：画布节点与端口都要看得出当前在哪。 */
 .wf-node:focus-visible,
 .wf-port:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* ── 输入区：执行选项与「目录 / 附件 / 发送」上下文行分层（C03） ── */
+.composer-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: 2px 12px 0;
+  color: var(--content-3);
+}
+.composer-options[hidden] {
+  display: none;
+}
+.options-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--content-3);
+  user-select: none;
+}
+.rounds-hint {
+  font-size: var(--text-xs);
+  color: var(--content-3);
+  white-space: nowrap;
+}
+.rounds-hint.is-error {
+  color: var(--err);
+  font-weight: 600;
+}
+.rounds input[aria-invalid='true'] {
+  border-color: var(--err);
+}
+.attach-picker {
+  align-items: center;
+}
+.attach-toggle {
+  padding: 0 5px;
+  margin-left: -4px;
+}
+.attach-toggle .caret {
+  margin-left: 0;
+}
+
+/* ── 第 4 批：信息架构（侧栏折叠 / 空状态 / 运行工具栏 / 工作流面板） ── */
+.session-setup {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.session-setup:not([open]) {
+  flex: none;
+}
+.setup-summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 9px 14px 3px 12px;
+  font-size: var(--text-xs);
+  color: var(--content-3);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.setup-summary::-webkit-details-marker {
+  display: none;
+}
+.setup-caret {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  opacity: 0.7;
+  transform: rotate(0deg);
+  transition: transform 120ms ease;
+}
+.session-setup[open] .setup-caret {
+  transform: rotate(90deg);
+}
+.setup-title {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.setup-summary:hover .setup-title {
+  color: var(--content-2);
+}
+.setup-brief {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--content-2);
+}
+.session-setup > .sidebar-section {
+  padding-top: 4px;
+}
+
+.empty {
+  justify-content: center;
+  padding: 24px 24px 32px;
+}
+.empty-guide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 520px;
+}
+.empty h2.empty-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.empty-steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+.empty-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--text-md);
+  line-height: 1.5;
+  color: var(--content-2);
+}
+.empty-step-n {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  border-radius: 50%;
+  background: var(--track);
+  color: var(--content-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+.empty .empty-mode-line {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  max-width: none;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--content-3);
+}
+.empty-mode-tag {
+  font-size: var(--text-xs);
+}
+.empty .empty-mode-name {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--content);
+}
+.empty .empty-mode-desc {
+  color: var(--content-3);
+}
+
+.toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.toolbar-group:empty {
+  display: none;
+}
+.toolbar-more {
+  position: relative;
+  display: inline-flex;
+}
+.toolbar-more[hidden] {
+  display: none;
+}
+.toolbar-more .caret {
+  width: 11px;
+  height: 11px;
+  opacity: 0.7;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+.toolbar-more.is-open .caret {
+  transform: rotate(-90deg);
+}
+.toolbar-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  min-width: 176px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  box-shadow: var(--shadow-window);
+}
+.toolbar-menu[hidden] {
+  display: none;
+}
+.toolbar-menu .btn {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+}
+.toolbar-menu .btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.toolbar-actions .toolbar-menu .btn > span:not(.count) {
+  display: inline;
+}
+.btn-stop {
+  color: var(--err);
+  border-color: color-mix(in srgb, var(--err) 42%, var(--separator-strong));
+}
+.btn-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 9%, transparent);
+}
+.btn-danger-quiet {
+  color: var(--err);
+}
+.btn-danger-quiet:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 9%, transparent);
+  border-color: color-mix(in srgb, var(--err) 35%, var(--separator-strong));
+}
+
+.trg-enabled-note {
+  margin: 0 0 0 2px;
+  font-size: var(--text-xs);
+  color: var(--content-3);
+}
+
+.wf-inspector {
+  width: 264px;
+  padding: 0 0 18px;
+}
+.wf-inspector[hidden],
+.view-workflows.is-inspector-hidden .wf-inspector {
+  display: none;
+}
+.wf-inspector-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  padding: 8px 10px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--separator);
+}
+.wf-inspector-tab {
+  flex: 1 1 0;
+  padding: 7px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  background: transparent;
+  color: var(--content-3);
+  font: var(--text-sm) / 1.2 var(--font-ui);
+  cursor: pointer;
+}
+.wf-inspector-tab:hover:not(:disabled) {
+  color: var(--content);
+  background: var(--hover);
+}
+.wf-inspector-tab.is-active {
+  color: var(--content);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+.wf-inspector-tab:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.wf-inspector-body {
+  padding: 12px 14px 0;
+}
+@media (max-width: 900px) {
+  .wf-inspector {
+    width: auto;
+  }
+}
+
+/* ── 第 5 批：操作状态（aria-busy）统一反馈 ── */
+.btn[aria-busy='true'],
+.icon-btn[aria-busy='true'] {
+  cursor: progress;
 }

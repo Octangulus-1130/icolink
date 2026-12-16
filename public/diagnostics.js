@@ -88,5 +88,8 @@ export function explainFailure(failure, fallbackText = '') {
 /** 给任务行用的一行摘要：标题 + 原因，原文留在 title 属性里。 */
 export function shortFailureText(failure, fallbackText = '') {
   const info = explainFailure(failure, fallbackText);
-  return info.raw && info.raw !== info.title ? `${info.title} · ${info.raw}` : info.title;
+  // 分类结论是服务端下发的固定短句，走 EN 表翻译；没有 reason 的旧记录才回落到原文。
+  const reasonRaw = failure?.reason || (failure?.kind ? '' : fallbackText);
+  const reason = reasonRaw ? t(reasonRaw) : '';
+  return reason && reason !== info.title ? `${info.title} · ${reason}` : info.title;
 }

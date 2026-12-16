@@ -7,6 +7,7 @@
  */
 
 import { t } from './i18n.js';
+import { openSheet } from './app/dom.js';
 
 let pending = null;
 
@@ -45,7 +46,7 @@ export function askUnsaved({ title, message, saveLabel } = {}) {
     if (typeof ui.dialog.showModal === 'function') {
       // 第二个请求到来时对话框可能已经开着：showModal 对已打开的 dialog 会抛
       // InvalidStateError，内容已经换好，保持打开即可。
-      if (!ui.dialog.open) ui.dialog.showModal();
+      openSheet(ui.dialog);
     } else {
       ui.dialog.setAttribute('open', '');
     }
@@ -60,6 +61,24 @@ function finish(choice) {
   if (typeof ui.dialog?.close === 'function') ui.dialog.close();
   else ui.dialog?.removeAttribute('open');
   resolve(choice);
+}
+
+/**
+ * 会整页重载的操作（切换语言，R2-15）之前：当前视图有未保存修改时先走同一套三选一。
+ * 返回 true 表示可以继续（已保存、已放弃或本来就没有改动）；false 表示用户取消或保存失败。
+ * 「放弃」重新拉取失败会向上抛，由调用方显示原因并中止。
+ */
+export async function confirmReloadDiscard(guard) {
+  if (!guard?.isDirty?.()) return true;
+  const choice = await askUnsaved({
+    title: t('有未保存的修改'),
+    message: t('切换语言会重新加载界面，当前视图未保存的修改会丢失。'),
+    saveLabel: t('保存并继续'),
+  });
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return (await guard.saveNow?.()) === true;
+  await guard.discard?.();
+  return true;
 }
 
 /** 在启动时绑一次：按钮与 Esc（dialog 的 cancel 事件）。 */

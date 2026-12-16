@@ -12,11 +12,26 @@ import { askConfirm } from '../confirm.js';
 import { field, h, selectOf } from './fields.js';
 import { computeStatus } from './status.js';
 import { footerState } from './footer-state.js';
+import { openSheet } from '../app/dom.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 
+/** 保存 / 运行 / 预演按钮的忙态：在途时禁用并标 aria-busy，避免连点（R2-04）。 */
+function syncBusy(ctx) {
+  const { dom, state } = ctx;
+  const mark = (button, busy) => {
+    if (!button) return;
+    button.disabled = busy;
+    button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  };
+  mark(dom.save, state.saving);
+  mark(dom.run, state.runPending);
+  mark(dom.preview, state.previewPending);
+}
+
 async function save(ctx, { silent = false } = {}) {
-  const { state, request, notify, t, loadTemplates, render, renderProblems } = ctx;
+  const { state, request, notify, errorText, t, loadTemplates, render, renderProblems } = ctx;
+  if (state.saving) return false;
   if (!state.current) return false;
   if (!String(state.current.name || '').trim()) {
     notify(t('模板需要一个名字'), 'error');
@@ -37,6 +52,9 @@ async function save(ctx, { silent = false } = {}) {
     promptTemplate: state.current.promptTemplate || '',
     graph: { tasks: nodesToTasks(state.nodes) },
   };
+  // 新建模板的 POST 在途时再点一次会生成两份同名模板：入口先拿锁（R2-04）。
+  state.saving = true;
+  syncBusy(ctx);
   try {
     const data = state.current.id
       ? await request(`/api/workflows/${state.current.id}`, { method: 'PATCH', body: payload })
@@ -49,8 +67,11 @@ async function save(ctx, { silent = false } = {}) {
     if (!silent) notify(t('已保存'));
     return true;
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
     return false;
+  } finally {
+    state.saving = false;
+    syncBusy(ctx);
   }
 }
 
@@ -58,10 +79,13 @@ function askParams(ctx, params) {
   const { t } = ctx;
   return new Promise((resolve) => {
     const dialog = h('dialog', 'sheet wf-param-dialog');
+    dialog.setAttribute('aria-labelledby', 'wf-param-title');
     const inner = h('div', 'sheet-inner');
     const head = h('header', 'sheet-head');
     const headText = h('div', 'sheet-head-text');
-    headText.append(h('h2', '', t('运行参数')));
+    const title = h('h2', '', t('运行参数'));
+    title.id = 'wf-param-title';
+    headText.append(title);
     headText.append(h('p', 'sheet-sub', t('这些值会替换模板里的 {{参数名}}。')));
     head.append(headText);
     const closeBtn = h('button', 'icon-btn', '×');
@@ -127,16 +151,23 @@ function askParams(ctx, params) {
       resolve(result);
     });
     document.body.append(dialog);
-    dialog.showModal();
+    openSheet(dialog);
   });
 }
 
 function startPolling(ctx, runId) {
-  const { state, request, notify, loadTemplates, renderCanvas } = ctx;
+  const { state, request, notify, errorText, loadTemplates, renderCanvas } = ctx;
   stopPolling(ctx);
+  const seq = (state.pollSeq += 1);
+  let busy = false;
   const tick = async () => {
+    // 一次只允许一个请求在飞：1.4 秒的间隔里上一次还没回来就跳过这一拍。
+    if (busy) return;
+    busy = true;
     try {
       const data = await request(`/api/runs/${runId}`);
+      // 期间切了模板、离开了视图或发起了重跑：这份快照已经不属于当前视图。
+      if (seq !== state.pollSeq) return;
       state.run = data.run;
       state.status = computeStatus(state.nodes, data.run);
       if (!state.dragging) renderCanvas();
@@ -146,10 +177,15 @@ function startPolling(ctx, runId) {
         await loadTemplates();
       }
     } catch (error) {
+      if (seq !== state.pollSeq) return;
       stopPolling(ctx);
       // 服务端的错误文本始终是中文，不随界面语言变；用文本判断「运行被清理」
       // 比拿本地的「找不到」文案去比更可靠。
-      if (!String(error.message || '').includes('找不到')) notify(error.message, 'error');
+      if (!String(error.serverMessage || error.message || '').includes('找不到')) {
+        notify(errorText(error), 'error');
+      }
+    } finally {
+      busy = false;
     }
   };
   tick();
@@ -160,6 +196,16 @@ function stopPolling(ctx) {
   const { state } = ctx;
   if (state.runTimer) window.clearInterval(state.runTimer);
   state.runTimer = 0;
+  // 停表同时作废在途请求：它回来时不该再改任何状态（R2-05/10）。
+  state.pollSeq = (state.pollSeq || 0) + 1;
+}
+
+/** 回到工作流视图时接着看还在跑的那一次：suspend 只停了计时器，运行没有停。 */
+function resumePolling(ctx) {
+  const { state } = ctx;
+  const run = state.run;
+  if (!run?.id || TERMINAL.has(run.state) || state.runTimer) return;
+  startPolling(ctx, run.id);
 }
 
 function renderFooter(ctx) {
@@ -197,7 +243,7 @@ function locateFailed(ctx) {
 }
 
 async function rerunSelected(ctx) {
-  const { state, nodeById, request, notify, t, renderCanvas } = ctx;
+  const { state, nodeById, request, notify, errorText, t, renderCanvas } = ctx;
   const { renderFooter, startPolling } = ctx.run;
   const node = nodeById(state.selectedId);
   const run = state.run;
@@ -223,6 +269,7 @@ async function rerunSelected(ctx) {
     const data = await request(`/api/runs/${run.id}/tasks/${encodeURIComponent(taskId)}/rerun`, {
       method: 'POST',
       body: {},
+      timeout: 120_000,
     });
     state.run = data.run;
     state.runId = data.run.id;
@@ -230,8 +277,9 @@ async function rerunSelected(ctx) {
     renderCanvas();
     renderFooter();
     startPolling(data.run.id);
+    ctx.onRunStarted?.(data.run.id, data.run);
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
   } finally {
     state.rerunning = false;
     renderFooter();
@@ -275,7 +323,7 @@ function previewFacts(summary) {
   if (summary.autoAssigned) {
     fact(t('自动分配'), t('{n} 个任务没有指定执行者，由编排层在候选里分配', { n: summary.autoAssigned }));
   }
-  if (summary.cwd) fact(t('工作目录'), summary.cwd);
+  if (summary.cwd) fact(t('运行目录'), summary.cwd);
   if (summary.projectId) fact(t('项目'), summary.projectId);
   fact(t('预算'), summary.budget ? t('已设置') : t('不限'));
   const sandbox = summary.sandbox;
@@ -360,7 +408,8 @@ function renderPreview(ctx, data) {
 }
 
 async function openPreview(ctx) {
-  const { dom, state, request, notify, t, renderProblems } = ctx;
+  const { dom, state, request, notify, errorText, t, renderProblems } = ctx;
+  if (state.previewPending) return;
   const problems = validateDraft(state.nodes);
   if (problems.length) {
     state.problems = problems;
@@ -368,83 +417,106 @@ async function openPreview(ctx) {
     notify(t(problems[0].message), 'error');
     return;
   }
-  // 预览与运行一样要参数：子工作流的必填参数、参数联动都在同一处校验。
-  const templateParams = state.current?.params || [];
-  let values = {};
-  if (templateParams.length) {
-    const asked = await askParams(ctx, templateParams);
-    if (asked === null) return;
-    values = asked;
-  }
-  let data = null;
+  // 已经开着的预演框不能再 showModal 一次（会抛 InvalidStateError 被当成报错）。
+  if (dom.previewDialog?.open) return;
+  state.previewPending = true;
+  syncBusy(ctx);
   try {
-    data = await request('/api/workflows/preview', {
-      method: 'POST',
-      body: {
-        // 已保存过的模板带上 id：子工作流自引用与模板名才说得准。
-        templateId: state.current?.id || '',
-        design: {
-          name: state.current?.name || '',
-          description: state.current?.description || '',
-          defaults: state.current?.defaults || {},
-          params: templateParams,
-          graph: { tasks: nodesToTasks(state.nodes) },
+    // 预览与运行一样要参数：子工作流的必填参数、参数联动都在同一处校验。
+    const templateParams = state.current?.params || [];
+    let values = {};
+    if (templateParams.length) {
+      const asked = await askParams(ctx, templateParams);
+      if (asked === null) return;
+      values = asked;
+    }
+    let data = null;
+    try {
+      data = await request('/api/workflows/preview', {
+        method: 'POST',
+        body: {
+          // 已保存过的模板带上 id：子工作流自引用与模板名才说得准。
+          templateId: state.current?.id || '',
+          design: {
+            name: state.current?.name || '',
+            description: state.current?.description || '',
+            defaults: state.current?.defaults || {},
+            params: templateParams,
+            graph: { tasks: nodesToTasks(state.nodes) },
+          },
+          params: values,
         },
-        params: values,
-      },
-    });
-  } catch (error) {
-    notify(error.message, 'error');
-    return;
+      });
+    } catch (error) {
+      notify(errorText(error), 'error');
+      return;
+    }
+    renderPreview(ctx, data);
+    if (dom.previewDialog?.open) return;
+    openSheet(dom.previewDialog);
+  } finally {
+    state.previewPending = false;
+    syncBusy(ctx);
   }
-  renderPreview(ctx, data);
-  if (typeof dom.previewDialog?.showModal === 'function') dom.previewDialog.showModal();
-  else dom.previewDialog?.setAttribute('open', '');
 }
 
 async function runTemplate(ctx) {
-  const { state, request, notify, t, renderCanvas } = ctx;
+  const { state, request, notify, errorText, t, renderCanvas } = ctx;
   const { save: saveNow, renderFooter, startPolling } = ctx.run;
-  if (state.dirty || !state.current?.id) {
-    const wasDirty = state.dirty;
-    const ok = await saveNow({ silent: true });
-    if (!ok) return;
-    // 运行前会先保存：必须说出来，否则用户不知道实际跑的是刚保存的版本。
-    if (wasDirty) notify(t('已保存当前修改，正在启动'));
-  }
-  if (!state.current?.id) return;
-  const params = state.current.params || [];
-  let values = {};
-  if (params.length) {
-    const asked = await askParams(ctx, params);
-    if (asked === null) return;
-    values = asked;
-  }
+  // 保存、参数对话框、POST 全程持锁：连点两次「运行」不能启动两次（R2-04）。
+  if (state.runPending) return;
+  state.runPending = true;
+  syncBusy(ctx);
   try {
-    const data = await request(`/api/workflows/${state.current.id}/run`, {
-      method: 'POST',
-      body: { params: values },
-    });
-    state.run = data.run;
-    state.runId = data.run.id;
-    state.status = computeStatus(state.nodes, data.run);
-    state.selectedEdge = null;
-    renderCanvas();
-    renderFooter();
-    startPolling(data.run.id);
-  } catch (error) {
-    notify(error.message, 'error');
+    if (state.dirty || !state.current?.id) {
+      const wasDirty = state.dirty;
+      const ok = await saveNow({ silent: true });
+      if (!ok) return;
+      // 运行前会先保存：必须说出来，否则用户不知道实际跑的是刚保存的版本。
+      if (wasDirty) notify(t('已保存当前修改，正在启动'));
+    }
+    if (!state.current?.id) return;
+    const params = state.current.params || [];
+    let values = {};
+    if (params.length) {
+      const asked = await askParams(ctx, params);
+      if (asked === null) return;
+      values = asked;
+    }
+    try {
+      const data = await request(`/api/workflows/${state.current.id}/run`, {
+        method: 'POST',
+        body: { params: values },
+        timeout: 120_000,
+      });
+      state.run = data.run;
+      state.runId = data.run.id;
+      state.status = computeStatus(state.nodes, data.run);
+      state.selectedEdge = null;
+      renderCanvas();
+      renderFooter();
+      startPolling(data.run.id);
+      // 工作流视图发出的运行也是「正在跑的那一条」：会话侧的停止按钮、发送锁、
+      // 历史列表都要跟着它走（R2-01 / R2-12）。
+      ctx.onRunStarted?.(data.run.id, data.run);
+    } catch (error) {
+      notify(errorText(error), 'error');
+    }
+  } finally {
+    state.runPending = false;
+    syncBusy(ctx);
   }
 }
 
 async function removeTemplate(ctx) {
-  const { state, request, notify, t, loadTemplates } = ctx;
+  const { state, request, notify, errorText, t, loadTemplates, dom } = ctx;
   const { confirmDiscard, newDraft, selectTemplate } = ctx.templates;
   if (!state.current?.id) {
     if (!(await confirmDiscard(t('当前修改还没保存，清空会丢失。')))) return;
     newDraft();
     return;
   }
+  if (state.deletingTemplate) return;
   const okDelete = await askConfirm({
     title: t('删除模板'),
     message: t('删除模板「{name}」？', { name: state.current.name }),
@@ -452,7 +524,13 @@ async function removeTemplate(ctx) {
     confirmLabel: t('删除模板'),
     danger: true,
   });
-  if (!okDelete) return;
+  if (!okDelete || state.deletingTemplate) return;
+  // DELETE 在途期间锁住删除按钮（A-09）：再点一次不能叠出第二轮确认与删除。
+  state.deletingTemplate = true;
+  if (dom?.del) {
+    dom.del.disabled = true;
+    dom.del.setAttribute('aria-busy', 'true');
+  }
   try {
     await request(`/api/workflows/${state.current.id}`, { method: 'DELETE' });
     state.current = null;
@@ -462,7 +540,13 @@ async function removeTemplate(ctx) {
     else newDraft();
     notify(t('已删除'));
   } catch (error) {
-    notify(error.message, 'error');
+    notify(errorText(error), 'error');
+  } finally {
+    state.deletingTemplate = false;
+    if (dom?.del) {
+      dom.del.disabled = false;
+      dom.del.removeAttribute('aria-busy');
+    }
   }
 }
 
@@ -493,6 +577,7 @@ export function createWorkflowRuntime(ctx) {
   return {
     save: run.save,
     stopPolling: () => stopPolling(ctx),
+    resumePolling: () => resumePolling(ctx),
     renderFooter: run.renderFooter,
     locateFailed: () => locateFailed(ctx),
     rerunSelected: () => rerunSelected(ctx),

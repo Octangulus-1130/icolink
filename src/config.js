@@ -4,6 +4,7 @@ import { HOME_DATA_DIR, asStringArray, atomicWriteJson, clampInt, readJsonFile }
 import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
 import { describeSelfCheck, runSelfCheck } from './harness-check.js';
 import {
+  PROBE_ERRORS,
   CapabilityCache,
   buildProfile,
   declaredFromPreset,
@@ -923,7 +924,7 @@ export class ConfigStore {
     const declared = declaredFromPreset(harness);
     if (!harness.detected) {
       const profile = buildProfile({ harnessId: id, declared, version: harness.version });
-      return { capabilities: profile, probed: false, durationMs: 0, error: '未检测到安装' };
+      return { capabilities: profile, probed: false, durationMs: 0, error: PROBE_ERRORS.notDetected };
     }
 
     const help = await readHelpAsync(harness, { refresh });

@@ -10,11 +10,26 @@ import { t } from '../../i18n.js';
 import { askConfirm } from '../../confirm.js';
 import { formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
+import { pickDirectory } from '../dom.js';
+import { syncRunProjectNote } from '../ui.js';
 
 export function createProjectsController(ctx) {
   // runAction 挂在 ctx 上：共享目录列表是动态生成的按钮，渲染函数只拿得到
   // ctx，不必把包装器一路穿过 loadShareDir / renderSharePicker。
-  const local = { ...ctx, runAction: createActionRunner(ctx) };
+  // 共享列表 / 目录浏览的请求序号（R2-09）：换项目或关闭弹窗后旧响应丢弃。
+  const local = {
+    ...ctx,
+    runAction: createActionRunner(ctx),
+    shareSeq: 0,
+    browseSeq: 0,
+    shareRevoking: false,
+    // 共享预检 / 创建的在途状态与代次（C-03）：任一在途时两个按钮都锁住，
+    // 旧预检在路径变更后作废。
+    sharePreviewSeq: 0,
+    sharePreviewPending: false,
+    shareCreatePending: false,
+    shareHasTargets: true,
+  };
   return {
     render: () => renderProjects(local),
     select: (projectId) => applyProjectSelection(local, projectId),
@@ -70,6 +85,7 @@ function applyProjectSelection(ctx, projectId) {
   ctx.refreshComposer();
   renderProjects(ctx);
   ctx.renderHistory();
+  syncRunProjectNote({ state, ui: ctx.ui });
 }
 
 /** 把共享路径压成相对项目工作目录的短形式；不是子路径就原样显示。 */
@@ -126,7 +142,7 @@ function renderShareList(ctx, listEl, shares, { direction, project }) {
       button.type = 'button';
       button.className = 'btn btn-quiet btn-sm';
       button.textContent = t('撤销');
-      button.addEventListener('click', () => revokeShare(ctx, share, project));
+      button.addEventListener('click', () => revokeShare(ctx, share, project, button));
       li.append(button);
     }
     return li;
@@ -137,20 +153,27 @@ function renderShareList(ctx, listEl, shares, { direction, project }) {
 async function renderProjectShares(ctx, project) {
   const { request, ui, state, errorText } = ctx;
   if (!ui.projectShares) return;
+  const seq = (ctx.shareSeq = (ctx.shareSeq || 0) + 1);
   if (!project?.id) {
     ui.projectShares.hidden = true;
     return;
   }
+  const projectId = project.id;
   ui.projectShares.hidden = false;
   const targets = state.projects.filter((item) => item.id !== project.id && !item.archivedAt);
   ui.shareTarget.replaceChildren(...targets.map((item) => new Option(item.name || item.id, item.id)));
-  ui.shareCreate.disabled = targets.length === 0;
+  ctx.shareHasTargets = targets.length > 0;
+  syncShareButtons(ctx);
   ui.shareHint.textContent = targets.length ? '' : t('没有其他可用项目可共享。');
+  const current = () => seq === ctx.shareSeq && state.projectDraft === projectId && ui.projectDialog?.open;
   try {
-    const data = await request(`/api/projects/${encodeURIComponent(project.id)}/shares`);
+    const data = await request(`/api/projects/${encodeURIComponent(projectId)}/shares`);
+    // 已经换了项目弹窗或关掉了：A 项目的共享列表不能出现在 B 项目里（R2-09）。
+    if (!current()) return;
     renderShareList(ctx, ui.shareOutgoing, data.outgoing || [], { direction: 'outgoing', project });
     renderShareList(ctx, ui.shareIncoming, data.incoming || [], { direction: 'incoming', project });
   } catch (error) {
+    if (!current()) return;
     ui.shareHint.textContent = errorText(error);
   }
 }
@@ -162,6 +185,27 @@ function shareInputPaths(ui) {
     .filter(Boolean);
 }
 
+/** 目录里有疑似凭据且还没勾选确认：此时不允许建立共享。 */
+function shareNeedsConfirm(ui) {
+  return Boolean(ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true);
+}
+
+/** 同步预检 / 创建按钮（C-03）：任一请求在途时两者都禁用，忙的那一个标 aria-busy。 */
+function syncShareButtons(ctx) {
+  const { ui } = ctx;
+  const previewBusy = ctx.sharePreviewPending === true;
+  const createBusy = ctx.shareCreatePending === true;
+  const busy = previewBusy || createBusy;
+  if (ui.sharePreview) {
+    ui.sharePreview.disabled = busy;
+    ui.sharePreview.setAttribute('aria-busy', previewBusy ? 'true' : 'false');
+  }
+  if (ui.shareCreate) {
+    ui.shareCreate.disabled = busy || ctx.shareHasTargets === false || shareNeedsConfirm(ui);
+    ui.shareCreate.setAttribute('aria-busy', createBusy ? 'true' : 'false');
+  }
+}
+
 /* ── 共享路径选择器（U04 尾项）────────────────────────────
  * 纯 Web 没有原生文件选择器：服务端只读列一层目录，这里做导航与多选。
  * 选择只写进「共享路径」文本框，不直接创建授权——预检与建立共享仍走原来的路。
@@ -169,6 +213,8 @@ function shareInputPaths(ui) {
 
 function resetSharePicker(ctx) {
   const { state, ui } = ctx;
+  // 收起选择器时作废在途的目录请求（R2-09）。
+  ctx.browseSeq = (ctx.browseSeq || 0) + 1;
   state.sharePicker = null;
   if (ui.sharePicker) ui.sharePicker.hidden = true;
 }
@@ -180,11 +226,17 @@ function sharePickerNote(ui, text) {
 async function loadShareDir(ctx, relative = '') {
   const { request, ui, state, errorText } = ctx;
   if (!state.projectDraft) return;
+  const projectId = state.projectDraft;
+  const seq = (ctx.browseSeq = (ctx.browseSeq || 0) + 1);
+  const current = () =>
+    seq === ctx.browseSeq && state.projectDraft === projectId && ui.sharePicker && !ui.sharePicker.hidden;
   sharePickerNote(ui, t('正在读取目录…'));
   try {
     const data = await request(
-      `/api/projects/${encodeURIComponent(state.projectDraft)}/browse?path=${encodeURIComponent(relative || '')}`,
+      `/api/projects/${encodeURIComponent(projectId)}/browse?path=${encodeURIComponent(relative || '')}`,
     );
+    // 连点两个目录 / 切了项目 / 收起选择器：先发的那次晚回不能覆盖（R2-09）。
+    if (!current()) return;
     state.sharePicker = {
       path: typeof data.path === 'string' ? data.path : '',
       parent: data.parent === null || typeof data.parent === 'string' ? data.parent : null,
@@ -193,6 +245,7 @@ async function loadShareDir(ctx, relative = '') {
       truncated: data.truncated === true,
     };
   } catch (error) {
+    if (!current()) return;
     state.sharePicker = null;
     sharePickerNote(ui, errorText(error));
   }
@@ -294,11 +347,16 @@ async function openSharePicker(ctx) {
 
 function clearSharePreview(ctx) {
   const { ui } = ctx;
-  if (!ui.sharePreviewResult) return;
-  ui.sharePreviewResult.hidden = true;
-  ui.sharePreviewResult.replaceChildren();
+  // 推进代次并放开预检忙态：在途的旧预检回来时会被丢弃（C-03）。
+  ctx.sharePreviewSeq = (ctx.sharePreviewSeq || 0) + 1;
+  ctx.sharePreviewPending = false;
+  if (ui.sharePreviewResult) {
+    ui.sharePreviewResult.hidden = true;
+    ui.sharePreviewResult.replaceChildren();
+  }
   if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = true;
   if (ui.shareAllow) ui.shareAllow.checked = false;
+  syncShareButtons(ctx);
 }
 
 /** 预检结果：规范路径、类型、大小，以及目录里的疑似凭据文件。 */
@@ -349,11 +407,14 @@ function renderSharePreview(ctx, data) {
   const needsConfirmation = data.requiresSensitiveConfirmation === true;
   if (ui.shareAllowWrap) ui.shareAllowWrap.hidden = !needsConfirmation;
   if (ui.shareAllow && !needsConfirmation) ui.shareAllow.checked = false;
-  if (ui.shareCreate) ui.shareCreate.disabled = needsConfirmation;
+  // 预检在途时创建按钮仍应保持禁用（C-03）：这里只更新表单，
+  // 按钮状态统一交给 syncShareButtons。
+  syncShareButtons(ctx);
 }
 
 async function previewShare(ctx) {
   const { request, ui, state, errorText } = ctx;
+  if (ctx.sharePreviewPending || ctx.shareCreatePending) return;
   const project = state.projects.find((item) => item.id === state.projectDraft);
   if (!project?.id) return;
   const toProjectId = ui.shareTarget.value;
@@ -366,24 +427,35 @@ async function previewShare(ctx) {
     ui.shareHint.textContent = t('至少写一个共享路径。');
     return;
   }
-  ui.sharePreview.disabled = true;
+  const seq = (ctx.sharePreviewSeq = (ctx.sharePreviewSeq || 0) + 1);
+  ctx.sharePreviewPending = true;
+  syncShareButtons(ctx);
   ui.shareHint.textContent = '';
   try {
     const data = await request(`/api/projects/${encodeURIComponent(project.id)}/shares/preview`, {
       method: 'POST',
       body: { toProjectId, paths },
     });
+    // 路径或目标在请求期间变了、结果已被清理：旧预检不能盖回界面（C-03）。
+    if (seq !== ctx.sharePreviewSeq) return;
+    if (ui.shareTarget.value !== toProjectId) return;
+    if (shareInputPaths(ui).join('\n') !== paths.join('\n')) return;
     renderSharePreview(ctx, data);
   } catch (error) {
+    if (seq !== ctx.sharePreviewSeq) return;
     clearSharePreview(ctx);
     ui.shareHint.textContent = errorText(error);
   } finally {
-    ui.sharePreview.disabled = false;
+    if (seq === ctx.sharePreviewSeq) {
+      ctx.sharePreviewPending = false;
+      syncShareButtons(ctx);
+    }
   }
 }
 
 async function createShare(ctx) {
   const { request, ui, state, notify, errorText } = ctx;
+  if (ctx.sharePreviewPending || ctx.shareCreatePending) return;
   const project = state.projects.find((item) => item.id === state.projectDraft);
   if (!project?.id) return;
   const toProjectId = ui.shareTarget.value;
@@ -397,11 +469,13 @@ async function createShare(ctx) {
     return;
   }
   // 预检发现目录里有疑似凭据时，必须勾选确认才能创建。
-  if (ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true) {
+  if (shareNeedsConfirm(ui)) {
     ui.shareHint.textContent = t('目录里有疑似凭据文件，先勾选确认再建立共享。');
     return;
   }
-  ui.shareCreate.disabled = true;
+  // 创建在途时预检与创建一起锁住（C-03）：旧预检回来也改不动按钮。
+  ctx.shareCreatePending = true;
+  syncShareButtons(ctx);
   ui.shareHint.textContent = '';
   try {
     await request(`/api/projects/${encodeURIComponent(project.id)}/shares`, {
@@ -421,15 +495,15 @@ async function createShare(ctx) {
   } catch (error) {
     ui.shareHint.textContent = errorText(error);
   } finally {
-    // 需要确认时保持禁用，别让「刚失败又变可点」看起来像已经放行。
-    ui.shareCreate.disabled = Boolean(
-      ui.shareAllowWrap && !ui.shareAllowWrap.hidden && ui.shareAllow?.checked !== true,
-    );
+    ctx.shareCreatePending = false;
+    syncShareButtons(ctx);
   }
 }
 
-async function revokeShare(ctx, share, project) {
+async function revokeShare(ctx, share, project, button = null) {
   const { request, ui, notify, errorText } = ctx;
+  // 在途保护（R2-31）：DELETE 在飞时再点一次不再弹确认、不再发第二个请求。
+  if (ctx.shareRevoking) return;
   const name = projectNameOf(ctx, share.toProjectId);
   const ok = await askConfirm({
     title: t('撤销共享'),
@@ -438,7 +512,12 @@ async function revokeShare(ctx, share, project) {
     confirmLabel: t('撤销共享'),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || ctx.shareRevoking) return;
+  ctx.shareRevoking = true;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
   try {
     const data = await request(`/api/shares/${encodeURIComponent(share.id)}`, { method: 'DELETE' });
     const canceled = Array.isArray(data.canceledRuns) ? data.canceledRuns.length : 0;
@@ -456,6 +535,21 @@ async function revokeShare(ctx, share, project) {
     }
   } catch (error) {
     ui.shareHint.textContent = errorText(error);
+  } finally {
+    ctx.shareRevoking = false;
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
+/** 服务端拒绝时把错误同时标到项目表单的主要输入框（R2-21）。 */
+function markProjectInvalid(ctx, invalid) {
+  for (const field of [ctx.ui.projectName, ctx.ui.projectCwd, ctx.ui.projectRoots]) {
+    if (!field) continue;
+    if (invalid) field.setAttribute('aria-invalid', 'true');
+    else field.removeAttribute('aria-invalid');
   }
 }
 
@@ -470,12 +564,13 @@ function openProjectDialog(ctx, projectId = '') {
     ? project.archivedAt
       ? t('已归档：历史仍可查，但不能发起新运行。')
       : t('项目之间不共享文件与历史。')
-    : t('给这个项目一个独立的工作目录和默认执行者。');
+    : t('给这个项目一个独立的项目目录和默认执行者。');
   ui.projectName.value = project?.name || '';
   ui.projectCwd.value = project?.cwd || state.cwd || '';
   ui.projectRoots.value = (project?.allowedRoots || []).join('\n');
   ui.projectNote.value = project?.note || '';
   ui.projectHint.textContent = '';
+  markProjectInvalid(ctx, false);
 
   const harnessOptions = state.harnesses.map((item) => {
     const option = new Option(item.name || item.id, item.id);
@@ -490,6 +585,8 @@ function openProjectDialog(ctx, projectId = '') {
 
   // 新建时没有可归档/导出的东西；归档后按钮变成「取消归档」。
   ui.projectArchive.hidden = !project;
+  ui.projectArchive.disabled = false;
+  ui.projectArchive.removeAttribute('aria-busy');
   ui.projectArchive.textContent = project?.archivedAt ? t('取消归档') : t('归档项目');
   ui.projectExport.hidden = !project || Boolean(project.archivedAt);
   showSheet(ui.projectDialog);
@@ -528,6 +625,7 @@ async function saveProject(ctx) {
     notify(t('项目已保存'));
   } catch (error) {
     ui.projectHint.textContent = errorText(error);
+    markProjectInvalid(ctx, true);
   } finally {
     ui.projectSave.disabled = false;
   }
@@ -537,7 +635,10 @@ async function toggleProjectArchive(ctx) {
   const { request, ui, state, prefs, projectKey, notify, errorText } = ctx;
   const project = state.projects.find((item) => item.id === state.projectDraft);
   if (!project) return;
+  if (ui.projectArchive.disabled) return;
   const archived = !project.archivedAt;
+  ui.projectArchive.disabled = true;
+  ui.projectArchive.setAttribute('aria-busy', 'true');
   try {
     const data = await request(`/api/projects/${encodeURIComponent(project.id)}/archive`, {
       method: 'POST',
@@ -548,17 +649,56 @@ async function toggleProjectArchive(ctx) {
       state.projectId = '';
       prefs.set(projectKey, '');
     }
-    openProjectDialog(ctx, project.id);
+    // 只更新标题/按钮/提示，不重开弹窗：表单里没保存的修改要留着（R2-14）。
+    if (state.projectDraft === project.id) {
+      ui.projectSub.textContent = project.archivedAt
+        ? t('已归档：历史仍可查，但不能发起新运行。')
+        : t('项目之间不共享文件与历史。');
+      ui.projectArchive.textContent = project.archivedAt ? t('取消归档') : t('归档项目');
+      ui.projectExport.hidden = Boolean(project.archivedAt);
+      ui.projectHint.textContent = '';
+    }
     renderProjects(ctx);
     ctx.renderHistory();
     notify(archived ? t('项目已归档') : t('项目已恢复'));
   } catch (error) {
     ui.projectHint.textContent = errorText(error);
+  } finally {
+    ui.projectArchive.disabled = false;
+    ui.projectArchive.removeAttribute('aria-busy');
+  }
+}
+
+/** 原生目录选择：只把选中的路径填进输入框，是否有效由保存时的服务端校验决定。 */
+async function pickProjectDir(ctx, target, append) {
+  const { notify, errorText } = ctx;
+  try {
+    const dir = await pickDirectory();
+    if (!dir) return;
+    if (!append) {
+      target.value = dir;
+      return;
+    }
+    const lines = String(target.value || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (!lines.includes(dir)) lines.push(dir);
+    target.value = lines.join('\n');
+  } catch (error) {
+    notify(errorText(error) || String(error), 'error');
   }
 }
 
 function bind(ctx) {
   const { ui, state, hideSheet } = ctx;
+  const desktopPicker = window.icolinkDesktop;
+  if (typeof desktopPicker?.pickDirectory === 'function') {
+    if (ui.projectCwdPick) ui.projectCwdPick.hidden = false;
+    if (ui.projectRootsPick) ui.projectRootsPick.hidden = false;
+    ui.projectCwdPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectCwd, false));
+    ui.projectRootsPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectRoots, true));
+  }
   /* 项目（P-309） */
   ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ctx, ui.projectSelect.value));
   ui.projectNew?.addEventListener('click', () => openProjectDialog(ctx, ''));
@@ -585,9 +725,10 @@ function bind(ctx) {
   ui.sharePickerAddFiles?.addEventListener('click', () => {
     for (const path of [...(state.sharePicker?.picked || [])]) addSharePath(ctx, path);
   });
-  ui.shareAllow?.addEventListener('change', () => {
-    if (ui.shareCreate) ui.shareCreate.disabled = ui.shareAllow.checked !== true;
-  });
+  ui.shareAllow?.addEventListener('change', () => syncShareButtons(ctx));
+  // 路径或目标一变，旧预检结果就不作数（C-03）：清掉并作废在途预检。
+  ui.sharePaths?.addEventListener('input', () => clearSharePreview(ctx));
+  ui.shareTarget?.addEventListener('change', () => clearSharePreview(ctx));
   ui.closeProject?.addEventListener('click', () => hideSheet(ui.projectDialog));
   ui.projectArchive?.addEventListener('click', () => {
     ctx.runAction(() => toggleProjectArchive(ctx), { label: '归档项目' });

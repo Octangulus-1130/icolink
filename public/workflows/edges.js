@@ -23,8 +23,98 @@ import { edgePath, inPoint, outPoint } from './geometry.js';
  * @param {(node:object)=>number} ctx.heightOf   节点实际高度（DOM 量取）
  * @param {(edge:{from:string,to:string})=>void} ctx.onSelectEdge
  */
+const EDGE_STATE_CLASS = {
+  ok: 'is-done',
+  running: 'is-running',
+  failed: 'is-failed',
+  human: 'is-failed',
+  skipped: 'is-skip',
+  blocked: 'is-blocked',
+};
+
+function edgeClassName(branch, info, selected) {
+  const classes = ['wf-edge'];
+  if (branch === true) classes.push('is-true');
+  else if (branch === false) classes.push('is-false');
+  const stateClass = EDGE_STATE_CLASS[info?.state];
+  if (stateClass) classes.push(stateClass);
+  if (selected) classes.push('is-selected');
+  return classes.join(' ');
+}
+
+function appendEdgeLabel(svg, a, b, branch) {
+  if (branch === null) return;
+  const label = svgEl('text', {
+    x: (a.x + b.x) / 2,
+    y: (a.y + b.y) / 2 - 6,
+    class: `wf-edge-label ${branch ? 'is-true' : 'is-false'}`,
+    'text-anchor': 'middle',
+  });
+  label.textContent = t(branch ? '成立' : '不成立');
+  svg.append(label);
+}
+
+function drawNodeEdges(ctx, node) {
+  const { svg, status, selectedEdge, nodeById, heightOf, onSelectEdge } = ctx;
+  for (const depId of node.dependencies || []) {
+    const from = nodeById(depId);
+    if (!from) continue;
+    const branch = node.branch?.ref === depId ? node.branch.matches !== false : null;
+    const a = outPoint(from, heightOf(from), from.kind === 'condition' ? branch : null);
+    const b = inPoint(node, heightOf(node));
+    const d = edgePath(a, b);
+    const selected = Boolean(selectedEdge && selectedEdge.from === depId && selectedEdge.to === node.id);
+    const info = status[node.id];
+
+    const hit = svgEl('path', {
+      d,
+      class: 'wf-edge-hit',
+      'data-from': depId,
+      'data-to': node.id,
+    });
+    hit.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onSelectEdge({ from: depId, to: node.id });
+    });
+    svg.append(hit);
+
+    svg.append(
+      svgEl('path', {
+        d,
+        class: edgeClassName(branch, info, selected),
+        'marker-end': 'url(#wf-arrow)',
+      }),
+    );
+    appendEdgeLabel(svg, a, b, branch);
+  }
+}
+
+function appendGuides(svg, guides) {
+  // 对齐辅助线（U04）：拖动时把对齐到的那条边延长成参考线。
+  if (guides?.x != null) {
+    svg.append(svgEl('line', { x1: guides.x, y1: 0, x2: guides.x, y2: 3000, class: 'wf-guide' }));
+  }
+  if (guides?.y != null) {
+    svg.append(svgEl('line', { x1: 0, y1: guides.y, x2: 4000, y2: guides.y, class: 'wf-guide' }));
+  }
+}
+
+function appendConnecting(ctx) {
+  const { svg, connecting, nodeById, heightOf } = ctx;
+  if (!connecting) return;
+  const from = nodeById(connecting.fromId);
+  if (!from) return;
+  const a = outPoint(from, heightOf(from), from.kind === 'condition' ? connecting.matches : null);
+  svg.append(
+    svgEl('path', {
+      d: edgePath(a, { x: connecting.x, y: connecting.y }),
+      class: 'wf-connecting-line',
+    }),
+  );
+}
+
 export function drawEdges(ctx) {
-  const { svg, nodes, status, selectedEdge, guides, connecting, nodeById, heightOf, onSelectEdge } = ctx;
+  const { svg, nodes, guides } = ctx;
   svg.replaceChildren();
   const defs = svgEl('defs');
   const marker = svgEl('marker', {
@@ -39,76 +129,7 @@ export function drawEdges(ctx) {
   defs.append(marker);
   svg.append(defs);
 
-  for (const node of nodes) {
-    for (const depId of node.dependencies || []) {
-      const from = nodeById(depId);
-      if (!from) continue;
-      const branch = node.branch?.ref === depId ? node.branch.matches !== false : null;
-      const a = outPoint(from, heightOf(from), from.kind === 'condition' ? branch : null);
-      const b = inPoint(node, heightOf(node));
-      const d = edgePath(a, b);
-      const selected = selectedEdge && selectedEdge.from === depId && selectedEdge.to === node.id;
-      const info = status[node.id];
-      const classes = ['wf-edge'];
-      if (branch === true) classes.push('is-true');
-      if (branch === false) classes.push('is-false');
-      if (info?.state === 'ok') classes.push('is-done');
-      if (info?.state === 'running') classes.push('is-running');
-      if (info?.state === 'failed' || info?.state === 'human') classes.push('is-failed');
-      if (info?.state === 'skipped') classes.push('is-skip');
-      if (info?.state === 'blocked') classes.push('is-blocked');
-
-      const hit = svgEl('path', {
-        d,
-        class: 'wf-edge-hit',
-        'data-from': depId,
-        'data-to': node.id,
-      });
-      hit.addEventListener('click', (event) => {
-        event.stopPropagation();
-        onSelectEdge({ from: depId, to: node.id });
-      });
-      svg.append(hit);
-
-      svg.append(
-        svgEl('path', {
-          d,
-          class: `${classes.join(' ')}${selected ? ' is-selected' : ''}`,
-          'marker-end': 'url(#wf-arrow)',
-        }),
-      );
-
-      if (branch !== null) {
-        const label = svgEl('text', {
-          x: (a.x + b.x) / 2,
-          y: (a.y + b.y) / 2 - 6,
-          class: `wf-edge-label ${branch ? 'is-true' : 'is-false'}`,
-          'text-anchor': 'middle',
-        });
-        label.textContent = t(branch ? '成立' : '不成立');
-        svg.append(label);
-      }
-    }
-  }
-
-  // 对齐辅助线（U04）：拖动时把对齐到的那条边延长成参考线。
-  if (guides?.x != null) {
-    svg.append(svgEl('line', { x1: guides.x, y1: 0, x2: guides.x, y2: 3000, class: 'wf-guide' }));
-  }
-  if (guides?.y != null) {
-    svg.append(svgEl('line', { x1: 0, y1: guides.y, x2: 4000, y2: guides.y, class: 'wf-guide' }));
-  }
-
-  if (connecting) {
-    const from = nodeById(connecting.fromId);
-    if (from) {
-      const a = outPoint(from, heightOf(from), from.kind === 'condition' ? connecting.matches : null);
-      svg.append(
-        svgEl('path', {
-          d: edgePath(a, { x: connecting.x, y: connecting.y }),
-          class: 'wf-connecting-line',
-        }),
-      );
-    }
-  }
+  for (const node of nodes) drawNodeEdges(ctx, node);
+  appendGuides(svg, guides);
+  appendConnecting(ctx);
 }

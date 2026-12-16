@@ -11,6 +11,7 @@ import { createTriggersView } from '../triggers.js';
 import { askUnsaved, bindUnsavedDialog } from '../unsaved.js';
 import { askConfirm, bindConfirmDialog } from '../confirm.js';
 import { elem } from './dom.js';
+import { bindRunMoreMenu } from './ui.js';
 import { extractLabel } from './format.js';
 import { createActionRunner, noteBackgroundError } from './action-runner.js';
 import { createArtifactsController } from './controllers/artifacts.js';
@@ -29,74 +30,40 @@ import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
 import { createSessionList } from './session-list.js';
 
-let ui;
-let state;
-let prefs;
-let PROJECT_KEY;
-let CWD_KEY;
-let MAX_SELECT;
-let TERMINAL;
-let RUN_TEXT;
-let STEP_TEXT;
-let ROLE_TEXT;
-let MAX_RENDER;
-let RESTORE_LIMIT;
-let LOCALE_KEY;
-let THEME_KEY;
-let SIDEBAR_KEY;
-let ONBOARD_KEY;
-let api;
-let apiBlob;
-let toast;
-let errText;
-let showBoot;
-let hideBoot;
-let showSheet;
-let hideSheet;
-let harnessById;
-let harnessLabel;
-let applyTheme;
-let autosizePrompt;
-let icon;
-let clampInt;
-let formatDuration;
-let relativeTime;
-let firstLine;
-let basename;
-let insidePath;
-let trimVersion;
-let stateTone;
-let runText;
-let stepText;
-let roleText;
-let downloadStepOutput;
-let copyText;
-let readToken;
-let runAction;
+let ui, state, prefs;
+let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
+let RUN_TEXT, STEP_TEXT, ROLE_TEXT;
+let MAX_RENDER, RESTORE_LIMIT;
+let LOCALE_KEY, THEME_KEY, SIDEBAR_KEY, ONBOARD_KEY;
+let api, apiBlob, toast, errText;
+let showBoot, setConn, hideBoot, showSheet, hideSheet;
+let harnessById, harnessLabel, applyTheme, autosizePrompt;
+let icon, clampInt, formatDuration, relativeTime, firstLine;
+let basename, insidePath, trimVersion, stateTone;
+let runText, stepText, roleText, downloadStepOutput;
+let copyText, readToken, runAction;
 
-let workflowEditor = null;
-let triggersView = null;
-let artifactsController = null;
-let workspaceController = null;
-let auditController = null;
-let projectsController = null;
-let harnessesController = null;
-let settingsController = null;
-let exportController = null;
-let composerController = null;
-let runActionsController = null;
-let onboardingController = null;
-let channelsController = null;
-let materialsController = null;
-let runViewController = null;
-let runStreamController = null;
-let sessionList = null;
-
-let currentView = '';
-let switchingView = false;
+let workflowEditor = null,
+  triggersView = null;
+let artifactsController = null,
+  workspaceController = null,
+  auditController = null;
+let projectsController = null,
+  harnessesController = null,
+  settingsController = null;
+let exportController = null,
+  composerController = null,
+  runActionsController = null;
+let onboardingController = null,
+  channelsController = null,
+  materialsController = null;
+let runViewController = null,
+  runStreamController = null,
+  sessionList = null;
+let currentView = '',
+  switchingView = false;
 
 export function createShell(ctx) {
-  Object.assign({}, ctx);
   ({
     ui,
     state,
@@ -120,6 +87,7 @@ export function createShell(ctx) {
     errText,
     showBoot,
     hideBoot,
+    setConn,
     showSheet,
     hideSheet,
     harnessById,
@@ -154,6 +122,7 @@ export function createShell(ctx) {
 }
 
 const VIEW_KEY = 'icolink.view';
+const SESSION_SETUP_KEY = 'icolink.session.setup';
 const VIEW_NAMES = ['sessions', 'workflows', 'triggers'];
 // 当前视图与「正在切换」：离开守卫要问一次，期间不能重复弹窗。
 
@@ -227,6 +196,61 @@ function dirtyGuard() {
   return null;
 }
 
+async function confirmLeaveCurrentView() {
+  const guard = dirtyGuard();
+  if (!guard?.isDirty?.()) return true;
+  const choice = await askUnsaved({
+    title: t('有未保存的修改'),
+    message: guard.describeDirty?.() || t('离开后这些修改会丢失。'),
+    saveLabel: t('保存并离开'),
+  });
+  if (choice === 'cancel') return false;
+  if (choice === 'save') return Boolean(await guard.saveNow?.());
+  await guard.discard?.();
+  return true;
+}
+
+function applyViewChrome(next) {
+  const panes = [
+    [ui.stage, 'sessions'],
+    [ui.viewWorkflows, 'workflows'],
+    [ui.viewTriggers, 'triggers'],
+    [ui.sideSessions, 'sessions'],
+    [ui.sideWorkflows, 'workflows'],
+    [ui.sideTriggers, 'triggers'],
+  ];
+  for (const [element, view] of panes) {
+    if (element) element.hidden = view !== next;
+  }
+  const buttons = {
+    sessions: ui.navSessions,
+    workflows: ui.navWorkflows,
+    triggers: ui.navTriggers,
+  };
+  for (const [key, button] of Object.entries(buttons)) {
+    if (!button) continue;
+    if (key === next) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  prefs.set(VIEW_KEY, next);
+  // 跳到主内容的目标跟着当前视图走（A-04）：工作流/触发器的 <section> 也能接住焦点。
+  const skipTarget = { workflows: '#view-workflows', triggers: '#view-triggers' }[next] || '#stage';
+  ui.skipLink?.setAttribute('href', skipTarget);
+}
+
+function enterView(next) {
+  if (next === 'workflows') workflowEditor?.open();
+  if (next === 'triggers') triggersView?.open();
+  // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
+  // 一直挂着，回来再开一路，久了会叠出多个。
+  else triggersView?.stop();
+  // 工作流 / 触发器在背后新建了运行时，切回会话要立刻把侧栏更新到最新（R2-12）。
+  if (next === 'sessions') {
+    composerController.refresh();
+    runViewController.refreshHistory();
+  }
+}
+
 /**
  * 切换目的地。
  *
@@ -236,59 +260,26 @@ function dirtyGuard() {
 async function setView(name) {
   const next = VIEW_NAMES.includes(name) ? name : 'sessions';
   if (switchingView || next === currentView) return;
-  const guard = dirtyGuard();
-  if (guard?.isDirty?.()) {
-    const choice = await askUnsaved({
-      title: t('有未保存的修改'),
-      message: guard.describeDirty?.() || t('离开后这些修改会丢失。'),
-      saveLabel: t('保存并离开'),
-    });
-    if (choice === 'cancel') return;
-    if (choice === 'save') {
-      const saved = await guard.saveNow?.();
-      if (!saved) return; // 保存失败：留在原视图，草稿与错误提示都还在
-    } else {
-      await guard.discard?.();
-    }
-  }
+  // 未保存询问与随后的保存/放弃都算「正在切换」：否则在询问或保存返回前再点一次导航，
+  // 会叠出第二个守卫并重复保存（R2-13）。
   switchingView = true;
   try {
+    if (!(await confirmLeaveCurrentView())) return;
     // 真正离开工作流时再收手势与轮询：取消切换不能把编辑器停掉。
     if (currentView === 'workflows' && next !== 'workflows') workflowEditor?.suspend?.();
     currentView = next;
     document.body.dataset.view = next;
-    if (ui.stage) ui.stage.hidden = next !== 'sessions';
-    if (ui.viewWorkflows) ui.viewWorkflows.hidden = next !== 'workflows';
-    if (ui.viewTriggers) ui.viewTriggers.hidden = next !== 'triggers';
-    if (ui.sideSessions) ui.sideSessions.hidden = next !== 'sessions';
-    if (ui.sideWorkflows) ui.sideWorkflows.hidden = next !== 'workflows';
-    if (ui.sideTriggers) ui.sideTriggers.hidden = next !== 'triggers';
-    const buttons = {
-      sessions: ui.navSessions,
-      workflows: ui.navWorkflows,
-      triggers: ui.navTriggers,
-    };
-    for (const [key, button] of Object.entries(buttons)) {
-      if (!button) continue;
-      if (key === next) button.setAttribute('aria-current', 'page');
-      else button.removeAttribute('aria-current');
-    }
-    prefs.set(VIEW_KEY, next);
-    if (next === 'workflows') workflowEditor?.open();
-    if (next === 'triggers') triggersView?.open();
-    // 离开触发器视图就停掉 15 秒轮询：视图隐藏时虽然不发请求，但定时器
-    // 一直挂着，回来再开一路，久了会叠出多个。
-    else triggersView?.stop();
-    if (next === 'sessions') composerController.refresh();
+    applyViewChrome(next);
+    enterView(next);
+  } catch (error) {
+    // 放弃修改（重新拉模板）等步骤失败：留在原视图、保留草稿，把原因说出来（R2-13）。
+    toast(errText(error), 'error');
   } finally {
     switchingView = false;
   }
 }
 
-function bindEvents() {
-  ui.runSubtitle.setAttribute('aria-live', 'polite');
-  ui.runSubtitle.setAttribute('aria-atomic', 'true');
-
+function createSessionControllers() {
   sessionList = createSessionList({
     ui,
     state,
@@ -311,6 +302,7 @@ function bindEvents() {
     getComposerController: () => composerController,
     getHarnessesController: () => harnessesController,
     getRunStreamController: () => runStreamController,
+    getRunViewController: () => runViewController,
   });
 
   ui.sendBtn.addEventListener('click', () => runStreamController.send());
@@ -322,8 +314,13 @@ function bindEvents() {
     request: api,
     notify: toast,
     onClose: () => setView('sessions'),
+    onRunStarted: (runId, run) => sessionList.adoptLiveRun(runId, run),
   });
-  triggersView = createTriggersView({ request: api, notify: toast });
+  triggersView = createTriggersView({
+    request: api,
+    notify: toast,
+    onRunStarted: (runId, run) => sessionList.adoptLiveRun(runId, run),
+  });
   /* Batch 4a：三个控制器接管自己的入口与事件，主入口不再逐个绑。 */
   /* Batch 4c：输入区控制器（附件 / 环境摘要 / composer 刷新）。 */
   channelsController = createChannelsController({
@@ -351,6 +348,7 @@ function bindEvents() {
     showSheet,
   });
   composerController = createComposerController({
+    http: { showBoot, setConn },
     state,
     ui,
     notify: toast,
@@ -374,6 +372,7 @@ function bindEvents() {
     showSheet,
     hideSheet,
     followRun: (id) => runStreamController.followRun(id),
+    adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
   });
   runActionsController.bind();
   onboardingController = createOnboardingController({
@@ -394,10 +393,14 @@ function bindEvents() {
     openSettings: () => settingsController.open(),
   });
   onboardingController.bind();
+}
+
+function createViewControllers() {
   artifactsController = createArtifactsController({
     request: api,
     notify: toast,
     errorText: errText,
+    http: { showBoot, setConn },
     state,
     ui,
     harnessLabel,
@@ -420,6 +423,7 @@ function bindEvents() {
     request: api,
     notify: toast,
     errorText: errText,
+    http: { showBoot, setConn },
     token: () => state.token,
     state,
     ui,
@@ -507,6 +511,7 @@ function bindEvents() {
     normalizeModeId: sessionList.normalizeModeId,
     showBoot,
     syncRunControls: sessionList.syncRunControls,
+    adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
   });
   harnessesController = createHarnessesController({
     request: api,
@@ -544,22 +549,46 @@ function bindEvents() {
     hideSheet,
     localeKey: LOCALE_KEY,
     cwdKey: CWD_KEY,
+    dirtyGuard,
   });
   settingsController.bind();
+}
+
+function bindNavigationEvents() {
   ui.navSessions?.addEventListener('click', () => setView('sessions'));
   ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
   ui.navTriggers?.addEventListener('click', () => setView('triggers'));
   for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
     button.addEventListener('click', () => runViewController.setRunView(button.dataset.runView));
   }
+  // 页签键盘：方向键 / Home / End 切换视图并把焦点带过去（A-02）。
+  ui.runViews?.addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = [...ui.runViews.querySelectorAll('[data-run-view]')];
+    if (!tabs.length) return;
+    const current = Math.max(
+      0,
+      tabs.findIndex((tab) => tab.dataset.runView === state.runView),
+    );
+    let next = current;
+    if (event.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else next = tabs.length - 1;
+    event.preventDefault();
+    runViewController.setRunView(tabs[next].dataset.runView);
+    tabs[next].focus();
+  });
   ui.runTimelineMore?.addEventListener('click', () => {
     runViewController.loadOlderEvents().catch((error) => toast(errText(error), 'error'));
   });
   ui.qualityBtn?.addEventListener('click', () => runViewController.openQuality());
   // 输入材料（A-408）
   ui.materialsBtn?.addEventListener('click', () => materialsController.open());
+  ui.materialsDialog?.addEventListener('close', () => materialsController.clearPreview());
   ui.materialsDone?.addEventListener('click', () => {
     // 预览用的是 createObjectURL 的 blob：关窗不释放就留到下次打开或整页刷新。
+    // close 事件上也挂了清理，按钮/Esc/X 任意一条路径都能覆盖。
     materialsController.clearPreview();
     hideSheet(ui.materialsDialog);
   });
@@ -567,12 +596,18 @@ function bindEvents() {
     materialsController.clearPreview();
     hideSheet(ui.materialsDialog);
   });
+}
 
+function bindInteractionEvents() {
   /* 项目与共享（P-309 / C02）：项目控制器接管入口与事件。 */
   // 未保存修改（UI-01）：三选一的按钮与 Esc 统一在 unsaved.js 里绑一次。
   bindUnsavedDialog();
   // 危险操作确认（UI-01）：同一套 dialog 与按钮顺序。
   bindConfirmDialog();
+  // 所有带 data-close 的弹窗 X 走同一条委托（见文件末尾）。
+  bindDialogDismiss();
+  // 运行工具栏「更多」菜单（续跑 / 存为模板 / 分支 / 导出）。
+  bindRunMoreMenu();
 
   /* 导出（P-307）：由 export 控制器接管。 */
   /* 续跑 / 分支 / 存为模板：由 run-actions 控制器接管。 */
@@ -624,8 +659,22 @@ function bindEvents() {
   });
 
   ui.roundsInput.addEventListener('change', () => {
-    state.rounds = clampInt(ui.roundsInput.value, 1, 12, 4);
-    ui.roundsInput.value = String(state.rounds);
+    const raw = ui.roundsInput.value.trim();
+    const parsed = Number.parseInt(raw, 10);
+    // 非法输入不再静默回到 4：保留上一次合法值，并把范围提示标红一会儿。
+    const valid = Number.isFinite(parsed) && parsed >= 1 && parsed <= 12 && String(parsed) === raw;
+    if (!valid) {
+      ui.roundsInput.value = String(state.rounds);
+      ui.roundsInput.setAttribute('aria-invalid', 'true');
+      ui.roundsHint?.classList.add('is-error');
+      window.setTimeout(() => {
+        ui.roundsInput.removeAttribute('aria-invalid');
+        ui.roundsHint?.classList.remove('is-error');
+      }, 1600);
+      return;
+    }
+    state.rounds = parsed;
+    ui.roundsInput.value = String(parsed);
     composerController.refresh();
   });
 
@@ -671,6 +720,13 @@ function bindEvents() {
 
   // 这个按钮现在是「折叠/展开」的切换开关：宽屏折叠后侧栏收成窄条，
   // 把手还是它自己，只能靠它展开回来。窄屏下另有一个工具栏按钮兜底。
+  // 会话配置折叠：记住用户的选择；摘要文字由 composerController.refresh 更新。
+  if (ui.sessionSetup) {
+    ui.sessionSetup.open = prefs.get(SESSION_SETUP_KEY, '1') !== '0';
+    ui.sessionSetup.addEventListener('toggle', () =>
+      prefs.set(SESSION_SETUP_KEY, ui.sessionSetup.open ? '1' : '0'),
+    );
+  }
   ui.hideSidebar.addEventListener('click', () => toggleSidebar());
   ui.showSidebar.addEventListener('click', () => toggleSidebar(false));
   ui.scrim.addEventListener('click', () => toggleSidebar(true));
@@ -678,7 +734,7 @@ function bindEvents() {
   ui.refreshHarness.addEventListener('click', async () => {
     ui.refreshHarness.disabled = true;
     try {
-      const data = await api('/api/detect', { method: 'POST' });
+      const data = await api('/api/detect', { method: 'POST', timeout: 120_000 });
       state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
       sessionList.pruneSelection();
       sessionList.renderHarnesses();
@@ -692,6 +748,9 @@ function bindEvents() {
   });
 
   /* Harness 新增与详情：由 harnesses 控制器接管（事件在它自己的 bind 里）。 */
+}
+
+function bindGlobalEvents() {
   composerController.bind();
   bindGlobalKeys();
 
@@ -701,6 +760,9 @@ function bindEvents() {
   ui.copySynth.addEventListener('click', () => copyText(ui.synthBody.textContent, ui.copySynth));
 
   document.addEventListener('keydown', (event) => {
+    // 弹窗打开时快捷键让位（与 bindGlobalKeys 同一条规则）：否则在设置/确认框里
+    // 按 Ctrl+Enter 会把弹窗背后输入框里的指令发出去（R2-03）。
+    if (document.querySelector('dialog[open]')) return;
     const meta = event.metaKey || event.ctrlKey;
     if (meta && event.key === 'Enter') {
       event.preventDefault();
@@ -725,6 +787,14 @@ function bindEvents() {
   });
 }
 
+function bindEvents() {
+  createSessionControllers();
+  createViewControllers();
+  bindNavigationEvents();
+  bindInteractionEvents();
+  bindGlobalEvents();
+}
+
 /**
  * 重开窗口 / 切换语言后接回正在跑的那一次协作。
  *
@@ -739,12 +809,9 @@ async function restoreActiveRun() {
   try {
     const data = await api(`/api/runs/${encodeURIComponent(active.id)}`);
     runStreamController.beginRun(data.run);
-    state.liveRunId = active.id;
-    runViewController.startHistoryWatch();
-    sessionList.renderHistory();
-    // beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是「没在跑」。
-    // 这里补一次，否则接回现场的头一秒发送按钮是亮的。
-    composerController.refresh();
+    // 认领这一条：beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是
+    // 「没在跑」；adoptLiveRun 会补一次刷新，否则接回现场的头一秒发送按钮是亮的。
+    sessionList.adoptLiveRun(active.id);
     for (const step of Array.isArray(data.run?.steps) ? data.run.steps : []) {
       const text = (data.outputs && data.outputs[step.id]) || '';
       if (!text) continue;
@@ -767,10 +834,7 @@ async function restoreActiveRun() {
   } catch {
     // 接不回现场也不能当没发生过：这一轮在服务端还跑着，界面上却是一张空舞台，
     // 发送按钮会亮着，用户很容易再发一条。锁住底栏，并把原因说出来。
-    state.liveRunId = active.id;
-    runViewController.startHistoryWatch();
-    sessionList.renderHistory();
-    composerController.refresh();
+    sessionList.adoptLiveRun(active.id);
     toast(t('这一轮的现场没接上，它可能还在跑：先停止它，或者稍等再看。'), 'error');
   }
 }
@@ -844,18 +908,38 @@ async function boot() {
   }
 }
 
+/* ── 弹窗统一关闭（data-close） ──────────────────────────
+   静态 X 的点击过去分散在十几个控制器里，漏绑一个就是一个死按钮。
+   这里只做一件事：点到带 data-close 的按钮，就关掉它所在的那个 dialog。
+   各控制器原有的关闭监听（清理预览、停轮询）仍会先执行；这里用 open 判定
+   避免重复关闭。确认/未保存这类必须二选一的 dialog 不放 data-close。 */
+function bindDialogDismiss() {
+  document.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const button = target?.closest('[data-close]');
+    if (!button) return;
+    const dialog = button.closest('dialog');
+    if (dialog?.open) dialog.close();
+  });
+}
+
 /* ── 桌面应用外壳 ────────────────────────────────────────
    只有 Electron 窗口里才存在这个桥；拿不到桥时整段跳过，
    界面按普通卡片布局渲染，不会因此空白。 */
 const desktopBridge = window.icolinkDesktop;
+let desktopChromeBound = false;
 
 function applyDesktopChrome(desktop) {
+  // 只装一次：调用入口只有 createShell().start()；幂等守卫留给以后可能的
+  // 再次初始化——绑两次会让 toggleMaximize 连发两次 IPC（最大化后立刻又还原）。
+  if (desktopChromeBound) return;
   document.body.classList.add('is-app');
   const controls = document.getElementById('win-controls');
   const minBtn = document.getElementById('win-min');
   const maxBtn = document.getElementById('win-max');
   const closeBtn = document.getElementById('win-close');
   if (!controls || !minBtn || !maxBtn || !closeBtn) return;
+  desktopChromeBound = true;
 
   controls.hidden = false;
   minBtn.addEventListener('click', () => desktop.minimize());
@@ -871,5 +955,3 @@ function applyDesktopChrome(desktop) {
   if (typeof desktop.onMaximizedChange === 'function') desktop.onMaximizedChange(sync);
   if (typeof desktop.ready === 'function') desktop.ready();
 }
-
-if (desktopBridge) applyDesktopChrome(desktopBridge);

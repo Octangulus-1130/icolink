@@ -16,8 +16,13 @@ import {
   formatTime,
   describeReason,
   listeningDetail,
+  skipDetailText,
+  triggerReasonText,
 } from './triggers-format.js';
 import { remainingUnit, triggerHealth } from './trigger-health.js';
+
+// 上次渲染时的列表指纹（R2-16）：15 秒刷新内容没变就不重建，焦点不被冲掉。
+let listSig = '';
 
 function updateBadge(ctx) {
   const { dom, state } = ctx;
@@ -31,9 +36,38 @@ function updateBadge(ctx) {
   dom.nav?.classList.toggle('is-alert', failing > 0);
 }
 
+function listSignature(state) {
+  return JSON.stringify([
+    state.current?.id || '',
+    state.triggers.map((trigger) => [
+      trigger.id,
+      trigger.name || '',
+      trigger.enabled !== false,
+      trigger.lastState || '',
+      trigger.type || '',
+      TYPE_LABEL[trigger.type] || '',
+      subtitleOf(trigger),
+      trigger.lastState ? t('上次 · {state}', { state: stateLabel(trigger.lastState) }) : '',
+    ]),
+  ]);
+}
+
+function restoreTriggerFocus(dom, focusId) {
+  if (!focusId) return;
+  const target = [...dom.list.querySelectorAll('.trg-item')].find((el) => el.dataset.id === focusId);
+  if (target) target.focus({ preventScroll: true });
+}
+
 function renderList(ctx) {
   const { dom, state } = ctx;
   if (!dom.list) return;
+  const signature = listSignature(state);
+  if (signature === listSig) return;
+  const focusId =
+    document.activeElement && dom.list.contains(document.activeElement)
+      ? document.activeElement.dataset?.id || ''
+      : '';
+  listSig = signature;
   dom.list.textContent = '';
   if (!state.triggers.length) {
     if (dom.note) {
@@ -70,7 +104,7 @@ function renderList(ctx) {
       const stateEl = document.createElement('span');
       stateEl.className = 'trg-item-state';
       stateEl.dataset.state = trigger.lastState;
-      stateEl.textContent = stateLabel(trigger.lastState);
+      stateEl.textContent = t('上次 · {state}', { state: stateLabel(trigger.lastState) });
       head.append(stateEl);
     }
     const small = document.createElement('small');
@@ -80,11 +114,12 @@ function renderList(ctx) {
     text.append(head, small);
     button.append(dot, text);
     button.addEventListener('click', () => {
-      ctx.actions.select(trigger.id).catch((error) => ctx.notify(error.message, 'error'));
+      ctx.actions.select(trigger.id).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
     });
     li.append(button);
     dom.list.append(li);
   }
+  restoreTriggerFocus(dom, focusId);
 }
 
 function renderWorkflowOptions(ctx) {
@@ -206,10 +241,17 @@ function updateActions(ctx) {
   const has = Boolean(state.current);
   // 未保存时服务端只有旧配置：测试和触发都会跑「上一个版本」，必须禁用。
   const locked = !has || state.dirty;
-  dom.fire.disabled = locked;
-  dom.test.disabled = locked;
-  dom.cancel.disabled = !has || !state.current?.lastRunId;
-  dom.del.disabled = !has;
+  // 在途标志与 dirty 一起锁（C-02）：15 秒后台刷新会重新调用这里，
+  // 只靠一次性的 dom.disabled 会被悄悄放开。
+  dom.fire.disabled = locked || state.firing === true;
+  dom.fire.setAttribute('aria-busy', state.firing === true ? 'true' : 'false');
+  dom.test.disabled = locked || state.testing === true;
+  dom.test.setAttribute('aria-busy', state.testing === true ? 'true' : 'false');
+  // 取消在途也禁用并标 aria-busy（R2-31）：刷新回填时不会被恢复成可点。
+  dom.cancel.disabled = !has || !state.current?.lastRunId || state.cancelPending === true;
+  dom.cancel.setAttribute('aria-busy', state.cancelPending === true ? 'true' : 'false');
+  dom.del.disabled = !has || state.removing === true;
+  dom.del.setAttribute('aria-busy', state.removing === true ? 'true' : 'false');
 }
 
 /** 「现在到底在不在监听」：开关、调度、模板、执行者分开说，不合并成一句「已启用」。 */
@@ -442,13 +484,14 @@ function renderStatus(ctx) {
     }
   }
   if (trigger.lastRunAt) {
-    row(t('触发原因'), trigger.lastReason || t('未记录'));
+    row(t('触发原因'), triggerReasonText(trigger));
     row(
       t('最近运行'),
       trigger.lastRunId ? `${stateLabel(trigger.lastState)} · ${trigger.lastRunId}` : t('没有记录'),
     );
   }
-  if (trigger.lastError) row(t('原因'), trigger.lastError);
+  const lastError = skipDetailText(trigger);
+  if (lastError) row(t('原因'), lastError);
   dom.status.append(h, dl);
   if (health.next && !health.next.overdue) {
     const note = document.createElement('p');

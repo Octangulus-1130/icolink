@@ -7,6 +7,17 @@
 
 import { HttpError } from '../security.js';
 import { isTerminal } from '../status.js';
+import { notePatch } from '../note-parts.js';
+
+/** 违约行的结构化摘要（A-10 收尾）：数字与项 key 按当前语言格式化。 */
+function breachParams(breach) {
+  if (!breach || typeof breach !== 'object') return null;
+  return {
+    key: String(breach.key || ''),
+    used: Number.isFinite(Number(breach.used)) ? Number(breach.used) : null,
+    limit: Number.isFinite(Number(breach.limit)) ? Number(breach.limit) : null,
+  };
+}
 
 /**
  * @param {object} deps
@@ -39,9 +50,15 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
   function stop(runId, verdict) {
     const breach = verdict?.breach || null;
     const why = breach ? `${breach.label} ${breach.text}` : verdict?.note || '预算用尽';
+    const params = { breach: breachParams(breach) };
+    if (!breach) {
+      if (verdict?.note === '没有可降级的内容，按停止处理') params.whyCode = 'no_degrade';
+      else if (verdict?.note === '用户未授权追加预算') params.whyCode = 'denied';
+      else if (verdict?.note) params.why = String(verdict.note).slice(0, 120);
+    }
     store.updateRun(runId, {
       cancelled: true,
-      note: `预算用尽（${why}），已按停止策略结束`,
+      ...notePatch('budget_stopped', params, `预算用尽（${why}），已按停止策略结束`),
       reason: 'budget_exceeded',
     });
     // 闸门通常拦在开新任务之前，但汇总或并发任务可能已经在跑——不 abort 的话
@@ -60,7 +77,11 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
     const breach = verdict?.breach || null;
     if (budget) budget.paused = true;
     store.updateRun(runId, {
-      note: `预算用尽（${breach ? `${breach.label} ${breach.text}` : '预算'}），等待授权继续`,
+      ...notePatch(
+        'budget_paused',
+        { breach: breachParams(breach) },
+        `预算用尽（${breach ? `${breach.label} ${breach.text}` : '预算'}），等待授权继续`,
+      ),
     });
     sync(runId);
 
@@ -76,7 +97,14 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
 
   function degrade(runId, verdict) {
     store.updateRun(runId, {
-      note: `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
+      ...notePatch(
+        'budget_degraded',
+        {
+          breach: breachParams(verdict.breach),
+          actions: Array.isArray(verdict.changes?.actions) ? verdict.changes.actions : [],
+        },
+        `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
+      ),
     });
     sync(runId);
   }
@@ -134,7 +162,11 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
     const result = budget.grant(extra && typeof extra === 'object' ? extra : {});
     settle(runId, true);
     store.updateRun(runId, {
-      note: `已授权追加预算：${result.applied.join('；') || '继续执行'}`,
+      ...notePatch(
+        'budget_granted',
+        { applied: Array.isArray(result.appliedItems) ? result.appliedItems : [] },
+        `已授权追加预算：${result.applied.join('；') || '继续执行'}`,
+      ),
     });
     sync(runId);
     return { ...result, run: store.get(runId) };

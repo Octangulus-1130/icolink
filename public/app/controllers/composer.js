@@ -9,45 +9,76 @@
    原先和附件绑在一起只是历史遗留。 */
 
 import { t } from '../../i18n.js';
-import { localizeApiError } from '../../error-i18n.js';
 import { elem } from '../dom.js';
 import { extractLabel } from '../format.js';
+import { handleApiResponse } from '../../error-i18n.js';
+
+// 上传大文件可能要几十秒，比普通 CRUD 的默认超时宽松（R2-24）。
+const UPLOAD_TIMEOUT_MS = 120_000;
 
 export function createComposerController(ctx) {
+  // pendingUploads 与 state.attachments 分开存（R2-27）：几批上传并发时，
+  // 每批的「正在上传…」占位只由自己移除，先完成的一批不会把另一批的占位冲掉。
+  const local = { ...ctx, pendingUploads: [] };
   return {
-    refresh: () => refreshComposer(ctx),
-    renderAttachments: () => renderAttachments(ctx),
-    bind: () => bind(ctx),
+    refresh: () => refreshComposer(local),
+    renderAttachments: () => renderAttachments(local),
+    bind: () => bind(local),
   };
 }
 
 /* 环境摘要只在第一次发现风险时自动展开，之后尊重用户自己的折叠。 */
 let envAutoOpened = false;
 
+/**
+ * 上传走 multipart，不能复用 api() 的 JSON body：这里保持独立 fetch，但响应
+ * 处理共用 handleApiResponse（R2-26）——401 回启动页、离线亮连接条、错误按
+ * code 本地化都与其它请求一致；超时与统一请求层同样用 120 秒的 AbortController。
+ */
 async function apiUpload(ctx, form) {
-  const { state } = ctx;
-  const response = await fetch('/api/upload', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${state.token}` },
-    body: form,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(
-      localizeApiError(
-        data?.code,
-        data?.message || data?.error || t('上传失败（{status}）', { status: response.status }),
-      ),
-    );
+  const { state, http } = ctx;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+  try {
+    let response;
+    try {
+      response = await fetch('/api/upload', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${state.token}` },
+        body: form,
+        signal: controller.signal,
+      });
+    } catch {
+      if (controller.signal.aborted) {
+        const error = new Error(t('请求超时，本地服务没有在预期时间内响应'));
+        error.code = 'timeout';
+        throw error;
+      }
+      http.setConn(false);
+      const error = new Error(t('连不上本地服务，进程可能已经退出了'));
+      error.code = 'offline';
+      throw error;
+    }
+    const data = await handleApiResponse(response, {
+      showBoot: http.showBoot,
+      setConn: http.setConn,
+      timeoutAborted: controller.signal.aborted,
+    });
+    if (!data || !Array.isArray(data.files)) {
+      throw new Error(t('上传失败：服务返回的格式不正确'));
+    }
+    return data;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data;
 }
 
 function renderAttachments(ctx) {
   const { state, ui, notify, errorText, openArtifact } = ctx;
   const make = elem;
   if (!ui.attachList) return;
-  ui.attachList.hidden = state.attachments.length === 0;
+  const pending = Array.isArray(ctx.pendingUploads) ? ctx.pendingUploads : [];
+  ui.attachList.hidden = state.attachments.length === 0 && pending.length === 0;
   ui.attachList.replaceChildren(
     ...state.attachments.map((item) => {
       const chip = document.createElement('span');
@@ -95,7 +126,24 @@ function renderAttachments(ctx) {
       chip.append(remove);
       return chip;
     }),
+    ...pending.map((item) => {
+      const busy = document.createElement('span');
+      busy.className = 'attach-chip is-pending';
+      busy.dataset.uploadId = item.id;
+      busy.textContent = item.text;
+      return busy;
+    }),
   );
+}
+
+/** 把新上传的文件合进附件列表：同一路径去重（原地替换），不叠重复 chip。 */
+function mergeAttachments(state, incoming) {
+  for (const item of incoming) {
+    if (!item || typeof item.path !== 'string') continue;
+    const at = state.attachments.findIndex((one) => one.path === item.path);
+    if (at === -1) state.attachments.push(item);
+    else state.attachments[at] = item;
+  }
 }
 
 /**
@@ -109,21 +157,29 @@ async function uploadFiles(ctx, fileList) {
   const { state, ui, notify, errorText } = ctx;
   const files = [...(fileList || [])].filter((item) => item && item.name);
   if (!files.length || !ui.attachList) return;
-  ui.attachList.hidden = false;
-  const busy = document.createElement('span');
-  busy.className = 'attach-chip is-pending';
-  busy.textContent =
-    files.length > 1
-      ? t('正在上传 {n} 个文件…', { n: files.length })
-      : t('正在上传 {name}…', { name: files[0].name });
-  ui.attachList.append(busy);
+  // 上传请求按发起时的项目/目录落盘（R2-11）：传输期间切换了就不许挂到新会话上。
+  const scope = `${state.projectId || ''}|${state.cwd || ''}`;
+  if (!Array.isArray(ctx.pendingUploads)) ctx.pendingUploads = [];
+  const uploadId = `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  ctx.pendingUploads.push({
+    id: uploadId,
+    text:
+      files.length > 1
+        ? t('正在上传 {n} 个文件…', { n: files.length })
+        : t('正在上传 {name}…', { name: files[0].name }),
+  });
+  renderAttachments(ctx);
   try {
     const form = new FormData();
     // 字段顺序无所谓，但 cwd 必须带上：服务端要靠它走工作区白名单后才落盘。
     for (const file of files) form.append('file', file, file.name);
     form.append('cwd', state.cwd || '');
     const data = await apiUpload(ctx, form);
-    state.attachments.push(...(data.files || []));
+    if (`${state.projectId || ''}|${state.cwd || ''}` !== scope) {
+      notify(t('项目或运行目录在传输期间已切换，这次上传没有加入当前会话。'), 'error');
+      return;
+    }
+    mergeAttachments(state, data.files);
     if (data.skipped) {
       const reasons = data.skippedReasons || {};
       const why = [
@@ -141,9 +197,11 @@ async function uploadFiles(ctx, fileList) {
       );
     }
   } catch (error) {
-    notify(errorText(error), 'error');
+    // 401 已经切到启动页，背后的 toast 只会重复说一句。
+    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
   } finally {
-    busy.remove();
+    const at = ctx.pendingUploads.findIndex((item) => item.id === uploadId);
+    if (at !== -1) ctx.pendingUploads.splice(at, 1);
     renderAttachments(ctx);
   }
 }
@@ -157,16 +215,46 @@ function setAttachMenu(ctx, open) {
   const { ui } = ctx;
   if (!ui.attachMenu || !ui.attachBtn) return;
   ui.attachMenu.hidden = !open;
-  ui.attachBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  (ui.attachToggle || ui.attachBtn)?.setAttribute('aria-expanded', open ? 'true' : 'false');
   ui.attachPicker?.classList.toggle('is-open', open);
-  if (open) ui.attachMenu.querySelector('button')?.focus();
+  if (open) ui.attachMenu.querySelector('button:not([hidden]):not([disabled])')?.focus();
 }
 
 function bind(ctx) {
   const { ui } = ctx;
-  ui.attachBtn?.addEventListener('click', (event) => {
+  // 主按钮直接开文件选择器（少一次点击）；箭头按钮才开「文件 / 文件夹」菜单。
+  ui.attachBtn?.addEventListener('click', () => {
+    setAttachMenu(ctx, false);
+    ui.attachInput?.click();
+  });
+  ui.attachToggle?.addEventListener('click', (event) => {
     event.stopPropagation();
     setAttachMenu(ctx, ui.attachMenu?.hidden !== false);
+  });
+  ui.attachToggle?.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' && ui.attachMenu?.hidden !== false) {
+      event.preventDefault();
+      setAttachMenu(ctx, true);
+    }
+  });
+  // R2-17：与运行「更多」菜单同一套键盘模型（方向键 / Home / End 循环）。
+  ui.attachMenu?.addEventListener('keydown', (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = [...ui.attachMenu.querySelectorAll('button:not([hidden]):not([disabled])')];
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement);
+    let next = current;
+    if (event.key === 'ArrowDown') next = (current + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = (current - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else next = items.length - 1;
+    items[next].focus();
+  });
+  ui.attachPicker?.addEventListener('focusout', (event) => {
+    if (ui.attachMenu?.hidden !== false) return;
+    if (event.relatedTarget instanceof Node && ui.attachPicker.contains(event.relatedTarget)) return;
+    setAttachMenu(ctx, false);
   });
   ui.attachMenu?.addEventListener('click', (event) => {
     const item = event.target.closest('[data-act]');
@@ -183,7 +271,7 @@ function bind(ctx) {
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && ui.attachMenu?.hidden === false) {
       setAttachMenu(ctx, false);
-      ui.attachBtn?.focus();
+      (ui.attachToggle || ui.attachBtn)?.focus();
     }
   });
   window.addEventListener('blur', () => setAttachMenu(ctx, false));
@@ -200,12 +288,20 @@ function bind(ctx) {
 
   // 拖拽：整窗接收。用 dragenter 计数而不是 dragleave 直接关，是因为
   // 鼠标划过子元素时会先触发一次 leave，直接关会让高亮一闪一闪。
+  // 只有停在会话视图、没有弹窗挡住、舞台可见时才接收文件（R2-32）：其它位置
+  // 仍然 preventDefault 阻止 Electron 把文件当导航打开，但不静默上传。
   let depth = 0;
   const carriesFiles = (event) => [...(event.dataTransfer?.types || [])].includes('Files');
   const highlight = (on) => ui.composer?.classList.toggle('is-dropping', on);
+  const acceptsDrop = () => {
+    if (document.body.dataset.view !== 'sessions') return false;
+    if (document.querySelector('dialog[open]')) return false;
+    return Boolean(ui.stage && !ui.stage.hidden);
+  };
   window.addEventListener('dragenter', (event) => {
     if (!carriesFiles(event)) return;
     event.preventDefault();
+    if (!acceptsDrop()) return;
     depth += 1;
     highlight(true);
   });
@@ -213,18 +309,20 @@ function bind(ctx) {
     if (!carriesFiles(event)) return;
     // 不拦掉这个，Electron 会把文件当导航目标直接打开。
     event.preventDefault();
+    if (!acceptsDrop()) return;
     event.dataTransfer.dropEffect = 'copy';
   });
   window.addEventListener('dragleave', (event) => {
     if (!carriesFiles(event)) return;
     depth = Math.max(0, depth - 1);
-    if (!depth) highlight(false);
+    if (!depth || !acceptsDrop()) highlight(false);
   });
   window.addEventListener('drop', (event) => {
     if (!carriesFiles(event)) return;
     event.preventDefault();
     depth = 0;
     highlight(false);
+    if (!acceptsDrop()) return;
     uploadFiles(ctx, event.dataTransfer?.files);
   });
 }
@@ -234,6 +332,66 @@ function envPair(ctx, label, value) {
   const wrap = make('div', 'env-pair');
   wrap.append(make('dt', '', label), make('dd', '', value));
   return wrap;
+}
+
+/** 隔离结论与提醒：强制/优先但本机无机制时说明会发生什么。 */
+function envIsolation(mode, best) {
+  if (mode === 'required') {
+    return {
+      isolation: best ? t('强制 · {mechanism}', { mechanism: best }) : t('强制 · 本机不可用'),
+      warning: best ? '' : t('设置要求强制沙箱，但本机没有可用机制：启动会被拒绝，而不是裸跑。'),
+    };
+  }
+  if (mode === 'prefer') {
+    return {
+      isolation: best ? t('优先 · {mechanism}', { mechanism: best }) : t('优先 · 本机不可用'),
+      warning: best ? '' : t('设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。'),
+    };
+  }
+  return { isolation: t('未启用'), warning: '' };
+}
+
+function envNetworkLabel(mode, best, sandbox) {
+  if (mode === 'off' || !best) return t('沙箱未启用，不受控');
+  return sandbox.allowNetwork === false ? t('禁止') : t('允许');
+}
+
+function envBudgetParts(settings) {
+  const budget = settings.budget?.limits || {};
+  const parts = [];
+  if (Number(budget.maxDurationMs) > 0) {
+    parts.push(t('{m} 分钟', { m: Math.round(Number(budget.maxDurationMs) / 60000) }));
+  }
+  return parts;
+}
+
+function envWarnings(state, undetected, isolationWarning) {
+  const warnings = [];
+  if (isolationWarning) warnings.push(isolationWarning);
+  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作区限制与沙箱，跑完即失效。'));
+  if (undetected.length) {
+    warnings.push(t('这些执行者未检测到：{list}', { list: undetected.map((item) => item.id).join('、') }));
+  }
+  if (!state.cwd) warnings.push(t('还没有设置运行目录：发送前会要求选择。'));
+  return warnings;
+}
+
+function envFacts(facts) {
+  return [
+    [t('项目'), facts.project?.name || t('全部运行')],
+    [t('运行目录'), facts.state.cwd || t('未选择')],
+    [
+      t('执行者'),
+      facts.harnesses.length ? facts.harnesses.map((item) => item.name || item.id).join(' + ') : t('未选择'),
+    ],
+    [t('协作模式'), String(facts.modeName)],
+    [t('工作区限制'), facts.roots.length ? t('{n} 个根目录', { n: facts.roots.length }) : t('跟随全局')],
+    [t('系统级沙箱'), facts.isolation],
+    [t('网络访问'), facts.network],
+    [t('完全访问'), facts.state.fullAccess ? t('是') : t('否')],
+    [t('任务预算'), facts.budgetParts.length ? facts.budgetParts.join(' · ') : t('未设置上限')],
+    [t('最大并发'), String(facts.settings.maxConcurrent || 6)],
+  ];
 }
 
 /**
@@ -252,48 +410,24 @@ function renderEnvSummary(ctx) {
   const sandbox = settings.sandbox || {};
   const best = state.sandbox?.best || '';
   const mode = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
-  const warnings = [];
-
-  let isolation = t('未启用');
-  if (mode === 'required') {
-    isolation = best ? t('强制 · {mechanism}', { mechanism: best }) : t('强制 · 本机不可用');
-    if (!best) warnings.push(t('设置要求强制沙箱，但本机没有可用机制：启动会被拒绝，而不是裸跑。'));
-  } else if (mode === 'prefer') {
-    isolation = best ? t('优先 · {mechanism}', { mechanism: best }) : t('优先 · 本机不可用');
-    if (!best) warnings.push(t('设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。'));
-  }
-  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作区限制与沙箱，跑完即失效。'));
-  if (undetected.length) {
-    warnings.push(t('这些执行者未检测到：{list}', { list: undetected.map((item) => item.id).join('、') }));
-  }
-  if (!state.cwd) warnings.push(t('还没有选择工作目录：发送前会要求选择。'));
-
+  const { isolation, warning } = envIsolation(mode, best);
+  const warnings = envWarnings(state, undetected, warning);
   const roots = (project?.allowedRoots || []).length ? project.allowedRoots : settings.workspaceRoots || [];
-  const budget = settings.budget?.limits || {};
-  const budgetParts = [];
-  if (Number(budget.maxDurationMs) > 0) {
-    budgetParts.push(t('{m} 分钟', { m: Math.round(Number(budget.maxDurationMs) / 60000) }));
-  }
-  const network =
-    mode === 'off' || !best
-      ? t('沙箱未启用，不受控')
-      : sandbox.allowNetwork === false
-        ? t('禁止')
-        : t('允许');
+  const budgetParts = envBudgetParts(settings);
+  const network = envNetworkLabel(mode, best, sandbox);
   const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
+  const facts = envFacts({
+    state,
+    settings,
+    project,
+    harnesses,
+    roots,
+    isolation,
+    network,
+    budgetParts,
+    modeName,
+  });
 
-  const facts = [
-    [t('项目'), project?.name || t('全部运行')],
-    [t('工作目录'), state.cwd || t('未选择')],
-    [t('执行者'), harnesses.length ? harnesses.map((item) => item.name || item.id).join(' + ') : t('未选择')],
-    [t('协作模式'), String(modeName)],
-    [t('工作区限制'), roots.length ? t('{n} 个根目录', { n: roots.length }) : t('跟随全局')],
-    [t('系统级沙箱'), isolation],
-    [t('网络访问'), network],
-    [t('完全访问'), state.fullAccess ? t('是') : t('否')],
-    [t('任务预算'), budgetParts.length ? budgetParts.join(' · ') : t('未设置上限')],
-    [t('最大并发'), String(settings.maxConcurrent || 6)],
-  ];
   ui.envGrid.replaceChildren(...facts.map(([label, value]) => envPair(ctx, label, value)));
   ui.envWarnings.replaceChildren(
     ...warnings.map((text) => {
@@ -373,7 +507,24 @@ function refreshComposer(ctx) {
   const count = selectedHarnesses().length;
   const effectiveSynth = state.synthesize && count > 1;
 
+  // 切换项目（R2-11）：旧项目目录下传的附件不属于新项目，发送时会被服务端当「未纳入」。
+  // 清掉并说出来，而不是把旧 chip 留在输入区静默混用。
+  const projectKey = state.projectId || '';
+  if (ctx.attachmentsProject !== undefined && ctx.attachmentsProject !== projectKey) {
+    const dropped = state.attachments.length;
+    if (dropped) {
+      state.attachments = [];
+      renderAttachments(ctx);
+      ctx.notify?.(t('切换项目后已清空旧项目的附件（{n} 个）。', { n: dropped }));
+    }
+  }
+  ctx.attachmentsProject = projectKey;
+
   ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
+  if (ui.setupBrief) {
+    const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
+    ui.setupBrief.textContent = t('{mode} · 已选 {n}', { mode: t(modeName), n: count });
+  }
   const hint = composerHint(ctx);
   ui.modeHint.textContent = hint;
   ui.modeHint.hidden = !hint;
@@ -382,7 +533,7 @@ function refreshComposer(ctx) {
       ? state.cwd
       : basename(state.cwd)
     : t('选择目录');
-  ui.cwdBtn.title = state.cwd || t('选择工作目录');
+  ui.cwdBtn.title = state.cwd ? t('运行目录：{path}', { path: state.cwd }) : t('设置运行目录与授权目录');
 
   const needsRounds = state.mode === 'roundtable';
   ui.roundsField.hidden = !needsRounds;
@@ -402,12 +553,45 @@ function refreshComposer(ctx) {
   if (!allowFull) state.fullAccess = false;
   ui.fullAccessToggle.checked = allowFull && state.fullAccess === true;
 
+  // 执行选项整组：四项全被藏掉时连分组标题一起收起，不留一条空行。
+  if (ui.composerOptions) {
+    ui.composerOptions.hidden =
+      ui.synthField.hidden && ui.synthByField.hidden && ui.roundsField.hidden && ui.fullAccessField.hidden;
+  }
+
   ui.sendBtn.disabled = !canSend();
+  ui.sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
   ui.sendLabel.textContent = state.busy ? t('发送中…') : isRunActive() ? t('运行中') : t('发送');
+  renderSendScope(ctx, count);
 
   renderEnvSummary(ctx);
   renderEmpty();
   syncRunControls();
+}
+
+/**
+ * 发送范围提示（R2-33）：首次默认已勾选全部可用 Harness，广播模式下一键就是并行发 N 份。
+ * 把范围写在发送按钮旁（并作为按钮的 aria-describedby），而不是让用户事后才发现。
+ */
+function renderSendScope(ctx, count) {
+  const { state, ui } = ctx;
+  const scope = ui.sendScope;
+  if (!scope) return;
+  if (count < 2) {
+    scope.hidden = true;
+    scope.textContent = '';
+    scope.title = '';
+    ui.sendBtn.removeAttribute('aria-describedby');
+    return;
+  }
+  const text =
+    state.mode === 'broadcast'
+      ? t('将并行发送给 {n} 个 Harness', { n: count })
+      : t('将发送给 {n} 个 Harness', { n: count });
+  scope.textContent = text;
+  scope.title = text;
+  scope.hidden = false;
+  ui.sendBtn.setAttribute('aria-describedby', 'send-scope');
 }
 
 /**

@@ -5,7 +5,7 @@
    迁移说明：函数体从 app.js 原样搬来，依赖经 ctx 注入；控制器是延迟取的
    （装配顺序上它们晚于本模块创建），所以用 get 回调而不是直接传值。 */
 
-import { t } from '../i18n.js';
+import { getLocale, t } from '../i18n.js';
 import { elem } from './dom.js';
 
 let ui;
@@ -29,10 +29,11 @@ let getProjectsController;
 let getComposerController;
 let getHarnessesController;
 let getRunStreamController;
-const deps = {};
+let getRunViewController;
+// 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
+let historySig = '';
 
 export function createSessionList(ctx) {
-  Object.assign(deps, ctx);
   ({
     ui,
     state,
@@ -56,6 +57,7 @@ export function createSessionList(ctx) {
   getComposerController = ctx.getComposerController;
   getHarnessesController = ctx.getHarnessesController;
   getRunStreamController = ctx.getRunStreamController;
+  getRunViewController = ctx.getRunViewController;
   return {
     applyState,
     pruneSelection,
@@ -73,16 +75,12 @@ export function createSessionList(ctx) {
     isRunActive,
     canSend,
     syncRunControls,
+    adoptLiveRun,
   };
 }
 
-function applyState(data) {
-  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
-  state.modes =
-    Array.isArray(data.modes) && data.modes.length
-      ? data.modes
-      : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
-  state.settings = data.settings || {
+function defaultSettings() {
+  return {
     maxConcurrent: 6,
     defaultTimeoutMs: 300_000,
     workspaceRoots: [],
@@ -92,12 +90,24 @@ function applyState(data) {
     artifactRetentionDays: 30,
     synthesizeByDefault: true,
   };
+}
+
+function applyStateCollections(data) {
+  state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
+  state.modes =
+    Array.isArray(data.modes) && data.modes.length
+      ? data.modes
+      : [{ id: 'broadcast', name: '广播', hint: '同一指令同时发给所有 Harness。' }];
+  state.settings = data.settings || defaultSettings();
   state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
   state.runs = Array.isArray(data.runs) ? data.runs : [];
-  // 项目（P-309）：恢复上次选择；项目已被删除/归档时回到「全部运行」，
-  // 而不是让侧栏停在一个不存在的 id 上筛出空列表。
   state.projects = Array.isArray(data.projects) ? data.projects : [];
   if (!state.exportDir) state.exportDir = data.defaults?.exportDir || '';
+}
+
+function resolveStateProject() {
+  // 项目（P-309）：恢复上次选择；项目已被删除/归档时回到「全部运行」，
+  // 而不是让侧栏停在一个不存在的 id 上筛出空列表。
   const savedProject = prefs.get(PROJECT_KEY, '');
   if (!state.projectId && savedProject && state.projects.some((project) => project.id === savedProject)) {
     state.projectId = savedProject;
@@ -106,6 +116,9 @@ function applyState(data) {
     state.projectId = '';
   }
   getProjectsController().render();
+}
+
+function applyStateRuntime(data) {
   // 首屏也走这条路径，别只在 refreshState 里写：否则第一次打开详情页时
   // state.bridge 还是 null，转译层没起来也会显示成正常运行。
   state.bridge = data.bridge || state.bridge;
@@ -120,24 +133,33 @@ function applyState(data) {
     state.synthesize = state.settings.synthesizeByDefault !== false;
     ui.synthToggle.checked = state.synthesize;
   }
+}
 
+function resolveStateCwd(data) {
   const roots = Array.isArray(state.settings.workspaceRoots) ? state.settings.workspaceRoots : [];
   const savedCwd = prefs.get(CWD_KEY, '');
   if (savedCwd && roots.some((root) => insidePath(savedCwd, root))) state.cwd = savedCwd;
   else state.cwd = roots[0] || (data.defaults && data.defaults.cwd) || '';
+}
 
+function applyDefaultSelection() {
   const known = new Set(state.harnesses.map((item) => item.id));
   state.selected = new Set([...state.selected].filter((id) => known.has(id)));
   pruneSelection();
+  if (state.selected.size) return;
+  const visible = state.harnesses.filter((item) => item.detected);
+  // 缺凭据的先不自动勾上：勾了也发不出去，只会让人以为坏了。
+  const preferred = visible.filter((item) => item.enabled !== false && item.authStatus !== 'missing');
+  const pool = preferred.length ? preferred : visible;
+  state.selected = new Set(pool.slice(0, MAX_SELECT).map((item) => item.id));
+}
 
-  if (!state.selected.size) {
-    const visible = state.harnesses.filter((item) => item.detected);
-    // 缺凭据的先不自动勾上：勾了也发不出去，只会让人以为坏了。
-    const preferred = visible.filter((item) => item.enabled !== false && item.authStatus !== 'missing');
-    const pool = preferred.length ? preferred : visible;
-    state.selected = new Set(pool.slice(0, MAX_SELECT).map((item) => item.id));
-  }
-
+function applyState(data) {
+  applyStateCollections(data);
+  resolveStateProject();
+  applyStateRuntime(data);
+  resolveStateCwd(data);
+  applyDefaultSelection();
   if (!state.modes.some((mode) => mode.id === state.mode)) state.mode = state.modes[0].id;
 }
 
@@ -327,7 +349,13 @@ function renderHarnesses() {
     if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
     const meta = elem('span', 'h-meta', harnessMeta(harness));
     // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
-    if (harness.authDetail) meta.title = harness.authDetail;
+    if (Array.isArray(harness.authDetailKeys) && harness.authDetailKeys.length) {
+      meta.title = t('{keys} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值', {
+        keys: harness.authDetailKeys.join(getLocale() === 'en' ? ' and ' : ' 与 '),
+      });
+    } else if (harness.authDetail) {
+      meta.title = harness.authDetail;
+    }
     body.append(name, meta);
 
     const dot = elem('span', 'dot');
@@ -390,21 +418,61 @@ function renderHarnessNote() {
 
 /* ── 渲染：历史 ─────────────────────────────────────────── */
 
+function historySignature(items) {
+  // 包含当前选中、正在运行与每条会显示的字段（含相对时间，避免「刚刚」长期不刷新）。
+  return JSON.stringify([
+    state.currentRunId || '',
+    state.liveRunId || '',
+    state.projectId || '',
+    items.map((run) => [
+      run.id,
+      run.state || '',
+      run.outcome || '',
+      run.mode || '',
+      run.title || '',
+      run.prompt || '',
+      run.createdAt || '',
+      relativeTime(run.createdAt),
+    ]),
+  ]);
+}
+
+function focusedHistoryRunId() {
+  const active = document.activeElement;
+  if (!active || !ui.historyList?.contains(active)) return '';
+  return active.dataset?.runId || '';
+}
+
+function restoreHistoryFocus(runId) {
+  if (!runId) return;
+  const target = [...(ui.historyList?.querySelectorAll('.history') || [])].find(
+    (button) => button.dataset.runId === runId,
+  );
+  if (target) target.focus({ preventScroll: true });
+}
+
 function renderHistory() {
   // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
   const source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
   const items = source.slice(0, state.historyLimit || 12);
+  // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
+  // 焦点与读屏位置都不会被 replaceChildren 冲掉。
+  const sig = historySignature(items);
+  if (sig === historySig) return;
+  historySig = sig;
   if (!items.length) {
     ui.historyList.replaceChildren(
       elem('li', 'history-empty', state.projectId ? t('这个项目还没有会话') : t('还没有会话')),
     );
     return;
   }
+  const focusId = focusedHistoryRunId();
   const frag = document.createDocumentFragment();
   for (const run of items) {
     const li = elem('li');
     const button = elem('button', 'history');
     button.type = 'button';
+    button.dataset.runId = run.id;
     if (run.id === state.currentRunId) button.classList.add('is-current');
     // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
     if (run.id === state.liveRunId) button.classList.add('is-live');
@@ -431,6 +499,7 @@ function renderHistory() {
     frag.append(li);
   }
   ui.historyList.replaceChildren(frag);
+  restoreHistoryFocus(focusId);
 }
 
 /**
@@ -461,6 +530,27 @@ function selectedHarnesses() {
  */
 function isRunActive() {
   return Boolean(state.liveRunId);
+}
+
+/**
+ * 认领一条正在运行的会话（R2-01）。
+ *
+ * liveRunId 是「谁在跑」的唯一来源：发送按钮、停止按钮、3 秒历史观察都看它。
+ * 过去只有 send() 与启动恢复会写，续跑 / 分支 / 从历史打开活动运行 /
+ * 工作流与触发器启动的运行全都漏了，界面会当成没人在跑。
+ */
+function adoptLiveRun(runId, run = null) {
+  if (!runId) return;
+  if (run && run.id === runId) rememberRun(run);
+  state.liveRunId = runId;
+  state.settled = false;
+  const runViewController = getRunViewController?.();
+  runViewController?.startHistoryWatch();
+  renderHistory();
+  getComposerController?.()?.refresh();
+  // 工作流 / 触发器发起的运行不在会话侧历史里：立刻拉一次 /api/state（R2-12）。
+  // refreshHistory 自己吞掉失败并在下一轮重试，这里不需要再接 catch。
+  if (runViewController) runViewController.refreshHistory();
 }
 
 function canSend() {

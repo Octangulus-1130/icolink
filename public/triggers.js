@@ -19,7 +19,41 @@ import { createTriggersWizard } from './triggers-wizard.js';
 import { createTriggersView as createTriggersViewParts } from './triggers-view.js';
 import { createTriggersController } from './triggers-controller.js';
 
-export function createTriggersView({ request, notify = () => {} } = {}) {
+function createInitialState() {
+  return {
+    triggers: [],
+    workflows: [],
+    current: null,
+    dirty: false,
+    // 口令是只写字段：编辑时输入框永远为空，只有用户点「清除」才发 clearSecret。
+    clearSecret: false,
+    loading: false,
+    // 刷新排队与代次（R2-06）：并发调用不丢、旧代次响应不落地。
+    refreshPromise: null,
+    refreshAgain: false,
+    refreshQueuedQuiet: true,
+    refreshGen: 0,
+    // 在途标志（R2-31 / C-02 / C-05）：取消、保存、立即触发、测试、删除
+    // 在请求返回前不许重复发起，也不能被 15 秒后台刷新复位按钮。
+    cancelPending: false,
+    saving: false,
+    firing: false,
+    testing: false,
+    removing: false,
+    // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
+    // 初值 null 而不是 ''：空列表的指纹就是 ''，用 '' 初始化会让第一次渲染
+    // 直接跳过，连「还没有模板」的占位项都不显示。
+    workflowSignature: null,
+  };
+}
+
+export function createTriggersView({
+  request,
+  notify = () => {},
+  errorText = null,
+  onRunStarted = null,
+} = {}) {
+  const errText = (error) => (errorText ? errorText(error) : t(error?.message || error || ''));
   const dom = {
     view: document.getElementById('view-triggers'),
     list: document.getElementById('trg-list'),
@@ -88,19 +122,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   };
   if (!dom.form) return { open() {}, refresh() {} };
 
-  const state = {
-    triggers: [],
-    workflows: [],
-    current: null,
-    dirty: false,
-    // 口令是只写字段：编辑时输入框永远为空，只有用户点「清除」才发 clearSecret。
-    clearSecret: false,
-    loading: false,
-    // 上一次渲染工作流下拉框时的选项指纹：没变就不重建（重建会丢选中项）。
-    // 初值 null 而不是 ''：空列表的指纹就是 ''，用 '' 初始化会让第一次渲染
-    // 直接跳过，连「还没有模板」的占位项都不显示。
-    workflowSignature: null,
-  };
+  const state = createInitialState();
 
   // 动作与渲染互相引用：视图的列表点击回到控制器，控制器的刷新调视图。
   let controller = null;
@@ -109,14 +131,17 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     state,
     actions: { select: (id) => controller.select(id) },
     notify,
+    errorText: errText,
   });
   controller = createTriggersController({
     dom,
     state,
     request,
     notify,
+    errorText: errText,
     t,
     view,
+    onRunStarted,
   });
   // 向导自己持有步骤与校验，主表单只负责接收它写回的值。
   const wizardView = createTriggersWizard({
@@ -173,7 +198,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
   dom.cancel?.addEventListener('click', controller.cancelLast);
   // 测试只校验：不启动运行、不占去重与限频。
   dom.test?.addEventListener('click', () => {
-    controller.testTrigger().catch((error) => notify(error.message, 'error'));
+    controller.testTrigger().catch((error) => notify(errText(error), 'error'));
   });
   dom.testClose?.addEventListener('click', controller.closeTestDialog);
   dom.closeTest?.addEventListener('click', controller.closeTestDialog);
@@ -185,7 +210,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
       .then((ok) => {
         if (ok) wizardView.open();
       })
-      .catch((error) => notify(error.message, 'error'));
+      .catch((error) => notify(errText(error), 'error'));
   });
   dom.wizClose?.addEventListener('click', () => wizardView.close());
   dom.wizSkip?.addEventListener('click', () => {
@@ -199,7 +224,7 @@ export function createTriggersView({ request, notify = () => {} } = {}) {
     dom.wizFinish.disabled = true;
     wizardView
       .finish()
-      .catch((error) => notify(error.message, 'error'))
+      .catch((error) => notify(errText(error), 'error'))
       .finally(() => {
         dom.wizFinish.disabled = false;
       });

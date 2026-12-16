@@ -2,6 +2,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PROBE_ERRORS } from './capabilities.js';
 const IS_WIN = process.platform === 'win32';
 
 // 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
@@ -526,6 +527,11 @@ function materialize(preset) {
     ...templates,
     detectedByInstall: false,
     missingHint: `没有在这些位置找到安装：${roots.join('、')}`,
+    // 稳定 code + 参数：英文界面由前端按 code 拼句，不再把含真实路径的中文
+    // 整句丢给 t() 去碰运气查表（英文表不可能穷举磁盘上的安装路径）。
+    // missingHint 仍保留给既有 API 消费者与中文回退。
+    missingCode: 'harness_install_missing',
+    missingRoots: [...roots],
   };
 }
 
@@ -793,11 +799,11 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   const command = harness?.resolvedCommand || harness?.command || '';
   const args = helpArgsOf(harness);
   if (!command) {
-    return { ok: false, text: '', error: '没有可执行的命令', durationMs: 0, args };
+    return { ok: false, text: '', error: PROBE_ERRORS.noCommand, durationMs: 0, args };
   }
   // 没定位到安装时，参数里还留着 {entry}/{root}，spawn 只会得到 ENOENT。
   if (/\{(?:entry|root)\}/.test([command, ...args].join(' '))) {
-    return { ok: false, text: '', error: '入口尚未定位，先完成安装检测', durationMs: 0, args };
+    return { ok: false, text: '', error: PROBE_ERRORS.notLocated, durationMs: 0, args };
   }
 
   const key = `help:${command}:${args.join('\u0000')}`;
@@ -814,7 +820,7 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   const value = {
     ok: usage || (result.status === 0 && text.trim().length > 0),
     text,
-    error: usage || text.trim() ? '' : '帮助信息为空',
+    error: usage || text.trim() ? '' : PROBE_ERRORS.emptyHelp,
     durationMs: Date.now() - started,
     args,
   };
@@ -899,9 +905,10 @@ export function authStatusFor(harness, secrets) {
 /**
  * 凭据冲突时给用户看的一句话。空串表示没有冲突。
  */
-export function credentialConflictDetail(harness, _secrets) {
+/** 凭据库里哪些引用指向了不同密钥；空数组表示没有冲突。 */
+export function credentialConflictKeys(harness) {
   const refs = harness?.auth?.credentialRefs;
-  if (!refs) return '';
+  if (!refs) return [];
   const values = readCredentialRefs(expandHome(refs.file), refs.keys || []) || {};
   const distinct = [
     ...new Set(
@@ -910,11 +917,14 @@ export function credentialConflictDetail(harness, _secrets) {
         .filter(Boolean),
     ),
   ];
-  const keys = Object.keys(values).filter((key) => values[key]);
-  if (distinct.length > 1) {
-    return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值`;
-  }
-  return '';
+  if (distinct.length <= 1) return [];
+  return Object.keys(values).filter((key) => values[key]);
+}
+
+export function credentialConflictDetail(harness, _secrets) {
+  const keys = credentialConflictKeys(harness);
+  if (!keys.length) return '';
+  return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值`;
 }
 
 export function loginSpec(harness) {
@@ -978,6 +988,12 @@ function finishInspect(plan, resolved, probe, context) {
     probeOk: detected && probe.ok,
     authStatus: detected ? authStatusFor(prepared, context.secrets) : 'none',
     authDetail: detected ? credentialConflictDetail(prepared, context.secrets) : '',
+    // 稳定参数版（A-10）：英文界面按 keys 拼句，不依赖中文整句查表。
+    authDetailKeys: detected
+      ? authStatusFor(prepared, context.secrets) === 'conflict'
+        ? credentialConflictKeys(prepared)
+        : []
+      : [],
     // 这个 Harness 的密钥以它自己的凭据库为准。设置里的密钥仍会注入环境，
     // 但实测这个版本会用库里那份——界面据此把话说清楚，而不是假装已生效。
     authUsesStore: Boolean(prepared.auth?.credentialRefs),

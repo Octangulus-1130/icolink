@@ -9,10 +9,11 @@
  * 这里只放英文：其它语言的文案仍走 i18n.js 的既有词表与回退。
  */
 
-import { getLocale } from './i18n.js';
+import { getLocale, t } from './i18n.js';
 
 const EN = {
   unauthorized: 'The service token is missing or invalid.',
+  http: 'The request failed.',
   not_found: 'Not found.',
   method_not_allowed: 'This action is not allowed.',
   bad_json: 'The request body is not valid JSON.',
@@ -185,4 +186,62 @@ export function translateErrorCode(code, fallback, locale) {
  */
 export function localizeApiError(code, fallback) {
   return translateErrorCode(code, fallback, getLocale());
+}
+
+/** 把非 2xx 响应变成带本地化文案与稳定 code 的错误（R2-24 / R2-26）。 */
+async function responseError(response) {
+  let message = t('请求失败（{status}）', { status: response.status });
+  let code = 'http';
+  try {
+    const data = await response.json();
+    if (data && typeof data.error === 'string') message = data.error;
+    if (data && typeof data.code === 'string') code = data.code;
+  } catch {
+    /* 响应不是 JSON */
+  }
+  // code 仍是 http 说明响应不是标准 {error, code} JSON（或根本不是 JSON）。
+  // message 此时已经是按当前语言生成的兜底句，不能再交给 humanize('http')
+  // 变成一句没有信息的 "Http."（A-03）；中文界面仍保留服务端原文。
+  let localized = message;
+  if (code === 'http') {
+    if (getLocale() === 'en') localized = t('请求失败（{status}）', { status: response.status });
+  } else {
+    localized = localizeApiError(code, message);
+  }
+  const error = new Error(localized);
+  error.code = code;
+  error.status = response.status;
+  error.serverMessage = message;
+  return error;
+}
+
+/**
+ * 统一处理响应（R2-24 / R2-26）：401 回启动页、非 2xx 本地化错误、204 返回 null，
+ * 其余解析 JSON（失败抛可读错误）。api() 与上传共用同一套，行为不分叉。
+ */
+export async function handleApiResponse(
+  response,
+  { showBoot, setConn, timeoutAborted = false, blob = false },
+) {
+  setConn(true);
+  if (response.status === 401) {
+    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
+    const error = new Error(t('令牌已失效'));
+    error.code = 'unauthorized';
+    throw error;
+  }
+  if (!response.ok) throw await responseError(response);
+  if (!blob && response.status === 204) return null;
+  try {
+    return blob ? await response.blob() : await response.json();
+  } catch {
+    if (timeoutAborted) {
+      const error = new Error(t('请求超时，本地服务没有在预期时间内响应'));
+      error.code = 'timeout';
+      throw error;
+    }
+    const error = new Error(t('服务返回了无法解析的内容'));
+    error.code = 'bad_response';
+    throw error;
+  }
 }
