@@ -133,3 +133,40 @@
 | `npm run lint` | 0 error / **69 warning**（与修复前持平，`public/**` 0 条） |
 | `npm run deps:check` | 0 环（250 modules / 875 dependencies） |
 | `npm run format:check` | 通过 |
+
+---
+
+## 9. 外部复核收尾（2026-12-16）
+
+范围：回应外部复核列出的 P1 / P2 项；代码与测试提交见 `0190dc9`（17 files）。版本边界已核对：收到复核时 `main` / `origin/main` 为 `86c710b`，父提交 `f9c484c` 已包含 C / A / B 三轮代码修复，工作树干净；并不存在「代码只在未提交工作树」。行为覆盖矩阵见 `docs/architecture/frontend-behavior-coverage-2026-12-16.md`（本报告 §9 引用它，不替代前三轮报告）。
+
+### 9.1 处理对照
+
+| 复核项 | 级别 | 处理 |
+| --- | --- | --- |
+| 核心功能行为级 E2E 缺口 | P1 | 覆盖矩阵按恢复条 / 更新 / Harness 保存与密钥 / 续跑 / 分支 / 质量弹窗 × 正常·失败·取消·重复·切换·恢复六维列出证据；新增 5 条 E2E（57 大图 Fit、58 更新失败与重开重置、59 续跑方案/确认失败与分支失败/取消、60 恢复继续失败与忽略取消/切视图、61 Harness 保存/密钥失败与 Esc 丢弃、在途防重入）。E2E 56 → **61**。 |
+| 审计 `run.end` / `recovery` 英文原因仍可能缺失 | P2 | `src/audit/from-store.js`：`run.end` 的 `reason` 改为说明优先（`run.note || run.outcome`），有 `noteParts` 始终写 `reasonParts`；`recovery.resume` 无稳定 `reasonCode` 时也按 `recovery_custom` 写结构化片段。`public/app/format.js#auditReasonText`：结果码（`ok/partial/…`）按当前语言显示；英文界面历史中文原因明确标注「历史记录中的原始原因：…」保留证据，不再整行省略。审计读写继续脱敏。补单测。 |
+| 设置页信息架构与风险分区（D-05） | P2 | `index.html` 设置按 7 类组织并加 `#settings-nav` 目录；「工作目录与权限」类合并完全访问、沙箱隔离与网络，使用 `高风险选项` 徽标、细边与后果说明，长边界说明折叠为 `<details>`；新增「模型与 Harness」入口（关闭设置并聚焦 Harness 列表）。筛选/导航/滚动同步拆到 `public/app/settings-nav.js`（登记静态白名单），`settings.js` 从 967 行降到 929 行且无新增 lint 告警。 |
+| 工作流 Fit 可读性 | P2 | `canvas.js#fitView` 改为可读优先：`FIT_MIN_ZOOM=0.65`（手动缩放仍到 0.45），新增 `target='selection'`，全图放不下时保持 65% 并在 `#wf-zoom-note` 明确提示；`#wf-fit` 改名「适配全图」，新增 `#wf-fit-selection`「适配选中」并在无选中时禁用；缩放比例继续显示在 `#wf-zoom`。切换模板/新建草稿清除旧提示。 |
+| 触发器状态区重组 | P2 | `triggers-view.js` 把 `#trg-status` 分为「定义状态 / 调度状态 / 执行历史」三块：定义含开关、模板、配置是否有问题；调度含健康卡、服务运行说明、上次触发、下次预计；历史含上次运行、最近运行、触发原因、失败原因与最近失败列表；Webhook 与文件监听区保留在尾部。 |
+| 屏幕阅读器 / 真实缩放 / 原生目录 / 真实 Harness 人工验收 | P3 | 未宣称完成；在覆盖表 §5 列出待人工清单与当前自动化边界。 |
+| `ui.js` 与大型控制器治理 | P3 | 核实 `ui.js` 现为 610 行，仅保留 DOM 查表与会话壳层 helper（统一响应、在途按钮锁、目录选择已分别在 `error-i18n.js`、`app/dom.js`）；本轮未回堆 `ui.js`，只做设置导航小步拆分。未做大规模重构。 |
+| 修改范围边界 | 说明 | 本轮因审计结构化原因改动 `src/audit/from-store.js`，并为新模块登记改动 `src/server.js` 一行；已在覆盖表 §4 明确说明。后续纯 UI 批次应回到 `public/**` + 测试范围。 |
+
+### 9.2 回归验证读数
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm test` | **1,613 项：1,587 通过 / 3 失败 / 23 跳过**；3 条失败均为已知后端计时偶发（`lifecycle.test.js` B01、`runner.test.js` T02 / T07），单独复跑 `lifecycle + runner` **41/41 通过** |
+| `npm run test:e2e` | **61/61 通过** |
+| `node --test e2e/desktop.e2e.mjs` | 1/1 通过 |
+| `npm run visual:check` | 通过（无溢出/越界/遮罩） |
+| `npm run lint` | 0 error / **69 warning**（与基线持平） |
+| `npm run deps:check` | 0 环（251 modules / 878 dependencies） |
+| `npm run format:check` | 通过 |
+
+### 9.3 仍属边界的项
+
+- 历史（本轮之前）已落盘且没有 `reasonParts` 的中文审计原因，英文界面只能标注原始中文，无法翻译；新记录均有结构化片段。
+- 分支在途切运行的场景未单列 E2E（模态期间不能切视图；方案在途切运行由 A-02 覆盖）。
+- 人工验收四项（屏幕阅读器、真实 200% 缩放、原生目录选择器、真实 Harness 全流程）仍需在发版前人工完成；自动化通过不等价于人工验收通过。
