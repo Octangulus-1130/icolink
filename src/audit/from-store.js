@@ -239,6 +239,29 @@ function appendRecoveryAudit(audit, at, event, run) {
   // 为什么」——只剩一个 attempt 数字等于没记。
   const recovery = run.recovery || {};
   const counts = recovery.counts && typeof recovery.counts === 'object' ? recovery.counts : {};
+  const recoveryParts = recovery.reasonCode
+    ? [
+        {
+          code: 'run_recovered',
+          params: {
+            reasonCode: recovery.reasonCode,
+            reasonParams: recovery.reasonParams || {},
+            reason: recovery.reason || '',
+          },
+        },
+      ]
+    : recovery.reason
+      ? [
+          {
+            code: 'run_recovered',
+            params: {
+              reasonCode: 'recovery_custom',
+              reasonParams: { text: String(recovery.reason).slice(0, 120) },
+              reason: recovery.reason,
+            },
+          },
+        ]
+      : [];
   audit.append({
     type: 'recovery',
     event: 'recovery.resume',
@@ -253,20 +276,8 @@ function appendRecoveryAudit(audit, at, event, run) {
         : 'unknown',
     reason: recovery.reason || '',
     // 结构化原因（第三轮 B-07）：英文审计按 code 拼恢复说明，旧客户端仍读 reason。
-    ...(recovery.reasonCode
-      ? {
-          reasonParts: [
-            {
-              code: 'run_recovered',
-              params: {
-                reasonCode: recovery.reasonCode,
-                reasonParams: recovery.reasonParams || {},
-                reason: recovery.reason || '',
-              },
-            },
-          ],
-        }
-      : {}),
+    // 没有稳定 reasonCode 的自定义恢复原因也按 recovery_custom 留一份，避免英文整行缺失。
+    ...(recoveryParts.length ? { reasonParts: recoveryParts } : {}),
     detail: {
       state: recovery.state || '',
       from: recovery.fromRunId || '',
@@ -420,13 +431,12 @@ export function createAuditSink({ audit, now = () => new Date() } = {}) {
       at,
       scope: { runId: run.id, projectId: run.projectId || '' },
       outcome: outcomeOf(run.state),
-      // 沙箱拒绝启动这类 0 步失败，outcome 是 null、只有 note 里有原因。
-      // 不回落的话，审计里就只剩一条「失败，没有原因」。
-      reason: run.outcome || run.note || '',
+      // 说明优先于结果码：outcome 字段已单独记录结果（ok/partial/failed），
+      // reason 留给可读的原因；沙箱拒绝启动这类 0 步失败 outcome 是 null、
+      // 只有 note 里有原因，不回落就会变成「失败，没有原因」。
+      reason: run.note || run.outcome || '',
       // 运行备注的结构化片段（第三轮 B-07）：英文审计能拼出原因而不是整行消失。
-      ...(!run.outcome && Array.isArray(run.noteParts) && run.noteParts.length
-        ? { reasonParts: run.noteParts }
-        : {}),
+      ...(Array.isArray(run.noteParts) && run.noteParts.length ? { reasonParts: run.noteParts } : {}),
       detail: {
         state: run.state || '',
         durationMs: run.startedAt ? Math.max(0, Date.parse(at) - Date.parse(run.startedAt)) : 0,

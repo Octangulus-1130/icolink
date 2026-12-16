@@ -109,7 +109,13 @@ function bindToolbar(ctx) {
   });
   dom.zoomIn.addEventListener('click', () => zoomBy(1.15));
   dom.zoomOut.addEventListener('click', () => zoomBy(1 / 1.15));
-  dom.fit.addEventListener('click', fitView);
+  dom.fit.addEventListener('click', () => fitView());
+  dom.fitSelection?.addEventListener('click', () => {
+    const result = fitView({ target: 'selection' });
+    if (!result?.ok && result?.reason === 'no_selection') {
+      notify(t('先在画布上选择一个节点，再点「适配选中」。'), 'error');
+    }
+  });
   // 配置面板可收起：画布在 1080 宽窗口里不再只剩一半；收起后自动适应一次。
   dom.inspectorToggle?.addEventListener('click', () => {
     const nextHidden = !dom.inspector.hidden;

@@ -5,6 +5,7 @@
 
    迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
+import { t } from '../i18n.js';
 import { createNodeCard } from './node-card.js';
 import { NODE_W, snapPosition } from './geometry.js';
 import { drawEdges as drawEdgeLayer } from './edges.js';
@@ -12,6 +13,31 @@ import { renderMinimap as renderMinimapView } from './minimap.js';
 
 const MIN_ZOOM = 0.45;
 const MAX_ZOOM = 1.6;
+// Fit 不追求「把整张图塞进来」：低于这个比例标题与状态就难以辨认了。
+// 手动缩放仍可到 MIN_ZOOM（看全貌），但适配动作停在可读下限并明确提示。
+const FIT_MIN_ZOOM = 0.65;
+const FIT_MAX_ZOOM = 1.2;
+
+function selectedNodes(state) {
+  const ids = state.multi.size > 1 ? state.multi : new Set(state.selectedId ? [state.selectedId] : []);
+  return state.nodes.filter((node) => ids.has(node.id));
+}
+
+function boundsOf(nodes, heightOf) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = 0;
+  let maxY = 0;
+  for (const node of nodes) {
+    const x = node.position?.x || 0;
+    const y = node.position?.y || 0;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x + NODE_W);
+    maxY = Math.max(maxY, y + heightOf(node.id));
+  }
+  return { minX, minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+}
 
 /**
  * @param {object} ctx
@@ -24,6 +50,19 @@ const MAX_ZOOM = 1.6;
  * @param {()=>void} ctx.render
  */
 export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, renderProblems, render }) {
+  let fitNotice = '';
+
+  function setFitNotice(text) {
+    fitNotice = String(text || '');
+    if (!dom.zoomNote) return;
+    dom.zoomNote.textContent = fitNotice;
+    dom.zoomNote.hidden = !fitNotice;
+  }
+
+  function clearFitNotice() {
+    setFitNotice('');
+  }
+
   function nodeHeight(id) {
     const el = dom.nodes.querySelector(`[data-id="${id}"]`);
     return el ? el.offsetHeight : 62;
@@ -128,6 +167,13 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     dom.canvas.classList.toggle('is-zoom-mid', mid);
     if (bucketChanged) drawEdges();
     renderMinimap();
+    if (dom.fitSelection) {
+      const hasSelection = selectedNodes(state).length > 0;
+      dom.fitSelection.disabled = !hasSelection;
+      const label = hasSelection ? t('适配选中节点') : t('先在画布上选择节点');
+      dom.fitSelection.title = label;
+      dom.fitSelection.setAttribute('aria-label', label);
+    }
   }
 
   /** 背景点阵与吸附共用同一步长；只改这一处，CSS 与拖拽就不会各走一套。 */
@@ -137,6 +183,7 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
   }
 
   function zoomBy(factor) {
+    clearFitNotice();
     const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, state.zoom * factor));
     const rect = dom.canvas.getBoundingClientRect();
     const cx = rect.width / 2;
@@ -150,33 +197,51 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     applyTransform();
   }
 
-  function fitView() {
-    if (!state.nodes.length) return;
-    const rect = dom.canvas.getBoundingClientRect();
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = 0;
-    let maxY = 0;
-    for (const node of state.nodes) {
-      const x = node.position?.x || 0;
-      const y = node.position?.y || 0;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x + NODE_W);
-      maxY = Math.max(maxY, y + nodeHeight(node.id));
+  /**
+   * 适配视图（可读性优先）：
+   * - target='all' 默认适配全图；'selection' 只适配选中节点（多选取并集）。
+   * - 缩放不低于 FIT_MIN_ZOOM；全图在可读下限仍放不下时，保持下限、居中，
+   *   并明确提示「部分节点在视野外」，而不是静默缩到看不清。
+   */
+  function fitView(options = {}) {
+    if (!state.nodes.length) return { ok: false, reason: 'empty' };
+    const opts = options && typeof options === 'object' && !('isTrusted' in options) ? options : {};
+    const target = opts.target === 'selection' ? 'selection' : 'all';
+    const nodes = target === 'selection' ? selectedNodes(state) : state.nodes;
+    if (!nodes.length) {
+      setFitNotice(t('先在画布上选择一个节点，再点「适配选中」。'));
+      return { ok: false, reason: 'no_selection' };
     }
-    const width = Math.max(1, maxX - minX);
-    const height = Math.max(1, maxY - minY);
-    const zoom = Math.min(
-      1.2,
-      Math.max(MIN_ZOOM, Math.min((rect.width - 80) / width, (rect.height - 80) / height)),
+    const rect = dom.canvas.getBoundingClientRect();
+    const { minX, minY, width, height } = boundsOf(nodes, nodeHeight);
+    const padding = 80;
+    const ideal = Math.min(
+      FIT_MAX_ZOOM,
+      Math.min((rect.width - padding) / width, (rect.height - padding) / height),
     );
+    const zoom = Math.max(FIT_MIN_ZOOM, ideal);
+    const limited = ideal < FIT_MIN_ZOOM - 0.001;
     state.zoom = zoom;
     state.pan = {
-      x: (rect.width - width * zoom) / 2 - minX * zoom,
-      y: (rect.height - height * zoom) / 2 - minY * zoom,
+      x: rect.width / 2 - (minX + width / 2) * zoom,
+      y: rect.height / 2 - (minY + height / 2) * zoom,
     };
+    if (limited) {
+      setFitNotice(
+        target === 'selection'
+          ? t('选中的节点在可读比例下仍超出视野：已保持 {zoom}% 下限，可拖动平移查看。', {
+              zoom: Math.round(FIT_MIN_ZOOM * 100),
+            })
+          : t(
+              '全图在可读比例下放不下：已保持 {zoom}% 可读下限，部分节点在视野外；可手动缩小，或选中节点后点「适配选中」。',
+              { zoom: Math.round(FIT_MIN_ZOOM * 100) },
+            ),
+      );
+    } else {
+      setFitNotice('');
+    }
     applyTransform();
+    return { ok: true, zoom, limited, target };
   }
 
   function centerNode(node) {
@@ -201,6 +266,7 @@ export function createCanvasView({ dom, state, nodeById, cardCtx, searchNodes, r
     applyGrid,
     zoomBy,
     fitView,
+    clearFitNotice,
     centerNode,
   };
 }

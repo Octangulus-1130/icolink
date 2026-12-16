@@ -423,6 +423,107 @@ function renderWebhook(ctx, trigger) {
   return section;
 }
 
+function statusRow(dl, label, value) {
+  const dt = document.createElement('dt');
+  dt.textContent = label;
+  const dd = document.createElement('dd');
+  dd.textContent = value;
+  dl.append(dt, dd);
+}
+
+/** 状态区分三类信息：定义（启用/模板/配置是否成立）、调度（现在与下次）、执行历史。 */
+function statusBlock(title, kind) {
+  const section = document.createElement('section');
+  section.className = 'trg-status-block';
+  section.dataset.block = kind;
+  const heading = document.createElement('h3');
+  heading.className = 'trg-status-heading';
+  heading.textContent = t(title);
+  const dl = document.createElement('dl');
+  dl.className = 'trg-kv';
+  section.append(heading);
+  return { section, dl };
+}
+
+function renderDefinitionBlock(trigger, health) {
+  const { section, dl } = statusBlock('定义状态', 'definition');
+  statusRow(dl, t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
+  statusRow(dl, t('模板'), trigger.workflowName || trigger.workflowId);
+  statusRow(dl, t('配置'), health.state === 'blocked' ? t('有问题，需要先修复') : t('有效'));
+  section.append(dl);
+  return section;
+}
+
+function nextRunText(health) {
+  if (!health.next) return '';
+  if (health.next.overdue) return t('已过预计时间，等待调度');
+  const unit = remainingUnit(health.next.remainingMs);
+  const span =
+    unit.unit === 'hour'
+      ? t('{n} 小时', { n: unit.n })
+      : unit.unit === 'minute'
+        ? t('{n} 分钟', { n: unit.n })
+        : t('{n} 秒', { n: unit.n });
+  return t('{time} · 约 {span}后', {
+    time: formatTime(new Date(health.next.at).toISOString()),
+    span,
+  });
+}
+
+function renderScheduleBlock(trigger, health) {
+  const { section, dl } = statusBlock('调度状态', 'schedule');
+  section.append(renderHealth(trigger));
+  // 「服务在跑」不是永久事实：关掉应用，定时器与文件监听就一起停了。
+  // 这句话要常驻，而不是只在出问题时才说。
+  if (health.state === 'listening' && (trigger.type === 'schedule' || trigger.type === 'file')) {
+    const note = document.createElement('p');
+    note.className = 'field-note trg-health-note';
+    note.textContent = t('能看到这个页面说明服务在运行；关掉应用后监听会一起停止。');
+    section.append(note);
+  }
+  statusRow(dl, t('上次触发'), trigger.lastRunAt ? formatTime(trigger.lastRunAt) : t('还没跑过'));
+  const next = nextRunText(health);
+  if (next) statusRow(dl, t('下次（预计）'), next);
+  section.append(dl);
+  if (health.next && !health.next.overdue) {
+    const note = document.createElement('p');
+    note.className = 'field-note';
+    note.textContent = t('这只是按上次运行加间隔的估计，不是保证执行时间。');
+    section.append(note);
+  }
+  return section;
+}
+
+function renderHistoryBlock(trigger) {
+  const { section, dl } = statusBlock('执行历史', 'history');
+  statusRow(
+    dl,
+    t('上次运行'),
+    trigger.lastRunAt ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}` : t('还没跑过'),
+  );
+  statusRow(dl, t('最近运行'), trigger.lastRunId ? trigger.lastRunId : t('没有记录'));
+  if (trigger.lastRunAt) statusRow(dl, t('触发原因'), triggerReasonText(trigger));
+  const lastError = skipDetailText(trigger);
+  if (lastError) statusRow(dl, t('原因'), lastError);
+  section.append(dl);
+  if (Array.isArray(trigger.failures) && trigger.failures.length) {
+    const title = document.createElement('h4');
+    title.className = 'trg-failures-title';
+    title.textContent = t('最近失败');
+    const ul = document.createElement('ul');
+    ul.className = 'trg-failures';
+    for (const item of trigger.failures.slice(0, 5)) {
+      const li = document.createElement('li');
+      const time = document.createElement('time');
+      time.textContent = formatTime(item.at);
+      li.append(time, document.createTextNode(item.error || ''));
+      ul.append(li);
+    }
+    section.append(title, ul);
+  }
+  return section;
+}
+
 function renderStatus(ctx) {
   const { dom, state } = ctx;
   if (!dom.status) return;
@@ -436,88 +537,13 @@ function renderStatus(ctx) {
   }
   const trigger = state.current;
   const health = triggerHealth(trigger, { now: Date.now() });
-  dom.status.append(renderHealth(trigger));
-  // 「服务在跑」不是永久事实：关掉应用，定时器与文件监听就一起停了。
-  // 这句话要常驻，而不是只在出问题时才说。
-  if (health.state === 'listening' && (trigger.type === 'schedule' || trigger.type === 'file')) {
-    const note = document.createElement('p');
-    note.className = 'field-note trg-health-note';
-    note.textContent = t('能看到这个页面说明服务在运行；关掉应用后监听会一起停止。');
-    dom.status.append(note);
-  }
-
-  const h = document.createElement('h3');
-  h.textContent = t('状态');
-  const dl = document.createElement('dl');
-  dl.className = 'trg-kv';
-  const row = (label, value) => {
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    const dd = document.createElement('dd');
-    dd.textContent = value;
-    dl.append(dt, dd);
-  };
-  row(t('开关'), trigger.enabled ? t('已启用') : t('已停用'));
-  row(t('模板'), trigger.workflowName || trigger.workflowId);
-  row(
-    t('上次'),
-    trigger.lastRunAt ? `${stateLabel(trigger.lastState)} · ${formatTime(trigger.lastRunAt)}` : t('还没跑过'),
+  dom.status.append(
+    renderDefinitionBlock(trigger, health),
+    renderScheduleBlock(trigger, health),
+    renderHistoryBlock(trigger),
   );
-  if (health.next) {
-    if (health.next.overdue) {
-      row(t('下次（预计）'), t('已过预计时间，等待调度'));
-    } else {
-      const unit = remainingUnit(health.next.remainingMs);
-      const span =
-        unit.unit === 'hour'
-          ? t('{n} 小时', { n: unit.n })
-          : unit.unit === 'minute'
-            ? t('{n} 分钟', { n: unit.n })
-            : t('{n} 秒', { n: unit.n });
-      row(
-        t('下次（预计）'),
-        t('{time} · 约 {span}后', {
-          time: formatTime(new Date(health.next.at).toISOString()),
-          span,
-        }),
-      );
-    }
-  }
-  if (trigger.lastRunAt) {
-    row(t('触发原因'), triggerReasonText(trigger));
-    row(
-      t('最近运行'),
-      trigger.lastRunId ? `${stateLabel(trigger.lastState)} · ${trigger.lastRunId}` : t('没有记录'),
-    );
-  }
-  const lastError = skipDetailText(trigger);
-  if (lastError) row(t('原因'), lastError);
-  dom.status.append(h, dl);
-  if (health.next && !health.next.overdue) {
-    const note = document.createElement('p');
-    note.className = 'field-note';
-    note.textContent = t('这只是按上次运行加间隔的估计，不是保证执行时间。');
-    dom.status.append(note);
-  }
-
   if (trigger.type === 'webhook') dom.status.append(renderWebhook(ctx, trigger));
   if (trigger.type === 'file') dom.status.append(renderFiles(trigger));
-
-  if (Array.isArray(trigger.failures) && trigger.failures.length) {
-    const title = document.createElement('h3');
-    title.textContent = t('最近失败');
-    title.style.marginTop = '14px';
-    const ul = document.createElement('ul');
-    ul.className = 'trg-failures';
-    for (const item of trigger.failures.slice(0, 5)) {
-      const li = document.createElement('li');
-      const time = document.createElement('time');
-      time.textContent = formatTime(item.at);
-      li.append(time, document.createTextNode(item.error || ''));
-      ul.append(li);
-    }
-    dom.status.append(title, ul);
-  }
 }
 
 /**

@@ -421,11 +421,41 @@ export function materialReasonText(item) {
 
 /* ── 审计记录原因（第三轮 B-07） ─────────────────────────────── */
 
-/** 审计记录的原因：英文优先用 reasonParts 拼句，旧记录回退 serverNoteText。 */
+/** 运行结果码 → 统一的界面措辞；旧审计记录的 run.end reason 可能直接是这些码。 */
+export const AUDIT_OUTCOME_TEXT = Object.freeze({
+  ok: '完成',
+  partial: '部分完成',
+  failed: '失败',
+  cancelled: '已停止',
+  timed_out: '超时',
+  skipped: '跳过',
+});
+
+/**
+ * 审计记录的原因（第三轮 B-07 收尾）：
+ * - 有结构化 reasonParts：英文按 code 拼句；中文仍用原句（最准确）。
+ * - 旧记录 reason 是 outcome 码：按当前语言显示结果措辞，而不是裸露 partial。
+ * - 旧记录只有中文自由文本：英文不再整行省略，明确标注这是历史原始原因，
+ *   保留证据；当前产品生成的新记录都应有 reasonParts，不依赖这条兜底。
+ */
 export function auditReasonText(record) {
+  const raw = String(record?.reason || '');
   const parts = Array.isArray(record?.reasonParts) ? record.reasonParts : [];
-  if (getLocale() === 'en' && parts.length) return notePartsText(parts);
-  return serverNoteText(record?.reason);
+  const outcome = AUDIT_OUTCOME_TEXT[raw];
+  if (getLocale() !== 'en') {
+    if (outcome) return t(outcome);
+    if (!raw && parts.length) return notePartsText(parts);
+    return serverNoteText(raw);
+  }
+  if (parts.length) {
+    const rendered = notePartsText(parts);
+    if (rendered) return rendered;
+  }
+  if (outcome) return t(outcome);
+  const mapped = serverNoteText(raw);
+  if (mapped) return mapped;
+  if (raw && CJK_TEXT.test(raw)) return t('历史记录中的原始原因：{reason}', { reason: raw });
+  return raw;
 }
 
 /* ── 时间线事件原因（第三轮 B-06） ───────────────────────────── */

@@ -62,6 +62,7 @@ function newDraft(ctx) {
   state.runId = '';
   state.zoom = 1;
   state.pan = { x: 24, y: 24 };
+  ctx.view.clearFitNotice?.();
   render();
 }
 

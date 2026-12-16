@@ -519,6 +519,15 @@ test('I18N 第三轮修复：质量理由、续跑摘要、材料、审计与事
       reasonParts: [{ code: 'budget_stopped', params: { breach: { key: 'maxRounds', used: 3, limit: 2 } } }],
     };
     assert.equal(auditReasonText(audit), 'Budget exhausted (Rounds 3 / 2); stopped under the stop policy');
+    assert.equal(auditReasonText({ reason: 'partial' }), 'Partly done', '结果码不裸露 partial');
+    assert.equal(
+      auditReasonText({ reason: '旧的动态中文原因（3）' }),
+      'Original reason from the historical record: 旧的动态中文原因（3）',
+      '旧记录中文原因标注为历史原文，不静默丢失证据',
+    );
+    setLocale('zh');
+    assert.equal(auditReasonText({ reason: 'partial' }), '部分完成');
+    setLocale('en');
     assert.equal(eventReasonText('budget_exceeded'), 'Budget exhausted');
     assert.equal(eventReasonText('orphan'), 'Orphaned by previous exit');
     assert.equal(eventReasonText('some_new_code'), 'some_new_code', '未知码保留原样便于排查');

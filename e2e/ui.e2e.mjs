@@ -534,6 +534,12 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   // VIS-05：表单分区与「仅手动」健康标题；分区不是新字段，原有控件都还在。
   assert.equal((await page.locator('.trg-section-title').count()) >= 4, true);
   assert.match(await page.locator('#trg-status').innerText(), /仅手动触发/);
+  assert.deepEqual(
+    await page.locator('#trg-status .trg-status-heading').allInnerTexts(),
+    ['定义状态', '调度状态', '执行历史'],
+    '状态区应把定义、调度与执行历史分开',
+  );
+  assert.equal(await page.locator('#trg-status .trg-status-block').count(), 3);
   assert.match(await page.locator('#trg-list .trg-item').first().innerText(), /仅手动/);
   await page.click('#trg-test');
   await page.waitForSelector('#trg-test-dialog[open]', { timeout: 5_000 });
@@ -1679,6 +1685,21 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   await plain.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await plain.locator('#set-locale').isVisible(), true);
   assert.equal(await plain.locator('#mcp-client-id').isVisible(), false);
+  // 设置分类导航：高级类未展开时隐藏；高风险类目标识与后果说明。
+  assert.equal(await plain.locator('#settings-nav').isVisible(), true);
+  assert.equal(await plain.locator('#settings-nav [data-settings-jump]').count(), 7);
+  assert.equal(
+    await plain.locator('[data-settings-jump="settings-cat-network"]').isVisible(),
+    false,
+    '高级类默认隐藏，展开「显示高级设置」后才出现',
+  );
+  await plain.click('[data-settings-jump="settings-cat-access"]');
+  assert.equal(
+    await plain.locator('[data-settings-jump="settings-cat-access"]').getAttribute('aria-current'),
+    'true',
+  );
+  assert.equal(await plain.locator('.field-group.is-risky .risk-badge').innerText(), '高风险选项');
+  assert.equal(await plain.locator('#set-allow-full-access').isVisible(), true, '完全访问归到权限类');
   await plain.fill('#set-search', '主题');
   assert.equal(await plain.locator('#set-locale').isVisible(), true, '命中的常用组应保留');
   assert.equal(
@@ -5880,6 +5901,7 @@ test('UI 冒烟：更新——检查更新显示新版本，应用更新在途�
   await page.click('#apply-update');
   assert.equal(await page.locator('#apply-update').isDisabled(), true, '应用更新在途应禁用');
   assert.equal(await page.locator('#check-update').isDisabled(), true);
+  await page.locator('#apply-update').evaluate((el) => el.click());
   assert.match(await page.locator('#update-note').innerText(), /正在下载并应用更新/);
   await page.waitForFunction(
     () => (document.getElementById('update-note')?.textContent || '').includes('已更新到 1.2.0'),
@@ -6877,5 +6899,533 @@ test('UI 冒烟：英文界面——质量理由、时间线事件原因、续�
     'Reused 1 completed tasks (2 files); continuing with 1 unfinished tasks',
   );
   await page.click('#resume-cancel');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：产品打磨——大图 Fit 保持可读下限并提示，适配选中不越界（P2）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-fit-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  const tasks = Array.from({ length: 10 }, (_, index) => ({
+    id: `n${index + 1}`,
+    kind: 'agent',
+    title: `任务 ${index + 1}`,
+    description: `第 ${index + 1} 个节点`,
+    position: { x: 100 + index * 520, y: 120 + (index % 3) * 280 },
+  }));
+  const created = core.workflows.create(
+    normalizeTemplate({
+      name: '大图模板',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: { tasks },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-fit-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  const items = page.locator('#wf-templates button');
+  const count = await items.count();
+  let picked = false;
+  for (let index = 0; index < count; index += 1) {
+    if ((await items.nth(index).innerText()).includes('大图模板')) {
+      await items.nth(index).click();
+      picked = true;
+      break;
+    }
+  }
+  assert.equal(picked, true, '应能选中大图模板');
+  await page.waitForFunction(() => document.querySelectorAll('.wf-node').length === 10, null, {
+    timeout: 10_000,
+  });
+
+  // 全图 5000px 宽：Fit 保持 65% 可读下限，不静默缩到看不清。
+  await page.waitForSelector('#wf-zoom-note:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#wf-zoom').innerText(), '65%');
+  const note = await page.locator('#wf-zoom-note').innerText();
+  assert.match(note, /65% 可读下限/);
+  assert.match(note, /部分节点在视野外/);
+  assert.equal(await page.locator('#wf-fit-selection').isDisabled(), true, '未选节点时适配选中禁用');
+
+  // 搜索选中并对中一个节点（远景下其它节点可能在视野外，不能直接点）；
+  // 选中后只适配它：缩放回到可读范围且提示消失。
+  await page.fill('#wf-search', '任务 5');
+  await page.press('#wf-search', 'Enter');
+  await page.waitForFunction(() => document.getElementById('wf-fit-selection')?.disabled === false);
+  await page.click('#wf-fit-selection');
+  await page.waitForFunction(() => document.getElementById('wf-zoom')?.textContent === '120%');
+  assert.equal(
+    await page.evaluate(() => document.getElementById('wf-zoom-note')?.hidden),
+    true,
+    '单节点适配不再有视图受限提示',
+  );
+  const canvasBox = await page.locator('#wf-canvas').boundingBox();
+  const nodeBox = await page.locator('.wf-node.is-selected').boundingBox();
+  assert.ok(
+    Math.abs(nodeBox.x + nodeBox.width / 2 - (canvasBox.x + canvasBox.width / 2)) < 80,
+    '适配选中后节点应居中',
+  );
+  await page.click('#wf-fit');
+  await page.waitForFunction(() => document.getElementById('wf-zoom')?.textContent === '65%');
+  assert.equal(await page.locator('#wf-zoom-note').isVisible(), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——更新检查与应用的失败路径恢复按钮，重开清空结果（P1 行为覆盖）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-upfail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-upfail-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0, runtime: { canUpdate: true } });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let checkFails = true;
+  let applyFails = true;
+  await page.route(/\/api\/update\/check\?refresh=1$/, (route) => {
+    if (checkFails) {
+      return route.fulfill({ status: 500, json: { error: '检查更新失败（模拟）', code: 'internal' } });
+    }
+    return route.fulfill({
+      status: 200,
+      json: { current: '1.0.0', hasUpdate: true, latest: { version: '1.2.0' } },
+    });
+  });
+  await page.route(/\/api\/update\/apply$/, (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    if (applyFails) {
+      return route.fulfill({ status: 500, json: { error: '应用更新失败（模拟）', code: 'internal' } });
+    }
+    return route.fulfill({ status: 200, json: { version: '1.2.0' } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#open-settings', { timeout: 10_000 });
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+
+  // 检查失败：提示错误、恢复按钮、不露出应用按钮；重试可成功。
+  await page.click('#check-update');
+  await page.waitForFunction(
+    () => (document.getElementById('update-note')?.textContent || '').includes('检查更新失败'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#check-update').isDisabled(), false);
+  assert.equal(await page.locator('#apply-update').isVisible(), false);
+  checkFails = false;
+  await page.click('#check-update');
+  await page.waitForFunction(
+    () => (document.getElementById('update-note')?.textContent || '').includes('发现新版本 1.2.0'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#apply-update').isVisible(), true);
+
+  // 应用失败：按钮恢复、弹窗保持打开、可以再次尝试。
+  await page.click('#apply-update');
+  await page.waitForFunction(
+    () => (document.getElementById('update-note')?.textContent || '').includes('应用更新失败'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#apply-update').isDisabled(), false);
+  assert.equal(await page.locator('#check-update').isDisabled(), false);
+  assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
+
+  // 关掉重开：不残留上一次的版本提示与「更新到」按钮（状态重置）。
+  await page.click('#settings-dialog .icon-btn[data-close]');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#update-note').innerText(), '');
+  assert.equal(await page.locator('#apply-update').isVisible(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：运行动作——续跑取方案与确认失败可恢复，分支取消不发请求（P1 行为覆盖）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-actfail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const oldRun = makeMinimalRun(dir, { id: 'run_af0001', prompt: '原始指令' });
+  const core = minimalCore(dir, oldRun);
+  const token = 'e2e-actfail-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  let planFails = true;
+  let resumeFails = true;
+  let resumePosts = 0;
+  await page.route(/\/api\/runs\/run_af0001\/resume-plan$/, (route) => {
+    if (planFails) {
+      return route.fulfill({ status: 500, json: { error: '续跑方案暂时不可用', code: 'internal' } });
+    }
+    return route.fulfill({
+      status: 200,
+      json: {
+        plan: {
+          ok: true,
+          summary: '可复用 1 个已完成节点',
+          summaryParts: [{ code: 'resume_reused', params: { done: 1, files: 0, todo: 1, skipped: 0 } }],
+        },
+      },
+    });
+  });
+  await page.route(/\/api\/runs\/run_af0001\/resume$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    resumePosts += 1;
+    await wait(140);
+    if (resumeFails) {
+      return route.fulfill({ status: 500, json: { error: '续跑没有启动（模拟）', code: 'internal' } });
+    }
+    return route.continue();
+  });
+  let branchPosts = 0;
+  await page.route(/\/api\/runs\/run_af0001\/branch$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    branchPosts += 1;
+    await wait(140);
+    return route.fulfill({ status: 500, json: { error: '分支没有创建（模拟）', code: 'internal' } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+
+  // 方案请求失败：不弹空框，toast 说明原因，续跑入口恢复可点。
+  await page.click('#run-more-btn');
+  await page.click('#resume-btn');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((n) => n.textContent.includes('续跑方案暂时不可用')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#resume-btn').isDisabled(), false);
+  assert.equal(await page.evaluate(() => document.querySelector('#resume-dialog')?.open), false);
+
+  // 取到方案后确认失败：弹窗保留、确认按钮恢复，取消后不再发请求。
+  planFails = false;
+  await page.click('#run-more-btn');
+  await page.click('#resume-btn');
+  await page.waitForSelector('#resume-dialog[open]', { timeout: 5_000 });
+  await page.click('#resume-go');
+  assert.equal(await page.locator('#resume-go').isDisabled(), true, '续跑确认在途禁用');
+  await page.locator('#resume-go').evaluate((el) => el.click());
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((n) => n.textContent.includes('续跑没有启动')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#resume-go').isDisabled(), false);
+  assert.equal(await page.locator('#resume-dialog').evaluate((el) => el.open), true);
+  assert.equal(resumePosts, 1);
+  await page.click('#resume-cancel');
+  await page.waitForFunction(() => !document.querySelector('#resume-dialog')?.open);
+
+  // 分支提交失败：弹窗保留、按钮恢复（可重试）；取消不发第二条请求。
+  await page.click('#run-more-btn');
+  await page.click('#branch-btn');
+  await page.waitForSelector('#branch-dialog[open]', { timeout: 5_000 });
+  await page.fill('#branch-prompt', '会失败的提交');
+  await page.click('#branch-go');
+  assert.equal(await page.locator('#branch-go').isDisabled(), true, '分支创建在途禁用');
+  await page.locator('#branch-go').evaluate((el) => el.click());
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((n) => n.textContent.includes('分支没有创建')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(branchPosts, 1);
+  assert.equal(await page.locator('#branch-go').isDisabled(), false);
+  assert.equal(await page.locator('#branch-dialog').evaluate((el) => el.open), true);
+  await page.click('#branch-cancel');
+  await page.waitForFunction(() => !document.querySelector('#branch-dialog')?.open);
+
+  // 分支取消：不发请求，重新打开时表单回到运行原值（不保留被丢弃的编辑）。
+  await page.click('#run-more-btn');
+  await page.click('#branch-btn');
+  await page.waitForSelector('#branch-dialog[open]', { timeout: 5_000 });
+  await page.fill('#branch-prompt', '不会提交的修改');
+  await page.click('#branch-cancel');
+  await page.waitForFunction(() => !document.querySelector('#branch-dialog')?.open);
+  assert.equal(branchPosts, 1);
+  await page.click('#run-more-btn');
+  await page.click('#branch-btn');
+  await page.waitForSelector('#branch-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#branch-prompt').inputValue(), '原始指令');
+  await page.click('#branch-cancel');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：可靠性——恢复继续失败保留恢复条，忽略取消不发请求（P1 行为覆盖）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-recfail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-recfail-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  let postCalls = 0;
+  let deleteCalls = 0;
+  await page.route(/\/api\/recovery$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        entries: [
+          {
+            runId: 'run_recfail1',
+            counts: { reuse: 1, pending: 1, interrupted: 0, failed: 0 },
+            needsConfirmation: false,
+          },
+        ],
+      },
+    }),
+  );
+  await page.route(/\/api\/recovery\/run_recfail1$/, (route) => {
+    if (route.request().method() === 'POST') {
+      postCalls += 1;
+      return route.fulfill({ status: 500, json: { error: '恢复没有成功（模拟）', code: 'internal' } });
+    }
+    if (route.request().method() === 'DELETE') {
+      deleteCalls += 1;
+      return route.fulfill({ status: 200, json: { ok: true } });
+    }
+    return route.continue();
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#recovery-bar:not([hidden])', { timeout: 10_000 });
+  await page.click('#recovery-apply');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((n) => n.textContent.includes('恢复没有成功')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(postCalls, 1);
+  assert.equal(await page.locator('#recovery-apply').isDisabled(), false, '失败后继续按钮恢复');
+  assert.equal(await page.locator('#recovery-drop').isDisabled(), false, '失败后忽略按钮恢复');
+  assert.equal(await page.locator('#recovery-bar').isVisible(), true, '失败后恢复条保留');
+
+  // 忽略的取消路径：只开确认框，不真正发 DELETE。
+  await page.click('#recovery-drop');
+  await page.waitForSelector('#confirm-dialog[open]', { timeout: 5_000 });
+  await page.click('#confirm-cancel');
+  await page.waitForFunction(() => !document.querySelector('#confirm-dialog')?.open);
+  assert.equal(deleteCalls, 0);
+  assert.equal(await page.locator('#recovery-bar').isVisible(), true);
+
+  // 切到工作流再回来：恢复条由同一份状态渲染，不因视图切换丢失。
+  await page.click('#nav-workflows');
+  await page.waitForFunction(() => document.body.dataset.view === 'workflows');
+  await page.click('#nav-sessions');
+  await page.waitForFunction(() => document.body.dataset.view === 'sessions');
+  assert.equal(await page.locator('#recovery-bar').isVisible(), true);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：Harness 详情——保存失败保留输入，密钥失败不误标已配置（P1 行为覆盖）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-hdfail-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const harness = {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    monogram: 'WB',
+    detected: true,
+    probeOk: true,
+    version: '1.0.0',
+    custom: false,
+    enabled: true,
+    model: '',
+    modelApplies: true,
+    baseUrl: '',
+    baseUrlEnv: '',
+    baseUrlVia: '',
+    command: 'workbuddy',
+    resolvedCommand: 'workbuddy',
+    commandTemplate: 'workbuddy',
+    args: ['--prompt', '{prompt}'],
+    argTemplate: ['--prompt', '{prompt}'],
+    timeoutMs: 300000,
+    authStatus: 'missing',
+    auth: { mode: 'env', envKeys: ['WORKBUDDY_KEY'], hint: '' },
+    bridgeApplies: false,
+  };
+  let secretValue = false;
+  const core = minimalCore(dir, null, {
+    config: {
+      listHarnessesAsync: async () => [harness],
+      findHarness: (id) => (id === harness.id ? harness : null),
+      secretsSummary: () => ({ WORKBUDDY_KEY: Boolean(secretValue) }),
+    },
+  });
+  const token = 'e2e-hdfail-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.route(/\/api\/harnesses\/workbuddy\/capabilities$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { capabilities: { entries: {}, summary: {}, source: 'preset' }, error: '' },
+    }),
+  );
+  await page.route(/\/api\/harnesses\/workbuddy\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, json: { models: [], source: 'unavailable', reason: 'no_models' } }),
+  );
+  let patchFails = true;
+  let patchCount = 0;
+  let patchBody = null;
+  await page.route(/\/api\/harnesses\/workbuddy$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    patchCount += 1;
+    patchBody = route.request().postDataJSON();
+    if (patchFails) {
+      return route.fulfill({ status: 500, json: { error: '保存启动项失败（模拟）', code: 'internal' } });
+    }
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    Object.assign(harness, {
+      command: patchBody.command,
+      commandTemplate: patchBody.command,
+      resolvedCommand: patchBody.command,
+    });
+    return route.fulfill({ status: 200, json: { harness: null } });
+  });
+  let secretFails = true;
+  await page.route(/\/api\/secrets$/, (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    if (secretFails) {
+      return route.fulfill({ status: 500, json: { error: '密钥保存失败（模拟）', code: 'internal' } });
+    }
+    secretValue = true;
+    return route.fulfill({ status: 200, json: { secrets: { WORKBUDDY_KEY: true } } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
+    timeout: 10_000,
+  });
+  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  await page.click('#hd-adv summary');
+  await page.waitForSelector('#hd-command', { state: 'visible', timeout: 5_000 });
+
+  // 保存失败：错误显示在详情里、按钮恢复、输入未被清掉；成功后能保存。
+  await page.fill('#hd-command', 'workbuddy-next');
+  await page.click('#hd-save');
+  await page.waitForFunction(
+    () => (document.getElementById('hd-note')?.textContent || '').includes('保存启动项失败'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('#hd-save').isDisabled(), false);
+  assert.equal(await page.locator('#hd-command').inputValue(), 'workbuddy-next', '失败时保留用户输入');
+  assert.equal(patchBody.command, 'workbuddy-next');
+  patchFails = false;
+  patchCount = 0;
+  await page.click('#hd-save');
+  assert.equal(await page.locator('#hd-save').isDisabled(), true, '保存请求在途应禁用按钮');
+  await page.evaluate(() => document.getElementById('hd-save')?.click());
+  await page.waitForFunction(
+    () => (document.getElementById('hd-note')?.textContent || '').includes('已保存。'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(patchCount, 1, '在途时重复点击不能再发一次 PATCH');
+
+  // 密钥保存失败：toast 报错、状态仍是未配置、按钮恢复。
+  await page.waitForSelector('#hd-auth-group:not([hidden])', { timeout: 5_000 });
+  await page.waitForSelector('.key-row', { timeout: 5_000 });
+  await page.fill('.key-row input[type="password"]', 'sk-e2e-fail');
+  await page.click('.key-actions button:not(.btn-quiet)');
+  await page.waitForFunction(
+    () => [...document.querySelectorAll('.toast')].some((n) => n.textContent.includes('密钥保存失败')),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator('.key-row .key-state').innerText(), '未配置');
+  assert.equal(await page.locator('.key-actions button:not(.btn-quiet)').isDisabled(), false);
+  secretFails = false;
+  await page.click('.key-actions button:not(.btn-quiet)');
+  await page.waitForFunction(
+    () => document.querySelector('.key-row .key-state')?.textContent === '已配置',
+    null,
+    { timeout: 5_000 },
+  );
+  // Esc 关闭丢弃未保存的修改：重开详情仍是服务端最后一次保存的值。
+  await page.fill('#hd-command', 'discard-me');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#harness-dialog')?.open);
+  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  if (!(await page.locator('#hd-adv').evaluate((el) => el.open))) {
+    await page.click('#hd-adv summary');
+  }
+  await page.waitForSelector('#hd-command', { state: 'visible', timeout: 5_000 });
+  assert.equal(await page.locator('#hd-command').inputValue(), 'workbuddy-next');
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

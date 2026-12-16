@@ -12,6 +12,12 @@ import { bindWorkspacePicker, fillWorkspaceForm, pathLines, setUpdateNote } from
 import { openSheet, runOnceWithBusy } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { confirmReloadDiscard } from '../../unsaved.js';
+import {
+  SETTINGS_ADVANCED_KEY,
+  applySettingsFilter,
+  bindSettingsNav,
+  resetSettingsCategory,
+} from '../settings-nav.js';
 
 export function createSettingsController(ctx) {
   // 范围选择器是这块自己的 UI 状态；复制一份依赖，避免污染调用方对象。
@@ -539,49 +545,6 @@ async function deleteMcpClient(ctx, client, button = null) {
 
 /* ── 设置 ───────────────────────────────────────────────── */
 
-const SETTINGS_ADVANCED_KEY = 'icolink.settings.advanced';
-
-/**
- * 设置页的搜索与「显示高级设置」。
- *
- * 搜索优先于层级：只要命中就把那一组露出来，哪怕它属于高级且开关是关的——
- * 用户已经明确打了字，再按层级藏起来只会让人觉得搜索坏了。
- */
-function applySettingsFilter(ctx, rawQuery = '', { scroll = false } = {}) {
-  const { ui } = ctx;
-  if (!ui.settingsForm) return;
-  const query = String(rawQuery || '')
-    .trim()
-    .toLowerCase();
-  const showAdvanced = ui.setAdvanced ? ui.setAdvanced.checked : false;
-  // 搜索覆盖全部设置组，不只高级组：常用项（语言、主题、预算、保留条数）
-  // 同样要能被搜到、并在不匹配时让位。只有「无搜索词」时才按层级折叠。
-  const groups = [...ui.settingsForm.querySelectorAll('.field-group')];
-  let hits = 0;
-  for (const group of groups) {
-    const isAdvanced = group.dataset.tier === 'advanced';
-    if (!query) {
-      group.hidden = isAdvanced && !showAdvanced;
-      continue;
-    }
-    const matched = group.textContent.toLowerCase().includes(query);
-    group.hidden = !matched;
-    if (matched) hits += 1;
-  }
-  if (ui.setSearchNote) {
-    ui.setSearchNote.hidden = !query;
-    ui.setSearchNote.textContent = query
-      ? hits
-        ? t('找到 {n} 组设置', { n: hits })
-        : t('没有匹配的设置')
-      : '';
-  }
-  if (query && scroll) {
-    const first = groups.find((group) => !group.hidden);
-    first?.scrollIntoView({ block: 'nearest' });
-  }
-}
-
 function openSettings(ctx) {
   const { state, ui, prefs, clampInt } = ctx;
   const settings = state.settings || {};
@@ -650,6 +613,7 @@ function openSettings(ctx) {
   if (ui.setAdvanced) ui.setAdvanced.checked = prefs.get(SETTINGS_ADVANCED_KEY, '0') === '1';
   if (ui.setSearch) ui.setSearch.value = '';
   applySettingsFilter(ctx, '');
+  resetSettingsCategory(ctx);
   openSheet(ui.settingsDialog);
   ui.setLocale.focus();
 }
@@ -867,15 +831,13 @@ async function saveWorkspace(ctx) {
 }
 
 function bind(ctx) {
-  const { ui, prefs } = ctx;
+  const { ui } = ctx;
   ui.cwdBtn.addEventListener('click', () => openWorkspaceDialog(ctx));
   ui.openSettings.addEventListener('click', () => openSettings(ctx));
 
-  /* 设置页的搜索与高级开关 */
-  ui.setAdvanced?.addEventListener('change', () => {
-    prefs.set(SETTINGS_ADVANCED_KEY, ui.setAdvanced.checked ? '1' : '0');
-    applySettingsFilter(ctx, ui.setSearch?.value || '');
-  });
+  /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
+  bindSettingsNav(ctx);
+
   ui.setSearch?.addEventListener('input', () => applySettingsFilter(ctx, ui.setSearch.value));
   ui.setSearch?.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter') return;

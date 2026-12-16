@@ -24,6 +24,7 @@ export function editorDom() {
     problems: document.getElementById('wf-problems'),
     inspector: document.getElementById('wf-inspector'),
     zoom: document.getElementById('wf-zoom'),
+    zoomNote: document.getElementById('wf-zoom-note'),
     runState: document.getElementById('wf-run-state'),
     locate: document.getElementById('wf-locate'),
     rerun: document.getElementById('wf-rerun'),
@@ -50,6 +51,7 @@ export function editorDom() {
     zoomIn: document.getElementById('wf-zoom-in'),
     zoomOut: document.getElementById('wf-zoom-out'),
     fit: document.getElementById('wf-fit'),
+    fitSelection: document.getElementById('wf-fit-selection'),
     inspectorToggle: document.getElementById('wf-inspector-toggle'),
   };
 

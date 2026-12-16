@@ -3880,6 +3880,17 @@ body.is-maximized #win-max .ico-restore {
   color: var(--content-3);
   font-variant-numeric: tabular-nums;
 }
+.wf-zoom-note {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 2px;
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  color: var(--content-2);
+}
+.wf-zoom-note[hidden] {
+  display: none;
+}
 .btn-compact {
   height: var(--control-h-sm);
   padding: 0 8px;
@@ -4903,6 +4914,32 @@ body[data-view='triggers'] .toolbar {
   margin: 0 0 8px;
   font-size: var(--text-md);
   font-weight: 600;
+}
+.trg-status-block {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--separator);
+}
+.trg-status-block:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.trg-status h3.trg-status-heading {
+  margin: 0 0 10px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--content-3);
+}
+.trg-status .trg-status-block .trg-health {
+  margin-bottom: 10px;
+}
+.trg-failures-title {
+  margin: 12px 0 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--content-3);
 }
 .trg-kv {
   display: grid;
@@ -6604,4 +6641,92 @@ body[data-view='triggers'] .toolbar {
 .btn[aria-busy='true'],
 .icon-btn[aria-busy='true'] {
   cursor: progress;
+}
+
+/* ── 设置分类导航与高风险分区（前端收尾） ─────────────────────
+   设置项按类别组织后仍保留一屏滚动：导航是目录，不是页签。搜索激活时
+   目录收起，结果回到跨类别的扁平列表；分类标题不抢字段标题的层级。 */
+.settings-nav {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 8px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--separator);
+}
+.settings-nav[hidden] {
+  display: none;
+}
+.settings-nav-btn {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--content-2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+.settings-nav-btn:hover {
+  color: var(--content);
+  border-color: var(--separator-strong);
+}
+.settings-nav-btn.is-current {
+  color: var(--accent-text);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--separator));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  font-weight: 600;
+}
+.settings-cat {
+  scroll-margin-top: 52px;
+}
+.settings-cat[hidden] {
+  display: none;
+}
+.settings-cat-title {
+  margin: 18px 0 0;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--content-3);
+}
+.settings-cat .field-group:first-of-type {
+  padding-top: 8px;
+}
+/* 高风险不是错误：只用左侧细边与浅底提示这里会改变边界，不做整块红色警告。 */
+.field-group.is-risky {
+  padding-left: 12px;
+  border-left: 3px solid color-mix(in srgb, var(--warn) 55%, var(--separator));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--warn) 4%, transparent), transparent 42%);
+  border-radius: 4px;
+}
+.risk-badge {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, var(--separator));
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--warn);
+}
+.field-more {
+  margin: 4px 0 8px;
+}
+.field-more > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--content-3);
+}
+.field-more > summary:hover {
+  color: var(--content-2);
+}
+.field-more[open] > summary {
+  margin-bottom: 6px;
+}
+.field-more .field-note {
+  margin: 0;
 }

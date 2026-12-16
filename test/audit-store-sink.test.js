@@ -268,6 +268,9 @@ test('审计：恢复事件不把 runId 写成 stepId，且带上跳过/复用�
   assert.equal(record.detail.pending, 2);
   assert.equal(record.detail.blocked, 1);
   assert.equal(record.detail.attempt, 2);
+  assert.equal(record.reasonParts[0].code, 'run_recovered');
+  assert.equal(record.reasonParts[0].params.reasonCode, 'recovery_custom');
+  assert.equal(record.reasonParts[0].params.reasonParams.text, '用户手动恢复');
   // 没有子运行时恢复只是「计划」，不能跟着 run.state 记成 failed。
   assert.notEqual(record.outcome, 'failed');
 });
@@ -316,4 +319,17 @@ test('审计：跨项目共享写入 run.created，数组必须转成字符串�
   assert.equal(view.crossProject[0].pathCount, 1);
   // 对外出口不带绝对路径：publicRun 也是成果导出的入口。
   assert.equal(JSON.stringify(view).includes('/data/a.md'), false);
+});
+
+test('审计：run.end 优先记录可读说明与 noteParts（B-07 收尾）', (t) => {
+  const { dir, store } = boot(t);
+  const run = store.createRun({ prompt: 'x', mode: 'broadcast', cwd: dir, harnessIds: ['claude'] });
+  store.finishRun(run.id, STATES.CANCELLED, '预算用尽（协作轮数 3 / 2 轮），已按停止策略结束', 'cancelled', [
+    { code: 'budget_stopped', params: { breach: { key: 'maxRounds', used: 3, limit: 2 } } },
+  ]);
+  const end = readRecords(dir).find((item) => item.event === 'run.end');
+  assert.equal(end.reason, '预算用尽（协作轮数 3 / 2 轮），已按停止策略结束');
+  assert.equal(end.reasonParts[0].code, 'budget_stopped');
+  assert.equal(end.reasonParts[0].params.breach.used, 3);
+  assert.equal(end.detail.state, STATES.CANCELLED);
 });

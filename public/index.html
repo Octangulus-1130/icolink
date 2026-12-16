@@ -865,8 +865,24 @@
                     >
                       <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
                     </button>
-                    <button class="btn btn-quiet btn-compact" id="wf-fit" type="button" data-i18n="适应">
-                      适应
+                    <button
+                      class="btn btn-quiet btn-compact"
+                      id="wf-fit"
+                      type="button"
+                      data-i18n="适配全图"
+                      title="适配全图（保持可读下限）"
+                      data-i18n-title="适配全图（保持可读下限）"
+                    >
+                      适配全图
+                    </button>
+                    <button
+                      class="btn btn-quiet btn-compact"
+                      id="wf-fit-selection"
+                      type="button"
+                      disabled
+                      data-i18n="适配选中"
+                    >
+                      适配选中
                     </button>
                     <button
                       class="icon-btn"
@@ -882,6 +898,7 @@
                       <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
                     </button>
                   </div>
+                  <p class="wf-zoom-note" id="wf-zoom-note" role="status" aria-live="polite" hidden></p>
                 </div>
                 <div
                   class="wf-canvas"
@@ -2779,499 +2796,660 @@
             </label>
           </div>
           <p class="field-note settings-search-note" id="set-search-note" aria-live="polite" hidden></p>
-          <section class="field-group">
-            <h3 data-i18n="通用">通用</h3>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="界面语言">界面语言</span>
-                <select id="set-locale">
-                  <option value="zh" data-i18n="简体中文">简体中文</option>
-                  <option value="en" data-i18n="English">English</option>
-                </select>
-              </label>
-              <label class="field">
-                <span data-i18n="主题">主题</span>
-                <select id="set-theme">
-                  <option value="system" data-i18n="跟随系统">跟随系统</option>
-                  <option value="light" data-i18n="浅色">浅色</option>
-                  <option value="dark" data-i18n="深色">深色</option>
-                </select>
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="最近记录条数">最近记录条数</span>
-                <input type="number" id="set-history" min="4" max="40" step="2" inputmode="numeric" />
-              </label>
-              <label class="field">
-                <span data-i18n="历史保留条数">历史保留条数</span>
-                <input type="number" id="set-retention" min="4" max="500" step="10" inputmode="numeric" />
-              </label>
-            </div>
-            <p
-              class="field-note"
-              data-i18n="「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。"
+          <nav class="settings-nav" id="settings-nav" aria-label="设置分类" data-i18n-aria="设置分类">
+            <button
+              class="settings-nav-btn is-current"
+              type="button"
+              data-settings-jump="settings-cat-general"
+              aria-controls="settings-cat-general"
+              aria-current="true"
+              data-i18n="常规"
             >
-              「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行。
-            </p>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="新会话默认">新会话默认</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="set-synth" />
-                  <span data-i18n="结束后汇总">结束后汇总</span>
-                </span>
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="产物元数据保留">产物元数据保留</span>
-                <input
-                  type="number"
-                  id="set-artifact-days"
-                  min="0"
-                  max="3650"
-                  step="10"
-                  inputmode="numeric"
-                />
-              </label>
+              常规
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-run"
+              aria-controls="settings-cat-run"
+              data-i18n="运行与执行"
+            >
+              运行与执行
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-data"
+              aria-controls="settings-cat-data"
+              data-i18n="数据与历史"
+            >
+              数据与历史
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-access"
+              aria-controls="settings-cat-access"
+              data-i18n="工作目录与权限"
+            >
+              工作目录与权限
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-harness"
+              aria-controls="settings-cat-harness"
+              data-i18n="模型与 Harness"
+            >
+              模型与 Harness
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-network"
+              aria-controls="settings-cat-network"
+              data-i18n="网络与 MCP"
+            >
+              网络与 MCP
+            </button>
+            <button
+              class="settings-nav-btn"
+              type="button"
+              data-settings-jump="settings-cat-about"
+              aria-controls="settings-cat-about"
+              data-i18n="关于与更新"
+            >
+              关于与更新
+            </button>
+          </nav>
+          <section
+            class="settings-cat"
+            id="settings-cat-general"
+            data-cat="general"
+            aria-labelledby="settings-cat-general-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-general-title" data-i18n="常规设置">常规设置</h4>
+            <section class="field-group">
+              <h3 data-i18n="外观与语言">外观与语言</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="界面语言">界面语言</span>
+                  <select id="set-locale">
+                    <option value="zh" data-i18n="简体中文">简体中文</option>
+                    <option value="en" data-i18n="English">English</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span data-i18n="主题">主题</span>
+                  <select id="set-theme">
+                    <option value="system" data-i18n="跟随系统">跟随系统</option>
+                    <option value="light" data-i18n="浅色">浅色</option>
+                    <option value="dark" data-i18n="深色">深色</option>
+                  </select>
+                </label>
+              </div>
+            </section>
+          </section>
+          <section
+            class="settings-cat"
+            id="settings-cat-run"
+            data-cat="run"
+            aria-labelledby="settings-cat-run-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-run-title" data-i18n="运行与执行">运行与执行</h4>
+            <section class="field-group">
+              <h3 data-i18n="会话默认">会话默认</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="新会话默认">新会话默认</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-synth" />
+                    <span data-i18n="结束后汇总">结束后汇总</span>
+                  </span>
+                </label>
+              </div>
+            </section>
+            <section class="field-group">
+              <h3 data-i18n="任务预算">任务预算</h3>
               <p
                 class="field-note"
-                data-i18n="单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。"
-              ></p>
-            </div>
+                data-i18n="留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。"
+              >
+                留空表示不限。超限后按下面的策略处置；Token
+                与费用拿不到真实用量时会显示「未知」，不会估一个数字。
+              </p>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="总时长（秒）">总时长（秒）</span>
+                  <input
+                    type="number"
+                    id="set-budget-duration"
+                    min="10"
+                    max="86400"
+                    step="10"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="最大协作轮数">最大协作轮数</span>
+                  <input
+                    type="number"
+                    id="set-budget-rounds"
+                    min="1"
+                    max="12"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="最大 Agent 数">最大 Agent 数</span>
+                  <input
+                    type="number"
+                    id="set-budget-agents"
+                    min="1"
+                    max="8"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="输出总量（千字）">输出总量（千字）</span>
+                  <input
+                    type="number"
+                    id="set-budget-output"
+                    min="1"
+                    max="50000"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="并发任务上限">并发任务上限</span>
+                  <input
+                    type="number"
+                    id="set-budget-concurrent"
+                    min="1"
+                    max="12"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="超限策略">超限策略</span>
+                  <select id="set-budget-policy">
+                    <option value="stop" data-i18n="停止">停止</option>
+                    <option value="ask" data-i18n="停下来等授权">停下来等授权</option>
+                    <option value="degrade" data-i18n="不再开新任务，用已有产出收尾">
+                      不再开新任务，用已有产出收尾
+                    </option>
+                  </select>
+                </label>
+              </div>
+            </section>
+            <section class="field-group">
+              <h3 data-i18n="运行时">运行时</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="同时运行上限">同时运行上限</span>
+                  <input type="number" id="set-concurrent" min="1" max="12" step="1" inputmode="numeric" />
+                </label>
+                <label class="field">
+                  <span data-i18n="默认单步超时（秒）">默认单步超时（秒）</span>
+                  <input type="number" id="set-timeout" min="10" max="3600" step="10" inputmode="numeric" />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="同一 Harness 并发上限">同一 Harness 并发上限</span>
+                  <input
+                    type="number"
+                    id="set-harness-concurrent"
+                    min="1"
+                    max="8"
+                    step="1"
+                    inputmode="numeric"
+                  />
+                  <span
+                    class="field-note"
+                    data-i18n="同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。"
+                    >同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI
+                    共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。</span
+                  >
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="崩溃后自动恢复">崩溃后自动恢复</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-auto-resume" />
+                    <span data-i18n="打开后自动续跑可安全恢复的运行">打开后自动续跑可安全恢复的运行</span>
+                  </span>
+                  <span
+                    class="field-note"
+                    data-i18n="只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。"
+                    >只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的
+                    recover 始终是只读巡检。</span
+                  >
+                </label>
+              </div>
+              <div class="field-row" id="legacy-env-row" hidden>
+                <div class="field">
+                  <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
+                  <p class="field-note is-error" id="legacy-env-note"></p>
+                  <span
+                    class="field-note"
+                    data-i18n="这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。"
+                    >这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness
+                    的「高级选项」里重新添加后才会生效。</span
+                  >
+                  <button
+                    class="btn btn-quiet btn-sm"
+                    id="clear-legacy-env"
+                    type="button"
+                    data-i18n="清除这条记录"
+                  >
+                    清除这条记录
+                  </button>
+                </div>
+              </div>
+            </section>
           </section>
-
-          <section class="field-group">
-            <h3 data-i18n="任务预算">任务预算</h3>
-            <p
-              class="field-note"
-              data-i18n="留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。"
-            >
-              留空表示不限。超限后按下面的策略处置；Token
-              与费用拿不到真实用量时会显示「未知」，不会估一个数字。
-            </p>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="总时长（秒）">总时长（秒）</span>
-                <input
-                  type="number"
-                  id="set-budget-duration"
-                  min="10"
-                  max="86400"
-                  step="10"
-                  inputmode="numeric"
-                  placeholder="不限"
-                  data-i18n-placeholder="不限"
-                />
-              </label>
-              <label class="field">
-                <span data-i18n="最大协作轮数">最大协作轮数</span>
-                <input
-                  type="number"
-                  id="set-budget-rounds"
-                  min="1"
-                  max="12"
-                  step="1"
-                  inputmode="numeric"
-                  placeholder="不限"
-                  data-i18n-placeholder="不限"
-                />
-              </label>
-              <label class="field">
-                <span data-i18n="最大 Agent 数">最大 Agent 数</span>
-                <input
-                  type="number"
-                  id="set-budget-agents"
-                  min="1"
-                  max="8"
-                  step="1"
-                  inputmode="numeric"
-                  placeholder="不限"
-                  data-i18n-placeholder="不限"
-                />
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="输出总量（千字）">输出总量（千字）</span>
-                <input
-                  type="number"
-                  id="set-budget-output"
-                  min="1"
-                  max="50000"
-                  step="1"
-                  inputmode="numeric"
-                  placeholder="不限"
-                  data-i18n-placeholder="不限"
-                />
-              </label>
-              <label class="field">
-                <span data-i18n="并发任务上限">并发任务上限</span>
-                <input
-                  type="number"
-                  id="set-budget-concurrent"
-                  min="1"
-                  max="12"
-                  step="1"
-                  inputmode="numeric"
-                  placeholder="不限"
-                  data-i18n-placeholder="不限"
-                />
-              </label>
-              <label class="field">
-                <span data-i18n="超限策略">超限策略</span>
-                <select id="set-budget-policy">
-                  <option value="stop" data-i18n="停止">停止</option>
-                  <option value="ask" data-i18n="停下来等授权">停下来等授权</option>
-                  <option value="degrade" data-i18n="不再开新任务，用已有产出收尾">
-                    不再开新任务，用已有产出收尾
-                  </option>
-                </select>
-              </label>
-            </div>
+          <section
+            class="settings-cat"
+            id="settings-cat-data"
+            data-cat="data"
+            aria-labelledby="settings-cat-data-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-data-title" data-i18n="数据与历史">数据与历史</h4>
+            <section class="field-group">
+              <h3 data-i18n="历史与保留">历史与保留</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="最近记录条数">最近记录条数</span>
+                  <input type="number" id="set-history" min="4" max="40" step="2" inputmode="numeric" />
+                </label>
+                <label class="field">
+                  <span data-i18n="历史保留条数">历史保留条数</span>
+                  <input type="number" id="set-retention" min="4" max="500" step="10" inputmode="numeric" />
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。"
+              >
+                「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行。
+              </p>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="产物元数据保留">产物元数据保留</span>
+                  <input
+                    type="number"
+                    id="set-artifact-days"
+                    min="0"
+                    max="3650"
+                    step="10"
+                    inputmode="numeric"
+                  />
+                </label>
+                <p
+                  class="field-note"
+                  data-i18n="单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。"
+                ></p>
+              </div>
+            </section>
           </section>
-
-          <section class="field-group">
-            <h3 data-i18n="运行时">运行时</h3>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="同时运行上限">同时运行上限</span>
-                <input type="number" id="set-concurrent" min="1" max="12" step="1" inputmode="numeric" />
-              </label>
-              <label class="field">
-                <span data-i18n="默认单步超时（秒）">默认单步超时（秒）</span>
-                <input type="number" id="set-timeout" min="10" max="3600" step="10" inputmode="numeric" />
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="同一 Harness 并发上限">同一 Harness 并发上限</span>
-                <input
-                  type="number"
-                  id="set-harness-concurrent"
-                  min="1"
-                  max="8"
-                  step="1"
-                  inputmode="numeric"
-                />
-                <span
-                  class="field-note"
-                  data-i18n="同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。"
-                  >同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI
-                  共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。</span
+          <section
+            class="settings-cat"
+            id="settings-cat-access"
+            data-cat="access"
+            aria-labelledby="settings-cat-access-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-access-title" data-i18n="工作目录与权限">
+              工作目录与权限
+            </h4>
+            <section class="field-group is-risky" data-risk="high">
+              <div class="group-head">
+                <h3 data-i18n="隔离与权限">隔离与权限</h3>
+                <span class="risk-badge" data-i18n="高风险选项">高风险选项</span>
+              </div>
+              <p
+                class="field-note is-warning"
+                data-i18n="以下选项会改变文件访问范围或进程隔离边界，修改前请确认后果；保存后对新启动的运行生效。"
+              >
+                以下选项会改变文件访问范围或进程隔离边界，修改前请确认后果；保存后对新启动的运行生效。
+              </p>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="完全访问">完全访问</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-allow-full-access" />
+                    <span data-i18n="允许为单次任务开启">允许为单次任务开启</span>
+                  </span>
+                  <span
+                    class="field-note"
+                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。"
+                    >打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。</span
+                  >
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
+              >
+                沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用
+                bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。
+              </p>
+              <details class="field-more">
+                <summary data-i18n="隔离边界与风险说明">隔离边界与风险说明</summary>
+                <p
+                  class="field-note is-warning"
+                  data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
                 >
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="完全访问">完全访问</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="set-allow-full-access" />
-                  <span data-i18n="允许为单次任务开启">允许为单次任务开启</span>
-                </span>
-                <span
-                  class="field-note"
-                  data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。"
-                  >打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。</span
-                >
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="崩溃后自动恢复">崩溃后自动恢复</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="set-auto-resume" />
-                  <span data-i18n="打开后自动续跑可安全恢复的运行">打开后自动续跑可安全恢复的运行</span>
-                </span>
-                <span
-                  class="field-note"
-                  data-i18n="只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。"
-                  >只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的
-                  recover 始终是只读巡检。</span
-                >
-              </label>
-            </div>
-            <div class="field-row" id="legacy-env-row" hidden>
-              <div class="field">
-                <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
-                <p class="field-note is-error" id="legacy-env-note"></p>
-                <span
-                  class="field-note"
-                  data-i18n="这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。"
-                  >这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness
-                  的「高级选项」里重新添加后才会生效。</span
-                >
+                  工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI
+                  仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户
+                  / 虚拟机。
+                </p>
+              </details>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="运行隔离">运行隔离</span>
+                  <select id="set-sandbox-mode">
+                    <option value="off" data-i18n="关闭（不隔离）">关闭（不隔离）</option>
+                    <option value="prefer" data-i18n="优先使用沙箱">优先使用沙箱</option>
+                    <option value="required" data-i18n="强制使用沙箱">强制使用沙箱</option>
+                  </select>
+                  <span
+                    class="field-note"
+                    data-i18n="「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。"
+                    >「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。</span
+                  >
+                </label>
+                <label class="field">
+                  <span data-i18n="沙箱内网络">沙箱内网络</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-sandbox-network" />
+                    <span data-i18n="允许联网">允许联网</span>
+                  </span>
+                  <span class="field-note" data-i18n="关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。"
+                    >关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。</span
+                  >
+                </label>
+              </div>
+              <p class="field-note" id="sandbox-capability">—</p>
+            </section>
+          </section>
+          <section
+            class="settings-cat"
+            id="settings-cat-harness"
+            data-cat="harness"
+            aria-labelledby="settings-cat-harness-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-harness-title" data-i18n="模型与 Harness">
+              模型与 Harness
+            </h4>
+            <section class="field-group">
+              <h3 data-i18n="模型与 Harness">模型与 Harness</h3>
+              <p
+                class="field-note"
+                data-i18n="每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。"
+              >
+                每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。
+              </p>
+              <div class="field-row">
                 <button
-                  class="btn btn-quiet btn-sm"
-                  id="clear-legacy-env"
+                  class="btn btn-quiet"
+                  id="settings-open-harnesses"
                   type="button"
-                  data-i18n="清除这条记录"
+                  data-i18n="去 Harness 列表"
                 >
-                  清除这条记录
+                  去 Harness 列表
                 </button>
               </div>
-            </div>
+            </section>
           </section>
-
-          <section class="field-group">
-            <h3 data-i18n="隔离与权限">隔离与权限</h3>
-            <p
-              class="field-note"
-              data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
-            >
-              沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用
-              bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。
-            </p>
-            <p
-              class="field-note is-warning"
-              data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
-            >
-              工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI
-              仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 /
-              虚拟机。
-            </p>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="运行隔离">运行隔离</span>
-                <select id="set-sandbox-mode">
-                  <option value="off" data-i18n="关闭（不隔离）">关闭（不隔离）</option>
-                  <option value="prefer" data-i18n="优先使用沙箱">优先使用沙箱</option>
-                  <option value="required" data-i18n="强制使用沙箱">强制使用沙箱</option>
-                </select>
-                <span
-                  class="field-note"
-                  data-i18n="「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。"
-                  >「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。</span
-                >
-              </label>
-              <label class="field">
-                <span data-i18n="沙箱内网络">沙箱内网络</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="set-sandbox-network" />
-                  <span data-i18n="允许联网">允许联网</span>
-                </span>
-                <span class="field-note" data-i18n="关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。"
-                  >关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。</span
-                >
-              </label>
-            </div>
-            <p class="field-note" id="sandbox-capability">—</p>
-          </section>
-
-          <section class="field-group" data-tier="advanced">
-            <h3 data-i18n="MCP 客户端">MCP clients</h3>
-            <p
-              class="field-note"
-              data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。"
-            >
-              每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default
-              默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。
-            </p>
-            <ul class="share-list" id="mcp-client-list"></ul>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="客户端 id">Client id</span>
-                <input id="mcp-client-id" maxlength="40" autocomplete="off" spellcheck="false" />
-              </label>
-              <label class="field">
-                <span data-i18n="显示名">Display name</span>
-                <input id="mcp-client-name" maxlength="60" autocomplete="off" />
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="允许的 Harness">Allowed harnesses</span>
-                <span class="field-with-pick">
-                  <input
-                    id="mcp-client-harnesses"
-                    maxlength="400"
-                    autocomplete="off"
+          <section
+            class="settings-cat"
+            id="settings-cat-network"
+            data-cat="network"
+            aria-labelledby="settings-cat-network-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-network-title" data-i18n="网络与 MCP">
+              网络与 MCP
+            </h4>
+            <section class="field-group" data-tier="advanced">
+              <h3 data-i18n="MCP 客户端">MCP clients</h3>
+              <p
+                class="field-note"
+                data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。"
+              >
+                每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default
+                默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。
+              </p>
+              <ul class="share-list" id="mcp-client-list"></ul>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="客户端 id">Client id</span>
+                  <input id="mcp-client-id" maxlength="40" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span data-i18n="显示名">Display name</span>
+                  <input id="mcp-client-name" maxlength="60" autocomplete="off" />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="允许的 Harness">Allowed harnesses</span>
+                  <span class="field-with-pick">
+                    <input
+                      id="mcp-client-harnesses"
+                      maxlength="400"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-i18n-placeholder="* 或 claude,codex"
+                    />
+                    <button
+                      class="btn btn-quiet btn-sm"
+                      id="mcp-client-harnesses-pick"
+                      type="button"
+                      data-i18n="选择…"
+                    >
+                      选择…
+                    </button>
+                  </span>
+                </label>
+                <label class="field">
+                  <span data-i18n="允许的项目">Allowed projects</span>
+                  <span class="field-with-pick">
+                    <input
+                      id="mcp-client-projects"
+                      maxlength="600"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-i18n-placeholder="留空 = 仅无项目的运行"
+                    />
+                    <button
+                      class="btn btn-quiet btn-sm"
+                      id="mcp-client-projects-pick"
+                      type="button"
+                      data-i18n="选择…"
+                    >
+                      选择…
+                    </button>
+                  </span>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="协作模式">Modes</span>
+                  <span class="field-with-pick">
+                    <input
+                      id="mcp-client-modes"
+                      maxlength="200"
+                      autocomplete="off"
+                      spellcheck="false"
+                      data-i18n-placeholder="* 或 broadcast,lead"
+                    />
+                    <button
+                      class="btn btn-quiet btn-sm"
+                      id="mcp-client-modes-pick"
+                      type="button"
+                      data-i18n="选择…"
+                    >
+                      选择…
+                    </button>
+                  </span>
+                </label>
+                <label class="field">
+                  <span data-i18n="动作">Actions</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-read" />
+                    <span data-i18n="读取">Read</span>
+                  </span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-dispatch" />
+                    <span data-i18n="派发">Dispatch</span>
+                  </span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-cancel" />
+                    <span data-i18n="取消">Cancel</span>
+                  </span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-budget" />
+                    <span data-i18n="预算">Budget</span>
+                  </span>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="授权目录">授权目录</span>
+                  <textarea
+                    id="mcp-client-workspace-roots"
+                    rows="2"
+                    maxlength="4000"
                     spellcheck="false"
-                    data-i18n-placeholder="* 或 claude,codex"
-                  />
-                  <button
-                    class="btn btn-quiet btn-sm"
-                    id="mcp-client-harnesses-pick"
-                    type="button"
-                    data-i18n="选择…"
-                  >
-                    选择…
-                  </button>
-                </span>
-              </label>
-              <label class="field">
-                <span data-i18n="允许的项目">Allowed projects</span>
-                <span class="field-with-pick">
+                    data-i18n-placeholder="每行一个；留空 = 跟随全局，不额外收窄"
+                  ></textarea>
+                </label>
+                <label class="field">
+                  <span data-i18n="配额：活跃任务">Concurrent runs</span>
                   <input
-                    id="mcp-client-projects"
-                    maxlength="600"
+                    type="number"
+                    id="mcp-client-max-active"
+                    min="0"
+                    max="64"
+                    step="1"
                     autocomplete="off"
-                    spellcheck="false"
-                    data-i18n-placeholder="留空 = 仅无项目的运行"
+                    data-i18n-placeholder="留空 = 默认 8；0 = 不限"
                   />
-                  <button
-                    class="btn btn-quiet btn-sm"
-                    id="mcp-client-projects-pick"
-                    type="button"
-                    data-i18n="选择…"
+                  <span class="field-note" data-i18n="同时进行的运行上限；留空 = 默认 8；0 = 不限"
+                    >同时进行的运行上限；留空 = 默认 8；0 = 不限</span
                   >
-                    选择…
-                  </button>
-                </span>
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="协作模式">Modes</span>
-                <span class="field-with-pick">
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="配额：每分钟派发">Dispatches per minute</span>
                   <input
-                    id="mcp-client-modes"
-                    maxlength="200"
+                    type="number"
+                    id="mcp-client-max-per-minute"
+                    min="0"
+                    max="600"
+                    step="1"
                     autocomplete="off"
-                    spellcheck="false"
-                    data-i18n-placeholder="* 或 broadcast,lead"
+                    data-i18n-placeholder="留空 = 默认 30；0 = 不限"
                   />
-                  <button
-                    class="btn btn-quiet btn-sm"
-                    id="mcp-client-modes-pick"
-                    type="button"
-                    data-i18n="选择…"
+                  <span class="field-note" data-i18n="每分钟最多派发几次；留空 = 默认 30；0 = 不限"
+                    >每分钟最多派发几次；留空 = 默认 30；0 = 不限</span
                   >
-                    选择…
-                  </button>
-                </span>
-              </label>
-              <label class="field">
-                <span data-i18n="动作">Actions</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="mcp-client-read" />
-                  <span data-i18n="读取">Read</span>
-                </span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="mcp-client-dispatch" />
-                  <span data-i18n="派发">Dispatch</span>
-                </span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="mcp-client-cancel" />
-                  <span data-i18n="取消">Cancel</span>
-                </span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="mcp-client-budget" />
-                  <span data-i18n="预算">Budget</span>
-                </span>
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="授权目录">授权目录</span>
-                <textarea
-                  id="mcp-client-workspace-roots"
-                  rows="2"
-                  maxlength="4000"
-                  spellcheck="false"
-                  data-i18n-placeholder="每行一个；留空 = 跟随全局，不额外收窄"
-                ></textarea>
-              </label>
-              <label class="field">
-                <span data-i18n="配额：活跃任务">Concurrent runs</span>
-                <input
-                  type="number"
-                  id="mcp-client-max-active"
-                  min="0"
-                  max="64"
-                  step="1"
-                  autocomplete="off"
-                  data-i18n-placeholder="留空 = 默认 8；0 = 不限"
-                />
-                <span class="field-note" data-i18n="同时进行的运行上限；留空 = 默认 8；0 = 不限"
-                  >同时进行的运行上限；留空 = 默认 8；0 = 不限</span
-                >
-              </label>
-            </div>
-            <div class="field-row">
-              <label class="field">
-                <span data-i18n="配额：每分钟派发">Dispatches per minute</span>
-                <input
-                  type="number"
-                  id="mcp-client-max-per-minute"
-                  min="0"
-                  max="600"
-                  step="1"
-                  autocomplete="off"
-                  data-i18n-placeholder="留空 = 默认 30；0 = 不限"
-                />
-                <span class="field-note" data-i18n="每分钟最多派发几次；留空 = 默认 30；0 = 不限"
-                  >每分钟最多派发几次；留空 = 默认 30；0 = 不限</span
-                >
-              </label>
-              <label class="field">
-                <span data-i18n="高风险确认">High-risk confirmation</span>
-                <span class="check check-inline">
-                  <input type="checkbox" id="mcp-client-confirm" />
-                  <span data-i18n="需要 confirm: true">Require confirm: true</span>
-                </span>
-                <small
-                  class="field-note"
-                  data-i18n="它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。"
-                  >它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。</small
-                >
-              </label>
-            </div>
-            <div class="field-row">
-              <button class="btn btn-quiet" id="mcp-client-save" type="button" data-i18n="保存客户端">
-                Save client
-              </button>
-              <button class="btn btn-quiet" id="mcp-client-reset" type="button" data-i18n="清空表单">
-                Clear form
-              </button>
-            </div>
-            <p class="field-note" id="mcp-client-hint"></p>
+                </label>
+                <label class="field">
+                  <span data-i18n="高风险确认">High-risk confirmation</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-confirm" />
+                    <span data-i18n="需要 confirm: true">Require confirm: true</span>
+                  </span>
+                  <small
+                    class="field-note"
+                    data-i18n="它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。"
+                    >它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。</small
+                  >
+                </label>
+              </div>
+              <div class="field-row">
+                <button class="btn btn-quiet" id="mcp-client-save" type="button" data-i18n="保存客户端">
+                  Save client
+                </button>
+                <button class="btn btn-quiet" id="mcp-client-reset" type="button" data-i18n="清空表单">
+                  Clear form
+                </button>
+              </div>
+              <p class="field-note" id="mcp-client-hint"></p>
+            </section>
+            <section class="field-group" data-tier="advanced">
+              <h3 data-i18n="网络行为">网络行为</h3>
+              <p
+                class="field-note"
+                data-i18n="icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。"
+              >
+                icolink
+                只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。
+              </p>
+              <ul class="network-list" id="network-list"></ul>
+              <p
+                class="field-note"
+                data-i18n="推理请求由各 Agent CLI 自己发出，icolink 既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。"
+              >
+                推理请求由各 Agent CLI 自己发出，icolink
+                既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。
+              </p>
+            </section>
           </section>
-
-          <section class="field-group" data-tier="advanced">
-            <h3 data-i18n="网络行为">网络行为</h3>
-            <p
-              class="field-note"
-              data-i18n="icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。"
-            >
-              icolink
-              只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。
-            </p>
-            <ul class="network-list" id="network-list"></ul>
-            <p
-              class="field-note"
-              data-i18n="推理请求由各 Agent CLI 自己发出，icolink 既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。"
-            >
-              推理请求由各 Agent CLI 自己发出，icolink
-              既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。
-            </p>
-          </section>
-
-          <section class="field-group">
-            <h3 data-i18n="关于">关于</h3>
-            <div class="about-row">
-              <div class="about-id">
-                <strong>icolink</strong>
-                <span class="about-version" id="about-version">—</span>
+          <section
+            class="settings-cat"
+            id="settings-cat-about"
+            data-cat="about"
+            aria-labelledby="settings-cat-about-title"
+          >
+            <h4 class="settings-cat-title" id="settings-cat-about-title" data-i18n="关于与更新">
+              关于与更新
+            </h4>
+            <section class="field-group">
+              <h3 data-i18n="关于">关于</h3>
+              <div class="about-row">
+                <div class="about-id">
+                  <strong>icolink</strong>
+                  <span class="about-version" id="about-version">—</span>
+                </div>
+                <div class="about-actions">
+                  <button class="btn" id="check-update" type="button" data-i18n="检查更新">检查更新</button>
+                  <button class="btn btn-primary" id="apply-update" type="button" hidden></button>
+                </div>
               </div>
-              <div class="about-actions">
-                <button class="btn" id="check-update" type="button" data-i18n="检查更新">检查更新</button>
-                <button class="btn btn-primary" id="apply-update" type="button" hidden></button>
+              <p class="field-note update-note" id="update-note" aria-live="polite" aria-atomic="true"></p>
+              <div class="about-row">
+                <div class="about-id">
+                  <strong data-i18n="快速开始">快速开始</strong>
+                  <span class="about-version" data-i18n="重新看一遍运行目录、执行者与安全边界"
+                    >重新看一遍运行目录、执行者与安全边界</span
+                  >
+                </div>
+                <div class="about-actions">
+                  <button class="btn" id="onboard-reopen" type="button" data-i18n="重新打开">重新打开</button>
+                </div>
               </div>
-            </div>
-            <p class="field-note update-note" id="update-note" aria-live="polite" aria-atomic="true"></p>
-            <div class="about-row">
-              <div class="about-id">
-                <strong data-i18n="快速开始">快速开始</strong>
-                <span class="about-version" data-i18n="重新看一遍运行目录、执行者与安全边界"
-                  >重新看一遍运行目录、执行者与安全边界</span
-                >
-              </div>
-              <div class="about-actions">
-                <button class="btn" id="onboard-reopen" type="button" data-i18n="重新打开">重新打开</button>
-              </div>
-            </div>
+            </section>
           </section>
         </div>
 

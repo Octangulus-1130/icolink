@@ -297,6 +297,8 @@ export const ui = {
   bootCopy: document.getElementById('boot-copy'),
   bootActions: document.getElementById('boot-actions'),
   settingsDialog: document.getElementById('settings-dialog'),
+  settingsNav: document.getElementById('settings-nav'),
+  settingsOpenHarnesses: document.getElementById('settings-open-harnesses'),
   setSearch: document.getElementById('set-search'),
   setAdvanced: document.getElementById('set-advanced'),
   setSearchNote: document.getElementById('set-search-note'),
