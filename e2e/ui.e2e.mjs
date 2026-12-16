@@ -2092,7 +2092,17 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
 
   // 4) 工作流检查器：节点 / 模板两级页签；面板可收起，画布变宽。
   await page.click('#nav-workflows');
-  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  // 显式选中带汇合的模板：两份预置模板若落在同一毫秒，列表顺序不保证。
+  const tplButtons = page.locator('#wf-templates button');
+  const tplCount = await tplButtons.count();
+  for (let index = 0; index < tplCount; index += 1) {
+    if ((await tplButtons.nth(index).innerText()).includes('并行')) {
+      await tplButtons.nth(index).click();
+      break;
+    }
+  }
+  await page.waitForSelector('.wf-node.kind-join', { timeout: 10_000 });
   const initialTab = await page.evaluate(() => ({
     active: document.querySelector('#wf-inspector .wf-inspector-tab.is-active')?.textContent?.trim(),
     nodeDisabled: document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.disabled,
@@ -2244,10 +2254,11 @@ test('UI 冒烟：无障碍与按钮扫描——可访问名、表单标签、�
   await scan('项目弹窗');
   await page.keyboard.press('Escape');
 
-  // 4) 工作流视图（画布 + 选中节点后的检查器）
+  // 4) 工作流视图（画布 + 选中节点后的检查器）：点任一现有节点即可，
+  // 不依赖默认选中哪份预置模板（同毫秒创建时列表顺序不保证）。
   await page.click('#nav-workflows');
   await page.waitForSelector('.wf-node', { timeout: 10_000 });
-  await page.locator('.wf-node.kind-join').click();
+  await page.locator('.wf-node').first().click();
   await page.waitForFunction(
     () => document.querySelectorAll('#wf-inspector .wf-inspector-tab')[0]?.classList.contains('is-active'),
     null,
@@ -7039,7 +7050,9 @@ test('UI 冒烟：可靠性——更新检查与应用的失败路径恢复按�
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator('#check-update').isDisabled(), false);
+  await page.waitForFunction(() => document.getElementById('check-update')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.locator('#apply-update').isVisible(), false);
   checkFails = false;
   await page.click('#check-update');
@@ -7057,7 +7070,9 @@ test('UI 冒烟：可靠性——更新检查与应用的失败路径恢复按�
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator('#apply-update').isDisabled(), false);
+  await page.waitForFunction(() => document.getElementById('apply-update')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.locator('#check-update').isDisabled(), false);
   assert.equal(await page.locator('#settings-dialog').evaluate((el) => el.open), true);
 
@@ -7141,7 +7156,9 @@ test('UI 冒烟：运行动作——续跑取方案与确认失败可恢复，�
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator('#resume-btn').isDisabled(), false);
+  await page.waitForFunction(() => document.getElementById('resume-btn')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.evaluate(() => document.querySelector('#resume-dialog')?.open), false);
 
   // 取到方案后确认失败：弹窗保留、确认按钮恢复，取消后不再发请求。
@@ -7157,7 +7174,9 @@ test('UI 冒烟：运行动作——续跑取方案与确认失败可恢复，�
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator('#resume-go').isDisabled(), false);
+  await page.waitForFunction(() => document.getElementById('resume-go')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.locator('#resume-dialog').evaluate((el) => el.open), true);
   assert.equal(resumePosts, 1);
   await page.click('#resume-cancel');
@@ -7177,7 +7196,9 @@ test('UI 冒烟：运行动作——续跑取方案与确认失败可恢复，�
     { timeout: 5_000 },
   );
   assert.equal(branchPosts, 1);
-  assert.equal(await page.locator('#branch-go').isDisabled(), false);
+  await page.waitForFunction(() => document.getElementById('branch-go')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.locator('#branch-dialog').evaluate((el) => el.open), true);
   await page.click('#branch-cancel');
   await page.waitForFunction(() => !document.querySelector('#branch-dialog')?.open);
@@ -7255,7 +7276,9 @@ test('UI 冒烟：可靠性——恢复继续失败保留恢复条，忽略取�
     { timeout: 5_000 },
   );
   assert.equal(postCalls, 1);
-  assert.equal(await page.locator('#recovery-apply').isDisabled(), false, '失败后继续按钮恢复');
+  await page.waitForFunction(() => document.getElementById('recovery-apply')?.disabled === false, null, {
+    timeout: 5_000,
+  });
   assert.equal(await page.locator('#recovery-drop').isDisabled(), false, '失败后忽略按钮恢复');
   assert.equal(await page.locator('#recovery-bar').isVisible(), true, '失败后恢复条保留');
 

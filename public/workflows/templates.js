@@ -70,9 +70,17 @@ async function selectTemplate(ctx, id) {
   const { state, request, cancelPointerGestures, stopPolling, render } = ctx;
   const { fitView } = ctx.view;
   const seq = (state.templateSeq = (state.templateSeq || 0) + 1);
-  const data = await request(`/api/workflows/${id}`);
+  state.templatePending = id;
+  let data;
+  try {
+    data = await request(`/api/workflows/${id}`);
+  } catch (error) {
+    if (seq === state.templateSeq) state.templatePending = '';
+    throw error;
+  }
   // 连点两个模板时只有最后点的那份能落地：先点的请求晚回也不许覆盖画布（R2-10）。
   if (seq !== state.templateSeq) return;
+  state.templatePending = '';
   cancelPointerGestures('template-switch');
   stopPolling();
   state.current = data.workflow;
@@ -174,7 +182,12 @@ async function confirmDiscard(ctx, message) {
 }
 
 async function switchTemplate(ctx, id) {
-  const { t } = ctx;
+  const { state, t } = ctx;
+  // 点「当前已经落地」的模板是无操作：重复拉取会把已选的节点、缩放与未保存
+  // 提示一并重置。但如果另一个模板正在途中（pending），点回当前模板是要
+  // 取消那次切换，必须继续（连点两个模板时后点的必须赢，R2-10）。
+  const pending = state.templatePending || '';
+  if (state.current?.id === id && (!pending || pending === id)) return;
   if (!(await confirmDiscard(ctx, t('当前修改还没保存，切换会丢失。')))) return;
   await selectTemplate(ctx, id);
 }

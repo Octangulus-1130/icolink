@@ -97,6 +97,8 @@ export function resetSettingsCategory(ctx) {
 
 export function bindSettingsNav(ctx) {
   const { ui, prefs } = ctx;
+  // 点击目录后的平滑滚动期间，滚动监听不能把刚点中的类目又抢回上一块。
+  let jumpUntil = 0;
   ui.setAdvanced?.addEventListener('change', () => {
     prefs.set(SETTINGS_ADVANCED_KEY, ui.setAdvanced.checked ? '1' : '0');
     applySettingsFilter(ctx, ui.setSearch?.value || '');
@@ -116,6 +118,7 @@ export function bindSettingsNav(ctx) {
     const target = document.getElementById(button.dataset.settingsJump);
     if (!target || target.hidden) return;
     setActiveSettingsCategory(ctx, target.id);
+    jumpUntil = Date.now() + 700;
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     target.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
   });
@@ -123,6 +126,7 @@ export function bindSettingsNav(ctx) {
   settingsBody?.addEventListener(
     'scroll',
     () => {
+      if (Date.now() < jumpUntil) return;
       if (!ui.settingsDialog?.open || String(ui.setSearch?.value || '').trim()) return;
       const top = settingsBody.getBoundingClientRect().top + 64;
       let active = null;
