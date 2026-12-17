@@ -136,6 +136,7 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
     // 否则会测出「判定通过」而真实升级走进「外部目录」分支——第一版就是这样漏的。
     'resources/app/package.json': '{"name":"icolink","version":"1.0.0-test"}',
     'resources/app/src/server.js': 'v1 server',
+    'resources/app/public/icolink.ico': 'icon v1',
     'locales/zh-CN.pak': 'locale v1',
   });
   const setup1 = path.join(base, 'setup1.exe');
@@ -144,14 +145,26 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v1 server');
 
   // 静默安装（/S）同样要建快捷方式：之前 IfSilent 整段跳过，用户静默装完桌面什么都没有。
-  for (const lnk of [desktopLnk, startMenuLnk, uninstallLnk]) {
+  const usesPackagedIcon = (lnk) => {
+    const bytes = fs.readFileSync(lnk);
+    return (
+      bytes.includes(Buffer.from('icolink.ico', 'latin1')) ||
+      bytes.includes(Buffer.from('icolink.ico', 'utf16le'))
+    );
+  };
+  for (const lnk of [desktopLnk, startMenuLnk]) {
     assert.equal(fs.existsSync(lnk), true, `静默安装应创建快捷方式：${lnk}`);
     assert.ok(fs.statSync(lnk).size >= MIN_BYTES, `快捷方式体积不像有效的 .lnk：${lnk}`);
+    assert.equal(usesPackagedIcon(lnk), true, `快捷方式图标应指向随包 icolink.ico：${lnk}`);
   }
+  assert.equal(fs.existsSync(uninstallLnk), false, '开始菜单不再单独放卸载快捷方式');
 
   // 旧版本多出来的文件，以及新版本里已经删掉的文件：都必须消失。
   fs.writeFileSync(path.join(inst, 'old-version.dll'), 'stale');
   fs.rmSync(path.join(staging, 'locales/zh-CN.pak'));
+  // 旧版安装器在开始菜单留下过「卸载 icolink.lnk」，升级时应当清掉。
+  fs.mkdirSync(path.dirname(uninstallLnk), { recursive: true });
+  fs.writeFileSync(uninstallLnk, 'legacy uninstall shortcut');
   fs.writeFileSync(path.join(staging, 'resources/app/src/server.js'), 'v2 server');
   fs.writeFileSync(
     path.join(staging, 'resources/app/package.json'),
@@ -166,15 +179,17 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   assert.equal(fs.existsSync(path.join(inst, 'locales/zh-CN.pak')), false, '新版本已删除的文件不该留下');
   assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v2 server');
   assert.equal(fs.readFileSync(path.join(inst, 'resources/new.txt'), 'utf8'), 'new');
-  for (const lnk of [desktopLnk, startMenuLnk, uninstallLnk]) {
+  for (const lnk of [desktopLnk, startMenuLnk]) {
     assert.equal(fs.existsSync(lnk), true, `覆盖安装后快捷方式应仍在：${lnk}`);
+    assert.equal(usesPackagedIcon(lnk), true, `覆盖安装后图标仍应指向 icolink.ico：${lnk}`);
   }
-  // 覆盖而不是追加：升级重装后桌面只有一个 icolink.lnk，开始菜单组也只有两项。
+  assert.equal(fs.existsSync(uninstallLnk), false, '升级应清掉旧版的卸载快捷方式');
+  // 覆盖而不是追加：升级重装后桌面只有一个 icolink.lnk，开始菜单组也只有 icolink.lnk。
   assert.deepEqual(fs.readdirSync(path.join(ctx.shortcutRoot, 'Desktop')), ['icolink.lnk']);
   assert.deepEqual(
-    fs.readdirSync(path.join(ctx.shortcutRoot, 'Programs', 'icolink')).sort(),
-    ['icolink.lnk', '卸载 icolink.lnk'].sort(),
-    '开始菜单组不该出现重复或重名快捷方式',
+    fs.readdirSync(path.join(ctx.shortcutRoot, 'Programs', 'icolink')),
+    ['icolink.lnk'],
+    '开始菜单组不该出现重复、重名或卸载快捷方式',
   );
 
   // 非 icolink 的目录：只追加，不删除用户已有的文件。这里特意放一个

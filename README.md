@@ -1524,6 +1524,6 @@ npm run shortcut    # 只生成图标并写桌面上的 icolink.lnk
 
 图标是脚本按字节画出来的（32×32、4×4 超采样），快捷方式则交给 Electron 的 `shell.writeShortcutLink`（`desktop/shortcut.js`）——它底下就是系统的 `IShellLink`。这里踩过一个坑：`.lnk` 只写 `LinkInfo` 的话，字节层面合法、也能解析出目标路径，但 Windows 执行时还要一个 `LinkTargetIDList`（逐级路径的二进制编码），缺了就被当成「没有关联程序的文件」，双击毫无反应。所以不要试图手拼 `.lnk`，也没法用外部脚本替应用代劳——打包之后 Electron 只认 `resources/app`，外部的应用目录不会被加载。
 
-**安装包也写快捷方式**：`npm run package:installer` 生成的 exe 走 NSIS 自带的 `CreateShortcut`，**交互与静默（`/S`）安装都写桌面 `icolink.lnk` 与开始菜单 `icolink\`（含卸载入口）**，且先删同名再建（覆盖式，重复安装不会出现副本），静默卸载时一并删掉。上面的 `--write-shortcut` 是源码安装流程的手动修复入口，与安装包互不替代。
+**安装包也写快捷方式**：`npm run package:installer` 生成的 exe 走 NSIS 自带的 `CreateShortcut`，**交互与静默（`/S`）安装都写桌面 `icolink.lnk` 与开始菜单 `icolink\icolink.lnk`**；图标取随包的 `resources\app\public\icolink.ico`（`icolink.exe` 是重命名的 Electron，内嵌的仍是默认图标），开始菜单不再单放「卸载」快捷方式（卸载走系统「应用和功能」或安装目录 `uninstall.exe`，旧版遗留会在升级时清掉）。快捷方式先删同名再建（覆盖式，重复安装不会出现副本），静默卸载时一并删掉。上面的 `--write-shortcut` 是源码安装流程的手动修复入口，与安装包互不替代。
 
 「快捷方式指错」和「装的代码是旧的」是两件不同的事：前者双击可能毫无反应或者开在别处；后者窗口和界面一切正常，只是你新加的东西不在里面——这才更像「功能找不到」。`npm run doctor` 两项都查：先读 `.lnk` 的字节确认它指向本安装目录的 exe，再比对源码与安装目录的内容指纹。

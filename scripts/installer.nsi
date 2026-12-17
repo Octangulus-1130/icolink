@@ -77,6 +77,7 @@ Var Running
 ; 会展开成 "\Desktop" 这种相对路径，makensis 直接拒编。统一先落到变量里。
 Var ShortcutDesktop
 Var ShortcutPrograms
+Var ShortcutIcon
 
 Function .onInit
   ReadRegStr $ExistingVersion HKCU "${UNINST_KEY}" "DisplayVersion"
@@ -197,12 +198,19 @@ Section "icolink" SecMain
   ${EndIf}
   Delete "$ShortcutDesktop\icolink.lnk"
   Delete "$ShortcutPrograms\icolink\icolink.lnk"
+  ; 旧版会在开始菜单放一个「卸载 icolink」快捷方式；卸载入口已经在系统的
+  ; 「应用和功能」（注册表 Uninstall 项）里，升级时顺手把旧的清掉。
   Delete "$ShortcutPrograms\icolink\卸载 icolink.lnk"
   CreateDirectory "$ShortcutDesktop"
   CreateDirectory "$ShortcutPrograms\icolink"
-  CreateShortcut "$ShortcutPrograms\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
-  CreateShortcut "$ShortcutPrograms\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
-  CreateShortcut "$ShortcutDesktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+  ; exe 是重命名的 electron.exe，内嵌的是 Electron 默认图标；有随包 .ico 就用它。
+  ${If} ${FileExists} "$INSTDIR\resources\app\public\icolink.ico"
+    StrCpy $ShortcutIcon "$INSTDIR\resources\app\public\icolink.ico"
+  ${Else}
+    StrCpy $ShortcutIcon "$INSTDIR\${EXE_NAME}"
+  ${EndIf}
+  CreateShortcut "$ShortcutPrograms\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$ShortcutIcon" 0
+  CreateShortcut "$ShortcutDesktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$ShortcutIcon" 0
 
   WriteRegStr HKCU "${REG_ROOT}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "icolink"
