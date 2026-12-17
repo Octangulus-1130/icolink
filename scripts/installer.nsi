@@ -2,7 +2,8 @@
 ;
 ; 设计取舍：
 ; - 装到 %LOCALAPPDATA%\Programs\icolink，不需要管理员权限；
-; - 静默安装不建快捷方式，便于在临时目录做安装/卸载演练；
+; - 交互与静默安装都创建桌面 / 开始菜单快捷方式；演练用 /DSHORTCUT_ROOT=<目录>
+;   把快捷方式引到临时目录，不污染演练机的真实桌面；
 ; - 卸载默认保留 ~/.icolink 与 icolink-backups，询问后才删；
 ; - 未签名，SmartScreen 可能提示，这是发布前还要补的一项。
 ;
@@ -39,6 +40,11 @@ ${Using:StrFunc} StrLoc
 !endif
 !ifndef UNINST_KEY
   !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\icolink"
+!endif
+; 快捷方式根目录；留空 = 真实桌面与开始菜单。演练传入临时目录，
+; 安装与卸载都只读写那棵树，测试不会在宿主桌面留下指向临时目录的 .lnk。
+!ifndef SHORTCUT_ROOT
+  !define SHORTCUT_ROOT ""
 !endif
 
 Name "icolink ${APP_VERSION}"
@@ -174,13 +180,28 @@ Section "icolink" SecMain
   File /r "${STAGING}\*.*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  ; 静默安装（/S）不碰桌面与开始菜单：演练可以装到临时目录而不影响现有快捷方式。
-  IfSilent noShortcuts
+  ; 交互式与静默安装（/S）都要建快捷方式：静默装完桌面空空如也是缺陷。
+  ; 一律先删同名再建（覆盖式）：重复安装 / 升级只保留一份，不会出现重名副本。
+  ; 演练用 SHORTCUT_ROOT 把落点换到临时目录，不去碰真实的桌面与开始菜单。
+  ${If} "${SHORTCUT_ROOT}" == ""
+    SetShellVarContext current
+    Delete "$DESKTOP\icolink.lnk"
+    Delete "$SMPROGRAMS\icolink\icolink.lnk"
+    Delete "$SMPROGRAMS\icolink\卸载 icolink.lnk"
     CreateDirectory "$SMPROGRAMS\icolink"
     CreateShortcut "$SMPROGRAMS\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
     CreateShortcut "$SMPROGRAMS\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
     CreateShortcut "$DESKTOP\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
-  noShortcuts:
+  ${Else}
+    Delete "${SHORTCUT_ROOT}\Desktop\icolink.lnk"
+    Delete "${SHORTCUT_ROOT}\Programs\icolink\icolink.lnk"
+    Delete "${SHORTCUT_ROOT}\Programs\icolink\卸载 icolink.lnk"
+    CreateDirectory "${SHORTCUT_ROOT}\Desktop"
+    CreateDirectory "${SHORTCUT_ROOT}\Programs\icolink"
+    CreateShortcut "${SHORTCUT_ROOT}\Programs\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+    CreateShortcut "${SHORTCUT_ROOT}\Programs\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
+    CreateShortcut "${SHORTCUT_ROOT}\Desktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+  ${EndIf}
 
   WriteRegStr HKCU "${REG_ROOT}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "icolink"
@@ -201,8 +222,14 @@ Section "Uninstall"
   ; 这里用 /F：托盘里的 Electron 应用没有窗口可关，软关对它无效。
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM ${EXE_NAME}'
   Sleep 2000
-  Delete "$DESKTOP\icolink.lnk"
-  RMDir /r "$SMPROGRAMS\icolink"
+  ; 快捷方式落点与安装时一致（演练时会落在 SHORTCUT_ROOT 下）。
+  ${If} "${SHORTCUT_ROOT}" == ""
+    Delete "$DESKTOP\icolink.lnk"
+    RMDir /r "$SMPROGRAMS\icolink"
+  ${Else}
+    Delete "${SHORTCUT_ROOT}\Desktop\icolink.lnk"
+    RMDir /r "${SHORTCUT_ROOT}\Programs\icolink"
+  ${EndIf}
 
   ; 静默卸载不弹窗，默认保留数据；交互式卸载才询问。
   IfSilent keepData

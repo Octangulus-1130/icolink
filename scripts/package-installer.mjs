@@ -4,8 +4,8 @@
  * 复用 `package-portable.mjs` 的 staging（含 icolink.cmd 与安装说明），
  * 由 `scripts/installer.nsi` 编译成按用户安装的 exe：
  * - 默认装到 %LOCALAPPDATA%\Programs\icolink，不需要管理员；
- * - 交互安装创建桌面/开始菜单快捷方式与卸载项；
- * - 静默安装不建快捷方式，便于在临时目录演练。
+ * - 交互与静默安装都创建桌面/开始菜单快捷方式与卸载项；演练用
+ *   `--define SHORTCUT_ROOT=<临时目录>` 把快捷方式引到临时目录，不碰真实桌面。
  *
  * makensis 不在仓库里：用 --makensis、环境变量 MAKENSIS，或常见的 NSIS 安装
  * 路径。仓库不自动下载构建工具，避免把网络依赖塞进发布链路。
@@ -145,7 +145,7 @@ function main() {
     console.log(`  校验   ${sums}`);
     console.log('');
     console.log('  安装：双击运行；默认装到 %LOCALAPPDATA%\\Programs\\icolink。');
-    console.log('  静默：/S /D=<目录>；静默安装不建快捷方式。');
+    console.log('  静默：/S /D=<目录>；静默安装同样创建桌面与开始菜单快捷方式。');
     console.log('  卸载：安装目录里的 uninstall.exe（/S 静默卸载，保留用户数据）。');
     console.log('');
   } finally {

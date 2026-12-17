@@ -16,6 +16,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { MIN_BYTES } from '../desktop/shortcut.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
  * 演练用的可执行文件名。
@@ -76,6 +78,9 @@ function buildInstaller(ctx, staging, version, out) {
       `UNINST_KEY=${ctx.regUninst}`,
       '--define',
       `EXE_NAME=${EXE}`,
+      // 快捷方式写进演练临时目录，不碰演练机真正的桌面与开始菜单。
+      '--define',
+      `SHORTCUT_ROOT=${ctx.shortcutRoot}`,
     ],
     { encoding: 'utf8' },
   );
@@ -89,7 +94,7 @@ function install(setup, target) {
   assert.equal(result.status, 0, `安装器退出码 ${result.status}`);
 }
 
-test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版本写入', { skip, timeout: 180_000 }, (t) => {
+test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版本写入', { skip, timeout: 180_000 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-installer-e2e-'));
   const staging = path.join(base, 'staging');
   const inst = path.join(base, 'inst');
@@ -98,6 +103,18 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   const ctx = {
     regRoot: `Software\\${key}`,
     regUninst: `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${key}`,
+    shortcutRoot: path.join(base, 'shortcuts'),
+  };
+  const desktopLnk = path.join(ctx.shortcutRoot, 'Desktop', 'icolink.lnk');
+  const startMenuLnk = path.join(ctx.shortcutRoot, 'Programs', 'icolink', 'icolink.lnk');
+  const uninstallLnk = path.join(ctx.shortcutRoot, 'Programs', 'icolink', '卸载 icolink.lnk');
+  // NSIS 卸载器会把自身复制到临时目录后异步执行，父进程立刻返回：等文件真正消失。
+  const waitGone = async (target, timeoutMs = 15_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (fs.existsSync(target) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+    return !fs.existsSync(target);
   };
   t.after(() => {
     try {
@@ -122,6 +139,12 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   install(setup1, inst);
   assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v1 server');
 
+  // 静默安装（/S）同样要建快捷方式：之前 IfSilent 整段跳过，用户静默装完桌面什么都没有。
+  for (const lnk of [desktopLnk, startMenuLnk, uninstallLnk]) {
+    assert.equal(fs.existsSync(lnk), true, `静默安装应创建快捷方式：${lnk}`);
+    assert.ok(fs.statSync(lnk).size >= MIN_BYTES, `快捷方式体积不像有效的 .lnk：${lnk}`);
+  }
+
   // 旧版本多出来的文件，以及新版本里已经删掉的文件：都必须消失。
   fs.writeFileSync(path.join(inst, 'old-version.dll'), 'stale');
   fs.rmSync(path.join(staging, 'locales/zh-CN.pak'));
@@ -139,6 +162,16 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   assert.equal(fs.existsSync(path.join(inst, 'locales/zh-CN.pak')), false, '新版本已删除的文件不该留下');
   assert.equal(fs.readFileSync(path.join(inst, 'resources/app/src/server.js'), 'utf8'), 'v2 server');
   assert.equal(fs.readFileSync(path.join(inst, 'resources/new.txt'), 'utf8'), 'new');
+  for (const lnk of [desktopLnk, startMenuLnk, uninstallLnk]) {
+    assert.equal(fs.existsSync(lnk), true, `覆盖安装后快捷方式应仍在：${lnk}`);
+  }
+  // 覆盖而不是追加：升级重装后桌面只有一个 icolink.lnk，开始菜单组也只有两项。
+  assert.deepEqual(fs.readdirSync(path.join(ctx.shortcutRoot, 'Desktop')), ['icolink.lnk']);
+  assert.deepEqual(
+    fs.readdirSync(path.join(ctx.shortcutRoot, 'Programs', 'icolink')).sort(),
+    ['icolink.lnk', '卸载 icolink.lnk'].sort(),
+    '开始菜单组不该出现重复或重名快捷方式',
+  );
 
   // 非 icolink 的目录：只追加，不删除用户已有的文件。这里特意放一个
   // uninstall.exe —— 它是 Windows 上最常见的文件名之一，绝不能当成
@@ -155,4 +188,15 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
     '同名 uninstall.exe 不代表这是 icolink 的目录',
   );
   assert.equal(fs.existsSync(path.join(foreign, EXE)), true, '文件还是要装进去');
+
+  // 静默卸载：安装目录与快捷方式一并清掉。
+  const uninstaller = path.join(inst, 'uninstall.exe');
+  const removed = spawnSync(uninstaller, ['/S'], { encoding: 'utf8' });
+  assert.equal(removed.status, 0, `卸载器退出码 ${removed.status}`);
+  assert.equal(await waitGone(desktopLnk), true, '卸载后桌面快捷方式应删除');
+  assert.equal(
+    await waitGone(path.join(ctx.shortcutRoot, 'Programs', 'icolink')),
+    true,
+    '卸载后开始菜单快捷方式目录应删除',
+  );
 });
