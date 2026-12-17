@@ -135,11 +135,22 @@ export function buildArtifactIndex(run) {
 }
 
 /** 索引条目：只放列表页需要的字段，体积要小。 */
+/** 同一话题的多轮对话字段：抽成助手，避免把复杂度堆进 toIndexEntry。 */
+function indexThreadFields(run) {
+  const turn = Number(run?.turn);
+  return {
+    threadId: text(run?.threadId, 40) || text(run?.id, 40),
+    turn: Number.isInteger(turn) && turn > 0 ? turn : 1,
+    continuedFrom: text(run?.continuedFrom, 40) || null,
+  };
+}
+
 export function toIndexEntry(run) {
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
   return {
     id: text(run?.id, 40),
+    ...indexThreadFields(run),
     state: text(run?.state, 20),
     outcome: run?.outcome ? text(run.outcome, 20) : null,
     mode: text(run?.mode, 20),

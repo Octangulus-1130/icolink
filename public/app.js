@@ -116,6 +116,12 @@ const state = {
   cwd: '',
   run: null,
   currentRunId: null,
+  // 同一话题此前的轮次（多轮对话）：[{ run, answer }]，按轮次升序；当前轮就是
+  // state.run（最新一轮），由 #channels / #synthesis 展示。空数组表示单轮或新会话。
+  threadTurns: [],
+  // 当前话题已有的最新轮次（查看旧轮次时提示「继续第 N 轮」按它算）与话题键。
+  threadLatestTurn: 0,
+  threadKey: '',
   // 打开续跑确认框时记住是哪一次运行：确认按钮不带 id，别从界面反查。
   resumeId: null,
   // 真正在跑的那个会话。它和 state.run（正在看的那个）必须分开：翻历史时

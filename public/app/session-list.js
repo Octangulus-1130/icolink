@@ -468,22 +468,68 @@ function renderHarnessNote() {
 
 /* ── 渲染：历史 ─────────────────────────────────────────── */
 
-function historySignature(items) {
+function turnNumber(run) {
+  const value = Number(run?.turn);
+  return Number.isInteger(value) && value > 0 ? value : 1;
+}
+
+/**
+ * 把运行记录按话题合并成侧栏条目：同一 threadId 的多轮只占一行。
+ *
+ * 最新一轮决定状态、模式与时间；首轮决定标题（这条话题在问什么）。更早的
+ * 轮次若已被保留策略清掉，只剩最新一轮也能照常显示；旧记录没有 threadId
+ * 时各自算一条。
+ */
+function groupRunsByThread(runs) {
+  const groups = new Map();
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (!run || !run.id) continue;
+    const threadId = run.threadId || run.id;
+    let group = groups.get(threadId);
+    if (!group) {
+      group = { threadId, latest: run, root: run, runs: [run] };
+      groups.set(threadId, group);
+      continue;
+    }
+    group.runs.push(run);
+    const turn = turnNumber(run);
+    const latestTurn = turnNumber(group.latest);
+    if (
+      turn > latestTurn ||
+      (turn === latestTurn && String(run.createdAt || '') > String(group.latest.createdAt || ''))
+    ) {
+      group.latest = run;
+    }
+    const rootTurn = turnNumber(group.root);
+    if (
+      turn < rootTurn ||
+      (turn === rootTurn && String(run.createdAt || '') < String(group.root.createdAt || ''))
+    ) {
+      group.root = run;
+    }
+  }
+  return [...groups.values()].sort((a, b) =>
+    String(b.latest.createdAt || '').localeCompare(String(a.latest.createdAt || '')),
+  );
+}
+
+function historySignature(entries) {
   // 包含当前选中、正在运行与每条会显示的字段（含相对时间，避免「刚刚」长期不刷新）。
   return JSON.stringify([
     state.currentRunId || '',
     state.liveRunId || '',
     state.projectId || '',
     state.modeFilter || '',
-    items.map((run) => [
-      run.id,
-      run.state || '',
-      run.outcome || '',
-      run.mode || '',
-      run.title || '',
-      run.prompt || '',
-      run.createdAt || '',
-      relativeTime(run.createdAt),
+    entries.map((entry) => [
+      entry.latest.id,
+      turnNumber(entry.latest),
+      entry.latest.state || '',
+      entry.latest.outcome || '',
+      entry.latest.mode || '',
+      entry.root.title || '',
+      entry.root.prompt || '',
+      entry.root.createdAt || '',
+      relativeTime(entry.latest.createdAt),
     ]),
   ]);
 }
@@ -505,12 +551,18 @@ function restoreHistoryFocus(runId) {
 function renderHistory() {
   renderModeFilter();
   // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
-  let source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
-  // 协作种类筛选与项目筛选叠加：两项都满足才显示；只筛列表，不改新任务模式。
+  const byProject = state.projectId
+    ? state.runs.filter((run) => run.projectId === state.projectId)
+    : state.runs;
+  // 同一话题的多轮合并成一条会话：状态/时间取最新一轮，标题取首轮的问题。
+  // 协作种类筛选在合并后的条目上叠加：话题里任一属于该类型的轮次即保留。
+  let threads = groupRunsByThread(byProject);
   if (state.modeFilter) {
-    source = source.filter((run) => normalizeModeId(run.mode) === state.modeFilter);
+    threads = threads.filter((entry) =>
+      entry.runs.some((run) => normalizeModeId(run.mode) === state.modeFilter),
+    );
   }
-  const items = source.slice(0, state.historyLimit || 12);
+  const items = threads.slice(0, state.historyLimit || 12);
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
   const sig = historySignature(items);
@@ -532,14 +584,17 @@ function renderHistory() {
   }
   const focusId = focusedHistoryRunId();
   const frag = document.createDocumentFragment();
-  for (const run of items) {
+  for (const entry of items) {
+    const run = entry.latest;
+    const root = entry.root;
+    const turns = turnNumber(run);
     const li = elem('li');
     const button = elem('button', 'history');
     button.type = 'button';
     button.dataset.runId = run.id;
-    if (run.id === state.currentRunId) button.classList.add('is-current');
+    if (entry.runs.some((item) => item.id === state.currentRunId)) button.classList.add('is-current');
     // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
-    if (run.id === state.liveRunId) button.classList.add('is-live');
+    if (entry.runs.some((item) => item.id === state.liveRunId)) button.classList.add('is-live');
 
     const dot = elem('span', 'dot');
     if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
@@ -550,10 +605,17 @@ function renderHistory() {
       elem('span', 'h-mode', modeName(run.mode)),
       // 标题是服务端按规则概括出来的（去客套、去语气词、取第一句），
       // 原句只进 tooltip：侧栏要的是一眼能分辨的短标签，不是一句话。
-      elem('span', 'h-prompt', run.title || firstLine(run.prompt) || t('（无指令）')),
-      elem('span', 'h-meta', relativeTime(run.createdAt)),
+      // 多轮话题用首轮的问题当标题，不随后续追问改名。
+      elem('span', 'h-prompt', root.title || firstLine(root.prompt) || t('（无指令）')),
+      elem(
+        'span',
+        'h-meta',
+        turns > 1
+          ? `${relativeTime(run.createdAt)} · ${t('{n} 轮对话', { n: turns })}`
+          : relativeTime(run.createdAt),
+      ),
     );
-    button.title = `${runText(run.state, run.outcome)} · ${run.prompt || ''}`;
+    button.title = `${runText(run.state, run.outcome)} · ${root.prompt || run.prompt || ''}`;
     button.addEventListener('click', () => {
       getRunStreamController()
         .loadRun(run.id)

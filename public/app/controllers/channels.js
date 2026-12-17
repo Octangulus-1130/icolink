@@ -36,6 +36,15 @@ function downloadStepOutput(...args) {
 function copyText(...args) {
   return deps.copyText(...args);
 }
+function modeName(...args) {
+  return deps.modeName(...args);
+}
+function runText(...args) {
+  return deps.runText(...args);
+}
+
+// 多轮话题历史区的渲染指纹：只在内容真的变了时重建 DOM。
+let threadSig = '';
 
 export function createChannelsController(ctx) {
   Object.assign(deps, ctx);
@@ -49,6 +58,8 @@ export function createChannelsController(ctx) {
     syncChannel,
     showChannelError,
     clearChannelError,
+    renderThread,
+    resetThread,
   };
 }
 
@@ -285,6 +296,8 @@ function syncChannelLayout(run) {
   } else {
     ui.channels.style.removeProperty('--cols');
   }
+  // 话题历史跟着每次运行快照刷新（自带指纹跳过；缩放时也不会重复重建）。
+  renderThread();
 }
 
 function showChannelError(channel, message) {
@@ -530,3 +543,129 @@ function appendSynth(text, stream) {
  * 正在换谁重试。这里没有百分比，也不打算造一个——多 Agent 一次调用的耗时
  * 取决于模型和工具，没有可靠分母，任何百分比都是猜的。
  */
+
+/* ── 同一话题的多轮对话：此前各轮的问题与回答摘要 ───────── */
+
+function threadSignature(past, run) {
+  return JSON.stringify([
+    past.map((item) => [
+      item?.run?.id || '',
+      item?.run?.turn || 1,
+      item?.run?.state || '',
+      item?.run?.outcome || '',
+      item?.run?.prompt || '',
+      item?.answer?.text || '',
+      item?.answer?.kind || '',
+      item?.answer?.truncated === true,
+    ]),
+    run?.id || '',
+    run?.turn || 1,
+    run?.prompt || '',
+  ]);
+}
+
+function makeTurnHead(turn, mode, stateKey, outcome, withState) {
+  const head = elem('div', 'turn-head');
+  head.append(elem('span', 'turn-tag', t('第 {n} 轮对话', { n: turn })));
+  if (mode) head.append(elem('span', 'turn-mode', modeName(mode)));
+  if (withState) head.append(elem('span', 'turn-state', runText(stateKey || '', outcome || null)));
+  return head;
+}
+
+function makeTurnQuestion(prompt) {
+  const q = elem('div', 'turn-q');
+  q.append(
+    elem('span', 'turn-role', t('你')),
+    elem('p', 'turn-prompt-text', String(prompt || '').trim() || t('（无指令）')),
+  );
+  return q;
+}
+
+/** 此前一轮的回答折叠块：默认收起，点开看结论；截断时写明原文在哪。 */
+function pastAnswerBlock(answer, answerText) {
+  const det = elem('details', 'turn-answer');
+  const sum = elem('summary');
+  sum.append(
+    elem('span', 'turn-answer-label', answer.kind === 'synthesis' ? t('汇总结论') : t('协作结果')),
+    elem('span', 'turn-answer-hint', t('点击展开')),
+  );
+  const pre = elem('pre', 'turn-answer-body', answerText);
+  if (answer.truncated) {
+    pre.append(
+      document.createTextNode(
+        `\n\n${t('…（这里只显示前 {n} 字符，完整内容在那一轮的记录里）', { n: answerText.length })}`,
+      ),
+    );
+  }
+  det.append(sum, pre);
+  return det;
+}
+
+function pastTurnCard(item) {
+  const pastRun = item?.run || {};
+  const answer = item?.answer || {};
+  const card = elem('article', 'turn-past');
+  card.dataset.runId = pastRun.id || '';
+  const turn = Number(pastRun.turn) > 0 ? Number(pastRun.turn) : 1;
+  card.append(makeTurnHead(turn, pastRun.mode, pastRun.state, pastRun.outcome, true));
+  card.append(makeTurnQuestion(pastRun.prompt));
+  const answerText = String(answer.text || '').trim();
+  if (answerText) {
+    card.append(pastAnswerBlock(answer, answerText));
+  } else if (pastRun.state && !TERMINAL.has(pastRun.state)) {
+    card.append(elem('p', 'field-note', t('这一轮还在运行。')));
+  }
+  return card;
+}
+
+/** 舞台被清空 / 重新开始一条话题时清掉历史区与渲染指纹。 */
+function resetThread() {
+  threadSig = '';
+  if (!ui.threadHistory) return;
+  ui.threadHistory.hidden = true;
+  ui.threadHistory.replaceChildren();
+}
+
+/**
+ * 同一话题此前各轮的问题与回答摘要（多轮协作）。
+ *
+ * 单轮会话保持原来的样子（标题已写着问题），只有多轮才铺开对话记录；
+ * 当前轮的回答仍由频道卡片与汇总区展示，这里只补它的用户消息。
+ */
+function renderThread() {
+  const box = ui.threadHistory;
+  if (!box) return;
+  let past = Array.isArray(state.threadTurns) ? state.threadTurns : [];
+  const run = state.run;
+  const runKey = run ? run.threadId || run.id : '';
+  const ownTurn = Number(run?.turn) > 0 ? Number(run.turn) : 1;
+  // 分支 / 续跑 / 工作流等直接跟随另一条话题的运行：旧话题的历史轮次、
+  // 「最新轮次」都必须换到新话题自己的，否则「继续第 N 轮」会从旧话题续号。
+  if (run && state.threadKey !== runKey) {
+    state.threadKey = runKey;
+    state.threadLatestTurn = ownTurn;
+  }
+  if (run && past.length && !past.every((item) => (item?.run?.threadId || item?.run?.id) === runKey)) {
+    past = [];
+    state.threadTurns = [];
+    state.threadLatestTurn = ownTurn;
+  }
+  const sig = threadSignature(past, run);
+  if (sig === threadSig) return;
+  threadSig = sig;
+  const multi = past.length > 0 || Number(run?.turn) > 1;
+  if (!multi || !run) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const item of past) frag.append(pastTurnCard(item));
+  const cur = elem('article', 'turn-current');
+  const turn = Number(run.turn) > 0 ? Number(run.turn) : past.length + 1;
+  cur.append(makeTurnHead(turn, run.mode, run.state, run.outcome, false));
+  cur.append(makeTurnQuestion(run.prompt));
+  frag.append(cur);
+  box.replaceChildren(frag);
+  box.hidden = false;
+}

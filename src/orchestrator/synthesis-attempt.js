@@ -15,7 +15,7 @@
 import { boardStatusOf, STATES } from '../status.js';
 import { isAbortError } from './concurrency.js';
 import { classifyFailure } from '../task-graph/errors.js';
-import { stepTimeoutMs, synthPrompt } from './prompts.js';
+import { fitPromptForArgv, stepTimeoutMs, synthPrompt } from './prompts.js';
 import { nowIso } from '../util.js';
 
 /**
@@ -105,14 +105,15 @@ export function createSynthesisAttempt(deps) {
       verifyCrossProject(runId);
       store.updateSynthesis(runId, { state: STATES.RUNNING, startedAt: nowIso() });
       board?.markStatus(runId, synthesis.id, 'running');
+      const rawPrompt =
+        synthPrompt(task, usable, { sources, materials: store.get(runId)?.materials || [] }) +
+        // A-408 严格引用模式：第一次没标来源，第二次把要求写在最后强调一遍。
+        (citationRetry
+          ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
+          : '');
       const result = await execute({
         harness: effectiveHarness(author, run),
-        prompt:
-          synthPrompt(task, usable, { sources, materials: store.get(runId)?.materials || [] }) +
-          // A-408 严格引用模式：第一次没标来源，第二次把要求写在最后强调一遍。
-          (citationRetry
-            ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
-            : ''),
+        prompt: fitPromptForArgv(rawPrompt),
         cwd: run.cwd,
         // 汇总也是一次真实 spawn，必须与 worker 一样在启动前复核工作目录。
         cwdGuard: () => cwdGuard(runId),

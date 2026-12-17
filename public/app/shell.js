@@ -330,6 +330,8 @@ function createSessionControllers() {
     icon,
     downloadStepOutput,
     copyText,
+    modeName: sessionList.modeName,
+    runText,
   });
   materialsController = createMaterialsController({
     request: api,
@@ -809,6 +811,8 @@ async function restoreActiveRun() {
     // 认领这一条：beginRun 里的 applyRun 跑在 liveRunId 赋值之前，控件那一轮算出来是
     // 「没在跑」；adoptLiveRun 会补一次刷新，否则接回现场的头一秒发送按钮是亮的。
     sessionList.adoptLiveRun(active.id);
+    // 第 2 轮起的话题：把此前各轮的对话历史接回来（异步，自带失败诊断）。
+    runStreamController.hydrateThread(active.id);
     for (const step of Array.isArray(data.run?.steps) ? data.run.steps : []) {
       // 思考过程先回填：只回填正文的话，折叠块会因 thinkingLength>0 显示却点开是空的。
       const think = (data.thinkingOutputs && data.thinkingOutputs[step.id]) || '';

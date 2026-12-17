@@ -53,6 +53,7 @@ export function createRunStreamController(ctx) {
   return {
     send,
     beginRun,
+    hydrateThread,
     resetStage,
     followRun,
     stopStream,
@@ -76,9 +77,13 @@ function resetStage() {
   state.synthTouched = false;
   state.run = null;
   state.currentRunId = null;
+  state.threadTurns = [];
+  state.threadLatestTurn = 0;
+  state.threadKey = '';
   state.settled = false;
   state.cancelPending = false;
 
+  channelsController.resetThread();
   ui.channels.replaceChildren();
   ui.channels.hidden = true;
   // 舞台现在自身可滚动（矮窗口下概况+tabs 可能高于可视区）：换会话、
@@ -154,6 +159,56 @@ function beginRun(run) {
   renderHistory();
 }
 
+/** 同一话题追加了一轮：保留此前各轮的历史，再让新运行接管舞台。 */
+function beginTurn(run, priorTurns) {
+  resetStage();
+  const turns = Array.isArray(priorTurns) ? priorTurns : [];
+  state.threadTurns = turns.filter((item) => item && item.run);
+  // 此前几轮的摘要行也并进最近列表：侧栏立刻只显示一条「N 轮对话」，
+  // 不必等下一次 /api/state 轮询才把首轮的问题补回来。
+  for (const item of state.threadTurns) rememberRun(item.run);
+  state.run = run;
+  state.currentRunId = run.id;
+  state.threadLatestTurn = Number(run.turn) > 0 ? Number(run.turn) : 1;
+  rememberRun(run);
+  runViewController.applyRun(run);
+  renderHistory();
+}
+
+/**
+ * 取回同一话题此前各轮（打开第 2 轮起的历史会话 / 重载接回运行）。
+ *
+ * 拉取是异步的：期间用户可能已经切换到别的会话，回来时代号或 currentRunId
+ * 对不上就丢弃，不能把别人的历史铺到当前舞台上。
+ */
+async function hydrateThread(runId) {
+  const run = state.run;
+  if (!run || run.id !== runId) return;
+  const ownTurn = Number(run.turn) > 0 ? Number(run.turn) : 1;
+  if (ownTurn <= 1) {
+    state.threadTurns = [];
+    state.threadLatestTurn = Math.max(ownTurn, Number(state.threadLatestTurn) || 0);
+    channelsController.renderThread();
+    composerController.refresh();
+    return;
+  }
+  const seq = state.loadSeq;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(runId)}/thread`);
+    if (state.loadSeq !== seq || state.currentRunId !== runId) return;
+    const turns = Array.isArray(data?.turns) ? data.turns : [];
+    state.threadTurns = turns.filter((item) => item?.run && item.run.id !== runId);
+    // 打开的是旧轮次时，屏幕上这一轮不是话题最新一轮：下一次发送会追加在
+    // 最新一轮之后，提示里的「继续第 N 轮」要按话题实际最新轮次算。
+    state.threadLatestTurn = Number(data?.latestTurn) > 0 ? Number(data.latestTurn) : ownTurn;
+    channelsController.renderThread();
+    runViewController.updateHeader(state.run);
+    composerController.refresh();
+  } catch (error) {
+    noteBackgroundError('话题历史加载', error);
+  }
+}
+
 async function send() {
   if (!canSend()) {
     if (!state.selected.size) toast(t('先勾选至少一个 Harness。'), 'error');
@@ -195,29 +250,52 @@ async function send() {
     }
   }
 
+  // 屏幕上是一条已结束的协作时，这次发送接着它往下讲（同一话题的第 N+1 轮），
+  // 不另开话题；要新话题先点「新建会话」把舞台清空，那时 state.run 为 null。
+  const previous = state.run && TERMINAL.has(state.run.state || '') ? state.run : null;
+
   state.busy = true;
   composerController.refresh();
   try {
-    const data = await api('/api/run', {
-      method: 'POST',
-      body: {
-        prompt,
-        harnessIds,
-        // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
-        ...(materials.length ? { materials } : {}),
-        // 项目（P-309）：服务端会按项目范围再校验一次 cwd。
-        projectId: state.projectId || undefined,
-        mode: state.mode,
-        cwd: state.cwd,
-        rounds: state.rounds,
-        synthesize: state.synthesize && harnessIds.length > 1,
-        synthesizerId: state.synthesizerId || undefined,
-        // 只传一次：跑完就作废，下一条任务要重新勾选、重新确认。
-        ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
-      },
-      // 起运行可能包含服务端的准备工作，比普通请求宽松。
-      timeout: 120_000,
-    });
+    const data = previous
+      ? await api(`/api/runs/${encodeURIComponent(previous.id)}/turns`, {
+          method: 'POST',
+          body: {
+            prompt,
+            harnessIds,
+            // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
+            ...(materials.length ? { materials } : {}),
+            // 执行选项按界面当前状态传；工作目录与项目跟着话题走，不在这里换。
+            mode: state.mode,
+            rounds: state.rounds,
+            synthesize: state.synthesize && harnessIds.length > 1,
+            // 空串表示「自动」：显式传，免得选了自动还沿用上一轮点名的汇总者。
+            synthesizerId: state.synthesizerId || '',
+            // 完全访问是单次授权，每一轮都要重新确认。
+            ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
+          },
+          timeout: 120_000,
+        })
+      : await api('/api/run', {
+          method: 'POST',
+          body: {
+            prompt,
+            harnessIds,
+            // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
+            ...(materials.length ? { materials } : {}),
+            // 项目（P-309）：服务端会按项目范围再校验一次 cwd。
+            projectId: state.projectId || undefined,
+            mode: state.mode,
+            cwd: state.cwd,
+            rounds: state.rounds,
+            synthesize: state.synthesize && harnessIds.length > 1,
+            synthesizerId: state.synthesizerId || undefined,
+            // 只传一次：跑完就作废，下一条任务要重新勾选、重新确认。
+            ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
+          },
+          // 起运行可能包含服务端的准备工作，比普通请求宽松。
+          timeout: 120_000,
+        });
     ui.prompt.value = '';
     autosizePrompt();
     // 附件已经写进这一轮的指令里了，清掉列表：留着会让人以为下一条也会带上。
@@ -226,7 +304,8 @@ async function send() {
     // 授权只属于这一条任务：发送成功即作废，不给下一条留下默认值。
     state.fullAccess = false;
     ui.fullAccessToggle.checked = false;
-    beginRun(data.run);
+    if (previous) beginTurn(data.run, data.turns);
+    else beginRun(data.run);
     // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
     adoptLiveRun?.(data.run.id);
     followRun(data.run.id);
@@ -502,6 +581,9 @@ async function loadRun(runId) {
   if (data.run.mode && state.mode !== data.run.mode) {
     setMode(normalizeModeId(data.run.mode));
   }
+  if (Number(data.latestTurn) > 0) state.threadLatestTurn = Number(data.latestTurn);
+  // 第 2 轮起的话题：异步取回此前各轮的问题与回答摘要，铺在频道卡片上方。
+  hydrateThread(runId);
 
   for (const step of data.run.steps) {
     const think = (data.thinkingOutputs && data.thinkingOutputs[step.id]) || '';

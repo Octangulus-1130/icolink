@@ -805,6 +805,20 @@ const EN = {
   全部类型: 'All types',
   协作类型: 'Collaboration type',
   没有这种类型的会话: 'No sessions of this type',
+  /* ── 同一话题的多轮对话 ─────────────────────────────── */
+  同一话题的此前对话: 'Earlier turns in this topic',
+  '第 {n} 轮对话': 'Turn {n}',
+  '{n} 轮对话': '{n} turns',
+  你: 'You',
+  汇总结论: 'Summary',
+  协作结果: 'Collaboration result',
+  点击展开: 'Click to expand',
+  '…（这里只显示前 {n} 字符，完整内容在那一轮的记录里）':
+    '… (showing only the first {n} characters; the full content is in that turn’s record)',
+  '这一轮还在运行。': 'This turn is still running.',
+  '继续第 {n} 轮对话': 'Continue to turn {n}',
+  '发送后会接着这个话题聊，不会新开话题；要换话题请点左侧「新建会话」。':
+    'Sending continues this topic instead of starting a new one; to switch topics click "New session" in the sidebar.',
   正在思考: 'Thinking',
   '正在思考…': 'Thinking…',
   已思考: 'Thought',

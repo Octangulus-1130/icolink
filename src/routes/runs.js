@@ -15,6 +15,7 @@ import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
 import { isTerminal } from '../status.js';
+import { threadAnswer } from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
 
 const RATE_WINDOW_MS = 60_000;
@@ -25,7 +26,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -171,6 +172,75 @@ async function postRun(req, res, { core, checkRate }) {
     `[icolink] 新运行 ${run.id} · ${run.mode} · ${harnessCount} 个 Harness · 指令 ${String(run.prompt || '').length} 字`,
   );
   sendJson(res, 201, { run: publicRun(run) });
+  return true;
+}
+
+// ── 同一话题的多轮对话 ─────────────────────────────────────
+
+/**
+ * 同一话题截至指定一轮的视图：每轮带回 `publicRun` 与界面要展示的回答摘要。
+ *
+ * `upToTurn` 缺省取该记录自己的轮次——打开历史里的话题时看到的是「到这一轮
+ * 为止」的对话，不会把之后的追问也塞进来；追加下一轮后用上一轮号取此前各轮。
+ */
+function threadView(core, runId, { upToTurn } = {}) {
+  const run = core.store.get(runId) || core.store.storage?.readRun?.(runId) || null;
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const threadId = run.threadId || run.id;
+  const found = typeof core.store.runsOfThread === 'function' ? core.store.runsOfThread(threadId) : [];
+  const list = Array.isArray(found) ? [...found] : [];
+  if (!list.some((item) => item.id === run.id)) list.push(run);
+  const turnOf = (item) =>
+    Number.isInteger(Number(item.turn)) && Number(item.turn) > 0 ? Number(item.turn) : 1;
+  const cap = upToTurn != null ? Number(upToTurn) : turnOf(run);
+  // 话题实际最新轮次：打开的是旧轮次时，界面仍要按它提示「继续第 N 轮」。
+  const latestTurn = list.reduce((max, item) => Math.max(max, turnOf(item)), turnOf(run));
+  const turns = list
+    .filter((item) => turnOf(item) <= cap)
+    .sort((a, b) => {
+      const diff = turnOf(a) - turnOf(b);
+      return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+  return {
+    threadId,
+    latestTurn,
+    turns: turns.map((item) => ({ run: publicRun(item), answer: threadAnswer(item) })),
+  };
+}
+
+// 同一话题的对话记录（打开历史话题时回放此前的轮次）。
+function getThread(req, res, { core, runId }) {
+  const view = threadView(core, runId);
+  sendJson(res, 200, view);
+  return true;
+}
+
+// 追加一轮对话：不新开话题，接着上一轮往下讲（多轮协作）。
+async function postTurn(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const origin = core.store.get(runId);
+  if (origin) assertProjectScope(core, origin.projectId, origin.cwd);
+  const run = await core.orchestrator.continueThread(runId, {
+    prompt: body.prompt,
+    harnessIds: Array.isArray(body.harnessIds)
+      ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+      : undefined,
+    mode: typeof body.mode === 'string' ? body.mode : undefined,
+    rounds: body.rounds,
+    synthesize: body.synthesize,
+    synthesizerId: body.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
+    materials: normalizeMaterials(body.materials),
+    fullAccess: body.fullAccess === true,
+    acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+  });
+  const prior = threadView(core, run.id, {
+    upToTurn: Math.max(0, (Number(run.turn) || 1) - 1),
+  });
+  console.log(
+    `[icolink] 新运行 ${run.id} · ${run.mode} · 第 ${Number(run.turn) || 1} 轮对话 · 指令 ${String(run.prompt || '').length} 字`,
+  );
+  sendJson(res, 201, { run: publicRun(run), turns: prior.turns });
   return true;
 }
 
@@ -456,8 +526,16 @@ function getRun(req, res, { core, runId }) {
     outputs[step.id] = String(step.output || '').slice(0, 6000);
     thinkingOutputs[step.id] = String(step.thinking || '').slice(0, 6000);
   }
+  const threadTurns =
+    typeof core.store.runsOfThread === 'function' ? core.store.runsOfThread(run.threadId || run.id) : [];
+  const latestTurn = (threadTurns.length ? threadTurns : [run]).reduce((max, item) => {
+    const turn = Number.isInteger(Number(item.turn)) && Number(item.turn) > 0 ? Number(item.turn) : 1;
+    return Math.max(max, turn);
+  }, 1);
   sendJson(res, 200, {
     run: publicRun(run),
+    // 话题实际最新轮次：打开的是旧轮次时界面仍按它提示「继续第 N 轮」。
+    latestTurn,
     outputs,
     // 思考过程与正文分开回传，限制与 outputs 相同（前 6000 字）。
     thinkingOutputs,
@@ -483,6 +561,8 @@ const RUN_ACTIONS = {
   '/resume-plan': { GET: getResumePlan },
   '/artifacts': { GET: getArtifacts },
   '/board': { GET: getBoard },
+  '/thread': { GET: getThread },
+  '/turns': { POST: postTurn },
 };
 
 function runResource(req, res, ctx) {

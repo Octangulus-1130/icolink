@@ -10,7 +10,13 @@
    这样策略可以脱离 Orchestrator 单独测试，也不会悄悄改运行状态。 */
 
 import { buildTaskContext, resolveContextBudget } from '../context-budget.js';
-import { relayPrompt, relaySlots, roundtablePrompt, roundtableVerdict } from './prompts.js';
+import {
+  STRATEGY_PROMPT_CAP,
+  relayPrompt,
+  relaySlots,
+  roundtablePrompt,
+  roundtableVerdict,
+} from './prompts.js';
 import { STATES, isTerminal } from '../status.js';
 
 /**
@@ -119,6 +125,8 @@ export async function runRoundtable({
           harness,
           settings: settings,
         });
+        // 上一轮发言摘要与本轮任务共用同一个策略上限：任务越长，摘要预算越小。
+        const digestRoom = Math.max(1_000, STRATEGY_PROMPT_CAP - prompt.length - 1_500);
         const roundCtx =
           round === 1
             ? { text: '', stats: null }
@@ -129,7 +137,7 @@ export async function runRoundtable({
                   output: item.output,
                   artifacts: item.artifacts || [],
                 })),
-                budgetChars: roundBudget.chars,
+                budgetChars: Math.min(roundBudget.chars, digestRoom),
               });
         const stepPrompt =
           round === 1

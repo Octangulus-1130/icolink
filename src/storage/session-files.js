@@ -234,6 +234,12 @@ export class SessionFiles {
     return record && typeof record === 'object' && !Array.isArray(record) ? record : null;
   }
 
+  /** 索引里的运行条目（只读小索引，不读任何运行文件）。 */
+  indexEntries() {
+    const index = readJson(this.indexFile);
+    return index && Array.isArray(index.runs) ? index.runs : [];
+  }
+
   /** 读单条运行记录。迁移前用来判断「要不要覆盖已有文件」。 */
   readRun(runId) {
     try {

@@ -28,6 +28,7 @@ import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
 import { effectiveHarness } from './orchestrator/harness-overrides.js';
 import { buildRunSpec } from './orchestrator/run-spec.js';
+import { buildThreadTranscript, composeThreadPrompt, trimThreadTranscript } from './thread.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -43,7 +44,9 @@ import { describeResume, descendantsOf, planResumeWithCheck } from './task-graph
 import { prepareBranchWorkspace } from './storage/branch-workspace.js';
 import { ENTRY_TYPES, KnowledgeSpace, STAGE, VERIFICATION } from './knowledge.js';
 import {
+  STEP_PROMPT_CAP,
   collabBrief,
+  fitPromptForArgv,
   globalBrief,
   inheritedImports,
   leadGraphPrompt,
@@ -82,6 +85,43 @@ const CITATION_FULL_CHARS = 500_000;
  * 落盘只记名字和授权策略：变量值本身可能就是一串密钥，写进 sessions.json
  * 等于把「只在内存里过一次」的东西永久留在磁盘上。
  */
+
+/** 多轮协作的协作模式：请求给了合法模式就用它，否则沿用上一轮；续跑退回主管/广播。 */
+function continueMode(latest, asked) {
+  const askedMode = normalizeMode(asked);
+  const latestMode = normalizeMode(latest.mode);
+  if (MODES.some((item) => item.id === askedMode)) return askedMode;
+  if (MODES.some((item) => item.id === latestMode)) return latestMode;
+  return latest.graph?.tasks?.length ? 'lead' : 'broadcast';
+}
+
+/** 多轮协作的参与者：请求给了合法名单就用它，否则沿用上一轮的人。 */
+function continueHarnesses(latest, asked) {
+  const list = Array.isArray(asked)
+    ? [...new Set(asked.filter((id) => typeof id === 'string'))].slice(0, 8)
+    : [];
+  return list.length ? list : latest.harnessIds;
+}
+
+/** 本轮实际发给 Harness 的指令：同一话题时把历史对话放在前面，并守住命令行总长。 */
+function composeTaskPrompt({ thread, prompt, promptSections }) {
+  if (!thread?.history) return prompt;
+  // 历史、本轮指令与材料正文共用一条命令行上限（Windows 30k 字符，还要给
+  // Harness 参数与协作前言留余量）：本轮指令/材料越长，能带的历史越短，
+  // 不够装就整轮省略并留下说明，绝不拼出一条 spawn 必炸的指令。
+  const safeChars = 18_000;
+  const sectionChars = promptSections?.full?.length || 0;
+  const room = safeChars - prompt.length - sectionChars - 320;
+  const history = room > 0 ? trimThreadTranscript(thread.history, room) : '';
+  if (history) return composeThreadPrompt(history, prompt, thread.turn);
+  return `（这是同一话题的第 ${thread.turn} 轮追问；此前对话因单条指令长度上限未注入。）\n\n${prompt}`;
+}
+
+/** 取本轮用户原始消息（多轮追问时它就是本轮消息，不含历史前言）。 */
+function currentUserPrompt(store, runId, fallback) {
+  const run = store.get(runId);
+  return run?.prompt || fallback;
+}
 
 export class Orchestrator {
   constructor({
@@ -172,6 +212,9 @@ export class Orchestrator {
     this.checkpoints = checkpoints;
     // 正在重跑的父运行（A-404）：同一个运行同时只允许一次重跑。
     this.rerunning = new Set();
+    // 正在追加下一轮的话题（多轮协作）：同一话题同一时刻只允许一次追问，
+    // 否则两次连点会各自算出同一个 turn 号、同时启动两条「下一轮」。
+    this.threadStarts = new Set();
     // 每次运行一个结构化知识空间（O-209）。内存对象，跑完不落盘：
     // 跨任务复用要用户明确同意，那是 v1.3 的共享工作空间。
     this.knowledge = new Map();
@@ -252,6 +295,7 @@ export class Orchestrator {
       envPolicy,
       synthesize,
       synthesizer,
+      thread,
       askedTimeout,
       budget,
     } = spec;
@@ -264,6 +308,11 @@ export class Orchestrator {
     const run = this.store.createRun({
       prompt,
       mode,
+      // 同一话题的多轮对话：threadId / turn / continuedFrom 只在 continueThread
+      // 里给出；普通启动没有 thread，createRun 会把它当作独立话题的第 1 轮。
+      threadId: thread?.id,
+      turn: thread?.turn,
+      continuedFrom: thread?.previousRunId,
       // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
       // 空串保留「未指定项目」的历史语义。
       projectId,
@@ -333,10 +382,14 @@ export class Orchestrator {
     // 材料段与跨项目段都要进规划/子任务；只带 imports 时也要挂上。
     if (promptSections) this.materialPrompts.set(run.id, promptSections);
 
+    // 同一话题的追问：把此前几轮压成历史对话放在本轮消息前面。run.prompt
+    // 仍只保留本轮用户消息（标题、侧栏与总览都按它概括），历史只在发给
+    // Harness 的指令里出现——两者混在一起会让每轮的「问题」变成整段记录。
+    const taskPrompt = composeTaskPrompt({ thread, prompt, promptSections });
     this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
-      prompt: promptSections ? `${prompt}\n\n${promptSections.full}` : prompt,
+      prompt: promptSections ? `${taskPrompt}\n\n${promptSections.full}` : taskPrompt,
       mode,
       rounds: run.rounds,
       synthesize,
@@ -363,6 +416,74 @@ export class Orchestrator {
     });
 
     return this.store.get(run.id);
+  }
+
+  /**
+   * 在同一话题里追加一轮对话（多轮协作）。
+   *
+   * 每轮是一条独立运行记录：不重开已收尾的运行（状态机禁止终态回跳），
+   * 而是沿用话题串（threadId）与上一轮的模式、参与者、工作目录追加新的一轮，
+   * 并把此前各轮的「用户问题 + 协作结果」压成历史对话注入本轮指令。
+   *
+   * 返回新登记的那条运行记录（与 start() 相同）。调用方拿到 id 后走原来的
+   * 跟随/流式订阅即可；话题的每一轮记录保持只追加、可单独取消与导出。
+   *
+   * @param {string} runId 话题里任意一轮的运行 id
+   * @param {{prompt?: string, harnessIds?: string[], mode?: string, rounds?: number,
+   *   synthesize?: boolean, synthesizerId?: string, materials?: object[],
+   *   fullAccess?: boolean, acknowledgeFullAccess?: boolean}} [input]
+   * @returns {Promise<import('./types.js').RunRecord>}
+   */
+  async continueThread(runId, input = {}) {
+    const origin = this.store.get(runId);
+    if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const threadId = origin.threadId || origin.id;
+    if (this.threadStarts.has(threadId)) {
+      throw new HttpError(409, '这个话题正在准备下一轮，稍等一下再试', 'thread_busy');
+    }
+    this.threadStarts.add(threadId);
+    try {
+      const found = typeof this.store.runsOfThread === 'function' ? this.store.runsOfThread(threadId) : [];
+      const list = Array.isArray(found) && found.length ? found : [origin];
+      const latest = list[list.length - 1] || origin;
+      if (!isTerminal(latest.state)) {
+        throw new HttpError(409, '这个话题还在运行，等这一轮结束后再继续', 'thread_active');
+      }
+      const latestTurn =
+        Number.isInteger(Number(latest.turn)) && Number(latest.turn) > 0 ? Number(latest.turn) : list.length;
+      const turn = Math.min(latestTurn + 1, 9999);
+      const history = buildThreadTranscript(list);
+      // 续跑（mode=resume）不是可选的协作模式：追问时没有旧任务图可续，
+      // 按分支的同一套规矩退回主管（有图时）或广播。
+      const mode = continueMode(latest, input.mode);
+      const harnessIds = continueHarnesses(latest, input.harnessIds);
+      return await this.start({
+        prompt: input.prompt,
+        harnessIds,
+        mode,
+        // 工作目录与项目跟着话题走：追问要能接着读上一轮改过的文件。
+        cwd: latest.cwd,
+        projectId: latest.projectId || '',
+        rounds: input.rounds !== undefined ? input.rounds : latest.rounds,
+        synthesize: input.synthesize !== undefined ? input.synthesize !== false : latest.synthesize !== false,
+        synthesizerId:
+          input.synthesizerId !== undefined
+            ? input.synthesizerId || undefined
+            : latest.synthesizerId || undefined,
+        timeoutMs: latest.timeoutExplicit ? latest.timeoutMs : undefined,
+        planFallback: latest.planFallback,
+        // A-409：跨项目共享授权跟着话题走（同一项目、同一批数据）；已被撤销
+        // 或源项目归档的授权会在解析时被拒绝，不会悄悄放行。
+        ...(inheritedImports(latest).length ? { imports: inheritedImports(latest) } : {}),
+        materials: input.materials,
+        // 完全访问是单次授权：不随话题继承，必须本轮重新确认。
+        fullAccess: input.fullAccess === true,
+        acknowledgeFullAccess: input.acknowledgeFullAccess === true,
+        thread: { id: threadId, turn, previousRunId: latest.id, history },
+      });
+    } finally {
+      this.threadStarts.delete(threadId);
+    }
   }
 
   // A-407：沙箱计划在 start() 里结算一次，整次运行共用。
@@ -1328,7 +1449,10 @@ export class Orchestrator {
     // 而不是这一轮要回答的问题。没有条目时只注入提交约定——不然 Agent
     // 永远不知道该往哪儿写。
     const knowledge = this.#knowledgeBrief(runId);
-    const fullPrompt = [brief, preamble, knowledge, prompt].filter(Boolean).join('\n\n---\n\n');
+    const fullPrompt = fitPromptForArgv(
+      [brief, preamble, knowledge, prompt].filter(Boolean).join('\n\n---\n\n'),
+      { limit: STEP_PROMPT_CAP },
+    );
 
     const { result, stderrText } = await this.#runOnce(runId, { harness, step, fullPrompt });
     if (result.state === STATES.CANCELLED) return { ...step, ...result };
@@ -2133,7 +2257,9 @@ export class Orchestrator {
         execute: createTaskExecutor({
           getRun: () => this.store.get(runId),
           runStep: (harness, options) => this.#runStep(runId, harness, options),
-          prompt,
+          // 子任务的「整体目标与约束」只看本轮用户消息：多轮追问时 prompt
+          // 是「历史在前、本轮在后」，拿整段开头当摘要会全是旧话题。
+          prompt: currentUserPrompt(this.store, runId, prompt),
           harnesses,
           settings: this.config.settings,
           materialManifest: this.materialPrompts.get(runId)?.manifest || '',

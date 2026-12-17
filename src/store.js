@@ -405,8 +405,20 @@ export class Store {
    * @returns {import('./types.js').RunRecord}
    */
   createRun(input) {
+    const id = newId('run_');
+    const runIdPattern = /^run_[A-Za-z0-9_-]{4,40}$/;
+    const turn = Number(input.turn);
     const run = {
-      id: newId('run_'),
+      id,
+      // 同一话题的多轮对话（多轮协作）：每轮是一条独立运行记录，靠 threadId 串起来，
+      // turn 从 1 递增，continuedFrom 指回上一轮。旧记录 / 首轮运行没有这个字段时，
+      // threadId 就是自己的 id，turn 按第 1 轮读。
+      threadId: typeof input.threadId === 'string' && runIdPattern.test(input.threadId) ? input.threadId : id,
+      turn: Number.isInteger(turn) && turn > 0 ? Math.min(turn, 9999) : 1,
+      continuedFrom:
+        typeof input.continuedFrom === 'string' && runIdPattern.test(input.continuedFrom)
+          ? input.continuedFrom
+          : null,
       prompt: redact(String(input.prompt || '')).slice(0, 20000),
       mode: input.mode,
       // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
@@ -840,6 +852,11 @@ export class Store {
       .filter((run) => picked.has(run.id))
       .map((run) => ({
         id: run.id,
+        // 话题串（多轮协作）：同一话题的每一轮共享 threadId，turn 递增。
+        // 摘要行也带上，侧栏据此把多轮合并成一条会话。
+        threadId: run.threadId || run.id,
+        turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
+        continuedFrom: typeof run.continuedFrom === 'string' ? run.continuedFrom : null,
         mode: run.mode,
         // 侧栏按项目筛选（P-309）读的是这条列表，不是落盘索引；
         // 少这一项，界面会永远显示「这个项目还没有会话」。
@@ -856,6 +873,50 @@ export class Store {
         harnessIds: Array.isArray(run.harnessIds) ? [...run.harnessIds] : [],
         stepCount: Array.isArray(run.steps) ? run.steps.length : 0,
       }));
+  }
+
+  /**
+   * 同一话题的全部轮次（多轮协作），按轮次升序返回完整记录。
+   *
+   * 只读内存里的运行记录：继续追问时最新一轮一定在内存里（活跃运行不会
+   * 被保留上限收走），更早的轮次若已被保留策略清掉，调用方据缺省轮次自行
+   * 说明，不在这里读盘假装还齐全。
+   *
+   * @param {string} threadId
+   * @returns {import('./types.js').RunRecord[]}
+   */
+  runsOfThread(threadId) {
+    const id = String(threadId || '');
+    if (!id) return [];
+    const picked = new Map();
+    for (const run of this.runs.values()) {
+      if ((run.threadId || run.id) === id) picked.set(run.id, run);
+    }
+    // 别的进程（CLI / MCP / 另一个窗口）创建、还没加载进本进程内存的轮次：
+    // 按索引里登记的 threadId 找出来读进结果，否则继续追问会算重 turn 并丢历史。
+    let entries = [];
+    try {
+      entries = this.storage?.indexEntries?.() || [];
+    } catch {
+      entries = [];
+    }
+    for (const entry of entries) {
+      if (!entry || typeof entry.id !== 'string' || picked.has(entry.id)) continue;
+      if (entry.threadId !== id) continue;
+      let record = null;
+      try {
+        record = this.storage?.readRun?.(entry.id) || null;
+      } catch {
+        record = null;
+      }
+      if (!record) continue;
+      const run = sanitizeStoredRun(record);
+      if (run && (run.threadId || run.id) === id) picked.set(run.id, run);
+    }
+    return [...picked.values()].sort((a, b) => {
+      const diff = (Number(a.turn) || 1) - (Number(b.turn) || 1);
+      return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
   }
 
   updateRun(runId, patch) {

@@ -97,6 +97,11 @@ export function publicRun(run) {
   if (!run) return null;
   return {
     id: run.id,
+    // 同一话题的多轮对话：threadId 串起每一轮，turn 从 1 递增，continuedFrom
+    // 指回上一轮。旧快照 / 摘要没有这两个字段时按「独立话题的第 1 轮」投影。
+    threadId: typeof run.threadId === 'string' && run.threadId ? run.threadId : run.id,
+    turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
+    continuedFrom: typeof run.continuedFrom === 'string' && run.continuedFrom ? run.continuedFrom : null,
     prompt: run.prompt,
     projectId: run.projectId || '',
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：

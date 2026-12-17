@@ -1690,6 +1690,236 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新后能回放此前各轮', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-turns-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const base = Date.parse('2026-12-10T03:00:00.000Z');
+  const run1 = makeMinimalRun(dir, {
+    id: 'run_first0001',
+    prompt: '第一轮问题：请把方案列出来',
+    title: '第一轮问题',
+    threadId: 'run_first0001',
+    turn: 1,
+    continuedFrom: null,
+    state: 'COMPLETED',
+    outcome: 'ok',
+    synthesize: true,
+    createdAt: new Date(base).toISOString(),
+    endedAt: new Date(base + 5_000).toISOString(),
+    steps: [
+      {
+        id: 's1',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'COMPLETED',
+        label: '回答',
+        attempt: 1,
+        durationMs: 900,
+        output: '第一轮回答：先给出方案 A。',
+      },
+    ],
+    synthesis: {
+      id: 'syn_1',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'COMPLETED',
+      outcome: null,
+      attempt: 1,
+      durationMs: 500,
+      output: '第一轮结论：方案 A。',
+    },
+  });
+  const run2 = makeMinimalRun(dir, {
+    id: 'run_second002',
+    prompt: '第二轮追问：展开讲讲方案 A',
+    title: '第二轮追问',
+    threadId: 'run_first0001',
+    turn: 2,
+    continuedFrom: 'run_first0001',
+    state: 'RUNNING',
+    outcome: null,
+    synthesize: true,
+    createdAt: new Date(base + 60_000).toISOString(),
+    endedAt: null,
+    steps: [
+      {
+        id: 's2',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'RUNNING',
+        label: '回答',
+        attempt: 1,
+        durationMs: null,
+        output: '',
+      },
+    ],
+    synthesis: {
+      id: 'syn_2',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'RUNNING',
+      outcome: null,
+      attempt: 1,
+      durationMs: null,
+      output: '',
+    },
+  });
+  const runs = [run1];
+  const core = minimalCore(dir, runs);
+  core.store.subscribe = (id, send) => {
+    if (id !== run2.id) return () => {};
+    const chunk = setTimeout(() => {
+      send({ t: 'chunk', stepId: 's2', d: '第二轮回答：方案 A ' });
+    }, 80);
+    const chunk2 = setTimeout(() => {
+      send({ t: 'chunk', stepId: 's2', d: '的细节在这里。' });
+      send({ t: 'chunk', stepId: 'syn_2', synthesis: true, d: '第二轮结论：细节已展开。' });
+    }, 160);
+    const end = setTimeout(() => {
+      run2.state = 'COMPLETED';
+      run2.outcome = 'ok';
+      run2.endedAt = new Date(base + 62_000).toISOString();
+      run2.steps[0].state = 'COMPLETED';
+      run2.steps[0].durationMs = 1_200;
+      run2.steps[0].output = '第二轮回答：方案 A 的细节在这里。';
+      run2.synthesis.state = 'COMPLETED';
+      run2.synthesis.durationMs = 300;
+      run2.synthesis.output = '第二轮结论：细节已展开。';
+      send({ t: 'end', run: publicRun(run2) });
+    }, 520);
+    return () => {
+      clearTimeout(chunk);
+      clearTimeout(chunk2);
+      clearTimeout(end);
+    };
+  };
+  let turnRequest = null;
+  core.store.runsOfThread = (threadId) =>
+    runs
+      .filter((item) => (item.threadId || item.id) === threadId)
+      .sort((a, b) => (Number(a.turn) || 1) - (Number(b.turn) || 1));
+  core.orchestrator.continueThread = async (runId, input) => {
+    turnRequest = { runId, ...input };
+    runs.push(run2);
+    return run2;
+  };
+  const token = 'e2e-turns-0123456789abcd';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  assert.equal(await page.locator('#history-list .history').count(), 1);
+
+  // 打开第一轮：单轮不显示历史区，但发送按钮旁提示下一次发送会继续第 2 轮。
+  await page.click('#history-list .history');
+  await page.waitForFunction(
+    () => (document.querySelector('#synth-body')?.textContent || '').includes('第一轮结论：方案 A'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await page.locator('#thread-history').isHidden(), true, '单轮会话不铺历史区');
+  await page.waitForFunction(
+    () => (document.getElementById('continue-note')?.textContent || '').includes('继续第 2 轮对话'),
+    null,
+    { timeout: 5_000 },
+  );
+
+  // 第二轮：发送走 /turns 追加同一话题，而不是新起一条。
+  await page.fill('#prompt', '第二轮追问：展开讲讲方案 A');
+  await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
+  await page.click('#send-btn');
+  await page.waitForFunction(() => document.querySelector('#thread-history')?.hidden === false, null, {
+    timeout: 10_000,
+  });
+  assert.equal(turnRequest?.runId, 'run_first0001', '追问应发到当前运行的 /turns');
+  assert.equal(turnRequest?.prompt, '第二轮追问：展开讲讲方案 A');
+  assert.equal(turnRequest?.mode, 'broadcast', '追问沿用当前模式');
+  assert.equal(turnRequest?.cwd, undefined, '工作目录由服务端沿用话题，不随请求改');
+  const historyNow = await page.evaluate(() => ({
+    past: document.querySelector('#thread-history .turn-past')?.textContent || '',
+    prompt: document.querySelector('#thread-history .turn-past .turn-prompt-text')?.textContent || '',
+    answer: document.querySelector('#thread-history .turn-past .turn-answer-body')?.textContent || '',
+    current: document.querySelector('#thread-history .turn-current')?.textContent || '',
+  }));
+  assert.equal(historyNow.prompt, '第一轮问题：请把方案列出来');
+  assert.match(historyNow.answer, /第一轮结论：方案 A/);
+  assert.match(historyNow.current, /第二轮追问：展开讲讲方案 A/);
+  assert.match(historyNow.current, /第 2 轮对话/);
+
+  await page.waitForFunction(
+    () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('细节在这里'),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForFunction(() => document.querySelector('#stop-btn')?.hidden === true, null, {
+    timeout: 10_000,
+  });
+  await page.waitForFunction(
+    () => (document.getElementById('synth-body')?.textContent || '').includes('第二轮结论：细节已展开'),
+    null,
+    { timeout: 5_000 },
+  );
+  // 侧栏仍只有一条会话：标题沿用首轮问题，标注 2 轮对话。
+  assert.equal(await page.locator('#history-list .history').count(), 1, '多轮应合并为一条会话');
+  const entry = await page.locator('#history-list .history').innerText();
+  assert.match(entry, /第一轮问题/);
+  assert.match(entry, /2 轮对话/);
+  await page.waitForFunction(
+    () => (document.getElementById('continue-note')?.textContent || '').includes('继续第 3 轮对话'),
+    null,
+    { timeout: 5_000 },
+  );
+  // 切到任务 / 时间线视图：多轮历史区跟着收起，切回对话视图再出现。
+  if (await page.locator('#run-tab-tasks').isVisible()) {
+    await page.click('#run-tab-tasks');
+    assert.equal(await page.locator('#thread-history').isVisible(), false, '任务视图不显示对话历史');
+    await page.click('#run-tab-chat');
+    assert.equal(await page.locator('#thread-history').isVisible(), true, '切回对话视图恢复历史');
+  }
+
+  // 刷新后点回这条会话：从 /thread 取回第 1 轮并铺回舞台，正文仍是第 2 轮。
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  assert.equal(await page.locator('#history-list .history').count(), 1);
+  await page.click('#history-list .history');
+  await page.waitForFunction(() => document.querySelector('#thread-history')?.hidden === false, null, {
+    timeout: 10_000,
+  });
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('#thread-history .turn-past .turn-answer-body')?.textContent || '').includes(
+        '第一轮结论：方案 A',
+      ),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('细节在这里'),
+    null,
+    { timeout: 10_000 },
+  );
+  // 新建会话清空舞台：历史区与「继续第 N 轮」提示都收起，下一次发送走新话题。
+  await page.click('#new-btn');
+  await page.waitForFunction(
+    () =>
+      document.getElementById('thread-history')?.hidden === true &&
+      document.getElementById('continue-note')?.hidden === true,
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
 test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选择', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

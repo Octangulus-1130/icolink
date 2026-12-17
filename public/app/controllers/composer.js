@@ -562,11 +562,32 @@ function refreshComposer(ctx) {
   ui.sendBtn.disabled = !canSend();
   ui.sendBtn.setAttribute('aria-busy', state.busy ? 'true' : 'false');
   ui.sendLabel.textContent = state.busy ? t('发送中…') : isRunActive() ? t('运行中') : t('发送');
+  renderContinueNote(ctx);
   renderSendScope(ctx, count);
 
   renderEnvSummary(ctx);
   renderEmpty();
   syncRunControls();
+}
+
+/**
+ * 同一话题的下一轮：屏幕上是一条已结束的运行时，发送会接着它往下讲。
+ * 在发送按钮旁明说「继续第 N 轮对话」，并提示换话题点左侧「新建会话」。
+ */
+function renderContinueNote(ctx) {
+  const { state, ui, isRunActive } = ctx;
+  if (!ui.continueNote) return;
+  const continuing = Boolean(state.run) && !isRunActive() && !state.busy;
+  ui.continueNote.hidden = !continuing;
+  if (!continuing) {
+    ui.continueNote.textContent = '';
+    ui.continueNote.title = '';
+    return;
+  }
+  const ownTurn = Number(state.run.turn) > 0 ? Number(state.run.turn) : 1;
+  const next = Math.max(ownTurn, Number(state.threadLatestTurn) || 0) + 1;
+  ui.continueNote.textContent = t('继续第 {n} 轮对话', { n: next });
+  ui.continueNote.title = t('发送后会接着这个话题聊，不会新开话题；要换话题请点左侧「新建会话」。');
 }
 
 /**

@@ -7,6 +7,7 @@
  */
 
 import { CAPABILITY_KEYS } from '../capabilities.js';
+import { summarizeText } from '../context-budget.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from '../task-graph/schema.js';
 
 const RELAY_TAIL = 12_000;
@@ -14,23 +15,52 @@ const DIGEST_TAIL = 3_000;
 const SYNTH_TAIL = 6_000;
 const SYNTH_TOTAL = 28_000;
 
+/**
+ * 策略追加的上下文（汇总产出、圆桌上轮摘要、接力上一棒）与原始指令拼进同
+ * 一条命令行参数：Windows CreateProcess 上限 30k 字符，还要给 Harness 参数、
+ * 协作前言与知识摘要留余量。三个预算按同一条上限收敛，最终再经
+ * fitPromptForArgv() 兜底——宁可明说截断多少，也不能让 spawn 直接失败。
+ */
+export const STRATEGY_PROMPT_CAP = 20_000;
+export const STEP_PROMPT_CAP = 24_000;
+
+/** 单条提示词超过命令行安全上限时留头留尾（结尾通常是本轮要求/格式说明）。 */
+export function fitPromptForArgv(prompt, { limit = STEP_PROMPT_CAP, ref = '' } = {}) {
+  const text = String(prompt ?? '');
+  const max =
+    Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : STEP_PROMPT_CAP;
+  if (text.length <= max) return text;
+  return summarizeText(text, {
+    limit: max,
+    head: Math.floor(max * 0.3),
+    ref,
+    reason: '受单条指令长度上限限制',
+  }).text;
+}
+
 function tail(text, limit) {
   const value = String(text || '').trim();
+  if (limit <= 0) return '';
   return value.length > limit ? `…（前文省略）\n${value.slice(-limit)}` : value;
 }
 
 export function relayPrompt(task, previousName, previous) {
-  return [
-    `任务：${task}`,
-    '',
-    `上一位参与者（${previousName}）的产出如下：`,
-    '---',
-    tail(previous, RELAY_TAIL),
-    '---',
-    '',
-    '请在这份产出的基础上继续推进：修正其中的错误，补齐缺失的部分，不要重复已完成的内容。',
-    '直接给出你更新后的完整结果。',
-  ].join('\n');
+  const taskText = String(task ?? '');
+  const previousLimit = Math.max(800, Math.min(RELAY_TAIL, STRATEGY_PROMPT_CAP - taskText.length - 700));
+  return fitPromptForArgv(
+    [
+      `任务：${taskText}`,
+      '',
+      `上一位参与者（${previousName}）的产出如下：`,
+      '---',
+      tail(previous, previousLimit),
+      '---',
+      '',
+      '请在这份产出的基础上继续推进：修正其中的错误，补齐缺失的部分，不要重复已完成的内容。',
+      '直接给出你更新后的完整结果。',
+    ].join('\n'),
+    { limit: STRATEGY_PROMPT_CAP },
+  );
 }
 
 /**
@@ -59,18 +89,21 @@ export function roundtablePrompt(task, round, others, silent = [], digest = '') 
     : round > 1
       ? '其他人上一轮没有产出（超时或失败），这一轮你只能依据自己手上的信息。'
       : '其他人暂时还没有发言，这一轮请先给出你的立场。';
-  return [
-    `这是第 ${round} 轮讨论，原始任务：${task}`,
-    '',
-    peerBlock,
-    ...(silentLine && digests ? [silentLine] : []),
-    '',
-    '请按三步回应，不要写成完整报告：',
-    '1. 逐个点名表态：同意，或者有异议（有异议必须给出依据，不许只说“我觉得”）。',
-    '2. 补充他们都没提到、但会影响结论的信息。',
-    '3. 最后单独一行写结论标记：还有分歧就写 [待议] 并说明差什么；认为可以定稿就写 [共识]。',
-    '不要客套，不要重复别人已经说清的内容。',
-  ].join('\n');
+  return fitPromptForArgv(
+    [
+      `这是第 ${round} 轮讨论，原始任务：${task}`,
+      '',
+      peerBlock,
+      ...(silentLine && digests ? [silentLine] : []),
+      '',
+      '请按三步回应，不要写成完整报告：',
+      '1. 逐个点名表态：同意，或者有异议（有异议必须给出依据，不许只说“我觉得”）。',
+      '2. 补充他们都没提到、但会影响结论的信息。',
+      '3. 最后单独一行写结论标记：还有分歧就写 [待议] 并说明差什么；认为可以定稿就写 [共识]。',
+      '不要客套，不要重复别人已经说清的内容。',
+    ].join('\n'),
+    { limit: STRATEGY_PROMPT_CAP },
+  );
 }
 
 const VERDICT_CODES = new Set(['CONSENSUS', 'DISAGREEMENT', 'INCOMPLETE', 'INVALID']);
@@ -240,7 +273,13 @@ export function inheritedImports(run) {
 
 export function synthPrompt(task, results, { sources = [], materials = [] } = {}) {
   const blocks = [];
-  let budget = SYNTH_TOTAL;
+  // 任务说明只留 6000 字（多轮追问时它含历史对话），其余预算留给参与者产出。
+  const taskText = summarizeText(String(task ?? ''), {
+    limit: 6_000,
+    head: 2_000,
+    reason: '汇总任务说明',
+  }).text;
+  let budget = Math.min(SYNTH_TOTAL, Math.max(2_000, STRATEGY_PROMPT_CAP - taskText.length - 4_000));
   // 有任务 id 时把它放进小标题：汇总要能写出「这句来自 t1」，
   // 否则最终答案是一段无法回溯的散文（O-212 第 4、5 条）。
   const idOf = new Map((sources || []).map((item) => [item.harnessId, item.id]));
@@ -273,27 +312,30 @@ export function synthPrompt(task, results, { sources = [], materials = [] } = {}
             : item.reason || item.status || '没有正文';
       return `- ${item.id}：${item.name || ''}（${state}）`;
     });
-  return [
-    '你是这次协作的汇总者。下面是多个 Agent 对同一任务给出的结果。',
-    `任务：${task}`,
-    '',
-    blocks.join('\n\n'),
-    '',
-    ...(sourceLines.length ? ['来源索引（引用时用方括号里的编号）：', ...sourceLines, ''] : []),
-    ...(materialLines.length
-      ? ['输入材料索引（引用材料内容时用方括号里的编号，例如「据扫描件 [M2]」）：', ...materialLines, '']
-      : []),
-    ...(materialLines.length
-      ? ['- 引用材料时尽量写成 [M1:行号] 或 [M1:起-止]，这样结论能落到具体行；只写 [M1] 也行']
-      : []),
-    '请把它们合并成一份可直接执行的最终答案：',
-    '- 保留一致且正确的部分，去掉重复内容',
-    '- 对互相矛盾的地方给出你的判断和理由',
-    ...(sourceLines.length || materialLines.length
-      ? ['- 每条关键结论后用方括号标注来源编号，例如「登录接口已就绪 [t2]」；无法确定来源的不要编']
-      : []),
-    '按「结论 / 方案 / 风险 / 下一步」四段输出，不要提及“代理 A”“Agent 1”这类编号。',
-  ].join('\n');
+  return fitPromptForArgv(
+    [
+      '你是这次协作的汇总者。下面是多个 Agent 对同一任务给出的结果。',
+      `任务：${taskText}`,
+      '',
+      blocks.join('\n\n'),
+      '',
+      ...(sourceLines.length ? ['来源索引（引用时用方括号里的编号）：', ...sourceLines, ''] : []),
+      ...(materialLines.length
+        ? ['输入材料索引（引用材料内容时用方括号里的编号，例如「据扫描件 [M2]」）：', ...materialLines, '']
+        : []),
+      ...(materialLines.length
+        ? ['- 引用材料时尽量写成 [M1:行号] 或 [M1:起-止]，这样结论能落到具体行；只写 [M1] 也行']
+        : []),
+      '请把它们合并成一份可直接执行的最终答案：',
+      '- 保留一致且正确的部分，去掉重复内容',
+      '- 对互相矛盾的地方给出你的判断和理由',
+      ...(sourceLines.length || materialLines.length
+        ? ['- 每条关键结论后用方括号标注来源编号，例如「登录接口已就绪 [t2]」；无法确定来源的不要编']
+        : []),
+      '按「结论 / 方案 / 风险 / 下一步」四段输出，不要提及“代理 A”“Agent 1”这类编号。',
+    ].join('\n'),
+    { limit: STRATEGY_PROMPT_CAP },
+  );
 }
 
 /**

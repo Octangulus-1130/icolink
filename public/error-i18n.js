@@ -32,6 +32,8 @@ const EN = {
   run_without_graph: 'This run has no task graph.',
   run_owned_elsewhere: 'Another window owns this run.',
   run_id_invalid: 'Invalid run id.',
+  thread_active: 'This topic is still running; wait for this turn to finish first.',
+  thread_busy: 'This topic is preparing its next turn; try again in a moment.',
   task_missing: 'This task does not exist.',
   task_not_failed: 'Only failed tasks can be retried.',
   step_missing: 'This step does not exist.',

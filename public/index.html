@@ -702,6 +702,15 @@
 
           <!-- 空状态不再放引导长文或首次使用卡片：说明与配置统一收进使用指南。 -->
           <section class="empty" id="empty-state"></section>
+          <!-- 同一话题此前各轮对话：只有多轮话题（第 2 轮起）才出现；最新一轮的
+           参与者卡片与汇总仍由下面的 #channels / #synthesis 展示。 -->
+          <section
+            class="thread-history"
+            id="thread-history"
+            aria-label="同一话题的此前对话"
+            data-i18n-aria="同一话题的此前对话"
+            hidden
+          ></section>
           <div class="channels" id="channels" role="tabpanel" aria-labelledby="run-tab-chat" hidden></div>
 
           <details class="synthesis" id="synthesis" hidden>
@@ -2160,6 +2169,9 @@
                 </span>
               </div>
               <div class="composer-right">
+                <!-- 正在看一条已结束的对话时：下一次发送会追加为同一话题的下一轮，
+                  不会新开话题；要换话题点左侧「新建会话」。 -->
+                <span class="continue-note" id="continue-note" hidden></span>
                 <!-- 多执行者时在发送按钮旁写明范围（R2-33）：一次发送会同时/依次调用 N 个 Harness。 -->
                 <span class="send-scope" id="send-scope" hidden></span>
                 <button class="btn btn-primary" id="send-btn" type="button" disabled>

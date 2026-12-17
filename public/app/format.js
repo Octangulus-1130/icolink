@@ -559,3 +559,12 @@ export function extractLabel(status) {
   const key = EXTRACT_STATUS_TEXT[status];
   return key ? t(key) : '';
 }
+
+/**
+ * 同一话题的标题问题：多轮对话的首轮 prompt 才是「这条话题在问什么」，
+ * 最新一轮只是追问；旧记录 / 单轮没有历史时回退到当前轮。
+ */
+export function threadRootPrompt(run, turns) {
+  const first = Array.isArray(turns) && turns.length ? turns[0]?.run?.prompt : '';
+  return String(first || run?.prompt || '');
+}

@@ -70,6 +70,9 @@ export {};
  *
  * @typedef {object} RunRecord
  * @property {string} id `run_` 前缀
+ * @property {string} threadId 同一话题的串：多轮协作的每一轮共享它（首轮就是自己的 id）
+ * @property {number} turn 第几轮对话（1 起）；同一 threadId 内递增
+ * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt 原始任务描述（已脱敏、截断）
  * @property {string} mode `MODES` 之一：broadcast / relay / roundtable / lead
  * @property {string} projectId `prj_…`；空串表示「没有指定项目」，不是默认项目
@@ -178,6 +181,9 @@ export {};
  *
  * @typedef {object} PublicRun
  * @property {string} id
+ * @property {string} threadId 同一话题的串（多轮协作）
+ * @property {number} turn 第几轮对话（1 起）
+ * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt
  * @property {string} projectId
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算

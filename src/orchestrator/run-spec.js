@@ -13,6 +13,7 @@
 
 import { MATERIAL_LIMITS, assembleMaterials, buildMaterialsPrompt, needsVision } from '../materials.js';
 import { clampInt } from '../util.js';
+import { THREAD_CONTEXT_CHARS } from '../thread.js';
 import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd } from '../security.js';
@@ -234,6 +235,24 @@ function resolveTimeout(input) {
 }
 
 /**
+ * 同一话题的多轮对话（多轮协作）：只认内部调用方（`continueThread`）传入的
+ * `input.thread`。HTTP / CLI 入口不会转发这个字段——话题归属由服务端根据
+ * 上一轮记录决定，不能由客户端随口指定。
+ */
+function resolveThread(input) {
+  const raw = input.thread && typeof input.thread === 'object' ? input.thread : null;
+  if (!raw) return null;
+  if (typeof raw.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(raw.id)) return null;
+  const turn = Number.isInteger(raw.turn) && raw.turn > 0 ? Math.min(raw.turn, 9999) : 1;
+  const previousRunId =
+    typeof raw.previousRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.previousRunId)
+      ? raw.previousRunId
+      : '';
+  const history = typeof raw.history === 'string' ? raw.history.slice(0, THREAD_CONTEXT_CHARS + 200) : '';
+  return { id: raw.id, turn, previousRunId, history };
+}
+
+/**
  * 预算（O-210）：设置里的默认，加上这次请求的覆盖。两处都没写就是
  * 「不设上限」——默认值不能凭空长出一条用户没设过的限制。
  */
@@ -277,6 +296,7 @@ export function buildRunSpec(input, deps) {
     ...runtime,
     crossProject,
     dependsOn,
+    thread: resolveThread(input),
     askedTimeout: resolveTimeout(input),
     budget: resolveBudget(input, config, harnesses),
   };

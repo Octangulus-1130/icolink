@@ -76,8 +76,20 @@ export function sanitizeStoredRun(item) {
     ? item.events.slice(-MAX_EVENTS).map(publicEvent).filter(Boolean)
     : [];
   const createdAt = typeof item.createdAt === 'string' ? item.createdAt : nowIso();
+  const rawTurn = Number(item.turn);
+  const turn = Number.isInteger(rawTurn) && rawTurn > 0 ? Math.min(rawTurn, 9999) : 1;
   const run = {
     id: item.id,
+    // 同一话题的多轮对话：旧记录没有这两个字段时，它就是话题的第 1 轮。
+    threadId:
+      typeof item.threadId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.threadId)
+        ? item.threadId
+        : item.id,
+    turn,
+    continuedFrom:
+      typeof item.continuedFrom === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.continuedFrom)
+        ? item.continuedFrom
+        : null,
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? item.mode.slice(0, 20) : 'broadcast',
     projectId:
