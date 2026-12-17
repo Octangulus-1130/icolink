@@ -415,16 +415,17 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* 新建会话：整宽放在会话区底部功能区的最上方。它是「把这个舞台清空」的
-   导航动作，不属于任务本身，所以跟着会话列表留在侧栏，不占工具栏那一排运行
-   控制。用虚线边框和任务按钮区分开：它不提交任何东西。 */
+/* 新建会话：放在会话区最上方（项目之下、会话配置之前）。它是「把这个舞台清空」的
+   导航动作，不属于任务本身，所以留在侧栏，不占工具栏那一排运行控制；也不能放进
+   可折叠的 <details> 里，否则收起配置后就没有新建会话的入口了。
+   用虚线边框和任务按钮区分开：它不提交任何东西。 */
 .sidebar-new {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex: none;
   height: 30px;
-  margin: 2px 12px 8px;
+  margin: 6px 12px 2px;
   padding: 0 10px;
   border: 1px dashed var(--separator-strong);
   border-radius: var(--radius-control);
@@ -457,12 +458,12 @@ body {
   height: 14px;
 }
 
-/* 项目区：和「最近」拆成独立块。新建/编辑项目归自己的标题行，项目下拉单独
-   占一整行，不再与协作类型筛选、编辑图标挤在同一排。 */
+/* 项目区：层级高于会话配置，放在侧栏正文最上方。新建/编辑项目归自己的标题行，
+   项目下拉单独占一整行，不再与协作类型筛选、编辑图标挤在同一排。 */
 .section-projects {
   flex: none;
-  padding: 8px 0 4px;
-  border-top: 1px solid var(--separator);
+  padding: 8px 0 8px;
+  border-bottom: 1px solid var(--separator);
 }
 .section-projects > .section-head {
   /* 历史区的抬头吸顶规则只属于会滚动的 Harness 列表；这里不滚动，保持静止。 */
@@ -6602,7 +6603,7 @@ body[data-view='triggers'] .toolbar {
   flex-direction: column;
   flex: 1 1 auto;
   /* 至少保住「摘要 + 模式区 + 一行 Harness 列表」：历史区会先收缩，
-     到了极限再裁这里，绝不能把列表挤到外面压住「新建会话」和项目区。 */
+     到了极限再裁这里，绝不能把列表挤到外面压住「最近」。 */
   min-height: 200px;
   overflow: hidden;
 }
@@ -6613,7 +6614,7 @@ body[data-view='triggers'] .toolbar {
 /* Chromium 131 起 <details> 的内容被包进 ::details-content 影子盒子（同在
    .synthesis 上面踩过的那条）：这层盒子默认 block 排版，父级 flex 的伸缩
    约束到不了里面的 .section-grow。Harness 列表一长就按内容整块撑开，溢出
-   压住「新建会话」「最近」，侧栏看起来像花屏。把这层盒子也变成可伸缩的
+   压住「最近」，侧栏看起来像花屏。把这层盒子也变成可伸缩的
    flex 容器，列表才会在自己的区域里滚动。 */
 @supports selector(::details-content) {
   .session-setup::details-content {
@@ -6654,13 +6655,6 @@ body[data-view='triggers'] .toolbar {
   letter-spacing: 0.02em;
 }
 .setup-summary:hover .setup-title {
-  color: var(--content-2);
-}
-.setup-brief {
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--content-2);
 }
 .session-setup > .sidebar-section {

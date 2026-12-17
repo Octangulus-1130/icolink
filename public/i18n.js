@@ -1813,7 +1813,6 @@ const EN = {
   '启用状态随「保存」生效。': 'Enabled state takes effect on Save.',
   收起配置面板: 'Collapse settings panel',
   展开配置面板: 'Expand settings panel',
-  '{mode} · 已选 {n}': '{mode} · {n} selected',
   '上次 · {state}': 'Last · {state}',
   配置面板: 'Settings panel',
   节点: 'Node',

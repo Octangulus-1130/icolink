@@ -2081,12 +2081,22 @@ async function sidebarStructureSnapshot(page) {
     const history = document.querySelector('.section-history');
     const scroll = document.getElementById('history-scroll');
     const projectRow = document.querySelector('.project-row');
+    const setup = document.getElementById('session-setup');
+    const newBtn = document.getElementById('new-btn');
+    const follows = (first, second) =>
+      Boolean(
+        first && second && (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      );
     return {
       hasProjectsTitle: document.getElementById('projects-title')?.textContent === '项目',
-      newBtnInProjects: Boolean(projects?.contains(document.getElementById('new-btn'))),
+      newBtnInProjects: Boolean(projects?.contains(newBtn)),
+      projectsBeforeSetup: follows(projects, setup),
+      newBtnBeforeSetup: follows(newBtn, setup),
+      summaryText: document.querySelector('.setup-summary')?.innerText.trim() || '',
+      summaryHasBrief: Boolean(document.querySelector('#setup-brief')),
       newProjectInProjects: Boolean(projects?.contains(document.getElementById('project-new'))),
       editInProjects: Boolean(projects?.contains(document.getElementById('project-edit'))),
-      newBtnText: document.getElementById('new-btn')?.innerText.trim() || '',
+      newBtnText: newBtn?.innerText.trim() || '',
       projectActions: [...(projects?.querySelectorAll('.section-link') || [])].map((node) =>
         node.innerText.trim(),
       ),
@@ -2096,9 +2106,13 @@ async function sidebarStructureSnapshot(page) {
       listInScroll: Boolean(scroll?.contains(document.getElementById('history-list'))),
       editDisabled: document.getElementById('project-edit')?.disabled === true,
       box: {
-        newBtn: box('#new-btn'),
         projects: box('.section-projects'),
         projectSelect: box('#project-select'),
+        setup: box('#session-setup'),
+        summary: box('.setup-summary'),
+        newBtn: box('#new-btn'),
+        modesTitle: box('#modes-title'),
+        modes: box('#mode-list'),
         history: box('.section-history'),
         historyHead: box('.section-history .section-head'),
         modeFilter: box('#mode-filter'),
@@ -2148,7 +2162,9 @@ async function sidebarFitSnapshot(page) {
     }
     return {
       growOverflowY: getComputedStyle(grow).overflowY,
+      sessionTop: Math.round(sessionRect.top),
       sessionBottom: Math.round(sessionRect.bottom),
+      growTop: Math.round(growRect.top),
       newTop: Math.round(newRect.top),
       newBottom: Math.round(newRect.bottom),
       projectsTop: Math.round(projectsRect.top),
@@ -2270,10 +2286,14 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
     timeout: 10_000,
   });
 
-  // 结构：新建会话独立；项目区承载新建/编辑/下拉；最近区只承载类型筛选与历史列表。
+  // 结构：项目区在最上方；新建会话紧跟其后、在会话配置与协作模式之前；最近区只承载类型筛选与历史列表。
   const structure = await sidebarStructureSnapshot(page);
   assert.equal(structure.hasProjectsTitle, true, '项目区应有独立标题');
-  assert.equal(structure.newBtnInProjects, false, '新建会话应是独立动作，不属于项目区');
+  assert.equal(structure.newBtnInProjects, false, '新建会话应属于会话区，不属于项目区');
+  assert.equal(structure.projectsBeforeSetup, true, '项目区应在会话配置之前');
+  assert.equal(structure.newBtnBeforeSetup, true, '新建会话应在会话配置之前');
+  assert.equal(structure.summaryHasBrief, false, '会话配置标题不再显示模式与已选数量');
+  assert.equal(structure.summaryText, '会话配置', '会话配置标题只留标题文字');
   assert.equal(structure.newProjectInProjects, true);
   assert.equal(structure.editInProjects, true);
   assert.equal(structure.projectSelectInProjects, true);
@@ -2285,17 +2305,25 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
   assert.equal(structure.editDisabled, true, '「全部运行」下没有可编辑的项目，编辑应禁用');
   assert.equal(structure.scrollable, true, '多条历史应在自己的下落容器内滚动');
 
-  // 叠合回归：三大块上下分离，标题/筛选在列表滚动区之外，不能互相覆盖。
+  // 叠合回归：项目 → 新建会话 → 会话配置（模式区在标题之下）→ 最近，几块上下分离。
   const b = structure.box;
-  assert.ok(b.projects.top >= b.newBtn.bottom - 1, `项目区压住新建会话：${JSON.stringify(b)}`);
-  assert.ok(b.projects.bottom <= b.history.top + 1, `最近区压住项目区：${JSON.stringify(b)}`);
-  assert.ok(b.projectSelect.bottom <= b.history.top + 1, `项目下拉压住最近区：${JSON.stringify(b)}`);
+  assert.ok(b.projects.bottom <= b.setup.top + 1, `项目区应在会话配置上方：${JSON.stringify(b)}`);
+  assert.ok(b.projectSelect.bottom <= b.setup.top + 1, `项目下拉应在会话配置上方：${JSON.stringify(b)}`);
+  assert.ok(b.projects.bottom <= b.newBtn.top + 1, `项目区压住新建会话：${JSON.stringify(b)}`);
+  assert.ok(b.newBtn.bottom <= b.setup.top + 1, `新建会话应在会话配置上方：${JSON.stringify(b)}`);
+  assert.ok(
+    b.newBtn.bottom <= b.modesTitle.top + 1,
+    `新建会话应在「协作模式」标题上方：${JSON.stringify(b)}`,
+  );
+  assert.ok(b.summary.bottom <= b.modesTitle.top + 1, `会话配置标题与协作模式重叠：${JSON.stringify(b)}`);
+  assert.ok(b.modesTitle.bottom <= b.modes.top + 1, `协作模式标题压住了模式选择：${JSON.stringify(b)}`);
+  assert.ok(b.setup.bottom <= b.history.top + 1, `最近区压住会话配置区：${JSON.stringify(b)}`);
   assert.ok(b.historyHead.top >= b.history.top - 1 && b.historyHead.bottom <= b.scroll.top + 1);
   assert.ok(b.modeFilter.top >= b.historyHead.top, '类型筛选应留在「最近」标题行内');
   assert.ok(b.modeFilter.bottom <= b.scroll.top + 1, '类型筛选不能压到历史列表上');
 
   // 窗口变矮时 Harness 列表必须在配置区内部收缩/滚动，不能溢出去压住
-  // 「新建会话」和项目区；同时要保证首行 Harness 仍完整可见可点，不能被裁没。
+  // 「最近」或盖住上面的新建会话；同时要保证首行 Harness 仍完整可见可点，不能被裁没。
   for (const height of [900, 768, 640, 620]) {
     await page.setViewportSize({ width: 1360, height });
     await page.waitForTimeout(160);
@@ -2307,12 +2335,15 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
     );
     assert.equal(fit.harnessHit, true, `${height}px 高时 Harness 首行应可见可点`);
     assert.ok(
-      fit.sessionBottom <= fit.newTop + 1,
-      `${height}px 高时配置区底边压住了新建会话：${JSON.stringify(fit)}`,
+      fit.projectsBottom <= fit.sessionTop + 1,
+      `${height}px 高时项目区压住了会话配置：${JSON.stringify(fit)}`,
     );
-    assert.ok(fit.newBottom <= fit.projectsTop + 1, `${height}px 高时项目区压住了新建会话`);
-    assert.ok(fit.projectsBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了项目区`);
-    assert.equal(fit.newHitClear, true, `${height}px 高时新建会话中心被 Harness 列表盖住`);
+    assert.ok(
+      fit.projectsBottom <= fit.newTop + 1 && fit.newBottom <= fit.sessionTop + 1,
+      `${height}px 高时新建会话应夹在项目区与会话配置之间：${JSON.stringify(fit)}`,
+    );
+    assert.ok(fit.sessionBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了会话配置区`);
+    assert.equal(fit.newHitClear, true, `${height}px 高时新建会话中心被其他块盖住`);
     assert.equal(fit.projectSelectHitClear, true, `${height}px 高时项目下拉中心被盖住`);
     assert.equal(fit.modeFilterHitClear, true, `${height}px 高时类型筛选中心被盖住`);
   }
@@ -2765,17 +2796,13 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
 
-  // 1) 侧栏：配置折叠摘要带当前模式与已选数量；收起后刷新仍记得。
+  // 1) 侧栏：配置标题只留文字，不再显示模式与已选数量；折叠状态刷新后仍记得。
   assert.equal(await page.evaluate(() => document.getElementById('session-setup').open), true);
-  // 摘要在 composer 首轮刷新后才填上：等它出现，别和启动时序赛跑。
-  await page.waitForFunction(
-    () => /广播 · 已选 [0-9]+/.test(document.getElementById('setup-brief')?.textContent || ''),
-    null,
-    { timeout: 10_000 },
-  );
-  assert.match(await page.locator('#setup-brief').innerText(), /广播 · 已选 [0-9]+/);
+  await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
+  assert.equal(await page.locator('#setup-brief').count(), 0, '会话配置标题不应再有提示性文字');
+  assert.equal((await page.locator('.setup-summary').innerText()).trim(), '会话配置');
   // 1b) 侧栏溢出：Harness 列表变长时必须在自己区域内滚动，不能溢出盖住
-  //     「新建会话」「最近」（Chromium 131+ 的 ::details-content 不伸缩会重叠）。
+  //     上面的新建会话与下面的「最近」（Chromium 131+ 的 ::details-content 不伸缩会重叠）。
   const overflow = await page.evaluate(async () => {
     const list = document.getElementById('harness-list');
     const originals = [...list.children];
@@ -2785,12 +2812,15 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const grow = document.querySelector('#session-setup .section-grow');
     const growRect = grow.getBoundingClientRect();
+    const session = document.getElementById('session-setup').getBoundingClientRect();
     const newBtn = document.getElementById('new-btn').getBoundingClientRect();
     const history = document.querySelector('.section-history').getBoundingClientRect();
     const result = {
       scrolls: grow.scrollHeight > grow.clientHeight + 4,
+      sessionTop: Math.round(session.top),
+      sessionBottom: Math.round(session.bottom),
+      growTop: Math.round(growRect.top),
       growBottom: Math.round(growRect.bottom),
-      newTop: Math.round(newBtn.top),
       newBottom: Math.round(newBtn.bottom),
       historyTop: Math.round(history.top),
     };
@@ -2799,12 +2829,16 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   });
   assert.equal(overflow.scrolls, true, '超长 Harness 列表应在自己的区域里滚动');
   assert.ok(
-    overflow.newTop >= overflow.growBottom - 1,
-    `新建会话压住了 Harness 列表：${JSON.stringify(overflow)}`,
+    overflow.growBottom <= overflow.sessionBottom + 1,
+    `Harness 列表溢出会话配置区：${JSON.stringify(overflow)}`,
   );
   assert.ok(
-    overflow.historyTop >= overflow.newBottom - 1,
-    `最近记录压住了新建会话：${JSON.stringify(overflow)}`,
+    overflow.newBottom <= overflow.sessionTop + 1,
+    `Harness 列表压住了新建会话：${JSON.stringify(overflow)}`,
+  );
+  assert.ok(
+    overflow.historyTop >= overflow.sessionBottom - 1,
+    `最近记录压住了会话配置区：${JSON.stringify(overflow)}`,
   );
   await page.click('.setup-summary');
   await page.waitForFunction(() => !document.getElementById('session-setup')?.open, null, {
@@ -2814,16 +2848,17 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   // 否则重载可能抢在写入之前读到旧值（测试时序，不是产品行为）。
   await page.waitForFunction(() => window.localStorage.getItem('icolink.session.setup') === '0');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  // 刷新后配置区仍收着，所以不能等 Harness 复选框可见——等启动完成后的摘要文字。
-  await page.waitForFunction(
-    () => (document.getElementById('setup-brief')?.textContent || '').includes('广播'),
-    null,
-    { timeout: 10_000 },
-  );
+  // 刷新后配置区仍收着，内容不可见但应已渲染：等 Harness 行进入 DOM 即可。
+  await page.waitForSelector('#harness-list .harness', { state: 'attached', timeout: 10_000 });
   assert.equal(
     await page.evaluate(() => document.getElementById('session-setup').open),
     false,
     '配置折叠状态应记住',
+  );
+  assert.equal(
+    await page.locator('#new-btn').isVisible(),
+    true,
+    '收起会话配置后「新建会话」仍要看得见、点得到',
   );
   // 统计是全局入口：在品牌行，不在「最近」标题里。
   const statsPlacement = await page.evaluate(() => ({
@@ -5453,7 +5488,7 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
   });
   await page.waitForSelector('#harness-list .harness input[type="checkbox"]', { timeout: 10_000 });
   await page.waitForFunction(
-    () => /广播 · 已选 2/.test(document.getElementById('setup-brief')?.textContent || ''),
+    () => document.getElementById('selection-chip')?.textContent === '已选 2',
     null,
     { timeout: 10_000 },
   );
@@ -5505,7 +5540,7 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
     timeout: 5_000,
   });
   assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), null);
-  assert.match(await page.locator('#setup-brief').innerText(), /已选 1/);
+  assert.equal((await page.locator('#selection-chip').innerText()).trim(), '已选 1');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 

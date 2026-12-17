@@ -521,10 +521,6 @@ function refreshComposer(ctx) {
   ctx.attachmentsProject = projectKey;
 
   ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
-  if (ui.setupBrief) {
-    const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
-    ui.setupBrief.textContent = t('{mode} · 已选 {n}', { mode: t(modeName), n: count });
-  }
   const hint = composerHint(ctx);
   ui.modeHint.textContent = hint;
   ui.modeHint.hidden = !hint;

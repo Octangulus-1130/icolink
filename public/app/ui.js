@@ -21,7 +21,6 @@ export const ui = {
   sidebar: document.getElementById('sidebar'),
   scrim: document.getElementById('scrim'),
   sessionSetup: document.getElementById('session-setup'),
-  setupBrief: document.getElementById('setup-brief'),
   hideSidebar: document.getElementById('hide-sidebar'),
   showSidebar: document.getElementById('show-sidebar'),
   modeList: document.getElementById('mode-list'),
