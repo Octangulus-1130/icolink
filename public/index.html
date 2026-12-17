@@ -322,12 +322,15 @@
             <span data-i18n="新建会话">新建会话</span>
           </button>
 
-          <section class="sidebar-section section-history" aria-labelledby="history-title">
+          <!-- 项目：当前项目决定新会话的默认目录/执行者，也筛选下面的历史。
+               和「最近」拆成独立区块，新建/编辑项目归到自己的标题行里，
+               不再混在历史筛选控件中间。 -->
+          <section class="sidebar-section section-projects" aria-labelledby="projects-title">
             <div class="section-head">
-              <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
+              <h2 class="section-title" id="projects-title" data-i18n="项目">项目</h2>
               <div class="section-actions">
                 <button
-                  class="icon-btn"
+                  class="section-link"
                   id="project-new"
                   type="button"
                   aria-label="新建项目"
@@ -336,11 +339,25 @@
                   data-i18n-title="新建项目"
                 >
                   <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+                  <span data-i18n="新建">新建</span>
+                </button>
+                <button
+                  class="section-link"
+                  id="project-edit"
+                  type="button"
+                  aria-label="编辑当前项目"
+                  title="编辑当前项目"
+                  data-i18n-aria="编辑当前项目"
+                  data-i18n-title="编辑当前项目"
+                  disabled
+                >
+                  <svg class="ico" aria-hidden="true"><use href="#i-edit" /></svg>
+                  <span data-i18n="编辑">编辑</span>
                 </button>
               </div>
             </div>
-            <!-- 项目决定「这一条指令属于谁的目录与历史」。放在历史列表上方，
-           是因为它筛的就是下面这张列表；放进设置里，用户会以为它只影响外观。 -->
+            <!-- 项目下拉同时承担「当前项目」与「历史范围」：切项目会带出它的默认
+                 目录/执行者/模式，也筛下面列表。给它单独一整行，不再和筛选器挤一排。 -->
             <div class="project-row">
               <select
                 class="project-select"
@@ -348,27 +365,28 @@
                 aria-label="项目"
                 data-i18n-aria="项目"
               ></select>
-              <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：和项目筛选叠加，
-              只筛下面的历史列表，不改当前新任务的模式。 -->
-              <select
-                class="project-select mode-select"
-                id="mode-filter"
-                aria-label="协作类型"
-                data-i18n-aria="协作类型"
-              ></select>
-              <button
-                class="icon-btn"
-                id="project-edit"
-                type="button"
-                aria-label="管理当前项目"
-                title="管理当前项目"
-                data-i18n-aria="管理当前项目"
-                data-i18n-title="管理当前项目"
-              >
-                <svg class="ico" aria-hidden="true"><use href="#i-edit" /></svg>
-              </button>
             </div>
-            <ul class="history-list" id="history-list"></ul>
+          </section>
+
+          <section class="sidebar-section section-history" aria-labelledby="history-title">
+            <div class="section-head">
+              <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
+              <div class="section-actions history-filter-group">
+                <label class="history-filter-label" for="mode-filter" data-i18n="类型">类型</label>
+                <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的历史列表，
+                不改当前新任务的模式。 -->
+                <select
+                  class="history-filter"
+                  id="mode-filter"
+                  aria-label="协作类型"
+                  data-i18n-aria="协作类型"
+                ></select>
+              </div>
+            </div>
+            <!-- 只有列表自己滚动：标题与筛选行固定在上方，不会再和滚动内容叠合。 -->
+            <div class="history-scroll" id="history-scroll">
+              <ul class="history-list" id="history-list"></ul>
+            </div>
           </section>
         </div>
 

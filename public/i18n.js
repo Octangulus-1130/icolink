@@ -736,7 +736,7 @@ const EN = {
   项目: 'Project',
   新建项目: 'New project',
   编辑项目: 'Edit project',
-  管理当前项目: 'Manage current project',
+  编辑当前项目: 'Edit current project',
   '已归档：历史仍可查，但不能发起新运行。': 'Archived: history stays readable, but new runs are blocked.',
   '项目之间不共享文件与历史。': 'Projects do not share files or history.',
   '给这个项目一个独立的项目目录和默认执行者。':

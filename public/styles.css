@@ -415,16 +415,16 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* 新建会话：整宽放在「最近」上方。它是「把这个舞台清空」的导航动作，
-   不属于任务本身，所以跟着会话列表留在侧栏，不占工具栏那一排运行控制。
-   用虚线边框和任务按钮区分开：它不提交任何东西。 */
+/* 新建会话：整宽放在会话区底部功能区的最上方。它是「把这个舞台清空」的
+   导航动作，不属于任务本身，所以跟着会话列表留在侧栏，不占工具栏那一排运行
+   控制。用虚线边框和任务按钮区分开：它不提交任何东西。 */
 .sidebar-new {
   display: flex;
   align-items: center;
   gap: var(--space-3);
   flex: none;
   height: 30px;
-  margin: 2px 8px 6px;
+  margin: 2px 12px 8px;
   padding: 0 10px;
   border: 1px dashed var(--separator-strong);
   border-radius: var(--radius-control);
@@ -457,15 +457,46 @@ body {
   height: 14px;
 }
 
-/* 最近记录：给足高度，短窗口下也不会把主区挤没（超过上限才滚动）。 */
+/* 项目区：和「最近」拆成独立块。新建/编辑项目归自己的标题行，项目下拉单独
+   占一整行，不再与协作类型筛选、编辑图标挤在同一排。 */
+.section-projects {
+  flex: none;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--separator);
+}
+.section-projects > .section-head {
+  /* 历史区的抬头吸顶规则只属于会滚动的 Harness 列表；这里不滚动，保持静止。 */
+  position: static;
+  padding-bottom: 2px;
+}
+
+/* 最近记录：标题与筛选固定在上方，只有下面的列表自己滚动（超过上限才滚），
+   短窗口下也不会把主区挤没，更不会再和项目区 / 筛选行叠在一起。 */
 .section-history {
-  flex: 0 1 auto;
-  max-height: clamp(168px, 40vh, 360px);
+  display: flex;
+  flex-direction: column;
+  /* 空间不够时优先收缩历史区（系数 100），把空间让给会话配置里的模式与
+     Harness 列表；再加一个最小高度，至少保住标题与一两条历史。 */
+  flex: 0 100 auto;
+  min-height: 96px;
+  max-height: clamp(96px, 34vh, 330px);
+  overflow: hidden;
+  border-top: 1px solid var(--separator);
+  padding-top: 8px;
+  padding-bottom: 4px;
+}
+.section-history > .section-head {
+  position: static;
+  flex: none;
+  padding-bottom: 2px;
+}
+.history-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  border-top: 1px solid var(--separator);
-  padding-top: 10px;
-  padding-bottom: 6px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .section-head {
@@ -488,8 +519,49 @@ body {
 
 .section-actions {
   display: flex;
+  align-items: center;
   gap: 2px;
   margin-left: auto;
+}
+
+/* 标题行里的文字按钮（项目区的「新建 / 编辑」）：统一成「图标 + 文字」，
+   两个项目动作并排放在「项目」标题旁，和下面的历史筛选彻底分开。 */
+.section-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  height: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-3);
+  font: 500 var(--text-xs)/1 var(--font-ui);
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.section-link .ico {
+  width: 12px;
+  height: 12px;
+}
+.section-link:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--content);
+}
+.section-link:active:not(:disabled) {
+  background: var(--separator);
+}
+.section-link:disabled {
+  /* 禁用不等于看不清：和 .sidebar-new:disabled 一样保持三级灰，不压透明度。 */
+  color: var(--content-3);
+  cursor: not-allowed;
+}
+.section-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 .section-title {
@@ -3658,27 +3730,62 @@ body.is-maximized #win-max .ico-restore {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: 4px 0 8px;
+  margin: 4px 12px 2px;
 }
 .project-select {
   flex: 1;
   min-width: 0;
+  width: 100%;
   height: var(--control-h);
-  padding: 0 8px;
+  padding: 0 10px;
   border: 1px solid var(--separator);
   border-radius: var(--radius-control);
   background: var(--surface-2);
-  color: var(--content-2);
+  color: var(--content);
   font-size: var(--text-sm);
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out);
+}
+.project-select:hover {
+  border-color: var(--separator-strong);
 }
 .project-select:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
-/* 项目下拉占主要宽度，协作类型下拉只放短标签（广播/圆桌/接力/主管）。 */
-.project-select.mode-select {
-  flex: 0 1 108px;
-  padding: 0 4px;
+
+/* 历史类型筛选：放「最近」标题右侧当轻量筛选器，不再伪装成第二个项目下拉。 */
+.history-filter-group {
+  gap: 2px;
+  padding-right: 2px;
+}
+.history-filter-label {
+  font-size: var(--text-xs);
+  color: var(--content-3);
+  user-select: none;
+}
+.history-filter {
+  max-width: 112px;
+  height: 24px;
+  padding: 0 2px 0 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-2);
+  font: 500 var(--text-xs)/1 var(--font-ui);
+  cursor: pointer;
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.history-filter:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.history-filter:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
 }
 
 /* ── 共享工作空间（P-308） ─────────────────────────────── */
@@ -6481,10 +6588,14 @@ body[data-view='triggers'] .toolbar {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: 0;
+  /* 至少保住「摘要 + 模式区 + 一行 Harness 列表」：历史区会先收缩，
+     到了极限再裁这里，绝不能把列表挤到外面压住「新建会话」和项目区。 */
+  min-height: 200px;
+  overflow: hidden;
 }
 .session-setup:not([open]) {
   flex: none;
+  min-height: 0;
 }
 /* Chromium 131 起 <details> 的内容被包进 ::details-content 影子盒子（同在
    .synthesis 上面踩过的那条）：这层盒子默认 block 排版，父级 flex 的伸缩
@@ -6497,6 +6608,7 @@ body[data-view='triggers'] .toolbar {
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
+    overflow: hidden;
   }
 }
 .setup-summary {
@@ -6540,6 +6652,16 @@ body[data-view='triggers'] .toolbar {
 }
 .session-setup > .sidebar-section {
   padding-top: 4px;
+}
+/* 模式选择保持完整；Harness 列表是配置区里唯一承担收缩的部分。 */
+.session-setup > .sidebar-section:not(.section-grow) {
+  flex: none;
+}
+.session-setup .section-grow {
+  min-height: 48px;
+}
+.setup-summary {
+  flex: none;
 }
 
 .empty {

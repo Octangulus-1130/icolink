@@ -24,7 +24,7 @@
 | 1 欢迎、3 快速开始、11 收尾 | —（居中卡片） | — | 居中 |
 | 2 三个词 | `#session-setup`（侧栏会话配置） | `#composer` → `#nav-sessions` → 展开侧栏入口 | 右；输入区改上 |
 | 4 会话 | `#composer` | `#nav-sessions` → 展开侧栏入口 | 上 |
-| 5 项目 | `.project-row` | `#nav-sessions` → 展开侧栏入口 | 右 |
+| 5 项目 | `.section-projects` | `#nav-sessions` → 展开侧栏入口 | 右 |
 | 6 工作流 | 工作流页的 `.wf-toolbar` | `#nav-workflows` → 展开侧栏入口 | 下；导航入口改右 |
 | 7 触发器 | 触发器页的 `.trg-head` | `#nav-triggers` → 展开侧栏入口 | 下；导航入口改右 |
 | 8 设置、9 权限 | `#open-settings`（品牌行齿轮） | 展开侧栏入口 | 右 |

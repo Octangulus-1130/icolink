@@ -2042,6 +2042,289 @@ test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+/** 侧栏三分区的 DOM 归属、文字与初始矩形（供侧栏分区用例复用）。 */
+async function sidebarStructureSnapshot(page) {
+  return page.evaluate(() => {
+    const box = (selector) => {
+      const node = document.querySelector(selector);
+      if (!node) return null;
+      const rect = node.getBoundingClientRect();
+      return {
+        top: Math.round(rect.top),
+        bottom: Math.round(rect.bottom),
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+      };
+    };
+    const projects = document.querySelector('.section-projects');
+    const history = document.querySelector('.section-history');
+    const scroll = document.getElementById('history-scroll');
+    const projectRow = document.querySelector('.project-row');
+    return {
+      hasProjectsTitle: document.getElementById('projects-title')?.textContent === '项目',
+      newBtnInProjects: Boolean(projects?.contains(document.getElementById('new-btn'))),
+      newProjectInProjects: Boolean(projects?.contains(document.getElementById('project-new'))),
+      editInProjects: Boolean(projects?.contains(document.getElementById('project-edit'))),
+      newBtnText: document.getElementById('new-btn')?.innerText.trim() || '',
+      projectActions: [...(projects?.querySelectorAll('.section-link') || [])].map((node) =>
+        node.innerText.trim(),
+      ),
+      modeFilterInHistory: Boolean(history?.contains(document.getElementById('mode-filter'))),
+      modeFilterInProjectRow: Boolean(projectRow?.contains(document.getElementById('mode-filter'))),
+      projectSelectInProjects: Boolean(projects?.contains(document.getElementById('project-select'))),
+      listInScroll: Boolean(scroll?.contains(document.getElementById('history-list'))),
+      editDisabled: document.getElementById('project-edit')?.disabled === true,
+      box: {
+        newBtn: box('#new-btn'),
+        projects: box('.section-projects'),
+        projectSelect: box('#project-select'),
+        history: box('.section-history'),
+        historyHead: box('.section-history .section-head'),
+        modeFilter: box('#mode-filter'),
+        scroll: box('#history-scroll'),
+      },
+      scrollable: scroll.scrollHeight > scroll.clientHeight + 20,
+    };
+  });
+}
+
+/** 侧栏在当前视口高度下的上下衔接、Harness 首行可见性与各中心点命中。 */
+async function sidebarFitSnapshot(page) {
+  return page.evaluate(() => {
+    const grow = document.querySelector('#session-setup .section-grow');
+    const session = document.getElementById('session-setup');
+    const newBtn = document.getElementById('new-btn');
+    const projects = document.querySelector('.section-projects');
+    const history = document.querySelector('.section-history');
+    const growRect = grow.getBoundingClientRect();
+    const sessionRect = session.getBoundingClientRect();
+    const newRect = newBtn.getBoundingClientRect();
+    const projectsRect = projects.getBoundingClientRect();
+    const historyRect = history.getBoundingClientRect();
+    const centerHit = (node) => {
+      const r = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        Math.round(r.left + r.width / 2),
+        Math.round(r.top + r.height / 2),
+      );
+      return hit ? hit.closest('#harness-list') === null : true;
+    };
+    const firstHarness = document.querySelector('#harness-list .harness');
+    let harnessVisible = 0;
+    let harnessHit = false;
+    if (firstHarness) {
+      const r = firstHarness.getBoundingClientRect();
+      const visTop = Math.max(r.top, sessionRect.top, growRect.top);
+      const visBottom = Math.min(r.bottom, sessionRect.bottom, growRect.bottom, window.innerHeight);
+      harnessVisible = Math.max(0, Math.round(visBottom - visTop));
+      if (harnessVisible > 0) {
+        const hit = document.elementFromPoint(
+          Math.round(r.left + r.width / 2),
+          Math.round(visTop + harnessVisible / 2),
+        );
+        harnessHit = Boolean(hit?.closest('#harness-list'));
+      }
+    }
+    return {
+      growOverflowY: getComputedStyle(grow).overflowY,
+      sessionBottom: Math.round(sessionRect.bottom),
+      newTop: Math.round(newRect.top),
+      newBottom: Math.round(newRect.bottom),
+      projectsTop: Math.round(projectsRect.top),
+      projectsBottom: Math.round(projectsRect.bottom),
+      historyTop: Math.round(historyRect.top),
+      newHitClear: centerHit(newBtn),
+      projectSelectHitClear: centerHit(document.getElementById('project-select')),
+      modeFilterHitClear: centerHit(document.getElementById('mode-filter')),
+      harnessVisible,
+      harnessHit,
+    };
+  });
+}
+
+/** 记录历史滚动前后标题 / 筛选 / 项目区 / 列表容器的相对位置。 */
+async function sidebarScrollSnapshot(page, { scrollToBottom = false } = {}) {
+  if (scrollToBottom) {
+    await page.evaluate(() => {
+      const scroll = document.getElementById('history-scroll');
+      scroll.scrollTop = scroll.scrollHeight;
+    });
+    await page.waitForTimeout(120);
+  }
+  return page.evaluate(() => {
+    const box = (selector) => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { top: Math.round(rect.top), bottom: Math.round(rect.bottom) };
+    };
+    const scroll = document.getElementById('history-scroll');
+    return {
+      scrollTop: Math.round(scroll.scrollTop),
+      head: box('.section-history .section-head'),
+      filter: box('#mode-filter'),
+      project: box('.section-projects'),
+      scroll: box('#history-scroll'),
+    };
+  });
+}
+
+test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚动不叠合', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = new Date('2026-12-10T02:00:00.000Z').toISOString();
+  const makeRun = (index) => ({
+    id: `run_side${String(index).padStart(4, '0')}`,
+    prompt: `侧栏第 ${index} 条会话`,
+    mode: 'broadcast',
+    cwd: dir,
+    projectId: index % 2 === 0 ? 'prj_alpha0000' : '',
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: at,
+    startedAt: at,
+    endedAt: at,
+    steps: [],
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+  });
+  const runs = Array.from({ length: 24 }, (_, index) => makeRun(index + 1));
+  const projects = [
+    {
+      id: 'prj_default0000',
+      name: '默认项目',
+      cwd: dir,
+      allowedRoots: [dir],
+      defaultHarnessIds: [],
+      defaultMode: 'broadcast',
+      archivedAt: null,
+    },
+    {
+      id: 'prj_alpha0000',
+      name: '阿尔法项目',
+      cwd: dir,
+      allowedRoots: [dir],
+      defaultHarnessIds: [],
+      defaultMode: 'roundtable',
+      archivedAt: null,
+    },
+  ];
+  const { core } = fakeCore(dir);
+  core.config = {
+    ...core.config,
+    settings: { ...core.config.settings, historyLimit: 24 },
+    listHarnessesAsync: async () =>
+      HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
+    findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
+  };
+  core.projects = {
+    get: (id) => projects.find((item) => item.id === id) || null,
+    rootsFor: () => [dir],
+    list: () => projects,
+  };
+  core.store = {
+    file: path.join(dir, 'runs.json'),
+    list: () => runs,
+    get: (id) => runs.find((item) => item.id === id) || null,
+    storage: { readRun: (id) => runs.find((item) => item.id === id) || null },
+  };
+  const token = 'e2e-sidebar-0123456789ab';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 24, null, {
+    timeout: 10_000,
+  });
+
+  // 结构：新建会话独立；项目区承载新建/编辑/下拉；最近区只承载类型筛选与历史列表。
+  const structure = await sidebarStructureSnapshot(page);
+  assert.equal(structure.hasProjectsTitle, true, '项目区应有独立标题');
+  assert.equal(structure.newBtnInProjects, false, '新建会话应是独立动作，不属于项目区');
+  assert.equal(structure.newProjectInProjects, true);
+  assert.equal(structure.editInProjects, true);
+  assert.equal(structure.projectSelectInProjects, true);
+  assert.equal(structure.modeFilterInHistory, true);
+  assert.equal(structure.modeFilterInProjectRow, false, '类型筛选不该混在项目下拉那一行');
+  assert.equal(structure.listInScroll, true, '历史列表应位于独立滚动容器内');
+  assert.equal(structure.newBtnText.includes('新建会话'), true);
+  assert.deepEqual(structure.projectActions, ['新建', '编辑'], '项目动作应是两个带文字的同形按钮');
+  assert.equal(structure.editDisabled, true, '「全部运行」下没有可编辑的项目，编辑应禁用');
+  assert.equal(structure.scrollable, true, '多条历史应在自己的下落容器内滚动');
+
+  // 叠合回归：三大块上下分离，标题/筛选在列表滚动区之外，不能互相覆盖。
+  const b = structure.box;
+  assert.ok(b.projects.top >= b.newBtn.bottom - 1, `项目区压住新建会话：${JSON.stringify(b)}`);
+  assert.ok(b.projects.bottom <= b.history.top + 1, `最近区压住项目区：${JSON.stringify(b)}`);
+  assert.ok(b.projectSelect.bottom <= b.history.top + 1, `项目下拉压住最近区：${JSON.stringify(b)}`);
+  assert.ok(b.historyHead.top >= b.history.top - 1 && b.historyHead.bottom <= b.scroll.top + 1);
+  assert.ok(b.modeFilter.top >= b.historyHead.top, '类型筛选应留在「最近」标题行内');
+  assert.ok(b.modeFilter.bottom <= b.scroll.top + 1, '类型筛选不能压到历史列表上');
+
+  // 窗口变矮时 Harness 列表必须在配置区内部收缩/滚动，不能溢出去压住
+  // 「新建会话」和项目区；同时要保证首行 Harness 仍完整可见可点，不能被裁没。
+  for (const height of [900, 768, 640, 620]) {
+    await page.setViewportSize({ width: 1360, height });
+    await page.waitForTimeout(160);
+    const fit = await sidebarFitSnapshot(page);
+    assert.equal(fit.growOverflowY, 'auto', `${height}px 高时 Harness 列表应在自身区域内滚动`);
+    assert.ok(
+      fit.harnessVisible >= 30,
+      `${height}px 高时 Harness 首行应至少露出 30px，实际 ${fit.harnessVisible}：${JSON.stringify(fit)}`,
+    );
+    assert.equal(fit.harnessHit, true, `${height}px 高时 Harness 首行应可见可点`);
+    assert.ok(
+      fit.sessionBottom <= fit.newTop + 1,
+      `${height}px 高时配置区底边压住了新建会话：${JSON.stringify(fit)}`,
+    );
+    assert.ok(fit.newBottom <= fit.projectsTop + 1, `${height}px 高时项目区压住了新建会话`);
+    assert.ok(fit.projectsBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了项目区`);
+    assert.equal(fit.newHitClear, true, `${height}px 高时新建会话中心被 Harness 列表盖住`);
+    assert.equal(fit.projectSelectHitClear, true, `${height}px 高时项目下拉中心被盖住`);
+    assert.equal(fit.modeFilterHitClear, true, `${height}px 高时类型筛选中心被盖住`);
+  }
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.waitForTimeout(160);
+
+  const beforeScroll = await sidebarScrollSnapshot(page);
+  const afterScroll = await sidebarScrollSnapshot(page, { scrollToBottom: true });
+  assert.ok(afterScroll.scrollTop > 0, '历史列表应真的滚动了');
+  assert.deepEqual(afterScroll.head, beforeScroll.head, '滚动历史时「最近」标题不应移动');
+  assert.deepEqual(afterScroll.filter, beforeScroll.filter, '滚动历史时类型筛选不应移动');
+  assert.deepEqual(afterScroll.project, beforeScroll.project, '滚动历史时项目区不应移动');
+
+  // 「全部运行」下的编辑按钮是禁用的：直接触发 click 也不能误开新建项目弹窗。
+  await page.evaluate(() => document.getElementById('project-edit')?.click());
+  await page.waitForTimeout(120);
+  assert.equal(
+    await page.evaluate(() => document.getElementById('project-dialog')?.open === true),
+    false,
+    '未选项目时编辑不应打开任何弹窗',
+  );
+
+  // 选中具体项目：编辑按钮启用，历史按项目筛选。
+  await page.selectOption('#project-select', 'prj_alpha0000');
+  await page.waitForFunction(() => document.getElementById('project-edit')?.disabled === false, null, {
+    timeout: 5_000,
+  });
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 12, null, {
+    timeout: 5_000,
+  });
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
 test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索覆盖全部设置组', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

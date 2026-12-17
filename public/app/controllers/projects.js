@@ -59,6 +59,10 @@ function renderProjects(ctx) {
   }
   ui.projectSelect.replaceChildren(...options);
   ui.projectSelect.value = state.projectId || '';
+  // 编辑按钮只对「具体项目」有意义；停在「全部运行」时禁用，
+  // 否则点它会被当成 projectId='' 而误开「新建项目」弹窗。
+  const selected = state.projects.some((project) => project.id === state.projectId);
+  if (ui.projectEdit) ui.projectEdit.disabled = !selected;
 }
 
 /** 切换项目：带出它的默认目录、执行者与模式；历史列表跟着筛。 */
@@ -702,7 +706,10 @@ function bind(ctx) {
   /* 项目（P-309） */
   ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ctx, ui.projectSelect.value));
   ui.projectNew?.addEventListener('click', () => openProjectDialog(ctx, ''));
-  ui.projectEdit?.addEventListener('click', () => openProjectDialog(ctx, state.projectId));
+  ui.projectEdit?.addEventListener('click', () => {
+    if (!state.projectId) return;
+    openProjectDialog(ctx, state.projectId);
+  });
   ui.projectSave?.addEventListener('click', () => {
     ctx.runAction(() => saveProject(ctx), { label: '保存项目' });
   });
