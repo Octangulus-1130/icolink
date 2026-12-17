@@ -1,6 +1,7 @@
 /* icolink · 使用指南（原帮助 + 快速开始）
-   蒙版虚化背景的分步教程：11 步讲页面与边界，第 3 步内嵌原快速开始的配置面板
-   （运行目录 / 执行者 / 安全边界 / 示例任务），不再保留独立的帮助与快速开始对话框。 */
+   蒙版虚化的分步教程：11 步讲页面与边界，第 3 步内嵌原快速开始的配置面板
+   （运行目录 / 执行者 / 安全边界 / 示例任务），不再保留独立的帮助与快速开始对话框。
+   每一步会框出讲到的那个位置（当前视图可见时），卡片贴着它换边；找不到目标就回退居中卡片。 */
 
 import { t } from '../../i18n.js';
 import { openSheet, pickDirectory } from '../dom.js';
@@ -80,6 +81,314 @@ function quickRoots() {
   return Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
 }
 
+/* ── 目标聚光：框出这一步讲到的位置，卡片就近换边 ─────── */
+
+// 每一步要框的位置，按优先级排列：当前视图里的目标不在（窄屏收起、切到了别的页）
+// 就退到导航入口或侧栏把手；都没有就回到居中卡片（只有蒙版虚化，不画框）。
+const TOUR_TARGETS = {
+  1: [],
+  2: ['#session-setup', '#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  3: [],
+  4: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  5: ['.project-row', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  6: ['.wf-toolbar', '#nav-workflows', '#show-sidebar', '.nav-drawer-btn'],
+  7: ['.trg-head', '#nav-triggers', '#show-sidebar', '.nav-drawer-btn'],
+  8: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  9: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  10: ['#harness-list', '#session-setup', '#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  11: [],
+};
+// 卡片优先贴在哪边：底部输入区放上面，页头工具条放下面，侧栏 / 品牌行 / 导航入口放右边。
+// 放不下就按 右 → 下 → 上 → 左 换边；没有列出的目标默认先试右边。
+const TOUR_PLACE_BY_TARGET = { '#composer': 'top', '.wf-toolbar': 'bottom', '.trg-head': 'bottom' };
+const TOUR_SIDES = ['right', 'bottom', 'top', 'left'];
+const TOUR_EDGE = 12; // 卡片离视口边缘
+const TOUR_GAP = 16; // 卡片离高亮框
+const TOUR_PAD = 8; // 高亮框比目标外扩一圈
+const TOUR_ARROW = 14; // 指向箭头（旋转 45° 的正方形）
+
+let tourLayers = null;
+let tourFrame = 0;
+
+/** 指南专用的三层装饰（遮罩四周 / 高亮框 / 指向箭头），只在第一次打开时建。 */
+function ensureTourLayers() {
+  if (tourLayers) return tourLayers;
+  const dialog = ui.helpDialog;
+  const card = dialog?.querySelector('.tour-inner');
+  if (!dialog || !card) return null;
+  const layer = (className) => {
+    const node = document.createElement('div');
+    node.className = className;
+    node.setAttribute('aria-hidden', 'true');
+    return node;
+  };
+  const shade = layer('tour-shade');
+  const panels = layer('tour-shade-panels');
+  const boxes = {};
+  for (const side of ['top', 'bottom', 'left', 'right']) {
+    const panel = document.createElement('i');
+    panel.dataset.tourPanel = side;
+    panels.append(panel);
+    boxes[side] = panel;
+  }
+  const spot = layer('tour-spot');
+  const arrow = layer('tour-arrow');
+  arrow.hidden = true;
+  card.before(shade, panels, spot, arrow);
+  tourLayers = { dialog, card, shade, panels, boxes, spot, arrow };
+  return tourLayers;
+}
+
+function clampNumber(value, min, max) {
+  return Math.min(Math.max(value, min), Math.max(min, max));
+}
+
+/** 元素在视口里真正露出的矩形：被收起的侧栏、隐藏视图或滚动容器裁掉的不算。 */
+function visibleTourBox(node) {
+  if (!node || node.closest('[hidden]') || !node.getClientRects().length) return null;
+  const style = getComputedStyle(node);
+  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+    return null;
+  }
+  const rect = node.getBoundingClientRect();
+  if (rect.width < 8 || rect.height < 8) return null;
+  const box = {
+    left: Math.max(rect.left, 0),
+    top: Math.max(rect.top, 0),
+    right: Math.min(rect.right, window.innerWidth),
+    bottom: Math.min(rect.bottom, window.innerHeight),
+  };
+  for (let parent = node.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    const parentStyle = getComputedStyle(parent);
+    const clipX = /(hidden|clip|auto|scroll)/.test(parentStyle.overflowX);
+    const clipY = /(hidden|clip|auto|scroll)/.test(parentStyle.overflowY);
+    if (!clipX && !clipY) continue;
+    const parentRect = parent.getBoundingClientRect();
+    if (clipX) {
+      box.left = Math.max(box.left, parentRect.left);
+      box.right = Math.min(box.right, parentRect.right);
+    }
+    if (clipY) {
+      box.top = Math.max(box.top, parentRect.top);
+      box.bottom = Math.min(box.bottom, parentRect.bottom);
+    }
+  }
+  const width = box.right - box.left;
+  const height = box.bottom - box.top;
+  if (width < 24 || height < 14) return null;
+  // 宽屏收起侧栏时，里面的整块内容只剩 48px 窄条：不把被裁掉大半的区域当成目标。
+  if (width < rect.width * 0.6 && width < 160) return null;
+  // 图标按钮可以很小；但表单 / 列表 / 面板类的容器若只剩窄条，框出来没有意义。
+  if (!node.matches('button') && width < 120) return null;
+  return box;
+}
+
+function findTourTarget(step) {
+  for (const selector of TOUR_TARGETS[step] || []) {
+    for (const node of document.querySelectorAll(selector)) {
+      if (ui.helpDialog?.contains(node)) continue;
+      const box = visibleTourBox(node);
+      if (box) return { ...box, selector };
+    }
+  }
+  return null;
+}
+
+/** 目标会让出一块矩形（hole），卡片只能在没有被占用的那侧找位置。 */
+function tourSpace(hole, vw, vh) {
+  return {
+    right: vw - hole.right - TOUR_GAP - TOUR_EDGE,
+    left: hole.left - TOUR_GAP - TOUR_EDGE,
+    bottom: vh - hole.bottom - TOUR_GAP - TOUR_EDGE,
+    top: hole.top - TOUR_GAP - TOUR_EDGE,
+  };
+}
+
+function chooseTourPlace(selector, space, width) {
+  const sideMin = Math.min(width, 300);
+  const fits = {
+    right: space.right >= sideMin,
+    left: space.left >= sideMin,
+    bottom: space.bottom >= 176 && width >= 260,
+    top: space.top >= 176 && width >= 260,
+  };
+  const preferred = TOUR_PLACE_BY_TARGET[selector] || 'right';
+  const order = [preferred, ...TOUR_SIDES.filter((side) => side !== preferred)];
+  return order.find((side) => fits[side]) || '';
+}
+
+function centerTourCard(card, vw, vh) {
+  const narrow = vw <= 560;
+  const edge = narrow ? 8 : 16;
+  card.style.width = `${Math.min(760, vw - edge * 2)}px`;
+  card.style.maxHeight = `${Math.min(780, vh - (narrow ? 24 : 56))}px`;
+  const width = card.offsetWidth;
+  const height = card.offsetHeight;
+  card.style.left = `${Math.max(0, Math.round((vw - width) / 2))}px`;
+  card.style.top = `${Math.max(0, Math.round((vh - height) / 2))}px`;
+}
+
+function measureTourCard(card, place, space, width, vh) {
+  card.style.width = `${Math.round(width)}px`;
+  if (place === 'right' || place === 'left') {
+    card.style.maxHeight = `${Math.max(200, Math.min(vh - TOUR_EDGE * 2, 780))}px`;
+  } else {
+    card.style.maxHeight = `${Math.max(150, Math.min(space[place], 780))}px`;
+  }
+  return { width: card.offsetWidth, height: card.offsetHeight };
+}
+
+function placeTourCard(card, place, hole, size) {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const centerX = hole.left + (hole.right - hole.left) / 2;
+  let left;
+  let top;
+  if (place === 'right') {
+    left = hole.right + TOUR_GAP;
+    top = clampNumber(hole.top, TOUR_EDGE, vh - TOUR_EDGE - size.height);
+  } else if (place === 'left') {
+    left = hole.left - TOUR_GAP - size.width;
+    top = clampNumber(hole.top, TOUR_EDGE, vh - TOUR_EDGE - size.height);
+  } else {
+    left = clampNumber(centerX - size.width / 2, TOUR_EDGE, vw - TOUR_EDGE - size.width);
+    top = place === 'bottom' ? hole.bottom + TOUR_GAP : hole.top - TOUR_GAP - size.height;
+    top = clampNumber(top, TOUR_EDGE, vh - TOUR_EDGE - size.height);
+  }
+  // 无边框窗口的右上角是系统按钮：卡片压上去时往下让一点。
+  if (document.body.classList.contains('is-app') && left + size.width > vw - 152 && top < 60) {
+    top = Math.max(top, Math.min(60, vh - TOUR_EDGE - size.height));
+  }
+  card.style.left = `${Math.round(left)}px`;
+  card.style.top = `${Math.round(top)}px`;
+  return { left, top, width: size.width, height: size.height };
+}
+
+/** 四周四块只在洞外压暗并虚化；目标那块保持清晰。 */
+function paintTourPanels(layers, hole, vw, vh) {
+  const set = (side, left, top, width, height) => {
+    const node = layers.boxes[side].style;
+    node.left = `${left}px`;
+    node.top = `${top}px`;
+    node.width = `${Math.max(0, width)}px`;
+    node.height = `${Math.max(0, height)}px`;
+  };
+  set('top', 0, 0, vw, hole.top);
+  set('bottom', 0, hole.bottom, vw, vh - hole.bottom);
+  set('left', 0, hole.top, hole.left, hole.bottom - hole.top);
+  set('right', hole.right, hole.top, vw - hole.right, hole.bottom - hole.top);
+}
+
+function placeTourSpot(layers, hole) {
+  const style = layers.spot.style;
+  style.left = `${hole.left}px`;
+  style.top = `${hole.top}px`;
+  style.width = `${hole.right - hole.left}px`;
+  style.height = `${hole.bottom - hole.top}px`;
+}
+
+function placeTourArrow(layers, box, hole, place) {
+  const arrow = layers.arrow;
+  const centerX = hole.left + (hole.right - hole.left) / 2;
+  const centerY = hole.top + (hole.bottom - hole.top) / 2;
+  const minX = box.left + 24;
+  const maxX = Math.max(minX, box.left + box.width - 24);
+  const minY = box.top + 24;
+  const maxY = Math.max(minY, box.top + box.height - 24);
+  let x;
+  let y;
+  let side;
+  if (place === 'right') {
+    x = box.left;
+    y = clampNumber(centerY, minY, maxY);
+    side = 'is-left';
+  } else if (place === 'left') {
+    x = box.left + box.width;
+    y = clampNumber(centerY, minY, maxY);
+    side = 'is-right';
+  } else if (place === 'bottom') {
+    x = clampNumber(centerX, minX, maxX);
+    y = box.top;
+    side = 'is-up';
+  } else {
+    x = clampNumber(centerX, minX, maxX);
+    y = box.top + box.height;
+    side = 'is-down';
+  }
+  arrow.className = `tour-arrow ${side}`;
+  arrow.style.left = `${x - TOUR_ARROW / 2}px`;
+  arrow.style.top = `${y - TOUR_ARROW / 2}px`;
+  arrow.hidden = false;
+}
+
+function setCenteredTour(dialog, card, vw, vh) {
+  dialog.classList.remove('has-spot');
+  delete dialog.dataset.tourPlace;
+  if (tourLayers) tourLayers.arrow.hidden = true;
+  centerTourCard(card, vw, vh);
+}
+
+function applyTourLayout() {
+  const layers = ensureTourLayers();
+  if (!layers || !layers.dialog.open) return;
+  const { dialog, card } = layers;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const target = findTourTarget(tourState.step);
+  if (!target) {
+    setCenteredTour(dialog, card, vw, vh);
+    return;
+  }
+  const hole = {
+    left: Math.max(2, target.left - TOUR_PAD),
+    top: Math.max(2, target.top - TOUR_PAD),
+    right: Math.min(vw - 2, target.right + TOUR_PAD),
+    bottom: Math.min(vh - 2, target.bottom + TOUR_PAD),
+  };
+  const space = tourSpace(hole, vw, vh);
+  const baseWidth = Math.min(600, vw - TOUR_EDGE * 2);
+  const place = chooseTourPlace(target.selector, space, baseWidth);
+  if (!place) {
+    setCenteredTour(dialog, card, vw, vh);
+    return;
+  }
+  let width = baseWidth;
+  if (place === 'right') {
+    width = Math.min(baseWidth, space.right);
+    // 桌面无边框窗口的右上角是系统按钮：贴着顶部摆右侧时，把卡片右缘收在按钮区左边。
+    if (document.body.classList.contains('is-app') && hole.top < 60) {
+      const room = vw - 152 - (hole.right + TOUR_GAP);
+      if (room >= 300 && width > room) width = room;
+    }
+  } else if (place === 'left') width = Math.min(baseWidth, space.left);
+  dialog.classList.add('has-spot');
+  dialog.dataset.tourPlace = place;
+  paintTourPanels(layers, hole, vw, vh);
+  placeTourSpot(layers, hole);
+  const size = measureTourCard(card, place, space, width, vh);
+  const box = placeTourCard(card, place, hole, size);
+  placeTourArrow(layers, box, hole, place);
+}
+
+function scheduleTourLayout() {
+  if (tourFrame || !ui.helpDialog?.open) return;
+  tourFrame = requestAnimationFrame(() => {
+    tourFrame = 0;
+    applyTourLayout();
+  });
+}
+
+function resetTourLayout() {
+  if (tourFrame) {
+    cancelAnimationFrame(tourFrame);
+    tourFrame = 0;
+  }
+  if (!tourLayers) return;
+  tourLayers.dialog.classList.remove('has-spot');
+  delete tourLayers.dialog.dataset.tourPlace;
+  tourLayers.arrow.hidden = true;
+}
+
 /* ── 分步指南 ─────────────────────────────────────────── */
 
 function tourSteps() {
@@ -117,6 +426,7 @@ function renderTourStep() {
   syncTourControls();
   const body = document.getElementById('tour-body');
   if (body) body.scrollTop = 0;
+  applyTourLayout();
 }
 
 /* ── 快速开始面板（指南第 3 步） ─────────────────────── */
@@ -313,14 +623,18 @@ function openGuide() {
   if (!ui.helpDialog) return;
   tourState.step = 1;
   resetQuickStep();
-  renderTourStep();
+  // 先进入 top layer 再量位置：对话框还没打开时卡片是 display:none，量不出高宽。
   openSheet(ui.helpDialog);
+  renderTourStep();
 }
 
 function closeGuide() {
   if (!ui.helpDialog) return;
   if (typeof ui.helpDialog.close === 'function') ui.helpDialog.close();
-  else ui.helpDialog.removeAttribute('open');
+  else {
+    ui.helpDialog.removeAttribute('open');
+    resetTourLayout();
+  }
 }
 
 /** `?` 只在非输入场景触发；F1 任何时候都开。 */
@@ -343,9 +657,26 @@ document.addEventListener('keydown', (event) => {
   openGuide();
 });
 
+// 窗口缩放、页面或内部面板滚动时重新对位：卡片和框必须跟着目标走。
+window.addEventListener('resize', scheduleTourLayout);
+document.addEventListener(
+  'scroll',
+  (event) => {
+    if (!ui.helpDialog?.open || ui.helpDialog.contains(event.target)) return;
+    scheduleTourLayout();
+  },
+  true,
+);
+// 侧栏收起/展开是 220ms 的过渡：目标在过渡里会移动，结束后再对一次位。
+document.addEventListener('transitionend', (event) => {
+  if (!ui.helpDialog?.open || ui.helpDialog.contains(event.target)) return;
+  scheduleTourLayout();
+});
+
 function bindGuide() {
   ui.openHelp?.addEventListener('click', openGuide);
   ui.helpClose?.addEventListener('click', closeGuide);
+  ui.helpDialog?.addEventListener('close', resetTourLayout);
   ui.tourPrev?.addEventListener('click', () => {
     tourState.step = Math.max(1, tourState.step - 1);
     renderTourStep();

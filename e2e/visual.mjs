@@ -563,9 +563,15 @@ async function main() {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.keyboard.press('Escape');
 
+      // 从 760 拉回 1440 后侧栏会停在上次收起的窄条：展开它再截指南，聚光才对的是侧栏正文。
+      await ensureSidebar(page);
+      await page.waitForTimeout(280);
       await page.keyboard.press('F1');
       await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
       await shoot(page, `${scheme}-help`);
+      // 第 2 步：框出侧栏会话配置，卡片贴近摆到右侧（r5 目标聚光）。
+      await page.click('#tour-next');
+      await shoot(page, `${scheme}-help-spot`);
       await page.keyboard.press('Escape');
 
       await captureFormDialogs(page, scheme);
@@ -617,6 +623,9 @@ async function main() {
       await page.evaluate(() => document.querySelector('#open-help')?.click());
       await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
       await shoot(page, `light-help-${width}`);
+      // 窄屏第 2 步改框输入区（侧栏已收起），卡片上方就位。
+      await page.click('#tour-next');
+      await shoot(page, `light-help-spot-${width}`);
       await page.keyboard.press('Escape');
 
       // 窄屏下的高密度表单弹窗（R2-36）：运行目录/授权目录与项目编辑。

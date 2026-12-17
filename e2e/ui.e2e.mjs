@@ -8036,3 +8036,307 @@ test('UI 冒烟：布局回归——960 桌面工作流工具条、运行舞台�
   );
   assert.deepEqual(deskErrors, [], '桌面窗口页面不应有未捕获异常');
 });
+
+/* r5 使用指南：每一步框出讲到的位置（高亮框 + 四周蒙版虚化），卡片按剩余空间换边；
+   找不到可见目标时退回居中卡片。下面用真实命中几何核对，不依赖截图。 */
+function tourSnapshot(page, selector) {
+  return page.evaluate((sel) => {
+    const rect = (node) => {
+      if (!node) return null;
+      const box = node.getBoundingClientRect();
+      return {
+        left: box.left,
+        top: box.top,
+        right: box.right,
+        bottom: box.bottom,
+        width: box.width,
+        height: box.height,
+      };
+    };
+    const dialog = document.querySelector('#help-dialog');
+    const spot = dialog?.querySelector('.tour-spot');
+    const arrow = dialog?.querySelector('.tour-arrow');
+    return {
+      open: Boolean(dialog?.open),
+      hasSpot: Boolean(dialog?.classList.contains('has-spot')),
+      place: dialog?.dataset.tourPlace || '',
+      step: Number(dialog?.querySelector('.tour-step:not([hidden])')?.dataset.tourStep || 0),
+      card: rect(dialog?.querySelector('.tour-inner')),
+      spot: spot && getComputedStyle(spot).display !== 'none' ? rect(spot) : null,
+      target: sel ? rect(document.querySelector(sel)) : null,
+      arrow: arrow && !arrow.hidden ? rect(arrow) : null,
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    };
+  }, selector);
+}
+function assertTourInside(state, label) {
+  assert.ok(state.card, `${label}：应有卡片`);
+  assert.ok(
+    state.card.left >= -1 &&
+      state.card.top >= -1 &&
+      state.card.right <= state.vw + 1 &&
+      state.card.bottom <= state.vh + 1,
+    `${label}：卡片不应越出视口：${JSON.stringify(state.card)}`,
+  );
+  assert.ok(state.overflow <= 1, `${label}：页面不应横向溢出：${state.overflow}`);
+}
+function assertTourFramed(state, label) {
+  const { spot, target } = state;
+  assert.ok(spot && target, `${label}：应有高亮框和目标`);
+  assert.ok(
+    spot.left >= target.left - 9.5 &&
+      spot.top >= target.top - 9.5 &&
+      spot.right <= target.right + 9.5 &&
+      spot.bottom <= target.bottom + 9.5,
+    `${label}：高亮框应只比目标外扩一圈：${JSON.stringify({ spot, target })}`,
+  );
+  const coverX = Math.max(0, Math.min(spot.right, target.right) - Math.max(spot.left, target.left));
+  const coverY = Math.max(0, Math.min(spot.bottom, target.bottom) - Math.max(spot.top, target.top));
+  assert.ok(
+    coverX * coverY >= target.width * target.height * 0.96,
+    `${label}：高亮框要完整圈住目标：${JSON.stringify({ spot, target })}`,
+  );
+}
+function assertTourApart(state, label) {
+  const { card, spot } = state;
+  const apart =
+    card.right <= spot.left + 1 ||
+    card.left >= spot.right - 1 ||
+    card.bottom <= spot.top + 1 ||
+    card.top >= spot.bottom - 1;
+  assert.ok(apart, `${label}：卡片不应盖住高亮框：${JSON.stringify({ card, spot })}`);
+}
+async function checkDesktopGuideSpot(page) {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await wait(80);
+  for (let index = 0; index < 7; index += 1) await page.click('#tour-next');
+  await wait(80);
+  const state = await tourSnapshot(page, '#open-settings');
+  assert.equal(state.step, 8);
+  assert.equal(state.hasSpot, true);
+  assert.equal(state.place, 'right');
+  assertTourInside(state, '960 桌面第 8 步');
+  assertTourFramed(state, '960 桌面第 8 步');
+  assertTourApart(state, '960 桌面第 8 步');
+  const controls = await page.evaluate(() => {
+    const node = document.querySelector('#win-controls');
+    const box = node.getBoundingClientRect();
+    return { hidden: node.hidden, left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+  });
+  const { card } = state;
+  const covers =
+    !controls.hidden &&
+    controls.right > 0 &&
+    card.right > controls.left + 1 &&
+    card.left < controls.right - 1 &&
+    card.bottom > controls.top + 1 &&
+    card.top < controls.bottom - 1;
+  assert.equal(covers, false, `960 桌面第 8 步卡片不应压住窗口按钮：${JSON.stringify({ card, controls })}`);
+  await page.keyboard.press('Escape');
+}
+
+test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换边且不越界（r5）', async (t) => {
+  const ready = await startR4Page(t, { width: 1440, height: 900 });
+  if (ready.skip) {
+    skipWithoutBrowser(t, ready.skip);
+    return;
+  }
+  const { page, errors } = ready;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const openTour = async () => {
+    await page.keyboard.press('F1');
+    await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+    await wait(80);
+  };
+  const closeTour = async () => {
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+    await wait(60);
+  };
+
+  // 欢迎步没有具体目标：卡片居中，只有整屏蒙版。
+  await page.click('#open-help');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await wait(80);
+  let state = await tourSnapshot(page, null);
+  assert.equal(state.step, 1);
+  assert.equal(state.hasSpot, false, '欢迎步不框目标');
+  assert.equal(state.place, '');
+  assert.equal(state.spot, null);
+  assert.equal(state.arrow, null);
+  assertTourInside(state, '欢迎步');
+  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '欢迎步卡片应居中');
+
+  // 第 2 步「三个词」：框住侧栏会话配置，卡片摆到右侧。
+  await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '#session-setup');
+  assert.equal(state.step, 2);
+  assert.equal(state.hasSpot, true);
+  assert.equal(state.place, 'right', '第 2 步应把卡片摆在侧栏右边');
+  assertTourInside(state, '第 2 步');
+  assertTourFramed(state, '第 2 步');
+  assertTourApart(state, '第 2 步');
+  assert.ok(state.card.left >= state.spot.right, '第 2 步卡片应在高亮框右侧');
+  assert.ok(
+    state.arrow && state.arrow.left >= -1 && state.arrow.right <= state.vw + 1,
+    '第 2 步应有落在视口内的指向箭头',
+  );
+
+  // 第 4 步「会话」：框住输入区，卡片摆到它上方。
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '#composer');
+  assert.equal(state.step, 4);
+  assert.equal(state.hasSpot, true);
+  assert.equal(state.place, 'top', '第 4 步应把卡片摆在输入区上方');
+  assertTourInside(state, '第 4 步');
+  assertTourFramed(state, '第 4 步');
+  assertTourApart(state, '第 4 步');
+  assert.ok(state.card.bottom <= state.spot.top + 1, '第 4 步卡片应在输入区上方');
+
+  // 第 6 步在会话页讲工作流：当前页没有画布，退而框出侧栏的工作流入口。
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '#nav-workflows');
+  assert.equal(state.step, 6);
+  assert.equal(state.hasSpot, true, '会话页讲工作流时框出侧栏入口');
+  assert.equal(state.place, 'right');
+  assertTourInside(state, '第 6 步（会话页退到侧栏入口）');
+  assertTourFramed(state, '第 6 步（会话页退到侧栏入口）');
+  assertTourApart(state, '第 6 步（会话页退到侧栏入口）');
+
+  // 第 8 步「设置」：框住品牌行的设置齿轮。
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '#open-settings');
+  assert.equal(state.step, 8);
+  assert.equal(state.hasSpot, true);
+  assert.equal(state.place, 'right');
+  assertTourInside(state, '第 8 步');
+  assertTourFramed(state, '第 8 步');
+  assertTourApart(state, '第 8 步');
+
+  // 第 3 步内嵌快速开始：面板本身就是卡片，退回居中；蒙版不能挡住卡片里的按钮。
+  await page.click('#help-onboard');
+  await wait(80);
+  state = await tourSnapshot(page, null);
+  assert.equal(state.step, 3);
+  assert.equal(state.hasSpot, false, '快速开始步不框外面');
+  assertTourInside(state, '第 3 步');
+  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 3 步卡片应居中');
+  await page.locator('#tour-apply').scrollIntoViewIfNeeded();
+  const applyHit = await page.evaluate(() => {
+    const button = document.querySelector('#tour-apply');
+    const box = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return hit === button || button.contains(hit);
+  });
+  assert.equal(applyHit, true, '卡片要压在蒙版之上，按钮能直接点到');
+
+  // 关闭再打开：清掉上一步的高亮，回到居中的欢迎步。
+  await closeTour();
+  assert.equal(
+    await page.evaluate(() => document.querySelector('#help-dialog').classList.contains('has-spot')),
+    false,
+    '关闭后应清掉高亮状态',
+  );
+  await openTour();
+  state = await tourSnapshot(page, null);
+  assert.equal(state.step, 1);
+  assert.equal(state.hasSpot, false);
+  assertTourInside(state, '重新打开');
+  await closeTour();
+
+  // 工作流页：第 6 步框住真实画布工具条，卡片换到它下方；第 11 步回到居中。
+  await page.click('#nav-workflows');
+  await page.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+  await wait(280);
+  await openTour();
+  for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '.wf-toolbar');
+  assert.equal(state.step, 6);
+  assert.equal(state.hasSpot, true, '工作流页应框住画布工具条');
+  assert.equal(state.place, 'bottom');
+  assertTourInside(state, '第 6 步（工作流页）');
+  assertTourFramed(state, '第 6 步（工作流页）');
+  assertTourApart(state, '第 6 步（工作流页）');
+  assert.ok(state.card.top >= state.spot.bottom, '工作流页第 6 步卡片应在工具条下方');
+  for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, null);
+  assert.equal(state.step, 11);
+  assert.equal(state.hasSpot, false, '收尾步不框目标');
+  assertTourInside(state, '第 11 步');
+  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 11 步卡片应居中');
+  await closeTour();
+
+  // 触发器页：第 7 步框住页头动作，卡片换到它下方。
+  await page.click('#nav-triggers');
+  await page.waitForSelector('#trg-form', { timeout: 5_000 });
+  await wait(260);
+  await openTour();
+  for (let index = 0; index < 6; index += 1) await page.click('#tour-next');
+  await wait(80);
+  state = await tourSnapshot(page, '.trg-head');
+  assert.equal(state.step, 7);
+  assert.equal(state.hasSpot, true, '触发器页应框住页头');
+  assert.equal(state.place, 'bottom');
+  assertTourInside(state, '第 7 步（触发器页）');
+  assertTourFramed(state, '第 7 步（触发器页）');
+  assertTourApart(state, '第 7 步（触发器页）');
+  await closeTour();
+
+  // 窄屏：侧栏收起后第 2 步改框输入区，卡片跟着换到上方；缩到 320 也不越界。
+  await page.click('#nav-sessions');
+  await page.waitForSelector('#composer', { state: 'visible', timeout: 5_000 });
+  await wait(240);
+  await openTour();
+  await page.click('#tour-next');
+  await wait(80);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForFunction(
+    () => document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),
+    null,
+    { timeout: 3_000 },
+  );
+  await wait(360);
+  state = await tourSnapshot(page, '#composer');
+  assert.equal(state.step, 2);
+  assert.equal(state.hasSpot, true, '窄屏侧栏收起后第 2 步改框输入区');
+  assert.equal(state.place, 'top');
+  assertTourInside(state, '390 第 2 步');
+  assertTourFramed(state, '390 第 2 步');
+  assertTourApart(state, '390 第 2 步');
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await wait(120);
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  await wait(140);
+  state = await tourSnapshot(page, '#composer');
+  assert.equal(state.step, 4);
+  assert.equal(state.hasSpot, true);
+  assertTourInside(state, '320 第 4 步');
+  assertTourFramed(state, '320 第 4 步');
+  assertTourApart(state, '320 第 4 步');
+  assert.ok(state.card.width <= 297, `320 下卡片不应宽过视口：${state.card.width}`);
+  await closeTour();
+
+  // 桌面无边框窗口 960×620：第 8 步的设置齿轮靠右摆时不能压到右上角窗口按钮。
+  const desktop = await startR4Page(t, { width: 960, height: 620 }, { desktop: true });
+  if (!desktop.skip) {
+    await checkDesktopGuideSpot(desktop.page);
+    assert.deepEqual(desktop.errors, [], '桌面窗口指南不应有未捕获异常');
+  }
+
+  assert.deepEqual(errors, [], '指南页面不应有未捕获异常');
+});

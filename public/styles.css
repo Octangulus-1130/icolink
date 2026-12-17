@@ -7133,3 +7133,137 @@ body.is-app .wf-head {
 .tour-setup-block > .btn {
   align-self: flex-start;
 }
+
+/* ── 使用指南：目标聚光与就近卡片（r5） ─────────────────
+   指南对话框铺满视口但本身透明：四周用四块遮罩压暗并虚化，目标那块留出清晰的洞，
+   再用高亮框圈出来；卡片由 guide.js 按剩余空间摆到目标的上/下/左/右，并带指向箭头。
+   找不到可见目标（欢迎步、配置步、窄屏侧栏收起）时退回居中卡片，只留整屏蒙版。 */
+
+.sheet.tour-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  opacity: 1;
+  transform: none;
+  transition: none;
+}
+
+/* 整屏蒙版保留一层轻压暗（也让弹窗的遮罩审计看得到深色半透明底），虚化交给下面的层。 */
+.sheet.tour-dialog[open]::backdrop {
+  background: rgba(0, 0, 0, 0.24);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+@starting-style {
+  .sheet.tour-dialog[open]::backdrop {
+    background: rgba(0, 0, 0, 0);
+  }
+}
+
+.tour-shade,
+.tour-shade-panels {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.tour-shade {
+  background: rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(10px) saturate(0.85);
+  -webkit-backdrop-filter: blur(10px) saturate(0.85);
+}
+.tour-dialog.has-spot .tour-shade {
+  display: none;
+}
+.tour-shade-panels {
+  display: none;
+}
+.tour-dialog.has-spot .tour-shade-panels {
+  display: block;
+}
+.tour-shade-panels i {
+  position: absolute;
+  display: block;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(10px) saturate(0.85);
+  -webkit-backdrop-filter: blur(10px) saturate(0.85);
+}
+
+.tour-spot {
+  position: fixed;
+  z-index: 2;
+  display: none;
+  pointer-events: none;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 6px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 10px 30px rgba(0, 0, 0, 0.24);
+}
+.tour-dialog.has-spot .tour-spot {
+  display: block;
+}
+
+.tour-arrow {
+  position: fixed;
+  z-index: 6;
+  width: 14px;
+  height: 14px;
+  background: var(--surface);
+  border: 1px solid var(--separator);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.tour-arrow[hidden] {
+  display: none;
+}
+/* 箭头的两条外侧边保留描边，另外两条边融进卡片里。 */
+.tour-arrow.is-left {
+  border-top: 0;
+  border-right: 0;
+}
+.tour-arrow.is-right {
+  border-bottom: 0;
+  border-left: 0;
+}
+.tour-arrow.is-up {
+  border-right: 0;
+  border-bottom: 0;
+}
+.tour-arrow.is-down {
+  border-top: 0;
+  border-left: 0;
+  background: var(--surface-2);
+}
+
+/* 卡片本体：位置与宽高由 guide.js 写内联样式；这里只给未布局前的最小规则。 */
+.tour-dialog .tour-inner {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 5;
+  width: min(760px, calc(100vw - 32px));
+  max-height: calc(100vh - 56px);
+  max-height: calc(100dvh - 56px);
+}
+.tour-dialog[open] .tour-inner {
+  animation: tour-card-in 180ms var(--ease-out);
+}
+@keyframes tour-card-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-dialog[open] .tour-inner {
+    animation: none;
+  }
+}
