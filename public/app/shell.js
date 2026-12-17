@@ -23,7 +23,7 @@ import { createSettingsController } from './controllers/settings.js';
 import { createExportController } from './controllers/export.js';
 import { createComposerController } from './controllers/composer.js';
 import { createRunActionsController } from './controllers/run-actions.js';
-import { createOnboardingController } from './controllers/onboarding.js';
+import { createGuideController } from './controllers/guide.js';
 import { createChannelsController } from './controllers/channels.js';
 import { createMaterialsController } from './controllers/materials.js';
 import { createRunViewController } from './controllers/run-view.js';
@@ -34,7 +34,7 @@ let ui, state, prefs;
 let PROJECT_KEY, CWD_KEY, MAX_SELECT, TERMINAL;
 let RUN_TEXT, STEP_TEXT, ROLE_TEXT;
 let MAX_RENDER, RESTORE_LIMIT;
-let LOCALE_KEY, THEME_KEY, SIDEBAR_KEY, ONBOARD_KEY;
+let LOCALE_KEY, THEME_KEY, SIDEBAR_KEY;
 let api, apiBlob, toast, errText;
 let showBoot, setConn, hideBoot, showSheet, hideSheet;
 let harnessById, harnessLabel, applyTheme, autosizePrompt;
@@ -54,7 +54,7 @@ let projectsController = null,
 let exportController = null,
   composerController = null,
   runActionsController = null;
-let onboardingController = null,
+let guideController = null,
   channelsController = null,
   materialsController = null;
 let runViewController = null,
@@ -80,7 +80,6 @@ export function createShell(ctx) {
     LOCALE_KEY,
     THEME_KEY,
     SIDEBAR_KEY,
-    ONBOARD_KEY,
     api,
     apiBlob,
     toast,
@@ -178,15 +177,9 @@ function toggleSidebar(force, persist = true) {
   if (persist) prefs.set(SIDEBAR_KEY, collapsed ? '1' : '0');
 }
 
-/** 空状态中央显示当前协作模式：名字给到最大字号，下面一句话说清它怎么跑。 */
+/** 空状态不再放说明或首次使用卡片：内容统一在 ? 使用指南里。 */
 function renderEmpty() {
-  if (state.run) return;
-  const mode = state.modes.find((item) => item.id === state.mode) || state.modes[0];
-  if (!mode) return;
-  ui.emptyModeName.textContent = t(mode.name);
-  ui.emptyModeDesc.textContent = t(mode.hint || '');
-  ui.emptyModeDesc.hidden = !mode.hint;
-  onboardingController.card();
+  // 保留钩子给 composer：没有运行时的空舞台由 CSS 自然留白。
 }
 
 /** 当前视图的「未保存守卫」。没有守卫或没有改动就返回 null。 */
@@ -375,14 +368,13 @@ function createSessionControllers() {
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
   });
   runActionsController.bind();
-  onboardingController = createOnboardingController({
+  guideController = createGuideController({
     request: api,
     notify: toast,
     errorText: errText,
     state,
     ui,
     prefs,
-    onboardKey: ONBOARD_KEY,
     cwdKey: CWD_KEY,
     insidePath,
     autosizePrompt,
@@ -392,7 +384,7 @@ function createSessionControllers() {
     hideSheet,
     openSettings: () => settingsController.open(),
   });
-  onboardingController.bind();
+  guideController.bind();
 }
 
 function createViewControllers() {
@@ -695,7 +687,7 @@ function bindInteractionEvents() {
 
   /* 设置与工作目录：由 settings 控制器接管（事件在它自己的 bind 里）。 */
 
-  /* 快速开始与帮助：由 onboarding 控制器接管。 */
+  /* 使用指南（含快速开始）：由 guide 控制器接管。 */
 
   // 运行概况（UI-04）：跳到任务视图，并把第一个失败/待人工的行滚到眼前。
   ui.roTasks?.addEventListener('click', () => {

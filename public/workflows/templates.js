@@ -164,7 +164,7 @@ function renderExamples(ctx) {
     dom.exampleList.append(card);
   }
   dom.exampleNote.classList.remove('is-error');
-  dom.exampleNote.textContent = t('示例会建成新模板，不会改动现有模板。');
+  dom.exampleNote.textContent = '';
 }
 
 /**

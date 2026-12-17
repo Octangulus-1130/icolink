@@ -86,7 +86,6 @@ function askParams(ctx, params) {
     const title = h('h2', '', t('运行参数'));
     title.id = 'wf-param-title';
     headText.append(title);
-    headText.append(h('p', 'sheet-sub', t('这些值会替换模板里的 {{参数名}}。')));
     head.append(headText);
     const closeBtn = h('button', 'icon-btn', '×');
     closeBtn.type = 'button';

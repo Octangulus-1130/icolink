@@ -550,7 +550,11 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
   assert.match(body, /权限与模板/);
   // 测试不启动运行：编排层一次都不该被调用。
   assert.equal(orchestrator.started.length, 0);
-  assert.match(await page.locator('#trg-test-note').innerText(), /不会创建运行/);
+  assert.equal(
+    (await page.locator('#trg-test-note').innerText()).trim(),
+    '',
+    '测试说明收进使用指南，不在测试对话框里重复',
+  );
 
   // 未保存修改（UI-01）：切视图必须三选一，不能悄悄丢草稿，也不能悄悄离开。
   await page.click('#trg-test-close');
@@ -1103,7 +1107,44 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打开', async (t) => {
+async function runGuideQuickStart(page, configStore, work) {
+  // 独立的快速开始模块已删除：没有卡片、没有对话框、设置里也没有重开入口。
+  await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
+  assert.equal(await page.locator('#onboard, #onboard-card, #onboard-reopen').count(), 0);
+
+  // 从品牌行的圆圈问号打开指南，跳到整合后的第 3 步「准备第一次运行」。
+  await page.click('#open-help');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.click('#help-onboard');
+  assert.match(await page.locator('#tour-progress').innerText(), /第 3 \/ 11 步/);
+  assert.equal(await page.locator('#tour-cwd').inputValue(), work);
+  assert.match(await page.locator('#tour-harness-list').innerText(), /workbuddy/);
+  assert.match(await page.locator('#tour-harness-note').innerText(), /2 个可用/);
+
+  // 选「优先隔离」：保存后设置里应是 prefer，而不是悄悄留在 off。
+  await page.locator('#tour-sandbox .wiz-card').filter({ hasText: '优先隔离' }).click();
+  await page.locator('#tour-samples .onboard-sample').filter({ hasText: '多执行者协作' }).click();
+  await page.click('#tour-apply');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+
+  // 示例只填进输入框，不替用户发送。
+  assert.match(await page.locator('#prompt').inputValue(), /两个执行者/);
+  assert.equal(configStore.settings.sandbox.mode, 'prefer');
+  assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.cwd')), work);
+
+  // 再打开指南时，第 3 步沿用现有设置（便于复看与修改）。
+  await page.click('#open-help');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.click('#help-onboard');
+  assert.equal(await page.locator('#tour-cwd').inputValue(), work);
+  assert.equal(await page.locator('input[name="tour-sandbox"]:checked').inputValue(), 'prefer');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
+}
+
+test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已删除', async (t) => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-onboard-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const work = path.join(base, 'work');
@@ -1182,47 +1223,7 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
 
-  // 首次进入只出现卡片，不自动弹模态。
-  await page.waitForSelector('#onboard-card:not([hidden])', { timeout: 10_000 });
-  assert.equal(await page.locator('#onboard[open]').count(), 0, '首次进入不该自动弹模态');
-
-  await page.click('#onboard-start');
-  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
-  await assertOnboardStep(page, 1);
-  assert.equal(await page.locator('#onboard-cwd').inputValue(), work);
-
-  await page.click('#onboard-next');
-  await assertOnboardStep(page, 2);
-  assert.match(await page.locator('#onboard-harness-list').innerText(), /workbuddy/);
-  assert.match(await page.locator('#onboard-harness-note').innerText(), /2 个可用/);
-
-  await page.click('#onboard-next');
-  assert.match(await page.locator('#onboard-progress').innerText(), /第 3 \/ 4 步/);
-  // 选「优先隔离」：保存后设置里应是 prefer，而不是悄悄留在 off。
-  await page.locator('.onboard-sandbox .wiz-card').filter({ hasText: '优先隔离' }).click();
-
-  await page.click('#onboard-next');
-  assert.match(await page.locator('#onboard-progress').innerText(), /第 4 \/ 4 步/);
-  await page.locator('.onboard-sample').filter({ hasText: '多执行者协作' }).click();
-  await page.click('#onboard-finish');
-  await page.waitForFunction(() => !document.querySelector('#onboard')?.open, null, { timeout: 5_000 });
-
-  // 示例只填进输入框，不替用户发送。
-  assert.match(await page.locator('#prompt').inputValue(), /两个执行者/);
-  assert.equal(await page.locator('#onboard-card').isHidden(), true, '完成后入口卡片应消失');
-  assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.onboarded')), 'done');
-  assert.equal(configStore.settings.sandbox.mode, 'prefer');
-  assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.cwd')), work);
-
-  // 设置 → 关于：随时可以重新打开；这次跳过，不改变已有配置。
-  await page.click('#open-settings');
-  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-  await page.click('#onboard-reopen');
-  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
-  assert.equal(await page.locator('#settings-dialog[open]').count(), 0, '重新打开时应先收起设置');
-  assert.match(await page.locator('#onboard-progress').innerText(), /第 1 \/ 4 步/);
-  await page.click('#onboard-skip');
-  await page.waitForFunction(() => !document.querySelector('#onboard')?.open, null, { timeout: 5_000 });
+  await runGuideQuickStart(page, configStore, work);
 
   // 示例模板（UI-06）：从侧栏「书」按钮创建一份，POST 成真模板并直接打开。
   await page.click('#nav-workflows');
@@ -1242,10 +1243,24 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   assert.ok(created, '示例应建成一份真模板');
   assert.equal(core.workflows.get(created.id).graph.tasks.length, 4);
 
-  // 帮助（UI-06）：F1 打开，能从帮助直接跳到设置。
+  // 使用指南（原帮助）：F1 打开，蒙版分步；能逐步推进，也能直接跳到设置。
   await page.keyboard.press('F1');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#help-dialog').innerText(), /欢迎使用 icolink/);
+  assert.equal(await page.locator('#help-dialog .tour-step:not([hidden])').count(), 1);
+  assert.match(await page.locator('#tour-progress').innerText(), /第 1 \/ 11 步/);
+  await page.click('#tour-next');
   assert.match(await page.locator('#help-dialog').innerText(), /三个词/);
+  assert.match(await page.locator('#tour-progress').innerText(), /第 2 \/ 11 步/);
+  await page.click('#tour-prev');
+  assert.match(await page.locator('#help-dialog').innerText(), /欢迎使用 icolink/);
+  // 原散落在触发器测试对话框的说明，已迁到第 7 步（触发器）。
+  for (let index = 0; index < 6; index += 1) await page.click('#tour-next');
+  assert.match(await page.locator('#tour-progress').innerText(), /第 7 \/ 11 步/);
+  assert.match(
+    await page.locator('#help-dialog').innerText(),
+    /测试只校验，不会创建运行，也不占去重与限频窗口/,
+  );
   await page.click('#help-settings');
   await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#help-dialog[open]').count(), 0);
@@ -1316,14 +1331,13 @@ test('UI 冒烟：首次使用向导四步可走完，也能从设置重新打�
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
-  await page.click('#open-settings');
-  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-  await page.click('#onboard-reopen');
-  await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
-  const onboardEn = await page.locator('#onboard').innerText();
-  assert.equal(/[\u4e00-\u9fff]/.test(onboardEn), false, `快速开始仍有中文：${onboardEn}`);
-  await page.click('#onboard-skip');
-  await page.waitForFunction(() => !document.querySelector('#onboard')?.open);
+  await page.keyboard.press('F1');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.click('#help-onboard');
+  const quickEn = await page.locator('#help-dialog').innerText();
+  assert.equal(/[\u4e00-\u9fff]/.test(quickEn), false, `快速开始步骤仍有中文：${quickEn}`);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
   await page.click('#nav-workflows');
   await page.waitForSelector('#wf-examples', { timeout: 5_000 });
@@ -1842,7 +1856,7 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
     }
     return { total: document.querySelectorAll('dialog').length, missing, unexpected };
   });
-  assert.ok(audit.total >= 25, '静态 dialog 数量不对劲：' + audit.total);
+  assert.ok(audit.total >= 24, '静态 dialog 数量不对劲：' + audit.total);
   assert.deepEqual(audit.missing, [], '这些弹窗缺少 data-close 入口：' + audit.missing.join('、'));
   assert.deepEqual(audit.unexpected, [], '确认类弹窗不应有 data-close：' + audit.unexpected.join('、'));
 
@@ -2053,11 +2067,12 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
 
   // 2) 空状态：行动引导三行 + 一行当前模式；旧海报结构不再出现。
   const emptyAudit = await page.evaluate(() => ({
+    guide: document.querySelectorAll('#empty-state .empty-guide').length,
     steps: document.querySelectorAll('#empty-state .empty-steps li').length,
     graphic: document.querySelectorAll('#empty-state .empty-graphic').length,
-    mode: document.getElementById('empty-mode-name')?.textContent?.trim(),
+    mode: document.querySelectorAll('#empty-state .empty-mode-line').length,
   }));
-  assert.deepEqual(emptyAudit, { steps: 3, graphic: 0, mode: '广播' });
+  assert.deepEqual(emptyAudit, { guide: 0, steps: 0, graphic: 0, mode: 0 });
 
   // 3) 运行工具栏：结果族与「更多」菜单分开；更多菜单可打开、Esc 收回焦点。
   const menuProbe = await page.evaluate(() => {
@@ -2323,21 +2338,6 @@ async function assertRunTabKeyboard(page) {
   assert.equal(await activeTab(), 'chat');
   await page.keyboard.press('End');
   assert.equal(await activeTab(), 'timeline');
-}
-
-/** 首次向导第 n 步：进度文案 + 步骤条对读屏可见 + 只给当前步标 aria-current="step"。 */
-async function assertOnboardStep(page, step) {
-  assert.match(await page.locator('#onboard-progress').innerText(), new RegExp(`第 ${step} / 4 步`));
-  assert.equal(await page.getAttribute('#onboard-steps', 'aria-hidden'), null);
-  const states = await page.evaluate(() =>
-    [...document.querySelectorAll('#onboard-steps li[data-step]')].map((li) => [
-      li.dataset.step,
-      li.getAttribute('aria-current'),
-    ]),
-  );
-  for (const [value, current] of states) {
-    assert.equal(current, Number(value) === step ? 'step' : null, `第 ${step} 步的 aria-current`);
-  }
 }
 
 test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、快捷键尊重弹窗', async (t) => {
@@ -4701,11 +4701,24 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
   assert.equal(await scope.isVisible(), true, '多执行者时发送按钮旁应显示范围');
   assert.equal(await scope.innerText(), '将并行发送给 2 个 Harness');
   assert.equal(await page.getAttribute('#send-btn', 'aria-describedby'), 'send-scope');
-  assert.match(
-    await page.locator('#empty-state .empty-steps li').first().innerText(),
-    /可用项已默认勾选/,
-    '空状态第 1 步应如实说明已默认勾选，而不是要求用户从头勾选',
+  assert.equal(
+    await page.locator('#empty-state .empty-steps li').count(),
+    0,
+    '空状态不再堆放引导长文，说明统一收进使用指南',
   );
+  // 迁移后的说明仍可在指南第 3 步（会话）里读到。
+  await page.click('#open-help');
+  await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  await page.click('#tour-next');
+  assert.match(
+    await page.locator('#help-dialog').innerText(),
+    /可用项已默认勾选/,
+    '使用指南应整合原来的默认全选说明',
+  );
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
   // 切到接力：范围文案不再说「并行」，但仍说清会发给 2 个 Harness。
   await page.click('#mode-list [data-mode="relay"]');

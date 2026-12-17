@@ -484,9 +484,7 @@ async function main() {
         viewport: { width: 1440, height: 900 },
         colorScheme: scheme,
       });
-      await page.addInitScript(() => {
-        window.localStorage.setItem('icolink.onboarded', 'done');
-      });
+      await page.addInitScript(() => {});
       await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
 
@@ -572,15 +570,16 @@ async function main() {
 
       await captureFormDialogs(page, scheme);
 
-      // 夹具里已有项目与触发器，首次卡片不会出现；从设置 → 关于重新打开。
-      await ensureSidebar(page);
-      await page.click('#open-settings');
-      await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-      await page.click('#onboard-reopen');
-      await page.waitForSelector('#onboard[open]', { timeout: 5_000 });
-      await shoot(page, `${scheme}-onboard`);
+      // 使用指南第 3 步：整合后的快速开始面板（宽屏与窄屏）。
+      await page.keyboard.press('F1');
+      await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+      await page.click('#help-onboard');
+      await shoot(page, `${scheme}-help-quick`);
       await page.setViewportSize({ width: 390, height: 844 });
-      await shoot(page, `${scheme}-onboard-390`);
+      await shoot(page, `${scheme}-help-quick-390`);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 
       await captureStates(page, scheme);
       await captureStress(page, scheme);
@@ -595,7 +594,6 @@ async function main() {
         viewport: { width, height: width === 560 ? 700 : width === 390 ? 844 : 640 },
         colorScheme: 'light',
       });
-      await page.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
       await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
 
@@ -778,7 +776,6 @@ async function captureStress(page, scheme) {
 async function captureEnglish(browser, server, token) {
   // 英文：只截关键页，用来抓文本截断与控件宽度异常。
   const en = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
-  await en.addInitScript(() => window.localStorage.setItem('icolink.onboarded', 'done'));
   await en.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
   await en.waitForSelector('#nav-sessions', { timeout: 10_000 });
   await en.evaluate(async (value) => {
@@ -825,11 +822,10 @@ async function captureEnglish(browser, server, token) {
   await shoot(en, 'en-help');
   await en.keyboard.press('Escape');
 
-  await ensureSidebar(en);
-  await en.click('#open-settings');
-  await en.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-  await en.click('#onboard-reopen');
-  await en.waitForSelector('#onboard[open]', { timeout: 5_000 });
-  await shoot(en, 'en-onboard');
+  await en.keyboard.press('F1');
+  await en.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
+  await en.click('#help-onboard');
+  await shoot(en, 'en-help-quick');
+  await en.keyboard.press('Escape');
   console.log('完成 en');
 }

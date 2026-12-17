@@ -60,6 +60,6 @@ export function renderTestResult(dom, result) {
   frag.append(checkListView(result?.checks));
   if (result?.plan) frag.append(planFactsView(result.plan));
   dom.testBody.replaceChildren(frag);
-  dom.testNote.textContent = t('测试只校验，不会创建运行，也不占去重与限频窗口。');
+  dom.testNote.textContent = '';
   openSheet(dom.testDialog);
 }

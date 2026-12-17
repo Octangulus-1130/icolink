@@ -1523,8 +1523,8 @@ const EN = {
   复制请求模板: 'Copy request template',
   请求模板已复制: 'Request template copied',
   '复制失败，请手动选中下面的模板': 'Copy failed; select the template below manually',
-  '把 <服务令牌>、<Webhook 口令> 与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。':
-    'Replace <service token>, <webhook secret> and the host with real values. The secret is never shown; set a new one if you forget it.',
+  '把请求模板里的服务令牌、Webhook 口令与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。':
+    'Replace the service token, Webhook secret, and local address in the request template with real values. The secret is never shown in the UI; reset it if you forget it.',
   '第 {current} / {total} 步': 'Step {current} of {total}',
   上一步: 'Back',
   下一步: 'Next',
@@ -2103,6 +2103,82 @@ const EN = {
     '; Linux fallback watches at most 512 directories / depth 8; truncation is recorded',
   '{path}（{scope}{linuxNote}）': '{path} ({scope}{linuxNote})',
   监听路径不可用: 'The watch path is unavailable',
+
+  /* ── 使用指南（蒙版分步教程） ───────────────────────── */
+  '左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
+    'The round ? in the brand row at the top-left reopens this guide anytime; F1 or ? also works, and Esc closes it.',
+  准备第一次运行: 'Get ready for your first run',
+  '在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。':
+    'Set the run directory, harnesses, and safety boundary here, and pick a sample task. Finish and fill only writes the prompt into the composer; nothing starts until you press Send.',
+  '使用指南第 3 步「准备第一次运行」可以配好运行目录、确认执行者、选择安全边界并挑一个示例任务，不需要另开快速开始窗口。':
+    'Step 3 of this guide, Get ready for your first run, sets the run directory, confirms harnesses, picks a safety boundary, and offers a sample task without opening a separate quick-start window.',
+  '使用指南（F1 或 ?）': 'Guide (F1 or ?)',
+  使用指南: 'Guide',
+  关闭指南: 'Close guide',
+  总览: 'Overview',
+  '欢迎使用 icolink': 'Welcome to icolink',
+  'icolink 把本机装好的多个 Agent CLI 组织成一次协作：你写一条指令，它负责拆解、调度、权限和记录。':
+    'icolink brings the Agent CLIs installed on this machine into one collaboration: you write a prompt and it handles decomposition, scheduling, permissions, and records.',
+  '左侧是导航：会话、工作流、触发器、项目与 Harness 列表。':
+    'The left side is navigation: sessions, workflows, triggers, projects, and your harness list.',
+  '中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。':
+    'The middle is the current page: sessions for prompts and runs, workflows for multi-step task graphs, triggers for scheduled or external runs.',
+  '右上角圆圈里的 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
+    'The ? in the top-right circle reopens this guide anytime; F1 or ? also works, and Esc closes it.',
+  基础: 'Basics',
+  '广播并行分发；接力按列表顺序传递，后一位看到前一位的产出并继续推进；圆桌多轮互评；主管先拆解任务、再汇总复核。':
+    'Broadcast fans out in parallel; relay passes in list order so each sees the previous output; roundtable runs multiple review rounds; lead splits the work and then synthesizes and reviews.',
+  '切换协作模式、轮数、结束后汇总、汇总者或预算，都只对下一次发送生效。':
+    'Changing the mode, rounds, final synthesis, synthesizer, or budget applies to the next send only.',
+  发起协作: 'Start a collaboration',
+  '在左侧确认或调整参与协作的 Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。':
+    'Confirm or adjust the participating harnesses on the left (available ones are checked by default); the list marks missing installs or credentials.',
+  '在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。':
+    'Describe the task below; attach materials and adjust run options as needed. The folder button beside the prompt switches the run directory for this task.',
+  '点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。':
+    'Click Send or press Enter; once running, switch to Tasks or Timeline to follow each step, while the Chat tab keeps each exchange.',
+  '运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。':
+    'While a run is open, the top bar shows Quality, Materials, Artifacts, Run workspace, and Board; More holds Resume, Save as template, Branch, and Export.',
+  'Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。':
+    'Enter sends and Shift + Enter adds a newline; Cmd/Ctrl + Enter also sends; Cmd/Ctrl + K focuses the prompt, Cmd/Ctrl + B collapses the sidebar.',
+  '项目、统计与审计': 'Projects, stats, and audit',
+  '统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。':
+    'Stats and Audit are at the top of the sidebar; audit filters by date range, type, and keyword, and exports jsonl.',
+  '第一次使用时的「快速开始」会带你选运行目录、确认执行者、了解目录边界并选一个示例任务；之后可以在 设置 → 关于 里重新打开。':
+    'The first-run Quick start walks through the run directory, harnesses, directory boundaries, and a sample task; reopen it later under Settings → About.',
+  画布与模板: 'Canvas and templates',
+  '画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。':
+    'Canvas toolbar: add nodes, search, change the grid, auto-layout, zoom, fit all, and fit selection; drag nodes and pull edges from their ports.',
+  自动运行模板: 'Run templates automatically',
+  '执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。':
+    'Limits: 0 uses the global setting, and limits can only be stricter than global. Enabled state takes effect when you save.',
+  '顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。':
+    'Top actions: fire creates a run from the current configuration right away (recorded in Recent); stop halts only the in-flight trigger run; test validates template, harnesses, directory, and secret without creating a run.',
+  '定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。':
+    'Schedules and file watches run only while the desktop service is up, and stop when the app closes. The next time is only an estimate based on the last run plus the interval, not a guaranteed start time.',
+  '右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook 接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。':
+    'The right status panel is grouped into Definition, Schedule, and Run history; Webhook details list the method, path, auth, secret, and event deduplication, plus a copyable request template.',
+  '新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。':
+    'The new-automation wizard has four steps: trigger type, what to run, execution policy, and confirm; you can also skip the wizard and fill the form directly.',
+  '常规、运行与数据': 'General, execution, and data',
+  '设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。':
+    'Settings has a category index on the left: General, Run & execute, Data & history, Folders & permissions, Models & harnesses, Network & MCP, and About & updates; scrolling highlights the current group and clicking jumps to it. Search finds settings directly, and advanced options are hidden by default.',
+  工作目录与隔离: 'Folders and isolation',
+  '这些选项集中在「工作目录与权限」分类，带「高风险选项」徽标；保存后只对新启动的运行生效。':
+    'These options live under Folders & permissions with a High-risk badge, and saving applies them only to newly started runs.',
+  扩展: 'Extras',
+  'Harness、MCP 与网络': 'Harnesses, MCP, and network',
+  '同时进行的运行上限；留空 = 默认 8；0 = 不限。每分钟最多派发几次；留空 = 默认 30；0 = 不限。高风险确认只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。':
+    'Concurrent run limit: blank = default 8, 0 = unlimited. Dispatches per minute: blank = default 30, 0 = unlimited. High-risk confirmation only requires confirm: true in the call to prevent accidents; it is not an independent human approval channel.',
+  '「关于与更新」里可以检查更新：只从本仓库的 GitHub Release 下载，校验清单签名、文件哈希与包内版本，覆盖前整目录备份、失败自动回滚。':
+    "About & updates checks for updates: downloads only from this repository's GitHub Release, verifies the manifest signature, file hash, and packaged version, backs up the whole directory before replacing, and rolls back on failure.",
+  收尾: 'Wrap-up',
+  快捷键与边界: 'Shortcuts and boundaries',
+  'F1 或 ? 打开指南；Esc 关闭对话框。': 'F1 or ? opens the guide; Esc closes dialogs.',
+  '数据保存在 ~/.icolink 与 ~/icolink-backups；交互式卸载会询问是否删除，静默卸载保留。':
+    'Data lives in ~/.icolink and ~/icolink-backups; interactive uninstall asks whether to delete it, silent uninstall keeps it.',
+  '安装包会创建桌面 icolink.lnk 与开始菜单 icolink\\icolink.lnk（覆盖式，图标取自随包 icolink.ico，不单放卸载快捷方式）；便携版不写注册表、不建快捷方式。':
+    'The installer creates desktop icolink.lnk and Start Menu icolink\\icolink.lnk (overwriting in place, icon from the bundled icolink.ico, with no separate uninstall shortcut); the portable build writes no registry entries or shortcuts.',
 };
 
 let locale = 'zh';

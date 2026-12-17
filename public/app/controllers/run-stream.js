@@ -135,7 +135,7 @@ function resetStage() {
   ui.newBtn.disabled = true;
   ui.runTitle.textContent = t('新会话');
   ui.runTitle.title = '';
-  ui.runSubtitle.textContent = t('选择 Harness，写下一条指令。');
+  ui.runSubtitle.textContent = '';
   ui.runProgress.hidden = true;
   ui.runProgress.textContent = '';
   syncRunProjectNote({ state, ui });

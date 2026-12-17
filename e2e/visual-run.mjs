@@ -315,7 +315,6 @@ async function main() {
   const open = async (scheme) => {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: scheme });
     await page.addInitScript(() => {
-      window.localStorage.setItem('icolink.onboarded', 'done');
       window.localStorage.setItem('icolink.locale', 'zh');
     });
     await page.goto(`http://127.0.0.1:${server.port}/#t=${TOKEN}`, { waitUntil: 'domcontentloaded' });

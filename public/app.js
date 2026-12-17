@@ -14,8 +14,6 @@ const PROJECT_KEY = 'icolink.project';
 const SIDEBAR_KEY = 'icolink.sidebar';
 const LOCALE_KEY = 'icolink.locale';
 const THEME_KEY = 'icolink.theme';
-// 快速开始（UI-06）：完成或主动跳过都记一笔，之后只在设置里重新打开。
-const ONBOARD_KEY = 'icolink.onboarded';
 // 与 src/status.js 的 TERMINAL_STATES 保持一致。服务端是唯一权威，
 // 这里只用于「还要不要继续接流」这类本地判断。
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
@@ -611,7 +609,6 @@ createShell({
   LOCALE_KEY,
   THEME_KEY,
   SIDEBAR_KEY,
-  ONBOARD_KEY,
   api,
   apiBlob,
   toast,

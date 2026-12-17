@@ -169,6 +169,19 @@
             <strong>icolink</strong>
             <span data-i18n="多 Harness 协作台">多 Harness 协作台</span>
           </div>
+          <!-- 使用指南入口：品牌行的圆圈问号，任何页面都可见；背景虚化、分步讲解。 -->
+          <button
+            class="icon-btn help-round"
+            id="open-help"
+            type="button"
+            aria-label="使用指南（F1 或 ?）"
+            aria-keyshortcuts="F1"
+            title="使用指南（F1 或 ?）"
+            data-i18n-aria="使用指南（F1 或 ?）"
+            data-i18n-title="使用指南（F1 或 ?）"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-help" /></svg>
+          </button>
           <!-- 统计是全局的（所有 Harness 的用量），不属于「最近」列表；和设置一起放在品牌行。 -->
           <button
             class="icon-btn"
@@ -383,14 +396,7 @@
               </div>
             </div>
             <ul class="wf-templates" id="wf-templates"></ul>
-            <p
-              class="wf-side-empty"
-              id="wf-side-empty"
-              hidden
-              data-i18n="还没有模板。点右上角的加号从一张空白画布开始。"
-            >
-              还没有模板。点右上角的加号从一张空白画布开始。
-            </p>
+            <p class="wf-side-empty" id="wf-side-empty" hidden></p>
           </section>
         </div>
 
@@ -445,14 +451,7 @@
           </button>
           <div class="titles">
             <h1 id="run-title" data-i18n="新会话">新会话</h1>
-            <p
-              id="run-subtitle"
-              aria-live="polite"
-              aria-atomic="true"
-              data-i18n="选择 Harness，写下一条指令。"
-            >
-              选择 Harness，写下一条指令。
-            </p>
+            <p id="run-subtitle" aria-live="polite" aria-atomic="true"></p>
             <!-- 舞台上的运行不属于当前所选项目时的提示条（R2-11）；默认隐藏。 -->
             <p id="run-project-note" class="run-project-note" role="status" hidden></p>
             <!-- 只报事实：谁在跑、谁在等、第几轮、最后更新时间。没有可靠的进度
@@ -528,18 +527,6 @@
             <button type="button" class="btn btn-quiet btn-stop" id="stop-btn" hidden>
               <svg class="ico" aria-hidden="true"><use href="#i-stop" /></svg
               ><span data-i18n="停止">停止</span>
-            </button>
-            <button
-              class="icon-btn"
-              id="open-help"
-              type="button"
-              aria-label="帮助（F1 或 ?）"
-              aria-keyshortcuts="F1"
-              title="帮助（F1 或 ?）"
-              data-i18n-aria="帮助（F1 或 ?）"
-              data-i18n-title="帮助（F1 或 ?）"
-            >
-              <svg class="ico" aria-hidden="true"><use href="#i-help" /></svg>
             </button>
           </div>
         </header>
@@ -705,55 +692,8 @@
             hidden
           ></ol>
 
-          <!-- 空状态只回答「下一步做什么」：三行引导 + 一行当前模式；模式说明不再占满主区。 -->
-          <section class="empty" id="empty-state">
-            <div class="empty-guide">
-              <h2 class="empty-title" data-i18n="写一条指令，开始这次协作">写一条指令，开始这次协作</h2>
-              <ol class="empty-steps">
-                <li>
-                  <span class="empty-step-n" aria-hidden="true">1</span>
-                  <span data-i18n="在左侧确认或调整参与协作的 Harness（可用项已默认勾选）"
-                    >在左侧确认或调整参与协作的 Harness（可用项已默认勾选）</span
-                  >
-                </li>
-                <li>
-                  <span class="empty-step-n" aria-hidden="true">2</span>
-                  <span data-i18n="在下方描述任务；需要时附带材料、调整执行选项"
-                    >在下方描述任务；需要时附带材料、调整执行选项</span
-                  >
-                </li>
-                <li>
-                  <span class="empty-step-n" aria-hidden="true">3</span>
-                  <span data-i18n="点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步"
-                    >点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步</span
-                  >
-                </li>
-              </ol>
-              <p class="empty-mode-line">
-                <span class="empty-mode-tag" data-i18n="当前协作模式">当前协作模式</span>
-                <strong class="empty-mode-name" id="empty-mode-name"></strong>
-                <span class="empty-mode-desc" id="empty-mode-desc"></span>
-              </p>
-            </div>
-            <!-- 首次使用入口（UI-06）：不自动弹模态，先给一张卡片。
-             没有项目也完全能先跑一条指令——向导随时可跳过。 -->
-            <div class="onboard-card" id="onboard-card" hidden>
-              <div class="onboard-card-text">
-                <strong data-i18n="第一次用 icolink？">第一次用 icolink？</strong>
-                <p data-i18n="花一分钟：选运行目录、确认执行者、了解目录边界，再跑第一个任务。">
-                  花一分钟：选运行目录、确认执行者、了解目录边界，再跑第一个任务。
-                </p>
-              </div>
-              <div class="onboard-card-actions">
-                <button class="btn btn-primary" id="onboard-start" type="button" data-i18n="开始快速开始">
-                  开始快速开始
-                </button>
-                <button class="btn btn-quiet" id="onboard-dismiss" type="button" data-i18n="不再显示">
-                  不再显示
-                </button>
-              </div>
-            </div>
-          </section>
+          <!-- 空状态不再放引导长文或首次使用卡片：说明与配置统一收进使用指南。 -->
+          <section class="empty" id="empty-state"></section>
           <div class="channels" id="channels" role="tabpanel" aria-labelledby="run-tab-chat" hidden></div>
 
           <details class="synthesis" id="synthesis" hidden>
@@ -907,11 +847,7 @@
                   aria-label="工作流画布"
                   data-i18n-aria="工作流画布"
                 >
-                  <div class="wf-empty" id="wf-canvas-empty" hidden>
-                    <p data-i18n="添加一个任务节点开始，或者从左侧选择一份模板。">
-                      添加一个任务节点开始，或者从左侧选择一份模板。
-                    </p>
-                  </div>
+                  <div class="wf-empty" id="wf-canvas-empty" hidden></div>
                   <div class="wf-world" id="wf-world">
                     <svg class="wf-edges" id="wf-edges" width="4000" height="3000" aria-hidden="true"></svg>
                     <div class="wf-nodes" id="wf-nodes"></div>
@@ -979,7 +915,7 @@
             <header class="trg-head">
               <div class="trg-head-text">
                 <h1 id="trg-title" data-i18n="触发器">触发器</h1>
-                <p class="trg-sub" id="trg-sub" data-i18n="定时、文件变化或外部事件，自动跑一条模板。"></p>
+                <p class="trg-sub" id="trg-sub"></p>
               </div>
               <div class="trg-head-actions">
                 <button
@@ -1072,7 +1008,6 @@
                         value="900"
                         inputmode="numeric"
                       />
-                      <small class="field-note" data-i18n="最小 60 秒。桌面端在跑的时候才生效。"></small>
                     </label>
                     <div class="field field-wide" id="trg-paths-field" hidden>
                       <span id="trg-paths-label" data-i18n="监听路径">监听路径</span>
@@ -1083,7 +1018,6 @@
                         data-i18n-placeholder="一行一个：src/、package.json（相对运行目录）"
                         placeholder="一行一个：src/、package.json（相对运行目录）"
                       ></textarea>
-                      <small class="field-note" data-i18n="相对路径按运行目录解析；默认递归子目录。"></small>
                       <label class="trg-check-inline">
                         <input type="checkbox" id="trg-recursive" checked />
                         <span data-i18n="递归监听子目录">递归监听子目录</span>
@@ -1113,10 +1047,6 @@
                         placeholder="留空表示保持不变"
                       />
                       <small class="field-note" id="trg-secret-state"></small>
-                      <small
-                        class="field-note"
-                        data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。"
-                      ></small>
                       <button
                         class="btn btn-quiet btn-sm"
                         id="trg-secret-clear"
@@ -1140,19 +1070,12 @@
                         data-i18n-placeholder="一行一个：target=登录模块"
                         placeholder="一行一个：target=登录模块"
                       ></textarea>
-                      <small
-                        class="field-note"
-                        data-i18n="模板里 {{参数名}} 用这些值替换。只有纯文本。"
-                      ></small>
                     </label>
                   </div>
                 </section>
                 <details class="trg-section trg-advanced">
                   <summary>
                     <span class="trg-section-title" data-i18n="执行限制">执行限制</span>
-                    <span class="trg-advanced-hint" data-i18n="最小间隔、每小时上限、最长运行"
-                      >最小间隔、每小时上限、最长运行</span
-                    >
                   </summary>
                   <div class="trg-grid">
                     <label class="field">
@@ -1198,7 +1121,6 @@
                         value="0"
                         inputmode="numeric"
                       />
-                      <small class="field-note" data-i18n="0 表示用全局设置。只能比全局更严。"></small>
                     </label>
                   </div>
                 </details>
@@ -1207,9 +1129,6 @@
                     <input type="checkbox" id="trg-enabled" checked />
                     <span data-i18n="启用">启用</span>
                   </label>
-                  <small class="trg-enabled-note" data-i18n="启用状态随「保存」生效。"
-                    >启用状态随「保存」生效。</small
-                  >
                   <button class="btn btn-primary" id="trg-save" type="submit" data-i18n="保存">保存</button>
                   <button class="btn btn-quiet" id="trg-revert" type="button" data-i18n="放弃改动">
                     放弃改动
@@ -1218,11 +1137,7 @@
                 </div>
               </form>
 
-              <aside class="trg-status" id="trg-status" aria-live="polite">
-                <p class="trg-status-empty" data-i18n="选中左边的触发器，这里显示它上一次跑得怎么样。">
-                  选中左边的触发器，这里显示它上一次跑得怎么样。
-                </p>
-              </aside>
+              <aside class="trg-status" id="trg-status" aria-live="polite"></aside>
             </div>
           </div>
         </section>
@@ -1313,7 +1228,6 @@
                     data-i18n-placeholder="一行一个：target=登录模块"
                     placeholder="一行一个：target=登录模块"
                   ></textarea>
-                  <small class="field-note" data-i18n="模板里 {{参数名}} 用这些值替换。只有纯文本。"></small>
                 </label>
               </section>
 
@@ -1330,7 +1244,6 @@
                     value="900"
                     inputmode="numeric"
                   />
-                  <small class="field-note" data-i18n="最小 60 秒。桌面端在跑的时候才生效。"></small>
                 </label>
                 <div class="field" data-wiz-for="file" hidden>
                   <span id="trg-wiz-paths-label" data-i18n="监听路径">监听路径</span>
@@ -1341,7 +1254,6 @@
                     data-i18n-placeholder="一行一个：src/、package.json（相对运行目录）"
                     placeholder="一行一个：src/、package.json（相对运行目录）"
                   ></textarea>
-                  <small class="field-note" data-i18n="相对路径按运行目录解析；默认递归子目录。"></small>
                   <label class="trg-check-inline">
                     <input type="checkbox" id="trg-wiz-recursive" checked />
                     <span data-i18n="递归监听子目录">递归监听子目录</span>
@@ -1370,11 +1282,6 @@
                     data-i18n-placeholder="留空表示不设口令"
                     placeholder="留空表示不设口令"
                   />
-                  <small
-                    class="field-note"
-                    data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。"
-                    >设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。</small
-                  >
                 </div>
                 <details class="wiz-advanced" id="trg-wiz-advanced">
                   <summary data-i18n="高级设置（限频、预算）">高级设置（限频、预算）</summary>
@@ -1422,9 +1329,6 @@
                         value="0"
                         inputmode="numeric"
                       />
-                      <small class="field-note" data-i18n="0 表示用全局设置。只能比全局更严。"
-                        >0 表示用全局设置。只能比全局更严。</small
-                      >
                     </label>
                   </div>
                 </details>
@@ -1433,9 +1337,6 @@
               <section class="wiz-step" data-wiz-step="4" hidden>
                 <p class="wiz-question" data-i18n="确认后保存">确认后保存</p>
                 <dl class="wiz-summary" id="trg-wiz-summary"></dl>
-                <p class="field-note" data-i18n="保存后可以直接测试一次；测试只校验，不会创建运行。">
-                  保存后可以直接测试一次；测试只校验，不会创建运行。
-                </p>
               </section>
             </div>
             <footer class="sheet-foot">
@@ -1521,183 +1422,12 @@
           </div>
         </dialog>
 
-        <!-- 首次使用向导（UI-06）：四步，但每一步都能跳过。
-         不强迫配置沙箱、不强迫建项目：没有项目也能先跑一条简单任务。 -->
-        <dialog class="sheet sheet-onboard" id="onboard" aria-labelledby="onboard-title">
-          <div class="sheet-inner">
-            <header class="sheet-head">
-              <div class="sheet-head-text">
-                <h2 id="onboard-title" data-i18n="快速开始">快速开始</h2>
-                <p class="sheet-sub" id="onboard-progress"></p>
-              </div>
-              <button
-                class="icon-btn"
-                id="onboard-close"
-                data-close
-                type="button"
-                aria-label="关闭快速开始"
-                title="关闭快速开始"
-                data-i18n-aria="关闭快速开始"
-                data-i18n-title="关闭快速开始"
-              >
-                <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
-              </button>
-            </header>
-            <div class="sheet-body onboard-body">
-              <ol
-                class="wiz-steps"
-                id="onboard-steps"
-                aria-label="快速开始步骤"
-                data-i18n-aria="快速开始步骤"
-              >
-                <li data-step="1"><span>1</span><em data-i18n="运行目录">Run directory</em></li>
-                <li data-step="2"><span>2</span><em data-i18n="执行者">Harnesses</em></li>
-                <li data-step="3"><span>3</span><em data-i18n="安全边界">Boundaries</em></li>
-                <li data-step="4"><span>4</span><em data-i18n="第一个任务">First task</em></li>
-              </ol>
-
-              <section class="wiz-step" data-onboard-step="1">
-                <p class="wiz-question" data-i18n="选择运行目录">选择运行目录</p>
-                <p
-                  class="onboard-intro"
-                  data-i18n="运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。"
-                >
-                  运行目录是 Agent
-                  真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。
-                </p>
-                <label class="field">
-                  <span data-i18n="运行目录">运行目录</span>
-                  <span class="field-with-pick">
-                    <input
-                      id="onboard-cwd"
-                      type="text"
-                      spellcheck="false"
-                      placeholder="例如 D:/Projects/MyProject"
-                      data-i18n-placeholder="例如 D:/Projects/MyProject"
-                    />
-                    <button
-                      class="btn btn-quiet btn-sm"
-                      id="onboard-pick-cwd"
-                      type="button"
-                      hidden
-                      data-i18n="选择目录…"
-                    >
-                      选择目录…
-                    </button>
-                    <button
-                      class="btn btn-quiet btn-sm"
-                      id="onboard-default-cwd"
-                      type="button"
-                      data-i18n="用默认目录"
-                    >
-                      用默认目录
-                    </button>
-                  </span>
-                  <small
-                    class="field-note"
-                    id="onboard-cwd-note"
-                    data-i18n="留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。"
-                    >留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。</small
-                  >
-                </label>
-              </section>
-
-              <section class="wiz-step" data-onboard-step="2" hidden>
-                <p class="wiz-question" data-i18n="确认执行者">确认执行者</p>
-                <p
-                  class="onboard-intro"
-                  data-i18n="icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。"
-                >
-                  icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。
-                </p>
-                <ul class="onboard-harness-list" id="onboard-harness-list"></ul>
-                <p class="field-note" id="onboard-harness-note"></p>
-                <button class="btn btn-quiet btn-sm" id="onboard-redetect" type="button" data-i18n="重新检测">
-                  重新检测
-                </button>
-              </section>
-
-              <section class="wiz-step" data-onboard-step="3" hidden>
-                <p class="wiz-question" data-i18n="了解安全边界">了解安全边界</p>
-                <p
-                  class="onboard-intro"
-                  data-i18n="授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。"
-                >
-                  授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI
-                  仍继承当前用户的文件权限。
-                </p>
-                <div class="wiz-cards onboard-sandbox" id="onboard-sandbox">
-                  <label class="wiz-card">
-                    <input type="radio" name="onboard-sandbox" value="off" checked />
-                    <strong data-i18n="不隔离（默认）">不隔离（默认）</strong>
-                    <small data-i18n="只限制运行目录；CLI 继承当前用户权限。"
-                      >只限制运行目录；CLI 继承当前用户权限。</small
-                    >
-                  </label>
-                  <label class="wiz-card">
-                    <input type="radio" name="onboard-sandbox" value="prefer" />
-                    <strong data-i18n="优先隔离">优先隔离</strong>
-                    <small data-i18n="有系统级机制就启用；没有就说明原因后按未隔离运行。"
-                      >有系统级机制就启用；没有就说明原因后按未隔离运行。</small
-                    >
-                  </label>
-                  <label class="wiz-card">
-                    <input type="radio" name="onboard-sandbox" value="required" />
-                    <strong data-i18n="强制隔离">强制隔离</strong>
-                    <small data-i18n="本机做不到就拒绝启动，不静默降级。"
-                      >本机做不到就拒绝启动，不静默降级。</small
-                    >
-                  </label>
-                </div>
-                <p class="field-note" id="onboard-sandbox-note"></p>
-              </section>
-
-              <section class="wiz-step" data-onboard-step="4" hidden>
-                <p class="wiz-question" data-i18n="跑第一个任务">跑第一个任务</p>
-                <p
-                  class="onboard-intro"
-                  data-i18n="选一条示例，完成后会填入输入框；点「发送」才会真正启动。也可以先不运行。"
-                >
-                  选一条示例，完成后会填入输入框；点「发送」才会真正启动。也可以先不运行。
-                </p>
-                <div class="onboard-samples" id="onboard-samples"></div>
-                <p class="field-note" id="onboard-note"></p>
-              </section>
-            </div>
-            <footer class="sheet-foot">
-              <button class="wiz-skip" id="onboard-skip" type="button" data-i18n="跳过，直接开始">
-                跳过，直接开始
-              </button>
-              <div class="foot-actions">
-                <button class="btn btn-quiet" id="onboard-prev" type="button" data-i18n="上一步">
-                  上一步
-                </button>
-                <button class="btn btn-primary" id="onboard-next" type="button" data-i18n="下一步">
-                  下一步
-                </button>
-                <button
-                  class="btn btn-primary"
-                  id="onboard-finish"
-                  type="button"
-                  hidden
-                  data-i18n="完成并填入任务"
-                >
-                  完成并填入任务
-                </button>
-              </div>
-            </footer>
-          </div>
-        </dialog>
-
         <!-- 示例模板（UI-06）：工作流侧栏的「书」按钮打开；点一份就建成真模板。 -->
         <dialog class="sheet sheet-narrow" id="wf-example-dialog" aria-labelledby="wf-example-title">
           <div class="sheet-inner">
             <header class="sheet-head">
               <div class="sheet-head-text">
                 <h2 id="wf-example-title" data-i18n="从示例开始">从示例开始</h2>
-                <p class="sheet-sub" data-i18n="选一份小图，建成你的模板再改；不会覆盖现有模板。">
-                  选一份小图，建成你的模板再改；不会覆盖现有模板。
-                </p>
               </div>
               <button
                 class="icon-btn"
@@ -1714,38 +1444,67 @@
             </header>
             <div class="sheet-body">
               <div class="wf-example-list" id="wf-example-list"></div>
-              <p class="field-note" id="wf-example-note" data-i18n="示例会建成新模板，不会改动现有模板。">
-                示例会建成新模板，不会改动现有模板。
-              </p>
+              <p class="field-note" id="wf-example-note"></p>
             </div>
           </div>
         </dialog>
 
-        <!-- 帮助（UI-06）：F1 或 ? 随时打开；只讲「是什么、在哪做、边界在哪」。 -->
-        <dialog class="sheet sheet-narrow" id="help-dialog" aria-labelledby="help-title">
-          <div class="sheet-inner">
-            <header class="sheet-head">
-              <div class="sheet-head-text">
-                <h2 id="help-title" data-i18n="帮助">帮助</h2>
-                <p class="sheet-sub" data-i18n="按 F1 或 ? 随时打开。">按 F1 或 ? 随时打开。</p>
+        <!-- 使用指南（原帮助）：右上角 ? 或 F1 打开，蒙版虚化背景，分步讲解各页面。
+         所有原先散落在表单与空状态里的静态提示都收进这里，界面本身保持干净。 -->
+        <dialog class="sheet tour-dialog" id="help-dialog" aria-labelledby="help-title">
+          <div class="sheet-inner tour-inner">
+            <header class="tour-head">
+              <div class="tour-head-text">
+                <span class="tour-badge" aria-hidden="true"
+                  ><svg class="ico" aria-hidden="true"><use href="#i-help" /></svg
+                ></span>
+                <div>
+                  <h2 id="help-title" data-i18n="使用指南">使用指南</h2>
+                  <p class="tour-progress" id="tour-progress" aria-live="polite"></p>
+                </div>
               </div>
               <button
                 class="icon-btn"
                 id="help-close"
                 data-close
                 type="button"
-                aria-label="关闭帮助"
-                title="关闭帮助"
-                data-i18n-aria="关闭帮助"
-                data-i18n-title="关闭帮助"
+                aria-label="关闭指南"
+                title="关闭指南"
+                data-i18n-aria="关闭指南"
+                data-i18n-title="关闭指南"
               >
                 <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
               </button>
             </header>
-            <div class="sheet-body help-body">
-              <section class="help-topic">
+            <div class="tour-body" id="tour-body">
+              <section class="tour-step" data-tour-step="1">
+                <p class="tour-kicker" data-i18n="总览">总览</p>
+                <h3 data-i18n="欢迎使用 icolink">欢迎使用 icolink</h3>
+                <p
+                  class="tour-lead"
+                  data-i18n="icolink 把本机装好的多个 Agent CLI 组织成一次协作：你写一条指令，它负责拆解、调度、权限和记录。"
+                >
+                  icolink 把本机装好的多个 Agent CLI
+                  组织成一次协作：你写一条指令，它负责拆解、调度、权限和记录。
+                </p>
+                <ul class="tour-list">
+                  <li data-i18n="左侧是导航：会话、工作流、触发器、项目与 Harness 列表。">
+                    左侧是导航：会话、工作流、触发器、项目与 Harness 列表。
+                  </li>
+                  <li
+                    data-i18n="中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。"
+                  >
+                    中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。
+                  </li>
+                  <li data-i18n="左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。">
+                    左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="2" hidden>
+                <p class="tour-kicker" data-i18n="基础">基础</p>
                 <h3 data-i18n="三个词">三个词</h3>
-                <dl class="help-kv">
+                <dl class="tour-kv">
                   <dt data-i18n="Harness">Harness</dt>
                   <dd data-i18n="本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。">
                     本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。
@@ -1761,61 +1520,484 @@
                     广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。
                   </dd>
                 </dl>
-              </section>
-              <section class="help-topic">
-                <h3 data-i18n="常见操作">常见操作</h3>
-                <ul class="help-list">
-                  <li data-i18n="跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。">
-                    跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。
+                <ul class="tour-list">
+                  <li
+                    data-i18n="广播并行分发；接力按列表顺序传递，后一位看到前一位的产出并继续推进；圆桌多轮互评；主管先拆解任务、再汇总复核。"
+                  >
+                    广播并行分发；接力按列表顺序传递，后一位看到前一位的产出并继续推进；圆桌多轮互评；主管先拆解任务、再汇总复核。
                   </li>
-                  <li data-i18n="建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。">
-                    建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。
-                  </li>
-                  <li data-i18n="工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。">
-                    工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。
-                  </li>
-                  <li data-i18n="触发器：定时、文件变化或外部 HTTP 请求自动跑模板。">
-                    触发器：定时、文件变化或外部 HTTP 请求自动跑模板。
-                  </li>
-                  <li data-i18n="MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。">
-                    MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。
+                  <li data-i18n="切换协作模式、轮数、结束后汇总、汇总者或预算，都只对下一次发送生效。">
+                    切换协作模式、轮数、结束后汇总、汇总者或预算，都只对下一次发送生效。
                   </li>
                 </ul>
               </section>
-              <section class="help-topic">
-                <h3 data-i18n="键盘">键盘</h3>
-                <ul class="help-list">
+              <section class="tour-step" data-tour-step="3" hidden>
+                <p class="tour-kicker" data-i18n="快速开始">快速开始</p>
+                <h3 data-i18n="准备第一次运行">准备第一次运行</h3>
+                <p
+                  class="tour-lead"
+                  data-i18n="在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。"
+                >
+                  在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。
+                </p>
+                <div class="tour-setup">
+                  <label class="field">
+                    <span data-i18n="运行目录">运行目录</span>
+                    <span class="field-with-pick">
+                      <input
+                        id="tour-cwd"
+                        type="text"
+                        spellcheck="false"
+                        placeholder="例如 D:/Projects/MyProject"
+                        data-i18n-placeholder="例如 D:/Projects/MyProject"
+                      />
+                      <button
+                        class="btn btn-quiet btn-sm"
+                        id="tour-pick-cwd"
+                        type="button"
+                        hidden
+                        data-i18n="选择目录…"
+                      >
+                        选择目录…
+                      </button>
+                      <button
+                        class="btn btn-quiet btn-sm"
+                        id="tour-default-cwd"
+                        type="button"
+                        data-i18n="用默认目录"
+                      >
+                        用默认目录
+                      </button>
+                    </span>
+                    <small class="field-note" id="tour-cwd-note"></small>
+                  </label>
+                  <p
+                    class="tour-setup-note"
+                    data-i18n="运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。"
+                  >
+                    运行目录是 Agent
+                    真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。
+                  </p>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="确认执行者">确认执行者</p>
+                    <ul class="onboard-harness-list" id="tour-harness-list"></ul>
+                    <p class="field-note" id="tour-harness-note"></p>
+                    <button
+                      class="btn btn-quiet btn-sm"
+                      id="tour-redetect"
+                      type="button"
+                      data-i18n="重新检测"
+                    >
+                      重新检测
+                    </button>
+                  </div>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="了解安全边界">了解安全边界</p>
+                    <p
+                      class="tour-setup-note"
+                      data-i18n="授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。"
+                    >
+                      授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI
+                      仍继承当前用户的文件权限。
+                    </p>
+                    <div class="wiz-cards onboard-sandbox" id="tour-sandbox">
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="off" checked />
+                        <strong data-i18n="不隔离（默认）">不隔离（默认）</strong>
+                        <small data-i18n="只限制运行目录；CLI 继承当前用户权限。"
+                          >只限制运行目录；CLI 继承当前用户权限。</small
+                        >
+                      </label>
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="prefer" />
+                        <strong data-i18n="优先隔离">优先隔离</strong>
+                        <small data-i18n="有系统级机制就启用；没有就说明原因后按未隔离运行。"
+                          >有系统级机制就启用；没有就说明原因后按未隔离运行。</small
+                        >
+                      </label>
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="required" />
+                        <strong data-i18n="强制隔离">强制隔离</strong>
+                        <small data-i18n="本机做不到就拒绝启动，不静默降级。"
+                          >本机做不到就拒绝启动，不静默降级。</small
+                        >
+                      </label>
+                    </div>
+                    <p class="field-note" id="tour-sandbox-note"></p>
+                  </div>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="跑第一个任务">跑第一个任务</p>
+                    <div class="onboard-samples" id="tour-samples"></div>
+                  </div>
+                  <p class="field-note" id="tour-note"></p>
+                  <div class="tour-step-actions">
+                    <button class="btn btn-primary" id="tour-apply" type="button" data-i18n="完成并填入任务">
+                      完成并填入任务
+                    </button>
+                  </div>
+                </div>
+              </section>
+              <section class="tour-step" data-tour-step="4" hidden>
+                <p class="tour-kicker" data-i18n="会话">会话</p>
+                <h3 data-i18n="发起协作">发起协作</h3>
+                <ul class="tour-list">
+                  <li data-i18n="跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。">
+                    跑第一条任务：选执行者 → 写指令 → 发送；附件可以拖进来。
+                  </li>
+                  <li
+                    data-i18n="在左侧确认或调整参与协作的 Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。"
+                  >
+                    在左侧确认或调整参与协作的
+                    Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。
+                  </li>
+                  <li
+                    data-i18n="在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。"
+                  >
+                    在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。
+                  </li>
+                  <li
+                    data-i18n="点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。"
+                  >
+                    点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。
+                  </li>
+                  <li
+                    data-i18n="运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。"
+                  >
+                    运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。
+                  </li>
+                  <li
+                    data-i18n="Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。"
+                  >
+                    Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送；Cmd/Ctrl + K
+                    聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="5" hidden>
+                <p class="tour-kicker" data-i18n="项目">项目</p>
+                <h3 data-i18n="项目、统计与审计">项目、统计与审计</h3>
+                <ul class="tour-list">
+                  <li data-i18n="建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。">
+                    建项目：把目录、默认执行者与历史绑在一起；项目之间默认互不可见。
+                  </li>
+                  <li
+                    data-i18n="共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。"
+                  >
+                    共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。
+                  </li>
+                  <li
+                    data-i18n="统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。"
+                  >
+                    统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。
+                  </li>
+                  <li
+                    data-i18n="审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。"
+                  >
+                    审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。
+                  </li>
+                  <li
+                    data-i18n="使用指南第 3 步「准备第一次运行」可以配好运行目录、确认执行者、选择安全边界并挑一个示例任务，不需要另开快速开始窗口。"
+                  >
+                    第一次使用时的「快速开始」会带你选运行目录、确认执行者、了解目录边界并选一个示例任务；之后可以在
+                    设置 → 关于 里重新打开。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="6" hidden>
+                <p class="tour-kicker" data-i18n="工作流">工作流</p>
+                <h3 data-i18n="画布与模板">画布与模板</h3>
+                <ul class="tour-list">
+                  <li data-i18n="工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。">
+                    工作流：在画布上编排多步任务；模板可以保存、预演、从示例开始。
+                  </li>
+                  <li
+                    data-i18n="画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。"
+                  >
+                    画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。
+                  </li>
+                  <li data-i18n="修改会立即反映在画布上；保存前不会影响已有运行。">
+                    修改会立即反映在画布上；保存前不会影响已有运行。
+                  </li>
+                  <li data-i18n="这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。">
+                    这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。
+                  </li>
+                  <li data-i18n="会写进任务说明；文件节点的清单也会自动并进来。">
+                    会写进任务说明；文件节点的清单也会自动并进来。
+                  </li>
+                  <li data-i18n="只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。">
+                    只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。
+                  </li>
+                  <li data-i18n="删除这条连线不会删除节点。">删除这条连线不会删除节点。</li>
+                  <li data-i18n="这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。">
+                    这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。
+                  </li>
+                  <li data-i18n="保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。">
+                    保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。
+                  </li>
+                  <li data-i18n="任务说明之外的整体背景，会交给每个执行者对齐方向。">
+                    任务说明之外的整体背景，会交给每个执行者对齐方向。
+                  </li>
+                  <li data-i18n="模板启动时默认用这些；运行时可以临时改。">
+                    模板启动时默认用这些；运行时可以临时改。
+                  </li>
+                  <li data-i18n="示例会建成新模板，不会改动现有模板。">
+                    示例会建成新模板，不会改动现有模板。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="7" hidden>
+                <p class="tour-kicker" data-i18n="触发器">触发器</p>
+                <h3 data-i18n="自动运行模板">自动运行模板</h3>
+                <ul class="tour-list">
+                  <li data-i18n="触发器：定时、文件变化或外部 HTTP 请求自动跑模板。">
+                    触发器：定时、文件变化或外部 HTTP 请求自动跑模板。
+                  </li>
+                  <li data-i18n="最小 60 秒。桌面端在跑的时候才生效。">
+                    最小 60 秒。桌面端在跑的时候才生效。
+                  </li>
+                  <li data-i18n="相对路径按运行目录解析；默认递归子目录。">
+                    相对路径按运行目录解析；默认递归子目录。
+                  </li>
+                  <li data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。">
+                    设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。
+                  </li>
+                  <li data-i18n="模板里 {{参数名}} 用这些值替换。只有纯文本。">
+                    模板里 {{参数名}} 用这些值替换。只有纯文本。
+                  </li>
+                  <li data-i18n="执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。">
+                    执行限制：0 表示用全局设置。只能比全局更严。启用状态随「保存」生效。
+                  </li>
+                  <li
+                    data-i18n="顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。"
+                  >
+                    顶部操作：按当前配置立刻创建一次运行（会记入「最近」）；只停止正在进行的那一次触发运行；只校验模板、执行者、目录与口令，不创建运行。
+                  </li>
+                  <li data-i18n="测试只校验，不会创建运行，也不占去重与限频窗口。">
+                    测试只校验，不会创建运行，也不占去重与限频窗口。
+                  </li>
+                  <li
+                    data-i18n="定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。"
+                  >
+                    定时与文件监听只在桌面服务运行时生效；关掉应用就会停止。这只是按上次运行加间隔的估计，不是保证执行时间。
+                  </li>
+                  <li
+                    data-i18n="右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook 接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。"
+                  >
+                    右侧状态按「定义状态 / 调度状态 / 执行历史」排列；Webhook
+                    接入信息会列出请求方式、接口路径、鉴权、口令与事件去重，并给出请求模板。
+                  </li>
+                  <li
+                    data-i18n="把请求模板里的服务令牌、Webhook 口令与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。"
+                  >
+                    把请求模板里的服务令牌、Webhook
+                    口令与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。
+                  </li>
+                  <li
+                    data-i18n="新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。"
+                  >
+                    新建自动化向导分四步：触发方式、执行什么、执行策略、确认；也可以不用向导直接填表。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="8" hidden>
+                <p class="tour-kicker" data-i18n="设置">设置</p>
+                <h3 data-i18n="常规、运行与数据">常规、运行与数据</h3>
+                <ul class="tour-list">
+                  <li
+                    data-i18n="设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与 Harness、网络与 MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。"
+                  >
+                    设置弹窗左侧有分类目录：常规、运行与执行、数据与历史、工作目录与权限、模型与
+                    Harness、网络与
+                    MCP、关于与更新；滚动时高亮当前类，点击可跳转。顶部搜索可直达设置项，默认隐藏高级设置。
+                  </li>
+                  <li
+                    data-i18n="「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。"
+                  >
+                    「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。
+                  </li>
+                  <li
+                    data-i18n="留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。"
+                  >
+                    留空表示不限。超限后按下面的策略处置；Token
+                    与费用拿不到真实用量时会显示「未知」，不会估一个数字。
+                  </li>
+                  <li
+                    data-i18n="同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。"
+                  >
+                    同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI
+                    共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。
+                  </li>
+                  <li
+                    data-i18n="只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。"
+                  >
+                    只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的
+                    recover 始终是只读巡检。
+                  </li>
+                  <li
+                    data-i18n="这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。"
+                  >
+                    这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness
+                    的「高级选项」里重新添加后才会生效。
+                  </li>
+                  <li data-i18n="单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。">
+                    单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="9" hidden>
+                <p class="tour-kicker" data-i18n="权限">权限</p>
+                <h3 data-i18n="工作目录与隔离">工作目录与隔离</h3>
+                <ul class="tour-list">
+                  <li
+                    data-i18n="运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。"
+                  >
+                    运行目录是 Agent
+                    真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。
+                  </li>
+                  <li
+                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。"
+                  >
+                    打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。
+                  </li>
+                  <li
+                    data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
+                  >
+                    沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用
+                    bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。
+                  </li>
+                  <li
+                    data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
+                  >
+                    工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI
+                    仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户
+                    / 虚拟机。
+                  </li>
+                  <li data-i18n="「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。">
+                    「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。
+                  </li>
+                  <li data-i18n="关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。">
+                    关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。
+                  </li>
+                  <li
+                    data-i18n="这些选项集中在「工作目录与权限」分类，带「高风险选项」徽标；保存后只对新启动的运行生效。"
+                  >
+                    这些选项集中在「工作目录与权限」分类，带「高风险选项」徽标；保存后只对新启动的运行生效。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="10" hidden>
+                <p class="tour-kicker" data-i18n="扩展">扩展</p>
+                <h3 data-i18n="Harness、MCP 与网络">Harness、MCP 与网络</h3>
+                <ul class="tour-list">
+                  <li
+                    data-i18n="每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。"
+                  >
+                    每个 Harness 的模型、启动命令与密钥在左侧 Harness
+                    列表的详情里配置；设置页不再重复第二套入口。
+                  </li>
+                  <li
+                    data-i18n="默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。"
+                  >
+                    默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI
+                    明确不读 stdin 时才选命令行参数。
+                  </li>
+                  <li
+                    data-i18n="命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。"
+                  >
+                    命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI
+                    误解析。
+                  </li>
+                  <li
+                    data-i18n="只影响这一个 Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。"
+                  >
+                    只影响这一个
+                    Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。
+                  </li>
+                  <li
+                    data-i18n="优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。"
+                  >
+                    优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。
+                  </li>
+                  <li
+                    data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。"
+                  >
+                    每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default
+                    默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。
+                  </li>
+                  <li
+                    data-i18n="同时进行的运行上限；留空 = 默认 8；0 = 不限。每分钟最多派发几次；留空 = 默认 30；0 = 不限。高风险确认只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。"
+                  >
+                    同时进行的运行上限；留空 = 默认 8；0 = 不限。每分钟最多派发几次；留空 = 默认 30；0 =
+                    不限。高风险确认只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。
+                  </li>
+                  <li
+                    data-i18n="icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。"
+                  >
+                    icolink
+                    只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。
+                  </li>
+                  <li
+                    data-i18n="推理请求由各 Agent CLI 自己发出，icolink 既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。"
+                  >
+                    推理请求由各 Agent CLI 自己发出，icolink
+                    既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。
+                  </li>
+                  <li
+                    data-i18n="「关于与更新」里可以检查更新：只从本仓库的 GitHub Release 下载，校验清单签名、文件哈希与包内版本，覆盖前整目录备份、失败自动回滚。"
+                  >
+                    「关于与更新」里可以检查更新：只从本仓库的 GitHub Release
+                    下载，校验清单签名、文件哈希与包内版本，覆盖前整目录备份、失败自动回滚。
+                  </li>
+                </ul>
+              </section>
+              <section class="tour-step" data-tour-step="11" hidden>
+                <p class="tour-kicker" data-i18n="收尾">收尾</p>
+                <h3 data-i18n="快捷键与边界">快捷键与边界</h3>
+                <ul class="tour-list">
                   <li data-i18n="Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。">
                     Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。
                   </li>
                   <li data-i18n="Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。">
                     Cmd/Ctrl + K 聚焦指令框，Cmd/Ctrl + B 折叠侧栏。
                   </li>
-                  <li data-i18n="F1 或 ? 打开帮助；Esc 关闭对话框。">F1 或 ? 打开帮助；Esc 关闭对话框。</li>
+                  <li data-i18n="F1 或 ? 打开指南；Esc 关闭对话框。">F1 或 ? 打开指南；Esc 关闭对话框。</li>
                   <li data-i18n="画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。">
                     画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。
                   </li>
+                  <li
+                    data-i18n="授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。"
+                  >
+                    授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent
+                    请用受限账户或虚拟机。
+                  </li>
+                  <li
+                    data-i18n="数据保存在 ~/.icolink 与 ~/icolink-backups；交互式卸载会询问是否删除，静默卸载保留。"
+                  >
+                    数据保存在 ~/.icolink 与 ~/icolink-backups；交互式卸载会询问是否删除，静默卸载保留。
+                  </li>
+                  <li
+                    data-i18n="安装包会创建桌面 icolink.lnk 与开始菜单 icolink\icolink.lnk（覆盖式，图标取自随包 icolink.ico，不单放卸载快捷方式）；便携版不写注册表、不建快捷方式。"
+                  >
+                    安装包会创建桌面 icolink.lnk 与开始菜单 icolink\icolink.lnk（覆盖式，图标取自随包
+                    icolink.ico，不单放卸载快捷方式）；便携版不写注册表、不建快捷方式。
+                  </li>
                 </ul>
               </section>
-              <section class="help-topic">
-                <h3 data-i18n="边界">Boundaries</h3>
-                <p
-                  class="field-note"
-                  data-i18n="授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。"
-                >
-                  授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent
-                  请用受限账户或虚拟机。
-                </p>
-              </section>
             </div>
-            <div class="help-actions">
-              <button class="btn btn-quiet" id="help-onboard" type="button" data-i18n="重新打开快速开始">
-                重新打开快速开始
+            <footer class="tour-foot">
+              <button class="btn btn-quiet" id="tour-prev" type="button" data-i18n="上一步">上一步</button>
+              <button class="btn btn-primary" id="tour-next" type="button" data-i18n="下一步">下一步</button>
+              <button class="btn btn-primary" id="tour-done" type="button" data-i18n="完成" hidden>
+                完成
               </button>
-              <button class="btn btn-quiet" id="help-settings" type="button" data-i18n="打开设置">
+              <span class="tour-foot-gap"></span>
+              <button class="btn btn-quiet btn-sm" id="help-onboard" type="button" data-i18n="快速开始">
+                快速开始
+              </button>
+              <button class="btn btn-quiet btn-sm" id="help-settings" type="button" data-i18n="打开设置">
                 打开设置
               </button>
-            </div>
+            </footer>
           </div>
         </dialog>
 
@@ -2292,12 +2474,6 @@
           </label>
           <div class="field-group" id="project-shares" hidden>
             <h3 data-i18n="跨项目共享">跨项目共享</h3>
-            <p
-              class="field-note"
-              data-i18n="共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。"
-            >
-              共享是显式、单向、只读的：目标项目只能读这里列出的路径，不会获得本项目的写权限或凭据。没有默认共享；撤销会取消本进程里正在使用它的运行。
-            </p>
             <div class="share-block">
               <h4 data-i18n="对外共享">对外共享</h4>
               <ul class="share-list" id="share-outgoing"></ul>
@@ -2325,9 +2501,6 @@
                   <button class="btn btn-quiet btn-compact" id="share-browse" type="button" data-i18n="浏览…">
                     浏览…
                   </button>
-                  <span class="field-note" data-i18n="只读浏览本项目目录；链接与 .icolink 不会列出。"
-                    >只读浏览本项目目录；链接与 .icolink 不会列出。</span
-                  >
                 </span>
               </label>
             </div>
@@ -2601,12 +2774,6 @@
                 />
               </label>
             </div>
-            <p
-              class="field-note"
-              data-i18n="审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。"
-            >
-              审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。
-            </p>
             <div id="audit-body"></div>
             <div class="audit-foot">
               <button class="btn btn-quiet btn-sm" id="audit-more" type="button" hidden data-i18n="加载更多">
@@ -2666,7 +2833,6 @@
         <header class="sheet-head">
           <div class="sheet-head-text">
             <h2 id="branch-title" data-i18n="从这次运行分出一支">从这次运行分出一支</h2>
-            <p class="sheet-sub" data-i18n="可以改指令或协作模式；原运行保持只读，成果与它分开。"></p>
           </div>
           <button
             class="icon-btn"
@@ -2911,13 +3077,6 @@
             </section>
             <section class="field-group">
               <h3 data-i18n="任务预算">任务预算</h3>
-              <p
-                class="field-note"
-                data-i18n="留空表示不限。超限后按下面的策略处置；Token 与费用拿不到真实用量时会显示「未知」，不会估一个数字。"
-              >
-                留空表示不限。超限后按下面的策略处置；Token
-                与费用拿不到真实用量时会显示「未知」，不会估一个数字。
-              </p>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="总时长（秒）">总时长（秒）</span>
@@ -3021,12 +3180,6 @@
                     step="1"
                     inputmode="numeric"
                   />
-                  <span
-                    class="field-note"
-                    data-i18n="同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI 共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。"
-                    >同一个 CLI 同时最多跑几个任务，默认 1。多数 CLI
-                    共用一份登录态和会话目录，同时开多个会互相干扰；不同 Harness 之间仍可并行。</span
-                  >
                 </label>
               </div>
               <div class="field-row">
@@ -3036,24 +3189,12 @@
                     <input type="checkbox" id="set-auto-resume" />
                     <span data-i18n="打开后自动续跑可安全恢复的运行">打开后自动续跑可安全恢复的运行</span>
                   </span>
-                  <span
-                    class="field-note"
-                    data-i18n="只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。"
-                    >只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的
-                    recover 始终是只读巡检。</span
-                  >
                 </label>
               </div>
               <div class="field-row" id="legacy-env-row" hidden>
                 <div class="field">
                   <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
                   <p class="field-note is-error" id="legacy-env-note"></p>
-                  <span
-                    class="field-note"
-                    data-i18n="这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness 的「高级选项」里重新添加后才会生效。"
-                    >这些变量以前会交给所有 Harness。现在每个 Harness 各自授权；在对应 Harness
-                    的「高级选项」里重新添加后才会生效。</span
-                  >
                   <button
                     class="btn btn-quiet btn-sm"
                     id="clear-legacy-env"
@@ -3085,12 +3226,6 @@
                   <input type="number" id="set-retention" min="4" max="500" step="10" inputmode="numeric" />
                 </label>
               </div>
-              <p
-                class="field-note"
-                data-i18n="「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行，调小会立即删除超出部分且不可撤销。"
-              >
-                「最近记录条数」只决定侧栏显示几条；「历史保留条数」才是磁盘上真正留下多少条运行记录——调大之后统计能看到更早的运行。
-              </p>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="产物元数据保留">产物元数据保留</span>
@@ -3103,10 +3238,6 @@
                     inputmode="numeric"
                   />
                 </label>
-                <p
-                  class="field-note"
-                  data-i18n="单位是天；0 表示永久保留。只清理索引，不会删除工作区里的文件。"
-                ></p>
               </div>
             </section>
           </section>
@@ -3124,12 +3255,6 @@
                 <h3 data-i18n="隔离与权限">隔离与权限</h3>
                 <span class="risk-badge" data-i18n="高风险选项">高风险选项</span>
               </div>
-              <p
-                class="field-note is-warning"
-                data-i18n="以下选项会改变文件访问范围或进程隔离边界，修改前请确认后果；保存后对新启动的运行生效。"
-              >
-                以下选项会改变文件访问范围或进程隔离边界，修改前请确认后果；保存后对新启动的运行生效。
-              </p>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="完全访问">完全访问</span>
@@ -3137,31 +3262,8 @@
                     <input type="checkbox" id="set-allow-full-access" />
                     <span data-i18n="允许为单次任务开启">允许为单次任务开启</span>
                   </span>
-                  <span
-                    class="field-note"
-                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。"
-                    >打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。</span
-                  >
                 </label>
               </div>
-              <p
-                class="field-note"
-                data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
-              >
-                沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用
-                bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。
-              </p>
-              <details class="field-more">
-                <summary data-i18n="隔离边界与风险说明">隔离边界与风险说明</summary>
-                <p
-                  class="field-note is-warning"
-                  data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
-                >
-                  工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI
-                  仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户
-                  / 虚拟机。
-                </p>
-              </details>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="运行隔离">运行隔离</span>
@@ -3170,11 +3272,6 @@
                     <option value="prefer" data-i18n="优先使用沙箱">优先使用沙箱</option>
                     <option value="required" data-i18n="强制使用沙箱">强制使用沙箱</option>
                   </select>
-                  <span
-                    class="field-note"
-                    data-i18n="「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。"
-                    >「强制」在本机没有可用机制时拒绝启动，不会退回未隔离运行。</span
-                  >
                 </label>
                 <label class="field">
                   <span data-i18n="沙箱内网络">沙箱内网络</span>
@@ -3182,9 +3279,6 @@
                     <input type="checkbox" id="set-sandbox-network" />
                     <span data-i18n="允许联网">允许联网</span>
                   </span>
-                  <span class="field-note" data-i18n="关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。"
-                    >关闭后沙箱内进程不能联网；不启用沙箱时这一项不起作用。</span
-                  >
                 </label>
               </div>
               <p class="field-note" id="sandbox-capability">—</p>
@@ -3201,12 +3295,6 @@
             </h4>
             <section class="field-group">
               <h3 data-i18n="模型与 Harness">模型与 Harness</h3>
-              <p
-                class="field-note"
-                data-i18n="每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。"
-              >
-                每个 Harness 的模型、启动命令与密钥在左侧 Harness 列表的详情里配置；设置页不再重复第二套入口。
-              </p>
               <div class="field-row">
                 <button
                   class="btn btn-quiet"
@@ -3230,13 +3318,6 @@
             </h4>
             <section class="field-group" data-tier="advanced">
               <h3 data-i18n="MCP 客户端">MCP clients</h3>
-              <p
-                class="field-note"
-                data-i18n="每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default 默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。"
-              >
-                每个客户端是一套独立权限：能调哪些 Harness、哪些项目、哪些动作。内置 default
-                默认只读（能读列表与状态，不能派发、取消或改预算）；要跑任务请给接入方建一个具名客户端，从最小权限开始。
-              </p>
               <ul class="share-list" id="mcp-client-list"></ul>
               <div class="field-row">
                 <label class="field">
@@ -3353,14 +3434,6 @@
                     autocomplete="off"
                     data-i18n-placeholder="留空 = 默认 8；0 = 不限"
                   />
-                  <span class="field-note" data-i18n="同时进行的运行上限；留空 = 默认 8；0 = 不限"
-                    >同时进行的运行上限；留空 = 默认 8；0 = 不限</span
-                  >
-                </label>
-              </div>
-              <div class="field-row">
-                <label class="field">
-                  <span data-i18n="配额：每分钟派发">Dispatches per minute</span>
                   <input
                     type="number"
                     id="mcp-client-max-per-minute"
@@ -3370,21 +3443,10 @@
                     autocomplete="off"
                     data-i18n-placeholder="留空 = 默认 30；0 = 不限"
                   />
-                  <span class="field-note" data-i18n="每分钟最多派发几次；留空 = 默认 30；0 = 不限"
-                    >每分钟最多派发几次；留空 = 默认 30；0 = 不限</span
-                  >
-                </label>
-                <label class="field">
-                  <span data-i18n="高风险确认">High-risk confirmation</span>
                   <span class="check check-inline">
                     <input type="checkbox" id="mcp-client-confirm" />
                     <span data-i18n="需要 confirm: true">Require confirm: true</span>
                   </span>
-                  <small
-                    class="field-note"
-                    data-i18n="它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。"
-                    >它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。</small
-                  >
                 </label>
               </div>
               <div class="field-row">
@@ -3399,21 +3461,7 @@
             </section>
             <section class="field-group" data-tier="advanced">
               <h3 data-i18n="网络行为">网络行为</h3>
-              <p
-                class="field-note"
-                data-i18n="icolink 只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。"
-              >
-                icolink
-                只在本机回环上和界面对话。会主动发出去的请求只有下面几条，逐条写明发到哪、什么时候发；这份清单与代码里的请求调用点由测试逐条核对。
-              </p>
               <ul class="network-list" id="network-list"></ul>
-              <p
-                class="field-note"
-                data-i18n="推理请求由各 Agent CLI 自己发出，icolink 既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。"
-              >
-                推理请求由各 Agent CLI 自己发出，icolink
-                既不代理也不记录它的去向（开了「协议转译」时除外，那一层会经过本机）。
-              </p>
             </section>
           </section>
           <section
@@ -3438,17 +3486,6 @@
                 </div>
               </div>
               <p class="field-note update-note" id="update-note" aria-live="polite" aria-atomic="true"></p>
-              <div class="about-row">
-                <div class="about-id">
-                  <strong data-i18n="快速开始">快速开始</strong>
-                  <span class="about-version" data-i18n="重新看一遍运行目录、执行者与安全边界"
-                    >重新看一遍运行目录、执行者与安全边界</span
-                  >
-                </div>
-                <div class="about-actions">
-                  <button class="btn" id="onboard-reopen" type="button" data-i18n="重新打开">重新打开</button>
-                </div>
-              </div>
             </section>
           </section>
         </div>
@@ -3601,12 +3638,6 @@
                     <option value="argv" data-i18n="命令行参数">命令行参数</option>
                   </select>
                   <span
-                    class="field-note"
-                    data-i18n="默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。"
-                    >默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI
-                    明确不读 stdin 时才选命令行参数。</span
-                  >
-                  <span
                     class="field-note is-error"
                     id="hd-argv-warn"
                     hidden
@@ -3629,12 +3660,6 @@
                   autocomplete="off"
                   maxlength="2000"
                 ></textarea>
-                <span
-                  class="field-note"
-                  data-i18n="只影响这一个 Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。"
-                  >只影响这一个
-                  Harness。系统白名单（PATH、临时目录、代理、语言）之外，这里点名的变量才会交给它。</span
-                >
                 <span class="field-note is-error" id="hd-env-warn" hidden></span>
               </label>
               <label class="field">
@@ -3646,12 +3671,6 @@
                   autocomplete="off"
                   maxlength="1000"
                 ></textarea>
-                <span
-                  class="field-note"
-                  data-i18n="优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY 填在这里。"
-                  >优先级高于系统白名单与上面的透传清单。例如这个 CLI 必须直连时，把 HTTP_PROXY
-                  填在这里。</span
-                >
               </label>
             </div>
           </details>
@@ -3752,7 +3771,6 @@
           <p class="field-note" id="add-note" aria-live="polite" aria-atomic="true"></p>
         </div>
         <footer class="sheet-foot">
-          <span class="field-note"></span>
           <div class="foot-actions">
             <button class="btn" id="add-cancel" type="button" data-i18n="取消">取消</button>
             <button
@@ -3849,9 +3867,6 @@
         <header class="sheet-head">
           <div class="sheet-head-text">
             <h2 id="save-template-title" data-i18n="存为工作流模板">存为工作流模板</h2>
-            <p class="sheet-sub" data-i18n="保存的是这次运行的任务图，不含运行状态与产出。">
-              保存的是这次运行的任务图，不含运行状态与产出。
-            </p>
           </div>
           <button
             class="icon-btn"
@@ -3871,9 +3886,6 @@
             <span data-i18n="名称">名称</span>
             <input type="text" id="save-template-name" maxlength="60" spellcheck="false" />
           </label>
-          <p class="field-note" data-i18n="保存后可以在顶部「工作流」里打开、连线、加条件与验证节点。">
-            保存后可以在顶部「工作流」里打开、连线、加条件与验证节点。
-          </p>
         </div>
         <footer class="sheet-foot">
           <button class="btn btn-quiet" type="button" data-close data-i18n="取消">取消</button>

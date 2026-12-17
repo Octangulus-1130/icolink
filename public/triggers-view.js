@@ -10,7 +10,6 @@
 import { t } from './i18n.js';
 import {
   TYPE_LABEL,
-  typeHint,
   subtitleOf,
   stateLabel,
   formatTime,
@@ -178,7 +177,6 @@ function syncTypeFields(ctx) {
   dom.pathsField.hidden = type !== 'file';
   dom.debounceField.hidden = type !== 'file';
   dom.secretField.hidden = type !== 'webhook';
-  if (dom.sub) dom.sub.textContent = typeHint(type);
 }
 
 /** 把一条触发器摘要填进主表单：select 与「放弃改动」共用同一条路径。 */
@@ -413,13 +411,7 @@ function renderWebhook(ctx, trigger) {
     }
   });
 
-  const note = document.createElement('p');
-  note.className = 'field-note';
-  note.textContent = t(
-    '把 <服务令牌>、<Webhook 口令> 与本机地址换成真实值。口令不会显示在界面上，忘了就重设一个。',
-  );
-
-  section.append(h, dl, pre, copy, note);
+  section.append(h, dl, pre, copy);
   return section;
 }
 
@@ -473,24 +465,10 @@ function nextRunText(health) {
 function renderScheduleBlock(trigger, health) {
   const { section, dl } = statusBlock('调度状态', 'schedule');
   section.append(renderHealth(trigger));
-  // 「服务在跑」不是永久事实：关掉应用，定时器与文件监听就一起停了。
-  // 这句话要常驻，而不是只在出问题时才说。
-  if (health.state === 'listening' && (trigger.type === 'schedule' || trigger.type === 'file')) {
-    const note = document.createElement('p');
-    note.className = 'field-note trg-health-note';
-    note.textContent = t('能看到这个页面说明服务在运行；关掉应用后监听会一起停止。');
-    section.append(note);
-  }
   statusRow(dl, t('上次触发'), trigger.lastRunAt ? formatTime(trigger.lastRunAt) : t('还没跑过'));
   const next = nextRunText(health);
   if (next) statusRow(dl, t('下次（预计）'), next);
   section.append(dl);
-  if (health.next && !health.next.overdue) {
-    const note = document.createElement('p');
-    note.className = 'field-note';
-    note.textContent = t('这只是按上次运行加间隔的估计，不是保证执行时间。');
-    section.append(note);
-  }
   return section;
 }
 
@@ -528,13 +506,7 @@ function renderStatus(ctx) {
   const { dom, state } = ctx;
   if (!dom.status) return;
   dom.status.textContent = '';
-  if (!state.current) {
-    const p = document.createElement('p');
-    p.className = 'trg-status-empty';
-    p.textContent = t('选中左边的触发器，这里显示它上一次跑得怎么样。');
-    dom.status.append(p);
-    return;
-  }
+  if (!state.current) return;
   const trigger = state.current;
   const health = triggerHealth(trigger, { now: Date.now() });
   dom.status.append(

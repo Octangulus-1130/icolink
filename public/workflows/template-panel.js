@@ -43,7 +43,6 @@ function appendTemplateBasics(dom, state, markDirty) {
         },
         3,
       ),
-      t('任务说明之外的整体背景，会交给每个执行者对齐方向。'),
     ),
   );
 }
@@ -53,10 +52,6 @@ function appendDefaultsSection(dom, state, markDirty) {
   const defaults = state.current.defaults || (state.current.defaults = {});
   const section = h('div', 'wf-section');
   section.append(h('h3', '', t('执行默认值')));
-  // 有任务图的模板启动时固定按图执行：这条限制写在设置里，别让用户以为
-  // 改了默认模式就能生效。
-  section.append(h('p', 'wf-hint', t('这个模板有任务图：启动时固定按图执行（lead 模式），默认模式不生效。')));
-
   const harnessBox = h('div');
   const orderedHarnesses = [...state.harnesses].sort(
     (a, b) => Number(Boolean(b.detected)) - Number(Boolean(a.detected)),
@@ -76,7 +71,7 @@ function appendDefaultsSection(dom, state, markDirty) {
     label.append(box, h('span', '', harnessLabel(item)));
     harnessBox.append(label);
   }
-  section.append(field(t('默认 Harness'), harnessBox, t('模板启动时默认用这些；运行时可以临时改。')));
+  section.append(field(t('默认 Harness'), harnessBox));
 
   const grid = h('div', 'wf-row');
   grid.append(
@@ -157,7 +152,6 @@ function appendDefaultsSection(dom, state, markDirty) {
         },
         { min: 0, max: 1440, step: 5 },
       ),
-      t('0 表示用全局设置。'),
     ),
   );
   section.append(budgetRow);
@@ -330,7 +324,4 @@ export function renderTemplatePanel(ctx) {
   appendTemplateBasics(dom, state, markDirty);
   appendDefaultsSection(dom, state, markDirty);
   appendParamsSection(dom, state, markDirty, renderInspector);
-  dom.inspector.append(
-    h('p', 'wf-hint', t('保存后，带任务图的模板会按「主管模式」的现成图执行：不再请模型重新拆解。')),
-  );
 }

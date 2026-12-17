@@ -68,21 +68,12 @@ function renderNodeExplain(ctx, node) {
 }
 
 function renderNodePanel(ctx, node) {
-  const { inspector, multiSize, updateNode, removeNode } = ctx;
+  const { inspector, updateNode, removeNode } = ctx;
 
   inspector.append(h('h3', '', `${t(KINDS[node.kind]?.label || '任务')} · ${node.id}`));
   const explain = renderNodeExplain(ctx, node);
   if (explain) inspector.append(explain);
   const section = (title) => inspector.append(h('h4', 'wf-section', t(title)));
-  if (multiSize > 1) {
-    inspector.append(
-      h(
-        'p',
-        'wf-hint',
-        t('已选 {n} 个节点；拖动任一选中节点会一起移动，Delete 会一起删除。', { n: multiSize }),
-      ),
-    );
-  }
   inspector.append(
     field(
       t('标题'),
@@ -92,8 +83,6 @@ function renderNodePanel(ctx, node) {
 
   renderContentSections(ctx, node);
   renderExecutionSections(ctx, node, section);
-
-  inspector.append(h('p', 'wf-hint', t('修改会立即反映在画布上；保存前不会影响已有运行。')));
 
   const actions = h('div', 'wf-actions');
   const remove = h('button', 'btn btn-quiet', t('删除节点'));
@@ -112,7 +101,6 @@ function renderContentSections(ctx, node) {
       field(
         t('任务说明'),
         textArea(node.description, (value) => updateNode({ description: value }), 7),
-        t('这是执行者真正看到的指令。可以用 {{参数名}} 引用启动参数。'),
       ),
     );
   }
@@ -136,7 +124,6 @@ function renderContentSections(ctx, node) {
           (input) => updateNode({ condition: { ...(node.condition || {}), value: input } }),
           { placeholder: t('要匹配的文字') },
         ),
-        t('只看上游任务的输出文本，不读文件。'),
       ),
     );
     const source = nodeById(node.dependencies?.[0]);
@@ -167,7 +154,6 @@ function renderContentSections(ctx, node) {
               { rerender: true },
             ),
         ),
-        t('决定下游什么时候开始；被条件跳过的分支不算成功。'),
       ),
     );
     if (node.joinMode === 'quorum') {
@@ -182,7 +168,6 @@ function renderContentSections(ctx, node) {
               }),
             { min: 1, max: 32 },
           ),
-          t('不能超过上游数量，否则永远等不齐。'),
         ),
       );
     }
@@ -214,7 +199,6 @@ function renderContentSections(ctx, node) {
         selectOf(options, node.templateId || '', (value) =>
           updateNode({ templateId: value }, { rerender: true }),
         ),
-        t('启动前会把它的任务展开到这里；参数按名字沿用，只支持一层。'),
       ),
     );
   }
@@ -230,7 +214,6 @@ function renderExecutionSections(ctx, node, section) {
       field(
         t('文件'),
         textArea(listToText(node.files), (value) => updateNode({ files: linesOf(value) }), 5),
-        t('一行一个，相对运行目录。'),
       ),
     );
   }
@@ -243,7 +226,6 @@ function renderExecutionSections(ctx, node, section) {
         selectOf(harnessOptions(node.assignedHarness), node.assignedHarness || '', (value) =>
           updateNode({ assignedHarness: value || null }, { rerender: true }),
         ),
-        node.kind === 'verify' ? t('验证者最好不是执行者本人。') : '',
       ),
     );
   }
@@ -264,7 +246,6 @@ function renderExecutionSections(ctx, node, section) {
             }),
           { min: 1, max: 5 },
         ),
-        t('含第一次。失败后换备用执行者再试。'),
       ),
     );
     inspector.append(
@@ -295,7 +276,6 @@ function renderExecutionSections(ctx, node, section) {
     safeBox.addEventListener('change', () => updateNode({ recoverySafe: safeBox.checked }));
     safeLabel.append(safeBox, h('span', '', t('可安全重跑（崩溃恢复时自动重试）')));
     inspector.append(safeLabel);
-    inspector.append(h('p', 'wf-hint', t('只读或天然幂等的步骤才勾。没勾的步骤在中断后需要人确认。')));
   }
 
   if (node.kind === 'agent' || node.kind === 'verify') {
@@ -313,7 +293,6 @@ function renderExecutionSections(ctx, node, section) {
             }),
           { min: 0, max: 3 },
         ),
-        t('0 表示不改，直接接受第一次结果。'),
       ),
     );
   }
@@ -328,7 +307,6 @@ function renderExecutionSections(ctx, node, section) {
           (value) => updateNode({ expectedOutput: linesOf(value) }),
           3,
         ),
-        t('一行一个。留空表示不约定文件名。'),
       ),
     );
     inspector.append(
@@ -339,7 +317,6 @@ function renderExecutionSections(ctx, node, section) {
           (value) => updateNode({ inputArtifacts: linesOf(value) }),
           3,
         ),
-        t('会写进任务说明；文件节点的清单也会自动并进来。'),
       ),
     );
   }
@@ -501,7 +478,6 @@ export function createInspectorPanel(ctx) {
     const target = nodeById(to);
     dom.inspector.append(h('h3', '', t('连线')));
     dom.inspector.append(h('p', 'wf-hint', `${source?.title || from} → ${target?.title || to}`));
-    dom.inspector.append(h('p', 'wf-hint', t('删除这条连线不会删除节点。')));
     const actions = h('div', 'wf-actions');
     const remove = h('button', 'btn btn-quiet', t('删除连线'));
     remove.type = 'button';
