@@ -230,6 +230,20 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   const inspectorText = await page.locator('#wf-inspector').innerText();
   assert.match(inspectorText, /这个节点做什么/, '说明卡应渲染');
   assert.match(inspectorText, /汇合|全部|上游/, '汇合节点应说明判定方式');
+  // 删除节点是面板里唯一的危险动作：实心警示按钮并占满整行，不能只是普通安静按钮。
+  const deleteNode = page.locator('#wf-inspector .wf-actions .btn-danger');
+  assert.equal(await deleteNode.count(), 1, '节点面板应有醒目的删除节点按钮');
+  assert.match(await deleteNode.innerText(), /删除节点/);
+  const actionBox = await page.locator('#wf-inspector .wf-actions').boundingBox();
+  const deleteBox = await deleteNode.boundingBox();
+  assert.ok(
+    actionBox && deleteBox && deleteBox.width >= actionBox.width - 1,
+    `删除节点按钮应占满整行：${JSON.stringify({ actionBox, deleteBox })}`,
+  );
+  const restingBg = await deleteNode.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await deleteNode.hover();
+  const hoveredBg = await deleteNode.evaluate((el) => getComputedStyle(el).backgroundColor);
+  assert.equal(hoveredBg, restingBg, '悬停删除节点时仍应保持警示色背景，不能被普通按钮灰底覆盖');
   const canvasBox = await page.locator('#wf-canvas').boundingBox();
   const nodeBoxes = await page
     .locator('.wf-node')
@@ -1112,10 +1126,12 @@ async function runGuideQuickStart(page, configStore, work) {
   await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
   assert.equal(await page.locator('#onboard, #onboard-card, #onboard-reopen').count(), 0);
 
-  // 从品牌行的圆圈问号打开指南，跳到整合后的第 3 步「准备第一次运行」。
+  // 从品牌行的圆圈问号打开指南，翻到整合后的第 3 步「准备第一次运行」。
   await page.click('#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#help-onboard');
+  assert.equal(await page.locator('#help-onboard, #help-settings').count(), 0);
+  await page.click('#tour-next');
+  await page.click('#tour-next');
   assert.match(await page.locator('#tour-progress').innerText(), /第 3 \/ 11 步/);
   assert.equal(await page.locator('#tour-cwd').inputValue(), work);
   assert.match(await page.locator('#tour-harness-list').innerText(), /workbuddy/);
@@ -1137,7 +1153,8 @@ async function runGuideQuickStart(page, configStore, work) {
   // 再打开指南时，第 3 步沿用现有设置（便于复看与修改）。
   await page.click('#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#help-onboard');
+  await page.click('#tour-next');
+  await page.click('#tour-next');
   assert.equal(await page.locator('#tour-cwd').inputValue(), work);
   assert.equal(await page.locator('input[name="tour-sandbox"]:checked').inputValue(), 'prefer');
   await page.keyboard.press('Escape');
@@ -1243,12 +1260,18 @@ test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已�
   assert.ok(created, '示例应建成一份真模板');
   assert.equal(core.workflows.get(created.id).graph.tasks.length, 4);
 
-  // 使用指南（原帮助）：F1 打开，蒙版分步；能逐步推进，也能直接跳到设置。
+  // 使用指南（原帮助）：F1 打开，蒙版分步；底部只保留上一步 / 下一步，不再有快捷入口。
   await page.keyboard.press('F1');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   assert.match(await page.locator('#help-dialog').innerText(), /欢迎使用 icolink/);
   assert.equal(await page.locator('#help-dialog .tour-step:not([hidden])').count(), 1);
   assert.match(await page.locator('#tour-progress').innerText(), /第 1 \/ 11 步/);
+  assert.equal(await page.locator('#help-onboard, #help-settings').count(), 0);
+  assert.equal(
+    /快速开始|打开设置/.test(await page.locator('#help-dialog .tour-foot').innerText()),
+    false,
+    '指南底部不应再有快速开始 / 打开设置',
+  );
   await page.click('#tour-next');
   assert.match(await page.locator('#help-dialog').innerText(), /三个词/);
   assert.match(await page.locator('#tour-progress').innerText(), /第 2 \/ 11 步/);
@@ -1261,11 +1284,8 @@ test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已�
     await page.locator('#help-dialog').innerText(),
     /测试只校验，不会创建运行，也不占去重与限频窗口/,
   );
-  await page.click('#help-settings');
-  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
-  assert.equal(await page.locator('#help-dialog[open]').count(), 0);
   await page.keyboard.press('Escape');
-  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open, null, {
+  await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open, null, {
     timeout: 5_000,
   });
 
@@ -1333,7 +1353,8 @@ test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已�
 
   await page.keyboard.press('F1');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#help-onboard');
+  await page.click('#tour-next');
+  await page.click('#tour-next');
   const quickEn = await page.locator('#help-dialog').innerText();
   assert.equal(/[\u4e00-\u9fff]/.test(quickEn), false, `快速开始步骤仍有中文：${quickEn}`);
   await page.keyboard.press('Escape');
@@ -8738,7 +8759,7 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   assertTourApart(state, '第 8 步');
 
   // 第 3 步内嵌快速开始：面板本身就是卡片，退回居中；蒙版不能挡住卡片里的按钮。
-  await page.click('#help-onboard');
+  for (let index = 0; index < 5; index += 1) await page.click('#tour-prev');
   await wait(80);
   state = await tourSnapshot(page, null);
   assert.equal(state.step, 3);

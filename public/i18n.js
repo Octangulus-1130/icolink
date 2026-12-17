@@ -1724,7 +1724,6 @@ const EN = {
   '授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。':
     "Allowed directories limit the start location, not file access; with the sandbox off, CLIs inherit the current user's permissions. For untrusted agents, use a restricted account or a VM.",
   重新打开快速开始: 'Reopen quick start',
-  打开设置: 'Open settings',
   键盘: 'Keyboard',
   'Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。':
     'Enter sends, Shift + Enter adds a line; Cmd/Ctrl + Enter also sends.',

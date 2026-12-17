@@ -85,7 +85,7 @@ function renderNodePanel(ctx, node) {
   renderExecutionSections(ctx, node, section);
 
   const actions = h('div', 'wf-actions');
-  const remove = h('button', 'btn btn-quiet', t('删除节点'));
+  const remove = h('button', 'btn btn-danger', t('删除节点'));
   remove.type = 'button';
   remove.addEventListener('click', () => removeNode(node));
   actions.append(remove);
@@ -479,7 +479,7 @@ export function createInspectorPanel(ctx) {
     dom.inspector.append(h('h3', '', t('连线')));
     dom.inspector.append(h('p', 'wf-hint', `${source?.title || from} → ${target?.title || to}`));
     const actions = h('div', 'wf-actions');
-    const remove = h('button', 'btn btn-quiet', t('删除连线'));
+    const remove = h('button', 'btn btn-danger', t('删除连线'));
     remove.type = 'button';
     remove.addEventListener('click', () => {
       pushHistory();

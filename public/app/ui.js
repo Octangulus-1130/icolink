@@ -210,8 +210,6 @@ export const ui = {
   openHelp: document.getElementById('open-help'),
   helpDialog: document.getElementById('help-dialog'),
   helpClose: document.getElementById('help-close'),
-  helpOnboard: document.getElementById('help-onboard'),
-  helpSettings: document.getElementById('help-settings'),
   tourPrev: document.getElementById('tour-prev'),
   tourNext: document.getElementById('tour-next'),
   tourDone: document.getElementById('tour-done'),

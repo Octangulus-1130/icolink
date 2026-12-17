@@ -384,7 +384,6 @@ function createSessionControllers() {
     renderHarnesses: sessionList.renderHarnesses,
     pruneSelection: sessionList.pruneSelection,
     hideSheet,
-    openSettings: () => settingsController.open(),
   });
   guideController.bind();
 }

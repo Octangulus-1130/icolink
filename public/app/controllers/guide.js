@@ -686,15 +686,6 @@ function bindGuide() {
     renderTourStep();
   });
   ui.tourDone?.addEventListener('click', closeGuide);
-  ui.helpOnboard?.addEventListener('click', () => {
-    // 「快速开始」现在是指南里的第 3 步。
-    tourState.step = 3;
-    renderTourStep();
-  });
-  ui.helpSettings?.addEventListener('click', () => {
-    closeGuide();
-    deps.openSettings();
-  });
 
   ui.tourCwd?.addEventListener('input', renderQuickCwdNote);
   ui.tourDefaultCwd?.addEventListener('click', () => {

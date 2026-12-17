@@ -579,7 +579,8 @@ async function main() {
       // 使用指南第 3 步：整合后的快速开始面板（宽屏与窄屏）。
       await page.keyboard.press('F1');
       await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-      await page.click('#help-onboard');
+      await page.click('#tour-next');
+      await page.click('#tour-next');
       await shoot(page, `${scheme}-help-quick`);
       await page.setViewportSize({ width: 390, height: 844 });
       await shoot(page, `${scheme}-help-quick-390`);
@@ -833,7 +834,8 @@ async function captureEnglish(browser, server, token) {
 
   await en.keyboard.press('F1');
   await en.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await en.click('#help-onboard');
+  await en.click('#tour-next');
+  await en.click('#tour-next');
   await shoot(en, 'en-help-quick');
   await en.keyboard.press('Escape');
   console.log('完成 en');

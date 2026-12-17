@@ -4661,6 +4661,11 @@ body.is-maximized #win-max .ico-restore {
   gap: var(--space-2);
   margin-top: 12px;
 }
+/* 删除节点 / 删除连线是属性面板里唯一的危险动作：实心警示色并占满整行，
+   不再和普通安静按钮混在一起。 */
+.wf-inspector .wf-actions .btn-danger {
+  flex: 1 1 auto;
+}
 .wf-inspector .wf-section {
   margin-top: 16px;
   padding-top: 12px;
@@ -6262,7 +6267,15 @@ body[data-view='triggers'] .toolbar {
   color: var(--on-status);
 }
 .btn-danger:hover:not(:disabled) {
+  /* 必须重新声明背景与边框：.btn:hover 的特指度是 (0,3,0)，不写回来会把
+     警示底色覆盖成普通悬停灰底，深色主题下文字直接看不见。 */
+  background: var(--err);
+  border-color: var(--err);
   filter: brightness(1.06);
+}
+.btn-danger:active:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 88%, var(--content) 12%);
+  border-color: var(--err);
 }
 .btn-danger:disabled {
   background: color-mix(in srgb, var(--err) 8%, var(--surface));
@@ -7145,10 +7158,6 @@ body.is-app .wf-head {
   background: var(--surface-2);
 }
 
-.tour-foot-gap {
-  flex: 1 1 auto;
-}
-
 @media (max-width: 560px) {
   .tour-dialog {
     width: calc(100vw - 16px);
@@ -7169,9 +7178,6 @@ body.is-app .wf-head {
   }
   .tour-foot {
     padding: 12px 14px;
-  }
-  .tour-foot-gap {
-    flex-basis: 100%;
   }
 }
 
