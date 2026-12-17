@@ -62,6 +62,18 @@ function stage(dir, files) {
 }
 
 function buildInstaller(ctx, staging, version, out) {
+  const defines = [
+    '--define',
+    `REG_ROOT=${ctx.regRoot}`,
+    '--define',
+    `UNINST_KEY=${ctx.regUninst}`,
+    '--define',
+    `EXE_NAME=${EXE}`,
+  ];
+  // 默认配置（不传 SHORTCUT_ROOT）走真实桌面/开始菜单分支；演练传入临时目录。
+  if (ctx.shortcutRoot) {
+    defines.push('--define', `SHORTCUT_ROOT=${ctx.shortcutRoot}`);
+  }
   const result = spawnSync(
     process.execPath,
     [
@@ -72,15 +84,7 @@ function buildInstaller(ctx, staging, version, out) {
       out,
       '--version',
       version,
-      '--define',
-      `REG_ROOT=${ctx.regRoot}`,
-      '--define',
-      `UNINST_KEY=${ctx.regUninst}`,
-      '--define',
-      `EXE_NAME=${EXE}`,
-      // 快捷方式写进演练临时目录，不碰演练机真正的桌面与开始菜单。
-      '--define',
-      `SHORTCUT_ROOT=${ctx.shortcutRoot}`,
+      ...defines,
     ],
     { encoding: 'utf8' },
   );
@@ -199,4 +203,28 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
     true,
     '卸载后开始菜单快捷方式目录应删除',
   );
+});
+
+test('安装器默认配置（真实桌面与开始菜单）能编译', { skip, timeout: 120_000 }, (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-installer-default-'));
+  const staging = path.join(base, 'staging');
+  const out = path.join(base, 'setup.exe');
+  const key = `icolink-test-default-${process.pid}-${Date.now()}`;
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+
+  stage(staging, {
+    [EXE]: 'dummy exe',
+    'resources/app/package.json': '{"name":"icolink","version":"1.0.0-test"}',
+  });
+  // 不传 SHORTCUT_ROOT：必须能编译出写真实桌面/开始菜单的那一分支。
+  buildInstaller(
+    {
+      regRoot: `Software\\${key}`,
+      regUninst: `Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${key}`,
+    },
+    staging,
+    '1.0.0-test',
+    out,
+  );
+  assert.equal(fs.existsSync(out), true, '默认配置应当编译出安装包');
 });

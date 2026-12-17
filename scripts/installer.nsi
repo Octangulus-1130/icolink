@@ -73,6 +73,10 @@ BrandingText "icolink"
 
 Var ExistingVersion
 Var Running
+; 快捷方式落点。不能把 ${SHORTCUT_ROOT} 直接拼进 CreateDirectory：默认为空时
+; 会展开成 "\Desktop" 这种相对路径，makensis 直接拒编。统一先落到变量里。
+Var ShortcutDesktop
+Var ShortcutPrograms
 
 Function .onInit
   ReadRegStr $ExistingVersion HKCU "${UNINST_KEY}" "DisplayVersion"
@@ -185,23 +189,20 @@ Section "icolink" SecMain
   ; 演练用 SHORTCUT_ROOT 把落点换到临时目录，不去碰真实的桌面与开始菜单。
   ${If} "${SHORTCUT_ROOT}" == ""
     SetShellVarContext current
-    Delete "$DESKTOP\icolink.lnk"
-    Delete "$SMPROGRAMS\icolink\icolink.lnk"
-    Delete "$SMPROGRAMS\icolink\卸载 icolink.lnk"
-    CreateDirectory "$SMPROGRAMS\icolink"
-    CreateShortcut "$SMPROGRAMS\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
-    CreateShortcut "$SMPROGRAMS\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
-    CreateShortcut "$DESKTOP\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+    StrCpy $ShortcutDesktop "$DESKTOP"
+    StrCpy $ShortcutPrograms "$SMPROGRAMS"
   ${Else}
-    Delete "${SHORTCUT_ROOT}\Desktop\icolink.lnk"
-    Delete "${SHORTCUT_ROOT}\Programs\icolink\icolink.lnk"
-    Delete "${SHORTCUT_ROOT}\Programs\icolink\卸载 icolink.lnk"
-    CreateDirectory "${SHORTCUT_ROOT}\Desktop"
-    CreateDirectory "${SHORTCUT_ROOT}\Programs\icolink"
-    CreateShortcut "${SHORTCUT_ROOT}\Programs\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
-    CreateShortcut "${SHORTCUT_ROOT}\Programs\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
-    CreateShortcut "${SHORTCUT_ROOT}\Desktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+    StrCpy $ShortcutDesktop "${SHORTCUT_ROOT}\Desktop"
+    StrCpy $ShortcutPrograms "${SHORTCUT_ROOT}\Programs"
   ${EndIf}
+  Delete "$ShortcutDesktop\icolink.lnk"
+  Delete "$ShortcutPrograms\icolink\icolink.lnk"
+  Delete "$ShortcutPrograms\icolink\卸载 icolink.lnk"
+  CreateDirectory "$ShortcutDesktop"
+  CreateDirectory "$ShortcutPrograms\icolink"
+  CreateShortcut "$ShortcutPrograms\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
+  CreateShortcut "$ShortcutPrograms\icolink\卸载 icolink.lnk" "$INSTDIR\uninstall.exe"
+  CreateShortcut "$ShortcutDesktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$INSTDIR\${EXE_NAME}" 0
 
   WriteRegStr HKCU "${REG_ROOT}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "icolink"
@@ -224,12 +225,14 @@ Section "Uninstall"
   Sleep 2000
   ; 快捷方式落点与安装时一致（演练时会落在 SHORTCUT_ROOT 下）。
   ${If} "${SHORTCUT_ROOT}" == ""
-    Delete "$DESKTOP\icolink.lnk"
-    RMDir /r "$SMPROGRAMS\icolink"
+    StrCpy $ShortcutDesktop "$DESKTOP"
+    StrCpy $ShortcutPrograms "$SMPROGRAMS"
   ${Else}
-    Delete "${SHORTCUT_ROOT}\Desktop\icolink.lnk"
-    RMDir /r "${SHORTCUT_ROOT}\Programs\icolink"
+    StrCpy $ShortcutDesktop "${SHORTCUT_ROOT}\Desktop"
+    StrCpy $ShortcutPrograms "${SHORTCUT_ROOT}\Programs"
   ${EndIf}
+  Delete "$ShortcutDesktop\icolink.lnk"
+  RMDir /r "$ShortcutPrograms\icolink"
 
   ; 静默卸载不弹窗，默认保留数据；交互式卸载才询问。
   IfSilent keepData
