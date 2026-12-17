@@ -2105,8 +2105,8 @@ const EN = {
   监听路径不可用: 'The watch path is unavailable',
 
   /* ── 使用指南（蒙版分步教程） ───────────────────────── */
-  '左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
-    'The round ? in the brand row at the top-left reopens this guide anytime; F1 or ? also works, and Esc closes it.',
+  '左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
+    'The ? icon in the brand row at the top-left reopens this guide anytime; F1 or ? also works, and Esc closes it.',
   准备第一次运行: 'Get ready for your first run',
   '在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。':
     'Set the run directory, harnesses, and safety boundary here, and pick a sample task. Finish and fill only writes the prompt into the composer; nothing starts until you press Send.',

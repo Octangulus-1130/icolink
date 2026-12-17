@@ -612,9 +612,9 @@ function openSettings(ctx) {
   // 每次打开都从「基础设置」开始：上次的搜索词不该继续过滤这一屏。
   if (ui.setAdvanced) ui.setAdvanced.checked = prefs.get(SETTINGS_ADVANCED_KEY, '0') === '1';
   if (ui.setSearch) ui.setSearch.value = '';
+  openSheet(ui.settingsDialog);
   applySettingsFilter(ctx, '');
   resetSettingsCategory(ctx);
-  openSheet(ui.settingsDialog);
   ui.setLocale.focus();
 }
 

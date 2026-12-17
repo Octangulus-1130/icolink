@@ -169,9 +169,9 @@
             <strong>icolink</strong>
             <span data-i18n="多 Harness 协作台">多 Harness 协作台</span>
           </div>
-          <!-- 使用指南入口：品牌行的圆圈问号，任何页面都可见；背景虚化、分步讲解。 -->
+          <!-- 使用指南入口：品牌行的问号图标，任何页面都可见；背景虚化、分步讲解。 -->
           <button
-            class="icon-btn help-round"
+            class="icon-btn"
             id="open-help"
             type="button"
             aria-label="使用指南（F1 或 ?）"
@@ -718,6 +718,18 @@
         >
           <div class="wf-shell">
             <header class="sheet-head wf-head">
+              <button
+                class="icon-btn nav-drawer-btn"
+                id="wf-sidebar"
+                type="button"
+                data-open-sidebar
+                aria-label="展开侧边栏"
+                title="展开侧边栏"
+                data-i18n-aria="展开侧边栏"
+                data-i18n-title="展开侧边栏"
+              >
+                <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
+              </button>
               <div class="sheet-head-text">
                 <h1 id="wf-title" data-i18n="工作流">工作流</h1>
                 <p class="sheet-sub" id="wf-sub"></p>
@@ -913,6 +925,18 @@
         >
           <div class="trg-pane">
             <header class="trg-head">
+              <button
+                class="icon-btn nav-drawer-btn"
+                id="trg-sidebar"
+                type="button"
+                data-open-sidebar
+                aria-label="展开侧边栏"
+                title="展开侧边栏"
+                data-i18n-aria="展开侧边栏"
+                data-i18n-title="展开侧边栏"
+              >
+                <svg class="ico" aria-hidden="true"><use href="#i-sidebar" /></svg>
+              </button>
               <div class="trg-head-text">
                 <h1 id="trg-title" data-i18n="触发器">触发器</h1>
                 <p class="trg-sub" id="trg-sub"></p>
@@ -1496,8 +1520,8 @@
                   >
                     中间是当前页面：会话页写指令、看运行；工作流页编排多步任务；触发器页配置自动运行。
                   </li>
-                  <li data-i18n="左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。">
-                    左上角品牌行的圆圈 ? 随时打开这份指南；F1 或 ? 也可以，Esc 关闭。
+                  <li data-i18n="左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。">
+                    左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。
                   </li>
                 </ul>
               </section>
@@ -1569,7 +1593,7 @@
                         用默认目录
                       </button>
                     </span>
-                    <small class="field-note" id="tour-cwd-note"></small>
+                    <small class="field-note" id="tour-cwd-note" aria-live="polite"></small>
                   </label>
                   <p
                     class="tour-setup-note"
@@ -1629,7 +1653,7 @@
                     <p class="tour-subhead" data-i18n="跑第一个任务">跑第一个任务</p>
                     <div class="onboard-samples" id="tour-samples"></div>
                   </div>
-                  <p class="field-note" id="tour-note"></p>
+                  <p class="field-note" id="tour-note" aria-live="polite"></p>
                   <div class="tour-step-actions">
                     <button class="btn btn-primary" id="tour-apply" type="button" data-i18n="完成并填入任务">
                       完成并填入任务

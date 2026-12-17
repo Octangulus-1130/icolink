@@ -334,15 +334,51 @@ function ensureToastHost() {
   return toastHost;
 }
 
+/**
+ * 提示条放哪一层：
+ * - 有模态弹窗时，放进弹窗内容区、页脚上方（随弹窗一起处于 top layer）。
+ *   否则提示条留在 body 里会被遮罩与弹窗压在下面——弹窗内保存/读取失败时
+ *   界面亮了红框却整条不可见。
+ * - 没有弹窗时固定在视口右上，但下沿按当前工具栏实际高度让位：运行中顶栏
+ *   会多出一两行进度/预算，写死 52px 会压住「停止 / 更多」。
+ */
+function placeToastHost(host) {
+  if (!host) return;
+  const dialogInner = document.querySelector('dialog[open] .sheet-inner');
+  if (dialogInner) {
+    host.classList.add('is-in-dialog');
+    const foot = dialogInner.querySelector(':scope > .sheet-foot');
+    if (host.parentElement !== dialogInner || (foot && host.nextElementSibling !== foot)) {
+      if (foot) dialogInner.insertBefore(host, foot);
+      else dialogInner.append(host);
+    }
+    return;
+  }
+  host.classList.remove('is-in-dialog');
+  if (host.parentElement !== document.body) document.body.append(host);
+  const toolbar = document.querySelector('.toolbar');
+  const view = document.body.dataset.view || 'sessions';
+  const toolbarRect = toolbar && view === 'sessions' ? toolbar.getBoundingClientRect() : null;
+  const hostTop = toolbarRect && toolbarRect.height > 4 ? Math.ceil(toolbarRect.bottom) + 10 : 60;
+  host.style.setProperty('--toasts-top', `${hostTop}px`);
+  const win = document.getElementById('window');
+  const winRect = win?.getBoundingClientRect();
+  const right =
+    winRect && winRect.width ? Math.max(10, Math.round(window.innerWidth - winRect.right) + 14) : 18;
+  host.style.setProperty('--toasts-right', `${right}px`);
+}
+
 function toast(message, tone = 'info') {
   const text = String(message || '').trim();
   if (!text) return;
+  const host = ensureToastHost();
+  placeToastHost(host);
   const node = elem('div', 'toast', text);
   if (tone === 'error') {
     node.classList.add('is-error');
     node.setAttribute('role', 'alert');
   }
-  ensureToastHost().append(node);
+  host.append(node);
   const timer = window.setTimeout(() => node.remove(), tone === 'error' ? 6000 : 3200);
   node.addEventListener('click', () => {
     window.clearTimeout(timer);

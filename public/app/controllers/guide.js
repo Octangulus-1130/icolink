@@ -1,5 +1,5 @@
 /* icolink · 使用指南（原帮助 + 快速开始）
-   蒙版虚化背景的分步教程：10 步讲页面与边界，第 3 步内嵌原快速开始的配置面板
+   蒙版虚化背景的分步教程：11 步讲页面与边界，第 3 步内嵌原快速开始的配置面板
    （运行目录 / 执行者 / 安全边界 / 示例任务），不再保留独立的帮助与快速开始对话框。 */
 
 import { t } from '../../i18n.js';
@@ -65,7 +65,7 @@ const QUICK_SAMPLES = [
 ];
 
 const tourState = { step: 1 };
-const quickState = { sandboxMode: 'off', sample: 'explore' };
+const quickState = { sandboxMode: 'off', sample: 'explore', applying: false };
 
 function quickSamples() {
   return QUICK_SAMPLES.map((item) => ({
@@ -86,6 +86,20 @@ function tourSteps() {
   return [...(ui.helpDialog?.querySelectorAll('.tour-step') || [])];
 }
 
+function syncTourControls() {
+  const total = tourSteps().length;
+  const busy = quickState.applying;
+  if (ui.tourPrev) ui.tourPrev.disabled = busy || tourState.step === 1;
+  if (ui.tourNext) {
+    ui.tourNext.disabled = busy;
+    ui.tourNext.hidden = tourState.step === total;
+  }
+  if (ui.tourDone) {
+    ui.tourDone.disabled = busy;
+    ui.tourDone.hidden = tourState.step !== total;
+  }
+}
+
 function renderTourStep() {
   const steps = tourSteps();
   if (!steps.length) return;
@@ -100,9 +114,7 @@ function renderTourStep() {
       total,
     });
   }
-  if (ui.tourPrev) ui.tourPrev.disabled = tourState.step === 1;
-  if (ui.tourNext) ui.tourNext.hidden = tourState.step === total;
-  if (ui.tourDone) ui.tourDone.hidden = tourState.step !== total;
+  syncTourControls();
   const body = document.getElementById('tour-body');
   if (body) body.scrollTop = 0;
 }
@@ -249,6 +261,7 @@ function applyQuickSample(sample) {
 }
 
 async function finishQuick() {
+  if (quickState.applying) return false;
   const cwd = String(ui.tourCwd?.value || '').trim();
   const roots = [...quickRoots()];
   const { nextRoots, tooMany } = quickRootsWith(cwd, roots);
@@ -258,7 +271,9 @@ async function finishQuick() {
   }
   const patch = quickSettingsPatch(roots, nextRoots);
 
+  quickState.applying = true;
   ui.tourApply.disabled = true;
+  syncTourControls();
   if (ui.tourNote) ui.tourNote.textContent = '';
   try {
     if (Object.keys(patch).length) {
@@ -288,7 +303,9 @@ async function finishQuick() {
     if (ui.tourNote) ui.tourNote.textContent = errText(error);
     return false;
   } finally {
+    quickState.applying = false;
     ui.tourApply.disabled = false;
+    syncTourControls();
   }
 }
 
@@ -313,7 +330,7 @@ function isTypingTarget(target) {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented) return;
+  if (event.defaultPrevented || event.repeat) return;
   const asked = event.key === 'F1' || (event.key === '?' && !isTypingTarget(event.target));
   if (!asked) return;
   event.preventDefault();

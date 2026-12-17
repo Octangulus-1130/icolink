@@ -81,6 +81,9 @@ function resetStage() {
 
   ui.channels.replaceChildren();
   ui.channels.hidden = true;
+  // 舞台现在自身可滚动（矮窗口下概况+tabs 可能高于可视区）：换会话、
+  // 打开另一条历史时必须回到顶部，否则新会话一进来就停在中段甚至空白处。
+  if (ui.stage) ui.stage.scrollTop = 0;
   // 任务/时间线跟着这一次运行走：换会话就收起来，别把上一份图留在台上。
   state.runView = 'chat';
   if (ui.runViews) ui.runViews.hidden = true;

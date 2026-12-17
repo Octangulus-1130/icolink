@@ -7513,6 +7513,28 @@ test('UI 冒烟：Harness 详情——保存失败保留输入，密钥失败不
     null,
     { timeout: 5_000 },
   );
+  // 弹窗内触发的提示条必须随弹窗处于顶层且可见：此前 .toasts 留在 body 里，
+  // 被模态遮罩与弹窗压在下面，界面上只看得到「未配置」却看不到失败原因。
+  const modalToast = await page.evaluate(() => {
+    const host = document.querySelector('.toasts');
+    const toast = host?.querySelector('.toast:last-child');
+    const dialog = document.querySelector('#harness-dialog');
+    const inner = dialog?.querySelector('.sheet-inner');
+    if (!host || !toast || !dialog?.open || !inner) return null;
+    const foot = inner.querySelector('.sheet-foot')?.getBoundingClientRect();
+    const r = toast.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      insideDialog: host.parentElement === inner,
+      beforeFooter: !foot || r.bottom <= foot.top + 1,
+      hitOk: hit === toast || toast.contains(hit),
+    };
+  });
+  assert.deepEqual(
+    modalToast,
+    { insideDialog: true, beforeFooter: true, hitOk: true },
+    '弹窗内报错提示条应嵌在弹窗页脚上方并能被点到',
+  );
   assert.equal(await page.locator('.key-row .key-state').innerText(), '未配置');
   assert.equal(await page.locator('.key-actions button:not(.btn-quiet)').isDisabled(), false);
   secretFails = false;
@@ -7535,4 +7557,320 @@ test('UI 冒烟：Harness 详情——保存失败保留输入，密钥失败不
   assert.equal(await page.locator('#hd-command').inputValue(), 'workbuddy-next');
   await page.keyboard.press('Escape');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+function r4Run(dir) {
+  const baseAt = Date.parse('2026-12-10T00:00:00.000Z');
+  return makeMinimalRun(dir, {
+    outcome: 'partial',
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '分析',
+        attempt: 1,
+        durationMs: 800,
+        output: 'ok',
+      },
+      {
+        id: 's2',
+        taskId: 't2',
+        harnessId: 'workbuddy',
+        state: 'FAILED',
+        label: '实现',
+        attempt: 1,
+        error: '命令失败',
+        output: '',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '分析',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+        },
+        {
+          id: 't2',
+          title: '实现',
+          status: 'FAILED',
+          assignedHarness: 'workbuddy',
+          dependencies: ['t1'],
+          attempts: 1,
+          needsHuman: true,
+          artifacts: [],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: false,
+      progress: {},
+    },
+    events: Array.from({ length: 30 }, (_, index) => ({
+      seq: index + 1,
+      at: new Date(baseAt + index * 1000).toISOString(),
+      kind: 'step',
+      id: `e${index + 1}`,
+      name: `事件 ${index + 1}`,
+      harnessId: 'workbuddy',
+      state: 'RUNNING',
+      reason: '',
+    })),
+  });
+}
+
+async function startR4Page(t, viewport, { desktop = false } = {}) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r4-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, r4Run(dir), { workflows: seedTemplates(dir) });
+  const token = 'e2e-r4-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) return { skip: reason };
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  if (desktop) {
+    await page.route(/\/api\/detect$/, (route) => route.fulfill({ status: 200, json: { harnesses: [] } }));
+    await page.addInitScript(() => {
+      window.icolinkDesktop = {
+        minimize: () => {},
+        toggleMaximize: () => {},
+        close: () => {},
+        ready: () => {},
+        onMaximizedChange: () => () => {},
+        pickDirectory: async () => null,
+      };
+    });
+  }
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector(desktop ? '#win-controls:not([hidden])' : '#nav-sessions', {
+    timeout: 10_000,
+  });
+  return { page, errors };
+}
+
+test('UI 冒烟：布局回归——窄屏触发器/工作流侧栏入口与设置目录跳转（r4）', async (t) => {
+  const ready = await startR4Page(t, { width: 390, height: 844 });
+  if (ready.skip) {
+    skipWithoutBrowser(t, ready.skip);
+    return;
+  }
+  const { page: narrow, errors: narrowErrors } = ready;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await narrow.evaluate(() => document.querySelector('#nav-triggers')?.click());
+  await narrow.waitForSelector('#trg-form', { timeout: 5_000 });
+  await wait(280);
+  const trigMenu = await narrow.evaluate(() => {
+    const btn = document.getElementById('trg-sidebar');
+    const r = btn.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      visible: r.width > 0 && getComputedStyle(btn).display !== 'none',
+      hitOk: hit === btn || btn.contains(hit),
+    };
+  });
+  assert.deepEqual(trigMenu, { visible: true, hitOk: true }, '窄屏触发器页要露出侧栏入口');
+  await narrow.click('#trg-sidebar');
+  await wait(280);
+  assert.equal(
+    await narrow.evaluate(() => document.querySelector('.window').classList.contains('is-sidebar-collapsed')),
+    false,
+    '点触发器页头的侧栏入口应把侧栏展开',
+  );
+  await narrow.evaluate(() => document.querySelector('.scrim')?.click());
+  await wait(280);
+  await narrow.evaluate(() => document.querySelector('#nav-workflows')?.click());
+  await narrow.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+  await wait(280);
+  const wfMenu = await narrow.evaluate(() => {
+    const btn = document.getElementById('wf-sidebar');
+    const r = btn.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      visible: r.width > 0 && getComputedStyle(btn).display !== 'none',
+      hitOk: hit === btn || btn.contains(hit),
+    };
+  });
+  assert.deepEqual(wfMenu, { visible: true, hitOk: true }, '窄屏工作流页要露出侧栏入口');
+  await narrow.click('#wf-sidebar');
+  await wait(280);
+  assert.equal(
+    await narrow.evaluate(() => document.querySelector('.window').classList.contains('is-sidebar-collapsed')),
+    false,
+    '点工作流页头的侧栏入口应把侧栏展开',
+  );
+
+  // 窄屏设置目录换行成三行后，点目录跳转仍要把分类标题停在吸顶导航下方。
+  await narrow.setViewportSize({ width: 360, height: 800 });
+  await narrow.evaluate(() => document.querySelector('#open-settings')?.click());
+  await narrow.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await wait(320);
+  const jumps = await narrow.evaluate(async () => {
+    const nav = document.querySelector('#settings-nav');
+    const body = document.querySelector('#settings-dialog .sheet-body');
+    const out = [];
+    for (const btn of [...nav.querySelectorAll('[data-settings-jump]')]) {
+      if (btn.hidden) continue;
+      btn.click();
+      await new Promise((r) => setTimeout(r, 900));
+      const target = document.getElementById(btn.dataset.settingsJump);
+      if (!target) continue;
+      const navR = nav.getBoundingClientRect();
+      const tR = target.getBoundingClientRect();
+      out.push({
+        id: target.id,
+        cleared: tR.top >= navR.bottom - 2,
+        atBottom: Math.ceil(body.scrollTop + body.clientHeight) >= body.scrollHeight - 1,
+        active: nav.querySelector('.settings-nav-btn.is-current')?.dataset.settingsJump,
+      });
+    }
+    return out;
+  });
+  assert.ok(jumps.length >= 5, '设置目录应有可跳转分类');
+  for (const row of jumps) {
+    assert.ok(row.cleared || row.atBottom, `分类标题被吸顶目录压住：${JSON.stringify(row)}`);
+    assert.equal(row.active, row.id, `跳转后当前分类高亮应同步：${JSON.stringify(row)}`);
+  }
+  assert.deepEqual(narrowErrors, [], '窄屏页面不应有未捕获异常');
+});
+
+test('UI 冒烟：布局回归——960 桌面工作流工具条、运行舞台与提示条让位（r4）', async (t) => {
+  const ready = await startR4Page(t, { width: 960, height: 620 }, { desktop: true });
+  if (ready.skip) {
+    skipWithoutBrowser(t, ready.skip);
+    return;
+  }
+  const { page: desk, errors: deskErrors } = ready;
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  await desk.evaluate(() => document.querySelector('#nav-workflows')?.click());
+  await desk.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
+  await desk.evaluate(() => document.querySelector('.wf-template')?.click());
+  await desk.waitForSelector('.wf-node', { timeout: 10_000 });
+  await wait(320);
+  const toolbarFit = await desk.evaluate(() => {
+    const main = document.querySelector('.wf-main').getBoundingClientRect();
+    const toolbar = document.querySelector('.wf-toolbar');
+    const outside = [
+      '#wf-search',
+      '#wf-grid',
+      '#wf-layout',
+      '#wf-zoom-out',
+      '#wf-zoom-in',
+      '#wf-fit',
+      '#wf-fit-selection',
+      '#wf-inspector-toggle',
+    ]
+      .map((sel) => document.querySelector(sel))
+      .filter((el) => el && getComputedStyle(el).display !== 'none')
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left < main.left - 1 || r.right > main.right + 1;
+      }).length;
+    return { outside, overflow: toolbar.scrollWidth - toolbar.clientWidth };
+  });
+  assert.deepEqual(
+    toolbarFit,
+    { outside: 0, overflow: 0 },
+    '工作流工具条在 960px 桌面窗口不应溢出到检查器上',
+  );
+
+  await desk.evaluate(() => document.querySelector('#nav-sessions')?.click());
+  await desk.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await desk.evaluate(() => document.querySelector('#history-list .history')?.click());
+  await desk.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 }).catch(() => {});
+  await desk.evaluate(() => document.querySelector('button[data-run-view="timeline"]')?.click());
+  await wait(320);
+  const stageLayout = await desk.evaluate(() => {
+    const stage = document.querySelector('.stage');
+    const composer = document.querySelector('.composer').getBoundingClientRect();
+    const sr = stage.getBoundingClientRect();
+    const prompt = document.getElementById('prompt');
+    const pr = prompt.getBoundingClientRect();
+    const hit = document.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2);
+    return {
+      scrollable: getComputedStyle(stage).overflowY === 'auto',
+      stageBottom: Math.round(sr.bottom),
+      composerTop: Math.round(composer.top),
+      promptHit: hit === prompt || prompt.contains(hit),
+      canScroll: stage.scrollHeight > stage.clientHeight,
+    };
+  });
+  assert.equal(stageLayout.scrollable, true, '运行舞台应自己承担纵向滚动');
+  assert.ok(stageLayout.composerTop >= stageLayout.stageBottom - 1, '输入区应紧接舞台下沿，不和舞台内容重叠');
+  assert.equal(stageLayout.promptHit, true, '输入框不能被溢出的事件列表盖住');
+  assert.equal(stageLayout.canScroll, true, '这组夹具在 960×620 下应确实需要舞台滚动');
+
+  await desk.evaluate(() => {
+    document.querySelector('.stage').scrollTop = 180;
+  });
+  await desk.evaluate(() => document.querySelector('button[data-run-view="tasks"]')?.click());
+  await wait(220);
+  assert.equal(
+    await desk.evaluate(() => document.querySelector('.stage').scrollTop),
+    0,
+    '切换运行页签要回到舞台顶部',
+  );
+  await desk.evaluate(() => {
+    document.querySelector('.stage').scrollTop = 180;
+    document.querySelector('#new-btn')?.click();
+  });
+  await wait(220);
+  const afterNew = await desk.evaluate(() => ({
+    scroll: document.querySelector('.stage').scrollTop,
+    emptyHidden: document.getElementById('empty-state').hidden,
+  }));
+  assert.deepEqual(afterNew, { scroll: 0, emptyHidden: false }, '新建会话要把舞台滚回顶部并露出空状态');
+
+  // 运行中顶栏变高时，提示条应让到工具栏下方而不是压住「停止 / 更多」。
+  await desk.evaluate(() => document.querySelector('#history-list .history')?.click());
+  await desk.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 }).catch(() => {});
+  await wait(320);
+  await desk.evaluate(() => {
+    const progress = document.getElementById('run-progress');
+    if (progress) {
+      progress.textContent = '执行中 2 个节点 · 第 1 轮 · 后台还有 5 个在排队等待调度';
+      progress.hidden = false;
+    }
+    const note = document.getElementById('run-project-note');
+    if (note) {
+      note.textContent = '这个运行属于项目「示例项目」，当前选择的是另一个项目';
+      note.hidden = false;
+      note.style.whiteSpace = 'normal';
+    }
+    const budget = document.getElementById('budget-strip');
+    if (budget) {
+      budget.innerHTML =
+        '<span class="budget-chip">Token 已用 82%</span><span class="budget-chip">费用 已用 55%</span>';
+      budget.hidden = false;
+    }
+  });
+  await desk.evaluate(() => document.querySelector('#refresh-harness')?.click());
+  await desk.waitForSelector('.toasts .toast', { timeout: 5_000 });
+  await wait(280);
+  const toastTop = await desk.evaluate(() => {
+    const toolbar = document.querySelector('.toolbar').getBoundingClientRect();
+    const toast = document.querySelector('.toast');
+    const r = toast.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      toolbarBottom: Math.round(toolbar.bottom),
+      toastTop: Math.round(r.top),
+      hitOk: hit === toast || toast.contains(hit),
+    };
+  });
+  assert.ok(
+    toastTop.toastTop >= toastTop.toolbarBottom + 2 && toastTop.hitOk,
+    `运行中提示条压住了工具栏：${JSON.stringify(toastTop)}`,
+  );
+  assert.deepEqual(deskErrors, [], '桌面窗口页面不应有未捕获异常');
 });

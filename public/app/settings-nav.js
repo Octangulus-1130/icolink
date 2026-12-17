@@ -42,6 +42,24 @@ function syncCategoryVisibility(ctx) {
     const first = cats.find((cat) => !cat.hidden);
     if (first) setActiveSettingsCategory(ctx, first.id);
   }
+  syncNavHeight(ctx);
+}
+
+/**
+ * 把吸顶目录的实际高度写进 CSS 变量：目录在窄屏会换行（最高三行），
+ * 跳转用的 scroll-margin-top 与滚动高亮阈值都必须跟着长，不能写死 52/64px。
+ */
+function syncNavHeight(ctx) {
+  const { ui } = ctx;
+  const body = ui.settingsDialog?.querySelector('.sheet-body');
+  if (!body) return 0;
+  const open = Boolean(ui.settingsDialog?.open);
+  const height =
+    open && ui.settingsNav && !ui.settingsNav.hidden
+      ? Math.ceil(ui.settingsNav.getBoundingClientRect().height)
+      : 0;
+  body.style.setProperty('--settings-nav-h', `${height}px`);
+  return height;
 }
 
 /**
@@ -93,6 +111,7 @@ export function resetSettingsCategory(ctx) {
   if (first) setActiveSettingsCategory(ctx, first.id);
   const body = ui.settingsDialog?.querySelector('.sheet-body');
   if (body) body.scrollTop = 0;
+  syncNavHeight(ctx);
 }
 
 export function bindSettingsNav(ctx) {
@@ -123,12 +142,22 @@ export function bindSettingsNav(ctx) {
     target.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
   });
   const settingsBody = ui.settingsDialog?.querySelector('.sheet-body');
+  const updateNavHeight = () => syncNavHeight(ctx);
+  window.addEventListener('resize', updateNavHeight);
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(updateNavHeight);
+    if (ui.settingsNav) observer.observe(ui.settingsNav);
+    if (settingsBody) observer.observe(settingsBody);
+  }
+  ui.settingsDialog?.addEventListener('close', updateNavHeight);
   settingsBody?.addEventListener(
     'scroll',
     () => {
       if (Date.now() < jumpUntil) return;
       if (!ui.settingsDialog?.open || String(ui.setSearch?.value || '').trim()) return;
-      const top = settingsBody.getBoundingClientRect().top + 64;
+      const navHeight =
+        ui.settingsNav && !ui.settingsNav.hidden ? ui.settingsNav.getBoundingClientRect().height : 0;
+      const top = settingsBody.getBoundingClientRect().top + navHeight + 16;
       let active = null;
       for (const cat of ui.settingsForm?.querySelectorAll('.settings-cat') || []) {
         if (cat.hidden) continue;

@@ -721,6 +721,11 @@ function bindInteractionEvents() {
   }
   ui.hideSidebar.addEventListener('click', () => toggleSidebar());
   ui.showSidebar.addEventListener('click', () => toggleSidebar(false));
+  // 工作流 / 触发器在窄屏不显示公共工具栏，页头各有一个只在窄屏露面的
+  // 展开侧栏入口：否则侧栏自动收起后进得了这两页却出不去（也没法开指南）。
+  for (const button of document.querySelectorAll('[data-open-sidebar]')) {
+    button.addEventListener('click', () => toggleSidebar(false));
+  }
   ui.scrim.addEventListener('click', () => toggleSidebar(true));
 
   ui.refreshHarness.addEventListener('click', async () => {

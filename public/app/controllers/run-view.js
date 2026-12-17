@@ -308,17 +308,16 @@ function openQuality() {
   ui.qualityBody.replaceChildren(frag);
   openSheet(ui.qualityDialog);
 }
-
 /* ── 运行视图：对话 / 任务 / 时间线（C03-2） ─────────────── */
 
 function setRunView(view) {
   const next = ['chat', 'tasks', 'timeline'].includes(view) ? view : 'chat';
+  if (state.runView !== next && ui.stage) ui.stage.scrollTop = 0;
   state.runView = next;
   for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
-    const active = button.dataset.runView === next;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-selected', String(active));
-    button.tabIndex = active ? 0 : -1;
+    button.classList.toggle('is-active', button.dataset.runView === next);
+    button.setAttribute('aria-selected', String(button.dataset.runView === next));
+    button.tabIndex = button.dataset.runView === next ? 0 : -1;
   }
   const chat = next === 'chat';
   const hasSteps = Boolean(state.run?.steps?.length);
