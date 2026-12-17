@@ -1436,7 +1436,8 @@ export class Orchestrator {
           // 正文，从里面猜报错会把「报告里提到 429」当成限流。
           if (stream === 'err') stderrText = (stderrText + text).slice(-8000);
           this.store.appendOutput(runId, step.id, text, stream);
-          this.board?.append(runId, step.id, text, stream);
+          // 思考过程不进黑板：那是给人折叠看的推理，不是给其他参与者读的产出。
+          if (stream !== 'think') this.board?.append(runId, step.id, text, stream);
         },
         // 工具调用摘要（A-410 合流）：只对能给出结构化流的 Harness 有值，
         // 其余由子进程粒度的 agent.spawn / agent.stop 兜底。
@@ -1452,6 +1453,9 @@ export class Orchestrator {
       const stored = (this.store.get(runId)?.steps || []).find((item) => item.id === step.id);
       if (stored && !stored.output && result.output) {
         this.store.appendOutput(runId, step.id, result.output, 'out');
+      }
+      if (stored && !stored.thinking && result.thinking) {
+        this.store.appendOutput(runId, step.id, result.thinking, 'think');
       }
       return { result, stderrText };
     } finally {

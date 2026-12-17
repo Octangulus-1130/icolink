@@ -95,6 +95,20 @@ function createChannel(step) {
     },
     { passive: true },
   );
+
+  // 思考过程单独一块：默认折叠，折叠标题显示「正在思考」（结束后「已思考」），
+  // 点开看推理正文；正文 pre 永远只放真实回答，两者不混在一起。
+  const think = elem('details', 'ch-think');
+  think.hidden = true;
+  const thinkSummary = elem('summary');
+  const thinkDot = elem('span', 'think-dot');
+  thinkDot.setAttribute('aria-hidden', 'true');
+  const thinkLabel = elem('span', 'think-label', t('正在思考'));
+  thinkSummary.append(thinkDot, thinkLabel);
+  const thinkPre = elem('pre', 'think-pre');
+  think.append(thinkSummary, thinkPre);
+  body.append(think);
+
   const pre = elem('pre', 'is-placeholder', t('等待启动…'));
   pre.dataset.placeholder = '1';
   body.append(pre);
@@ -120,6 +134,9 @@ function createChannel(step) {
     sub,
     subTag,
     pre,
+    think,
+    thinkLabel,
+    thinkPre,
     duration,
     download,
     copy,
@@ -129,6 +146,9 @@ function createChannel(step) {
     error: null,
     chars: 0,
     trimmed: false,
+    // 思考过程的渲染字数单独计：正文上限与折叠区上限互不挤占。
+    thinkChars: 0,
+    thinkTrimmed: false,
   };
 }
 
@@ -162,12 +182,26 @@ function channelDurationText(step, key) {
 
 function channelPlaceholderText(step, key) {
   if (key === 'PENDING' || key === 'QUEUED') return t('等待启动…');
-  if (key === 'RUNNING' || key === 'RETRYING') return t('正在启动…');
+  if (key === 'RUNNING' || key === 'RETRYING') return t('正在思考…');
   if (key === 'FAILED' && step.reason === 'empty_output') return t('这个 Harness 没有返回内容。');
   if (key === 'FAILED') return t('没有拿到输出。');
   if (key === 'TIMED_OUT') return t('超时后被终止，没有留下完整输出。');
   if (key === 'CANCELLED') return t('已停止。');
   return '';
+}
+
+/** 折叠标题跟着阶段走：跑着显示「正在思考」，收尾后显示「已思考」。 */
+function thinkLabelText(channel) {
+  const tone = channel.root.dataset.state;
+  return tone === 'running' || tone === 'queued' ? t('正在思考') : t('已思考');
+}
+
+function syncThinking(channel, step, key) {
+  const hasThinking = channel.thinkChars > 0 || Number(step.thinkingLength) > 0;
+  channel.think.hidden = !hasThinking;
+  if (!hasThinking) return;
+  channel.thinkLabel.textContent = TERMINAL.has(key) ? t('已思考') : t('正在思考');
+  channel.think.dataset.state = TERMINAL.has(key) ? 'done' : 'running';
 }
 
 function channelErrorText(step, key) {
@@ -210,8 +244,18 @@ function syncChannel(step) {
 
   if (!channel.chars) {
     const placeholder = channelPlaceholderText(step, key);
-    if (placeholder) setPlaceholder(channel.pre, placeholder);
+    if (placeholder) {
+      setPlaceholder(channel.pre, placeholder);
+      // 运行中已经有思考内容时，正文区先不挂「正在思考…」的占位：
+      // 折叠块标题已经说明在看什么，等真开始写正文再显示。
+      channel.pre.hidden = channel.thinkChars > 0 && (key === 'RUNNING' || key === 'RETRYING');
+    } else {
+      channel.pre.hidden = false;
+    }
+  } else {
+    channel.pre.hidden = false;
   }
+  syncThinking(channel, step, key);
 
   const errorText = channelErrorText(step, key);
   if (errorText) showChannelError(channel, errorText);
@@ -262,15 +306,56 @@ function clearChannelError(channel) {
   channel.error = null;
 }
 
+function appendThinking(channel, text) {
+  if (!text) return;
+  channel.think.hidden = false;
+  channel.thinkLabel.textContent = thinkLabelText(channel);
+  channel.think.dataset.state = channel.thinkLabel.textContent === t('正在思考') ? 'running' : 'done';
+  // 思考内容来了：运行中的正文区先收起来（如果还挂着占位），避免两块都写
+  // 「正在思考」。终态（超时/失败/已停止）的占位是解释文案，不能被藏掉。
+  const tone = channel.root.dataset.state;
+  if (
+    !channel.chars &&
+    channel.pre.dataset.placeholder === '1' &&
+    (tone === 'running' || tone === 'queued')
+  ) {
+    channel.pre.hidden = true;
+  }
+  if (channel.thinkChars >= MAX_RENDER) return;
+
+  const room = MAX_RENDER - channel.thinkChars;
+  const slice = text.length > room ? text.slice(0, room) : text;
+  channel.thinkChars += slice.length;
+  channel.thinkPre.append(document.createTextNode(slice));
+  if (channel.thinkChars >= MAX_RENDER && !channel.thinkTrimmed) {
+    channel.thinkTrimmed = true;
+    channel.thinkPre.append(
+      document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`),
+    );
+  }
+  if (channel.follow.value) {
+    if (channel.raf) cancelAnimationFrame(channel.raf);
+    channel.raf = requestAnimationFrame(() => {
+      channel.raf = 0;
+      channel.body.scrollTop = channel.body.scrollHeight;
+    });
+  }
+}
+
 function appendChunk(stepId, text, stream) {
   const channel = state.channels.get(stepId);
   if (!channel || !text) return;
+  if (stream === 'think') {
+    appendThinking(channel, text);
+    return;
+  }
   if (stream === 'sub') channel.subTag.hidden = false;
   if (channel.pre.dataset.placeholder === '1') {
     channel.pre.textContent = '';
     channel.pre.classList.remove('is-placeholder');
     delete channel.pre.dataset.placeholder;
   }
+  channel.pre.hidden = false;
   if (channel.chars >= MAX_RENDER) return;
 
   const room = MAX_RENDER - channel.chars;
@@ -297,18 +382,36 @@ function appendChunk(stepId, text, stream) {
   channel.download.disabled = false;
 }
 
-function replaceChannelText(stepId, text) {
+function replaceChannelText(stepId, text, stream = 'out') {
   const channel = state.channels.get(stepId);
   if (!channel) return;
+  if (stream === 'think') {
+    channel.thinkPre.textContent = '';
+    channel.thinkChars = 0;
+    channel.thinkTrimmed = false;
+    appendThinking(channel, text || '');
+    return;
+  }
   channel.pre.textContent = '';
   channel.pre.classList.remove('is-placeholder');
   delete channel.pre.dataset.placeholder;
+  channel.pre.hidden = false;
   channel.chars = 0;
   channel.trimmed = false;
   appendChunk(stepId, text || '');
 }
 
 /* ── 舞台：汇总 ─────────────────────────────────────────── */
+
+/** 汇总者的思考折叠区：内容来自 think 片段或历史快照，不和结论正文混在一起。 */
+function syncSynthThinking(item, done) {
+  if (!ui.synthThink) return;
+  const hasThinking = (state.synth?.thinkChars || 0) > 0 || Number(item.thinkingLength) > 0;
+  ui.synthThink.hidden = !hasThinking;
+  if (!hasThinking) return;
+  ui.synthThinkLabel.textContent = done ? t('已思考') : t('正在思考');
+  ui.synthThink.dataset.state = done ? 'done' : 'running';
+}
 
 function syncSynthesis(run) {
   const item = run.synthesis;
@@ -321,9 +424,15 @@ function syncSynthesis(run) {
   // 汇总换人重试时会换一个新的 synthesis id。输出缓冲必须跟着清空：
   // 否则上一个 Harness 半途留下的残字会粘在新结论的最前面，读起来像同一段。
   if (!state.synth || state.synth.id !== item.id) {
-    state.synth = { id: item.id, chars: 0, placeholder: true };
+    state.synth = { id: item.id, chars: 0, placeholder: true, thinkChars: 0, thinkTrimmed: false };
     ui.synthBody.textContent = t('正在整理…');
     ui.synthBody.classList.add('is-placeholder');
+    if (ui.synthThink) {
+      ui.synthThink.hidden = true;
+      ui.synthThink.open = false;
+      ui.synthThinkPre.textContent = '';
+      ui.synthThinkLabel.textContent = t('正在思考');
+    }
   }
 
   const bits = [];
@@ -351,13 +460,47 @@ function syncSynthesis(run) {
   }
   if (item.error && item.state === 'COMPLETED') ui.synthMeta.textContent += ` · ${item.error}`;
   ui.copySynth.disabled = !state.synth.chars;
+  // 汇总者自己也可能有思考过程：和正文分开折叠展示，不混进最终结论。
+  syncSynthThinking(item, done);
 }
 
-function appendSynth(text) {
+function appendSynth(text, stream) {
   if (!text) return;
   // 带上当前这次汇总的 id：applyRun 一定先于第一段字符到达，所以这里读得到。
   // 有了 id，syncSynthesis 才能分辨「同一趟汇总的后续字符」和「换人重试的第一段字符」。
-  if (!state.synth) state.synth = { id: state.run?.synthesis?.id, chars: 0, placeholder: true };
+  if (!state.synth) {
+    state.synth = {
+      id: state.run?.synthesis?.id,
+      chars: 0,
+      placeholder: true,
+      thinkChars: 0,
+      thinkTrimmed: false,
+    };
+  }
+  if (stream === 'think') {
+    // 汇总的思考过程：单独折叠区，不写进 synthBody（结论）。
+    if (!ui.synthThink) return;
+    if (!state.synth.thinkChars) state.synth.thinkChars = 0;
+    ui.synthThink.hidden = false;
+    const done = TERMINAL.has(state.run?.synthesis?.state);
+    ui.synthThinkLabel.textContent = done ? t('已思考') : t('正在思考');
+    ui.synthThink.dataset.state = done ? 'done' : 'running';
+    if (state.synth.thinkChars >= MAX_RENDER) return;
+    const room = MAX_RENDER - state.synth.thinkChars;
+    const slice = text.length > room ? text.slice(0, room) : text;
+    state.synth.thinkChars += slice.length;
+    ui.synthThinkPre.append(document.createTextNode(slice));
+    if (state.synth.thinkChars >= MAX_RENDER && !state.synth.thinkTrimmed) {
+      state.synth.thinkTrimmed = true;
+      ui.synthThinkPre.append(
+        document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`),
+      );
+    }
+    if (ui.synthesis.open && ui.synthThink.open) {
+      ui.synthThinkPre.scrollTop = ui.synthThinkPre.scrollHeight;
+    }
+    return;
+  }
   if (state.synth.placeholder) {
     ui.synthBody.textContent = '';
     ui.synthBody.classList.remove('is-placeholder');

@@ -5,26 +5,20 @@
  * 这个模块只关心「这行 JSON 属于谁说的话」，不碰密钥。
  *
  * 输出契约：push(chunk) 返回 [{ stream, text }]，stream 为
- *   out —— 主代理正文
- *   sub —— 子代理（subagent）正文
+ *   out   —— 主代理正文
+ *   sub   —— 子代理（subagent）正文
+ *   think —— 模型的思考过程（thinking / reasoning），与正文分开落库与渲染
+ *   err   —— 非结构化 stderr 的诊断文字（仅 DSH 思考流解析器会产出）
  * 调用方把 stream 原样透传给 store，前端据此分栏渲染。
  */
 
 const MAX_LINE = 1_000_000;
 
-function textFromContent(content, visit = null) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const parts = [];
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    // 一次遍历同时取正文与工具事件：分两遍会让「文本块在前、工具块在后」
-    // 的消息被读两次，且顺序保证不了。
-    if (visit) visit(block);
-    if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text);
-    else if (block.type === 'content' && typeof block.text === 'string') parts.push(block.text);
-  }
-  return parts.join('');
+function pushSegment(list, stream, text) {
+  if (!text) return;
+  const last = list[list.length - 1];
+  if (last && last.stream === stream) last.text += text;
+  else list.push({ stream, text });
 }
 
 function createPlainParser() {
@@ -58,6 +52,28 @@ function createClaudeJsonParser({ onTool = null } = {}) {
   // tool_use → tool_result 配对。只记「已经结束」的调用：只有开始没有结果的
   // 那条，说明进程在中途没了，写进去就是一条永远不知道成败的记录。
   const pending = new Map();
+  // 开了 --include-partial-messages 的 CLI 会先逐块推 stream_event（text_delta /
+  // thinking_delta），消息结束时再补一条完整的 assistant。按消息 id + 内容种类记下
+  // 哪些已经实时发过，assistant 里就只补没发过的块（例如只出现在完整消息里的
+  // thinking），不然同一段正文/思考会被打两遍。只留最近的若干条，长会话不涨内存。
+  const streamed = new Map();
+  const MAX_STREAMED = 64;
+
+  function markStreamed(messageId, kind, stream = 'out') {
+    if (!messageId) return;
+    const entry = streamed.get(messageId) || {};
+    entry[kind] = true;
+    if (kind === 'text') entry.stream = stream;
+    streamed.delete(messageId);
+    streamed.set(messageId, entry);
+    while (streamed.size > MAX_STREAMED) {
+      streamed.delete(streamed.keys().next().value);
+    }
+  }
+
+  function wasStreamed(messageId, kind) {
+    return Boolean(messageId && streamed.get(messageId)?.[kind]);
+  }
 
   /** 工具事件是旁路：回调抛异常不能影响正文解析。 */
   function reportTool(info) {
@@ -94,6 +110,90 @@ function createClaudeJsonParser({ onTool = null } = {}) {
     }
   }
 
+  /** assistant / user 的 message.content：逐块收正文与思考，工具块交给 visitBlock。 */
+  function segmentsFromMessage(event) {
+    const message = event.message && typeof event.message === 'object' ? event.message : {};
+    const messageId = typeof message.id === 'string' ? message.id : '';
+    const stream = event.parent_tool_use_id ? 'sub' : 'out';
+    const content = message.content;
+    const segments = [];
+    if (typeof content === 'string') {
+      pushSegment(segments, stream, content);
+    } else if (Array.isArray(content)) {
+      // 一次遍历同时取正文与工具事件：分两遍会让「文本块在前、工具块在后」
+      // 的消息被读两次，且顺序保证不了。
+      for (const block of content) {
+        if (!block || typeof block !== 'object') continue;
+        visitBlock(block);
+        if (block.type === 'text' && typeof block.text === 'string') {
+          if (wasStreamed(messageId, 'text')) continue;
+          pushSegment(segments, stream, block.text);
+        } else if (block.type === 'content' && typeof block.text === 'string') {
+          if (wasStreamed(messageId, 'text')) continue;
+          pushSegment(segments, stream, block.text);
+        } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+          // thinking 块只出现在完整消息里时也要留下来，只是不能混进正文。
+          if (wasStreamed(messageId, 'thinking')) continue;
+          pushSegment(segments, 'think', block.thinking);
+        }
+      }
+    }
+    if (!segments.length) return [];
+    if (stream === 'out' && segments.some((item) => item.stream === 'out')) sawMainText = true;
+    // 正文沿用原来的约定：每个消息段落以换行收尾，连续消息不会粘成一行。
+    // 思考过程按原样保留（它只是折叠区里的文本，不该凭空插入段落分隔）。
+    return segments.map((item) =>
+      item.stream === 'think'
+        ? item
+        : { stream: item.stream, text: item.text.endsWith('\n') ? item.text : `${item.text}\n` },
+    );
+  }
+
+  /** 单个 stream_event 里值得转发的块：正文增量或思考增量（其余返回 null）。 */
+  function partialContent(inner) {
+    if (inner.type === 'content_block_delta') {
+      const delta = inner.delta || {};
+      if (delta.type === 'text_delta') return { kind: 'text', text: delta.text };
+      if (delta.type === 'thinking_delta') return { kind: 'thinking', text: delta.thinking };
+      return null;
+    }
+    if (inner.type === 'content_block_start') {
+      const block = inner.content_block || {};
+      if (block.type === 'text') return { kind: 'text', text: block.text };
+      if (block.type === 'thinking') return { kind: 'thinking', text: block.thinking };
+    }
+    return null;
+  }
+
+  /** --include-partial-messages 的逐块增量：只认文本与思考，其余事件忽略。 */
+  function segmentsFromPartial(event) {
+    const inner = event.event;
+    if (!inner || typeof inner !== 'object') return [];
+    const messageId = String(event._messageId || event.message_id || '');
+    const stream = event.parent_tool_use_id ? 'sub' : 'out';
+    if (inner.type === 'message_stop') {
+      // 增量流没有逐条消息的收尾换行；完整 assistant 又会被去重跳过，
+      // 不在这里补，工具调用前后的两段正文会粘成一行。按消息补一次换行。
+      const entry = messageId ? streamed.get(messageId) : null;
+      if (!entry) return [];
+      const segments = [];
+      if (entry.thinking) pushSegment(segments, 'think', '\n');
+      if (entry.text) pushSegment(segments, entry.stream || stream, '\n');
+      return segments;
+    }
+    const hit = partialContent(inner);
+    if (!hit || typeof hit.text !== 'string' || !hit.text) return [];
+    markStreamed(messageId, hit.kind, stream);
+    const segments = [];
+    if (hit.kind === 'thinking') {
+      pushSegment(segments, 'think', hit.text);
+      return segments;
+    }
+    pushSegment(segments, stream, hit.text);
+    if (stream === 'out') sawMainText = true;
+    return segments;
+  }
+
   function readLine(line) {
     const trimmed = line.trim();
     if (!trimmed) return [];
@@ -110,10 +210,11 @@ function createClaudeJsonParser({ onTool = null } = {}) {
     const stream = event.parent_tool_use_id ? 'sub' : 'out';
 
     if (event.type === 'assistant' || event.type === 'user') {
-      const text = textFromContent(event.message?.content, visitBlock);
-      if (!text) return [];
-      if (stream === 'out') sawMainText = true;
-      return [{ stream, text: text.endsWith('\n') ? text : `${text}\n` }];
+      return segmentsFromMessage(event);
+    }
+
+    if (event.type === 'stream_event') {
+      return segmentsFromPartial(event);
     }
 
     if (event.type === 'result') {
@@ -128,7 +229,7 @@ function createClaudeJsonParser({ onTool = null } = {}) {
       return [{ stream: 'out', text: text.endsWith('\n') ? text : `${text}\n` }];
     }
 
-    if (event.type === 'system' || event.type === 'stream_event' || event.type === 'rate_limit_event') {
+    if (event.type === 'system' || event.type === 'rate_limit_event') {
       return [];
     }
 
@@ -160,6 +261,117 @@ function createClaudeJsonParser({ onTool = null } = {}) {
       const line = rest;
       rest = '';
       return readLine(line);
+    },
+  };
+}
+
+/**
+ * DeepSeek Harness 的思考过程走 stderr，而不是 stdout。
+ *
+ * dsh-headless 每开始一段 reasoning 就写一行 `dsh: reasoning:`，随后把推理正文
+ * 直接流在 stderr 上；切到正文/工具调用时只补一个换行，没有单独的结束标记。
+ * 这个解析器把标记之后的内容归到 think 流（与真实回答分开），并把后面重复出现
+ * 的标记行吃掉；标记之前以及不构成标记的 stderr 诊断文字仍按 err 放行。
+ *
+ * 必须是有状态的：标记可能被拆在两个 chunk 里，思考文本本身也可能跨 chunk。
+ */
+export function createDshReasoningParser() {
+  const MARKER = 'dsh: reasoning:';
+  // DSH 的失败/鉴权/限流提示同样以 `dsh: ` 开头（如 `dsh: AUTH: ...`）：
+  // 它们是给用户和失败分类看的诊断，不是思考内容，不能吞进折叠区。
+  const DIAGNOSTIC = 'dsh: ';
+  let inThink = false;
+  let lineStart = true;
+  let pending = '';
+
+  /** 行首是否是完整的标记行（含它自己的换行）；是就吃掉并返回 true。 */
+  function consumeMarker() {
+    if (!lineStart || !pending.startsWith(MARKER)) return false;
+    const next = pending[MARKER.length];
+    if (next === undefined) return false;
+    if (next !== '\n' && next !== '\r') return false;
+    pending = pending.slice(MARKER.length).replace(/^\r?\n/, '');
+    lineStart = true;
+    return true;
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return [];
+      pending += chunk;
+      const out = [];
+      for (;;) {
+        if (!inThink) {
+          let entered = false;
+          for (;;) {
+            if (!pending) return out;
+            if (pending.length < MARKER.length && MARKER.startsWith(pending)) return out;
+            if (consumeMarker()) {
+              inThink = true;
+              entered = true;
+              break;
+            }
+            const nl = pending.indexOf('\n');
+            if (nl === -1) {
+              pushSegment(out, 'err', pending);
+              pending = '';
+              return out;
+            }
+            pushSegment(out, 'err', pending.slice(0, nl + 1));
+            pending = pending.slice(nl + 1);
+          }
+          if (entered) continue;
+          return out;
+        }
+        if (!pending) return out;
+        if (lineStart) {
+          // 行首可能是标记：先攒够整条标记再判断，别把 `dsh: rea` 当思考先发出去。
+          if (pending.length < MARKER.length && MARKER.startsWith(pending)) return out;
+          if (consumeMarker()) continue;
+          if (pending.startsWith(DIAGNOSTIC)) {
+            // 诊断行：结束思考区交回 err，之后若再出现 reasoning 标记会重新进入。
+            inThink = false;
+            lineStart = true;
+            continue;
+          }
+          const nl = pending.indexOf('\n');
+          if (nl === -1) {
+            pushSegment(out, 'think', pending);
+            pending = '';
+            lineStart = false;
+            return out;
+          }
+          pushSegment(out, 'think', pending.slice(0, nl + 1));
+          pending = pending.slice(nl + 1);
+          lineStart = true;
+          continue;
+        }
+        const nl = pending.indexOf('\n');
+        if (nl === -1) {
+          pushSegment(out, 'think', pending);
+          pending = '';
+          return out;
+        }
+        pushSegment(out, 'think', pending.slice(0, nl + 1));
+        pending = pending.slice(nl + 1);
+        lineStart = true;
+      }
+    },
+    flush() {
+      const out = [];
+      if (!pending) return out;
+      if (inThink) {
+        // 行首残留恰好是标记前缀：它是被截断的标记，不是思考内容。
+        const markerish = lineStart && MARKER.startsWith(pending);
+        if (!markerish) {
+          if (lineStart && pending.startsWith(DIAGNOSTIC)) pushSegment(out, 'err', pending);
+          else pushSegment(out, 'think', pending);
+        }
+      } else {
+        pushSegment(out, 'err', pending);
+      }
+      pending = '';
+      return out;
     },
   };
 }

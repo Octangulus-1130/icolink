@@ -64,7 +64,9 @@ export function createHarnessRoutes({ core, publicHarness, openLoginTerminal }) 
       const result = await core.config.selfCheckHarness(selfCheckMatch[1], {
         execute,
         cwd,
-        timeoutMs: 60_000,
+        // 自检是真实模型调用：思考型模型光是想「只回 OK」也可能要一两分钟，
+        // 60 秒会把仍正常的调用判成超时；给足时间，前端请求超时再比它长一点。
+        timeoutMs: 180_000,
       });
       if (!result) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
       sendJson(res, 200, result);

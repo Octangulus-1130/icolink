@@ -810,6 +810,9 @@ async function restoreActiveRun() {
     // 「没在跑」；adoptLiveRun 会补一次刷新，否则接回现场的头一秒发送按钮是亮的。
     sessionList.adoptLiveRun(active.id);
     for (const step of Array.isArray(data.run?.steps) ? data.run.steps : []) {
+      // 思考过程先回填：只回填正文的话，折叠块会因 thinkingLength>0 显示却点开是空的。
+      const think = (data.thinkingOutputs && data.thinkingOutputs[step.id]) || '';
+      if (think) channelsController.appendChunk(step.id, think, 'think');
       const text = (data.outputs && data.outputs[step.id]) || '';
       if (!text) continue;
       channelsController.replaceChannelText(step.id, text);
@@ -822,6 +825,7 @@ async function restoreActiveRun() {
         );
       }
     }
+    if (data.synthesisThinking) channelsController.appendSynth(data.synthesisThinking, 'think');
     if (data.synthesisOutput) {
       channelsController.appendSynth(data.synthesisOutput);
       ui.copySynth.disabled = false;

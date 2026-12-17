@@ -1565,10 +1565,14 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
       historyRuns: () => ({ runs: [], degraded: false, reason: '' }),
       subscribe: (id, send) => {
         if (id !== run.id) return () => {};
-        // 先推一段增量，再收尾。用定时器让这两帧真的走过 SSE 解析路径。
+        // 先推一段思考、再推正文、最后收尾。用定时器让这几帧真的走过 SSE 解析路径，
+        // 中间留出时间给「运行中折叠标题是正在思考」的断言。
+        const think = setTimeout(() => {
+          send({ t: 'chunk', stepId: 's1', s: 'think', d: '先想一下。' });
+        }, 40);
         const chunk = setTimeout(() => {
           send({ t: 'chunk', stepId: 's1', d: '第一段输出。' });
-        }, 150);
+        }, 220);
         const end = setTimeout(() => {
           run.state = 'COMPLETED';
           run.outcome = 'ok';
@@ -1576,8 +1580,9 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
           run.steps[0].state = 'COMPLETED';
           run.steps[0].durationMs = 5_000;
           send({ t: 'end', run: publicRun(run) });
-        }, 600);
+        }, 1100);
         return () => {
+          clearTimeout(think);
           clearTimeout(chunk);
           clearTimeout(end);
         };
@@ -1629,6 +1634,17 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   // 运行中：「停止」可见、发送不可用。这两条要赶在增量到达之前断言。
   assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
   assert.equal(await sendBtn.isDisabled(), true, '运行中不应能再发一条');
+  // 思考过程单独折叠：默认收起，运行中折叠标题显示「正在思考」。
+  await page.waitForSelector('#channels .channel .ch-think:not([hidden])', { timeout: 10_000 });
+  const thinkingNow = await page.evaluate(() => {
+    const think = document.querySelector('#channels .channel .ch-think');
+    return {
+      open: think.open,
+      label: think.querySelector('.think-label')?.textContent || '',
+    };
+  });
+  assert.equal(thinkingNow.open, false, '思考过程默认应收起');
+  assert.equal(thinkingNow.label, '正在思考', '折叠时标题应显示正在思考');
   await page.waitForFunction(
     () => (document.querySelector('#channels .channel .ch-body')?.innerText || '').includes('第一段输出'),
     null,
@@ -1644,9 +1660,155 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
     null,
     { timeout: 5_000 },
   );
+  // 思考过程与真实输出分开：正文 pre 不含思考文字；折叠标题收尾后变「已思考」；
+  // 点开折叠块才显示思考正文。
+  const afterEnd = await page.evaluate(() => {
+    const ch = document.querySelector('#channels .channel');
+    const think = ch.querySelector('.ch-think');
+    const outPre = [...ch.querySelectorAll('.ch-body > pre')].find(
+      (pre) => !pre.classList.contains('think-pre'),
+    );
+    return {
+      label: think.querySelector('.think-label')?.textContent || '',
+      open: think.open,
+      hidden: think.hidden,
+      thinkText: ch.querySelector('.think-pre')?.textContent || '',
+      outText: outPre?.textContent || '',
+    };
+  });
+  assert.equal(afterEnd.label, '已思考', '收尾后折叠标题应变为已思考');
+  assert.equal(afterEnd.open, false, '思考过程保持收起');
+  assert.equal(afterEnd.thinkText, '先想一下。');
+  assert.ok(afterEnd.outText.includes('第一段输出'), '正文区应保留真实输出');
+  assert.equal(afterEnd.outText.includes('先想一下'), false, '思考过程不能混进正文');
+  await page.locator('#channels .channel .ch-think summary').click();
+  await page.waitForFunction(() => document.querySelector('#channels .channel .ch-think')?.open === true);
+  assert.equal(await page.locator('#channels .channel .think-pre').isVisible(), true, '展开后应看到思考过程');
   assert.equal(received?.prompt, '请把结论写出来', '请求体应带上输入框里的指令');
   assert.equal(received?.cwd, base, '请求体应带上工作目录');
 
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选择', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = new Date('2026-12-10T02:00:00.000Z').toISOString();
+  const makeRun = (id, mode, prompt) => ({
+    id,
+    prompt,
+    mode,
+    cwd: dir,
+    harnessIds: ['workbuddy'],
+    state: 'COMPLETED',
+    outcome: 'ok',
+    rounds: 1,
+    synthesize: false,
+    createdAt: at,
+    startedAt: at,
+    endedAt: at,
+    steps: [],
+    events: [],
+    materials: [],
+    citations: [],
+    failures: [],
+  });
+  const runs = [
+    makeRun('run_bcast0001', 'broadcast', '广播里的讨论'),
+    makeRun('run_round0001', 'roundtable', '圆桌里的讨论'),
+    makeRun('run_discu0001', 'discuss', '旧版讨论模式的记录'),
+    makeRun('run_resum0001', 'resume', '续跑里的讨论'),
+  ];
+  const { core } = fakeCore(dir);
+  core.store = {
+    file: path.join(dir, 'runs.json'),
+    list: () => runs,
+    get: (id) => runs.find((item) => item.id === id) || null,
+    storage: { readRun: (id) => runs.find((item) => item.id === id) || null },
+  };
+  const token = 'e2e-mode-filter-0123456789ab';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    () => Boolean(document.querySelector('#mode-filter option[value="roundtable"]')),
+    null,
+    { timeout: 10_000 },
+  );
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 4, null, {
+    timeout: 10_000,
+  });
+
+  const options = await page.evaluate(() =>
+    [...document.querySelectorAll('#mode-filter option')].map((opt) => ({
+      value: opt.value,
+      label: opt.textContent,
+    })),
+  );
+  for (const [value, label] of [
+    ['', '全部类型'],
+    ['broadcast', '广播'],
+    ['roundtable', '圆桌'],
+    ['relay', '接力'],
+    ['lead', '主管'],
+    ['resume', '续跑'],
+  ]) {
+    assert.ok(
+      options.some((opt) => opt.value === value && opt.label === label),
+      `缺少筛选项 ${label}(${value})：${JSON.stringify(options)}`,
+    );
+  }
+
+  await page.selectOption('#mode-filter', 'roundtable');
+  await page.waitForFunction(
+    () => {
+      const text = document.getElementById('history-list')?.innerText || '';
+      return (
+        text.includes('圆桌里的讨论') && text.includes('旧版讨论模式的记录') && !text.includes('广播里的讨论')
+      );
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  // 旧记录的 discuss 归到圆桌，不能成为筛不出来的孤儿。
+  assert.equal(await page.locator('#history-list .history').count(), 2);
+
+  await page.selectOption('#mode-filter', 'resume');
+  await page.waitForFunction(
+    () => {
+      const items = [...document.querySelectorAll('#history-list .history')];
+      return items.length === 1 && items[0].innerText.includes('续跑里的讨论');
+    },
+    null,
+    { timeout: 5_000 },
+  );
+
+  await page.selectOption('#mode-filter', 'roundtable');
+  await page.waitForFunction(() => window.localStorage.getItem('icolink.modeFilter') === 'roundtable', null, {
+    timeout: 5_000,
+  });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.querySelector('#mode-filter')?.value === 'roundtable', null, {
+    timeout: 10_000,
+  });
+  await page.waitForFunction(
+    () => {
+      const text = document.getElementById('history-list')?.innerText || '';
+      return text.includes('圆桌里的讨论') && !text.includes('广播里的讨论');
+    },
+    null,
+    { timeout: 10_000 },
+  );
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 

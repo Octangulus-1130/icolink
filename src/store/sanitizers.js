@@ -989,6 +989,8 @@ function sanitizeStoredStep(step) {
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
+    // 思考过程与正文分开存；老记录没有这个字段，读成空串。
+    thinking: typeof step.thinking === 'string' ? step.thinking.slice(0, DISK_OUTPUT_LIMIT) : '',
     // 老记录没有这一项：读成 null。不补默认对象，那会把「没记录」说成「压缩过 0 项」。
     context: sanitizeContextStats(step.context),
     // 沙箱结论（A-407）：旧记录没有就是 null，按「没记录」而不是「没隔离」读。

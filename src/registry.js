@@ -74,8 +74,11 @@ export function normalizeMode(id) {
  *
  * streamFormat:
  *   plain       —— 逐字透传
- *   claude-json —— 逐行 JSON（stream-json），保留可读文本、丢弃工具噪声，
- *                  并把 parent_tool_use_id 非空的块识别为 subagent 产出
+ *   claude-json —— 逐行 JSON（stream-json），保留可读文本与思考过程（think 流，
+ *                  与正文分开）、丢弃工具噪声，并把 parent_tool_use_id 非空的块
+ *                  识别为 subagent 产出
+ * thinkingFormat:
+ *   dsh-stderr  —— 思考过程写在 stderr，用独立解析器切到 think 流（DSH）
  *
  * auth:
  *   env    —— 需要一组 API Key，值存在本机配置文件里，界面只显示是否已配置
@@ -263,6 +266,14 @@ export const PRESETS = [
     probeArgs: ['{entry}', '--version'],
     promptTransport: 'argv',
     streamFormat: 'claude-json',
+    // 让 CLI 把逐块文本/思考增量也写进 stream-json（见 runner 的 buildInvocation：
+    // 预设只声明开关名，启动时补进参数——用户保存过自己的 args 覆盖也能生效）。
+    partialMessagesFlag: '--include-partial-messages',
+    // 思考型模型一轮可能连续想十几分钟，而这段 reasoning 不一定被 CLI 回传到
+    // stdout（只能等消息结束才有完整 thinking）。CLI 自己给模型流留了 20 分钟
+    // 空闲容忍（streamIdleTimeoutMs=1200000），icolink 的空闲判定若比它还短，
+    // 就会把仍在正常工作的调用提前收掉，界面上只留下「超时」。
+    idleFloorMs: 1_200_000,
     timeoutMs: 600000,
     // 这个 WorkBuddy 构建只带 dist/codebuddy-lite-wb.mjs，headless 与 full 产物都缺。
     // bin/codebuddy 按 lite-wb → headless → full 逐级回退，但 `-p` 会先把 isHeadless
@@ -384,6 +395,9 @@ export const PRESETS = [
     wire: 'anthropic',
     promptTransport: 'argv',
     streamFormat: 'plain',
+    // DSH 把思考过程写到 stderr（每段以 `dsh: reasoning:` 单独一行开头），
+    // 由 runner 的 stderr 解析器切到 think 流，与 stdout 正文分开。
+    thinkingFormat: 'dsh-stderr',
     timeoutMs: 600000,
     auth: {
       mode: 'env',

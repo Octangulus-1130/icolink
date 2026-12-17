@@ -32,6 +32,10 @@ let getRunStreamController;
 let getRunViewController;
 // 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
 let historySig = '';
+// 协作类型筛选的选项指纹：运行列表每几秒刷新一次，选项没变就不动下拉 DOM，
+// 否则打开的下拉会被重建、键盘焦点也会丢。
+let modeFilterSig = '';
+const MODE_FILTER_KEY = 'icolink.modeFilter';
 
 export function createSessionList(ctx) {
   ({
@@ -58,6 +62,11 @@ export function createSessionList(ctx) {
   getHarnessesController = ctx.getHarnessesController;
   getRunStreamController = ctx.getRunStreamController;
   getRunViewController = ctx.getRunViewController;
+  ui.modeFilter?.addEventListener('change', () => {
+    state.modeFilter = ui.modeFilter.value || '';
+    prefs.set(MODE_FILTER_KEY, state.modeFilter);
+    renderHistory();
+  });
   return {
     applyState,
     pruneSelection,
@@ -115,6 +124,10 @@ function resolveStateProject() {
   if (state.projectId && !state.projects.some((project) => project.id === state.projectId)) {
     state.projectId = '';
   }
+  // 协作类型筛选：恢复上次选择；选项里已经没有这个类型（比如旧版历史被清空）
+  // 就回到「全部类型」，别让列表停在一个选不出来的空筛选上。
+  const savedMode = normalizeModeId(prefs.get(MODE_FILTER_KEY, ''));
+  state.modeFilter = savedMode && modeFilterOptions().some((item) => item.id === savedMode) ? savedMode : '';
   getProjectsController().render();
 }
 
@@ -204,6 +217,43 @@ function normalizeModeId(id) {
 function modeName(id) {
   const found = state.modes.find((mode) => mode.id === id);
   return found ? t(found.name) : t(LEGACY_MODE_NAMES[id] || id);
+}
+
+/**
+ * 协作类型筛选的选项：当前模式列表 + 历史记录里出现过的特殊来源（续跑）。
+ * 只列常见的「广播 / 圆桌 / 接力 / 主管」，不在历史里硬造没出现过的类型；
+ * 旧记录里的 discuss 归到圆桌（normalizeModeId 负责）。
+ */
+function modeFilterOptions() {
+  const list = [];
+  const seen = new Set();
+  const add = (id, label) => {
+    const key = normalizeModeId(id);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    list.push({ id: key, label: t(label) });
+  };
+  for (const mode of state.modes || []) add(mode.id, mode.name);
+  if ((state.runs || []).some((run) => normalizeModeId(run.mode) === 'resume')) add('resume', '续跑');
+  return list;
+}
+
+function renderModeFilter() {
+  if (!ui.modeFilter) return;
+  const options = modeFilterOptions();
+  if (state.modeFilter && !options.some((item) => item.id === state.modeFilter)) {
+    state.modeFilter = '';
+    prefs.set(MODE_FILTER_KEY, '');
+  }
+  const sig = JSON.stringify(options);
+  if (sig !== modeFilterSig) {
+    modeFilterSig = sig;
+    ui.modeFilter.replaceChildren(
+      new Option(t('全部类型'), ''),
+      ...options.map((item) => new Option(item.label, item.id)),
+    );
+  }
+  if (ui.modeFilter.value !== (state.modeFilter || '')) ui.modeFilter.value = state.modeFilter || '';
 }
 
 function setMode(id) {
@@ -424,6 +474,7 @@ function historySignature(items) {
     state.currentRunId || '',
     state.liveRunId || '',
     state.projectId || '',
+    state.modeFilter || '',
     items.map((run) => [
       run.id,
       run.state || '',
@@ -452,8 +503,13 @@ function restoreHistoryFocus(runId) {
 }
 
 function renderHistory() {
+  renderModeFilter();
   // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
-  const source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
+  let source = state.projectId ? state.runs.filter((run) => run.projectId === state.projectId) : state.runs;
+  // 协作种类筛选与项目筛选叠加：两项都满足才显示；只筛列表，不改新任务模式。
+  if (state.modeFilter) {
+    source = source.filter((run) => normalizeModeId(run.mode) === state.modeFilter);
+  }
   const items = source.slice(0, state.historyLimit || 12);
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
@@ -462,7 +518,15 @@ function renderHistory() {
   historySig = sig;
   if (!items.length) {
     ui.historyList.replaceChildren(
-      elem('li', 'history-empty', state.projectId ? t('这个项目还没有会话') : t('还没有会话')),
+      elem(
+        'li',
+        'history-empty',
+        state.modeFilter
+          ? t('没有这种类型的会话')
+          : state.projectId
+            ? t('这个项目还没有会话')
+            : t('还没有会话'),
+      ),
     );
     return;
   }

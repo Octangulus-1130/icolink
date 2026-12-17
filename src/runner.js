@@ -4,7 +4,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
-import { createStreamParser } from './parsers.js';
+import { createDshReasoningParser, createStreamParser } from './parsers.js';
 import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
@@ -595,6 +595,9 @@ export function buildInvocation(harness, prompt) {
   // 指令在参数里的位置。走 stdin 时这个位置会被跳过，但仍要记住它——
   // 后面插开关时要插在「指令本该在的地方」，不能插到别人后面。
   let promptAt = -1;
+  // 指令作为 argv 元素落进 args 时的下标：找 `--output-format` 要跳过它，
+  // 否则用户指令恰好是 `--output-format` 时会被当成启动开关。
+  let promptArgAt = -1;
   for (const raw of harness.args) {
     const text = String(raw).replace(/\{model\}/g, model);
     if (!text.includes('{prompt}')) {
@@ -602,9 +605,32 @@ export function buildInvocation(harness, prompt) {
       continue;
     }
     promptAt = args.length;
-    if (!useStdin) args.push(text.replace(/\{prompt\}/g, prompt));
+    if (!useStdin) {
+      promptArgAt = args.length;
+      args.push(text.replace(/\{prompt\}/g, prompt));
+    }
   }
   if (promptAt === -1) promptAt = args.length;
+
+  // 预设声明的「逐块流」开关（例如 WorkBuddy 的 --include-partial-messages）：
+  // 用户可能保存过自己的 args 覆盖，预设里的默认参数就不会生效，所以在这里
+  // 真正启动时补上，已有就不重复；只在确实要 stream-json 输出时才加。
+  // 两种写法都要认：`--output-format stream-json` 与 `--output-format=stream-json`。
+  const partialFlag = harness.partialMessagesFlag;
+  if (typeof partialFlag === 'string' && partialFlag && !args.includes(partialFlag)) {
+    for (let i = 0; i < args.length; i += 1) {
+      if (i === promptArgAt) continue;
+      const arg = args[i];
+      if (arg === '--output-format' && args[i + 1] === 'stream-json') {
+        args.splice(i + 2, 0, partialFlag);
+        break;
+      }
+      if (arg === '--output-format=stream-json') {
+        args.splice(i + 1, 0, partialFlag);
+        break;
+      }
+    }
+  }
 
   if (patchArgs.length) {
     // 有的 CLI 对开关顺序敏感：dsh 的 --patch 是启动器的选项，排在
@@ -744,7 +770,9 @@ export function executeHarness({
 }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
-    const redactor = new StreamRedactor();
+    // stdout / stderr 各用一个脱敏器：两个流各自有自己的行边界与缓冲尾巴，
+    // 共用一个会让 stderr 的尾巴在 flush 时被当成 stdout 喂给 JSON 解析器。
+    const redactors = { out: new StreamRedactor(), err: new StreamRedactor() };
     // 数据块边界不保证落在 UTF-8 字符边界上：一个汉字被拆成两个 chunk 时，
     // 各自 toString('utf8') 会得到两个替换字符。用流式解码器把半个字符留到
     // 下一块，close 时再 end() 冲掉尾部。
@@ -758,6 +786,8 @@ export function executeHarness({
     let invocation = null;
     let child;
     let parser = null;
+    // stderr 里带思考过程的 Harness（目前是 DSH）专用；没有就是 null。
+    let stderrParser = null;
     let settled = false;
     let flushed = false;
     let idleTimer = null;
@@ -774,6 +804,8 @@ export function executeHarness({
     let limitsInfo = { mode: 'off', reason: limitsPolicy?.reason || '未要求资源上限' };
 
     let output = '';
+    // 思考过程单独攒：不进 output，也不参与「有没有正文」与后续协作者的材料。
+    let thinking = '';
     let truncated = false;
     // 'raw' = 脱敏前的原始字节越界；'chars' = 脱敏后文本超过 2 MB。
     let outputLimitKind = '';
@@ -786,17 +818,31 @@ export function executeHarness({
     let lastDataAt = startedAt;
     // 单步超时按「多久没有新输出」算，而不是「总共跑了多久」：一个持续吐字的
     // 任务不该在固定时刻被腰斩，真正需要担心的是长时间一个字节都没有的卡死。
-    // 同时保留一个 30 分钟起步的硬上限，防止进程无限期挂着。
+    // 同时保留一个 2 小时起步的硬上限，防止进程无限期挂着；思考型模型一轮想
+    // 二十分钟以上很常见（并会持续有思考内容），30 分钟就把仍在干活的调用砍掉
+    // 是之前事故的直接原因。
     const idleLimitMs = Math.max(5_000, Number(timeoutMs) || 0);
-    const hardLimitMs = Math.max(idleLimitMs * 3, 30 * 60_000);
+    const hardLimitMs = Math.max(idleLimitMs * 6, 2 * 60 * 60_000);
 
     const env = buildChildEnv({ harness, extraEnv, secrets, passthrough: envPassthrough });
 
-    /** 所有输出都从这里进 output：越界后一律丢弃，不再计数也不再透传。 */
+    /**
+     * 所有产出都从这里走。
+     * - think：只进单独的 thinking 缓冲，不混入正文 output；
+     * - 其它：进 output，越界后一律丢弃并收掉整棵进程树。
+     */
     const emit = (text, streamName) => {
       if (!text) return;
       // 已经判定越界：后面的片段一律丢掉，也不用再重复收进程树。
       if (outputLimitKind) return;
+      if (streamName === 'think') {
+        if (thinking.length >= MAX_OUTPUT_CHARS) return;
+        const slice = text.slice(0, MAX_OUTPUT_CHARS - thinking.length);
+        if (!slice) return;
+        thinking += slice;
+        onChunk?.(slice, 'think');
+        return;
+      }
       if (output.length >= MAX_OUTPUT_CHARS) {
         truncated = true;
         outputLimitKind = 'chars';
@@ -819,28 +865,39 @@ export function executeHarness({
       // 执行时缓冲已经空了，重复走一遍只是把「清理」变成了两遍。
       if (flushed) return;
       flushed = true;
-      // 先把解码器里剩下的半个字符/尾部字节交给脱敏器，再冲脱敏器与解析器。
-      // 顺序不能反：后到的字节必须排在已缓冲文本之后。
-      for (const name of ['err', 'out']) {
+      // 先把解码器里剩下的半个字符/尾部字节交给各自的脱敏器，再冲脱敏器与
+      // 解析器。顺序不能反：后到的字节必须排在已缓冲文本之后。
+      // stdout 与 stderr 分开收尾：stderr 的尾巴要交给 stderr 的解析器，
+      // 不能被混进 stdout 的 JSON 行解析。
+      for (const name of ['out', 'err']) {
         let tail = '';
         try {
           tail = decoders[name].end();
         } catch {
           tail = '';
         }
-        if (tail) redactor.push(tail);
+        if (tail) redactors[name].push(tail);
+        const rest = redactors[name].flush();
+        const segments = [];
+        if (name === 'err') {
+          if (stderrParser) {
+            if (rest) segments.push(...stderrParser.push(rest));
+            segments.push(...stderrParser.flush());
+          } else if (rest) {
+            segments.push({ stream: 'err', text: rest });
+          }
+        } else {
+          if (rest) {
+            if (parser) segments.push(...parser.push(rest));
+            else segments.push({ stream: 'out', text: rest });
+          }
+          if (parser) segments.push(...parser.flush());
+        }
+        // 走 emit 而不是直接 `output +=`：已经判定越界时这里同样要停，
+        // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
+        // 继续进 store / 黑板 / SSE。
+        for (const segment of segments) emit(segment.text, segment.stream);
       }
-      const segments = [];
-      const rest = redactor.flush();
-      if (rest) {
-        if (parser) segments.push(...parser.push(rest));
-        else segments.push({ stream: 'out', text: rest });
-      }
-      if (parser) segments.push(...parser.flush());
-      // 走 emit 而不是直接 `output +=`：已经判定越界时这里同样要停，
-      // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
-      // 继续进 store / 黑板 / SSE。
-      for (const segment of segments) emit(segment.text, segment.stream);
     };
 
     /**
@@ -871,6 +928,8 @@ export function executeHarness({
         exitCode: typeof exitCode === 'number' ? exitCode : null,
         reason,
         output: output.slice(0, MAX_OUTPUT_CHARS),
+        // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
+        thinking: thinking.slice(0, MAX_OUTPUT_CHARS),
         error: error || '',
         durationMs: Date.now() - startedAt,
         truncated,
@@ -1095,8 +1154,8 @@ export function executeHarness({
     }
 
     // spawn 是同步的，但收敛可能已经发生在它之前（构造阶段被取消）。此时子进程
-    // 已经起来了：必须立刻收掉并返回——下面还要挂空闲计时器与 30 分钟硬上限，
-    // 而 `finish` 已经执行过、不会再清它们，进程会为一个早已结束的步骤多活半小时。
+    // 已经起来了：必须立刻收掉并返回——下面还要挂空闲计时器与 2 小时硬上限，
+    // 而 `finish` 已经执行过、不会再清它们，进程会为一个早已结束的步骤多活两小时。
     if (settled) {
       try {
         child.kill('SIGKILL');
@@ -1107,6 +1166,8 @@ export function executeHarness({
     }
 
     parser = createStreamParser(harness.streamFormat, { onTool });
+    // DSH 把思考过程写在 stderr 上（见 registry 的 thinkingFormat 声明）。
+    stderrParser = harness.thinkingFormat === 'dsh-stderr' ? createDshReasoningParser() : null;
 
     const armIdle = () => {
       if (idleTimer) clearTimeout(idleTimer);
@@ -1129,13 +1190,19 @@ export function executeHarness({
         terminate(`原始输出超过 ${Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024)} MB 上限`);
         return;
       }
-      const safe = redactor.push(decoders[streamName].write(buffer));
+      const safe = redactors[streamName].push(decoders[streamName].write(buffer));
       if (!safe) return;
       lastDataAt = Date.now();
       armIdle();
       if (streamName === 'err') {
-        // stderr 不参与结构化解析，否则一半的行会因为不是 JSON 被当成正文。
-        emit(safe, 'err');
+        // stderr 不参与 stdout 的结构化解析（否则一半的行会因为不是 JSON 被当成
+        // 正文）；但带思考过程的 Harness 会用自己的 stderr 解析器把它切出来，
+        // 其余诊断文字仍按 err 放行。
+        if (stderrParser) {
+          for (const segment of stderrParser.push(safe)) emit(segment.text, segment.stream);
+        } else {
+          emit(safe, 'err');
+        }
         return;
       }
       for (const segment of parser.push(safe)) emit(segment.text, segment.stream);
@@ -1183,14 +1250,22 @@ export function executeHarness({
       }
       if (timedOut) {
         const silent = Math.round((Date.now() - lastDataAt) / 1000);
+        const hasBody = Boolean(output.trim());
+        const hasThinking = Boolean(thinking.trim());
+        const thinkNote = hasThinking ? `（另有思考过程 ${thinking.length} 字）` : '';
+        const onlyThink = hasThinking
+          ? `只有思考过程 ${thinking.length} 字、没有正文输出`
+          : '全程没有任何输出';
         if (timeoutKind === 'hard') {
           const minutes = Math.round(hardLimitMs / 60_000);
           finish(
             STATES.TIMED_OUT,
             code,
-            output.trim()
-              ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-              : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`,
+            hasBody
+              ? `超时（单步总时长上限 ${minutes} 分钟）：已产出 ${output.length} 字${thinkNote}，最后 ${silent} 秒没有新内容，已终止进程树`
+              : hasThinking
+                ? `超时（单步总时长上限 ${minutes} 分钟）：${onlyThink}，最后 ${silent} 秒没有新内容，已终止进程树`
+                : `超时（单步总时长上限 ${minutes} 分钟）：全程没有任何输出（最后 ${silent} 秒仍无字节），已终止进程树`,
             'timeout_hard',
           );
           return;
@@ -1201,9 +1276,11 @@ export function executeHarness({
         finish(
           STATES.TIMED_OUT,
           code,
-          output.trim()
-            ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字，最后 ${silent} 秒没有新内容，已终止进程树`
-            : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`,
+          hasBody
+            ? `超时（${seconds} 秒没有新输出）：已产出 ${output.length} 字${thinkNote}，最后 ${silent} 秒没有新内容，已终止进程树`
+            : hasThinking
+              ? `超时（${seconds} 秒没有新输出）：${onlyThink}，最后 ${silent} 秒没有新内容，已终止进程树`
+              : `超时（${seconds} 秒没有新输出）：全程没有任何输出（进程一直在等，最后 ${silent} 秒仍无字节），已终止进程树`,
           'timeout_idle',
         );
         return;
@@ -1237,12 +1314,15 @@ export function executeHarness({
       if (!output.trim()) {
         // 空输出的原因不止一种，别一律往 stdin 上推。指令走 argv 的 CLI 根本
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
+        const base = invocation.stdioPrompt
+          ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
+          : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。';
+        // 只想了没答（或思考流解析后正文为空）要单独说清，否则界面上只看到
+        // 「没有输出」，会以为模型根本没工作。
         finish(
           STATES.FAILED,
           code,
-          invocation.stdioPrompt
-            ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
-            : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。',
+          thinking.trim() ? `只产出了 ${thinking.length} 字思考过程，没有正文输出。${base}` : base,
           'empty_output',
         );
         return;

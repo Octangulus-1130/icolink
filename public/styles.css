@@ -1212,6 +1212,89 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 思考过程折叠块：默认收起，标题显示「正在思考」（结束后「已思考」）。
+   展开后才显示推理正文，和下面的真实回答分区，互不覆盖。 */
+.ch-think {
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.ch-think summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--content-3);
+  font: 500 var(--text-xs)/1.4 var(--font-ui);
+  user-select: none;
+}
+.ch-think summary::-webkit-details-marker {
+  display: none;
+}
+.ch-think summary::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 0.12s ease;
+}
+.ch-think[open] summary::before {
+  transform: rotate(90deg);
+}
+.ch-think summary:hover {
+  color: var(--content-2);
+}
+.ch-think summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.think-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--content-3);
+}
+.ch-think[data-state='running'] .think-dot {
+  background: var(--accent);
+  animation: think-pulse 1.4s ease-in-out infinite;
+}
+@keyframes think-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+.ch-think[data-state='running'] .think-label {
+  color: var(--accent-text);
+}
+.ch-body .think-pre,
+.synth-think-body {
+  margin: 0;
+  padding: 8px 13px 11px;
+  border-top: 1px dashed var(--separator);
+  background: var(--sunken);
+  color: var(--content-3);
+  font: var(--text-xs)/1.6 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.ch-body .think-pre {
+  max-height: 220px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .ch-foot {
   flex: none;
   display: flex;
@@ -1433,6 +1516,52 @@ body {
 }
 .synthesis summary .mini {
   margin-left: auto;
+}
+
+/* 汇总者的思考过程：放在汇总面板里、结论正文上方，同样默认折叠。 */
+.synth-think {
+  flex: none;
+  border-top: 1px solid var(--separator);
+  background: var(--surface-2);
+}
+.synth-think summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 13px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--content-3);
+  font: 500 var(--text-xs)/1.4 var(--font-ui);
+  user-select: none;
+}
+.synth-think summary::-webkit-details-marker {
+  display: none;
+}
+.synth-think summary::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 4px solid currentColor;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  transition: transform 0.12s ease;
+}
+.synth-think[open] summary::before {
+  transform: rotate(90deg);
+}
+.synth-think[data-state='running'] .think-dot {
+  background: var(--accent);
+  animation: think-pulse 1.4s ease-in-out infinite;
+}
+.synth-think[data-state='running'] .synth-think-label {
+  color: var(--accent-text);
+}
+.synth-think-body {
+  max-height: 160px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .synth-body {
@@ -3545,6 +3674,11 @@ body.is-maximized #win-max .ico-restore {
 .project-select:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
+}
+/* 项目下拉占主要宽度，协作类型下拉只放短标签（广播/圆桌/接力/主管）。 */
+.project-select.mode-select {
+  flex: 0 1 108px;
+  padding: 0 4px;
 }
 
 /* ── 共享工作空间（P-308） ─────────────────────────────── */

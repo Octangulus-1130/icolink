@@ -279,30 +279,44 @@ function getStream(req, res, { core, runId }) {
   res.flushHeaders?.();
 
   let closed = false;
+  let ping = null;
+  let unsubscribe = () => {};
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (ping) clearInterval(ping);
+    unsubscribe();
+  };
+  const finish = () => {
+    cleanup();
+    try {
+      res.end();
+    } catch {
+      /* 客户端已经断开 */
+    }
+  };
   const send = (event) => {
     if (closed) return;
     try {
       res.write(`${JSON.stringify(event)}\n`);
     } catch {
-      closed = true;
+      cleanup();
+      return;
     }
+    // 运行收尾后主动结束这条响应：以前只发 end 不收连接，客户端会在收到
+    // end 之后继续空等（清理逻辑也永远等不到 EOF），服务端还会每 15 秒
+    // 往一条已结束的流里发 ping，连接与订阅一起泄漏。
+    if (event.t === 'end') finish();
   };
 
   send({ t: 'run', run: publicRun(run) });
   if (isTerminal(run.state)) {
     send({ t: 'end', run: publicRun(run) });
-    res.end();
     return true;
   }
 
-  const unsubscribe = core.store.subscribe(runId, send);
-  const ping = setInterval(() => send({ t: 'ping' }), 15_000);
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    clearInterval(ping);
-    unsubscribe();
-  };
+  unsubscribe = core.store.subscribe(runId, send);
+  ping = setInterval(() => send({ t: 'ping' }), 15_000);
   req.on('close', cleanup);
   res.on('close', cleanup);
   return true;
@@ -437,13 +451,18 @@ function getRun(req, res, { core, runId }) {
   const run = core.store.get(runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const outputs = {};
+  const thinkingOutputs = {};
   for (const step of Array.isArray(run.steps) ? run.steps : []) {
     outputs[step.id] = String(step.output || '').slice(0, 6000);
+    thinkingOutputs[step.id] = String(step.thinking || '').slice(0, 6000);
   }
   sendJson(res, 200, {
     run: publicRun(run),
     outputs,
+    // 思考过程与正文分开回传，限制与 outputs 相同（前 6000 字）。
+    thinkingOutputs,
     synthesisOutput: run.synthesis ? String(run.synthesis.output || '').slice(0, 6000) : '',
+    synthesisThinking: run.synthesis ? String(run.synthesis.thinking || '').slice(0, 6000) : '',
     // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
     // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
     queue: core.orchestrator.queueStats(),

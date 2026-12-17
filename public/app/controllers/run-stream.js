@@ -251,39 +251,58 @@ function stopStream() {
     state.stream.abort();
     state.stream = null;
   }
+  state.followedRunId = '';
   stopPollTimer();
 }
 
+/** 返回 true 表示这条事件是运行收尾（end），读取循环据此主动结束连接。 */
 function handleEvent(line) {
   let event;
   try {
     event = JSON.parse(line);
   } catch {
-    return;
+    return false;
   }
-  if (!event || typeof event !== 'object') return;
+  if (!event || typeof event !== 'object') return false;
 
   if (event.t === 'run' && event.run) {
     runViewController.applyRun(event.run);
-    return;
+    return false;
   }
   if (event.t === 'chunk' && typeof event.d === 'string') {
-    if (event.synthesis) channelsController.appendSynth(event.d);
+    if (event.synthesis) channelsController.appendSynth(event.d, event.s);
     else if (typeof event.stepId === 'string') channelsController.appendChunk(event.stepId, event.d, event.s);
-    return;
+    return false;
   }
   if (event.t === 'end' && event.run) {
     runViewController.applyRun(event.run);
     runViewController.settleRunUI(event.run);
+    return true;
   }
+  return false;
 }
+
+// 服务端每 15 秒发一条 ping；本地连接正常时不可能比这更久没有任何字节。
+// 超过这个时间还静默（系统休眠、连接半开、服务端卡死等），就主动中止并改走
+// 轮询，避免界面永远停在「运行中」——这也是「断线后重连不上」的一类原因。
+const STREAM_IDLE_MS = 45_000;
 
 function followRun(runId) {
   stopStream();
   const controller = new AbortController();
   state.stream = controller;
+  // 还在跟随/轮询这一条：SSE 断了之后 state.stream 会清空，但界面仍由轮询
+  // 持续更新，点当前这条历史不该重新 loadRun 把它再重建一遍。
+  state.followedRunId = runId;
 
   (async () => {
+    let watchdog = 0;
+    const armWatchdog = () => {
+      if (watchdog) window.clearTimeout(watchdog);
+      watchdog = window.setTimeout(() => {
+        if (state.stream === controller) controller.abort();
+      }, STREAM_IDLE_MS);
+    };
     try {
       const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/stream`, {
         headers: { Authorization: `Bearer ${state.token}` },
@@ -291,6 +310,7 @@ function followRun(runId) {
         signal: controller.signal,
       });
       if (response.status === 401) {
+        state.stream = null;
         showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
         return;
       }
@@ -299,23 +319,51 @@ function followRun(runId) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let ended = false;
+      armWatchdog();
       while (state.stream === controller) {
         const { value, done } = await reader.read();
         if (done) break;
+        armWatchdog();
         buffer += decoder.decode(value, { stream: true });
         let cut = buffer.indexOf('\n');
         while (cut !== -1) {
           const line = buffer.slice(0, cut).trim();
           buffer = buffer.slice(cut + 1);
-          if (line) handleEvent(line);
+          if (line && handleEvent(line) === true) {
+            ended = true;
+            break;
+          }
           cut = buffer.indexOf('\n');
         }
+        if (ended) break;
       }
+      if (ended) {
+        // 已经收到 end：主动收掉连接/计时器，别让已经结束的运行继续占着流。
+        stopStream();
+        return;
+      }
+      // 主动停止或换台：state.stream 已被置空，不是断线，不要改成轮询。
+      if (state.stream !== controller) return;
       const rest = buffer.trim();
-      if (rest) handleEvent(rest);
+      if (rest && handleEvent(rest) === true) {
+        stopStream();
+        return;
+      }
+      // 服务端把响应关掉了却没发 end（进程重启、代理掐断等）：流已经不可用，
+      // 交给轮询继续刷新并在终态时收尾；以前这里直接退出，界面会停在旧快照。
+      state.stream = null;
+      if (!pollStale(runId)) pollRun(runId);
+      else clearFollowing(runId);
     } catch (error) {
-      if (error.name === 'AbortError' || state.stream !== controller) return;
-      pollRun(runId);
+      // 看门狗 abort 时 state.stream 仍是 controller，会走到下面的轮询回退；
+      // stopStream 主动 abort 时 state.stream 已经为 null，直接安静退出。
+      if (state.stream !== controller) return;
+      state.stream = null;
+      if (!pollStale(runId)) pollRun(runId);
+      else clearFollowing(runId);
+    } finally {
+      if (watchdog) window.clearTimeout(watchdog);
     }
   })();
 }
@@ -326,6 +374,11 @@ const POLL_MAX_BACKOFF_MS = 15000;
 /** 轮询的舞台还属于这一次运行吗：切了会话或 liveRunId 换人就停（R2-25）。 */
 function pollStale(runId) {
   return state.run?.id !== runId || (state.liveRunId && state.liveRunId !== runId);
+}
+
+/** 不再跟随某条运行（被别的运行抢走舞台、或流断了又接不上）时清掉标记。 */
+function clearFollowing(runId) {
+  if (state.followedRunId === runId) state.followedRunId = '';
 }
 
 /** 轮询失败时在运行标题下给一句可见的重试提示（成功后 applyRun 会重写这一行）。 */
@@ -339,6 +392,7 @@ function showPollNote(error) {
 
 function pollRun(runId) {
   stopPollTimer();
+  state.followedRunId = runId;
   const gen = state.pollGen;
   toast(t('实时连接中断，改为定时刷新。'), 'error');
   const alive = () => gen === state.pollGen;
@@ -348,6 +402,7 @@ function pollRun(runId) {
     state.pollTimer = window.setTimeout(tick, delay);
   };
   const stop = () => {
+    clearFollowing(runId);
     if (alive()) stopPollTimer();
   };
   async function tick() {
@@ -371,8 +426,16 @@ function pollRun(runId) {
       // 挂回 run 上只是为了让渲染路径只有一个入口（runViewController.applyRun(run)）。
       runViewController.applyRun(data.queue ? { ...data.run, queue: data.queue } : data.run);
       if (data.outputs) {
-        for (const [stepId, text] of Object.entries(data.outputs))
-          channelsController.replaceChannelText(stepId, text);
+        for (const [stepId, text] of Object.entries(data.outputs)) {
+          // 空串不清空界面：轮询接管时还没产出的步骤应保留占位/已有内容，
+          // 与下面 thinkingOutputs 的规则一致。
+          if (text) channelsController.replaceChannelText(stepId, text);
+        }
+      }
+      if (data.thinkingOutputs) {
+        for (const [stepId, text] of Object.entries(data.thinkingOutputs)) {
+          if (text) channelsController.replaceChannelText(stepId, text, 'think');
+        }
       }
       if (TERMINAL.has(data.run.state)) {
         stop();
@@ -418,10 +481,13 @@ async function cancelRun() {
 }
 
 async function loadRun(runId) {
-  // 正在看它、流也还活着：点这一条只是「回到这个视图」，不该重建。
-  // 重建会走 resetStage 清空频道，而 /api/runs/:id 每步只带回前 6000 字符，
-  // 已经渲染出来的中段会就此消失 —— 后续的流只推增量，不重放。
-  if (runId === state.currentRunId && state.stream) {
+  // 正在看它、流/轮询也还跟着它，或者它已经收尾：点这一条只是「回到这个视图」，
+  // 不该重建。重建会走 resetStage 清空频道，而 /api/runs/:id 每步只带回前
+  // 6000 字符，已经渲染出来的中段会就此消失 —— 后续的流只推增量，不重放。
+  if (
+    runId === state.currentRunId &&
+    (state.stream || state.followedRunId === runId || TERMINAL.has(state.run?.state || ''))
+  ) {
     composerController.refresh();
     return;
   }
@@ -438,6 +504,18 @@ async function loadRun(runId) {
   }
 
   for (const step of data.run.steps) {
+    const think = (data.thinkingOutputs && data.thinkingOutputs[step.id]) || '';
+    if (think) {
+      channelsController.appendChunk(step.id, think, 'think');
+      if (Number(step.thinkingLength) > think.length) {
+        // 思考过程和正文一样只带回前 N 字符，超出时也标一句，避免被当成想完了。
+        channelsController.appendChunk(
+          step.id,
+          `\n\n${t('…（这里只带回前 {n} 字符，完整内容在会话文件里）', { n: think.length })}`,
+          'think',
+        );
+      }
+    }
     const text = (data.outputs && data.outputs[step.id]) || '';
     if (text) {
       channelsController.appendChunk(step.id, text);
@@ -451,6 +529,7 @@ async function loadRun(runId) {
       }
     }
   }
+  if (data.synthesisThinking) channelsController.appendSynth(data.synthesisThinking, 'think');
   if (data.synthesisOutput) {
     channelsController.appendSynth(data.synthesisOutput);
     ui.copySynth.disabled = false;

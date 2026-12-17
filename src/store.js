@@ -327,11 +327,14 @@ export class Store {
           ? { ...step.failure, reason: redact(String(step.failure.reason || '')) }
           : (step.failure ?? null),
         output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
+        // 思考过程与正文分开存：输出上限同一把尺子，避免长思考把记录撑爆。
+        thinking: typeof step.thinking === 'string' ? step.thinking.slice(0, DISK_OUTPUT_LIMIT) : '',
       })),
       synthesis: run.synthesis
         ? {
             ...redactFields(run.synthesis),
             output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT),
+            thinking: String(run.synthesis.thinking || '').slice(0, DISK_OUTPUT_LIMIT),
           }
         : null,
       // 产物索引不是新的事实来源，是 `graph.tasks[].artifacts` 的投影：
@@ -922,6 +925,8 @@ export class Store {
       truncated: false,
       stdinMode: false,
       output: '',
+      // 思考过程（reasoning / thinking）：与正文分开存，不参与后续协作材料。
+      thinking: '',
     };
     run.steps.push(step);
     this.#pushEvent(run, {
@@ -971,6 +976,7 @@ export class Store {
       'truncated',
       'stdinMode',
       'output',
+      'thinking',
       'label',
       'round',
       // 失败分类（kind / reason / retryable）：排查与界面都直接用它，
@@ -1011,6 +1017,15 @@ export class Store {
     if (!step) return;
     const chunk = String(text ?? '');
     if (!chunk) return;
+    if (stream === 'think') {
+      // 思考过程单独落库、单独发事件：正文 output 保持干净，后续轮次、
+      // 汇总、黑板都只读 output，不会把内心独白当成交付物。
+      step.thinking = (step.thinking || '') + chunk;
+      if (step.thinking.length > MAX_STEP_OUTPUT) step.thinking = step.thinking.slice(0, MAX_STEP_OUTPUT);
+      this.#emit(runId, { t: 'chunk', stepId, harnessId: step.harnessId, s: 'think', d: chunk });
+      this.#schedulePersist(runId);
+      return;
+    }
     step.output = (step.output || '') + chunk;
     if (step.output.length > MAX_STEP_OUTPUT) step.output = step.output.slice(0, MAX_STEP_OUTPUT);
     this.#emit(runId, { t: 'chunk', stepId, harnessId: step.harnessId, s: stream, d: chunk });
@@ -1080,6 +1095,7 @@ export class Store {
       truncated: false,
       stdinMode: false,
       output: '',
+      thinking: '',
     };
     this.#pushEvent(run, {
       kind: 'synthesis',
@@ -1101,6 +1117,22 @@ export class Store {
     if (!run || !run.synthesis) return;
     const chunk = String(text ?? '');
     if (!chunk) return;
+    if (stream === 'think') {
+      run.synthesis.thinking = (run.synthesis.thinking || '') + chunk;
+      if (run.synthesis.thinking.length > MAX_STEP_OUTPUT) {
+        run.synthesis.thinking = run.synthesis.thinking.slice(0, MAX_STEP_OUTPUT);
+      }
+      this.#emit(runId, {
+        t: 'chunk',
+        stepId: run.synthesis.id,
+        harnessId: run.synthesis.harnessId,
+        s: 'think',
+        d: chunk,
+        synthesis: true,
+      });
+      this.#schedulePersist(runId);
+      return;
+    }
     run.synthesis.output += chunk;
     // 汇总以前只截落盘、不截内存：一个话多的汇总者能把常驻内存撑到任意大。
     // 与单步共用同一个上限，内存与磁盘才是同一份规则。
@@ -1141,6 +1173,7 @@ export class Store {
       'sandbox',
       'failure',
       'limits',
+      'thinking',
     ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }

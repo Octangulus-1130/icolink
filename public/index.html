@@ -348,6 +348,14 @@
                 aria-label="项目"
                 data-i18n-aria="项目"
               ></select>
+              <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：和项目筛选叠加，
+              只筛下面的历史列表，不改当前新任务的模式。 -->
+              <select
+                class="project-select mode-select"
+                id="mode-filter"
+                aria-label="协作类型"
+                data-i18n-aria="协作类型"
+              ></select>
               <button
                 class="icon-btn"
                 id="project-edit"
@@ -703,6 +711,13 @@
               <span class="synth-meta" id="synth-meta"></span>
               <button class="mini" id="copy-synth" type="button" data-i18n="复制">复制</button>
             </summary>
+            <details class="synth-think" id="synth-think" hidden>
+              <summary>
+                <span class="think-dot" aria-hidden="true"></span>
+                <span class="synth-think-label" id="synth-think-label" data-i18n="正在思考">正在思考</span>
+              </summary>
+              <pre class="synth-think-body" id="synth-think-body"></pre>
+            </details>
             <pre class="synth-body" id="synth-body"></pre>
           </details>
         </main>

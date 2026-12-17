@@ -55,6 +55,7 @@ export {};
  * @property {boolean} truncated 输出是否被截断
  * @property {boolean} stdinMode 是否走 stdin 传 prompt
  * @property {string} output 完整输出（落盘上限见 `store/constants.js`）
+ * @property {string} thinking 思考过程（与正文分开存，不参与协作材料）
  * @property {object|null} [context] 上下文压缩统计；null 表示没有注入材料
  * @property {object|null} [sandbox] 沙箱结论；null 表示没记录，不等于没隔离
  * @property {object|null} [limits] 资源上限；null 表示没记录
@@ -163,6 +164,7 @@ export {};
  * @property {boolean} truncated
  * @property {boolean} stdinMode
  * @property {number} outputLength 正文字符数；正文本身不在这里
+ * @property {number} thinkingLength 思考过程字符数；思考正文也不在这里
  * @property {object|null} context
  * @property {object|null} limits
  */

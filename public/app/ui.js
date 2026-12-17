@@ -76,6 +76,7 @@ export const ui = {
   materialsDone: document.getElementById('materials-done'),
   // 项目（P-309）
   projectSelect: document.getElementById('project-select'),
+  modeFilter: document.getElementById('mode-filter'),
   projectNew: document.getElementById('project-new'),
   projectEdit: document.getElementById('project-edit'),
   projectDialog: document.getElementById('project-dialog'),
@@ -257,6 +258,9 @@ export const ui = {
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
+  synthThink: document.getElementById('synth-think'),
+  synthThinkLabel: document.getElementById('synth-think-label'),
+  synthThinkPre: document.getElementById('synth-think-body'),
   synthBody: document.getElementById('synth-body'),
   modeHint: document.getElementById('mode-hint'),
   prompt: document.getElementById('prompt'),

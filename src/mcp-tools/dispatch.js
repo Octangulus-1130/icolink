@@ -160,8 +160,8 @@ async function waitOrAccept(ctx, run, { timeoutSec, storageNote, committed }) {
   const final = await waitForRun(
     core,
     run.id,
-    // 与 runner 的硬上限对齐：允许一步合法地跑到 max(3 × 空闲, 30 分钟)。
-    Math.max(idleMs * 3, 30 * 60_000) + 60_000,
+    // 与 runner 的硬上限对齐：允许一步合法地跑到 max(6 × 空闲, 2 小时)。
+    Math.max(idleMs * 6, 2 * 60 * 60_000) + 60_000,
     isCancelled,
   );
   if (!final) {

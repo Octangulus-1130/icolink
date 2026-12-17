@@ -76,6 +76,9 @@ function publicStep(step) {
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
+    // 思考过程的长度（和正文分开存）：界面用它判断折叠块要不要出现，
+    // 完整内容走 chunk 事件 / getRun 的 thinkingOutputs，不随每次快照重传。
+    thinkingLength: typeof step.thinking === 'string' ? step.thinking.length : 0,
     // 这一步的上下文压缩记录（O-211）。null 表示没有注入材料，不是「没压缩」。
     context: step.context || null,
     // 这一次 spawn 是否被资源上限包住（A-407）。汇总是另一次真实调用，

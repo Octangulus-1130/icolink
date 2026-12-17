@@ -857,6 +857,9 @@ function bind(ctx) {
       const data = await request(`/api/harnesses/${encodeURIComponent(harness.id)}/self-check`, {
         method: 'POST',
         body: {},
+        // 服务端自检超时是 180 秒；前端要比它更宽，才看得到服务端的真实结论
+        // （否则会先报「请求超时」，把一次仍在正常思考的自检误判成失败）。
+        timeout: 240_000,
       });
       ui.hdCapsNote.textContent = data.note || t('自检完成');
       ui.hdCapsNote.classList.add(data.runtime?.status === 'verified' ? 'is-ok' : 'is-error');

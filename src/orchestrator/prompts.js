@@ -696,12 +696,24 @@ export function synthesisCandidates(synthesizer, spokenIds, harnesses = []) {
  */
 export function stepTimeoutMs(run, harness, fallback = 600_000) {
   const asked = Number(run?.timeoutMs);
-  if (run?.timeoutExplicit === true && Number.isFinite(asked) && asked > 0) return asked;
-  const own = Number(harness?.timeoutMs);
-  if (Number.isFinite(own) && own > 0) return own;
-  if (Number.isFinite(asked) && asked > 0) return asked;
-  // 兜底值本身也可能是 0（配置缺字段、旧配置文件），0 毫秒不是「不限时」而是
-  // 「立刻杀」，所以这里再挡一次。
-  const base = Number(fallback);
-  return Number.isFinite(base) && base > 0 ? base : 600_000;
+  let value;
+  if (run?.timeoutExplicit === true && Number.isFinite(asked) && asked > 0) value = asked;
+  else {
+    const own = Number(harness?.timeoutMs);
+    if (Number.isFinite(own) && own > 0) value = own;
+    else if (Number.isFinite(asked) && asked > 0) value = asked;
+    else {
+      // 兜底值本身也可能是 0（配置缺字段、旧配置文件），0 毫秒不是「不限时」而是
+      // 「立刻杀」，所以这里再挡一次。
+      const base = Number(fallback);
+      value = Number.isFinite(base) && base > 0 ? base : 600_000;
+    }
+  }
+  // 单个 Harness 可以声明「空闲判定不能比这更激进」（idleFloorMs）。典型是
+  // WorkBuddy：它把思考留在 CLI 内部，思考阶段 stdout 可能长时间没有字节，
+  // 但 CLI 自身给模型流留了 20 分钟容忍。用户配置里存着旧的 600 秒也不能
+  // 把这条更贴切的默认盖掉——它描述的是这个 CLI 的工作方式，不是用户的偏好。
+  const floor = Number(harness?.idleFloorMs);
+  if (Number.isFinite(floor) && floor > 0 && value < floor) return floor;
+  return value;
 }

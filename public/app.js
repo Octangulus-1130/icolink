@@ -143,6 +143,8 @@ const state = {
   projects: [],
   projectId: '',
   projectDraft: '',
+  // 协作种类筛选（只筛侧栏历史）：空串表示全部类型。
+  modeFilter: '',
   // 共享路径选择器（U04 尾项）：只读浏览项目目录，{path,parent,entries,picked}。
   sharePicker: null,
   // 工作空间（P-308）最近一次拉到的快照；导出（P-307）的目标与默认目录。
@@ -156,6 +158,9 @@ const state = {
   // 而用户以为自己只点了一次。
   budgetPending: false,
   stream: null,
+  // 当前仍在跟随（SSE 或轮询）的运行 id：流断了改轮询时 stream 会清空，
+  // 但这一条仍由轮询接管，需要记住它来避免重复 loadRun。
+  followedRunId: '',
   pollTimer: null,
   // 轮询代号与连续失败次数（R2-25）：失败后退避重试，代号作废旧计时器与在途请求。
   pollGen: 0,

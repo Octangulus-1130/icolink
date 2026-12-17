@@ -130,7 +130,8 @@ export function createSynthesisAttempt(deps) {
         limitsPolicy: limitsPolicy(runId),
         onChunk: (text, stream) => {
           store.appendSynthesis(runId, text, stream);
-          board?.append(runId, synthesis.id, text, stream);
+          // 思考过程不进黑板/不混入结论；只保留在汇总记录的 thinking 字段里。
+          if (stream !== 'think') board?.append(runId, synthesis.id, text, stream);
         },
         onTool: (info) => store.recordToolCall(runId, synthesis.id, info),
       });
