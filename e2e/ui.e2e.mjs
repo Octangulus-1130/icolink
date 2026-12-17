@@ -1812,6 +1812,25 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   await desk.click('#ws-roots-pick');
   assert.equal(await desk.inputValue('#ws-roots'), before, '取消选择不应改动表单');
 
+  // 无边框窗口：触发器/工作流页头的动作按钮必须避开右上角窗口按钮（重叠回归）。
+  await desk.keyboard.press('Escape');
+  await desk.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  await desk.click('#nav-triggers');
+  await desk.waitForSelector('#trg-form', { timeout: 5_000 });
+  const overlap = await desk.evaluate(() => {
+    const controls = document.getElementById('win-controls').getBoundingClientRect();
+    const actions = document.querySelector('.trg-head-actions').getBoundingClientRect();
+    const remove = document.getElementById('trg-delete').getBoundingClientRect();
+    const wfPad = getComputedStyle(document.querySelector('.wf-head')).paddingRight;
+    return { controlsLeft: controls.left, actionsRight: actions.right, removeRight: remove.right, wfPad };
+  });
+  assert.ok(
+    overlap.actionsRight <= overlap.controlsLeft - 4,
+    `触发器页头动作区压到窗口按钮：${JSON.stringify(overlap)}`,
+  );
+  assert.ok(overlap.removeRight <= overlap.controlsLeft - 4, '删除按钮不应被窗口按钮盖住');
+  assert.equal(overlap.wfPad, '152px', '工作流页头同样应为窗口按钮留出位置');
+
   assert.deepEqual(deskErrors, [], '桌面桥页面不应有未捕获异常');
 });
 
