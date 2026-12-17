@@ -1831,6 +1831,26 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   assert.ok(overlap.removeRight <= overlap.controlsLeft - 4, '删除按钮不应被窗口按钮盖住');
   assert.equal(overlap.wfPad, '152px', '工作流页头同样应为窗口按钮留出位置');
 
+  // 无边框窗口：顶栏/品牌行是 -webkit-app-region: drag 的系统拖拽区，会吞掉
+  // 落在其矩形里的真实点击（运行中顶栏变高后，高弹窗的头部与右上角叉号就在其中）。
+  // 弹窗打开期间必须关掉拖拽区，弹窗自身也要声明 no-drag，否则点叉号像点标题栏。
+  await desk.click('#nav-sessions');
+  const appRegion = (selector) =>
+    desk.evaluate(
+      (sel) => getComputedStyle(document.querySelector(sel)).getPropertyValue('-webkit-app-region').trim(),
+      selector,
+    );
+  assert.equal(await appRegion('.toolbar'), 'drag', '平时顶栏应是窗口拖动区');
+  assert.equal(await appRegion('.brand'), 'drag', '平时品牌行应是窗口拖动区');
+  await desk.click('#open-settings');
+  await desk.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  assert.equal(await appRegion('.toolbar'), 'no-drag', '弹窗打开时顶栏不能再占着系统拖拽区');
+  assert.equal(await appRegion('.brand'), 'no-drag', '弹窗打开时品牌行不能再占着系统拖拽区');
+  assert.equal(await appRegion('#settings-dialog'), 'no-drag', '弹窗自身应是 no-drag');
+  await desk.keyboard.press('Escape');
+  await desk.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+  assert.equal(await appRegion('.toolbar'), 'drag', '弹窗关闭后顶栏恢复拖动区');
+
   assert.deepEqual(deskErrors, [], '桌面桥页面不应有未捕获异常');
 });
 
@@ -2058,6 +2078,38 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
     { timeout: 10_000 },
   );
   assert.match(await page.locator('#setup-brief').innerText(), /广播 · 已选 [0-9]+/);
+  // 1b) 侧栏溢出：Harness 列表变长时必须在自己区域内滚动，不能溢出盖住
+  //     「新建会话」「最近」（Chromium 131+ 的 ::details-content 不伸缩会重叠）。
+  const overflow = await page.evaluate(async () => {
+    const list = document.getElementById('harness-list');
+    const originals = [...list.children];
+    for (let round = 0; round < 20; round += 1) {
+      for (const node of originals) list.append(node.cloneNode(true));
+    }
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const grow = document.querySelector('#session-setup .section-grow');
+    const growRect = grow.getBoundingClientRect();
+    const newBtn = document.getElementById('new-btn').getBoundingClientRect();
+    const history = document.querySelector('.section-history').getBoundingClientRect();
+    const result = {
+      scrolls: grow.scrollHeight > grow.clientHeight + 4,
+      growBottom: Math.round(growRect.bottom),
+      newTop: Math.round(newBtn.top),
+      newBottom: Math.round(newBtn.bottom),
+      historyTop: Math.round(history.top),
+    };
+    for (const node of [...list.children].slice(originals.length)) node.remove();
+    return result;
+  });
+  assert.equal(overflow.scrolls, true, '超长 Harness 列表应在自己的区域里滚动');
+  assert.ok(
+    overflow.newTop >= overflow.growBottom - 1,
+    `新建会话压住了 Harness 列表：${JSON.stringify(overflow)}`,
+  );
+  assert.ok(
+    overflow.historyTop >= overflow.newBottom - 1,
+    `最近记录压住了新建会话：${JSON.stringify(overflow)}`,
+  );
   await page.click('.setup-summary');
   await page.waitForFunction(() => !document.getElementById('session-setup')?.open, null, {
     timeout: 3_000,

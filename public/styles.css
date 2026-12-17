@@ -3257,6 +3257,20 @@ body.is-app .brand button {
   -webkit-app-region: no-drag;
 }
 
+/* 模态弹窗铺在顶栏上方，但 -webkit-app-region: drag 是系统级拖拽区：
+   命中测试看拖拽区的矩形，不看 top layer。运行中的顶栏会随标题、进度与
+   用量涨到约 100px 高，居中的高弹窗（Harness 详情、设置等）头部和右上角
+   叉号正落在它里面——点击被当成「拖窗口标题栏」，按钮永远收不到点击。
+   弹窗打开期间把拖拽区整体关掉，弹窗自身也声明 no-drag，任何弹窗都点得动。 */
+body.is-app:has(dialog[open]) .toolbar,
+body.is-app:has(dialog[open]) .brand {
+  -webkit-app-region: no-drag;
+}
+
+body.is-app dialog {
+  -webkit-app-region: no-drag;
+}
+
 /* 给右上角的窗口按钮留出位置，避免「停止 / 黑板」被压在下面。 */
 body.is-app .toolbar {
   padding-right: 152px;
@@ -6286,6 +6300,19 @@ body[data-view='triggers'] .toolbar {
 }
 .session-setup:not([open]) {
   flex: none;
+}
+/* Chromium 131 起 <details> 的内容被包进 ::details-content 影子盒子（同在
+   .synthesis 上面踩过的那条）：这层盒子默认 block 排版，父级 flex 的伸缩
+   约束到不了里面的 .section-grow。Harness 列表一长就按内容整块撑开，溢出
+   压住「新建会话」「最近」，侧栏看起来像花屏。把这层盒子也变成可伸缩的
+   flex 容器，列表才会在自己的区域里滚动。 */
+@supports selector(::details-content) {
+  .session-setup::details-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
 }
 .setup-summary {
   display: flex;
