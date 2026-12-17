@@ -310,7 +310,8 @@ async function main() {
   console.log(`  快捷方式 ${done.lnkPath}（${done.size} 字节）`);
   console.log(`  目标     ${done.target}`);
   console.log('');
-  console.log('  双击桌面快捷方式即可以应用窗口启动；关闭窗口就退出，不残留后台进程。');
+  console.log('  双击桌面快捷方式即可以应用窗口启动；关闭窗口会收进系统托盘继续运行，');
+  console.log('  真正退出请右键托盘图标选「退出 icolink」。');
   console.log('  以后快捷方式被删或指错地方，直接跑 icolink.exe --write-shortcut 就能修回来。');
   console.log('');
 }

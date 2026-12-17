@@ -634,14 +634,15 @@ const EN = {
 
   /* ── 启动与错误 ─────────────────────────────────────── */
   启动信息缺失: 'Launch info missing',
-  '关掉这个窗口，重新打开 icolink 就行。': 'Close this window and reopen icolink.',
+  '从托盘菜单退出 icolink，再重新打开就行。': 'Quit icolink from the tray menu, then reopen it.',
   正在连接本地服务: 'Connecting to the local service',
   '读取 Harness 列表…': 'Reading harnesses…',
   连不上本地服务: 'Cannot reach the local service',
-  '关掉窗口重新打开 icolink 试试。': 'Close the window and reopen icolink.',
+  '从托盘菜单「退出 icolink」后再重新打开试试。':
+    'Quit icolink from the tray menu, then reopen it and try again.',
   '连不上本地服务，进程可能已经退出了': 'Cannot reach the local service; the process may have exited',
   令牌已失效: 'Token expired',
-  '关掉窗口重新打开 icolink。': 'Close the window and reopen icolink.',
+  '从托盘菜单「退出 icolink」后再重新打开 icolink。': 'Quit icolink from the tray menu, then reopen icolink.',
   '请求失败（{status}）': 'Request failed ({status})',
   '请求超时，本地服务没有在预期时间内响应':
     'The request timed out; the local service did not respond in time.',

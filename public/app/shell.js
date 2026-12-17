@@ -797,7 +797,7 @@ function bindEvents() {
 /**
  * 重开窗口 / 切换语言后接回正在跑的那一次协作。
  *
- * 没有这段逻辑时，关掉窗口再打开只会看到空舞台，而后台其实还在跑；
+ * 没有这段逻辑时，重开窗口 / 刷新页面只会看到空舞台，而后台其实还在跑；
  * 语言切换要重载页面，也就必须先把现场恢复回来。
  */
 async function restoreActiveRun() {
@@ -854,7 +854,7 @@ async function boot() {
   localizeDom();
 
   if (!state.token) {
-    showBoot(t('启动信息缺失'), t('关掉这个窗口，重新打开 icolink 就行。'), true);
+    showBoot(t('启动信息缺失'), t('从托盘菜单退出 icolink，再重新打开就行。'), true);
     return;
   }
 
@@ -909,7 +909,7 @@ async function boot() {
     });
   } catch (error) {
     if (error.code === 'unauthorized') return;
-    showBoot(t('连不上本地服务'), errText(error) || t('关掉窗口重新打开 icolink 试试。'), true);
+    showBoot(t('连不上本地服务'), errText(error) || t('从托盘菜单「退出 icolink」后再重新打开试试。'), true);
   }
 }
 

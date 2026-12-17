@@ -227,7 +227,7 @@ export async function handleApiResponse(
 ) {
   setConn(true);
   if (response.status === 401) {
-    showBoot(t('令牌已失效'), t('关掉窗口重新打开 icolink。'), true);
+    showBoot(t('令牌已失效'), t('从托盘菜单「退出 icolink」后再重新打开 icolink。'), true);
     const error = new Error(t('令牌已失效'));
     error.code = 'unauthorized';
     throw error;

@@ -3,7 +3,9 @@
  *
  * 界面是 `public/` 下的那套 HTML/CSS/JS，由本进程起的服务提供。
  * 主进程里起一个只监听 127.0.0.1 临时端口的服务，窗口直接加载它；
- * 关窗即进程退出，服务随之消失——没有常驻后台，也没有对外的固定端口。
+ * 关闭主窗口只是收进系统托盘，进程、服务与正在执行的协作都继续运行，
+ * 从托盘图标或托盘菜单可以重新唤起窗口；只有托盘菜单「退出 icolink」
+ * 才真正退出并释放临时端口，没有对外的固定端口。
  */
 import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
@@ -11,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeMode } from './mode.js';
 import { cancelActiveRuns } from './quit.js';
+import { createAppTray } from './tray.js';
 import { assertShortcutName, parseShortcutArgs, writeShortcut } from './shortcut.js';
 
 // electron 是注入式 CommonJS 模块：ESM 的 import 会解析到 npm 包里那个
@@ -26,10 +29,21 @@ if (typeof electron === 'string') {
   process.exit(1);
 }
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, session, shell } = electron;
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeTheme, screen, session, shell } = electron;
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ICON = path.join(ROOT, 'public', 'icolink.ico');
+// 托盘图标：Windows 直接用随包的 ico；其他平台的 Tray 读不了 ico，用同源 PNG。
+const TRAY_ICON = (() => {
+  if (process.platform === 'win32') return ICON;
+  const png = path.join(ROOT, 'public', 'icolink-tray.png');
+  return existsSync(png) ? png : ICON;
+})();
+// Linux 的托盘图标依赖桌面环境（部分 GNOME 默认不显示 StatusNotifier），
+// 又无法在运行时探测它是否可见：为了不把窗口藏到用户找不到的地方，Linux 上
+// 保留旧的关窗退出行为，只有 Windows / macOS 这两个托盘有系统级保证的平台
+// 才把关闭解释为「收进托盘」。
+const TRAY_HIDES_ON_CLOSE = process.platform === 'win32' || process.platform === 'darwin';
 const IS_DEV = process.argv.includes('--dev');
 
 /* 窗口状态文件的路径要等 util.js 加载后才知道，而 util.js 在模块加载时会做
@@ -50,6 +64,10 @@ const CHROME = {
 let mainWindow = null;
 let core = null;
 let instance = null;
+let tray = null;
+// 是否真的准备退出：只有托盘菜单「退出 icolink」或系统触发的退出才置位；
+// 点窗口关闭 / Alt+F4 只把窗口收进托盘。
+let isQuitting = false;
 let quitting = false;
 let stateTimer = null;
 
@@ -123,6 +141,42 @@ function applyChrome(win) {
   win.setBackgroundColor(scheme.color);
 }
 
+/** 从托盘 / 再次启动 / macOS 激活：把窗口重新显示出来并置前。 */
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (!instance) return;
+    mainWindow = createWindow();
+    applyChrome(mainWindow);
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  try {
+    mainWindow.setSkipTaskbar(false);
+  } catch {
+    /* 个别平台不支持 */
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** 关闭按钮 / Alt+F4：只隐藏窗口，不结束进程，运行中的协作不受影响。 */
+function hideToTray(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    win.setSkipTaskbar(true);
+  } catch {
+    /* 个别平台不支持 */
+  }
+  win.hide();
+  tray?.notifyHidden();
+}
+
+/** 托盘菜单「退出 icolink」：这才是真正的退出，走 before-quit 的收尾。 */
+function quitFromTray() {
+  isQuitting = true;
+  app.quit();
+}
+
 function createWindow() {
   const saved = readWindowState();
   const win = new BrowserWindow({
@@ -142,6 +196,8 @@ function createWindow() {
       webviewTag: false,
       spellcheck: false,
       devTools: IS_DEV,
+      // 窗口收进托盘后仍要保持流式输出与定时轮询，恢复窗口时界面不过期。
+      backgroundThrottling: false,
     },
   });
 
@@ -159,7 +215,17 @@ function createWindow() {
   }
   win.on('resize', scheduleWindowState);
   win.on('move', scheduleWindowState);
-  win.on('close', writeWindowState);
+  win.on('close', (event) => {
+    writeWindowState();
+    if (isQuitting) return;
+    // 没有托盘（或平台托盘不可靠）时退回旧行为（关窗即退出）：否则用户
+    // 既看不到托盘也没有任何退出入口，只能去任务管理器杀进程。
+    if (!tray || !TRAY_HIDES_ON_CLOSE) return;
+    // 关闭主窗口只收进托盘：主进程、本地服务和正在执行的协作都继续跑，
+    // 任务不会被打断；托盘图标或再次启动可唤醒同一窗口。
+    event.preventDefault();
+    hideToTray(win);
+  });
   win.on('closed', () => {
     mainWindow = null;
   });
@@ -272,28 +338,32 @@ async function boot() {
   if (!IS_DEV) Menu.setApplicationMenu(null);
   mainWindow = createWindow();
   applyChrome(mainWindow);
+  // 关窗收进托盘而不是退出：托盘图标常驻，任务继续跑。
+  tray = createAppTray({
+    Tray,
+    Menu,
+    icon: TRAY_ICON,
+    onShow: showMainWindow,
+    onQuit: quitFromTray,
+  });
 
   app.on('second-instance', () => {
-    // 主实例的窗口可能已经关闭、进程还在收尾。这时如果不补一个窗口，
-    // 用户再双击快捷方式就只会看到「什么都没发生」——单实例锁把新进程挡掉了，
-    // 老进程又没有窗口可以置前。宁可重开一个，也不要静默吞掉这次点击。
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      mainWindow = createWindow();
-      applyChrome(mainWindow);
-      return;
-    }
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    // 窗口可能收在托盘里、最小化了，或者已经销毁而进程还在收尾；统一走
+    // showMainWindow：销毁了就重开一个，藏着就显示并置前，别让再次双击
+    // 快捷方式看起来「什么都没发生」（单实例锁会把新进程挡掉）。
+    showMainWindow();
   });
 
   app.on('activate', () => {
-    if (mainWindow) return;
-    mainWindow = createWindow();
+    showMainWindow();
   });
 
   app.on('window-all-closed', () => {
-    app.quit();
+    // 有托盘常驻（Windows / macOS）：窗口关闭或意外销毁都不结束进程，
+    // 正在执行的协作继续；真正退出只走托盘菜单「退出 icolink」，那条路会
+    // 触发 before-quit 收尾。没有托盘或平台托盘不可靠时按旧行为退出，
+    // 避免留下无窗口也无托盘的僵尸进程。
+    if ((!tray || !TRAY_HIDES_ON_CLOSE) && !isQuitting) app.quit();
   });
 }
 
@@ -358,8 +428,11 @@ function writeShortcutAndExit() {
 }
 
 app.on('before-quit', async (event) => {
-  if (quitting) return;
+  isQuitting = true;
+  // 收尾期间再次触发（连点托盘退出 / 系统注销等）也必须拦下：只由下面
+  // 这段异步收尾在落盘、释放端口之后调用 app.exit(0)，不能被提前放行截断。
   event.preventDefault();
+  if (quitting) return;
   quitting = true;
 
   // 收尾全是异步的，但用户按下关闭之后进程必须真的消失。
@@ -370,9 +443,15 @@ app.on('before-quit', async (event) => {
   if (typeof forceExit.unref === 'function') forceExit.unref();
 
   clearTimeout(stateTimer);
+  try {
+    tray?.destroy();
+  } catch {
+    /* 托盘已随系统通知消失 */
+  }
+  tray = null;
   writeWindowState();
 
-  // 关窗时还有协作在跑：先中止，让 runner 把子进程树一并回收，
+  // 真正退出时还有协作在跑：先中止，让 runner 把子进程树一并回收，
   // 否则界面关了、八个 harness 还在后台空转；下次启动它们会被当孤儿收掉，
   // 又被恢复提示接着做——同一批文件就有被跑两遍的风险。
   //
@@ -382,7 +461,7 @@ app.on('before-quit', async (event) => {
     const { active, failed } = cancelActiveRuns(core?.orchestrator, core?.store?.list(50));
     if (failed.length) {
       console.warn(
-        '[icolink] 关窗时有运行没能取消：',
+        '[icolink] 退出时有运行没能取消：',
         failed.map((item) => `${item.id} ${item.error}`).join('；'),
       );
     }
