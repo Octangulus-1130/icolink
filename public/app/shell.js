@@ -713,7 +713,7 @@ function bindInteractionEvents() {
 
   // 这个按钮现在是「折叠/展开」的切换开关：宽屏折叠后侧栏收成窄条，
   // 把手还是它自己，只能靠它展开回来。窄屏下另有一个工具栏按钮兜底。
-  // 会话配置折叠：记住用户的选择。「新建会话」留在折叠区外面，收起后仍可点。
+  // 会话配置折叠：记住用户的选择；「新建会话」从属于这一栏，随之一起收起/展开。
   if (ui.sessionSetup) {
     ui.sessionSetup.open = prefs.get(SESSION_SETUP_KEY, '1') !== '0';
     ui.sessionSetup.addEventListener('toggle', () =>

@@ -307,19 +307,17 @@
             </div>
           </section>
 
-          <!-- 新建会话：放在会话区最上方（项目之下、会话配置之前），是这一列的首要动作；
-               留在 <details> 外面，收起配置时也不会消失。 -->
-          <button class="sidebar-new" id="new-btn" type="button" disabled>
-            <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-            <span data-i18n="新建会话">新建会话</span>
-          </button>
-
-          <!-- 会话配置（模式 + Harness）可折叠，标题只留标题文字。 -->
+          <!-- 会话配置（模式 + Harness）可折叠；「新建会话」从属于这一栏，放在抬头正下方、
+               协作模式之前，收起配置时随整栏一起收起。标题只留标题文字。 -->
           <details class="session-setup" id="session-setup" open>
             <summary class="setup-summary">
               <svg class="ico setup-caret" aria-hidden="true"><use href="#i-chevron" /></svg>
               <span class="setup-title" data-i18n="会话配置">会话配置</span>
             </summary>
+            <button class="sidebar-new" id="new-btn" type="button" disabled>
+              <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+              <span data-i18n="新建会话">新建会话</span>
+            </button>
             <nav class="sidebar-section" aria-labelledby="modes-title">
               <h2 class="section-title" id="modes-title" data-i18n="协作模式">协作模式</h2>
               <div class="mode-list" id="mode-list" role="radiogroup" aria-labelledby="modes-title"></div>

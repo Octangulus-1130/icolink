@@ -415,9 +415,8 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* 新建会话：放在会话区最上方（项目之下、会话配置之前）。它是「把这个舞台清空」的
-   导航动作，不属于任务本身，所以留在侧栏，不占工具栏那一排运行控制；也不能放进
-   可折叠的 <details> 里，否则收起配置后就没有新建会话的入口了。
+/* 新建会话：从属于会话配置栏，紧贴在抬头下方、协作模式之前。它是「把这个舞台清空」的
+   导航动作，不属于任务本身，所以留在侧栏，不占工具栏那一排运行控制。
    用虚线边框和任务按钮区分开：它不提交任何东西。 */
 .sidebar-new {
   display: flex;
@@ -425,7 +424,7 @@ body {
   gap: var(--space-3);
   flex: none;
   height: 30px;
-  margin: 6px 12px 2px;
+  margin: 2px 12px 4px;
   padding: 0 10px;
   border: 1px dashed var(--separator-strong);
   border-radius: var(--radius-control);
@@ -6602,7 +6601,7 @@ body[data-view='triggers'] .toolbar {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  /* 至少保住「摘要 + 模式区 + 一行 Harness 列表」：历史区会先收缩，
+  /* 至少保住「摘要 + 新建会话 + 模式区 + 一行 Harness 列表」：历史区会先收缩，
      到了极限再裁这里，绝不能把列表挤到外面压住「最近」。 */
   min-height: 200px;
   overflow: hidden;

@@ -2083,6 +2083,8 @@ async function sidebarStructureSnapshot(page) {
     const projectRow = document.querySelector('.project-row');
     const setup = document.getElementById('session-setup');
     const newBtn = document.getElementById('new-btn');
+    const summary = document.querySelector('.setup-summary');
+    const modesTitle = document.getElementById('modes-title');
     const follows = (first, second) =>
       Boolean(
         first && second && (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
@@ -2091,8 +2093,10 @@ async function sidebarStructureSnapshot(page) {
       hasProjectsTitle: document.getElementById('projects-title')?.textContent === '项目',
       newBtnInProjects: Boolean(projects?.contains(newBtn)),
       projectsBeforeSetup: follows(projects, setup),
-      newBtnBeforeSetup: follows(newBtn, setup),
-      summaryText: document.querySelector('.setup-summary')?.innerText.trim() || '',
+      newBtnInSession: Boolean(setup?.contains(newBtn)),
+      newBtnAfterSummary: follows(summary, newBtn),
+      newBtnBeforeModes: follows(newBtn, modesTitle),
+      summaryText: summary?.innerText.trim() || '',
       summaryHasBrief: Boolean(document.querySelector('#setup-brief')),
       newProjectInProjects: Boolean(projects?.contains(document.getElementById('project-new'))),
       editInProjects: Boolean(projects?.contains(document.getElementById('project-edit'))),
@@ -2167,6 +2171,7 @@ async function sidebarFitSnapshot(page) {
       growTop: Math.round(growRect.top),
       newTop: Math.round(newRect.top),
       newBottom: Math.round(newRect.bottom),
+      modesTitleTop: Math.round(document.getElementById('modes-title').getBoundingClientRect().top),
       projectsTop: Math.round(projectsRect.top),
       projectsBottom: Math.round(projectsRect.bottom),
       historyTop: Math.round(historyRect.top),
@@ -2286,12 +2291,14 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
     timeout: 10_000,
   });
 
-  // 结构：项目区在最上方；新建会话紧跟其后、在会话配置与协作模式之前；最近区只承载类型筛选与历史列表。
+  // 结构：项目区在最上方；新建会话在会话配置抬头正下方、协作模式之前，从属于这一栏；最近区只承载类型筛选与历史列表。
   const structure = await sidebarStructureSnapshot(page);
   assert.equal(structure.hasProjectsTitle, true, '项目区应有独立标题');
-  assert.equal(structure.newBtnInProjects, false, '新建会话应属于会话区，不属于项目区');
+  assert.equal(structure.newBtnInProjects, false, '新建会话应属于会话配置栏，不属于项目区');
   assert.equal(structure.projectsBeforeSetup, true, '项目区应在会话配置之前');
-  assert.equal(structure.newBtnBeforeSetup, true, '新建会话应在会话配置之前');
+  assert.equal(structure.newBtnInSession, true, '新建会话应从属于会话配置栏');
+  assert.equal(structure.newBtnAfterSummary, true, '新建会话应在会话配置抬头下方');
+  assert.equal(structure.newBtnBeforeModes, true, '新建会话应在协作模式之前');
   assert.equal(structure.summaryHasBrief, false, '会话配置标题不再显示模式与已选数量');
   assert.equal(structure.summaryText, '会话配置', '会话配置标题只留标题文字');
   assert.equal(structure.newProjectInProjects, true);
@@ -2305,12 +2312,12 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
   assert.equal(structure.editDisabled, true, '「全部运行」下没有可编辑的项目，编辑应禁用');
   assert.equal(structure.scrollable, true, '多条历史应在自己的下落容器内滚动');
 
-  // 叠合回归：项目 → 新建会话 → 会话配置（模式区在标题之下）→ 最近，几块上下分离。
+  // 叠合回归：项目 → 会话配置（抬头 → 新建会话 → 协作模式）→ 最近，几块上下分离。
   const b = structure.box;
   assert.ok(b.projects.bottom <= b.setup.top + 1, `项目区应在会话配置上方：${JSON.stringify(b)}`);
   assert.ok(b.projectSelect.bottom <= b.setup.top + 1, `项目下拉应在会话配置上方：${JSON.stringify(b)}`);
   assert.ok(b.projects.bottom <= b.newBtn.top + 1, `项目区压住新建会话：${JSON.stringify(b)}`);
-  assert.ok(b.newBtn.bottom <= b.setup.top + 1, `新建会话应在会话配置上方：${JSON.stringify(b)}`);
+  assert.ok(b.summary.bottom <= b.newBtn.top + 1, `会话配置抬头压住了新建会话：${JSON.stringify(b)}`);
   assert.ok(
     b.newBtn.bottom <= b.modesTitle.top + 1,
     `新建会话应在「协作模式」标题上方：${JSON.stringify(b)}`,
@@ -2339,8 +2346,8 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
       `${height}px 高时项目区压住了会话配置：${JSON.stringify(fit)}`,
     );
     assert.ok(
-      fit.projectsBottom <= fit.newTop + 1 && fit.newBottom <= fit.sessionTop + 1,
-      `${height}px 高时新建会话应夹在项目区与会话配置之间：${JSON.stringify(fit)}`,
+      fit.newTop >= fit.sessionTop - 1 && fit.newBottom <= fit.modesTitleTop + 1,
+      `${height}px 高时新建会话应在会话配置顶部、协作模式之前：${JSON.stringify(fit)}`,
     );
     assert.ok(fit.sessionBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了会话配置区`);
     assert.equal(fit.newHitClear, true, `${height}px 高时新建会话中心被其他块盖住`);
@@ -2833,7 +2840,7 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
     `Harness 列表溢出会话配置区：${JSON.stringify(overflow)}`,
   );
   assert.ok(
-    overflow.newBottom <= overflow.sessionTop + 1,
+    overflow.newBottom <= overflow.growTop + 1,
     `Harness 列表压住了新建会话：${JSON.stringify(overflow)}`,
   );
   assert.ok(
@@ -2857,8 +2864,8 @@ test('UI 冒烟：第 4 批信息架构——侧栏配置可折叠、空状态�
   );
   assert.equal(
     await page.locator('#new-btn').isVisible(),
-    true,
-    '收起会话配置后「新建会话」仍要看得见、点得到',
+    false,
+    '收起会话配置时，「新建会话」随这一栏一起收起',
   );
   // 统计是全局入口：在品牌行，不在「最近」标题里。
   const statsPlacement = await page.evaluate(() => ({
