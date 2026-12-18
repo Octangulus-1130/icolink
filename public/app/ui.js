@@ -74,8 +74,7 @@ export const ui = {
   materialImage: document.getElementById('material-image'),
   closeMaterials: document.getElementById('close-materials'),
   materialsDone: document.getElementById('materials-done'),
-  // 项目（P-309）
-  projectSelect: document.getElementById('project-select'),
+  // 项目（P-309）：分组树在 #history-list 里渲染，项目动作收在「最近」标题行
   modeFilter: document.getElementById('mode-filter'),
   projectNew: document.getElementById('project-new'),
   projectEdit: document.getElementById('project-edit'),

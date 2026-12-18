@@ -36,6 +36,9 @@ let historySig = '';
 // 否则打开的下拉会被重建、键盘焦点也会丢。
 let modeFilterSig = '';
 const MODE_FILTER_KEY = 'icolink.modeFilter';
+const COLLAPSED_PROJECTS_KEY = 'icolink.collapsedProjects';
+// 项目分组折叠状态（内存缓存 + localStorage）：收起「默认项目」等分组后刷新仍保持。
+let collapsedProjects = null;
 
 export function createSessionList(ctx) {
   ({
@@ -513,19 +516,21 @@ function groupRunsByThread(runs) {
   );
 }
 
-function historySignature(entries) {
-  // 包含当前选中、正在运行与每条会显示的字段（含相对时间，避免「刚刚」长期不刷新）。
+function historySignature(entries, projects) {
+  // 包含当前选中、正在运行、项目菜单与每条会显示的字段（含相对时间，避免「刚刚」长期不刷新）。
   return JSON.stringify([
     state.currentRunId || '',
     state.liveRunId || '',
     state.projectId || '',
     state.modeFilter || '',
+    projects.map((project) => [project.id, project.name || '', project.archivedAt || '']),
     entries.map((entry) => [
       entry.latest.id,
       turnNumber(entry.latest),
       entry.latest.state || '',
       entry.latest.outcome || '',
       entry.latest.mode || '',
+      entry.root.projectId || '',
       entry.root.title || '',
       entry.root.prompt || '',
       entry.root.createdAt || '',
@@ -534,98 +539,262 @@ function historySignature(entries) {
   ]);
 }
 
-function focusedHistoryRunId() {
-  const active = document.activeElement;
-  if (!active || !ui.historyList?.contains(active)) return '';
-  return active.dataset?.runId || '';
+function collapsedProjectSet() {
+  if (!collapsedProjects) {
+    let list = [];
+    try {
+      const parsed = JSON.parse(prefs.get(COLLAPSED_PROJECTS_KEY, '[]'));
+      if (Array.isArray(parsed)) list = parsed.filter((id) => typeof id === 'string');
+    } catch {
+      list = [];
+    }
+    collapsedProjects = new Set(list);
+  }
+  return collapsedProjects;
 }
 
-function restoreHistoryFocus(runId) {
-  if (!runId) return;
-  const target = [...(ui.historyList?.querySelectorAll('.history') || [])].find(
-    (button) => button.dataset.runId === runId,
-  );
+function rememberCollapsedProjects() {
+  prefs.set(COLLAPSED_PROJECTS_KEY, JSON.stringify([...collapsedProjectSet()]));
+}
+
+function projectDisplayName(project) {
+  const controller = getProjectsController?.();
+  if (controller?.label) return controller.label(project);
+  return project?.name || project?.id || '';
+}
+
+function entryProjectId(entry) {
+  return entry.latest?.projectId || entry.root?.projectId || '';
+}
+
+function focusedHistoryKey() {
+  const active = document.activeElement;
+  if (!active || !ui.historyList?.contains(active)) return '';
+  if (active.dataset?.runId) return `run:${active.dataset.runId}`;
+  if (active.dataset?.focusKey) return active.dataset.focusKey;
+  return '';
+}
+
+function restoreHistoryFocus(key) {
+  if (!key) return;
+  let target = null;
+  if (key.startsWith('run:')) {
+    const runId = key.slice(4);
+    target = [...(ui.historyList?.querySelectorAll('.history') || [])].find(
+      (button) => button.dataset.runId === runId,
+    );
+  } else {
+    target = ui.historyList?.querySelector(`[data-focus-key="${key}"]`) || null;
+  }
   if (target) target.focus({ preventScroll: true });
+}
+
+/** 单条会话（话题）按钮：状态点 + 协作模式 + 标题摘要 + 相对时间。 */
+function renderHistoryItem(entry) {
+  const run = entry.latest;
+  const root = entry.root;
+  const turns = turnNumber(run);
+  const li = elem('li');
+  const button = elem('button', 'history');
+  button.type = 'button';
+  button.dataset.runId = run.id;
+  if (entry.runs.some((item) => item.id === state.currentRunId)) button.classList.add('is-current');
+  // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
+  if (entry.runs.some((item) => item.id === state.liveRunId)) button.classList.add('is-live');
+
+  const dot = elem('span', 'dot');
+  if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
+  else if (run.state === 'COMPLETED' || !TERMINAL.has(run.state)) dot.classList.add('warn');
+
+  button.append(
+    dot,
+    elem('span', 'h-mode', modeName(run.mode)),
+    // 标题是服务端按规则概括出来的（去客套、去语气词、取第一句），
+    // 原句只进 tooltip：侧栏要的是一眼能分辨的短标签，不是一句话。
+    // 多轮话题用首轮的问题当标题，不随后续追问改名。
+    elem('span', 'h-prompt', root.title || firstLine(root.prompt) || t('（无指令）')),
+    elem(
+      'span',
+      'h-meta',
+      turns > 1
+        ? `${relativeTime(run.createdAt)} · ${t('{n} 轮对话', { n: turns })}`
+        : relativeTime(run.createdAt),
+    ),
+  );
+  button.title = `${runText(run.state, run.outcome)} · ${root.prompt || run.prompt || ''}`;
+  button.addEventListener('click', () => {
+    getRunStreamController()
+      .loadRun(run.id)
+      .catch((error) => toast(errText(error), 'error'));
+  });
+  li.append(button);
+  return li;
+}
+
+/** 「全部运行」顶级项：清空当前项目，新会话回到不指定项目的作用域。 */
+function renderAllRunsRow(total) {
+  const li = elem('li', 'project-group project-all');
+  const row = elem('div', 'project-head-row');
+  row.append(elem('span', 'project-toggle-spacer'));
+  const button = elem('button', 'project-head');
+  button.type = 'button';
+  button.dataset.focusKey = 'project-all';
+  button.setAttribute('aria-pressed', String(!state.projectId));
+  button.append(
+    icon('i-layers', 'ico project-icon'),
+    elem('span', 'project-name', t('全部运行')),
+    elem('span', 'project-count', String(total)),
+  );
+  button.addEventListener('click', () => {
+    if (state.projectId) getProjectsController().select('');
+  });
+  row.append(button);
+  li.append(row);
+  return li;
+}
+
+/**
+ * 一个项目（或「未归属项目」）分组：项目作为比会话高一级的父级菜单，
+ * 左侧折角控制展开/收起，项目名按钮把该项目设为当前项目（带出默认 cwd / 模式 / 执行者）。
+ */
+function renderProjectGroup(project, entries) {
+  const unassigned = project === null;
+  const key = unassigned ? '__unassigned__' : project.id;
+  const label = unassigned ? t('未归属项目') : projectDisplayName(project);
+  const archived = Boolean(project?.archivedAt);
+  const collapsed = collapsedProjectSet().has(key);
+  const li = elem('li', 'project-group');
+  if (!unassigned) li.dataset.projectId = project.id;
+  const row = elem('div', 'project-head-row');
+  const subId = `project-sessions-${unassigned ? 'unassigned' : project.id}`;
+  if (entries.length) {
+    const toggle = elem('button', 'project-toggle');
+    toggle.type = 'button';
+    toggle.dataset.focusKey = `toggle:${key}`;
+    toggle.setAttribute('aria-controls', subId);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    const toggleLabel = () =>
+      t(collapsedProjectSet().has(key) ? '展开 {name}' : '折叠 {name}', { name: label });
+    toggle.setAttribute('aria-label', toggleLabel());
+    toggle.title = toggle.getAttribute('aria-label');
+    toggle.append(icon('i-chevron', 'ico project-caret'));
+    toggle.addEventListener('click', () => {
+      const set = collapsedProjectSet();
+      const nextCollapsed = !set.has(key);
+      if (nextCollapsed) set.add(key);
+      else set.delete(key);
+      rememberCollapsedProjects();
+      const sub = li.querySelector('.project-sessions');
+      if (sub) sub.hidden = nextCollapsed;
+      toggle.setAttribute('aria-expanded', String(!nextCollapsed));
+      toggle.setAttribute('aria-label', toggleLabel());
+      toggle.title = toggle.getAttribute('aria-label');
+    });
+    row.append(toggle);
+  } else {
+    row.append(elem('span', 'project-toggle-spacer'));
+  }
+
+  const active = !unassigned && state.projectId === project.id;
+  const head = elem(unassigned ? 'span' : 'button', unassigned ? 'project-head is-static' : 'project-head');
+  if (!unassigned) {
+    head.type = 'button';
+    head.dataset.projectId = project.id;
+    head.dataset.focusKey = `project:${project.id}`;
+    head.setAttribute('aria-pressed', String(active));
+    head.disabled = archived;
+    head.title = archived
+      ? t('已归档：历史仍可查，但不能发起新运行。')
+      : active
+        ? t('当前项目')
+        : t('设为当前项目');
+    head.addEventListener('click', () => {
+      // 已经是当前项目时不再重复套用项目默认值，免得把用户手动改过的模式 / 执行者 / 目录冲掉。
+      if (!archived && !active) getProjectsController().select(project.id);
+    });
+  }
+  head.append(
+    icon('i-folder', 'ico project-icon'),
+    elem('span', 'project-name', archived ? `${label}${t('（已归档）')}` : label),
+    elem('span', 'project-count', String(entries.length)),
+  );
+  row.append(head);
+  li.append(row);
+  if (entries.length) {
+    const sub = elem('ul', 'project-sessions');
+    sub.id = subId;
+    sub.hidden = collapsed;
+    for (const entry of entries) sub.append(renderHistoryItem(entry));
+    li.append(sub);
+  }
+  return li;
+}
+
+/** 按项目把话题装进各自的桶；每个项目各保留最近的 historyLimit 条，避免一个项目的旧会话被限流吞掉。 */
+function bucketThreads(threads, projects, limit) {
+  const byProject = new Map(projects.map((project) => [project.id, []]));
+  const unassigned = [];
+  for (const entry of threads) {
+    const projectId = entryProjectId(entry);
+    if (projectId && byProject.has(projectId)) byProject.get(projectId).push(entry);
+    else unassigned.push(entry);
+  }
+  let total = 0;
+  for (const [projectId, list] of byProject) {
+    const kept = list.slice(0, limit);
+    byProject.set(projectId, kept);
+    total += kept.length;
+  }
+  const keptUnassigned = unassigned.slice(0, limit);
+  total += keptUnassigned.length;
+  return { byProject, unassigned: keptUnassigned, total };
+}
+
+function renderHistoryTree(frag, tree, projects) {
+  frag.append(renderAllRunsRow(tree.total));
+  for (const project of projects) {
+    frag.append(renderProjectGroup(project, tree.byProject.get(project.id) || []));
+  }
+  if (tree.unassigned.length) frag.append(renderProjectGroup(null, tree.unassigned));
 }
 
 function renderHistory() {
   renderModeFilter();
-  // 项目筛选只影响侧栏列表；「全部运行」仍能看到未归属项目的历史。
-  const byProject = state.projectId
-    ? state.runs.filter((run) => run.projectId === state.projectId)
-    : state.runs;
   // 同一话题的多轮合并成一条会话：状态/时间取最新一轮，标题取首轮的问题。
   // 协作种类筛选在合并后的条目上叠加：话题里任一属于该类型的轮次即保留。
-  let threads = groupRunsByThread(byProject);
+  let threads = groupRunsByThread(state.runs);
   if (state.modeFilter) {
     threads = threads.filter((entry) =>
       entry.runs.some((run) => normalizeModeId(run.mode) === state.modeFilter),
     );
   }
-  const items = threads.slice(0, state.historyLimit || 12);
+  const projects = Array.isArray(state.projects) ? state.projects : [];
+  const limit = state.historyLimit || 12;
+  let tree = null;
+  let entries;
+  if (projects.length) {
+    tree = bucketThreads(threads, projects, limit);
+    entries = [...projects.flatMap((project) => tree.byProject.get(project.id) || []), ...tree.unassigned];
+  } else {
+    entries = threads.slice(0, limit);
+  }
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
-  const sig = historySignature(items);
+  const sig = historySignature(entries, projects);
   if (sig === historySig) return;
   historySig = sig;
-  if (!items.length) {
-    ui.historyList.replaceChildren(
-      elem(
-        'li',
-        'history-empty',
-        state.modeFilter
-          ? t('没有这种类型的会话')
-          : state.projectId
-            ? t('这个项目还没有会话')
-            : t('还没有会话'),
-      ),
-    );
-    return;
-  }
-  const focusId = focusedHistoryRunId();
+  const focusKey = focusedHistoryKey();
   const frag = document.createDocumentFragment();
-  for (const entry of items) {
-    const run = entry.latest;
-    const root = entry.root;
-    const turns = turnNumber(run);
-    const li = elem('li');
-    const button = elem('button', 'history');
-    button.type = 'button';
-    button.dataset.runId = run.id;
-    if (entry.runs.some((item) => item.id === state.currentRunId)) button.classList.add('is-current');
-    // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
-    if (entry.runs.some((item) => item.id === state.liveRunId)) button.classList.add('is-live');
-
-    const dot = elem('span', 'dot');
-    if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
-    else if (run.state === 'COMPLETED' || !TERMINAL.has(run.state)) dot.classList.add('warn');
-
-    button.append(
-      dot,
-      elem('span', 'h-mode', modeName(run.mode)),
-      // 标题是服务端按规则概括出来的（去客套、去语气词、取第一句），
-      // 原句只进 tooltip：侧栏要的是一眼能分辨的短标签，不是一句话。
-      // 多轮话题用首轮的问题当标题，不随后续追问改名。
-      elem('span', 'h-prompt', root.title || firstLine(root.prompt) || t('（无指令）')),
-      elem(
-        'span',
-        'h-meta',
-        turns > 1
-          ? `${relativeTime(run.createdAt)} · ${t('{n} 轮对话', { n: turns })}`
-          : relativeTime(run.createdAt),
-      ),
-    );
-    button.title = `${runText(run.state, run.outcome)} · ${root.prompt || run.prompt || ''}`;
-    button.addEventListener('click', () => {
-      getRunStreamController()
-        .loadRun(run.id)
-        .catch((error) => toast(errText(error), 'error'));
-    });
-    li.append(button);
-    frag.append(li);
+  if (!entries.length) {
+    frag.append(elem('li', 'history-empty', state.modeFilter ? t('没有这种类型的会话') : t('还没有会话')));
+  }
+  if (tree) {
+    renderHistoryTree(frag, tree, projects);
+  } else {
+    for (const entry of entries) frag.append(renderHistoryItem(entry));
   }
   ui.historyList.replaceChildren(frag);
-  restoreHistoryFocus(focusId);
+  restoreHistoryFocus(focusKey);
 }
 
 /**

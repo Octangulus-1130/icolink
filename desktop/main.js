@@ -168,7 +168,6 @@ function hideToTray(win) {
     /* 个别平台不支持 */
   }
   win.hide();
-  tray?.notifyHidden();
 }
 
 /** 托盘菜单「退出 icolink」：这才是真正的退出，走 before-quit 的收尾。 */

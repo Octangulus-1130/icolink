@@ -66,7 +66,6 @@ test('托盘：菜单项为打开主窗口 / 退出，图标提示正确', () =>
     icon: 'D:/Apps/icolink/public/icolink.ico',
     onShow: () => shown.push('show'),
     onQuit: () => quit.push('quit'),
-    platform: 'win32',
   });
   assert.ok(tray);
   assert.equal(created.icon, 'D:/Apps/icolink/public/icolink.ico');
@@ -90,7 +89,7 @@ test('托盘：菜单项为打开主窗口 / 退出，图标提示正确', () =>
   assert.equal(created.destroyed, true);
 });
 
-test('托盘：第一次收进托盘时在 Windows 上弹一次气泡提示，之后不重复', () => {
+test('托盘：收进托盘只隐藏窗口，不再弹系统气泡提示', () => {
   const created = [];
   const tray = createAppTray({
     Tray: class extends FakeTray {
@@ -103,32 +102,10 @@ test('托盘：第一次收进托盘时在 Windows 上弹一次气泡提示，�
     icon: 'icon.ico',
     onShow: () => {},
     onQuit: () => {},
-    platform: 'win32',
   });
-  tray.notifyHidden();
-  tray.notifyHidden();
-  assert.equal(created[0].balloons.length, 1, '同一会话只提醒一次');
-  assert.match(created[0].balloons[0].title, /icolink 仍在运行/);
-  assert.match(created[0].balloons[0].content, /任务会继续/);
-});
-
-test('托盘：非 Windows 平台不调用 Windows 专有的气泡', () => {
-  const created = [];
-  const tray = createAppTray({
-    Tray: class extends FakeTray {
-      constructor(icon) {
-        super(icon);
-        created.push(this);
-      }
-    },
-    Menu: { buildFromTemplate: fakeMenu },
-    icon: 'icon.ico',
-    onShow: () => {},
-    onQuit: () => {},
-    platform: 'darwin',
-  });
-  tray.notifyHidden();
-  assert.equal(created[0].balloons.length, 0);
+  assert.ok(tray);
+  assert.equal(typeof tray.notifyHidden, 'undefined', '托盘接口不应再暴露气泡通知');
+  assert.equal(created[0].balloons.length, 0, '创建托盘不应触发系统气泡');
 });
 
 test('托盘：创建失败时返回 null 而不是抛错，应用仍能启动（关闭恢复原行为退出）', () => {
@@ -139,7 +116,6 @@ test('托盘：创建失败时返回 null 而不是抛错，应用仍能启动�
     icon: 'throw',
     onShow: () => {},
     onQuit: () => {},
-    platform: 'win32',
     log: { warn: (...args) => warnings.push(args.join(' ')) },
   });
   assert.equal(tray, null);
@@ -168,7 +144,6 @@ test('托盘：setToolTip/setContextMenu 抛错也不影响图标被点击唤起
     icon: 'icon.ico',
     onShow: () => shown.push('show'),
     onQuit: () => {},
-    platform: 'win32',
   });
   assert.ok(tray);
   instance.emit('click');

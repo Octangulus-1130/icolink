@@ -858,8 +858,8 @@ export class Store {
         turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
         continuedFrom: typeof run.continuedFrom === 'string' ? run.continuedFrom : null,
         mode: run.mode,
-        // 侧栏按项目筛选（P-309）读的是这条列表，不是落盘索引；
-        // 少这一项，界面会永远显示「这个项目还没有会话」。
+        // 侧栏项目分组（P-309）按这条摘要的 projectId 把会话归到对应项目下；
+        // 缺了这一项，会话会被错误归进「未归属项目」。
         projectId: run.projectId || '',
         // 重跑查重要按父运行筛选；摘要行缺这个字段会让查重永远落空。
         parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,

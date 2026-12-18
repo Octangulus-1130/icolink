@@ -277,11 +277,11 @@ async function ensureSidebar(page) {
 }
 
 async function selectProject(page, projectId) {
-  await page.evaluate((id) => {
-    const select = document.querySelector('#project-select');
-    select.value = id;
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-  }, projectId);
+  const selector = projectId
+    ? `#history-list .project-group[data-project-id="${projectId}"] .project-head`
+    : '#history-list .project-all .project-head';
+  await page.waitForSelector(selector, { timeout: 10_000 });
+  await page.click(selector);
   await page.waitForTimeout(260);
 }
 
@@ -319,10 +319,11 @@ async function main() {
     });
     await page.goto(`http://127.0.0.1:${server.port}/#t=${TOKEN}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await page.waitForFunction(
-      (id) => document.querySelector(`#project-select option[value="${id}"]`),
-      projectA.id,
-      { timeout: 10_000 },
+    await page.waitForSelector(
+      `#history-list .project-group[data-project-id="${projectA.id}"] .project-head`,
+      {
+        timeout: 10_000,
+      },
     );
     return page;
   };
@@ -432,10 +433,11 @@ async function main() {
     // 项目筛选也要切回「全部运行」。
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await page.waitForFunction(
-      (id) => document.querySelector(`#project-select option[value="${id}"]`),
-      projectA.id,
-      { timeout: 10_000 },
+    await page.waitForSelector(
+      `#history-list .project-group[data-project-id="${projectA.id}"] .project-head`,
+      {
+        timeout: 10_000,
+      },
     );
     await selectProject(page, '');
     await ensureSidebar(page);

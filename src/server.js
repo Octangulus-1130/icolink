@@ -632,7 +632,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         secrets: core.config.secretsSummary(),
         modes: MODES,
         // 项目列表（P-309）。归档的也一起给：管理界面要能取消归档，
-        // 而历史筛选由前端按 projectId 决定。
+        // 而侧栏项目分组需要按 projectId 把会话归组并给归档项目打标。
         projects: core.projects ? core.projects.list({ includeArchived: true }) : [],
         // 高权限变量清单由 runner 唯一维护，界面拿这份去标红，不各自抄一份。
         highPrivilegeEnv: [...HIGH_PRIVILEGE_ENV],

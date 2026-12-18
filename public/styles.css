@@ -457,26 +457,13 @@ body {
   height: 14px;
 }
 
-/* 项目区：层级高于会话配置，放在侧栏正文最上方。新建/编辑项目归自己的标题行，
-   项目下拉单独占一整行，不再与协作类型筛选、编辑图标挤在同一排。 */
-.section-projects {
-  flex: none;
-  padding: 8px 0 8px;
-  border-bottom: 1px solid var(--separator);
-}
-.section-projects > .section-head {
-  /* 历史区的抬头吸顶规则只属于会滚动的 Harness 列表；这里不滚动，保持静止。 */
-  position: static;
-  padding-bottom: 2px;
-}
-
-/* 最近记录：标题与筛选固定在上方，只有下面的列表自己滚动（超过上限才滚），
-   短窗口下也不会把主区挤没，更不会再和项目区 / 筛选行叠在一起。 */
+/* 最近记录：标题与筛选固定在上方，只有下面的项目分组 / 会话列表自己滚动
+   （超过上限才滚），短窗口下也不会把主区挤没。 */
 .section-history {
   display: flex;
   flex-direction: column;
   /* 空间不够时优先收缩历史区（系数 100），把空间让给会话配置里的模式与
-     Harness 列表；再加一个最小高度，至少保住标题与一两条历史。 */
+     Harness 列表；再加一个最小高度，至少保住标题与几条会话。 */
   flex: 0 100 auto;
   min-height: 96px;
   max-height: clamp(96px, 34vh, 330px);
@@ -524,8 +511,8 @@ body {
   margin-left: auto;
 }
 
-/* 标题行里的文字按钮（项目区的「新建 / 编辑」）：统一成「图标 + 文字」，
-   两个项目动作并排放在「项目」标题旁，和下面的历史筛选彻底分开。 */
+/* 标题行里的图标按钮（「最近」标题旁的新建 / 编辑项目）：沿用原来轻量图标按钮的观感，
+   把项目动作收进列表抬头，不再单开一个项目栏。 */
 .section-link {
   display: inline-flex;
   align-items: center;
@@ -3725,38 +3712,129 @@ body.is-maximized #win-max .ico-restore {
   color: var(--content-2);
 }
 
-/* ── 项目选择（P-309） ────────────────────────────────── */
-.project-row {
+/* 项目分组树不再单开一栏：项目作为比会话高一级的父级分组放在会话列表里。 */
+.history-actions {
+  gap: 2px;
+  padding-right: 2px;
+}
+.project-group {
+  list-style: none;
+  margin: 0;
+}
+.project-head-row {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  margin: 4px 12px 2px;
+  gap: 1px;
+  margin: 0 6px;
+  min-height: 28px;
 }
-.project-select {
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  height: var(--control-h);
-  padding: 0 10px;
-  border: 1px solid var(--separator);
-  border-radius: var(--radius-control);
-  background: var(--surface-2);
-  color: var(--content);
-  font-size: var(--text-sm);
-  transition:
-    background var(--motion-fast) var(--ease-out),
-    border-color var(--motion-fast) var(--ease-out);
+.project-toggle,
+.project-toggle-spacer {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 26px;
 }
-.project-select:hover {
-  border-color: var(--separator-strong);
+.project-toggle {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-3);
+  cursor: pointer;
 }
-.project-select:focus-visible {
+.project-toggle:hover {
+  background: var(--hover);
+  color: var(--content-2);
+}
+.project-toggle:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
+.project-caret {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  transition: transform 120ms ease;
+}
+.project-toggle[aria-expanded='false'] .project-caret {
+  transform: rotate(0deg);
+}
+.project-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-2);
+  font: 500 var(--text-sm)/1.2 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.project-head:hover:not(:disabled):not(.is-static) {
+  background: var(--hover);
+  color: var(--content);
+}
+.project-head:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.project-head[aria-pressed='true'] {
+  color: var(--content);
+  font-weight: 600;
+}
+.project-head:disabled,
+.project-head.is-static {
+  cursor: default;
+  color: var(--content-2);
+}
+.project-head .project-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--content-3);
+}
+.project-head[aria-pressed='true'] .project-icon {
+  color: var(--accent-text);
+}
+.project-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-count {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--content-3);
+  font-variant-numeric: tabular-nums;
+}
+.project-sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.project-sessions[hidden] {
+  display: none;
+}
+/* 会话条目缩进在项目分组下面，一眼看出从属关系。 */
+.project-sessions .history {
+  width: calc(100% - 26px);
+  margin: 0 6px 0 20px;
+}
 
-/* 历史类型筛选：放「最近」标题右侧当轻量筛选器，不再伪装成第二个项目下拉。 */
+/* 历史类型筛选：放「最近」标题右侧当轻量筛选器。 */
 .history-filter-group {
+  display: flex;
+  align-items: center;
   gap: 2px;
   padding-right: 2px;
 }

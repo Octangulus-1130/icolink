@@ -90,7 +90,7 @@ const TOUR_TARGETS = {
   2: ['#session-setup', '#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
   3: [],
   4: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  5: ['.section-projects', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  5: ['.section-history', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
   6: ['.wf-toolbar', '#nav-workflows', '#show-sidebar', '.nav-drawer-btn'],
   7: ['.trg-head', '#nav-triggers', '#show-sidebar', '.nav-drawer-btn'],
   8: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],

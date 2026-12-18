@@ -1,10 +1,10 @@
 /* icolink · 项目与跨项目共享（P-309 / C02 / U04）
-   项目下拉、项目对话框，以及「共享给谁、共享了哪些路径」的完整生命周期：
-   浏览目录 → 预检 → 建立授权 → 撤销。
+   项目菜单（分组树由 session-list 渲染）、项目对话框，以及「共享给谁、共享了哪些路径」
+   的完整生命周期：浏览目录 → 预检 → 建立授权 → 撤销。
 
-   项目是侧栏筛选与新建运行的作用域，所以切换项目会连带刷新执行者、模式、
-   输入区与历史列表；这些跨模块动作由主入口以回调注入，控制器不反向 import
-   app.js。共享路径选择器只写文本框，不直接建授权——预检仍然是唯一入口。 */
+   项目是新建运行的作用域，也是会话列表里高于会话的分组菜单，所以切换项目会
+   连带刷新执行者、模式、输入区与历史分组高亮；这些跨模块动作由主入口以回调注入，
+   控制器不反向 import app.js。共享路径选择器只写文本框，不直接建授权——预检仍然是唯一入口。 */
 
 import { t } from '../../i18n.js';
 import { askConfirm } from '../../confirm.js';
@@ -33,6 +33,7 @@ export function createProjectsController(ctx) {
   return {
     render: () => renderProjects(local),
     select: (projectId) => applyProjectSelection(local, projectId),
+    label: (project) => projectLabel(project),
     bind: () => bind(local),
   };
 }
@@ -49,23 +50,13 @@ function projectLabel(project) {
 
 function renderProjects(ctx) {
   const { ui, state } = ctx;
-  if (!ui.projectSelect) return;
-  const options = [new Option(t('全部运行'), '')];
-  for (const project of state.projects) {
-    const label = project.archivedAt ? `${projectLabel(project)}${t('（已归档）')}` : projectLabel(project);
-    const option = new Option(label, project.id);
-    if (project.archivedAt) option.disabled = true;
-    options.push(option);
-  }
-  ui.projectSelect.replaceChildren(...options);
-  ui.projectSelect.value = state.projectId || '';
-  // 编辑按钮只对「具体项目」有意义；停在「全部运行」时禁用，
-  // 否则点它会被当成 projectId='' 而误开「新建项目」弹窗。
+  // 项目不再是独立的下拉栏：列表里的项目分组由 session-list 根据 state.projects /
+  // state.projectId 渲染，这里只同步「编辑当前项目」按钮的可用状态。
   const selected = state.projects.some((project) => project.id === state.projectId);
   if (ui.projectEdit) ui.projectEdit.disabled = !selected;
 }
 
-/** 切换项目：带出它的默认目录、执行者与模式；历史列表跟着筛。 */
+/** 切换项目：带出它的默认目录、执行者与模式；侧栏分组高亮跟着变。 */
 function applyProjectSelection(ctx, projectId) {
   const { state, prefs, projectKey, cwdKey, maxSelect } = ctx;
   state.projectId = projectId || '';
@@ -703,8 +694,8 @@ function bind(ctx) {
     ui.projectCwdPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectCwd, false));
     ui.projectRootsPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectRoots, true));
   }
-  /* 项目（P-309） */
-  ui.projectSelect?.addEventListener('change', () => applyProjectSelection(ctx, ui.projectSelect.value));
+  /* 项目（P-309）：「全部运行 / 项目分组」的点击在 session-list 的树列表里处理，
+     这里只绑项目动作与对话框。 */
   ui.projectNew?.addEventListener('click', () => openProjectDialog(ctx, ''));
   ui.projectEdit?.addEventListener('click', () => {
     if (!state.projectId) return;

@@ -121,6 +121,32 @@ async function launchBrowser() {
   return { browser: null, reason: '本机没有 Chrome / Edge，跳过浏览器冒烟' };
 }
 
+/** 在侧栏项目分组树里切换当前项目：「全部运行」点根项，具体项目点对应项目分组抬头。 */
+async function chooseProject(page, projectId) {
+  if (!projectId) {
+    await page.click('#history-list .project-all .project-head');
+    await page.waitForFunction(
+      () =>
+        document.querySelector('#history-list .project-all .project-head')?.getAttribute('aria-pressed') ===
+        'true',
+      null,
+      { timeout: 10_000 },
+    );
+    return;
+  }
+  const head = `#history-list .project-group[data-project-id="${projectId}"] .project-head`;
+  await page.waitForSelector(head, { timeout: 10_000 });
+  await page.click(head);
+  await page.waitForFunction(
+    (id) =>
+      document
+        .querySelector(`#history-list .project-group[data-project-id="${id}"] .project-head`)
+        ?.getAttribute('aria-pressed') === 'true',
+    projectId,
+    { timeout: 10_000 },
+  );
+}
+
 /**
  * 没有浏览器时的处理。
  *
@@ -720,7 +746,7 @@ test('UI 冒烟：触发器测试对话框只校验、不启动', async (t) => {
 
   // 跨项目共享（U03/U05）：预检规范化路径 + 目录类型；撤销后列表与后端都清空。
   await page.click('#nav-sessions');
-  await page.selectOption('#project-select', created.project.id);
+  await chooseProject(page, created.project.id);
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.waitForSelector('#share-outgoing li', { timeout: 5_000 });
@@ -2063,7 +2089,7 @@ test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-/** 侧栏三分区的 DOM 归属、文字与初始矩形（供侧栏分区用例复用）。 */
+/** 侧栏分区的 DOM 归属、文字与初始矩形（供侧栏分区用例复用）。 */
 async function sidebarStructureSnapshot(page) {
   return page.evaluate(() => {
     const box = (selector) => {
@@ -2077,41 +2103,60 @@ async function sidebarStructureSnapshot(page) {
         right: Math.round(rect.right),
       };
     };
-    const projects = document.querySelector('.section-projects');
+    const text = (node) => (node ? String(node.textContent || '').trim() : '');
+    const attr = (node, name) => (node ? node.getAttribute(name) || '' : '');
+    const textOf = (selector) => text(document.querySelector(selector));
+    const attrOf = (selector, name) => attr(document.querySelector(selector), name);
+    const has = (selector) => document.querySelector(selector) !== null;
+    const disabled = (id) => document.getElementById(id)?.disabled === true;
+    const textIn = (node, selector) => text(node?.querySelector(selector));
+    const countIn = (node, selector) => node?.querySelectorAll(selector).length || 0;
     const history = document.querySelector('.section-history');
     const scroll = document.getElementById('history-scroll');
-    const projectRow = document.querySelector('.project-row');
     const setup = document.getElementById('session-setup');
     const newBtn = document.getElementById('new-btn');
     const summary = document.querySelector('.setup-summary');
     const modesTitle = document.getElementById('modes-title');
+    const historyHead = document.querySelector('.section-history .section-head');
     const follows = (first, second) =>
       Boolean(
         first && second && (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       );
+    const unassigned = document.querySelector(
+      '#history-list .project-group:not(.project-all):not([data-project-id])',
+    );
     return {
-      hasProjectsTitle: document.getElementById('projects-title')?.textContent === '项目',
-      newBtnInProjects: Boolean(projects?.contains(newBtn)),
-      projectsBeforeSetup: follows(projects, setup),
+      projectsSectionGone: !has('.section-projects'),
+      projectSelectGone: !has('#project-select'),
       newBtnInSession: Boolean(setup?.contains(newBtn)),
       newBtnAfterSummary: follows(summary, newBtn),
       newBtnBeforeModes: follows(newBtn, modesTitle),
-      summaryText: summary?.innerText.trim() || '',
-      summaryHasBrief: Boolean(document.querySelector('#setup-brief')),
-      newProjectInProjects: Boolean(projects?.contains(document.getElementById('project-new'))),
-      editInProjects: Boolean(projects?.contains(document.getElementById('project-edit'))),
-      newBtnText: newBtn?.innerText.trim() || '',
-      projectActions: [...(projects?.querySelectorAll('.section-link') || [])].map((node) =>
-        node.innerText.trim(),
-      ),
+      summaryText: summary ? summary.innerText.trim() : '',
+      summaryHasBrief: has('#setup-brief'),
+      historyTitle: textOf('#history-title'),
+      newProjectInHeader: Boolean(historyHead?.contains(document.getElementById('project-new'))),
+      editInHeader: Boolean(historyHead?.contains(document.getElementById('project-edit'))),
+      projectNewAria: attrOf('#project-new', 'aria-label'),
+      projectEditAria: attrOf('#project-edit', 'aria-label'),
       modeFilterInHistory: Boolean(history?.contains(document.getElementById('mode-filter'))),
-      modeFilterInProjectRow: Boolean(projectRow?.contains(document.getElementById('mode-filter'))),
-      projectSelectInProjects: Boolean(projects?.contains(document.getElementById('project-select'))),
       listInScroll: Boolean(scroll?.contains(document.getElementById('history-list'))),
-      editDisabled: document.getElementById('project-edit')?.disabled === true,
+      editDisabled: disabled('project-edit'),
+      newBtnText: newBtn ? newBtn.innerText.trim() : '',
+      allPressed: attrOf('#history-list .project-all .project-head', 'aria-pressed'),
+      allCount: textOf('#history-list .project-all .project-count'),
+      projectGroups: [...document.querySelectorAll('#history-list .project-group[data-project-id]')].map(
+        (node) => ({
+          id: node.dataset.projectId,
+          name: textIn(node, '.project-name'),
+          count: textIn(node, '.project-count'),
+          pressed: attr(node.querySelector('.project-head'), 'aria-pressed'),
+          sessions: countIn(node, '.project-sessions .history'),
+        }),
+      ),
+      unassignedCount: textIn(unassigned, '.project-count'),
+      unassignedSessions: countIn(unassigned, '.project-sessions .history'),
+      historyCount: document.querySelectorAll('#history-list .history').length,
       box: {
-        projects: box('.section-projects'),
-        projectSelect: box('#project-select'),
         setup: box('#session-setup'),
         summary: box('.setup-summary'),
         newBtn: box('#new-btn'),
@@ -2133,12 +2178,10 @@ async function sidebarFitSnapshot(page) {
     const grow = document.querySelector('#session-setup .section-grow');
     const session = document.getElementById('session-setup');
     const newBtn = document.getElementById('new-btn');
-    const projects = document.querySelector('.section-projects');
     const history = document.querySelector('.section-history');
     const growRect = grow.getBoundingClientRect();
     const sessionRect = session.getBoundingClientRect();
     const newRect = newBtn.getBoundingClientRect();
-    const projectsRect = projects.getBoundingClientRect();
     const historyRect = history.getBoundingClientRect();
     const centerHit = (node) => {
       const r = node.getBoundingClientRect();
@@ -2172,11 +2215,8 @@ async function sidebarFitSnapshot(page) {
       newTop: Math.round(newRect.top),
       newBottom: Math.round(newRect.bottom),
       modesTitleTop: Math.round(document.getElementById('modes-title').getBoundingClientRect().top),
-      projectsTop: Math.round(projectsRect.top),
-      projectsBottom: Math.round(projectsRect.bottom),
       historyTop: Math.round(historyRect.top),
       newHitClear: centerHit(newBtn),
-      projectSelectHitClear: centerHit(document.getElementById('project-select')),
       modeFilterHitClear: centerHit(document.getElementById('mode-filter')),
       harnessVisible,
       harnessHit,
@@ -2184,7 +2224,7 @@ async function sidebarFitSnapshot(page) {
   });
 }
 
-/** 记录历史滚动前后标题 / 筛选 / 项目区 / 列表容器的相对位置。 */
+/** 记录历史滚动前后标题 / 筛选 / 列表容器的相对位置。 */
 async function sidebarScrollSnapshot(page, { scrollToBottom = false } = {}) {
   if (scrollToBottom) {
     await page.evaluate(() => {
@@ -2203,10 +2243,145 @@ async function sidebarScrollSnapshot(page, { scrollToBottom = false } = {}) {
       scrollTop: Math.round(scroll.scrollTop),
       head: box('.section-history .section-head'),
       filter: box('#mode-filter'),
-      project: box('.section-projects'),
       scroll: box('#history-scroll'),
     };
   });
+}
+
+/** 侧栏分区结构断言（从用例主体拆出，避免单函数过长）。 */
+function assertSidebarStructure(structure) {
+  // 结构：项目不再单开一栏，而是会话列表里比会话高一级的分组菜单；
+  // 新建会话在会话配置抬头正下方、协作模式之前。
+  assert.equal(structure.projectsSectionGone, true, '项目不应再单开一栏');
+  assert.equal(structure.projectSelectGone, true, '项目下拉已并入分组菜单');
+  assert.equal(structure.newBtnInSession, true, '新建会话应从属于会话配置栏');
+  assert.equal(structure.newBtnAfterSummary, true, '新建会话应在会话配置抬头下方');
+  assert.equal(structure.newBtnBeforeModes, true, '新建会话应在协作模式之前');
+  assert.equal(structure.summaryHasBrief, false, '会话配置标题不再显示模式与已选数量');
+  assert.equal(structure.summaryText, '会话配置', '会话配置标题只留标题文字');
+  assert.equal(structure.historyTitle, '最近');
+  assert.equal(structure.newProjectInHeader, true, '新建项目收在「最近」标题行');
+  assert.equal(structure.editInHeader, true, '编辑当前项目收在「最近」标题行');
+  assert.equal(structure.projectNewAria, '新建项目');
+  assert.equal(structure.projectEditAria, '编辑当前项目');
+  assert.equal(structure.modeFilterInHistory, true);
+  assert.equal(structure.listInScroll, true, '历史列表应位于独立滚动容器内');
+  assert.equal(structure.newBtnText.includes('新建会话'), true);
+  assert.equal(structure.editDisabled, true, '「全部运行」下没有可编辑的项目，编辑应禁用');
+  assert.equal(structure.scrollable, true, '多条历史应在自己的滚动容器内滚动');
+  // 项目分组树：全部运行（根菜单）+ 各项目（含空项目）+ 未归属项目。
+  assert.equal(structure.allPressed, 'true', '默认停在「全部运行」顶级项');
+  assert.equal(structure.allCount, '12', '「全部运行」显示各分组可见会话的总数');
+  assert.deepEqual(
+    structure.projectGroups.map((group) => [
+      group.id,
+      group.name,
+      group.count,
+      group.sessions,
+      group.pressed,
+    ]),
+    [
+      ['prj_default0000', '默认项目', '0', 0, 'false'],
+      ['prj_alpha0000', '阿尔法项目', '6', 6, 'false'],
+    ],
+    '每个项目都是独立分组菜单；每个分组各保留最近的 historyLimit 条，不会被别的项目挤没',
+  );
+  assert.equal(structure.unassignedCount, '6');
+  assert.equal(structure.unassignedSessions, 6, '未归属项目的会话也按同一上限截取');
+  assert.equal(structure.historyCount, 12, '项目分组下各保留最近会话');
+
+  // 叠合回归：会话配置（抬头 → 新建会话 → 协作模式）→ 最近，几块上下分离。
+  const b = structure.box;
+  assert.ok(b.summary.bottom <= b.newBtn.top + 1, `会话配置抬头压住了新建会话：${JSON.stringify(b)}`);
+  assert.ok(
+    b.newBtn.bottom <= b.modesTitle.top + 1,
+    `新建会话应在「协作模式」标题上方：${JSON.stringify(b)}`,
+  );
+  assert.ok(b.summary.bottom <= b.modesTitle.top + 1, `会话配置标题与协作模式重叠：${JSON.stringify(b)}`);
+  assert.ok(b.modesTitle.bottom <= b.modes.top + 1, `协作模式标题压住了模式选择：${JSON.stringify(b)}`);
+  assert.ok(b.setup.bottom <= b.history.top + 1, `最近区压住会话配置区：${JSON.stringify(b)}`);
+  assert.ok(b.historyHead.top >= b.history.top - 1 && b.historyHead.bottom <= b.scroll.top + 1);
+  assert.ok(b.modeFilter.top >= b.historyHead.top, '类型筛选应留在「最近」标题行内');
+  assert.ok(b.modeFilter.bottom <= b.scroll.top + 1, '类型筛选不能压到历史列表上');
+}
+
+/** 项目分组树的折叠、选中、手动选择保留、键盘焦点与复位（从用例主体拆出控制函数长度）。 */
+async function exerciseSidebarProjectTree(page) {
+  const alpha = '#history-list .project-group[data-project-id="prj_alpha0000"]';
+  const alphaHead = `${alpha} .project-head`;
+  const allHead = '#history-list .project-all .project-head';
+  const pressed = (selector, expected) =>
+    page.waitForFunction(
+      ({ sel, want }) => document.querySelector(sel)?.getAttribute('aria-pressed') === want,
+      { sel: selector, want: expected },
+      { timeout: 5_000 },
+    );
+
+  // 项目分组折叠：折起阿尔法项目只藏它自己的会话，其他分组与会话不动。
+  await page.click(`${alpha} .project-toggle`);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.hidden === true,
+    `${alpha} .project-sessions`,
+    { timeout: 5_000 },
+  );
+  assert.equal(await page.locator(`${alpha} .project-toggle`).getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator(`${alpha} .history`).first().isVisible(), false, '收起分组后其会话应隐藏');
+  assert.equal(await page.locator('#history-list .history').count(), 12, '收起分组不删除会话，只隐藏');
+  assert.ok(
+    (await page.evaluate(() => window.localStorage.getItem('icolink.collapsedProjects') || '')).includes(
+      'prj_alpha0000',
+    ),
+    '分组折叠状态应记住',
+  );
+  await page.click(`${alpha} .project-toggle`);
+  await page.waitForFunction(
+    (selector) => document.querySelector(selector)?.hidden === false,
+    `${alpha} .project-sessions`,
+    { timeout: 5_000 },
+  );
+
+  // 点击项目分组名：选为当前项目（带出默认模式）、编辑按钮启用、分组高亮。
+  await page.click(alphaHead);
+  await pressed(alphaHead, 'true');
+  assert.equal(await page.getAttribute(allHead, 'aria-pressed'), 'false');
+  assert.equal(await page.locator('#project-edit').isDisabled(), false, '选中项目后编辑按钮应启用');
+  assert.equal(
+    await page.locator('#mode-list [data-mode="roundtable"]').getAttribute('aria-checked'),
+    'true',
+    '选项目后应带出它的默认协作模式',
+  );
+
+  // 手动改了模式后再次点当前项目抬头：不重新套用默认值，不能把用户的选择冲掉。
+  await page.click('#mode-list [data-mode="broadcast"]');
+  assert.equal(await page.locator('#mode-list [data-mode="broadcast"]').getAttribute('aria-checked'), 'true');
+  await page.click(alphaHead);
+  await page.waitForTimeout(80);
+  assert.equal(
+    await page.locator('#mode-list [data-mode="broadcast"]').getAttribute('aria-checked'),
+    'true',
+    '再次点击当前项目不应重置已手动改过的协作模式',
+  );
+  assert.equal(
+    await page
+      .locator('#history-list .project-group[data-project-id="prj_alpha0000"] .project-head')
+      .getAttribute('aria-pressed'),
+    'true',
+  );
+
+  // 点「全部运行」恢复未选项目；再用键盘选中项目，重建分组后焦点仍留在该抬头。
+  await page.click(allHead);
+  await pressed(allHead, 'true');
+  assert.equal(await page.locator('#project-edit').isDisabled(), true, '回到全部运行后编辑再次禁用');
+  await page.locator(alphaHead).focus();
+  await page.keyboard.press('Enter');
+  await pressed(alphaHead, 'true');
+  const focus = await page.evaluate(() => ({
+    focusKey: document.activeElement?.dataset?.focusKey || '',
+    projectId: document.activeElement?.dataset?.projectId || '',
+  }));
+  assert.deepEqual(focus, { focusKey: 'project:prj_alpha0000', projectId: 'prj_alpha0000' });
+  await page.click(allHead);
+  await pressed(allHead, 'true');
 }
 
 test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚动不叠合', async (t) => {
@@ -2257,7 +2432,7 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
   const { core } = fakeCore(dir);
   core.config = {
     ...core.config,
-    settings: { ...core.config.settings, historyLimit: 24 },
+    settings: { ...core.config.settings, historyLimit: 6 },
     listHarnessesAsync: async () =>
       HARNESSES.map((id) => ({ id, name: id, detected: true, authStatus: 'ready' })),
     findHarness: (id) => ({ id, name: id, detected: true, authStatus: 'ready' }),
@@ -2287,49 +2462,15 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 24, null, {
+  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 12, null, {
     timeout: 10_000,
   });
 
-  // 结构：项目区在最上方；新建会话在会话配置抬头正下方、协作模式之前，从属于这一栏；最近区只承载类型筛选与历史列表。
+  // 结构：项目不再单开一栏，而是会话列表里比会话高一级的分组菜单。
   const structure = await sidebarStructureSnapshot(page);
-  assert.equal(structure.hasProjectsTitle, true, '项目区应有独立标题');
-  assert.equal(structure.newBtnInProjects, false, '新建会话应属于会话配置栏，不属于项目区');
-  assert.equal(structure.projectsBeforeSetup, true, '项目区应在会话配置之前');
-  assert.equal(structure.newBtnInSession, true, '新建会话应从属于会话配置栏');
-  assert.equal(structure.newBtnAfterSummary, true, '新建会话应在会话配置抬头下方');
-  assert.equal(structure.newBtnBeforeModes, true, '新建会话应在协作模式之前');
-  assert.equal(structure.summaryHasBrief, false, '会话配置标题不再显示模式与已选数量');
-  assert.equal(structure.summaryText, '会话配置', '会话配置标题只留标题文字');
-  assert.equal(structure.newProjectInProjects, true);
-  assert.equal(structure.editInProjects, true);
-  assert.equal(structure.projectSelectInProjects, true);
-  assert.equal(structure.modeFilterInHistory, true);
-  assert.equal(structure.modeFilterInProjectRow, false, '类型筛选不该混在项目下拉那一行');
-  assert.equal(structure.listInScroll, true, '历史列表应位于独立滚动容器内');
-  assert.equal(structure.newBtnText.includes('新建会话'), true);
-  assert.deepEqual(structure.projectActions, ['新建', '编辑'], '项目动作应是两个带文字的同形按钮');
-  assert.equal(structure.editDisabled, true, '「全部运行」下没有可编辑的项目，编辑应禁用');
-  assert.equal(structure.scrollable, true, '多条历史应在自己的下落容器内滚动');
+  assertSidebarStructure(structure);
 
-  // 叠合回归：项目 → 会话配置（抬头 → 新建会话 → 协作模式）→ 最近，几块上下分离。
-  const b = structure.box;
-  assert.ok(b.projects.bottom <= b.setup.top + 1, `项目区应在会话配置上方：${JSON.stringify(b)}`);
-  assert.ok(b.projectSelect.bottom <= b.setup.top + 1, `项目下拉应在会话配置上方：${JSON.stringify(b)}`);
-  assert.ok(b.projects.bottom <= b.newBtn.top + 1, `项目区压住新建会话：${JSON.stringify(b)}`);
-  assert.ok(b.summary.bottom <= b.newBtn.top + 1, `会话配置抬头压住了新建会话：${JSON.stringify(b)}`);
-  assert.ok(
-    b.newBtn.bottom <= b.modesTitle.top + 1,
-    `新建会话应在「协作模式」标题上方：${JSON.stringify(b)}`,
-  );
-  assert.ok(b.summary.bottom <= b.modesTitle.top + 1, `会话配置标题与协作模式重叠：${JSON.stringify(b)}`);
-  assert.ok(b.modesTitle.bottom <= b.modes.top + 1, `协作模式标题压住了模式选择：${JSON.stringify(b)}`);
-  assert.ok(b.setup.bottom <= b.history.top + 1, `最近区压住会话配置区：${JSON.stringify(b)}`);
-  assert.ok(b.historyHead.top >= b.history.top - 1 && b.historyHead.bottom <= b.scroll.top + 1);
-  assert.ok(b.modeFilter.top >= b.historyHead.top, '类型筛选应留在「最近」标题行内');
-  assert.ok(b.modeFilter.bottom <= b.scroll.top + 1, '类型筛选不能压到历史列表上');
-
-  // 窗口变矮时 Harness 列表必须在配置区内部收缩/滚动，不能溢出去压住
+  // 窗口变矮时 Harness 列表必须在配置区内部收缩/滚动，不能溢出压住
   // 「最近」或盖住上面的新建会话；同时要保证首行 Harness 仍完整可见可点，不能被裁没。
   for (const height of [900, 768, 640, 620]) {
     await page.setViewportSize({ width: 1360, height });
@@ -2342,16 +2483,11 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
     );
     assert.equal(fit.harnessHit, true, `${height}px 高时 Harness 首行应可见可点`);
     assert.ok(
-      fit.projectsBottom <= fit.sessionTop + 1,
-      `${height}px 高时项目区压住了会话配置：${JSON.stringify(fit)}`,
-    );
-    assert.ok(
       fit.newTop >= fit.sessionTop - 1 && fit.newBottom <= fit.modesTitleTop + 1,
       `${height}px 高时新建会话应在会话配置顶部、协作模式之前：${JSON.stringify(fit)}`,
     );
     assert.ok(fit.sessionBottom <= fit.historyTop + 1, `${height}px 高时最近区压住了会话配置区`);
     assert.equal(fit.newHitClear, true, `${height}px 高时新建会话中心被其他块盖住`);
-    assert.equal(fit.projectSelectHitClear, true, `${height}px 高时项目下拉中心被盖住`);
     assert.equal(fit.modeFilterHitClear, true, `${height}px 高时类型筛选中心被盖住`);
   }
   await page.setViewportSize({ width: 1360, height: 900 });
@@ -2362,7 +2498,6 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
   assert.ok(afterScroll.scrollTop > 0, '历史列表应真的滚动了');
   assert.deepEqual(afterScroll.head, beforeScroll.head, '滚动历史时「最近」标题不应移动');
   assert.deepEqual(afterScroll.filter, beforeScroll.filter, '滚动历史时类型筛选不应移动');
-  assert.deepEqual(afterScroll.project, beforeScroll.project, '滚动历史时项目区不应移动');
 
   // 「全部运行」下的编辑按钮是禁用的：直接触发 click 也不能误开新建项目弹窗。
   await page.evaluate(() => document.getElementById('project-edit')?.click());
@@ -2373,14 +2508,8 @@ test('UI 冒烟：侧栏会话/项目分区清晰，历史只在自身区域滚�
     '未选项目时编辑不应打开任何弹窗',
   );
 
-  // 选中具体项目：编辑按钮启用，历史按项目筛选。
-  await page.selectOption('#project-select', 'prj_alpha0000');
-  await page.waitForFunction(() => document.getElementById('project-edit')?.disabled === false, null, {
-    timeout: 5_000,
-  });
-  await page.waitForFunction(() => document.querySelectorAll('#history-list .history').length === 12, null, {
-    timeout: 5_000,
-  });
+  // 项目分组树的折叠、选中、手动选择保留、键盘焦点与复位。
+  await exerciseSidebarProjectTree(page);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -3935,12 +4064,7 @@ test('UI 冒烟：可靠性——项目归档保留未保存输入，F1 不叠�
     await route.continue();
   });
   await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
-  await page.waitForFunction(
-    (id) => Boolean(document.querySelector(`#project-select option[value="${id}"]`)),
-    projectId,
-    { timeout: 10_000 },
-  );
-  await page.selectOption('#project-select', projectId);
+  await chooseProject(page, projectId);
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.fill('#project-name', '未保存的新名字');
@@ -4824,12 +4948,7 @@ test('UI 冒烟：可靠性——删除 MCP 客户端与撤销共享都在途禁
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForFunction(
-    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
-    projectA.project.id,
-    { timeout: 10_000 },
-  );
-  await page.selectOption('#project-select', projectA.project.id);
+  await chooseProject(page, projectA.project.id);
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.waitForSelector('#share-outgoing button', { timeout: 10_000 });
@@ -5011,12 +5130,7 @@ test('UI 冒烟：可靠性——切换项目清空旧附件并提示舞台归�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForFunction(
-    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
-    projectA.project.id,
-    { timeout: 10_000 },
-  );
-  await page.selectOption('#project-select', projectA.project.id);
+  await chooseProject(page, projectA.project.id);
   await page.waitForFunction(
     () => (document.getElementById('history-list')?.textContent || '').includes('A 项目的运行'),
     null,
@@ -5039,7 +5153,7 @@ test('UI 冒烟：可靠性——切换项目清空旧附件并提示舞台归�
   );
 
   // R2-11：切到 B 项目 → 旧附件清掉并有提示；舞台仍可查看 A 的运行，但明确标出归属。
-  await page.selectOption('#project-select', projectB.project.id);
+  await chooseProject(page, projectB.project.id);
   await page.waitForFunction(
     () =>
       [...document.querySelectorAll('.toast')].some((node) =>
@@ -5056,17 +5170,17 @@ test('UI 冒烟：可靠性——切换项目清空旧附件并提示舞台归�
   assert.match(await page.locator('#run-title').innerText(), /A 项目的运行/, '切换项目不销毁正在查看的舞台');
 
   // 切回「全部运行」：舞台运行在全部记录里，不该继续提示归属不符。
-  await page.selectOption('#project-select', '');
+  await chooseProject(page, '');
   await page.waitForFunction(() => document.getElementById('run-project-note')?.hidden === true);
 
   // R2-11：上传在途时切换项目，返回结果不挂到新项目的输入区。
-  await page.selectOption('#project-select', projectA.project.id);
+  await chooseProject(page, projectA.project.id);
   await page.waitForSelector('#run-project-note', { state: 'hidden', timeout: 5_000 });
   await page.setInputFiles('#attach-input', localFile);
   await page.waitForFunction(() => document.querySelectorAll('#attach-list .is-pending').length === 1, null, {
     timeout: 3_000,
   });
-  await page.selectOption('#project-select', projectB.project.id);
+  await chooseProject(page, projectB.project.id);
   await page.waitForFunction(
     () =>
       [...document.querySelectorAll('.toast.is-error')].some((node) =>
@@ -6503,12 +6617,7 @@ test('UI 冒烟：可靠性——共享预检与创建互相锁定，改路径�
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForFunction(
-    (id) => Boolean(document.querySelector('#project-select option[value="' + id + '"]')),
-    projectA.project.id,
-    { timeout: 10_000 },
-  );
-  await page.selectOption('#project-select', projectA.project.id);
+  await chooseProject(page, projectA.project.id);
   await page.click('#project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
   await page.waitForFunction(

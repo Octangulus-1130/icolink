@@ -261,52 +261,6 @@
         </nav>
 
         <div class="sidebar-body" id="side-sessions">
-          <!-- 项目：当前项目决定新会话的默认目录/执行者，也筛选下面的历史。
-               层级高于会话配置，放在最上方；新建/编辑项目归自己的标题行，
-               项目下拉独占一整行。 -->
-          <section class="sidebar-section section-projects" aria-labelledby="projects-title">
-            <div class="section-head">
-              <h2 class="section-title" id="projects-title" data-i18n="项目">项目</h2>
-              <div class="section-actions">
-                <button
-                  class="section-link"
-                  id="project-new"
-                  type="button"
-                  aria-label="新建项目"
-                  title="新建项目"
-                  data-i18n-aria="新建项目"
-                  data-i18n-title="新建项目"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                  <span data-i18n="新建">新建</span>
-                </button>
-                <button
-                  class="section-link"
-                  id="project-edit"
-                  type="button"
-                  aria-label="编辑当前项目"
-                  title="编辑当前项目"
-                  data-i18n-aria="编辑当前项目"
-                  data-i18n-title="编辑当前项目"
-                  disabled
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-edit" /></svg>
-                  <span data-i18n="编辑">编辑</span>
-                </button>
-              </div>
-            </div>
-            <!-- 项目下拉同时承担「当前项目」与「历史范围」：切项目会带出它的默认
-                 目录/执行者/模式，也筛下面列表。给它单独一整行，不再和筛选器挤一排。 -->
-            <div class="project-row">
-              <select
-                class="project-select"
-                id="project-select"
-                aria-label="项目"
-                data-i18n-aria="项目"
-              ></select>
-            </div>
-          </section>
-
           <!-- 会话配置（模式 + Harness）可折叠；「新建会话」从属于这一栏，放在抬头正下方、
                协作模式之前，收起配置时随整栏一起收起。标题只留标题文字。 -->
           <details class="session-setup" id="session-setup" open>
@@ -367,20 +321,46 @@
             </section>
           </details>
 
-          <!-- 最近：只负责历史。历史区只有列表自身滚动，标题和筛选固定在顶部。 -->
+          <!-- 最近：项目不再是单独一栏，而是列表里比会话高一级的分组菜单
+               （全部运行 / 各项目 → 会话条目）；只有列表自身滚动，标题和筛选固定在顶部。 -->
           <section class="sidebar-section section-history" aria-labelledby="history-title">
             <div class="section-head">
               <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
-              <div class="section-actions history-filter-group">
-                <label class="history-filter-label" for="mode-filter" data-i18n="类型">类型</label>
-                <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的历史列表，
-                不改当前新任务的模式。 -->
-                <select
-                  class="history-filter"
-                  id="mode-filter"
-                  aria-label="协作类型"
-                  data-i18n-aria="协作类型"
-                ></select>
+              <div class="section-actions history-actions">
+                <div class="history-filter-group">
+                  <label class="history-filter-label" for="mode-filter" data-i18n="类型">类型</label>
+                  <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的历史列表，
+                  不改当前新任务的模式。 -->
+                  <select
+                    class="history-filter"
+                    id="mode-filter"
+                    aria-label="协作类型"
+                    data-i18n-aria="协作类型"
+                  ></select>
+                </div>
+                <button
+                  class="section-link"
+                  id="project-new"
+                  type="button"
+                  aria-label="新建项目"
+                  title="新建项目"
+                  data-i18n-aria="新建项目"
+                  data-i18n-title="新建项目"
+                >
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
+                </button>
+                <button
+                  class="section-link"
+                  id="project-edit"
+                  type="button"
+                  aria-label="编辑当前项目"
+                  title="编辑当前项目"
+                  data-i18n-aria="编辑当前项目"
+                  data-i18n-title="编辑当前项目"
+                  disabled
+                >
+                  <svg class="ico" aria-hidden="true"><use href="#i-edit" /></svg>
+                </button>
               </div>
             </div>
             <!-- 只有列表自己滚动：标题与筛选行固定在上方，不会再和滚动内容叠合。 -->
