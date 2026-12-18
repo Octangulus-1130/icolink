@@ -636,6 +636,44 @@ const BOARD_STATUS = {
 };
 
 const boardText = (status) => t(BOARD_STATUS[status] || status || '');
+// 黑板内容指纹：轮询每 2 秒回来一次，内容没变就跳过重建，避免把用户的
+// 滚动位置（整张黑板与每张卡片的正文）冲回顶部。
+let boardSig = '';
+
+function boardEntryKey(entry, index) {
+  if (entry?.stepId) return String(entry.stepId);
+  return `${entry?.name || ''}|${entry?.label || ''}|${entry?.round || 1}|${index}`;
+}
+
+function boardEntriesSig(entries) {
+  return JSON.stringify(
+    entries.map((entry, index) => [
+      boardEntryKey(entry, index),
+      entry.name || '',
+      entry.label || '',
+      entry.round || 0,
+      entry.status || '',
+      entry.excerpt || '',
+      entry.problem || '',
+    ]),
+  );
+}
+
+function rememberBoardScrolls() {
+  const cards = new Map();
+  for (const card of ui.boardBody.querySelectorAll('.board-card[data-board-key]')) {
+    cards.set(card.dataset.boardKey, card.querySelector('.board-text')?.scrollTop || 0);
+  }
+  return { sheet: ui.boardBody.scrollTop, cards };
+}
+
+function restoreBoardScrolls(saved) {
+  ui.boardBody.scrollTop = saved.sheet;
+  for (const card of ui.boardBody.querySelectorAll('.board-card[data-board-key]')) {
+    const top = saved.cards.get(card.dataset.boardKey);
+    if (top) card.querySelector('.board-text').scrollTop = top;
+  }
+}
 
 async function refreshBoard() {
   if (!state.run) return;
@@ -645,6 +683,7 @@ async function refreshBoard() {
     renderBoard(data.board);
   } catch (error) {
     if (error.code === 'board_missing') {
+      boardSig = '';
       ui.boardBody.replaceChildren(elem('p', 'field-note', t('这次运行还没有黑板记录。')));
       return;
     }
@@ -661,9 +700,15 @@ function renderBoard(board) {
   ui.boardPath.textContent = board.dir || '';
   ui.boardPath.title = board.dir || '';
 
+  const sig = `${state.run?.id || ''}:${boardEntriesSig(entries)}`;
+  if (sig === boardSig && ui.boardBody.childElementCount > 0) return;
+  boardSig = sig;
+  const saved = rememberBoardScrolls();
+
   const frag = document.createDocumentFragment();
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     const card = elem('article', 'board-card');
+    card.dataset.boardKey = boardEntryKey(entry, index);
     const head = elem('header', 'board-head');
     const name = elem('span', 'board-name', entry.name || 'Agent');
     if (entry.label) name.append(elem('span', 'tag', entry.label));
@@ -679,6 +724,7 @@ function renderBoard(board) {
   }
   if (!entries.length) frag.append(elem('p', 'field-note', t('还没有参与者登记。')));
   ui.boardBody.replaceChildren(frag);
+  restoreBoardScrolls(saved);
 }
 
 function scheduleBoardRefresh() {
@@ -705,6 +751,8 @@ async function openBoard() {
     await refreshBoard();
   } catch (error) {
     if (seq !== boardSeq || !state.boardOpen || !ui.boardDialog.open) return;
+    // 错误提示占住了卡片区：作废指纹，后续轮询成功时才会重新画出参与者的卡片。
+    boardSig = '';
     ui.boardBody.replaceChildren(elem('p', 'field-note', errText(error)));
   }
   // 首次读取返回前用户已经关闭（或又打开了一轮）：不能再把 2 秒轮询挂起来（R2-22）。

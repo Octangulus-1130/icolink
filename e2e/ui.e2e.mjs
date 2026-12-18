@@ -1737,6 +1737,139 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+test('UI 冒烟：舞台长输出先滚卡片正文、到边后接力滚外层舞台', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-stage-scroll-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const longText = Array.from(
+    { length: 120 },
+    (_, index) => `第 ${index + 1} 行：长输出用于检查舞台上的滚轮翻页。`,
+  ).join('\n');
+  const run = makeMinimalRun(dir, {
+    id: 'run_scroll001',
+    prompt: '长输出滚动测试',
+    title: '长输出滚动测试',
+    state: 'COMPLETED',
+    outcome: 'ok',
+    synthesize: true,
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'COMPLETED',
+        label: '输出',
+        attempt: 1,
+        durationMs: 800,
+        output: longText,
+      },
+    ],
+    synthesis: {
+      id: 'syn_scroll01',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'COMPLETED',
+      outcome: 'ok',
+      attempt: 1,
+      durationMs: 500,
+      output: longText,
+    },
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-scroll-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#channels .channel .ch-body', { timeout: 10_000 });
+  await page.waitForTimeout(260);
+
+  const before = await page.evaluate(() => {
+    const stage = document.querySelector('.stage');
+    const channel = document.querySelector('#channels .channel');
+    const head = channel.querySelector('.ch-head');
+    const body = channel.querySelector('.ch-body');
+    const rectOf = (node) => {
+      const r = node.getBoundingClientRect();
+      return { x: r.left, y: r.top, width: r.width, height: r.height };
+    };
+    return {
+      scrollTop: stage.scrollTop,
+      scrollable: stage.scrollHeight > stage.clientHeight + 40,
+      stageHeight: stage.clientHeight,
+      channelHeight: channel.getBoundingClientRect().height,
+      bodyScrollable: body.scrollHeight > body.clientHeight + 80,
+      head: rectOf(head),
+      body: rectOf(body),
+    };
+  });
+  assert.equal(before.scrollable, true, '长输出应让舞台可滚动');
+  assert.equal(before.bodyScrollable, true, '长输出应在卡片正文内部滚动，而不是把卡片撑长');
+  assert.ok(before.channelHeight < before.stageHeight, `频道卡片应缩短到比舞台矮：${JSON.stringify(before)}`);
+  assert.ok(before.channelHeight <= 421, `频道卡片高度应受上限约束：${JSON.stringify(before)}`);
+  assert.ok(before.body.height > 80, '频道卡片正文应可见');
+
+  // 滚轮落在卡片正文上：先在卡片内部滚动，外层舞台保持不动。
+  const bodyX = before.body.x + before.body.width / 2;
+  const bodyY = before.body.y + 80;
+  await page.mouse.move(bodyX, bodyY);
+  await page.mouse.wheel(0, 360);
+  await page.waitForFunction(() => document.querySelector('#channels .ch-body').scrollTop > 0, null, {
+    timeout: 3_000,
+  });
+  const first = await page.evaluate(() => ({
+    stage: document.querySelector('.stage').scrollTop,
+    body: document.querySelector('#channels .ch-body').scrollTop,
+  }));
+  assert.ok(first.body > 0, '滚轮应先滚卡片正文');
+  assert.equal(first.stage, 0, '卡片正文还没到底时，舞台不应被带着滚');
+
+  // 卡片正文滚到底后继续滚轮：事件应交给外层舞台，而不是卡死在卡片里。
+  await page.evaluate(() => {
+    const body = document.querySelector('#channels .ch-body');
+    body.scrollTop = body.scrollHeight;
+  });
+  await page.mouse.move(bodyX, bodyY);
+  await page.mouse.wheel(0, 360);
+  await page.waitForFunction(() => document.querySelector('.stage').scrollTop > 0, null, {
+    timeout: 3_000,
+  });
+  const chained = await page.evaluate(() => ({
+    stage: document.querySelector('.stage').scrollTop,
+    body: document.querySelector('#channels .ch-body').scrollTop,
+  }));
+  assert.ok(chained.stage > 0, `卡片正文到底后滚轮应带动舞台滚动：${JSON.stringify(chained)}`);
+
+  // 光标落在卡片抬头（非滚动区）上：直接滚动外层舞台。
+  await page.evaluate(() => {
+    document.querySelector('.stage').scrollTop = 0;
+    document.querySelector('#channels .ch-body').scrollTop = 0;
+  });
+  await page.mouse.move(before.head.x + before.head.width / 2, before.head.y + before.head.height / 2);
+  await page.mouse.wheel(0, 360);
+  await page.waitForFunction(() => document.querySelector('.stage').scrollTop > 0, null, {
+    timeout: 3_000,
+  });
+  const viaHead = await page.evaluate(() => ({
+    stage: document.querySelector('.stage').scrollTop,
+    body: document.querySelector('#channels .ch-body').scrollTop,
+  }));
+  assert.ok(viaHead.stage > 0, `卡片抬头上的滚轮应直接滚动舞台：${JSON.stringify(viaHead)}`);
+  assert.equal(viaHead.body, 0, '抬头上的滚轮不应滚动卡片正文');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
 test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新后能回放此前各轮', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-turns-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -2045,6 +2178,45 @@ test('UI 冒烟：侧栏可按协作种类筛选历史，刷新后仍记得选�
       `缺少筛选项 ${label}(${value})：${JSON.stringify(options)}`,
     );
   }
+
+  // 下拉选项必须显式设定字色与底色：深色主题下原生弹层不跟随页面背景，
+  // 继承的浅色字落到系统白底上几乎看不清。两种主题都要满足 4.5:1。
+  const filterContrast = await page.evaluate(() => {
+    const root = document.documentElement;
+    const option = document.querySelector('#mode-filter option');
+    const parse = (value) => (value.match(/[\d.]+/g) || []).map(Number).slice(0, 3);
+    const lum = ([r, g, b]) => {
+      const [R, G, B] = [r, g, b].map((v) => {
+        const c = v / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * R + 0.7152 * G + 0.0722 * B;
+    };
+    const ratio = () => {
+      const cs = getComputedStyle(option);
+      const [r, g, b] = parse(cs.color);
+      const [br, bg, bb] = parse(cs.backgroundColor);
+      const [light, dark] = [lum([r, g, b]), lum([br, bg, bb])].sort((a, b) => b - a);
+      return {
+        ratio: (light + 0.05) / (dark + 0.05),
+        color: cs.color,
+        background: cs.backgroundColor,
+      };
+    };
+    const light = ratio();
+    root.dataset.theme = 'dark';
+    const dark = ratio();
+    root.removeAttribute('data-theme');
+    return { light, dark };
+  });
+  assert.ok(
+    filterContrast.light.ratio >= 4.5,
+    `浅色主题下筛选选项对比度应 ≥ 4.5：${JSON.stringify(filterContrast.light)}`,
+  );
+  assert.ok(
+    filterContrast.dark.ratio >= 4.5,
+    `深色主题下筛选选项对比度应 ≥ 4.5：${JSON.stringify(filterContrast.dark)}`,
+  );
 
   await page.selectOption('#mode-filter', 'roundtable');
   await page.waitForFunction(
@@ -4176,12 +4348,31 @@ test('UI 冒烟：可靠性——关闭黑板后不再启动轮询', async (t) =
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   let boardGets = 0;
+  let boardVersion = 1;
+  const boardEntry = (stepId, name, status) => ({
+    stepId,
+    name,
+    status,
+    excerpt:
+      Array.from({ length: 70 }, (_, index) => `${name} 第 ${index + 1} 行 · 黑板正文`).join('\n') +
+      `\n版本 ${boardVersion}`,
+  });
   await page.route('**/api/runs/run_board01/board', async (route) => {
     boardGets += 1;
     await new Promise((resolve) => setTimeout(resolve, 300));
     await route.fulfill({
       status: 200,
-      json: { board: { dir: dir, entries: [{ name: 'WorkBuddy', status: 'running', excerpt: '写着呢' }] } },
+      json: {
+        board: {
+          dir: dir,
+          entries: [
+            boardEntry('s1', 'WorkBuddy', 'running'),
+            boardEntry('s2', 'DeepSeek Harness', 'running'),
+            boardEntry('s3', '圆桌 A', 'ok'),
+            boardEntry('s4', '圆桌 B', 'waiting'),
+          ],
+        },
+      },
     });
   });
 
@@ -4203,6 +4394,53 @@ test('UI 冒烟：可靠性——关闭黑板后不再启动轮询', async (t) =
   const deadline = Date.now() + 4500;
   while (boardGets < 3 && Date.now() < deadline) await page.waitForTimeout(60);
   assert.ok(boardGets >= 3, '打开期间应持续刷新黑板');
+
+  // 黑板轮询不能把用户的滚动位置冲回顶部：内容没变时不重建 DOM，
+  // 内容变化需要重建时也要保留整张黑板与各卡片正文的滚动位置。
+  await page.waitForFunction(
+    () => {
+      const sheet = document.querySelector('#board-dialog .sheet-body');
+      return Boolean(sheet && sheet.scrollHeight > sheet.clientHeight + 20);
+    },
+    null,
+    { timeout: 5_000 },
+  );
+  const scrollBoard = async () => {
+    const start = boardGets;
+    await page.evaluate(() => {
+      document.querySelector('#board-dialog .sheet-body').scrollTop = 110;
+      document.querySelector('#board-dialog .board-text').scrollTop = 90;
+    });
+    const waitDeadline = Date.now() + 4_000;
+    while (boardGets <= start && Date.now() < waitDeadline) await page.waitForTimeout(50);
+    // 路由延迟 300ms 后才返回并渲染：等这一轮轮询确实落地。
+    await page.waitForTimeout(460);
+    return page.evaluate(() => ({
+      sheet: document.querySelector('#board-dialog .sheet-body').scrollTop,
+      first: document.querySelector('#board-dialog .board-text').scrollTop,
+      text: document.querySelector('#board-dialog .board-text').textContent || '',
+    }));
+  };
+  const unchanged = await scrollBoard();
+  assert.equal(unchanged.sheet, 110, '内容没变时黑板整页滚动不应回到顶部');
+  assert.equal(unchanged.first, 90, '内容没变时卡片正文滚动不应回到顶部');
+
+  boardVersion = 2;
+  let refreshedText = '';
+  const waitVersion = Date.now() + 5_000;
+  while (!refreshedText.includes('版本 2') && Date.now() < waitVersion) {
+    await page.waitForTimeout(80);
+    refreshedText = await page.evaluate(
+      () => document.querySelector('#board-dialog .board-text')?.textContent || '',
+    );
+  }
+  assert.ok(refreshedText.includes('版本 2'), '黑板内容更新后应刷新正文');
+  const changed = await page.evaluate(() => ({
+    sheet: document.querySelector('#board-dialog .sheet-body').scrollTop,
+    first: document.querySelector('#board-dialog .board-text').scrollTop,
+  }));
+  assert.equal(changed.sheet, 110, '内容更新重建后黑板整页滚动不应回到顶部');
+  assert.equal(changed.first, 90, '内容更新重建后卡片正文滚动不应回到顶部');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#board-dialog')?.open);
   const afterClose = boardGets;

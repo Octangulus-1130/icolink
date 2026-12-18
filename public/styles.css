@@ -1110,17 +1110,21 @@ body {
 }
 
 .channels {
+  /* 小窗口（每张频道卡片）的高度上限：比整块舞台矮一截，长输出在卡片内部
+     滚动查看，而不是把卡片撑到几千像素高、只能靠滚整个舞台翻页。
+     行高保留一个下限与内容自适应：短输出仍按内容高度显示，不硬塞满。 */
+  --channel-h: clamp(260px, 42vh, 420px);
   flex: 1 0 auto;
   min-height: 0;
   display: grid;
   gap: var(--space-5);
   grid-template-columns: repeat(var(--cols, auto-fit), minmax(240px, 1fr));
   /* 给每行一个下限：圆桌跑 2 轮会有 6 路，不能把它们全压成一条缝。
-     舞台本身可滚动（见 .stage）；这里不收缩，避免矮窗口把频道区压成 0 高。 */
-  grid-auto-rows: minmax(260px, 1fr);
+     舞台是外层纵向滚动容器（见 .stage）；这里不能再声明 overflow-y:auto /
+     overscroll-behavior:contain——频道区没有确定高度、根本不会滚，却会变成
+     「有滚动容器、没有可滚区间」的一层，把滚轮事件吞掉，上下两级都滚不动。 */
+  grid-auto-rows: minmax(240px, var(--channel-h));
   align-content: start;
-  overflow-y: auto;
-  overscroll-behavior: contain;
 }
 
 .channel {
@@ -1252,6 +1256,9 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  /* 卡片正文自己滚；滚到顶/底后继续滚轮应把事件交还给外层舞台，
+     不能像 overscroll-behavior:contain 那样把滚动锁在卡片里。 */
+  overscroll-behavior: auto;
   background: var(--sunken);
 }
 
@@ -1351,7 +1358,6 @@ body {
 .ch-body .think-pre {
   max-height: 220px;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .ch-foot {
@@ -1620,7 +1626,6 @@ body {
 .synth-think-body {
   max-height: 160px;
   overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .synth-body {
@@ -3081,8 +3086,9 @@ body {
   }
 
   .channels {
+    --channel-h: clamp(200px, 42vh, 340px);
     grid-template-columns: minmax(0, 1fr);
-    grid-auto-rows: minmax(200px, 1fr);
+    grid-auto-rows: minmax(200px, var(--channel-h));
   }
   .synthesis {
     max-height: 34%;
@@ -3831,6 +3837,18 @@ body.is-maximized #win-max .ico-restore {
   margin: 0 6px 0 20px;
 }
 
+/* 原生下拉列表（option）在 Windows / Electron 的深色主题下不跟随页面底色：
+   option 继承的浅色字会落到系统白底上，几乎看不清。把 option 的字色与底色
+   显式钉死，深浅两套主题各自都能读清，所有下拉控件一致生效。 */
+select option {
+  background: var(--surface);
+  color: var(--content);
+  font-weight: 500;
+}
+select option:disabled {
+  color: var(--content-3);
+}
+
 /* 历史类型筛选：放「最近」标题右侧当轻量筛选器。 */
 .history-filter-group {
   display: flex;
@@ -3850,7 +3868,7 @@ body.is-maximized #win-max .ico-restore {
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--content-2);
+  color: var(--content);
   font: 500 var(--text-xs)/1 var(--font-ui);
   cursor: pointer;
   transition:
@@ -7568,7 +7586,6 @@ body.is-app .wf-head {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: auto;
-  overscroll-behavior: contain;
   tab-size: 2;
 }
 
