@@ -80,6 +80,8 @@ export {};
  * @property {object|null} resumedFrom 恢复血缘：原因、第几次、从哪里续
  * @property {object|null} branchOf 分支来源：从哪条运行分出来、改了哪些参数
  * @property {string} cwd 运行工作目录
+ * @property {string} workspace 工作空间归属（空串 = 无归属会话）
+ * @property {string|null} archivedAt 会话归档时间；null 表示未归档
  * @property {number} ownerPid 哪个进程在跑；跨进程取消靠它判断归属
  * @property {string[]} harnessIds 本次参与者
  * @property {string} state `STATES` 之一
@@ -192,6 +194,8 @@ export {};
  * @property {object|null} resumedFrom
  * @property {object|null} branchOf
  * @property {string} cwd
+ * @property {string} workspace 工作空间归属（空串 = 无归属会话）
+ * @property {string|null} archivedAt 会话归档时间；null 表示未归档
  * @property {string[]} harnessIds
  * @property {string} state
  * @property {'ok'|'partial'|null} outcome

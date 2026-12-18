@@ -622,13 +622,35 @@ export function buildInvocation(harness, prompt) {
       if (i === promptArgAt) continue;
       const arg = args[i];
       if (arg === '--output-format' && args[i + 1] === 'stream-json') {
-        args.splice(i + 2, 0, partialFlag);
+        const at = i + 2;
+        args.splice(at, 0, partialFlag);
+        if (at <= promptAt) promptAt += 1;
+        if (at <= promptArgAt) promptArgAt += 1;
         break;
       }
       if (arg === '--output-format=stream-json') {
-        args.splice(i + 1, 0, partialFlag);
+        const at = i + 1;
+        args.splice(at, 0, partialFlag);
+        if (at <= promptAt) promptAt += 1;
+        if (at <= promptArgAt) promptArgAt += 1;
         break;
       }
+    }
+  }
+
+  // 预设声明的结构化事件开关（DSH 的 --json）：用户可能保存过自己的 args
+  // 覆盖，预设默认参数不会生效，所以在真正启动时补在 {prompt} 之前——
+  // dsh headless <flags> <task> 里任务之后的一切都会被当成任务内容。
+  const eventsFlag = harness.jsonEventsFlag;
+  if (typeof eventsFlag === 'string' && /^--[A-Za-z0-9-]+$/.test(eventsFlag)) {
+    // 判断「是否已有」要跳过指令参数本身：用户的指令恰好是 --json 时不能被
+    // 当成已经带了开关；真正插入仍放在指令之前。
+    const present = args.some((arg, i) => i !== promptArgAt && arg === eventsFlag);
+    if (!present) {
+      const at = Math.min(promptAt, args.length);
+      args.splice(at, 0, eventsFlag);
+      if (at <= promptArgAt) promptArgAt += 1;
+      promptAt += 1;
     }
   }
 
@@ -786,6 +808,24 @@ export function executeHarness({
     let invocation = null;
     let child;
     let parser = null;
+    // 本次调用各 Harness 回报的用量（token / 费用）。拿不到就是 null，
+    // 不按字符数估一个数——统计与预算条把 null 当作「未知」。
+    const usage = { tokens: null, costUsd: null, source: 'unknown', note: '' };
+    const mergeUsage = (info) => {
+      if (!info || typeof info !== 'object') return;
+      const tokens = Number(info.tokens);
+      if (Number.isFinite(tokens) && tokens >= 0 && info.tokens !== null) {
+        usage.tokens = Math.round(tokens);
+        usage.source = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
+        if (typeof info.note === 'string' && info.note) usage.note = info.note.slice(0, 160);
+      }
+      const cost = Number(info.costUsd);
+      if (Number.isFinite(cost) && cost >= 0 && info.costUsd !== null && info.costUsd !== undefined) {
+        usage.costUsd = Number(cost.toFixed(6));
+        if (usage.source === 'unknown') usage.source = 'measured';
+        if (typeof info.note === 'string' && info.note) usage.note = info.note.slice(0, 160);
+      }
+    };
     // stderr 里带思考过程的 Harness（目前是 DSH）专用；没有就是 null。
     let stderrParser = null;
     let settled = false;
@@ -940,6 +980,8 @@ export function executeHarness({
         sandbox: sandboxInfo,
         // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
         limits: limitsInfo,
+        // Harness 回报的用量（DSH --json / WorkBuddy result）；没回报时字段为 null。
+        usage: { ...usage },
       });
     };
 
@@ -1165,7 +1207,7 @@ export function executeHarness({
       return;
     }
 
-    parser = createStreamParser(harness.streamFormat, { onTool });
+    parser = createStreamParser(harness.streamFormat, { onTool, onUsage: mergeUsage });
     // DSH 把思考过程写在 stderr 上（见 registry 的 thinkingFormat 声明）。
     stderrParser = harness.thinkingFormat === 'dsh-stderr' ? createDshReasoningParser() : null;
 

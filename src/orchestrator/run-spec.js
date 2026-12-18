@@ -96,7 +96,13 @@ function resolveScope(input, { config, projects }) {
   const cwd = assertCwd(input.cwd || project?.cwd || projectRoots[0] || process.cwd(), projectRoots, {
     fullAccess: permission.mode === 'full',
   });
-  return { prompt, graph, mode, project, projectId, projectRoots, permission, cwd };
+  // 工作空间归属：调用方显式传 workspace（空串 = 用户没指定，归「无归属会话」）
+  // 时按它的「有没有指定」决定；没传（CLI / 工作流 / 旧客户端）默认归到实际 cwd。
+  // cwd 本身仍必须是合法执行目录——无归属会话也需要一个启动位置。
+  const explicitWorkspace = input.workspace !== undefined;
+  const wanted = typeof input.workspace === 'string' && explicitWorkspace ? input.workspace.trim() : '';
+  const workspace = explicitWorkspace ? (wanted ? cwd : '') : cwd;
+  return { prompt, graph, mode, project, projectId, projectRoots, permission, cwd, workspace };
 }
 
 /**

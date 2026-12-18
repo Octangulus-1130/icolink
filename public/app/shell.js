@@ -551,30 +551,6 @@ function bindNavigationEvents() {
   ui.navSessions?.addEventListener('click', () => setView('sessions'));
   ui.navWorkflows?.addEventListener('click', () => setView('workflows'));
   ui.navTriggers?.addEventListener('click', () => setView('triggers'));
-  for (const button of ui.runViews?.querySelectorAll('[data-run-view]') || []) {
-    button.addEventListener('click', () => runViewController.setRunView(button.dataset.runView));
-  }
-  // 页签键盘：方向键 / Home / End 切换视图并把焦点带过去（A-02）。
-  ui.runViews?.addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const tabs = [...ui.runViews.querySelectorAll('[data-run-view]')];
-    if (!tabs.length) return;
-    const current = Math.max(
-      0,
-      tabs.findIndex((tab) => tab.dataset.runView === state.runView),
-    );
-    let next = current;
-    if (event.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
-    else if (event.key === 'ArrowRight') next = (current + 1) % tabs.length;
-    else if (event.key === 'Home') next = 0;
-    else next = tabs.length - 1;
-    event.preventDefault();
-    runViewController.setRunView(tabs[next].dataset.runView);
-    tabs[next].focus();
-  });
-  ui.runTimelineMore?.addEventListener('click', () => {
-    runViewController.loadOlderEvents().catch((error) => toast(errText(error), 'error'));
-  });
   ui.qualityBtn?.addEventListener('click', () => runViewController.openQuality());
   // 输入材料（A-408）
   ui.materialsBtn?.addEventListener('click', () => materialsController.open());
@@ -623,9 +599,8 @@ function bindInteractionEvents() {
     if (text) copyText(text, ui.copyBoard);
   });
   ui.newBtn.addEventListener('click', () => {
-    runStreamController.resetStage();
-    composerController.refresh();
-    ui.prompt.focus();
+    // 不预设工作空间（置空）：没指定目录的会话归入「无归属会话」。
+    sessionList.startNewSession('');
   });
 
   ui.prompt.addEventListener('input', () => {
@@ -692,7 +667,9 @@ function bindInteractionEvents() {
 
   // 运行概况（UI-04）：跳到任务视图，并把第一个失败/待人工的行滚到眼前。
   ui.roTasks?.addEventListener('click', () => {
-    runViewController.setRunView('tasks');
+    // 任务明细已并入概况卡：展开并滚到第一个失败 / 待人工的行。
+    if (ui.roDetails) ui.roDetails.hidden = false;
+    if (ui.roDetails) ui.roDetails.open = true;
     window.requestAnimationFrame(() => {
       const target = ui.runTasks?.querySelector(
         '.run-task[data-state="FAILED"], .run-task[data-state="TIMED_OUT"], .run-task.is-needs-human',

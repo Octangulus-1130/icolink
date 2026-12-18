@@ -39,6 +39,7 @@ export function createSynthesisAttempt(deps) {
     limitsPolicy,
     settings,
     cwdGuard,
+    recordUsage = () => {},
   } = deps;
 
   const attempt = async ({
@@ -137,6 +138,7 @@ export function createSynthesisAttempt(deps) {
         onTool: (info) => store.recordToolCall(runId, synthesis.id, info),
       });
       board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
+      recordUsage(runId, result.usage);
       // 失败分类必须在**这一步**算：`executeHarness` 的返回值里没有 failure，
       // 只把 result.failure 传下去永远是 null。汇总没有单独的 stderrText，
       // 只能靠 error 与 output 两项，粒度比单步粗，但比空着强。

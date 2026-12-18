@@ -49,6 +49,8 @@ export function finishStep({
       outputChars: String(result.output || '').length,
       harnessId: harness.id,
     });
+    // Harness 回报的 token / 费用（DSH --json、WorkBuddy result 等）累进这次运行的账。
+    if (result.usage) budget.addUsage(result.usage);
     syncBudget();
     // 只在「步前闸门」判是不够的：广播模式下所有任务同时开跑，没有下一个
     // 闸门可等，输出超限就永远没人发现。所以跑完立刻再判一次。

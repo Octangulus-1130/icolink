@@ -9,7 +9,6 @@
 import { t } from '../../i18n.js';
 import { elem, openSheet } from '../dom.js';
 import { noteBackgroundError } from '../action-runner.js';
-import { syncRunProjectNote } from '../ui.js';
 
 let ui;
 let state;
@@ -90,26 +89,13 @@ function resetStage() {
   // 打开另一条历史时必须回到顶部，否则新会话一进来就停在中段甚至空白处。
   if (ui.stage) ui.stage.scrollTop = 0;
   // 任务/时间线跟着这一次运行走：换会话就收起来，别把上一份图留在台上。
-  state.runView = 'chat';
-  if (ui.runViews) ui.runViews.hidden = true;
-  if (ui.runTasks) {
-    ui.runTasks.hidden = true;
-    ui.runTasks.replaceChildren();
+  if (ui.runTasks) ui.runTasks.replaceChildren();
+  if (ui.roDetails) {
+    ui.roDetails.hidden = true;
+    ui.roDetails.open = false;
   }
-  if (ui.runTimeline) {
-    ui.runTimeline.hidden = true;
-    ui.runTimeline.replaceChildren();
-  }
-  if (ui.runTimelineNote) ui.runTimelineNote.hidden = true;
-  if (ui.runTimelineMore) ui.runTimelineMore.hidden = true;
-  // 时间线分页状态跟着这一次运行走；换会话时清空，避免把上一份游标带过去。
-  state.timelineRunId = '';
-  state.timelineRows = [];
+  if (ui.roDetailsCount) ui.roDetailsCount.textContent = '';
   runViewController.resetRenderCaches?.();
-  state.timelineCursor = null;
-  state.timelineKept = 0;
-  state.timelineCapped = false;
-  state.timelineLoading = false;
   ui.emptyState.hidden = false;
   ui.synthesis.hidden = true;
   ui.synthesis.open = false;
@@ -140,13 +126,11 @@ function resetStage() {
     if (node) node.hidden = true;
   }
   ui.runMoreBtn?.setAttribute('aria-expanded', 'false');
-  ui.newBtn.disabled = true;
   ui.runTitle.textContent = t('新会话');
   ui.runTitle.title = '';
   ui.runSubtitle.textContent = '';
   ui.runProgress.hidden = true;
   ui.runProgress.textContent = '';
-  syncRunProjectNote({ state, ui });
 }
 
 function beginRun(run) {
@@ -283,8 +267,9 @@ async function send() {
             harnessIds,
             // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
             ...(materials.length ? { materials } : {}),
-            // 项目（P-309）：服务端会按项目范围再校验一次 cwd。
-            projectId: state.projectId || undefined,
+            // 工作空间归属：显式传（空串 = 用户没指定 → 无归属会话）；
+            // 执行用的 cwd 为空时服务端会落到默认工作目录，但归属仍是空。
+            workspace: state.cwd || '',
             mode: state.mode,
             cwd: state.cwd,
             rounds: state.rounds,

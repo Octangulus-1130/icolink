@@ -101,6 +101,15 @@ export function sanitizeStoredRun(item) {
     resumedFrom: sanitizeResume(item.resumedFrom),
     branchOf: sanitizeBranch(item.branchOf),
     cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 400) : '',
+    // 工作空间归属：显式空串表示「无归属会话」；旧记录没有这一项时回退到 cwd。
+    workspace:
+      typeof item.workspace === 'string'
+        ? item.workspace.slice(0, 400)
+        : typeof item.cwd === 'string'
+          ? item.cwd.slice(0, 400)
+          : '',
+    // 会话归档时间（话题级）：null 表示未归档。
+    archivedAt: typeof item.archivedAt === 'string' && item.archivedAt ? item.archivedAt.slice(0, 40) : null,
     // 谁在跑这次运行。必须在读取时保留：编排层的 cancel 靠它判断「这条运行
     // 属于别的进程，不要在本地写 CANCELLED」。丢了它，跨进程取消就会假装
     // 成功，而对方还在跑并把状态覆盖回去。

@@ -1,5 +1,5 @@
-/* icolink · 输入区（附件 / 环境摘要 / composer 状态）
-   附件上传与 chip 列表、执行环境摘要、发送按钮与模式相关字段的刷新。
+/* icolink · 输入区（附件 / composer 状态）
+   附件上传与 chip 列表、发送按钮与模式相关字段的刷新。
 
    边界：能不能发送（canSend）、是否在跑（isRunActive）、选中的执行者
    （selectedHarnesses）由主入口持有，因为发送流程与运行控制都要用；
@@ -26,9 +26,6 @@ export function createComposerController(ctx) {
     bind: () => bind(local),
   };
 }
-
-/* 环境摘要只在第一次发现风险时自动展开，之后尊重用户自己的折叠。 */
-let envAutoOpened = false;
 
 /**
  * 上传走 multipart，不能复用 api() 的 JSON body：这里保持独立 fetch，但响应
@@ -158,7 +155,7 @@ async function uploadFiles(ctx, fileList) {
   const files = [...(fileList || [])].filter((item) => item && item.name);
   if (!files.length || !ui.attachList) return;
   // 上传请求按发起时的项目/目录落盘（R2-11）：传输期间切换了就不许挂到新会话上。
-  const scope = `${state.projectId || ''}|${state.cwd || ''}`;
+  const scope = state.cwd || '';
   if (!Array.isArray(ctx.pendingUploads)) ctx.pendingUploads = [];
   const uploadId = `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   ctx.pendingUploads.push({
@@ -175,8 +172,8 @@ async function uploadFiles(ctx, fileList) {
     for (const file of files) form.append('file', file, file.name);
     form.append('cwd', state.cwd || '');
     const data = await apiUpload(ctx, form);
-    if (`${state.projectId || ''}|${state.cwd || ''}` !== scope) {
-      notify(t('项目或工作目录在传输期间已切换，这次上传没有加入当前会话。'), 'error');
+    if ((state.cwd || '') !== scope) {
+      notify(t('工作目录在传输期间已切换，这次上传没有加入当前会话。'), 'error');
       return;
     }
     mergeAttachments(state, data.files);
@@ -327,131 +324,6 @@ function bind(ctx) {
   });
 }
 
-function envPair(ctx, label, value) {
-  const make = elem;
-  const wrap = make('div', 'env-pair');
-  wrap.append(make('dt', '', label), make('dd', '', value));
-  return wrap;
-}
-
-/** 隔离结论与提醒：强制/优先但本机无机制时说明会发生什么。 */
-function envIsolation(mode, best) {
-  if (mode === 'required') {
-    return {
-      isolation: best ? t('强制 · {mechanism}', { mechanism: best }) : t('强制 · 本机不可用'),
-      warning: best ? '' : t('设置要求强制沙箱，但本机没有可用机制：启动会被拒绝，而不是裸跑。'),
-    };
-  }
-  if (mode === 'prefer') {
-    return {
-      isolation: best ? t('优先 · {mechanism}', { mechanism: best }) : t('优先 · 本机不可用'),
-      warning: best ? '' : t('设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。'),
-    };
-  }
-  return { isolation: t('未启用'), warning: '' };
-}
-
-function envNetworkLabel(mode, best, sandbox) {
-  if (mode === 'off' || !best) return t('沙箱未启用，不受控');
-  return sandbox.allowNetwork === false ? t('禁止') : t('允许');
-}
-
-function envBudgetParts(settings) {
-  const budget = settings.budget?.limits || {};
-  const parts = [];
-  if (Number(budget.maxDurationMs) > 0) {
-    parts.push(t('{m} 分钟', { m: Math.round(Number(budget.maxDurationMs) / 60000) }));
-  }
-  return parts;
-}
-
-function envWarnings(state, undetected, isolationWarning) {
-  const warnings = [];
-  if (isolationWarning) warnings.push(isolationWarning);
-  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作目录范围与沙箱，跑完即失效。'));
-  if (undetected.length) {
-    warnings.push(t('这些执行者未检测到：{list}', { list: undetected.map((item) => item.id).join('、') }));
-  }
-  if (!state.cwd) warnings.push(t('还没有设置工作目录：发送前会要求选择。'));
-  return warnings;
-}
-
-function envFacts(facts) {
-  return [
-    [t('项目'), facts.project?.name || t('全部运行')],
-    [t('工作目录'), facts.state.cwd || t('未选择')],
-    [
-      t('执行者'),
-      facts.harnesses.length ? facts.harnesses.map((item) => item.name || item.id).join(' + ') : t('未选择'),
-    ],
-    [t('协作模式'), String(facts.modeName)],
-    [t('系统级沙箱'), facts.isolation],
-    [t('网络访问'), facts.network],
-    [t('完全访问'), facts.state.fullAccess ? t('是') : t('否')],
-    [t('任务预算'), facts.budgetParts.length ? facts.budgetParts.join(' · ') : t('未设置上限')],
-    [t('最大并发'), String(facts.settings.maxConcurrent || 6)],
-  ];
-}
-
-/**
- * 执行环境摘要（UI-04）。
- *
- * 说的是「这一次实际会以什么权限跑」，不是设置页里选了什么：
- * 例如设置要求强制沙箱但本机没有机制，这里必须显示「会被拒绝」而不是「已隔离」。
- */
-function renderEnvSummary(ctx) {
-  const { state, ui, selectedHarnesses } = ctx;
-  if (!ui.envGrid) return;
-  const settings = state.settings || {};
-  const project = state.projects.find((item) => item.id === state.projectId) || null;
-  const harnesses = selectedHarnesses();
-  const undetected = harnesses.filter((item) => item.detected === false);
-  const sandbox = settings.sandbox || {};
-  const best = state.sandbox?.best || '';
-  const mode = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
-  const { isolation, warning } = envIsolation(mode, best);
-  const warnings = envWarnings(state, undetected, warning);
-  const budgetParts = envBudgetParts(settings);
-  const network = envNetworkLabel(mode, best, sandbox);
-  const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
-  const facts = envFacts({
-    state,
-    settings,
-    project,
-    harnesses,
-    isolation,
-    network,
-    budgetParts,
-    modeName,
-  });
-
-  ui.envGrid.replaceChildren(...facts.map(([label, value]) => envPair(ctx, label, value)));
-  ui.envWarnings.replaceChildren(
-    ...warnings.map((text) => {
-      const li = document.createElement('li');
-      li.textContent = text;
-      return li;
-    }),
-  );
-  ui.envWarnings.hidden = warnings.length === 0;
-  if (ui.envFlag) {
-    ui.envFlag.hidden = warnings.length === 0;
-    ui.envFlag.textContent = warnings.length ? t('{n} 条提醒', { n: warnings.length }) : '';
-  }
-  if (ui.envBrief) {
-    ui.envBrief.textContent = [
-      project?.name || t('全部运行'),
-      harnesses.length ? t('{n} 个执行者', { n: harnesses.length }) : t('未选执行者'),
-      isolation,
-    ].join(' · ');
-  }
-  // 有风险时自动展开一次；用户自己收起后不再抢回焦点。
-  if (warnings.length && !envAutoOpened) {
-    ui.envSummary.open = true;
-    envAutoOpened = true;
-  }
-}
-
 /** 选中了但没有凭据的 Harness：能启动，但一定会被模型服务拒绝。 */
 function authBlocked(ctx) {
   return ctx.selectedHarnesses().filter((harness) => harness.authStatus === 'missing');
@@ -504,18 +376,18 @@ function refreshComposer(ctx) {
   const count = selectedHarnesses().length;
   const effectiveSynth = state.synthesize && count > 1;
 
-  // 切换项目（R2-11）：旧项目目录下传的附件不属于新项目，发送时会被服务端当「未纳入」。
+  // 切换工作目录（R2-11）：旧目录下传的附件不属于新目录，发送时会被服务端当「未纳入」。
   // 清掉并说出来，而不是把旧 chip 留在输入区静默混用。
-  const projectKey = state.projectId || '';
-  if (ctx.attachmentsProject !== undefined && ctx.attachmentsProject !== projectKey) {
+  const scopeKey = state.cwd || '';
+  if (ctx.attachmentsCwd !== undefined && ctx.attachmentsCwd !== scopeKey) {
     const dropped = state.attachments.length;
     if (dropped) {
       state.attachments = [];
       renderAttachments(ctx);
-      ctx.notify?.(t('切换项目后已清空旧项目的附件（{n} 个）。', { n: dropped }));
+      ctx.notify?.(t('切换工作目录后已清空旧的附件（{n} 个）。', { n: dropped }));
     }
   }
-  ctx.attachmentsProject = projectKey;
+  ctx.attachmentsCwd = scopeKey;
 
   ui.selectionChip.textContent = count ? t('已选 {n}', { n: count }) : t('未选择');
   const hint = composerHint(ctx);
@@ -558,7 +430,6 @@ function refreshComposer(ctx) {
   renderContinueNote(ctx);
   renderSendScope(ctx, count);
 
-  renderEnvSummary(ctx);
   renderEmpty();
   syncRunControls();
 }

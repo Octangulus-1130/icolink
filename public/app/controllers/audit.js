@@ -55,6 +55,65 @@ function statsTable(title, headers, rows) {
   return wrap;
 }
 
+function tokenText(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : t('未知');
+}
+
+function costText(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return t('未知');
+  const fixed = n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  return `$${fixed || '0'}`;
+}
+
+/** 活跃热力图：按周列排布的日历格子（GitHub 风格），悬停/聚焦可读每天数据。 */
+function renderHeatmap(stats) {
+  const daily = stats.daily;
+  const cells = Array.isArray(daily?.cells) ? daily.cells : [];
+  if (!cells.length) return null;
+  const max = Math.max(1, Number(daily.max) || 1);
+  const active = cells.filter((cell) => cell.runs > 0).length;
+  const wrap = elem('section', 'stats-section stats-heatmap');
+  wrap.append(elem('h3', 'ws-heading', t('活跃热力图')));
+  const grid = elem('div', 'heat-grid');
+  // 用 group 而不是 img：每格保留可读的 aria-label，读屏可以逐日浏览。
+  grid.setAttribute('role', 'group');
+  grid.setAttribute(
+    'aria-label',
+    t('活跃热力图：{n} 天里有 {active} 天运行过，单日最多 {max} 次。', {
+      n: cells.length,
+      active,
+      max,
+    }),
+  );
+  for (const cell of cells) {
+    const runs = Number(cell.runs) || 0;
+    const level = runs === 0 ? 0 : Math.max(1, Math.min(4, Math.ceil((runs / max) * 4)));
+    const box = elem('span', `heat-cell heat-l${level}`);
+    box.setAttribute('role', 'img');
+    box.dataset.date = cell.date;
+    box.dataset.runs = String(runs);
+    const tip = t('{date}：{runs} 次运行，{done} 次完成，{steps} 个步骤', {
+      date: cell.date,
+      runs,
+      done: Number(cell.completed) || 0,
+      steps: Number(cell.steps) || 0,
+    });
+    box.title = tip;
+    box.setAttribute('aria-label', tip);
+    grid.append(box);
+  }
+  const legend = elem('div', 'heat-legend');
+  legend.append(elem('span', 'heat-legend-label', t('少')));
+  for (const level of [0, 1, 2, 3, 4]) {
+    legend.append(elem('span', `heat-cell heat-l${level}`));
+  }
+  legend.append(elem('span', 'heat-legend-label', t('多')));
+  wrap.append(grid, legend);
+  return wrap;
+}
+
 function renderStats(ctx, stats) {
   const { ui, harnessLabel } = ctx;
   if (!stats) return;
@@ -83,8 +142,8 @@ function renderStats(ctx, stats) {
     card(t('超时比例'), pctText(execution.timeoutRate)),
     card(t('任务重试'), String(tasks.retries || 0)),
     card(t('复核通过率'), pctText(reviewer.passRate)),
-    card(t('Token 用量'), overall.tokens?.known ? String(overall.tokens.value) : t('未知')),
-    card(t('费用'), overall.cost?.known ? `$${overall.cost.value}` : t('未知')),
+    card(t('Token 用量'), overall.tokens?.known ? tokenText(overall.tokens.value) : t('未知')),
+    card(t('费用'), overall.cost?.known ? costText(overall.cost.value) : t('未知')),
   );
 
   const harnessRows = (stats.byHarness || []).map((item) => [
@@ -109,8 +168,10 @@ function renderStats(ctx, stats) {
     String(item.tasks.retries || 0),
   ]);
 
+  const heatmap = renderHeatmap(stats);
   ui.statsBody.replaceChildren(
     cards,
+    ...(heatmap ? [heatmap] : []),
     statsTable(
       t('按 Harness 比较'),
       [t('Harness'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('超时次数'), t('复核')],
@@ -126,9 +187,8 @@ function renderStats(ctx, stats) {
 }
 
 async function loadStats(ctx) {
-  const { request, state, ui, errorText } = ctx;
+  const { request, ui, errorText } = ctx;
   const query = new URLSearchParams({ days: ui.statsDays.value || '30' });
-  if (state.projectId) query.set('projectId', state.projectId);
   const seq = (ctx.statsSeq = (ctx.statsSeq || 0) + 1);
   try {
     const data = await request(`/api/stats?${query.toString()}`, { timeout: 120_000 });

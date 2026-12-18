@@ -415,22 +415,21 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* 新建会话：从属于会话配置栏，紧贴在抬头下方、协作模式之前。它是「把这个舞台清空」的
-   导航动作，不属于任务本身，所以留在侧栏，不占工具栏那一排运行控制。
-   用虚线边框和任务按钮区分开：它不提交任何东西。 */
+/* 新建会话：从属于会话配置栏，紧贴在抬头下方、协作模式之前，显示为单独的 + 号。
+   它清空当前工作空间选择（不预设工作空间）；要带着某个工作空间新建，
+   点该工作空间分组右侧的 +。 */
 .sidebar-new {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  display: grid;
+  place-items: center;
   flex: none;
-  height: 30px;
-  margin: 2px 12px 4px;
-  padding: 0 10px;
+  width: 28px;
+  height: 28px;
+  margin: 2px 12px 6px;
+  padding: 0;
   border: 1px dashed var(--separator-strong);
-  border-radius: var(--radius-control);
+  border-radius: 50%;
   background: transparent;
   color: var(--content-2);
-  font: var(--text-xs)/1 var(--font-ui);
   cursor: pointer;
 }
 /* :not(:disabled) 是必须的：disabled 元素在 Chromium 下仍会命中 :hover，
@@ -2782,6 +2781,7 @@ body {
   gap: var(--space-5);
   flex-wrap: wrap;
   margin: 0 0 var(--space-2);
+  padding-top: 2px;
 }
 .settings-search {
   flex: 1;
@@ -3730,40 +3730,19 @@ body.is-maximized #win-max .ico-restore {
 .project-head-row {
   display: flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   margin: 0 6px;
   min-height: 28px;
 }
-.project-toggle,
-.project-toggle-spacer {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 20px;
-  height: 26px;
-}
-.project-toggle {
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--content-3);
-  cursor: pointer;
-}
-.project-toggle:hover {
-  background: var(--hover);
-  color: var(--content-2);
-}
-.project-toggle:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
 .project-caret {
+  flex: none;
   width: 12px;
   height: 12px;
+  color: var(--content-3);
   transform: rotate(90deg);
   transition: transform 120ms ease;
 }
-.project-toggle[aria-expanded='false'] .project-caret {
+.project-head[aria-expanded='false'] .project-caret {
   transform: rotate(0deg);
 }
 .project-head {
@@ -3772,7 +3751,7 @@ body.is-maximized #win-max .ico-restore {
   gap: 6px;
   flex: 1;
   min-width: 0;
-  height: 26px;
+  height: 28px;
   padding: 0 6px;
   border: 0;
   border-radius: var(--radius-xs);
@@ -3782,7 +3761,7 @@ body.is-maximized #win-max .ico-restore {
   text-align: left;
   cursor: pointer;
 }
-.project-head:hover:not(:disabled):not(.is-static) {
+.project-head:hover {
   background: var(--hover);
   color: var(--content);
 }
@@ -3790,14 +3769,9 @@ body.is-maximized #win-max .ico-restore {
   outline: 2px solid var(--focus-ring);
   outline-offset: -1px;
 }
-.project-head[aria-pressed='true'] {
+.workspace-group.is-current .project-head {
   color: var(--content);
   font-weight: 600;
-}
-.project-head:disabled,
-.project-head.is-static {
-  cursor: default;
-  color: var(--content-2);
 }
 .project-head .project-icon {
   flex: none;
@@ -3805,7 +3779,7 @@ body.is-maximized #win-max .ico-restore {
   height: 14px;
   color: var(--content-3);
 }
-.project-head[aria-pressed='true'] .project-icon {
+.workspace-group.is-current .project-head .project-icon {
   color: var(--accent-text);
 }
 .project-name {
@@ -3823,18 +3797,175 @@ body.is-maximized #win-max .ico-restore {
   color: var(--content-3);
   font-variant-numeric: tabular-nums;
 }
-.project-sessions {
+/* 工作空间行尾的 + / ⋯：默认低存在感，悬停、聚焦或当前工作空间时亮起来。 */
+.ws-action {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-3);
+  font: 600 14px/1 var(--font-ui);
+  cursor: pointer;
+  /* 不靠降透明度做「安静」：图标控件同样需要 ≥3:1 的对比度，始终清晰可见。 */
+  transition:
+    background var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out);
+}
+.ws-action:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.ws-action:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+  opacity: 1;
+}
+.ws-action .ico {
+  width: 13px;
+  height: 13px;
+}
+.project-sessions,
+.archived-sessions {
   list-style: none;
   margin: 0;
   padding: 0;
 }
-.project-sessions[hidden] {
+.project-sessions[hidden],
+.archived-sessions[hidden] {
   display: none;
 }
-/* 会话条目缩进在项目分组下面，一眼看出从属关系。 */
-.project-sessions .history {
-  width: calc(100% - 26px);
+/* 会话行：快捷菜单按钮紧跟在条目右侧；条目缩进在工作空间下面。 */
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 0;
   margin: 0 6px 0 20px;
+}
+.history-row .history {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+}
+.history-more {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-3);
+  font: 600 14px/1 var(--font-ui);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+.history-row:hover .history-more,
+.history-row:focus-within .history-more,
+.history-row .history-more:focus-visible,
+.history.is-current + .history-more {
+  opacity: 1;
+}
+.history-more:hover {
+  background: var(--hover);
+  color: var(--content);
+}
+.history-more:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* 没有悬停能力的输入方式（触屏 / 辅助开关）：会话操作按钮始终可见，不靠 hover 才出现。 */
+@media (hover: none) {
+  .history-more {
+    opacity: 1;
+  }
+}
+.history-row.is-archived .history {
+  opacity: 0.78;
+}
+/* 已归档会话：折叠区固定在列表底部，默认收起。 */
+.archived-group {
+  list-style: none;
+  margin: 6px 6px 0;
+  padding-top: 4px;
+  border-top: 1px solid var(--separator);
+}
+.archived-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--content-3);
+  font: 500 var(--text-xs)/1.2 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.archived-head:hover {
+  background: var(--hover);
+  color: var(--content-2);
+}
+.archived-head:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.archived-head .project-caret {
+  transform: rotate(0deg);
+}
+.archived-head[aria-expanded='true'] .project-caret {
+  transform: rotate(90deg);
+}
+.archived-sessions .history-row {
+  margin-left: 0;
+}
+/* 侧栏弹出菜单（会话操作 / 工作空间操作）：fixed 定位，不被滚动容器裁掉。 */
+.sidebar-menu {
+  position: fixed;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 150px;
+  padding: 4px;
+  border: 1px solid var(--separator-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+.sidebar-menu-item {
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--content-2);
+  font: var(--text-sm)/1.3 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-menu-item:hover,
+.sidebar-menu-item:focus-visible {
+  background: var(--hover);
+  color: var(--content);
+  outline: none;
+}
+.sidebar-menu-item.is-danger {
+  color: var(--err);
+}
+.sidebar-menu-item.is-danger:hover,
+.sidebar-menu-item.is-danger:focus-visible {
+  background: color-mix(in srgb, var(--err) 12%, transparent);
 }
 
 /* 原生下拉列表（option）在 Windows / Electron 的深色主题下不跟随页面底色：
@@ -6007,12 +6138,52 @@ body[data-view='triggers'] .toolbar {
   background: var(--surface-2, transparent);
   border-color: var(--separator);
 }
+.ro-details {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--separator);
+}
+.ro-details[hidden] {
+  display: none;
+}
+.ro-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--content-2);
+}
+.ro-details > summary::-webkit-details-marker {
+  display: none;
+}
+.ro-details > summary::before {
+  content: '▸';
+  color: var(--content-3);
+  transition: transform 120ms ease;
+}
+.ro-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.ro-details > summary:hover {
+  color: var(--content);
+}
+.ro-details > summary:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
 .run-tasks {
   flex: none;
   padding: 14px 18px;
   display: grid;
   gap: var(--space-3);
   overflow: visible;
+}
+.ro-details .run-tasks {
+  padding: 8px 0 0;
 }
 .run-task {
   display: flex;
@@ -7005,20 +7176,73 @@ body[data-view='triggers'] .toolbar {
   cursor: progress;
 }
 
+/* 活跃热力图（统计面板）：按周列排布，7 行 = 周一到周日（UTC）。 */
+.stats-heatmap .heat-grid {
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(7, 12px);
+  grid-auto-columns: 12px;
+  gap: 3px;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px 0 6px;
+}
+.heat-cell {
+  display: block;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--track);
+  border: 1px solid transparent;
+}
+.heat-cell.heat-l1 {
+  background: color-mix(in srgb, var(--accent) 32%, var(--track));
+}
+.heat-cell.heat-l2 {
+  background: color-mix(in srgb, var(--accent) 56%, var(--track));
+}
+.heat-cell.heat-l3 {
+  background: color-mix(in srgb, var(--accent) 75%, var(--track));
+}
+.heat-cell.heat-l4 {
+  background: var(--accent);
+}
+.heat-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+}
+.heat-legend-label {
+  font-size: var(--text-xs);
+  color: var(--content-3);
+}
+.heat-legend-label:first-child {
+  margin-right: 2px;
+}
+.heat-legend-label:last-child {
+  margin-left: 2px;
+}
+
 /* ── 设置分类导航与高风险分区（前端收尾） ─────────────────────
    设置项按类别组织后仍保留一屏滚动：导航是目录，不是页签。搜索激活时
    目录收起，结果回到跨类别的扁平列表；分类标题不抢字段标题的层级。 */
+/* 搜索与分类目录固定在滚动区外（.settings-head）：不吸顶、不透明覆盖，滚动内容
+   永远不会从目录的上下缝隙或左右两侧透出来造成叠合。 */
+.settings-head {
+  flex: none;
+  padding: 10px 18px 0;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface);
+}
 .settings-nav {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin: 0 0 4px;
-  padding: 8px 0;
+  margin: 0;
+  padding: 0 0 8px;
   background: var(--surface);
-  border-bottom: 1px solid var(--separator);
 }
 .settings-nav[hidden] {
   display: none;
@@ -7043,14 +7267,12 @@ body[data-view='triggers'] .toolbar {
   background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   font-weight: 600;
 }
-/* 吸顶目录的实际高度由 settings-nav.js 写进 --settings-nav-h；
-   scroll-padding 同时照顾 scrollIntoView 与键盘聚焦，只算一次；
-   目录换行成两三行时分类标题也不会被吸顶导航压住。 */
+/* 目录现在在滚动区外：跳转只需给分类标题留一点顶部呼吸空间。 */
 #settings-dialog .sheet-body {
-  scroll-padding-top: calc(var(--settings-nav-h, 0px) + 14px);
+  scroll-padding-top: 12px;
 }
 .settings-cat {
-  scroll-margin-top: 0;
+  scroll-margin-top: 12px;
 }
 .settings-cat[hidden] {
   display: none;

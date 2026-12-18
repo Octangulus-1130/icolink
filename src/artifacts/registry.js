@@ -204,6 +204,24 @@ export class ArtifactRegistry {
     return true;
   }
 
+  /** 删除某个运行的全部产物索引记录（只删元数据，不删用户工作区里的文件）。 */
+  removeByRun(runId) {
+    const id = String(runId || '');
+    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(id)) return 0;
+    this.#ensureLoaded();
+    if (this.#blocked) return 0;
+    const gone = [];
+    for (const [artifactId, record] of this.#records) {
+      if (record?.runId !== id) continue;
+      this.#records.delete(artifactId);
+      this.#dirty.delete(artifactId);
+      this.#deleted.add(artifactId);
+      gone.push(artifactId);
+    }
+    if (gone.length) this.#persist();
+    return gone.length;
+  }
+
   /**
    * 保留策略：先按天数，再按条数。
    *

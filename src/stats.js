@@ -10,9 +10,10 @@
  * 宁可让用户看到「暂无数据」，也不给他一个编出来的 0% 或 100%。
  *
  * 数据来源只有运行记录：
- * - 任务状态、尝试次数、复核记录 → `run.graph.tasks`
+ * - 任务状态、尝试次数、复核记录 → `run.graph.tasks`；没有任务图时由 `run.steps` 折算
  * - 执行时长、超时、输出量 → `run.steps`
- * - 费用与 token → `run.budget.{cost,tokens}`（多数 CLI 不回报，保持未知）
+ * - 费用与 token → `run.budget.{cost,tokens}`（Harness 回报才计入，否则保持未知）
+ * - 活跃热力图 → 选中运行按 UTC 日期的次数 / 完成数 / 步骤数
  *
  * 隐私：结果里只有计数、时长与比例，没有 prompt、任务标题或输出正文。
  * 统计是拿来判断「谁更稳」的，不是拿来回顾内容的。
@@ -78,8 +79,98 @@ function taskTypeOf(task) {
 }
 
 function stepTimedOut(step) {
+  if (step?.state === 'TIMED_OUT') return true;
   const reason = String(step?.reason || '');
   return /超时|timeout|timed out/i.test(reason);
+}
+
+/**
+ * 把步骤状态折算成任务状态。
+ *
+ * 广播 / 圆桌 / 接力没有任务图（graph.tasks 为空），过去统计只看任务图，
+ * 于是跑完一整次圆桌「任务数 0、成功率未知」——用户看到的是一次完整协作
+ * 却毫无统计。缺任务图时用每个交付步骤当一行任务，状态取自步骤本身。
+ */
+function tasksFromSteps(steps) {
+  const out = [];
+  for (const step of steps) {
+    if (!step || step.deliverable === false) continue;
+    const raw = String(step.state || '').toUpperCase();
+    const status =
+      raw === 'COMPLETED'
+        ? 'COMPLETED'
+        : raw === 'FAILED' || raw === 'TIMED_OUT'
+          ? 'FAILED'
+          : raw === 'CANCELLED'
+            ? 'CANCELLED'
+            : raw === 'BLOCKED'
+              ? 'BLOCKED'
+              : 'PENDING';
+    out.push({
+      id: step.id || '',
+      status,
+      assignedHarness: step.harnessId || UNTYPED,
+      attempts: Number(step.attempt) || 1,
+      requires: [],
+      reviews: [],
+    });
+  }
+  return out;
+}
+
+function dayKey(value) {
+  const ms = Date.parse(value || '');
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function startOfWeekUtc(ms) {
+  const day = new Date(ms);
+  const weekday = (day.getUTCDay() + 6) % 7; // 周一 = 0
+  return Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate() - weekday);
+}
+
+/** 每日活跃度（热力图）：按 UTC 日期归并选中运行的次数、完成数与步骤数。 */
+function buildDaily(selected, range, now) {
+  const byDay = new Map();
+  for (const run of selected) {
+    const key = dayKey(run.createdAt);
+    if (!key) continue;
+    const cell = byDay.get(key) || { runs: 0, completed: 0, steps: 0 };
+    cell.runs += 1;
+    if (run.state === 'COMPLETED') cell.completed += 1;
+    cell.steps += Array.isArray(run.steps) ? run.steps.length : 0;
+    byDay.set(key, cell);
+  }
+  const endMs = Number.isFinite(range.toMs) ? range.toMs : now;
+  const endDay = Date.UTC(
+    new Date(endMs).getUTCFullYear(),
+    new Date(endMs).getUTCMonth(),
+    new Date(endMs).getUTCDate(),
+  );
+  let fromMs = Number.isFinite(range.fromMs) ? range.fromMs : null;
+  if (fromMs == null) {
+    const keys = [...byDay.keys()].sort();
+    const earliest = keys.length ? Date.parse(`${keys[0]}T00:00:00.000Z`) : NaN;
+    fromMs = Number.isFinite(earliest) ? Math.min(earliest, endDay - 6 * DAY_MS) : endDay - 364 * DAY_MS;
+    // 「全部」最多画一年，更早的记录仍计入总量，只是不进热力图格子。
+    fromMs = Math.max(fromMs, endDay - 364 * DAY_MS);
+  }
+  // 始终保留最近一年的窗口：显式 from 很旧或 days 很大时也不会只画最早那段空白。
+  fromMs = Math.max(fromMs, endDay - 364 * DAY_MS);
+  let startMs = startOfWeekUtc(fromMs);
+  // 保证至少有一整周（7 个格子），并止于周日，方便前端按周列排版。
+  if (endDay - startMs < 6 * DAY_MS)
+    startMs = endDay - 6 * DAY_MS - ((new Date(endDay).getUTCDay() + 6) % 7) * DAY_MS;
+  const cells = [];
+  let max = 0;
+  for (let ms = startMs; ms <= endDay && cells.length < 371; ms += DAY_MS) {
+    const key = new Date(ms).toISOString().slice(0, 10);
+    const hit = byDay.get(key) || { runs: 0, completed: 0, steps: 0 };
+    if (hit.runs > max) max = hit.runs;
+    cells.push({ date: key, runs: hit.runs, completed: hit.completed, steps: hit.steps });
+  }
+  return { cells, max, days: cells.length };
 }
 
 /** 一组任务 + 相关步骤的核心指标。任务类型 / Harness 两个维度共用。 */
@@ -180,6 +271,8 @@ export function buildStats(
       tokens: tokenSummary(collected),
       cost: costSummary(collected),
     },
+    // 活跃热力图数据：range 内按日聚合（含空白天），days 为格子数。
+    daily: buildDaily(selected, range, now),
     byHarness: groupRows(collected.byHarness, 'harnessId'),
     byTaskType: groupRows(collected.byTaskType, 'type'),
   };
@@ -203,17 +296,22 @@ function collect(runs) {
   const byTaskType = new Map();
 
   for (const run of runs) {
-    const runTasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
+    const rawTasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
     const runSteps = Array.isArray(run.steps) ? run.steps : [];
+    // 有任务图按图算；广播/圆桌/接力没有任务图，用交付步骤折算任务行。
+    const runTasks = rawTasks.length ? rawTasks : tasksFromSteps(runSteps);
     tasks.push(...runTasks);
     steps.push(...runSteps);
 
-    const tokenValue = Number(run.budget?.tokens?.value);
+    // 未知是 null，不是 0：Number(null) === 0 曾把「没回报」显示成「用了 0 token / $0」。
+    const tokenRaw = run.budget?.tokens?.value;
+    const tokenValue = tokenRaw === null || tokenRaw === undefined ? NaN : Number(tokenRaw);
     if (Number.isFinite(tokenValue) && tokenValue >= 0) {
       tokensKnown += 1;
       tokensTotal += tokenValue;
     }
-    const costValue = Number(run.budget?.cost?.value);
+    const costRaw = run.budget?.cost?.value;
+    const costValue = costRaw === null || costRaw === undefined ? NaN : Number(costRaw);
     if (Number.isFinite(costValue) && costValue >= 0) {
       costKnown += 1;
       costTotal += costValue;

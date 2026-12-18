@@ -2192,6 +2192,41 @@ const EN = {
     'Data lives in ~/.icolink and ~/icolink-backups; interactive uninstall asks whether to delete it, silent uninstall keeps it.',
   '安装包会创建桌面 icolink.lnk 与开始菜单 icolink\\icolink.lnk（覆盖式，图标取自随包 icolink.ico，不单放卸载快捷方式）；便携版不写注册表、不建快捷方式。':
     'The installer creates desktop icolink.lnk and Start Menu icolink\\icolink.lnk (overwriting in place, icon from the bundled icolink.ico, with no separate uninstall shortcut); the portable build writes no registry entries or shortcuts.',
+  任务明细: 'Task details',
+  项目与共享: 'Projects & sharing',
+  '跨项目共享、文件范围与项目导出仍在这里管理；侧栏会话直接按工作目录分组。':
+    'Cross-project sharing, file scope, and project export are managed here; sidebar sessions are grouped directly by working directory.',
+  '{date}：{runs} 次运行，{done} 次完成，{steps} 个步骤':
+    '{date}: {runs} runs, {done} completed, {steps} steps',
+  会话已删除: 'Session deleted',
+  '有 {n} 条记录没能从磁盘删除，已保留在列表里。':
+    '{n} record(s) could not be removed from disk and were kept in the list.',
+  '会话已删除，但部分附属数据未能清理。': 'Session deleted, but some attached data could not be cleaned up.',
+  会话已取消归档: 'Session unarchived',
+  会话已归档: 'Session archived',
+  会话操作: 'Session actions',
+  '切换工作目录后已清空旧的附件（{n} 个）。':
+    'Switched working directory; cleared {n} attachment(s) from the old one.',
+  删除会话: 'Delete session',
+  '删除这个会话？共 {n} 轮对话，删除后无法恢复。':
+    'Delete this session? {n} turn(s) will be removed permanently.',
+  '只想让它从列表里消失可以改用「归档会话」，记录仍会保留。':
+    'Use Archive session instead if you only want it out of the way; the record stays.',
+  '在 {name} 中新建会话': 'New session in {name}',
+  多: 'More',
+  少: 'Less',
+  '工作目录在传输期间已切换，这次上传没有加入当前会话。':
+    'The working directory changed during the upload, so the file was not added to this session.',
+  工作空间: 'Workspace',
+  工作空间操作: 'Workspace actions',
+  在此工作空间新建会话: 'New session in this workspace',
+  归档会话: 'Archive session',
+  无归属会话: 'Unassigned sessions',
+  活跃热力图: 'Activity heatmap',
+  '活跃热力图：{n} 天里有 {active} 天运行过，单日最多 {max} 次。':
+    'Activity heatmap: runs on {active} of {n} days, up to {max} per day.',
+  '管理工作目录…': 'Manage working directories…',
+  还没有项目: 'No projects yet',
 };
 
 let locale = 'zh';

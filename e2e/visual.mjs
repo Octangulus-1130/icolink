@@ -636,8 +636,7 @@ async function main() {
         await shoot(page, `light-workspace-dialog-${width}`);
         await page.keyboard.press('Escape');
         await page.waitForTimeout(200);
-        await page.evaluate(() => document.querySelector('#project-new')?.click());
-        await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+        await openNewProjectDialog(page);
         await shoot(page, `light-project-dialog-${width}`);
         await page.keyboard.press('Escape');
       }
@@ -676,17 +675,30 @@ async function captureFormDialogs(page, scheme) {
   await page.keyboard.press('Escape');
 
   await ensureSidebar(page);
-  await page.click('#project-new');
-  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
+  await openNewProjectDialog(page);
   await shoot(page, `${scheme}-project-dialog`);
   await page.keyboard.press('Escape');
+}
+
+/** 项目弹窗入口整合进设置 → 工作目录与权限 → 项目与共享。 */
+async function openNewProjectDialog(page) {
+  await page.evaluate(() => document.querySelector('#open-settings')?.click());
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.check('#set-advanced');
+  await page.waitForSelector('#settings-projects-group:not([hidden])', { timeout: 5_000 });
+  await page.click('#settings-project-new');
+  await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
 }
 
 /** 已完成但部分失败的运行详情：概况 + 任务行（失败 / 待人工）的视觉状态。 */
 async function captureRunDetail(page, scheme) {
   await page.click('#history-list .history');
   await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
-  await page.click('button[data-run-view="tasks"]');
+  // 任务明细已并入运行概况：展开折叠块再截图。
+  await page.evaluate(() => {
+    const details = document.getElementById('ro-details');
+    if (details) details.open = true;
+  });
   await page.waitForSelector('.run-task', { timeout: 10_000 });
   await shoot(page, `${scheme}-run-failed`);
   await page.setViewportSize({ width: 760, height: 700 });
@@ -762,7 +774,10 @@ async function captureStress(page, scheme) {
     set('.run-task .rt-title', long);
     set('.trg-item strong', long);
   });
-  await page.evaluate(() => document.querySelector('button[data-run-view="tasks"]')?.click());
+  await page.evaluate(() => {
+    const details = document.getElementById('ro-details');
+    if (details) details.open = true;
+  });
   await page.waitForTimeout(220);
   await shoot(page, `${scheme}-stress-long-text`);
   await page.setViewportSize({ width: 390, height: 844 });

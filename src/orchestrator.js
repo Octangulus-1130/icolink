@@ -196,6 +196,13 @@ export class Orchestrator {
       limitsPolicy: (id) => this.limitPlans.get(id) || null,
       settings: this.config.settings,
       cwdGuard: (id) => this.#assertRunCwd(id),
+      // 汇总也是真实调用：它回报的 token / 费用同样要进这次运行的预算账。
+      recordUsage: (id, usage) => {
+        const runBudget = this.budgets.get(id);
+        if (!runBudget || !usage) return;
+        runBudget.addUsage(usage);
+        this.#syncBudget(id);
+      },
     });
     this.budgetGates = createBudgetGate({
       budgets: this.budgets,
@@ -288,6 +295,7 @@ export class Orchestrator {
       projectRoots,
       permission,
       cwd,
+      workspace,
       crossProject,
       dependsOn,
       materials,
@@ -317,6 +325,7 @@ export class Orchestrator {
       // 空串保留「未指定项目」的历史语义。
       projectId,
       cwd,
+      workspace,
       harnessIds: harnesses.map((item) => item.id),
       rounds: normalizeRounds(input.rounds),
       synthesize,
@@ -461,8 +470,10 @@ export class Orchestrator {
         prompt: input.prompt,
         harnessIds,
         mode,
-        // 工作目录与项目跟着话题走：追问要能接着读上一轮改过的文件。
+        // 工作目录与项目跟着话题走：追问要能接着读上一轮改过的文件；
+        // 工作空间归属也继承（包括显式空串的「无归属会话」）。
         cwd: latest.cwd,
+        workspace: typeof latest.workspace === 'string' ? latest.workspace : latest.cwd || '',
         projectId: latest.projectId || '',
         rounds: input.rounds !== undefined ? input.rounds : latest.rounds,
         synthesize: input.synthesize !== undefined ? input.synthesize !== false : latest.synthesize !== false,
@@ -660,6 +671,13 @@ export class Orchestrator {
       mode: finalMode,
       rounds: finalRounds,
       cwd: finalCwd,
+      // 工作空间归属：显式给了 cwd 就归到那个目录；默认自动建的分支工作区
+      // 沿用父会话的工作空间，否则侧栏会多出一个 branch-* 幽灵分组。
+      workspace: String(cwd || '').trim()
+        ? finalCwd
+        : typeof parent.workspace === 'string'
+          ? parent.workspace
+          : parent.cwd || '',
       synthesize: parent.synthesize,
       parentRunId: parent.id,
       // A-409：分支沿用父运行的跨项目授权编号（同一项目、同一批数据），
@@ -835,6 +853,7 @@ export class Orchestrator {
       harnessIds: usable,
       mode: 'resume',
       cwd: parent.cwd || undefined,
+      workspace: typeof parent.workspace === 'string' ? parent.workspace : parent.cwd || '',
       synthesize: plan.tasks.length > 1,
       resumePlan: {
         tasks: plan.tasks.map((task) =>
@@ -978,6 +997,7 @@ export class Orchestrator {
       harnessIds: ids,
       mode: 'broadcast',
       cwd: run.cwd,
+      workspace: typeof run.workspace === 'string' ? run.workspace : run.cwd || '',
       synthesize: false,
       // 人工接管仍是同一次工作的延续，不该掉进「未指定项目」。
       projectId: run.projectId || '',
@@ -1158,6 +1178,12 @@ export class Orchestrator {
       if (stats.active || stats.waiting) lanes.push({ id, ...stats });
     }
     return { global: this.sem.stats(), lanes };
+  }
+
+  /** 删除会话后忘掉这次运行在本进程里的知识空间与预算账，避免残留内存。 */
+  forgetRun(runId) {
+    this.knowledge.delete(runId);
+    this.budgets.delete(runId);
   }
 
   /** 把账本快照写回会话记录：界面要在还在跑的时候就能看到用量（O-210 第 9 条）。 */

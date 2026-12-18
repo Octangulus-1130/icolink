@@ -2,8 +2,7 @@
    一次性把 index.html 里用到的节点查出来，之后全部用 ui.xxx 访问。
 
    这里只保留查表与依赖这些节点的表单/菜单助手：
-   syncRunProjectNote（舞台归属提示）、工作目录表单校验与目录选择绑定、
-   setUpdateNote、运行「更多」菜单键盘。
+   工作目录表单校验与目录选择绑定、setUpdateNote、运行「更多」菜单键盘。
    统一响应处理已搬到 error-i18n.js（handleApiResponse），按钮在途锁与原生
    目录选择已搬到 app/dom.js（runOnceWithBusy / setButtonsBusy / pickDirectory）；
    它们都是白名单里的既有模块，不新增 public 文件。
@@ -46,7 +45,6 @@ export const ui = {
   sideTriggers: document.getElementById('side-triggers'),
   runTitle: document.getElementById('run-title'),
   runSubtitle: document.getElementById('run-subtitle'),
-  runProjectNote: document.getElementById('run-project-note'),
   runProgress: document.getElementById('run-progress'),
   budgetStrip: document.getElementById('budget-strip'),
   selectionChip: document.getElementById('selection-chip'),
@@ -74,10 +72,12 @@ export const ui = {
   materialImage: document.getElementById('material-image'),
   closeMaterials: document.getElementById('close-materials'),
   materialsDone: document.getElementById('materials-done'),
-  // 项目（P-309）：分组树在 #history-list 里渲染，项目动作收在「最近」标题行
+  // 协作类型筛选（侧栏「最近」标题行）
   modeFilter: document.getElementById('mode-filter'),
-  projectNew: document.getElementById('project-new'),
-  projectEdit: document.getElementById('project-edit'),
+  // 项目与共享：侧栏不再放项目按钮，管理入口整合进设置「工作目录与权限」
+  settingsProjectSelect: document.getElementById('settings-project-select'),
+  settingsProjectNew: document.getElementById('settings-project-new'),
+  settingsProjectEdit: document.getElementById('settings-project-edit'),
   projectDialog: document.getElementById('project-dialog'),
   projectTitle: document.getElementById('project-title'),
   projectSub: document.getElementById('project-sub'),
@@ -226,7 +226,6 @@ export const ui = {
   tourApply: document.getElementById('tour-apply'),
   threadHistory: document.getElementById('thread-history'),
   channels: document.getElementById('channels'),
-  runViews: document.getElementById('run-views'),
   runTasks: document.getElementById('run-tasks'),
   // 运行概况（UI-04）
   runOverview: document.getElementById('run-overview'),
@@ -244,15 +243,8 @@ export const ui = {
   roActions: document.getElementById('ro-actions'),
   roTasks: document.getElementById('ro-tasks'),
   roArtifacts: document.getElementById('ro-artifacts'),
-  // 执行环境摘要（UI-04）
-  envSummary: document.getElementById('env-summary'),
-  envBrief: document.getElementById('env-brief'),
-  envFlag: document.getElementById('env-flag'),
-  envGrid: document.getElementById('env-grid'),
-  envWarnings: document.getElementById('env-warnings'),
-  runTimeline: document.getElementById('run-timeline'),
-  runTimelineNote: document.getElementById('run-timeline-note'),
-  runTimelineMore: document.getElementById('run-timeline-more'),
+  roDetails: document.getElementById('ro-details'),
+  roDetailsCount: document.getElementById('ro-details-count'),
   synthesis: document.getElementById('synthesis'),
   synthMeta: document.getElementById('synth-meta'),
   copySynth: document.getElementById('copy-synth'),
@@ -437,27 +429,6 @@ export const ui = {
   settingsNote: document.getElementById('settings-note'),
   saveSettings: document.getElementById('save-settings'),
 };
-
-/** 舞台上的运行不属于当前所选项目时给出可见提示（R2-11）；切回「全部运行」时不提示。 */
-export function syncRunProjectNote(ctx) {
-  const { state, ui } = ctx;
-  const note = ui.runProjectNote;
-  if (!note) return;
-  const run = state.run;
-  const projectId = state.projectId || '';
-  if (!run || !projectId || (run.projectId || '') === projectId) {
-    note.hidden = true;
-    note.textContent = '';
-    return;
-  }
-  const runProject = state.projects.find((item) => item.id === run.projectId);
-  const current = state.projects.find((item) => item.id === projectId);
-  note.textContent = t('当前舞台显示的是「{runProject}」的运行，不属于所选项目「{project}」。', {
-    runProject: runProject?.name || run.projectId || t('未归属项目'),
-    project: current?.name || projectId,
-  });
-  note.hidden = false;
-}
 
 /** 工作目录提示：只做词法规范化后的包含判断，不声称目录真的存在或服务端一定接受。 */
 function syncWorkspaceValidity(ctx) {

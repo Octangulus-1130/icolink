@@ -1,17 +1,15 @@
 /* icolink · 项目与跨项目共享（P-309 / C02 / U04）
-   项目菜单（分组树由 session-list 渲染）、项目对话框，以及「共享给谁、共享了哪些路径」
-   的完整生命周期：浏览目录 → 预检 → 建立授权 → 撤销。
+   侧栏改为按工作空间（工作目录）分组后，项目管理入口整合进「设置 → 工作目录与权限」：
+   在那里选项目、新建或编辑，项目对话框与跨项目共享的完整生命周期保持不变。
 
-   项目是新建运行的作用域，也是会话列表里高于会话的分组菜单，所以切换项目会
-   连带刷新执行者、模式、输入区与历史分组高亮；这些跨模块动作由主入口以回调注入，
-   控制器不反向 import app.js。共享路径选择器只写文本框，不直接建授权——预检仍然是唯一入口。 */
+   项目不再承担侧栏分组 / 新建运行的作用域；保存项目只更新 state.projects 与设置里的下拉，
+   不再切换「当前项目」。共享路径选择器只写文本框，不直接建授权——预检仍然是唯一入口。 */
 
 import { t } from '../../i18n.js';
 import { askConfirm } from '../../confirm.js';
 import { formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
 import { pickDirectory } from '../dom.js';
-import { syncRunProjectNote } from '../ui.js';
 
 export function createProjectsController(ctx) {
   // runAction 挂在 ctx 上：共享目录列表是动态生成的按钮，渲染函数只拿得到
@@ -32,7 +30,6 @@ export function createProjectsController(ctx) {
   };
   return {
     render: () => renderProjects(local),
-    select: (projectId) => applyProjectSelection(local, projectId),
     label: (project) => projectLabel(project),
     bind: () => bind(local),
   };
@@ -48,39 +45,22 @@ function projectLabel(project) {
   return project?.name || '';
 }
 
+/** 设置「工作目录与权限」里的项目下拉：只做管理入口，不再切换侧栏分组。 */
 function renderProjects(ctx) {
   const { ui, state } = ctx;
-  // 项目不再是独立的下拉栏：列表里的项目分组由 session-list 根据 state.projects /
-  // state.projectId 渲染，这里只同步「编辑当前项目」按钮的可用状态。
-  const selected = state.projects.some((project) => project.id === state.projectId);
-  if (ui.projectEdit) ui.projectEdit.disabled = !selected;
-}
-
-/** 切换项目：带出它的默认目录、执行者与模式；侧栏分组高亮跟着变。 */
-function applyProjectSelection(ctx, projectId) {
-  const { state, prefs, projectKey, cwdKey, maxSelect } = ctx;
-  state.projectId = projectId || '';
-  prefs.set(projectKey, state.projectId);
-  const project = state.projects.find((item) => item.id === state.projectId);
-  if (project) {
-    if (project.cwd) {
-      state.cwd = project.cwd;
-      prefs.set(cwdKey, state.cwd);
-    }
-    if (Array.isArray(project.defaultHarnessIds) && project.defaultHarnessIds.length) {
-      const usable = new Set(
-        state.harnesses.filter((item) => item.detected && item.probeOk !== false).map((item) => item.id),
-      );
-      const ids = project.defaultHarnessIds.filter((id) => usable.has(id));
-      if (ids.length) state.selected = new Set(ids.slice(0, maxSelect));
-      ctx.renderHarnesses();
-    }
-    if (project.defaultMode) ctx.setMode(project.defaultMode);
+  const select = ui.settingsProjectSelect;
+  if (select) {
+    const previous = select.value || state.projectDraft || '';
+    const projects = Array.isArray(state.projects) ? state.projects : [];
+    const options = projects.map((project) => {
+      const suffix = project.archivedAt ? t('（已归档）') : '';
+      return new Option(`${projectLabel(project)}${suffix}`, project.id);
+    });
+    if (!options.length) options.push(new Option(t('还没有项目'), ''));
+    select.replaceChildren(...options);
+    select.value = projects.some((project) => project.id === previous) ? previous : projects[0]?.id || '';
   }
-  ctx.refreshComposer();
-  renderProjects(ctx);
-  ctx.renderHistory();
-  syncRunProjectNote({ state, ui: ctx.ui });
+  if (ui.settingsProjectEdit) ui.settingsProjectEdit.disabled = !(state.projects || []).length;
 }
 
 /** 把共享路径压成相对项目工作目录的短形式；不是子路径就原样显示。 */
@@ -616,7 +596,8 @@ async function saveProject(ctx) {
     if (at === -1) state.projects.push(project);
     else state.projects[at] = project;
     hideSheet(ui.projectDialog);
-    applyProjectSelection(ctx, project.id);
+    state.projectDraft = project.id;
+    renderProjects(ctx);
     notify(t('项目已保存'));
   } catch (error) {
     ui.projectHint.textContent = errorText(error);
@@ -627,7 +608,7 @@ async function saveProject(ctx) {
 }
 
 async function toggleProjectArchive(ctx) {
-  const { request, ui, state, prefs, projectKey, notify, errorText } = ctx;
+  const { request, ui, state, notify, errorText } = ctx;
   const project = state.projects.find((item) => item.id === state.projectDraft);
   if (!project) return;
   if (ui.projectArchive.disabled) return;
@@ -640,10 +621,6 @@ async function toggleProjectArchive(ctx) {
       body: { archived },
     });
     Object.assign(project, data.project);
-    if (archived && state.projectId === project.id) {
-      state.projectId = '';
-      prefs.set(projectKey, '');
-    }
     // 只更新标题/按钮/提示，不重开弹窗：表单里没保存的修改要留着（R2-14）。
     if (state.projectDraft === project.id) {
       ui.projectSub.textContent = project.archivedAt
@@ -654,7 +631,6 @@ async function toggleProjectArchive(ctx) {
       ui.projectHint.textContent = '';
     }
     renderProjects(ctx);
-    ctx.renderHistory();
     notify(archived ? t('项目已归档') : t('项目已恢复'));
   } catch (error) {
     ui.projectHint.textContent = errorText(error);
@@ -694,12 +670,17 @@ function bind(ctx) {
     ui.projectCwdPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectCwd, false));
     ui.projectRootsPick?.addEventListener('click', () => pickProjectDir(ctx, ui.projectRoots, true));
   }
-  /* 项目（P-309）：「全部运行 / 项目分组」的点击在 session-list 的树列表里处理，
-     这里只绑项目动作与对话框。 */
-  ui.projectNew?.addEventListener('click', () => openProjectDialog(ctx, ''));
-  ui.projectEdit?.addEventListener('click', () => {
-    if (!state.projectId) return;
-    openProjectDialog(ctx, state.projectId);
+  /* 项目（P-309）：入口整合进设置；这里绑对话框内的动作。 */
+  // 项目与共享：入口在设置 → 工作目录与权限；打开项目弹窗前先收起设置弹窗。
+  ui.settingsProjectNew?.addEventListener('click', () => {
+    ui.settingsDialog?.close?.();
+    openProjectDialog(ctx, '');
+  });
+  ui.settingsProjectEdit?.addEventListener('click', () => {
+    const projectId = ui.settingsProjectSelect?.value || '';
+    if (!projectId) return;
+    ui.settingsDialog?.close?.();
+    openProjectDialog(ctx, projectId);
   });
   ui.projectSave?.addEventListener('click', () => {
     ctx.runAction(() => saveProject(ctx), { label: '保存项目' });

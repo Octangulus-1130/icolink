@@ -116,6 +116,10 @@ export function publicRun(run) {
     // 分支的成果与它彻底分开，只靠这两个字段指回去。
     branchOf: run.branchOf || null,
     cwd: run.cwd,
+    // 工作空间归属：显式空串表示无归属会话；旧记录缺字段时回退到 cwd。
+    workspace: typeof run.workspace === 'string' ? run.workspace : run.cwd || '',
+    // 会话级归档时间（话题内各轮共享），null 表示未归档。
+    archivedAt: typeof run.archivedAt === 'string' && run.archivedAt ? run.archivedAt : null,
     harnessIds: Array.isArray(run.harnessIds) ? [...run.harnessIds] : [],
     state: run.state,
     // 只有跑完（COMPLETED）才有意义：ok 还是 partial。失败原因另见 failures。

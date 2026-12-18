@@ -428,6 +428,15 @@ export class Store {
           ? input.projectId
           : '',
       cwd: input.cwd,
+      // 工作空间归属：与执行 cwd 分开记录——用户没指定工作空间时 cwd 仍有一个
+      // 默认落点供 CLI 启动，但会话归到「无归属会话」而不是某个工作空间。
+      workspace:
+        typeof input.workspace === 'string'
+          ? input.workspace.slice(0, 400)
+          : typeof input.cwd === 'string'
+            ? input.cwd.slice(0, 400)
+            : '',
+      archivedAt: null,
       harnessIds: Array.isArray(input.harnessIds) ? [...input.harnessIds] : [],
       // 统一状态：创建即 PENDING，交给调度器时转 QUEUED。
       state: STATES.PENDING,
@@ -861,6 +870,10 @@ export class Store {
         // 侧栏项目分组（P-309）按这条摘要的 projectId 把会话归到对应项目下；
         // 缺了这一项，会话会被错误归进「未归属项目」。
         projectId: run.projectId || '',
+        // 侧栏按工作空间（工作目录）分组：摘要行必须带上归属与归档标记。
+        cwd: run.cwd || '',
+        workspace: typeof run.workspace === 'string' ? run.workspace : run.cwd || '',
+        archivedAt: typeof run.archivedAt === 'string' && run.archivedAt ? run.archivedAt : null,
         // 重跑查重要按父运行筛选；摘要行缺这个字段会让查重永远落空。
         parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,
         state: run.state,
@@ -917,6 +930,96 @@ export class Store {
       const diff = (Number(a.turn) || 1) - (Number(b.turn) || 1);
       return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
     });
+  }
+
+  /** 只读磁盘上的一条记录（不进内存缓存）：用于跨进程检查 / 修改，避免缓存陈旧状态。 */
+  #readDiskRun(runId) {
+    try {
+      const raw = this.storage?.readRun?.(runId) || null;
+      if (!raw || typeof raw !== 'object') return null;
+      return sanitizeStoredRun(raw) || raw;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 归档 / 取消归档整个话题（会话 = 同一 threadId 的各轮）。
+   *
+   * 话题级标记写在每一轮上：侧栏列表行是「最新一轮」的摘要，任何一轮
+   * 在别的进程被读出来时也都能看出它属于已归档会话。返回更新后的公开形状。
+   * 只存在于磁盘的轮次新鲜读一份写回、不进本进程缓存，也不会把别的进程
+   * 正在写的运行快照覆盖成旧状态。
+   */
+  setThreadArchived(runId, archived) {
+    const target = this.get(runId) || this.#readDiskRun(runId);
+    if (!target) return null;
+    const threadId = target.threadId || target.id;
+    const members = new Map();
+    for (const item of this.runsOfThread(threadId)) {
+      members.set(item.id, this.runs.get(item.id) || item);
+    }
+    members.set(target.id, this.runs.get(target.id) || target);
+    const stamp = archived ? nowIso() : null;
+    const updated = [];
+    for (const [id, listed] of members) {
+      const inMemory = this.runs.get(id);
+      if (inMemory) {
+        inMemory.archivedAt = stamp;
+        this.#emit(inMemory.id, { t: 'run', run: publicRun(inMemory) });
+        this.#schedulePersist(inMemory.id);
+        updated.push(publicRun(inMemory));
+        continue;
+      }
+      const fresh = this.#readDiskRun(id) || listed;
+      if (!fresh) continue;
+      fresh.archivedAt = stamp;
+      try {
+        this.storage?.saveRun?.(fresh);
+        updated.push(publicRun(fresh));
+      } catch (error) {
+        this.lastPersistError = `归档跨进程轮次失败：${id} · ${error?.message || error}`;
+      }
+    }
+    return updated;
+  }
+
+  /**
+   * 删除整个话题（会话）的所有轮次。
+   *
+   * 有轮次仍在运行就整体拒绝：只删一半会让运行中的任务写回一半记录，
+   * 还会让界面出现「正在跑的会话不见了」。检查覆盖只存在于磁盘 / 别的
+   * 进程的轮次，而且不把它们装进内存（否则一次被拒绝的删除会留下
+   * 永远「运行中」的陈旧缓存）。返回 { removed, failed } 或 { busy }。
+   */
+  deleteThread(runId) {
+    const target = this.get(runId) || this.#readDiskRun(runId);
+    if (!target) return null;
+    const threadId = target.threadId || target.id;
+    const resolved = new Map();
+    for (const item of this.runsOfThread(threadId)) {
+      resolved.set(item.id, this.runs.get(item.id) || item);
+    }
+    resolved.set(target.id, this.runs.get(target.id) || target);
+    const busy = [...resolved.values()].filter((run) => !isTerminal(run.state)).map((run) => run.id);
+    if (busy.length) return { busy, removed: [], failed: [] };
+    const removed = [];
+    const failed = [];
+    for (const id of resolved.keys()) {
+      if (!this.storage.removeRun(id)) {
+        failed.push(id);
+        continue;
+      }
+      this.runs.delete(id);
+      this.dirty.add(id);
+      removed.push(id);
+    }
+    try {
+      this.persist();
+    } catch (error) {
+      this.lastPersistError = `删除会话后落盘失败：${error?.message || error}`;
+    }
+    return { removed, failed };
   }
 
   updateRun(runId, patch) {

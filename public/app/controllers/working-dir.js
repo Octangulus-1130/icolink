@@ -9,6 +9,13 @@ import { bindWorkspacePicker, fillWorkspaceForm, renderSavedWorkspaceRoots } fro
 export function openWorkspaceDialog(ctx) {
   const { ui, showSheet } = ctx;
   fillWorkspaceForm(ctx);
+  // 从工作空间分组「管理工作目录…」进来时预填该目录；只预填表单，不改当前 cwd。
+  const prefill = ui.cwdBtn?.dataset?.prefill || '';
+  if (ui.cwdBtn?.dataset) delete ui.cwdBtn.dataset.prefill;
+  if (prefill) {
+    ui.wsCwd.value = prefill;
+    ui.wsCwd.dispatchEvent(new Event('input'));
+  }
   showSheet(ui.workspaceDialog);
   ui.wsCwd.focus();
   ui.wsCwd.select();

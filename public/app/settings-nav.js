@@ -46,20 +46,11 @@ function syncCategoryVisibility(ctx) {
 }
 
 /**
- * 把吸顶目录的实际高度写进 CSS 变量：目录在窄屏会换行（最高三行），
- * 跳转用的 scroll-margin-top 与滚动高亮阈值都必须跟着长，不能写死 52/64px。
+ * 目录固定在滚动区外（.settings-head），不再吸顶，也不需要把目录高度写进
+ * CSS 变量；保留函数作为调用点占位，恒返回 0。
  */
-function syncNavHeight(ctx) {
-  const { ui } = ctx;
-  const body = ui.settingsDialog?.querySelector('.sheet-body');
-  if (!body) return 0;
-  const open = Boolean(ui.settingsDialog?.open);
-  const height =
-    open && ui.settingsNav && !ui.settingsNav.hidden
-      ? Math.ceil(ui.settingsNav.getBoundingClientRect().height)
-      : 0;
-  body.style.setProperty('--settings-nav-h', `${height}px`);
-  return height;
+function syncNavHeight() {
+  return 0;
 }
 
 /**
@@ -155,9 +146,7 @@ export function bindSettingsNav(ctx) {
     () => {
       if (Date.now() < jumpUntil) return;
       if (!ui.settingsDialog?.open || String(ui.setSearch?.value || '').trim()) return;
-      const navHeight =
-        ui.settingsNav && !ui.settingsNav.hidden ? ui.settingsNav.getBoundingClientRect().height : 0;
-      const top = settingsBody.getBoundingClientRect().top + navHeight + 16;
+      const top = settingsBody.getBoundingClientRect().top + 16;
       let active = null;
       for (const cat of ui.settingsForm?.querySelectorAll('.settings-cat') || []) {
         if (cat.hidden) continue;

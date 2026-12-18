@@ -145,6 +145,14 @@ function indexThreadFields(run) {
   };
 }
 
+/** 工作空间归属与归档标记：索引行要带给侧栏分组与折叠。 */
+function indexSessionFields(run) {
+  return {
+    workspace: text(run?.workspace ?? run?.cwd, 400),
+    archivedAt: text(run?.archivedAt, 40) || null,
+  };
+}
+
 export function toIndexEntry(run) {
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
@@ -154,8 +162,10 @@ export function toIndexEntry(run) {
     state: text(run?.state, 20),
     outcome: run?.outcome ? text(run.outcome, 20) : null,
     mode: text(run?.mode, 20),
-    // 项目归属（P-309）：侧栏按项目筛选历史时只看这一个字段。
+    // 项目归属（P-309）：兼容保留；侧栏现在按工作空间分组。
     projectId: text(run?.projectId, 40),
+    // 工作空间归属（cwd / 显式空串=无归属）与归档标记：侧栏分组与归档折叠只读这里。
+    ...indexSessionFields(run),
     // 续跑出来的运行在列表里要能看出「它接着谁」，否则历史会像一堆重复任务。
     parentRunId: text(run?.parentRunId, 40) || null,
     // 标题是「这次在干什么」的一行摘要。跑起来之前 prompt 可能还没摘要过，

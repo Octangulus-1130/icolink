@@ -22,7 +22,7 @@
  * 受同一个项目/工作区范围约束。
  */
 
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 
 import { redact } from './util.js';
@@ -261,6 +261,23 @@ export class WorkspaceStore {
   fileFor(runId) {
     if (!RUN_ID_RE.test(String(runId || ''))) throw new Error('非法的运行 id');
     return path.join(this.#dir, `${runId}.json`);
+  }
+
+  /** 删除冻结快照（会话被删除时调用）；文件不存在视为成功。 */
+  remove(runId) {
+    let file;
+    try {
+      file = this.fileFor(runId);
+    } catch {
+      return false;
+    }
+    try {
+      if (!existsSync(file)) return true;
+      unlinkSync(file);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   read(runId) {

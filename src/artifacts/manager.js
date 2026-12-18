@@ -650,4 +650,10 @@ export class ArtifactManager {
     if (!ARTIFACT_ID_RE.test(String(artifactId || ''))) return false;
     return this.#registry.remove(artifactId);
   }
+
+  /** 会话删除时清掉该运行的产物索引条目（不删用户文件）。 */
+  forgetRun(runId) {
+    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(String(runId || ''))) return 0;
+    return this.#registry.removeByRun(runId);
+  }
 }

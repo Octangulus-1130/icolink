@@ -159,6 +159,19 @@ function describe(spec, used, limit) {
  *   if (verdict.action !== 'continue') …    // 停止 / 等授权 / 收口
  *   budget.noteStep({ durationMs, outputChars });
  */
+/** 把一次回报的用量并进已有实测值；null / 负数 / 非数值不贡献也不清空。 */
+function addMeasure(current, delta, { kind, note, fallbackNote, round }) {
+  const n = delta === null || delta === undefined ? NaN : Number(delta);
+  if (!Number.isFinite(n) || n < 0) return current;
+  const base = current.source === 'unknown' || current.value == null ? 0 : current.value;
+  const sum = base + n;
+  return {
+    value: round ? Math.round(sum) : Number(sum.toFixed(6)),
+    source: current.source === 'estimated' || kind === 'estimated' ? 'estimated' : 'measured',
+    note: note || fallbackNote,
+  };
+}
+
 export class RunBudget {
   /**
    * @param {object} [options]
@@ -303,6 +316,31 @@ export class RunBudget {
   }
 
   /**
+   * 把一次 Harness 调用回报的用量并进总数（多步 / 多轮累加）。
+   *
+   * 与 noteUsage 的区别：noteUsage 是覆盖写入（单次快照），addUsage 是在已有
+   * 实测值上累加。拿不到（null / 非数值）的那一步不贡献数值，也不把已有数据
+   * 清空——「一部分有回报」比「全部未知」有用，note 会说明口径。
+   */
+  addUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
+    const kind = ['measured', 'estimated'].includes(source) ? source : 'unknown';
+    this.usageTokens = addMeasure(this.usageTokens, tokens, {
+      kind,
+      note,
+      fallbackNote:
+        kind === 'estimated' ? '按字符数估算，不是 CLI 回报的真实用量' : 'Harness 回报的 token 用量',
+      round: true,
+    });
+    this.usageCost = addMeasure(this.usageCost, costUsd, {
+      kind,
+      note,
+      fallbackNote: kind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
+      round: false,
+    });
+    return { tokens: this.usageTokens, cost: this.usageCost };
+  }
+
+  /**
    * 单步超时也要受总时长约束。
    *
    * 没有这一层时，一个剩余 10 秒的预算会看着一个 5 分钟的单步跑完——总时长
@@ -360,9 +398,13 @@ export class RunBudget {
         note,
         text:
           limit == null
-            ? source === 'unknown'
+            ? source === 'unknown' || used == null
               ? '未知'
-              : `${Math.round(used)} ${spec.unit}`
+              : spec.key === 'maxCostUsd'
+                ? `$${Number(used).toFixed(4)}`
+                : spec.key === 'maxTokens'
+                  ? Math.round(used).toLocaleString('en-US')
+                  : `${Math.round(used)} ${spec.unit}`
             : describe(spec, used, limit),
       });
     };

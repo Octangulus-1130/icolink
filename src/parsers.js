@@ -45,7 +45,154 @@ function argKeysOf(input) {
     .slice(0, 12);
 }
 
-function createClaudeJsonParser({ onTool = null } = {}) {
+function usageNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && value !== null && value !== '' ? n : 0;
+}
+
+/** Anthropic / WorkBuddy 形状的 usage → token 总数（优先用 total_tokens / totalTokens）。 */
+/** 至少有一个可用的非负数值字段才算有效 usage：null / {} / 非数值不算。 */
+function claudeUsageTotal(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const total = raw.total_tokens ?? raw.totalTokens;
+  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
+    return Math.round(Number(total));
+  }
+  let sum = 0;
+  let seen = false;
+  const add = (value) => {
+    if (value === undefined || value === null || value === '') return;
+    const n = Number(value);
+    if (Number.isFinite(n) && n >= 0) {
+      sum += n;
+      seen = true;
+    }
+  };
+  add(raw.input_tokens ?? raw.inputTokens);
+  add(raw.output_tokens ?? raw.outputTokens);
+  add(raw.cache_read_input_tokens ?? raw.cacheReadTokens ?? raw.cacheReadInputTokens);
+  add(raw.cache_creation_input_tokens ?? raw.cacheWriteTokens ?? raw.cacheCreationInputTokens);
+  return seen ? Math.round(sum) : null;
+}
+
+function claudeUsageTokens(raw) {
+  if (!raw || typeof raw !== 'object') return 0;
+  const total = raw.total_tokens ?? raw.totalTokens;
+  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
+    return Math.round(Number(total));
+  }
+  return Math.round(
+    usageNumber(raw.input_tokens ?? raw.inputTokens) +
+      usageNumber(raw.output_tokens ?? raw.outputTokens) +
+      usageNumber(raw.cache_read_input_tokens ?? raw.cacheReadTokens ?? raw.cacheReadInputTokens) +
+      usageNumber(raw.cache_creation_input_tokens ?? raw.cacheWriteTokens ?? raw.cacheCreationInputTokens),
+  );
+}
+
+/** DSH --json 的 usage 形状：camelCase 字段，totalTokens 已含缓存。 */
+function dshUsageTokens(raw) {
+  if (!raw || typeof raw !== 'object') return 0;
+  const total = raw.totalTokens;
+  if (total !== undefined && total !== null && Number.isFinite(Number(total)) && Number(total) >= 0) {
+    return Math.round(Number(total));
+  }
+  return Math.round(
+    usageNumber(raw.inputTokens) +
+      usageNumber(raw.outputTokens) +
+      usageNumber(raw.cacheReadTokens) +
+      usageNumber(raw.cacheWriteTokens),
+  );
+}
+
+/** claude-json 的用量聚合：按消息累计 assistant usage，result 给出汇总时以它为准。 */
+function createClaudeUsageTracker(onUsage) {
+  const byMessage = new Map();
+  let resultTokens = null;
+  let resultCost = null;
+  let reportedTokens = null;
+  let reportedCost = null;
+
+  function report() {
+    if (typeof onUsage !== 'function') return;
+    let tokens = resultTokens;
+    if (tokens === null && byMessage.size) {
+      tokens = [...byMessage.values()].reduce((sum, value) => sum + claudeUsageTokens(value), 0);
+    }
+    const costUsd = resultCost;
+    if (tokens === reportedTokens && costUsd === reportedCost) return;
+    if (tokens === null && costUsd === null) return;
+    reportedTokens = tokens;
+    reportedCost = costUsd;
+    try {
+      onUsage({
+        tokens,
+        costUsd,
+        source: 'measured',
+        note: tokens !== null ? 'Harness 回报的 token 用量' : '',
+      });
+    } catch {
+      // 用量回调坏了不影响正文解析。
+    }
+  }
+
+  return {
+    noteMessage(messageId, raw) {
+      if (!messageId || !raw || typeof raw !== 'object') return;
+      const key = String(messageId).slice(0, 128);
+      const prev = byMessage.get(key) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      const next = { ...prev };
+      const input = raw.input_tokens ?? raw.inputTokens;
+      const output = raw.output_tokens ?? raw.outputTokens;
+      const cacheRead = raw.cache_read_input_tokens ?? raw.cacheReadTokens;
+      const cacheWrite = raw.cache_creation_input_tokens ?? raw.cacheWriteTokens;
+      if (input !== undefined) next.input = usageNumber(input);
+      if (output !== undefined) next.output = usageNumber(output);
+      if (cacheRead !== undefined) next.cacheRead = usageNumber(cacheRead);
+      if (cacheWrite !== undefined) next.cacheWrite = usageNumber(cacheWrite);
+      if (raw.total_tokens !== undefined || raw.totalTokens !== undefined) {
+        next.total = usageNumber(raw.total_tokens ?? raw.totalTokens);
+      }
+      byMessage.delete(key);
+      byMessage.set(key, {
+        ...(next.total !== undefined ? { total_tokens: next.total } : {}),
+        input_tokens: next.input,
+        output_tokens: next.output,
+        cache_read_input_tokens: next.cacheRead,
+        cache_creation_input_tokens: next.cacheWrite,
+      });
+      // 只保留最近 128 条消息的用量：防止异常/恶意输出让内存与重算开销无界增长。
+      while (byMessage.size > 128) byMessage.delete(byMessage.keys().next().value);
+      report();
+    },
+    noteResult(event) {
+      const direct = claudeUsageTotal(event.usage);
+      let tokens = direct !== null && direct > 0 ? direct : null;
+      if (tokens === null) {
+        const items = Array.isArray(event.modelUsage)
+          ? event.modelUsage
+          : event.modelUsage && typeof event.modelUsage === 'object'
+            ? Object.values(event.modelUsage)
+            : [];
+        const sum = items.reduce((total, item) => total + (claudeUsageTotal(item) || 0), 0);
+        if (sum > 0) tokens = sum;
+      }
+      // 只有拿到真实的正数才覆盖按消息累计的结果：空 / null / 0 的 result usage 不把已有统计清零。
+      if (tokens !== null) resultTokens = tokens;
+      const rawCost = event.total_cost_usd ?? event.totalCostUsd;
+      if (
+        rawCost !== undefined &&
+        rawCost !== null &&
+        Number.isFinite(Number(rawCost)) &&
+        Number(rawCost) >= 0
+      ) {
+        resultCost = Number(Number(rawCost).toFixed(6));
+      }
+      report();
+    },
+  };
+}
+
+function createClaudeJsonParser({ onTool = null, onUsage = null } = {}) {
   let rest = '';
   let sawMainText = false;
   let sawResult = false;
@@ -58,6 +205,7 @@ function createClaudeJsonParser({ onTool = null } = {}) {
   // thinking），不然同一段正文/思考会被打两遍。只留最近的若干条，长会话不涨内存。
   const streamed = new Map();
   const MAX_STREAMED = 64;
+  const usage = typeof onUsage === 'function' ? createClaudeUsageTracker(onUsage) : null;
 
   function markStreamed(messageId, kind, stream = 'out') {
     if (!messageId) return;
@@ -114,6 +262,7 @@ function createClaudeJsonParser({ onTool = null } = {}) {
   function segmentsFromMessage(event) {
     const message = event.message && typeof event.message === 'object' ? event.message : {};
     const messageId = typeof message.id === 'string' ? message.id : '';
+    if (message.usage && typeof message.usage === 'object') usage?.noteMessage(messageId, message.usage);
     const stream = event.parent_tool_use_id ? 'sub' : 'out';
     const content = message.content;
     const segments = [];
@@ -165,12 +314,22 @@ function createClaudeJsonParser({ onTool = null } = {}) {
     return null;
   }
 
+  /** 流式消息的 usage 分散在 message_start（含 input/cache）与 message_delta（output）。 */
+  function notePartialUsage(inner, messageId) {
+    if (inner.type === 'message_start' && inner.message?.usage) {
+      usage?.noteMessage(String(inner.message.id || messageId || 'stream'), inner.message.usage);
+    } else if (inner.type === 'message_delta' && inner.usage) {
+      usage?.noteMessage(String(messageId || 'stream'), inner.usage);
+    }
+  }
+
   /** --include-partial-messages 的逐块增量：只认文本与思考，其余事件忽略。 */
   function segmentsFromPartial(event) {
     const inner = event.event;
     if (!inner || typeof inner !== 'object') return [];
     const messageId = String(event._messageId || event.message_id || '');
     const stream = event.parent_tool_use_id ? 'sub' : 'out';
+    notePartialUsage(inner, messageId);
     if (inner.type === 'message_stop') {
       // 增量流没有逐条消息的收尾换行；完整 assistant 又会被去重跳过，
       // 不在这里补，工具调用前后的两段正文会粘成一行。按消息补一次换行。
@@ -218,6 +377,7 @@ function createClaudeJsonParser({ onTool = null } = {}) {
     }
 
     if (event.type === 'result') {
+      usage?.noteResult(event);
       // assistant 事件已经把正文打过了，result 只是同一内容的收尾副本，跳过。
       if (sawResult || sawMainText) {
         sawResult = true;
@@ -376,6 +536,104 @@ export function createDshReasoningParser() {
   };
 }
 
-export function createStreamParser(format, { onTool = null } = {}) {
-  return format === 'claude-json' ? createClaudeJsonParser({ onTool }) : createPlainParser();
+/**
+ * DeepSeek Harness `--json` 的逐行事件投影解析器。
+ *
+ * 事件形状（dsh-headless json-stream）：
+ *   {type:'thinking', text}                     → think 流（提交后的思考块）
+ *   {type:'text', text}                         → out 流（每段回答）
+ *   {type:'status', phase:'step_end', usage?}   → 本步 token 用量（每步单独回报，解析器累加）
+ *   {type:'final', text, ...}                   → 没有 text 事件时的兜底正文
+ *   tool_call / tool_result / session / error   → 忽略（诊断已在 stderr）
+ *
+ * 注意：`--json` 模式下 DSH 不再把思考写到 stderr，推理内容只能从这里拿；
+ * 它按 assistant 消息提交时才出现（不是逐字增量），但仍与正文分开。
+ */
+export function createDshJsonParser({ onUsage = null } = {}) {
+  let rest = '';
+  let sawText = false;
+  let usageTotal = 0;
+  let usageSteps = 0;
+
+  function noteStepUsage(raw) {
+    const tokens = dshUsageTokens(raw);
+    if (!tokens) return;
+    usageTotal += tokens;
+    usageSteps += 1;
+    if (typeof onUsage !== 'function') return;
+    try {
+      onUsage({
+        tokens: usageTotal,
+        costUsd: null,
+        source: 'measured',
+        note: `DSH 回报的 token 用量（已累计 ${usageSteps} 步）`,
+      });
+    } catch {
+      // 用量回调失败不影响正文。
+    }
+  }
+
+  function readLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed) return [];
+    let event;
+    try {
+      event = JSON.parse(trimmed);
+    } catch {
+      // JSON 模式下 stdout 的杂散文字不是回答，按诊断放行，别混进正文。
+      return [{ stream: 'err', text: `${line}\n` }];
+    }
+    if (!event || typeof event !== 'object') return [{ stream: 'err', text: `${line}\n` }];
+    if (event.type === 'thinking' && typeof event.text === 'string' && event.text) {
+      return [{ stream: 'think', text: event.text }];
+    }
+    if (event.type === 'text' && typeof event.text === 'string' && event.text) {
+      sawText = true;
+      const text = event.text.endsWith('\n') ? event.text : `${event.text}\n`;
+      return [{ stream: 'out', text }];
+    }
+    if (event.type === 'status' && event.phase === 'step_end' && event.usage) {
+      noteStepUsage(event.usage);
+      return [];
+    }
+    if (event.type === 'final') {
+      if (!sawText && typeof event.text === 'string' && event.text.trim()) {
+        return [{ stream: 'out', text: event.text.endsWith('\n') ? event.text : `${event.text}\n` }];
+      }
+      return [];
+    }
+    return [];
+  }
+
+  return {
+    push(chunk) {
+      if (!chunk) return [];
+      rest += chunk;
+      const out = [];
+      let index = rest.indexOf('\n');
+      while (index !== -1) {
+        const line = rest.slice(0, index);
+        rest = rest.slice(index + 1);
+        out.push(...readLine(line));
+        index = rest.indexOf('\n');
+      }
+      if (rest.length > MAX_LINE) {
+        out.push({ stream: 'err', text: rest });
+        rest = '';
+      }
+      return out;
+    },
+    flush() {
+      if (!rest) return [];
+      const line = rest;
+      rest = '';
+      return readLine(line);
+    },
+  };
+}
+
+export function createStreamParser(format, { onTool = null, onUsage = null } = {}) {
+  if (format === 'claude-json') return createClaudeJsonParser({ onTool, onUsage });
+  if (format === 'dsh-json') return createDshJsonParser({ onUsage });
+  return createPlainParser();
 }

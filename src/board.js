@@ -25,7 +25,7 @@ const PER_FILE_LIMIT = 2_000_000;
 const FLUSH_MS = 180;
 const RENDER_MS = 500;
 const KEEP_RUNS = 20;
-const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,40}$/;
+const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,60}$/;
 // index.json 只是索引：正常只有几 KB，给到 1 MB 已经非常宽松。
 const INDEX_LIMIT = 1_000_000;
 // POSIX 上让 open 直接拒绝跟随链接；Windows 没有这个语义，取到 0 就退回
@@ -689,6 +689,27 @@ export class Board {
       prompt: state.meta.prompt,
       entries,
     };
+  }
+
+  /** 删除会话时一并清掉它的黑板目录（含中间输出）；只删根目录内、id 合法的目录。 */
+  removeRun(runId) {
+    if (!SAFE_RUN_ID.test(String(runId || ''))) return false;
+    const state = this.#state(runId);
+    if (state) {
+      if (state.timer) clearTimeout(state.timer);
+      if (state.renderTimer) clearTimeout(state.renderTimer);
+      this.runs.delete(runId);
+    }
+    try {
+      const realRoot = assertRealDir(this.root, { label: '黑板根目录' });
+      const dir = path.join(realRoot, runId);
+      if (!existsSync(dir)) return true;
+      assertRealDir(dir, { label: '黑板运行目录', inside: realRoot });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   close(runId) {

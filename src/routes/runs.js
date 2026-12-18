@@ -26,7 +26,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -87,7 +87,14 @@ function resolveRunTarget(core, body) {
     );
   }
   const runCwd = authorizeCwd(body.cwd || project?.cwd || roots[0], roots).real;
-  return { project, runCwd };
+  // 工作空间归属：界面显式传 workspace（'' 表示用户没指定工作空间 → 无归属会话）。
+  // 其它入口不传时默认归到实际 cwd；显式给了目录但解析后是真实路径，用 runCwd 保证一致。
+  let workspace = runCwd;
+  if (body.workspace !== undefined) {
+    const asked = typeof body.workspace === 'string' ? body.workspace.trim() : '';
+    workspace = asked ? runCwd : '';
+  }
+  return { project, runCwd, workspace };
 }
 
 // imports / dependsOnRuns 传了但不是数组时不能当成「没给」：用户以为
@@ -128,12 +135,13 @@ function normalizeMaterials(materials) {
   }));
 }
 
-function startOptions(body, { project, runCwd }) {
+function startOptions(body, { project, runCwd, workspace }) {
   return {
     prompt: body.prompt,
     harnessIds: body.harnessIds,
     mode: body.mode,
     cwd: runCwd,
+    workspace,
     projectId: project?.id || '',
     rounds: body.rounds,
     synthesize: body.synthesize,
@@ -548,10 +556,60 @@ function getRun(req, res, { core, runId }) {
   return true;
 }
 
+// 会话归档（话题级）：已归档的会话从工作空间分组里移到「已归档」折叠区，
+// 仍可打开查看与取消归档；与删除是两种独立操作。
+function postArchiveRun(req, res, { core, runId }) {
+  return readJsonBody(req).then((body) => {
+    const archived = body?.archived !== false;
+    const runs = core.store.setThreadArchived?.(runId, archived);
+    if (!runs) throw new HttpError(404, '找不到这次会话', 'run_missing');
+    sendJson(res, 200, { runs, archived });
+    return true;
+  });
+}
+
+// 删除会话（话题级）：把同一 threadId 的全部轮次从内存与磁盘一起删掉。
+// 有轮次还在运行时整体拒绝——正在跑的会话不该凭空消失。
+function deleteRun(req, res, { core, runId }) {
+  const result = core.store.deleteThread?.(runId);
+  if (!result) throw new HttpError(404, '找不到这次会话', 'run_missing');
+  if (result.busy?.length) {
+    throw new HttpError(409, '这个会话还在运行，先停止再删除', 'thread_running');
+  }
+  const removed = Array.isArray(result.removed) ? result.removed : [];
+  // 清理随会话产生的附属数据：黑板输出、冻结工作空间、产物索引与进程内知识空间。
+  // 各自独立兜底：一个清不掉不能跳过其余，也不推翻已经完成的删除。
+  const cleanup = [
+    ['board', (id) => core.board?.removeRun?.(id)],
+    ['workspace', (id) => core.workspaces?.remove?.(id)],
+    ['artifacts', (id) => core.artifacts?.forgetRun?.(id)],
+    ['memory', (id) => core.orchestrator?.forgetRun?.(id)],
+  ];
+  const cleanupFailed = [];
+  for (const id of removed) {
+    for (const [part, run] of cleanup) {
+      try {
+        if (run(id) === false) cleanupFailed.push({ id, part });
+      } catch {
+        cleanupFailed.push({ id, part });
+      }
+    }
+  }
+  const failed = Array.isArray(result.failed) ? result.failed : [];
+  sendJson(res, 200, {
+    ok: failed.length === 0 && cleanupFailed.length === 0,
+    removed,
+    failed,
+    cleanupFailed,
+  });
+  return true;
+}
+
 // 动作 → 方法 → 处理函数。未列出的组合一律落到「不是本模块的路由」，
 // 由 server 统一 404——不要在这里兜底，否则新增动作会被悄悄接住。
 const RUN_ACTIONS = {
-  '': { GET: getRun },
+  '': { GET: getRun, DELETE: deleteRun },
+  '/archive': { POST: postArchiveRun },
   '/events': { GET: getEvents },
   '/stream': { GET: getStream },
   '/cancel': { POST: postCancel },

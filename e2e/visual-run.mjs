@@ -276,17 +276,22 @@ async function ensureSidebar(page) {
   }
 }
 
-async function selectProject(page, projectId) {
-  const selector = projectId
-    ? `#history-list .project-group[data-project-id="${projectId}"] .project-head`
-    : '#history-list .project-all .project-head';
-  await page.waitForSelector(selector, { timeout: 10_000 });
-  await page.click(selector);
-  await page.waitForTimeout(260);
-}
-
-async function openProject(page) {
-  await page.evaluate(() => document.querySelector('#project-edit')?.click());
+/** 打开项目对话框：入口已整合进 设置 → 工作目录与权限 → 项目与共享。 */
+async function openProject(page, projectId) {
+  const already = await page.evaluate(() => document.getElementById('settings-dialog')?.open === true);
+  if (!already) {
+    await page.evaluate(() => document.querySelector('#open-settings')?.click());
+    await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  }
+  await page.check('#set-advanced');
+  await page.waitForSelector('#settings-projects-group:not([hidden])', { timeout: 5_000 });
+  await page.waitForFunction(
+    (id) => Boolean(document.querySelector(`#settings-project-select option[value="${id}"]`)),
+    projectId,
+    { timeout: 10_000 },
+  );
+  await page.selectOption('#settings-project-select', projectId);
+  await page.click('#settings-project-edit');
   await page.waitForSelector('#project-dialog[open]', { timeout: 5_000 });
 }
 
@@ -319,21 +324,15 @@ async function main() {
     });
     await page.goto(`http://127.0.0.1:${server.port}/#t=${TOKEN}`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await page.waitForSelector(
-      `#history-list .project-group[data-project-id="${projectA.id}"] .project-head`,
-      {
-        timeout: 10_000,
-      },
-    );
+    await page.waitForSelector('#history-list .history, #history-list .history-empty', { timeout: 10_000 });
     return page;
   };
 
   try {
     const page = await open('light');
 
-    // 项目管理 + 跨项目共享（对外）。
-    await selectProject(page, projectA.id);
-    await openProject(page);
+    // 项目管理 + 跨项目共享（对外）：入口在设置里。
+    await openProject(page, projectA.id);
     await page.waitForSelector('#share-outgoing .share-main', { timeout: 10_000 });
     await shoot(page, 'real-project-shares-1440');
     // 共享表单在对话框下半段：滚到底单独留一张，确认字段与按钮没有被截。
@@ -357,8 +356,7 @@ async function main() {
     await ensureSidebar(page);
 
     // 接受的共享（从另一个项目看同一条授权）。
-    await selectProject(page, projectB.id);
-    await openProject(page);
+    await openProject(page, projectB.id);
     await page.waitForSelector('#share-incoming .share-main', { timeout: 10_000 });
     await page.locator('#project-dialog .sheet-body').evaluate((node) => {
       node.scrollTop = node.scrollHeight;
@@ -367,7 +365,6 @@ async function main() {
     await closeDialog(page);
 
     // 真实运行：点模板里的「运行」，等画布进入 running。
-    await selectProject(page, projectA.id);
     await ensureSidebar(page);
     await page.click('#nav-workflows');
     await page.waitForSelector('.wf-template', { timeout: 10_000 });
@@ -433,20 +430,17 @@ async function main() {
     // 项目筛选也要切回「全部运行」。
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
-    await page.waitForSelector(
-      `#history-list .project-group[data-project-id="${projectA.id}"] .project-head`,
-      {
-        timeout: 10_000,
-      },
-    );
-    await selectProject(page, '');
+    await page.waitForSelector('#history-list .history', { timeout: 10_000 });
     await ensureSidebar(page);
     await page.click('#nav-sessions');
     await page.waitForSelector('#history-list .history', { timeout: 10_000 });
     await page.locator('#history-list .history').first().click();
     await page.waitForSelector('#ro-progress', { timeout: 10_000 });
-    // 任务在「任务」标签页里；对话是默认页。
-    await page.click('[data-run-view="tasks"]');
+    // 任务明细并入运行概况：展开折叠块截图（不再有独立页签）。
+    await page.evaluate(() => {
+      const details = document.getElementById('ro-details');
+      if (details) details.open = true;
+    });
     await page.waitForSelector('#run-tasks .run-task', { state: 'visible', timeout: 10_000 });
     await shoot(page, 'real-run-live-1440');
 
@@ -476,12 +470,10 @@ async function main() {
 
     // 深色：项目共享与实时工作空间各一张。
     const dark = await open('dark');
-    await selectProject(dark, projectA.id);
-    await openProject(dark);
+    await openProject(dark, projectA.id);
     await dark.waitForSelector('#share-outgoing .share-main', { timeout: 10_000 });
     await shoot(dark, 'dark-project-shares-1440');
     await closeDialog(dark);
-    await selectProject(dark, '');
     await ensureSidebar(dark);
     await dark.click('#nav-sessions');
     await dark.waitForSelector('#history-list .history', { timeout: 10_000 });

@@ -324,7 +324,11 @@ export const PRESETS = [
     ],
     // 借 Electron 的二进制当 node 用，避免再依赖一个外部运行时。
     command: '{root}/DeepSeek Harness.exe',
-    args: ['--expose-internals', '{entry}', 'headless', '{prompt}'],
+    // `--json` 让 headless 输出逐行事件（thinking / text / status.usage / final）：
+    // 只有这样才拿得到真实 token 用量，思考也不再依赖 stderr 文本切割。
+    args: ['--expose-internals', '{entry}', 'headless', '--json', '{prompt}'],
+    // 用户保存过自己的 args 覆盖时，启动时仍自动补上（见 runner buildInvocation）。
+    jsonEventsFlag: '--json',
     // 能力开关全在 headless 子命令上：顶层 help 只有 profile/插件管理，
     // 问错地方会把「支持 --json」判成未知。实机 help 已核对。
     helpArgs: ['--expose-internals', '{entry}', 'headless', '--help'],
@@ -394,9 +398,10 @@ export const PRESETS = [
     // 所以同样能受益于本机那次协议转译。
     wire: 'anthropic',
     promptTransport: 'argv',
-    streamFormat: 'plain',
-    // DSH 把思考过程写到 stderr（每段以 `dsh: reasoning:` 单独一行开头），
-    // 由 runner 的 stderr 解析器切到 think 流，与 stdout 正文分开。
+    // DSH --json 的逐行事件由专门解析器翻译成正文 / 思考 / token 用量。
+    streamFormat: 'dsh-json',
+    // stderr 仍可能带 `dsh: AUTH:` 等诊断；保留 stderr 解析器把 reasoning
+    // 标记（旧版 / 非 json 调用）切到 think，其余诊断照常按 err 放行。
     thinkingFormat: 'dsh-stderr',
     timeoutMs: 600000,
     auth: {

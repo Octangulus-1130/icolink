@@ -268,9 +268,17 @@
               <svg class="ico setup-caret" aria-hidden="true"><use href="#i-chevron" /></svg>
               <span class="setup-title" data-i18n="会话配置">会话配置</span>
             </summary>
-            <button class="sidebar-new" id="new-btn" type="button" disabled>
+            <!-- 新建会话：不放预设工作空间（置空）；在某个工作空间分组里点 + 才会预设目录。 -->
+            <button
+              class="sidebar-new"
+              id="new-btn"
+              type="button"
+              aria-label="新建会话"
+              title="新建会话"
+              data-i18n-aria="新建会话"
+              data-i18n-title="新建会话"
+            >
               <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-              <span data-i18n="新建会话">新建会话</span>
             </button>
             <nav class="sidebar-section" aria-labelledby="modes-title">
               <h2 class="section-title" id="modes-title" data-i18n="协作模式">协作模式</h2>
@@ -321,16 +329,15 @@
             </section>
           </details>
 
-          <!-- 最近：项目不再是单独一栏，而是列表里比会话高一级的分组菜单
-               （全部运行 / 各项目 → 会话条目）；只有列表自身滚动，标题和筛选固定在顶部。 -->
+          <!-- 最近：直接按工作空间（工作目录）分组，文件夹是比会话高一级的菜单；
+               无归属会话单独成组，已归档会话折叠在底部。只有列表自身滚动。 -->
           <section class="sidebar-section section-history" aria-labelledby="history-title">
             <div class="section-head">
               <h2 class="section-title" id="history-title" data-i18n="最近">最近</h2>
               <div class="section-actions history-actions">
                 <div class="history-filter-group">
                   <label class="history-filter-label" for="mode-filter" data-i18n="类型">类型</label>
-                  <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的历史列表，
-                  不改当前新任务的模式。 -->
+                  <!-- 协作种类筛选（广播 / 圆桌 / 接力 / 主管…）：只筛下面的会话列表。 -->
                   <select
                     class="history-filter"
                     id="mode-filter"
@@ -338,32 +345,9 @@
                     data-i18n-aria="协作类型"
                   ></select>
                 </div>
-                <button
-                  class="section-link"
-                  id="project-new"
-                  type="button"
-                  aria-label="新建项目"
-                  title="新建项目"
-                  data-i18n-aria="新建项目"
-                  data-i18n-title="新建项目"
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-plus" /></svg>
-                </button>
-                <button
-                  class="section-link"
-                  id="project-edit"
-                  type="button"
-                  aria-label="编辑当前项目"
-                  title="编辑当前项目"
-                  data-i18n-aria="编辑当前项目"
-                  data-i18n-title="编辑当前项目"
-                  disabled
-                >
-                  <svg class="ico" aria-hidden="true"><use href="#i-edit" /></svg>
-                </button>
               </div>
             </div>
-            <!-- 只有列表自己滚动：标题与筛选行固定在上方，不会再和滚动内容叠合。 -->
+            <!-- 工作空间分组（类似 WorkBuddy）：文件夹分组 → 会话；只有列表自身滚动。 -->
             <div class="history-scroll" id="history-scroll">
               <ul class="history-list" id="history-list"></ul>
             </div>
@@ -458,8 +442,6 @@
           <div class="titles">
             <h1 id="run-title" data-i18n="新会话">新会话</h1>
             <p id="run-subtitle" aria-live="polite" aria-atomic="true"></p>
-            <!-- 舞台上的运行不属于当前所选项目时的提示条（R2-11）；默认隐藏。 -->
-            <p id="run-project-note" class="run-project-note" role="status" hidden></p>
             <!-- 只报事实：谁在跑、谁在等、第几轮、最后更新时间。没有可靠的进度
              数据，所以这里不放百分比——一个猜出来的 60% 比一句「执行中 2」更误导。 -->
             <p id="run-progress" class="run-progress" hidden></p>
@@ -629,74 +611,16 @@
                 查看已有产物
               </button>
             </div>
+            <!-- 原「任务」页签并入运行概况：按步骤/任务列出执行者、耗时与失败原因，
+                 点有输出的行跳到对话卡片；不再单独占一个顶级视图。 -->
+            <details class="ro-details" id="ro-details" hidden>
+              <summary>
+                <span data-i18n="任务明细">任务明细</span>
+                <span class="chip" id="ro-details-count"></span>
+              </summary>
+              <div class="run-tasks" id="run-tasks"></div>
+            </details>
           </section>
-
-          <div
-            class="run-views"
-            id="run-views"
-            role="tablist"
-            aria-label="运行视图"
-            data-i18n-aria="运行视图"
-            hidden
-          >
-            <button
-              class="run-view-tab is-active"
-              id="run-tab-chat"
-              type="button"
-              data-run-view="chat"
-              role="tab"
-              aria-selected="true"
-              aria-controls="channels"
-              tabindex="0"
-              data-i18n="对话"
-            >
-              对话
-            </button>
-            <button
-              class="run-view-tab"
-              id="run-tab-tasks"
-              type="button"
-              data-run-view="tasks"
-              role="tab"
-              aria-selected="false"
-              aria-controls="run-tasks"
-              tabindex="-1"
-              data-i18n="任务"
-            >
-              任务
-            </button>
-            <button
-              class="run-view-tab"
-              id="run-tab-timeline"
-              type="button"
-              data-run-view="timeline"
-              role="tab"
-              aria-selected="false"
-              aria-controls="run-timeline"
-              tabindex="-1"
-              data-i18n="时间线"
-            >
-              时间线
-            </button>
-          </div>
-          <div class="run-tasks" id="run-tasks" role="tabpanel" aria-labelledby="run-tab-tasks" hidden></div>
-          <p class="run-timeline-note" id="run-timeline-note" hidden></p>
-          <button
-            class="btn btn-quiet btn-compact run-timeline-more"
-            id="run-timeline-more"
-            type="button"
-            hidden
-            data-i18n="加载更早的事件"
-          >
-            加载更早的事件
-          </button>
-          <ol
-            class="run-timeline"
-            id="run-timeline"
-            role="tabpanel"
-            aria-labelledby="run-tab-timeline"
-            hidden
-          ></ol>
 
           <!-- 空状态不再放引导长文或首次使用卡片：说明与配置统一收进使用指南。 -->
           <section class="empty" id="empty-state"></section>
@@ -709,7 +633,7 @@
             data-i18n-aria="同一话题的此前对话"
             hidden
           ></section>
-          <div class="channels" id="channels" role="tabpanel" aria-labelledby="run-tab-chat" hidden></div>
+          <div class="channels" id="channels" hidden></div>
 
           <details class="synthesis" id="synthesis" hidden>
             <summary>
@@ -2040,17 +1964,6 @@
         </dialog>
 
         <footer class="composer" id="composer">
-          <!-- 执行环境摘要（UI-04）：显示「这一次实际以什么权限/配置运行」，
-           而不是设置页里选了什么。有风险时自动展开。 -->
-          <details class="env-summary" id="env-summary">
-            <summary>
-              <span class="env-title" data-i18n="本次执行环境">Run environment</span>
-              <span class="env-brief" id="env-brief"></span>
-              <span class="env-flag" id="env-flag" hidden></span>
-            </summary>
-            <dl class="env-grid" id="env-grid"></dl>
-            <ul class="env-warnings" id="env-warnings" hidden></ul>
-          </details>
           <p class="mode-hint" id="mode-hint"></p>
           <div class="composer-box">
             <div class="attach-list" id="attach-list" hidden></div>
@@ -2978,9 +2891,8 @@
           </button>
         </header>
 
-        <div class="sheet-body">
-          <!-- 设置分层（UI-02）：常用项直接可见，MCP/网络/诊断等收进「高级」。
-           搜索优先于层级：输入关键词时命中项一律显示，不受折叠影响。 -->
+        <div class="settings-head">
+          <!-- 搜索与分类目录固定在滚动区外：滚动时不会和分类内容叠在一起。 -->
           <div class="settings-tools">
             <label class="settings-search">
               <input
@@ -3069,6 +2981,8 @@
               关于与更新
             </button>
           </nav>
+        </div>
+        <div class="sheet-body" id="settings-scroll">
           <section
             class="settings-cat"
             id="settings-cat-general"
@@ -3323,6 +3237,40 @@
                 </label>
               </div>
               <p class="field-note" id="sandbox-capability">—</p>
+            </section>
+            <section class="field-group" data-tier="advanced" id="settings-projects-group">
+              <div class="group-head">
+                <h3 data-i18n="项目与共享">Projects &amp; sharing</h3>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="项目">Project</span>
+                  <select id="settings-project-select"></select>
+                </label>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="settings-project-new"
+                  type="button"
+                  data-i18n="新建项目"
+                >
+                  新建项目
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="settings-project-edit"
+                  type="button"
+                  data-i18n="编辑项目"
+                  disabled
+                >
+                  编辑项目
+                </button>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="跨项目共享、文件范围与项目导出仍在这里管理；侧栏会话直接按工作目录分组。"
+              >
+                跨项目共享、文件范围与项目导出仍在这里管理；侧栏会话直接按工作目录分组。
+              </p>
             </section>
           </section>
           <section

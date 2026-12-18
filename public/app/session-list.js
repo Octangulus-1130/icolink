@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 侧栏历史渲染与工作空间/会话操作共享 state 与焦点恢复逻辑，集中一处保持一致。 */
 /* icolink · 状态落地与侧栏三类列表
    /api/state 回来的快照怎么进 state，以及模式、执行者、会话历史三块怎么画。
    这里也放着「能不能发送」的判定：它读的就是这三块共同维护的选择状态。
@@ -7,11 +8,11 @@
 
 import { getLocale, t } from '../i18n.js';
 import { elem } from './dom.js';
+import { askConfirm } from '../confirm.js';
 
 let ui;
 let state;
 let prefs;
-let PROJECT_KEY;
 let CWD_KEY;
 let MAX_SELECT;
 let TERMINAL;
@@ -36,16 +37,16 @@ let historySig = '';
 // 否则打开的下拉会被重建、键盘焦点也会丢。
 let modeFilterSig = '';
 const MODE_FILTER_KEY = 'icolink.modeFilter';
-const COLLAPSED_PROJECTS_KEY = 'icolink.collapsedProjects';
-// 项目分组折叠状态（内存缓存 + localStorage）：收起「默认项目」等分组后刷新仍保持。
-let collapsedProjects = null;
+const COLLAPSED_WORKSPACES_KEY = 'icolink.collapsedWorkspaces';
+const ARCHIVED_OPEN_KEY = 'icolink.archivedOpen';
+// 工作空间分组折叠状态（内存缓存 + localStorage）：收起某个文件夹后刷新仍保持。
+let collapsedWorkspaces = null;
 
 export function createSessionList(ctx) {
   ({
     ui,
     state,
     prefs,
-    PROJECT_KEY,
     CWD_KEY,
     MAX_SELECT,
     TERMINAL,
@@ -82,6 +83,7 @@ export function createSessionList(ctx) {
     modelLabel,
     renderHarnessNote,
     renderHistory,
+    startNewSession,
     rememberRun,
     selectedHarnesses,
     isRunActive,
@@ -118,20 +120,13 @@ function applyStateCollections(data) {
 }
 
 function resolveStateProject() {
-  // 项目（P-309）：恢复上次选择；项目已被删除/归档时回到「全部运行」，
-  // 而不是让侧栏停在一个不存在的 id 上筛出空列表。
-  const savedProject = prefs.get(PROJECT_KEY, '');
-  if (!state.projectId && savedProject && state.projects.some((project) => project.id === savedProject)) {
-    state.projectId = savedProject;
-  }
-  if (state.projectId && !state.projects.some((project) => project.id === state.projectId)) {
-    state.projectId = '';
-  }
+  // 侧栏现在按工作空间分组，不再有「当前项目」作用域；state.projectId 保持空。
+  state.projectId = '';
   // 协作类型筛选：恢复上次选择；选项里已经没有这个类型（比如旧版历史被清空）
   // 就回到「全部类型」，别让列表停在一个选不出来的空筛选上。
   const savedMode = normalizeModeId(prefs.get(MODE_FILTER_KEY, ''));
   state.modeFilter = savedMode && modeFilterOptions().some((item) => item.id === savedMode) ? savedMode : '';
-  getProjectsController().render();
+  getProjectsController()?.render?.();
 }
 
 function applyStateRuntime(data) {
@@ -153,8 +148,10 @@ function applyStateRuntime(data) {
 
 function resolveStateCwd(data) {
   const roots = Array.isArray(state.settings.workspaceRoots) ? state.settings.workspaceRoots : [];
-  const savedCwd = prefs.get(CWD_KEY, '');
-  if (savedCwd && roots.some((root) => insidePath(savedCwd, root))) state.cwd = savedCwd;
+  // 显式存成空串表示「不预设工作空间」（无归属会话）；没存过才落到第一个根目录。
+  const savedCwd = prefs.get(CWD_KEY, null);
+  if (savedCwd === '') state.cwd = '';
+  else if (savedCwd && roots.some((root) => insidePath(savedCwd, root))) state.cwd = savedCwd;
   else state.cwd = roots[0] || (data.defaults && data.defaults.cwd) || '';
 }
 
@@ -469,7 +466,7 @@ function renderHarnessNote() {
   }
 }
 
-/* ── 渲染：历史 ─────────────────────────────────────────── */
+/* ── 渲染：历史（按工作空间分组 + 归档） ─────────────────── */
 
 function turnNumber(run) {
   const value = Number(run?.turn);
@@ -516,21 +513,60 @@ function groupRunsByThread(runs) {
   );
 }
 
-function historySignature(entries, projects) {
-  // 包含当前选中、正在运行、项目菜单与每条会显示的字段（含相对时间，避免「刚刚」长期不刷新）。
+/** 一条运行属于哪个工作空间：显式 workspace（'' = 无归属），旧记录回退 cwd。 */
+function runWorkspace(run) {
+  if (!run) return '';
+  if (typeof run.workspace === 'string') return run.workspace;
+  return String(run.cwd || '');
+}
+
+function entryWorkspace(entry) {
+  const latest = entry.latest || {};
+  if (typeof latest.workspace === 'string') return latest.workspace;
+  if (latest.cwd) return String(latest.cwd);
+  return runWorkspace(entry.root);
+}
+
+function entryArchived(entry) {
+  return Boolean(entry.latest?.archivedAt || entry.root?.archivedAt);
+}
+
+function normPath(value) {
+  return String(value || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function samePath(a, b) {
+  return Boolean(a && b) && normPath(a) === normPath(b);
+}
+
+/** 工作空间显示名：取路径最后一段（类似 WorkBuddy 的文件夹名），完整路径进 tooltip。 */
+function workspaceLabel(path) {
+  const clean = String(path || '').replace(/[\\/]+$/, '');
+  const part = clean.split(/[\\/]/).pop();
+  return part || clean || t('工作空间');
+}
+
+function historySignature(entries, archived, workspaces) {
+  // 包含当前选中、正在运行、当前工作目录、筛选与每条会显示的字段
+  // （含相对时间，避免「刚刚」长期不刷新）。
   return JSON.stringify([
     state.currentRunId || '',
     state.liveRunId || '',
-    state.projectId || '',
+    state.cwd || '',
     state.modeFilter || '',
-    projects.map((project) => [project.id, project.name || '', project.archivedAt || '']),
+    workspaces.map((ws) => [ws.key, String(ws.entries.length), ws.entries.map((e) => e.latest.id)]),
+    archived.map((entry) => [entry.latest.id, entry.latest.archivedAt || '']),
     entries.map((entry) => [
       entry.latest.id,
       turnNumber(entry.latest),
       entry.latest.state || '',
       entry.latest.outcome || '',
       entry.latest.mode || '',
-      entry.root.projectId || '',
+      entryWorkspace(entry),
+      entry.latest.archivedAt || '',
       entry.root.title || '',
       entry.root.prompt || '',
       entry.root.createdAt || '',
@@ -539,39 +575,33 @@ function historySignature(entries, projects) {
   ]);
 }
 
-function collapsedProjectSet() {
-  if (!collapsedProjects) {
+function collapsedWorkspaceSet() {
+  if (!collapsedWorkspaces) {
     let list = [];
     try {
-      const parsed = JSON.parse(prefs.get(COLLAPSED_PROJECTS_KEY, '[]'));
+      const parsed = JSON.parse(prefs.get(COLLAPSED_WORKSPACES_KEY, '[]'));
       if (Array.isArray(parsed)) list = parsed.filter((id) => typeof id === 'string');
     } catch {
       list = [];
     }
-    collapsedProjects = new Set(list);
+    collapsedWorkspaces = new Set(list);
   }
-  return collapsedProjects;
+  return collapsedWorkspaces;
 }
 
-function rememberCollapsedProjects() {
-  prefs.set(COLLAPSED_PROJECTS_KEY, JSON.stringify([...collapsedProjectSet()]));
+function rememberCollapsedWorkspaces() {
+  prefs.set(COLLAPSED_WORKSPACES_KEY, JSON.stringify([...collapsedWorkspaceSet()]));
 }
 
-function projectDisplayName(project) {
-  const controller = getProjectsController?.();
-  if (controller?.label) return controller.label(project);
-  return project?.name || project?.id || '';
-}
-
-function entryProjectId(entry) {
-  return entry.latest?.projectId || entry.root?.projectId || '';
+function archivedOpen() {
+  return prefs.get(ARCHIVED_OPEN_KEY, '0') === '1';
 }
 
 function focusedHistoryKey() {
   const active = document.activeElement;
   if (!active || !ui.historyList?.contains(active)) return '';
-  if (active.dataset?.runId) return `run:${active.dataset.runId}`;
   if (active.dataset?.focusKey) return active.dataset.focusKey;
+  if (active.dataset?.runId) return `run:${active.dataset.runId}`;
   return '';
 }
 
@@ -584,17 +614,214 @@ function restoreHistoryFocus(key) {
       (button) => button.dataset.runId === runId,
     );
   } else {
-    target = ui.historyList?.querySelector(`[data-focus-key="${key}"]`) || null;
+    // 工作空间键是文件系统路径，可能含引号 / 反斜杠：按 dataset 精确比较，
+    // 不能拼进 CSS 属性选择器（会抛 SyntaxError 或匹配错元素）。
+    target =
+      [...(ui.historyList?.querySelectorAll('[data-focus-key]') || [])].find(
+        (node) => node.dataset.focusKey === key,
+      ) || null;
   }
   if (target) target.focus({ preventScroll: true });
 }
 
-/** 单条会话（话题）按钮：状态点 + 协作模式 + 标题摘要 + 相对时间。 */
-function renderHistoryItem(entry) {
+/* ── 侧栏弹出菜单（会话操作 / 工作空间操作） ─────────────── */
+
+let sidebarMenu = null;
+let sidebarMenuCleanup = null;
+let sidebarMenuAnchor = null;
+
+function closeSidebarMenu() {
+  if (sidebarMenuCleanup) sidebarMenuCleanup();
+  sidebarMenuCleanup = null;
+  if (sidebarMenu) sidebarMenu.remove();
+  sidebarMenu = null;
+  if (sidebarMenuAnchor) {
+    sidebarMenuAnchor.setAttribute('aria-expanded', 'false');
+    sidebarMenuAnchor = null;
+  }
+}
+
+function openSidebarMenu(anchor, items) {
+  closeSidebarMenu();
+  sidebarMenuAnchor = anchor;
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'true');
+  const menu = elem('div', 'sidebar-menu');
+  menu.setAttribute('role', 'menu');
+  for (const item of items) {
+    const button = elem('button', `sidebar-menu-item${item.danger ? ' is-danger' : ''}`, item.label);
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.addEventListener('click', () => {
+      closeSidebarMenu();
+      item.run();
+    });
+    menu.append(button);
+  }
+  document.body.append(menu);
+  sidebarMenu = menu;
+  const rect = anchor.getBoundingClientRect();
+  const box = menu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(window.innerWidth - box.width - 8, rect.right - box.width));
+  let top = rect.bottom + 4;
+  if (top + box.height > window.innerHeight - 8) top = Math.max(8, rect.top - box.height - 4);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+  menu.querySelector('.sidebar-menu-item')?.focus({ preventScroll: true });
+
+  const onPointer = (event) => {
+    if (menu.contains(event.target)) return;
+    closeSidebarMenu();
+  };
+  const onKey = (event) => {
+    if (event.key === 'Tab') {
+      // Tab 离开菜单：收起浮层，焦点按浏览器顺序落到后面的控件。
+      closeSidebarMenu();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeSidebarMenu();
+      anchor.focus?.({ preventScroll: true });
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const buttons = [...menu.querySelectorAll('.sidebar-menu-item')];
+    const at = buttons.indexOf(document.activeElement);
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    buttons[(at + step + buttons.length) % buttons.length]?.focus();
+  };
+  const openedAt = performance.now();
+  const onScroll = (event) => {
+    if (event.target instanceof Node && menu.contains(event.target)) return;
+    // 点击本身可能触发滚动（把行滚进视口）：给刚打开的菜单一个短保护窗口。
+    if (performance.now() - openedAt < 180) return;
+    closeSidebarMenu();
+  };
+  document.addEventListener('pointerdown', onPointer, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', closeSidebarMenu);
+  sidebarMenuCleanup = () => {
+    document.removeEventListener('pointerdown', onPointer, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('resize', closeSidebarMenu);
+  };
+}
+
+/* ── 会话操作：归档 / 删除（两种独立动作） ───────────────── */
+
+function patchRunInState(run) {
+  if (!run || !run.id) return;
+  const index = state.runs.findIndex((item) => item.id === run.id);
+  if (index === -1) state.runs.push(run);
+  else state.runs[index] = { ...state.runs[index], ...run };
+}
+
+async function archiveSession(entry, archived) {
+  const runId = entry.latest.id;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(runId)}/archive`, {
+      method: 'POST',
+      body: { archived },
+    });
+    for (const run of Array.isArray(data?.runs) ? data.runs : []) patchRunInState(run);
+    // 话题内其它轮次也同步标记，合并后的条目不会掉回未归档分组。
+    const ids = new Set(entry.runs.map((item) => item.id));
+    const stamp = archived ? new Date().toISOString() : null;
+    for (const run of state.runs) {
+      if (ids.has(run.id)) run.archivedAt = run.archivedAt || stamp;
+    }
+    historySig = '';
+    renderHistory();
+    toast(archived ? t('会话已归档') : t('会话已取消归档'));
+  } catch (error) {
+    toast(errText(error), 'error');
+  }
+}
+
+async function deleteSession(entry) {
+  const run = entry.latest;
+  const turns = entry.runs.length;
+  const ok = await askConfirm({
+    title: t('删除会话'),
+    message: t('删除这个会话？共 {n} 轮对话，删除后无法恢复。', { n: Math.max(1, turns) }),
+    detail: t('只想让它从列表里消失可以改用「归档会话」，记录仍会保留。'),
+    confirmLabel: t('删除会话'),
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(run.id)}`, { method: 'DELETE' });
+    // 以服务端实际删掉的为准：部分失败时仍移除已删的，只把没删掉的留在列表里。
+    const ids = new Set(Array.isArray(data?.removed) ? data.removed : entry.runs.map((item) => item.id));
+    state.runs = state.runs.filter((item) => !ids.has(item.id));
+    if (state.run && ids.has(state.run.id)) {
+      getRunStreamController?.()?.resetStage?.();
+      getComposerController?.()?.refresh?.();
+    }
+    historySig = '';
+    renderHistory();
+    const failed = Array.isArray(data?.failed) ? data.failed.length : 0;
+    const cleanupLeft = Array.isArray(data?.cleanupFailed) ? data.cleanupFailed.length : 0;
+    if (failed) toast(t('有 {n} 条记录没能从磁盘删除，已保留在列表里。', { n: failed }), 'error');
+    else if (cleanupLeft) toast(t('会话已删除，但部分附属数据未能清理。'), 'error');
+    else toast(t('会话已删除'));
+  } catch (error) {
+    toast(errText(error), 'error');
+  }
+}
+
+function openSessionMenu(anchor, entry, { archived }) {
+  openSidebarMenu(anchor, [
+    archived
+      ? { label: t('取消归档'), run: () => archiveSession(entry, false) }
+      : { label: t('归档会话'), run: () => archiveSession(entry, true) },
+    { label: t('删除会话'), danger: true, run: () => deleteSession(entry) },
+  ]);
+}
+
+/* ── 新建会话 / 工作空间操作 ─────────────────────────────── */
+
+/** 新建一次空白会话：传 workspace 则预设本次工作空间（空串 = 不预设，归无归属）。 */
+function startNewSession(workspace) {
+  closeSidebarMenu();
+  state.cwd = workspace || '';
+  prefs.set(CWD_KEY, state.cwd);
+  getRunStreamController?.()?.resetStage?.();
+  getComposerController?.()?.refresh?.();
+  historySig = '';
+  renderHistory();
+  ui.prompt?.focus();
+}
+
+function openWorkspaceMenu(anchor, key) {
+  openSidebarMenu(anchor, [
+    { label: t('在此工作空间新建会话'), run: () => startNewSession(key) },
+    {
+      label: t('管理工作目录…'),
+      run: () => {
+        // 只是打开管理弹窗并把该目录预填进去：取消弹窗不应改变当前工作目录。
+        if (ui.cwdBtn) {
+          ui.cwdBtn.dataset.prefill = key;
+          ui.cwdBtn.click();
+        }
+      },
+    },
+  ]);
+}
+
+/* ── 渲染：会话行 / 工作空间分组 / 已归档 ───────────────── */
+
+/** 单条会话（话题）按钮：状态点 + 协作模式 + 标题摘要 + 相对时间 + 操作菜单。 */
+function renderHistoryItem(entry, { archived = false } = {}) {
   const run = entry.latest;
   const root = entry.root;
   const turns = turnNumber(run);
-  const li = elem('li');
+  const li = elem('li', 'history-row');
+  if (archived) li.classList.add('is-archived');
   const button = elem('button', 'history');
   button.type = 'button';
   button.dataset.runId = run.id;
@@ -627,135 +854,143 @@ function renderHistoryItem(entry) {
       .loadRun(run.id)
       .catch((error) => toast(errText(error), 'error'));
   });
-  li.append(button);
-  return li;
-}
 
-/** 「全部运行」顶级项：清空当前项目，新会话回到不指定项目的作用域。 */
-function renderAllRunsRow(total) {
-  const li = elem('li', 'project-group project-all');
-  const row = elem('div', 'project-head-row');
-  row.append(elem('span', 'project-toggle-spacer'));
-  const button = elem('button', 'project-head');
-  button.type = 'button';
-  button.dataset.focusKey = 'project-all';
-  button.setAttribute('aria-pressed', String(!state.projectId));
-  button.append(
-    icon('i-layers', 'ico project-icon'),
-    elem('span', 'project-name', t('全部运行')),
-    elem('span', 'project-count', String(total)),
-  );
-  button.addEventListener('click', () => {
-    if (state.projectId) getProjectsController().select('');
+  const more = elem('button', 'history-more', '⋯');
+  more.type = 'button';
+  more.dataset.runId = run.id;
+  more.dataset.focusKey = `more-run:${run.id}`;
+  more.setAttribute('aria-label', t('会话操作'));
+  more.title = t('会话操作');
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', 'false');
+  more.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openSessionMenu(more, entry, { archived });
   });
-  row.append(button);
-  li.append(row);
+  li.append(button, more);
   return li;
 }
 
-/**
- * 一个项目（或「未归属项目」）分组：项目作为比会话高一级的父级菜单，
- * 左侧折角控制展开/收起，项目名按钮把该项目设为当前项目（带出默认 cwd / 模式 / 执行者）。
- */
-function renderProjectGroup(project, entries) {
-  const unassigned = project === null;
-  const key = unassigned ? '__unassigned__' : project.id;
-  const label = unassigned ? t('未归属项目') : projectDisplayName(project);
-  const archived = Boolean(project?.archivedAt);
-  const collapsed = collapsedProjectSet().has(key);
-  const li = elem('li', 'project-group');
-  if (!unassigned) li.dataset.projectId = project.id;
-  const row = elem('div', 'project-head-row');
-  const subId = `project-sessions-${unassigned ? 'unassigned' : project.id}`;
-  if (entries.length) {
-    const toggle = elem('button', 'project-toggle');
-    toggle.type = 'button';
-    toggle.dataset.focusKey = `toggle:${key}`;
-    toggle.setAttribute('aria-controls', subId);
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    const toggleLabel = () =>
-      t(collapsedProjectSet().has(key) ? '展开 {name}' : '折叠 {name}', { name: label });
-    toggle.setAttribute('aria-label', toggleLabel());
-    toggle.title = toggle.getAttribute('aria-label');
-    toggle.append(icon('i-chevron', 'ico project-caret'));
-    toggle.addEventListener('click', () => {
-      const set = collapsedProjectSet();
-      const nextCollapsed = !set.has(key);
-      if (nextCollapsed) set.add(key);
-      else set.delete(key);
-      rememberCollapsedProjects();
-      const sub = li.querySelector('.project-sessions');
-      if (sub) sub.hidden = nextCollapsed;
-      toggle.setAttribute('aria-expanded', String(!nextCollapsed));
-      toggle.setAttribute('aria-label', toggleLabel());
-      toggle.title = toggle.getAttribute('aria-label');
-    });
-    row.append(toggle);
-  } else {
-    row.append(elem('span', 'project-toggle-spacer'));
-  }
+/** 一个工作空间分组（或「无归属会话」）：文件夹是比会话高一级的菜单。 */
+function renderWorkspaceGroup(key, entries, seq) {
+  const unassigned = key === '';
+  const label = unassigned ? t('无归属会话') : workspaceLabel(key);
+  const collapseKey = unassigned ? '__unassigned__' : key;
+  const collapsed = collapsedWorkspaceSet().has(collapseKey);
+  const li = elem('li', 'workspace-group project-group');
+  li.dataset.workspace = key;
+  if (unassigned) li.classList.add('is-unassigned');
+  if (!unassigned && samePath(state.cwd, key)) li.classList.add('is-current');
+  const row = elem('div', 'project-head-row ws-head-row');
+  const subId = `ws-sessions-${seq}`;
 
-  const active = !unassigned && state.projectId === project.id;
-  const head = elem(unassigned ? 'span' : 'button', unassigned ? 'project-head is-static' : 'project-head');
-  if (!unassigned) {
-    head.type = 'button';
-    head.dataset.projectId = project.id;
-    head.dataset.focusKey = `project:${project.id}`;
-    head.setAttribute('aria-pressed', String(active));
-    head.disabled = archived;
-    head.title = archived
-      ? t('已归档：历史仍可查，但不能发起新运行。')
-      : active
-        ? t('当前项目')
-        : t('设为当前项目');
-    head.addEventListener('click', () => {
-      // 已经是当前项目时不再重复套用项目默认值，免得把用户手动改过的模式 / 执行者 / 目录冲掉。
-      if (!archived && !active) getProjectsController().select(project.id);
-    });
-  }
+  const head = elem('button', 'project-head ws-head');
+  head.type = 'button';
+  head.dataset.focusKey = `ws:${collapseKey}`;
+  head.setAttribute('aria-controls', subId);
+  head.setAttribute('aria-expanded', String(!collapsed));
+  const toggleLabel = () =>
+    t(collapsedWorkspaceSet().has(collapseKey) ? '展开 {name}' : '折叠 {name}', { name: label });
+  head.setAttribute('aria-label', toggleLabel());
+  head.title = unassigned ? label : `${key} · ${toggleLabel()}`;
   head.append(
+    icon('i-chevron', 'ico project-caret'),
     icon('i-folder', 'ico project-icon'),
-    elem('span', 'project-name', archived ? `${label}${t('（已归档）')}` : label),
+    elem('span', 'project-name', label),
     elem('span', 'project-count', String(entries.length)),
   );
+  head.addEventListener('click', () => {
+    const set = collapsedWorkspaceSet();
+    const nextCollapsed = !set.has(collapseKey);
+    if (nextCollapsed) set.add(collapseKey);
+    else set.delete(collapseKey);
+    rememberCollapsedWorkspaces();
+    const sub = li.querySelector('.project-sessions');
+    if (sub) sub.hidden = nextCollapsed;
+    head.setAttribute('aria-expanded', String(!nextCollapsed));
+    head.setAttribute('aria-label', toggleLabel());
+    head.title = unassigned ? label : `${key} · ${toggleLabel()}`;
+  });
   row.append(head);
-  li.append(row);
-  if (entries.length) {
-    const sub = elem('ul', 'project-sessions');
-    sub.id = subId;
-    sub.hidden = collapsed;
-    for (const entry of entries) sub.append(renderHistoryItem(entry));
-    li.append(sub);
+  if (!unassigned) {
+    const add = elem('button', 'ws-action ws-new');
+    add.type = 'button';
+    add.dataset.focusKey = `ws-new:${key}`;
+    add.setAttribute('aria-label', t('在 {name} 中新建会话', { name: label }));
+    add.title = t('在 {name} 中新建会话', { name: label });
+    add.append(icon('i-plus', 'ico'));
+    add.addEventListener('click', (event) => {
+      event.stopPropagation();
+      startNewSession(key);
+    });
+    const manage = elem('button', 'ws-action ws-more', '⋯');
+    manage.type = 'button';
+    manage.dataset.focusKey = `ws-more:${key}`;
+    manage.setAttribute('aria-label', t('工作空间操作'));
+    manage.title = t('工作空间操作');
+    manage.setAttribute('aria-haspopup', 'menu');
+    manage.setAttribute('aria-expanded', 'false');
+    manage.addEventListener('click', (event) => {
+      event.stopPropagation();
+      openWorkspaceMenu(manage, key);
+    });
+    row.append(add, manage);
   }
+  li.append(row);
+
+  const sub = elem('ul', 'project-sessions');
+  sub.id = subId;
+  sub.hidden = collapsed;
+  for (const entry of entries) sub.append(renderHistoryItem(entry));
+  li.append(sub);
   return li;
 }
 
-/** 按项目把话题装进各自的桶；每个项目各保留最近的 historyLimit 条，避免一个项目的旧会话被限流吞掉。 */
-function bucketThreads(threads, projects, limit) {
-  const byProject = new Map(projects.map((project) => [project.id, []]));
-  const unassigned = [];
-  for (const entry of threads) {
-    const projectId = entryProjectId(entry);
-    if (projectId && byProject.has(projectId)) byProject.get(projectId).push(entry);
-    else unassigned.push(entry);
-  }
-  let total = 0;
-  for (const [projectId, list] of byProject) {
-    const kept = list.slice(0, limit);
-    byProject.set(projectId, kept);
-    total += kept.length;
-  }
-  const keptUnassigned = unassigned.slice(0, limit);
-  total += keptUnassigned.length;
-  return { byProject, unassigned: keptUnassigned, total };
+/** 已归档会话：折叠区固定在列表底部，默认收起；可展开、取消归档或删除。 */
+function renderArchivedGroup(entries) {
+  const li = elem('li', 'archived-group');
+  const open = archivedOpen();
+  const head = elem('button', 'archived-head');
+  head.type = 'button';
+  head.dataset.focusKey = 'archived';
+  head.setAttribute('aria-controls', 'archived-sessions');
+  head.setAttribute('aria-expanded', String(open));
+  head.append(
+    icon('i-chevron', 'ico project-caret'),
+    icon('i-layers', 'ico project-icon'),
+    elem('span', 'project-name', t('已归档')),
+    elem('span', 'project-count', String(entries.length)),
+  );
+  const sub = elem('ul', 'archived-sessions');
+  sub.id = 'archived-sessions';
+  sub.hidden = !open;
+  for (const entry of entries) sub.append(renderHistoryItem(entry, { archived: true }));
+  head.addEventListener('click', () => {
+    const next = !archivedOpen();
+    prefs.set(ARCHIVED_OPEN_KEY, next ? '1' : '0');
+    sub.hidden = !next;
+    head.setAttribute('aria-expanded', String(next));
+  });
+  li.append(head, sub);
+  return li;
 }
 
-function renderHistoryTree(frag, tree, projects) {
-  frag.append(renderAllRunsRow(tree.total));
-  for (const project of projects) {
-    frag.append(renderProjectGroup(project, tree.byProject.get(project.id) || []));
+/** 把未归档话题按工作空间分桶；每个工作空间各保留最近的 historyLimit 条。 */
+function bucketThreads(threads, limit) {
+  const buckets = new Map();
+  let total = 0;
+  for (const entry of threads) {
+    const key = entryWorkspace(entry);
+    if (!buckets.has(key)) buckets.set(key, []);
+    const list = buckets.get(key);
+    if (list.length >= limit) continue;
+    list.push(entry);
+    total += 1;
   }
-  if (tree.unassigned.length) frag.append(renderProjectGroup(null, tree.unassigned));
+  const groups = [...buckets.entries()].map(([key, entries]) => ({ key, entries }));
+  // 「无归属会话」永远排在所有具体工作空间后面。
+  groups.sort((a, b) => (a.key === '' ? 1 : 0) - (b.key === '' ? 1 : 0));
+  return { groups, total };
 }
 
 function renderHistory() {
@@ -768,30 +1003,25 @@ function renderHistory() {
       entry.runs.some((run) => normalizeModeId(run.mode) === state.modeFilter),
     );
   }
-  const projects = Array.isArray(state.projects) ? state.projects : [];
   const limit = state.historyLimit || 12;
-  let tree = null;
-  let entries;
-  if (projects.length) {
-    tree = bucketThreads(threads, projects, limit);
-    entries = [...projects.flatMap((project) => tree.byProject.get(project.id) || []), ...tree.unassigned];
-  } else {
-    entries = threads.slice(0, limit);
-  }
+  const active = threads.filter((entry) => !entryArchived(entry));
+  const archived = threads.filter((entry) => entryArchived(entry)).slice(0, limit);
+  const tree = bucketThreads(active, limit);
+  const entries = [...tree.groups.flatMap((group) => group.entries), ...archived];
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
-  const sig = historySignature(entries, projects);
+  const sig = historySignature(entries, archived, tree.groups);
   if (sig === historySig) return;
   historySig = sig;
   const focusKey = focusedHistoryKey();
   const frag = document.createDocumentFragment();
-  if (!entries.length) {
-    frag.append(elem('li', 'history-empty', state.modeFilter ? t('没有这种类型的会话') : t('还没有会话')));
+  let seq = 0;
+  for (const group of tree.groups) {
+    frag.append(renderWorkspaceGroup(group.key, group.entries, ++seq));
   }
-  if (tree) {
-    renderHistoryTree(frag, tree, projects);
-  } else {
-    for (const entry of entries) frag.append(renderHistoryItem(entry));
+  if (archived.length) frag.append(renderArchivedGroup(archived));
+  if (!tree.total && !archived.length) {
+    frag.append(elem('li', 'history-empty', state.modeFilter ? t('没有这种类型的会话') : t('还没有会话')));
   }
   ui.historyList.replaceChildren(frag);
   restoreHistoryFocus(focusKey);
@@ -863,9 +1093,8 @@ function syncRunControls() {
   const active = isRunActive();
   ui.stopBtn.hidden = !active;
   ui.stopBtn.disabled = state.cancelPending;
-  // 侧栏那个「新建会话」恒定占位，只按「有没有会话可清空」开关，
-  // 免得它一会儿出现一会儿消失，把下面的最近记录顶来顶去。
-  ui.newBtn.disabled = !state.run;
+  // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
+  if (ui.newBtn) ui.newBtn.disabled = false;
 
   const participants = state.run ? (state.run.steps?.length || 0) + (state.run.synthesis ? 1 : 0) : 0;
   ui.boardBtn.hidden = participants === 0;
