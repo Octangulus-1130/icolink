@@ -1,6 +1,7 @@
 /* icolink · 使用指南（原帮助 + 快速开始）
-   蒙版虚化的分步教程：11 步讲页面与边界，第 3 步内嵌原快速开始的配置面板
-   （运行目录 / 执行者 / 安全边界 / 示例任务），不再保留独立的帮助与快速开始对话框。
+   蒙版虚化的分步教程：11 步讲页面与边界，最后一步内嵌原快速开始的配置面板
+   （工作目录 / 执行者 / 安全边界 / 示例任务），看完页面再准备第一次运行；
+   不再保留独立的帮助与快速开始对话框。
    每一步会框出讲到的那个位置（当前视图可见时），卡片贴着它换边；找不到目标就回退居中卡片。 */
 
 import { t } from '../../i18n.js';
@@ -88,14 +89,14 @@ function quickRoots() {
 const TOUR_TARGETS = {
   1: [],
   2: ['#session-setup', '#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  3: [],
-  4: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  5: ['.section-history', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
-  6: ['.wf-toolbar', '#nav-workflows', '#show-sidebar', '.nav-drawer-btn'],
-  7: ['.trg-head', '#nav-triggers', '#show-sidebar', '.nav-drawer-btn'],
+  3: ['#composer', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  4: ['.section-history', '#nav-sessions', '#show-sidebar', '.nav-drawer-btn'],
+  5: ['.wf-toolbar', '#nav-workflows', '#show-sidebar', '.nav-drawer-btn'],
+  6: ['.trg-head', '#nav-triggers', '#show-sidebar', '.nav-drawer-btn'],
+  7: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
   8: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
-  9: ['#open-settings', '#show-sidebar', '.nav-drawer-btn'],
-  10: ['#harness-list', '#session-setup', '#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  9: ['#harness-list', '#session-setup', '#open-settings', '#show-sidebar', '.nav-drawer-btn'],
+  10: [],
   11: [],
 };
 // 卡片优先贴在哪边：底部输入区放上面，页头工具条放下面，侧栏 / 品牌行 / 导航入口放右边。
@@ -429,7 +430,7 @@ function renderTourStep() {
   applyTourLayout();
 }
 
-/* ── 快速开始面板（指南第 3 步） ─────────────────────── */
+/* ── 快速开始面板（指南最后一步） ─────────────────────── */
 
 function quickStatus(item) {
   if (!item.detected) return { tone: 'off', text: t('未检测到') };
@@ -524,12 +525,12 @@ function renderQuickCwdNote() {
   const value = String(ui.tourCwd?.value || '').trim();
   const roots = quickRoots();
   if (!value) {
-    ui.tourCwdNote.textContent = t('留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。');
+    ui.tourCwdNote.textContent = t('留空表示沿用当前工作目录；之后可以在输入框左侧的目录按钮里随时更换。');
     return;
   }
   ui.tourCwdNote.textContent = roots.some((root) => insidePath(value, root))
-    ? t('在授权目录内，可以继续。')
-    : t('不在授权目录内：完成快速开始时会把它加入授权目录。');
+    ? t('将使用这个工作目录。')
+    : t('完成快速开始时会把这个目录设为工作目录。');
 }
 
 function resetQuickStep() {
@@ -545,7 +546,7 @@ function resetQuickStep() {
   updateQuickApplyLabel();
 }
 
-/** 把指南里的配置并进授权目录：已有或不需要追加时原样返回。 */
+/** 把指南里选的工作目录并入可用范围：已有或不需要追加时原样返回。 */
 function quickRootsWith(cwd, roots) {
   if (!cwd || roots.some((root) => insidePath(cwd, root))) {
     return { nextRoots: roots, tooMany: false };
@@ -576,7 +577,7 @@ async function finishQuick() {
   const roots = [...quickRoots()];
   const { nextRoots, tooMany } = quickRootsWith(cwd, roots);
   if (tooMany) {
-    ui.tourCwdNote.textContent = t('授权目录最多 8 个，先在「运行目录与授权目录」里删一个再添加。');
+    ui.tourCwdNote.textContent = t('最多保存 8 个工作目录，先在输入区左侧的「工作目录」里移除一个。');
     return false;
   }
   const patch = quickSettingsPatch(roots, nextRoots);
@@ -591,9 +592,16 @@ async function finishQuick() {
       state.settings = data.settings || state.settings;
     }
     const savedRoots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
-    if (cwd && !savedRoots.some((root) => insidePath(cwd, root))) {
+    const isNew = Boolean(cwd && !roots.some((root) => insidePath(cwd, root)));
+    const kept = roots.filter((root) => savedRoots.includes(root)).length;
+    const accepted =
+      !cwd ||
+      (!isNew
+        ? savedRoots.some((root) => insidePath(cwd, root))
+        : savedRoots.length > kept || savedRoots.some((root) => insidePath(cwd, root)));
+    if (!accepted) {
       // 服务端会丢掉不存在/过宽的目录：留在当前步说清楚，而不是假装保存成功。
-      ui.tourCwdNote.textContent = t('这个目录不存在或不在授权目录内，换一个再试。');
+      ui.tourCwdNote.textContent = t('这个目录不存在或不可用，换一个再试。');
       return false;
     }
     if (cwd) state.cwd = cwd;
@@ -684,8 +692,18 @@ function bindGuide() {
   ui.tourNext?.addEventListener('click', () => {
     tourState.step = Math.min(tourSteps().length, tourState.step + 1);
     renderTourStep();
+    // 翻到最后一步时「下一步」被隐藏，焦点不能掉到弹窗外面；把它交给该步的主按钮。
+    if (ui.tourNext?.hidden) ui.tourApply?.focus({ preventScroll: false });
   });
-  ui.tourDone?.addEventListener('click', closeGuide);
+  ui.tourDone?.addEventListener('click', () => {
+    // 最后一步就是「准备第一次运行」：底部的完成应走与面板主按钮相同的保存 / 填入流程，
+    // 而不是静默关窗把用户刚选的目录、沙箱与示例丢掉。
+    if (tourState.step === tourSteps().length && ui.tourApply) {
+      finishQuick().catch((error) => toast(errText(error), 'error'));
+      return;
+    }
+    closeGuide();
+  });
 
   ui.tourCwd?.addEventListener('input', renderQuickCwdNote);
   ui.tourDefaultCwd?.addEventListener('click', () => {

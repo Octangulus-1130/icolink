@@ -238,7 +238,7 @@ async function send() {
       title: t('以完全访问运行'),
       message: t('本次任务将以完全访问运行。'),
       detail: t(
-        'Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。',
+        'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。',
       ),
       confirmLabel: t('仍然运行'),
       danger: true,

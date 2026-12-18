@@ -86,7 +86,7 @@ export const CAPABILITIES = Object.freeze([
   {
     key: 'permissionModes',
     label: '权限档位可切换',
-    hint: '有工作区/完全访问这类权限开关',
+    hint: '有工作目录/完全访问这类权限开关',
     patterns: [/--permission-mode\b/i, /--dangerously-skip-permissions/i, /--sandbox\b/i],
   },
   {
@@ -97,7 +97,7 @@ export const CAPABILITIES = Object.freeze([
   },
   {
     key: 'extraDirs',
-    label: '可追加授权目录',
+    label: '可追加工作目录',
     hint: '单次任务里额外开一个目录的读写权限',
     patterns: [/--add-dir\b/i, /--additional-director/i],
   },

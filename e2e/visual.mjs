@@ -576,11 +576,10 @@ async function main() {
 
       await captureFormDialogs(page, scheme);
 
-      // 使用指南第 3 步：整合后的快速开始面板（宽屏与窄屏）。
+      // 使用指南最后一步：整合后的快速开始面板（宽屏与窄屏）。
       await page.keyboard.press('F1');
       await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-      await page.click('#tour-next');
-      await page.click('#tour-next');
+      for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
       await shoot(page, `${scheme}-help-quick`);
       await page.setViewportSize({ width: 390, height: 844 });
       await shoot(page, `${scheme}-help-quick-390`);
@@ -629,7 +628,7 @@ async function main() {
       await shoot(page, `light-help-spot-${width}`);
       await page.keyboard.press('Escape');
 
-      // 窄屏下的高密度表单弹窗（R2-36）：运行目录/授权目录与项目编辑。
+      // 窄屏下的高密度表单弹窗（R2-36）：工作目录与项目编辑。
       if (width !== 560) {
         await page.waitForTimeout(200);
         await page.evaluate(() => document.querySelector('#cwd-btn')?.click());
@@ -666,7 +665,7 @@ main().catch((error) => {
   process.exit(1);
 });
 
-/** 运行目录/授权目录弹窗与项目弹窗：字段最密的两个表单，单独验溢出与滚动。 */
+/** 工作目录弹窗与项目弹窗：字段最密的两个表单，单独验溢出与滚动。 */
 async function captureFormDialogs(page, scheme) {
   await ensureSidebar(page);
   await page.click('#nav-sessions');

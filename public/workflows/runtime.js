@@ -322,7 +322,7 @@ function previewFacts(summary) {
   if (summary.autoAssigned) {
     fact(t('自动分配'), t('{n} 个任务没有指定执行者，由编排层在候选里分配', { n: summary.autoAssigned }));
   }
-  if (summary.cwd) fact(t('运行目录'), summary.cwd);
+  if (summary.cwd) fact(t('工作目录'), summary.cwd);
   if (summary.projectId) fact(t('项目'), summary.projectId);
   fact(t('预算'), summary.budget ? t('已设置') : t('不限'));
   const sandbox = summary.sandbox;

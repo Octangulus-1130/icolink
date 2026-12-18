@@ -5,10 +5,18 @@
 
    边界：`state.settings` / `state.network` / `state.mcpClients` 是共享数据，
    主题与语言的落地（applyTheme / prefs）仍由主入口负责，这里只调用；
-   「本次工作目录」对话框管的是 workspaceRoots，与运行工作空间不是一回事。 */
+   「工作目录」对话框改的是全局工作目录（workspaceRoots 与当前 cwd 合并成一个概念），
+   与运行工作空间不是一回事。 */
 
 import { t } from '../../i18n.js';
-import { bindWorkspacePicker, fillWorkspaceForm, pathLines, setUpdateNote } from '../ui.js';
+import { setUpdateNote } from '../ui.js';
+import {
+  bindWorkingDir,
+  closeWorkspaceDialog,
+  openWorkspaceDialog,
+  removeSavedWorkingDir,
+  saveWorkspace,
+} from './working-dir.js';
 import { openSheet, runOnceWithBusy } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { confirmReloadDiscard } from '../../unsaved.js';
@@ -22,6 +30,7 @@ import {
 export function createSettingsController(ctx) {
   // 范围选择器是这块自己的 UI 状态；复制一份依赖，避免污染调用方对象。
   const local = { ...ctx, scopePicker: { kind: '', selected: new Set(), wildcard: false }, mcpSeq: 0 };
+  local.removeSavedWorkingDir = (root, button) => removeSavedWorkingDir(local, root, button);
   return {
     open: () => openSettings(local),
     openWorkspace: () => openWorkspaceDialog(local),
@@ -782,57 +791,9 @@ async function applyUpdateNow(ctx) {
   }
 }
 
-/* ── 工作目录：只负责目录，不掺别的设置 ─────────────────── */
-
-function openWorkspaceDialog(ctx) {
-  const { ui, showSheet } = ctx;
-  fillWorkspaceForm(ctx);
-  showSheet(ui.workspaceDialog);
-  ui.wsCwd.focus();
-  ui.wsCwd.select();
-}
-
-function closeWorkspaceDialog(ctx) {
-  const { ui, hideSheet } = ctx;
-  hideSheet(ui.workspaceDialog);
-}
-
-async function saveWorkspace(ctx) {
-  const { request, state, ui, prefs, notify, errorText, insidePath, refreshComposer, cwdKey } = ctx;
-  // Enter 处理器会直接调过来，按钮的 disabled 拦不住它（R2-07）。
-  if (ui.wsSave.disabled) return;
-  const wanted = ui.wsCwd.value.trim();
-  const roots = pathLines(ui.wsRoots.value).slice(0, 8);
-  ui.wsSave.disabled = true;
-  ui.wsNote.textContent = '';
-  for (const field of [ui.wsCwd, ui.wsRoots]) field?.removeAttribute('aria-invalid');
-  try {
-    const data = await request('/api/settings', { method: 'PATCH', body: { workspaceRoots: roots } });
-    state.settings = data.settings;
-    const savedRoots = data.settings.workspaceRoots || [];
-    if (wanted && savedRoots.some((root) => insidePath(wanted, root))) state.cwd = wanted;
-    else state.cwd = savedRoots[0] || '';
-    prefs.set(cwdKey, state.cwd);
-    refreshComposer();
-    closeWorkspaceDialog(ctx);
-
-    const dropped = roots.length - savedRoots.length;
-    if (dropped > 0) notify(t('{n} 个目录不存在，已忽略。', { n: dropped }), 'error');
-    else if (wanted && state.cwd !== wanted)
-      notify(t('这个运行目录不在授权目录内，已改用授权目录里的第一项。'), 'error');
-  } catch (error) {
-    if (error.code !== 'unauthorized') {
-      ui.wsNote.textContent = errorText(error);
-      for (const field of [ui.wsCwd, ui.wsRoots]) field?.setAttribute('aria-invalid', 'true');
-    }
-  } finally {
-    ui.wsSave.disabled = false;
-  }
-}
-
 function bind(ctx) {
   const { ui } = ctx;
-  ui.cwdBtn.addEventListener('click', () => openWorkspaceDialog(ctx));
+  bindWorkingDir(ctx);
   ui.openSettings.addEventListener('click', () => openSettings(ctx));
 
   /* 设置页的搜索、高级开关、分类导航与 Harness 入口 */
@@ -908,22 +869,4 @@ function bind(ctx) {
   /* 更新 */
   ui.checkUpdate.addEventListener('click', () => checkUpdates(ctx));
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow(ctx));
-
-  /* 工作目录 */
-  ui.wsSave.addEventListener('click', () => saveWorkspace(ctx));
-  ui.workspaceForm?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    saveWorkspace(ctx);
-  });
-  ui.workspaceDialog
-    .querySelector('.icon-btn[data-close]')
-    ?.addEventListener('click', () => closeWorkspaceDialog(ctx));
-  // 只有单行「运行目录」按 Enter 才提交；「授权目录」是多行文本，Enter 必须留给
-  // 换行（过去整张表单被顺手保存关闭，多目录几乎无法逐行录入）。输入法选词回车不算。
-  ui.wsCwd?.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    saveWorkspace(ctx);
-  });
-  bindWorkspacePicker(ctx);
 }

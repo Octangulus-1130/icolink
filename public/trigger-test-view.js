@@ -48,7 +48,7 @@ function planFactsView(plan) {
   fact(t('任务'), String(plan.tasks?.length || 0));
   fact(t('模式'), plan.mode || t('未指定'));
   fact(t('候选执行者'), (plan.harnessIds || []).join('、') || t('未指定'));
-  fact(t('运行目录'), plan.cwd || t('未指定'));
+  fact(t('工作目录'), plan.cwd || t('未指定'));
   fact(t('预算'), plan.budget ? t('已设置') : t('不限'));
   if (plan.sandbox) fact(t('实际隔离'), sandboxFact(plan.sandbox));
   return facts;

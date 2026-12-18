@@ -3884,6 +3884,39 @@ select option:disabled {
   outline-offset: 1px;
 }
 
+/* 工作目录弹窗：已保存的工作目录可移除，避免选错目录后无法收回授权。 */
+.ws-saved {
+  margin-top: 12px;
+}
+.ws-saved[hidden] {
+  display: none;
+}
+.ws-saved-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.ws-saved-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.ws-saved-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--text-xs)/1.4 var(--font-mono);
+  color: var(--content-2);
+}
+
 /* ── 共享工作空间（P-308） ─────────────────────────────── */
 .ws-stats {
   padding: 8px 10px;

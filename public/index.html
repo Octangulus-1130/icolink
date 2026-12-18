@@ -1061,8 +1061,8 @@
                         id="trg-paths"
                         aria-labelledby="trg-paths-label"
                         rows="2"
-                        data-i18n-placeholder="一行一个：src/、package.json（相对运行目录）"
-                        placeholder="一行一个：src/、package.json（相对运行目录）"
+                        data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）"
+                        placeholder="一行一个：src/、package.json（相对工作目录）"
                       ></textarea>
                       <label class="trg-check-inline">
                         <input type="checkbox" id="trg-recursive" checked />
@@ -1297,8 +1297,8 @@
                     id="trg-wiz-paths"
                     aria-labelledby="trg-wiz-paths-label"
                     rows="2"
-                    data-i18n-placeholder="一行一个：src/、package.json（相对运行目录）"
-                    placeholder="一行一个：src/、package.json（相对运行目录）"
+                    data-i18n-placeholder="一行一个：src/、package.json（相对工作目录）"
+                    placeholder="一行一个：src/、package.json（相对工作目录）"
                   ></textarea>
                   <label class="trg-check-inline">
                     <input type="checkbox" id="trg-wiz-recursive" checked />
@@ -1555,11 +1555,11 @@
                   <dd data-i18n="本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。">
                     本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。
                   </dd>
-                  <dt data-i18n="运行目录">运行目录</dt>
+                  <dt data-i18n="工作目录">工作目录</dt>
                   <dd
-                    data-i18n="这一次 Agent 真正读写的位置。授权目录是它不能越过的边界；白名单不是操作系统隔离。"
+                    data-i18n="这一次 Agent 真正读写的位置，也是它被允许工作的范围；白名单不是操作系统隔离。"
                   >
-                    这一次 Agent 真正读写的位置。授权目录是它不能越过的边界；白名单不是操作系统隔离。
+                    这一次 Agent 真正读写的位置，也是它被允许工作的范围；白名单不是操作系统隔离。
                   </dd>
                   <dt data-i18n="协作模式">协作模式</dt>
                   <dd data-i18n="广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。">
@@ -1578,112 +1578,6 @@
                 </ul>
               </section>
               <section class="tour-step" data-tour-step="3" hidden>
-                <p class="tour-kicker" data-i18n="快速开始">快速开始</p>
-                <h3 data-i18n="准备第一次运行">准备第一次运行</h3>
-                <p
-                  class="tour-lead"
-                  data-i18n="在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。"
-                >
-                  在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。
-                </p>
-                <div class="tour-setup">
-                  <label class="field">
-                    <span data-i18n="运行目录">运行目录</span>
-                    <span class="field-with-pick">
-                      <input
-                        id="tour-cwd"
-                        type="text"
-                        spellcheck="false"
-                        placeholder="例如 D:/Projects/MyProject"
-                        data-i18n-placeholder="例如 D:/Projects/MyProject"
-                      />
-                      <button
-                        class="btn btn-quiet btn-sm"
-                        id="tour-pick-cwd"
-                        type="button"
-                        hidden
-                        data-i18n="选择目录…"
-                      >
-                        选择目录…
-                      </button>
-                      <button
-                        class="btn btn-quiet btn-sm"
-                        id="tour-default-cwd"
-                        type="button"
-                        data-i18n="用默认目录"
-                      >
-                        用默认目录
-                      </button>
-                    </span>
-                    <small class="field-note" id="tour-cwd-note" aria-live="polite"></small>
-                  </label>
-                  <p
-                    class="tour-setup-note"
-                    data-i18n="运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。"
-                  >
-                    运行目录是 Agent
-                    真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。
-                  </p>
-                  <div class="tour-setup-block">
-                    <p class="tour-subhead" data-i18n="确认执行者">确认执行者</p>
-                    <ul class="onboard-harness-list" id="tour-harness-list"></ul>
-                    <p class="field-note" id="tour-harness-note"></p>
-                    <button
-                      class="btn btn-quiet btn-sm"
-                      id="tour-redetect"
-                      type="button"
-                      data-i18n="重新检测"
-                    >
-                      重新检测
-                    </button>
-                  </div>
-                  <div class="tour-setup-block">
-                    <p class="tour-subhead" data-i18n="了解安全边界">了解安全边界</p>
-                    <p
-                      class="tour-setup-note"
-                      data-i18n="授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。"
-                    >
-                      授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI
-                      仍继承当前用户的文件权限。
-                    </p>
-                    <div class="wiz-cards onboard-sandbox" id="tour-sandbox">
-                      <label class="wiz-card">
-                        <input type="radio" name="tour-sandbox" value="off" checked />
-                        <strong data-i18n="不隔离（默认）">不隔离（默认）</strong>
-                        <small data-i18n="只限制运行目录；CLI 继承当前用户权限。"
-                          >只限制运行目录；CLI 继承当前用户权限。</small
-                        >
-                      </label>
-                      <label class="wiz-card">
-                        <input type="radio" name="tour-sandbox" value="prefer" />
-                        <strong data-i18n="优先隔离">优先隔离</strong>
-                        <small data-i18n="有系统级机制就启用；没有就说明原因后按未隔离运行。"
-                          >有系统级机制就启用；没有就说明原因后按未隔离运行。</small
-                        >
-                      </label>
-                      <label class="wiz-card">
-                        <input type="radio" name="tour-sandbox" value="required" />
-                        <strong data-i18n="强制隔离">强制隔离</strong>
-                        <small data-i18n="本机做不到就拒绝启动，不静默降级。"
-                          >本机做不到就拒绝启动，不静默降级。</small
-                        >
-                      </label>
-                    </div>
-                    <p class="field-note" id="tour-sandbox-note"></p>
-                  </div>
-                  <div class="tour-setup-block">
-                    <p class="tour-subhead" data-i18n="跑第一个任务">跑第一个任务</p>
-                    <div class="onboard-samples" id="tour-samples"></div>
-                  </div>
-                  <p class="field-note" id="tour-note" aria-live="polite"></p>
-                  <div class="tour-step-actions">
-                    <button class="btn btn-primary" id="tour-apply" type="button" data-i18n="完成并填入任务">
-                      完成并填入任务
-                    </button>
-                  </div>
-                </div>
-              </section>
-              <section class="tour-step" data-tour-step="4" hidden>
                 <p class="tour-kicker" data-i18n="会话">会话</p>
                 <h3 data-i18n="发起协作">发起协作</h3>
                 <ul class="tour-list">
@@ -1697,9 +1591,9 @@
                     Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。
                   </li>
                   <li
-                    data-i18n="在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。"
+                    data-i18n="在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次工作目录。"
                   >
-                    在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。
+                    在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次工作目录。
                   </li>
                   <li
                     data-i18n="点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。"
@@ -1719,7 +1613,7 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="5" hidden>
+              <section class="tour-step" data-tour-step="4" hidden>
                 <p class="tour-kicker" data-i18n="项目">项目</p>
                 <h3 data-i18n="项目、统计与审计">项目、统计与审计</h3>
                 <ul class="tour-list">
@@ -1737,19 +1631,19 @@
                     统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。
                   </li>
                   <li
-                    data-i18n="审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。"
+                    data-i18n="审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作目录做了掩码。"
                   >
-                    审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。
+                    审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作目录做了掩码。
                   </li>
                   <li
-                    data-i18n="使用指南第 3 步「准备第一次运行」可以配好运行目录、确认执行者、选择安全边界并挑一个示例任务，不需要另开快速开始窗口。"
+                    data-i18n="使用指南（左上角问号或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。"
                   >
-                    第一次使用时的「快速开始」会带你选运行目录、确认执行者、了解目录边界并选一个示例任务；之后可以在
-                    设置 → 关于 里重新打开。
+                    使用指南（左上角问号或
+                    F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="6" hidden>
+              <section class="tour-step" data-tour-step="5" hidden>
                 <p class="tour-kicker" data-i18n="工作流">工作流</p>
                 <h3 data-i18n="画布与模板">画布与模板</h3>
                 <ul class="tour-list">
@@ -1791,7 +1685,7 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="7" hidden>
+              <section class="tour-step" data-tour-step="6" hidden>
                 <p class="tour-kicker" data-i18n="触发器">触发器</p>
                 <h3 data-i18n="自动运行模板">自动运行模板</h3>
                 <ul class="tour-list">
@@ -1801,8 +1695,8 @@
                   <li data-i18n="最小 60 秒。桌面端在跑的时候才生效。">
                     最小 60 秒。桌面端在跑的时候才生效。
                   </li>
-                  <li data-i18n="相对路径按运行目录解析；默认递归子目录。">
-                    相对路径按运行目录解析；默认递归子目录。
+                  <li data-i18n="相对路径按工作目录解析；默认递归子目录。">
+                    相对路径按工作目录解析；默认递归子目录。
                   </li>
                   <li data-i18n="设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。">
                     设了之后，外部调用要带 x-icolink-trigger-secret 头。它不是权限边界。
@@ -1845,7 +1739,7 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="8" hidden>
+              <section class="tour-step" data-tour-step="7" hidden>
                 <p class="tour-kicker" data-i18n="设置">设置</p>
                 <h3 data-i18n="常规、运行与数据">常规、运行与数据</h3>
                 <ul class="tour-list">
@@ -1890,20 +1784,19 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="9" hidden>
+              <section class="tour-step" data-tour-step="8" hidden>
                 <p class="tour-kicker" data-i18n="权限">权限</p>
                 <h3 data-i18n="工作目录与隔离">工作目录与隔离</h3>
                 <ul class="tour-list">
                   <li
-                    data-i18n="运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。"
+                    data-i18n="工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。"
                   >
-                    运行目录是 Agent
-                    真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。
+                    工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。
                   </li>
                   <li
-                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。"
+                    data-i18n="打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。"
                   >
-                    打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。
+                    打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。
                   </li>
                   <li
                     data-i18n="沙箱是操作系统级的执行约束，不是 icolink 自己模拟的「只读」。能力由本机探测决定：Linux 用 bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。"
@@ -1912,9 +1805,10 @@
                     bwrap，macOS 用 sandbox-exec，Windows 没有系统级机制。
                   </li>
                   <li
-                    data-i18n="工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
+                    data-i18n="工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。"
                   >
-                    工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI
+                    工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的
+                    CLI
                     仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户
                     / 虚拟机。
                   </li>
@@ -1931,7 +1825,7 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="10" hidden>
+              <section class="tour-step" data-tour-step="9" hidden>
                 <p class="tour-kicker" data-i18n="扩展">扩展</p>
                 <h3 data-i18n="Harness、MCP 与网络">Harness、MCP 与网络</h3>
                 <ul class="tour-list">
@@ -1996,7 +1890,7 @@
                   </li>
                 </ul>
               </section>
-              <section class="tour-step" data-tour-step="11" hidden>
+              <section class="tour-step" data-tour-step="10" hidden>
                 <p class="tour-kicker" data-i18n="收尾">收尾</p>
                 <h3 data-i18n="快捷键与边界">快捷键与边界</h3>
                 <ul class="tour-list">
@@ -2011,9 +1905,9 @@
                     画布：Tab 到节点端口，Enter 开始连线，再选目标节点按 Enter。
                   </li>
                   <li
-                    data-i18n="授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。"
+                    data-i18n="工作目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。"
                   >
-                    授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent
+                    工作目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent
                     请用受限账户或虚拟机。
                   </li>
                   <li
@@ -2028,6 +1922,111 @@
                     icolink.ico，不单放卸载快捷方式）；便携版不写注册表、不建快捷方式。
                   </li>
                 </ul>
+              </section>
+              <section class="tour-step" data-tour-step="11" hidden>
+                <p class="tour-kicker" data-i18n="快速开始">快速开始</p>
+                <h3 data-i18n="准备第一次运行">准备第一次运行</h3>
+                <p
+                  class="tour-lead"
+                  data-i18n="在这里一次配好工作目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。"
+                >
+                  在这里一次配好工作目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。
+                </p>
+                <div class="tour-setup">
+                  <label class="field">
+                    <span data-i18n="工作目录">工作目录</span>
+                    <span class="field-with-pick">
+                      <input
+                        id="tour-cwd"
+                        type="text"
+                        spellcheck="false"
+                        placeholder="例如 D:/Projects/MyProject"
+                        data-i18n-placeholder="例如 D:/Projects/MyProject"
+                      />
+                      <button
+                        class="btn btn-quiet btn-sm"
+                        id="tour-pick-cwd"
+                        type="button"
+                        hidden
+                        data-i18n="选择目录…"
+                      >
+                        选择目录…
+                      </button>
+                      <button
+                        class="btn btn-quiet btn-sm"
+                        id="tour-default-cwd"
+                        type="button"
+                        data-i18n="用默认目录"
+                      >
+                        用默认目录
+                      </button>
+                    </span>
+                    <small class="field-note" id="tour-cwd-note" aria-live="polite"></small>
+                  </label>
+                  <p
+                    class="tour-setup-note"
+                    data-i18n="工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。"
+                  >
+                    工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。
+                  </p>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="确认执行者">确认执行者</p>
+                    <ul class="onboard-harness-list" id="tour-harness-list"></ul>
+                    <p class="field-note" id="tour-harness-note"></p>
+                    <button
+                      class="btn btn-quiet btn-sm"
+                      id="tour-redetect"
+                      type="button"
+                      data-i18n="重新检测"
+                    >
+                      重新检测
+                    </button>
+                  </div>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="了解安全边界">了解安全边界</p>
+                    <p
+                      class="tour-setup-note"
+                      data-i18n="工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。"
+                    >
+                      工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI
+                      仍继承当前用户的文件权限。
+                    </p>
+                    <div class="wiz-cards onboard-sandbox" id="tour-sandbox">
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="off" checked />
+                        <strong data-i18n="不隔离（默认）">不隔离（默认）</strong>
+                        <small data-i18n="只限制工作目录；CLI 继承当前用户权限。"
+                          >只限制工作目录；CLI 继承当前用户权限。</small
+                        >
+                      </label>
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="prefer" />
+                        <strong data-i18n="优先隔离">优先隔离</strong>
+                        <small data-i18n="有系统级机制就启用；没有就说明原因后按未隔离运行。"
+                          >有系统级机制就启用；没有就说明原因后按未隔离运行。</small
+                        >
+                      </label>
+                      <label class="wiz-card">
+                        <input type="radio" name="tour-sandbox" value="required" />
+                        <strong data-i18n="强制隔离">强制隔离</strong>
+                        <small data-i18n="本机做不到就拒绝启动，不静默降级。"
+                          >本机做不到就拒绝启动，不静默降级。</small
+                        >
+                      </label>
+                    </div>
+                    <p class="field-note" id="tour-sandbox-note"></p>
+                  </div>
+                  <div class="tour-setup-block">
+                    <p class="tour-subhead" data-i18n="跑第一个任务">跑第一个任务</p>
+                    <div class="onboard-samples" id="tour-samples"></div>
+                  </div>
+                  <p class="field-note" id="tour-note" aria-live="polite"></p>
+                  <div class="tour-step-actions">
+                    <button class="btn btn-primary" id="tour-apply" type="button" data-i18n="完成并填入任务">
+                      完成并填入任务
+                    </button>
+                  </div>
+                </div>
               </section>
             </div>
             <footer class="tour-foot">
@@ -2101,8 +2100,8 @@
                 class="check check-warn"
                 id="full-access-field"
                 hidden
-                title="只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次"
-                data-i18n-title="只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次"
+                title="只对本次任务生效：允许 Harness 在工作目录之外读写；发送前会再确认一次"
+                data-i18n-title="只对本次任务生效：允许 Harness 在工作目录之外读写；发送前会再确认一次"
               >
                 <input type="checkbox" id="full-access-toggle" />
                 <span data-i18n="本次完全访问">本次完全访问</span>
@@ -2110,7 +2109,7 @@
             </div>
             <div class="composer-bar">
               <div class="composer-left">
-                <button class="pill" id="cwd-btn" type="button" title="运行目录" data-i18n-title="运行目录">
+                <button class="pill" id="cwd-btn" type="button" title="工作目录" data-i18n-title="工作目录">
                   <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg>
                   <span id="cwd-label">…</span>
                 </button>
@@ -3456,7 +3455,7 @@
               </div>
               <div class="field-row">
                 <label class="field">
-                  <span data-i18n="授权目录">授权目录</span>
+                  <span data-i18n="允许的工作目录">允许的工作目录</span>
                   <textarea
                     id="mcp-client-workspace-roots"
                     rows="2"
@@ -3833,7 +3832,7 @@
       <form method="dialog" class="sheet-inner" id="workspace-form">
         <header class="sheet-head">
           <div class="sheet-head-text">
-            <h2 id="workspace-title" data-i18n="运行目录与授权目录">运行目录与授权目录</h2>
+            <h2 id="workspace-title" data-i18n="工作目录">工作目录</h2>
           </div>
           <button
             class="icon-btn"
@@ -3849,15 +3848,15 @@
         </header>
         <div class="sheet-body">
           <label class="field">
-            <span data-i18n="运行目录">运行目录</span>
+            <span data-i18n="工作目录">工作目录</span>
             <span class="field-with-pick">
               <input
                 type="text"
                 id="ws-cwd"
-                aria-describedby="ws-note"
+                aria-describedby="ws-cwd-note ws-note"
                 spellcheck="false"
-                placeholder="必须在授权目录内"
-                data-i18n-placeholder="必须在授权目录内"
+                placeholder="例如 D:/Projects/MyProject"
+                data-i18n-placeholder="例如 D:/Projects/MyProject"
               />
               <button
                 class="btn btn-quiet btn-sm"
@@ -3871,21 +3870,10 @@
             </span>
             <small class="field-note" id="ws-cwd-note"></small>
           </label>
-          <label class="field">
-            <span data-i18n="授权目录（每行一个）">授权目录（每行一个）</span>
-            <textarea id="ws-roots" rows="3" spellcheck="false" aria-describedby="ws-note"></textarea>
-            <span class="field-with-pick">
-              <button
-                class="btn btn-quiet btn-sm"
-                id="ws-roots-pick"
-                type="button"
-                hidden
-                data-i18n="添加目录…"
-              >
-                添加目录…
-              </button>
-            </span>
-          </label>
+          <div class="ws-saved" id="ws-saved" hidden>
+            <span class="field-note" data-i18n="已保存的工作目录">已保存的工作目录</span>
+            <ul class="ws-saved-list" id="ws-saved-list"></ul>
+          </div>
         </div>
         <footer class="sheet-foot">
           <p class="field-note" id="ws-note" aria-live="polite" aria-atomic="true"></p>

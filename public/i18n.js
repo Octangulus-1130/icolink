@@ -46,7 +46,6 @@ const EN = {
   总任务: 'Total tasks',
   '{m} 分钟': '{m} min',
   '{n} 个执行者': '{n} harness(es)',
-  '{n} 个根目录': '{n} root folder(s)',
   '{n} 条提醒': '{n} warning(s)',
   '优先 · {mechanism}': 'Prefer · {mechanism}',
   '优先 · 本机不可用': 'Prefer · unavailable here',
@@ -56,22 +55,22 @@ const EN = {
   禁止: 'Denied',
   是: 'Yes',
   否: 'No',
-  工作区限制: 'Workspace restriction',
+  工作目录: 'Working directory',
   系统级沙箱: 'OS sandbox',
   网络访问: 'Network',
   最大并发: 'Max concurrency',
   未设置上限: 'No limit set',
   未选执行者: 'No harness selected',
   '沙箱未启用，不受控': 'Sandbox off; unrestricted',
-  '本次勾选了完全访问：会绕过工作区限制与沙箱，跑完即失效。':
-    'Full access is enabled for this run: workspace limits and the sandbox are bypassed, and it expires when the run ends.',
+  '本次勾选了完全访问：会绕过工作目录范围与沙箱，跑完即失效。':
+    'Full access is enabled for this run: working-directory limits and the sandbox are bypassed, and it expires when the run ends.',
   '设置要求强制沙箱，但本机没有可用机制：启动会被拒绝，而不是裸跑。':
     'The sandbox is required, but this machine has no usable mechanism: the run will be refused rather than started unisolated.',
   '设置优先沙箱，但本机没有可用机制：这次会按未隔离运行。':
     'The sandbox is preferred, but this machine has no usable mechanism: this run will proceed unisolated.',
   '这些执行者未检测到：{list}': 'These harnesses were not detected: {list}',
-  '还没有设置运行目录：发送前会要求选择。':
-    "No run directory yet: you'll be asked to choose one before sending.",
+  '还没有设置工作目录：发送前会要求选择。':
+    "No working directory yet: you'll be asked to choose one before sending.",
   '这是临时故障，可以稍后重试。': 'This looks transient; retry later.',
   '这类失败通常不会自己恢复，先按下面的技术详情修配置再重试。':
     'This usually does not recover by itself; fix the configuration from the technical details before retrying.',
@@ -141,7 +140,7 @@ const EN = {
   未做文本抽取: 'No text extraction',
   没有可信正文: 'No reliable text',
   超出解析预算: 'Over the parsing budget',
-  不在运行目录: 'Outside the run directory',
+  不在工作目录: 'Outside the working directory',
   未知状态: 'Unknown status',
   // 「解析失败」「文件已不在」已有词条，直接复用，别在这里重复定义。
   '只显示前 {n} 字。': 'Showing the first {n} characters.',
@@ -255,8 +254,7 @@ const EN = {
   '描述任务。': 'Describe the task.',
   汇总者: 'Summarizer',
   自动: 'Auto',
-  选择运行目录: 'Choose a run directory',
-  选择目录: 'Choose folder',
+  选择工作目录: 'Choose working directory',
   结束后汇总: 'Summarize at the end',
   完全访问: 'Full access',
   新会话默认: 'New sessions',
@@ -400,8 +398,8 @@ const EN = {
   '单步超时（秒）': 'Step timeout (s)',
   透传环境变量: 'Extra environment variables',
   允许为单次任务开启: 'Allow per-task opt-in',
-  '打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作区。':
-    'Turn this on to show the “Full access for this task” switch in the composer. Every task still needs its own tick and confirmation. Turning it off leaves running tasks alone; new runs can only use the workspace.',
+  '打开后，输入区才会出现「本次完全访问」开关；每次任务仍要单独勾选并确认。关掉它，进行中的运行不受影响，新的运行一律只能用工作目录。':
+    'Turn this on to show the “Full access for this task” switch in the composer. Every task still needs its own tick and confirmation. Turning it off leaves running tasks alone; new runs can only use the working directories.',
   崩溃后自动恢复: 'Resume after a crash',
   打开后自动续跑可安全恢复的运行: 'Continue safely recoverable runs automatically',
   '只处理「可以安全自动恢复」的那一类：崩溃瞬间没有节点在跑。当时有节点在跑、或已有失败节点的运行仍要人工确认，不会自己开跑。只对常驻服务生效；命令行里的 recover 始终是只读巡检。':
@@ -413,8 +411,8 @@ const EN = {
   清除这条记录: 'Clear this record',
   '已清除旧版透传记录。': 'Legacy passthrough record cleared.',
   本次完全访问: 'Full access for this task',
-  '只对本次任务生效：允许 Harness 在工作区之外读写；发送前会再确认一次':
-    'Applies to this task only: lets harnesses read and write outside the workspace. You will be asked to confirm again before sending.',
+  '只对本次任务生效：允许 Harness 在工作目录之外读写；发送前会再确认一次':
+    'Applies to this task only: lets harnesses read and write outside the working directory. You will be asked to confirm again before sending.',
   '默认走标准输入：指令不进命令行，同机其他用户看不到，也不用担心引号或换行。只有这个 CLI 明确不读 stdin 时才选命令行参数。':
     'Standard input is the default: the instruction never enters the command line, other local users cannot see it, and quotes or newlines are not a concern. Choose command argument only when this CLI does not read stdin.',
   '命令行参数模式下，指令会出现在进程列表里，同机其他用户可能看到；特殊字符也更容易被 CLI 误解析。':
@@ -484,8 +482,8 @@ const EN = {
   '正在上传 {name}…': 'Uploading {name}…',
   '切换项目后已清空旧项目的附件（{n} 个）。':
     'Switched project; cleared {n} attachment(s) from the previous project.',
-  '项目或运行目录在传输期间已切换，这次上传没有加入当前会话。':
-    'The project or run directory changed during the upload, so it was not added to this session.',
+  '项目或工作目录在传输期间已切换，这次上传没有加入当前会话。':
+    'The project or working directory changed during the upload, so it was not added to this session.',
   '有 {n} 个文件没有上传：{why}': '{n} files were not uploaded: {why}',
   '有 {n} 个文件没有上传。': '{n} files were not uploaded.',
   '超出数量上限 {n} 个': '{n} exceeded the count limit',
@@ -542,10 +540,10 @@ const EN = {
   非交互下调工具: 'Tools in non-interactive mode',
   '能读写文件、执行命令，而不只是对话': 'Can read and write files and run commands, not just chat',
   权限档位可切换: 'Switchable permission modes',
-  '有工作区/完全访问这类权限开关': 'Has workspace / full-access permission switches',
+  '有工作目录/完全访问这类权限开关': 'Has working-directory / full-access permission switches',
   会话可恢复: 'Resumable sessions',
   '能接着上一次会话继续，而不是每次从零开始': 'Can continue a previous session instead of starting over',
-  可追加授权目录: 'Extra writable directories',
+  可追加工作目录: 'Extra writable directories',
   单次任务里额外开一个目录的读写权限: 'Can grant one extra directory per run',
   '可挂 MCP': 'MCP support',
   '能加载 MCP server 扩展工具': 'Can load MCP servers for extra tools',
@@ -626,11 +624,20 @@ const EN = {
   /* ── 工作空间 ───────────────────────────────────────── */
   运行工作空间: 'Run workspace',
 
-  必须在授权目录内: 'Must be inside an allowed directory',
-  '授权目录（每行一个）': 'Allowed directories (one per line)',
   '{n} 个目录不存在，已忽略。': 'Folders not found (ignored): {n}.',
-  '这个运行目录不在授权目录内，已改用授权目录里的第一项。':
-    'That run directory is outside the allowed directories; switched to the first allowed directory.',
+  '留空会沿用当前工作目录。': 'Leave empty to keep the current working directory.',
+  '保存后切换到该工作目录。': 'Saving switches to this working directory.',
+  '保存后会把这个目录设为工作目录。': 'Saving sets this folder as the working directory.',
+  '最多保存 8 个工作目录，先在下方移除一个。':
+    'Up to 8 working directories can be saved; remove one below first.',
+  '最多保存 8 个工作目录，先在输入区左侧的「工作目录」里移除一个。':
+    'Up to 8 working directories can be saved; remove one in the Working directory dialog first.',
+  '这个工作目录不存在或不可用，请换一个。':
+    'That working directory does not exist or cannot be used; try another.',
+  已保存的工作目录: 'Saved working directories',
+  '至少保留一个工作目录。': 'Keep at least one working directory.',
+  '移除工作目录：{path}': 'Remove working directory: {path}',
+  '已移除工作目录。': 'Working directory removed.',
 
   /* ── 启动与错误 ─────────────────────────────────────── */
   启动信息缺失: 'Launch info missing',
@@ -744,7 +751,6 @@ const EN = {
   '项目之间不共享文件与历史。': 'Projects do not share files or history.',
   '给这个项目一个独立的项目目录和默认执行者。':
     'Give this project its own project directory and default harnesses.',
-  运行目录: 'Run directory',
   项目文件范围: 'Project file scope',
   '默认 Harness': 'Default harnesses',
   默认协作模式: 'Default mode',
@@ -834,8 +840,8 @@ const EN = {
   今天: 'Today',
   关键词: 'Keyword',
   在已脱敏的字段里找: 'Search redacted fields',
-  '审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与授权目录做了掩码。':
-    'Audit stores summaries only: instructions, outputs and command arguments never reach disk, and paths are masked against your home folder and workspace roots.',
+  '审计只记摘要：指令正文、输出内容与命令行参数都不落盘，路径按家目录与工作目录做了掩码。':
+    'Audit stores summaries only: instructions, outputs and command arguments never reach disk, and paths are masked against your home folder and working directories.',
   加载更多: 'Load more',
   '导出 jsonl': 'Export jsonl',
   '正在读取审计…': 'Reading the audit log…',
@@ -990,11 +996,11 @@ const EN = {
   每多少秒: 'Every (seconds)',
   '最小 60 秒。桌面端在跑的时候才生效。': 'Minimum 60 seconds. Only active while the desktop app is running.',
   监听路径: 'Paths to watch',
-  '一行一个：src/、package.json（相对运行目录）':
-    'One per line: src/, package.json (relative to the run directory)',
+  '一行一个：src/、package.json（相对工作目录）':
+    'One per line: src/, package.json (relative to the working directory)',
   '去抖（秒）': 'Debounce (seconds)',
-  '相对路径按运行目录解析；默认递归子目录。':
-    'Relative paths resolve against the run directory; subdirectories are included by default.',
+  '相对路径按工作目录解析；默认递归子目录。':
+    'Relative paths resolve against the working directory; subdirectories are included by default.',
   递归监听子目录: 'Watch subfolders recursively',
   '已设置口令；留空表示保持不变。': 'A secret is set; leave blank to keep it.',
   '保存后会清除口令。': 'The secret will be cleared when you save.',
@@ -1132,8 +1138,8 @@ const EN = {
   删除客户端: 'Delete client',
   以完全访问运行: 'Run with full access',
   '本次任务将以完全访问运行。': 'This run will use full access.',
-  'Harness 可以读写工作区之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。':
-    "Harnesses can read and write any file outside the workspace, effectively handing this machine's file permissions to the model; applies only to this run.",
+  'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。':
+    "Harnesses can read and write any file outside the working directory, effectively handing this machine's file permissions to the model; applies only to this run.",
   仍然运行: 'Run anyway',
   '下游会重新执行，可能重复写入文件；已完成的上游会直接复用。':
     'Downstream tasks run again and may write the same files twice; completed upstream tasks are reused as-is.',
@@ -1208,7 +1214,7 @@ const EN = {
   '检查的任务：{name}': 'Checks task: {name}',
   '还没有连接上游任务：从上游任务拉一条线到这个节点。':
     'No upstream task yet: drag a line from a task into this node.',
-  '一行一个，相对运行目录。': 'One per line, relative to the run directory.',
+  '一行一个，相对工作目录。': 'One per line, relative to the working directory.',
   验证者: 'Verifier',
   '验证者最好不是执行者本人。': 'The verifier should be someone other than the executor.',
   最多尝试次数: 'Max attempts',
@@ -1343,7 +1349,7 @@ const EN = {
   '允许的 Harness': 'Allowed harnesses',
   允许的项目: 'Allowed projects',
   动作: 'Actions',
-  授权目录: 'Allowed directories',
+  允许的工作目录: 'Allowed working directories',
   '每行一个；留空 = 跟随全局，不额外收窄': 'One per line; empty follows the global roots without narrowing',
   '配额：活跃任务': 'Concurrent runs',
   '留空 = 默认 8；0 = 不限': 'Empty = default 8; 0 = unlimited',
@@ -1363,8 +1369,8 @@ const EN = {
     'Each client is its own permission set: which harnesses, projects and actions it may use. The built-in default is read-only (lists and status only; no dispatch, cancel or budget changes). Create a named client for anything that runs tasks, starting from the least privilege.',
   '它只要求调用参数带 confirm: true，用来防误触；不是独立的人类审批通道。':
     'It only requires the call argument confirm: true to prevent accidental calls; it is not an independent human approval channel.',
-  '工作区白名单限制的是「运行目录」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。':
-    'The workspace allowlist restricts the run directory, not OS-level file access: with the sandbox off, the CLI inherits the current user’s permissions and can read anything that user can. For untrusted tasks, enable the sandbox or use a restricted account / VM.',
+  '工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问：沙箱关闭时，Agent 启动的 CLI 仍继承当前用户权限，原则上能读该用户可读的其它文件。处理不可信任务时请启用沙箱，或改用受限账户 / 虚拟机。':
+    'The working directory restricts where the agent starts, not OS-level file access: with the sandbox off, the CLI inherits the current user’s permissions and can read anything that user can. For untrusted tasks, enable the sandbox or use a restricted account / VM.',
   '需要 confirm: true': 'Require confirm: true',
   保存客户端: 'Save client',
   清空表单: 'Clear form',
@@ -1620,29 +1626,30 @@ const EN = {
 
   /* ── UI-06：首次使用向导 ─────────────────────────────── */
   '第一次用 icolink？': 'First time with icolink?',
-  '花一分钟：选运行目录、确认执行者、了解目录边界，再跑第一个任务。':
-    'A minute: pick a run directory, confirm harnesses, learn the boundaries, then run your first task.',
   开始快速开始: 'Start quick start',
   不再显示: "Don't show again",
   快速开始: 'Quick start',
   关闭快速开始: 'Close quick start',
   安全边界: 'Boundaries',
   第一个任务: 'First task',
-  '运行目录是 Agent 真正读写项目的位置；授权目录是它不能越过的边界。两者都不改变操作系统的文件权限。':
-    'The run directory is where the agent actually reads and writes the project; allowed directories are the boundary it cannot cross. Neither changes OS file permissions.',
+  '工作目录是 Agent 真正读写项目的位置，也是它被允许工作的范围；它不改变操作系统的文件权限。':
+    'The working directory is where the agent actually reads and writes the project and the scope it is allowed to work in; it does not change OS file permissions.',
   '例如 D:/Projects/MyProject': 'e.g. D:/Projects/MyProject',
   用默认目录: 'Use default folder',
-  '留空表示沿用当前运行目录；之后可以在输入框左侧的目录按钮里随时更换。':
-    'Leave empty to keep the current run directory; you can change it anytime from the directory button next to the composer.',
+  '留空表示沿用当前工作目录；之后可以在输入框左侧的目录按钮里随时更换。':
+    'Leave empty to keep the current working directory; you can change it anytime from the directory button next to the composer.',
+  '将使用这个工作目录。': 'This working directory will be used.',
+  '完成快速开始时会把这个目录设为工作目录。':
+    'Finishing quick start will set this folder as the working directory.',
   确认执行者: 'Confirm harnesses',
   'icolink 不内置模型：它调用你本机已经装好的 Agent CLI。至少有一个可用就能开始。':
     'icolink ships no model: it calls Agent CLIs already installed on this machine. One usable harness is enough to start.',
   了解安全边界: 'Understand the boundaries',
-  '授权目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。':
-    "Allowed directories limit where the agent starts, not file access at the OS level. With the sandbox off, CLIs still inherit the current user's file permissions.",
+  '工作目录限制的是「Agent 从哪里启动」，不是操作系统层面的文件访问。沙箱关闭时，CLI 仍继承当前用户的文件权限。':
+    "The working directory limits where the agent starts, not file access at the OS level. With the sandbox off, CLIs still inherit the current user's file permissions.",
   '不隔离（默认）': 'No isolation (default)',
-  '只限制运行目录；CLI 继承当前用户权限。':
-    'Only the run directory is limited; the CLI inherits your user permissions.',
+  '只限制工作目录；CLI 继承当前用户权限。':
+    'Only the working directory is limited; the CLI inherits your user permissions.',
   优先隔离: 'Prefer isolation',
   '有系统级机制就启用；没有就说明原因后按未隔离运行。':
     'Use OS isolation when available; otherwise explain why and run unisolated.',
@@ -1654,12 +1661,10 @@ const EN = {
     'Pick a sample; it will be placed in the prompt and only starts when you press Send. You can also skip running.',
   '跳过，直接开始': 'Skip and start',
   完成并填入任务: 'Finish and fill the task',
-  '重新看一遍运行目录、执行者与安全边界': 'Review the run directory, harnesses and boundaries again',
+  '重新看一遍工作目录、执行者与安全边界': 'Review the working directory, harnesses and boundaries again',
   重新打开: 'Reopen',
   '{n} 个可用。': '{n} usable.',
   '之后可以在设置 → 关于里重新打开快速开始。': 'You can reopen quick start later under Settings → About.',
-  '授权目录最多 8 个，先在「运行目录与授权目录」里删一个再添加。':
-    'Up to 8 allowed directories; remove one in "Run directory & allowed directories" first.',
   凭据不一致: 'Credential conflict',
   '已填入默认目录；不存在会退回白名单里的第一项。':
     'Filled the default folder; if it does not exist the first allowed folder is used.',
@@ -1675,8 +1680,7 @@ const EN = {
   '还没有可用执行者：可以先去 Harness 详情页登录，再回来重新检测；也可以跳过，之后再配。':
     'No usable harness yet: sign in from the harness details page, then come back and re-detect; or skip and configure later.',
   '还没有检测到任何执行者。': 'No harness detected yet.',
-  '这个目录不存在或不在授权目录内，换一个再试。':
-    'That directory does not exist or is outside the allowed directories; try another.',
+  '这个目录不存在或不可用，换一个再试。': 'That directory does not exist or cannot be used; try another.',
   先看看这个目录: 'Look around this folder',
   '让一个执行者读目录、总结项目；空目录就写一份 README。':
     'Have one agent read the folder and summarise the project; write a README if it is empty.',
@@ -1708,8 +1712,8 @@ const EN = {
   三个词: 'Three terms',
   '本机装好的 Agent CLI。icolink 不内置模型，只负责调度、权限与记录。':
     'An Agent CLI already installed on this machine. icolink ships no model; it handles orchestration, permissions and records.',
-  '这一次 Agent 真正读写的位置。授权目录是它不能越过的边界；白名单不是操作系统隔离。':
-    'Where this agent actually reads and writes. Allowed directories are the boundary it cannot cross; they are not OS isolation.',
+  '这一次 Agent 真正读写的位置，也是它被允许工作的范围；白名单不是操作系统隔离。':
+    'Where this agent actually reads and writes — also the scope it is allowed to work in; not OS isolation.',
   '广播、圆桌、接力、主管：决定一条指令怎么分给多个执行者。':
     'Broadcast, roundtable, relay, lead: how one instruction is split across several agents.',
   常见操作: 'Common tasks',
@@ -1724,8 +1728,8 @@ const EN = {
   'MCP：让其他 Agent 通过本机 MCP 调用 icolink；默认身份只读。':
     'MCP: let other agents call icolink over local MCP; the built-in identity is read-only.',
   边界: 'Boundaries',
-  '授权目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。':
-    "Allowed directories limit the start location, not file access; with the sandbox off, CLIs inherit the current user's permissions. For untrusted agents, use a restricted account or a VM.",
+  '工作目录限制的是启动位置，不是文件访问；沙箱关闭时 CLI 继承当前用户权限。不可信的 Agent 请用受限账户或虚拟机。':
+    "The working directory limits the start location, not file access; with the sandbox off, CLIs inherit the current user's permissions. For untrusted agents, use a restricted account or a VM.",
   重新打开快速开始: 'Reopen quick start',
   键盘: 'Keyboard',
   'Enter 发送，Shift + Enter 换行；Cmd/Ctrl + Enter 也可以发送。':
@@ -1773,20 +1777,10 @@ const EN = {
   打开恢复的运行: 'Open resumed run',
   '{label}失败：{reason}': '{label} failed: {reason}',
   '操作失败：{reason}': 'Action failed: {reason}',
-  运行目录与授权目录: 'Run directory & allowed directories',
-  '运行目录：{path}': 'Run directory: {path}',
-  设置运行目录与授权目录: 'Set run and allowed directories',
+  '工作目录：{path}': 'Working directory: {path}',
+  设置工作目录: 'Set working directory',
   '选择目录…': 'Choose folder…',
   '添加目录…': 'Add folder…',
-  '留空会使用授权目录里的第一项。': 'Leave empty to use the first allowed directory.',
-  '还没有授权目录：先在下面填写至少一个。': 'No allowed directories yet: add at least one below.',
-  '在授权目录内。': 'Inside an allowed directory.',
-  '不在授权目录内：保存时会改用授权目录里的第一项。':
-    'Outside the allowed directories: saving will fall back to the first allowed directory.',
-  '在授权目录内，可以继续。': 'Inside an allowed directory; you can continue.',
-  '不在授权目录内：完成快速开始时会把它加入授权目录。':
-    'Outside the allowed directories: finishing setup will add it to the allowed directories.',
-  '授权目录最多 8 个。': 'Up to 8 allowed directories.',
   项目目录: 'Project directory',
   '找到 {n} 组设置': 'Found {n} settings section(s)',
   没有匹配的设置: 'No matching settings',
@@ -2129,10 +2123,10 @@ const EN = {
   '左上角品牌行的 ? 图标随时打开这份指南；F1 或 ? 也可以，Esc 关闭。':
     'The ? icon in the brand row at the top-left reopens this guide anytime; F1 or ? also works, and Esc closes it.',
   准备第一次运行: 'Get ready for your first run',
-  '在这里一次配好运行目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。':
-    'Set the run directory, harnesses, and safety boundary here, and pick a sample task. Finish and fill only writes the prompt into the composer; nothing starts until you press Send.',
-  '使用指南第 3 步「准备第一次运行」可以配好运行目录、确认执行者、选择安全边界并挑一个示例任务，不需要另开快速开始窗口。':
-    'Step 3 of this guide, Get ready for your first run, sets the run directory, confirms harnesses, picks a safety boundary, and offers a sample task without opening a separate quick-start window.',
+  '在这里一次配好工作目录、执行者与安全边界，并选一个示例任务；点「完成并填入任务」后只填入输入框，点「发送」才会真正启动。':
+    'Set the working directory, harnesses, and safety boundary here, and pick a sample task. Finish and fill only writes the prompt into the composer; nothing starts until you press Send.',
+  '使用指南（左上角问号或 F1）会逐步框出页面位置；最后一步「准备第一次运行」可以配好工作目录、确认执行者、选择安全边界并挑一个示例任务。':
+    'The guide (the ? at the top-left, or F1) frames each part of the page in turn; its final step, Get ready for your first run, sets the working directory, confirms harnesses, picks a safety boundary, and offers a sample task.',
   '使用指南（F1 或 ?）': 'Guide (F1 or ?)',
   使用指南: 'Guide',
   关闭指南: 'Close guide',
@@ -2154,8 +2148,8 @@ const EN = {
   发起协作: 'Start a collaboration',
   '在左侧确认或调整参与协作的 Harness（可用项已默认勾选）；执行者没装好或凭据缺失时，列表会标出状态。':
     'Confirm or adjust the participating harnesses on the left (available ones are checked by default); the list marks missing installs or credentials.',
-  '在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次运行目录。':
-    'Describe the task below; attach materials and adjust run options as needed. The folder button beside the prompt switches the run directory for this task.',
+  '在下方描述任务；需要时附带材料、调整执行选项。输入区左侧的目录按钮可以切换本次工作目录。':
+    'Describe the task below; attach materials and adjust run options as needed. The folder button beside the prompt switches the working directory for this task.',
   '点「发送」或按回车；运行后可切到「任务」「时间线」查看每一步，对话页签保留每轮往返。':
     'Click Send or press Enter; once running, switch to Tasks or Timeline to follow each step, while the Chat tab keeps each exchange.',
   '运行后顶部会出现质量、材料、产出、运行工作空间与黑板；「更多」菜单里是续跑、存为模板、分支与导出。':
@@ -2165,8 +2159,6 @@ const EN = {
   '项目、统计与审计': 'Projects, stats, and audit',
   '统计与审计在侧栏顶部入口；审计可按时间范围、类型与关键词筛选，并导出 jsonl。':
     'Stats and Audit are at the top of the sidebar; audit filters by date range, type, and keyword, and exports jsonl.',
-  '第一次使用时的「快速开始」会带你选运行目录、确认执行者、了解目录边界并选一个示例任务；之后可以在 设置 → 关于 里重新打开。':
-    'The first-run Quick start walks through the run directory, harnesses, directory boundaries, and a sample task; reopen it later under Settings → About.',
   画布与模板: 'Canvas and templates',
   '画布工具栏：添加节点、搜索节点、切换网格、自动布局、缩放、适配全图与适配选中；节点可以拖动，从端口拖出连线。':
     'Canvas toolbar: add nodes, search, change the grid, auto-layout, zoom, fit all, and fit selection; drag nodes and pull edges from their ports.',

@@ -176,7 +176,7 @@ async function uploadFiles(ctx, fileList) {
     form.append('cwd', state.cwd || '');
     const data = await apiUpload(ctx, form);
     if (`${state.projectId || ''}|${state.cwd || ''}` !== scope) {
-      notify(t('项目或运行目录在传输期间已切换，这次上传没有加入当前会话。'), 'error');
+      notify(t('项目或工作目录在传输期间已切换，这次上传没有加入当前会话。'), 'error');
       return;
     }
     mergeAttachments(state, data.files);
@@ -368,24 +368,23 @@ function envBudgetParts(settings) {
 function envWarnings(state, undetected, isolationWarning) {
   const warnings = [];
   if (isolationWarning) warnings.push(isolationWarning);
-  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作区限制与沙箱，跑完即失效。'));
+  if (state.fullAccess) warnings.push(t('本次勾选了完全访问：会绕过工作目录范围与沙箱，跑完即失效。'));
   if (undetected.length) {
     warnings.push(t('这些执行者未检测到：{list}', { list: undetected.map((item) => item.id).join('、') }));
   }
-  if (!state.cwd) warnings.push(t('还没有设置运行目录：发送前会要求选择。'));
+  if (!state.cwd) warnings.push(t('还没有设置工作目录：发送前会要求选择。'));
   return warnings;
 }
 
 function envFacts(facts) {
   return [
     [t('项目'), facts.project?.name || t('全部运行')],
-    [t('运行目录'), facts.state.cwd || t('未选择')],
+    [t('工作目录'), facts.state.cwd || t('未选择')],
     [
       t('执行者'),
       facts.harnesses.length ? facts.harnesses.map((item) => item.name || item.id).join(' + ') : t('未选择'),
     ],
     [t('协作模式'), String(facts.modeName)],
-    [t('工作区限制'), facts.roots.length ? t('{n} 个根目录', { n: facts.roots.length }) : t('跟随全局')],
     [t('系统级沙箱'), facts.isolation],
     [t('网络访问'), facts.network],
     [t('完全访问'), facts.state.fullAccess ? t('是') : t('否')],
@@ -412,7 +411,6 @@ function renderEnvSummary(ctx) {
   const mode = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   const { isolation, warning } = envIsolation(mode, best);
   const warnings = envWarnings(state, undetected, warning);
-  const roots = (project?.allowedRoots || []).length ? project.allowedRoots : settings.workspaceRoots || [];
   const budgetParts = envBudgetParts(settings);
   const network = envNetworkLabel(mode, best, sandbox);
   const modeName = state.modes.find((item) => item.id === state.mode)?.name || state.mode;
@@ -421,7 +419,6 @@ function renderEnvSummary(ctx) {
     settings,
     project,
     harnesses,
-    roots,
     isolation,
     network,
     budgetParts,
@@ -528,8 +525,8 @@ function refreshComposer(ctx) {
     ? state.cwd.length <= 26
       ? state.cwd
       : basename(state.cwd)
-    : t('选择目录');
-  ui.cwdBtn.title = state.cwd ? t('运行目录：{path}', { path: state.cwd }) : t('设置运行目录与授权目录');
+    : t('选择工作目录');
+  ui.cwdBtn.title = state.cwd ? t('工作目录：{path}', { path: state.cwd }) : t('设置工作目录');
 
   const needsRounds = state.mode === 'roundtable';
   ui.roundsField.hidden = !needsRounds;

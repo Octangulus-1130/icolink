@@ -50,7 +50,7 @@ function materialStatusText(item) {
     case 'missing':
       return t('文件已不在');
     case 'outside':
-      return t('不在运行目录');
+      return t('不在工作目录');
     default:
       return item?.status || t('未知状态');
   }

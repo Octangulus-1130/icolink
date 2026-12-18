@@ -181,17 +181,17 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
   await app.evaluate(() => {
     globalThis.__pickResult = { canceled: true, filePaths: [] };
   });
-  const rootsBefore = await page.inputValue('#ws-roots');
-  await page.click('#ws-roots-pick');
+  await page.click('#ws-cwd-pick');
   await wait(400);
-  assert.equal(await page.inputValue('#ws-roots'), rootsBefore, '取消选择不应改动授权目录');
+  assert.equal(await page.inputValue('#ws-cwd'), 'D:/Work/ElectronPick', '取消选择不应改动工作目录');
 
-  // 选中一个授权目录：只追加进文本框，不自动保存、不自动扩大权限之外的东西。
+  // 再选一个新目录：只填进表单，点「保存」才真正切换并授权。
   await app.evaluate(() => {
     globalThis.__pickResult = { canceled: false, filePaths: ['D:/Work/AllowedDir'] };
   });
-  await page.click('#ws-roots-pick');
-  await until(async () => (await page.inputValue('#ws-roots')).includes('D:/Work/AllowedDir'));
+  await page.click('#ws-cwd-pick');
+  await until(async () => (await page.inputValue('#ws-cwd')) === 'D:/Work/AllowedDir');
+  assert.match(await page.locator('#ws-cwd-note').innerText(), /保存后会把这个目录设为工作目录/);
 
   const calls = await app.evaluate(() => globalThis.__pickCalls);
   assert.equal(calls.length, 3, '每次点击应只调用一次主进程 dialog');

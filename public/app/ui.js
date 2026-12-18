@@ -2,7 +2,7 @@
    一次性把 index.html 里用到的节点查出来，之后全部用 ui.xxx 访问。
 
    这里只保留查表与依赖这些节点的表单/菜单助手：
-   syncRunProjectNote（舞台归属提示）、pathLines、工作区表单校验与目录选择绑定、
+   syncRunProjectNote（舞台归属提示）、工作目录表单校验与目录选择绑定、
    setUpdateNote、运行「更多」菜单键盘。
    统一响应处理已搬到 error-i18n.js（handleApiResponse），按钮在途锁与原生
    目录选择已搬到 app/dom.js（runOnceWithBusy / setButtonsBusy / pickDirectory）；
@@ -430,8 +430,8 @@ export const ui = {
   wsCwd: document.getElementById('ws-cwd'),
   wsCwdPick: document.getElementById('ws-cwd-pick'),
   wsCwdNote: document.getElementById('ws-cwd-note'),
-  wsRoots: document.getElementById('ws-roots'),
-  wsRootsPick: document.getElementById('ws-roots-pick'),
+  wsSaved: document.getElementById('ws-saved'),
+  wsSavedList: document.getElementById('ws-saved-list'),
   wsNote: document.getElementById('ws-note'),
   wsSave: document.getElementById('ws-save'),
   settingsNote: document.getElementById('settings-note'),
@@ -459,27 +459,18 @@ export function syncRunProjectNote(ctx) {
   note.hidden = false;
 }
 
-export function pathLines(value) {
-  return String(value ?? '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/** 运行目录与授权目录的关系提示：只做词法规范化后的包含判断，不声称目录真的存在或授权已通过。 */
+/** 工作目录提示：只做词法规范化后的包含判断，不声称目录真的存在或服务端一定接受。 */
 function syncWorkspaceValidity(ctx) {
-  const { ui, insidePath } = ctx;
+  const { ui, state, insidePath } = ctx;
   if (!ui.wsCwdNote) return;
   const wanted = String(ui.wsCwd?.value || '').trim();
-  const roots = pathLines(ui.wsRoots?.value);
-  const inRoot = wanted !== '' && roots.length > 0 && roots.some((root) => insidePath(wanted, root));
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
   let note = '';
-  if (!wanted) note = t('留空会使用授权目录里的第一项。');
-  else if (!roots.length) note = t('还没有授权目录：先在下面填写至少一个。');
-  else if (inRoot) note = t('在授权目录内。');
-  else note = t('不在授权目录内：保存时会改用授权目录里的第一项。');
+  if (!wanted) note = t('留空会沿用当前工作目录。');
+  else if (roots.some((root) => insidePath(wanted, root))) note = t('保存后切换到该工作目录。');
+  else note = t('保存后会把这个目录设为工作目录。');
   ui.wsCwdNote.textContent = note;
-  ui.wsCwdNote.classList.toggle('is-error', wanted !== '' && roots.length > 0 && !inRoot);
+  ui.wsCwdNote.classList.remove('is-error');
 }
 
 /** 「检查更新」区的状态文案（正常 / 错误 / 成功三种语气）。 */
@@ -490,25 +481,52 @@ export function setUpdateNote(ctx, text, tone = '') {
   note.classList.toggle('is-ok', tone === 'ok');
 }
 
-/** 打开「运行目录与授权目录」对话框时，把当前状态填进表单并刷新关系提示。 */
+/** 已保存的工作目录清单：让选错或不再使用的目录能在界面里移除。 */
+export function renderSavedWorkspaceRoots(ctx) {
+  const { state, ui } = ctx;
+  if (!ui.wsSaved || !ui.wsSavedList) return;
+  const roots = Array.isArray(state.settings?.workspaceRoots) ? state.settings.workspaceRoots : [];
+  ui.wsSaved.hidden = roots.length === 0;
+  const frag = document.createDocumentFragment();
+  for (const root of roots) {
+    const li = document.createElement('li');
+    li.className = 'ws-saved-item';
+    const path = document.createElement('code');
+    path.className = 'ws-saved-path';
+    path.textContent = root;
+    path.title = root;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'mini ws-saved-remove';
+    remove.textContent = t('移除');
+    remove.disabled = roots.length <= 1;
+    remove.title = remove.disabled ? t('至少保留一个工作目录。') : t('移除工作目录：{path}', { path: root });
+    remove.setAttribute('aria-label', t('移除工作目录：{path}', { path: root }));
+    remove.addEventListener('click', () => {
+      ctx.removeSavedWorkingDir?.(root, remove);
+    });
+    li.append(path, remove);
+    frag.append(li);
+  }
+  ui.wsSavedList.replaceChildren(frag);
+}
+
+/** 打开「工作目录」对话框时，把当前状态填进表单并刷新提示。 */
 export function fillWorkspaceForm(ctx) {
   const { state, ui } = ctx;
   const roots = state.settings?.workspaceRoots || [];
   ui.wsCwd.value = state.cwd || roots[0] || '';
-  ui.wsRoots.value = roots.join('\n');
   ui.wsNote.textContent = '';
-  for (const field of [ui.wsCwd, ui.wsRoots]) field?.removeAttribute('aria-invalid');
+  ui.wsCwd.removeAttribute('aria-invalid');
+  renderSavedWorkspaceRoots(ctx);
   syncWorkspaceValidity(ctx);
 }
 
 export function bindWorkspacePicker(ctx) {
   const { ui } = ctx;
-  for (const field of [ui.wsCwd, ui.wsRoots]) {
-    field?.addEventListener('input', () => syncWorkspaceValidity(ctx));
-  }
+  ui.wsCwd?.addEventListener('input', () => syncWorkspaceValidity(ctx));
   if (!canPickDirectory()) return;
   if (ui.wsCwdPick) ui.wsCwdPick.hidden = false;
-  if (ui.wsRootsPick) ui.wsRootsPick.hidden = false;
   const report = (error) => ctx.notify(ctx.errorText(error) || String(error), 'error');
 
   ui.wsCwdPick?.addEventListener('click', async () => {
@@ -516,24 +534,6 @@ export function bindWorkspacePicker(ctx) {
       const dir = await pickDirectory();
       if (!dir) return;
       ui.wsCwd.value = dir;
-      syncWorkspaceValidity(ctx);
-    } catch (error) {
-      report(error);
-    }
-  });
-
-  // 授权目录：只把选中的目录追加进文本框，点「保存」并经过服务端校验才算数。
-  ui.wsRootsPick?.addEventListener('click', async () => {
-    try {
-      const dir = await pickDirectory();
-      if (!dir) return;
-      const lines = pathLines(ui.wsRoots.value);
-      if (!lines.includes(dir)) lines.push(dir);
-      if (lines.length > 8) {
-        ui.wsNote.textContent = t('授权目录最多 8 个。');
-        return;
-      }
-      ui.wsRoots.value = lines.join('\n');
       syncWorkspaceValidity(ctx);
     } catch (error) {
       report(error);

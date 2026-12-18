@@ -189,7 +189,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   const envText = await page.locator('#env-summary').innerText();
   assert.match(envText, /本次执行环境/);
   assert.match(envText, /系统级沙箱/);
-  assert.match(envText, /工作区限制/);
+  assert.match(envText, /工作目录/);
   assert.match(envText, /任务预算/);
 
   // VIS-07 边界：禁用按钮不再靠整体透明度，文字对比度要真的可读。
@@ -468,7 +468,7 @@ test('UI 冒烟：画布画出汇合与子流程，预演与设置页可用', as
   await page.check('#set-advanced');
   assert.equal(await page.locator('#set-search-note').isHidden(), true);
   const advancedText = await page.locator('#settings-dialog').innerText();
-  assert.match(advancedText, /授权目录/);
+  assert.match(advancedText, /允许的工作目录/);
   assert.match(advancedText, /配额：活跃任务/);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
@@ -1152,13 +1152,12 @@ async function runGuideQuickStart(page, configStore, work) {
   await page.waitForSelector('#nav-sessions', { timeout: 10_000 });
   assert.equal(await page.locator('#onboard, #onboard-card, #onboard-reopen').count(), 0);
 
-  // 从品牌行的圆圈问号打开指南，翻到整合后的第 3 步「准备第一次运行」。
+  // 从品牌行的圆圈问号打开指南，翻到最后一步「准备第一次运行」。
   await page.click('#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#help-onboard, #help-settings').count(), 0);
-  await page.click('#tour-next');
-  await page.click('#tour-next');
-  assert.match(await page.locator('#tour-progress').innerText(), /第 3 \/ 11 步/);
+  for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
+  assert.match(await page.locator('#tour-progress').innerText(), /第 11 \/ 11 步/);
   assert.equal(await page.locator('#tour-cwd').inputValue(), work);
   assert.match(await page.locator('#tour-harness-list').innerText(), /workbuddy/);
   assert.match(await page.locator('#tour-harness-note').innerText(), /2 个可用/);
@@ -1176,18 +1175,17 @@ async function runGuideQuickStart(page, configStore, work) {
   assert.equal(configStore.settings.sandbox.mode, 'prefer');
   assert.equal(await page.evaluate(() => window.localStorage.getItem('icolink.cwd')), work);
 
-  // 再打开指南时，第 3 步沿用现有设置（便于复看与修改）。
+  // 再打开指南时，最后一步沿用现有设置（便于复看与修改）。
   await page.click('#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#tour-next');
-  await page.click('#tour-next');
+  for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
   assert.equal(await page.locator('#tour-cwd').inputValue(), work);
   assert.equal(await page.locator('input[name="tour-sandbox"]:checked').inputValue(), 'prefer');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
 }
 
-test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已删除', async (t) => {
+test('UI 冒烟：使用指南最后一步整合快速开始，原独立向导已删除', async (t) => {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-onboard-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const work = path.join(base, 'work');
@@ -1303,9 +1301,9 @@ test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已�
   assert.match(await page.locator('#tour-progress').innerText(), /第 2 \/ 11 步/);
   await page.click('#tour-prev');
   assert.match(await page.locator('#help-dialog').innerText(), /欢迎使用 icolink/);
-  // 原散落在触发器测试对话框的说明，已迁到第 7 步（触发器）。
-  for (let index = 0; index < 6; index += 1) await page.click('#tour-next');
-  assert.match(await page.locator('#tour-progress').innerText(), /第 7 \/ 11 步/);
+  // 原散落在触发器测试对话框的说明，已迁到第 6 步（触发器）。
+  for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
+  assert.match(await page.locator('#tour-progress').innerText(), /第 6 \/ 11 步/);
   assert.match(
     await page.locator('#help-dialog').innerText(),
     /测试只校验，不会创建运行，也不占去重与限频窗口/,
@@ -1379,8 +1377,7 @@ test('UI 冒烟：使用指南第 3 步整合快速开始，原独立向导已�
 
   await page.keyboard.press('F1');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#tour-next');
-  await page.click('#tour-next');
+  for (let index = 0; index < 10; index += 1) await page.click('#tour-next');
   const quickEn = await page.locator('#help-dialog').innerText();
   assert.equal(/[\u4e00-\u9fff]/.test(quickEn), false, `快速开始步骤仍有中文：${quickEn}`);
   await page.keyboard.press('Escape');
@@ -2718,7 +2715,8 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   await plain.click('#cwd-btn');
   await plain.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
   assert.equal(await plain.locator('#ws-cwd-pick').isVisible(), false, '浏览器里没有原生选择器，按钮应隐藏');
-  assert.match(await plain.locator('#ws-cwd-note').innerText(), /在授权目录内|不在授权目录内|留空/);
+  assert.equal(await plain.locator('#ws-roots').count(), 0, '工作目录只保留一个输入框，不再拆出授权目录');
+  assert.match(await plain.locator('#ws-cwd-note').innerText(), /工作目录/);
   // 连续两次打开（showSheet 判重）：不能抛 InvalidStateError。
   await plain.evaluate(() => {
     const btn = document.getElementById('cwd-btn');
@@ -2829,23 +2827,18 @@ test('UI 冒烟：桌面桥只装一次、目录选择只填值、设置搜索�
   await desk.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
   assert.equal(await desk.locator('#ws-cwd-pick').isVisible(), true, '桌面壳里应显示原生选择按钮');
   await desk.click('#ws-cwd-pick');
-  assert.equal(await desk.inputValue('#ws-cwd'), 'D:/Work/Run', '选中的目录应自动填入运行目录');
+  assert.equal(await desk.inputValue('#ws-cwd'), 'D:/Work/Run', '选中的目录应自动填入工作目录');
   assert.match(
     await desk.locator('#ws-cwd-note').innerText(),
-    /不在授权目录内/,
-    '不在授权目录里时应提示保存会被改写，而不是假装没问题',
+    /保存后会把这个目录设为工作目录/,
+    '新选的工作目录应说明保存后即生效，不用另外维护授权目录',
   );
-  await desk.click('#ws-roots-pick');
-  const roots = await desk.inputValue('#ws-roots');
-  assert.ok(roots.split('\n').includes('D:/Work/Run'), '「添加目录」只追加到授权目录文本框');
-  assert.match(await desk.locator('#ws-cwd-note').innerText(), /在授权目录内/, '加入后关系提示应更新');
   // 取消选择：什么都不改。
   await desk.evaluate(() => {
     window.__picked = null;
   });
-  const before = await desk.inputValue('#ws-roots');
-  await desk.click('#ws-roots-pick');
-  assert.equal(await desk.inputValue('#ws-roots'), before, '取消选择不应改动表单');
+  await desk.click('#ws-cwd-pick');
+  assert.equal(await desk.inputValue('#ws-cwd'), 'D:/Work/Run', '取消选择不应改动表单');
 
   // 无边框窗口：触发器/工作流页头的动作按钮必须避开右上角窗口按钮（重叠回归）。
   await desk.keyboard.press('Escape');
@@ -2948,7 +2941,7 @@ test('UI 冒烟：弹窗约定——都有关闭入口、Esc 恢复焦点、存�
   await page.waitForFunction(() => !document.querySelector('#help-dialog')?.open);
   assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'open-help');
 
-  // 4) 运行目录与授权目录弹窗：Esc 关闭，焦点回触发按钮。
+  // 4) 工作目录弹窗：Esc 关闭，焦点回触发按钮。
   await page.click('#cwd-btn');
   await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
   await page.keyboard.press('Escape');
@@ -3900,7 +3893,7 @@ test('UI 冒烟：可靠性——触发器保存遇到在途刷新不被旧列�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-test('UI 冒烟：可靠性——Enter 不绕过禁用态，授权目录可正常换行', async (t) => {
+test('UI 冒烟：可靠性——Enter 不绕过禁用态，工作目录回车保存且防重入', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2f-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { core } = fakeCore(dir);
@@ -3958,16 +3951,9 @@ test('UI 冒烟：可靠性——Enter 不绕过禁用态，授权目录可正�
   await page.waitForTimeout(150);
   assert.equal(addPosts, 1, '连按 Enter 只应创建一次');
 
-  // R2-07b：授权目录是多行文本，Enter 只换行、不触发整表保存；运行目录仍可 Enter 提交且防重入。
+  // R2-07b：工作目录是单行输入，Enter 提交且连按只保存一次。
   await page.click('#cwd-btn');
   await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
-  await page.fill('#ws-roots', dir);
-  await page.locator('#ws-roots').press('End');
-  await page.locator('#ws-roots').press('Enter');
-  await page.waitForTimeout(150);
-  assert.equal(await page.locator('#workspace-dialog').evaluate((el) => el.open), true);
-  assert.ok((await page.inputValue('#ws-roots')).endsWith('\n'), 'Enter 应在授权目录里换行');
-  assert.equal(settingPatches, 0, '在授权目录按 Enter 不应保存');
   await page.fill('#ws-cwd', dir);
   await page.locator('#ws-cwd').press('Enter');
   await page.locator('#ws-cwd').press('Enter');
@@ -3975,7 +3961,7 @@ test('UI 冒烟：可靠性——Enter 不绕过禁用态，授权目录可正�
     timeout: 5_000,
   });
   await page.waitForTimeout(150);
-  assert.equal(settingPatches, 1, '运行目录连按 Enter 只应保存一次');
+  assert.equal(settingPatches, 1, '工作目录连按 Enter 只应保存一次');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -5693,9 +5679,12 @@ test('UI 冒烟：可靠性——停在会话视图时后台新运行会出现�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-test('UI 冒烟：可靠性——运行目录关系提示按规范化路径判断而不是字符串前缀', async (t) => {
+test('UI 冒烟：可靠性——工作目录提示按规范化路径判断，保存时自动并入范围', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-r2pp-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nextDir = `${dir}-next`;
+  fs.mkdirSync(nextDir, { recursive: true });
+  t.after(() => fs.rmSync(nextDir, { recursive: true, force: true }));
   const core = minimalCore(dir, null);
   const token = 'e2e-r2pp-0123456789abcdef';
   const server = await startServer({ core, token, port: 0 });
@@ -5710,42 +5699,172 @@ test('UI 冒烟：可靠性——运行目录关系提示按规范化路径判�
   const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
+  let patched = [];
+  let serverRoots = [dir];
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    const body = route.request().postDataJSON();
+    patched.push(body);
+    serverRoots = Array.isArray(body.workspaceRoots) ? body.workspaceRoots : serverRoots;
+    await route.fulfill({ status: 200, json: { settings: { workspaceRoots: serverRoots } } });
+  });
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
   await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
   await page.click('#cwd-btn');
   await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 1);
+  assert.equal(
+    await page.locator('#ws-saved-list .ws-saved-remove').isDisabled(),
+    true,
+    '只剩一个工作目录时不应允许移除',
+  );
   const inside = () =>
     page.waitForFunction(() => {
       const note = document.getElementById('ws-cwd-note');
-      return note && !note.classList.contains('is-error') && note.textContent.includes('在授权目录内');
+      return note && note.textContent.includes('保存后切换到该工作目录');
     });
   const outside = () =>
     page.waitForFunction(() => {
       const note = document.getElementById('ws-cwd-note');
-      return note && note.classList.contains('is-error') && note.textContent.includes('不在授权目录内');
+      return note && note.textContent.includes('保存后会把这个目录设为工作目录');
     });
+  const base = dir.replace(/\\/g, '/');
+  const other = path.join(dir, '..', 'Other').replace(/\\/g, '/');
 
-  await page.fill('#ws-roots', 'C:/Work/Root');
-  // 子目录再 .. 回到 root：仍在授权目录内。
-  await page.fill('#ws-cwd', 'C:/Work/Root/Sub/..');
+  // 子目录再 .. 回到 root：仍算在已有工作目录内（R2-37 用词法规范化判断，不靠前缀）。
+  await page.fill('#ws-cwd', `${base}/Sub/..`);
   await inside();
-  assert.equal(await page.locator('#ws-cwd-note').innerText(), '在授权目录内。');
-  // R2-37：root\..\Other 过去会被字符串前缀误判为「在授权目录内」。
-  await page.fill('#ws-cwd', 'C:/Work/Root/../Other');
+  assert.equal(await page.locator('#ws-cwd-note').innerText(), '保存后切换到该工作目录。');
+  await page.fill('#ws-cwd', other);
   await outside();
   // 同名前缀的兄弟目录不算在内。
-  await page.fill('#ws-cwd', 'C:/Work/Root2');
+  await page.fill('#ws-cwd', `${base}2`);
   await outside();
   // 连续上跳越过 root。
-  await page.fill('#ws-cwd', 'C:/Work/Root/Sub/../../Other');
+  await page.fill('#ws-cwd', `${base}/Sub/../../Other`);
   await outside();
-  // 相对路径不冒充绝对目录的子路径。
-  await page.fill('#ws-cwd', 'C:/Work/Root/../Root/Sub');
+  // 回到 root 下的子目录。
+  await page.fill('#ws-cwd', `${base}/../${path.basename(dir)}/Sub`);
   await inside();
+
+  // 选一个新目录保存：不用另填授权目录，它会被自动并入工作目录范围并切换过去。
+  await page.fill('#ws-cwd', nextDir);
+  await outside();
+  await page.click('#ws-save');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  assert.deepEqual(patched[0]?.workspaceRoots, [dir, nextDir], '新工作目录应自动并入范围');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    nextDir,
+    '保存后输入区应切换到新工作目录',
+  );
+
+  // 已保存的工作目录可在同一弹窗里移除：移除当前工作目录后回退到剩下的目录。
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 2);
+  await page
+    .locator('#ws-saved-list .ws-saved-item')
+    .filter({ hasText: nextDir })
+    .locator('.ws-saved-remove')
+    .click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#ws-saved-list .ws-saved-item').length === 1,
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(patched[1]?.workspaceRoots, [dir], '移除后只剩原有工作目录');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    dir,
+    '移除当前工作目录后应回退到剩下的目录',
+  );
+  assert.equal(await page.locator('#ws-cwd').inputValue(), dir, '表单输入也应同步回退后的工作目录');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：工作目录达到上限时先移除已保存目录再添加', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-wdcap-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const saved = Array.from({ length: 8 }, (_, index) => {
+    const one = path.join(dir, `work-${index + 1}`);
+    fs.mkdirSync(one, { recursive: true });
+    return one;
+  });
+  const extra = path.join(dir, 'work-extra');
+  fs.mkdirSync(extra, { recursive: true });
+  const core = minimalCore(dir, null, { settings: { workspaceRoots: saved } });
+  const token = 'e2e-wdcap-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let serverRoots = [...saved];
+  const patches = [];
+  await page.route('**/api/settings', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    const body = route.request().postDataJSON();
+    patches.push(body.workspaceRoots);
+    serverRoots = Array.isArray(body.workspaceRoots) ? body.workspaceRoots : serverRoots;
+    await route.fulfill({ status: 200, json: { settings: { workspaceRoots: serverRoots } } });
+  });
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#cwd-btn', { timeout: 10_000 });
+  await page.click('#cwd-btn');
+  await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#ws-saved-list .ws-saved-item').count(), 8);
+
+  await page.fill('#ws-cwd', extra);
+  await page.click('#ws-save');
+  await page.waitForFunction(
+    () => (document.getElementById('ws-cwd-note')?.textContent || '').includes('最多保存 8 个工作目录'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(
+    await page.locator('#workspace-dialog').evaluate((el) => el.open),
+    true,
+    '达到上限时应留在弹窗里',
+  );
+  assert.equal(patches.length, 0, '达到上限时不应发出保存请求');
+
+  // 移除第一个已保存目录后即可加入新目录。
+  await page.locator('#ws-saved-list .ws-saved-remove').first().click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#ws-saved-list .ws-saved-item').length === 7,
+    null,
+    { timeout: 5_000 },
+  );
+  await page.fill('#ws-cwd', extra);
+  await page.click('#ws-save');
+  await page.waitForFunction(() => !document.querySelector('#workspace-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  assert.equal(patches.length, 2, '移除与保存各提交一次');
+  assert.equal(patches[1].length, 8);
+  assert.equal(patches[1].includes(saved[0]), false, '被移除的目录不应还在范围里');
+  assert.equal(patches[1].includes(extra), true, '新工作目录应加入范围');
+  assert.equal(
+    await page.evaluate(() => window.localStorage.getItem('icolink.cwd')),
+    extra,
+    '保存后应切换到新工作目录',
+  );
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -5791,17 +5910,14 @@ test('UI 冒烟：可靠性——原生目录选择在途只开一个对话框�
   await page.waitForSelector('#workspace-dialog[open]', { timeout: 5_000 });
   assert.equal(await page.locator('#ws-cwd-pick').isVisible(), true);
 
-  // 连点两个选择按钮：底层只调用一次 pickDirectory，两个输入框拿到同一个结果。
+  // 连点两次选择按钮：底层只调用一次 pickDirectory，复用在途选择。
   await page.click('#ws-cwd-pick');
   await page.waitForFunction(() => window.__pickCalls === 1);
-  await page.click('#ws-roots-pick');
+  await page.evaluate(() => document.getElementById('ws-cwd-pick').click());
   await page.waitForTimeout(120);
   assert.equal(await page.evaluate(() => window.__pickCalls), 1, '在途时第二次选择应复用在途请求');
   await page.evaluate(() => window.__resolvePick('C:/Shared/Dir'));
   await page.waitForFunction(() => document.getElementById('ws-cwd')?.value === 'C:/Shared/Dir');
-  await page.waitForFunction(() =>
-    (document.getElementById('ws-roots')?.value || '').split('\n').includes('C:/Shared/Dir'),
-  );
 
   // 结束后锁释放：下一次点击会发起新的选择；取消不改输入框。
   await page.click('#ws-cwd-pick');
@@ -5870,7 +5986,6 @@ test('UI 冒烟：产品体验——默认全选在发送按钮旁标明范围�
   // 迁移后的说明仍可在指南第 3 步（会话）里读到。
   await page.click('#open-help');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
-  await page.click('#tour-next');
   await page.click('#tour-next');
   await page.click('#tour-next');
   assert.match(
@@ -9036,15 +9151,15 @@ async function checkDesktopGuideSpot(page) {
   await page.keyboard.press('F1');
   await page.waitForSelector('#help-dialog[open]', { timeout: 5_000 });
   await wait(80);
-  for (let index = 0; index < 7; index += 1) await page.click('#tour-next');
+  for (let index = 0; index < 6; index += 1) await page.click('#tour-next');
   await wait(80);
   const state = await tourSnapshot(page, '#open-settings');
-  assert.equal(state.step, 8);
+  assert.equal(state.step, 7);
   assert.equal(state.hasSpot, true);
   assert.equal(state.place, 'right');
-  assertTourInside(state, '960 桌面第 8 步');
-  assertTourFramed(state, '960 桌面第 8 步');
-  assertTourApart(state, '960 桌面第 8 步');
+  assertTourInside(state, '960 桌面第 7 步');
+  assertTourFramed(state, '960 桌面第 7 步');
+  assertTourApart(state, '960 桌面第 7 步');
   const controls = await page.evaluate(() => {
     const node = document.querySelector('#win-controls');
     const box = node.getBoundingClientRect();
@@ -9058,7 +9173,7 @@ async function checkDesktopGuideSpot(page) {
     card.left < controls.right - 1 &&
     card.bottom > controls.top + 1 &&
     card.top < controls.bottom - 1;
-  assert.equal(covers, false, `960 桌面第 8 步卡片不应压住窗口按钮：${JSON.stringify({ card, controls })}`);
+  assert.equal(covers, false, `960 桌面第 7 步卡片不应压住窗口按钮：${JSON.stringify({ card, controls })}`);
   await page.keyboard.press('Escape');
 }
 
@@ -9110,51 +9225,50 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
     '第 2 步应有落在视口内的指向箭头',
   );
 
-  // 第 4 步「会话」：框住输入区，卡片摆到它上方。
-  await page.click('#tour-next');
+  // 第 3 步「会话」：框住输入区，卡片摆到它上方。
   await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '#composer');
-  assert.equal(state.step, 4);
+  assert.equal(state.step, 3);
   assert.equal(state.hasSpot, true);
-  assert.equal(state.place, 'top', '第 4 步应把卡片摆在输入区上方');
-  assertTourInside(state, '第 4 步');
-  assertTourFramed(state, '第 4 步');
-  assertTourApart(state, '第 4 步');
-  assert.ok(state.card.bottom <= state.spot.top + 1, '第 4 步卡片应在输入区上方');
+  assert.equal(state.place, 'top', '第 3 步应把卡片摆在输入区上方');
+  assertTourInside(state, '第 3 步');
+  assertTourFramed(state, '第 3 步');
+  assertTourApart(state, '第 3 步');
+  assert.ok(state.card.bottom <= state.spot.top + 1, '第 3 步卡片应在输入区上方');
 
-  // 第 6 步在会话页讲工作流：当前页没有画布，退而框出侧栏的工作流入口。
+  // 第 5 步在会话页讲工作流：当前页没有画布，退而框出侧栏的工作流入口。
   await page.click('#tour-next');
   await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '#nav-workflows');
-  assert.equal(state.step, 6);
+  assert.equal(state.step, 5);
   assert.equal(state.hasSpot, true, '会话页讲工作流时框出侧栏入口');
   assert.equal(state.place, 'right');
-  assertTourInside(state, '第 6 步（会话页退到侧栏入口）');
-  assertTourFramed(state, '第 6 步（会话页退到侧栏入口）');
-  assertTourApart(state, '第 6 步（会话页退到侧栏入口）');
+  assertTourInside(state, '第 5 步（会话页退到侧栏入口）');
+  assertTourFramed(state, '第 5 步（会话页退到侧栏入口）');
+  assertTourApart(state, '第 5 步（会话页退到侧栏入口）');
 
-  // 第 8 步「设置」：框住品牌行的设置齿轮。
+  // 第 7 步「设置」：框住品牌行的设置齿轮。
   await page.click('#tour-next');
   await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '#open-settings');
-  assert.equal(state.step, 8);
+  assert.equal(state.step, 7);
   assert.equal(state.hasSpot, true);
   assert.equal(state.place, 'right');
-  assertTourInside(state, '第 8 步');
-  assertTourFramed(state, '第 8 步');
-  assertTourApart(state, '第 8 步');
+  assertTourInside(state, '第 7 步');
+  assertTourFramed(state, '第 7 步');
+  assertTourApart(state, '第 7 步');
 
-  // 第 3 步内嵌快速开始：面板本身就是卡片，退回居中；蒙版不能挡住卡片里的按钮。
-  for (let index = 0; index < 5; index += 1) await page.click('#tour-prev');
+  // 第 11 步（最后一步）内嵌快速开始：面板本身就是卡片，退回居中；蒙版不能挡住卡片里的按钮。
+  for (let index = 0; index < 4; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, null);
-  assert.equal(state.step, 3);
+  assert.equal(state.step, 11);
   assert.equal(state.hasSpot, false, '快速开始步不框外面');
-  assertTourInside(state, '第 3 步');
-  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 3 步卡片应居中');
+  assertTourInside(state, '第 11 步');
+  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 11 步卡片应居中');
   await page.locator('#tour-apply').scrollIntoViewIfNeeded();
   const applyHit = await page.evaluate(() => {
     const button = document.querySelector('#tour-apply');
@@ -9178,44 +9292,44 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   assertTourInside(state, '重新打开');
   await closeTour();
 
-  // 工作流页：第 6 步框住真实画布工具条，卡片换到它下方；第 11 步回到居中。
+  // 工作流页：第 5 步框住真实画布工具条，卡片换到它下方；第 10 步回到居中。
   await page.click('#nav-workflows');
   await page.waitForSelector('.wf-template', { state: 'attached', timeout: 10_000 });
   await wait(280);
   await openTour();
-  for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
+  for (let index = 0; index < 4; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '.wf-toolbar');
-  assert.equal(state.step, 6);
+  assert.equal(state.step, 5);
   assert.equal(state.hasSpot, true, '工作流页应框住画布工具条');
   assert.equal(state.place, 'bottom');
-  assertTourInside(state, '第 6 步（工作流页）');
-  assertTourFramed(state, '第 6 步（工作流页）');
-  assertTourApart(state, '第 6 步（工作流页）');
-  assert.ok(state.card.top >= state.spot.bottom, '工作流页第 6 步卡片应在工具条下方');
+  assertTourInside(state, '第 5 步（工作流页）');
+  assertTourFramed(state, '第 5 步（工作流页）');
+  assertTourApart(state, '第 5 步（工作流页）');
+  assert.ok(state.card.top >= state.spot.bottom, '工作流页第 5 步卡片应在工具条下方');
   for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, null);
-  assert.equal(state.step, 11);
+  assert.equal(state.step, 10);
   assert.equal(state.hasSpot, false, '收尾步不框目标');
-  assertTourInside(state, '第 11 步');
-  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 11 步卡片应居中');
+  assertTourInside(state, '第 10 步');
+  assert.ok(Math.abs((state.card.left + state.card.right) / 2 - state.vw / 2) <= 1, '第 10 步卡片应居中');
   await closeTour();
 
-  // 触发器页：第 7 步框住页头动作，卡片换到它下方。
+  // 触发器页：第 6 步框住页头动作，卡片换到它下方。
   await page.click('#nav-triggers');
   await page.waitForSelector('#trg-form', { timeout: 5_000 });
   await wait(260);
   await openTour();
-  for (let index = 0; index < 6; index += 1) await page.click('#tour-next');
+  for (let index = 0; index < 5; index += 1) await page.click('#tour-next');
   await wait(80);
   state = await tourSnapshot(page, '.trg-head');
-  assert.equal(state.step, 7);
+  assert.equal(state.step, 6);
   assert.equal(state.hasSpot, true, '触发器页应框住页头');
   assert.equal(state.place, 'bottom');
-  assertTourInside(state, '第 7 步（触发器页）');
-  assertTourFramed(state, '第 7 步（触发器页）');
-  assertTourApart(state, '第 7 步（触发器页）');
+  assertTourInside(state, '第 6 步（触发器页）');
+  assertTourFramed(state, '第 6 步（触发器页）');
+  assertTourApart(state, '第 6 步（触发器页）');
   await closeTour();
 
   // 窄屏：侧栏收起后第 2 步改框输入区，卡片跟着换到上方；缩到 320 也不越界。
@@ -9243,18 +9357,17 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   await page.setViewportSize({ width: 320, height: 640 });
   await wait(120);
   await page.click('#tour-next');
-  await page.click('#tour-next');
   await wait(140);
   state = await tourSnapshot(page, '#composer');
-  assert.equal(state.step, 4);
+  assert.equal(state.step, 3);
   assert.equal(state.hasSpot, true);
-  assertTourInside(state, '320 第 4 步');
-  assertTourFramed(state, '320 第 4 步');
-  assertTourApart(state, '320 第 4 步');
+  assertTourInside(state, '320 第 3 步');
+  assertTourFramed(state, '320 第 3 步');
+  assertTourApart(state, '320 第 3 步');
   assert.ok(state.card.width <= 297, `320 下卡片不应宽过视口：${state.card.width}`);
   await closeTour();
 
-  // 桌面无边框窗口 960×620：第 8 步的设置齿轮靠右摆时不能压到右上角窗口按钮。
+  // 桌面无边框窗口 960×620：第 7 步的设置齿轮靠右摆时不能压到右上角窗口按钮。
   const desktop = await startR4Page(t, { width: 960, height: 620 }, { desktop: true });
   if (!desktop.skip) {
     await checkDesktopGuideSpot(desktop.page);
