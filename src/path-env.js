@@ -1,11 +1,16 @@
 /**
- * POSIX 命令搜索路径补全（macOS GUI 漏检的主因之一）。
+ * 命令搜索路径补全（漏检的主因之一）。
  *
  * 从 Finder / Dock / 启动台打开的 Electron 应用继承的是 launchd 的最小环境，
  * `PATH` 往往只有 `/usr/bin:/bin:/usr/sbin:/sbin`。用户明明在终端里装好了
  * claude / codex / gemini / cursor-agent 这些 CLI（Homebrew、npm -g、nvm、volta、
  * fnm、pnpm、~/.local/bin……），GUI 进程里 `which` 却一个都找不到，于是界面
  * 经常显示「未安装」——这就是「漏检」。
+ *
+ * Windows 有同一类问题：`where` 只看进程的 PATH，CLI 装在常见目录（`%APPDATA%\npm`
+ * 的 npm 全局、pnpm / yarn / bun / cargo / scoop / volta 的 shim 目录、系统保留的
+ * App Execution Aliases）但 PATH 里没有（装完没刷新、被裁剪、装在没加进 PATH 的
+ * 目录）时一样找不到。所以两平台共用同一份「补全目录」，只是清单不同。
  *
  * 更隐蔽的一层：npm 安装的 CLI 入口是 `#!/usr/bin/env node` 脚本。就算从绝对
  * 路径找到了它，子进程里 `PATH` 缺少 node 所在目录（nvm 的 versions/node/<v>/bin）
@@ -14,7 +19,7 @@
  * 交给探测与真正运行的子进程。
  *
  * 只读：检查目录是否存在、在给定目录里找可执行文件；不写任何文件、不改配置。
- * Windows 上的查找仍由 `where` 负责，本模块在 win32 下不参与。
+ * Windows 上 `where` 仍先跑（命中得快）；没命中再按这里补全后的搜索路径扫目录。
  */
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
@@ -58,7 +63,7 @@ function versionBinDirs(root, parentParts, suffixParts) {
 }
 
 /**
- * GUI 进程的 PATH 通常缺少的常见 CLI 安装目录。
+ * GUI 进程 / 受限环境的 PATH 通常缺少的常见 CLI 安装目录。
  *
  * 顺序有意义：用户级目录、Node 版本管理器、包管理器、系统目录。追加在
  * 继承来的 PATH 之后，所以用户自己终端里的优先级不会被抢走。
@@ -69,7 +74,6 @@ export function fallbackBinDirs({
   home = os.homedir(),
   env = process.env,
 } = {}) {
-  if (platform === 'win32') return [];
   const out = [];
   const add = (dir) => {
     if (!dir || out.includes(dir)) return;
@@ -77,6 +81,28 @@ export function fallbackBinDirs({
   };
   const addList = (list) => list.forEach(add);
   const inHome = (...parts) => path.join(home, ...parts);
+
+  if (platform === 'win32') {
+    // Windows 上「装了但进程 PATH 里没有」同样常见：npm -g 默认落 %APPDATA%\npm，
+    // pnpm / yarn / volta 落在 %LOCALAPPDATA% 下，bun / cargo / scoop 在用户目录，
+    // 系统还保留着 App Execution Aliases（%LOCALAPPDATA%\Microsoft\WindowsApps）。
+    const appData = env.APPDATA || inHome('AppData', 'Roaming');
+    const localAppData = env.LOCALAPPDATA || inHome('AppData', 'Local');
+    addList([
+      path.join(appData, 'npm'),
+      path.join(localAppData, 'pnpm'),
+      path.join(localAppData, 'Yarn', 'bin'),
+      path.join(localAppData, 'Volta', 'bin'),
+      path.join(localAppData, 'Microsoft', 'WindowsApps'),
+      inHome('.bun', 'bin'),
+      inHome('.cargo', 'bin'),
+      inHome('.deno', 'bin'),
+      inHome('.local', 'bin'),
+      inHome('.claude', 'local'),
+      inHome('scoop', 'shims'),
+    ]);
+    return out;
+  }
 
   // 用户级 bin：原生安装脚本（claude / cursor-agent 等）与 npm 全局默认落点。
   addList([
@@ -222,9 +248,11 @@ export function searchPath({
   home = os.homedir(),
   refresh = false,
 } = {}) {
-  if (platform === 'win32') return env.PATH || env.Path || env.path || '';
-  const explicit = env.PATH || env.Path || '';
-  const key = `${platform}\u0000${home}\u0000${explicit}`;
+  const explicit = env.PATH || env.Path || env.path || '';
+  // Windows 的补全目录还取决于 %APPDATA% / %LOCALAPPDATA%（可能被重定向），
+  // 这两项不同就不能共用一份缓存。
+  const envBits = platform === 'win32' ? `${env.APPDATA || ''}\u0000${env.LOCALAPPDATA || ''}` : '';
+  const key = `${platform}\u0000${home}\u0000${explicit}\u0000${envBits}`;
   if (!refresh && cachedSearch && cachedSearch.key === key && Date.now() - cachedSearch.at < SEARCH_TTL_MS) {
     return cachedSearch.value;
   }
@@ -241,12 +269,12 @@ export function clearSearchPathCache() {
 }
 
 /**
- * 返回补全了搜索路径的环境副本（POSIX）。用于子进程：除了找到命令本身，
- * 还要让 `#!/usr/bin/env node` 能找到 node、CLI 能调起 brew 安装的辅助工具。
+ * 返回补全了搜索路径的环境副本（两平台同一套逻辑）。用于子进程：除了找到
+ * 命令本身，还要让 `#!/usr/bin/env node` 能找到 node、CLI 能调起同目录的
+ * 辅助工具。原 PATH 段永远排在最前面。
  */
 export function withSearchPath(env = process.env, options = {}) {
   const platform = options.platform || process.platform;
-  if (platform === 'win32') return { ...env };
   const out = { ...env };
   const key = Object.keys(out).find((name) => name.toUpperCase() === 'PATH') || 'PATH';
   const extra = searchPath({ ...options, platform, env: options.env || process.env });
@@ -267,9 +295,36 @@ function executableFile(file, platform) {
   }
 }
 
+/** Windows 上 Node 能拉起的扩展名：.exe/.com 直接起，.cmd/.bat 经 cmd.exe；.vbs/.js/.msc 之类 spawn 不动。 */
+const WIN_SPAWNABLE_EXTS = ['.com', '.exe', '.bat', '.cmd'];
+
 /**
- * 在目录列表里找可执行文件。POSIX 按 PATH 顺序逐个查；Windows 额外按
- * PATHEXT 补扩展名。找不到返回 null，绝不凭空拼一个不存在的路径。
+ * Windows 的候选文件名：按 PATHEXT 的顺序补扩展名，只留 spawn 得动的那几类，
+ * **不含裸文件名**。裸名在 Windows 上不是可执行文件——npm 全局目录里 `codex`
+ * （bash 脚本，给 Git Bash 用）与 `codex.cmd` 并存，把裸名排在前面会让探测拿到
+ * 一个 CreateProcess 起不来的文件，表现成「自检失败」而不是可用。
+ */
+function windowsExecutableNames(name, pathext) {
+  const seen = new Set();
+  const out = [];
+  const add = (ext) => {
+    if (seen.has(ext)) return;
+    seen.add(ext);
+    out.push(`${name}${ext}`);
+  };
+  for (const raw of String(pathext || '').split(';')) {
+    const ext = raw.trim().toLowerCase();
+    if (WIN_SPAWNABLE_EXTS.includes(ext)) add(ext);
+  }
+  // PATHEXT 缺失或带奇怪的项时，至少把最常见四种补齐，不因环境变量缺失找不到。
+  for (const ext of WIN_SPAWNABLE_EXTS) add(ext);
+  return out;
+}
+
+/**
+ * 在目录列表里找可执行文件。POSIX 按 PATH 顺序逐个查；Windows 按 PATHEXT 的顺序
+ * 补扩展名（只认 spawn 得动的 .exe/.com/.cmd/.bat，裸文件名不算）。
+ * 找不到返回 null，绝不凭空拼一个不存在的路径。
  */
 export function findExecutable(
   command,
@@ -286,16 +341,7 @@ export function findExecutable(
     const abs = path.resolve(name);
     return executableFile(abs, platform) ? abs : null;
   }
-  const names =
-    platform === 'win32' && !path.extname(name)
-      ? [
-          name,
-          ...String(pathext || '')
-            .split(';')
-            .filter(Boolean)
-            .map((ext) => `${name}${ext.toLowerCase()}`),
-        ]
-      : [name];
+  const names = platform === 'win32' && !path.extname(name) ? windowsExecutableNames(name, pathext) : [name];
   for (const dir of String(pathValue || '').split(path.delimiter)) {
     if (!dir) continue;
     for (const candidate of names) {

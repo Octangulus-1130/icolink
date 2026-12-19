@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- 内置预设表与安装探测逻辑必须同文件：预设里声明的安装根/入口与 materialize 的解析规则是一体契约，拆开会让两处漂移。 */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROBE_ERRORS } from './capabilities.js';
@@ -127,6 +127,18 @@ export const PRESETS = [
     // 能力开关（--json / --sandbox / --model）挂在 exec 子命令下，
     // 顶层 `codex --help` 看不到它们，必须问对地方。
     helpArgs: ['exec', '--help'],
+    // Codex 桌面版（Windows 应用商店的 OpenAI.Codex 包）把随包的 CLI 放在
+    // 用户目录的 bin/<构建哈希>/ 下：不进 PATH，也没有命令别名。用通配入口
+    // 定位它；没找到时仍按普通命令（PATH 里的 npm / 独立安装）探测。
+    installRoots: [{ path: '%LOCALAPPDATA%/OpenAI/Codex', platforms: ['win32'] }],
+    entryCandidates: [
+      {
+        path: 'bin/*/codex.exe',
+        platforms: ['win32'],
+        command: '{entry}',
+        args: ['exec', '{prompt}'],
+      },
+    ],
     promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
@@ -581,13 +593,13 @@ function normalizedRoots(preset, platform) {
   for (const item of Array.isArray(preset.installRoots) ? preset.installRoots : []) {
     if (typeof item === 'string') {
       const value = expandHome(item);
-      if (value) out.push(value);
+      if (value) out.push(path.normalize(value));
       continue;
     }
     if (!item || typeof item !== 'object') continue;
     if (Array.isArray(item.platforms) && !item.platforms.includes(platform)) continue;
     const value = expandHome(item.path || '');
-    if (value) out.push(value);
+    if (value) out.push(path.normalize(value));
   }
   return [...new Set(out)];
 }
@@ -604,14 +616,85 @@ function candidateSpecs(preset, platform) {
   return out;
 }
 
+/** 通配段（`*`）→ 正则：只在一段之内匹配、不跨目录；Windows 大小写不敏感。 */
+function segmentPattern(segment, platform) {
+  const escaped = segment.replace(/[+.^$?{}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/\\\\]*');
+  return new RegExp(`^${escaped}$`, platform === 'win32' ? 'i' : '');
+}
+
+/**
+ * 展开入口候选里的通配段，返回真实存在的文件（修改时间从新到旧）。
+ *
+ * 桌面应用的安装目录里常有一层写不出固定名字：除了版本目录，还有按构建哈希
+ * 命名的一层（Codex 桌面版 `bin/<hash>/codex.exe`）。预设的入口路径用 `*`
+ * 声明这一段；这里只读目录、不执行任何东西。多个匹配时最近修改的最先，
+ * 旧版本的残留目录不会抢在新版本前面；时间相同按路径名排，结果确定。
+ *
+ * 纵深防御：预设是静态可信数据，但仍拒绝 `..` / 绝对段，通配段不跟符号链接
+ * （Windows 的 junction 也是链接）——不让安装根外面递进来的东西被当成本地安装。
+ */
+function expandEntryPattern(root, specPath, platform = process.platform) {
+  const raw = String(specPath || '');
+  // 预设入口一律用 `/` 分隔；出现反斜杠（`..\..\evil` 这类）直接拒绝。
+  if (raw.includes('\\')) return [];
+  const segments = raw.split('/').filter(Boolean);
+  if (segments.some((segment) => segment === '..' || path.isAbsolute(segment))) return [];
+  let current = [root];
+  for (const segment of segments) {
+    const next = [];
+    const pattern = segment.includes('*') ? segmentPattern(segment, platform) : null;
+    for (const dir of current) {
+      if (!pattern) {
+        next.push(path.join(dir, segment));
+        continue;
+      }
+      let entries;
+      try {
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue; // 目录不存在或不可读：这一支没有候选
+      }
+      for (const entry of entries) {
+        if (entry.isSymbolicLink() || !pattern.test(entry.name)) continue;
+        next.push(path.join(dir, entry.name));
+      }
+    }
+    current = next;
+    if (!current.length) break;
+  }
+  const found = [];
+  for (const file of current) {
+    try {
+      const stat = statSync(file);
+      if (stat.isFile()) found.push({ file, mtimeMs: stat.mtimeMs });
+    } catch {
+      /* 候选路径不存在或不可读 */
+    }
+  }
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs || String(a.file).localeCompare(String(b.file)));
+  return found.map((item) => item.file);
+}
+
+/**
+ * 当前平台适用的安装根列表。
+ * 不是安装布局型预设（没声明 installRoots）返回 null，与「声明了但当前平台
+ * 一个都适用不上（如 codex 只声明了 Windows 桌面版）」区分开。
+ */
+function layoutRoots(preset, platform) {
+  if (!Array.isArray(preset.installRoots)) return null;
+  return normalizedRoots(preset, platform);
+}
+
 /** 把预设里的占位符换成真实路径；detectedByInstall=false 表示没找到安装。 */
 function materialize(preset, platform = process.platform) {
   const templates = templatesOf(preset);
-  if (!Array.isArray(preset.installRoots) || !preset.installRoots.length) {
-    return { ...preset, ...templates };
+  const roots = layoutRoots(preset, platform);
+  if (!roots) return { ...preset, ...templates };
+  if (!roots.length) {
+    // 安装根全是给别的平台的：当前平台没有安装布局可找，仍按「没命中安装」处理
+    // （占位符不会被误填），但不产出空的「没有在这些位置找到安装：」残句。
+    return { ...preset, ...templates, detectedByInstall: false };
   }
-
-  const roots = normalizedRoots(preset, platform);
   // 先平铺、再版本化：老构建和新构建都要能用，不能假设只有一个形态。
   const candidates = [];
   for (const root of roots) {
@@ -627,8 +710,8 @@ function materialize(preset, platform = process.platform) {
 
   for (const root of candidates) {
     for (const spec of specs) {
-      const entry = path.join(root, ...spec.path.split('/'));
-      if (!existsSync(entry)) continue;
+      const entry = expandEntryPattern(root, spec.path, platform)[0];
+      if (!entry) continue;
       const fill = (text) =>
         String(text)
           .replace(/\{root\}/g, root)
@@ -702,14 +785,21 @@ export function applyPermission(args, spec, full) {
   return out;
 }
 
-/** where/which 的输出里第一行就是一个真实路径。 */
+/**
+ * where 的输出里挑一个真实可用的路径。
+ *
+ * Windows 上 where 会把 npm 全局目录里的裸脚本（`codex`，给 Git Bash 用的
+ * `#!/usr/bin/env bash`）排在 `codex.cmd` 前面；裸名不是 CreateProcess 能起的
+ * 可执行文件，所以只取带可拉起扩展名的那一行，一行都没有就返回空（交给
+ * findExecutable 按补全后的搜索路径再扫；那里同样只认能拉起的扩展名）。
+ */
 function pickPath(stdout) {
-  return (
-    String(stdout || '')
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)[0] || ''
-  );
+  const lines = String(stdout || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (IS_WIN) return lines.find((line) => /\.(?:exe|com|cmd|bat)$/i.test(line)) || '';
+  return lines[0] || '';
 }
 
 /**
@@ -720,13 +810,14 @@ function pickPath(stdout) {
  * 流式输出整段停住——这正是「有的快有的慢」里最不直观的那一半。
  * 这里超时后立即 resolve，不等子进程真的死透：拿不到版本号也比卡住好。
  */
-function runOnce(command, args, { timeout = 3500, env = process.env } = {}) {
+function runOnce(command, args, { timeout = 3500, env = process.env, verbatim = false } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
       child = spawn(command, args, {
         windowsHide: true,
         shell: false,
+        windowsVerbatimArguments: verbatim,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -766,7 +857,7 @@ function runOnce(command, args, { timeout = 3500, env = process.env } = {}) {
   });
 }
 
-/** 同步解析命令：绝对路径查存在；POSIX 按补全后的搜索路径找，Windows 仍用 where。 */
+/** 同步解析命令：绝对路径查存在；Windows 先 where、没命中再扫补全后的搜索路径；POSIX 直接扫补全路径。 */
 function resolveCommandNow(command) {
   const raw = typeof command === 'string' ? command.trim() : '';
   if (!raw) return null;
@@ -783,7 +874,9 @@ function resolveCommandNow(command) {
       const first = pickPath(result.stdout);
       if (first && existsSync(first)) return first;
     }
-    return null;
+    // where 只看进程的 PATH。装在常见目录（npm -g / pnpm / cargo / scoop…）里
+    // 但没进 PATH 时，再按补全后的搜索路径扫一遍目录。
+    return findExecutable(wanted, { pathValue: searchPath() });
   }
   // POSIX（尤其 macOS GUI）：不再依赖 `which`。GUI 进程继承的 PATH 只有系统
   // 目录，`which` 会把 Homebrew / npm -g / nvm / volta 装的 CLI 全部漏掉；
@@ -791,7 +884,7 @@ function resolveCommandNow(command) {
   return findExecutable(wanted, { pathValue: searchPath() });
 }
 
-/** 异步解析命令：POSIX 与同步版共用文件系统扫描；Windows 的 where 走异步子进程。 */
+/** 异步解析命令：POSIX 与同步版共用文件系统扫描；Windows 先异步 where，没命中再扫补全路径。 */
 async function resolveCommandAsyncNow(command) {
   if (!IS_WIN) return resolveCommandNow(command);
   const raw = typeof command === 'string' ? command.trim() : '';
@@ -803,7 +896,8 @@ async function resolveCommandAsyncNow(command) {
     const first = pickPath(result.stdout);
     if (first && existsSync(first)) return first;
   }
-  return null;
+  // 同同步版：where 没命中时按补全后的搜索路径再找一遍。
+  return findExecutable(wanted, { pathValue: searchPath() });
 }
 
 /** 在 PATH 里定位可执行文件；只返回真实存在的路径。 */
@@ -855,6 +949,27 @@ function versionFrom(result) {
 const probeEnv = (env) =>
   withSearchPath({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env });
 
+/**
+ * 探测 / 读 help 的启动规格：Windows 的 `.cmd` / `.bat` 不能直接 spawn
+ * （Node 22 对 shell:false 的 .cmd 直接 EINVAL），必须像 runner 那样经
+ * `cmd.exe /d /s /v:off /c` 执行。
+ *
+ * 只用于探测参数（`--version` / `--help` 这类静态内容，来自预设、不含用户指令），
+ * 所以按 runner 的同一套规则加引号。出现引号、换行、NUL 或 `%` 时返回 null
+ * （fail-closed：不猜转义），由调用方当成探测失败处理。
+ */
+function probeInvocation(command, args) {
+  if (!IS_WIN || !isWindowsShim(command)) return { command, args, verbatim: false };
+  const parts = [command, ...args].map((part) => String(part));
+  if (parts.some((part) => /["\r\n\0%]/.test(part))) return null;
+  const line = parts.map((part) => `"${part}"`).join(' ');
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/v:off', '/c', `"${line}"`],
+    verbatim: true,
+  };
+}
+
 export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
   const key = versionKey(command, args, env);
   const cached = detectCache.get(key);
@@ -871,17 +986,21 @@ export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
 
   let value = { version: '', ok: false };
   try {
-    const result = spawnSync(command, args, {
-      encoding: 'utf8',
-      // 3.5 秒够了：`--version` 是纯本地读取。跑满 8 秒的那种（Electron 打包的
-      // CLI 会先把整个 runtime 引一遍）说明它根本不是在报版本，等下去也只是
-      // 让首屏多卡 8 秒，然后照样拿不到版本号。
-      timeout: PROBE_TIMEOUT_MS,
-      windowsHide: true,
-      shell: false,
-      env: probeEnv(env),
-    });
-    value = versionFrom(result);
+    const inv = probeInvocation(command, args);
+    if (inv) {
+      const result = spawnSync(inv.command, inv.args, {
+        encoding: 'utf8',
+        // 3.5 秒够了：`--version` 是纯本地读取。跑满 8 秒的那种（Electron 打包的
+        // CLI 会先把整个 runtime 引一遍）说明它根本不是在报版本，等下去也只是
+        // 让首屏多卡 8 秒，然后照样拿不到版本号。
+        timeout: PROBE_TIMEOUT_MS,
+        windowsHide: true,
+        shell: false,
+        windowsVerbatimArguments: inv.verbatim,
+        env: probeEnv(env),
+      });
+      value = versionFrom(result);
+    }
   } catch {
     value = { version: '', ok: false };
   }
@@ -901,7 +1020,14 @@ export function probeVersionAsync(command, { args = ['--version'], env = {} } = 
   const pending = inFlightProbes.get(key);
   if (pending) return pending;
 
-  const task = runOnce(command, args, { timeout: PROBE_TIMEOUT_ASYNC_MS, env: probeEnv(env) })
+  const inv = probeInvocation(command, args);
+  if (!inv) return Promise.resolve({ version: '', ok: false });
+
+  const task = runOnce(inv.command, inv.args, {
+    timeout: PROBE_TIMEOUT_ASYNC_MS,
+    env: probeEnv(env),
+    verbatim: inv.verbatim,
+  })
     .then((result) => {
       const value = versionFrom(result);
       detectCache.set(key, { at: Date.now(), value });
@@ -965,12 +1091,16 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   if (!refresh && cached && Date.now() - cached.at < HELP_TTL_MS) return cached.value;
 
   const started = Date.now();
-  const result = await runOnce(command, args, {
-    timeout,
-    // 以前这里只传了 harness.env（没有 process.env/补全后的 PATH），绝对路径的
-    // CLI 能跑，但它调起的 node/子命令在 macOS GUI 下常找不到；与版本探测统一。
-    env: probeEnv(runAsNodeEnv(command, harness.env || {})),
-  });
+  const inv = probeInvocation(command, args);
+  const result = inv
+    ? await runOnce(inv.command, inv.args, {
+        timeout,
+        // 以前这里只传了 harness.env（没有 process.env/补全后的 PATH），绝对路径的
+        // CLI 能跑，但它调起的 node/子命令在 macOS GUI 下常找不到；与版本探测统一。
+        env: probeEnv(runAsNodeEnv(command, harness.env || {})),
+        verbatim: inv.verbatim,
+      })
+    : { status: -1, stdout: '', stderr: '' };
   const text = `${result.stdout || ''}\n${result.stderr || ''}`.slice(0, HELP_MAX_CHARS);
   const usage = /(?:^|\n)\s*(?:usage|用法)\s*[:：]/i.test(text);
   const value = {
@@ -1140,7 +1270,7 @@ function finishInspect(plan, resolved, probe, context) {
   // 这种情况必须按未安装处理，否则界面上会多出一个点了就报错的条目。
   const placeholder = !probe.ok && LOOKS_UNINSTALLED.test(probe.version);
   const detected = Boolean(resolved) && !placeholder;
-  return {
+  const result = {
     ...prepared,
     resolvedCommand: detected ? resolved : null,
     detected,
@@ -1158,6 +1288,15 @@ function finishInspect(plan, resolved, probe, context) {
     // 但实测这个版本会用库里那份——界面据此把话说清楚，而不是假装已生效。
     authUsesStore: Boolean(prepared.auth?.credentialRefs),
   };
+  if (detected) {
+    // 预设的安装根没命中、命令本身却解析到了（典型：Codex 在桌面版之外还装了
+    // 普通 CLI，或用户把启动命令改成了真实路径）：不能再把「没有在这些位置找到
+    // 安装」的说明带在结果上，否则详情页会照着它显示一条自相矛盾的状态。
+    delete result.missingHint;
+    delete result.missingCode;
+    delete result.missingRoots;
+  }
+  return result;
 }
 
 const NOT_PROBED = { version: '', ok: false };

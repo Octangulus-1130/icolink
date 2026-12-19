@@ -10,7 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -21,6 +21,7 @@ import {
   credentialConflictDetail,
   credentialConflictKeys,
   inspectHarness,
+  probeVersion,
   readCredentialRefs,
   runAsNodeEnv,
 } from '../src/registry.js';
@@ -420,4 +421,185 @@ test('内置预设声明了 macOS 的安装位置与入口', () => {
   assert.ok(launcher, 'DSH 应通过 App 自带的 runtime/cli/bin/dsh 启动器检测 macOS 安装');
   assert.equal(launcher.command, '{entry}');
   assert.deepEqual(launcher.args, ['headless', '{prompt}']);
+});
+
+/* ── 通配入口（桌面版动态目录）与 Windows 桌面版 Codex 回归 ─────────────── */
+
+test('入口候选的通配段能找到 bin/<哈希>/codex.exe，多个匹配取最近修改的文件', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-glob-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const oldEntry = path.join(root, 'bin', 'aaaa1111', 'codex.exe');
+  const newEntry = path.join(root, 'bin', 'bbbb2222', 'codex.exe');
+  const other = path.join(root, 'bin', 'cccc3333', 'rg.exe');
+  for (const file of [oldEntry, newEntry, other]) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'x', 'utf8');
+  }
+  const now = Date.now() / 1000;
+  utimesSync(oldEntry, now - 3600, now - 3600);
+  utimesSync(newEntry, now, now);
+  const preset = {
+    id: 'tmp',
+    command: 'codex',
+    args: ['exec', '{prompt}'],
+    installRoots: [root],
+    entryCandidates: [
+      {
+        path: 'bin/*/codex.exe',
+        platforms: [process.platform],
+        command: '{entry}',
+        args: ['exec', '{prompt}'],
+      },
+    ],
+  };
+  const result = inspectHarness(preset, {}, { probe: false });
+  assert.equal(result.detectedByInstall, true);
+  assert.equal(result.resolvedEntry, newEntry, '两个哈希目录都有入口时取最近修改的那份');
+  assert.equal(result.command, newEntry);
+  assert.equal(result.commandTemplate, '{entry}');
+  assert.deepEqual(result.args, ['exec', '{prompt}']);
+});
+
+test('通配段只在一段内匹配，不跨目录；没有匹配时如实报告未安装', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-glob2-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const deep = path.join(root, 'bin', 'a', 'b', 'codex.exe');
+  mkdirSync(path.dirname(deep), { recursive: true });
+  writeFileSync(deep, 'x', 'utf8');
+  const preset = {
+    id: 'tmp',
+    command: 'codex',
+    args: ['exec', '{prompt}'],
+    installRoots: [root],
+    entryCandidates: [{ path: 'bin/*/codex.exe', platforms: [process.platform] }],
+  };
+  const result = inspectHarness(preset, {}, { probe: false });
+  assert.equal(result.detectedByInstall, false, 'bin/*/codex.exe 不能匹配到 bin/a/b/ 下更深层的路径');
+  assert.equal(result.resolvedEntry, undefined);
+});
+
+test('安装根缺失不阻断普通命令探测，检测成功后不再带「没有找到安装」的说明', () => {
+  const missingRoot = path.join(tmpdir(), 'icolink-no-such-codex-root');
+  const result = inspectHarness(
+    {
+      id: 'tmp',
+      command: process.execPath,
+      installRoots: [missingRoot],
+      entryCandidates: [
+        {
+          path: 'bin/*/codex.exe',
+          platforms: [process.platform],
+          command: '{entry}',
+          args: ['exec', '{prompt}'],
+        },
+      ],
+      args: ['exec', '{prompt}'],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(result.detectedByInstall, false);
+  assert.equal(result.detected, true, '命令本身能解析时仍应判定为已检测');
+  assert.equal(result.missingHint, undefined);
+  assert.equal(result.missingCode, undefined);
+  assert.equal(result.missingRoots, undefined);
+});
+
+test('内置预设声明了 Windows 的 Codex 桌面版安装位置与通配入口', () => {
+  const codex = PRESETS.find((item) => item.id === 'codex');
+  const roots = codex.installRoots.map((item) => (typeof item === 'string' ? item : item.path));
+  assert.ok(roots.includes('%LOCALAPPDATA%/OpenAI/Codex'));
+  const spec = codex.entryCandidates.find(
+    (item) => typeof item === 'object' && item.path === 'bin/*/codex.exe',
+  );
+  assert.ok(spec, '应通过 bin/*/codex.exe 通配定位桌面版随包的 CLI');
+  assert.ok(spec.platforms.includes('win32'));
+  assert.equal(spec.command, '{entry}');
+  assert.deepEqual(spec.args, ['exec', '{prompt}']);
+});
+
+test('安装根被平台过滤光时不会留下空的「没有找到安装」说明', () => {
+  const result = inspectHarness(
+    {
+      id: 'tmp',
+      command: 'codex',
+      args: ['exec', '{prompt}'],
+      installRoots: [{ path: '/never/on/this/platform', platforms: ['__never__'] }],
+      entryCandidates: [
+        {
+          path: 'bin/*/codex.exe',
+          platforms: ['__never__'],
+          command: '{entry}',
+          args: ['exec', '{prompt}'],
+        },
+      ],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(result.detectedByInstall, false);
+  assert.equal(result.missingHint, undefined, '不能出现「没有在这些位置找到安装：」这种残句');
+  assert.equal(result.missingCode, undefined);
+  assert.equal(result.missingRoots, undefined);
+});
+
+test('通配入口拒绝 .. 段与符号链接，不把安装根外面或链接到的东西当成本地安装', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-glob3-'));
+  const outside = mkdtempSync(path.join(tmpdir(), 'icolink-glob-out-'));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+  // 安装根取 root/sub：可执行文件就放在上一级 root 下，去掉 .. 防护时 `../codex.exe`
+  // 会真的命中它——这样断言才钉得住「.. 被拒绝」而不是恒真。
+  const sub = path.join(root, 'sub');
+  mkdirSync(sub, { recursive: true });
+  writeFileSync(path.join(root, 'codex.exe'), 'x', 'utf8');
+  writeFileSync(path.join(outside, 'codex.exe'), 'x', 'utf8');
+  const escaped = inspectHarness(
+    {
+      id: 'tmp',
+      command: 'codex',
+      args: ['exec', '{prompt}'],
+      installRoots: [sub],
+      entryCandidates: [
+        { path: '../codex.exe', platforms: [process.platform] },
+        { path: '..', platforms: [process.platform] },
+        { path: '..\\codex.exe', platforms: [process.platform] },
+      ],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(escaped.detectedByInstall, false, '带 ..（含反斜杠写法）的入口候选必须被拒绝');
+  // Windows 上建目录链接用 junction（不需要管理员权限），POSIX 用普通目录链接。
+  mkdirSync(path.join(root, 'bin'), { recursive: true });
+  symlinkSync(outside, path.join(root, 'bin', 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linked = inspectHarness(
+    {
+      id: 'tmp',
+      command: 'codex',
+      args: ['exec', '{prompt}'],
+      installRoots: [root],
+      entryCandidates: [{ path: 'bin/*/codex.exe', platforms: [process.platform], command: '{entry}' }],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(linked.detectedByInstall, false, '通配段不能跟随符号链接越出安装根');
+});
+
+test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符时 fail-closed', (t) => {
+  if (process.platform !== 'win32') return;
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cmd-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 路径里带空格也要能经 cmd.exe 正确引用。
+  const cmd = path.join(dir, 'probe tool.cmd');
+  writeFileSync(cmd, '@echo off\r\necho codex-cli 9.9.9\r\n', 'utf8');
+  const ok = probeVersion(cmd, { args: ['--version'] });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.version, 'codex-cli 9.9.9');
+  // % 在 cmd 里会展开环境变量，属无法安全转义的字符：直接 fail-closed 不执行。
+  const bad = probeVersion(cmd, { args: ['%PATH%'] });
+  assert.equal(bad.ok, false);
 });

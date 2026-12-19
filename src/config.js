@@ -27,6 +27,7 @@ import {
 export { bridgePlan, bridgeSuggestedFor, decideBridge, endpointProtocolOf };
 import {
   SECRET_KEYS,
+  isLayoutTemplateCommand,
   isLegacyToolsDisabled,
   isStaleSelfCommand,
   modelAppliesTo,
@@ -316,8 +317,9 @@ function applyCommandOverride(next, preset, patch) {
     // 用户只改模型名/超时也会把它一起提交回来，这时落库毫无意义，
     // 反而会在下次换安装位置后变成一条指向空路径的覆盖。
     // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
-    if (command && isStaleSelfCommand(preset, command)) delete next.command;
-    else if (command) next.command = command;
+    if (command && (isStaleSelfCommand(preset, command) || isLayoutTemplateCommand(command))) {
+      delete next.command;
+    } else if (command) next.command = command;
   }
 }
 
@@ -486,9 +488,11 @@ export class ConfigStore {
         if (typeof value.enabled === 'boolean') entry.enabled = value.enabled;
         const command = sanitizeCommand(value.command);
         // 历史脏数据在这里自愈：旧版本保存过一次就会把 process.execPath 存成绝对
-        // 路径，换安装位置后它指向空路径。丢掉它，command 会回落到预设的动态值。
-        if (command && !isStaleSelfCommand(preset, command)) entry.command = command;
-        else if (command) this.rewriteNeeded = true;
+        // 路径，换安装位置后它指向空路径；详情页保存过一次还会把布局模板 `{entry}`
+        // 存成覆盖，换掉布局后占位符永远填不上。丢掉它们，command 回落到预设的动态值。
+        if (command && !isStaleSelfCommand(preset, command) && !isLayoutTemplateCommand(command)) {
+          entry.command = command;
+        } else if (command) this.rewriteNeeded = true;
         const args = sanitizeStaticArgs(value.args);
         if (args && args.length) {
           if (isLegacyToolsDisabled(preset, args)) this.rewriteNeeded = true;

@@ -161,9 +161,9 @@ const ENV_DENY = [/^NODE_OPTIONS$/i, /^NODE_PATH$/i, /^ELECTRON_/i];
  * 模型密钥。后三者都是「这个 CLI 自己的东西」，覆盖同名系统变量是合理的；
  * 白名单之外的系统变量一个都不带。
  */
-/** POSIX 子进程 PATH 补全（macOS GUI 的 PATH 只有系统目录）；Windows 或显式拉黑时不动。 */
+/** 子进程 PATH 补全（两平台同一套：补全目录里的 CLI 与它们的依赖在运行时也能找到）；显式拉黑 PATH 时不动。 */
 function fillSearchPath(env, blockedNames) {
-  if (IS_WIN || blockedNames.has('path')) return;
+  if (blockedNames.has('path')) return;
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') || 'PATH';
   env[pathKey] = withSearchPath({ [pathKey]: env[pathKey] || '' })[pathKey];
 }
@@ -200,10 +200,11 @@ export function buildChildEnv({ harness, extraEnv, secrets, passthrough } = {}) 
     env[key] = value;
   }
 
-  // POSIX（尤其 macOS GUI）：GUI 进程继承的 PATH 往往只有系统目录；Homebrew /
-  // npm -g / nvm 装的 CLI 是 `#!/usr/bin/env node` 脚本，PATH 缺 node 所在目录
-  // 时连启动都失败。这里只补 PATH（追加用户级常见目录与登录 shell PATH），
-  // 其它环境变量仍严格按白名单；显式拉黑 PATH 的 Harness 保持原样。
+  // 探测阶段补全过的搜索路径同样要交给真正执行的子进程：GUI 进程的 PATH 只有
+  // 系统目录（macOS）、新装的 CLI 不在 PATH（Windows），而 npm 装的 CLI 是
+  // `#!/usr/bin/env node` 脚本，PATH 缺 node 所在目录时连启动都失败。这里只补
+  // PATH（追加用户级常见目录与登录 shell PATH），其它环境变量仍严格按白名单；
+  // 显式拉黑 PATH 的 Harness 保持原样。
   fillSearchPath(env, blockedNames);
 
   Object.assign(env, {

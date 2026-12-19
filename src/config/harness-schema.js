@@ -112,6 +112,21 @@ export function isStaleSelfCommand(preset, value) {
 }
 
 /**
+ * 布局占位符模板不能当作命令覆盖落库。
+ *
+ * 桌面应用布局（WorkBuddy / DSH / Codex 桌面版）的启动命令是 `{entry}`，由
+ * materialize() 按本机安装位置填好。详情页「启动命令」输入框显示的正是它，
+ * 用户只改超时/模型点保存时也会一起提交回来；若把它存成 override.command，
+ * 换掉布局（卸载桌面版、改装 PATH 里的普通 CLI）后 `{entry}` 再也填不上，
+ * probePlan 见到未解析的占位符直接判「未检测」，界面就永远停在「未安装」。
+ * 原样提交的纯模板按「没改」处理：清掉覆盖，回落到布局默认值。
+ */
+export function isLayoutTemplateCommand(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text === '{entry}' || text === '{root}';
+}
+
+/**
  * 解析自定义接口地址，返回 `{ url }` 或 `{ code, message }`。
  *
  * 用 URL 解析而不是正则：正则挡不住 `http://user:pass@gw/v1`、`http://?x`、

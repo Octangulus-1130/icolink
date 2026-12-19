@@ -37,6 +37,35 @@ test('模型名只在有落地方式时才算数', () => {
   }
 });
 
+test('详情页原样提交回来的布局模板命令（{entry}）不会被当成覆盖落库', () => {
+  const { store, file, done } = freshStore();
+  try {
+    // 桌面版布局的「启动命令」显示为 {entry}；用户只改超时也会把它一起提交回来。
+    store.updateOverride('codex', { command: '{entry}', args: ['exec', '{prompt}'], timeoutMs: 120_000 });
+    const saved = JSON.parse(readFileSync(file, 'utf8')).overrides.codex || {};
+    assert.equal('command' in saved, false, '模板命令不算用户覆盖，否则换掉布局后永远「未安装」');
+    // 用户自己填的命令仍照常保存。
+    store.updateOverride('codex', { command: '/opt/tools/codex' });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).overrides.codex.command, '/opt/tools/codex');
+  } finally {
+    done();
+  }
+});
+
+test('配置文件里已有的 {entry} 模板覆盖在读取时自愈清掉', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-test-'));
+  const file = path.join(dir, 'config.json');
+  try {
+    writeFileSync(file, JSON.stringify({ overrides: { codex: { command: '{entry}' } } }), 'utf8');
+    const store = new ConfigStore(file);
+    const saved = JSON.parse(readFileSync(file, 'utf8')).overrides?.codex || {};
+    assert.equal('command' in saved, false, '读取时应把模板覆盖清掉并回写');
+    assert.notEqual(store.listHarnesses().find((item) => item.id === 'codex').command, '{entry}');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('给不读模型名的 Harness 设模型会被拒绝，而不是留下死配置', () => {
   const { store, file, done } = freshStore();
   try {

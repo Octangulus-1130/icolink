@@ -13,11 +13,13 @@ import path from 'node:path';
 
 import {
   PATH_MARKER,
+  clearSearchPathCache,
   fallbackBinDirs,
   findExecutable,
   loginShellPath,
   mergePathValues,
   parseMarkedPath,
+  searchPath,
   withSearchPath,
 } from '../src/path-env.js';
 
@@ -57,7 +59,12 @@ test('NVM_DIR 覆盖默认 nvm 目录；Windows 平台不返回 POSIX 目录', (
     env: { NVM_DIR: path.resolve(custom, '..', '..', '..', '..') },
   });
   assert.ok(dirs.includes(custom), '应尊重 NVM_DIR');
-  assert.deepEqual(fallbackBinDirs({ platform: 'win32', home, env: {} }), []);
+  const winDirs = fallbackBinDirs({ platform: 'win32', home, env: {} });
+  assert.ok(
+    !winDirs.includes('/usr/bin') && !winDirs.includes('/opt/homebrew/bin'),
+    'Windows 不返回 POSIX 目录',
+  );
+  assert.deepEqual(winDirs, [], '临时 home 下没有存在的 Windows 候选目录');
 });
 
 test('findExecutable 按 PATH 顺序找可执行文件，跳过不可执行文件与目录', (t) => {
@@ -70,8 +77,14 @@ test('findExecutable 按 PATH 顺序找可执行文件，跳过不可执行文�
   const pathValue = [bin1, bin2].join(path.delimiter);
   const found = findExecutable('mytool', { platform: process.platform, pathValue });
   if (process.platform === 'win32') {
-    // Windows 上没有 POSIX 执行位语义：按顺序取第一个存在的文件。
-    assert.equal(found, path.join(bin1, 'mytool'));
+    // Windows 上没有 POSIX 执行位语义，按 PATHEXT 的扩展名找；裸文件名不算可执行文件。
+    writeFileSync(path.join(bin1, 'mytool.cmd'), '@echo off\r\n', 'utf8');
+    writeFileSync(path.join(bin2, 'mytool.cmd'), '@echo off\r\n', 'utf8');
+    assert.equal(
+      findExecutable('mytool', { platform: 'win32', pathValue, pathext: '.CMD;.EXE' }),
+      path.join(bin1, 'mytool.cmd'),
+      '按 PATH 顺序取第一个带可拉起扩展名的文件',
+    );
   } else {
     chmodSync(path.join(bin1, 'mytool'), 0o644);
     assert.equal(found, path.join(bin2, 'mytool'), '不可执行的第一份应被跳过');
@@ -96,6 +109,27 @@ test('Windows 平台按 PATHEXT 补扩展名', (t) => {
     pathext: '.CMD;.EXE',
   });
   assert.equal(found, path.join(bin, 'mytool.cmd'));
+});
+
+test('Windows 上裸同名脚本不算可执行文件：与 .cmd 并存时选 .cmd，只有裸名时不命中', (t) => {
+  const bin = tempDir(t, 'icolink-winbare-');
+  // npm 全局目录的真实形态：tool（bash 脚本）、tool.cmd、tool.ps1 并存。
+  writeFileSync(path.join(bin, 'tool'), '#!/usr/bin/env bash\n', 'utf8');
+  writeFileSync(path.join(bin, 'tool.cmd'), '@echo off\r\n', 'utf8');
+  writeFileSync(path.join(bin, 'tool.ps1'), 'Write-Output 1\n', 'utf8');
+  const found = findExecutable('tool', {
+    platform: 'win32',
+    pathValue: bin,
+    pathext: '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
+  });
+  assert.equal(found, path.join(bin, 'tool.cmd'), '不能挑到裸的 bash 脚本或 .ps1');
+  const onlyBare = tempDir(t, 'icolink-winbare2-');
+  writeFileSync(path.join(onlyBare, 'tool'), '#!/bin/sh\n', 'utf8');
+  assert.equal(
+    findExecutable('tool', { platform: 'win32', pathValue: onlyBare }),
+    null,
+    '裸文件 CreateProcess 起不来，应报未安装而不是自检失败',
+  );
 });
 
 test('登录 shell 的 PATH 只认标记行，忽略 rc 文件打印的横幅', () => {
@@ -140,19 +174,56 @@ test('mergePathValues 去空去重且保持先后顺序', () => {
   assert.equal(mergePathValues('', '/x:/y', ':'), '/x:/y');
 });
 
-test('withSearchPath 在 POSIX 保留原 PATH 在最前；Windows 原样返回', (t) => {
-  if (process.platform === 'win32') {
-    const env = { PATH: 'C:/Windows' };
-    assert.deepEqual(withSearchPath(env), env);
-    return;
-  }
-  const bin = tempDir(t);
+test('withSearchPath 保留原 PATH 在最前，并把存在的补全目录追加在后面（两平台一致）', (t) => {
+  const home = tempDir(t, 'icolink-home-');
+  const bin = tempDir(t, 'icolink-bin-');
+  const extra = path.join(home, '.deno', 'bin');
+  mkdirSync(extra, { recursive: true });
   const result = withSearchPath(
     { PATH: bin, FOO: 'bar' },
-    { env: { PATH: bin, ICOLINK_NO_LOGIN_SHELL: '1' } },
+    { home, env: { PATH: bin, ICOLINK_NO_LOGIN_SHELL: '1' } },
   );
   assert.equal(result.FOO, 'bar');
   const segments = result.PATH.split(path.delimiter);
   assert.equal(segments[0], bin, '原 PATH 必须在最前面');
-  assert.ok(segments.length >= 1);
+  assert.ok(segments.indexOf(extra) > 0, '补全目录应追加在原 PATH 之后');
+});
+
+test('Windows 常见安装落点（npm 全局、pnpm、cargo、scoop、WindowsApps）在存在时被收进搜索路径', (t) => {
+  const home = tempDir(t, 'icolink-winhome-');
+  const env = {
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  };
+  const wanted = [
+    path.join(env.APPDATA, 'npm'),
+    path.join(env.LOCALAPPDATA, 'pnpm'),
+    path.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'),
+    path.join(home, '.cargo', 'bin'),
+    path.join(home, '.bun', 'bin'),
+    path.join(home, '.local', 'bin'),
+    path.join(home, 'scoop', 'shims'),
+  ];
+  for (const dir of wanted) mkdirSync(dir, { recursive: true });
+  const dirs = fallbackBinDirs({ platform: 'win32', home, env });
+  for (const dir of wanted) assert.ok(dirs.includes(dir), `应包含 ${dir}`);
+  // 存在但不在候选表里的目录、以及候选但没创建的目录，都不该出现（PATH 不该越拼越长）。
+  assert.ok(!dirs.includes(path.join(env.LOCALAPPDATA, 'Yarn', 'bin')));
+  assert.ok(!dirs.includes(path.join(home, '.deno', 'bin')));
+});
+
+test('searchPath 在 Windows 也合并「PATH + 常见目录」', (t) => {
+  if (process.platform !== 'win32') return;
+  t.after(() => clearSearchPathCache());
+  const home = tempDir(t, 'icolink-winhome2-');
+  const env = {
+    PATH: 'C:/Windows',
+    APPDATA: path.join(home, 'AppData', 'Roaming'),
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+  };
+  const npmDir = path.join(env.APPDATA, 'npm');
+  mkdirSync(npmDir, { recursive: true });
+  const segments = searchPath({ platform: 'win32', home, env, refresh: true }).split(path.delimiter);
+  assert.equal(segments[0], 'C:/Windows', '原 PATH 必须在最前面');
+  assert.ok(segments.includes(npmDir), '常见目录应被追加');
 });

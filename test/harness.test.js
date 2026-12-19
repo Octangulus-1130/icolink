@@ -71,27 +71,25 @@ test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
       assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
       // 基础变量要留着，而且留的必须是父进程那一份：子进程连 CLI 都找不到时，
       // 报错会是一句「spawn my-agent ENOENT」，看起来像配置错，其实是 PATH 丢了。
-      // POSIX 上会追加常见安装目录与登录 shell PATH（macOS GUI 漏检修复），
-      // 但父进程原有的 PATH 段必须原样排在最前面。
+      // 两平台都会追加常见安装目录（POSIX 还有登录 shell PATH；Windows 是 npm
+      // 全局 / pnpm / cargo / scoop 等），但父进程原有的 PATH 段必须原样排在最前面。
       const parentPath = envValue(process.env, 'PATH') || '';
       const childPath = envValue(env, 'PATH') || '';
-      if (process.platform === 'win32') {
-        assert.equal(childPath, parentPath, '基础变量仍应保留');
-      } else {
-        const parentSegments = parentPath.split(path.delimiter).filter(Boolean);
-        // 父 PATH 里可能自己就有重复段（CI runner 的 PATH 就出现过两处 /snap/bin），
-        // 补全时会去重；按首次出现的相对顺序逐个找得到即可。
-        const uniqueParent = parentSegments.filter(
-          (segment, index) => parentSegments.indexOf(segment) === index,
-        );
-        const childSegments = childPath.split(path.delimiter);
-        let at = 0;
-        for (const segment of uniqueParent) {
-          const found = childSegments.indexOf(segment, at);
-          assert.notEqual(found, -1, `原 PATH 段应保留：${segment}`);
-          at = found + 1;
-        }
-      }
+      const parentSegments = parentPath
+        .split(path.delimiter)
+        .map((segment) => segment.trim())
+        .filter(Boolean);
+      // 父 PATH 里可能自己就有重复段（CI runner 的 PATH 就出现过两处 /snap/bin），
+      // 补全时会去重；按首次出现的相对顺序逐个找得到即可。
+      const uniqueParent = parentSegments.filter(
+        (segment, index) => parentSegments.indexOf(segment) === index,
+      );
+      const childSegments = childPath.split(path.delimiter);
+      assert.deepEqual(
+        childSegments.slice(0, uniqueParent.length),
+        uniqueParent,
+        '父进程原有的 PATH 段必须原样排在最前面（补全目录只能追加在后）',
+      );
     },
   );
 });
