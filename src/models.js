@@ -278,6 +278,11 @@ export async function listModels(harness, options = {}) {
     return listModelsViaHttp(harness, spec, options.secrets || {}, key, options);
   }
 
+  // 全机扫描发现的候选尚未确认：读清单要执行 CLI，等用户保存安装目录后再跑。
+  if (harness?.installSource === 'scan') {
+    return { models: normalizeModels(spec.fallback), source: 'unavailable' };
+  }
+
   const command = harness?.resolvedCommand || harness?.command || '';
   // 命令还带着未填充的占位符（没找到安装）时，跑它只会得到一句 ENOENT。
   if (!command || /\{(?:entry|root)\}/.test(command)) {

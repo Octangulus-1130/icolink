@@ -57,6 +57,8 @@ const EN = {
   resource_limits_unavailable: 'Resource limits cannot be enforced on this machine.',
 
   harness_missing: 'The selected harness is not installed.',
+  harness_unconfirmed:
+    'The selected harness was found by a scan but is not confirmed yet; save its installation directory in the details page first.',
   harness_unknown: 'Unknown harness.',
   no_harness: 'Select at least one harness.',
   invalid_harness: 'Invalid harness selection.',
@@ -65,6 +67,9 @@ const EN = {
   no_terminal: 'A terminal is needed to log in, but none was found.',
   model_not_supported: 'This model is not available.',
   base_url_unsupported: 'This base URL is not supported.',
+  install_dir_invalid:
+    'The installation directory must be an absolute path without quotes, % or line breaks.',
+  install_dir_missing: 'That installation directory does not exist, or is not a directory.',
 
   workflow_missing: 'This workflow no longer exists.',
   workflow_invalid: 'The workflow is invalid.',

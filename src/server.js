@@ -239,6 +239,11 @@ function publicHarness(harness) {
     baseUrlEnv: harness.baseUrlEnv || '',
     modelEnv: harness.modelEnv || '',
     installRoot: harness.resolvedRoot || '',
+    // 用户手选的安装目录（没选过为空串）。详情页据此展示与清除。
+    installDir: harness.installDir || '',
+    // 安装位置的来源：user / preset / scan。scan 表示自动扫描发现、尚未确认，
+    // 详情页据此提示「保存该目录后才会探测版本与模型清单」。
+    installSource: harness.installSource || '',
     // missingHint 是中文整句（向后兼容）；英文界面用稳定的 missingCode + 根目录
     // 列表在前端按当前语言拼句，不依赖穷举磁盘路径的翻译表。
     missingHint: harness.missingHint || '',
@@ -721,18 +726,19 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     console.error('[icolink] 审计清理没有完成：', error?.message || error);
   }
 
-  // 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动
-  // `action === 'auto'` 的条目——需要人工确认的那些不会自己开跑。
-  // 不 await：恢复要起子进程，让它和首屏探测并行，窗口先能被打开。
-  startAutoRecovery(core);
-
   // 先把探测跑起来再说。窗口要等前端加载完才会来问 /api/state，这段时间
   // 正好够十次 `--version` 并发跑完；等它真的问过来时缓存已经热了，
   // 首屏不必为「装没装 CLI」多等一次。
   // 结果是同一个 in-flight promise，前端那次请求不会因此多跑一遍子进程。
-  core.config.listHarnessesAsync().catch(() => {
+  const preheat = core.config.listHarnessesAsync().catch(() => {
     /* 预热失败不影响服务；请求时还会再试 */
   });
+
+  // 自动恢复（A-406）：只有设置里显式打开了 `autoResume` 才跑，且只动
+  // `action === 'auto'` 的条目——需要人工确认的那些不会自己开跑。
+  // 编排层用同步 findHarness（读预热好的扫描缓存），所以等预热完成后再跑；
+  // 不 await：恢复要起子进程，别挡住窗口返回。
+  preheat.then(() => startAutoRecovery(core));
 
   return {
     server,

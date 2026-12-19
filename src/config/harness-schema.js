@@ -9,6 +9,7 @@
 
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import os from 'node:os';
 import { asStringArray, clampInt } from '../util.js';
 import { PRESETS } from '../registry.js';
 
@@ -33,6 +34,41 @@ export function sanitizeStaticArgs(value) {
   const list = asStringArray(value, { maxItems: 16, maxLength: 300 });
   if (!list) return null;
   return list.filter((arg) => !/[\u0000\r\n"%]/.test(arg));
+}
+
+/**
+ * 用户为某个 Harness 手选的安装目录。
+ *
+ * 只接受本机绝对路径（支持 ~ / ~/… 展开）；引号、%、换行与 NUL 一律拒收——
+ * 这个路径会作为安装根参与布局填充，进入命令/参数，最终可能被拼进 Windows
+ * 的 cmd 命令行。UNC / 设备命名空间（`\\server\share`、`\\?\…`）也拒收：
+ * 扫描/读取该路径会触发远程访问，甚至卡住主线程。超长（>400）直接拒绝，
+ * 不截断——截断后的路径可能指向另一个真实存在的目录。盘根（C:\、/）过宽，
+ * 同样拒收。存在性由配置层在保存时单独确认：读配置时只校验格式，外接盘
+ * 暂时没挂上不该丢掉用户填过的选择。
+ */
+export function sanitizeInstallDir(value) {
+  if (typeof value !== 'string') return undefined;
+  const raw = value.trim();
+  if (!raw || raw.length > 400 || /[\u0000\r\n"%]/.test(raw)) return undefined;
+  if (/^[\\/]{2}/.test(raw)) return undefined;
+  let text = raw;
+  if (raw === '~') text = os.homedir();
+  else if (raw.startsWith('~/') || raw.startsWith('~\\')) text = path.join(os.homedir(), raw.slice(2));
+  // `~` 展开后的路径（用户主目录）同样可能含 `%` 等字符，展开后再检一次。
+  if (!text || text.length > 400 || /[\u0000\r\n"%]/.test(text)) return undefined;
+  const localAbsolute =
+    process.platform === 'win32'
+      ? /^[A-Za-z]:[\\/]/.test(text) && path.isAbsolute(text)
+      : text.startsWith('/');
+  if (!localAbsolute) return undefined;
+  const resolved = path.resolve(text);
+  const root = path.parse(resolved).root;
+  if (!root) return undefined;
+  if (resolved === root || resolved.replace(/[\\/]+$/, '') === root.replace(/[\\/]+$/, '')) {
+    return undefined;
+  }
+  return resolved;
 }
 
 /**

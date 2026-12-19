@@ -21,6 +21,9 @@ export async function commandResume(argv, { parseArgs }) {
   // 续跑会写运行记录与工作区：整段命令持写入租约，备份/恢复会据此拒绝。
   return withWrite(core, 'CLI 续跑', async () => {
     try {
+      // 先把探测（含全机扫描）跑完：编排层的 findHarness 是同步的，
+      // 靠这份缓存拿到与桌面端一致的安装判定。
+      await core.config.listHarnessesAsync().catch(() => {});
       const plan = await core.orchestrator.resumePlanOf(runId);
       if (!plan.ok) {
         console.error(`不能续跑：${plan.summary}`);
@@ -67,6 +70,7 @@ export async function commandRun(argv, { parseArgs }) {
   const core = createCore();
   // 整段命令持写入租约：运行记录的写入一直持续到最后一次 persist。
   return withWrite(core, 'CLI 运行', async () => {
+    await core.config.listHarnessesAsync().catch(() => {});
     const run = await core.orchestrator.start({
       prompt,
       harnessIds: ids,

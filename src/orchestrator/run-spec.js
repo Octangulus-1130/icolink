@@ -49,6 +49,16 @@ function selectHarnesses(input, config) {
   }
   const missing = harnesses.filter((item) => !item.detected);
   if (missing.length) {
+    // 全机扫描发现但尚未确认的候选要单独说清：它们不是没装，而是等用户在详情页
+    // 保存安装目录（installSource 变成 user 后才算 detected）。
+    const unconfirmed = missing.filter((item) => item.installSource === 'scan');
+    if (unconfirmed.length) {
+      throw new HttpError(
+        400,
+        `这些 Harness 的安装位置尚未确认，请先在详情页保存安装目录：${unconfirmed.map((item) => item.name).join('、')}`,
+        'harness_unconfirmed',
+      );
+    }
     throw new HttpError(
       400,
       `这些 Harness 没有安装：${missing.map((item) => item.name).join('、')}`,

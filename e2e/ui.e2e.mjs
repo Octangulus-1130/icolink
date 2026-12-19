@@ -7403,6 +7403,12 @@ test('UI 冒烟：login 型 Harness 识别本地配置为可用，API Key 入口
   );
   assert.deepEqual(secretBodies[0], { key: 'OPENAI_API_KEY', value: 'sk-e2e-codex' });
   // 没有模型清单接口时只提示「读不到模型清单」，不再冒出「未知原因」。
+  // 保存密钥后详情页会重渲染并异步拉一次清单：等提示落下来再断言，避免和请求赛跑。
+  await page.waitForFunction(
+    () => document.querySelector('#hd-model-note')?.innerText.includes('读不到模型清单'),
+    null,
+    { timeout: 5_000 },
+  );
   const modelNote = await page.locator('#hd-model-note').innerText();
   assert.match(modelNote, /读不到模型清单/);
   assert.doesNotMatch(modelNote, /未知原因/);
@@ -9404,4 +9410,268 @@ test('UI 冒烟：使用指南框出当前步对应的位置，卡片就近换�
   }
 
   assert.deepEqual(errors, [], '指南页面不应有未捕获异常');
+});
+
+test('UI 冒烟：未检测到的 Harness 可在详情页选择安装目录并保存', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-dirpick-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const missingRoots = ['C://Users//example//AppData//Local//Programs//Codex'];
+  const initial = {
+    id: 'codex',
+    name: 'Codex',
+    monogram: 'CX',
+    detected: false,
+    probeOk: false,
+    version: '',
+    custom: false,
+    enabled: false,
+    model: '',
+    modelApplies: false,
+    modelViaFlag: false,
+    baseUrl: '',
+    baseUrlEnv: '',
+    command: 'codex',
+    resolvedCommand: null,
+    commandTemplate: 'codex',
+    args: ['exec', '{prompt}'],
+    argTemplate: ['exec', '{prompt}'],
+    timeoutMs: 300000,
+    authMode: 'login',
+    authStatus: 'unknown',
+    authSource: '',
+    auth: { mode: 'login', envKeys: ['OPENAI_API_KEY'] },
+    needsKey: ['OPENAI_API_KEY'],
+    loginAvailable: false,
+    bridgeApplies: false,
+    bridgeMode: 'auto',
+    missingHint: `没有在这些位置找到安装：${missingRoots[0]}`,
+    missingCode: 'harness_install_missing',
+    missingRoots,
+    installDir: '',
+  };
+  let current = { ...initial };
+  const patches = [];
+  const core = minimalCore(dir, null, {
+    config: {
+      listHarnessesAsync: async () => [current],
+      findHarness: (id) => (id === current.id ? current : null),
+      isCustom: () => false,
+      updateOverride: (id, body) => {
+        patches.push(body);
+        if (typeof body.installDir === 'string' && body.installDir) {
+          const chosen = body.installDir;
+          current = {
+            ...current,
+            detected: true,
+            probeOk: true,
+            version: '1.2.3',
+            installDir: chosen,
+            installRoot: chosen,
+            resolvedEntry: `${chosen}\\codex.exe`,
+            resolvedCommand: `${chosen}\\codex.exe`,
+            missingHint: '',
+            missingCode: '',
+            missingRoots: [],
+          };
+        }
+        return {};
+      },
+      secretsSummary: () => ({ OPENAI_API_KEY: false }),
+    },
+  });
+  const token = 'e2e-dirpick-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.route(/\/api\/harnesses\/codex\/capabilities(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { capabilities: { entries: {}, summary: {}, source: 'preset' }, error: '' },
+    }),
+  );
+  await page.route(/\/api\/harnesses\/codex\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, json: { models: [], source: 'none' } }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  // 未安装的 Harness 默认折叠在「另有 N 个未安装 · 显示」入口里，先展开。
+  await page.waitForSelector('#harness-more', { timeout: 10_000 });
+  await page.click('#harness-more');
+  await page.waitForSelector('#harness-list .harness[data-id="codex"] .harness-main', {
+    timeout: 10_000,
+  });
+  await page.click('#harness-list .harness[data-id="codex"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  // 未检测到：露出安装目录一行；浏览器里没有原生选择器，选择按钮隐藏。
+  assert.equal(await page.locator('#hd-install-dir-field').isVisible(), true, '找不到安装时应露出安装目录');
+  assert.equal(
+    await page.locator('#hd-install-dir-pick').isVisible(),
+    false,
+    '浏览器里没有原生目录选择器，按钮应隐藏',
+  );
+  assert.match(await page.locator('#hd-install-dir-note').innerText(), /安装目录/);
+
+  // 桌面壳：选择目录按钮出现，选中后把路径填进输入框，保存时随 PATCH 提交。
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#harness-dialog')?.open);
+  await page.evaluate(() => {
+    window.icolinkDesktop = { pickDirectory: async () => 'C://Tools//Codex' };
+  });
+  await page.click('#harness-list .harness[data-id="codex"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#hd-install-dir-pick').isVisible(), true, '桌面壳应显示选择目录按钮');
+  await page.click('#hd-install-dir-pick');
+  await page.waitForFunction(() => document.querySelector('#hd-install-dir')?.value === 'C://Tools//Codex');
+  assert.match(await page.locator('#hd-note').innerText(), /点「保存」/);
+  await page.click('#hd-save');
+  await page.waitForFunction(() => document.querySelector('#hd-status')?.innerText.includes('可用'), null, {
+    timeout: 5_000,
+  });
+  assert.ok(patches.length >= 1, '保存应发出 PATCH');
+  assert.equal(patches[0].installDir, 'C://Tools//Codex');
+  assert.equal(patches[0].command, 'codex');
+  // 已检测到、但指定过目录：字段保留，说明切到「已指定安装目录」，便于之后清空恢复自动查找。
+  assert.equal(await page.locator('#hd-install-dir-field').isVisible(), true);
+  assert.match(await page.locator('#hd-install-dir-note').innerText(), /已指定安装目录/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：扫描发现的 Harness 预填安装目录并提示未确认，保存后变成已确认', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-scandir-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const scannedRoot = 'C://LenovoSoftstore//Install//WorkBuddy//versions//5.13.2';
+  let current = {
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    monogram: 'WB',
+    // 扫描发现但尚未确认：detected=false（不可勾选 / 派活 / 自检 / 登录），
+    // 但保留 installSource/installRoot 供详情页预填安装目录。
+    detected: false,
+    probeOk: false,
+    version: '',
+    custom: false,
+    enabled: false,
+    model: '',
+    modelApplies: false,
+    modelViaFlag: false,
+    baseUrl: '',
+    baseUrlEnv: '',
+    command: 'node.exe',
+    resolvedCommand: null,
+    commandTemplate: 'node.exe',
+    args: ['{entry}', '-p', '{prompt}'],
+    argTemplate: ['{entry}', '-p', '{prompt}'],
+    timeoutMs: 300000,
+    authMode: 'login',
+    authStatus: 'none',
+    authSource: '',
+    auth: { mode: 'login', envKeys: [], hint: '' },
+    needsKey: [],
+    loginAvailable: false,
+    bridgeApplies: false,
+    bridgeMode: 'auto',
+    installDir: '',
+    installRoot: scannedRoot,
+    resolvedRoot: scannedRoot,
+    installSource: 'scan',
+  };
+  const patches = [];
+  const core = minimalCore(dir, null, {
+    config: {
+      listHarnessesAsync: async () => [current],
+      findHarness: (id) => (id === current.id ? current : null),
+      isCustom: () => false,
+      updateOverride: (id, body) => {
+        patches.push(body);
+        if (typeof body.installDir === 'string' && body.installDir) {
+          current = {
+            ...current,
+            detected: true,
+            probeOk: true,
+            enabled: true,
+            version: '5.13.2',
+            resolvedCommand: 'node.exe',
+            installDir: body.installDir,
+            installSource: 'user',
+          };
+        }
+        return {};
+      },
+      secretsSummary: () => ({}),
+    },
+  });
+  const token = 'e2e-scandir-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.route(/\/api\/harnesses\/workbuddy\/capabilities(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        capabilities: { entries: {}, summary: {}, source: 'preset' },
+        error: '扫描发现的安装位置尚未确认，请先在详情页保存安装目录',
+      },
+    }),
+  );
+  await page.route(/\/api\/harnesses\/workbuddy\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, json: { models: [], source: 'unavailable' } }),
+  );
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
+    timeout: 10_000,
+  });
+  // 扫描候选在侧栏可见但标成「待确认」，勾选框禁用（不会默认勾选 / 被派活）。
+  assert.match(
+    await page.locator('#harness-list .harness[data-id="workbuddy"] .h-meta').innerText(),
+    /待确认/,
+  );
+  assert.equal(
+    await page.locator('#harness-list .harness[data-id="workbuddy"] input[type="checkbox"]').isDisabled(),
+    true,
+    '扫描候选未确认前不可勾选',
+  );
+  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#hd-status').innerText(), /待确认/);
+  assert.equal(await page.locator('#hd-install-dir-field').isVisible(), true, '扫描来源应露出安装目录');
+  assert.equal(await page.locator('#hd-install-dir').inputValue(), scannedRoot, '目录输入框预填扫描到的位置');
+  assert.match(await page.locator('#hd-install-dir-note').innerText(), /还没确认/);
+  await page.click('#hd-save');
+  await page.waitForFunction(
+    () => document.querySelector('#hd-install-dir-note')?.innerText.includes('已指定安装目录'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.ok(patches.length >= 1);
+  assert.equal(patches[0].installDir, scannedRoot);
+  assert.match(await page.locator('#hd-status').innerText(), /可用/, '确认后状态变为可用');
+  assert.equal(
+    await page.locator('#harness-list .harness[data-id="workbuddy"] input[type="checkbox"]').isEnabled(),
+    true,
+    '确认后可以勾选派活',
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

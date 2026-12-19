@@ -65,7 +65,8 @@ export function commandApp(argv, { parseArgs }) {
 export async function commandList(argv, { parseArgs }) {
   const { flags } = parseArgs(argv);
   const core = createCore();
-  const list = core.config.listHarnesses();
+  // 异步探测会在常见位置都没命中时补跑一次全机扫描，结果与桌面端一致。
+  const list = await core.config.listHarnessesAsync();
   if (flags.json) {
     console.log(
       JSON.stringify(
@@ -87,9 +88,12 @@ export async function commandList(argv, { parseArgs }) {
   }
   console.log('');
   for (const item of list) {
+    const scanCandidate = !item.detected && item.installSource === 'scan';
     const mark = item.detected ? (item.probeOk === false ? '!' : '✓') : '·';
     const version = !item.detected
-      ? '未安装'
+      ? scanCandidate
+        ? '待确认（扫描发现，可在详情页保存安装目录）'
+        : '未安装'
       : item.probeOk === false
         ? `自检失败：${item.version || '--version 未通过'}`
         : item.version || '已安装';
@@ -106,7 +110,7 @@ export async function commandList(argv, { parseArgs }) {
     if (item.authDetail) console.log(`      ${item.authDetail}`);
   }
   console.log('');
-  console.log('  只列出本机已安装的才可用；未安装的在左栏点开详情，把启动命令改成绝对路径。');
+  console.log('  只列出本机已安装的才可用；未安装的在左栏点开详情，选择安装目录，或把启动命令改成绝对路径。');
   console.log('  缺凭据的 Harness 能启动但会被模型服务拒绝，按提示补齐后再用。');
   console.log('');
 }

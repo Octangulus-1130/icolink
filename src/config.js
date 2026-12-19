@@ -36,6 +36,7 @@ import {
   sanitizeCommand,
   sanitizeCustomHarness,
   sanitizeEnvNames,
+  sanitizeInstallDir,
   sanitizeModel,
   sanitizePromptTransport,
   sanitizeSecretValue,
@@ -307,7 +308,60 @@ function applyBaseUrlOverride(next, preset, patch) {
   }
 }
 
-/** 启动命令：等于当前可执行文件时按「恢复默认」处理。 */
+/** 安装目录：null 或空串清掉；保存时必须指向真实存在的目录。 */
+function applyInstallDirOverride(next, patch) {
+  if (patch?.installDir === null) {
+    delete next.installDir;
+    return;
+  }
+  if (typeof patch?.installDir !== 'string') return;
+  const raw = patch.installDir.trim();
+  if (!raw) {
+    delete next.installDir;
+    return;
+  }
+  const dir = sanitizeInstallDir(raw);
+  if (!dir) {
+    throw new HttpError(400, '安装目录必须是绝对路径，且不能包含引号、% 或换行', 'install_dir_invalid');
+  }
+  let ok = false;
+  try {
+    ok = existsSync(dir) && statSync(dir).isDirectory();
+  } catch {
+    ok = false;
+  }
+  // 存一条不存在的路径只会让界面永远显示「未安装」，不如当场说清楚。
+  if (!ok) throw new HttpError(400, '这个安装目录不存在，或不是目录', 'install_dir_missing');
+  next.installDir = dir;
+}
+
+/** 布局入口是否声明了与预设命令不同的启动模板（如 codex 的 `{entry}`）。 */
+function hasDistinctLayoutCommand(preset) {
+  return (Array.isArray(preset?.entryCandidates) ? preset.entryCandidates : []).some(
+    (spec) =>
+      spec &&
+      typeof spec === 'object' &&
+      typeof spec.command === 'string' &&
+      spec.command.trim() !== '' &&
+      spec.command.trim() !== String(preset.command || '').trim(),
+  );
+}
+
+/**
+ * 提交的命令等于预设自带默认命令（如详情页原样提交的 `claude` / `codex`）→ 视为
+ * 未修改，不落成覆盖。否则 `commandOverridden` 会变成 true，把手选安装目录 /
+ * 全机扫描找到的绝对路径顶回命令名，而命令名只查 PATH，检测立刻变「未安装」。
+ *
+ * 例外：布局预设的默认模板与预设命令不同（codex 的 `{entry}` vs `codex`）时，
+ * 用户特意填回 `codex` 是在要求强制走 PATH 版本，这个覆盖要保留。
+ */
+function isDefaultPresetCommand(preset, command) {
+  const base = typeof preset?.command === 'string' ? preset.command.trim() : '';
+  if (!base || command !== base) return false;
+  return !hasDistinctLayoutCommand(preset);
+}
+
+/** 启动命令：等于当前可执行文件或预设默认命令时按「恢复默认」处理。 */
 function applyCommandOverride(next, preset, patch) {
   if (patch?.command === null) delete next.command;
   else if (typeof patch?.command === 'string' && patch.command.trim()) {
@@ -316,8 +370,13 @@ function applyCommandOverride(next, preset, patch) {
     // command 取 process.execPath 的预设来说，它天生就是一个绝对路径。
     // 用户只改模型名/超时也会把它一起提交回来，这时落库毫无意义，
     // 反而会在下次换安装位置后变成一条指向空路径的覆盖。
-    // 等于当前可执行文件时按「恢复默认」处理：清掉覆盖，回落到动态值。
-    if (command && (isStaleSelfCommand(preset, command) || isLayoutTemplateCommand(command))) {
+    // 等于当前可执行文件 / 布局模板 / 预设默认命令时按「恢复默认」处理。
+    if (
+      command &&
+      (isStaleSelfCommand(preset, command) ||
+        isLayoutTemplateCommand(command) ||
+        isDefaultPresetCommand(preset, command))
+    ) {
       delete next.command;
     } else if (command) next.command = command;
   }
@@ -490,9 +549,17 @@ export class ConfigStore {
         // 历史脏数据在这里自愈：旧版本保存过一次就会把 process.execPath 存成绝对
         // 路径，换安装位置后它指向空路径；详情页保存过一次还会把布局模板 `{entry}`
         // 存成覆盖，换掉布局后占位符永远填不上。丢掉它们，command 回落到预设的动态值。
-        if (command && !isStaleSelfCommand(preset, command) && !isLayoutTemplateCommand(command)) {
+        if (
+          command &&
+          !isStaleSelfCommand(preset, command) &&
+          !isLayoutTemplateCommand(command) &&
+          !isDefaultPresetCommand(preset, command)
+        ) {
           entry.command = command;
         } else if (command) this.rewriteNeeded = true;
+        const installDir = preset ? sanitizeInstallDir(value.installDir) : undefined;
+        if (installDir) entry.installDir = installDir;
+        else if (typeof value.installDir === 'string' && value.installDir.trim()) this.rewriteNeeded = true;
         const args = sanitizeStaticArgs(value.args);
         if (args && args.length) {
           if (isLegacyToolsDisabled(preset, args)) this.rewriteNeeded = true;
@@ -632,6 +699,7 @@ export class ConfigStore {
     const modelApplies = applyArgsOverride(next, preset, patch);
     applyModelOverride(next, patch, current, modelApplies);
     applyBaseUrlOverride(next, preset, patch);
+    applyInstallDirOverride(next, patch);
     applyCommandOverride(next, preset, patch);
     // 转译开关必须在 baseUrl 之后判定：它要的上游就是这个地址。
     applyBridgeOverride(next, preset, patch);
@@ -930,12 +998,18 @@ export class ConfigStore {
     const harness = (await this.listHarnessesAsync()).find((item) => item.id === id);
     if (!harness) return null;
 
+    const declared = declaredFromPreset(harness);
+    // 扫描候选待确认：说明「还没确认」而不是笼统的未安装（也不能回放旧缓存画像）。
+    if (harness.installSource === 'scan') {
+      const profile = buildProfile({ harnessId: id, declared, version: harness.version });
+      return { capabilities: profile, probed: false, durationMs: 0, error: PROBE_ERRORS.unconfirmed };
+    }
+
     const stored = this.capabilityCache.get(id);
     if (!refresh && stored && !profileIsStale(stored, harness.version)) {
       return { capabilities: stored, probed: false, durationMs: 0, error: '' };
     }
 
-    const declared = declaredFromPreset(harness);
     if (!harness.detected) {
       const profile = buildProfile({ harnessId: id, declared, version: harness.version });
       return { capabilities: profile, probed: false, durationMs: 0, error: PROBE_ERRORS.notDetected };

@@ -7,6 +7,7 @@
 
 import path from 'node:path';
 import { HttpError } from '../security.js';
+import { clearDetectCache } from '../registry.js';
 import { listModels } from '../models.js';
 import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { readJsonBody } from '../http/body.js';
@@ -113,9 +114,15 @@ export function createHarnessRoutes({ core, publicHarness, openLoginTerminal }) 
         sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
         return true;
       }
+      const dirChanged = Object.prototype.hasOwnProperty.call(body, 'installDir');
       const override = core.config.updateOverride(id, body);
       if (!override) throw new HttpError(404, '找不到这个 Harness', 'harness_missing');
-      sendJson(res, 200, { harness: publicHarness(core.config.findHarness(id)) });
+      // 改了安装目录（或清空）就把探测/扫描缓存作废并重算，让响应与界面立即反映新结果。
+      if (dirChanged) clearDetectCache();
+      const refreshed = dirChanged
+        ? (await core.config.listHarnessesAsync()).find((item) => item.id === id)
+        : core.config.findHarness(id);
+      sendJson(res, 200, { harness: publicHarness(refreshed || core.config.findHarness(id)) });
       return true;
     }
     if (harnessMatch && method === 'DELETE') {

@@ -151,6 +151,7 @@ export const PROBE_ERRORS = Object.freeze({
   notDetected: '未检测到安装',
   noCommand: '没有可执行的命令',
   notLocated: '入口尚未定位，先完成安装检测',
+  unconfirmed: '扫描发现的安装位置尚未确认，请先在详情页保存安装目录',
   emptyHelp: '帮助信息为空',
 });
 

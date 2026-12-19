@@ -202,6 +202,8 @@ async function main() {
     } catch {
       /* 清理失败不影响 MCP 启动 */
     }
+    // MCP 工具派活走同步 findHarness；先让探测（含全机扫描）填好进程内缓存。
+    await mcpCore.config.listHarnessesAsync().catch(() => {});
     return startMcpServer({ core: mcpCore, clientId });
   }
   console.log(HELP);

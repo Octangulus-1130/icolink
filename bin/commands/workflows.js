@@ -191,6 +191,7 @@ async function runAction(core, flags, rest) {
     fail('这个模板没有默认 Harness，请用 --with 指定');
     return;
   }
+  await core.config.listHarnessesAsync().catch(() => {});
   const run = await core.orchestrator.start({
     prompt: rendered.prompt,
     harnessIds,

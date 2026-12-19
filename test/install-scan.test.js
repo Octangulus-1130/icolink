@@ -1,0 +1,200 @@
+/* 全机安装线索扫描的回归测试。
+ *
+ * 装的目录不在预设安装根里时（例如软件商店换盘安装），靠「目录名/文件名线索 +
+ * 有界广度优先遍历」找出候选。这里钉住四件事：
+ *   1. 线索只来自预设、不收泛化名（Contents / cli.js）与运行时命令；
+ *   2. 优先目录、跳过缓存/依赖目录、不跟随符号链接；
+ *   3. 目录数与命中数上限会让扫描及时停下（不拖死启动）；
+ *   4. 默认扫描根只取存在的盘，系统盘在前。
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { buildInstallHints, defaultScanRoots, scanMachineDirectories } from '../src/install-scan.js';
+import { PRESETS } from '../src/registry.js';
+
+function tempTree(t, prefix = 'icolink-scan-') {
+  const dir = fs.realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('扫描线索：从预设推导目录名与文件名线索，不收泛化名与运行时名', () => {
+  const hints = buildInstallHints(PRESETS, 'win32');
+  const dirIds = (name) => [...(hints.byDirName.get(name) || [])];
+  assert.ok(dirIds('workbuddy').includes('workbuddy'));
+  assert.ok(dirIds('deepseek harness').includes('dsh'));
+  assert.ok(dirIds('opencode').includes('opencode'));
+  assert.ok(dirIds('.opencode').includes('opencode'), '带点目录名同时收去掉点的写法');
+  // 泛化目录名不能成为线索。
+  for (const generic of ['contents', 'resources', 'bin', 'programs', 'app', 'appdata']) {
+    assert.equal(hints.byDirName.has(generic), false, `不应收录泛化目录名：${generic}`);
+  }
+  const fileIds = (name) => [...(hints.byFileName.get(name) || [])];
+  assert.ok(fileIds('codebuddy').includes('workbuddy'));
+  assert.ok(fileIds('codebuddy.exe').includes('workbuddy'), 'Windows 上补可执行扩展名变体');
+  assert.ok(fileIds('codex.exe').includes('codex'));
+  assert.ok(fileIds('deepseek harness.exe').includes('dsh'));
+  assert.ok(fileIds('dsh').includes('dsh'));
+  // 通用入口文件名 / 运行时命令不收。
+  assert.equal(hints.byFileName.has('cli.js'), false);
+  assert.equal(hints.byFileName.has('node.exe'), false);
+  assert.equal(hints.byFileName.has(path.basename(process.execPath).toLowerCase()), false);
+
+  // POSIX 平台不补 .exe 变体（候选里明写的 codex.exe 照收），命令名本身仍在。
+  const linuxHints = buildInstallHints(PRESETS, 'linux');
+  assert.equal(linuxHints.byFileName.has('claude.exe'), false);
+  assert.ok((linuxHints.byFileName.get('claude') || new Set()).has('claude'));
+  assert.ok((linuxHints.byFileName.get('codex') || new Set()).has('codex'));
+});
+
+test('默认扫描根：Windows 按环境/工作目录涉及盘符与用户目录取根，不盲探全盘符；POSIX 只扫常见位置', () => {
+  const roots = defaultScanRoots({
+    platform: 'win32',
+    env: { SystemDrive: 'D:', PATH: 'C:\\Windows\\System32' },
+    home: '',
+    cwd: '',
+    exists: (value) => value === 'C:\\' || value === 'D:\\',
+  });
+  assert.deepEqual(roots, ['D:\\', 'C:\\'], '系统盘在前；只收环境涉及的盘，不探 Z: 等不存在的盘');
+  const withHome = defaultScanRoots({
+    platform: 'win32',
+    env: { SystemDrive: 'C:' },
+    home: 'C:\\Users\\u',
+    cwd: 'D:\\work',
+    exists: (value) => value === 'C:\\' || value === 'D:\\' || value === 'C:\\Users\\u',
+  });
+  assert.deepEqual(withHome, ['C:\\', 'D:\\', 'C:\\Users\\u'], '额外附加当前用户目录');
+  const posix = defaultScanRoots({
+    platform: 'darwin',
+    home: '/Users/u',
+    cwd: '',
+    exists: (value) => value === '/' || value === '/Users/u' || value === '/Applications',
+  });
+  assert.deepEqual(posix, ['/Users/u', '/Applications'], '不再从文件系统根 / 扫起');
+});
+
+test('全机扫描在临时目录树里找到 WorkBuddy / DSH 的目录与文件线索', async (t) => {
+  const root = tempTree(t);
+  const versionDir = path.join(root, 'store', 'Install', 'WorkBuddy', 'versions', '5.13.2');
+  const entry = path.join(versionDir, 'resources', 'app.asar.unpacked', 'cli', 'bin', 'codebuddy');
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, 'x', 'utf8');
+  const dshDir = path.join(root, 'tools', 'Deepseek Harness');
+  mkdirSync(dshDir, { recursive: true });
+  writeFileSync(path.join(dshDir, 'DeepSeek Harness.exe'), 'x', 'utf8');
+
+  const { hits, dirsScanned, truncated } = await scanMachineDirectories({
+    roots: [root],
+    hints: buildInstallHints(PRESETS, process.platform),
+    budgetMs: 5000,
+    maxDirs: 1000,
+  });
+  assert.equal(truncated, false);
+  assert.ok(dirsScanned > 0);
+  const appDir = path.join(root, 'store', 'Install', 'WorkBuddy');
+  assert.ok(
+    hits.some((hit) => hit.kind === 'dir' && hit.presetIds.includes('workbuddy') && hit.path === appDir),
+    '应命中 WorkBuddy 应用目录',
+  );
+  assert.ok(
+    hits.some((hit) => hit.kind === 'file' && hit.presetIds.includes('workbuddy') && hit.path === entry),
+    '应命中 codebuddy 入口文件',
+  );
+  assert.ok(
+    hits.some((hit) => hit.kind === 'dir' && hit.presetIds.includes('dsh') && hit.path === dshDir),
+    '应命中 DeepSeek Harness 目录',
+  );
+});
+
+test('扫描跳过缓存/依赖目录、不跟随符号链接，并受目录数与命中数上限约束', async (t) => {
+  const root = tempTree(t);
+  // 跳过目录里的同名目录不算命中。
+  mkdirSync(path.join(root, 'cache', 'WorkBuddy'), { recursive: true });
+  mkdirSync(path.join(root, 'node_modules', 'WorkBuddy'), { recursive: true });
+  // 共享容器目录跳过；Program Files 这类正常应用目录照常命中。
+  mkdirSync(path.join(root, 'ProgramData', 'WorkBuddy'), { recursive: true });
+  mkdirSync(path.join(root, 'Users', 'WorkBuddy'), { recursive: true });
+  mkdirSync(path.join(root, 'AppData', 'WorkBuddy'), { recursive: true });
+  const programFilesHit = path.join(root, 'Program Files', 'WorkBuddy');
+  mkdirSync(programFilesHit, { recursive: true });
+  const deepHit = path.join(root, 'a', 'b', 'WorkBuddy');
+  mkdirSync(deepHit, { recursive: true });
+  let linkedHit = '';
+  if (process.platform !== 'win32') {
+    // 链接指向的结构不算命中（符号链接目录不进入遍历）。
+    mkdirSync(path.join(root, 'real', 'WorkBuddy'), { recursive: true });
+    linkedHit = path.join(root, 'link', 'WorkBuddy');
+    symlinkSync(path.join(root, 'real'), path.join(root, 'link'), 'dir');
+  }
+  const hints = {
+    byDirName: new Map([['workbuddy', new Set(['workbuddy'])]]),
+    byFileName: new Map(),
+  };
+
+  const limited = await scanMachineDirectories({
+    roots: [root],
+    hints,
+    maxDirs: 2,
+    budgetMs: 5000,
+  });
+  assert.equal(limited.truncated, true, '撞到目录数上限应标记截断');
+  assert.ok(limited.dirsScanned <= 2);
+
+  const all = await scanMachineDirectories({
+    roots: [root],
+    hints,
+    maxDirs: 100,
+    budgetMs: 5000,
+  });
+  const paths = all.hits.map((hit) => hit.path);
+  const relPaths = paths.map((item) => path.relative(root, item));
+  assert.ok(!paths.some((item) => item.includes(`${path.sep}cache${path.sep}`)), 'cache 目录应跳过');
+  assert.ok(
+    !paths.some((item) => item.includes(`${path.sep}node_modules${path.sep}`)),
+    'node_modules 应跳过',
+  );
+  for (const shared of ['ProgramData', 'Users', 'AppData']) {
+    assert.ok(
+      !relPaths.some((item) => item.split(path.sep)[0] === shared),
+      `共享 / 容器目录应跳过：${shared}`,
+    );
+  }
+  assert.ok(paths.includes(programFilesHit), 'Program Files 下的应用目录应命中');
+  assert.ok(paths.includes(deepHit), '深层目录也能命中');
+  if (linkedHit) assert.ok(!paths.includes(linkedHit), '不跟随符号链接目录');
+
+  const capped = await scanMachineDirectories({
+    roots: [root],
+    hints,
+    maxHits: 1,
+    budgetMs: 5000,
+    maxDirs: 100,
+  });
+  assert.equal(capped.hits.length, 1);
+  assert.equal(capped.truncated, true);
+
+  // 单目录条目上限同样要标截断（root 有多个条目，maxEntriesPerDir: 1 只看一个）。
+  const entryCapped = await scanMachineDirectories({
+    roots: [root],
+    hints,
+    maxEntriesPerDir: 1,
+    budgetMs: 5000,
+    maxDirs: 100,
+  });
+  assert.equal(entryCapped.truncated, true);
+});
+
+test('读不到的目录被跳过而不是抛错', async () => {
+  const missing = path.join(os.tmpdir(), 'icolink-scan-definitely-missing-9f3a');
+  const result = await scanMachineDirectories({
+    roots: [missing],
+    hints: { byDirName: new Map([['x', new Set(['p'])]]) },
+    budgetMs: 1000,
+  });
+  assert.deepEqual(result, { hits: [], dirsScanned: 0, truncated: false });
+});

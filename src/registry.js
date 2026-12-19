@@ -1,9 +1,10 @@
 /* eslint-disable max-lines -- 内置预设表与安装探测逻辑必须同文件：预设里声明的安装根/入口与 materialize 的解析规则是一体契约，拆开会让两处漂移。 */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, opendirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROBE_ERRORS } from './capabilities.js';
+import { buildInstallHints, defaultScanRoots, scanMachineDirectories } from './install-scan.js';
 import { clearSearchPathCache, findExecutable, searchPath, withSearchPath } from './path-env.js';
 const IS_WIN = process.platform === 'win32';
 
@@ -434,7 +435,8 @@ export const PRESETS = [
     name: 'WorkBuddy',
     monogram: 'WB',
     installRoots: [
-      { path: 'D:/Apps/workbuddy', platforms: ['win32'] },
+      // 只列公开分发包的常见安装位置；装在自定义目录（例如软件商店选定的其它盘）
+      // 的情况由全机扫描与用户在详情页选择的安装目录兜底，不为某一台机器写死路径。
       { path: '%LOCALAPPDATA%/Programs/WorkBuddy', platforms: ['win32'] },
       { path: '%LOCALAPPDATA%/Programs/workbuddy', platforms: ['win32'] },
       { path: '%PROGRAMFILES%/WorkBuddy', platforms: ['win32'] },
@@ -543,8 +545,6 @@ export const PRESETS = [
     name: 'DeepSeek Harness',
     monogram: 'DS',
     installRoots: [
-      { path: 'D:/Apps/Deepseek Harness', platforms: ['win32'] },
-      { path: 'D:/Apps/DeepSeek Harness', platforms: ['win32'] },
       { path: '%LOCALAPPDATA%/Programs/DeepSeek Harness', platforms: ['win32'] },
       { path: '%PROGRAMFILES%/DeepSeek Harness', platforms: ['win32'] },
       // macOS 桌面版：DeepSeek Harness.app（可装在 /Applications 或 ~/Applications）。
@@ -698,6 +698,117 @@ const PROBE_TIMEOUT_MS = 3500;
 // 异步探测不阻塞事件循环，给 Electron 打包的 CLI（先加载整个 runtime 才打印版本）
 // 留足冷启动时间；同步探测仍用短超时，避免卡住主线程。
 const PROBE_TIMEOUT_ASYNC_MS = 8000;
+
+/* ── 全机范围扫描（仅在常见位置与预设安装根都没命中时启动） ───────────────
+ *
+ * 扫描结果按进程缓存：异步探测（/api/state、icolink list、启动预热）需要时
+ * 才触发一次；同一进程里的同步查询（findHarness / orchestrator）复用这份
+ * 缓存，于是界面看到的「已检测到」与真正派活时用的命令一致。缓存与其它探测
+ * 结果同寿命，用户点「重新检测」时一并清空。
+ */
+const SCAN_TTL_MS = 5 * 60_000;
+const SCAN_BUDGET_MS = 1800;
+const SCAN_MAX_DIRS = 5000;
+const SCAN_ROOTS_PER_PRESET = 10;
+const PRESET_IDS = new Set(PRESETS.map((item) => item.id));
+let installHintsCache = null;
+let scanState = null; // { at, rootsById: Map<string, string[]> }
+let scanInflight = null;
+let scanGeneration = 0;
+
+function installHints() {
+  if (!installHintsCache) {
+    installHintsCache = buildInstallHints(PRESETS, process.platform);
+  }
+  return installHintsCache;
+}
+
+/** 进程内可用的扫描候选根；缓存过期、或这个 id 没被扫到时返回 null。 */
+function scanRootsFor(preset) {
+  if (!scanState || !PRESET_IDS.has(preset?.id)) return null;
+  if (Date.now() - scanState.at >= SCAN_TTL_MS) return null;
+  const roots = scanState.rootsById.get(preset.id);
+  return roots && roots.length ? roots : null;
+}
+
+function hitPresetIds(hit) {
+  if (!hit || typeof hit.path !== 'string') return [];
+  return Array.isArray(hit.presetIds) ? hit.presetIds : [];
+}
+
+/**
+ * 把扫描命中的目录/文件换成「可能的安装根」。
+ *
+ * 目录命中直接作为根（应用文件夹名通常就是预设名/安装根目录名）；文件命中
+ * （例如 `...\versions\5.13.2\resources\app.asar.unpacked\cli\bin\codebuddy`）
+ * 先取所在目录，再沿父目录往上最多找 6 层，交给布局校验判断哪一层是真正的根。
+ * 两趟处理：先把所有精确命中占进候选，再补父目录——避免某个文件命中的长祖先链
+ * 把后面真正命中的目录挤出 10 个名额。每个预设最多保留 10 个候选。
+ */
+export function scanRootsFromHits(hits) {
+  const byId = new Map();
+  const add = (id, root) => {
+    if (!root || typeof root !== 'string') return;
+    const normalized = path.normalize(root);
+    if (normalized === path.parse(normalized).root) return; // 盘根自身不当安装根
+    let list = byId.get(id);
+    if (!list) {
+      list = [];
+      byId.set(id, list);
+    }
+    if (list.length >= SCAN_ROOTS_PER_PRESET || list.includes(normalized)) return;
+    list.push(normalized);
+  };
+  const entries = (Array.isArray(hits) ? hits : []).filter((hit) => hitPresetIds(hit).length > 0);
+  // 第一趟：精确命中的目录（预设名/安装根目录名）优先占位。
+  for (const hit of entries) {
+    if (hit.kind !== 'dir') continue;
+    for (const id of hitPresetIds(hit)) add(id, hit.path);
+  }
+  // 第二趟：文件命中所在的目录；第三趟再补它的父目录。
+  for (const hit of entries) {
+    if (hit.kind === 'dir') continue;
+    for (const id of hitPresetIds(hit)) add(id, path.dirname(hit.path));
+  }
+  for (const hit of entries) {
+    if (hit.kind === 'dir') continue;
+    const ids = hitPresetIds(hit);
+    let dir = path.dirname(hit.path);
+    for (let depth = 0; depth < 5; depth += 1) {
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      for (const id of ids) add(id, parent);
+      dir = parent;
+    }
+  }
+  return byId;
+}
+
+async function ensureMachineScan(scanRoots = null) {
+  if (scanState && Date.now() - scanState.at < SCAN_TTL_MS) return scanState;
+  if (scanInflight) return scanInflight;
+  const generation = scanGeneration;
+  scanInflight = (async () => {
+    try {
+      const result = await scanMachineDirectories({
+        roots: Array.isArray(scanRoots) ? scanRoots : defaultScanRoots(),
+        hints: installHints(),
+        platform: process.platform,
+        budgetMs: SCAN_BUDGET_MS,
+        maxDirs: SCAN_MAX_DIRS,
+      });
+      if (generation !== scanGeneration) return null;
+      scanState = { at: Date.now(), rootsById: scanRootsFromHits(result.hits) };
+      return scanState;
+    } catch {
+      if (generation === scanGeneration) scanState = { at: Date.now(), rootsById: new Map() };
+      return scanState;
+    } finally {
+      if (generation === scanGeneration) scanInflight = null;
+    }
+  })();
+  return scanInflight;
+}
 
 function freshEnough(cached, ok) {
   const ttl = ok ? DETECT_TTL_MS : NEGATIVE_TTL_MS;
@@ -875,73 +986,262 @@ function layoutRoots(preset, platform) {
   return normalizedRoots(preset, platform);
 }
 
-/** 把预设里的占位符换成真实路径；detectedByInstall=false 表示没找到安装。 */
-function materialize(preset, platform = process.platform) {
-  const templates = templatesOf(preset);
-  const roots = layoutRoots(preset, platform);
-  if (!roots) return { ...preset, ...templates };
-  if (!roots.length) {
-    // 安装根全是给别的平台的：当前平台没有安装布局可找，仍按「没命中安装」处理
-    // （占位符不会被误填），但不产出空的「没有在这些位置找到安装：」残句。
-    return { ...preset, ...templates, detectedByInstall: false };
+/** 用户手选的安装目录（配置层已校验；这里再兜一层：本机绝对路径、拒 UNC/设备路径）。 */
+function userInstallDir(preset) {
+  const raw = typeof preset.installDir === 'string' ? preset.installDir.trim() : '';
+  if (!raw || raw.length > 400) return '';
+  if (/^[\\/]{2}/.test(raw)) return '';
+  const expanded = path.normalize(expandHome(raw));
+  const localAbsolute = IS_WIN
+    ? /^[A-Za-z]:[\\/]/.test(expanded) && path.isAbsolute(expanded)
+    : expanded.startsWith('/');
+  return localAbsolute ? expanded : '';
+}
+
+// 用户手选目录里再往下找两层：选到应用根、版本目录或它的上一级目录都能命中。
+const USER_ROOT_MAX_DIRS = 120;
+const USER_ROOT_MAX_DEPTH = 2;
+const USER_ROOT_MAX_ENTRIES = 256;
+const USER_ROOTS_TTL_MS = 60_000;
+const USER_ROOT_SKIP = new Set(['node_modules', '.git', 'cache', 'temp', 'tmp', 'logs']);
+const userRootsCache = new Map();
+
+/** 读一个目录的条目，最多取 limit 条：宽目录（家目录 / AppData）不该整份读进内存。 */
+function readDirLimited(dir, limit) {
+  let handle = null;
+  const out = [];
+  try {
+    handle = opendirSync(dir);
+    for (let entry = handle.readSync(); entry && out.length < limit; entry = handle.readSync()) {
+      out.push(entry);
+    }
+  } catch {
+    /* 不存在或不可读：这一支没有候选 */
+  } finally {
+    try {
+      handle?.closeSync();
+    } catch {
+      /* 已经关闭 */
+    }
   }
-  // 先平铺、再版本化：老构建和新构建都要能用，不能假设只有一个形态。
-  const candidates = [];
-  for (const root of roots) {
-    candidates.push(root);
-    candidates.push(...versionedRoots(root));
+  return out;
+}
+
+/** 选定目录的候选根计算（BFS，有界）：目录本身 + versions/* + 往下两层的子目录。 */
+function collectUserInstallRoots(dir) {
+  const out = [];
+  const seen = new Set();
+  const push = (value) => {
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    out.push(value);
+  };
+  const jobs = [{ dir, depth: 0 }];
+  for (let cursor = 0; cursor < jobs.length && cursor < USER_ROOT_MAX_DIRS; cursor += 1) {
+    const job = jobs[cursor];
+    push(job.dir);
+    for (const versioned of versionedRoots(job.dir)) push(versioned);
+    if (job.depth >= USER_ROOT_MAX_DEPTH) continue;
+    const entries = readDirLimited(job.dir, USER_ROOT_MAX_ENTRIES);
+    for (const entry of entries) {
+      if (jobs.length >= USER_ROOT_MAX_DIRS) break;
+      // 符号链接不是目录（isDirectory 为 false），不会跟着链接跑到安装根外面去。
+      if (!entry.isDirectory() || USER_ROOT_SKIP.has(entry.name.toLowerCase())) continue;
+      jobs.push({ dir: path.join(job.dir, entry.name), depth: job.depth + 1 });
+    }
   }
-  const specs = candidateSpecs(preset, platform);
-  // 用户显式覆盖过的启动命令 / 参数必须继续生效；布局默认模板只补没被覆盖的字段。
+  return out;
+}
+
+/**
+ * 选定目录作为安装根。每次都同步读盘代价不小（宽目录可达近百毫秒），
+ * 而每个 `/api/state` 轮询、每次 `findHarness` 都会走 materialize，所以
+ * 结果按目录短时缓存（60 秒），点「重新检测」时清空。
+ */
+function userInstallRoots(dir) {
+  const key = IS_WIN ? dir.toLowerCase() : dir;
+  const cached = userRootsCache.get(key);
+  if (cached && Date.now() - cached.at < USER_ROOTS_TTL_MS) return cached.value;
+  const value = collectUserInstallRoots(dir);
+  if (userRootsCache.size >= 16) userRootsCache.clear();
+  userRootsCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+/** 纯命令名的预设（claude / codex / gemini…）：可在任意候选目录第一层直接找同名可执行文件。 */
+function plainCommandOf(preset) {
+  const command = typeof preset.command === 'string' ? preset.command.trim() : '';
+  if (!command || command === process.execPath) return '';
+  if (command.includes('{') || command.includes('/') || command.includes('\\')) return '';
+  return /^[A-Za-z0-9._-]+$/.test(command) ? command : '';
+}
+
+/** 入口布局命中的返回形状：占位符填真实路径，模板字段保留原始布局。 */
+function layoutFill(preset, root, entry, spec, source = 'preset') {
   const defaultCommand = typeof preset.baseCommand === 'string' ? preset.baseCommand : preset.command;
   const defaultArgs = Array.isArray(preset.baseArgs) ? preset.baseArgs : preset.args;
   const commandOverridden = preset.commandOverridden === true;
   const argsOverridden = preset.argsOverridden === true;
-
-  for (const root of candidates) {
-    for (const spec of specs) {
-      const entry = expandEntryPattern(root, spec.path, platform)[0];
-      if (!entry) continue;
-      const fill = (text) =>
-        String(text)
-          .replace(/\{root\}/g, root)
-          .replace(/\{entry\}/g, entry);
-      const layoutCommand = typeof spec.command === 'string' ? spec.command : defaultCommand;
-      const layoutArgs = Array.isArray(spec.args) ? spec.args : defaultArgs;
-      const layoutProbe = Array.isArray(spec.probeArgs) ? spec.probeArgs : preset.probeArgs;
-      const layoutVersion = Array.isArray(spec.versionArgs) ? spec.versionArgs : preset.versionArgs;
-      const layoutHelp = Array.isArray(spec.helpArgs) ? spec.helpArgs : preset.helpArgs;
-      return {
-        ...preset,
-        // 详情页展示与「恢复默认」用的是这套布局的原始模板，不混入用户覆盖后的值。
-        commandTemplate: typeof layoutCommand === 'string' ? layoutCommand : '',
-        argTemplate: Array.isArray(layoutArgs) ? [...layoutArgs] : [],
-        resolvedRoot: root,
-        resolvedEntry: entry,
-        command: fill(commandOverridden ? preset.command : layoutCommand),
-        args: (argsOverridden ? preset.args : layoutArgs || []).map(fill),
-        probeArgs: (layoutProbe || []).map(fill),
-        versionArgs: (layoutVersion || []).map(fill),
-        // 能力检测要跑的是 --help，不是 --version，占位符同样得填。
-        helpArgs: (layoutHelp || []).map(fill),
-        auth: preset.auth
-          ? { ...preset.auth, loginArgs: (preset.auth.loginArgs || []).map(fill) }
-          : undefined,
-        detectedByInstall: true,
-      };
-    }
-  }
+  const fill = (text) =>
+    String(text)
+      .replace(/\{root\}/g, root)
+      .replace(/\{entry\}/g, entry);
+  const layoutCommand = typeof spec.command === 'string' ? spec.command : defaultCommand;
+  const layoutArgs = Array.isArray(spec.args) ? spec.args : defaultArgs;
+  const layoutProbe = Array.isArray(spec.probeArgs) ? spec.probeArgs : preset.probeArgs;
+  const layoutVersion = Array.isArray(spec.versionArgs) ? spec.versionArgs : preset.versionArgs;
+  const layoutHelp = Array.isArray(spec.helpArgs) ? spec.helpArgs : preset.helpArgs;
   return {
     ...preset,
-    ...templates,
-    detectedByInstall: false,
-    missingHint: `没有在这些位置找到安装：${roots.join('、')}`,
-    // 稳定 code + 参数：英文界面由前端按 code 拼句，不再把含真实路径的中文
-    // 整句丢给 t() 去碰运气查表（英文表不可能穷举磁盘上的安装路径）。
-    // missingHint 仍保留给既有 API 消费者与中文回退。
-    missingCode: 'harness_install_missing',
-    missingRoots: [...roots],
+    // 详情页展示与「恢复默认」用的是这套布局的原始模板，不混入用户覆盖后的值。
+    commandTemplate: typeof layoutCommand === 'string' ? layoutCommand : '',
+    argTemplate: Array.isArray(layoutArgs) ? [...layoutArgs] : [],
+    resolvedRoot: root,
+    resolvedEntry: entry,
+    // 命中的来源：user（详情页手选目录）/ preset（预设静态安装根）/ scan（全机扫描）。
+    // scan 来源只做结构校验，不自动执行 --version（见 probePlan / inspect 的注释）。
+    installSource: source,
+    command: fill(commandOverridden ? preset.command : layoutCommand),
+    args: (argsOverridden ? preset.args : layoutArgs || []).map(fill),
+    probeArgs: (layoutProbe || []).map(fill),
+    versionArgs: (layoutVersion || []).map(fill),
+    // 能力检测要跑的是 --help，不是 --version，占位符同样得填。
+    helpArgs: (layoutHelp || []).map(fill),
+    auth: preset.auth ? { ...preset.auth, loginArgs: (preset.auth.loginArgs || []).map(fill) } : undefined,
+    detectedByInstall: true,
   };
+}
+
+/** 在普通目录里找到同名可执行文件后的返回形状：命令用绝对路径，模板保持预设原样。 */
+function plainFill(preset, root, found, source = 'preset') {
+  const argsOverridden = preset.argsOverridden === true;
+  const defaultCommand = typeof preset.baseCommand === 'string' ? preset.baseCommand : preset.command;
+  const defaultArgs = Array.isArray(preset.baseArgs) ? preset.baseArgs : preset.args;
+  // 提交的 command 等于预设默认命令（如详情页原样提交的 `codex`）时不算有效覆盖：
+  // 布局预设的默认模板虽是 `{entry}`，但 plain 命中时预设命令只是个要查 PATH 的
+  // 命令名，用它当 command 会把刚找到的绝对路径顶掉、检测立刻变「未安装」。
+  // 用户填了不同的命令（如 `/opt/my-codex`）时仍尊重覆盖。
+  const hasDistinctOverride = preset.commandOverridden === true && preset.command !== defaultCommand;
+  return {
+    ...preset,
+    commandTemplate: typeof defaultCommand === 'string' ? defaultCommand : '',
+    argTemplate: Array.isArray(defaultArgs) ? [...defaultArgs] : [],
+    resolvedRoot: root,
+    resolvedEntry: found,
+    installSource: source,
+    command: hasDistinctOverride ? preset.command : found,
+    args: [...(argsOverridden ? preset.args : defaultArgs || [])],
+    // 普通 CLI 的探测参数里没有 {root}/{entry}：没有就交回 probePlan 的默认值。
+    probeArgs: Array.isArray(preset.probeArgs) ? [...preset.probeArgs] : [],
+    versionArgs: Array.isArray(preset.versionArgs) ? [...preset.versionArgs] : ['--version'],
+    helpArgs: Array.isArray(preset.helpArgs) ? [...preset.helpArgs] : [],
+    auth: preset.auth ? { ...preset.auth, loginArgs: [...(preset.auth.loginArgs || [])] } : undefined,
+    detectedByInstall: true,
+  };
+}
+
+/**
+ * 命中文件是否真的落在指定的基准根里面（解析符号链接 / junction 之后再比）。
+ * 用于用户手选目录与扫描根：目录里的某一段链接不能把入口引到基准根之外。
+ */
+function insideRealRoot(entry, baseRoot) {
+  try {
+    const realRoot = realpathSync(baseRoot);
+    const realEntry = realpathSync(entry);
+    const rel = path.relative(realRoot, realEntry);
+    if (!rel || path.isAbsolute(rel)) return false;
+    return rel !== '..' && !rel.startsWith(`..${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 先按预设的入口布局找，再（允许时）按命令名在目录第一层找可执行文件。
+ * `baseRoot` 是用户确认的安装目录（仅 user 来源传入）：布局入口与 plain 可执行
+ * 文件都必须解析链接后仍落在它里面；扫描根没有「已确认」的上级，就以各候选根为基准。
+ */
+function locateInRoots(preset, specs, roots, platform, allowPlain, source = 'preset', baseRoot = '') {
+  const contained = (file, root) => {
+    if (source === 'preset') return true;
+    return insideRealRoot(file, baseRoot || root);
+  };
+  for (const root of roots) {
+    for (const spec of specs) {
+      const entry = expandEntryPattern(root, spec.path, platform)[0];
+      if (entry && contained(entry, root)) return layoutFill(preset, root, entry, spec, source);
+    }
+  }
+  if (!allowPlain) return null;
+  const command = plainCommandOf(preset);
+  if (!command) return null;
+  for (const root of roots) {
+    const found = findExecutable(command, { platform, pathValue: root });
+    if (found && contained(found, root)) return plainFill(preset, root, found, source);
+  }
+  return null;
+}
+
+/** 把安装根列表展开成「根 + versions/<v>」的候选序列。 */
+function layoutCandidates(roots) {
+  const out = [];
+  for (const root of roots) {
+    out.push(root);
+    out.push(...versionedRoots(root));
+  }
+  return out;
+}
+
+/**
+ * 把预设里的占位符换成真实路径；detectedByInstall=false 表示没找到安装。
+ *
+ * 查找顺序：用户手选的安装目录（可在详情页指定，选到上一级或版本目录也认）→
+ * 预设声明的公开安装根（先平铺、再 versions/<v> 版本化）→ 全机扫描得到的
+ * 候选根（仅进程内已有扫描结果时）。前三者都没有候选时保持原样，交给
+ * PATH / where 探测。
+ */
+function materialize(preset, platform = process.platform) {
+  const templates = templatesOf(preset);
+  const roots = layoutRoots(preset, platform); // null = 非布局型预设；[] = 声明了但当前平台无适用根
+  const userDir = userInstallDir(preset);
+  const scanned = scanRootsFor(preset);
+  if (!roots && !userDir && !scanned) return { ...preset, ...templates };
+  const specs = candidateSpecs(preset, platform);
+
+  if (userDir) {
+    const hit = locateInRoots(preset, specs, userInstallRoots(userDir), platform, true, 'user', userDir);
+    if (hit) return hit;
+  }
+  if (roots && roots.length) {
+    const hit = locateInRoots(preset, specs, layoutCandidates(roots), platform, false, 'preset');
+    if (hit) return hit;
+  }
+  // 用户已经显式指定安装目录时不再回落到扫描候选：他就是在限定查找范围，
+  // 找不到就如实报缺失（missingRoots 里会列出该目录），清空后才恢复自动扫描。
+  if (scanned && !userDir) {
+    const hit = locateInRoots(preset, specs, layoutCandidates(scanned), platform, true, 'scan');
+    if (hit) return hit;
+  }
+
+  const searched = [...(userDir ? [userDir] : []), ...(roots || [])];
+  if (searched.length) {
+    return {
+      ...preset,
+      ...templates,
+      detectedByInstall: false,
+      missingHint: `没有在这些位置找到安装：${searched.join('、')}`,
+      // 稳定 code + 参数：英文界面由前端按 code 拼句，不再把含真实路径的中文
+      // 整句丢给 t() 去碰运气查表（英文表不可能穷举磁盘上的安装路径）。
+      // missingHint 仍保留给既有 API 消费者与中文回退。
+      missingCode: 'harness_install_missing',
+      missingRoots: searched,
+    };
+  }
+  // 非布局型预设（或当前平台没有声明安装根）：保持既有形状，占位符不被误填，
+  // 也不产出空的「没有在这些位置找到安装：」残句。
+  return roots === null && !userDir
+    ? { ...preset, ...templates }
+    : { ...preset, ...templates, detectedByInstall: false };
 }
 
 /**
@@ -1275,6 +1575,11 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   if (/\{(?:entry|root)\}/.test([command, ...args].join(' '))) {
     return { ok: false, text: '', error: PROBE_ERRORS.notLocated, durationMs: 0, args };
   }
+  // 全机扫描发现的候选尚未确认：读 help 同样是在执行这个 CLI，等用户在
+  // 详情页保存安装目录（installSource 变成 user）后再跑。
+  if (harness?.installSource === 'scan') {
+    return { ok: false, text: '', error: PROBE_ERRORS.unconfirmed, durationMs: 0, args };
+  }
 
   const key = `help:${command}:${args.join('\u0000')}`;
   const cached = helpCache.get(key);
@@ -1558,7 +1863,13 @@ function finishInspect(plan, resolved, probe, context) {
   // 有些 CLI 会留下一个「占位」启动器，跑起来只提示本体没装。
   // 这种情况必须按未安装处理，否则界面上会多出一个点了就报错的条目。
   const placeholder = !probe.ok && LOOKS_UNINSTALLED.test(probe.version);
-  const detected = Boolean(resolved) && !placeholder;
+  const candidate = Boolean(resolved) && !placeholder;
+  // 全机扫描发现的候选只作提示：在详情页保存安装目录确认之前不算「已检测到」，
+  // 这样它不会被默认勾选、不会进入派活/自检/登录终端（都能用 detected 挡住），
+  // 也不会因为没有 verified 版本而被当成正常可用。命中位置留在 resolvedRoot /
+  // resolvedEntry 里，供详情页预填安装目录。
+  const scanCandidate = candidate && prepared.installSource === 'scan';
+  const detected = candidate && !scanCandidate;
   const auth = detected ? authOutcomeFor(prepared, context.secrets) : { status: 'none', source: '' };
   const result = {
     ...prepared,
@@ -1597,28 +1908,57 @@ export function inspectHarness(harness, context = {}, options = {}) {
   const resolved = resolveCommand(plan.command);
   // `probe: false` 只确认命令能否解析，不为了版本号去 spawn 一次子进程。
   // 只读的 MCP 客户端不该因为「看一眼列表」就在本机起进程。
+  // 全机扫描发现的候选（installSource=scan）只做结构校验，不自动执行它的
+  // `--version`：扫描面覆盖整块盘，命中的可能是别人/外部介质放的同名文件，
+  // 不该因为打开界面或轮询状态就替用户运行。用户在详情页手选该目录后
+  // （installSource=user）才会按常规探测版本。
+  const skipProbe = options.probe === false || plan.prepared.installSource === 'scan';
+  const probe = skipProbe
+    ? { version: '', ok: Boolean(resolved), skipped: true }
+    : resolved && plan.measurable
+      ? probeVersion(resolved, { args: plan.args, env: plan.env })
+      : { version: '', ok: Boolean(resolved) };
+  return finishInspect(plan, resolved, probe, context);
+}
+
+/** 只探测一次（不触发全机扫描）；同步与异步两条路共用同一套判定。 */
+async function inspectOnceAsync(harness, context) {
+  const plan = probePlan(harness);
+  if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
+  const resolved = await resolveCommandAsync(plan.command);
+  // 与同步版同一口径：扫描发现的候选不自动执行 --version（见 inspectHarness）。
   const probe =
-    options.probe === false
-      ? { version: '', ok: Boolean(resolved), skipped: true }
-      : resolved && plan.measurable
-        ? probeVersion(resolved, { args: plan.args, env: plan.env })
-        : { version: '', ok: Boolean(resolved) };
+    resolved && plan.measurable && plan.prepared.installSource !== 'scan'
+      ? await probeVersionAsync(resolved, { args: plan.args, env: plan.env })
+      : { version: '', ok: Boolean(resolved) };
   return finishInspect(plan, resolved, probe, context);
 }
 
 /**
  * 异步版：一次把所有 Harness 并发探完，等待时间从「总和」变成「最慢那个」，
  * 而且整段期间事件循环是空的——别的会话的流式输出照常往下走。
+ *
+ * 常见位置与预设安装根都没命中时，才跑（或等待在途的）一次全机扫描，再判定
+ * 一遍。扫描结果按进程缓存，随后的同步查询（findHarness / 派活）直接复用，
+ * 界面显示与真正启动用的命令不会出现两套结论。
  */
 export async function inspectHarnessAsync(harness, context = {}) {
-  const plan = probePlan(harness);
-  if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
-  const resolved = await resolveCommandAsync(plan.command);
-  const probe =
-    resolved && plan.measurable
-      ? await probeVersionAsync(resolved, { args: plan.args, env: plan.env })
-      : { version: '', ok: Boolean(resolved) };
-  return finishInspect(plan, resolved, probe, context);
+  // 记下首轮开始时的扫描状态：首轮等 resolve/probe 期间别的 Harness 可能刚跑完
+  // 一次扫描；那种情况下必须按新扫描结果重试一次，不能因为「现在有新鲜缓存」就跳过。
+  const scanAtStart = scanState;
+  const first = await inspectOnceAsync(harness, context);
+  if (first.detected) return first;
+  if (!harness || harness.custom || !PRESET_IDS.has(harness.id)) return first;
+  // 用户显式指定了安装目录时，materialize 不会使用扫描候选，也就没必要为它起扫描。
+  if (userInstallDir(harness)) return first;
+  // 首轮已经用上了同一份新鲜扫描结果（首轮开始前就在），且仍没命中：不必重跑。
+  if (scanAtStart && scanState === scanAtStart && Date.now() - scanAtStart.at < SCAN_TTL_MS) {
+    return first;
+  }
+  // context.scanRoots 是测试注入点：只让扫描看临时目录，不碰真实磁盘。
+  await ensureMachineScan(context?.scanRoots);
+  if (!scanRootsFor(harness)) return first;
+  return inspectOnceAsync(harness, context);
 }
 
 export function clearDetectCache() {
@@ -1629,6 +1969,11 @@ export function clearDetectCache() {
   // 用户点「重新检测」时，能力文本也必须重新读：CLI 刚升级过的场景下，
   // 只清版本缓存会让画像一直停在上一个版本上。
   helpCache.clear();
+  // 全机扫描结果同样作废；在途的那次扫描按代号丢弃，不覆盖新结果。
+  scanGeneration += 1;
+  scanState = null;
+  scanInflight = null;
+  userRootsCache.clear();
 }
 
 export function isWindowsShim(file) {

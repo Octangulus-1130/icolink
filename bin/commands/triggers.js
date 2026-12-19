@@ -72,6 +72,9 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
     // 手动触发也要等它跑完：这个进程就是编排层，直接退出会把运行掐断。
     // 整段持写入租约——它会一直往运行记录里写，直到运行结束。
     return withWrite(core, 'CLI 触发器', async () => {
+      // 触发器的编排层用同步 findHarness；先预热探测（含全机扫描），
+      // 否则仅靠扫描命中的 Harness 在独立进程里会被判成未安装。
+      await core.config.listHarnessesAsync().catch(() => {});
       const result = await core.triggerManager.fire(id, {
         reason: typeof flags.reason === 'string' && flags.reason ? flags.reason : '命令行手动触发',
       });
