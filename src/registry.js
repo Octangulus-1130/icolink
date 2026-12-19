@@ -172,6 +172,28 @@ export const PRESETS = [
     command: 'cursor-agent',
     args: ['-p', '{prompt}'],
     versionArgs: ['--version'],
+    // Cursor CLI 的 Windows 原生安装（irm cursor.com/install?win32=true | iex）
+    // 落在 %LOCALAPPDATA%\cursor-agent：根目录放 cursor-agent.exe / .cmd 启动器，
+    // 版本目录在 versions\<版本>\ 下。安装器会把它加到用户 PATH，但 icolink 进程的
+    // PATH 可能是旧的（装完没重启）。POSIX 装在 ~/.local/bin（已在搜索路径补全里）。
+    installRoots: [{ path: '%LOCALAPPDATA%/cursor-agent', platforms: ['win32'] }],
+    // 官方安装器根目录里的启动器随版本而异（.exe / .cmd / .ps1）：.exe 直接起；
+    // .cmd 的版本探测走 probeInvocation（cmd.exe），运行时由 runner 经 cmd.exe 并
+    // 强制 stdin 传指令（对 .cmd/.bat 的统一策略，与 npm 装的 CLI 相同）。
+    entryCandidates: [
+      {
+        path: 'cursor-agent.exe',
+        platforms: ['win32'],
+        command: '{entry}',
+        args: ['-p', '{prompt}'],
+      },
+      {
+        path: 'cursor-agent.cmd',
+        platforms: ['win32'],
+        command: '{entry}',
+        args: ['-p', '{prompt}'],
+      },
+    ],
     promptTransport: 'argv',
     timeoutMs: 600000,
     auth: {
@@ -205,6 +227,30 @@ export const PRESETS = [
     command: 'ollama',
     args: ['run', '{model}', '{prompt}'],
     versionArgs: ['--version'],
+    // Ollama 桌面应用自带 CLI，官方安装器通常把它加进用户 PATH，但 icolink 进程的
+    // PATH 可能是旧的（装完没重启）。按官方安装位置找：Windows 的 OllamaSetup 装在
+    // %LOCALAPPDATA%\Programs\Ollama（安装器把它加进用户 PATH 的也是这个目录）；
+    // macOS 的应用包自带 Contents/Resources/ollama（应用首次启动时问要不要在
+    // /usr/local/bin 建链接，拒绝了也仍在这里）。Linux 的 install.sh 装到 /usr/local/bin。
+    installRoots: [
+      { path: '%LOCALAPPDATA%/Programs/Ollama', platforms: ['win32'] },
+      { path: '/Applications/Ollama.app/Contents', platforms: ['darwin'] },
+      { path: '~/Applications/Ollama.app/Contents', platforms: ['darwin'] },
+    ],
+    entryCandidates: [
+      {
+        path: 'ollama.exe',
+        platforms: ['win32'],
+        command: '{entry}',
+        args: ['run', '{model}', '{prompt}'],
+      },
+      {
+        path: 'Resources/ollama',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['run', '{model}', '{prompt}'],
+      },
+    ],
     promptTransport: 'argv',
     timeoutMs: 600000,
     model: 'qwen2.5-coder',

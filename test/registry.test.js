@@ -589,6 +589,88 @@ test('通配入口拒绝 .. 段与符号链接，不把安装根外面或链接�
   assert.equal(linked.detectedByInstall, false, '通配段不能跟随符号链接越出安装根');
 });
 
+test('内置预设声明了 Ollama 与 Cursor CLI 的官方安装位置与入口', () => {
+  const ollama = PRESETS.find((item) => item.id === 'ollama');
+  const ollamaRoots = ollama.installRoots.map((item) => (typeof item === 'string' ? item : item.path));
+  assert.ok(ollamaRoots.includes('%LOCALAPPDATA%/Programs/Ollama'));
+  assert.ok(ollamaRoots.includes('/Applications/Ollama.app/Contents'));
+  const ollamaWin = ollama.entryCandidates.find(
+    (item) => typeof item === 'object' && item.path === 'ollama.exe',
+  );
+  assert.ok(ollamaWin, 'Windows 的 Ollama 应通过 %LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe 检测');
+  assert.equal(ollamaWin.command, '{entry}');
+  assert.deepEqual(ollamaWin.args, ['run', '{model}', '{prompt}']);
+  const ollamaMac = ollama.entryCandidates.find(
+    (item) => typeof item === 'object' && item.path === 'Resources/ollama',
+  );
+  assert.ok(ollamaMac, 'macOS 的 Ollama 应通过 Ollama.app 自带的 Contents/Resources/ollama 检测');
+  assert.equal(ollamaMac.command, '{entry}');
+
+  const cursor = PRESETS.find((item) => item.id === 'cursor');
+  const cursorRoots = cursor.installRoots.map((item) => (typeof item === 'string' ? item : item.path));
+  assert.ok(cursorRoots.includes('%LOCALAPPDATA%/cursor-agent'));
+  const cursorSpecs = cursor.entryCandidates.filter((item) => typeof item === 'object');
+  assert.deepEqual(
+    cursorSpecs.map((item) => item.path),
+    ['cursor-agent.exe', 'cursor-agent.cmd'],
+  );
+  for (const spec of cursorSpecs) {
+    assert.ok(spec.platforms.includes('win32'));
+    assert.equal(spec.command, '{entry}');
+    assert.deepEqual(spec.args, ['-p', '{prompt}']);
+  }
+});
+
+test('Ollama / Cursor 的安装布局命中后 command/args 正确，Cursor 同目录同时有 .exe 与 .cmd 时取 .exe', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-layout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (rel) => {
+    const file = path.join(root, ...rel.split('/'));
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, 'x', 'utf8');
+    return file;
+  };
+  // 克隆内置预设，把安装根与入口的平台都换成当前平台，在临时目录里走一遍真实解析。
+  const asCurrentPlatform = (preset, base = root) => ({
+    ...preset,
+    installRoots: [{ path: base, platforms: [process.platform] }],
+    entryCandidates: preset.entryCandidates.map((item) =>
+      typeof item === 'object' ? { ...item, platforms: [process.platform] } : item,
+    ),
+  });
+
+  const ollama = PRESETS.find((item) => item.id === 'ollama');
+  const ollamaWinEntry = write('ollama.exe');
+  write('Resources/ollama');
+  const ollamaResult = inspectHarness(asCurrentPlatform(ollama), {}, { probe: false });
+  assert.equal(ollamaResult.detectedByInstall, true);
+  assert.equal(ollamaResult.resolvedEntry, ollamaWinEntry);
+  assert.equal(ollamaResult.command, ollamaWinEntry);
+  assert.deepEqual(ollamaResult.args, ['run', '{model}', '{prompt}']);
+
+  // 只有 macOS 布局的入口（Resources/ollama）时也要能解析。
+  const macRoot = mkdtempSync(path.join(tmpdir(), 'icolink-ollama-mac-'));
+  t.after(() => rmSync(macRoot, { recursive: true, force: true }));
+  const macEntry = path.join(macRoot, 'Resources', 'ollama');
+  mkdirSync(path.dirname(macEntry), { recursive: true });
+  writeFileSync(macEntry, 'x', 'utf8');
+  const ollamaMacResult = inspectHarness(asCurrentPlatform(ollama, macRoot), {}, { probe: false });
+  assert.equal(ollamaMacResult.detectedByInstall, true);
+  assert.equal(ollamaMacResult.resolvedEntry, macEntry);
+  assert.equal(ollamaMacResult.command, macEntry);
+  assert.deepEqual(ollamaMacResult.args, ['run', '{model}', '{prompt}']);
+
+  const cursor = PRESETS.find((item) => item.id === 'cursor');
+  const exe = write('cursor-agent.exe');
+  write('cursor-agent.cmd');
+  const cursorResult = inspectHarness(asCurrentPlatform(cursor), {}, { probe: false });
+  assert.equal(cursorResult.detectedByInstall, true);
+  assert.equal(cursorResult.resolvedEntry, exe, '候选顺序 .exe 在 .cmd 之前');
+  assert.equal(cursorResult.command, exe);
+  assert.equal(cursorResult.commandTemplate, '{entry}');
+  assert.deepEqual(cursorResult.args, ['-p', '{prompt}']);
+});
+
 test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符时 fail-closed', (t) => {
   if (process.platform !== 'win32') return;
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cmd-'));

@@ -189,7 +189,7 @@ test('withSearchPath 保留原 PATH 在最前，并把存在的补全目录追�
   assert.ok(segments.indexOf(extra) > 0, '补全目录应追加在原 PATH 之后');
 });
 
-test('Windows 常见安装落点（npm 全局、pnpm、cargo、scoop、WindowsApps）在存在时被收进搜索路径', (t) => {
+test('Windows 常见安装落点（npm、pnpm、cargo、scoop、WindowsApps、WinGet、pip --user）在存在时被收进搜索路径', (t) => {
   const home = tempDir(t, 'icolink-winhome-');
   const env = {
     APPDATA: path.join(home, 'AppData', 'Roaming'),
@@ -198,15 +198,29 @@ test('Windows 常见安装落点（npm 全局、pnpm、cargo、scoop、WindowsAp
   const wanted = [
     path.join(env.APPDATA, 'npm'),
     path.join(env.LOCALAPPDATA, 'pnpm'),
+    path.join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'),
     path.join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps'),
+    path.join(env.APPDATA, 'Python', 'Python311', 'Scripts'),
+    path.join(env.APPDATA, 'Python', 'Python313', 'Scripts'),
     path.join(home, '.cargo', 'bin'),
     path.join(home, '.bun', 'bin'),
     path.join(home, '.local', 'bin'),
     path.join(home, 'scoop', 'shims'),
   ];
   for (const dir of wanted) mkdirSync(dir, { recursive: true });
+  // 有 Python 目录但没有 Scripts 的版本、以及名字不是 Python<数字> 的目录（即使有 Scripts），
+  // 都不该被收进来。
+  mkdirSync(path.join(env.APPDATA, 'Python', 'Python312'), { recursive: true });
+  mkdirSync(path.join(env.APPDATA, 'Python', 'Backup', 'Scripts'), { recursive: true });
   const dirs = fallbackBinDirs({ platform: 'win32', home, env });
   for (const dir of wanted) assert.ok(dirs.includes(dir), `应包含 ${dir}`);
+  assert.ok(!dirs.includes(path.join(env.APPDATA, 'Python', 'Python312', 'Scripts')));
+  assert.ok(!dirs.includes(path.join(env.APPDATA, 'Python', 'Backup', 'Scripts')));
+  // Python 多版本并存时新版本排在前面（与 Node 版本管理器同一约定）。
+  assert.ok(
+    dirs.indexOf(path.join(env.APPDATA, 'Python', 'Python313', 'Scripts')) <
+      dirs.indexOf(path.join(env.APPDATA, 'Python', 'Python311', 'Scripts')),
+  );
   // 存在但不在候选表里的目录、以及候选但没创建的目录，都不该出现（PATH 不该越拼越长）。
   assert.ok(!dirs.includes(path.join(env.LOCALAPPDATA, 'Yarn', 'bin')));
   assert.ok(!dirs.includes(path.join(home, '.deno', 'bin')));

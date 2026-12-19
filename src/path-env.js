@@ -63,6 +63,27 @@ function versionBinDirs(root, parentParts, suffixParts) {
 }
 
 /**
+ * Windows 上 pip --user 的脚本目录：`%APPDATA%\Python\Python3XX\Scripts`。
+ * 版本号在目录名里（Python311 / Python313…），逐个数出来（新版本在前，
+ * 与 Node 版本管理器同一约定），只收 `Scripts` 是真实目录的项。
+ */
+function pythonScriptDirs(appData) {
+  return readDirSafe(path.join(appData, 'Python'))
+    .filter((entry) => entry.isDirectory() && /^Python\d+/i.test(entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse()
+    .map((name) => path.join(appData, 'Python', name, 'Scripts'))
+    .filter((dir) => {
+      try {
+        return statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+}
+
+/**
  * GUI 进程 / 受限环境的 PATH 通常缺少的常见 CLI 安装目录。
  *
  * 顺序有意义：用户级目录、Node 版本管理器、包管理器、系统目录。追加在
@@ -84,8 +105,15 @@ export function fallbackBinDirs({
 
   if (platform === 'win32') {
     // Windows 上「装了但进程 PATH 里没有」同样常见：npm -g 默认落 %APPDATA%\npm，
-    // pnpm / yarn / volta 落在 %LOCALAPPDATA% 下，bun / cargo / scoop 在用户目录，
-    // 系统还保留着 App Execution Aliases（%LOCALAPPDATA%\Microsoft\WindowsApps）。
+    // pnpm / yarn / volta 落在 %LOCALAPPDATA% 下，bun / cargo / scoop 在用户目录；
+    // WinGet 的 shim 在 %LOCALAPPDATA%\Microsoft\WinGet\Links（Copilot CLI /
+    // Claude Code 的 winget 包都落这里），pip --user 的 Python CLI 在
+    // %APPDATA%\Python\Python3XX\Scripts；系统还保留着 App Execution Aliases
+    // （%LOCALAPPDATA%\Microsoft\WindowsApps）。
+    //
+    // 只收当前用户自己的目录：像 %PROGRAMDATA%\chocolatey\bin 这类全机共享、
+    // 又可能被普通用户预创建的位置不进补全——跨用户 PATH 劫持面不值得为它开
+    // （Chocolatey 安装器本来就会把它写进系统 PATH，where 能直接命中）。
     const appData = env.APPDATA || inHome('AppData', 'Roaming');
     const localAppData = env.LOCALAPPDATA || inHome('AppData', 'Local');
     addList([
@@ -93,6 +121,7 @@ export function fallbackBinDirs({
       path.join(localAppData, 'pnpm'),
       path.join(localAppData, 'Yarn', 'bin'),
       path.join(localAppData, 'Volta', 'bin'),
+      path.join(localAppData, 'Microsoft', 'WinGet', 'Links'),
       path.join(localAppData, 'Microsoft', 'WindowsApps'),
       inHome('.bun', 'bin'),
       inHome('.cargo', 'bin'),
@@ -101,6 +130,7 @@ export function fallbackBinDirs({
       inHome('.claude', 'local'),
       inHome('scoop', 'shims'),
     ]);
+    for (const dir of pythonScriptDirs(appData)) add(dir);
     return out;
   }
 
