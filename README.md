@@ -106,7 +106,7 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 模型名和接口地址不是每个 CLI 都吃，两项各按预设核对过的开关来：Claude Code 写 `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，WorkBuddy 写 `CODEBUDDY_BASE_URL` / `CODEBUDDY_MODEL`，DSH 只认 `DEEPSEEK_BASE_URL`，模型则走 `--patch`（见「模型怎么选」）。接口地址框只在有开关时才出现；模型框恒出现——一个连名字都读不到的 Harness，也一定有个地方能告诉它用哪个模型，找不到就不是「不支持」，是没找。
 
-探测（Windows 用 `where`，macOS / Linux 直接扫描补全后的搜索路径 + 每个 CLI 一次的 `--version`）是并发异步跑的：macOS 从 Finder / Dock 启动时继承的 PATH 只有系统目录，会自动补上 Homebrew、npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等常见目录以及登录 shell 的 PATH，并内置查找 `/Applications`（或 `~/Applications`）里的 `WorkBuddy.app`、`WorkBuddy AI.app` 与 `DeepSeek Harness.app` 的 CLI。成功的探测结果缓存 5 分钟、失败结果只缓存 15 秒，服务起来就开始预热；早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
+探测（Windows 先 `where`，没命中再扫补全后的搜索路径；macOS / Linux 直接扫补全后的搜索路径；每个 CLI 各跑一次 `--version`）是并发异步跑的：GUI 进程 / 受限环境的 PATH 往往不全，会自动补上常见安装目录——macOS 从 Finder / Dock 启动时继承的 PATH 只有系统目录，补上 Homebrew、npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等以及登录 shell 的 PATH；Windows 补上 `%APPDATA%\npm`、pnpm / Yarn / Volta、bun / cargo / deno、`~/.local/bin`、scoop shims 与系统自带的 App Execution Aliases 目录（`%LOCALAPPDATA%\Microsoft\WindowsApps`，位于用户配置目录下；主要供子进程使用）。Windows 上裸命令只按 PATH / PATHEXT 匹配能拉起的扩展名（`.exe` / `.com` / `.cmd` / `.bat`）：npm 全局目录里同名的裸文件（`codex`，给 Git Bash 用的 bash 脚本）不算可执行文件，与 `codex.cmd` 并存时取 `.cmd`；`.cmd` / `.bat` 的版本探测与 help 经 `cmd.exe /c` 执行。桌面应用自带的 CLI 不在 PATH 里，按预设声明的安装位置找：`/Applications`（或 `~/Applications`）里的 `WorkBuddy.app`、`WorkBuddy AI.app` 与 `DeepSeek Harness.app`，以及 Windows 上 Codex 桌面版（应用商店的 OpenAI.Codex 包）放在 `%LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\codex.exe` 的 CLI——路径里写不出固定名字的一层用 `*` 通配，多个匹配按入口文件的修改时间取最新的那份，PATH 里的普通安装仍作兜底。成功的探测结果缓存 5 分钟、失败结果只缓存 15 秒，服务起来就开始预热；早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
 
 **接口地址下面那个「协议转译」勾选框**是给网关两副面孔不一致时用的。有些网关的 Anthropic 接口只回思考块、不出正文，同一个网关的 OpenAI 接口却是正常的（西湖网关就是这样：`/v1/messages` 只有 `Qwen_claude` 会说话，`/v1/chat/completions` 全都正常）。勾上之后，icolink 起一个只监听 `127.0.0.1` 的转换层：CLI 仍然说 Anthropic Messages，请求先到本机翻成 OpenAI 格式，再发往你填的那个接口地址。模型、密钥、CLI 自己的配置都不用动，接口地址仍然是「真实网关」的语义。这个开关只在说 Anthropic 协议、且有地址开关的 Harness 上出现（Claude Code、DSH）。
 
@@ -1252,7 +1252,7 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **工具调用摘要只对 Claude 有**：只有它的 `stream-json` 给出结构化的 `tool_use`/`tool_result`。其余 Harness 是纯文本透传，审计里只有子进程粒度（谁被调用、耗时、退出码、输出字节）。
 - **单步与汇总输出上限 2 MB**：内存、一次性写入与落盘共用同一个上限（以前落盘只留 6000 字符、一次性写入还有一道 40 万字截断，界面刷新、续跑、导出读到的都是截断版）。**界面**一次最多渲染 40 万字符（`MAX_RENDER`），需要完整内容时用 `icolink run` 或导出；整库另有 64 MiB 预算与保留策略兜底。
 - **取消粒度**：取消会杀掉整棵进程树（Windows 走 `taskkill /T /F`）；已经写进会话文件的产出保留。
-- **PATH 探测**：只认启动进程时的 PATH；从桌面图标启动拿不到交互式 shell 的 PATH，此时用绝对路径配置。
+- **PATH 探测**：以启动进程时的 PATH 为起点，再追加常见安装目录与桌面应用自带的 CLI 安装位置（见「Harness 从哪来」）；装在非常规目录的 CLI 仍可能找不到，此时在详情页把启动命令改成绝对路径。
 - **无并发隔离**：同一 harness 被多个运行同时调用时，取决于该 CLI 自身是否支持；icolink 只限制总并发数。
 - **静态扫描边界**：wrasse 不覆盖运行时行为，因此命令拼接、取消、超时这些路径是人工复核的，不是机器保证的。
 - **体积**：桌面外壳约 350 MB，其中 Electron 运行时占绝大部分；这是使用 icolink 的前提，没有更轻的形态。

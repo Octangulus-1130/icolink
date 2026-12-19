@@ -5,6 +5,27 @@
 
 ## 未发布
 
+- 修复 Harness 检测的漏检（Windows 为主，通用能力）：
+  - Codex 预设支持 Windows 桌面版（应用商店的 OpenAI.Codex 包）：桌面版把随包的 CLI
+    放在 `%LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\codex.exe`，不在 PATH 里也没有
+    命令别名，以前一律显示「未安装」；现在按安装位置自动定位，多个哈希目录按入口
+    文件的修改时间取最新的那份，PATH 里的普通安装仍作兜底。
+  - 入口候选支持 `*` 通配段（如 `bin/*/codex.exe`）：桌面包里按构建哈希 / 版本号
+    动态命名的目录可以只用一行声明，多个匹配按入口文件的修改时间取最新的那份；
+    `..` 段与符号链接不参与匹配。
+  - Windows 搜索路径补全：`where` 没命中时继续扫描常见安装目录（`%APPDATA%\npm`、
+    `%LOCALAPPDATA%\pnpm`、Yarn / Volta、bun / cargo / deno、`~/.local/bin`、
+    scoop shims、`%LOCALAPPDATA%\Microsoft\WindowsApps`）；探测与真正运行的子进程
+    用同一份补全后的 PATH（与 POSIX 同一套逻辑）。
+  - Windows 上只认能拉起的扩展名（`.exe` / `.com` / `.cmd` / `.bat`）：`where` 与目录
+    扫描遇到 npm 全局目录里同名的裸脚本（`codex` 是 bash 脚本）时优先取 `.cmd` /
+    `.exe`，`.cmd` / `.bat` 的版本探测与 help 经 `cmd.exe /c` 执行——以前会把裸脚本
+    当可执行文件，表现成「自检失败」。
+  - 安装位置没命中、命令本身却能解析到的 Harness（例如桌面版之外还装了普通 CLI）
+    不再在详情页带一条「没有在这些位置找到安装」的矛盾说明；只声明了别的平台
+    安装位置的预设（如 macOS / Linux 上的 Codex）也不会留下空的安装说明。
+  - 详情页原样提交的布局模板命令（`{entry}`）不再存成命令覆盖——否则换掉桌面版布局
+    后占位符填不上，界面会永远停在「未安装」；配置里已有的这类模板覆盖读取时自愈。
 - 修复 Harness 本机检测的漏检（重点 macOS）：
   - macOS GUI 进程不再只靠 `which` 与系统 PATH，改为扫描补全后的搜索路径（Homebrew、
     npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等常见目录，并追加用户登录
