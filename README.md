@@ -279,8 +279,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0-beta.14）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.14）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.0.0-beta.15）。`
+- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.15）」，并多出一个「更新到 2.1.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1419,6 +1419,16 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **Token 用量与费用**：DeepSeek Harness 自动带 `--json` 启动并解析每步 `usage`；WorkBuddy / Claude 读取 `result.usage` 与 `total_cost_usd`，缺少汇总时按消息累计 usage 兜底。用量按步骤与汇总累加进预算账，运行抬头与预算条显示真实 Token / 费用（只有 Harness 回报才计入，没有回报时仍显示「未知」）。
 - **统计修复与热力图**：修正 `Number(null) === 0` 把未知显示成 `0` / `$0` 的问题；广播 / 圆桌 / 接力按交付步骤折算任务与成功率，超时统计识别 `TIMED_OUT`；新增每日活跃热力图；Token 用量 / 费用卡片在旧运行没有回报时显示「暂无运行回报」，部分运行有数据时标出「N/M 次运行有回报」。
 - **行为验证**：单元测试 1,662 项（1,639 通过 / 23 跳过）；浏览器 E2E 69 条；`format:check`、`lint`（0 error / 101 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check` 通过；四项人工验收（屏幕阅读器、真实 200% 缩放、原生目录选择器、真实 Harness 全流程）仍待人工完成。
+
+### 2.0.0-beta.15 的 Harness 检测修复（Windows / macOS 通用）
+
+这一版修的是「明明装了却显示未安装 / 自检失败」的漏检，并按同一套机制给其他 Harness 补上适配：
+
+- **Codex 桌面版**：Windows 应用商店版（OpenAI.Codex 包）把随包 CLI 放在 `%LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\codex.exe`，不在 PATH 也没有命令别名；现在按安装位置自动定位（多个哈希目录按入口文件修改时间取最新），PATH 里的普通安装仍作兜底。
+- **通用能力**：入口候选支持 `*` 通配段（段内匹配、不跨目录，拒 `..` 与反斜杠、跳过符号链接）；Windows 上 `where` 没命中时继续扫补全后的搜索路径；Windows 裸命令只认 `.exe` / `.com` / `.cmd` / `.bat`（npm 全局目录里的同名裸 bash 脚本不算可执行文件），`.cmd` / `.bat` 的版本探测与 help 经 `cmd.exe /c`；探测与子进程运行用同一份补全 PATH。
+- **其他 Harness**：Ollama（Windows `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`、macOS `Ollama.app/Contents/Resources/ollama`）与 Cursor Agent（Windows `%LOCALAPPDATA%\cursor-agent`，`.exe` 优先 `.cmd`）声明了官方安装位置；Windows 补全目录新增 `%LOCALAPPDATA%\Microsoft\WinGet\Links` 与 `%APPDATA%\Python\Python3XX\Scripts`（只收当前用户目录）。
+- **行为修正**：检测成功后详情页不再带「没有在这些位置找到安装」的矛盾说明；详情页原样提交的 `{entry}` 模板命令不再存成覆盖（配置里已有的读取时自愈）。
+- **行为验证**：单元测试 1,689 项（1,666 通过 / 23 跳过）；浏览器 E2E 69 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 

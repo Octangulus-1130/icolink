@@ -3,7 +3,9 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布
+## 2.0.0-beta.15
+
+2026-12-19
 
 - 其他 Harness 的同类检测适配：
   - Ollama 预设声明官方安装位置：Windows 的 `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`、
