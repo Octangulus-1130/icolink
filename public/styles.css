@@ -415,45 +415,51 @@ body {
   scrollbar-gutter: stable;
 }
 
-/* 新建会话：从属于会话配置栏，紧贴在抬头下方、协作模式之前，显示为单独的 + 号。
-   它清空当前工作空间选择（不预设工作空间）；要带着某个工作空间新建，
-   点该工作空间分组右侧的 +。 */
+/* 新建会话：侧栏的主操作，放在「会话配置」抬头正下方、协作模式之前。
+   用实心强调色按钮，比普通控件更显眼；点击会清空当前工作空间选择（不预设工作空间），
+   要带着某个工作空间新建，点该工作空间分组右侧的 +。 */
 .sidebar-new {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   flex: none;
-  width: 28px;
-  height: 28px;
-  margin: 2px 12px 6px;
-  padding: 0;
-  border: 1px dashed var(--separator-strong);
-  border-radius: 50%;
-  background: transparent;
-  color: var(--content-2);
+  height: 34px;
+  margin: 4px 12px 8px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 var(--text-sm)/1 var(--font-ui);
   cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  transition:
+    background-color 120ms ease,
+    box-shadow 120ms ease;
 }
 /* :not(:disabled) 是必须的：disabled 元素在 Chromium 下仍会命中 :hover，
-   不加限定的话鼠标扫过灰掉的按钮时文字会变亮，看着像能点。 */
+   不加限定的话鼠标扫过灰掉的按钮时底色会变亮，看着像能点。 */
 .sidebar-new:not(:disabled):hover {
-  background: var(--hover);
-  border-color: var(--content-3);
-  color: var(--content);
+  background: var(--accent-hover);
 }
 .sidebar-new:not(:disabled):active {
-  background: var(--separator);
+  background: var(--accent-press);
+  box-shadow: none;
 }
 /* 没有会话可清空时禁用，而不是整块消失：位置固定的按钮才不会让下面的列表跳动。 */
 .sidebar-new:disabled {
-  /* 禁用不等于看不清：文字仍保持三级灰（侧栏底 4.7:1），
-     只靠不响应指针与更淡的边框表达不可用。 */
+  /* 禁用不等于看不清：仍保持三级灰（侧栏底 4.7:1），只靠更淡的底色与不响应指针表达不可用。 */
   color: var(--content-3);
   cursor: not-allowed;
-  background: transparent;
+  background: var(--accent-weak);
   border-color: var(--separator);
+  box-shadow: none;
 }
 .sidebar-new .ico {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
 
 /* 最近记录：标题与筛选固定在上方，只有下面的项目分组 / 会话列表自己滚动
@@ -4134,6 +4140,11 @@ select option:disabled {
   font-size: var(--text-lg);
   font-weight: 600;
   color: var(--content);
+}
+.stats-note {
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  color: var(--content-3);
 }
 .stats-section {
   margin-top: 14px;

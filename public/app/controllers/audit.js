@@ -130,10 +130,19 @@ function renderStats(ctx, stats) {
   const reviewer = overall.reviewer || {};
   const runs = overall.runs || {};
   const cards = elem('div', 'stats-cards');
-  const card = (label, value) => {
+  const card = (label, value, note = '') => {
     const box = elem('div', 'stats-card');
     box.append(elem('span', 'stats-label', label), elem('strong', 'stats-value', value));
+    if (note) box.append(elem('span', 'stats-note', note));
     return box;
+  };
+  // 用量类指标只有 Harness 真正回报才计入：说明「没有数据」或「部分运行有回报」，
+  // 避免用户把汇总值当成所有运行的总量，也解释为什么新构建之前的历史运行显示「未知」。
+  const usageNote = (summary, emptyText) => {
+    const total = Number(runs.total) || 0;
+    const withData = Number(summary?.runsWithData) || 0;
+    if (!total || withData >= total) return '';
+    return withData > 0 ? t('{n}/{total} 次运行有回报', { n: withData, total }) : emptyText;
   };
   cards.append(
     card(t('运行次数'), String(runs.total || 0)),
@@ -142,8 +151,16 @@ function renderStats(ctx, stats) {
     card(t('超时比例'), pctText(execution.timeoutRate)),
     card(t('任务重试'), String(tasks.retries || 0)),
     card(t('复核通过率'), pctText(reviewer.passRate)),
-    card(t('Token 用量'), overall.tokens?.known ? tokenText(overall.tokens.value) : t('未知')),
-    card(t('费用'), overall.cost?.known ? costText(overall.cost.value) : t('未知')),
+    card(
+      t('Token 用量'),
+      overall.tokens?.known ? tokenText(overall.tokens.value) : t('未知'),
+      usageNote(overall.tokens, t('暂无运行回报 Token 用量')),
+    ),
+    card(
+      t('费用'),
+      overall.cost?.known ? costText(overall.cost.value) : t('未知'),
+      usageNote(overall.cost, t('暂无运行回报费用')),
+    ),
   );
 
   const harnessRows = (stats.byHarness || []).map((item) => [

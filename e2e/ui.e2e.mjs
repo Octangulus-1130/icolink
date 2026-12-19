@@ -2521,7 +2521,8 @@ test('UI 冒烟：侧栏按工作空间分组，支持会话归档折叠与删�
     projectButtonsGone: !document.getElementById('project-new') && !document.getElementById('project-edit'),
     noLegacyRows: !document.querySelector('#history-list .project-all'),
     newBtnText: document.getElementById('new-btn')?.innerText.trim() || '',
-    newBtnAria: document.getElementById('new-btn')?.getAttribute('aria-label') || '',
+    newBtnIcon: document.getElementById('new-btn')?.querySelector('use')?.getAttribute('href') || '',
+    newBtnBg: getComputedStyle(document.getElementById('new-btn')).backgroundColor,
     newBtnSize: (() => {
       const r = document.getElementById('new-btn').getBoundingClientRect();
       return { w: Math.round(r.width), h: Math.round(r.height) };
@@ -2544,9 +2545,13 @@ test('UI 冒烟：侧栏按工作空间分组，支持会话归档折叠与删�
   }));
   assert.equal(structure.projectButtonsGone, true, '项目新建/编辑按钮已从侧栏移除');
   assert.equal(structure.noLegacyRows, true, '不再有「全部运行」根项');
-  assert.equal(structure.newBtnText, '', '新建会话是单独的 + 号');
-  assert.equal(structure.newBtnAria, '新建会话');
-  assert.equal(structure.newBtnSize.w, structure.newBtnSize.h, '新建会话按钮应为方形/圆形 + 号');
+  assert.equal(structure.newBtnText, '新建会话', '新建会话是带文字的主按钮');
+  assert.equal(structure.newBtnIcon, '#i-plus');
+  assert.ok(
+    structure.newBtnSize.w > structure.newBtnSize.h + 20,
+    '新建会话按钮应为横向主按钮，不是圆形 + 号',
+  );
+  assert.notEqual(structure.newBtnBg, 'rgba(0, 0, 0, 0)', '新建会话按钮使用强调色实心底，更显眼');
   assert.deepEqual(
     structure.groups.map((g) => [g.name, g.count, g.rows, g.actions.length]),
     [
