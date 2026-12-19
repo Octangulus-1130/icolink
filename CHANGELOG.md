@@ -7,9 +7,12 @@
 
 - 安装位置检测不再写死个人机器目录，改为通用兜底：
   - 从内置预设的安装根里删去 `D:/Apps` 这类只为某一台机器写的路径（WorkBuddy 与 DeepSeek Harness）；预设只保留公开分发包的常见安装位置。
-  - 常见位置都找不到时，后台按预设推导的目录名 / 文件名线索（`WorkBuddy`、`codebuddy`、`codex.exe`、`claude` 等）做一次有界、异步的广度优先扫描：Windows 扫系统盘、环境变量 / 当前工作目录涉及的盘根与当前用户目录，macOS / Linux 扫当前用户目录与 `/Applications`、`/opt`、`/usr/local`；默认 1.8 秒 / 5000 个目录 / 每目录 4000 个条目的预算，只读目录项名称，跳过系统、缓存 / 依赖与共享容器目录（`ProgramData`、`Users` / `Public`、`AppData`、`WindowsApps`、`Packages` 等），不跟随符号链接。命中的候选只做存在性校验、标成「待确认」（列表可见但不可勾选，不进派活 / 自检 / 登录终端），**不自动执行**（`--version`、读 `--help` 与模型清单都跳过，避免把可写目录里的同名文件当成 CLI 跑起来）；详情页会预填该目录并提示尚未确认，保存确认后才探测版本、能力与模型清单并转为可用；结果缓存 5 分钟并随「重新检测」或修改安装目录作废。盘根扫描跳过 `Users` / `AppData` / `ProgramData` 等容器（当前用户目录单独作为扫描根；装在 `AppData` 下且不在预设根或搜索路径补全里的 CLI 需手选安装目录）。
-  - 详情页在找不到安装（或已指定过安装目录）时新增「安装目录」：桌面壳里可点「选择目录…」调起系统目录选择框，浏览器里可粘贴路径；保存为按 Harness 的覆盖项 `installDir`（必须是本机绝对路径、存在且为目录，拒收相对路径、盘根、UNC / 设备路径与超长路径），检测时优先按它（含 `versions/<版本>` 与向下两层，链接不得越出所选目录）找入口并照常跑 `--version` 探测，普通 CLI 预设直接找目录里的同名可执行文件；清空后保存恢复自动查找。详情页原样提交的默认命令名（如 `claude`）不再被存成命令覆盖，避免保存后把手选目录 / 扫描找到的路径顶掉。
+  - 常见位置都找不到时，后台按预设推导的目录名 / 文件名线索（`WorkBuddy`、`codebuddy`、`codex.exe`、`claude` 等）做一次有界、异步的广度优先扫描：Windows 只扫本地固定盘（系统盘及环境 / 工作目录涉及且为固定盘的盘符）与当前用户目录，不扫网络映射盘 / 可移动盘 / 光驱；macOS / Linux 扫当前用户目录与 `/Applications`、`/opt`、`/usr/local`；默认 1.8 秒 / 5000 个目录 / 每目录 4000 个条目的预算，只读目录项名称，跳过系统、缓存 / 依赖、共享容器、投放与源码项目目录（`ProgramData`、`Users` / `Public`、`AppData`、`WindowsApps`、`Packages`、`Downloads`、`Desktop`、`Documents`、OneDrive、`projects`、`repos`、`workspace`、`src` 等），不跟随符号链接；Windows 固定盘查询异步执行，使用系统目录 PowerShell 绝对路径与最小环境。扫描候选只收目录名命中（文件命中不再沿父目录上溯），按预设布局做存在性校验；普通 CLI 的同名可执行文件只接受安装目录名像预设 / 命令的候选根，并须跑通 `--version`；通过后**直接锁定为已安装**并照常探测版本、能力与模型清单（可勾选 / 派活），不再要求用户二次确认。探测与读 help / 模型清单的子进程改为只继承系统 / 用户目录 / 语言 / 代理等白名单环境变量（与 runner 共用 `BASE_ENV_NAMES`），不再把父进程 API Key / 令牌交给探测程序；结果缓存 5 分钟并随「重新检测」作废。
+  - 详情页「安装目录」只在没找到安装时开放选择（已找到安装且无目录覆盖的 Harness 不显示这一行）；保留旧 `installDir` 覆盖的仍显示该行但不再提供选择目录按钮，便于清空后保存恢复自动查找。桌面壳里可点「选择目录…」调起系统目录选择框，浏览器里可粘贴路径；保存为按 Harness 的覆盖项 `installDir`（必须是本机绝对路径、存在且为目录，拒收相对路径、盘根、UNC / 设备路径与超长路径），检测时优先按它（含 `versions/<版本>` 与向下两层，链接不得越出所选目录）找入口并照常跑 `--version` 探测，普通 CLI 预设直接找目录里的同名可执行文件；清空后保存恢复自动查找。详情页原样提交的默认命令名（如 `claude`）不再被存成命令覆盖，避免保存后把手选目录 / 扫描找到的路径顶掉。
   - `icolink list`、`icolink run` / `resume`、`workflows run`、`triggers fire` 与 MCP 启动会先等探测（含全机扫描）填好进程内缓存，命令行与桌面端的安装判定保持一致。
+- 修复协作运行时的两处失败：
+  - Codex 在非 Git 工作目录直接退出（`Not inside a trusted directory and --skip-git-repo-check was not specified`）：预设参数默认带上 `--skip-git-repo-check`，旧配置覆盖过 args 的由 runner 启动时自动补齐。
+  - DSH 带模型 overlay 运行时在 `headless --json` 参数顺序下报 `unknown option '--patch'`：`--patch` 改为紧跟 profile 名之后插入；同时把 DSH `{"type":"error"}` 事件透出到错误输出，不再只显示「退出码 1 / 没有拿到输出」。
 
 ## 2.0.0-beta.16
 
