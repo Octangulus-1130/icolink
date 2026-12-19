@@ -1,6 +1,6 @@
 # icolink · 本地多 Harness 协作台
 
-把本机已经装好的多个 Agent CLI（Claude Code、Codex、Gemini、Cursor Agent、Qwen、Ollama、Aider、Copilot…）当成一支队伍来用：在一个窗口里勾选谁参与，写一条指令，同时下发，各自作答，最后汇成一份。
+把本机已经装好的多个 Agent CLI（Claude Code、Codex、Gemini、Cursor Agent、OpenCode、Qwen、Ollama、Aider、Copilot…）当成一支队伍来用：在一个窗口里勾选谁参与，写一条指令，同时下发，各自作答，最后汇成一份。
 
 零运行时依赖：业务代码只用 Node 标准库。唯一的第三方依赖是桌面外壳 Electron，它只负责开窗口，不参与任何推理。所有推理都发生在你本机已有的 CLI 里——icolink 自己不托管模型，但它确实会主动发出几类请求（检查更新、模型清单、转译层的上游转发），逐条列在下面的[网络行为](#网络行为)一节。
 
@@ -104,7 +104,9 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 **点左栏的名字（不是勾选框）打开详情**，可以改启动命令、参数、超时、模型名与接口地址，也能补凭据或打开登录终端。勾选框只管「这一轮要不要它参与」。
 
-模型名和接口地址不是每个 CLI 都吃，两项各按预设核对过的开关来：Claude Code 写 `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，WorkBuddy 写 `CODEBUDDY_BASE_URL` / `CODEBUDDY_MODEL`，DSH 只认 `DEEPSEEK_BASE_URL`，模型则走 `--patch`（见「模型怎么选」）。接口地址框只在有开关时才出现；模型框恒出现——一个连名字都读不到的 Harness，也一定有个地方能告诉它用哪个模型，找不到就不是「不支持」，是没找。
+**先沿用 CLI 自己的配置，不要求重填。** 多数人用某个 Harness 之前，已经在它自己的配置里配好了 API Key 或自定义供应商（比如 Codex 的 `~/.codex/config.toml` 里写了 `model_provider` / `[model_providers.*]`，OpenCode 的 `opencode.jsonc` 里配了 `apiKey`，或者环境变量里已经有 key）。icolink 的「登录与凭据」会只读检查这些位置：找到本地登录凭据、环境变量里的 key、或它自己配置里的自定义供应商，就算可用，不再提示「待登录」；都没找到时也只说「未检测到登录或 API Key」，不阻断。环境变量里已有的、预设声明过的 API Key（`auth.envKeys`）会由 icolink 传给这个 Harness 的子进程（不用再在「透传环境变量」里重复放行；同名变量会被所有声明它的 Harness 共享）。API Key 输入框是**可选项**——CLI 已经配好就留空；想统一托管时再填，密钥只在执行那一刻作为环境变量注入这个 Harness 的子进程。
+
+模型名和接口地址同样按预设核对过的开关来，不填就完全沿用 CLI 自己的配置：Claude Code 写 `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，Codex 可用 `OPENAI_BASE_URL` 与 `-m`（自定义 provider 仍读它自己的 `config.toml`），Gemini 用 `GOOGLE_GEMINI_BASE_URL` / `GEMINI_MODEL`，Qwen Code 用 `OPENAI_BASE_URL` 与 `--model`，Cursor Agent 与 OpenCode 用 `--model`，WorkBuddy 写 `CODEBUDDY_BASE_URL` / `CODEBUDDY_MODEL`，DSH 只认 `DEEPSEEK_BASE_URL`、模型走 `--patch`（见「模型怎么选」）。接口地址框只在有开关时才出现；模型框恒出现——一个连名字都读不到的 Harness，也一定有个地方能告诉它用哪个模型，找不到就不是「不支持」，是没找。
 
 探测（Windows 先 `where`，没命中再扫补全后的搜索路径；macOS / Linux 直接扫补全后的搜索路径；每个 CLI 各跑一次 `--version`）是并发异步跑的：GUI 进程 / 受限环境的 PATH 往往不全，会自动补上常见安装目录——macOS 从 Finder / Dock 启动时继承的 PATH 只有系统目录，补上 Homebrew、npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等以及登录 shell 的 PATH；Windows 补上 `%APPDATA%\npm`、pnpm / Yarn / Volta、bun / cargo / deno、`~/.local/bin`、scoop shims、`%LOCALAPPDATA%\Microsoft\WinGet\Links`（WinGet 装的 CLI，如 Copilot CLI / Claude Code）、`%APPDATA%\Python\Python3XX\Scripts`（pip --user 的 Python CLI）与系统自带的 App Execution Aliases 目录（`%LOCALAPPDATA%\Microsoft\WindowsApps`，位于用户配置目录下；主要供子进程使用）；只收当前用户自己的目录，`%PROGRAMDATA%\chocolatey\bin` 这类共享 shim 目录不自动补（Chocolatey 安装器会把它写进系统 PATH）。Windows 上裸命令只按 PATH / PATHEXT 匹配能拉起的扩展名（`.exe` / `.com` / `.cmd` / `.bat`）：npm 全局目录里同名的裸文件（`codex`，给 Git Bash 用的 bash 脚本）不算可执行文件，与 `codex.cmd` 并存时取 `.cmd`；`.cmd` / `.bat` 的版本探测与 help 经 `cmd.exe /c` 执行。桌面应用 / 安装器自带的 CLI 不总在 PATH 里，按预设声明的安装位置找：`/Applications`（或 `~/Applications`）里的 `WorkBuddy.app`、`WorkBuddy AI.app`、`DeepSeek Harness.app` 与 `Ollama.app`（`Contents/Resources/ollama`）；Windows 上 WorkBuddy / DeepSeek Harness 的 `%LOCALAPPDATA%\Programs\…` 等安装位置、Ollama 的 `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`、Cursor CLI 的 `%LOCALAPPDATA%\cursor-agent\cursor-agent.exe`（或 `.cmd`），以及 Codex 桌面版（应用商店的 OpenAI.Codex 包）放在 `%LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\codex.exe` 的 CLI——路径里写不出固定名字的一层用 `*` 通配，多个匹配按入口文件的修改时间取最新的那份，PATH 里的普通安装仍作兜底。成功的探测结果缓存 5 分钟、失败结果只缓存 15 秒，服务起来就开始预热；早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
 
@@ -112,17 +114,18 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 参数模板**一行一个**，不会被空格切分——DSH 的入口路径里就有空格，WorkBuddy 还带一个空参数（那一行写 `""`）。`{root}` / `{entry}` 这类占位符会按本机安装位置自动填充，页面上编辑的始终是带占位符的原件，保存不会把绝对路径固化进配置。改坏了可以点「恢复默认」清掉命令与参数的覆盖。
 
-内置 9 个常见 CLI 预设，外加两个桌面端：
+内置 11 个预设：9 个常见 CLI（Claude Code、Codex、Gemini、Cursor Agent、OpenCode、Qwen Code、Ollama、Aider、Copilot CLI），外加两个桌面端：
 
-- **WorkBuddy** —— 复用 WorkBuddy 自带的 `codebuddy` CLI，走 `stream-json`，能看到它派发的 subagent 输出。首次使用需要在终端里登录一次，详情页有「打开登录终端」。
+- **WorkBuddy** —— 复用 WorkBuddy 自带的 `codebuddy` CLI，走 `stream-json`，能看到它派发的 subagent 输出。首次使用需要在终端里登录一次，详情页有「打开登录终端」，也可以直接填 `CODEBUDDY_API_KEY`（走第三方模型服务时再配 `CODEBUDDY_BASE_URL`）；中国版 / iOA 版的 API Key 还要在「透传环境变量」里放行 `CODEBUDDY_INTERNET_ENVIRONMENT`。
 - **DeepSeek Harness** —— 直接调用其内置 Node 入口（`ELECTRON_RUN_AS_NODE=1`），需要 `DEEPSEEK_API_KEY`，在它的详情页里填，也可以放环境变量。
+- **OpenCode** —— 非交互调用 `opencode run --standalone`（`--standalone` 起私有服务，注入的环境变量才拿得到）；详情页有「打开登录终端」（`opencode auth login`），也支持环境变量里的提供商 API Key（`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`）与 `opencode.json(c)` 里的自定义供应商；模型按 `--model provider/model` 覆盖，清单从 `opencode models` 读。
 
-Ollama 与 Cursor Agent 也按应用自带的安装位置查找：Ollama 的 Windows 用户级安装（`%LOCALAPPDATA%\Programs\Ollama\ollama.exe`）与 macOS 应用包（`Ollama.app/Contents/Resources/ollama`）、Cursor CLI 的 Windows 安装目录（`%LOCALAPPDATA%\cursor-agent`，`cursor-agent.exe` 或 `.cmd`）；PATH 里的安装照常生效。
+Ollama、Cursor Agent 与 OpenCode 也按应用自带的安装位置查找：Ollama 的 Windows 用户级安装（`%LOCALAPPDATA%\Programs\Ollama\ollama.exe`）与 macOS 应用包（`Ollama.app/Contents/Resources/ollama`）、Cursor CLI 的 Windows 安装目录（`%LOCALAPPDATA%\cursor-agent`，`cursor-agent.exe` 或 `.cmd`）、OpenCode 安装脚本的 `~/.opencode/bin`（Windows 的 Git Bash 下是 `opencode.exe`）；npm 全局、Scoop / Homebrew 等安装照常由搜索路径补全找到。
 
 状态含义：
 
 - **未安装**：搜索路径里找不到命令，或命令只是个占位 shim、跑起来只提示本体没装。
-- **已登录 / 待登录**：账号授权型（OAuth、设备码）。只看本地有没有留下凭据文件，找不到时显示「待登录」，不阻断运行。
+- **可用（登录型）**：账号授权型（OAuth、设备码）。命中本地登录凭据、环境变量里的 API Key、或它自己配置文件里的自定义供应商都算可用；都没找到时只显示「未检测到登录或 API Key」，不阻断运行。详情页的 API Key 输入是可选项，留空就沿用 CLI 自己的配置。
 - **缺凭据**：声明了必需的环境变量但没配。可以在详情页补，只写进本机 0600 的配置文件。
 - **自检失败**：命令能起，但 `--version` 没跑通。
 
@@ -144,13 +147,13 @@ Ollama 与 Cursor Agent 也按应用自带的安装位置查找：Ollama 的 Win
 - **子进程不继承令牌**：`ICOLINK_TOKEN` / `ICOLINK_AUTH_TOKEN`（以及旧名 `CONDUCTOR_*`）都从环境变量里删掉再 spawn。
 - **输出脱敏**：流式按行扫描，私钥块整段吞掉，日志里不出现凭据。
 - **凭据只进不出**：模型密钥只接受预设声明过的变量名（避免配置文件变成任意环境变量注入点），值去空白、截断到 200 字符、禁 NUL 与换行，写进 0600 的配置文件；接口只回「是否已配置」，不回传原值，也不进日志。
-- **密钥只在执行那一刻落地**：启动子进程时按 `auth.envKeys` 逐个注入环境，且只注入这一个进程；不会写进 `publicHarness`、不会进登录终端脚本、不会出现在任何请求响应里。
+- **密钥只在执行那一刻落地**：启动子进程时按 `auth.envKeys` 逐个注入环境，且只注入这一个进程（正常运行与运行时自检一致）；env 型是必需凭据，login 型只在 icolink 里填了可选 API Key、或进程环境里有声明过的同名变量时才注入（没填就不额外碰 CLI 自己的配置）。密钥不会写进 `publicHarness`、不会进登录终端脚本、不会出现在任何请求响应里。唯一例外是需要鉴权的 HTTP 模型清单请求：按预设声明的 `authEnv` 带上 `Authorization` 头、只发往该 Harness 配置的接口地址（见「网络行为」）；CLI 的 help / 模型清单探测不注入密钥。
 - **自定义接口地址只做格式校验**：必须是 `http` / `https` 绝对地址，拒收引号、反斜杠、空白与 userinfo（`user:pass@` 这种写法）；不做联网探测。它只进子进程的环境变量，永远不拼进命令行。
 - **协议转译层只听回环、只去一个地方**：`127.0.0.1` 随机端口，路径带一次性 128 位令牌（没有令牌连路由都不匹配）；上游地址只取自该 Harness 保存的那一个接口地址，`redirect: 'error'` 不跟随跳转，避免变成任意 SSRF 跳板；不存密钥，调用方带来的凭据转发完即止；只做形状转换，不执行工具、不落盘。
 - **黑板路径**：运行 id 走白名单正则，文件名剥掉路径字符，读取时再拒绝任何带 `..` 或斜杠的写法，清理只删本应用命名的目录。
 - **资源上限**：脱敏后的单步输出 2 MB；脱敏**之前**另有一道 8 MB 原始字节预算（stdout / stderr 分开计，且合计不超过 8 MB），命中即收掉整棵进程树，不会因为私钥块、无换行长行这类「不进 output」的数据把内存吃满。可配超时、全局并发信号量、每分钟 20 次运行；同一个 Harness 默认只跑 1 个（可在设置里放宽到 8），不同 Harness 之间仍并行。
 - **解压有预算**：docx / xlsx / pptx 只解真正要读的那几个 XML（`word/document.xml` 这类），媒体文件根本不进内存；pdf 只解 `FlateDecode` 流。解压前先读 ZIP 中央目录里声明的原体积，单条目 32 MB、单次 96 MB、压缩比 200 倍封顶，`inflateRawSync` 再带 `maxOutputLength` 兜底——**声明的体积可以造假，实际吐出的字节不能**。
-- **子进程环境变量走白名单**：不再 `{...process.env}` 整份继承。PATH、临时目录、代理、语言这些必需的按名单挑，其他变量（含各种 API Key）要显式写进设置里的「透传环境变量」才会过去。令牌无条件删除。
+- **子进程环境变量走白名单**：不再 `{...process.env}` 整份继承。PATH、临时目录、代理、语言这些必需的按名单挑，其他变量（含各种 API Key）要显式写进设置里的「透传环境变量」才会过去；例外是预设声明过的认证变量（`auth.envKeys`，如 `OPENAI_API_KEY`）：进程环境里有就会注入声明它的那个 Harness，与「登录与凭据」把它识别为可用保持一致。令牌无条件删除。
 - **上传落盘三层防线**：`.icolink`、`uploads` 逐级 `lstat` 拒绝符号链接与 Windows Junction，建完再 `realpath` 复核是否仍在工作区内；文件用 `wx` 排他创建，同名换序号而不是覆盖；单文件 32 MB 封顶，同时只解析 2 个上传请求。
 - **指令不进日志**：`/api/run` 只记「几个 Harness、指令多少字」。日志被别人看到，不该等于指令被别人看到。
 - **更新只从自己的仓库来**：域名白名单（`api.github.com` / `github.com` / `codeload.github.com` / `objects.githubusercontent.com` / `release-assets.githubusercontent.com`），跟随跳转后再复核落地域名；下载有体积上限，ZIP 条目做越界校验；只接受带 Ed25519 清单签名的发布，先验签、再核对 update ZIP 的 SHA-256 与包内版本；覆盖前把当前版本整目录备份到临时目录，失败自动回滚。
@@ -279,8 +282,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0-beta.15）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.15）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.0.0-beta.16）。`
+- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.16）」，并多出一个「更新到 2.1.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1080,6 +1083,7 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 
 - WorkBuddy / codebuddy：解析 `--help` 里 `--model` 的 `Currently supported: (…)` 段
 - Ollama：`ollama list` 的表
+- OpenCode：`opencode models` 的逐行 `provider/model`
 - dsh：没有可查询的命令，但它配了网关地址，于是直接请求 `$DEEPSEEK_BASE_URL/models`
   （网关返回 OpenAI 兼容的 `{data:[{id}]}`）
 - 其余 CLI 没有可查询的接口，界面就退回手填
@@ -1092,6 +1096,8 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 表现就是详情页永远读不到模型清单。读失败时界面会把原因带出来
 （超时 / 命令没输出 / 接口不是清单），保存过的模型名如果不在清单里，也会标成
 「当前值，不在清单里」，而不是假装它有效。
+
+**有些 CLI 用参数按次指定模型。** Codex（`-m`）、Cursor Agent / Qwen Code / OpenCode（`--model`）既不读模型环境变量，也不该把 `-m` 写死在参数里（否则不选模型时只能传空值），预设声明 `modelArgs`，只在详情页真的选了模型时才由 runner 追加；不选就一个参数都不传，完全沿用 CLI 自己的配置（例如 Codex 的 `config.toml` 里写的 `model`）。
 
 **没有模型名开关的 Harness 怎么设。** dsh 不接受 `--model`，也没有模型名环境变量，
 它从自己的配置文件里读「默认用哪个」。icolink 的做法是生成一个只含一行配置的 patch 文件，
@@ -1126,6 +1132,9 @@ Node 自带的 `requestTimeout`（默认 5 分钟）在这个应用里被明确�
 | Harness | 地址怎么生效 | 说明 |
 | --- | --- | --- |
 | Claude Code | `env` | 通过 `ANTHROPIC_BASE_URL` |
+| Codex | `env` | 通过 `OPENAI_BASE_URL`（内置 OpenAI provider；自定义 provider 仍读 `config.toml`） |
+| Gemini | `env` | 通过 `GOOGLE_GEMINI_BASE_URL`（`GEMINI_API_KEY` 认证方式下） |
+| Qwen Code | `env` | 通过 `OPENAI_BASE_URL`（OpenAI 兼容认证方式） |
 | WorkBuddy | `env` | 通过 `CODEBUDDY_BASE_URL` |
 | DeepSeek Harness | `provider-overlay` | 写进它所选 provider 的 `baseURL`（同时保留环境变量给内置 provider） |
 
@@ -1429,6 +1438,16 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **其他 Harness**：Ollama（Windows `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`、macOS `Ollama.app/Contents/Resources/ollama`）与 Cursor Agent（Windows `%LOCALAPPDATA%\cursor-agent`，`.exe` 优先 `.cmd`）声明了官方安装位置；Windows 补全目录新增 `%LOCALAPPDATA%\Microsoft\WinGet\Links` 与 `%APPDATA%\Python\Python3XX\Scripts`（只收当前用户目录）。
 - **行为修正**：检测成功后详情页不再带「没有在这些位置找到安装」的矛盾说明；详情页原样提交的 `{entry}` 模板命令不再存成覆盖（配置里已有的读取时自愈）。
 - **行为验证**：单元测试 1,689 项（1,666 通过 / 23 跳过）；浏览器 E2E 69 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
+### 2.0.0-beta.16 的「沿用已有配置」与 OpenCode 适配
+
+这一版解决「明明 CLI 自己配好了，icolink 还提示要登录 / 不能配模型」的错位，并补上 OpenCode：
+
+- **先沿用 CLI 自己的配置**：登录型 Harness 的可用状态改为识别三种来源——本地登录凭据、环境变量里的 API Key、或它自己配置文件里的自定义供应商（Codex 的 `model_provider` / `openai_base_url` / `[model_providers.*]`、OpenCode 的 `opencode.jsonc` `apiKey`、Claude / Gemini / Qwen / WorkBuddy 的 settings / `.env`）。命中任意一种即显示可用，不再提示「待登录」；都没找到时只提示「未检测到登录或 API Key」，不阻断。
+- **API Key 是可选入口**：详情页为每个登录型 Harness 列出它认的 API Key 变量（`ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` / `CURSOR_API_KEY` / `CODEBUDDY_API_KEY` 与 OpenCode 的提供商 Key），标明「可选」——CLI 已经配好就留空，填了才在运行那一刻注入；进程环境里已有的声明变量也会自动传给对应 Harness（不再需要写进「透传环境变量」），运行时自检与正常运行使用同一份密钥。
+- **模型与接口地址可覆盖**：新增 `modelArgs` 机制（Codex `-m`、Cursor / Qwen / OpenCode `--model`），只在详情页真的选了模型时才追加参数，不选就完全沿用 CLI 自己的配置；Codex / Gemini / Qwen 新增接口地址开关（`OPENAI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` / `OPENAI_BASE_URL`）。
+- **新增 OpenCode 预设**：`opencode run --standalone` 非交互运行；按 `~/.opencode/bin` 安装位置与搜索路径补全检测；可打开登录终端（`opencode auth login`）或填可选 API Key / 在 `opencode.json(c)` 里配自定义供应商；模型按 `provider/model` 走 `--model`，清单从 `opencode models` 读取。
+- **行为验证**：单元测试 1,709 项（1,695 通过 / 14 跳过）；浏览器 E2E 70 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 

@@ -3,6 +3,16 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.0.0-beta.16
+
+2026-12-19
+
+- 不再要求重填已经配好的 API Key：
+  - 登录型 Harness 的可用状态改为识别三种来源（本地登录凭据、环境变量里的 API Key、它自己配置文件里的自定义供应商），命中任意一种即显示可用、不再提示「待登录」；都没找到时只提示「未检测到登录或 API Key」，不阻断运行。例如 Codex 在 `~/.codex/config.toml` 里配了 `model_provider` / `openai_base_url` / `[model_providers.*]`，OpenCode 的 `opencode.jsonc` 里配了 `apiKey`，都会直接识别。
+  - 登录型 Harness 详情页新增**可选**的 API Key 输入（Claude Code 的 `ANTHROPIC_API_KEY`、Codex 的 `OPENAI_API_KEY`、Gemini 的 `GEMINI_API_KEY`、Cursor 的 `CURSOR_API_KEY`、Qwen Code 的 `OPENAI_API_KEY`、WorkBuddy 的 `CODEBUDDY_API_KEY`、OpenCode 的提供商 Key）；CLI 已经自己配好就留空，填了才在运行那一刻作为环境变量注入——不填完全不碰 CLI 自己的配置。进程环境里已有的、预设声明过的 API Key 也会自动传给对应 Harness（不用再手动写进「透传环境变量」），运行时自检与正常运行使用同一份密钥。
+  - 模型下拉不再对 Codex 等禁用：新增 `modelArgs`（Codex `-m`、Cursor / Qwen / OpenCode `--model`），选了模型才追加参数，不选就完全沿用 CLI 自己的模型；Codex 新增 `OPENAI_BASE_URL`、Gemini 新增 `GOOGLE_GEMINI_BASE_URL`、Qwen 新增 `OPENAI_BASE_URL` 接口地址开关。
+- 新增 OpenCode 预设：`opencode run --standalone` 非交互运行；按 `~/.opencode/bin` 安装位置与搜索路径补全检测；详情页可打开登录终端（`opencode auth login`）或填可选 API Key / 在 `opencode.json(c)` 里配自定义供应商；模型按 `provider/model` 走 `--model`，清单从 `opencode models` 读取。
+
 ## 2.0.0-beta.15
 
 2026-12-19
