@@ -79,10 +79,14 @@ test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
         assert.equal(childPath, parentPath, '基础变量仍应保留');
       } else {
         const parentSegments = parentPath.split(path.delimiter).filter(Boolean);
+        // 父 PATH 里可能自己就有重复段（CI runner 的 PATH 就出现过两处 /snap/bin），
+        // 补全时会去重；按首次出现的相对顺序逐个找得到即可。
+        const uniqueParent = parentSegments.filter(
+          (segment, index) => parentSegments.indexOf(segment) === index,
+        );
         const childSegments = childPath.split(path.delimiter);
-        // 父 PATH 里可能自己就有重复段，补全时会去重；按相对顺序逐个找得到即可。
         let at = 0;
-        for (const segment of parentSegments) {
+        for (const segment of uniqueParent) {
           const found = childSegments.indexOf(segment, at);
           assert.notEqual(found, -1, `原 PATH 段应保留：${segment}`);
           at = found + 1;
