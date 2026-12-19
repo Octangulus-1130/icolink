@@ -3,6 +3,21 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布
+
+- 修复 Harness 本机检测的漏检（重点 macOS）：
+  - macOS GUI 进程不再只靠 `which` 与系统 PATH，改为扫描补全后的搜索路径（Homebrew、
+    npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等常见目录，并追加用户登录
+    shell 的 PATH）；补全后的 PATH 同时交给版本探测与运行子进程，npm 装的
+    `#!/usr/bin/env node` CLI 能正确找到 node，`env: node: No such file or directory`
+    也不再被误判成未安装。
+  - 内置查找 macOS 的 `WorkBuddy.app` / `WorkBuddy AI.app`
+    （`Contents/Resources/app.asar.unpacked/cli/bin/codebuddy`）与 `DeepSeek Harness.app`
+    （自带启动器 `Contents/Resources/runtime/cli/bin/dsh`，兼容旧包内 Electron 布局）；
+    未找到安装时，即使宿主 exe 存在（`args` 里仍留着 `{entry}`）也不会误报已安装。
+  - 探测失败的负缓存从 5 分钟缩短到 15 秒、异步版本探测超时放宽到 8 秒，「重新检测」
+    会连同搜索路径缓存一起清空，冷启动偶发超时后能自愈。
+
 ## 2.0.0-beta.14
 
 2026-12-19

@@ -106,7 +106,7 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 模型名和接口地址不是每个 CLI 都吃，两项各按预设核对过的开关来：Claude Code 写 `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL`，WorkBuddy 写 `CODEBUDDY_BASE_URL` / `CODEBUDDY_MODEL`，DSH 只认 `DEEPSEEK_BASE_URL`，模型则走 `--patch`（见「模型怎么选」）。接口地址框只在有开关时才出现；模型框恒出现——一个连名字都读不到的 Harness，也一定有个地方能告诉它用哪个模型，找不到就不是「不支持」，是没找。
 
-探测（`where` + 每个 CLI 一次的 `--version`）是并发异步跑的，结果缓存 5 分钟，服务起来就开始预热。早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
+探测（Windows 用 `where`，macOS / Linux 直接扫描补全后的搜索路径 + 每个 CLI 一次的 `--version`）是并发异步跑的：macOS 从 Finder / Dock 启动时继承的 PATH 只有系统目录，会自动补上 Homebrew、npm 全局、nvm / fnm / nodenv、volta、pnpm、`~/.local/bin` 等常见目录以及登录 shell 的 PATH，并内置查找 `/Applications`（或 `~/Applications`）里的 `WorkBuddy.app`、`WorkBuddy AI.app` 与 `DeepSeek Harness.app` 的 CLI。成功的探测结果缓存 5 分钟、失败结果只缓存 15 秒，服务起来就开始预热；早先是十个串行 `spawnSync`，实测冷启动 900 ms，而那 900 ms 里事件循环是死的——别的 Harness 正在流式输出的字会整段停住。现在同样的活 250 ms 跑完，单次停顿不到一个进程启动的时间。
 
 **接口地址下面那个「协议转译」勾选框**是给网关两副面孔不一致时用的。有些网关的 Anthropic 接口只回思考块、不出正文，同一个网关的 OpenAI 接口却是正常的（西湖网关就是这样：`/v1/messages` 只有 `Qwen_claude` 会说话，`/v1/chat/completions` 全都正常）。勾上之后，icolink 起一个只监听 `127.0.0.1` 的转换层：CLI 仍然说 Anthropic Messages，请求先到本机翻成 OpenAI 格式，再发往你填的那个接口地址。模型、密钥、CLI 自己的配置都不用动，接口地址仍然是「真实网关」的语义。这个开关只在说 Anthropic 协议、且有地址开关的 Harness 上出现（Claude Code、DSH）。
 
@@ -119,7 +119,7 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 状态含义：
 
-- **未安装**：PATH 里找不到命令，或命令只是个占位 shim、跑起来只提示本体没装。
+- **未安装**：搜索路径里找不到命令，或命令只是个占位 shim、跑起来只提示本体没装。
 - **已登录 / 待登录**：账号授权型（OAuth、设备码）。只看本地有没有留下凭据文件，找不到时显示「待登录」，不阻断运行。
 - **缺凭据**：声明了必需的环境变量但没配。可以在详情页补，只写进本机 0600 的配置文件。
 - **自检失败**：命令能起，但 `--version` 没跑通。
