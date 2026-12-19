@@ -5,6 +5,14 @@
 
 ## 未发布
 
+- 其他 Harness 的同类检测适配：
+  - Ollama 预设声明官方安装位置：Windows 的 `%LOCALAPPDATA%\Programs\Ollama\ollama.exe`、
+    macOS 的 `Ollama.app/Contents/Resources/ollama`；Cursor Agent 预设声明 Windows 原生
+    安装的 `%LOCALAPPDATA%\cursor-agent`（`cursor-agent.exe` / `.cmd`）。应用自带的 CLI
+    不在 PATH 或进程 PATH 过期时也能识别，PATH 里的安装照常生效。
+  - Windows 搜索路径补全新增 `%LOCALAPPDATA%\Microsoft\WinGet\Links`（WinGet 安装的
+    CLI，如 Copilot CLI / Claude Code）与 `%APPDATA%\Python\Python3XX\Scripts`
+    （pip --user 的 Python CLI）；只收当前用户自己的目录。
 - 修复 Harness 检测的漏检（Windows 为主，通用能力）：
   - Codex 预设支持 Windows 桌面版（应用商店的 OpenAI.Codex 包）：桌面版把随包的 CLI
     放在 `%LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\codex.exe`，不在 PATH 里也没有
