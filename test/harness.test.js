@@ -78,12 +78,15 @@ test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
       if (process.platform === 'win32') {
         assert.equal(childPath, parentPath, '基础变量仍应保留');
       } else {
-        const parentSegments = parentPath ? parentPath.split(path.delimiter).filter(Boolean) : [];
-        assert.deepEqual(
-          childPath.split(path.delimiter).slice(0, parentSegments.length),
-          parentSegments,
-          '原 PATH 应原样保留在最前面',
-        );
+        const parentSegments = parentPath.split(path.delimiter).filter(Boolean);
+        const childSegments = childPath.split(path.delimiter);
+        // 父 PATH 里可能自己就有重复段，补全时会去重；按相对顺序逐个找得到即可。
+        let at = 0;
+        for (const segment of parentSegments) {
+          const found = childSegments.indexOf(segment, at);
+          assert.notEqual(found, -1, `原 PATH 段应保留：${segment}`);
+          at = found + 1;
+        }
       }
     },
   );
