@@ -14,7 +14,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { runAsNodeEnv } from './registry.js';
+import { probeInvocation, runAsNodeEnv } from './registry.js';
 import { buildChildEnv } from './runner.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -54,11 +54,20 @@ function runCapture(command, args, env, passthrough, harness) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(command, args, {
+      // Windows 的 .cmd/.bat（npm 全局安装的 CLI）不能直接 spawn，走与版本探测
+      // 同一个 cmd.exe 包装；参数不安全时 probeInvocation 返回 null，按失败处理。
+      const inv = probeInvocation(command, args);
+      if (!inv) {
+        resolve({ ok: false, text: '', reason: 'unsupported command' });
+        return;
+      }
+      child = spawn(inv.command, inv.args, {
         windowsHide: true,
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
+        windowsVerbatimArguments: Boolean(inv.verbatim),
         // 探测同样是子进程：不能因为它「只是读 help」就把整份 process.env 交出去。
+        // 也不给它注入密钥：列模型/读 help 不需要凭据（HTTP 网关那类按 authEnv 单独发头）。
         env: buildChildEnv({ harness, extraEnv: env, passthrough }),
       });
     } catch (error) {

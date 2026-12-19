@@ -17,6 +17,7 @@ import path from 'node:path';
 import {
   PRESETS,
   applyPermission,
+  authSourceFor,
   authStatusFor,
   credentialConflictDetail,
   credentialConflictKeys,
@@ -684,4 +685,187 @@ test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符
   // % 在 cmd 里会展开环境变量，属无法安全转义的字符：直接 fail-closed 不执行。
   const bad = probeVersion(cmd, { args: ['%PATH%'] });
   assert.equal(bad.ok, false);
+});
+
+test('login 型凭据来源：已配好的 API Key / 自定义供应商同样算可用，不必账号登录', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-authsrc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = path.join(dir, 'config.toml');
+  writeFileSync(
+    config,
+    'model_provider = "westlake"\n[model_providers.westlake]\nbase_url = "https://gw.example.com/v1"\n',
+    'utf8',
+  );
+  const auth = {
+    mode: 'login',
+    envKeys: ['ICOLINK_TEST_UNSET_KEY_9F3A'],
+    credentialPaths: [path.join(dir, 'missing-cred.json')],
+    configChecks: [{ file: config, pattern: /^\s*model_provider\s*=\s*["'](?!openai["'])/m }],
+  };
+  assert.equal(authSourceFor({ auth }, {}), 'config');
+  assert.equal(authStatusFor({ auth }, {}), 'ready');
+  // 在 icolink 里填的 key 优先说明为 secret。
+  assert.equal(authSourceFor({ auth }, { ICOLINK_TEST_UNSET_KEY_9F3A: 'sk-x' }), 'secret');
+  assert.equal(authStatusFor({ auth }, { ICOLINK_TEST_UNSET_KEY_9F3A: 'sk-x' }), 'ready');
+  // 本地登录凭据文件命中算 credential。
+  const cred = path.join(dir, 'auth.json');
+  writeFileSync(cred, '{}', 'utf8');
+  const withCred = { mode: 'login', envKeys: [], credentialPaths: [cred], configChecks: [] };
+  assert.equal(authSourceFor({ auth: withCred }, {}), 'credential');
+  // 都不命中 → unknown，而不是 missing（只提示、不阻断）。
+  const none = {
+    mode: 'login',
+    envKeys: ['ICOLINK_TEST_UNSET_KEY_9F3A'],
+    credentialPaths: [path.join(dir, 'nope.json')],
+    configChecks: [{ file: path.join(dir, 'nope.toml'), pattern: /x/ }],
+  };
+  assert.equal(authSourceFor({ auth: none }, {}), '');
+  assert.equal(authStatusFor({ auth: none }, {}), 'unknown');
+});
+
+test('所有 login 型预设都声明了可选 API Key 变量与本地凭据位置', () => {
+  const loginPresets = PRESETS.filter((preset) => preset.auth?.mode === 'login');
+  assert.ok(loginPresets.length >= 7, `只找到 ${loginPresets.length} 个 login 型预设`);
+  for (const preset of loginPresets) {
+    assert.ok(
+      Array.isArray(preset.auth.envKeys) && preset.auth.envKeys.length,
+      `${preset.id} 应声明 envKeys（识别环境变量里的 key，也用于可选注入）`,
+    );
+    assert.ok(
+      Array.isArray(preset.auth.credentialPaths) && preset.auth.credentialPaths.length,
+      `${preset.id} 应声明 credentialPaths`,
+    );
+  }
+});
+
+test('Codex 识别 config.toml 里的自定义供应商 / base_url，不被误判成待登录', () => {
+  const codex = PRESETS.find((preset) => preset.id === 'codex');
+  const checks = codex.auth.configChecks;
+  const matches = (text) => checks.some((check) => check.pattern.test(text));
+  assert.equal(matches('model_provider = "westlake"\n[model_providers.westlake]\nbase_url = "x"\n'), true);
+  assert.equal(matches('openai_base_url = "http://127.0.0.1:15721/v1"\n'), true);
+  assert.equal(matches('[model_providers.custom]\nexperimental_bearer_token = "t"\n'), true);
+  // 只写了 model、只有内置 openai provider 的表、或值其实是空的，都不算自带 API 配置。
+  assert.equal(matches('model = "gpt-5"\n'), false);
+  assert.equal(matches('[model_providers.openai]\nbase_url = "x"\n'), false);
+  assert.equal(matches('[model_providers.openai.http_headers]\n'), false);
+  assert.equal(matches('openai_base_url = ""\n'), false);
+  assert.equal(matches('model_provider = ""\n'), false);
+  assert.equal(matches('model_provider = "openai"\n'), false);
+});
+
+test('configChecks：JSONC 注释里的 apiKey、env 引用与非普通文件都不算命中', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-jsonc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'opencode.jsonc');
+  const opencode = PRESETS.find((preset) => preset.id === 'opencode');
+  const auth = {
+    mode: 'login',
+    envKeys: ['ICOLINK_TEST_UNSET_KEY_9F3A'],
+    credentialPaths: [],
+    configChecks: opencode.auth.configChecks.map((check) => ({ ...check, file })),
+  };
+  writeFileSync(file, '// "apiKey": "sk-commented-out"\n{ "model": "x" }\n', 'utf8');
+  assert.equal(authSourceFor({ auth }, {}), '', '注释掉的 apiKey 不算');
+  writeFileSync(
+    file,
+    '{ "provider": { "westlake": { "options": { "apiKey": "{env:OPENAI_API_KEY}" } } } }\n',
+    'utf8',
+  );
+  assert.equal(authSourceFor({ auth }, {}), '', 'env 引用不算字面 apiKey');
+  writeFileSync(file, '{ "providers": { "westlake": { "settings": { "apiKey": "sk-live" } } } }\n', 'utf8');
+  assert.equal(authSourceFor({ auth }, {}), 'config');
+
+  // 目录与超过上限的大文件都不读取正文。
+  const dirCheck = { ...auth, configChecks: [{ file: dir, pattern: /apiKey/ }] };
+  assert.equal(authSourceFor({ auth: dirCheck }, {}), '');
+  const big = path.join(dir, 'big.json');
+  writeFileSync(big, `{"apiKey":"${'x'.repeat(600 * 1024)}"}`, 'utf8');
+  const bigCheck = { ...auth, configChecks: [{ file: big, pattern: /apiKey/ }] };
+  assert.equal(authSourceFor({ auth: bigCheck }, {}), '');
+});
+
+test('authSourceFor：环境变量里的 API Key 也算可用来源（由 runtimeSecrets 注入子进程）', () => {
+  const key = 'ICOLINK_TEST_ENV_KEY_7B2C';
+  const previous = process.env[key];
+  process.env[key] = 'sk-from-env';
+  try {
+    const auth = {
+      mode: 'login',
+      envKeys: [key],
+      credentialPaths: [path.join(tmpdir(), 'icolink-no-such-cred-7b2c.json')],
+      configChecks: [],
+    };
+    assert.equal(authSourceFor({ auth }, {}), 'env');
+    assert.equal(authStatusFor({ auth }, {}), 'ready');
+    assert.equal(authSourceFor({ auth }, { [key]: 'sk-from-settings' }), 'secret', 'icolink 里填的优先');
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+});
+
+test('Codex / Cursor / Qwen / OpenCode 都用按次的模型参数，不选模型时不传参数', () => {
+  for (const id of ['codex', 'cursor', 'qwen', 'opencode']) {
+    const preset = PRESETS.find((item) => item.id === id);
+    assert.ok(Array.isArray(preset.modelArgs) && preset.modelArgs.length, `${id} 应声明 modelArgs`);
+    assert.ok(
+      preset.modelArgs.some((arg) => arg.includes('{model}')),
+      `${id} 的 modelArgs 应含 {model}`,
+    );
+    assert.equal(
+      preset.args.some((arg) => String(arg).includes('{model}')),
+      false,
+      `${id} 不应把模型写死进 args（否则默认时只能传空值）`,
+    );
+  }
+  // 新增的登录型接口地址开关都声明了生效方式。
+  for (const id of ['codex', 'gemini', 'qwen']) {
+    const preset = PRESETS.find((item) => item.id === id);
+    assert.ok(preset.baseUrlEnv, `${id} 应声明 baseUrlEnv`);
+    assert.equal(preset.baseUrlVia, 'env');
+  }
+});
+
+test('内置预设包含 OpenCode，并声明了安装位置、登录 / API Key、模型与清单', () => {
+  const opencode = PRESETS.find((preset) => preset.id === 'opencode');
+  assert.ok(opencode, '应内置 OpenCode 预设');
+  assert.equal(opencode.command, 'opencode');
+  assert.deepEqual(opencode.args, ['run', '--standalone', '{prompt}']);
+  assert.ok(
+    opencode.installRoots.some((root) => (typeof root === 'string' ? root : root.path) === '~/.opencode'),
+  );
+  assert.deepEqual(
+    opencode.entryCandidates.map((item) => item.path),
+    ['bin/opencode.exe', 'bin/opencode'],
+  );
+  assert.deepEqual(opencode.modelArgs, ['--model', '{model}']);
+  assert.equal(opencode.modelsFrom.via, 'lines');
+  assert.equal(opencode.auth.mode, 'login');
+  assert.deepEqual(opencode.auth.loginArgs, ['auth', 'login']);
+  assert.ok(opencode.auth.credentialPaths.includes('~/.local/share/opencode/auth.json'));
+  assert.ok(opencode.auth.envKeys.includes('ANTHROPIC_API_KEY'));
+  assert.ok(opencode.auth.envKeys.includes('OPENAI_API_KEY'));
+});
+
+test('OpenCode 安装布局命中后入口、参数与模型参数正确', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-opencode-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entry = path.join(root, 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode');
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, 'x', 'utf8');
+  const preset = PRESETS.find((item) => item.id === 'opencode');
+  const onCurrent = {
+    ...preset,
+    installRoots: [{ path: root, platforms: [process.platform] }],
+    entryCandidates: preset.entryCandidates.map((item) =>
+      typeof item === 'object' ? { ...item, platforms: [process.platform] } : item,
+    ),
+  };
+  const result = inspectHarness(onCurrent, {}, { probe: false });
+  assert.equal(result.detectedByInstall, true);
+  assert.equal(result.resolvedEntry, entry);
+  assert.equal(result.command, entry);
+  assert.deepEqual(result.args, ['run', '--standalone', '{prompt}']);
+  assert.deepEqual(result.modelArgs, ['--model', '{model}']);
 });

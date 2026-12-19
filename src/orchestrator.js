@@ -1568,7 +1568,8 @@ export class Orchestrator {
         cwd: run.cwd,
         timeoutMs,
         signal: controller.signal,
-        // 只有 env 型 Harness 才拿得到密钥，且只在这次 spawn 里有效。
+        // env 型按声明的 envKeys 注入；login 型只有在 icolink 里填了可选 Key、
+        // 或进程环境里有声明过的 Key 时才带上，且只在这一个 spawn 里有效。
         secrets: this.config.runtimeSecrets(harness),
         extraEnv: this.#envFor(harness),
         // 默认只继承系统白名单；这个 Harness 自己点名授权的变量才额外透传。

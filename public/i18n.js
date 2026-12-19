@@ -269,7 +269,7 @@ const EN = {
   // 这行小字挤在模型名后面，英文状态词必须短，否则在侧栏里会被省略号截掉。
   '{model} · 自检失败': '{model} · check failed',
   '{model} · 缺凭据': '{model} · no key',
-  '{model} · 待登录': '{model} · sign in',
+  '{model} · 未检测到登录或 API Key': '{model} · no sign-in or API key detected',
   自定义: 'Custom',
   实验: 'Experimental',
   '让 {name} 参与协作': 'Include {name} in the run',
@@ -283,7 +283,7 @@ const EN = {
   '本机没有可用的 Harness。': 'No usable harness on this machine.',
   // 数量放在冒号后面，绕开「1 missing credentials」这种单复数错。
   '{n} 个缺凭据': 'Missing credentials: {n}',
-  '{n} 个待登录': '{n} awaiting sign-in',
+  '{n} 个未检测到登录或 API Key': 'No sign-in or API key detected: {n}',
   '{n} 个自检失败': '{n} failed self-check',
   '只显示本机已安装的 Harness；点名字可以配置它。':
     'Only installed harnesses are listed; click a name to configure it.',
@@ -575,6 +575,8 @@ const EN = {
   内置预设: 'Built-in preset',
   '（读不到模型清单：{reason}）': '(Could not read the model list: {reason})',
   '（读不到模型清单）': '(Could not read the model list)',
+  命令无法安全调用: 'Command cannot be invoked safely',
+  命令启动失败: 'Failed to start the command',
   模型由它自己的设置决定: 'Chosen in its own settings',
   '转译层没有启动，请求直接发出。': 'The relay is not running; requests go out directly.',
   '选中的 {n} 个都还没登录，先在详情页完成登录。':
@@ -596,7 +598,13 @@ const EN = {
   '{key} 已保存': '{key} saved',
   '{key} 已清除': '{key} cleared',
   已检测到本地登录记录: 'Local sign-in record found',
-  '未检测到登录记录，可能需要先登录一次': 'No sign-in record found; you may need to sign in once',
+  '已配置 API Key，可直接使用': 'API key configured; ready to use',
+  '已检测到环境变量里的 API Key，可直接使用': 'API key found in environment variables; ready to use',
+  '已检测到它的本地配置（API Key / 自定义供应商）': 'Local configuration found (API key / custom provider)',
+  '未检测到账号登录记录；如果这个 CLI 已经自己配好 API Key 或自定义供应商，可以忽略':
+    'No account sign-in record found; ignore this if the CLI is already configured with an API key or custom provider',
+  '可选：在 icolink 里填 API Key 后会作为环境变量传给这个 CLI；它已经自己配好的话，留空即可。':
+    'Optional: an API key entered here is passed to this CLI as an environment variable; leave it blank if the CLI is already configured.',
   打开登录终端: 'Open sign-in terminal',
   '先让 icolink 检测到这个 Harness 的安装位置': 'Let icolink locate this harness first',
   '正在打开…': 'Opening…',
@@ -671,6 +679,7 @@ const EN = {
   'OpenAI Codex CLI 非交互执行': 'OpenAI Codex CLI non-interactive run',
   'Gemini CLI 单次提问': 'Gemini CLI single prompt',
   'Cursor 命令行 Agent': 'Cursor command-line agent',
+  'OpenCode 非交互单轮运行': 'OpenCode non-interactive single run',
   'Qwen Code CLI': 'Qwen Code CLI',
   '本地模型，需要先 ollama pull': 'Local model; run ollama pull first',
   'Aider 单条消息模式，可能在仓库里留下改动': 'Aider single-message mode; may leave changes in the repo',
@@ -681,16 +690,20 @@ const EN = {
   '需要 DeepSeek API Key；dsh 以自己的凭据库为准，改 key 要改那里':
     'Needs a DeepSeek API key; dsh uses its own credential store, so change the key there',
   '自定义 Harness': 'Custom harness',
-  '在终端里运行 claude，按提示用 Anthropic 账号完成授权。':
-    'Run claude in a terminal and authorize with your Anthropic account.',
-  '运行 codex login，用 ChatGPT 账号完成授权。': 'Run codex login and authorize with your ChatGPT account.',
-  '运行 gemini，按提示用 Google 账号登录；也支持 GEMINI_API_KEY。':
-    'Run gemini and sign in with Google; GEMINI_API_KEY also works.',
-  '运行 cursor-agent login，按提示在浏览器里完成授权。':
-    'Run cursor-agent login and authorize in the browser.',
-  '运行 qwen，按提示用 Qwen 账号登录。': 'Run qwen and sign in with your Qwen account.',
-  '在终端里运行一次 codebuddy 并完成账号登录，之后即可非交互调用。':
-    'Run codebuddy once in a terminal and sign in; non-interactive calls work afterwards.',
+  '在终端里运行 claude，按提示用 Anthropic 账号完成授权；也可以直接配 ANTHROPIC_API_KEY（或接口地址 + 兼容网关）。':
+    'Run claude in a terminal and authorize with your Anthropic account; you can also set ANTHROPIC_API_KEY directly (optionally with a custom endpoint).',
+  '运行 codex login，用 ChatGPT 账号完成授权；也可以在 config.toml 配自定义供应商，或填 OPENAI_API_KEY，都不需要账号登录。':
+    'Run codex login and authorize with your ChatGPT account; alternatively configure a custom provider in config.toml or set OPENAI_API_KEY — no account sign-in needed.',
+  '运行 gemini，按提示用 Google 账号登录；也可以填 GEMINI_API_KEY（可配 GOOGLE_GEMINI_BASE_URL 走兼容网关）。':
+    'Run gemini and sign in with Google; you can also set GEMINI_API_KEY (optionally with GOOGLE_GEMINI_BASE_URL for a compatible gateway).',
+  '运行 cursor-agent login，按提示在浏览器里完成授权；也可以直接填 CURSOR_API_KEY（脚本 / CI 用的那条路）。':
+    'Run cursor-agent login and authorize in the browser; you can also set CURSOR_API_KEY (the script / CI path).',
+  '运行 opencode auth login 选择提供商完成授权；也可以直接填提供商的 API Key（环境变量方式），或在 opencode.json 里配自定义供应商。':
+    'Run opencode auth login to authorize a provider; you can also enter a provider API key (environment-variable method) or configure a custom provider in opencode.json.',
+  '运行 qwen，按提示用 Qwen 账号登录；也可以填 OPENAI_API_KEY + 接口地址（OpenAI 兼容网关），或在它自己的 settings.json 里配置提供商。':
+    'Run qwen and sign in with your Qwen account; you can also set OPENAI_API_KEY with an endpoint (OpenAI-compatible gateway), or configure a provider in its settings.json.',
+  '在终端里运行一次 codebuddy 并完成账号登录；也可以填 CODEBUDDY_API_KEY（走第三方模型服务时配 CODEBUDDY_BASE_URL），不需要登录账号。':
+    'Run codebuddy once in a terminal and sign in; you can also set CODEBUDDY_API_KEY (with CODEBUDDY_BASE_URL for third-party model services) — no account sign-in needed.',
 
   /* ── 服务端错误 ─────────────────────────────────────── */
   缺少或无效的启动令牌: 'Missing or invalid launch token',
@@ -1679,8 +1692,8 @@ const EN = {
   '本机没有可用的系统级沙箱：选「强制」会拒绝启动，「优先」会退回未隔离运行。':
     'No OS-level sandbox available: "Require" refuses to start; "Prefer" falls back to unisolated runs.',
   缺凭据: 'Missing credentials',
-  '还没有可用执行者：可以先去 Harness 详情页登录，再回来重新检测；也可以跳过，之后再配。':
-    'No usable harness yet: sign in from the harness details page, then come back and re-detect; or skip and configure later.',
+  '还没有可用执行者：可以先去 Harness 详情页完成登录或补齐凭据（已配好的 CLI 可能稍等重检即可）；也可以跳过，之后再配。':
+    'No usable harness yet: sign in or finish credentials on the harness details page (an already configured CLI may appear after re-detecting); or skip and configure later.',
   '还没有检测到任何执行者。': 'No harness detected yet.',
   '这个目录不存在或不可用，换一个再试。': 'That directory does not exist or cannot be used; try another.',
   先看看这个目录: 'Look around this folder',

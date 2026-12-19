@@ -627,6 +627,44 @@ export function buildInvocation(harness, prompt) {
   }
   if (promptAt === -1) promptAt = args.length;
 
+  // 预设声明的模型开关（codex 的 -m / cursor、qwen、opencode 的 --model）：
+  // 只在用户选了模型时追加；不选就不传任何参数，完全沿用 CLI 自己的配置。
+  // 位置放在子命令之后、第一个选项或指令之前：`exec -m x <prompt>` 与
+  // `--model x -p <prompt>` 都成立，也不会把 `-p` 和它的值拆开。
+  // 用户自己在参数里写了同名开关（-m / --model，含 --model=xxx）时不再重复追加。
+  const modelFlag = Array.isArray(harness.modelArgs) ? harness.modelArgs : [];
+  const modelFlagTokens = [
+    ...new Set(
+      modelFlag
+        .map((item) => String(item))
+        .filter((item) => item.startsWith('-') && !item.includes('{model}'))
+        .flatMap((flag) => (flag === '-m' || flag === '--model' ? ['-m', '--model'] : [flag])),
+    ),
+  ];
+  const alreadyHasModelFlag = args.some(
+    (arg, i) =>
+      i !== promptArgAt && modelFlagTokens.some((flag) => arg === flag || String(arg).startsWith(`${flag}=`)),
+  );
+  if (
+    model &&
+    modelFlag.length &&
+    !alreadyHasModelFlag &&
+    !harness.args.some((arg) => String(arg).includes('{model}')) &&
+    !/["\r\n\0%]/.test(model)
+  ) {
+    const filled = modelFlag.map((item) => String(item).replace(/\{model\}/g, model));
+    let at = promptAt;
+    for (let i = 0; i < promptAt; i += 1) {
+      if (String(harness.args[i]).startsWith('-')) {
+        at = i;
+        break;
+      }
+    }
+    args.splice(at, 0, ...filled);
+    if (at <= promptAt) promptAt += filled.length;
+    if (at <= promptArgAt) promptArgAt += filled.length;
+  }
+
   // 预设声明的「逐块流」开关（例如 WorkBuddy 的 --include-partial-messages）：
   // 用户可能保存过自己的 args 覆盖，预设里的默认参数就不会生效，所以在这里
   // 真正启动时补上，已有就不重复；只在确实要 stream-json 输出时才加。
@@ -773,8 +811,8 @@ export function killTree(child, onFail, deps = {}) {
  * 执行一次 harness 调用，边跑边把脱敏后的输出交给 onChunk。
  * 该函数不会抛出：所有失败都收敛成 status/error，避免编排层被异常打断。
  *
- * secrets 只用于 auth.mode==='env' 的 Harness：用户在设置里填的模型密钥
- * 在这里注入子进程环境，是这个值唯一的去向。
+ * secrets 是用户在设置里填的模型密钥（auth.envKeys）：env 型必需；login 型是可选的，
+ * 填了就在这里注入子进程环境，没填就完全沿用 CLI 自己的配置/环境，是这个值唯一的去向。
  *
  * extraEnv 是编排层算出来的临时变量（目前只有协议转译的端点地址），
  * 优先级高于预设里的同名变量：否则 CLI 还是直奔网关，转译层白开。

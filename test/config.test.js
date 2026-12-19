@@ -16,7 +16,8 @@ import { ConfigStore, bridgePlan, bridgeSuggestedFor, endpointProtocolOf } from 
 function freshStore() {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-test-'));
   const file = path.join(dir, 'config.json');
-  const store = new ConfigStore(file);
+  // 能力画像也放临时目录：自检类用例会写能力缓存，绝不能碰用户的 ~/.icolink。
+  const store = new ConfigStore(file, path.join(dir, 'capabilities.json'));
   return { store, file, dir, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -25,13 +26,109 @@ const pick = (store, id) => store.listHarnesses().find((item) => item.id === id)
 test('模型名只在有落地方式时才算数', () => {
   const { store, done } = freshStore();
   try {
-    // Codex 既没有模型环境变量，参数里也没有 {model}，更没有可打补丁的配置层。
-    assert.equal(pick(store, 'codex').modelApplies, false);
-    // 这两个预设各自声明了模型环境变量。
+    // Codex / Cursor / Qwen / OpenCode 声明了按次追加的 modelArgs：选了模型才传
+    // -m / --model，不选就沿用 CLI 自己的配置。
+    assert.equal(pick(store, 'codex').modelApplies, true);
+    assert.equal(pick(store, 'cursor').modelApplies, true);
+    assert.equal(pick(store, 'qwen').modelApplies, true);
+    assert.equal(pick(store, 'opencode').modelApplies, true);
+    // 这几个预设各自声明了模型环境变量。
     assert.equal(pick(store, 'claude').modelApplies, true);
+    assert.equal(pick(store, 'gemini').modelApplies, true);
     assert.equal(pick(store, 'workbuddy').modelApplies, true);
     // DSH 两样都没有，但模型写在它自己的 profile 里，可以靠 --patch 覆盖。
     assert.equal(pick(store, 'dsh').modelApplies, true);
+    // Aider 既没有模型开关，参数里也没有 {model}，模型名填了也用不上。
+    assert.equal(pick(store, 'aider').modelApplies, false);
+  } finally {
+    done();
+  }
+});
+
+test('Codex 的模型 / 接口地址 / 可选 API Key 都能在 icolink 里配，不填就沿用 CLI 自身配置', () => {
+  const { store, done } = freshStore();
+  try {
+    // 不选模型时不产生任何模型覆盖。
+    assert.equal(pick(store, 'codex').model, '');
+    store.updateOverride('codex', { model: 'gpt-5-codex', baseUrl: 'https://gw.example.com/v1' });
+    const codex = pick(store, 'codex');
+    assert.equal(codex.model, 'gpt-5-codex');
+    assert.equal(codex.modelApplies, true);
+    assert.deepEqual(codex.modelArgs, ['-m', '{model}']);
+    assert.equal(codex.env.OPENAI_BASE_URL, 'https://gw.example.com/v1');
+    // 提交空模型名 = 回到「由 CLI 自己决定」。
+    store.updateOverride('codex', { model: '' });
+    assert.equal(pick(store, 'codex').model, '');
+  } finally {
+    done();
+  }
+});
+
+test('login 型的 API Key 可选注入：icolink 里填的优先，其次进程环境里的同名变量', () => {
+  const { store, done } = freshStore();
+  const saved = { OPENAI_API_KEY: process.env.OPENAI_API_KEY, CURSOR_API_KEY: process.env.CURSOR_API_KEY };
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.CURSOR_API_KEY;
+  try {
+    const codexAuth = { mode: 'login', envKeys: ['OPENAI_API_KEY'] };
+    const cursorAuth = { mode: 'login', envKeys: ['CURSOR_API_KEY'] };
+    // 没填、环境里也没有：不注入任何东西，也不报错。
+    assert.equal(store.runtimeSecrets({ auth: codexAuth }), null);
+    // 进程环境里已有的同名变量：会交给声明了它的 Harness，不需要再写透传。
+    process.env.OPENAI_API_KEY = 'sk-from-env';
+    assert.deepEqual(store.runtimeSecrets({ auth: codexAuth }), { OPENAI_API_KEY: 'sk-from-env' });
+    // 没声明的 Harness 不会拿到别的 Harness 的 key。
+    assert.equal(store.runtimeSecrets({ auth: cursorAuth }), null);
+    // envBlocked 里的变量不参与环境回退（用户明确不要继承它）。
+    assert.equal(store.runtimeSecrets({ auth: codexAuth, envBlocked: ['OPENAI_API_KEY'] }), null);
+    assert.equal(store.runtimeSecrets({ auth: codexAuth, envBlocked: ['openai_api_key'] }), null);
+    // icolink 里填的优先于环境变量，且不受 envBlocked 影响（那是显式配置的密钥）。
+    store.setSecret('OPENAI_API_KEY', 'sk-test-123');
+    assert.deepEqual(store.runtimeSecrets({ auth: codexAuth }), { OPENAI_API_KEY: 'sk-test-123' });
+    assert.deepEqual(store.runtimeSecrets({ auth: codexAuth, envBlocked: ['OPENAI_API_KEY'] }), {
+      OPENAI_API_KEY: 'sk-test-123',
+    });
+    // 未声明的变量名照旧拒收。
+    assert.equal(store.setSecret('SOME_OTHER_KEY', 'x'), null);
+    assert.equal(store.secretsSummary().OPENAI_API_KEY, true);
+    // 清除后回到环境变量那份（被 envBlocked 时仍不继承）。
+    store.setSecret('OPENAI_API_KEY', '');
+    assert.deepEqual(store.runtimeSecrets({ auth: codexAuth }), { OPENAI_API_KEY: 'sk-from-env' });
+    assert.equal(store.runtimeSecrets({ auth: codexAuth, envBlocked: ['OPENAI_API_KEY'] }), null);
+    delete process.env.OPENAI_API_KEY;
+    assert.equal(store.runtimeSecrets({ auth: codexAuth }), null);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    done();
+  }
+});
+
+test('运行时自检与正常运行使用同一份可选密钥（selfCheckHarness 传 runtimeSecrets）', async () => {
+  const { store, done } = freshStore();
+  try {
+    const harness = {
+      id: 'codex',
+      name: 'Codex',
+      detected: true,
+      version: '1.0.0',
+      auth: { mode: 'login', envKeys: ['OPENAI_API_KEY'] },
+      envPassthrough: [],
+    };
+    store.listHarnessesAsync = async () => [harness];
+    store.setSecret('OPENAI_API_KEY', 'sk-self');
+    const seen = [];
+    const result = await store.selfCheckHarness('codex', {
+      cwd: process.cwd(),
+      execute: async (args) => {
+        seen.push(args.secrets);
+        return { state: 'COMPLETED', output: 'OK', durationMs: 5 };
+      },
+    });
+    assert.ok(result && result.runtime, '自检应有结果');
+    assert.deepEqual(seen[0], { OPENAI_API_KEY: 'sk-self' });
   } finally {
     done();
   }
@@ -70,13 +167,13 @@ test('给不读模型名的 Harness 设模型会被拒绝，而不是留下死�
   const { store, file, done } = freshStore();
   try {
     // 先落一次盘，否则被拒的调用不会写文件，后面的断言拿不到落盘结果。
-    store.updateOverride('codex', { timeoutMs: 120_000 });
+    store.updateOverride('aider', { timeoutMs: 120_000 });
     assert.throws(
-      () => store.updateOverride('codex', { model: 'gpt-5-codex' }),
+      () => store.updateOverride('aider', { model: 'gpt-5-codex' }),
       (error) => error.code === 'model_not_supported',
     );
-    assert.equal(pick(store, 'codex').model, '');
-    assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.codex || {}), false);
+    assert.equal(pick(store, 'aider').model, '');
+    assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.aider || {}), false);
   } finally {
     done();
   }
@@ -101,13 +198,13 @@ test('一次提交里同时加 {model} 和模型名，按保存后的参数判�
 test('删掉 {model} 时不会误报错，用不上的模型名被丢弃', () => {
   const { store, file, done } = freshStore();
   try {
-    store.updateOverride('codex', { args: ['--model', '{model}', '{prompt}'], model: 'gpt-5-codex' });
+    store.updateOverride('aider', { args: ['--model', '{model}', '{prompt}'], model: 'gpt-5-codex' });
     // 表单会把仍然显示的模型名一起提交回来。用户是在取消用它，不该报 400。
-    store.updateOverride('codex', { args: ['{prompt}'], model: 'gpt-5-codex' });
-    const codex = pick(store, 'codex');
-    assert.equal(codex.modelApplies, false);
-    assert.equal(codex.model, '');
-    assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.codex || {}), false);
+    store.updateOverride('aider', { args: ['{prompt}'], model: 'gpt-5-codex' });
+    const aider = pick(store, 'aider');
+    assert.equal(aider.modelApplies, false);
+    assert.equal(aider.model, '');
+    assert.equal('model' in (JSON.parse(readFileSync(file, 'utf8')).overrides.aider || {}), false);
   } finally {
     done();
   }
@@ -244,7 +341,7 @@ test('读盘时静默丢弃非法值，不把死配置当成在用', () => {
           settings: {},
           secrets: {},
           overrides: {
-            codex: { model: 'm' },
+            aider: { model: 'm' },
             claude: { baseUrl: 'good.example.com' },
           },
           custom: [],
@@ -256,8 +353,8 @@ test('读盘时静默丢弃非法值，不把死配置当成在用', () => {
     const store = new ConfigStore(file);
     assert.equal(pick(store, 'dsh').baseUrl, undefined);
     assert.equal(pick(store, 'claude').baseUrl, undefined);
-    assert.equal(pick(store, 'codex').model, '');
-    assert.equal(pick(store, 'codex').modelApplies, false);
+    assert.equal(pick(store, 'aider').model, '');
+    assert.equal(pick(store, 'aider').modelApplies, false);
   } finally {
     done();
   }

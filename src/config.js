@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { HOME_DATA_DIR, asStringArray, atomicWriteJson, clampInt, readJsonFile } from './util.js';
-import { PRESETS, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
+import { PRESETS, envValue, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
 import { describeSelfCheck, runSelfCheck } from './harness-check.js';
 import {
   PROBE_ERRORS,
@@ -913,6 +913,9 @@ export class ConfigStore {
       execute,
       cwd,
       timeoutMs,
+      // 自检也是这个 Harness 的一次真实调用：与正常运行一样带上它自己的可选密钥，
+      // 否则「已配置 API Key」的 Harness 点自检会凭空失败。
+      secrets: this.runtimeSecrets(harness) || {},
     });
     // 只合并 runtime，不覆盖能力条目：自检不重新读 help，没有资格改 args 结论。
     const saved = this.capabilityCache.set(id, { ...profile, runtime });
@@ -959,15 +962,29 @@ export class ConfigStore {
   /**
    * 取出某个 Harness 真正需要的密钥，用于注入子进程环境。
    *
+   * env 型是必需凭据；login 型是可选项——用户在 icolink 里填了就优先用填的，
+   * 没填则沿用进程环境里已有的同名变量（只限预设声明的 auth.envKeys，
+   * 与「登录与凭据」把它识别为可用保持一致；不会扩成整份 process.env）。
+   * 两者都没有时返回 null，完全沿用 CLI 自己的配置。
    * 单独开一个方法而不是塞进 listHarnesses 的返回值：这份数据只能流向
    * spawn 的 env，绝不能进 /api/state、日志或登录终端脚本。
    */
   runtimeSecrets(harness) {
     const auth = harness?.auth;
-    if (!auth || auth.mode !== 'env') return null;
+    const keys = Array.isArray(auth?.envKeys) ? auth.envKeys : [];
+    if (!keys.length) return null;
+    // 明确禁止继承的变量不参与环境回退（用户主动在 icolink 里填的密钥仍按配置生效）。
+    const blocked = new Set(
+      (Array.isArray(harness?.envBlocked) ? harness.envBlocked : [])
+        .filter((name) => typeof name === 'string')
+        .map((name) => name.toLowerCase()),
+    );
     const out = {};
-    for (const key of auth.envKeys || []) {
-      const value = this.data.secrets[key];
+    for (const key of keys) {
+      if (!SECRET_KEYS.has(key)) continue;
+      const fallback = blocked.has(key.toLowerCase()) ? undefined : envValue(key);
+      const raw = this.data.secrets[key] || fallback;
+      const value = typeof raw === 'string' ? raw.trim() : '';
       if (value) out[key] = value;
     }
     return Object.keys(out).length ? out : null;

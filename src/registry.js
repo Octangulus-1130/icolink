@@ -87,9 +87,15 @@ export function normalizeMode(id) {
  *
  * auth:
  *   env    —— 需要一组 API Key，值存在本机配置文件里，界面只显示是否已配置
- *   login  —— 走账号授权（OAuth / 设备码），只能在本机终端里完成；
- *              credentialPaths 是几个常见的凭据落盘位置，命中即可认为已登录，
- *              没命中不代表一定没登录（可能换了存储方式），所以状态是 unknown
+ *   login  —— 账号授权（OAuth / 设备码），可以在本机终端里完成；
+ *              credentialPaths 是几个常见的登录凭据落盘位置，命中即可认为已登录。
+ *              但不少 CLI 根本不需要账号登录：填了 envKeys 里的 API Key 环境变量，
+ *              或者在 configChecks 命中的自有配置文件里配好自定义供应商，同样能用。
+ *              三者都不命中时状态是 unknown（可能只是换了存储方式），只做提示、不阻断。
+ *   envKeys —— 这个 CLI 认的 API Key 环境变量名：既用于只读识别（环境变量里已有、
+ *              或在 icolink 里填了），也用于运行时的可选注入；不填就完全沿用 CLI 自己的配置。
+ *   configChecks —— 只读检查 CLI 自己的配置文件：[{ file, pattern }]，命中即视为
+ *              已有可用配置（自定义供应商 / 本地保存的 API Key），不提示待登录。
  *   loginArgs —— 打开登录终端时传给 CLI 的参数，例如 codex 的 `login`
  */
 export const PRESETS = [
@@ -113,7 +119,16 @@ export const PRESETS = [
     auth: {
       mode: 'login',
       credentialPaths: ['~/.claude/.credentials.json', '~/.claude.json'],
-      hint: '在终端里运行 claude，按提示用 Anthropic 账号完成授权。',
+      envKeys: ['ANTHROPIC_API_KEY'],
+      // 不登录账号也能用：settings.json 里配了 API Key（env 段）或 apiKeyHelper 时
+      // CLI 直接用这份，不需要 OAuth 记录。
+      configChecks: [
+        {
+          file: '~/.claude/settings.json',
+          pattern: /"(?:ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN)"\s*:\s*"[^"]+"|"apiKeyHelper"\s*:\s*"[^"]+"/,
+        },
+      ],
+      hint: '在终端里运行 claude，按提示用 Anthropic 账号完成授权；也可以直接配 ANTHROPIC_API_KEY（或接口地址 + 兼容网关）。',
     },
     note: 'Anthropic Claude Code 打印模式',
   },
@@ -141,11 +156,37 @@ export const PRESETS = [
     ],
     promptTransport: 'argv',
     timeoutMs: 600000,
+    // 模型按次覆盖：`codex exec -m <model>`（exec --help 里核对过）。不选模型时
+    // 不加这个参数，完全沿用 config.toml 里自己的 model。
+    modelArgs: ['-m', '{model}'],
+    // 内置 OpenAI provider 的地址可以用 OPENAI_BASE_URL 覆盖；自定义 provider
+    // （[model_providers.*]）的地址仍写在它自己的 config.toml 里。
+    baseUrlEnv: 'OPENAI_BASE_URL',
+    baseUrlVia: 'env',
     auth: {
       mode: 'login',
       credentialPaths: ['~/.codex/auth.json'],
+      envKeys: ['OPENAI_API_KEY'],
+      // 不登录账号也能用：自定义供应商（model_provider / [model_providers.*] /
+      // openai_base_url）或 bearer token 写进 config.toml 就是完整的一套配置。
+      // 以前只看 auth.json，这类早就配好的机器会被误判成「待登录」。
+      configChecks: [
+        { file: '~/.codex/config.toml', pattern: /^\s*openai_base_url\s*=\s*["'][^"']+["']/m },
+        {
+          file: '~/.codex/config.toml',
+          pattern: /^\s*experimental_bearer_token\s*=\s*["'][^"']+["']/m,
+        },
+        {
+          file: '~/.codex/config.toml',
+          pattern: /^\s*model_provider\s*=\s*["'](?!openai["'])[^"']+["']/m,
+        },
+        {
+          file: '~/.codex/config.toml',
+          pattern: /^\s*\[model_providers\.(?!openai[\].])[^\]\s]+\]/m,
+        },
+      ],
       loginArgs: ['login'],
-      hint: '运行 codex login，用 ChatGPT 账号完成授权。',
+      hint: '运行 codex login，用 ChatGPT 账号完成授权；也可以在 config.toml 配自定义供应商，或填 OPENAI_API_KEY，都不需要账号登录。',
     },
     note: 'OpenAI Codex CLI 非交互执行',
   },
@@ -158,10 +199,24 @@ export const PRESETS = [
     versionArgs: ['--version'],
     promptTransport: 'argv',
     timeoutMs: 600000,
+    // GEMINI_MODEL 是官方文档里的默认模型变量；GOOGLE_GEMINI_BASE_URL 在
+    // GEMINI_API_KEY 认证方式下覆盖 Gemini API 的根地址（Google GenAI SDK 读它）。
+    modelEnv: 'GEMINI_MODEL',
+    baseUrlEnv: 'GOOGLE_GEMINI_BASE_URL',
+    baseUrlVia: 'env',
     auth: {
       mode: 'login',
       credentialPaths: ['~/.gemini/oauth_creds.json'],
-      hint: '运行 gemini，按提示用 Google 账号登录；也支持 GEMINI_API_KEY。',
+      envKeys: ['GEMINI_API_KEY'],
+      // 它的 .env / settings.json 里已经放了 API Key 也算可用；没有 OAuth 记录
+      // 不代表它不能用。
+      // 官方文档：项目 .env 向上找不到时回落 ~/.env（家目录）。
+      configChecks: [
+        { file: '~/.gemini/.env', pattern: /^\s*GEMINI_API_KEY\s*=\s*\S+/m },
+        { file: '~/.env', pattern: /^\s*GEMINI_API_KEY\s*=\s*\S+/m },
+        { file: '~/.gemini/settings.json', pattern: /"(?:apiKey|GEMINI_API_KEY)"\s*:\s*"[^"]+"/ },
+      ],
+      hint: '运行 gemini，按提示用 Google 账号登录；也可以填 GEMINI_API_KEY（可配 GOOGLE_GEMINI_BASE_URL 走兼容网关）。',
     },
     note: 'Gemini CLI 单次提问',
   },
@@ -196,13 +251,81 @@ export const PRESETS = [
     ],
     promptTransport: 'argv',
     timeoutMs: 600000,
+    // Cursor CLI 的 `--model` 按次覆盖模型；不选就不传，沿用它自己的默认。
+    modelArgs: ['--model', '{model}'],
     auth: {
       mode: 'login',
       credentialPaths: ['~/.cursor/cli-config.json', '~/.local/share/cursor-agent'],
+      envKeys: ['CURSOR_API_KEY'],
       loginArgs: ['login'],
-      hint: '运行 cursor-agent login，按提示在浏览器里完成授权。',
+      hint: '运行 cursor-agent login，按提示在浏览器里完成授权；也可以直接填 CURSOR_API_KEY（脚本 / CI 用的那条路）。',
     },
     note: 'Cursor 命令行 Agent',
+  },
+  {
+    id: 'opencode',
+    name: 'OpenCode',
+    monogram: 'OC',
+    command: 'opencode',
+    // `run` 是非交互入口。v2 默认把会话和配置交给共享后台服务，环境变量要经
+    // `--standalone` 起私有服务才拿得到（官方 CI 示例同款）：icolink 注入的
+    // API Key 与临时环境变量都靠这一条传到真正发请求的进程。
+    args: ['run', '--standalone', '{prompt}'],
+    versionArgs: ['--version'],
+    helpArgs: ['run', '--help'],
+    // 官方安装脚本把二进制放在 ~/.opencode/bin（Windows 的 Git Bash 下是
+    // opencode.exe）；npm 全局（@opencode/cli / opencode-ai）、Scoop shims、
+    // Homebrew 由搜索路径补全覆盖。
+    installRoots: [{ path: '~/.opencode', platforms: ['win32', 'darwin', 'linux'] }],
+    entryCandidates: [
+      {
+        path: 'bin/opencode.exe',
+        platforms: ['win32'],
+        command: '{entry}',
+        args: ['run', '--standalone', '{prompt}'],
+      },
+      {
+        path: 'bin/opencode',
+        platforms: ['darwin', 'linux'],
+        command: '{entry}',
+        args: ['run', '--standalone', '{prompt}'],
+      },
+    ],
+    promptTransport: 'argv',
+    timeoutMs: 600000,
+    // 模型名是 provider/model 形式，`opencode run --model` 按次指定；不选就沿用
+    // opencode.json 里自己的 model。
+    modelArgs: ['--model', '{model}'],
+    // `opencode models` 一行一个 provider/model；不写死静态清单，读不到就退回手填。
+    modelsFrom: {
+      via: 'lines',
+      args: ['models'],
+      linePattern: /^([^\s/]+\/\S+)/,
+      skipLines: 0,
+      fallback: [],
+    },
+    auth: {
+      mode: 'login',
+      // v1 把凭据写在 auth.json；v2 存进 SQLite（opencode.db 只要跑过就会建，
+      // 不能当凭据证据），旧 auth.json 在迁移时会被导入。
+      credentialPaths: ['~/.local/share/opencode/auth.json'],
+      envKeys: ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY'],
+      configChecks: [
+        {
+          file: '~/.config/opencode/opencode.json',
+          jsonc: true,
+          pattern: /"apiKey"\s*:\s*"(?!\{env:)[^"]+"/,
+        },
+        {
+          file: '~/.config/opencode/opencode.jsonc',
+          jsonc: true,
+          pattern: /"apiKey"\s*:\s*"(?!\{env:)[^"]+"/,
+        },
+      ],
+      loginArgs: ['auth', 'login'],
+      hint: '运行 opencode auth login 选择提供商完成授权；也可以直接填提供商的 API Key（环境变量方式），或在 opencode.json 里配自定义供应商。',
+    },
+    note: 'OpenCode 非交互单轮运行',
   },
   {
     id: 'qwen',
@@ -213,10 +336,27 @@ export const PRESETS = [
     versionArgs: ['--version'],
     promptTransport: 'argv',
     timeoutMs: 600000,
+    // `qwen --model <name>` 是官方文档里的显式指定方式（不依赖 auth 类型）。
+    modelArgs: ['--model', '{model}'],
+    // 只靠环境变量走 OpenAI 兼容认证时认 OPENAI_API_KEY / OPENAI_BASE_URL；
+    // provider 专属 key（QWENCLOUD_API_KEY 等）还得有 settings.json 里的
+    // modelProviders 条目才会生效，那种情况由 configChecks 识别为已配置。
+    baseUrlEnv: 'OPENAI_BASE_URL',
+    baseUrlVia: 'env',
     auth: {
       mode: 'login',
       credentialPaths: ['~/.qwen/oauth_creds.json'],
-      hint: '运行 qwen，按提示用 Qwen 账号登录。',
+      envKeys: ['OPENAI_API_KEY'],
+      configChecks: [
+        {
+          file: '~/.qwen/settings.json',
+          pattern: /"(?:OPENAI_API_KEY|OPENAI_BASE_URL|QWENCLOUD_API_KEY)"\s*:\s*"[^"]+"/,
+        },
+        // 官方文档：.env 搜索顺序 .qwen/.env → .env（向上）→ ~/.qwen/.env → ~/.env。
+        { file: '~/.qwen/.env', pattern: /^\s*OPENAI_API_KEY\s*=\s*\S+/m },
+        { file: '~/.env', pattern: /^\s*OPENAI_API_KEY\s*=\s*\S+/m },
+      ],
+      hint: '运行 qwen，按提示用 Qwen 账号登录；也可以填 OPENAI_API_KEY + 接口地址（OpenAI 兼容网关），或在它自己的 settings.json 里配置提供商。',
     },
     note: 'Qwen Code CLI',
   },
@@ -388,9 +528,13 @@ export const PRESETS = [
     auth: {
       mode: 'login',
       credentialPaths: ['~/.codebuddy/local_storage', '~/.codebuddy/user-state.json'],
+      // 中国版 / iOA 版的 API Key 还要配合 CODEBUDDY_INTERNET_ENVIRONMENT
+      // （internal / ioa），可以在详情页「透传环境变量」里放行它。
+      envKeys: ['CODEBUDDY_API_KEY'],
+      configChecks: [{ file: '~/.codebuddy/settings.json', pattern: /"CODEBUDDY_API_KEY"\s*:\s*"[^"]+"/ }],
       // 不带 -p 启动就是交互模式，首次会引导登录。
       loginArgs: ['{entry}'],
-      hint: '在终端里运行一次 codebuddy 并完成账号登录，之后即可非交互调用。',
+      hint: '在终端里运行一次 codebuddy 并完成账号登录；也可以填 CODEBUDDY_API_KEY（走第三方模型服务时配 CODEBUDDY_BASE_URL），不需要登录账号。',
     },
     note: 'WorkBuddy 自带的 codebuddy CLI，非交互打印模式',
   },
@@ -561,7 +705,7 @@ function freshEnough(cached, ok) {
 }
 
 /** Windows 的环境变量名大小写不敏感，这里按不敏感方式取值。 */
-function envValue(name) {
+export function envValue(name) {
   if (!name) return undefined;
   if (process.env[name] !== undefined) return process.env[name];
   const upper = String(name).toUpperCase();
@@ -1004,7 +1148,7 @@ const probeEnv = (env) =>
  * 所以按 runner 的同一套规则加引号。出现引号、换行、NUL 或 `%` 时返回 null
  * （fail-closed：不猜转义），由调用方当成探测失败处理。
  */
-function probeInvocation(command, args) {
+export function probeInvocation(command, args) {
   if (!IS_WIN || !isWindowsShim(command)) return { command, args, verbatim: false };
   const parts = [command, ...args].map((part) => String(part));
   if (parts.some((part) => /["\r\n\0%]/.test(part))) return null;
@@ -1194,6 +1338,96 @@ export function readCredentialRefs(file, keys) {
  *   missing —— 明确缺少凭据，调用一定会失败，界面上要提前说明
  *   unknown —— 需要账号授权，但没有可离线确认的凭据文件
  */
+
+/** JSONC 去注释（字符串内的 `//` / `/*` 不动）：只用于配置文件识别的正则匹配。 */
+function stripJsonComments(text) {
+  let out = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === '\\') {
+        out += text[i + 1] ?? '';
+        i += 1;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      out += '\n';
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * 只读检查 preset 声明的配置文件：文件里有没有它自带的 API Key / 自定义供应商。
+ *
+ * 先 stat 再读：只接受尺寸有上限的普通文件，避免把大文件 / 设备文件 / FIFO 同步读爆
+ * （这些路径都在用户目录、同机进程可写）。只返回是否命中，绝不返回文件内容。
+ */
+function configCheckMatches(check) {
+  if (!check || typeof check !== 'object') return false;
+  const file = expandHome(check.file || '');
+  if (!file) return false;
+  let stat;
+  try {
+    stat = statSync(file);
+  } catch {
+    return false;
+  }
+  if (!stat.isFile() || stat.size > 512 * 1024) return false;
+  let text = '';
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return false;
+  }
+  if (!text || text.length > 512 * 1024) return false;
+  if (!(check.pattern instanceof RegExp)) return false;
+  const subject = check.jsonc ? stripJsonComments(text) : text;
+  // 预设里的正则没有 g/y 标志；仍重置一次，避免将来复制到别处后带状态。
+  check.pattern.lastIndex = 0;
+  return check.pattern.test(subject);
+}
+
+/**
+ * login 型 Harness 的可用凭据来源（只用于界面措辞，不参与执行决策）：
+ *   secret     —— 用户在 icolink 里填的 API Key（登录型是可选项）
+ *   env        —— 进程环境里已经有的 API Key 变量
+ *   config     —— CLI 自己的配置文件里已经配好了 API Key / 自定义供应商
+ *   credential —— 本地留下的账号登录凭据文件
+ *   ''         —— 都没发现（仍可能能用，只是无法离线确认）
+ */
+export function authSourceFor(harness, secrets) {
+  const auth = harness?.auth;
+  if (!auth || auth.mode !== 'login') return '';
+  const keys = Array.isArray(auth.envKeys) ? auth.envKeys : [];
+  if (keys.some((key) => String(secrets?.[key] || '').trim())) return 'secret';
+  if (keys.some((key) => String(envValue(key) || '').trim())) return 'env';
+  for (const check of Array.isArray(auth.configChecks) ? auth.configChecks : []) {
+    if (configCheckMatches(check)) return 'config';
+  }
+  const paths = (auth.credentialPaths || []).map(expandHome).filter(Boolean);
+  return paths.some((item) => existsSync(item)) ? 'credential' : '';
+}
+
 export function authStatusFor(harness, secrets) {
   const auth = harness.auth;
   if (!auth) return 'none';
@@ -1222,12 +1456,21 @@ export function authStatusFor(harness, secrets) {
     return provided ? 'ready' : 'missing';
   }
   if (auth.mode === 'login') {
-    // 各家 CLI 的凭据落点不一样，命中一个就算登录过。
-    // 没命中也可能只是换了存储方式，所以不能报 missing。
-    const paths = (auth.credentialPaths || []).map(expandHome).filter(Boolean);
-    return paths.some((item) => existsSync(item)) ? 'ready' : 'unknown';
+    // 账号登录只是其中一条路：环境变量里的 API Key、CLI 自己配置里写好的
+    // 自定义供应商、本地登录凭据，命中任意一种都算可用。
+    // 都没命中也不能报 missing——可能只是换了存储方式，所以是 unknown。
+    return authSourceFor(harness, secrets) ? 'ready' : 'unknown';
   }
   return 'none';
+}
+
+/** 探测收尾用：login 型一次算出状态与来源，避免同一份配置被读两遍。 */
+function authOutcomeFor(harness, secrets) {
+  if (harness?.auth?.mode === 'login') {
+    const source = authSourceFor(harness, secrets);
+    return { status: source ? 'ready' : 'unknown', source };
+  }
+  return { status: authStatusFor(harness, secrets), source: '' };
 }
 
 /**
@@ -1316,20 +1559,20 @@ function finishInspect(plan, resolved, probe, context) {
   // 这种情况必须按未安装处理，否则界面上会多出一个点了就报错的条目。
   const placeholder = !probe.ok && LOOKS_UNINSTALLED.test(probe.version);
   const detected = Boolean(resolved) && !placeholder;
+  const auth = detected ? authOutcomeFor(prepared, context.secrets) : { status: 'none', source: '' };
   const result = {
     ...prepared,
     resolvedCommand: detected ? resolved : null,
     detected,
     version: detected ? probe.version : '',
     probeOk: detected && probe.ok,
-    authStatus: detected ? authStatusFor(prepared, context.secrets) : 'none',
+    authStatus: auth.status,
+    // login 型可用凭据从哪来（secret / env / config / credential），供界面说准话；
+    // 其它认证模式没有这个区分，给空串。
+    authSource: auth.source,
     authDetail: detected ? credentialConflictDetail(prepared, context.secrets) : '',
     // 稳定参数版（A-10）：英文界面按 keys 拼句，不依赖中文整句查表。
-    authDetailKeys: detected
-      ? authStatusFor(prepared, context.secrets) === 'conflict'
-        ? credentialConflictKeys(prepared)
-        : []
-      : [],
+    authDetailKeys: detected && auth.status === 'conflict' ? credentialConflictKeys(prepared) : [],
     // 这个 Harness 的密钥以它自己的凭据库为准。设置里的密钥仍会注入环境，
     // 但实测这个版本会用库里那份——界面据此把话说清楚，而不是假装已生效。
     authUsesStore: Boolean(prepared.auth?.credentialRefs),

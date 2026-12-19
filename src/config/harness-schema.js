@@ -177,9 +177,11 @@ export function sanitizeBaseUrl(value) {
 
 /**
  * 模型名有几种落地方式：
- *   1. 写进 modelEnv 环境变量（claude / workbuddy）；
+ *   1. 写进 modelEnv 环境变量（claude / gemini / workbuddy）；
  *   2. 替换参数里的 {model}（ollama、自定义 Harness）；
- *   3. 生成一份 overlay 文件、由参数里的 --patch 叠给 CLI 自己读（dsh）。
+ *   3. 生成一份 overlay 文件、由参数里的 --patch 叠给 CLI 自己读（dsh）；
+ *   4. 由 runner 在启动时追加预设声明的 modelArgs（codex / cursor / qwen / opencode）——
+ *      不填模型就不加任何参数，完全沿用 CLI 自己的配置。
  *
  * 第三种是给「不读模型名、也没有模型变量」的 Harness 准备的：以前这一类
  * 在界面上只能显示「模型请在它自己的设置里选」，等于让用户去翻另一个应用的
@@ -189,6 +191,7 @@ export function modelAppliesTo(harness, args) {
   if (!harness) return false;
   if (harness.modelEnv) return true;
   if (harness.modelPatch) return true;
+  if (Array.isArray(harness.modelArgs) && harness.modelArgs.length) return true;
   return (args || []).some((arg) => String(arg).includes('{model}'));
 }
 

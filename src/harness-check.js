@@ -83,7 +83,7 @@ function startStage(harness) {
 }
 
 /** 功能真跑一次。启动都不成功就不必再花一次调用。 */
-async function functionalStage({ harness, execute, cwd, timeoutMs, signal, startOk }) {
+async function functionalStage({ harness, execute, cwd, timeoutMs, signal, secrets, startOk }) {
   if (!startOk) return { ok: false, detail: 'CLI 未能启动，跳过功能验证', durationMs: 0 };
   if (typeof execute !== 'function') {
     return { ok: false, detail: '没有可用的执行器，未做功能验证', durationMs: 0, skipped: true };
@@ -98,8 +98,8 @@ async function functionalStage({ harness, execute, cwd, timeoutMs, signal, start
       cwd,
       timeoutMs,
       signal,
-      // 自检不需要密钥；也不该因为某个 Harness 没授权而判它不可用。
-      secrets: {},
+      // 与正常运行同一份密钥环境（调用方没传就是空对象）。
+      secrets: secrets || {},
       extraEnv: {},
       onChunk: () => {
         chunks += 1;
@@ -193,7 +193,7 @@ function baseAbilities(fn) {
  * 深度自检：再发一次调用，要求回一行 JSON。这是唯一能证明「结构化输出真的
  * 能用」的方式——help 里有 --output-format json 只说明参数存在。
  */
-async function deepStructured({ harness, execute, cwd, timeoutMs, signal }) {
+async function deepStructured({ harness, execute, cwd, timeoutMs, signal, secrets }) {
   const started = Date.now();
   try {
     const result = await execute({
@@ -202,7 +202,7 @@ async function deepStructured({ harness, execute, cwd, timeoutMs, signal }) {
       cwd,
       timeoutMs,
       signal,
-      secrets: {},
+      secrets: secrets || {},
       extraEnv: {},
       onChunk: null,
     });
@@ -247,6 +247,7 @@ export async function runSelfCheck({
   cwd = '',
   timeoutMs = 60_000,
   signal = null,
+  secrets = {},
   // 深度自检：多花一次调用，真验「能不能按 JSON 回」。默认关——
   // 自检是用户点的，不该悄悄多烧一次模型调用。
   deep = false,
@@ -256,11 +257,19 @@ export async function runSelfCheck({
   const stages = {
     args: argsStage(profile),
     start,
-    functional: await functionalStage({ harness, execute, cwd, timeoutMs, signal, startOk: start.ok }),
+    functional: await functionalStage({
+      harness,
+      execute,
+      cwd,
+      timeoutMs,
+      signal,
+      secrets,
+      startOk: start.ok,
+    }),
   };
   const abilities = baseAbilities(stages.functional);
   if (deep && stages.functional.ok && typeof execute === 'function') {
-    abilities.structured = await deepStructured({ harness, execute, cwd, timeoutMs, signal });
+    abilities.structured = await deepStructured({ harness, execute, cwd, timeoutMs, signal, secrets });
   }
   return { at, status: overallStatus(stages), stages, abilities };
 }

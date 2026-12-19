@@ -148,9 +148,12 @@ function publicAuth(harness, auth) {
     // 下面几项只用于界面呈现，不参与任何执行决策。
     authStatus: harness.authStatus || 'none',
     authMode: auth?.mode || 'none',
+    // login 型已检测到的凭据来源：secret / env / config / credential；其余为空串。
+    authSource: harness.authSource || '',
     authHint: auth?.hint || '',
-    needsKey: auth?.mode === 'env' ? auth.envKeys || [] : [],
-    // 只有账号登录型、且本机确实找到了可执行文件，才给「打开登录终端」。
+    // env 型是必需凭据；login 型列的是可选的 API Key 变量名（留空沿用 CLI 自身配置）。
+    needsKey: Array.isArray(auth?.envKeys) ? auth.envKeys : [],
+    // 只有账号授权型、且本机确实找到了可执行文件，才给「打开登录终端」。
     loginAvailable: auth?.mode === 'login' && Boolean(harness.resolvedCommand),
   };
 }
@@ -227,6 +230,8 @@ function publicHarness(harness) {
     // 配的模型名会不会真被用上。为 false 时前端禁用输入框、状态行改写
     // 「由 Harness 自己决定」；这种 Harness 的 model 已在 listHarnesses 里清空。
     modelApplies: harness.modelApplies !== false,
+    // 模型名靠预设的 modelArgs 按次追加（codex / cursor / qwen / opencode）。
+    modelViaFlag: Boolean(harness.modelArgs),
     // 模型名靠一份 --patch overlay 落地（dsh）。界面据此解释「改了会写到哪里」。
     modelViaPatch: Boolean(harness.modelPatch),
     // 自定义接口地址：baseUrlEnv 为空表示这个 CLI 没有可用的地址开关。

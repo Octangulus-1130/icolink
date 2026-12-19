@@ -317,9 +317,9 @@ function modelLabel(harness) {
   if (harness.modelApplies === false) return t('由 Harness 自己决定');
   const model = String(harness.model || '').trim();
   if (model) return model;
-  // 有模型环境变量但没填时，CLI 会用自己的默认值；靠 {model} 替换的那类
-  // 则会把空值原样塞进参数，这时候说「默认模型」是错的。
-  return harness.modelEnv ? t('默认模型') : t('未指定');
+  // 有模型环境变量或按次追加的模型参数但没填时，CLI 会用自己的默认值；
+  // 靠 {model} 替换的那类则会把空值原样塞进参数，这时候说「默认模型」是错的。
+  return harness.modelEnv || harness.modelViaFlag ? t('默认模型') : t('未指定');
 }
 
 function harnessMeta(harness) {
@@ -329,7 +329,7 @@ function harnessMeta(harness) {
   if (harness.authStatus === 'missing') return t('{model} · 缺凭据', { model });
   if (harness.authStatus === 'conflict') return t('{model} · 凭据不一致', { model });
   if (harness.authMode === 'login' && harness.authStatus !== 'ready') {
-    return t('{model} · 待登录', { model });
+    return t('{model} · 未检测到登录或 API Key', { model });
   }
   return model;
 }
@@ -437,7 +437,7 @@ function renderHarnessNote() {
   const installed = total.filter((harness) => harness.detected).length;
   const blocked = total.filter((harness) => harness.detected && harness.authStatus === 'missing').length;
   // 统计只算本机真装了的：未安装的 authStatus 一律是 none，
-  // 不加 detected 这个条件会把它们算成「待登录」。
+  // 不加 detected 这个条件会把它们算成「未检测到登录或 API Key」。
   const login = total.filter(
     (harness) => harness.detected && harness.authMode === 'login' && harness.authStatus !== 'ready',
   ).length;
@@ -448,7 +448,7 @@ function renderHarnessNote() {
     // 「N 个已安装」数一眼就知道，不再占一行；这行只留需要动手处理的情况。
     const bits = [];
     if (blocked) bits.push(t('{n} 个缺凭据', { n: blocked }));
-    if (login) bits.push(t('{n} 个待登录', { n: login }));
+    if (login) bits.push(t('{n} 个未检测到登录或 API Key', { n: login }));
     if (failed) bits.push(t('{n} 个自检失败', { n: failed }));
     ui.harnessNote.textContent = bits.join(' · ');
   }

@@ -128,6 +128,7 @@ export function fallbackBinDirs({
       inHome('.deno', 'bin'),
       inHome('.local', 'bin'),
       inHome('.claude', 'local'),
+      inHome('.opencode', 'bin'),
       inHome('scoop', 'shims'),
     ]);
     for (const dir of pythonScriptDirs(appData)) add(dir);
@@ -148,6 +149,7 @@ export function fallbackBinDirs({
     inHome('.claude', 'local'),
     inHome('.cursor', 'bin'),
     inHome('.codex', 'bin'),
+    inHome('.opencode', 'bin'),
     inHome('.local', 'share', 'pnpm'),
   ]);
   if (platform === 'darwin') add(inHome('Library', 'pnpm'));

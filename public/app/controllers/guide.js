@@ -470,7 +470,9 @@ function renderQuickHarnesses() {
   ).length;
   ui.tourHarnessNote.textContent = usable
     ? t('{n} 个可用。', { n: usable })
-    : t('还没有可用执行者：可以先去 Harness 详情页登录，再回来重新检测；也可以跳过，之后再配。');
+    : t(
+        '还没有可用执行者：可以先去 Harness 详情页完成登录或补齐凭据（已配好的 CLI 可能稍等重检即可）；也可以跳过，之后再配。',
+      );
 }
 
 function renderQuickSandbox() {

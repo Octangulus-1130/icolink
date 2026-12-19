@@ -33,6 +33,7 @@ test('macOS 常见安装落点（用户级、Homebrew、nvm/fnm/volta/pnpm）都
   const home = tempDir(t);
   const wanted = [
     path.join(home, '.local', 'bin'),
+    path.join(home, '.opencode', 'bin'),
     path.join(home, '.volta', 'bin'),
     path.join(home, '.nvm', 'versions', 'node', 'v22.1.0', 'bin'),
     path.join(home, '.fnm', 'node-versions', 'v20.1.0', 'installation', 'bin'),
@@ -205,6 +206,7 @@ test('Windows 常见安装落点（npm、pnpm、cargo、scoop、WindowsApps、Wi
     path.join(home, '.cargo', 'bin'),
     path.join(home, '.bun', 'bin'),
     path.join(home, '.local', 'bin'),
+    path.join(home, '.opencode', 'bin'),
     path.join(home, 'scoop', 'shims'),
   ];
   for (const dir of wanted) mkdirSync(dir, { recursive: true });

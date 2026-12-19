@@ -220,6 +220,8 @@ function modelFailText(reason) {
     network: t('连不上这个接口地址'),
     'not json': t('接口返回的不是模型清单'),
     'empty list': t('清单是空的'),
+    'unsupported command': t('命令无法安全调用'),
+    'spawn failed': t('命令启动失败'),
   };
   const key = String(reason || '').trim();
   return key ? table[key] || key : t('未知原因');
@@ -253,11 +255,13 @@ async function loadModelOptions(ctx, harness, options = {}) {
       // 上一次可能失败过；这次读到了就把旧原因清掉，别留一条已经过期的错。
       ui.hdModelNote.textContent = base;
     } else {
-      // CLI 没装／版本太旧时没有 reason 可解释，别硬套成「未知原因」。
+      // CLI 没装／版本太旧时没有 reason 可解释，别硬套成「未知原因」；
+      // 本来就没有模型清单接口的（codex / gemini 等）也只说一句读不到。
+      const reason = String(data?.reason || '').trim();
       withBase(
-        data?.source === 'unavailable'
+        data?.source === 'unavailable' || !reason
           ? t('（读不到模型清单）')
-          : t('（读不到模型清单：{reason}）', { reason: modelFailText(data?.reason) }),
+          : t('（读不到模型清单：{reason}）', { reason: modelFailText(reason) }),
       );
     }
   } catch {
@@ -437,9 +441,70 @@ function renderHarnessDetail(ctx) {
   ui.hdReset.hidden = Boolean(harness.custom) || !harness.launchOverridden;
 }
 
-/** 凭据区：env 型给输入框，login 型给「打开登录终端」。 */
+/** 一个 API Key 输入行：只显示「是否已配置」，保存 / 清除都走 /api/secrets。 */
+function secretRow(ctx, harness, key) {
+  const { state, notify, errorText } = ctx;
+  const make = ctx.elem;
+  const configured = Boolean(state.secrets[key]);
+  const row = make('div', 'key-row');
+  const head = make('div', 'key-head');
+  head.append(
+    make('span', 'key-name', key),
+    make('span', `key-state ${configured ? 'is-ok' : 'is-missing'}`, configured ? t('已配置') : t('未配置')),
+  );
+
+  const label = make('label', 'field');
+  label.append(make('span', '', t('供 {name} 使用', { name: harness.name })));
+  const input = document.createElement('input');
+  input.type = 'password';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = configured ? t('已保存，留空则不修改') : t('粘贴密钥后点右侧保存');
+  label.append(input);
+
+  const actions = make('div', 'key-actions');
+  const save = make('button', 'btn', configured ? t('更新') : t('保存'));
+  save.type = 'button';
+  save.addEventListener('click', () => {
+    const value = input.value.trim();
+    if (!value) {
+      notify(t('先粘贴密钥再保存。'), 'error');
+      return;
+    }
+    saveSecret(ctx, key, value, save)
+      .then(() => renderHarnessDetail(ctx))
+      .catch((error) => notify(errorText(error), 'error'));
+  });
+  // 这里的 Enter 属于「保存这个密钥」，别让它冒泡去触发整页的保存。
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    save.click();
+  });
+  if (configured) {
+    const clear = make('button', 'btn btn-quiet', t('清除'));
+    clear.type = 'button';
+    clear.addEventListener('click', () => {
+      saveSecret(ctx, key, '', clear)
+        .then(() => renderHarnessDetail(ctx))
+        .catch((error) => notify(errorText(error), 'error'));
+    });
+    actions.append(clear);
+  }
+  actions.append(save);
+  row.append(head, label, actions);
+  return row;
+}
+
+/**
+ * 凭据区：
+ * - env 型：必填的凭证输入框；
+ * - login 型：账号登录只是其中一条路。先按检测到的来源说明现状（登录记录 /
+ *   环境变量里的 API Key / 它自己的配置文件里已配好的自定义供应商），再同时给出
+ *   「打开登录终端」与**可选**的 API Key 注入——CLI 已经自己配好时留空即可。
+ */
 function renderHarnessAuth(ctx, harness) {
-  const { state, ui, notify, errorText } = ctx;
+  const { ui } = ctx;
   const make = ctx.elem;
   const mode = harness.authMode || 'none';
   if (mode === 'none') {
@@ -449,6 +514,7 @@ function renderHarnessAuth(ctx, harness) {
   }
 
   ui.hdAuthGroup.hidden = false;
+  const keys = Array.isArray(harness.needsKey) ? harness.needsKey : [];
 
   if (mode === 'env') {
     const frag = document.createDocumentFragment();
@@ -465,77 +531,24 @@ function renderHarnessAuth(ctx, harness) {
         ),
       );
     }
-    const keys = harness.needsKey || [];
     if (!keys.length) frag.append(make('p', 'field-note', t('这个 Harness 没有声明需要的密钥名。')));
-    for (const key of keys) {
-      const configured = Boolean(state.secrets[key]);
-      const row = make('div', 'key-row');
-      const head = make('div', 'key-head');
-      head.append(
-        make('span', 'key-name', key),
-        make(
-          'span',
-          `key-state ${configured ? 'is-ok' : 'is-missing'}`,
-          configured ? t('已配置') : t('未配置'),
-        ),
-      );
-
-      const label = make('label', 'field');
-      label.append(make('span', '', t('供 {name} 使用', { name: harness.name })));
-      const input = document.createElement('input');
-      input.type = 'password';
-      input.autocomplete = 'off';
-      input.spellcheck = false;
-      input.placeholder = configured ? t('已保存，留空则不修改') : t('粘贴密钥后点右侧保存');
-      label.append(input);
-
-      const actions = make('div', 'key-actions');
-      const save = make('button', 'btn', configured ? t('更新') : t('保存'));
-      save.type = 'button';
-      save.addEventListener('click', () => {
-        const value = input.value.trim();
-        if (!value) {
-          notify(t('先粘贴密钥再保存。'), 'error');
-          return;
-        }
-        saveSecret(ctx, key, value, save)
-          .then(() => renderHarnessDetail(ctx))
-          .catch((error) => notify(errorText(error), 'error'));
-      });
-      // 这里的 Enter 属于「保存这个密钥」，别让它冒泡去触发整页的保存。
-      input.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter') return;
-        event.preventDefault();
-        save.click();
-      });
-      if (configured) {
-        const clear = make('button', 'btn btn-quiet', t('清除'));
-        clear.type = 'button';
-        clear.addEventListener('click', () => {
-          saveSecret(ctx, key, '', clear)
-            .then(() => renderHarnessDetail(ctx))
-            .catch((error) => notify(errorText(error), 'error'));
-        });
-        actions.append(clear);
-      }
-      actions.append(save);
-      row.append(head, label, actions);
-      frag.append(row);
-    }
+    for (const key of keys) frag.append(secretRow(ctx, harness, key));
     ui.hdAuthBody.replaceChildren(frag);
     return;
   }
 
-  // login：状态只能给出「有没有找到本地记录」，真正的授权要在终端里完成。
   const box = make('div', 'login-box');
   const tone = harness.authStatus === 'ready' ? 'ok' : 'warn';
-  box.append(
-    make(
-      'p',
-      `login-state is-${tone}`,
-      harness.authStatus === 'ready' ? t('已检测到本地登录记录') : t('未检测到登录记录，可能需要先登录一次'),
-    ),
-  );
+  const source = harness.authSource || '';
+  let statusText = t('未检测到账号登录记录；如果这个 CLI 已经自己配好 API Key 或自定义供应商，可以忽略');
+  if (harness.authStatus === 'ready') {
+    if (source === 'secret') statusText = t('已配置 API Key，可直接使用');
+    else if (source === 'env') statusText = t('已检测到环境变量里的 API Key，可直接使用');
+    else if (source === 'config') {
+      statusText = t('已检测到它的本地配置（API Key / 自定义供应商）');
+    } else statusText = t('已检测到本地登录记录');
+  }
+  box.append(make('p', `login-state is-${tone}`, statusText));
 
   const actions = make('div', 'foot-actions');
   const button = make('button', 'btn btn-primary', t('打开登录终端'));
@@ -545,7 +558,20 @@ function renderHarnessAuth(ctx, harness) {
   button.addEventListener('click', () => openLogin(ctx, harness.id, button));
   actions.append(button);
   box.append(actions);
-  ui.hdAuthBody.replaceChildren(box);
+
+  const frag = document.createDocumentFragment();
+  frag.append(box);
+  if (keys.length) {
+    frag.append(
+      make(
+        'p',
+        'field-note',
+        t('可选：在 icolink 里填 API Key 后会作为环境变量传给这个 CLI；它已经自己配好的话，留空即可。'),
+      ),
+    );
+    for (const key of keys) frag.append(secretRow(ctx, harness, key));
+  }
+  ui.hdAuthBody.replaceChildren(frag);
 }
 
 async function saveSecret(ctx, key, value, sourceEl) {

@@ -7289,6 +7289,126 @@ test('UI 冒烟：Harness 详情保存覆盖项，环境变量密钥可保存与
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+test('UI 冒烟：login 型 Harness 识别本地配置为可用，API Key 入口标注为可选', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-auth-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const harness = {
+    id: 'codex',
+    name: 'Codex',
+    monogram: 'CX',
+    detected: true,
+    probeOk: true,
+    version: '1.0.0',
+    custom: false,
+    enabled: true,
+    model: '',
+    modelApplies: true,
+    modelViaFlag: true,
+    modelArgs: ['-m', '{model}'],
+    baseUrl: '',
+    baseUrlEnv: 'OPENAI_BASE_URL',
+    baseUrlVia: 'env',
+    command: 'codex',
+    resolvedCommand: 'codex',
+    commandTemplate: 'codex',
+    args: ['exec', '{prompt}'],
+    argTemplate: ['exec', '{prompt}'],
+    timeoutMs: 300000,
+    authMode: 'login',
+    authStatus: 'ready',
+    authSource: 'config',
+    auth: { mode: 'login', envKeys: ['OPENAI_API_KEY'], hint: '' },
+    needsKey: ['OPENAI_API_KEY'],
+    loginAvailable: true,
+    bridgeApplies: false,
+    bridgeMode: 'auto',
+  };
+  let secretValue = '';
+  const core = minimalCore(dir, null, {
+    config: {
+      listHarnessesAsync: async () => [harness],
+      findHarness: (id) => (id === harness.id ? harness : null),
+      secretsSummary: () => ({ OPENAI_API_KEY: Boolean(secretValue) }),
+    },
+  });
+  const token = 'e2e-auth-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  await page.route(/\/api\/harnesses\/codex\/capabilities$/, (route) =>
+    route.fulfill({
+      status: 200,
+      json: { capabilities: { entries: {}, summary: {}, source: 'preset' }, error: '' },
+    }),
+  );
+  await page.route(/\/api\/harnesses\/codex\/models(?:\?.*)?$/, (route) =>
+    route.fulfill({ status: 200, json: { models: [], source: 'none' } }),
+  );
+  const secretBodies = [];
+  await page.route(/\/api\/secrets$/, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    const body = route.request().postDataJSON();
+    secretBodies.push(body);
+    secretValue = body.value || '';
+    return route.fulfill({ status: 200, json: { secrets: { OPENAI_API_KEY: Boolean(secretValue) } } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#harness-list .harness[data-id="codex"] .harness-main', {
+    timeout: 10_000,
+  });
+  // modelViaFlag + 空模型：侧栏显示「默认模型」（由 CLI 自己的配置决定），不是「未指定」。
+  assert.equal(
+    (await page.locator('#harness-list .harness[data-id="codex"] .h-meta').innerText()).trim(),
+    '默认模型',
+  );
+  await page.click('#harness-list .harness[data-id="codex"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  // 凭据区在「高级选项」折叠里，先展开。
+  await page.click('#hd-adv summary');
+  await page.waitForSelector('#hd-auth-body .login-state', { timeout: 5_000 });
+  assert.match(
+    await page.locator('#hd-auth-body .login-state').innerText(),
+    /本地配置/,
+    '已配好自定义供应商的 CLI 应显示为可用，而不是待登录',
+  );
+  // 账号登录终端入口仍在，但不是唯一的路。
+  assert.equal(await page.locator('#hd-auth-body .foot-actions button').isEnabled(), true);
+  assert.ok(
+    (await page.locator('#hd-auth-body .field-note').filter({ hasText: '可选' }).count()) >= 1,
+    'API Key 输入要明确标注为可选',
+  );
+  // 可选的 API Key 输入：保存后状态变「已配置」。
+  await page.waitForSelector('#hd-auth-body .key-row', { timeout: 5_000 });
+  assert.equal(await page.locator('#hd-auth-body .key-row .key-name').innerText(), 'OPENAI_API_KEY');
+  assert.equal(await page.locator('#hd-auth-body .key-row .key-state').innerText(), '未配置');
+  await page.fill('#hd-auth-body .key-row input[type="password"]', 'sk-e2e-codex');
+  await page.click('#hd-auth-body .key-actions button:not(.btn-quiet)');
+  await page.waitForFunction(
+    () => document.querySelector('#hd-auth-body .key-row .key-state')?.textContent === '已配置',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(secretBodies[0], { key: 'OPENAI_API_KEY', value: 'sk-e2e-codex' });
+  // 没有模型清单接口时只提示「读不到模型清单」，不再冒出「未知原因」。
+  const modelNote = await page.locator('#hd-model-note').innerText();
+  assert.match(modelNote, /读不到模型清单/);
+  assert.doesNotMatch(modelNote, /未知原因/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
 test('UI 冒烟：运行动作——续跑先取方案，确认后在途禁用并认领新运行', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09r-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

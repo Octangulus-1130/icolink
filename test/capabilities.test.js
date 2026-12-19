@@ -191,6 +191,11 @@ test('预设里手写的 capabilities 覆盖推导结果', () => {
   assert.equal(declared.tools, false);
 });
 
+test('declaredFromPreset：按次追加的 modelArgs 也算可指定模型', () => {
+  const declared = declaredFromPreset({ modelArgs: ['-m', '{model}'] });
+  assert.equal(declared.modelSelect, true);
+});
+
 test('O-203 新增三项：模型清单从 modelsFrom 推导，会话隔离与图片输入只认显式声明', () => {
   // 有 modelsFrom 就说明「能问模型清单」这件事被配置过（CLI 命令或网关 GET）。
   const withModels = declaredFromPreset({ modelsFrom: { via: 'http', path: '/models' } });

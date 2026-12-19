@@ -168,6 +168,13 @@ export function normalizeDeclared(raw) {
   return out;
 }
 
+/** 「能按任务指定模型」的几种落地方式：模型环境变量、overlay 补丁、按次追加参数、参数里的 {model}。 */
+function supportsModelSelection(preset, args) {
+  if (preset.modelEnv || preset.modelPatch) return true;
+  if (Array.isArray(preset.modelArgs) && preset.modelArgs.length) return true;
+  return args.some((arg) => arg.includes('{model}'));
+}
+
 /**
  * 从预设自身已有的字段推导声明值。
  *
@@ -197,10 +204,8 @@ export function declaredFromPreset(preset) {
   if (hasFlag('--resume') || hasFlag('--continue') || hasFlag('--session-id')) {
     declared.resume = true;
   }
-  // 模型：环境变量、overlay 补丁、位置参数，三种都算「能按任务指定」。
-  if (preset.modelEnv || preset.modelPatch || args.some((arg) => arg.includes('{model}'))) {
-    declared.modelSelect = true;
-  }
+  // 模型：环境变量、overlay 补丁、按次追加的模型参数、位置参数，都算「能按任务指定」。
+  if (supportsModelSelection(preset, args)) declared.modelSelect = true;
   // 自定义 Harness 默认走 stdin；预设若显式声明 stdin，同样算能力。
   if (preset.promptTransport === 'stdin') declared.stdinPrompt = true;
   // 有 modelsFrom 就说明「可以问模型清单」这件事被配置过（CLI 命令或网关 GET）。

@@ -26,6 +26,32 @@ test('O-204 三级都过才算已验证', async () => {
   assert.match(describeSelfCheck(result), /三级都通过/);
 });
 
+test('O-204 自检把调用方给的密钥传给执行器（与正常运行同一份）', async () => {
+  const seen = [];
+  const result = await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    secrets: { OPENAI_API_KEY: 'sk-self-check' },
+    execute: async (args) => {
+      seen.push(args.secrets);
+      return { state: 'COMPLETED', output: 'OK', durationMs: 5 };
+    },
+  });
+  assert.equal(result.stages.functional.ok, true);
+  assert.deepEqual(seen[0], { OPENAI_API_KEY: 'sk-self-check' });
+  // 没传 secrets 时保持空对象，不凭空注入。
+  const plain = [];
+  await runSelfCheck({
+    harness,
+    profile: probedProfile,
+    execute: async (args) => {
+      plain.push(args.secrets);
+      return { state: 'COMPLETED', output: 'OK', durationMs: 5 };
+    },
+  });
+  assert.deepEqual(plain[0], {});
+});
+
 test('O-204 能启动但跑不出结果时只算部分验证，不能冒充已验证', async () => {
   const result = await runSelfCheck({
     harness,

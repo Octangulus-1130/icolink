@@ -337,8 +337,9 @@ export {};
  * @property {string} [baseUrlEnv] 自定义地址注入的变量名；空表示这个 CLI 没有
  * @property {'env'|'provider-overlay'} [baseUrlVia]
  * @property {string} [modelEnv]
+ * @property {string[]} [modelArgs] 按次追加的模型参数模板（含 `{model}`）；不选模型时不传
  * @property {string} [wire] CLI 说的协议（`anthropic` / `openai`）
- * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], credentialRefs?: {file: string, keys?: string[]}}} [auth] 凭据方式；自定义 Harness 可能没有
+ * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], configChecks?: {file: string, pattern: RegExp, jsonc?: boolean}[], credentialRefs?: {file: string, keys?: string[]}}} [auth] 凭据方式；自定义 Harness 可能没有
  * @property {string} [note]
  * @property {Object<string, string>} [env] 预设声明的环境变量
  * @property {string[]} envPassthrough
@@ -349,6 +350,7 @@ export {};
  * @property {string} version
  * @property {boolean} probeOk
  * @property {'none'|'ready'|'missing'|'conflict'|'unknown'} authStatus 凭据状态；`none` 表示这个 CLI 不需要凭据
+ * @property {''|'secret'|'env'|'config'|'credential'} [authSource] login 型已检测到的凭据来源（界面措辞用）
  * @property {string} authDetail 凭据冲突的一句话说明；空串表示没有冲突
  * @property {string[]} [authDetailKeys] 冲突涉及的凭据键；界面按语言拼句（A-10）
  * @property {boolean} authUsesStore 这个 CLI 是否以自己的凭据库为准

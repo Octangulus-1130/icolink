@@ -214,6 +214,111 @@ test('S-110 子进程提前退出：写 stdin 得到 EPIPE 时不产生未捕获
   assert.equal(result.reason, 'empty_output');
 });
 
+/* ── 模型参数（modelArgs）：选了才追加，不选就沿用 CLI 自身配置 ── */
+
+test('modelArgs：不选模型时不追加任何参数，完全沿用 CLI 自己的配置', () => {
+  const inv = buildInvocation(
+    harness({ args: ['exec', '{prompt}'], modelArgs: ['-m', '{model}'] }),
+    '做件事',
+  );
+  assert.deepEqual(inv.args, ['exec', '做件事']);
+});
+
+test('modelArgs：子命令之后、指令之前追加（codex exec -m … / opencode run --model …）', () => {
+  const codex = buildInvocation(
+    harness({ args: ['exec', '{prompt}'], modelArgs: ['-m', '{model}'], model: 'gpt-5-codex' }),
+    '做件事',
+  );
+  assert.deepEqual(codex.args, ['exec', '-m', 'gpt-5-codex', '做件事']);
+  const opencode = buildInvocation(
+    harness({
+      args: ['run', '--standalone', '{prompt}'],
+      modelArgs: ['--model', '{model}'],
+      model: 'anthropic/claude-sonnet-4-5',
+    }),
+    '做件事',
+  );
+  assert.deepEqual(opencode.args, [
+    'run',
+    '--model',
+    'anthropic/claude-sonnet-4-5',
+    '--standalone',
+    '做件事',
+  ]);
+});
+
+test('modelArgs：插在选项之前，不会把 -p 和它的 prompt 值拆开（cursor / qwen）', () => {
+  const inv = buildInvocation(
+    harness({ args: ['-p', '{prompt}'], modelArgs: ['--model', '{model}'], model: 'gpt-5' }),
+    '做件事',
+  );
+  assert.deepEqual(inv.args, ['--model', 'gpt-5', '-p', '做件事']);
+});
+
+test('modelArgs：参数里已有 {model} 占位符时不重复追加；模型名含危险字符时 fail-closed', () => {
+  const placeholder = buildInvocation(
+    harness({
+      args: ['exec', '--model', '{model}', '{prompt}'],
+      modelArgs: ['-m', '{model}'],
+      model: 'gpt-5',
+    }),
+    '做件事',
+  );
+  assert.deepEqual(placeholder.args, ['exec', '--model', 'gpt-5', '做件事']);
+  // 配置层已经过滤过模型名；这里再挡一层，绝不把引号 / % / 换行拼进命令行。
+  for (const bad of ['a"b', 'a%b', 'a\nb']) {
+    const inv = buildInvocation(
+      harness({ args: ['exec', '{prompt}'], modelArgs: ['-m', '{model}'], model: bad }),
+      '做件事',
+    );
+    assert.deepEqual(inv.args, ['exec', '做件事'], `危险模型名不应被追加：${JSON.stringify(bad)}`);
+  }
+});
+
+test('modelArgs：用户自己在 args 里写了 -m / --model 时不再重复追加', () => {
+  const longForm = buildInvocation(
+    harness({ args: ['exec', '--model', 'foo', '{prompt}'], modelArgs: ['-m', '{model}'], model: 'bar' }),
+    '做件事',
+  );
+  assert.deepEqual(longForm.args, ['exec', '--model', 'foo', '做件事']);
+  const equalsForm = buildInvocation(
+    harness({ args: ['exec', '--model=foo', '{prompt}'], modelArgs: ['-m', '{model}'], model: 'bar' }),
+    '做件事',
+  );
+  assert.deepEqual(equalsForm.args, ['exec', '--model=foo', '做件事']);
+});
+
+test('modelArgs：stdin 模式下同样只追加模型参数，不碰指令', () => {
+  const inv = buildInvocation(
+    harness({
+      args: ['-p', '{prompt}'],
+      modelArgs: ['--model', '{model}'],
+      model: 'gpt-5',
+      promptTransport: 'stdin',
+    }),
+    '做件事',
+  );
+  assert.equal(inv.stdioPrompt, true);
+  assert.deepEqual(inv.args, ['--model', 'gpt-5', '-p']);
+});
+
+test('modelArgs：Windows 的 .cmd shim 下模型参数照常经 cmd.exe 引用', () => {
+  if (process.platform !== 'win32') return;
+  const inv = buildInvocation(
+    harness({
+      command: 'C:\\tools\\agent.cmd',
+      args: ['-p', '{prompt}'],
+      modelArgs: ['--model', '{model}'],
+      model: 'gpt-5',
+    }),
+    '做件事',
+  );
+  assert.equal(inv.shim, true);
+  assert.equal(inv.stdioPrompt, true);
+  assert.match(inv.args.at(-1), /"--model" "gpt-5" "-p"/);
+  assert.ok(!inv.args.join(' ').includes('做件事'));
+});
+
 test('S-110 指令不进入普通日志（console.log 里没有原文）', { timeout: 30_000 }, async () => {
   const marker = 'PROMPT-MARKER-6b1f0c';
   const seen = [];
