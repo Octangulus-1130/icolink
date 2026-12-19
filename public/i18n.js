@@ -8,7 +8,6 @@
 
 const EN = {
   /* ── 品牌与外壳 ─────────────────────────────────────── */
-  '多 Harness 协作台': 'Multi-harness workspace',
   'icolink · 协作台': 'icolink',
   侧边栏: 'Sidebar',
   折叠侧边栏: 'Collapse sidebar',

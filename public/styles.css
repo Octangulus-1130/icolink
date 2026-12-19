@@ -397,10 +397,6 @@ body {
   font-weight: 600;
   letter-spacing: 0.01em;
 }
-.brand-text span {
-  font-size: var(--text-xs);
-  color: var(--content-3);
-}
 
 .sidebar-section {
   padding: 8px 0 6px;
@@ -7569,8 +7565,7 @@ body.is-app .wf-head {
 .brand-text {
   min-width: 0;
 }
-.brand-text strong,
-.brand-text span {
+.brand-text strong {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
