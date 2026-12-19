@@ -278,8 +278,13 @@ export async function listModels(harness, options = {}) {
     return listModelsViaHttp(harness, spec, options.secrets || {}, key, options);
   }
 
-  // 全机扫描发现的候选尚未确认：读清单要执行 CLI，等用户保存安装目录后再跑。
-  if (harness?.installSource === 'scan') {
+  // 读模型清单要执行 CLI：未检测到安装（包括扫描命中但 --version 未通过、
+  // 或扫描来源尚未拿到 resolvedCommand 的情况）一律不执行，避免打开详情页
+  // 或轮询接口就替用户跑了一个没有通过探测的可执行文件。
+  if (harness?.detected === false) {
+    return { models: normalizeModels(spec.fallback), source: 'unavailable' };
+  }
+  if (harness?.installSource === 'scan' && !harness?.resolvedCommand) {
     return { models: normalizeModels(spec.fallback), source: 'unavailable' };
   }
 

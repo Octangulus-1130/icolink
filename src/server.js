@@ -239,10 +239,9 @@ function publicHarness(harness) {
     baseUrlEnv: harness.baseUrlEnv || '',
     modelEnv: harness.modelEnv || '',
     installRoot: harness.resolvedRoot || '',
-    // 用户手选的安装目录（没选过为空串）。详情页据此展示与清除。
+    // 用户手选的安装目录（没选过为空串）。详情页据此展示，并允许清空恢复自动查找。
     installDir: harness.installDir || '',
-    // 安装位置的来源：user / preset / scan。scan 表示自动扫描发现、尚未确认，
-    // 详情页据此提示「保存该目录后才会探测版本与模型清单」。
+    // 安装位置的来源：user / preset / scan（自动扫描锁定，与其它来源同等可用）。
     installSource: harness.installSource || '',
     // missingHint 是中文整句（向后兼容）；英文界面用稳定的 missingCode + 根目录
     // 列表在前端按当前语言拼句，不依赖穷举磁盘路径的翻译表。

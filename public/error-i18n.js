@@ -57,8 +57,6 @@ const EN = {
   resource_limits_unavailable: 'Resource limits cannot be enforced on this machine.',
 
   harness_missing: 'The selected harness is not installed.',
-  harness_unconfirmed:
-    'The selected harness was found by a scan but is not confirmed yet; save its installation directory in the details page first.',
   harness_unknown: 'Unknown harness.',
   no_harness: 'Select at least one harness.',
   invalid_harness: 'Invalid harness selection.',

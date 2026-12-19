@@ -317,14 +317,7 @@ function syncEnvWarnings(ctx) {
 function renderHarnessStatus(ctx, harness) {
   const { ui, trimVersion, modelLabel } = ctx;
   const available = harness.detected && harness.probeOk !== false;
-  const scanCandidate = !harness.detected && harness.installSource === 'scan';
-  const statusText = scanCandidate
-    ? t('待确认')
-    : !harness.detected
-      ? t('未安装')
-      : harness.probeOk === false
-        ? t('自检失败')
-        : t('可用');
+  const statusText = !harness.detected ? t('未安装') : harness.probeOk === false ? t('自检失败') : t('可用');
   const location = harness.resolvedEntry
     ? statusRow(ctx, t('入口脚本'), harness.resolvedEntry)
     : statusRow(ctx, t('实际命令'), harness.resolvedCommand || harness.command);
@@ -343,24 +336,25 @@ function renderHarnessStatus(ctx, harness) {
   renderHarnessAuth(ctx, harness);
 }
 
-/** 手选安装目录：常见位置找不到、已指定过目录，或扫描发现但尚未确认时出现。 */
+/**
+ * 手选安装目录：自动查找（含全机扫描）都没找到时出现；已指定过目录的
+ * Harness 也保留这一行，便于清空覆盖项、恢复自动查找。
+ */
 function renderHarnessInstallDir(ctx, harness) {
   const { ui } = ctx;
   if (!ui.hdInstallDirField) return;
-  const scanned = harness.installSource === 'scan' && !harness.installDir;
-  const visible = !harness.custom && (!harness.detected || Boolean(harness.installDir) || scanned);
+  const hasOverride = Boolean(harness.installDir);
+  const visible = !harness.custom && (!harness.detected || hasOverride);
   ui.hdInstallDirField.hidden = !visible;
   if (!visible) return;
-  // 扫描发现的目录先填进输入框：用户点「保存」即确认它，之后才会探测版本与模型清单。
-  ui.hdInstallDir.value = harness.installDir || (scanned ? harness.installRoot || '' : '');
-  // 浏览器里没有原生目录选择器：仍可手动粘贴路径，按钮只在桌面壳里露出。
-  if (ui.hdInstallDirPick) ui.hdInstallDirPick.hidden = !canPickDirectory();
-  if (harness.installDir) {
+  ui.hdInstallDir.value = harness.installDir || '';
+  // 浏览器里没有原生目录选择器：仍可手动粘贴路径，按钮只在桌面壳里露出；
+  // 已经找到安装（只是保留了旧的目录覆盖）时不再提供新的目录选择。
+  if (ui.hdInstallDirPick) {
+    ui.hdInstallDirPick.hidden = !canPickDirectory() || (harness.detected && hasOverride);
+  }
+  if (hasOverride) {
     ui.hdInstallDirNote.textContent = t('已指定安装目录；清空后保存则恢复自动查找。');
-  } else if (scanned) {
-    ui.hdInstallDirNote.textContent = t(
-      '自动扫描找到了一处安装，但还没确认；保存这个目录后才会探测版本、能力与模型清单。',
-    );
   } else {
     ui.hdInstallDirNote.textContent = t(
       '自动找不到时，选择这个 Harness 的安装目录（通常是应用所在的文件夹，或其上一级）。',
@@ -693,8 +687,9 @@ async function saveHarnessDetail(ctx) {
   if (!ui.hdBaseUrlField.hidden) body.baseUrl = ui.hdBaseUrl.value.trim();
   // 同理：没有这个开关的 Harness 不该收到一个它用不上的字段。
   if (!ui.hdBridgeField.hidden) body.bridgeMode = ui.hdBridgeMode.value;
-  // 安装目录只在字段露出来时提交：已检测到的预设不展示这一行，
-  // 不能因为一次普通保存就把它当成「清空用户以前选过的目录」。
+  // 安装目录只在字段露出来时提交：已检测到且没有目录覆盖的 Harness 不展示
+  // 这一行，不能因为一次普通保存就把它当成「清空用户以前选过的目录」。保留
+  // 旧覆盖时字段仍可见，用户可以清空后保存恢复自动查找。
   if (ui.hdInstallDirField && !ui.hdInstallDirField.hidden) {
     body.installDir = ui.hdInstallDir.value.trim();
   }

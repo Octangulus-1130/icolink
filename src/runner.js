@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
+import { BASE_ENV_NAMES, HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
 import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
@@ -62,69 +62,6 @@ export function createByteBudget({
   };
 }
 const IS_WIN = process.platform === 'win32';
-
-/**
- * 子进程允许继承的环境变量白名单。
- *
- * 以前是 `{ ...process.env }`：用户在系统里设的 OPENAI_API_KEY、GITHUB_TOKEN、
- * AWS_SECRET_ACCESS_KEY 会一并交给每一个 Harness。Agent 能读环境、能跑 shell，
- * 这等于把「一个 CLI 的凭据」变成「所有 CLI 的凭据」。这里只保留运行 CLI
- * 必需的系统变量（PATH、临时目录、用户目录、代理、语言），凭据必须由
- * 用户为某个 Harness 显式配置（auth.envKeys / 自定义环境变量）才会注入。
- *
- * 确实需要透传其他变量时，在设置里写进 envPassthrough（默认空），
- * 而不是把整份 process.env 交出去。
- */
-const BASE_ENV_NAMES = [
-  // Windows 进程与命令解析
-  'PATH',
-  'PATHEXT',
-  'SystemRoot',
-  'SystemDrive',
-  'windir',
-  'ComSpec',
-  // 临时目录与用户目录：CLI 的登录态、缓存、配置都落在这里
-  'TEMP',
-  'TMP',
-  'TMPDIR',
-  'HOME',
-  'USERPROFILE',
-  'HOMEDRIVE',
-  'HOMEPATH',
-  'APPDATA',
-  'LOCALAPPDATA',
-  'PROGRAMDATA',
-  'ProgramFiles',
-  'ProgramFiles(x86)',
-  'CommonProgramFiles',
-  'CommonProgramFiles(x86)',
-  // 系统信息：部分 CLI 用它选择二进制（x64/arm64）
-  'NUMBER_OF_PROCESSORS',
-  'PROCESSOR_ARCHITECTURE',
-  'PROCESSOR_IDENTIFIER',
-  'OS',
-  'USERNAME',
-  'USERDOMAIN',
-  // 语言与终端
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TZ',
-  // 代理：企业网络里没有它 CLI 连不上网关
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'NO_PROXY',
-  'ALL_PROXY',
-  'http_proxy',
-  'https_proxy',
-  'no_proxy',
-  'all_proxy',
-  // 自定义 CA：公司网关常见
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'XDG_RUNTIME_DIR',
-];
 
 /**
  * 高权限变量：默认一个都不继承，必须在某个 Harness 里显式点名。
@@ -524,6 +461,28 @@ export function providerOverlay(spec, provider, baseUrl) {
 }
 
 /**
+ * 计算模型 overlay 参数（`--patch <file>`）的插入下标。
+ *
+ * dsh 的 `--patch` 是启动器选项，必须紧跟 profile 名（headless）之后：启动器
+ * 遇到第一个 app 级选项（--json / --permission-mode …）就把后面的参数原样交给
+ * app，再出现 --patch 会被 headless 判成 unknown option。预设用 after 声明
+ * profile 名，用 before 兜底；都没命中时插在指令前面。
+ */
+export function modelPatchIndex(args, promptAt, spec = {}) {
+  let at = promptAt;
+  const after = typeof spec.after === 'string' ? spec.after : '';
+  if (after) {
+    const found = args.indexOf(after);
+    if (found !== -1 && found < promptAt) at = found + 1;
+  }
+  for (const flag of Array.isArray(spec.before) ? spec.before : []) {
+    const found = args.indexOf(flag);
+    if (found !== -1 && found < at) at = found;
+  }
+  return at;
+}
+
+/**
  * 把模型名写成一份 overlay，供 `--patch` 读。
  *
  * 有些 CLI（dsh）既没有模型环境变量，也没有 `--model` 参数：模型是它自己
@@ -665,6 +624,19 @@ export function buildInvocation(harness, prompt) {
     if (at <= promptArgAt) promptArgAt += filled.length;
   }
 
+  // 预设声明的必带开关（例如 Codex 的 --skip-git-repo-check）：在非交互场景下
+  // 缺了它 CLI 会在非 Git 工作目录直接失败。用户保存过自己的 args 覆盖时预设
+  // 默认参数不会生效，所以启动时补在 {prompt} 之前，已有就不重复。
+  for (const flag of Array.isArray(harness.ensureFlags) ? harness.ensureFlags : []) {
+    if (typeof flag !== 'string' || !/^--[A-Za-z0-9-]+$/.test(flag)) continue;
+    const present = args.some((arg, i) => i !== promptArgAt && arg === flag);
+    if (present) continue;
+    const at = Math.min(promptAt, args.length);
+    args.splice(at, 0, flag);
+    if (at <= promptArgAt) promptArgAt += 1;
+    promptAt += 1;
+  }
+
   // 预设声明的「逐块流」开关（例如 WorkBuddy 的 --include-partial-messages）：
   // 用户可能保存过自己的 args 覆盖，预设里的默认参数就不会生效，所以在这里
   // 真正启动时补上，已有就不重复；只在确实要 stream-json 输出时才加。
@@ -708,14 +680,7 @@ export function buildInvocation(harness, prompt) {
   }
 
   if (patchArgs.length) {
-    // 有的 CLI 对开关顺序敏感：dsh 的 --patch 是启动器的选项，排在
-    // --permission-mode 之后就会被当成未知选项直接报错。所以允许预设声明
-    // 「插到哪些开关前面」，没声明就插在指令前面。
-    let at = promptAt;
-    for (const flag of harness.modelPatch.before || []) {
-      const found = args.indexOf(flag);
-      if (found !== -1 && found < at) at = found;
-    }
+    const at = modelPatchIndex(args, promptAt, harness.modelPatch);
     args.splice(at, 0, ...patchArgs);
   }
   // 没写 {prompt} 又不用 stdin 时，指令会被彻底丢掉；这种配置在 runner 之外

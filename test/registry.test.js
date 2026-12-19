@@ -516,7 +516,7 @@ test('内置预设声明了 Windows 的 Codex 桌面版安装位置与通配入�
   assert.ok(spec, '应通过 bin/*/codex.exe 通配定位桌面版随包的 CLI');
   assert.ok(spec.platforms.includes('win32'));
   assert.equal(spec.command, '{entry}');
-  assert.deepEqual(spec.args, ['exec', '{prompt}']);
+  assert.deepEqual(spec.args, ['exec', '--skip-git-repo-check', '{prompt}']);
 });
 
 test('安装根被平台过滤光时不会留下空的「没有找到安装」说明', () => {

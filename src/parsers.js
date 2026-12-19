@@ -544,7 +544,8 @@ export function createDshReasoningParser() {
  *   {type:'text', text}                         → out 流（每段回答）
  *   {type:'status', phase:'step_end', usage?}   → 本步 token 用量（每步单独回报，解析器累加）
  *   {type:'final', text, ...}                   → 没有 text 事件时的兜底正文
- *   tool_call / tool_result / session / error   → 忽略（诊断已在 stderr）
+ *   {type:'error', message}                     → err 流（启动 / 参数错误诊断）
+ *   tool_call / tool_result / session           → 忽略
  *
  * 注意：`--json` 模式下 DSH 不再把思考写到 stderr，推理内容只能从这里拿；
  * 它按 assistant 消息提交时才出现（不是逐字增量），但仍与正文分开。
@@ -601,6 +602,13 @@ export function createDshJsonParser({ onUsage = null } = {}) {
         return [{ stream: 'out', text: event.text.endsWith('\n') ? event.text : `${event.text}\n` }];
       }
       return [];
+    }
+    if (event.type === 'error') {
+      // 参数错误 / 启动失败等也会以 JSON 事件打到 stdout（例如
+      // {"type":"error","message":"unknown option '--patch'"}）。以前直接丢掉，
+      // 界面只剩「进程退出码 1 / 没有拿到输出」，这里按诊断信息透出来。
+      const message = typeof event.message === 'string' ? event.message : trimmed;
+      return [{ stream: 'err', text: message.endsWith('\n') ? message : `${message}\n` }];
     }
     return [];
   }

@@ -324,7 +324,6 @@ function modelLabel(harness) {
 
 function harnessMeta(harness) {
   if (!harness.detected) {
-    if (harness.installSource === 'scan') return t('扫描发现 · 待确认');
     return t('未安装 · 找不到命令');
   }
   const model = modelLabel(harness);
@@ -339,9 +338,7 @@ function harnessMeta(harness) {
 
 /** 协作目录里只放这台机器上真正能跑的东西；自定义的例外，否则填错路径就再也改不回来。 */
 function visibleHarnesses() {
-  return state.harnesses.filter(
-    (harness) => harness.detected || harness.custom || harness.installSource === 'scan' || state.showMissing,
-  );
+  return state.harnesses.filter((harness) => harness.detected || harness.custom || state.showMissing);
 }
 
 function renderHarnesses() {
@@ -461,10 +458,7 @@ function renderHarnessNote() {
   ui.harnessNote.title = t('只显示本机已安装的 Harness；点名字可以配置它。');
 
   // 未安装的折叠成一行入口：默认不占地方，但需要时能找回来。
-  // 扫描发现但尚未确认的候选单独显示在列表里（不可勾选），不计入「未安装」数量。
-  const missing = state.harnesses.filter(
-    (harness) => !harness.detected && !harness.custom && harness.installSource !== 'scan',
-  ).length;
+  const missing = state.harnesses.filter((harness) => !harness.detected && !harness.custom).length;
   ui.harnessMore.hidden = missing === 0;
   if (missing) {
     ui.harnessMore.textContent = state.showMissing

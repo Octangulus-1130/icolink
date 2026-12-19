@@ -319,6 +319,92 @@ test('modelArgs：Windows 的 .cmd shim 下模型参数照常经 cmd.exe 引用'
   assert.ok(!inv.args.join(' ').includes('做件事'));
 });
 
+/* ── ensureFlags：预设声明的必带开关（Codex 的非 Git 目录场景） ── */
+
+test('ensureFlags：用户覆盖的 args 缺必带开关时补在 prompt 之前，已有不重复', () => {
+  // 旧配置覆盖 args 为 ['exec', '{prompt}']：启动时补 --skip-git-repo-check。
+  const old = buildInvocation(
+    harness({ args: ['exec', '{prompt}'], ensureFlags: ['--skip-git-repo-check'] }),
+    '做件事',
+  );
+  assert.deepEqual(old.args, ['exec', '--skip-git-repo-check', '做件事']);
+
+  // 与 modelArgs 同时生效：模型开关先插，必带开关仍在 prompt 之前。
+  const modeled = buildInvocation(
+    harness({
+      args: ['exec', '{prompt}'],
+      modelArgs: ['-m', '{model}'],
+      ensureFlags: ['--skip-git-repo-check'],
+      model: 'gpt-5-codex',
+    }),
+    '做件事',
+  );
+  assert.deepEqual(modeled.args, ['exec', '-m', 'gpt-5-codex', '--skip-git-repo-check', '做件事']);
+
+  // 新预设 args 自带该开关时不重复。
+  const fresh = buildInvocation(
+    harness({
+      args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      ensureFlags: ['--skip-git-repo-check'],
+    }),
+    '做件事',
+  );
+  assert.deepEqual(fresh.args, ['exec', '--skip-git-repo-check', '做件事']);
+
+  // 指令本身恰好叫 --skip-git-repo-check：不能当成已有开关，仍要补上。
+  const flagPrompt = buildInvocation(
+    harness({ args: ['exec', '{prompt}'], ensureFlags: ['--skip-git-repo-check'] }),
+    '--skip-git-repo-check',
+  );
+  assert.deepEqual(flagPrompt.args, ['exec', '--skip-git-repo-check', '--skip-git-repo-check']);
+
+  // 非 --flag 形状的脏值被忽略，不拼进命令行。
+  const bad = buildInvocation(
+    harness({ args: ['exec', '{prompt}'], ensureFlags: ['bad flag', '--ok-flag'] }),
+    '做件事',
+  );
+  assert.deepEqual(bad.args, ['exec', '--ok-flag', '做件事']);
+
+  // stdin 模式：指令不进 argv，必带开关仍留在静态参数里。
+  const stdin = buildInvocation(
+    harness({
+      args: ['exec', '{prompt}'],
+      ensureFlags: ['--skip-git-repo-check'],
+      promptTransport: 'stdin',
+    }),
+    '做件事',
+  );
+  assert.equal(stdin.stdioPrompt, true);
+  assert.deepEqual(stdin.args, ['exec', '--skip-git-repo-check']);
+  assert.ok(!stdin.args.join(' ').includes('做件事'));
+
+  // Windows .cmd shim：同样经 cmd.exe 包装，指令强制走 stdin。
+  if (process.platform === 'win32') {
+    const shim = buildInvocation(
+      harness({
+        command: 'C:\\tools\\codex.cmd',
+        args: ['exec', '{prompt}'],
+        ensureFlags: ['--skip-git-repo-check'],
+      }),
+      '做件事',
+    );
+    assert.equal(shim.shim, true);
+    assert.equal(shim.stdioPrompt, true);
+    assert.match(shim.args.at(-1), /"exec" "--skip-git-repo-check"/);
+    assert.ok(!shim.args.join(' ').includes('做件事'));
+  }
+});
+
+test('内置 Codex 预设：默认参数与 ensureFlags 都带 --skip-git-repo-check', () => {
+  return import('../src/registry.js').then(({ PRESETS }) => {
+    const codex = PRESETS.find((item) => item.id === 'codex');
+    assert.deepEqual(codex.args, ['exec', '--skip-git-repo-check', '{prompt}']);
+    assert.deepEqual(codex.ensureFlags, ['--skip-git-repo-check']);
+    const spec = codex.entryCandidates.find((item) => typeof item === 'object');
+    assert.deepEqual(spec.args, ['exec', '--skip-git-repo-check', '{prompt}']);
+  });
+});
+
 test('S-110 指令不进入普通日志（console.log 里没有原文）', { timeout: 30_000 }, async () => {
   const marker = 'PROMPT-MARKER-6b1f0c';
   const seen = [];

@@ -14,7 +14,12 @@ import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from '
 import os from 'node:os';
 import path from 'node:path';
 
-import { buildInstallHints, defaultScanRoots, scanMachineDirectories } from '../src/install-scan.js';
+import {
+  buildInstallHints,
+  defaultScanRoots,
+  detectFixedDriveLettersAsync,
+  scanMachineDirectories,
+} from '../src/install-scan.js';
 import { PRESETS } from '../src/registry.js';
 
 function tempTree(t, prefix = 'icolink-scan-') {
@@ -52,13 +57,15 @@ test('扫描线索：从预设推导目录名与文件名线索，不收泛化�
   assert.ok((linuxHints.byFileName.get('codex') || new Set()).has('codex'));
 });
 
-test('默认扫描根：Windows 按环境/工作目录涉及盘符与用户目录取根，不盲探全盘符；POSIX 只扫常见位置', () => {
+test('默认扫描根：Windows 只扫本地固定盘 + 用户目录，不盲探全盘符；POSIX 只扫常见位置', () => {
+  const fixed = new Set(['C', 'D']);
   const roots = defaultScanRoots({
     platform: 'win32',
     env: { SystemDrive: 'D:', PATH: 'C:\\Windows\\System32' },
     home: '',
     cwd: '',
     exists: (value) => value === 'C:\\' || value === 'D:\\',
+    fixedDrives: fixed,
   });
   assert.deepEqual(roots, ['D:\\', 'C:\\'], '系统盘在前；只收环境涉及的盘，不探 Z: 等不存在的盘');
   const withHome = defaultScanRoots({
@@ -67,8 +74,29 @@ test('默认扫描根：Windows 按环境/工作目录涉及盘符与用户目�
     home: 'C:\\Users\\u',
     cwd: 'D:\\work',
     exists: (value) => value === 'C:\\' || value === 'D:\\' || value === 'C:\\Users\\u',
+    fixedDrives: fixed,
   });
   assert.deepEqual(withHome, ['C:\\', 'D:\\', 'C:\\Users\\u'], '额外附加当前用户目录');
+  // 网络映射盘 / 可移动盘（不在固定盘集合里）即便出现在环境变量里也不扫。
+  const filtered = defaultScanRoots({
+    platform: 'win32',
+    env: { SystemDrive: 'C:', PATH: 'Z:\\tools;C:\\Windows' },
+    home: 'C:\\Users\\u',
+    cwd: '',
+    exists: (value) => value === 'C:\\' || value === 'Z:\\' || value === 'C:\\Users\\u',
+    fixedDrives: fixed,
+  });
+  assert.deepEqual(filtered, ['C:\\', 'C:\\Users\\u'], '不扫非固定盘根');
+  // 查不到盘类型（null）时保守回落：只扫系统盘（不扫环境变量 / 家目录里的其它盘）。
+  const fallback = defaultScanRoots({
+    platform: 'win32',
+    env: { SystemDrive: 'C:', PATH: 'Z:\\net' },
+    home: 'D:\\Users\\u',
+    cwd: '',
+    exists: (value) => value === 'C:\\' || value === 'D:\\' || value === 'Z:\\',
+    fixedDrives: null,
+  });
+  assert.deepEqual(fallback, ['C:\\'], '查询失败时只扫系统盘，不扫网络盘 / 其它盘');
   const posix = defaultScanRoots({
     platform: 'darwin',
     home: '/Users/u',
@@ -76,6 +104,34 @@ test('默认扫描根：Windows 按环境/工作目录涉及盘符与用户目�
     exists: (value) => value === '/' || value === '/Users/u' || value === '/Applications',
   });
   assert.deepEqual(posix, ['/Users/u', '/Applications'], '不再从文件系统根 / 扫起');
+});
+
+test('固定盘查询：Windows PowerShell 用绝对路径、固定 cwd 与最小环境，不继承父进程凭据', async () => {
+  const prev = process.env.ICOLINK_FIXED_DRIVE_SECRET;
+  process.env.ICOLINK_FIXED_DRIVE_SECRET = 'sk-sentinel-fixed-drive';
+  let seen = null;
+  try {
+    const result = await detectFixedDriveLettersAsync({
+      execFileImpl: (file, args, options, callback) => {
+        seen = { file, args, options };
+        callback(null, 'C:=3\r\nZ:=4\r\nY:=2\r\n', '');
+      },
+    });
+    assert.deepEqual([...result], ['C'], '只收 DriveType=3 的本地固定盘');
+    assert.equal(path.win32.isAbsolute(seen.file), true, '必须使用 PowerShell 绝对路径');
+    assert.match(seen.file, /System32[\\/]WindowsPowerShell[\\/]v1\.0[\\/]powershell\.exe$/i);
+    assert.equal(
+      seen.options.cwd,
+      path.win32.dirname(seen.file),
+      'cwd 固定在 PowerShell 目录，避免被项目目录劫持',
+    );
+    assert.equal(seen.options.env.ICOLINK_FIXED_DRIVE_SECRET, undefined, '不把父进程敏感环境传给查询子进程');
+    assert.equal(seen.options.env.SystemRoot, process.env.SystemRoot || process.env.windir || 'C:\\Windows');
+    assert.equal(seen.options.shell, false);
+  } finally {
+    if (prev === undefined) delete process.env.ICOLINK_FIXED_DRIVE_SECRET;
+    else process.env.ICOLINK_FIXED_DRIVE_SECRET = prev;
+  }
 });
 
 test('全机扫描在临时目录树里找到 WorkBuddy / DSH 的目录与文件线索', async (t) => {
@@ -162,6 +218,30 @@ test('扫描跳过缓存/依赖目录、不跟随符号链接，并受目录数�
     assert.ok(
       !relPaths.some((item) => item.split(path.sep)[0] === shared),
       `共享 / 容器目录应跳过：${shared}`,
+    );
+  }
+  // 下载 / 桌面 / 文档 / OneDrive 这些投放目录不参与自动发现。
+  for (const drop of [
+    path.join('Downloads', 'WorkBuddy'),
+    path.join('Desktop', 'WorkBuddy'),
+    path.join('Documents', 'WorkBuddy'),
+    path.join('OneDrive - Personal', 'WorkBuddy'),
+    path.join('projects', 'WorkBuddy'),
+    path.join('repos', 'WorkBuddy'),
+  ]) {
+    mkdirSync(path.join(root, drop), { recursive: true });
+  }
+  const afterDrops = await scanMachineDirectories({
+    roots: [root],
+    hints,
+    maxDirs: 200,
+    budgetMs: 5000,
+  });
+  const dropPaths = afterDrops.hits.map((hit) => hit.path);
+  for (const dirName of ['Downloads', 'Desktop', 'Documents', 'OneDrive - Personal', 'projects', 'repos']) {
+    assert.ok(
+      !dropPaths.some((item) => item.includes(`${path.sep}${dirName}${path.sep}`)),
+      `投放目录应跳过：${dirName}`,
     );
   }
   assert.ok(paths.includes(programFilesHit), 'Program Files 下的应用目录应命中');

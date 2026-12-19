@@ -999,12 +999,6 @@ export class ConfigStore {
     if (!harness) return null;
 
     const declared = declaredFromPreset(harness);
-    // 扫描候选待确认：说明「还没确认」而不是笼统的未安装（也不能回放旧缓存画像）。
-    if (harness.installSource === 'scan') {
-      const profile = buildProfile({ harnessId: id, declared, version: harness.version });
-      return { capabilities: profile, probed: false, durationMs: 0, error: PROBE_ERRORS.unconfirmed };
-    }
-
     const stored = this.capabilityCache.get(id);
     if (!refresh && stored && !profileIsStale(stored, harness.version)) {
       return { capabilities: stored, probed: false, durationMs: 0, error: '' };

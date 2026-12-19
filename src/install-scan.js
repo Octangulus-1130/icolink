@@ -12,12 +12,13 @@
  *   - 受时间与目录数双重预算约束，超时即停。异步 fs、周期性让出事件循环，
  *     不阻塞正在流式输出的会话。
  *
- * 扫描只产出候选线索，**不**把命中的东西直接当成本地安装：调用方
- * （registry）按预设的安装布局做存在性校验，命中只标成「待确认」候选，
- * 不自动执行 `--version` / `--help` / 模型清单（用户在详情页保存该目录
- * 确认后才按常规探测）。本模块不导入 registry，避免循环依赖。
+ * 扫描只产出候选线索：调用方（registry）按预设的安装布局做存在性校验，
+ * 校验通过后与预设安装根命中同等对待（直接锁定为已安装并照常探测版本），
+ * 不要求用户二次确认；只有所有来源都没命中时详情页才露出手选安装目录入口。
+ * 本模块不导入 registry，避免循环依赖。
  */
 
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,7 +66,24 @@ const SKIP_DIR_NAMES = new Set([
   'system',
   'private',
   'volumes',
+  // 用户投放 / 文档 / 云盘目录：下载来的同名可执行文件不是「本机安装」，
+  // 自动锁定后会跑探测，不应把这些位置纳入自动发现。
+  'downloads',
+  'desktop',
+  'documents',
+  // 常见源码 / 项目容器目录：里面同名目录属于仓库，不是应用安装。
+  'projects',
+  'repos',
+  'repositories',
+  'workspace',
+  'workspaces',
+  'src',
 ]);
+
+/** 跳过目录判断：精确表 + OneDrive 同步目录（如 `OneDrive - Personal`）。 */
+function skipScanDir(lower) {
+  return SKIP_DIR_NAMES.has(lower) || lower.startsWith('onedrive');
+}
 
 // 过于泛化的目录名：就算和预设名称/安装根重名也不该成为扫描线索。
 const GENERIC_DIR_NAMES = new Set([
@@ -269,14 +287,121 @@ function collectDriveLetters(env, home, cwd) {
   return { system, drives };
 }
 
+let fixedDrivesCache = null;
+let fixedDrivesAt = 0;
+const FIXED_DRIVES_TTL_MS = 5 * 60_000;
+
+/**
+ * 查询 Windows 本地固定磁盘的盘符（DriveType = 3）。
+ *
+ * 扫描根不能直接拿环境变量里出现的所有盘符：映射的网络盘、可移动 U 盘、光驱
+ * 都可能被另一个用户 / 外部介质写入同名文件，自动锁定后还会执行探测。只有
+ * 本地固定盘才值得自动扫描。异步执行（不阻塞事件循环），使用系统目录下
+ * PowerShell 的绝对路径、固定 cwd 与最小环境，避免被项目目录里的同名
+ * powershell.exe 劫持或继承父进程凭据。查询失败返回 null，由调用方保守回落。
+ */
+export function detectFixedDriveLettersAsync({ execFileImpl = execFile } = {}) {
+  const injected = execFileImpl !== execFile;
+  const now = Date.now();
+  if (!injected && fixedDrivesCache && now - fixedDrivesAt < FIXED_DRIVES_TTL_MS) {
+    return Promise.resolve(fixedDrivesCache);
+  }
+  const rawRoot = process.env.SystemRoot || process.env.windir || '';
+  const systemRoot = /^[A-Za-z]:[\\/]/.test(rawRoot) ? rawRoot : 'C:\\Windows';
+  const systemDrive = /^([A-Za-z]:)/.exec(systemRoot)?.[1] || 'C:';
+  const system32 = path.win32.join(systemRoot, 'System32');
+  const shellDir = path.win32.join(system32, 'WindowsPowerShell', 'v1.0');
+  const executable = path.win32.join(shellDir, 'powershell.exe');
+  const env = {
+    SystemRoot: systemRoot,
+    windir: systemRoot,
+    SystemDrive: systemDrive,
+    ComSpec: path.win32.join(system32, 'cmd.exe'),
+    PATHEXT: '.COM;.EXE;.BAT;.CMD',
+    PATH: `${system32};${shellDir}`,
+  };
+  const args = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-Command',
+    "Get-CimInstance Win32_LogicalDisk | ForEach-Object { $_.DeviceID + '=' + $_.DriveType }",
+  ];
+  return new Promise((resolve) => {
+    try {
+      execFileImpl(
+        executable,
+        args,
+        { encoding: 'utf8', timeout: 2500, windowsHide: true, shell: false, cwd: shellDir, env },
+        (error, stdout) => {
+          if (error || !stdout) {
+            resolve(null);
+            return;
+          }
+          const set = new Set();
+          for (const line of String(stdout).split(/\r?\n/)) {
+            const match = /^([A-Za-z]):=(\d+)\s*$/.exec(line.trim());
+            if (match && match[2] === '3') set.add(match[1].toUpperCase());
+          }
+          if (!set.size) {
+            resolve(null);
+            return;
+          }
+          if (!injected) {
+            fixedDrivesCache = set;
+            fixedDrivesAt = Date.now();
+          }
+          resolve(set);
+        },
+      );
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+/** 测试 / 调用方传入的盘符集合归一化成大写字母集合；未提供返回 null。 */
+function normalizeFixedDrives(value) {
+  if (value instanceof Set) {
+    const out = new Set();
+    for (const item of value) {
+      const letter = String(item || '')
+        .replace(/[\\/:]+$/g, '')
+        .replace(/:+$/g, '')
+        .trim()
+        .toUpperCase();
+      if (/^[A-Z]$/.test(letter)) out.add(letter);
+    }
+    return out.size ? out : null;
+  }
+  if (Array.isArray(value)) return normalizeFixedDrives(new Set(value));
+  return null;
+}
+
+/** 解析 Windows 要扫描的盘符：只保留本地固定盘；查不到类型时只保留系统盘。 */
+function resolveWindowsScanDrives({ env, home, cwd, fixedDrives }) {
+  const { system, drives } = collectDriveLetters(env || {}, home || '', cwd || '');
+  const ordered = [system, ...[...drives].filter((item) => item !== system).sort()];
+  let allowed = normalizeFixedDrives(fixedDrives);
+  if (!allowed && typeof fixedDrives === 'function') {
+    try {
+      allowed = normalizeFixedDrives(fixedDrives());
+    } catch {
+      allowed = null;
+    }
+  }
+  if (allowed) return ordered.filter((letter) => allowed.has(letter));
+  // 查不到固定盘类型：宁可少扫，也不把环境变量 / cwd / 家目录里的网络盘当扫描根。
+  return ordered.filter((letter) => letter === system);
+}
+
 /**
  * 默认扫描根。
  *
- * - Windows：系统盘 + 环境变量 / 家目录 / 工作目录涉及的盘根（存在才收），
- *   再加当前用户目录（扫描盘根时跳过 `Users`，其他用户与 Public 不进遍历）。
- *   不去盲探 A–Z 全部盘符：断开的网络映射盘会让同步路径检查卡住主线程。
+ * - Windows：本地固定盘的盘根（系统盘在前，按环境变量 / 家目录 / 工作目录
+ *   涉及的盘符排序；不盲探 A–Z，也不扫网络映射盘 / 可移动盘 / 光驱），再加
+ *   当前用户目录（扫描盘根时跳过 `Users`，其他用户与 Public 不进遍历）。
  * - macOS / Linux：当前用户目录与常见应用位置（/Applications、/opt、/usr/local）。
- * `exists` 可注入，便于测试不碰真实磁盘。
+ * `exists` 可注入，便于测试不碰真实磁盘；`fixedDrives` 可注入测试用的盘符集合。
  */
 export function defaultScanRoots({
   platform = process.platform,
@@ -284,6 +409,7 @@ export function defaultScanRoots({
   home = os.homedir(),
   cwd = process.cwd(),
   exists = existsSync,
+  fixedDrives,
 } = {}) {
   const safeExists = (value) => {
     try {
@@ -297,13 +423,20 @@ export function defaultScanRoots({
     if (value && !out.includes(value)) out.push(value);
   };
   if (platform === 'win32') {
-    const { system, drives } = collectDriveLetters(env || {}, home || '', cwd || '');
-    const ordered = [system, ...[...drives].filter((item) => item !== system).sort()];
-    for (const drive of ordered) {
+    const driveLetters = resolveWindowsScanDrives({ env, home, cwd, fixedDrives });
+    for (const drive of driveLetters) {
       const root = `${drive}:\\`;
       if (safeExists(root)) add(root);
     }
-    if (safeExists(home)) add(home);
+    // 家目录只在不属于 UNC / 网络路径、且位于已选扫描盘上时加入。
+    const homeLetter = /^([A-Za-z]):[\\/]/.exec(String(home || ''))?.[1].toUpperCase();
+    if (
+      safeExists(home) &&
+      !/^[\\/]{2}/.test(String(home || '')) &&
+      (!homeLetter || driveLetters.includes(homeLetter))
+    ) {
+      add(home);
+    }
     return out;
   }
   for (const candidate of [home, '/Applications', '/opt', '/usr/local']) {
@@ -367,7 +500,7 @@ function visitEntry(entry, context) {
   if (ids) {
     hits.push({ kind: directory ? 'dir' : 'file', path: full, name, presetIds: ids });
   }
-  if (!directory || depth >= maxDepth || SKIP_DIR_NAMES.has(lower)) return;
+  if (!directory || depth >= maxDepth || skipScanDir(lower)) return;
   if (queue.length < context.maxQueue) queue.push({ dir: full, depth: depth + 1 });
   else context.capped = true;
 }
@@ -378,9 +511,10 @@ function visitEntry(entry, context) {
  * @returns {Promise<{hits: Array<{kind: 'dir'|'file', path: string, name: string, presetIds: string[]}>, dirsScanned: number, truncated: boolean}>}
  */
 export async function scanMachineDirectories({
-  roots = defaultScanRoots(),
+  roots = null,
   hints = { byDirName: new Map(), byFileName: new Map() },
   platform = process.platform,
+  fixedDrives,
   budgetMs = 1800,
   maxDirs = 5000,
   maxDepth = 10,
@@ -389,10 +523,18 @@ export async function scanMachineDirectories({
   now = Date.now,
   readdir = (dir) => fs.promises.readdir(dir, { withFileTypes: true }),
 } = {}) {
+  let scanRoots = roots;
+  if (!Array.isArray(scanRoots)) {
+    let drives = fixedDrives;
+    if (drives === undefined && platform === 'win32') {
+      drives = await detectFixedDriveLettersAsync();
+    }
+    scanRoots = defaultScanRoots({ platform, fixedDrives: drives });
+  }
   const started = now();
   const hits = [];
   const seen = new Set();
-  const queue = seedScanQueue(roots);
+  const queue = seedScanQueue(scanRoots);
   const maps = mapsOf(hints);
   const maxQueue = Math.max(maxDirs * 4, 1000);
   let dirsScanned = 0;

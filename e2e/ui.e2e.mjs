@@ -9541,41 +9541,41 @@ test('UI 冒烟：未检测到的 Harness 可在详情页选择安装目录并�
   assert.ok(patches.length >= 1, '保存应发出 PATCH');
   assert.equal(patches[0].installDir, 'C://Tools//Codex');
   assert.equal(patches[0].command, 'codex');
-  // 已检测到、但指定过目录：字段保留，说明切到「已指定安装目录」，便于之后清空恢复自动查找。
+  // 已检测到但保留着手选目录覆盖：字段仍可见以便清空恢复自动查找，但不再提供新的目录选择。
   assert.equal(await page.locator('#hd-install-dir-field').isVisible(), true);
   assert.match(await page.locator('#hd-install-dir-note').innerText(), /已指定安装目录/);
+  assert.equal(await page.locator('#hd-install-dir-pick').isVisible(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
-test('UI 冒烟：扫描发现的 Harness 预填安装目录并提示未确认，保存后变成已确认', async (t) => {
+test('UI 冒烟：扫描命中的 Harness 直接锁定为可用，不要求确认，也不露出手选安装目录', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-scandir-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const scannedRoot = 'C://LenovoSoftstore//Install//WorkBuddy//versions//5.13.2';
-  let current = {
+  const current = {
     id: 'workbuddy',
     name: 'WorkBuddy',
     monogram: 'WB',
-    // 扫描发现但尚未确认：detected=false（不可勾选 / 派活 / 自检 / 登录），
-    // 但保留 installSource/installRoot 供详情页预填安装目录。
-    detected: false,
-    probeOk: false,
-    version: '',
+    // 扫描命中并校验通过后直接锁定：detected=true、probeOk=true、可勾选派活。
+    detected: true,
+    probeOk: true,
+    version: '5.13.2',
     custom: false,
-    enabled: false,
+    enabled: true,
     model: '',
     modelApplies: false,
     modelViaFlag: false,
     baseUrl: '',
     baseUrlEnv: '',
     command: 'node.exe',
-    resolvedCommand: null,
+    resolvedCommand: 'node.exe',
     commandTemplate: 'node.exe',
     args: ['{entry}', '-p', '{prompt}'],
     argTemplate: ['{entry}', '-p', '{prompt}'],
     timeoutMs: 300000,
     authMode: 'login',
-    authStatus: 'none',
-    authSource: '',
+    authStatus: 'ready',
+    authSource: 'config',
     auth: { mode: 'login', envKeys: [], hint: '' },
     needsKey: [],
     loginAvailable: false,
@@ -9586,28 +9586,11 @@ test('UI 冒烟：扫描发现的 Harness 预填安装目录并提示未确认�
     resolvedRoot: scannedRoot,
     installSource: 'scan',
   };
-  const patches = [];
   const core = minimalCore(dir, null, {
     config: {
       listHarnessesAsync: async () => [current],
       findHarness: (id) => (id === current.id ? current : null),
       isCustom: () => false,
-      updateOverride: (id, body) => {
-        patches.push(body);
-        if (typeof body.installDir === 'string' && body.installDir) {
-          current = {
-            ...current,
-            detected: true,
-            probeOk: true,
-            enabled: true,
-            version: '5.13.2',
-            resolvedCommand: 'node.exe',
-            installDir: body.installDir,
-            installSource: 'user',
-          };
-        }
-        return {};
-      },
       secretsSummary: () => ({}),
     },
   });
@@ -9627,14 +9610,11 @@ test('UI 冒烟：扫描发现的 Harness 预填安装目录并提示未确认�
   await page.route(/\/api\/harnesses\/workbuddy\/capabilities(?:\?.*)?$/, (route) =>
     route.fulfill({
       status: 200,
-      json: {
-        capabilities: { entries: {}, summary: {}, source: 'preset' },
-        error: '扫描发现的安装位置尚未确认，请先在详情页保存安装目录',
-      },
+      json: { capabilities: { entries: {}, summary: {}, source: 'preset' }, error: '' },
     }),
   );
   await page.route(/\/api\/harnesses\/workbuddy\/models(?:\?.*)?$/, (route) =>
-    route.fulfill({ status: 200, json: { models: [], source: 'unavailable' } }),
+    route.fulfill({ status: 200, json: { models: [], source: 'none' } }),
   );
 
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
@@ -9643,35 +9623,20 @@ test('UI 冒烟：扫描发现的 Harness 预填安装目录并提示未确认�
   await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
     timeout: 10_000,
   });
-  // 扫描候选在侧栏可见但标成「待确认」，勾选框禁用（不会默认勾选 / 被派活）。
-  assert.match(
-    await page.locator('#harness-list .harness[data-id="workbuddy"] .h-meta').innerText(),
-    /待确认/,
-  );
-  assert.equal(
-    await page.locator('#harness-list .harness[data-id="workbuddy"] input[type="checkbox"]').isDisabled(),
-    true,
-    '扫描候选未确认前不可勾选',
-  );
-  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
-  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
-  assert.match(await page.locator('#hd-status').innerText(), /待确认/);
-  assert.equal(await page.locator('#hd-install-dir-field').isVisible(), true, '扫描来源应露出安装目录');
-  assert.equal(await page.locator('#hd-install-dir').inputValue(), scannedRoot, '目录输入框预填扫描到的位置');
-  assert.match(await page.locator('#hd-install-dir-note').innerText(), /还没确认/);
-  await page.click('#hd-save');
-  await page.waitForFunction(
-    () => document.querySelector('#hd-install-dir-note')?.innerText.includes('已指定安装目录'),
-    null,
-    { timeout: 5_000 },
-  );
-  assert.ok(patches.length >= 1);
-  assert.equal(patches[0].installDir, scannedRoot);
-  assert.match(await page.locator('#hd-status').innerText(), /可用/, '确认后状态变为可用');
+  const meta = await page.locator('#harness-list .harness[data-id="workbuddy"] .h-meta').innerText();
+  assert.doesNotMatch(meta, /待确认|未安装/, '扫描命中直接视为已安装，不再显示待确认');
   assert.equal(
     await page.locator('#harness-list .harness[data-id="workbuddy"] input[type="checkbox"]').isEnabled(),
     true,
-    '确认后可以勾选派活',
+    '扫描命中锁定后可以勾选派活',
+  );
+  await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
+  await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#hd-status').innerText(), /可用/, '直接显示可用');
+  assert.equal(
+    await page.locator('#hd-install-dir-field').isVisible(),
+    false,
+    '已找到安装时不开放手选安装目录',
   );
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

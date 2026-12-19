@@ -7,6 +7,64 @@ export function newId(prefix = '') {
   return prefix + randomBytes(9).toString('base64url');
 }
 
+/**
+ * 子进程允许继承的环境变量白名单（系统 / 临时目录 / 语言 / 代理 / CA）。
+ *
+ * runner 的实际执行环境与 registry 的探测环境（--version / --help / 读模型清单）
+ * 共用这一份：探测同样是在本机跑第三方可执行文件（包括全机扫描命中的 CLI），
+ * 不能把父进程里的 API Key、令牌或 SSH 代理变量交给它。
+ */
+export const BASE_ENV_NAMES = [
+  // Windows 进程与命令解析
+  'PATH',
+  'PATHEXT',
+  'SystemRoot',
+  'SystemDrive',
+  'windir',
+  'ComSpec',
+  // 临时目录与用户目录：CLI 的登录态、缓存、配置都落在这里
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'ProgramFiles',
+  'ProgramFiles(x86)',
+  'CommonProgramFiles',
+  'CommonProgramFiles(x86)',
+  // 系统信息：部分 CLI 用它选择二进制（x64/arm64）
+  'NUMBER_OF_PROCESSORS',
+  'PROCESSOR_ARCHITECTURE',
+  'PROCESSOR_IDENTIFIER',
+  'OS',
+  'USERNAME',
+  'USERDOMAIN',
+  // 语言与终端
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  // 代理：企业网络里没有它 CLI 连不上网关
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'ALL_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'all_proxy',
+  // 自定义 CA：公司网关常见
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'XDG_RUNTIME_DIR',
+];
+
 export function nowIso() {
   return new Date().toISOString();
 }

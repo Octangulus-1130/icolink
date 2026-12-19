@@ -88,12 +88,9 @@ export async function commandList(argv, { parseArgs }) {
   }
   console.log('');
   for (const item of list) {
-    const scanCandidate = !item.detected && item.installSource === 'scan';
     const mark = item.detected ? (item.probeOk === false ? '!' : '✓') : '·';
     const version = !item.detected
-      ? scanCandidate
-        ? '待确认（扫描发现，可在详情页保存安装目录）'
-        : '未安装'
+      ? '未安装'
       : item.probeOk === false
         ? `自检失败：${item.version || '--version 未通过'}`
         : item.version || '已安装';

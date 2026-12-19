@@ -1803,12 +1803,6 @@ const EN = {
   '自动找不到时，选择这个 Harness 的安装目录（通常是应用所在的文件夹，或其上一级）。':
     'When auto-detection fails, choose this harness’s installation directory (usually the app folder or its parent).',
   '已填入目录，点「保存」后按它重新查找。': 'Directory filled in; click Save to look it up there.',
-  待确认: 'Unconfirmed',
-  '扫描发现 · 待确认': 'Found by scan · unconfirmed',
-  '自动扫描找到了一处安装，但还没确认；保存这个目录后才会探测版本、能力与模型清单。':
-    'A scan found a possible installation that is not confirmed yet; save this directory to probe its version, capabilities and model list.',
-  '扫描发现的安装位置尚未确认，请先在详情页保存安装目录':
-    'The scan-found installation is not confirmed yet; save its directory in the details page first.',
   '添加目录…': 'Add folder…',
   项目目录: 'Project directory',
   '找到 {n} 组设置': 'Found {n} settings section(s)',

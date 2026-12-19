@@ -10,7 +10,7 @@ import path from 'node:path';
 import { Store, publicRun } from '../src/store.js';
 import { RunBudget } from '../src/budget.js';
 import { buildStats } from '../src/stats.js';
-import { buildInvocation } from '../src/runner.js';
+import { buildInvocation, modelPatchIndex } from '../src/runner.js';
 import { createDshJsonParser, createStreamParser } from '../src/parsers.js';
 import { PRESETS } from '../src/registry.js';
 
@@ -178,6 +178,35 @@ test('DSH --json 解析：thinking/text 分流，step_end usage 累加，final �
   assert.deepEqual(onlyFinal, [{ stream: 'out', text: '兜底\n' }]);
   // JSON 模式下 stdout 的杂散文字不混进正文。
   assert.deepEqual(parser.push('warning: hi\n'), [{ stream: 'err', text: 'warning: hi\n' }]);
+  // 启动参数错误等 error 事件以前被丢掉，界面只剩「退出码 1 / 没有输出」；现在按诊断透出。
+  const errorEvent = parser.push(
+    `${JSON.stringify({ type: 'error', message: "unknown option '--patch'" })}\n`,
+  );
+  assert.deepEqual(errorEvent, [{ stream: 'err', text: "unknown option '--patch'\n" }]);
+  // 没有 message 字段时退回原始行，不丢诊断。
+  const rawError = parser.push(`${JSON.stringify({ type: 'error' })}\n`);
+  assert.equal(rawError.length, 1);
+  assert.equal(rawError[0].stream, 'err');
+  assert.match(rawError[0].text, /"type":"error"/);
+});
+
+test('DSH 预设计算 --patch 插入点：紧跟 profile（headless）之后、app 级选项之前', () => {
+  const preset = PRESETS.find((item) => item.id === 'dsh');
+  assert.equal(preset.modelPatch.after, 'headless');
+  const spec = preset.modelPatch;
+  // 用户的旧配置覆盖：headless --json {prompt}。--patch 若排在 --json 之后会被
+  // headless 当成 unknown option（实机踩过）；必须插在 --json 前面。
+  assert.equal(
+    modelPatchIndex(['--expose-internals', 'C:/x/cli.js', 'headless', '--json', 'do task'], 4, spec),
+    3,
+  );
+  // 带权限开关时同样排在它前面。
+  assert.equal(modelPatchIndex(['headless', '--permission-mode', 'workspace-write', 'do task'], 3, spec), 1);
+  // 没有其他选项时紧跟 headless。
+  assert.equal(modelPatchIndex(['headless', 'do task'], 1, spec), 1);
+  // 没有 headless 标记时退回 before 列表，再不行插在 prompt 前。
+  assert.equal(modelPatchIndex(['run', '--json', 'do task'], 2, spec), 1);
+  assert.equal(modelPatchIndex(['run', 'do task'], 1, spec), 1);
 });
 
 test('claude-json 解析：result 的 usage 与 total_cost_usd 上报', () => {

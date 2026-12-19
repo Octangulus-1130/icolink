@@ -2899,7 +2899,7 @@ test('A-406 检查点：节点开始执行时就落盘，崩溃后能看出它�
   assert.equal(done.state, 'COMPLETED');
 });
 
-test('派活：扫描发现但未确认的 Harness 以 harness_unconfirmed 拒绝', async (t) => {
+test('派活：未检测到的 Harness（即便来自扫描）以 harness_missing 拒绝', async (t) => {
   const store = tempStore(t);
   const roots = [os.tmpdir()];
   const wb = { ...makeHarness('wb', 'WorkBuddy'), detected: false, installSource: 'scan' };
@@ -2911,6 +2911,6 @@ test('派活：扫描发现但未确认的 Harness 以 harness_unconfirmed 拒�
   });
   await assert.rejects(
     () => orchestrator.start({ prompt: '做点事', harnessIds: ['wb'], mode: 'broadcast', cwd: roots[0] }),
-    (error) => error.code === 'harness_unconfirmed' && /尚未确认/.test(error.message),
+    (error) => error.code === 'harness_missing' && /没有安装/.test(error.message),
   );
 });
