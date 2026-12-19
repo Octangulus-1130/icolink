@@ -1,13 +1,18 @@
+/* eslint-disable max-lines -- 内置预设表与安装探测逻辑必须同文件：预设里声明的安装根/入口与 materialize 的解析规则是一体契约，拆开会让两处漂移。 */
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PROBE_ERRORS } from './capabilities.js';
+import { clearSearchPathCache, findExecutable, searchPath, withSearchPath } from './path-env.js';
 const IS_WIN = process.platform === 'win32';
 
 // 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
-const LOOKS_UNINSTALLED =
-  /(?:was not found|not recognized|command not found|no such file|is not installed|ENOENT)/i;
+// 注意不要收「No such file / ENOENT」：macOS 上 npm 装的 CLI 是
+// `#!/usr/bin/env node` 脚本，GUI 进程 PATH 缺少 node 时会打印
+// `env: 'node': No such file or directory`——那是运行时缺失（自检失败），
+// 不是没装；以前把这个也当「占位启动器」会直接把已安装的 CLI 判成未安装。
+const LOOKS_UNINSTALLED = /(?:was not found|not recognized|command not found|is not installed)/i;
 
 const DEFAULT_RUNTIME = {
   electron: Boolean(process.versions.electron),
@@ -231,12 +236,35 @@ export const PRESETS = [
     name: 'WorkBuddy',
     monogram: 'WB',
     installRoots: [
-      'D:/Apps/workbuddy',
-      '%LOCALAPPDATA%/Programs/WorkBuddy',
-      '%LOCALAPPDATA%/Programs/workbuddy',
-      '%PROGRAMFILES%/WorkBuddy',
+      { path: 'D:/Apps/workbuddy', platforms: ['win32'] },
+      { path: '%LOCALAPPDATA%/Programs/WorkBuddy', platforms: ['win32'] },
+      { path: '%LOCALAPPDATA%/Programs/workbuddy', platforms: ['win32'] },
+      { path: '%PROGRAMFILES%/WorkBuddy', platforms: ['win32'] },
+      // macOS：WorkBuddy.app（国内版）与 WorkBuddy AI.app（国际版），可装在
+      // /Applications 或 ~/Applications；CLI 在 Contents/Resources/app.asar.unpacked/cli/bin。
+      { path: '/Applications/WorkBuddy.app/Contents', platforms: ['darwin'] },
+      { path: '~/Applications/WorkBuddy.app/Contents', platforms: ['darwin'] },
+      { path: '/Applications/WorkBuddy AI.app/Contents', platforms: ['darwin'] },
+      { path: '~/Applications/WorkBuddy AI.app/Contents', platforms: ['darwin'] },
+      // 若 macOS 新版也改成 versions/<版本>/ 布局：根落在 Resources 上，
+      // versionedRoots() 会展开 Resources/versions/<v>/ 再拼入口。
+      { path: '/Applications/WorkBuddy.app/Contents/Resources', platforms: ['darwin'] },
+      { path: '~/Applications/WorkBuddy.app/Contents/Resources', platforms: ['darwin'] },
+      // Linux deb / 应用商店包。
+      { path: '/opt/WorkBuddy', platforms: ['linux'] },
+      { path: '/opt/apps/workbuddy', platforms: ['linux'] },
     ],
-    entryCandidates: ['resources/app.asar.unpacked/cli/bin/codebuddy', 'resources/app/cli/bin/codebuddy'],
+    entryCandidates: [
+      'resources/app.asar.unpacked/cli/bin/codebuddy',
+      'resources/app/cli/bin/codebuddy',
+      // macOS 的 Resources 首字母大写；Windows 大小写不敏感，统一列出来也兼容
+      // 大小写敏感的磁盘/测试环境。
+      'Resources/app.asar.unpacked/cli/bin/codebuddy',
+      'Resources/app/cli/bin/codebuddy',
+      // 根落在 Contents/Resources 时（含 versions/<v>/ 版本目录）的相对入口。
+      'app.asar.unpacked/cli/bin/codebuddy',
+      'app/cli/bin/codebuddy',
+    ],
     command: process.execPath,
     // `--tools default` 才会真的给 CLI 装上内置工具（Bash/Read/Edit/Write…），
     // 协作才可能落到本机文件与命令上；留空串时它只能对话。
@@ -313,13 +341,48 @@ export const PRESETS = [
     name: 'DeepSeek Harness',
     monogram: 'DS',
     installRoots: [
-      'D:/Apps/Deepseek Harness',
-      'D:/Apps/DeepSeek Harness',
-      '%LOCALAPPDATA%/Programs/DeepSeek Harness',
-      '%PROGRAMFILES%/DeepSeek Harness',
+      { path: 'D:/Apps/Deepseek Harness', platforms: ['win32'] },
+      { path: 'D:/Apps/DeepSeek Harness', platforms: ['win32'] },
+      { path: '%LOCALAPPDATA%/Programs/DeepSeek Harness', platforms: ['win32'] },
+      { path: '%PROGRAMFILES%/DeepSeek Harness', platforms: ['win32'] },
+      // macOS 桌面版：DeepSeek Harness.app（可装在 /Applications 或 ~/Applications）。
+      { path: '/Applications/DeepSeek Harness.app/Contents', platforms: ['darwin'] },
+      { path: '~/Applications/DeepSeek Harness.app/Contents', platforms: ['darwin'] },
     ],
     entryCandidates: [
+      // macOS 桌面版自带启动器（与 Windows 的 resources/runtime/cli/bin/dsh.cmd 对应）：
+      // 脚本自己设好 ELECTRON_RUN_AS_NODE 与 --expose-internals，直接接 headless 子命令。
+      // 必须排在通用候选前面：macOS 文件系统默认大小写不敏感，通用的
+      // `resources/app/dsh/...` 会命中 App 包里的 Resources/…，但那条布局的默认
+      // 命令是 Windows 的 `DeepSeek Harness.exe`，在 macOS 上解析不到，反而漏检。
+      {
+        path: 'Resources/runtime/cli/bin/dsh',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['headless', '{prompt}'],
+        probeArgs: ['--version'],
+        versionArgs: ['--version'],
+        helpArgs: ['headless', '--help'],
+      },
+      // 没有启动器时退回旧布局：用 App 包内的 Electron 当 node 跑 desk-host CLI。
+      {
+        path: 'Resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+        platforms: ['darwin'],
+        command: '{root}/MacOS/DeepSeek Harness',
+      },
+      {
+        path: 'Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+        platforms: ['darwin'],
+        command: '{root}/MacOS/DeepSeek Harness',
+      },
+      {
+        path: 'Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+        platforms: ['darwin'],
+        command: '{root}/MacOS/DeepSeek Harness',
+      },
+      // Windows / Linux 的通用布局。
       'resources/app/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
+      'resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
       'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js',
     ],
     // 借 Electron 的二进制当 node 用，避免再依赖一个外部运行时。
@@ -426,6 +489,18 @@ const detectCache = new Map();
  * 界面上那个「重新检测」会 clearDetectCache()，那条路径不受这里影响。
  */
 const DETECT_TTL_MS = 5 * 60_000;
+// 未找到 / 探测失败的负缓存只保留很短：冷启动时的一次超时或临时占用不该让界面
+// 「未安装 / 自检失败」钉住五分钟，过后再查一次能自愈。手动刷新仍立即清空。
+const NEGATIVE_TTL_MS = 15_000;
+const PROBE_TIMEOUT_MS = 3500;
+// 异步探测不阻塞事件循环，给 Electron 打包的 CLI（先加载整个 runtime 才打印版本）
+// 留足冷启动时间；同步探测仍用短超时，避免卡住主线程。
+const PROBE_TIMEOUT_ASYNC_MS = 8000;
+
+function freshEnough(cached, ok) {
+  const ttl = ok ? DETECT_TTL_MS : NEGATIVE_TTL_MS;
+  return Date.now() - cached.at < ttl;
+}
 
 /** Windows 的环境变量名大小写不敏感，这里按不敏感方式取值。 */
 function envValue(name) {
@@ -500,40 +575,82 @@ function versionedRoots(root) {
     .map((name) => path.join(dir, name));
 }
 
+/** 只取当前平台适用的安装根（字符串根对所有平台生效，`{path, platforms}` 按平台过滤）。 */
+function normalizedRoots(preset, platform) {
+  const out = [];
+  for (const item of Array.isArray(preset.installRoots) ? preset.installRoots : []) {
+    if (typeof item === 'string') {
+      const value = expandHome(item);
+      if (value) out.push(value);
+      continue;
+    }
+    if (!item || typeof item !== 'object') continue;
+    if (Array.isArray(item.platforms) && !item.platforms.includes(platform)) continue;
+    const value = expandHome(item.path || '');
+    if (value) out.push(value);
+  }
+  return [...new Set(out)];
+}
+
+/** 入口候选：字符串沿用预设的命令/参数，对象可覆盖本布局的 command/args/probeArgs 等。 */
+function candidateSpecs(preset, platform) {
+  const out = [];
+  for (const raw of preset.entryCandidates || []) {
+    const spec = typeof raw === 'string' ? { path: raw } : raw && typeof raw === 'object' ? raw : null;
+    if (!spec || typeof spec.path !== 'string') continue;
+    if (Array.isArray(spec.platforms) && !spec.platforms.includes(platform)) continue;
+    out.push(spec);
+  }
+  return out;
+}
+
 /** 把预设里的占位符换成真实路径；detectedByInstall=false 表示没找到安装。 */
-function materialize(preset) {
+function materialize(preset, platform = process.platform) {
   const templates = templatesOf(preset);
   if (!Array.isArray(preset.installRoots) || !preset.installRoots.length) {
     return { ...preset, ...templates };
   }
 
-  const roots = preset.installRoots.map(expandHome).filter(Boolean);
+  const roots = normalizedRoots(preset, platform);
   // 先平铺、再版本化：老构建和新构建都要能用，不能假设只有一个形态。
   const candidates = [];
   for (const root of roots) {
     candidates.push(root);
     candidates.push(...versionedRoots(root));
   }
+  const specs = candidateSpecs(preset, platform);
+  // 用户显式覆盖过的启动命令 / 参数必须继续生效；布局默认模板只补没被覆盖的字段。
+  const defaultCommand = typeof preset.baseCommand === 'string' ? preset.baseCommand : preset.command;
+  const defaultArgs = Array.isArray(preset.baseArgs) ? preset.baseArgs : preset.args;
+  const commandOverridden = preset.commandOverridden === true;
+  const argsOverridden = preset.argsOverridden === true;
 
   for (const root of candidates) {
-    for (const rel of preset.entryCandidates || []) {
-      const entry = path.join(root, ...String(rel).split('/'));
+    for (const spec of specs) {
+      const entry = path.join(root, ...spec.path.split('/'));
       if (!existsSync(entry)) continue;
       const fill = (text) =>
         String(text)
           .replace(/\{root\}/g, root)
           .replace(/\{entry\}/g, entry);
+      const layoutCommand = typeof spec.command === 'string' ? spec.command : defaultCommand;
+      const layoutArgs = Array.isArray(spec.args) ? spec.args : defaultArgs;
+      const layoutProbe = Array.isArray(spec.probeArgs) ? spec.probeArgs : preset.probeArgs;
+      const layoutVersion = Array.isArray(spec.versionArgs) ? spec.versionArgs : preset.versionArgs;
+      const layoutHelp = Array.isArray(spec.helpArgs) ? spec.helpArgs : preset.helpArgs;
       return {
         ...preset,
-        ...templates,
+        // 详情页展示与「恢复默认」用的是这套布局的原始模板，不混入用户覆盖后的值。
+        commandTemplate: typeof layoutCommand === 'string' ? layoutCommand : '',
+        argTemplate: Array.isArray(layoutArgs) ? [...layoutArgs] : [],
         resolvedRoot: root,
         resolvedEntry: entry,
-        command: fill(preset.command),
-        args: (preset.args || []).map(fill),
-        probeArgs: (preset.probeArgs || []).map(fill),
-        versionArgs: (preset.versionArgs || []).map(fill),
+        command: fill(commandOverridden ? preset.command : layoutCommand),
+        args: (argsOverridden ? preset.args : layoutArgs || []).map(fill),
+        probeArgs: (layoutProbe || []).map(fill),
+        versionArgs: (layoutVersion || []).map(fill),
         // 能力检测要跑的是 --help，不是 --version，占位符同样得填。
-        helpArgs: (preset.helpArgs || []).map(fill),
+        helpArgs: (layoutHelp || []).map(fill),
         auth: preset.auth
           ? { ...preset.auth, loginArgs: (preset.auth.loginArgs || []).map(fill) }
           : undefined,
@@ -649,27 +766,14 @@ function runOnce(command, args, { timeout = 3500, env = process.env } = {}) {
   });
 }
 
-/** 在 PATH 里定位可执行文件；只返回真实存在的路径。 */
-export function resolveCommand(command) {
-  const key = `cmd:${command}`;
-  const cached = detectCache.get(key);
-  // 和 probeVersion 一个道理：过期了也用旧值，刷新放到后台去跑。
-  // 这条路径被编排层直接调用，堵在这里就是堵住「开始跑」那一下。
-  if (cached) {
-    if (Date.now() - cached.at >= DETECT_TTL_MS) {
-      resolveCommandAsync(command).catch(() => {
-        /* 后台刷新失败就继续用旧值 */
-      });
-    }
-    return cached.value;
-  }
-
-  let resolved = null;
-  if (path.isAbsolute(command)) {
-    resolved = existsSync(command) ? command : null;
-  } else {
-    const finder = IS_WIN ? 'where' : 'which';
-    const result = spawnSync(finder, [command], {
+/** 同步解析命令：绝对路径查存在；POSIX 按补全后的搜索路径找，Windows 仍用 where。 */
+function resolveCommandNow(command) {
+  const raw = typeof command === 'string' ? command.trim() : '';
+  if (!raw) return null;
+  const wanted = expandHome(raw);
+  if (path.isAbsolute(wanted)) return existsSync(wanted) ? wanted : null;
+  if (IS_WIN) {
+    const result = spawnSync('where', [wanted], {
       encoding: 'utf8',
       timeout: 4000,
       windowsHide: true,
@@ -677,9 +781,47 @@ export function resolveCommand(command) {
     });
     if (result.status === 0) {
       const first = pickPath(result.stdout);
-      if (first && existsSync(first)) resolved = first;
+      if (first && existsSync(first)) return first;
     }
+    return null;
   }
+  // POSIX（尤其 macOS GUI）：不再依赖 `which`。GUI 进程继承的 PATH 只有系统
+  // 目录，`which` 会把 Homebrew / npm -g / nvm / volta 装的 CLI 全部漏掉；
+  // 这里改为扫描补全后的搜索路径（含常见用户目录、Node 版本管理器与登录 shell PATH）。
+  return findExecutable(wanted, { pathValue: searchPath() });
+}
+
+/** 异步解析命令：POSIX 与同步版共用文件系统扫描；Windows 的 where 走异步子进程。 */
+async function resolveCommandAsyncNow(command) {
+  if (!IS_WIN) return resolveCommandNow(command);
+  const raw = typeof command === 'string' ? command.trim() : '';
+  if (!raw) return null;
+  const wanted = expandHome(raw);
+  if (path.isAbsolute(wanted)) return existsSync(wanted) ? wanted : null;
+  const result = await runOnce('where', [wanted], { timeout: 4000 });
+  if (result.status === 0) {
+    const first = pickPath(result.stdout);
+    if (first && existsSync(first)) return first;
+  }
+  return null;
+}
+
+/** 在 PATH 里定位可执行文件；只返回真实存在的路径。 */
+export function resolveCommand(command) {
+  const key = `cmd:${command}`;
+  const cached = detectCache.get(key);
+  // 和 probeVersion 一个道理：过期了也先用旧值，刷新放到后台去跑。
+  // 这条路径被编排层直接调用，堵在这里就是堵住「开始跑」那一下。
+  if (cached) {
+    if (!freshEnough(cached, Boolean(cached.value))) {
+      resolveCommandAsync(command).catch(() => {
+        /* 后台刷新失败就继续用旧值 */
+      });
+    }
+    return cached.value;
+  }
+
+  const resolved = resolveCommandNow(command);
   detectCache.set(key, { at: Date.now(), value: resolved });
   return resolved;
 }
@@ -688,19 +830,9 @@ export function resolveCommand(command) {
 export async function resolveCommandAsync(command) {
   const key = `cmd:${command}`;
   const cached = detectCache.get(key);
-  if (cached && Date.now() - cached.at < DETECT_TTL_MS) return cached.value;
+  if (cached && freshEnough(cached, Boolean(cached.value))) return cached.value;
 
-  let resolved = null;
-  if (path.isAbsolute(command)) {
-    resolved = existsSync(command) ? command : null;
-  } else {
-    const finder = IS_WIN ? 'where' : 'which';
-    const result = await runOnce(finder, [command], { timeout: 4000 });
-    if (result.status === 0) {
-      const first = pickPath(result.stdout);
-      if (first && existsSync(first)) resolved = first;
-    }
-  }
+  const resolved = await resolveCommandAsyncNow(command);
   detectCache.set(key, { at: Date.now(), value: resolved });
   return resolved;
 }
@@ -718,7 +850,10 @@ function versionFrom(result) {
   return { version: version.slice(0, 80), ok: result.status === 0 };
 }
 
-const probeEnv = (env) => ({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env });
+// PATH 一并补全：npm 装的 CLI 是 `#!/usr/bin/env node` 脚本，子进程 PATH 缺 node
+// 目录时版本探测会直接失败（macOS GUI 的典型漏检原因）。
+const probeEnv = (env) =>
+  withSearchPath({ ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env });
 
 export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
   const key = versionKey(command, args, env);
@@ -726,7 +861,7 @@ export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
   // 过期了也先用旧值：版本号不是会在一秒内变的东西。让刷新在后台跑，
   // 前台的这条路径就永远不会为了「可能变了」去堵事件循环。
   if (cached) {
-    if (Date.now() - cached.at >= DETECT_TTL_MS) {
+    if (!freshEnough(cached, Boolean(cached.value?.ok))) {
       probeVersionAsync(command, { args, env }).catch(() => {
         /* 后台刷新失败就继续用旧值 */
       });
@@ -741,7 +876,7 @@ export function probeVersion(command, { args = ['--version'], env = {} } = {}) {
       // 3.5 秒够了：`--version` 是纯本地读取。跑满 8 秒的那种（Electron 打包的
       // CLI 会先把整个 runtime 引一遍）说明它根本不是在报版本，等下去也只是
       // 让首屏多卡 8 秒，然后照样拿不到版本号。
-      timeout: 3500,
+      timeout: PROBE_TIMEOUT_MS,
       windowsHide: true,
       shell: false,
       env: probeEnv(env),
@@ -761,12 +896,12 @@ const inFlightProbes = new Map();
 export function probeVersionAsync(command, { args = ['--version'], env = {} } = {}) {
   const key = versionKey(command, args, env);
   const cached = detectCache.get(key);
-  if (cached && Date.now() - cached.at < DETECT_TTL_MS) return Promise.resolve(cached.value);
+  if (cached && freshEnough(cached, Boolean(cached.value?.ok))) return Promise.resolve(cached.value);
 
   const pending = inFlightProbes.get(key);
   if (pending) return pending;
 
-  const task = runOnce(command, args, { timeout: 3500, env: probeEnv(env) })
+  const task = runOnce(command, args, { timeout: PROBE_TIMEOUT_ASYNC_MS, env: probeEnv(env) })
     .then((result) => {
       const value = versionFrom(result);
       detectCache.set(key, { at: Date.now(), value });
@@ -832,7 +967,9 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
   const started = Date.now();
   const result = await runOnce(command, args, {
     timeout,
-    env: runAsNodeEnv(command, harness.env || {}),
+    // 以前这里只传了 harness.env（没有 process.env/补全后的 PATH），绝对路径的
+    // CLI 能跑，但它调起的 node/子命令在 macOS GUI 下常找不到；与版本探测统一。
+    env: probeEnv(runAsNodeEnv(command, harness.env || {})),
   });
   const text = `${result.stdout || ''}\n${result.stderr || ''}`.slice(0, HELP_MAX_CHARS);
   const usage = /(?:^|\n)\s*(?:usage|用法)\s*[:：]/i.test(text);
@@ -969,10 +1106,14 @@ export function loginSpec(harness) {
 function probePlan(harness) {
   const prepared = materialize(harness);
   const unresolved = /\{(?:root|entry)\}/;
-  // 没找到安装目录时，预设自带的命令还带着占位符，探测没有意义。
+  // 没找到安装目录时，预设自带的命令或参数还带着占位符，探测没有意义。
+  // 必须同时看 args：WorkBuddy 预设的 command 是 process.execPath（永远存在），
+  // 占位符只在 args 的 `{entry}` 里。以前只看 command，macOS 上找不到
+  // WorkBuddy.app 时反而因为 icolink 自己的 exe 存在而把它误判成「已安装」。
   // 但用户可能已经把「启动命令」改成了真实路径，那种情况必须照常探测，
   // 否则他按提示改了路径，界面还是永远显示「未安装」。
-  if (prepared.detectedByInstall === false && unresolved.test(String(prepared.command || ''))) {
+  const execTemplate = [prepared.command, ...(Array.isArray(prepared.args) ? prepared.args : [])].join(' ');
+  if (prepared.detectedByInstall === false && unresolved.test(execTemplate)) {
     return { prepared, command: '' };
   }
 
@@ -1054,6 +1195,9 @@ export async function inspectHarnessAsync(harness, context = {}) {
 
 export function clearDetectCache() {
   detectCache.clear();
+  // 重新探测也重算搜索路径：用户可能刚装完 CLI / 改了 shell 配置，
+  // 不该被缓存的 PATH 挡到 TTL 过期。
+  clearSearchPathCache();
   // 用户点「重新检测」时，能力文本也必须重新读：CLI 刚升级过的场景下，
   // 只清版本缓存会让画像一直停在上一个版本上。
   helpCache.clear();

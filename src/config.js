@@ -741,6 +741,13 @@ export class ConfigStore {
         ...override,
         args: baseArgs,
         command: override.command || preset.command,
+        // 预设原始模板与覆盖标记：materialize() 按安装布局切换默认命令/参数时，
+        // 既要知道布局默认值（同一预设的不同入口可能用不同参数），也不能顶掉
+        // 用户显式保存过的启动命令 / 参数。
+        baseArgs: Array.isArray(preset.args) ? [...preset.args] : preset.args,
+        baseCommand: preset.command,
+        argsOverridden: Array.isArray(override.args),
+        commandOverridden: typeof override.command === 'string' && override.command.trim() !== '',
         promptTransport: override.promptTransport || preset.promptTransport || 'argv',
         // 每个 Harness 自己的一份授权；没有就是空数组，等于只继承系统白名单。
         envPassthrough: override.envPassthrough ?? preset.envPassthrough ?? [],

@@ -271,3 +271,153 @@ test('声明了 provider-overlay 的 Harness 必须有地址字段', () => {
     assert.ok(preset.baseUrlEnv, `${preset.id} 没有 baseUrlEnv，界面不会有地址输入框`);
   }
 });
+
+/* ── macOS 安装布局与漏检回归 ─────────────────────────────── */
+
+test('入口候选对象可覆盖本布局的 command/args/probeArgs/helpArgs，并填好占位符', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-mac-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entry = path.join(root, 'Resources', 'runtime', 'cli', 'bin', 'dsh');
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, '#!/bin/sh\n', 'utf8');
+  const preset = {
+    id: 'tmp',
+    command: '{root}/DeepSeek Harness.exe',
+    installRoots: [{ path: root, platforms: [process.platform] }],
+    entryCandidates: [
+      'resources/app/dsh/missing-cli.js',
+      {
+        path: 'Resources/runtime/cli/bin/dsh',
+        platforms: [process.platform],
+        command: '{entry}',
+        args: ['headless', '{prompt}'],
+        probeArgs: ['--version'],
+        versionArgs: ['--version'],
+        helpArgs: ['headless', '--help'],
+      },
+    ],
+    args: ['--expose-internals', '{entry}', 'headless', '--json', '{prompt}'],
+    probeArgs: ['--expose-internals', '{entry}', '--version'],
+  };
+  const result = inspectHarness(preset, {}, { probe: false });
+  assert.equal(result.detectedByInstall, true);
+  assert.equal(result.resolvedEntry, entry);
+  assert.equal(result.command, entry, '启动器布局的命令是入口脚本本身');
+  assert.deepEqual(result.args, ['headless', '{prompt}']);
+  assert.deepEqual(result.probeArgs, ['--version']);
+  assert.deepEqual(result.helpArgs, ['headless', '--help']);
+  assert.equal(result.commandTemplate, '{entry}');
+  assert.deepEqual(result.argTemplate, ['headless', '{prompt}']);
+});
+
+test('平台过滤：非当前平台的安装根与入口候选都不参与检测', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-plat-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entry = path.join(root, 'Resources', 'app', 'cli.js');
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, '#!/bin/sh\n', 'utf8');
+  const wrongRoot = inspectHarness(
+    {
+      id: 'tmp',
+      command: '{entry}',
+      installRoots: [{ path: root, platforms: ['__never__'] }],
+      entryCandidates: ['Resources/app/cli.js'],
+      args: ['{prompt}'],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(wrongRoot.detectedByInstall, false);
+  assert.equal(wrongRoot.detected, false);
+  const wrongEntry = inspectHarness(
+    {
+      id: 'tmp',
+      command: '{entry}',
+      installRoots: [root],
+      entryCandidates: [{ path: 'Resources/app/cli.js', platforms: ['__never__'] }],
+      args: ['{prompt}'],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(wrongEntry.detectedByInstall, false);
+  assert.equal(wrongEntry.detected, false);
+});
+
+test('用户显式覆盖的命令/参数优先于布局默认值，但模板仍是布局默认', (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'icolink-ovr-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const entry = path.join(root, 'Resources', 'runtime', 'cli', 'bin', 'dsh');
+  mkdirSync(path.dirname(entry), { recursive: true });
+  writeFileSync(entry, '#!/bin/sh\n', 'utf8');
+  const result = inspectHarness(
+    {
+      id: 'tmp',
+      command: 'custom-command',
+      baseCommand: '{root}/DeepSeek Harness.exe',
+      commandOverridden: true,
+      args: ['custom-arg', '{prompt}'],
+      baseArgs: ['headless', '{prompt}'],
+      argsOverridden: true,
+      installRoots: [root],
+      entryCandidates: [
+        {
+          path: 'Resources/runtime/cli/bin/dsh',
+          platforms: [process.platform],
+          command: '{entry}',
+          args: ['headless', '{prompt}'],
+        },
+      ],
+      probeArgs: ['--version'],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(result.command, 'custom-command');
+  assert.deepEqual(result.args, ['custom-arg', '{prompt}']);
+  assert.equal(result.commandTemplate, '{entry}', '模板保持布局默认，供恢复默认/展示');
+  assert.deepEqual(result.argTemplate, ['headless', '{prompt}']);
+});
+
+test('安装根缺失时，command=process.execPath 的预设（WorkBuddy 型）不能误判为已检测', () => {
+  const missingRoot = path.join(tmpdir(), 'icolink-no-such-install-dir');
+  const result = inspectHarness(
+    {
+      id: 'tmp',
+      command: process.execPath,
+      installRoots: [missingRoot],
+      entryCandidates: ['resources/app.asar.unpacked/cli/bin/codebuddy'],
+      args: ['{entry}', '--version'],
+      probeArgs: ['{entry}', '--version'],
+    },
+    {},
+    { probe: false },
+  );
+  assert.equal(result.detectedByInstall, false);
+  assert.equal(result.detected, false, 'args 里还留着 {entry}，不能因为宿主 exe 存在就算已安装');
+  assert.equal(result.probeOk, false);
+});
+
+test('内置预设声明了 macOS 的安装位置与入口', () => {
+  const wb = PRESETS.find((item) => item.id === 'workbuddy');
+  const wbRoots = wb.installRoots.map((item) => (typeof item === 'string' ? item : item.path));
+  assert.ok(wbRoots.includes('/Applications/WorkBuddy.app/Contents'));
+  assert.ok(wbRoots.includes('~/Applications/WorkBuddy.app/Contents'));
+  assert.ok(wbRoots.includes('/Applications/WorkBuddy AI.app/Contents'));
+  assert.ok(
+    wb.entryCandidates.some(
+      (item) =>
+        (typeof item === 'string' ? item : item.path) === 'Resources/app.asar.unpacked/cli/bin/codebuddy',
+    ),
+  );
+
+  const dsh = PRESETS.find((item) => item.id === 'dsh');
+  const dshRoots = dsh.installRoots.map((item) => (typeof item === 'string' ? item : item.path));
+  assert.ok(dshRoots.includes('/Applications/DeepSeek Harness.app/Contents'));
+  const launcher = dsh.entryCandidates.find(
+    (item) => typeof item === 'object' && item.path === 'Resources/runtime/cli/bin/dsh',
+  );
+  assert.ok(launcher, 'DSH 应通过 App 自带的 runtime/cli/bin/dsh 启动器检测 macOS 安装');
+  assert.equal(launcher.command, '{entry}');
+  assert.deepEqual(launcher.args, ['headless', '{prompt}']);
+});

@@ -10,6 +10,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 
 import { HIGH_PRIVILEGE_ENV, buildChildEnv, buildInvocation, executeHarness } from '../src/runner.js';
 
@@ -70,7 +71,20 @@ test('S-109 默认不继承 SSH_AUTH_SOCK 与 GIT_SSH_COMMAND', () => {
       assert.equal(env.GIT_SSH_COMMAND, undefined, 'GIT_SSH_COMMAND 是一段命令，默认不能给');
       // 基础变量要留着，而且留的必须是父进程那一份：子进程连 CLI 都找不到时，
       // 报错会是一句「spawn my-agent ENOENT」，看起来像配置错，其实是 PATH 丢了。
-      assert.equal(envValue(env, 'PATH'), envValue(process.env, 'PATH'), '基础变量仍应保留');
+      // POSIX 上会追加常见安装目录与登录 shell PATH（macOS GUI 漏检修复），
+      // 但父进程原有的 PATH 段必须原样排在最前面。
+      const parentPath = envValue(process.env, 'PATH') || '';
+      const childPath = envValue(env, 'PATH') || '';
+      if (process.platform === 'win32') {
+        assert.equal(childPath, parentPath, '基础变量仍应保留');
+      } else {
+        const parentSegments = parentPath ? parentPath.split(path.delimiter).filter(Boolean) : [];
+        assert.deepEqual(
+          childPath.split(path.delimiter).slice(0, parentSegments.length),
+          parentSegments,
+          '原 PATH 应原样保留在最前面',
+        );
+      }
     },
   );
 });
