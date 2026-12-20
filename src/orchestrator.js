@@ -1565,6 +1565,7 @@ export class Orchestrator {
       const timeoutMs = budgetForStep ? budgetForStep.stepTimeoutMs(baseTimeout) : baseTimeout;
       const subject = this.#effectiveHarness(harness, run);
       let stderrText = '';
+      let rawStderrSeen = false;
       // 放在**紧挨 spawn 之前**：排队/等槽位可能几分钟，在函数开头复核
       // 挡不住这段窗口。复核与 bwrap 挂载之间仍有毫秒级窗口（Node 没有
       // openat），但攻击者必须恰好卡在那个瞬间。
@@ -1601,10 +1602,16 @@ export class Orchestrator {
         limitsPolicy: this.limitPlans.get(runId) || null,
         // 授权时与 spawn 时可能不是同一个真实目录，启动前再核一次。
         cwdGuard: () => this.#assertRunCwd(runId),
+        onStderr: (text) => {
+          // 纯文本 Harness 保留脱敏后、展示过滤前的 stderr 给失败分类：
+          // 隐藏规则只影响展示，不能把鉴权/限流判断也一起吃掉。
+          rawStderrSeen = true;
+          stderrText = (stderrText + text).slice(-8000);
+        },
         onChunk: (text, stream) => {
           // 单独留一份 stderr：失败分类要用它。合并后的 output 可能是几万字
           // 正文，从里面猜报错会把「报告里提到 429」当成限流。
-          if (stream === 'err') stderrText = (stderrText + text).slice(-8000);
+          if (stream === 'err' && !rawStderrSeen) stderrText = (stderrText + text).slice(-8000);
           this.store.appendOutput(runId, step.id, text, stream);
           // 思考过程不进黑板：那是给人折叠看的推理，不是给其他参与者读的产出。
           if (stream !== 'think') this.board?.append(runId, step.id, text, stream);

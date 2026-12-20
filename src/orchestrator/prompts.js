@@ -129,13 +129,14 @@ function collapseDuplicateBody(text) {
 }
 
 /**
- * 汇总 / 圆桌判定前洗一份 Harness 原始输出。
+ * 汇总 / 圆桌判定前洗一份 Harness 输出。
  *
  * 只清理确定是协议噪声的部分：ANSI CSI 颜色码、Codex CLI 的启动头与提示词
  * 回显（取最后一条 `codex` 标记之后的最终回复）、围栏外的 `hook:` /
  * `tokens used` 状态行、行首 knowledge 提交块，以及整段重复打两遍的正文。
- * 普通代码围栏里的内容（包括 hook: 与 tokens used）原样保留。原始输出仍完整
- * 留在步骤记录里，这里只影响再喂给模型的文本与结论判定。
+ * 普通代码围栏里的内容（包括 hook: 与 tokens used）原样保留。plain 输出在
+ * 进入会话记录前已由展示过滤器去掉启动元数据，这里主要处理旧记录、结构化
+ * 解析器文本与兜底清洗；只影响再喂给模型的文本与结论判定。
  */
 export function cleanStepOutput(text) {
   let out = stripAnsi(String(text ?? '')).replace(/\r\n?/g, '\n');

@@ -6,6 +6,7 @@ import { BASE_ENV_NAMES, HOME_DATA_DIR, StreamRedactor, registerSecrets } from '
 import { expandHome, isWindowsShim } from './registry.js';
 import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
+import { createAnsiStripper, createOutputFilter } from './output-filter.js';
 import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
@@ -789,6 +790,7 @@ export function executeHarness({
   timeoutMs,
   signal,
   onChunk,
+  onStderr,
   onTool,
   secrets,
   extraEnv,
@@ -826,6 +828,16 @@ export function executeHarness({
     let invocation = null;
     let child;
     let parser = null;
+    // 纯文本 Harness 的展示过滤：CLI 启动横幅 / 会话参数 / 提示词回显 /
+    // 钩子状态不进正文。stdout 与 stderr 各用一个实例：行缓冲与状态不能跨流
+    // 共享，否则 stderr 的半截诊断会拼进 stdout 正文，流归属也会错。
+    // 结构化流（claude-json / dsh-json）的解析器本来就只投影正文，不过滤；
+    // 其余格式与 createStreamParser 同口径按 plain 处理。
+    // ANSI 清洗放在脱敏器之前：否则颜色码把密钥切两半时既躲过脱敏、又被
+    // 展示过滤器拼回连续明文。清洗器线性逐字符，不缓存转义尾巴。
+    const structured = harness.streamFormat === 'claude-json' || harness.streamFormat === 'dsh-json';
+    let ansiStrippers = null;
+    let displayFilters = null;
     // 本次调用各 Harness 回报的用量（token / 费用）。拿不到就是 null，
     // 不按字符数估一个数——统计与预算条把 null 当作「未知」。
     const usage = { tokens: null, costUsd: null, source: 'unknown', note: '' };
@@ -884,12 +896,32 @@ export function executeHarness({
 
     const env = buildChildEnv({ harness, extraEnv, secrets, passthrough: envPassthrough });
 
+    if (!structured) {
+      // 提示词回显要和实际输出走同一条预处理：脱敏之后两边才是同一份文本
+      // （含密钥的 prompt 回显会变成相同占位符），才能逐行精确匹配隐藏。
+      // 补一个换行再脱敏：输出侧的回显行带换行、走的是按整行 redactLine；
+      // 不补换行时 StreamRedactor 的 holdback 会把末尾 `Bearer <token>` 从
+      // 空格处切开，导致 prompt 与输出脱敏结果不一致。
+      const promptSource = String(prompt ?? '');
+      const promptWithNewline = promptSource.endsWith('\n') ? promptSource : `${promptSource}\n`;
+      const promptAnsi = createAnsiStripper();
+      const promptRedactor = new StreamRedactor();
+      const promptChunk = promptAnsi.push(promptWithNewline);
+      const promptText = promptRedactor.push(promptChunk) + promptRedactor.flush();
+      promptAnsi.flush();
+      ansiStrippers = { out: createAnsiStripper(), err: createAnsiStripper() };
+      displayFilters = {
+        out: createOutputFilter({ prompt: promptText, ansiStripped: true, channel: 'out' }),
+        err: createOutputFilter({ prompt: promptText, ansiStripped: true, channel: 'err' }),
+      };
+    }
+
     /**
      * 所有产出都从这里走。
      * - think：只进单独的 thinking 缓冲，不混入正文 output；
      * - 其它：进 output，越界后一律丢弃并收掉整棵进程树。
      */
-    const emit = (text, streamName) => {
+    const emitRaw = (text, streamName) => {
       if (!text) return;
       // 已经判定越界：后面的片段一律丢掉，也不用再重复收进程树。
       if (outputLimitKind) return;
@@ -917,6 +949,17 @@ export function executeHarness({
       onChunk?.(text, streamName);
     };
 
+    const emit = (text, streamName) => {
+      if (!text) return;
+      if (streamName === 'think' || !displayFilters) {
+        emitRaw(text, streamName);
+        return;
+      }
+      const filter = streamName === 'err' ? displayFilters.err : displayFilters.out;
+      const visible = filter.push(text);
+      if (visible) emitRaw(visible, streamName);
+    };
+
     /** 把解析器残余也放出去；解析器没建时按纯文本处理。只执行一次。 */
     const flushRest = () => {
       // close 与 error 可能先后到达，两边都会想收尾。清一次就够：第二次
@@ -934,8 +977,14 @@ export function executeHarness({
         } catch {
           tail = '';
         }
+        if (tail && ansiStrippers) tail = ansiStrippers[name].push(tail);
         if (tail) redactors[name].push(tail);
+        if (ansiStrippers) {
+          const ansiRest = ansiStrippers[name].flush();
+          if (ansiRest) redactors[name].push(ansiRest);
+        }
         const rest = redactors[name].flush();
+        if (name === 'err' && !structured && rest && typeof onStderr === 'function') onStderr(rest);
         const segments = [];
         if (name === 'err') {
           if (stderrParser) {
@@ -955,6 +1004,14 @@ export function executeHarness({
         // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
         // 继续进 store / 黑板 / SSE。
         for (const segment of segments) emit(segment.text, segment.stream);
+      }
+      // 展示过滤器的滞留尾行也要在 close 的成败判定之前冲出来（否则最后
+      // 一行没有换行符时会被误判成空输出）；按各自来源流发出。
+      if (displayFilters) {
+        for (const name of ['out', 'err']) {
+          const tail = displayFilters[name].flush();
+          if (tail) emitRaw(tail, name);
+        }
       }
     };
 
@@ -1250,8 +1307,12 @@ export function executeHarness({
         terminate(`原始输出超过 ${Math.round(MAX_RAW_TOTAL_BYTES / 1024 / 1024)} MB 上限`);
         return;
       }
-      const safe = redactors[streamName].push(decoders[streamName].write(buffer));
+      let decoded = decoders[streamName].write(buffer);
+      if (ansiStrippers) decoded = ansiStrippers[streamName].push(decoded);
+      const safe = redactors[streamName].push(decoded);
       if (!safe) return;
+      // 失败分类用的 stderr 副本：脱敏后、展示过滤前，诊断不会被隐藏规则吃掉。
+      if (streamName === 'err' && !structured && typeof onStderr === 'function') onStderr(safe);
       lastDataAt = Date.now();
       armIdle();
       if (streamName === 'err') {
