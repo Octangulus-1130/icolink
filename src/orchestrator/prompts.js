@@ -6,7 +6,7 @@
  * 独立断言。执行生命周期、并发槽位与协作策略仍留在 orchestrator.js。
  */
 
-import { CAPABILITY_KEYS } from '../capabilities.js';
+import { CAPABILITY_KEYS, stripAnsi } from '../capabilities.js';
 import { summarizeText } from '../context-budget.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from '../task-graph/schema.js';
 
@@ -44,6 +44,111 @@ function tail(text, limit) {
   return value.length > limit ? `…（前文省略）\n${value.slice(-limit)}` : value;
 }
 
+const CODEX_BANNER = /^(?:Reading additional input from stdin\.\.\.\r?\n)?OpenAI Codex v[^\n]*\r?\n/;
+
+/**
+ * 识别一行是不是围栏代码块的开始 / 结束标记。
+ * 只把「行首（可带缩进）的三个及以上反引号 / 波浪号」当围栏：正文里行内提及
+ * （例如提示词里的「```knowledge 代码块」）不算，否则会把后面的正文整段吞掉。
+ */
+function fenceOf(line) {
+  const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return null;
+  return { marker: match[1][0], length: match[1].length, info: match[2].trim() };
+}
+
+/**
+ * 逐行扫描输出：跳过 knowledge 提交块，其余代码围栏原样保留。
+ *
+ * 用线性逐行扫描而不是跨行正则：畸形输出里出现未闭合的围栏时，贪婪行匹配 +
+ * 惰性跨行匹配会退化成 O(n²)（2 MB 输出能卡住事件循环几十秒）；围栏状态也让
+ * 「代码块里的 hook: / tokens used」不会被当成 CLI 状态行误删。
+ */
+function scanLines(text, { meta = false } = {}) {
+  const kept = [];
+  let fence = null;
+  let skipNumber = false;
+  for (const line of String(text ?? '').split('\n')) {
+    const info = fenceOf(line);
+    if (fence) {
+      const closed = info && info.info === '' && info.marker === fence.marker && info.length >= fence.length;
+      if (closed) {
+        if (fence.kind === 'other') kept.push(line);
+        fence = null;
+        continue;
+      }
+      if (fence.kind === 'other') kept.push(line);
+      continue;
+    }
+    if (info) {
+      const kind = /^knowledge\b/i.test(info.info) ? 'knowledge' : 'other';
+      // 单行写完的 knowledge 块（开闭围栏同一行）只跳过这一行，不吞掉后续正文。
+      if (kind === 'knowledge' && info.info.includes(info.marker.repeat(info.length))) continue;
+      fence = { marker: info.marker, length: info.length, kind };
+      if (kind === 'other') kept.push(line);
+      continue;
+    }
+    if (!meta) {
+      kept.push(line);
+      continue;
+    }
+    if (skipNumber) {
+      skipNumber = false;
+      if (/^\s*[\d,]+\s*$/.test(line)) continue;
+    }
+    if (/^\s*hook:\s/i.test(line)) continue;
+    if (/^\s*tokens used\s*$/i.test(line)) {
+      skipNumber = true;
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+/** 去掉 Agent 回传的 ```knowledge 代码块（含写到一半没闭合的末尾围栏）。 */
+export function stripKnowledgeBlocks(text) {
+  return scanLines(String(text ?? '').replace(/\r\n?/g, '\n'));
+}
+
+/** 整段重复打两遍的正文（Codex 等 CLI 会把最终回复输出两次）只留一份。 */
+function collapseDuplicateBody(text) {
+  const value = text.trim();
+  if (value.length < 200) return value;
+  const probe = value.slice(0, 64);
+  let at = value.indexOf(probe, probe.length);
+  let attempts = 0;
+  while (at !== -1 && attempts < 8) {
+    attempts += 1;
+    const first = value.slice(0, at).trim();
+    const second = value.slice(at).trim();
+    if (first && first === second) return first;
+    at = value.indexOf(probe, at + 1);
+  }
+  return value;
+}
+
+/**
+ * 汇总 / 圆桌判定前洗一份 Harness 原始输出。
+ *
+ * 只清理确定是协议噪声的部分：ANSI CSI 颜色码、Codex CLI 的启动头与提示词
+ * 回显（取最后一条 `codex` 标记之后的最终回复）、围栏外的 `hook:` /
+ * `tokens used` 状态行、行首 knowledge 提交块，以及整段重复打两遍的正文。
+ * 普通代码围栏里的内容（包括 hook: 与 tokens used）原样保留。原始输出仍完整
+ * 留在步骤记录里，这里只影响再喂给模型的文本与结论判定。
+ */
+export function cleanStepOutput(text) {
+  let out = stripAnsi(String(text ?? '')).replace(/\r\n?/g, '\n');
+  const trimmed = out.trimStart();
+  if (CODEX_BANNER.test(trimmed)) {
+    const marker = '\ncodex\n';
+    const at = trimmed.lastIndexOf(marker);
+    if (at !== -1) out = trimmed.slice(at + marker.length);
+  }
+  out = scanLines(out, { meta: true });
+  return collapseDuplicateBody(out.replace(/\n{3,}/g, '\n\n'));
+}
+
 export function relayPrompt(task, previousName, previous) {
   const taskText = String(task ?? '');
   const previousLimit = Math.max(800, Math.min(RELAY_TAIL, STRATEGY_PROMPT_CAP - taskText.length - 700));
@@ -77,7 +182,8 @@ export function roundtablePrompt(task, round, others, silent = [], digest = '') 
   // `digest` 由调用方按上下文预算组装好（O-211）：去重、摘要、按 Harness 的
   // 输入预算裁剪都在那边完成。没有传时才退回旧的「各截 3000 字拼起来」。
   const digests =
-    digest || others.map((item) => `【${item.name}】\n${tail(item.output, DIGEST_TAIL)}`).join('\n\n');
+    digest ||
+    others.map((item) => `【${item.name}】\n${tail(cleanStepOutput(item.output), DIGEST_TAIL)}`).join('\n\n');
   const silentNames = [...new Set((silent || []).filter(Boolean))];
   const silentLine = silentNames.length
     ? `上一轮没有产出的是：${silentNames.join('、')}（超时或失败）。不要替他们发言，名单之外也没有其他参与者。`
@@ -99,7 +205,7 @@ export function roundtablePrompt(task, round, others, silent = [], digest = '') 
       '请按三步回应，不要写成完整报告：',
       '1. 逐个点名表态：同意，或者有异议（有异议必须给出依据，不许只说“我觉得”）。',
       '2. 补充他们都没提到、但会影响结论的信息。',
-      '3. 最后单独一行写结论标记：还有分歧就写 [待议] 并说明差什么；认为可以定稿就写 [共识]。',
+      '3. 最后单独一行写结论标记（如果还要附 knowledge 代码块，就写在标记前面）：还有分歧就写 [待议] 并说明差什么；认为可以定稿就写 [共识]。',
       '不要客套，不要重复别人已经说清的内容。',
     ].join('\n'),
     { limit: STRATEGY_PROMPT_CAP },
@@ -120,7 +226,9 @@ const VERDICT_CODES = new Set(['CONSENSUS', 'DISAGREEMENT', 'INCOMPLETE', 'INVAL
  * [共识] / [待议] 标记。两者都没有时为 INCOMPLETE。
  */
 export function roundtableVerdict(text) {
-  const lines = String(text ?? '')
+  // 模型常把 knowledge 提交块放在最后（旧提示词就是这么教的），也可能带
+  // ANSI 颜色、hook / tokens used 之类的 CLI 噪声；先洗掉再读最后一行。
+  const lines = cleanStepOutput(text)
     .replace(/【共识】/g, '[共识]')
     .replace(/【待议】/g, '[待议]')
     .split(/\r?\n/)
@@ -284,7 +392,7 @@ export function synthPrompt(task, results, { sources = [], materials = [] } = {}
   // 否则最终答案是一段无法回溯的散文（O-212 第 4、5 条）。
   const idOf = new Map((sources || []).map((item) => [item.harnessId, item.id]));
   for (const item of results) {
-    const body = tail(item.output, Math.min(SYNTH_TAIL, budget));
+    const body = tail(cleanStepOutput(item.output), Math.min(SYNTH_TAIL, budget));
     if (!body) continue;
     budget -= body.length;
     const tag = item.taskId || idOf.get(item.harnessId) || '';
@@ -682,10 +790,12 @@ export function collabBrief({
  * 抽成纯函数是因为这个判断只有一处调用，却影响每一条注入给 Agent 的文本 ——
  * 埋在私有方法里就没人能断言它。
  */
-export function rosterOf(run) {
+export function rosterOf(run, { preset = false } = {}) {
   const all = Array.isArray(run?.harnessIds) ? run.harnessIds : [];
-  // 只有真的有多个人时第 1 个才是「主管」；主管单独跑的时候它就是唯一的执行者。
-  const leadId = run?.mode === 'lead' && all.length > 1 ? all[0] : '';
+  // 只有真的有多个人、且不是「按现成任务图执行」时第 1 个才是主管：带 graph
+  // 的模板 / 工作流运行 mode 也会归一成 lead，但 #lead 的 preset 分支让全员
+  // 执行（没有拆解那一步），不能把第 1 个人从执行者里摘掉。
+  const leadId = !preset && run?.mode === 'lead' && all.length > 1 ? all[0] : '';
   const executors = leadId ? all.slice(1) : all;
   return { total: executors.length, leadId, executors };
 }

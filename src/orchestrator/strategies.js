@@ -12,6 +12,7 @@
 import { buildTaskContext, resolveContextBudget } from '../context-budget.js';
 import {
   STRATEGY_PROMPT_CAP,
+  cleanStepOutput,
   relayPrompt,
   relaySlots,
   roundtablePrompt,
@@ -134,21 +135,13 @@ export async function runRoundtable({
                 upstream: others.map((item) => ({
                   id: item.harnessId,
                   title: item.name,
-                  output: item.output,
+                  output: cleanStepOutput(item.output),
                   artifacts: item.artifacts || [],
                 })),
                 budgetChars: Math.min(roundBudget.chars, digestRoom),
               });
         const stepPrompt =
-          round === 1
-            ? prompt
-            : roundtablePrompt(
-                prompt,
-                round,
-                others,
-                silent,
-                roundCtx.text ? `其他人上一轮的发言：\n${roundCtx.text}` : '',
-              );
+          round === 1 ? prompt : roundtablePrompt(prompt, round, others, silent, roundCtx.text || '');
         return runStep(harness, {
           prompt: stepPrompt,
           round,

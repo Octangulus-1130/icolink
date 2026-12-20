@@ -403,12 +403,26 @@ export class Board {
       console.warn(`[icolink] 黑板不可用：${error?.message || '目录校验失败'}`);
       return null;
     }
+    const listed = Array.isArray(meta.participants)
+      ? meta.participants
+          .map((item) => (typeof item === 'string' ? { name: item } : item || {}))
+          .map((item) => ({
+            harnessId: String(item.harnessId ?? item.id ?? ''),
+            name: redact(String(item.name || item.harnessId || item.id || '')),
+          }))
+          .filter((item) => item.name)
+      : [];
+    // 空名单视同未提供，让 preamble 回落到已登记条目（旧调用方的兜底口径）。
+    const participants = listed.length ? listed : null;
     const state = {
       runId,
       dir: realDir,
       // 指令原文可能带着用户粘进来的密钥。会话记录那侧在 store 里脱敏过，
       // 黑板是第二处落盘点，必须在入口就抹掉，不能指望调用方记得先处理。
       meta: { prompt: redact(meta.prompt || ''), cwd: meta.cwd || '' },
+      // 整轮参与者名单（开跑前一次给全）。preamble 用它而不是「已登记条目」，
+      // 否则并发启动时先到者只会看到先登记的几个人（见 preamble 注释）。
+      participants,
       entries: new Map(),
       pending: new Map(),
       dirty: false,
@@ -422,7 +436,7 @@ export class Board {
     return realDir;
   }
 
-  /** 参与者一确定就登记，这样先启动的 Agent 也能看到还没说话的同伴。 */
+  /** 登记一个参与者卡片；整轮名单已在 open 时给全，这里只负责黑板条目。 */
   declare(runId, step) {
     const state = this.#state(runId);
     if (!state || !step?.id) return null;
@@ -607,8 +621,13 @@ export class Board {
   }
 
   /**
-   * 给 Agent 看的开场说明。这里只负责把在场的人凑出来，措辞的来由见 preambleText ——
-   * 那里写着为什么不能给路径、为什么不能用陈述句说「别人的结论已经给了」。
+   * 给 Agent 看的开场说明。措辞的来由见 preambleText —— 那里写着为什么不能
+   * 给路径、为什么不能用陈述句说「别人的结论已经给了」。
+   *
+   * 名单优先用 open 时一次给全的 participants：并发广播 / 圆桌第 1 轮 / 接力
+   * 每一步都可能在其他同伴 declare 之前就拼好前言，按「已登记条目」反推会让
+   * 先到者看到残缺人数（实测 1/2/3/4 人各不相同，与协作前言自相矛盾）。没有
+   * 传入名单的旧调用方仍按已登记条目兜底。
    */
   preamble(runId, step) {
     const state = this.#state(runId);
@@ -617,9 +636,12 @@ export class Board {
     // 给同一个 harness 生成新的 step。按 step 比会把「你」列进「同时参与的还有」。
     // 拿不到 harnessId 时才退回比 step，至少不会把所有人当同伴。
     const selfId = String(step.harnessId || '');
-    const peers = [...state.entries.values()]
-      .filter((item) => (selfId ? item.harnessId !== selfId : item.stepId !== step.id))
-      .map((item) => item.name);
+    const peers =
+      selfId && Array.isArray(state.participants)
+        ? state.participants.filter((item) => item.harnessId !== selfId).map((item) => item.name)
+        : [...state.entries.values()]
+            .filter((item) => (selfId ? item.harnessId !== selfId : item.stepId !== step.id))
+            .map((item) => item.name);
     return preambleText(peers);
   }
 

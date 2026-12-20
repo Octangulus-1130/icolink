@@ -139,6 +139,33 @@ test('圆桌第 2 轮：同一个 harness 的新 step 不该把自己列成同�
   assert.match(text, /参与者共 2 人：你、乙/);
 });
 
+test('Board#preamble 用 open 时给全的名单：未 declare 的同伴也要点名', (t) => {
+  const { board } = tempBoard(t);
+  const runId = 'run_testu01';
+  board.open(runId, {
+    prompt: '任务',
+    cwd: os.tmpdir(),
+    participants: [
+      { harnessId: 'a', name: '甲' },
+      { harnessId: 'b', name: '乙' },
+      { harnessId: 'c', name: '丙' },
+    ],
+  });
+  // 并发步骤里其他同伴还没来得及 declare：不能按已登记条目把人漏掉。
+  board.declare(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+  const first = board.preamble(runId, { id: 'step_a1', harnessId: 'a', name: '甲' });
+  assert.match(first, /参与者共 3 人：你、乙、丙/);
+  assert.doesNotMatch(first, /目前只有你一个参与者/);
+
+  board.declare(runId, { id: 'step_b1', harnessId: 'b', name: '乙' });
+  const second = board.preamble(runId, { id: 'step_b1', harnessId: 'b', name: '乙' });
+  assert.match(second, /参与者共 3 人：你、甲、丙/);
+
+  // 圆桌第 2 轮 / 主管子任务：同一个 harness 换新 step 仍不把自己列成同伴。
+  const again = board.preamble(runId, { id: 'step_a2', harnessId: 'a', name: '甲', round: 2 });
+  assert.match(again, /参与者共 3 人：你、乙、丙/);
+});
+
 /* ── S-113：黑板目录的读取与写入边界 ───────────────────
  *
  * 黑板是「各 Agent 原始输出」的落盘点，同时也从磁盘读回来给面板看。

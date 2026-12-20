@@ -231,6 +231,9 @@ export class Orchestrator {
     // 任务图的最终判定（O-207）：run.steps 只看得到「执行成功」，看不到
     // 「复核没过」。这份结论单独记，收尾判定时才不会把未过审的运行报成完成。
     this.graphOutcomes = new Map();
+    // 每次运行的执行者名单（rosterOf 的结果，含「是否按现成任务图执行」口径）。
+    // 黑板名单与 #collabBrief 共用这一份，避免同一条 prompt 里出现两个人数。
+    this.runRosters = new Map();
   }
 
   #effectiveHarness(harness, run) {
@@ -367,7 +370,18 @@ export class Orchestrator {
       this.knowledge.delete(oldest);
     }
 
-    if (this.board) this.board.open(run.id, { prompt, cwd });
+    // 黑板名单在开跑前一次给全：并发广播 / 圆桌第 1 轮 / 接力每一步都该看到
+    // 同一份完整名单，不能按「当时已登记的条目」反推（见 Board#preamble）。
+    // 主管规划模式不含主管；带 graph 的模板 / 工作流让全员执行，不摘第一个人。
+    const roster = rosterOf(run, { preset: Boolean(graph) });
+    if (this.board) {
+      const names = new Map(effective.map((item) => [item.id, item.name]));
+      const participants = roster.executors.map((id) => ({
+        harnessId: id,
+        name: names.get(id) || this.config.findHarness?.(id)?.name || id,
+      }));
+      this.board.open(run.id, { prompt, cwd, participants });
+    }
 
     // A-408：材料清单落进运行记录（去掉正文，只留引用与结论）。
     // 放在 createRun 之后单独 update：createRun 的字段表是固定的，往里塞新键
@@ -395,6 +409,9 @@ export class Orchestrator {
     // 仍只保留本轮用户消息（标题、侧栏与总览都按它概括），历史只在发给
     // Harness 的指令里出现——两者混在一起会让每轮的「问题」变成整段记录。
     const taskPrompt = composeTaskPrompt({ thread, prompt, promptSections });
+    // #runStep / #collabBrief 只拿得到 runId；挂上与黑板名单同一份编制结论，
+    // 由 #releaseRunResources 在运行结束时释放。
+    this.runRosters.set(run.id, roster);
     this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
@@ -1295,6 +1312,7 @@ export class Orchestrator {
     this.materialPrompts.delete(runId);
     this.materialsByRun.delete(runId);
     this.crossProjectChecks.delete(runId);
+    this.runRosters.delete(runId);
   }
 
   /**
@@ -1345,7 +1363,7 @@ export class Orchestrator {
   /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */
   #collabBrief({ run, harness, role, round, label, isLast, hasPeerOutput }) {
     if (!Array.isArray(run?.harnessIds) || run.harnessIds.length < 2) return '';
-    const { total, leadId, executors } = rosterOf(run);
+    const { total, leadId, executors } = this.runRosters.get(run?.id) || rosterOf(run);
     return collabBrief({
       total,
       // 自定义 Harness 不校验名称唯一，两个同名的会读成「另有 Foo、Foo」。
@@ -1457,7 +1475,8 @@ export class Orchestrator {
       };
     }
 
-    // 先登记再执行：晚启动的 Agent 也能在黑板里看到先到者的文件。
+    // 先登记再执行：黑板卡片立刻出现。整轮名单已在 open 时给全，preamble
+    // 不再依赖登记顺序。
     this.board?.declare(runId, step);
     const preamble = this.board?.preamble(runId, step) || '';
     // 顺序是「协作语境 → 可用材料 → 具体任务」：先给身份和写法，
@@ -1891,7 +1910,7 @@ export class Orchestrator {
     if (!brief && !shared) return '';
     const hint = [
       '## 结构化知识',
-      '需要留下可复用的信息时，在回复末尾加一个 ```knowledge 代码块，一行一条：',
+      '需要留下可复用的信息时，在回复最后附一个 ```knowledge 代码块（若本轮要求写结论标记，标记单独一行放在代码块之后），一行一条：',
       '{"type":"fact|conclusion|question|failure|suggestion","content":"一句话说清"}',
       '引用已有条目写 @knowledge-001。',
     ].join('\n');

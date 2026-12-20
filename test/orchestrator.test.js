@@ -38,6 +38,9 @@ import {
 } from '../src/orchestrator.js';
 import { Store, publicRun } from '../src/store.js';
 import { CheckpointStore } from '../src/recovery.js';
+import { Board } from '../src/board.js';
+import { waitForAclPins } from '../src/acl.js';
+import { cleanStepOutput, synthPrompt } from '../src/orchestrator/prompts.js';
 
 test('单人运行不注入协作上下文', () => {
   assert.equal(collabBrief({ total: 1, mode: 'broadcast' }), '');
@@ -188,6 +191,17 @@ test('非主管模式下第 1 个人也是执行者，不能被摘掉', () => {
   const roster = rosterOf({ mode: 'broadcast', harnessIds: ['A', 'B', 'C'] });
   assert.equal(roster.leadId, '');
   assert.equal(roster.total, 3);
+});
+
+test('带显式任务图的 lead 运行全员都是执行者，不摘掉第一个人', () => {
+  const two = rosterOf({ mode: 'lead', harnessIds: ['A', 'B'] }, { preset: true });
+  assert.equal(two.leadId, '');
+  assert.equal(two.total, 2);
+  assert.deepEqual(two.executors, ['A', 'B']);
+  const three = rosterOf({ mode: 'lead', harnessIds: ['A', 'B', 'C'] }, { preset: true });
+  assert.equal(three.leadId, '');
+  assert.equal(three.total, 3);
+  assert.deepEqual(three.executors, ['A', 'B', 'C']);
 });
 
 test('主管模式下只剩一个执行者，仍然要告诉它自己在协作里', () => {
@@ -718,6 +732,30 @@ test('F-102：标记不在行尾、或行尾标记被否定时都不算共识', 
 test('F-102：支持最后一行是结构化 JSON', () => {
   assert.equal(roundtableVerdict('说明\n{"status":"CONSENSUS"}'), 'CONSENSUS');
   assert.equal(roundtableVerdict('{"status":"REQUEST_CHANGES"}'), 'INCOMPLETE');
+});
+
+test('F-102：末尾跟 knowledge 代码块或 CLI 噪声时仍按结论标记判定', () => {
+  const knowledge = '\n\n```knowledge\n{"type":"fact","content":"x"}\n```';
+  assert.equal(roundtableVerdict(`同意，就这样。\n[共识]${knowledge}`), 'CONSENSUS');
+  assert.equal(roundtableVerdict(`还有分歧\n[待议]${knowledge}\n`), 'DISAGREEMENT');
+  // 知识块写在标记之后（旧提示词顺序）也能认出标记。
+  assert.equal(
+    roundtableVerdict('同意\n```knowledge\n{"type":"fact","content":"x"}\n```\n[共识]'),
+    'CONSENSUS',
+  );
+  // 未闭合的末尾 knowledge 围栏不能把前面的标记一起吞掉（含无换行 / 同行内容）。
+  assert.equal(roundtableVerdict('同意\n[共识]\n```knowledge\n{"type":"fact"'), 'CONSENSUS');
+  assert.equal(roundtableVerdict('同意\n[共识]\n```knowledge'), 'CONSENSUS');
+  assert.equal(roundtableVerdict('同意\n[共识]\n```knowledge {"type":"fact"}'), 'CONSENSUS');
+  // 单行写完的 knowledge 块只跳过这一行，不能把后面的标记吞掉。
+  assert.equal(roundtableVerdict('同意\n```knowledge {"type":"fact"} ```\n[共识]'), 'CONSENSUS');
+  // 正文行内提到围栏字样（不是行首围栏）不能被当成 knowledge 块删掉。
+  const inline = '按约定应使用 ```knowledge 代码块记录事实。\n我的结论是可以定稿。\n[共识]';
+  assert.equal(roundtableVerdict(inline), 'CONSENSUS');
+  assert.match(cleanStepOutput(inline), /我的结论是可以定稿/);
+  // ANSI 颜色、hook 状态行与 tokens used 不应遮住最后一行标记。
+  const noisy = '\u001b[32m同意\u001b[0m\n[共识]\nhook: Stop\nhook: Stop Completed\ntokens used\n10,370\n';
+  assert.equal(roundtableVerdict(noisy), 'CONSENSUS');
 });
 
 test('F-102：有人跑空时不算全员共识，必须跑满轮次', async (t) => {
@@ -2049,6 +2087,7 @@ test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t
     assert.match(item.prompt, /中间省略 \d+ 字/, '上一轮的长发言要被摘要');
     assert.match(item.prompt, /开头结论/);
     assert.match(item.prompt, /结尾风险/, '结尾结论不能被砍掉');
+    assert.equal((item.prompt.match(/其他人上一轮的发言：/g) || []).length, 1, '上一轮发言标题只应出现一次');
   }
   const withContext = publicRun(done).steps.filter((step) => step.context);
   assert.ok(withContext.length >= 2, '压缩行为要记在步骤上');
@@ -2913,4 +2952,257 @@ test('派活：未检测到的 Harness（即便来自扫描）以 harness_missin
     () => orchestrator.start({ prompt: '做点事', harnessIds: ['wb'], mode: 'broadcast', cwd: roots[0] }),
     (error) => error.code === 'harness_missing' && /没有安装/.test(error.message),
   );
+});
+
+/* ── 黑板名单一次给全 / 汇总输出清洗 ─────────────────────── */
+
+function testBoard(t) {
+  const root = path.join(os.tmpdir(), `icolink-orch-board-${randomUUID()}`);
+  const board = new Board({ root });
+  t.after(async () => {
+    await waitForAclPins();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  });
+  return board;
+}
+
+function boardRosterLine(prompt) {
+  return /参与者共 \d+ 人：[^\n]+/.exec(String(prompt || ''))?.[0] || '';
+}
+
+test('黑板名单：并发广播的每个人都看到完整 4 人，不再按 declare 顺序残缺', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const board = testBoard(t);
+  const harnesses = [
+    makeHarness('a', '甲'),
+    makeHarness('b', '乙'),
+    makeHarness('c', '丙'),
+    makeHarness('d', '丁'),
+  ];
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots, { maxConcurrent: 4 }),
+    board,
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      return okStep(harness);
+    },
+  });
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b', 'c', 'd'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(prompts.length, 4);
+  for (const item of prompts) {
+    const self = harnesses.find((harness) => harness.id === item.id);
+    const line = boardRosterLine(item.prompt);
+    assert.match(line, /^参与者共 4 人：你、/, `${self.name} 应看到完整名单，实际：${line}`);
+    for (const other of harnesses) {
+      if (other.id === item.id) continue;
+      assert.ok(line.includes(other.name), `${self.name} 的名单缺少 ${other.name}：${line}`);
+    }
+    assert.ok(!line.includes(self.name), `${self.name} 不应被列进自己的同伴名单：${line}`);
+    assert.doesNotMatch(item.prompt, /目前只有你一个参与者/);
+    assert.match(item.prompt, /标记单独一行放在代码块之后/, '知识提交约定要写明与结论标记的先后顺序');
+  }
+});
+
+test('黑板名单：带显式任务图的运行全员执行，不把第一个人摘成「主管」', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const board = testBoard(t);
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙'), makeHarness('c', '丙')];
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots, { maxConcurrent: 3 }),
+    board,
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      return okStep(harness);
+    },
+  });
+  const started = await orchestrator.start({
+    prompt: '按模板执行',
+    harnessIds: ['a', 'b', 'c'],
+    graph: {
+      tasks: [
+        { id: 't1', title: '一', description: '任务一', assignedHarness: 'a' },
+        { id: 't2', title: '二', description: '任务二', assignedHarness: 'b' },
+        { id: 't3', title: '三', description: '任务三', assignedHarness: 'c' },
+      ],
+    },
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(prompts.length, 3);
+  for (const item of prompts) {
+    const self = harnesses.find((harness) => harness.id === item.id);
+    const line = boardRosterLine(item.prompt);
+    assert.match(line, /^参与者共 3 人：你、/, `${self.name} 应看到完整 3 人名单：${line}`);
+    for (const other of harnesses) {
+      if (other.id === item.id) continue;
+      assert.ok(line.includes(other.name), `${self.name} 的名单缺少 ${other.name}：${line}`);
+    }
+    assert.ok(!line.includes(self.name), `${self.name} 不应被列进自己的同伴名单：${line}`);
+    assert.match(item.prompt, /3 个 Agent/, '协作前言与黑板名单人数要一致');
+  }
+});
+
+test('黑板名单：接力的第一棒也看到全部参与者，不因尚未登记说只有自己', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const board = testBoard(t);
+  const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙'), makeHarness('c', '丙')];
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots, { maxConcurrent: 2 }),
+    board,
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      return okStep(harness);
+    },
+  });
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a', 'b', 'c'],
+    mode: 'relay',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  assert.equal(prompts.length, 3);
+  for (const item of prompts) {
+    const line = boardRosterLine(item.prompt);
+    assert.match(line, /^参与者共 3 人：你、/, `接力每一步都应看到 3 人：${line}`);
+  }
+  assert.doesNotMatch(prompts[0].prompt, /目前只有你一个参与者/);
+});
+
+test('黑板名单：主管模式 worker 只看到执行者，主管看到全员', async (t) => {
+  const store = tempStore(t);
+  const roots = [os.tmpdir()];
+  const board = testBoard(t);
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
+  const prompts = [];
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots, { maxConcurrent: 2 }),
+    board,
+    execute: async ({ harness, prompt }) => {
+      prompts.push({ id: harness.id, prompt });
+      if (harness.id === 'lead' && prompt.includes('只负责拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [
+              { id: 't1', description: '任务一', assignedHarness: 'a' },
+              { id: 't2', description: '任务二', assignedHarness: 'b' },
+            ],
+          }),
+        };
+      }
+      return okStep(harness);
+    },
+  });
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a', 'b'],
+    mode: 'lead',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  const done = await waitRun(store, started.id);
+  assert.equal(done.state, 'COMPLETED');
+  const leadPrompt = prompts.find((item) => item.id === 'lead')?.prompt || '';
+  assert.match(boardRosterLine(leadPrompt), /^参与者共 3 人：你、甲、乙/);
+  for (const [id, peer] of [
+    ['a', '乙'],
+    ['b', '甲'],
+  ]) {
+    const prompt = prompts.find((item) => item.id === id)?.prompt || '';
+    const line = boardRosterLine(prompt);
+    assert.equal(line, `参与者共 2 人：你、${peer}。名单之外没有其他参与者。`);
+    assert.ok(!line.includes('主管'), '主管不算执行者，不该出现在 worker 的黑板名单里');
+  }
+});
+
+test('圆桌：调用方传入摘要时「其他人上一轮的发言」标题只出现一次', () => {
+  const text = roundtablePrompt('任务', 2, [{ name: '甲', output: 'x' }], [], '【乙】\n乙的摘要');
+  assert.equal((text.match(/其他人上一轮的发言：/g) || []).length, 1);
+  assert.match(text, /【乙】\n乙的摘要/);
+  assert.match(text, /knowledge 代码块，就写在标记前面/);
+});
+
+test('汇总前清洗各步输出：ANSI、Codex 噪声、knowledge 块与重复正文不进提示词', () => {
+  const answer = `最终结论：可以。${'（细节说明）'.repeat(30)}`;
+  const codex = [
+    'Reading additional input from stdin...',
+    'OpenAI Codex v0.167.0-alpha.3.2',
+    '--------',
+    'workdir: C:\\work',
+    'model: Qwen',
+    '--------',
+    'user',
+    '这段是提示词回显，不该进汇总',
+    'hook: UserPromptSubmit',
+    'codex',
+    '',
+    answer,
+    '',
+    '```knowledge',
+    '{"type":"fact","content":"x"}',
+    '```',
+    'hook: Stop',
+    'hook: Stop Completed',
+    'tokens used',
+    '10,370',
+    '',
+    answer,
+    '',
+    '```knowledge',
+    '{"type":"fact","content":"x"}',
+    '```',
+  ].join('\n');
+  const opencode = '\u001b[0m\r\n\u001b[32m## 结论\u001b[0m\r\n可用\r\n';
+  const prompt = synthPrompt('任务', [
+    { name: 'Codex', output: codex },
+    { name: 'OpenCode', output: opencode },
+  ]);
+  assert.match(prompt, /最终结论：可以。/);
+  assert.equal((prompt.match(/最终结论：可以。/g) || []).length, 1, '重复打印的正文只留一份');
+  assert.ok(!prompt.includes('OpenAI Codex'), '启动头不进汇总');
+  assert.ok(!prompt.includes('提示词回显'), '提示词回显不进汇总');
+  assert.ok(!prompt.includes('hook: Stop'), 'hook 状态行不进汇总');
+  assert.ok(!prompt.includes('tokens used'), 'tokens used 不进汇总');
+  assert.ok(!prompt.includes('```knowledge'), 'knowledge 提交块不进汇总');
+  assert.ok(!prompt.includes('\u001b'), 'ANSI 控制符不进汇总');
+  assert.match(prompt, /## 结论/);
+  // 普通正文与普通代码块保持原样；代码块里的 hook: / tokens used 不是 CLI 状态行。
+  assert.equal(
+    cleanStepOutput('说明\n```js\nconst a = 1;\n```\n结束'),
+    '说明\n```js\nconst a = 1;\n```\n结束',
+  );
+  const yaml = '说明\n```yaml\nhook: pre-commit\ntokens used\n42\n```\n正文';
+  assert.equal(cleanStepOutput(yaml), yaml, '代码块内的 hook/tokens 行不能被删');
+  const nested = '说明\n```markdown\n```knowledge\n```\n结束';
+  assert.equal(cleanStepOutput(nested), nested, '外层围栏里的示例围栏不能被当成 knowledge 块');
+});
+
+test('清洗是线性扫描：超长未闭合 knowledge 围栏不会卡住', () => {
+  const evil = `\`\`\`knowledge ${'a'.repeat(200_000)}`;
+  const started = Date.now();
+  assert.equal(cleanStepOutput(evil), '');
+  assert.ok(Date.now() - started < 2_000, '清洗超长畸形输出不应阻塞事件循环');
 });
