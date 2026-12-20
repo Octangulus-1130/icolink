@@ -416,12 +416,13 @@ function renderRunOverview(run, rows) {
   renderOverviewProblem(run, list);
 
   const canTasks = list.length > 0;
-  if (ui.roActions) ui.roActions.hidden = !canTasks;
-  if (ui.roTasks) ui.roTasks.hidden = !canTasks;
   if (ui.roDetails) ui.roDetails.hidden = !canTasks;
   if (ui.roDetailsCount) ui.roDetailsCount.textContent = list.length ? String(list.length) : '';
-  // 产物入口只在真的有时才给：没有产物的按钮点进去是空列表。
-  if (ui.roArtifacts) ui.roArtifacts.hidden = ui.artifactsBtn?.hidden !== false;
+  // 产物入口只在真的有时才给：直接读本次运行数据，不依赖尚未更新的顶部按钮。
+  const hasArtifacts = Array.isArray(run?.artifacts) && run.artifacts.length > 0;
+  if (ui.roArtifacts) ui.roArtifacts.hidden = !hasArtifacts;
+  // 动作区只服务「查看已有产物」；没有产物时整行收起，不留一条空行。
+  if (ui.roActions) ui.roActions.hidden = !hasArtifacts;
 }
 
 /** 舞台被 resetStage 清空时作废渲染指纹（R2-16）：否则重开同一条运行会跳过重建。 */

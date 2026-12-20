@@ -1263,20 +1263,15 @@ body {
   background: var(--sunken);
 }
 
-.ch-body pre {
-  margin: 0;
+.ch-body .ch-output {
   padding: 10px 13px 14px;
-  font: var(--text-xs)/1.62 var(--font-mono);
-  color: var(--content-2);
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
-  tab-size: 2;
 }
-
-.ch-body pre.is-placeholder {
+.ch-body .ch-output.is-placeholder {
   color: var(--content-3);
   font-family: var(--font-ui);
   font-size: var(--text-sm);
+  line-height: 1.62;
 }
 
 /* 思考过程折叠块：默认收起，标题显示「正在思考」（结束后「已思考」）。
@@ -1635,16 +1630,142 @@ body {
   border-top: 1px solid var(--separator);
   background: var(--sunken);
   overflow: auto;
-  font: var(--text-xs)/1.68 var(--font-mono);
-  color: var(--content-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   /* flex 子项默认 min-height:auto，内容是文字时它等于「整段文字的高度」，
      flex:1 1 auto 让它可伸可缩，min-height:0 允许缩到比内容更小——
      两条缺一条，汇总区都是「显示不全且不能滚」。
      这里能生效的前提是上一段把 ::details-content 也变成了 flex 容器。 */
   flex: 1 1 auto;
   min-height: 0;
+}
+.synth-body.is-placeholder {
+  color: var(--content-3);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+/* 输出 / 汇总 / 历史回答的 Markdown 排版（public/markdown.js 渲染的 DOM） */
+.md {
+  font: var(--text-xs) / 1.68 var(--font-ui);
+  color: var(--content-2);
+  overflow-wrap: anywhere;
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md > :last-child {
+  margin-bottom: 0;
+}
+.md p {
+  margin: 0 0 0.65em;
+}
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 0.85em 0 0.4em;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--content);
+}
+.md h1 {
+  font-size: 1.42em;
+}
+.md h2 {
+  font-size: 1.26em;
+}
+.md h3 {
+  font-size: 1.12em;
+}
+.md h4,
+.md h5,
+.md h6 {
+  font-size: 1em;
+}
+.md ul,
+.md ol {
+  margin: 0 0 0.65em;
+  padding-left: 1.45em;
+}
+.md li {
+  margin: 0.18em 0;
+}
+.md li > p {
+  margin: 0 0 0.3em;
+}
+.md li > ul,
+.md li > ol {
+  margin: 0.2em 0;
+}
+.md code {
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--content) 9%, transparent);
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+}
+.md pre.md-code {
+  margin: 0 0 0.7em;
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: auto;
+}
+.md pre.md-code code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  white-space: pre;
+  font-size: inherit;
+  line-height: 1.6;
+}
+.md blockquote {
+  margin: 0 0 0.7em;
+  padding: 0.1em 0 0.1em 0.8em;
+  border-left: 3px solid var(--separator);
+  color: var(--content-3);
+}
+.md hr {
+  margin: 0.8em 0;
+  border: 0;
+  border-top: 1px solid var(--separator);
+}
+.md a.md-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.md .md-table-wrap {
+  margin: 0 0 0.7em;
+  overflow-x: auto;
+}
+.md table {
+  border-collapse: collapse;
+  font-size: 0.95em;
+}
+.md th,
+.md td {
+  padding: 3px 7px;
+  border: 1px solid var(--separator);
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  background: var(--surface-2);
+  font-weight: 600;
+}
+.ch-output .ch-trim-note {
+  margin: 0.6em 0 0;
+  color: var(--content-3);
+  font-size: var(--text-xs);
+}
+/* 预算回落 / 异常兜底的纯文本保留原有换行，不被 HTML 折叠成一行 */
+.md .md-plain,
+.md.md-fallback {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* 空状态 */
@@ -7842,12 +7963,7 @@ body.is-app .wf-head {
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--sunken);
-  color: var(--content-2);
-  font: var(--text-xs) / 1.6 var(--font-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
   overflow: auto;
-  tab-size: 2;
 }
 
 /* 发送按钮旁：当前发送会追加为同一话题的下一轮。 */

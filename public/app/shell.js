@@ -13,6 +13,7 @@ import { askConfirm, bindConfirmDialog } from '../confirm.js';
 import { elem } from './dom.js';
 import { bindRunMoreMenu } from './ui.js';
 import { extractLabel } from './format.js';
+import { stripKnowledgeBlocks } from '../markdown.js';
 import { createActionRunner, noteBackgroundError } from './action-runner.js';
 import { createArtifactsController } from './controllers/artifacts.js';
 import { createWorkspaceController } from './controllers/workspace.js';
@@ -665,19 +666,6 @@ function bindInteractionEvents() {
 
   /* 使用指南（含快速开始）：由 guide 控制器接管。 */
 
-  // 运行概况（UI-04）：跳到任务视图，并把第一个失败/待人工的行滚到眼前。
-  ui.roTasks?.addEventListener('click', () => {
-    // 任务明细已并入概况卡：展开并滚到第一个失败 / 待人工的行。
-    if (ui.roDetails) ui.roDetails.hidden = false;
-    if (ui.roDetails) ui.roDetails.open = true;
-    window.requestAnimationFrame(() => {
-      const target = ui.runTasks?.querySelector(
-        '.run-task[data-state="FAILED"], .run-task[data-state="TIMED_OUT"], .run-task.is-needs-human',
-      );
-      target?.scrollIntoView({ block: 'center' });
-      target?.focus?.();
-    });
-  });
   ui.roArtifacts?.addEventListener('click', () => {
     runAction(() => artifactsController.open(), { label: '打开产物' });
   });
@@ -732,7 +720,10 @@ function bindGlobalEvents() {
   ui.synthesis.addEventListener('toggle', () => {
     if (!ui.synthesis.open) state.synthTouched = true;
   });
-  ui.copySynth.addEventListener('click', () => copyText(ui.synthBody.textContent, ui.copySynth));
+  ui.copySynth.addEventListener('click', () => {
+    const raw = state.synth?.text ? stripKnowledgeBlocks(state.synth.text) : ui.synthBody.textContent;
+    copyText(raw, ui.copySynth);
+  });
 
   document.addEventListener('keydown', (event) => {
     // 弹窗打开时快捷键让位（与 bindGlobalKeys 同一条规则）：否则在设置/确认框里

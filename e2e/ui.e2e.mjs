@@ -1079,9 +1079,10 @@ test('UI 冒烟：任务视图与时间线（含向前翻页）', async (t) => {
   assert.match(await page.locator('#ro-human').innerText(), /其中 1 个任务需要人工处理/);
   assert.match(await page.locator('#ro-problem-kind').innerText(), /执行失败/);
 
-  // 任务明细：以前单独占一个页签，现在折叠在运行概况里（点「查看任务」也会展开）。
+  // 任务明细折叠在运行概况里；不再另设与之重复的「查看任务」按钮。
   assert.equal(await page.locator('#ro-details').isVisible(), true, '有任务时概况里应出现「任务明细」折叠块');
-  await page.click('#ro-tasks');
+  assert.equal(await page.locator('#ro-tasks').count(), 0, '不应再保留与任务明细重复的「查看任务」按钮');
+  await page.click('#ro-details > summary');
   await page.waitForSelector('.run-task');
   assert.equal(await page.locator('.run-task').count(), 3);
   assert.equal(await page.locator('.run-task.is-needs-human').count(), 1);
@@ -1479,6 +1480,12 @@ test('UI 冒烟：产物 / 工作空间 / 统计审计三个面板各自打开',
   await page.click('#history-list .history');
   await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
   assert.equal(await page.locator('#run-views').count(), 0, '任务/时间线页签已移除');
+  assert.equal(await page.locator('#ro-actions').isVisible(), true, '有产物时动作区应显示');
+  assert.equal(
+    await page.locator('#ro-artifacts').isVisible(),
+    true,
+    '历史运行首帧就应显示「查看已有产物」，不依赖顶部按钮的更新时机',
+  );
 
   // 产物（Batch 4a）：快照里的路径先出，索引不可用也不该变成空面板。
   await page.click('#artifacts-btn');
@@ -1685,20 +1692,18 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
     null,
     { timeout: 5_000 },
   );
-  // 思考过程与真实输出分开：正文 pre 不含思考文字；折叠标题收尾后变「已思考」；
+  // 思考过程与真实输出分开：正文输出不含思考文字；折叠标题收尾后变「已思考」；
   // 点开折叠块才显示思考正文。
   const afterEnd = await page.evaluate(() => {
     const ch = document.querySelector('#channels .channel');
     const think = ch.querySelector('.ch-think');
-    const outPre = [...ch.querySelectorAll('.ch-body > pre')].find(
-      (pre) => !pre.classList.contains('think-pre'),
-    );
+    const out = ch.querySelector('.ch-body .ch-output');
     return {
       label: think.querySelector('.think-label')?.textContent || '',
       open: think.open,
       hidden: think.hidden,
       thinkText: ch.querySelector('.think-pre')?.textContent || '',
-      outText: outPre?.textContent || '',
+      outText: out?.textContent || '',
     };
   });
   assert.equal(afterEnd.label, '已思考', '收尾后折叠标题应变为已思考');
@@ -1845,6 +1850,98 @@ test('UI 冒烟：舞台长输出先滚卡片正文、到边后接力滚外层�
   }));
   assert.ok(viaHead.stage > 0, `卡片抬头上的滚轮应直接滚动舞台：${JSON.stringify(viaHead)}`);
   assert.equal(viaHead.body, 0, '抬头上的滚轮不应滚动卡片正文');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：输出按 Markdown 渲染，knowledge 提交块与原始 HTML 不当内容执行', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-md-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const output = [
+    '## 结论',
+    '',
+    '这是 **加粗** 与 `行内代码`。',
+    '',
+    '- 项一',
+    '- 项二',
+    '',
+    '```js',
+    'const a = 1;',
+    '```',
+    '',
+    '| 列 | 值 |',
+    '| --- | --- |',
+    '| A | 1 |',
+    '',
+    '<img src=x onerror="window.__xss=1">',
+    '',
+    '```knowledge',
+    '{"type":"fact","content":"不应展示的知识"}',
+    '```',
+  ].join('\n');
+  const run = makeMinimalRun(dir, {
+    id: 'run_md0001',
+    prompt: 'Markdown 渲染',
+    title: 'Markdown 渲染',
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        state: 'COMPLETED',
+        label: '输出',
+        attempt: 1,
+        durationMs: 120,
+        output,
+      },
+    ],
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-md-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForFunction(
+    () => document.querySelector('#channels .ch-output h2')?.textContent === '结论',
+    null,
+    { timeout: 10_000 },
+  );
+  const snap = await page.evaluate(() => {
+    const box = document.querySelector('#channels .ch-output');
+    return {
+      text: box.innerText,
+      strong: box.querySelector('strong')?.textContent || '',
+      inlineCode: box.querySelector('.md-code-inline')?.textContent || '',
+      blockCode: box.querySelector('pre.md-code code')?.textContent || '',
+      items: [...box.querySelectorAll('ul li')].map((node) => node.innerText),
+      tableCell: box.querySelectorAll('tbody td')[1]?.textContent || '',
+      images: box.querySelectorAll('img').length,
+      xss: window.__xss ?? null,
+    };
+  });
+  assert.equal(snap.strong, '加粗');
+  assert.equal(snap.text.includes('**'), false, '加粗符号应被渲染掉');
+  assert.equal(snap.inlineCode, '行内代码');
+  assert.equal(snap.blockCode, 'const a = 1;');
+  assert.deepEqual(snap.items, ['项一', '项二']);
+  assert.equal(snap.tableCell, '1');
+  assert.equal(snap.images, 0, '原始 HTML 不应被当成标签插入');
+  assert.equal(snap.text.includes('<img src=x onerror="window.__xss=1">'), true, '原始 HTML 只按文本展示');
+  assert.equal(snap.xss, null, '原始 HTML 里的脚本不应执行');
+  assert.equal(snap.text.includes('不应展示的知识'), false, 'knowledge 提交块不应展示');
+  assert.equal(snap.text.includes('```knowledge'), false);
+  assert.equal(await page.locator('#ro-actions').isHidden(), true, '没有产物时不显示动作区');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 

@@ -12,6 +12,7 @@ import { HttpError, SECURITY_HEADERS } from '../security.js';
 import { sendJson } from '../http/response.js';
 import { asHttpError } from '../http/errors.js';
 import { readMaterialText, resolveMaterialFile } from '../materials.js';
+import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 
 export function createArtifactRoutes({ core }) {
   return async function handleArtifacts(req, res, { url, pathname, method }) {
@@ -42,7 +43,7 @@ export function createArtifactRoutes({ core }) {
         (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId) ||
         (run.synthesis?.id === stepId ? run.synthesis : null);
       if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
-      const output = typeof step.output === 'string' ? step.output : '';
+      const output = stripKnowledgeBlocks(typeof step.output === 'string' ? step.output : '');
       sendJson(res, 200, {
         id: stepId,
         output,

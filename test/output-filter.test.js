@@ -405,12 +405,16 @@ test('runner 接线：纯文本 Harness 的启动参数与状态行不进入 res
     onStderr: (text) => rawStderr.push(text),
   });
   assert.equal(result.state, 'COMPLETED');
-  assert.equal(result.output, CODEX_VISIBLE);
+  // 展示输出去掉 knowledge 提交块；知识空间收集用的原文快照仍保留它。
+  const visible = '## 结论\n\n可用。\n\n';
+  assert.equal(result.output, visible);
+  assert.match(result.knowledgeSource, /```knowledge\n\{"type":"fact","content":"x"\}\n```/);
   const streamed = chunks.map((item) => item[1]).join('');
-  assert.equal(streamed, CODEX_VISIBLE);
+  assert.equal(streamed, visible);
   assert.ok(!streamed.includes('OpenAI Codex'), '启动头不应流到界面');
   assert.ok(!streamed.includes('workdir:'), '参数行不应流到界面');
   assert.ok(!streamed.includes('提示词回显'), '提示词回显不应流到界面');
+  assert.ok(!streamed.includes('```knowledge'), 'knowledge 提交块不应流到界面');
   // stdout 不产生 stderr 副本，onStderr 不应被误调用。
   assert.equal(rawStderr.join(''), '');
 });

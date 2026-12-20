@@ -596,15 +596,13 @@
               </details>
             </div>
             <div class="ro-actions" id="ro-actions" hidden>
-              <button class="btn btn-quiet btn-sm" id="ro-tasks" type="button" data-i18n="查看任务">
-                查看任务
-              </button>
               <button class="btn btn-quiet btn-sm" id="ro-artifacts" type="button" data-i18n="查看已有产物">
                 查看已有产物
               </button>
             </div>
             <!-- 原「任务」页签并入运行概况：按步骤/任务列出执行者、耗时与失败原因，
-                 点有输出的行跳到对话卡片；不再单独占一个顶级视图。 -->
+                 点有输出的行跳到对话卡片；不再单独占一个顶级视图，也不再另设
+                 重复的「查看任务」按钮。 -->
             <details class="ro-details" id="ro-details" hidden>
               <summary>
                 <span data-i18n="任务明细">任务明细</span>
@@ -641,7 +639,7 @@
               </summary>
               <pre class="synth-think-body" id="synth-think-body"></pre>
             </details>
-            <pre class="synth-body" id="synth-body"></pre>
+            <div class="synth-body md" id="synth-body"></div>
           </details>
         </main>
 

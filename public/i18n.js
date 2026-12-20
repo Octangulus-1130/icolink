@@ -37,7 +37,6 @@ const EN = {
   本次运行概况: 'Run summary',
   主要问题: 'Main issue',
   技术详情: 'Technical details',
-  查看任务: 'View tasks',
   查看已有产物: 'View artifacts',
   本次执行环境: 'Run environment',
   阻断: 'Blocked',

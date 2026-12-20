@@ -1414,6 +1414,38 @@ test('O-209 前一人提交的条目会出现在后一人的提示里', async (t
   assert.match(bPrompt, /@knowledge-001/, '要告诉 Agent 引用写法');
 });
 
+test('O-209 展示输出去掉提交块后，knowledgeSource 仍能把条目收进知识空间', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-src-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const harnesses = [makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness }) => ({
+      ...okStep(harness),
+      output: '展示正文（已去掉提交块）',
+      knowledgeSource: [
+        '展示正文（已去掉提交块）',
+        '```knowledge',
+        '{"type":"fact","content":"快照里保留的条目"}',
+        '```',
+      ].join('\n'),
+    }),
+  });
+  const started = await orchestrator.start({
+    prompt: '做点事',
+    harnessIds: ['a'],
+    mode: 'broadcast',
+    synthesize: false,
+    cwd: roots[0],
+  });
+  await waitRun(store, started.id);
+  const knowledge = orchestrator.knowledgeOf(started.id);
+  assert.equal(knowledge.counts.total, 1);
+  assert.match(knowledge.entries[0].content, /快照里保留的条目/);
+});
+
 test('O-209 失败会被记成一条知识，而不是只剩一行报错', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-fail-'))];
   t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));

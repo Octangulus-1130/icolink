@@ -92,7 +92,10 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 - 输出边产生边落盘（180ms 批量），**同一轮里并行的人也能读到别人已经写下的部分**，不必等整轮结束；
 - 结构化输出（如 `stream-json`）会把 subagent 的产出单独标记，一并进黑板；
 - 思考过程不混进产出：有思考输出的 Harness（WorkBuddy 的 `thinking` 块、DeepSeek Harness 写在 stderr 的 `dsh: reasoning:`）会把推理单独收进可折叠的思考区块——运行时默认收起、折叠标题显示「正在思考」，结束后显示「已思考」，点开才看推理正文；正文 `output`、黑板与后续协作轮次只包含真实回答，汇总者的思考也单独折叠在同一规则下；
-- 模式化的启动参数不进正文：纯文本 Harness 的启动横幅、会话参数、提示词回显与状态行（如 Codex 的 `OpenAI Codex v...` 与 `workdir:` / `model:` / `provider:` / `approval:` / `sandbox:` / `reasoning effort:` / `session id:` 参数块、`hook:`、`tokens used`，OpenCode 的 `> build · <model>` 摘要行与 ANSI 颜色码，Aider 的启动摘要与 `Tokens:` / `Cost:` 页脚，以及其他 CLI 开头连续出现的常见参数块与版本横幅）在进入会话记录、黑板、SSE、复制与下载之前就会被滤掉；普通正文、普通 Markdown 引用与代码围栏里的同名示例原样保留，普通正文仍是流式输出不攒行，报错与 stderr 诊断不会被吞（WorkBuddy / DeepSeek Harness 的结构化流解析器本来就只投影正文）；
+- 模式化的启动参数不进正文：纯文本 Harness 的启动横幅、会话参数、提示词回显与状态行（如 Codex 的 `OpenAI Codex v...` 与 `workdir:` / `model:` / `provider:` / `approval:` / `sandbox:` / `reasoning effort:` / `session id:` 参数块、`exec` 工具调用块（命令行、`succeeded/failed in ...:` 状态行、工具输出与 `codex` 标记）、`hook:`、`tokens used`，OpenCode 的 `> build · <model>` 摘要行与 ANSI 颜色码，Aider 的启动摘要与 `Tokens:` / `Cost:` 页脚，以及其他 CLI 开头连续出现的常见参数块与版本横幅）在进入会话记录、黑板、SSE、复制与下载之前就会被滤掉；Codex 的 stderr transcript 与 stdout 最终答案重复时只保留一份，warning / ERROR 等诊断仍照常展示；普通正文、普通 Markdown 引用与代码围栏里的同名示例原样保留，普通正文仍是流式输出不攒行，报错与 stderr 诊断不会被吞（WorkBuddy / DeepSeek Harness 的结构化流解析器本来就只投影正文）；
+- `knowledge` 提交块不进用户正文：Agent 按约定在回复末尾附的 ```` ```knowledge ```` 代码块（含未闭合到结尾的围栏；普通代码围栏里的示例保留）在纯文本与结构化流的展示输出里都会被去掉，知识空间仍从 runner 单独保留的原文快照里收集条目与引用；旧运行记录在读取快照与下载全文时也按同一规则过滤；
+- Codex transcript 展示过滤的安全取舍：工具输出带围栏并伪造 `codex` 标记 / Stop / tokens 时（以及同一工具输出里伪造已知 hook 配对翻转受信状态时）按安全优先 fail-closed 丢弃暂定正文（宁可少展示，也不把工具输出当回答；不带围栏的伪造沿用既有 Stop/tokens 收尾启发式）；因此无 hook 或缺少工具阶段 hook 配对（如只配 SessionStart）的真实回答若含未闭合围栏、或含任意闭合围栏（代码块），也会被按不可信内容丢弃，属于有意取舍；受信 transcript（`codex` 前有工具阶段 hook 配对）的普通回答与闭合围栏仍正常展示；
+- 输出卡片、汇总结论与历史回答按 Markdown 渲染排版（标题、加粗 / 斜体 / 删除线、行内代码、代码块、有序 / 无序与嵌套列表、引用、分隔线、表格、http(s) / mailto 链接）；模型输出里的原始 HTML 只按纯文本展示、不当标签插入、不执行脚本；复制与下载仍保留原文（去掉 knowledge 提交块）；
 - 汇总与圆桌上下文在拼接各步输出前会先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used` 状态行、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留；该清洗只作用于提示词输入）；
 - `board.md` 是整场对话的合并稿，随时可读；
 - 界面右上角「黑板」可实时看每个人写到哪，也能回看已归档的运行。
@@ -965,7 +968,7 @@ icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MC
   仍分「基础 / 高级」两层（MCP、网络、自检、登录凭据与高级选项默认收起）；
   顶部搜索优先于分类与层级，输入「mcp」「并发」直接跨类定位
 - 运行详情顶部先给完成/失败/跳过/阻断的计数与主要问题，任务明细折叠在「本次运行概况」里
-  （点「查看任务」展开，点任务行跳到对应对话卡片），再展开技术详情；不再单独占
+  （展开「任务明细」，点任务行跳到对应对话卡片；不再另设重复的「查看任务」按钮），再展开技术详情；不再单独占
   「任务 / 时间线」页签，输入区上方的「本次执行环境」摘要栏已移除
 - 工作流与触发器切视图时统一询问「保存并离开 / 放弃修改 / 取消」，保存失败
   留在原处；运行前自动保存会明确提示
@@ -1426,7 +1429,7 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 
 - **侧栏按工作空间分组**：去掉项目分组、「全部运行」与「默认项目」，「最近」直接按工作空间（工作目录）分成可折叠的文件夹分组；每个分组右侧 `+` 在该空间新建会话、`⋯` 可在此新建会话或打开工作目录管理；「会话配置」抬头下是醒目的实心强调色「新建会话」主按钮（`+` 图标 + 文字），直接点它不预设工作空间，会话归入「无归属会话」；没指定工作空间的会话自动归入该分组，选了已有工作空间的会话自动归到对应目录下。项目与共享管理入口整合进 设置 → 工作目录与权限 → 项目与共享。
 - **会话归档与删除**：每个会话的 `⋯` 菜单提供「归档会话 / 取消归档」与「删除会话」两种独立操作；已归档会话收进列表底部「已归档」折叠区（默认收起，展开与分组折叠状态都会记住）；运行中的话题拒绝删除，删除时同步清理产物索引、工作空间、黑板与知识条目。
-- **运行详情收口**：去掉「任务 / 时间线」页签，任务明细折叠进「本次运行概况」（点「查看任务」展开，点任务行跳到对应对话卡片）；移除输入区上方的「本次执行环境」摘要栏；删除舞台抬头不属于当前项目的黄字提示条；设置弹窗的搜索与分类目录固定在顶部，不再与滚动内容叠合；品牌区去掉「多 Harness 协作台」小字，只保留 `icolink`。
+- **运行详情收口**：去掉「任务 / 时间线」页签，任务明细折叠进「本次运行概况」（展开「任务明细」后点任务行跳到对应对话卡片）；移除输入区上方的「本次执行环境」摘要栏；删除舞台抬头不属于当前项目的黄字提示条；设置弹窗的搜索与分类目录固定在顶部，不再与滚动内容叠合；品牌区去掉「多 Harness 协作台」小字，只保留 `icolink`。
 - **Token 用量与费用**：DeepSeek Harness 自动带 `--json` 启动并解析每步 `usage`；WorkBuddy / Claude 读取 `result.usage` 与 `total_cost_usd`，缺少汇总时按消息累计 usage 兜底。用量按步骤与汇总累加进预算账，运行抬头与预算条显示真实 Token / 费用（只有 Harness 回报才计入，没有回报时仍显示「未知」）。
 - **统计修复与热力图**：修正 `Number(null) === 0` 把未知显示成 `0` / `$0` 的问题；广播 / 圆桌 / 接力按交付步骤折算任务与成功率，超时统计识别 `TIMED_OUT`；新增每日活跃热力图；Token 用量 / 费用卡片在旧运行没有回报时显示「暂无运行回报」，部分运行有数据时标出「N/M 次运行有回报」。
 - **行为验证**：单元测试 1,662 项（1,639 通过 / 23 跳过）；浏览器 E2E 69 条；`format:check`、`lint`（0 error / 101 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check` 通过；四项人工验收（屏幕阅读器、真实 200% 缩放、原生目录选择器、真实 Harness 全流程）仍待人工完成。
@@ -1561,6 +1564,11 @@ scripts/check-no-secrets.mjs  CI 用：扫已跟踪文件里有没有真的凭�
 src/server.js         HTTP 服务、路由、令牌校验、NDJSON 流
 src/orchestrator.js   四种协作模式的编排
 src/runner.js         子进程执行、超时、取消、输出上限
+src/output-filter.js  纯文本输出的展示过滤：启动头、Codex transcript 工具块、状态行
+src/output-filter-rules.js 展示过滤的无状态规则（横幅、启动参数键、围栏 / 页脚判定）
+src/codex-protocol.js Codex transcript 的协议行判定（hook / 诊断 / 状态行 / tokens）
+src/ansi-stripper.js  线性 ANSI / 终端控制序列清洗器（CSI / OSC / CR）
+src/knowledge-filter.js 从展示输出里去掉 ```knowledge 提交块（流式）
 src/parsers.js        结构化输出（stream-json）解析，区分正文与 subagent
 src/board.js          共享黑板：登记、增量落盘、合并稿、快照
 src/registry.js       内置预设与 PATH 探测
@@ -1601,6 +1609,7 @@ public/               界面（原生 HTML/CSS/JS，无构建步骤）
   app.js              应用装配与外壳接线
   workflows/          工作流编辑器：画布、交互、面板、模板、运行与工具栏
   i18n.js             中文原文当键 + EN 映射表，t() 与 localizeDom()
+  markdown.js         零依赖 Markdown 解析 / 安全 DOM 渲染（输出、汇总、历史回答）
   theme.js            <head> 里同步执行：首帧就把 data-theme 落好
   styles.css          设计令牌（明暗各一套）与所有样式
 test/                 配置层、编排层与转译层回归测试，`npm test`（node --test）

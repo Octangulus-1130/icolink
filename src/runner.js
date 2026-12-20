@@ -6,7 +6,10 @@ import { BASE_ENV_NAMES, HOME_DATA_DIR, StreamRedactor, registerSecrets } from '
 import { expandHome, isWindowsShim } from './registry.js';
 import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
-import { createAnsiStripper, createOutputFilter } from './output-filter.js';
+import { createAnsiStripper } from './ansi-stripper.js';
+import { createOutputFilter } from './output-filter.js';
+import { hasSubstantiveLine } from './codex-protocol.js';
+import { createKnowledgeFilter } from './knowledge-filter.js';
 import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
@@ -838,6 +841,17 @@ export function executeHarness({
     const structured = harness.streamFormat === 'claude-json' || harness.streamFormat === 'dsh-json';
     let ansiStrippers = null;
     let displayFilters = null;
+    // 展示输出统一去掉 knowledge 提交块（plain 与结构化流都过这一层）；
+    // 知识空间收集需要原文，单独保留一份去掉展示过滤后的快照。
+    // outText 是过了 knowledge 过滤的 stdout 展示文本（有界），收尾时用来
+    // 判断 stdout 是否有真正的正文、以及比对 stderr 的重复回答体。
+    const displayShared = { outText: '', outAnswer: false };
+    const knowledgeFilters = {
+      out: createKnowledgeFilter(),
+      sub: createKnowledgeFilter(),
+      err: createKnowledgeFilter(),
+    };
+    let knowledgeSource = '';
     // 本次调用各 Harness 回报的用量（token / 费用）。拿不到就是 null，
     // 不按字符数估一个数——统计与预算条把 null 当作「未知」。
     const usage = { tokens: null, costUsd: null, source: 'unknown', note: '' };
@@ -874,6 +888,9 @@ export function executeHarness({
     let limitsInfo = { mode: 'off', reason: limitsPolicy?.reason || '未要求资源上限' };
 
     let output = '';
+    // 脱敏后的 stderr 尾部一小段：展示过滤可能把「未就绪」提示当噪声滤掉，
+    // 判断假成功时在输出为空的情况下用这份原始副本兜底。
+    let stderrTail = '';
     // 思考过程单独攒：不进 output，也不参与「有没有正文」与后续协作者的材料。
     let thinking = '';
     let truncated = false;
@@ -911,8 +928,18 @@ export function executeHarness({
       promptAnsi.flush();
       ansiStrippers = { out: createAnsiStripper(), err: createAnsiStripper() };
       displayFilters = {
-        out: createOutputFilter({ prompt: promptText, ansiStripped: true, channel: 'out' }),
-        err: createOutputFilter({ prompt: promptText, ansiStripped: true, channel: 'err' }),
+        out: createOutputFilter({
+          prompt: promptText,
+          ansiStripped: true,
+          channel: 'out',
+          shared: displayShared,
+        }),
+        err: createOutputFilter({
+          prompt: promptText,
+          ansiStripped: true,
+          channel: 'err',
+          shared: displayShared,
+        }),
       };
     }
 
@@ -949,15 +976,109 @@ export function executeHarness({
       onChunk?.(text, streamName);
     };
 
+    // 展示层的第二步：knowledge 提交块不进正文，但知识空间要读到它，
+    // 所以先把去掉启动参数的展示文本留一份，再交给 knowledge 过滤器。
+    const recordKnowledgeSource = (text) => {
+      if (knowledgeSource.length >= MAX_OUTPUT_CHARS) return;
+      knowledgeSource += text.slice(0, MAX_OUTPUT_CHARS - knowledgeSource.length);
+    };
+    let outChunks = [];
+    let outChunkChars = 0;
+    const recordOutText = (text) => {
+      // 只有 plain 流的 Codex stderr 去重会读这份文本；结构化流按 token 发 delta，
+      // 不累计，避免每个小片段都复制一遍超长字符串。
+      if (!displayFilters || !text) return;
+      outChunks.push(text);
+      outChunkChars += text.length;
+      if (outChunkChars > 200_000) {
+        const joined = outChunks.join('');
+        const tail = joined.length > 400_000 ? joined.slice(-400_000) : joined;
+        outChunks = [tail];
+        outChunkChars = tail.length;
+      }
+    };
+    const collectOutText = () => {
+      if (!outChunks.length) return '';
+      const joined = outChunks.join('');
+      return joined.length > 400_000 ? joined.slice(-400_000) : joined;
+    };
+    const afterDisplay = (text, streamName) => {
+      if (!text) return;
+      recordKnowledgeSource(text);
+      const filter = knowledgeFilters[streamName];
+      if (!filter) {
+        if (streamName === 'out') recordOutText(text);
+        emitRaw(text, streamName);
+        return;
+      }
+      const shown = filter.push(text);
+      if (!shown) return;
+      if (streamName === 'out') recordOutText(shown);
+      emitRaw(shown, streamName);
+    };
+
     const emit = (text, streamName) => {
       if (!text) return;
-      if (streamName === 'think' || !displayFilters) {
+      if (streamName === 'think') {
         emitRaw(text, streamName);
+        return;
+      }
+      if (!displayFilters) {
+        afterDisplay(text, streamName);
         return;
       }
       const filter = streamName === 'err' ? displayFilters.err : displayFilters.out;
       const visible = filter.push(text);
-      if (visible) emitRaw(visible, streamName);
+      if (visible) afterDisplay(visible, streamName);
+    };
+
+    /** 把某个流上 knowledge 过滤器滞留的尾行发出去；out 的尾行也计入去重文本。 */
+    const flushKnowledgeStream = (name) => {
+      const filter = knowledgeFilters[name];
+      if (!filter) return;
+      const tail = filter.flush();
+      if (!tail) return;
+      if (name === 'out') recordOutText(tail);
+      emitRaw(tail, name);
+    };
+
+    /** 收尾单个流的解码器 / 脱敏器 / 解析器残余。 */
+    const drainStream = (name) => {
+      let tail = '';
+      try {
+        tail = decoders[name].end();
+      } catch {
+        tail = '';
+      }
+      if (tail && ansiStrippers) tail = ansiStrippers[name].push(tail);
+      let safe = '';
+      if (tail) safe += redactors[name].push(tail) || '';
+      if (ansiStrippers) {
+        const ansiRest = ansiStrippers[name].flush();
+        if (ansiRest) safe += redactors[name].push(ansiRest) || '';
+      }
+      const rest = `${safe}${redactors[name].flush() || ''}`;
+      if (name === 'err' && rest) stderrTail = `${stderrTail}${rest}`.slice(-600);
+      if (name === 'err' && !structured && rest && typeof onStderr === 'function') onStderr(rest);
+      const segments = [];
+      if (name === 'err') {
+        if (stderrParser) {
+          if (rest) segments.push(...stderrParser.push(rest));
+          segments.push(...stderrParser.flush());
+        } else if (rest) {
+          segments.push({ stream: 'err', text: rest });
+        }
+      } else {
+        if (rest) {
+          if (parser) segments.push(...parser.push(rest));
+          else segments.push({ stream: 'out', text: rest });
+        }
+        if (parser) segments.push(...parser.flush());
+      }
+      // 走 emit 而不是直接 `output +=`：已经判定越界时这里同样要停，
+      // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
+      // 继续进 store / 黑板 / SSE。
+      for (const segment of segments) emit(segment.text, segment.stream);
     };
 
     /** 把解析器残余也放出去；解析器没建时按纯文本处理。只执行一次。 */
@@ -970,49 +1091,27 @@ export function executeHarness({
       // 解析器。顺序不能反：后到的字节必须排在已缓冲文本之后。
       // stdout 与 stderr 分开收尾：stderr 的尾巴要交给 stderr 的解析器，
       // 不能被混进 stdout 的 JSON 行解析。
-      for (const name of ['out', 'err']) {
-        let tail = '';
-        try {
-          tail = decoders[name].end();
-        } catch {
-          tail = '';
-        }
-        if (tail && ansiStrippers) tail = ansiStrippers[name].push(tail);
-        if (tail) redactors[name].push(tail);
-        if (ansiStrippers) {
-          const ansiRest = ansiStrippers[name].flush();
-          if (ansiRest) redactors[name].push(ansiRest);
-        }
-        const rest = redactors[name].flush();
-        if (name === 'err' && !structured && rest && typeof onStderr === 'function') onStderr(rest);
-        const segments = [];
-        if (name === 'err') {
-          if (stderrParser) {
-            if (rest) segments.push(...stderrParser.push(rest));
-            segments.push(...stderrParser.flush());
-          } else if (rest) {
-            segments.push({ stream: 'err', text: rest });
-          }
-        } else {
-          if (rest) {
-            if (parser) segments.push(...parser.push(rest));
-            else segments.push({ stream: 'out', text: rest });
-          }
-          if (parser) segments.push(...parser.flush());
-        }
-        // 走 emit 而不是直接 `output +=`：已经判定越界时这里同样要停，
-        // 否则解析器残留（claude-json 单行上限 1 MB）能绕开 2 MB 检查
-        // 继续进 store / 黑板 / SSE。
-        for (const segment of segments) emit(segment.text, segment.stream);
-      }
+      for (const name of ['out', 'err']) drainStream(name);
       // 展示过滤器的滞留尾行也要在 close 的成败判定之前冲出来（否则最后
       // 一行没有换行符时会被误判成空输出）；按各自来源流发出。
+      // 先把 stdout 的展示尾行与 knowledge 尾行冲完并判定「有没有正文」，
+      // 再冲 stderr 的展示尾行：否则 stderr 的 Codex 重复回答体可能在
+      // stdout 尾行还没判定前就被释放出来。
       if (displayFilters) {
-        for (const name of ['out', 'err']) {
-          const tail = displayFilters[name].flush();
-          if (tail) emitRaw(tail, name);
-        }
+        const outTail = displayFilters.out.flush();
+        if (outTail) afterDisplay(outTail, 'out');
       }
+      flushKnowledgeStream('out');
+      if (displayFilters) {
+        // 完整 stdout 已过 knowledge 过滤并收齐：判定是否有实质正文，再决定
+        // stderr 的 Codex 回答体是否属于重复（诊断行由 err 过滤器另行保留）。
+        displayShared.outText = collectOutText();
+        displayShared.outAnswer = hasSubstantiveLine(displayShared.outText);
+        const errTail = displayFilters.err.flush();
+        if (errTail) afterDisplay(errTail, 'err');
+      }
+      flushKnowledgeStream('sub');
+      flushKnowledgeStream('err');
     };
 
     /**
@@ -1043,6 +1142,9 @@ export function executeHarness({
         exitCode: typeof exitCode === 'number' ? exitCode : null,
         reason,
         output: output.slice(0, MAX_OUTPUT_CHARS),
+        // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
+        // 编排层据此收集知识条目与引用，不改变用户看到的正文。
+        knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
         // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
         thinking: thinking.slice(0, MAX_OUTPUT_CHARS),
         error: error || '',
@@ -1311,6 +1413,7 @@ export function executeHarness({
       if (ansiStrippers) decoded = ansiStrippers[streamName].push(decoded);
       const safe = redactors[streamName].push(decoded);
       if (!safe) return;
+      if (streamName === 'err') stderrTail = `${stderrTail}${safe}`.slice(-600);
       // 失败分类用的 stderr 副本：脱敏后、展示过滤前，诊断不会被隐藏规则吃掉。
       if (streamName === 'err' && !structured && typeof onStderr === 'function') onStderr(safe);
       lastDataAt = Date.now();
@@ -1423,7 +1526,10 @@ export function executeHarness({
       }
       // 未登录、缺凭据、模型没配好时，不少 CLI 照样以 0 退出，只在输出里留一句提示。
       // 这种「假成功」会把协作结论和汇总都带偏，必须按失败上报。
-      if (looksLikeSetupFailure(output)) {
+      if (
+        looksLikeSetupFailure(output) ||
+        (!hasSubstantiveLine(output) && looksLikeSetupFailure(stderrTail))
+      ) {
         finish(
           STATES.FAILED,
           code,
@@ -1435,9 +1541,12 @@ export function executeHarness({
       if (!output.trim()) {
         // 空输出的原因不止一种，别一律往 stdin 上推。指令走 argv 的 CLI 根本
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
-        const base = invocation.stdioPrompt
-          ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
-          : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。';
+        const hasRawStderr = Boolean(stderrTail.trim());
+        const base = hasRawStderr
+          ? '没有输出。进程只写了启动参数 / 工具输出等元数据，经展示过滤后没有可显示的正文；完整会话记录里保留了原始 stderr。'
+          : invocation.stdioPrompt
+            ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
+            : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。';
         // 只想了没答（或思考流解析后正文为空）要单独说清，否则界面上只看到
         // 「没有输出」，会以为模型根本没工作。
         finish(

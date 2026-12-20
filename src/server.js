@@ -45,6 +45,7 @@ export const STATIC_FILES = new Map([
   // 每加一个模块都得记一处，漏一个整页就不执行——测试会兜住。
   ['/app/action-runner.js', ['app/action-runner.js', 'text/javascript; charset=utf-8']],
   ['/app/dom.js', ['app/dom.js', 'text/javascript; charset=utf-8']],
+  ['/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']],
   ['/app/ui.js', ['app/ui.js', 'text/javascript; charset=utf-8']],
   ['/app/session-list.js', ['app/session-list.js', 'text/javascript; charset=utf-8']],
   ['/app/shell.js', ['app/shell.js', 'text/javascript; charset=utf-8']],

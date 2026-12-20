@@ -19,6 +19,11 @@
   - 汇总与圆桌上下文拼接各步输出前先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used`、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留，正文行内提及围栏字样不会被误删）；清洗改为逐行线性扫描，畸形输出不会拖慢事件循环。
 - 隐藏各 Harness 模式化的启动参数显示（输出卡片、黑板、汇总与下载只留正文）：
   - 纯文本 Harness 的 stdout / stderr 在进入会话记录 / 黑板 / SSE 之前各自过滤（ANSI CSI / OSC 控制序列先线性洗掉，再做凭据脱敏）：Codex 的 `Reading additional input from stdin...`、`OpenAI Codex v...` 与 `workdir:` / `model:` / `provider:` / `approval:` / `sandbox:` / `reasoning effort:` / `reasoning summaries:` / `session id:` 参数块、按已知指令精确匹配的提示词回显、`hook:` 行与 `tokens used` 计数；OpenCode 的 `> build · <model>` 模式摘要行；Aider 的 `Aider v...` 启动摘要与 `Tokens: ... sent, ... received.` / `Cost: ...` 页脚；其他 CLI 开头连续出现的常见参数块与版本横幅。普通正文、普通 Markdown 引用、代码围栏里的同名示例（`hook:` / `tokens used` / `> build ·`）与 YAML front matter 原样保留，正文仍是流式输出；提示词回显对不上已知指令的行会当作诊断放行，延迟报错不会被吞。结构化流（WorkBuddy / DeepSeek Harness）的解析器原本就只投影正文，不受影响。
+  - Codex 的 `exec` 工具调用块（`exec`、命令行、`succeeded/failed in ...:` 状态行、工具输出与 `codex` 标记）不再展示；stderr transcript 与 stdout 最终答案重复时只留一份（stdout 有正文就以 stdout 为准），warning / ERROR 等诊断行仍照常保留，不会把失败藏起来。
+  - `knowledge` 提交块从所有 Harness 的展示输出中去掉（纯文本与结构化流都过同一层，未闭合到结尾的围栏一并丢弃；普通代码围栏里的示例保留）；知识空间收集改用 runner 单独保留的原文快照，条目不丢；旧运行记录的读取快照与下载全文也按同一规则过滤。
+  - Codex transcript 的暂定回答体按安全优先收紧：仅当顶层 `codex` 标记紧跟工具阶段 hook 配对（`hook: X` + `hook: X Completed/Failed`）时才视为受信；工具输出伪造 `codex` + 闭合/未闭合代码围栏、伪造 Stop/tokens 收尾、围栏内成对 hook 均 fail-closed 丢弃（诊断行仍保留；保留失败行与围栏内普通错误行）；无 hook 或缺少工具阶段配对的真实回答若含未闭合围栏 / 闭合围栏内成对 hook 也会按同一取舍丢弃（已写入 README）。
+  - 输出卡片、汇总与历史回答按 Markdown 渲染（标题、加粗 / 斜体 / 删除线、行内代码、代码块、列表与嵌套列表、引用、分隔线、表格、http(s) / mailto 链接）；原始 HTML 只按纯文本展示不当标签插入，复制与下载保留原文。
+- 运行概况去掉与「任务明细」折叠块重复的「查看任务」按钮；动作区只在有产物时展示「查看已有产物」。
 
 ## 2.0.0-beta.16
 

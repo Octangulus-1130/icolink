@@ -1968,7 +1968,9 @@ export class Orchestrator {
   #collectKnowledge(runId, { harness, taskId, label, result }) {
     const space = this.knowledge.get(runId);
     if (!space || !result) return;
-    const output = String(result.output || '');
+    // 展示输出已去掉 ```knowledge 提交块；runner 另留了含提交块的快照，
+    // 优先用它收集条目（旧测试 / 外部执行器没有这个字段时回落到 output）。
+    const output = String(result.knowledgeSource || result.output || '');
     if (output.trim()) {
       space.collect(output, { sourceHarness: harness?.id || '', sourceTask: taskId || '' });
       space.collectCitations(output, { by: harness?.id || '' });

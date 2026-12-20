@@ -6,6 +6,7 @@
 
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
+import { renderMarkdown, stripKnowledgeBlocks } from '../../markdown.js';
 
 let ui;
 let state;
@@ -60,6 +61,7 @@ export function createChannelsController(ctx) {
     clearChannelError,
     renderThread,
     resetThread,
+    cancelPendingRenders,
   };
 }
 
@@ -67,10 +69,10 @@ function atBottom(element) {
   return element.scrollHeight - element.scrollTop - element.clientHeight < 48;
 }
 
-function setPlaceholder(pre, text) {
-  pre.textContent = text;
-  pre.classList.add('is-placeholder');
-  pre.dataset.placeholder = '1';
+function setPlaceholder(out, text) {
+  out.textContent = text;
+  out.classList.add('is-placeholder');
+  out.dataset.placeholder = '1';
 }
 
 function createChannel(step) {
@@ -120,9 +122,9 @@ function createChannel(step) {
   think.append(thinkSummary, thinkPre);
   body.append(think);
 
-  const pre = elem('pre', 'is-placeholder', t('等待启动…'));
-  pre.dataset.placeholder = '1';
-  body.append(pre);
+  const out = elem('div', 'ch-output md is-placeholder', t('等待启动…'));
+  out.dataset.placeholder = '1';
+  body.append(out);
 
   const foot = elem('footer', 'ch-foot');
   const duration = elem('span', null, '—');
@@ -133,7 +135,11 @@ function createChannel(step) {
   const copy = elem('button', 'mini', t('复制'));
   copy.type = 'button';
   copy.disabled = true;
-  copy.addEventListener('click', () => copyText(pre.textContent, copy));
+  copy.addEventListener('click', () => {
+    const current = state.channels.get(step.id);
+    const raw = current?.text || '';
+    copyText(stripKnowledgeBlocks(raw), copy);
+  });
   foot.append(duration, elem('span', 'spacer'), download, copy);
 
   root.append(head, body, foot);
@@ -144,7 +150,7 @@ function createChannel(step) {
     statusText,
     sub,
     subTag,
-    pre,
+    out,
     think,
     thinkLabel,
     thinkPre,
@@ -154,7 +160,9 @@ function createChannel(step) {
     body,
     follow,
     raf: 0,
+    renderTimer: 0,
     error: null,
+    text: '',
     chars: 0,
     trimmed: false,
     // 思考过程的渲染字数单独计：正文上限与折叠区上限互不挤占。
@@ -256,15 +264,15 @@ function syncChannel(step) {
   if (!channel.chars) {
     const placeholder = channelPlaceholderText(step, key);
     if (placeholder) {
-      setPlaceholder(channel.pre, placeholder);
+      setPlaceholder(channel.out, placeholder);
       // 运行中已经有思考内容时，正文区先不挂「正在思考…」的占位：
       // 折叠块标题已经说明在看什么，等真开始写正文再显示。
-      channel.pre.hidden = channel.thinkChars > 0 && (key === 'RUNNING' || key === 'RETRYING');
+      channel.out.hidden = channel.thinkChars > 0 && (key === 'RUNNING' || key === 'RETRYING');
     } else {
-      channel.pre.hidden = false;
+      channel.out.hidden = false;
     }
   } else {
-    channel.pre.hidden = false;
+    channel.out.hidden = false;
   }
   syncThinking(channel, step, key);
 
@@ -329,10 +337,10 @@ function appendThinking(channel, text) {
   const tone = channel.root.dataset.state;
   if (
     !channel.chars &&
-    channel.pre.dataset.placeholder === '1' &&
+    channel.out.dataset.placeholder === '1' &&
     (tone === 'running' || tone === 'queued')
   ) {
-    channel.pre.hidden = true;
+    channel.out.hidden = true;
   }
   if (channel.thinkChars >= MAX_RENDER) return;
 
@@ -355,6 +363,43 @@ function appendThinking(channel, text) {
   }
 }
 
+function renderChannelOutput(channel) {
+  channel.renderTimer = 0;
+  if (channel.out.dataset.placeholder === '1') return;
+  const stick = channel.follow.value;
+  const keepTop = channel.body.scrollTop;
+  renderMarkdown(channel.out, channel.text);
+  channel.out.classList.remove('is-placeholder');
+  if (channel.trimmed) {
+    channel.out.append(elem('p', 'ch-trim-note', t('…（界面只保留前 40 万字符，完整输出见会话文件）')));
+  }
+  if (stick) {
+    if (channel.raf) cancelAnimationFrame(channel.raf);
+    channel.raf = requestAnimationFrame(() => {
+      channel.raf = 0;
+      channel.body.scrollTop = channel.body.scrollHeight;
+    });
+  } else {
+    channel.body.scrollTop = keepTop;
+  }
+}
+
+/** Markdown 渲染比追加文本重，按节流合并连续增量；超长输出再放宽间隔。 */
+function scheduleChannelRender(channel) {
+  if (channel.renderTimer) return;
+  const length = channel.text.length;
+  const delay = length > 200_000 ? 500 : length > 80_000 ? 250 : 40;
+  channel.renderTimer = setTimeout(() => {
+    renderChannelOutput(channel);
+  }, delay);
+}
+
+function cancelChannelRender(channel) {
+  if (!channel.renderTimer) return;
+  clearTimeout(channel.renderTimer);
+  channel.renderTimer = 0;
+}
+
 function appendChunk(stepId, text, stream) {
   const channel = state.channels.get(stepId);
   if (!channel || !text) return;
@@ -363,34 +408,20 @@ function appendChunk(stepId, text, stream) {
     return;
   }
   if (stream === 'sub') channel.subTag.hidden = false;
-  if (channel.pre.dataset.placeholder === '1') {
-    channel.pre.textContent = '';
-    channel.pre.classList.remove('is-placeholder');
-    delete channel.pre.dataset.placeholder;
+  if (channel.out.dataset.placeholder === '1') {
+    channel.out.textContent = '';
+    channel.out.classList.remove('is-placeholder');
+    delete channel.out.dataset.placeholder;
   }
-  channel.pre.hidden = false;
+  channel.out.hidden = false;
   if (channel.chars >= MAX_RENDER) return;
 
   const room = MAX_RENDER - channel.chars;
   const slice = text.length > room ? text.slice(0, room) : text;
   channel.chars += slice.length;
-
-  const stick = channel.follow.value;
-  channel.pre.append(document.createTextNode(slice));
-  if (channel.chars >= MAX_RENDER && !channel.trimmed) {
-    channel.trimmed = true;
-    channel.pre.append(
-      document.createTextNode(`\n\n${t('…（界面只保留前 40 万字符，完整输出见会话文件）')}`),
-    );
-  }
-  // 同步写 scrollTop 会在快速流式输出时掉队（布局还没更新），改用 rAF 合并到下一帧。
-  if (stick) {
-    if (channel.raf) cancelAnimationFrame(channel.raf);
-    channel.raf = requestAnimationFrame(() => {
-      channel.raf = 0;
-      channel.body.scrollTop = channel.body.scrollHeight;
-    });
-  }
+  channel.text += slice;
+  if (channel.chars >= MAX_RENDER && !channel.trimmed) channel.trimmed = true;
+  scheduleChannelRender(channel);
   channel.copy.disabled = false;
   channel.download.disabled = false;
 }
@@ -405,13 +436,15 @@ function replaceChannelText(stepId, text, stream = 'out') {
     appendThinking(channel, text || '');
     return;
   }
-  channel.pre.textContent = '';
-  channel.pre.classList.remove('is-placeholder');
-  delete channel.pre.dataset.placeholder;
-  channel.pre.hidden = false;
+  cancelChannelRender(channel);
+  channel.out.textContent = '';
+  channel.out.classList.remove('is-placeholder');
+  delete channel.out.dataset.placeholder;
+  channel.out.hidden = false;
   channel.chars = 0;
   channel.trimmed = false;
-  appendChunk(stepId, text || '');
+  channel.text = '';
+  if (text) appendChunk(stepId, text);
 }
 
 /* ── 舞台：汇总 ─────────────────────────────────────────── */
@@ -426,6 +459,31 @@ function syncSynthThinking(item, done) {
   ui.synthThink.dataset.state = done ? 'done' : 'running';
 }
 
+function cancelSynthRender() {
+  if (!state.synth?.renderTimer) return;
+  clearTimeout(state.synth.renderTimer);
+  state.synth.renderTimer = 0;
+}
+
+function renderSynthOutput(target = state.synth) {
+  if (!target) return;
+  target.renderTimer = 0;
+  // 回调触发时这一幕可能已经换掉：只认自己当初排队的那个对象，不碰新一幕。
+  if (state.synth !== target || target.placeholder) return;
+  renderMarkdown(ui.synthBody, target.text || '');
+  if (ui.synthesis.open) ui.synthBody.scrollTop = ui.synthBody.scrollHeight;
+}
+
+function scheduleSynthRender() {
+  if (!state.synth || state.synth.renderTimer) return;
+  const target = state.synth;
+  const length = target.text?.length || 0;
+  const delay = length > 200_000 ? 500 : length > 80_000 ? 250 : 40;
+  target.renderTimer = setTimeout(() => {
+    renderSynthOutput(target);
+  }, delay);
+}
+
 function syncSynthesis(run) {
   const item = run.synthesis;
   if (!item) {
@@ -437,7 +495,16 @@ function syncSynthesis(run) {
   // 汇总换人重试时会换一个新的 synthesis id。输出缓冲必须跟着清空：
   // 否则上一个 Harness 半途留下的残字会粘在新结论的最前面，读起来像同一段。
   if (!state.synth || state.synth.id !== item.id) {
-    state.synth = { id: item.id, chars: 0, placeholder: true, thinkChars: 0, thinkTrimmed: false };
+    cancelSynthRender();
+    state.synth = {
+      id: item.id,
+      chars: 0,
+      placeholder: true,
+      thinkChars: 0,
+      thinkTrimmed: false,
+      text: '',
+      renderTimer: 0,
+    };
     ui.synthBody.textContent = t('正在整理…');
     ui.synthBody.classList.add('is-placeholder');
     if (ui.synthThink) {
@@ -465,9 +532,11 @@ function syncSynthesis(run) {
     state.synthOpened = true;
   }
   if (!state.synth.chars && done && item.state !== 'COMPLETED') {
+    cancelSynthRender();
     ui.synthBody.textContent = item.error || t('没有可汇总的产出。');
     ui.synthBody.classList.add('is-placeholder');
     state.synth.placeholder = true;
+    state.synth.text = '';
     // 点停止时汇总通常刚启动、一个字都没有。这时展开空面板只会挤占频道区。
     if (item.state === 'CANCELLED' && !state.synthTouched) ui.synthesis.open = false;
   }
@@ -488,6 +557,8 @@ function appendSynth(text, stream) {
       placeholder: true,
       thinkChars: 0,
       thinkTrimmed: false,
+      text: '',
+      renderTimer: 0,
     };
   }
   if (stream === 'think') {
@@ -523,15 +594,9 @@ function appendSynth(text, stream) {
   const room = MAX_RENDER - state.synth.chars;
   const slice = text.length > room ? text.slice(0, room) : text;
   state.synth.chars += slice.length;
-  ui.synthBody.append(document.createTextNode(slice));
+  state.synth.text = (state.synth.text || '') + slice;
+  scheduleSynthRender();
   ui.copySynth.disabled = false;
-  if (ui.synthesis.open) {
-    if (state.synthRaf) cancelAnimationFrame(state.synthRaf);
-    state.synthRaf = requestAnimationFrame(() => {
-      state.synthRaf = 0;
-      ui.synthBody.scrollTop = ui.synthBody.scrollHeight;
-    });
-  }
 }
 
 /* ── 运行快照 ───────────────────────────────────────────── */
@@ -589,15 +654,18 @@ function pastAnswerBlock(answer, answerText) {
     elem('span', 'turn-answer-label', answer.kind === 'synthesis' ? t('汇总结论') : t('协作结果')),
     elem('span', 'turn-answer-hint', t('点击展开')),
   );
-  const pre = elem('pre', 'turn-answer-body', answerText);
+  const body = elem('div', 'turn-answer-body md');
+  renderMarkdown(body, answerText);
   if (answer.truncated) {
-    pre.append(
-      document.createTextNode(
-        `\n\n${t('…（这里只显示前 {n} 字符，完整内容在那一轮的记录里）', { n: answerText.length })}`,
+    body.append(
+      elem(
+        'p',
+        'field-note',
+        t('…（这里只显示前 {n} 字符，完整内容在那一轮的记录里）', { n: answerText.length }),
       ),
     );
   }
-  det.append(sum, pre);
+  det.append(sum, body);
   return det;
 }
 
@@ -616,6 +684,12 @@ function pastTurnCard(item) {
     card.append(elem('p', 'field-note', t('这一轮还在运行。')));
   }
   return card;
+}
+
+/** 换幕 / 清台前取消所有尚未触发的渲染定时器。 */
+function cancelPendingRenders() {
+  for (const channel of state.channels.values()) cancelChannelRender(channel);
+  cancelSynthRender();
 }
 
 /** 舞台被清空 / 重新开始一条话题时清掉历史区与渲染指纹。 */

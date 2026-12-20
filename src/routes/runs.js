@@ -17,6 +17,7 @@ import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
 import { isTerminal } from '../status.js';
 import { threadAnswer } from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
+import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
@@ -530,9 +531,20 @@ function getRun(req, res, { core, runId }) {
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const outputs = {};
   const thinkingOutputs = {};
+  const displayLengths = new Map();
   for (const step of Array.isArray(run.steps) ? run.steps : []) {
-    outputs[step.id] = String(step.output || '').slice(0, 6000);
+    // 旧记录里还可能留着 ```knowledge 提交块：展示快照统一去掉（新记录在
+    // runner 展示过滤阶段就去掉了）；长度也按展示文本算，避免前端误判截断。
+    const stripped = stripKnowledgeBlocks(String(step.output || ''));
+    outputs[step.id] = stripped.slice(0, 6000);
+    displayLengths.set(step.id, stripped.length);
     thinkingOutputs[step.id] = String(step.thinking || '').slice(0, 6000);
+  }
+  const pub = publicRun(run);
+  if (Array.isArray(pub?.steps)) {
+    for (const step of pub.steps) {
+      if (displayLengths.has(step.id)) step.outputLength = displayLengths.get(step.id);
+    }
   }
   const threadTurns =
     typeof core.store.runsOfThread === 'function' ? core.store.runsOfThread(run.threadId || run.id) : [];
@@ -541,13 +553,15 @@ function getRun(req, res, { core, runId }) {
     return Math.max(max, turn);
   }, 1);
   sendJson(res, 200, {
-    run: publicRun(run),
+    run: pub,
     // 话题实际最新轮次：打开的是旧轮次时界面仍按它提示「继续第 N 轮」。
     latestTurn,
     outputs,
     // 思考过程与正文分开回传，限制与 outputs 相同（前 6000 字）。
     thinkingOutputs,
-    synthesisOutput: run.synthesis ? String(run.synthesis.output || '').slice(0, 6000) : '',
+    synthesisOutput: run.synthesis
+      ? stripKnowledgeBlocks(String(run.synthesis.output || '')).slice(0, 6000)
+      : '',
     synthesisThinking: run.synthesis ? String(run.synthesis.thinking || '').slice(0, 6000) : '',
     // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
     // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。

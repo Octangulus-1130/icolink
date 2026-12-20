@@ -26,254 +26,21 @@
  * 且等待长度有硬上限（不会对超长行反复全量匹配）。
  */
 
-const MAX_HOLD = 64 * 1024;
-const MAX_META_LINES = 64;
-const MAX_META_CHARS = 16 * 1024;
-
-/** 明确属于启动参数的键：不收 name / version / format 这类正文常见词。 */
-const META_KEYS = new Set([
-  'workdir',
-  'working directory',
-  'cwd',
-  'model',
-  'main model',
-  'weak model',
-  'editor model',
-  'provider',
-  'provider name',
-  'approval',
-  'approval mode',
-  'sandbox',
-  'sandbox mode',
-  'reasoning effort',
-  'reasoning summaries',
-  'session id',
-  'sessionid',
-  'permission mode',
-  'base url',
-  'baseurl',
-  'endpoint',
-  'shell',
-  'git repo',
-  'repo-map',
-  'repo map',
-  'edit format',
-  'architect',
-  'streaming',
-]);
-
-const META_PREFIXES = [...META_KEYS].map((key) => `${key}:`);
-
-const NOISE_PREFIXES = [
-  'reading additional input from stdin...',
-  'openai codex v',
-  'aider v',
-  'claude code v',
-  'gemini cli v',
-  'qwen code v',
-  'cursor agent v',
-  'copilot cli v',
-  'github copilot cli v',
-  'hook:',
-  'tokens used',
-  'tokens:',
-  'cost:',
-];
-
-const CODEX_BANNER = /^openai codex v[\w.-]+$/i;
-const AIDER_BANNER = /^aider v\d+(?:\.\d+)*$/i;
-const OTHER_BANNER =
-  /^(?:Claude Code|Gemini CLI|Qwen Code|Cursor Agent|Copilot CLI|GitHub Copilot CLI)\s+v[\w.-]+$/i;
-const READING_LINE = /^reading additional input from stdin\.\.\.$/i;
-const AIDER_TOKENS = /^Tokens:\s+\S+\s+sent,\s+\S+\s+received\.?$/i;
-const AIDER_COST = /^Cost:\s+\$\S+\s+message,\s+\$\S+\s+session\.?$/i;
-// 启动参数块的分隔线：Codex 是 8 个连字符；恰好 3 个 `---` 是 YAML front
-// matter / Markdown 分隔线，不能当分隔符，否则 front matter 会被整段吞掉。
-const SEPARATOR = /^(?:-{4,}|={3,})$/;
-
-/**
- * 线性 ANSI 清洗器：处理 CSI 颜色码（含 `:` 参数）、OSC 标题序列，并把裸 CR
- * 统一成换行。独立于正则逐字符扫描，任意分片下都是 O(n)，也不会因为半个
- * 转义序列把尾巴攒成无界字符串。
- *
- * 所有转义状态都有长度上限，遇到换行 / 控制字符 / 非参数字节时中止并把当前
- * 字符交回普通文本处理：畸形或未终止的 `ESC[` / `ESC]` 不能吞掉同流后面的
- * 正文与诊断。
- */
-class AnsiStripper {
-  static MAX_SEQ = 1024;
-
-  #state = 'normal';
-  #seqLen = 0;
-  #pendingLF = false;
-
-  push(chunk) {
-    const text = String(chunk ?? '');
-    const pieces = [];
-    let index = 0;
-    if (this.#pendingLF) {
-      this.#pendingLF = false;
-      if (text[0] === '\n') index = 1;
-    }
-    for (; index < text.length; index += 1) {
-      const ch = text[index];
-      if (this.#state !== 'normal') {
-        if (this.#step(ch)) continue;
-        index -= 1;
-        continue;
-      }
-      if (ch === '\u001b') {
-        this.#state = 'esc';
-        this.#seqLen = 0;
-        continue;
-      }
-      if (ch === '\r') {
-        pieces.push('\n');
-        if (text[index + 1] === '\n') index += 1;
-        else if (index === text.length - 1) this.#pendingLF = true;
-        continue;
-      }
-      pieces.push(ch);
-    }
-    return pieces.join('');
-  }
-
-  /** 处理非 normal 状态下的一个字符；返回 false 表示中止序列、当前字符要重放。 */
-  #step(ch) {
-    if (this.#state === 'csi') return this.#stepCsi(ch);
-    if (this.#state === 'osc') return this.#stepOsc(ch);
-    if (this.#state === 'oscEsc') return this.#stepOscEsc(ch);
-    return this.#stepEsc(ch);
-  }
-
-  #stepCsi(ch) {
-    if (ch >= '@' && ch <= '~') {
-      this.#state = 'normal';
-      return true;
-    }
-    if (ch >= ' ' && ch <= '?' && this.#seqLen < AnsiStripper.MAX_SEQ) {
-      this.#seqLen += 1;
-      return true;
-    }
-    this.#state = 'normal';
-    return false;
-  }
-
-  #stepOsc(ch) {
-    if (ch === '\u0007' || ch === '\u009c') {
-      this.#state = 'normal';
-      return true;
-    }
-    if (ch === '\u001b') {
-      this.#state = 'oscEsc';
-      return true;
-    }
-    if (ch >= ' ' && ch !== '\u007f' && this.#seqLen < AnsiStripper.MAX_SEQ) {
-      this.#seqLen += 1;
-      return true;
-    }
-    this.#state = 'normal';
-    return false;
-  }
-
-  #stepOscEsc(ch) {
-    if (ch === '\\') {
-      this.#state = 'normal';
-      return true;
-    }
-    if (ch >= ' ' && ch !== '\u007f' && this.#seqLen < AnsiStripper.MAX_SEQ) {
-      this.#seqLen += 1;
-      this.#state = 'osc';
-      return true;
-    }
-    this.#state = 'normal';
-    return false;
-  }
-
-  #stepEsc(ch) {
-    if (ch === '[') {
-      this.#state = 'csi';
-      this.#seqLen = 0;
-      return true;
-    }
-    if (ch === ']') {
-      this.#state = 'osc';
-      this.#seqLen = 0;
-      return true;
-    }
-    // 未知 / 畸形转义：只丢弃 ESC，当前字符交回普通文本处理。
-    this.#state = 'normal';
-    return false;
-  }
-
-  flush() {
-    this.#state = 'normal';
-    this.#seqLen = 0;
-    this.#pendingLF = false;
-    return '';
-  }
-}
-
-export function createAnsiStripper() {
-  return new AnsiStripper();
-}
-
-/** 识别行首围栏（允许缩进）；只在行首才可能是围栏，正文里的引用不算。 */
-function fenceOf(line) {
-  const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-  if (!match) return null;
-  return { marker: match[1][0], length: match[1].length, info: match[2].trim() };
-}
-
-/** OpenCode 的模式 / 模型摘要行：`> build · deepseek-v4.1-flash-free`。 */
-function isOpenCodeHeader(text) {
-  return /^>\s*[A-Za-z0-9_.-]+\s*·\s*\S/.test(text);
-}
-
-/** 半行时判断它有没有可能长成 OpenCode 摘要行（普通 Markdown 引用要及时放行）。 */
-function couldBeOpenCodeHeader(text) {
-  let index = 1;
-  while (index < text.length && /\s/.test(text[index])) index += 1;
-  const wordStart = index;
-  while (index < text.length && /[A-Za-z0-9_.-]/.test(text[index])) index += 1;
-  if (index === text.length) return true;
-  if (index === wordStart) return false;
-  let probe = index;
-  while (probe < text.length && /\s/.test(text[probe])) probe += 1;
-  if (probe === text.length) return true;
-  return text[probe] === '·';
-}
-
-function isMetaLine(line) {
-  const match = /^([A-Za-z][A-Za-z0-9 _-]{0,32}):\s+\S/.exec(line.trim());
-  if (!match) return false;
-  return META_KEYS.has(match[1].trim().toLowerCase().replace(/\s+/g, ' '));
-}
-
-function couldBeMetaPrefix(text) {
-  const lower = text.toLowerCase();
-  if (META_PREFIXES.some((prefix) => prefix.startsWith(lower))) return true;
-  const match = /^([a-z][a-z0-9 _-]{0,32}):\s/.exec(lower);
-  return Boolean(match && META_KEYS.has(match[1].trim()));
-}
-
-function isHeaderMeta(line) {
-  const match = /^([A-Za-z][A-Za-z0-9 _-]{0,32}):\s+\S/.exec(line.trim());
-  if (!match) return false;
-  const key = match[1].trim().toLowerCase().replace(/\s+/g, ' ');
-  return !/^(?:error|errors|warn|warning|fatal|exception|failed|fail|panic|critical|auth|authentication)$/.test(
-    key,
-  );
-}
-
-function isNoisePrefixCandidate(text) {
-  const lower = text.toLowerCase();
-  return NOISE_PREFIXES.some((prefix) => prefix.startsWith(lower) || lower.startsWith(prefix));
-}
-
-function isFooterLine(text) {
-  return AIDER_TOKENS.test(text) || AIDER_COST.test(text);
-}
+import { createAnsiStripper } from './ansi-stripper.js';
+import {
+  CODEX_CAPTURE_LIMIT,
+  CODEX_STATUS,
+  TOOL_PHASE_HOOKS,
+  hookParts,
+  isCodexCommandLine,
+  isDiagnosticLine,
+  isHookFailure,
+  isHookLine,
+  isKnownHook,
+  isTokensUsedLine,
+} from './codex-protocol.js';
+// prettier-ignore
+import { AIDER_BANNER, CODEX_BANNER, MAX_HOLD, MAX_META_CHARS, MAX_META_LINES, OTHER_BANNER, READING_LINE, SEPARATOR, addCodexDiag, classifySuspendedDiag, decideEchoHold, fenceCloseEffect, fenceOf, handleTentativeLine, handleTentativeTail, isBodyFenceClose, isFenceTailEvidence, isFooterLine, isHeaderMeta, isHoldCandidate, isHookDropLine, isMetaLine, isOpenCodeHeader, isStopOrSessionFailure, isTailHook, recoverFenceCodexBody, releaseCodexText } from './output-filter-rules.js';
 
 class OutputFilter {
   #channel;
@@ -294,42 +61,75 @@ class OutputFilter {
   #aider = false;
   #aiderHeader = false;
   #echo = null;
+  // Codex transcript 工具块 / 回答体状态：
+  // - idle / command / output：普通 transcript 与工具块（exec → 命令行 → 输出）
+  // - bodyExec：回答体里遇到独立 exec 行，等下一行确认是不是工具调用
+  // - codexSuspended：扣住回答体（stderr 里与 stdout 重复，收尾时由共享状态去重）
+  #codexTool = 'idle';
+  #codexPendingLine = '';
+  #codexSuspended = false;
+  #tentativeBody = false;
+  #tentativeHook = '';
+  #tentativeStop = false;
+  #tentativeTokens = false;
+  #tentativeTokensTail = false;
+  #tentativeDirty = false;
+  // prettier-ignore
+  // prettier-ignore
+  #codexLeadingBlank = false;
+  #codexPendingLeadingBlank = false;
+  #codexMarkerTrusted = false;
+  #sawBodyFence = false;
+  #pendingToolHook = '';
+  #toolPhasePairDone = false;
+  #bodyFence = null;
+  #fenceHook = '';
+  #fenceTailHint = false;
+  #fenceHintDirty = false;
+  #fenceToolPair = false;
+  #fenceAnchorPolluted = false;
+  #fenceCodexIndex = -1;
+  #fenceCodexPending = -1;
+  #deferredCodex = false;
+  // prettier-ignore
+  #codexBody = [];
+  #codexBodyChars = 0;
+  #codexBodyEof = false;
+  #codexDiagLines = [];
+  #codexRetainedDiag = [];
+  #diagContinuation = false;
+  #sawAnyHook = false;
+  #pendingCodexCheck = false;
+  #shared;
 
-  constructor({ prompt = '', ansiStripped = false, channel = 'out' } = {}) {
+  constructor({ prompt = '', ansiStripped = false, channel = 'out', shared = null } = {}) {
     this.#channel = channel === 'err' ? 'err' : 'out';
     const normalized = String(prompt ?? '')
       .replace(/\r\n?/g, '\n')
       .replace(/\n+$/, '');
     this.#promptLines = normalized ? normalized.split('\n') : [];
     this.#ansi = ansiStripped ? null : createAnsiStripper();
+    this.#shared = shared && typeof shared === 'object' ? shared : null;
   }
 
-  #visibleLine(line, eof) {
-    if (line.trim()) this.#sawVisible = true;
-    return line + (eof ? '' : '\n');
-  }
-
-  #chunkIn(chunk) {
-    const text = String(chunk ?? '');
-    return this.#ansi ? this.#ansi.push(text) : text;
-  }
+  // prettier-ignore
+  #noteVisible(text) { if (String(text ?? '').trim()) this.#sawVisible = true; }
+  // prettier-ignore
+  #visibleLine(line, eof) { this.#noteVisible(line); return line + (eof ? '' : '\n'); }
 
   #isCodexNoise(trim) {
     if (this.#codex || this.#channel === 'err') {
-      if (/^hook:\s/i.test(trim)) return true;
-      if (/^tokens used$/i.test(trim)) {
+      if (isHookLine(trim)) {
+        if (this.#codex) this.#sawAnyHook = true;
+        if (!isHookFailure(trim)) return true;
+      }
+      if (isTokensUsedLine(trim)) {
         this.#skipNumber = true;
         return true;
       }
     }
     if (this.#aider && isFooterLine(trim)) return true;
     return false;
-  }
-
-  #isCodexBanner(trim) {
-    // 横幅之后只有「分隔线 / 参数行 / user」才会进入协议窗口；普通正文或
-    // 报错会立刻结束窗口并原样显示，所以前面先有警告行也不影响隐藏参数块。
-    return CODEX_BANNER.test(trim);
   }
 
   #beginEcho() {
@@ -339,6 +139,352 @@ class OutputFilter {
     // `user` 时会被 stage 2 再次当成回显起点吞掉。
     this.#codexStage = -1;
     return true;
+  }
+
+  #beginCodexBody(tentative = false) {
+    this.#codexSuspended = true;
+    this.#tentativeBody = Boolean(tentative);
+    this.#tentativeHook = '';
+    this.#tentativeStop = false;
+    this.#tentativeTokens = false;
+    this.#tentativeTokensTail = false;
+    this.#tentativeDirty = false;
+    this.#codexLeadingBlank = false;
+    this.#codexPendingLeadingBlank = Boolean(tentative);
+    this.#codexMarkerTrusted = false;
+    this.#sawBodyFence = false;
+    this.#pendingToolHook = '';
+    this.#toolPhasePairDone = false;
+    this.#codexTool = 'idle';
+    this.#codexPendingLine = '';
+    this.#bodyFence = null;
+    this.#skipNumber = false;
+    this.#pendingCodexCheck = false;
+    this.#deferredCodex = false;
+  }
+
+  #endCodexBody() {
+    this.#codexSuspended = false;
+    this.#tentativeBody = false;
+    this.#tentativeHook = '';
+    this.#tentativeStop = false;
+    this.#tentativeTokens = false;
+    this.#tentativeTokensTail = false;
+    this.#tentativeDirty = false;
+    this.#resetFence();
+    this.#deferredCodex = false;
+    this.#codexPendingLine = '';
+    this.#diagContinuation = false;
+    this.#pendingCodexCheck = false;
+  }
+
+  /** 暂定的回答体其实是工具输出：丢掉正文，但保留里面已经识别的诊断。 */
+  #discardTentative() {
+    for (const line of this.#codexDiagLines) {
+      if (this.#codexRetainedDiag.length >= 50) break;
+      if (!this.#codexRetainedDiag.includes(line)) this.#codexRetainedDiag.push(line);
+    }
+    this.#codexDiagLines = [];
+    this.#codexBody = [];
+    this.#codexBodyChars = 0;
+    this.#codexBodyEof = false;
+    this.#endCodexBody();
+    this.#codexTool = 'output';
+  }
+
+  #noteCodexDiag(line) {
+    addCodexDiag(this.#codexDiagLines, line);
+  }
+
+  // prettier-ignore
+  #captureCodexBody(line, eof) { if (this.#codexBodyChars >= CODEX_CAPTURE_LIMIT || (!this.#codexBody.length && !line.trim())) return; this.#codexBody.push(line); this.#codexBodyChars += line.length + 1; this.#codexBodyEof = Boolean(eof); }
+
+  /** 释放回答体：去掉尾部 transcript 的 hook / tokens used 噪声，保留正文里同名行。 */
+  #releaseCodexBody(trimStopFailure = false) {
+    if (!this.#codexBody.length) return '';
+    const text = releaseCodexText(this.#codexBody, this.#codexBodyEof, trimStopFailure);
+    this.#codexBody = [];
+    this.#codexBodyChars = 0;
+    this.#codexBodyEof = false;
+    return text;
+  }
+
+  /** 暂定回答体里的 hook 行（规则在 output-filter-rules.js，这里只注入状态操作）。 */
+  #handleTentativeLine(line, eof) {
+    return handleTentativeLine(
+      {
+        tokensSeen: () => this.#tentativeTokens,
+        stopSeen: () => this.#tentativeStop,
+        markDirty: () => {
+          this.#tentativeDirty = true;
+        },
+        markStop: () => {
+          this.#tentativeStop = true;
+        },
+        invalidateTokens: () => this.#invalidateTokensTail(),
+        hook: () => this.#tentativeHook,
+        setHook: (value) => {
+          this.#tentativeHook = value;
+        },
+        noteDiag: (value, valueTrim) => this.#noteSuspendedDiag(value, valueTrim),
+        capture: (value, valueEof) => this.#captureCodexBody(value, valueEof),
+        discard: () => this.#discardTentative(),
+      },
+      line,
+      eof,
+    );
+  }
+
+  #noteSuspendedDiag(line, trim) {
+    const kind = classifySuspendedDiag(line, trim, this.#diagContinuation);
+    if (kind) this.#noteCodexDiag(line);
+    this.#diagContinuation = kind === 'diag';
+  }
+
+  /** 暂定回答遇到 Stop 后的收尾行（规则在 output-filter-rules.js，这里只注入状态操作）。 */
+  #handleTentativeTail(line, eof, trim) {
+    return handleTentativeTail(
+      {
+        discard: () => this.#discardTentative(),
+        begin: () => this.#beginCodexBody(true),
+        noteDiag: (value, valueTrim) => this.#noteSuspendedDiag(value, valueTrim),
+        markTokens: () => {
+          this.#tentativeTokens = true;
+        },
+      },
+      line,
+      eof,
+      trim,
+    );
+  }
+
+  #invalidateTokensTail() {
+    if (this.#tentativeTokens && this.#tentativeTokensTail) {
+      this.#tentativeTokensTail = false;
+      this.#tentativeDirty = true;
+    }
+  }
+
+  /** 暂定回答里 tokens used 的收尾证据：只有后面不再跟实质正文（位于真实尾部）才算数。 */
+  #trackTokensLine(trim) {
+    if (isTokensUsedLine(trim)) {
+      if (this.#tentativeBody) {
+        this.#tentativeTokens = true;
+        this.#tentativeTokensTail = true;
+      }
+      return;
+    }
+    if (!this.#tentativeBody || !this.#tentativeTokens || !this.#tentativeTokensTail) return;
+    const tailNoise = trim === '' || /^[\d,]+$/.test(trim) || isTailHook(trim);
+    if (!tailNoise) this.#invalidateTokensTail();
+  }
+
+  /** 暂定回答体内的代码围栏：成对 hook 与 codex 先记账，围栏最终未闭合才在收尾处理。 */
+  #suspendFenceLine(line, eof, trim) {
+    if (this.#tentativeBody) {
+      // 围栏内 `codex` 后紧跟空行才视为新回答段起点（重置前段工具证据）；
+      // 否则把 codex 当作回答正文里的字面行保留。
+      if (this.#fenceCodexPending >= 0) {
+        if (trim === '') {
+          this.#fenceCodexIndex = this.#fenceCodexPending;
+          this.#fenceAnchorPolluted = this.#fenceHintDirty || this.#fenceTailHint || this.#fenceToolPair;
+          this.#fenceHintDirty = false;
+          this.#fenceTailHint = false;
+          this.#fenceToolPair = false;
+        } else {
+          // 围栏内 codex 后被正文打断（未空行确认）：按工具输出污染 fail-closed。
+          this.#fenceHintDirty = true;
+        }
+        this.#fenceCodexPending = -1;
+      }
+      if (trim === 'codex') this.#fenceCodexPending = this.#codexBody.length;
+      const parts = isHookLine(trim) && isKnownHook(trim) ? hookParts(trim) : null;
+      if (parts && TOOL_PHASE_HOOKS.has(parts.base)) {
+        if (!parts.suffix) this.#fenceHook = parts.base;
+        else if (this.#fenceHook === parts.base) {
+          this.#fenceCodexPending = -1;
+          if (this.#fenceCodexIndex < 0) this.#fenceToolPair = true;
+          if (isHookFailure(trim)) this.#noteSuspendedDiag(line, trim);
+        }
+      }
+      this.#noteSuspendedDiag(line, trim);
+      if (this.#fenceTailHint) {
+        const tailNoise =
+          trim === '' ||
+          /^[\d,]+$/.test(trim) ||
+          isTokensUsedLine(trim) ||
+          isTailHook(trim) ||
+          isFenceTailEvidence(trim) ||
+          isStopOrSessionFailure(trim);
+        if (!tailNoise) {
+          this.#fenceTailHint = false;
+          this.#fenceHintDirty = true;
+        }
+      }
+      if (isFenceTailEvidence(trim)) this.#fenceTailHint = true;
+    }
+    this.#captureCodexBody(line, eof);
+    if (isBodyFenceClose(line, this.#bodyFence)) this.#finishFenceClose();
+    return '';
+  }
+
+  // prettier-ignore
+  #resetFence() { this.#bodyFence = null; this.#fenceHook = ''; this.#fenceTailHint = false; this.#fenceHintDirty = false; this.#fenceToolPair = false; this.#fenceAnchorPolluted = false; this.#fenceCodexIndex = -1; this.#fenceCodexPending = -1; }
+
+  // prettier-ignore
+  #finishFenceClose() { if (this.#tentativeBody) { const effect = fenceCloseEffect(this.#codexBody, this.#fenceCodexIndex, this.#fenceAnchorPolluted, this.#fenceToolPair); if (effect.body) { this.#codexBody = effect.body; this.#codexBodyChars = effect.chars; this.#codexBodyEof = false; this.#codexMarkerTrusted = true; this.#sawBodyFence = false; } if (effect.dirty) this.#tentativeDirty = true; } this.#resetFence(); }
+
+  /** 未闭合围栏里的真实 codex 标记之后才是回答正文（规则见 output-filter-rules.js）。 */
+  #recoverFenceCodexBody() {
+    const text = recoverFenceCodexBody(this.#codexBody, this.#fenceCodexIndex);
+    this.#codexBody = [];
+    this.#codexBodyChars = 0;
+    this.#codexBodyEof = false;
+    return text;
+  }
+
+  /** transcript 里的 `codex` 回答体：先扣住；暂定时遇到工具阶段的 hook 配对则丢弃。 */
+  #suspendLine(line, eof) {
+    if (this.#codexTool === 'bodyExec') {
+      if (isCodexCommandLine(line)) {
+        this.#codexPendingLine = '';
+        if (this.#tentativeBody) this.#discardTentative();
+        else {
+          this.#endCodexBody();
+          this.#codexTool = 'output';
+        }
+        return '';
+      }
+      const pending = this.#codexPendingLine;
+      this.#codexPendingLine = '';
+      this.#codexTool = 'idle';
+      if (pending) this.#captureCodexBody(pending, false);
+      return this.#suspendLine(line, eof);
+    }
+    const trim = line.trim();
+    if (this.#codexPendingLeadingBlank) {
+      this.#codexLeadingBlank = trim === '';
+      this.#codexPendingLeadingBlank = false;
+    }
+    if (isHookLine(trim)) this.#sawAnyHook = true;
+    if (this.#bodyFence) return this.#suspendFenceLine(line, eof, trim);
+    if (this.#deferredCodex) {
+      // 无 hook transcript 的暂定体内遇到独立 codex 行：下一行是空行才算新回答起点，
+      // 否则按正文内容保留（见 #suspendLine 暂定分支）。
+      this.#deferredCodex = false;
+      if (trim === '' && !this.#sawAnyHook && !this.#tentativeStop) {
+        this.#discardTentative();
+        this.#beginCodexBody(true);
+        return '';
+      }
+      this.#captureCodexBody('codex', false);
+    }
+    if (this.#tentativeBody) {
+      if (trim === 'codex' && (this.#sawAnyHook || this.#tentativeStop)) {
+        // 暂定正文里又出现 codex 标记：前一段是工具输出，重新开始捕获回答体。
+        const trusted = this.#toolPhasePairDone;
+        this.#discardTentative();
+        this.#beginCodexBody(true);
+        this.#codexMarkerTrusted = trusted;
+        return '';
+      }
+      if (trim === 'codex' && !this.#sawAnyHook) {
+        this.#deferredCodex = true;
+        return '';
+      }
+      const handled = this.#handleTentativeLine(line, eof);
+      if (handled !== null) return handled;
+      if (this.#tentativeStop) return this.#handleTentativeTail(line, eof, trim);
+    }
+    this.#trackTokensLine(trim);
+    const info = fenceOf(line);
+    if (info) {
+      this.#resetFence();
+      this.#bodyFence = { marker: info.marker, length: info.length };
+      if (this.#tentativeBody) this.#sawBodyFence = true;
+      this.#tentativeHook = '';
+      this.#captureCodexBody(line, eof);
+      return '';
+    }
+    this.#noteSuspendedDiag(line, trim);
+    if (isHookLine(trim) && !isHookFailure(trim)) return '';
+    if (trim === 'exec') {
+      this.#codexTool = 'bodyExec';
+      this.#codexPendingLine = line;
+      return '';
+    }
+    this.#captureCodexBody(line, eof);
+    return '';
+  }
+
+  /** 工具块：exec → 命令行 → 状态行 / 工具输出；只放行行首诊断行，其余都隐藏。 */
+  #codexToolLine(line) {
+    const trim = line.trim();
+    if (this.#codexTool === 'command') {
+      if (trim === '') return '';
+      this.#codexTool = 'output';
+      if (CODEX_STATUS.test(trim)) return '';
+      return isDiagnosticLine(line) ? null : '';
+    }
+    if (this.#pendingCodexCheck) {
+      this.#pendingCodexCheck = false;
+      if (trim === '') {
+        this.#beginCodexBody(true);
+        this.#codexPendingLeadingBlank = false;
+        this.#codexLeadingBlank = true;
+        return '';
+      }
+      if (isHookLine(trim)) return this.#codexToolLine(line);
+      return isDiagnosticLine(line) ? null : '';
+    }
+    if (CODEX_STATUS.test(trim)) return '';
+    if (isHookLine(trim)) {
+      this.#sawAnyHook = true;
+      if (isKnownHook(trim)) {
+        const parts = hookParts(trim);
+        if (TOOL_PHASE_HOOKS.has(parts.base)) {
+          if (!parts.suffix) this.#pendingToolHook = parts.base;
+          else if (this.#pendingToolHook === parts.base) this.#toolPhasePairDone = true;
+        }
+      }
+      return isHookFailure(trim) ? null : '';
+    }
+    if (trim === 'exec') {
+      this.#toolPhasePairDone = false;
+      this.#pendingToolHook = '';
+      return '';
+    }
+    if (trim === 'codex') {
+      if (this.#sawAnyHook) {
+        // 有 hook 的 transcript：先按暂定回答扣住；工具输出里的同名行之后遇到
+        // 真实工具阶段 hook 配对会被整段丢弃。
+        const trusted = this.#toolPhasePairDone;
+        this.#beginCodexBody(true);
+        this.#codexMarkerTrusted = trusted;
+        return '';
+      }
+      // 没有出现过 hook：用下一行是否为空行区分真实回答与工具输出里的同名行。
+      this.#pendingCodexCheck = true;
+      return '';
+    }
+    if (isTokensUsedLine(trim)) return '';
+    if (isDiagnosticLine(line)) return null;
+    return '';
+  }
+
+  #codexLine(line, eof) {
+    if (this.#codexSuspended) return this.#suspendLine(line, eof);
+    if (this.#codexTool !== 'idle') return this.#codexToolLine(line, eof);
+    const trim = line.trim();
+    if (trim === 'codex') {
+      this.#beginCodexBody(false);
+      return '';
+    }
+    if (trim === 'exec') {
+      this.#codexTool = 'command';
+      return '';
+    }
+    return null;
   }
 
   #finalizeStartup() {
@@ -435,6 +581,7 @@ class OutputFilter {
     if (trim === '') return '';
     if (trim.toLowerCase() === 'codex') {
       this.#echo = null;
+      this.#beginCodexBody();
       return '';
     }
     if (this.#isCodexNoise(trim)) return '';
@@ -444,7 +591,7 @@ class OutputFilter {
 
   #consumeVisible(line, eof) {
     const trim = line.trim();
-    if (this.#isCodexBanner(trim)) {
+    if (CODEX_BANNER.test(trim)) {
       this.#codex = true;
       this.#codexStage = 0;
       return '';
@@ -479,6 +626,14 @@ class OutputFilter {
       const echoed = this.#consumeEchoLine(line);
       if (echoed !== null) return echoed;
     }
+    if (this.#codex && !this.#fence) {
+      const handled = this.#codexLine(line, eof);
+      if (handled !== null) return handled;
+    }
+    return this.#consumeLineCore(line, eof);
+  }
+
+  #consumeLineCore(line, eof) {
     if (this.#fence) {
       const info = fenceOf(line);
       if (
@@ -503,56 +658,42 @@ class OutputFilter {
     return this.#consumeVisible(line, eof);
   }
 
-  #decideEchoHold(buf) {
-    if (!this.#echo) return '';
-    const expected = this.#promptLines[this.#echo.index];
-    if (expected !== undefined && buf.length > expected.length) {
-      this.#echo = null;
-      return 'emit';
+  #holdCodexCandidate(start) {
+    if (this.#codexSuspended || this.#codexTool !== 'idle' || this.#pendingCodexCheck || this.#bodyFence) {
+      return true;
     }
-    return 'hold';
-  }
-
-  #decideSkipNumber(trim) {
-    if (!this.#skipNumber) return '';
-    if (/^[\d,]+$/.test(trim)) return 'hold';
-    this.#skipNumber = false;
-    return '';
-  }
-
-  #holdCandidate(start, trim) {
-    if (start.startsWith('`') || start.startsWith('~')) return true;
-    if (this.#fence) return false;
-    if (this.#aiderHeader && couldBeMetaPrefix(start)) return true;
-    if (this.#codexStage === 2 && 'user'.startsWith(start.toLowerCase())) return true;
-    if (start.startsWith('>') && couldBeOpenCodeHeader(start)) return true;
-    if (this.#startup && /^[-=]+$/.test(trim) && trim.length <= 32) return true;
-    if (isNoisePrefixCandidate(start)) return true;
-    return this.#startup && couldBeMetaPrefix(start);
-  }
-
-  #isHookDrop(start) {
-    return (this.#codex || this.#channel === 'err') && /^hook:\s/i.test(start);
+    const lower = start.toLowerCase();
+    // 半行也要按前缀扣住：逐字符到达时 `e` / `ex` 必须等到 `exec` 完整再判定。
+    return 'exec'.startsWith(lower) || 'codex'.startsWith(lower);
   }
 
   #decideHold(buf) {
-    const echoDecision = this.#decideEchoHold(buf);
+    const echoDecision = decideEchoHold(buf, this.#echo, this.#promptLines);
+    if (echoDecision === 'emit') this.#echo = null;
     if (echoDecision) return echoDecision;
     if (this.#codexStage === 0 || this.#codexStage === 1) return 'hold';
     const trim = buf.trim();
     if (trim === '') return 'hold';
-    const skipDecision = this.#decideSkipNumber(trim);
-    if (skipDecision) return skipDecision;
+    if (this.#skipNumber) {
+      if (/^[\d,]+$/.test(trim)) return 'hold';
+      this.#skipNumber = false;
+    }
     const start = buf.trimStart();
-    if (!this.#fence && this.#isHookDrop(start)) return 'drop';
-    if (this.#holdCandidate(start, trim)) return 'hold';
+    if (this.#codex && !this.#fence && this.#holdCodexCandidate(start)) return 'hold';
+    const holdState = {
+      fence: this.#fence,
+      aiderHeader: this.#aiderHeader,
+      codexStage: this.#codexStage,
+      startup: this.#startup,
+    };
+    if (isHoldCandidate(start, trim, holdState)) return 'hold';
     return 'emit';
   }
 
   #emitBuf(pieces) {
     const prefix = this.#startup ? this.#finalizeStartup() : '';
     if (prefix) pieces.push(prefix);
-    if (this.#lineBuf.trim()) this.#sawVisible = true;
+    this.#noteVisible(this.#lineBuf);
     // 这一行没有走完协议判定就被当作正文流出了：头部窗口到此结束。
     if (this.#codexStage >= 0) this.#codexStage = -1;
     this.#aiderHeader = false;
@@ -563,7 +704,20 @@ class OutputFilter {
 
   #forceHeldLine(pieces) {
     if (this.#echo) this.#echo = null;
-    if (!this.#fence && this.#isHookDrop(this.#lineBuf.trimStart())) {
+    if (this.#codex && !this.#fence && this.#codexSuspended) {
+      // 超长回答行：捕获到上限后剩下的同一行丢弃，不把半截内容当作正文流出。
+      this.#captureCodexBody(this.#lineBuf, false);
+      this.#lineBuf = '';
+      this.#lineMode = 'drop';
+      return;
+    }
+    if (this.#codex && !this.#fence && this.#codexTool !== 'idle') {
+      // 超长工具命令行 / 工具输出：丢弃，不把 command 回显出来。
+      this.#lineBuf = '';
+      this.#lineMode = 'drop';
+      return;
+    }
+    if (!this.#fence && isHookDropLine(this.#lineBuf.trimStart(), this.#codex, this.#channel)) {
       this.#lineBuf = '';
       this.#lineMode = 'drop';
       return;
@@ -573,7 +727,8 @@ class OutputFilter {
   }
 
   push(chunk) {
-    const clean = this.#chunkIn(chunk);
+    const raw = String(chunk ?? '');
+    const clean = this.#ansi ? this.#ansi.push(raw) : raw;
     if (!clean) return '';
     let text = clean;
     const pieces = [];
@@ -582,10 +737,13 @@ class OutputFilter {
         const nl = text.indexOf('\n');
         if (nl === -1) {
           pieces.push(text);
+          this.#noteVisible(text);
           text = '';
           break;
         }
-        pieces.push(text.slice(0, nl + 1));
+        const piece = text.slice(0, nl + 1);
+        pieces.push(piece);
+        this.#noteVisible(piece);
         text = text.slice(nl + 1);
         this.#lineMode = 'start';
         continue;
@@ -642,10 +800,78 @@ class OutputFilter {
         this.#emitBuf(pieces);
         break;
       }
-      if (this.#lineBuf.length >= MAX_HOLD) this.#forceHeldLine(pieces);
+      const holdLimit = this.#codexSuspended ? CODEX_CAPTURE_LIMIT : MAX_HOLD;
+      if (this.#lineBuf.length >= holdLimit) this.#forceHeldLine(pieces);
       break;
     }
     return pieces.join('');
+  }
+
+  #fenceOutcome() {
+    if (!this.#tentativeBody || !this.#bodyFence) return '';
+    if (this.#fenceHintDirty || !this.#fenceTailHint) return 'drop';
+    if (this.#fenceCodexIndex >= 0) return 'recover';
+    if (this.#fenceToolPair) return 'drop';
+    // 未闭合围栏且无锚点：只有受信 codex 标记（紧跟工具阶段 hook 配对）且后跟空行
+    // 的常规回答形态才 release；工具输出伪造 codex + 未闭合围栏按 fail-closed 丢弃。
+    return this.#codexMarkerTrusted && this.#codexLeadingBlank ? 'release' : 'drop';
+  }
+
+  #tentativeDrop(fenceOutcome) {
+    if (!this.#tentativeBody) return false;
+    if (this.#tentativeDirty || fenceOutcome === 'drop') return true;
+    const fenced = fenceOutcome === '' ? this.#sawBodyFence : true;
+    if (fenced && fenceOutcome !== 'recover' && !this.#codexMarkerTrusted) return true;
+    const stopped = this.#tentativeStop || fenceOutcome === 'release' || fenceOutcome === 'recover';
+    const tokensOk = this.#tentativeTokens && this.#tentativeTokensTail;
+    return !stopped && !tokensOk;
+  }
+
+  /** 收尾时释放 Codex 回答体：out 保留自己的；err 按 stdout 文本去重并保留诊断。 */
+  #flushCodex(pieces) {
+    if (!this.#codex) return;
+    // 回答体末尾悬空的 exec 行是未确认的工具标记：直接丢掉，不把它当正文放出去。
+    this.#codexPendingLine = '';
+    this.#pendingCodexCheck = false;
+    if (this.#deferredCodex) {
+      this.#deferredCodex = false;
+      if (this.#tentativeBody) this.#captureCodexBody('codex', false);
+    }
+    const shared = this.#shared || {};
+    const outText = String(shared.outText || '');
+    const trimmedOut = outText.trim();
+    const fenceOutcome = this.#fenceOutcome();
+    let body =
+      fenceOutcome === 'recover'
+        ? this.#recoverFenceCodexBody()
+        : this.#releaseCodexBody(fenceOutcome === 'release');
+    const trimmedBody = body.trim();
+    let drop = this.#tentativeDrop(fenceOutcome);
+    if (this.#channel === 'err') {
+      drop = drop || shared.outAnswer === true;
+      // 只有 stdout 非实质正文（诊断样式）时，仅接受整段完全相等；不能用
+      // 子串包含去猜，否则 stdout 一句短诊断命中答案正文会误删整段回答。
+      if (!drop && trimmedOut) drop = Boolean(trimmedBody && trimmedBody === trimmedOut);
+    }
+    const candidates = [...this.#codexDiagLines, ...this.#codexRetainedDiag];
+    const bodyLines = drop ? new Set() : new Set(body.split('\n').map((value) => value.trim()));
+    const outLines = new Set(outText.split('\n').map((value) => value.trim()));
+    const seen = new Set();
+    const lines = [];
+    for (const line of candidates) {
+      const norm = line.trim();
+      if (!norm || seen.has(norm) || outLines.has(norm) || bodyLines.has(norm)) continue;
+      seen.add(norm);
+      lines.push(norm);
+    }
+    this.#codexDiagLines = [];
+    this.#codexRetainedDiag = [];
+    if (drop) body = '';
+    const diag = lines.length ? `${lines.join('\n')}\n` : '';
+    if (diag) pieces.push(diag);
+    if (body) pieces.push(body);
+    this.#endCodexBody();
+    this.#codexTool = 'idle';
   }
 
   flush() {
@@ -662,8 +888,12 @@ class OutputFilter {
       const visible = this.#consumeLine(this.#lineBuf, true);
       this.#lineBuf = '';
       this.#lineMode = 'start';
-      if (visible) pieces.push(visible);
+      if (visible) {
+        const glued = this.#codexSuspended && !visible.endsWith('\n');
+        pieces.push(glued ? `${visible}\n` : visible);
+      }
     }
+    this.#flushCodex(pieces);
     if (this.#startup) {
       const tail = this.#finalizeStartup();
       if (tail) pieces.push(tail.replace(/\n$/, ''));

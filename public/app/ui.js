@@ -241,7 +241,6 @@ export const ui = {
   roTechnical: document.getElementById('ro-technical'),
   roTechnicalText: document.getElementById('ro-technical-text'),
   roActions: document.getElementById('ro-actions'),
-  roTasks: document.getElementById('ro-tasks'),
   roArtifacts: document.getElementById('ro-artifacts'),
   roDetails: document.getElementById('ro-details'),
   roDetailsCount: document.getElementById('ro-details-count'),

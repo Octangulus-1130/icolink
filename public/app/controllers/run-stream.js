@@ -70,6 +70,7 @@ function resetStage() {
   // 把刚发起的新会话覆盖成那份旧存档。
   state.loadSeq += 1;
   stopStream();
+  channelsController.cancelPendingRenders?.();
   state.channels.clear();
   state.synth = null;
   state.synthOpened = false;
@@ -104,7 +105,7 @@ function resetStage() {
   ui.copySynth.disabled = true;
   ui.stopBtn.hidden = true;
   // 上一次运行的概况卡与预算条也属于「台上这一幕」：空状态上方还挂着旧数字，
-  // 「查看任务 / 查看已有产物」点下去也无处可去（R2-02）。
+  // 「查看已有产物」点下去也无处可去（R2-02）。
   if (ui.runOverview) ui.runOverview.hidden = true;
   if (ui.budgetStrip) {
     ui.budgetStrip.hidden = true;
