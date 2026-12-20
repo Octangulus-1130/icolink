@@ -92,7 +92,8 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 - 输出边产生边落盘（180ms 批量），**同一轮里并行的人也能读到别人已经写下的部分**，不必等整轮结束；
 - 结构化输出（如 `stream-json`）会把 subagent 的产出单独标记，一并进黑板；
 - 思考过程不混进产出：有思考输出的 Harness（WorkBuddy 的 `thinking` 块、DeepSeek Harness 写在 stderr 的 `dsh: reasoning:`）会把推理单独收进可折叠的思考区块——运行时默认收起、折叠标题显示「正在思考」，结束后显示「已思考」，点开才看推理正文；正文 `output`、黑板与后续协作轮次只包含真实回答，汇总者的思考也单独折叠在同一规则下；
-- 汇总与圆桌上下文在拼接各步输出前会先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used` 状态行、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留；步骤记录里的原始输出保持不变）；
+- 模式化的启动参数不进正文：纯文本 Harness 的启动横幅、会话参数、提示词回显与状态行（如 Codex 的 `OpenAI Codex v...` 与 `workdir:` / `model:` / `provider:` / `approval:` / `sandbox:` / `reasoning effort:` / `session id:` 参数块、`hook:`、`tokens used`，OpenCode 的 `> build · <model>` 摘要行与 ANSI 颜色码，Aider 的启动摘要与 `Tokens:` / `Cost:` 页脚，以及其他 CLI 开头连续出现的常见参数块与版本横幅）在进入会话记录、黑板、SSE、复制与下载之前就会被滤掉；普通正文、普通 Markdown 引用与代码围栏里的同名示例原样保留，普通正文仍是流式输出不攒行，报错与 stderr 诊断不会被吞（WorkBuddy / DeepSeek Harness 的结构化流解析器本来就只投影正文）；
+- 汇总与圆桌上下文在拼接各步输出前会先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used` 状态行、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留；该清洗只作用于提示词输入）；
 - `board.md` 是整场对话的合并稿，随时可读；
 - 界面右上角「黑板」可实时看每个人写到哪，也能回看已归档的运行。
 

@@ -16,7 +16,9 @@
 - 修复协作过程中的几处提示词与判定问题：
   - 黑板参与者名单改为在运行开始前一次给全（按运行编制：主管规划模式不含主管，带现成任务图的模板 / 工作流运行全员都是执行者）：广播 / 圆桌第 1 轮 / 接力 / 主管 / 多轮追问里每个 Agent 都看到一致的完整名单，不再因并发登记顺序看到残缺人数（例如同一轮里分别看到「1 / 2 / 3 / 4 人」）。
   - 圆桌判定在读取最后一行前会忽略行首的 `knowledge` 提交代码块（含写到一半、未闭合到结尾的围栏）、ANSI CSI 颜色码与围栏外的 `hook:` / `tokens used` 等 CLI 噪声；知识提交提示与圆桌结论标记的先后顺序写明，避免 `[共识]` 被 knowledge 代码块顶掉导致提前收束失效；同时去掉第 2 轮起提示词里重复的「其他人上一轮的发言：」标题。
-  - 汇总与圆桌上下文拼接各步输出前先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used`、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留，正文行内提及围栏字样不会被误删）；清洗改为逐行线性扫描，畸形输出不会拖慢事件循环。原始输出仍完整保留在运行记录里。
+  - 汇总与圆桌上下文拼接各步输出前先清洗：去掉 ANSI CSI 颜色码、Codex CLI 的启动头 / 提示词回显 / 围栏外的 `hook:` / `tokens used`、行首 `knowledge` 提交块与整段重复打印的正文（普通代码围栏里的同类文本保留，正文行内提及围栏字样不会被误删）；清洗改为逐行线性扫描，畸形输出不会拖慢事件循环。
+- 隐藏各 Harness 模式化的启动参数显示（输出卡片、黑板、汇总与下载只留正文）：
+  - 纯文本 Harness 的 stdout / stderr 在进入会话记录 / 黑板 / SSE 之前各自过滤（ANSI CSI / OSC 控制序列先线性洗掉，再做凭据脱敏）：Codex 的 `Reading additional input from stdin...`、`OpenAI Codex v...` 与 `workdir:` / `model:` / `provider:` / `approval:` / `sandbox:` / `reasoning effort:` / `reasoning summaries:` / `session id:` 参数块、按已知指令精确匹配的提示词回显、`hook:` 行与 `tokens used` 计数；OpenCode 的 `> build · <model>` 模式摘要行；Aider 的 `Aider v...` 启动摘要与 `Tokens: ... sent, ... received.` / `Cost: ...` 页脚；其他 CLI 开头连续出现的常见参数块与版本横幅。普通正文、普通 Markdown 引用、代码围栏里的同名示例（`hook:` / `tokens used` / `> build ·`）与 YAML front matter 原样保留，正文仍是流式输出；提示词回显对不上已知指令的行会当作诊断放行，延迟报错不会被吞。结构化流（WorkBuddy / DeepSeek Harness）的解析器原本就只投影正文，不受影响。
 
 ## 2.0.0-beta.16
 
