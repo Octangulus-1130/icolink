@@ -438,6 +438,39 @@ test('Codex transcript：无受信 codex 标记的闭合围栏暂定正文按安
   assert.equal(filterOutputText(sessionOnly, OPTIONS), '');
 });
 
+test('Codex transcript：诊断续行保留多条与原始缩进', () => {
+  const out = filterOutputText(
+    toolTailTranscript(['codex', 'SECRET', 'ERROR: boom', '    at a.js:1', '    at b.js:2', '    at c.js:3']),
+    OPTIONS,
+  );
+  assert.match(out, /ERROR: boom/);
+  assert.match(out, /\n {4}at a\.js:1/);
+  assert.match(out, /\n {4}at b\.js:2/);
+  assert.match(out, /\n {4}at c\.js:3/);
+  assert.ok(!out.includes('SECRET'));
+});
+
+test('Codex transcript：深层栈帧有上限且不吞后续诊断，缩进普通行不当作续行', () => {
+  const frames = Array.from({ length: 60 }, (_, index) => `    at frame${index}.js:${index}`);
+  const out = filterOutputText(
+    toolTailTranscript(['codex', 'SECRET', 'ERROR: first', ...frames, 'ERROR: late', '    tool output line']),
+    OPTIONS,
+  );
+  assert.match(out, /ERROR: first/);
+  assert.match(out, /ERROR: late/);
+  assert.ok((out.match(/at frame/g) || []).length <= 20);
+  assert.ok(!out.includes('tool output line'));
+  assert.ok(!out.includes('SECRET'));
+});
+
+test('Codex transcript：诊断行去掉行尾空白但保留行首缩进', () => {
+  const out = filterOutputText(
+    toolTailTranscript(['codex', 'SECRET', 'ERROR: boom  ', '    at a.js:1   ']),
+    OPTIONS,
+  );
+  assert.equal(out, 'ERROR: boom\n    at a.js:1\n');
+});
+
 test('Codex transcript：SessionEnd 收尾的真实回答也能释放', () => {
   const transcript = toolTailTranscript([
     'codex',

@@ -40,7 +40,7 @@ import {
   isTokensUsedLine,
 } from './codex-protocol.js';
 // prettier-ignore
-import { AIDER_BANNER, CODEX_BANNER, MAX_HOLD, MAX_META_CHARS, MAX_META_LINES, OTHER_BANNER, READING_LINE, SEPARATOR, addCodexDiag, classifySuspendedDiag, decideEchoHold, fenceCloseEffect, fenceOf, handleTentativeLine, handleTentativeTail, isBodyFenceClose, isFenceTailEvidence, isFooterLine, isHeaderMeta, isHoldCandidate, isHookDropLine, isMetaLine, isOpenCodeHeader, isStopOrSessionFailure, isTailHook, recoverFenceCodexBody, releaseCodexText } from './output-filter-rules.js';
+import { AIDER_BANNER, CODEX_BANNER, MAX_DIAG_FRAMES, MAX_HOLD, MAX_META_CHARS, MAX_META_LINES, OTHER_BANNER, READING_LINE, SEPARATOR, addCodexDiag, classifySuspendedDiag, decideEchoHold, fenceCloseEffect, fenceOf, handleTentativeLine, handleTentativeTail, isBodyFenceClose, isFenceTailEvidence, isFooterLine, isHeaderMeta, isHoldCandidate, isHookDropLine, isMetaLine, isOpenCodeHeader, isStopOrSessionFailure, isTailHook, recoverFenceCodexBody, releaseCodexText } from './output-filter-rules.js';
 
 class OutputFilter {
   #channel;
@@ -74,8 +74,6 @@ class OutputFilter {
   #tentativeTokens = false;
   #tentativeTokensTail = false;
   #tentativeDirty = false;
-  // prettier-ignore
-  // prettier-ignore
   #codexLeadingBlank = false;
   #codexPendingLeadingBlank = false;
   #codexMarkerTrusted = false;
@@ -91,13 +89,13 @@ class OutputFilter {
   #fenceCodexIndex = -1;
   #fenceCodexPending = -1;
   #deferredCodex = false;
-  // prettier-ignore
   #codexBody = [];
   #codexBodyChars = 0;
   #codexBodyEof = false;
   #codexDiagLines = [];
   #codexRetainedDiag = [];
   #diagContinuation = false;
+  #diagFrames = 0;
   #sawAnyHook = false;
   #pendingCodexCheck = false;
   #shared;
@@ -235,11 +233,8 @@ class OutputFilter {
     );
   }
 
-  #noteSuspendedDiag(line, trim) {
-    const kind = classifySuspendedDiag(line, trim, this.#diagContinuation);
-    if (kind) this.#noteCodexDiag(line);
-    this.#diagContinuation = kind === 'diag';
-  }
+  // prettier-ignore
+  #noteSuspendedDiag(line, trim) { const kind = classifySuspendedDiag(line, trim, this.#diagContinuation); if (kind === 'diag') { this.#noteCodexDiag(line); this.#diagContinuation = true; this.#diagFrames = 0; } else if (kind === 'cont' && this.#diagFrames < MAX_DIAG_FRAMES) { this.#noteCodexDiag(line); this.#diagFrames += 1; } else { this.#diagContinuation = false; this.#diagFrames = 0; } }
 
   /** 暂定回答遇到 Stop 后的收尾行（规则在 output-filter-rules.js，这里只注入状态操作）。 */
   #handleTentativeTail(line, eof, trim) {
@@ -859,10 +854,11 @@ class OutputFilter {
     const seen = new Set();
     const lines = [];
     for (const line of candidates) {
-      const norm = line.trim();
+      const text = line.replace(/[ \t\r]+$/, '');
+      const norm = text.trim();
       if (!norm || seen.has(norm) || outLines.has(norm) || bodyLines.has(norm)) continue;
       seen.add(norm);
-      lines.push(norm);
+      lines.push(text);
     }
     this.#codexDiagLines = [];
     this.#codexRetainedDiag = [];

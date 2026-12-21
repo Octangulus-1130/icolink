@@ -17,6 +17,7 @@ import {
 
 export const MAX_HOLD = 64 * 1024;
 export const MAX_META_LINES = 64;
+export const MAX_DIAG_FRAMES = 20;
 export const MAX_META_CHARS = 16 * 1024;
 
 /** 明确属于启动参数的键：不收 name / version / format 这类正文常见词。 */
@@ -293,17 +294,20 @@ export function trimFenceAnswerPrefix(lines, codexIndex) {
   return kept;
 }
 
-/** 记录一条诊断（去重、最多 50 条）。 */
+/** 记录一条诊断（去重、最多 50 条；保留行首缩进、去掉行尾空白）。 */
 export function addCodexDiag(list, line) {
-  const value = String(line ?? '').trim();
-  if (!value || list.length >= 50 || list.includes(value)) return;
+  const value = String(line ?? '').replace(/[ \t\r]+$/, '');
+  const norm = value.trim();
+  if (!norm || list.length >= 50 || list.some((item) => item.trim() === norm)) return;
   list.push(value);
 }
 
-/** 暂定回答体里诊断行的分类：diag 新诊断 / cont 诊断续行 / '' 非诊断。 */
+/** 暂定回答体里诊断行的分类：diag 新诊断 / cont 栈帧式续行 / '' 非诊断。 */
 export function classifySuspendedDiag(line, trim, continuation) {
   if (isDiagnosticLine(line) || (isHookLine(trim) && isHookFailure(trim))) return 'diag';
-  if (continuation && /^(?:\s+at\s|Caused by:|\s{2,}\S)/.test(line)) return 'cont';
+  if (continuation && /^(?:\s+at\s|\s+File\s+"|Caused by:|\s*Traceback\b|\s+\.\.\. \d+ more\b)/.test(line)) {
+    return 'cont';
+  }
   return '';
 }
 
