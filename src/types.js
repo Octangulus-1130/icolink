@@ -339,7 +339,7 @@ export {};
  * @property {string} [modelEnv]
  * @property {string[]} [modelArgs] 按次追加的模型参数模板（含 `{model}`）；不选模型时不传
  * @property {string} [wire] CLI 说的协议（`anthropic` / `openai`）
- * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], configChecks?: {file: string, pattern: RegExp, jsonc?: boolean}[], credentialRefs?: {file: string, keys?: string[]}}} [auth] 凭据方式；自定义 Harness 可能没有
+ * @property {{mode: string, credentialPaths?: string[], loginArgs?: string[], hint?: string, envKeys?: string[], homeEnv?: string, homeDefault?: string, configChecks?: {file: string, pattern: RegExp, jsonc?: boolean}[], credentialRefs?: {file: string, keys?: string[], providerFrom?: {file?: string, id?: string, fallback?: string}, defaultKey?: string}}} [auth] 凭据方式；自定义 Harness 可能没有
  * @property {string} [note]
  * @property {Object<string, string>} [env] 预设声明的环境变量
  * @property {string[]} envPassthrough

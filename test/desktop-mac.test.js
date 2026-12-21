@@ -309,14 +309,25 @@ test('macOS 图标与打包脚本文件齐全，安装脚本的安全护栏都�
   assert.ok(!ci.includes('dist/mac/iColink.app\n'), 'CI 不应上传裸 .app 目录（会丢执行位/符号链接）');
 
   const sh = read('scripts/install-mac.sh');
-  assert.match(sh, /\/usr\/bin\/plutil -extract CFBundleIdentifier raw/);
-  assert.match(sh, /\/usr\/bin\/codesign --verify --deep --strict/);
-  assert.match(sh, /ditto -- "\$SRC" "\$DEST_TMP"/);
-  assert.match(sh, /DEST_TMP="\$\{DEST\}\.new-\$\$"/);
+  assert.match(sh, /\/usr\/bin\/plutil -extract CFBundleIdentifier raw --/);
+  assert.match(sh, /\/usr\/bin\/codesign --verify --deep --strict --/);
+  assert.match(sh, /\/usr\/bin\/ditto -- "\$SRC_REAL" "\$DEST_TMP"/);
+  assert.match(sh, /\/usr\/bin\/mktemp -d/);
   assert.match(sh, /trap cleanup EXIT/);
+  assert.match(sh, /trap 'exit 130' INT/);
+  assert.match(sh, /restore_old/);
+  assert.match(sh, /恢复旧版本失败；旧版本保留在/);
   assert.match(sh, /sed -n '2,13p'/);
   assert.ok(!/rm -rf "\$DEST"(\s|;|$)/.test(sh), '不能先删正式目录再复制');
   assert.ok(!sh.includes('grep -q "com.icolink.app"'), 'Bundle ID 不能用子串 grep');
+  assert.ok(!sh.includes('|| true\n    echo "替换失败，已恢复旧版本'), '恢复失败不能谎称已恢复');
+  const srcRealAt = sh.indexOf('SRC_REAL="$(cd -P "$SRC"');
+  const basenameAt = sh.indexOf('basename "$SRC_REAL"');
+  assert.ok(srcRealAt !== -1 && basenameAt > srcRealAt, '源包名检查必须在 realpath 归一化之后');
   const docs = read('docs/macos.md');
-  assert.match(docs, /shasum -a 256 -c SHA256SUMS\.txt/);
+  assert.match(
+    docs,
+    /set -o pipefail[\s\S]*?grep -E 'mac-\(arm64\|x64\)\\\.\(zip\|dmg\)\$' SHA256SUMS\.txt \| shasum -a 256 -c -/,
+  );
+  assert.match(docs, /\.icolink-install\.\*\/iColink\.app\.old/, '文档应注明硬杀后的旧版本恢复位置');
 });

@@ -295,13 +295,21 @@ const SHELL_PROBE_ENV_NAMES = new Set([
   'TERM',
   'COLORTERM',
   'LANG',
+  'LANGUAGE',
+  // 标准 locale 类别显式白名单：不再按 LC_* 前缀放行任意变量。
+  'LC_ADDRESS',
   'LC_ALL',
-  'LC_CTYPE',
-  'LC_MESSAGES',
-  'LC_NUMERIC',
-  'LC_TIME',
   'LC_COLLATE',
+  'LC_CTYPE',
+  'LC_IDENTIFICATION',
+  'LC_MEASUREMENT',
+  'LC_MESSAGES',
   'LC_MONETARY',
+  'LC_NAME',
+  'LC_NUMERIC',
+  'LC_PAPER',
+  'LC_TELEPHONE',
+  'LC_TIME',
   'TMPDIR',
   'TMP',
   'TEMP',
@@ -311,12 +319,20 @@ const SHELL_PROBE_ENV_NAMES = new Set([
   'XDG_DATA_HOME',
   'XDG_CACHE_HOME',
   'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  // 只影响 CLI 安装/PATH 补全位置的目录变量（不含凭据或令牌）。
+  'PNPM_HOME',
+  'FNM_DIR',
+  'MISE_DATA_DIR',
+  'BUN_INSTALL',
+  'VOLTA_HOME',
+  'HOMEBREW_PREFIX',
 ]);
 
 export function shellProbeEnv(env = process.env) {
   const out = {};
   for (const [key, value] of Object.entries(env || {})) {
-    if (typeof value !== 'string' || !value) continue;
+    if (typeof value !== 'string' || !value.trim()) continue;
     if (!SHELL_PROBE_ENV_NAMES.has(key.toUpperCase())) continue;
     out[key] = value;
   }
@@ -325,13 +341,9 @@ export function shellProbeEnv(env = process.env) {
 
 /** 登录 shell 只接受能解析 POSIX `-ilc` 的 shell；fish / csh / tcsh 的 `$PATH` 语法不同，跳过。 */
 const POSIX_SHELLS = new Set(['zsh', 'bash', 'sh', 'dash', 'ksh', 'mksh']);
-const POSIX_SHELL_DIRS = new Set([
-  '/bin',
-  '/usr/bin',
-  '/usr/local/bin',
-  '/opt/homebrew/bin',
-  '/opt/local/bin',
-]);
+// 只信任系统自有目录里的 shell：/usr/local/bin、/opt/homebrew/bin、/opt/local/bin
+// 在 macOS 上常归当前用户可写，不能让它们被当成可信登录 shell 执行 rc。
+const POSIX_SHELL_DIRS = new Set(['/bin', '/usr/bin']);
 
 /** 仅按 basename 判断（测试注入 spawn 时没有真实 POSIX 文件可校验）。 */
 function posixShellName(value) {
@@ -343,14 +355,14 @@ function posixShellName(value) {
 
 /**
  * 生产环境使用的 shell 校验：basename 在 POSIX shell 白名单内、realpath 落在
- * 标准系统目录、是普通可执行文件、非 group/world 可写、属主是 root 或当前用户。
- * `/tmp/zsh` 或用户可写的伪造 shell 不会被 `$SHELL -ilc` 执行。
+ * 标准系统目录（仅 /bin、/usr/bin）、是 root 属主的普通可执行文件、非
+ * group/world 可写。`/tmp/zsh` 或用户可写的伪造 shell（含 Homebrew/local
+ * 目录里的）不会被 `$SHELL -ilc` 执行。
  * 依赖可注入，便于在非 POSIX 机器上做行为测试。
  */
 export function trustedShell(value, deps = {}) {
   const realpath = deps.realpath || realpathSync;
   const stat = deps.stat || statSync;
-  const getuid = deps.getuid || (typeof process.getuid === 'function' ? () => process.getuid() : () => null);
   const text = String(value || '').trim();
   if (!text.startsWith('/')) return '';
   if (!POSIX_SHELLS.has(text.split('/').pop().toLowerCase())) return '';
@@ -373,9 +385,8 @@ export function trustedShell(value, deps = {}) {
   const mode = Number(info.mode) || 0;
   if ((mode & 0o111) === 0) return '';
   if (mode & 0o022) return '';
-  const uid = getuid();
-  if (info.uid !== 0 && (uid === null || uid === undefined || info.uid !== uid)) return '';
-  return real;
+  // 系统 shell 必须归 root（uid 0）；不接受当前用户家目录/用户组可改写的副本。
+  return Number(info.uid) === 0 ? real : '';
 }
 
 /**
@@ -396,6 +407,7 @@ export function loginShellPath({
   timeoutMs = 2000,
   spawn = spawnSync,
   shellCheck = null,
+  now = Date.now,
 } = {}) {
   if (platform === 'win32') return '';
   if (env.ICOLINK_NO_LOGIN_SHELL === '1') return '';
@@ -407,13 +419,19 @@ export function loginShellPath({
   ];
   const format = `printf '\\n%s%s\\n' '${PATH_MARKER}' "$PATH"`;
   const spawnEnv = shellProbeEnv(env);
+  // 所有候选共享同一个总预算：rc 卡住时不能每个候选各等满 timeoutMs
+  // （macOS 多候选叠加会把首屏同步阻塞拖到 6~8 秒）。
+  const deadline = now() + Math.max(1, timeoutMs);
   for (const candidate of shells) {
     const shell = check(candidate);
     if (!shell) continue;
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    const attemptTimeout = Math.min(timeoutMs, Math.max(1, remaining));
     try {
       const result = spawn(shell, ['-ilc', format], {
         encoding: 'utf8',
-        timeout: timeoutMs,
+        timeout: attemptTimeout,
         killSignal: 'SIGKILL',
         maxBuffer: 256 * 1024,
         cwd: '/',
@@ -421,7 +439,11 @@ export function loginShellPath({
         env: spawnEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
-      if (!result || result.error) continue;
+      if (!result || result.error) {
+        // 首个候选真的超时（消耗完了总预算）就直接停，不再起后续 shell。
+        if (result?.error?.code === 'ETIMEDOUT') break;
+        continue;
+      }
       const value = parseMarkedPath(result.stdout);
       if (value) return value;
     } catch {
@@ -446,9 +468,32 @@ export function mergePathValues(existing, additions, delimiter = path.delimiter)
   return out.join(delimiter);
 }
 
+const SEARCH_PATH_CACHE_ENV_KEYS = [
+  'APPDATA',
+  'LOCALAPPDATA',
+  'HOME',
+  'SHELL',
+  'NVM_DIR',
+  'ZDOTDIR',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'PNPM_HOME',
+  'FNM_DIR',
+  'MISE_DATA_DIR',
+  'BUN_INSTALL',
+  'VOLTA_HOME',
+  'HOMEBREW_PREFIX',
+  'ICOLINK_NO_LOGIN_SHELL',
+  'NODE_TEST_CONTEXT',
+  'ICOLINK_TEST_LOGIN_SHELL',
+];
+
 /**
  * 搜索路径缓存键：除了 PATH/home，还纳入会影响补全结果的开关与目录变量
- * （APPDATA、登录 shell 开关、SHELL/NVM_DIR/ZDOTDIR、测试用登录 shell 开关）。
+ * （APPDATA、登录 shell 开关、SHELL/NVM_DIR/ZDOTDIR/XDG 目录、测试用开关等）。
  * 切换这些变量后不会在 5 分钟 TTL 内误用旧 PATH。
  */
 export function searchPathCacheKey({
@@ -457,17 +502,7 @@ export function searchPathCacheKey({
   home = os.homedir(),
 } = {}) {
   const explicit = env.PATH || env.Path || env.path || '';
-  const envBits = [
-    env.APPDATA || '',
-    env.LOCALAPPDATA || '',
-    env.HOME || '',
-    env.SHELL || '',
-    env.NVM_DIR || '',
-    env.ZDOTDIR || '',
-    env.ICOLINK_NO_LOGIN_SHELL || '',
-    env.NODE_TEST_CONTEXT || '',
-    env.ICOLINK_TEST_LOGIN_SHELL || '',
-  ].join('\u0000');
+  const envBits = SEARCH_PATH_CACHE_ENV_KEYS.map((key) => env[key] || '').join('\u0000');
   return `${platform}\u0000${home}\u0000${explicit}\u0000${envBits}`;
 }
 

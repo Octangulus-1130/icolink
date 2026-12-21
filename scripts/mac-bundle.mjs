@@ -21,6 +21,7 @@
  * 只能在 macOS 上执行的步骤（codesign / ditto / hdiutil / 启动冒烟）留在
  * scripts/package-mac.mjs 与 scripts/verify-mac-bundle.mjs 里。
  */
+import { randomBytes } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -437,27 +438,46 @@ export function assertSafeMacOut(outDir) {
     }
   };
   check(target);
-  let real = target;
-  if (existsSync(target)) {
+  // 逐级向上检查每一个已存在的祖先段：目标不存在时也要解析最近已存在祖先的
+  // 真实路径，并拒绝路径链上任何符号链接（例如 --out <symlink>/a/b）。
+  let cursor = target;
+  const missing = [];
+  let existingAncestor = '';
+  while (true) {
     let info = null;
     try {
-      info = lstatSync(target);
-    } catch {
-      info = null;
+      info = lstatSync(cursor);
+    } catch (error) {
+      if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
+        throw new Error(`无法校验输出目录：${cursor}（${error?.message || error}）`);
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) throw new Error(`无法校验输出目录：${target}`);
+      missing.unshift(path.basename(cursor));
+      cursor = parent;
+      continue;
     }
-    if (info?.isSymbolicLink()) {
-      throw new Error(`拒绝使用符号链接作为输出目录：${target}`);
+    if (info.isSymbolicLink()) {
+      throw new Error(`拒绝使用符号链接作为输出目录：${cursor}`);
     }
+    if (!existingAncestor) existingAncestor = cursor;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  let real = '';
+  try {
+    real = realpathSync(existingAncestor);
+  } catch (error) {
+    throw new Error(`无法解析输出目录：${target}（${error?.message || error}）`);
+  }
+  if (missing.length) real = path.join(real, ...missing);
+  if (existsSync(target)) {
+    // 已存在目标再解析一次真实路径，防止中间段被替换后检查与写入不是同一处。
     try {
       real = realpathSync(target);
     } catch {
-      real = target;
-    }
-  } else {
-    try {
-      real = path.join(realpathSync(path.dirname(target)), path.basename(target));
-    } catch {
-      real = target;
+      /* 上面已拿到最近存在祖先的真实路径拼出的结果 */
     }
   }
   check(real);
@@ -513,6 +533,56 @@ function installMacAppResources(contents, { root, version, arch }) {
     `${JSON.stringify(macBuildInfo({ root, version, fingerprint, arch }), null, 2)}\n`,
   );
   return { appDir, fingerprint };
+}
+
+/** 用 lstat 语义判断路径是否存在：悬空符号链接也算存在，不能当成旧产物不存在。 */
+function lstatExists(target) {
+  try {
+    lstatSync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 用 staging 目录原子替换旧产物：先把旧 .app 改名为同级备份，新包就位成功后再
+ * 删除备份；新包改名失败时尝试把备份改回原名，恢复失败则在错误里保留备份路径。
+ * 存在性按 lstat 判断（悬空软链也备份替换），备份名带随机段不可预测。
+ */
+export function replaceMacBundle(
+  staging,
+  finalApp,
+  { rename = renameSync, rm = rmSync, exists = lstatExists, log = () => {} } = {},
+) {
+  const backup = `${finalApp}.backup-${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`;
+  const hadExisting = exists(finalApp);
+  if (hadExisting) {
+    rm(backup, { recursive: true, force: true });
+    rename(finalApp, backup);
+  }
+  try {
+    rename(staging, finalApp);
+  } catch (error) {
+    if (hadExisting) {
+      try {
+        rename(backup, finalApp);
+      } catch (restoreError) {
+        throw new Error(
+          `替换应用包失败：${error?.message || error}；恢复旧版本也失败：${restoreError?.message || restoreError}（旧版本保留在 ${backup}）`,
+        );
+      }
+    }
+    throw error;
+  }
+  if (hadExisting) {
+    try {
+      rm(backup, { recursive: true, force: true });
+    } catch (error) {
+      log(`旧版本备份清理失败：${backup}（${error?.message || error}）`);
+    }
+  }
+  return { backup: hadExisting ? backup : '' };
 }
 
 /**
@@ -600,8 +670,7 @@ export function assembleMacBundle({
       arch,
     });
 
-    if (existsSync(finalApp)) rmSync(finalApp, { recursive: true, force: true });
-    renameSync(staging, finalApp);
+    replaceMacBundle(staging, finalApp, { log });
     log(`bundle: ${finalApp}`);
     for (const item of renames) log(`  helper: ${item.from}.app → ${item.to}.app`);
     return { appPath: finalApp, appDir, fingerprint, renames, version: pkgVersion };

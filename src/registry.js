@@ -19,6 +19,7 @@ import {
   scanMachineDirectories,
 } from './install-scan.js';
 import { clearSearchPathCache, findExecutable, searchPath, withSearchPath } from './path-env.js';
+import { dshProviderSelection, listProviders, readBoundedRegularFile } from './dsh-profile.js';
 import { BASE_ENV_NAMES, compareVersionDesc } from './util.js';
 const IS_WIN = process.platform === 'win32';
 
@@ -749,9 +750,21 @@ export const PRESETS = [
     auth: {
       mode: 'env',
       envKeys: ['DEEPSEEK_API_KEY'],
-      // dsh 其实读自己的凭据库，不认 icolink 注入的环境变量。库里有多条引用时，
-      // 只改一处就会出现「界面正常、一跑就 Invalid token」——这次的事故。
-      credentialRefs: { file: '~/.dsh/.credentials.yaml', keys: ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY'] },
+      // dsh 其实读自己的凭据库，不认 icolink 注入的环境变量。不同 provider 各用
+      // 各的 key（westlake → WESTLAKE_API_KEY，deepseek-official → DEEPSEEK_API_KEY），
+      // 两个 key 本来就该不同；只有 iColink 实际允许配置/注入的 auth.envKeys
+      // （DEEPSEEK_API_KEY）在设置/环境变量与凭据库出现不同值时才提示冲突，非注入
+      // provider key（WESTLAKE_API_KEY）只检查凭据库是否存在。
+      credentialRefs: {
+        file: '~/.dsh/.credentials.yaml',
+        keys: ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY'],
+        providerFrom: {
+          file: '~/.dsh/profiles/headless/cordis.patch.yml',
+          id: 'agent-default-model',
+          fallback: 'deepseek-official',
+        },
+        defaultKey: 'DEEPSEEK_API_KEY',
+      },
       hint: '需要 DeepSeek API Key；dsh 以自己的凭据库为准，改 key 要改那里',
     },
     note: 'DeepSeek Harness 的 headless 单轮模式',
@@ -1272,19 +1285,40 @@ function commandInsideBaseRoot(command, baseRoot) {
  * `baseRoot` 是用户确认的安装目录（仅 user 来源传入）：布局入口与 plain 可执行
  * 文件都必须解析链接后仍落在它里面；扫描根没有「已确认」的上级，就以各候选根为基准。
  */
-/** root 是否位于当前用户家目录下（家目录可写，预设布局需要额外 containment）。 */
+/** Preset 根是否位于当前用户家目录下。 */
 function rootInsideHome(root) {
   const home = os.homedir();
   const rel = path.relative(home, root);
   return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-/** 家目录下的预设安装根本身不能是符号链接，且真实路径仍须落在 home 内。 */
-function homePresetRootSafe(root) {
+/** 直接父目录不是符号链接且仍是目录（/Applications 这类可被管理员改写的根）。 */
+function parentDirSafe(root) {
+  const resolved = path.resolve(root);
+  const parent = path.dirname(resolved);
+  if (parent === resolved) return false;
   try {
-    const info = lstatSync(root);
+    const info = lstatSync(parent);
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 预设安装根的安全检查：
+ * - 家目录下的根（~/Applications/...）对当前用户可写：根不能是符号链接，真实路径
+ *   必须仍在家目录内；
+ * - darwin 上其余预设根（/Applications/...）同样是管理员组可写：根与直接父目录
+ *   不能是符号链接，入口解析后必须仍落在根内。
+ */
+function presetRootSafe(root, platform, strictHome = false) {
+  try {
+    const info = lstatSync(path.resolve(root));
     if (info.isSymbolicLink() || !info.isDirectory()) return false;
-    return insideRealRoot(root, os.homedir());
+    if (strictHome) return insideRealRoot(root, os.homedir());
+    if (platform === 'darwin') return parentDirSafe(root);
+    return true;
   } catch {
     return false;
   }
@@ -1294,26 +1328,27 @@ function locateInRoots(preset, specs, roots, platform, allowPlain, source = 'pre
   // 根路径里出现字面 `{root}` / `{entry}` 占位符字样时直接跳过：填充、探测参数与
   // 「占位符是否已解析」的判定都靠这两个标记，不能让合法目录名把它们搅乱。
   const usableRoots = roots.filter((root) => !/\{(?:root|entry)\}/.test(String(root || '')));
+  const strictPresetRoot = (root) => source === 'preset' && (rootInsideHome(root) || platform === 'darwin');
   const contained = (file, root) => {
     if (source === 'preset') {
-      // ~/Applications/... 下的预设根对当前用户可写：与手选/扫描来源一样要求
-      // 解析链接后仍落在根内；系统 /Applications 根保持原有信任。
-      if (rootInsideHome(root)) return insideRealRoot(file, root);
+      // 家目录下与 darwin 的预设根都要过 realpath containment；只有其它平台的
+      // 系统预设根保留原有信任（如 Windows 的 Program Files / LOCALAPPDATA）。
+      if (strictPresetRoot(root)) return insideRealRoot(file, root);
       return true;
     }
     return insideRealRoot(file, baseRoot || root);
   };
   for (const root of usableRoots) {
-    const homeRoot = source === 'preset' && rootInsideHome(root);
-    if (homeRoot && !homePresetRootSafe(root)) continue;
+    const strictRoot = strictPresetRoot(root);
+    if (strictRoot && !presetRootSafe(root, platform, rootInsideHome(root))) continue;
     for (const spec of specs) {
-      const entry = expandEntryPattern(root, spec.path, platform, { rejectSymlinks: homeRoot })[0];
+      const entry = expandEntryPattern(root, spec.path, platform, { rejectSymlinks: strictRoot })[0];
       if (!entry || !contained(entry, root)) continue;
       const hit = layoutFill(preset, root, entry, spec, source);
       // 布局生成的启动命令若指向候选根内部（如 `{root}/DeepSeek Harness.exe`），
       // 同样要过 realpath containment：入口文件在根内、但 command 本身是链接
       // 指向根外时不能放行。根外命令（例如宿主 node.exe）不在此列。
-      if ((source !== 'preset' || homeRoot) && commandInsideBaseRoot(hit.command, baseRoot || root)) {
+      if ((source !== 'preset' || strictRoot) && commandInsideBaseRoot(hit.command, baseRoot || root)) {
         if (!insideRealRoot(hit.command, baseRoot || root)) continue;
       }
       return hit;
@@ -1591,9 +1626,9 @@ const PROBE_ENV_ALLOW = new Set(BASE_ENV_NAMES.map((name) => name.toLowerCase())
 function baseProbeEnv() {
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value !== 'string' || !value) continue;
+    if (typeof value !== 'string' || !value.trim()) continue;
     if (!PROBE_ENV_ALLOW.has(key.toLowerCase())) continue;
-    env[key] = value;
+    env[key] = value.trim();
   }
   return env;
 }
@@ -1615,7 +1650,7 @@ function probePassthroughEnv(harness) {
     if (!name || !PROBE_ENV_NAME.test(name)) continue;
     if (PROBE_PASSTHROUGH_DENY.some((pattern) => pattern.test(name))) continue;
     const value = envValue(name);
-    if (typeof value === 'string' && value) out[name] = value;
+    if (typeof value === 'string' && value.trim()) out[name] = value.trim();
   }
   return out;
 }
@@ -1793,25 +1828,26 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
  */
 export function readCredentialRefs(file, keys) {
   if (!file || !Array.isArray(keys) || !keys.length) return null;
-  try {
-    const text = readFileSync(file, 'utf8');
-    const out = {};
-    let inRefs = false;
-    for (const line of text.split('\n')) {
-      if (line.trim() === 'refs:') {
-        inRefs = true;
-        continue;
-      }
-      if (inRefs && /^\S/.test(line)) break;
-      if (!inRefs) continue;
-      const match = /^\s+([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
-      if (!match || !keys.includes(match[1])) continue;
-      out[match[1]] = match[2].trim().replace(/^["']|["']$/g, '');
+  // 与 profile 读取共用受限读取：只接受普通文件、不跟随符号链接、上限 512 KiB。
+  const text = readBoundedRegularFile(file);
+  if (text === null) return null;
+  const wanted = new Set(
+    keys.filter((key) => typeof key === 'string' && key.trim()).map((key) => key.trim()),
+  );
+  const out = Object.create(null);
+  let inRefs = false;
+  for (const line of text.split('\n')) {
+    if (line.trim() === 'refs:') {
+      inRefs = true;
+      continue;
     }
-    return out;
-  } catch {
-    return null;
+    if (inRefs && /^\S/.test(line)) break;
+    if (!inRefs) continue;
+    const match = /^\s+([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
+    if (!match || !wanted.has(match[1])) continue;
+    out[match[1]] = match[2].trim().replace(/^["']|["']$/g, '');
   }
+  return out;
 }
 
 /** 凭据状态：
@@ -1938,33 +1974,164 @@ export function authSourceFor(harness, secrets) {
   return paths.some((item) => existsSync(item)) ? 'credential' : '';
 }
 
-export function authStatusFor(harness, secrets) {
-  const auth = harness.auth;
-  if (!auth) return 'none';
-  if (auth.mode === 'env') {
-    const provided =
-      (auth.envKeys || []).map((key) => String(secrets?.[key] || envValue(key) || '').trim()).find(Boolean) ||
-      '';
-    if (auth.credentialRefs) {
-      const refs = readCredentialRefs(
-        expandHome(auth.credentialRefs.file),
-        auth.credentialRefs.keys || auth.envKeys || [],
-      );
-      const values = [
-        ...new Set(
-          Object.values(refs || {})
-            .map((v) => String(v || '').trim())
-            .filter(Boolean),
-        ),
-      ];
-      // 只比「库里的多条引用是否互相打架」。**不**拿它和设置里的密钥比：
-      // 两者是两条独立通道（设置注入环境变量、库给桌面端），用官方 key 配设置、
-      // 库里留学校 key 是合法组合，不该报冲突。
-      if (values.length > 1) return 'conflict';
-      if (values.length === 1) return 'ready';
-    }
-    return provided ? 'ready' : 'missing';
+const ENV_KEY_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/**
+ * 设置/环境变量里某个密钥键的有效值（只用于比较，绝不返回给界面/日志）。
+ * 仅接受合法大写环境变量名；设置里的值优先于环境变量，与 runner 注入顺序一致。
+ */
+function externalKeyValue(key, secrets) {
+  if (typeof key !== 'string' || !ENV_KEY_NAME.test(key)) return '';
+  const fromSecrets =
+    secrets && typeof secrets === 'object' && Object.hasOwn(secrets, key)
+      ? String(secrets[key] || '').trim()
+      : '';
+  if (fromSecrets) return fromSecrets;
+  const raw = envValue(key);
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+/** 凭据库文件里 refs 段的快照：只含键名与布尔判断所需的最小结构。 */
+function credentialRefsSnapshot(harness, extraKey = '') {
+  const auth = harness?.auth;
+  const refs = auth?.credentialRefs;
+  if (!refs) return { file: '', keys: [], values: Object.create(null) };
+  const file = expandHome(refs.file || '');
+  const keys = [];
+  const candidates = [
+    ...(Array.isArray(refs.keys) ? refs.keys : []),
+    ...(Array.isArray(auth.envKeys) ? auth.envKeys : []),
+    extraKey,
+  ];
+  for (const key of candidates) {
+    if (typeof key !== 'string') continue;
+    const name = key.trim();
+    if (ENV_KEY_NAME.test(name) && !keys.includes(name)) keys.push(name);
   }
+  const values = (file && keys.length ? readCredentialRefs(file, keys) : null) || Object.create(null);
+  return { file, keys, values };
+}
+
+function activeDshKeyForSelection(harness, hint, selection, text) {
+  const auth = harness?.auth;
+  const refs = auth?.credentialRefs || {};
+  const refsKeys = Array.isArray(refs.keys) ? refs.keys : [];
+  const envKeys = Array.isArray(auth?.envKeys) ? auth.envKeys : [];
+  // apiKeyEnv 只能取声明过且合法的环境变量名，避免任意键 / __proto__ 之类被拿来查环境。
+  const allowed = new Set(
+    [...refsKeys, ...envKeys, refs.defaultKey].filter(
+      (key) => typeof key === 'string' && ENV_KEY_NAME.test(key),
+    ),
+  );
+  const providers = listProviders(text);
+  const declared = providers.find((item) => item.name === selection.name);
+  if (declared?.apiKeyEnv) return allowed.has(declared.apiKeyEnv) ? declared.apiKeyEnv : '';
+  const fallbackName = hint.fallback || '';
+  if (selection.name === fallbackName || selection.name === 'deepseek-official') {
+    const fallbackKey = typeof refs.defaultKey === 'string' ? refs.defaultKey : envKeys[0] || '';
+    return allowed.has(fallbackKey) ? fallbackKey : '';
+  }
+  return '';
+}
+
+function resolveDshCredentialKey(harness) {
+  const auth = harness?.auth;
+  const refs = auth?.credentialRefs;
+  const hint = refs?.providerFrom || harness?.modelPatch?.providerFrom || null;
+  const refsKeys = Array.isArray(refs?.keys) ? refs.keys : [];
+  if (!hint) {
+    if (refsKeys.length !== 1 || !ENV_KEY_NAME.test(refsKeys[0])) {
+      return { key: '', confident: false, provider: '' };
+    }
+    return { key: refsKeys[0], confident: true, provider: '' };
+  }
+  const file = expandHome(hint.file || '');
+  const text = file ? readBoundedRegularFile(file) : null;
+  if (text === null || text === '') return { key: '', confident: false, provider: '' };
+  const model = typeof harness?.model === 'string' ? harness.model : '';
+  const selection = dshProviderSelection(text, {
+    id: hint.id || '',
+    fallback: hint.fallback || '',
+    model,
+  });
+  if (!selection.confident || !selection.name) {
+    return { key: '', confident: false, provider: selection.name || '' };
+  }
+  const key = activeDshKeyForSelection(harness, hint, selection, text);
+  if (!key) return { key: '', confident: false, provider: selection.name };
+  return { key, confident: true, provider: selection.name };
+}
+
+/**
+ * 一次凭据判断所需的 profile + 凭据库快照：只读 profile 与凭据库各一次，
+ * 供状态、冲突键、冲突说明共用（finishInspect 传入同一份快照）。
+ */
+function dshCredentialContext(harness) {
+  if (!harness?.auth?.credentialRefs) return null;
+  const active = resolveDshCredentialKey(harness);
+  const snapshot = credentialRefsSnapshot(harness, active.key);
+  return { active, snapshot };
+}
+
+function credentialDetailText(keys) {
+  return `${keys.join(' 与 ')} 在设置/环境变量与凭据库中的值不一致；这个版本优先用库里的值`;
+}
+
+function ownRefValue(snapshot, key) {
+  return snapshot.values && Object.hasOwn(snapshot.values, key)
+    ? String(snapshot.values[key] || '').trim()
+    : '';
+}
+
+function activeCredentialState(active, snapshot, envKeySet, secrets) {
+  if (!active.confident || !active.key) return null;
+  const refValue = ownRefValue(snapshot, active.key);
+  const comparable = envKeySet.has(active.key);
+  const external = comparable ? externalKeyValue(active.key, secrets) : '';
+  if (comparable && refValue && external && refValue !== external) {
+    return { status: 'conflict', source: '', conflictKeys: [active.key] };
+  }
+  const ready = Boolean(refValue) || (comparable && Boolean(external));
+  return { status: ready ? 'ready' : 'missing', source: '', conflictKeys: [] };
+}
+
+function uncertainCredentialState(snapshot, secrets) {
+  // 无法确定 provider 时保守降级：不报 conflict，只要存在任一来源就算 ready。
+  const anyRef = snapshot.keys.some((key) => ownRefValue(snapshot, key));
+  const anyProvided = snapshot.keys.some((key) => externalKeyValue(key, secrets));
+  return { status: anyRef || anyProvided ? 'ready' : 'missing', source: '', conflictKeys: [] };
+}
+
+/**
+ * env 型凭据状态与冲突键（纯函数：给定快照后不再读盘）。
+ *
+ * 跨来源比较只针对 iColink 实际允许配置/注入的 auth.envKeys；像 dsh 的
+ * WESTLAKE_API_KEY 这类非注入 provider key 只看凭据库里是否存在，不比较宿主
+ * 环境（否则宿主旧值会造成用户无法在界面里修复的 conflict 误报）。
+ */
+function envAuthState(harness, secrets, suppliedContext = null) {
+  const auth = harness?.auth;
+  if (!auth) return { status: 'none', source: '', conflictKeys: [] };
+  const envKeys = Array.isArray(auth.envKeys)
+    ? auth.envKeys.filter((key) => typeof key === 'string' && ENV_KEY_NAME.test(key))
+    : [];
+  const provided = envKeys.map((key) => externalKeyValue(key, secrets)).find(Boolean) || '';
+  if (!auth.credentialRefs) {
+    return { status: provided ? 'ready' : 'missing', source: '', conflictKeys: [] };
+  }
+  const context = suppliedContext || dshCredentialContext(harness);
+  const active = context?.active || { key: '', confident: false };
+  const snapshot = context?.snapshot || { keys: [], values: Object.create(null) };
+  return (
+    activeCredentialState(active, snapshot, new Set(envKeys), secrets) ||
+    uncertainCredentialState(snapshot, secrets)
+  );
+}
+
+export function authStatusFor(harness, secrets) {
+  const auth = harness?.auth;
+  if (!auth) return 'none';
+  if (auth.mode === 'env') return envAuthState(harness, secrets).status;
   if (auth.mode === 'login') {
     // 账号登录只是其中一条路：环境变量里的 API Key、CLI 自己配置里写好的
     // 自定义供应商、本地登录凭据，命中任意一种都算可用。
@@ -1974,44 +2141,33 @@ export function authStatusFor(harness, secrets) {
   return 'none';
 }
 
-/** 探测收尾用：login 型一次算出状态与来源，避免同一份配置被读两遍。 */
-function authOutcomeFor(harness, secrets) {
-  if (harness?.auth?.mode === 'login') {
+/** 探测收尾用：一次算出状态、来源与冲突键，复用同一份快照避免重复读盘。 */
+function authOutcomeFor(harness, secrets, credentialContext = null) {
+  const auth = harness?.auth;
+  if (auth?.mode === 'login') {
     const source = authSourceFor(harness, secrets);
-    return { status: source ? 'ready' : 'unknown', source };
+    return { status: source ? 'ready' : 'unknown', source, conflictKeys: [] };
   }
-  return { status: authStatusFor(harness, secrets), source: '' };
+  if (auth?.mode === 'env') return envAuthState(harness, secrets, credentialContext);
+  return { status: 'none', source: '', conflictKeys: [] };
+}
+
+/** 凭据库里哪些引用/来源指向了不同值；空数组表示没有冲突。 */
+export function credentialConflictKeys(harness, secrets) {
+  if (!harness?.auth?.credentialRefs) return [];
+  return envAuthState(harness, secrets).conflictKeys;
+}
+
+export function credentialConflictDetail(harness, secrets) {
+  const keys = credentialConflictKeys(harness, secrets);
+  if (!keys.length) return '';
+  return credentialDetailText(keys);
 }
 
 /**
  * 打开登录终端所需的信息。null 表示这个 Harness 不走账号登录。
  * 这里的 command/args 已经被 materialize 填过 {entry}/{root}。
  */
-/**
- * 凭据冲突时给用户看的一句话。空串表示没有冲突。
- */
-/** 凭据库里哪些引用指向了不同密钥；空数组表示没有冲突。 */
-export function credentialConflictKeys(harness) {
-  const refs = harness?.auth?.credentialRefs;
-  if (!refs) return [];
-  const values = readCredentialRefs(expandHome(refs.file), refs.keys || []) || {};
-  const distinct = [
-    ...new Set(
-      Object.values(values)
-        .map((v) => String(v || '').trim())
-        .filter(Boolean),
-    ),
-  ];
-  if (distinct.length <= 1) return [];
-  return Object.keys(values).filter((key) => values[key]);
-}
-
-export function credentialConflictDetail(harness, _secrets) {
-  const keys = credentialConflictKeys(harness);
-  if (!keys.length) return '';
-  return `${keys.join(' 与 ')} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值`;
-}
-
 export function loginSpec(harness) {
   const auth = harness.auth;
   if (!auth || auth.mode !== 'login') return null;
@@ -2077,7 +2233,14 @@ function finishInspect(plan, resolved, probe, context) {
   // 手选安装目录的入口。扫描命中的可执行文件必须真的跑通版本探测才算锁定，
   // 同名但无法启动的文件仍按未找到处理（避免把坏文件 / 假文件钉成已安装）。
   const detected = candidate && (prepared.installSource !== 'scan' || probe.ok);
-  const auth = detected ? authOutcomeFor(prepared, context.secrets) : { status: 'none', source: '' };
+  const credentialContext =
+    detected && prepared.auth?.mode === 'env' && prepared.auth?.credentialRefs
+      ? dshCredentialContext(prepared)
+      : null;
+  const auth = detected
+    ? authOutcomeFor(prepared, context.secrets, credentialContext)
+    : { status: 'none', source: '', conflictKeys: [] };
+  const conflictKeys = auth.status === 'conflict' ? auth.conflictKeys : [];
   const result = {
     ...prepared,
     resolvedCommand: detected ? resolved : null,
@@ -2088,9 +2251,9 @@ function finishInspect(plan, resolved, probe, context) {
     // login 型可用凭据从哪来（secret / env / config / credential），供界面说准话；
     // 其它认证模式没有这个区分，给空串。
     authSource: auth.source,
-    authDetail: detected ? credentialConflictDetail(prepared, context.secrets) : '',
+    authDetail: conflictKeys.length ? credentialDetailText(conflictKeys) : '',
     // 稳定参数版（A-10）：英文界面按 keys 拼句，不依赖中文整句查表。
-    authDetailKeys: detected && auth.status === 'conflict' ? credentialConflictKeys(prepared) : [],
+    authDetailKeys: conflictKeys,
     // 这个 Harness 的密钥以它自己的凭据库为准。设置里的密钥仍会注入环境，
     // 但实测这个版本会用库里那份——界面据此把话说清楚，而不是假装已生效。
     authUsesStore: Boolean(prepared.auth?.credentialRefs),

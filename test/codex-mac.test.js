@@ -454,3 +454,183 @@ test('家目录下的预设根（~/Applications/ChatGPT.app）拒绝符号链接
     });
   }
 });
+
+test('L3：darwin 非家目录预设根（/Applications 型）也拒绝符号链接根、入口与指向根外的命令', (t) => {
+  const home = tempDir(t, 'icolink-darwinhome-');
+  const base = tempDir(t, 'icolink-darwinroot-');
+  const outside = tempDir(t, 'icolink-darwinoutside-');
+  const outsideEntry = path.join(outside, 'codex');
+  writeExecutable(outsideEntry);
+
+  // 正常目录应命中，证明严格检查没有破坏真实 /Applications 型的结构。
+  const goodRoot = path.join(base, 'ChatGPT.app');
+  writeExecutable(path.join(goodRoot, 'Contents', 'Resources', 'codex-cli', 'bin', 'codex'));
+  const harnessFor = (root) => ({ ...CODEX, installRoots: [{ path: root, platforms: ['darwin'] }] });
+  withEnv({ HOME: home, USERPROFILE: home }, () => {
+    clearDetectCache();
+    const good = inspectHarness(harnessFor(goodRoot), {}, { probe: false, platform: 'darwin' });
+    assert.equal(good.detectedByInstall, true, '非家目录下正常的预设根应命中');
+  });
+
+  // 根自身为符号链接：拒绝。
+  const linkedRoot = path.join(base, 'Linked.app');
+  let canLink = true;
+  try {
+    symlinkSync(outside, linkedRoot, 'dir');
+  } catch {
+    canLink = false;
+  }
+  if (canLink) {
+    withEnv({ HOME: home, USERPROFILE: home }, () => {
+      clearDetectCache();
+      const linked = inspectHarness(harnessFor(linkedRoot), {}, { probe: false, platform: 'darwin' });
+      assert.equal(linked.detectedByInstall, false, 'darwin 非家目录预设根为符号链接时应拒绝');
+    });
+
+    const linkedEntryRoot = path.join(base, 'LinkedEntry.app');
+    mkdirSync(path.join(linkedEntryRoot, 'Contents', 'Resources'), { recursive: true });
+    const entryLink = path.join(linkedEntryRoot, 'Contents', 'Resources', 'codex');
+    let fileLink = true;
+    try {
+      symlinkSync(outsideEntry, entryLink, 'file');
+    } catch {
+      fileLink = false;
+    }
+    if (fileLink) {
+      const symlinkOnlyPreset = {
+        id: 'tmpdarwin',
+        name: 'Tmp Darwin',
+        command: '{entry}',
+        args: ['{prompt}'],
+        installRoots: [{ path: linkedEntryRoot, platforms: ['darwin'] }],
+        entryCandidates: [
+          {
+            path: 'Contents/Resources/codex',
+            platforms: ['darwin'],
+            command: '{entry}',
+            args: ['{prompt}'],
+          },
+        ],
+      };
+      withEnv({ HOME: home, USERPROFILE: home }, () => {
+        clearDetectCache();
+        const escaped = inspectHarness(symlinkOnlyPreset, {}, { probe: false, platform: 'darwin' });
+        assert.equal(escaped.detectedByInstall, false, '符号链接入口不能从 darwin 非家目录预设根被接受');
+      });
+
+      // 布局命令自身（根内路径）是符号链接指向根外：即使入口文件真实，也要拒绝。
+      const linkedCommandRoot = path.join(base, 'LinkedCommand.app');
+      writeExecutable(path.join(linkedCommandRoot, 'Contents', 'Resources', 'codex-cli', 'bin', 'codex'));
+      const runnerLink = path.join(linkedCommandRoot, 'Contents', 'Resources', 'runner');
+      symlinkSync(outsideEntry, runnerLink, 'file');
+      const symlinkCommandPreset = {
+        id: 'tmpdarwin2',
+        name: 'Tmp Darwin 2',
+        command: '{root}/Contents/Resources/runner',
+        args: ['{prompt}'],
+        installRoots: [{ path: linkedCommandRoot, platforms: ['darwin'] }],
+        entryCandidates: [
+          {
+            path: 'Contents/Resources/codex-cli/bin/codex',
+            platforms: ['darwin'],
+            args: ['{prompt}'],
+          },
+        ],
+      };
+      withEnv({ HOME: home, USERPROFILE: home }, () => {
+        clearDetectCache();
+        const escaped = inspectHarness(symlinkCommandPreset, {}, { probe: false, platform: 'darwin' });
+        assert.equal(escaped.detectedByInstall, false, '指向根外的符号链接命令应被拒绝');
+      });
+    }
+  }
+});
+
+test('L6：空白 CODEX_HOME 语义统一——auth 回落 ~/.codex，runner 与探测都不透传空白值', (t) => {
+  const home = tempDir(t, 'icolink-blankcodex-');
+  const legacy = path.join(home, '.codex');
+  mkdirSync(legacy, { recursive: true });
+  writeFileSync(path.join(legacy, 'auth.json'), '{"OPENAI_API_KEY":"dummy"}', 'utf8');
+  withEnv({ HOME: home, USERPROFILE: home, CODEX_HOME: '   ', OPENAI_API_KEY: undefined }, () => {
+    assert.equal(authSourceFor(CODEX, {}), 'credential', '空白 CODEX_HOME 按未设置回落到 ~/.codex');
+    const env = buildChildEnv({
+      harness: { id: 'codex', envPassthrough: CODEX.envPassthrough },
+      passthrough: [],
+    });
+    assert.equal(env.CODEX_HOME, undefined, '空白 CODEX_HOME 不应透传给子进程');
+  });
+
+  const dir = tempDir(t, 'icolink-blankprobe-');
+  const marker = path.join(dir, 'probe-env.json');
+  const script = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.env)); console.log('codex-cli 0.177.0');`;
+  const harness = {
+    id: 'codex',
+    name: 'Codex',
+    command: process.execPath,
+    args: [],
+    versionArgs: ['-e', script],
+    promptTransport: 'argv',
+    envPassthrough: ['CODEX_HOME'],
+    probeEnvPassthrough: ['CODEX_HOME'],
+  };
+  t.after(() => clearDetectCache());
+  withEnv({ CODEX_HOME: '   ' }, () => {
+    clearDetectCache();
+    const result = inspectHarness(harness, {}, {});
+    assert.equal(result.probeOk, true);
+  });
+  const seen = JSON.parse(readFileSync(marker, 'utf8'));
+  assert.equal(seen.CODEX_HOME, undefined, '空白 CODEX_HOME 不应进入探测/登录子进程环境');
+
+  // L12：首尾空白值统一 trim —— auth / 探测 / runner 子进程看到同一个去空白路径。
+  const spacedHome = tempDir(t, 'icolink-spacedcodex-');
+  writeFileSync(path.join(spacedHome, 'auth.json'), '{"OPENAI_API_KEY":"dummy"}', 'utf8');
+  withEnv(
+    { HOME: home, USERPROFILE: home, CODEX_HOME: `  ${spacedHome}  `, OPENAI_API_KEY: undefined },
+    () => {
+      assert.equal(authSourceFor(CODEX, {}), 'credential', 'auth 应按 trim 后的 CODEX_HOME 查凭据');
+      const env = buildChildEnv({
+        harness: { id: 'codex', envPassthrough: CODEX.envPassthrough },
+        passthrough: [],
+      });
+      assert.equal(env.CODEX_HOME, spacedHome, 'runner 子进程应拿到 trim 后的路径');
+    },
+  );
+  withEnv({ CODEX_HOME: `  ${spacedHome}  ` }, () => {
+    clearDetectCache();
+    const result = inspectHarness(harness, {}, {});
+    assert.equal(result.probeOk, true);
+  });
+  const seenSpaced = JSON.parse(readFileSync(marker, 'utf8'));
+  assert.equal(seenSpaced.CODEX_HOME, spacedHome, '探测子进程应拿到 trim 后的路径');
+});
+
+test('DSH 预设集成：~/.dsh 下两个 provider key 不同不误报，按 profile provider 检查', (t) => {
+  const home = tempDir(t, 'icolink-dshhome-');
+  const dshDir = path.join(home, '.dsh');
+  const profileDir = path.join(dshDir, 'profiles', 'headless');
+  mkdirSync(profileDir, { recursive: true });
+  writeFileSync(
+    path.join(dshDir, '.credentials.yaml'),
+    'refs:\n  DEEPSEEK_API_KEY: sk-official\n  WESTLAKE_API_KEY: sk-westlake\n',
+    'utf8',
+  );
+  writeFileSync(
+    path.join(profileDir, 'cordis.patch.yml'),
+    [
+      '- id: llm-pi-ai',
+      '  config:',
+      '    providers:',
+      '      westlake:',
+      '        apiKeyEnv: WESTLAKE_API_KEY',
+      '        models:',
+      '        - id: deepseek-flash',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+  const dsh = PRESETS.find((item) => item.id === 'dsh');
+  withEnv({ HOME: home, USERPROFILE: home, DEEPSEEK_API_KEY: undefined, WESTLAKE_API_KEY: undefined }, () => {
+    assert.equal(authStatusFor(dsh, {}), 'ready', '两个 provider 各自不同 key 不应被误判为冲突');
+  });
+});

@@ -58,7 +58,8 @@ Developer ID 证书自内向外签名（`--options runtime --timestamp`）+ 公�
 
    ```bash
    cd dist
-   shasum -a 256 -c SHA256SUMS.txt   # 只核对本次生成的 mac zip/dmg（文件名一致的行）
+   set -o pipefail
+   grep -E 'mac-(arm64|x64)\.(zip|dmg)$' SHA256SUMS.txt | shasum -a 256 -c -
    bash ../scripts/install-mac.sh mac/iColink.app
    # 没有 /Applications 写权限时加 --user 装到 ~/Applications
    ```
@@ -68,13 +69,16 @@ Developer ID 证书自内向外签名（`--options runtime --timestamp`）+ 公�
    `codesign --verify --deep --strict`，先 `ditto --` 到同级临时目录、校验复制结果
    成功后再替换旧版本（失败保留/回退旧版本）；源与目标相同或互相包含时直接拒绝。
    `--skip-verify` 仅用于本地未签名调试包。
+   脚本在 EXIT/INT/TERM 中断时会自动恢复旧版本；若被 SIGKILL 或断电硬杀在两次改名
+   之间，旧版本会保留在同目录临时文件夹 `.icolink-install.*/iColink.app.old` 中，
+   可手动移回 `/Applications/iColink.app` 后再清理该临时文件夹。
 
 装好后即可在「应用程序 / 启动台 / Spotlight」搜索 **iColink**。
 
 ad-hoc 签名包从网络下载后会被 Gatekeeper 拦截：右击应用选「打开」，或执行
 `bash scripts/install-mac.sh ... --clear-quarantine`（等价于
 `xattr -dr com.apple.quarantine /Applications/iColink.app`）；使用该选项前请先按
-上面的 `shasum -a 256 -c SHA256SUMS.txt` 核对摘要。
+上面的 `grep ... | shasum -a 256 -c -` 核对 mac zip/dmg 摘要。
 
 ## 打包后的 CLI
 

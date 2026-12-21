@@ -14,6 +14,8 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -40,6 +42,7 @@ import {
   readPlistValue,
   removePlistKey,
   renameMacHelpers,
+  replaceMacBundle,
   verifyMacBundle,
 } from '../scripts/mac-bundle.mjs';
 import { computeAppFingerprint } from '../scripts/app-fingerprint.mjs';
@@ -106,7 +109,9 @@ const HELPER_PLIST = (exec, id) => `<?xml version="1.0" encoding="UTF-8"?>
 `;
 
 function tempDir(t, prefix = 'icolink-macbundle-') {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  // 解析真实路径：macOS 的 /var -> /private/var 是系统软链，assertSafeMacOut
+  // 现在会拒绝任意已存在祖先段的符号链接。
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -449,15 +454,115 @@ test('assembleMacBundle 的错误路径：缺少 Electron.app / 图标无 512px 
   assert.throws(() => assertSafeMacOut('/Library/Application Support'), /系统或应用程序目录/);
   assert.throws(() => assertSafeMacOut('/opt/homebrew/out'), /系统或应用程序目录/);
   assert.equal(assertSafeMacOut(path.join(base, 'dist')), path.join(base, 'dist'));
+  assert.equal(
+    assertSafeMacOut(path.join(base, 'new', 'nested')),
+    path.join(base, 'new', 'nested'),
+    '不存在但祖先不是链接的多级输出目录应通过',
+  );
   // 符号链接输出根（例如 dist -> /Applications）必须拒绝；Windows 无权限建链接时由 macOS CI 覆盖。
   const realTarget = path.join(base, 'real-out');
   mkdirSync(realTarget, { recursive: true });
+  mkdirSync(path.join(realTarget, 'existing'), { recursive: true });
   const linkedOut = path.join(base, 'linked-out');
   try {
     symlinkSync(realTarget, linkedOut, 'dir');
     assert.throws(() => assertSafeMacOut(linkedOut), /符号链接/);
+    assert.throws(
+      () => assertSafeMacOut(path.join(linkedOut, 'a', 'b')),
+      /符号链接/,
+      '多级不存在子目录也应识别已存在软链祖先',
+    );
+    assert.throws(
+      () => assertSafeMacOut(path.join(linkedOut, 'existing')),
+      /符号链接/,
+      '路径中间的软链祖先也要拒绝',
+    );
   } catch (error) {
     if (error?.code !== 'EPERM' && error?.code !== 'EACCES' && error?.code !== 'UNKNOWN') throw error;
+  }
+});
+
+test('L8：replaceMacBundle 替换旧产物失败时回滚，恢复失败明确报错并保留备份', (t) => {
+  const base = tempDir(t);
+  const finalApp = path.join(base, 'iColink.app');
+  const staging = path.join(base, '.staging');
+  mkdirSync(path.join(finalApp, 'Contents'), { recursive: true });
+  writeFileSync(path.join(finalApp, 'old.txt'), 'old');
+  mkdirSync(staging, { recursive: true });
+  writeFileSync(path.join(staging, 'new.txt'), 'new');
+
+  let calls = 0;
+  assert.throws(
+    () =>
+      replaceMacBundle(staging, finalApp, {
+        rename: (from, to) => {
+          calls += 1;
+          if (calls === 2) throw new Error('rename boom');
+          renameSync(from, to);
+        },
+      }),
+    /rename boom/,
+  );
+  assert.equal(readFileSync(path.join(finalApp, 'old.txt'), 'utf8'), 'old', '旧产物应回滚到原位');
+  assert.equal(existsSync(staging), true, '失败后 staging 由调用方清理，不凭空消失');
+  assert.equal(
+    readdirNames(base).some((name) => name.includes('.backup-')),
+    false,
+    '恢复成功后不应残留备份目录',
+  );
+
+  // 连续两次 rename 都失败：第二次失败后回滚也失败，错误必须明确且保留备份。
+  const final2 = path.join(base, 'Second.app');
+  const staging2 = path.join(base, '.staging2');
+  mkdirSync(final2, { recursive: true });
+  writeFileSync(path.join(final2, 'old.txt'), 'old2');
+  mkdirSync(staging2, { recursive: true });
+  writeFileSync(path.join(staging2, 'new.txt'), 'new2');
+  let calls2 = 0;
+  assert.throws(
+    () =>
+      replaceMacBundle(staging2, final2, {
+        rename: (from, to) => {
+          calls2 += 1;
+          if (calls2 >= 2) throw new Error(`fail-${calls2}`);
+          renameSync(from, to);
+        },
+      }),
+    (error) => /恢复旧版本也失败/.test(error.message) && /旧版本保留在/.test(error.message),
+  );
+  const backupName = readdirNames(base).find((name) => name.startsWith('Second.app.backup-'));
+  assert.ok(backupName, '恢复失败时旧版本备份必须保留');
+  assert.match(backupName, /^Second\.app\.backup-\d+-\d+-[0-9a-f]{12}$/, '备份名应含随机段不可预测');
+  assert.equal(readFileSync(path.join(base, backupName, 'old.txt'), 'utf8'), 'old2');
+
+  // L10：默认存在性按 lstat 判断，悬空软链也算已存在，会先备份再替换。
+  const linkTarget = path.join(base, 'missing-link-target');
+  const dangling = path.join(base, 'Dangling.app');
+  let hasDangling = true;
+  try {
+    symlinkSync(linkTarget, dangling, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    hasDangling = false;
+  }
+  if (hasDangling) {
+    const staging3 = path.join(base, '.staging3');
+    mkdirSync(staging3, { recursive: true });
+    writeFileSync(path.join(staging3, 'new.txt'), 'new3');
+    const renames = [];
+    replaceMacBundle(staging3, dangling, {
+      rename: (from, to) => {
+        renames.push({ from, to });
+        renameSync(from, to);
+      },
+    });
+    assert.equal(renames.length, 2, '悬空软链应先改名备份再移入新产物');
+    assert.equal(renames[0].from, dangling);
+    assert.match(renames[0].to, /Dangling\.app\.backup-\d+-\d+-[0-9a-f]{12}$/);
+    assert.equal(readFileSync(path.join(dangling, 'new.txt'), 'utf8'), 'new3');
+    assert.equal(
+      readdirNames(base).some((name) => name.startsWith('Dangling.app.backup-')),
+      false,
+    );
   }
 });
 

@@ -1915,8 +1915,8 @@ const EN = {
   '一小时内已触发 {recent} 次，达到上限 {max}':
     'Triggered {recent} times in the last hour, reaching the limit of {max}',
   '绑定的模板 {templateId} 已经不存在': 'The bound workflow {templateId} no longer exists',
-  '{keys} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值':
-    '{keys} point to different keys; one of them is stale. This version prefers the value in the store.',
+  '{keys} 在设置/环境变量与凭据库中的值不一致；这个版本优先用库里的值':
+    '{keys} differs between settings/environment and the credential store; this version prefers the value in the store.',
 
   /* ── A-10 收尾：运行说明 / 触发器原因的稳定 code 模板 ── */
   '没有可降级的内容，按停止处理': 'Nothing could be degraded; stopping the run',

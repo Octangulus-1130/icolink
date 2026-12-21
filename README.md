@@ -1340,8 +1340,8 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
   现在 icolink 写模型 overlay 时**跟随 headless profile**：只声明了一个 provider 就用它；多个时选声明了当前模型的那一个；读不到才回落 `deepseek-official`。
 - **dsh 的接口地址会真的写进选中的 provider**：以前只设 `DEEPSEEK_BASE_URL`，而自建 provider（如 `westlake`）不读这个变量，所以「填了地址却没生效」。现在生成 overlay 时会把地址写进该 provider 的 `baseURL`，并原样保留它声明的 `models` / `apiKeyEnv`（少写会让插件不激活）。
   想换官方 key：把 headless profile 的 provider 指向 `deepseek-official`（或删掉自建 provider），icolink 不会覆盖你的选择。
-- **密钥检测只查库内引用是否互相打架**（`DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY` 指向不同值），不比较「设置与库」——那是两条独立通道，可以合法地不同。
-- **dsh 的密钥不在 icolink 里**：它读自己的 `~/.dsh/.credentials.yaml`。那份文件里有多个引用时，只改一处会出现「界面正常、一跑就 Invalid token」；现在会检测引用之间、以及引用与设置是否一致，不一致时状态显示「凭据不一致」。
+- **密钥检测按当前 provider 实际使用的 key 比对**：先读 headless profile 选中的 provider 及其 `apiKeyEnv`（与写 overlay 共用同一份解析），只检查那一个 key。跨来源冲突比较仅针对 iColink 实际允许配置/注入的 `auth.envKeys`（dsh 为 `DEEPSEEK_API_KEY`）：它在设置/环境变量与凭据库之间出现不同值才显示「凭据不一致」，本版本优先用库里的值。不同 provider 各自使用不同的 key（如 `DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY`）是合法配置，不再误报；`WESTLAKE_API_KEY` 这类非注入 provider key 只检查凭据库是否存在，不与宿主环境比较（宿主旧值不会造成无法在界面修复的误报）。读不到 profile、无法确定 provider 时保守跳过冲突判断，有任一来源即视为有凭据。
+- **dsh 的密钥不在 icolink 里**：它读自己的 `~/.dsh/.credentials.yaml`。那份文件里多个 provider 各用各的引用；只有当前 provider 的 key 属于 iColink 可配置/注入的 `auth.envKeys` 且与设置/环境变量不一致时，状态才提示「凭据不一致」。
 
 ## v2.0（2.0.0-beta.4）：自动化工作流平台
 

@@ -41,8 +41,10 @@ if [[ ! -d "$SRC" || ! -f "$SRC/Contents/Info.plist" ]]; then
   exit 1
 fi
 
-if [[ "$(basename "$SRC")" != "iColink.app" ]]; then
-  echo "源应用包必须叫 iColink.app，实际是：$(basename "$SRC")" >&2
+# 规范化源路径再做名称与后续校验：所有工具都拿绝对路径，且以 `--` 结束选项解析。
+SRC_REAL="$(cd -P "$SRC" && pwd -P)"
+if [[ "$(basename "$SRC_REAL")" != "iColink.app" ]]; then
+  echo "源应用包必须叫 iColink.app，实际是：$(basename "$SRC_REAL")" >&2
   exit 1
 fi
 
@@ -50,9 +52,9 @@ if [[ ! -x /usr/bin/plutil ]]; then
   echo "系统缺少 /usr/bin/plutil，无法校验应用包（只能在 macOS 上安装）。" >&2
   exit 1
 fi
-BUNDLE_ID="$(/usr/bin/plutil -extract CFBundleIdentifier raw "$SRC/Contents/Info.plist" 2>/dev/null || true)"
+BUNDLE_ID="$(/usr/bin/plutil -extract CFBundleIdentifier raw -- "$SRC_REAL/Contents/Info.plist" 2>/dev/null || true)"
 if [[ "$BUNDLE_ID" != "com.icolink.app" ]]; then
-  echo "源应用包的 Bundle ID 不是 com.icolink.app（实际：${BUNDLE_ID:-读取失败}），拒绝安装：$SRC" >&2
+  echo "源应用包的 Bundle ID 不是 com.icolink.app（实际：${BUNDLE_ID:-读取失败}），拒绝安装：$SRC_REAL" >&2
   exit 1
 fi
 
@@ -61,15 +63,15 @@ if [[ "$SKIP_VERIFY" != "1" ]]; then
     echo "系统缺少 /usr/bin/codesign，无法校验签名；确认来源可信可用 --skip-verify。" >&2
     exit 1
   fi
-  if ! /usr/bin/codesign --verify --deep --strict "$SRC" >/dev/null 2>&1; then
-    echo "签名校验失败（codesign --verify --deep --strict）：$SRC" >&2
+  if ! /usr/bin/codesign --verify --deep --strict -- "$SRC_REAL" >/dev/null 2>&1; then
+    echo "签名校验失败（codesign --verify --deep --strict）：$SRC_REAL" >&2
     echo "请重新执行 npm run package:mac；仅本地未签名调试包可用 --skip-verify。" >&2
     exit 1
   fi
 fi
 
-if ! command -v ditto >/dev/null 2>&1; then
-  echo "系统缺少 ditto（只能在 macOS 上安装）。" >&2
+if [[ ! -x /usr/bin/ditto ]]; then
+  echo "系统缺少 /usr/bin/ditto（只能在 macOS 上安装）。" >&2
   exit 1
 fi
 
@@ -90,7 +92,6 @@ if [[ ! -w "$DEST_DIR" ]]; then
 fi
 
 # 规范化源 / 目标路径：同路径或互相包含时拒绝（旧脚本在 /Applications 里装自己会先删源）。
-SRC_REAL="$(cd -P "$(dirname "$SRC")" && pwd -P)/$(basename "$SRC")"
 DEST_DIR_REAL="$(cd -P "$DEST_DIR" && pwd -P)"
 DEST_REAL="$DEST_DIR_REAL/iColink.app"
 case "$SRC_REAL" in
@@ -106,40 +107,73 @@ case "$DEST_REAL" in
     ;;
 esac
 DEST="$DEST_REAL"
-DEST_TMP="${DEST}.new-$$"
-DEST_OLD="${DEST}.old-$$"
+TMP_BASE=""
+DEST_TMP=""
+DEST_OLD=""
+INSTALLED=0
+
+restore_old() {
+  if [[ -e "$DEST" || ! -e "$DEST_OLD" ]]; then return 1; fi
+  mv -- "$DEST_OLD" "$DEST"
+}
+
 cleanup() {
-  if [[ -n "${DEST_TMP:-}" && -e "$DEST_TMP" ]]; then rm -rf "$DEST_TMP" || true; fi
+  local status=$?
+  trap - EXIT INT TERM
+  if [[ "$INSTALLED" != "1" && -e "$DEST_OLD" ]]; then
+    if [[ -e "$DEST" ]]; then
+      echo "安装中断：新版本已就位，旧版本备份保留在：$DEST_OLD" >&2
+    elif restore_old; then
+      echo "安装中断，已恢复旧版本：$DEST" >&2
+    else
+      echo "安装中断，恢复旧版本失败；旧版本保留在：$DEST_OLD" >&2
+    fi
+  fi
+  if [[ -n "$TMP_BASE" && -d "$TMP_BASE" ]]; then
+    # 只有确认旧版本已恢复或已安装成功才清理临时目录；恢复失败时保留旧版备份。
+    if [[ "$INSTALLED" == "1" || ! -e "$DEST_OLD" ]]; then
+      rm -rf -- "$TMP_BASE" || true
+    fi
+  fi
+  exit "$status"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+TMP_BASE="$(/usr/bin/mktemp -d "${DEST_DIR_REAL}/.icolink-install.XXXXXX")"
+DEST_TMP="$TMP_BASE/iColink.app"
+DEST_OLD="$TMP_BASE/iColink.app.old"
 
 echo "复制到临时目录：$DEST_TMP"
-rm -rf "$DEST_TMP"
-ditto -- "$SRC" "$DEST_TMP"
-if [[ "$SKIP_VERIFY" != "1" ]] && ! /usr/bin/codesign --verify --deep --strict "$DEST_TMP" >/dev/null 2>&1; then
+/usr/bin/ditto -- "$SRC_REAL" "$DEST_TMP"
+if [[ "$SKIP_VERIFY" != "1" ]] && ! /usr/bin/codesign --verify --deep --strict -- "$DEST_TMP" >/dev/null 2>&1; then
   echo "复制后的应用包签名校验失败：$DEST_TMP；旧版本未改动。" >&2
   exit 1
 fi
 
-if [[ -e "$DEST" ]]; then
+if [[ -e "$DEST" || -L "$DEST" ]]; then
   echo "替换已有应用：$DEST"
-  rm -rf "$DEST_OLD"
-  mv "$DEST" "$DEST_OLD"
+  mv -- "$DEST" "$DEST_OLD"
 fi
-if ! mv "$DEST_TMP" "$DEST"; then
+if ! mv -- "$DEST_TMP" "$DEST"; then
   if [[ -e "$DEST_OLD" ]]; then
-    mv "$DEST_OLD" "$DEST" || true
-    echo "替换失败，已恢复旧版本：$DEST" >&2
+    if restore_old; then
+      echo "替换失败，已恢复旧版本：$DEST" >&2
+    else
+      echo "替换失败，恢复旧版本失败；旧版本保留在：$DEST_OLD" >&2
+    fi
   else
     echo "替换失败：$DEST" >&2
   fi
   exit 1
 fi
-rm -rf "$DEST_OLD"
-trap - EXIT
+INSTALLED=1
+rm -rf -- "$TMP_BASE"
+TMP_BASE=""
 
 if [[ "$CLEAR_QUARANTINE" == "1" ]]; then
-  xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+  /usr/bin/xattr -dr com.apple.quarantine -- "$DEST" 2>/dev/null || true
 fi
 
 echo "已安装：$DEST"

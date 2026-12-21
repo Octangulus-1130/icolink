@@ -138,7 +138,10 @@ test('登录 shell 只接受 POSIX 兼容 shell：fish / csh 被跳过，darwin 
   });
   assert.equal(calls[0].shell, '/bin/bash', '合法的 POSIX SHELL 优先');
   assert.equal(calls[0].args[0], '-ilc');
-  assert.equal(calls[0].options.timeout, 2000, '必须有短超时，rc 卡住不能拖住应用');
+  assert.ok(
+    calls[0].options.timeout > 0 && calls[0].options.timeout <= 2000,
+    '必须有短超时，rc 卡住不能拖住应用',
+  );
   assert.equal(calls[0].options.killSignal, 'SIGKILL', '忽略 SIGTERM 的 rc 也要能收掉');
   assert.equal(calls[0].options.cwd, '/');
   assert.ok(calls[0].options.maxBuffer > 0 && calls[0].options.maxBuffer <= 256 * 1024);
@@ -296,55 +299,54 @@ test('H1：登录 shell 探测只收到最小非敏感环境（不传 API Key / 
   assert.equal(filtered.OPENAI_API_KEY, undefined);
 });
 
-test('L2：trustedShell 校验 realpath 标准目录、属主、写权限与可执行位；/tmp/zsh 被拒绝', () => {
+test('L2：trustedShell 只信 /bin、/usr/bin 下 root 属主的系统 shell；/tmp 与 Homebrew/local 均被拒绝', () => {
   const fake = (options = {}) => {
     const { file = true, mode = 0o755, uid = 0 } = options;
     return { isFile: () => file, mode, uid };
   };
   const base = { stat: () => fake(), getuid: () => 501 };
   assert.equal(trustedShell('/bin/zsh', { ...base, realpath: () => '/bin/zsh' }), '/bin/zsh');
+  assert.equal(trustedShell('/usr/bin/bash', { ...base, realpath: () => '/usr/bin/bash' }), '/usr/bin/bash');
   assert.equal(trustedShell('/tmp/zsh', { ...base, realpath: () => '/tmp/zsh' }), '');
   assert.equal(trustedShell('/Users/me/bin/zsh', { ...base, realpath: () => '/Users/me/bin/zsh' }), '');
   assert.equal(trustedShell('/bin/malware', { ...base, realpath: () => '/bin/malware' }), '');
+  for (const dir of ['/usr/local/bin', '/opt/homebrew/bin', '/opt/local/bin']) {
+    assert.equal(
+      trustedShell(`${dir}/zsh`, { ...base, realpath: () => `${dir}/zsh` }),
+      '',
+      `${dir} 不在系统可信目录白名单内`,
+    );
+  }
   assert.equal(
     trustedShell('/opt/homebrew/bin/fish', { ...base, realpath: () => '/opt/homebrew/bin/fish' }),
     '',
   );
   assert.equal(
-    trustedShell('/usr/local/bin/zsh', {
-      realpath: () => '/usr/local/bin/zsh',
+    trustedShell('/bin/zsh', {
+      ...base,
+      realpath: () => '/bin/zsh',
       stat: () => fake({ mode: 0o775 }),
-      getuid: () => 501,
     }),
     '',
     'group/world 可写（g+w）应拒绝',
   );
   assert.equal(
-    trustedShell('/usr/local/bin/zsh', {
-      realpath: () => '/usr/local/bin/zsh',
+    trustedShell('/bin/zsh', {
+      ...base,
+      realpath: () => '/bin/zsh',
       stat: () => fake({ mode: 0o757 }),
-      getuid: () => 501,
     }),
     '',
     'other 可写应拒绝',
   );
   assert.equal(
-    trustedShell('/usr/local/bin/zsh', {
-      realpath: () => '/usr/local/bin/zsh',
-      stat: () => fake({ uid: 1000 }),
-      getuid: () => 501,
+    trustedShell('/bin/zsh', {
+      ...base,
+      realpath: () => '/bin/zsh',
+      stat: () => fake({ uid: 501 }),
     }),
     '',
-    '属主既不是 root 也不是当前用户应拒绝',
-  );
-  assert.equal(
-    trustedShell('/usr/local/bin/zsh', {
-      realpath: () => '/usr/local/bin/zsh',
-      stat: () => fake({ uid: 501 }),
-      getuid: () => 501,
-    }),
-    '/usr/local/bin/zsh',
-    '标准目录 + 当前用户所有 + 非 group/world 可写应接受',
+    '非 root 属主应拒绝',
   );
   assert.equal(
     trustedShell('/bin/zsh', { ...base, realpath: () => '/bin/zsh', stat: () => fake({ mode: 0o644 }) }),
@@ -396,7 +398,107 @@ test('L2：shell 候选被校验跳过；spawn 失败 / 抛错 / 超时会继续
   assert.equal(attempts, 2);
 });
 
-test('L10：搜索路径缓存键包含登录 shell 开关与 SHELL/NVM_DIR/ZDOTDIR/HOME', () => {
+test('L1：登录 shell 多候选共享总预算，首个候选超时后停止叠加等待', () => {
+  let clock = 1000;
+  const calls = [];
+  const spawn = (shell, args, options) => {
+    calls.push({ shell, timeout: options.timeout });
+    clock += options.timeout + 5;
+    const error = new Error('ETIMEDOUT');
+    error.code = 'ETIMEDOUT';
+    return { status: null, error, stdout: '' };
+  };
+  const got = loginShellPath({
+    platform: 'darwin',
+    env: { SHELL: '/tmp/fake/zsh' },
+    timeoutMs: 2000,
+    spawn,
+    shellCheck: (value) => (value === '/tmp/fake/zsh' ? '' : value),
+    now: () => clock,
+  });
+  assert.equal(got, '');
+  assert.equal(calls.length, 1, '首个候选超时后不应再起后续 shell');
+  assert.equal(calls[0].shell, '/bin/zsh');
+  assert.equal(calls[0].timeout, 2000);
+
+  // 第一个候选很快返回空 PATH（没超时），第二个候选只能拿剩余预算。
+  let clock2 = 0;
+  const timeouts = [];
+  const spawn2 = (shell, args, options) => {
+    timeouts.push(options.timeout);
+    if (timeouts.length === 1) {
+      clock2 += 1500;
+      return { status: 0, stdout: '' };
+    }
+    clock2 += 600;
+    return { status: 0, stdout: '' };
+  };
+  const got2 = loginShellPath({
+    platform: 'darwin',
+    env: { SHELL: '/bin/zsh' },
+    timeoutMs: 2000,
+    spawn: spawn2,
+    shellCheck: (value) => value,
+    now: () => clock2,
+  });
+  assert.equal(got2, '');
+  assert.equal(timeouts.length, 2, '预算耗尽后第三个候选不再启动');
+  assert.ok(timeouts[1] <= 500, `第二个候选只能用剩余预算，实际 ${timeouts[1]}`);
+});
+
+test('L7：shellProbeEnv 放行安全 PATH / 地区化变量，不放行密钥与令牌', () => {
+  const env = {
+    HOME: '/Users/mac',
+    XDG_RUNTIME_DIR: '/run/user/501',
+    LC_ADDRESS: 'zh_CN.UTF-8',
+    LC_TELEPHONE: 'zh_CN.UTF-8',
+    PNPM_HOME: '/Users/mac/Library/pnpm',
+    FNM_DIR: '/Users/mac/.fnm',
+    MISE_DATA_DIR: '/Users/mac/.local/share/mise',
+    BUN_INSTALL: '/Users/mac/.bun',
+    VOLTA_HOME: '/Users/mac/.volta',
+    HOMEBREW_PREFIX: '/opt/homebrew',
+    LC_SOMETHING_SECRET: 'should-not-pass',
+    OPENAI_API_KEY: 'sk-sentinel-not-real',
+    DEEPSEEK_API_KEY: 'sk-deepseek-sentinel',
+    NPM_TOKEN: 'npm-sentinel',
+    GITHUB_TOKEN: 'gh-sentinel',
+    SSH_AUTH_SOCK: '/tmp/agent.sock',
+    ICOLINK_TOKEN: 'icolink-sentinel',
+    BLANK: '   ',
+  };
+  const got = shellProbeEnv(env);
+  for (const key of [
+    'HOME',
+    'XDG_RUNTIME_DIR',
+    'LC_ADDRESS',
+    'LC_TELEPHONE',
+    'PNPM_HOME',
+    'FNM_DIR',
+    'MISE_DATA_DIR',
+    'BUN_INSTALL',
+    'VOLTA_HOME',
+    'HOMEBREW_PREFIX',
+  ]) {
+    assert.equal(got[key], env[key], `应放行 ${key}`);
+  }
+  for (const key of [
+    'OPENAI_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'NPM_TOKEN',
+    'GITHUB_TOKEN',
+    'SSH_AUTH_SOCK',
+    'ICOLINK_TOKEN',
+    'LC_SOMETHING_SECRET',
+  ]) {
+    assert.equal(got[key], undefined, `不应放行 ${key}`);
+  }
+  assert.equal(JSON.stringify(got).includes('sentinel'), false);
+  const spaces = shellProbeEnv({ HOME: '   ', PATH: '/usr/bin' });
+  assert.equal(spaces.HOME, undefined, '空白值按未设置处理');
+});
+
+test('L10/L6：搜索路径缓存键包含登录 shell 开关与 SHELL/NVM_DIR/ZDOTDIR/HOME/XDG 目录变量', () => {
   const base = { platform: 'darwin', home: '/Users/x', env: { PATH: '/usr/bin' } };
   const variations = [
     {},
@@ -407,6 +509,17 @@ test('L10：搜索路径缓存键包含登录 shell 开关与 SHELL/NVM_DIR/ZDOT
     { NVM_DIR: '/Users/x/custom-nvm' },
     { ZDOTDIR: '/Users/x/.config/zsh' },
     { HOME: '/Users/y' },
+    { XDG_CONFIG_HOME: '/Users/x/.config' },
+    { XDG_RUNTIME_DIR: '/run/user/501' },
+    { XDG_DATA_HOME: '/Users/x/.local/share' },
+    { XDG_CACHE_HOME: '/Users/x/.cache' },
+    { XDG_STATE_HOME: '/Users/x/.local/state' },
+    { PNPM_HOME: '/Users/x/Library/pnpm' },
+    { FNM_DIR: '/Users/x/.fnm' },
+    { MISE_DATA_DIR: '/Users/x/.local/share/mise' },
+    { BUN_INSTALL: '/Users/x/.bun' },
+    { VOLTA_HOME: '/Users/x/.volta' },
+    { HOMEBREW_PREFIX: '/opt/homebrew' },
   ];
   const keys = variations.map((extra) => searchPathCacheKey({ ...base, env: { ...base.env, ...extra } }));
   assert.equal(new Set(keys).size, keys.length, '每个变量变化都应产生不同缓存键');

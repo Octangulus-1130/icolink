@@ -317,9 +317,10 @@ function modelLabel(harness) {
   if (harness.modelApplies === false) return t('由 Harness 自己决定');
   const model = String(harness.model || '').trim();
   if (model) return model;
-  // 有模型环境变量或按次追加的模型参数但没填时，CLI 会用自己的默认值；
-  // 靠 {model} 替换的那类则会把空值原样塞进参数，这时候说「默认模型」是错的。
-  return harness.modelEnv || harness.modelViaFlag ? t('默认模型') : t('未指定');
+  // 有模型环境变量、按次追加的模型参数，或靠 --patch overlay 落地（dsh）但没填时，
+  // CLI 会用自己的默认值；靠 {model} 替换的那类则会把空值原样塞进参数，这时候
+  // 说「默认模型」是错的。
+  return harness.modelEnv || harness.modelViaFlag || harness.modelViaPatch ? t('默认模型') : t('未指定');
 }
 
 function harnessMeta(harness) {
@@ -402,7 +403,7 @@ function renderHarnesses() {
     const meta = elem('span', 'h-meta', harnessMeta(harness));
     // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
     if (Array.isArray(harness.authDetailKeys) && harness.authDetailKeys.length) {
-      meta.title = t('{keys} 指向不同的密钥，其中一条是旧的；这个版本优先用库里的值', {
+      meta.title = t('{keys} 在设置/环境变量与凭据库中的值不一致；这个版本优先用库里的值', {
         keys: harness.authDetailKeys.join(getLocale() === 'en' ? ' and ' : ' 与 '),
       });
     } else if (harness.authDetail) {

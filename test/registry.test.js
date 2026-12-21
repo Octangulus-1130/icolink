@@ -19,11 +19,9 @@ import {
   applyPermission,
   authSourceFor,
   authStatusFor,
-  credentialConflictDetail,
-  credentialConflictKeys,
+  clearDetectCache,
   inspectHarness,
   probeVersion,
-  readCredentialRefs,
   runAsNodeEnv,
 } from '../src/registry.js';
 
@@ -168,82 +166,6 @@ test('原有环境变量要原样带走，不能被补丁覆盖掉', () => {
   );
   assert.equal(env.CODEBUDDY_FORCE_LITE_WB_BUNDLE, '1');
   assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
-});
-
-/* ── dsh 凭据一致性（本次 Invalid token 事故的回归）────────── */
-
-function writeRefs(dir, lines) {
-  const file = path.join(dir, '.credentials.yaml');
-  writeFileSync(
-    file,
-    [
-      'version: 1',
-      'records:',
-      '  x:',
-      '    kind: grant',
-      'refs:',
-      ...lines.map((line) => `  ${line}`),
-      '',
-    ].join('\n'),
-    'utf8',
-  );
-  return file;
-}
-
-function dshHarness(file) {
-  return {
-    auth: {
-      mode: 'env',
-      envKeys: ['DEEPSEEK_API_KEY'],
-      credentialRefs: { file, keys: ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY'] },
-    },
-  };
-}
-
-test('dsh 凭据：两条引用指向不同密钥时判为冲突', (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-old', 'WESTLAKE_API_KEY: sk-new']);
-
-  const harness = dshHarness(file);
-  assert.equal(authStatusFor(harness, {}), 'conflict');
-  assert.match(credentialConflictDetail(harness, {}), /指向不同的密钥/);
-  assert.deepEqual(credentialConflictKeys(harness), ['DEEPSEEK_API_KEY', 'WESTLAKE_API_KEY']);
-});
-
-test('dsh 凭据：设置里的密钥与库不同不算冲突（两条独立通道）', (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-file', 'WESTLAKE_API_KEY: sk-file']);
-
-  const harness = dshHarness(file);
-  // 用官方 key 配设置、库里留学校 key 是合法组合；把它判成冲突等于逼用户换 key。
-  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-official' }), 'ready');
-  assert.equal(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-official' }), '');
-});
-
-test('dsh 凭据：引用一致且与设置一致时就绪；读不到文件时回落到原判断', (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = writeRefs(dir, ['DEEPSEEK_API_KEY: sk-same', 'WESTLAKE_API_KEY: sk-same']);
-
-  const harness = dshHarness(file);
-  assert.equal(authStatusFor(harness, { DEEPSEEK_API_KEY: 'sk-same' }), 'ready');
-  assert.equal(credentialConflictDetail(harness, { DEEPSEEK_API_KEY: 'sk-same' }), '');
-  assert.deepEqual(credentialConflictKeys(harness), []);
-
-  const missing = dshHarness(path.join(dir, 'nope.yaml'));
-  assert.equal(authStatusFor(missing, { DEEPSEEK_API_KEY: 'sk-any' }), 'ready');
-});
-
-test('dsh 凭据：refs 段只读到自己的键，不会吃进后面的顶层配置', (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'icolink-refs-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = path.join(dir, '.credentials.yaml');
-  const lines = ['refs:', '  DEEPSEEK_API_KEY: sk-a', 'other:', '  DEEPSEEK_API_KEY: sk-b', ''];
-  writeFileSync(file, lines.join(String.fromCharCode(10)), 'utf8');
-  const refs = readCredentialRefs(file, ['DEEPSEEK_API_KEY']);
-  assert.equal(refs.DEEPSEEK_API_KEY, 'sk-a');
 });
 
 /*
@@ -672,14 +594,21 @@ test('Ollama / Cursor 的安装布局命中后 command/args 正确，Cursor 同�
   assert.deepEqual(cursorResult.args, ['-p', '{prompt}']);
 });
 
-test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符时 fail-closed', (t) => {
+test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符时 fail-closed', async (t) => {
   if (process.platform !== 'win32') return;
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cmd-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // 路径里带空格也要能经 cmd.exe 正确引用。
   const cmd = path.join(dir, 'probe tool.cmd');
   writeFileSync(cmd, '@echo off\r\necho codex-cli 9.9.9\r\n', 'utf8');
-  const ok = probeVersion(cmd, { args: ['--version'] });
+  // 全量测试并行跑时 cmd.exe 冷启动偶尔会超过 3.5s 同步探测超时；重试一次
+  // （清缓存 + 短暂等待）排除机器负载导致的假失败，持续失败仍会断言失败。
+  let ok = probeVersion(cmd, { args: ['--version'] });
+  for (let attempt = 1; !ok.ok && attempt <= 2; attempt += 1) {
+    clearDetectCache();
+    await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+    ok = probeVersion(cmd, { args: ['--version'] });
+  }
   assert.equal(ok.ok, true);
   assert.equal(ok.version, 'codex-cli 9.9.9');
   // % 在 cmd 里会展开环境变量，属无法安全转义的字符：直接 fail-closed 不执行。

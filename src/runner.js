@@ -4,6 +4,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { BASE_ENV_NAMES, HOME_DATA_DIR, StreamRedactor, registerSecrets } from './util.js';
 import { expandHome, isWindowsShim } from './registry.js';
+import { dshProviderName, listProviders, providerKeyOf, readBoundedRegularFile } from './dsh-profile.js';
 import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
 import { createAnsiStripper } from './ansi-stripper.js';
@@ -136,9 +137,11 @@ export function buildChildEnv({ harness, extraEnv, secrets, passthrough } = {}) 
 
   const env = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value !== 'string' || !value) continue;
+    // 空白值等同于未设置（例如 CODEX_HOME='   '），首尾空白统一 trim，
+    // 与 auth 路径解析和探测环境（probePassthroughEnv）看到的值一致。
+    if (typeof value !== 'string' || !value.trim()) continue;
     if (!allow.has(key.toLowerCase())) continue;
-    env[key] = value;
+    env[key] = value.trim();
   }
 
   // 探测阶段补全过的搜索路径同样要交给真正执行的子进程：GUI 进程的 PATH 只有
@@ -275,31 +278,18 @@ export function dshProviderFrom(spec, model = '') {
   if (!hint) return '';
   const file = expandHome(hint.file || '');
   if (!file) return hint.fallback || '';
-  let text = '';
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return hint.fallback || '';
-  }
+  const text = readBoundedRegularFile(file);
+  if (text === null) return hint.fallback || '';
 
   // 1) profile 自己点名了 agent-default-model，就照它的 provider 走。
-  const named = providerOfEntry(text, hint.id);
-  if (named) return named;
-
   // 2) 没点名时，看它声明了哪些 provider：
   //    - 只有一个，就是它（例如用户自建的 westlake 网关）；
   //    - 多个，选声明了当前模型的那一个，唯一命中才用。
   //    这一步是「不要粗暴」的关键：以前读不到就直接落回 deepseek-official，
   //    于是 GUI 用 westlake、icolink 用 deepseek-official，两边各自读不同的
   //    密钥引用——GUI 正常、icolink 报 Invalid token，查起来像“key 又坏了”。
-  const providers = listProviders(text);
-  if (!providers.length) return hint.fallback || '';
-  if (providers.length === 1) return providers[0].name;
-  if (model) {
-    const hits = providers.filter((item) => item.models.includes(model));
-    if (hits.length === 1) return hits[0].name;
-  }
-  return hint.fallback || '';
+  // 解析规则与凭据检查共用 dsh-profile.js，避免两处选择 provider 漂移。
+  return dshProviderName(text, { id: hint.id || '', fallback: hint.fallback || '', model });
 }
 
 /**
@@ -314,73 +304,13 @@ export function providerApiOf(spec, provider) {
   if (!hint || !provider) return '';
   const file = expandHome(hint.file || '');
   if (!file) return '';
-  let text = '';
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return '';
-  }
+  const text = readBoundedRegularFile(file);
+  if (text === null) return '';
   const found = listProviders(text).find((item) => item.name === provider);
   return found ? found.api : '';
 }
 
-/** 读某个 loader 条目里的 provider 标量；没有就返回空串。 */
-function providerOfEntry(text, id) {
-  const marker = `id: ${id}`;
-  let inside = false;
-  for (const raw of text.split(String.fromCharCode(10))) {
-    const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('- ')) {
-      inside = line.slice(2).trim() === marker;
-      continue;
-    }
-    if (!inside) continue;
-    if (line.startsWith('provider:')) {
-      return line.slice('provider:'.length).trim().replace(/["']/g, '');
-    }
-  }
-  return '';
-}
-
-/**
- * 列出 profile 里 llm-pi-ai 声明了哪些 provider、每个带哪些模型。
- *
- * 不引 YAML 解析器：这里只取「providers 下面第一层键 + 每个块里的 - id」，
- * 缩进规则足够稳定，而引入解析器会让这个只读判断多一份依赖与失败面。
- */
-function listProviders(text) {
-  const out = [];
-  let base = -1;
-  let current = null;
-  for (const raw of text.split(String.fromCharCode(10))) {
-    const line = raw.replace(/\s+$/, '');
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const indent = line.length - line.trimStart().length;
-    if (base < 0) {
-      if (trimmed === 'providers:') base = indent;
-      continue;
-    }
-    // providers 段结束：回到同级或更外层。
-    if (indent <= base) break;
-    if (indent === base + 2 && trimmed.endsWith(':')) {
-      const name = trimmed.slice(0, -1).trim();
-      if (name && !name.includes(' ')) {
-        current = { name, api: '', models: [] };
-        out.push(current);
-        continue;
-      }
-    }
-    if (current && trimmed.startsWith('api:')) {
-      current.api = trimmed.slice('api:'.length).trim().replace(/["']/g, '');
-    }
-    if (current && trimmed.startsWith('- id:')) {
-      current.models.push(trimmed.slice('- id:'.length).trim().replace(/["']/g, ''));
-    }
-  }
-  return out;
-}
+// provider 解析（含带引号 provider 键归一化）由 src/dsh-profile.js 提供。
 
 /**
  * 生成「provider 层」的 overlay：把用户填的接口地址写进选中的 provider。
@@ -398,12 +328,8 @@ export function providerOverlay(spec, provider, baseUrl) {
   if (!hint || !provider || !address) return '';
   const file = expandHome(hint.file || '');
   if (!file) return '';
-  let text = '';
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch {
-    return '';
-  }
+  const text = readBoundedRegularFile(file);
+  if (text === null) return '';
   const lines = text.split(String.fromCharCode(10));
   let start = -1;
   let indent = 0;
@@ -424,13 +350,13 @@ export function providerOverlay(spec, provider, baseUrl) {
   }
   if (!block.length) return '';
 
-  // 在 providers 段里找目标 provider，只动它自己的 baseURL。
+  // 在 providers 段里找目标 provider，只动它自己的 baseURL（带引号键同样匹配）。
   let keyAt = -1;
   for (let i = 0; i < block.length; i += 1) {
     const line = block[i];
     const deep = line.length - line.trimStart().length;
     if (deep !== indent + 2) continue;
-    if (line.trim() === `${provider}:`) {
+    if (providerKeyOf(line) === provider) {
       keyAt = i;
       break;
     }

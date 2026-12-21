@@ -7421,10 +7421,27 @@ test('UI 冒烟：login 型 Harness 识别本地配置为可用，API Key 入口
     bridgeMode: 'auto',
   };
   let secretValue = '';
+  // dsh 型：模型靠 --patch overlay 落地，空模型也应显示「默认模型」而不是「未指定」。
+  const patchHarness = {
+    ...harness,
+    id: 'dsh',
+    name: 'DeepSeek Harness',
+    monogram: 'DS',
+    modelViaFlag: false,
+    modelArgs: undefined,
+    modelViaPatch: true,
+    modelPatch: { flag: '--patch', file: 'dsh-model.yml' },
+    baseUrlEnv: 'DEEPSEEK_BASE_URL',
+    baseUrlVia: 'provider-overlay',
+    authMode: 'env',
+    authStatus: 'ready',
+    auth: { mode: 'env', envKeys: ['DEEPSEEK_API_KEY'], hint: '' },
+    needsKey: ['DEEPSEEK_API_KEY'],
+  };
   const core = minimalCore(dir, null, {
     config: {
-      listHarnessesAsync: async () => [harness],
-      findHarness: (id) => (id === harness.id ? harness : null),
+      listHarnessesAsync: async () => [harness, patchHarness],
+      findHarness: (id) => [harness, patchHarness].find((item) => item.id === id) || null,
       secretsSummary: () => ({ OPENAI_API_KEY: Boolean(secretValue) }),
     },
   });
@@ -7470,6 +7487,11 @@ test('UI 冒烟：login 型 Harness 识别本地配置为可用，API Key 入口
   assert.equal(
     (await page.locator('#harness-list .harness[data-id="codex"] .h-meta').innerText()).trim(),
     '默认模型',
+  );
+  assert.equal(
+    (await page.locator('#harness-list .harness[data-id="dsh"] .h-meta').innerText()).trim(),
+    '默认模型',
+    'modelViaPatch + 空模型同样显示默认模型',
   );
   await page.click('#harness-list .harness[data-id="codex"] .harness-main');
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
