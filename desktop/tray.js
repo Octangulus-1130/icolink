@@ -24,10 +24,34 @@ export function trayMenuTemplate(onShow, onQuit) {
  * 创建失败时返回 null 而不抛错：没有托盘也不能挡住应用启动；
  * 此时主进程会让关闭窗口恢复为原来的退出行为，避免窗口藏起来后没有入口。
  */
-export function createAppTray({ Tray, Menu, icon, onShow, onQuit, log = console }) {
+export function createAppTray({
+  Tray,
+  Menu,
+  nativeImage = null,
+  icon,
+  template = false,
+  onShow,
+  onQuit,
+  log = console,
+}) {
   let tray;
+  let trayIcon = icon;
+  if (template && nativeImage && typeof nativeImage.createFromPath === 'function') {
+    try {
+      // Electron 45 的模板图标志属于 NativeImage（不是 Tray）：先用 nativeImage
+      // 读入 16×16 基础图与同名 @2x 图，setTemplateImage(true) 后把 NativeImage
+      // 传给 new Tray，菜单栏才会按深浅色自动反色并按 16pt 显示。
+      const image = nativeImage.createFromPath(icon);
+      if (image && (typeof image.isEmpty !== 'function' || !image.isEmpty())) {
+        if (typeof image.setTemplateImage === 'function') image.setTemplateImage(true);
+        trayIcon = image;
+      }
+    } catch {
+      /* 读图失败退回文件路径，交给 Tray 自己处理 */
+    }
+  }
   try {
-    tray = new Tray(icon);
+    tray = new Tray(trayIcon);
   } catch (error) {
     log?.warn?.('[icolink] 托盘图标创建失败，关闭窗口将按原行为退出：', error?.message || error);
     return null;

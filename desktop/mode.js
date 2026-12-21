@@ -10,12 +10,16 @@
  * requestSingleInstanceLock() 拿到锁的同时还会把消息发给已有实例，纯属副作用。
  *
  *   shortcut  只写快捷方式，不起窗口
+ *   smoke     打包冒烟：不取锁、不开服务，主进程就绪后立即以 0 退出
  *   delegate  已有一个实例在跑，交棒给它
  *   boot      正常启动
  */
 import { SHORTCUT_FLAG } from './shortcut.js';
 
+export const SMOKE_FLAG = '--smoke-exit';
+
 export function routeMode(argv = [], acquireLock = () => true) {
   if (argv.includes(SHORTCUT_FLAG)) return 'shortcut';
+  if (argv.includes(SMOKE_FLAG)) return 'smoke';
   return acquireLock() ? 'boot' : 'delegate';
 }

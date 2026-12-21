@@ -8,13 +8,15 @@
  * 才真正退出并释放临时端口，没有对外的固定端口。
  */
 import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { routeMode } from './mode.js';
 import { cancelActiveRuns } from './quit.js';
 import { createAppTray } from './tray.js';
 import { assertShortcutName, parseShortcutArgs, writeShortcut } from './shortcut.js';
+import { browserWindowChrome, windowTitle } from './window-chrome.js';
+import { applicationMenuTemplate } from './menu.js';
 
 // electron 是注入式 CommonJS 模块：ESM 的 import 会解析到 npm 包里那个
 // 「返回可执行文件路径」的字符串，只有 require 才拿得到真正的 API。
@@ -29,16 +31,54 @@ if (typeof electron === 'string') {
   process.exit(1);
 }
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeTheme, screen, session, shell } = electron;
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, nativeTheme, screen, session, shell } =
+  electron;
+
+const IS_MAC = process.platform === 'darwin';
+
+// 打包后的 macOS 应用名是 iColink（CFBundleName），Electron 默认会把 userData
+// 放到 ~/Library/Application Support/iColink；开发模式（package.json name=icolink）
+// 与旧版本一直在 .../icolink。固定回同一个目录，升级或开发切换不会丢窗口状态、
+// 单实例锁与本地存储。
+if (IS_MAC) {
+  try {
+    const appData = app.getPath('appData');
+    // 只纠正「按新应用名生成」的那个默认目录；测试或调用方显式设过别的
+    // userData 路径（如 e2e 的临时目录）时不动它。目标目录若已存在且是符号链接
+    // 或不是目录（同用户可在 Application Support 下预置链接），放弃重定向。
+    if (path.resolve(app.getPath('userData')) === path.resolve(appData, 'iColink')) {
+      const target = path.join(appData, 'icolink');
+      let safe = false;
+      try {
+        const info = lstatSync(target);
+        safe = !info.isSymbolicLink() && info.isDirectory();
+      } catch (error) {
+        safe = error?.code === 'ENOENT';
+      }
+      if (safe) app.setPath('userData', target);
+    }
+  } catch {
+    /* 路径不可写时交给 Electron 默认值 */
+  }
+}
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ICON = path.join(ROOT, 'public', 'icolink.ico');
-// 托盘图标：Windows 直接用随包的 ico；其他平台的 Tray 读不了 ico，用同源 PNG。
+// macOS 的窗口 / Dock 图标用 512px PNG；打包后的 .app 图标来自 Info.plist 指向的 icns。
+const MAC_ICON = path.join(ROOT, 'public', 'icolink-512.png');
+const WINDOW_ICON = IS_MAC && existsSync(MAC_ICON) ? MAC_ICON : ICON;
+// 托盘图标：Windows 直接用随包的 ico；macOS 优先用模板图（菜单栏自动反色），
+// 其他平台的 Tray 读不了 ico，用同源 PNG。
 const TRAY_ICON = (() => {
+  if (IS_MAC) {
+    const template = path.join(ROOT, 'public', 'icolink-trayTemplate.png');
+    if (existsSync(template)) return template;
+  }
   if (process.platform === 'win32') return ICON;
   const png = path.join(ROOT, 'public', 'icolink-tray.png');
   return existsSync(png) ? png : ICON;
 })();
+const TRAY_TEMPLATE = IS_MAC && TRAY_ICON.endsWith('icolink-trayTemplate.png');
 // Linux 的托盘图标依赖桌面环境（部分 GNOME 默认不显示 StatusNotifier），
 // 又无法在运行时探测它是否可见：为了不把窗口藏到用户找不到的地方，Linux 上
 // 保留旧的关窗退出行为，只有 Windows / macOS 这两个托盘有系统级保证的平台
@@ -150,22 +190,26 @@ function showMainWindow() {
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
-  try {
-    mainWindow.setSkipTaskbar(false);
-  } catch {
-    /* 个别平台不支持 */
+  if (!IS_MAC) {
+    try {
+      mainWindow.setSkipTaskbar(false);
+    } catch {
+      /* 个别平台不支持 */
+    }
   }
   mainWindow.show();
   mainWindow.focus();
 }
 
-/** 关闭按钮 / Alt+F4：只隐藏窗口，不结束进程，运行中的协作不受影响。 */
+/** 关闭按钮 / Alt+F4 / Cmd+W：只隐藏窗口，不结束进程，运行中的协作不受影响。 */
 function hideToTray(win) {
   if (!win || win.isDestroyed()) return;
-  try {
-    win.setSkipTaskbar(true);
-  } catch {
-    /* 个别平台不支持 */
+  if (!IS_MAC) {
+    try {
+      win.setSkipTaskbar(true);
+    } catch {
+      /* 个别平台不支持 */
+    }
   }
   win.hide();
 }
@@ -180,12 +224,12 @@ function createWindow() {
   const saved = readWindowState();
   const win = new BrowserWindow({
     ...saved,
+    ...browserWindowChrome(process.platform),
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT,
     show: false,
-    frame: false,
-    title: 'icolink',
-    icon: ICON,
+    title: windowTitle(process.platform),
+    icon: WINDOW_ICON,
     backgroundColor: nativeTheme.shouldUseDarkColors ? CHROME.dark.color : CHROME.light.color,
     webPreferences: {
       preload: path.join(ROOT, 'desktop', 'preload.cjs'),
@@ -208,7 +252,11 @@ function createWindow() {
 
   for (const event of ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
     win.on(event, () => {
+      if (win.isDestroyed()) return;
       win.webContents.send('icolink:maximized', win.isMaximized());
+      // macOS 的原生全屏（绿色交通灯 / 菜单）会隐藏交通灯；界面据此收回
+      // 为它们预留的顶部左侧留白。
+      win.webContents.send('icolink:full-screen', win.isFullScreen());
       scheduleWindowState();
     });
   }
@@ -232,6 +280,25 @@ function createWindow() {
   win.loadURL(instance.url);
 
   return win;
+}
+
+/**
+ * 应用菜单按平台分流：
+ * - macOS：始终挂原生菜单（应用 / 编辑 / 窗口），否则 Cmd+Q/W/C/V/Z 这些
+ *   系统快捷键会随 `Menu.setApplicationMenu(null)` 一起消失；
+ * - Windows / Linux：保持旧行为——生产不显示菜单栏，开发模式保留默认菜单。
+ */
+function applyAppMenu() {
+  const template = applicationMenuTemplate(process.platform, {
+    isDev: IS_DEV,
+    showMainWindow,
+    locale: app.getLocale(),
+  });
+  if (template) {
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+    return;
+  }
+  if (!IS_DEV) Menu.setApplicationMenu(null);
 }
 
 function hardenSession() {
@@ -267,7 +334,9 @@ function registerIpc() {
   });
   ipcMain.on('icolink:renderer-ready', (event) => {
     const win = fromSender(event);
-    if (win) win.webContents.send('icolink:maximized', win.isMaximized());
+    if (!win) return;
+    win.webContents.send('icolink:maximized', win.isMaximized());
+    win.webContents.send('icolink:full-screen', win.isFullScreen());
   });
   // 原生目录选择：只负责「挑一个目录并把路径回给界面」，不读文件、不写文件、
   // 不碰授权。路径是否可用、是否允许运行，仍由原有服务端校验决定。
@@ -334,14 +403,25 @@ async function boot() {
     return;
   }
 
-  if (!IS_DEV) Menu.setApplicationMenu(null);
+  applyAppMenu();
   mainWindow = createWindow();
   applyChrome(mainWindow);
+  // 开发模式（electron .）的 Dock 图标是 Electron 默认图标，换成应用图标；
+  // 打包后的 .app 由 Info.plist 的 CFBundleIconFile（icns）负责。
+  if (IS_MAC && app.dock && !app.isPackaged && existsSync(MAC_ICON)) {
+    try {
+      app.dock.setIcon(MAC_ICON);
+    } catch {
+      /* 没有 Dock 的环境（个别 CI）忽略 */
+    }
+  }
   // 关窗收进托盘而不是退出：托盘图标常驻，任务继续跑。
   tray = createAppTray({
     Tray,
     Menu,
+    nativeImage,
     icon: TRAY_ICON,
+    template: TRAY_TEMPLATE,
     onShow: showMainWindow,
     onQuit: quitFromTray,
   });
@@ -388,6 +468,14 @@ function emitShortcutResult(payload) {
  * 不接受外部指定：这个命令的职责是把本应用挂回桌面，不是通用写快捷方式工具。
  */
 function writeShortcutAndExit() {
+  if (IS_MAC) {
+    const message =
+      'macOS 不使用 .lnk 快捷方式：把 iColink.app 拖进「应用程序」文件夹（或运行 scripts/install-mac.sh）。';
+    emitShortcutResult({ ok: false, error: message });
+    console.error(`icolink: ${message}`);
+    app.exit(1);
+    return;
+  }
   const { name } = parseShortcutArgs(process.argv);
 
   app
@@ -488,6 +576,55 @@ const mode = routeMode(process.argv, () => app.requestSingleInstanceLock());
 
 if (mode === 'shortcut') {
   writeShortcutAndExit();
+} else if (mode === 'smoke') {
+  // 打包冒烟：Electron 主进程通过原生初始化（macOS 上按 CFBundleName 解析
+  // Helper.app，找不到时进程在 JS 之前就以 133 退出）并真正创建一个隐藏窗口
+  // 加载空白页——这一步会拉起 Renderer Helper，能发现 Helper 名称/可执行文件
+  // 不匹配的问题；加载成功退出 0，超时或失败退出 1。
+  app
+    .whenReady()
+    .then(() => {
+      let smokeWindow = null;
+      const finish = (code) => {
+        try {
+          smokeWindow?.destroy();
+        } catch {
+          /* 已销毁 */
+        }
+        app.exit(code);
+      };
+      const timer = setTimeout(() => finish(1), 15_000);
+      if (typeof timer.unref === 'function') timer.unref();
+      try {
+        smokeWindow = new BrowserWindow({
+          show: false,
+          width: 64,
+          height: 64,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            devTools: false,
+          },
+        });
+        smokeWindow.webContents.once('did-finish-load', () => {
+          clearTimeout(timer);
+          finish(0);
+        });
+        smokeWindow.webContents.once('did-fail-load', () => {
+          clearTimeout(timer);
+          finish(1);
+        });
+        smokeWindow.loadURL('data:text/html,<html><body>icolink smoke</body></html>').catch(() => {
+          clearTimeout(timer);
+          finish(1);
+        });
+      } catch {
+        clearTimeout(timer);
+        finish(1);
+      }
+    })
+    .catch(() => app.exit(1));
 } else if (mode === 'delegate') {
   // 已经有一个在跑：交棒给它（主实例会收到 second-instance 并置前）。
   // 这里必须直接退出，走 app.quit() 会进入 before-quit 的异步收尾而挂住。

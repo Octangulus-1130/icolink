@@ -53,6 +53,8 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 会把 Electron 运行时和应用文件装到一起并重命名为 `icolink.exe`。整个目录可以拷到别的机器上用，目标机不需要装 Node。
 
+**macOS** 走独立的打包链路（Windows 产物不变）：在 macOS 上执行 `npm run package:mac` 生成规范的 `dist/mac/iColink.app`、mac zip 与 dmg（应用名 iColink、Bundle ID `com.icolink.app`、icns 图标、原生菜单与交通灯、Codex 桌面端 / Homebrew / 独立安装 / npm 的发现补全）；`bash scripts/install-mac.sh dist/mac/iColink.app` 用 `ditto` 装进 `/Applications`，之后可在「应用程序 / 启动台 / Spotlight」搜到。构建为 ad-hoc 签名（公开分发仍需 Developer ID + 公证），完整说明与验证边界见 [`docs/macos.md`](docs/macos.md)。
+
 **改完 `src/` 或 `public/` 之后必须重跑 `npm run build`。** 桌面快捷方式加载的是安装目录里的那份副本，源码改动不会自动过去。漏了这一步的表现不是报错，而是「新功能在界面上找不到」——已经踩过一次：源码改到 02:38，安装目录还停在 18:35，`完全权限开关` 在源码里躺了四个小时没被看见。
 
 `npm run doctor` 就是用来回答「我改的东西进去了没有」的。它比对源码与安装目录的**内容指纹**——不是时间戳，`cpSync` 会把时间戳一起带过去，`touch` 一下也会让它变，两个方向都会给出错误结论。不一致时它会列出具体哪几个文件没进到产物里，并以非零码退出。

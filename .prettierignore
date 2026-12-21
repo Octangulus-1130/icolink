@@ -6,4 +6,5 @@ zz2/
 zz-etest/
 package-lock.json
 *.png
+*.icns
 *.md

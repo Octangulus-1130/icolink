@@ -44,7 +44,7 @@ test('扫描线索：从预设推导目录名与文件名线索，不收泛化�
   assert.ok(fileIds('codebuddy.exe').includes('workbuddy'), 'Windows 上补可执行扩展名变体');
   assert.ok(fileIds('codex.exe').includes('codex'));
   assert.ok(fileIds('deepseek harness.exe').includes('dsh'));
-  assert.ok(fileIds('dsh').includes('dsh'));
+  assert.equal(hints.byFileName.has('dsh'), false, 'macOS 入口的 dsh 线索不应进入 Windows');
   // 通用入口文件名 / 运行时命令不收。
   assert.equal(hints.byFileName.has('cli.js'), false);
   assert.equal(hints.byFileName.has('node.exe'), false);
@@ -55,6 +55,10 @@ test('扫描线索：从预设推导目录名与文件名线索，不收泛化�
   assert.equal(linuxHints.byFileName.has('claude.exe'), false);
   assert.ok((linuxHints.byFileName.get('claude') || new Set()).has('claude'));
   assert.ok((linuxHints.byFileName.get('codex') || new Set()).has('codex'));
+  // macOS 的 dsh 入口候选只在 darwin 产生 dsh 文件线索。
+  const darwinHints = buildInstallHints(PRESETS, 'darwin');
+  assert.ok((darwinHints.byFileName.get('dsh') || new Set()).has('dsh'));
+  assert.equal(linuxHints.byFileName.has('dsh'), false);
 });
 
 test('默认扫描根：Windows 只扫本地固定盘 + 用户目录，不盲探全盘符；POSIX 只扫常见位置', () => {

@@ -905,7 +905,11 @@ function applyDesktopChrome(desktop) {
   // 只装一次：调用入口只有 createShell().start()；幂等守卫留给以后可能的
   // 再次初始化——绑两次会让 toggleMaximize 连发两次 IPC（最大化后立刻又还原）。
   if (desktopChromeBound) return;
+  const isMac = desktop.platform === 'darwin';
   document.body.classList.add('is-app');
+  // 平台分流：macOS 用 Electron 的原生交通灯（titleBarStyle: hiddenInset），
+  // 不显示 Windows 风格的自绘最小化/最大化/关闭按钮；Windows 保持不变。
+  if (isMac) document.body.classList.add('is-mac');
   const controls = document.getElementById('win-controls');
   const minBtn = document.getElementById('win-min');
   const maxBtn = document.getElementById('win-max');
@@ -913,10 +917,12 @@ function applyDesktopChrome(desktop) {
   if (!controls || !minBtn || !maxBtn || !closeBtn) return;
   desktopChromeBound = true;
 
-  controls.hidden = false;
-  minBtn.addEventListener('click', () => desktop.minimize());
-  maxBtn.addEventListener('click', () => desktop.toggleMaximize());
-  closeBtn.addEventListener('click', () => desktop.close());
+  if (!isMac) {
+    controls.hidden = false;
+    minBtn.addEventListener('click', () => desktop.minimize());
+    maxBtn.addEventListener('click', () => desktop.toggleMaximize());
+    closeBtn.addEventListener('click', () => desktop.close());
+  }
 
   const sync = (maximized) => {
     document.body.classList.toggle('is-maximized', Boolean(maximized));
@@ -925,5 +931,10 @@ function applyDesktopChrome(desktop) {
     maxBtn.title = label;
   };
   if (typeof desktop.onMaximizedChange === 'function') desktop.onMaximizedChange(sync);
+  if (typeof desktop.onFullScreenChange === 'function') {
+    desktop.onFullScreenChange((fullScreen) => {
+      document.body.classList.toggle('is-fullscreen', Boolean(fullScreen));
+    });
+  }
   if (typeof desktop.ready === 'function') desktop.ready();
 }

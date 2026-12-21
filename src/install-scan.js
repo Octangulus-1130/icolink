@@ -214,10 +214,12 @@ function rootNameHints(value) {
   return out;
 }
 
-/** 安装根列表 → 目录名线索。 */
-function addRootHints(byDirName, preset, id) {
+/** 安装根列表 → 目录名线索（按平台过滤：macOS 的 ChatGPT.app 不应成为 Windows 的扫描线索）。 */
+function addRootHints(byDirName, preset, id, platform) {
   for (const raw of Array.isArray(preset.installRoots) ? preset.installRoots : []) {
-    const value = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
+    const item = raw && typeof raw === 'object' ? raw : null;
+    if (item && Array.isArray(item.platforms) && !item.platforms.includes(platform)) continue;
+    const value = typeof raw === 'string' ? raw : item ? item.path : '';
     if (typeof value !== 'string') continue;
     for (const name of rootNameHints(value)) addDirHint(byDirName, name, id);
   }
@@ -237,10 +239,12 @@ function addCommandHints(byFileName, preset, id, platform) {
   if (!tail.includes('{')) addFileHint(byFileName, tail, id, platform);
 }
 
-/** 入口候选列表 → 文件名线索（最后一段；通配段与占位符跳过）。 */
+/** 入口候选列表 → 文件名线索（最后一段；通配段与占位符跳过；按平台过滤）。 */
 function addCandidateHints(byFileName, preset, id, platform) {
   for (const raw of Array.isArray(preset.entryCandidates) ? preset.entryCandidates : []) {
-    const value = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
+    const spec = raw && typeof raw === 'object' ? raw : null;
+    if (spec && Array.isArray(spec.platforms) && !spec.platforms.includes(platform)) continue;
+    const value = typeof raw === 'string' ? raw : spec ? spec.path : '';
     if (typeof value !== 'string') continue;
     const last = value.split('/').filter(Boolean).pop() || '';
     if (!last || last.includes('*') || last.includes('{')) continue;
@@ -260,7 +264,7 @@ export function buildInstallHints(presets, platform = process.platform) {
     const id = preset.id;
     if (typeof preset.name === 'string') addDirHint(byDirName, preset.name, id);
     addDirHint(byDirName, id, id);
-    addRootHints(byDirName, preset, id);
+    addRootHints(byDirName, preset, id, platform);
     addCommandHints(byFileName, preset, id, platform);
     addCandidateHints(byFileName, preset, id, platform);
   }

@@ -49,6 +49,43 @@ async function until(check, timeout = 8000) {
   throw new Error(`等待超时：${last}`);
 }
 
+function readWindowState(app) {
+  return app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    return win
+      ? {
+          maximized: win.isMaximized(),
+          minimized: win.isMinimized(),
+          visible: win.isVisible(),
+          destroyed: win.isDestroyed(),
+          count: BrowserWindow.getAllWindows().length,
+        }
+      : null;
+  });
+}
+
+/** 最大化 / 还原：Windows / Linux 点自绘按钮；macOS 由主进程窗口 API 触发。 */
+async function toggleWindowMaximize(app, page, isMac) {
+  if (!isMac) {
+    await page.click('#win-max');
+    return;
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win?.isMaximized()) win.unmaximize();
+    else win?.maximize();
+  });
+}
+
+/** 关闭窗口：Windows / Linux 点自绘按钮；macOS 用主进程窗口 API（原生交通灯）。 */
+async function closeWindow(app, page, isMac) {
+  if (!isMac) {
+    await page.click('#win-close');
+    return;
+  }
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+}
+
 test('Electron 真机：窗口控制只触发一次、原生目录选择走完整 IPC 链路', async (t) => {
   const binary = electronBinary();
   if (!binary) {
@@ -118,38 +155,46 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   await page.waitForSelector('#window:not([hidden])', { timeout: 30_000 });
-  await page.waitForSelector('#win-controls:not([hidden])', { timeout: 10_000 });
+  const isMac = process.platform === 'darwin';
+  if (isMac) {
+    // macOS 用原生交通灯：自绘按钮保持隐藏，由 CSS 的 is-mac 规则兜底。
+    await page.waitForSelector('#win-controls[hidden]', { state: 'attached', timeout: 10_000 });
+  } else {
+    await page.waitForSelector('#win-controls:not([hidden])', { timeout: 10_000 });
+  }
   assert.equal(
     await page.evaluate(() => typeof window.icolinkDesktop?.pickDirectory),
     'function',
     'preload 应暴露 pickDirectory',
   );
+  assert.equal(
+    await page.evaluate(() => window.icolinkDesktop?.platform),
+    process.platform,
+    'preload 应暴露只读平台标识（macOS 用它分流原生交通灯）',
+  );
+  assert.equal(
+    await page.evaluate(() => document.body.classList.contains('is-mac')),
+    process.platform === 'darwin',
+    'is-mac 只在 macOS 上出现；Windows 保持原来自绘按钮',
+  );
 
-  const windowState = () =>
-    app.evaluate(({ BrowserWindow }) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      return win
-        ? {
-            maximized: win.isMaximized(),
-            minimized: win.isMinimized(),
-            visible: win.isVisible(),
-            destroyed: win.isDestroyed(),
-            count: BrowserWindow.getAllWindows().length,
-          }
-        : null;
-    });
+  const windowState = () => readWindowState(app);
 
   // 1) 最大化一次 → 真的最大化；再点一次 → 真的还原（旧缺陷会互相抵消）。
-  await page.click('#win-max');
+  await toggleWindowMaximize(app, page, isMac);
   await until(async () => (await windowState())?.maximized === true);
   assert.equal(await page.evaluate(() => document.body.classList.contains('is-maximized')), true);
   assert.equal(await page.getAttribute('#win-max', 'aria-label'), '还原');
-  await page.click('#win-max');
+  await toggleWindowMaximize(app, page, isMac);
   await until(async () => (await windowState())?.maximized === false);
   assert.equal(await page.getAttribute('#win-max', 'aria-label'), '最大化');
 
   // 2) 最小化一次 → 真的最小化；恢复窗口再继续。
-  await page.click('#win-min');
+  if (isMac) {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.minimize());
+  } else {
+    await page.click('#win-min');
+  }
   await until(async () => (await windowState())?.minimized === true);
   await app.evaluate(({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
@@ -218,7 +263,7 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
     });
   });
 
-  await page.click('#win-close');
+  await closeWindow(app, page, isMac);
   await until(async () => {
     const state = await windowState();
     return state && state.destroyed === false && state.visible === false;
@@ -246,7 +291,7 @@ test('Electron 真机：窗口控制只触发一次、原生目录选择走完�
   assert.equal(await page.evaluate(() => document.readyState), 'complete');
 
   // 收在托盘里时再次双击桌面快捷方式（第二实例）：同样把窗口叫回来。
-  await page.click('#win-close');
+  await closeWindow(app, page, isMac);
   await until(async () => (await windowState())?.visible === false);
   await app.evaluate(({ app }) => app.emit('second-instance', {}, [], process.cwd()));
   await until(async () => (await windowState())?.visible === true);

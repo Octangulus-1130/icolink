@@ -19,7 +19,7 @@ import {
   scanMachineDirectories,
 } from './install-scan.js';
 import { clearSearchPathCache, findExecutable, searchPath, withSearchPath } from './path-env.js';
-import { BASE_ENV_NAMES } from './util.js';
+import { BASE_ENV_NAMES, compareVersionDesc } from './util.js';
 const IS_WIN = process.platform === 'win32';
 
 // 版本探测输出里出现这些字样，说明命令只是个壳、本体并没装。
@@ -162,10 +162,21 @@ export const PRESETS = [
     // 能力开关（--json / --sandbox / --model）挂在 exec 子命令下，
     // 顶层 `codex --help` 看不到它们，必须问对地方。
     helpArgs: ['exec', '--help'],
-    // Codex 桌面版（Windows 应用商店的 OpenAI.Codex 包）把随包的 CLI 放在
-    // 用户目录的 bin/<构建哈希>/ 下：不进 PATH，也没有命令别名。用通配入口
-    // 定位它；没找到时仍按普通命令（PATH 里的 npm / 独立安装）探测。
-    installRoots: [{ path: '%LOCALAPPDATA%/OpenAI/Codex', platforms: ['win32'] }],
+    // 桌面版内置 CLI 不进 PATH，只能按安装位置定位：
+    // - Windows：应用商店的 OpenAI.Codex 包放在 %LOCALAPPDATA%\OpenAI\Codex\bin\<构建哈希>\；
+    // - macOS：ChatGPT.app（Codex 桌面端，bundle id com.openai.codex）与旧
+    //   Codex.app 把 CLI 放在 Contents/Resources 下，只对应用自己启动的进程
+    //   注入 PATH，Finder / 终端里 `which codex` 找不到。入口随版本换过位置
+    //   （codex-cli/bin/codex、嵌套的 CodexCLI.app、旧的 Resources/codex），
+    //   全部列出来；没找到时仍按普通命令（PATH 里的 npm / Homebrew / 独立安装）
+    //   探测。
+    installRoots: [
+      { path: '%LOCALAPPDATA%/OpenAI/Codex', platforms: ['win32'] },
+      { path: '/Applications/ChatGPT.app', platforms: ['darwin'] },
+      { path: '~/Applications/ChatGPT.app', platforms: ['darwin'] },
+      { path: '/Applications/Codex.app', platforms: ['darwin'] },
+      { path: '~/Applications/Codex.app', platforms: ['darwin'] },
+    ],
     entryCandidates: [
       {
         path: 'bin/*/codex.exe',
@@ -173,9 +184,45 @@ export const PRESETS = [
         command: '{entry}',
         args: ['exec', '--skip-git-repo-check', '{prompt}'],
       },
+      {
+        path: 'Contents/Resources/codex-cli/bin/codex',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      },
+      {
+        path: 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      },
+      {
+        path: 'Contents/Resources/CodexCLI.app/Contents/MacOS/codex',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      },
+      {
+        path: 'Contents/Resources/codex-cli/codex-path/codex',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      },
+      {
+        path: 'Contents/Resources/codex',
+        platforms: ['darwin'],
+        command: '{entry}',
+        args: ['exec', '--skip-git-repo-check', '{prompt}'],
+      },
     ],
     promptTransport: 'argv',
     timeoutMs: 600000,
+    // 只在 Codex 自己运行时透传 CODEX_HOME（自定义配置根，默认 ~/.codex）：
+    // 从终端启动 icolink 时用户可能设了它，不给 Codex 会看到两份不同登录态。
+    // 不放进全局 BASE_ENV_NAMES，避免其它 Harness 子进程拿到 Codex 凭据目录路径；
+    // probeEnvPassthrough 只用于 --version / --help / 登录终端这些只读探测。
+    envPassthrough: ['CODEX_HOME'],
+    probeEnvPassthrough: ['CODEX_HOME'],
     // 模型按次覆盖：`codex exec -m <model>`（exec --help 里核对过）。不选模型时
     // 不加这个参数，完全沿用 config.toml 里自己的 model。
     modelArgs: ['-m', '{model}'],
@@ -185,23 +232,30 @@ export const PRESETS = [
     baseUrlVia: 'env',
     auth: {
       mode: 'login',
-      credentialPaths: ['~/.codex/auth.json'],
+      // CODEX_HOME 是官方支持的自定义配置根。auth 里统一用 %CODEX_HOME% 占位：
+      // 设置了这个变量就只看该目录；没设置/为空才回落到默认的 ~/.codex，
+      // 不再把两者做并集（旧 ~/.codex 残留会在 CODEX_HOME 鉴权失败时误报已就绪）。
+      homeEnv: 'CODEX_HOME',
+      homeDefault: '~/.codex',
+      credentialPaths: ['%CODEX_HOME%/auth.json'],
       envKeys: ['OPENAI_API_KEY'],
       // 不登录账号也能用：自定义供应商（model_provider / [model_providers.*] /
       // openai_base_url）或 bearer token 写进 config.toml 就是完整的一套配置。
-      // 以前只看 auth.json，这类早就配好的机器会被误判成「待登录」。
       configChecks: [
-        { file: '~/.codex/config.toml', pattern: /^\s*openai_base_url\s*=\s*["'][^"']+["']/m },
         {
-          file: '~/.codex/config.toml',
+          file: '%CODEX_HOME%/config.toml',
+          pattern: /^\s*openai_base_url\s*=\s*["'][^"']+["']/m,
+        },
+        {
+          file: '%CODEX_HOME%/config.toml',
           pattern: /^\s*experimental_bearer_token\s*=\s*["'][^"']+["']/m,
         },
         {
-          file: '~/.codex/config.toml',
+          file: '%CODEX_HOME%/config.toml',
           pattern: /^\s*model_provider\s*=\s*["'](?!openai["'])[^"']+["']/m,
         },
         {
-          file: '~/.codex/config.toml',
+          file: '%CODEX_HOME%/config.toml',
           pattern: /^\s*\[model_providers\.(?!openai[\].])[^\]\s]+\]/m,
         },
       ],
@@ -837,13 +891,23 @@ export function envValue(name) {
   return undefined;
 }
 
-/** 展开 %VAR% / ~，未定义的变量原样保留，交由后续存在性判断。 */
+/**
+ * 展开 %VAR% / ~，未定义或为空的环境变量原样保留（交由后续存在性判断）。
+ * 只有确实发生展开时才规范化分隔符；`./foo`、`.\foo` 这类相对命令原样保留，
+ * 否则 `./tool` 会变成裸 `tool` 被当成 PATH 命令搜索。
+ */
 export function expandHome(value) {
   let text = String(value || '');
-  text = text.replace(/%([^%]+)%/g, (match, name) => envValue(name) ?? match);
+  let expanded = false;
+  text = text.replace(/%([^%]+)%/g, (match, name) => {
+    const found = envValue(name);
+    if (found === undefined || found === '') return match;
+    expanded = true;
+    return found;
+  });
   if (text === '~') return os.homedir();
   if (text.startsWith('~/') || text.startsWith('~\\')) return path.join(os.homedir(), text.slice(2));
-  return text;
+  return expanded ? path.normalize(text) : text;
 }
 
 /** 占位符版本：详情页编辑的是它，不是填好绝对路径的真实参数。 */
@@ -852,25 +916,6 @@ function templatesOf(preset) {
     commandTemplate: typeof preset.command === 'string' ? preset.command : '',
     argTemplate: Array.isArray(preset.args) ? [...preset.args] : [],
   };
-}
-
-/** 按版本号降序比较：`5.12.3` > `5.9.10` > `5.9.2`，非数字段先切开再逐段比。 */
-function compareVersionDesc(a, b) {
-  const pa = String(a)
-    .split(/[^\d]+/)
-    .filter(Boolean)
-    .map(Number);
-  const pb = String(b)
-    .split(/[^\d]+/)
-    .filter(Boolean)
-    .map(Number);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i += 1) {
-    const va = pa[i] ?? 0;
-    const vb = pb[i] ?? 0;
-    if (va !== vb) return vb - va;
-  }
-  return String(b).localeCompare(String(a));
 }
 
 /**
@@ -952,7 +997,7 @@ function segmentPattern(segment, platform) {
  * 纵深防御：预设是静态可信数据，但仍拒绝 `..` / 绝对段，通配段不跟符号链接
  * （Windows 的 junction 也是链接）——不让安装根外面递进来的东西被当成本地安装。
  */
-function expandEntryPattern(root, specPath, platform = process.platform) {
+function expandEntryPattern(root, specPath, platform = process.platform, { rejectSymlinks = false } = {}) {
   const raw = String(specPath || '');
   // 预设入口一律用 `/` 分隔；出现反斜杠（`..\..\evil` 这类）直接拒绝。
   if (raw.includes('\\')) return [];
@@ -964,7 +1009,17 @@ function expandEntryPattern(root, specPath, platform = process.platform) {
     const pattern = segment.includes('*') ? segmentPattern(segment, platform) : null;
     for (const dir of current) {
       if (!pattern) {
-        next.push(path.join(dir, segment));
+        const candidate = path.join(dir, segment);
+        if (rejectSymlinks) {
+          // 家目录下的预设根（~/Applications/...）对当前用户可写：非通配段也不能
+          // 经过符号链接，避免一条软链把入口引到根外或引到别的可执行文件。
+          try {
+            if (lstatSync(candidate).isSymbolicLink()) continue;
+          } catch {
+            /* 不存在：交给下一段/最终 stat 判断 */
+          }
+        }
+        next.push(candidate);
         continue;
       }
       let entries;
@@ -984,7 +1039,7 @@ function expandEntryPattern(root, specPath, platform = process.platform) {
   const found = [];
   for (const file of current) {
     try {
-      const stat = statSync(file);
+      const stat = rejectSymlinks ? lstatSync(file) : statSync(file);
       if (stat.isFile()) found.push({ file, mtimeMs: stat.mtimeMs });
     } catch {
       /* 候选路径不存在或不可读 */
@@ -1178,7 +1233,7 @@ function insideRealRoot(entry, baseRoot) {
  * id / 名称 / 命令 / 预设安装根的末段。不再无条件信任任意 bin / shims 目录
  * 或任意项目里的同名文件夹。布局型入口同样要求目录命中（见 scanRootsFromHits）。
  */
-function scanPlainRootTrusted(preset, root) {
+export function scanPlainRootTrusted(preset, root, platform = process.platform) {
   const base = path.basename(root).toLowerCase();
   const allowed = new Set();
   for (const value of [preset.id, preset.name, plainCommandOf(preset)]) {
@@ -1188,7 +1243,9 @@ function scanPlainRootTrusted(preset, root) {
     if (name) allowed.add(name);
   }
   for (const raw of Array.isArray(preset.installRoots) ? preset.installRoots : []) {
-    const value = typeof raw === 'string' ? raw : raw && typeof raw === 'object' ? raw.path : '';
+    const item = raw && typeof raw === 'object' ? raw : null;
+    if (item && Array.isArray(item.platforms) && !item.platforms.includes(platform)) continue;
+    const value = typeof raw === 'string' ? raw : item ? item.path : '';
     if (typeof value !== 'string') continue;
     const tail =
       value
@@ -1215,23 +1272,48 @@ function commandInsideBaseRoot(command, baseRoot) {
  * `baseRoot` 是用户确认的安装目录（仅 user 来源传入）：布局入口与 plain 可执行
  * 文件都必须解析链接后仍落在它里面；扫描根没有「已确认」的上级，就以各候选根为基准。
  */
+/** root 是否位于当前用户家目录下（家目录可写，预设布局需要额外 containment）。 */
+function rootInsideHome(root) {
+  const home = os.homedir();
+  const rel = path.relative(home, root);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+/** 家目录下的预设安装根本身不能是符号链接，且真实路径仍须落在 home 内。 */
+function homePresetRootSafe(root) {
+  try {
+    const info = lstatSync(root);
+    if (info.isSymbolicLink() || !info.isDirectory()) return false;
+    return insideRealRoot(root, os.homedir());
+  } catch {
+    return false;
+  }
+}
+
 function locateInRoots(preset, specs, roots, platform, allowPlain, source = 'preset', baseRoot = '') {
   // 根路径里出现字面 `{root}` / `{entry}` 占位符字样时直接跳过：填充、探测参数与
   // 「占位符是否已解析」的判定都靠这两个标记，不能让合法目录名把它们搅乱。
   const usableRoots = roots.filter((root) => !/\{(?:root|entry)\}/.test(String(root || '')));
   const contained = (file, root) => {
-    if (source === 'preset') return true;
+    if (source === 'preset') {
+      // ~/Applications/... 下的预设根对当前用户可写：与手选/扫描来源一样要求
+      // 解析链接后仍落在根内；系统 /Applications 根保持原有信任。
+      if (rootInsideHome(root)) return insideRealRoot(file, root);
+      return true;
+    }
     return insideRealRoot(file, baseRoot || root);
   };
   for (const root of usableRoots) {
+    const homeRoot = source === 'preset' && rootInsideHome(root);
+    if (homeRoot && !homePresetRootSafe(root)) continue;
     for (const spec of specs) {
-      const entry = expandEntryPattern(root, spec.path, platform)[0];
+      const entry = expandEntryPattern(root, spec.path, platform, { rejectSymlinks: homeRoot })[0];
       if (!entry || !contained(entry, root)) continue;
       const hit = layoutFill(preset, root, entry, spec, source);
       // 布局生成的启动命令若指向候选根内部（如 `{root}/DeepSeek Harness.exe`），
       // 同样要过 realpath containment：入口文件在根内、但 command 本身是链接
       // 指向根外时不能放行。根外命令（例如宿主 node.exe）不在此列。
-      if (source !== 'preset' && commandInsideBaseRoot(hit.command, baseRoot || root)) {
+      if ((source !== 'preset' || homeRoot) && commandInsideBaseRoot(hit.command, baseRoot || root)) {
         if (!insideRealRoot(hit.command, baseRoot || root)) continue;
       }
       return hit;
@@ -1241,7 +1323,7 @@ function locateInRoots(preset, specs, roots, platform, allowPlain, source = 'pre
   const command = plainCommandOf(preset);
   if (!command) return null;
   for (const root of usableRoots) {
-    if (source === 'scan' && !scanPlainRootTrusted(preset, root)) continue;
+    if (source === 'scan' && !scanPlainRootTrusted(preset, root, platform)) continue;
     const found = findExecutable(command, { platform, pathValue: root });
     if (found && contained(found, root)) return plainFill(preset, root, found, source);
   }
@@ -1518,6 +1600,26 @@ function baseProbeEnv() {
 const probeEnv = (env) =>
   withSearchPath({ ...baseProbeEnv(), NO_COLOR: '1', FORCE_COLOR: '0', CI: '1', ...env });
 
+const PROBE_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const PROBE_PASSTHROUGH_DENY = [/^NODE_OPTIONS$/i, /^NODE_PATH$/i, /^ELECTRON_/i];
+
+/**
+ * 只读探测（--version / --help / 登录终端）允许透传的预设声明变量。
+ * 目前只有 Codex 的 CODEX_HOME（自定义配置根路径）；其它 envPassthrough 仍只给
+ * 真正运行的子进程，避免 SSH_AUTH_SOCK / 用户额外点名的变量进入探测程序。
+ */
+function probePassthroughEnv(harness) {
+  const out = {};
+  for (const raw of Array.isArray(harness?.probeEnvPassthrough) ? harness.probeEnvPassthrough : []) {
+    const name = typeof raw === 'string' ? raw.trim() : '';
+    if (!name || !PROBE_ENV_NAME.test(name)) continue;
+    if (PROBE_PASSTHROUGH_DENY.some((pattern) => pattern.test(name))) continue;
+    const value = envValue(name);
+    if (typeof value === 'string' && value) out[name] = value;
+  }
+  return out;
+}
+
 /**
  * 探测 / 读 help 的启动规格：Windows 的 `.cmd` / `.bat` 不能直接 spawn
  * （Node 22 对 shell:false 的 .cmd 直接 EINVAL），必须像 runner 那样经
@@ -1666,7 +1768,7 @@ export async function readHelpAsync(harness, { timeout = 20_000, refresh = false
         timeout,
         // 以前这里只传了 harness.env（没有 process.env/补全后的 PATH），绝对路径的
         // CLI 能跑，但它调起的 node/子命令在 macOS GUI 下常找不到；与版本探测统一。
-        env: probeEnv(runAsNodeEnv(command, harness.env || {})),
+        env: probeEnv(runAsNodeEnv(command, { ...probePassthroughEnv(harness), ...(harness.env || {}) })),
         verbatim: inv.verbatim,
       })
     : { status: -1, stdout: '', stderr: '' };
@@ -1761,9 +1863,38 @@ function stripJsonComments(text) {
  * 先 stat 再读：只接受尺寸有上限的普通文件，避免把大文件 / 设备文件 / FIFO 同步读爆
  * （这些路径都在用户目录、同机进程可写）。只返回是否命中，绝不返回文件内容。
  */
-function configCheckMatches(check) {
+/**
+ * 登录型 auth 的路径解析：声明了 homeEnv（如 Codex 的 CODEX_HOME）时，
+ * `%CODEX_HOME%` 统一解析成唯一有效目录——环境变量非空且是绝对路径就只用它，
+ * 否则回落到 homeDefault（~/.codex）。避免旧 ~/.codex 残留与 CODEX_HOME 并集
+ * 造成「界面已就绪、实际子进程用的目录里没凭据」的误判。
+ */
+function authHomeBase(auth) {
+  const homeEnv = typeof auth?.homeEnv === 'string' ? auth.homeEnv.trim() : '';
+  if (!homeEnv) return '';
+  const raw = envValue(homeEnv);
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value) {
+    const expanded = expandHome(value);
+    if (path.isAbsolute(expanded)) return path.normalize(expanded);
+  }
+  return expandHome(auth.homeDefault || '');
+}
+
+function authPathFor(file, auth) {
+  const text = String(file || '');
+  const homeEnv = typeof auth?.homeEnv === 'string' ? auth.homeEnv.trim() : '';
+  if (!homeEnv) return expandHome(text);
+  const token = `%${homeEnv}%`;
+  if (!text.includes(token)) return expandHome(text);
+  const base = authHomeBase(auth);
+  if (!base) return text;
+  return path.normalize(text.split(token).join(base));
+}
+
+function configCheckMatches(check, auth) {
   if (!check || typeof check !== 'object') return false;
-  const file = expandHome(check.file || '');
+  const file = authPathFor(check.file || '', auth);
   if (!file) return false;
   let stat;
   try {
@@ -1801,9 +1932,9 @@ export function authSourceFor(harness, secrets) {
   if (keys.some((key) => String(secrets?.[key] || '').trim())) return 'secret';
   if (keys.some((key) => String(envValue(key) || '').trim())) return 'env';
   for (const check of Array.isArray(auth.configChecks) ? auth.configChecks : []) {
-    if (configCheckMatches(check)) return 'config';
+    if (configCheckMatches(check, auth)) return 'config';
   }
-  const paths = (auth.credentialPaths || []).map(expandHome).filter(Boolean);
+  const paths = (auth.credentialPaths || []).map((item) => authPathFor(item, auth)).filter(Boolean);
   return paths.some((item) => existsSync(item)) ? 'credential' : '';
 }
 
@@ -1889,7 +2020,7 @@ export function loginSpec(harness) {
   return {
     command,
     args: Array.isArray(auth.loginArgs) ? auth.loginArgs.map(String) : [],
-    env: { ...(harness.env || {}) },
+    env: { ...probePassthroughEnv(harness), ...(harness.env || {}) },
     // 打包后 execPath 是 icolink.exe，必须显式降级成 Node 才能跑 js 入口。
     runAsNode: Boolean(process.versions.electron) && command === process.execPath,
     hint: auth.hint || '',
@@ -1901,8 +2032,8 @@ export function loginSpec(harness) {
  * 同步与异步两条路只在「怎么跑」上不同，跑什么必须一致——否则界面上的
  * 版本号和真正启动时用的命令会对不上，那种错最难查。
  */
-function probePlan(harness) {
-  const prepared = materialize(harness);
+function probePlan(harness, platform = process.platform) {
+  const prepared = materialize(harness, platform);
   const unresolved = /\{(?:root|entry)\}/;
   // 没找到安装目录时，预设自带的命令或参数还带着占位符，探测没有意义。
   // 必须同时看 args：WorkBuddy 预设的 command 是 process.execPath（永远存在），
@@ -1915,7 +2046,10 @@ function probePlan(harness) {
     return { prepared, command: '' };
   }
 
-  const env = runAsNodeEnv(prepared.command, prepared.env || {});
+  const env = runAsNodeEnv(prepared.command, {
+    ...probePassthroughEnv(prepared),
+    ...(prepared.env || {}),
+  });
   const probeArgs =
     prepared.probeArgs && prepared.probeArgs.length
       ? prepared.probeArgs
@@ -1976,7 +2110,7 @@ const NOT_PROBED = { version: '', ok: false };
 
 /** 汇总探测结果：路径 + 版本 + 凭据 + 是否可用。同步，只用在脚本与单测里。 */
 export function inspectHarness(harness, context = {}, options = {}) {
-  const plan = probePlan(harness);
+  const plan = probePlan(harness, options.platform || process.platform);
   if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
   const resolved = resolveCommand(plan.command);
   // `probe: false` 只确认命令能否解析，不为了版本号去 spawn 一次子进程。
@@ -2004,8 +2138,8 @@ export function inspectHarness(harness, context = {}, options = {}) {
 }
 
 /** 只探测一次（不触发全机扫描）；同步与异步两条路共用同一套判定。 */
-async function inspectOnceAsync(harness, context) {
-  const plan = probePlan(harness);
+async function inspectOnceAsync(harness, context, platform = process.platform) {
+  const plan = probePlan(harness, platform);
   if (!plan.command) return finishInspect(plan, null, NOT_PROBED, context);
   const resolved = await resolveCommandAsync(plan.command);
   const probe =
@@ -2023,11 +2157,12 @@ async function inspectOnceAsync(harness, context) {
  * 一遍。扫描结果按进程缓存，随后的同步查询（findHarness / 派活）直接复用，
  * 界面显示与真正启动用的命令不会出现两套结论。
  */
-export async function inspectHarnessAsync(harness, context = {}) {
+export async function inspectHarnessAsync(harness, context = {}, options = {}) {
+  const platform = options.platform || process.platform;
   // 记下首轮开始时的扫描状态：首轮等 resolve/probe 期间别的 Harness 可能刚跑完
   // 一次扫描；那种情况下必须按新扫描结果重试一次，不能因为「现在有新鲜缓存」就跳过。
   const scanAtStart = scanState;
-  const first = await inspectOnceAsync(harness, context);
+  const first = await inspectOnceAsync(harness, context, platform);
   if (first.detected) return first;
   if (!harness || harness.custom || !PRESET_IDS.has(harness.id)) return first;
   // 用户显式指定了安装目录时，materialize 不会使用扫描候选，也就没必要为它起扫描。
@@ -2039,7 +2174,7 @@ export async function inspectHarnessAsync(harness, context = {}) {
   // context.scanRoots 是测试注入点：只让扫描看临时目录，不碰真实磁盘。
   await ensureMachineScan(context?.scanRoots);
   if (!scanRootsFor(harness)) return first;
-  return inspectOnceAsync(harness, context);
+  return inspectOnceAsync(harness, context, platform);
 }
 
 export function clearDetectCache() {

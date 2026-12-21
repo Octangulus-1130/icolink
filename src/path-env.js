@@ -22,9 +22,10 @@
  * Windows 上 `where` 仍先跑（命中得快）；没命中再按这里补全后的搜索路径扫目录。
  */
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, opendirSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { compareVersionDesc } from './util.js';
 
 const IS_WIN = process.platform === 'win32';
 
@@ -36,30 +37,70 @@ const SEARCH_TTL_MS = 5 * 60_000;
 
 let cachedSearch = null;
 
-/** 安全地读一个目录；不存在/无权限都当成空，不能因为探测把首屏打崩。 */
-function readDirSafe(dir) {
+/**
+ * 有界读取目录：用 opendirSync 流式逐条读，达到上限立即停止并关闭句柄，
+ * 不会像 readdirSync(...).slice(0, n) 那样先把整个宽目录物化进内存。
+ */
+function readDirSafe(dir, limit = 256) {
+  const out = [];
+  let handle = null;
   try {
-    return readdirSync(dir, { withFileTypes: true });
+    handle = opendirSync(dir);
+    while (out.length < limit) {
+      const entry = handle.readSync();
+      if (!entry) break;
+      out.push(entry);
+    }
   } catch {
-    return [];
+    /* 不存在 / 无权限 / 读不了：当成空目录 */
+  } finally {
+    try {
+      handle?.closeSync();
+    } catch {
+      /* 已经关闭 */
+    }
   }
+  return out;
 }
+
+/** 版本管理器目录里最多展开多少个子版本目录：硬上限，避免异常宽的目录拖慢启动。 */
+const VERSION_DIR_LIMIT = 32;
+const VERSION_SCAN_LIMIT = 256;
+// `/opt/homebrew/opt` 一般有几百个 formula 条目；最多只读这么多条。
+const OPT_SCAN_LIMIT = 1024;
 
 /**
  * 版本管理器下的一组 bin 目录（例如 nvm 的 versions/node/<v>/bin）。
  *
- * 多个版本并存时按目录名倒序，新版在前；不保证一定「最新」，但比 readdir
- * 原样顺序稳定。只返回目录真实存在的项，避免把一堆死路径拼进 PATH。
+ * 多个版本并存时按版本号数值倒序（v22 在 v9 前面；字典序会把 v9 排到最前，
+ * 让 `#!/usr/bin/env node` 挑到过旧的 node）；只返回目录真实存在的项，
+ * 避免把一堆死路径拼进 PATH。
  */
 function versionBinDirs(root, parentParts, suffixParts) {
   const base = path.join(root, ...parentParts);
-  return readDirSafe(base)
+  return readDirSafe(base, VERSION_SCAN_LIMIT)
     .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
     .map((entry) => entry.name)
-    .sort()
-    .reverse()
+    .sort(compareVersionDesc)
+    .slice(0, VERSION_DIR_LIMIT)
     .map((name) => path.join(base, name, ...suffixParts))
     .filter((dir) => existsSync(dir));
+}
+
+/**
+ * Homebrew 的 node 软链目录：`/opt/homebrew/opt/node@22/bin` 这类 keg-only
+ * 安装不会出现在 `/opt/homebrew/bin` 里，nvm 之外的 Homebrew node 用户常踩。
+ * 只读 `opt` 一层、按名字过滤 `node` / `node@版本`，有硬上限（流式读满即停）。
+ */
+function homebrewNodeDirs(prefix, directories) {
+  const opt = path.join(prefix, 'opt');
+  const names = readDirSafe(opt, OPT_SCAN_LIMIT)
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+    .map((entry) => entry.name)
+    .filter((name) => name === 'node' || /^node@[\w.-]+$/.test(name))
+    .sort(compareVersionDesc)
+    .slice(0, 8);
+  for (const name of names) directories.push(path.join(opt, name, 'bin'));
 }
 
 /**
@@ -71,8 +112,7 @@ function pythonScriptDirs(appData) {
   return readDirSafe(path.join(appData, 'Python'))
     .filter((entry) => entry.isDirectory() && /^Python\d+/i.test(entry.name))
     .map((entry) => entry.name)
-    .sort()
-    .reverse()
+    .sort(compareVersionDesc)
     .map((name) => path.join(appData, 'Python', name, 'Scripts'))
     .filter((dir) => {
       try {
@@ -94,11 +134,19 @@ export function fallbackBinDirs({
   platform = process.platform,
   home = os.homedir(),
   env = process.env,
+  exists = existsSync,
 } = {}) {
   const out = [];
+  const safeExists = (dir) => {
+    try {
+      return Boolean(exists(dir));
+    } catch {
+      return false;
+    }
+  };
   const add = (dir) => {
     if (!dir || out.includes(dir)) return;
-    if (existsSync(dir)) out.push(dir);
+    if (safeExists(dir)) out.push(dir);
   };
   const addList = (list) => list.forEach(add);
   const inHome = (...parts) => path.join(home, ...parts);
@@ -135,12 +183,13 @@ export function fallbackBinDirs({
     return out;
   }
 
-  // 用户级 bin：原生安装脚本（claude / cursor-agent 等）与 npm 全局默认落点。
+  // 用户级 bin：原生安装脚本（claude / cursor-agent / codex 独立安装器等）与 npm 全局默认落点。
   addList([
     inHome('.local', 'bin'),
     inHome('bin'),
     inHome('.npm-global', 'bin'),
     inHome('.npm', 'bin'),
+    inHome('.npm-packages', 'bin'),
     inHome('.volta', 'bin'),
     inHome('.yarn', 'bin'),
     inHome('.bun', 'bin'),
@@ -149,8 +198,14 @@ export function fallbackBinDirs({
     inHome('.claude', 'local'),
     inHome('.cursor', 'bin'),
     inHome('.codex', 'bin'),
+    // Codex 官方独立安装器的真实二进制目录：`~/.local/bin/codex` 是它的软链，
+    // 桌面版更新后软链可能悬空（GitHub issue #48214），这里直接兜住实体路径。
+    inHome('.codex', 'packages', 'standalone', 'current', 'bin'),
     inHome('.opencode', 'bin'),
     inHome('.local', 'share', 'pnpm'),
+    // `n` / `nvm` 之外的包管理器习惯落点。
+    inHome('.n', 'bin'),
+    inHome('.local', 'share', 'n', 'bin'),
   ]);
   if (platform === 'darwin') add(inHome('Library', 'pnpm'));
 
@@ -166,6 +221,8 @@ export function fallbackBinDirs({
     )) {
       add(dir);
     }
+    add(inHome('Library', 'Application Support', 'fnm', 'aliases', 'default', 'bin'));
+    add(inHome('.fnm', 'aliases', 'default', 'bin'));
   }
   for (const dir of versionBinDirs(
     inHome('.local', 'share', 'fnm'),
@@ -175,11 +232,15 @@ export function fallbackBinDirs({
     add(dir);
   }
   for (const dir of versionBinDirs(inHome('.nodenv'), ['versions'], ['bin'])) add(dir);
-  addList([inHome('.asdf', 'shims'), inHome('.local', 'share', 'mise', 'shims')]);
+  addList([inHome('.nodenv', 'shims'), inHome('.asdf', 'shims'), inHome('.local', 'share', 'mise', 'shims')]);
 
   // 包管理器与系统目录。
   if (platform === 'darwin') {
+    const nodeOpt = ['/opt/homebrew/opt/node/bin', '/usr/local/opt/node/bin'];
+    homebrewNodeDirs('/opt/homebrew', nodeOpt);
+    homebrewNodeDirs('/usr/local', nodeOpt);
     addList([
+      ...nodeOpt,
       '/opt/homebrew/bin',
       '/opt/homebrew/sbin',
       '/usr/local/bin',
@@ -212,45 +273,162 @@ export function parseMarkedPath(stdout) {
   return '';
 }
 
+/** PATH 分隔符按目标平台算，而不是看当前运行在哪个系统（便于跨平台测试 mock）。 */
+function pathDelimiterFor(platform) {
+  return platform === 'win32' ? ';' : ':';
+}
+
+/**
+ * 登录 shell 探测只允许看到的非敏感环境变量。
+ *
+ * 登录 shell 会执行用户的 rc 脚本；绝不能让它在环境里看到父进程的
+ * OPENAI_API_KEY / SSH_AUTH_SOCK / ICOLINK_TOKEN / 代理凭据。rc 文件里配置
+ * PATH 所需的最小集合：身份、HOME、PATH、终端与语言、临时目录、zsh/fnm/nvm
+ * 的自定义目录，以及跨平台 CLI 常用的 XDG 目录（不含任何密钥值）。
+ */
+const SHELL_PROBE_ENV_NAMES = new Set([
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'PATH',
+  'TERM',
+  'COLORTERM',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'LC_MESSAGES',
+  'LC_NUMERIC',
+  'LC_TIME',
+  'LC_COLLATE',
+  'LC_MONETARY',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'ZDOTDIR',
+  'NVM_DIR',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+]);
+
+export function shellProbeEnv(env = process.env) {
+  const out = {};
+  for (const [key, value] of Object.entries(env || {})) {
+    if (typeof value !== 'string' || !value) continue;
+    if (!SHELL_PROBE_ENV_NAMES.has(key.toUpperCase())) continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+/** 登录 shell 只接受能解析 POSIX `-ilc` 的 shell；fish / csh / tcsh 的 `$PATH` 语法不同，跳过。 */
+const POSIX_SHELLS = new Set(['zsh', 'bash', 'sh', 'dash', 'ksh', 'mksh']);
+const POSIX_SHELL_DIRS = new Set([
+  '/bin',
+  '/usr/bin',
+  '/usr/local/bin',
+  '/opt/homebrew/bin',
+  '/opt/local/bin',
+]);
+
+/** 仅按 basename 判断（测试注入 spawn 时没有真实 POSIX 文件可校验）。 */
+function posixShellName(value) {
+  const text = String(value || '').trim();
+  if (!text || !text.startsWith('/')) return '';
+  const base = text.split('/').pop().toLowerCase();
+  return POSIX_SHELLS.has(base) ? text : '';
+}
+
+/**
+ * 生产环境使用的 shell 校验：basename 在 POSIX shell 白名单内、realpath 落在
+ * 标准系统目录、是普通可执行文件、非 group/world 可写、属主是 root 或当前用户。
+ * `/tmp/zsh` 或用户可写的伪造 shell 不会被 `$SHELL -ilc` 执行。
+ * 依赖可注入，便于在非 POSIX 机器上做行为测试。
+ */
+export function trustedShell(value, deps = {}) {
+  const realpath = deps.realpath || realpathSync;
+  const stat = deps.stat || statSync;
+  const getuid = deps.getuid || (typeof process.getuid === 'function' ? () => process.getuid() : () => null);
+  const text = String(value || '').trim();
+  if (!text.startsWith('/')) return '';
+  if (!POSIX_SHELLS.has(text.split('/').pop().toLowerCase())) return '';
+  let real = '';
+  try {
+    real = realpath(text);
+  } catch {
+    return '';
+  }
+  if (typeof real !== 'string' || !real.startsWith('/')) return '';
+  if (!POSIX_SHELLS.has(real.split('/').pop().toLowerCase())) return '';
+  if (!POSIX_SHELL_DIRS.has(path.posix.dirname(real))) return '';
+  let info;
+  try {
+    info = stat(real);
+  } catch {
+    return '';
+  }
+  if (!info || typeof info.isFile !== 'function' || !info.isFile()) return '';
+  const mode = Number(info.mode) || 0;
+  if ((mode & 0o111) === 0) return '';
+  if (mode & 0o022) return '';
+  const uid = getuid();
+  if (info.uid !== 0 && (uid === null || uid === undefined || info.uid !== uid)) return '';
+  return real;
+}
+
 /**
  * 问一次用户的登录 shell 要 PATH（覆盖 nvm 自定义目录、mise、Homebrew shellenv 等）。
  *
  * 只在 POSIX 上尝试；超时短（用户 rc 文件卡住也不能拖住应用）；测试进程默认
  * 不跑（Node test runner 会设置 NODE_TEST_CONTEXT），需要测时传
  * ICOLINK_TEST_LOGIN_SHELL=1 或注入 spawn。
+ *
+ * macOS 的 GUI 进程里 SHELL 可能缺失或指向 fish 之类的非 POSIX shell：只认
+ * 白名单里的 POSIX shell，跳过坏的候选，最终兜底到 /bin/zsh（macOS 默认）、
+ * /bin/bash、/bin/sh。spawn 带最小非敏感环境（shellProbeEnv），某个候选失败/
+ * 超时会继续尝试下一个；超时用 SIGKILL 收尾，rc 里忽略 SIGTERM 也不会挂住。
  */
 export function loginShellPath({
   platform = process.platform,
   env = process.env,
-  timeoutMs = 1500,
+  timeoutMs = 2000,
   spawn = spawnSync,
+  shellCheck = null,
 } = {}) {
   if (platform === 'win32') return '';
   if (env.ICOLINK_NO_LOGIN_SHELL === '1') return '';
   if (env.NODE_TEST_CONTEXT && env.ICOLINK_TEST_LOGIN_SHELL !== '1') return '';
-  const shells = [env.SHELL, platform === 'darwin' ? '/bin/zsh' : '', '/bin/bash'].filter(Boolean);
-  let shell = '';
-  for (const item of shells) {
-    if (spawn !== spawnSync || existsSync(item)) {
-      shell = item;
-      break;
+  const check =
+    typeof shellCheck === 'function' ? shellCheck : spawn !== spawnSync ? posixShellName : trustedShell;
+  const shells = [
+    ...new Set([env.SHELL, platform === 'darwin' ? '/bin/zsh' : '', '/bin/bash', '/bin/sh'].filter(Boolean)),
+  ];
+  const format = `printf '\\n%s%s\\n' '${PATH_MARKER}' "$PATH"`;
+  const spawnEnv = shellProbeEnv(env);
+  for (const candidate of shells) {
+    const shell = check(candidate);
+    if (!shell) continue;
+    try {
+      const result = spawn(shell, ['-ilc', format], {
+        encoding: 'utf8',
+        timeout: timeoutMs,
+        killSignal: 'SIGKILL',
+        maxBuffer: 256 * 1024,
+        cwd: '/',
+        windowsHide: true,
+        env: spawnEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (!result || result.error) continue;
+      const value = parseMarkedPath(result.stdout);
+      if (value) return value;
+    } catch {
+      /* 换下一个候选 shell */
     }
   }
-  if (!shell) return '';
-  try {
-    const format = `printf '\\n%s%s\\n' '${PATH_MARKER}' "$PATH"`;
-    const result = spawn(shell, ['-ilc', format], {
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      windowsHide: true,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (!result || result.error) return '';
-    return parseMarkedPath(result.stdout);
-  } catch {
-    return '';
-  }
+  return '';
 }
 
 /** 把 PATH 字符串拆成段、去空去重后按顺序拼起来（不依赖当前平台的分隔符）。 */
@@ -269,6 +447,31 @@ export function mergePathValues(existing, additions, delimiter = path.delimiter)
 }
 
 /**
+ * 搜索路径缓存键：除了 PATH/home，还纳入会影响补全结果的开关与目录变量
+ * （APPDATA、登录 shell 开关、SHELL/NVM_DIR/ZDOTDIR、测试用登录 shell 开关）。
+ * 切换这些变量后不会在 5 分钟 TTL 内误用旧 PATH。
+ */
+export function searchPathCacheKey({
+  platform = process.platform,
+  env = process.env,
+  home = os.homedir(),
+} = {}) {
+  const explicit = env.PATH || env.Path || env.path || '';
+  const envBits = [
+    env.APPDATA || '',
+    env.LOCALAPPDATA || '',
+    env.HOME || '',
+    env.SHELL || '',
+    env.NVM_DIR || '',
+    env.ZDOTDIR || '',
+    env.ICOLINK_NO_LOGIN_SHELL || '',
+    env.NODE_TEST_CONTEXT || '',
+    env.ICOLINK_TEST_LOGIN_SHELL || '',
+  ].join('\u0000');
+  return `${platform}\u0000${home}\u0000${explicit}\u0000${envBits}`;
+}
+
+/**
  * 当前进程应使用的搜索路径（继承的 PATH + 常见目录 + 登录 shell PATH）。
  *
  * 结果缓存；检测按钮清缓存时会一并清掉（clearSearchPathCache），用户新装的
@@ -281,17 +484,15 @@ export function searchPath({
   refresh = false,
 } = {}) {
   const explicit = env.PATH || env.Path || env.path || '';
-  // Windows 的补全目录还取决于 %APPDATA% / %LOCALAPPDATA%（可能被重定向），
-  // 这两项不同就不能共用一份缓存。
-  const envBits = platform === 'win32' ? `${env.APPDATA || ''}\u0000${env.LOCALAPPDATA || ''}` : '';
-  const key = `${platform}\u0000${home}\u0000${explicit}\u0000${envBits}`;
+  const delimiter = pathDelimiterFor(platform);
+  const key = searchPathCacheKey({ platform, env, home });
   if (!refresh && cachedSearch && cachedSearch.key === key && Date.now() - cachedSearch.at < SEARCH_TTL_MS) {
     return cachedSearch.value;
   }
   const parts = [explicit, ...fallbackBinDirs({ platform, home, env })];
   const shellPath = loginShellPath({ platform, env });
   if (shellPath) parts.push(shellPath);
-  const value = mergePathValues('', parts.join(path.delimiter));
+  const value = mergePathValues('', parts.join(delimiter), delimiter);
   cachedSearch = { value, at: Date.now(), key };
   return value;
 }
@@ -310,7 +511,7 @@ export function withSearchPath(env = process.env, options = {}) {
   const out = { ...env };
   const key = Object.keys(out).find((name) => name.toUpperCase() === 'PATH') || 'PATH';
   const extra = searchPath({ ...options, platform, env: options.env || process.env });
-  out[key] = mergePathValues(out[key] || '', extra);
+  out[key] = mergePathValues(out[key] || '', extra, pathDelimiterFor(platform));
   return out;
 }
 
@@ -374,7 +575,7 @@ export function findExecutable(
     return executableFile(abs, platform) ? abs : null;
   }
   const names = platform === 'win32' && !path.extname(name) ? windowsExecutableNames(name, pathext) : [name];
-  for (const dir of String(pathValue || '').split(path.delimiter)) {
+  for (const dir of String(pathValue || '').split(pathDelimiterFor(platform))) {
     if (!dir) continue;
     for (const candidate of names) {
       const full = path.join(dir, candidate);

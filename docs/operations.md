@@ -22,6 +22,20 @@ npm run doctor       # 只读检查：快捷方式跑的是不是当前源码
 `npm run build` 只装到用户目录，不需要管理员权限；`--out` 可以换落点，但不要
 指向项目目录（宿主的进程创建策略会让装在这里的 exe 起不来）。
 
+### macOS（iColink.app / DMG）
+
+macOS 走独立的打包链路，不改 Windows 产物：
+
+```bash
+npm run package:mac        # 生成 dist/mac/iColink.app、mac zip 与 dmg（仅 macOS）
+npm run verify:mac         # 核对 .app 结构并做 --smoke-exit 启动冒烟（仅 macOS）
+bash scripts/install-mac.sh dist/mac/iColink.app   # 用 ditto 装进 /Applications
+```
+
+装好后可在「应用程序 / 启动台 / Spotlight」搜索 **iColink**。构建脚本做 ad-hoc
+签名，公开分发仍需 Developer ID 签名 + 公证。完整说明（应用包字段、安装、
+macOS 上的 Harness / Codex 发现与验证边界）见 `docs/macos.md`。
+
 ### 打包目录
 
 `npm run package` 生成的目录可以整体拷到另一台 Windows 机器，目标机不需要

@@ -44,6 +44,18 @@ export const BASE_ENV_NAMES = [
   'OS',
   'USERNAME',
   'USERDOMAIN',
+  // macOS / Unix 身份与登录环境：Finder 启动的 Electron 里 USER / LOGNAME / SHELL
+  // 常常缺失或不完整，而不少 CLI（含 Node 写的启动器、会调 shell 的 Agent）
+  // 依赖它们定位用户目录、登录态与默认 shell；它们只是用户名 / shell 路径，
+  // 不携带凭据，放进白名单不会扩大泄露面。XDG_* 是跨平台 CLI 的配置 / 缓存
+  // 根目录，缺了会读错登录凭据位置。
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
   // 语言与终端
   'LANG',
   'LC_ALL',
@@ -64,6 +76,29 @@ export const BASE_ENV_NAMES = [
   'SSL_CERT_DIR',
   'XDG_RUNTIME_DIR',
 ];
+
+/**
+ * 版本号降序比较：`5.12.3` > `5.9.10` > `5.9.2`，`v22.1.0` > `v9.0.0`。
+ * 非数字段先切开再逐段按数值比；数值段全相同才用 localeCompare 兜底。
+ * package-app 之外的版本目录排序（nvm/fnm、版本化安装布局）共用这一份。
+ */
+export function compareVersionDesc(a, b) {
+  const pa = String(a)
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map(Number);
+  const pb = String(b)
+    .split(/[^\d]+/)
+    .filter(Boolean)
+    .map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i += 1) {
+    const va = pa[i] ?? 0;
+    const vb = pb[i] ?? 0;
+    if (va !== vb) return vb - va;
+  }
+  return String(b).localeCompare(String(a));
+}
 
 export function nowIso() {
   return new Date().toISOString();

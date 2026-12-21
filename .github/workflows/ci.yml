@@ -199,6 +199,46 @@ jobs:
       - name: 循环依赖
         run: npm run deps:check
 
+  mac-bundle:
+    name: macOS 应用包（iColink.app）
+    # 只在真实 macOS runner 上验证 .app 结构与 Electron 原生启动：Info.plist、
+    # icns、Helper 改名与签名封条都依赖 macOS 工具链（codesign / ditto / hdiutil），
+    # Windows 本机只能运行 scripts/mac-bundle.mjs 的纯逻辑单测。
+    # 这里只构建与核对产物，不发布、不碰签名证书，上传的 artifact 仅用于验收。
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: 干净安装（npm ci）
+        run: npm ci
+      - name: 构建 iColink.app / zip / dmg（ad-hoc 签名）
+        shell: bash
+        run: npm run package:mac -- --out dist
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+      - name: 核对应用包结构并做启动冒烟
+        shell: bash
+        run: node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+      - name: 保存 macOS 构建产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-bundle
+          # 只传 zip / dmg 与摘要：upload-artifact 打包裸 .app 目录会丢 POSIX
+          # 执行位与框架符号链接，解压后不可直接运行。
+          path: |
+            dist/icolink-*-mac-*.zip
+            dist/icolink-*-mac-*.dmg
+            dist/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
   visual:
     name: 视觉审计（严格）
     # 与截图生成分开：这个作业只回答「矩阵里有没有溢出、弹窗越界、遮罩透明」。

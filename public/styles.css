@@ -3693,6 +3693,58 @@ body.is-maximized #win-max .ico-restore {
   color: #ffffff;
 }
 
+/* ── macOS 原生外壳（按平台分流，Windows 规则完全不动） ──────────
+   macOS 用 titleBarStyle: 'hiddenInset' 的原生红黄绿交通灯，位置见
+   desktop/window-chrome.js（x=18, y=20，按钮区止于约 x=70）。这里做三件事：
+   1. 彻底隐藏 Windows 风格的自绘窗口按钮（即使 hidden 属性被改动也不显示）；
+   2. 给左侧品牌行留出交通灯的位置，并保持整条顶栏可拖动；
+   3. 侧栏折叠后交通灯落在主工具栏左侧上方，同样让出这段留白；
+      原生全屏时系统隐藏交通灯，留白收回。 */
+body.is-mac .win-controls,
+body.is-mac.is-app .win-controls {
+  display: none !important;
+}
+body.is-mac .brand {
+  padding-left: 82px;
+  min-height: 52px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body.is-mac .toolbar {
+  padding-right: 14px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body.is-mac .window.is-sidebar-collapsed .brand {
+  /* 长写：保留基础 .brand 的 right(10px) / bottom(13px) 内边距，不用简写清空 */
+  padding-top: 54px;
+  padding-right: 10px;
+  padding-bottom: 13px;
+  padding-left: 0;
+  min-height: 0;
+}
+body.is-mac .window.is-sidebar-collapsed .toolbar {
+  padding-left: 84px;
+}
+body.is-mac.is-fullscreen .brand {
+  padding-left: 16px;
+}
+body.is-mac.is-fullscreen .window.is-sidebar-collapsed .brand {
+  padding-top: 16px;
+  padding-left: 0;
+}
+body.is-mac.is-fullscreen .window.is-sidebar-collapsed .toolbar {
+  padding-left: 16px;
+}
+/* macOS 习惯：更细的悬浮滚动条，不抢内容宽度。 */
+body.is-mac ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+body.is-mac ::-webkit-scrollbar-thumb {
+  border-width: 2px;
+}
+
 /* ── Harness 详情 / 工作空间 ─────────────────────────────── */
 
 .sheet-harness {

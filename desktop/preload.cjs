@@ -1,3 +1,4 @@
+/* global process */
 /**
  * 渲染进程与主进程之间唯一的桥。
  *
@@ -7,6 +8,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const listeners = new Set();
+
+const fullListeners = new Set();
 
 ipcRenderer.on('icolink:maximized', (_event, value) => {
   for (const fn of listeners) {
@@ -18,7 +21,19 @@ ipcRenderer.on('icolink:maximized', (_event, value) => {
   }
 });
 
+ipcRenderer.on('icolink:full-screen', (_event, value) => {
+  for (const fn of fullListeners) {
+    try {
+      fn(Boolean(value));
+    } catch {
+      /* 单个回调出错不影响其他监听者 */
+    }
+  }
+});
+
 contextBridge.exposeInMainWorld('icolinkDesktop', {
+  // 只读平台标识：渲染进程据此决定显示 Windows 自绘窗口按钮还是 macOS 原生交通灯。
+  platform: process.platform,
   minimize: () => ipcRenderer.send('icolink:minimize'),
   toggleMaximize: () => ipcRenderer.send('icolink:toggle-maximize'),
   close: () => ipcRenderer.send('icolink:close'),
@@ -29,5 +44,10 @@ contextBridge.exposeInMainWorld('icolinkDesktop', {
     if (typeof callback !== 'function') return () => {};
     listeners.add(callback);
     return () => listeners.delete(callback);
+  },
+  onFullScreenChange: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    fullListeners.add(callback);
+    return () => fullListeners.delete(callback);
   },
 });
