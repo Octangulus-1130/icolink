@@ -289,8 +289,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0-beta.18）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.18）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.0.0）。`
+- 有新版本：写清「发现 2.1.0（当前 2.0.0）」，并多出一个「更新到 2.1.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1340,7 +1340,7 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
   现在 icolink 写模型 overlay 时**跟随 headless profile**：只声明了一个 provider 就用它；多个时选声明了当前模型的那一个；读不到才回落 `deepseek-official`。
 - **dsh 的接口地址会真的写进选中的 provider**：以前只设 `DEEPSEEK_BASE_URL`，而自建 provider（如 `westlake`）不读这个变量，所以「填了地址却没生效」。现在生成 overlay 时会把地址写进该 provider 的 `baseURL`，并原样保留它声明的 `models` / `apiKeyEnv`（少写会让插件不激活）。
   想换官方 key：把 headless profile 的 provider 指向 `deepseek-official`（或删掉自建 provider），icolink 不会覆盖你的选择。
-- **密钥检测按当前 provider 实际使用的 key 比对**：先读 headless profile 选中的 provider 及其 `apiKeyEnv`（与写 overlay 共用同一份解析），只检查那一个 key。跨来源冲突比较仅针对 iColink 实际允许配置/注入的 `auth.envKeys`（dsh 为 `DEEPSEEK_API_KEY`）：它在设置/环境变量与凭据库之间出现不同值才显示「凭据不一致」，本版本优先用库里的值。不同 provider 各自使用不同的 key（如 `DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY`）是合法配置，不再误报；`WESTLAKE_API_KEY` 这类非注入 provider key 只检查凭据库是否存在，不与宿主环境比较（宿主旧值不会造成无法在界面修复的误报）。读不到 profile、无法确定 provider 时保守跳过冲突判断，有任一来源即视为有凭据。
+- **密钥检测按当前 provider 实际使用的 key 比对**：先读 headless profile 选中的 provider 及其 `apiKeyEnv`（与写 overlay 共用同一份解析），只检查那一个 key。跨来源冲突比较仅针对 iColink 实际允许配置/注入的 `auth.envKeys`（dsh 为 `DEEPSEEK_API_KEY`）：它在设置/环境变量与凭据库之间出现不同值才显示「凭据不一致」，本版本优先用库里的值。不同 provider 各自使用不同的 key（如 `DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY`）是合法配置，不再误报；`WESTLAKE_API_KEY` 这类非注入 provider key 只检查凭据库是否存在，不与宿主环境比较（宿主旧值不会造成无法在界面修复的误报）。读不到 profile、无法确定 provider 时保守跳过冲突判断，有任一外部来源或凭据库记录即视为有凭据（非注入 key 的宿主环境值也算，不会误报缺失）。
 - **dsh 的密钥不在 icolink 里**：它读自己的 `~/.dsh/.credentials.yaml`。那份文件里多个 provider 各用各的引用；只有当前 provider 的 key 属于 iColink 可配置/注入的 `auth.envKeys` 且与设置/环境变量不一致时，状态才提示「凭据不一致」。
 
 ## v2.0（2.0.0-beta.4）：自动化工作流平台
@@ -1477,6 +1477,15 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **iColink.app 与安装**：新增 `npm run package:mac` 生成规范 `dist/mac/iColink.app`（应用名 iColink、Bundle ID `com.icolink.app`、`icolink.icns`、Helper 同步改名、ad-hoc 签名与 `codesign` 复核）以及 mac zip / dmg；`bash scripts/install-mac.sh` 用 `ditto` 原子安装到 `/Applications`（`--user` 装到 `~/Applications`）；`npm run verify:mac` 核对应用包并做 `--smoke-exit` 启动冒烟。CI 新增 `mac-bundle` 作业（真实 macOS runner 上安装 Electron 并打包验证）；完整说明与验证边界见 [`docs/macos.md`](docs/macos.md)。
 - **其他修复**：诊断行尾裁剪改用 `trimEnd`，避免超长空白诊断行触发二次回溯。
 - **行为验证**：单元测试 1,911 项（1,886 通过 / 25 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
+### 2.0.0 正式版
+
+`2.0.0` 是 iColink 的首个正式版（GitHub Release 不再标预发布），版本号去掉 beta 后缀；Windows 便携 ZIP / 安装包与 macOS `iColink.app` / zip / dmg 使用同一版本号。内容在 `2.0.0-beta.18` 基础上收口：
+
+- **macOS 适配**：Harness 发现与登录 shell PATH 补全、Codex 独立安装 / Homebrew / npm / 桌面端内置 CLI 识别、原生窗口外壳与菜单、规范 `iColink.app` 打包与 `ditto` 原子安装（`scripts/install-mac.sh`）；ad-hoc 签名只适合本机自测与小范围使用，公开分发仍需 Developer ID 签名与公证，详见 [`docs/macos.md`](docs/macos.md)。
+- **DSH 凭据与默认模型**：凭据冲突检测只按当前 provider 实际使用的 key 比对，不同 provider 各自用不同的 key 不再误报；非注入 key 只查凭据库、不与宿主环境比较；读不到 profile 时保守降级；统一 headless profile / `agent-default-model` 的 provider 解析（含带引号键与 provider 条目），写 overlay 与凭据检查共用同一规则；侧栏对经 `--patch` 下发但空模型的 DSH 显示「默认模型」。
+- **安全与稳定性**：profile / 凭据库有界只读（512 KiB、拒符号链接与非普通文件）；`apiKeyEnv` 键名校验与原型污染防护；`LC_*` 显式白名单；搜索路径缓存键补全 XDG / 工具链目录；子进程与探测环境统一 trim、空白值按未设置；安装脚本与 `mac-bundle` 的路径校验、随机备份名与中断恢复说明补齐。
+- **行为验证**：单元测试 1,924 项（1,899 通过 / 25 跳过）；浏览器 E2E 73 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 

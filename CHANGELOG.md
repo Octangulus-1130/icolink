@@ -3,6 +3,16 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.0.0
+
+2026-12-21
+
+首个正式版（不再带 beta 后缀，GitHub Release 不标预发布），包含 `2.0.0-beta.18` 的全部内容与最后的凭据 / 稳定性修复：
+
+- macOS 适配（beta.18 引入，Windows 打包与界面保持不变）：Harness 发现与登录 shell PATH 补全（Homebrew、npm 全局、nvm / fnm / nodenv / asdf / mise、volta、pnpm、`~/.local/bin` 等，探测只接受受信系统 shell 并以最小非敏感环境运行）；Codex 识别补全（独立安装脚本、Homebrew cask、npm 全局、`ChatGPT.app` / `Codex.app` 内置 CLI，`CODEX_HOME` 唯一解析）；原生窗口外壳（`hiddenInset` 交通灯、原生应用 / 编辑 / 窗口菜单、关闭收进 Dock、原生全屏、模板托盘图）；新增 `npm run package:mac` 生成规范 `dist/mac/iColink.app`（应用名 iColink、Bundle ID `com.icolink.app`、`icolink.icns`、Helper 同步改名、ad-hoc 签名与 `codesign` 复核）及 mac zip / dmg，`bash scripts/install-mac.sh` 用 `ditto` 原子安装到 `/Applications`（`--user` 装到 `~/Applications`），CI 新增 `mac-bundle` 作业。完整说明见 `docs/macos.md`。
+- DeepSeek Harness 凭据与默认模型：凭据冲突检测改为只按当前 headless profile 选中的 provider 实际使用的 key 比对，不同 provider 各用各的 key（如 `DEEPSEEK_API_KEY` 与 `WESTLAKE_API_KEY`）不再误报；跨来源冲突比较仅针对 iColink 可配置 / 注入的 `auth.envKeys`，非注入 key 只检查凭据库、不与宿主环境比较；读不到 profile 时保守降级为「有任一来源即视为有凭据」；统一 profile / 默认模型解析（`agent-default-model`、带引号的 provider 键与条目、`providerOverlay` 与凭据检查共用同一份选 provider 规则）；侧栏对经 `--patch` 下发但未填模型的 DSH 显示「默认模型」而非「未指定」。
+- 安全与稳定性优化：profile 与凭据库改为有界只读（512 KiB 上限、拒符号链接 / 非普通文件、`open` + `fstat` 复核）；`apiKeyEnv` 键名白名单与原型污染防护；`LC_*` 改为显式 locale 类别白名单；搜索路径缓存键补全 `XDG_*` / `PNPM_HOME` / `FNM_DIR` / `MISE_DATA_DIR` / `BUN_INSTALL` / `VOLTA_HOME` / `HOMEBREW_PREFIX`；子进程与探测环境（runner / registry）统一 trim 首尾空白且空白按未设置，登录 shell 探测环境空白值按未设置；`install-mac.sh` 先归一化 realpath 再校验应用名，`replaceMacBundle` 用 `lstat` 识别悬空软链并用不可预测备份名；文档补充 `set -o pipefail` 摘要校验、硬杀中断后的备份恢复说明与收紧后的 macOS 探测安全边界。
+
 ## 2.0.0-beta.18
 
 2026-12-21
@@ -367,7 +377,7 @@
   `/api/state` 500。现在 `steps` / `harnessIds` 缺失时按空数组投影，并补了
   摘要记录的回归测试。
 
-## 未发布
+## 运维工具与打包记录（原未发布，随 2.0.0-beta.6 收录）
 
 - 新增 `icolink doctor`：检查数据目录、配置、运行记录、Harness、审计、备份、
   磁盘余量与触发器常驻限制；有失败项时非零退出。

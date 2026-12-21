@@ -1,6 +1,6 @@
 # macOS 适配说明（应用包、安装与 Harness 发现）
 
-本文档对应 2.0.0-beta.18 的 macOS 适配改动（Windows 打包与界面不变）。
+本文档对应 2.0.0 的 macOS 适配改动（自 2.0.0-beta.18 引入；Windows 打包与界面不变）。
 Windows 的打包链路（`package-app` / `package:portable` / `package:installer`）与
 界面保持原样。
 
@@ -35,7 +35,7 @@ node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
   - `CFBundleIconFile` = `icolink.icns`（`public/icolink.icns`，含 16–1024px）
   - `LSApplicationCategoryType` = `public.app-category.developer-tools`
   - `CFBundleShortVersionString` / `CFBundleVersion` = 三段数字（如 `2.0.0`）；
-    `package.json` 的完整版本（如 `2.0.0-beta.18`）保留在 `CFBundleGetInfoString`
+    `package.json` 的完整版本（如 `2.0.0`，预发布时带 `-beta.18` 这类后缀）写入 `CFBundleGetInfoString`（`iColink <版本>`）
   - `LSMinimumSystemVersion` 保证不低于 macOS 12（Electron 原值更高则保留）
   - Helper 同步改名为 `iColink Helper*.app` / 可执行文件 / plist
   - `Contents/Resources/app/` 与 Windows 成品同布局（`package.json` / `src` /
@@ -127,16 +127,24 @@ ELECTRON_RUN_AS_NODE=1 /Applications/iColink.app/Contents/MacOS/iColink \
   - 系统目录：`/usr/bin`、`/bin`、`/usr/sbin`、`/sbin`；
   - 登录 shell PATH：`loginShellPath` 只接受 POSIX 兼容 shell（zsh / bash / sh /
     dash / ksh / mksh），跳过 fish / csh 等；生产环境用 `trustedShell` 校验
-    realpath 在标准系统目录（`/bin`、`/usr/bin`、`/usr/local/bin`、
-    `/opt/homebrew/bin`、`/opt/local/bin`）、属主为 root 或当前用户、非 group/world
-    可写，`/tmp/zsh` 之类不会被执行；子进程失败/超时会继续尝试 `/bin/zsh`、
-    `/bin/bash`、`/bin/sh`（最多 2s/个，`SIGKILL`，`cwd: '/'`，输出上限 256KB）；
-    传给登录 shell 的是 `shellProbeEnv` 最小非敏感环境（仅 HOME/USER/LOGNAME/
-    SHELL/PATH/TERM/LANG/LC_*/TMPDIR/ZDOTDIR/NVM_DIR/XDG_* 等），绝不带
-    `OPENAI_API_KEY`、`SSH_AUTH_SOCK`、`ICOLINK_TOKEN` 等父进程密钥；
+    realpath 只落在系统自有目录（`/bin`、`/usr/bin`；明确拒绝 `/usr/local/bin`、
+    `/opt/homebrew/bin`、`/opt/local/bin` 等用户常可写的目录与 `/tmp/zsh` 之类
+    伪造 shell），属主必须为 root（uid 0）、是普通可执行文件且非 group/world
+    可写；子进程失败/超时会继续尝试 `/bin/zsh`、`/bin/bash`、`/bin/sh`（所有候选
+    共享 2000ms 总预算，超时 `SIGKILL`，`cwd: '/'`，输出上限 256KB）；
+    传给登录 shell 的是 `shellProbeEnv` 最小非敏感环境：仅 HOME/USER/LOGNAME/
+    SHELL/PATH/TERM/COLORTERM/LANG/LANGUAGE、标准 locale 类别显式白名单
+    （`LC_ALL` / `LC_CTYPE` 等，不再按 `LC_*` 前缀放行任意变量）、TMPDIR/TMP/TEMP/
+    ZDOTDIR/NVM_DIR、XDG 目录（CONFIG/DATA/CACHE/STATE/RUNTIME）与安装位置相关
+    目录变量（PNPM_HOME/FNM_DIR/MISE_DATA_DIR/BUN_INSTALL/VOLTA_HOME/
+    HOMEBREW_PREFIX），空白值按未设置，绝不带 `OPENAI_API_KEY`、`SSH_AUTH_SOCK`、
+    `ICOLINK_TOKEN` 等父进程密钥；
   - 目录读取与排序有界：`opendirSync` 流式读取，达到上限立即停止；版本目录按数值
     倒序最多 32 个，`/opt/homebrew/opt` 最多扫描 1024 条；PATH 缓存键包含登录 shell
-    开关与 `SHELL`/`NVM_DIR`/`ZDOTDIR`/`TEST_LOGIN_SHELL` 等变量。
+    开关（`ICOLINK_NO_LOGIN_SHELL` / `ICOLINK_TEST_LOGIN_SHELL` / `NODE_TEST_CONTEXT`）
+    与 `APPDATA`/`HOME`/`SHELL`/`NVM_DIR`/`ZDOTDIR`、全部 `XDG_*` 目录与
+    `PNPM_HOME`/`FNM_DIR`/`MISE_DATA_DIR`/`BUN_INSTALL`/`VOLTA_HOME`/
+    `HOMEBREW_PREFIX` 等变量。
 - **环境变量白名单**（`src/util.js` 的 `BASE_ENV_NAMES`，探测与运行共用）：
   新增 `USER`、`LOGNAME`、`SHELL`、`XDG_CONFIG_HOME` / `XDG_DATA_HOME` /
   `XDG_CACHE_HOME` / `XDG_STATE_HOME`；`CODEX_HOME` 不在全局白名单，只在 Codex
