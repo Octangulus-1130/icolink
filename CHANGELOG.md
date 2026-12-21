@@ -3,6 +3,18 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.0.0-beta.18
+
+2026-12-21
+
+- macOS 适配（Windows 打包与界面保持不变）：
+  - Harness 发现与路径补全：Finder / Dock 启动的应用自动补全 Homebrew、npm 全局、nvm / fnm / nodenv / asdf / mise、volta、pnpm、`~/.local/bin` 等常见目录与用户登录 shell 的 PATH（版本目录按数值倒序、目录读取有界，最多展开 32 个）；登录 shell 探测只接受受信的系统目录 shell（跳过 fish / csh，校验 realpath、属主与非 group/world 可写），以最小非敏感环境变量运行（不把 API Key、SSH 代理、应用令牌等父进程密钥交给探测进程），失败或超时按 `/bin/zsh`、`/bin/bash`、`/bin/sh` 依次兜底。环境变量白名单新增 `USER`、`LOGNAME`、`SHELL` 与 `XDG_*` 目录；`CODEX_HOME` 不进入全局白名单，只随 Codex 探测与运行透传。
+  - Codex 识别补全：支持独立安装脚本、Homebrew cask、npm 全局，以及桌面端 `ChatGPT.app` / 旧 `Codex.app` 内置 CLI（依次尝试 5 种入口路径，命中后用 `{entry} exec --skip-git-repo-check {prompt}` 启动）；`~/Applications` 预设根校验符号链接不越出安装根；登录态按非空绝对路径 `CODEX_HOME` 唯一解析（未设置才回落到 `~/.codex`，不再取并集误报已就绪）；全局扫描线索与可信根按平台过滤。
+  - 原生窗口外壳：macOS 使用 `hiddenInset` 原生交通灯、应用 / 编辑 / 窗口原生菜单（Cmd+Q/W/C/V/Z 走系统 role）、关闭窗口收进 Dock（点 Dock 还原）、原生全屏，隐藏 Windows 自绘按钮并处理顶部留白 / 侧栏折叠；托盘改用 `nativeImage` 模板图（16px + @2x）。
+  - 应用包与安装：新增 `npm run package:mac` 生成规范 `dist/mac/iColink.app`（应用名 iColink、Bundle ID `com.icolink.app`、`icolink.icns`、Helper 同步改名、ad-hoc 签名与 `codesign` 复核）以及 mac zip / dmg；`bash scripts/install-mac.sh` 用 `ditto` 原子安装到 `/Applications`（`--user` 装到 `~/Applications`）；`npm run verify:mac` 核对应用包并做 `--smoke-exit` 启动冒烟。CI 新增 `mac-bundle` 作业（真实 macOS runner 上安装 Electron 并打包验证）。完整说明见 `docs/macos.md`。
+  - 安全与复核修复：登录 shell 探测白名单与受信校验、预设根符号链接校验、有界目录读取与扫描按平台过滤等均在安全复核后收紧；诊断行尾裁剪改用 `trimEnd`，避免超长空白诊断行触发二次回溯。
+- 诊断栈帧续行与 Codex transcript 过滤的细节继续按 beta.17 文档执行，行为不变。
+
 ## 2.0.0-beta.17
 
 2026-12-21

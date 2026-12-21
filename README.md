@@ -289,8 +289,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0-beta.17）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.17）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.0.0-beta.18）。`
+- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.18）」，并多出一个「更新到 2.1.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1466,6 +1466,17 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **运行概况**：去掉与「任务明细」折叠块重复的「查看任务」按钮；动作区只在有产物时展示「查看已有产物」。
 - **其他修复**：安装位置通用检测兜底（手选安装目录 + 有界全机扫描 + 扫描命中直接锁定，移除 `D:/Apps` 硬编码）；登录型 Harness 沿用 CLI 自有配置与可选 API Key 入口、新增 OpenCode 适配；Codex 非 Git 目录自动补 `--skip-git-repo-check`；DSH `--patch` 顺序修复；黑板参与者名单一次给全与圆桌判定清洗修复。
 - **行为验证**：单元测试 1,873 项（1,849 通过 / 24 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
+### 2.0.0-beta.18 的 macOS 适配（发现补全、原生外壳与 iColink.app）
+
+这一版让 iColink 在 macOS 上能被 Finder / Dock 正常启动、按规范出现在「应用程序 / 启动台 / Spotlight」，并补齐 macOS 上的 Harness（重点 Codex）发现；Windows 打包链路与界面保持原样：
+
+- **Harness 发现与路径补全**：Finder / Dock 启动的应用自动补全 Homebrew、npm 全局、nvm / fnm / nodenv / asdf / mise、volta、pnpm、`~/.local/bin` 等常见目录与用户登录 shell 的 PATH（版本目录按数值倒序、目录读取有界）；登录 shell 探测只接受受信的系统目录 shell（跳过 fish / csh，校验 realpath、属主与非 group/world 可写），以最小非敏感环境变量运行（不把 API Key、SSH 代理、应用令牌等父进程密钥交给探测进程），失败或超时按 `/bin/zsh`、`/bin/bash`、`/bin/sh` 依次兜底。环境变量白名单新增 `USER`、`LOGNAME`、`SHELL` 与 `XDG_*` 目录；`CODEX_HOME` 只随 Codex 探测与运行透传，不进入全局白名单。
+- **Codex 识别补全**：支持独立安装脚本、Homebrew cask、npm 全局，以及桌面端 `ChatGPT.app` / 旧 `Codex.app` 内置 CLI（依次尝试 5 种入口路径，命中后用 `{entry} exec --skip-git-repo-check {prompt}` 启动）；`~/Applications` 预设根校验符号链接不越出安装根；登录态按非空绝对路径 `CODEX_HOME` 唯一解析（未设置才回落到 `~/.codex`，不再取并集误报已就绪）；全局扫描线索与可信根按平台过滤。
+- **原生窗口外壳**：macOS 使用 `hiddenInset` 原生交通灯、应用 / 编辑 / 窗口原生菜单（Cmd+Q/W/C/V/Z 走系统 role）、关闭窗口收进 Dock（点 Dock 还原）、原生全屏，隐藏 Windows 自绘按钮并处理顶部留白 / 侧栏折叠；托盘改用 `nativeImage` 模板图（16px + @2x）。
+- **iColink.app 与安装**：新增 `npm run package:mac` 生成规范 `dist/mac/iColink.app`（应用名 iColink、Bundle ID `com.icolink.app`、`icolink.icns`、Helper 同步改名、ad-hoc 签名与 `codesign` 复核）以及 mac zip / dmg；`bash scripts/install-mac.sh` 用 `ditto` 原子安装到 `/Applications`（`--user` 装到 `~/Applications`）；`npm run verify:mac` 核对应用包并做 `--smoke-exit` 启动冒烟。CI 新增 `mac-bundle` 作业（真实 macOS runner 上安装 Electron 并打包验证）；完整说明与验证边界见 [`docs/macos.md`](docs/macos.md)。
+- **其他修复**：诊断行尾裁剪改用 `trimEnd`，避免超长空白诊断行触发二次回溯。
+- **行为验证**：单元测试 1,911 项（1,886 通过 / 25 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 

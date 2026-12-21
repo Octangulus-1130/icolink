@@ -1,6 +1,6 @@
 # macOS 适配说明（应用包、安装与 Harness 发现）
 
-本文档对应 2.0.0-beta.17 之后的 macOS 适配改动（不改版本号、不发布）。
+本文档对应 2.0.0-beta.18 的 macOS 适配改动（Windows 打包与界面不变）。
 Windows 的打包链路（`package-app` / `package:portable` / `package:installer`）与
 界面保持原样。
 
@@ -26,7 +26,7 @@ npm run package:mac -- --no-dmg     # .app + zip
 node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
 ```
 
-产物（与应用内 `package.json` 版本号一致，不升版本）：
+产物（与应用内 `package.json` 版本号一致）：
 
 - `dist/mac/iColink.app`：规范应用包
   - `CFBundleName` / `CFBundleDisplayName` = `iColink`
@@ -35,7 +35,7 @@ node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
   - `CFBundleIconFile` = `icolink.icns`（`public/icolink.icns`，含 16–1024px）
   - `LSApplicationCategoryType` = `public.app-category.developer-tools`
   - `CFBundleShortVersionString` / `CFBundleVersion` = 三段数字（如 `2.0.0`）；
-    `package.json` 的完整版本（可带 `-beta.17`）保留在 `CFBundleGetInfoString`
+    `package.json` 的完整版本（如 `2.0.0-beta.18`）保留在 `CFBundleGetInfoString`
   - `LSMinimumSystemVersion` 保证不低于 macOS 12（Electron 原值更高则保留）
   - Helper 同步改名为 `iColink Helper*.app` / 可执行文件 / plist
   - `Contents/Resources/app/` 与 Windows 成品同布局（`package.json` / `src` /
