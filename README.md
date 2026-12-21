@@ -287,8 +287,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0-beta.16）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.16）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.0.0-beta.17）。`
+- 有新版本：写清「发现 2.1.0（当前 2.0.0-beta.17）」，并多出一个「更新到 2.1.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1453,6 +1453,17 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **模型与接口地址可覆盖**：新增 `modelArgs` 机制（Codex `-m`、Cursor / Qwen / OpenCode `--model`），只在详情页真的选了模型时才追加参数，不选就完全沿用 CLI 自己的配置；Codex / Gemini / Qwen 新增接口地址开关（`OPENAI_BASE_URL` / `GOOGLE_GEMINI_BASE_URL` / `OPENAI_BASE_URL`）。
 - **新增 OpenCode 预设**：`opencode run --standalone` 非交互运行；按 `~/.opencode/bin` 安装位置与搜索路径补全检测；可打开登录终端（`opencode auth login`）或填可选 API Key / 在 `opencode.json(c)` 里配自定义供应商；模型按 `provider/model` 走 `--model`，清单从 `opencode models` 读取。
 - **行为验证**：单元测试 1,709 项（1,695 通过 / 14 跳过）；浏览器 E2E 70 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
+### 2.0.0-beta.17 的 Markdown 渲染与输出展示收尾
+
+这一版让回答在应用内真正按排版显示，并把各 Harness 的运行元数据挡在正文之外：
+
+- **Markdown 渲染**：输出卡片、汇总结论与历史回答按 Markdown 渲染（标题、加粗 / 斜体 / 删除线、行内代码、代码块、有序 / 无序与嵌套列表、引用、分隔线、表格、http(s) / mailto 链接）；模型输出里的原始 HTML 只按纯文本展示、不当标签插入；复制与下载仍保留去 `knowledge` 后的原文。解析与渲染全程只用 DOM API + 文本节点，带节点 / 深度 / 表格列 / 链接扫描 / 行内扫描预算与超长围栏行防护。
+- **`knowledge` 提交块不进正文**：Agent 按约定附的 ```` ```knowledge ```` 代码块在纯文本与结构化流的展示输出里统一去掉（普通代码围栏里的示例保留；未闭合到结尾的围栏一并丢弃）；知识空间仍从 runner 单独保留的原文快照收集条目与引用，旧运行记录的读取快照与下载全文也按同一规则过滤。
+- **运行元数据与 Codex transcript 过滤**：Codex 的 `exec` 工具调用块、启动参数、提示词回显、`hook:` / `tokens used` 计数不再展示；stderr transcript 与 stdout 最终答案重复时只留一份；warning / ERROR 等诊断行与栈帧续行保留。暂定回答体按安全优先收紧：工具输出伪造 `codex` + 代码围栏 / Stop / tokens 时 fail-closed；无 hook 或缺少工具阶段 hook 配对的真实回答若含围栏按同一取舍丢弃（详见「已知限制」与 README 安全取舍说明）。
+- **运行概况**：去掉与「任务明细」折叠块重复的「查看任务」按钮；动作区只在有产物时展示「查看已有产物」。
+- **其他修复**：安装位置通用检测兜底（手选安装目录 + 有界全机扫描 + 扫描命中直接锁定，移除 `D:/Apps` 硬编码）；登录型 Harness 沿用 CLI 自有配置与可选 API Key 入口、新增 OpenCode 适配；Codex 非 Git 目录自动补 `--skip-git-repo-check`；DSH `--patch` 顺序修复；黑板参与者名单一次给全与圆桌判定清洗修复。
+- **行为验证**：单元测试 1,872 项（1,848 通过 / 24 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 
