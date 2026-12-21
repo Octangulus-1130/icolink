@@ -173,6 +173,7 @@ class OutputFilter {
     this.#deferredCodex = false;
     this.#codexPendingLine = '';
     this.#diagContinuation = false;
+    this.#diagFrames = 0;
     this.#pendingCodexCheck = false;
   }
 
@@ -854,7 +855,7 @@ class OutputFilter {
     const seen = new Set();
     const lines = [];
     for (const line of candidates) {
-      const text = line.replace(/[ \t\r]+$/, '');
+      const text = line.trimEnd();
       const norm = text.trim();
       if (!norm || seen.has(norm) || outLines.has(norm) || bodyLines.has(norm)) continue;
       seen.add(norm);

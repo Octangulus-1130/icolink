@@ -463,6 +463,16 @@ test('Codex transcript：深层栈帧有上限且不吞后续诊断，缩进普�
   assert.ok(!out.includes('SECRET'));
 });
 
+test('Codex transcript：超长空白诊断行处理保持线性', () => {
+  const started = Date.now();
+  const out = filterOutputText(
+    toolTailTranscript(['codex', 'SECRET', `ERROR: x${' '.repeat(20_000)}b`]),
+    OPTIONS,
+  );
+  assert.ok(Date.now() - started < 500, '长空白诊断行不应触发二次回溯');
+  assert.match(out, /ERROR: x/);
+});
+
 test('Codex transcript：诊断行去掉行尾空白但保留行首缩进', () => {
   const out = filterOutputText(
     toolTailTranscript(['codex', 'SECRET', 'ERROR: boom  ', '    at a.js:1   ']),

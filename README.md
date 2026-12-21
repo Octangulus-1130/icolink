@@ -1463,7 +1463,7 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **运行元数据与 Codex transcript 过滤**：Codex 的 `exec` 工具调用块、启动参数、提示词回显、`hook:` / `tokens used` 计数不再展示；stderr transcript 与 stdout 最终答案重复时只留一份；warning / ERROR 等诊断行与栈帧续行保留。暂定回答体按安全优先收紧：工具输出伪造 `codex` + 代码围栏 / Stop / tokens 时 fail-closed；无 hook 或缺少工具阶段 hook 配对的真实回答若含围栏按同一取舍丢弃（详见「已知限制」与 README 安全取舍说明）。
 - **运行概况**：去掉与「任务明细」折叠块重复的「查看任务」按钮；动作区只在有产物时展示「查看已有产物」。
 - **其他修复**：安装位置通用检测兜底（手选安装目录 + 有界全机扫描 + 扫描命中直接锁定，移除 `D:/Apps` 硬编码）；登录型 Harness 沿用 CLI 自有配置与可选 API Key 入口、新增 OpenCode 适配；Codex 非 Git 目录自动补 `--skip-git-repo-check`；DSH `--patch` 顺序修复；黑板参与者名单一次给全与圆桌判定清洗修复。
-- **行为验证**：单元测试 1,872 项（1,848 通过 / 24 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+- **行为验证**：单元测试 1,873 项（1,849 通过 / 24 跳过）；浏览器 E2E 73 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、desktop E2E、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
 

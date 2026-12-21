@@ -296,9 +296,10 @@ export function trimFenceAnswerPrefix(lines, codexIndex) {
 
 /** 记录一条诊断（去重、最多 50 条；保留行首缩进、去掉行尾空白）。 */
 export function addCodexDiag(list, line) {
-  const value = String(line ?? '').replace(/[ \t\r]+$/, '');
+  if (list.length >= 50) return;
+  const value = String(line ?? '').trimEnd();
   const norm = value.trim();
-  if (!norm || list.length >= 50 || list.some((item) => item.trim() === norm)) return;
+  if (!norm || list.some((item) => item.trim() === norm)) return;
   list.push(value);
 }
 
