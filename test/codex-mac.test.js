@@ -7,7 +7,16 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -259,7 +268,12 @@ test('expandHome：保留 ./、.\\ 相对形态；只在实际展开时规范化
       promptTransport: 'argv',
     };
     const result = inspectHarness(harness, {}, { probe: false });
-    assert.equal(result.resolvedCommand, tool, './tool 应按 cwd 解析成绝对路径');
+    // macOS 的 /var 是指向 /private/var 的软链：chdir 后 process.cwd()/resolve 得到真实路径。
+    assert.equal(
+      result.resolvedCommand,
+      path.join(realpathSync(dir), 'tool'),
+      './tool 应按 cwd 的真实路径解析成绝对路径',
+    );
     assert.equal(result.detected, true);
   } finally {
     process.chdir(cwd);

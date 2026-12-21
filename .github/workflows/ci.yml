@@ -215,6 +215,9 @@ jobs:
           cache: npm
       - name: 干净安装（npm ci）
         run: npm ci
+      - name: 下载 Electron 运行时（Electron 45 包没有 postinstall 脚本）
+        shell: bash
+        run: node node_modules/electron/install.js
       - name: 构建 iColink.app / zip / dmg（ad-hoc 签名）
         shell: bash
         run: npm run package:mac -- --out dist

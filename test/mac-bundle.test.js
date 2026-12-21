@@ -8,12 +8,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -109,16 +111,19 @@ function tempDir(t, prefix = 'icolink-macbundle-') {
   return dir;
 }
 
-function writeFile(file, content) {
+function writeFile(file, content, { executable = false } = {}) {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, content);
+  // 真实 Electron.app 的 MacOS/ 可执行文件在 POSIX 上带 x 位；假 fixture 也要
+  // 还原这一点，否则 verifyMacBundle 在 macOS/Linux 上会正确报“没有执行权限”。
+  if (executable && process.platform !== 'win32') chmodSync(file, 0o755);
 }
 
 /** 假 Electron.app：目录结构与真实版一致的关键部分 + 一个假的 Electron Framework（不应被改名）。 */
 function fakeElectronApp(dir) {
   const app = path.join(dir, 'Electron.app');
   const contents = path.join(app, 'Contents');
-  writeFile(path.join(contents, 'MacOS', 'Electron'), 'fake-electron-binary');
+  writeFile(path.join(contents, 'MacOS', 'Electron'), 'fake-electron-binary', { executable: true });
   writeFile(path.join(contents, 'Info.plist'), MAIN_PLIST);
   writeFile(path.join(contents, 'Resources', 'electron.icns'), 'old-icon');
   writeFile(path.join(contents, 'Resources', 'default_app.asar'), 'default-app');
@@ -130,11 +135,13 @@ function fakeElectronApp(dir) {
   ];
   for (const [base, id] of helpers) {
     const helper = path.join(contents, 'Frameworks', `${base}.app`);
-    writeFile(path.join(helper, 'Contents', 'MacOS', base), 'helper-bin');
+    writeFile(path.join(helper, 'Contents', 'MacOS', base), 'helper-bin', { executable: true });
     writeFile(path.join(helper, 'Contents', 'Info.plist'), HELPER_PLIST(base, id));
   }
   const loginHelper = path.join(contents, 'Library', 'LoginItems', 'Electron Login Helper.app');
-  writeFile(path.join(loginHelper, 'Contents', 'MacOS', 'Electron Login Helper'), 'login-helper');
+  writeFile(path.join(loginHelper, 'Contents', 'MacOS', 'Electron Login Helper'), 'login-helper', {
+    executable: true,
+  });
   writeFile(
     path.join(loginHelper, 'Contents', 'Info.plist'),
     HELPER_PLIST('Electron Login Helper', 'com.github.Electron.loginhelper'),
@@ -311,6 +318,12 @@ test('assembleMacBundle：组装出规范的 iColink.app，指纹 / 构建信息
   const contents = path.join(result.appPath, 'Contents');
   assert.equal(existsSync(path.join(contents, 'MacOS', 'iColink')), true);
   assert.equal(existsSync(path.join(contents, 'MacOS', 'Electron')), false);
+  if (process.platform !== 'win32') {
+    assert.ok(
+      (statSync(path.join(contents, 'MacOS', 'iColink')).mode & 0o111) !== 0,
+      '组装后的主可执行文件应保留 POSIX 执行权限',
+    );
+  }
   assert.equal(existsSync(path.join(contents, 'Resources', 'icolink.icns')), true);
   assert.equal(existsSync(path.join(contents, 'Resources', 'electron.icns')), false);
   assert.equal(existsSync(path.join(contents, 'Resources', 'default_app.asar')), false);
@@ -446,6 +459,28 @@ test('assembleMacBundle 的错误路径：缺少 Electron.app / 图标无 512px 
   } catch (error) {
     if (error?.code !== 'EPERM' && error?.code !== 'EACCES' && error?.code !== 'UNKNOWN') throw error;
   }
+});
+
+test('POSIX 执行权限回归：fixture 带 x 位时 verify 通过；剥掉 x 位后 verify 明确报“没有执行权限”', (t) => {
+  const base = tempDir(t);
+  const root = fakeSourceRoot(path.join(base, 'source'));
+  const electronApp = fakeElectronApp(path.join(base, 'electron'));
+  const result = assembleMacBundle({
+    root,
+    electronApp,
+    outDir: path.join(base, 'out'),
+    version: '2.0.0-beta.17',
+    icon: REAL_ICNS,
+  });
+  const exe = path.join(result.appPath, 'Contents', 'MacOS', 'iColink');
+  const ok = verifyMacBundle(result.appPath, { root });
+  assert.equal(ok.ok, true, `带执行权限的成品应通过核对：${ok.errors.join('；')}`);
+  if (process.platform === 'win32') return;
+  assert.ok((statSync(exe).mode & 0o111) !== 0);
+  chmodSync(exe, 0o644);
+  const bad = verifyMacBundle(result.appPath, { root });
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((error) => error.includes('执行权限')));
 });
 
 test('assembleMacBundle：LSMinimumSystemVersion 低于 12 被抬到 12.0，更高原值保留', (t) => {
