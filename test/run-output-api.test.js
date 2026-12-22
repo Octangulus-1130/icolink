@@ -20,7 +20,8 @@ import { resolveMaterialFile } from '../src/materials.js';
 
 function tempDir(t, prefix = 'icolink-run-api-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Windows 上残留的响应流可能短暂占用文件；重试几次再失败。
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   return dir;
 }
 
@@ -86,6 +87,7 @@ test('C03-3 材料 raw 接口按运行 cwd 解析相对路径，并带正确的�
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(missing.status, 404);
+  await missing.text();
 });
 
 test('C03-3 材料 raw 对客户端影响的 text/html 强制附件下载并叠加 sandbox CSP', async (t) => {
@@ -108,6 +110,8 @@ test('C03-3 材料 raw 对客户端影响的 text/html 强制附件下载并叠�
   const csp = response.headers.get('content-security-policy') || '';
   assert.match(csp, /\bsandbox\b/);
   assert.match(csp, /default-src 'none'/);
+  // 消费响应体：不读流会留下未关闭的文件句柄，Windows 清理临时目录时报 ENOTEMPTY。
+  assert.match(await response.text(), /<script>/);
 });
 
 test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', async (t) => {
@@ -162,6 +166,7 @@ test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', 
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(viaLink.status, 403, '符号链接指向界外同样要拒绝');
+    await viaLink.text();
   }
 });
 
