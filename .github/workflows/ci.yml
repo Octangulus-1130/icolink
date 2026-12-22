@@ -205,7 +205,9 @@ jobs:
     # icns、Helper 改名与签名封条都依赖 macOS 工具链（codesign / ditto / hdiutil），
     # Windows 本机只能运行 scripts/mac-bundle.mjs 的纯逻辑单测。
     # 这里只构建与核对产物，不发布、不碰签名证书，上传的 artifact 仅用于验收。
-    runs-on: macos-latest
+    # macos-latest（arm64）容量紧张时作业会排队 15 分钟被取消；应用包构建用
+    # Intel 池的固定标签，两个池互相兜底，避免打包验证被单一池拖死。
+    runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
