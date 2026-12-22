@@ -320,29 +320,116 @@ test('B-02 安全边界：材料/产物越界与符号链接拒绝读取，失�
   assert.equal(artifactResolved[0].excerpt, '');
   assert.equal(JSON.stringify(artifactResolved).includes(secretContent), false);
 
-  // 符号链接逃逸（平台不允许创建链接时跳过该子场景）。
+  // 符号链接逃逸：产物 ID 与生产口径一致按 realpath 计算（ArtifactManager 用 info.real），
+  // 校验时仍按原链接路径 lstat 拒绝，不能仅因 ID 不匹配落到「没有这个产物来源」。
   const link = path.join(dir, 'escape.txt');
-  let linked = true;
+  const linkRun = {
+    id: 'run_escape003',
+    cwd: dir,
+    graph: {
+      tasks: [{ id: 't1', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['escape.txt'] }],
+    },
+  };
+  const assertArtifactRefused = (resolved, pattern, label) => {
+    assert.equal(resolved.valid, false, label);
+    assert.equal(resolved.status, 'invalid', label);
+    assert.match(resolved.reason, pattern, `${label} 应命中来源并明确拒绝：${resolved.reason}`);
+    assert.equal(resolved.path, '', `${label} 失败引用不保留路径`);
+    assert.equal(resolved.excerpt, '', `${label} 不保留摘录`);
+    const serialized = JSON.stringify(resolved);
+    assert.equal(serialized.includes(secretContent), false, `${label} 不泄露正文`);
+    assert.equal(serialized.includes(dir), false, `${label} 不泄露工作目录`);
+    assert.equal(serialized.includes(outsideDir), false, `${label} 不泄露宿主路径`);
+    assert.equal(/ELOOP|EACCES|Error:/i.test(serialized), false, `${label} 不泄露原始 fs 错误`);
+  };
+
+  let fileLinked = true;
   try {
     fs.symlinkSync(outside, link, 'file');
   } catch {
-    linked = false;
+    fileLinked = false;
   }
-  if (linked) {
-    const linkAI = artifactIdOf(link);
+  if (fileLinked) {
+    const linkReal = fs.realpathSync.native(link);
+    assert.notEqual(linkReal, link, '临时目录应指向真实路径，符号链接应解析到外部目标');
+    // 与 ArtifactManager 的 artifactIdOf(info.real) 口径一致：按真实目标路径构造来源 ID。
+    const linkAI = artifactIdOf(linkReal);
     const linkedArtifact = await resolveCitationsForRun({
-      run: {
-        id: 'run_escape003',
-        cwd: dir,
-        graph: {
-          tasks: [{ id: 't1', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['escape.txt'] }],
-        },
-      },
+      run: linkRun,
       output: `引用 [${linkAI}]`,
       cwd: dir,
     });
-    assert.equal(linkedArtifact[0].valid, false);
-    assert.match(linkedArtifact[0].reason, /符号链接|工作目录内|不安全/);
+    assertArtifactRefused(linkedArtifact[0], /符号链接/, `symlink id ${linkAI}`);
+    // 按链接路径引用同样命中并按符号链接拒绝。
+    const linkedByPath = await resolveCitationsForRun({
+      run: linkRun,
+      output: '引用 [artifact:escape.txt]',
+      cwd: dir,
+    });
+    assertArtifactRefused(linkedByPath[0], /符号链接/, 'symlink path');
+  } else {
+    // Windows 无 symlink 权限时跳过真实文件链接；用目录联结覆盖同一条「符号链接拒绝」分支，
+    // 保证本地也能真正走到 assertArtifactFile 的 lstat 拒绝逻辑。
+    const junction = path.join(dir, 'escape.txt');
+    try {
+      fs.symlinkSync(outsideDir, junction, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      /* 平台既不能建文件链接也不能建目录链接时，下面的目录/祖先链接用例仍覆盖安全拒绝 */
+    }
+    if (fs.existsSync(junction)) {
+      const junctionId = artifactIdOf(fs.realpathSync.native(junction));
+      const linked = await resolveCitationsForRun({
+        run: linkRun,
+        output: `引用 [${junctionId}]`,
+        cwd: dir,
+      });
+      assertArtifactRefused(linked[0], /符号链接/, 'symlink fallback');
+    }
+  }
+
+  // 目录产物不是普通文件：在任何平台（包括无 symlink 权限的本地 Windows）都覆盖安全拒绝。
+  fs.mkdirSync(path.join(dir, 'not-a-file'));
+  const dirEntry = await resolveCitationsForRun({
+    run: {
+      id: 'run_escape004',
+      cwd: dir,
+      graph: {
+        tasks: [{ id: 't1', status: 'COMPLETED', assignedHarness: 'a', artifacts: ['not-a-file'] }],
+      },
+    },
+    output: '引用 [artifact:not-a-file]',
+    cwd: dir,
+  });
+  assertArtifactRefused(dirEntry[0], /不是普通文件/, 'directory artifact');
+
+  // 祖先目录是符号链接/联结：真实链接可用时覆盖逃逸拒绝（Windows 本地用 junction）。
+  const linkedDir = path.join(dir, 'escape-dir');
+  let dirLinked = true;
+  try {
+    fs.symlinkSync(outsideDir, linkedDir, process.platform === 'win32' ? 'junction' : 'dir');
+  } catch {
+    dirLinked = false;
+  }
+  if (dirLinked) {
+    const viaDir = await resolveCitationsForRun({
+      run: {
+        id: 'run_escape005',
+        cwd: dir,
+        graph: {
+          tasks: [
+            {
+              id: 't1',
+              status: 'COMPLETED',
+              assignedHarness: 'a',
+              artifacts: ['escape-dir/secret.txt'],
+            },
+          ],
+        },
+      },
+      output: '引用 [artifact:escape-dir/secret.txt]',
+      cwd: dir,
+    });
+    assertArtifactRefused(viaDir[0], /不在本次运行工作目录内|不安全/, 'symlink ancestor escape');
   }
 });
 
