@@ -289,8 +289,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.0.0）。`
-- 有新版本：写清「发现 2.1.0（当前 2.0.0）」，并多出一个「更新到 2.1.0」按钮
+- 已经是最新：`当前已是最新版本（2.1.0）。`
+- 有新版本：写清「发现 2.2.0（当前 2.1.0）」，并多出一个「更新到 2.2.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1510,6 +1510,19 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **行为验证**：单元测试 1,924 项（1,899 通过 / 25 跳过）；浏览器 E2E 73 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 详细行为与边界见上文各节；**已知限制**在文末，未做的能力在那里逐条写明。
+
+## v2.1（2.1.0）：独立复核、质量规则、证据与溯源
+
+`2.1.0` 在 `2.0.0` 基础上补强协作可靠性与结论可核查性，并修复界面与统计问题：
+
+- **界面与统计修复**：侧栏折叠时不露出文字、不溢出；参与者计数按去重 ID 统计，不再按黑板条目或并发登记顺序显示残缺人数；DSH 不同 provider 各用各的 key 不再误报凭据冲突，经 `--patch` 下发但空模型的 DSH 显示「默认模型」。
+- **独立复核策略与结构化结论（A-01）**：`reviewPolicy.independence` 支持 `different-harness`（默认，旧模板兼容）/ `different-provider` / `different-family`，缺少可靠元数据时记 `unknown` 并 fail-closed；显式 `reviewer` 不满足独立性时返回 `UNREVIEWED` 并记录原因；复核结果支持结构化 `criteria` / `issues` / `unverified` / `summary`，未通过或未验证项、high 级问题都阻断 `PASS`，修订意见完整反馈并留痕（省略 `criteria` 的旧 JSON PASS 仍兼容）。
+- **质量规则补强（A-03）**：规则层显式检查全部依赖是否完成、无效引用（注入已解析 citations）与预期产出真实存在/可读（注入式异步检查器，仅在显式 cwd 内运行并拒绝路径穿越/软链逃逸，限制条数/大小/耗时）；规则结论与模型评审分开保存与展示，质量面板区分确定性检查 / 独立复核 / 部分未验证 / 待处理问题 / 未完成复核，旧运行记录仍可显示。
+- **统一来源引用与指纹校验（B-01/B-02）**：引用统一为 `material` / `task` / `artifact` / `external` 四类，记录来源、定位、归属、`valid`/`status`/`reason` 与 sha256 指纹，旧记录缺 `type` 按 `material` 读；文件来源 fail-closed（缺少 cwd、空文件、超过 16 MB、哈希预算不足、读取失败或超时都标未验证/失效），外部来源只允许 `http/https` 并保持未验证；续跑时重新校验指纹与状态。
+- **可点击证据面板（B-03）**：汇总结论、频道卡片与历史回答中的 `[M1:12-18]` / `[t1]` / `[artifact:path]` / `[external:id]` 渲染为按状态区分（有效 / 无效 / 已过期 / 未验证）的 chip，点击跳到对应来源面板；工具栏「证据」按钮与结论下方摘要展示引用统计、任务 provenance、质量/复核摘要，面板分结论引用、任务与复核、材料（按需读正文）、产物（合并索引 sha256/大小并支持预览）、外部来源、质量六类，全部 DOM 通过安全 API 构造。
+- **结构化溯源报告（B-04）**：新增 `provenance.md` / `provenance.json` 构建与 Markdown 渲染，包含任务概览与最终结论、已验证结论、未决问题、输出文件、执行与复核记录、限制与未知；不包含材料正文、凭据与绝对工作目录。导出对话框新增「溯源报告（Markdown + JSON）」选项，证据面板可直接导出，新增 `GET /api/runs/:id/provenance.md` / `GET /api/runs/:id/provenance.json`。
+- **安全加固**：统一递归脱敏与长度/数量/字节预算限长，公开运行/任务图严格白名单投影，检查点、旧记录与 MCP/board 输出读盘清洗，有界线性 JSON 提取，凭据扫描与 PEM 脱敏。
+- **行为验证**：单元测试 2,122 项（2,097 通过 / 25 跳过）；浏览器 E2E 77 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 ## v1.3（1.3.0-beta）：可续跑的会话
 

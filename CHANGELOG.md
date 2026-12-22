@@ -3,8 +3,13 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布
+## 2.1.0
 
+2026-12-22
+
+本版本聚焦协作可靠性、结论可核查与界面修复：
+
+- 界面与统计修复：侧栏折叠后隐藏文字不再露出或溢出；黑板标题与入口的参与者计数按去重 ID 统计，不再按黑板条目或并发登记顺序显示残缺人数；DSH 凭据冲突按当前 headless profile 选中的 provider 比对，不同 provider 各用各的 key 不再误报，经 `--patch` 下发但未填模型的 DSH 在侧栏显示「默认模型」。
 - 独立复核策略与结构化复核结果（批次 A 第一波）：
   - `reviewPolicy.independence` 新增白名单 `different-harness`（默认，旧模板兼容）/ `different-provider` / `different-family`；非法值回落默认。`different-provider` / `different-family` 在 Harness 缺少可靠 provider / 模型家族元数据时记 `unknown` 并按未复核 fail-closed，不从 id/name 推断；`different-harness` 用实际执行者与复核者的 Harness ID 比较。
   - 显式指定的 `reviewer` 也必须通过独立性校验：执行者本人、不在名单或策略无法验证时直接 `UNREVIEWED` 并给出明确原因，不再静默换人或显示通过；无可用独立复核者同样 fail-closed。
@@ -24,6 +29,9 @@
   - 第五轮安全修复：`noteParts.params` 与所有 store note 落盘/读取路径递归脱敏并按深度/节点/条数/长度裁剪（含嵌套数组、超深结构、循环引用与旧记录读取），`sanitizeNoteParams`/`sanitizeNoteParts`/`notePatch`/`appendNotePatch` 同口径；`/api/recovery` 与 `/api/workflows/:id/run` 改走 `publicRun` 公开投影并脱敏列表/降级摘要，补齐公开任务 `when` 投影保证前端兼容；共享 `redactValue` 修复深层子树原样返回与循环引用（深层继续脱敏/安全截断、防原型污染）；`sanitizeReasonItems` 的 id/taskId 统一脱敏；`CheckpointStore.read/list` 对旧检查点统一脱敏限长，list/scan 增加条目上限并跳过超 2MB/损坏/非常规文件。
   - 第五轮复审补充：`publicRun`/`publicGraph` 改为严格白名单投影（`nodeMap`/`progress`/`join`/权限与 `envPolicy` 全部清洗，禁止展开 raw graph）；Store `ensureRun`/`peekRun`、路由/MCP/恢复/线程回退统一经 `sanitizeStoredRun` 读盘，落盘 `#serialize` 不再 `...run` 原样展开（`materials`/`quality`/`graph`/`design`/`recovery`/`citations`/`synthesis.failure.reason` 等统一脱敏限长）；`redactValue` 增加抛错安全、节点预算截断标记与长字符串有界脱敏，`export` 改用共享实现，原型键赋值改 `defineProperty`；`CheckpointStore.list` 增加总字节预算（默认 16MB）；补齐 MCP/board/检查点/旧记录残留脱敏与回归测试。
   - 第五轮复审补充（Medium-3/Low）：旧/篡改记录的 `step.output`/`thinking` 在落盘读取（`sanitizeStoredStep`）与 step output、`getRun`、material 路由统一有界脱敏；`provenance` 时间/harness、`materials.reasonCode`、`budget.unknown`、看板 `harnessId`/磁盘快照、MCP `formatRun` 头部字段与 `crossProject` 数组逐项清洗过滤；补齐对应回归测试。
+- 统一来源引用与指纹校验（B-01/B-02）：
+  - 引用统一为 `material` / `task` / `artifact` / `external` 四类，记录来源、定位、所属 `runId` / `projectId`、`valid` / `status` / `reason` 与 sha256 指纹；旧记录缺 `type` 时按 `material` 读；长 ID 不再截断，控制符/路径穿越/原型键被拒绝。
+  - 文件来源校验 fail-closed：缺少 cwd、空文件、超过 16 MB、哈希预算不足、读取失败或超时都标未验证/失效并附安全原因；文件指纹变化标 `stale`，文件移动或删除标 `invalid`，续跑时重新校验不继承旧 `valid`；外部来源只允许 `http/https`（去掉 userinfo）并保持未验证。
 - 协作溯源、证据面板与结构化溯源报告（B 批次第二波）：
   - **证据与溯源面板（B-03）**：最终结论/频道卡片/历史回答里的 `[M1:12-18]`、`[t1]`、`[artifact:path]`、`[external:id]` 渲染为可点击 chip，按状态区分有效 / 无效 / 已过期 / 未验证；点击跳到对应来源面板。工具栏新增「证据」入口，汇总下方显示引用/质量/复核摘要；面板分结论引用、任务与复核（provenance、独立性、`UNREVIEWED`）、材料（按需读正文）、产物（合并索引 sha256/大小并支持预览附件）、外部来源（仅 http/https，保持未验证）、质量六类。旧记录缺字段时按未记录或 `UNREVIEWED` 降级；全部 DOM 通过安全 API 构造，无 `innerHTML`。
   - **结构化溯源报告（B-04）**：新增 `provenance.md` / `provenance.json` 构建与 Markdown 渲染，包含任务概览与最终结论、已验证结论（仅有效引用且质量非 `defective`、任务复核未被否决）、未决问题、输出文件（相对路径/生成者/时间/sha256/当前状态）、执行与复核记录、限制与未知（无效引用、未验证外部来源、截断情况）；报告不含材料正文、凭据与绝对工作目录，口径与证据面板一致。导出对话框新增「溯源报告（Markdown + JSON）」选项，证据面板支持直接导出两种格式；新增 `GET /api/runs/:id/provenance.md` / `GET /api/runs/:id/provenance.json`。

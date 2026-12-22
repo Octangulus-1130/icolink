@@ -1,8 +1,8 @@
 # macOS 适配说明（应用包、安装与 Harness 发现）
 
-本文档对应 2.0.0 的 macOS 适配改动（自 2.0.0-beta.18 引入；Windows 打包与界面不变）。
-Windows 的打包链路（`package-app` / `package:portable` / `package:installer`）与
-界面保持原样。
+本文档对应 macOS 适配（自 2.0.0-beta.18 引入；2.1.0 未改动 macOS 适配与 Windows 打包链路）。
+Windows 的打包链路（`package-app` / `package:portable` / `package:installer`）保持原样；
+界面以 README 的版本说明为准。
 
 ## 为什么之前应用库里找不到
 
@@ -34,8 +34,8 @@ node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
   - `CFBundleExecutable` = `iColink`
   - `CFBundleIconFile` = `icolink.icns`（`public/icolink.icns`，含 16–1024px）
   - `LSApplicationCategoryType` = `public.app-category.developer-tools`
-  - `CFBundleShortVersionString` / `CFBundleVersion` = 三段数字（如 `2.0.0`）；
-    `package.json` 的完整版本（如 `2.0.0`，预发布时带 `-beta.18` 这类后缀）写入 `CFBundleGetInfoString`（`iColink <版本>`）
+  - `CFBundleShortVersionString` / `CFBundleVersion` = 三段数字（如 `2.1.0`）；
+    `package.json` 的完整版本（如 `2.1.0`，预发布时带 `-beta.18` 这类后缀）写入 `CFBundleGetInfoString`（`iColink <版本>`）
   - `LSMinimumSystemVersion` 保证不低于 macOS 12（Electron 原值更高则保留）
   - Helper 同步改名为 `iColink Helper*.app` / 可执行文件 / plist
   - `Contents/Resources/app/` 与 Windows 成品同布局（`package.json` / `src` /
