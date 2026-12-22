@@ -9,6 +9,7 @@
 import { CAPABILITY_KEYS, stripAnsi } from '../capabilities.js';
 import { summarizeText } from '../context-budget.js';
 import { GRAPH_LIMITS, normalizeGraph, validateGraph } from '../task-graph/schema.js';
+import { extractJsonObject } from '../json-extract.js';
 
 const RELAY_TAIL = 12_000;
 const DIGEST_TAIL = 3_000;
@@ -496,18 +497,8 @@ function matchWorker(wanted, workers) {
  * 一个 `}` 再试——比正则可靠，也不会被字符串里的花括号骗到。
  */
 function extractPlanJson(text) {
-  const source = String(text || '');
-  const start = source.indexOf('{');
-  if (start === -1) return null;
-  let end = source.lastIndexOf('}');
-  while (end > start) {
-    try {
-      return JSON.parse(source.slice(start, end + 1));
-    } catch {
-      end = source.lastIndexOf('}', end - 1);
-    }
-  }
-  return null;
+  // 复用有界线性 JSON 提取，避免大输入/多花括号的二次重扫。
+  return extractJsonObject(text);
 }
 
 /**
@@ -546,7 +537,10 @@ export function withSeededMaterial(task) {
     requires: task.requires || [],
     expectedOutput: task.expectedOutput || [],
     reviewer: task.reviewer || '',
-    reviewPolicy: task.reviewPolicy,
+    reviewPolicy:
+      task.reviewPolicy && typeof task.reviewPolicy === 'object'
+        ? { ...task.reviewPolicy }
+        : task.reviewPolicy,
     retryPolicy: task.retryPolicy,
     // 条件执行（A-404）：这一步是白名单复制，漏了 when 就等于在续跑时
     // 把条件分支整条取消——两条分支会一起跑。

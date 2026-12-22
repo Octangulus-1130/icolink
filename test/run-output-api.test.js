@@ -76,6 +76,8 @@ test('C03-3 材料 raw 接口按运行 cwd 解析相对路径，并带正确的�
   });
   assert.equal(response.status, 200, await response.clone().text());
   assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.match(response.headers.get('content-disposition') || '', /^attachment;/);
+  assert.match(response.headers.get('content-security-policy') || '', /\bsandbox\b/);
   const body = Buffer.from(await response.arrayBuffer());
   assert.deepEqual(body, bytes);
 
@@ -84,6 +86,28 @@ test('C03-3 材料 raw 接口按运行 cwd 解析相对路径，并带正确的�
     headers: { Authorization: `Bearer ${token}` },
   });
   assert.equal(missing.status, 404);
+});
+
+test('C03-3 材料 raw 对客户端影响的 text/html 强制附件下载并叠加 sandbox CSP', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'evil.html');
+  fs.writeFileSync(file, '<script>fetch("/api/runs")</script>');
+  const run = {
+    ...RUN,
+    cwd: dir,
+    materials: [
+      { id: 'M1', name: 'evil.html', path: 'evil.html', mediaType: 'text/html', mediaCategory: 'text' },
+    ],
+  };
+  const { base, token } = await boot(t, run);
+  const response = await fetch(`${base}/api/runs/${run.id}/materials/M1/raw`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-disposition'), 'attachment; filename="evil.html"');
+  const csp = response.headers.get('content-security-policy') || '';
+  assert.match(csp, /\bsandbox\b/);
+  assert.match(csp, /default-src 'none'/);
 });
 
 test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', async (t) => {

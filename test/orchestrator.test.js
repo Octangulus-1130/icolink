@@ -1986,6 +1986,56 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
   assert.match(invalid.reason, /没有这个材料编号/);
 });
 
+test('B-W2 invalid_citations 接入真实编排质量报告：任务无效引用不被汇总合法引用抹掉', async (t) => {
+  const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cite-quality-'))];
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  const materialPath = path.join(roots[0], '约束.txt');
+  fs.writeFileSync(materialPath, '必须支持二次验证');
+  const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
+  const store = tempStore(t);
+  const orchestrator = new Orchestrator({
+    store,
+    config: fakeConfig(harnesses, roots),
+    execute: async ({ harness, prompt }) => {
+      if (harness.id === 'lead' && prompt.includes('拆解')) {
+        return {
+          ...okStep(harness),
+          output: JSON.stringify({
+            tasks: [{ id: 't1', description: '实现登录', assignedHarness: 'a' }],
+          }),
+        };
+      }
+      if (harness.id === 'a') {
+        return { ...okStep(harness), output: '实现完成，依据 [M1:1]，另引用了不存在的 [M9]' };
+      }
+      if (harness.id === 'lead' && prompt.includes('汇总者')) {
+        return { ...okStep(harness), output: '结论：已支持二次验证 [M1:1]' };
+      }
+      return okStep(harness);
+    },
+  });
+
+  const started = await orchestrator.start({
+    prompt: '整体任务',
+    harnessIds: ['lead', 'a'],
+    mode: 'lead',
+    synthesize: true,
+    cwd: roots[0],
+    materials: [{ path: materialPath, name: '约束.txt', textStatus: 'text', mediaCategory: 'text' }],
+  });
+  const done = await waitRun(store, started.id);
+
+  assert.equal(done.quality.verdict, 'defective', '任务里的无效引用要让质量结论变成 defective');
+  const check = done.quality.ruleChecks.checks.find((item) => item.id === 'invalid_citations');
+  assert.ok(check, '真实编排运行的 quality 必须产出 invalid_citations');
+  assert.equal(check.params.count, 1);
+  assert.deepEqual(check.params.refs, ['M9']);
+  assert.ok(
+    done.quality.reasonItems.some((item) => item.id === 'invalid_citations'),
+    '结构化理由也要包含 invalid_citations',
+  );
+});
+
 /* ── A-408 引用强制：warn / strict / off 三种策略 ─────────── */
 
 function citationHarnessFixture(t, { citationPolicy, outputs }) {

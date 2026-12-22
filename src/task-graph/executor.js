@@ -19,8 +19,14 @@
 import { TaskGraph } from './graph.js';
 import { TASK_STATUS } from './schema.js';
 import { backoffMs, classifyFailure } from './errors.js';
-import { REVIEW_STATUS, isApproved } from './review.js';
-import { assessQuality } from './quality.js';
+import {
+  REVIEW_STATUS,
+  formatReviewFeedback,
+  isApproved,
+  normalizeReviewIndependence,
+  sanitizeReviewRecord,
+} from './review.js';
+import { assessQuality, checkExpectedArtifacts } from './quality.js';
 
 /** 合并产物清单并去重。失败重试时两轮的成果要合在一起，不是覆盖。 */
 function mergeArtifacts(existing, incoming) {
@@ -61,6 +67,14 @@ export async function runGraph(
     concurrency = 4,
     signal = null,
     onEvent = null,
+    // 可选：给定工作目录时，收尾质量规则会检查预期产物在磁盘上真实存在/可读。
+    // 不传保持纯内存规则（旧调用/单测兼容）。
+    cwd = '',
+    // 可选：调用方传入已解析的引用记录，规则层会检查无效引用。
+    citations = null,
+    // 可选：收尾质量校验前由编排层按任务产出解析引用（真实运行才会产出
+    // invalid_citations），再交给 assessQuality。回调失败时退回 citations。
+    resolveCitations = null,
     // 节点级进度（A-406）：每个节点定局后交出一份快照，由编排层写成检查点。
     // 与 onEvent 分开：事件是给界面/事件流用的高频信号，快照是给崩溃恢复用的
     // 低频存档，两者的调用时机与体积要求都不一样。
@@ -260,9 +274,14 @@ export async function runGraph(
               artifacts: task.artifacts,
             });
           } catch (error) {
-            // 复核者自己挂了不该让任务失败：记成「未审查」并放行，
-            // 但绝不冒充 PASS。
-            verdict = { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: String(error?.message || error) };
+            // 复核者自己挂了不该让任务完成：记成「未审查」并给出 review_error，
+            // 与「独立性校验失败」区分开，绝不冒充 PASS。
+            verdict = {
+              status: REVIEW_STATUS.UNREVIEWED,
+              issues: [],
+              raw: String(error?.message || error),
+              reasonCode: 'review_error',
+            };
           }
           // 返回 null 表示「这个任务不需要复核」——与「复核了但没跑成」
           // （UNREVIEWED）是两件事，前者不该在记录里留下任何审查痕迹。
@@ -277,23 +296,76 @@ export async function runGraph(
             });
             return;
           }
-          const status = verdict?.status || REVIEW_STATUS.UNREVIEWED;
-          // O-207 第 10 条：审查意见与它对应的那一版结果一起留下，事后能对上。
-          task.reviews.push({
+          let status = verdict?.status || REVIEW_STATUS.UNREVIEWED;
+          // L-1：带 reviewer 的任务只有显式 `independenceOk === true` 才允许 PASS。
+          // 显式 false 是独立性校验失败；缺失/非布尔是回调契约失败，分别记录原因。
+          const requiresIndependence = Boolean(task.reviewer);
+          const contractMissing =
+            requiresIndependence &&
+            isApproved(status) &&
+            verdict?.independenceOk !== true &&
+            verdict?.independenceOk !== false;
+          const independenceRefused =
+            requiresIndependence && isApproved(status) && verdict?.independenceOk === false;
+          if (contractMissing || independenceRefused) status = REVIEW_STATUS.UNREVIEWED;
+          let reasonCode = typeof verdict?.reasonCode === 'string' ? verdict.reasonCode : '';
+          if (contractMissing) reasonCode = 'independence_missing';
+          else if (independenceRefused) reasonCode = reasonCode || 'independence_failed';
+          const reasonFallback = contractMissing
+            ? '复核回调没有明确声明独立性校验结果（independenceOk），不能判为通过'
+            : independenceRefused
+              ? '独立性校验未通过，不能判为通过'
+              : '';
+          const reasonText = String(
+            verdict?.reason ||
+              verdict?.raw ||
+              (Array.isArray(verdict?.problems) ? verdict.problems.join('；') : '') ||
+              reasonFallback,
+          ).slice(0, 300);
+          // O-207 第 10 条 + A-01/A-02：审查记录带上身份/策略/结构化结论与
+          // 对应 revision；持久化时按 REVIEW_LIMITS 截断。
+          const record = sanitizeReviewRecord({
             revision,
             status,
-            issues: Array.isArray(verdict?.issues) ? verdict.issues : [],
-            raw: String(verdict?.raw || '').slice(0, 300),
+            executorId: verdict?.executorId ?? harnessId ?? '',
+            reviewerId: verdict?.reviewerId ?? '',
+            executorHarnessId: verdict?.executorHarnessId ?? harnessId ?? '',
+            reviewerHarnessId: verdict?.reviewerHarnessId ?? verdict?.reviewerId ?? '',
+            executorProvider: verdict?.executorProvider ?? 'unknown',
+            reviewerProvider: verdict?.reviewerProvider ?? 'unknown',
+            executorFamily: verdict?.executorFamily ?? 'unknown',
+            reviewerFamily: verdict?.reviewerFamily ?? 'unknown',
+            executorModel: verdict?.executorModel ?? 'unknown',
+            reviewerModel: verdict?.reviewerModel ?? 'unknown',
+            policy: verdict?.policy ?? normalizeReviewIndependence(task.reviewPolicy?.independence),
+            independenceOk: verdict?.independenceOk === true,
+            requestedReviewer: verdict?.requestedReviewer ?? task.reviewer ?? '',
+            reasonCode,
+            reason: reasonText || reasonFallback,
+            issues: verdict?.issues,
+            criteria: verdict?.criteria,
+            summary: verdict?.summary,
+            unverified: verdict?.unverified,
+            approvedArtifacts: verdict?.approvedArtifacts,
+            problems: verdict?.problems,
+            raw: verdict?.raw || '',
             at: new Date().toISOString(),
             // 只存摘要：完整输出已经在 task.output 里，审查记录再存一份纯属浪费。
             outputDigest: String(result.output || '').slice(0, 1200),
           });
+          task.reviews.push(record);
           emit({
             type: 'task_review',
             taskId: task.id,
             status,
             revision,
-            issues: task.reviews.at(-1).issues,
+            issues: record.issues,
+            criteria: record.criteria,
+            unverified: record.unverified,
+            summary: record.summary,
+            policy: record.policy,
+            reviewerId: record.reviewerId,
+            reason: record.reason,
           });
 
           if (isApproved(status)) {
@@ -314,13 +386,13 @@ export async function runGraph(
             // 复核进程失败、返回非法 JSON）。这不是「审过了」，不能
             // 当作完成放行；否则质量报告会把一份未经复核的产出判成 OK。
             task.needsHuman = true;
-            lastError = `任务要求独立复核，但复核未完成：${task.reviews.at(-1)?.raw || '没有独立复核者'}`;
+            lastError = `任务要求独立复核，但复核未完成：${task.reviews.at(-1)?.reason || task.reviews.at(-1)?.raw || '没有独立复核者'}`;
             stats.reviewUnreviewed += 1;
             emit({
               type: 'task_unreviewed',
               taskId: task.id,
               harnessId,
-              reason: task.reviews.at(-1)?.raw || '',
+              reason: task.reviews.at(-1)?.reason || task.reviews.at(-1)?.raw || '',
               needsHuman: true,
             });
             break;
@@ -328,7 +400,7 @@ export async function runGraph(
 
           if (status === REVIEW_STATUS.REJECT) {
             // 方向性错误：改措辞没有意义，交给用户重新拆任务。
-            lastError = `复核未通过（REJECT）：${firstIssue(verdict?.issues)}`;
+            lastError = `复核未通过（REJECT）：${firstIssue(record.issues)}`;
             break;
           }
 
@@ -354,7 +426,9 @@ export async function runGraph(
 
           revision += 1;
           stats.revised += 1;
-          previousReview = formatIssues(verdict?.issues);
+          // M-1：修订反馈必须用 parse 级的 verdict（保留 9+ 条问题、更长描述与
+          // 第 3 条证据）；落盘的 record 仍由 sanitizeReviewRecord 限长限量。
+          previousReview = formatReviewFeedback(verdict);
           emit({
             type: 'task_revision',
             taskId: task.id,
@@ -512,7 +586,26 @@ export async function runGraph(
       modelReview = null;
     }
   }
-  const qualityReport = quality ? assessQuality(graph, { modelReview }) : null;
+  let artifactChecks = null;
+  if (quality && typeof cwd === 'string' && cwd.trim()) {
+    try {
+      artifactChecks = await checkExpectedArtifacts(graph, { cwd });
+    } catch {
+      artifactChecks = null;
+    }
+  }
+  let resolvedCitations = citations;
+  if (quality && typeof resolveCitations === 'function') {
+    try {
+      const supplied = await resolveCitations(graph);
+      if (Array.isArray(supplied)) resolvedCitations = supplied;
+    } catch {
+      resolvedCitations = citations;
+    }
+  }
+  const qualityReport = quality
+    ? assessQuality(graph, { modelReview, artifactChecks, citations: resolvedCitations })
+    : null;
   if (qualityReport && qualityReport.verdict !== 'ok') {
     emit({
       type: 'quality_attention',
@@ -544,17 +637,4 @@ function firstIssue(issues) {
   const list = Array.isArray(issues) ? issues : [];
   const first = list.find((item) => item?.description);
   return first ? String(first.description).slice(0, 200) : '未给出具体问题';
-}
-
-/** 把审查意见整成一封「修改要求」，回给执行者。 */
-function formatIssues(issues) {
-  const list = Array.isArray(issues) ? issues : [];
-  if (!list.length) return '复核要求修改，但没有给出具体问题。请自查是否完整覆盖了任务要求。';
-  return list
-    .map((item, index) => {
-      const severity = item?.severity ? `[${item.severity}] ` : '';
-      const suggestion = item?.suggestion ? `（建议：${item.suggestion}）` : '';
-      return `${index + 1}. ${severity}${item?.description || ''}${suggestion}`;
-    })
-    .join('\n');
 }

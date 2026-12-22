@@ -147,7 +147,7 @@ function resolveDependencies(input, store) {
 
   const dependsOn = [];
   for (const rawId of [...new Set(asked.map((item) => String(item || '').trim()).filter(Boolean))]) {
-    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(rawId)) {
+    if (!/^run_[A-Za-z0-9_-]{4,40}$/.test(rawId)) {
       throw new HttpError(400, `依赖的运行 id 不合法：${rawId}`, 'dependency_invalid');
     }
     const dep = store.get(rawId) || store.ensureRun?.(rawId) || null;

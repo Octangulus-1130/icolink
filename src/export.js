@@ -29,12 +29,15 @@ import { publicRun } from './store.js';
 import { isTextMediaType, looksLikeUtf8Text } from './artifacts/metadata.js';
 import { HttpError, SENSITIVE_FILE_RE, authorizeCwd, isInsideRoot } from './security.js';
 import { redact } from './util.js';
+import { redactValue, redactBoundedText } from './redact-value.js';
+import { buildProvenanceReport, renderProvenanceReport } from './provenance-report.js';
 
 export const EXPORT_SCHEMA = 1;
 
 /** 可选的导出内容。顺序即界面上的顺序。 */
 export const EXPORT_INCLUDES = Object.freeze([
   'report',
+  'provenance',
   'json',
   'records',
   'inputs',
@@ -54,7 +57,7 @@ export const EXPORT_LIMITS = Object.freeze({
 });
 
 function exportedText(value, max) {
-  return redact(String(value ?? '')).slice(0, max);
+  return redactBoundedText(value, max);
 }
 
 /** 报告里的不可信文本：先脱敏，再按 Markdown 转义，避免标题里的 `![](...)` 变成图片请求。 */
@@ -73,25 +76,23 @@ function realOf(value) {
 }
 
 /**
- * 递归脱敏。
+ * 导出 JSON 的递归脱敏。
  *
  * 只重写 prompt/steps 是不够的：规划器可能把密钥回显到 task.title、
  * quality.reason、note 里，而这些字段同样会进 run.json 与报告。文本必须
  * 在**所有层级**上过一遍，manifest 里的 `redacted: true` 才站得住。
+ * 使用共享 `redactValue`（循环保护、原型安全、字符串/深度/节点有界），
+ * 预算按导出上限放宽以保留完整导出内容。
  */
-function redactDeep(value, depth = 0) {
-  if (depth > 10) return '[已省略:层级过深]';
-  if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.slice(0, 500).map((item) => redactDeep(item, depth + 1));
-  if (value && typeof value === 'object') {
-    const out = {};
-    for (const [key, item] of Object.entries(value).slice(0, 200)) {
-      out[key] = redactDeep(item, depth + 1);
-    }
-    return out;
-  }
-  return value;
-}
+const redactExport = (value) =>
+  redactValue(value, {
+    maxDepth: 32,
+    maxNodes: 100_000,
+    maxString: 100_000,
+    maxItems: 1000,
+    maxKeys: 500,
+    maxKey: 200,
+  });
 
 function formatBytes(value) {
   const size = Number(value);
@@ -370,7 +371,7 @@ function exportableRun(run) {
   };
   return {
     ...pub,
-    prompt: redact(String(run.prompt || '')).slice(0, 20_000),
+    prompt: redactBoundedText(String(run.prompt || ''), 20_000),
     steps: (pub.steps || []).map(withOutput),
     synthesis: withOutput(pub.synthesis),
   };
@@ -547,29 +548,34 @@ async function runEntries({
       }),
     );
   }
+  if (include.has('provenance')) {
+    const report = buildProvenanceReport({ run, artifacts, exportedAt });
+    pushEntry(`${prefix}provenance.md`, renderProvenanceReport(report));
+    pushEntry(`${prefix}provenance.json`, JSON.stringify(redactExport(report), null, 2));
+  }
   if (include.has('json') || include.has('records')) {
     // 整份记录递归脱敏：graph / note / quality 同样可能回显 prompt 里的密钥。
-    pushEntry(`${prefix}run.json`, JSON.stringify(redactDeep(exportableRun(run)), null, 2));
+    pushEntry(`${prefix}run.json`, JSON.stringify(redactExport(exportableRun(run)), null, 2));
   }
   if (include.has('records')) {
     pushEntry(
       `${prefix}records/tasks.json`,
-      JSON.stringify(redactDeep(publicRun(run)?.graph || null), null, 2),
+      JSON.stringify(redactExport(publicRun(run)?.graph || null), null, 2),
     );
     pushEntry(
       `${prefix}records/events.json`,
-      JSON.stringify(redactDeep(Array.isArray(run.events) ? run.events : []), null, 2),
+      JSON.stringify(redactExport(Array.isArray(run.events) ? run.events : []), null, 2),
     );
     pushEntry(
       `${prefix}records/steps.json`,
-      JSON.stringify(redactDeep(exportableRun(run)?.steps || []), null, 2),
+      JSON.stringify(redactExport(exportableRun(run)?.steps || []), null, 2),
     );
   }
   if (include.has('inputs')) {
     pushEntry(
       `${prefix}inputs.json`,
       JSON.stringify(
-        redactDeep(
+        redactExport(
           inputs.map((item) => ({
             artifactId: item.artifactId,
             name: item.name,
@@ -590,7 +596,7 @@ async function runEntries({
     pushEntry(
       `${prefix}knowledge.json`,
       JSON.stringify(
-        redactDeep(
+        redactExport(
           knowledge.map((entry) => ({
             id: entry.id,
             type: entry.type,
@@ -607,7 +613,7 @@ async function runEntries({
       ),
     );
   }
-  pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactDeep(files), null, 2));
+  pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactExport(files), null, 2));
   // manifest 始终写：它是这个包的说明书，不能因为预算刚好用尽而消失。
   pushEntry(`${prefix}manifest.json`, JSON.stringify(manifest, null, 2), { force: true });
   return { entries, manifest, artifacts };
@@ -676,6 +682,7 @@ export async function buildProjectBundle({
       endedAt: run.endedAt || '',
       artifacts: result.artifacts.length,
       report: wanted.has('report') ? `${prefix}report.md` : '',
+      provenance: wanted.has('provenance') ? `${prefix}provenance.md` : '',
     });
   }
 
@@ -709,7 +716,7 @@ export async function buildProjectBundle({
       2,
     ),
   });
-  entries.push({ name: 'index.json', data: JSON.stringify(redactDeep(index), null, 2) });
+  entries.push({ name: 'index.json', data: JSON.stringify(redactExport(index), null, 2) });
   entries.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
   return { entries, manifest, skipped, index };
 }

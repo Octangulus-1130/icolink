@@ -16,6 +16,7 @@ import { CheckpointStore, RecoveryManager } from './recovery.js';
 import { TriggerStore } from './triggers/store.js';
 import { TriggerManager } from './triggers/manager.js';
 import { isTerminal } from './status.js';
+import { readSanitizedRun } from './store/sanitizers.js';
 import { HOME_DATA_DIR } from './util.js';
 
 /** HTTP 服务、MCP 服务与 CLI 共用同一套装配，避免三处各写一遍。 */
@@ -107,7 +108,7 @@ export function createCore({
     isRunRootAllowed: (runId) => {
       // 内存里只留最近 40 条运行；超过窗口的历史运行要从磁盘记录补读，
       // 否则它会「索引还在、产物全部 403」——一个很难解释的静默失效。
-      const run = store.get(runId) || store.storage?.readRun?.(runId);
+      const run = readSanitizedRun(store, runId);
       if (!run || run.permission?.mode !== 'full') return '';
       if (config.settings.allowFullAccess !== true) return '';
       return run.cwd || '';
@@ -149,7 +150,12 @@ export function createCore({
     bridge,
     projects,
     checkpoints,
+    // A-409：跨项目共享授权必须装配进编排层，否则所有 imports 都会被当成
+    // 「跨项目共享没有初始化」而 409。
     projectShares,
+    // B-01/B-02：产物索引注入编排层，校验产物引用时复用其已记录 sha256，
+    // 不重新扫描整棵文件树；其它未注入时编排层会从运行产物路径安全推导。
+    artifacts,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后

@@ -18,6 +18,10 @@
  *    能不能落地），作为**附加信息**展示，不参与通过与否。
  */
 
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { extractJsonObject } from '../json-extract.js';
+
 /** 规则项级别。`error` 会拉低结论，其余只是提示。 */
 export const CHECK_LEVEL = Object.freeze({
   ERROR: 'error',
@@ -73,15 +77,100 @@ function looksLikeFile(name) {
   return /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(value);
 }
 
+function normFile(value) {
+  return String(value || '')
+    .replace(/\\/g, '/')
+    .toLowerCase();
+}
+
+/** 完成任务的依赖是否全部满足：显式规则，不靠「状态看起来对」。 */
+function pushDependencyChecks(completed, byId, push) {
+  for (const task of completed) {
+    const deps = Array.isArray(task.dependencies)
+      ? task.dependencies.filter((dep) => typeof dep === 'string' && dep)
+      : [];
+    if (!deps.length) continue;
+    const unmet = [];
+    for (const depId of deps) {
+      const dep = byId.get(depId);
+      if (!dep) unmet.push(`${depId}（缺失）`);
+      else if (dep.status !== 'COMPLETED') unmet.push(`${depId}（${dep.status || 'UNKNOWN'}）`);
+    }
+    if (unmet.length) {
+      push(
+        'dependency_unsatisfied',
+        CHECK_LEVEL.ERROR,
+        `任务 ${task.id} 的依赖尚未全部完成：${unmet.join('、')}`,
+        task.id,
+        {
+          taskId: task.id,
+          deps: unmet,
+        },
+      );
+    }
+  }
+}
+
+/** 引用有效性（A-03）：调用方传入已解析 citations，规则层不直接依赖存储。 */
+function pushCitationChecks(citations, push) {
+  if (!Array.isArray(citations) || !citations.length) return;
+  const invalid = citations.filter((item) => item && item.valid === false);
+  if (!invalid.length) return;
+  const labels = invalid.slice(0, 8).map((item) => {
+    const range = item.from
+      ? item.to && item.to !== item.from
+        ? `:${item.from}-${item.to}`
+        : `:${item.from}`
+      : '';
+    const reason = item.reason ? `（${item.reason}）` : '';
+    return `${item.id || '?'}${range}${reason}`;
+  });
+  push('invalid_citations', CHECK_LEVEL.ERROR, `有 ${invalid.length} 条无效引用：${labels.join('、')}`, '', {
+    count: invalid.length,
+    refs: invalid.slice(0, 8).map((item) => {
+      const range = item.from
+        ? item.to && item.to !== item.from
+          ? `:${item.from}-${item.to}`
+          : `:${item.from}`
+        : '';
+      return `${item.id || '?'}${range}`;
+    }),
+  });
+}
+
+function extraArtifactChecks(artifactChecks) {
+  const list = Array.isArray(artifactChecks)
+    ? artifactChecks
+    : Array.isArray(artifactChecks?.checks)
+      ? artifactChecks.checks
+      : [];
+  return list
+    .filter((check) => check && typeof check === 'object' && check.id && check.detail)
+    .map((check) => ({
+      id: String(check.id).slice(0, 40),
+      level: [CHECK_LEVEL.ERROR, CHECK_LEVEL.WARN, CHECK_LEVEL.INFO].includes(check.level)
+        ? check.level
+        : CHECK_LEVEL.ERROR,
+      detail: String(check.detail).slice(0, 400),
+      taskId: typeof check.taskId === 'string' ? check.taskId.slice(0, 40) : '',
+      params: check.params && typeof check.params === 'object' ? check.params : {},
+    }));
+}
+
 /**
  * 跑规则校验。纯函数，不依赖任何外部服务。
  *
+ * 可选注入：`citations`（已解析的引用记录）与 `artifactChecks`（异步文件检查的
+ * 结果）。不传时保持旧行为，旧运行与旧调用不会额外读盘或报错。
+ *
  * @param {{tasks: Array}} graph TaskGraph 或它的 snapshot
+ * @param {{citations?: Array|null, artifactChecks?: Array|{checks: Array}|null}} [options]
  * @returns {{checks: Array, errors: number, warnings: number}}
  */
-export function runRuleChecks(graph) {
+export function runRuleChecks(graph, options = {}) {
   const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
   const checks = [];
+  const { citations = null, artifactChecks = null } = options && typeof options === 'object' ? options : {};
   // params 是结构化参数（A-10 收尾扩展）：界面按 id + params 拼当前语言的
   // 说明，detail 仍是中文整句，兼容日志、导出与既有断言。
   const push = (id, level, detail, taskId = '', params = {}) => {
@@ -99,6 +188,9 @@ export function runRuleChecks(graph) {
   const completed = tasks.filter((task) => task.status === 'COMPLETED' && task.skipped !== true);
   const failed = tasks.filter((task) => task.status === 'FAILED');
   const blocked = tasks.filter((task) => task.status === 'BLOCKED');
+  const byId = new Map(
+    tasks.filter((task) => task && typeof task.id === 'string').map((task) => [task.id, task]),
+  );
 
   if (failed.length) {
     push(
@@ -115,6 +207,8 @@ export function runRuleChecks(graph) {
       count: blocked.length,
     });
   }
+  pushDependencyChecks(completed, byId, push);
+  pushCitationChecks(citations, push);
 
   // 要求独立复核但没审成：不能因为任务状态被写成 COMPLETED 就当作通过。
   // 这是质量结论的硬错误，不是提示——「没审」和「审过没问题」是两件事。
@@ -226,6 +320,8 @@ export function runRuleChecks(graph) {
     }
   }
 
+  for (const check of extraArtifactChecks(artifactChecks)) checks.push(check);
+
   const errors = checks.filter((check) => check.level === CHECK_LEVEL.ERROR).length;
   const warnings = checks.filter((check) => check.level === CHECK_LEVEL.WARN).length;
   return { checks, errors, warnings };
@@ -240,9 +336,31 @@ export function runRuleChecks(graph) {
  * @param {object} graph 任务图
  * @param {object} options
  * @param {object|null} [options.modelReview] 可选的模型评审结果，仅作附加信息
+ * @param {Array|null} [options.citations] 已解析的引用记录（可选）
+ * @param {Array|{checks: Array}|null} [options.artifactChecks] 异步文件检查结果（可选）
  */
-export function assessQuality(graph, { modelReview = null } = {}) {
-  const { checks, errors, warnings } = runRuleChecks(graph);
+export function assessQuality(graph, { modelReview = null, artifactChecks = null, citations = null } = {}) {
+  const { checks } = runRuleChecks(graph, { artifactChecks, citations });
+  return qualityResult(checks, modelReview);
+}
+
+/**
+ * 引用校验可能在质量报告落盘之后才完成（汇总输出、异步文件核对）：
+ * 只重算 invalid_citations 与汇总结论，保留原规则检查与模型评审，避免重复读盘。
+ */
+export function recomputeQualityWithCitations(quality, citations = null) {
+  if (!quality || typeof quality !== 'object') return null;
+  const previous = Array.isArray(quality.ruleChecks?.checks) ? quality.ruleChecks.checks : [];
+  const checks = previous.filter((check) => check?.id !== 'invalid_citations');
+  pushCitationChecks(citations, (id, level, detail, taskId = '', params = {}) => {
+    checks.push({ id, level, detail, taskId, params });
+  });
+  return qualityResult(checks, quality.modelReview || null);
+}
+
+function qualityResult(checks, modelReview) {
+  const errors = checks.filter((check) => check.level === CHECK_LEVEL.ERROR).length;
+  const warnings = checks.filter((check) => check.level === CHECK_LEVEL.WARN).length;
   let verdict = VERDICT.OK;
   if (errors > 0) verdict = VERDICT.DEFECTIVE;
   else if (warnings > 0) verdict = VERDICT.ATTENTION;
@@ -276,6 +394,301 @@ function summarize(verdict, errors, warnings) {
   return '规则校验未发现问题';
 }
 
+const ARTIFACT_SAFE_CODES = new Set(['missing', 'not_file', 'unreadable', 'too_large', 'timeout']);
+const ARTIFACT_REASON_TEXT = Object.freeze({
+  missing: '文件不存在',
+  not_file: '不是普通文件',
+  unreadable: '无法读取',
+  too_large: '文件过大',
+  timeout: '检查超时',
+});
+const ARTIFACT_DEFAULTS = Object.freeze({
+  limit: 24,
+  maxLimit: 64,
+  timeoutMs: 2000,
+  maxDurationMs: 10000,
+  maxBytes: 64 * 1024 * 1024,
+});
+
+function clampSetting(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+async function withDeadline(work, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    const error = new Error('artifact_deadline');
+    error.artifactTimeout = true;
+    throw error;
+  }
+  let timer = null;
+  try {
+    const pending = Promise.resolve().then(work);
+    // 超时先赢时，晚到的拒绝/错误不能变成 unhandledRejection。
+    pending.catch(() => {});
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('artifact_deadline');
+        error.artifactTimeout = true;
+        reject(error);
+      }, remaining);
+      timer.unref?.();
+    });
+    return await Promise.race([pending, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** 默认的产物检查：所有 fs 调用都走 fsOps，只返回安全 code，绝不带路径/原始错误。 */
+async function defaultInspectArtifact(full, { maxBytes = ARTIFACT_DEFAULTS.maxBytes, fsOps = fs } = {}) {
+  try {
+    const info = await fsOps.stat(full);
+    if (!info.isFile()) return { ok: false, code: 'not_file' };
+    if (Number.isFinite(maxBytes) && info.size > maxBytes) return { ok: false, code: 'too_large' };
+    await fsOps.access(full, fs.constants.R_OK);
+    return { ok: true };
+  } catch (error) {
+    // 只区分「不存在」与「读不了」，不把 error.message（可能含绝对路径）带出去。
+    const missing = error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+    return { ok: false, code: missing ? 'missing' : 'unreadable' };
+  }
+}
+
+function safeArtifactCode(result) {
+  for (const raw of [result?.code, result?.reason]) {
+    if (typeof raw !== 'string') continue;
+    const code = raw.trim().toLowerCase();
+    if (ARTIFACT_SAFE_CODES.has(code)) return code;
+  }
+  return 'unreadable';
+}
+
+function unsafePathCheck(task, code = 'unsafe_path') {
+  const label = code === 'outside_cwd' ? '路径越出工作目录' : '路径格式不允许';
+  return {
+    id: 'expected_file_unsafe',
+    level: CHECK_LEVEL.ERROR,
+    detail: `任务 ${task.id} 的产出路径不安全（${label}）`,
+    taskId: task.id,
+    params: { taskId: task.id, reason: code },
+  };
+}
+
+/** 规范化相对产物路径；拒绝绝对路径、盘符、UNC/设备前缀、冒号、NUL、`..` 越界与空段。 */
+function safeRelativeTarget(raw) {
+  if (typeof raw !== 'string' || !raw || raw.includes('\0') || raw.includes(':')) return null;
+  const slash = raw.replace(/\\/g, '/');
+  if (slash.startsWith('/') || slash.startsWith('//')) return null;
+  if (/^[A-Za-z]:/.test(raw) || /^[A-Za-z]:/.test(slash)) return null;
+  const segments = slash.split('/');
+  if (segments.some((part) => part === '..' || part === '')) return null;
+  const relative = segments.filter((part) => part !== '.').join('/');
+  return relative || null;
+}
+
+/** cwd 入口校验：在任何 fs 调用前拒绝 UNC、设备前缀、NUL、盘符相对与非常规路径。 */
+function safeCwd(raw) {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  if (!value || value.includes('\0')) return null;
+  const slash = value.replace(/\\/g, '/');
+  if (slash.startsWith('//')) return null; // UNC / \\?\ / \\.\ 设备前缀
+  if (value.includes(':')) {
+    // 只接受标准盘符绝对路径前缀（如 C:\ 或 C:/），拒绝 C:relative 与非法盘符。
+    if (!/^[A-Za-z]:[\\/]/.test(value) || value.lastIndexOf(':') !== 1) return null;
+  }
+  if (!path.isAbsolute(value)) return null;
+  return value;
+}
+
+/** 词法 + realpath 双重 containment：软链逃逸在 Windows/POSIX 同规则拒绝。 */
+function withinRoot(root, target) {
+  const rel = path.relative(root, target);
+  return Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+async function resolveSafeArtifact(task, target, realCwd, { deadline, fsOps }) {
+  const relative = safeRelativeTarget(target);
+  if (!relative) return { check: unsafePathCheck(task) };
+  const full = path.resolve(realCwd, relative);
+  if (!withinRoot(realCwd, full)) return { check: unsafePathCheck(task, 'outside_cwd') };
+  try {
+    const real = await withDeadline(() => fsOps.realpath(full), deadline);
+    if (!withinRoot(realCwd, real)) return { check: unsafePathCheck(task, 'outside_cwd') };
+  } catch (error) {
+    if (error?.artifactTimeout) {
+      return { check: artifactCheckOf(task, relative, { ok: false, code: 'timeout' }) };
+    }
+    const missing = error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
+    if (!missing) return { check: artifactCheckOf(task, relative, { ok: false, code: 'unreadable' }) };
+  }
+  return { full, relative };
+}
+
+function artifactCheckOf(task, target, result) {
+  if (result?.ok === true) return null;
+  const code = safeArtifactCode(result);
+  if (code === 'missing') {
+    return {
+      id: 'expected_file_missing',
+      level: CHECK_LEVEL.ERROR,
+      detail: `任务 ${task.id} 声明的产出文件不存在：${target}`,
+      taskId: task.id,
+      params: { taskId: task.id, file: target },
+    };
+  }
+  return {
+    id: 'expected_file_unreadable',
+    level: CHECK_LEVEL.ERROR,
+    detail: `任务 ${task.id} 的产出文件不可读：${target}（${ARTIFACT_REASON_TEXT[code] || ARTIFACT_REASON_TEXT.unreadable}）`,
+    taskId: task.id,
+    params: { taskId: task.id, file: target, reason: code },
+  };
+}
+
+function targetArtifactOf(task, want) {
+  const actual = (Array.isArray(task.artifacts) ? task.artifacts : []).filter(
+    (item) => typeof item === 'string',
+  );
+  const w = normFile(want);
+  return (
+    actual.find((have) => {
+      const h = normFile(have);
+      return h === w || h.endsWith(`/${w}`);
+    }) || want
+  );
+}
+
+async function inspectWithTimeout(inspect, full, meta, timeoutMs) {
+  let timer = null;
+  try {
+    const work = Promise.resolve().then(() => inspect(full, meta));
+    // 超时先赢时，晚到的拒绝不应变成 unhandledRejection。
+    work.catch(() => {});
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('artifact_inspect_timeout');
+        error.artifactTimeout = true;
+        reject(error);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function inspectOneArtifact(task, full, relative, options, inspect) {
+  if (Date.now() >= options.deadline) {
+    return artifactCheckOf(task, relative, { ok: false, code: 'timeout' });
+  }
+  const budget = Math.max(1, Math.min(options.timeoutMs, options.deadline - Date.now()));
+  try {
+    const result = await inspectWithTimeout(
+      inspect,
+      full,
+      { taskId: task.id, file: relative, cwd: options.cwd, maxBytes: options.maxBytes },
+      budget,
+    );
+    return artifactCheckOf(task, relative, result);
+  } catch (error) {
+    // 不把注入检查或 fs 的原始错误消息写进结果。
+    return artifactCheckOf(task, relative, {
+      ok: false,
+      code: error?.artifactTimeout ? 'timeout' : 'unreadable',
+    });
+  }
+}
+
+function emptyArtifactResult(reason) {
+  return { checks: [], errors: 0, warnings: 0, checked: 0, skipped: true, reason };
+}
+
+function artifactSettings({ limit, timeoutMs, maxDurationMs, maxBytes }) {
+  return {
+    maxFiles: clampSetting(limit, ARTIFACT_DEFAULTS.limit, 1, ARTIFACT_DEFAULTS.maxLimit),
+    perTimeout: clampSetting(timeoutMs, ARTIFACT_DEFAULTS.timeoutMs, 1, 10_000),
+    duration: clampSetting(maxDurationMs, ARTIFACT_DEFAULTS.maxDurationMs, 1, 60_000),
+    byteLimit: clampSetting(maxBytes, ARTIFACT_DEFAULTS.maxBytes, 1, 1024 * 1024 * 1024),
+  };
+}
+
+async function resolveArtifactRoot(cwd, fsOps, deadline) {
+  const cwdText = safeCwd(cwd);
+  if (!cwdText) return { error: 'cwd_required' };
+  const ops = fsOps && typeof fsOps.realpath === 'function' ? fsOps : fs;
+  try {
+    const realCwd = await withDeadline(() => ops.realpath(cwdText), deadline);
+    const info = await withDeadline(() => ops.stat(realCwd), deadline);
+    if (!info.isDirectory()) return { error: 'invalid_cwd' };
+    return { realCwd, ops };
+  } catch (error) {
+    return { error: error?.artifactTimeout ? 'timeout' : 'invalid_cwd' };
+  }
+}
+
+async function checkOneExpectedArtifact(task, target, state) {
+  const prepared = await resolveSafeArtifact(task, target, state.realCwd, state.prepOptions);
+  if (prepared.check) return prepared.check;
+  if (Date.now() >= state.deadline) {
+    return artifactCheckOf(task, prepared.relative, { ok: false, code: 'timeout' });
+  }
+  return inspectOneArtifact(task, prepared.full, prepared.relative, state.options, state.runInspect);
+}
+
+/**
+ * 可选的预期产物真实存在/可读检查（A-03）。
+ *
+ * 只在显式 cwd 非空时运行，所有路径必须落在 cwd 内部且 realpath 不逃逸；
+ * 输出只含安全 code 与相对文件名，条数/大小/耗时都有上限。
+ */
+export async function checkExpectedArtifacts(graph, optionsInput = {}) {
+  const { cwd = '', inspect = defaultInspectArtifact, fsOps = fs } = optionsInput;
+  const settings = artifactSettings(optionsInput);
+  const deadline = Date.now() + settings.duration;
+  const root = await resolveArtifactRoot(cwd, fsOps, deadline);
+  if (root.error) return emptyArtifactResult(root.error);
+  const tasks = Array.isArray(graph?.tasks) ? graph.tasks : [];
+  const checks = [];
+  let checked = 0;
+  const seen = new Set();
+  const state = {
+    realCwd: root.realCwd,
+    deadline,
+    prepOptions: { deadline, fsOps: root.ops },
+    options: {
+      cwd: root.realCwd,
+      deadline,
+      timeoutMs: settings.perTimeout,
+      maxBytes: settings.byteLimit,
+    },
+    runInspect:
+      inspect === defaultInspectArtifact
+        ? (full, meta) => defaultInspectArtifact(full, { ...meta, fsOps: root.ops })
+        : inspect,
+  };
+  outer: for (const task of tasks) {
+    if (!task || task.status !== 'COMPLETED' || task.skipped === true) continue;
+    const expected = (Array.isArray(task.expectedOutput) ? task.expectedOutput : []).filter(looksLikeFile);
+    for (const want of expected) {
+      const target = targetArtifactOf(task, want);
+      const key = `${task.id}\u0000${normFile(target).slice(0, 300)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (checked >= settings.maxFiles) break outer;
+      checked += 1;
+      const check = await checkOneExpectedArtifact(task, target, state);
+      if (check) checks.push(check);
+    }
+  }
+  const errors = checks.filter((check) => check.level === CHECK_LEVEL.ERROR).length;
+  return { checks, errors, warnings: 0, checked };
+}
+
 /**
  * 造模型评审的请求。
  *
@@ -305,25 +718,16 @@ export function buildQualityPrompt(task) {
  * 不该因为格式不对而影响结论。
  */
 export function parseQualityReview(raw) {
-  const source = String(raw || '');
-  const start = source.indexOf('{');
-  if (start === -1) return null;
-  let end = source.lastIndexOf('}');
-  while (end > start) {
-    try {
-      const parsed = JSON.parse(source.slice(start, end + 1));
-      return {
-        coversRequest: parsed?.coversRequest === true,
-        contradictions: (Array.isArray(parsed?.contradictions) ? parsed.contradictions : [])
-          .map((item) => text(item, 300))
-          .filter(Boolean)
-          .slice(0, 10),
-        actionable: text(parsed?.actionable, 600),
-        notes: text(parsed?.notes, 600),
-      };
-    } catch {
-      end = source.lastIndexOf('}', end - 1);
-    }
-  }
-  return null;
+  const parsed = extractJsonObject(raw);
+  if (!parsed) return null;
+  return {
+    // 缺失或非布尔时保留未知（null），不要把「没写」误报成「不覆盖」。
+    coversRequest: typeof parsed?.coversRequest === 'boolean' ? parsed.coversRequest : null,
+    contradictions: (Array.isArray(parsed?.contradictions) ? parsed.contradictions : [])
+      .map((item) => text(item, 300))
+      .filter(Boolean)
+      .slice(0, 10),
+    actionable: text(parsed?.actionable, 600),
+    notes: text(parsed?.notes, 600),
+  };
 }

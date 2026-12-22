@@ -32,7 +32,7 @@ import { writeJsonDurable } from './storage/session-files.js';
 /** 工作空间快照格式版本。 */
 export const WORKSPACE_SCHEMA = 1;
 
-const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,60}$/;
+const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 
 /** 一份快照最多多大。超过就不解析：它可能被手工塞进了整份输出。 */
 const MAX_SNAPSHOT_BYTES = 12 * 1024 * 1024;

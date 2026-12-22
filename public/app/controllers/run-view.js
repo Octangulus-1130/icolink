@@ -11,6 +11,7 @@ import {
   overviewCounts,
   overviewBuckets,
   overviewStats,
+  participantCount,
   taskRowsSignature,
 } from '../../run-views.js';
 import { progressOf } from '../../progress.js';
@@ -19,19 +20,26 @@ import { askConfirm } from '../../confirm.js';
 import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
-import { qualityReasonLines, runNoteText, threadRootPrompt } from '../format.js';
+import {
+  qualityModelReviewDetails,
+  qualityModelReviewHeadline,
+  qualityReasonLines,
+  qualityStatusItems,
+  runNoteText,
+  threadRootPrompt,
+} from '../format.js';
 
 let ui, state, TERMINAL, RUN_TEXT;
 let api, toast, errText, runAction;
 let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
-let channelsController, composerController, recoveryBusy;
+let channelsController, composerController, recoveryBusy, evidenceController;
 // 渲染指纹（R2-16）与恢复条在途标志（C-05）。
 let tasksSig = '',
   roCountsSig = '',
   roProgressSig = '';
 export function createRunViewController(ctx) {
-  ({ ui, state, TERMINAL, RUN_TEXT, channelsController, composerController } = ctx);
+  ({ ui, state, TERMINAL, RUN_TEXT, channelsController, composerController, evidenceController } = ctx);
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
@@ -123,7 +131,10 @@ function hasQualityIssue(run) {
 /** 运行抬头的事实串：模式、参与者、状态、任务数、质量、血缘与备注。 */
 function headerSummaryParts(run) {
   const parts = [modeName(run.mode), ...(run.turn > 1 ? [t('第 {n} 轮对话', { n: run.turn })] : [])];
-  if (Array.isArray(run.harnessIds)) parts.push(t('{n} 个参与者', { n: run.harnessIds.length }));
+  const participants = participantCount(run);
+  if (participants || Array.isArray(run.harnessIds)) {
+    parts.push(t('{n} 个参与者', { n: participants }));
+  }
   parts.push(runText(run.state, run.outcome));
   if (Array.isArray(run.graph?.tasks) && run.graph.tasks.length) {
     parts.push(t('{n} 个任务', { n: run.graph.tasks.length }));
@@ -243,11 +254,11 @@ async function decideBudget(action) {
 }
 
 /**
- * 质量面板（O-208）。
+ * 质量面板（O-208 / A-03）。
  *
  * 运行说明里只放得下第一条原因，而规则检查通常一次给出好几条。这里把完整
- * 报告摊开：结论、每条原因、以及模型评分的**是否存在**——没评分写「未做」，
- * 不补 0。
+ * 报告摊开：状态标签、每条规则原因、规则明细与模型评审原文——模型评审的
+ * 真实字段只在 present 时显示，缺了写「未做」，不补 0、也不参与规则 verdict。
  */
 function openQuality() {
   const run = state.run;
@@ -256,6 +267,10 @@ function openQuality() {
   ui.qualitySub.textContent =
     quality.verdict === 'defective' ? t('规则检查发现需要修正的问题') : t('规则检查发现需要留意的地方');
   const frag = document.createDocumentFragment();
+  const statuses = qualityStatusItems(run);
+  if (statuses.length) {
+    frag.append(elem('p', 'field-note quality-status', statuses.map((item) => item.label).join(' · ')));
+  }
   const reasons = qualityReasonLines(quality);
   if (!reasons.length) {
     frag.append(elem('p', 'field-note', t('这次检查没有记下具体原因。')));
@@ -265,18 +280,13 @@ function openQuality() {
     frag.append(list);
   }
   const model = quality.modelReview;
-  frag.append(
-    elem(
-      'p',
-      'field-note',
-      model
-        ? t('模型评审：{verdict}{score}', {
-            verdict: model.verdict || t('已评分'),
-            score: model.score == null ? t('（未给分）') : t('，{score} 分', { score: model.score }),
-          })
-        : t('模型评审：未做（结论只由规则决定）'),
-    ),
-  );
+  frag.append(elem('p', 'field-note quality-model-headline', qualityModelReviewHeadline(model)));
+  const details = qualityModelReviewDetails(model);
+  if (details.length) {
+    const list = elem('ul', 'quality-model-details');
+    for (const line of details) list.append(elem('li', null, line));
+    frag.append(list);
+  }
   ui.qualityBody.replaceChildren(frag);
   openSheet(ui.qualityDialog);
 }
@@ -430,6 +440,7 @@ function resetRenderCaches() {
   tasksSig = '';
   roCountsSig = '';
   roProgressSig = '';
+  evidenceController?.reset();
 }
 
 function focusedTaskStep() {
@@ -547,6 +558,7 @@ function applyRun(run) {
   for (const step of Array.isArray(run.steps) ? run.steps : []) channelsController.syncChannel(step);
   channelsController.syncChannelLayout(run);
   channelsController.syncSynthesis(run);
+  channelsController.syncCitations?.(run);
   renderRunViews(run);
 
   const hasSteps = Array.isArray(run.steps) && run.steps.length > 0;
@@ -556,6 +568,7 @@ function applyRun(run) {
   ui.channels.hidden = !hasSteps;
 
   updateHeader(run);
+  evidenceController?.renderSummary(run);
   syncRunControls();
   composerController.refresh();
 }

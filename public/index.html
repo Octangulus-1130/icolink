@@ -458,6 +458,10 @@
                 <svg class="ico" aria-hidden="true"><use href="#i-file" /></svg
                 ><span data-i18n="材料">材料</span><span class="count" id="materials-count"></span>
               </button>
+              <button type="button" class="btn btn-quiet" id="evidence-btn" hidden>
+                <svg class="ico" aria-hidden="true"><use href="#i-kind-verify" /></svg
+                ><span data-i18n="证据">证据</span><span class="count" id="evidence-count"></span>
+              </button>
               <button type="button" class="btn btn-quiet" id="artifacts-btn" hidden>
                 <svg class="ico" aria-hidden="true"><use href="#i-folder" /></svg
                 ><span data-i18n="产出">产出</span><span class="count" id="artifacts-count"></span>
@@ -640,6 +644,7 @@
               <pre class="synth-think-body" id="synth-think-body"></pre>
             </details>
             <div class="synth-body md" id="synth-body"></div>
+            <div class="synth-evidence" id="synth-evidence" hidden></div>
           </details>
         </main>
 
@@ -2129,6 +2134,54 @@
           <div class="foot-actions">
             <button class="btn" id="copy-board" type="button" data-i18n="复制全文">复制全文</button>
             <button class="btn btn-primary" id="board-done" type="button" data-i18n="完成">完成</button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet-wide" id="evidence-dialog" aria-labelledby="evidence-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="evidence-title" data-i18n="证据与溯源">证据与溯源</h2>
+            <p class="sheet-sub" id="evidence-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-evidence"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div
+            class="evidence-tabs"
+            id="evidence-tabs"
+            role="group"
+            aria-label="证据分类"
+            data-i18n-aria="证据分类"
+          ></div>
+          <p class="hint evidence-note" id="evidence-note" aria-live="polite" hidden></p>
+          <div id="evidence-list"></div>
+          <section class="evidence-detail" id="evidence-detail" hidden>
+            <div id="evidence-detail-body"></div>
+          </section>
+        </div>
+        <footer class="sheet-foot">
+          <div class="foot-actions">
+            <button class="btn btn-quiet" id="evidence-export-md" type="button" data-i18n="导出 Markdown">
+              导出 Markdown
+            </button>
+            <button class="btn btn-quiet" id="evidence-export-json" type="button" data-i18n="导出 JSON">
+              导出 JSON
+            </button>
+            <button class="btn btn-primary" id="evidence-done" type="button" data-i18n="完成">完成</button>
           </div>
         </footer>
       </div>

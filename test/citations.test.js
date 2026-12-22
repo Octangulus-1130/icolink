@@ -24,8 +24,8 @@ test('A-408 引用解析：三种写法都能认，重复的只留一次', () =>
 
 test('A-408 引用解析：单行会归一成 from=to，无行号时 from=0', () => {
   const refs = parseCitations('a [M1:2] b [M2]');
-  assert.deepEqual(refs[0], { id: 'M1', from: 2, to: 2, raw: '[M1:2]' });
-  assert.deepEqual(refs[1], { id: 'M2', from: 0, to: 0, raw: '[M2]' });
+  assert.deepEqual(refs[0], { type: 'material', id: 'M1', from: 2, to: 2, raw: '[M1:2]' });
+  assert.deepEqual(refs[1], { type: 'material', id: 'M2', from: 0, to: 0, raw: '[M2]' });
 });
 
 test('A-408 引用校验：合法行号能摘出对应正文', () => {

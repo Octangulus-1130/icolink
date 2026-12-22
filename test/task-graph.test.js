@@ -404,7 +404,7 @@ test('O-207 复核：REQUEST_CHANGES 会带着意见重做一版', async () => {
             status: 'REQUEST_CHANGES',
             issues: [{ severity: 'high', description: '缺测试', suggestion: '补上' }],
           }
-        : { status: 'PASS', issues: [] };
+        : { status: 'PASS', issues: [], independenceOk: true };
     },
   });
   assert.equal(result.ok, true);
@@ -581,7 +581,7 @@ test('O-207 复核者拿到的是本次结果，不是空串', async () => {
     execute: async () => ({ ok: true, output: '这是要被审的正文' }),
     review: async (task, ctx) => {
       seen = ctx?.output;
-      return { status: 'PASS', issues: [] };
+      return { status: 'PASS', issues: [], independenceOk: true };
     },
   });
   assert.equal(seen, '这是要被审的正文', '复核发生在 complete 之前，输出必须显式传');
@@ -596,7 +596,9 @@ test('O-207 复核提示词优先用显式传入的结果', () => {
 });
 
 test('O-207 不把执行者本人选成复核者', () => {
-  assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }, { id: 'b' }], 'a'), 'b', '点名自己时换人');
+  // A-01：显式点名执行者本人时不通过独立性校验，返回空由调用方记 UNREVIEWED，
+  // 不再静默换成名单里的另一个人。
+  assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }, { id: 'b' }], 'a'), null, '点名自己直接失败');
   assert.equal(pickReviewer({}, [{ id: 'a' }, { id: 'b' }], 'a'), 'b');
   assert.equal(pickReviewer({ reviewer: 'a' }, [{ id: 'a' }], 'a'), null, '没有别人就明确返回空');
 });

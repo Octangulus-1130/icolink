@@ -1603,8 +1603,24 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
           send({ t: 'chunk', stepId: 's1', s: 'think', d: '先想一下。' });
         }, 40);
         const chunk = setTimeout(() => {
-          send({ t: 'chunk', stepId: 's1', d: '第一段输出。' });
+          send({ t: 'chunk', stepId: 's1', d: '第一段输出 [M1:1]。' });
         }, 220);
+        const cite = setTimeout(() => {
+          run.citations = [
+            {
+              type: 'material',
+              id: 'M1',
+              raw: '[M1:1]',
+              from: 1,
+              to: 1,
+              valid: true,
+              status: 'valid',
+              reason: '',
+              excerpt: '实时证据',
+            },
+          ];
+          send({ t: 'run', run: publicRun(run) });
+        }, 600);
         const end = setTimeout(() => {
           run.state = 'COMPLETED';
           run.outcome = 'ok';
@@ -1616,6 +1632,7 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
         return () => {
           clearTimeout(think);
           clearTimeout(chunk);
+          clearTimeout(cite);
           clearTimeout(end);
         };
       },
@@ -1682,6 +1699,18 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
     null,
     { timeout: 10_000 },
   );
+  // 引用校验尚未完成时 chip 标 unverified；run 快照带 citations 后原地刷新为 valid。
+  const liveChip = page.locator('#channels .channel .ch-output .cite-chip').first();
+  await liveChip.waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await liveChip.getAttribute('data-cite-status'), 'unverified');
+  await page.waitForFunction(
+    () => document.querySelector('#channels .channel .ch-output .cite-chip')?.dataset.citeStatus === 'valid',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await liveChip.getAttribute('class'), /is-valid/);
+  assert.match(await liveChip.getAttribute('title'), /有效/);
+  assert.equal(await liveChip.textContent(), '[M1:1]');
 
   // end 之后：停止收起，输入框已清空，卡片保留最终内容。
   await page.waitForFunction(() => document.querySelector('#stop-btn')?.hidden === true, null, {
@@ -1717,6 +1746,113 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   assert.equal(received?.prompt, '请把结论写出来', '请求体应带上输入框里的指令');
   assert.equal(received?.cwd, base, '请求体应带上工作目录');
 
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：实时汇总引用校验完成后 chip 从 unverified 刷新为 valid', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-livesyn-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, {
+    id: 'run_livesyn1',
+    prompt: '实时汇总引用',
+    synthesize: true,
+    state: 'RUNNING',
+    outcome: null,
+    endedAt: null,
+    citations: [],
+    steps: [
+      {
+        id: 's1',
+        taskId: 't1',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'RUNNING',
+        label: '输出',
+        attempt: 1,
+        output: '',
+      },
+    ],
+    synthesis: {
+      id: 'syn_live001',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'RUNNING',
+      outcome: null,
+      attempt: 1,
+      durationMs: null,
+      output: '',
+    },
+  });
+  let releaseCitations;
+  const citationGate = new Promise((resolve) => {
+    releaseCitations = resolve;
+  });
+  const core = minimalCore(dir, run);
+  core.store.subscribe = (id, send) => {
+    if (id !== run.id) return () => {};
+    let closed = false;
+    const chunk = setTimeout(() => {
+      if (!closed) send({ t: 'chunk', stepId: 'syn_live001', synthesis: true, d: '汇总结论 [M1:1]' });
+    }, 60);
+    citationGate.then(() => {
+      if (closed) return;
+      run.citations = [
+        {
+          type: 'material',
+          id: 'M1',
+          raw: '[M1:1]',
+          from: 1,
+          to: 1,
+          valid: true,
+          status: 'valid',
+          reason: '',
+          excerpt: '实时汇总结论证据',
+        },
+      ];
+      send({ t: 'run', run: publicRun(run) });
+    });
+    const guard = setTimeout(() => {
+      closed = true;
+    }, 5000);
+    return () => {
+      closed = true;
+      clearTimeout(chunk);
+      clearTimeout(guard);
+    };
+  };
+  const token = 'e2e-livesyn-0123456789abcd';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  const chip = page.locator('#synth-body .cite-chip').first();
+  await page.waitForFunction(
+    () => document.querySelector('#synth-body .cite-chip')?.dataset.citeStatus === 'unverified',
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(await chip.getAttribute('data-cite-status'), 'unverified');
+  releaseCitations();
+  await page.waitForFunction(
+    () => document.querySelector('#synth-body .cite-chip')?.dataset.citeStatus === 'valid',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await chip.getAttribute('class'), /is-valid/);
+  assert.match(await chip.getAttribute('title'), /有效/);
+  assert.equal(await chip.textContent(), '[M1:1]');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -1961,6 +2097,34 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     synthesize: true,
     createdAt: new Date(base).toISOString(),
     endedAt: new Date(base + 5_000).toISOString(),
+    materials: [
+      {
+        id: 'M1',
+        name: 'old-requirements.txt',
+        status: 'text',
+        path: 'old-requirements.txt',
+        sha256: 'a'.repeat(64),
+        textSha256: 'a'.repeat(64),
+        truncated: false,
+        textStatus: 'text',
+        mediaCategory: 'text',
+      },
+    ],
+    citations: [
+      {
+        type: 'material',
+        id: 'M1',
+        raw: '[M1:1]',
+        from: 1,
+        to: 1,
+        valid: true,
+        status: 'valid',
+        reason: '',
+        excerpt: '第一轮运行时专属证据',
+        sha256: 'a'.repeat(64),
+        path: 'old-requirements.txt',
+      },
+    ],
     steps: [
       {
         id: 's1',
@@ -1981,7 +2145,7 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
       outcome: null,
       attempt: 1,
       durationMs: 500,
-      output: '第一轮结论：方案 A。',
+      output: '第一轮结论：方案 A [M1:1]。',
     },
   });
   const run2 = makeMinimalRun(dir, {
@@ -2020,7 +2184,46 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     },
   });
   const runs = [run1];
+  run1.graph.tasks[0].artifacts = ['old-out.md'];
+  run2.graph.tasks[0].artifacts = ['new-out.md'];
   const core = minimalCore(dir, runs);
+  const artifactFixtures = {
+    run_first0001: [
+      {
+        artifactId: 'art_1111111111111111',
+        scope: 'output',
+        name: 'old-out.md',
+        path: path.join(dir, 'old-out.md'),
+        size: 4,
+        mediaType: 'text/markdown',
+        sha256: 'a'.repeat(64),
+        taskId: 't1',
+        sourceHarness: 'workbuddy',
+        runId: 'run_first0001',
+        versions: [],
+      },
+    ],
+    run_second002: [
+      {
+        artifactId: 'art_2222222222222222',
+        scope: 'output',
+        name: 'new-out.md',
+        path: path.join(dir, 'new-out.md'),
+        size: 4,
+        mediaType: 'text/markdown',
+        sha256: 'b'.repeat(64),
+        taskId: 't1',
+        sourceHarness: 'workbuddy',
+        runId: 'run_second002',
+        versions: [],
+      },
+    ],
+  };
+  core.artifacts = {
+    list: ({ runId } = {}) => artifactFixtures[runId] || [],
+    indexRun: async () => ({ artifacts: [], skipped: [] }),
+    stats: () => ({}),
+  };
   core.store.subscribe = (id, send) => {
     if (id !== run2.id) return () => {};
     const chunk = setTimeout(() => {
@@ -2088,7 +2291,6 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     null,
     { timeout: 5_000 },
   );
-
   // 第二轮：发送走 /turns 追加同一话题，而不是新起一条。
   await page.fill('#prompt', '第二轮追问：展开讲讲方案 A');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
@@ -2163,6 +2365,42 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     null,
     { timeout: 10_000 },
   );
+  // 当前运行的产物索引先加载一次，随后切到历史运行引用时不得串台。
+  await page.click('#evidence-btn');
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  await page.click('#evidence-tabs [data-evidence-tab="artifacts"]');
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('#evidence-list')?.textContent || '').includes('new-out.md') &&
+      (document.querySelector('#evidence-list')?.textContent || '').includes('sha256 bbbbbbbb'),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 历史回合的引用 chip 必须按该回合 runId 读取证据，不能拿当前运行上下文顶替。
+  await page.locator('#thread-history .turn-past .turn-answer summary').click();
+  const historyChip = page.locator('#thread-history .turn-past .cite-chip').first();
+  await historyChip.waitFor({ state: 'visible', timeout: 5_000 });
+  assert.equal(await historyChip.textContent(), '[M1:1]');
+  await historyChip.click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#evidence-sub').innerText(), /历史运行：run_first0001/);
+  assert.match(await page.locator('#evidence-list .material-row').innerText(), /old-requirements\.txt/);
+  assert.match(await page.locator('#evidence-detail').innerText(), /第一轮运行时专属证据/);
+  await page.click('#evidence-tabs [data-evidence-tab="artifacts"]');
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('#evidence-list')?.textContent || '').includes('old-out.md') &&
+      (document.querySelector('#evidence-list')?.textContent || '').includes('sha256 aaaaaaaa'),
+    null,
+    { timeout: 5_000 },
+  );
+  const historyArtifacts = await page.locator('#evidence-list').innerText();
+  assert.equal(historyArtifacts.includes('new-out.md'), false, '历史运行产物面板不得串入当前运行索引');
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
   // 新建会话清空舞台：历史区与「继续第 N 轮」提示都收起，下一次发送走新话题。
   await page.click('#new-btn');
   await page.waitForFunction(
@@ -7773,6 +8011,378 @@ test('UI 冒烟：质量弹窗列出规则原因与模型评审分数', async (t
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+function evidenceFixture(dir) {
+  const run = makeMinimalRun(dir, {
+    id: 'run_evd0001',
+    prompt: '证据与溯源测试',
+    synthesize: true,
+    materials: [
+      {
+        id: 'M1',
+        name: 'req.txt',
+        status: 'text',
+        path: 'docs/req.txt',
+        sha256: 'a'.repeat(64),
+        textSha256: 'a'.repeat(64),
+        truncated: false,
+        textStatus: 'text',
+        mediaCategory: 'text',
+      },
+    ],
+    sources: [
+      {
+        type: 'task',
+        id: 't1',
+        harnessId: 'workbuddy',
+        artifacts: ['docs/out.md'],
+        artifactCount: 1,
+        artifactsTruncated: false,
+        runId: 'run_evd0001',
+        status: 'COMPLETED',
+      },
+      {
+        type: 'external',
+        id: 'doc-1',
+        title: '外部规范',
+        url: 'https://example.test/spec',
+      },
+    ],
+    citations: [
+      {
+        type: 'material',
+        id: 'M1',
+        raw: '[M1:1-2]',
+        from: 1,
+        to: 2,
+        valid: true,
+        status: 'valid',
+        reason: '',
+        excerpt: '第一行 第二行要求',
+        sha256: 'a'.repeat(64),
+        path: 'docs/req.txt',
+      },
+      {
+        type: 'task',
+        id: 't1',
+        raw: '[t1]',
+        from: 0,
+        to: 0,
+        valid: true,
+        status: 'valid',
+        reason: '',
+        excerpt: '',
+      },
+      {
+        type: 'artifact',
+        id: 'docs/out.md',
+        raw: '[artifact:docs/out.md]',
+        from: 0,
+        to: 0,
+        valid: true,
+        status: 'valid',
+        reason: '',
+        excerpt: '',
+      },
+      {
+        type: 'material',
+        id: 'M9',
+        raw: '[M9]',
+        from: 1,
+        to: 1,
+        valid: false,
+        status: 'invalid',
+        reason: '没有这个材料编号',
+        excerpt: '',
+      },
+      {
+        type: 'external',
+        id: 'doc-1',
+        raw: '[external:doc-1]',
+        from: 0,
+        to: 0,
+        valid: false,
+        status: 'unverified',
+        reason: '外部来源尚无可验证闭环',
+        path: 'https://example.test/spec',
+      },
+    ],
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '写报告',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: ['docs/out.md'],
+          provenance: {
+            runId: 'run_evd0001',
+            harnessId: 'workbuddy',
+            tracked: true,
+            startedAt: '2026-12-10T06:00:01.000Z',
+            endedAt: '2026-12-10T06:00:05.000Z',
+            artifactCount: 1,
+            artifactsTruncated: false,
+            artifacts: [{ path: 'docs/out.md', by: 'workbuddy', at: '2026-12-10T06:00:05.000Z' }],
+          },
+          reviews: [
+            {
+              revision: 1,
+              status: 'PASS',
+              executorId: 'workbuddy',
+              reviewerId: 'dsh',
+              reviewerHarnessId: 'dsh',
+              policy: 'different-harness',
+              independenceOk: true,
+              criteria: [{ name: '正确性', status: 'PASS', reason: '符合要求' }],
+              issues: [],
+              unverified: [],
+              summary: '复核通过',
+              at: '2026-12-10T06:00:06.000Z',
+            },
+          ],
+        },
+        {
+          id: 't2',
+          title: '旧任务',
+          status: 'FAILED',
+          assignedHarness: 'dsh',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+          error: '命令失败',
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: true,
+      progress: {},
+    },
+    artifacts: [{ path: 'docs/out.md', taskId: 't1', harnessId: 'workbuddy', shared: false, claimedBy: '' }],
+    quality: {
+      verdict: 'attention',
+      summary: '需要留意的小问题',
+      reasons: ['有一个小问题'],
+    },
+    synthesis: {
+      id: 'syn_evd001',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'COMPLETED',
+      outcome: 'ok',
+      attempt: 1,
+      durationMs: 500,
+      output:
+        '结论：需求要求二次验证 [M1:1-2] 并完成任务 [t1]。\n产出见 [artifact:docs/out.md]。\n编造引用 [M9]。\n外部参考 [external:doc-1]。',
+    },
+  });
+  const indexedArtifact = {
+    artifactId: 'art_0123456789abcdef',
+    scope: 'output',
+    name: 'out.md',
+    path: path.join(dir, 'docs', 'out.md'),
+    size: fs.statSync(path.join(dir, 'docs', 'out.md')).size,
+    mediaType: 'text/markdown',
+    sha256: 'b'.repeat(64),
+    taskId: 't1',
+    sourceHarness: 'workbuddy',
+    runId: 'run_evd0001',
+    createdAt: '2026-12-10T06:00:05.000Z',
+    updatedAt: '2026-12-10T06:00:05.000Z',
+    versions: [],
+  };
+  const core = minimalCore(dir, run, {
+    artifacts: {
+      list: ({ runId } = {}) => (!runId || runId === run.id ? [indexedArtifact] : []),
+      indexRun: async () => ({ artifacts: [indexedArtifact], skipped: [] }),
+    },
+  });
+  return { core };
+}
+
+test('UI 冒烟：证据与溯源面板显示引用/任务复核/材料/外部来源，并可导出溯源报告', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-evidence-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs', 'req.txt'), '第一行\n第二行要求');
+  fs.writeFileSync(path.join(dir, 'docs', 'out.md'), '# 结果\n');
+  const { core } = evidenceFixture(dir);
+  const token = 'e2e-evidence-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const reportRequests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/provenance.')) reportRequests.push(request.url());
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#evidence-btn:not([hidden])', { timeout: 10_000 });
+  await page.waitForSelector('#synth-body .cite-chip', { timeout: 10_000 });
+
+  // 最终结论下方有证据摘要，无效/未验证一眼可见。
+  const summaryText = await page.locator('#synth-evidence').innerText();
+  assert.match(summaryText, /3 有效/);
+  assert.match(summaryText, /1 无效/);
+  assert.match(summaryText, /1 未验证/);
+  assert.match(summaryText, /质量：需要留意/);
+  assert.match(summaryText, /复核/);
+  const chips = await page
+    .locator('#synth-body .cite-chip')
+    .evaluateAll((nodes) =>
+      nodes.map((node) => ({ text: node.textContent, status: node.dataset.citeStatus })),
+    );
+  assert.deepEqual(
+    chips.map((item) => `${item.text}=${item.status}`),
+    [
+      '[M1:1-2]=valid',
+      '[t1]=valid',
+      '[artifact:docs/out.md]=valid',
+      '[M9]=invalid',
+      '[external:doc-1]=unverified',
+    ],
+  );
+
+  // 点击有效材料引用：打开材料面板并读到正文。
+  await page.locator('#synth-body .cite-chip').filter({ hasText: '[M1:1-2]' }).click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#evidence-note').innerText(), /引用 \[M1:1-2\]：有效/);
+  assert.equal(
+    await page.locator('#evidence-tabs [data-evidence-tab="materials"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  await page.locator('#evidence-list .material-row').first().click();
+  await page.waitForSelector('#evidence-detail .evidence-material-text', { timeout: 5_000 });
+  assert.match(await page.locator('#evidence-detail').innerText(), /第二行要求/);
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 点击任务引用：任务面板显示 provenance 与复核；旧任务标 UNREVIEWED。
+  await page.locator('#synth-body .cite-chip').filter({ hasText: '[t1]' }).click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#evidence-tabs [data-evidence-tab="tasks"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  const taskText = await page.locator('#evidence-list').innerText();
+  assert.match(taskText, /PASS/);
+  assert.match(taskText, /different-harness/);
+  assert.match(taskText, /已确认/);
+  assert.match(taskText, /UNREVIEWED/);
+  assert.equal(await page.locator('#evidence-list .task-row.is-unreviewed').count(), 1);
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 点击外部来源引用：外部来源面板明确标未验证，链接只走 http/https。
+  await page.locator('#synth-body .cite-chip').filter({ hasText: '[external:doc-1]' }).click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#evidence-tabs [data-evidence-tab="external"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  const externalText = await page.locator('#evidence-list').innerText();
+  assert.match(externalText, /外部规范/);
+  assert.match(externalText, /未验证/);
+  assert.equal(
+    await page.locator('#evidence-list .external-row a.ev-link').getAttribute('href'),
+    'https://example.test/spec',
+  );
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 点击产物引用：产物面板打开，并合并索引里的 sha256/大小等元数据。
+  await page.locator('#synth-body .cite-chip').filter({ hasText: '[artifact:docs/out.md]' }).click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#evidence-tabs [data-evidence-tab="artifacts"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  await page.waitForFunction(
+    () => (document.querySelector('#evidence-list')?.textContent || '').includes('sha256 bbbbbbbb'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#evidence-list').innerText(), /docs\/out\.md/);
+  await page.locator('#evidence-list .artifact-row').first().click();
+  const artifactDetail = await page.locator('#evidence-detail').innerText();
+  assert.match(artifactDetail, /docs\/out\.md/);
+  assert.match(artifactDetail, /sha256/);
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 点击无效引用：状态与原因明确标出，不冒充有效材料。
+  await page.locator('#synth-body .cite-chip').filter({ hasText: '[M9]' }).click();
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  const invalidNote = await page.locator('#evidence-note').innerText();
+  assert.match(invalidNote, /\[M9\]：无效/);
+  assert.match(invalidNote, /没有这个材料编号/);
+  assert.equal(
+    await page.locator('#evidence-note').evaluate((node) => node.classList.contains('is-error')),
+    true,
+  );
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 顶部证据按钮：引用列表与质量页签，随后导出 Markdown / JSON 溯源报告。
+  await page.click('#evidence-btn');
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#evidence-list .citation-row').count(), 5);
+  const citationsText = await page.locator('#evidence-list').innerText();
+  assert.match(citationsText, /无效/);
+  assert.match(citationsText, /未验证/);
+  await page.click('#evidence-tabs [data-evidence-tab="quality"]');
+  const qualityText = await page.locator('#evidence-list').innerText();
+  assert.match(qualityText, /需要留意的小问题/);
+  assert.match(qualityText, /复核概览/);
+  assert.match(qualityText, /1 未复核/);
+
+  const mdDownload = page.waitForEvent('download');
+  await page.click('#evidence-export-md');
+  assert.equal((await mdDownload).suggestedFilename(), 'provenance-run_evd0001.md');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast')].some((node) => node.textContent.includes('溯源报告已导出')),
+    null,
+    { timeout: 5_000 },
+  );
+  const jsonDownload = page.waitForEvent('download');
+  await page.click('#evidence-export-json');
+  assert.equal((await jsonDownload).suggestedFilename(), 'provenance-run_evd0001.json');
+  assert.ok(reportRequests.some((url) => url.endsWith('/provenance.md')));
+  assert.ok(reportRequests.some((url) => url.endsWith('/provenance.json')));
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+
+  // 导出对话框提供结构化溯源报告选项（Markdown + JSON）。
+  await page.click('#run-more-btn');
+  await page.click('#export-btn');
+  await page.waitForSelector('#export-dialog[open]', { timeout: 5_000 });
+  const labels = await page.locator('#export-includes label').allInnerTexts();
+  assert.ok(
+    labels.some((text) => text.includes('溯源报告（Markdown + JSON）')),
+    labels.join('|'),
+  );
+  assert.equal(await page.locator('#export-includes input[value="provenance"]').isChecked(), true);
+  await page.click('#export-cancel');
+  await page.waitForFunction(() => !document.querySelector('#export-dialog')?.open);
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
 test('UI 冒烟：恢复条确认后继续运行，在途禁用并在成功后打开恢复的运行', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c09rc-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -9757,5 +10367,256 @@ test('UI 冒烟：扫描命中的 Harness 直接锁定为可用，不要求确�
     false,
     '已找到安装时不开放手选安装目录',
   );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+/** 折叠侧栏的可见状态：文字是否露出来、图标是否越界、macOS 留白是否还在。 */
+async function collapsedSidebarSnapshot(page) {
+  return page.evaluate(() => {
+    const sidebar = document.getElementById('sidebar');
+    const sr = sidebar.getBoundingClientRect();
+    const visibleText = [];
+    const walker = document.createTreeWalker(sidebar, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      const text = node.nodeValue.trim();
+      const el = node.parentElement;
+      if (!text || !el) continue;
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      if (style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0) {
+        visibleText.push(text);
+      }
+    }
+    const controls = [...sidebar.querySelectorAll('.brand-mark, .brand .icon-btn, .nav-item')].map((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return {
+        hidden: style.display === 'none' || rect.width === 0 || rect.height === 0,
+        left: rect.left,
+        right: rect.right,
+        width: rect.width,
+      };
+    });
+    const navItems = [...sidebar.querySelectorAll('.nav-item')].map((item) => ({
+      labelDisplay: getComputedStyle(item.querySelector('span')).display,
+      iconVisible: (item.querySelector('.ico')?.getBoundingClientRect().width || 0) > 0,
+      width: Math.round(item.getBoundingClientRect().width),
+      height: Math.round(item.getBoundingClientRect().height),
+    }));
+    const body = document.body;
+    const hadMac = body.classList.contains('is-mac');
+    const hadFullscreen = body.classList.contains('is-fullscreen');
+    body.classList.add('is-mac');
+    const brand = document.querySelector('.brand');
+    const toolbar = document.querySelector('.toolbar');
+    const macPaddingTop = getComputedStyle(brand).paddingTop;
+    const macToolbarLeft = getComputedStyle(toolbar).paddingLeft;
+    body.classList.add('is-fullscreen');
+    const macFullscreenPaddingTop = getComputedStyle(brand).paddingTop;
+    const macFullscreenToolbarLeft = getComputedStyle(toolbar).paddingLeft;
+    if (!hadFullscreen) body.classList.remove('is-fullscreen');
+    if (!hadMac) body.classList.remove('is-mac');
+    return {
+      collapsed: document.querySelector('.window').classList.contains('is-sidebar-collapsed'),
+      width: Math.round(sr.width),
+      scrollWidth: sidebar.scrollWidth,
+      clientWidth: sidebar.clientWidth,
+      visibleText,
+      innerText: sidebar.innerText.trim(),
+      bodyDisplay: getComputedStyle(document.getElementById('side-sessions')).display,
+      setupVisible: (() => {
+        const el = document.getElementById('session-setup');
+        const rect = el.getBoundingClientRect();
+        return getComputedStyle(el).display !== 'none' && rect.width > 0 && rect.height > 0;
+      })(),
+      navItems,
+      controls,
+      overflow: controls.filter((c) => !c.hidden && (c.left < sr.left - 0.5 || c.right > sr.right + 0.5)),
+      macPaddingTop,
+      macToolbarLeft,
+      macFullscreenPaddingTop,
+      macFullscreenToolbarLeft,
+    };
+  });
+}
+
+test('UI 冒烟：侧栏折叠成窄条只保留图标，文字标签隐藏且不溢出', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-fold-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-fold-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#hide-sidebar', { timeout: 10_000 });
+  const expanded = await collapsedSidebarSnapshot(page);
+  assert.equal(expanded.collapsed, false);
+  assert.ok(expanded.width > 200, `展开态侧栏应保持原宽度：${expanded.width}`);
+  assert.ok(expanded.innerText.includes('会话配置'), '展开态应显示会话配置');
+  assert.ok(expanded.innerText.includes('会话') && expanded.innerText.includes('触发器'));
+  assert.equal(expanded.bodyDisplay, 'flex');
+  assert.equal(expanded.setupVisible, true);
+
+  await page.click('#hide-sidebar');
+  await page.waitForFunction(() =>
+    document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),
+  );
+  await page.waitForTimeout(320);
+  const collapsed = await collapsedSidebarSnapshot(page);
+  assert.equal(collapsed.collapsed, true);
+  assert.ok(collapsed.width <= 48, `折叠态应是 48px 窄条：${collapsed.width}`);
+  assert.deepEqual(
+    collapsed.visibleText,
+    [],
+    `折叠态不应露出任何文字标签：${collapsed.visibleText.join(' / ')}`,
+  );
+  assert.equal(collapsed.innerText, '', '折叠态 side bar 可见文本应为空');
+  assert.equal(collapsed.bodyDisplay, 'none', '配置与历史正文整块不参与布局');
+  assert.equal(collapsed.setupVisible, false, '会话配置抬头（含转圈箭头）不应留在窄条里');
+  assert.equal(collapsed.navItems.length, 3, '三个目的地图标仍应保留');
+  for (const item of collapsed.navItems) {
+    assert.equal(item.labelDisplay, 'none', '导航文字标签应隐藏');
+    assert.equal(item.iconVisible, true, '导航图标应可见');
+    assert.ok(item.width <= 48 && item.height <= 48, `导航按钮不应撑破窄条：${JSON.stringify(item)}`);
+  }
+  assert.ok(
+    collapsed.controls.some((c) => !c.hidden && c.width >= 28),
+    '品牌/折叠把手图标列仍应可见',
+  );
+  assert.deepEqual(
+    collapsed.overflow,
+    [],
+    `窄条内可见控件不应横向越界：${JSON.stringify(collapsed.overflow)}`,
+  );
+  assert.ok(collapsed.scrollWidth <= collapsed.clientWidth + 1, '折叠侧栏不应出现横向滚动/溢出');
+  // macOS 折叠留白与全屏收回不能被这次改动破坏。
+  assert.equal(collapsed.macPaddingTop, '54px');
+  assert.equal(collapsed.macToolbarLeft, '84px');
+  assert.equal(collapsed.macFullscreenPaddingTop, '16px');
+  assert.equal(collapsed.macFullscreenToolbarLeft, '16px');
+
+  await page.click('#hide-sidebar');
+  await page.waitForFunction(
+    () => !document.querySelector('.window')?.classList.contains('is-sidebar-collapsed'),
+  );
+  await page.waitForTimeout(320);
+  const reopened = await collapsedSidebarSnapshot(page);
+  assert.equal(reopened.collapsed, false);
+  assert.ok(reopened.width > 200, '再次点击应恢复展开宽度');
+  assert.ok(reopened.innerText.includes('会话配置'), '展开态设置抬头应重新出现');
+  assert.ok(reopened.innerText.includes('触发器'), '展开态导航文字应重新出现');
+  assert.equal(reopened.navItems[0].labelDisplay !== 'none', true, '展开态导航标签恢复显示');
+  assert.equal(reopened.bodyDisplay, 'flex', '展开态侧栏正文恢复显示');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：黑板标题与入口徽标按去重参与者计数，不按黑板条目数', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-people-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = Date.parse('2026-12-10T08:00:00.000Z');
+  const step = (id, taskId, harnessId, round) => ({
+    id,
+    taskId,
+    harnessId,
+    state: 'COMPLETED',
+    label: `第 ${round} 轮`,
+    attempt: 1,
+    round,
+    durationMs: 100,
+    output: 'ok',
+  });
+  const run = makeMinimalRun(dir, {
+    id: 'run_people01',
+    prompt: '黑板人数口径',
+    mode: 'roundtable',
+    harnessIds: ['workbuddy', 'dsh'],
+    state: 'COMPLETED',
+    rounds: 2,
+    synthesize: true,
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 30_000).toISOString(),
+    steps: [
+      step('s1', 't1', 'workbuddy', 1),
+      step('s2', 't2', 'dsh', 1),
+      step('s3', 't3', 'workbuddy', 2),
+      step('s4', 't4', 'dsh', 2),
+    ],
+    synthesis: {
+      id: 'syn1',
+      harnessId: 'workbuddy',
+      name: 'WorkBuddy',
+      state: 'COMPLETED',
+      output: '汇总',
+    },
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-people-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const boardEntry = (stepId, harnessId, name, round, extra = {}) => ({
+    stepId,
+    harnessId,
+    name,
+    role: 'member',
+    round,
+    status: 'ok',
+    excerpt: `${name} 第 ${round} 轮`,
+    ...extra,
+  });
+  await page.route('**/api/runs/run_people01/board', (route) =>
+    route.fulfill({
+      status: 200,
+      json: {
+        board: {
+          dir,
+          entries: [
+            boardEntry('s1', 'workbuddy', 'WorkBuddy', 1),
+            boardEntry('s2', 'dsh', 'DeepSeek Harness', 1),
+            boardEntry('s3', 'workbuddy', 'WorkBuddy', 2),
+            boardEntry('s4', 'dsh', 'DeepSeek Harness', 2),
+            boardEntry('syn1', 'workbuddy', 'WorkBuddy', 1, { role: 'synthesis', label: '汇总' }),
+          ],
+        },
+      },
+    }),
+  );
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#board-btn:not([hidden])', { timeout: 10_000 });
+  assert.equal(await page.locator('#board-count').innerText(), '2', '工具栏徽标应与参与者数一致');
+  assert.match(await page.locator('#run-subtitle').innerText(), /2 个参与者/, '抬头人数应一致');
+  await page.click('#board-btn');
+  await page.waitForSelector('#board-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(() => /个参与者/.test(document.getElementById('board-sub')?.textContent || ''));
+  assert.equal(await page.locator('#board-sub').innerText(), '2 个参与者 · 已归档');
+  assert.equal(await page.locator('#board-body .board-card').count(), 5, '黑板卡片仍应展示全部条目');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#board-dialog')?.open);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

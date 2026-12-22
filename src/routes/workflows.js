@@ -13,6 +13,7 @@ import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { knownHarnessIds, launchWorkflow, previewWorkflowRun } from '../workflows/launch.js';
 import { normalizeTemplate } from '../workflows/schema.js';
+import { publicRun } from '../store/public-shape.js';
 
 const WORKFLOW_PATH = /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/copy|\/export|\/run)?$/;
 
@@ -153,6 +154,6 @@ async function runWorkflow(core, req, res, template) {
   const body = await readJsonBody(req);
   // 校验与启动走 launchWorkflow：触发器用的是同一个入口，两边不会分叉。
   const { run } = await launchWorkflow(core, template, body);
-  sendJson(res, 201, { run });
+  sendJson(res, 201, { run: publicRun(run) });
   return true;
 }

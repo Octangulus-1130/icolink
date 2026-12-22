@@ -207,7 +207,7 @@ export class ArtifactRegistry {
   /** 删除某个运行的全部产物索引记录（只删元数据，不删用户工作区里的文件）。 */
   removeByRun(runId) {
     const id = String(runId || '');
-    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(id)) return 0;
+    if (!/^run_[A-Za-z0-9_-]{4,40}$/.test(id)) return 0;
     this.#ensureLoaded();
     if (this.#blocked) return 0;
     const gone = [];

@@ -25,9 +25,12 @@ const PER_FILE_LIMIT = 2_000_000;
 const FLUSH_MS = 180;
 const RENDER_MS = 500;
 const KEEP_RUNS = 20;
-const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,60}$/;
+const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,40}$/;
 // index.json 只是索引：正常只有几 KB，给到 1 MB 已经非常宽松。
 const INDEX_LIMIT = 1_000_000;
+// 与 store 的 sanitize（harnessId.slice(0, 40)）同口径：黑板快照里的 harnessId
+// 只认有长度上限的字符串，避免旧索引或调用方把对象/超长串原样带进接口。
+const HARNESS_ID_LIMIT = 40;
 // POSIX 上让 open 直接拒绝跟随链接；Windows 没有这个语义，取到 0 就退回
 // 「先 lstat 再 open」——窗口更窄，但不宣称已经消除。
 const NO_FOLLOW = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
@@ -59,6 +62,11 @@ function safeName(value, fallback = 'agent') {
 function tail(text, limit) {
   const value = String(text || '');
   return value.length > limit ? value.slice(-limit) : value;
+}
+
+/** harnessId 归一：只接受字符串，脱敏、去首尾空白并截到与运行记录一致的上限。 */
+function safeHarnessId(value) {
+  return typeof value === 'string' ? redact(value).trim().slice(0, HARNESS_ID_LIMIT) : '';
 }
 
 /**
@@ -407,7 +415,7 @@ export class Board {
       ? meta.participants
           .map((item) => (typeof item === 'string' ? { name: item } : item || {}))
           .map((item) => ({
-            harnessId: String(item.harnessId ?? item.id ?? ''),
+            harnessId: safeHarnessId(item.harnessId ?? item.id ?? ''),
             name: redact(String(item.name || item.harnessId || item.id || '')),
           }))
           .filter((item) => item.name)
@@ -457,7 +465,7 @@ export class Board {
     }
     const entry = {
       stepId: step.id,
-      harnessId: step.harnessId || '',
+      harnessId: safeHarnessId(step.harnessId),
       name,
       role: step.role || 'member',
       round: Number(step.round) || 1,
@@ -635,7 +643,7 @@ export class Board {
     // 按 harness 排除自己，不能按 step：圆桌第 2 轮、主管派的多个子任务，都会
     // 给同一个 harness 生成新的 step。按 step 比会把「你」列进「同时参与的还有」。
     // 拿不到 harnessId 时才退回比 step，至少不会把所有人当同伴。
-    const selfId = String(step.harnessId || '');
+    const selfId = safeHarnessId(step.harnessId);
     const peers =
       selfId && Array.isArray(state.participants)
         ? state.participants.filter((item) => item.harnessId !== selfId).map((item) => item.name)
@@ -664,26 +672,35 @@ export class Board {
         const index = JSON.parse(readFileSync(indexPath, 'utf8'));
         // 磁盘上可能是旧版本写的黑板，那时还没有在写入侧脱敏。
         // 读取侧统一再抹一遍，不能假设历史数据是干净的。
-        const entries = (index.entries || []).map((entry) => {
-          const read = readTail(realDir, entry.file, limitPerEntry);
-          return {
-            ...entry,
-            name: redact(entry.name || ''),
-            label: redact(entry.label || ''),
-            excerpt: redact(read.text),
-            // 文件被换成链接 / 不是普通文件时，这里给出明确原因；
-            // 面板据此显示「这个文件不可信」，而不是当成没有输出。
-            problem: read.problem,
-          };
-        });
+        const entries = (Array.isArray(index.entries) ? index.entries : [])
+          .map((entry) => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
+            const read = readTail(realDir, entry.file, limitPerEntry);
+            return {
+              stepId: redact(String(entry.stepId || '')).slice(0, 80),
+              harnessId: safeHarnessId(entry.harnessId),
+              name: redact(String(entry.name || '')).slice(0, 120),
+              label: redact(String(entry.label || '')).slice(0, 120),
+              role: redact(String(entry.role || '')).slice(0, 40),
+              round: Number.isFinite(Number(entry.round)) ? Number(entry.round) : 0,
+              status: redact(String(entry.status || '')).slice(0, 40),
+              chars: Number.isFinite(Number(entry.chars)) ? Math.max(0, Number(entry.chars)) : 0,
+              file: redact(String(entry.file || '')).slice(0, 200),
+              excerpt: redact(read.text).slice(0, limitPerEntry),
+              // 文件被换成链接 / 不是普通文件时，这里给出明确原因；
+              // 面板据此显示「这个文件不可信」，而不是当成没有输出。
+              problem: read.problem,
+            };
+          })
+          .filter(Boolean);
         const boardText = readTail(realDir, 'board.md', 20000);
         return {
-          runId,
-          dir: realDir,
-          createdAt: index.createdAt,
-          prompt: redact(index.prompt || ''),
+          runId: redact(String(runId || '')).slice(0, 80),
+          dir: redact(String(realDir || '')).slice(0, 400),
+          createdAt: redact(String(index.createdAt || '')).slice(0, 40),
+          prompt: redact(String(index.prompt || '')).slice(0, 4000),
           entries,
-          text: redact(boardText.text),
+          text: redact(boardText.text).slice(0, 20000),
         };
       } catch {
         return null;
@@ -693,22 +710,23 @@ export class Board {
       const read = this.#readEntryText(state, entry, limitPerEntry);
       return {
         stepId: entry.stepId,
-        name: entry.name,
-        label: entry.label,
-        role: entry.role,
+        harnessId: safeHarnessId(entry.harnessId),
+        name: redact(String(entry.name || '')).slice(0, 120),
+        label: redact(String(entry.label || '')).slice(0, 120),
+        role: redact(String(entry.role || '')).slice(0, 40),
         round: entry.round,
         status: entry.status,
         chars: entry.chars,
-        file: entry.file,
-        excerpt: read.text,
+        file: redact(String(entry.file || '')).slice(0, 200),
+        excerpt: redact(read.text).slice(0, limitPerEntry),
         problem: read.problem,
       };
     });
     return {
       runId,
-      dir: state.dir,
+      dir: redact(String(state.dir || '')).slice(0, 400),
       createdAt: state.createdAt,
-      prompt: state.meta.prompt,
+      prompt: redact(String(state.meta?.prompt || '')).slice(0, 4000),
       entries,
     };
   }

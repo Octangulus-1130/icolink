@@ -63,8 +63,19 @@ function scrubPartValue(value, depth = 0) {
   }
   if (value && typeof value === 'object') {
     const out = {};
-    for (const [key, item] of Object.entries(value).slice(0, 12)) {
-      out[String(key).slice(0, 24)] = scrubPartValue(item, depth + 1);
+    let count = 0;
+    for (const [key, item] of Object.entries(value)) {
+      if (count >= 12) break;
+      const name = String(key).slice(0, 24);
+      if (name === '__proto__' || name === 'constructor' || name === 'prototype') continue;
+      // defineProperty 防止原型 setter。
+      Object.defineProperty(out, name, {
+        value: scrubPartValue(item, depth + 1),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      count += 1;
     }
     return out;
   }

@@ -8,17 +8,60 @@
 import { HttpError } from '../security.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
+import { redact } from '../util.js';
+import { redactBoundedText, redactValue } from '../redact-value.js';
+import { publicRun } from '../store/public-shape.js';
+
+const safeText = (value, max) => redactBoundedText(value, max);
+const safeIds = (value, max = 12) =>
+  Array.isArray(value)
+    ? value
+        .filter((id) => typeof id === 'string')
+        .slice(0, max)
+        .map((id) => redact(id).slice(0, 40))
+    : [];
+
+function safeCounts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const key of ['reuse', 'pending', 'interrupted', 'failed', 'blocked']) {
+    if (key in raw) out[key] = Number.isFinite(Number(raw[key])) ? Math.max(0, Number(raw[key])) : 0;
+  }
+  return out;
+}
+
+/** GET /api/recovery 的条目投影：字段固定，全部脱敏限长，不展开任意字段。 */
+function publicRecoveryEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const counts = safeCounts(entry.counts);
+  return {
+    runId: safeText(entry.runId, 40),
+    prompt: safeText(entry.prompt, 400),
+    cwd: safeText(entry.cwd, 400),
+    projectId: safeText(entry.projectId, 30),
+    updatedAt: safeText(entry.updatedAt, 40),
+    action: ['auto', 'manual', 'nothing'].includes(entry.action) ? entry.action : 'manual',
+    reason: safeText(entry.reason, 300),
+    ...(counts ? { counts } : {}),
+    blockedTasks: safeIds(entry.blockedTasks),
+    needsConfirmation: entry.needsConfirmation === true,
+  };
+}
 
 export function createRecoveryRoutes({ core }) {
   return async function handleRecovery(req, res, { pathname, method }) {
     // 默认只读：给出「哪些运行被打断了、能不能自动续」。真正的恢复要显式
     // 调用 POST —— 一个巡检请求不该在后台悄悄启动一队 CLI。
     if (pathname === '/api/recovery' && method === 'GET') {
+      const entries = (core.recovery ? core.recovery.scan() : [])
+        .slice(0, 50)
+        .map(publicRecoveryEntry)
+        .filter(Boolean);
       sendJson(res, 200, {
-        entries: core.recovery ? core.recovery.scan() : [],
+        entries,
         // 检查点写失败时恢复能力已经降级，但列表看起来一切正常：
         // 把这个信号带出来，界面/CLI 才有得解释。
-        degraded: core.checkpoints?.degraded || '',
+        degraded: redact(String(core.checkpoints?.degraded || '')).slice(0, 300),
       });
       return true;
     }
@@ -35,17 +78,17 @@ export function createRecoveryRoutes({ core }) {
         if (result.needsConfirmation) {
           // 409 而不是 400：请求本身合法，只是需要用户先确认「重跑可能重复写文件」。
           sendJson(res, 409, {
-            error: result.error,
+            error: safeText(result.error, 300),
             code: 'recovery_needs_confirmation',
-            plan: result.plan,
+            plan: redactValue(result.plan),
           });
           return true;
         }
         if (result.nothing) {
-          sendJson(res, 200, { nothing: true, reason: result.plan.reason });
+          sendJson(res, 200, { nothing: true, reason: safeText(result.plan?.reason, 300) });
           return true;
         }
-        sendJson(res, 201, { run: result.run, plan: result.plan });
+        sendJson(res, 201, { run: publicRun(result.run), plan: redactValue(result.plan) });
         return true;
       }
       if (method === 'DELETE') {

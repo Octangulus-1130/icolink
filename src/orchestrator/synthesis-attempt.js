@@ -12,7 +12,7 @@
    注意：run 对象在排队前后会变（用户可能取消、状态可能从 RETRYING 回到
    RUNNING），所以每次都要重新取，不能提前缓存。 */
 
-import { boardStatusOf, STATES } from '../status.js';
+import { boardStatusOf, isTerminal, STATES } from '../status.js';
 import { isAbortError } from './concurrency.js';
 import { classifyFailure } from '../task-graph/errors.js';
 import { fitPromptForArgv, stepTimeoutMs, synthPrompt } from './prompts.js';
@@ -137,8 +137,24 @@ export function createSynthesisAttempt(deps) {
         },
         onTool: (info) => store.recordToolCall(runId, synthesis.id, info),
       });
-      board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
       recordUsage(runId, result.usage);
+      // 取消/终态代次守卫：execute 或引用校验期间运行被取消/进入终态时，
+      // 迟到的 COMPLETED 结果不能覆盖取消备注，也不能把 synthesis 记成完成。
+      // 真正取消与其它终态（超时/失败等）必须区分，不能一律记成用户取消。
+      const stopStopped = () => {
+        const latest = store.get(runId);
+        const userCancelled = !latest || latest.cancelled === true || latest.state === STATES.CANCELLED;
+        const state = userCancelled ? STATES.CANCELLED : latest.state;
+        const reason = userCancelled ? 'cancelled_by_user' : latest.reason || 'run_terminal';
+        const error = userCancelled ? '已取消' : latest.note || '运行已结束';
+        board?.markStatus(runId, synthesis.id, boardStatusOf(state, reason));
+        store.updateSynthesis(runId, { state, reason, error, endedAt: nowIso() });
+        return { state, reason, error };
+      };
+      const afterExecute = store.get(runId);
+      if (!afterExecute || afterExecute.cancelled || isTerminal(afterExecute.state)) {
+        return stopStopped();
+      }
       // 失败分类必须在**这一步**算：`executeHarness` 的返回值里没有 failure，
       // 只把 result.failure 传下去永远是 null。汇总没有单独的 stderrText，
       // 只能靠 error 与 output 两项，粒度比单步粗，但比空着强。
@@ -150,6 +166,18 @@ export function createSynthesisAttempt(deps) {
               output: result.output,
               status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
             });
+      // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
+      // ——静默丢弃会让「结论可追溯」变成一句空话。引用校验可能读文件/算哈希，
+      // 完成后再检查一次取消/终态，取消期间不得写 synthesis 或 note。
+      let resolved = null;
+      if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
+        resolved = await citationsFor(runId, result.output);
+      }
+      const afterCitations = store.get(runId);
+      if (!afterCitations || afterCitations.cancelled || isTerminal(afterCitations.state)) {
+        return stopStopped();
+      }
+      board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
       store.updateSynthesis(runId, {
         state: result.state,
         exitCode: result.exitCode,
@@ -166,17 +194,16 @@ export function createSynthesisAttempt(deps) {
         failure: synthesisFailure,
         endedAt: nowIso(),
       });
-      // A-408：结论里对材料的引用要能定位到具体行。无效引用也记下来并附原因
-      // ——静默丢弃会让「结论可追溯」变成一句空话。
-      if (result.state === STATES.COMPLETED && String(result.output || '').trim()) {
-        const resolved = citationsFor(runId, result.output);
+      if (resolved) {
         const citable = materials(runId).filter((item) => item.text);
         const policy = settings.citationPolicy || 'warn';
         const hasValid = resolved.some((item) => item.valid);
         if (citable.length && !hasValid && policy !== 'off') {
           if (policy === 'strict' && !citationRetry) {
             // 严格模式：再跑一次并把要求写在提示词最后；**只重试一次**，
-            // 不因为引用来回烧 token。
+            // 不因为引用来回烧 token。重试前清掉本轮引用，避免第一轮无效
+            // 引用在重试失败/无引用时残留下来冒充最终结论的证据。
+            store.updateRun(runId, { citations: null });
             return attempt({
               runId,
               author,
@@ -187,12 +214,15 @@ export function createSynthesisAttempt(deps) {
               citationRetry: true,
             });
           }
-          store.updateRun(runId, {
-            note:
-              policy === 'strict'
-                ? '严格引用模式下，结论仍未引用输入材料'
-                : '本次结论没有引用输入材料（设置里可改为严格模式）',
-          });
+          const latestBeforeNote = store.get(runId);
+          if (latestBeforeNote && !latestBeforeNote.cancelled && !isTerminal(latestBeforeNote.state)) {
+            store.updateRun(runId, {
+              note:
+                policy === 'strict'
+                  ? '严格引用模式下，结论仍未引用输入材料'
+                  : '本次结论没有引用输入材料（设置里可改为严格模式）',
+            });
+          }
         }
       }
       return result;

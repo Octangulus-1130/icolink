@@ -22,6 +22,7 @@ export function createExportController(ctx) {
 
 const EXPORT_ITEMS = [
   ['report', 'Markdown 报告'],
+  ['provenance', '溯源报告（Markdown + JSON）'],
   ['json', 'JSON 结构化数据'],
   ['records', '完整任务记录'],
   ['inputs', '输入材料引用'],

@@ -653,7 +653,7 @@ export class ArtifactManager {
 
   /** 会话删除时清掉该运行的产物索引条目（不删用户文件）。 */
   forgetRun(runId) {
-    if (!/^run_[A-Za-z0-9_-]{4,60}$/.test(String(runId || ''))) return 0;
+    if (!/^run_[A-Za-z0-9_-]{4,40}$/.test(String(runId || ''))) return 0;
     return this.#registry.removeByRun(runId);
   }
 }

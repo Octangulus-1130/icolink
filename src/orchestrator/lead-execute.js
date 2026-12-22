@@ -127,7 +127,10 @@ export function createTaskExecutor(deps) {
 
     // 带上 taskId：汇总前要按任务过滤掉「复核没过」的产出。
     // 不这样做，一份被复核两次拒绝的东西照样会进最终答案。
-    collected.push({ ...step, taskId: task.id });
+    // 先登记引用，等归因字段补齐后再原地回填：sources/provenance 需要拿到
+    // 真实的 artifacts/artifactCount/artifactsTruncated，而不是空壳。
+    const collectedEntry = { ...step, taskId: task.id };
+    collected.push(collectedEntry);
     const done = step.state === STATES.COMPLETED && String(step.output || '').trim().length > 0;
     // 预算降级不是执行失败：这一步没有跑，但已有产出仍要收尾。按「跳过」
     // 返回，任务图会记 skipped，而不是 FAILED/BLOCKED。
@@ -140,6 +143,8 @@ export function createTaskExecutor(deps) {
     const classified = classifyArtifacts(claims, task.id, tracked.artifacts);
     task.artifactsShared = classified.shared;
     attachProvenance(task, {
+      runId: run.id,
+      projectId: run.projectId,
       harnessId: harness.id,
       files: tracked.artifacts,
       shared: classified.shared,
@@ -147,6 +152,12 @@ export function createTaskExecutor(deps) {
       truncation: tracked.truncated,
       startedAt: startedAtDate.toISOString(),
       endedAt: new Date().toISOString(),
+    });
+    Object.assign(collectedEntry, {
+      artifacts: [...task.artifacts],
+      artifactCount: task.provenance.artifactCount,
+      artifactsTruncated: task.provenance.artifactsTruncated,
+      provenance: task.provenance,
     });
 
     return {

@@ -13,11 +13,12 @@ import { clampInt } from '../util.js';
 import { authorizeCwd } from '../security.js';
 import { checkQuota, checkWorkspaceAccess } from '../mcp-permissions.js';
 import { fingerprintDispatch, idempotencyKeyValid } from '../mcp-idempotency.js';
+import { readSanitizedRun } from '../store/sanitizers.js';
 
 // 跨进程 replay：记录可能来自另一个 MCP 进程，本进程内存里没有这次运行。
 // 只查内存会把「已经提交过」误判成「记录被清理」，进而放行第二次启动。
 function findRun(store, id) {
-  return id ? store.get(id) || store.storage?.readRun?.(id) || null : null;
+  return readSanitizedRun(store, id);
 }
 
 /** 只读查一次：已提交过的直接返回，不必再做参数校验。 */

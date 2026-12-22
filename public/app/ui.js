@@ -72,6 +72,21 @@ export const ui = {
   materialImage: document.getElementById('material-image'),
   closeMaterials: document.getElementById('close-materials'),
   materialsDone: document.getElementById('materials-done'),
+  // 证据与溯源（B-03）
+  evidenceBtn: document.getElementById('evidence-btn'),
+  evidenceCount: document.getElementById('evidence-count'),
+  synthEvidence: document.getElementById('synth-evidence'),
+  evidenceDialog: document.getElementById('evidence-dialog'),
+  evidenceSub: document.getElementById('evidence-sub'),
+  evidenceTabs: document.getElementById('evidence-tabs'),
+  evidenceNote: document.getElementById('evidence-note'),
+  evidenceList: document.getElementById('evidence-list'),
+  evidenceDetail: document.getElementById('evidence-detail'),
+  evidenceDetailBody: document.getElementById('evidence-detail-body'),
+  evidenceExportMd: document.getElementById('evidence-export-md'),
+  evidenceExportJson: document.getElementById('evidence-export-json'),
+  evidenceDone: document.getElementById('evidence-done'),
+  closeEvidence: document.getElementById('close-evidence'),
   // 协作类型筛选（侧栏「最近」标题行）
   modeFilter: document.getElementById('mode-filter'),
   // 项目与共享：侧栏不再放项目按钮，管理入口整合进设置「工作目录与权限」

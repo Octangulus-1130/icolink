@@ -7,6 +7,7 @@
    这些都是从 app.js 原样搬过来的，行为没有改。 */
 
 import { t } from '../../i18n.js';
+import { participantCount } from '../../run-views.js';
 import { elem, openSheet } from '../dom.js';
 import { noteBackgroundError } from '../action-runner.js';
 
@@ -84,6 +85,7 @@ function resetStage() {
   state.cancelPending = false;
 
   channelsController.resetThread();
+  channelsController.resetCitations?.();
   ui.channels.replaceChildren();
   ui.channels.hidden = true;
   // 舞台现在自身可滚动（矮窗口下概况+tabs 可能高于可视区）：换会话、
@@ -121,6 +123,7 @@ function resetStage() {
     ui.boardBtn,
     ui.workspaceBtn,
     ui.exportBtn,
+    ui.evidenceBtn,
     ui.runMore,
     ui.runMoreMenu,
   ]) {
@@ -209,6 +212,7 @@ async function send() {
   const materials = state.attachments.map((file) => ({
     path: file.path,
     name: file.name,
+    sha256: file.sha256 || '',
     textPath: file.textPath || '',
     textStatus: file.textStatus || '',
     kind: file.kind || '',
@@ -682,7 +686,9 @@ function renderBoard(board) {
   const entries = Array.isArray(board.entries) ? board.entries : [];
   // 「正在同步」说的是这张黑板对应的那次运行，不是「此刻有没有别的东西在跑」。
   const live = state.run && state.run.id === state.liveRunId ? t('正在同步') : t('已归档');
-  ui.boardSub.textContent = t('{n} 个参与者 · {live}', { n: entries.length, live });
+  // 条目按步骤/轮次/汇总登记（圆桌 2 人 2 轮 + 汇总 = 5 条），人数要按参与者去重。
+  const people = participantCount(state.run, entries);
+  ui.boardSub.textContent = t('{n} 个参与者 · {live}', { n: people, live });
   ui.boardPath.textContent = board.dir || '';
   ui.boardPath.title = board.dir || '';
 

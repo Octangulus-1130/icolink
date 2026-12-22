@@ -3,8 +3,10 @@ import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
 import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
-import { readMaterialText, summarizeMaterials } from './materials.js';
-import { parseCitations, resolveCitations, citationsForRecord } from './citations.js';
+import { summarizeMaterials } from './materials.js';
+import { citationsForRecord } from './citations.js';
+import { resolveCitationsForRun, revalidateRunCitations } from './citation-validation.js';
+import { recomputeQualityWithCitations } from './task-graph/quality.js';
 import { notePatch } from './note-parts.js';
 
 import { normalizeRounds, nowIso } from './util.js';
@@ -76,8 +78,8 @@ export {
 };
 
 // 引用校验可能要把正文读到注入上限之外：Agent 是从纯文本副本读全文的，
-// 它引用的行号可能落在我们注入时截掉的那一段。按需读全（有上限）。
-const CITATION_FULL_CHARS = 500_000;
+// 它引用的行号可能落在我们注入时截掉的那一段。按需读全（有上限）由
+// citation-validation.js 内的 CITATION_LIMITS.fullTextChars 负责。
 
 /**
  * 一次运行实际带进子进程的环境变量「名单」（不含值）。
@@ -118,6 +120,24 @@ function composeTaskPrompt({ thread, prompt, promptSections }) {
 }
 
 /** 取本轮用户原始消息（多轮追问时它就是本轮消息，不含历史前言）。 */
+/** 按类型 + 位置 + 判定合并引用记录，避免质量规则里同一无效引用被重复计数。 */
+function mergeCitationRecords(base, next) {
+  const merged = new Map();
+  for (const item of [...(Array.isArray(base) ? base : []), ...(Array.isArray(next) ? next : [])]) {
+    if (!item || typeof item !== 'object') continue;
+    const key = [
+      item.type || '',
+      item.id || '',
+      item.from ?? '',
+      item.to ?? '',
+      item.valid === false ? '0' : '1',
+      item.reason || '',
+    ].join('|');
+    if (!merged.has(key)) merged.set(key, item);
+  }
+  return [...merged.values()];
+}
+
 function currentUserPrompt(store, runId, fallback) {
   const run = store.get(runId);
   return run?.prompt || fallback;
@@ -139,9 +159,13 @@ export class Orchestrator {
     sandboxProbe = null,
     // A-407：资源上限的后端探测同样可注入（测试要确定性模拟有无 systemd）。
     limitsProbe = null,
+    // B-01/B-02：产物索引（可选）。校验产物引用时复用已记录 sha256 / 路径授权；
+    // 未注入时从任务图与本次产物路径在安全边界内推导。
+    artifacts = null,
   }) {
     this.store = store;
     this.config = config;
+    this.artifacts = artifacts || null;
     this.board = board || null;
     // 项目（P-309）：可选注入。没有它时退化为「没有项目概念」的旧行为，
     // 测试与嵌入方不必为此改造；有它时，start() 会统一校验项目范围，
@@ -231,6 +255,9 @@ export class Orchestrator {
     // 任务图的最终判定（O-207）：run.steps 只看得到「执行成功」，看不到
     // 「复核没过」。这份结论单独记，收尾判定时才不会把未过审的运行报成完成。
     this.graphOutcomes = new Map();
+    // 任务产出解析出的引用（含无效项）：汇总引用重算质量时与任务级结果合并，
+    // 避免汇总只引用合法材料就把任务里的无效引用从质量报告中抹掉。
+    this.qualityCitations = new Map();
     // 每次运行的执行者名单（rosterOf 的结果，含「是否按现成任务图执行」口径）。
     // 黑板名单与 #collabBrief 共用这一份，避免同一条 prompt 里出现两个人数。
     this.runRosters = new Map();
@@ -342,6 +369,10 @@ export class Orchestrator {
       crossProject,
       // 跨项目任务依赖（A-409）：只记依赖的运行与起始状态。
       dependsOn,
+      // B-01/B-02：续跑/恢复可带入经重新校验的引用与外部来源记录；
+      // createRun/updateRun 的 sanitize 会再做白名单、脱敏与限长。
+      citations: input.citations,
+      sources: input.sources,
       // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
       // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
       planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
@@ -604,6 +635,11 @@ export class Orchestrator {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
     const { plan, demoted, missing } = await planResumeWithCheck(run, { cwd: run.cwd });
+    // B-02：续跑预演不继承旧引用结论，按当前任务状态与文件指纹重新判定后展示。
+    const citations = await revalidateRunCitations(run, {
+      artifactsManager: this.artifacts,
+      readOnly: true,
+    });
     let summary = describeResume(plan);
     if (missing.length) {
       summary +=
@@ -639,6 +675,7 @@ export class Orchestrator {
       parentRunId: run.id,
       demoted,
       missing,
+      citations: citations.length ? citations : null,
     };
   }
 
@@ -864,7 +901,8 @@ export class Orchestrator {
     const materialNotes = resumeNotes.texts;
     const carry = materialCarryNote(parent);
     const prompt = this.#resumePrompt({ parent, plan, focusTaskId, materialNotes, carry, human });
-
+    // B-02：不把父运行的旧引用结论盲目带进新运行。新运行只校验自己的新输出；
+    // 续跑预演（resume-plan）仍会只读地重新展示父引用当前状态。
     const started = await this.start({
       prompt,
       harnessIds: usable,
@@ -922,6 +960,51 @@ export class Orchestrator {
           ],
     });
     return this.store.get(started.id);
+  }
+
+  /** B-01/B-02：来源索引统一带 type/id/runId/projectId，并保留已登记外部来源。 */
+  #taskSourcesFor(runId, usable) {
+    const currentRun = this.store.get(runId);
+    const ownSources = usable
+      .map((step) => {
+        const provenance = step.provenance && typeof step.provenance === 'object' ? step.provenance : {};
+        const directArtifacts = Array.isArray(step.artifacts) ? step.artifacts : [];
+        const provenanceArtifacts = Array.isArray(provenance.artifacts)
+          ? provenance.artifacts
+              .map((item) => (item && typeof item.path === 'string' ? item.path : ''))
+              .filter(Boolean)
+          : [];
+        const artifacts = directArtifacts.length ? directArtifacts : provenanceArtifacts;
+        const claimedCount = Number(step.artifactCount ?? provenance.artifactCount);
+        const artifactCount = Number.isFinite(claimedCount)
+          ? Math.max(artifacts.length, claimedCount)
+          : artifacts.length;
+        return {
+          type: 'task',
+          id: step.taskId || '',
+          harnessId: step.harnessId || '',
+          name: step.name || '',
+          artifacts: artifacts.slice(0, 6),
+          artifactCount,
+          artifactsTruncated:
+            step.artifactsTruncated === true ||
+            provenance.artifactsTruncated === true ||
+            artifactCount > artifacts.slice(0, 6).length,
+          runId,
+          projectId: currentRun?.projectId || '',
+          status: step.state || STATES.COMPLETED,
+        };
+      })
+      .filter((item) => item.id);
+    const externalSources = (Array.isArray(currentRun?.sources) ? currentRun.sources : [])
+      .filter((item) => item && item.type === 'external' && item.id)
+      .slice(0, 4);
+    return [...ownSources, ...externalSources]
+      .filter(
+        (item, index, list) =>
+          list.findIndex((one) => one.id === item.id && one.type === item.type) === index,
+      )
+      .slice(0, 16);
   }
 
   /** 续跑用哪些执行者：显式名单优先，其余只保留本机确实探测到的。 */
@@ -1262,7 +1345,7 @@ export class Orchestrator {
       } finally {
         this.#releaseRunResources(runId);
       }
-      this.#finalizeRun(runId, { synthesize, materialsForCitations });
+      await this.#finalizeRun(runId, { synthesize, materialsForCitations });
     } finally {
       this.#settleRun(runId);
     }
@@ -1319,18 +1402,22 @@ export class Orchestrator {
    * 终态判定与引用校验。单个 Agent 失败不等于整体失败：三人里挂一个、
    * 剩下交出了可用产出，就是 COMPLETED + partial；规则在 final-verdict.js。
    */
-  #finalizeRun(runId, { synthesize, materialsForCitations }) {
+  async #finalizeRun(runId, { synthesize, materialsForCitations }) {
     const run = this.store.get(runId);
     if (!run) return;
     if (isTerminal(run.state)) return;
+    if (run.cancelled) {
+      this.store.finishRun(runId, STATES.CANCELLED, run.note || '已停止', null);
+      return;
+    }
     const verdict = finalVerdict({
       run,
       graphOutcome: this.graphOutcomes.get(runId) || null,
     });
     if (verdict.note && !run.note) this.store.updateRun(runId, { note: verdict.note });
-    // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对材料
-    // 负责：不跑这一步，单 Agent 写的 [M1] 永远不会被校验。
-    if (!synthesize && materialsForCitations.length && !run.citations) {
+    // 没有汇总的运行时（单 Agent，或用户关了汇总），最终结论同样要对来源
+    // 负责：不跑这一步，单 Agent 写的 [M1] / [t1] / [art_...] 永远不会被校验。
+    if (!synthesize) {
       const output = (run.steps || [])
         .filter(
           (step) =>
@@ -1338,9 +1425,17 @@ export class Orchestrator {
         )
         .map((step) => step.output)
         .join('\n\n');
-      if (output) this.#citationsFor(runId, output, materialsForCitations);
+      if (output) await this.#citationsFor(runId, output, materialsForCitations);
     }
-    this.store.finishRun(runId, verdict.state, run.note || '', verdict.outcome, run.noteParts || []);
+    // 异步引用校验期间用户可能已取消（甚至已进入 CANCELLED 终态）：
+    // 重新取当前记录，终态/已取消绝不被 verdict 覆盖，也不再写过期说明。
+    const latest = this.store.get(runId);
+    if (!latest || isTerminal(latest.state)) return;
+    if (latest.cancelled) {
+      this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null);
+      return;
+    }
+    this.store.finishRun(runId, verdict.state, latest.note || '', verdict.outcome, latest.noteParts || []);
   }
 
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
@@ -1357,6 +1452,7 @@ export class Orchestrator {
     this.runSems.delete(runId);
     this.fileClaims.delete(runId);
     this.graphOutcomes.delete(runId);
+    this.qualityCitations.delete(runId);
     this.budgetGates.settle(runId, false);
   }
 
@@ -1824,23 +1920,49 @@ export class Orchestrator {
    * 截断后的正文校验，引用第 200 行会被判成「行号超出范围」——把一条正确
    * 的引用记成造假。所以对**被引用且被截断**的那几份，按需把正文读全。
    */
-  #citationsFor(runId, output, materials = null) {
-    const list = Array.isArray(materials) ? materials : this.materialsByRun.get(runId) || [];
-    if (!list.length) return [];
-    const refs = parseCitations(output);
-    if (!refs.length) return [];
-    const cited = new Set(refs.map((ref) => ref.id));
+  async #citationsFor(runId, output, materials = null, options = {}) {
     const run = this.store.get(runId);
-    const cwd = run?.cwd || '';
-    const expanded = list.map((item) => {
-      const readable = item.textPath || (item.status === 'text' ? item.path : '');
-      if (!cited.has(item.id) || !item.truncated || !readable || !cwd) return item;
-      const read = readMaterialText(item, { cwd, maxChars: CITATION_FULL_CHARS });
-      return read.text ? { ...item, text: read.text, truncated: read.truncated } : item;
+    if (!run) return [];
+    const fullMaterials =
+      Array.isArray(materials) && materials.length ? materials : this.materialsByRun.get(runId) || null;
+    const resolved = await resolveCitationsForRun({
+      run,
+      output,
+      materials: fullMaterials,
+      tasks: Array.isArray(options.tasks) ? options.tasks : undefined,
+      artifactsManager: this.artifacts,
+      cwd: run.cwd || '',
     });
-    const resolved = resolveCitations(refs, expanded);
-    if (resolved.length) this.store.updateRun(runId, { citations: citationsForRecord(resolved) });
+    const latest = this.store.get(runId);
+    // 引用校验是异步的（读文件/算哈希）：期间用户取消或运行进入终态后，
+    // 过期引用结果不得再写回记录。
+    if (resolved.length && latest && !latest.cancelled && !isTerminal(latest.state)) {
+      const combined = options.trackGraph
+        ? mergeCitationRecords([], resolved)
+        : mergeCitationRecords(this.qualityCitations.get(runId) || [], resolved);
+      if (options.trackGraph) this.qualityCitations.set(runId, combined);
+      const patch = { citations: citationsForRecord(resolved) };
+      if (latest.quality) {
+        patch.quality = recomputeQualityWithCitations(latest.quality, combined);
+      }
+      this.store.updateRun(runId, patch);
+    }
     return resolved;
+  }
+
+  /** 收尾质量校验前解析任务产出里的引用，让 invalid_citations 在真实运行中生效。 */
+  async #resolveGraphCitations(runId, graph) {
+    const snapshot = graph?.snapshot?.();
+    const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : [];
+    const output = tasks
+      .filter(
+        (task) =>
+          task && task.status === 'COMPLETED' && task.skipped !== true && String(task.output || '').trim(),
+      )
+      .map((task) => String(task.output))
+      .join('\n\n');
+    if (!output.trim()) return [];
+    return this.#citationsFor(runId, output, null, { tasks, trackGraph: true });
   }
 
   async #attemptSynthesis({ runId, author, usable, task, attempt, sources = [], citationRetry = false }) {
@@ -2213,6 +2335,11 @@ export class Orchestrator {
     return { plan, parsed };
   }
 
+  /** 本次运行的 cwd 快照（规则检查据此定位预期产物）；不把可选链复杂度塞进 #lead。 */
+  #runCwd(runId) {
+    return this.store.get(runId)?.cwd || '';
+  }
+
   async #lead(
     runId,
     harnesses,
@@ -2288,10 +2415,12 @@ export class Orchestrator {
         // 没有分配器时不传 assign：任务自带的 assignedHarness 就是结论，
         // 规划阶段已经校验过它在名单里。
         assign: assigner,
+        cwd: this.#runCwd(runId),
         review: createTaskReviewer({
           roster,
           runStep: (harness, options) => this.#runStep(runId, harness, options),
         }),
+        resolveCitations: (graph) => this.#resolveGraphCitations(runId, graph),
         /**
          * O-208 模型评审。
          *
@@ -2353,15 +2482,7 @@ export class Orchestrator {
         (outcome.graph?.snapshot?.().tasks || []).filter((task) => task.needsHuman).map((task) => task.id),
       );
       const usable = collected.filter((step) => !pendingIds.has(step.taskId));
-      // 来源索引：汇总要能写「这句来自哪个任务」，事后也能据此回到原始输出。
-      const sources = usable
-        .map((step) => ({
-          id: step.taskId || '',
-          harnessId: step.harnessId || '',
-          name: step.name || '',
-          artifacts: Array.isArray(step.artifacts) ? step.artifacts.slice(0, 6) : [],
-        }))
-        .filter((item) => item.id);
+      const sources = this.#taskSourcesFor(runId, usable);
       if (sources.length) this.store.updateRun(runId, { sources });
       // 主管的拆解不在 results 里，光看 results 会把它判成「没发过言」，
       // 用户点名的汇总者就被静默换成了一个 worker —— 而 collabBrief 刚刚还跟

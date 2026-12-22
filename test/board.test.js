@@ -484,3 +484,33 @@ test('S-113 运行目录在 open 后被换成 junction：declare 与 close 都�
     restore();
   }
 });
+
+/* ── 黑板快照的参与者字段 ───────────────────────────────── */
+
+test('黑板快照：实时与落盘快照都保留归一化后的 harnessId', (t) => {
+  const { board, root } = tempBoard(t);
+  const runId = 'run_testu09';
+  board.open(runId, { prompt: '任务' });
+  const longId = 'h'.repeat(80);
+  board.declare(runId, { id: 'step_a1', harnessId: 'workbuddy', name: '甲' });
+  board.declare(runId, { id: 'step_b1', harnessId: '  dsh  ', name: '乙' });
+  board.declare(runId, { id: 'step_c1', harnessId: longId, name: '丙' });
+  board.declare(runId, { id: 'step_d1', harnessId: { bad: true }, name: '丁' });
+
+  const expected = ['workbuddy', 'dsh', longId.slice(0, 40), ''];
+  const live = board.snapshot(runId);
+  assert.deepEqual(
+    live.entries.map((entry) => entry.harnessId),
+    expected,
+    '实时快照要带上 harnessId，并去掉空白、截断超长串、忽略非字符串',
+  );
+
+  board.close(runId);
+  // 关闭后内存状态被清掉，必须从 index.json 读回，字段同样不能丢也不能变回原始脏值。
+  const disk = new Board({ root }).snapshot(runId);
+  assert.deepEqual(
+    disk.entries.map((entry) => entry.harnessId),
+    expected,
+    '落盘再读回的快照同样保留归一化后的 harnessId',
+  );
+});

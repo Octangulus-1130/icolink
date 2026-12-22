@@ -8,9 +8,51 @@
 
    迁移说明：两段回调从 #lead 的 runGraph 选项里搬出来，依赖改成显式参数。 */
 
-import { REVIEW_STATUS, buildReviewPrompt, parseReview, pickReviewer } from '../task-graph/review.js';
+import {
+  REVIEW_STATUS,
+  buildReviewPrompt,
+  candidateId,
+  parseReview,
+  selectReviewer,
+} from '../task-graph/review.js';
 import { buildQualityPrompt, parseQualityReview } from '../task-graph/quality.js';
 import { STATES } from '../status.js';
+
+/** 把复核者选择结果整理成 verdict/记录共用的一组身份与策略字段。 */
+function reviewMeta(selection) {
+  return {
+    executorId: selection.executorId || '',
+    reviewerId: selection.reviewerId || '',
+    executorHarnessId: selection.executorHarnessId || selection.executorId || '',
+    reviewerHarnessId: selection.reviewerHarnessId || selection.reviewerId || '',
+    executorProvider: selection.executorProvider || 'unknown',
+    reviewerProvider: selection.reviewerProvider || 'unknown',
+    executorFamily: selection.executorFamily || 'unknown',
+    reviewerFamily: selection.reviewerFamily || 'unknown',
+    executorModel: selection.executorModel || 'unknown',
+    reviewerModel: selection.reviewerModel || 'unknown',
+    policy: selection.policy || 'different-harness',
+    independenceOk: selection.ok === true,
+    requestedReviewer: selection.requestedReviewer || '',
+    reasonCode: selection.reasonCode || '',
+  };
+}
+
+/** 没跑成 / 独立性不满足时统一返回明确的 UNREVIEWED 与失败原因。 */
+function unreviewed(meta, reason) {
+  return {
+    status: REVIEW_STATUS.UNREVIEWED,
+    issues: [],
+    approvedArtifacts: [],
+    criteria: [],
+    summary: '',
+    unverified: [],
+    problems: [],
+    raw: reason,
+    reason,
+    ...meta,
+  };
+}
 
 /**
  * 独立复核。
@@ -27,19 +69,18 @@ export function createTaskReviewer({ roster, runStep }) {
     // 还会把这条本来合法的跳过改成失败，连带下游全部阻塞。
     if (task.skipped === true) return null;
     if (!task.reviewer) return null;
-    const reviewerId = pickReviewer(task, roster, executorId);
-    // 点名了要复核却挑不出独立的人：这是「没审」，不是「不需要审」。
+    const selection = selectReviewer(task, roster, executorId);
+    const meta = reviewMeta(selection);
+    // 点名了要复核却挑不出满足独立性策略的人：这是「没审」，不是「不需要审」。
     // 返回 null 会让记录里连一条审查痕迹都没有，事后看不出这里被跳过；
     // 返回 UNREVIEWED 既能留痕，又不会被当成 PASS。
-    if (!reviewerId) {
-      return {
-        status: REVIEW_STATUS.UNREVIEWED,
-        issues: [],
-        raw: '没有独立的复核者（只剩执行者本人）',
-      };
+    if (!selection.reviewerId) {
+      return unreviewed(meta, selection.reason || '没有独立的复核者');
     }
-    const reviewer = roster.find((worker) => worker.id === reviewerId);
-    if (!reviewer) return null;
+    const reviewer = (Array.isArray(roster) ? roster : []).find(
+      (worker) => candidateId(worker) === selection.reviewerId,
+    );
+    if (!reviewer) return unreviewed(meta, `找不到复核者 ${selection.reviewerId}`);
     const step = await runStep(reviewer, {
       prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
       role: 'worker',
@@ -48,9 +89,24 @@ export function createTaskReviewer({ roster, runStep }) {
       deliverable: false,
     });
     if (step.state !== STATES.COMPLETED) {
-      return { status: REVIEW_STATUS.UNREVIEWED, issues: [], raw: step.error || step.note || '' };
+      return {
+        ...unreviewed(meta, step.error || step.note || '复核步骤未完成'),
+        reasonCode: 'review_step_failed',
+      };
     }
-    return parseReview(step.output);
+    const parsed = parseReview(step.output);
+    const reason = (parsed.problems || []).join('；');
+    return {
+      ...parsed,
+      ...meta,
+      reason,
+      ...(parsed.status === REVIEW_STATUS.UNREVIEWED
+        ? {
+            raw: reason || '复核输出不是合法 JSON',
+            reasonCode: 'review_invalid_output',
+          }
+        : {}),
+    };
   };
 }
 

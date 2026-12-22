@@ -13,6 +13,8 @@
  * 不影响正确性，只是省得模型每次都写全。
  */
 
+import { normalizeReviewIndependence } from './review.js';
+
 /** 任务状态。终态之外的三个都意味着「这张图还没跑完」。 */
 export const TASK_STATUS = Object.freeze({
   PENDING: 'PENDING',
@@ -228,7 +230,12 @@ export function normalizeTask(raw, index = 0) {
     status: TASK_STATUS.PENDING,
     retryPolicy: { maxAttempts, fallbackHarness: fallback || null },
     reviewer: reviewer || null,
-    reviewPolicy: { maxRevisions },
+    // 独立性策略（A-01）：旧模板/旧图没有 independence 时默认 different-harness；
+    // 非法值回落默认而不是放行。
+    reviewPolicy: {
+      maxRevisions,
+      independence: normalizeReviewIndependence(source?.reviewPolicy?.independence),
+    },
     // 运行时字段：从 0 开始，由执行器维护。放在图里是为了让这份数据自解释——
     // 不用另开一张表去查「这个任务试过几次」。
     attempts: 0,

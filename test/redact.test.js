@@ -21,6 +21,7 @@ import {
   redact,
   registerSecrets,
 } from '../src/util.js';
+import { redactValue } from '../src/redact-value.js';
 import { Store } from '../src/store.js';
 import { Board } from '../src/board.js';
 
@@ -62,6 +63,41 @@ test('S-112 常见凭据形状：JWT、连接串口令、Anthropic key 都要认
 test('S-112 普通文本不被误伤：没有命中规则就一个字都不改', () => {
   const text = '这份报告的结论是：转换率提升了 12.5%。文件在 /data/report.md。';
   assert.equal(redact(text), text);
+});
+
+test('S-112 PEM 私钥整块脱敏：多行正文、混排文本与无 END 截断块都不漏', () => {
+  const pem = [
+    'prefix',
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'MIIEowIBAAKCAQEAsecretbodyline1',
+    'secretbodyline2+/=',
+    '-----END RSA PRIVATE KEY-----',
+    'suffix',
+  ].join('\n');
+  const out = redact(pem);
+  assert.equal(out.includes('MIIEowIBAAKCAQEAsecretbodyline1'), false);
+  assert.equal(out.includes('secretbodyline2'), false);
+  assert.equal(out.includes('-----END RSA PRIVATE KEY-----'), false);
+  assert.equal(out.includes('prefix'), true);
+  assert.equal(out.includes('suffix'), true);
+  assert.equal((out.match(/\[已隐藏:私钥\]/g) || []).length, 1);
+
+  const mixed = redact('A -----BEGIN EC PRIVATE KEY----- x\nbodyB\n-----END EC PRIVATE KEY----- B');
+  assert.equal(mixed.includes('bodyB'), false);
+  assert.equal(mixed.includes('A '), true);
+  assert.equal(mixed.includes(' B'), true);
+
+  const open = redact('before\n-----BEGIN PRIVATE KEY-----\nMIIEopenprivatebody\ntruncatedwithoutend');
+  assert.equal(open.includes('MIIEopenprivatebody'), false);
+  assert.equal(open.includes('truncatedwithoutend'), false);
+  assert.equal(open.includes('before'), true);
+  assert.match(open, /\[已隐藏:私钥\]/);
+
+  const value = redactValue({ note: pem, nested: { pem } });
+  const serialized = JSON.stringify(value);
+  assert.equal(serialized.includes('MIIEowIBAAKCAQEAsecretbodyline1'), false);
+  assert.equal(serialized.includes('secretbodyline2'), false);
+  assert.equal(serialized.includes('[已隐藏:私钥]'), true);
 });
 
 /* ── 精确值：按值抹，不靠形状猜 ─────────────────────────── */

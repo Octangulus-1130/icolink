@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { HOME_DATA_DIR, MAX_ROUNDS, clampInt, newId, normalizeRounds, nowIso, redact } from './util.js';
 import { sanitizeNoteParts } from './note-parts.js';
+import { redactBoundedText, redactValue } from './redact-value.js';
 import { summarizeTitle } from './title.js';
 import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
 import { SessionFiles } from './storage/session-files.js';
@@ -94,6 +95,30 @@ function redactFields(source) {
     if (typeof out[key] === 'string') out[key] = redact(out[key]);
   }
   return out;
+}
+
+/** 落盘步骤/汇总：顶层与失败原因都脱敏，输出按磁盘上限截断。 */
+function serializeStoredStep(step) {
+  if (!step || typeof step !== 'object') return step;
+  const safe = redactFields(step);
+  for (const key of [
+    'id',
+    'harnessId',
+    'name',
+    'monogram',
+    'role',
+    'taskId',
+    'stateAt',
+    'startedAt',
+    'endedAt',
+  ]) {
+    if (typeof safe[key] === 'string') safe[key] = redact(safe[key]);
+  }
+  safe.failure = sanitizeFailure(step.failure);
+  safe.output = typeof step.output === 'string' ? redactBoundedText(step.output, DISK_OUTPUT_LIMIT) : '';
+  safe.thinking =
+    typeof step.thinking === 'string' ? redactBoundedText(step.thinking, DISK_OUTPUT_LIMIT) : '';
+  return safe;
 }
 
 export class Store {
@@ -309,38 +334,76 @@ export class Store {
 
   /** 一份运行记录落盘前的样子：脱敏、截断，并补上关系索引。 */
   #serialize(run) {
-    return {
+    const graph = sanitizeTaskGraph(run.graph);
+    const events = (Array.isArray(run.events) ? run.events : []).map((event) => redactValue(event));
+    const failures = (Array.isArray(run.failures) ? run.failures : []).map((item) => redactValue(item));
+    const steps = (Array.isArray(run.steps) ? run.steps : []).map(serializeStoredStep);
+    const synthesis = serializeStoredStep(run.synthesis);
+    const text = (value, max) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
+    const record = {
       schema: RUN_SCHEMA,
-      ...run,
-      prompt: redact(String(run.prompt || '')).slice(0, 4000),
-      note: redact(String(run.note || '')),
+      id: run.id,
+      threadId: run.threadId,
+      turn: run.turn,
+      continuedFrom: run.continuedFrom ?? null,
+      prompt: redactBoundedText(String(run.prompt || ''), 4000),
+      mode: text(run.mode, 20),
+      projectId: text(run.projectId, 40),
+      cwd: text(run.cwd, 400),
+      workspace: text(typeof run.workspace === 'string' ? run.workspace : run.cwd || '', 400),
+      archivedAt: typeof run.archivedAt === 'string' && run.archivedAt ? text(run.archivedAt, 40) : null,
+      harnessIds: Array.isArray(run.harnessIds)
+        ? run.harnessIds
+            .filter((id) => typeof id === 'string')
+            .slice(0, 12)
+            .map((id) => redactBoundedText(id, 40))
+        : [],
+      state: run.state,
+      outcome: run.outcome ? redactBoundedText(String(run.outcome), 20) : null,
+      note: redactBoundedText(String(run.note || ''), 400),
+      noteParts: sanitizeNoteParts(run.noteParts),
+      cancelled: Boolean(run.cancelled),
+      rounds: normalizeRounds(run.rounds),
+      synthesize: Boolean(run.synthesize),
+      synthesizerId: typeof run.synthesizerId === 'string' ? text(run.synthesizerId, 40) : null,
+      timeoutMs: safeTimeout(run.timeoutMs),
+      timeoutExplicit: run.timeoutExplicit === true && safeTimeout(run.timeoutMs) > 0,
+      planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+      parentRunId: typeof run.parentRunId === 'string' && run.parentRunId ? text(run.parentRunId, 40) : null,
+      resumedFrom: sanitizeResume(run.resumedFrom),
+      branchOf: sanitizeBranch(run.branchOf),
+      // 任务图/设计图/材料/质量/引用/恢复/来源/预算全部走同一套落盘清洗：
+      // 旧记录或内存里被塞进来的原始字段不能借 `...run` 直接写回磁盘。
+      graph,
+      design: sanitizeDesignGraph(run.design),
+      materials: sanitizeMaterials(run.materials),
+      crossProject: sanitizeCrossProject(run.crossProject),
+      dependsOn: sanitizeDependsOn(run.dependsOn),
+      citations: sanitizeCitations(run.citations),
+      recovery: sanitizeRecovery(run.recovery),
+      quality: sanitizeQuality(run.quality),
+      sources: sanitizeSources(run.sources),
+      budget: sanitizeBudget(run.budget),
+      permission: sanitizePermission(run.permission),
+      envPolicy: sanitizeEnvPolicy(run.envPolicy),
+      createdAt: text(run.createdAt, 40),
+      updatedAt: text(run.updatedAt, 40),
+      startedAt: typeof run.startedAt === 'string' ? text(run.startedAt, 40) : null,
+      endedAt: typeof run.endedAt === 'string' ? text(run.endedAt, 40) : null,
+      ownerPid: Number.isInteger(Number(run.ownerPid)) && Number(run.ownerPid) > 0 ? Number(run.ownerPid) : 0,
       // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
       // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
-      events: Array.isArray(run.events) ? run.events.map(redactFields) : run.events,
-      failures: Array.isArray(run.failures) ? run.failures.map(redactFields) : run.failures,
-      retry: run.retry ? redactFields(run.retry) : run.retry,
-      steps: (Array.isArray(run.steps) ? run.steps : []).map((step) => ({
-        ...redactFields(step),
-        // failure 是嵌套对象，redactFields 只洗顶层字符串；reason 走一次脱敏，
-        // 免得将来某个 kind 的说明回填了原始报文。
-        failure: step.failure
-          ? { ...step.failure, reason: redact(String(step.failure.reason || '')) }
-          : (step.failure ?? null),
-        output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
-        // 思考过程与正文分开存：输出上限同一把尺子，避免长思考把记录撑爆。
-        thinking: typeof step.thinking === 'string' ? step.thinking.slice(0, DISK_OUTPUT_LIMIT) : '',
-      })),
-      synthesis: run.synthesis
-        ? {
-            ...redactFields(run.synthesis),
-            output: String(run.synthesis.output || '').slice(0, DISK_OUTPUT_LIMIT),
-            thinking: String(run.synthesis.thinking || '').slice(0, DISK_OUTPUT_LIMIT),
-          }
-        : null,
-      // 产物索引不是新的事实来源，是 `graph.tasks[].artifacts` 的投影：
-      // 读的时候不必自己反推「这个文件是谁写的」。
-      artifacts: buildArtifactIndex(run),
+      events,
+      seq: clampInt(run.seq, 0, Number.MAX_SAFE_INTEGER, events.length),
+      failures,
+      retry: run.retry ? redactValue(run.retry) : null,
+      steps,
+      synthesis,
     };
+    // 产物索引不是新的事实来源，是 `graph.tasks[].artifacts` 的投影：
+    // 读的时候不必自己反推「这个文件是谁写的」。
+    record.artifacts = buildArtifactIndex(record);
+    return record;
   }
 
   persist() {
@@ -419,7 +482,7 @@ export class Store {
         typeof input.continuedFrom === 'string' && runIdPattern.test(input.continuedFrom)
           ? input.continuedFrom
           : null,
-      prompt: redact(String(input.prompt || '')).slice(0, 20000),
+      prompt: redactBoundedText(String(input.prompt || ''), 20000),
       mode: input.mode,
       // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
       // 不是「默认项目」——两者在筛选时要分开，否则旧记录会被算进某个项目。
@@ -669,9 +732,8 @@ export class Store {
    *
    * @returns {import('./types.js').RunRecord|null} 内存里的运行记录（读不到返回 null）
    */
-  ensureRun(runId) {
-    const cached = this.runs.get(runId);
-    if (cached) return cached;
+  /** 读盘并经过统一清洗；文件不可读/不可信时返回 null，绝不把原始 JSON 带入内存。 */
+  #readSanitizedDisk(runId) {
     let loaded = null;
     try {
       loaded = this.storage?.readRun?.(runId) || null;
@@ -679,8 +741,23 @@ export class Store {
       loaded = null;
     }
     if (!loaded || typeof loaded !== 'object') return null;
-    // 读盘结果已经过 storage 的清洗；这里再兜一层公开形状，避免把半截记录塞进内存。
-    const run = { ...loaded, steps: Array.isArray(loaded.steps) ? loaded.steps : [] };
+    try {
+      return sanitizeStoredRun(loaded);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 只读一条运行：内存优先，磁盘结果必须走 sanitizeStoredRun（但不写入缓存）。 */
+  readSanitized(runId) {
+    return this.runs.get(runId) || this.#readSanitizedDisk(runId);
+  }
+
+  ensureRun(runId) {
+    const cached = this.runs.get(runId);
+    if (cached) return cached;
+    const run = this.#readSanitizedDisk(runId);
+    if (!run) return null;
     this.runs.set(runId, run);
     return run;
   }
@@ -698,13 +775,8 @@ export class Store {
    */
   peekRun(runId) {
     const cached = this.runs.get(runId) || null;
-    let loaded = null;
-    try {
-      loaded = this.storage?.readRun?.(runId) || null;
-    } catch {
-      loaded = null;
-    }
-    if (!loaded || typeof loaded !== 'object') return cached;
+    const loaded = this.#readSanitizedDisk(runId);
+    if (!loaded) return cached;
     if (!cached) return loaded;
     return isTerminal(loaded.state) && !isTerminal(cached.state) ? loaded : cached;
   }
@@ -824,7 +896,7 @@ export class Store {
       this.#record(run, 'run', run, finalState, { reason: 'orphan', at: endedAt });
       run.outcome = finalState === STATES.COMPLETED ? OUTCOMES.OK : null;
       run.endedAt = run.endedAt || endedAt;
-      run.note = reason.slice(0, 400);
+      run.note = redact(String(reason || '')).slice(0, 400);
       run.noteParts = [];
       this.#collectFailures(run);
       adopted.push(run.id);
@@ -934,13 +1006,7 @@ export class Store {
 
   /** 只读磁盘上的一条记录（不进内存缓存）：用于跨进程检查 / 修改，避免缓存陈旧状态。 */
   #readDiskRun(runId) {
-    try {
-      const raw = this.storage?.readRun?.(runId) || null;
-      if (!raw || typeof raw !== 'object') return null;
-      return sanitizeStoredRun(raw) || raw;
-    } catch {
-      return null;
-    }
+    return this.#readSanitizedDisk(runId);
   }
 
   /**
@@ -1031,9 +1097,12 @@ export class Store {
       });
     if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
     if (patch.note !== undefined) {
-      run.note = String(patch.note).slice(0, 400);
+      run.note = redact(String(patch.note)).slice(0, 400);
       // 新文本没带结构化片段时必须一并清掉旧片段：否则界面会拿旧 code
       // 把新说明渲染成上一句（先「预算用尽」，后「汇总取消」）。
+      run.noteParts = sanitizeNoteParts(patch.noteParts);
+    } else if (patch.noteParts !== undefined) {
+      // 仅更新结构化片段时也要走同一套脱敏/限长。
       run.noteParts = sanitizeNoteParts(patch.noteParts);
     }
     // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
@@ -1364,7 +1433,7 @@ export class Store {
     run.outcome = next === STATES.COMPLETED ? outcome || OUTCOMES.OK : null;
     run.endedAt = nowIso();
     if (note) {
-      run.note = String(note).slice(0, 400);
+      run.note = redact(String(note)).slice(0, 400);
       run.noteParts = sanitizeNoteParts(noteParts);
     }
     this.#collectFailures(run);

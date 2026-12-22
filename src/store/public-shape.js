@@ -7,6 +7,166 @@
 
 import { summarizeTitle } from '../title.js';
 import { buildArtifactIndex } from '../storage/records.js';
+import { redactValue, redactBoundedText } from '../redact-value.js';
+import { sanitizeQuality } from './quality-shape.js';
+import { sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeCitationList } from '../citations.js';
+import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
+
+const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
+const cleanOptional = (value, max = 40) =>
+  typeof value === 'string'
+    ? cleanText(value, max)
+    : value == null
+      ? value
+      : redactValue(value, { maxDepth: 4 });
+
+function cleanList(value, maxLength = 300) {
+  return Array.isArray(value)
+    ? value.filter((item) => typeof item === 'string').map((item) => cleanText(item, maxLength))
+    : [];
+}
+
+/**
+ * 递归脱敏嵌套对象/数组的字符串。
+ *
+ * 深层不会原样返回：所有深度继续脱敏，超出深度/节点/条数预算用安全占位符
+ * 截断；循环引用替换为占位符，保持线性有界。
+ */
+export function redactDeep(value, depth = 0) {
+  return redactValue(value, { startDepth: depth, maxDepth: 48 });
+}
+
+function publicCitations(raw) {
+  if (!Array.isArray(raw)) return null;
+  if (!raw.length) return [];
+  return sanitizeCitationList(raw);
+}
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function publicNodeMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let count = 0;
+  try {
+    for (const key of Object.keys(raw)) {
+      if (count >= 40) break;
+      if (DANGEROUS_KEYS.has(key)) continue;
+      const value = raw[key];
+      const ids = Array.isArray(value)
+        ? value
+            .filter((id) => typeof id === 'string')
+            .slice(0, 32)
+            .map((id) => cleanText(id, 40))
+        : [];
+      setOwn(out, cleanText(key, 40) || `node-${count + 1}`, ids);
+      count += 1;
+    }
+  } catch {
+    return null;
+  }
+  return out;
+}
+
+function publicProgress(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  let count = 0;
+  try {
+    for (const key of Object.keys(raw)) {
+      if (count >= 12) break;
+      if (DANGEROUS_KEYS.has(key)) continue;
+      const value = Number(raw[key]);
+      if (!Number.isFinite(value)) continue;
+      setOwn(out, cleanText(key, 20), value);
+      count += 1;
+    }
+  } catch {
+    return null;
+  }
+  return count ? out : null;
+}
+
+function publicJoin(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const mode = ['all', 'any', 'quorum'].includes(raw.mode) ? raw.mode : 'all';
+  const askedCount = Number(raw.count);
+  const count = Number.isFinite(askedCount) ? Math.max(0, Math.min(32, Math.floor(askedCount))) : 0;
+  const askedDone = Number(raw.done);
+  const done = Number.isFinite(askedDone) ? Math.max(0, Math.min(count || 32, Math.floor(askedDone))) : 0;
+  return { mode, count, ...(done > 0 ? { done } : {}) };
+}
+
+function publicPermission(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return {
+    mode: raw.mode === 'full' ? 'full' : 'workspace',
+    roots: Array.isArray(raw.roots)
+      ? raw.roots
+          .filter((value) => typeof value === 'string')
+          .slice(0, 8)
+          .map((value) => cleanText(value, 300))
+      : [],
+    source: typeof raw.source === 'string' ? cleanText(raw.source, 20) || 'default' : 'default',
+    acknowledgedAt:
+      typeof raw.acknowledgedAt === 'string' && raw.acknowledgedAt ? cleanText(raw.acknowledgedAt, 40) : null,
+  };
+}
+
+function publicEnvPolicy(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  let count = 0;
+  try {
+    for (const id of Object.keys(raw)) {
+      if (count >= 12) break;
+      if (DANGEROUS_KEYS.has(id) || !/^[A-Za-z0-9_-]{1,40}$/.test(id)) continue;
+      const value = raw[id];
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const names = (list) =>
+        Array.isArray(list)
+          ? list
+              .filter((name) => typeof name === 'string')
+              .slice(0, 32)
+              .map((name) => cleanText(name, 80))
+          : [];
+      setOwn(out, id, {
+        passthrough: names(value.passthrough),
+        blocked: names(value.blocked),
+        highPrivilege: names(value.highPrivilege),
+      });
+      count += 1;
+    }
+  } catch {
+    return {};
+  }
+  return out;
+}
+
+function publicArtifacts(run) {
+  return buildArtifactIndex(run).map((item) => ({
+    path: cleanText(item.path, 300),
+    taskId: cleanText(item.taskId, 40),
+    stepId: cleanText(item.stepId, 40),
+    harnessId: cleanText(item.harnessId, 40),
+    shared: item.shared === true,
+    claimedBy: cleanText(item.claimedBy, 40),
+  }));
+}
+
+function publicProvenance(raw) {
+  return sanitizeProvenanceShape(raw);
+}
 
 /**
  * 一条事件的对外投影。
@@ -18,23 +178,23 @@ export function publicEvent(event) {
   if (!event || typeof event !== 'object') return null;
   return {
     seq: Number(event.seq) || 0,
-    at: typeof event.at === 'string' ? event.at : '',
-    kind: typeof event.kind === 'string' ? event.kind : 'run',
-    id: typeof event.id === 'string' ? event.id : '',
-    name: typeof event.name === 'string' ? event.name : '',
-    harnessId: typeof event.harnessId === 'string' ? event.harnessId : '',
-    from: typeof event.from === 'string' ? event.from : null,
-    state: typeof event.state === 'string' ? event.state : '',
-    reason: typeof event.reason === 'string' ? event.reason : '',
+    at: typeof event.at === 'string' ? cleanText(event.at, 40) : '',
+    kind: typeof event.kind === 'string' ? cleanText(event.kind, 20) || 'run' : 'run',
+    id: typeof event.id === 'string' ? cleanText(event.id, 40) : '',
+    name: typeof event.name === 'string' ? cleanText(event.name, 80) : '',
+    harnessId: typeof event.harnessId === 'string' ? cleanText(event.harnessId, 40) : '',
+    from: typeof event.from === 'string' ? cleanText(event.from, 40) : null,
+    state: typeof event.state === 'string' ? cleanText(event.state, 20) : '',
+    reason: typeof event.reason === 'string' ? cleanText(event.reason, 200) : '',
     // 被状态机拒绝的回退：只应出现在排查里，正常流程不该有。
     rejected: event.rejected === true,
-    attempted: typeof event.attempted === 'string' ? event.attempted : '',
+    attempted: typeof event.attempted === 'string' ? cleanText(event.attempted, 200) : '',
     // 恢复事件（A-406）：原因、第几次、恢复到哪条运行。只在有值时出现，
     // 既有事件的形状保持不变。
-    ...(typeof event.detail === 'string' && event.detail ? { detail: event.detail.slice(0, 300) } : {}),
+    ...(typeof event.detail === 'string' && event.detail ? { detail: cleanText(event.detail, 300) } : {}),
     ...(Number(event.attempt) > 0 ? { attempt: Number(event.attempt) } : {}),
     ...(typeof event.childRunId === 'string' && event.childRunId
-      ? { childRunId: event.childRunId.slice(0, 40) }
+      ? { childRunId: cleanText(event.childRunId, 40) }
       : {}),
   };
 }
@@ -42,37 +202,44 @@ export function publicEvent(event) {
 function publicStep(step) {
   if (!step) return null;
   return {
-    id: step.id,
-    harnessId: step.harnessId,
-    name: step.name,
-    monogram: step.monogram,
-    role: step.role,
-    round: step.round,
+    id: cleanText(step.id, 40),
+    harnessId: cleanText(step.harnessId, 40),
+    name: cleanText(step.name, 80),
+    monogram: cleanText(step.monogram, 4),
+    role: cleanText(step.role, 20) || 'member',
+    round: Number.isFinite(Number(step.round)) ? Number(step.round) : null,
     // 汇总可能换人重试，第几次得让前端看得见：不然并排几张「汇总」卡片
     // 分不出谁先谁后，排查时也没有序号可对。
     attempt: Number(step.attempt) || 1,
-    label: step.label,
+    label: cleanText(step.label, 120),
     // 失败分类：{ kind, reason, retryable }。取消与成功时为 null。
-    failure: step.failure || null,
+    failure: step.failure
+      ? {
+          kind: cleanText(step.failure.kind, 40),
+          reason: cleanText(step.failure.reason, 300),
+          retryable: step.failure.retryable === true,
+        }
+      : null,
     // 这一步对应任务图的哪个任务。空串表示广播/接力这类没有图的任务。
-    taskId: typeof step.taskId === 'string' ? step.taskId : '',
+    taskId: typeof step.taskId === 'string' ? cleanText(step.taskId, 40) : '',
     // false 表示这一步是排产（主管的拆解），不是交付物。界面可以照常显示，
     // 但「这次任务有没有结果」不能把它算进分母。
     deliverable: step.deliverable !== false,
     // 统一状态。前端只认这一个字段，不再猜 ok / empty / failed 的差别。
-    state: step.state,
+    state: cleanText(step.state, 20),
     // 最后一次状态变化的时间。界面上的「最后更新」读它，不读输出流的写入时间。
-    stateAt: step.stateAt || null,
+    stateAt: typeof step.stateAt === 'string' ? cleanText(step.stateAt, 40) : null,
     // 排队时在等什么：lane=同一 Harness 的闸门，slot=全局并发槽。
     // 这不是新状态，只是把「排队」拆开说清楚，避免用户以为卡死了。
-    waitingOn: step.waitingOn || null,
-    startedAt: step.startedAt,
-    endedAt: step.endedAt,
-    durationMs: step.durationMs,
-    exitCode: step.exitCode,
-    error: step.error,
+    waitingOn: ['lane', 'slot'].includes(step.waitingOn) ? step.waitingOn : null,
+    startedAt: typeof step.startedAt === 'string' ? cleanText(step.startedAt, 40) : null,
+    endedAt: typeof step.endedAt === 'string' ? cleanText(step.endedAt, 40) : null,
+    durationMs: Number.isFinite(Number(step.durationMs)) ? Number(step.durationMs) : null,
+    exitCode: Number.isFinite(Number(step.exitCode)) ? Number(step.exitCode) : null,
+    // 错误原文可能回显命令、路径或凭据：统一脱敏并限长后再公开。
+    error: cleanText(step.error, 2000),
     // 结构化退出原因：前端要做判断时读它，不要去匹配 error 里的中文句子。
-    reason: typeof step.reason === 'string' ? step.reason : '',
+    reason: typeof step.reason === 'string' ? cleanText(step.reason, 120) : '',
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
@@ -80,10 +247,10 @@ function publicStep(step) {
     // 完整内容走 chunk 事件 / getRun 的 thinkingOutputs，不随每次快照重传。
     thinkingLength: typeof step.thinking === 'string' ? step.thinking.length : 0,
     // 这一步的上下文压缩记录（O-211）。null 表示没有注入材料，不是「没压缩」。
-    context: step.context || null,
+    context: step.context ? redactDeep(step.context) : null,
     // 这一次 spawn 是否被资源上限包住（A-407）。汇总是另一次真实调用，
     // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
-    limits: step.limits || null,
+    limits: step.limits ? redactDeep(step.limits) : null,
   };
 }
 
@@ -96,45 +263,52 @@ function publicStep(step) {
 export function publicRun(run) {
   if (!run) return null;
   return {
-    id: run.id,
+    id: cleanText(run.id, 60),
     // 同一话题的多轮对话：threadId 串起每一轮，turn 从 1 递增，continuedFrom
     // 指回上一轮。旧快照 / 摘要没有这两个字段时按「独立话题的第 1 轮」投影。
-    threadId: typeof run.threadId === 'string' && run.threadId ? run.threadId : run.id,
+    threadId:
+      typeof run.threadId === 'string' && run.threadId ? cleanText(run.threadId, 60) : cleanText(run.id, 60),
     turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
-    continuedFrom: typeof run.continuedFrom === 'string' && run.continuedFrom ? run.continuedFrom : null,
-    prompt: run.prompt,
-    projectId: run.projectId || '',
+    continuedFrom:
+      typeof run.continuedFrom === 'string' && run.continuedFrom ? cleanText(run.continuedFrom, 40) : null,
+    prompt: cleanText(run.prompt, 20000),
+    projectId: cleanText(run.projectId, 40),
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
-    title: summarizeTitle(run.prompt),
-    mode: run.mode,
+    title: cleanText(summarizeTitle(run.prompt), 200),
+    mode: cleanText(run.mode, 20),
     // 血缘（P-302）：这次是从哪次运行续下来的、复用了什么。
     // 没有血缘时是 null / 空数组，不补一个假的「自己」。
-    parentRunId: typeof run.parentRunId === 'string' ? run.parentRunId : null,
-    resumedFrom: run.resumedFrom || null,
+    parentRunId:
+      typeof run.parentRunId === 'string' && run.parentRunId ? cleanText(run.parentRunId, 40) : null,
+    resumedFrom: run.resumedFrom ? redactDeep(run.resumedFrom) : null,
     // 分支（P-303）：从哪次运行分出来、改了哪些参数。原运行只读，
     // 分支的成果与它彻底分开，只靠这两个字段指回去。
-    branchOf: run.branchOf || null,
-    cwd: run.cwd,
+    branchOf: run.branchOf ? redactDeep(run.branchOf) : null,
+    cwd: cleanText(run.cwd, 400),
     // 工作空间归属：显式空串表示无归属会话；旧记录缺字段时回退到 cwd。
-    workspace: typeof run.workspace === 'string' ? run.workspace : run.cwd || '',
+    workspace: cleanText(typeof run.workspace === 'string' ? run.workspace : run.cwd || '', 400),
     // 会话级归档时间（话题内各轮共享），null 表示未归档。
-    archivedAt: typeof run.archivedAt === 'string' && run.archivedAt ? run.archivedAt : null,
-    harnessIds: Array.isArray(run.harnessIds) ? [...run.harnessIds] : [],
-    state: run.state,
+    archivedAt: typeof run.archivedAt === 'string' && run.archivedAt ? cleanText(run.archivedAt, 40) : null,
+    harnessIds: Array.isArray(run.harnessIds) ? cleanList(run.harnessIds, 40) : [],
+    state: cleanText(run.state, 20),
     // 只有跑完（COMPLETED）才有意义：ok 还是 partial。失败原因另见 failures。
-    outcome: run.outcome || null,
-    note: run.note,
+    outcome: typeof run.outcome === 'string' ? cleanText(run.outcome, 20) || null : null,
+    note: cleanText(run.note, 4000),
     // 运行说明的结构化片段（A-10 收尾）：界面按当前语言拼句用。
-    noteParts: Array.isArray(run.noteParts) ? run.noteParts : [],
+    noteParts: Array.isArray(run.noteParts) ? redactDeep(run.noteParts) : [],
     cancelled: Boolean(run.cancelled),
-    rounds: run.rounds,
+    rounds:
+      typeof run.rounds === 'number' && Number.isFinite(run.rounds) ? run.rounds : cleanOptional(run.rounds),
     synthesize: Boolean(run.synthesize),
-    synthesizerId: run.synthesizerId,
-    timeoutMs: run.timeoutMs,
+    synthesizerId: typeof run.synthesizerId === 'string' ? cleanText(run.synthesizerId, 40) : null,
+    timeoutMs:
+      typeof run.timeoutMs === 'number' && Number.isFinite(run.timeoutMs)
+        ? run.timeoutMs
+        : cleanOptional(run.timeoutMs),
     // 预算用量（O-210）。历史记录里没有这一项时是 null，表示「这次没有记录」，
     // 不等于「没有超预算」。
-    budget: run.budget || null,
+    budget: run.budget ? redactDeep(run.budget) : null,
     // 规划失败后的处置方式（O-202）。老记录没有这一项时按 stop 读：
     // 现在默认就是停止，历史行为不该反过来影响新的判断。
     planFallback: run.planFallback === 'broadcast' ? 'broadcast' : 'stop',
@@ -142,82 +316,120 @@ export function publicRun(run) {
     // 表示「这次没有记录」，不是「一切正常」。
     graph: publicGraph(run.graph),
     // 恢复结论要给界面看：是「已恢复」「等人确认」还是「放弃了」。
-    recovery: run.recovery ? { ...run.recovery } : null,
+    recovery: run.recovery ? redactDeep({ ...run.recovery }) : null,
     // 产物索引：界面要答「这次产出了哪些文件、归谁」。条数由任务数决定，
     // 最多几十条，跟着 run 一起下发比再开一个接口简单。
-    artifacts: buildArtifactIndex(run),
+    artifacts: publicArtifacts(run),
     // 输入材料与结论引用（A-408）。所有对外出口都走 publicRun，漏了这两项
     // 的后果不是「少个字段」：前端拿不到清单 → 「材料」按钮永远隐藏、
     // 按份拉正文的入口在界面上不可达，验收里「用户可以查看」整条不成立。
-    materials: Array.isArray(run.materials) ? run.materials : null,
-    citations: Array.isArray(run.citations) ? run.citations : null,
+    materials: Array.isArray(run.materials) ? redactDeep(run.materials) : null,
+    citations: publicCitations(run.citations),
     // 跨项目数据流向与依赖（A-409）。所有对外出口都走 publicRun：不投影
     // 这两项，HTTP 客户端就永远看不到「这次读了谁的数据、等了谁」。
     // 只给引用与**路径条数**，不回传绝对路径——publicRun 同时是成果导出的
     // 入口，绝对路径会跟着导出的包一起离开这台机器。
     crossProject: Array.isArray(run.crossProject)
-      ? run.crossProject.map((item) => ({
-          shareId: item.shareId || '',
-          fromProjectId: item.fromProjectId || '',
-          toProjectId: item.toProjectId || '',
-          fingerprint: item.fingerprint || '',
-          mode: 'read',
-          at: item.at || '',
-          pathCount: Array.isArray(item.paths) ? item.paths.length : 0,
-        }))
+      ? run.crossProject
+          .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+          .slice(0, 8)
+          .map((item) => ({
+            shareId: cleanText(item.shareId, 40),
+            fromProjectId: cleanText(item.fromProjectId, 40),
+            toProjectId: cleanText(item.toProjectId, 40),
+            fingerprint: cleanText(item.fingerprint, 60),
+            mode: 'read',
+            at: cleanText(item.at, 40),
+            pathCount: Array.isArray(item.paths) ? item.paths.length : 0,
+          }))
       : null,
-    dependsOn: Array.isArray(run.dependsOn) ? run.dependsOn : null,
-    quality: run.quality || null,
-    sources: Array.isArray(run.sources) ? run.sources : [],
-    createdAt: run.createdAt,
-    startedAt: run.startedAt,
-    endedAt: run.endedAt,
+    dependsOn: Array.isArray(run.dependsOn) ? redactDeep(run.dependsOn) : null,
+    quality: sanitizeQuality(run.quality),
+    sources: sanitizeSourceList(run.sources),
+    createdAt: cleanOptional(run.createdAt),
+    startedAt: cleanOptional(run.startedAt),
+    endedAt: cleanOptional(run.endedAt),
     // 最后一次状态变化。界面用它回答「这条记录是什么时候停下来的」。
-    updatedAt: run.updatedAt || run.createdAt,
+    updatedAt: cleanOptional(run.updatedAt || run.createdAt),
     // 这次运行当时用的是哪一档权限、带了哪些环境变量名。审计用：HTTP/CLI
     // 客户端读到的就是当时的事实；值从不落盘，所以这里也不会有任何密钥。
-    permission: run.permission || null,
-    envPolicy: run.envPolicy || {},
+    permission: publicPermission(run.permission),
+    envPolicy: publicEnvPolicy(run.envPolicy),
     // 单个 Agent 的失败与整个任务失败是两件事：前者收进 failures，
     // 后者由 state=FAILED 表达。前端不该再把所有 step 失败都算成任务失败。
-    failures: Array.isArray(run.failures) ? run.failures.map((item) => ({ ...item })) : [],
+    failures: Array.isArray(run.failures) ? run.failures.map((item) => redactDeep({ ...item })) : [],
     // 只带最近 24 条：够界面画出「谁失败了、换谁重试」，又不至于每次快照重传全程。
     events: Array.isArray(run.events) ? run.events.slice(-24).map(publicEvent).filter(Boolean) : [],
     // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
     // 让人能解释「为什么最终答案是另一个 Harness 给的」。
-    retry: run.retry ? { ...run.retry } : null,
+    retry: run.retry ? redactDeep({ ...run.retry }) : null,
     steps: Array.isArray(run.steps) ? run.steps.map(publicStep) : [],
     synthesis: publicStep(run.synthesis),
   };
 }
 
+function publicReviewsOf(raw) {
+  // 公开形状也过一遍复核清洗：即使调用方传入未清洗记录，也不外泄原文/凭据。
+  return sanitizeReviewHistory(raw)
+    .map((review) => {
+      // 公开形状不暴露 raw 与每次复核的 outputDigest：落盘记录仍保留（已脱敏），
+      // 界面只需要身份、策略、状态、原因与结构化结论。
+      const { raw: _raw, outputDigest: _digest, ...rest } = review;
+      return rest;
+    })
+    .filter(Boolean);
+}
+
 function publicGraph(graph) {
-  if (!graph || !Array.isArray(graph.tasks)) return graph || null;
+  if (!graph || typeof graph !== 'object' || !Array.isArray(graph.tasks)) return null;
   return {
-    ...graph,
+    // 严格白名单：不展开原始 graph 的任意字段（nodeMap/progress 都单独清洗）。
     tasks: graph.tasks.map((task) => ({
-      id: task.id,
-      title: task.title,
-      description: typeof task.description === 'string' ? task.description.slice(0, 200) : '',
-      status: task.status,
-      ok: task.ok,
-      assignedHarness: task.assignedHarness,
-      dependencies: task.dependencies,
+      id: cleanText(task?.id, 40),
+      title: cleanText(task?.title, 80),
+      description: cleanText(task?.description, 200),
+      status: cleanText(task?.status, 20),
+      ok: task?.ok === true,
+      assignedHarness: cleanText(task?.assignedHarness, 60),
+      dependencies: cleanList(task?.dependencies, 40),
       // 汇合策略跟着图一起下发：界面上「这个任务在等几条分支、够几条就开跑」
       // 只能从这一项读，不能靠依赖条数猜（any 与 quorum 的依赖是同一组边）。
-      join: task.join || null,
-      attempts: task.attempts,
-      needsHuman: task.needsHuman,
-      error: task.error,
-      artifacts: task.artifacts,
-      provenance: task.provenance || null,
-      sharedArtifacts: task.sharedArtifacts,
-      artifactsShared: task.artifactsShared,
-      reviews: task.reviews,
-      assignmentReasons: task.assignmentReasons,
-      outputDigest: task.outputDigest,
+      join: publicJoin(task?.join),
+      attempts: Number.isFinite(Number(task?.attempts)) ? Number(task.attempts) : 0,
+      needsHuman: task?.needsHuman === true,
+      error: cleanText(task?.error, 400),
+      artifacts: cleanList(task?.artifacts, 300),
+      provenance: publicProvenance(task?.provenance),
+      sharedArtifacts: cleanList(task?.sharedArtifacts, 300),
+      artifactsShared: Array.isArray(task?.artifactsShared)
+        ? task.artifactsShared
+            .filter((item) => item && typeof item === 'object')
+            .slice(0, 16)
+            .map((item) => ({
+              path: cleanText(item.path, 300),
+              owner: cleanText(item.owner, 40),
+            }))
+        : [],
+      reviews: publicReviewsOf(task?.reviews),
+      assignmentReasons: cleanList(task?.assignmentReasons, 120),
+      outputDigest: cleanText(task?.outputDigest, 120),
+      when:
+        task?.when && typeof task.when === 'object'
+          ? {
+              ref: cleanText(task.when.ref, 40),
+              op: cleanText(task.when.op, 16),
+              value: cleanText(task.when.value, 200),
+              negate: task.when.negate === true,
+            }
+          : null,
       // A-404：条件跳过要能被界面看到，不能与「完成」混在一起。
-      skipped: task.skipped === true,
+      skipped: task?.skipped === true,
     })),
+    nodeMap: publicNodeMap(graph.nodeMap),
+    progress: publicProgress(graph.progress),
+    truncated: Number.isFinite(Number(graph.truncated))
+      ? Math.max(0, Math.floor(Number(graph.truncated)))
+      : 0,
+    ok: graph.ok === true,
   };
 }

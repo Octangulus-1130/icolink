@@ -19,6 +19,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 import { isInsideRoot } from './security.js';
 import { sniffMedia } from './artifacts/metadata.js';
@@ -39,6 +40,42 @@ function readHead(file, bytes) {
   }
 }
 
+const SHA256_RE = /^[a-f0-9]{64}$/;
+
+function normalizeSha(value) {
+  return typeof value === 'string' && SHA256_RE.test(value.toLowerCase()) ? value.toLowerCase() : '';
+}
+
+/**
+ * 上传链路已经算过 sha256 时直接沿用；没有时给本机文件做一次有界同步哈希，
+ * 供后续引用校验判断「来源是否被替换/过期」。超过上限或读失败返回空串
+ * （空串表示未计算，不表示空文件）。
+ */
+function sha256Sync(file, maxBytes = MATERIAL_LIMITS.maxHashBytes) {
+  try {
+    const info = fs.statSync(file);
+    if (!info.isFile() || info.size <= 0 || info.size > maxBytes) return '';
+    const hash = createHash('sha256');
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buf = Buffer.allocUnsafe(Math.min(info.size, 64 * 1024));
+      let position = 0;
+      while (position < info.size) {
+        const want = Math.min(buf.length, info.size - position);
+        const read = fs.readSync(fd, buf, 0, want, position);
+        if (read <= 0) break;
+        hash.update(buf.subarray(0, read));
+        position += read;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+    return hash.digest('hex');
+  } catch {
+    return '';
+  }
+}
+
 export const MATERIAL_LIMITS = Object.freeze({
   /** 单次运行最多带多少份材料。再多就该用工作区，而不是塞进提示词。 */
   maxFiles: 12,
@@ -54,6 +91,10 @@ export const MATERIAL_LIMITS = Object.freeze({
    * 真正的长文档应当放进工作区，让 Agent 自己按需读。
    */
   maxSectionChars: 12_000,
+  /** 材料摘要保留/计算 sha256 的字节上限（与上传哈希上限一致）。 */
+  maxHashBytes: 16 * 1024 * 1024,
+  /** 登记阶段同步补算指纹的上限：更大的文件留给引用校验按需异步哈希，避免阻塞事件循环。 */
+  maxSyncHashBytes: 2 * 1024 * 1024,
 });
 
 export const MATERIAL_STATUS = Object.freeze({
@@ -252,6 +293,8 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       textPath: '',
       textChars: 0,
       truncated: false,
+      sha256: normalizeSha(raw && raw.sha256),
+      textSha256: '',
       text: '',
     }));
   }
@@ -276,6 +319,8 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       textPath: '',
       textChars: 0,
       truncated: false,
+      sha256: normalizeSha(raw.sha256),
+      textSha256: '',
       text: '',
     };
 
@@ -325,6 +370,12 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
       reason: rule.reason,
       ...(rule.reasonCode ? { reasonCode: rule.reasonCode, reasonParams: rule.reasonParams } : {}),
     };
+
+    // 保留上传链路已算好的 sha256（uploads.js 写入 entry.sha256）；旧调用没带
+    // 时按上限补算一次，后续引用校验才能判断文件是否已被替换。
+    if (!record.sha256 && real) {
+      record.sha256 = sha256Sync(real, caps.maxSyncHashBytes || MATERIAL_LIMITS.maxSyncHashBytes);
+    }
 
     // 内容类型同样不信请求体。只挡「PNG 标成 text」是不够的：把图片标成
     // `unsupported` + 空 `mediaCategory`，同样能绕过 imageInput 能力闸——
@@ -380,7 +431,15 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
           record.text = read.text;
           record.textChars = read.text.length;
           record.truncated = read.truncated;
-          if (record.status === MATERIAL_STATUS.EXTRACTED) record.textPath = toRelative(source);
+          if (record.status === MATERIAL_STATUS.TEXT) {
+            // 文本材料：引用正文与原件是同一份文件，指纹一致。
+            record.textSha256 = record.sha256;
+          } else if (record.status === MATERIAL_STATUS.EXTRACTED) {
+            // 抽取材料：行号引用的是纯文本副本，单独记录副本指纹，
+            // 避免把「原件哈希」错当成「被引正文版本」。
+            record.textPath = toRelative(source);
+            record.textSha256 = sha256Sync(source, caps.maxSyncHashBytes || MATERIAL_LIMITS.maxSyncHashBytes);
+          }
           if (!record.text.trim()) {
             record.status = MATERIAL_STATUS.EMPTY;
             record.reason = '正文副本是空的';
@@ -427,6 +486,8 @@ export function summarizeMaterials(materials) {
       : {}),
     path: textOf(item?.path, 400),
     textPath: textOf(item?.textPath, 400),
+    sha256: normalizeSha(item?.sha256),
+    textSha256: normalizeSha(item?.textSha256),
     textChars: Number.isFinite(Number(item?.textChars)) ? Number(item.textChars) : 0,
     truncated: item?.truncated === true,
   }));

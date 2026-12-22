@@ -71,7 +71,12 @@ test('P-310 从真实记录聚合任务、复核、超时与资源', () => {
   const first = run({
     graph: {
       tasks: [
-        task({ id: 'task-001', status: 'COMPLETED', attempts: 2, reviews: [{ status: 'PASS' }] }),
+        task({
+          id: 'task-001',
+          status: 'COMPLETED',
+          attempts: 2,
+          reviews: [{ status: 'PASS', independenceOk: true }],
+        }),
         task({ id: 'task-002', status: 'FAILED', assignedHarness: 'beta', attempts: 1, requires: ['code'] }),
       ],
     },
@@ -176,6 +181,50 @@ test('P-310 复核记录不完整时通过率为未知，而不是 100%', () => 
   );
   assert.equal(stats.overall.reviewer.reviewed, 0);
   assert.equal(stats.overall.reviewer.passRate, null);
+});
+
+test('P-310 独立复核统计：只有显式 independenceOk===true 的 PASS 才算通过', () => {
+  const stats = buildStats(
+    [
+      run({
+        graph: {
+          tasks: [
+            task({ id: 'task-001', status: 'COMPLETED', reviews: [{ status: 'PASS' }] }),
+            task({
+              id: 'task-002',
+              status: 'COMPLETED',
+              reviews: [{ status: 'PASS', independenceOk: false }],
+            }),
+            task({
+              id: 'task-003',
+              status: 'COMPLETED',
+              reviews: [{ status: 'PASS', independenceOk: 'yes' }],
+            }),
+            task({
+              id: 'task-004',
+              status: 'COMPLETED',
+              reviews: [{ status: 'PASS', independenceOk: true }],
+            }),
+            task({
+              id: 'task-005',
+              status: 'COMPLETED',
+              reviews: [{ status: 'REQUEST_CHANGES', independenceOk: true }],
+            }),
+            task({
+              id: 'task-006',
+              status: 'FAILED',
+              reviews: [{ status: 'REQUEST_CHANGES' }],
+            }),
+          ],
+        },
+      }),
+    ],
+    { days: 30, now: NOW },
+  );
+  assert.equal(stats.overall.reviewer.reviewed, 2, '只有带显式独立性确认的记录计入复核');
+  assert.equal(stats.overall.reviewer.passed, 1);
+  assert.equal(stats.overall.reviewer.passRate, 0.5);
+  assert.equal(stats.overall.reviewer.unverified, 4, '旧记录/伪造记录按未验证计数');
 });
 
 test('P-310 时间范围解析：days=0 不限，显式 from 优先', () => {

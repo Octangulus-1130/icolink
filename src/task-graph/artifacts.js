@@ -280,6 +280,8 @@ export function classifyArtifacts(claims, taskId, files = []) {
 export function attachProvenance(
   task,
   {
+    runId = '',
+    projectId = '',
     harnessId = '',
     files = null,
     shared = [],
@@ -300,11 +302,15 @@ export function attachProvenance(
       .map((item) => [item.path, String(item.owner || '')]),
   );
   task.provenance = {
+    runId: typeof runId === 'string' ? runId : '',
+    projectId: typeof projectId === 'string' ? projectId : '',
     harnessId,
     startedAt,
     endedAt: at,
     tracked,
     truncated: Boolean(truncation),
+    artifactCount: list.length,
+    artifactsTruncated: list.length > 16,
     artifacts: list.map((file) => ({
       path: file,
       // 生成者就是执行者。将来如果有人工接管的产物，这里会是另一个值。

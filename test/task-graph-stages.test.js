@@ -304,14 +304,21 @@ test('O-207 解析：PASS 却带 high 级问题时按需要修改处理', () => 
   assert.ok(result.problems.length, '这种自相矛盾要说出来');
 });
 
-test('O-207 解析：严重程度不认识时降级为 medium，不丢问题', () => {
+test('O-207 解析：严重程度不认识时保守按 high 阻断，不丢问题', () => {
   const result = parseReview(
     JSON.stringify({
       status: 'REQUEST_CHANGES',
       issues: [{ severity: 'catastrophic', description: '有问题' }],
     }),
   );
-  assert.equal(result.issues[0].severity, 'medium');
+  assert.equal(result.issues[0].severity, 'high');
+  const passWithUnknownSeverity = parseReview(
+    JSON.stringify({
+      status: 'PASS',
+      issues: [{ severity: 'critical', description: '未知但严重' }],
+    }),
+  );
+  assert.equal(passWithUnknownSeverity.status, REVIEW_STATUS.REQUEST_CHANGES);
 });
 
 test('O-207 判定：只有 PASS 算通过，需要修改才触发修订', () => {

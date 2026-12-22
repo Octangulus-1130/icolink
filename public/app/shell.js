@@ -26,6 +26,7 @@ import { createComposerController } from './controllers/composer.js';
 import { createRunActionsController } from './controllers/run-actions.js';
 import { createGuideController } from './controllers/guide.js';
 import { createChannelsController } from './controllers/channels.js';
+import { createEvidenceController } from './controllers/evidence.js';
 import { createMaterialsController } from './controllers/materials.js';
 import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
@@ -57,7 +58,8 @@ let exportController = null,
   runActionsController = null;
 let guideController = null,
   channelsController = null,
-  materialsController = null;
+  materialsController = null,
+  evidenceController = null;
 let runViewController = null,
   runStreamController = null,
   sessionList = null;
@@ -333,6 +335,8 @@ function createSessionControllers() {
     copyText,
     modeName: sessionList.modeName,
     runText,
+    decorateEvidence: (container, run) => evidenceController?.decorate(container, run),
+    refreshEvidence: (container, run) => evidenceController?.refreshChips(container, run),
   });
   materialsController = createMaterialsController({
     request: api,
@@ -439,6 +443,18 @@ function createViewControllers() {
     hideSheet,
   });
   exportController.bind();
+  evidenceController = createEvidenceController({
+    request: api,
+    apiBlob,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    showSheet,
+    hideSheet,
+    openArtifact: (id) => artifactsController.openPreview(id),
+  });
+  evidenceController.bind();
   projectsController = createProjectsController({
     request: api,
     notify: toast,
@@ -484,6 +500,7 @@ function createViewControllers() {
     refreshBoard: () => runStreamController.refreshBoard(),
     stopBoardRefresh: () => runStreamController.stopBoardRefresh(),
     showSheet,
+    evidenceController,
   });
   runStreamController = createRunStreamController({
     request: api,

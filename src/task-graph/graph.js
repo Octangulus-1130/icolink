@@ -12,6 +12,7 @@
  */
 
 import { TASK_STATUS, isSatisfied, isTerminal } from './schema.js';
+import { normalizeReviewIndependence, sanitizeReviewHistory } from './review.js';
 
 export class TaskGraph {
   #byId = new Map();
@@ -298,7 +299,10 @@ export class TaskGraph {
         // 续跑要沿用原来的复核与重试策略。不存这三项，续跑出来的任务
         // reviewer 恒为空、retryPolicy 回落默认——复核被静默跳过。
         reviewer: task.reviewer || '',
-        reviewPolicy: { ...(task.reviewPolicy || { maxRevisions: 0 }) },
+        reviewPolicy: {
+          ...(task.reviewPolicy || { maxRevisions: 0 }),
+          independence: normalizeReviewIndependence(task.reviewPolicy?.independence),
+        },
         retryPolicy: task.retryPolicy ? { ...task.retryPolicy } : null,
         // 条件执行（A-404）：不落盘的话，续跑/重跑会把一条分支的条件丢掉，
         // 原本该跳过的那一支会照常执行。
@@ -325,11 +329,18 @@ export class TaskGraph {
         // artifacts 反推——和 reviewer 那次是同一类错。
         provenance: task.provenance
           ? {
+              runId: task.provenance.runId || '',
+              projectId: task.provenance.projectId || '',
               harnessId: task.provenance.harnessId || '',
               startedAt: task.provenance.startedAt || '',
               endedAt: task.provenance.endedAt || '',
               tracked: Boolean(task.provenance.tracked),
               truncated: Boolean(task.provenance.truncated),
+              artifactCount:
+                Number(task.provenance.artifactCount) || (task.provenance.artifacts || []).length,
+              artifactsTruncated:
+                task.provenance.artifactsTruncated === true ||
+                Number(task.provenance.artifactCount) > (task.provenance.artifacts || []).length,
               sharedCount: Number(task.provenance.sharedCount) || 0,
               artifacts: (task.provenance.artifacts || []).slice(0, 16).map((item) => ({
                 path: String(item.path || ''),
@@ -337,15 +348,13 @@ export class TaskGraph {
                 at: String(item.at || ''),
                 shared: Boolean(item.shared),
                 ...(item.claimedBy ? { claimedBy: String(item.claimedBy) } : {}),
+                ...(typeof item.sha256 === 'string' && item.sha256 ? { sha256: item.sha256 } : {}),
               })),
             }
           : null,
-        // 审查历史只留「第几版、结论是什么」。完整意见太长，且重复内容多；
-        // 要追到底可以去看那一步的 review step。
-        reviews: (task.reviews || []).map((item) => ({
-          revision: item.revision,
-          status: item.status,
-        })),
+        // 审查历史保留身份、策略、结构化结论与失败原因（限长限量）；完整意见
+        // 原文仍然看那一步的 review step。修订前后可按 revision / issue id 对照。
+        reviews: sanitizeReviewHistory(task.reviews),
         // 分配理由：事后问「为什么这活派给了它」时，这是唯一能回答的字段。
         assignmentReasons: [...(task.assignmentReasons || [])],
         output: String(task.output || '').slice(0, 4000),

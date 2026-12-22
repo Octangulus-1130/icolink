@@ -14,6 +14,8 @@ import { HttpError, SECURITY_HEADERS, authorizeCwd } from '../security.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
+import { readSanitizedRun } from '../store/sanitizers.js';
+import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
 import { threadAnswer } from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
@@ -131,6 +133,9 @@ function normalizeMaterials(materials) {
     textPath: stringOf(item?.textPath),
     textStatus: stringOf(item?.textStatus),
     kind: stringOf(item?.kind),
+    // 保留上传链路已算好的 sha256（uploads.js 写入 entry.sha256），后续引用
+    // 校验据此判断材料是否被替换；旧客户端不带时由 assembleMaterials 补算。
+    sha256: stringOf(item?.sha256),
     mediaCategory: stringOf(item?.mediaCategory),
     mediaType: stringOf(item?.mediaType),
   }));
@@ -193,7 +198,7 @@ async function postRun(req, res, { core, checkRate }) {
  * 为止」的对话，不会把之后的追问也塞进来；追加下一轮后用上一轮号取此前各轮。
  */
 function threadView(core, runId, { upToTurn } = {}) {
-  const run = core.store.get(runId) || core.store.storage?.readRun?.(runId) || null;
+  const run = readSanitizedRun(core.store, runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const threadId = run.threadId || run.id;
   const found = typeof core.store.runsOfThread === 'function' ? core.store.runsOfThread(threadId) : [];
@@ -325,7 +330,7 @@ async function postRerun(req, res, { core, params }) {
 // 时间线向前翻页（U02）：快照只带最近 24 条，更早的按 seq 游标取。
 // 内存里最多留 MAX_EVENTS 条；更早的完整历史在审计里，这里如实说明。
 function getEvents(req, res, { core, runId, url }) {
-  const run = core.store.get(runId) || core.store.storage?.readRun?.(runId) || null;
+  const run = readSanitizedRun(core.store, runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const rawLimit = Number(url.searchParams.get('limit') ?? 50);
   const limit = Number.isFinite(rawLimit) ? Math.min(MAX_EVENTS, Math.max(1, Math.floor(rawLimit))) : 50;
@@ -476,7 +481,7 @@ async function postWorkflow(req, res, { core, runId }) {
   const body = await readJsonBody(req);
   const run = core.store.get(runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
-  const raw = core.store.storage?.readRun?.(runId) || run;
+  const raw = readSanitizedRun(core.store, runId) || run;
   const graph = graphOf(raw);
   if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
     throw new HttpError(400, '这次运行没有任务图，无法保存为模板', 'run_without_graph');
@@ -527,7 +532,7 @@ function getBoard(req, res, { core, runId }) {
 }
 
 function getRun(req, res, { core, runId }) {
-  const run = core.store.get(runId);
+  const run = readSanitizedRun(core.store, runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
   const outputs = {};
   const thinkingOutputs = {};
@@ -536,9 +541,9 @@ function getRun(req, res, { core, runId }) {
     // 旧记录里还可能留着 ```knowledge 提交块：展示快照统一去掉（新记录在
     // runner 展示过滤阶段就去掉了）；长度也按展示文本算，避免前端误判截断。
     const stripped = stripKnowledgeBlocks(String(step.output || ''));
-    outputs[step.id] = stripped.slice(0, 6000);
+    outputs[step.id] = redactBoundedText(stripped, 6000);
     displayLengths.set(step.id, stripped.length);
-    thinkingOutputs[step.id] = String(step.thinking || '').slice(0, 6000);
+    thinkingOutputs[step.id] = redactBoundedText(String(step.thinking || ''), 6000);
   }
   const pub = publicRun(run);
   if (Array.isArray(pub?.steps)) {
@@ -560,9 +565,9 @@ function getRun(req, res, { core, runId }) {
     // 思考过程与正文分开回传，限制与 outputs 相同（前 6000 字）。
     thinkingOutputs,
     synthesisOutput: run.synthesis
-      ? stripKnowledgeBlocks(String(run.synthesis.output || '')).slice(0, 6000)
+      ? redactBoundedText(stripKnowledgeBlocks(String(run.synthesis.output || '')), 6000)
       : '',
-    synthesisThinking: run.synthesis ? String(run.synthesis.thinking || '').slice(0, 6000) : '',
+    synthesisThinking: run.synthesis ? redactBoundedText(String(run.synthesis.thinking || ''), 6000) : '',
     // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
     // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
     queue: core.orchestrator.queueStats(),

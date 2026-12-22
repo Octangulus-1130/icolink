@@ -186,15 +186,23 @@ function summarize(tasks, steps) {
 
   // UNREVIEWED 表示「审查没跑成」，不是一次审查结论。把它算进分母会把
   // 通过率稀释成一个既不代表通过、也不代表没审的数字。
+  // 只有显式 independenceOk === true 的复核才计入独立复核统计；旧记录或
+  // 缺少该字段的 PASS 计入 unverified，不能显示为通过。
   const realReviews = (task) =>
     (Array.isArray(task.reviews) ? task.reviews : []).filter(
       (review) => review && ['PASS', 'REQUEST_CHANGES', 'REJECT'].includes(review.status),
     );
-  const reviewed = tasks.filter((task) => realReviews(task).length > 0);
-  const passed = reviewed.filter((task) => {
+  const verifiedLatest = (task) => {
     const list = realReviews(task);
-    return list[list.length - 1]?.status === 'PASS';
-  }).length;
+    const last = list[list.length - 1];
+    return last && last.independenceOk === true ? last : null;
+  };
+  const reviewed = tasks.filter((task) => verifiedLatest(task));
+  const unverified = tasks.filter((task) => {
+    const list = realReviews(task);
+    return list.length > 0 && !verifiedLatest(task);
+  });
+  const passed = reviewed.filter((task) => verifiedLatest(task)?.status === 'PASS').length;
 
   const durations = steps
     .map((step) => Number(step.durationMs))
@@ -217,6 +225,8 @@ function summarize(tasks, steps) {
     reviewer: {
       reviewed: reviewed.length,
       passed,
+      // 缺少独立性确认（旧记录/伪造 PASS）的复核数：单独列出，不算通过也不算已复核。
+      unverified: unverified.length,
       // 没有复核就返回 null：100% 会被读成「都过了」，而事实是「没人审」。
       passRate: ratio(passed, reviewed.length),
     },

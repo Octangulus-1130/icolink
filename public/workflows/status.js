@@ -13,6 +13,7 @@ export const STATUS_TEXT = {
   blocked: '未执行',
   skipped: '已跳过',
   human: '待人工',
+  unverified: '未验证',
 };
 
 export const RUN_STATE_TEXT = {
@@ -37,17 +38,26 @@ function worstState(tasks) {
 }
 
 function verifyState(task) {
-  const last = Array.isArray(task.reviews) && task.reviews.length ? task.reviews.at(-1) : null;
   if (task.skipped === true) return { state: 'skipped' };
   if (task.needsHuman === true) return { state: 'human' };
-  if (task.status === 'FAILED' || last?.status === 'REQUEST_CHANGES' || last?.status === 'REJECT') {
-    return { state: 'failed' };
-  }
-  if (last?.status === 'PASS') return { state: 'ok' };
-  if (last?.status === 'UNREVIEWED') return { state: 'blocked' };
   if (task.status === 'RUNNING') return { state: 'running' };
   if (task.status === 'BLOCKED' || task.status === 'CANCELLED') return { state: 'blocked' };
-  return { state: task.status === 'COMPLETED' ? 'ok' : 'pending' };
+  if (task.status === 'FAILED' || task.status === 'TIMED_OUT') return { state: 'failed' };
+  const reviews = Array.isArray(task.reviews)
+    ? task.reviews.filter((review) => review && typeof review === 'object')
+    : [];
+  if (!reviews.length) {
+    // verify 节点必须找到真实有效的复核记录；缺失/空列表 fail-closed，不冒充通过。
+    return { state: task.status === 'COMPLETED' ? 'unverified' : 'pending' };
+  }
+  const last = reviews.at(-1);
+  const status = typeof last?.status === 'string' ? last.status.trim().toUpperCase() : '';
+  if (status === 'REQUEST_CHANGES' || status === 'REJECT') return { state: 'failed' };
+  if (status === 'UNREVIEWED') return { state: 'blocked' };
+  // 只有显式 independenceOk === true 的 PASS 才算独立复核通过；旧/伪造 PASS 显示未验证。
+  if (status === 'PASS') return last?.independenceOk === true ? { state: 'ok' } : { state: 'unverified' };
+  // 未知/非白名单状态同样 fail-closed。
+  return { state: 'unverified' };
 }
 
 function conditionState(list) {

@@ -250,20 +250,23 @@ export {};
  * @property {string[]} [requires] 能力需求（词表 key）；对外快照不带
  * @property {string[]} [expectedOutput] 对外快照不带
  * @property {string[]} [inputArtifacts] 落盘与对外都不带
- * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外快照不带
+ * @property {{ref: string, op: string, value: string, negate: boolean}|null} [when] 条件执行；对外也投影（脱敏限长）
  * @property {{mode: 'any'|'quorum', count: number, done?: number}|null} join 汇合策略；null 等于「都完成」
  * @property {boolean} [recoverySafe] 崩溃后重跑是否安全；对外快照不带
  * @property {boolean} [conditionEvaluated] 条件是否真的求过值；对外快照不带
  * @property {string} status `TASK_STATUS` 之一
  * @property {{maxAttempts: number, fallbackHarness: string|null}|null} [retryPolicy] 旧记录或对外快照为 null / 缺失
  * @property {string|null} [reviewer] 对外快照不带
- * @property {{maxRevisions: number}} [reviewPolicy] 对外快照不带
+ * @property {{maxRevisions: number, independence?: 'different-harness'|'different-provider'|'different-family'}} [reviewPolicy] 对外快照不带
+ * @property {object[]} reviews 审查记录，一次修订一条：包含 revision/status、执行者与复核者身份
+ *   （executorId/reviewerId/executorHarnessId/reviewerHarnessId、provider/family/model，未知为
+ *   `unknown`）、策略 policy、independenceOk、失败原因 reason，以及结构化结论
+ *   issues/criteria/summary/unverified/approvedArtifacts（A-01/A-02，限长限量）
  * @property {number} attempts 已尝试次数
  * @property {string} error
  * @property {string} [output] 完整输出；落盘与对外都不带（对外给 outputDigest）
  * @property {string[]} artifacts
  * @property {object[]} [history] 每一轮的失败原因与换人记录；落盘与对外都不带
- * @property {object[]} reviews 审查意见，一次修订一条
  * @property {object|null} provenance 谁产出的、什么时候、产出了哪些文件
  * @property {boolean} [ok] 执行器收尾时写的成败标记
  * @property {boolean} [needsHuman] 复核多轮未通过，需要人工处理

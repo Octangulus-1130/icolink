@@ -36,8 +36,8 @@ import path from 'node:path';
 export const INDEX_SCHEMA = 2;
 
 /** 运行 id 直接当文件名用，所以必须先过这一关——不接受 `../` 这类东西。 */
-const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,60}$/;
-const RUN_FILE_RE = /^(run_[A-Za-z0-9_-]{4,60})\.json$/;
+const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
+const RUN_FILE_RE = /^(run_[A-Za-z0-9_-]{4,40})\.json$/;
 
 function ensureDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -217,7 +217,7 @@ export class SessionFiles {
     const cutoff = Date.now() - 60 * 60 * 1000;
     // 只清 writeJsonDurable 自己留下的临时文件：`<run>.json.<pid>.<ts>.<rand>.tmp`。
     // 光看 `.tmp` 后缀会把自定义 sessionsFile 时别人的临时文件也删掉。
-    const tmpRe = /^run_[A-Za-z0-9_-]{4,60}\.json\.\d+\.\d+\.[0-9a-f]+\.tmp$/;
+    const tmpRe = /^run_[A-Za-z0-9_-]{4,40}\.json\.\d+\.\d+\.[0-9a-f]+\.tmp$/;
     for (const name of names) {
       if (!tmpRe.test(name)) continue;
       const file = path.join(this.runsDir, name);

@@ -11,6 +11,7 @@
  */
 
 import { summarizeText } from './context-budget.js';
+import { redactBoundedText } from './redact-value.js';
 
 /** 注入下一轮的对话历史总上限（字符）。超出时从最早的一轮开始省略。 */
 export const THREAD_CONTEXT_CHARS = 16_000;
@@ -81,7 +82,7 @@ export function threadAnswer(run, { limit = 6_000 } = {}) {
   const max = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 6_000;
   const truncated = text.length > max;
   return {
-    text: truncated ? text.slice(0, max) : text,
+    text: redactBoundedText(text, max),
     kind,
     truncated,
     length: text.length,
@@ -114,23 +115,30 @@ export function buildThreadTranscript(
     const turn = turnOf(run, index + 1);
     const prompt = String(run.prompt || '').trim();
     const { text } = answerOfRun(run);
+    const refLabel = redactBoundedText(String(run.id || ''), 80);
     const promptText = prompt
-      ? summarizeText(prompt, {
-          limit: promptLimit,
-          head: Math.floor(promptLimit * 0.65),
-          ref: `运行记录 ${run.id || ''}`,
-          reason: '同一话题历史对话',
-        }).text
+      ? redactBoundedText(
+          summarizeText(prompt, {
+            limit: promptLimit,
+            head: Math.floor(promptLimit * 0.65),
+            ref: `运行记录 ${refLabel}`,
+            reason: '同一话题历史对话',
+          }).text,
+          promptLimit,
+        )
       : '（无指令）';
     const lines = [`### 第 ${turn} 轮 · 用户`, promptText, '', `### 第 ${turn} 轮 · 协作结果`];
     if (text) {
       lines.push(
-        summarizeText(text, {
-          limit: answerLimit,
-          head: Math.floor(answerLimit * 0.65),
-          ref: `运行记录 ${run.id || ''}`,
-          reason: '同一话题历史对话',
-        }).text,
+        redactBoundedText(
+          summarizeText(text, {
+            limit: answerLimit,
+            head: Math.floor(answerLimit * 0.65),
+            ref: `运行记录 ${refLabel}`,
+            reason: '同一话题历史对话',
+          }).text,
+          answerLimit,
+        ),
       );
     } else {
       lines.push('（这一轮没有留下有效回答）');

@@ -75,6 +75,25 @@ export const JOIN_MODES = Object.freeze({
   quorum: { label: '够数即可', hint: '成功数量达到设定值就开始下游' },
 });
 
+/** 复核独立性策略白名单（A-01）。旧模板没有该字段时按不同 Harness 兼容。 */
+export const REVIEW_INDEPENDENCE = Object.freeze([
+  'different-harness',
+  'different-provider',
+  'different-family',
+]);
+
+function reviewPolicyOf(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const rawIndependence =
+    typeof source.independence === 'string' ? source.independence.trim().toLowerCase() : '';
+  const independence = REVIEW_INDEPENDENCE.includes(rawIndependence) ? rawIndependence : 'different-harness';
+  return {
+    ...source,
+    maxRevisions: source.maxRevisions ?? 1,
+    independence,
+  };
+}
+
 /** 新增节点的默认值。字段与模板保持一致，保存时不用再翻译。 */
 export function createNode(kind, position = null) {
   const meta = KINDS[kind] || KINDS.agent;
@@ -90,7 +109,7 @@ export function createNode(kind, position = null) {
     inputArtifacts: [],
     retryPolicy: { maxAttempts: 2, fallbackHarness: null },
     reviewer: null,
-    reviewPolicy: { maxRevisions: 1 },
+    reviewPolicy: { maxRevisions: 1, independence: 'different-harness' },
     when: null,
     // 崩溃恢复（A-406）：默认不允许自动重跑，见 workflows.js 的说明。
     recoverySafe: false,
@@ -175,7 +194,7 @@ function taskFromTemplate(task) {
     inputArtifacts: copyList(task.inputArtifacts),
     retryPolicy: copyOr(task.retryPolicy, { maxAttempts: 2, fallbackHarness: null }),
     reviewer: task.reviewer || null,
-    reviewPolicy: copyOr(task.reviewPolicy, { maxRevisions: 1 }),
+    reviewPolicy: reviewPolicyOf(task.reviewPolicy),
     when: copyOr(task.when, null),
     recoverySafe: task.recoverySafe === true,
     files: copyList(task.files),
@@ -211,7 +230,7 @@ export function nodesToTasks(nodes) {
     // 这两个策略总是写出来：验证节点把 maxRevisions 设成 0 时，省略字段
     // 会被服务端按默认值 1 读回，等于「不改」被悄悄改成「改一版」。
     if (node.retryPolicy) task.retryPolicy = { ...node.retryPolicy };
-    if (node.reviewPolicy) task.reviewPolicy = { ...node.reviewPolicy };
+    if (node.reviewPolicy) task.reviewPolicy = reviewPolicyOf(node.reviewPolicy);
     if (node.when) task.when = { ...node.when };
     if (node.recoverySafe === true) task.recoverySafe = true;
     // 文件节点始终写出 files（哪怕是空数组）：省略字段会被服务端按旧模板的
@@ -453,6 +472,17 @@ function checkVerifyDraft(node, { label, byId, problems }) {
     draftProblem(problems, node.id, '「{label}」 必须且只能连一个任务', { label });
   } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
     draftProblem(problems, node.id, '「{label}」 的上游必须是任务节点', { label });
+  }
+  if (node.assignedHarness) {
+    const up = byId.get((node.dependencies || [])[0]);
+    if (up && up.kind === 'agent' && up.assignedHarness === node.assignedHarness) {
+      draftProblem(
+        problems,
+        node.id,
+        '「{label}」 的验证者不能与上游任务使用同一个 Harness：独立复核不允许自我审查',
+        { label },
+      );
+    }
   }
   if (!node.assignedHarness) draftProblem(problems, node.id, '「{label}」 还没选验证者', { label });
 }

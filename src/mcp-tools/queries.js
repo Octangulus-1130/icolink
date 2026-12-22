@@ -7,6 +7,7 @@
 
 import { clampInt } from '../util.js';
 import { collectWorkspace } from '../workspace.js';
+import { publicEvent } from '../store/public-shape.js';
 
 export const MAX_EVENT_PAGE = 200;
 
@@ -43,8 +44,10 @@ export const QUERY_TOOLS = {
     const trimmed = all.length > 0 && firstSeq > after + 1;
     const cursorAhead = after > (Number(run.seq) || 0);
     const matched = all.filter((event) => (Number(event.seq) || 0) > after);
-    const page = matched.slice(0, limit);
-    const nextSeq = page.length ? Number(page[page.length - 1].seq) || after : after;
+    const rawPage = matched.slice(0, limit);
+    // 与公开事件路径一致：规范字段投影 + 有界长度 + redact()。
+    const page = rawPage.map(publicEvent).filter(Boolean);
+    const nextSeq = rawPage.length ? Number(rawPage[rawPage.length - 1]?.seq) || after : after;
     return done(
       JSON.stringify(
         {
@@ -53,7 +56,7 @@ export const QUERY_TOOLS = {
           seq: Number(run.seq) || 0,
           afterSeq: after,
           nextSeq,
-          hasMore: matched.length > page.length,
+          hasMore: matched.length > rawPage.length,
           trimmed,
           cursorAhead,
           events: page,

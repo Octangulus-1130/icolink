@@ -7,6 +7,7 @@
    （装配顺序上它们晚于本模块创建），所以用 get 回调而不是直接传值。 */
 
 import { getLocale, t } from '../i18n.js';
+import { participantCount } from '../run-views.js';
 import { elem } from './dom.js';
 import { askConfirm } from '../confirm.js';
 
@@ -1099,7 +1100,8 @@ function syncRunControls() {
   // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
   if (ui.newBtn) ui.newBtn.disabled = false;
 
-  const participants = state.run ? (state.run.steps?.length || 0) + (state.run.synthesis ? 1 : 0) : 0;
+  // 工具栏徽标与黑板标题同一个口径：去重后的参与者人数，不是步骤/条目数。
+  const participants = state.run ? participantCount(state.run) : 0;
   ui.boardBtn.hidden = participants === 0;
   if (participants) ui.boardCount.textContent = String(participants);
 

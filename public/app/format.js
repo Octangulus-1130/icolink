@@ -307,6 +307,21 @@ export function runNoteText(run) {
 
 /* ── 质量检查理由（第三轮 B-01） ─────────────────────────────── */
 
+function artifactReasonText(code) {
+  const table = {
+    missing: '文件不存在',
+    not_file: '不是普通文件',
+    unreadable: '无法读取',
+    too_large: '文件过大',
+    timeout: '检查超时',
+    unsafe_path: '路径不安全',
+    outside_cwd: '路径越出工作目录',
+  };
+  const value = String(code || '');
+  const key = table[value] || (/[\u4e00-\u9fff]/.test(value) ? value : '无法读取');
+  return t(key);
+}
+
 /** 规则 id → 中文模板（与 task-graph/quality.js 的 check.id 一一对应）。 */
 export const QUALITY_REASON_TEMPLATE = Object.freeze({
   failed_tasks: '有 {count} 个任务失败：{ids}',
@@ -317,6 +332,11 @@ export const QUALITY_REASON_TEMPLATE = Object.freeze({
   untracked: '任务 {taskId} 的产出没有被追踪到（目录不可读或过大），来源未知',
   duplicate_output: '任务 {prev} 与任务 {taskId} 的输出开头完全相同，疑似重复内容',
   shared_output: '{owners} 都声明要产出 {file}，可能互相覆盖',
+  dependency_unsatisfied: '任务 {taskId} 的依赖尚未全部完成：{deps}',
+  expected_file_missing: '任务 {taskId} 声明的产出文件不存在：{file}',
+  expected_file_unreadable: '任务 {taskId} 的产出文件不可读：{file}（{reason}）',
+  expected_file_unsafe: '任务 {taskId} 的产出路径不安全（{reason}）',
+  invalid_citations: '有 {count} 条无效引用：{refs}',
 });
 
 const QUALITY_REASON_PARAMS = {
@@ -328,6 +348,18 @@ const QUALITY_REASON_PARAMS = {
   untracked: (p) => ({ taskId: p.taskId || '' }),
   duplicate_output: (p) => ({ prev: p.prev || '', taskId: p.taskId || '' }),
   shared_output: (p) => ({ owners: (p.owners || []).join(listSep()), file: p.file || '' }),
+  dependency_unsatisfied: (p) => ({ taskId: p.taskId || '', deps: (p.deps || []).join(listSep()) }),
+  expected_file_missing: (p) => ({ taskId: p.taskId || '', file: p.file || '' }),
+  expected_file_unreadable: (p) => ({
+    taskId: p.taskId || '',
+    file: p.file || '',
+    reason: artifactReasonText(p.reason),
+  }),
+  expected_file_unsafe: (p) => ({
+    taskId: p.taskId || '',
+    reason: artifactReasonText(p.reason),
+  }),
+  invalid_citations: (p) => ({ count: p.count ?? 0, refs: (p.refs || []).join(listSep()) }),
 };
 
 function qualityReasonText(item) {
@@ -344,6 +376,76 @@ export function qualityReasonLines(quality) {
   const items = Array.isArray(quality?.reasonItems) ? quality.reasonItems : [];
   if (items.length) return items.map(qualityReasonText).filter(Boolean);
   return reasons.filter((line) => !CJK_TEXT.test(String(line)));
+}
+
+/**
+ * 质量弹窗的状态标签（A-03）：把「确定性检查 / 独立复核 / 部分未验证 /
+ * 存在待处理问题 / 未完成复核」明确分开，旧运行没有 ruleChecks 也能显示。
+ */
+export function qualityStatusItems(run) {
+  const items = [];
+  const push = (code, label) => {
+    if (label && !items.some((item) => item.label === label)) items.push({ code, label });
+  };
+  const verdict = run?.quality?.verdict;
+  if (verdict === 'ok') push('deterministic_ok', t('已通过确定性检查'));
+  else if (verdict === 'attention') push('partial_unverified', t('部分未验证'));
+  else push('has_problems', t('存在待处理问题'));
+
+  const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
+  const reviewed = tasks.filter((task) => Array.isArray(task?.reviews) && task.reviews.length);
+  const unreviewed = reviewed.filter((task) =>
+    task.reviews.some((review) => review?.status === 'UNREVIEWED'),
+  );
+  if (unreviewed.length) {
+    push('unreviewed', t('未完成复核'));
+  } else if (reviewed.length) {
+    const latest = reviewed.map((task) => task.reviews.at(-1));
+    const allPass = latest.every((review) => review?.status === 'PASS');
+    // 只有显式 independenceOk === true 的 PASS 才算「已通过独立复核」；
+    // 旧记录/伪造记录缺少该字段时按「部分未验证」显示，绝不误报通过。
+    const allIndependent = latest.every(
+      (review) => review?.status === 'PASS' && review?.independenceOk === true,
+    );
+    const hasProblem =
+      latest.some((review) => ['REQUEST_CHANGES', 'REJECT'].includes(review?.status)) ||
+      tasks.some((task) => task?.needsHuman === true);
+    if (allPass && allIndependent && !hasProblem) {
+      push('reviewed_ok', t('已通过独立复核'));
+    } else if (hasProblem) {
+      push('review_problem', t('存在待处理问题'));
+    } else {
+      push('review_unverified', t('部分未验证'));
+    }
+  }
+  return items;
+}
+
+/** 模型评审标题：兼容旧 score/verdict，也支持只有新结构化字段的记录。 */
+export function qualityModelReviewHeadline(model) {
+  if (!model || typeof model !== 'object') return t('模型评审：未做（结论只由规则决定）');
+  if (model.verdict || model.score != null) {
+    return t('模型评审：{verdict}{score}', {
+      verdict: model.verdict || t('已评分'),
+      score: model.score == null ? t('（未给分）') : t('，{score} 分', { score: model.score }),
+    });
+  }
+  return t('模型评审：已提供评审意见');
+}
+
+/** 模型评审的结构化明细（A-03）：真实字段原样展示，不参与规则 verdict。 */
+export function qualityModelReviewDetails(model) {
+  if (!model || typeof model !== 'object') return [];
+  const lines = [];
+  if (typeof model.coversRequest === 'boolean') {
+    lines.push(t(model.coversRequest ? '覆盖用户要求：是' : '覆盖用户要求：否'));
+  }
+  if (Array.isArray(model.contradictions) && model.contradictions.length) {
+    lines.push(t('矛盾点：{items}', { items: model.contradictions.join(listSep()) }));
+  }
+  if (model.actionable) lines.push(t('可执行建议：{text}', { text: model.actionable }));
+  if (model.notes) lines.push(t('其他观察：{text}', { text: model.notes }));
+  return lines;
 }
 
 /* ── 续跑弹窗摘要（第三轮 B-02） ─────────────────────────────── */

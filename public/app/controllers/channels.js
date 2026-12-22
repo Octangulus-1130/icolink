@@ -15,6 +15,7 @@ let TERMINAL;
 let ROLE_TEXT;
 let STEP_TEXT;
 const deps = {};
+let citationSig = '';
 
 function stateTone(...args) {
   return deps.stateTone(...args);
@@ -43,6 +44,12 @@ function modeName(...args) {
 function runText(...args) {
   return deps.runText(...args);
 }
+function decorateEvidence(...args) {
+  return deps.decorateEvidence?.(...args);
+}
+function refreshEvidence(...args) {
+  return deps.refreshEvidence?.(...args);
+}
 
 // 多轮话题历史区的渲染指纹：只在内容真的变了时重建 DOM。
 let threadSig = '';
@@ -62,6 +69,9 @@ export function createChannelsController(ctx) {
     renderThread,
     resetThread,
     cancelPendingRenders,
+    syncCitations,
+    resetCitations,
+    decorateEvidence: (container, run) => decorateEvidence(container, run),
   };
 }
 
@@ -369,6 +379,7 @@ function renderChannelOutput(channel) {
   const stick = channel.follow.value;
   const keepTop = channel.body.scrollTop;
   renderMarkdown(channel.out, channel.text);
+  decorateEvidence(channel.out, state.run);
   channel.out.classList.remove('is-placeholder');
   if (channel.trimmed) {
     channel.out.append(elem('p', 'ch-trim-note', t('…（界面只保留前 40 万字符，完整输出见会话文件）')));
@@ -471,6 +482,7 @@ function renderSynthOutput(target = state.synth) {
   // 回调触发时这一幕可能已经换掉：只认自己当初排队的那个对象，不碰新一幕。
   if (state.synth !== target || target.placeholder) return;
   renderMarkdown(ui.synthBody, target.text || '');
+  decorateEvidence(ui.synthBody, state.run);
   if (ui.synthesis.open) ui.synthBody.scrollTop = ui.synthBody.scrollHeight;
 }
 
@@ -647,7 +659,7 @@ function makeTurnQuestion(prompt) {
 }
 
 /** 此前一轮的回答折叠块：默认收起，点开看结论；截断时写明原文在哪。 */
-function pastAnswerBlock(answer, answerText) {
+function pastAnswerBlock(answer, answerText, run) {
   const det = elem('details', 'turn-answer');
   const sum = elem('summary');
   sum.append(
@@ -656,6 +668,7 @@ function pastAnswerBlock(answer, answerText) {
   );
   const body = elem('div', 'turn-answer-body md');
   renderMarkdown(body, answerText);
+  decorateEvidence(body, run);
   if (answer.truncated) {
     body.append(
       elem(
@@ -679,7 +692,7 @@ function pastTurnCard(item) {
   card.append(makeTurnQuestion(pastRun.prompt));
   const answerText = String(answer.text || '').trim();
   if (answerText) {
-    card.append(pastAnswerBlock(answer, answerText));
+    card.append(pastAnswerBlock(answer, answerText, pastRun));
   } else if (pastRun.state && !TERMINAL.has(pastRun.state)) {
     card.append(elem('p', 'field-note', t('这一轮还在运行。')));
   }
@@ -690,6 +703,39 @@ function pastTurnCard(item) {
 function cancelPendingRenders() {
   for (const channel of state.channels.values()) cancelChannelRender(channel);
   cancelSynthRender();
+}
+
+function citationSignature(run) {
+  const list = Array.isArray(run?.citations) ? run.citations : [];
+  return JSON.stringify([
+    run?.id || '',
+    list.map((item) => [
+      item?.type || 'material',
+      item?.id || '',
+      Number(item?.from) || 0,
+      Number(item?.to) || Number(item?.from) || 0,
+      item?.valid === true ? 1 : 0,
+      item?.status || '',
+      item?.reason || '',
+    ]),
+  ]);
+}
+
+function resetCitations() {
+  citationSig = '';
+}
+
+/** 引用校验完成后原地刷新实时卡片/汇总里的 chip 状态（有效/无效/过期/未验证）。 */
+function syncCitations(run) {
+  if (!run?.id) return;
+  const sig = citationSignature(run);
+  if (sig === citationSig) return;
+  citationSig = sig;
+  for (const channel of state.channels.values()) {
+    if (channel.out?.dataset?.placeholder === '1') continue;
+    refreshEvidence(channel.out, run);
+  }
+  if (ui.synthBody && !state.synth?.placeholder) refreshEvidence(ui.synthBody, run);
 }
 
 /** 舞台被清空 / 重新开始一条话题时清掉历史区与渲染指纹。 */

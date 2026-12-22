@@ -2,6 +2,35 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { scheduleAclPin } from './acl.js';
+import {
+  PEM_PLACEHOLDER,
+  PemEndScanner,
+  PemLabelAccumulator,
+  findPemBeginCandidate,
+  redactPemBlocks,
+} from './redact-pem.js';
+import { isSensitiveUrlQueryName, redactUrlQuerySecrets } from './redact-text.js';
+import { advanceSpill, pendingSecretContext } from './redact-spill.js';
+import {
+  findCredentialProtectedStart,
+  hasPendingCredentialQuote,
+  pendingCredentialContext,
+  scanConnectionCredentials,
+} from './credential-spans.js';
+import {
+  credentialValueSpan,
+  isExactCredentialPlaceholder,
+  isInlineSpace,
+  isSensitiveCredentialName,
+  scanCliFlags,
+  scanCredentialAssignments,
+  scanSetCommands,
+  scanXmlCredentialTags,
+  INLINE_WS_SOURCE,
+} from './credential-scan.js';
+
+export { isSensitiveCredentialName, isSensitiveUrlQueryName, redactUrlQuerySecrets };
+export { sensitiveSpans } from './credential-spans.js';
 
 export function newId(prefix = '') {
   return prefix + randomBytes(9).toString('base64url');
@@ -225,20 +254,197 @@ function resolveDataDir() {
 
 export const HOME_DATA_DIR = resolveDataDir();
 
+const REDACTED_CREDENTIAL = '[已隐藏:凭据]';
+function isCredentialHeaderName(name) {
+  const raw = String(name ?? '')
+    .trim()
+    .replace(/^\\*["']+|\\*["']+$/g, '')
+    .toLowerCase();
+  return raw.includes('-') || ['authorization', 'cookie'].includes(raw);
+}
+
+function credentialPlaceholderFor(value, name) {
+  if (isCredentialHeaderName(name)) return REDACTED_CREDENTIAL;
+  const trimmed = String(value ?? '').trim();
+  for (const rule of SECRET_RULES) {
+    if (new RegExp(`^(?:${rule.re.source})$`).test(trimmed)) {
+      // 占位符里不保留 `Bearer` 等疑似凭据的字样，统一按通用凭据隐藏。
+      if (rule.name === 'Bearer 令牌') return REDACTED_CREDENTIAL;
+      return `[已隐藏:${rule.name}]`;
+    }
+  }
+  return REDACTED_CREDENTIAL;
+}
+
+function preserveNewlines(original, replacement) {
+  const text = String(original ?? '');
+  let breaks = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch === '\r' || ch === '\n') breaks += ch;
+  }
+  return breaks ? replacement + breaks : replacement;
+}
+
+function redactAssignmentPairs(value) {
+  const input = String(value ?? '');
+  let out = '';
+  let cursor = 0;
+  for (const match of scanCredentialAssignments(input)) {
+    if (match.spanEnd <= match.spanStart) continue;
+    const original = input.slice(match.spanStart, match.spanEnd);
+    if (isExactCredentialPlaceholder(original)) continue;
+    out +=
+      input.slice(cursor, match.spanStart) +
+      preserveNewlines(original, credentialPlaceholderFor(original, match.name));
+    cursor = match.spanEnd;
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
+function redactCliFlagValues(value) {
+  const input = String(value ?? '');
+  let out = '';
+  let cursor = 0;
+  for (const match of scanCliFlags(input)) {
+    if (match.spanEnd <= match.spanStart) continue;
+    const original = input.slice(match.spanStart, match.spanEnd);
+    if (isExactCredentialPlaceholder(original)) continue;
+    out +=
+      input.slice(cursor, match.spanStart) +
+      preserveNewlines(original, credentialPlaceholderFor(original, match.name));
+    cursor = match.spanEnd;
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
+function redactSetCommands(value) {
+  const input = String(value ?? '');
+  let out = '';
+  let cursor = 0;
+  for (const match of scanSetCommands(input)) {
+    if (match.spanEnd <= match.spanStart) continue;
+    const original = input.slice(match.spanStart, match.spanEnd);
+    if (isExactCredentialPlaceholder(original)) continue;
+    out +=
+      input.slice(cursor, match.spanStart) +
+      preserveNewlines(original, credentialPlaceholderFor(original, match.name));
+    cursor = match.spanEnd;
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
+function redactXmlCredentialTags(value) {
+  const input = String(value ?? '');
+  let out = '';
+  let cursor = 0;
+  for (const match of scanXmlCredentialTags(input)) {
+    const original = input.slice(match.contentStart, match.closeAt);
+    if (isExactCredentialPlaceholder(original)) continue;
+    out +=
+      input.slice(cursor, match.contentStart) +
+      preserveNewlines(original, credentialPlaceholderFor(original, match.name));
+    cursor = match.closeAt;
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
+function redactConnectionCredentials(value) {
+  const input = String(value ?? '');
+  let out = '';
+  let cursor = 0;
+  for (const span of scanConnectionCredentials(input)) {
+    if (span.kind !== 'connection') continue;
+    const original = input.slice(span.start, span.end);
+    if (isExactCredentialPlaceholder(original)) continue;
+    out += input.slice(cursor, span.start) + '[已隐藏:连接串口令]';
+    cursor = span.end;
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
+/** 请求头/环境赋值/JSON 键值/CLI flag 里的凭据整值脱敏，保留键名、引号与后续普通文本。 */
+export function redactCredentialAssignments(value) {
+  const source = String(value ?? '');
+  return redactXmlCredentialTags(redactSetCommands(redactCliFlagValues(redactAssignmentPairs(source))));
+}
+
+function isInsideCredentialPlaceholder(input, index) {
+  const open = input.lastIndexOf('[', index);
+  if (open === -1) return false;
+  const close = input.indexOf(']', open + 1);
+  if (close === -1 || close < index) return false;
+  return /^\[已隐藏:[^\]]*\]$/.test(input.slice(open, close + 1));
+}
+
+/** 裸 `Scheme value`（方括号/引号/普通 token，含 Unicode/零宽分隔符）只隐藏值。 */
+function redactBareSchemeBrackets(value) {
+  const input = String(value ?? '');
+  const schemeRe = new RegExp(
+    `\\b(Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)(${INLINE_WS_SOURCE}+)`,
+    'gi',
+  );
+  let out = '';
+  let cursor = 0;
+  let match;
+  while ((match = schemeRe.exec(input))) {
+    if (isInsideCredentialPlaceholder(input, match.index)) continue;
+    const valueStart = schemeRe.lastIndex;
+    if (valueStart >= input.length) continue;
+    let span;
+    if (/["'`{<([]/.test(input[valueStart])) {
+      span = credentialValueSpan(input, valueStart, null, false);
+    } else {
+      let end = valueStart;
+      while (
+        end < input.length &&
+        input[end] !== '\r' &&
+        input[end] !== '\n' &&
+        !isInlineSpace(input[end]) &&
+        !/["'`<>[\]{}|),;&#]/.test(input[end])
+      ) {
+        end += 1;
+      }
+      span = { start: valueStart, end };
+    }
+    if (span.end <= span.start) {
+      schemeRe.lastIndex = Math.max(schemeRe.lastIndex, valueStart + 1);
+      continue;
+    }
+    const original = input.slice(span.start, span.end);
+    const normalBearer =
+      /^Bearer$/i.test(match[1]) && /^[ \t]+$/.test(match[2]) && /^[A-Za-z0-9._~+/-]{16,}=*$/.test(original);
+    if (!isExactCredentialPlaceholder(original) && !normalBearer) {
+      out += input.slice(cursor, span.start) + preserveNewlines(original, '[已隐藏:凭据]');
+      cursor = span.end;
+    }
+    schemeRe.lastIndex = Math.max(span.end, valueStart);
+  }
+  return cursor ? out + input.slice(cursor) : input;
+}
+
 const SECRET_RULES = [
-  { name: '私钥', re: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/ },
-  { name: 'OpenAI 密钥', re: /\bsk-[A-Za-z0-9_-]{16,}\b/ },
+  {
+    name: '私钥',
+    re: /(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)? ----)/,
+  },
+  { name: 'OpenAI 密钥', re: /(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9])/ },
   // Anthropic 的 key 也是 `sk-` 开头，但中间多一段 `ant-`，单独列出来是为了
-  // 让日志里的占位符能说清是哪一类，而不是统一糊成「OpenAI 密钥」。
-  { name: 'Anthropic 密钥', re: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/ },
-  { name: 'GitHub 令牌', re: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
+  // 让日志里的占位符能说清是哪一类，而不是统一糊成「OpenAI 密钥」。边界用
+  // 非字母数字：`run_sk-...` 这类嵌在下划线后的 id 也要认出来（`_` 属于 `\w`）。
+  { name: 'Anthropic 密钥', re: /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9])/ },
+  {
+    name: 'GitHub 令牌',
+    re: /\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
+  },
+  { name: '凭据', re: /\b(?:glpat-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9_]{16,})\b/ },
   { name: 'AWS 访问键', re: /\bAKIA[0-9A-Z]{16}\b/ },
   { name: 'Slack 令牌', re: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   // Stripe：`sk_live_…` / `rk_test_…` 是纯标识符字符，形状上跟普通工具名
   // 没区别（`sk_live_4f9a…` 能通过「只留标识符」的过滤）。这类只能靠
   // 前缀 + 长度识别。
   { name: 'Stripe 密钥', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/ },
-  { name: 'Bearer 令牌', re: /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/ },
+  { name: 'Bearer 令牌', re: /\bBearer\s+[A-Za-z0-9._~+/-]+=*/ },
   { name: 'Google 密钥', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
   // JWT：三段 base64url，头段永远以 `eyJ`（`{"` 的 base64）开头。它在日志里
   // 比裸 token 更常见——网关、代理、错误响应都会把它原样写进去。
@@ -313,7 +519,11 @@ export function longestKnownSecret() {
  */
 export function redact(text) {
   try {
-    let out = String(text ?? '');
+    let out = redactPemBlocks(String(text ?? ''));
+    out = redactUrlQuerySecrets(out);
+    out = redactCredentialAssignments(out);
+    out = redactConnectionCredentials(out);
+    out = redactBareSchemeBrackets(out);
     for (const rule of SECRET_RULES) {
       out = out.replace(new RegExp(rule.re.source, 'g'), `[已隐藏:${rule.name}]`);
     }
@@ -327,138 +537,350 @@ export function redact(text) {
   }
 }
 
-/**
- * 尾部保留长度。
- *
- * 为什么要留：脱敏靠正则，正则需要看到完整的一条凭据才能认出来。若把
- * `sk-lQiipJ8Y…` 从中间切开，前半截谁都匹配不上，等于把密钥漏出去半条。
- * 96 字符足够盖住所有规则的完整长度（最长的是 Bearer + base64）。
- */
-const SAFE_TAIL = 96;
-/** 单行宽度上限：超过就强制放行，避免一行 200 KB 的 JSON 把内存吃满。 */
-const FORCE_FLUSH = 8000;
-/**
- * PEM 丢弃态下保留的尾部长度。
- *
- * 进入私钥块之后正文一律不留在内存里，只留这一小段用来认出可能被切开的
- * `-----END … PRIVATE KEY-----`（最长约 45 字符，128 足够跨块拼接）。
- * 以前是「整段留在 buffer 里等 END」：一段没有换行的数据就能让缓冲区无限
- * 增长，而且这部分内存不计入 runner 的 2 MB 输出上限——那个上限统计的是
- * 脱敏之后的文本。
- */
-const PEM_TAIL = 128;
-const PEM_BEGIN = /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/;
-const PEM_END = /-----END [A-Z ]{0,40}PRIVATE KEY-----/;
+function findSensitiveCutStart(line, cut) {
+  let protectedStart = findCredentialProtectedStart(line, cut);
+  const protect = (start) => {
+    if (protectedStart === null || start < protectedStart) protectedStart = start;
+  };
+  for (const rule of SECRET_RULES) {
+    const re = new RegExp(rule.re.source, 'g');
+    let match;
+    while ((match = re.exec(line))) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (cut > start && cut < end) protect(start);
+      if (match[0].length === 0) re.lastIndex += 1;
+    }
+  }
+  for (const secret of knownSecretList) {
+    if (!secret) continue;
+    let at = line.indexOf(secret);
+    while (at !== -1) {
+      if (cut > at && cut < at + secret.length) protect(at);
+      at = line.indexOf(secret, at + 1);
+    }
+  }
+  const schemeRe = new RegExp(
+    `\\b(?:Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)(?:${INLINE_WS_SOURCE})+`,
+    'gi',
+  );
+  let match;
+  while ((match = schemeRe.exec(line))) {
+    if (isInsideCredentialPlaceholder(line, match.index)) continue;
+    const schemeStart = match.index;
+    let valueIndex = schemeRe.lastIndex;
+    let valueEnd = valueIndex;
+    if (valueIndex < line.length) {
+      if (/["'`{<([]/.test(line[valueIndex])) {
+        valueEnd = credentialValueSpan(line, valueIndex, null, false).end;
+      } else {
+        while (valueIndex < line.length && /[A-Za-z0-9._~+/=-]/.test(line[valueIndex])) valueIndex += 1;
+        valueEnd = valueIndex;
+      }
+    }
+    if (cut > schemeStart && (cut <= valueEnd || valueEnd >= line.length)) protect(schemeStart);
+  }
+  const potentialRe =
+    /(?<![A-Za-z0-9])(?:sk[-_][A-Za-z0-9_-]*|rk_(?:live|test)_[A-Za-z0-9_-]*|gh[posur]_[A-Za-z0-9]*|github_pat_[A-Za-z0-9_]*|glpat-[A-Za-z0-9_-]*|npm_[A-Za-z0-9_]*|AKIA[0-9A-Z]*|xox[baprs]-[A-Za-z0-9-]*|AIza[0-9A-Za-z_-]*|eyJ[A-Za-z0-9_.-]*)/gi;
+  while ((match = potentialRe.exec(line))) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (cut > start && (cut < end || (end >= line.length && cut <= line.length))) protect(start);
+  }
+  return protectedStart;
+}
 
 /**
  * 流式脱敏。
  *
- * 早期版本只在遇到 `\n` 时放行，注释里写着「CLI 的输出本来就按行到达」——
- * 这个假设只对 claude-json 那种逐行 JSON 成立。走 plain 流的 CLI（dsh 就是）
- * 是逐字吐的，一个换行可能要等十几秒，于是正文在半分钟里一卡一卡地往外蹦，
- * 而快的 Harness 早就打完了。同一个界面里「有的快有的慢」多半就是这个差别。
- *
- * 现在改成：有换行按行放行（PEM 块要靠行首行尾判断），没有换行也照样放行，
- * 只把尾巴 SAFE_TAIL 个字符留在缓冲里等下一块。
+ * 非 PEM 文本按整行/未决引号上下文有界缓存，仅在完整行或安全切口处执行 redact()，
+ * 不再按空格/固定尾巴切分未完成行；大行超阈值 fail-closed 输出脱敏整段并抑制余行。
+ * 流式重复 chunk 通过增量关键词探测与检查点阈值避免二次方全量重扫。
  */
+const SAFE_TAIL = 96;
+/** 单行未决敏感上下文超过该宽度即 fail-closed 并进入有界 spill，避免内存放大/首输出过晚。 */
+const FORCE_FLUSH = 1024;
+const STREAM_CHECKPOINT = 512;
+const HOLD_RECHECK_STEP = 256;
+
 export class StreamRedactor {
   constructor() {
     this.buffer = '';
     this.inPemBlock = false;
+    this.pemLabelAcc = null;
+    this.pemEndScanner = null;
+    this.suppressLine = false;
+    this.pemPending = false;
+    this.pemLookTail = '';
+    this.holdCredential = false;
+    this.nextHoldCheck = 0;
+    this.spill = null;
   }
 
   redactLine(line) {
-    if (this.inPemBlock) {
-      if (PEM_END.test(line)) this.inPemBlock = false;
-      return '[已隐藏:私钥]\n';
+    return redact(line);
+  }
+
+  #resetPem() {
+    this.inPemBlock = false;
+    this.pemLabelAcc = null;
+    this.pemEndScanner = null;
+  }
+
+  #enterBody(labelHash) {
+    this.inPemBlock = true;
+    this.pemLabelAcc = null;
+    this.pemEndScanner = new PemEndScanner(labelHash);
+    this.pemPending = false;
+    this.holdCredential = false;
+    this.pemLookTail = '';
+  }
+
+  #pemStep() {
+    for (;;) {
+      if (this.pemLabelAcc) {
+        if (!this.buffer) return false;
+        const remainder = this.pemLabelAcc.feed(this.buffer);
+        this.buffer = '';
+        if (remainder === null) return false;
+        const labelHash = this.pemLabelAcc.finish();
+        this.pemLabelAcc = null;
+        this.pemEndScanner = new PemEndScanner(labelHash);
+        this.buffer = remainder;
+      }
+      if (!this.pemEndScanner || !this.buffer) return false;
+      const remainder = this.pemEndScanner.feed(this.buffer);
+      this.buffer = '';
+      if (remainder === null) return false;
+      this.#resetPem();
+      this.buffer = remainder;
+      return true;
     }
-    if (!PEM_BEGIN.test(line)) return redact(line);
-    // 单行里 BEGIN 和 END 都齐了（有些工具会这么打印）就不该把状态卡在 PEM：
-    // 否则后面所有正常输出都会被当成私钥吞掉。
-    if (!PEM_END.test(line)) this.inPemBlock = true;
-    return '[已隐藏:私钥]\n';
+  }
+
+  #appendChunk(incoming) {
+    if (!this.suppressLine) {
+      this.buffer += incoming;
+      return true;
+    }
+    const newlineAt = incoming.indexOf('\n');
+    if (newlineAt === -1) return false;
+    this.suppressLine = false;
+    this.buffer = `\n${incoming.slice(newlineAt + 1)}`;
+    return true;
+  }
+
+  #fastTailReturn(incoming) {
+    if (incoming.includes('\n') || this.pemPending || this.inPemBlock) {
+      this.pemLookTail = '';
+      return false;
+    }
+    const probe = this.pemLookTail + incoming;
+    if (/BEGIN\b/i.test(probe)) {
+      this.pemLookTail = '';
+      return false;
+    }
+    this.pemLookTail = probe.slice(-6);
+    const threshold = this.holdCredential ? this.nextHoldCheck : this.#checkpointLimit();
+    return this.buffer.length < Math.min(threshold, FORCE_FLUSH);
+  }
+
+  #holdTail() {
+    this.holdCredential = true;
+    this.nextHoldCheck = this.buffer.length + HOLD_RECHECK_STEP;
+  }
+
+  #pemCandidateStep() {
+    const candidate = findPemBeginCandidate(this.buffer);
+    if (candidate.status === 'ready') {
+      const out = redact(this.buffer.slice(0, candidate.index)) + `${PEM_PLACEHOLDER}\n`;
+      this.buffer = this.buffer.slice(candidate.end);
+      this.#enterBody(candidate.labelHash);
+      return { out };
+    }
+    if (candidate.status === 'overflow-open') {
+      const out = redact(this.buffer.slice(0, candidate.index)) + `${PEM_PLACEHOLDER}\n`;
+      const accumulator = new PemLabelAccumulator();
+      const remainder = accumulator.feed(candidate.labelText);
+      this.buffer = '';
+      this.inPemBlock = true;
+      this.pemLabelAcc = accumulator;
+      this.pemEndScanner = null;
+      this.pemPending = false;
+      if (remainder !== null) {
+        const labelHash = accumulator.finish();
+        this.pemLabelAcc = null;
+        this.pemEndScanner = new PemEndScanner(labelHash);
+        this.buffer = remainder;
+      }
+      return { out };
+    }
+    if (candidate.status === 'pending') {
+      this.pemPending = true;
+      return { pending: true };
+    }
+    this.pemPending = false;
+    return null;
+  }
+
+  #lineStep() {
+    const newline = this.buffer.indexOf('\n');
+    const firstLine = this.buffer.slice(0, newline + 1);
+    if (!hasPendingCredentialQuote(firstLine)) {
+      const out = this.redactLine(firstLine);
+      this.buffer = this.buffer.slice(newline + 1);
+      this.holdCredential = false;
+      this.pemPending = false;
+      this.pemLookTail = '';
+      return { out, stop: false };
+    }
+    const safeEnd = this.buffer.lastIndexOf('\n') + 1;
+    if (safeEnd > 0 && !hasPendingCredentialQuote(this.buffer.slice(0, safeEnd))) {
+      const out = redact(this.buffer.slice(0, safeEnd));
+      this.buffer = this.buffer.slice(safeEnd);
+      this.holdCredential = false;
+      this.pemLookTail = '';
+      return { out, stop: false };
+    }
+    if (this.buffer.length >= FORCE_FLUSH) return { out: this.#failClosedSpill(), stop: true };
+    this.#holdTail();
+    return { out: '', stop: true };
+  }
+
+  #tailStep() {
+    if (this.buffer.length <= this.#checkpointLimit()) {
+      if (this.holdCredential && this.nextHoldCheck <= this.buffer.length) {
+        this.nextHoldCheck = this.buffer.length + HOLD_RECHECK_STEP;
+      }
+      return { out: '', stop: true };
+    }
+    const cut = this.buffer.length - this.#holdback();
+    const protectedStart = cut > 0 ? findSensitiveCutStart(this.buffer, cut) : 0;
+    const emitLength = cut <= 0 ? 0 : protectedStart === null ? cut : Math.min(cut, protectedStart);
+    if (emitLength > 0) {
+      const out = redact(this.buffer.slice(0, emitLength));
+      this.buffer = this.buffer.slice(emitLength);
+      this.pemLookTail = '';
+      this.holdCredential = false;
+      return { out, stop: false };
+    }
+    if (this.buffer.length >= FORCE_FLUSH) return { out: this.#failClosedSpill(), stop: true };
+    this.#holdTail();
+    return { out: '', stop: true };
   }
 
   push(chunk) {
-    this.buffer += String(chunk ?? '');
+    const incoming = String(chunk ?? '');
     let out = '';
+    if (this.spill) {
+      const fed = advanceSpill(this.spill, incoming);
+      this.spill = fed.spill;
+      out += fed.out;
+      if (fed.rest === null) return out;
+      this.buffer = fed.rest;
+    } else if (!this.#appendChunk(incoming)) return out;
+
+    let skipFast = false;
+    if (this.inPemBlock) {
+      if (!this.#pemStep()) return out;
+      skipFast = true;
+    }
+    if (!skipFast && this.#fastTailReturn(incoming)) return out;
 
     for (;;) {
-      // PEM 态：不攒正文，只找 END。找不到就只留一小段尾巴，等下一块拼。
       if (this.inPemBlock) {
-        const match = this.buffer.match(PEM_END);
-        if (!match) {
-          this.buffer = this.buffer.slice(-PEM_TAIL);
-          return out;
-        }
-        // END 之后可能还有正常文本（下一段输出、下一个块），从那里接着处理。
-        this.buffer = this.buffer.slice(match.index + match[0].length);
-        this.inPemBlock = false;
+        if (!this.#pemStep()) return out;
         continue;
       }
-
-      // BEGIN 可能出现在还没有换行的位置（整段私钥打在一行里），也可能在
-      // 某个完整行里。必须先按「最早的 BEGIN」切一刀：如果等按行/按尾巴
-      // 放行，BEGIN 之后那截正文会被当成普通文本发出去，而 redact() 只替换
-      // 标记本身，认不出剩下的是私钥。
-      const begin = this.buffer.match(PEM_BEGIN);
+      if (!this.buffer) break;
       const newline = this.buffer.indexOf('\n');
+      const lineEnd = newline === -1 ? this.buffer.length : newline;
+      const firstSegment = newline === -1 ? this.buffer : this.buffer.slice(0, lineEnd);
 
-      if (begin && (newline === -1 || begin.index < newline)) {
-        out += redact(this.buffer.slice(0, begin.index));
-        out += '[已隐藏:私钥]\n';
-        const rest = this.buffer.slice(begin.index + begin[0].length);
-        const end = rest.match(PEM_END);
-        if (!end) {
-          // 从这里开始都是私钥正文：整段丢掉，只留识别 END 的窗口。
-          this.buffer = rest.slice(-PEM_TAIL);
-          this.inPemBlock = true;
-          return out;
+      if (this.pemPending || /BEGIN\b/i.test(firstSegment)) {
+        const pem = this.#pemCandidateStep();
+        if (pem?.pending) break;
+        if (pem) {
+          out += pem.out;
+          continue;
         }
-        // 同一块里就闭合了（单行私钥）：跳过正文，继续处理 END 之后的内容。
-        this.buffer = rest.slice(end.index + end[0].length);
+      }
+
+      if (newline !== -1) {
+        const step = this.#lineStep();
+        out += step.out;
+        if (step.stop) break;
         continue;
       }
 
-      if (newline === -1) break;
-      out += this.redactLine(this.buffer.slice(0, newline + 1));
-      this.buffer = this.buffer.slice(newline + 1);
+      const step = this.#tailStep();
+      out += step.out;
+      if (step.stop) break;
     }
 
-    // 「留多少尾巴」不只是为了正则：已登记的密钥具体值也可能是自定义形状，
-    // 被切在两块中间时同样认不出来。尾巴长度必须盖住最长的那一个。
-    const holdback = this.#holdback();
-    if (this.buffer.length <= holdback) return out;
-
-    let cut = this.buffer.length - holdback;
-    // 退到最近的空白：凭据都是不含空白的连续串，切在空白处就保证没有任何
-    // 一条凭据横跨切口。`{prompt}` 之类正常文本也因此不会被中间劈开。
-    const space = Math.max(this.buffer.lastIndexOf(' ', cut), this.buffer.lastIndexOf('\t', cut));
-    // 整行没有空白的长数据（一行压缩过的 JSON）不该被这条规则拖住：
-    // 只有最近空白还在强制放行窗口内才采纳它。
-    if (space > this.buffer.length - FORCE_FLUSH) cut = space + 1;
-
-    out += redact(this.buffer.slice(0, cut));
-    this.buffer = this.buffer.slice(cut);
+    if (!this.inPemBlock) this.pemLookTail = this.buffer.slice(-6);
     return out;
   }
 
-  /**
-   * 尾巴要留多长。
-   *
-   * 下限是 SAFE_TAIL：正则必须看到完整的一条凭据才能认出来（最长规则约 90 字符）。
-   * 上限是 FORCE_FLUSH，而登记值最长 `MAX_SECRET_LENGTH`（4096），所以「留够
-   * 尾巴」永远不会把输出卡在原地——最坏是延迟 4 KB 字符，不是无限等待。
-   */
+  #checkpointLimit() {
+    return STREAM_CHECKPOINT + this.#holdback();
+  }
+
   #holdback() {
-    return Math.min(FORCE_FLUSH, Math.max(SAFE_TAIL, longestKnownSecret() - 1));
+    return Math.min(FORCE_FLUSH, Math.max(SAFE_TAIL, longestKnownSecret()));
+  }
+
+  #failClosedSpill() {
+    const context = pendingCredentialContext(this.buffer);
+    let out;
+    if (context?.kind === 'connection' && Number.isInteger(context.authorityStart)) {
+      out = redact(this.buffer.slice(0, context.authorityStart)) + '[已隐藏:连接串口令]';
+      this.spill = { kind: 'connection' };
+    } else if (!context) {
+      const secretContext = pendingSecretContext(this.buffer);
+      if (secretContext) {
+        out = redact(this.buffer.slice(0, secretContext.start)) + `[已隐藏:${secretContext.placeholder}]`;
+        this.spill = { kind: 'token', stop: secretContext.stop, dots: 0 };
+      } else {
+        out = redact(this.buffer);
+        this.spill = null;
+      }
+    } else {
+      out = redact(this.buffer);
+      if (context.kind === 'quote') {
+        this.spill = {
+          kind: 'quote',
+          quote: context.delimiter.quote,
+          backslashes: context.delimiter.backslashes,
+          backslashesBefore: 0,
+        };
+      } else if (context.kind === 'xml') {
+        this.spill = { kind: 'xml', closeToken: context.closeToken, tail: '' };
+      } else if (context.kind === 'url-query') {
+        this.spill = { kind: 'url-query' };
+      } else if (context.kind === 'connection') {
+        this.spill = { kind: 'connection' };
+      } else {
+        this.spill = { kind: 'unquoted', pending: '' };
+      }
+    }
+    this.buffer = '';
+    this.holdCredential = false;
+    this.pemPending = false;
+    this.pemLookTail = '';
+    return out;
   }
 
   flush() {
-    // PEM 态说明 END 一直没来：缓冲区里只有一段尾巴，绝不能当正文交出去。
-    const rest = this.inPemBlock ? '' : redact(this.buffer);
+    const rest = this.inPemBlock || this.suppressLine || this.spill ? '' : redact(this.buffer);
     this.buffer = '';
-    this.inPemBlock = false;
+    this.suppressLine = false;
+    this.pemPending = false;
+    this.pemLookTail = '';
+    this.holdCredential = false;
+    this.nextHoldCheck = 0;
+    this.spill = null;
+    this.#resetPem();
     return rest;
   }
 }

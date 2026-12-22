@@ -118,6 +118,70 @@ export function overviewCounts(rows) {
   };
 }
 
+/**
+ * 这次运行有多少个参与者（去重）。
+ *
+ * 黑板里每个 step / 每轮发言 / 每次汇总各登记一条条目：圆桌 2 人跑 2 轮
+ * 再加一条汇总就是 5 条，但它们只属于 2 个参与者；重试、续跑与取消也会
+ * 留下多条同一人的记录。所以人数不能拿 entries.length 或 steps.length 算。
+ * 优先用启动时去过重的 run.harnessIds；旧记录缺这个字段时退回 steps /
+ * synthesis 的 harnessId，再退回黑板条目的 harnessId（没有就按名字），并
+ * 跳过汇总卡。只统计非空字符串，重复项只算一次。
+ */
+export function participantCount(run, entries = []) {
+  const ids = new Set();
+  const addId = (value) => {
+    if (typeof value !== 'string') return;
+    const id = value.trim();
+    if (id) ids.add(id);
+  };
+  if (Array.isArray(run?.harnessIds)) for (const id of run.harnessIds) addId(id);
+  if (ids.size) return ids.size;
+
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  for (const step of steps) addId(step?.harnessId);
+  if (ids.size) return ids.size;
+  addId(run?.synthesis?.harnessId);
+  if (ids.size) return ids.size;
+
+  const list = Array.isArray(entries) ? entries : [];
+  const items = list
+    .map((entry) => {
+      if (!entry || typeof entry !== 'object') return null;
+      const harnessId = typeof entry.harnessId === 'string' ? entry.harnessId.trim() : '';
+      const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+      if (!harnessId && !name) return null;
+      return { harnessId, name, synthesis: entry.role === 'synthesis' };
+    })
+    .filter(Boolean);
+  // 同一份快照里可能一部分条目有 harnessId、另一部分只有名字（旧数据 / 手工夹具）。
+  // 先建「名字 -> 唯一 harnessId」映射，让只有名字的条目归到对应的人；同名对应
+  // 多个 harnessId 时不乱合并，退回按名字单独算。
+  const nameToId = new Map();
+  for (const item of items) {
+    if (!item.name || !item.harnessId) continue;
+    const known = nameToId.get(item.name);
+    if (known === undefined) nameToId.set(item.name, item.harnessId);
+    else if (known !== item.harnessId) nameToId.set(item.name, '');
+  }
+  const countPeople = (includeSynthesis) => {
+    const people = new Set();
+    for (const item of items) {
+      if (item.synthesis && !includeSynthesis) continue;
+      if (item.harnessId) people.add(`id:${item.harnessId}`);
+      else {
+        const mapped = nameToId.get(item.name);
+        people.add(mapped ? `id:${mapped}` : `name:${item.name}`);
+      }
+    }
+    return people.size;
+  };
+  const people = countPeople(false);
+  if (people) return people;
+  // 只剩汇总卡（例如首个执行步骤登记前就中断）：至少把汇总作者算一位。
+  return countPeople(true);
+}
+
 /** 概况数字卡/堆叠段的文案键（由界面按当前语言 t()）。 */
 export const OVERVIEW_KIND_TEXT = {
   ok: '完成',

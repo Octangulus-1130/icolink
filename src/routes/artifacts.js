@@ -12,6 +12,9 @@ import { HttpError, SECURITY_HEADERS } from '../security.js';
 import { sendJson } from '../http/response.js';
 import { asHttpError } from '../http/errors.js';
 import { readMaterialText, resolveMaterialFile } from '../materials.js';
+import { MAX_STEP_OUTPUT } from '../store/constants.js';
+import { readSanitizedRun, sanitizeMaterials } from '../store/sanitizers.js';
+import { redactBoundedText } from '../redact-value.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 
 export function createArtifactRoutes({ core }) {
@@ -19,7 +22,7 @@ export function createArtifactRoutes({ core }) {
     if (pathname === '/api/artifacts' && method === 'GET') {
       const runId = url.searchParams.get('runId') || '';
       const scope = url.searchParams.get('scope') || '';
-      if (runId && !/^run_[A-Za-z0-9_-]{4,60}$/.test(runId)) {
+      if (runId && !/^run_[A-Za-z0-9_-]{4,40}$/.test(runId)) {
         throw new HttpError(400, 'runId 不合法', 'run_id_invalid');
       }
       sendJson(res, 200, {
@@ -33,17 +36,20 @@ export function createArtifactRoutes({ core }) {
     // 一次只取一份、按次读：正文可能几十万字，塞进运行快照会把推送撑爆。
     // 单步全文（C03-3）：运行快照每步只带 6000 字，长输出要点一下拿全。
     const stepOutputMatch =
-      /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);
+      /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);
     if (stepOutputMatch && method === 'GET') {
       const runId = stepOutputMatch[1];
       const stepId = stepOutputMatch[2];
-      const run = core.store.get(runId) || core.store.storage?.readRun?.(runId) || null;
+      const run = readSanitizedRun(core.store, runId);
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const step =
         (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId) ||
         (run.synthesis?.id === stepId ? run.synthesis : null);
       if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
-      const output = stripKnowledgeBlocks(typeof step.output === 'string' ? step.output : '');
+      const output = redactBoundedText(
+        stripKnowledgeBlocks(typeof step.output === 'string' ? step.output : ''),
+        MAX_STEP_OUTPUT,
+      );
       sendJson(res, 200, {
         id: stepId,
         output,
@@ -54,13 +60,13 @@ export function createArtifactRoutes({ core }) {
     }
 
     // 材料原文件（C03-3）：只服务这次运行登记过的对象，不能变成任意文件读取。
-    const materialRawMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/raw$/.exec(
+    const materialRawMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/materials\/(M\d{1,2})\/raw$/.exec(
       pathname,
     );
     if (materialRawMatch && method === 'GET') {
       const runId = materialRawMatch[1];
       const materialId = materialRawMatch[2];
-      const run = core.store.get(runId) || core.store.storage?.readRun?.(runId) || null;
+      const run = readSanitizedRun(core.store, runId);
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const item = (Array.isArray(run.materials) ? run.materials : []).find(
         (entry) => entry.id === materialId,
@@ -81,11 +87,20 @@ export function createArtifactRoutes({ core }) {
         typeof item.mediaType === 'string' && /^[\w.+-]+\/[\w.+-]+$/.test(item.mediaType)
           ? item.mediaType
           : 'application/octet-stream';
+      const rawName = path
+        .basename(String(item.name || item.path || `material-${materialId}`))
+        .replace(/[^\x20-\x7e]/g, '_')
+        .replace(/["\\]/g, '_');
       res.writeHead(200, {
         ...SECURITY_HEADERS,
         'Content-Type': type,
         'Content-Length': resolved.size,
         'Cache-Control': 'no-store',
+        // 原文件可能是客户端影响的 HTML/SVG：浏览器只下载、不内联渲染；
+        // CSP 再叠加 sandbox，即使被直接打开也不能执行脚本或读取同源内容。
+        'Content-Disposition': `attachment; filename="${rawName || `material-${materialId}`}"`,
+        'Content-Security-Policy':
+          "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'",
       });
       createReadStream(resolved.real)
         .on('error', () => {
@@ -99,27 +114,29 @@ export function createArtifactRoutes({ core }) {
       return true;
     }
 
-    const materialMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,60})\/materials\/(M\d{1,2})\/text$/.exec(
+    const materialMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/materials\/(M\d{1,2})\/text$/.exec(
       pathname,
     );
     if (materialMatch && method === 'GET') {
       const [, materialRunId, materialId] = materialMatch;
-      const materialRun =
-        core.store.get(materialRunId) || core.store.storage?.readRun?.(materialRunId) || null;
+      const materialRun = readSanitizedRun(core.store, materialRunId);
       if (!materialRun) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const material = (Array.isArray(materialRun.materials) ? materialRun.materials : []).find(
         (item) => item.id === materialId,
       );
       if (!material) throw new HttpError(404, '这次运行没有这份材料', 'material_missing');
       const result = readMaterialText(material, { cwd: materialRun.cwd, maxChars: 20_000 });
+      // 材料对象也要过落盘白名单再回显：篡改记录的 reasonCode/path 等字段
+      // 不能借这个只读路由把原文带出来。
+      const safeMaterial = sanitizeMaterials([material])?.[0] || null;
       // 没有正文不是 404：它是材料的一个状态（图片、空解析、文件已不在），
       // 界面要照着 reason 说明，而不是显示一个「请求失败」。
       sendJson(res, 200, {
-        material,
-        text: result.text,
+        material: safeMaterial,
+        text: redactBoundedText(result.text, 20_000),
         truncated: result.truncated,
-        path: result.path,
-        reason: result.reason,
+        path: redactBoundedText(result.path, 400),
+        reason: redactBoundedText(result.reason, 300),
       });
       return true;
     }

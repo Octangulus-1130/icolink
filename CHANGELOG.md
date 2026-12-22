@@ -3,6 +3,32 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布
+
+- 独立复核策略与结构化复核结果（批次 A 第一波）：
+  - `reviewPolicy.independence` 新增白名单 `different-harness`（默认，旧模板兼容）/ `different-provider` / `different-family`；非法值回落默认。`different-provider` / `different-family` 在 Harness 缺少可靠 provider / 模型家族元数据时记 `unknown` 并按未复核 fail-closed，不从 id/name 推断；`different-harness` 用实际执行者与复核者的 Harness ID 比较。
+  - 显式指定的 `reviewer` 也必须通过独立性校验：执行者本人、不在名单或策略无法验证时直接 `UNREVIEWED` 并给出明确原因，不再静默换人或显示通过；无可用独立复核者同样 fail-closed。
+  - 复核记录完整保存并跨快照、落盘、检查点、续跑、工作流模板与提示词透传：执行者/复核者身份、Harness ID、provider/model（未知标 `unknown`）、策略、状态、失败原因；续跑不复用过期复核记录。
+  - `parseReview` 增量支持 `criteria`（name/status/reason）、`issues`（id/severity/description/evidence/suggestion）、`summary`、`unverified`；检查项从任务要求/预期产出/实际交付物派生。criteria 未通过或未验证、`unverified` 非空、high 级问题均不能被 `PASS` 覆盖；非法 JSON 仍为 `UNREVIEWED`；旧 JSON 与旧运行记录兼容。
+  - 修订循环把上轮失败的检查项、未验证事项、问题编号/证据/建议与摘要反馈给执行者；修订反馈基于 parse 级完整结果（9+ 条问题/检查项、第 3 条证据与更长文本不丢），落盘记录仍按上限截断；每次复核记录按 revision 留痕并限量截断，可比较修订前后问题是否解决。
+  - 兼容边界：省略 `criteria` 字段的旧 JSON 复核结果仍可按 `PASS` 通过（保留旧提示词/旧记录兼容）；一旦输出 `criteria`（哪怕空数组）或 `unverified` 非空，`PASS` 会被降级。带 reviewer 的任务只有复核回调显式 `independenceOk === true` 才允许 `PASS`，缺失按回调契约失败、显式 `false` 按独立性失败，回调抛错记为 `review_error`。
+  - 安全加固：未知非空 issue 严重程度保守按 `high` 阻断；未知复核状态清洗为 `UNREVIEWED`；复核记录全部文本字段与 `quality` 文本走 `redact()`；公开形状不暴露每次复核的 `raw` 与 `outputDigest`；验证节点模板校验复核 Harness 必须异于上游（上游未指定时运行时 fail-closed）。
+- 结果质量判定（批次 A 的 A-03 核心）：
+  - 规则层补强（仍完全由规则决定 `verdict`，模型评审绝不反向覆盖）：显式检查完成任务的全部依赖是否完成；支持注入已解析 `citations` 检查无效引用；新增可选异步 `checkExpectedArtifacts`（注入式文件检查器）检查预期产出真实存在、是普通文件且可读，并在运行收尾传入工作目录时生效，旧调用/旧运行不额外读盘。
+  - 落盘与公开形状修复：`sanitizeQuality` 保留 `ruleChecks`（检查明细/错误数/警告数）、`summary` 与模型评审真实字段 `coversRequest` / `contradictions` / `actionable` / `notes`（旧形状仅 `score`/`verdict` 仍可读取），文本与参数统一脱敏、限长限量；检查点也携带脱敏后的质量报告。
+  - 质量面板展示状态（已通过确定性检查 / 已通过独立复核 / 部分未验证 / 存在待处理问题 / 未完成复核）、规则原因与模型评审原文，旧运行记录仍可显示；新增文案补齐英文映射。
+  - 人工确认入口（第三层）留待 A-03b：需要独立的追加式记录/路由/权限/审计/界面，避免覆盖原始质量结论。
+  - 第二轮复审修复：预期产物文件检查仅在显式 cwd 非空时运行，拒绝绝对路径/盘符/UNC/NUL/`..`/设备前缀与 realpath 软链逃逸，只输出安全 code/相对路径，并限制文件数/大小/耗时（错误信息不回显宿主路径）；任务标题/描述/错误/`outputDigest` 与复核记录全部脱敏（含旧记录）；修订反馈按条/按字段预算截断并带计数提示（9+ 条问题与检查项不会因总预算被砍掉）；检查点 quality 在恢复时回灌且不覆盖运行记录已有新结果；质量面板与统计只把显式 `independenceOk === true` 的 PASS 计为独立复核通过（旧记录/伪造记录按未验证显示，统计新增 `unverified` 计数）；`parseQualityReview` 缺 `coversRequest` 保留未知 `null`；`ruleChecks.errors/warnings` 缺失保留 `null` 不伪造 0；复核历史按 UTF-8 字节预算裁剪，保证 32 任务长复核检查点低于 2MB 上限且保留最新版本状态。
+  - 第三轮复审修复：`checkExpectedArtifacts` 的全部 fs 调用（cwd/入口 realpath、stat、目标 realpath、stat/access）都改为异步 promises 并包在 deadline 超时内（含可注入 `fsOps` 测试），任何 fs 调用前拒绝 UNC/device 前缀/非法盘符/相对 cwd；检查点 `compactTask` 与设计图/恢复字段全部脱敏并限长；修订反馈按 section/字段预算为 summary 预留空间，最坏 20 issues + 20 criteria + summary 全部出现且总长 ≤18000；`sanitizeCitations`/任务列表/设计图/publicStep error/publicRun citations/artifacts/assignmentReasons/MCP 输出统一 `redact()` 并限长；`CheckpointStore.list` 跳过超 2MB/损坏/非普通文件；工作流验证节点仅在显式 `independenceOk === true` 的 PASS 显示通过，旧/伪造 PASS 显示未验证。
+  - 第四轮复审修复：工作流验证节点 `verifyState` 在 reviews 缺失/为空/未知状态/伪造 PASS 时 fail-closed 显示未验证而不是 ok；`patchRecovery` 与 checkpoint 的 recovery 字段（含 error/note/reason）脱敏限长；checkpoint `nodeMap`/`progress` 条目、键值长度与自由文本限长脱敏；MCP `get_events` 改用与公开事件一致的规范投影、有界字段/条数与脱敏；`parseReview`/`parseQualityReview`/`extractPlanJson` 改用有界线性 JSON 提取（限制扫描长度、候选起点与嵌套深度），修复大输入花括号二次复杂度 DoS；补充公开标题/项目/工作区/MCP 字段脱敏与恢复状态 `failed` 白名单等 Low 加固。
+  - 第五轮安全修复：`noteParts.params` 与所有 store note 落盘/读取路径递归脱敏并按深度/节点/条数/长度裁剪（含嵌套数组、超深结构、循环引用与旧记录读取），`sanitizeNoteParams`/`sanitizeNoteParts`/`notePatch`/`appendNotePatch` 同口径；`/api/recovery` 与 `/api/workflows/:id/run` 改走 `publicRun` 公开投影并脱敏列表/降级摘要，补齐公开任务 `when` 投影保证前端兼容；共享 `redactValue` 修复深层子树原样返回与循环引用（深层继续脱敏/安全截断、防原型污染）；`sanitizeReasonItems` 的 id/taskId 统一脱敏；`CheckpointStore.read/list` 对旧检查点统一脱敏限长，list/scan 增加条目上限并跳过超 2MB/损坏/非常规文件。
+  - 第五轮复审补充：`publicRun`/`publicGraph` 改为严格白名单投影（`nodeMap`/`progress`/`join`/权限与 `envPolicy` 全部清洗，禁止展开 raw graph）；Store `ensureRun`/`peekRun`、路由/MCP/恢复/线程回退统一经 `sanitizeStoredRun` 读盘，落盘 `#serialize` 不再 `...run` 原样展开（`materials`/`quality`/`graph`/`design`/`recovery`/`citations`/`synthesis.failure.reason` 等统一脱敏限长）；`redactValue` 增加抛错安全、节点预算截断标记与长字符串有界脱敏，`export` 改用共享实现，原型键赋值改 `defineProperty`；`CheckpointStore.list` 增加总字节预算（默认 16MB）；补齐 MCP/board/检查点/旧记录残留脱敏与回归测试。
+  - 第五轮复审补充（Medium-3/Low）：旧/篡改记录的 `step.output`/`thinking` 在落盘读取（`sanitizeStoredStep`）与 step output、`getRun`、material 路由统一有界脱敏；`provenance` 时间/harness、`materials.reasonCode`、`budget.unknown`、看板 `harnessId`/磁盘快照、MCP `formatRun` 头部字段与 `crossProject` 数组逐项清洗过滤；补齐对应回归测试。
+- 协作溯源、证据面板与结构化溯源报告（B 批次第二波）：
+  - **证据与溯源面板（B-03）**：最终结论/频道卡片/历史回答里的 `[M1:12-18]`、`[t1]`、`[artifact:path]`、`[external:id]` 渲染为可点击 chip，按状态区分有效 / 无效 / 已过期 / 未验证；点击跳到对应来源面板。工具栏新增「证据」入口，汇总下方显示引用/质量/复核摘要；面板分结论引用、任务与复核（provenance、独立性、`UNREVIEWED`）、材料（按需读正文）、产物（合并索引 sha256/大小并支持预览附件）、外部来源（仅 http/https，保持未验证）、质量六类。旧记录缺字段时按未记录或 `UNREVIEWED` 降级；全部 DOM 通过安全 API 构造，无 `innerHTML`。
+  - **结构化溯源报告（B-04）**：新增 `provenance.md` / `provenance.json` 构建与 Markdown 渲染，包含任务概览与最终结论、已验证结论（仅有效引用且质量非 `defective`、任务复核未被否决）、未决问题、输出文件（相对路径/生成者/时间/sha256/当前状态）、执行与复核记录、限制与未知（无效引用、未验证外部来源、截断情况）；报告不含材料正文、凭据与绝对工作目录，口径与证据面板一致。导出对话框新增「溯源报告（Markdown + JSON）」选项，证据面板支持直接导出两种格式；新增 `GET /api/runs/:id/provenance.md` / `GET /api/runs/:id/provenance.json`。
+  - **复审 M1/M2 与 Low 修复**：lead 任务来源索引回填 artifacts / artifactCount / artifactsTruncated（保留 6 条展示上限）；汇总在 `await` 引用校验期间取消保持 `CANCELLED`、不覆盖备注/不写过期引用/不误标完成；失败引用不再附带原始路径，外部 URL 去掉 userinfo，非 ASCII 产物文件名允许作为引用标识，材料同步哈希限制到 2 MB；MCP 引用行补充 text-sha256/runId/projectId，来源行补充产物计数与归属。
+
 ## 2.0.0
 
 2026-12-21

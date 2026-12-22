@@ -1,10 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { HttpError } from './security.js';
-import { atomicWriteJson } from './util.js';
+import { atomicWriteJson, redact } from './util.js';
 import { pidAlive } from './store.js';
 import { isTerminal } from './status.js';
 import { notePatch } from './note-parts.js';
+import { normalizeReviewIndependence, sanitizeReviewHistory } from './task-graph/review.js';
+import {
+  sanitizeDesignGraph,
+  sanitizeQuality,
+  sanitizeRecovery,
+  readSanitizedRun,
+} from './store/sanitizers.js';
 
 /**
  * 工作流自动恢复（A-406）。
@@ -29,15 +36,55 @@ export const CHECKPOINT_SCHEMA = 1;
 const MAX_CHECKPOINTS = 50;
 /** 单份检查点的字节上限：32 个节点 + 设计图，正常远小于这个数。 */
 const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
+/** list() 一次最多解析的总字节预算：防止极端目录里 200 个 2MB 文件读爆内存/CPU。 */
+export const MAX_CHECKPOINT_LIST_BYTES = 16 * 1024 * 1024;
 
-const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
 const list = (value, maxItems, maxLength) =>
   Array.isArray(value)
     ? value
         .filter((item) => typeof item === 'string')
         .slice(0, maxItems)
-        .map((item) => item.slice(0, maxLength))
+        .map((item) => redact(item).slice(0, maxLength))
     : [];
+
+/** 检查点里的 nodeMap：条目/字段限长并脱敏，保留设计节点→任务 id 映射。 */
+function compactNodeMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw)
+    .filter(([key]) => typeof key === 'string')
+    .slice(0, 40)
+    .map(([key, value]) => [
+      redact(key).slice(0, 40),
+      Array.isArray(value)
+        ? value
+            .filter((id) => typeof id === 'string')
+            .slice(0, 32)
+            .map((id) => redact(id).slice(0, 40))
+        : [],
+    ]);
+  return Object.fromEntries(entries);
+}
+
+/** 检查点里的 progress：只留有限数值，条数与键长有界。 */
+function compactProgress(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const entries = Object.entries(raw)
+    .filter(([key, value]) => typeof key === 'string' && typeof value === 'number' && Number.isFinite(value))
+    .slice(0, 16)
+    .map(([key, value]) => [redact(key).slice(0, 20), value]);
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
+/** 检查点里的 recovery 结论：白名单 + 脱敏限长（含 patchRecovery 传入的 error/note）。 */
+function compactCheckpointRecovery(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const base = sanitizeRecovery(raw) || {};
+  for (const key of ['error', 'note']) {
+    if (typeof raw[key] === 'string') base[key] = redact(raw[key]).slice(0, 300);
+  }
+  return base;
+}
 
 /** 检查点里的任务：与落盘图同一个形状，续跑计划可以直接读。 */
 function compactTask(task) {
@@ -57,8 +104,11 @@ function compactTask(task) {
     reviewer: text(task.reviewer, 40),
     reviewPolicy:
       task.reviewPolicy && typeof task.reviewPolicy === 'object'
-        ? { maxRevisions: Math.max(0, Math.min(8, Number(task.reviewPolicy.maxRevisions) || 0)) }
-        : { maxRevisions: 0 },
+        ? {
+            maxRevisions: Math.max(0, Math.min(8, Number(task.reviewPolicy.maxRevisions) || 0)),
+            independence: normalizeReviewIndependence(task.reviewPolicy.independence),
+          }
+        : { maxRevisions: 0, independence: normalizeReviewIndependence() },
     retryPolicy:
       task.retryPolicy && typeof task.retryPolicy === 'object'
         ? {
@@ -66,6 +116,8 @@ function compactTask(task) {
             fallbackHarness: text(task.retryPolicy.fallbackHarness, 40) || null,
           }
         : null,
+    // 审查历史（含身份、策略、结构化结论与失败原因）随检查点带走；限长限量。
+    reviews: sanitizeReviewHistory(task.reviews),
     artifacts: list(task.artifacts, 12, 200),
     attempts: Number.isFinite(Number(task.attempts)) ? Number(task.attempts) : 0,
     error: text(task.error, 200),
@@ -111,17 +163,49 @@ export function buildCheckpoint(run, snapshot, { now = new Date().toISOString() 
     projectId: text(run.projectId, 30),
     mode: text(run.mode, 20),
     harnessIds: list(run.harnessIds, 8, 40),
-    parentRunId: run.parentRunId || null,
+    parentRunId: typeof run.parentRunId === 'string' && run.parentRunId ? text(run.parentRunId, 40) : null,
     // 设计图与节点映射原样带走：恢复出来的运行要能继续在编辑器里看状态、
-    // 也要能再存回模板。
-    design: run.design || null,
-    nodeMap: snapshot.nodeMap || run.graph?.nodeMap || null,
+    // 也要能再存回模板。先统一脱敏并限量，避免模板文本里的凭据进入检查点。
+    design: sanitizeDesignGraph(run.design) || null,
+    nodeMap: compactNodeMap(snapshot.nodeMap || run.graph?.nodeMap || null),
+    // A-03：质量报告（含规则明细与模型评审原文）随检查点保留（已清洗脱敏）。
+    quality: run.quality ? sanitizeQuality(run.quality) : null,
     createdAt: text(run.createdAt, 40),
     updatedAt: now,
     // 上一次恢复的记录：用来限制「恢复之后又崩了」不要无限自动重试。
-    recovery: run.recovery || null,
+    recovery: compactCheckpointRecovery(run.recovery),
     tasks,
-    progress: snapshot.progress || null,
+    progress: compactProgress(snapshot.progress),
+  };
+}
+
+/**
+ * 清洗一份检查点（含旧版磁盘文件）：自由文本脱敏限长、任务/设计图/质量/
+ * 映射/进度全部走同一套有界形状，损坏或超界条目被安全丢弃。
+ */
+function sanitizeCheckpoint(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (raw.schema !== CHECKPOINT_SCHEMA || !Array.isArray(raw.tasks)) return null;
+  const runId = text(raw.runId, 40);
+  if (!runId) return null;
+  return {
+    schema: CHECKPOINT_SCHEMA,
+    runId,
+    prompt: text(raw.prompt, 400),
+    cwd: text(raw.cwd, 400),
+    projectId: text(raw.projectId, 30),
+    mode: text(raw.mode, 20),
+    harnessIds: list(raw.harnessIds, 8, 40),
+    parentRunId:
+      typeof raw.parentRunId === 'string' && raw.parentRunId ? redact(raw.parentRunId).slice(0, 40) : null,
+    design: sanitizeDesignGraph(raw.design) || null,
+    nodeMap: compactNodeMap(raw.nodeMap),
+    quality: raw.quality ? sanitizeQuality(raw.quality) : null,
+    createdAt: text(raw.createdAt, 40),
+    updatedAt: text(raw.updatedAt, 40),
+    recovery: compactCheckpointRecovery(raw.recovery),
+    tasks: raw.tasks.slice(0, 32).map(compactTask).filter(Boolean),
+    progress: compactProgress(raw.progress),
   };
 }
 
@@ -322,9 +406,15 @@ export class CheckpointStore {
 
   #warned = false;
 
-  constructor(dir) {
+  constructor(dir, { maxListBytes } = {}) {
     if (typeof dir !== 'string' || !dir) throw new Error('CheckpointStore 需要目录');
     this.#dir = dir;
+    // list() 的总字节预算：默认 16MB；嵌入式/测试可传更小值验证截断路径。
+    const asked = Number(maxListBytes);
+    this.maxListBytes =
+      Number.isFinite(asked) && asked > 0
+        ? Math.min(Math.floor(asked), MAX_CHECKPOINT_LIST_BYTES)
+        : MAX_CHECKPOINT_LIST_BYTES;
   }
 
   get dir() {
@@ -352,7 +442,7 @@ export class CheckpointStore {
       // 写不了检查点不该让运行失败：它是崩溃后的补救，不是执行的前置条件。
       // 但也不能静默：磁盘满/目录只读时恢复能力已经不存在了，必须留下信号
       // （status 通过 `degraded` 暴露；只警告一次，避免每次写入刷屏）。
-      this.degraded = String(error?.message || error);
+      this.degraded = redact(String(error?.message || error)).slice(0, 300);
       if (!this.#warned) {
         this.#warned = true;
         console.warn('[icolink] 检查点写不进去，崩溃恢复能力降级：', this.degraded);
@@ -366,31 +456,57 @@ export class CheckpointStore {
       const file = this.pathFor(runId);
       if (fs.statSync(file).size > MAX_CHECKPOINT_BYTES) return null;
       const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (!raw || raw.schema !== CHECKPOINT_SCHEMA || !Array.isArray(raw.tasks)) return null;
-      return raw;
+      return sanitizeCheckpoint(raw);
     } catch {
       return null;
     }
   }
 
-  list() {
+  /**
+   * 列出可用检查点：旧文件也走脱敏/限量清洗；最多解析 200 个候选，
+   * 返回条数默认 50（可调但封顶 200），避免超量文件导致长时间/大响应。
+   */
+  list(limit = MAX_CHECKPOINTS) {
     let names = [];
     try {
       names = fs.readdirSync(this.#dir).filter((name) => name.endsWith('.json'));
     } catch {
       return [];
     }
-    const out = [];
+    const cap = Math.max(
+      1,
+      Math.min(200, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : MAX_CHECKPOINTS),
+    );
+    const candidates = [];
     for (const name of names) {
       try {
-        const raw = JSON.parse(fs.readFileSync(path.join(this.#dir, name), 'utf8'));
-        if (raw && raw.schema === CHECKPOINT_SCHEMA && raw.runId) out.push(raw);
+        const full = path.join(this.#dir, name);
+        const info = fs.statSync(full);
+        // 与 read() 同一份 2MB 上限：超限/非常规文件直接跳过，不读爆内存。
+        if (!info.isFile() || info.size > MAX_CHECKPOINT_BYTES) continue;
+        candidates.push({ name, full, size: info.size, mtimeMs: info.mtimeMs || 0 });
+      } catch {
+        /* 读不到 stat：忽略这个文件 */
+      }
+    }
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const out = [];
+    let bytesRead = 0;
+    const byteBudget = Math.max(1, Number(this.maxListBytes) || MAX_CHECKPOINT_LIST_BYTES);
+    for (const item of candidates.slice(0, 200)) {
+      // 总字节预算：按 mtime 从新到旧读，预算用完就停，保证最新检查点优先。
+      if (bytesRead + item.size > byteBudget) break;
+      bytesRead += item.size;
+      try {
+        const raw = JSON.parse(fs.readFileSync(item.full, 'utf8'));
+        const clean = sanitizeCheckpoint(raw);
+        if (clean) out.push(clean);
       } catch {
         // 半截文件（崩溃时正在写）：忽略。它对应的运行下次启动仍会被
         // 当成孤儿收掉，只是没有精细恢复信息。
       }
     }
-    return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, cap);
   }
 
   remove(runId) {
@@ -422,7 +538,9 @@ export class CheckpointStore {
     const checkpoint = this.read(runId);
     if (!checkpoint) return false;
     try {
-      atomicWriteJson(this.pathFor(runId), { ...checkpoint, recovery }, 0o600);
+      // 自由文本/error/note 全部脱敏并限长，不允许 patch 写入未清洗内容。
+      const safeRecovery = compactCheckpointRecovery(recovery) || {};
+      atomicWriteJson(this.pathFor(runId), { ...checkpoint, recovery: safeRecovery }, 0o600);
       return true;
     } catch {
       return false;
@@ -502,9 +620,9 @@ export class RecoveryManager {
     const cached = this.store.get(runId);
     if (cached) return cached;
     try {
-      // ensureRun 既读盘又注入内存；没有这个方法时退回纯读。
+      // ensureRun 既读盘又注入内存；没有这个方法时也统一走清洗读取。
       if (typeof this.store.ensureRun === 'function') return this.store.ensureRun(runId);
-      return this.store.storage?.readRun?.(runId) || null;
+      return readSanitizedRun(this.store, runId) || null;
     } catch {
       return null;
     }
@@ -517,9 +635,14 @@ export class RecoveryManager {
    * 以前这里顺手删陈旧检查点，导致 GET /api/recovery 有写副作用——A 进程刷新
    * 一次就可能删掉 B 进程正要处理的那份。
    */
-  scan() {
+  scan({ limit = MAX_CHECKPOINTS } = {}) {
+    const maxEntries = Math.max(
+      1,
+      Math.min(200, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : MAX_CHECKPOINTS),
+    );
     const entries = [];
-    for (const checkpoint of this.checkpoints.list()) {
+    for (const checkpoint of this.checkpoints.list(maxEntries)) {
+      if (entries.length >= maxEntries) break;
       const run = this.#runOf(checkpoint.runId);
       if (!run) {
         // 内存与磁盘都没有：可能是被保留策略清掉了，也可能是另一个进程
@@ -815,7 +938,7 @@ export class RecoveryManager {
     }
   }
 
-  /** 把检查点里的节点状态与设计图回灌进运行记录。 */
+  /** 把检查点里的节点状态、设计图与质量报告回灌进运行记录。 */
   #rehydrate(run, checkpoint) {
     const tasks = (Array.isArray(checkpoint.tasks) ? checkpoint.tasks : []).map((task) => ({
       ...task,
@@ -823,7 +946,7 @@ export class RecoveryManager {
       status: task.status === 'RUNNING' || task.status === 'RETRYING' ? 'FAILED' : task.status,
       error: task.error || (task.status === 'RUNNING' || task.status === 'RETRYING' ? '进程中断' : ''),
     }));
-    this.store.updateRun(run.id, {
+    const patch = {
       graph: {
         tasks,
         nodeMap: checkpoint.nodeMap || null,
@@ -831,7 +954,13 @@ export class RecoveryManager {
         truncated: 0,
         ok: false,
       },
-    });
+    };
+    // A-03：检查点里带了 quality 就回灌；运行记录已有更新结果时不覆盖。
+    // 旧检查点没有该字段时保持原样（兼容），恢复后重跑会重新计算质量。
+    if (!run.quality && checkpoint.quality && typeof checkpoint.quality === 'object') {
+      patch.quality = checkpoint.quality;
+    }
+    this.store.updateRun(run.id, patch);
   }
 
   /** 在运行记录上写恢复结论，并推一条事件。 */

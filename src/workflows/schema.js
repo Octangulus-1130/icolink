@@ -9,6 +9,7 @@ import {
 } from '../task-graph/schema.js';
 import { MODES } from '../registry.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
+import { normalizeReviewIndependence } from '../task-graph/review.js';
 import { clampInt } from '../util.js';
 
 /**
@@ -221,7 +222,10 @@ function designTask(task) {
     inputArtifacts: [...task.inputArtifacts],
     retryPolicy: { ...task.retryPolicy },
     reviewer: task.reviewer || null,
-    reviewPolicy: { ...task.reviewPolicy },
+    reviewPolicy: {
+      maxRevisions: task.reviewPolicy?.maxRevisions ?? 1,
+      independence: normalizeReviewIndependence(task.reviewPolicy?.independence),
+    },
     // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
     when: task.when ? { ...task.when } : null,
     // 崩溃恢复（A-406）：标了它，恢复时这一步允许自动重跑。
@@ -376,6 +380,7 @@ function collectVerifyNode(node, { nodeMap, byId, reviewers }) {
   reviewers.set(up.id, {
     harness: node.assignedHarness || '',
     maxRevisions: node.reviewPolicy?.maxRevisions ?? 1,
+    independence: normalizeReviewIndependence(node.reviewPolicy?.independence),
     nodeId: node.id,
   });
   nodeMap[node.id] = [up.id];
@@ -498,6 +503,7 @@ function reviewOf(node, reviewers) {
   return {
     reviewer: entry?.harness || node.reviewer || null,
     maxRevisions: entry ? entry.maxRevisions : (node.reviewPolicy?.maxRevisions ?? 0),
+    independence: normalizeReviewIndependence(entry?.independence ?? node.reviewPolicy?.independence),
   };
 }
 
@@ -536,7 +542,7 @@ export function compileWorkflowTasks(designTasks) {
     const when = agentWhen(node, ctx, deps);
     const inputs = [...new Set([...(node.inputArtifacts || []), ...(extraInputs.get(node.id) || [])])];
     const outputs = [...new Set([...(node.expectedOutput || []), ...(extraOutputs.get(node.id) || [])])];
-    const { reviewer, maxRevisions } = reviewOf(node, reviewers);
+    const { reviewer, maxRevisions, independence } = reviewOf(node, reviewers);
     tasks.push({
       id: node.id,
       title: node.title,
@@ -550,7 +556,7 @@ export function compileWorkflowTasks(designTasks) {
       inputArtifacts: inputs,
       retryPolicy: { ...(node.retryPolicy || {}) },
       reviewer,
-      reviewPolicy: { maxRevisions },
+      reviewPolicy: { maxRevisions, independence },
       when,
       join,
       recoverySafe: node.recoverySafe === true,
@@ -661,6 +667,11 @@ function validateVerifyNode(node, { label, byId, problems, tasks }) {
   } else {
     const up = byId.get(node.dependencies[0]);
     if (!up || up.kind !== 'agent') problems.push(`${label} 的上游必须是任务节点`);
+    if (up && up.kind === 'agent' && node.assignedHarness && up.assignedHarness === node.assignedHarness) {
+      problems.push(
+        `${label} 的验证者与上游任务使用同一个 Harness（${node.assignedHarness}）：独立复核不允许自我审查，请换一个 Harness`,
+      );
+    }
     if (up && up.reviewer) problems.push(`任务「${up.title || up.id}」已经有复核者，不能再挂验证节点`);
     const others = tasks.filter(
       (item) =>

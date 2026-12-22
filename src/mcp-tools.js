@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { DEFAULT_ROUNDS, MAX_ROUNDS } from './util.js';
+import { redactBoundedText } from './redact-value.js';
 import { authorizeCwd } from './security.js';
 import { clampBudgetToCeiling } from './budget.js';
 import { isTerminal } from './status.js';
@@ -196,37 +197,102 @@ export const TOOLS = [
 
 export function formatRun(run, outputs = {}) {
   if (!run) return '找不到这次运行。';
+  const safe = (value, max) => redactBoundedText(value, max);
   const lines = [
-    `运行 ${run.id} · 状态 ${run.state}${run.outcome ? ` (${run.outcome})` : ''} · 模式 ${run.mode}`,
-    `指令：${String(run.prompt || '').slice(0, 300)}`,
-    `目录：${run.cwd}`,
+    `运行 ${safe(run.id, 60)} · 状态 ${safe(run.state, 40)}${run.outcome ? ` (${safe(run.outcome, 20)})` : ''} · 模式 ${safe(run.mode, 40)}`,
+    `指令：${safe(run.prompt, 300)}`,
+    `目录：${safe(run.cwd, 400)}`,
   ];
-  if (run.note) lines.push(`说明：${run.note}`);
+  if (run.note) lines.push(`说明：${safe(run.note, 4000)}`);
   for (const step of Array.isArray(run.steps) ? run.steps : []) {
-    lines.push('', `--- ${step.name} · ${step.state}${step.error ? ` · ${step.error}` : ''} ---`);
-    lines.push(String(outputs[step.id] || step.output || '（无输出）').slice(0, 8000));
+    lines.push(
+      '',
+      `--- ${safe(step.name, 80)} · ${safe(step.state, 40)}${step.error ? ` · ${safe(step.error, 400)}` : ''} ---`,
+    );
+    lines.push(safe(outputs[step.id] || step.output || '（无输出）', 8000));
   }
   if (run.synthesis) {
-    lines.push('', `=== 汇总 · ${run.synthesis.name} · ${run.synthesis.state} ===`);
-    lines.push(String(outputs[run.synthesis.id] || run.synthesis.output || '（无汇总）').slice(0, 8000));
+    lines.push('', `=== 汇总 · ${safe(run.synthesis.name, 80)} · ${safe(run.synthesis.state, 40)} ===`);
+    lines.push(safe(outputs[run.synthesis.id] || run.synthesis.output || '（无汇总）', 8000));
   }
+  // B-01/B-02：MCP 读运行也要能看到引用校验状态与来源（脱敏限长，不含材料正文）。
+  appendCitationLines(lines, run, safe);
+  appendSourceLines(lines, run, safe);
   return lines.join('\n').slice(0, 24000);
+}
+
+function appendCitationLines(lines, run, safe) {
+  if (!Array.isArray(run.citations) || !run.citations.length) return;
+  lines.push('', '=== 来源引用 ===');
+  for (const item of run.citations.slice(0, 32)) {
+    if (!item || typeof item !== 'object') continue;
+    const type = safe(item.type || 'material', 20);
+    const id = safe(item.id || '?', 200);
+    const range = citationRangeLabel(item);
+    const state = citationStateLabel(item);
+    const reason = item.reason ? ` · ${safe(item.reason, 200)}` : '';
+    const hash = item.sha256 ? ` · sha256 ${safe(item.sha256, 16)}…` : '';
+    const textHash = item.textSha256 ? ` · text-sha256 ${safe(item.textSha256, 16)}…` : '';
+    const owner = [
+      item.runId ? `run ${safe(item.runId, 60)}` : '',
+      item.projectId ? `project ${safe(item.projectId, 40)}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    lines.push(`- [${type}:${id}${range}] ${state}${owner ? ` · ${owner}` : ''}${reason}${hash}${textHash}`);
+  }
+}
+
+function citationRangeLabel(item) {
+  if (!(item.from > 0)) return '';
+  const to = item.to && item.to !== item.from ? `-${Number(item.to)}` : '';
+  return `:${Number(item.from)}${to}`;
+}
+
+function citationStateLabel(item) {
+  if (item.valid === true) return '有效';
+  if (item.status === 'stale') return '已过期';
+  return item.status === 'unverified' ? '未验证' : '无效';
+}
+
+function appendSourceLines(lines, run, safe) {
+  if (!Array.isArray(run.sources) || !run.sources.length) return;
+  lines.push('', '=== 来源索引 ===');
+  for (const source of run.sources.slice(0, 16)) {
+    if (!source || typeof source !== 'object') continue;
+    const artifacts = Array.isArray(source.artifacts) ? source.artifacts : [];
+    const artifactMeta =
+      source.artifactCount || source.artifactsTruncated
+        ? ` · artifacts ${safe(artifacts.length, 8)}/${safe(source.artifactCount ?? artifacts.length, 8)}${
+            source.artifactsTruncated ? ' (truncated)' : ''
+          }`
+        : '';
+    lines.push(
+      `- ${safe(source.type || 'task', 20)}:${safe(source.id || '?', 200)}` +
+        `${source.harnessId ? ` · ${safe(source.harnessId, 40)}` : ''}` +
+        `${source.status ? ` · ${safe(source.status, 20)}` : ''}` +
+        `${source.runId ? ` · run ${safe(source.runId, 60)}` : ''}` +
+        `${source.projectId ? ` · project ${safe(source.projectId, 40)}` : ''}` +
+        artifactMeta,
+    );
+  }
 }
 
 function formatBoard(board) {
   if (!board) return '还没有黑板记录：这次运行可能刚创建，或已被清理。';
+  const safe = (value, max) => redactBoundedText(value, max);
   const lines = [
     `协作黑板 ${board.runId}`,
-    `目录：${board.dir}`,
-    board.prompt ? `任务：${String(board.prompt).slice(0, 400)}` : '',
+    `目录：${safe(board.dir, 400)}`,
+    board.prompt ? `任务：${safe(board.prompt, 400)}` : '',
     '',
   ].filter(Boolean);
   for (const entry of board.entries || []) {
     const status = entry.status || 'waiting';
     lines.push(
-      `--- ${entry.name}${entry.label ? ` · ${entry.label}` : ''} · ${status} · ${entry.chars || 0} 字 ---`,
+      `--- ${safe(entry.name, 80)}${entry.label ? ` · ${safe(entry.label, 80)}` : ''} · ${status} · ${entry.chars || 0} 字 ---`,
     );
-    lines.push(String(entry.excerpt || '（暂无输出）').trim());
+    lines.push(safe(entry.excerpt || '（暂无输出）', 4000).trim());
     lines.push('');
   }
   return lines.join('\n').slice(0, 30000);
@@ -418,18 +484,21 @@ function rootOf(real, list) {
 
 function formatAccepted(run, { replayed = false } = {}) {
   if (!run) return '找不到这次运行：它可能在等待期间被清理了。';
-  const projectHint = run.projectId ? `, projectId: "${run.projectId}"` : '';
+  const safe = (value, max) => redactBoundedText(value, max);
+  const id = safe(run.id, 60);
+  const projectId = safe(run.projectId, 40);
+  const projectHint = projectId ? `, projectId: "${projectId}"` : '';
   const lines = [
     replayed
-      ? `同一个幂等键：返回已提交的运行 ${run.id}（没有重复启动）。`
-      : `已提交运行 ${run.id}。任务在后台继续执行，不必等这次调用返回。`,
-    `状态 ${run.state} · 模式 ${run.mode} · 目录 ${run.cwd}`,
-    `指令：${String(run.prompt || '').slice(0, 200)}`,
+      ? `同一个幂等键：返回已提交的运行 ${id}（没有重复启动）。`
+      : `已提交运行 ${id}。任务在后台继续执行，不必等这次调用返回。`,
+    `状态 ${safe(run.state, 40)} · 模式 ${safe(run.mode, 40)} · 目录 ${safe(run.cwd, 400)}`,
+    `指令：${safe(run.prompt, 200)}`,
     '',
     '接下来：',
-    `- 状态与产出：icolink_get_run({ runId: "${run.id}"${projectHint} })`,
-    `- 增量事件：icolink_get_events({ runId: "${run.id}"${projectHint}, afterSeq: 0 })`,
-    `- 取消：icolink_cancel({ runId: "${run.id}"${projectHint} })`,
+    `- 状态与产出：icolink_get_run({ runId: "${id}"${projectHint} })`,
+    `- 增量事件：icolink_get_events({ runId: "${id}"${projectHint}, afterSeq: 0 })`,
+    `- 取消：icolink_cancel({ runId: "${id}"${projectHint} })`,
   ];
   return lines.join('\n');
 }

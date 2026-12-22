@@ -5,16 +5,48 @@
  * 授权判定仍走 `resolveExportDir`，路由层不自行拼路径。
  */
 
-import { HttpError } from '../security.js';
+import { HttpError, SECURITY_HEADERS } from '../security.js';
 import { readJsonBody } from '../http/body.js';
-import { sendExport } from '../http/response.js';
+import { sendExport, sendJson } from '../http/response.js';
 import { buildRunBundle, resolveExportDir, writeBundle } from '../export.js';
+import { buildProvenanceReport, renderProvenanceReport } from '../provenance-report.js';
+import { readSanitizedRun } from '../store/sanitizers.js';
+
+const RUN_ID_PATH = 'run_[A-Za-z0-9_-]{4,40}';
+
+/** 直接读取某次运行的溯源报告（只读，不写盘、不重建产物索引）。 */
+async function provenanceReportFor(core, run) {
+  const artifacts = core.artifacts.list({ runId: run.id });
+  return buildProvenanceReport({ run, artifacts, exportedAt: new Date().toISOString() });
+}
 
 export function createExportRoutes({ core, withExportLock }) {
   return async function handleExport(req, res, { pathname, method }) {
-    const runExportMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/export$/.exec(pathname);
+    const provenanceMatch = new RegExp(`^/api/runs/(${RUN_ID_PATH})/provenance(?:\\.(md|json))?$`).exec(
+      pathname,
+    );
+    if (provenanceMatch && method === 'GET') {
+      const run = readSanitizedRun(core.store, provenanceMatch[1]);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const report = await provenanceReportFor(core, run);
+      if (provenanceMatch[2] === 'md') {
+        const markdown = renderProvenanceReport(report);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Length': Buffer.byteLength(markdown),
+          'Content-Disposition': `attachment; filename="provenance-${run.id}.md"`,
+        });
+        res.end(markdown);
+        return true;
+      }
+      sendJson(res, 200, report);
+      return true;
+    }
+
+    const runExportMatch = new RegExp(`^/api/runs/(${RUN_ID_PATH})/export$`).exec(pathname);
     if (runExportMatch && method === 'POST') {
-      const run = core.store.get(runExportMatch[1]);
+      const run = readSanitizedRun(core.store, runExportMatch[1]);
       if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
       const body = await readJsonBody(req);
       if (Array.isArray(body.include) && body.include.length === 0) {

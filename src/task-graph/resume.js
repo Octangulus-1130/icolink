@@ -20,6 +20,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { normalizeReviewIndependence } from './review.js';
 
 const TASK_DONE = 'COMPLETED';
 
@@ -252,8 +253,11 @@ function planTask(task, { id, pending, completedById, conditionDecided, problems
     reviewer: text(task.reviewer, 40),
     reviewPolicy:
       task.reviewPolicy && typeof task.reviewPolicy === 'object'
-        ? { maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0 }
-        : { maxRevisions: 0 },
+        ? {
+            maxRevisions: Number(task.reviewPolicy.maxRevisions) || 0,
+            independence: normalizeReviewIndependence(task.reviewPolicy.independence),
+          }
+        : { maxRevisions: 0, independence: normalizeReviewIndependence() },
     retryPolicy:
       task.retryPolicy && typeof task.retryPolicy === 'object'
         ? {

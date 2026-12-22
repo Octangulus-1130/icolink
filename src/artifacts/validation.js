@@ -221,7 +221,7 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
     root:
       typeof raw.root === 'string' && raw.root.length <= 4096 && path.isAbsolute(raw.root) ? raw.root : '',
     projectId: asText(raw.projectId, 40),
-    runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(raw.runId || '')) ? raw.runId : '',
+    runId: /^run_[A-Za-z0-9_-]{4,40}$/.test(String(raw.runId || '')) ? raw.runId : '',
     taskId: asText(raw.taskId, 40),
     stepId: asText(raw.stepId, 40),
     sourceHarness: asText(raw.sourceHarness, 40),
@@ -262,7 +262,7 @@ export function sanitizeRecord(raw, { now = new Date().toISOString() } = {}) {
           size: Number.isFinite(Number(item.size)) ? Math.max(0, Math.trunc(Number(item.size))) : 0,
           mtimeMs: Number.isFinite(Number(item.mtimeMs)) ? Number(item.mtimeMs) : 0,
           updatedAt: asDate(item.updatedAt, ''),
-          runId: /^run_[A-Za-z0-9_-]{4,60}$/.test(String(item.runId || '')) ? item.runId : '',
+          runId: /^run_[A-Za-z0-9_-]{4,40}$/.test(String(item.runId || '')) ? item.runId : '',
         }))
     : [];
   return record;

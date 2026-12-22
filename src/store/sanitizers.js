@@ -6,10 +6,15 @@
  */
 
 import { MAX_ROUNDS, clampInt, normalizeRounds, nowIso, redact } from '../util.js';
+import { redactBoundedText } from '../redact-value.js';
 import { OUTCOMES, STATES, isTerminal, normalizeState } from '../status.js';
 import { MAX_EVENTS, MAX_STEP_OUTPUT } from './constants.js';
-import { sanitizeNoteParams, sanitizeNoteParts, sanitizeReasonItems } from '../note-parts.js';
+import { sanitizeNoteParts } from '../note-parts.js';
+import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
+import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
+import { sanitizeCitationList } from '../citations.js';
+import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
 
@@ -54,10 +59,62 @@ export function collectFailures(run) {
   return list.slice(0, 24);
 }
 
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+/**
+ * 从 Store 读取一条已清洗的运行记录：内存命中优先，读盘结果必须经过
+ * `sanitizeStoredRun`（旧/篡改文件可能绕过写路径的脱敏）。
+ */
+export function readSanitizedRun(store, runId) {
+  if (!runId) return null;
+  let cached = null;
+  try {
+    cached = store?.get?.(runId) || null;
+  } catch {
+    cached = null;
+  }
+  if (cached) return cached;
+  if (typeof store?.readSanitized === 'function') {
+    try {
+      const run = store.readSanitized(runId);
+      if (run) return run;
+    } catch {
+      /* 继续走下面的兜底 */
+    }
+  }
+  let raw = null;
+  try {
+    raw = store?.storage?.readRun?.(runId) || null;
+  } catch {
+    raw = null;
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  try {
+    return sanitizeStoredRun(raw);
+  } catch {
+    return null;
+  }
+}
+
 /** 磁盘上的内容可能被手工改过，逐字段重建，避免原型污染或超大对象。 */
 export function sanitizeStoredRun(item) {
   if (!item || typeof item !== 'object') return null;
-  if (typeof item.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(item.id)) return null;
+  if (
+    typeof item.id !== 'string' ||
+    !/^run_[A-Za-z0-9_-]{4,40}$/.test(item.id) ||
+    redact(item.id) !== item.id
+  ) {
+    return null;
+  }
   const steps = Array.isArray(item.steps)
     ? item.steps.slice(0, 24).map(sanitizeStoredStep).filter(Boolean)
     : [];
@@ -75,57 +132,68 @@ export function sanitizeStoredRun(item) {
   const events = Array.isArray(item.events)
     ? item.events.slice(-MAX_EVENTS).map(publicEvent).filter(Boolean)
     : [];
-  const createdAt = typeof item.createdAt === 'string' ? item.createdAt : nowIso();
+  const createdAt =
+    typeof item.createdAt === 'string' && item.createdAt ? redact(item.createdAt).slice(0, 40) : nowIso();
   const rawTurn = Number(item.turn);
   const turn = Number.isInteger(rawTurn) && rawTurn > 0 ? Math.min(rawTurn, 9999) : 1;
   const run = {
     id: item.id,
     // 同一话题的多轮对话：旧记录没有这两个字段时，它就是话题的第 1 轮。
     threadId:
-      typeof item.threadId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.threadId)
+      typeof item.threadId === 'string' &&
+      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.threadId) &&
+      redact(item.threadId) === item.threadId
         ? item.threadId
         : item.id,
     turn,
     continuedFrom:
-      typeof item.continuedFrom === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.continuedFrom)
+      typeof item.continuedFrom === 'string' &&
+      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.continuedFrom) &&
+      redact(item.continuedFrom) === item.continuedFrom
         ? item.continuedFrom
         : null,
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
-    mode: typeof item.mode === 'string' ? item.mode.slice(0, 20) : 'broadcast',
+    mode: typeof item.mode === 'string' ? redact(item.mode).slice(0, 20) : 'broadcast',
     projectId:
       typeof item.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(item.projectId) ? item.projectId : '',
     parentRunId:
-      typeof item.parentRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(item.parentRunId)
+      typeof item.parentRunId === 'string' &&
+      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.parentRunId) &&
+      redact(item.parentRunId) === item.parentRunId
         ? item.parentRunId
         : null,
     resumedFrom: sanitizeResume(item.resumedFrom),
     branchOf: sanitizeBranch(item.branchOf),
-    cwd: typeof item.cwd === 'string' ? item.cwd.slice(0, 400) : '',
+    cwd: typeof item.cwd === 'string' ? redact(item.cwd).slice(0, 400) : '',
     // 工作空间归属：显式空串表示「无归属会话」；旧记录没有这一项时回退到 cwd。
     workspace:
       typeof item.workspace === 'string'
-        ? item.workspace.slice(0, 400)
+        ? redact(item.workspace).slice(0, 400)
         : typeof item.cwd === 'string'
-          ? item.cwd.slice(0, 400)
+          ? redact(item.cwd).slice(0, 400)
           : '',
     // 会话归档时间（话题级）：null 表示未归档。
-    archivedAt: typeof item.archivedAt === 'string' && item.archivedAt ? item.archivedAt.slice(0, 40) : null,
+    archivedAt:
+      typeof item.archivedAt === 'string' && item.archivedAt ? redact(item.archivedAt).slice(0, 40) : null,
     // 谁在跑这次运行。必须在读取时保留：编排层的 cancel 靠它判断「这条运行
     // 属于别的进程，不要在本地写 CANCELLED」。丢了它，跨进程取消就会假装
     // 成功，而对方还在跑并把状态覆盖回去。
     ownerPid:
       Number.isInteger(Number(item.ownerPid)) && Number(item.ownerPid) > 0 ? Number(item.ownerPid) : 0,
     harnessIds: Array.isArray(item.harnessIds)
-      ? item.harnessIds.filter((id) => typeof id === 'string').slice(0, 12)
+      ? item.harnessIds
+          .filter((id) => typeof id === 'string')
+          .slice(0, 12)
+          .map((id) => redact(id).slice(0, 40))
       : [],
     state,
     outcome,
-    note: typeof item.note === 'string' ? item.note.slice(0, 400) : '',
+    note: typeof item.note === 'string' ? redact(item.note).slice(0, 400) : '',
     noteParts: sanitizeNoteParts(item.noteParts),
     cancelled: Boolean(item.cancelled),
     rounds: normalizeRounds(item.rounds),
     synthesize: Boolean(item.synthesize),
-    synthesizerId: typeof item.synthesizerId === 'string' ? item.synthesizerId.slice(0, 40) : null,
+    synthesizerId: typeof item.synthesizerId === 'string' ? redact(item.synthesizerId).slice(0, 40) : null,
     timeoutMs: safeTimeout(item.timeoutMs),
     // 老会话没有这个字段，一律按「没指定」读，别把历史值当成用户的意思。
     timeoutExplicit: item.timeoutExplicit === true && safeTimeout(item.timeoutMs) > 0,
@@ -145,9 +213,11 @@ export function sanitizeStoredRun(item) {
     sources: sanitizeSources(item.sources),
     createdAt,
     updatedAt:
-      typeof item.updatedAt === 'string' ? item.updatedAt : events[events.length - 1]?.at || createdAt,
-    startedAt: typeof item.startedAt === 'string' ? item.startedAt : null,
-    endedAt: typeof item.endedAt === 'string' ? item.endedAt : null,
+      typeof item.updatedAt === 'string'
+        ? redact(item.updatedAt).slice(0, 40)
+        : events[events.length - 1]?.at || createdAt,
+    startedAt: typeof item.startedAt === 'string' ? redact(item.startedAt).slice(0, 40) : null,
+    endedAt: typeof item.endedAt === 'string' ? redact(item.endedAt).slice(0, 40) : null,
     // 老会话没有授权快照。null 表示「当时没有记录」，不等于「用的是默认权限」——
     // 不能在读取时补一个 workspace，那会把「未知」伪装成「已确认」。
     permission: sanitizePermission(item.permission),
@@ -177,9 +247,10 @@ export function sanitizeBudget(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const num = (value) =>
     Number.isFinite(Number(value)) && value !== null && value !== '' ? Number(value) : null;
-  const text = (value, max = 160) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const text = (value, max = 160) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const policy = ['stop', 'ask', 'degrade'].includes(raw.policy) ? raw.policy : 'stop';
 
+  // Limits keys are restricted to a fixed shape; values are numeric only.
   const limits = {};
   for (const [key, value] of Object.entries(raw.limits || {})) {
     if (!/^max[A-Z][A-Za-z]{2,24}$/.test(key)) continue;
@@ -263,7 +334,7 @@ export function sanitizeBudget(raw) {
       ? raw.unknown
           .filter((key) => typeof key === 'string')
           .slice(0, 8)
-          .map((key) => key.slice(0, 30))
+          .map((key) => redact(key).slice(0, 30))
       : [],
     decision,
     degraded:
@@ -310,27 +381,7 @@ export function sanitizeBudget(raw) {
  * 存储里保留完整字段，这里只挑界面真正会读的。
  */
 export function sanitizeSources(raw) {
-  if (!Array.isArray(raw)) return [];
-  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
-  return raw
-    .slice(0, 16)
-    .map((item) => {
-      if (!item || typeof item !== 'object') return null;
-      const id = text(item.id, 40);
-      if (!id) return null;
-      return {
-        id,
-        harnessId: text(item.harnessId, 40),
-        name: text(item.name, 60),
-        artifacts: Array.isArray(item.artifacts)
-          ? item.artifacts
-              .filter((file) => typeof file === 'string')
-              .slice(0, 6)
-              .map((file) => file.slice(0, 200))
-          : [],
-      };
-    })
-    .filter(Boolean);
+  return sanitizeSourceList(raw);
 }
 
 /**
@@ -339,32 +390,37 @@ export function sanitizeSources(raw) {
  */
 export function sanitizeResume(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const runId = typeof raw.runId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId) ? raw.runId : '';
+  const runId =
+    typeof raw.runId === 'string' &&
+    /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId) &&
+    redact(raw.runId) === raw.runId
+      ? raw.runId
+      : '';
   if (!runId) return null;
   const tasks = Array.isArray(raw.tasks)
     ? raw.tasks
         .filter((item) => item && typeof item.id === 'string')
         .slice(0, 32)
         .map((item) => ({
-          id: item.id.slice(0, 40),
-          title: typeof item.title === 'string' ? item.title.slice(0, 80) : '',
+          id: redact(item.id).slice(0, 40),
+          title: typeof item.title === 'string' ? redact(item.title).slice(0, 80) : '',
           artifacts: Array.isArray(item.artifacts)
             ? item.artifacts
                 .filter((f) => typeof f === 'string')
                 .slice(0, 8)
-                .map((f) => f.slice(0, 200))
+                .map((f) => redact(f).slice(0, 200))
             : [],
         }))
     : [];
   return {
     runId,
-    at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
+    at: typeof raw.at === 'string' ? redact(raw.at).slice(0, 40) : '',
     tasks,
     artifacts: Array.isArray(raw.artifacts)
       ? raw.artifacts
           .filter((f) => typeof f === 'string')
           .slice(0, 32)
-          .map((f) => f.slice(0, 200))
+          .map((f) => redact(f).slice(0, 200))
       : [],
   };
 }
@@ -377,7 +433,12 @@ export function sanitizeResume(raw) {
  */
 export function sanitizeBranch(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const runId = typeof raw.runId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId) ? raw.runId : '';
+  const runId =
+    typeof raw.runId === 'string' &&
+    /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.runId) &&
+    redact(raw.runId) === raw.runId
+      ? raw.runId
+      : '';
   if (!runId) return null;
   const allowed = new Set(['prompt', 'harnessIds', 'mode', 'rounds', 'cwd', 'synthesize']);
   const changes = Array.isArray(raw.changes)
@@ -385,7 +446,7 @@ export function sanitizeBranch(raw) {
     : [];
   return {
     runId,
-    at: typeof raw.at === 'string' ? raw.at.slice(0, 40) : '',
+    at: typeof raw.at === 'string' ? redact(raw.at).slice(0, 40) : '',
     changes,
   };
 }
@@ -397,9 +458,14 @@ export function sanitizeDependsOn(raw) {
     .filter((item) => item && typeof item === 'object')
     .slice(0, 8)
     .map((item) => ({
-      runId: typeof item.runId === 'string' && /^run_[A-Za-z0-9_-]{4,60}$/.test(item.runId) ? item.runId : '',
-      projectId: typeof item.projectId === 'string' ? item.projectId.slice(0, 40) : '',
-      stateAtStart: typeof item.stateAtStart === 'string' ? item.stateAtStart.slice(0, 20) : '',
+      runId:
+        typeof item.runId === 'string' &&
+        /^run_[A-Za-z0-9_-]{4,40}$/.test(item.runId) &&
+        redact(item.runId) === item.runId
+          ? item.runId
+          : '',
+      projectId: typeof item.projectId === 'string' ? redact(item.projectId).slice(0, 40) : '',
+      stateAtStart: typeof item.stateAtStart === 'string' ? redact(item.stateAtStart).slice(0, 20) : '',
     }))
     .filter((item) => item.runId);
   return list.length ? list : null;
@@ -415,18 +481,18 @@ export function sanitizeCrossProject(raw) {
     .filter((item) => item && typeof item === 'object')
     .slice(0, 8)
     .map((item) => ({
-      shareId: typeof item.shareId === 'string' ? item.shareId.slice(0, 40) : '',
-      fromProjectId: typeof item.fromProjectId === 'string' ? item.fromProjectId.slice(0, 40) : '',
-      toProjectId: typeof item.toProjectId === 'string' ? item.toProjectId.slice(0, 40) : '',
+      shareId: typeof item.shareId === 'string' ? redact(item.shareId).slice(0, 40) : '',
+      fromProjectId: typeof item.fromProjectId === 'string' ? redact(item.fromProjectId).slice(0, 40) : '',
+      toProjectId: typeof item.toProjectId === 'string' ? redact(item.toProjectId).slice(0, 40) : '',
       paths: Array.isArray(item.paths)
         ? item.paths
             .filter((file) => typeof file === 'string' && file)
             .slice(0, 8)
-            .map((file) => file.slice(0, 600))
+            .map((file) => redact(file).slice(0, 600))
         : [],
-      fingerprint: typeof item.fingerprint === 'string' ? item.fingerprint.slice(0, 32) : '',
+      fingerprint: typeof item.fingerprint === 'string' ? redact(item.fingerprint).slice(0, 32) : '',
       mode: 'read',
-      at: typeof item.at === 'string' ? item.at.slice(0, 40) : '',
+      at: typeof item.at === 'string' ? redact(item.at).slice(0, 40) : '',
     }))
     .filter((item) => item.shareId && item.paths.length);
   return list.length ? list : null;
@@ -440,24 +506,33 @@ export function sanitizeCrossProject(raw) {
  */
 export function sanitizeMaterials(raw) {
   if (!Array.isArray(raw)) return null;
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const list = raw
     .filter((item) => item && typeof item === 'object')
     .slice(0, 12)
     .map((item) => ({
-      id: typeof item.id === 'string' ? item.id.slice(0, 8) : '',
-      name: typeof item.name === 'string' ? item.name.slice(0, 200) : '',
-      kind: typeof item.kind === 'string' ? item.kind.slice(0, 20) : '',
-      mediaCategory: typeof item.mediaCategory === 'string' ? item.mediaCategory.slice(0, 20) : '',
-      status: typeof item.status === 'string' ? item.status.slice(0, 20) : '',
-      reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
+      id: text(item.id, 8),
+      name: text(item.name, 200),
+      kind: text(item.kind, 20),
+      mediaCategory: text(item.mediaCategory, 20),
+      status: text(item.status, 20),
+      reason: text(item.reason, 200),
       ...(typeof item.reasonCode === 'string' && item.reasonCode
         ? {
-            reasonCode: item.reasonCode.slice(0, 60),
-            reasonParams: sanitizeNoteParams(item.reasonParams),
+            reasonCode: text(item.reasonCode, 60),
+            reasonParams: sanitizeParams(item.reasonParams),
           }
         : {}),
-      path: typeof item.path === 'string' ? item.path.slice(0, 400) : '',
-      textPath: typeof item.textPath === 'string' ? item.textPath.slice(0, 400) : '',
+      path: text(item.path, 400),
+      textPath: text(item.textPath, 400),
+      sha256:
+        typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/i.test(item.sha256)
+          ? item.sha256.toLowerCase()
+          : '',
+      textSha256:
+        typeof item.textSha256 === 'string' && /^[a-f0-9]{64}$/i.test(item.textSha256)
+          ? item.textSha256.toLowerCase()
+          : '',
       textChars: Number.isFinite(Number(item.textChars)) ? Math.max(0, Number(item.textChars)) : 0,
       truncated: item.truncated === true,
     }))
@@ -478,15 +553,15 @@ export function sanitizeSandbox(raw) {
   if (!mode) return null;
   return {
     mode,
-    mechanism: typeof raw.mechanism === 'string' ? raw.mechanism.slice(0, 40) : '',
+    mechanism: typeof raw.mechanism === 'string' ? redact(raw.mechanism).slice(0, 40) : '',
     allowNetwork: raw.allowNetwork !== false,
     writableRoots: Array.isArray(raw.writableRoots)
       ? raw.writableRoots
           .filter((item) => typeof item === 'string' && item)
           .slice(0, 8)
-          .map((item) => item.slice(0, 300))
+          .map((item) => redact(item).slice(0, 300))
       : [],
-    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+    reason: typeof raw.reason === 'string' ? redact(raw.reason).slice(0, 200) : '',
   };
 }
 
@@ -495,19 +570,7 @@ export function sanitizeSandbox(raw) {
  * 旧记录没有这个字段就是 `null`。
  */
 export function sanitizeCitations(raw) {
-  if (!Array.isArray(raw)) return null;
-  const list = raw
-    .filter((item) => item && typeof item === 'object' && item.id)
-    .slice(0, 32)
-    .map((item) => ({
-      id: String(item.id).slice(0, 4),
-      from: Number.isFinite(Number(item.from)) ? Math.max(0, Number(item.from)) : 0,
-      to: Number.isFinite(Number(item.to)) ? Math.max(0, Number(item.to)) : 0,
-      valid: item.valid === true,
-      reason: typeof item.reason === 'string' ? item.reason.slice(0, 200) : '',
-      excerpt: typeof item.excerpt === 'string' ? item.excerpt.slice(0, 240) : '',
-    }));
-  return list.length ? list : null;
+  return sanitizeCitationList(raw);
 }
 
 /** 资源上限的落盘形状（A-407）：只记生效的数值，不记探测细节。 */
@@ -522,73 +585,51 @@ export function sanitizeLimits(raw) {
   const limits = raw.limits && typeof raw.limits === 'object' ? raw.limits : {};
   return {
     mode,
-    backend: typeof raw.backend === 'string' ? raw.backend.slice(0, 40) : '',
+    backend: typeof raw.backend === 'string' ? redact(raw.backend).slice(0, 40) : '',
     limits: {
       memoryMb: number(limits.memoryMb, 32 * 1024),
       tasks: number(limits.tasks, 4096),
       cpuPercent: number(limits.cpuPercent, 400),
     },
-    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+    reason: typeof raw.reason === 'string' ? redact(raw.reason).slice(0, 200) : '',
   };
 }
 
 /** 失败分类的落盘形状。字段少、长度固定，旧记录没有它就是 null。 */
 export function sanitizeFailure(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const kind = typeof raw.kind === 'string' ? raw.kind.slice(0, 20) : '';
+  const kind = typeof raw.kind === 'string' ? redact(raw.kind).slice(0, 20) : '';
   if (!kind) return null;
   return {
     kind,
-    reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+    reason: typeof raw.reason === 'string' ? redact(raw.reason).slice(0, 200) : '',
     retryable: raw.retryable === true,
-  };
-}
-
-/** 任务来源追踪的落盘形状。字段固定、条数有界，旧记录没有它就是 null。 */
-function sanitizeProvenance(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const artifacts = Array.isArray(raw.artifacts)
-    ? raw.artifacts
-        .filter((item) => item && typeof item.path === 'string' && item.path)
-        .slice(0, 16)
-        .map((item) => ({
-          path: item.path.slice(0, 300),
-          by: typeof item.by === 'string' ? item.by.slice(0, 40) : '',
-          at: typeof item.at === 'string' ? item.at.slice(0, 40) : '',
-          shared: item.shared === true,
-          ...(item.claimedBy ? { claimedBy: String(item.claimedBy).slice(0, 40) } : {}),
-        }))
-    : [];
-  return {
-    harnessId: typeof raw.harnessId === 'string' ? raw.harnessId.slice(0, 40) : '',
-    startedAt: typeof raw.startedAt === 'string' ? raw.startedAt.slice(0, 40) : '',
-    endedAt: typeof raw.endedAt === 'string' ? raw.endedAt.slice(0, 40) : '',
-    tracked: raw.tracked === true,
-    truncated: raw.truncated === true,
-    sharedCount: Number.isFinite(Number(raw.sharedCount)) ? Math.max(0, Number(raw.sharedCount)) : 0,
-    artifacts,
   };
 }
 
 /** 设计节点 → 运行时任务的映射（A-404）。两处都用它，避免口径分叉。 */
 function sanitizeNodeMap(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  return Object.fromEntries(
-    Object.entries(raw)
-      .filter(([key]) => typeof key === 'string')
-      .slice(0, 40)
-      .map(([key, value]) => [
-        key.slice(0, 40),
-        Array.isArray(value)
-          ? // 一个子工作流节点最多能展开 32 个任务（节点硬上限），截到 16
-            // 会让后半段任务的状态贴不回那个节点。
-            value
-              .filter((id) => typeof id === 'string')
-              .slice(0, 32)
-              .map((id) => id.slice(0, 40))
-          : [],
-      ]),
-  );
+  const out = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= 40) break;
+    if (DANGEROUS_KEYS.has(key)) continue;
+    setOwn(
+      out,
+      redact(key).slice(0, 40),
+      Array.isArray(value)
+        ? // 一个子工作流节点最多能展开 32 个任务（节点硬上限），截到 16
+          // 会让后半段任务的状态贴不回那个节点。
+          value
+            .filter((id) => typeof id === 'string')
+            .slice(0, 32)
+            .map((id) => redact(id).slice(0, 40))
+        : [],
+    );
+    count += 1;
+  }
+  return out;
 }
 
 /**
@@ -604,13 +645,13 @@ function sanitizeNodeMap(raw) {
  */
 export function sanitizeDesignGraph(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const list = (value, maxItems, maxLength) =>
     Array.isArray(value)
       ? value
           .filter((item) => typeof item === 'string')
           .slice(0, maxItems)
-          .map((item) => item.slice(0, maxLength))
+          .map((item) => redact(item).slice(0, maxLength))
       : [];
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
   const tasks = rawTasks
@@ -632,8 +673,11 @@ export function sanitizeDesignGraph(raw) {
         reviewer: text(task.reviewer, 40),
         reviewPolicy:
           task.reviewPolicy && typeof task.reviewPolicy === 'object'
-            ? { maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0) }
-            : { maxRevisions: 0 },
+            ? {
+                maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0),
+                independence: normalizeReviewIndependence(task.reviewPolicy.independence),
+              }
+            : { maxRevisions: 0, independence: normalizeReviewIndependence() },
         retryPolicy:
           task.retryPolicy && typeof task.retryPolicy === 'object'
             ? {
@@ -687,31 +731,32 @@ export function sanitizeDesignGraph(raw) {
  * `state` 是结论而不是过程：`resumed` 表示已经恢复出新的运行，`manual` 表示
  * 停下来等人确认，`nothing` 表示没有可继续的部分，`dropped` 表示用户放弃。
  */
-const RECOVERY_STATES = new Set(['resumed', 'manual', 'nothing', 'dropped', 'available']);
+const RECOVERY_STATES = new Set(['resumed', 'manual', 'nothing', 'dropped', 'available', 'failed']);
 export function sanitizeRecovery(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const ids = (value, max) =>
     Array.isArray(value)
       ? value
           .filter((item) => typeof item === 'string')
           .slice(0, max)
-          .map((item) => item.slice(0, 40))
+          .map((item) => redact(item).slice(0, 40))
       : [];
-  const counts =
-    raw.counts && typeof raw.counts === 'object'
-      ? Object.fromEntries(
-          Object.entries(raw.counts)
-            .filter(([, value]) => Number.isFinite(Number(value)))
-            .slice(0, 6)
-            .map(([key, value]) => [key.slice(0, 16), Number(value)]),
-        )
-      : null;
+  const counts = raw.counts && typeof raw.counts === 'object' && !Array.isArray(raw.counts) ? {} : null;
+  if (counts) {
+    let count = 0;
+    for (const [key, value] of Object.entries(raw.counts)) {
+      if (count >= 6) break;
+      if (DANGEROUS_KEYS.has(key) || !Number.isFinite(Number(value))) continue;
+      setOwn(counts, redact(key).slice(0, 16), Number(value));
+      count += 1;
+    }
+  }
   return {
     state: RECOVERY_STATES.has(raw.state) ? raw.state : 'manual',
     reason: text(raw.reason, 300),
     reasonCode: text(raw.reasonCode, 60),
-    reasonParams: sanitizeNoteParams(raw.reasonParams),
+    reasonParams: sanitizeParams(raw.reasonParams),
     at: text(raw.at, 40),
     attempt: clampInt(raw.attempt, 0, 20, 0),
     childRunId: text(raw.childRunId, 40),
@@ -726,13 +771,13 @@ export function sanitizeRecovery(raw) {
 
 export function sanitizeTaskGraph(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const list = (value, maxItems, maxLength) =>
     Array.isArray(value)
       ? value
           .filter((item) => typeof item === 'string')
           .slice(0, maxItems)
-          .map((item) => item.slice(0, maxLength))
+          .map((item) => redact(item).slice(0, maxLength))
       : [];
   // 体积纪律：这个快照会随每次 `updateStep` 进入 `publicRun`，由 SSE 推给界面。
   // 32 个任务 × 12 个
@@ -762,8 +807,11 @@ export function sanitizeTaskGraph(raw) {
         reviewer: text(task.reviewer, 40),
         reviewPolicy:
           task.reviewPolicy && typeof task.reviewPolicy === 'object'
-            ? { maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0) }
-            : { maxRevisions: 0 },
+            ? {
+                maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0),
+                independence: normalizeReviewIndependence(task.reviewPolicy.independence),
+              }
+            : { maxRevisions: 0, independence: normalizeReviewIndependence() },
         retryPolicy:
           task.retryPolicy && typeof task.retryPolicy === 'object'
             ? {
@@ -774,7 +822,7 @@ export function sanitizeTaskGraph(raw) {
         requires: list(task.requires, 9, 20),
         expectedOutput: list(task.expectedOutput, 16, 200),
         // 来源追踪：落盘保留，界面才能答「这个文件是谁写的、是不是共享的」。
-        provenance: sanitizeProvenance(task.provenance),
+        provenance: sanitizeProvenanceShape(task.provenance),
         needsHuman: task.needsHuman === true,
         // 派生字段：界面要判断「这一步成没成」时不必再对状态枚举做映射。
         ok: task.status === 'COMPLETED',
@@ -796,18 +844,13 @@ export function sanitizeTaskGraph(raw) {
               .filter((item) => item && typeof item.path === 'string')
               .slice(0, 6)
               .map((item) => ({
-                path: item.path.slice(0, 200),
-                owner: typeof item.owner === 'string' ? item.owner.slice(0, 40) : '',
+                path: redact(item.path).slice(0, 200),
+                owner: typeof item.owner === 'string' ? redact(item.owner).slice(0, 40) : '',
               }))
           : [],
-        reviews: Array.isArray(task.reviews)
-          ? task.reviews.slice(0, 8).map((item) => ({
-              revision: clampInt(item?.revision, 0, 32, 0),
-              status: text(item?.status, 20),
-            }))
-          : [],
+        reviews: sanitizeReviewHistory(task.reviews),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
-        outputDigest: text(task.output, 120),
+        outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
         // 把「跳过了」和「做完了」分开显示。
         when:
@@ -837,6 +880,17 @@ export function sanitizeTaskGraph(raw) {
       };
     })
     .filter(Boolean);
+  const progress =
+    raw.progress && typeof raw.progress === 'object' && !Array.isArray(raw.progress) ? {} : null;
+  if (progress) {
+    let count = 0;
+    for (const [key, value] of Object.entries(raw.progress)) {
+      if (count >= 8) break;
+      if (DANGEROUS_KEYS.has(key) || !Number.isFinite(Number(value))) continue;
+      setOwn(progress, redact(key).slice(0, 20), Number(value));
+      count += 1;
+    }
+  }
   return {
     tasks,
     // 设计节点 → 运行时任务的映射（A-404）：验证节点没有自己的任务，
@@ -846,48 +900,12 @@ export function sanitizeTaskGraph(raw) {
     // 不会以为主管只拆了 16 步。
     truncated: Math.max(0, rawTasks.length - tasks.length),
     ok: Boolean(raw.ok),
-    progress:
-      raw.progress && typeof raw.progress === 'object'
-        ? Object.fromEntries(
-            Object.entries(raw.progress)
-              .filter(([, value]) => Number.isFinite(Number(value)))
-              .slice(0, 8)
-              .map(([key, value]) => [key.slice(0, 20), Number(value)]),
-          )
-        : null,
+    progress: progress && Object.keys(progress).length ? progress : null,
   };
 }
 
-/** 质量报告（O-208）。规则结论是既成事实，落盘时不重新推导。 */
-export function sanitizeQuality(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const reasons = Array.isArray(raw.reasons)
-    ? raw.reasons
-        .filter((item) => typeof item === 'string')
-        .slice(0, 20)
-        .map((item) => item.slice(0, 240))
-    : [];
-  return {
-    verdict: ['ok', 'attention', 'defective'].includes(raw.verdict) ? raw.verdict : 'attention',
-    reasons,
-    // 结构化理由（第三轮 B-01）：id + taskId + params，界面按语言拼句。
-    reasonItems: sanitizeReasonItems(raw.reasonItems),
-    // 模型评分只作附加信息，缺了就留 null——不补 0，那会被读成「评分为零」。
-    modelReview:
-      raw.modelReview && typeof raw.modelReview === 'object'
-        ? {
-            // null 必须原样保留：Number(null) === 0，会把「没评分」显示成「评分为零」。
-            score:
-              raw.modelReview.score == null
-                ? null
-                : Number.isFinite(Number(raw.modelReview.score))
-                  ? Number(raw.modelReview.score)
-                  : null,
-            verdict: typeof raw.modelReview.verdict === 'string' ? raw.modelReview.verdict.slice(0, 20) : '',
-          }
-        : null,
-  };
-}
+/** 质量报告（O-208 / A-03）：实现抽到 quality-shape.js，这里保留导出兼容旧导入。 */
+export { sanitizeQuality };
 
 /**
  * 上下文压缩记录（O-211 第 9 条）。
@@ -897,7 +915,7 @@ export function sanitizeQuality(raw) {
  */
 export function sanitizeContextStats(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   const actions = Array.isArray(raw.actions)
     ? raw.actions
         .slice(0, 20)
@@ -929,7 +947,7 @@ export function sanitizeContextStats(raw) {
 /** 重试上下文只保留能解释「换了谁」的字段，不接受任意对象。 */
 function sanitizeRetry(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const text = (value) => (typeof value === 'string' ? value.slice(0, 60) : '');
+  const text = (value) => (typeof value === 'string' ? redact(value).slice(0, 60) : '');
   return {
     attempt: clampInt(raw.attempt, 1, 16, 1),
     from: text(raw.from),
@@ -942,12 +960,20 @@ function sanitizeRetry(raw) {
 
 /** 权限快照：只认这两种模式，其余一律当作「没有记录」。 */
 export function sanitizePermission(raw) {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return {
     mode: raw.mode === 'full' ? 'full' : 'workspace',
-    roots: Array.isArray(raw.roots) ? raw.roots.filter((value) => typeof value === 'string').slice(0, 8) : [],
-    source: typeof raw.source === 'string' ? raw.source.slice(0, 20) : 'default',
-    acknowledgedAt: typeof raw.acknowledgedAt === 'string' ? raw.acknowledgedAt : null,
+    roots: Array.isArray(raw.roots)
+      ? raw.roots
+          .filter((value) => typeof value === 'string')
+          .slice(0, 8)
+          .map((value) => redact(value).slice(0, 300))
+      : [],
+    source: typeof raw.source === 'string' ? redact(raw.source).slice(0, 20) : 'default',
+    acknowledgedAt:
+      typeof raw.acknowledgedAt === 'string' && raw.acknowledgedAt
+        ? redact(raw.acknowledgedAt).slice(0, 40)
+        : null,
   };
 }
 
@@ -956,14 +982,30 @@ export function sanitizeEnvPolicy(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out = {};
   const names = (list) =>
-    Array.isArray(list) ? list.filter((name) => typeof name === 'string').slice(0, 32) : [];
-  for (const [id, value] of Object.entries(raw).slice(0, 12)) {
-    if (!/^[A-Za-z0-9_-]{1,40}$/.test(id) || !value || typeof value !== 'object') continue;
-    out[id] = {
+    Array.isArray(list)
+      ? list
+          .filter((name) => typeof name === 'string')
+          .slice(0, 32)
+          .map((name) => redact(name).slice(0, 80))
+      : [];
+  let count = 0;
+  for (const [id, value] of Object.entries(raw)) {
+    if (count >= 12) break;
+    if (
+      DANGEROUS_KEYS.has(id) ||
+      !/^[A-Za-z0-9_-]{1,40}$/.test(id) ||
+      !value ||
+      typeof value !== 'object' ||
+      Array.isArray(value)
+    ) {
+      continue;
+    }
+    setOwn(out, id, {
       passthrough: names(value.passthrough),
       blocked: names(value.blocked),
       highPrivilege: names(value.highPrivilege),
-    };
+    });
+    count += 1;
   }
   return out;
 }
@@ -977,41 +1019,42 @@ function sanitizeStoredStep(step) {
   // 黑板和界面才能继续把它说成「无输出」而不是笼统的失败。
   const reason =
     typeof step.reason === 'string' && step.reason
-      ? step.reason.slice(0, 40)
+      ? redact(step.reason).slice(0, 40)
       : legacy === 'empty'
         ? 'empty_output'
         : '';
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
   return {
-    id: step.id.slice(0, 40),
-    harnessId: typeof step.harnessId === 'string' ? step.harnessId.slice(0, 40) : '',
-    name: typeof step.name === 'string' ? step.name.slice(0, 60) : '',
-    monogram: typeof step.monogram === 'string' ? step.monogram.slice(0, 2) : '',
-    role: typeof step.role === 'string' ? step.role.slice(0, 20) : 'member',
+    id: text(step.id, 40),
+    harnessId: text(step.harnessId, 40),
+    name: text(step.name, 60),
+    monogram: text(step.monogram, 2),
+    role: text(step.role, 20) || 'member',
     round: clampInt(step.round, 1, MAX_ROUNDS, 1),
     attempt: clampInt(step.attempt, 1, 16, 1),
-    label: typeof step.label === 'string' ? step.label.slice(0, 60) : '',
+    label: text(step.label, 60),
     failure: sanitizeFailure(step.failure),
     // 老记录没有 taskId：读成空串，表示「不知道对应哪个任务」，
     // 不能补一个猜出来的 id。
-    taskId: typeof step.taskId === 'string' ? step.taskId.slice(0, 40) : '',
+    taskId: text(step.taskId, 40),
     // 老记录没有这个字段。拆解步骤在旧数据里无法识别，只能按交付物读；
     // 它们都是已结束的运行，不会再参与一次收尾判定。
     deliverable: step.deliverable !== false,
     state,
-    stateAt: typeof step.stateAt === 'string' ? step.stateAt : null,
+    stateAt: typeof step.stateAt === 'string' ? redact(step.stateAt).slice(0, 40) : null,
     waitingOn: step.waitingOn === 'lane' || step.waitingOn === 'slot' ? step.waitingOn : null,
-    startedAt: typeof step.startedAt === 'string' ? step.startedAt : null,
-    endedAt: typeof step.endedAt === 'string' ? step.endedAt : null,
+    startedAt: typeof step.startedAt === 'string' ? redact(step.startedAt).slice(0, 40) : null,
+    endedAt: typeof step.endedAt === 'string' ? redact(step.endedAt).slice(0, 40) : null,
     durationMs: Number.isFinite(Number(step.durationMs)) ? Number(step.durationMs) : null,
     exitCode: Number.isFinite(Number(step.exitCode)) ? Number(step.exitCode) : null,
-    error: typeof step.error === 'string' ? step.error.slice(0, 300) : '',
+    error: text(step.error, 300),
     // 老会话没有这个字段：读成空串，绝不按「成功」补默认值。
     reason,
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
-    output: typeof step.output === 'string' ? step.output.slice(0, DISK_OUTPUT_LIMIT) : '',
+    output: typeof step.output === 'string' ? redactBoundedText(step.output, DISK_OUTPUT_LIMIT) : '',
     // 思考过程与正文分开存；老记录没有这个字段，读成空串。
-    thinking: typeof step.thinking === 'string' ? step.thinking.slice(0, DISK_OUTPUT_LIMIT) : '',
+    thinking: typeof step.thinking === 'string' ? redactBoundedText(step.thinking, DISK_OUTPUT_LIMIT) : '',
     // 老记录没有这一项：读成 null。不补默认对象，那会把「没记录」说成「压缩过 0 项」。
     context: sanitizeContextStats(step.context),
     // 沙箱结论（A-407）：旧记录没有就是 null，按「没记录」而不是「没隔离」读。

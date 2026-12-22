@@ -26,6 +26,7 @@ function applyStatusClass(el, state) {
     blocked: 'is-blocked',
     skipped: 'is-skipped',
     human: 'is-human',
+    unverified: 'is-blocked',
   };
   el.dataset.state = state;
   if (map[state]) el.classList.add(map[state]);
