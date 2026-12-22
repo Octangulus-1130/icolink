@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -18,10 +19,60 @@ import { resolveMaterialFile } from '../src/materials.js';
  * 读之前再复核一次归属：登记到读取之间文件可能被换成指向别处的符号链接。
  */
 
+// node:test 的 after 钩子按注册顺序执行，且前一个抛错会跳过后面所有钩子。
+// 所以这里把每个用例的资源收进一个合并钩子：先关服务器并断开 keep-alive
+// 连接，再删临时目录，任何一步失败都不影响其余清理；删目录失败也不会把
+// 服务留在监听状态导致整个测试进程挂到超时。
+const cleanupState = new WeakMap();
+
+function stateFor(t) {
+  let state = cleanupState.get(t);
+  if (!state) {
+    state = { servers: [], dirs: [] };
+    cleanupState.set(t, state);
+    t.after(async () => {
+      const errors = [];
+      for (const close of state.servers) {
+        try {
+          await close();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      for (const dir of state.dirs) {
+        try {
+          await removeDir(dir);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length) throw errors[0];
+    });
+  }
+  return state;
+}
+
+async function removeDir(dir) {
+  // 必须异步重试：同步 rmSync 的 retry 不归还事件循环，服务端读取流的
+  // close 回调永远没机会执行，Windows 上文件句柄也就一直不释放。
+  let lastError = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    try {
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (error?.code === 'ENOENT') return;
+      if (!['ENOTEMPTY', 'EBUSY', 'EPERM'].includes(error?.code)) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+  throw lastError;
+}
+
 function tempDir(t, prefix = 'icolink-run-api-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  // Windows 上残留的响应流可能短暂占用文件；重试几次再失败。
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  stateFor(t).dirs.push(dir);
   return dir;
 }
 
@@ -35,8 +86,8 @@ async function boot(t, run) {
     },
   };
   const server = await startServer({ core, token, port: 0 });
-  t.after(() => server.close());
-  return { base: `http://127.0.0.1:${server.port}`, token };
+  stateFor(t).servers.push(() => server.close());
+  return { base: `http://127.0.0.1:${server.port}`, token, server };
 }
 
 const RUN = {
@@ -75,7 +126,7 @@ test('C03-3 材料 raw 接口按运行 cwd 解析相对路径，并带正确的�
   const response = await fetch(`${base}/api/runs/${run.id}/materials/M1/raw`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'image/png');
   assert.match(response.headers.get('content-disposition') || '', /^attachment;/);
   assert.match(response.headers.get('content-security-policy') || '', /\bsandbox\b/);
@@ -112,6 +163,46 @@ test('C03-3 材料 raw 对客户端影响的 text/html 强制附件下载并叠�
   assert.match(csp, /default-src 'none'/);
   // 消费响应体：不读流会留下未关闭的文件句柄，Windows 清理临时目录时报 ENOTEMPTY。
   assert.match(await response.text(), /<script>/);
+});
+
+test('C03-3 材料 raw 在客户端中途断开时及时释放文件句柄', async (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'big.png');
+  fs.writeFileSync(file, Buffer.alloc(4 * 1024 * 1024, 0x41));
+  const run = {
+    ...RUN,
+    cwd: dir,
+    materials: [
+      { id: 'M1', name: 'big.png', path: 'big.png', mediaType: 'image/png', mediaCategory: 'image' },
+    ],
+  };
+  const { base, token } = await boot(t, run);
+
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      if (error) reject(error);
+      else resolve();
+    };
+    const request = http.get(
+      `${base}/api/runs/${run.id}/materials/M1/raw`,
+      { headers: { Authorization: `Bearer ${token}` } },
+      (response) => {
+        response.once('data', () => request.destroy());
+        response.once('close', () => finish());
+        response.once('error', () => finish());
+      },
+    );
+    request.once('error', (error) => {
+      if (error?.code === 'ECONNRESET') finish();
+      else finish(error);
+    });
+  });
+
+  // 服务端必须随响应关闭销毁读取流；句柄没释放时 Windows 删除会失败。
+  await removeDir(dir);
 });
 
 test('C03-3 材料 raw 接口拒绝越界路径与指向界外的符号链接', async (t) => {

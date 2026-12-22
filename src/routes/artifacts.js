@@ -17,6 +17,35 @@ import { readSanitizedRun, sanitizeMaterials } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 
+/**
+ * 把文件流式写回响应，并把文件流与响应的生命周期绑在一起。
+ *
+ * 客户端提前断开（或连接被服务端关闭）时，res 的 close/error 会触发，
+ * 必须立刻 destroy 读取流释放文件句柄；否则 Windows 上文件一直被占用，
+ * 清理临时目录会报 ENOTEMPTY。正常读完时流也会自动关闭，监听一并摘掉。
+ */
+function streamFileToResponse(res, file) {
+  const stream = createReadStream(file);
+  const destroyStream = () => {
+    if (!stream.destroyed) stream.destroy();
+  };
+  const onResponseClose = () => destroyStream();
+  const onResponseError = () => destroyStream();
+  const detach = () => {
+    res.off('close', onResponseClose);
+    res.off('error', onResponseError);
+  };
+  res.once('close', onResponseClose);
+  res.once('error', onResponseError);
+  stream.once('close', detach);
+  stream.once('error', () => {
+    detach();
+    // 读取出错时响应头已经发出，只能毁掉连接，不能再补一个 JSON 错误。
+    if (!res.destroyed) res.destroy();
+  });
+  stream.pipe(res);
+}
+
 export function createArtifactRoutes({ core }) {
   return async function handleArtifacts(req, res, { url, pathname, method }) {
     if (pathname === '/api/artifacts' && method === 'GET') {
@@ -102,15 +131,7 @@ export function createArtifactRoutes({ core }) {
         'Content-Security-Policy':
           "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'",
       });
-      createReadStream(resolved.real)
-        .on('error', () => {
-          try {
-            res.destroy();
-          } catch {
-            // 客户端已经断了。
-          }
-        })
-        .pipe(res);
+      streamFileToResponse(res, resolved.real);
       return true;
     }
 
@@ -163,9 +184,7 @@ export function createArtifactRoutes({ core }) {
             'Content-Disposition': `attachment; filename="artifact"; filename*=UTF-8''${encoded}`,
             'Cache-Control': 'no-store',
           });
-          const stream = createReadStream(file);
-          stream.on('error', () => res.destroy());
-          stream.pipe(res);
+          streamFileToResponse(res, file);
         } catch (error) {
           throw asHttpError(error);
         }
