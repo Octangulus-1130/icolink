@@ -526,7 +526,7 @@ async function withTimeout(value, ms) {
       value,
       new Promise((resolve) => {
         timer = setTimeout(() => resolve({ __timedOut: true }), ms);
-        timer.unref?.();
+        // 不 unref：调用方正在等这次超时，底层 work 未决时计时器必须让事件循环存活。
       }),
     ]);
   } finally {

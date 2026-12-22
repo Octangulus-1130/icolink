@@ -434,7 +434,8 @@ async function withDeadline(work, deadline) {
         error.artifactTimeout = true;
         reject(error);
       }, remaining);
-      timer.unref?.();
+      // 调用方正在等这次超时；不能 unref，否则底层 work 只剩未决 Promise 时
+      // 事件循环会提前退出，超时既不会触发，调用方也永远拿不到结果。
     });
     return await Promise.race([pending, timeout]);
   } finally {
@@ -574,7 +575,7 @@ async function inspectWithTimeout(inspect, full, meta, timeoutMs) {
         error.artifactTimeout = true;
         reject(error);
       }, timeoutMs);
-      timer.unref?.();
+      // 不 unref：计时器是等待超时期间唯一的活动句柄时必须让事件循环保持存活。
     });
     return await Promise.race([work, timeout]);
   } finally {
