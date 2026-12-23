@@ -1,6 +1,6 @@
 name: macOS arm64 原生包
 
-# 从指定源码 ref（v2.1.0 tag 或 main）在 GitHub arm64 runner（macos-15）上
+# 从指定源码 ref（v2.1.0 tag 或 main）在 GitHub arm64 runner（macos-26）上
 # 构建 iColink.app 并产出 icolink-<版本>-mac-arm64.zip / .dmg。
 # 只构建与核对产物，不上传 Release、不碰签名证书与 secrets。
 on:
@@ -22,9 +22,10 @@ concurrency:
 jobs:
   mac-bundle-arm64:
     name: macOS arm64 应用包（iColink.app）
-    # macos-latest / macos-15 均为 Apple Silicon (arm64)。这里明确用 macos-15，
-    # 并校验 process.arch=arm64，避免误落到 Intel 池产出 x64 包。
-    runs-on: macos-15
+    # macos-15 与 macos-26 均为 Apple Silicon (arm64)；macos-15 池容量紧张时
+    # 作业排队 15 分钟会被 GitHub 取消（“not acquired by Runner”），改用 macos-26
+    # 的 arm64 池。这里校验 process.arch=arm64，避免误落到 Intel 池产出 x64 包。
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - name: 检出源码（${{ inputs.ref || 'main' }}）
