@@ -72,7 +72,17 @@ function renderAddButtons(ctx) {
 
 function bindToolbar(ctx) {
   const { dom, state, notify, errorText, confirmDiscard, newDraft, save } = ctx;
-  const { openExamples, closeExamples, openPreview, closePreview, runTemplate, removeTemplate } = ctx;
+  const {
+    openExamples,
+    closeExamples,
+    openPreview,
+    closePreview,
+    runTemplate,
+    testTemplate,
+    trialTemplate,
+    closeTest,
+    removeTemplate,
+  } = ctx;
   const { locateFailed, rerunSelected, pushHistory, render } = ctx;
   const { fitView, zoomBy, applyGrid } = ctx.view;
 
@@ -89,6 +99,14 @@ function bindToolbar(ctx) {
   dom.preview?.addEventListener('click', () => {
     openPreview().catch((error) => notify(errorText(error), 'error'));
   });
+  dom.test?.addEventListener('click', () => {
+    testTemplate().catch((error) => notify(errorText(error), 'error'));
+  });
+  dom.trial?.addEventListener('click', () => {
+    trialTemplate().catch((error) => notify(errorText(error), 'error'));
+  });
+  dom.testClose?.addEventListener('click', closeTest);
+  dom.closeTest?.addEventListener('click', closeTest);
   dom.previewCancel?.addEventListener('click', closePreview);
   dom.closePreview?.addEventListener('click', closePreview);
   dom.previewRun?.addEventListener('click', () => {
@@ -161,6 +179,9 @@ function bindToolbar(ctx) {
  * @param {Function} ctx.openPreview
  * @param {Function} ctx.closePreview
  * @param {Function} ctx.runTemplate
+ * @param {Function} ctx.testTemplate
+ * @param {Function} ctx.trialTemplate
+ * @param {Function} ctx.closeTest
  * @param {Function} ctx.removeTemplate
  * @param {Function} ctx.locateFailed
  * @param {Function} ctx.rerunSelected

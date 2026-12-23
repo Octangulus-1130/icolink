@@ -349,23 +349,36 @@ export class SessionFiles {
     );
     // 候选必须是**磁盘上的全部文件**，不能只用内存里的条目：索引外的孤儿文件
     // 既不可见也永远裁不掉，会一直占着额度，把还能看见的记录挤出去。
-    const candidates = this.#files()
-      .filter((file) => {
-        if (keep.has(file.id)) return false;
-        // 不在我的索引里、又是本进程启动之后才出现的：那是隔壁进程刚建的
-        // 运行，我没资格替它判断死活。删它等于把别人正在跑的记录抹掉。
-        if (!known.has(file.id) && file.mtimeMs >= this.startedAt) return false;
-        return true;
-      })
-      .map((file) => ({
-        id: file.id,
-        size: file.size,
-        createdAt: known.get(file.id)?.createdAt || new Date(file.mtimeMs).toISOString(),
-      }))
-      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    const files = this.#files().map((file) => ({
+      ...file,
+      trial: known.get(file.id)?.kind === 'trial',
+    }));
+    const eligible = (list) =>
+      list
+        .filter((file) => {
+          if (keep.has(file.id)) return false;
+          // 不在我的索引里、又是本进程启动之后才出现的：那是隔壁进程刚建的
+          // 运行，我没资格替它判断死活。删它等于把别人正在跑的记录抹掉。
+          if (!known.has(file.id) && file.mtimeMs >= this.startedAt) return false;
+          return true;
+        })
+        .map((file) => ({
+          id: file.id,
+          size: file.size,
+          createdAt: known.get(file.id)?.createdAt || new Date(file.mtimeMs).toISOString(),
+        }))
+        .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 
-    let count = this.#files().length;
-    let total = this.totalBytes();
+    const formalFiles = files.filter((file) => !file.trial);
+    const trialFiles = files.filter((file) => file.trial);
+    const candidates = eligible(formalFiles);
+    const trialCandidates = eligible(trialFiles);
+
+    // 正式配额只统计正式运行：trial 的文件和字节数都不占正式保留额度。
+    let count = formalFiles.length;
+    let formalTotal = formalFiles.reduce((sum, file) => sum + file.size, 0);
+    let trialCount = trialFiles.length;
+    let trialTotal = trialFiles.reduce((sum, file) => sum + file.size, 0);
     const removed = [];
     const failed = [];
     let failedBudget = 0;
@@ -374,18 +387,34 @@ export class SessionFiles {
       // 删不掉的记录仍然占着磁盘：把它计入「豁免额度」，不为了补它的缺口
       // 去多删一条本来能留的记录。也不能直接 break——那会让后面所有能删的
       // 记录永远轮不到，保留策略整体停摆。
-      if (count - failedBudget <= this.maxRuns && total - failedBytes <= this.maxBytes) break;
+      if (count - failedBudget <= this.maxRuns && formalTotal - failedBytes <= this.maxBytes) break;
       try {
         removeFile(this.runPath(entry.id));
         // 只有真的删掉了才减：rmSync 对不存在的文件也返回成功，
         // 无条件减会让循环提前停下，看似裁过、其实没裁。
         count -= 1;
-        total -= entry.size;
+        formalTotal -= entry.size;
         removed.push(entry.id);
       } catch {
         failed.push(entry.id);
         failedBudget += 1;
         failedBytes += entry.size;
+      }
+    }
+
+    // trial 有自己的数量额度；同时如果总字节超预算，也只裁最旧的 trial，
+    // 顺序上正式记录已按自己的配额处理完，绝不会因为 trial 多而被删。
+    let totalRemaining = formalTotal + trialTotal;
+    for (const entry of trialCandidates) {
+      if (trialCount <= this.maxRuns && totalRemaining <= this.maxBytes) break;
+      try {
+        removeFile(this.runPath(entry.id));
+        trialCount -= 1;
+        trialTotal -= entry.size;
+        totalRemaining -= entry.size;
+        removed.push(entry.id);
+      } catch {
+        failed.push(entry.id);
       }
     }
     return { removed, failed };

@@ -893,14 +893,21 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
   await page.fill('#mcp-client-workspace-roots', base);
   await page.fill('#mcp-client-max-active', '3');
   await page.fill('#mcp-client-max-per-minute', '20');
+  await page.fill('#mcp-client-workflow-ids', 'wf_aaaaaaaa,wf_bbbbbbbb');
+  await page.fill('#mcp-client-workflow-projects', 'prj_aaaaaaaa,prj_bbbbbbbb');
+  await page.check('#mcp-client-workflow-read');
+  await page.check('#mcp-client-workflow-run');
+  await page.check('#mcp-client-workflow-confirm');
   await page.click('#mcp-client-save');
   await page.waitForFunction(() =>
     document.querySelector('#mcp-client-list')?.innerText.includes('Work（work）'),
   );
+  assert.deepEqual(configStore.mcpClients[0].workflows.projects, ['prj_aaaaaaaa', 'prj_bbbbbbbb']);
 
   const listText = await page.locator('#mcp-client-list').innerText();
   assert.match(listText, /活跃 3 \/ 每分钟 20/);
   assert.match(listText, /工作区根:/);
+  assert.match(listText, /工作流权限/);
   // 内置 default 按真实权限表展示：现在是只读，不能再写「全权限」。
   assert.match(listText, /default（内置，只读）/);
 
@@ -912,10 +919,20 @@ test('UI 冒烟：MCP 客户端权限可编辑（工作区根与配额）', asyn
     .click();
   assert.equal(await page.locator('#mcp-client-max-active').inputValue(), '3');
   assert.equal(await page.locator('#mcp-client-workspace-roots').inputValue(), base);
+  assert.equal(await page.locator('#mcp-client-workflow-ids').inputValue(), 'wf_aaaaaaaa,wf_bbbbbbbb');
+  assert.equal(await page.locator('#mcp-client-workflow-projects').inputValue(), 'prj_aaaaaaaa,prj_bbbbbbbb');
+  assert.equal(await page.locator('#mcp-client-workflow-read').isChecked(), true);
+  assert.equal(await page.locator('#mcp-client-workflow-run').isChecked(), true);
+  assert.equal(await page.locator('#mcp-client-workflow-confirm').isChecked(), true);
   await page.fill('#mcp-client-name', 'Work 2');
   await page.click('#mcp-client-save');
   await page.waitForFunction(() =>
     document.querySelector('#mcp-client-list')?.innerText.includes('Work 2（work）'),
+  );
+  assert.deepEqual(
+    configStore.mcpClients[0].workflows.projects,
+    ['prj_aaaaaaaa', 'prj_bbbbbbbb'],
+    '仅改名字保存不能丢失或放宽 workflows.projects',
   );
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -10618,5 +10635,84 @@ test('UI 冒烟：黑板标题与入口徽标按去重参与者计数，不按�
   assert.equal(await page.locator('#board-body .board-card').count(), 5, '黑板卡片仍应展示全部条目');
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('#board-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：工作流测试模式——模拟测试按钮打开结果面板、不启动真实运行（C-02）', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c02-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  const created = core.workflows.create(
+    normalizeTemplate({
+      name: 'C02 模拟模板',
+      expectedDeliverables: ['out.md'],
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          { id: 'a', kind: 'agent', title: '准备', description: '准备材料', expectedOutput: ['a.md'] },
+          {
+            id: 'b',
+            kind: 'agent',
+            title: '汇总',
+            description: '汇总输出',
+            dependencies: ['a'],
+            expectedOutput: ['out.md'],
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-c02-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let startedRuns = 0;
+  await page.route(/\/api\/workflows\/wf_[a-z0-9]+\/run$/, (route) => {
+    startedRuns += 1;
+    return route.fulfill({ status: 500, json: { error: '不应启动正式运行', code: 'unexpected' } });
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates button', { timeout: 10_000 });
+  const items = page.locator('#wf-templates button');
+  const count = await items.count();
+  let picked = false;
+  for (let index = 0; index < count; index += 1) {
+    if ((await items.nth(index).innerText()).includes('C02 模拟模板')) {
+      await items.nth(index).click();
+      picked = true;
+      break;
+    }
+  }
+  assert.equal(picked, true, '应能选中 C02 模拟模板');
+  await page.waitForSelector('.wf-node', { timeout: 10_000 });
+  assert.equal(await page.locator('#wf-trial').isVisible(), true, '试运行按钮应可见');
+  await page.click('#wf-test');
+  await page.waitForSelector('#wf-test-dialog[open]', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('wf-test-sub')?.textContent || '').includes('模拟测试通过'),
+    null,
+    { timeout: 10_000 },
+  );
+  const body = await page.locator('#wf-test-body').innerText();
+  assert.match(body, /仅模拟执行/);
+  assert.match(body, /任务节点/);
+  assert.match(body, /交付物对比/);
+  assert.match(body, /满足 2\/2/);
+  assert.equal(startedRuns, 0, '模拟测试不应调用正式运行接口');
+  await page.click('#wf-test-close');
+  await page.waitForFunction(() => !document.querySelector('#wf-test-dialog')?.open);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

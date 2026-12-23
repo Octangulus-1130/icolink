@@ -70,12 +70,20 @@ export {};
  *
  * @typedef {object} RunRecord
  * @property {string} id `run_` 前缀
+ * @property {'run'|'trial'} [kind] 运行种类：trial 为真实 Harness 试运行，不进入正式统计
  * @property {string} threadId 同一话题的串：多轮协作的每一轮共享它（首轮就是自己的 id）
  * @property {number} turn 第几轮对话（1 起）；同一 threadId 内递增
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt 原始任务描述（已脱敏、截断）
  * @property {string} mode `MODES` 之一：broadcast / relay / roundtable / lead
  * @property {string} projectId `prj_…`；空串表示「没有指定项目」，不是默认项目
+ * @property {string} [workflowId] 来源工作流模板 id；旧运行/普通运行为空
+ * @property {string} [workflowName] 来源工作流模板名称（启动当时）
+ * @property {number|null} [workflowVersion] 启动当时的模板版本号
+ * @property {string} [workflowFingerprint] 执行内容 SHA-256 指纹
+ * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow] 工作流归属摘要
+ * @property {object|null} [workflowSnapshot] 模板设计内容快照（不含运行图）
+ * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision] 用户确认结果
  * @property {string|null} parentRunId 续跑/分支的来源运行
  * @property {object|null} resumedFrom 恢复血缘：原因、第几次、从哪里续
  * @property {object|null} branchOf 分支来源：从哪条运行分出来、改了哪些参数
@@ -183,11 +191,20 @@ export {};
  *
  * @typedef {object} PublicRun
  * @property {string} id
+ * @property {'run'|'trial'} [kind] 运行种类（C-02）
+ * @property {boolean} [trial] kind === 'trial' 的布尔投影
  * @property {string} threadId 同一话题的串（多轮协作）
  * @property {number} turn 第几轮对话（1 起）
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
  * @property {string} prompt
  * @property {string} projectId
+ * @property {string} [workflowId] 来源工作流模板 id
+ * @property {string} [workflowName] 来源工作流模板名称
+ * @property {number|null} [workflowVersion] 启动当时的模板版本
+ * @property {string} [workflowFingerprint] 执行内容指纹
+ * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow]
+ * @property {object|null} [workflowSnapshot]
+ * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision]
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode
  * @property {string|null} parentRunId
@@ -382,6 +399,7 @@ export {};
  * @property {boolean} implicit 是否由「没指定客户端」推出来的
  * @property {{harnesses: string[]|'*', projects: string[]|'*', workspaceRoots: string[], modes: string[]|'*'}} allow
  * @property {{read: boolean, dispatch: boolean, cancel: boolean, budget: boolean}} actions
+ * @property {{read: boolean, run: boolean, allowedIds: string[], projects: string[]|'*'|null, requireConfirm: boolean}} workflows
  * @property {{maxActiveRuns: number, maxDispatchesPerMinute: number}} limits 0 表示不限
  * @property {boolean} requireConfirm
  */
@@ -400,6 +418,13 @@ export {};
  * @property {string} updatedAt
  * @property {Array<{name: string, label: string, type: string, required: boolean, default: string|number|boolean|null, options: string[], pattern: string, maxLength: number}>} params 运行参数声明（数组，已去重）
  * @property {{harnesses: string[], mode: string, rounds: number, synthesize: boolean, timeoutSec: number}} defaults
+ * @property {string} [domain] 模板领域（C-01）
+ * @property {string[]} [requiredCapabilities] 必需能力 token（C-01）
+ * @property {string[]} [expectedDeliverables] 预期交付物（C-01）
+ * @property {string[]} [acceptanceCriteria] 验收标准（C-01）
+ * @property {'low'|'medium'|'high'} [riskLevel] 风险等级（C-01）
+ * @property {string[]} [recommendedHarnesses] 推荐 Harness（C-01，建议性质）
+ * @property {{required: boolean, independence: string, maxRevisions: number}} [reviewPolicy] 模板级复核策略（C-01）
  * @property {string} promptTemplate
  * @property {{tasks: DesignTask[], declared: number}} graph
  */

@@ -53,6 +53,61 @@ function runChild(file, onClaimed) {
   });
 }
 
+function runOnce(file, body) {
+  const script = `
+    import { IdempotencyStore, fingerprintWorkflow } from ${JSON.stringify(MODULE)};
+    const store = new IdempotencyStore(process.argv[1]);
+    ${body}
+  `;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script, file], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (chunk) => {
+      out += chunk;
+    });
+    child.stderr.on('data', (chunk) => {
+      err += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', () => resolve({ out: out.trim(), err: err.trim() }));
+  });
+}
+
+test('D-03 跨进程工作流幂等：指纹落盘，同内容复用、不同内容冲突', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-wf-idem-proc-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'idem.json');
+  const base =
+    "const base = { workflowId: 'wf_aaaaaaaa', version: 1, params: { target: 'x' }, projectId: '', cwd: 'C:/work', harnessIds: ['a'], mode: 'lead', budget: { policy: 'stop' } }; const hash = fingerprintWorkflow(base);";
+  const first = await runOnce(
+    file,
+    `${base}
+    const claimed = store.claim('wf-task-cross01', hash);
+    const committed = claimed.reserved ? store.commit('wf-task-cross01', 'run_wf0001', hash) : claimed;
+    process.stdout.write(JSON.stringify({ claimed, committed }) + '\\n');`,
+  );
+  assert.equal(first.err, '', first.err);
+  const created = JSON.parse(first.out.split('\n').pop());
+  assert.equal(created.claimed.reserved, true);
+  assert.equal(created.committed.ok, true);
+
+  const second = await runOnce(
+    file,
+    `${base}
+    const same = store.lookup('wf-task-cross01', hash);
+    const changed = store.lookup('wf-task-cross01', fingerprintWorkflow({ ...base, version: 2 }));
+    process.stdout.write(JSON.stringify({ same, changed }) + '\\n');`,
+  );
+  assert.equal(second.err, '', second.err);
+  const checked = JSON.parse(second.out.split('\n').pop());
+  assert.equal(checked.same.replayed, true);
+  assert.equal(checked.same.runId, 'run_wf0001');
+  assert.equal(checked.changed.conflict, true);
+});
+
 test('C05 跨进程幂等：同一键同时 claim，只有一个拿到 reserved', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-idem-proc-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

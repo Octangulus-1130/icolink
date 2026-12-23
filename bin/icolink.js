@@ -35,6 +35,10 @@ const VALUE_FLAGS = new Set([
   'projects',
   'modes',
   'actions',
+  'workflow-actions',
+  'workflow-ids',
+  'workflow-projects',
+  'workflow-confirm',
   'roots',
   'confirm',
   'max-active',
@@ -105,6 +109,8 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink workflows show <id>               查看一份模板的完整 JSON
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
                                             按模板启动一次运行
+  icolink workflows test <id> [--params '{"k":"v"}']  模拟测试（不启动真实 Harness/stats 隔离）
+  icolink workflows trial <id> [--params '{"k":"v"}'] 真实 Harness 试运行（kind=trial，不计入正式统计）
   icolink workflows save <runId> [--name 名字]  把一次运行的任务图保存为模板
   icolink workflows export <id> [--out 文件] 导出模板（省略 --out 打印到 stdout）
   icolink workflows import <文件>            导入模板
@@ -115,8 +121,10 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink mcp-clients show <id>             查看一个客户端的完整权限
   icolink mcp-clients add <id> [选项]        新增/更新一个客户端
        [--name 显示名] [--harnesses claude,codex|*] [--projects prj_x,*]
-       [--modes broadcast,lead] [--actions read,dispatch] [--roots 目录,目录]
-       [--max-active 8] [--rate 30] [--confirm true|false]
+       [--modes broadcast,lead] [--actions read,dispatch,workflow:read,workflow:run]
+       [--workflow-actions workflow:read,workflow:run] [--workflow-ids wf_x,wf_y]
+       [--workflow-projects prj_x,*] [--workflow-confirm true|false]
+       [--roots 目录,目录] [--max-active 8] [--rate 30] [--confirm true|false]
   icolink mcp-clients remove <id>           删除一个客户端（default 不可删）
 
 选项

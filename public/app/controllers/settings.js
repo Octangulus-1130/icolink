@@ -167,6 +167,11 @@ function resetMcpClientForm(ctx) {
   ui.mcpClientDispatch.checked = false;
   ui.mcpClientCancel.checked = false;
   ui.mcpClientBudget.checked = false;
+  ui.mcpClientWorkflowRead.checked = false;
+  ui.mcpClientWorkflowRun.checked = false;
+  ui.mcpClientWorkflowIds.value = '';
+  ui.mcpClientWorkflowProjects.value = '';
+  ui.mcpClientWorkflowConfirm.checked = false;
   ui.mcpClientConfirm.checked = false;
   ui.mcpClientHint.textContent = '';
 }
@@ -345,6 +350,12 @@ function editMcpClient(ctx, client) {
   ui.mcpClientDispatch.checked = client.actions?.dispatch === true;
   ui.mcpClientCancel.checked = client.actions?.cancel === true;
   ui.mcpClientBudget.checked = client.actions?.budget === true;
+  ui.mcpClientWorkflowRead.checked = client.workflows?.read === true;
+  ui.mcpClientWorkflowRun.checked = client.workflows?.run === true;
+  const workflowIds = client.workflows?.allowedIds;
+  ui.mcpClientWorkflowIds.value = Array.isArray(workflowIds) ? workflowIds.join(',') : '';
+  ui.mcpClientWorkflowProjects.value = scopeInputText(client.workflows?.projects);
+  ui.mcpClientWorkflowConfirm.checked = client.workflows?.requireConfirm === true;
   ui.mcpClientConfirm.checked = client.requireConfirm === true;
   ui.mcpClientHint.textContent = t('正在编辑 {id}；改 id 请新建一个。', { id: client.id });
 }
@@ -376,7 +387,12 @@ function builtinMcpRow(builtin) {
   // 文案——用户要能看见它到底能做什么、配额多少。
   const actions = builtin?.actions || {};
   // 按真实动作集说话：内置身份现在是只读，不能再写成「全权限」。
-  const readOnly = !actions.dispatch && !actions.cancel && !actions.budget;
+  const readOnly =
+    !actions.dispatch &&
+    !actions.cancel &&
+    !actions.budget &&
+    builtin?.workflows?.read !== true &&
+    builtin?.workflows?.run !== true;
   row.className = readOnly ? 'share-empty' : 'share-empty is-warning';
   if (!builtin) {
     row.textContent = t('default（内置，只读）：只能读列表与状态；要跑任务请建具名客户端。');
@@ -405,15 +421,24 @@ function builtinMcpRow(builtin) {
 function mcpClientDetailText(client) {
   const actions = enabledMcpActions(client.actions);
   const roots = client.allow?.workspaceRoots;
+  const workflowLabels = [];
+  if (client.workflows?.read === true) workflowLabels.push(t('工作流读取'));
+  if (client.workflows?.run === true) workflowLabels.push(t('工作流运行'));
+  const workflowIds = Array.isArray(client.workflows?.allowedIds) ? client.workflows.allowedIds : [];
+  const workflowText = workflowLabels.length
+    ? `${workflowLabels.join(' / ')}${workflowIds.length ? ` · ${workflowIds.length}` : ''}`
+    : t('无');
   const parts = [
     `${t('Harness')}: ${scopeLabel(client.allow?.harnesses)}`,
     `${t('允许的项目')}: ${scopeLabel(client.allow?.projects)}`,
     `${t('协作模式')}: ${scopeLabel(client.allow?.modes)}`,
     `${t('工作区根')}: ${Array.isArray(roots) && roots.length ? roots.join('、') : t('跟随全局')}`,
     `${t('动作')}: ${actions.length ? actions.join(' / ') : t('无')}`,
+    `${t('工作流权限')}: ${workflowText}`,
     `${t('配额')}: ${mcpLimitsText(client.limits)}`,
   ];
   if (client.requireConfirm) parts.push(t('需要 confirm: true'));
+  if (client.workflows?.requireConfirm === true) parts.push(t('工作流运行需要 confirm: true'));
   return parts.join(' · ');
 }
 
@@ -480,8 +505,34 @@ function scopeInput(raw) {
     .filter(Boolean);
 }
 
+function workflowIdsInput(raw) {
+  return String(raw || '')
+    .split(/[,\s]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/**
+ * workflows.projects 的三种语义：null=沿用 allow.projects，'*'=全部（仍受
+ * allow.projects 约束），数组=收窄后的项目名单。编辑时若输入框未改动，原样
+ * 保留草稿里的值（包括空数组「仅无项目」），避免保存时被悄悄放宽。
+ */
+function workflowProjectsInput(raw, draft) {
+  const original = scopeInputText(draft?.workflows?.projects);
+  const text = String(raw || '').trim();
+  if (text === original && draft && Object.hasOwn(draft.workflows || {}, 'projects')) {
+    return draft.workflows.projects;
+  }
+  if (!text) return null;
+  if (text === '*') return '*';
+  return text
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 async function saveMcpClient(ctx) {
-  const { request, ui, notify, errorText } = ctx;
+  const { request, state, ui, notify, errorText } = ctx;
   const id = ui.mcpClientId.value.trim().toLowerCase();
   if (!id) {
     ui.mcpClientHint.textContent = t('先填客户端 id。');
@@ -511,6 +562,13 @@ async function saveMcpClient(ctx) {
       dispatch: ui.mcpClientDispatch.checked,
       cancel: ui.mcpClientCancel.checked,
       budget: ui.mcpClientBudget.checked,
+    },
+    workflows: {
+      read: ui.mcpClientWorkflowRead.checked,
+      run: ui.mcpClientWorkflowRun.checked,
+      allowedIds: workflowIdsInput(ui.mcpClientWorkflowIds.value),
+      projects: workflowProjectsInput(ui.mcpClientWorkflowProjects.value, state.mcpClientDraft),
+      requireConfirm: ui.mcpClientWorkflowConfirm.checked,
     },
     limits,
     requireConfirm: ui.mcpClientConfirm.checked,

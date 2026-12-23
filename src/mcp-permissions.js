@@ -1,4 +1,12 @@
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { clampInt } from './util.js';
 
 /**
@@ -17,6 +25,9 @@ import { clampInt } from './util.js';
 /** 动作是权限的最小单位：只读、建任务、取消、动预算。 */
 export const MCP_ACTIONS = Object.freeze(['read', 'dispatch', 'cancel', 'budget']);
 
+/** 工作流权限与原有动作分开存放，旧权限配置不需要迁移即可继续保持原有行为。 */
+export const MCP_WORKFLOW_ACTIONS = Object.freeze(['workflow:read', 'workflow:run']);
+
 /** 工具 → 动作。未知工具一律拒绝（fail-closed）。 */
 export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_list_harnesses: 'read',
@@ -27,7 +38,13 @@ export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_dispatch: 'dispatch',
   icolink_cancel: 'cancel',
   icolink_decide_budget: 'budget',
+  icolink_workflows_list: 'workflow:read',
+  icolink_workflow_preview: 'workflow:read',
+  icolink_workflow_run: 'workflow:run',
 });
+
+const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
+const MAX_WORKFLOW_IDS = 64;
 
 export const MCP_MODES = Object.freeze(['broadcast', 'roundtable', 'relay', 'lead']);
 export const MCP_WILDCARD = '*';
@@ -64,6 +81,14 @@ export function defaultMcpClient() {
       cancel: false,
       budget: false,
     },
+    // 工作流权限是新增能力：默认身份不自动获得，必须显式声明。
+    workflows: {
+      read: false,
+      run: false,
+      allowedIds: [],
+      projects: null,
+      requireConfirm: true,
+    },
     // 内置身份也要有配额：它是「升级前等价」的默认，不是「无限」。
     limits: { maxActiveRuns: 12, maxDispatchesPerMinute: 60 },
     requireConfirm: true,
@@ -95,6 +120,53 @@ function sanitizeActions(raw) {
   // 只认真正的 true：字符串 "yes"、1 都不该把一道闸打开。
   for (const action of MCP_ACTIONS) actions[action] = source[action] === true;
   return actions;
+}
+
+function sanitizeWorkflowIds(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const id = item.trim();
+    // 只接受确切的模板 id；'*'、前缀或原型键名不会变成通配授权。
+    if (!WORKFLOW_ID_RE.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+    if (out.length >= MAX_WORKFLOW_IDS) break;
+  }
+  return out;
+}
+
+function sanitizeWorkflows(raw) {
+  const rawWorkflows = raw?.workflows;
+  const source =
+    rawWorkflows && typeof rawWorkflows === 'object' && !Array.isArray(rawWorkflows) ? rawWorkflows : {};
+  // 兼容把新动作写在 actions 里的配置（actions["workflow:read"]）。
+  const legacyActions =
+    raw?.actions && typeof raw.actions === 'object' && !Array.isArray(raw.actions) ? raw.actions : {};
+  const flag = (key) => source[key] === true || legacyActions[`workflow:${key}`] === true;
+  const rawProjects = source.projects ?? raw?.allow?.workflowProjects;
+  const projects =
+    rawProjects === undefined || rawProjects === null
+      ? null
+      : sanitizeScope(rawProjects, {
+          maxItems: 24,
+          maxLength: 30,
+          pattern: /^prj_[a-z0-9]{8,20}$/,
+        });
+  const rawIds =
+    source.allowedIds ??
+    (Array.isArray(rawWorkflows) ? rawWorkflows : null) ??
+    raw?.allow?.workflows ??
+    raw?.workflowIds;
+  return {
+    read: flag('read'),
+    run: flag('run'),
+    allowedIds: sanitizeWorkflowIds(rawIds),
+    projects,
+    requireConfirm: source.requireConfirm === true || raw?.workflowRequireConfirm === true,
+  };
 }
 
 /**
@@ -143,6 +215,8 @@ export function sanitizeMcpClient(raw) {
       }),
     },
     actions: sanitizeActions(raw.actions),
+    // 缺新字段时 read/run 都是 false、白名单为空：旧配置默认拒绝工作流调用。
+    workflows: sanitizeWorkflows(raw),
     // 配额：0 表示不限。默认值不改变正常用法，只挡住「一个客户端狂发」。
     limits: {
       maxActiveRuns: clampInt(raw.limits?.maxActiveRuns, 0, 64, 8),
@@ -224,6 +298,53 @@ export function projectAllowed(scope, projectId) {
   return scope.includes(projectId);
 }
 
+export function workflowIdValid(value) {
+  return typeof value === 'string' && WORKFLOW_ID_RE.test(value.trim());
+}
+
+/** 工作流动作：新字段 workflows.read/run 或旧写法 actions['workflow:read']. */
+export function workflowActionAllowed(profile, action) {
+  if (action !== 'workflow:read' && action !== 'workflow:run') return false;
+  const key = action === 'workflow:read' ? 'read' : 'run';
+  if (profile?.workflows?.[key] === true) return true;
+  if (profile?.actions && typeof profile.actions === 'object') {
+    return profile.actions[action] === true;
+  }
+  return false;
+}
+
+/**
+ * 工作流白名单必须是精确 id 数组；'*'、字符串或非数组一律视为未授权，
+ * 防止把通配或原型键名当成授权绕过。
+ */
+export function workflowAllowed(profile, workflowId) {
+  if (!workflowIdValid(workflowId)) return false;
+  const raw = profile?.workflows;
+  const list =
+    raw && Array.isArray(raw.allowedIds)
+      ? raw.allowedIds
+      : Array.isArray(raw)
+        ? raw
+        : (profile?.allow?.workflows ?? profile?.workflowIds);
+  if (!Array.isArray(list)) return false;
+  const wanted = workflowId.trim();
+  return list.some((item) => typeof item === 'string' && item === wanted);
+}
+
+/**
+ * 工作流项目范围 = allow.projects ∩ workflows.projects。
+ *
+ * workflows.projects 只能进一步收窄，不能扩大 allow.projects；未配置（null）
+ * 表示沿用 allow.projects。格式异常的值 fail-closed。
+ */
+export function workflowProjectAllowed(profile, projectId) {
+  if (!projectAllowed(profile?.allow?.projects, projectId)) return false;
+  const scoped = profile?.workflows?.projects;
+  if (scoped === null || scoped === undefined) return true;
+  if (scoped === MCP_WILDCARD || Array.isArray(scoped)) return projectAllowed(scoped, projectId);
+  return false;
+}
+
 function deny(code, message) {
   return { ok: false, code, message };
 }
@@ -252,7 +373,12 @@ export function checkToolPermission(profile, toolName, args = {}) {
   const action = Object.hasOwn(MCP_TOOL_ACTIONS, toolName) ? MCP_TOOL_ACTIONS[toolName] : '';
   if (!action) return deny('tool_unknown', `未知工具：${toolName}`);
   const client = profile;
-  if (client.actions?.[action] !== true) {
+  const isWorkflowAction = action === 'workflow:read' || action === 'workflow:run';
+  if (isWorkflowAction) {
+    if (!workflowActionAllowed(client, action)) {
+      return deny('action_forbidden', `客户端 ${client.id} 没有「${action}」权限。`);
+    }
+  } else if (client.actions?.[action] !== true) {
     return deny('action_forbidden', `客户端 ${client.id} 没有「${action}」权限。`);
   }
   // 高风险操作要求显式确认：参数里没有 confirm:true 就不放行。默认关闭，
@@ -262,12 +388,20 @@ export function checkToolPermission(profile, toolName, args = {}) {
   // 构造 confirm。它挡的是手滑与误触发，不挡被注入的模型——真正的隔离靠
   // 动作与范围白名单，以及不要把不可信模型直接接到这台 MCP 上。
   // grant 会追加预算（等于放开成本/时长闸），和 dispatch 同级；deny 是收紧，
-  // 不需要确认。
+  // 不需要确认。工作流运行同样属于高风险操作。
   const needsConfirm =
-    action === 'dispatch' || action === 'cancel' || (action === 'budget' && args?.action === 'grant');
+    action === 'dispatch' ||
+    action === 'cancel' ||
+    (action === 'budget' && args?.action === 'grant') ||
+    action === 'workflow:run';
   if (client.requireConfirm && needsConfirm) {
     if (args?.confirm !== true) {
       return deny('confirm_required', `客户端 ${client.id} 要求高风险操作显式确认：请带上 confirm: true。`);
+    }
+  }
+  if (action === 'workflow:run' && client.workflows?.requireConfirm === true) {
+    if (args?.confirm !== true) {
+      return deny('confirm_required', `客户端 ${client.id} 的工作流运行要求显式确认：请带上 confirm: true。`);
     }
   }
 
@@ -305,6 +439,43 @@ export function checkToolPermission(profile, toolName, args = {}) {
     if (!runId) return deny('run_id_required', '必须指定 runId。');
   }
 
+  if (action === 'workflow:read' || action === 'workflow:run') {
+    if (args.projectId !== undefined && args.projectId !== null && typeof args.projectId !== 'string') {
+      return deny('project_id_invalid', '项目 id 必须是字符串。');
+    }
+    const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+    if (action === 'workflow:run') {
+      if (!workflowIdValid(args.workflowId)) {
+        return deny('workflow_id_invalid', '必须提供合法的 workflowId（wf_ 开头）。');
+      }
+      const workflowId = args.workflowId.trim();
+      if (!workflowAllowed(client, workflowId)) {
+        return deny('workflow_forbidden', `客户端 ${client.id} 不允许运行工作流：${workflowId}`);
+      }
+      if (!workflowProjectAllowed(client, projectId)) {
+        return deny(
+          'project_forbidden',
+          projectId
+            ? `客户端 ${client.id} 不允许访问项目：${projectId}`
+            : `客户端 ${client.id} 只能访问指定项目，不能运行不属于任何项目的工作流。`,
+        );
+      }
+    } else {
+      if (args.workflowId !== undefined && args.workflowId !== null) {
+        if (!workflowIdValid(args.workflowId)) {
+          return deny('workflow_id_invalid', 'workflowId 格式不正确（wf_ 开头）。');
+        }
+        const workflowId = args.workflowId.trim();
+        if (!workflowAllowed(client, workflowId)) {
+          return deny('workflow_forbidden', `客户端 ${client.id} 不允许访问工作流：${workflowId}`);
+        }
+      }
+      if (projectId && !workflowProjectAllowed(client, projectId)) {
+        return deny('project_forbidden', `客户端 ${client.id} 不允许访问项目：${projectId}`);
+      }
+    }
+  }
+
   return { ok: true, action, clientId: client.id };
 }
 
@@ -322,7 +493,7 @@ export function checkRunAccess(profile, run) {
   const client = profile;
   if (!run) return deny('run_missing', '找不到这次运行。');
   const runProject = typeof run.projectId === 'string' ? run.projectId : '';
-  if (!projectAllowed(client.allow?.projects, runProject)) {
+  if (!workflowProjectAllowed(client, runProject)) {
     return deny(
       'project_forbidden',
       runProject
@@ -463,18 +634,20 @@ export class McpAuditLog {
   }
 
   #append(item) {
-    if (!this.file) return;
+    if (!this.file) return { ok: true };
     try {
       appendFileSync(this.file, `${JSON.stringify(item)}\n`, { mode: 0o600 });
       this.lineCount += 1;
       this.lastError = '';
       this.#trim();
       if (this.lineCount > (this.maxCalls + this.maxChanges) * 4) this.#compact();
+      return { ok: true };
     } catch (error) {
-      // 审计写不进去不应该让工具调用失败：那是安全日志，不是业务数据。
-      // 但必须留下痕迹，否则「日志一直是空的」会被当成「没人调用过」。
+      // 普通工具仍按既有策略降级；调用方可以检查返回值，对工作流运行这类
+      // 高风险入口在启动前 fail-closed，不静默放行。
       this.lastError = String(error?.message || error);
       this.onError?.(this.lastError);
+      return { ok: false, error: this.lastError };
     }
   }
 
@@ -534,13 +707,38 @@ export class McpAuditLog {
     }
   }
 
+  /** 启动前探测审计文件是否可写（不追加记录，避免重复写调用记录）。 */
+  checkWritable() {
+    if (!this.file) return { ok: true };
+    let fd;
+    try {
+      fd = openSync(this.file, 'a', 0o600);
+      closeSync(fd);
+      fd = undefined;
+      this.lastError = '';
+      return { ok: true };
+    } catch (error) {
+      this.lastError = String(error?.message || error);
+      this.onError?.(this.lastError);
+      return { ok: false, error: this.lastError };
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* 已经失败，关闭异常不再覆盖原因 */
+        }
+      }
+    }
+  }
+
   recordCall(entry = {}) {
     const item = {
       type: 'call',
       at: new Date().toISOString(),
       clientId: String(entry.clientId || 'default').slice(0, 32),
       tool: String(entry.tool || '').slice(0, 40),
-      action: String(entry.action || '').slice(0, 12),
+      action: String(entry.action || '').slice(0, 24),
       runId: String(entry.runId || '').slice(0, 40),
       projectId: String(entry.projectId || '').slice(0, 30),
       ok: entry.ok === true,
@@ -548,7 +746,7 @@ export class McpAuditLog {
       note: String(entry.note || '').slice(0, 160),
     };
     this.calls.push(item);
-    this.#append(item);
+    return this.#append(item);
   }
 
   recordChange(entry = {}) {
@@ -562,7 +760,7 @@ export class McpAuditLog {
       after: summarizeClient(entry.after),
     };
     this.changes.push(item);
-    this.#append(item);
+    return this.#append(item);
   }
 
   recent({ calls = 20, changes = 20 } = {}) {
@@ -586,6 +784,13 @@ function summarizeClient(client) {
     workspaceRoots: scope(client.allow?.workspaceRoots),
     modes: scope(client.allow?.modes),
     actions: { ...(client.actions || {}) },
+    workflows: {
+      read: client.workflows?.read === true,
+      run: client.workflows?.run === true,
+      allowedIds: Array.isArray(client.workflows?.allowedIds) ? [...client.workflows.allowedIds] : [],
+      projects: client.workflows?.projects == null ? null : scope(client.workflows.projects),
+      requireConfirm: client.workflows?.requireConfirm === true,
+    },
     limits: { ...(client.limits || {}) },
     requireConfirm: client.requireConfirm === true,
   };

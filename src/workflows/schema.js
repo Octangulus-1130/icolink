@@ -10,6 +10,7 @@ import {
 import { MODES } from '../registry.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
 import { normalizeReviewIndependence } from '../task-graph/review.js';
+import { normalizeWorkflowMeta, validateWorkflowMeta } from './meta.js';
 import { clampInt } from '../util.js';
 
 /**
@@ -323,10 +324,12 @@ export function normalizeTemplate(raw, { id = '', version = 1 } = {}) {
     .slice(0, WORKFLOW_LIMITS.maxNodes)
     .map((item, index) => normalizeDesignTask(item, index));
   const now = new Date().toISOString();
+  const meta = normalizeWorkflowMeta(source);
   return {
     id: WORKFLOW_ID_RE.test(id) ? id : '',
-    name: text(source.name, WORKFLOW_LIMITS.maxNameChars),
-    description: text(source.description, WORKFLOW_LIMITS.maxDescriptionChars),
+    name: text(source.name, WORKFLOW_LIMITS.maxNameChars).replace(/[\u0000-\u001f\u007f]/g, ''),
+    description: meta.description,
+    ...meta,
     version: clampInt(version, 1, 9999, 1),
     createdAt: typeof source.createdAt === 'string' ? source.createdAt : now,
     updatedAt: now,
@@ -891,6 +894,7 @@ export function validateTemplate(
     return { ok: false, problems: ['模板不是对象'] };
   }
   if (!template.name) problems.push('模板需要一个名字');
+  validateWorkflowMeta(template, problems);
   const tasks = Array.isArray(template.graph?.tasks) ? template.graph.tasks : [];
   if (!tasks.length) {
     return { ok: false, problems: ['模板的任务图是空的'] };
@@ -919,7 +923,7 @@ export function validateTemplate(
   checkCompiledGraph(tasks, { problems, resolve });
   checkHarnessRefs(tasks, template, { problems, harnessIds, checkDefaults });
 
-  return { ok: problems.length === 0, problems: problems.slice(0, 8) };
+  return { ok: problems.length === 0, problems: problems.slice(0, 12) };
 }
 
 /**
@@ -1261,6 +1265,15 @@ export function templateSummary(template) {
     id: template.id,
     name: template.name,
     description: template.description,
+    domain: template.domain || '',
+    riskLevel: template.riskLevel || 'medium',
+    requiredCapabilities: Array.isArray(template.requiredCapabilities)
+      ? [...template.requiredCapabilities]
+      : [],
+    recommendedHarnesses: Array.isArray(template.recommendedHarnesses)
+      ? [...template.recommendedHarnesses]
+      : [],
+    reviewPolicy: template.reviewPolicy || null,
     version: template.version,
     params: template.params.length,
     tasks: tasks.length,
@@ -1271,4 +1284,6 @@ export function templateSummary(template) {
   };
 }
 
-export { GRAPH_LIMITS };
+export { GRAPH_LIMITS } from '../task-graph/schema.js';
+export { WORKFLOW_META_LIMITS, RISK_LEVELS, normalizeWorkflowMeta, validateWorkflowMeta } from './meta.js';
+export { templateFingerprint } from './fingerprint.js';

@@ -5,7 +5,7 @@
    迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
 import { getLocale } from '../i18n.js';
-import { WORKFLOW_EXAMPLES, exampleText, prepareExampleGraph } from '../examples.js';
+import { WORKFLOW_EXAMPLES, exampleText, prepareExampleTemplate } from '../examples.js';
 import { askUnsaved } from '../unsaved.js';
 import { createNode, ensurePositions, nextNodeId, nodesFromTemplate } from '../workflow-model.js';
 import { h } from './fields.js';
@@ -35,6 +35,13 @@ function newDraft(ctx) {
     id: '',
     name: t('未命名工作流'),
     description: '',
+    domain: '',
+    requiredCapabilities: [],
+    expectedDeliverables: [],
+    acceptanceCriteria: [],
+    riskLevel: 'medium',
+    recommendedHarnesses: [],
+    reviewPolicy: { required: false, independence: 'different-harness', maxRevisions: 1 },
     version: 1,
     params: [],
     defaults: {
@@ -136,6 +143,12 @@ function firstUsableHarnessId(ctx) {
   return item?.id || '';
 }
 
+function riskLabel(level) {
+  if (level === 'high') return '高';
+  if (level === 'medium') return '中';
+  return '低';
+}
+
 function renderExamples(ctx) {
   const { dom, t } = ctx;
   if (!dom.exampleList) return;
@@ -146,15 +159,10 @@ function renderExamples(ctx) {
     const body = h('div', 'wf-example-text');
     body.append(h('strong', '', text.name));
     body.append(h('p', '', text.description));
-    body.append(
-      h(
-        'small',
-        'wf-example-meta',
-        t('{n} 个节点', {
-          n: example.graph.tasks.length,
-        }),
-      ),
-    );
+    const metaBits = [t('{n} 个节点', { n: example.graph.tasks.length })];
+    if (example.riskLevel) metaBits.push(t('风险：{level}', { level: t(riskLabel(example.riskLevel)) }));
+    if (example.domain) metaBits.push(example.domain);
+    body.append(h('small', 'wf-example-meta', metaBits.join(' · ')));
     const use = h('button', 'btn btn-primary btn-sm', t('使用这个示例'));
     use.type = 'button';
     use.addEventListener('click', () => {
@@ -218,13 +226,10 @@ async function createFromExample(ctx, example, button) {
     const text = exampleText(example, locale);
     try {
       // 与服务端同一个创建入口：示例不是特殊格式，只是一份合法的设计图。
+      const payload = prepareExampleTemplate(example, harness, locale);
       const data = await request('/api/workflows', {
         method: 'POST',
-        body: {
-          name: text.name,
-          description: text.description,
-          graph: prepareExampleGraph(example, harness, locale),
-        },
+        body: payload,
       });
       await reloadTemplates();
       await selectTemplate(ctx, data.workflow.id);

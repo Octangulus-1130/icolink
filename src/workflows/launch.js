@@ -2,6 +2,9 @@ import { HttpError, authorizeCwd } from '../security.js';
 import { probeSandbox } from '../sandbox/probe.js';
 import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { renderTemplate, validateTemplate } from './schema.js';
+import { templateFingerprint } from './fingerprint.js';
+import { sanitizeWorkflowSnapshot } from './run-meta.js';
+import { simulateWorkflow } from './simulate.js';
 import { clampBudgetToCeiling } from '../budget.js';
 
 /**
@@ -95,6 +98,12 @@ export function prepareWorkflowRun(core, template, body = {}) {
     ? clampBudgetToCeiling(core.config.settings?.budget || {}, askedBudget)
     : undefined;
 
+  const workflowFingerprint = templateFingerprint(template);
+  const workflowSnapshot = sanitizeWorkflowSnapshot({
+    ...template,
+    fingerprint: workflowFingerprint,
+  });
+
   return {
     prompt: rendered.prompt,
     harnessIds,
@@ -108,6 +117,12 @@ export function prepareWorkflowRun(core, template, body = {}) {
     graph: rendered.graph,
     // 设计图（A-404）随运行一起存：跑完「存为模板」要回到同一张画布。
     design: rendered.design,
+    // 工作流溯源（C-03）：持久化模板 id/名称/版本/内容指纹与快照。
+    workflowId: template.id || '',
+    workflowName: template.name || '',
+    workflowVersion: template.version || null,
+    workflowFingerprint,
+    workflowSnapshot,
     // 跨项目共享（A-409）：模板运行同样只能靠**显式授权编号**读别的项目数据。
     // 触发器与 HTTP 走同一个入口，不存在「触发器那条路忘了校验」的缺口。
     imports: Array.isArray(payload.imports) ? payload.imports : undefined,
@@ -118,16 +133,29 @@ export function prepareWorkflowRun(core, template, body = {}) {
       cwd: runCwd,
       harnessIds,
       templateId: template.id,
+      workflowId: template.id || '',
+      workflowName: template.name || '',
+      workflowVersion: template.version || null,
+      workflowFingerprint,
       imports: Array.isArray(payload.imports) ? payload.imports.length : 0,
     },
   };
 }
 
-/** 校验 + 启动。HTTP 路由与触发器共用。 */
-export async function launchWorkflow(core, template, body = {}) {
+/** 校验 + 启动。HTTP 路由与触发器共用。`trial` 标记为真实 Harness 试运行。 */
+export async function launchWorkflow(core, template, body = {}, { trial = false } = {}) {
   const { meta, ...input } = prepareWorkflowRun(core, template, body);
-  const run = await core.orchestrator.start(input);
-  return { run, meta };
+  const started = trial ? { ...input, kind: 'trial' } : input;
+  const run = await core.orchestrator.start(started);
+  return { run, meta: { ...meta, trial: trial === true } };
+}
+
+/**
+ * 模拟测试（C-02）：与预演/启动共用同一套模板归一化与编译，但不启动任何
+ * 真实模型/Harness、不创建运行记录、不写盘。
+ */
+export function simulateWorkflowRun(core, template, body = {}) {
+  return simulateWorkflow(core, template, body);
 }
 
 /**
@@ -149,6 +177,10 @@ export function previewWorkflowRun(core, template, body = {}) {
       ok: true,
       plan: {
         templateId: prepared.meta?.templateId || '',
+        workflowId: prepared.workflowId || '',
+        workflowName: prepared.workflowName || '',
+        workflowVersion: prepared.workflowVersion || null,
+        workflowFingerprint: prepared.workflowFingerprint || '',
         // 有任务图时 mode 固定为 lead（prepareWorkflowRun 已经算过）。
         mode: prepared.mode || '',
         harnessIds: [...(prepared.harnessIds || [])],
@@ -174,6 +206,20 @@ export function previewWorkflowRun(core, template, body = {}) {
           // 描述只用来解释「这一步做什么」，截 200 字与运行详情一致。
           description: typeof task.description === 'string' ? task.description.slice(0, 200) : '',
           harness: task.assignedHarness || '',
+          reviewer: typeof task.reviewer === 'string' ? task.reviewer.slice(0, 40) : '',
+          fallbackHarness:
+            typeof task.retryPolicy?.fallbackHarness === 'string'
+              ? task.retryPolicy.fallbackHarness.slice(0, 40)
+              : '',
+          retryPolicy: task.retryPolicy
+            ? {
+                maxAttempts: Number(task.retryPolicy.maxAttempts) || 0,
+                fallbackHarness:
+                  typeof task.retryPolicy.fallbackHarness === 'string'
+                    ? task.retryPolicy.fallbackHarness.slice(0, 40)
+                    : '',
+              }
+            : null,
           dependencies: Array.isArray(task.dependencies) ? [...task.dependencies] : [],
           join: task.join ? { ...task.join } : null,
           when: task.when ? { ...task.when } : null,

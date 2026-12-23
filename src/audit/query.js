@@ -362,7 +362,7 @@ export function readMcpAudit(file, { limit = 500 } = {}) {
         reason: String(item.code || '').slice(0, 160),
         detail: {
           tool: String(item.tool || '').slice(0, 40),
-          action: String(item.action || '').slice(0, 12),
+          action: String(item.action || '').slice(0, 24),
           note: String(item.note || '').slice(0, 160),
         },
       });

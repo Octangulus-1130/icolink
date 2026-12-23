@@ -55,6 +55,10 @@ export function lastStepForTask(run, taskId) {
  * 没有 taskId 的产物（广播/接力没有任务图）保留，`taskId` 为空串——
  * 它们是这次运行的真实产出，不能因为「没有图」就被丢掉。
  */
+function indexKind(run) {
+  return text(run?.kind, 20) || 'run';
+}
+
 export function buildArtifactIndex(run) {
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
   // 按**路径**去重，不按「任务 + 路径」：一个文件在磁盘上只有一份，两个任务
@@ -158,6 +162,7 @@ export function toIndexEntry(run) {
   const tasks = Array.isArray(run?.graph?.tasks) ? run.graph.tasks : [];
   return {
     id: text(run?.id, 40),
+    kind: indexKind(run),
     ...indexThreadFields(run),
     state: text(run?.state, 20),
     outcome: run?.outcome ? text(run.outcome, 20) : null,

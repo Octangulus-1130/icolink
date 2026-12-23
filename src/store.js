@@ -31,7 +31,10 @@ import {
   sanitizeFailure,
   sanitizeSandbox,
   sanitizeLimits,
+  sanitizeUserDecision,
+  sanitizeRunKind,
 } from './store/sanitizers.js';
+import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 
 export { MAX_EVENTS, MAX_STEP_OUTPUT, publicEvent, publicRun };
 
@@ -121,6 +124,9 @@ function serializeStoredStep(step) {
   return safe;
 }
 
+/** 试运行（kind='trial'）不计入正式运行的保留/加载额度（C-02 复审修复）。 */
+const isTrialRun = (run) => sanitizeRunKind(run?.kind) === 'trial';
+
 export class Store {
   constructor(file = SESSIONS_FILE, options = {}) {
     this.file = file;
@@ -186,10 +192,17 @@ export class Store {
         `[icolink] 非终态记录过多（${activeAll.length}），本次只加载最新的 ${MAX_ACTIVE_LOAD} 条；其余保留在磁盘上。`,
       );
     }
-    const terminal = sanitized.filter((run) => isTerminal(run.state)).sort(newestFirst);
-    const room = Math.max(0, this.storage.maxRuns - active.length);
+    const activeFormal = active.filter((run) => !isTrialRun(run));
+    const activeTrials = active.filter(isTrialRun);
+    const terminalAll = sanitized.filter((run) => isTerminal(run.state)).sort(newestFirst);
+    const terminalFormal = terminalAll.filter((run) => !isTrialRun(run));
+    const terminalTrials = terminalAll.filter(isTrialRun);
+    // 正式运行与 trial 各自使用独立额度：trial 再多也不能挤掉正式记录。
+    const room = Math.max(0, this.storage.maxRuns - activeFormal.length);
+    const trialRoom = Math.max(0, this.storage.maxRuns - activeTrials.length);
     for (const run of active) this.runs.set(run.id, run);
-    for (const run of terminal.slice(0, room)) this.runs.set(run.id, run);
+    for (const run of terminalFormal.slice(0, room)) this.runs.set(run.id, run);
+    for (const run of terminalTrials.slice(0, trialRoom)) this.runs.set(run.id, run);
 
     if (unsupported) {
       // 索引存在但认不出（降级运行写的新 schema、字段被手工改错），且目录里
@@ -340,9 +353,18 @@ export class Store {
     const steps = (Array.isArray(run.steps) ? run.steps : []).map(serializeStoredStep);
     const synthesis = serializeStoredStep(run.synthesis);
     const text = (value, max) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
+    const workflow = sanitizeWorkflowAttribution(run);
     const record = {
       schema: RUN_SCHEMA,
       id: run.id,
+      kind: sanitizeRunKind(run.kind),
+      workflowId: workflow.workflowId,
+      workflowName: workflow.workflowName,
+      workflowVersion: workflow.workflowVersion,
+      workflowFingerprint: workflow.workflowFingerprint,
+      workflow: workflow.workflow,
+      workflowSnapshot: workflow.workflowSnapshot,
+      userDecision: sanitizeUserDecision(run.userDecision),
       threadId: run.threadId,
       turn: run.turn,
       continuedFrom: run.continuedFrom ?? null,
@@ -471,8 +493,19 @@ export class Store {
     const id = newId('run_');
     const runIdPattern = /^run_[A-Za-z0-9_-]{4,40}$/;
     const turn = Number(input.turn);
+    const workflow = sanitizeWorkflowAttribution(input);
     const run = {
       id,
+      // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，不进正式统计。
+      kind: sanitizeRunKind(input.kind),
+      // 工作流溯源（C-03）：从模板启动时记录模板/版本/指纹/快照；普通运行留空。
+      workflowId: workflow.workflowId,
+      workflowName: workflow.workflowName,
+      workflowVersion: workflow.workflowVersion,
+      workflowFingerprint: workflow.workflowFingerprint,
+      workflow: workflow.workflow,
+      workflowSnapshot: workflow.workflowSnapshot,
+      userDecision: sanitizeUserDecision(input.userDecision),
       // 同一话题的多轮对话（多轮协作）：每轮是一条独立运行记录，靠 threadId 串起来，
       // turn 从 1 递增，continuedFrom 指回上一轮。旧记录 / 首轮运行没有这个字段时，
       // threadId 就是自己的 id，turn 按第 1 轮读。
@@ -600,11 +633,12 @@ export class Store {
     }
 
     const active = [...this.runs.values()].filter((run) => !isTerminal(run.state));
+    const activeFormal = active.filter((run) => !isTrialRun(run));
     const terminal = [...this.runs.values()]
-      .filter((run) => isTerminal(run.state))
+      .filter((run) => isTerminal(run.state) && !isTrialRun(run))
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    // 活跃运行先占额度；剩下的才轮到最新的终态记录。
-    const room = Math.max(0, this.storage.maxRuns - active.length);
+    // 活跃正式运行先占额度；trial 不占正式配额（trial 自己的额度由 prune 管）。
+    const room = Math.max(0, this.storage.maxRuns - activeFormal.length);
     const removed = [];
     for (const run of terminal.slice(room)) {
       // removeRun 失败时返回 false（不抛）：不能把内存删掉、磁盘留着。
@@ -671,20 +705,37 @@ export class Store {
     const byId = new Map(ordered.map((run) => [run.id, run]));
     for (const run of this.runs.values()) byId.set(run.id, run);
     const merged = [...byId.values()].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-    const active = merged.filter((run) => !isTerminal(run.state));
-    // 活跃运行优先，且不允许 limit 超过保留上限造成无界返回。
-    const cap = Math.max(this.storage.maxRuns, active.length);
-    const asked = Number(limit) > 0 ? Math.min(Math.max(1, Math.trunc(Number(limit))), cap) : cap;
-    // 统计同样不能只按 createdAt 切：较新的终态记录会把活跃运行挤出 cap。
+    // 正式运行与 trial 分别按各自额度选取（trial 不挤占正式统计/版本对比名额）。
     const picked = new Set();
-    for (const run of active) {
-      if (picked.size >= asked) break;
-      picked.add(run.id);
-    }
-    for (const run of merged) {
-      if (picked.size >= asked) break;
-      if (!picked.has(run.id)) picked.add(run.id);
-    }
+    const pickRuns = (list, limit) => {
+      const activeList = list.filter((run) => !isTerminal(run.state));
+      const cap = Math.max(limit, activeList.length);
+      const asked = Number(limit) > 0 ? Math.min(Math.max(1, Number(limit)), cap) : cap;
+      let count = 0;
+      for (const run of activeList) {
+        if (count >= asked) break;
+        if (!picked.has(run.id)) {
+          picked.add(run.id);
+          count += 1;
+        }
+      }
+      for (const run of list) {
+        if (count >= asked) break;
+        if (!picked.has(run.id)) {
+          picked.add(run.id);
+          count += 1;
+        }
+      }
+    };
+    const formalMerged = merged.filter((run) => !isTrialRun(run));
+    const trialMerged = merged.filter(isTrialRun);
+    pickRuns(
+      formalMerged,
+      limit > 0
+        ? Math.min(Math.max(1, Math.trunc(Number(limit))), this.storage.maxRuns)
+        : this.storage.maxRuns,
+    );
+    pickRuns(trialMerged, this.storage.maxRuns);
     const missing = Number(loaded?.missing) || 0;
     const degraded = Boolean(loaded?.unsupported) || missing > 0 || skipped > 0;
     const reason = loaded?.unsupported
@@ -911,10 +962,12 @@ export class Store {
    * @param {number} [limit]
    * @returns {import('./types.js').RunRecord[]}
    */
-  list(limit = 20) {
-    const all = [...this.runs.values()].sort((a, b) =>
-      String(b.createdAt).localeCompare(String(a.createdAt)),
-    );
+  list(limit = 20, { includeTrials = false } = {}) {
+    // 真实 Harness 试运行（C-02）先从正式运行列表隔离；需要查看时显式传
+    // includeTrials: true，或按 runId 直接读取。
+    const all = [...this.runs.values()]
+      .filter((run) => includeTrials || sanitizeRunKind(run.kind) !== 'trial')
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     const active = all.filter((run) => !isTerminal(run.state));
     // 活跃运行必须始终可见：上限 4、并发 6 时，正在跑的 6 条一条都不能被隐藏。
     // 只抬高 cap 不够——按 createdAt 统一切的话，较新的终态记录仍会把活跃的挤出去。
@@ -938,6 +991,8 @@ export class Store {
         threadId: run.threadId || run.id,
         turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
         continuedFrom: typeof run.continuedFrom === 'string' ? run.continuedFrom : null,
+        // 试运行标记（C-02）：默认列表已隔离，显式 includeTrials 时也能区分。
+        kind: sanitizeRunKind(run.kind),
         mode: run.mode,
         // 侧栏项目分组（P-309）按这条摘要的 projectId 把会话归到对应项目下；
         // 缺了这一项，会话会被错误归进「未归属项目」。
@@ -1108,6 +1163,20 @@ export class Store {
     // A-408：输入材料清单。只存引用与结论，正文不落库——会话文件不该被
     // 一份 PDF 的全文撑大，正文本来就有独立副本。
     if (patch.materials !== undefined) run.materials = sanitizeMaterials(patch.materials);
+    if (
+      patch.workflowId !== undefined ||
+      patch.workflow !== undefined ||
+      patch.workflowSnapshot !== undefined
+    ) {
+      const workflow = sanitizeWorkflowAttribution({ ...run, ...patch });
+      run.workflowId = workflow.workflowId;
+      run.workflowName = workflow.workflowName;
+      run.workflowVersion = workflow.workflowVersion;
+      run.workflowFingerprint = workflow.workflowFingerprint;
+      run.workflow = workflow.workflow;
+      run.workflowSnapshot = workflow.workflowSnapshot;
+    }
+    if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);

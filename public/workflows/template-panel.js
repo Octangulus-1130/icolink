@@ -5,7 +5,175 @@
    迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
 import { t } from '../i18n.js';
-import { field, h, harnessLabel, numberInput, selectOf, textArea, textInput } from './fields.js';
+import {
+  field,
+  h,
+  harnessLabel,
+  linesOf,
+  listToText,
+  numberInput,
+  selectOf,
+  textArea,
+  textInput,
+} from './fields.js';
+import { renderHistorySection } from './history-panel.js';
+
+function splitTokens(value) {
+  return [
+    ...new Set(
+      String(value || '')
+        .split(/[\s,，]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function normalizeTemplateMeta(state) {
+  const current = state.current;
+  if (!current) return;
+  if (!Array.isArray(current.requiredCapabilities)) current.requiredCapabilities = [];
+  if (!Array.isArray(current.expectedDeliverables)) current.expectedDeliverables = [];
+  if (!Array.isArray(current.acceptanceCriteria)) current.acceptanceCriteria = [];
+  if (!Array.isArray(current.recommendedHarnesses)) current.recommendedHarnesses = [];
+  if (!['low', 'medium', 'high'].includes(current.riskLevel)) current.riskLevel = 'medium';
+  if (!current.reviewPolicy || typeof current.reviewPolicy !== 'object') {
+    current.reviewPolicy = { required: false, independence: 'different-harness', maxRevisions: 1 };
+  }
+}
+
+function appendMetadataSection(dom, state, markDirty, renderInspector) {
+  const current = state.current;
+  normalizeTemplateMeta(state);
+  const section = h('div', 'wf-section');
+  section.append(h('h3', '', t('模板元数据')));
+  section.append(
+    field(
+      t('领域'),
+      textInput(
+        current.domain || '',
+        (value) => {
+          current.domain = value;
+          markDirty();
+        },
+        { maxLength: 60 },
+      ),
+    ),
+  );
+  section.append(
+    field(
+      t('风险等级'),
+      selectOf(
+        [
+          { value: 'low', label: t('低') },
+          { value: 'medium', label: t('中') },
+          { value: 'high', label: t('高') },
+        ],
+        current.riskLevel,
+        (value) => {
+          current.riskLevel = value;
+          markDirty();
+        },
+      ),
+    ),
+  );
+  section.append(
+    field(
+      t('必需能力'),
+      textInput((current.requiredCapabilities || []).join(', '), (value) => {
+        current.requiredCapabilities = splitTokens(value);
+        markDirty();
+      }),
+      t('逗号分隔；例如 tools、jsonOutput'),
+    ),
+  );
+  section.append(
+    field(
+      t('预期交付物'),
+      textArea(
+        listToText(current.expectedDeliverables),
+        (value) => {
+          current.expectedDeliverables = linesOf(value);
+          markDirty();
+        },
+        3,
+      ),
+      t('一行一个'),
+    ),
+  );
+  section.append(
+    field(
+      t('验收标准'),
+      textArea(
+        listToText(current.acceptanceCriteria),
+        (value) => {
+          current.acceptanceCriteria = linesOf(value);
+          markDirty();
+        },
+        3,
+      ),
+      t('一行一条，可检查、可判断'),
+    ),
+  );
+  section.append(
+    field(
+      t('推荐 Harness'),
+      textInput((current.recommendedHarnesses || []).join(', '), (value) => {
+        current.recommendedHarnesses = splitTokens(value);
+        markDirty();
+      }),
+      t('逗号分隔；只是建议，不要求本机已安装'),
+    ),
+  );
+  const policy = current.reviewPolicy;
+  const policyBox = h('div', 'wf-meta-policy');
+  const requiredLine = h('label', 'wf-checkline');
+  const requiredBox = h('input');
+  requiredBox.type = 'checkbox';
+  requiredBox.checked = policy.required === true;
+  requiredBox.addEventListener('change', () => {
+    policy.required = requiredBox.checked;
+    markDirty();
+  });
+  requiredLine.append(requiredBox, h('span', '', t('要求独立复核')));
+  policyBox.append(requiredLine);
+  const row = h('div', 'wf-row');
+  row.append(
+    field(
+      t('复核独立性'),
+      selectOf(
+        [
+          { value: 'different-harness', label: t('不同 Harness') },
+          { value: 'different-provider', label: t('不同服务提供方') },
+          { value: 'different-family', label: t('不同模型家族') },
+        ],
+        policy.independence || 'different-harness',
+        (value) => {
+          policy.independence = value;
+          markDirty();
+        },
+      ),
+    ),
+  );
+  row.append(
+    field(
+      t('复核返工上限'),
+      numberInput(
+        policy.maxRevisions ?? 1,
+        (value) => {
+          policy.maxRevisions = Math.max(0, Math.min(8, value ?? 0));
+          markDirty();
+        },
+        { min: 0, max: 8 },
+      ),
+    ),
+  );
+  policyBox.append(row);
+  section.append(field(t('模板复核策略'), policyBox));
+  dom.inspector.append(section);
+  // renderInspector is only needed to keep signature consistent with sibling sections.
+  void renderInspector;
+}
 
 function appendTemplateBasics(dom, state, markDirty) {
   dom.inspector.append(
@@ -316,12 +484,14 @@ function appendParamsSection(dom, state, markDirty, renderInspector) {
 }
 
 export function renderTemplatePanel(ctx) {
-  const { inspector, current, harnesses, markDirty, renderInspector } = ctx;
+  const { inspector, current, harnesses, markDirty, renderInspector, request, errorText } = ctx;
   const state = { current, harnesses };
   const dom = { inspector };
 
   dom.inspector.append(h('h3', '', state.current?.id ? t('模板设置') : t('新建模板')));
   appendTemplateBasics(dom, state, markDirty);
+  appendMetadataSection(dom, state, markDirty, renderInspector);
   appendDefaultsSection(dom, state, markDirty);
   appendParamsSection(dom, state, markDirty, renderInspector);
+  renderHistorySection({ inspector: dom.inspector, current, request, errorText });
 }

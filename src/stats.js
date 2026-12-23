@@ -25,7 +25,16 @@ export const STATS_SCHEMA = 1;
 /** 任务类型未知时的分组名。不拿标题猜类型——那是虚构。 */
 export const UNTYPED = '未标注';
 
+/** 旧运行没有 workflowId 时的分组名（历史 / 未归属）。 */
+export const UNATTRIBUTED_WORKFLOW = '未归属';
+
+/** 样本不足阈值：少于这个运行次数时标注样本不足，不给「稳定结论」。 */
+export const MIN_WORKFLOW_SAMPLE = 3;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const TERMINAL_RUN_STATES = ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'];
+const USER_DECISIONS = ['accepted', 'modified', 'rejected'];
 
 function ratio(part, whole) {
   return whole > 0 ? part / whole : null;
@@ -202,7 +211,24 @@ function summarize(tasks, steps) {
     const list = realReviews(task);
     return list.length > 0 && !verifiedLatest(task);
   });
+  const unreviewed = tasks.filter((task) => {
+    const list = Array.isArray(task.reviews) ? task.reviews : [];
+    if (list.some((review) => review?.status === 'UNREVIEWED')) return true;
+    // 声明了复核者/复核策略但没有任何结论记录：属于「未复核」，不是通过。
+    return Boolean(task.reviewer) && realReviews(task).length === 0 && list.length === 0;
+  }).length;
   const passed = reviewed.filter((task) => verifiedLatest(task)?.status === 'PASS').length;
+  const revisionCounts = tasks.map((task) => {
+    const list = Array.isArray(task.reviews) ? task.reviews : [];
+    let maxRevision = 0;
+    let reworked = 0;
+    for (const review of list) {
+      const n = Number(review?.revision);
+      if (Number.isFinite(n) && n > 0) maxRevision = Math.max(maxRevision, n);
+      if (review?.status === 'REQUEST_CHANGES' || review?.status === 'REJECT') reworked += 1;
+    }
+    return Math.max(maxRevision, reworked);
+  });
 
   const durations = steps
     .map((step) => Number(step.durationMs))
@@ -220,13 +246,25 @@ function summarize(tasks, steps) {
       cancelled,
       successRate: ratio(completed, completed + failed),
       failureRate: ratio(failed, completed + failed),
+      // 任务完成率按全部任务算（含尚未终态/被跳过），与「成功率（终态里通过）」
+      // 区分开：前端与统计接口两个名字都给，旧字段保持不变。
+      completionRate: ratio(completed, tasks.length),
+      taskCompletionRate: ratio(completed, tasks.length),
+      avgRevisions: mean(revisionCounts),
       retries,
+    },
+    revisions: {
+      total: revisionCounts.reduce((sum, value) => sum + value, 0),
+      avgPerTask: mean(revisionCounts),
+      tasksWithRevisions: revisionCounts.filter((value) => value > 0).length,
     },
     reviewer: {
       reviewed: reviewed.length,
       passed,
       // 缺少独立性确认（旧记录/伪造 PASS）的复核数：单独列出，不算通过也不算已复核。
       unverified: unverified.length,
+      // 没复核成（UNREVIEWED）或声明了复核者却没有复核记录的「未复核」数量。
+      unreviewed,
       // 没有复核就返回 null：100% 会被读成「都过了」，而事实是「没人审」。
       passRate: ratio(passed, reviewed.length),
     },
@@ -254,10 +292,13 @@ export function buildStats(
 ) {
   const range = resolveRange({ from, to, days }, now);
   const all = Array.isArray(runs) ? runs : [];
-  const selected = all
+  const scoped = all
     .filter((run) => run && typeof run === 'object')
     .filter((run) => (projectId ? run.projectId === projectId : true))
     .filter((run) => inRange(run, range));
+  // C-02：真实 Harness 试运行（kind='trial'）不混入正式统计与成功率。
+  const trials = scoped.filter((run) => run.kind === 'trial');
+  const selected = scoped.filter((run) => run.kind !== 'trial');
   const collected = collect(selected);
   const overall = summarize(collected.tasks, collected.steps);
 
@@ -268,14 +309,24 @@ export function buildStats(
     projectId: projectId || '',
     // 没有任何运行时不编造比率：insufficient 让界面显示「暂无数据」。
     insufficient: selected.length === 0,
+    excludedTrials: trials.length,
+    trials: {
+      count: trials.length,
+      excluded: true,
+      note: trials.length ? '试运行不计入正式统计与成功率' : '',
+    },
     source: describeSource({ coverage, runs: all, selected }),
     overall: {
       runs: {
         total: selected.length,
         completed: countState(selected, 'COMPLETED'),
         failed: countState(selected, 'FAILED'),
+        timedOut: countState(selected, 'TIMED_OUT'),
         cancelled: countState(selected, 'CANCELLED'),
+        terminal: selected.filter((run) => TERMINAL_RUN_STATES.includes(run.state)).length,
+        successRate: terminalRunSuccessRate(selected),
         avgDurationMs: mean(runDurations(selected)),
+        totalDurationMs: totalDuration(runDurations(selected)),
       },
       ...overall,
       tokens: tokenSummary(collected),
@@ -285,6 +336,8 @@ export function buildStats(
     daily: buildDaily(selected, range, now),
     byHarness: groupRows(collected.byHarness, 'harnessId'),
     byTaskType: groupRows(collected.byTaskType, 'type'),
+    // 按工作流与版本分组（C-03）：不同版本不混算，旧运行归入未归属。
+    ...buildWorkflowStats(selected),
   };
 
   // Harness 的顺序要稳定：按任务数降序、同数按 id。图表读到一半顺序变化
@@ -342,6 +395,197 @@ function collect(runs) {
 function groupOf(map, key) {
   if (!map.has(key)) map.set(key, { tasks: [], steps: [] });
   return map.get(key);
+}
+
+function totalDuration(values) {
+  const list = values.filter((value) => Number.isFinite(value) && value >= 0);
+  return list.length ? list.reduce((sum, value) => sum + value, 0) : null;
+}
+
+/** 最终运行状态的成功率：只按终态计数，分母为 0 时返回 null。 */
+function terminalRunSuccessRate(runs) {
+  const terminal = runs.filter((run) => TERMINAL_RUN_STATES.includes(run.state));
+  const completed = terminal.filter((run) => run.state === 'COMPLETED').length;
+  return ratio(completed, terminal.length);
+}
+
+function workflowIdentityOf(run) {
+  const rawId =
+    typeof run.workflowId === 'string' && run.workflowId
+      ? run.workflowId
+      : typeof run.workflow?.id === 'string'
+        ? run.workflow.id
+        : '';
+  const workflowId = /^wf_[a-z0-9]{8,16}$/.test(rawId) ? rawId : '';
+  if (!workflowId) {
+    return { workflowId: '', workflowName: UNATTRIBUTED_WORKFLOW, version: null, unattributed: true };
+  }
+  const rawVersion = run.workflowVersion ?? run.workflow?.version;
+  const n = Number(rawVersion);
+  const version = Number.isInteger(n) && n > 0 && n <= 9999 ? n : null;
+  const rawName =
+    typeof run.workflowName === 'string' && run.workflowName
+      ? run.workflowName
+      : typeof run.workflow?.name === 'string'
+        ? run.workflow.name
+        : '';
+  return {
+    workflowId,
+    workflowName: rawName.slice(0, 60) || workflowId,
+    version,
+    unattributed: false,
+  };
+}
+
+function userDecisionOf(run) {
+  const raw = run.userDecision ?? run.workflowDecision ?? run.confirmation ?? run.userConfirmation;
+  const value = typeof raw === 'string' ? raw : (raw?.decision ?? raw?.result ?? raw?.status ?? '');
+  const asked = String(value || '')
+    .trim()
+    .toLowerCase();
+  const map = {
+    accepted: 'accepted',
+    accept: 'accepted',
+    approved: 'accepted',
+    modified: 'modified',
+    modify: 'modified',
+    edited: 'modified',
+    rejected: 'rejected',
+    reject: 'rejected',
+  };
+  return map[asked] || '';
+}
+
+function userConfirmationSummary(runs) {
+  const counts = { accepted: 0, modified: 0, rejected: 0 };
+  for (const run of runs) {
+    const decision = userDecisionOf(run);
+    if (USER_DECISIONS.includes(decision)) counts[decision] += 1;
+  }
+  const total = counts.accepted + counts.modified + counts.rejected;
+  return {
+    accepted: counts.accepted,
+    modified: counts.modified,
+    rejected: counts.rejected,
+    total,
+    known: total > 0,
+    acceptanceRate: ratio(counts.accepted, total),
+    note: total > 0 ? '' : '没有用户确认记录',
+  };
+}
+
+function versionRow(identity, runs) {
+  const collected = collect(runs);
+  const core = summarize(collected.tasks, collected.steps);
+  const durations = runDurations(runs);
+  const total = runs.length;
+  const terminal = runs.filter((run) => TERMINAL_RUN_STATES.includes(run.state));
+  const resources = {
+    tokens: tokenSummary(collected),
+    cost: costSummary(collected),
+  };
+  const insufficient = total < MIN_WORKFLOW_SAMPLE;
+  const runsSummary = {
+    total,
+    terminal: terminal.length,
+    completed: countState(runs, 'COMPLETED'),
+    failed: countState(runs, 'FAILED'),
+    timedOut: countState(runs, 'TIMED_OUT'),
+    cancelled: countState(runs, 'CANCELLED'),
+    successRate: terminalRunSuccessRate(runs),
+    avgDurationMs: mean(durations),
+    totalDurationMs: totalDuration(durations),
+  };
+  const userConfirmation = userConfirmationSummary(runs);
+  return {
+    workflowId: identity.workflowId,
+    workflowName: identity.workflowName,
+    version: identity.version,
+    versionKnown: identity.version !== null,
+    unattributed: identity.unattributed === true,
+    runs: runsSummary,
+    avgDurationMs: runsSummary.avgDurationMs,
+    ...core,
+    taskCompletionRate: core.tasks.completionRate,
+    averageRevisions: core.revisions.avgPerTask,
+    retryCount: core.tasks.retries,
+    unreviewed: core.reviewer.unreviewed,
+    resources,
+    tokens: resources.tokens,
+    cost: resources.cost,
+    userConfirmation,
+    sample: { runs: total, min: MIN_WORKFLOW_SAMPLE, sufficient: !insufficient },
+    insufficient,
+    note: insufficient ? `样本不足（${total}/${MIN_WORKFLOW_SAMPLE} 次运行）` : '',
+  };
+}
+
+/**
+ * 按 workflowId → 版本分组：同一模板的不同版本各自独立一行，不混合计算。
+ * 没有 workflowId 的旧运行统一归到「未归属」；有 id 但缺版本号的归到未知版本。
+ */
+function buildWorkflowStats(selected) {
+  const byWorkflow = new Map();
+  for (const run of selected) {
+    const identity = workflowIdentityOf(run);
+    const groupKey = identity.workflowId || '';
+    if (!byWorkflow.has(groupKey)) {
+      byWorkflow.set(groupKey, {
+        workflowId: identity.workflowId,
+        workflowName: identity.workflowName,
+        nameAt: '',
+        unattributed: identity.unattributed === true,
+        versions: new Map(),
+      });
+    }
+    const group = byWorkflow.get(groupKey);
+    // 同一工作流的多条运行按时间顺序读取时，展示名取最新一次运行的名称，
+    // 不被更早的历史名称覆盖。
+    const runAt = String(run.createdAt || '');
+    if (!identity.unattributed && identity.workflowName !== identity.workflowId && runAt >= group.nameAt) {
+      group.workflowName = identity.workflowName;
+      group.nameAt = runAt;
+    }
+    const versionKey = identity.version === null ? 'unknown' : String(identity.version);
+    if (!group.versions.has(versionKey)) {
+      group.versions.set(versionKey, {
+        identity: { ...identity, workflowName: group.workflowName },
+        runs: [],
+      });
+    }
+    group.versions.get(versionKey).runs.push(run);
+  }
+  const workflowRows = [];
+  const flatRows = [];
+  for (const group of byWorkflow.values()) {
+    const versions = [...group.versions.values()]
+      .map((entry) => versionRow({ ...entry.identity, workflowName: group.workflowName }, entry.runs))
+      .sort((a, b) => (b.version || 0) - (a.version || 0) || Number(a.unattributed) - Number(b.unattributed));
+    flatRows.push(...versions);
+    workflowRows.push({
+      key: group.workflowId || 'unattributed',
+      workflowId: group.workflowId,
+      workflowName: group.workflowName,
+      unattributed: group.unattributed,
+      latestVersion: versions.find((row) => row.versionKnown)?.version ?? null,
+      totalRuns: versions.reduce((sum, row) => sum + row.runs.total, 0),
+      insufficient: versions.reduce((sum, row) => sum + row.runs.total, 0) < MIN_WORKFLOW_SAMPLE,
+      versions,
+    });
+  }
+  workflowRows.sort((a, b) => {
+    if (a.unattributed !== b.unattributed) return a.unattributed ? 1 : -1;
+    return b.totalRuns - a.totalRuns || a.workflowId.localeCompare(b.workflowId);
+  });
+  flatRows.sort((a, b) => {
+    if (a.unattributed !== b.unattributed) return a.unattributed ? 1 : -1;
+    return (
+      b.runs.total - a.runs.total ||
+      a.workflowId.localeCompare(b.workflowId) ||
+      (b.version || 0) - (a.version || 0)
+    );
+  });
+  return { byWorkflow: workflowRows, byWorkflowVersion: flatRows };
 }
 
 function countState(runs, state) {

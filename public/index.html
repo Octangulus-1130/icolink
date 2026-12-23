@@ -681,6 +681,8 @@
                   删除
                 </button>
                 <button class="btn btn-quiet" id="wf-preview" type="button" data-i18n="预演">预演</button>
+                <button class="btn btn-quiet" id="wf-test" type="button" data-i18n="测试">测试</button>
+                <button class="btn btn-quiet" id="wf-trial" type="button" data-i18n="试运行">试运行</button>
                 <button class="btn btn-primary" id="wf-run" type="button" data-i18n="运行">运行</button>
                 <button
                   class="icon-btn"
@@ -2359,6 +2361,35 @@
       </div>
     </dialog>
 
+    <!-- 工作流测试结果（C-02）：模拟测试或真实 Harness 试运行。 -->
+    <dialog class="sheet sheet-narrow" id="wf-test-dialog" aria-labelledby="wf-test-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="wf-test-title" data-i18n="测试结果">测试结果</h2>
+            <p class="sheet-sub" id="wf-test-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-wf-test"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body" id="wf-test-body"></div>
+        <footer class="sheet-foot">
+          <p class="field-note" id="wf-test-note" aria-live="polite" aria-atomic="true"></p>
+          <button class="btn btn-quiet" id="wf-test-close" type="button" data-i18n="关闭">关闭</button>
+        </footer>
+      </div>
+    </dialog>
+
     <!-- 触发器测试（U03）：只校验模板/执行者/目录/口令，不启动运行。 -->
     <dialog class="sheet sheet-narrow" id="trg-test-dialog" aria-labelledby="trg-test-title">
       <div class="sheet-inner">
@@ -3441,6 +3472,42 @@
                   <span class="check check-inline">
                     <input type="checkbox" id="mcp-client-budget" />
                     <span data-i18n="预算">Budget</span>
+                  </span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-workflow-read" />
+                    <span data-i18n="工作流读取">Workflow read</span>
+                  </span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-workflow-run" />
+                    <span data-i18n="工作流运行">Workflow run</span>
+                  </span>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="允许的工作流 ID">Allowed workflow IDs</span>
+                  <input
+                    id="mcp-client-workflow-ids"
+                    maxlength="1200"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-i18n-placeholder="留空 = 不允许任何工作流；逗号分隔 wf_ 开头的 id"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="允许的工作流项目">Allowed workflow projects</span>
+                  <input
+                    id="mcp-client-workflow-projects"
+                    maxlength="600"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-i18n-placeholder="留空 = 沿用允许的项目；* = 全部（仍受允许项目约束）"
+                  />
+                </label>
+                <label class="field">
+                  <span class="check check-inline">
+                    <input type="checkbox" id="mcp-client-workflow-confirm" />
+                    <span data-i18n="工作流运行需要 confirm: true">Workflow runs require confirm: true</span>
                   </span>
                 </label>
               </div>

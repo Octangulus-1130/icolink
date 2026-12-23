@@ -17,6 +17,15 @@ import { createWorkflowTemplates } from './workflows/templates.js';
 import { createWorkflowRuntime } from './workflows/runtime.js';
 import { createToolbar } from './workflows/toolbar.js';
 
+function makeMarkDirty(state, dom, t) {
+  return () => {
+    state.dirty = true;
+    if (dom.sub && !dom.sub.textContent.includes(t('未保存'))) {
+      dom.sub.textContent = `${dom.sub.textContent} · ${t('未保存')}`;
+    }
+  };
+}
+
 export function createWorkflowEditor({
   request,
   notify = () => {},
@@ -34,12 +43,7 @@ export function createWorkflowEditor({
 
   const { pushHistory, undo, redo } = createHistory({ state, render, notify, t });
 
-  function markDirty() {
-    state.dirty = true;
-    if (dom.sub && !dom.sub.textContent.includes(t('未保存'))) {
-      dom.sub.textContent = `${dom.sub.textContent} · ${t('未保存')}`;
-    }
-  }
+  const markDirty = makeMarkDirty(state, dom, t);
 
   let lifecycle = null;
 
@@ -49,7 +53,7 @@ export function createWorkflowEditor({
     renderTemplateList();
     renderCanvas();
     renderInspector();
-    renderFooter();
+    runtime?.renderFooter?.();
     dom.sub.textContent = [
       state.current ? `v${state.current.version}` : '',
       t('{n} 个节点', { n: state.nodes.length }),
@@ -130,6 +134,8 @@ export function createWorkflowEditor({
     render,
     renderNodes,
     drawEdges,
+    request,
+    errorText: errText,
   });
   const { renderInspector } = inspector;
 
@@ -171,34 +177,16 @@ export function createWorkflowEditor({
     templates: { confirmDiscard, newDraft, selectTemplate },
     onRunStarted,
   });
-  const {
-    save,
-    stopPolling,
-    renderFooter,
-    locateFailed,
-    rerunSelected,
-    openPreview,
-    closePreview,
-    runTemplate,
-    removeTemplate,
-  } = runtime;
-
   toolbar = createToolbar({
+    ...runtime,
     dom,
     state,
     notify,
     errorText: errText,
     confirmDiscard,
     newDraft,
-    save,
     openExamples,
     closeExamples,
-    openPreview,
-    closePreview,
-    runTemplate,
-    removeTemplate,
-    locateFailed,
-    rerunSelected,
     pushHistory,
     render,
     close: () => lifecycle?.close(),
@@ -215,7 +203,7 @@ export function createWorkflowEditor({
     errorText: errText,
     t,
     cancelPointerGestures,
-    stopPolling,
+    stopPolling: () => runtime.stopPolling(),
     onClose,
     resumePolling: () => runtime.resumePolling(),
     selectTemplate,
@@ -235,7 +223,7 @@ export function createWorkflowEditor({
     suspend: lifecycle.suspend,
     // UI-01：外层离开守卫用这四个回答「有没有改动、要不要保存、放弃怎么恢复」。
     isDirty: () => state.dirty,
-    saveNow: () => save({ silent: true }),
+    saveNow: () => runtime.save({ silent: true }),
     discard: async () => {
       // 先确认重新载入成功再清 dirty：请求失败时仍留在原视图，必须继续视为有改动（R2-13）。
       if (state.current?.id) await selectTemplate(state.current.id);

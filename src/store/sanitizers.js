@@ -15,14 +15,50 @@ import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
+import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
+
+/** 用户对工作流/运行结果的确认：接受 / 修改 / 拒绝。旧记录没有就是 null。 */
+export function sanitizeUserDecision(raw) {
+  if (!raw) return null;
+  const source = typeof raw === 'string' ? { decision: raw } : raw;
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return null;
+  const asked = String(source.decision ?? source.result ?? source.status ?? source.action ?? '')
+    .trim()
+    .toLowerCase();
+  const map = {
+    accepted: 'accepted',
+    accept: 'accepted',
+    approved: 'accepted',
+    ok: 'accepted',
+    modified: 'modified',
+    modify: 'modified',
+    edited: 'modified',
+    revised: 'modified',
+    rejected: 'rejected',
+    reject: 'rejected',
+    declined: 'rejected',
+  };
+  const decision = map[asked] || '';
+  if (!decision) return null;
+  return {
+    decision,
+    at: typeof source.at === 'string' ? redact(source.at).slice(0, 40) : '',
+    note: typeof source.note === 'string' ? redact(source.note).slice(0, 200) : '',
+  };
+}
 
 /** 允许 0：0 是「没指定」，不能当成 10 秒的下限。 */
 export function safeTimeout(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return clampInt(n, 10_000, 3_600_000, 0);
+}
+
+/** 运行种类（C-02）：`trial` = 真实 Harness 试运行；旧记录缺字段按正式 `run` 读。 */
+export function sanitizeRunKind(raw) {
+  return raw === 'trial' || raw?.kind === 'trial' ? 'trial' : 'run';
 }
 
 /** 失败清单：单个 Agent 的失败，不是整次任务失败。 */
@@ -136,8 +172,19 @@ export function sanitizeStoredRun(item) {
     typeof item.createdAt === 'string' && item.createdAt ? redact(item.createdAt).slice(0, 40) : nowIso();
   const rawTurn = Number(item.turn);
   const turn = Number.isInteger(rawTurn) && rawTurn > 0 ? Math.min(rawTurn, 9999) : 1;
+  const workflow = sanitizeWorkflowAttribution(item);
   const run = {
     id: item.id,
+    // 运行种类（C-02）：试运行与正式运行隔离；旧记录缺字段按正式 `run`。
+    kind: sanitizeRunKind(item.kind),
+    // 工作流溯源（C-03）：旧运行没有这些字段时投影为空/未知。
+    workflowId: workflow.workflowId,
+    workflowName: workflow.workflowName,
+    workflowVersion: workflow.workflowVersion,
+    workflowFingerprint: workflow.workflowFingerprint,
+    workflow: workflow.workflow,
+    workflowSnapshot: workflow.workflowSnapshot,
+    userDecision: sanitizeUserDecision(item.userDecision),
     // 同一话题的多轮对话：旧记录没有这两个字段时，它就是话题的第 1 轮。
     threadId:
       typeof item.threadId === 'string' &&

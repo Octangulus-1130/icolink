@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import {
   MCP_ACTIONS,
+  MCP_WORKFLOW_ACTIONS,
   McpAuditLog,
   checkRunAccess,
   checkToolPermission,
@@ -15,6 +16,9 @@ import {
   sanitizeMcpClient,
   sanitizeMcpClients,
   scopeAllows,
+  workflowActionAllowed,
+  workflowAllowed,
+  workflowProjectAllowed,
 } from '../src/mcp-permissions.js';
 import { ConfigStore } from '../src/config.js';
 
@@ -340,6 +344,267 @@ test('A-402 动作词表与范围判断：每个动作都在枚举里，通配�
   assert.equal(scopeAllows([], 'anything'), false);
   assert.equal(scopeAllows(['a'], 'a'), true);
   assert.equal(scopeAllows(['a'], 'b'), false);
+});
+
+test('D-02 工作流权限：默认与旧配置都拒绝，白名单精确匹配且防通配/原型绕过', () => {
+  const builtin = defaultMcpClient();
+  assert.deepEqual(builtin.actions, {
+    read: true,
+    dispatch: false,
+    cancel: false,
+    budget: false,
+  });
+  assert.equal(builtin.workflows.read, false);
+  assert.equal(builtin.workflows.run, false);
+  assert.deepEqual(builtin.workflows.allowedIds, []);
+
+  const legacy = sanitizeMcpClient({
+    id: 'legacy',
+    allow: { harnesses: '*', projects: '*', modes: '*' },
+    actions: { read: true, dispatch: true },
+  });
+  assert.equal(legacy.actions.dispatch, true);
+  assert.deepEqual(legacy.workflows, {
+    read: false,
+    run: false,
+    allowedIds: [],
+    projects: null,
+    requireConfirm: false,
+  });
+
+  const configured = sanitizeMcpClient({
+    id: 'wf',
+    allow: { harnesses: ['a'], projects: ['prj_abcdefgh'], modes: ['lead'] },
+    actions: { read: true, 'workflow:read': true },
+    workflows: {
+      read: true,
+      run: true,
+      allowedIds: ['wf_aaaaaaaa', 'wf_bbbbbbbb', 'wf_aaaaaaaa', '*', '__proto__', 'constructor'],
+      projects: ['prj_abcdefgh'],
+      requireConfirm: true,
+    },
+  });
+  assert.equal(configured.workflows.read, true);
+  assert.equal(configured.workflows.run, true);
+  assert.deepEqual(configured.workflows.allowedIds, ['wf_aaaaaaaa', 'wf_bbbbbbbb']);
+  assert.deepEqual(configured.workflows.projects, ['prj_abcdefgh']);
+  assert.equal(configured.workflows.requireConfirm, true);
+
+  // 旧写法 actions['workflow:read'] 也能识别，但不会改变旧动作对象的形状。
+  assert.equal(configured.actions['workflow:read'], undefined);
+  assert.equal(sanitizeMcpClient({ id: 'alias', actions: { 'workflow:run': true } }).workflows.run, true);
+
+  assert.equal(workflowAllowed(configured, 'wf_aaaaaaaa'), true);
+  assert.equal(workflowAllowed(configured, 'wf_cccccccc'), false);
+  assert.equal(workflowAllowed(configured, '__proto__'), false);
+  assert.equal(workflowAllowed(configured, 'wf_*'), false);
+  assert.equal(workflowAllowed({ workflows: { allowedIds: '*' } }, 'wf_aaaaaaaa'), false);
+  assert.equal(workflowAllowed({ workflows: { allowedIds: ['*'] } }, 'wf_aaaaaaaa'), false);
+  assert.equal(workflowAllowed({ workflows: { allowedIds: { wf_aaaaaaaa: true } } }, 'wf_aaaaaaaa'), false);
+  assert.equal(workflowAllowed(configured, 'constructor'), false);
+
+  const client = {
+    ...configured,
+    requireConfirm: false,
+    workflows: { ...configured.workflows, requireConfirm: false },
+  };
+  assert.equal(checkToolPermission(client, 'icolink_workflows_list', {}).ok, true);
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_preview', { workflowId: 'wf_aaaaaaaa' }).ok,
+    true,
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_preview', { workflowId: 'wf_cccccccc' }).code,
+    'workflow_forbidden',
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_run', {
+      workflowId: 'wf_aaaaaaaa',
+      projectId: 'prj_abcdefgh',
+    }).ok,
+    true,
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_run', {
+      workflowId: 'wf_cccccccc',
+      projectId: 'prj_abcdefgh',
+    }).code,
+    'workflow_forbidden',
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_run', {
+      workflowId: '__proto__',
+      projectId: 'prj_abcdefgh',
+    }).code,
+    'workflow_id_invalid',
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_run', {
+      workflowId: 'wf_aaaaaaaa',
+      projectId: 'prj_zzzzzzzz',
+    }).code,
+    'project_forbidden',
+  );
+  assert.equal(
+    checkToolPermission(client, 'icolink_workflow_run', { workflowId: 'wf_aaaaaaaa' }).code,
+    'project_forbidden',
+    '项目白名单只给了 prj_abcdefgh 时不能运行无项目工作流',
+  );
+
+  const readOnly = profile({ actions: { read: true, dispatch: false, cancel: false, budget: false } });
+  assert.equal(
+    checkToolPermission(readOnly, 'icolink_workflow_run', { workflowId: 'wf_aaaaaaaa' }).code,
+    'action_forbidden',
+  );
+  assert.equal(checkToolPermission(readOnly, 'icolink_workflows_list', {}).code, 'action_forbidden');
+
+  const needConfirm = profile({
+    requireConfirm: true,
+    workflows: { read: true, run: true, allowedIds: ['wf_aaaaaaaa'], requireConfirm: true },
+  });
+  assert.equal(
+    checkToolPermission(needConfirm, 'icolink_workflow_run', { workflowId: 'wf_aaaaaaaa' }).code,
+    'confirm_required',
+  );
+  assert.equal(
+    checkToolPermission(needConfirm, 'icolink_workflow_run', {
+      workflowId: 'wf_aaaaaaaa',
+      confirm: true,
+    }).ok,
+    true,
+  );
+  const onlyWorkflowConfirm = profile({
+    requireConfirm: false,
+    workflows: { read: true, run: true, allowedIds: ['wf_aaaaaaaa'], requireConfirm: true },
+  });
+  assert.equal(
+    checkToolPermission(onlyWorkflowConfirm, 'icolink_workflow_run', { workflowId: 'wf_aaaaaaaa' }).code,
+    'confirm_required',
+  );
+
+  assert.deepEqual([...MCP_WORKFLOW_ACTIONS], ['workflow:read', 'workflow:run']);
+  assert.equal(workflowActionAllowed(client, 'workflow:read'), true);
+  assert.equal(workflowActionAllowed({ actions: { 'workflow:run': true } }, 'workflow:run'), true);
+  assert.equal(workflowProjectAllowed(client, 'prj_abcdefgh'), true);
+  assert.equal(workflowProjectAllowed({ allow: { projects: '*' }, workflows: {} }, 'prj_abcdefgh'), true);
+});
+
+test('D-02 复审：workflows.projects 只能收窄 allow.projects（取交集），且运行级读取/取消一致', () => {
+  const narrowed = {
+    id: 'work',
+    allow: { projects: ['prj_aaaaaaaa', 'prj_bbbbbbbb'] },
+    workflows: { projects: ['prj_aaaaaaaa'] },
+  };
+  assert.equal(workflowProjectAllowed(narrowed, 'prj_aaaaaaaa'), true);
+  assert.equal(
+    workflowProjectAllowed(narrowed, 'prj_bbbbbbbb'),
+    false,
+    '不能访问允许项目之外被工作流再列入的项目',
+  );
+  assert.equal(workflowProjectAllowed(narrowed, ''), false);
+  assert.equal(
+    checkRunAccess(narrowed, { projectId: 'prj_aaaaaaaa' }).ok,
+    true,
+    '能启动的项目必须也能读取/取消',
+  );
+  assert.equal(checkRunAccess(narrowed, { projectId: 'prj_bbbbbbbb' }).code, 'project_forbidden');
+  assert.equal(checkRunAccess(narrowed, { projectId: '' }).code, 'project_forbidden');
+
+  // workflows.projects 不能扩大 allow.projects：交集为空时两个项目都拒绝。
+  const cannotExpand = sanitizeMcpClient({
+    id: 'expand',
+    allow: { harnesses: ['a'], projects: ['prj_aaaaaaaa'], modes: ['lead'] },
+    workflows: {
+      read: true,
+      run: true,
+      allowedIds: ['wf_aaaaaaaa'],
+      projects: ['prj_bbbbbbbb'],
+    },
+  });
+  assert.equal(workflowProjectAllowed(cannotExpand, 'prj_aaaaaaaa'), false);
+  assert.equal(workflowProjectAllowed(cannotExpand, 'prj_bbbbbbbb'), false);
+  assert.equal(
+    checkToolPermission(cannotExpand, 'icolink_workflow_run', {
+      workflowId: 'wf_aaaaaaaa',
+      projectId: 'prj_bbbbbbbb',
+    }).code,
+    'project_forbidden',
+  );
+  assert.equal(
+    checkToolPermission(cannotExpand, 'icolink_workflow_run', {
+      workflowId: 'wf_aaaaaaaa',
+      projectId: 'prj_aaaaaaaa',
+    }).code,
+    'project_forbidden',
+  );
+
+  const wildcard = {
+    id: 'wild',
+    allow: { projects: ['prj_aaaaaaaa'] },
+    workflows: { projects: '*' },
+  };
+  assert.equal(workflowProjectAllowed(wildcard, 'prj_aaaaaaaa'), true);
+  assert.equal(workflowProjectAllowed(wildcard, 'prj_bbbbbbbb'), false, '* 也不能越过 allow.projects');
+
+  const malformed = {
+    id: 'bad',
+    allow: { projects: '*' },
+    workflows: { projects: 'prj_aaaaaaaa' },
+  };
+  assert.equal(workflowProjectAllowed(malformed, 'prj_aaaaaaaa'), false, '格式异常 fail-closed');
+});
+
+test('D-02 配置校验与迁移：旧 mcp-clients.json 缺 workflows 字段默认拒绝，新字段可持久化', (t) => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'config.json');
+  const clientsFile = path.join(dir, 'mcp-clients.json');
+  fs.writeFileSync(
+    clientsFile,
+    JSON.stringify({
+      version: 1,
+      clients: [
+        {
+          id: 'old',
+          name: 'Old',
+          allow: { harnesses: ['claude'], projects: [], modes: ['lead'] },
+          actions: { read: true, dispatch: true, cancel: false, budget: false },
+          limits: { maxActiveRuns: 2, maxDispatchesPerMinute: 10 },
+          requireConfirm: true,
+        },
+      ],
+    }),
+  );
+  const config = new ConfigStore(file);
+  assert.equal(config.mcpClients.length, 1);
+  const old = config.mcpClients[0];
+  assert.equal(old.actions.dispatch, true, '旧动作保持兼容');
+  assert.deepEqual(old.workflows, {
+    read: false,
+    run: false,
+    allowedIds: [],
+    projects: null,
+    requireConfirm: false,
+  });
+  assert.equal(
+    checkToolPermission(old, 'icolink_workflow_run', { workflowId: 'wf_aaaaaaaa' }).code,
+    'action_forbidden',
+  );
+
+  const saved = config.upsertMcpClient({
+    ...old,
+    workflows: {
+      read: true,
+      run: true,
+      allowedIds: ['wf_aaaaaaaa'],
+      projects: 'prj_abcdefgh',
+      requireConfirm: true,
+    },
+  });
+  assert.equal(saved.client.workflows.read, true);
+  assert.deepEqual(saved.client.workflows.allowedIds, ['wf_aaaaaaaa']);
+  const data = JSON.parse(fs.readFileSync(clientsFile, 'utf8'));
+  assert.deepEqual(data.clients[0].workflows.allowedIds, ['wf_aaaaaaaa']);
+  assert.equal(new ConfigStore(file).mcpClients[0].workflows.requireConfirm, true);
 });
 
 test('A-402 审计旧格式迁移：读入整份 JSON 后追加，不破坏已有条目', (t) => {

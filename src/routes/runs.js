@@ -14,11 +14,12 @@ import { HttpError, SECURITY_HEADERS, authorizeCwd } from '../security.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
-import { readSanitizedRun } from '../store/sanitizers.js';
+import { readSanitizedRun, sanitizeUserDecision } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
 import { threadAnswer } from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
+import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 
 const RATE_WINDOW_MS = 60_000;
@@ -29,7 +30,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -445,16 +446,60 @@ async function postKnowledge(req, res, { core, runId }) {
 }
 
 /**
+ * 记录用户对运行结果的确认：accepted（接受）/ modified（修改后采用）/
+ * rejected（拒绝）。统计按工作流与版本汇总这三种结果；没有记录就是未知，
+ * 而不是默认「接受」。
+ */
+async function postDecision(req, res, { core, runId }) {
+  const body = await readJsonBody(req);
+  const asked = body?.decision ?? body?.result ?? body?.action;
+  if (typeof asked !== 'string') {
+    throw new HttpError(400, 'decision 只能是 accepted、modified 或 rejected', 'decision_invalid');
+  }
+  const decision = sanitizeUserDecision({
+    decision: asked,
+    at: new Date().toISOString(),
+    note: typeof body?.note === 'string' ? body.note : '',
+  });
+  if (!decision) {
+    throw new HttpError(400, 'decision 只能是 accepted、modified 或 rejected', 'decision_invalid');
+  }
+  const existing =
+    core.store.get(runId) ||
+    (typeof core.store.ensureRun === 'function' ? core.store.ensureRun(runId) : null) ||
+    readSanitizedRun(core.store, runId);
+  if (!existing) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const updated = core.store.updateRun(runId, { userDecision: decision });
+  if (!updated) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  sendJson(res, 200, { run: publicRun(updated) });
+  return true;
+}
+
+/**
  * 把一次运行的任务图保存成模板（A-403 第 1 条）。
  * 读原始记录而不是 publicRun：publicRun 会把任务描述截到 200 字，
  * 保存下来的模板会丢掉真正的指令内容。
  */
-function workflowDraft(run, runId, body, graph) {
+function workflowDraft(raw, run, runId, body, graph) {
+  const snapshot =
+    raw.workflowSnapshot && typeof raw.workflowSnapshot === 'object' ? raw.workflowSnapshot : null;
   return {
     name: typeof body?.name === 'string' && body.name.trim() ? body.name : `运行 ${runId} 的流程`,
     // 空字符串是「用户清空了描述」，不能回落到指令首段。
     description:
       typeof body?.description === 'string' ? body.description : String(run.prompt || '').slice(0, 200),
+    // 从工作流模板跑出来的运行存回模板时保留元数据；普通运行没有快照则用默认。
+    ...(snapshot
+      ? {
+          domain: snapshot.domain,
+          requiredCapabilities: snapshot.requiredCapabilities,
+          expectedDeliverables: snapshot.expectedDeliverables,
+          acceptanceCriteria: snapshot.acceptanceCriteria,
+          riskLevel: snapshot.riskLevel,
+          recommendedHarnesses: snapshot.recommendedHarnesses,
+          reviewPolicy: snapshot.reviewPolicy,
+        }
+      : {}),
     params: body?.params,
     defaults: {
       harnesses: run.harnessIds,
@@ -486,7 +531,7 @@ async function postWorkflow(req, res, { core, runId }) {
   if (!graph || !Array.isArray(graph.tasks) || !graph.tasks.length) {
     throw new HttpError(400, '这次运行没有任务图，无法保存为模板', 'run_without_graph');
   }
-  const result = core.workflows.create(workflowDraft(run, runId, body, graph), {
+  const result = core.workflows.create(workflowDraft(raw, run, runId, body, graph), {
     harnessIds: knownHarnessIds(core),
   });
   if (!result.ok) throw new HttpError(400, result.error, result.code);
@@ -571,6 +616,8 @@ function getRun(req, res, { core, runId }) {
     // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
     // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
     queue: core.orchestrator.queueStats(),
+    // 真实 Harness 试运行（C-02）：附带预期交付物与实际产物的对比。
+    ...(pub.kind === 'trial' ? { deliverables: compareRunDeliverables(run) } : {}),
   });
   return true;
 }
@@ -635,6 +682,8 @@ const RUN_ACTIONS = {
   '/budget': { POST: postBudget },
   '/knowledge': { GET: getKnowledge, POST: postKnowledge },
   '/workflow': { POST: postWorkflow },
+  '/decision': { POST: postDecision },
+  '/confirmation': { POST: postDecision },
   '/resume-plan': { GET: getResumePlan },
   '/artifacts': { GET: getArtifacts },
   '/board': { GET: getBoard },

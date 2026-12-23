@@ -25,6 +25,8 @@ export function createEditorState() {
     saving: false,
     runPending: false,
     previewPending: false,
+    testPending: false,
+    trialPending: false,
     // 删除模板 / 从示例创建也是用户可连点的写操作（A-09）。
     deletingTemplate: false,
     exampleCreating: false,

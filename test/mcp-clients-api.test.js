@@ -143,3 +143,54 @@ test('C02 MCP 客户端：DELETE 删除并写审计；default 不能覆盖也不
   assert.equal(changes.length, 1);
   assert.equal(changes[0].detail.client, 'readonly');
 });
+
+test('D-02 MCP 客户端 API：工作流权限可保存/读取，缺字段默认拒绝，审计记录摘要', async (t) => {
+  const ctx = await boot(t);
+  const initial = await request(ctx, '/api/mcp-clients');
+  const initialData = await initial.json();
+  assert.equal(initialData.default.workflows.read, false);
+  assert.equal(initialData.default.workflows.run, false);
+  assert.deepEqual(initialData.default.workflows.allowedIds, []);
+
+  const created = await request(ctx, '/api/mcp-clients', {
+    method: 'POST',
+    body: JSON.stringify({
+      id: 'wfwork',
+      allow: { harnesses: '*', projects: '*', modes: ['lead'] },
+      actions: { read: true },
+      workflows: {
+        read: true,
+        run: true,
+        allowedIds: ['wf_aaaaaaaa', 'wf_bbbbbbbb'],
+        projects: ['prj_aaaaaaaa', 'prj_bbbbbbbb'],
+        requireConfirm: true,
+      },
+    }),
+  });
+  assert.equal(created.status, 201, await created.clone().text());
+  const body = await created.json();
+  assert.equal(body.client.workflows.read, true);
+  assert.equal(body.client.workflows.run, true);
+  assert.deepEqual(body.client.workflows.allowedIds, ['wf_aaaaaaaa', 'wf_bbbbbbbb']);
+  assert.deepEqual(body.client.workflows.projects, ['prj_aaaaaaaa', 'prj_bbbbbbbb']);
+  assert.equal(body.client.workflows.requireConfirm, true);
+
+  const changes = readAudit(ctx.auditDir).filter((item) => item.reason === 'mcp.client.create');
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].detail.workflowRead, true);
+  assert.equal(changes[0].detail.workflowRun, true);
+  assert.equal(changes[0].detail.workflowIds, 2);
+  assert.equal(changes[0].detail.workflowProjects, '2');
+  assert.equal(changes[0].detail.workflowConfirm, true);
+
+  // 旧形状 POST（缺 workflows）保存后仍是默认拒绝。
+  const legacy = await request(ctx, '/api/mcp-clients', {
+    method: 'POST',
+    body: JSON.stringify({ id: 'legacyapi', actions: { read: true } }),
+  });
+  assert.equal(legacy.status, 201);
+  const legacyBody = await legacy.json();
+  assert.equal(legacyBody.client.workflows.read, false);
+  assert.equal(legacyBody.client.workflows.run, false);
+  assert.deepEqual(legacyBody.client.workflows.allowedIds, []);
+});

@@ -91,8 +91,8 @@ export const QUERY_TOOLS = {
     }
   },
   icolink_board_read: (ctx) => {
-    if (!core.board) return done('共享黑板未启用。', true, 'board_disabled');
     const { args, core, done, scoped, formatBoard, setRun } = ctx;
+    if (!core.board) return done('共享黑板未启用。', true, 'board_disabled');
     const resolved = scoped({ runId: args.runId, projectId: args.projectId, latest: true });
     if (resolved.error) return done(resolved.error, true, 'scope');
     setRun(resolved.run);

@@ -696,6 +696,15 @@ export class RecoveryManager {
     const done = [];
     for (const entry of this.scan()
       .filter((item) => item.action === 'auto')
+      .filter((item) => {
+        // 自动恢复不能无人值守地重跑 trial（消耗真实 Harness/写工作区）；
+        // 用户仍可在恢复列表里手动确认。旧记录无 kind 时按正式 run 处理。
+        try {
+          return this.#runOf(item.runId)?.kind !== 'trial';
+        } catch {
+          return true;
+        }
+      })
       .slice(0, limit)) {
       try {
         const result = await this.recover(entry.runId, { reason: '进程异常退出后自动恢复' });

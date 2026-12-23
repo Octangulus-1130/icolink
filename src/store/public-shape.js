@@ -264,6 +264,9 @@ export function publicRun(run) {
   if (!run) return null;
   return {
     id: cleanText(run.id, 60),
+    // 运行种类（C-02）：`trial` 为真实 Harness 试运行，不进正式统计。
+    kind: run.kind === 'trial' ? 'trial' : 'run',
+    trial: run.kind === 'trial',
     // 同一话题的多轮对话：threadId 串起每一轮，turn 从 1 递增，continuedFrom
     // 指回上一轮。旧快照 / 摘要没有这两个字段时按「独立话题的第 1 轮」投影。
     threadId:
@@ -273,6 +276,17 @@ export function publicRun(run) {
       typeof run.continuedFrom === 'string' && run.continuedFrom ? cleanText(run.continuedFrom, 40) : null,
     prompt: cleanText(run.prompt, 20000),
     projectId: cleanText(run.projectId, 40),
+    // 工作流溯源（C-03）：普通运行 / 旧记录为空串与 null，不伪装成某个模板。
+    workflowId: cleanText(run.workflowId, 40),
+    workflowName: cleanText(run.workflowName, 60),
+    workflowVersion:
+      Number.isInteger(Number(run.workflowVersion)) && Number(run.workflowVersion) > 0
+        ? Number(run.workflowVersion)
+        : null,
+    workflowFingerprint: cleanText(run.workflowFingerprint, 64),
+    workflow: run.workflow ? redactDeep(run.workflow) : null,
+    workflowSnapshot: run.workflowSnapshot ? redactDeep(run.workflowSnapshot) : null,
+    userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
     title: cleanText(summarizeTitle(run.prompt), 200),

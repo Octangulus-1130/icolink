@@ -101,6 +101,17 @@ test('MCP 协议：initialize 之前调用工具被拒绝', async (t) => {
   assert.equal(reply.id, 1);
   assert.equal(reply.result.isError, true);
   assert.match(reply.result.content[0].text, /initialize/);
+
+  s.send({
+    jsonrpc: '2.0',
+    id: 100,
+    method: 'tools/call',
+    params: { name: 'icolink_workflow_run', arguments: { workflowId: 'wf_aaaaaaaa' } },
+  });
+  const wfReply = await s.next();
+  assert.equal(wfReply.id, 100);
+  assert.equal(wfReply.result.isError, true);
+  assert.match(wfReply.result.content[0].text, /initialize/);
 });
 
 test('MCP 协议：握手后能列工具，serverInfo 带版本', async (t) => {
@@ -115,7 +126,16 @@ test('MCP 协议：握手后能列工具，serverInfo 带版本', async (t) => {
   s.send({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   const list = await s.next();
   assert.ok(Array.isArray(list.result.tools));
-  assert.ok(list.result.tools.length > 0);
+  assert.ok(list.result.tools.length >= 11);
+  const names = new Set(list.result.tools.map((tool) => tool.name));
+  for (const name of ['icolink_workflows_list', 'icolink_workflow_preview', 'icolink_workflow_run']) {
+    assert.ok(names.has(name), `缺少工具 ${name}`);
+  }
+  const runTool = list.result.tools.find((tool) => tool.name === 'icolink_workflow_run');
+  assert.deepEqual(runTool.inputSchema.required, ['workflowId']);
+  assert.equal(runTool.inputSchema.additionalProperties, false);
+  assert.ok(runTool.inputSchema.properties.confirm);
+  assert.ok(runTool.inputSchema.properties.idempotencyKey);
 });
 
 test('MCP 协议：非法 JSON 被丢弃，后续请求仍然可用', async (t) => {
@@ -183,6 +203,42 @@ test('B08 MCP 协议：同长度、同 mtime 的权限收紧仍会刷新', async
   const reply = await s.next();
   assert.equal(reply.id, 11);
   assert.equal(reply.result.isError, true, '权限已被收紧为 read:false，调用必须被拒绝');
+});
+
+test('D-02/D-04 MCP 协议：运行中撤销工作流运行权限，下一次调用立即被拒绝', async (t) => {
+  const dir = tempDir(t);
+  const mcpFile = path.join(dir, 'mcp.json');
+  const profile = {
+    id: 'probe',
+    name: 'Probe',
+    allow: { harnesses: '*', projects: '*', modes: '*' },
+    actions: { read: true },
+    workflows: { read: true, run: true, allowedIds: ['wf_aaaaaaaa'], requireConfirm: false },
+    requireConfirm: false,
+  };
+  const revoked = {
+    ...profile,
+    workflows: { ...profile.workflows, run: false },
+  };
+  fs.writeFileSync(mcpFile, JSON.stringify({ clients: [profile] }));
+  const s = boot(t, { clientId: 'probe', clients: [profile], mcpFile });
+  s.send({ jsonrpc: '2.0', id: 20, method: 'initialize', params: {} });
+  assert.equal((await s.next()).id, 20);
+
+  fs.writeFileSync(mcpFile, JSON.stringify({ clients: [revoked] }));
+  s.send({
+    jsonrpc: '2.0',
+    id: 21,
+    method: 'tools/call',
+    params: {
+      name: 'icolink_workflow_run',
+      arguments: { workflowId: 'wf_aaaaaaaa', params: {} },
+    },
+  });
+  const reply = await s.next();
+  assert.equal(reply.id, 21);
+  assert.equal(reply.result.isError, true);
+  assert.match(reply.result.content[0].text, /workflow:run/);
 });
 
 test('MCP 协议：未知方法返回 -32601', async (t) => {

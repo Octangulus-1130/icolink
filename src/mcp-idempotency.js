@@ -87,6 +87,63 @@ export function fingerprintDispatch(args = {}) {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
+function canonicalParams(value, depth = 0) {
+  if (depth > 6) return '[deep]';
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (typeof value === 'string') return value.slice(0, 4000);
+  if (Array.isArray(value)) {
+    return value.slice(0, 100).map((item) => canonicalParams(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    const keys = Object.keys(value).sort();
+    for (const key of keys.slice(0, 100)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      Object.defineProperty(out, key, {
+        value: canonicalParams(value[key], depth + 1),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * 工作流运行指纹：覆盖 workflowId、模板版本、参数、项目、cwd、执行者、模式与
+ * 预算，避免同一个幂等键被拿来运行另一个版本或另一组参数的工作流。
+ * 参数对象按键名排序，语义相同的参数不会因为键顺序不同被判成冲突。
+ */
+export function fingerprintWorkflow(args = {}) {
+  const harnesses = Array.isArray(args.harnessIds)
+    ? args.harnessIds
+    : Array.isArray(args.harnesses)
+      ? args.harnesses
+      : [];
+  const normalizedHarnesses = harnesses
+    .filter((item) => typeof item === 'string')
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 32);
+  const payload = {
+    kind: 'workflow',
+    workflowId: typeof args.workflowId === 'string' ? args.workflowId.trim() : '',
+    version: Number(args.version ?? args.templateVersion) || 0,
+    params: canonicalParams(args.params && typeof args.params === 'object' ? args.params : null),
+    projectId: typeof args.projectId === 'string' ? args.projectId.trim() : '',
+    cwd: typeof args.cwd === 'string' ? args.cwd.trim() : '',
+    harnessIds: normalizedHarnesses,
+    mode: typeof args.mode === 'string' ? args.mode.trim() : '',
+    budget: canonicalParams(args.budget && typeof args.budget === 'object' ? args.budget : null),
+    timeoutMs: Number(args.timeoutMs) || 0,
+    rounds: Number(args.rounds) || 0,
+    synthesize: args.synthesize !== false,
+  };
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
 export class IdempotencyStore {
   constructor(
     file,

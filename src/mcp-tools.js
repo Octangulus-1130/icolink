@@ -15,6 +15,8 @@ import {
 import { fingerprintDispatch, idempotencyKeyValid } from './mcp-idempotency.js';
 import { MAX_EVENT_PAGE, QUERY_TOOLS } from './mcp-tools/queries.js';
 import { dispatchTool } from './mcp-tools/dispatch.js';
+import { WORKFLOW_TOOLS, recordWorkflowAudit } from './mcp-tools/workflows.js';
+import { formatWorkspace } from './workspace.js';
 
 /**
  * MCP 工具的定义与执行（A-401 / A-402）。
@@ -190,6 +192,77 @@ export const TOOLS = [
         runId: { type: 'string', description: '运行 id；省略时取最近一次运行' },
         projectId: { type: 'string', description: '项目 id；给了就只在该项目内查找' },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_workflows_list',
+    description:
+      '列出当前 MCP 客户端被授权访问的工作流模板摘要（名称、参数数量、任务数、默认执行者）。只返回白名单与权限允许的模板，不会泄露未授权工作流的存在或内容；需要 workflow:read 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', description: '项目 id；给了就核对该客户端是否允许访问该项目' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_workflow_preview',
+    description:
+      '只读预演一个已保存且已授权的工作流：按参数展开子工作流，返回节点任务、执行者、模式、依赖、预算与校验错误。不会启动任何 Harness、不写盘、不产生运行；需要 workflow:read 权限且工作流在允许白名单内。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string', description: '工作流模板 id（wf_ 开头）' },
+        params: { type: 'object', description: '模板参数对象' },
+        projectId: { type: 'string', description: '项目 id；给了就按该项目范围校验' },
+        cwd: { type: 'string', description: '工作目录，必须在允许的根目录内' },
+        budget: {
+          type: 'object',
+          description: '预演预算（只做上限夹紧，不会超过全局预算设置）',
+        },
+      },
+      required: ['workflowId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_workflow_run',
+    description:
+      '按已保存且授权的工作流与参数启动一次运行，复用正常工作流入口并立即返回 runId；之后用 icolink_get_run 查状态、icolink_get_events 读增量事件、icolink_cancel 取消。这是高权限入口：会在本机启动 CLI 并访问工作目录；需要 workflow:run 权限、工作流在允许白名单内，并受项目/工作区/Harness/预算/配额/幂等与审计约束。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string', description: '工作流模板 id（wf_ 开头）' },
+        params: { type: 'object', description: '模板参数对象' },
+        projectId: { type: 'string', description: '项目 id；给了就只在该项目的文件范围内运行' },
+        cwd: { type: 'string', description: '工作目录，必须位于允许的根目录内' },
+        budget: {
+          type: 'object',
+          description: '本次运行的预算；外部 Agent 提供的预算只能更严格，不能提高全局预算上限',
+        },
+        idempotencyKey: {
+          type: 'string',
+          description:
+            '幂等键：同一个键 + 同一工作流版本/参数只创建一个运行并返回原 runId；8–128 个字符，允许字母数字与 _ : . -',
+        },
+        confirm: {
+          type: 'boolean',
+          description: '权限配置打开 requireConfirm 或工作流要求确认时，必须显式传 true',
+        },
+        wait: {
+          type: 'boolean',
+          description: 'true 时阻塞到运行结束再返回；默认 false，立即返回 runId',
+        },
+        timeoutSec: {
+          type: 'integer',
+          minimum: 10,
+          maximum: 3600,
+          description: '等待超时秒数（仅 wait:true 时生效）',
+        },
+      },
+      required: ['workflowId'],
       additionalProperties: false,
     },
   },
@@ -526,7 +599,7 @@ export async function runTool(core, name, args, ctx = {}) {
   let projectId = typeof args?.projectId === 'string' ? args.projectId.trim() : '';
 
   const done = (text, isError = false, code = '') => {
-    ctx.audit?.recordCall?.({
+    const auditFailure = recordWorkflowAudit(ctx, {
       clientId: profile.id,
       tool: toolName,
       action,
@@ -534,7 +607,31 @@ export async function runTool(core, name, args, ctx = {}) {
       projectId,
       ok: !isError,
       code: isError ? code || 'error' : code || 'ok',
+      note:
+        toolName === 'icolink_workflow_run' &&
+        typeof args?.workflowId === 'string' &&
+        /^wf_[a-z0-9]{8,16}$/.test(args.workflowId.trim())
+          ? `workflow:${args.workflowId.trim()}`
+          : '',
     });
+    // 工作流数据读取/预演在审计写不进去时不静默返回：先保证记录落盘，
+    // 运行入口则在启动前已经做过同样的 fail-closed 检查。
+    if (
+      auditFailure &&
+      !isError &&
+      toolName !== 'icolink_workflow_run' &&
+      Object.hasOwn(WORKFLOW_TOOLS, toolName)
+    ) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `审计记录失败，已拒绝返回工作流数据：${redactBoundedText(auditFailure, 200)}`,
+          },
+        ],
+        isError: true,
+      };
+    }
     return isError
       ? { content: [{ type: 'text', text: String(text) }], isError: true }
       : { content: [{ type: 'text', text: String(text) }] };
@@ -567,6 +664,7 @@ export async function runTool(core, name, args, ctx = {}) {
       scoped,
       formatRun,
       formatBoard,
+      formatWorkspace,
       clampLimits,
       setRun: (run) => {
         runId = run.id;
@@ -596,6 +694,26 @@ export async function runTool(core, name, args, ctx = {}) {
       fingerprintDispatch,
       checkQuota,
       waitForRun,
+    });
+  }
+
+  if (Object.hasOwn(WORKFLOW_TOOLS, name)) {
+    return WORKFLOW_TOOLS[name]({
+      ...ctx,
+      args,
+      core,
+      profile,
+      done,
+      setRun: (run) => {
+        runId = run.id;
+        projectId = run.projectId || projectId;
+      },
+      setProject: (id) => {
+        projectId = id;
+      },
+      formatRun,
+      waitForRun,
+      checkQuota,
     });
   }
 

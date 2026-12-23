@@ -3,6 +3,20 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布
+
+- 工作流批次 C 增强（C-01 / C-02 / C-03 / C-04 / C-05）：
+  - **C-01 模板元数据**：工作流模板新增可选 `domain`、`requiredCapabilities`、`expectedDeliverables`、`acceptanceCriteria`、`riskLevel`、`recommendedHarnesses`、`reviewPolicy`（连同已有 `description`），保存前校验/归一化并限长限量，旧模板自动补默认；编辑器面板可编辑，复制/导入导出/预演往返保留。
+  - **C-02 测试模式**：新增确定性模拟测试（`POST /api/workflows/:id/test`、`icolink workflows test <id>`、工作流「测试」按钮）——不启动真实模型/Harness、不写运行记录/统计，覆盖依赖、条件分支、汇合策略、参数替换、文件输入输出、交付物对比与可复现失败/超时/错误/复核路径；新增真实 Harness 试运行（`POST /api/workflows/:id/trial`、`/run` 的 `trial: true`、`icolink workflows trial <id>`、工作流「试运行」按钮），复用既有权限/项目/预算/并发/安全边界，结果标记 `run.kind='trial'`，默认从正式列表隔离且不计入正式统计（`stats.trials`/`excludedTrials` 单独计数）；`GET /api/workflows/:id/trial/:runId` 与测试结果返回预期/实际交付物满足与缺失对比。
+  - **C-03 运行溯源与统计**：从模板启动的运行持久化 `workflowId`/`workflowName`/`workflowVersion`/`workflowFingerprint`/`workflowSnapshot`，恢复/续跑/重跑/接管/分支/多轮追问继承归属；统计按工作流与版本分组（成功率、完成时间、任务完成率、平均修订次数、重试、未复核、Token/费用仅在有回报时记录、用户确认接受/修改/拒绝、样本不足提示、旧运行归未归属），新增 `POST /api/runs/:id/decision`（及 `/confirmation`）记录用户确认。
+  - **C-04 版本历史与对比**：`WorkflowStore` 保留有界版本快照历史（每模板最近 20 版，旧文件加载回填、写盘失败回滚），新增 `GET /api/workflows/:id/history`（`/versions`）与 `/compare`（`/diff`）对比节点、依赖、复核策略、参数/整体目标、预算、执行者与元数据，并按版本分别汇总已有运行；前端模板面板新增版本历史与对比入口。
+  - **C-05 示例**：新增「多视角独立分析」「反方审查与修正」「研究证据核查」三份带参数/验收标准/复核策略的高价值示例（保留旧示例并补齐元数据），全部通过 schema 校验、渲染与预演测试。
+- MCP 工作流开放调用与工作流级权限（批次 D）：
+  - 新增 `icolink_workflows_list` / `icolink_workflow_preview` / `icolink_workflow_run` 三个工具；预演与运行复用 `workflows/launch.js` 的 `prepareWorkflowRun` / `previewWorkflowRun`，预演不启动 Harness、不写盘，运行返回 runId 并沿用 `icolink_get_run` / `icolink_get_events`。
+  - MCP 客户端权限新增 `workflow:read` / `workflow:run`、工作流 ID 精确白名单、可选工作流项目范围与工作流运行确认；旧客户端配置缺这些字段时默认拒绝，内置 default 仍只读。`workflows.projects` 与 `allow.projects` 取交集（只能收窄、不能扩大），读取/取消运行与启动使用同一交集口径；CLI `mcp-clients`、`/api/mcp-clients` 审计与设置页（含工作流项目往返保存）同步支持。
+  - 工作流运行复用项目范围、工作区授权、Harness、预算上限夹紧、并发配额、人类确认与审计；幂等指纹覆盖 workflowId + 参数 + 模板版本 + 项目 + cwd + Harness/模式/预算；审计写入失败在启动前拒绝；工作流被删除/未授权/项目不匹配/参数错误均安全失败并给出明确错误码。
+  - 修复 MCP `icolink_workspace_read` 未传入 `formatWorkspace` 与 `icolink_board_read` 中 `core` 暂时性死区导致的运行时报错。
+
 ## 2.1.0
 
 2026-12-22

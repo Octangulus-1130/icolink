@@ -44,6 +44,16 @@ export function createMcpClientRoutes({ core }) {
               .filter(([, on]) => on === true)
               .map(([name]) => name)
               .join(','),
+            workflowRead: result.client.workflows?.read === true,
+            workflowRun: result.client.workflows?.run === true,
+            workflowIds: Array.isArray(result.client.workflows?.allowedIds)
+              ? result.client.workflows.allowedIds.length
+              : 0,
+            workflowProjects:
+              result.client.workflows?.projects == null
+                ? 'inherit'
+                : scopeSize(result.client.workflows.projects),
+            workflowConfirm: result.client.workflows?.requireConfirm === true,
             confirm: result.client.requireConfirm === true,
           },
         });

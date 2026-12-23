@@ -432,6 +432,19 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 - `GET /api/workflows/:id/export` 导出、`POST /api/workflows/import` 导入；
   导入时 id 冲突不覆盖，另起一个新 id
 - 上限 50 个模板；引用了不存在的 Harness、悬空依赖或空图会被拒绝保存
+- `GET /api/workflows/:id/history`（或 `/versions`）查看有界版本快照历史（每模板保留最近 20 版，含版本号、时间、指纹与内容快照）；旧模板文件加载时自动回填当前版本；历史运行保留启动当时的版本/指纹/快照，不随模板升级改变
+- `GET /api/workflows/:id/compare?from=1&to=2`（或 `/diff`）对比节点、依赖、模板/节点复核策略、参数与整体目标、预算、执行者与元数据，并按版本分别汇总已有运行；旧接口与导出格式保持兼容
+
+**模板元数据**
+
+模板可选带 `description`、`domain`、`requiredCapabilities`、`expectedDeliverables`、`acceptanceCriteria`、`riskLevel`（`low`/`medium`/`high`，默认 `medium`）、`recommendedHarnesses`、`reviewPolicy`（`required` / `independence` / `maxRevisions`）。保存前按类型/枚举/长度/数量与安全 token 校验并归一化，旧模板缺字段用默认补齐；编辑器设置面板可编辑，保存/复制/导入导出/预演都会保留这些字段。
+
+**模拟测试与真实试运行（C-02）**
+
+- **模拟测试**：`POST /api/workflows/:id/test`（或 `/simulate`）以及 `icolink workflows test <id>` 用确定性模拟执行器跑完整任务图：依赖、条件 `when`、汇合（`all` / `any` / `quorum`）、参数替换（缺省必填参数自动补固定测试输入，也支持显式参数）、文件输入/输出与预期交付物对比都能验证。可传 `outcomes`（`ok` / `fail` / `timeout` / `error` / `request_changes` / `reject` / `unreviewed`）或 `failTaskId` / `timeoutTaskId` / `errorTaskId`、`outputs`、`artifacts` 复现失败、超时、错误与复核路径。模拟**不启动任何真实模型/Harness、不写 Store、不创建 run、不写正式统计**，结果明确标记 `kind=simulation`、`realHarnessesUsed=false`、`verifiedRealModel=false`；只验证任务图，不代表真实模型能力。
+- **真实 Harness 试运行**：`POST /api/workflows/:id/trial`、`POST /api/workflows/:id/run` 带 `trial: true`，以及 `icolink workflows trial <id>` 复用正式启动的完整校验与安全边界（模板、Harness、项目范围、cwd、权限、预算夹紧、并发、沙箱），结果 `run.kind='trial'`（`publicRun` 同时带 `kind`/`trial`）。试运行默认不出现在正式运行列表，不计入 `/api/stats` 的正式总量、成功率与工作流统计（`stats.trials`/`excludedTrials` 单独计数）；不可当作正式运行。
+- **交付物对比**：`GET /api/workflows/:id/trial/:runId`（以及 `GET /api/runs/:id` 对 trial 运行返回 `deliverables`）按模板 `expectedDeliverables` + 节点 `expectedOutput` 对比实际产物，列出满足/缺失项；模拟测试结果同样附带 `deliverables`。
+- **界面**：工作流顶部新增「测试」「试运行」按钮，结果对话框显示节点状态、测试输入、产物与交付物对比（新静态文件 `public/workflows/test-panel.js`，已登记静态白名单并补英文文案）。
 
 **命令行**
 
@@ -439,6 +452,8 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 icolink workflows list
 icolink workflows save <runId> --name "修 bug 流程"
 icolink workflows run <id> --params '{"target":"登录模块"}'
+icolink workflows test <id> --params '{"target":"登录模块"}'
+icolink workflows trial <id> --params '{"target":"登录模块"}'
 icolink workflows export <id> --out flow.json
 icolink workflows import flow.json
 icolink recover list
@@ -446,7 +461,7 @@ icolink recover apply <runId> [--force]
 ```
 
 命令行不提供画布编辑：连线与节点配置在「工作流」面板里做；CLI 负责列出、
-导入导出、从运行保存与启动。
+导入导出、从运行保存与启动/模拟测试/试运行。
 
 ## 自动触发器
 
@@ -891,7 +906,7 @@ icolink audit prune --days 30                   # 默认只列出，--yes 才删
 
 ## MCP 集成
 
-`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露八个工具：
+`node bin/icolink.js mcp` 会以 stdio 方式启动 MCP server，暴露十一个工具：
 
 - `icolink_list_harnesses` — 列出可用 Harness 与状态（按客户端权限过滤）
 - `icolink_dispatch` — 提交任务，**立即返回 runId**（默认异步；`wait: true` 保留旧的阻塞行为）
@@ -901,6 +916,9 @@ icolink audit prune --days 30                   # 默认只列出，--yes 才删
 - `icolink_board_read` — 读共享黑板里某个参与者的产出（协作中互看用）
 - `icolink_workspace_read` — 读一次运行的共享工作空间快照（任务、文件元数据、成果、知识）；受项目与工作区权限约束，不返回文件正文
 - `icolink_decide_budget` — 对预算挂起的运行授权追加或停止
+- `icolink_workflows_list` — 列出当前客户端被授权访问的工作流（按 `workflow:read`、项目与工作流白名单过滤；未授权模板不泄露存在或内容）
+- `icolink_workflow_preview` — 按参数只读预演已保存且授权的工作流，返回节点计划、执行者、预算、依赖与错误；不启动 Harness、不写盘
+- `icolink_workflow_run` — 按已保存且授权的工作流与参数启动任务，走现有 `prepareWorkflowRun` / 正常启动入口并**立即返回 runId**；之后沿用 `icolink_get_run` / `icolink_get_events` / `icolink_cancel`，不另建监控协议
 
 ### 异步任务与事件游标
 
@@ -932,7 +950,9 @@ icolink audit prune --days 30                   # 默认只列出，--yes 才删
 
 ```bash
 icolink mcp-clients add work --name 工作用 --harnesses claude,codex \
-  --actions read,dispatch --modes broadcast,lead --confirm true
+  --actions read,dispatch --workflow-actions workflow:read,workflow:run \
+  --workflow-ids wf_xxxxxxxx --workflow-confirm true \
+  --modes broadcast,lead --confirm true
 icolink mcp-clients list          # 看已配置的客户端
 icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MCP_CLIENT=work
 ```
@@ -945,10 +965,14 @@ icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MC
 | `--projects` | `prj_xxx,...`、`*`、或空 | 只允许「不属于任何项目」的运行 |
 | `--roots` | 目录列表 | 跟随全局工作区 |
 | `--modes` | `broadcast,lead,...` 或 `*` | 不允许任何协作模式 |
-| `--actions` | `read,dispatch,cancel,budget` | 只允许 `read` |
+| `--actions` | `read,dispatch,cancel,budget,workflow:read,workflow:run` | 只允许 `read` |
+| `--workflow-actions` | `workflow:read,workflow:run` | 旧配置/新建默认都为 false；与 `--actions` 中的工作流动作同义 |
+| `--workflow-ids` | `wf_xxxx,wf_yyyy` | 空：不允许任何工作流；只接受精确 id，不支持 `*` 通配 |
+| `--workflow-projects` | `prj_xxx,...`、`*`、或空 | 沿用 `--projects`；与 `--projects` 取交集，只能收窄不能扩大 |
+| `--workflow-confirm` | `true` / `false` | 不额外确认；打开后 `icolink_workflow_run` 必须带 `confirm: true` |
 | `--max-active` | 0–64 | 8；同时进行的运行数，0 = 不限 |
 | `--rate` | 0–600 | 30；每分钟提交次数，0 = 不限 |
-| `--confirm` | `true` / `false` | 不额外确认；打开后 dispatch/cancel/budget grant 必须带 `confirm: true` |
+| `--confirm` | `true` / `false` | 不额外确认；打开后 dispatch/cancel/budget grant/workflow run 必须带 `confirm: true` |
 
 「不传时」那一列是**新建**客户端的默认值。更新已有客户端时，未指定的项保留原值——
 改个名字不会顺手把权限清空；要收紧请显式指定（`--roots` 传空会直接报错，避免「想撤销却变成跟随全局」）。
@@ -957,9 +981,13 @@ icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MC
 `icolink_workspace_read` 只读当前视图，**不冻结**快照（冻结由界面/HTTP 首次打开触发）。
 
 - 未传 `--client` 时使用内置 `default`：**只读**（能读列表、状态与工作空间视图，
-  不能 dispatch / cancel / 改预算，且保持高风险确认）。`icolink mcp` 面对的是可能
-  被提示注入的模型，默认把派发权交给它不合适；要跑任务请建一个具名客户端，按需
-  开放动作与范围。
+  不能 dispatch / cancel / 改预算，也没有 `workflow:read` / `workflow:run` 与工作流白名单，
+  且保持高风险确认）。`icolink mcp` 面对的是可能被提示注入的模型，默认把派发权交给它
+  不合适；要跑任务或工作流请建一个具名客户端，按需开放动作、工作流白名单与范围。
+- **旧权限配置兼容**：`mcp-clients.json` 里缺少 `workflows` 字段的旧配置加载后
+  `workflow:read` / `workflow:run` 均为 false、白名单为空，工作流调用默认拒绝；
+  工作流运行同样经过项目范围、工作区授权、Harness、预算上限夹紧、配额、幂等、
+  人类确认与审计，且幂等指纹覆盖 workflowId、模板版本、参数、项目、cwd、Harness 与预算。
 - 指定了不存在的 id 会**拒绝启动**，不会静默回落到 `default`——那等于把刚配好的限制取消。
 - 高风险确认（`--confirm true`）：dispatch / cancel 必须显式带 `confirm: true`。
   它挡的是**手滑与误触发**，不挡被注入的模型——`confirm` 和其他参数来自同一个调用方，

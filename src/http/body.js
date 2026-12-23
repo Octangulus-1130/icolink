@@ -9,12 +9,14 @@ import { HttpError } from '../security.js';
 
 export const MAX_BODY = 256 * 1024;
 
-export async function readJsonBody(req) {
+export async function readJsonBody(req, { maxBytes } = {}) {
+  const limit =
+    Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Math.trunc(Number(maxBytes)) : MAX_BODY;
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, '请求体过大', 'body_too_large');
+    if (size > limit) throw new HttpError(413, '请求体过大', 'body_too_large');
     chunks.push(chunk);
   }
   if (!chunks.length) return {};

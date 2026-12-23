@@ -12,11 +12,12 @@ import { askConfirm } from '../confirm.js';
 import { field, h, selectOf } from './fields.js';
 import { computeStatus } from './status.js';
 import { footerState } from './footer-state.js';
+import { renderSimulationResult, renderTestProgress, renderTrialResult } from './test-panel.js';
 import { openSheet } from '../app/dom.js';
 
 const TERMINAL = new Set(['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED']);
 
-/** 保存 / 运行 / 预演按钮的忙态：在途时禁用并标 aria-busy，避免连点（R2-04）。 */
+/** 保存 / 运行 / 预演 / 测试按钮的忙态：在途时禁用并标 aria-busy，避免连点（R2-04）。 */
 function syncBusy(ctx) {
   const { dom, state } = ctx;
   const mark = (button, busy) => {
@@ -27,6 +28,8 @@ function syncBusy(ctx) {
   mark(dom.save, state.saving);
   mark(dom.run, state.runPending);
   mark(dom.preview, state.previewPending);
+  mark(dom.test, state.testPending);
+  mark(dom.trial, state.trialPending);
 }
 
 async function save(ctx, { silent = false } = {}) {
@@ -44,12 +47,21 @@ async function save(ctx, { silent = false } = {}) {
     notify(t(problems[0].message), 'error');
     return false;
   }
+  const current = state.current;
   const payload = {
-    name: state.current.name,
-    description: state.current.description || '',
-    params: state.current.params || [],
-    defaults: state.current.defaults || {},
-    promptTemplate: state.current.promptTemplate || '',
+    name: current.name,
+    description: current.description || '',
+    // C-01 元数据：保存时一个都不能丢，否则只是画布上改了、重启就变默认。
+    domain: current.domain || '',
+    requiredCapabilities: Array.isArray(current.requiredCapabilities) ? current.requiredCapabilities : [],
+    expectedDeliverables: Array.isArray(current.expectedDeliverables) ? current.expectedDeliverables : [],
+    acceptanceCriteria: Array.isArray(current.acceptanceCriteria) ? current.acceptanceCriteria : [],
+    riskLevel: current.riskLevel || 'medium',
+    recommendedHarnesses: Array.isArray(current.recommendedHarnesses) ? current.recommendedHarnesses : [],
+    reviewPolicy: current.reviewPolicy || undefined,
+    params: current.params || [],
+    defaults: current.defaults || {},
+    promptTemplate: current.promptTemplate || '',
     graph: { tasks: nodesToTasks(state.nodes) },
   };
   // 新建模板的 POST 在途时再点一次会生成两份同名模板：入口先拿锁（R2-04）。
@@ -174,6 +186,7 @@ function startPolling(ctx, runId) {
       if (TERMINAL.has(data.run.state)) {
         stopPolling(ctx);
         await loadTemplates();
+        if (data.run.kind === 'trial') await refreshTrialResult(ctx, data.run);
       }
     } catch (error) {
       if (seq !== state.pollSeq) return;
@@ -282,6 +295,119 @@ async function rerunSelected(ctx) {
   } finally {
     state.rerunning = false;
     renderFooter();
+  }
+}
+
+async function refreshTrialResult(ctx, run) {
+  const { state, request, dom } = ctx;
+  if (!state.current?.id || run?.kind !== 'trial') return;
+  try {
+    const data = await request(`/api/workflows/${state.current.id}/trial/${run.id}`);
+    if (dom.testDialog?.open) renderTrialResult(dom, data);
+  } catch (error) {
+    ctx.notify(ctx.errorText(error), 'error');
+  }
+}
+
+function openTestDialog(ctx) {
+  const { dom } = ctx;
+  if (dom.testDialog?.open) return;
+  openSheet(dom.testDialog);
+}
+
+function closeTestDialog(ctx) {
+  const { dom } = ctx;
+  if (!dom.testDialog) return;
+  if (typeof dom.testDialog.close === 'function') dom.testDialog.close();
+  else dom.testDialog.removeAttribute('open');
+}
+
+function showTestError(ctx, error) {
+  const { dom, errorText, t } = ctx;
+  dom.testSub.textContent = t('测试失败');
+  dom.testNote.textContent = '';
+  dom.testBody.replaceChildren(
+    h('p', 'wf-test-error', errorText ? errorText(error) : t(error?.message || error || '')),
+  );
+}
+
+async function testTemplate(ctx) {
+  const { state, request, notify, errorText, t } = ctx;
+  if (state.testPending) return;
+  state.testPending = true;
+  syncBusy(ctx);
+  try {
+    if (state.dirty || !state.current?.id) {
+      const ok = await ctx.run.save({ silent: true });
+      if (!ok) return;
+    }
+    if (!state.current?.id) {
+      notify(t('模板需要一个名字'), 'error');
+      return;
+    }
+    renderTestProgress(ctx.dom, t('正在运行模拟测试…'));
+    openTestDialog(ctx);
+    try {
+      const result = await request(`/api/workflows/${state.current.id}/test`, {
+        method: 'POST',
+        body: {},
+        timeout: 120_000,
+      });
+      renderSimulationResult(ctx.dom, result);
+    } catch (error) {
+      notify(errorText(error), 'error');
+      showTestError(ctx, error);
+    }
+  } finally {
+    state.testPending = false;
+    syncBusy(ctx);
+  }
+}
+
+async function trialTemplate(ctx) {
+  const { state, request, notify, errorText, t, renderCanvas } = ctx;
+  const { save: saveNow, renderFooter, startPolling } = ctx.run;
+  if (state.trialPending) return;
+  state.trialPending = true;
+  syncBusy(ctx);
+  try {
+    if (state.dirty || !state.current?.id) {
+      const wasDirty = state.dirty;
+      const ok = await saveNow({ silent: true });
+      if (!ok) return;
+      if (wasDirty) notify(t('已保存当前修改，正在启动'));
+    }
+    if (!state.current?.id) return;
+    const params = state.current.params || [];
+    let values = {};
+    if (params.length) {
+      const asked = await askParams(ctx, params);
+      if (asked === null) return;
+      values = asked;
+    }
+    renderTestProgress(ctx.dom, t('试运行已启动，等待结果…'));
+    openTestDialog(ctx);
+    try {
+      const data = await request(`/api/workflows/${state.current.id}/trial`, {
+        method: 'POST',
+        body: { params: values },
+        timeout: 120_000,
+      });
+      state.run = data.run;
+      state.runId = data.run.id;
+      state.status = computeStatus(state.nodes, data.run);
+      state.selectedEdge = null;
+      renderCanvas();
+      renderFooter();
+      renderTrialResult(ctx.dom, { run: data.run, deliverables: data.deliverables });
+      startPolling(data.run.id);
+    } catch (error) {
+      notify(errorText(error), 'error');
+      showTestError(ctx, error);
+    }
+  } finally {
+    state.trialPending = false;
+    syncBusy(ctx);
   }
 }
 
@@ -406,6 +532,26 @@ function renderPreview(ctx, data) {
   dom.previewNote.textContent = notes.join(' ');
 }
 
+/** 预演与保存共用同一份设计载荷：元数据字段不能在这里丢掉（C-01）。 */
+function previewDesignOf(state, templateParams) {
+  const current = state.current || {};
+  return {
+    name: current.name || '',
+    description: current.description || '',
+    domain: current.domain || '',
+    requiredCapabilities: current.requiredCapabilities || [],
+    expectedDeliverables: current.expectedDeliverables || [],
+    acceptanceCriteria: current.acceptanceCriteria || [],
+    riskLevel: current.riskLevel || 'medium',
+    recommendedHarnesses: current.recommendedHarnesses || [],
+    reviewPolicy: current.reviewPolicy || undefined,
+    defaults: current.defaults || {},
+    params: templateParams,
+    promptTemplate: current.promptTemplate || '',
+    graph: { tasks: nodesToTasks(state.nodes) },
+  };
+}
+
 async function openPreview(ctx) {
   const { dom, state, request, notify, errorText, t, renderProblems } = ctx;
   if (state.previewPending) return;
@@ -436,13 +582,7 @@ async function openPreview(ctx) {
         body: {
           // 已保存过的模板带上 id：子工作流自引用与模板名才说得准。
           templateId: state.current?.id || '',
-          design: {
-            name: state.current?.name || '',
-            description: state.current?.description || '',
-            defaults: state.current?.defaults || {},
-            params: templateParams,
-            graph: { tasks: nodesToTasks(state.nodes) },
-          },
+          design: previewDesignOf(state, templateParams),
           params: values,
         },
       });
@@ -583,6 +723,9 @@ export function createWorkflowRuntime(ctx) {
     openPreview: () => openPreview(ctx),
     closePreview: () => closePreview(ctx),
     runTemplate: () => runTemplate(ctx),
+    testTemplate: () => testTemplate(ctx),
+    trialTemplate: () => trialTemplate(ctx),
+    closeTest: () => closeTestDialog(ctx),
     removeTemplate: () => removeTemplate(ctx),
   };
 }

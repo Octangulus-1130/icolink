@@ -25,8 +25,9 @@ function runFooterStatus(run, hasCurrent) {
   const tasks = run.graph?.tasks || [];
   const failed = tasks.filter((task) => task.status === 'FAILED' || task.status === 'BLOCKED').length;
   const label =
-    `${run.id} · ${t(RUN_STATE_TEXT[run.state] || run.state)}` +
-    (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
+    `${run.kind === 'trial' ? `${t('试运行')} · ` : ''}${run.id} · ${t(
+      RUN_STATE_TEXT[run.state] || run.state,
+    )}` + (failed ? ` · ${t('{n} 个节点未成功', { n: failed })}` : '');
   if (run.state === 'RUNNING' || run.state === 'QUEUED' || run.state === 'PENDING') {
     return { label, tone: 'is-running' };
   }

@@ -468,6 +468,8 @@ export function createInspectorPanel(ctx) {
         harnesses: state.harnesses,
         markDirty,
         renderInspector,
+        request: ctx.request,
+        errorText: ctx.errorText,
       });
     }
   }

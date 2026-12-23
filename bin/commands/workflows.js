@@ -8,12 +8,13 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
-import { renderTemplate } from '../../src/workflows/schema.js';
+import { launchWorkflow, simulateWorkflowRun } from '../../src/workflows/launch.js';
+import { compareRunDeliverables } from '../../src/workflows/deliverables.js';
 import { waitForRun } from '../wait-run.js';
 import { withWrite } from './lease.js';
 
-/** 会写模板库或运行记录的动作；其余（list / show / export）只读。 */
-const WRITE_ACTIONS = new Set(['save', 'import', 'copy', 'rm', 'run']);
+/** 会写模板库或运行记录的动作；其余（list / show / export / test）只读。 */
+const WRITE_ACTIONS = new Set(['save', 'import', 'copy', 'rm', 'run', 'trial']);
 
 function fail(message) {
   console.error(message);
@@ -154,15 +155,67 @@ function paramsOf(flags) {
   }
 }
 
-/** `--with a,b` 覆盖模板默认名单；没给就用渲染结果。 */
-function harnessesOf(flags, rendered) {
+async function testAction(core, flags, rest) {
+  const template = core.workflows.get(rest[1]);
+  if (!template) {
+    fail(`找不到模板 ${rest[1] || '(未指定 id)'}。`);
+    return;
+  }
+  const params = paramsOf(flags);
+  if (params === null) return;
+  const result = await simulateWorkflowRun(core, template, { params });
+  if (!result.ok) {
+    fail(`模拟测试失败：${(result.problems || []).join('；') || result.code || '未知原因'}`);
+    return;
+  }
+  console.log(
+    `模拟测试通过（只验证任务图，未启动真实 Harness）：${result.workflowName} v${result.workflowVersion}`,
+  );
+  for (const task of result.tasks) {
+    const mark = task.skipped ? '跳过' : task.status;
+    console.log(`  ${task.id} [${mark}] ${task.title}${task.error ? ` · ${task.error}` : ''}`);
+  }
+  const deliverables = result.deliverables || {};
+  console.log(
+    `  交付物：${deliverables.satisfiedCount || 0}/${deliverables.expectedCount || 0}` +
+      (deliverables.missing?.length ? ` · 缺失：${deliverables.missing.join('、')}` : ''),
+  );
+}
+
+async function trialAction(core, flags, rest) {
+  const template = core.workflows.get(rest[1]);
+  if (!template) {
+    fail(`找不到模板 ${rest[1] || '(未指定 id)'}。`);
+    return;
+  }
+  const params = paramsOf(flags);
+  if (params === null) return;
+  await core.config.listHarnessesAsync().catch(() => {});
+  const body = { params };
+  if (typeof flags.cwd === 'string' && flags.cwd) body.cwd = flags.cwd;
   if (typeof flags.with === 'string' && flags.with) {
-    return String(flags.with)
+    body.harnesses = String(flags.with)
       .split(',')
       .map((item) => item.trim())
       .filter(Boolean);
   }
-  return rendered.harnessIds;
+  let run;
+  try {
+    ({ run } = await launchWorkflow(core, template, body, { trial: true }));
+  } catch (error) {
+    fail(`试运行无法启动：${error?.message || error}`);
+    return;
+  }
+  console.log(`  试运行 ${run.id} · trial · 模板 ${template.id} v${template.version}`);
+  const final = await waitForRun(core, run.id);
+  console.log(`  状态 ${final.state}（试运行，不计入正式统计）`);
+  const raw = core.store.get(run.id) || final;
+  const deliverables = compareRunDeliverables(raw);
+  console.log(
+    `  交付物：${deliverables.satisfiedCount}/${deliverables.expectedCount}` +
+      (deliverables.missing.length ? ` · 缺失：${deliverables.missing.join('、')}` : ''),
+  );
+  core.store.persist();
 }
 
 async function runAction(core, flags, rest) {
@@ -173,36 +226,24 @@ async function runAction(core, flags, rest) {
   }
   const params = paramsOf(flags);
   if (params === null) return;
-  const rendered = renderTemplate(template, params, {
-    // 子工作流在渲染阶段展开，模板库是唯一事实来源：CLI 也得给 resolve，
-    // 否则「引用了存在的模板」会被当成「模板已删除」，命令直接失败。
-    resolve: (id) => core.workflows.get(id),
-  });
-  if (!rendered.ok) {
-    fail(
-      rendered.stage === 'expand'
-        ? `子工作流无法展开：${rendered.problems.join('；')}`
-        : `参数不合法：${rendered.problems.join('；')}`,
-    );
-    return;
-  }
-  const harnessIds = harnessesOf(flags, rendered);
-  if (!harnessIds.length) {
-    fail('这个模板没有默认 Harness，请用 --with 指定');
-    return;
-  }
   await core.config.listHarnessesAsync().catch(() => {});
-  const run = await core.orchestrator.start({
-    prompt: rendered.prompt,
-    harnessIds,
-    mode: rendered.mode,
-    cwd: typeof flags.cwd === 'string' ? flags.cwd : undefined,
-    rounds: rendered.rounds,
-    synthesize: rendered.synthesize,
-    timeoutMs: rendered.timeoutMs,
-    budget: rendered.budget,
-    graph: rendered.graph,
-  });
+  // 与 HTTP/触发器共用 launchWorkflow：保留模板/参数/项目/cwd/Harness/预算
+  // 校验，并写入 workflowId/名称/版本/指纹/模板快照等 C-03 溯源字段。
+  const body = { params };
+  if (typeof flags.cwd === 'string' && flags.cwd) body.cwd = flags.cwd;
+  if (typeof flags.with === 'string' && flags.with) {
+    body.harnesses = String(flags.with)
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  let run;
+  try {
+    ({ run } = await launchWorkflow(core, template, body));
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
   console.log(`  运行 ${run.id} · ${run.mode} · 模板 ${template.id} v${template.version}`);
   const final = await waitForRun(core, run.id);
   console.log('');
@@ -234,7 +275,11 @@ function dispatch(core, action, flags, rest) {
   if (action === 'export') return exportAction(core, flags, rest);
   if (action === 'import') return importAction(core, rest);
   if (action === 'copy' || action === 'rm') return copyOrRemoveAction(core, action, rest);
+  if (action === 'test') return testAction(core, flags, rest);
+  if (action === 'trial') return trialAction(core, flags, rest);
   if (action === 'run') return runAction(core, flags, rest);
 
-  fail(`未知子命令：${action}（可用：list / show / save / run / export / import / copy / rm）`);
+  fail(
+    `未知子命令：${action}（可用：list / show / save / run / trial / test / export / import / copy / rm）`,
+  );
 }

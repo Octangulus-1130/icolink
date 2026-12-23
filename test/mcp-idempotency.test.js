@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { IdempotencyStore } from '../src/mcp-idempotency.js';
+import { IdempotencyStore, fingerprintWorkflow } from '../src/mcp-idempotency.js';
 
 /**
  * C01-2：幂等记录写不进去时不能冒充成功。
@@ -142,6 +142,56 @@ test('C01-2 同键锁：过期被接管后，旧进程不能删掉新持有者�
   assert.equal(fresh.claim('task-lock-002', 'hash-b').reserved, true);
   fresh.abort('task-lock-002');
   assert.equal(fs.existsSync(path.join(dir, 'idem2.json.lock.task-lock-002')), false);
+});
+
+test('D-03 工作流指纹：覆盖 workflowId/参数/版本/项目/cwd/Harness/预算，参数键顺序无关', (t) => {
+  const base = {
+    workflowId: 'wf_aaaaaaaa',
+    version: 1,
+    params: { target: '登录', mode: 'fast' },
+    projectId: 'prj_abcdefgh',
+    cwd: 'C:/work',
+    harnessIds: ['a', 'b'],
+    mode: 'lead',
+    budget: { policy: 'stop', limits: { maxDurationMs: 1000 } },
+    timeoutMs: 600000,
+  };
+  const hash = fingerprintWorkflow(base);
+  assert.equal(hash.length, 64);
+  assert.equal(
+    fingerprintWorkflow({ ...base, params: { mode: 'fast', target: '登录' } }),
+    hash,
+    '参数对象键顺序不同不应变成不同内容',
+  );
+  const changes = [
+    { workflowId: 'wf_bbbbbbbb' },
+    { version: 2 },
+    { params: { target: '注册', mode: 'fast' } },
+    { projectId: 'prj_zzzzzzzz' },
+    { cwd: 'C:/other' },
+    { harnessIds: ['a'] },
+    { mode: 'broadcast' },
+    { budget: { policy: 'continue', limits: { maxDurationMs: 1000 } } },
+  ];
+  for (const patch of changes) {
+    assert.notEqual(
+      fingerprintWorkflow({ ...base, ...patch }),
+      hash,
+      `${Object.keys(patch)[0]} 变化必须改变指纹`,
+    );
+  }
+  // 同 key 不同内容在存储层判冲突；同内容复用。
+  const dir = tempDir(t);
+  const file = path.join(dir, 'idem.json');
+  const store = new IdempotencyStore(file);
+  assert.equal(store.claim('wf-idem-0001', hash).reserved, true);
+  assert.equal(store.commit('wf-idem-0001', 'run_wf0001', hash).ok, true);
+  const reread = new IdempotencyStore(file);
+  const hit = reread.lookup('wf-idem-0001', hash);
+  assert.equal(hit.replayed, true);
+  assert.equal(hit.runId, 'run_wf0001');
+  const conflict = reread.lookup('wf-idem-0001', fingerprintWorkflow({ ...base, version: 2 }));
+  assert.equal(conflict.conflict, true);
 });
 
 test('C01-2 压缩进程崩溃留下的锁：过期后能接管，不会永远挡住幂等写入', (t) => {

@@ -114,6 +114,45 @@ function renderHeatmap(stats) {
   return wrap;
 }
 
+function workflowLabelOf(item) {
+  if (item.unattributed) return t('未归属（历史）');
+  return item.workflowName || item.workflowId || t('未知工作流');
+}
+
+function versionLabelOf(item) {
+  return item.versionKnown === false || item.version === null ? t('未知版本') : `v${item.version}`;
+}
+
+function confirmationTextOf(item) {
+  const confirmation = item.userConfirmation;
+  if (!confirmation?.known) return t('暂无记录');
+  return t('接受 {a} · 修改 {m} · 拒绝 {r}', {
+    a: confirmation.accepted || 0,
+    m: confirmation.modified || 0,
+    r: confirmation.rejected || 0,
+  });
+}
+
+function workflowRowOf(item, texts) {
+  const { pctText, durationText, tokenText, costText } = texts;
+  const revisions = item.revisions?.avgPerTask;
+  return [
+    workflowLabelOf(item),
+    versionLabelOf(item),
+    String(item.runs?.total || 0),
+    pctText(item.runs?.successRate),
+    durationText(item.runs?.avgDurationMs),
+    pctText(item.tasks?.completionRate ?? item.taskCompletionRate),
+    revisions == null ? t('未知') : Number(revisions).toFixed(2),
+    String(item.tasks?.retries || 0),
+    String(item.reviewer?.unreviewed || 0),
+    item.resources?.tokens?.known ? tokenText(item.resources.tokens.value) : t('未知'),
+    item.resources?.cost?.known ? costText(item.resources.cost.value) : t('未知'),
+    confirmationTextOf(item),
+    item.insufficient ? t('样本不足') : t('充足'),
+  ];
+}
+
 function renderStats(ctx, stats) {
   const { ui, harnessLabel } = ctx;
   if (!stats) return;
@@ -185,6 +224,10 @@ function renderStats(ctx, stats) {
     String(item.tasks.retries || 0),
   ]);
 
+  const workflowRows = (stats.byWorkflowVersion || []).map((item) =>
+    workflowRowOf(item, { pctText, durationText, tokenText, costText }),
+  );
+
   const heatmap = renderHeatmap(stats);
   ui.statsBody.replaceChildren(
     cards,
@@ -199,6 +242,28 @@ function renderStats(ctx, stats) {
       [t('类型'), t('任务'), t('完成'), t('失败'), t('成功率'), t('平均耗时'), t('重试')],
       typeRows,
     ),
+    statsTable(
+      t('按工作流与版本比较'),
+      [
+        t('工作流'),
+        t('版本'),
+        t('运行'),
+        t('运行成功率'),
+        t('平均完成时间'),
+        t('任务完成率'),
+        t('平均修订次数'),
+        t('重试'),
+        t('未复核'),
+        t('Token'),
+        t('费用'),
+        t('用户确认'),
+        t('样本'),
+      ],
+      workflowRows,
+    ),
+    ...(Number(stats.excludedTrials) > 0
+      ? [elem('p', 'hint', t('试运行未计入正式统计：{n} 次', { n: Number(stats.excludedTrials) }))]
+      : []),
     elem('p', 'hint', statsSourceText(stats)),
   );
 }

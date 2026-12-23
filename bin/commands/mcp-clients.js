@@ -9,7 +9,12 @@
 import path from 'node:path';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
-import { MCP_ACTIONS, McpAuditLog, defaultMcpClient } from '../../src/mcp-permissions.js';
+import {
+  MCP_ACTIONS,
+  MCP_WORKFLOW_ACTIONS,
+  McpAuditLog,
+  defaultMcpClient,
+} from '../../src/mcp-permissions.js';
 import { withWrite } from './lease.js';
 
 /** 把一个 --xxx 的取值解析成「`*` 或字符串数组」。不传返回 undefined（保持原值）。 */
@@ -32,12 +37,26 @@ function scopeText(value, empty) {
 
 function describeClient(client) {
   const actions = MCP_ACTIONS.filter((action) => client.actions?.[action]);
+  const workflowActions = [];
+  if (client.workflows?.read === true) workflowActions.push('workflow:read');
+  if (client.workflows?.run === true) workflowActions.push('workflow:run');
+  const workflowIds = Array.isArray(client.workflows?.allowedIds) ? client.workflows.allowedIds : [];
+  const workflowProjects =
+    client.workflows?.projects === '*'
+      ? '全部项目'
+      : Array.isArray(client.workflows?.projects)
+        ? scopeText(client.workflows.projects, '（仅无项目）')
+        : '沿用项目范围';
   return [
     `  Harness  ${scopeText(client.allow?.harnesses, '（无，不能调用任何 Harness）')}`,
     `  项目     ${scopeText(client.allow?.projects, '（仅无项目的运行）')}`,
     `  工作区   ${scopeText(client.allow?.workspaceRoots, '跟随全局')}`,
     `  模式     ${scopeText(client.allow?.modes, '（无）')}`,
     `  动作     ${actions.length ? actions.join(', ') : '（无）'}`,
+    `  工作流   ${workflowActions.length ? workflowActions.join(', ') : '（无）'} · 白名单 ${
+      workflowIds.length ? workflowIds.join(', ') : '（空，不能运行任何工作流）'
+    } · 项目 ${workflowProjects}`,
+    `  工作流确认 ${client.workflows?.requireConfirm ? '需要 confirm: true' : '不额外确认'}`,
     `  配额     同时 ${client.limits?.maxActiveRuns || '不限'} 个 · 每分钟 ${client.limits?.maxDispatchesPerMinute || '不限'} 次`,
     `  高风险   ${client.requireConfirm ? '需要 confirm: true' : '不额外确认'}`,
   ].join('\n');
@@ -59,7 +78,7 @@ function listAction(clients) {
   if (!clients.length) {
     console.log('还没有配置任何独立的 MCP 客户端。');
     console.log(
-      '例如：icolink mcp-clients add work --harnesses claude,codex --modes broadcast,lead --actions read,dispatch',
+      '例如：icolink mcp-clients add work --harnesses claude,codex --modes broadcast,lead --actions read,dispatch --workflow-ids wf_xxxxxxxx',
     );
     return;
   }
@@ -113,22 +132,63 @@ function allowOf(flags, current, roots) {
   };
 }
 
-function actionsOf(flags, current) {
-  if (flags.actions === undefined) {
-    // 新建时默认只读：dispatch 会启动本机 CLI，必须显式授予。
-    return current?.actions || Object.fromEntries(MCP_ACTIONS.map((item) => [item, item === 'read']));
-  }
-  const list = parseScope(flags.actions);
+function parseActionList(value, allowed, label) {
+  const list = parseScope(value);
   if (list !== '*') {
     // 拼错的动作名以前会被静默忽略，用户以为授了权、实际没有。
-    const unknown = (Array.isArray(list) ? list : []).filter((item) => !MCP_ACTIONS.includes(item));
+    const unknown = (Array.isArray(list) ? list : []).filter((item) => !allowed.includes(item));
     if (unknown.length) {
-      throw new Error(`未知动作：${unknown.join('、')}。可用：${MCP_ACTIONS.join('、')}`);
+      throw new Error(`未知${label}：${unknown.join('、')}。可用：${allowed.join('、')}`);
     }
   }
-  return Object.fromEntries(
-    MCP_ACTIONS.map((item) => [item, list === '*' || (Array.isArray(list) && list.includes(item))]),
-  );
+  return list;
+}
+
+function parseWorkflowIds(value) {
+  const list = parseScope(value);
+  if (list === '*') throw new Error('--workflow-ids 不支持通配，请列出具体的 wf_ id');
+  const items = Array.isArray(list) ? list : [];
+  const invalid = items.filter((id) => !/^wf_[a-z0-9]{8,16}$/.test(id));
+  if (invalid.length) {
+    throw new Error(`工作流 id 格式不正确：${invalid.join('、')}（需要 wf_ 开头）`);
+  }
+  return [...new Set(items)];
+}
+
+function actionsOf(flags, current) {
+  const currentWorkflows = current?.workflows || {};
+  let actions = current?.actions || Object.fromEntries(MCP_ACTIONS.map((item) => [item, item === 'read']));
+  let workflowRead = currentWorkflows.read === true;
+  let workflowRun = currentWorkflows.run === true;
+  const combined = [...MCP_ACTIONS, ...MCP_WORKFLOW_ACTIONS];
+  if (flags.actions !== undefined) {
+    const list = parseActionList(flags.actions, combined, '动作');
+    const has = (item) => list === '*' || (Array.isArray(list) && list.includes(item));
+    actions = Object.fromEntries(MCP_ACTIONS.map((item) => [item, has(item)]));
+    workflowRead = has('workflow:read');
+    workflowRun = has('workflow:run');
+  }
+  if (flags['workflow-actions'] !== undefined) {
+    const list = parseActionList(flags['workflow-actions'], MCP_WORKFLOW_ACTIONS, '工作流动作');
+    workflowRead = list === '*' || (Array.isArray(list) && list.includes('workflow:read'));
+    workflowRun = list === '*' || (Array.isArray(list) && list.includes('workflow:run'));
+  }
+  const allowedIds =
+    flags['workflow-ids'] !== undefined
+      ? parseWorkflowIds(flags['workflow-ids'])
+      : Array.isArray(currentWorkflows.allowedIds)
+        ? [...currentWorkflows.allowedIds]
+        : [];
+  let projects = currentWorkflows.projects ?? null;
+  if (flags['workflow-projects'] !== undefined) projects = parseScope(flags['workflow-projects']);
+  const requireConfirm =
+    flags['workflow-confirm'] !== undefined
+      ? !(flags['workflow-confirm'] === 'false' || flags['workflow-confirm'] === false)
+      : currentWorkflows.requireConfirm === true;
+  return {
+    actions,
+    workflows: { read: workflowRead, run: workflowRun, allowedIds, projects, requireConfirm },
+  };
 }
 
 // 配额：不传就保留原值；新建时用默认（8 个活跃 / 每分钟 30 次）。
@@ -163,11 +223,13 @@ function addAction({ core, audit, clients, flags, rest }) {
   const current = clients.find((item) => item.id === id) || null;
   try {
     const roots = rootsOf(flags);
+    const permissions = actionsOf(flags, current);
     const { before, client } = core.config.upsertMcpClient({
       id,
       name: typeof flags.name === 'string' ? flags.name : current?.name || id,
       allow: allowOf(flags, current, roots),
-      actions: actionsOf(flags, current),
+      actions: permissions.actions,
+      workflows: permissions.workflows,
       limits: limitsOf(flags, current),
       requireConfirm: confirmOf(flags, current),
     });

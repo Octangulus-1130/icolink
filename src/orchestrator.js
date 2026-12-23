@@ -30,6 +30,7 @@ import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
 import { effectiveHarness } from './orchestrator/harness-overrides.js';
 import { buildRunSpec } from './orchestrator/run-spec.js';
+import { workflowAttributionOf } from './workflows/run-meta.js';
 import { buildThreadTranscript, composeThreadPrompt, trimThreadTranscript } from './thread.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
@@ -346,6 +347,14 @@ export class Orchestrator {
     const run = this.store.createRun({
       prompt,
       mode,
+      // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，与正式运行隔离。
+      kind: input.kind === 'trial' ? 'trial' : 'run',
+      // 工作流溯源（C-03）：模板启动时由 prepareWorkflowRun 带入；其余入口为空。
+      workflowId: input.workflowId,
+      workflowName: input.workflowName,
+      workflowVersion: input.workflowVersion,
+      workflowFingerprint: input.workflowFingerprint,
+      workflowSnapshot: input.workflowSnapshot,
       // 同一话题的多轮对话：threadId / turn / continuedFrom 只在 continueThread
       // 里给出；普通启动没有 thread，createRun 会把它当作独立话题的第 1 轮。
       threadId: thread?.id,
@@ -523,6 +532,10 @@ export class Orchestrator {
         cwd: latest.cwd,
         workspace: typeof latest.workspace === 'string' ? latest.workspace : latest.cwd || '',
         projectId: latest.projectId || '',
+        // 试运行派生出来的运行仍是试运行。
+        kind: latest.kind === 'trial' ? 'trial' : 'run',
+        // 工作流归属随话题延续：同一模板的多轮追问仍属于该模板/版本。
+        ...workflowAttributionOf(latest),
         rounds: input.rounds !== undefined ? input.rounds : latest.rounds,
         synthesize: input.synthesize !== undefined ? input.synthesize !== false : latest.synthesize !== false,
         synthesizerId:
@@ -739,6 +752,9 @@ export class Orchestrator {
       ...(inheritedImports(parent).length ? { imports: inheritedImports(parent) } : {}),
       // 分支属于同一个项目：换参数不是换项目。
       projectId: parent.projectId || '',
+      kind: parent.kind === 'trial' ? 'trial' : 'run',
+      // 分支保持原工作流归属（版本/指纹仍是当时启动的那一版）。
+      ...workflowAttributionOf(parent),
       branchOf: { runId: parent.id, at: nowIso(), changes },
     });
     const workspaceNote = workspace
@@ -922,6 +938,9 @@ export class Orchestrator {
       },
       parentRunId: parent.id,
       projectId: parent.projectId || '',
+      kind: parent.kind === 'trial' ? 'trial' : 'run',
+      // 续跑/恢复/节点重跑仍属于父运行原来的工作流与版本（不自动跟随新版本）。
+      ...workflowAttributionOf(parent),
       // A-409：跨项目读取权限随这次「续跑」一起延续；已撤销/源项目归档时
       // resolveImports 会明确失败，而不是让子任务读不到文件还不知道为什么。
       ...(inheritedImports(parent).length ? { imports: inheritedImports(parent) } : {}),
@@ -1101,6 +1120,9 @@ export class Orchestrator {
       synthesize: false,
       // 人工接管仍是同一次工作的延续，不该掉进「未指定项目」。
       projectId: run.projectId || '',
+      kind: run.kind === 'trial' ? 'trial' : 'run',
+      // 接管重试也保留原工作流归属，统计里才能算回同一版本而不是未归属。
+      ...workflowAttributionOf(run),
       // A-409：共享授权也沿用原运行的那几条（重新校验，不扩大范围）。
       ...(inheritedImports(run).length ? { imports: inheritedImports(run) } : {}),
       // 沿用原运行的权限档位：接管不是一次新的授权申请。
@@ -1153,9 +1175,7 @@ export class Orchestrator {
     }
     // 规划阶段很快结束，锁只保护那一小段；真正长期占着工作区的是新起的
     // 子运行。它还在跑时再点一次重跑，两个进程会同时写同一个目录。
-    const activeChild = this.store
-      .list(500)
-      .find((item) => item?.parentRunId === runId && !isTerminal(item.state));
+    const activeChild = this.#activeChildRun(runId);
     if (activeChild) {
       throw new HttpError(409, `这个运行已经有一个重跑在进行中（${activeChild.id}）`, 'rerun_in_progress');
     }
@@ -1165,6 +1185,17 @@ export class Orchestrator {
     } finally {
       this.rerunning.delete(runId);
     }
+  }
+
+  /** 正在进行的重跑子运行：trial 子运行也算，不能被默认列表过滤绕过闸门。 */
+  #activeChildRun(runId) {
+    const active = (item) => item?.parentRunId === runId && !isTerminal(item.state);
+    if (this.store?.runs instanceof Map) {
+      return [...this.store.runs.values()].find(active) || null;
+    }
+    return (
+      this.store.list(500, { includeTrials: true }).find(active) || this.store.list(500).find(active) || null
+    );
   }
 
   async #rerunTaskUnlocked(run, taskId, { note = '', harnessIds = [] } = {}) {
@@ -1841,10 +1872,30 @@ export class Orchestrator {
    * 任何一条不成立就失败关闭：这条运行的读边界已经被破坏，继续跑等于把
    * 未授权目录交给模型。
    */
+  #assertCrossProjectShare(item, projectId) {
+    // 授权可能在运行期间被撤销：不能只查文件 realpath/dev/ino，必须每次
+    // 复核授权仍然存在且授权给本运行的项目（撤销立即生效，trial 同样约束）。
+    const share =
+      item?.shareId && typeof this.projectShares?.get === 'function'
+        ? this.projectShares.get(item.shareId)
+        : null;
+    if (
+      !share ||
+      (item.toProjectId && share.toProjectId !== item.toProjectId) ||
+      (projectId && share.toProjectId !== projectId) ||
+      (item.fromProjectId && share.fromProjectId !== item.fromProjectId)
+    ) {
+      throw new HttpError(409, `跨项目共享授权已撤销或失效（授权 ${item.shareId}）`, 'cross_project_revoked');
+    }
+  }
+
   #verifyCrossProject(runId) {
     const list = this.crossProjectChecks.get(runId);
     if (!list || !list.length) return;
+    const run = this.store.get(runId);
+    const projectId = typeof run?.projectId === 'string' ? run.projectId : '';
     for (const item of list) {
+      this.#assertCrossProjectShare(item, projectId);
       for (const entry of item.entries || []) {
         let real = '';
         try {

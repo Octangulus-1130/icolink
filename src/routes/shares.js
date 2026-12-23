@@ -12,6 +12,17 @@ import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { browseProjectFiles } from '../projects/browse.js';
 
+/**
+ * 撤销时要检查全部活跃运行，包含 trial：试运行同样可能持有跨项目共享读取
+ * 授权，不能因为默认运行列表过滤 trial 就漏取消。
+ */
+function activeRunsOf(core) {
+  const store = core.store;
+  if (store?.runs instanceof Map) return [...store.runs.values()];
+  const listed = typeof store?.list === 'function' ? store.list(500, { includeTrials: true }) || [] : [];
+  return listed.map((item) => store?.get?.(item.id) || null).filter(Boolean);
+}
+
 export function createShareRoutes({ core }) {
   return async function handleShares(req, res, { url, pathname, method }) {
     if (
@@ -31,8 +42,7 @@ export function createShareRoutes({ core }) {
       // 权限撤销要立刻生效：正在使用这条授权的运行一并取消，而不是等它跑完。
       const canceled = [];
       const cancelFailed = [];
-      for (const item of core.store.list(500)) {
-        const run = core.store.get(item.id);
+      for (const run of activeRunsOf(core)) {
         if (!run || isTerminal(run.state)) continue;
         if (
           !(Array.isArray(run.crossProject) ? run.crossProject : []).some(
