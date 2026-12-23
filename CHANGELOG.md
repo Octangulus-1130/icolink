@@ -3,7 +3,11 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布
+## 2.2.0
+
+2026-12-23
+
+本版本围绕工作流闭环（测试、溯源统计、版本历史与 MCP 工作流调用）：
 
 - 工作流批次 C 增强（C-01 / C-02 / C-03 / C-04 / C-05）：
   - **C-01 模板元数据**：工作流模板新增可选 `domain`、`requiredCapabilities`、`expectedDeliverables`、`acceptanceCriteria`、`riskLevel`、`recommendedHarnesses`、`reviewPolicy`（连同已有 `description`），保存前校验/归一化并限长限量，旧模板自动补默认；编辑器面板可编辑，复制/导入导出/预演往返保留。

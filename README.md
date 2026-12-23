@@ -289,8 +289,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.1.0）。`
-- 有新版本：写清「发现 2.2.0（当前 2.1.0）」，并多出一个「更新到 2.2.0」按钮
+- 已经是最新：`当前已是最新版本（2.2.0）。`
+- 有新版本：写清「发现 2.3.0（当前 2.2.0）」，并多出一个「更新到 2.3.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1551,6 +1551,18 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **结构化溯源报告（B-04）**：新增 `provenance.md` / `provenance.json` 构建与 Markdown 渲染，包含任务概览与最终结论、已验证结论、未决问题、输出文件、执行与复核记录、限制与未知；不包含材料正文、凭据与绝对工作目录。导出对话框新增「溯源报告（Markdown + JSON）」选项，证据面板可直接导出，新增 `GET /api/runs/:id/provenance.md` / `GET /api/runs/:id/provenance.json`。
 - **安全加固**：统一递归脱敏与长度/数量/字节预算限长，公开运行/任务图严格白名单投影，检查点、旧记录与 MCP/board 输出读盘清洗，有界线性 JSON 提取，凭据扫描与 PEM 脱敏。
 - **行为验证**：单元测试 2,122 项（2,097 通过 / 25 跳过）；浏览器 E2E 77 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
+## v2.2（2.2.0）：工作流测试、溯源统计、版本历史与 MCP 工作流
+
+`2.2.0` 在 `2.1.0` 基础上补全工作流闭环：
+
+- **模板元数据（C-01）**：模板可选带 `domain`、`requiredCapabilities`、`expectedDeliverables`、`acceptanceCriteria`、`riskLevel`、`recommendedHarnesses`、`reviewPolicy`（连同 `description`），保存前校验/归一化并限长限量，旧模板自动补默认；编辑器面板可编辑，保存/复制/导入导出/预演往返保留。
+- **模拟测试与真实试运行（C-02）**：新增确定性模拟测试（`POST /api/workflows/:id/test`、`icolink workflows test <id>`、工作流「测试」按钮），不启动真实 Harness、不写运行记录与正式统计，覆盖依赖、条件分支、汇合、参数替换、文件输入输出、交付物对比与可复现失败/超时/错误/复核路径；新增真实试运行（`POST /api/workflows/:id/trial`、`/run` 带 `trial: true`、`icolink workflows trial <id>`、工作流「试运行」按钮），复用既有安全边界并标记 `run.kind='trial'`，默认从正式列表隔离且不计入正式统计；交付物对比列出预期/实际交付物满足与缺失项。
+- **运行溯源与统计（C-03）**：从模板启动的运行持久化 `workflowId` / `workflowName` / `workflowVersion` / `workflowFingerprint` / `workflowSnapshot` 并在恢复/续跑/重跑/接管/分支/多轮追问中继承；统计按工作流与版本分组（成功率、完成时间、任务完成率、平均修订次数、重试、未复核、Token/费用仅在有回报时记录、用户确认接受/修改/拒绝、样本不足提示、旧运行归未归属）；新增 `POST /api/runs/:id/decision`（及 `/confirmation`）。
+- **版本历史与对比（C-04）**：每模板保留最近 20 版快照历史（旧文件加载回填、写盘失败回滚），新增 `GET /api/workflows/:id/history`（`/versions`）与 `/compare`（`/diff`）对比节点、依赖、复核策略、参数/整体目标、预算、执行者与元数据，并按版本分别汇总已有运行；前端模板面板新增版本历史与对比入口。
+- **高价值示例（C-05）**：新增「多视角独立分析」「反方审查与修正」「研究证据核查」三份示例（保留旧示例并补齐元数据），通过 schema 校验、渲染与预演。
+- **MCP 工作流调用（批次 D）**：新增 `icolink_workflows_list` / `icolink_workflow_preview` / `icolink_workflow_run`，权限新增 `workflow:read` / `workflow:run`、工作流 ID 精确白名单、工作流项目范围（与全局项目取交集）与工作流运行确认；复用项目范围、工作区、Harness、预算夹紧、并发、幂等、人类确认与审计，预演不启动 Harness、不写盘，运行返回 runId 并沿用 `icolink_get_run` / `icolink_get_events`；修复 `icolink_workspace_read` 与 `icolink_board_read` 运行时报错。
+- **行为验证**：单元测试 2,181 项（2,156 通过 / 25 跳过）；浏览器 E2E 78 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
 ## v1.3（1.3.0-beta）：可续跑的会话
 
