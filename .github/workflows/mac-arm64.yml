@@ -1,0 +1,124 @@
+name: macOS arm64 原生包
+
+# 从指定源码 ref（v2.1.0 tag 或 main）在 GitHub arm64 runner（macos-15）上
+# 构建 iColink.app 并产出 icolink-<版本>-mac-arm64.zip / .dmg。
+# 只构建与核对产物，不上传 Release、不碰签名证书与 secrets。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的源码 ref（如 v2.1.0 或 main）'
+        required: false
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-arm64-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  mac-bundle-arm64:
+    name: macOS arm64 应用包（iColink.app）
+    # macos-latest / macos-15 均为 Apple Silicon (arm64)。这里明确用 macos-15，
+    # 并校验 process.arch=arm64，避免误落到 Intel 池产出 x64 包。
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - name: 检出源码（${{ inputs.ref || 'main' }}）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          fetch-depth: 0
+
+      - name: 记录源码来源
+        shell: bash
+        run: |
+          echo "source_ref=${{ inputs.ref || 'main' }}"
+          echo "commit=$(git rev-parse HEAD)"
+          git log -1 --oneline
+          git describe --tags --exact-match 2>/dev/null || echo "(HEAD 不是 tag 的精确指向)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 核对 runner 架构为 arm64
+        shell: bash
+        run: |
+          echo "uname -m: $(uname -m)"
+          echo "process.arch: $(node -p process.arch)"
+          test "$(node -p process.arch)" = "arm64"
+          test "$(uname -m)" = "arm64"
+
+      - name: 干净安装（npm ci）
+        run: npm ci
+
+      - name: 下载 Electron 运行时（Electron 45 包没有 postinstall 脚本）
+        shell: bash
+        run: node node_modules/electron/install.js
+
+      - name: 构建 iColink.app / zip / dmg（ad-hoc 签名，arm64 原生）
+        shell: bash
+        run: npm run package:mac -- --out dist
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 核对应用包结构、签名并做启动冒烟
+        shell: bash
+        run: node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 核对产物命名与 arm64 架构证据
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          zip="dist/icolink-${version}-mac-arm64.zip"
+          dmg="dist/icolink-${version}-mac-arm64.dmg"
+          test -f "$zip"
+          test -f "$dmg"
+          echo "zip=$zip ($(stat -f%z "$zip") bytes)"
+          echo "dmg=$dmg ($(stat -f%z "$dmg") bytes)"
+
+          # 构建出的 .app 主可执行文件必须是 arm64（lipo / file 双证据）
+          echo "--- lipo -archs (built app) ---"
+          lipo -archs dist/mac/iColink.app/Contents/MacOS/iColink
+          echo "--- file (built app) ---"
+          file dist/mac/iColink.app/Contents/MacOS/iColink
+          lipo -archs dist/mac/iColink.app/Contents/MacOS/iColink | grep -qw arm64
+
+          # 从 zip 解出 iColink.app，确认归档内仍是 arm64 且签名/结构完整
+          tmp=$(mktemp -d "${RUNNER_TEMP}/icolink-zip-check.XXXXXX")
+          trap 'rm -rf "$tmp"' EXIT
+          ditto -x -k "$zip" "$tmp"
+          echo "--- lipo -archs (unzipped from zip) ---"
+          lipo -archs "$tmp/iColink.app/Contents/MacOS/iColink"
+          echo "--- file (unzipped from zip) ---"
+          file "$tmp/iColink.app/Contents/MacOS/iColink"
+          lipo -archs "$tmp/iColink.app/Contents/MacOS/iColink" | grep -qw arm64
+          codesign --verify --deep --strict "$tmp/iColink.app"
+          node scripts/verify-mac-bundle.mjs "$tmp/iColink.app" --root .
+          echo "--- dmg file ---"
+          file "$dmg"
+          echo "--- SHA256SUMS.txt ---"
+          cat dist/SHA256SUMS.txt
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 保存 macOS arm64 构建产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-bundle-arm64
+          # 只传 zip / dmg 与摘要：upload-artifact 打包裸 .app 会丢执行位与符号链接。
+          path: |
+            dist/icolink-*-mac-arm64.zip
+            dist/icolink-*-mac-arm64.dmg
+            dist/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: ignore
