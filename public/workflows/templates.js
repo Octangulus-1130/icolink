@@ -126,6 +126,19 @@ function renderTemplateList(ctx) {
     if (state.current?.id === item.id) button.classList.add('is-current');
     button.append(h('strong', '', item.name || item.id));
     button.append(h('span', '', `v${item.version} · ${t('{n} 个节点', { n: item.tasks })}`));
+    const metaBits = [];
+    if (item.domain) metaBits.push(t('领域：{domain}', { domain: item.domain }));
+    if (item.riskLevel) metaBits.push(t('风险：{level}', { level: t(riskLabel(item.riskLevel)) }));
+    if (Array.isArray(item.requiredCapabilities) && item.requiredCapabilities.length) {
+      metaBits.push(t('能力：{list}', { list: item.requiredCapabilities.slice(0, 3).join('、') }));
+    }
+    if (metaBits.length) button.append(h('span', 'wf-template-meta', metaBits.join(' · ')));
+    if (item.description) {
+      const note = String(item.description).trim();
+      if (note) {
+        button.append(h('span', 'wf-template-desc', note.length > 72 ? `${note.slice(0, 71)}…` : note));
+      }
+    }
     button.addEventListener('click', () => {
       switchTemplate(ctx, item.id).catch((error) => ctx.notify(ctx.errorText(error), 'error'));
     });
@@ -161,7 +174,14 @@ function renderExamples(ctx) {
     body.append(h('p', '', text.description));
     const metaBits = [t('{n} 个节点', { n: example.graph.tasks.length })];
     if (example.riskLevel) metaBits.push(t('风险：{level}', { level: t(riskLabel(example.riskLevel)) }));
-    if (example.domain) metaBits.push(example.domain);
+    if (example.domain) metaBits.push(t('领域：{domain}', { domain: example.domain }));
+    if (Array.isArray(example.requiredCapabilities) && example.requiredCapabilities.length) {
+      metaBits.push(t('能力：{list}', { list: example.requiredCapabilities.slice(0, 3).join('、') }));
+    }
+    if (Array.isArray(example.expectedDeliverables) && example.expectedDeliverables.length) {
+      metaBits.push(t('交付物 {n} 项', { n: example.expectedDeliverables.length }));
+    }
+    if (example.reviewPolicy?.required === true) metaBits.push(t('要求独立复核'));
     body.append(h('small', 'wf-example-meta', metaBits.join(' · ')));
     const use = h('button', 'btn btn-primary btn-sm', t('使用这个示例'));
     use.type = 'button';

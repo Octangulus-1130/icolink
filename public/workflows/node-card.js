@@ -5,7 +5,7 @@
    迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
 import { t } from '../i18n.js';
-import { JOIN_MODES, KINDS } from '../workflow-model.js';
+import { JOIN_MODES, KINDS, effectiveIndependenceOf, reviewIndependenceLabel } from '../workflow-model.js';
 import { h, svgEl } from './fields.js';
 import { STATUS_TEXT } from './status.js';
 
@@ -107,11 +107,21 @@ function joinMetaText(node) {
   return `${t(mode.label)}${need}`;
 }
 
-function appendNodeMeta(el, node, templates) {
+function appendNodeMeta(el, node, templates, currentTemplate) {
   const meta = h('div', 'wf-node-meta');
   // verify 的正文已经写了「由谁复核」，meta 再写一遍是重复。
   if (node.kind === 'agent') {
     meta.append(h('span', '', node.assignedHarness || t('自动分配')));
+  }
+  if (node.kind === 'agent' || node.kind === 'verify') {
+    const independence = effectiveIndependenceOf(node, currentTemplate);
+    const pill = h(
+      'span',
+      'wf-node-independence',
+      t('独立性：{value}', { value: t(reviewIndependenceLabel(independence)) }),
+    );
+    pill.title = t('复核独立性');
+    meta.append(pill);
   }
   if (node.kind === 'join') meta.append(h('span', 'wf-node-join', joinMetaText(node)));
   if (node.kind === 'subflow') meta.append(h('span', 'wf-node-tpl', templateMetaText(node, templates)));
@@ -149,7 +159,7 @@ function appendNodePorts(el, node, metaInfo) {
 }
 
 export function createNodeCard(ctx, node) {
-  const { selectedId, multi, templates, onKeydown, bind, statusOf } = ctx;
+  const { selectedId, multi, templates, currentTemplate, onKeydown, bind, statusOf } = ctx;
   const info = statusOf(node);
   const el = h('div', `wf-node kind-${node.kind}`);
   el.dataset.id = node.id;
@@ -169,7 +179,7 @@ export function createNodeCard(ctx, node) {
   el.append(h('div', 'wf-node-title', node.title || node.id));
   const body = nodeBody(node);
   if (body) el.append(h('div', 'wf-node-body', body));
-  appendNodeMeta(el, node, templates);
+  appendNodeMeta(el, node, templates, currentTemplate);
   appendNodePorts(el, node, KINDS[node.kind] || KINDS.agent);
   bind(el, node);
   return el;

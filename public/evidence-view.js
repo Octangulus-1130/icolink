@@ -518,6 +518,7 @@ function reviewOf(task) {
     issues: Array.isArray(finalReview?.issues) ? finalReview.issues : [],
     criteria: Array.isArray(finalReview?.criteria) ? finalReview.criteria : [],
     unverified: Array.isArray(finalReview?.unverified) ? finalReview.unverified : [],
+    summary: typeof finalReview?.summary === 'string' ? finalReview.summary : '',
   };
 }
 

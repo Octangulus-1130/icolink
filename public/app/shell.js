@@ -501,6 +501,9 @@ function createViewControllers() {
     stopBoardRefresh: () => runStreamController.stopBoardRefresh(),
     showSheet,
     evidenceController,
+    refreshStats: () => {
+      if (ui.statsDialog?.open) auditController?.loadStats();
+    },
   });
   runStreamController = createRunStreamController({
     request: api,

@@ -87,6 +87,9 @@ export function createWorkflowEditor({
     get templates() {
       return state.templates;
     },
+    get currentTemplate() {
+      return state.current || null;
+    },
     onKeydown: (event, node) => events?.onNodeKeydown(event, node),
     bind: (el, node) => events?.bindNode(el, node),
     statusOf: (node) => nodeStatus(node),

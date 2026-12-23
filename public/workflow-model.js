@@ -82,16 +82,45 @@ export const REVIEW_INDEPENDENCE = Object.freeze([
   'different-family',
 ]);
 
+/** 复核独立性值 → 界面标签；未知值回落默认不同 Harness。 */
+export function reviewIndependenceLabel(value) {
+  const key =
+    typeof value === 'string' && REVIEW_INDEPENDENCE.includes(value.trim().toLowerCase())
+      ? value.trim().toLowerCase()
+      : 'different-harness';
+  if (key === 'different-provider') return '不同服务提供方';
+  if (key === 'different-family') return '不同模型家族';
+  return '不同 Harness';
+}
+
+/** 节点实际生效的复核独立性：显式设置优先，否则跟随模板策略。 */
+export function effectiveIndependenceOf(node, template) {
+  const policy = node?.reviewPolicy;
+  if (policy?.independenceExplicit === true && REVIEW_INDEPENDENCE.includes(policy.independence)) {
+    return policy.independence;
+  }
+  const templatePolicy = template?.reviewPolicy?.independence;
+  if (REVIEW_INDEPENDENCE.includes(templatePolicy)) return templatePolicy;
+  const own = policy?.independence;
+  return REVIEW_INDEPENDENCE.includes(own) ? own : 'different-harness';
+}
+
 function reviewPolicyOf(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const rawIndependence =
     typeof source.independence === 'string' ? source.independence.trim().toLowerCase() : '';
   const independence = REVIEW_INDEPENDENCE.includes(rawIndependence) ? rawIndependence : 'different-harness';
-  return {
+  const policy = {
     ...source,
     maxRevisions: source.maxRevisions ?? 1,
     independence,
   };
+  if (typeof source.independenceExplicit === 'boolean') {
+    policy.independenceExplicit = source.independenceExplicit;
+  } else {
+    delete policy.independenceExplicit;
+  }
+  return policy;
 }
 
 /** 新增节点的默认值。字段与模板保持一致，保存时不用再翻译。 */

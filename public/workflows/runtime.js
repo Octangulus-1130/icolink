@@ -322,6 +322,61 @@ function closeTestDialog(ctx) {
   else dom.testDialog.removeAttribute('open');
 }
 
+function parseTestObject(raw, label, t) {
+  const text = String(raw || '').trim();
+  if (!text) return { ok: true, value: undefined };
+  let parsed = null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, error: t('{label} 不是合法 JSON', { label }) };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: t('{label} 必须是 JSON 对象', { label }) };
+  }
+  return { ok: true, value: parsed };
+}
+
+function readTestId(raw, label, t) {
+  const value = String(raw || '').trim();
+  if (!value) return { ok: true, value: '' };
+  if (value.length > 40 || /\s/.test(value)) {
+    return { ok: false, error: t('{label} 格式不正确', { label }) };
+  }
+  return { ok: true, value };
+}
+
+/** 读取并校验模拟测试高级选项：空值保持默认全成功；非法 JSON 安全报错不请求。 */
+export function readSimulationOptionsFromDom(dom, t) {
+  const params = parseTestObject(dom.testParams?.value, t('测试参数'), t);
+  if (!params.ok) return params;
+  const outcomes = parseTestObject(dom.testOutcomes?.value, t('任务模拟结果'), t);
+  if (!outcomes.ok) return outcomes;
+  const artifacts = parseTestObject(dom.testArtifacts?.value, t('预期产物'), t);
+  if (!artifacts.ok) return artifacts;
+  const fields = [
+    ['failTaskId', dom.testFailTask?.value, t('指定失败任务 ID')],
+    ['timeoutTaskId', dom.testTimeoutTask?.value, t('指定超时任务 ID')],
+    ['errorTaskId', dom.testErrorTask?.value, t('指定错误任务 ID')],
+  ];
+  const body = {};
+  if (params.value) body.params = params.value;
+  if (outcomes.value) body.outcomes = outcomes.value;
+  if (artifacts.value) body.artifacts = artifacts.value;
+  for (const [key, raw, label] of fields) {
+    const checked = readTestId(raw, label, t);
+    if (!checked.ok) return checked;
+    if (checked.value) body[key] = checked.value;
+  }
+  return { ok: true, body };
+}
+
+function setTestOptionError(dom, message) {
+  if (!dom.testAdvError) return;
+  dom.testAdvError.textContent = message || '';
+  dom.testAdvError.hidden = !message;
+}
+
 function showTestError(ctx, error) {
   const { dom, errorText, t } = ctx;
   dom.testSub.textContent = t('测试失败');
@@ -332,7 +387,15 @@ function showTestError(ctx, error) {
 }
 
 async function testTemplate(ctx) {
-  const { state, request, notify, errorText, t } = ctx;
+  const { state, request, notify, errorText, t, dom } = ctx;
+  const options = readSimulationOptionsFromDom(dom, t);
+  if (!options.ok) {
+    setTestOptionError(dom, options.error);
+    openTestDialog(ctx);
+    showTestError(ctx, { message: options.error });
+    return;
+  }
+  setTestOptionError(dom, '');
   if (state.testPending) return;
   state.testPending = true;
   syncBusy(ctx);
@@ -350,7 +413,7 @@ async function testTemplate(ctx) {
     try {
       const result = await request(`/api/workflows/${state.current.id}/test`, {
         method: 'POST',
-        body: {},
+        body: options.body,
         timeout: 120_000,
       });
       renderSimulationResult(ctx.dom, result);

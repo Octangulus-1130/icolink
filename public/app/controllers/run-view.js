@@ -19,7 +19,9 @@ import { elem, openSheet, setButtonsBusy } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
+import { buildQualityDetailSections } from '../quality-details.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
+import { createDecisionController } from './decision.js';
 import {
   qualityModelReviewDetails,
   qualityModelReviewHeadline,
@@ -34,6 +36,7 @@ let api, toast, errText, runAction;
 let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
+let decisionController = null;
 // 渲染指纹（R2-16）与恢复条在途标志（C-05）。
 let tasksSig = '',
   roCountsSig = '',
@@ -43,6 +46,16 @@ export function createRunViewController(ctx) {
   api = ctx.request;
   toast = ctx.notify;
   errText = ctx.errorText;
+  decisionController = createDecisionController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    applyRun: (run) => applyRun(run),
+    refreshStats: ctx.refreshStats,
+  });
+  decisionController.bind();
   runAction = createActionRunner({ notify: toast, errorText: errText });
   firstLine = ctx.firstLine;
   modeName = ctx.modeName;
@@ -287,6 +300,16 @@ function openQuality() {
     for (const line of details) list.append(elem('li', null, line));
     frag.append(list);
   }
+  frag.append(...buildQualityDetailSections(run, quality));
+  if (ui.qualityDialog) {
+    const jump = elem('button', 'btn btn-quiet btn-sm quality-evidence-link', t('在证据面板查看任务与质量'));
+    jump.type = 'button';
+    jump.addEventListener('click', () => {
+      if (ui.qualityDialog.open) ui.qualityDialog.close();
+      evidenceController?.open?.({ tab: 'tasks' });
+    });
+    frag.append(jump);
+  }
   ui.qualityBody.replaceChildren(frag);
   openSheet(ui.qualityDialog);
 }
@@ -441,6 +464,7 @@ function resetRenderCaches() {
   roCountsSig = '';
   roProgressSig = '';
   evidenceController?.reset();
+  decisionController?.render(state.run);
 }
 
 function focusedTaskStep() {
@@ -569,6 +593,7 @@ function applyRun(run) {
 
   updateHeader(run);
   evidenceController?.renderSummary(run);
+  decisionController?.render(run);
   syncRunControls();
   composerController.refresh();
 }

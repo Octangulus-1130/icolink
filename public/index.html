@@ -454,6 +454,10 @@
                 <svg class="ico" aria-hidden="true"><use href="#i-alert" /></svg
                 ><span data-i18n="质量">质量</span>
               </button>
+              <button type="button" class="btn btn-quiet" id="decision-btn" hidden>
+                <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
+                ><span data-i18n="确认结论">确认结论</span><span class="count" id="decision-count"></span>
+              </button>
               <button type="button" class="btn btn-quiet" id="materials-btn" hidden>
                 <svg class="ico" aria-hidden="true"><use href="#i-file" /></svg
                 ><span data-i18n="材料">材料</span><span class="count" id="materials-count"></span>
@@ -577,6 +581,7 @@
               <span class="ro-state" id="ro-state" hidden></span>
               <div class="ro-counts" id="ro-counts"></div>
             </div>
+            <p class="ro-decision" id="ro-decision" hidden aria-live="polite"></p>
             <!-- 状态分布条（VIS-04）：CSS 实现，不引图表库；每段可聚焦读出数量与占比。 -->
             <div class="ro-progress-wrap">
               <div
@@ -2209,10 +2214,70 @@
             <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
           </button>
         </header>
-        <div class="sheet-body" id="quality-body"></div>
+        <div class="sheet-body">
+          <p class="field-note" id="quality-note"></p>
+          <div id="quality-body"></div>
+        </div>
         <footer class="sheet-foot">
           <div class="foot-actions">
             <button class="btn btn-primary" id="quality-done" type="button" data-i18n="完成">完成</button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet-narrow" id="decision-dialog" aria-labelledby="decision-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="decision-title" data-i18n="确认运行结论">确认运行结论</h2>
+            <p
+              class="sheet-sub"
+              id="decision-sub"
+              data-i18n="记录你对本次结论的确认；统计页会按接受 / 修改 / 拒绝汇总。"
+            >
+              记录你对本次结论的确认；统计页会按接受 / 修改 / 拒绝汇总。
+            </p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-decision"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <p class="field-note" id="decision-current"></p>
+          <label class="field">
+            <span data-i18n="备注或修改说明（可选）">备注或修改说明（可选）</span>
+            <textarea
+              id="decision-note"
+              rows="3"
+              maxlength="200"
+              spellcheck="false"
+              data-i18n-placeholder="最多 200 字；会随确认记录保存"
+            ></textarea>
+          </label>
+          <p class="field-note is-error" id="decision-error" hidden aria-live="polite"></p>
+        </div>
+        <footer class="sheet-foot">
+          <div class="foot-actions">
+            <button class="btn btn-primary" id="decision-accept" type="button" data-i18n="接受结论">
+              接受结论
+            </button>
+            <button class="btn btn-quiet" id="decision-modified" type="button" data-i18n="需修改">
+              需修改
+            </button>
+            <button class="btn btn-quiet btn-danger" id="decision-reject" type="button" data-i18n="拒绝">
+              拒绝
+            </button>
+            <button class="btn btn-quiet" id="decision-cancel" type="button" data-i18n="取消">取消</button>
           </div>
         </footer>
       </div>
@@ -2382,7 +2447,72 @@
             <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
           </button>
         </header>
-        <div class="sheet-body" id="wf-test-body"></div>
+        <div class="sheet-body">
+          <details class="wf-test-adv" id="wf-test-adv">
+            <summary data-i18n="高级测试选项">高级测试选项</summary>
+            <div class="wf-test-adv-body">
+              <label class="field">
+                <span data-i18n="测试参数（JSON）">测试参数（JSON）</span>
+                <textarea
+                  id="wf-test-params"
+                  rows="2"
+                  maxlength="4000"
+                  spellcheck="false"
+                  placeholder='{"topic":"test"}'
+                ></textarea>
+              </label>
+              <label class="field">
+                <span data-i18n="任务模拟结果（JSON）">任务模拟结果（JSON）</span>
+                <textarea
+                  id="wf-test-outcomes"
+                  rows="2"
+                  maxlength="4000"
+                  spellcheck="false"
+                  placeholder='{"taskId":"fail|timeout|error|request_changes|reject|unreviewed|ok"}'
+                ></textarea>
+              </label>
+              <label class="field">
+                <span data-i18n="预期产物（JSON，任务 ID 到路径数组）"
+                  >预期产物（JSON，任务 ID 到路径数组）</span
+                >
+                <textarea
+                  id="wf-test-artifacts"
+                  rows="2"
+                  maxlength="4000"
+                  spellcheck="false"
+                  placeholder='{"taskId":["out.md"]}'
+                ></textarea>
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="指定失败任务 ID">指定失败任务 ID</span>
+                  <input id="wf-test-fail-task" maxlength="40" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span data-i18n="指定超时任务 ID">指定超时任务 ID</span>
+                  <input id="wf-test-timeout-task" maxlength="40" autocomplete="off" spellcheck="false" />
+                </label>
+                <label class="field">
+                  <span data-i18n="指定错误任务 ID">指定错误任务 ID</span>
+                  <input id="wf-test-error-task" maxlength="40" autocomplete="off" spellcheck="false" />
+                </label>
+              </div>
+              <p class="field-note" data-i18n="留空表示默认全部成功；JSON 字段必须是对象。">
+                留空表示默认全部成功；JSON 字段必须是对象。
+              </p>
+              <p class="field-note is-error" id="wf-test-adv-error" hidden aria-live="polite"></p>
+              <button
+                class="btn btn-quiet btn-sm"
+                id="wf-test-run"
+                type="button"
+                data-i18n="按当前选项重新测试"
+              >
+                按当前选项重新测试
+              </button>
+            </div>
+          </details>
+          <div id="wf-test-body"></div>
+        </div>
         <footer class="sheet-foot">
           <p class="field-note" id="wf-test-note" aria-live="polite" aria-atomic="true"></p>
           <button class="btn btn-quiet" id="wf-test-close" type="button" data-i18n="关闭">关闭</button>
@@ -3381,6 +3511,25 @@
             </h4>
             <section class="field-group" data-tier="advanced">
               <h3 data-i18n="MCP 客户端">MCP clients</h3>
+              <div class="mcp-workflow-help" id="mcp-workflow-help">
+                <p
+                  class="field-note"
+                  data-i18n="工作流工具：icolink_workflows_list（列出模板）、icolink_workflow_preview（预演，不启动 Harness）、icolink_workflow_run（运行，返回 runId）。"
+                >
+                  工作流工具：icolink_workflows_list（列出模板）、icolink_workflow_preview（预演，不启动
+                  Harness）、icolink_workflow_run（运行，返回 runId）。
+                </p>
+                <p
+                  class="field-note"
+                  data-i18n="工作流权限：读取/预演需要 workflow:read，运行需要 workflow:run；必须填写允许的工作流 ID（留空 = 不允许任何工作流）；允许的工作流项目与允许的项目取交集，只能收窄；勾选「工作流运行需要 confirm: true」后运行必须带 confirm: true；旧客户端缺少工作流配置默认拒绝，default 客户端只读。"
+                >
+                  工作流权限：读取/预演需要 workflow:read，运行需要 workflow:run；必须填写允许的工作流
+                  ID（留空 =
+                  不允许任何工作流）；允许的工作流项目与允许的项目取交集，只能收窄；勾选「工作流运行需要
+                  confirm: true」后运行必须带 confirm: true；旧客户端缺少工作流配置默认拒绝，default
+                  客户端只读。
+                </p>
+              </div>
               <ul class="share-list" id="mcp-client-list"></ul>
               <div class="field-row">
                 <label class="field">

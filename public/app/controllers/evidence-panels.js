@@ -471,7 +471,9 @@ function taskDetailParts(task) {
 function taskDetail(box, data, select) {
   const task = data.tasks.find((item) => item.id === select);
   if (!task) return false;
-  box.append(factList(taskDetailParts(task)));
+  const facts = taskDetailParts(task);
+  if (task.review.summary) facts.push([t('复核摘要'), task.review.summary]);
+  box.append(factList(facts));
   if (task.provenance?.artifactsTruncated || task.provenance?.truncated) {
     box.append(elem('p', 'field-note', t('产物或追踪列表在记录中被截断，以上只包含已保存部分。')));
   }

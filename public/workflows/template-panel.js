@@ -153,6 +153,7 @@ function appendMetadataSection(dom, state, markDirty, renderInspector) {
           markDirty();
         },
       ),
+      t('节点未显式设置复核独立性时使用这里的默认值。'),
     ),
   );
   row.append(

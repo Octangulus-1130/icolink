@@ -6,7 +6,14 @@
 
 import { t } from '../i18n.js';
 import { explainNode } from '../node-explain.js';
-import { JOIN_MODES, KINDS, disconnect, removeNodes } from '../workflow-model.js';
+import {
+  JOIN_MODES,
+  KINDS,
+  REVIEW_INDEPENDENCE,
+  disconnect,
+  removeNodes,
+  reviewIndependenceLabel,
+} from '../workflow-model.js';
 import {
   field,
   h,
@@ -204,6 +211,39 @@ function renderContentSections(ctx, node) {
   }
 }
 
+/** 节点级复核独立性：未显式设置时跟随模板默认；显式设置（含选回默认值）优先。 */
+function independenceField(ctx, node, updateNode) {
+  const templateIndependence = ctx.currentTemplate?.reviewPolicy?.independence || 'different-harness';
+  const explicit = node.reviewPolicy?.independenceExplicit === true;
+  const own = REVIEW_INDEPENDENCE.includes(node.reviewPolicy?.independence)
+    ? node.reviewPolicy.independence
+    : 'different-harness';
+  const options = [
+    {
+      value: '',
+      label: t('跟随模板（{value}）', {
+        value: t(reviewIndependenceLabel(templateIndependence)),
+      }),
+    },
+    ...REVIEW_INDEPENDENCE.map((value) => ({ value, label: t(reviewIndependenceLabel(value)) })),
+  ];
+  return field(
+    t('复核独立性'),
+    selectOf(options, explicit ? own : '', (value) => {
+      const nextPolicy = { ...(node.reviewPolicy || {}) };
+      if (value && REVIEW_INDEPENDENCE.includes(value)) {
+        nextPolicy.independence = value;
+        nextPolicy.independenceExplicit = true;
+      } else {
+        nextPolicy.independence = templateIndependence;
+        nextPolicy.independenceExplicit = false;
+      }
+      updateNode({ reviewPolicy: nextPolicy }, { rerender: true });
+    }),
+    t('未显式设置时跟随模板的复核策略；节点显式选择优先。'),
+  );
+}
+
 /** 执行与产物类节点：输入输出、超时重试、复核、产物清单。 */
 function renderExecutionSections(ctx, node, section) {
   const { inspector, updateNode, harnessOptions } = ctx;
@@ -279,6 +319,7 @@ function renderExecutionSections(ctx, node, section) {
   }
 
   if (node.kind === 'agent' || node.kind === 'verify') {
+    if (node.kind === 'verify') section('重试与复核');
     inspector.append(
       field(
         node.kind === 'verify' ? t('最多返工次数') : t('复核返工次数'),
@@ -295,6 +336,7 @@ function renderExecutionSections(ctx, node, section) {
         ),
       ),
     );
+    inspector.append(independenceField(ctx, node, updateNode));
   }
 
   if (node.kind === 'agent') {
@@ -374,6 +416,9 @@ export function createInspectorPanel(ctx) {
     },
     get currentTemplateId() {
       return state.current?.id || '';
+    },
+    get currentTemplate() {
+      return state.current || null;
     },
     updateNode,
     harnessOptions,

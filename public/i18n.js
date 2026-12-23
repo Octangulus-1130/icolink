@@ -2482,6 +2482,80 @@ const EN = {
   测试失败: 'Test failed',
   '正在运行模拟测试…': 'Running simulation…',
   '试运行已启动，等待结果…': 'Trial run started; waiting for results…',
+
+  /* ── 已知用户可感知缺口修复：C-03 用户确认 / 复核独立性 / 质量明细 / C-04 统计 / MCP 说明 / C-02 选项 / C-01 列表摘要 ── */
+  已接受: 'Accepted',
+  需修改: 'Needs changes',
+  已拒绝: 'Rejected',
+  尚未确认: 'Not decided yet',
+  '尚未记录用户确认（接受 / 需修改 / 拒绝）':
+    'No user decision recorded yet (accept / needs changes / reject)',
+  '用户确认：{decision}': 'User decision: {decision}',
+  '备注：{note}': 'Note: {note}',
+  '时间：{at}': 'Time: {at}',
+  '试运行不支持用户确认，也不计入正式统计。':
+    'Trial runs do not accept user decisions and are excluded from official stats.',
+  '只有已完成的正式运行才能记录用户确认。': 'Only finished official runs can record a user decision.',
+  '确认结论只能是接受、需修改或拒绝。': 'Decision must be accepted, needs changes, or rejected.',
+  '备注最多 200 字。': 'The note can be at most 200 characters.',
+  '已记录用户确认：{decision}': 'User decision recorded: {decision}',
+  确认结论: 'Confirm result',
+  确认运行结论: 'Confirm run result',
+  '记录你对本次结论的确认；统计页会按接受 / 修改 / 拒绝汇总。':
+    'Record your decision on this result; stats summarize accepted / needs changes / rejected.',
+  '备注或修改说明（可选）': 'Note or change requests (optional)',
+  '最多 200 字；会随确认记录保存': 'Up to 200 characters; saved with the decision',
+  接受结论: 'Accept result',
+  拒绝: 'Reject',
+  高级测试选项: 'Advanced test options',
+  '测试参数（JSON）': 'Test params (JSON)',
+  '任务模拟结果（JSON）': 'Task simulation outcomes (JSON)',
+  '预期产物（JSON，任务 ID 到路径数组）': 'Expected artifacts (JSON, task ID to path array)',
+  '指定失败任务 ID': 'Fail task ID',
+  '指定超时任务 ID': 'Timeout task ID',
+  '指定错误任务 ID': 'Error task ID',
+  '留空表示默认全部成功；JSON 字段必须是对象。':
+    'Leave blank to simulate all-success; JSON fields must be objects.',
+  按当前选项重新测试: 'Run test with current options',
+  '工作流工具：icolink_workflows_list（列出模板）、icolink_workflow_preview（预演，不启动 Harness）、icolink_workflow_run（运行，返回 runId）。':
+    'Workflow tools: icolink_workflows_list (list templates), icolink_workflow_preview (preview, no harness launch), icolink_workflow_run (run, returns runId).',
+  '工作流权限：读取/预演需要 workflow:read，运行需要 workflow:run；必须填写允许的工作流 ID（留空 = 不允许任何工作流）；允许的工作流项目与允许的项目取交集，只能收窄；勾选「工作流运行需要 confirm: true」后运行必须带 confirm: true；旧客户端缺少工作流配置默认拒绝，default 客户端只读。':
+    'Workflow permissions: listing/preview needs workflow:read and running needs workflow:run; allowed workflow IDs are required (blank = no workflows allowed); allowed workflow projects intersect with allowed projects and can only narrow; when "Workflow runs require confirm: true" is checked, runs must send confirm: true; legacy clients without workflow config are denied by default and the default client is read-only.',
+  '领域：{domain}': 'Domain: {domain}',
+  '能力：{list}': 'Capabilities: {list}',
+  '交付物 {n} 项': 'Deliverables: {n}',
+  刷新版本历史: 'Refresh version history',
+  '已保存模板自动加载版本历史；对比可查看改动与各版本运行统计。':
+    'Saved templates load version history automatically; compare to see changes and per-version run stats.',
+  '{label}：运行 {n} 次': '{label}: {n} runs',
+  成功率未知: 'Success rate unknown',
+  '成功率 {p}%': 'Success rate {p}%',
+  '不含试运行 {n} 次': 'excludes {n} trial runs',
+  '样本不足（{n}/3）': 'Insufficient sample ({n}/3)',
+  '旧版本 v{v}': 'Previous version v{v}',
+  '新版本 v{v}': 'New version v{v}',
+  '运行样本不足时，成功率仅供参考。': 'When the run sample is small, success rates are for reference only.',
+  按版本运行统计: 'Runs by version',
+  在证据面板查看任务与质量: 'View tasks and quality in the evidence panel',
+  '规则检查明细（{n}）': 'Rule check details ({n})',
+  '任务复核明细（已复核 {reviewed} / 共 {total}）':
+    'Task review details ({reviewed} reviewed / {total} total)',
+  '这次运行没有任务复核记录。': 'This run has no task review records.',
+  '摘要：{text}': 'Summary: {text}',
+  '无法确认：{item}': 'Unverified: {item}',
+  '跟随模板（{value}）': 'Follow template ({value})',
+  '未显式设置时跟随模板的复核策略；节点显式选择优先。':
+    'Follows the template review policy unless set explicitly; explicit node choice wins.',
+  '节点未显式设置复核独立性时使用这里的默认值。':
+    'Used as the default when a node does not set review independence explicitly.',
+  '独立性：{value}': 'Independence: {value}',
+  '{label} 不是合法 JSON': '{label} is not valid JSON',
+  '{label} 必须是 JSON 对象': '{label} must be a JSON object',
+  '{label} 格式不正确': '{label} has an invalid format',
+  测试参数: 'Test params',
+  任务模拟结果: 'Task simulation outcomes',
+  预期产物: 'Expected artifacts',
+  复核摘要: 'Review summary',
 };
 
 let locale = 'zh';

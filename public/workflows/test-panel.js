@@ -120,23 +120,19 @@ export function renderTestProgress(dom, text) {
 export function renderSimulationResult(dom, result) {
   dom.testSub.textContent = result?.ok ? t('模拟测试通过') : t('模拟测试失败');
   dom.testNote.textContent = t('模拟测试不启动真实 Harness，也不写入正式运行记录或统计。');
-  if (!result?.ok) {
-    const box = h('div', 'wf-test-body');
-    box.append(
-      h(
-        'p',
-        'wf-test-error',
-        t('原因：{reason}', {
-          reason:
-            (Array.isArray(result?.problems) ? result.problems.join('；') : '') || result?.code || t('未知'),
-        }),
-      ),
-    );
-    dom.testBody.replaceChildren(box);
-    return;
-  }
   const frag = document.createDocumentFragment();
-  frag.append(h('p', 'wf-test-warn', t('仅模拟执行：验证任务图结构与交付物，不代表真实模型能力。')));
+  if (!result?.ok) {
+    const reason = (Array.isArray(result?.problems) ? result.problems.join('；') : '') || result?.code || '';
+    if (reason) frag.append(h('p', 'wf-test-error', t('原因：{reason}', { reason })));
+    // 模拟执行已产出任务明细时（例如指定失败/超时任务）继续展示节点结果，
+    // 不能只丢一句「失败」让人看不到卡在哪个节点；纯输入校验失败仍只报原因。
+    if (!Array.isArray(result?.tasks) || !result.tasks.length) {
+      dom.testBody.replaceChildren(frag);
+      return;
+    }
+  } else {
+    frag.append(h('p', 'wf-test-warn', t('仅模拟执行：验证任务图结构与交付物，不代表真实模型能力。')));
+  }
   const stats = result.stats || {};
   frag.append(
     h(

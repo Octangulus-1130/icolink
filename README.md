@@ -1564,6 +1564,17 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **MCP 工作流调用（批次 D）**：新增 `icolink_workflows_list` / `icolink_workflow_preview` / `icolink_workflow_run`，权限新增 `workflow:read` / `workflow:run`、工作流 ID 精确白名单、工作流项目范围（与全局项目取交集）与工作流运行确认；复用项目范围、工作区、Harness、预算夹紧、并发、幂等、人类确认与审计，预演不启动 Harness、不写盘，运行返回 runId 并沿用 `icolink_get_run` / `icolink_get_events`；修复 `icolink_workspace_read` 与 `icolink_board_read` 运行时报错。
 - **行为验证**：单元测试 2,181 项（2,156 通过 / 25 跳过）；浏览器 E2E 78 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
+### 未发布修复：前端入口与体验缺口（基于 v2.0→v2.2 审计）
+
+- **C-03 用户确认**：已完成正式运行新增「确认结论」（接受 / 需修改 / 拒绝 + 备注），运行视图与工具栏展示当前 `userDecision` 状态/备注/时间，提交后刷新统计页聚合；试运行/未完成运行不显示并可解释。
+- **复核独立性**：节点检查器与节点卡片新增/回显「复核独立性」（跟随模板 / 不同 Harness / 不同服务提供方 / 不同模型家族）；模板级 `reviewPolicy.independence` 作为节点未显式设置时的默认值生效，节点显式设置优先，旧模板保持 different-harness。
+- **结构化复核与质量弹窗**：证据面板任务详情展示复核 `summary`；质量弹窗新增规则检查与任务复核明细（summary / criteria / issues / unverified，限高可折叠）并可跳转证据面板任务页签。
+- **C-04 版本历史**：模板面板自动加载版本历史（已保存模板），对比展示按版本运行统计与样本不足提示。
+- **MCP 设置说明**：MCP 客户端区补充 `icolink_workflows_list` / `preview` / `run` 工具与 `workflow:read` / `workflow:run`、工作流 ID 白名单、项目交集、`confirm: true` 等权限引导。
+- **C-02 模拟测试高级选项**：测试弹窗可选填测试参数、outcomes、预期产物与失败/超时/错误任务 ID（JSON/格式校验安全报错，空值默认全成功）；失败模拟继续展示节点明细。
+- **C-01 元数据摘要**：模板列表与示例卡片补领域/风险/能力/描述/交付物摘要。
+- 说明：`icolink workflows history/compare` CLI 与 A-03b 人工确认仍留待后续。
+
 ## v1.3（1.3.0-beta）：可续跑的会话
 
 - **会话存储分文件**（P-301）：`sessions.json` 只做索引，每条运行落在 `runs/<runId>.json`；只写变过的那条，fsync + rename，保留策略按条数与字节两个维度裁旧，v1 文件自动迁移并留备份。

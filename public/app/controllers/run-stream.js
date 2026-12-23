@@ -116,6 +116,7 @@ function resetStage() {
   // 运行级动作全部收起：新会话还没有成果、没有工作空间，也没有可导出的东西。
   for (const node of [
     ui.qualityBtn,
+    ui.decisionBtn,
     ui.artifactsBtn,
     ui.resumeBtn,
     ui.saveTemplateBtn,

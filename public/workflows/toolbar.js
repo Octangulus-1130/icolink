@@ -102,6 +102,9 @@ function bindToolbar(ctx) {
   dom.test?.addEventListener('click', () => {
     testTemplate().catch((error) => notify(errorText(error), 'error'));
   });
+  dom.testRun?.addEventListener('click', () => {
+    testTemplate().catch((error) => notify(errorText(error), 'error'));
+  });
   dom.trial?.addEventListener('click', () => {
     trialTemplate().catch((error) => notify(errorText(error), 'error'));
   });

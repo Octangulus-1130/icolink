@@ -60,11 +60,50 @@ function describeDiff(diff) {
   return [...nodeLines(diff), ...dependencyLines(diff), ...paramLines(diff), ...otherLines(diff)];
 }
 
-function renderDiffResult(box, diff) {
+function sideRunLine(label, side) {
+  if (!side) return '';
+  const rate = side.overall?.runs?.successRate;
+  const bits = [
+    t('{label}：运行 {n} 次', { label, n: Number(side.runs) || 0 }),
+    rate == null ? t('成功率未知') : t('成功率 {p}%', { p: Math.round(Number(rate) * 100) }),
+  ];
+  if (Number(side.trialsExcluded) > 0) {
+    bits.push(t('不含试运行 {n} 次', { n: Number(side.trialsExcluded) }));
+  }
+  if (side.insufficient) {
+    bits.push(t('样本不足（{n}/3）', { n: Number(side.runs) || 0 }));
+  }
+  return bits.join(' · ');
+}
+
+/** 版本对比里的按版本运行统计：样本不足时明确提示，不拿小样本下结论。 */
+export function runsCompareLines(runs) {
+  if (!runs || typeof runs !== 'object') return [];
+  const lines = [];
+  const fromText = sideRunLine(t('旧版本 v{v}', { v: runs.from?.version ?? '' }), runs.from);
+  const toText = sideRunLine(t('新版本 v{v}', { v: runs.to?.version ?? '' }), runs.to);
+  if (fromText) lines.push(fromText);
+  if (toText) lines.push(toText);
+  if (runs.from?.insufficient || runs.to?.insufficient) {
+    lines.push(t('运行样本不足时，成功率仅供参考。'));
+  }
+  return lines;
+}
+
+function renderDiffResult(box, diff, runs) {
   box.replaceChildren();
   const list = h('ul', 'wf-history-diff-list');
   for (const line of describeDiff(diff)) list.append(h('li', '', line));
   box.append(list);
+  const runLines = runsCompareLines(runs || diff?.runs);
+  if (runLines.length) {
+    const runBox = h('div', 'wf-history-runs');
+    runBox.append(h('h4', '', t('按版本运行统计')));
+    const runList = h('ul', 'wf-history-runs-list');
+    for (const line of runLines) runList.append(h('li', '', line));
+    runBox.append(runList);
+    box.append(runBox);
+  }
 }
 
 export function renderHistorySection({ inspector, current, request, errorText }) {
@@ -75,10 +114,11 @@ export function renderHistorySection({ inspector, current, request, errorText })
     inspector.append(section);
     return;
   }
-  const button = h('button', 'btn btn-quiet btn-compact', t('加载版本历史'));
+  const button = h('button', 'btn btn-quiet btn-compact', t('刷新版本历史'));
   button.type = 'button';
   const listBox = h('div', 'wf-history-list');
   const diffBox = h('div', 'wf-history-diff');
+  section.append(h('p', 'field-note', t('已保存模板自动加载版本历史；对比可查看改动与各版本运行统计。')));
   const showError = (error) => {
     listBox.replaceChildren();
     listBox.append(
@@ -101,7 +141,7 @@ export function renderHistorySection({ inspector, current, request, errorText })
       const data = await request(
         `/api/workflows/${current.id}/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
       );
-      renderDiffResult(diffBox, data.diff);
+      renderDiffResult(diffBox, data.diff, data.runs || data.diff?.runs);
     } catch (error) {
       diffBox.replaceChildren(
         h('p', 'field-note is-error', errorText ? errorText(error) : t(error?.message || error || '')),
@@ -159,4 +199,8 @@ export function renderHistorySection({ inspector, current, request, errorText })
   });
   section.append(button, listBox, diffBox);
   inspector.append(section);
+  // 面向发现：已保存模板打开设置页就自动加载最近历史，不必先找到按钮再点一次。
+  load().catch((error) => {
+    if (section.isConnected) showError(error);
+  });
 }

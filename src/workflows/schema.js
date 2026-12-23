@@ -9,8 +9,12 @@ import {
 } from '../task-graph/schema.js';
 import { MODES } from '../registry.js';
 import { normalizeLimits, normalizePolicy } from '../budget.js';
-import { normalizeReviewIndependence } from '../task-graph/review.js';
-import { normalizeWorkflowMeta, validateWorkflowMeta } from './meta.js';
+import {
+  DEFAULT_REVIEW_INDEPENDENCE,
+  REVIEW_INDEPENDENCE,
+  normalizeReviewIndependence,
+} from '../task-graph/review.js';
+import { normalizeTemplateReviewPolicy, normalizeWorkflowMeta, validateWorkflowMeta } from './meta.js';
 import { clampInt } from '../util.js';
 
 /**
@@ -210,8 +214,18 @@ function normalizeBranch(raw) {
   return { ref, matches: raw.matches !== false };
 }
 
+function explicitIndependenceOf(raw) {
+  const policy = raw?.reviewPolicy;
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy)) return false;
+  if (policy.independenceExplicit === true) return true;
+  if (policy.independenceExplicit === false) return false;
+  // 旧模板没有显式标记：非默认值视为节点自己选的；默认值视为跟随模板。
+  const value = typeof policy.independence === 'string' ? policy.independence.trim().toLowerCase() : '';
+  return REVIEW_INDEPENDENCE.includes(value) && value !== DEFAULT_REVIEW_INDEPENDENCE;
+}
+
 /** 任务的设计字段：不含任何运行时状态。 */
-function designTask(task) {
+function designTask(task, raw = null) {
   return {
     id: task.id,
     title: task.title,
@@ -226,6 +240,7 @@ function designTask(task) {
     reviewPolicy: {
       maxRevisions: task.reviewPolicy?.maxRevisions ?? 1,
       independence: normalizeReviewIndependence(task.reviewPolicy?.independence),
+      independenceExplicit: explicitIndependenceOf(raw ?? task),
     },
     // 高级用法：不经过条件节点，直接在这个任务上写执行条件。
     when: task.when ? { ...task.when } : null,
@@ -262,7 +277,7 @@ function normalizeDesignTask(raw, index) {
         : fileList(kind === 'input' ? raw?.inputArtifacts : raw?.expectedOutput)
       : [];
   return {
-    ...designTask(base),
+    ...designTask(base, raw),
     kind,
     position: normalizePosition(raw?.position),
     files,
@@ -384,6 +399,7 @@ function collectVerifyNode(node, { nodeMap, byId, reviewers }) {
     harness: node.assignedHarness || '',
     maxRevisions: node.reviewPolicy?.maxRevisions ?? 1,
     independence: normalizeReviewIndependence(node.reviewPolicy?.independence),
+    independenceExplicit: node.reviewPolicy?.independenceExplicit === true,
     nodeId: node.id,
   });
   nodeMap[node.id] = [up.id];
@@ -501,16 +517,24 @@ function taskNotes(node, { deps, join, inputs, outputs }) {
   return notes;
 }
 
-function reviewOf(node, reviewers) {
+function reviewOf(node, reviewers, defaultIndependence = '') {
   const entry = reviewers.get(node.id);
+  const nodePolicy = node.reviewPolicy || {};
+  const explicit = entry ? entry.independenceExplicit === true : nodePolicy.independenceExplicit === true;
+  const own = entry ? entry.independence : nodePolicy.independence;
+  // 模板级 reviewPolicy.independence 只作为节点未显式设置时的默认值；
+  // 节点显式设置（含显式选回 different-harness）优先，旧模板缺省仍是 different-harness。
+  const independence = normalizeReviewIndependence(
+    explicit ? own : defaultIndependence || own || DEFAULT_REVIEW_INDEPENDENCE,
+  );
   return {
     reviewer: entry?.harness || node.reviewer || null,
     maxRevisions: entry ? entry.maxRevisions : (node.reviewPolicy?.maxRevisions ?? 0),
-    independence: normalizeReviewIndependence(entry?.independence ?? node.reviewPolicy?.independence),
+    independence,
   };
 }
 
-export function compileWorkflowTasks(designTasks) {
+export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } = {}) {
   const list = Array.isArray(designTasks) ? designTasks.filter((item) => item && item.id) : [];
   const byId = new Map(list.map((node) => [node.id, node]));
   const dependentsOf = (id) => list.filter((node) => (node.dependencies || []).includes(id));
@@ -545,7 +569,7 @@ export function compileWorkflowTasks(designTasks) {
     const when = agentWhen(node, ctx, deps);
     const inputs = [...new Set([...(node.inputArtifacts || []), ...(extraInputs.get(node.id) || [])])];
     const outputs = [...new Set([...(node.expectedOutput || []), ...(extraOutputs.get(node.id) || [])])];
-    const { reviewer, maxRevisions, independence } = reviewOf(node, reviewers);
+    const { reviewer, maxRevisions, independence } = reviewOf(node, reviewers, defaultIndependence);
     tasks.push({
       id: node.id,
       title: node.title,
@@ -834,16 +858,16 @@ function makeBranchSidesOf(byId) {
  * 子工作流的真实图要等模板库展开之后才知道；保存时（传了 resolve）也展开
  * 一次再校验，问题应该在保存时就报，而不是等用户点运行才 400。
  */
-function checkCompiledGraph(tasks, { problems, resolve }) {
+function checkCompiledGraph(tasks, { problems, resolve, defaultIndependence = '' }) {
   const hasSubflow = tasks.some((node) => node.kind === 'subflow');
   if (problems.length || (hasSubflow && typeof resolve !== 'function')) return;
   let compiled = null;
   if (hasSubflow) {
     const expanded = expandDesign(tasks, { resolve, checkParams: false });
     if (expanded.problems.length) problems.push(...expanded.problems.slice(0, 6));
-    else compiled = compileWorkflowTasks(expanded.tasks);
+    else compiled = compileWorkflowTasks(expanded.tasks, { defaultIndependence });
   } else {
-    compiled = compileWorkflowTasks(tasks);
+    compiled = compileWorkflowTasks(tasks, { defaultIndependence });
   }
   if (!compiled) return;
   // 模板的节点上限就是执行层的硬上限（32）；不传的话 std 默认是 8，
@@ -920,7 +944,11 @@ export function validateTemplate(
   };
   for (const node of tasks) validateNode(node, ctx);
 
-  checkCompiledGraph(tasks, { problems, resolve });
+  checkCompiledGraph(tasks, {
+    problems,
+    resolve,
+    defaultIndependence: normalizeTemplateReviewPolicy(template.reviewPolicy).independence,
+  });
   checkHarnessRefs(tasks, template, { problems, harnessIds, checkDefaults });
 
   return { ok: problems.length === 0, problems: problems.slice(0, 12) };
@@ -1108,7 +1136,20 @@ export function expandDesign(
       childValues = check.values;
     }
 
-    const childNodes = childDesign.map((item) => renderDesignNode(item, childValues));
+    const childDefault = normalizeTemplateReviewPolicy(child.reviewPolicy).independence;
+    const childNodes = childDesign.map((item) => {
+      const rendered = renderDesignNode(item, childValues);
+      if (rendered.reviewPolicy?.independenceExplicit === true) return rendered;
+      // 子模板自己的复核独立性默认值在展开时固化，避免被父模板默认值覆盖。
+      return {
+        ...rendered,
+        reviewPolicy: {
+          ...(rendered.reviewPolicy || {}),
+          independence: childDefault,
+          independenceExplicit: true,
+        },
+      };
+    });
     const childIds = new Set(childNodes.map((item) => item.id));
     // 选一个不与现有 id 撞名的前缀：同一份父图里的多个子流程各占一个。
     let prefix = '';
@@ -1221,7 +1262,8 @@ export function renderTemplate(template, input = {}, { resolve = null } = {}) {
     // 两者都是 400，但用户要改的地方完全不同。
     return { ok: false, stage: 'expand', problems: expanded.problems.slice(0, 8) };
   }
-  const compiled = compileWorkflowTasks(expanded.tasks);
+  const templateIndependence = normalizeTemplateReviewPolicy(template.reviewPolicy).independence;
+  const compiled = compileWorkflowTasks(expanded.tasks, { defaultIndependence: templateIndependence });
   // 子节点自己不产生任务：把画布映射指到它展开出来的全部任务，
   // 界面才能把运行状态贴回那个节点。
   for (const [subflowId, childIds] of expanded.aliases) {

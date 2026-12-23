@@ -8329,3 +8329,115 @@ div.evidence-row {
 .evidence-empty {
   margin: var(--space-2) 0;
 }
+
+/* ── 已知用户可感知缺口修复：用户确认 / 质量明细 / 历史统计 / 测试高级选项 ── */
+.ro-decision {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-hint);
+  color: var(--content-2);
+}
+.wf-template .wf-template-meta,
+.wf-template .wf-template-desc {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wf-template .wf-template-desc {
+  color: var(--content-3);
+}
+.wf-node-meta .wf-node-independence {
+  color: var(--content-3);
+}
+.wf-history-runs {
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--separator);
+}
+.wf-history-runs h4 {
+  margin: 0 0 4px;
+  font-size: var(--text-xs);
+  color: var(--content-2);
+}
+.wf-history-runs-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--text-xs);
+  color: var(--content-2);
+  line-height: 1.6;
+}
+.quality-details {
+  margin: var(--space-3) 0;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+.quality-details > summary {
+  cursor: pointer;
+  font-size: var(--text-sm);
+  color: var(--content-2);
+}
+.quality-details-body {
+  max-height: 260px;
+  overflow-y: auto;
+  margin-top: var(--space-2);
+}
+.quality-checks {
+  margin: 0;
+  padding-left: 1.35em;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  color: var(--content-2);
+}
+.quality-checks li.is-error,
+.quality-review-issue {
+  color: var(--err);
+}
+.quality-checks li.is-warn {
+  color: var(--warn);
+}
+.quality-task-review {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--separator);
+  font-size: var(--text-xs);
+  line-height: 1.55;
+}
+.quality-task-review:last-child {
+  border-bottom: 0;
+}
+.quality-task-review p {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+.quality-review-summary {
+  color: var(--content);
+}
+.quality-evidence-link {
+  margin-top: var(--space-3);
+}
+.wf-test-adv {
+  margin-bottom: var(--space-3);
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+.wf-test-adv > summary {
+  cursor: pointer;
+  font-size: var(--text-xs);
+  color: var(--content-2);
+}
+.wf-test-adv-body {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.wf-test-adv-body .field-row {
+  flex-wrap: wrap;
+}
+.mcp-workflow-help {
+  margin-bottom: var(--space-3);
+}
+.mcp-workflow-help p {
+  margin: 0 0 4px;
+}

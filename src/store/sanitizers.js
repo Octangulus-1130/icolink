@@ -723,8 +723,13 @@ export function sanitizeDesignGraph(raw) {
             ? {
                 maxRevisions: clampInt(task.reviewPolicy.maxRevisions, 0, 8, 0),
                 independence: normalizeReviewIndependence(task.reviewPolicy.independence),
+                independenceExplicit: task.reviewPolicy.independenceExplicit === true,
               }
-            : { maxRevisions: 0, independence: normalizeReviewIndependence() },
+            : {
+                maxRevisions: 0,
+                independence: normalizeReviewIndependence(),
+                independenceExplicit: false,
+              },
         retryPolicy:
           task.retryPolicy && typeof task.retryPolicy === 'object'
             ? {

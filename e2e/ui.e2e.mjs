@@ -10716,3 +10716,477 @@ test('UI 冒烟：工作流测试模式——模拟测试按钮打开结果面�
   await page.waitForFunction(() => !document.querySelector('#wf-test-dialog')?.open);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
+
+test('UI 冒烟：C-03 用户确认入口——真实点击接受/修改/拒绝并刷新运行视图与统计', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c03ui-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, {
+    id: 'run_decide01',
+    prompt: '确认入口测试',
+    state: 'COMPLETED',
+  });
+  const core = minimalCore(dir, run);
+  core.store.updateRun = (id, patch) => {
+    if (id !== run.id) return null;
+    Object.assign(run, patch);
+    return run;
+  };
+  const token = 'e2e-c03ui-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+  assert.equal(await page.locator('#decision-btn').isVisible(), true, '已完成正式运行应显示确认入口');
+  assert.match(await page.locator('#ro-decision').innerText(), /尚未记录用户确认/);
+
+  // 接受结论并附备注：提交后运行视图立即显示当前 userDecision。
+  await page.click('#decision-btn');
+  await page.waitForSelector('#decision-dialog[open]', { timeout: 5_000 });
+  assert.match(await page.locator('#decision-current').innerText(), /尚未记录用户确认/);
+  await page.fill('#decision-note', '第一版可用');
+  await page.click('#decision-accept');
+  await page.waitForFunction(() => !document.querySelector('#decision-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  await page.waitForFunction(
+    () => (document.getElementById('ro-decision')?.textContent || '').includes('已接受'),
+    null,
+    { timeout: 5_000 },
+  );
+  const acceptedText = await page.locator('#ro-decision').innerText();
+  assert.match(acceptedText, /用户确认：已接受/);
+  assert.match(acceptedText, /备注：第一版可用/);
+  assert.match(acceptedText, /时间：/);
+  assert.match(await page.locator('#decision-count').innerText(), /已接受/);
+  assert.equal(run.userDecision.decision, 'accepted');
+  assert.equal(run.userDecision.note, '第一版可用');
+
+  // 需修改：覆盖旧决定，备注回填后修改。
+  await page.click('#decision-btn');
+  await page.waitForSelector('#decision-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.locator('#decision-note').inputValue(), '第一版可用', '再次打开应回填备注');
+  await page.fill('#decision-note', '第二段请改写');
+  await page.click('#decision-modified');
+  await page.waitForFunction(
+    () => (document.getElementById('ro-decision')?.textContent || '').includes('需修改'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#ro-decision').innerText(), /备注：第二段请改写/);
+  assert.equal(run.userDecision.decision, 'modified');
+
+  // 拒绝：清空备注后提交。
+  await page.click('#decision-btn');
+  await page.waitForSelector('#decision-dialog[open]', { timeout: 5_000 });
+  await page.fill('#decision-note', '');
+  await page.click('#decision-reject');
+  await page.waitForFunction(
+    () => (document.getElementById('ro-decision')?.textContent || '').includes('已拒绝'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(run.userDecision.decision, 'rejected');
+
+  // 统计页聚合计数读的是同一条 userDecision。
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('stats-body')?.innerText || '').includes('拒绝 1'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.match(await page.locator('#stats-body').innerText(), /接受 0 · 修改 0 · 拒绝 1/);
+  await page.click('#stats-done');
+  await page.waitForFunction(() => !document.querySelector('#stats-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：复核独立性节点检查器/卡片回显 + 版本历史自动加载与按版本运行统计', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-ind-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = new WorkflowStore(path.join(dir, 'workflows.json'));
+  const created = store.create(
+    normalizeTemplate({
+      name: '独立性回归模板',
+      description: '用于验证模板元数据摘要与复核独立性配置',
+      domain: 'analysis',
+      riskLevel: 'high',
+      requiredCapabilities: ['tools'],
+      expectedDeliverables: ['out.md'],
+      reviewPolicy: { required: true, independence: 'different-provider', maxRevisions: 1 },
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          {
+            id: 'a',
+            kind: 'agent',
+            title: '执行任务',
+            description: '完成任务',
+            assignedHarness: 'workbuddy',
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  assert.equal(created.ok, true, created.error);
+  const workflowId = created.workflow.id;
+  const updated = store.update(workflowId, { description: '更新后的元数据摘要' }, { harnessIds: HARNESSES });
+  assert.equal(updated.ok, true, updated.error);
+  store.create(
+    normalizeTemplate({
+      name: '另一份模板',
+      defaults: { harnesses: ['workbuddy'] },
+      graph: { tasks: [{ id: 'z', kind: 'agent', title: '占位', description: '占位任务' }] },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  const runV1 = makeMinimalRun(dir, {
+    id: 'run_indv0001',
+    workflowId,
+    workflowVersion: 1,
+    workflowName: '独立性回归模板',
+    state: 'COMPLETED',
+  });
+  const runV2 = makeMinimalRun(dir, {
+    id: 'run_indv0002',
+    workflowId,
+    workflowVersion: 2,
+    workflowName: '独立性回归模板',
+    state: 'FAILED',
+  });
+  const core = minimalCore(dir, [runV1, runV2], { workflows: store });
+  const token = 'e2e-indep-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
+
+  // C-01 模板列表展示元数据摘要与描述。
+  const row = page.locator('#wf-templates .wf-template').filter({ hasText: '独立性回归模板' });
+  const rowText = await row.innerText();
+  assert.match(rowText, /领域：analysis/);
+  assert.match(rowText, /风险：高/);
+  assert.match(rowText, /能力：tools/);
+  assert.match(rowText, /更新后的元数据摘要/);
+  await row.click();
+  await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
+
+  // C-04 版本历史自动加载（无需先点按钮），对比显示按版本运行统计与样本不足提示。
+  await page.waitForSelector('#wf-inspector .wf-history-row', { timeout: 10_000 });
+  const historyText = await page.locator('#wf-inspector .wf-history').innerText();
+  assert.match(historyText, /已保存模板自动加载版本历史/);
+  assert.match(historyText, /v1/);
+  assert.match(historyText, /v2/);
+  const compareButton = page
+    .locator('#wf-inspector .wf-history-row')
+    .filter({ hasText: 'v1' })
+    .getByRole('button', { name: '与当前版本对比' });
+  await compareButton.click();
+  await page.waitForSelector('#wf-inspector .wf-history-runs', { timeout: 10_000 });
+  const runsText = await page.locator('#wf-inspector .wf-history-runs').innerText();
+  assert.match(runsText, /按版本运行统计/);
+  assert.match(runsText, /旧版本 v1：运行 1 次/);
+  assert.match(runsText, /成功率 100%/);
+  assert.match(runsText, /新版本 v2：运行 1 次/);
+  assert.match(runsText, /成功率 0%/);
+  assert.match(runsText, /样本不足/);
+
+  // 节点卡片回显模板默认独立性；检查器有“跟随模板”默认项。
+  assert.match(
+    await page.locator('.wf-node[data-id="a"] .wf-node-independence').innerText(),
+    /不同服务提供方/,
+  );
+  await page.locator('.wf-node[data-id="a"]').click();
+  await page.waitForSelector('#wf-inspector .field:has-text("复核独立性") select', { timeout: 5_000 });
+  const independenceSelect = page
+    .locator('#wf-inspector .field')
+    .filter({ hasText: '复核独立性' })
+    .locator('select');
+  assert.equal(await independenceSelect.inputValue(), '', '节点未显式设置时默认跟随模板');
+  assert.match(await independenceSelect.innerText(), /跟随模板（不同服务提供方）/);
+  await independenceSelect.selectOption('different-family');
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('.wf-node[data-id="a"] .wf-node-independence')?.textContent || '').includes(
+        '不同模型家族',
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  await page.click('#wf-save');
+  await page.waitForFunction(
+    () => (document.getElementById('wf-sub')?.textContent || '').includes('v3'),
+    null,
+    {
+      timeout: 10_000,
+    },
+  );
+  const saved = store.get(workflowId);
+  assert.equal(saved.reviewPolicy.independence, 'different-provider', '模板默认保持不变');
+  assert.equal(saved.graph.tasks[0].reviewPolicy.independence, 'different-family', '节点显式设置优先');
+  assert.equal(saved.graph.tasks[0].reviewPolicy.independenceExplicit, true);
+
+  // 切换模板再切回来：保存后的显式设置能正确加载回显。
+  await page.locator('#wf-templates .wf-template').filter({ hasText: '另一份模板' }).click();
+  await page.waitForSelector('.wf-node[data-id="z"]', { timeout: 10_000 });
+  await page.locator('#wf-templates .wf-template').filter({ hasText: '独立性回归模板' }).click();
+  await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
+  assert.match(await page.locator('.wf-node[data-id="a"] .wf-node-independence').innerText(), /不同模型家族/);
+  await page.locator('.wf-node[data-id="a"]').click();
+  await page.waitForFunction(
+    () =>
+      document.querySelector('#wf-inspector .field select') &&
+      [...document.querySelectorAll('#wf-inspector .field')]
+        .find((box) => box.textContent.includes('复核独立性'))
+        ?.querySelector('select')?.value === 'different-family',
+    null,
+    { timeout: 5_000 },
+  );
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：质量弹窗展示规则明细与任务复核 summary/criteria/issues/unverified 并可跳证据面板', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-qdet-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, {
+    id: 'run_qdetail1',
+    prompt: '质量明细测试',
+    quality: {
+      verdict: 'attention',
+      summary: '需要留意的小问题',
+      reasons: ['复核提出了修改意见'],
+      ruleChecks: {
+        checks: [
+          { id: 'unreviewed_review', level: 'warn', taskId: 't1', detail: '任务 t1 有未验证项' },
+          { id: 'empty_output', level: 'error', taskId: 't2', detail: '任务 t2 输出为空' },
+        ],
+      },
+      modelReview: null,
+    },
+    graph: {
+      tasks: [
+        {
+          id: 't1',
+          title: '写报告',
+          status: 'COMPLETED',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+          reviews: [
+            {
+              revision: 1,
+              status: 'REQUEST_CHANGES',
+              reviewerId: 'dsh',
+              reviewerHarnessId: 'dsh',
+              policy: 'different-harness',
+              independenceOk: true,
+              summary: '仍缺少边界测试',
+              criteria: [{ name: '边界条件', status: 'FAIL', reason: '未覆盖空输入' }],
+              issues: [
+                {
+                  severity: 'high',
+                  description: '缺少空输入测试',
+                  suggestion: '补一条空输入测试',
+                },
+              ],
+              unverified: ['外部接口超时行为'],
+            },
+          ],
+        },
+        {
+          id: 't2',
+          title: '旧任务',
+          status: 'COMPLETED',
+          assignedHarness: 'dsh',
+          dependencies: [],
+          attempts: 1,
+          artifacts: [],
+        },
+      ],
+      nodeMap: {},
+      truncated: 0,
+      ok: true,
+      progress: {},
+    },
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-qdetail-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#quality-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#quality-btn');
+  await page.waitForSelector('#quality-dialog[open]', { timeout: 5_000 });
+  const body = await page.locator('#quality-body').innerText();
+  assert.match(body, /规则检查明细（2）/);
+  assert.match(body, /任务 t1 有未验证项/);
+  assert.match(body, /任务 t2 输出为空/);
+  assert.match(body, /任务复核明细/);
+  assert.match(body, /仍缺少边界测试/);
+  assert.match(body, /FAIL · 边界条件 · 未覆盖空输入/);
+  assert.match(body, /\[high\] 缺少空输入测试 · 补一条空输入测试/);
+  assert.match(body, /无法确认：外部接口超时行为/);
+  // 内容区限高可滚动，旧记录缺字段不崩。
+  const scrollInfo = await page
+    .locator('#quality-body .quality-details-body')
+    .first()
+    .evaluate((el) => ({
+      overflowY: getComputedStyle(el).overflowY,
+      maxHeight: getComputedStyle(el).maxHeight,
+    }));
+  assert.equal(scrollInfo.overflowY, 'auto');
+  assert.notEqual(scrollInfo.maxHeight, 'none');
+
+  // 跳转到证据面板“任务与复核”页签，并在任务详情中显示复核摘要。
+  await page.click('#quality-body .quality-evidence-link');
+  await page.waitForSelector('#evidence-dialog[open]', { timeout: 5_000 });
+  assert.equal(
+    await page.locator('#evidence-tabs [data-evidence-tab="tasks"]').getAttribute('aria-pressed'),
+    'true',
+  );
+  await page.locator('#evidence-list .task-row').filter({ hasText: 't1' }).click();
+  await page.waitForSelector('#evidence-detail dl', { timeout: 5_000 });
+  const detailText = await page.locator('#evidence-detail').innerText();
+  assert.match(detailText, /复核摘要/);
+  assert.match(detailText, /仍缺少边界测试/);
+  assert.match(detailText, /FAIL · 边界条件 · 未覆盖空输入/);
+  await page.click('#evidence-done');
+  await page.waitForFunction(() => !document.querySelector('#evidence-dialog')?.open);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：C-02 模拟测试高级选项可配置失败/非法 JSON 安全报错，MCP 设置页说明工作流工具权限', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-c02adv-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const { core } = fakeCore(dir);
+  const created = core.workflows.create(
+    normalizeTemplate({
+      name: 'C02 高级选项模板',
+      expectedDeliverables: ['out.md'],
+      defaults: { harnesses: ['workbuddy'] },
+      graph: {
+        tasks: [
+          { id: 'a', kind: 'agent', title: '准备', description: '准备材料', expectedOutput: ['a.md'] },
+          {
+            id: 'b',
+            kind: 'agent',
+            title: '汇总',
+            description: '汇总输出',
+            dependencies: ['a'],
+            expectedOutput: ['out.md'],
+          },
+        ],
+      },
+    }),
+    { harnessIds: HARNESSES },
+  );
+  assert.equal(created.ok, true, created.error);
+  const token = 'e2e-c02adv-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let testRequests = 0;
+  page.on('request', (request) => {
+    if (/\/api\/workflows\/wf_[a-z0-9]+\/test$/.test(request.url())) testRequests += 1;
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.click('#nav-workflows');
+  await page.waitForSelector('#wf-templates .wf-template', { timeout: 10_000 });
+  await page.locator('#wf-templates .wf-template').filter({ hasText: 'C02 高级选项模板' }).click();
+  await page.waitForSelector('.wf-node[data-id="a"]', { timeout: 10_000 });
+  // 默认空选项保持全成功，先打开对话框。
+  await page.click('#wf-test');
+  await page.waitForSelector('#wf-test-dialog[open]', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('wf-test-sub')?.textContent || '').includes('模拟测试通过'),
+    null,
+    { timeout: 10_000 },
+  );
+  const baselineRequests = testRequests;
+  await page.click('#wf-test-adv summary');
+  await page.fill('#wf-test-outcomes', '{bad json');
+  await page.click('#wf-test-run');
+  await page.waitForFunction(
+    () => (document.getElementById('wf-test-sub')?.textContent || '').includes('测试失败'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#wf-test-adv-error').innerText(), /不是合法 JSON/);
+  assert.match(await page.locator('#wf-test-body').innerText(), /不是合法 JSON/);
+  assert.equal(testRequests, baselineRequests, '非法 JSON 不应发测试请求');
+
+  await page.fill('#wf-test-outcomes', '{"a":"fail"}');
+  await page.fill('#wf-test-fail-task', 'b');
+  await page.click('#wf-test-run');
+  await page.waitForFunction(
+    () => (document.getElementById('wf-test-sub')?.textContent || '').includes('模拟测试失败'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.equal(testRequests, baselineRequests + 1);
+  const failedBody = await page.locator('#wf-test-body').innerText();
+  assert.match(failedBody, /失败/);
+  assert.match(failedBody, /模拟失败/);
+  await page.click('#wf-test-close');
+  await page.waitForFunction(() => !document.querySelector('#wf-test-dialog')?.open);
+
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.check('#set-advanced');
+  await page.waitForSelector('#mcp-client-list li', { timeout: 10_000 });
+  await page.fill('#set-search', 'mcp');
+  await page.waitForSelector('#mcp-workflow-help', { timeout: 5_000 });
+  const help = await page.locator('#mcp-workflow-help').innerText();
+  assert.match(help, /icolink_workflows_list/);
+  assert.match(help, /icolink_workflow_preview/);
+  assert.match(help, /icolink_workflow_run/);
+  assert.match(help, /workflow:read/);
+  assert.match(help, /workflow:run/);
+  assert.match(help, /留空 = 不允许任何工作流/);
+  assert.match(help, /交集/);
+  assert.match(help, /confirm: true/);
+  assert.match(help, /旧客户端/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
