@@ -289,8 +289,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.2.0）。`
-- 有新版本：写清「发现 2.3.0（当前 2.2.0）」，并多出一个「更新到 2.3.0」按钮
+- 已经是最新：`当前已是最新版本（2.2.1）。`
+- 有新版本：写清「发现 2.3.0（当前 2.2.1）」，并多出一个「更新到 2.3.0」按钮
 
 **只有点了那个按钮才会下载。** 之后的过程是：下载三件发布资产（`SHA256SUMS.txt`、它的
 Ed25519 签名与 `icolink-<版本>-update.zip`）→ 校验域名与体积 → 验证清单签名 → 核对 ZIP 的
@@ -1564,7 +1564,9 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **MCP 工作流调用（批次 D）**：新增 `icolink_workflows_list` / `icolink_workflow_preview` / `icolink_workflow_run`，权限新增 `workflow:read` / `workflow:run`、工作流 ID 精确白名单、工作流项目范围（与全局项目取交集）与工作流运行确认；复用项目范围、工作区、Harness、预算夹紧、并发、幂等、人类确认与审计，预演不启动 Harness、不写盘，运行返回 runId 并沿用 `icolink_get_run` / `icolink_get_events`；修复 `icolink_workspace_read` 与 `icolink_board_read` 运行时报错。
 - **行为验证**：单元测试 2,181 项（2,156 通过 / 25 跳过）；浏览器 E2E 78 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 72 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
 
-### 未发布修复：前端入口与体验缺口（基于 v2.0→v2.2 审计）
+## v2.2.1（2.2.1）：前端入口与体验缺口补丁
+
+`2.2.1` 是基于 `2.2.0` 的补丁版，补齐前端入口与体验缺口（对应审计报告 C-01 / C-02 / C-03 / C-04 与复核独立性）：
 
 - **C-03 用户确认**：已完成正式运行新增「确认结论」（接受 / 需修改 / 拒绝 + 备注），运行视图与工具栏展示当前 `userDecision` 状态/备注/时间，提交后刷新统计页聚合；试运行/未完成运行不显示并可解释。
 - **复核独立性**：节点检查器与节点卡片新增/回显「复核独立性」（跟随模板 / 不同 Harness / 不同服务提供方 / 不同模型家族）；模板级 `reviewPolicy.independence` 作为节点未显式设置时的默认值生效，节点显式设置优先，旧模板保持 different-harness。
