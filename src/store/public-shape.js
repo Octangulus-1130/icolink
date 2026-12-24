@@ -312,6 +312,9 @@ export function publicRun(run) {
     workflow: run.workflow ? redactDeep(run.workflow) : null,
     workflowSnapshot: run.workflowSnapshot ? redactDeep(run.workflowSnapshot) : null,
     userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
+    decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
+    reworkRunId:
+      typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
     // 规则改了之后，已有的历史记录下次读取就跟着变，不用做数据迁移。
     title: cleanText(summarizeTitle(run.prompt), 200),

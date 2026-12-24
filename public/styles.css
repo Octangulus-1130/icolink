@@ -8690,3 +8690,68 @@ div.evidence-row {
   justify-content: flex-end;
   gap: 8px;
 }
+.boundary-list,
+.doctor-checks {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.boundary-item {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.boundary-item.is-warn .boundary-value {
+  color: var(--warn, #b26a00);
+}
+.boundary-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.doctor-check {
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  background: var(--surface-2);
+}
+.doctor-check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.doctor-level {
+  font: 12px/1.4 var(--font-mono, ui-monospace, monospace);
+}
+.doctor-level.is-warn {
+  color: var(--warn, #b26a00);
+}
+.doctor-level.is-fail {
+  color: var(--danger, #cf222e);
+}
+.doctor-detail,
+.doctor-hint {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+.doctor-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.doctor-item-text {
+  overflow-wrap: anywhere;
+}
+.doctor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}

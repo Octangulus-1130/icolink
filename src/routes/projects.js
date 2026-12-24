@@ -120,6 +120,13 @@ export function createProjectRoutes({ core, withExportLock }) {
             runs,
             manager: core.artifacts,
             knowledgeOf: (runId) => core.orchestrator.knowledgeOf(runId)?.entries || [],
+            boardOf: (runId) => {
+              try {
+                return core.board?.snapshot?.(runId, { limitPerEntry: 2000 }) || null;
+              } catch {
+                return null;
+              }
+            },
             include: body.include,
           });
           const roots = core.projects.rootsFor(project, core.config.settings.workspaceRoots);

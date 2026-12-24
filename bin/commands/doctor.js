@@ -7,20 +7,36 @@
 
 import { APP_VERSION } from '../../src/appinfo.js';
 import { createCore } from '../../src/core.js';
-import { collectDoctor } from '../../src/doctor.js';
+import { collectDoctor, collectRecentFailures } from '../../src/doctor.js';
 import { HOME_DATA_DIR } from '../../src/util.js';
 
 const MARK = { ok: '✓', warn: '!', fail: '✗' };
+
+function recentFailuresOf(core) {
+  try {
+    const history =
+      typeof core.store?.historyRuns === 'function'
+        ? core.store.historyRuns()
+        : { runs: core.store?.list?.(40) || [] };
+    return collectRecentFailures(history?.runs || []);
+  } catch {
+    return [];
+  }
+}
 
 export async function commandDoctor(argv, { parseArgs }) {
   const { flags } = parseArgs(argv);
   let harnesses = [];
   let audit = null;
+  let settings = null;
+  let recentFailures = [];
   let loadError = '';
   try {
     const core = createCore();
     harnesses = await core.config.listHarnessesAsync();
     audit = core.audit?.status?.() || null;
+    settings = core.config.settings || null;
+    recentFailures = recentFailuresOf(core);
   } catch (error) {
     loadError = error?.message || String(error);
   }
@@ -31,6 +47,8 @@ export async function commandDoctor(argv, { parseArgs }) {
     harnesses,
     audit,
     loadError,
+    settings,
+    recentFailures,
   });
 
   if (flags.json) {

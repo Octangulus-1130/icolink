@@ -37,10 +37,18 @@ import {
   sanitizeRunKind,
 } from './store/sanitizers.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
+import { sanitizeDecisionGate } from './decision-gate.js';
 
 export { MAX_EVENTS, MAX_STEP_OUTPUT, publicEvent, publicRun };
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
+
+/** P1-6：进程重启后决定闸门没有等待者，孤儿收尾时清掉 pending。 */
+function clearOrphanDecisionGate(run) {
+  if (run.decisionGate && typeof run.decisionGate === 'object') {
+    run.decisionGate = { ...run.decisionGate, pending: false, cancelled: true };
+  }
+}
 
 const MAX_RUNS = 40;
 // 保留策略的可调范围（P-301）。下限 4 是「侧栏至少还能看出趋势」；
@@ -374,6 +382,11 @@ export class Store {
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
       userDecision: sanitizeUserDecision(run.userDecision),
+      decisionGate: sanitizeDecisionGate(run.decisionGate),
+      reworkRunId:
+        typeof run.reworkRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(run.reworkRunId)
+          ? run.reworkRunId
+          : null,
       threadId: run.threadId,
       turn: run.turn,
       continuedFrom: run.continuedFrom ?? null,
@@ -515,6 +528,8 @@ export class Store {
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
       userDecision: sanitizeUserDecision(input.userDecision),
+      ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
+      reworkRunId: null,
       // 同一话题的多轮对话（多轮协作）：每轮是一条独立运行记录，靠 threadId 串起来，
       // turn 从 1 递增，continuedFrom 指回上一轮。旧记录 / 首轮运行没有这个字段时，
       // threadId 就是自己的 id，turn 按第 1 轮读。
@@ -989,6 +1004,7 @@ export class Store {
         run.synthesis.endedAt = run.synthesis.endedAt || endedAt;
       }
       this.#record(run, 'run', run, finalState, { reason: 'orphan', at: endedAt });
+      clearOrphanDecisionGate(run);
       run.outcome = finalState === STATES.COMPLETED ? OUTCOMES.OK : null;
       run.endedAt = run.endedAt || endedAt;
       run.note = redact(String(reason || '')).slice(0, 400);
@@ -1187,6 +1203,7 @@ export class Store {
     return { removed, failed };
   }
 
+  // eslint-disable-next-line complexity -- 补丁字段多但都是线性白名单分支，统一入口便于审计。
   updateRun(runId, patch, options = {}) {
     const run = this.runs.get(runId);
     if (!run) return null;
@@ -1222,6 +1239,13 @@ export class Store {
       run.workflowSnapshot = workflow.workflowSnapshot;
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
+    if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
+    if (patch.reworkRunId !== undefined) {
+      run.reworkRunId =
+        typeof patch.reworkRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(patch.reworkRunId)
+          ? patch.reworkRunId
+          : null;
+    }
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);

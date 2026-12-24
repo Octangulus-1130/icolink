@@ -25,6 +25,7 @@ const TITLE = {
   model: '模型不可用',
   bad_argument: '参数不被接受',
   output_filtered: '输出被安全过滤丢弃',
+  output_limit: '输出超过上限',
   cancelled: '已取消',
   sandbox: '沙箱不可用',
   workspace: '工作目录不在允许范围',
@@ -43,6 +44,15 @@ const HELP = {
   output_filtered:
     '脱敏后的原始输出可在步骤卡片的「查看原始输出」中核对（没有保存时会给出提示）；当前保持 fail-closed 安全取舍，未放宽过滤，可调整提示词或换执行者后重试。',
   empty_output: '模型或 CLI 没有写出正文：检查下面的 stderr 与模型配置，或重试一次。',
+  output_limit:
+    '单步输出超过 2 MB 上限，进程已被终止（不是模型没答）：让执行者把长结果写入工作区文件并只回报路径与摘要，或拆成更小的步骤后重试。',
+  rate_limit: '触发了服务限流：稍等片刻再重试，或降低同时发起的任务数。',
+  network: '网络连接抖动或中断：检查网络/代理后重试；仍失败时查看技术详情。',
+  crash: '执行进程异常退出：查看技术详情与步骤卡片里的错误/原始输出，再重试。',
+  context: '输入超过模型上下文上限：缩短指令/材料，或换更大上下文的模型后重试。',
+  model: '模型名不被接受或不可用：到 Harness 详情检查模型名与接口配置，再重新运行自检。',
+  bad_argument: '启动参数不被这个 CLI 接受：到 Harness 详情修正参数模板后重试。',
+  cancelled: '运行已被用户或父任务停止：需要继续时重新发送，或对失败的步骤发起重跑/返工。',
 };
 
 /** 旧记录没有 kind：按文本兜底，顺序从「更具体」到「更泛」。 */
@@ -56,6 +66,7 @@ function classifyByText(text) {
   if (/被展示过滤|被安全过滤丢弃|展示过滤后没有可显示的正文|output_filtered|output filtered/.test(value)) {
     return 'output_filtered';
   }
+  if (/output_limit|输出超过上限|output limit|超过.{0,8}上限/.test(value)) return 'output_limit';
   if (/not_ready|还没就绪|未就绪|has no endpoint url|no endpoint url|model not configured/.test(value)) {
     return 'not_ready';
   }

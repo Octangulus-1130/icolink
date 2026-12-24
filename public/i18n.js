@@ -2721,6 +2721,84 @@ const EN = {
   'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次重跑生效。':
     'The harness can read and write any file outside the working directory, effectively handing the model this machine’s file permissions; applies to this rerun only.',
   仍然重跑: 'Rerun anyway',
+
+  /* ── 批次 3：P1-6 决定闸门/返工/HTML 报告与体检/安全基线 ─── */
+  环境体检: 'Environment check',
+  '只读检查数据目录、配置、Harness 凭据来源、版本兼容、模型说明、安全边界与最近失败；不会自动调用模型或消耗额度。':
+    'Read-only check of the data directory, config, harness credential source, version compatibility, model notes, safety boundaries, and recent failures; it never calls a model or consumes quota.',
+  重新体检: 'Check again',
+  '正在体检…': 'Checking…',
+  '失败 {fail} 项 · 提醒 {warn} 项 · 共 {total} 项（只读，不调用模型）':
+    '{fail} failed · {warn} warning(s) · {total} total (read-only, no model calls)',
+  打开Harness详情: 'Open harness details',
+  '打开 Harness 详情': 'Open harness details',
+  重选安装目录: 'Choose installation directory',
+  运行能力自检: 'Run capability self-check',
+  '运行能力自检（会真实调用模型）': 'Run capability self-check (makes a real model call)',
+  打开运行详情: 'Open run details',
+  启用推荐安全基线: 'Enable recommended safety baseline',
+  恢复启用前设置: 'Restore previous settings',
+  打开设置: 'Open settings',
+  '已打开登录终端。完成授权后回来点「重新体检」。':
+    'Opened the login terminal. Come back and click Check again after authorizing.',
+  '正在更新安全基线…': 'Updating safety baseline…',
+  '当前没有可恢复的基线设置。': 'There are no baseline settings to restore.',
+  已启用推荐安全基线: 'Recommended safety baseline enabled',
+  已恢复启用前设置: 'Previous settings restored',
+  检查项: 'Check item',
+  发起返工: 'Start rework',
+  '只有标记为「需修改」的正式运行才能发起返工。':
+    'Only formal runs marked as needs changes can start rework.',
+  '已发起返工运行：{id}': 'Started rework run: {id}',
+  '下载 HTML 报告': 'Download HTML report',
+  '当前环境不支持下载文件。': 'This environment cannot download files.',
+  'HTML 报告已下载': 'HTML report downloaded',
+  黑板快照: 'Board snapshot',
+  '等待用户决定（接受 / 需修改 / 拒绝）': 'Waiting for user decision (accept / needs changes / reject)',
+  '返工运行：{id}': 'Rework run: {id}',
+  '只有已完成的正式运行（或等待用户决定的运行）才能记录用户确认。':
+    'Only a finished formal run (or a run waiting at the decision gate) can record a user decision.',
+  '工作流完成后等待确认（决定闸门）': 'Wait for confirmation after workflow completion (decision gate)',
+  '正式工作流运行在最终收尾前等待接受/需修改/拒绝':
+    'Formal workflow runs wait for accept / needs changes / reject before finalization',
+  '默认关闭；开启后工作流运行停在等待决定，接受/拒绝后才写入最终状态，需修改可发起可追踪的返工运行。':
+    'Off by default; when on, workflow runs stop to wait for a decision, finalize only after accept/reject, and needs-changes can start a traceable rework run.',
+  安全与资源边界: 'Safety and resource boundaries',
+  基线: 'Baseline',
+  沙箱隔离: 'Sandbox isolation',
+  沙箱网络: 'Sandbox network',
+  '未隔离（网络不受限）': 'Not isolated (network unrestricted)',
+  资源上限: 'Resource limits',
+  '内存 {memory} MB · 进程 {tasks} · CPU {cpu}%': 'Memory {memory} MB · tasks {tasks} · CPU {cpu}%',
+  '未启用（0 = 不限）': 'Not enabled (0 = unlimited)',
+  运行预算: 'Run budget',
+  '策略 {policy} · 已设置上限': 'Policy {policy} · limits configured',
+  '策略 {policy} · 未设置上限': 'Policy {policy} · no limits configured',
+  历史保留: 'History retention',
+  '侧栏显示 {shown} 条 · 磁盘保留 {kept} 条': 'Sidebar shows {shown} · disk keeps {kept}',
+  完全访问开关: 'Full access switch',
+  '已允许为单次任务申请（高风险）': 'Allowed per-run on request (high risk)',
+  '已启用推荐安全基线（{at}），可随时恢复启用前设置。':
+    'Recommended safety baseline enabled ({at}); you can restore the previous settings at any time.',
+  '推荐安全基线：沙箱优先 + 运行预算上限 + 关闭高风险开关；不会删除现有数据。':
+    'Recommended baseline: sandbox prefer + run budget limits + risky switches off; existing data is never deleted.',
+  输出超过上限: 'Output exceeded the limit',
+  '单步输出超过 2 MB 上限，进程已被终止（不是模型没答）：让执行者把长结果写入工作区文件并只回报路径与摘要，或拆成更小的步骤后重试。':
+    'A single step exceeded the 2 MB output limit and was terminated (the model did not fail to answer): ask the executor to write long results to a workspace file and report only the path and summary, or split the step and retry.',
+  '触发了服务限流：稍等片刻再重试，或降低同时发起的任务数。':
+    'Rate limited: wait a moment and retry, or reduce concurrent tasks.',
+  '网络连接抖动或中断：检查网络/代理后重试；仍失败时查看技术详情。':
+    'Network hiccup or interruption: check the network/proxy and retry; see technical details if it still fails.',
+  '执行进程异常退出：查看技术详情与步骤卡片里的错误/原始输出，再重试。':
+    'The executor process exited abnormally: check the technical details and the error/raw output on the step card, then retry.',
+  '输入超过模型上下文上限：缩短指令/材料，或换更大上下文的模型后重试。':
+    'Input exceeded the model context limit: shorten the prompt/materials or switch to a larger-context model and retry.',
+  '模型名不被接受或不可用：到 Harness 详情检查模型名与接口配置，再重新运行自检。':
+    'The model name is not accepted or unavailable: check the model and endpoint in Harness details, then run the self-check again.',
+  '启动参数不被这个 CLI 接受：到 Harness 详情修正参数模板后重试。':
+    'This CLI does not accept the launch arguments: fix the argument template in Harness details and retry.',
+  '运行已被用户或父任务停止：需要继续时重新发送，或对失败的步骤发起重跑/返工。':
+    'The run was stopped by the user or a parent task: send it again, or rerun/rework the failed steps.',
 };
 
 let locale = 'zh';

@@ -33,6 +33,7 @@ import { createCompareController } from './controllers/compare.js';
 import { createKnowledgeController } from './controllers/knowledge.js';
 import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
+import { createDoctorController } from './controllers/doctor.js';
 import { createSessionList } from './session-list.js';
 
 let ui, state, prefs;
@@ -67,6 +68,7 @@ let guideController = null,
   knowledgeController = null;
 let runViewController = null,
   runStreamController = null,
+  doctorController = null,
   sessionList = null;
 let currentView = '',
   switchingView = false;
@@ -442,6 +444,7 @@ function createViewControllers() {
   auditController.bind();
   exportController = createExportController({
     request: api,
+    apiBlob,
     notify: toast,
     errorText: errText,
     state,
@@ -607,6 +610,20 @@ function createHarnessAndProjectControllers() {
     dirtyGuard,
   });
   settingsController.bind();
+  doctorController = createDoctorController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    showSheet,
+    hideSheet,
+    openHarness: (id) => harnessesController.open(id),
+    openSettings: () => settingsController.open(),
+    loadRun: (id) => runStreamController.loadRun(id),
+    refreshState: sessionList.refreshState,
+  });
+  doctorController.bind();
 }
 
 function bindNavigationEvents() {

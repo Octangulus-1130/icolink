@@ -35,6 +35,15 @@ export const ui = {
   connBar: document.getElementById('conn-bar'),
   connState: document.getElementById('conn-state'),
   openSettings: document.getElementById('open-settings'),
+  // P2-1：环境体检入口与面板节点。
+  openDoctor: document.getElementById('open-doctor'),
+  doctorDialog: document.getElementById('doctor-dialog'),
+  doctorRefresh: document.getElementById('doctor-refresh'),
+  doctorClose: document.getElementById('doctor-close'),
+  doctorSummary: document.getElementById('doctor-summary'),
+  doctorNote: document.getElementById('doctor-note'),
+  doctorChecks: document.getElementById('doctor-checks'),
+  doctorDone: document.getElementById('doctor-done'),
   // 工作流编辑器（A-404）：入口不随运行变化，永远可见。
   // 目的地导航（会话 / 工作流 / 触发器）
   navSessions: document.getElementById('nav-sessions'),
@@ -182,6 +191,7 @@ export const ui = {
   exportNote: document.getElementById('export-note'),
   exportCancel: document.getElementById('export-cancel'),
   exportGo: document.getElementById('export-go'),
+  exportReportHtml: document.getElementById('export-report-html'),
   closeExport: document.getElementById('close-export'),
   // 统计（P-310）
   statsDialog: document.getElementById('stats-dialog'),
@@ -477,6 +487,7 @@ export const ui = {
   decisionAccept: document.getElementById('decision-accept'),
   decisionModified: document.getElementById('decision-modified'),
   decisionReject: document.getElementById('decision-reject'),
+  decisionRework: document.getElementById('decision-rework'),
   decisionCancel: document.getElementById('decision-cancel'),
   closeDecision: document.getElementById('close-decision'),
   roDecision: document.getElementById('ro-decision'),
@@ -496,6 +507,11 @@ export const ui = {
   wsSavedList: document.getElementById('ws-saved-list'),
   wsNote: document.getElementById('ws-note'),
   wsSave: document.getElementById('ws-save'),
+  setDecisionGate: document.getElementById('set-decision-gate'),
+  boundaryStatus: document.getElementById('boundary-status'),
+  baselineApply: document.getElementById('baseline-apply'),
+  baselineRestore: document.getElementById('baseline-restore'),
+  baselineNote: document.getElementById('baseline-note'),
   settingsNote: document.getElementById('settings-note'),
   saveSettings: document.getElementById('save-settings'),
 };

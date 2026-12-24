@@ -17,6 +17,7 @@ import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-grap
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
+import { sanitizeDecisionGate } from '../decision-gate.js';
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
 
@@ -188,6 +189,14 @@ export function sanitizeStoredRun(item) {
     workflow: workflow.workflow,
     workflowSnapshot: workflow.workflowSnapshot,
     userDecision: sanitizeUserDecision(item.userDecision),
+    decisionGate: sanitizeDecisionGate(item.decisionGate),
+    // P1-6：需修改后发起的返工运行（父运行指向子运行，便于追踪）。
+    reworkRunId:
+      typeof item.reworkRunId === 'string' &&
+      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.reworkRunId) &&
+      redact(item.reworkRunId) === item.reworkRunId
+        ? item.reworkRunId
+        : null,
     // 同一话题的多轮对话：旧记录没有这两个字段时，它就是话题的第 1 轮。
     threadId:
       typeof item.threadId === 'string' &&

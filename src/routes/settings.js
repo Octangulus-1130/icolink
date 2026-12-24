@@ -9,11 +9,14 @@ import { HttpError } from '../security.js';
 import { clearDetectCache } from '../registry.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
+import { applyBaseline, baselineSummary, restoreBaseline } from '../safety-baseline.js';
+import { probeLimitRuntime } from '../sandbox/limits.js';
 
 export function createSettingsRoutes({ core, publicHarness }) {
   // 同一时刻只跑一次检测，后来者复用在跑的那次结果。
   let detectInflight = null;
 
+  // eslint-disable-next-line complexity -- 设置路由按 method/pathname 线性分派，拆分反而增加跳转成本。
   return async function handleSettings(req, res, { pathname, method }) {
     if (pathname === '/api/secrets' && method === 'PATCH') {
       const body = await readJsonBody(req);
@@ -38,6 +41,70 @@ export function createSettingsRoutes({ core, publicHarness }) {
         });
       }
       sendJson(res, 200, { harnesses: await detectInflight });
+      return true;
+    }
+
+    // P2-6 批次 3：安全/资源边界摘要与推荐基线（只在用户显式调用时改设置）。
+    if (pathname === '/api/settings/safety-baseline' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const action = typeof body?.action === 'string' ? body.action.trim().toLowerCase() : '';
+      if (action !== 'apply' && action !== 'restore') {
+        throw new HttpError(400, 'action 只能是 apply 或 restore', 'baseline_action_invalid');
+      }
+      const before = core.config.settings;
+      let limitsSupported = false;
+      if (action === 'apply' && process.platform === 'linux') {
+        try {
+          const probe = await probeLimitRuntime();
+          limitsSupported = probe?.runtime === true;
+        } catch {
+          limitsSupported = false;
+        }
+      }
+      const result =
+        action === 'apply'
+          ? applyBaseline(before, { limitsSupported, now: new Date().toISOString() })
+          : restoreBaseline(before);
+      if (!result.patch) {
+        sendJson(res, 200, {
+          settings: before,
+          applied: false,
+          restored: false,
+          changed: false,
+          limitations: [],
+          limitationsEn: [],
+          summary: baselineSummary(before),
+        });
+        return true;
+      }
+      const settings = core.config.updateSettings(result.patch);
+      let retention = null;
+      if (settings.historyRetentionRuns !== before.historyRetentionRuns) {
+        retention = core.store?.setRetention?.({ maxRuns: settings.historyRetentionRuns }) || null;
+      }
+      if (core.audit?.append) {
+        core.audit.append({
+          type: 'perm',
+          event: 'perm.change',
+          reason: action === 'apply' ? 'safetyBaseline.apply' : 'safetyBaseline.restore',
+          detail: {
+            sandboxMode: settings.sandbox?.mode || 'off',
+            allowNetwork: settings.sandbox?.allowNetwork !== false,
+            limits: settings.resourceLimits || {},
+            budgetPolicy: settings.budget?.policy || 'stop',
+          },
+        });
+      }
+      sendJson(res, 200, {
+        settings,
+        retention,
+        applied: action === 'apply',
+        restored: action === 'restore' && result.restored === true,
+        changed: true,
+        limitations: result.limitations || [],
+        limitationsEn: result.limitationsEn || [],
+        summary: baselineSummary(settings),
+      });
       return true;
     }
 

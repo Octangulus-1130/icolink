@@ -111,6 +111,10 @@ function defaultSettings() {
     // 会让长任务在没人要求的情况下被砍断，而「跑完了但被截断」比「跑得久」更难查。
     // 上限要么用户在这里设，要么这次请求带；`policy` 决定超限后怎么处置。
     budget: { policy: 'stop', limits: {} },
+    // P1-6 批次 3：可选的工作流用户决定闸门。默认关闭以保持既有行为兼容。
+    decisionGate: { enabled: false },
+    // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
+    safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
     // 不参与任何一次 spawn —— 旧配置不能自动变成「所有 Harness 都拿到」。
     legacyEnvPassthrough: [],
@@ -189,6 +193,43 @@ function sanitizeHarnessConcurrency(raw) {
   return out;
 }
 
+function sanitizeSafetyBaseline(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { active: false, appliedAt: '', limitsSupported: false, backup: null };
+  }
+  const base = defaultSettings();
+  const backupSource = raw.backup;
+  if (
+    raw.active !== true ||
+    !backupSource ||
+    typeof backupSource !== 'object' ||
+    Array.isArray(backupSource)
+  ) {
+    return { active: false, appliedAt: '', limitsSupported: false, backup: null };
+  }
+  return {
+    active: true,
+    appliedAt:
+      typeof raw.appliedAt === 'string'
+        ? raw.appliedAt.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 40)
+        : '',
+    limitsSupported: raw.limitsSupported === true,
+    backup: {
+      sandbox: normalizeSandboxPolicy(backupSource.sandbox, base.sandbox),
+      resourceLimits: normalizeResourceLimits(backupSource.resourceLimits, base.resourceLimits),
+      budget: {
+        policy: normalizePolicy(backupSource.budget?.policy, base.budget.policy),
+        limits: normalizeLimits(backupSource.budget?.limits || {}),
+      },
+      allowFullAccess: backupSource.allowFullAccess === true,
+      autoResume: backupSource.autoResume === true,
+      citationPolicy: ['warn', 'strict', 'off'].includes(backupSource.citationPolicy)
+        ? backupSource.citationPolicy
+        : base.citationPolicy,
+    },
+  };
+}
+
 function sanitizeSettings(raw) {
   const base = defaultSettings();
   const source = raw && typeof raw === 'object' ? raw : {};
@@ -245,6 +286,8 @@ function sanitizeSettings(raw) {
       // 一开头就被判超限，用户只会看到「预算用尽」却查不到是谁设的。
       limits: normalizeLimits(source.budget?.limits || {}),
     },
+    decisionGate: { enabled: source.decisionGate?.enabled === true },
+    safetyBaseline: sanitizeSafetyBaseline(source.safetyBaseline),
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。
     legacyEnvPassthrough: sanitizeEnvNames(source.legacyEnvPassthrough),

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 设置页集中处理全局偏好、MCP 客户端与安全基线；插拔式拆分需同步静态白名单。 */
 /* icolink · 设置、MCP 客户端与更新（P-310 / P-312 / C02 / UI-02）
    一屏设置里有四种东西：全局偏好、MCP 客户端权限、沙箱能力说明、更新。
    它们共用同一个对话框，但各自的数据来源不同，所以放在一个控制器里按块组织，
@@ -610,6 +611,184 @@ async function deleteMcpClient(ctx, client, button = null) {
   });
 }
 
+/* ── 安全与资源边界 / 推荐基线（P2-6 批次 3） ─────────────── */
+
+// eslint-disable-next-line complexity -- 边界项是固定表格映射，逐项三元比抽象工厂更直观。
+function boundaryItems(settings) {
+  const sandbox = settings?.sandbox || { mode: 'off', allowNetwork: true };
+  const mode = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
+  const limits = settings?.resourceLimits || { memoryMb: 0, tasks: 0, cpuPercent: 0 };
+  const budget = settings?.budget || { policy: 'stop', limits: {} };
+  const budgetLimits = budget.limits || {};
+  const budgetOn = Object.values(budgetLimits).some((value) => Number(value) > 0);
+  const limitsOn = ['memoryMb', 'tasks', 'cpuPercent'].some((key) => Number(limits[key]) > 0);
+  return [
+    {
+      key: 'sandbox',
+      label: t('沙箱隔离'),
+      ok: mode !== 'off',
+      value:
+        mode === 'off' ? t('关闭（不隔离）') : mode === 'required' ? t('强制使用沙箱') : t('优先使用沙箱'),
+    },
+    {
+      key: 'sandboxNetwork',
+      label: t('沙箱网络'),
+      ok: true,
+      value:
+        mode === 'off'
+          ? t('未隔离（网络不受限）')
+          : sandbox.allowNetwork === false
+            ? t('禁止联网')
+            : t('允许联网'),
+    },
+    {
+      key: 'resourceLimits',
+      label: t('资源上限'),
+      ok: limitsOn,
+      value: limitsOn
+        ? t('内存 {memory} MB · 进程 {tasks} · CPU {cpu}%', {
+            memory: Number(limits.memoryMb) || 0,
+            tasks: Number(limits.tasks) || 0,
+            cpu: Number(limits.cpuPercent) || 0,
+          })
+        : t('未启用（0 = 不限）'),
+    },
+    {
+      key: 'budget',
+      label: t('运行预算'),
+      ok: budgetOn,
+      value: budgetOn
+        ? t('策略 {policy} · 已设置上限', { policy: budget.policy || 'stop' })
+        : t('策略 {policy} · 未设置上限', { policy: budget.policy || 'stop' }),
+    },
+    {
+      key: 'history',
+      label: t('历史保留'),
+      ok: true,
+      value: t('侧栏显示 {shown} 条 · 磁盘保留 {kept} 条', {
+        shown: Number(settings?.historyLimit) || 0,
+        kept: Number(settings?.historyRetentionRuns) || 0,
+      }),
+    },
+    {
+      key: 'fullAccess',
+      label: t('完全访问开关'),
+      ok: settings?.allowFullAccess !== true,
+      value: settings?.allowFullAccess === true ? t('已允许为单次任务申请（高风险）') : t('未开启'),
+    },
+    {
+      key: 'autoResume',
+      label: t('崩溃后自动恢复'),
+      ok: true,
+      value: settings?.autoResume === true ? t('已开启') : t('关闭'),
+    },
+  ];
+}
+
+function renderBoundaryStatus(ctx) {
+  const { state, ui } = ctx;
+  if (!ui.boundaryStatus) return;
+  ui.boundaryStatus.setAttribute('data-boundary-status', 'list');
+  const settings = state.settings || {};
+  const frag = document.createDocumentFragment();
+  for (const item of boundaryItems(settings)) {
+    const li = document.createElement('li');
+    li.className = `boundary-item ${item.ok ? 'is-ok' : 'is-warn'}`;
+    li.dataset.boundary = item.key;
+    const label = document.createElement('span');
+    label.className = 'boundary-label';
+    label.textContent = `${item.label}：`;
+    const value = document.createElement('span');
+    value.className = 'boundary-value';
+    value.textContent = item.value;
+    li.append(label, value);
+    frag.append(li);
+  }
+  ui.boundaryStatus.replaceChildren(frag);
+  const baseline = settings.safetyBaseline || {};
+  if (ui.baselineRestore) ui.baselineRestore.hidden = baseline.active !== true;
+  if (ui.baselineNote) {
+    ui.baselineNote.textContent =
+      baseline.active === true
+        ? t('已启用推荐安全基线（{at}），可随时恢复启用前设置。', {
+            at: String(baseline.appliedAt || '')
+              .replace('T', ' ')
+              .slice(0, 19),
+          })
+        : t('推荐安全基线：沙箱优先 + 运行预算上限 + 关闭高风险开关；不会删除现有数据。');
+  }
+}
+
+function syncSettingsControls(ctx) {
+  const { state, ui, clampInt } = ctx;
+  const settings = state.settings || {};
+  ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
+  ui.setAutoResume.checked = settings.autoResume === true;
+  if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
+  const sandbox = settings.sandbox || {};
+  ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
+  ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
+  renderSandboxCapability(ctx);
+  const limits = settings.budget?.limits || {};
+  const fill = (input, value, scale = 1) => {
+    if (!input) return;
+    input.value =
+      Number.isFinite(Number(value)) && value != null ? String(Math.round(Number(value) / scale)) : '';
+  };
+  fill(ui.setBudgetDuration, limits.maxDurationMs, 1000);
+  fill(ui.setBudgetRounds, limits.maxRounds);
+  fill(ui.setBudgetAgents, limits.maxAgents);
+  fill(ui.setBudgetOutput, limits.maxOutputChars, 1000);
+  fill(ui.setBudgetConcurrent, limits.maxConcurrent);
+  if (ui.setBudgetPolicy) {
+    ui.setBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(settings.budget?.policy)
+      ? settings.budget.policy
+      : 'stop';
+  }
+  if (ui.setHistory) ui.setHistory.value = String(clampInt(settings.historyLimit, 4, 40, 12));
+  renderBoundaryStatus(ctx);
+}
+
+// eslint-disable-next-line complexity -- 一键启用/恢复的分支（无变更/英文限制说明）集中处理并显式反馈。
+async function runBaselineAction(ctx, action) {
+  const { request, state, ui, notify, errorText } = ctx;
+  const button = action === 'apply' ? ui.baselineApply : ui.baselineRestore;
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  if (ui.baselineNote) ui.baselineNote.textContent = t('正在更新安全基线…');
+  try {
+    const data = await request('/api/settings/safety-baseline', {
+      method: 'POST',
+      body: { action },
+    });
+    if (data?.changed === false) {
+      if (ui.baselineNote) ui.baselineNote.textContent = t('当前没有可恢复的基线设置。');
+      notify(t('当前没有可恢复的基线设置。'), 'error');
+      return;
+    }
+    if (data?.settings) state.settings = data.settings;
+    syncSettingsControls(ctx);
+    if (ui.baselineNote) {
+      const source =
+        state.settings?.locale === 'en' ? data?.limitationsEn || data?.limitations : data?.limitations;
+      const lines = Array.isArray(source) ? source : [];
+      ui.baselineNote.textContent = lines.length
+        ? lines.join(' ')
+        : action === 'apply'
+          ? t('已启用推荐安全基线')
+          : t('已恢复启用前设置');
+    }
+    notify(action === 'apply' ? t('已启用推荐安全基线') : t('已恢复启用前设置'), 'ok');
+  } catch (error) {
+    if (error?.code !== 'unauthorized') {
+      if (ui.baselineNote) ui.baselineNote.textContent = errorText(error);
+      notify(errorText(error), 'error');
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 /* ── 设置 ───────────────────────────────────────────────── */
 
 function openSettings(ctx) {
@@ -637,11 +816,13 @@ function openSettings(ctx) {
   // 崩溃后自动恢复（A-406）。只认严格的 true：这是「启动时自己起 CLI 进程」
   // 的授权，界面上呈现为一个普通勾选框，但落盘值不能靠 Truthy 推断。
   ui.setAutoResume.checked = settings.autoResume === true;
+  if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
   // 沙箱（A-407）：模式只认三个值；联网只认严格 false 才是「禁止」。
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
   renderSandboxCapability(ctx);
+  renderBoundaryStatus(ctx);
   // MCP 客户端：每次打开都重新拉一次，避免显示上一次会话的旧权限。
   resetMcpClientForm(ctx);
   loadMcpClients(ctx);
@@ -724,6 +905,8 @@ async function saveSettings(ctx) {
     allowFullAccess: ui.setAllowFullAccess.checked,
     // 启动时自动恢复可安全续跑的运行。默认关闭，只对常驻服务生效。
     autoResume: ui.setAutoResume.checked,
+    // P1-6：可选的工作流决定闸门，默认关闭。
+    decisionGate: { enabled: Boolean(ui.setDecisionGate?.checked) },
     // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
     // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
     sandbox: {
@@ -881,6 +1064,8 @@ function bind(ctx) {
   ui.setSandboxMode?.addEventListener('change', () => renderSandboxCapability(ctx));
   // 联网开关同样影响「实际生效」那句话，改了要立刻重算说明。
   ui.setSandboxNetwork?.addEventListener('change', () => renderSandboxCapability(ctx));
+  ui.baselineApply?.addEventListener('click', () => runBaselineAction(ctx, 'apply'));
+  ui.baselineRestore?.addEventListener('click', () => runBaselineAction(ctx, 'restore'));
 
   /* MCP 客户端 */
   ui.mcpClientSave?.addEventListener('click', () => saveMcpClient(ctx));

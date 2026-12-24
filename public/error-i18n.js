@@ -172,6 +172,18 @@ const EN = {
   update_unsupported: 'Updates are not supported in this build.',
   already_latest: 'Already up to date.',
   unsafe_login_cmd: 'The login command is not allowed.',
+  decision_invalid: 'The decision must be accepted, modified, or rejected.',
+  decision_run_not_finished:
+    'Only a finished formal run (or a workflow run waiting at the decision gate) can record a user decision.',
+  decision_trial_not_allowed: 'Trial runs do not support user decisions and are excluded from formal stats.',
+  decision_gate_unavailable: 'This run is waiting for a decision, but the service cannot submit it.',
+  decision_gate_closed: 'The decision gate has already closed; refresh the run state.',
+  rework_run_not_finished: 'Finish the run before starting rework.',
+  rework_exists: 'Rework has already been started for this run.',
+  rework_not_modified: 'Only formal runs marked as modified (needs changes) can start rework.',
+  rework_unavailable: 'This service cannot start rework from a run.',
+  baseline_action_invalid: 'The baseline action must be apply or restore.',
+  doctor_failed: 'The environment doctor check could not be completed.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

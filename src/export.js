@@ -22,6 +22,7 @@
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { APP_VERSION } from './appinfo.js';
@@ -43,6 +44,7 @@ export const EXPORT_INCLUDES = Object.freeze([
   'inputs',
   'artifacts',
   'knowledge',
+  'board',
 ]);
 
 export const EXPORT_LIMITS = Object.freeze({
@@ -392,6 +394,7 @@ async function runEntries({
   exportedAt,
   budget,
   skipped,
+  board = null,
 }) {
   const entries = [];
   const runCwd = realOf(run.cwd) || '';
@@ -512,6 +515,37 @@ async function runEntries({
     }
   }
 
+  const boardPrefixes = [typeof run.cwd === 'string' ? run.cwd : '', os.homedir()].filter(
+    (item) => item && item.length > 3,
+  );
+  const scrubBoard = (value, max) => {
+    let text = typeof value === 'string' ? value : String(value ?? '');
+    for (const prefix of boardPrefixes) {
+      text = text.split(prefix).join('~');
+    }
+    return exportedText(text, max);
+  };
+  const safeBoard =
+    board && typeof board === 'object' && include.has('board')
+      ? {
+          runId: exportedText(board.runId || run.id, 60),
+          createdAt: exportedText(board.createdAt || '', 40),
+          prompt: scrubBoard(board.prompt || '', 1000),
+          text: scrubBoard(board.text || '', 4000),
+          entries: (Array.isArray(board.entries) ? board.entries : []).slice(0, 20).map((entry) => ({
+            stepId: exportedText(entry?.stepId || '', 80),
+            harnessId: exportedText(entry?.harnessId || '', 40),
+            name: exportedText(entry?.name || '', 120),
+            label: exportedText(entry?.label || '', 120),
+            role: exportedText(entry?.role || '', 40),
+            status: exportedText(entry?.status || '', 40),
+            excerpt: scrubBoard(entry?.excerpt || '', 1000),
+            problem: exportedText(entry?.problem || '', 120),
+          })),
+          note: '黑板快照已脱敏并有界截断（目录/文件名元数据与工作目录/主目录前缀已移除；用户文本中的其他路径仍可能存在）。',
+        }
+      : null;
+
   const manifest = {
     schema: EXPORT_SCHEMA,
     kind: 'run',
@@ -522,12 +556,14 @@ async function runEntries({
     projectId: run.projectId || '',
     includes: [...include],
     redacted: true,
+    boardIncluded: false,
     counts: {
       tasks: Array.isArray(run.graph?.tasks) ? run.graph.tasks.length : 0,
       steps: Array.isArray(run.steps) ? run.steps.length : 0,
       artifacts: files.length,
       inputs: inputs.length,
       knowledge: knowledge.length,
+      board: safeBoard ? safeBoard.entries.length : 0,
     },
     skipped,
     notes: [
@@ -613,10 +649,18 @@ async function runEntries({
       ),
     );
   }
+  let boardIncluded = false;
+  if (include.has('board') && safeBoard) {
+    boardIncluded = pushEntry(`${prefix}board.json`, JSON.stringify(redactExport(safeBoard), null, 2));
+    if (boardIncluded) {
+      manifest.boardIncluded = true;
+      manifest.notes.push('黑板快照已脱敏并有界截断；元数据路径字段与工作目录/主目录前缀已移除。');
+    }
+  }
   pushEntry(`${prefix}artifacts.json`, JSON.stringify(redactExport(files), null, 2));
   // manifest 始终写：它是这个包的说明书，不能因为预算刚好用尽而消失。
   pushEntry(`${prefix}manifest.json`, JSON.stringify(manifest, null, 2), { force: true });
-  return { entries, manifest, artifacts };
+  return { entries, manifest, artifacts, boardIncluded };
 }
 
 export async function buildRunBundle({
@@ -624,6 +668,7 @@ export async function buildRunBundle({
   manager,
   knowledge = [],
   include = null,
+  board = null,
   exportedAt = new Date().toISOString(),
 }) {
   const wanted = include instanceof Set ? include : normalizeInclude(include);
@@ -638,6 +683,7 @@ export async function buildRunBundle({
     exportedAt,
     budget,
     skipped,
+    board,
   });
   return { ...result, skipped, include: wanted };
 }
@@ -647,6 +693,7 @@ export async function buildProjectBundle({
   runs = [],
   manager,
   knowledgeOf = () => [],
+  boardOf = () => null,
   include = null,
   exportedAt = new Date().toISOString(),
 }) {
@@ -671,6 +718,7 @@ export async function buildProjectBundle({
       exportedAt,
       budget,
       skipped,
+      board: boardOf(run.id) || null,
     });
     entries.push(...result.entries);
     index.push({
@@ -683,6 +731,7 @@ export async function buildProjectBundle({
       artifacts: result.artifacts.length,
       report: wanted.has('report') ? `${prefix}report.md` : '',
       provenance: wanted.has('provenance') ? `${prefix}provenance.md` : '',
+      board: wanted.has('board') && result.boardIncluded ? `${prefix}board.json` : '',
     });
   }
 

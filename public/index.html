@@ -193,6 +193,18 @@
           >
             <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg>
           </button>
+          <!-- P2-1：环境体检面板入口（只读本地检查，不自动调用模型）。 -->
+          <button
+            type="button"
+            class="icon-btn"
+            id="open-doctor"
+            aria-label="环境体检"
+            title="环境体检"
+            data-i18n-aria="环境体检"
+            data-i18n-title="环境体检"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-check" /></svg>
+          </button>
           <!-- 设置从侧栏底边挪到这里：窗口往下拖或被任务栏挡住时，底边最先看不见，
            而这是唯一的设置入口。放在品牌行就永远在视野里。 -->
           <button
@@ -2318,6 +2330,9 @@
             <button class="btn btn-quiet btn-danger" id="decision-reject" type="button" data-i18n="拒绝">
               拒绝
             </button>
+            <button class="btn btn-quiet" id="decision-rework" type="button" hidden data-i18n="发起返工">
+              发起返工
+            </button>
             <button class="btn btn-quiet" id="decision-cancel" type="button" data-i18n="取消">取消</button>
           </div>
         </footer>
@@ -2867,6 +2882,15 @@
         </div>
         <footer class="sheet-foot">
           <div class="foot-actions">
+            <button
+              class="btn btn-quiet"
+              id="export-report-html"
+              type="button"
+              hidden
+              data-i18n="下载 HTML 报告"
+            >
+              下载 HTML 报告
+            </button>
             <button class="btn btn-quiet" id="export-cancel" type="button" data-i18n="取消">取消</button>
             <button class="btn btn-primary" id="export-go" type="button" data-i18n="开始导出">
               开始导出
@@ -3264,6 +3288,49 @@
       </div>
     </dialog>
 
+    <!-- P2-1 环境体检面板：只读展示 doctor 结果与可执行的下一步。 -->
+    <dialog class="sheet" id="doctor-dialog" aria-labelledby="doctor-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="doctor-title" data-i18n="环境体检">环境体检</h2>
+            <p
+              class="sheet-sub"
+              data-i18n="只读检查数据目录、配置、Harness 凭据来源、版本兼容、模型说明、安全边界与最近失败；不会自动调用模型或消耗额度。"
+            >
+              只读检查数据目录、配置、Harness
+              凭据来源、版本兼容、模型说明、安全边界与最近失败；不会自动调用模型或消耗额度。
+            </p>
+          </div>
+          <button
+            class="icon-btn"
+            id="doctor-close"
+            type="button"
+            data-close
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="field-row">
+            <button class="btn btn-quiet" id="doctor-refresh" type="button" data-i18n="重新体检">
+              重新体检
+            </button>
+            <p class="field-note" id="doctor-summary" aria-live="polite"></p>
+          </div>
+          <p class="field-note" id="doctor-note" aria-live="polite"></p>
+          <div class="doctor-checks" id="doctor-checks"></div>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn btn-primary" id="doctor-done" type="button" data-i18n="完成">完成</button>
+        </footer>
+      </div>
+    </dialog>
+
     <dialog class="sheet" id="settings-dialog" aria-labelledby="settings-title">
       <form method="dialog" class="sheet-inner" id="settings-form">
         <header class="sheet-head">
@@ -3537,6 +3604,22 @@
                   </span>
                 </label>
               </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="工作流完成后等待确认（决定闸门）">工作流完成后等待确认（决定闸门）</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-decision-gate" />
+                    <span data-i18n="正式工作流运行在最终收尾前等待接受/需修改/拒绝"
+                      >正式工作流运行在最终收尾前等待接受/需修改/拒绝</span
+                    >
+                  </span>
+                  <span
+                    class="field-note"
+                    data-i18n="默认关闭；开启后工作流运行停在等待决定，接受/拒绝后才写入最终状态，需修改可发起可追踪的返工运行。"
+                    >默认关闭；开启后工作流运行停在等待决定，接受/拒绝后才写入最终状态，需修改可发起可追踪的返工运行。</span
+                  >
+                </label>
+              </div>
               <div class="field-row" id="legacy-env-row" hidden>
                 <div class="field">
                   <span data-i18n="旧版全局透传已停用">旧版全局透传已停用</span>
@@ -3634,6 +3717,33 @@
                 </label>
               </div>
               <p class="field-note" id="sandbox-capability">—</p>
+            </section>
+            <section class="field-group" id="settings-boundary-group">
+              <div class="group-head">
+                <h3 data-i18n="安全与资源边界">安全与资源边界</h3>
+                <span class="risk-badge" data-i18n="基线">基线</span>
+              </div>
+              <ul class="boundary-list" id="boundary-status"></ul>
+              <div class="field-row">
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="baseline-apply"
+                  type="button"
+                  data-i18n="启用推荐安全基线"
+                >
+                  启用推荐安全基线
+                </button>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="baseline-restore"
+                  type="button"
+                  hidden
+                  data-i18n="恢复启用前设置"
+                >
+                  恢复启用前设置
+                </button>
+              </div>
+              <p class="field-note" id="baseline-note" aria-live="polite"></p>
             </section>
             <section class="field-group" data-tier="advanced" id="settings-projects-group">
               <div class="group-head">

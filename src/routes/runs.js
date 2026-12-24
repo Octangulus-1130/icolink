@@ -21,6 +21,7 @@ import { threadAnswer } from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
+import { canRecordDecision } from '../decision-gate.js';
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
@@ -30,7 +31,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -488,9 +489,61 @@ async function postDecision(req, res, { core, runId }) {
     (typeof core.store.ensureRun === 'function' ? core.store.ensureRun(runId) : null) ||
     readSanitizedRun(core.store, runId);
   if (!existing) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  // P1-6：服务端与 UI 使用同一规则——只有已完成的正式运行（或正停在可选
+  // 工作流决定闸门上的运行）可以记录确认；试运行与进行中的运行拒绝并给清晰文案。
+  const allowed = canRecordDecision(existing);
+  if (!allowed.ok) throw new HttpError(allowed.status, allowed.error, allowed.code);
+  if (allowed.gated) {
+    if (typeof core.orchestrator?.resolveDecisionGate !== 'function') {
+      throw new HttpError(409, '这次运行正在等待决定，但当前服务无法提交决定', 'decision_gate_unavailable');
+    }
+    const finalRun = await core.orchestrator.resolveDecisionGate(runId, {
+      decision: decision.decision,
+      note: decision.note,
+    });
+    if (!finalRun) throw new HttpError(409, '决定闸门已经结束，请刷新运行状态', 'decision_gate_closed');
+    sendJson(res, 200, { run: publicRun(finalRun) });
+    return true;
+  }
   const updated = core.store.updateRun(runId, { userDecision: decision });
   if (!updated) throw new HttpError(404, '找不到这次运行', 'run_missing');
   sendJson(res, 200, { run: publicRun(updated) });
+  return true;
+}
+
+/**
+ * P1-6：为标记「需修改」的正式运行发起返工。
+ * 返工运行走同一话题的下一轮（继承工作目录/项目/工作流归属），并在父运行
+ * 记下 reworkRunId，便于从两边追踪；同一条运行只允许发起一次返工。
+ */
+async function postRework(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const existing = core.store.get(runId) || readSanitizedRun(core.store, runId);
+  if (!existing) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  if (existing.kind === 'trial') {
+    throw new HttpError(409, '试运行不支持用户确认，也不计入正式统计。', 'decision_trial_not_allowed');
+  }
+  if (!isTerminal(existing.state)) {
+    throw new HttpError(409, '运行还没结束，先完成当前运行再发起返工', 'rework_run_not_finished');
+  }
+  if (existing.reworkRunId) {
+    throw new HttpError(409, '这次运行已经发起过返工', 'rework_exists');
+  }
+  if (existing.userDecision?.decision !== 'modified') {
+    throw new HttpError(409, '只有标记为「需修改」的正式运行才能发起返工', 'rework_not_modified');
+  }
+  if (typeof core.orchestrator?.continueThread !== 'function') {
+    throw new HttpError(500, '当前服务不支持从运行发起返工', 'rework_unavailable');
+  }
+  const note = String(existing.userDecision.note || '').trim();
+  const asked = stringOf(body?.prompt).trim();
+  const prompt = (
+    asked || (note ? `请按以下修改意见返工：${note}` : '请根据上次结果重新修改并产出结论。')
+  ).slice(0, 4000);
+  const child = await core.orchestrator.continueThread(runId, { prompt });
+  const parent = core.store.updateRun(runId, { reworkRunId: child.id }) || existing;
+  sendJson(res, 201, { run: publicRun(child), parent: publicRun(parent) });
   return true;
 }
 
@@ -724,6 +777,7 @@ const RUN_ACTIONS = {
   '/workflow': { POST: postWorkflow },
   '/decision': { POST: postDecision },
   '/confirmation': { POST: postDecision },
+  '/rework': { POST: postRework },
   '/resume-plan': { GET: getResumePlan },
   '/step-resume-plan': { GET: getStepResumePlan },
   '/step-resume': { POST: postStepResume },

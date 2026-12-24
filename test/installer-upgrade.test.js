@@ -111,6 +111,7 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   };
   const desktopLnk = path.join(ctx.shortcutRoot, 'Desktop', 'icolink.lnk');
   const startMenuLnk = path.join(ctx.shortcutRoot, 'Programs', 'icolink', 'icolink.lnk');
+  const cliLnk = path.join(ctx.shortcutRoot, 'Programs', 'icolink', 'icolink 命令行.lnk');
   const uninstallLnk = path.join(ctx.shortcutRoot, 'Programs', 'icolink', '卸载 icolink.lnk');
   // NSIS 卸载器会把自身复制到临时目录后异步执行，父进程立刻返回：等文件真正消失。
   const waitGone = async (target, timeoutMs = 15_000) => {
@@ -152,9 +153,12 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
       bytes.includes(Buffer.from('icolink.ico', 'utf16le'))
     );
   };
-  for (const lnk of [desktopLnk, startMenuLnk]) {
+  assert.equal(fs.existsSync(cliLnk), true, '开始菜单应提供 icolink 命令行入口');
+  for (const lnk of [desktopLnk, startMenuLnk, cliLnk]) {
     assert.equal(fs.existsSync(lnk), true, `静默安装应创建快捷方式：${lnk}`);
     assert.ok(fs.statSync(lnk).size >= MIN_BYTES, `快捷方式体积不像有效的 .lnk：${lnk}`);
+  }
+  for (const lnk of [desktopLnk, startMenuLnk, cliLnk]) {
     assert.equal(usesPackagedIcon(lnk), true, `快捷方式图标应指向随包 icolink.ico：${lnk}`);
   }
   assert.equal(fs.existsSync(uninstallLnk), false, '开始菜单不再单独放卸载快捷方式');
@@ -187,9 +191,9 @@ test('安装器覆盖安装：清掉旧文件、保留用户文件、按新版�
   // 覆盖而不是追加：升级重装后桌面只有一个 icolink.lnk，开始菜单组也只有 icolink.lnk。
   assert.deepEqual(fs.readdirSync(path.join(ctx.shortcutRoot, 'Desktop')), ['icolink.lnk']);
   assert.deepEqual(
-    fs.readdirSync(path.join(ctx.shortcutRoot, 'Programs', 'icolink')),
-    ['icolink.lnk'],
-    '开始菜单组不该出现重复、重名或卸载快捷方式',
+    fs.readdirSync(path.join(ctx.shortcutRoot, 'Programs', 'icolink')).sort(),
+    ['icolink 命令行.lnk', 'icolink.lnk'].sort(),
+    '开始菜单组只有主程序与命令行入口，不该出现重复、重名或卸载快捷方式',
   );
 
   // 非 icolink 的目录：只追加，不删除用户已有的文件。这里特意放一个

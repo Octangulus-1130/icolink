@@ -30,6 +30,8 @@ import { persistGraph } from './orchestrator/graph-persist.js';
 import { runSynthesis } from './orchestrator/synthesis.js';
 import { awaitDependencies } from './orchestrator/dependencies.js';
 import { createBudgetGate } from './orchestrator/budget-gate.js';
+import { createDecisionGates, decisionGateApplies } from './decision-gate.js';
+import { sanitizeUserDecision } from './store/sanitizers.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
@@ -310,6 +312,8 @@ export class Orchestrator {
       // 只 abort 子进程会让剩余节点被记成失败而不是取消。
       abortRun: (id) => this.runSignals.get(id)?.abort(),
     });
+    // P1-6：可选的用户决定闸门等待器（默认关闭，不改变既有运行行为）。
+    this.decisionGates = createDecisionGates();
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
     this.runSems = new Map();
@@ -1662,6 +1666,8 @@ export class Orchestrator {
     // 正卡在「等预算授权」上的运行没有控制器可 abort：它等的是一个 Promise。
     // 不在这里叫醒，用户点了停止之后它会一直挂着。
     this.budgetGates.settle(runId, false);
+    // P1-6：停在用户决定闸门上的运行同样在等 Promise，取消必须叫醒它。
+    this.decisionGates.resolve(runId, { cancelled: true });
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -1846,6 +1852,14 @@ export class Orchestrator {
     return this.budgetGates.deny(runId, reason);
   }
 
+  /**
+   * P1-6：用户对停在决定闸门上的运行提交「接受 / 需修改 / 拒绝」。
+   * 返回 Promise，等收尾完成后给出最终运行；没有等待中的闸门返回 null。
+   */
+  resolveDecisionGate(runId, payload = {}) {
+    return this.decisionGates.resolve(runId, payload);
+  }
+
   async #execute(runId, ctx) {
     const { synthesize } = ctx;
     // 材料正文只对本次运行有效，收尾时会删掉；引用校验在那之后还要用，先留一份引用。
@@ -1959,7 +1973,69 @@ export class Orchestrator {
       this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null);
       return;
     }
+    // P1-6：可选的工作流决定闸门（默认关闭）。开启后，正式工作流运行在写最终
+    // 终态之前挂起等待用户决定；取消或收尾清理都会叫醒等待器。
+    if (await this.#gateBeforeFinish(runId, verdict)) return;
     this.store.finishRun(runId, verdict.state, latest.note || '', verdict.outcome, latest.noteParts || []);
+  }
+
+  /**
+   * P1-6：收尾前的可选决定闸门。返回 true 表示这次运行已在此处理（收尾或
+   * 已被取消/终止），调用方不要再写终态。
+   */
+  async #gateBeforeFinish(runId, verdict) {
+    const latest = this.store.get(runId);
+    if (!latest || isTerminal(latest.state)) return true;
+    if (!decisionGateApplies(latest, this.config.settings)) return false;
+    this.store.updateRun(runId, {
+      decisionGate: {
+        required: true,
+        pending: true,
+        verdictState: verdict.state,
+        verdictOutcome: verdict.outcome || '',
+        requestedAt: nowIso(),
+      },
+    });
+    let outcome = { cancelled: true };
+    try {
+      outcome = (await this.decisionGates.wait(runId)) || outcome;
+    } catch {
+      outcome = { cancelled: true };
+    }
+    const current = this.store.get(runId);
+    if (!current || isTerminal(current.state)) {
+      this.decisionGates.finish(runId, current);
+      return true;
+    }
+    this.store.updateRun(runId, {
+      decisionGate: {
+        ...(current.decisionGate || {}),
+        pending: false,
+        cancelled: outcome.cancelled === true,
+        resolvedAt: nowIso(),
+        decision: outcome.decision || '',
+      },
+    });
+    if (outcome.cancelled || current.cancelled) {
+      const finalRun = this.store.finishRun(runId, STATES.CANCELLED, current.note || '已停止', null);
+      this.decisionGates.finish(runId, finalRun);
+      return true;
+    }
+    const decision = sanitizeUserDecision({
+      decision: outcome.decision,
+      at: nowIso(),
+      note: outcome.note || '',
+    });
+    if (decision) this.store.updateRun(runId, { userDecision: decision });
+    const finalRun = this.store.finishRun(
+      runId,
+      verdict.state,
+      current.note || '',
+      verdict.outcome,
+      current.noteParts || [],
+    );
+    this.decisionGates.finish(runId, finalRun);
+    return true;
   }
 
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
@@ -1979,6 +2055,7 @@ export class Orchestrator {
     this.graphOutcomes.delete(runId);
     this.qualityCitations.delete(runId);
     this.budgetGates.settle(runId, false);
+    this.decisionGates.finish(runId, this.store.get(runId));
   }
 
   /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */

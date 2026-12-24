@@ -28,6 +28,7 @@ import { createUploadRoutes } from './routes/uploads.js';
 import { createRunRoutes } from './routes/runs.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createKnowledgeRoutes } from './routes/knowledge.js';
+import { createDoctorRoutes } from './routes/doctor.js';
 import { encodeRunCursor } from './history-search.js';
 import { isTerminal } from './status.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
@@ -89,6 +90,7 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/composer.js', ['app/controllers/composer.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/run-actions.js', ['app/controllers/run-actions.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/decision.js', ['app/controllers/decision.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/doctor.js', ['app/controllers/doctor.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/guide.js', ['app/controllers/guide.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/channels.js', ['app/controllers/channels.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/evidence.js', ['app/controllers/evidence.js', 'text/javascript; charset=utf-8']],
@@ -603,6 +605,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const runRoutes = createRunRoutes({ core });
   const historyRoutes = createHistoryRoutes({ core });
   const knowledgeRoutes = createKnowledgeRoutes({ core });
+  const doctorRoutes = createDoctorRoutes({ core });
   const mcpClientRoutes = createMcpClientRoutes({ core });
   const projectRoutes = createProjectRoutes({ core, withExportLock });
 
@@ -635,6 +638,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     uploadRoutes,
     historyRoutes,
     knowledgeRoutes,
+    doctorRoutes,
     runRoutes,
     mcpClientRoutes,
     projectRoutes,

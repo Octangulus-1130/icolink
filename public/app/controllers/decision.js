@@ -22,10 +22,11 @@ function timeText(value) {
   return Number.isFinite(at) ? new Date(at).toLocaleString() : String(value || '');
 }
 
-/** 运行是否可以记录用户确认：只有已结束的正式运行（trial 不计入）。 */
+/** 运行是否可以记录用户确认：已结束的正式运行，或正停在决定闸门上的正式运行。 */
 export function canDecideRun(run) {
   if (!run || typeof run !== 'object') return false;
   if (run.kind === 'trial') return false;
+  if (run.decisionGate?.pending === true) return true;
   return ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(String(run.state || ''));
 }
 
@@ -33,11 +34,15 @@ export function canDecideRun(run) {
 export function decisionSummaryText(run) {
   const decision = run?.userDecision;
   if (!decision || !DECISIONS.includes(decision.decision)) {
+    if (run?.decisionGate?.pending === true) {
+      return t('等待用户决定（接受 / 需修改 / 拒绝）');
+    }
     return t('尚未记录用户确认（接受 / 需修改 / 拒绝）');
   }
   const bits = [t('用户确认：{decision}', { decision: decisionText(decision.decision) })];
   if (decision.note) bits.push(t('备注：{note}', { note: decision.note }));
   if (decision.at) bits.push(t('时间：{at}', { at: timeText(decision.at) }));
+  if (run.reworkRunId) bits.push(t('返工运行：{id}', { id: run.reworkRunId }));
   return bits.join(' · ');
 }
 
@@ -53,6 +58,7 @@ export function createDecisionController(ctx) {
       button.setAttribute('aria-busy', next ? 'true' : 'false');
     }
     if (ui.decisionCancel) ui.decisionCancel.disabled = next;
+    if (ui.decisionRework) ui.decisionRework.disabled = next;
   }
 
   function showError(message) {
@@ -65,6 +71,9 @@ export function createDecisionController(ctx) {
     if (ui.decisionCurrent) ui.decisionCurrent.textContent = decisionSummaryText(run);
     if (ui.decisionNote && run?.userDecision?.note) {
       ui.decisionNote.value = run.userDecision.note;
+    }
+    if (ui.decisionRework) {
+      ui.decisionRework.hidden = !(run?.userDecision?.decision === 'modified' && !run?.reworkRunId);
     }
   }
 
@@ -80,7 +89,15 @@ export function createDecisionController(ctx) {
       }
     }
     if (!ui.roDecision) return;
-    if (!run || !['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(String(run.state))) {
+    if (!run) {
+      ui.roDecision.hidden = true;
+      ui.roDecision.textContent = '';
+      return;
+    }
+    const completed =
+      ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(String(run.state)) ||
+      run?.decisionGate?.pending === true;
+    if (!completed) {
       ui.roDecision.hidden = true;
       ui.roDecision.textContent = '';
       return;
@@ -113,7 +130,7 @@ export function createDecisionController(ctx) {
     const run = state.run;
     if (!run?.id) return;
     if (!canDecideRun(run)) {
-      showError(t('只有已完成的正式运行才能记录用户确认。'));
+      showError(t('只有已完成的正式运行（或等待用户决定的运行）才能记录用户确认。'));
       return;
     }
     if (!DECISIONS.includes(decision)) {
@@ -146,6 +163,35 @@ export function createDecisionController(ctx) {
     }
   }
 
+  async function startRework() {
+    if (busy) return;
+    const run = state.run;
+    if (!run?.id) return;
+    if (run.userDecision?.decision !== 'modified') {
+      showError(t('只有标记为「需修改」的正式运行才能发起返工。'));
+      return;
+    }
+    setBusy(true);
+    showError('');
+    try {
+      const data = await request(`/api/runs/${encodeURIComponent(run.id)}/rework`, {
+        method: 'POST',
+        body: {},
+      });
+      if (data?.parent && state.run?.id === run.id) ctx.applyRun?.(data.parent);
+      notify(t('已发起返工运行：{id}', { id: data?.run?.id || '' }));
+      close();
+      if (data?.run?.id && typeof ctx.loadRun === 'function') await ctx.loadRun(data.run.id);
+      ctx.refreshStats?.();
+    } catch (error) {
+      const message = errorText ? errorText(error) : t(error?.message || error || '');
+      showError(message);
+      notify(message, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function bind() {
     ui.decisionBtn?.addEventListener('click', open);
     ui.closeDecision?.addEventListener('click', close);
@@ -153,7 +199,8 @@ export function createDecisionController(ctx) {
     ui.decisionAccept?.addEventListener('click', () => submit('accepted'));
     ui.decisionModified?.addEventListener('click', () => submit('modified'));
     ui.decisionReject?.addEventListener('click', () => submit('rejected'));
+    ui.decisionRework?.addEventListener('click', () => startRework());
   }
 
-  return { bind, render, open, close, submit };
+  return { bind, render, open, close, submit, startRework };
 }

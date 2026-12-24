@@ -211,6 +211,11 @@ Section "icolink" SecMain
   ${EndIf}
   CreateShortcut "$ShortcutPrograms\icolink\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$ShortcutIcon" 0
   CreateShortcut "$ShortcutDesktop\icolink.lnk" "$INSTDIR\${EXE_NAME}" "" "$ShortcutIcon" 0
+  ; P2-1：开始菜单「icolink 命令行」入口。静态测试与卸载清理走同一个
+  ; ShortcutPrograms\icolink 目录（卸载时整组 RMDir /r），不直接改用户 PATH。
+  Delete "$ShortcutPrograms\icolink\icolink 命令行.lnk"
+  CreateShortcut "$ShortcutPrograms\icolink\icolink 命令行.lnk" "$SYSDIR\cmd.exe" \
+    '/K call "$INSTDIR\icolink.cmd"' "$ShortcutIcon" 0
 
   WriteRegStr HKCU "${REG_ROOT}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "icolink"

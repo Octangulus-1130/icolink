@@ -11,6 +11,7 @@ import { sendExport, sendJson } from '../http/response.js';
 import { buildRunBundle, resolveExportDir, writeBundle } from '../export.js';
 import { buildProvenanceReport, renderProvenanceReport } from '../provenance-report.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
+import { renderRunHtmlReport, reportFileName } from '../report-html.js';
 
 const RUN_ID_PATH = 'run_[A-Za-z0-9_-]{4,40}';
 
@@ -22,6 +23,31 @@ async function provenanceReportFor(core, run) {
 
 export function createExportRoutes({ core, withExportLock }) {
   return async function handleExport(req, res, { pathname, method }) {
+    // P1-6：单文件 HTML 报告（离线打开、内联 CSS、零外部依赖）。只读生成，
+    // 沿用令牌鉴权与下载安全头；附件下载不内联渲染。
+    const reportMatch = new RegExp(`^/api/runs/(${RUN_ID_PATH})/report\\.html$`).exec(pathname);
+    if (reportMatch && method === 'GET') {
+      const run = readSanitizedRun(core.store, reportMatch[1]);
+      if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+      const artifacts = core.artifacts?.list ? core.artifacts.list({ runId: run.id }) : [];
+      const html = renderRunHtmlReport({
+        run,
+        artifacts,
+        exportedAt: new Date().toISOString(),
+      });
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': Buffer.byteLength(html),
+        'Content-Disposition': `attachment; filename="${reportFileName(run.id)}"`,
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy':
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+      });
+      res.end(html);
+      return true;
+    }
+
     const provenanceMatch = new RegExp(`^/api/runs/(${RUN_ID_PATH})/provenance(?:\\.(md|json))?$`).exec(
       pathname,
     );
@@ -60,11 +86,18 @@ export function createExportRoutes({ core, withExportLock }) {
           /* 没有附件元数据仍然可以导出报告与记录 */
         }
         const knowledge = core.orchestrator.knowledgeOf(run.id)?.entries || [];
+        let board = null;
+        try {
+          board = core.board?.snapshot?.(run.id, { limitPerEntry: 2000 }) || null;
+        } catch {
+          board = null;
+        }
         const bundle = await buildRunBundle({
           run,
           manager: core.artifacts,
           knowledge,
           include: body.include,
+          board,
         });
         // 有项目归属的运行时，导出目录也要落在项目范围里；项目已不存在时
         // 不能退回全局根——那等于让一条旧记录重新获得更大的写权限。

@@ -97,6 +97,8 @@ export {};
  * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow] 工作流归属摘要
  * @property {object|null} [workflowSnapshot] 模板设计内容快照（不含运行图）
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision] 用户确认结果
+ * @property {object|null} [decisionGate] 工作流用户决定闸门快照（默认关闭；等待/已决定状态）
+ * @property {string|null} [reworkRunId] 「需修改」后发起的返工运行
  * @property {string|null} parentRunId 续跑/分支的来源运行
  * @property {object|null} resumedFrom 恢复血缘：原因、第几次、从哪里续
  * @property {object|null} branchOf 分支来源：从哪条运行分出来、改了哪些参数
@@ -229,6 +231,8 @@ export {};
  * @property {{id:string,name:string,version:number|null,fingerprint:string}|null} [workflow]
  * @property {object|null} [workflowSnapshot]
  * @property {{decision:'accepted'|'modified'|'rejected', at:string, note:string}|null} [userDecision]
+ * @property {object|null} decisionGate 工作流用户决定闸门快照
+ * @property {string|null} reworkRunId 「需修改」后发起的返工运行
  * @property {string} title 侧栏显示的概括，由 `summarizeTitle(prompt)` 现算
  * @property {string} mode
  * @property {string|null} parentRunId

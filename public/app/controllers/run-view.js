@@ -55,6 +55,7 @@ export function createRunViewController(ctx) {
     ui,
     applyRun: (run) => applyRun(run),
     refreshStats: ctx.refreshStats,
+    loadRun: ctx.loadRun,
   });
   decisionController.bind();
   runAction = createActionRunner({ notify: toast, errorText: errText });

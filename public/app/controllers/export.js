@@ -9,6 +9,7 @@
 import { t } from '../../i18n.js';
 import { formatBytes } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
+import { saveBlob } from '../dom.js';
 
 export function createExportController(ctx) {
   // exportSeq 区分每一次「打开导出弹窗」（A-08）：旧目标的响应不能写进新面板。
@@ -28,6 +29,7 @@ const EXPORT_ITEMS = [
   ['inputs', '输入材料引用'],
   ['artifacts', '生成附件打包'],
   ['knowledge', '知识条目'],
+  ['board', '黑板快照'],
 ];
 
 function renderIncludes(ctx, selected) {
@@ -59,6 +61,10 @@ function open(ctx, target) {
   );
   ui.exportDir.value = state.exportDir || '';
   ui.exportNote.textContent = '';
+  if (ui.exportReportHtml) {
+    ui.exportReportHtml.hidden = target.kind !== 'run';
+    ui.exportReportHtml.disabled = false;
+  }
   // 上一次导出的在途请求不会替新弹窗恢复按钮：打开就重置成可点。
   if (ui.exportGo) {
     ui.exportGo.disabled = false;
@@ -113,6 +119,25 @@ async function doExport(ctx) {
   }
 }
 
+async function downloadHtmlReport(ctx, button) {
+  const target = ctx.state.exportTarget;
+  if (!target || target.kind !== 'run' || button?.disabled) return;
+  if (typeof ctx.apiBlob !== 'function') {
+    ctx.notify(t('当前环境不支持下载文件。'), 'error');
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    const blob = await ctx.apiBlob(`/api/runs/${encodeURIComponent(target.id)}/report.html`);
+    saveBlob(blob, `report-${target.id}.html`);
+    ctx.notify(t('HTML 报告已下载'));
+  } catch (error) {
+    ctx.notify(ctx.errorText ? ctx.errorText(error) : String(error || ''), 'error');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 function bind(ctx, runAction) {
   const { state, ui, hideSheet } = ctx;
   ui.exportBtn?.addEventListener('click', () => {
@@ -122,6 +147,9 @@ function bind(ctx, runAction) {
   });
   ui.exportGo?.addEventListener('click', () => {
     runAction(() => doExport(ctx), { label: '导出' });
+  });
+  ui.exportReportHtml?.addEventListener('click', () => {
+    runAction(() => downloadHtmlReport(ctx, ui.exportReportHtml), { label: '下载 HTML 报告' });
   });
   ui.exportCancel?.addEventListener('click', () => hideSheet(ui.exportDialog));
   ui.closeExport?.addEventListener('click', () => hideSheet(ui.exportDialog));
