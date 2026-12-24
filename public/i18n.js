@@ -2556,6 +2556,49 @@ const EN = {
   任务模拟结果: 'Task simulation outcomes',
   预期产物: 'Expected artifacts',
   复核摘要: 'Review summary',
+
+  /* ── P0-1 / P0-1a / P0-2：原始输出查看与失败状态 ─────── */
+  输出被安全过滤丢弃: 'Output discarded by the safety filter',
+  已过滤: 'Filtered',
+  输出被过滤丢弃: 'Output filtered out',
+  查看原始输出: 'View raw output',
+  '有输出，但被展示过滤丢弃了。': 'There was output, but the display filter discarded it.',
+  回答内容被安全过滤丢弃: 'Answer content was discarded by the safety filter',
+  回答被安全过滤丢弃: 'Answer was discarded by the safety filter',
+  '已过滤 {n} 行展示内容': '{n} display line(s) filtered',
+  '已过滤 {n} 行': '{n} line(s) filtered',
+  '原始输出过长，只保留末尾部分': 'Raw output was too long; only the tail was kept',
+  '诊断被截断 {n} 行': '{n} diagnostic line(s) truncated',
+  '步骤：{name}': 'Step: {name}',
+  '标准输出（脱敏后、展示过滤前）': 'Standard output (redacted, before display filter)',
+  '标准错误 stderr（脱敏后）': 'Standard error (stderr, redacted)',
+  下载原始输出: 'Download raw output',
+  '下载 stderr': 'Download stderr',
+  '这一步没有保存过滤前的原始输出：旧版本记录不会保存它。如果这条运行早于展示过滤功能，卡片里当前显示的内容本身就是未过滤原文，可以继续用「下载全文」保存。':
+    'Raw pre-filter output was not saved for this step (older records do not keep it). If this run predates the display filter, the content currently shown on the card is already the unfiltered original; use "Download full text" to save it.',
+  '原始输出当前不可读取。': 'Raw output is currently unavailable.',
+  '这一步没有保存可显示的原始文本。': 'No displayable raw text was saved for this step.',
+  '（原文过长，只保留了末尾部分）': ' (raw text was too long; only the tail was kept)',
+  '（stderr 过长，只保留了末尾部分）': ' (stderr was too long; only the tail was kept)',
+  '这一步没有保存过滤前的原始输出（旧版本记录不保存它；若运行早于展示过滤，当前显示的内容本身就是原文）':
+    'Raw pre-filter output was not saved for this step (older records do not save it; if the run predates the display filter, the content shown now is the original text).',
+  '原始输出是脱敏后、展示过滤前的本地文本，可能包含工具输出、提示词回显或敏感片段；已脱敏已知密钥，但仍请勿随意分享。当前保持 fail-closed 安全取舍，查看原始输出不会放宽过滤规则。':
+    'Raw output is the local redacted text captured before the display filter. It may contain tool output, prompt echoes, or sensitive fragments; known secrets were redacted, but do not share it casually. The fail-closed safety tradeoff stays in effect; viewing raw output never relaxes the filter rules.',
+  '这个 Harness 还没就绪：检查登录、凭据与模型配置，可先在 Harness 详情里运行能力自检。':
+    'This harness is not ready: check sign-in, credentials, and model settings; you can run the capability self-check in the harness details first.',
+  '原始输出已保存在本地，可在步骤卡片点「查看原始输出」核对；当前保持 fail-closed 安全取舍，未放宽过滤，可调整提示词或换执行者后重试。':
+    'Raw output is saved locally; click "View raw output" on the step card to inspect it. The fail-closed tradeoff remains in force; adjust the prompt or switch harness before retrying.',
+  '脱敏后的原始输出可在步骤卡片的「查看原始输出」中核对（没有保存时会给出提示）；当前保持 fail-closed 安全取舍，未放宽过滤，可调整提示词或换执行者后重试。':
+    'The redacted raw output can be inspected via "View raw output" on the step card (a notice appears if it was not saved). The fail-closed safety tradeoff remains in force; adjust the prompt or switch harness before retrying.',
+  '这个 Harness 还没就绪': 'This harness is not ready',
+  '模型或 CLI 没有写出正文：检查下面的 stderr 与模型配置，或重试一次。':
+    'The model or CLI wrote no body text: check the stderr below and the model settings, or retry once.',
+  '没有产出内容，可以重试；仍为空时检查模型配置与 stderr':
+    'No output was produced; you can retry. If it is still empty, check the model settings and stderr.',
+  '这个 Harness 还没就绪：检查登录、凭据与模型配置（缺一项都拿不到真正产出）':
+    'This harness is not ready: check sign-in, credentials, and model settings (missing any one prevents real output).',
+  '输出被展示过滤丢弃：没有可显示的正文；可在步骤卡片查看本地原始输出，调整提示词或换执行者后再试':
+    'Output was discarded by the display filter, leaving no displayable body; view the local raw output on the step card, then adjust the prompt or switch harness before retrying.',
 };
 
 let locale = 'zh';

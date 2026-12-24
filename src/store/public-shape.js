@@ -242,6 +242,22 @@ function publicStep(step) {
     reason: typeof step.reason === 'string' ? cleanText(step.reason, 120) : '',
     truncated: Boolean(step.truncated),
     stdinMode: Boolean(step.stdinMode),
+    // P0-1 / P0-2：展示过滤丢弃标记与原始输出留档元数据（旧记录按默认读）。
+    filteredLines: Number.isFinite(Number(step.filteredLines))
+      ? Math.max(0, Math.floor(Number(step.filteredLines)))
+      : 0,
+    filteredChars: Number.isFinite(Number(step.filteredChars))
+      ? Math.max(0, Math.floor(Number(step.filteredChars)))
+      : 0,
+    droppedAnswer: step.droppedAnswer === true,
+    dropReason: cleanText(step.dropReason, 60),
+    diagnosticsTruncated: Number.isFinite(Number(step.diagnosticsTruncated))
+      ? Math.max(0, Math.floor(Number(step.diagnosticsTruncated)))
+      : 0,
+    rawAvailable: step.rawSaved === true,
+    rawTruncated: step.rawTruncated === true,
+    stderrAvailable: step.stderrSaved === true,
+    stderrTruncated: step.stderrTruncated === true,
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
     // 思考过程的长度（和正文分开存）：界面用它判断折叠块要不要出现，
     // 完整内容走 chunk 事件 / getRun 的 thinkingOutputs，不随每次快照重传。

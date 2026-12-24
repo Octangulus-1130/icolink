@@ -332,6 +332,7 @@ function createSessionControllers() {
     formatDuration,
     icon,
     downloadStepOutput,
+    rawViewerDeps: { request: api, apiBlob, notify: toast, errorText: errText },
     copyText,
     modeName: sessionList.modeName,
     runText,

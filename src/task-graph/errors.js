@@ -26,6 +26,9 @@ export const FAILURE_KIND = Object.freeze({
   CONTEXT: 'context',
   MODEL: 'model',
   BAD_ARGUMENT: 'bad_argument',
+  // P0-2：Harness 未就绪（登录 / 凭据 / 模型配置缺失）与「有输出但被展示过滤丢弃」。
+  NOT_READY: 'not_ready',
+  OUTPUT_FILTERED: 'output_filtered',
   UNKNOWN: 'unknown',
 });
 
@@ -77,6 +80,16 @@ const PERMANENT = [
       /\b401\b|\b403\b|unauthorized|invalid api key|invalid token|api key.{0,20}(?:invalid|expired|revoked)|token.{0,12}(?:invalid|expired)|authentication|鉴权|未授权|密钥无效|令牌无效|登录.{0,4}(?:过期|失效)/,
   },
   {
+    kind: FAILURE_KIND.NOT_READY,
+    pattern:
+      /\bnot_ready\b|has no endpoint url|no endpoint url|model not configured|missing_credential|not logged in|please use \/login|authentication required|no api key|api key not set|还没就绪|未就绪/,
+  },
+  {
+    kind: FAILURE_KIND.OUTPUT_FILTERED,
+    pattern:
+      /\boutput_filtered\b|output filtered|filtered output|被展示过滤|经展示过滤|安全过滤丢弃|过滤后没有可显示的正文/,
+  },
+  {
     kind: FAILURE_KIND.BILLING,
     pattern:
       /insufficient balance|insufficient_quota|insufficient quota|payment required|credit balance is too low|\b402\b|余额不足|额度不足|欠费|请充值/,
@@ -122,6 +135,25 @@ export function classifyFailure(failure = {}) {
   // 取消不是失败：重试一个用户已经喊停的任务是错误的。
   if (failure.status === 'cancelled' || failure.cancelled) {
     return { retryable: false, kind: 'cancelled', reason: '任务已被取消' };
+  }
+  // 结构化原因比文案可靠：runner 已经分清了「没有输出」「未就绪」与「被过滤丢弃」。
+  const structured = typeof failure.reason === 'string' ? failure.reason.trim() : '';
+  if (structured === 'output_filtered') {
+    return {
+      retryable: false,
+      kind: FAILURE_KIND.OUTPUT_FILTERED,
+      reason: permanentReason(FAILURE_KIND.OUTPUT_FILTERED),
+    };
+  }
+  if (structured === 'empty_output') {
+    return { retryable: true, kind: FAILURE_KIND.EMPTY, reason: transientReason(FAILURE_KIND.EMPTY) };
+  }
+  if (structured === 'not_ready') {
+    return {
+      retryable: false,
+      kind: FAILURE_KIND.NOT_READY,
+      reason: permanentReason(FAILURE_KIND.NOT_READY),
+    };
   }
 
   for (const rule of PERMANENT) {
@@ -172,6 +204,10 @@ function permanentReason(kind, _text) {
       return '输入超过模型的上下文上限：缩短指令或上游材料，或换更大上下文的模型';
     case FAILURE_KIND.MODEL:
       return '模型名不被接受：检查这个 Harness 配置的模型是否存在';
+    case FAILURE_KIND.NOT_READY:
+      return '这个 Harness 还没就绪：检查登录、凭据与模型配置（缺一项都拿不到真正产出）';
+    case FAILURE_KIND.OUTPUT_FILTERED:
+      return '输出被展示过滤丢弃：没有可显示的正文；可在步骤卡片查看本地原始输出，调整提示词或换执行者后再试';
     default:
       // 不回填原文：新加 kind 忘了写 case 时，这里会把 CLI 报文（可能含密钥）
       // 原样写进运行记录。
@@ -190,7 +226,7 @@ function transientReason(kind) {
     case FAILURE_KIND.CRASH:
       return '执行进程异常退出，可以重试';
     case FAILURE_KIND.EMPTY:
-      return '没有产出内容，可以重试';
+      return '没有产出内容，可以重试；仍为空时检查模型配置与 stderr';
     default:
       return '可以重试';
   }

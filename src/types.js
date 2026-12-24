@@ -56,6 +56,15 @@ export {};
  * @property {boolean} stdinMode 是否走 stdin 传 prompt
  * @property {string} output 完整输出（落盘上限见 `store/constants.js`）
  * @property {string} thinking 思考过程（与正文分开存，不参与协作材料）
+ * @property {number} [filteredLines] 展示过滤隐藏的行数
+ * @property {number} [filteredChars] 展示过滤隐藏的字符数
+ * @property {boolean} [droppedAnswer] 是否有回答内容被安全过滤丢弃
+ * @property {string} [dropReason] 丢弃原因码
+ * @property {number} [diagnosticsTruncated] 被预算截断的诊断续行数
+ * @property {boolean} [rawSaved] 是否已保存原始输出 sidecar
+ * @property {boolean} [rawTruncated] 原始输出是否被截断
+ * @property {boolean} [stderrSaved] 是否保存了脱敏 stderr
+ * @property {boolean} [stderrTruncated] stderr 是否被截断
  * @property {object|null} [context] 上下文压缩统计；null 表示没有注入材料
  * @property {object|null} [sandbox] 沙箱结论；null 表示没记录，不等于没隔离
  * @property {object|null} [limits] 资源上限；null 表示没记录
@@ -176,6 +185,15 @@ export {};
  * @property {string} reason
  * @property {boolean} truncated
  * @property {boolean} stdinMode
+ * @property {number} filteredLines 展示过滤隐藏的行数
+ * @property {number} filteredChars 展示过滤隐藏的字符数
+ * @property {boolean} droppedAnswer 是否有回答内容被安全过滤丢弃
+ * @property {string} dropReason 丢弃原因码（如 codex_unsafe_fence）
+ * @property {number} diagnosticsTruncated 被预算截断的诊断续行数
+ * @property {boolean} rawAvailable 是否有本地原始输出 sidecar
+ * @property {boolean} rawTruncated 原始输出是否超出留档上限被截断
+ * @property {boolean} stderrAvailable 是否保存了脱敏 stderr
+ * @property {boolean} stderrTruncated stderr 是否被截断
  * @property {number} outputLength 正文字符数；正文本身不在这里
  * @property {number} thinkingLength 思考过程字符数；思考正文也不在这里
  * @property {object|null} context

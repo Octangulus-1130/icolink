@@ -9,6 +9,9 @@ import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
 import { createAnsiStripper } from './ansi-stripper.js';
 import { createOutputFilter } from './output-filter.js';
+import { mergeFilterStats } from './output-filter-report.js';
+import { createBoundedCapture } from './raw-capture.js';
+import { MAX_STEP_RAW, MAX_STEP_STDERR } from './store/constants.js';
 import { hasSubstantiveLine } from './codex-protocol.js';
 import { createKnowledgeFilter } from './knowledge-filter.js';
 import { STATES } from './status.js';
@@ -229,6 +232,30 @@ function looksLikeSetupFailure(text) {
   const value = String(text || '').trim();
   if (!value || value.length > 600) return false;
   return SETUP_FAILURE.test(value);
+}
+
+/**
+ * P0-1 / P0-1a / P0-2：正常退出但没有可显示正文时的判定。
+ * 「有输出但被展示过滤丢弃」与「模型真的一个字没写」必须给出不同原因与文案。
+ */
+function emptyOutputOutcome({ filtering, rawHasContent, thinkingLength, stdioPrompt }) {
+  if (filtering.droppedAnswer || rawHasContent) {
+    const reasonText = filtering.dropReason ? `（原因：${filtering.dropReason}）` : '';
+    const detail = filtering.droppedAnswer
+      ? `回答内容被安全过滤丢弃${reasonText}，没有可显示的正文。当前保持 fail-closed 安全取舍，未自动放宽；脱敏后的原始输出可在步骤卡片点「查看原始输出」核对（没有保存时会给出提示）。`
+      : '有输出，但经展示过滤后没有可显示的正文。脱敏后的原始输出可在步骤卡片点「查看原始输出」核对（没有保存时会给出提示）。';
+    return {
+      error: thinkingLength > 0 ? `只产出了 ${thinkingLength} 字思考过程，没有正文输出。${detail}` : detail,
+      reason: 'output_filtered',
+    };
+  }
+  const base = stdioPrompt
+    ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
+    : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。';
+  return {
+    error: thinkingLength > 0 ? `只产出了 ${thinkingLength} 字思考过程，没有正文输出。${base}` : base,
+    reason: 'empty_output',
+  };
 }
 
 /**
@@ -814,6 +841,9 @@ export function executeHarness({
     let limitsInfo = { mode: 'off', reason: limitsPolicy?.reason || '未要求资源上限' };
 
     let output = '';
+    // P0-1 / P0-2：脱敏后、展示过滤前的 stdout 原文与原始 stderr（都有硬上限）。
+    const rawOutCapture = createBoundedCapture(MAX_STEP_RAW);
+    const rawErrCapture = createBoundedCapture(MAX_STEP_STDERR);
     // 脱敏后的 stderr 尾部一小段：展示过滤可能把「未就绪」提示当噪声滤掉，
     // 判断假成功时在输出为空的情况下用这份原始副本兜底。
     let stderrTail = '';
@@ -949,6 +979,8 @@ export function executeHarness({
         emitRaw(text, streamName);
         return;
       }
+      // 展示过滤之前留一份脱敏原文（stdout / sub 合并记入 raw；stderr 在 collect 里捕获）。
+      if (streamName !== 'err') rawOutCapture.push(text);
       if (!displayFilters) {
         afterDisplay(text, streamName);
         return;
@@ -984,7 +1016,10 @@ export function executeHarness({
         if (ansiRest) safe += redactors[name].push(ansiRest) || '';
       }
       const rest = `${safe}${redactors[name].flush() || ''}`;
-      if (name === 'err' && rest) stderrTail = `${stderrTail}${rest}`.slice(-600);
+      if (name === 'err' && rest) {
+        rawErrCapture.push(rest);
+        stderrTail = `${stderrTail}${rest}`.slice(-600);
+      }
       if (name === 'err' && !structured && rest && typeof onStderr === 'function') onStderr(rest);
       const segments = [];
       if (name === 'err') {
@@ -1041,6 +1076,32 @@ export function executeHarness({
     };
 
     /**
+     * P0-1 / P0-2a：把 raw 与展示文本的差集、加上过滤器上报的丢弃统计，
+     * 汇总成 step 上的结构化标记。raw 被截断时差集只作参考，过滤器的
+     * droppedAnswer / 诊断截断计数仍然准确。
+     */
+    const countNonEmptyLines = (text) =>
+      String(text || '')
+        .split('\n')
+        .filter((line) => line.trim()).length;
+    const filteringSummary = () => {
+      const merged = mergeFilterStats([displayFilters?.out?.stats?.(), displayFilters?.err?.stats?.()]);
+      const raw = rawOutCapture.value;
+      const stderr = rawErrCapture.value;
+      const lineGap = Math.max(
+        0,
+        countNonEmptyLines(raw) + countNonEmptyLines(stderr) - countNonEmptyLines(output),
+      );
+      return {
+        filteredLines: Math.max(lineGap, merged.droppedLines || 0),
+        filteredChars: Math.max(raw.length + stderr.length - output.length, merged.droppedChars || 0),
+        droppedAnswer: merged.droppedAnswer === true,
+        dropReason: merged.dropReason || '',
+        diagnosticsTruncated: merged.diagnosticsTruncated || 0,
+      };
+    };
+
+    /**
      * 唯一出口。除了 state 再给一个结构化的 reason：调用方不该靠 error
      * 文案去分辨「超时」和「退出码非零」——那是给人看的字符串，措辞随时会改。
      */
@@ -1071,6 +1132,13 @@ export function executeHarness({
         // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
         // 编排层据此收集知识条目与引用，不改变用户看到的正文。
         knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
+        // P0-1 / P0-2：脱敏后、展示过滤前的原文与 stderr；由编排层写进独立 sidecar，
+        // 不进运行记录与公开快照。
+        raw: rawOutCapture.value,
+        stderr: rawErrCapture.value,
+        rawTruncated: rawOutCapture.truncated || outputLimitKind !== '',
+        stderrTruncated: rawErrCapture.truncated,
+        filtering: filteringSummary(),
         // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
         thinking: thinking.slice(0, MAX_OUTPUT_CHARS),
         error: error || '',
@@ -1339,7 +1407,10 @@ export function executeHarness({
       if (ansiStrippers) decoded = ansiStrippers[streamName].push(decoded);
       const safe = redactors[streamName].push(decoded);
       if (!safe) return;
-      if (streamName === 'err') stderrTail = `${stderrTail}${safe}`.slice(-600);
+      if (streamName === 'err') {
+        rawErrCapture.push(safe);
+        stderrTail = `${stderrTail}${safe}`.slice(-600);
+      }
       // 失败分类用的 stderr 副本：脱敏后、展示过滤前，诊断不会被隐藏规则吃掉。
       if (streamName === 'err' && !structured && typeof onStderr === 'function') onStderr(safe);
       lastDataAt = Date.now();
@@ -1467,20 +1538,14 @@ export function executeHarness({
       if (!output.trim()) {
         // 空输出的原因不止一种，别一律往 stdin 上推。指令走 argv 的 CLI 根本
         // 不经过 stdin，提示它「不支持 stdin」只会把排查引到错误的方向。
-        const hasRawStderr = Boolean(stderrTail.trim());
-        const base = hasRawStderr
-          ? '没有输出。进程只写了启动参数 / 工具输出等元数据，经展示过滤后没有可显示的正文；完整会话记录里保留了原始 stderr。'
-          : invocation.stdioPrompt
-            ? '没有输出。指令是从 stdin 送进去的，这个 Harness 可能不读 stdin。'
-            : '没有输出。进程正常退出但一个字都没写：可能是模型侧拒答，或者 CLI 中途结束了这一轮。';
-        // 只想了没答（或思考流解析后正文为空）要单独说清，否则界面上只看到
-        // 「没有输出」，会以为模型根本没工作。
-        finish(
-          STATES.FAILED,
-          code,
-          thinking.trim() ? `只产出了 ${thinking.length} 字思考过程，没有正文输出。${base}` : base,
-          'empty_output',
-        );
+        // P0-1 / P0-1a / P0-2：判定抽到 emptyOutputOutcome，close 回调保持低复杂度。
+        const outcome = emptyOutputOutcome({
+          filtering: filteringSummary(),
+          rawHasContent: Boolean(rawOutCapture.value.trim() || rawErrCapture.value.trim()),
+          thinkingLength: thinking.trim().length > 0 ? thinking.length : 0,
+          stdioPrompt: invocation?.stdioPrompt === true,
+        });
+        finish(STATES.FAILED, code, outcome.error, outcome.reason);
         return;
       }
       finish(STATES.COMPLETED, code, '', 'ok');

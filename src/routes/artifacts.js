@@ -12,10 +12,11 @@ import { HttpError, SECURITY_HEADERS } from '../security.js';
 import { sendJson } from '../http/response.js';
 import { asHttpError } from '../http/errors.js';
 import { readMaterialText, resolveMaterialFile } from '../materials.js';
-import { MAX_STEP_OUTPUT } from '../store/constants.js';
+import { MAX_STEP_OUTPUT, MAX_STEP_RAW, MAX_STEP_STDERR } from '../store/constants.js';
 import { readSanitizedRun, sanitizeMaterials } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
+import { readStepRawFrom } from '../raw-store.js';
 
 /**
  * 把文件流式写回响应，并把文件流与响应的生命周期绑在一起。
@@ -46,6 +47,73 @@ function streamFileToResponse(res, file) {
   stream.pipe(res);
 }
 
+/**
+ * P0-1：单步原始输出（脱敏后、展示过滤前）与脱敏 stderr 的读取 / 下载。
+ * 只认运行记录里存在的步骤；路径与大小都有严格边界，missing/超限/损坏一律 fail-closed。
+ */
+function handleStepRaw(req, res, core, url, runId, stepId) {
+  const run = readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const step =
+    (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId) ||
+    (run.synthesis?.id === stepId ? run.synthesis : null);
+  if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
+  const record = readStepRawFrom(core.store, runId, stepId);
+  if (!record?.ok) {
+    if (record?.reason === 'too_large') {
+      throw new HttpError(413, '这一步的原始输出文件超过大小上限，已拒绝读取', 'raw_too_large');
+    }
+    throw new HttpError(
+      404,
+      '这一步没有保存过滤前的原始输出（旧版本记录不保存它；若运行早于展示过滤，当前显示的内容本身就是原文）',
+      'raw_not_saved',
+    );
+  }
+  const data = record.data;
+  const download = url.searchParams.get('download');
+  if (download === '1' || download === 'true') {
+    const kind = String(url.searchParams.get('kind') || 'raw').toLowerCase();
+    if (!['raw', 'stderr', 'all'].includes(kind)) {
+      throw new HttpError(400, '下载类型只能是 raw、stderr 或 all', 'raw_kind_invalid');
+    }
+    const text =
+      kind === 'raw'
+        ? data.raw
+        : kind === 'stderr'
+          ? data.stderr
+          : `=== stdout (raw, pre-display-filter) ===\n${data.raw}\n\n=== stderr (raw) ===\n${data.stderr}`;
+    const body = redactBoundedText(String(text || ''), MAX_STEP_RAW + MAX_STEP_STDERR + 256);
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Content-Disposition': `attachment; filename="${stepId}-${kind}.txt"`,
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
+    return;
+  }
+  sendJson(res, 200, {
+    id: stepId,
+    available: true,
+    raw: data.raw,
+    stderr: data.stderr,
+    rawTruncated: data.rawTruncated,
+    stderrTruncated: data.stderrTruncated,
+    rawLength: data.raw.length,
+    stderrLength: data.stderr.length,
+    filtering: data.filtering,
+    savedAt: data.savedAt,
+    step: {
+      filteredLines: Number.isFinite(Number(step.filteredLines))
+        ? Math.max(0, Math.floor(Number(step.filteredLines)))
+        : 0,
+      droppedAnswer: step.droppedAnswer === true,
+      dropReason: typeof step.dropReason === 'string' ? step.dropReason.slice(0, 60) : '',
+    },
+  });
+}
+
 export function createArtifactRoutes({ core }) {
   return async function handleArtifacts(req, res, { url, pathname, method }) {
     if (pathname === '/api/artifacts' && method === 'GET') {
@@ -63,6 +131,15 @@ export function createArtifactRoutes({ core }) {
 
     // 输入材料的正文预览（A-408）：界面要能让用户看到「系统到底读出了什么」。
     // 一次只取一份、按次读：正文可能几十万字，塞进运行快照会把推送撑爆。
+    // P0-1：单步原始输出（脱敏后、展示过滤前）与脱敏 stderr。
+    const stepRawMatch = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steps\/([A-Za-z0-9_-]{1,40})\/raw$/.exec(
+      pathname,
+    );
+    if (stepRawMatch && method === 'GET') {
+      handleStepRaw(req, res, core, url, stepRawMatch[1], stepRawMatch[2]);
+      return true;
+    }
+
     // 单步全文（C03-3）：运行快照每步只带 6000 字，长输出要点一下拿全。
     const stepOutputMatch =
       /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);

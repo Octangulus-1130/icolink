@@ -8,7 +8,7 @@
 import { MAX_ROUNDS, clampInt, normalizeRounds, nowIso, redact } from '../util.js';
 import { redactBoundedText } from '../redact-value.js';
 import { OUTCOMES, STATES, isTerminal, normalizeState } from '../status.js';
-import { MAX_EVENTS, MAX_STEP_OUTPUT } from './constants.js';
+import { MAX_EVENTS, MAX_STEP_OUTPUT, STEP_RAW_META_KEYS } from './constants.js';
 import { sanitizeNoteParts } from '../note-parts.js';
 import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
@@ -1062,6 +1062,37 @@ export function sanitizeEnvPolicy(raw) {
   return out;
 }
 
+const rawMetaInt = (value) => {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.min(Math.floor(number), 1_000_000_000) : 0;
+};
+
+/**
+ * 展示过滤 / 原始输出留档的结构化标记（P0-1）。旧记录没有这些字段时
+ * 由调用方决定是否补默认值：读旧记录保持原形状，新写入才落全量字段。
+ */
+export function sanitizeStepRawMeta(raw = {}) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    filteredLines: rawMetaInt(source.filteredLines),
+    filteredChars: rawMetaInt(source.filteredChars),
+    droppedAnswer: source.droppedAnswer === true,
+    dropReason: typeof source.dropReason === 'string' ? redact(source.dropReason).slice(0, 60) : '',
+    diagnosticsTruncated: rawMetaInt(source.diagnosticsTruncated),
+    rawSaved: source.rawSaved === true,
+    rawTruncated: source.rawTruncated === true,
+    stderrSaved: source.stderrSaved === true,
+    stderrTruncated: source.stderrTruncated === true,
+  };
+}
+
+/** 旧记录里这组字段一个都没有时返回空对象，保持既有记录形状不变。 */
+export function stepRawMetaFields(raw = {}) {
+  if (!raw || typeof raw !== 'object') return {};
+  if (!STEP_RAW_META_KEYS.some((key) => raw[key] !== undefined)) return {};
+  return sanitizeStepRawMeta(raw);
+}
+
 function sanitizeStoredStep(step) {
   if (!step || typeof step !== 'object') return null;
   if (typeof step.id !== 'string') return null;
@@ -1113,5 +1144,7 @@ function sanitizeStoredStep(step) {
     sandbox: sanitizeSandbox(step.sandbox),
     // 资源上限（A-407）：同上。
     limits: sanitizeLimits(step.limits),
+    // P0-1：展示过滤标记与 raw 留档元数据。旧记录没有就不补字段。
+    ...stepRawMetaFields(step),
   };
 }

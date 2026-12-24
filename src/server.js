@@ -122,6 +122,8 @@ export const STATIC_FILES = new Map([
   ['/workflow-preview.js', ['workflow-preview.js', 'text/javascript; charset=utf-8']],
   // UI-04：错误诊断是独立模块。白名单漏一个，整个 app.js 都不会执行。
   ['/diagnostics.js', ['diagnostics.js', 'text/javascript; charset=utf-8']],
+  // P0-1：原始输出安全查看器（本地按需读取、纯文本渲染）。
+  ['/raw-output.js', ['raw-output.js', 'text/javascript; charset=utf-8']],
   // UI-01：未保存三选一被视图与编辑器共用，同样要登记。
   ['/unsaved.js', ['unsaved.js', 'text/javascript; charset=utf-8']],
   // UI-01：危险操作确认也共用同一个 dialog。

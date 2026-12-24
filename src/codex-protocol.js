@@ -12,6 +12,13 @@ export const CODEX_DIAG =
   /^\s*(?:(?:error|errors|warn|warning|fatal|panic|critical|exception|traceback)\b[:\s]|\[(?:error|warn|warning|fatal)\b[^\]]*\]|(?:failed|failure)\b[:\s]|failed to\b|(?:http\s*)?[45]\d\d\b|(?:unauthorized|forbidden|rate limit|too many requests|permission denied|quota exceeded|not logged in|invalid api key|no api key|authentication required|please use \/login|missing_credential|api key not set|has no endpoint url configured|no endpoint url|model not configured|invalid model|econnrefused|econnreset|etimedout|enotfound|eai_again|socket hang up|connection refused|refused to connect|command exited with code|unhandled rejection|segmentation fault|context deadline exceeded)\b)/i;
 const TIMESTAMP_DIAG =
   /^\s*\[?\d{4}[-/]\d{1,2}[-/]\d{1,2}[T ]\d{1,2}:\d{2}(?::\d{2})?\]?.*\b(?:error|errors|warn|warning|failed|failure|exception|timeout|refused|denied)\b/i;
+
+// P0-2a：Go / Rust 的运行时诊断首行（行首锚定，长度有界，避免长行回溯）。
+const RUNTIME_DIAG = [
+  /^\s*goroutine\s+\d+\s+\[[^\]\n]{0,80}\]:/i,
+  /^\s*thread\s+[^\n]{1,160}\bpanicked\b/i,
+  /^\s*stack backtrace:\s*$/i,
+];
 export const CODEX_STATUS = /^(?:succeeded|failed) in\s+\S+:$/;
 export const CODEX_CAPTURE_LIMIT = 2 * 1024 * 1024;
 
@@ -55,7 +62,9 @@ export function isHookFailure(trim) {
 export function isDiagnosticLine(line) {
   const trim = String(line ?? '').trim();
   if (!trim) return false;
-  return CODEX_DIAG.test(trim) || TIMESTAMP_DIAG.test(trim);
+  return (
+    CODEX_DIAG.test(trim) || TIMESTAMP_DIAG.test(trim) || RUNTIME_DIAG.some((pattern) => pattern.test(trim))
+  );
 }
 
 /** stdout 是否有真正的回答正文（排除诊断行与紧随其后的缩进续行）。 */

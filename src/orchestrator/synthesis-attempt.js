@@ -17,6 +17,7 @@ import { isAbortError } from './concurrency.js';
 import { classifyFailure } from '../task-graph/errors.js';
 import { fitPromptForArgv, stepTimeoutMs, synthPrompt } from './prompts.js';
 import { nowIso } from '../util.js';
+import { persistStepRaw } from '../raw-store.js';
 
 /**
  * @param {object} deps
@@ -163,6 +164,8 @@ export function createSynthesisAttempt(deps) {
           ? null
           : classifyFailure({
               error: result.error,
+              reason: result.reason,
+              stderr: result.stderr || '',
               output: result.output,
               status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
             });
@@ -178,6 +181,7 @@ export function createSynthesisAttempt(deps) {
         return stopStopped();
       }
       board?.markStatus(runId, synthesis.id, boardStatusOf(result.state, result.reason));
+      const rawMeta = persistStepRaw(store, runId, synthesis.id, result);
       store.updateSynthesis(runId, {
         state: result.state,
         exitCode: result.exitCode,
@@ -192,6 +196,7 @@ export function createSynthesisAttempt(deps) {
         // 资源限制同样要落进记录：否则「汇总有没有被限住」只能靠读代码回答。
         limits: result.limits || null,
         failure: synthesisFailure,
+        ...rawMeta,
         endedAt: nowIso(),
       });
       if (resolved) {

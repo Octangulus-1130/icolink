@@ -8,3 +8,25 @@ export const MAX_EVENTS = 200;
  * 对齐，总量仍由 MAX_STORE_BYTES 与保留策略约束。
  */
 export const MAX_STEP_OUTPUT = 2_000_000;
+
+/**
+ * 脱敏后、展示过滤前原文（raw）与 stderr 的落盘上限。
+ *
+ * 原始输出单独写在 `runs/raw/<runId>/<stepId>.json`，不进入运行记录与公开快照；
+ * 两个字段各自有界，整个 sidecar 再有读取硬上限，避免旧文件或损坏文件把内存打满。
+ */
+export const MAX_STEP_RAW = 500_000;
+export const MAX_STEP_STDERR = 200_000;
+export const MAX_RAW_SIDECAR_BYTES = 4 * 1024 * 1024;
+
+export const STEP_RAW_META_KEYS = Object.freeze([
+  'filteredLines',
+  'filteredChars',
+  'droppedAnswer',
+  'dropReason',
+  'diagnosticsTruncated',
+  'rawSaved',
+  'rawTruncated',
+  'stderrSaved',
+  'stderrTruncated',
+]);

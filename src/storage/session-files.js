@@ -22,6 +22,7 @@ import {
   writeFileSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -31,6 +32,7 @@ import {
   statSync,
 } from 'node:fs';
 import path from 'node:path';
+import { MAX_RAW_SIDECAR_BYTES } from '../store/constants.js';
 
 /** 索引格式版本。 */
 export const INDEX_SCHEMA = 2;
@@ -38,6 +40,7 @@ export const INDEX_SCHEMA = 2;
 /** 运行 id 直接当文件名用，所以必须先过这一关——不接受 `../` 这类东西。 */
 const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 const RUN_FILE_RE = /^(run_[A-Za-z0-9_-]{4,40})\.json$/;
+const STEP_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 function ensureDir(dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -107,6 +110,55 @@ export class SessionFiles {
   runPath(runId) {
     if (!RUN_ID_RE.test(String(runId || ''))) throw new Error('非法的运行 id');
     return path.join(this.runsDir, `${runId}.json`);
+  }
+
+  /**
+   * 原始输出 sidecar 路径（P0-1）：`runs/raw/<runId>/<stepId>.json`。
+   * 运行与步骤 id 都过严格白名单，绝不拼接 `..` 或分隔符。
+   */
+  rawPath(runId, stepId) {
+    if (!RUN_ID_RE.test(String(runId || ''))) throw new Error('非法的运行 id');
+    if (!STEP_ID_RE.test(String(stepId || ''))) throw new Error('非法的步骤 id');
+    return path.join(this.runsDir, 'raw', runId, `${stepId}.json`);
+  }
+
+  saveRaw(runId, stepId, record) {
+    try {
+      writeJsonDurable(this.rawPath(runId, stepId), record);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 有界读取：拒绝目录 / 符号链接与超限文件，坏 JSON 当作损坏处理。 */
+  readRaw(runId, stepId) {
+    let file = '';
+    try {
+      file = this.rawPath(runId, stepId);
+    } catch {
+      return { ok: false, reason: 'invalid' };
+    }
+    let stats;
+    try {
+      stats = lstatSync(file);
+    } catch {
+      return { ok: false, reason: 'missing' };
+    }
+    if (!stats.isFile()) return { ok: false, reason: 'missing' };
+    if (stats.size > MAX_RAW_SIDECAR_BYTES) return { ok: false, reason: 'too_large' };
+    const data = readJson(file);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, reason: 'corrupt' };
+    return { ok: true, data };
+  }
+
+  removeRaw(runId) {
+    try {
+      if (!RUN_ID_RE.test(String(runId || ''))) return;
+      rmSync(path.join(this.runsDir, 'raw', runId), { recursive: true, force: true });
+    } catch {
+      /* 附属文件删除失败不推翻主记录处理 */
+    }
   }
 
   /**
@@ -275,7 +327,9 @@ export class SessionFiles {
 
   removeRun(runId) {
     try {
-      rmSync(this.runPath(runId), { force: true });
+      const runFile = this.runPath(runId);
+      rmSync(runFile, { force: true });
+      this.removeRaw(runId);
       return true;
     } catch {
       return false;
@@ -392,6 +446,7 @@ export class SessionFiles {
         removeFile(this.runPath(entry.id));
         // 只有真的删掉了才减：rmSync 对不存在的文件也返回成功，
         // 无条件减会让循环提前停下，看似裁过、其实没裁。
+        this.removeRaw(entry.id);
         count -= 1;
         formalTotal -= entry.size;
         removed.push(entry.id);
@@ -409,6 +464,7 @@ export class SessionFiles {
       if (trialCount <= this.maxRuns && totalRemaining <= this.maxBytes) break;
       try {
         removeFile(this.runPath(entry.id));
+        this.removeRaw(entry.id);
         trialCount -= 1;
         trialTotal -= entry.size;
         totalRemaining -= entry.size;

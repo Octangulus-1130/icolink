@@ -27,6 +27,7 @@
  */
 
 import { createAnsiStripper } from './ansi-stripper.js';
+import { createFilterStats, recordCodexDrop } from './output-filter-report.js';
 import {
   CODEX_CAPTURE_LIMIT,
   CODEX_STATUS,
@@ -40,7 +41,7 @@ import {
   isTokensUsedLine,
 } from './codex-protocol.js';
 // prettier-ignore
-import { AIDER_BANNER, CODEX_BANNER, MAX_DIAG_FRAMES, MAX_HOLD, MAX_META_CHARS, MAX_META_LINES, OTHER_BANNER, READING_LINE, SEPARATOR, addCodexDiag, classifySuspendedDiag, decideEchoHold, fenceCloseEffect, fenceOf, handleTentativeLine, handleTentativeTail, isBodyFenceClose, isFenceTailEvidence, isFooterLine, isHeaderMeta, isHoldCandidate, isHookDropLine, isMetaLine, isOpenCodeHeader, isStopOrSessionFailure, isTailHook, recoverFenceCodexBody, releaseCodexText } from './output-filter-rules.js';
+import { AIDER_BANNER, CODEX_BANNER, MAX_DIAG_FRAMES, MAX_HOLD, MAX_META_CHARS, MAX_META_LINES, OTHER_BANNER, READING_LINE, SEPARATOR, addCodexDiag, classifySuspendedDiag, decideEchoHold, fenceCloseEffect, fenceOf, handleTentativeLine, handleTentativeTail, isBodyFenceClose, isFenceTailEvidence, isFooterLine, isHeaderMeta, isHoldCandidate, isHookDropLine, isMetaLine, isOpenCodeHeader, isStopOrSessionFailure, isTailHook, mergeRetainedDiag, recoverFenceCodexBody, releaseCodexText } from './output-filter-rules.js';
 
 class OutputFilter {
   #channel;
@@ -99,6 +100,7 @@ class OutputFilter {
   #sawAnyHook = false;
   #pendingCodexCheck = false;
   #shared;
+  #stats;
 
   constructor({ prompt = '', ansiStripped = false, channel = 'out', shared = null } = {}) {
     this.#channel = channel === 'err' ? 'err' : 'out';
@@ -108,6 +110,7 @@ class OutputFilter {
     this.#promptLines = normalized ? normalized.split('\n') : [];
     this.#ansi = ansiStripped ? null : createAnsiStripper();
     this.#shared = shared && typeof shared === 'object' ? shared : null;
+    this.#stats = createFilterStats();
   }
 
   // prettier-ignore
@@ -179,10 +182,9 @@ class OutputFilter {
 
   /** 暂定的回答体其实是工具输出：丢掉正文，但保留里面已经识别的诊断。 */
   #discardTentative() {
-    for (const line of this.#codexDiagLines) {
-      if (this.#codexRetainedDiag.length >= 50) break;
-      if (!this.#codexRetainedDiag.includes(line)) this.#codexRetainedDiag.push(line);
-    }
+    // prettier-ignore
+    if (this.#codexBodyChars > 0) this.#stats.dropAnswer('codex_tentative_discarded', this.#codexBodyChars, this.#codexBody.length);
+    mergeRetainedDiag(this.#codexDiagLines, this.#codexRetainedDiag, this.#stats);
     this.#codexDiagLines = [];
     this.#codexBody = [];
     this.#codexBodyChars = 0;
@@ -191,9 +193,8 @@ class OutputFilter {
     this.#codexTool = 'output';
   }
 
-  #noteCodexDiag(line) {
-    addCodexDiag(this.#codexDiagLines, line);
-  }
+  // prettier-ignore
+  #noteCodexDiag(line) { if (addCodexDiag(this.#codexDiagLines, line) === 'full') this.#stats.noteDiagTruncated(1); }
 
   // prettier-ignore
   #captureCodexBody(line, eof) { if (this.#codexBodyChars >= CODEX_CAPTURE_LIMIT || (!this.#codexBody.length && !line.trim())) return; this.#codexBody.push(line); this.#codexBodyChars += line.length + 1; this.#codexBodyEof = Boolean(eof); }
@@ -235,7 +236,7 @@ class OutputFilter {
   }
 
   // prettier-ignore
-  #noteSuspendedDiag(line, trim) { const kind = classifySuspendedDiag(line, trim, this.#diagContinuation); if (kind === 'diag') { this.#noteCodexDiag(line); this.#diagContinuation = true; this.#diagFrames = 0; } else if (kind === 'cont' && this.#diagFrames < MAX_DIAG_FRAMES) { this.#noteCodexDiag(line); this.#diagFrames += 1; } else { this.#diagContinuation = false; this.#diagFrames = 0; } }
+  #noteSuspendedDiag(line, trim) { const kind = classifySuspendedDiag(line, trim, this.#diagContinuation); if (kind === 'diag') { this.#noteCodexDiag(line); this.#diagContinuation = true; this.#diagFrames = 0; } else if (kind === 'cont' && this.#diagFrames < MAX_DIAG_FRAMES) { this.#noteCodexDiag(line); this.#diagFrames += 1; } else if (kind === 'cont') { this.#stats.noteDiagTruncated(1); } else { this.#diagContinuation = false; this.#diagFrames = 0; } }
 
   /** 暂定回答遇到 Stop 后的收尾行（规则在 output-filter-rules.js，这里只注入状态操作）。 */
   #handleTentativeTail(line, eof, trim) {
@@ -863,6 +864,8 @@ class OutputFilter {
     }
     this.#codexDiagLines = [];
     this.#codexRetainedDiag = [];
+    // prettier-ignore
+    recordCodexDrop(this.#stats, { dropped: drop, channel: this.#channel, shared, trimmedBody, trimmedOut, fenceOutcome, sawBodyFence: this.#sawBodyFence, markerTrusted: this.#codexMarkerTrusted, bodyChars: body.length, bodyLines: body.split('\n').length });
     if (drop) body = '';
     const diag = lines.length ? `${lines.join('\n')}\n` : '';
     if (diag) pieces.push(diag);
@@ -897,6 +900,9 @@ class OutputFilter {
     }
     return pieces.join('');
   }
+
+  // prettier-ignore
+  stats() { return this.#stats.snapshot(); }
 }
 
 /** 创建一个流式展示过滤器；每次 Harness 调用每个流各用一个实例。 */

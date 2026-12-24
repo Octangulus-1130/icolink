@@ -16,6 +16,7 @@ const TITLE = {
   network: '网络故障',
   crash: '执行进程异常退出',
   empty_output: '没有产出',
+  not_ready: '这个 Harness 还没就绪',
   missing_command: '找不到执行命令',
   permission: '权限不足',
   auth: '登录或密钥失效',
@@ -23,6 +24,7 @@ const TITLE = {
   context: '上下文超长',
   model: '模型不可用',
   bad_argument: '参数不被接受',
+  output_filtered: '输出被安全过滤丢弃',
   cancelled: '已取消',
   sandbox: '沙箱不可用',
   workspace: '工作目录不在允许范围',
@@ -37,6 +39,10 @@ const HELP = {
   workspace: '检查项目的工作区根，确认目标目录在允许范围内。',
   sandbox: '本机没有可用的沙箱机制：改用「优先」、安装 bwrap，或换一台支持隔离的机器。',
   billing: '充值或更换可用的密钥 / 模型。',
+  not_ready: '这个 Harness 还没就绪：检查登录、凭据与模型配置，可先在 Harness 详情里运行能力自检。',
+  output_filtered:
+    '脱敏后的原始输出可在步骤卡片的「查看原始输出」中核对（没有保存时会给出提示）；当前保持 fail-closed 安全取舍，未放宽过滤，可调整提示词或换执行者后重试。',
+  empty_output: '模型或 CLI 没有写出正文：检查下面的 stderr 与模型配置，或重试一次。',
 };
 
 /** 旧记录没有 kind：按文本兜底，顺序从「更具体」到「更泛」。 */
@@ -47,6 +53,12 @@ function classifyByText(text) {
   if (/不在.*(工作区|范围)|工作目录.*(权限|范围)|cwd_forbidden|authoriz/.test(value)) return 'workspace';
   if (/enoe?nt|找不到命令|不是内部或外部命令|command not found/.test(value)) return 'missing_command';
   if (/eacces|eperm|permission denied|权限不足|拒绝访问/.test(value)) return 'permission';
+  if (/被展示过滤|被安全过滤丢弃|展示过滤后没有可显示的正文|output_filtered|output filtered/.test(value)) {
+    return 'output_filtered';
+  }
+  if (/not_ready|还没就绪|未就绪|has no endpoint url|no endpoint url|model not configured/.test(value)) {
+    return 'not_ready';
+  }
   if (/401|403|unauthorized|invalid token|登录.*(过期|失效)/.test(value)) return 'auth';
   if (/超时|timeout|timed out/.test(value)) return 'timeout';
   if (/余额|额度不足|insufficient|402/.test(value)) return 'billing';

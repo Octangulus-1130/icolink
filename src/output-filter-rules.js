@@ -296,19 +296,37 @@ export function trimFenceAnswerPrefix(lines, codexIndex) {
 
 /** 记录一条诊断（去重、最多 50 条；保留行首缩进、去掉行尾空白）。 */
 export function addCodexDiag(list, line) {
-  if (list.length >= 50) return;
+  if (list.length >= 50) return 'full';
   const value = String(line ?? '').trimEnd();
   const norm = value.trim();
-  if (!norm || list.some((item) => item.trim() === norm)) return;
+  if (!norm) return 'skip';
+  if (list.some((item) => item.trim() === norm)) return 'skip';
   list.push(value);
+  return 'added';
+}
+
+/** 丢弃暂定回答时，把其中已识别的诊断转存到保留列表（最多 50 条），超出计为截断。 */
+export function mergeRetainedDiag(from, to, stats) {
+  for (const line of from) {
+    if (addCodexDiag(to, line) === 'full') stats?.noteDiagTruncated?.(1);
+  }
+}
+
+/** P0-2a：栈帧式续行（JS/Python 常见形态 + Go goroutine/func/file:line + Rust backtrace）。 */
+export function isStackContinuationLine(line) {
+  if (/^(?:\s+at\s|\s+File\s+"|Caused by:|\s*Traceback\b|\s+\.\.\. \d+ more\b)/.test(line)) return true;
+  if (/^\t[^\n]{1,300}:\d+(?::\d+)?(?:\s+\+0x[0-9a-fA-F]+)?\s*$/.test(line)) return true;
+  if (/^(?:created by\s+)?[\w./$*<>-]{1,200}\([^()\n]{0,400}\)(?:\s+in\s+goroutine\s+\d+)?\s*$/.test(line)) {
+    return true;
+  }
+  if (/^\s*\d{1,4}:\s+\S[^\n]{0,400}$/.test(line)) return true;
+  return false;
 }
 
 /** 暂定回答体里诊断行的分类：diag 新诊断 / cont 栈帧式续行 / '' 非诊断。 */
 export function classifySuspendedDiag(line, trim, continuation) {
   if (isDiagnosticLine(line) || (isHookLine(trim) && isHookFailure(trim))) return 'diag';
-  if (continuation && /^(?:\s+at\s|\s+File\s+"|Caused by:|\s*Traceback\b|\s+\.\.\. \d+ more\b)/.test(line)) {
-    return 'cont';
-  }
+  if (continuation && isStackContinuationLine(line)) return 'cont';
   return '';
 }
 

@@ -8,6 +8,7 @@
 import { classifyFailure } from '../task-graph/errors.js';
 import { STATES, boardStatusOf } from '../status.js';
 import { nowIso } from '../util.js';
+import { persistStepRaw } from '../raw-store.js';
 
 /**
  * @param {object} deps
@@ -66,12 +67,16 @@ export function finishStep({
     result.state === STATES.FAILED || result.state === STATES.TIMED_OUT
       ? classifyFailure({
           error: result.error,
+          reason: result.reason,
           // CLI 的报错在 stderr 里，不在 error 里（后者只有「进程退出码 N」）。
           stderr: stderrText || result.stderr,
           output: result.output,
           status: result.state === STATES.TIMED_OUT ? 'timeout' : '',
         })
       : null;
+  // P0-1 / P0-2：先写独立原始输出 sidecar，再把结构化标记与原 stderr 留档元数据
+  // 写进 step 记录（原始正文不进运行记录与公开快照）。
+  const rawMeta = persistStepRaw(store, runId, step.id, result);
   store.updateStep(runId, step.id, {
     state: result.state,
     exitCode: result.exitCode,
@@ -86,9 +91,18 @@ export function finishStep({
     sandbox: result.sandbox || null,
     // A-407：这一步的资源上限（内存 / 进程数 / CPU）。
     limits: result.limits || null,
+    ...rawMeta,
     endedAt: nowIso(),
   });
   // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被
-  // 判成两种结论（界面说鉴权、执行器说未知）。
-  return { ...step, ...result, stderr: stderrText || result.stderr || '' };
+  // 判成两种结论（界面说鉴权、执行器说未知）。原始输出正文（raw / filtering）只走
+  // sidecar，不随返回值扩散给后续 spreads。
+  const {
+    raw: _raw,
+    filtering: _filtering,
+    rawTruncated: _rawTruncated,
+    stderrTruncated: _stderrTruncated,
+    ...safeResult
+  } = result;
+  return { ...step, ...safeResult, stderr: stderrText || result.stderr || '' };
 }

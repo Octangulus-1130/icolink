@@ -8441,3 +8441,82 @@ div.evidence-row {
 .mcp-workflow-help p {
   margin: 0 0 4px;
 }
+
+/* P0-1 / P0-2：展示过滤标记与原始输出安全查看器 */
+.ch-filter-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--surface-2);
+  color: var(--content-2);
+  font: 500 var(--text-xs) / 1.4 var(--font-ui);
+}
+.ch-filter-note.is-dropped {
+  color: var(--danger, #c0392b);
+}
+.ch-filter-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.raw-dialog {
+  width: min(860px, 94vw);
+  max-width: 94vw;
+}
+.raw-body {
+  display: grid;
+  gap: var(--space-2);
+}
+.raw-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warning, #b7791f);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--content-2);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+.raw-meta {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.raw-empty {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--separator);
+  border-radius: var(--radius-sm);
+}
+.raw-section {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.raw-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.raw-pre {
+  margin: 0;
+  max-height: 36vh;
+  overflow: auto;
+  padding: 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--content);
+  font: 12px/1.5 var(--font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.raw-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}

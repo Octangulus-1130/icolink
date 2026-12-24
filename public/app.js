@@ -66,6 +66,7 @@ const errText = (error) => t(error?.message || error || '');
 const stepText = (state, reason) => {
   // 「失败」和「一个字都没吐」是两种排查方向，状态字段相同，原因不同。
   if (state === 'FAILED' && reason === 'empty_output') return t('无输出');
+  if (state === 'FAILED' && reason === 'output_filtered') return t('已过滤');
   return t(STEP_TEXT[state] || state);
 };
 const roleText = (role) => t(ROLE_TEXT[role] || role);

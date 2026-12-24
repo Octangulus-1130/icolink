@@ -585,6 +585,7 @@ export const EVENT_REASON_TEXT = Object.freeze({
   output_limit_chars: '输出超过字数上限',
   crashed: '进程被信号终止',
   not_ready: 'Harness 未就绪',
+  output_filtered: '输出被过滤丢弃',
   empty_output: '没有输出',
   exit_code: '进程非零退出',
   prompt_too_long: '指令过长',

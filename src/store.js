@@ -7,8 +7,9 @@ import { summarizeTitle } from './title.js';
 import { RUN_SCHEMA, buildArtifactIndex, relationProblems, toIndexEntry } from './storage/records.js';
 import { SessionFiles } from './storage/session-files.js';
 import { OUTCOMES, STATES, canTransition, isActive, isTerminal, normalizeState } from './status.js';
-import { MAX_EVENTS, MAX_STEP_OUTPUT } from './store/constants.js';
+import { MAX_EVENTS, MAX_STEP_OUTPUT, STEP_RAW_META_KEYS } from './store/constants.js';
 import { publicEvent, publicRun } from './store/public-shape.js';
+import { sanitizeRawRecord } from './raw-store.js';
 import {
   collectFailures,
   safeTimeout,
@@ -29,6 +30,7 @@ import {
   sanitizeEnvPolicy,
   sanitizeContextStats,
   sanitizeFailure,
+  sanitizeStepRawMeta,
   sanitizeSandbox,
   sanitizeLimits,
   sanitizeUserDecision,
@@ -849,6 +851,41 @@ export class Store {
     return this.storage.runPath(runId);
   }
 
+  /** 某一步原始输出 sidecar 的路径（P0-1；仅供诊断与测试）。 */
+  rawPath(runId, stepId) {
+    return this.storage.rawPath(runId, stepId);
+  }
+
+  /**
+   * 保存某一步脱敏后的原始输出与 stderr（独立 sidecar，不进入公开快照/导出）。
+   * 参数非法或写入失败返回 false；调用方据此把 rawSaved 标成 false。
+   */
+  saveStepRaw(runId, stepId, payload) {
+    try {
+      if (!this.runs.has(runId) && !this.#readSanitizedDisk(runId)) return false;
+      const record = sanitizeRawRecord(payload);
+      if (!record) return false;
+      return this.storage.saveRaw(runId, stepId, record) === true;
+    } catch (error) {
+      this.lastPersistError = `原始输出留档失败：${runId} · ${error?.message || error}`;
+      return false;
+    }
+  }
+
+  /** 有界读取一步的原始输出 sidecar；不存在/超限/损坏都返回结构化失败。 */
+  readStepRaw(runId, stepId) {
+    let result;
+    try {
+      result = this.storage.readRaw(runId, stepId);
+    } catch {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (!result?.ok) return result || { ok: false, reason: 'missing' };
+    const data = sanitizeRawRecord(result.data, { savedAt: '' });
+    if (!data) return { ok: false, reason: 'corrupt' };
+    return { ok: true, data };
+  }
+
   /** 外键自检：给 doctor 与测试用，不阻断任何流程。 */
   relationIssues(runId) {
     const run = this.runs.get(runId);
@@ -1300,6 +1337,10 @@ export class Store {
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
       else step[key] = patch[key];
     }
+    const rawMeta = sanitizeStepRawMeta(patch);
+    for (const key of STEP_RAW_META_KEYS) {
+      if (patch[key] !== undefined) step[key] = rawMeta[key];
+    }
     // 一次性写入的 output（非流式结果）以前另有一个 40 万字符的上限：
     // 同样是「输出上限」，却和流式路径（2 MB）不一致，用户看到的是
     // 「同一次运行里有的步骤保得住、有的保不住」。统一到 MAX_STEP_OUTPUT，
@@ -1478,6 +1519,10 @@ export class Store {
       'thinking',
     ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
+    }
+    const rawMeta = sanitizeStepRawMeta(patch);
+    for (const key of STEP_RAW_META_KEYS) {
+      if (patch[key] !== undefined) run.synthesis[key] = rawMeta[key];
     }
     this.#emit(runId, { t: 'run', run: publicRun(run) });
     this.#schedulePersist(runId);

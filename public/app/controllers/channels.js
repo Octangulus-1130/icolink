@@ -7,9 +7,11 @@
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { renderMarkdown, stripKnowledgeBlocks } from '../../markdown.js';
+import { createRawOutputViewer } from '../../raw-output.js';
 
 let ui;
 let state;
+let rawViewer = null;
 let MAX_RENDER;
 let TERMINAL;
 let ROLE_TEXT;
@@ -35,6 +37,9 @@ function icon(...args) {
 function downloadStepOutput(...args) {
   return deps.downloadStepOutput(...args);
 }
+function openRawOutput(...args) {
+  return rawViewer?.open(...args);
+}
 function copyText(...args) {
   return deps.copyText(...args);
 }
@@ -57,6 +62,7 @@ let threadSig = '';
 export function createChannelsController(ctx) {
   Object.assign(deps, ctx);
   ({ ui, state, MAX_RENDER, TERMINAL, ROLE_TEXT, STEP_TEXT } = ctx);
+  rawViewer = createRawOutputViewer(ctx.rawViewerDeps || {});
   return {
     appendChunk,
     replaceChannelText,
@@ -106,6 +112,15 @@ function createChannel(step) {
 
   head.append(tile, box, status);
 
+  // P0-1：展示过滤 / 安全丢弃的显式标记；有内容被过滤时明示，并可一键查看原始输出。
+  const filterNote = elem('div', 'ch-filter-note');
+  filterNote.hidden = true;
+  const filterText = elem('span', 'ch-filter-text', '');
+  const filterOpen = elem('button', 'mini ch-filter-open', t('查看原始输出'));
+  filterOpen.type = 'button';
+  filterOpen.addEventListener('click', () => openRawOutput(state.run?.id, currentStepOf(step)));
+  filterNote.append(filterText, filterOpen);
+
   const body = elem('div', 'ch-body');
   // 跟随输出直到用户主动上翻。程序写 scrollTop 触发的 scroll 事件 isTrusted 为 false，
   // 所以这里能干净地区分「用户滚动」和「我们自己滚动」。
@@ -138,6 +153,10 @@ function createChannel(step) {
 
   const foot = elem('footer', 'ch-foot');
   const duration = elem('span', null, '—');
+  const rawBtn = elem('button', 'mini', t('查看原始输出'));
+  rawBtn.type = 'button';
+  rawBtn.disabled = true;
+  rawBtn.addEventListener('click', () => openRawOutput(state.run?.id, currentStepOf(step)));
   const download = elem('button', 'mini', t('下载全文'));
   download.type = 'button';
   download.disabled = true;
@@ -150,9 +169,9 @@ function createChannel(step) {
     const raw = current?.text || '';
     copyText(stripKnowledgeBlocks(raw), copy);
   });
-  foot.append(duration, elem('span', 'spacer'), download, copy);
+  foot.append(duration, elem('span', 'spacer'), rawBtn, download, copy);
 
-  root.append(head, body, foot);
+  root.append(head, filterNote, body, foot);
 
   return {
     root,
@@ -165,8 +184,11 @@ function createChannel(step) {
     thinkLabel,
     thinkPre,
     duration,
+    rawBtn,
     download,
     copy,
+    filterNote,
+    filterText,
     body,
     follow,
     raf: 0,
@@ -209,14 +231,41 @@ function channelDurationText(step, key) {
   return '—';
 }
 
+function currentStepOf(step) {
+  const live = state.run?.steps?.find?.((item) => item.id === step.id);
+  if (live) return live;
+  if (state.run?.synthesis?.id === step.id) return state.run.synthesis;
+  return step;
+}
+
 function channelPlaceholderText(step, key) {
   if (key === 'PENDING' || key === 'QUEUED') return t('等待启动…');
   if (key === 'RUNNING' || key === 'RETRYING') return t('正在思考…');
+  if (key === 'FAILED' && step.reason === 'output_filtered') return t('有输出，但被展示过滤丢弃了。');
   if (key === 'FAILED' && step.reason === 'empty_output') return t('这个 Harness 没有返回内容。');
   if (key === 'FAILED') return t('没有拿到输出。');
   if (key === 'TIMED_OUT') return t('超时后被终止，没有留下完整输出。');
   if (key === 'CANCELLED') return t('已停止。');
   return '';
+}
+
+function filterNoteText(step) {
+  const bits = [];
+  if (step.droppedAnswer === true) bits.push(t('回答内容被安全过滤丢弃'));
+  else if (Number(step.filteredLines) > 0) bits.push(t('已过滤 {n} 行展示内容', { n: step.filteredLines }));
+  else if (step.rawTruncated === true) bits.push(t('原始输出过长，只保留末尾部分'));
+  if (Number(step.diagnosticsTruncated) > 0) {
+    bits.push(t('诊断被截断 {n} 行', { n: step.diagnosticsTruncated }));
+  }
+  if (step.droppedAnswer === true && step.dropReason) bits.push(`(${step.dropReason})`);
+  return bits.join(' · ');
+}
+
+function syncFilterNote(channel, step) {
+  const text = filterNoteText(step);
+  channel.filterNote.hidden = !text;
+  channel.filterText.textContent = text;
+  channel.filterNote.classList.toggle('is-dropped', step.droppedAnswer === true);
 }
 
 /** 折叠标题跟着阶段走：跑着显示「正在思考」，收尾后显示「已思考」。 */
@@ -289,10 +338,13 @@ function syncChannel(step) {
   const errorText = channelErrorText(step, key);
   if (errorText) showChannelError(channel, errorText);
   else clearChannelError(channel);
+  syncFilterNote(channel, step);
   scrollChannelToBottom(channel, key);
 
   channel.copy.disabled = !channel.chars;
   channel.download.disabled = !channel.chars;
+  // 运行中 raw 尚未落盘；收尾后（含旧记录）开放入口，旧记录由接口返回明确提示。
+  channel.rawBtn.disabled = !(step.rawAvailable === true || TERMINAL.has(key));
   return channel;
 }
 
