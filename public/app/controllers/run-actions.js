@@ -7,7 +7,7 @@
 import { t } from '../../i18n.js';
 import { resumeSummaryText } from '../format.js';
 import { createActionRunner } from '../action-runner.js';
-import { openSheet } from '../dom.js';
+import { elem, openSheet } from '../dom.js';
 
 export function createRunActionsController(ctx) {
   // 私有在途标志（C-05）：续跑方案请求与存模板在返回前不重复发起。
@@ -15,10 +15,12 @@ export function createRunActionsController(ctx) {
     ...ctx,
     runAction: createActionRunner(ctx),
     resumeOpening: false,
+    rerunOpening: false,
     templateSaving: false,
   };
   return {
     openResume: () => openResume(local),
+    openRerunSteps: () => openRerunSteps(local),
     openBranch: () => openBranch(local),
     bind: () => bind(local, local.runAction),
   };
@@ -60,7 +62,7 @@ async function openResume(ctx) {
 }
 
 async function doResume(ctx) {
-  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun } = ctx;
+  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun, loadRun } = ctx;
   const id = state.resumeId;
   if (!id) return;
   ui.resumeGo.disabled = true;
@@ -72,15 +74,122 @@ async function doResume(ctx) {
     });
     hideSheet(ui.resumeDialog);
     if (data?.run) {
-      // 新运行已经在服务端跑起来了：立刻认领，否则停止按钮不出现、发送按钮还亮着（R2-01）。
+      // 新运行已经在服务端跑起来了：立刻认领并切换到新 run 的舞台，
+      // 停止按钮与输出流都绑定到它（P1-2）。
       adoptLiveRun?.(data.run.id, data.run);
-      followRun(data.run.id);
+      if (loadRun) await loadRun(data.run.id, { force: true });
+      else followRun(data.run.id);
       notify(t('已开始续跑'));
     }
   } catch (error) {
     notify(errorText(error), 'error');
   } finally {
     ui.resumeGo.disabled = false;
+  }
+}
+
+function rerunReasonText(target) {
+  const state = String(target?.state || '');
+  if (!state) return t('未执行');
+  if (target.reason === 'empty_output') return t('无输出');
+  if (state === 'CANCELLED') return t('已停止');
+  if (state === 'TIMED_OUT') return t('超时');
+  if (state === 'FAILED') {
+    return target.reason === 'after_incomplete' ? t('依赖前序未完成') : t('失败');
+  }
+  return t('未完成');
+}
+
+async function openRerunSteps(ctx) {
+  const { request, state, ui, notify, errorText, showSheet } = ctx;
+  const run = state.run;
+  if (!run || ctx.rerunOpening) return;
+  const runId = run.id;
+  ctx.rerunOpening = true;
+  if (ui.rerunStepsBtn) {
+    ui.rerunStepsBtn.disabled = true;
+    ui.rerunStepsBtn.setAttribute('aria-busy', 'true');
+  }
+  try {
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/step-resume-plan`);
+    if (state.run?.id !== runId) return;
+    const plan = data?.plan;
+    if (!plan || !plan.ok) {
+      notify(plan?.detail || t('这次运行没有需要重跑的步骤'));
+      return;
+    }
+    state.stepResumeId = runId;
+    ui.rerunStepsSummary.textContent = t('将重跑 {n} 个失败或未完成的参与者，复用 {m} 个已完成参与者', {
+      n: plan.targets.length,
+      m: (plan.reused || []).length,
+    });
+    ui.rerunStepsNote.textContent = plan.synthesize?.enabled
+      ? t('重跑产生新完成产出后会按原设置重新汇总；取消可随时停止。')
+      : t('重跑只追加新尝试并合并到原运行记录；取消可随时停止。');
+    const list = document.createDocumentFragment();
+    for (const target of plan.targets) {
+      const round = Number(target.round) > 1 ? ` · ${t('第 {n} 轮', { n: target.round })}` : '';
+      list.append(
+        elem('li', 'rerun-target', `${target.name || target.harnessId}${round} · ${rerunReasonText(target)}`),
+      );
+    }
+    ui.rerunStepsList.replaceChildren(list);
+    const reused = plan.reused || [];
+    ui.rerunStepsReused.textContent = reused.length
+      ? t('复用已完成：{names}', { names: reused.map((item) => item.name || item.harnessId).join('、') })
+      : '';
+    showSheet(ui.rerunStepsDialog);
+  } catch (error) {
+    notify(errorText(error), 'error');
+  } finally {
+    ctx.rerunOpening = false;
+    if (ui.rerunStepsBtn) {
+      ui.rerunStepsBtn.disabled = false;
+      ui.rerunStepsBtn.removeAttribute('aria-busy');
+    }
+  }
+}
+
+async function doRerunSteps(ctx) {
+  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun, loadRun, askConfirm } =
+    ctx;
+  const id = state.stepResumeId;
+  if (!id) return;
+  ui.rerunStepsGo.disabled = true;
+  try {
+    const body = {};
+    // 完全访问是单次授权：旧运行带 full 权限时，重跑前必须再显式确认一次。
+    if (state.run?.permission?.mode === 'full') {
+      const ok = askConfirm
+        ? await askConfirm({
+            title: t('以完全访问重跑'),
+            message: t('这次重跑将沿用完全访问权限。'),
+            detail: t(
+              'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次重跑生效。',
+            ),
+            confirmLabel: t('仍然重跑'),
+            danger: true,
+          })
+        : false;
+      if (!ok) return;
+      body.acknowledgeFullAccess = true;
+    }
+    const data = await request(`/api/runs/${encodeURIComponent(id)}/step-resume`, {
+      method: 'POST',
+      body,
+      timeout: 120_000,
+    });
+    hideSheet(ui.rerunStepsDialog);
+    if (data?.run) {
+      adoptLiveRun?.(data.run.id, data.run);
+      if (loadRun) await loadRun(data.run.id, { force: true });
+      else followRun(data.run.id);
+      notify(t('已开始重跑未完成步骤'));
+    }
+  } catch (error) {
+    notify(errorText(error), 'error');
+  } finally {
+    ui.rerunStepsGo.disabled = false;
   }
 }
 
@@ -97,7 +206,7 @@ function openBranch(ctx) {
 }
 
 async function doBranch(ctx) {
-  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun } = ctx;
+  const { request, state, ui, notify, errorText, hideSheet, followRun, adoptLiveRun, loadRun } = ctx;
   const run = state.run;
   if (!run) return;
   ui.branchGo.disabled = true;
@@ -113,7 +222,8 @@ async function doBranch(ctx) {
     hideSheet(ui.branchDialog);
     if (data?.run) {
       adoptLiveRun?.(data.run.id, data.run);
-      followRun(data.run.id);
+      if (loadRun) await loadRun(data.run.id, { force: true });
+      else followRun(data.run.id);
       notify(t('已创建分支'));
     }
   } catch (error) {
@@ -160,6 +270,15 @@ function bind(ctx, runAction) {
   });
   ui.resumeCancel?.addEventListener('click', () => hideSheet(ui.resumeDialog));
   ui.closeResume?.addEventListener('click', () => hideSheet(ui.resumeDialog));
+
+  ui.rerunStepsBtn?.addEventListener('click', () => {
+    runAction(() => openRerunSteps(ctx), { label: '打开重跑失败步骤' });
+  });
+  ui.rerunStepsGo?.addEventListener('click', () => {
+    runAction(() => doRerunSteps(ctx), { label: '重跑失败步骤' });
+  });
+  ui.rerunStepsCancel?.addEventListener('click', () => hideSheet(ui.rerunStepsDialog));
+  ui.closeRerunSteps?.addEventListener('click', () => hideSheet(ui.rerunStepsDialog));
 
   ui.branchBtn?.addEventListener('click', () => openBranch(ctx));
   ui.branchGo?.addEventListener('click', () => {

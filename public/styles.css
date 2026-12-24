@@ -2317,6 +2317,71 @@ body {
   flex-wrap: wrap;
 }
 
+/* P1-2：同时运行的会话集合条（切换查看 / 分别停止）。 */
+.active-runs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0 0 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--separator);
+  border-radius: 10px;
+  background: var(--surface-2);
+  font-size: var(--text-sm);
+}
+.active-runs-label {
+  color: var(--content-3);
+  font-weight: 600;
+  margin-right: 2px;
+}
+.active-run {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: var(--surface-1, transparent);
+}
+.active-run.is-viewing {
+  border-color: var(--accent, #4c8dff);
+}
+.active-run-open,
+.active-run-stop {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+.active-run-open:hover,
+.active-run-stop:hover {
+  background: var(--surface-2);
+}
+.active-run-stop {
+  color: var(--danger, #c0392b);
+}
+.active-run-stop:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.h-compat.is-changed {
+  color: var(--danger, #c0392b);
+}
+.h-compat.is-verified {
+  color: var(--ok, #1f8b4c);
+}
+.rerun-list {
+  margin: 8px 0 10px;
+  padding-left: 18px;
+  color: var(--content-2);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
 .mode-hint {
   margin: 0 2px 7px;
   font-size: var(--text-sm);

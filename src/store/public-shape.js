@@ -222,6 +222,8 @@ function publicStep(step) {
       : null,
     // 这一步对应任务图的哪个任务。空串表示广播/接力这类没有图的任务。
     taskId: typeof step.taskId === 'string' ? cleanText(step.taskId, 40) : '',
+    // P1-7：重跑尝试指向被替代的旧步骤（旧步骤已被公开快照过滤掉）。
+    ...(typeof step.retryOf === 'string' && step.retryOf ? { retryOf: cleanText(step.retryOf, 40) } : {}),
     // false 表示这一步是排产（主管的拆解），不是交付物。界面可以照常显示，
     // 但「这次任务有没有结果」不能把它算进分母。
     deliverable: step.deliverable !== false,
@@ -253,6 +255,13 @@ function publicStep(step) {
     dropReason: cleanText(step.dropReason, 60),
     diagnosticsTruncated: Number.isFinite(Number(step.diagnosticsTruncated))
       ? Math.max(0, Math.floor(Number(step.diagnosticsTruncated)))
+      : 0,
+    // P1-5：结构化解析降级计数（未知 JSON 事件 / 非 JSON 行）。
+    parserUnknownEvents: Number.isFinite(Number(step.parserUnknownEvents))
+      ? Math.max(0, Math.floor(Number(step.parserUnknownEvents)))
+      : 0,
+    parserNonJsonLines: Number.isFinite(Number(step.parserNonJsonLines))
+      ? Math.max(0, Math.floor(Number(step.parserNonJsonLines)))
       : 0,
     rawAvailable: step.rawSaved === true,
     rawTruncated: step.rawTruncated === true,
@@ -393,7 +402,8 @@ export function publicRun(run) {
     // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
     // 让人能解释「为什么最终答案是另一个 Harness 给的」。
     retry: run.retry ? redactDeep({ ...run.retry }) : null,
-    steps: Array.isArray(run.steps) ? run.steps.map(publicStep) : [],
+    // P1-7：被重跑替代的旧尝试只保留在记录里，对外快照只显示最新尝试。
+    steps: Array.isArray(run.steps) ? run.steps.filter((step) => !step?.supersededBy).map(publicStep) : [],
     synthesis: publicStep(run.synthesis),
   };
 }

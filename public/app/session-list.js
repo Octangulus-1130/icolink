@@ -34,6 +34,7 @@ let getRunStreamController;
 let getRunViewController;
 // 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
 let historySig = '';
+let activeRunsSig = '';
 // 协作类型筛选的选项指纹：运行列表每几秒刷新一次，选项没变就不动下拉 DOM，
 // 否则打开的下拉会被重建、键盘焦点也会丢。
 let modeFilterSig = '';
@@ -105,13 +106,19 @@ export function createSessionList(ctx) {
     modelLabel,
     renderHarnessNote,
     renderHistory,
+    compatStatusOf,
+    compatTitleText,
     startNewSession,
     rememberRun,
     selectedHarnesses,
     isRunActive,
+    hasActiveRuns,
     canSend,
     syncRunControls,
     adoptLiveRun,
+    trackActiveRun,
+    syncActiveRunsFromList,
+    renderActiveRuns,
   };
 }
 
@@ -143,6 +150,9 @@ function applyStateCollections(data) {
   state.historyBaseCursor = typeof data.runsCursor === 'string' ? data.runsCursor : '';
   state.historyCursor = state.historyBaseCursor;
   if (!state.exportDir) state.exportDir = data.defaults?.exportDir || '';
+  if (!(state.activeRuns instanceof Map)) state.activeRuns = new Map();
+  if (!(state.cancelPendingRuns instanceof Set)) state.cancelPendingRuns = new Set();
+  syncActiveRunsFromList(state.runs);
 }
 
 function resolveStateProject() {
@@ -366,6 +376,39 @@ function modelLabel(harness) {
   return harness.modelEnv || harness.modelViaFlag || harness.modelViaPatch ? t('默认模型') : t('未指定');
 }
 
+function compatStatusOf(harness) {
+  const compat = harness?.compatibility || harness?.capabilitySummary?.compatibility || null;
+  if (!compat || typeof compat !== 'object') {
+    return { code: 'unknown', currentVersion: '', profileVersion: '', runtimeStatus: '', stale: false };
+  }
+  return compat;
+}
+
+function compatShortText(compat) {
+  if (compat.code === 'verified') return t('已验证版本');
+  if (compat.code === 'changed') return t('版本已变化');
+  if (compat.code === 'local') return t('本地探测版本');
+  return t('未知版本');
+}
+
+function compatTitleText(compat) {
+  if (compat.code === 'verified') {
+    return t('已验证版本 {version}：本机运行时自检已通过', { version: compat.currentVersion });
+  }
+  if (compat.code === 'changed') {
+    return t('版本已变化，建议自检：能力画像基于 {profile}，当前为 {current}', {
+      profile: compat.profileVersion || t('未知'),
+      current: compat.currentVersion || t('未知'),
+    });
+  }
+  if (compat.code === 'local') {
+    return t('本地探测版本 {version}（尚未做运行时自检）', {
+      version: compat.currentVersion || t('未知'),
+    });
+  }
+  return t('未知版本：未探测到版本号，也未做能力自检');
+}
+
 function harnessMeta(harness) {
   if (!harness.detected) {
     return t('未安装 · 找不到命令');
@@ -383,6 +426,14 @@ function harnessMeta(harness) {
 /** 协作目录里只放这台机器上真正能跑的东西；自定义的例外，否则填错路径就再也改不回来。 */
 function visibleHarnesses() {
   return state.harnesses.filter((harness) => harness.detected || harness.custom || state.showMissing);
+}
+
+function appendCompatTag(name, harness) {
+  if (!harness.detected) return;
+  const compat = compatStatusOf(harness);
+  const tag = elem('span', `tag h-compat is-${compat.code}`, compatShortText(compat));
+  tag.title = compatTitleText(compat);
+  name.append(tag);
 }
 
 function renderHarnesses() {
@@ -443,6 +494,7 @@ function renderHarnesses() {
     const name = elem('span', 'h-name', harness.name);
     if (harness.custom) name.append(elem('span', 'tag', t('自定义')));
     if (harness.experimental) name.append(elem('span', 'tag', t('实验')));
+    appendCompatTag(name, harness);
     const meta = elem('span', 'h-meta', harnessMeta(harness));
     // 冲突时鼠标悬停能看到具体是哪两条引用不一致，而不是只看到一个黄点。
     if (Array.isArray(harness.authDetailKeys) && harness.authDetailKeys.length) {
@@ -887,7 +939,9 @@ function renderHistoryItem(entry, { archived = false } = {}) {
   button.dataset.runId = run.id;
   if (entry.runs.some((item) => item.id === state.currentRunId)) button.classList.add('is-current');
   // 正在跑的那一条要认得出来：翻到别的会话时，它是唯一能点回去的地方。
-  if (entry.runs.some((item) => item.id === state.liveRunId)) button.classList.add('is-live');
+  if (entry.runs.some((item) => item.id === state.liveRunId || state.activeRuns?.has(item.id))) {
+    button.classList.add('is-live');
+  }
 
   const dot = elem('span', 'dot');
   if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
@@ -1271,33 +1325,140 @@ function selectedHarnesses() {
   return state.harnesses.filter((harness) => state.selected.has(harness.id));
 }
 
+function isActiveRunState(run) {
+  return Boolean(run?.id) && !TERMINAL.has(String(run.state || ''));
+}
+
+function activeRunsSorted() {
+  return [...(state.activeRuns || new Map()).values()].sort((a, b) =>
+    String(b.createdAt || b.startedAt || '').localeCompare(String(a.createdAt || a.startedAt || '')),
+  );
+}
+
+function ensureHistoryWatch() {
+  const controller = getRunViewController?.();
+  if (!controller) return;
+  if ((state.activeRuns?.size || 0) > 0) controller.startHistoryWatch?.();
+  else controller.stopHistoryWatch?.();
+}
+
+/** 更新单条活跃 run 的快照（来自发起/SSE/轮询/取消响应）。 */
+function trackActiveRun(run) {
+  if (!run?.id) return;
+  if (!(state.activeRuns instanceof Map)) state.activeRuns = new Map();
+  if (isActiveRunState(run)) {
+    state.activeRuns.set(run.id, { ...(state.activeRuns.get(run.id) || {}), ...run });
+  } else if (state.activeRuns.has(run.id)) {
+    state.activeRuns.delete(run.id);
+  }
+  ensureHistoryWatch();
+  renderActiveRuns();
+}
+
+/** 从 /api/state 的运行列表同步活跃集合（刷新/重连后恢复观察多个活跃 run）。 */
+function syncActiveRunsFromList(list) {
+  if (!Array.isArray(list)) return;
+  if (!(state.activeRuns instanceof Map)) state.activeRuns = new Map();
+  for (const run of list) {
+    if (!run?.id) continue;
+    if (isActiveRunState(run)) {
+      state.activeRuns.set(run.id, { ...(state.activeRuns.get(run.id) || {}), ...run });
+    } else if (state.activeRuns.has(run.id)) {
+      state.activeRuns.delete(run.id);
+    }
+  }
+  ensureHistoryWatch();
+  renderActiveRuns();
+}
+
+function hasActiveRuns() {
+  return (state.activeRuns?.size || 0) > 0;
+}
+
+function renderActiveRuns() {
+  const host = ui.activeRuns;
+  if (!host) return;
+  const list = activeRunsSorted();
+  host.hidden = list.length === 0;
+  if (!list.length) {
+    activeRunsSig = '';
+    host.replaceChildren();
+    return;
+  }
+  const sig = list
+    .map((run) =>
+      [
+        run.id,
+        run.state || '',
+        run.outcome || '',
+        run.prompt || '',
+        run.title || '',
+        state.run?.id === run.id ? '1' : '0',
+        state.cancelPendingRuns?.has(run.id) ? '1' : '0',
+      ].join('|'),
+    )
+    .join('§');
+  if (sig === activeRunsSig) return;
+  activeRunsSig = sig;
+  const frag = document.createDocumentFragment();
+  frag.append(elem('span', 'active-runs-label', t('正在运行的会话')));
+  for (const run of list) {
+    const row = elem('div', 'active-run');
+    if (state.run?.id === run.id) row.classList.add('is-viewing');
+    const open = elem('button', 'active-run-open');
+    open.type = 'button';
+    const rawTitle = firstLine(run.prompt || '') || run.title || run.id;
+    const label = rawTitle.length > 24 ? `${rawTitle.slice(0, 24)}…` : rawTitle;
+    open.textContent = `${label} · ${runText(run.state, run.outcome)}`;
+    open.title = t('切换查看这个正在运行的会话');
+    open.addEventListener('click', () => {
+      if (state.run?.id === run.id) return;
+      getRunStreamController?.()?.loadRun(run.id);
+    });
+    const pending = Boolean(state.cancelPendingRuns?.has(run.id));
+    const stop = elem('button', 'active-run-stop', pending ? t('停止中…') : t('停止'));
+    stop.type = 'button';
+    stop.disabled = pending;
+    stop.title = t('停止这个正在运行的会话');
+    stop.addEventListener('click', (event) => {
+      event.stopPropagation();
+      getRunStreamController?.()?.cancelRun(run.id);
+    });
+    row.append(open, stop);
+    frag.append(row);
+  }
+  host.replaceChildren(frag);
+}
+
 /**
- * 有没有会话在跑。看 liveRunId 而不是 state.run：翻历史时屏幕上那个是存档，
- * 不是它在跑。用 state.run 判断会让「翻一眼历史」把发送按钮解锁，进而能并发
- * 再起一次协作。
+ * 有没有当前舞台正在查看的会话在跑。看当前 run 的状态与后台活跃集合，
+ * 不再把单个 liveRunId 当成全局锁。
  */
 function isRunActive() {
-  return Boolean(state.liveRunId);
+  const run = state.run;
+  if (!run) return false;
+  if (state.liveRunId === run.id) return true;
+  return state.activeRuns?.has(run.id) === true && !TERMINAL.has(String(run.state || ''));
 }
 
 /**
  * 认领一条正在运行的会话（R2-01）。
  *
- * liveRunId 是「谁在跑」的唯一来源：发送按钮、停止按钮、3 秒历史观察都看它。
- * 过去只有 send() 与启动恢复会写，续跑 / 分支 / 从历史打开活动运行 /
- * 工作流与触发器启动的运行全都漏了，界面会当成没人在跑。
+ * liveRunId 表示「当前舞台正在跟随的活跃 run」；同时认领的 run 全部放进
+ * state.activeRuns，顶部运行列表可以切换查看或分别停止（P1-2）。
  */
 function adoptLiveRun(runId, run = null) {
   if (!runId) return;
-  if (run && run.id === runId) rememberRun(run);
+  const known = run && run.id === runId ? run : state.runs.find((item) => item.id === runId);
+  if (known) rememberRun(known);
   state.liveRunId = runId;
   state.settled = false;
-  const runViewController = getRunViewController?.();
-  runViewController?.startHistoryWatch();
+  if (!(state.activeRuns instanceof Map)) state.activeRuns = new Map();
+  trackActiveRun(known || { id: runId, state: 'RUNNING' });
   renderHistory();
   getComposerController?.()?.refresh();
-  // 工作流 / 触发器发起的运行不在会话侧历史里：立刻拉一次 /api/state（R2-12）。
-  // refreshHistory 自己吞掉失败并在下一轮重试，这里不需要再接 catch。
+  const runViewController = getRunViewController?.();
+  runViewController?.startHistoryWatch();
   if (runViewController) runViewController.refreshHistory();
 }
 
@@ -1305,7 +1466,6 @@ function canSend() {
   return (
     Boolean(state.token) &&
     !state.busy &&
-    !isRunActive() &&
     state.selected.size > 0 &&
     selectedHarnesses().some((harness) => harness.authStatus !== 'missing') &&
     ui.prompt.value.trim().length > 0
@@ -1313,9 +1473,14 @@ function canSend() {
 }
 
 function syncRunControls() {
-  const active = isRunActive();
-  ui.stopBtn.hidden = !active;
+  const viewedActive = Boolean(state.run) && isRunActive();
+  ui.stopBtn.hidden = !viewedActive;
   ui.stopBtn.disabled = state.cancelPending;
+  if (viewedActive && state.run?.id) {
+    ui.stopBtn.title = t('停止当前查看的运行 {id}', { id: state.run.id });
+  } else {
+    ui.stopBtn.removeAttribute('title');
+  }
   // 「新建会话」恒定可用：它同时承担「清空当前工作空间选择」的入口。
   if (ui.newBtn) ui.newBtn.disabled = false;
 
@@ -1324,7 +1489,8 @@ function syncRunControls() {
   ui.boardBtn.hidden = participants === 0;
   if (participants) ui.boardCount.textContent = String(participants);
 
-  document.title = active ? `● ${t('icolink · 协作台')}` : t('icolink · 协作台');
+  renderActiveRuns();
+  document.title = hasActiveRuns() ? `● ${t('icolink · 协作台')}` : t('icolink · 协作台');
 }
 
 /**

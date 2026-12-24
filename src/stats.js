@@ -370,8 +370,10 @@ function collect(runs) {
   for (const run of runs) {
     const rawTasks = Array.isArray(run.graph?.tasks) ? run.graph.tasks : [];
     const runSteps = Array.isArray(run.steps) ? run.steps : [];
+    // P1-7：任务状态按最新尝试折算；步骤级执行指标仍计入全部尝试（真实执行过）。
+    const activeSteps = runSteps.filter((step) => !step?.supersededBy);
     // 有任务图按图算；广播/圆桌/接力没有任务图，用交付步骤折算任务行。
-    const runTasks = rawTasks.length ? rawTasks : tasksFromSteps(runSteps);
+    const runTasks = rawTasks.length ? rawTasks : tasksFromSteps(activeSteps);
     tasks.push(...runTasks);
     steps.push(...runSteps);
 

@@ -147,6 +147,12 @@ const state = {
   // 都要盯着这个，否则「在看哪个」和「在跑哪个」一混，就会出现
   // 「翻了一眼历史，结果又能再发一条」。
   liveRunId: null,
+  // P1-2：本窗口知道的所有正在运行的会话（runId → 最新公开快照）。
+  // liveRunId 只表示「当前舞台正在跟随的活跃 run」；翻历史或同时查看
+  // 另一条运行时，其它活跃 run 继续留在这里，由顶部运行列表切换/停止。
+  activeRuns: new Map(),
+  // 正在等待持有进程确认停止的 runId 集合（跨进程取消 202 之后置位）。
+  cancelPendingRuns: new Set(),
   historyTimer: null,
   // 每次重起/停掉历史轮询都换一个代号，用来丢弃在途的过期请求。
   watchSeq: 0,

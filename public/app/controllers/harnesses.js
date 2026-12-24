@@ -315,15 +315,22 @@ function syncEnvWarnings(ctx) {
 }
 
 function renderHarnessStatus(ctx, harness) {
-  const { ui, trimVersion, modelLabel } = ctx;
+  const { ui, trimVersion, modelLabel, compatStatusOf, compatTitleText } = ctx;
   const available = harness.detected && harness.probeOk !== false;
   const statusText = !harness.detected ? t('未安装') : harness.probeOk === false ? t('自检失败') : t('可用');
   const location = harness.resolvedEntry
     ? statusRow(ctx, t('入口脚本'), harness.resolvedEntry)
     : statusRow(ctx, t('实际命令'), harness.resolvedCommand || harness.command);
+  const compat = compatStatusOf(harness);
   const rows = [
     statusRow(ctx, t('状态'), statusText, available ? 'ok' : 'warn'),
     statusRow(ctx, t('版本'), trimVersion(harness.version) || t('未检测到')),
+    statusRow(
+      ctx,
+      t('版本兼容'),
+      compatTitleText(compat),
+      compat.code === 'verified' ? 'ok' : compat.code === 'changed' ? 'warn' : undefined,
+    ),
     location,
   ];
   if (harness.installRoot) rows.push(statusRow(ctx, t('安装位置'), harness.installRoot));

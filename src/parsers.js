@@ -193,10 +193,41 @@ function createClaudeUsageTracker(onUsage) {
   };
 }
 
-function createClaudeJsonParser({ onTool = null, onUsage = null } = {}) {
+const MAX_CLAUDE_STREAMED = 64;
+
+function markClaudeStreamed(streamed, messageId, kind, stream = 'out') {
+  if (!messageId) return;
+  const entry = streamed.get(messageId) || {};
+  entry[kind] = true;
+  if (kind === 'text') entry.stream = stream;
+  streamed.delete(messageId);
+  streamed.set(messageId, entry);
+  while (streamed.size > MAX_CLAUDE_STREAMED) {
+    streamed.delete(streamed.keys().next().value);
+  }
+}
+
+function wasClaudeStreamed(streamed, messageId, kind) {
+  return Boolean(messageId && streamed.get(messageId)?.[kind]);
+}
+
+/** 解析降级回调统一包一层 try/catch：上报失败不能影响正文解析。 */
+function createDegradeReporter(onDegrade) {
+  if (typeof onDegrade !== 'function') return () => {};
+  return (info) => {
+    try {
+      onDegrade(info);
+    } catch {
+      /* 降级上报失败不影响正文解析 */
+    }
+  };
+}
+
+function createClaudeJsonParser({ onTool = null, onUsage = null, onDegrade = null } = {}) {
   let rest = '';
   let sawMainText = false;
   let sawResult = false;
+  const reportDegrade = createDegradeReporter(onDegrade);
   // tool_use → tool_result 配对。只记「已经结束」的调用：只有开始没有结果的
   // 那条，说明进程在中途没了，写进去就是一条永远不知道成败的记录。
   const pending = new Map();
@@ -205,23 +236,14 @@ function createClaudeJsonParser({ onTool = null, onUsage = null } = {}) {
   // 哪些已经实时发过，assistant 里就只补没发过的块（例如只出现在完整消息里的
   // thinking），不然同一段正文/思考会被打两遍。只留最近的若干条，长会话不涨内存。
   const streamed = new Map();
-  const MAX_STREAMED = 64;
   const usage = typeof onUsage === 'function' ? createClaudeUsageTracker(onUsage) : null;
 
   function markStreamed(messageId, kind, stream = 'out') {
-    if (!messageId) return;
-    const entry = streamed.get(messageId) || {};
-    entry[kind] = true;
-    if (kind === 'text') entry.stream = stream;
-    streamed.delete(messageId);
-    streamed.set(messageId, entry);
-    while (streamed.size > MAX_STREAMED) {
-      streamed.delete(streamed.keys().next().value);
-    }
+    markClaudeStreamed(streamed, messageId, kind, stream);
   }
 
   function wasStreamed(messageId, kind) {
-    return Boolean(messageId && streamed.get(messageId)?.[kind]);
+    return wasClaudeStreamed(streamed, messageId, kind);
   }
 
   /** 工具事件是旁路：回调抛异常不能影响正文解析。 */
@@ -363,9 +385,13 @@ function createClaudeJsonParser({ onTool = null, onUsage = null } = {}) {
       event = JSON.parse(trimmed);
     } catch {
       // 不是 JSON（可能是 CLI 的进度提示或警告），原样当作正文。
+      reportDegrade({ kind: 'non_json', line: trimmed, stream: 'out', emitted: true });
       return [{ stream: 'out', text: `${line}\n` }];
     }
-    if (!event || typeof event !== 'object') return [{ stream: 'out', text: `${line}\n` }];
+    if (!event || typeof event !== 'object') {
+      reportDegrade({ kind: 'non_json', line: trimmed, stream: 'out', emitted: true });
+      return [{ stream: 'out', text: `${line}\n` }];
+    }
 
     const stream = event.parent_tool_use_id ? 'sub' : 'out';
 
@@ -394,8 +420,14 @@ function createClaudeJsonParser({ onTool = null, onUsage = null } = {}) {
       return [];
     }
 
-    // 未知类型但带可读文本时兜底放行，避免新版本格式变化导致整段丢失。
-    if (typeof event.text === 'string' && event.text) return [{ stream, text: `${event.text}\n` }];
+    // 未知类型但带可读文本时兜底放行，避免新版本格式变化导致整段丢失；
+    // 同时上报降级，让 runner 把脱敏原始行写进 raw 并在界面上明示。
+    const type = typeof event.type === 'string' ? event.type.slice(0, 80) : '';
+    if (typeof event.text === 'string' && event.text) {
+      reportDegrade({ kind: 'unknown_json', type, line: trimmed, stream, emitted: true });
+      return [{ stream, text: `${event.text}\n` }];
+    }
+    reportDegrade({ kind: 'unknown_json', type, line: trimmed, stream, emitted: false });
     return [];
   }
 
@@ -551,11 +583,12 @@ export function createDshReasoningParser() {
  * 注意：`--json` 模式下 DSH 不再把思考写到 stderr，推理内容只能从这里拿；
  * 它按 assistant 消息提交时才出现（不是逐字增量），但仍与正文分开。
  */
-export function createDshJsonParser({ onUsage = null } = {}) {
+export function createDshJsonParser({ onUsage = null, onDegrade = null } = {}) {
   let rest = '';
   let sawText = false;
   let usageTotal = 0;
   let usageSteps = 0;
+  const reportDegrade = createDegradeReporter(onDegrade);
 
   function noteStepUsage(raw) {
     const tokens = dshUsageTokens(raw);
@@ -582,10 +615,15 @@ export function createDshJsonParser({ onUsage = null } = {}) {
     try {
       event = JSON.parse(trimmed);
     } catch {
-      // JSON 模式下 stdout 的杂散文字不是回答，按诊断放行，别混进正文。
+      // JSON 模式下 stdout 的杂散文字不是回答，按诊断放行，别混进正文；
+      // 同时上报降级，把脱敏原始行保留进 raw。
+      reportDegrade({ kind: 'non_json', line: trimmed, stream: 'err', emitted: true });
       return [{ stream: 'err', text: `${line}\n` }];
     }
-    if (!event || typeof event !== 'object') return [{ stream: 'err', text: `${line}\n` }];
+    if (!event || typeof event !== 'object') {
+      reportDegrade({ kind: 'non_json', line: trimmed, stream: 'err', emitted: true });
+      return [{ stream: 'err', text: `${line}\n` }];
+    }
     if (event.type === 'thinking' && typeof event.text === 'string' && event.text) {
       return [{ stream: 'think', text: event.text }];
     }
@@ -611,6 +649,9 @@ export function createDshJsonParser({ onUsage = null } = {}) {
       const message = typeof event.message === 'string' ? event.message : trimmed;
       return [{ stream: 'err', text: message.endsWith('\n') ? message : `${message}\n` }];
     }
+    // 未知事件：不静默丢弃——上报降级并保留原始行给 raw 兜底。
+    const type = typeof event.type === 'string' ? event.type.slice(0, 80) : '';
+    reportDegrade({ kind: 'unknown_json', type, line: trimmed, stream: 'out', emitted: false });
     return [];
   }
 
@@ -641,8 +682,8 @@ export function createDshJsonParser({ onUsage = null } = {}) {
   };
 }
 
-export function createStreamParser(format, { onTool = null, onUsage = null } = {}) {
-  if (format === 'claude-json') return createClaudeJsonParser({ onTool, onUsage });
-  if (format === 'dsh-json') return createDshJsonParser({ onUsage });
+export function createStreamParser(format, { onTool = null, onUsage = null, onDegrade = null } = {}) {
+  if (format === 'claude-json') return createClaudeJsonParser({ onTool, onUsage, onDegrade });
+  if (format === 'dsh-json') return createDshJsonParser({ onUsage, onDegrade });
   return createPlainParser();
 }

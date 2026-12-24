@@ -1697,9 +1697,10 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   // 第一帧 run 事件就要画出参与者卡片；chunk 到达后正文里有内容。
   await page.waitForSelector('#channels .channel', { timeout: 10_000 });
   assert.equal(await page.locator('#channels .channel').count(), 1);
-  // 运行中：「停止」可见、发送不可用。这两条要赶在增量到达之前断言。
+  // 运行中：「停止」可见；发送按钮因输入框已在发送成功后清空而禁用
+  // （P1-2 多会话并行后不再由活跃运行本身锁住发送，见 R2-01 与活跃运行列表用例）。
   assert.equal(await page.locator('#stop-btn').isHidden(), false, '运行中应显示停止');
-  assert.equal(await sendBtn.isDisabled(), true, '运行中不应能再发一条');
+  assert.equal(await sendBtn.isDisabled(), true, '输入框为空时发送按钮禁用');
   // 思考过程单独折叠：默认收起，运行中折叠标题显示「正在思考」。
   await page.waitForSelector('#channels .channel .ch-think:not([hidden])', { timeout: 10_000 });
   const thinkingNow = await page.evaluate(() => {
@@ -3852,8 +3853,8 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   assert.equal(await page.locator('#budget-strip').isHidden(), true, '新建会话应收起旧预算条');
   assert.equal(await page.locator('#budget-strip').evaluate((el) => el.children.length), 0);
 
-  // R2-01：同一 id 的会话在服务端变成 RUNNING 后，从历史点开必须认领 liveRunId：
-  // 停止按钮出现、发送按钮锁住（而不是看起来还能再发一条）。
+  // R2-01 / P1-2：从历史点开仍在跑的会话必须认领当前舞台的活跃 run：
+  // 停止按钮出现、顶部运行列表标出正在查看；多会话并行后发送不再被全局锁锁住。
   run.state = 'RUNNING';
   run.steps[0].state = 'RUNNING';
   delete run.endedAt;
@@ -3861,7 +3862,10 @@ test('UI 冒烟：可靠性——活动运行认领、新建会话清残留、�
   await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === false, null, {
     timeout: 10_000,
   });
-  assert.equal(await page.locator('#send-btn').isDisabled(), true, '认领活动运行后发送必须锁住');
+  assert.equal(await page.locator('#send-btn').isDisabled(), false, '多会话并行允许继续发送新会话');
+  assert.equal(await page.locator('#send-label').innerText(), '运行中');
+  assert.equal(await page.locator('#active-runs').isVisible(), true, '顶部运行列表应显示活跃 run');
+  assert.equal(await page.locator('#active-runs .active-run.is-viewing').count(), 1);
   assert.equal(startCalls, 0);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
@@ -6361,7 +6365,8 @@ test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样�
   );
   assert.equal(workflowPosts, 1);
 
-  // 单活跃语义（产品决定）：工作流启动的运行在会话侧也算「正在跑的那一条」。
+  // P1-2 多会话并行：工作流启动的运行进入活跃运行列表，不再锁住会话侧发送；
+  // 用户可以从顶部运行列表切换查看或直接停止正确的 run。
   await page.click('#nav-sessions');
   await page.waitForFunction(() => document.body.dataset.view === 'sessions');
   await page.waitForFunction(
@@ -6369,20 +6374,22 @@ test('UI 冒烟：产品体验——工作流发起的运行在会话侧同样�
     null,
     { timeout: 5_000 },
   );
-  assert.equal(await page.locator('#send-btn').isDisabled(), true, '有活动运行时不允许再发一条');
-  assert.equal(await page.locator('#send-label').innerText(), '运行中');
-  assert.equal(await page.locator('#stop-btn').isVisible(), true, '会话侧应能直接停止这条运行');
-  assert.match(await page.locator('#mode-hint').innerText(), /另一个会话还在运行/);
-
-  await page.click('#stop-btn');
-  await page.waitForFunction(() => document.getElementById('stop-btn')?.hidden === true, null, {
+  await page.waitForSelector('#active-runs:not([hidden])', { timeout: 5_000 });
+  const barText = await page.locator('#active-runs').innerText();
+  assert.match(barText, /正在运行的会话/);
+  assert.match(barText, /工作流运行/);
+  assert.equal(await page.locator('#send-btn').isDisabled(), false, '有活动运行时仍可继续发送新会话');
+  assert.equal(await page.locator('#send-label').innerText(), '发送');
+  assert.match(await page.locator('#mode-hint').innerText(), /另有 1 个会话正在运行/);
+  const activeStops = page.locator('#active-runs .active-run-stop');
+  assert.equal(await activeStops.count(), 1);
+  await activeStops.first().click();
+  await page.waitForFunction(() => document.getElementById('active-runs')?.hidden === true, null, {
     timeout: 8_000,
   });
-  assert.equal(cancelPosts, 1);
-  await page.waitForFunction(() => document.getElementById('send-btn')?.disabled === false, null, {
-    timeout: 5_000,
-  });
-  assert.equal(await page.locator('#send-label').innerText(), '发送');
+  assert.equal(cancelPosts, 1, '必须只向正确的运行发一次取消请求');
+  assert.equal(await page.locator('#stop-btn').isHidden(), true);
+  assert.equal(await page.locator('#send-btn').isDisabled(), false);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
@@ -7977,6 +7984,136 @@ test('UI 冒烟：运行动作——分支可改指令与模式，创建在途�
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
   assert.equal(await page.locator('#send-btn').isDisabled(), true, '新分支应被认领，发送按钮锁定');
   assert.equal(await page.locator('#branch-go').isDisabled(), false);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：无任务图运行可从「重跑失败步骤」对话框查看未完成参与者并原地重跑', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-rr-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = makeMinimalRun(dir, {
+    id: 'run_rr0001',
+    prompt: '广播失败续跑',
+    mode: 'broadcast',
+    outcome: 'partial',
+    graph: { tasks: [], nodeMap: {}, truncated: 0, ok: true, progress: {} },
+    steps: [
+      {
+        id: 'stp_a1',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'FAILED',
+        reason: 'empty_output',
+        error: '没有输出',
+        attempt: 1,
+        durationMs: 10,
+        output: '',
+      },
+      {
+        id: 'stp_b1',
+        harnessId: 'dsh',
+        name: 'DSH',
+        state: 'COMPLETED',
+        attempt: 1,
+        durationMs: 12,
+        output: '完成',
+      },
+    ],
+  });
+  const core = minimalCore(dir, run);
+  const token = 'e2e-rr-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let planCalls = 0;
+  let postCalls = 0;
+  await page.route(/\/api\/runs\/run_rr0001\/step-resume-plan$/, async (route) => {
+    planCalls += 1;
+    return route.fulfill({
+      status: 200,
+      json: {
+        plan: {
+          ok: true,
+          mode: 'broadcast',
+          round: 1,
+          targets: [
+            {
+              harnessId: 'workbuddy',
+              name: 'WorkBuddy',
+              stepId: 'stp_a1',
+              attempt: 1,
+              round: 1,
+              state: 'FAILED',
+              reason: 'empty_output',
+              available: true,
+            },
+          ],
+          reused: [{ harnessId: 'dsh', name: 'DSH', stepId: 'stp_b1', round: 1 }],
+          synthesize: { enabled: false, state: '' },
+        },
+      },
+    });
+  });
+  await page.route(/\/api\/runs\/run_rr0001\/step-resume$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    postCalls += 1;
+    run.state = 'RUNNING';
+    delete run.endedAt;
+    run.outcome = null;
+    run.steps = [
+      {
+        id: 'stp_a2',
+        harnessId: 'workbuddy',
+        name: 'WorkBuddy',
+        state: 'RUNNING',
+        reason: '',
+        attempt: 2,
+        retryOf: 'stp_a1',
+        durationMs: 0,
+        output: '',
+      },
+      run.steps[1],
+    ];
+    return route.fulfill({ status: 200, json: { run: publicRun(run) } });
+  });
+
+  await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
+    waitUntil: 'domcontentloaded',
+  });
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-more-btn:not([hidden])', { timeout: 10_000 });
+  await page.click('#run-more-btn');
+  await page.waitForFunction(() => document.getElementById('run-more-menu')?.hidden === false);
+  assert.equal(await page.locator('#rerun-steps-btn').isHidden(), false);
+  await page.click('#rerun-steps-btn');
+  await page.waitForSelector('#rerun-steps-dialog[open]', { timeout: 5_000 });
+  assert.equal(planCalls, 1);
+  assert.match(await page.locator('#rerun-steps-summary').innerText(), /将重跑 1 个失败或未完成的参与者/);
+  assert.match(await page.locator('#rerun-steps-list').innerText(), /WorkBuddy/);
+  assert.match(await page.locator('#rerun-steps-list').innerText(), /无输出/);
+  assert.match(await page.locator('#rerun-steps-reused').innerText(), /DSH/);
+  await page.click('#rerun-steps-go');
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('.toast')].some((node) =>
+        node.textContent.includes('已开始重跑未完成步骤'),
+      ),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.equal(postCalls, 1);
+  assert.equal(await page.evaluate(() => document.querySelector('#rerun-steps-dialog')?.open), false);
+  await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
+  assert.equal(await page.locator('#channels .channel').count(), 2);
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 

@@ -22,8 +22,10 @@ const isBad = (state) => state === STATES.FAILED || state === STATES.TIMED_OUT |
  *          note 非空表示需要补一句说明（目前只有「全部因条件不成立而跳过」）
  */
 export function finalVerdict({ run, graphOutcome = null }) {
-  const deliverables = (run.steps || []).filter((step) => step.deliverable !== false);
-  const considered = deliverables.length ? deliverables : run.steps || [];
+  // P1-7：被重跑替代的旧尝试不参与终态判定，只看最新尝试。
+  const currentSteps = (run.steps || []).filter((step) => !step?.supersededBy);
+  const deliverables = currentSteps.filter((step) => step.deliverable !== false);
+  const considered = deliverables.length ? deliverables : currentSteps;
   const states = considered.map((step) => step.state);
 
   let state = STATES.COMPLETED;

@@ -241,9 +241,17 @@ function looksLikeSetupFailure(text) {
 function emptyOutputOutcome({ filtering, rawHasContent, thinkingLength, stdioPrompt }) {
   if (filtering.droppedAnswer || rawHasContent) {
     const reasonText = filtering.dropReason ? `（原因：${filtering.dropReason}）` : '';
+    const unknownEvents = Number(filtering.parserUnknownEvents) || 0;
+    const nonJsonLines = Number(filtering.parserNonJsonLines) || 0;
+    const degradeBits = [];
+    if (unknownEvents) degradeBits.push(`${unknownEvents} 条未识别的 JSON 事件`);
+    if (nonJsonLines) degradeBits.push(`${nonJsonLines} 行非 JSON 输出`);
+    const degradeNote = degradeBits.length
+      ? `其中 ${degradeBits.join('、')} 已按降级处理并保留脱敏原始行。`
+      : '';
     const detail = filtering.droppedAnswer
       ? `回答内容被安全过滤丢弃${reasonText}，没有可显示的正文。当前保持 fail-closed 安全取舍，未自动放宽；脱敏后的原始输出可在步骤卡片点「查看原始输出」核对（没有保存时会给出提示）。`
-      : '有输出，但经展示过滤后没有可显示的正文。脱敏后的原始输出可在步骤卡片点「查看原始输出」核对（没有保存时会给出提示）。';
+      : `有输出，但经展示过滤后没有可显示的正文。${degradeNote}脱敏后的原始输出可在步骤卡片点「查看原始输出」核对（没有保存时会给出提示）。`;
     return {
       error: thinkingLength > 0 ? `只产出了 ${thinkingLength} 字思考过程，没有正文输出。${detail}` : detail,
       reason: 'output_filtered',
@@ -852,6 +860,19 @@ export function executeHarness({
     // P0-1 / P0-2：脱敏后、展示过滤前的 stdout 原文与原始 stderr（都有硬上限）。
     const rawOutCapture = createBoundedCapture(MAX_STEP_RAW);
     const rawErrCapture = createBoundedCapture(MAX_STEP_STDERR);
+    // P1-5：结构化解析降级计数（未知 JSON 事件 / 非 JSON 行）。原始行脱敏后
+    // 一并写进 raw 捕获，界面能提示发生了降级并让用户核对原文。
+    const parserDegrade = { unknownEvents: 0, nonJsonLines: 0 };
+    const handleParserDegrade = (info) => {
+      if (!info || typeof info !== 'object') return;
+      if (info.kind === 'unknown_json') parserDegrade.unknownEvents += 1;
+      else if (info.kind === 'non_json') parserDegrade.nonJsonLines += 1;
+      if (typeof info.line !== 'string' || !info.line) return;
+      // Claude 非 JSON 行走 out 流时已经由 emit 捕获；其余情况（未知事件、
+      // DSH 非 JSON 走 err 诊断）不会进 stdout raw，需要在这里补一份。
+      const alreadyCaptured = info.kind === 'non_json' && info.emitted === true && info.stream === 'out';
+      if (!alreadyCaptured) rawOutCapture.push(`${info.line.slice(0, 200_000)}\n`);
+    };
     // 脱敏后的 stderr 尾部一小段：展示过滤可能把「未就绪」提示当噪声滤掉，
     // 判断假成功时在输出为空的情况下用这份原始副本兜底。
     let stderrTail = '';
@@ -1106,6 +1127,8 @@ export function executeHarness({
         droppedAnswer: merged.droppedAnswer === true,
         dropReason: merged.dropReason || '',
         diagnosticsTruncated: merged.diagnosticsTruncated || 0,
+        parserUnknownEvents: parserDegrade.unknownEvents,
+        parserNonJsonLines: parserDegrade.nonJsonLines,
       };
     };
 
@@ -1386,7 +1409,11 @@ export function executeHarness({
       return;
     }
 
-    parser = createStreamParser(harness.streamFormat, { onTool, onUsage: mergeUsage });
+    parser = createStreamParser(harness.streamFormat, {
+      onTool,
+      onUsage: mergeUsage,
+      onDegrade: handleParserDegrade,
+    });
     // DSH 把思考过程写在 stderr 上（见 registry 的 thinkingFormat 声明）。
     stderrParser = harness.thinkingFormat === 'dsh-stderr' ? createDshReasoningParser() : null;
 

@@ -69,6 +69,8 @@ export function collectFailures(run) {
     // 排产步骤失败不是「某个交付者失败」。它的后果是退化成广播，已经写在
     // note 里；混进失败清单会让「三个 worker 都成功」的运行看起来有故障。
     if (step.deliverable === false) continue;
+    // 被重跑替代的旧尝试只留在记录里，不再算作当前失败。
+    if (step.supersededBy) continue;
     if (!isTerminal(step.state) || step.state === STATES.COMPLETED) continue;
     list.push({
       stepId: step.id,
@@ -1094,6 +1096,8 @@ export function sanitizeStepRawMeta(raw = {}) {
     droppedAnswer: source.droppedAnswer === true,
     dropReason: typeof source.dropReason === 'string' ? redact(source.dropReason).slice(0, 60) : '',
     diagnosticsTruncated: rawMetaInt(source.diagnosticsTruncated),
+    parserUnknownEvents: rawMetaInt(source.parserUnknownEvents),
+    parserNonJsonLines: rawMetaInt(source.parserNonJsonLines),
     rawSaved: source.rawSaved === true,
     rawTruncated: source.rawTruncated === true,
     stderrSaved: source.stderrSaved === true,
@@ -1161,5 +1165,10 @@ function sanitizeStoredStep(step) {
     limits: sanitizeLimits(step.limits),
     // P0-1：展示过滤标记与 raw 留档元数据。旧记录没有就不补字段。
     ...stepRawMetaFields(step),
+    // P1-7：重跑关系（旧步骤 supersededBy 指向新尝试，新步骤 retryOf 指向旧步骤）。
+    ...(typeof step.retryOf === 'string' && step.retryOf ? { retryOf: text(step.retryOf, 40) } : {}),
+    ...(typeof step.supersededBy === 'string' && step.supersededBy
+      ? { supersededBy: text(step.supersededBy, 40) }
+      : {}),
   };
 }

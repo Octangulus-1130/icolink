@@ -660,6 +660,35 @@ export class RunBudget {
 }
 
 /**
+ * 从落盘快照恢复预算账本（P1-7 原地重跑）：保留原上限/策略与已消耗用量，
+ * 让重跑继续受同一份预算约束而不是悄悄清零。
+ */
+export function restoreBudget(snapshot, { now = Date.now } = {}) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const budget = new RunBudget({ limits: snap.limits || {}, policy: snap.policy, now });
+  const int = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  const rowUsed = (key) => {
+    const row = (Array.isArray(snap.usage) ? snap.usage : []).find((item) => item?.key === key);
+    return int(row?.used);
+  };
+  const priorMs = int(snap.elapsedMs ?? rowUsed('maxDurationMs'));
+  budget.used.durationMs = priorMs;
+  // 让 elapsedMs 在重跑期间继续从「已消耗时长」往前累计。
+  budget.startedAt = now() - priorMs;
+  budget.used.steps = int(snap.steps);
+  budget.used.outputChars = rowUsed('maxOutputChars');
+  budget.used.agents = rowUsed('maxAgents');
+  budget.used.rounds = rowUsed('maxRounds');
+  budget.used.peakConcurrent = rowUsed('maxConcurrent');
+  budget.usageTokens = normalizeMeasure(snap.tokens);
+  budget.usageCost = normalizeCostMeasure(snap.cost, snap.tokens);
+  return budget;
+}
+
+/**
  * 从配置与本次请求里算出最终生效的上限。
  *
  * 顺序：设置里的默认 → 本次请求覆盖。请求只能**收紧或放宽已设的项**，

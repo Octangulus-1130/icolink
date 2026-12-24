@@ -110,6 +110,12 @@ function handleStepRaw(req, res, core, url, runId, stepId) {
         : 0,
       droppedAnswer: step.droppedAnswer === true,
       dropReason: typeof step.dropReason === 'string' ? step.dropReason.slice(0, 60) : '',
+      parserUnknownEvents: Number.isFinite(Number(step.parserUnknownEvents))
+        ? Math.max(0, Math.floor(Number(step.parserUnknownEvents)))
+        : 0,
+      parserNonJsonLines: Number.isFinite(Number(step.parserNonJsonLines))
+        ? Math.max(0, Math.floor(Number(step.parserNonJsonLines)))
+        : 0,
     },
   });
 }

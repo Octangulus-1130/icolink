@@ -30,7 +30,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -408,9 +408,28 @@ function getStream(req, res, { core, runId }) {
 }
 
 function postCancel(req, res, { core, runId }) {
-  const run = core.orchestrator.cancel(runId);
-  sendJson(res, 200, { run: publicRun(run) });
-  return true;
+  try {
+    const run = core.orchestrator.cancel(runId);
+    sendJson(res, 200, { run: publicRun(run) });
+    return true;
+  } catch (error) {
+    // P1-2：另一个仍在运行的 icolink 进程持有这条运行时，通过本地取消通道
+    // 写入标记（fail-closed：通道缺失/校验失败返回 409 + 明确原因）。
+    if (error instanceof HttpError && error.code === 'run_owned_elsewhere') {
+      const result = core.orchestrator.requestForeignCancel(runId);
+      if (result?.requested === true) {
+        sendJson(res, 202, {
+          run: publicRun(result.run),
+          cancelRequested: true,
+          ownerPid: Number(result.ownerPid) || 0,
+        });
+        return true;
+      }
+      sendJson(res, 200, { run: publicRun(result.run), cancelledLocally: result?.cancelledLocally === true });
+      return true;
+    }
+    throw error;
+  }
 }
 
 // 预算用尽且策略是 ask 时，运行会挂起等这一个请求（O-210 第 8 条）。
@@ -545,6 +564,25 @@ async function getResumePlan(req, res, { core, runId }) {
   return true;
 }
 
+// P1-7：无任务图运行的失败步骤续跑预演与执行（原地合并回原运行）。
+async function getStepResumePlan(req, res, { core, runId }) {
+  sendJson(res, 200, { plan: await core.orchestrator.stepResumePlanOf(runId) });
+  return true;
+}
+
+async function postStepResume(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const original = core.store.get(runId);
+  if (original) assertProjectScope(core, original.projectId, original.cwd);
+  const run = await core.orchestrator.rerunIncompleteSteps(runId, {
+    note: stringOf(body?.note).slice(0, 2000),
+    acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
+  });
+  sendJson(res, 200, { run: publicRun(run) });
+  return true;
+}
+
 // 按需登记：运行记录只保存路径，产物的大小/类型/哈希在打开面板时
 // 才算并写进索引。大小与 mtime 没变过的文件不会重复哈希。
 // skipped 要一起返回：面板必须能分清「没有产出」与「产出被移走了」。
@@ -582,6 +620,8 @@ function getRun(req, res, { core, runId }) {
   const thinkingOutputs = {};
   const displayLengths = new Map();
   for (const step of Array.isArray(run.steps) ? run.steps : []) {
+    // P1-7：被重跑替代的旧尝试只留在记录/raw 里，不再随对外快照回传输出。
+    if (step.supersededBy) continue;
     // 旧记录里还可能留着 ```knowledge 提交块：展示快照统一去掉（新记录在
     // runner 展示过滤阶段就去掉了）；长度也按展示文本算，避免前端误判截断。
     const stripped = stripKnowledgeBlocks(String(step.output || ''));
@@ -685,6 +725,8 @@ const RUN_ACTIONS = {
   '/decision': { POST: postDecision },
   '/confirmation': { POST: postDecision },
   '/resume-plan': { GET: getResumePlan },
+  '/step-resume-plan': { GET: getStepResumePlan },
+  '/step-resume': { POST: postStepResume },
   '/artifacts': { GET: getArtifacts },
   '/board': { GET: getBoard },
   '/thread': { GET: getThread },

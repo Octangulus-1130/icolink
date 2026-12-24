@@ -2670,6 +2670,57 @@ const EN = {
   已确认阶段: 'Confirmed',
   已验证: 'Verified',
   有争议: 'Disputed',
+
+  /* ── P1-5：解析降级与版本兼容状态 ─────────────────────────── */
+  '未识别 {n} 条 JSON 事件，已降级保留原始行':
+    '{n} unrecognized JSON event(s); degraded and kept the raw lines',
+  '{n} 行非 JSON 输出，已保留原始行': '{n} non-JSON line(s); raw lines kept',
+  已验证版本: 'Verified version',
+  版本已变化: 'Version changed',
+  本地探测版本: 'Locally detected version',
+  '已验证版本 {version}：本机运行时自检已通过': 'Verified version {version}: local runtime self-check passed',
+  '版本已变化，建议自检：能力画像基于 {profile}，当前为 {current}':
+    'Version changed; self-check recommended: capability profile is for {profile}, current is {current}',
+  '本地探测版本 {version}（尚未做运行时自检）':
+    'Locally detected version {version} (runtime self-check not run yet)',
+  '未知版本：未探测到版本号，也未做能力自检':
+    'Unknown version: no version detected and no capability self-check',
+  版本兼容: 'Version compatibility',
+
+  /* ── P1-2：多会话并行与跨进程取消 ─────────────────────────── */
+  正在运行的会话: 'Running sessions',
+  '停止中…': 'Stopping…',
+  '停止当前查看的运行 {id}': 'Stop the run being viewed: {id}',
+  停止这个正在运行的会话: 'Stop this running session',
+  切换查看这个正在运行的会话: 'Switch to view this running session',
+  '另有 {n} 个会话正在运行；可在顶部运行列表切换查看或停止，继续发送会新开一条会话。':
+    '{n} other session(s) are running; switch to or stop them from the running list at the top. Sending now starts a new session.',
+  '已向持有这次运行的 icolink 进程发送停止请求，等待它确认…':
+    'Sent a stop request to the icolink process that owns this run; waiting for confirmation…',
+  已停止这次运行: 'This run was stopped',
+  '这次运行已结束：{status}': 'This run ended: {status}',
+  '持有进程尚未确认停止请求，请检查它是否仍在响应':
+    'The owning process has not confirmed the stop request yet; check whether it is still responding',
+
+  /* ── P1-7：无任务图运行重跑失败步骤 ───────────────────────── */
+  重跑失败步骤: 'Rerun failed steps',
+  开始重跑: 'Start rerun',
+  未完成: 'Incomplete',
+  依赖前序未完成: 'Waiting on unfinished earlier step',
+  '复用已完成：{names}': 'Reusing completed: {names}',
+  '将重跑 {n} 个失败或未完成的参与者，复用 {m} 个已完成参与者':
+    'Will rerun {n} failed or unfinished participant(s) and reuse {m} completed participant(s)',
+  '重跑产生新完成产出后会按原设置重新汇总；取消可随时停止。':
+    'If the rerun produces newly completed output, synthesis runs again with the original settings; you can cancel at any time.',
+  '重跑只追加新尝试并合并到原运行记录；取消可随时停止。':
+    'The rerun appends new attempts and merges them into the original run record; you can cancel at any time.',
+  这次运行没有需要重跑的步骤: 'This run has no steps to rerun',
+  已开始重跑未完成步骤: 'Started rerunning unfinished steps',
+  以完全访问重跑: 'Rerun with full access',
+  '这次重跑将沿用完全访问权限。': 'This rerun will keep full access.',
+  'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次重跑生效。':
+    'The harness can read and write any file outside the working directory, effectively handing the model this machine’s file permissions; applies to this rerun only.',
+  仍然重跑: 'Rerun anyway',
 };
 
 let locale = 'zh';

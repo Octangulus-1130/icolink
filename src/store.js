@@ -71,6 +71,13 @@ export function normalizeRetentionRuns(value, fallback = MAX_RUNS) {
 const ORPHAN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** 这个进程号现在还活着吗。EPERM 说明进程在、只是不归我管，同样算活着。 */
+/** 写入 ownerPid 补丁：只接受正整数 pid，非法值保留旧值（P1-7）。 */
+function applyOwnerPidPatch(run, patch) {
+  if (!patch || patch.ownerPid === undefined) return;
+  const ownerPid = Number(patch.ownerPid);
+  if (Number.isInteger(ownerPid) && ownerPid > 0) run.ownerPid = ownerPid;
+}
+
 export function pidAlive(pid) {
   const value = Number(pid);
   if (!Number.isInteger(value) || value <= 0) return false;
@@ -326,7 +333,7 @@ export class Store {
       reason: meta.reason || '',
     };
     if (from === next) return false;
-    if (!canTransition(from, next)) {
+    if (!canTransition(from, next, { reopen: meta.reopen === true })) {
       this.#pushEvent(run, {
         ...base,
         state: from,
@@ -1180,12 +1187,13 @@ export class Store {
     return { removed, failed };
   }
 
-  updateRun(runId, patch) {
+  updateRun(runId, patch, options = {}) {
     const run = this.runs.get(runId);
     if (!run) return null;
     if (patch.state)
       this.#record(run, 'run', run, normalizeState(patch.state, run.state), {
         reason: patch.reason || '',
+        reopen: options?.reopen === true,
       });
     if (patch.outcome !== undefined) run.outcome = patch.outcome || null;
     if (patch.note !== undefined) {
@@ -1217,6 +1225,7 @@ export class Store {
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
+    applyOwnerPidPatch(run, patch);
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
     if (patch.retry !== undefined) run.retry = patch.retry ? { ...patch.retry } : null;
@@ -1266,6 +1275,9 @@ export class Store {
       output: '',
       // 思考过程（reasoning / thinking）：与正文分开存，不参与后续协作材料。
       thinking: '',
+      // P1-7：重跑尝试的序号与来源步骤（普通首次尝试不带这两个字段，保持旧形状）。
+      ...(Number(data.attempt) > 1 ? { attempt: clampInt(data.attempt, 1, 16, 1) } : {}),
+      ...(typeof data.retryOf === 'string' && data.retryOf ? { retryOf: data.retryOf.slice(0, 40) } : {}),
     };
     run.steps.push(step);
     this.#pushEvent(run, {
@@ -1318,6 +1330,9 @@ export class Store {
       'thinking',
       'label',
       'round',
+      // P1-7：重跑关系（旧尝试标 supersededBy，新尝试带 retryOf）。
+      'retryOf',
+      'supersededBy',
       // 失败分类（kind / reason / retryable）：排查与界面都直接用它，
       // 不必再从 error 文案里截取关键词。
       'failure',
@@ -1335,6 +1350,7 @@ export class Store {
       else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
       else if (key === 'sandbox') step[key] = sanitizeSandbox(patch[key]);
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
+      else if (key === 'retryOf' || key === 'supersededBy') step[key] = String(patch[key] || '').slice(0, 40);
       else step[key] = patch[key];
     }
     const rawMeta = sanitizeStepRawMeta(patch);

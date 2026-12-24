@@ -57,6 +57,21 @@ export function limitsRequested(limits) {
   return normalized.memoryMb > 0 || normalized.tasks > 0 || normalized.cpuPercent > 0;
 }
 
+/** 取两份资源上限里更严格的一项（P1-7 重跑不能放宽原本已生效的上限）。 */
+export function stricterResourceLimits(a, b) {
+  const left = normalizeResourceLimits(a);
+  const right = normalizeResourceLimits(b);
+  const pick = (x, y) => {
+    if (x > 0 && y > 0) return Math.min(x, y);
+    return x > 0 ? x : y;
+  };
+  return {
+    memoryMb: pick(left.memoryMb, right.memoryMb),
+    tasks: pick(left.tasks, right.tasks),
+    cpuPercent: pick(left.cpuPercent, right.cpuPercent),
+  };
+}
+
 /** 探测本机有没有可用的限制后端。 */
 export function detectLimitBackend({
   platform = process.platform,

@@ -346,11 +346,15 @@ function blockedNote(blocked) {
  * 一切正常时返回空串，整行不占高度。
  */
 function composerHint(ctx) {
-  const { state, isRunActive, selectedHarnesses } = ctx;
-  // 有会话在跑时，最该说清楚的是「为什么发不出去」。正看着它的话上面标题已经写着
-  // 运行中，不必重复；翻到别处时才需要解释，并顺手指出回哪儿。
-  if (isRunActive() && (!state.run || state.run.id !== state.liveRunId)) {
-    return t('另一个会话还在运行：可以先停止它，或者在最近记录里点回那一条。');
+  const { state, selectedHarnesses } = ctx;
+  // P1-2：多会话并行后不再因为别的会话在跑就禁用发送。若有正在运行的会话
+  // 不在当前舞台，提示可以切换查看/停止，也说明继续发送会新开一条会话。
+  const active = state.activeRuns instanceof Map ? [...state.activeRuns.keys()] : [];
+  const others = active.filter((id) => id !== state.run?.id);
+  if (others.length) {
+    return t('另有 {n} 个会话正在运行；可在顶部运行列表切换查看或停止，继续发送会新开一条会话。', {
+      n: others.length,
+    });
   }
   const count = selectedHarnesses().length;
   const blocked = authBlocked(ctx);

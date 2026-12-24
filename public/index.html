@@ -522,6 +522,10 @@
                   <svg class="ico" aria-hidden="true"><use href="#i-redo" /></svg
                   ><span data-i18n="续跑">续跑</span>
                 </button>
+                <button type="button" role="menuitem" class="btn btn-quiet" id="rerun-steps-btn" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-redo" /></svg
+                  ><span data-i18n="重跑失败步骤">重跑失败步骤</span>
+                </button>
                 <button type="button" role="menuitem" class="btn btn-quiet" id="save-template-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
                   ><span data-i18n="存为模板">存为模板</span>
@@ -585,6 +589,15 @@
         </div>
 
         <main class="stage" id="stage" tabindex="-1">
+          <!-- P1-2：同时运行的会话集合。切换查看或分别停止，互不串台。 -->
+          <div
+            class="active-runs"
+            id="active-runs"
+            role="region"
+            aria-label="正在运行的会话"
+            data-i18n-aria="正在运行的会话"
+            hidden
+          ></div>
           <!-- 崩溃恢复（A-406）：只在这里提示，不自动开跑。一个只读的巡检
            请求不该在后台悄悄启动一队 CLI —— 恢复要用户点一下。 -->
           <div class="recovery-bar" id="recovery-bar" hidden>
@@ -3008,6 +3021,42 @@
             <button class="btn btn-quiet" id="resume-cancel" type="button" data-i18n="取消">取消</button>
             <button class="btn btn-primary" id="resume-go" type="button" data-i18n="开始续跑">
               开始续跑
+            </button>
+          </div>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet-narrow" id="rerun-steps-dialog" aria-labelledby="rerun-steps-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="rerun-steps-title" data-i18n="重跑失败步骤">重跑失败步骤</h2>
+            <p class="sheet-sub" id="rerun-steps-summary"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-rerun-steps"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <p class="field-note" id="rerun-steps-note"></p>
+          <ul class="rerun-list" id="rerun-steps-list"></ul>
+          <p class="field-note" id="rerun-steps-reused"></p>
+        </div>
+        <footer class="sheet-foot">
+          <div class="foot-actions">
+            <button class="btn btn-quiet" id="rerun-steps-cancel" type="button" data-i18n="取消">取消</button>
+            <button class="btn btn-primary" id="rerun-steps-go" type="button" data-i18n="开始重跑">
+              开始重跑
             </button>
           </div>
         </footer>

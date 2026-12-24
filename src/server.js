@@ -293,6 +293,8 @@ function publicHarness(harness) {
     missingRoots: Array.isArray(harness.missingRoots) ? harness.missingRoots : [],
     // 能力自检的统计。只给数字，完整画像走 /api/harnesses/:id/capabilities。
     capabilitySummary: harness.capabilitySummary || null,
+    // P1-5：列表与详情都据此展示「已验证版本 / 版本已变化建议自检 / 本地探测版本 / 未知版本」。
+    compatibility: harness.compatibility || harness.capabilitySummary?.compatibility || null,
     ...publicAuth(harness, auth),
     ...publicBridge(harness),
     ...publicLaunch(harness),

@@ -61,6 +61,10 @@ export {};
  * @property {boolean} [droppedAnswer] 是否有回答内容被安全过滤丢弃
  * @property {string} [dropReason] 丢弃原因码
  * @property {number} [diagnosticsTruncated] 被预算截断的诊断续行数
+ * @property {number} [parserUnknownEvents] 结构化解析遇到的未知 JSON 事件数
+ * @property {number} [parserNonJsonLines] 结构化解析遇到的非 JSON 行数
+ * @property {string} [retryOf] 重跑尝试指向被替代的旧步骤 id
+ * @property {string} [supersededBy] 被重跑尝试替代时指向新步骤 id
  * @property {boolean} [rawSaved] 是否已保存原始输出 sidecar
  * @property {boolean} [rawTruncated] 原始输出是否被截断
  * @property {boolean} [stderrSaved] 是否保存了脱敏 stderr
@@ -190,6 +194,8 @@ export {};
  * @property {boolean} droppedAnswer 是否有回答内容被安全过滤丢弃
  * @property {string} dropReason 丢弃原因码（如 codex_unsafe_fence）
  * @property {number} diagnosticsTruncated 被预算截断的诊断续行数
+ * @property {number} [parserUnknownEvents] 结构化解析遇到的未知 JSON 事件数
+ * @property {number} [parserNonJsonLines] 结构化解析遇到的非 JSON 行数
  * @property {boolean} rawAvailable 是否有本地原始输出 sidecar
  * @property {boolean} rawTruncated 原始输出是否超出留档上限被截断
  * @property {boolean} stderrAvailable 是否保存了脱敏 stderr

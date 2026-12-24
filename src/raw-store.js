@@ -18,6 +18,8 @@ function sanitizeFiltering(raw) {
     droppedAnswer: meta.droppedAnswer,
     dropReason: meta.dropReason,
     diagnosticsTruncated: meta.diagnosticsTruncated,
+    parserUnknownEvents: meta.parserUnknownEvents,
+    parserNonJsonLines: meta.parserNonJsonLines,
   };
 }
 

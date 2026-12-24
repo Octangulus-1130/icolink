@@ -2,7 +2,12 @@ import { realpathSync, statSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPolicy } from './sandbox/policy.js';
-import { resolveLimitsPolicy, probeLimitRuntime, limitsRequested } from './sandbox/limits.js';
+import {
+  resolveLimitsPolicy,
+  probeLimitRuntime,
+  limitsRequested,
+  stricterResourceLimits,
+} from './sandbox/limits.js';
 import { summarizeMaterials } from './materials.js';
 import { citationsForRecord } from './citations.js';
 import { resolveCitationsForRun, revalidateRunCitations } from './citation-validation.js';
@@ -32,6 +37,10 @@ import { effectiveHarness } from './orchestrator/harness-overrides.js';
 import { buildRunSpec } from './orchestrator/run-spec.js';
 import { workflowAttributionOf } from './workflows/run-meta.js';
 import { buildThreadTranscript, composeThreadPrompt, trimThreadTranscript } from './thread.js';
+import { createCancelChannel } from './cancel-channel.js';
+import { restoreBudget } from './budget.js';
+import { buildStepResumePlan } from './step-resume.js';
+import { executeStepRerunPlan } from './orchestrator/step-rerun.js';
 export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
@@ -139,9 +148,58 @@ function mergeCitationRecords(base, next) {
   return [...merged.values()];
 }
 
+function rerunSandboxRequested(original, settings) {
+  const sandbox =
+    settings?.sandbox && typeof settings.sandbox === 'object'
+      ? settings.sandbox
+      : { mode: settings?.sandbox ?? 'off' };
+  return {
+    ...sandbox,
+    // 原运行有步骤实际处于沙箱隔离时，重跑必须继续要求隔离（失败则拒绝，不降级）。
+    mode: original.sandboxEnforced ? 'required' : sandbox.mode === undefined ? 'off' : sandbox.mode,
+    allowNetwork: original.sandboxEnforced
+      ? original.allowNetwork && sandbox.allowNetwork !== false
+      : sandbox.allowNetwork !== false,
+  };
+}
+
+function rerunSynthesisNeeded(latest, usable, anyNewCompleted) {
+  const incomplete = !latest.synthesis || latest.synthesis.state !== STATES.COMPLETED;
+  // 接力模式本身不做汇总：即使 run.synthesize 记录了 true 也不能凭空多跑一次汇总。
+  return (
+    Boolean(latest.synthesize) &&
+    latest.mode !== 'relay' &&
+    usable.length > 0 &&
+    (anyNewCompleted || incomplete)
+  );
+}
+
 function currentUserPrompt(store, runId, fallback) {
   const run = store.get(runId);
   return run?.prompt || fallback;
+}
+
+/**
+ * 从原运行已落盘的步骤里还原最严格的隔离/资源事实（P1-7）：
+ * 只要原运行有步骤确实被沙箱或资源上限包住，重跑就不能悄悄降级为未隔离/无上限。
+ */
+function originalStepPolicies(run) {
+  const steps = (Array.isArray(run?.steps) ? run.steps : []).filter((step) => !step?.supersededBy);
+  let sandboxEnforced = false;
+  let allowNetwork = true;
+  let limitsEnforced = false;
+  let limits = { memoryMb: 0, tasks: 0, cpuPercent: 0 };
+  for (const step of steps) {
+    if (step?.sandbox?.mode === 'enforced') {
+      sandboxEnforced = true;
+      if (step.sandbox.allowNetwork === false) allowNetwork = false;
+    }
+    if (step?.limits?.mode === 'enforced' && step.limits.limits) {
+      limitsEnforced = true;
+      limits = stricterResourceLimits(limits, step.limits.limits);
+    }
+  }
+  return { sandboxEnforced, allowNetwork, limitsEnforced, limits };
 }
 
 export class Orchestrator {
@@ -165,9 +223,21 @@ export class Orchestrator {
     artifacts = null,
     // P1-1：知识持久化存储（可选）。未注入时保持旧的纯内存行为（单测直接构造）。
     knowledgeStore = null,
+    // P1-2：跨进程取消通道的数据目录（通常与会话文件同目录）。未注入时禁用，
+    // 另一个进程持有的运行仍按既有 409 语义拒绝取消。
+    dataDir = '',
   }) {
     this.store = store;
     this.config = config;
+    this.dataDir = typeof dataDir === 'string' ? dataDir : '';
+    this.cancelChannel = this.dataDir ? createCancelChannel({ dataDir: this.dataDir }) : null;
+    this.activeRunIds = new Set();
+    this.cancelPoller = this.cancelChannel
+      ? this.cancelChannel.createPoller({
+          getOwnedRunIds: () => [...this.activeRunIds],
+          onCancel: (runId) => this.#onChannelCancel(runId),
+        })
+      : null;
     this.artifacts = artifacts || null;
     this.knowledgeStore = knowledgeStore || null;
     this.board = board || null;
@@ -247,6 +317,9 @@ export class Orchestrator {
     this.checkpoints = checkpoints;
     // 正在重跑的父运行（A-404）：同一个运行同时只允许一次重跑。
     this.rerunning = new Set();
+    // P1-7：无任务图运行原地重跑未完成步骤的并发锁与项目根快照。
+    this.stepRerunning = new Set();
+    this.rerunRoots = new Map();
     // 正在追加下一轮的话题（多轮协作）：同一话题同一时刻只允许一次追问，
     // 否则两次连点会各自算出同一个 turn 号、同时启动两条「下一轮」。
     this.threadStarts = new Set();
@@ -456,6 +529,7 @@ export class Orchestrator {
     // #runStep / #collabBrief 只拿得到 runId；挂上与黑板名单同一份编制结论，
     // 由 #releaseRunResources 在运行结束时释放。
     this.runRosters.set(run.id, roster);
+    this.#markRunActive(run.id);
     this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
@@ -1226,6 +1300,336 @@ export class Orchestrator {
   }
 
   /**
+   * P1-7：无任务图运行（广播/接力/圆桌）的失败步骤续跑预演。
+   * 只读；有任务图或主管/续跑模式明确拒绝并指向原有入口。
+   */
+  async stepResumePlanOf(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const plan = buildStepResumePlan(run);
+    if (plan.ok) {
+      for (const target of plan.targets) {
+        const harness = this.config.findHarness?.(target.harnessId);
+        target.available = Boolean(harness && harness.detected !== false);
+        if (harness?.name && (!target.name || target.name === target.harnessId)) {
+          target.name = harness.name;
+        }
+      }
+    }
+    return { ...plan, parentRunId: run.id };
+  }
+
+  /**
+   * P1-7：原地重跑失败/未完成参与者，合并回原运行记录。
+   *
+   * 与「续跑 / 重跑节点」的区别：不新建运行、不改任务图语义；旧步骤标
+   * supersededBy 留档，新尝试带 retryOf 追加进同一条运行，预算沿用原快照，
+   * 终态与失败清单按最新尝试重算。幂等：没有待重跑步骤时 409。
+   */
+  async rerunIncompleteSteps(runId, { note = '', acknowledgeFullAccess = false } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (!isTerminal(run.state)) {
+      throw new HttpError(409, '这次运行还在进行中，先停掉或等它结束再重跑未完成步骤', 'run_active');
+    }
+    if (this.stepRerunning.has(runId)) {
+      throw new HttpError(409, '这个运行已经开始重跑未完成步骤，稍等一下再试', 'step_rerun_in_progress');
+    }
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个仍在运行的 icolink 进程持有，请在启动它的窗口操作',
+        'run_owned_elsewhere',
+      );
+    }
+    if (Array.isArray(run.crossProject) && run.crossProject.length) {
+      throw new HttpError(
+        409,
+        '带跨项目共享的运行暂不支持原地重跑步骤，请使用分支或原有续跑入口',
+        'step_rerun_unsupported',
+      );
+    }
+    if (Array.isArray(run.materials) && run.materials.length) {
+      throw new HttpError(
+        409,
+        '带输入材料的运行暂不支持原地重跑步骤，请重新发送或使用分支',
+        'step_rerun_unsupported',
+      );
+    }
+    const plan = await this.stepResumePlanOf(runId);
+    if (!plan.ok) {
+      throw new HttpError(
+        409,
+        plan.detail || '这次运行无法重跑未完成步骤',
+        plan.code || 'step_rerun_impossible',
+      );
+    }
+    const missing = plan.targets.filter((target) => target.available === false);
+    if (missing.length) {
+      const names = missing.map((item) => item.name || item.harnessId).join('、');
+      throw new HttpError(400, `这些执行者当前不可用：${names}`, 'target_harness_missing');
+    }
+    this.stepRerunning.add(runId);
+    try {
+      const prepared = await this.#prepareStepRerun(run, plan, note, acknowledgeFullAccess);
+      this.#markRunActive(runId);
+      this.#runIncompleteStepRerun(runId, prepared)
+        .finally(() => {
+          this.stepRerunning.delete(runId);
+        })
+        .catch(() => {
+          /* #runIncompleteStepRerun 内部已收敛错误，这里兜底防止未处理拒绝 */
+        });
+      return this.store.get(runId);
+    } catch (error) {
+      this.stepRerunning.delete(runId);
+      throw error;
+    }
+  }
+
+  /** 校验权限/沙箱/资源上限并重建本次原地重跑所需的运行级状态。 */
+  async #prepareStepRerun(run, plan, note, acknowledgeFullAccess) {
+    const harnessById = new Map();
+    for (const target of plan.targets) {
+      const harness = this.config.findHarness?.(target.harnessId);
+      if (!harness || harness.detected === false) {
+        throw new HttpError(400, `执行者当前不可用：${target.harnessId}`, 'target_harness_missing');
+      }
+      harnessById.set(target.harnessId, harness);
+    }
+    // 完全访问不随旧记录自动延续：每次原地重跑都要重新显式确认。
+    let fullAccess = false;
+    if (run.permission?.mode === 'full') {
+      const permission = resolvePermissionPolicy(
+        { fullAccess: true, acknowledgeFullAccess: acknowledgeFullAccess === true },
+        this.config.settings,
+      );
+      fullAccess = permission.mode === 'full';
+    }
+    const policies = await this.#resolveStepRerunPolicies(run, fullAccess);
+    this.#installStepRerunRuntime(run, policies);
+    const human = String(note || '')
+      .trim()
+      .slice(0, 2000);
+    const basePrompt = human ? `${run.prompt}\n\n补充说明（优先遵守）：\n${human}` : run.prompt;
+    this.store.updateRun(
+      run.id,
+      {
+        state: STATES.RUNNING,
+        reason: 'step_rerun',
+        cancelled: false,
+        endedAt: null,
+        outcome: null,
+        // P1-7：重跑由当前进程持有，必须同步改写 ownerPid；否则跨进程取消会因
+        // ownerPid 仍是旧进程（可能已退出）而误判无主，取消标记也会被静默丢弃。
+        ownerPid: process.pid,
+        note: '正在重跑未完成步骤',
+        noteParts: [],
+      },
+      { reopen: true },
+    );
+    const harnessList = (Array.isArray(run.harnessIds) ? run.harnessIds : [])
+      .map((id) => this.config.findHarness?.(id))
+      .filter(Boolean);
+    for (const harness of harnessById.values()) {
+      if (!harnessList.some((item) => item.id === harness.id)) harnessList.push(harness);
+    }
+    return { plan, basePrompt, harnessById, harnessList };
+  }
+
+  async #rerunProjectRoots(run, fullAccess) {
+    const workspaceRoots = Array.isArray(this.config.settings?.workspaceRoots)
+      ? this.config.settings.workspaceRoots
+      : [];
+    let projectRoots = workspaceRoots;
+    if (run.projectId) {
+      const project = this.projects?.get?.(run.projectId) || null;
+      if (!project) throw new HttpError(404, '找不到这个项目', 'project_missing');
+      if (project.archivedAt) {
+        throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+      }
+      projectRoots = this.projects.rootsFor(project, workspaceRoots);
+      if (!projectRoots.length) {
+        throw new HttpError(409, '项目的文件范围已失效，请编辑项目后重试', 'project_roots_empty');
+      }
+    }
+    if (run.cwd) assertCwd(run.cwd, projectRoots, { fullAccess });
+    return projectRoots;
+  }
+
+  async #resolveStepRerunPolicies(run, fullAccess = false) {
+    // P1-7：项目范围在编排层再核一次，并把只读挂载限制在项目根内（不扩大到全局根）。
+    const projectRoots = await this.#rerunProjectRoots(run, fullAccess);
+    const original = originalStepPolicies(run);
+    const sandboxRequested = rerunSandboxRequested(original, this.config.settings);
+    const sandboxCapability =
+      typeof this.sandboxProbe === 'function' ? await this.sandboxProbe() : this.sandboxProbe;
+    const sandboxPolicy = fullAccess
+      ? {
+          ok: true,
+          mode: 'off',
+          mechanism: '',
+          levels: [],
+          allowNetwork: true,
+          reason: '完全访问：本次不套沙箱（未隔离）',
+        }
+      : resolveSandboxPolicy({ requested: sandboxRequested, probe: sandboxCapability });
+    if (sandboxPolicy.ok === false) {
+      throw new HttpError(409, sandboxPolicy.reason || '要求沙箱但本机没有可用机制', 'sandbox_unavailable');
+    }
+    const settingsLimits = this.config.settings?.resourceLimits;
+    const requestedLimits = original.limitsEnforced
+      ? stricterResourceLimits(settingsLimits, original.limits)
+      : settingsLimits;
+    let limitsCapability =
+      typeof this.limitsProbe === 'function' ? await this.limitsProbe() : this.limitsProbe;
+    if (limitsCapability === undefined && limitsRequested(requestedLimits)) {
+      limitsCapability = await probeLimitRuntime();
+    }
+    limitsCapability = await Promise.resolve(limitsCapability);
+    const limitsPolicy = resolveLimitsPolicy({ requested: requestedLimits, probe: limitsCapability });
+    if (limitsPolicy.ok === false) {
+      throw new HttpError(
+        409,
+        limitsPolicy.reason || '要求资源上限但本机没有可用机制',
+        'resource_limits_unavailable',
+      );
+    }
+    const readOnlyRoots = [...projectRoots];
+    if (run.cwd) readOnlyRoots.push(path.join(run.cwd, '.git'));
+    return { sandboxPolicy, limitsPolicy, readOnlyRoots, projectRoots };
+  }
+
+  #installStepRerunRuntime(run, policies) {
+    this.rerunRoots.set(run.id, policies.projectRoots);
+    const budget = restoreBudget(run.budget);
+    this.budgets.set(run.id, budget);
+    if (budget.limits.maxConcurrent != null) {
+      this.runSems.set(run.id, new Semaphore(budget.limits.maxConcurrent));
+    } else {
+      this.runSems.delete(run.id);
+    }
+    this.sandboxPlans.set(run.id, {
+      policy: policies.sandboxPolicy,
+      readOnlyRoots: policies.readOnlyRoots,
+    });
+    if (policies.limitsPolicy?.mode === 'enforced') this.limitPlans.set(run.id, policies.limitsPolicy);
+    else this.limitPlans.delete(run.id);
+    this.runRosters.set(run.id, rosterOf(run));
+    this.runSignals.set(run.id, new AbortController());
+    this.store.recordSandbox(run.id, policies.sandboxPolicy);
+    const space = new KnowledgeSpace();
+    try {
+      const prior = this.knowledgeStore?.getRun?.(run.id);
+      if (prior) space.load(prior);
+    } catch {
+      /* 读不到历史知识就从空空间开始 */
+    }
+    this.knowledge.set(run.id, space);
+    while (this.knowledge.size > 20) this.knowledge.delete(this.knowledge.keys().next().value);
+  }
+
+  async #runIncompleteStepRerun(runId, prepared) {
+    try {
+      const { plan, basePrompt, harnessById, harnessList } = prepared;
+      const currentRun = this.store.get(runId);
+      const executed = await executeStepRerunPlan({
+        run: currentRun,
+        plan,
+        harnessById,
+        settings: this.config.settings,
+        basePrompt,
+        runStep: (harness, options) => this.#runStep(runId, harness, options),
+        markSuperseded: (oldStepId, newStepId) => {
+          if (oldStepId && newStepId) this.store.updateStep(runId, oldStepId, { supersededBy: newStepId });
+        },
+        isCancelled: () => {
+          const run = this.store.get(runId);
+          return !run || run.cancelled === true;
+        },
+      });
+      const latest = this.store.get(runId);
+      if (!latest) return;
+      if (latest.cancelled) {
+        this.store.finishRun(runId, STATES.CANCELLED, latest.note || '已停止', null);
+        return;
+      }
+      const anyNewCompleted = executed.results.some(
+        (result) => result?.state === STATES.COMPLETED && String(result.output || '').trim(),
+      );
+      const active = latest.steps.filter((step) => !step.supersededBy);
+      const usable = active.filter(
+        (step) =>
+          step.deliverable !== false && step.state === STATES.COMPLETED && String(step.output || '').trim(),
+      );
+      let after = this.store.get(runId);
+      if (!after) return;
+      if (after.cancelled) {
+        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+        return;
+      }
+      if (rerunSynthesisNeeded(latest, usable, anyNewCompleted)) {
+        const author = latest.synthesizerId
+          ? harnessList.find((item) => item.id === latest.synthesizerId) || null
+          : null;
+        const spoken = new Set(usable.map((step) => step.harnessId).filter(Boolean));
+        await this.#runSynthesis(runId, author, usable, basePrompt, harnessList, spoken);
+      }
+      after = this.store.get(runId);
+      if (!after) return;
+      if (after.cancelled) {
+        this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+        return;
+      }
+      if (!after.synthesize) {
+        const output = (after.steps || [])
+          .filter(
+            (step) =>
+              !step.supersededBy &&
+              step.deliverable !== false &&
+              step.state === STATES.COMPLETED &&
+              String(step.output || '').trim(),
+          )
+          .map((step) => step.output)
+          .join('\n\n');
+        if (output) await this.#citationsFor(runId, output, null);
+        after = this.store.get(runId);
+        if (!after) return;
+        if (after.cancelled) {
+          this.store.finishRun(runId, STATES.CANCELLED, after.note || '已停止', null);
+          return;
+        }
+      }
+      const verdict = finalVerdict({ run: after, graphOutcome: null });
+      const remaining = after.steps.filter(
+        (step) =>
+          !step.supersededBy &&
+          step.deliverable !== false &&
+          (step.state !== STATES.COMPLETED || !String(step.output || '').trim()),
+      ).length;
+      const noteText =
+        remaining > 0
+          ? `重跑后仍有 ${remaining} 个步骤未完成`
+          : `已重跑 ${executed.invoked.length} 个未完成步骤`;
+      this.store.finishRun(runId, verdict.state, noteText, verdict.outcome, []);
+    } catch (error) {
+      const latest = this.store.get(runId);
+      if (latest && !isTerminal(latest.state)) {
+        this.store.finishRun(
+          runId,
+          STATES.FAILED,
+          `重跑未完成步骤失败：${String(error?.message || error).slice(0, 200)}`,
+          null,
+        );
+      }
+    } finally {
+      this.#settleRun(runId);
+      this.#releaseRunResources(runId);
+      this.runSignals.delete(runId);
+    }
+  }
+
+  /**
    * 这条运行现在是不是由**本进程**正在执行。
    *
    * 恢复流程必须问这一句：`ownerPid === process.pid` 且状态非终态，在本进程
@@ -1313,6 +1717,90 @@ export class Orchestrator {
       if (stats.active || stats.waiting) lanes.push({ id, ...stats });
     }
     return { global: this.sem.stats(), lanes };
+  }
+
+  /** 本进程有活动运行时登记并开始轮询跨进程取消标记（P1-2）。 */
+  #markRunActive(runId) {
+    this.activeRunIds.add(runId);
+    try {
+      this.cancelPoller?.start();
+    } catch {
+      /* 通道异常不阻止运行 */
+    }
+  }
+
+  #markRunInactive(runId) {
+    this.activeRunIds.delete(runId);
+    if (!this.activeRunIds.size) {
+      try {
+        this.cancelPoller?.stop({ dispose: true });
+      } catch {
+        /* 清理失败不影响收尾 */
+      }
+    }
+  }
+
+  /** 持有进程收到跨进程取消标记：只接受自己持有且 ownerPid 仍是自己的运行。 */
+  #onChannelCancel(runId) {
+    if (!this.activeRunIds.has(runId)) return false;
+    const run = this.store.get(runId);
+    if (!run) return false;
+    if (run.ownerPid !== process.pid) return false;
+    if (isTerminal(run.state)) return true;
+    try {
+      this.cancel(runId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** 供定时器/测试驱动一次跨进程取消通道轮询。 */
+  _pollCancelChannel() {
+    return this.cancelPoller?.tick() || { handled: [], rejected: [] };
+  }
+
+  /**
+   * 另一个进程持有运行时：写入本地取消标记（P1-2）。
+   *
+   * 没有可用通道或持有进程未登记时 fail-closed（抛错、不改运行状态），
+   * 绝不假装已经停止。
+   */
+  requestForeignCancel(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    if (isTerminal(run.state)) return { run, requested: false, alreadyTerminal: true };
+    if (!run.ownerPid || run.ownerPid === process.pid || !pidAlive(run.ownerPid)) {
+      const cancelled = this.cancel(runId);
+      return { run: cancelled, requested: false, cancelledLocally: true };
+    }
+    if (!this.cancelChannel) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，当前没有可用的本地取消通道；请到启动它的窗口停止',
+        'cancel_channel_unavailable',
+      );
+    }
+    let result;
+    try {
+      result = this.cancelChannel.requestCancel({ runId, ownerPid: run.ownerPid });
+    } catch {
+      result = { ok: false, reason: 'channel_unavailable' };
+    }
+    if (!result?.ok) {
+      const reasonText =
+        result?.reason === 'owner_channel_missing'
+          ? '没找到持有进程登记的本地取消通道'
+          : result?.reason === 'owner_channel_invalid'
+            ? '持有进程的本地取消通道校验失败'
+            : '无法写入本地取消请求';
+      throw new HttpError(
+        409,
+        `这次运行由另一个 icolink 进程持有，${reasonText}；请到启动它的窗口停止`,
+        'cancel_channel_unavailable',
+      );
+    }
+    return { run, requested: true, ownerPid: run.ownerPid };
   }
 
   /** 删除会话后忘掉这次运行在本进程里的知识空间与预算账，避免残留内存。 */
@@ -1431,6 +1919,7 @@ export class Orchestrator {
     this.materialsByRun.delete(runId);
     this.crossProjectChecks.delete(runId);
     this.runRosters.delete(runId);
+    this.rerunRoots.delete(runId);
   }
 
   /**
@@ -1475,6 +1964,7 @@ export class Orchestrator {
 
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
   #settleRun(runId) {
+    this.#markRunInactive(runId);
     // 收尾时把黑板缓冲刷干净，之后仍可从磁盘读到最后状态。
     this.board?.close(runId);
     // 预算也要结账：冻结时长、写最后一份快照，然后放掉活对象。
@@ -1555,6 +2045,9 @@ export class Orchestrator {
       // 这一步对应任务图里的哪个任务（O-209 第 8 条：条目要能关联回任务）。
       // 广播/接力没有任务图，留空即可。
       taskId = '',
+      // P1-7：重跑尝试的序号与来源步骤。
+      attempt = 1,
+      retryOf = '',
     },
   ) {
     // 预算闸门放在建 step 之前会留下一片空白：被拦下的任务连「没跑」都看不见。
@@ -1571,6 +2064,8 @@ export class Orchestrator {
       // taskId 之前只用来给知识条目记账，没有落进 step 记录：
       // 于是「图知道派了什么」和「步骤记录」之间断了一条边。
       taskId,
+      attempt,
+      retryOf,
     });
     if (!step)
       return {
@@ -1790,7 +2285,8 @@ export class Orchestrator {
   #assertRunCwd(runId) {
     const run = this.store.get(runId);
     if (!run?.cwd) return;
-    assertCwd(run.cwd, this.config.settings.workspaceRoots, {
+    const roots = this.rerunRoots.get(runId) || this.config.settings.workspaceRoots;
+    assertCwd(run.cwd, roots, {
       fullAccess: run.permission?.mode === 'full',
     });
   }

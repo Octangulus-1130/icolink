@@ -157,6 +157,12 @@ export function createRawOutputViewer({ request, apiBlob, notify, errorText }) {
     if (Number(filtering?.diagnosticsTruncated) > 0) {
       bits.push(t('诊断被截断 {n} 行', { n: filtering.diagnosticsTruncated }));
     }
+    if (Number(filtering?.parserUnknownEvents) > 0) {
+      bits.push(t('未识别 {n} 条 JSON 事件，已降级保留原始行', { n: filtering.parserUnknownEvents }));
+    }
+    if (Number(filtering?.parserNonJsonLines) > 0) {
+      bits.push(t('{n} 行非 JSON 输出，已保留原始行', { n: filtering.parserNonJsonLines }));
+    }
     return bits;
   }
 

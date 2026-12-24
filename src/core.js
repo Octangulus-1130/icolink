@@ -162,6 +162,8 @@ export function createCore({
     artifacts,
     // P1-1：知识条目持久化；重启后知识查询与人工核验从磁盘恢复。
     knowledgeStore,
+    // P1-2：跨进程取消标记通道与运行记录同目录。
+    dataDir: path.dirname(sessionsFile),
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后

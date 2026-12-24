@@ -25,6 +25,8 @@ export const STEP_RAW_META_KEYS = Object.freeze([
   'droppedAnswer',
   'dropReason',
   'diagnosticsTruncated',
+  'parserUnknownEvents',
+  'parserNonJsonLines',
   'rawSaved',
   'rawTruncated',
   'stderrSaved',

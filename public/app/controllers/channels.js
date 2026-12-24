@@ -257,6 +257,12 @@ function filterNoteText(step) {
   if (Number(step.diagnosticsTruncated) > 0) {
     bits.push(t('诊断被截断 {n} 行', { n: step.diagnosticsTruncated }));
   }
+  if (Number(step.parserUnknownEvents) > 0) {
+    bits.push(t('未识别 {n} 条 JSON 事件，已降级保留原始行', { n: step.parserUnknownEvents }));
+  }
+  if (Number(step.parserNonJsonLines) > 0) {
+    bits.push(t('{n} 行非 JSON 输出，已保留原始行', { n: step.parserNonJsonLines }));
+  }
   if (step.droppedAnswer === true && step.dropReason) bits.push(`(${step.dropReason})`);
   return bits.join(' · ');
 }

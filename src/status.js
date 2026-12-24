@@ -104,12 +104,14 @@ export function isActive(state) {
  * 逻辑步骤。没有这个声明就一律拒绝——历史上正是这种回跳让一次已经收尾的
  * 运行重新点亮成「进行中」，用户看到停止按钮又出现了。
  */
-export function canTransition(from, to) {
+export function canTransition(from, to, { reopen = false } = {}) {
   if (!STATE_SET.has(to)) return false;
   if (!from) return true;
   if (!STATE_SET.has(from)) return true;
   if (from === to) return true;
-  if (isTerminal(from) && isActive(to)) return false;
+  // P1-7：终态默认不许跳回进行中；只有调用方显式声明 reopen（例如原地
+  // 重跑未完成步骤，运行记录已通过并发锁与归属校验）才放行。
+  if (isTerminal(from) && isActive(to) && reopen !== true) return false;
   return true;
 }
 

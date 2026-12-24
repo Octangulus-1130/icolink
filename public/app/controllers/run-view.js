@@ -36,6 +36,7 @@ let api, toast, errText, runAction;
 let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
+let trackActiveRun, syncActiveRuns, renderActiveRuns;
 let decisionController = null;
 // 渲染指纹（R2-16）与恢复条在途标志（C-05）。
 let tasksSig = '',
@@ -68,6 +69,9 @@ export function createRunViewController(ctx) {
   syncRunControls = ctx.syncRunControls;
   refreshBoard = ctx.refreshBoard;
   stopBoardRefresh = ctx.stopBoardRefresh;
+  trackActiveRun = ctx.trackActiveRun;
+  syncActiveRuns = ctx.syncActiveRuns;
+  renderActiveRuns = ctx.renderActiveRuns;
   startIdleHistoryWatch();
   return {
     updateHeader,
@@ -122,6 +126,19 @@ function canBranchRun() {
   return Boolean(state.run) && !isRunActive();
 }
 
+/** P1-7：无任务图运行有失败/未完成/未执行参与者时可原地重跑。 */
+function canRerunSteps(run) {
+  if (!run || isRunActive()) return false;
+  if (Array.isArray(run.graph?.tasks) && run.graph.tasks.length) return false;
+  if (!['broadcast', 'relay', 'roundtable'].includes(String(run.mode || ''))) return false;
+  const steps = (Array.isArray(run.steps) ? run.steps : []).filter((step) => step.deliverable !== false);
+  const harnessCount = Array.isArray(run.harnessIds) ? run.harnessIds.length : 0;
+  if (!steps.length) return harnessCount > 0;
+  const incomplete = steps.some((step) => step.state !== 'COMPLETED' || Number(step.outputLength) === 0);
+  const relayMissing = String(run.mode) === 'relay' && steps.length < harnessCount;
+  return incomplete || relayMissing;
+}
+
 /* ── 输入材料（A-408） ─────────────────────────────────── */
 
 /** 材料状态的界面文案。状态码来自 src/materials.js，这里只负责说出来。 */
@@ -130,6 +147,7 @@ function syncRunMore(ui) {
   if (!ui.runMore) return;
   const moreEmpty =
     ui.resumeBtn.hidden &&
+    (!ui.rerunStepsBtn || ui.rerunStepsBtn.hidden) &&
     ui.saveTemplateBtn.hidden &&
     ui.branchBtn.hidden &&
     ui.exportBtn.hidden &&
@@ -189,6 +207,7 @@ function updateHeader(run) {
   if (ui.materialsCount) ui.materialsCount.textContent = materials.length ? String(materials.length) : '';
   if (ui.artifactsCount) ui.artifactsCount.textContent = artifacts.length ? String(artifacts.length) : '';
   ui.resumeBtn.hidden = !canResumeRun();
+  if (ui.rerunStepsBtn) ui.rerunStepsBtn.hidden = !canRerunSteps(run);
   // 存为模板：跑完的、有任务图的运行才谈得上「把流程留下来」。
   ui.saveTemplateBtn.hidden = !(
     run &&
@@ -592,6 +611,7 @@ function renderRunViews(run) {
 
 function applyRun(run) {
   if (!run) return;
+  trackActiveRun?.(run);
   state.run = run;
   state.currentRunId = run.id;
 
@@ -617,11 +637,12 @@ function applyRun(run) {
 function settleRunUI(run, options = {}) {
   // 「谁在跑」必须最先收尾，而且不能被下面的 settled 短路掉：
   // 你可能正翻着别的会话，屏幕上这一张定格了，不等于后台那次跑完了。
-  if (run && state.liveRunId === run.id) {
-    state.liveRunId = null;
-    stopHistoryWatch();
-    // 用 refreshComposer 而不是 syncRunControls：发送按钮上的「运行中」要跟着变回「发送」。
-    composerController.refresh();
+  if (run) {
+    state.activeRuns?.delete(run.id);
+    state.cancelPendingRuns?.delete(run.id);
+    if (state.liveRunId === run.id) state.liveRunId = null;
+    if (!state.activeRuns?.size) stopHistoryWatch();
+    renderActiveRuns?.();
   }
   if (state.settled) return;
   state.settled = true;
@@ -653,8 +674,13 @@ function settleRunUI(run, options = {}) {
  */
 function mergeRunList(list) {
   const seen = new Set(list.map((item) => item.id));
-  const pending = state.runs.filter((item) => item.id === state.liveRunId && !seen.has(item.id));
+  // 服务端快照可能还没看到刚发起的运行（或历史页只带部分记录）：保留本窗口
+  // 已知的所有活跃 run，而不是只保留单个 liveRunId。
+  const pending = state.runs.filter(
+    (item) => (item.id === state.liveRunId || state.activeRuns?.has(item.id)) && !seen.has(item.id),
+  );
   state.runs = pending.length ? [...pending, ...list] : list;
+  syncActiveRuns?.(list);
 }
 
 /**
@@ -766,34 +792,31 @@ async function refreshHistory() {
 }
 
 /**
- * 运行期间让最近记录保持是活的。
+ * 运行期间让最近记录与活跃 run 集合保持是活的（P1-2 多会话并行）。
  *
- * 两件事都靠它：
- *  1. 翻历史时列表不能是死的 —— 新会话要冒出来，状态要跟着变；
- *  2. 你切到别的会话后，那条流已经断了，没人再告诉你它跑完了。没有这个轮询，
- *     「运行中」会一直挂着，发送按钮永远解锁不了，停止按钮也一直显示着。
+ * 只要还有活跃 run（可能不止舞台上这一条）就每 3 秒同步一次 /api/state：
+ * 刷新/重连后能恢复观察，切到别的会话后也能看到后台运行结束并解锁/移除。
  */
 function startHistoryWatch() {
-  stopHistoryWatch();
-  const watched = state.liveRunId;
-  if (!watched) return;
+  if (state.historyTimer) return;
+  if (!state.activeRuns?.size && !state.liveRunId) return;
   const seq = ++state.watchSeq;
   state.historyTimer = window.setInterval(async () => {
-    if (seq !== state.watchSeq || state.liveRunId !== watched) {
+    if (seq !== state.watchSeq) return;
+    if (!state.activeRuns?.size && !state.liveRunId) {
       stopHistoryWatch();
       return;
     }
     try {
       const data = await api('/api/state');
-      // 请求回来时这一份可能已经过期：表被停掉或重起过，或者 live 换了人。
-      // clearInterval 拦不住在途的请求，只能在这里比对代号，过期就整份丢弃 ——
-      // 否则上一轮的旧快照会把刚发起的那次运行清掉，底栏就此解锁。
-      if (seq !== state.watchSeq || state.liveRunId !== watched) return;
+      // 请求回来时这一份可能已经过期：表被停掉或重起过，整份丢弃。
+      if (seq !== state.watchSeq) return;
       if (Array.isArray(data.runs)) mergeRunList(data.runs);
-      const live = state.runs.find((item) => item.id === watched);
-      if (!live || TERMINAL.has(live.state)) {
-        // 屏幕上正看着它的话，流会自己把最后一帧和结束事件送到；这里只负责解锁。
-        state.liveRunId = null;
+      if (!state.activeRuns?.size) {
+        if (state.liveRunId) {
+          const live = state.runs.find((item) => item.id === state.liveRunId);
+          if (!live || TERMINAL.has(live.state)) state.liveRunId = null;
+        }
         stopHistoryWatch();
         composerController.refresh();
       }
@@ -854,7 +877,7 @@ function startIdleHistoryWatch() {
   idleHistoryTimer = window.setInterval(() => {
     if (document.body.dataset.view !== 'sessions') return;
     if (document.visibilityState && document.visibilityState !== 'visible') return;
-    if (state.liveRunId) return; // 有活动运行时由 3 秒的 startHistoryWatch 负责
+    if (state.activeRuns?.size || state.liveRunId) return; // 有活动运行时由 3 秒的 startHistoryWatch 负责
     refreshHistoryIfChanged();
   }, 15000);
 }

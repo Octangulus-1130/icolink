@@ -31,6 +31,9 @@ let composerController;
 let adoptLiveRun;
 let runViewController;
 let channelsController;
+let renderActiveRuns;
+// 跨进程取消的等待循环去重：同一条 run 只留一个轮询。
+const cancelWatches = new Set();
 // 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
 let boardSeq = 0;
 
@@ -50,6 +53,7 @@ export function createRunStreamController(ctx) {
   showBoot = ctx.showBoot;
   syncRunControls = ctx.syncRunControls;
   adoptLiveRun = ctx.adoptLiveRun;
+  renderActiveRuns = ctx.renderActiveRuns;
   return {
     send,
     beginRun,
@@ -119,6 +123,7 @@ function resetStage() {
     ui.decisionBtn,
     ui.artifactsBtn,
     ui.resumeBtn,
+    ui.rerunStepsBtn,
     ui.saveTemplateBtn,
     ui.branchBtn,
     ui.boardBtn,
@@ -326,7 +331,7 @@ function stopStream() {
 }
 
 /** 返回 true 表示这条事件是运行收尾（end），读取循环据此主动结束连接。 */
-function handleEvent(line) {
+function handleEvent(line, expectedRunId = '') {
   let event;
   try {
     event = JSON.parse(line);
@@ -334,8 +339,12 @@ function handleEvent(line) {
     return false;
   }
   if (!event || typeof event !== 'object') return false;
+  // P1-2：切换舞台后旧连接的滞留事件绝不能写进新 run 的卡片/状态。
+  if (expectedRunId && state.run?.id !== expectedRunId) return false;
+  if (expectedRunId && state.liveRunId && state.liveRunId !== expectedRunId) return false;
 
   if (event.t === 'run' && event.run) {
+    if (event.run.id && expectedRunId && event.run.id !== expectedRunId) return false;
     runViewController.applyRun(event.run);
     return false;
   }
@@ -345,6 +354,7 @@ function handleEvent(line) {
     return false;
   }
   if (event.t === 'end' && event.run) {
+    if (event.run.id && expectedRunId && event.run.id !== expectedRunId) return false;
     runViewController.applyRun(event.run);
     runViewController.settleRunUI(event.run);
     return true;
@@ -400,7 +410,7 @@ function followRun(runId) {
         while (cut !== -1) {
           const line = buffer.slice(0, cut).trim();
           buffer = buffer.slice(cut + 1);
-          if (line && handleEvent(line) === true) {
+          if (line && handleEvent(line, runId) === true) {
             ended = true;
             break;
           }
@@ -416,7 +426,7 @@ function followRun(runId) {
       // 主动停止或换台：state.stream 已被置空，不是断线，不要改成轮询。
       if (state.stream !== controller) return;
       const rest = buffer.trim();
-      if (rest && handleEvent(rest) === true) {
+      if (rest && handleEvent(rest, runId) === true) {
         stopStream();
         return;
       }
@@ -444,6 +454,93 @@ const POLL_MAX_BACKOFF_MS = 15000;
 /** 轮询的舞台还属于这一次运行吗：切了会话或 liveRunId 换人就停（R2-25）。 */
 function pollStale(runId) {
   return state.run?.id !== runId || (state.liveRunId && state.liveRunId !== runId);
+}
+
+/**
+ * 跨进程取消请求已发出（202）：轮询持有进程是否把这条 run 收到终态，
+ * 成功/失败结果或超时都明确告诉用户（P1-2）。
+ */
+function watchCancelResult(runId) {
+  if (!runId || cancelWatches.has(runId)) return false;
+  cancelWatches.add(runId);
+  const startedAt = Date.now();
+  const finish = () => {
+    cancelWatches.delete(runId);
+    state.cancelPendingRuns?.delete(runId);
+    renderActiveRuns?.();
+    if (state.run?.id === runId) syncRunControls();
+  };
+  const poll = async () => {
+    let run = null;
+    try {
+      const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      run = data?.run || null;
+    } catch (error) {
+      if (error?.code === 'unauthorized' || error?.code === 'run_missing') {
+        finish();
+        return;
+      }
+    }
+    if (run && TERMINAL.has(run.state || '')) {
+      if (state.run?.id === runId) runViewController.applyRun(run);
+      runViewController.refreshHistory().catch((error) => noteBackgroundError('取消结果刷新', error));
+      renderActiveRuns?.();
+      if (run.state === 'CANCELLED') {
+        toast(t('已停止这次运行'));
+      } else {
+        toast(
+          t('这次运行已结束：{status}', {
+            status: run.state === 'COMPLETED' ? t('已完成') : t('失败'),
+          }),
+        );
+      }
+      finish();
+      return;
+    }
+    if (Date.now() - startedAt > 30_000) {
+      toast(t('持有进程尚未确认停止请求，请检查它是否仍在响应'), 'error');
+      finish();
+      return;
+    }
+    window.setTimeout(poll, 1200);
+  };
+  window.setTimeout(poll, 1200);
+  return true;
+}
+
+async function cancelRun(runId = '') {
+  // P1-2：停止必须绑定到正确的 run。舞台按钮绑定当前查看的运行；顶部
+  // 运行列表每一条的停止按钮传入自己的 id，不会误停另一条。
+  const targetId = typeof runId === 'string' && runId ? runId : state.run?.id || state.liveRunId || '';
+  if (!targetId) return;
+  if (!(state.cancelPendingRuns instanceof Set)) state.cancelPendingRuns = new Set();
+  if (state.cancelPendingRuns.has(targetId)) return;
+  const viewingTarget = state.run?.id === targetId;
+  state.cancelPendingRuns.add(targetId);
+  if (viewingTarget) {
+    state.cancelPending = true;
+    syncRunControls();
+  }
+  renderActiveRuns?.();
+  let pendingCrossProcess = false;
+  try {
+    const data = await api(`/api/runs/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' });
+    if (viewingTarget && data?.run) runViewController.applyRun(data.run);
+    if (data?.cancelRequested) {
+      pendingCrossProcess = watchCancelResult(targetId);
+      if (pendingCrossProcess) {
+        toast(t('已向持有这次运行的 icolink 进程发送停止请求，等待它确认…'));
+      }
+    }
+    runViewController.refreshHistory().catch((error) => noteBackgroundError('取消后刷新历史', error));
+  } catch (error) {
+    if (error.code !== 'unauthorized') toast(errText(error), 'error');
+  } finally {
+    if (!pendingCrossProcess) state.cancelPendingRuns.delete(targetId);
+    if (viewingTarget) state.cancelPending = false;
+    if (viewingTarget) syncRunControls();
+    renderActiveRuns?.();
+  }
 }
 
 /** 不再跟随某条运行（被别的运行抢走舞台、或流断了又接不上）时清掉标记。 */
@@ -532,32 +629,21 @@ function pollRun(runId) {
   schedule(POLL_INTERVAL_MS);
 }
 
-async function cancelRun() {
-  // 停止要停的是真正在跑的那个，不是屏幕上正在看的那个 —— 翻历史时这两个不是一回事。
-  const targetId = state.liveRunId || state.run?.id;
-  if (!targetId) return;
-  state.cancelPending = true;
-  syncRunControls();
-  try {
-    const data = await api(`/api/runs/${encodeURIComponent(targetId)}/cancel`, { method: 'POST' });
-    if (state.run && state.run.id === targetId) runViewController.applyRun(data.run);
-    runViewController.refreshHistory().catch((error) => noteBackgroundError('取消后刷新历史', error));
-  } catch (error) {
-    if (error.code !== 'unauthorized') toast(errText(error), 'error');
-  } finally {
-    state.cancelPending = false;
-    syncRunControls();
-  }
+function reuseCurrentView(runId, force) {
+  if (force) return false;
+  return (
+    runId === state.currentRunId &&
+    (state.stream || state.followedRunId === runId || TERMINAL.has(state.run?.state || ''))
+  );
 }
 
-async function loadRun(runId) {
+async function loadRun(runId, options = {}) {
+  const force = options?.force === true;
   // 正在看它、流/轮询也还跟着它，或者它已经收尾：点这一条只是「回到这个视图」，
   // 不该重建。重建会走 resetStage 清空频道，而 /api/runs/:id 每步只带回前
   // 6000 字符，已经渲染出来的中段会就此消失 —— 后续的流只推增量，不重放。
-  if (
-    runId === state.currentRunId &&
-    (state.stream || state.followedRunId === runId || TERMINAL.has(state.run?.state || ''))
-  ) {
+  // force 用于原地重跑：运行回到 RUNNING 后必须重新接现场。
+  if (reuseCurrentView(runId, force)) {
     composerController.refresh();
     return;
   }
@@ -566,6 +652,7 @@ async function loadRun(runId) {
   const token = ++state.loadSeq;
   const data = await api(`/api/runs/${encodeURIComponent(runId)}`);
   if (token !== state.loadSeq) return;
+  if (TERMINAL.has(data.run.state || '')) state.liveRunId = null;
   beginRun(data.run);
 
   // 回看历史会话时，把模式也切回这一次用的，否则侧栏高亮和底部提示会跟着对不上。

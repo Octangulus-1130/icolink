@@ -3,6 +3,7 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { HOME_DATA_DIR, asStringArray, atomicWriteJson, clampInt, readJsonFile } from './util.js';
 import { PRESETS, envValue, inspectHarness, inspectHarnessAsync, readHelpAsync } from './registry.js';
 import { describeSelfCheck, runSelfCheck } from './harness-check.js';
+import { compatibilityStatus } from './compatibility.js';
 import {
   PROBE_ERRORS,
   CapabilityCache,
@@ -852,6 +853,9 @@ export class ConfigStore {
         declared: declaredFromPreset(merged),
         version: inspected.version,
       });
+    // P1-5：版本兼容状态只基于本地探测版本与已有能力画像/运行时自检，
+    // 没有已验证版本表时不编造「已验证」。
+    const compatibility = compatibilityStatus({ version: inspected.version, profile: stored });
     return {
       ...inspected,
       // 用不上的模型名不留在结果里：界面显示一个「正在用」的名字其实是假的，
@@ -876,11 +880,13 @@ export class ConfigStore {
         source: profile.source,
         at: profile.at || '',
         stale: profileIsStale(profile, inspected.version),
+        compatibility,
         // 运行时自检（O-204）：与「帮助里有没有这个参数」分开显示。
         // 没有记录就是 null，界面不该画成「已验证」。
         runtime: profile.runtime || null,
         runtimeNote: profile.runtime ? describeSelfCheck(profile.runtime) : '',
       },
+      compatibility,
     };
   }
 

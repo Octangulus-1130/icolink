@@ -378,7 +378,9 @@ function createSessionControllers() {
     showSheet,
     hideSheet,
     followRun: (id) => runStreamController.followRun(id),
+    loadRun: (id, options) => runStreamController.loadRun(id, options),
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    askConfirm,
   });
   runActionsController.bind();
   guideController = createGuideController({
@@ -505,6 +507,9 @@ function createViewControllers() {
     syncRunControls: sessionList.syncRunControls,
     refreshBoard: () => runStreamController.refreshBoard(),
     stopBoardRefresh: () => runStreamController.stopBoardRefresh(),
+    trackActiveRun: sessionList.trackActiveRun,
+    syncActiveRuns: sessionList.syncActiveRunsFromList,
+    renderActiveRuns: sessionList.renderActiveRuns,
     showSheet,
     evidenceController,
     refreshStats: () => {
@@ -532,6 +537,7 @@ function createViewControllers() {
     showBoot,
     syncRunControls: sessionList.syncRunControls,
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    renderActiveRuns: sessionList.renderActiveRuns,
   });
   compareController = createCompareController({
     request: api,
@@ -556,6 +562,10 @@ function createViewControllers() {
     loadRun: (id) => runStreamController.loadRun(id),
   });
   knowledgeController.bind();
+  createHarnessAndProjectControllers();
+}
+
+function createHarnessAndProjectControllers() {
   harnessesController = createHarnessesController({
     request: api,
     notify: toast,
@@ -566,6 +576,8 @@ function createViewControllers() {
     harnessById,
     trimVersion,
     modelLabel: sessionList.modelLabel,
+    compatStatusOf: sessionList.compatStatusOf,
+    compatTitleText: sessionList.compatTitleText,
     relativeTime,
     clampInt,
     renderHarnesses: sessionList.renderHarnesses,
@@ -817,10 +829,17 @@ function bindEvents() {
  * 语言切换要重载页面，也就必须先把现场恢复回来。
  */
 async function restoreActiveRun() {
-  const active = state.runs.find(
-    (run) => run.state === 'QUEUED' || run.state === 'RUNNING' || run.state === 'RETRYING',
+  // P1-2：刷新/重连后先恢复全部活跃 run 的观察集合，再把最新的那条铺到舞台。
+  const actives = state.runs.filter(
+    (run) =>
+      run.state === 'QUEUED' ||
+      run.state === 'RUNNING' ||
+      run.state === 'RETRYING' ||
+      run.state === 'PENDING',
   );
-  if (!active) return;
+  if (!actives.length) return;
+  sessionList.syncActiveRunsFromList(state.runs);
+  const active = actives[0];
   try {
     const data = await api(`/api/runs/${encodeURIComponent(active.id)}`);
     runStreamController.beginRun(data.run);
