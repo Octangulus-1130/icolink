@@ -495,6 +495,15 @@ test('P1-7 硬件隔离不回退：重跑拒绝无确认的完全访问与无法
     store,
     config: baseConfig(),
     board: null,
+    // 确定性模拟「本机没有可用沙箱/资源上限机制」，避免在装了 bwrap 的 Linux CI 上放行。
+    sandboxProbe: () => ({
+      platform: 'test',
+      best: '',
+      levels: [],
+      note: '本机没有可用机制',
+      mechanisms: [],
+    }),
+    limitsProbe: () => ({ available: false, runtime: false, note: '本机没有可用机制' }),
     execute: async ({ harness: h }) => ok(h, 'ok'),
   });
   const fullRun = makeFailedRun('full', {
