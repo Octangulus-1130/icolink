@@ -495,7 +495,7 @@ limits / confirm 拆开；复杂度 **76 → 0**，退出码、错误文案、�
 - 本地跑全套：`npm test`、`npm run test:e2e`、`npm run visual:check`、
   `npm run lint`、`npm run deps:check`、`npm run format:check`、
   `npm run check:secrets`。
-- 看远端 CI：`gh run list`（gh 不在 PATH，路径见 `.workbuddy/memory/MEMORY.md`）。
+- 看远端 CI：`gh run list`（gh 如不在 PATH，路径为 `C:\Users\Lenovo\AppData\Local\Programs\gh\bin\gh.exe`）。
 
 ## 十二、第三轮审计修复（R01–R06，2026-12-14）
 
