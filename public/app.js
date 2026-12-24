@@ -114,6 +114,23 @@ const state = {
   // 指定由谁汇总；空串表示自动（第一个真正发过言的人）。
   synthesizerId: '',
   historyLimit: 12,
+  // 侧栏历史分页/搜索（P1-1a）：/api/state 首屏给最近 40 条；
+  // 「加载更多」走 GET /api/runs 追加，搜索也走该接口，覆盖磁盘保留的全部历史。
+  historyBaseCursor: '',
+  historyCursor: '',
+  historyExtra: [],
+  historyExpanded: false,
+  historySearch: {
+    query: '',
+    active: false,
+    runs: [],
+    nextCursor: null,
+    total: 0,
+    scanned: 0,
+    truncated: false,
+    loading: false,
+  },
+  historySearchSeq: 0,
   cwd: '',
   run: null,
   currentRunId: null,

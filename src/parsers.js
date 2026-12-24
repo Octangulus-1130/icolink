@@ -129,6 +129,7 @@ function createClaudeUsageTracker(onUsage) {
         costUsd,
         source: 'measured',
         note: tokens !== null ? 'Harness 回报的 token 用量' : '',
+        costNote: costUsd !== null ? 'Harness 回报的费用' : '',
       });
     } catch {
       // 用量回调坏了不影响正文解析。

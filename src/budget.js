@@ -159,9 +159,16 @@ function describe(spec, used, limit) {
  *   if (verdict.action !== 'continue') …    // 停止 / 等授权 / 收口
  *   budget.noteStep({ durationMs, outputChars });
  */
+/** 只接受真正的非负数值（或纯数字字符串）；null / 空串 / NaN / 负数返回 null。 */
+function measureNumberOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 /** 把一次回报的用量并进已有实测值；null / 负数 / 非数值不贡献也不清空。 */
 function addMeasure(current, delta, { kind, note, fallbackNote, round }) {
-  const n = delta === null || delta === undefined ? NaN : Number(delta);
+  const n = delta === null || delta === undefined || delta === '' ? NaN : Number(delta);
   if (!Number.isFinite(n) || n < 0) return current;
   const base = current.source === 'unknown' || current.value == null ? 0 : current.value;
   const sum = base + n;
@@ -170,6 +177,60 @@ function addMeasure(current, delta, { kind, note, fallbackNote, round }) {
     source: current.source === 'estimated' || kind === 'estimated' ? 'estimated' : 'measured',
     note: note || fallbackNote,
   };
+}
+
+/**
+ * 把任意历史/接口形状的用量测量归一成三态。
+ *
+ * 旧记录可能缺 `source`，这时只有数值存在才按 measured 兼容读取；
+ * `null` / 非数值 / 显式 unknown 一律保持「未知」，不补 0。
+ */
+export function normalizeMeasure(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { value: null, source: 'unknown', note: '' };
+  }
+  const rawValue = raw.value;
+  const n = measureNumberOrNull(rawValue);
+  const finite = n !== null;
+  const rawSource = raw.source;
+  const source = ['measured', 'estimated', 'unknown'].includes(rawSource)
+    ? rawSource
+    : finite
+      ? 'measured'
+      : 'unknown';
+  const note = typeof raw.note === 'string' ? raw.note : '';
+  if (!finite || source === 'unknown') return { value: null, source: 'unknown', note };
+  return { value: n, source, note };
+}
+
+/**
+ * 费用测量兼容读取（P1-3a）。
+ *
+ * 旧版本在「只回报 Token、没有价格数据」时把 cost 写成
+ * `{ value: 0, source: 'measured', note: 'Harness 回报的 token 用量' }`，
+ * 界面会显示成确定的 $0.0000。按 note / token 数据来源识别这类旧误报并降级
+ * 为 unknown；真正回报 $0（note 为费用口径）仍保留 measured。
+ */
+export function normalizeCostMeasure(cost, tokens = null) {
+  const view = normalizeMeasure(cost);
+  if (view.source === 'unknown') return view;
+  const note = String(view.note || '');
+  const tokenView = tokens ? normalizeMeasure(tokens) : null;
+  const tokenOnly =
+    /token/i.test(note) ||
+    (!note.trim() &&
+      Boolean(tokenView) &&
+      tokenView.source === 'measured' &&
+      /token/i.test(String(tokenView.note || '')));
+  if (view.source === 'measured' && view.value === 0 && tokenOnly) {
+    return {
+      value: null,
+      source: 'unknown',
+      note: '只有 Token 回报、没有价格数据，费用未知',
+      legacyZeroCost: true,
+    };
+  }
+  return view;
 }
 
 export class RunBudget {
@@ -288,28 +349,25 @@ export class RunBudget {
    */
   noteUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
     const kind = source === 'estimated' ? 'estimated' : source === 'measured' ? 'measured' : 'unknown';
-    const t = Number(tokens);
-    if (Number.isFinite(t) && t >= 0) {
+    // null / 空串不能走 Number(null) === 0：那会把「没有回报」写成确定的 0。
+    const t = measureNumberOrNull(tokens);
+    if (t !== null) {
       this.usageTokens = {
         value: Math.round(t),
         source: kind,
         note: note || (kind === 'estimated' ? '按字符数估算，不是 CLI 回报的真实用量' : ''),
       };
-    } else if (tokens === null || tokens === undefined || !Number.isFinite(t)) {
-      this.usageTokens = {
-        value: null,
-        source: 'unknown',
-        note: note || this.usageTokens.note,
-      };
+    } else {
+      this.usageTokens = { value: null, source: 'unknown', note: note || this.usageTokens.note };
     }
-    const c = Number(costUsd);
-    if (Number.isFinite(c) && c >= 0) {
+    const c = measureNumberOrNull(costUsd);
+    if (c !== null) {
       this.usageCost = {
         value: Number(c.toFixed(6)),
         source: kind,
         note: note || (kind === 'estimated' ? '按单价估算，不是账单金额' : ''),
       };
-    } else if (costUsd === null || costUsd === undefined || !Number.isFinite(c)) {
+    } else {
       this.usageCost = { value: null, source: 'unknown', note: note || this.usageCost.note };
     }
     return { tokens: this.usageTokens, cost: this.usageCost };
@@ -322,7 +380,7 @@ export class RunBudget {
    * 实测值上累加。拿不到（null / 非数值）的那一步不贡献数值，也不把已有数据
    * 清空——「一部分有回报」比「全部未知」有用，note 会说明口径。
    */
-  addUsage({ tokens = null, costUsd = null, source = 'measured', note = '' } = {}) {
+  addUsage({ tokens = null, costUsd = null, source = 'measured', note = '', costNote = '' } = {}) {
     const kind = ['measured', 'estimated'].includes(source) ? source : 'unknown';
     this.usageTokens = addMeasure(this.usageTokens, tokens, {
       kind,
@@ -333,7 +391,7 @@ export class RunBudget {
     });
     this.usageCost = addMeasure(this.usageCost, costUsd, {
       kind,
-      note,
+      note: costNote || note,
       fallbackNote: kind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
       round: false,
     });

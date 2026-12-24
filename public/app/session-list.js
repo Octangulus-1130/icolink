@@ -70,7 +70,28 @@ export function createSessionList(ctx) {
   ui.modeFilter?.addEventListener('change', () => {
     state.modeFilter = ui.modeFilter.value || '';
     prefs.set(MODE_FILTER_KEY, state.modeFilter);
-    renderHistory();
+    if (state.historySearch?.active && state.historySearch.query) {
+      runHistorySearch(state.historySearch.query);
+    } else {
+      renderHistory();
+    }
+  });
+  ui.historySearch?.addEventListener('change', () => {
+    const value = ui.historySearch.value.trim();
+    if (value === (state.historySearch?.active ? state.historySearch.query : '')) return;
+    runHistorySearch(value);
+  });
+  ui.historySearch?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      runHistorySearch(ui.historySearch.value);
+    } else if (event.key === 'Escape' && ui.historySearch.value) {
+      ui.historySearch.value = '';
+      runHistorySearch('');
+    }
+  });
+  ui.historyMore?.addEventListener('click', () => {
+    loadMoreHistory();
   });
   return {
     applyState,
@@ -117,6 +138,10 @@ function applyStateCollections(data) {
   state.secrets = data.secrets && typeof data.secrets === 'object' ? data.secrets : {};
   state.runs = Array.isArray(data.runs) ? data.runs : [];
   state.projects = Array.isArray(data.projects) ? data.projects : [];
+  state.historyExtra = [];
+  state.historyExpanded = false;
+  state.historyBaseCursor = typeof data.runsCursor === 'string' ? data.runsCursor : '';
+  state.historyCursor = state.historyBaseCursor;
   if (!state.exportDir) state.exportDir = data.defaults?.exportDir || '';
 }
 
@@ -191,6 +216,23 @@ async function refreshState() {
   const data = await api('/api/state');
   state.harnesses = Array.isArray(data.harnesses) ? data.harnesses : state.harnesses;
   state.runs = Array.isArray(data.runs) ? data.runs : state.runs;
+  // 已经翻过页后不要用首屏游标覆盖当前游标；只在还没加载更多时随新快照前移。
+  if (typeof data.runsCursor === 'string') {
+    state.historyBaseCursor = data.runsCursor;
+    if (!state.historyExpanded && !(state.historyExtra || []).length) {
+      state.historyCursor = data.runsCursor;
+    }
+  }
+  if (Array.isArray(state.historyExtra) && state.historyExtra.length) {
+    const ids = new Set(state.runs.map((item) => item.id));
+    state.historyExtra = state.historyExtra.filter((item) => !ids.has(item.id));
+  }
+  if (state.historySearch?.active && Array.isArray(state.historySearch.runs)) {
+    const ids = new Set(state.runs.map((item) => item.id));
+    state.historySearch.runs = state.historySearch.runs.map((item) =>
+      ids.has(item.id) ? { ...item, ...state.runs.find((run) => run.id === item.id) } : item,
+    );
+  }
   state.settings = data.settings || state.settings;
   state.highPrivilegeEnv = Array.isArray(data.highPrivilegeEnv)
     ? data.highPrivilegeEnv.filter((name) => typeof name === 'string')
@@ -719,9 +761,19 @@ function openSidebarMenu(anchor, items) {
 
 function patchRunInState(run) {
   if (!run || !run.id) return;
+  const patchList = (list) => {
+    if (!Array.isArray(list)) return list;
+    const index = list.findIndex((item) => item.id === run.id);
+    if (index === -1) return list;
+    const next = list.slice();
+    next[index] = { ...list[index], ...run };
+    return next;
+  };
   const index = state.runs.findIndex((item) => item.id === run.id);
   if (index === -1) state.runs.push(run);
   else state.runs[index] = { ...state.runs[index], ...run };
+  state.historyExtra = patchList(state.historyExtra);
+  if (state.historySearch) state.historySearch.runs = patchList(state.historySearch.runs) || [];
 }
 
 async function archiveSession(entry, archived) {
@@ -762,6 +814,10 @@ async function deleteSession(entry) {
     // 以服务端实际删掉的为准：部分失败时仍移除已删的，只把没删掉的留在列表里。
     const ids = new Set(Array.isArray(data?.removed) ? data.removed : entry.runs.map((item) => item.id));
     state.runs = state.runs.filter((item) => !ids.has(item.id));
+    state.historyExtra = (state.historyExtra || []).filter((item) => !ids.has(item.id));
+    if (state.historySearch) {
+      state.historySearch.runs = (state.historySearch.runs || []).filter((item) => !ids.has(item.id));
+    }
     if (state.run && ids.has(state.run.id)) {
       getRunStreamController?.()?.resetStage?.();
       getComposerController?.()?.refresh?.();
@@ -997,24 +1053,182 @@ function bucketThreads(threads, limit) {
   return { groups, total };
 }
 
+/** 合并首屏最近记录与「加载更多」追加的历史（按 id 去重，首屏更新优先）。 */
+function historyMergedRuns() {
+  const byId = new Map();
+  for (const run of state.runs || []) if (run?.id) byId.set(run.id, run);
+  for (const run of state.historyExtra || []) if (run?.id && !byId.has(run.id)) byId.set(run.id, run);
+  return [...byId.values()];
+}
+
+function emptyHistorySearch() {
+  return {
+    query: '',
+    active: false,
+    runs: [],
+    nextCursor: null,
+    total: 0,
+    scanned: 0,
+    truncated: false,
+    loading: false,
+  };
+}
+
+async function runHistorySearch(rawQuery) {
+  const query = String(rawQuery || '').trim();
+  const seq = (state.historySearchSeq = (state.historySearchSeq || 0) + 1);
+  if (!query) {
+    state.historySearch = emptyHistorySearch();
+    historySig = '';
+    renderHistory();
+    return;
+  }
+  state.historySearch = {
+    ...emptyHistorySearch(),
+    query,
+    active: true,
+    loading: true,
+  };
+  historySig = '';
+  renderHistory();
+  try {
+    const params = new URLSearchParams({ query, limit: '40' });
+    if (state.modeFilter) params.set('mode', state.modeFilter);
+    const data = await api(`/api/runs?${params.toString()}`);
+    if (seq !== state.historySearchSeq) return;
+    state.historySearch = {
+      query,
+      active: true,
+      runs: Array.isArray(data.runs) ? data.runs : [],
+      nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
+      total: Number(data.total) || 0,
+      scanned: Number(data.scanned) || 0,
+      truncated: data.retention?.degraded === true,
+      loading: false,
+    };
+    historySig = '';
+    renderHistory();
+  } catch (error) {
+    if (seq !== state.historySearchSeq) return;
+    state.historySearch = { ...emptyHistorySearch(), query, active: true };
+    historySig = '';
+    renderHistory();
+    toast(errText(error), 'error');
+  }
+}
+
+async function loadMoreHistory() {
+  const search = state.historySearch;
+  if (search?.active && search.query) {
+    if (search.loading || !search.nextCursor) return;
+    const seq = state.historySearchSeq;
+    state.historySearch = { ...search, loading: true };
+    renderHistory();
+    try {
+      const params = new URLSearchParams({ query: search.query, limit: '40', cursor: search.nextCursor });
+      if (state.modeFilter) params.set('mode', state.modeFilter);
+      const data = await api(`/api/runs?${params.toString()}`);
+      if (seq !== state.historySearchSeq) return;
+      const seen = new Set((search.runs || []).map((item) => item.id));
+      const appended = (data.runs || []).filter((item) => item?.id && !seen.has(item.id));
+      state.historySearch = {
+        ...search,
+        runs: [...(search.runs || []), ...appended],
+        nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : null,
+        total: Number(data.total) || search.total,
+        scanned: Number(data.scanned) || search.scanned,
+        truncated: data.retention?.degraded === true,
+        loading: false,
+      };
+      historySig = '';
+      renderHistory();
+    } catch (error) {
+      if (seq !== state.historySearchSeq) return;
+      state.historySearch = { ...search, loading: false };
+      historySig = '';
+      renderHistory();
+      toast(errText(error), 'error');
+    }
+    return;
+  }
+  if (!state.historyCursor) return;
+  const cursor = state.historyCursor;
+  try {
+    const params = new URLSearchParams({ limit: '40', cursor });
+    const data = await api(`/api/runs?${params.toString()}`);
+    const seen = new Set(historyMergedRuns().map((item) => item.id));
+    const appended = (data.runs || []).filter((item) => item?.id && !seen.has(item.id));
+    state.historyExtra = [...(state.historyExtra || []), ...appended];
+    state.historyCursor = typeof data.nextCursor === 'string' ? data.nextCursor : '';
+    state.historyExpanded = true;
+    historySig = '';
+    renderHistory();
+  } catch (error) {
+    toast(errText(error), 'error');
+  }
+}
+
+function updateHistoryControls(searchActive, search) {
+  if (ui.historySearch && document.activeElement !== ui.historySearch) {
+    ui.historySearch.value = searchActive ? search.query : '';
+  }
+  if (ui.historyMore) {
+    const showMore = searchActive
+      ? Boolean(search.nextCursor) || search.loading
+      : Boolean(state.historyCursor);
+    ui.historyMore.hidden = !showMore;
+    ui.historyMore.disabled = Boolean(searchActive && search.loading);
+    ui.historyMore.textContent = searchActive && search.loading ? t('正在加载…') : t('加载更多');
+  }
+  if (ui.historyNote) {
+    ui.historyNote.hidden = false;
+    const retention = clampInt(state.settings?.historyRetentionRuns, 4, 500, 40);
+    if (searchActive) {
+      if (search.loading && !(search.runs || []).length) {
+        ui.historyNote.textContent = t('正在搜索…');
+      } else {
+        ui.historyNote.textContent =
+          t('找到 {n} 条匹配（已扫描 {scanned} 条磁盘保留记录）', {
+            n: Number(search.total) || 0,
+            scanned: Number(search.scanned) || 0,
+          }) + (search.truncated ? t('；扫描已到上限') : '');
+      }
+    } else if (state.historyExpanded) {
+      ui.historyNote.textContent = t('已展开加载的会话；磁盘保留上限 {retention} 条', { retention });
+    } else {
+      ui.historyNote.textContent = t('每个工作空间显示最近 {limit} 条；磁盘保留上限 {retention} 条', {
+        limit: state.historyLimit || 12,
+        retention,
+      });
+    }
+  }
+}
+
 function renderHistory() {
   renderModeFilter();
   // 同一话题的多轮合并成一条会话：状态/时间取最新一轮，标题取首轮的问题。
   // 协作种类筛选在合并后的条目上叠加：话题里任一属于该类型的轮次即保留。
-  let threads = groupRunsByThread(state.runs);
+  const search = state.historySearch || emptyHistorySearch();
+  const searchActive = Boolean(search.active && String(search.query || '').trim());
+  const sourceRuns = searchActive ? search.runs || [] : historyMergedRuns();
+  let threads = groupRunsByThread(sourceRuns);
   if (state.modeFilter) {
     threads = threads.filter((entry) =>
       entry.runs.some((run) => normalizeModeId(run.mode) === state.modeFilter),
     );
   }
   const limit = state.historyLimit || 12;
+  const visibleLimit = searchActive || state.historyExpanded ? 500 : limit;
   const active = threads.filter((entry) => !entryArchived(entry));
-  const archived = threads.filter((entry) => entryArchived(entry)).slice(0, limit);
-  const tree = bucketThreads(active, limit);
+  const archived = threads.filter((entry) => entryArchived(entry)).slice(0, visibleLimit);
+  const tree = bucketThreads(active, visibleLimit);
   const entries = [...tree.groups.flatMap((group) => group.entries), ...archived];
+  updateHistoryControls(searchActive, search);
   // 指纹跳过（R2-16）：运行期间每 3 秒轮询一次，内容没变就不重建 DOM，
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
-  const sig = historySignature(entries, archived, tree.groups);
+  const sig =
+    historySignature(entries, archived, tree.groups) +
+    JSON.stringify([searchActive, search.query || '', search.nextCursor || '', search.total || 0]);
   if (sig === historySig) return;
   historySig = sig;
   const focusKey = focusedHistoryKey();
@@ -1025,7 +1239,12 @@ function renderHistory() {
   }
   if (archived.length) frag.append(renderArchivedGroup(archived));
   if (!tree.total && !archived.length) {
-    frag.append(elem('li', 'history-empty', state.modeFilter ? t('没有这种类型的会话') : t('还没有会话')));
+    const emptyText = searchActive
+      ? t('没有匹配的会话')
+      : state.modeFilter
+        ? t('没有这种类型的会话')
+        : t('还没有会话');
+    frag.append(elem('li', 'history-empty', emptyText));
   }
   ui.historyList.replaceChildren(frag);
   restoreHistoryFocus(focusKey);

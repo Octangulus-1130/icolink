@@ -24,7 +24,10 @@ const BOARD_ROOT = path.join(HOME_DATA_DIR, 'board');
 const PER_FILE_LIMIT = 2_000_000;
 const FLUSH_MS = 180;
 const RENDER_MS = 500;
-const KEEP_RUNS = 20;
+// 黑板保留最近 20 次；知识条目持久化保留最近 200 次（见 knowledge-store.js）。
+// 两者不同步是为了控制体积：黑板按参与者保存完整流式输出，单次可到数 MB。
+export const BOARD_KEEP_RUNS = 20;
+const KEEP_RUNS = BOARD_KEEP_RUNS;
 const SAFE_RUN_ID = /^run_[A-Za-z0-9_-]{4,40}$/;
 // index.json 只是索引：正常只有几 KB，给到 1 MB 已经非常宽松。
 const INDEX_LIMIT = 1_000_000;

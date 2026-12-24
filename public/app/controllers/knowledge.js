@@ -1,0 +1,251 @@
+/* icolink · 知识库（P1-1）
+   读持久化的知识条目：按范围（项目 / 工作区 / 当前运行）隔离，支持关键词、
+   类型筛选与分页；每条可跳回来源运行。不提供无范围全库查询。 */
+
+import { t } from '../../i18n.js';
+import { elem } from '../dom.js';
+
+const TYPE_TEXT = {
+  fact: '事实',
+  conclusion: '结论',
+  question: '待验证',
+  failure: '失败',
+  suggestion: '建议',
+};
+const STAGE_TEXT = { draft: '草稿', confirmed: '已确认阶段' };
+const VERIFY_TEXT = { pending: '待验证', verified: '已验证', disputed: '有争议' };
+
+function basename(value) {
+  const clean = String(value || '').replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+function runTitle(run) {
+  if (!run) return '';
+  return (
+    String(run.title || run.prompt || '')
+      .trim()
+      .split('\n')[0]
+      .slice(0, 46) ||
+    run.id ||
+    ''
+  );
+}
+
+function scopeChoices(state) {
+  const map = new Map();
+  const add = (value, label) => {
+    if (!value || map.has(value)) return;
+    map.set(value, label);
+  };
+  const current = state.run;
+  for (const project of Array.isArray(state.projects) ? state.projects : []) {
+    if (!project?.id) continue;
+    add(`project:${project.id}`, t('项目：{name}', { name: project.name || project.id }));
+  }
+  if (current?.projectId) {
+    const project = (state.projects || []).find((item) => item.id === current.projectId);
+    add(`project:${current.projectId}`, t('项目：{name}', { name: project?.name || current.projectId }));
+  }
+  const seenWorkspaces = new Set();
+  const addWorkspace = (ws) => {
+    if (typeof ws !== 'string' || !ws || seenWorkspaces.has(ws)) return;
+    seenWorkspaces.add(ws);
+    add(`workspace:${ws}`, t('工作空间：{name}', { name: basename(ws) }));
+  };
+  if (typeof current?.workspace === 'string') addWorkspace(current.workspace);
+  if (typeof state.cwd === 'string') addWorkspace(state.cwd);
+  for (const run of [...(state.runs || []), ...(state.historyExtra || [])]) {
+    addWorkspace(typeof run?.workspace === 'string' ? run.workspace : run?.cwd || '');
+  }
+  if (current?.id) {
+    add(`run:${current.id}`, t('当前运行：{name}', { name: runTitle(current) }));
+  }
+  return [...map.entries()].map(([value, label]) => ({ value, label }));
+}
+
+function defaultScope(state, choices) {
+  const current = state.run;
+  if (current?.projectId && choices.some((item) => item.value === `project:${current.projectId}`)) {
+    return `project:${current.projectId}`;
+  }
+  if (
+    typeof current?.workspace === 'string' &&
+    current.workspace &&
+    choices.some((item) => item.value === `workspace:${current.workspace}`)
+  ) {
+    return `workspace:${current.workspace}`;
+  }
+  if (current?.id && choices.some((item) => item.value === `run:${current.id}`)) {
+    return `run:${current.id}`;
+  }
+  return choices[0]?.value || '';
+}
+
+function buildParams(ui, cursor, reset) {
+  const value = ui.knowledgeScope.value || '';
+  const [kind, ...rest] = value.split(':');
+  const scopeValue = rest.join(':');
+  const params = new URLSearchParams({ limit: '20' });
+  if (kind === 'project') params.set('projectId', scopeValue);
+  else if (kind === 'workspace') params.set('workspace', scopeValue);
+  else if (kind === 'run') params.set('runId', scopeValue);
+  const query = ui.knowledgeSearch.value.trim();
+  if (query) params.set('query', query);
+  const type = ui.knowledgeType.value;
+  if (type) params.set('type', type);
+  if (!reset && cursor) params.set('cursor', cursor);
+  return params;
+}
+
+function entryRow(entry, deps) {
+  const { ui, hideSheet, loadRun, notify, errorText } = deps;
+  const li = elem('li', 'knowledge-row');
+  const head = elem('div', 'knowledge-head');
+  head.append(
+    elem('span', 'knowledge-type', t(TYPE_TEXT[entry.type] || entry.type || '事实')),
+    elem('span', 'knowledge-stage', t(STAGE_TEXT[entry.stage] || entry.stage || '草稿')),
+    elem('span', 'knowledge-verify', t(VERIFY_TEXT[entry.verification] || entry.verification || '待验证')),
+  );
+  const origin = entry.origin || {};
+  const meta = [
+    entry.sourceHarness ? t('来自 {name}', { name: entry.sourceHarness }) : '',
+    entry.updatedAt || entry.createdAt || '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  head.append(elem('span', 'knowledge-meta', meta));
+  li.append(head);
+  li.append(elem('p', 'knowledge-content', entry.content || ''));
+  const foot = elem('div', 'knowledge-foot');
+  const idText = [entry.id, origin.runTitle || '', origin.runId || ''].filter(Boolean).join(' · ');
+  foot.append(elem('span', 'knowledge-origin', idText));
+  if (origin.runId) {
+    const open = elem('button', 'btn btn-quiet btn-sm', t('打开来源运行'));
+    open.type = 'button';
+    open.addEventListener('click', () => {
+      hideSheet(ui.knowledgeDialog);
+      Promise.resolve(loadRun(origin.runId)).catch((error) => notify(errorText(error), 'error'));
+    });
+    foot.append(open);
+  }
+  li.append(foot);
+  return li;
+}
+
+function renderLoaded(ui, data, reset, deps) {
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  if (reset) ui.knowledgeList.replaceChildren();
+  if (!entries.length && reset) {
+    const empty = ui.knowledgeSearch.value.trim()
+      ? t('没有匹配的知识条目。')
+      : t('这个范围内还没有知识条目。');
+    ui.knowledgeList.replaceChildren(elem('li', 'hint', empty));
+  } else {
+    if (!reset) ui.knowledgeList.querySelector('.hint')?.remove();
+    for (const entry of entries) ui.knowledgeList.append(entryRow(entry, deps));
+  }
+  const retention = data.retention || {};
+  const summary = t('共 {total} 条（扫描 {scanned} 次运行）', {
+    total: Number(data.total) || 0,
+    scanned: Number(data.scanned) || 0,
+  });
+  ui.knowledgeSummary.textContent = summary + (data.truncated ? t('；扫描已到上限') : '');
+  ui.knowledgeNote.textContent = retention.note
+    ? t('知识默认保留最近 {runs} 次运行；黑板保留最近 {board} 次。', {
+        runs: Number(retention.knowledgeRuns) || 200,
+        board: Number(retention.boardRuns) || 20,
+      })
+    : '';
+  ui.knowledgeSub.textContent = t('只显示所选范围（项目 / 工作空间 / 运行）内的知识，不跨项目合并。');
+}
+
+export function createKnowledgeController(ctx) {
+  const { request, errorText, state, ui, showSheet, hideSheet, loadRun, notify } = ctx;
+  const rowDeps = { ui, hideSheet, loadRun, notify, errorText };
+  let seq = 0;
+  let cursor = '';
+  let loading = false;
+
+  function refreshScopeOptions() {
+    const choices = scopeChoices(state);
+    const previous = ui.knowledgeScope.value;
+    ui.knowledgeScope.replaceChildren(...choices.map((item) => new Option(item.label, item.value)));
+    const wanted = choices.some((item) => item.value === previous) ? previous : defaultScope(state, choices);
+    ui.knowledgeScope.value = wanted;
+    return choices.length > 0;
+  }
+
+  async function load(reset = true) {
+    if ((loading && !reset) || !ui.knowledgeScope.value) return;
+    const mine = (seq += 1);
+    loading = true;
+    ui.knowledgeMore.disabled = true;
+    cursor = reset ? '' : cursor;
+    if (reset) {
+      ui.knowledgeList.replaceChildren(elem('li', 'hint', t('正在读取知识条目…')));
+      ui.knowledgeMore.hidden = true;
+      ui.knowledgeNote.textContent = '';
+    } else {
+      ui.knowledgeMore.textContent = t('正在加载…');
+    }
+    try {
+      const data = await request(`/api/knowledge?${buildParams(ui, cursor, reset).toString()}`);
+      if (mine !== seq) return;
+      renderLoaded(ui, data, reset, rowDeps);
+      cursor = typeof data.nextCursor === 'string' ? data.nextCursor : '';
+      ui.knowledgeMore.hidden = !cursor;
+    } catch (error) {
+      if (mine !== seq) return;
+      ui.knowledgeList.replaceChildren(elem('li', 'hint', errorText(error)));
+      ui.knowledgeSummary.textContent = '';
+      ui.knowledgeMore.hidden = true;
+    } finally {
+      if (mine === seq) {
+        loading = false;
+        ui.knowledgeMore.disabled = false;
+        ui.knowledgeMore.textContent = t('加载更多');
+      }
+    }
+  }
+
+  async function open() {
+    ui.knowledgeSearch.value = '';
+    ui.knowledgeType.value = '';
+    ui.knowledgeSummary.textContent = '';
+    ui.knowledgeNote.textContent = '';
+    ui.knowledgeSub.textContent = '';
+    ui.knowledgeList.replaceChildren();
+    const hasScope = refreshScopeOptions();
+    showSheet(ui.knowledgeDialog);
+    if (!hasScope) {
+      ui.knowledgeSummary.textContent = t('先打开或运行一次会话，或先创建项目，再查看知识。');
+      ui.knowledgeMore.hidden = true;
+      return;
+    }
+    await load(true);
+  }
+
+  function bind() {
+    const reload = () => load(true).catch((error) => notify(errorText(error), 'error'));
+    ui.knowledgeBtn?.addEventListener('click', () => {
+      open().catch((error) => notify(errorText(error), 'error'));
+    });
+    ui.knowledgeScope?.addEventListener('change', reload);
+    ui.knowledgeType?.addEventListener('change', reload);
+    ui.knowledgeSearch?.addEventListener('change', reload);
+    ui.knowledgeSearch?.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      reload();
+    });
+    ui.knowledgeMore?.addEventListener('click', () => {
+      load(false).catch((error) => notify(errorText(error), 'error'));
+    });
+    ui.closeKnowledge?.addEventListener('click', () => hideSheet(ui.knowledgeDialog));
+    ui.knowledgeDone?.addEventListener('click', () => hideSheet(ui.knowledgeDialog));
+  }
+
+  return { open, bind };
+}

@@ -67,6 +67,24 @@ function costText(value) {
   return `$${fixed || '0'}`;
 }
 
+/** 三态来源标记：实测 / 估算 / 含估算（未知时值本身已显示「未知」）。 */
+function usageSourceLabel(summary) {
+  if (!summary?.known) return '';
+  if (summary.source === 'estimated') return ` ${t('（估算）')}`;
+  if (summary.source === 'mixed') return ` ${t('（含估算）')}`;
+  return ` ${t('（实测）')}`;
+}
+
+function tokenCell(summary) {
+  if (!summary?.known) return t('未知');
+  return `${tokenText(summary.value)}${usageSourceLabel(summary)}`;
+}
+
+function costCell(summary) {
+  if (!summary?.known) return t('未知');
+  return `${costText(summary.value)}${usageSourceLabel(summary)}`;
+}
+
 /** 活跃热力图：按周列排布的日历格子（GitHub 风格），悬停/聚焦可读每天数据。 */
 function renderHeatmap(stats) {
   const daily = stats.daily;
@@ -134,7 +152,7 @@ function confirmationTextOf(item) {
 }
 
 function workflowRowOf(item, texts) {
-  const { pctText, durationText, tokenText, costText } = texts;
+  const { pctText, durationText, tokenCell, costCell } = texts;
   const revisions = item.revisions?.avgPerTask;
   return [
     workflowLabelOf(item),
@@ -146,8 +164,8 @@ function workflowRowOf(item, texts) {
     revisions == null ? t('未知') : Number(revisions).toFixed(2),
     String(item.tasks?.retries || 0),
     String(item.reviewer?.unreviewed || 0),
-    item.resources?.tokens?.known ? tokenText(item.resources.tokens.value) : t('未知'),
-    item.resources?.cost?.known ? costText(item.resources.cost.value) : t('未知'),
+    tokenCell(item.resources?.tokens),
+    costCell(item.resources?.cost),
     confirmationTextOf(item),
     item.insufficient ? t('样本不足') : t('充足'),
   ];
@@ -180,8 +198,18 @@ function renderStats(ctx, stats) {
   const usageNote = (summary, emptyText) => {
     const total = Number(runs.total) || 0;
     const withData = Number(summary?.runsWithData) || 0;
-    if (!total || withData >= total) return '';
-    return withData > 0 ? t('{n}/{total} 次运行有回报', { n: withData, total }) : emptyText;
+    const measured = Number(summary?.measuredRuns) || 0;
+    const estimated = Number(summary?.estimatedRuns) || 0;
+    const unknown = Number(summary?.unknownRuns) || Math.max(0, total - withData);
+    const breakdown = t('实测 {m} 次 · 估算 {e} 次 · 未知 {u} 次', {
+      m: measured,
+      e: estimated,
+      u: unknown,
+    });
+    if (!total) return breakdown;
+    if (withData >= total) return breakdown;
+    const coverage = withData > 0 ? t('{n}/{total} 次运行有回报', { n: withData, total }) : emptyText;
+    return `${coverage} · ${breakdown}`;
   };
   cards.append(
     card(t('运行次数'), String(runs.total || 0)),
@@ -190,16 +218,8 @@ function renderStats(ctx, stats) {
     card(t('超时比例'), pctText(execution.timeoutRate)),
     card(t('任务重试'), String(tasks.retries || 0)),
     card(t('复核通过率'), pctText(reviewer.passRate)),
-    card(
-      t('Token 用量'),
-      overall.tokens?.known ? tokenText(overall.tokens.value) : t('未知'),
-      usageNote(overall.tokens, t('暂无运行回报 Token 用量')),
-    ),
-    card(
-      t('费用'),
-      overall.cost?.known ? costText(overall.cost.value) : t('未知'),
-      usageNote(overall.cost, t('暂无运行回报费用')),
-    ),
+    card(t('Token 用量'), tokenCell(overall.tokens), usageNote(overall.tokens, t('暂无运行回报 Token 用量'))),
+    card(t('费用'), costCell(overall.cost), usageNote(overall.cost, t('暂无运行回报费用'))),
   );
 
   const harnessRows = (stats.byHarness || []).map((item) => [
@@ -225,7 +245,7 @@ function renderStats(ctx, stats) {
   ]);
 
   const workflowRows = (stats.byWorkflowVersion || []).map((item) =>
-    workflowRowOf(item, { pctText, durationText, tokenText, costText }),
+    workflowRowOf(item, { pctText, durationText, tokenCell, costCell }),
   );
 
   const heatmap = renderHeatmap(stats);

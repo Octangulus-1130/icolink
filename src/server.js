@@ -26,6 +26,10 @@ import { createShareRoutes } from './routes/shares.js';
 import { createUpdateRoutes } from './routes/updates.js';
 import { createUploadRoutes } from './routes/uploads.js';
 import { createRunRoutes } from './routes/runs.js';
+import { createHistoryRoutes } from './routes/history.js';
+import { createKnowledgeRoutes } from './routes/knowledge.js';
+import { encodeRunCursor } from './history-search.js';
+import { isTerminal } from './status.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
 import { safeEqual, HOME_DATA_DIR } from './util.js';
@@ -93,6 +97,9 @@ export const STATIC_FILES = new Map([
     ['app/controllers/evidence-panels.js', 'text/javascript; charset=utf-8'],
   ],
   ['/app/controllers/materials.js', ['app/controllers/materials.js', 'text/javascript; charset=utf-8']],
+  // P1-1 / P1-1a：知识库检索与两次运行对比。
+  ['/app/controllers/knowledge.js', ['app/controllers/knowledge.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/compare.js', ['app/controllers/compare.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/run-view.js', ['app/controllers/run-view.js', 'text/javascript; charset=utf-8']],
   ['/i18n.js', ['i18n.js', 'text/javascript; charset=utf-8']],
   ['/theme.js', ['theme.js', 'text/javascript; charset=utf-8']],
@@ -153,6 +160,29 @@ function sandboxSummary() {
     // 界面必须能区分「限制写入」与「限制读取」，否则会把它当成硬隔离。
     readScope: probe.readScope || '',
     note: probe.note,
+  };
+}
+
+/**
+ * /api/state 的最近运行快照（P1-1a）：仍然只发 publicRun 投影，并带上最后一页
+ * 的游标，侧栏「加载更多」与搜索继续走 GET /api/runs。
+ */
+function stateRunsPayload(core, settings) {
+  const runs = core.store.list(40).map((summary) => {
+    const full = typeof core.store.get === 'function' ? core.store.get(summary.id) : null;
+    return publicRun(full || summary);
+  });
+  // 游标锚定「已返回的终态记录里最旧的一条」：list() 会优先放入未结束运行，
+  // 若用列表最后一条（可能是很旧的活跃运行）当游标，会跳过被省略的较新终态记录。
+  const terminal = runs.filter((run) => isTerminal(run.state));
+  const anchor = terminal.length ? terminal[terminal.length - 1] : null;
+  return {
+    runs,
+    runsCursor: anchor ? encodeRunCursor(anchor) : '',
+    history: {
+      initialShown: runs.length,
+      retentionRuns: Number(settings.historyRetentionRuns) || 0,
+    },
   };
 }
 
@@ -569,6 +599,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const updateRoutes = createUpdateRoutes({ appRuntime });
   const uploadRoutes = createUploadRoutes({ core });
   const runRoutes = createRunRoutes({ core });
+  const historyRoutes = createHistoryRoutes({ core });
+  const knowledgeRoutes = createKnowledgeRoutes({ core });
   const mcpClientRoutes = createMcpClientRoutes({ core });
   const projectRoutes = createProjectRoutes({ core, withExportLock });
 
@@ -599,6 +631,8 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     shareRoutes,
     updateRoutes,
     uploadRoutes,
+    historyRoutes,
+    knowledgeRoutes,
     runRoutes,
     mcpClientRoutes,
     projectRoutes,
@@ -649,6 +683,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
 
     if (pathname === '/api/state' && method === 'GET') {
       const settings = core.config.settings;
+      const stateRuns = stateRunsPayload(core, settings);
       sendJson(res, 200, {
         harnesses: (await core.config.listHarnessesAsync()).map(publicHarness),
         settings,
@@ -660,15 +695,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         // 高权限变量清单由 runner 唯一维护，界面拿这份去标红，不各自抄一份。
         highPrivilegeEnv: [...HIGH_PRIVILEGE_ENV],
         // 必须是 publicRun 投影，不能直接发原始记录：steps[].output 单步上限
-        // 2 MB，而界面每 3 秒轮询一次、拿到的只是列表摘要。正文走 chunk 事件与
-        // /api/runs/:id/steps/:stepId/output 按需读取。
-        // store.list() 返回的是侧栏摘要行（没有 steps）。这里必须按 id 取回
-        // 完整记录再投影，否则 publicRun 会把摘要当成完整 run：要么 500，
-        // 要么把步骤元数据丢成空数组。记录文件缺失时退回摘要行，至少不崩。
-        runs: core.store.list(40).map((summary) => {
-          const full = typeof core.store.get === 'function' ? core.store.get(summary.id) : null;
-          return publicRun(full || summary);
-        }),
+        // 正文走 chunk 事件与 /api/runs/:id/steps/:stepId/output 按需读取；
+        // 下一页历史游标与保留策略说明（P1-1a）随快照给出。
+        runs: stateRuns.runs,
+        runsCursor: stateRuns.runsCursor,
+        history: stateRuns.history,
         defaults: {
           cwd: settings.workspaceRoots[0],
           // 导出默认落点（P-307）：界面把它显示出来，用户不必去猜文件在哪。

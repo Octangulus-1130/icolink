@@ -91,6 +91,54 @@ export class KnowledgeSpace {
     return this.entries.size;
   }
 
+  /**
+   * 从持久化快照恢复（P1-1）：进程重启后人工核验或查看历史知识要用。
+   * 只接受白名单字段并保持原 ID / 时间戳；无效条目直接忽略。
+   */
+  load(snapshot = {}) {
+    const list = Array.isArray(snapshot)
+      ? snapshot
+      : Array.isArray(snapshot?.entries)
+        ? snapshot.entries
+        : [];
+    this.entries.clear();
+    this.seq = 0;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const id = typeof raw.id === 'string' && /^knowledge-\d{1,4}$/.test(raw.id) ? raw.id : '';
+      const body = text(raw.content);
+      if (!id || !body || this.entries.size >= MAX_ENTRIES) continue;
+      const at = typeof raw.createdAt === 'string' ? raw.createdAt.slice(0, 40) : this.#stamp();
+      const entry = {
+        id,
+        type: TYPE_SET.has(raw.type) ? raw.type : ENTRY_TYPES.FACT,
+        content: body,
+        sourceHarness: text(raw.sourceHarness, 40),
+        sourceTask: text(raw.sourceTask, 40),
+        verification: VERIFY_SET.has(raw.verification) ? raw.verification : VERIFICATION.PENDING,
+        stage: STAGE_SET.has(raw.stage) ? raw.stage : STAGE.DRAFT,
+        references: Array.isArray(raw.references)
+          ? raw.references
+              .filter((ref) => ref && typeof ref === 'object')
+              .slice(-MAX_REFS)
+              .map((ref) => ({
+                by: text(ref.by, 40) || 'unknown',
+                at: typeof ref.at === 'string' ? ref.at.slice(0, 40) : '',
+              }))
+          : [],
+        createdAt: at,
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt.slice(0, 40) : at,
+      };
+      if (typeof raw.verifiedBy === 'string' && raw.verifiedBy.trim()) {
+        entry.verifiedBy = text(raw.verifiedBy, 40);
+      }
+      this.entries.set(entry.id, entry);
+      const n = Number(id.slice(id.lastIndexOf('-') + 1));
+      if (Number.isFinite(n) && n > this.seq) this.seq = Math.floor(n);
+    }
+    return this;
+  }
+
   #stamp() {
     return new Date(this.now()).toISOString();
   }

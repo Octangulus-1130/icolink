@@ -19,6 +19,10 @@
  * 统计是拿来判断「谁更稳」的，不是拿来回顾内容的。
  */
 
+// 费用与 token 的三态归一（P1-3a）复用预算层的同一套口径，避免统计与运行视图
+// 对同一条历史记录给出两种结论（例如旧记录的 measured $0 误报）。
+import { normalizeCostMeasure, normalizeMeasure } from './budget.js';
+
 /** 统计结果格式版本。 */
 export const STATS_SCHEMA = 1;
 
@@ -347,14 +351,19 @@ export function buildStats(
   return result;
 }
 
+function addResourceMeasure(bucket, view) {
+  if (view.source === 'estimated') bucket.estimatedRuns += 1;
+  else if (view.source === 'measured') bucket.measuredRuns += 1;
+  else bucket.unknownRuns += 1;
+  if (view.value != null && view.source !== 'unknown') bucket.total += view.value;
+}
+
 /** 把选中运行摊平成任务、步骤与两个维度的分组。 */
 function collect(runs) {
   const tasks = [];
   const steps = [];
-  let tokensKnown = 0;
-  let tokensTotal = 0;
-  let costKnown = 0;
-  let costTotal = 0;
+  const tokens = { measuredRuns: 0, estimatedRuns: 0, unknownRuns: 0, total: 0 };
+  const cost = { measuredRuns: 0, estimatedRuns: 0, unknownRuns: 0, total: 0 };
   const byHarness = new Map();
   const byTaskType = new Map();
 
@@ -366,19 +375,10 @@ function collect(runs) {
     tasks.push(...runTasks);
     steps.push(...runSteps);
 
-    // 未知是 null，不是 0：Number(null) === 0 曾把「没回报」显示成「用了 0 token / $0」。
-    const tokenRaw = run.budget?.tokens?.value;
-    const tokenValue = tokenRaw === null || tokenRaw === undefined ? NaN : Number(tokenRaw);
-    if (Number.isFinite(tokenValue) && tokenValue >= 0) {
-      tokensKnown += 1;
-      tokensTotal += tokenValue;
-    }
-    const costRaw = run.budget?.cost?.value;
-    const costValue = costRaw === null || costRaw === undefined ? NaN : Number(costRaw);
-    if (Number.isFinite(costValue) && costValue >= 0) {
-      costKnown += 1;
-      costTotal += costValue;
-    }
+    // 未知是 null，不是 0：旧记录里只有 Token 却写成 measured $0 的费用也按
+    // 同一口径降级成 unknown，不参与已知费用汇总（P1-3a）。
+    addResourceMeasure(tokens, normalizeMeasure(run.budget?.tokens));
+    addResourceMeasure(cost, normalizeCostMeasure(run.budget?.cost, run.budget?.tokens));
 
     for (const task of runTasks) {
       groupOf(byHarness, task.assignedHarness || UNTYPED).tasks.push(task);
@@ -388,7 +388,18 @@ function collect(runs) {
       groupOf(byHarness, step.harnessId || UNTYPED).steps.push(step);
     }
   }
-  return { tasks, steps, tokensKnown, tokensTotal, costKnown, costTotal, byHarness, byTaskType };
+  return {
+    tasks,
+    steps,
+    tokens,
+    cost,
+    tokensKnown: tokens.measuredRuns + tokens.estimatedRuns,
+    tokensTotal: tokens.total,
+    costKnown: cost.measuredRuns + cost.estimatedRuns,
+    costTotal: cost.total,
+    byHarness,
+    byTaskType,
+  };
 }
 
 /** 取分组，没有就建一个；任务与步骤两个数组各自累加。 */
@@ -602,22 +613,55 @@ function runDurations(runs) {
     .filter((value) => Number.isFinite(value));
 }
 
-function tokenSummary({ tokensKnown, tokensTotal }) {
+function resourceSource(measuredRuns, estimatedRuns) {
+  if (measuredRuns > 0 && estimatedRuns > 0) return 'mixed';
+  if (estimatedRuns > 0) return 'estimated';
+  if (measuredRuns > 0) return 'measured';
+  return 'unknown';
+}
+
+function tokenSummary({ tokens = null } = {}) {
+  const measured = Number(tokens?.measuredRuns) || 0;
+  const estimated = Number(tokens?.estimatedRuns) || 0;
+  const unknown = Number(tokens?.unknownRuns) || 0;
+  const runsWithData = measured + estimated;
+  const known = runsWithData > 0;
   return {
-    known: tokensKnown > 0,
-    value: tokensKnown > 0 ? tokensTotal : null,
-    runsWithData: tokensKnown,
-    note: tokensKnown > 0 ? '' : '运行的 CLI 没有回报 token 用量',
+    known,
+    value: known && tokens ? tokens.total : null,
+    runsWithData,
+    measuredRuns: measured,
+    estimatedRuns: estimated,
+    unknownRuns: unknown,
+    source: resourceSource(measured, estimated),
+    note: known
+      ? estimated > 0
+        ? `含 ${estimated} 次估算，不是 CLI 回报的真实用量`
+        : ''
+      : '运行的 CLI 没有回报 token 用量',
   };
 }
 
-function costSummary({ costKnown, costTotal }) {
+function costSummary({ cost = null } = {}) {
+  const measured = Number(cost?.measuredRuns) || 0;
+  const estimated = Number(cost?.estimatedRuns) || 0;
+  const unknown = Number(cost?.unknownRuns) || 0;
+  const runsWithData = measured + estimated;
+  const known = runsWithData > 0;
   return {
-    known: costKnown > 0,
-    value: costKnown > 0 ? costTotal : null,
-    runsWithData: costKnown,
+    known,
+    value: known && cost ? Number(cost.total.toFixed(6)) : null,
+    runsWithData,
+    measuredRuns: measured,
+    estimatedRuns: estimated,
+    unknownRuns: unknown,
+    source: resourceSource(measured, estimated),
     currency: 'USD',
-    note: costKnown > 0 ? '' : '没有费用数据；不按字符数估算',
+    note: known
+      ? estimated > 0
+        ? `含 ${estimated} 次估算，不是账单金额`
+        : ''
+      : '没有费用数据；不按字符数估算',
   };
 }
 

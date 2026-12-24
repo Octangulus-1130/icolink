@@ -163,10 +163,13 @@ export class Orchestrator {
     // B-01/B-02：产物索引（可选）。校验产物引用时复用已记录 sha256 / 路径授权；
     // 未注入时从任务图与本次产物路径在安全边界内推导。
     artifacts = null,
+    // P1-1：知识持久化存储（可选）。未注入时保持旧的纯内存行为（单测直接构造）。
+    knowledgeStore = null,
   }) {
     this.store = store;
     this.config = config;
     this.artifacts = artifacts || null;
+    this.knowledgeStore = knowledgeStore || null;
     this.board = board || null;
     // 项目（P-309）：可选注入。没有它时退化为「没有项目概念」的旧行为，
     // 测试与嵌入方不必为此改造；有它时，start() 会统一校验项目范围，
@@ -403,12 +406,13 @@ export class Orchestrator {
       this.runSems.set(run.id, new Semaphore(budget.limits.maxConcurrent));
     }
     this.knowledge.set(run.id, new KnowledgeSpace());
-    // 只留最近 20 个知识空间：跑完之后界面还能查到这次任务沉淀了什么，
-    // 但不会随历史记录无限增长。
+    // 只留最近 20 个内存知识空间：历史查询与核验会从持久化存储按需恢复（P1-1），
+    // 不再因为进程内超过 20 条就丢失。
     while (this.knowledge.size > 20) {
       const oldest = this.knowledge.keys().next().value;
       this.knowledge.delete(oldest);
     }
+    this.#persistKnowledge(run.id);
 
     // 黑板名单在开跑前一次给全：并发广播 / 圆桌第 1 轮 / 接力每一步都该看到
     // 同一份完整名单，不能按「当时已登记的条目」反推（见 Board#preamble）。
@@ -2138,6 +2142,91 @@ export class Orchestrator {
    * 失败也记一条（第 4 条）：后来的人最想知道的是「这条路试过了、走不通、
    * 因为 X」，而不是再试一遍。
    */
+  /**
+   * 把一次运行的知识快照写入持久化存储（P1-1）。
+   *
+   * 写盘失败不打断运行：内存里的知识空间仍然可用，只是重启后读不到这一份。
+   * 落盘前由 KnowledgeStore 统一脱敏、限长与按保留策略裁剪。
+   */
+  #persistKnowledge(runId) {
+    const store = this.knowledgeStore;
+    const space = this.knowledge.get(runId);
+    if (!store || !space) return;
+    // 重启后若运行记录已不在缓存里，保留已有知识文件里的归属元数据，避免
+    // 人工核验把项目 / 工作区标签覆盖成空（会让按项目检索不到）。
+    let prior = null;
+    try {
+      prior = this.knowledgeStore.getRun(runId);
+    } catch {
+      prior = null;
+    }
+    // 空知识空间不落空文件：启动时不为尚无知识的运行占保留名额，也不把
+    // 「没有知识记录」的 404 悄悄变成空数组；已有持久化记录（核验/清空）仍更新。
+    if (space.size === 0 && !prior) return;
+    const run =
+      this.store.get(runId) ||
+      (typeof this.store.readSanitized === 'function' ? this.store.readSanitized(runId) : null) ||
+      {};
+    const pick = (field, fallback = '') => {
+      const value = run[field];
+      if (typeof value === 'string' && value) return value;
+      if (field === 'title')
+        return (
+          fallback ||
+          String(run.prompt || '')
+            .trim()
+            .split('\n')[0]
+            .slice(0, 120)
+        );
+      return fallback;
+    };
+    const title = pick(
+      'title',
+      prior?.title ||
+        String(run.prompt || '')
+          .trim()
+          .split('\n')[0]
+          .slice(0, 120),
+    );
+    try {
+      store.saveRun(
+        {
+          runId,
+          projectId: pick('projectId', prior?.projectId || ''),
+          workspace: pick('workspace', prior?.workspace || run.cwd || ''),
+          threadId: pick('threadId', prior?.threadId || runId),
+          title,
+          mode: pick('mode', prior?.mode || ''),
+          createdAt: pick('createdAt', prior?.createdAt || ''),
+        },
+        space.toJSON(),
+      );
+    } catch {
+      /* 持久化失败不影响当前运行 */
+    }
+  }
+
+  /** 取运行时知识空间；内存里没有时从持久化存储恢复并缓存。 */
+  #knowledgeSpace(runId) {
+    const cached = this.knowledge.get(runId);
+    if (cached) return cached;
+    if (!this.knowledgeStore) return null;
+    let record = null;
+    try {
+      record = this.knowledgeStore.getRun(runId);
+    } catch {
+      record = null;
+    }
+    if (!record) return null;
+    const space = new KnowledgeSpace().load(record);
+    this.knowledge.set(runId, space);
+    while (this.knowledge.size > 20) {
+      const oldest = this.knowledge.keys().next().value;
+      this.knowledge.delete(oldest);
+    }
+    return space;
+  }
+
   #collectKnowledge(runId, { harness, taskId, label, result }) {
     const space = this.knowledge.get(runId);
     if (!space || !result) return;
@@ -2157,11 +2246,44 @@ export class Orchestrator {
         sourceTask: taskId || '',
       });
     }
+    this.#persistKnowledge(runId);
   }
 
-  /** 供界面 / API 查询这次运行沉淀了什么。跑完仍可查（保留最近 20 次）。 */
+  /**
+   * 供界面 / API 查询这次运行沉淀了什么。
+   *
+   * 内存里有就用内存快照；内存被挤掉或进程重启后，从持久化存储读回
+   * （P1-1：不再因重启 / 超过 20 次运行就 404）。
+   */
   knowledgeOf(runId) {
-    return this.knowledge.get(runId)?.toJSON() || null;
+    const memory = this.knowledge.get(runId);
+    if (memory) return memory.toJSON();
+    const record = this.#knowledgeStoreRecord(runId);
+    if (!record) return null;
+    return {
+      entries: record.entries,
+      counts: record.counts,
+      meta: {
+        runId: record.runId,
+        projectId: record.projectId,
+        workspace: record.workspace,
+        threadId: record.threadId,
+        title: record.title,
+        mode: record.mode,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+      },
+      persisted: true,
+    };
+  }
+
+  #knowledgeStoreRecord(runId) {
+    if (!this.knowledgeStore) return null;
+    try {
+      return this.knowledgeStore.getRun(runId);
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -2172,25 +2294,33 @@ export class Orchestrator {
    * 下游引用它等于引用一句没有根据的话。
    */
   reviewKnowledge(runId, { id = '', action = '', content = '' } = {}) {
-    const space = this.knowledge.get(runId);
+    const space = this.#knowledgeSpace(runId);
     if (!space) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
     if (!space.get(id)) throw new HttpError(404, '找不到这条知识', 'knowledge_entry_missing');
     const who = 'user';
-    if (action === 'verify') return space.verify(id, { verdict: VERIFICATION.VERIFIED, by: who });
-    if (action === 'dispute') return space.verify(id, { verdict: VERIFICATION.DISPUTED, by: who });
+    const finish = (entry) => {
+      this.#persistKnowledge(runId);
+      return entry;
+    };
+    if (action === 'verify') {
+      return finish(space.verify(id, { verdict: VERIFICATION.VERIFIED, by: who }));
+    }
+    if (action === 'dispute') {
+      return finish(space.verify(id, { verdict: VERIFICATION.DISPUTED, by: who }));
+    }
     if (action === 'confirm') {
       // 有争议的条目先解决争议再确认：让它同时是「有争议」和「已确认」，
       // 下游会看到一句自相矛盾的话，而且 counts.confirmed 会把它算进去。
       if (space.get(id).verification === VERIFICATION.DISPUTED) {
         throw new HttpError(409, '这条还有争议，先确认或撤销争议再标为已确认', 'knowledge_disputed');
       }
-      return space.update(id, { stage: STAGE.CONFIRMED });
+      return finish(space.update(id, { stage: STAGE.CONFIRMED }));
     }
-    if (action === 'draft') return space.update(id, { stage: STAGE.DRAFT });
+    if (action === 'draft') return finish(space.update(id, { stage: STAGE.DRAFT }));
     if (action === 'edit') {
       const next = space.update(id, { content });
       if (!next) throw new HttpError(400, '内容不能为空', 'knowledge_content_invalid');
-      return next;
+      return finish(next);
     }
     throw new HttpError(
       400,

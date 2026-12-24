@@ -559,9 +559,8 @@ async function getArtifacts(req, res, { core, runId }) {
   return true;
 }
 
-// 结构化知识（O-209）。只对「还在内存里的最近 20 次」可查：
-// 更早的运行没有这一项，返回 404 比返回一个空数组诚实——
-// 空数组会被读成「这次什么都没沉淀」。
+// 结构化知识（O-209 / P1-1）。内存里没有时 orchestrator.knowledgeOf 会从
+// 持久化存储读回；只有确实没有这一次的知识记录才返回 404。
 function getKnowledge(req, res, { core, runId }) {
   const knowledge = core.orchestrator.knowledgeOf(runId);
   if (!knowledge) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
@@ -650,6 +649,7 @@ function deleteRun(req, res, { core, runId }) {
     ['workspace', (id) => core.workspaces?.remove?.(id)],
     ['artifacts', (id) => core.artifacts?.forgetRun?.(id)],
     ['memory', (id) => core.orchestrator?.forgetRun?.(id)],
+    ['knowledge', (id) => core.knowledge?.removeRun?.(id)],
   ];
   const cleanupFailed = [];
   for (const id of removed) {

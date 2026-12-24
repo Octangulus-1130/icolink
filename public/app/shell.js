@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 外壳集中装配所有控制器与导航事件；集中一处保持接线一致。 */
 /* icolink · 外壳：导航、事件装配、启动
    视图切换与未保存保护、全部 DOM 事件绑定、首屏加载与现场恢复、桌面窗口按钮。
    所有业务实现都在各自的控制器或模块里；这里是唯一知道「把谁装到哪」的地方。
@@ -28,6 +29,8 @@ import { createGuideController } from './controllers/guide.js';
 import { createChannelsController } from './controllers/channels.js';
 import { createEvidenceController } from './controllers/evidence.js';
 import { createMaterialsController } from './controllers/materials.js';
+import { createCompareController } from './controllers/compare.js';
+import { createKnowledgeController } from './controllers/knowledge.js';
 import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
 import { createSessionList } from './session-list.js';
@@ -59,7 +62,9 @@ let exportController = null,
 let guideController = null,
   channelsController = null,
   materialsController = null,
-  evidenceController = null;
+  evidenceController = null,
+  compareController = null,
+  knowledgeController = null;
 let runViewController = null,
   runStreamController = null,
   sessionList = null;
@@ -528,6 +533,29 @@ function createViewControllers() {
     syncRunControls: sessionList.syncRunControls,
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
   });
+  compareController = createCompareController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    showSheet,
+    hideSheet,
+    formatDuration,
+    runText,
+  });
+  compareController.bind();
+  knowledgeController = createKnowledgeController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    showSheet,
+    hideSheet,
+    loadRun: (id) => runStreamController.loadRun(id),
+  });
+  knowledgeController.bind();
   harnessesController = createHarnessesController({
     request: api,
     notify: toast,

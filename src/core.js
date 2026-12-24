@@ -8,6 +8,7 @@ import { Board } from './board.js';
 import { Orchestrator } from './orchestrator.js';
 import { createBridge } from './bridge.js';
 import { ArtifactManager } from './artifacts/manager.js';
+import { KnowledgeStore } from './knowledge-store.js';
 import { ProjectStore } from './projects.js';
 import { ProjectShareStore } from './projects/shares.js';
 import { WorkspaceStore } from './workspace.js';
@@ -94,6 +95,9 @@ export function createCore({
   store.adoptOrphanRuns('上次退出时这次运行没有收尾');
 
   const board = new Board(boardRoot ? { root: boardRoot } : {});
+  // 知识条目持久化目录（P1-1）：<数据目录>/knowledge，与运行记录同目录，
+  // 默认保留最近 200 次，路径与大小都有硬上限。
+  const knowledgeStore = new KnowledgeStore(path.join(path.dirname(sessionsFile), 'knowledge'));
   // 工作空间快照（P-308）与运行记录同目录：一次运行一份，冻结后只读。
   const workspaces = new WorkspaceStore(path.join(path.dirname(sessionsFile), 'workspaces'));
   // 产物索引与运行记录放在同一个数据目录下：索引只存元数据，文件仍在用户的
@@ -156,6 +160,8 @@ export function createCore({
     // B-01/B-02：产物索引注入编排层，校验产物引用时复用其已记录 sha256，
     // 不重新扫描整棵文件树；其它未注入时编排层会从运行产物路径安全推导。
     artifacts,
+    // P1-1：知识条目持久化；重启后知识查询与人工核验从磁盘恢复。
+    knowledgeStore,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后
@@ -184,6 +190,7 @@ export function createCore({
     orchestrator,
     bridge,
     artifacts,
+    knowledge: knowledgeStore,
     projects,
     workspaces,
     workflows,

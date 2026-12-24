@@ -905,6 +905,106 @@ body {
   color: var(--content-3);
 }
 
+/* 侧栏历史搜索（P1-1a）：不做固定 40 条硬截断，搜索与加载更多都走 /api/runs。 */
+.history-search-wrap {
+  padding: 4px 10px 6px;
+}
+.history-search {
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--content);
+  font: var(--text-xs)/1.4 var(--font-ui);
+}
+.history-search:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* 知识库列表（P1-1） */
+.knowledge-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.knowledge-row {
+  padding: 8px 10px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.knowledge-head,
+.knowledge-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--content-2);
+}
+.knowledge-type,
+.knowledge-stage,
+.knowledge-verify {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--track);
+  font-size: var(--text-micro);
+}
+.knowledge-meta,
+.knowledge-origin {
+  margin-left: auto;
+  color: var(--content-3);
+  overflow-wrap: anywhere;
+}
+.knowledge-content {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--content);
+}
+
+/* 两次运行对比（P1-1a） */
+.compare-section {
+  margin-top: 12px;
+}
+.compare-table td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.compare-diff {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  background: var(--surface-2);
+  font: var(--text-xs)/1.5 var(--font-mono, monospace);
+}
+.compare-diff-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.compare-diff-line.is-add {
+  color: var(--ok);
+}
+.compare-diff-line.is-del {
+  color: var(--err);
+}
+.compare-diff-line.is-eq {
+  color: var(--content-3);
+}
+.compare-failures {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* 底部只在后端真的断开时出现。正常连接是默认状态，不值得长期占着
    窗口最容易被遮住的位置 —— 侧栏底边该留给内容，不留给控件。 */
 .sidebar-foot {
@@ -1042,6 +1142,11 @@ body {
 .budget-chip.budget-unknown {
   border-style: dashed;
   color: var(--content-3);
+}
+
+/* P1-3a：三态区分——估算值用点线边框，实测保持实线。 */
+.budget-chip.budget-source-estimated {
+  border-style: dotted;
 }
 
 .budget-actions {

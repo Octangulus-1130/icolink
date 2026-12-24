@@ -2599,6 +2599,77 @@ const EN = {
     'This harness is not ready: check sign-in, credentials, and model settings (missing any one prevents real output).',
   '输出被展示过滤丢弃：没有可显示的正文；可在步骤卡片查看本地原始输出，调整提示词或换执行者后再试':
     'Output was discarded by the display filter, leaving no displayable body; view the local raw output on the step card, then adjust the prompt or switch harness before retrying.',
+
+  /* ── P1-3a / P1-1 / P1-1a：费用三态、知识库与历史搜索/对比 ──────── */
+  搜索历史: 'Search history',
+  '搜索标题、结论、知识或产物…': 'Search titles, conclusions, knowledge, or artifacts…',
+  知识库: 'Knowledge',
+  对比运行: 'Compare runs',
+  对比两次运行: 'Compare two runs',
+  对比对象: 'Compare with',
+  开始对比: 'Compare',
+  范围: 'Scope',
+  事实: 'Fact',
+  结论: 'Conclusion',
+  待验证: 'Needs verification',
+  建议: 'Suggestion',
+  '搜索知识内容…': 'Search knowledge…',
+  '「最近记录条数」只控制每个工作空间初始显示多少条；「历史保留条数」决定磁盘上保留多少条运行记录。侧栏可通过搜索与「加载更多」浏览全部保留记录。':
+    '"Recent runs" only controls how many are shown initially per workspace; "Run history retention" controls how many run records are kept on disk. Use search and "Load more" in the sidebar to browse all retained runs.',
+  'A 的失败': 'Failures in A',
+  'A：{a} · B：{b}': 'A: {a} · B: {b}',
+  'B 的失败': 'Failures in B',
+  '{done} 完成 · {failed} 失败 · {total} 步骤': '{done} completed · {failed} failed · {total} steps',
+  一致: 'Same',
+  不同: 'Different',
+  '两次运行的结论文本一致。': 'The conclusions are identical.',
+  估算: 'Estimated',
+  '先打开一次运行再对比。': 'Open a run before comparing.',
+  '先打开或运行一次会话，或先创建项目，再查看知识。':
+    'Open or start a session, or create a project first, to view knowledge.',
+  '共 {total} 条（扫描 {scanned} 次运行）': '{total} entries ({scanned} runs scanned)',
+  '只显示所选范围（项目 / 工作空间 / 运行）内的知识，不跨项目合并。':
+    'Shows only knowledge in the selected scope (project / workspace / run); never merges across projects.',
+  实测: 'Measured',
+  '实测 {m} 次 · 估算 {e} 次 · 未知 {u} 次': '{m} measured · {e} estimated · {u} unknown',
+  '对比基于两份运行记录；没有记录的字段显示未知。':
+    'Comparison uses the two stored run records; fields without records are shown as unknown.',
+  '工作空间：{name}': 'Workspace: {name}',
+  差异: 'Difference',
+  '差异过长，只显示前 {n} 行。': 'The diff is long; showing only the first {n} lines.',
+  '已展开加载的会话；磁盘保留上限 {retention} 条':
+    'Loaded sessions expanded; disk retention limit {retention} runs',
+  '当前运行：{name}': 'Current run: {name}',
+  '当前运行：{title}': 'Current run: {title}',
+  打开来源运行: 'Open source run',
+  '找到 {n} 条匹配（已扫描 {scanned} 条磁盘保留记录）':
+    '{n} matching runs ({scanned} retained records scanned)',
+  指标: 'Metric',
+  '新增 {added} 行，删除 {removed} 行。': '{added} line(s) added, {removed} removed.',
+  '正在对比…': 'Comparing…',
+  '正在搜索…': 'Searching…',
+  '正在读取知识条目…': 'Loading knowledge entries…',
+  步骤: 'Steps',
+  '每个工作空间显示最近 {limit} 条；磁盘保留上限 {retention} 条':
+    'Showing the latest {limit} per workspace; disk retention limit {retention} runs',
+  没有匹配的会话: 'No matching sessions',
+  '没有匹配的知识条目。': 'No matching knowledge entries.',
+  '知识默认保留最近 {runs} 次运行；黑板保留最近 {board} 次。':
+    'Knowledge is kept for the most recent {runs} runs; the shared board keeps the most recent {board}.',
+  结论差异: 'Conclusion diff',
+  耗时: 'Duration',
+  '运行 A': 'Run A',
+  '运行 B': 'Run B',
+  '还没有其他运行可以对比。': 'No other run is available to compare yet.',
+  '这个范围内还没有知识条目。': 'No knowledge entries in this scope yet.',
+  '（估算）': ' (estimated)',
+  '（含估算）': ' (includes estimates)',
+  '（实测）': ' (measured)',
+  '；扫描已到上限': '; scan limit reached',
+  草稿: 'Draft',
+  已确认阶段: 'Confirmed',
+  已验证: 'Verified',
+  有争议: 'Disputed',
 };
 
 let locale = 'zh';

@@ -807,7 +807,7 @@ export function executeHarness({
     let knowledgeSource = '';
     // 本次调用各 Harness 回报的用量（token / 费用）。拿不到就是 null，
     // 不按字符数估一个数——统计与预算条把 null 当作「未知」。
-    const usage = { tokens: null, costUsd: null, source: 'unknown', note: '' };
+    const usage = { tokens: null, costUsd: null, source: 'unknown', note: '', costNote: '' };
     const mergeUsage = (info) => {
       if (!info || typeof info !== 'object') return;
       const tokens = Number(info.tokens);
@@ -820,7 +820,15 @@ export function executeHarness({
       if (Number.isFinite(cost) && cost >= 0 && info.costUsd !== null && info.costUsd !== undefined) {
         usage.costUsd = Number(cost.toFixed(6));
         if (usage.source === 'unknown') usage.source = 'measured';
-        if (typeof info.note === 'string' && info.note) usage.note = info.note.slice(0, 160);
+        // 费用单独用费用口径的注记：真实回报 $0 与旧版仅 Token 的误报 $0
+        // 靠 note 区分，不再共用一个 token 注记（P1-3a）。
+        const costNote =
+          typeof info.costNote === 'string' && info.costNote
+            ? info.costNote
+            : typeof info.note === 'string'
+              ? info.note
+              : '';
+        if (costNote) usage.costNote = costNote.slice(0, 160);
       }
     };
     // stderr 里带思考过程的 Harness（目前是 DSH）专用；没有就是 null。

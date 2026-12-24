@@ -129,7 +129,11 @@ function canBranchRun() {
 function syncRunMore(ui) {
   if (!ui.runMore) return;
   const moreEmpty =
-    ui.resumeBtn.hidden && ui.saveTemplateBtn.hidden && ui.branchBtn.hidden && ui.exportBtn.hidden;
+    ui.resumeBtn.hidden &&
+    ui.saveTemplateBtn.hidden &&
+    ui.branchBtn.hidden &&
+    ui.exportBtn.hidden &&
+    (!ui.compareBtn || ui.compareBtn.hidden);
   ui.runMore.hidden = moreEmpty;
   if (moreEmpty && ui.runMoreMenu) {
     ui.runMoreMenu.hidden = true;
@@ -193,6 +197,7 @@ function updateHeader(run) {
     run.graph.tasks.length > 0
   );
   ui.branchBtn.hidden = !canBranchRun();
+  if (ui.compareBtn) ui.compareBtn.hidden = !run;
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
   ui.exportBtn.hidden = false;
@@ -229,11 +234,22 @@ function renderBudget(run) {
   strip.hidden = false;
   const frag = document.createDocumentFragment();
   for (const row of shown) {
-    const chip = elem('span', `budget-chip budget-${row.status}`);
-    chip.append(elem('span', 'budget-label', row.label), elem('span', 'budget-value', row.text));
+    const source = ['measured', 'estimated', 'unknown'].includes(row.source) ? row.source : 'unknown';
+    const chip = elem('span', `budget-chip budget-${row.status} budget-source-${source}`);
+    chip.dataset.source = source;
+    // 三态在界面上明确区分：未知直接显示「未知」，估算/实测带文字标记，
+    // 不再把只有 Token 的旧记录显示成确定的 $0.0000。
+    const showsSource = (row.key === 'maxTokens' || row.key === 'maxCostUsd') && source !== 'unknown';
+    const valueText =
+      showsSource && source === 'estimated'
+        ? `${row.text} ${t('（估算）')}`
+        : showsSource && source === 'measured'
+          ? `${row.text} ${t('（实测）')}`
+          : row.text;
+    chip.append(elem('span', 'budget-label', row.label), elem('span', 'budget-value', valueText));
     // 说明放 title 而不是铺在界面上：正常状态下没人要读它，但怀疑的时候
     // 必须能查「这个数是怎么来的」。
-    chip.title = row.note || (row.status === 'unknown' ? t('这一项没有数据，无法判断是否超限') : '');
+    chip.title = row.note || (source === 'unknown' ? t('这一项没有数据，无法判断是否超限') : '');
     frag.append(chip);
   }
   if (budget?.paused) {

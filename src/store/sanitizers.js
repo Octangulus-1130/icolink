@@ -9,6 +9,7 @@ import { MAX_ROUNDS, clampInt, normalizeRounds, nowIso, redact } from '../util.j
 import { redactBoundedText } from '../redact-value.js';
 import { OUTCOMES, STATES, isTerminal, normalizeState } from '../status.js';
 import { MAX_EVENTS, MAX_STEP_OUTPUT, STEP_RAW_META_KEYS } from './constants.js';
+import { normalizeCostMeasure, normalizeMeasure } from '../budget.js';
 import { sanitizeNoteParts } from '../note-parts.js';
 import { sanitizeParams, sanitizeQuality } from './quality-shape.js';
 import { publicEvent } from './public-shape.js';
@@ -305,16 +306,31 @@ export function sanitizeBudget(raw) {
     limits[key] = n != null && n > 0 ? n : null;
   }
 
+  const tokenView = normalizeMeasure(raw.tokens);
+  const costView = normalizeCostMeasure(raw.cost, raw.tokens);
+  const tokens = {
+    value: tokenView.value,
+    source: tokenView.source,
+    note: text(tokenView.note, 120),
+  };
+  const cost = {
+    value: costView.value,
+    source: costView.source,
+    note: text(costView.note, 120),
+  };
+  const legacyCost = costView.legacyZeroCost === true;
+
   const usage = Array.isArray(raw.usage)
     ? raw.usage
         .slice(0, 8)
         .map((row) => {
           if (!row || typeof row !== 'object') return null;
-          return {
+          const limit = num(row.limit);
+          const base = {
             key: text(row.key, 30),
             label: text(row.label, 20),
             unit: text(row.unit, 10),
-            limit: num(row.limit),
+            limit,
             // 未知就是 null，不补 0。
             used: num(row.used),
             source: ['measured', 'estimated', 'unknown'].includes(row.source) ? row.source : 'unknown',
@@ -324,6 +340,14 @@ export function sanitizeBudget(raw) {
             note: text(row.note, 120),
             text: text(row.text, 80),
           };
+          if (base.key === 'maxCostUsd' && (legacyCost || cost.source === 'unknown')) {
+            base.used = null;
+            base.source = 'unknown';
+            base.status = limit == null ? 'unset' : 'unknown';
+            base.note = legacyCost ? cost.note : base.note;
+            base.text = '未知';
+          }
+          return base;
         })
         .filter(Boolean)
     : [];
@@ -363,15 +387,6 @@ export function sanitizeBudget(raw) {
         }
       : null;
 
-  const measure = (value) =>
-    value && typeof value === 'object'
-      ? {
-          value: num(value.value),
-          source: ['measured', 'estimated', 'unknown'].includes(value.source) ? value.source : 'unknown',
-          note: text(value.note, 120),
-        }
-      : { value: null, source: 'unknown', note: '' };
-
   return {
     policy,
     limits,
@@ -396,8 +411,8 @@ export function sanitizeBudget(raw) {
         : null,
     paused: Boolean(raw.paused),
     events,
-    tokens: measure(raw.tokens),
-    cost: measure(raw.cost),
+    tokens,
+    cost,
     steps: clampInt(raw.steps, 0, 100_000, 0),
     elapsedMs: clampInt(raw.elapsedMs, 0, 86_400_000, 0),
   };

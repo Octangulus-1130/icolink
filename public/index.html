@@ -339,9 +339,29 @@
                 </div>
               </div>
             </div>
+            <div class="history-search-wrap">
+              <input
+                class="history-search"
+                id="history-search"
+                type="search"
+                maxlength="100"
+                autocomplete="off"
+                spellcheck="false"
+                aria-label="搜索历史"
+                title="搜索历史"
+                data-i18n-aria="搜索历史"
+                data-i18n-title="搜索历史"
+                placeholder="搜索标题、结论、知识或产物…"
+                data-i18n-placeholder="搜索标题、结论、知识或产物…"
+              />
+            </div>
             <!-- 工作空间分组（类似 WorkBuddy）：文件夹分组 → 会话；只有列表自身滚动。 -->
             <div class="history-scroll" id="history-scroll">
               <ul class="history-list" id="history-list"></ul>
+              <button class="more-btn" id="history-more" type="button" hidden data-i18n="加载更多">
+                加载更多
+              </button>
+              <p class="sidebar-note" id="history-note" aria-live="polite" hidden></p>
             </div>
           </section>
         </div>
@@ -474,6 +494,10 @@
                 <svg class="ico" aria-hidden="true"><use href="#i-layers" /></svg
                 ><span data-i18n="运行工作空间">运行工作空间</span>
               </button>
+              <button type="button" class="btn btn-quiet" id="knowledge-btn">
+                <svg class="ico" aria-hidden="true"><use href="#i-book" /></svg
+                ><span data-i18n="知识库">知识库</span>
+              </button>
               <button type="button" class="btn btn-quiet" id="board-btn" hidden>
                 <svg class="ico" aria-hidden="true"><use href="#i-board" /></svg
                 ><span data-i18n="黑板">黑板</span><span class="count" id="board-count"></span>
@@ -505,6 +529,10 @@
                 <button type="button" role="menuitem" class="btn btn-quiet" id="branch-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-branch" /></svg
                   ><span data-i18n="分支">分支</span>
+                </button>
+                <button type="button" role="menuitem" class="btn btn-quiet" id="compare-btn" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-chart" /></svg
+                  ><span data-i18n="对比运行">对比运行</span>
                 </button>
                 <button type="button" role="menuitem" class="btn btn-quiet" id="export-btn" hidden>
                   <svg class="ico" aria-hidden="true"><use href="#i-download" /></svg
@@ -3035,6 +3063,116 @@
     <!-- 未保存修改（UI-01）：保存 / 放弃 / 取消三选一。
      用统一对话框而不是 window.confirm：confirm 只有两个按钮，
      「取消」和「放弃」会被挤成同一个意思。 -->
+    <dialog class="sheet sheet-wide" id="compare-dialog" aria-labelledby="compare-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="compare-title" data-i18n="对比两次运行">对比两次运行</h2>
+            <p class="sheet-sub" id="compare-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-compare"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="对比对象">对比对象</span>
+              <select id="compare-target"></select>
+            </label>
+            <button class="btn btn-primary btn-sm" id="compare-run-btn" type="button" data-i18n="开始对比">
+              开始对比
+            </button>
+          </div>
+          <p class="hint" id="compare-note" aria-live="polite"></p>
+          <div id="compare-body"></div>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn btn-primary" id="compare-done" type="button" data-i18n="完成">完成</button>
+        </footer>
+      </div>
+    </dialog>
+
+    <dialog class="sheet sheet-wide" id="knowledge-dialog" aria-labelledby="knowledge-title">
+      <div class="sheet-inner">
+        <header class="sheet-head">
+          <div class="sheet-head-text">
+            <h2 id="knowledge-title" data-i18n="知识库">知识库</h2>
+            <p class="sheet-sub" id="knowledge-sub"></p>
+          </div>
+          <button
+            class="icon-btn"
+            id="close-knowledge"
+            data-close
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            data-i18n-aria="关闭"
+            data-i18n-title="关闭"
+          >
+            <svg class="ico" aria-hidden="true"><use href="#i-close" /></svg>
+          </button>
+        </header>
+        <div class="sheet-body">
+          <div class="field-row">
+            <label class="field">
+              <span data-i18n="范围">范围</span>
+              <select id="knowledge-scope"></select>
+            </label>
+            <label class="field">
+              <span data-i18n="类型">类型</span>
+              <select id="knowledge-type">
+                <option value="" data-i18n="全部类型">全部类型</option>
+                <option value="fact" data-i18n="事实">事实</option>
+                <option value="conclusion" data-i18n="结论">结论</option>
+                <option value="question" data-i18n="待验证">待验证</option>
+                <option value="failure" data-i18n="失败">失败</option>
+                <option value="suggestion" data-i18n="建议">建议</option>
+              </select>
+            </label>
+            <label class="field field-inline">
+              <span data-i18n="关键词">关键词</span>
+              <input
+                id="knowledge-search"
+                type="search"
+                maxlength="100"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="搜索知识内容…"
+                data-i18n-placeholder="搜索知识内容…"
+              />
+            </label>
+          </div>
+          <p class="field-note" id="knowledge-summary" aria-live="polite"></p>
+          <ul class="knowledge-list" id="knowledge-list"></ul>
+          <div class="audit-foot">
+            <button
+              class="btn btn-quiet btn-sm"
+              id="knowledge-more"
+              type="button"
+              hidden
+              data-i18n="加载更多"
+            >
+              加载更多
+            </button>
+            <span class="field-note" id="knowledge-note" aria-live="polite"></span>
+          </div>
+        </div>
+        <footer class="sheet-foot">
+          <button class="btn btn-primary" id="knowledge-done" type="button" data-i18n="完成">完成</button>
+        </footer>
+      </div>
+    </dialog>
+
     <dialog class="sheet sheet-narrow" id="unsaved-dialog" aria-labelledby="unsaved-title">
       <div class="sheet-inner">
         <header class="sheet-head">
@@ -3385,6 +3523,12 @@
                   <input type="number" id="set-retention" min="4" max="500" step="10" inputmode="numeric" />
                 </label>
               </div>
+              <p
+                class="field-note"
+                data-i18n="「最近记录条数」只控制每个工作空间初始显示多少条；「历史保留条数」决定磁盘上保留多少条运行记录。侧栏可通过搜索与「加载更多」浏览全部保留记录。"
+              >
+                「最近记录条数」只控制每个工作空间初始显示多少条；「历史保留条数」决定磁盘上保留多少条运行记录。侧栏可通过搜索与「加载更多」浏览全部保留记录。
+              </p>
               <div class="field-row">
                 <label class="field">
                   <span data-i18n="产物元数据保留">产物元数据保留</span>
