@@ -2799,6 +2799,78 @@ const EN = {
     'This CLI does not accept the launch arguments: fix the argument template in Harness details and retry.',
   '运行已被用户或父任务停止：需要继续时重新发送，或对失败的步骤发起重跑/返工。':
     'The run was stopped by the user or a parent task: send it again, or rerun/rework the failed steps.',
+
+  /* 批次 4：话题上下文 / 材料分块 / 输出上限 / 日志诊断 / 自动更新 */
+  话题上下文: 'Topic context',
+  '自动检查更新（启动后与每日静默检查，不自动安装）':
+    'Check for updates automatically (after startup and daily; never installs automatically)',
+  日志与诊断: 'Logs and diagnostics',
+  '打包版默认把服务端关键事件写入数据目录 logs/ 的滚动日志（已脱敏、限额轮转）；诊断包只在本机生成，不自动上传。':
+    'Packaged builds write key server events to rolling logs under the data directory logs/ (redacted, size-limited); diagnostics bundles are generated locally and never uploaded automatically.',
+  导出诊断包: 'Export diagnostics',
+  清空日志: 'Clear logs',
+  '单步输出展示上限（KB，100–2000）': 'Per-step display output limit (KB, 100–2000)',
+  上一页: 'Previous page',
+  下一页: 'Next page',
+  '从第 {n} 轮分叉：复制此前历史到新话题，可修改这一轮后重发（原话题不变）':
+    'Fork from turn {n}: copies earlier history into a new topic and lets you edit and resend this turn (the original topic stays unchanged)',
+  从这一轮分叉: 'Fork from this turn',
+  '例如：所有输出使用中文；不要修改工作区外文件':
+    'For example: answer in Chinese; do not modify files outside the workspace',
+  保存上下文设置: 'Save context settings',
+  分叉并重发: 'Fork and resend',
+  '分叉自话题 {thread} 第 {turn} 轮（已复制此前 {n} 轮历史）':
+    'Forked from topic {thread} at turn {turn} (copied {n} earlier turns)',
+  '分块注入 {injected}/{total} 段（省略 {omitted} 段）':
+    'Chunk injection {injected}/{total} sections ({omitted} omitted)',
+  包含已落盘的溢出部分: 'Includes spilled overflow saved to disk',
+  '发现新版本 {version}': 'New version available: {version}',
+  取消锁定: 'Unlock',
+  '只删除数据目录 logs/ 下的滚动日志文件，不影响运行记录、审计或配置。':
+    'Only deletes rolling log files under the data directory logs/; run records, audit logs, and configuration are untouched.',
+  '固定约束（每行一条，最多 8 条；优先保留并计入截断说明）':
+    'Pinned constraints (one per line, up to 8; kept first and counted in truncation notes)',
+  在当前步骤全文中搜索关键词: 'Search the full step output',
+  完整内容受记录上限限制: 'Full text is limited by the record size cap',
+  '将注入 {injected}/{total} 轮；省略 {omitted} 轮；锁定 {locks} 轮；固定约束 {pins} 条':
+    'Will inject {injected}/{total} turns; {omitted} omitted; {locks} locked; {pins} pinned constraints',
+  '已从第 {n} 轮分叉出新话题。': 'Forked a new topic from turn {n}.',
+  '已保存话题上下文设置。': 'Topic context settings saved.',
+  '已导出诊断包。': 'Diagnostics bundle exported.',
+  已注入: 'Injected',
+  '已注入（摘要截断）': 'Injected (summarized)',
+  '已清空 {n} 个日志文件。': 'Cleared {n} log file(s).',
+  '已清空日志。': 'Logs cleared.',
+  已省略: 'Omitted',
+  已锁定但预算不足: 'Locked but over budget',
+  已锁定并注入: 'Locked and injected',
+  '指令不能为空。': 'Prompt cannot be empty.',
+  搜索全文: 'Search full text',
+  '搜索到 {n} 处匹配': '{n} match(es) found',
+  '未检测到 OCR 引擎（tesseract），图片不会自动识别文字；可自行安装并加入 PATH 后重试（不会自动下载）。':
+    'OCR engine (tesseract) not detected; images will not be OCRed automatically. Install it yourself and add it to PATH to retry (it is never downloaded automatically).',
+  查看全文: 'View full text',
+  查看完整输出: 'View full output',
+  '正在生成诊断包…': 'Generating diagnostics bundle…',
+  '正在读取全文…': 'Loading full text…',
+  没有找到匹配: 'No matches found',
+  清空: 'Clear',
+  '清空本机应用日志文件？': 'Clear local application log files?',
+  '第 {from}–{to} 字符 / 共 {total} 字符': 'chars {from}–{to} / {total} total',
+  '自动检查发现新版本 {version}（当前 {current}）；点「检查更新」确认并选择是否更新（不会自动安装）。':
+    'Automatic check found a new version {version} (current {current}); click Check for updates to confirm and choose whether to update (never installs automatically).',
+  '落盘溢出达到硬上限，已终止': 'Spilled overflow hit the hard limit and was terminated',
+  记录本身已截断: 'The record itself was truncated',
+  '诊断包已导出到本地下载（未上传、已脱敏，仍请自行检查后再分享）。':
+    'Diagnostics bundle downloaded locally (not uploaded, redacted; review before sharing).',
+  '输出超过 {n} 字展示上限，后续内容已落盘（可点「查看全文」分页查看）':
+    'Output exceeded the {n}-char display limit; later content was spilled to disk (use View full text to page through)',
+  '输出超过 {n} 字展示上限，超出部分未保留（建议让 Agent 写入工作区文件并只回报路径与摘要）':
+    'Output exceeded the {n}-char display limit and the excess was not kept (ask the Agent to write a workspace file and report only its path and summary)',
+  '发送时若本轮指令或材料较长，会按剩余命令行预算进一步整轮省略。':
+    'If this turn prompt or materials are long, whole older turns may be omitted further based on the remaining command-line budget.',
+  锁定轮次: 'Lock turn',
+  '音视频暂不支持，请先转成文本': 'Audio/video is not supported yet; convert it to text first',
 };
 
 let locale = 'zh';

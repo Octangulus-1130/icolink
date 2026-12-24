@@ -391,6 +391,8 @@ async function boot() {
         appRoot: ROOT,
         appDir: app.isPackaged ? path.join(process.resourcesPath, 'app') : '',
         canUpdate: app.isPackaged || existsSync(path.join(ROOT, '.git')),
+        // P1-4：应用内自动检查更新（启动后/每日静默；可在设置里关闭，不自动安装）。
+        autoUpdateCheck: true,
         restart: () => {
           app.relaunch();
           app.exit(0);
@@ -398,6 +400,17 @@ async function boot() {
       },
     });
   } catch (error) {
+    try {
+      const logger =
+        core?.appLog ||
+        (await import('../src/app-log.js')).createAppLogger({
+          dataDir: HOME_DATA_DIR,
+          enabled: app.isPackaged || process.env.ICOLINK_APP_LOG === '1',
+        });
+      logger.log('error', 'boot', `本地服务启动失败：${error?.message || error}`);
+    } catch {
+      /* 写日志失败不影响错误对话框 */
+    }
     dialog.showErrorBox('icolink 启动失败', `本地服务没能起来：${error?.message || error}`);
     app.exit(1);
     return;

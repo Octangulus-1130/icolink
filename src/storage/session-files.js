@@ -330,9 +330,34 @@ export class SessionFiles {
       const runFile = this.runPath(runId);
       rmSync(runFile, { force: true });
       this.removeRaw(runId);
+      this.removeSpills(runId);
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** 删除这次运行的溢出落盘文件（<数据目录>/output-spills/<runId>-*.txt），只删普通文件。 */
+  removeSpills(runId) {
+    if (!RUN_ID_RE.test(String(runId || ''))) return;
+    const dir = path.join(this.dir, 'output-spills');
+    let names = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    const prefix = `${runId}-`;
+    for (const name of names) {
+      if (!name.startsWith(prefix) || !name.endsWith('.txt')) continue;
+      const full = path.join(dir, name);
+      try {
+        const info = lstatSync(full);
+        if (info.isSymbolicLink() || !info.isFile()) continue;
+        rmSync(full, { force: true });
+      } catch {
+        /* 删不掉不影响运行记录删除 */
+      }
     }
   }
 
@@ -447,6 +472,7 @@ export class SessionFiles {
         // 只有真的删掉了才减：rmSync 对不存在的文件也返回成功，
         // 无条件减会让循环提前停下，看似裁过、其实没裁。
         this.removeRaw(entry.id);
+        this.removeSpills(entry.id);
         count -= 1;
         formalTotal -= entry.size;
         removed.push(entry.id);
@@ -465,6 +491,7 @@ export class SessionFiles {
       try {
         removeFile(this.runPath(entry.id));
         this.removeRaw(entry.id);
+        this.removeSpills(entry.id);
         trialCount -= 1;
         trialTotal -= entry.size;
         totalRemaining -= entry.size;

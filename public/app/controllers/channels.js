@@ -8,10 +8,12 @@ import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { renderMarkdown, stripKnowledgeBlocks } from '../../markdown.js';
 import { createRawOutputViewer } from '../../raw-output.js';
+import { createOutputViewer } from '../../output-viewer.js';
 
 let ui;
 let state;
 let rawViewer = null;
+let outputViewer = null;
 let MAX_RENDER;
 let TERMINAL;
 let ROLE_TEXT;
@@ -63,6 +65,7 @@ export function createChannelsController(ctx) {
   Object.assign(deps, ctx);
   ({ ui, state, MAX_RENDER, TERMINAL, ROLE_TEXT, STEP_TEXT } = ctx);
   rawViewer = createRawOutputViewer(ctx.rawViewerDeps || {});
+  outputViewer = createOutputViewer(ctx.rawViewerDeps || {});
   return {
     appendChunk,
     replaceChannelText,
@@ -157,6 +160,10 @@ function createChannel(step) {
   rawBtn.type = 'button';
   rawBtn.disabled = true;
   rawBtn.addEventListener('click', () => openRawOutput(state.run?.id, currentStepOf(step)));
+  const viewBtn = elem('button', 'mini', t('查看全文'));
+  viewBtn.type = 'button';
+  viewBtn.disabled = true;
+  viewBtn.addEventListener('click', () => outputViewer?.open(state.run?.id, currentStepOf(step)));
   const download = elem('button', 'mini', t('下载全文'));
   download.type = 'button';
   download.disabled = true;
@@ -169,7 +176,7 @@ function createChannel(step) {
     const raw = current?.text || '';
     copyText(stripKnowledgeBlocks(raw), copy);
   });
-  foot.append(duration, elem('span', 'spacer'), rawBtn, download, copy);
+  foot.append(duration, elem('span', 'spacer'), viewBtn, rawBtn, download, copy);
 
   root.append(head, filterNote, body, foot);
 
@@ -185,6 +192,7 @@ function createChannel(step) {
     thinkPre,
     duration,
     rawBtn,
+    viewBtn,
     download,
     copy,
     filterNote,
@@ -264,6 +272,19 @@ function filterNoteText(step) {
     bits.push(t('{n} 行非 JSON 输出，已保留原始行', { n: step.parserNonJsonLines }));
   }
   if (step.droppedAnswer === true && step.dropReason) bits.push(`(${step.dropReason})`);
+  if (Number(step.outputLimitChars) > 0) {
+    const limitChars = Number(step.outputLimitChars) || 0;
+    if (step.outputSpillSaved === true) {
+      bits.push(t('输出超过 {n} 字展示上限，后续内容已落盘（可点「查看全文」分页查看）', { n: limitChars }));
+    } else {
+      bits.push(
+        t('输出超过 {n} 字展示上限，超出部分未保留（建议让 Agent 写入工作区文件并只回报路径与摘要）', {
+          n: limitChars,
+        }),
+      );
+    }
+    if (step.outputSpillTruncated === true) bits.push(t('落盘溢出达到硬上限，已终止'));
+  }
   return bits.join(' · ');
 }
 
@@ -351,6 +372,7 @@ function syncChannel(step) {
   channel.download.disabled = !channel.chars;
   // 运行中 raw 尚未落盘；收尾后（含旧记录）开放入口，旧记录由接口返回明确提示。
   channel.rawBtn.disabled = !(step.rawAvailable === true || TERMINAL.has(key));
+  channel.viewBtn.disabled = !(TERMINAL.has(key) || channel.chars > 0);
   return channel;
 }
 

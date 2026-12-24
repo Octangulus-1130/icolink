@@ -13,6 +13,7 @@ import { sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 
+import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
 const cleanOptional = (value, max = 40) =>
   typeof value === 'string'
@@ -199,6 +200,7 @@ export function publicEvent(event) {
   };
 }
 
+// eslint-disable-next-line complexity -- 只读输出投影
 function publicStep(step) {
   if (!step) return null;
   return {
@@ -267,6 +269,15 @@ function publicStep(step) {
     rawTruncated: step.rawTruncated === true,
     stderrAvailable: step.stderrSaved === true,
     stderrTruncated: step.stderrTruncated === true,
+    // P2-5：展示软上限触发与溢出落盘状态（不携带溢出正文）。
+    outputLimitChars: Number.isFinite(Number(step.outputLimitChars))
+      ? Math.max(0, Math.floor(Number(step.outputLimitChars)))
+      : 0,
+    outputSpilledChars: Number.isFinite(Number(step.outputSpilledChars))
+      ? Math.max(0, Math.floor(Number(step.outputSpilledChars)))
+      : 0,
+    outputSpillSaved: step.outputSpillSaved === true,
+    outputSpillTruncated: step.outputSpillTruncated === true,
     outputLength: typeof step.output === 'string' ? step.output.length : 0,
     // 思考过程的长度（和正文分开存）：界面用它判断折叠块要不要出现，
     // 完整内容走 chunk 事件 / getRun 的 thinkingOutputs，不随每次快照重传。
@@ -285,6 +296,7 @@ function publicStep(step) {
  * @param {import('../types.js').RunRecord|null} run
  * @returns {import('../types.js').PublicRun|null}
  */
+// eslint-disable-next-line complexity -- 公开运行投影按白名单逐项清理
 export function publicRun(run) {
   if (!run) return null;
   return {
@@ -297,6 +309,7 @@ export function publicRun(run) {
     threadId:
       typeof run.threadId === 'string' && run.threadId ? cleanText(run.threadId, 60) : cleanText(run.id, 60),
     turn: Number.isInteger(Number(run.turn)) && Number(run.turn) > 0 ? Number(run.turn) : 1,
+    forkedFrom: sanitizeForkMeta(run.forkedFrom),
     continuedFrom:
       typeof run.continuedFrom === 'string' && run.continuedFrom ? cleanText(run.continuedFrom, 40) : null,
     prompt: cleanText(run.prompt, 20000),

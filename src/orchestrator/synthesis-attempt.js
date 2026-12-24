@@ -40,8 +40,13 @@ export function createSynthesisAttempt(deps) {
     limitsPolicy,
     settings,
     cwdGuard,
+    spillPath = () => '',
     recordUsage = () => {},
   } = deps;
+  const settingsNow = () => {
+    const value = typeof settings === 'function' ? settings() : settings;
+    return value && typeof value === 'object' ? value : {};
+  };
 
   const attempt = async ({
     runId,
@@ -119,7 +124,7 @@ export function createSynthesisAttempt(deps) {
         cwd: run.cwd,
         // 汇总也是一次真实 spawn，必须与 worker 一样在启动前复核工作目录。
         cwdGuard: () => cwdGuard(runId),
-        timeoutMs: stepTimeoutMs(run, author, settings?.defaultTimeoutMs),
+        timeoutMs: stepTimeoutMs(run, author, settingsNow()?.defaultTimeoutMs),
         signal: controller.signal,
         secrets: secretsFor(author),
         extraEnv: envFor(author),
@@ -131,6 +136,8 @@ export function createSynthesisAttempt(deps) {
         // 资源上限同理：整次运行只结算一次策略，每一次真实 spawn（含汇总、
         // 汇总重试、换人重试）都要带同一份，否则 `required` 只约束了 worker。
         limitsPolicy: limitsPolicy(runId),
+        maxOutputChars: settingsNow()?.stepOutputLimitChars,
+        spillPath: spillPath(runId, synthesis.id),
         onChunk: (text, stream) => {
           store.appendSynthesis(runId, text, stream);
           // 思考过程不进黑板/不混入结论；只保留在汇总记录的 thinking 字段里。
@@ -197,11 +204,19 @@ export function createSynthesisAttempt(deps) {
         limits: result.limits || null,
         failure: synthesisFailure,
         ...rawMeta,
+        ...(result.outputLimit && typeof result.outputLimit === 'object'
+          ? {
+              outputLimitChars: Number(result.outputLimit.limitChars) || 0,
+              outputSpilledChars: Number(result.outputLimit.spilledChars) || 0,
+              outputSpillSaved: result.outputLimit.spillSaved === true,
+              outputSpillTruncated: result.outputLimit.spillTruncated === true,
+            }
+          : {}),
         endedAt: nowIso(),
       });
       if (resolved) {
         const citable = materials(runId).filter((item) => item.text);
-        const policy = settings.citationPolicy || 'warn';
+        const policy = settingsNow().citationPolicy || 'warn';
         const hasValid = resolved.some((item) => item.valid);
         if (citable.length && !hasValid && policy !== 'off') {
           if (policy === 'strict' && !citationRetry) {

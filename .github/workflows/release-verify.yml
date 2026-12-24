@@ -1,0 +1,151 @@
+name: Windows 发布产物构建与校验
+
+# P1-4 本地可完成部分：可复现地构建 Windows 安装器 + 更新包 + 便携包，并用
+# scripts/verify-release.mjs 核对 SHA256SUMS(.sig) 与必需资产。
+#
+# 边界：
+# - 只构建与校验，不上传 Release、不创建 tag、不修改 GitHub 设置（contents: read）；
+# - 正式代码签名需要证书：在 runner 证书存储里导入证书并配置
+#   secrets.ICOLINK_SIGN_THUMBPRINT；没有该 secret 时构建未签名安装包并给出警告；
+# - 更新清单签名需要私钥：配置 secrets.ICOLINK_UPDATE_SIGN_KEY（PEM 内容）；
+#   没有时只做哈希校验并警告，正式发布前必须在发布者本机或受保护的 runner 上签名；
+# - macOS Developer ID 签名与公证不在本工作流范围（见 docs/macos.md）。
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的源码 ref（如 main 或 tag）'
+        required: false
+        default: main
+        type: string
+      build_portable:
+        description: '同时构建便携 ZIP'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-verify-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  windows-release-build:
+    name: Windows 安装器/更新包构建与校验
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'main' }}
+          fetch-depth: 0
+
+      - name: 记录源码来源
+        shell: bash
+        env:
+          SOURCE_REF: ${{ inputs.ref || 'main' }}
+        run: |
+          echo "source_ref=$SOURCE_REF"
+          echo "commit=$(git rev-parse HEAD)"
+          git log -1 --oneline
+          node -p "require('./package.json').version"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: 干净安装（npm ci）
+        run: npm ci
+
+      - name: 下载 Electron 运行时（Electron 45 包没有 postinstall 脚本）
+        shell: bash
+        run: node node_modules/electron/install.js
+
+      - name: 关键校验（格式、依赖、秘密扫描）
+        shell: bash
+        run: |
+          npm run format:check
+          npm run deps:check
+          npm run check:secrets
+
+      - name: 单元测试（临时 ICOLINK_HOME，不写用户数据）
+        shell: bash
+        run: npm test
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 构建更新包（update.zip）
+        shell: bash
+        run: npm run package:update
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 构建便携包（可选）
+        if: ${{ inputs.build_portable }}
+        shell: bash
+        run: npm run package:portable
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+
+      - name: 构建 Windows 安装包（配置证书指纹时签名）
+        shell: pwsh
+        env:
+          ICOLINK_SIGN_THUMBPRINT: ${{ secrets.ICOLINK_SIGN_THUMBPRINT }}
+          ICOLINK_SIGN_TIMESTAMP: ${{ vars.ICOLINK_SIGN_TIMESTAMP }}
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+        run: |
+          if ($env:ICOLINK_SIGN_THUMBPRINT) {
+            Write-Host "已配置 ICOLINK_SIGN_THUMBPRINT：尝试签名安装包与内嵌 icolink.exe（需要 runner 证书存储中存在该证书）"
+            npm run package:installer -- --thumbprint $env:ICOLINK_SIGN_THUMBPRINT
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Warning "未配置 ICOLINK_SIGN_THUMBPRINT：本次产物未签名；公开分发仍需受信任的代码签名证书"
+            npm run package:installer
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: 签名更新清单（配置了更新签名私钥时）
+        shell: pwsh
+        env:
+          ICOLINK_UPDATE_SIGN_KEY: ${{ secrets.ICOLINK_UPDATE_SIGN_KEY }}
+        run: |
+          if ($env:ICOLINK_UPDATE_SIGN_KEY) {
+            $key = Join-Path $env:RUNNER_TEMP 'update-key.pem'
+            [IO.File]::WriteAllText($key, $env:ICOLINK_UPDATE_SIGN_KEY)
+            try {
+              node scripts/sign-update.mjs dist/SHA256SUMS.txt --key $key
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+              if (Test-Path $key) { Remove-Item $key -Force }
+            }
+          } else {
+            Write-Warning "未配置 ICOLINK_UPDATE_SIGN_KEY：本次跳过更新清单签名（仅用于本地/试用构建）"
+          }
+
+      - name: 校验发布产物（SHA-256 与清单签名）
+        shell: pwsh
+        run: |
+          if (Test-Path dist/SHA256SUMS.txt.sig) {
+            node scripts/verify-release.mjs --dir dist --version (node -p "require('./package.json').version")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Warning "未找到 SHA256SUMS.txt.sig：只校验哈希，正式发布前必须签名"
+            node scripts/verify-release.mjs --dir dist --version (node -p "require('./package.json').version") --skip-signature
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: 上传本次构建产物（不创建 Release）
+        uses: actions/upload-artifact@v4
+        with:
+          name: icolink-windows-release-${{ github.sha }}
+          retention-days: 7
+          path: |
+            dist/icolink-*-update.zip
+            dist/icolink-*-setup-x64.exe
+            dist/icolink-*-portable-win-x64.zip
+            dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.sig

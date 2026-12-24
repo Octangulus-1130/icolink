@@ -31,4 +31,9 @@ export const STEP_RAW_META_KEYS = Object.freeze([
   'rawTruncated',
   'stderrSaved',
   'stderrTruncated',
+  // P2-5：单步输出超过展示软上限后的截断与溢出落盘元数据。
+  'outputLimitChars',
+  'outputSpilledChars',
+  'outputSpillSaved',
+  'outputSpillTruncated',
 ]);

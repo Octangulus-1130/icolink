@@ -22,6 +22,9 @@
  * 图片消失导致多模态任务变成纯文本任务）。只少一点元信息的不算。
  */
 
+/* eslint-disable max-lines -- 协议能力表与双向预检集中一处，便于逐项对照能力表 */
+import { documentToText } from './bridge/document.js';
+
 export const PROTOCOL_ANTHROPIC = 'anthropic-messages';
 export const PROTOCOL_OPENAI = 'openai-chat';
 export const DIRECTION_FORWARD = 'anthropic-to-openai';
@@ -133,7 +136,11 @@ export const PROTOCOL_MODEL = Object.freeze({
           note: 'thinking / redacted_thinking 丢弃并给出警告，正文不受影响',
         },
         { key: 'thinking-parameter', support: 'degraded', note: 'thinking.enabled 参数无对应物，丢弃并警告' },
-        { key: 'document', support: 'unsupported', note: 'OpenAI Chat 没有文档块 → 400，请先抽文本或转图片' },
+        {
+          key: 'document',
+          support: 'degraded',
+          note: 'Anthropic document 块自动抽取文本（文本/内容块/可提取的 PDF）后转发并告警；无法抽取时才 400',
+        },
         {
           key: 'server-tool',
           support: 'unsupported',
@@ -331,6 +338,7 @@ function checkAnthropicToolResult(block, path, fatal, warnings) {
   }
 }
 
+// eslint-disable-next-line complexity -- 请求块类型逐项预检的线性分支
 function analyzeAnthropic(body) {
   const fatal = [];
   const warnings = [];
@@ -403,15 +411,27 @@ function analyzeAnthropic(body) {
           case 'redacted_thinking':
             push(warnings, 'thinking_block_dropped', path, '思考块不会转发给 OpenAI 上游，正文不受影响');
             break;
-          case 'document':
-            push(
-              fatal,
-              'unsupported_document',
-              path,
-              'OpenAI Chat 没有文档块，无法忠实转换',
-              '先把 PDF/文本抽成 text 块，或把页面转成图片块',
-            );
+          case 'document': {
+            const converted = documentToText(block);
+            if (converted.ok) {
+              push(
+                warnings,
+                'document_degraded_to_text',
+                path,
+                `文档块已自动抽取${converted.kind === 'extracted' ? ' PDF ' : ''}文本后转发${converted.truncated ? '（超长已截断）' : ''}`,
+                '版式/图片等非文本信息不会保留',
+              );
+            } else {
+              push(
+                fatal,
+                'unsupported_document',
+                path,
+                `文档块无法降级为文本：${converted.reason}`,
+                '先把 PDF/文本抽成 text 块，或把页面转成图片块',
+              );
+            }
             break;
+          }
           case 'server_tool_use':
           case 'web_search_tool_result':
             push(
@@ -630,6 +650,7 @@ function checkToolArguments(call, path, fatal) {
   }
 }
 
+// eslint-disable-next-line complexity, max-lines-per-function -- 反向请求预检的线性分支
 function analyzeOpenAI(body) {
   const fatal = [];
   const warnings = [];

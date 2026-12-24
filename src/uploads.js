@@ -741,6 +741,7 @@ export async function saveUploads(files, cwd, options = {}) {
       entry.hashSkipped = prepared.hashSkipped;
       entry.extractorVersion = prepared.extractorVersion;
       entry.textStatus = prepared.status;
+      if (prepared.guidance) entry.guidance = prepared.guidance;
       if (prepared.status === 'extracted') {
         const textWritten = await writeExtractedText(written, prepared, realDir);
         if (textWritten) {

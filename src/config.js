@@ -118,6 +118,10 @@ function defaultSettings() {
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
     // 不参与任何一次 spawn —— 旧配置不能自动变成「所有 Harness 都拿到」。
     legacyEnvPassthrough: [],
+    // P2-5：单步展示/上下文输出软上限（超过先截断落盘继续跑，默认保持 2 MB 安全上限）。
+    stepOutputLimitChars: 2_000_000,
+    // P1-4：启动后/每日静默检查更新（可关闭，不自动安装；失败静默）。
+    autoCheckUpdates: true,
   };
 }
 
@@ -291,6 +295,14 @@ function sanitizeSettings(raw) {
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。
     legacyEnvPassthrough: sanitizeEnvNames(source.legacyEnvPassthrough),
+    stepOutputLimitChars: clampInt(
+      source.stepOutputLimitChars,
+      100_000,
+      2_000_000,
+      base.stepOutputLimitChars,
+    ),
+    autoCheckUpdates:
+      typeof source.autoCheckUpdates === 'boolean' ? source.autoCheckUpdates : base.autoCheckUpdates,
   };
 }
 

@@ -13,7 +13,13 @@
 
 import { MATERIAL_LIMITS, assembleMaterials, buildMaterialsPrompt, needsVision } from '../materials.js';
 import { clampInt } from '../util.js';
-import { THREAD_CONTEXT_CHARS } from '../thread.js';
+import {
+  THREAD_CONTEXT_CHARS,
+  sanitizeForkMeta,
+  sanitizeThreadBase,
+  sanitizeThreadLocks,
+  sanitizeThreadPins,
+} from '../thread.js';
 import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd } from '../security.js';
@@ -171,7 +177,7 @@ function resolveDependencies(input, store) {
  * 没有它，也不知道自己少了什么。路由层也拦一次，这里是第二个入口
  * （分支 / 续跑 / 测试都直接调 start）。
  */
-function resolveMaterials(input, { config, cwd, effective, crossSection }) {
+function resolveMaterials(input, { config, cwd, effective, crossSection, prompt = '' }) {
   const asked = Array.isArray(input.materials) ? input.materials : [];
   if (asked.length > MATERIAL_LIMITS.maxFiles) {
     throw new HttpError(
@@ -199,12 +205,22 @@ function resolveMaterials(input, { config, cwd, effective, crossSection }) {
   }
   // 两个版本：规划阶段连正文一起给（主管要先知道材料里有什么），
   // 子任务只给清单与路径（同一份正文注入 N 次纯属浪费）。
-  const materialPrompts = materials.length
-    ? {
-        full: buildMaterialsPrompt(materials, { inlineText: true }),
-        manifest: buildMaterialsPrompt(materials),
+  // P2-3：大材料按本轮指令相关性分块注入；小材料保持全文内联。
+  let materialPrompts = null;
+  if (materials.length) {
+    const report = { materials: [] };
+    const full = buildMaterialsPrompt(materials, { inlineText: true, query: prompt, report });
+    for (const entry of Array.isArray(report.materials) ? report.materials : []) {
+      const target = materials.find((item) => item.id === entry.id);
+      if (!target) continue;
+      if (entry.mode === 'chunks' && Number(entry.chunkCount) > 1) {
+        target.chunkCount = entry.chunkCount;
+        target.chunkInjected = Array.isArray(entry.injected) ? entry.injected : [];
+        target.chunkOmitted = Number(entry.omitted) || 0;
       }
-    : null;
+    }
+    materialPrompts = { full, manifest: buildMaterialsPrompt(materials) };
+  }
   // 跨项目段与材料段合并成一份：两者都进规划、都以 manifest 形式进子任务。
   const promptSections =
     crossSection || materialPrompts
@@ -248,13 +264,29 @@ function resolveTimeout(input) {
 function resolveThread(input) {
   const raw = input.thread && typeof input.thread === 'object' ? input.thread : null;
   if (!raw) return null;
-  if (typeof raw.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(raw.id)) return null;
   const turn = Number.isInteger(raw.turn) && raw.turn > 0 ? Math.min(raw.turn, 9999) : 1;
   const previousRunId =
     typeof raw.previousRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(raw.previousRunId)
       ? raw.previousRunId
       : '';
   const history = typeof raw.history === 'string' ? raw.history.slice(0, THREAD_CONTEXT_CHARS + 200) : '';
+  const forkedFrom = sanitizeForkMeta(raw.forkedFrom);
+  // 只有内部分叉入口（forkThread）带 fork:true 与脱敏后的 forkedFrom：
+  // 它开一条新话题（threadId 由 createRun 落成自己的 id），并冻结此前历史。
+  if (raw.fork === true && forkedFrom) {
+    return {
+      id: '',
+      fork: true,
+      turn,
+      previousRunId,
+      history,
+      base: sanitizeThreadBase(raw.base),
+      locks: sanitizeThreadLocks(raw.locks),
+      pins: sanitizeThreadPins(raw.pins),
+      forkedFrom,
+    };
+  }
+  if (typeof raw.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(raw.id)) return null;
   return { id: raw.id, turn, previousRunId, history };
 }
 
@@ -293,6 +325,7 @@ export function buildRunSpec(input, deps) {
     cwd: scope.cwd,
     effective,
     crossSection,
+    prompt: scope.prompt,
   });
   const runtime = resolveRuntime(input, prepared.effective);
   return {

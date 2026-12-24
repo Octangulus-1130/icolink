@@ -10,12 +10,34 @@ import { APP_VERSION } from '../appinfo.js';
 import { applyUpdate, checkForUpdate } from '../update.js';
 import { sendJson } from '../http/response.js';
 
-export function createUpdateRoutes({ appRuntime }) {
+export function createUpdateRoutes({ appRuntime, getChecker = () => null }) {
   let updateChecked = null;
   let updateCheckAt = 0;
   let updateApplying = false;
 
+  // eslint-disable-next-line complexity -- 更新状态查询与手动检查/应用分派集中在此
   return async function handleUpdates(req, res, { url, pathname, method }) {
+    // P1-4：自动检查更新的当前状态（只读、不触网；只提示，不自动安装）。
+    if (pathname === '/api/update/status' && method === 'GET') {
+      const checker = getChecker();
+      const status =
+        checker && typeof checker.status === 'function'
+          ? checker.status()
+          : {
+              enabled: false,
+              checking: false,
+              hasUpdate: false,
+              current: APP_VERSION,
+              latest: null,
+              checkedAt: '',
+              nextCheckAt: '',
+              error: '',
+              autoInstall: false,
+            };
+      sendJson(res, 200, { ...status, autoInstall: false, app: { version: APP_VERSION } });
+      return true;
+    }
+
     if (pathname === '/api/update/check' && method === 'GET') {
       const now = Date.now();
       const force = url.searchParams.get('refresh') === '1';

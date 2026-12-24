@@ -131,6 +131,23 @@ export function detectOcr({
   };
 }
 
+/**
+ * 给体检/上传处展示的 OCR 探测摘要：不暴露本机可执行文件路径，只报可用性与安装指引。
+ */
+export function ocrProbeSummary(detection = detectOcr()) {
+  const source = detection && typeof detection === 'object' ? detection : {};
+  const available = source.available === true;
+  return {
+    available,
+    backend: available ? String(source.backend || 'tesseract').slice(0, 40) : '',
+    languages: String(source.languages || '').slice(0, 80),
+    note: available
+      ? '已检测到 tesseract，可对图片做 OCR'
+      : '没有找到 tesseract；图片不做 OCR，会按原文件交给支持图片输入的 Harness（' +
+        '可自行安装 tesseract 并加入 PATH 后重试；icolink 不会自动下载安装）',
+  };
+}
+
 /** 把 tesseract 的 stdout 清洗成正文。多余空行与首尾空白都去掉。 */
 function cleanText(raw) {
   return String(raw || '')

@@ -185,6 +185,12 @@ export function createSettingsRoutes({ core, publicHarness }) {
           });
         }
       }
+      // 返回设置后同步自动更新检查的开关状态（关闭时清掉已排的定时器）。
+      try {
+        core.updateChecker?.sync?.();
+      } catch {
+        /* 不影响设置保存 */
+      }
       // 调小会立刻删除超出部分：把删了多少条明确回给界面，而不是让用户猜。
       sendJson(res, 200, { settings, retention, audit: auditPruned });
       return true;

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 产物/材料/单步全文读取路由集中一处，分派顺序即安全顺序 */
 /**
  * 产物与材料读取路由（Batch 2 第七组）。
  *
@@ -17,6 +18,15 @@ import { readSanitizedRun, sanitizeMaterials } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 import { readStepRawFrom } from '../raw-store.js';
+import { SPILL_LIMITS, readSpillText } from '../output-spill.js';
+
+function dataDirOf(core) {
+  const indexFile = core?.store?.storage?.indexFile;
+  if (typeof indexFile === 'string' && indexFile) return path.dirname(indexFile);
+  const sessionFile = core?.store?.file;
+  if (typeof sessionFile === 'string' && sessionFile) return path.dirname(sessionFile);
+  return '';
+}
 
 /**
  * 把文件流式写回响应，并把文件流与响应的生命周期绑在一起。
@@ -121,6 +131,7 @@ function handleStepRaw(req, res, core, url, runId, stepId) {
 }
 
 export function createArtifactRoutes({ core }) {
+  // eslint-disable-next-line complexity, max-lines-per-function -- 只读路由按路径线性分派，顺序即边界
   return async function handleArtifacts(req, res, { url, pathname, method }) {
     if (pathname === '/api/artifacts' && method === 'GET') {
       const runId = url.searchParams.get('runId') || '';
@@ -146,7 +157,8 @@ export function createArtifactRoutes({ core }) {
       return true;
     }
 
-    // 单步全文（C03-3）：运行快照每步只带 6000 字，长输出要点一下拿全。
+    // 单步全文（C03-3）+ P2-5 分页/搜索/溢出落盘：
+    // 默认无参数仍返回完整正文（保持旧调用兼容）；带 limit/offset/q 时按页返回并搜索。
     const stepOutputMatch =
       /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/steps\/([A-Za-z0-9_-]{1,40})\/output$/.exec(pathname);
     if (stepOutputMatch && method === 'GET') {
@@ -158,15 +170,105 @@ export function createArtifactRoutes({ core }) {
         (Array.isArray(run.steps) ? run.steps : []).find((item) => item.id === stepId) ||
         (run.synthesis?.id === stepId ? run.synthesis : null);
       if (!step) throw new HttpError(404, '找不到这一步', 'step_missing');
-      const output = redactBoundedText(
+      const baseOutput = redactBoundedText(
         stripKnowledgeBlocks(typeof step.output === 'string' ? step.output : ''),
         MAX_STEP_OUTPUT,
       );
+      const dataDir = dataDirOf(core);
+      const spill =
+        dataDir && step.outputSpillSaved === true
+          ? readSpillText(dataDir, runId, stepId, { maxChars: SPILL_LIMITS.maxChars })
+          : { ok: false, reason: 'missing', text: '', truncated: false, bytes: 0 };
+      const spillText = spill.ok
+        ? redactBoundedText(stripKnowledgeBlocks(spill.text), SPILL_LIMITS.maxChars)
+        : '';
+      const combined = baseOutput + spillText;
+      const totalLength = combined.length;
+      const spilled = spill.ok && spillText.length > 0;
+      const outputLimitInfo =
+        Number(step.outputLimitChars) > 0
+          ? {
+              limitChars: Number(step.outputLimitChars) || 0,
+              spilledChars: Number(step.outputSpilledChars) || 0,
+              spillSaved: step.outputSpillSaved === true,
+              spillTruncated: step.outputSpillTruncated === true,
+            }
+          : null;
+      const truncatedFlag = step.truncated === true || spill.truncated === true;
+      const search = url?.searchParams && typeof url.searchParams.get === 'function' ? url.searchParams : url;
+      const param = (name) => (search && typeof search.get === 'function' ? search.get(name) : null);
+      const limitRaw = param('limit');
+      const offsetRaw = param('offset');
+      const query = String(param('q') || '').trim();
+      if (query.length > 200) {
+        throw new HttpError(400, '搜索词过长（上限 200 字）', 'output_query_too_long');
+      }
+      if (limitRaw != null && !/^\d+$/.test(limitRaw)) {
+        throw new HttpError(400, 'limit 必须是非负整数', 'output_limit_invalid');
+      }
+      if (offsetRaw != null && !/^\d+$/.test(offsetRaw)) {
+        throw new HttpError(400, 'offset 必须是非负整数', 'output_offset_invalid');
+      }
+      if (limitRaw == null && offsetRaw == null && !query) {
+        sendJson(res, 200, {
+          id: stepId,
+          output: combined,
+          length: combined.length,
+          totalLength,
+          truncated: truncatedFlag,
+          spilled,
+          spillTruncated: spill.truncated === true,
+          outputLimit: outputLimitInfo,
+        });
+        return true;
+      }
+      const limit = limitRaw != null ? Math.min(20_000, Math.max(1, Number(limitRaw))) : 6_000;
+      let matches = [];
+      let matchCount = 0;
+      let matchesTruncated = false;
+      if (query) {
+        const lower = combined.toLowerCase();
+        const needle = query.toLowerCase();
+        let from = 0;
+        while (from < lower.length) {
+          const at = lower.indexOf(needle, from);
+          if (at < 0) break;
+          matchCount += 1;
+          if (matches.length < 50) {
+            matches.push({
+              offset: at,
+              preview: redactBoundedText(
+                combined.slice(Math.max(0, at - 60), at + Math.max(60, needle.length + 60)),
+                200,
+              ),
+            });
+          } else {
+            matchesTruncated = true;
+            break;
+          }
+          from = at + Math.max(1, needle.length);
+        }
+      }
+      const fallbackOffset = query && matches.length ? Math.max(0, matches[0].offset - 200) : 0;
+      const offset =
+        offsetRaw != null ? Math.max(0, Math.min(totalLength, Number(offsetRaw))) : fallbackOffset;
+      const page = combined.slice(offset, offset + limit);
+      const nextOffset = offset + page.length < totalLength ? offset + page.length : null;
       sendJson(res, 200, {
         id: stepId,
-        output,
-        length: output.length,
-        truncated: step.truncated === true,
+        output: page,
+        length: page.length,
+        totalLength,
+        pageOffset: offset,
+        pageLimit: limit,
+        hasMore: nextOffset != null,
+        nextOffset,
+        truncated: truncatedFlag,
+        spilled,
+        spillTruncated: spill.truncated === true,
+        outputLimit: outputLimitInfo,
+        query,
+        ...(query ? { matches, matchCount, matchesTruncated } : {}),
       });
       return true;
     }

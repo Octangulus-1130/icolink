@@ -20,6 +20,7 @@
     "package:installer": "node scripts/package-installer.mjs",
     "package:mac": "node scripts/package-mac.mjs",
     "verify:mac": "node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch",
+    "verify:release": "node scripts/verify-release.mjs",
     "install:mac": "bash scripts/install-mac.sh",
     "compat": "node scripts/compat-harnesses.mjs",
     "shortcut": "node scripts/install-shortcut.mjs",

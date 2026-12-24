@@ -8755,3 +8755,121 @@ div.evidence-row {
   gap: 6px;
   margin-top: 6px;
 }
+
+/* ── 批次 4：话题上下文 / 输出全文查看 / 自动更新徽标 ───────────────── */
+.icon-btn {
+  position: relative;
+}
+.update-badge {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--err);
+  color: var(--on-status);
+  font-size: 9px;
+  line-height: 14px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.thread-context:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.thread-context-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-3);
+}
+.thread-context-summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.thread-context-title {
+  font-weight: 600;
+}
+.thread-context-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.thread-context-turns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.thread-context-turn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.thread-context-turn.is-locked .thread-context-turn-label::before {
+  content: '🔒 ';
+}
+.thread-context-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 6px;
+}
+.thread-fork-editor,
+.thread-context-pins {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.thread-fork-input,
+.thread-pins-input {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+.thread-fork-actions {
+  display: flex;
+  gap: 6px;
+}
+.update-auto-check {
+  margin-top: var(--space-2);
+}
+.output-dialog {
+  max-width: 860px;
+}
+.output-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.output-search-row {
+  display: flex;
+  gap: 6px;
+}
+.output-search {
+  flex: 1;
+  min-width: 0;
+}
+.output-full-pre {
+  max-height: 52vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-2, transparent);
+  font-size: 12px;
+}
+.output-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}

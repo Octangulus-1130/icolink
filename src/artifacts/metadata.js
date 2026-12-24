@@ -268,6 +268,7 @@ export function looksLikeUtf8Text(buffer) {
  *   category: pdf / ooxml / image / archive / text / binary / empty
  *   kind: docx / xlsx / pptx / pdf / '' —— 抽取器按它选解析路径
  */
+// eslint-disable-next-line complexity -- 按文件头识别常见多媒体格式的线性分支
 export function sniffMedia(buffer, fileName = '') {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
     return { mediaType: 'application/x-empty', category: 'empty', kind: '', detectedBy: 'content' };
@@ -311,6 +312,41 @@ export function sniffMedia(buffer, fileName = '') {
     return { mediaType: 'application/gzip', category: 'archive', kind: '', detectedBy: 'content' };
   }
 
+  // P2-3：音视频暂不支持直接输入，按文件头识别出来才能在上传/材料里给明确指引。
+  if (ascii(buffer, 3) === 'ID3' || startsWith(buffer, [0xff, 0xfb]) || startsWith(buffer, [0xff, 0xf3])) {
+    return { mediaType: 'audio/mpeg', category: 'audio', kind: '', detectedBy: 'content' };
+  }
+  if (ascii(buffer, 4) === 'RIFF' && ascii(buffer.subarray(8), 4) === 'WAVE') {
+    return { mediaType: 'audio/wav', category: 'audio', kind: '', detectedBy: 'content' };
+  }
+  if (ascii(buffer, 4) === 'RIFF' && ascii(buffer.subarray(8), 4) === 'AVI ') {
+    return { mediaType: 'video/x-msvideo', category: 'video', kind: '', detectedBy: 'content' };
+  }
+  if (buffer.length >= 12 && ascii(buffer.subarray(4), 4) === 'ftyp') {
+    const isAudio = ['.m4a', '.m4b', '.m4p'].includes(ext);
+    return {
+      mediaType: isAudio ? 'audio/mp4' : 'video/mp4',
+      category: isAudio ? 'audio' : 'video',
+      kind: '',
+      detectedBy: 'content',
+    };
+  }
+  if (startsWith(buffer, [0x1a, 0x45, 0xdf, 0xa3])) {
+    const isAudio = ext === '.weba';
+    return {
+      mediaType: isAudio ? 'audio/webm' : 'video/webm',
+      category: isAudio ? 'audio' : 'video',
+      kind: '',
+      detectedBy: 'content',
+    };
+  }
+  if (ascii(buffer, 4) === 'OggS') {
+    return { mediaType: 'audio/ogg', category: 'audio', kind: '', detectedBy: 'content' };
+  }
+  if (ascii(buffer, 4) === 'fLaC') {
+    return { mediaType: 'audio/flac', category: 'audio', kind: '', detectedBy: 'content' };
+  }
+
   if (looksLikeUtf8Text(buffer)) {
     return {
       mediaType: TEXT_SUBTYPES[ext] || 'text/plain',
@@ -318,6 +354,15 @@ export function sniffMedia(buffer, fileName = '') {
       kind: '',
       detectedBy: 'content',
     };
+  }
+
+  if (
+    ['.mp3', '.wav', '.m4a', '.flac', '.ogg', '.opus', '.aac', '.wma', '.aiff', '.mid', '.midi'].includes(ext)
+  ) {
+    return { mediaType: 'audio/octet-stream', category: 'audio', kind: '', detectedBy: 'ext' };
+  }
+  if (['.mp4', '.mov', '.avi', '.mkv', '.webm', '.wmv', '.flv', '.mpg', '.mpeg', '.3gp'].includes(ext)) {
+    return { mediaType: 'video/octet-stream', category: 'video', kind: '', detectedBy: 'ext' };
   }
 
   return { mediaType: 'application/octet-stream', category: 'binary', kind: '', detectedBy: 'content' };

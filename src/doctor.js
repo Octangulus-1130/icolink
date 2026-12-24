@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 环境体检项集中一处，便于逐项核对与中英文案同步 */
 /**
  * 运行时体检（`icolink doctor`）。
  *
@@ -16,6 +17,7 @@ import path from 'node:path';
 import { RECOVERY_STATES, inspectTransaction } from './transaction.js';
 import { compatibilityStatus } from './compatibility.js';
 import { baselineSummary } from './safety-baseline.js';
+import { ocrProbeSummary } from './ocr.js';
 import { redactBoundedText } from './redact-value.js';
 import { redact } from './util.js';
 
@@ -689,6 +691,41 @@ async function checkTriggers(dataDir) {
   );
 }
 
+/** P2-3：OCR 可选引擎探测——只报告本机 tesseract 是否可用与安装指引，不自动下载安装。 */
+function checkOcr() {
+  const probe = ocrProbeSummary();
+  if (probe.available) {
+    return check(
+      'ocr',
+      'ok',
+      'OCR 引擎可用（tesseract）',
+      `语言：${probe.languages || 'eng'}`,
+      '扫描件/截图可走 OCR；识别结果仍会在材料清单里标注来源与截断状态。',
+      {
+        en: {
+          title: 'OCR engine available (tesseract)',
+          detail: `languages: ${probe.languages || 'eng'}`,
+          hint: 'Scanned images can use OCR; material manifests still mark source and truncation.',
+        },
+      },
+    );
+  }
+  return check(
+    'ocr',
+    'warn',
+    '未检测到 OCR 引擎（tesseract）',
+    '图片不会自动 OCR；可交给支持图片输入的 Harness',
+    '需要扫描件/截图转文字时可自行安装 tesseract 并加入 PATH（Windows 安装器或包管理器；macOS: brew install tesseract；Linux: apt install tesseract-ocr）；icolink 不会自动下载安装。',
+    {
+      en: {
+        title: 'OCR engine not found (tesseract)',
+        detail: 'Images are not OCRed automatically; they can still go to image-capable harnesses',
+        hint: 'Install tesseract yourself and add it to PATH if you need OCR (Windows installer/package manager, macOS: brew install tesseract, Linux: apt install tesseract-ocr); icolink never downloads or installs it automatically.',
+      },
+    },
+  );
+}
+
 async function checkDisk(dataDir, statfs) {
   try {
     const info = await statfs(dataDir);
@@ -823,6 +860,7 @@ export async function collectDoctor({
     checkHarnessAuth(harnesses),
     checkHarnessCompat(harnesses),
     checkHarnessModels(harnesses),
+    checkOcr(),
     checkSecurityBaseline(effectiveSettings),
     ...(Array.isArray(recentFailures) ? [checkRecentFailures(recentFailures)] : []),
     ...(audit ? [checkAudit(audit)] : []),

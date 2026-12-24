@@ -65,10 +65,18 @@ function renderMaterialRows(run) {
       row.setAttribute('role', 'button');
       const name = elem('code', 'artifact-path', `${item.id} · ${item.name || ''}`);
       name.title = item.path || item.name || '';
+      const chunkNote =
+        Number(item.chunkCount) > 1
+          ? t('分块注入 {injected}/{total} 段（省略 {omitted} 段）', {
+              injected: Array.isArray(item.chunkInjected) ? item.chunkInjected.length : 0,
+              total: item.chunkCount,
+              omitted: Number(item.chunkOmitted) || 0,
+            })
+          : '';
       const meta = elem(
         'span',
         'artifact-meta',
-        [materialStatusText(item), materialReasonText(item)].filter(Boolean).join(' · '),
+        [materialStatusText(item), materialReasonText(item), chunkNote].filter(Boolean).join(' · '),
       );
       row.append(name, meta);
       const open = () => {

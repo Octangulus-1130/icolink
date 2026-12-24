@@ -38,7 +38,15 @@ import { finalVerdict } from './orchestrator/final-verdict.js';
 import { effectiveHarness } from './orchestrator/harness-overrides.js';
 import { buildRunSpec } from './orchestrator/run-spec.js';
 import { workflowAttributionOf } from './workflows/run-meta.js';
-import { buildThreadTranscript, composeThreadPrompt, trimThreadTranscript } from './thread.js';
+import {
+  buildThreadPinsHeader,
+  buildThreadTranscript,
+  collectThreadSettings,
+  composeThreadPrompt,
+  mergeThreadHistory,
+  trimThreadTranscript,
+  turnOf,
+} from './thread.js';
 import { createCancelChannel } from './cancel-channel.js';
 import { restoreBudget } from './budget.js';
 import { buildStepResumePlan } from './step-resume.js';
@@ -47,6 +55,7 @@ export { envPolicyFor, resolvePermissionPolicy };
 // 兼容旧的导入路径：测试与核心模块一直从 orchestrator.js 取这些原语。
 export { Semaphore, harnessLaneLimit, isAbortError, queueCancelledError };
 import { executeHarness } from './runner.js';
+import { spillFileOf } from './output-spill.js';
 import { assertCwd, HttpError } from './security.js';
 import { MODES, normalizeMode } from './registry.js';
 import { pidAlive } from './store.js';
@@ -294,8 +303,10 @@ export class Orchestrator {
       materials: (id) => this.materialsByRun.get(id) || [],
       sandboxPolicy: (id) => this.sandboxPlans.get(id) || null,
       limitsPolicy: (id) => this.limitPlans.get(id) || null,
-      settings: this.config.settings,
+      // 运行中改设置（输出上限/默认超时/引用策略）后汇总也要读到最新值，不能缓存旧对象。
+      settings: () => this.config.settings,
       cwdGuard: (id) => this.#assertRunCwd(id),
+      spillPath: (id, stepId) => (this.dataDir ? spillFileOf(this.dataDir, id, stepId) : ''),
       // 汇总也是真实调用：它回报的 token / 费用同样要进这次运行的预算账。
       recordUsage: (id, usage) => {
         const runBudget = this.budgets.get(id);
@@ -437,9 +448,13 @@ export class Orchestrator {
       workflowSnapshot: input.workflowSnapshot,
       // 同一话题的多轮对话：threadId / turn / continuedFrom 只在 continueThread
       // 里给出；普通启动没有 thread，createRun 会把它当作独立话题的第 1 轮。
-      threadId: thread?.id,
+      threadId: thread?.id || undefined,
       turn: thread?.turn,
       continuedFrom: thread?.previousRunId,
+      threadLocks: thread?.locks,
+      threadPins: thread?.pins,
+      threadBase: thread?.base,
+      forkedFrom: thread?.forkedFrom,
       // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
       // 空串保留「未指定项目」的历史语义。
       projectId,
@@ -600,7 +615,13 @@ export class Orchestrator {
       const latestTurn =
         Number.isInteger(Number(latest.turn)) && Number(latest.turn) > 0 ? Number(latest.turn) : list.length;
       const turn = Math.min(latestTurn + 1, 9999);
-      const history = buildThreadTranscript(list);
+      const settings = collectThreadSettings(list);
+      const base =
+        list.find((run) => typeof run?.threadBase === 'string' && run.threadBase.trim())?.threadBase || '';
+      const history = mergeThreadHistory(
+        base,
+        buildThreadTranscript(list, { locks: settings.locks, pins: settings.pins }),
+      );
       // 续跑（mode=resume）不是可选的协作模式：追问时没有旧任务图可续，
       // 按分支的同一套规矩退回主管（有图时）或广播。
       const mode = continueMode(latest, input.mode);
@@ -638,6 +659,102 @@ export class Orchestrator {
     } finally {
       this.threadStarts.delete(threadId);
     }
+  }
+
+  /**
+   * 从话题的某一轮分叉出新话题：复制该轮之前的历史（含锁定轮次/固定约束），
+   * 允许改写这一轮的问题重新发送；原话题所有轮次保持只读不变。
+   */
+  // eslint-disable-next-line complexity -- 分叉验证项集中在一处，顺序即校验顺序
+  async forkThread(runId, input = {}) {
+    const origin =
+      this.store.get(runId) ||
+      (typeof this.store.ensureRun === 'function' ? this.store.ensureRun(runId) : null) ||
+      (typeof this.store.readSanitized === 'function' ? this.store.readSanitized(runId) : null);
+    if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const threadId = origin.threadId || origin.id;
+    const found = typeof this.store.runsOfThread === 'function' ? this.store.runsOfThread(threadId) : [];
+    const baseList = Array.isArray(found) && found.length ? found : [origin];
+    const list = [...baseList].sort((a, b) => {
+      const diff = turnOf(a) - turnOf(b);
+      return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    const targetTurn = Number(input.turn);
+    if (!Number.isInteger(targetTurn) || targetTurn < 1 || targetTurn > 9999) {
+      throw new HttpError(400, '要分叉的轮次不合法', 'fork_turn_invalid');
+    }
+    const target = list.find((run) => turnOf(run) === targetTurn);
+    if (!target) throw new HttpError(400, '这个话题里没有这一轮', 'fork_turn_missing');
+    const prior = list.filter((run) => turnOf(run) < targetTurn);
+    if (!isTerminal(target.state) || prior.some((run) => !isTerminal(run.state))) {
+      throw new HttpError(409, '这一轮还在运行，等结束后再分叉', 'thread_active');
+    }
+    const settings = collectThreadSettings(list);
+    const priorTurns = new Set(prior.map((run) => turnOf(run)));
+    const inheritedBase =
+      list.find((run) => typeof run?.threadBase === 'string' && run.threadBase.trim())?.threadBase || '';
+    const inheritedTurns = new Set();
+    if (inheritedBase) {
+      const pattern = /^### 第 (\d+) 轮 · 用户$/gm;
+      let match;
+      while ((match = pattern.exec(inheritedBase))) inheritedTurns.add(Number(match[1]));
+    }
+    const selfTurns = new Set(list.map((run) => turnOf(run)));
+    // 继承的历史（原话题）与当前话题之前的轮次都要保留；锁同样只复制这些存在的轮次。
+    const copiedTurns = new Set(
+      [...inheritedTurns, ...priorTurns].filter((turn) => !selfTurns.has(turn) || priorTurns.has(turn)),
+    );
+    const copiedLocks = settings.locks.filter((turn) => priorTurns.has(turn) || inheritedTurns.has(turn));
+    const priorTranscript = buildThreadTranscript(prior, {
+      locks: copiedLocks.filter((turn) => priorTurns.has(turn)),
+      pins: [],
+      includePins: false,
+    });
+    const base = mergeThreadHistory(inheritedBase, priorTranscript);
+    const pinsHeader = buildThreadPinsHeader(settings.pins);
+    const history = [pinsHeader, base].filter(Boolean).join('\n\n');
+    const asked = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+    const prompt = asked || target.prompt;
+    const baseMaxTurn = inheritedTurns.size ? Math.max(...inheritedTurns) : 0;
+    const priorMaxTurn = prior.length ? Math.max(...prior.map((run) => turnOf(run))) : 0;
+    const turn = Math.min(Math.max(baseMaxTurn, priorMaxTurn) + 1, 9999);
+    const mode = continueMode(target, input.mode);
+    const harnessIds = continueHarnesses(target, input.harnessIds);
+    return await this.start({
+      prompt,
+      harnessIds,
+      mode,
+      cwd: target.cwd,
+      workspace: typeof target.workspace === 'string' ? target.workspace : target.cwd || '',
+      projectId: target.projectId || '',
+      kind: target.kind === 'trial' ? 'trial' : 'run',
+      ...workflowAttributionOf(target),
+      rounds: input.rounds !== undefined ? input.rounds : target.rounds,
+      synthesize: input.synthesize !== undefined ? input.synthesize !== false : target.synthesize !== false,
+      synthesizerId:
+        input.synthesizerId !== undefined
+          ? input.synthesizerId || undefined
+          : target.synthesizerId || undefined,
+      timeoutMs: target.timeoutExplicit ? target.timeoutMs : undefined,
+      planFallback: target.planFallback,
+      fullAccess: input.fullAccess === true,
+      acknowledgeFullAccess: input.acknowledgeFullAccess === true,
+      thread: {
+        fork: true,
+        turn,
+        previousRunId: prior.length ? prior[prior.length - 1].id : '',
+        history,
+        base,
+        pins: settings.pins,
+        locks: copiedLocks,
+        forkedFrom: {
+          threadId,
+          runId: target.id,
+          turn: targetTurn,
+          copiedTurns: copiedTurns.size,
+        },
+      },
+    });
   }
 
   // A-407：沙箱计划在 start() 里结算一次，整次运行共用。
@@ -2223,6 +2340,7 @@ export class Orchestrator {
   }
 
   /** 拿槽 → 执行 → 归还；控制器与槽位只在同一处配对（见 finally）。 */
+  // eslint-disable-next-line complexity -- 执行前校验与资源传递集中在一处
   async #runOnce(runId, { harness, step, fullPrompt }) {
     const controller = new AbortController();
     this.#controllersFor(runId).add(controller);
@@ -2303,6 +2421,9 @@ export class Orchestrator {
         sandbox: this.sandboxPlans.get(runId) || null,
         // A-407：资源上限（enforced 才传，未要求就是 null）。
         limitsPolicy: this.limitPlans.get(runId) || null,
+        // P2-5：展示/上下文软上限与溢出落盘路径（配置项 100k..2M，默认 2 MB）。
+        maxOutputChars: this.config.settings?.stepOutputLimitChars,
+        spillPath: this.dataDir ? spillFileOf(this.dataDir, runId, step.id) : '',
         // 授权时与 spawn 时可能不是同一个真实目录，启动前再核一次。
         cwdGuard: () => this.#assertRunCwd(runId),
         onStderr: (text) => {

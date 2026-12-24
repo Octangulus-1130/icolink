@@ -16,6 +16,7 @@ import { publicEvent } from './public-shape.js';
 import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
+import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from '../thread.js';
 import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 
@@ -146,6 +147,7 @@ export function readSanitizedRun(store, runId) {
 }
 
 /** 磁盘上的内容可能被手工改过，逐字段重建，避免原型污染或超大对象。 */
+/* eslint-disable complexity, max-lines -- 落盘清洗按字段逐项白名单，集中一处便于审计 */
 export function sanitizeStoredRun(item) {
   if (!item || typeof item !== 'object') return null;
   if (
@@ -211,6 +213,10 @@ export function sanitizeStoredRun(item) {
       redact(item.continuedFrom) === item.continuedFrom
         ? item.continuedFrom
         : null,
+    threadLocks: sanitizeThreadLocks(item.threadLocks),
+    threadPins: sanitizeThreadPins(item.threadPins),
+    threadBase: sanitizeThreadBase(item.threadBase),
+    forkedFrom: sanitizeForkMeta(item.forkedFrom),
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? redact(item.mode).slice(0, 20) : 'broadcast',
     projectId:
@@ -608,6 +614,15 @@ export function sanitizeMaterials(raw) {
           : '',
       textChars: Number.isFinite(Number(item.textChars)) ? Math.max(0, Number(item.textChars)) : 0,
       truncated: item.truncated === true,
+      ...(Number(item.chunkCount) > 1
+        ? {
+            chunkCount: Math.min(500, Math.max(0, Math.floor(Number(item.chunkCount)))),
+            chunkInjected: (Array.isArray(item.chunkInjected) ? item.chunkInjected : [])
+              .filter((n) => Number.isInteger(n) && n > 0 && n <= 500)
+              .slice(0, 100),
+            chunkOmitted: Math.min(500, Math.max(0, Math.floor(Number(item.chunkOmitted) || 0))),
+          }
+        : {}),
     }))
     .filter((item) => item.id);
   return list.length ? list : null;
@@ -1111,6 +1126,10 @@ export function sanitizeStepRawMeta(raw = {}) {
     rawTruncated: source.rawTruncated === true,
     stderrSaved: source.stderrSaved === true,
     stderrTruncated: source.stderrTruncated === true,
+    outputLimitChars: rawMetaInt(source.outputLimitChars),
+    outputSpilledChars: rawMetaInt(source.outputSpilledChars),
+    outputSpillSaved: source.outputSpillSaved === true,
+    outputSpillTruncated: source.outputSpillTruncated === true,
   };
 }
 

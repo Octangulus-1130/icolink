@@ -17,6 +17,7 @@ import { createKnowledgeFilter } from './knowledge-filter.js';
 import { STATES } from './status.js';
 import { buildSandboxLaunch } from './sandbox/launch.js';
 import { buildLimitedCommand } from './sandbox/limits.js';
+import { SPILL_LIMITS, createSpillWriter } from './output-spill.js';
 
 const MAX_OUTPUT_CHARS = 2_000_000;
 /**
@@ -773,7 +774,14 @@ export function executeHarness({
   // A-407：资源上限（内存 / 进程数 / CPU）。与沙箱叠加：先包沙箱，再套上限。
   limitsPolicy = null,
   limitsBuild = buildLimitedCommand,
+  // P2-5：展示/上下文输出软上限（默认 2 MB）与溢出落盘路径（由编排层按数据目录推导）。
+  maxOutputChars = MAX_OUTPUT_CHARS,
+  spillPath = '',
 }) {
+  const softLimitChars =
+    Number.isFinite(Number(maxOutputChars)) && Number(maxOutputChars) >= 1_000
+      ? Math.min(20_000_000, Math.floor(Number(maxOutputChars)))
+      : MAX_OUTPUT_CHARS;
   return new Promise((resolve) => {
     const startedAt = Date.now();
     // stdout / stderr 各用一个脱敏器：两个流各自有自己的行边界与缓冲尾巴，
@@ -879,8 +887,22 @@ export function executeHarness({
     // 思考过程单独攒：不进 output，也不参与「有没有正文」与后续协作者的材料。
     let thinking = '';
     let truncated = false;
-    // 'raw' = 脱敏前的原始字节越界；'chars' = 脱敏后文本超过 2 MB。
+    // 'raw' / 'chars' = 不可继续的硬上限（终止进程树）；软上限溢出改走落盘 writer。
     let outputLimitKind = '';
+    let softOverflow = false;
+    const spillWriter = createSpillWriter({ spillPath, maxChars: SPILL_LIMITS.maxChars });
+    const softLimitLabel =
+      softLimitChars === MAX_OUTPUT_CHARS ? '2 MB' : `${Math.round(softLimitChars / 1_000)}k 字`;
+    const spillVisible = (text) => {
+      const outcome = spillWriter.write(text);
+      if (outcome.overflow && !outputLimitKind) {
+        outputLimitKind = 'chars';
+        truncated = true;
+        terminate(
+          `输出超过 ${softLimitLabel} 展示上限且落盘达到 ${Math.round(SPILL_LIMITS.maxChars / 1_000_000)}M 字硬上限，已终止进程树`,
+        );
+      }
+    };
     const budget = createByteBudget();
     let timedOut = false;
     // 'idle' = 配置的 timeoutMs 内没有任何新字节；'hard' = 整步总时长兜底。
@@ -931,34 +953,43 @@ export function executeHarness({
     /**
      * 所有产出都从这里走。
      * - think：只进单独的 thinking 缓冲，不混入正文 output；
-     * - 其它：进 output，越界后一律丢弃并收掉整棵进程树。
+     * - 其它：进 output；超过展示软上限后截断内存展示，后续可见文本落盘溢出，
+     *   尽量让当前步骤正常收尾；只有原始字节预算或落盘硬上限才终止进程树。
      */
     const emitRaw = (text, streamName) => {
       if (!text) return;
-      // 已经判定越界：后面的片段一律丢掉，也不用再重复收进程树。
+      // 已触硬上限：后续片段一律丢掉。
       if (outputLimitKind) return;
       if (streamName === 'think') {
-        if (thinking.length >= MAX_OUTPUT_CHARS) return;
-        const slice = text.slice(0, MAX_OUTPUT_CHARS - thinking.length);
+        if (thinking.length >= softLimitChars) return;
+        const slice = text.slice(0, softLimitChars - thinking.length);
         if (!slice) return;
         thinking += slice;
         onChunk?.(slice, 'think');
         return;
       }
-      if (output.length >= MAX_OUTPUT_CHARS) {
-        truncated = true;
-        outputLimitKind = 'chars';
-        terminate('输出超过 2 MB 上限');
+      if (softOverflow) {
+        softOverflow = true;
+        spillVisible(text);
         return;
       }
-      const room = MAX_OUTPUT_CHARS - output.length;
-      output += text.slice(0, room);
-      if (text.length > room) {
+      const room = softLimitChars - output.length;
+      if (room <= 0) {
+        softOverflow = true;
         truncated = true;
-        outputLimitKind = 'chars';
-        terminate('输出超过 2 MB 上限');
+        spillVisible(text);
+        return;
       }
-      onChunk?.(text, streamName);
+      const take = text.slice(0, room);
+      if (take) {
+        output += take;
+        onChunk?.(take, streamName);
+      }
+      if (text.length > room) {
+        softOverflow = true;
+        truncated = true;
+        spillVisible(text.slice(room));
+      }
     };
 
     // 展示层的第二步：knowledge 提交块不进正文，但知识空间要读到它，
@@ -967,6 +998,7 @@ export function executeHarness({
       if (knowledgeSource.length >= MAX_OUTPUT_CHARS) return;
       knowledgeSource += text.slice(0, MAX_OUTPUT_CHARS - knowledgeSource.length);
     };
+
     let outChunks = [];
     let outChunkChars = 0;
     const recordOutText = (text) => {
@@ -1136,6 +1168,7 @@ export function executeHarness({
      * 唯一出口。除了 state 再给一个结构化的 reason：调用方不该靠 error
      * 文案去分辨「超时」和「退出码非零」——那是给人看的字符串，措辞随时会改。
      */
+    // eslint-disable-next-line complexity -- 输出上限/清理/收尾字段集中组装
     const finish = (state, exitCode, error, reason = '') => {
       if (settled) return;
       settled = true;
@@ -1155,11 +1188,24 @@ export function executeHarness({
           }
         }
       }
+      const spillInfo = spillWriter.summary();
+      spillWriter.close();
+      const outputLimit =
+        softOverflow || spillInfo.spilledChars > 0
+          ? {
+              limitChars: softLimitChars,
+              spilledChars: spillInfo.spilledChars,
+              spillSaved: spillInfo.spillSaved,
+              spillTruncated:
+                spillInfo.spillTruncated || outputLimitKind === 'chars' || outputLimitKind === 'raw',
+              ...(spillInfo.spillError ? { spillError: spillInfo.spillError } : {}),
+            }
+          : null;
       resolve({
         state,
         exitCode: typeof exitCode === 'number' ? exitCode : null,
         reason,
-        output: output.slice(0, MAX_OUTPUT_CHARS),
+        output: output.slice(0, softLimitChars),
         // 去掉 knowledge 提交块的展示输出之外，另留一份含提交块的原文快照：
         // 编排层据此收集知识条目与引用，不改变用户看到的正文。
         knowledgeSource: knowledgeSource.slice(0, MAX_OUTPUT_CHARS),
@@ -1167,11 +1213,12 @@ export function executeHarness({
         // 不进运行记录与公开快照。
         raw: rawOutCapture.value,
         stderr: rawErrCapture.value,
-        rawTruncated: rawOutCapture.truncated || outputLimitKind !== '',
+        rawTruncated: rawOutCapture.truncated || outputLimitKind !== '' || softOverflow,
         stderrTruncated: rawErrCapture.truncated,
         filtering: filteringSummary(),
+        outputLimit,
         // 思考过程单独返回：调用方按需落库，不混进 output / 后续协作材料。
-        thinking: thinking.slice(0, MAX_OUTPUT_CHARS),
+        thinking: thinking.slice(0, softLimitChars),
         error: error || '',
         durationMs: Date.now() - startedAt,
         truncated,
@@ -1495,10 +1542,12 @@ export function executeHarness({
             'output_limit_raw',
           );
         } else {
+          const spillInfo = spillWriter.summary();
           finish(
             STATES.FAILED,
             code,
-            '输出超过 2 MB 上限（OUTPUT_LIMIT_EXCEEDED），已终止',
+            `输出超过 ${softLimitLabel} 展示上限且超过落盘硬上限（OUTPUT_LIMIT_EXCEEDED），已终止进程树` +
+              (spillInfo.spillSaved ? `；溢出部分已落盘 ${spillInfo.spilledChars} 字` : ''),
             'output_limit_chars',
           );
         }

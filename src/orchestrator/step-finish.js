@@ -76,6 +76,9 @@ export function finishStep({
       : null;
   // P0-1 / P0-2：先写独立原始输出 sidecar，再把结构化标记与原 stderr 留档元数据
   // 写进 step 记录（原始正文不进运行记录与公开快照）。
+  // P2-5：输出超过展示软上限但步骤继续完成时，把截断/落盘元数据写进 step（不带溢出正文）。
+  const outputLimit =
+    result.outputLimit && typeof result.outputLimit === 'object' ? result.outputLimit : null;
   const rawMeta = persistStepRaw(store, runId, step.id, result);
   store.updateStep(runId, step.id, {
     state: result.state,
@@ -92,6 +95,14 @@ export function finishStep({
     // A-407：这一步的资源上限（内存 / 进程数 / CPU）。
     limits: result.limits || null,
     ...rawMeta,
+    ...(outputLimit
+      ? {
+          outputLimitChars: Number(outputLimit.limitChars) || 0,
+          outputSpilledChars: Number(outputLimit.spilledChars) || 0,
+          outputSpillSaved: outputLimit.spillSaved === true,
+          outputSpillTruncated: outputLimit.spillTruncated === true,
+        }
+      : {}),
     endedAt: nowIso(),
   });
   // stderr 一并带回去：任务图的重试判定也要用它，否则同一次失败会被

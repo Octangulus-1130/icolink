@@ -29,6 +29,10 @@ import { createRunRoutes } from './routes/runs.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createDoctorRoutes } from './routes/doctor.js';
+import { createDiagnosticsRoutes } from './routes/diagnostics.js';
+import { createAppLogger } from './app-log.js';
+import { createUpdateChecker } from './update-checker.js';
+import { checkForUpdate } from './update.js';
 import { encodeRunCursor } from './history-search.js';
 import { isTerminal } from './status.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
@@ -91,6 +95,11 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/run-actions.js', ['app/controllers/run-actions.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/decision.js', ['app/controllers/decision.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/doctor.js', ['app/controllers/doctor.js', 'text/javascript; charset=utf-8']],
+  [
+    '/app/controllers/thread-context.js',
+    ['app/controllers/thread-context.js', 'text/javascript; charset=utf-8'],
+  ],
+  ['/output-viewer.js', ['output-viewer.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/guide.js', ['app/controllers/guide.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/channels.js', ['app/controllers/channels.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/evidence.js', ['app/controllers/evidence.js', 'text/javascript; charset=utf-8']],
@@ -521,6 +530,7 @@ function listenOnce(server, port, host) {
  * 绑定 127.0.0.1，端口默认由系统分配；令牌只在主进程内交给窗口，
  * 通过 URL fragment 传递，既不打印也不落盘。
  */
+// eslint-disable-next-line complexity, max-lines-per-function -- 服务装配与启动顺序集中在此
 export async function startServer({ core, token, port = 0, host = '127.0.0.1', runtime = null }) {
   let boundPort = port;
   // 导出是唯一会把「整份产物」读进内存的动作。同时跑两个就是在赌内存；
@@ -534,6 +544,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
    */
   const appRuntime = {
     packaged: runtime?.packaged === true,
+    version: APP_VERSION,
     appRoot: runtime?.appRoot || APP_ROOT,
     appDir: runtime?.appDir || '',
     restart: typeof runtime?.restart === 'function' ? runtime.restart : null,
@@ -543,6 +554,51 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     canUpdate: runtime?.canUpdate === true,
   };
 
+  // P2-4：打包版（或显式开启）把服务端关键事件写入滚动日志文件；
+  // 开发模式 / 测试默认不启用，避免重复混乱。日志默认脱敏、限额轮转。
+  const dataDir = dataDirOf(core);
+  const logWanted =
+    runtime?.packaged === true || runtime?.logFile === true || process.env.ICOLINK_APP_LOG === '1';
+  if (!core.appLog && logWanted) {
+    try {
+      core.appLog = createAppLogger({ dataDir, enabled: true });
+    } catch {
+      core.appLog = null;
+    }
+  }
+  const logEvent = (level, scope, message) => {
+    try {
+      core.appLog?.log?.(level, scope, message);
+    } catch {
+      /* 日志失败不能影响请求处理 */
+    }
+  };
+
+  // P1-4：应用内自动检查更新（可关闭、失败静默、不自动安装）。只在桌面入口显式
+  // 要求或注入 checker 时启用；测试/纯 Node 入口默认不触网。
+  let ownedUpdateChecker = null;
+  if (!core.updateChecker && runtime?.updateChecker) core.updateChecker = runtime.updateChecker;
+  if (!core.updateChecker && runtime?.autoUpdateCheck === true) {
+    const startupDelay = Number(runtime?.updateCheckStartupDelayMs);
+    ownedUpdateChecker = createUpdateChecker({
+      currentVersion: APP_VERSION,
+      // 可注入检查函数（测试不发真实网络）；生产默认走 update.js 的 GitHub Releases 检查。
+      check:
+        typeof runtime?.checkUpdate === 'function'
+          ? runtime.checkUpdate
+          : (version) => checkForUpdate(version),
+      ...(Number.isFinite(startupDelay) && startupDelay >= 0 ? { startupDelayMs: startupDelay } : {}),
+      enabled: () => core.config?.settings?.autoCheckUpdates !== false,
+      onResult: (state) => {
+        if (state?.hasUpdate && state.latest?.version) {
+          logEvent('info', 'update', `发现新版本 ${state.latest.version}（仅提示，不自动安装）`);
+        }
+      },
+    });
+    core.updateChecker = ownedUpdateChecker;
+  }
+  const getUpdateChecker = () => ownedUpdateChecker || core.updateChecker || runtime?.updateChecker || null;
+
   const server = http.createServer((req, res) => {
     const startedAt = Date.now();
     handle(req, res)
@@ -551,6 +607,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         const message = error instanceof HttpError ? error.message : '服务内部错误';
         if (!(error instanceof HttpError)) {
           console.error('[icolink] 未处理异常：', error?.message || error);
+          logEvent('error', 'http', `未处理异常 ${error?.name || 'Error'}：${error?.message || error}`);
         }
         if (!res.headersSent && !res.destroyed) {
           // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
@@ -565,7 +622,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
       })
       .finally(() => {
         const target = String(req.url || '/').split('?')[0];
-        console.log(`[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
+        const line = `[icolink] ${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`;
+        console.log(line);
+        // 清空日志这一请求本身不再写回一条新日志：否则用户点了清空后立刻又多出一个文件。
+        if (target !== '/api/logs/clear') {
+          logEvent('info', 'http', `${req.method} ${target} ${res.statusCode} ${Date.now() - startedAt}ms`);
+        }
       });
   });
 
@@ -600,12 +662,13 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
   const artifactRoutes = createArtifactRoutes({ core });
   const shareRoutes = createShareRoutes({ core });
-  const updateRoutes = createUpdateRoutes({ appRuntime });
+  const updateRoutes = createUpdateRoutes({ appRuntime, getChecker: getUpdateChecker });
   const uploadRoutes = createUploadRoutes({ core });
   const runRoutes = createRunRoutes({ core });
   const historyRoutes = createHistoryRoutes({ core });
   const knowledgeRoutes = createKnowledgeRoutes({ core });
   const doctorRoutes = createDoctorRoutes({ core });
+  const diagnosticsRoutes = createDiagnosticsRoutes({ core, appRuntime });
   const mcpClientRoutes = createMcpClientRoutes({ core });
   const projectRoutes = createProjectRoutes({ core, withExportLock });
 
@@ -639,6 +702,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     historyRoutes,
     knowledgeRoutes,
     doctorRoutes,
+    diagnosticsRoutes,
     runRoutes,
     mcpClientRoutes,
     projectRoutes,
@@ -737,7 +801,23 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           version: APP_VERSION,
           packaged: appRuntime.packaged,
           updateEnabled: appRuntime.canUpdate,
+          autoCheckUpdates: settings.autoCheckUpdates !== false,
         },
+        update: (() => {
+          const checker = getUpdateChecker();
+          if (checker && typeof checker.status === 'function') return checker.status();
+          return {
+            enabled: false,
+            checking: false,
+            hasUpdate: false,
+            current: APP_VERSION,
+            latest: null,
+            checkedAt: '',
+            nextCheckAt: '',
+            error: '',
+            autoInstall: false,
+          };
+        })(),
       });
       return;
     }
@@ -758,6 +838,12 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   }
 
   const url = `http://127.0.0.1:${boundPort}/#t=${token}`;
+  logEvent('info', 'server', `服务已启动 v${APP_VERSION} packaged=${appRuntime.packaged} port=${boundPort}`);
+  try {
+    getUpdateChecker()?.start?.();
+  } catch {
+    /* 自动更新检查失败不能影响服务启动 */
+  }
 
   // 触发器（A-405）在常驻服务里才启动：一次性 CLI 命令不走 startServer，
   // 也就不会在别人的终端里排上定时器。
@@ -800,6 +886,11 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
         core.triggerManager?.stop?.();
       } catch {
         /* 停不下来也要把服务关掉 */
+      }
+      try {
+        ownedUpdateChecker?.stop?.();
+      } catch {
+        /* 停止定时器失败也要把服务关掉 */
       }
       serverLease.release();
       const closed = new Promise((resolve) => server.close(resolve));

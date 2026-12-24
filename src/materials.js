@@ -95,6 +95,13 @@ export const MATERIAL_LIMITS = Object.freeze({
   maxHashBytes: 16 * 1024 * 1024,
   /** 登记阶段同步补算指纹的上限：更大的文件留给引用校验按需异步哈希，避免阻塞事件循环。 */
   maxSyncHashBytes: 2 * 1024 * 1024,
+  /**
+   * 大材料分块索引的读取上限与分块预算（P2-3）。
+   * 只读有界前缀：内存里最多 12 × 10 万字，块数有上限，检索按线性计分。
+   */
+  maxIndexChars: 100_000,
+  chunkChars: 900,
+  maxChunksPerMaterial: 120,
 });
 
 export const MATERIAL_STATUS = Object.freeze({
@@ -268,6 +275,7 @@ export function readMaterialText(material, { cwd, maxChars = 20_000 } = {}) {
  * @param {{cwd: string, limits?: object}} options
  * @returns {Array<object>} 每份材料都有 `id / status / reason`；正文可能为空。
  */
+// eslint-disable-next-line complexity -- 材料状态与嗅探分支集中一处，便于逐项核对
 export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {}) {
   const list = Array.isArray(entries) ? entries.slice(0, limits.maxFiles) : [];
   const caps = { ...MATERIAL_LIMITS, ...limits };
@@ -383,21 +391,40 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
     const head = readHead(real, 4096);
     const sniffed = head ? sniffMedia(head, path.basename(real)) : null;
     if (sniffed && sniffed.category) {
-      const binary = ['image', 'pdf', 'archive'].includes(sniffed.category);
+      const binary = ['image', 'pdf', 'archive', 'audio', 'video'].includes(sniffed.category);
       if (binary) {
         record.mediaCategory = sniffed.category;
         record.mediaType = sniffed.mediaType || record.mediaType;
       }
       if (record.status === MATERIAL_STATUS.TEXT && binary) {
         // 客户端说「这是文本」不算数：按文件头改判，并写明原因。
-        record.status = sniffed.category === 'image' ? MATERIAL_STATUS.IMAGE : MATERIAL_STATUS.UNSUPPORTED;
-        record.reason = `内容实际是 ${sniffed.mediaType}，不是文本；已按原文件处理`;
-        record.reasonCode = 'material_sniffed_binary';
+        record.status =
+          sniffed.category === 'image'
+            ? MATERIAL_STATUS.IMAGE
+            : sniffed.category === 'audio' || sniffed.category === 'video'
+              ? MATERIAL_STATUS.UNSUPPORTED
+              : MATERIAL_STATUS.UNSUPPORTED;
+        record.reason =
+          sniffed.category === 'image'
+            ? `内容实际是 ${sniffed.mediaType}，不是文本；已按原文件处理`
+            : sniffed.category === 'audio' || sniffed.category === 'video'
+              ? '音视频暂不支持直接输入；请先转成文本（如语音转写或字幕）再作为文本材料上传'
+              : `内容实际是 ${sniffed.mediaType}，不是文本；已按原文件处理`;
+        record.reasonCode =
+          sniffed.category === 'audio' || sniffed.category === 'video'
+            ? 'material_audio_video_unsupported'
+            : 'material_sniffed_binary';
         record.reasonParams = { mediaType: sniffed.mediaType || '' };
       } else if (record.status === MATERIAL_STATUS.UNSUPPORTED && sniffed.category === 'image') {
         record.status = MATERIAL_STATUS.IMAGE;
         record.reason = '图片不做 OCR，会按原始文件交给支持图片输入的 Harness';
       }
+    }
+    if (record.mediaCategory === 'audio' || record.mediaCategory === 'video') {
+      record.status = MATERIAL_STATUS.UNSUPPORTED;
+      record.reasonCode = 'material_audio_video_unsupported';
+      record.reasonParams = { mediaType: record.mediaType || record.mediaCategory };
+      record.reason = '音视频暂不支持直接输入；请先转成文本（如语音转写或字幕）再作为文本材料上传';
     }
     // 嗅探不出来（4 字节的测试文件、少见格式）时才退回客户端的声明。
     // 单独一个 if：sniff 可能给出 category 但不是 image（例如 'binary'），
@@ -427,10 +454,12 @@ export function assembleMaterials(entries, { cwd, limits = MATERIAL_LIMITS } = {
         record.reason = '抽取结果没有可读的纯文本副本';
       } else {
         try {
-          const read = readBounded(source, caps.maxTextChars);
-          record.text = read.text;
-          record.textChars = read.text.length;
-          record.truncated = read.truncated;
+          const indexCap = Math.max(caps.maxTextChars, caps.maxIndexChars || MATERIAL_LIMITS.maxIndexChars);
+          const read = readBounded(source, indexCap);
+          record.text = read.text.slice(0, caps.maxTextChars);
+          record.indexText = read.text;
+          record.textChars = record.text.length;
+          record.truncated = read.truncated || read.text.length > caps.maxTextChars;
           if (record.status === MATERIAL_STATUS.TEXT) {
             // 文本材料：引用正文与原件是同一份文件，指纹一致。
             record.textSha256 = record.sha256;
@@ -490,6 +519,15 @@ export function summarizeMaterials(materials) {
     textSha256: normalizeSha(item?.textSha256),
     textChars: Number.isFinite(Number(item?.textChars)) ? Number(item.textChars) : 0,
     truncated: item?.truncated === true,
+    ...(Number(item?.chunkCount) > 1
+      ? {
+          chunkCount: Math.min(500, Math.max(0, Math.floor(Number(item.chunkCount)))),
+          chunkInjected: (Array.isArray(item.chunkInjected) ? item.chunkInjected : [])
+            .filter((n) => Number.isInteger(n) && n > 0 && n <= 500)
+            .slice(0, 100),
+          chunkOmitted: Math.min(500, Math.max(0, Math.floor(Number(item.chunkOmitted) || 0))),
+        }
+      : {}),
   }));
 }
 
@@ -503,12 +541,84 @@ export function summarizeMaterials(materials) {
  *
  * 没有正文的条目一定带「说明」，不写「已读取」这种含糊话。
  */
+/** 把长文本按有界块切开：线性扫描，最多 maxChunks 块，每块不超过 chunkChars 字符。 */
+export function splitMaterialChunks(
+  text,
+  { chunkChars = MATERIAL_LIMITS.chunkChars, maxChunks = MATERIAL_LIMITS.maxChunksPerMaterial } = {},
+) {
+  const source = String(text || '');
+  if (!source) return [];
+  const size = Math.max(80, Math.min(4_000, Math.floor(Number(chunkChars) || MATERIAL_LIMITS.chunkChars)));
+  const cap = Math.max(
+    1,
+    Math.min(500, Math.floor(Number(maxChunks) || MATERIAL_LIMITS.maxChunksPerMaterial)),
+  );
+  const chunks = [];
+  let start = 0;
+  while (start < source.length && chunks.length < cap) {
+    let end = Math.min(source.length, start + size);
+    if (end < source.length) {
+      const nl = source.lastIndexOf('\n', end - 1);
+      if (nl > start + Math.floor(size * 0.5)) end = nl + 1;
+    }
+    const slice = source.slice(start, end);
+    if (slice) chunks.push({ index: chunks.length + 1, text: slice });
+    start = end;
+  }
+  return chunks;
+}
+
+/** 本轮指令的检索词：拉丁词 + 中文二元组，最多 24 个（有界，避免长指令放大计算）。 */
+function queryTokensOf(query) {
+  const text = String(query || '').toLowerCase();
+  const tokens = new Set();
+  for (const word of text.match(/[a-z0-9_]{2,24}/g) || []) {
+    if (tokens.size >= 24) break;
+    tokens.add(word);
+  }
+  for (const run of text.replace(/[^\u4e00-\u9fff]+/g, ' ').split(/\s+/)) {
+    if (!run) continue;
+    if (tokens.size >= 24) break;
+    if (run.length <= 4) tokens.add(run);
+    for (let i = 0; i + 1 < run.length && tokens.size < 24; i += 1) {
+      tokens.add(run.slice(i, i + 2));
+    }
+  }
+  return [...tokens].slice(0, 24);
+}
+
+function scoreChunk(text, tokens) {
+  if (!tokens.length) return 0;
+  const lower = String(text || '').toLowerCase();
+  let score = 0;
+  // 按「命中了多少个不同检索词」计分：重复出现同一个泛词不能淹没真正相关的片段。
+  for (const token of tokens) {
+    if (lower.includes(token)) score += 1;
+  }
+  return score;
+}
+
+function needsChunkMode(list, maxChars) {
+  let total = 0;
+  for (const item of list) {
+    const full = String(item.indexText ?? item.text ?? '');
+    total += full.length;
+    if (full.length > String(item.text || '').length) return true;
+    if (total > maxChars) return true;
+  }
+  return false;
+}
+
+/* eslint-disable complexity, max-lines-per-function -- 材料清单/分块注入/预算分配集中在一处便于逐项核对 */
 export function buildMaterialsPrompt(
   materials,
-  { inlineText = false, maxChars = MATERIAL_LIMITS.maxSectionChars } = {},
+  { inlineText = false, maxChars = MATERIAL_LIMITS.maxSectionChars, query = '', report = null } = {},
 ) {
   const list = Array.isArray(materials) ? materials.filter(Boolean) : [];
-  if (!list.length) return '';
+  if (!list.length) {
+    if (report) report.materials = [];
+    return '';
+  }
   // 文件名与路径也是用户可控的：换行能打断清单结构，反引号能提前闭合代码段。
   const defuse = (value, max = 200) =>
     String(value ?? '')
@@ -524,7 +634,7 @@ export function buildMaterialsPrompt(
   // 清单与正文分开渲染：先把清单量出来，剩下的预算才分配给正文。
   // 原来是「拼完再整段 slice」，切点会落在 `<material>` 中间、清单也停在
   // 半行；更糟的是逐条的 `truncated` 仍是 false，用户以为读全了。
-  const manifest = (cutIds) => {
+  const manifest = (cutIds, chunkPlan = null) => {
     const lines = [];
     lines.push('## 输入材料（由 icolink 统一管理）');
     lines.push('');
@@ -542,7 +652,7 @@ export function buildMaterialsPrompt(
     lines.push('');
     for (const item of list) {
       const cut = cutIds.has(item.id) || item.truncated === true;
-      const detail =
+      let detail =
         item.status === MATERIAL_STATUS.TEXT
           ? '本来就是文本'
           : item.status === MATERIAL_STATUS.EXTRACTED
@@ -550,6 +660,13 @@ export function buildMaterialsPrompt(
             : item.status === MATERIAL_STATUS.IMAGE
               ? '图片，未做 OCR'
               : `未提供正文：${item.reason || item.status}`;
+      const chunkPlanItem = chunkPlan?.get(item.id);
+      if (chunkPlanItem && chunkPlanItem.chunkCount > 1) {
+        const injectedLabel = chunkPlanItem.injected.length
+          ? `片段 ${chunkPlanItem.injected.map((n) => `#${n}`).join('、')}`
+          : '无';
+        detail += `；正文较长，分 ${chunkPlanItem.chunkCount} 段索引，本轮按相关性注入 ${injectedLabel}（${chunkPlanItem.injected.length} 段），省略 ${chunkPlanItem.omitted} 段`;
+      }
       lines.push(
         `- **${item.id}** \`${defuse(item.name)}\`（${defuse(item.kind || item.mediaCategory || '未知类型', 40)}）—— ${detail}`,
       );
@@ -572,6 +689,120 @@ export function buildMaterialsPrompt(
 
   const plain = manifest(new Set()).join('\n');
   if (!inlineText) return clip(plain, maxChars);
+
+  if (query && needsChunkMode(list, maxChars)) {
+    const tokens = queryTokensOf(query);
+    const active = list.filter((item) => String(item.indexText ?? item.text ?? '').trim());
+    const chunksBy = new Map();
+    const entries = new Map();
+    for (const item of active) {
+      const source = String(item.indexText ?? item.text ?? '');
+      const chunks = splitMaterialChunks(source).map((chunk) => ({
+        ...chunk,
+        score: scoreChunk(chunk.text, tokens),
+      }));
+      chunksBy.set(item.id, chunks);
+      entries.set(item.id, {
+        id: item.id,
+        mode: 'chunks',
+        chunkCount: chunks.length,
+        selected: new Set(),
+      });
+    }
+    const baseManifest = manifest(new Set()).join('\n');
+    let budget = Math.max(400, maxChars - baseManifest.length - active.length * 220 - 700);
+    const costOf = (itemId, chunk) => {
+      const entry = entries.get(itemId);
+      const header = `\n\n### ${itemId} 片段 ${chunk.index}/${entry.chunkCount}\n\n`;
+      const wrapOverhead = `<material id="${itemId}">\n\n</material>`.length + 8;
+      return header.length + wrapOverhead + chunk.text.length;
+    };
+    // 先保证每份有正文的材料至少注入一段（有命中取最高分，否则取第一段）。
+    for (const item of active) {
+      const scored = chunksBy.get(item.id);
+      if (!scored.length) continue;
+      const ranked = [...scored].sort((a, b) => b.score - a.score || a.index - b.index);
+      const pick = ranked[0].score > 0 ? ranked[0] : scored.find((chunk) => chunk.index === 1) || ranked[0];
+      const cost = costOf(item.id, pick);
+      if (cost <= budget) {
+        entries.get(item.id).selected.add(pick.index);
+        budget -= cost;
+      }
+    }
+    // 剩余预算按相关性分数从高到低分发（并列按材料与片段序号稳定）。
+    const candidates = [];
+    for (const item of active) {
+      for (const chunk of chunksBy.get(item.id)) {
+        // 只分发命中至少两个不同检索词的片段：只命中一个泛词（如「条款」）不足以占预算。
+        if (chunk.score >= 2 && !entries.get(item.id).selected.has(chunk.index)) {
+          candidates.push({ id: item.id, chunk });
+        }
+      }
+    }
+    candidates.sort(
+      (a, b) =>
+        b.chunk.score - a.chunk.score ||
+        String(a.id).localeCompare(String(b.id)) ||
+        a.chunk.index - b.chunk.index,
+    );
+    for (const { id, chunk } of candidates.slice(0, 1_500)) {
+      const cost = costOf(id, chunk);
+      if (cost > budget) continue;
+      entries.get(id).selected.add(chunk.index);
+      budget -= cost;
+    }
+    const chunkPlan = new Map();
+    for (const item of active) {
+      const entry = entries.get(item.id);
+      const injected = [...entry.selected].sort((a, b) => a - b);
+      chunkPlan.set(item.id, {
+        ...entry,
+        injected,
+        omitted: entry.chunkCount - injected.length,
+      });
+    }
+    const lines = manifest(new Set(), chunkPlan);
+    for (const item of list) {
+      const planItem = chunkPlan.get(item.id);
+      if (!planItem) continue;
+      const scored = chunksBy.get(item.id);
+      for (const num of planItem.injected) {
+        const chunk = scored.find((entry) => entry.index === num);
+        if (!chunk) continue;
+        lines.push('');
+        lines.push(
+          `### ${item.id} 片段 ${num}/${planItem.chunkCount}${chunk.score > 0 ? '（相关性命中）' : ''}`,
+        );
+        lines.push('');
+        lines.push(wrap(item.id, chunk.text));
+      }
+      if (planItem.omitted > 0) {
+        lines.push('');
+        lines.push(
+          `（${item.id} 还有 ${planItem.omitted} 段未注入：已按本轮指令相关性与长度预算省略；完整内容见上面的纯文本副本或原始文件）`,
+        );
+      }
+      if (!planItem.injected.length) {
+        lines.push('');
+        lines.push(`（${item.id} 正文较长，但没有可放入预算的片段；请按上面的路径让 Agent 读取）`);
+      }
+    }
+    if (report) {
+      report.materials = list.map((item) => {
+        const planItem = chunkPlan.get(item.id);
+        if (!planItem) return { id: item.id, mode: 'none', chunkCount: 0, injected: [], omitted: 0 };
+        return {
+          id: item.id,
+          mode: 'chunks',
+          chunkCount: planItem.chunkCount,
+          injected: planItem.injected,
+          omitted: planItem.omitted,
+        };
+      });
+    }
+    const text = lines.join('\n');
+    return text.length <= maxChars ? text : clip(text, maxChars);
+  }
 
   // 预算：清单 + 每段标题/定界符 + 结尾提示，剩下才是正文。
   let budget = maxChars - plain.length - 200;
@@ -614,6 +845,15 @@ export function buildMaterialsPrompt(
       lines.push('');
       lines.push('（本节已截断，完整内容见上面的纯文本副本或原始文件）');
     }
+  }
+  if (report) {
+    report.materials = list.map((item) => ({
+      id: item.id,
+      mode: item.text ? 'inline' : 'none',
+      chunkCount: item.text ? 1 : 0,
+      injected: item.text ? [1] : [],
+      omitted: 0,
+    }));
   }
   return clip(lines.join('\n'), maxChars);
 }

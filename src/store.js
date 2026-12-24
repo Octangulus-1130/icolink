@@ -36,6 +36,7 @@ import {
   sanitizeUserDecision,
   sanitizeRunKind,
 } from './store/sanitizers.js';
+import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
 
@@ -390,6 +391,10 @@ export class Store {
       threadId: run.threadId,
       turn: run.turn,
       continuedFrom: run.continuedFrom ?? null,
+      threadLocks: sanitizeThreadLocks(run.threadLocks),
+      threadPins: sanitizeThreadPins(run.threadPins),
+      threadBase: sanitizeThreadBase(run.threadBase),
+      forkedFrom: sanitizeForkMeta(run.forkedFrom),
       prompt: redactBoundedText(String(run.prompt || ''), 4000),
       mode: text(run.mode, 20),
       projectId: text(run.projectId, 40),
@@ -539,6 +544,10 @@ export class Store {
         typeof input.continuedFrom === 'string' && runIdPattern.test(input.continuedFrom)
           ? input.continuedFrom
           : null,
+      threadLocks: sanitizeThreadLocks(input.threadLocks),
+      threadPins: sanitizeThreadPins(input.threadPins),
+      threadBase: sanitizeThreadBase(input.threadBase),
+      forkedFrom: sanitizeForkMeta(input.forkedFrom),
       prompt: redactBoundedText(String(input.prompt || ''), 20000),
       mode: input.mode,
       // 项目归属（P-309）。空串表示「没有指定项目」的历史 / CLI 运行，
@@ -1132,6 +1141,65 @@ export class Store {
    * 只存在于磁盘的轮次新鲜读一份写回、不进本进程缓存，也不会把别的进程
    * 正在写的运行快照覆盖成旧状态。
    */
+  /**
+   * 更新整个话题的上下文设置（锁定轮次与固定约束）。跨进程/磁盘旧轮次也要真正落盘；
+   * 最新一轮保存新值，其余轮次清空旧值，避免合并时把已取消的锁定又复活。
+   * @returns {{ok: boolean, threadId?: string, updated?: string[], failed?: string[]}}
+   */
+  // eslint-disable-next-line complexity -- 跨进程话题元数据更新按字段白名单线性处理
+  setThreadContext(runId, { locks = [], pins = [] } = {}) {
+    const target = this.get(runId) || this.#readDiskRun(runId);
+    if (!target) return { ok: false, reason: 'missing' };
+    const threadId = target.threadId || target.id;
+    const members = new Map();
+    for (const item of this.runsOfThread(threadId)) {
+      members.set(item.id, this.runs.get(item.id) || item);
+    }
+    members.set(target.id, this.runs.get(target.id) || target);
+    const sorted = [...members.values()].sort((a, b) => {
+      const diff = (Number(a.turn) || 1) - (Number(b.turn) || 1);
+      return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+    const latest = sorted[sorted.length - 1];
+    if (!latest) return { ok: false, reason: 'missing' };
+    const nextLocks = sanitizeThreadLocks(locks);
+    const nextPins = sanitizeThreadPins(pins);
+    const updated = [];
+    const failed = [];
+    for (const [id, listed] of members) {
+      const inMemory = this.runs.get(id) || null;
+      const fresh = inMemory || this.#readDiskRun(id) || listed;
+      if (!fresh) {
+        failed.push(id);
+        continue;
+      }
+      const applyLocks = id === latest.id ? nextLocks : [];
+      const applyPins = id === latest.id ? nextPins : [];
+      const same =
+        JSON.stringify(Array.isArray(fresh.threadLocks) ? fresh.threadLocks : []) ===
+          JSON.stringify(applyLocks) &&
+        JSON.stringify(Array.isArray(fresh.threadPins) ? fresh.threadPins : []) === JSON.stringify(applyPins);
+      if (same) continue;
+      fresh.threadLocks = applyLocks;
+      fresh.threadPins = applyPins;
+      if (inMemory) {
+        this.dirty.add(id);
+        this.#emit(id, { t: 'run', run: publicRun(fresh) });
+        this.#schedulePersist(id);
+        updated.push(id);
+        continue;
+      }
+      try {
+        this.storage?.saveRun?.(fresh);
+        updated.push(id);
+      } catch (error) {
+        failed.push(id);
+        this.lastPersistError = `保存话题上下文失败：${id} · ${error?.message || error}`;
+      }
+    }
+    return { ok: failed.length === 0, threadId, updated, failed };
+  }
+
   setThreadArchived(runId, archived) {
     const target = this.get(runId) || this.#readDiskRun(runId);
     if (!target) return null;
@@ -1246,6 +1314,10 @@ export class Store {
           ? patch.reworkRunId
           : null;
     }
+    if (patch.threadLocks !== undefined) run.threadLocks = sanitizeThreadLocks(patch.threadLocks);
+    if (patch.threadPins !== undefined) run.threadPins = sanitizeThreadPins(patch.threadPins);
+    if (patch.threadBase !== undefined) run.threadBase = sanitizeThreadBase(patch.threadBase);
+    if (patch.forkedFrom !== undefined) run.forkedFrom = sanitizeForkMeta(patch.forkedFrom);
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);

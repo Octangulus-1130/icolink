@@ -4,6 +4,7 @@
  * 程度，拦不拦由 protocols.js 的预检决定（那里能看到完整路径，错误更具体）。
  */
 
+import { documentToText } from './document.js';
 import { BRIDGE_LIMITS } from '../protocols.js';
 import { normalizeToolArguments } from './wire.js';
 
@@ -36,6 +37,7 @@ function openAIImagePart(block) {
  * protocols.js 的预检决定（那里能看到完整路径，错误信息更具体）。
  */
 /** 一条消息里的 block 归类：正文/图片、工具调用、工具结果。 */
+// eslint-disable-next-line complexity -- 各 content block 类型的线性分支
 function collectOpenAIParts(message, warn) {
   // 文本与图片要保持原有顺序：多模态消息里「先图后文」和「先文后图」
   // 对模型的影响不同，拆成两条消息会把顺序改掉。
@@ -49,6 +51,18 @@ function collectOpenAIParts(message, warn) {
       const part = openAIImagePart(block);
       if (part) parts.push(part);
       else warn('unsupported_image_source');
+    } else if (block?.type === 'document') {
+      const converted = documentToText(block);
+      if (converted.ok) {
+        const label = String(block?.title || converted.mediaType || '文档').slice(0, 80);
+        parts.push({
+          type: 'text',
+          text: `【文档 ${label}${converted.truncated ? '（已截断）' : ''}】\n${converted.text}`,
+        });
+        warn('document_degraded_to_text');
+      } else {
+        warn('unsupported_document');
+      }
     } else if (block?.type === 'tool_use') {
       toolCalls.push({
         id: block.id,

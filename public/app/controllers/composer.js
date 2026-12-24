@@ -103,7 +103,12 @@ function renderAttachments(ctx) {
       // 抽取状态必须让用户看见：读不出内容时，他要能分清是「没抽出来」
       // 还是「抽出来了但 Harness 没用」，而不是对着一份文档猜。
       const label = extractLabel(item.textStatus);
-      if (label && item.textStatus !== 'text') {
+      const audioVideo = item.mediaCategory === 'audio' || item.mediaCategory === 'video';
+      if (audioVideo && item.textStatus !== 'extracted') {
+        const note = make('span', 'attach-chip-note', t('音视频暂不支持，请先转成文本'));
+        note.title = item.guidance || '';
+        chip.append(note);
+      } else if (label && item.textStatus !== 'text') {
         const note = make('span', 'attach-chip-note', label);
         note.title = item.mediaType ? t('类型：{type}', { type: item.mediaType }) : '';
         if (item.textStatus !== 'extracted') note.classList.add('is-muted');
@@ -177,6 +182,14 @@ async function uploadFiles(ctx, fileList) {
       return;
     }
     mergeAttachments(state, data.files);
+    // P2-3：上传响应带 OCR 引擎探测摘要（不自动下载安装）。
+    if (data.ocr && data.ocr.available === false) {
+      notify(
+        t(
+          '未检测到 OCR 引擎（tesseract），图片不会自动识别文字；可自行安装并加入 PATH 后重试（不会自动下载）。',
+        ),
+      );
+    }
     if (data.skipped) {
       const reasons = data.skippedReasons || {};
       const why = [

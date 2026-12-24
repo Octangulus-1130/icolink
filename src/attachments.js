@@ -93,6 +93,13 @@ export function classifyAttachment(buffer, name, { maxBytes = ATTACHMENT_LIMITS.
     return { ...base, needsExtraction: true };
   }
   if (media.category === 'text') return { ...base, status: ATTACHMENT_STATUS.TEXT };
+  if (media.category === 'audio' || media.category === 'video') {
+    return {
+      ...base,
+      status: ATTACHMENT_STATUS.UNSUPPORTED,
+      guidance: '音视频暂不支持直接输入；请先转成文本（如语音转写或字幕）再作为文本材料上传',
+    };
+  }
   return { ...base, status: ATTACHMENT_STATUS.UNSUPPORTED };
 }
 
@@ -105,6 +112,7 @@ export function classifyAttachment(buffer, name, { maxBytes = ATTACHMENT_LIMITS.
  *   `deadline` 是整批上传的截止时间戳（毫秒）。到点之后不再排队。
  * @returns {Promise<object>} 永远 resolve：解析失败是一条状态，不是异常。
  */
+// eslint-disable-next-line complexity -- 预处理状态分支集中一处，便于逐条核对
 export async function preprocessAttachment(
   buffer,
   name,
@@ -134,6 +142,7 @@ export async function preprocessAttachment(
     sha256: withinHash ? sha256Buffer(buffer) : '',
     hashSkipped: size > ATTACHMENT_LIMITS.maxHashBytes,
     status: detected.status || '',
+    ...(detected.guidance ? { guidance: detected.guidance } : {}),
     text: '',
     textKind: '',
     chars: 0,

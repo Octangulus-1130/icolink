@@ -32,6 +32,7 @@ let adoptLiveRun;
 let runViewController;
 let channelsController;
 let renderActiveRuns;
+let syncThreadContext = () => {};
 // 跨进程取消的等待循环去重：同一条 run 只留一个轮询。
 const cancelWatches = new Set();
 // 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
@@ -54,6 +55,7 @@ export function createRunStreamController(ctx) {
   syncRunControls = ctx.syncRunControls;
   adoptLiveRun = ctx.adoptLiveRun;
   renderActiveRuns = ctx.renderActiveRuns;
+  syncThreadContext = typeof ctx.syncThreadContext === 'function' ? ctx.syncThreadContext : () => {};
   return {
     send,
     beginRun,
@@ -90,6 +92,7 @@ function resetStage() {
 
   channelsController.resetThread();
   channelsController.resetCitations?.();
+  syncThreadContext(null);
   ui.channels.replaceChildren();
   ui.channels.hidden = true;
   // 舞台现在自身可滚动（矮窗口下概况+tabs 可能高于可视区）：换会话、
@@ -151,6 +154,7 @@ function beginRun(run) {
   rememberRun(run);
   runViewController.applyRun(run);
   renderHistory();
+  syncThreadContext(run);
 }
 
 /** 同一话题追加了一轮：保留此前各轮的历史，再让新运行接管舞台。 */
@@ -167,6 +171,7 @@ function beginTurn(run, priorTurns) {
   rememberRun(run);
   runViewController.applyRun(run);
   renderHistory();
+  syncThreadContext(run);
 }
 
 /**
@@ -198,6 +203,7 @@ async function hydrateThread(runId) {
     channelsController.renderThread();
     runViewController.updateHeader(state.run);
     composerController.refresh();
+    syncThreadContext(state.run);
   } catch (error) {
     noteBackgroundError('话题历史加载', error);
   }

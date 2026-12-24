@@ -18,7 +18,7 @@ import {
   removeSavedWorkingDir,
   saveWorkspace,
 } from './working-dir.js';
-import { openSheet, runOnceWithBusy } from '../dom.js';
+import { openSheet, runOnceWithBusy, saveBlob } from '../dom.js';
 import { askConfirm } from '../../confirm.js';
 import { confirmReloadDiscard } from '../../unsaved.js';
 import {
@@ -725,6 +725,12 @@ function syncSettingsControls(ctx) {
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
+  if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
+  if (ui.setStepOutputLimit) {
+    ui.setStepOutputLimit.value = String(
+      clampInt(Math.round(Number(settings.stepOutputLimitChars || 2_000_000) / 1000), 100, 2000, 2000),
+    );
+  }
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
   ui.setSandboxNetwork.checked = sandbox.allowNetwork !== false;
@@ -791,6 +797,7 @@ async function runBaselineAction(ctx, action) {
 
 /* ── 设置 ───────────────────────────────────────────────── */
 
+// eslint-disable-next-line complexity -- 打开设置时逐项回填既有控件，线性分支集中在此
 function openSettings(ctx) {
   const { state, ui, prefs, clampInt } = ctx;
   const settings = state.settings || {};
@@ -817,6 +824,16 @@ function openSettings(ctx) {
   // 的授权，界面上呈现为一个普通勾选框，但落盘值不能靠 Truthy 推断。
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
+  if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
+  if (ui.setStepOutputLimit) {
+    ui.setStepOutputLimit.value = String(
+      clampInt(Math.round(Number(settings.stepOutputLimitChars || 2_000_000) / 1000), 100, 2000, 2000),
+    );
+  }
+  if (ui.diagnosticsNote) {
+    ui.diagnosticsNote.textContent = '';
+    ui.diagnosticsNote.classList.remove('is-error', 'is-ok');
+  }
   // 沙箱（A-407）：模式只认三个值；联网只认严格 false 才是「禁止」。
   const sandbox = settings.sandbox || {};
   ui.setSandboxMode.value = ['off', 'prefer', 'required'].includes(sandbox.mode) ? sandbox.mode : 'off';
@@ -856,6 +873,7 @@ function openSettings(ctx) {
   ui.checkUpdate.disabled = state.app?.updateEnabled === false;
   ui.updateNote.textContent = '';
   ui.updateNote.classList.remove('is-error', 'is-ok');
+  void refreshUpdateStatus(ctx);
   renderNetworkBehavior(ctx);
   // 每次打开都从「基础设置」开始：上次的搜索词不该继续过滤这一屏。
   if (ui.setAdvanced) ui.setAdvanced.checked = prefs.get(SETTINGS_ADVANCED_KEY, '0') === '1';
@@ -875,6 +893,7 @@ function optionalInt(raw, scale = 1) {
   return Math.round(n * scale);
 }
 
+// eslint-disable-next-line complexity -- 保存整份设置时逐项收集既有字段
 async function saveSettings(ctx) {
   const {
     request,
@@ -907,6 +926,10 @@ async function saveSettings(ctx) {
     autoResume: ui.setAutoResume.checked,
     // P1-6：可选的工作流决定闸门，默认关闭。
     decisionGate: { enabled: Boolean(ui.setDecisionGate?.checked) },
+    // P1-4：自动检查更新（仅提示、不自动安装）。
+    autoCheckUpdates: Boolean(ui.setAutoCheckUpdates?.checked),
+    // P2-5：单步输出展示上限（KB → 字符，服务端再夹 100k..2M）。
+    stepOutputLimitChars: clampInt(ui.setStepOutputLimit?.value, 100, 2000, 2000) * 1000,
     // 沙箱（A-407）：required 在本机没有可用机制时会让运行拒绝启动，
     // 这是有意的「做不到就别假装隔离」。联网只认严格 false。
     sandbox: {
@@ -1032,6 +1055,92 @@ async function applyUpdateNow(ctx) {
   }
 }
 
+function setDiagnosticsNote(ctx, text, tone = '') {
+  const note = ctx.ui.diagnosticsNote;
+  if (!note) return;
+  note.textContent = text || '';
+  note.classList.toggle('is-error', tone === 'error');
+  note.classList.toggle('is-ok', tone === 'ok');
+}
+
+function renderUpdateBadge(ctx) {
+  const { ui, state } = ctx;
+  const badge = ui.updateBadge;
+  if (!badge) return;
+  const status = state.updateStatus;
+  const version = status?.hasUpdate && status?.latest?.version ? String(status.latest.version) : '';
+  badge.hidden = !version;
+  badge.textContent = version ? `v${version}` : '';
+  badge.title = version ? t('发现新版本 {version}', { version }) : '';
+}
+
+async function refreshUpdateStatus(ctx, { preserveNote = false } = {}) {
+  try {
+    const data = await ctx.request('/api/update/status');
+    ctx.state.updateStatus = data;
+    renderUpdateBadge(ctx);
+    if (ctx.ui.settingsDialog?.open && !preserveNote) {
+      const current = data?.current || ctx.state.app?.version || '';
+      if (data?.hasUpdate && data?.latest?.version) {
+        setUpdateNote(
+          ctx,
+          t(
+            '自动检查发现新版本 {version}（当前 {current}）；点「检查更新」确认并选择是否更新（不会自动安装）。',
+            {
+              version: data.latest.version,
+              current,
+            },
+          ),
+          'ok',
+        );
+      }
+    }
+  } catch {
+    /* 自动检查状态失败静默，不影响设置页 */
+  }
+}
+
+async function downloadDiagnostics(ctx) {
+  const { ui, apiBlob, notify, errorText, state } = ctx;
+  if (!ui.exportDiagnostics) return;
+  ui.exportDiagnostics.disabled = true;
+  setDiagnosticsNote(ctx, t('正在生成诊断包…'));
+  try {
+    const blob = await apiBlob('/api/diagnostics?download=1');
+    const version = String(state.app?.version || 'unknown').replace(/[^A-Za-z0-9_.-]/g, '_');
+    saveBlob(blob, `icolink-diagnostics-${version}.json`);
+    setDiagnosticsNote(ctx, t('诊断包已导出到本地下载（未上传、已脱敏，仍请自行检查后再分享）。'), 'ok');
+    notify(t('已导出诊断包。'), 'ok');
+  } catch (error) {
+    if (error?.code !== 'unauthorized') setDiagnosticsNote(ctx, errorText(error), 'error');
+  } finally {
+    ui.exportDiagnostics.disabled = false;
+  }
+}
+
+async function clearLogs(ctx) {
+  const { ui, request, notify, errorText } = ctx;
+  if (!ui.clearLogs) return;
+  const ok = await askConfirm({
+    title: t('清空日志'),
+    message: t('清空本机应用日志文件？'),
+    detail: t('只删除数据目录 logs/ 下的滚动日志文件，不影响运行记录、审计或配置。'),
+    confirmLabel: t('清空'),
+    danger: true,
+  });
+  if (!ok) return;
+  ui.clearLogs.disabled = true;
+  try {
+    const data = await request('/api/logs/clear', { method: 'POST', body: {} });
+    setDiagnosticsNote(ctx, t('已清空 {n} 个日志文件。', { n: Number(data?.removed) || 0 }), 'ok');
+    notify(t('已清空日志。'), 'ok');
+  } catch (error) {
+    if (error?.code !== 'unauthorized') setDiagnosticsNote(ctx, errorText(error), 'error');
+  } finally {
+    ui.clearLogs.disabled = false;
+  }
+}
+
 function bind(ctx) {
   const { ui } = ctx;
   bindWorkingDir(ctx);
@@ -1112,4 +1221,10 @@ function bind(ctx) {
   /* 更新 */
   ui.checkUpdate.addEventListener('click', () => checkUpdates(ctx));
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow(ctx));
+  ui.exportDiagnostics?.addEventListener('click', () => downloadDiagnostics(ctx));
+  ui.clearLogs?.addEventListener('click', () => clearLogs(ctx));
+  refreshUpdateStatus(ctx);
+  window.setTimeout(() => {
+    refreshUpdateStatus(ctx);
+  }, 20_000);
 }

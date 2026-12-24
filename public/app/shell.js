@@ -34,6 +34,7 @@ import { createKnowledgeController } from './controllers/knowledge.js';
 import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
 import { createDoctorController } from './controllers/doctor.js';
+import { createThreadContextController } from './controllers/thread-context.js';
 import { createSessionList } from './session-list.js';
 
 let ui, state, prefs;
@@ -69,6 +70,7 @@ let guideController = null,
 let runViewController = null,
   runStreamController = null,
   doctorController = null,
+  threadContextController = null,
   sessionList = null;
 let currentView = '',
   switchingView = false;
@@ -541,6 +543,15 @@ function createViewControllers() {
     syncRunControls: sessionList.syncRunControls,
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
     renderActiveRuns: sessionList.renderActiveRuns,
+    syncThreadContext: (run) => threadContextController?.sync(run),
+  });
+  threadContextController = createThreadContextController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    loadRun: (id) => runStreamController.loadRun(id),
   });
   compareController = createCompareController({
     request: api,
@@ -593,6 +604,7 @@ function createHarnessAndProjectControllers() {
   harnessesController.bind();
   settingsController = createSettingsController({
     request: api,
+    apiBlob,
     notify: toast,
     errorText: errText,
     state,

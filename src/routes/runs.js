@@ -17,7 +17,15 @@ import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
 import { readSanitizedRun, sanitizeUserDecision } from '../store/sanitizers.js';
 import { redactBoundedText } from '../redact-value.js';
 import { isTerminal } from '../status.js';
-import { threadAnswer } from '../thread.js';
+import {
+  collectThreadSettings,
+  planThreadContext,
+  sanitizeThreadLocks,
+  sanitizeThreadPins,
+  threadAnswer,
+  threadTurnNumbers,
+  turnOf,
+} from '../thread.js';
 import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
@@ -31,7 +39,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -257,6 +265,127 @@ async function postTurn(req, res, { core, runId, checkRate }) {
     `[icolink] 新运行 ${run.id} · ${run.mode} · 第 ${Number(run.turn) || 1} 轮对话 · 指令 ${String(run.prompt || '').length} 字`,
   );
   sendJson(res, 201, { run: publicRun(run), turns: prior.turns });
+  return true;
+}
+
+// P2-2 话题上下文管理：发送前查看哪些轮次被注入/截断/省略，并设置锁定轮次与固定约束。
+function threadContextOf(core, runId) {
+  const run = readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const threadId = run.threadId || run.id;
+  const found = typeof core.store.runsOfThread === 'function' ? core.store.runsOfThread(threadId) : [];
+  const list = Array.isArray(found) ? [...found] : [];
+  if (!list.some((item) => item.id === run.id)) list.push(run);
+  const settings = collectThreadSettings(list);
+  const context = planThreadContext(list, { locks: settings.locks, pins: settings.pins });
+  const latestTurn = list.reduce((max, item) => Math.max(max, turnOf(item)), 1);
+  return { threadId, latestTurn, locks: settings.locks, pins: settings.pins, context, runs: list };
+}
+
+function getContext(req, res, { core, runId }) {
+  const view = threadContextOf(core, runId);
+  sendJson(res, 200, {
+    threadId: view.threadId,
+    latestTurn: view.latestTurn,
+    locks: view.locks,
+    pins: view.pins,
+    context: view.context,
+  });
+  return true;
+}
+
+// eslint-disable-next-line complexity -- 按项目范围与明确给出的字段更新上下文元数据
+async function postContext(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const origin = readSanitizedRun(core.store, runId) || core.store.get?.(runId);
+  if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, origin.projectId, origin.cwd);
+  const body = await readJsonBody(req);
+  if (body?.locks !== undefined && !Array.isArray(body.locks)) {
+    throw new HttpError(400, 'locks 必须是轮次数组', 'thread_context_invalid');
+  }
+  if (body?.pins !== undefined && !Array.isArray(body.pins)) {
+    throw new HttpError(400, 'pins 必须是文本数组', 'thread_context_invalid');
+  }
+  const view = threadContextOf(core, runId);
+  const existingTurns = new Set(threadTurnNumbers(view.runs));
+  const askedLocks = sanitizeThreadLocks(body?.locks);
+  const missing = askedLocks.filter((turn) => !existingTurns.has(turn));
+  if (missing.length) {
+    throw new HttpError(
+      400,
+      `这个话题里没有第 ${missing.join('、')} 轮，无法锁定`,
+      'thread_lock_turn_missing',
+    );
+  }
+  // 只改请求里明确给出的字段：只提交锁定轮次时不能把固定约束清空，反之亦然。
+  const locks = body?.locks === undefined ? view.locks : sanitizeThreadLocks(body.locks);
+  const pins = body?.pins === undefined ? view.pins : sanitizeThreadPins(body.pins);
+  const sorted = [...view.runs].sort((a, b) => {
+    const diff = turnOf(a) - turnOf(b);
+    return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+  const latest = sorted[sorted.length - 1];
+  if (typeof core.store.setThreadContext === 'function') {
+    const saved = core.store.setThreadContext(latest.id, { locks, pins });
+    if (!saved?.ok) {
+      throw new HttpError(500, '话题上下文写入失败，请检查数据目录是否可写', 'thread_context_save_failed');
+    }
+  } else {
+    for (const item of sorted) {
+      if (item.id === latest.id) {
+        core.store.updateRun(item.id, { threadLocks: locks, threadPins: pins });
+      } else if (
+        (Array.isArray(item.threadLocks) && item.threadLocks.length) ||
+        (Array.isArray(item.threadPins) && item.threadPins.length)
+      ) {
+        core.store.updateRun(item.id, { threadLocks: [], threadPins: [] });
+      }
+    }
+  }
+  const next = threadContextOf(core, latest.id);
+  sendJson(res, 200, {
+    threadId: next.threadId,
+    latestTurn: next.latestTurn,
+    locks: next.locks,
+    pins: next.pins,
+    context: next.context,
+  });
+  return true;
+}
+
+// eslint-disable-next-line complexity -- 分叉参数校验与默认值归一集中在此
+async function postFork(req, res, { core, runId, checkRate }) {
+  checkRate(req);
+  const body = await readJsonBody(req);
+  const turn = Number(body?.turn);
+  if (!Number.isInteger(turn) || turn < 1 || turn > 9999) {
+    throw new HttpError(400, '要分叉的轮次不合法', 'fork_turn_invalid');
+  }
+  if (body?.prompt !== undefined && typeof body.prompt !== 'string') {
+    throw new HttpError(400, '改写后的指令必须是文本', 'fork_prompt_invalid');
+  }
+  const origin = core.store.get(runId) || readSanitizedRun(core.store, runId);
+  if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  assertProjectScope(core, origin.projectId, origin.cwd);
+  if (typeof core.orchestrator?.forkThread !== 'function') {
+    throw new HttpError(500, '当前服务不支持从指定轮次分叉', 'fork_unavailable');
+  }
+  const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+  const run = await core.orchestrator.forkThread(runId, {
+    turn,
+    ...(prompt ? { prompt } : {}),
+    harnessIds: Array.isArray(body?.harnessIds)
+      ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+      : undefined,
+    mode: typeof body?.mode === 'string' ? body.mode : undefined,
+    rounds: body?.rounds,
+    synthesize: body?.synthesize,
+    synthesizerId: body?.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
+    fullAccess: body?.fullAccess === true,
+    acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
+  });
+  sendJson(res, 201, { run: publicRun(run), fork: run.forkedFrom || null });
   return true;
 }
 
@@ -785,6 +914,8 @@ const RUN_ACTIONS = {
   '/board': { GET: getBoard },
   '/thread': { GET: getThread },
   '/turns': { POST: postTurn },
+  '/context': { GET: getContext, POST: postContext },
+  '/fork': { POST: postFork },
 };
 
 function runResource(req, res, ctx) {

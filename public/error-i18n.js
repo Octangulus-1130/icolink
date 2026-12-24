@@ -184,6 +184,15 @@ const EN = {
   rework_unavailable: 'This service cannot start rework from a run.',
   baseline_action_invalid: 'The baseline action must be apply or restore.',
   doctor_failed: 'The environment doctor check could not be completed.',
+  thread_context_invalid: 'Context settings must provide arrays for locks and pins.',
+  thread_lock_turn_missing: 'Cannot lock a turn that does not exist in this topic.',
+  fork_turn_invalid: 'The turn to fork from is invalid.',
+  fork_turn_missing: 'That turn does not exist in this topic.',
+  fork_prompt_invalid: 'The edited prompt must be text.',
+  fork_unavailable: 'This service cannot fork a topic from a turn.',
+  output_query_too_long: 'Search query is too long (max 200 characters).',
+  output_limit_invalid: 'limit must be a non-negative integer.',
+  output_offset_invalid: 'offset must be a non-negative integer.',
 };
 
 /** 没有登记过的 code 也给人一句英文，而不是把下划线键名或中文原文丢过来。 */

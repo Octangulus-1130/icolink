@@ -202,6 +202,10 @@ export {};
  * @property {boolean} rawTruncated 原始输出是否超出留档上限被截断
  * @property {boolean} stderrAvailable 是否保存了脱敏 stderr
  * @property {boolean} stderrTruncated stderr 是否被截断
+ * @property {number} outputLimitChars 单步展示输出软上限触发值（0 表示未触发）
+ * @property {number} outputSpilledChars 溢出落盘字数
+ * @property {boolean} outputSpillSaved 溢出是否成功落盘
+ * @property {boolean} outputSpillTruncated 溢出落盘是否触到硬上限
  * @property {number} outputLength 正文字符数；正文本身不在这里
  * @property {number} thinkingLength 思考过程字符数；思考正文也不在这里
  * @property {object|null} context
@@ -222,6 +226,7 @@ export {};
  * @property {string} threadId 同一话题的串（多轮协作）
  * @property {number} turn 第几轮对话（1 起）
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null
+ * @property {object|null} forkedFrom 分叉来源（threadId / runId / turn / copiedTurns）或 null
  * @property {string} prompt
  * @property {string} projectId
  * @property {string} [workflowId] 来源工作流模板 id

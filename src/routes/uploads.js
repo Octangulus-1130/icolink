@@ -7,6 +7,7 @@
 
 import { HttpError, authorizeCwd } from '../security.js';
 import { MAX_UPLOAD_BYTES, handleUpload } from '../uploads.js';
+import { ocrProbeSummary } from '../ocr.js';
 import { sendJson } from '../http/response.js';
 
 export function createUploadRoutes({ core }) {
@@ -86,6 +87,8 @@ export function createUploadRoutes({ core }) {
           console.warn(`[icolink] 附件元数据没有登记：${error?.message || error}`);
         }
       }
+      // P2-3：上传处提示本机 OCR 引擎是否可用与安装指引（不自动下载安装）。
+      result.ocr = ocrProbeSummary();
       console.log(
         `[icolink] 收到附件 ${result.files.length} 个 · ${result.dir} · ${Date.now() - uploadStartedAt}ms`,
       );

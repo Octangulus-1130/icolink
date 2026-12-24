@@ -114,7 +114,7 @@ icolink-2.2.1-setup-x64.exe /S /D=D:\Apps\icolink
 
 ### 代码签名
 
-构建时传证书指纹，安装包与内嵌的 `icolink.exe` 都会签：
+构建时传证书指纹，安装包与暂存目录里**本次构建**的内嵌 `icolink.exe` 都会尝试签名：
 
 ```bash
 node scripts/package-installer.mjs --thumbprint <证书指纹>
@@ -130,7 +130,18 @@ node scripts/package-installer.mjs --thumbprint <证书指纹>
   `UnknownError`（自签名根不受信任），SmartScreen 仍可能提示。不要为了消除
   提示把测试证书装进系统根——那会让本机信任用它签的任何程序。
 - 正式发布需换 OV/EV 代码签名证书或 Azure Trusted Signing；导入证书后传指纹，
-  并加时间戳（`--timestamp https://<TSA>`）。
+  并加时间戳（`--timestamp https://<TSA>`）。本仓库当前**没有**正式代码签名证书，
+  Windows 产物不能声称已完成正式签名。
+- **实际签名行为与本机已装目录（2026-12-24 复核）**：自签名构建的 `setup-x64.exe`
+  签名者为 `CN=icolink beta (self-signed)`；但已装 `D:\Apps\icolink\icolink.exe`
+  与 `uninstall.exe` 实测为 **NotSigned**（与便携包里的 Electron 原生未签名二进制
+  相同），说明「当前装在机器上的那份」可能来自便携包或未签名/覆盖更新，不能因为
+  安装包传过 `--thumbprint` 就假定安装目录里的 exe 一定带签名。发布或分发前请用
+  `Get-AuthenticodeSignature` 分别核对 **setup 与安装后的 icolink.exe / uninstall.exe**；
+  正式分发仍需受公共信任的证书，并且需要在安装到干净机器后复核嵌入 exe 的实际签名。
+- macOS 侧当前只有 ad-hoc 签名，**未做 Developer ID 签名与 Apple 公证**；公开分发
+  仍需要 Developer ID 证书 + 公证，见 [`macos.md`](macos.md)。不要在发布说明里
+  把 ad-hoc 或自签名写成「已公证 / 已正式签名」。
 
 ### 更新清单签名
 
@@ -161,16 +172,39 @@ node scripts/sign-update.mjs dist/SHA256SUMS.txt
 本删掉的文件不会残留，回滚使用同盘的旧目录，不跨盘复制。更新只替换应用代码，
 不动 Electron 运行时与用户数据。
 
-**版本边界**：只有 beta.8 及以后的更新器会验签。beta.7 及更早版本需要先手动
-安装一次 beta.8，之后的自动更新才会走签名校验。
+**版本边界**：只有 beta.8 及以后的更新器会验签。beta.7 及更早版本不验签，且没有
+应用内自动检查更新；这些旧版本需要先**手动下载并安装一次** beta.8 或更高版本的
+安装包（推荐直接装当前正式版），之后的版本才会走验签的自动更新链路。
+
+**应用内自动检查更新（当前行为，P1-4）**：
+- 桌面应用启动约 15 秒后检查一次，之后每 24 小时静默检查一次 GitHub Releases；
+  结果只更新状态与提示（设置页关于区与侧栏更新徽标），**不会自动下载或安装**。
+- 设置页可关闭「自动检查更新」（`settings.autoCheckUpdates: false`），关闭后不再
+  定时请求网络；失败静默处理，不弹错误、不影响使用。
+- 下载/应用仍需用户在「关于与更新」里明确点击「检查更新」→「更新到 x.y.z」；
+  校验流程与手动更新完全相同（Ed25519 清单签名 → update ZIP SHA-256 → 包内版本 →
+  事务替换与失败回滚）。
+- 开发模式或测试入口默认不启用真实联网检查；`npm start` 下走同一配置开关。
+
+**本地发布校验（不创建 Release）**：
+```bash
+npm run verify:release -- --dir dist                 # 校验 SHA256SUMS 与 .sig
+node scripts/verify-release.mjs --dir dist --skip-signature  # 未签名试用构建仅校验哈希
+```
+`.github/workflows/release-verify.yml` 是可手动触发的可复现 Windows 构建与校验
+工作流（`workflow_dispatch`）：构建 update.zip / 便携包 / 安装包并按可用 secrets
+条件签名（`ICOLINK_SIGN_THUMBPRINT`、`ICOLINK_UPDATE_SIGN_KEY`），最后跑
+`verify-release.mjs` 并上传构建产物 artifact；它只有 `contents: read`，**不会**
+创建 tag、不会发布 Release、也不会修改仓库设置。没有证书/私钥时会明确警告产物
+未签名，正式发布前必须在发布者本机或受保护的 runner 上完成签名与校验。
 
 ## 第一次使用
 
 1. 启动应用，左栏会探测本机 CLI；没装 Harness 时先装一个。
 2. 在设置里配置模型、凭据与执行参数；不确定的保持默认。
 3. 跑 `icolink doctor`（源码目录用 `node bin/icolink.js doctor`）：
-   数据目录、配置、运行记录、Harness、审计、备份、磁盘与触发器会逐项给出
-   结论；有 `✗` 先修，`!` 是提醒。
+   数据目录、配置、运行记录、Harness、审计、备份、磁盘、OCR 引擎与触发器会逐项给出
+   结论；有 `✗` 先修，`!` 是提醒。OCR（tesseract）只做探测与安装指引，不自动下载安装。
 4. 生成第一份备份：`icolink backup`。
 5. 先用一个只读任务验证链路（例如「梳理这个模块的耦合点」），确认 Harness
    的登录、模型与输出都正常，再放开写操作。
@@ -195,6 +229,8 @@ node scripts/sign-update.mjs dist/SHA256SUMS.txt
 | `mcp-clients.json` | MCP 客户端权限 | 权限边界 |
 | `mcp-audit.json` / `mcp-idempotency.json` | MCP 调用审计与幂等键 | 内部记录 |
 | `patches/` | 补丁暂存 | 含代码 |
+| `logs/` | 打包版滚动应用日志 `app.log(.1/.2)` | 已脱敏，仍属内部记录 |
+| `output-spills/` | 单步输出超过展示上限后的溢出文本（脱敏、有界） | 含任务内容 |
 
 备份默认落在 `~/icolink-backups/`（数据目录旁边，不在里面）。
 
@@ -448,8 +484,23 @@ Windows：
 | 「租约锁被占用」 | `<数据目录>.active/lock.lock` | 有进程卡住或残片；确认没人跑后删掉该文件 |
 | 「上次目录替换没有收尾」 | `icolink doctor` 的 transaction | 恢复/更新/构建崩在换名之间；见「事务恢复」 |
 
-日志：从终端用 `npm start` 启动可以看到主进程与服务端输出；打包版没有单独的
-日志文件，这是正式版后仍待补的一项。
+日志与诊断（P2-4）：
+
+- 打包版把服务端关键事件写到 `<数据目录>/logs/app.log`（单文件 1 MB、最多 3 个滚动
+  文件 `app.log` / `.1` / `.2`；默认复用脱敏规则，不写密钥、令牌或完整敏感正文）。
+  开发模式 `npm start` 默认不重复写日志文件（可用 `ICOLINK_APP_LOG=1` 显式开启）。
+- 设置页可一键**导出诊断包**（`GET /api/diagnostics?download=1`，默认仅本地生成
+  并下载 JSON，不自动上传）与**清空日志**（`POST /api/logs/clear`）。诊断包包含
+  日志尾部、配置摘要（仅键名/非敏感值，不含 secrets 值与路径原文）、版本/环境
+  信息、最近失败运行的步骤摘要与对应审计摘要，全部有界脱敏。
+- 单步展示输出上限：默认 2 MB（设置项 `stepOutputLimitChars` 可在 100k–2 MB 配置）。
+  超过展示上限时先截断展示并把溢出写到 `<数据目录>/output-spills/<runId>-<stepId>.txt`
+  （硬上限 4M 字/16 MB，仍受原始 8 MB 字节预算约束），当前步骤尽量正常完成并
+  在步骤上标记 `outputLimitChars / outputSpilledChars / outputSpillSaved /
+  outputSpillTruncated`；只有超过硬上限才终止进程树。历史输出接口
+  `GET /api/runs/:id/steps/:stepId/output` 默认返回完整正文（含落盘溢出、脱敏），
+  也支持 `?limit=&offset=&q=` 分页与关键词搜索。建议长文档/长日志让 Agent 写入
+  工作区文件并只回报路径与摘要。
 
 ## 公开发布后仍待完成
 
@@ -463,7 +514,11 @@ Windows：
       `bin/icolink.js` 完整性检查）
 - [ ] 更新链路真实安装演练（打包 → 验签 → 解包 → 覆盖安装 → 启动自检，
       目前由 `test/update-zip.test.js` 覆盖打包与解包，尚未做跨版本真实升级）
-- [ ] 受公共信任的代码签名证书（当前为自签名测试证书）
+- [ ] 受公共信任的代码签名证书（当前为自签名测试证书；已装 icolink.exe 实测
+      NotSigned，正式分发前仍需证书并核对安装后的 exe）
+- [ ] macOS Developer ID 签名与公证（当前仅 ad-hoc 签名）
+- [x] 应用内自动检查更新（启动/每日静默、可关闭、失败静默、有更新仅提示不自动安装）
+- [x] 打包版滚动应用日志与本地诊断包（默认脱敏、可清空、可导出，不自动上传）
 - [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
 - [ ] 首次启动引导（Harness 自动发现与配置）
 ## 环境体检与命令行入口（批次 3）

@@ -217,6 +217,7 @@
             data-i18n-title="设置"
           >
             <svg class="ico" aria-hidden="true"><use href="#i-gear" /></svg>
+            <span class="update-badge" id="update-badge" hidden></span>
           </button>
           <button
             type="button"
@@ -683,6 +684,14 @@
             id="thread-history"
             aria-label="同一话题的此前对话"
             data-i18n-aria="同一话题的此前对话"
+            hidden
+          ></section>
+          <!-- P2-2：话题上下文管理（注入/截断状态、锁定轮次与固定约束、从某轮分叉）。 -->
+          <section
+            class="thread-context"
+            id="thread-context"
+            aria-label="话题上下文"
+            data-i18n-aria="话题上下文"
             hidden
           ></section>
           <div class="channels" id="channels" hidden></div>
@@ -4037,6 +4046,35 @@
                 </div>
               </div>
               <p class="field-note update-note" id="update-note" aria-live="polite" aria-atomic="true"></p>
+              <label class="check check-inline update-auto-check">
+                <input type="checkbox" id="set-auto-check-updates" />
+                <span data-i18n="自动检查更新（启动后与每日静默检查，不自动安装）"
+                  >自动检查更新（启动后与每日静默检查，不自动安装）</span
+                >
+              </label>
+            </section>
+            <section class="field-group">
+              <h3 data-i18n="日志与诊断">日志与诊断</h3>
+              <p
+                class="field-note"
+                data-i18n="打包版默认把服务端关键事件写入数据目录 logs/ 的滚动日志（已脱敏、限额轮转）；诊断包只在本机生成，不自动上传。"
+              >
+                打包版默认把服务端关键事件写入数据目录 logs/
+                的滚动日志（已脱敏、限额轮转）；诊断包只在本机生成，不自动上传。
+              </p>
+              <div class="field-row">
+                <button class="btn btn-quiet" id="export-diagnostics" type="button" data-i18n="导出诊断包">
+                  导出诊断包
+                </button>
+                <button class="btn btn-quiet" id="clear-logs" type="button" data-i18n="清空日志">
+                  清空日志
+                </button>
+              </div>
+              <p class="field-note" id="diagnostics-note" aria-live="polite"></p>
+              <label class="field">
+                <span data-i18n="单步输出展示上限（KB，100–2000）">单步输出展示上限（KB，100–2000）</span>
+                <input type="number" id="set-step-output-limit" min="100" max="2000" step="10" value="2000" />
+              </label>
             </section>
           </section>
         </div>
