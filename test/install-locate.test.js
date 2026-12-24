@@ -47,7 +47,7 @@ test('内置预设的安装根不含个人机器专用路径（D:/Apps 之类）
 
 test('用户手选的安装目录命中版本化布局（选应用根或上一级都能找到），失败时列出该目录', (t) => {
   const parent = mkdtempSync(path.join(tmpdir(), 'icolink-userdir-'));
-  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  t.after(() => rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const root = path.join(parent, 'WorkBuddy');
   const versionDir = path.join(root, 'versions', '5.13.2');
   const entry = path.join(versionDir, 'resources', 'app.asar.unpacked', 'cli', 'bin', 'codebuddy');
@@ -73,7 +73,7 @@ test('用户手选的安装目录命中版本化布局（选应用根或上一�
 
 test('普通 CLI 预设选安装目录后直接找到可执行文件，模板不冻结绝对路径', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-plaindir-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const exeName = process.platform === 'win32' ? 'claude.cmd' : 'claude';
   const exe = path.join(dir, exeName);
   writeFileSync(exe, process.platform === 'win32' ? '@echo off\r\n' : '#!/bin/sh\n', 'utf8');

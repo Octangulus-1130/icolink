@@ -15,7 +15,7 @@ import { MAX_STEP_OUTPUT, Store } from '../src/store.js';
 
 function tempStore(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-p301-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(dir, 'sessions.json');
   return { dir, file, store: new Store(file) };
 }

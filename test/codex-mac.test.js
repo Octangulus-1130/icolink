@@ -37,7 +37,7 @@ const CODEX = PRESETS.find((item) => item.id === 'codex');
 
 function tempDir(t, prefix = 'icolink-codexmac-') {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

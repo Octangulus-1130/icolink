@@ -1121,7 +1121,7 @@ test('S-103 退出原因能落盘、读回，也出现在对外快照里', async
 
 test('O-210 输出超限按停止策略收场，note 说清是哪一项', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1156,7 +1156,7 @@ test('O-210 输出超限按停止策略收场，note 说清是哪一项', async 
 
 test('O-210 ask 策略挂起等授权，授权后继续跑完', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-ask-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const calls = [];
@@ -1204,7 +1204,7 @@ test('O-210 ask 策略挂起等授权，授权后继续跑完', async (t) => {
 
 test('O-210 拒绝授权等同停止', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-deny-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1237,7 +1237,7 @@ test('O-210 拒绝授权等同停止', async (t) => {
 
 test('O-210 degrade 策略不中断，只跳过汇总', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-degrade-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const calls = [];
@@ -1273,7 +1273,7 @@ test('O-210 degrade 策略不中断，只跳过汇总', async (t) => {
 
 test('O-210 没设预算时不出现任何限制，也不写预算事件', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-budget-none-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1300,7 +1300,7 @@ test('O-210 没设预算时不出现任何限制，也不写预算事件', async
 
 test('O-211 主管模式按预算压缩上游材料，并把压缩记录挂到那一步上', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-ctx-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
@@ -1365,7 +1365,7 @@ test('O-211 主管模式按预算压缩上游材料，并把压缩记录挂到�
 
 test('O-209 前一人提交的条目会出现在后一人的提示里', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
@@ -1416,7 +1416,7 @@ test('O-209 前一人提交的条目会出现在后一人的提示里', async (t
 
 test('O-209 展示输出去掉提交块后，knowledgeSource 仍能把条目收进知识空间', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-src-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1448,7 +1448,7 @@ test('O-209 展示输出去掉提交块后，knowledgeSource 仍能把条目收�
 
 test('O-209 失败会被记成一条知识，而不是只剩一行报错', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-kn-fail-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1496,7 +1496,7 @@ test('O-202 整体任务只给有界摘要，不再把完整指令复制给每�
 
 test('O-201 任务图与质量报告写进运行记录，跑完还能还原', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1544,7 +1544,7 @@ test('O-201 任务图与质量报告写进运行记录，跑完还能还原', as
 
 test('O-209 人工可以把提交的条目标成已验证或有争议', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knv-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1590,7 +1590,7 @@ test('O-209 人工可以把提交的条目标成已验证或有争议', async (t
 
 test('O-207 复核耗尽：任务图 FAILED，run 不能再报成完成', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-revexh-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('r', '审')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1642,7 +1642,7 @@ test('O-207 复核耗尽：任务图 FAILED，run 不能再报成完成', async 
 
 test('O-207 只有主管加一个 worker 时，点名复核也不会静默跳过', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-review1-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1685,7 +1685,7 @@ test('O-207 只有主管加一个 worker 时，点名复核也不会静默跳过
 
 test('B04 取消运行会停止任务图并取消正在执行的节点', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-cancel-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   let started = 0;
@@ -1738,7 +1738,7 @@ test('B04 取消运行会停止任务图并取消正在执行的节点', async (
 
 test('N02 预算停止会中止任务图，剩余节点记 CANCELLED 而不是 FAILED', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-budget-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const started = [];
@@ -1785,7 +1785,7 @@ test('N02 预算停止会中止任务图，剩余节点记 CANCELLED 而不是 F
 
 test('N03 任务图协调器还在时，停止请求不提前终结运行', (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cancel-window-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1809,7 +1809,7 @@ test('N03 任务图协调器还在时，停止请求不提前终结运行', (t) 
 
 test('N16 预算 degrade 记跳过，不把任务判成失败或取消', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-graph-degrade-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const started = [];
@@ -1853,7 +1853,7 @@ test('N16 预算 degrade 记跳过，不把任务判成失败或取消', async (
 
 test('O-209 有争议的条目不能直接标成已确认', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-knc-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -1884,7 +1884,7 @@ test('O-209 有争议的条目不能直接标成已确认', async (t) => {
 
 test('O-212 汇总提示词带来源编号，结论可以追溯到任务', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-src-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   let synthPromptSeen = '';
@@ -1931,7 +1931,7 @@ test('O-212 汇总提示词带来源编号，结论可以追溯到任务', async
 
 test('A-408 汇总提示词带输入材料编号，结论能追到材料', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-mat-synth-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const materialPath = path.join(roots[0], '需求.txt');
   fs.writeFileSync(materialPath, '登录必须支持二次验证');
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
@@ -1988,7 +1988,7 @@ test('A-408 汇总提示词带输入材料编号，结论能追到材料', async
 
 test('B-W2 invalid_citations 接入真实编排质量报告：任务无效引用不被汇总合法引用抹掉', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cite-quality-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const materialPath = path.join(roots[0], '约束.txt');
   fs.writeFileSync(materialPath, '必须支持二次验证');
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
@@ -2040,7 +2040,7 @@ test('B-W2 invalid_citations 接入真实编排质量报告：任务无效引用
 
 function citationHarnessFixture(t, { citationPolicy, outputs }) {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cite-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const materialPath = path.join(roots[0], '约束.txt');
   fs.writeFileSync(materialPath, '必须支持二次验证');
   const harnesses = [makeHarness('lead', '主管'), makeHarness('worker', '协助者')];
@@ -2126,7 +2126,7 @@ test('A-408 off：完全不检查引用', async (t) => {
 
 test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-rt-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
@@ -2177,7 +2177,7 @@ test('O-211 圆桌上一轮发言按预算压缩，不再整段重发', async (t
 
 test('O-206 人工接管：以失败任务另起一次单任务运行，并带上人工说明', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-retry-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
   const store = tempStore(t);
   const prompts = [];
@@ -2239,7 +2239,7 @@ test('O-206 重试提示列出已产出文件，减少重复创建', () => {
 
 test('O-201 步骤记录带 taskId，能回到任务图里的那个任务', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-taskid-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('lead', '主管'), makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2274,7 +2274,7 @@ test('O-201 步骤记录带 taskId，能回到任务图里的那个任务', asyn
 
 test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2325,7 +2325,7 @@ test('P-302 续跑预演：只算不跑，不创建任何运行', async (t) => {
 
 test('C02/P-302 预演也核对成果：文件没了就把任务算作要重跑，不能报「复用」', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-check-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
     store,
@@ -2361,7 +2361,7 @@ test('C02/P-302 预演也核对成果：文件没了就把任务算作要重跑�
 
 test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血缘', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-e2e-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
@@ -2461,7 +2461,7 @@ test('P-302 续跑只重跑未完成任务，复用已完成成果并记录血�
 
 test('P-302 没有可续跑的任务时明确拒绝', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-none-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2481,7 +2481,7 @@ test('P-302 没有可续跑的任务时明确拒绝', async (t) => {
 
 test('P-303 分支：改指令与模式另起一支，原运行只读', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const prompts = [];
@@ -2524,7 +2524,7 @@ test('P-303 分支：改指令与模式另起一支，原运行只读', async (t
 
 test('P-303 分支：换执行者会把改动记下来', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch2-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2545,7 +2545,7 @@ test('P-303 分支：换执行者会把改动记下来', async (t) => {
 
 test('P-303 分支：父运行是续跑模式时，退回主管或广播而不是照抄 resume', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch3-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲'), makeHarness('b', '乙')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2570,7 +2570,7 @@ test('P-303 分支：父运行是续跑模式时，退回主管或广播而不�
 
 test('P-303 分支：找不到原运行时报 404，不会凭空造一条', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch4-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
     store,
@@ -2583,7 +2583,7 @@ test('P-303 分支：找不到原运行时报 404，不会凭空造一条', asyn
 
 test('P-302 单人续跑：有真实能力画像、任务从未开跑也能跑通', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-real-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const prompts = [];
@@ -2630,7 +2630,7 @@ test('P-302 单人续跑：有真实能力画像、任务从未开跑也能跑�
 
 test('失败步骤带分类：界面能直接说「鉴权失败」而不是只给原始报文', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-failure-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harnesses = [makeHarness('a', '甲')];
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
@@ -2734,7 +2734,7 @@ test('C02/P-309 非法项目 ID 直接 400，绝不退化成「无项目的全�
 test('C02/P-302 续跑的已完成成果被删掉时，重跑那个任务而不是把死链交给下游', async (t) => {
   const store = tempStore(t);
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-c02-resume-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const roots = [dir];
   const harnesses = [makeHarness('a', '甲')];
 
@@ -2779,7 +2779,7 @@ test('C02/P-302 续跑的已完成成果被删掉时，重跑那个任务而不�
 test('C02/P-303 分支默认不和父运行共用工作目录，父目录一个字节都不动', async (t) => {
   const store = tempStore(t);
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-c02-branch-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const roots = [dir];
   const harnesses = [makeHarness('a', '甲')];
   fs.writeFileSync(path.join(dir, 'keep.txt'), '父运行的文件');
@@ -2818,7 +2818,7 @@ test('C02/P-303 分支默认不和父运行共用工作目录，父目录一个�
 
 test('C02/P-303 分支：原运行没有工作目录时明确拒绝，不把目录建到进程目录', async (t) => {
   const roots = [fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-nocwd-'))];
-  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true }));
+  t.after(() => fs.rmSync(roots[0], { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
     store,
@@ -2837,7 +2837,7 @@ test('C02/P-303 分支：原运行没有工作目录时明确拒绝，不把目�
 
 test('C02/P-303 分支：显式指定与父运行相同的目录会被拒绝', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-branch-same-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const store = tempStore(t);
   const orchestrator = new Orchestrator({
     store,
@@ -2930,7 +2930,7 @@ test('A-406 检查点：每个节点定局后落一份，进程被杀也能知�
   const roots = [os.tmpdir()];
   const harnesses = [makeHarness('a', '甲')];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cp-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const checkpoints = new CheckpointStore(dir);
 
   const orchestrator = new Orchestrator({
@@ -2976,7 +2976,7 @@ test('A-406 检查点：节点开始执行时就落盘，崩溃后能看出它�
   const roots = [os.tmpdir()];
   const harnesses = [makeHarness('a', '甲')];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-cp-start-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const checkpoints = new CheckpointStore(dir);
 
   let release = () => {};

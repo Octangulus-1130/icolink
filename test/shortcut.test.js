@@ -21,7 +21,7 @@ import {
 
 function tempRoot(t) {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-shortcut-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

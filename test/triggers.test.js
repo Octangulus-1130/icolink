@@ -15,7 +15,7 @@ const HARNESSES = ['workbuddy', 'dsh'];
 
 function tempDir(t, prefix = 'icolink-trg-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -914,7 +914,7 @@ test('A-405 每小时上限不再被 10 条展示环封顶', async (t) => {
 test('A-405 监听路径越界：不挂监听，并把原因写回触发器', (t) => {
   const { triggers, manager, workflowId, dir } = setup(t);
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-trg-out-'));
-  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const relative = path.relative(dir, outside);
   const created = triggers.create(
     {

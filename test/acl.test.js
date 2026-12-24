@@ -36,7 +36,7 @@ function tempDir(t) {
   // 目录已经建出来了，才能解析真实路径。`board.open` 返回的运行目录经过
   // realpath，测试拿原始路径去 `startsWith` 在带 8.3 短名的路径上会假红。
   const dir = fs.realpathSync.native(raw);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -140,7 +140,7 @@ test('Board 建根目录与运行目录时固定 ACL', { skip: onlyWindows }, as
   // 同样要 native realpath：`board.open()` 交回的运行目录是真实路径，
   // 下面 `dir.startsWith(root)` 拿原始路径比会在带 8.3 短名的机器上假红。
   const root = fs.realpathSync.native(raw);
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   if (!grantEveryone(root)) {
     t.skip('这台机器读不到 ACL（Get-Acl 返回空），无法建立前置条件');
     return;
@@ -164,7 +164,7 @@ test('Board 建根目录与运行目录时固定 ACL', { skip: onlyWindows }, as
 test('运行目录创建后不再随父目录继承放宽', { skip: onlyWindows }, async (t) => {
   const root = path.join(os.tmpdir(), `icolink-acl-board-${randomUUID()}`);
   fs.mkdirSync(root, { recursive: true });
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   resetAclCacheForTest();
   const board = new Board({ root });
   const dir = board.open('run_acl00002', { prompt: '任务' });

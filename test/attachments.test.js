@@ -24,7 +24,7 @@ import { saveUploads } from '../src/uploads.js';
 
 function tempDir(t, prefix = 'icolink-attach-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

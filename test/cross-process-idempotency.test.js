@@ -78,7 +78,7 @@ function runOnce(file, body) {
 
 test('D-03 跨进程工作流幂等：指纹落盘，同内容复用、不同内容冲突', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-wf-idem-proc-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(dir, 'idem.json');
   const base =
     "const base = { workflowId: 'wf_aaaaaaaa', version: 1, params: { target: 'x' }, projectId: '', cwd: 'C:/work', harnessIds: ['a'], mode: 'lead', budget: { policy: 'stop' } }; const hash = fingerprintWorkflow(base);";
@@ -110,7 +110,7 @@ test('D-03 跨进程工作流幂等：指纹落盘，同内容复用、不同内
 
 test('C05 跨进程幂等：同一键同时 claim，只有一个拿到 reserved', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-idem-proc-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(dir, 'idem.json');
 
   // 同步点：第一个子进程已经写完 claim 结果，第二个才开始。固定等待在这里

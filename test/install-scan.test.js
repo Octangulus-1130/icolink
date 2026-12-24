@@ -24,7 +24,7 @@ import { PRESETS } from '../src/registry.js';
 
 function tempTree(t, prefix = 'icolink-scan-') {
   const dir = fs.realpathSync.native(mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

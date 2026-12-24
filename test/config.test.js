@@ -765,13 +765,13 @@ function dshHarness(file) {
 
 test('转译建议：自建 provider 是 OpenAI 协议时建议关闭', (t) => {
   const { dir, file } = dshProfile('openai-completions');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   assert.equal(bridgeSuggestedFor(dshHarness(file)), false);
 });
 
 test('转译建议：provider 说 Anthropic Messages 时建议开启', (t) => {
   const { dir, file } = dshProfile('anthropic-messages');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   assert.equal(bridgeSuggestedFor(dshHarness(file)), true);
 });
 
@@ -787,7 +787,7 @@ test('端点协议：只认有把握的形状，判断不出就返回空', () =>
 
 test('转译自动判定：Anthropic provider + OpenAI 端点 → 自动开启', (t) => {
   const { dir, file } = dshProfile('anthropic-messages');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
   const plan = bridgePlan(harness, {});
   assert.equal(plan.reason, 'mismatch');
@@ -796,7 +796,7 @@ test('转译自动判定：Anthropic provider + OpenAI 端点 → 自动开启',
 
 test('转译自动判定：两边都是 OpenAI → 默认关闭', (t) => {
   const { dir, file } = dshProfile('openai-completions');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
   const plan = bridgePlan(harness, {});
   assert.equal(plan.reason, 'matched');
@@ -805,7 +805,7 @@ test('转译自动判定：两边都是 OpenAI → 默认关闭', (t) => {
 
 test('转译自动判定：反方向（OpenAI provider + Anthropic 端点）也自动开启', (t) => {
   const { dir, file } = dshProfile('openai-completions');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harness = { ...dshHarness(file), baseUrl: 'https://api.deepseek.com/anthropic' };
   const plan = bridgePlan(harness, {});
   assert.equal(plan.reason, 'mismatch_reverse');
@@ -814,7 +814,7 @@ test('转译自动判定：反方向（OpenAI provider + Anthropic 端点）也�
 
 test('转译自动判定：手动关闭/开启可以覆盖自动结果', (t) => {
   const { dir, file } = dshProfile('anthropic-messages');
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const harness = { ...dshHarness(file), baseUrl: 'https://hpc-api.westlake.edu.cn/v1' };
   assert.equal(bridgePlan(harness, { bridgeMode: 'off' }).on, false);
   // 同一条配置、auto 模式：不匹配就该开，说明覆盖只影响自己那一档。

@@ -112,7 +112,7 @@ function tempDir(t, prefix = 'icolink-macbundle-') {
   // 解析真实路径：macOS 的 /var -> /private/var 是系统软链，assertSafeMacOut
   // 现在会拒绝任意已存在祖先段的符号链接。
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

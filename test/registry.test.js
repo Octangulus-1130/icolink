@@ -200,7 +200,7 @@ test('声明了 provider-overlay 的 Harness 必须有地址字段', () => {
 
 test('入口候选对象可覆盖本布局的 command/args/probeArgs/helpArgs，并填好占位符', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-mac-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const entry = path.join(root, 'Resources', 'runtime', 'cli', 'bin', 'dsh');
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, '#!/bin/sh\n', 'utf8');
@@ -236,7 +236,7 @@ test('入口候选对象可覆盖本布局的 command/args/probeArgs/helpArgs，
 
 test('平台过滤：非当前平台的安装根与入口候选都不参与检测', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-plat-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const entry = path.join(root, 'Resources', 'app', 'cli.js');
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, '#!/bin/sh\n', 'utf8');
@@ -270,7 +270,7 @@ test('平台过滤：非当前平台的安装根与入口候选都不参与检�
 
 test('用户显式覆盖的命令/参数优先于布局默认值，但模板仍是布局默认', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-ovr-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const entry = path.join(root, 'Resources', 'runtime', 'cli', 'bin', 'dsh');
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, '#!/bin/sh\n', 'utf8');
@@ -350,7 +350,7 @@ test('内置预设声明了 macOS 的安装位置与入口', () => {
 
 test('入口候选的通配段能找到 bin/<哈希>/codex.exe，多个匹配取最近修改的文件', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-glob-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const oldEntry = path.join(root, 'bin', 'aaaa1111', 'codex.exe');
   const newEntry = path.join(root, 'bin', 'bbbb2222', 'codex.exe');
   const other = path.join(root, 'bin', 'cccc3333', 'rg.exe');
@@ -385,7 +385,7 @@ test('入口候选的通配段能找到 bin/<哈希>/codex.exe，多个匹配取
 
 test('通配段只在一段内匹配，不跨目录；没有匹配时如实报告未安装', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-glob2-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const deep = path.join(root, 'bin', 'a', 'b', 'codex.exe');
   mkdirSync(path.dirname(deep), { recursive: true });
   writeFileSync(deep, 'x', 'utf8');
@@ -546,7 +546,7 @@ test('内置预设声明了 Ollama 与 Cursor CLI 的官方安装位置与入口
 
 test('Ollama / Cursor 的安装布局命中后 command/args 正确，Cursor 同目录同时有 .exe 与 .cmd 时取 .exe', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-layout-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const write = (rel) => {
     const file = path.join(root, ...rel.split('/'));
     mkdirSync(path.dirname(file), { recursive: true });
@@ -573,7 +573,7 @@ test('Ollama / Cursor 的安装布局命中后 command/args 正确，Cursor 同�
 
   // 只有 macOS 布局的入口（Resources/ollama）时也要能解析。
   const macRoot = mkdtempSync(path.join(tmpdir(), 'icolink-ollama-mac-'));
-  t.after(() => rmSync(macRoot, { recursive: true, force: true }));
+  t.after(() => rmSync(macRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const macEntry = path.join(macRoot, 'Resources', 'ollama');
   mkdirSync(path.dirname(macEntry), { recursive: true });
   writeFileSync(macEntry, 'x', 'utf8');
@@ -597,7 +597,7 @@ test('Ollama / Cursor 的安装布局命中后 command/args 正确，Cursor 同�
 test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符时 fail-closed', async (t) => {
   if (process.platform !== 'win32') return;
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-cmd-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   // 路径里带空格也要能经 cmd.exe 正确引用。
   const cmd = path.join(dir, 'probe tool.cmd');
   writeFileSync(cmd, '@echo off\r\necho codex-cli 9.9.9\r\n', 'utf8');
@@ -618,7 +618,7 @@ test('Windows 的 .cmd 探测经 cmd.exe 执行，含无法安全转义的字符
 
 test('login 型凭据来源：已配好的 API Key / 自定义供应商同样算可用，不必账号登录', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-authsrc-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const config = path.join(dir, 'config.toml');
   writeFileSync(
     config,
@@ -685,7 +685,7 @@ test('Codex 识别 config.toml 里的自定义供应商 / base_url，不被误�
 
 test('configChecks：JSONC 注释里的 apiKey、env 引用与非普通文件都不算命中', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-jsonc-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(dir, 'opencode.jsonc');
   const opencode = PRESETS.find((preset) => preset.id === 'opencode');
   const auth = {
@@ -779,7 +779,7 @@ test('内置预设包含 OpenCode，并声明了安装位置、登录 / API Key�
 
 test('OpenCode 安装布局命中后入口、参数与模型参数正确', (t) => {
   const root = mkdtempSync(path.join(tmpdir(), 'icolink-opencode-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const entry = path.join(root, 'bin', process.platform === 'win32' ? 'opencode.exe' : 'opencode');
   mkdirSync(path.dirname(entry), { recursive: true });
   writeFileSync(entry, 'x', 'utf8');

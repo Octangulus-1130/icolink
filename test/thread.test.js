@@ -39,7 +39,7 @@ const SYNTH_MARK = '你是这次协作的汇总者';
 
 function tempDir(t, prefix = 'icolink-thread-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

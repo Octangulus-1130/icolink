@@ -25,7 +25,7 @@ function makeCwd(t) {
   // 放在 home 下而不是 os.tmpdir()：Linux 上 bwrap 会把 /tmp 挂成 tmpfs，
   // cwd 在 /tmp 里会让「绑定工作目录」变成绑定一块空 tmpfs，测出来的不可信。
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.homedir(), 'icolink-e2e-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

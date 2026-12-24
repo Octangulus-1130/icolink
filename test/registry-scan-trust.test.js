@@ -16,7 +16,7 @@ import { PRESETS, clearDetectCache, inspectHarnessAsync, probeVersion } from '..
 
 test('探测子进程只继承白名单环境变量，不把父进程里的 API Key / 令牌交出去', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-probeenv-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const script = path.join(dir, 'probe-env.js');
   writeFileSync(
     script,

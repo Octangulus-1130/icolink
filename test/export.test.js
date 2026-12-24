@@ -29,7 +29,7 @@ const SECRET = 'sk-abcdefghijklmnopqrstuvwx';
 
 function tempDir(t, prefix = 'icolink-export-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

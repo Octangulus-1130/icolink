@@ -20,7 +20,7 @@ const EXE = path.join(INSTALL_DIR, 'icolink.exe');
 
 function tempLnk(t, chunks) {
   const dir = mkdtempSync(path.join(tmpdir(), 'icolink-lnk-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const file = path.join(dir, 'icolink.lnk');
   writeFileSync(file, Buffer.concat(chunks));
   return file;

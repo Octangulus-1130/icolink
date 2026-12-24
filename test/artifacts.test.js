@@ -30,7 +30,7 @@ import { assertArtifactFile, normalizeRoots, sanitizeRecord } from '../src/artif
 
 function tempDir(t, prefix = 'icolink-artifact-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -599,7 +599,7 @@ test('P-304 setScope 可以把产出标成最终交付，id 不变', async (t) =
  */
 function aliasParent(t, parent) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-alias-'));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const link = path.join(base, 'link');
   try {
     fs.symlinkSync(parent, link, process.platform === 'win32' ? 'junction' : 'dir');

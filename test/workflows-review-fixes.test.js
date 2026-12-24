@@ -30,7 +30,7 @@ const HARNESSES = ['workbuddy', 'dsh'];
 
 function tempDir(t, prefix = 'icolink-crev-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -191,7 +191,7 @@ test('复审2：CLI workflows run 写入完整 workflowId/version/fingerprint/�
   const wsRoot = path.join(ROOT, '.tmp-test');
   fs.mkdirSync(wsRoot, { recursive: true });
   const ws = fs.realpathSync.native(fs.mkdtempSync(path.join(wsRoot, 'crev-cli-')));
-  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const script = path.join(dataDir, 'fake-harness.mjs');
   fs.writeFileSync(
     script,

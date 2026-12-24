@@ -22,7 +22,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function tempDir(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-update-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 
@@ -32,7 +32,7 @@ function write(file, content) {
 }
 
 function cleanupStage(t, stage) {
-  t.after(() => fs.rmSync(stage, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(stage, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 }
 
 test('zipRootPrefix：扁平发布包不剥前缀，源码 zipball 才剥', () => {

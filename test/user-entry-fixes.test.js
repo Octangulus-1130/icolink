@@ -401,7 +401,7 @@ test('英文界面：新增文案不裸露中文关键标签', () => {
 
 test('C-03 HTTP：用户确认接口校验载荷、保存备注并可从运行视图读回', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-decide-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const run = {
     id: 'run_decideapi1',
     prompt: '确认接口测试',

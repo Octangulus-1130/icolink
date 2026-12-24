@@ -670,7 +670,7 @@ test('dsh provider：profile 只有一个 provider 时就用它，不落回 deep
     '        models:',
     '        - id: deepseek-flash',
   ]);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
 });
@@ -687,7 +687,7 @@ test('dsh provider：多个 provider 时选声明了该模型的那个', (t) => 
     '        models:',
     '        - id: deepseek-flash',
   ]);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
 });
@@ -699,7 +699,7 @@ test('dsh provider：profile 自己点名了 agent-default-model 就以它为准
     '    provider: "westlake"',
     '    model: "deepseek-flash"',
   ]);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(dshProviderFrom(spec, 'deepseek-flash'), 'westlake');
 });
@@ -727,7 +727,7 @@ test('dsh 接口地址：写进选中的 provider，而不是只改环境变量'
     '        models:',
     '        - id: deepseek-flash',
   ]);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   const overlay = providerOverlay(spec, 'westlake', 'https://new.example/v1');
   assert.match(overlay, /id: llm-pi-ai/);
@@ -739,7 +739,7 @@ test('dsh 接口地址：写进选中的 provider，而不是只改环境变量'
 
 test('dsh 接口地址：profile 没有 providers 段时不凭空造配置', (t) => {
   const { dir, file } = patchFile(['- id: agent-default-model', '  config:', '    provider: "westlake"']);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(providerOverlay(spec, 'westlake', 'https://new.example/v1'), '');
 });
@@ -752,7 +752,7 @@ test('dsh 接口地址：provider 不在 profile 里时返回空串', (t) => {
     '      other:',
     '        apiKeyEnv: OTHER_KEY',
   ]);
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const spec = { providerFrom: { file, id: 'agent-default-model', fallback: 'deepseek-official' } };
   assert.equal(providerOverlay(spec, 'westlake', 'https://new.example/v1'), '');
 });

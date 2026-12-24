@@ -230,7 +230,7 @@ test('C02/P-302 部分文件缺失时不降级任务，但缺失清单要带出�
 
 test('C02/P-302 复核：指向别处的符号链接不算可用材料', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-resume-link-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const real = path.join(dir, 'real.md');
   fs.writeFileSync(real, '# 内容');
   const link = path.join(dir, 'link.md');

@@ -14,7 +14,7 @@ const HARNESSES = ['workbuddy', 'dsh'];
 
 function tempDir(t, prefix = 'icolink-c01c05-') {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   return dir;
 }
 

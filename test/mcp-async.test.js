@@ -18,7 +18,7 @@ const textOf = (result) => result.content.map((item) => item.text).join('\n');
  */
 function makeCore(t, { harnesses = ['a', 'b'], finishImmediately = false } = {}) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-mcp-async-')));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const map = new Map();
   const started = [];
   const cancelled = [];
@@ -342,7 +342,7 @@ test('A-402 项目白名单在工具层生效：越界的 dispatch 不会启动'
 test('A-402 工作区收窄在工具层生效：目录不在客户端范围时不启动', async (t) => {
   const { core, started } = makeCore(t);
   const other = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-mcp-other-')));
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const narrowed = profile({ allow: { workspaceRoots: [other] } });
 
   const result = await runTool(
@@ -523,7 +523,7 @@ test('A-402 工作区收窄对读取同样生效：别的目录的运行不能�
   const { core } = makeCore(t);
   const run = await core.orchestrator.start({ prompt: '机密', harnesses: ['a'], cwd: os.tmpdir() });
   const other = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-mcp-ro-')));
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
 
   const narrowed = profile({ allow: { workspaceRoots: [other] } });
   const result = await runTool(core, 'icolink_get_run', { runId: run.id }, { profile: narrowed });
