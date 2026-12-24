@@ -3,6 +3,26 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.3.0
+
+2026-12-24
+
+本版本按优化计划收口 P0 / P1 / P2 批次 1–4，补齐失败诊断、持久化与检索、并行与取消、决策/体检/报告、话题上下文、大材料与文档、日志诊断包、输出溢出与自动检查更新，并硬化发布校验：
+
+- **P0 失败诊断与原文保留**：保留展示过滤前的有界原文快照（`knowledge` 收集、旧记录读取与全文下载不丢内容）；补齐 `not_ready` / `empty_output` / `output_filtered` / `output_limit` 等失败状态与中英文专门指引，原始 stderr 尾摘录参与假成功/未就绪判断。
+- **P1-1 / P1-1a 知识持久化、历史检索与运行对比**：知识条目按运行持久化到 `~/.icolink/knowledge/<runId>.json`（默认保留最近 200 次运行、单运行最多 200 条，落盘脱敏），重启后仍可读；`GET /api/runs?query&projectId&mode&from&to&cursor&limit` 对磁盘保留的历史做分页搜索（标题/prompt/备注/结论/知识/产物名），侧栏支持搜索与「加载更多」；运行对比输出状态/失败/耗时/步骤/Token/费用/结论差异；费用区分「实测 / 估算 / 未知」三态，只有 Token 没有价格时保持未知、不写成 `$0`。
+- **P1-2 / P1-7 / P1-5 多会话并行与续跑**：同时运行上限、同一 Harness 并发上限与跨进程取消通道；无任务图的广播/圆桌/接力也能续跑（复用已完成产出并核对文件有效性）；兼容性与解析降级修复。
+- **P1-3 预算夹紧与成本洞察**：预算上限/策略与并发夹紧、超限收尾与统计口径统一，Token/费用只在回报时记录。
+- **P1-4 自动检查更新与发布校验**：桌面应用启动约 15 秒后静默检查一次、之后每 24 小时一次 GitHub Releases（设置页 `autoCheckUpdates` 可关闭，失败静默，有新版本只在界面提示更新徽标，绝不自动下载或安装）；新增 `npm run verify:release`（`scripts/verify-release.mjs`，核对 SHA256SUMS 全部资产与 Ed25519 签名）与手动触发的 `.github/workflows/release-verify.yml`（`contents: read`，只构建校验上传 artifact，不创建 tag/Release、不改仓库设置）。
+- **P1-6 团队决策闸门**：可选的团队决策闸门（默认关闭），运行中等待人工决定并支持随时停止，进程重启清掉孤儿 pending；等待不带自动超时。
+- **P2-1 / P2-6 环境体检、安全基线与 HTML 报告**：GUI 顶栏「环境体检」（`GET /api/doctor`，只读、不调用模型）与 `icolink doctor` 补齐凭据来源/登录状态、版本兼容、模型可用性说明、最近失败摘要与安全基线，每项给出可执行下一步；设置页可查看沙箱/资源上限/预算边界并一键启用/恢复推荐安全基线（不删数据）；支持导出 HTML 报告。
+- **P2-2 话题上下文管理**：发送前可展开「话题上下文」面板查看每轮已注入/摘要截断/因预算省略，锁定关键轮次（【已锁定】优先保留）并设置固定约束；从任意一轮分叉新话题（复制此前历史并允许改写本条重发），原话题只读不变；接口 `GET/POST /api/runs/:id/context`、`POST /api/runs/:id/fork`。
+- **P2-3 大材料与文档处理**：单次最多 12 件、单件直接注入 8000 字、整段清单 12000 字；大材料在内存里保留最多 10 万字有界索引，按 900 字切片（每份最多 120 段）按本轮指令相关性（拉丁/中文二元组，最多 24 个检索词）选片注入，清单与提示词写明注入片段编号与省略段数，小材料仍全文内联兼容；OCR 只做探测提示（体检与上传响应，不自动下载安装）；上传音视频标记 `unsupported` 提醒先转文本；协议转译的 Anthropic `document` 块先尝试抽取文本（`text` / `content` 块、base64 文本、可提取文本的 PDF，1 MB / 20 万字预算）降级为 text 块并写 `document_degraded_to_text` 告警，抽不出文本时明确 400 `unsupported_document`。
+- **P2-4 打包版日志与诊断包**：打包版把服务端关键事件写到 `~/.icolink/logs/app.log`（单文件 1 MB、3 个滚动文件，默认脱敏，不写密钥/令牌/敏感正文；开发模式可用 `ICOLINK_APP_LOG=1` 显式启用）；设置页可导出本地诊断包（`GET /api/diagnostics?download=1`，不上传，含日志尾部、配置摘要、版本/环境、最近失败与审计摘要，全部有界脱敏）与清空日志（`POST /api/logs/clear`，只删数据目录 `logs/`，拒绝符号链接）。
+- **P2-5 单步输出上限与溢出**：内存展示软上限默认 2 MB（设置项 `stepOutputLimitChars` 可在 100k–2 MB 调低），超过时截断展示并把后续脱敏文本溢出写到 `~/.icolink/output-spills/<runId>-<stepId>.txt`（单片硬上限 4M 字 / 读取 16 MB，仍受原始 8 MB 字节预算约束），当前步骤尽量正常完成并标记 `outputLimitChars / outputSpilledChars / outputSpillSaved / outputSpillTruncated`，只有落盘硬上限或原始字节预算才终止进程树；历史输出接口 `GET /api/runs/:id/steps/:stepId/output` 默认返回完整正文并支持 `?limit=&offset=&q=` 分页与关键词搜索。
+- **发布与签名现状（如实说明）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），已装 `icolink.exe` 实测 `NotSigned`；无正式代码签名证书。macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证。真实跨版本升级演练、更广泛真实 Harness 兼容性实跑、数据恢复演练仍待后续；当前不自动化签名材料。
+- **行为验证**：单元测试 2,336 项（2,311 通过 / 25 跳过）；浏览器 E2E 83 条；desktop E2E 1 条；`format:check`、`lint`（0 error / 64 warning 基线）、`deps:check`、`check:secrets`、`visual:check`、`npm audit`（0 vulnerabilities）通过。
+
 ## 2.2.1
 
 2026-12-23

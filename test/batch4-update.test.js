@@ -191,7 +191,8 @@ test('HTTP：/api/update/status 暴露自动检查状态且不自动安装；/ap
   assert.equal(status.hasUpdate, true);
   assert.equal(status.latest.version, '2.2.2');
   assert.equal(status.autoInstall, false);
-  assert.equal(status.app.version, '2.2.1');
+  const pkgVersion = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.equal(status.app.version, pkgVersion);
   const stateRes = await fetch(`${base}/api/state`, { headers: auth });
   assert.equal(stateRes.status, 200);
   const state = await stateRes.json();
