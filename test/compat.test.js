@@ -10,7 +10,42 @@ import {
   summarizeRun,
   latestRunRecord,
   runCompatCli,
+  compatConfigForWork,
 } from '../scripts/compat-harnesses.mjs';
+
+test('compat 临时配置：保留自定义项/凭据，只把 workspaceRoots 换成临时 work 目录', () => {
+  const work = path.join(os.tmpdir(), 'icolink-compat-work');
+  const user = {
+    version: 1,
+    settings: { workspaceRoots: ['D:\\real-project'], maxConcurrent: 4 },
+    secrets: { TEST_KEY: 'value' },
+    overrides: { codex: { args: ['exec', '{prompt}'] } },
+  };
+  const next = compatConfigForWork(user, work);
+  assert.deepEqual(next.settings.workspaceRoots, [path.resolve(work)]);
+  assert.equal(next.settings.maxConcurrent, 4);
+  assert.deepEqual(next.overrides, user.overrides);
+  assert.deepEqual(next.secrets, user.secrets);
+  assert.deepEqual(user.settings.workspaceRoots, ['D:\\real-project'], '不得修改入参');
+  assert.notEqual(next.settings, user.settings, 'settings 必须是新对象');
+  assert.deepEqual(compatConfigForWork(null, work), {
+    settings: { workspaceRoots: [path.resolve(work)] },
+  });
+  assert.deepEqual(compatConfigForWork([], work), {
+    settings: { workspaceRoots: [path.resolve(work)] },
+  });
+  for (const badSettings of [null, [], 'x']) {
+    assert.deepEqual(compatConfigForWork({ settings: badSettings, secrets: { K: 'v' } }, work), {
+      settings: { workspaceRoots: [path.resolve(work)] },
+      secrets: { K: 'v' },
+    });
+  }
+  for (const badTop of ['str', 42, null, []]) {
+    assert.deepEqual(compatConfigForWork(badTop, work), {
+      settings: { workspaceRoots: [path.resolve(work)] },
+    });
+  }
+});
 
 test('兼容性：解析 --only / --timeout / --plan', () => {
   assert.deepEqual(parseCompatArgs(['--plan']), { plan: true });

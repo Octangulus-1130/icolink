@@ -14,7 +14,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,7 @@ const CLI = path.join(ROOT, 'bin', 'icolink.js');
 const DEFAULT_PROMPT = '只回复两个字：正常。不要调用任何工具。';
 const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 const MAX_RUN_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_USER_CONFIG_BYTES = 2 * 1024 * 1024;
 
 export function parseCompatArgs(argv) {
   const flags = {};
@@ -86,6 +87,24 @@ function readSafeJson(file, maxBytes) {
 }
 
 /**
+ * 把用户配置复制到临时 ICOLINK_HOME 时，只把允许工作目录收窄为本次的临时 work 目录，
+ * 保留自定义命令、覆盖项与凭据。否则临时 work 不在用户 workspaceRoots 内，
+ * `icolink run --cwd work` 会在启动前被安全校验拒绝（cwd_forbidden），测不到真实 CLI。
+ */
+export function compatConfigForWork(config, work) {
+  const base = config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+  const settings =
+    base.settings && typeof base.settings === 'object' && !Array.isArray(base.settings) ? base.settings : {};
+  return {
+    ...base,
+    settings: {
+      ...settings,
+      workspaceRoots: [path.resolve(work)],
+    },
+  };
+}
+
+/**
  * 读取 ICOLINK_HOME 里最新一条完整运行记录（P1-5）。
  *
  * v2 的 sessions.json 索引只有列表字段；完整记录在 runs/<id>.json。
@@ -115,17 +134,33 @@ function discover() {
   return JSON.parse(result.stdout);
 }
 
+function hasUserConfig(file) {
+  try {
+    lstatSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function runOne(harness, { prompt, timeoutSec, keep = false, log = () => {} }) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'icolink-compat-'));
   const home = path.join(root, 'home');
   const work = path.join(root, 'work');
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  mkdirSync(work, { recursive: true });
-  const userHome = process.env.USERPROFILE || os.homedir();
-  const userConfig = path.join(userHome, '.icolink', 'config.json');
-  if (existsSync(userConfig)) copyFileSync(userConfig, path.join(home, 'config.json'));
-
   try {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    mkdirSync(work, { recursive: true });
+    const userHome = process.env.USERPROFILE || os.homedir();
+    const userConfig = path.join(userHome, '.icolink', 'config.json');
+    const rawConfig = readSafeJson(userConfig, MAX_USER_CONFIG_BYTES);
+    if (rawConfig === null && hasUserConfig(userConfig)) {
+      log('  提示：用户 config.json 不可读/过大/为符号链接，本次使用空配置');
+    }
+    writeFileSync(
+      path.join(home, 'config.json'),
+      JSON.stringify(compatConfigForWork(rawConfig, work), null, 2),
+      { mode: 0o600 },
+    );
     const started = Date.now();
     const child = spawnSync(
       process.execPath,
@@ -154,8 +189,14 @@ function runOne(harness, { prompt, timeoutSec, keep = false, log = () => {} }) {
         .slice(0, 300),
     };
   } finally {
-    if (keep) log(`  临时目录保留：${root}`);
-    else rmSync(root, { recursive: true, force: true });
+    if (keep) log(`  临时目录保留（含用户配置副本与凭据）：${root}`);
+    else {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        log(`  临时目录清理失败：${root}`);
+      }
+    }
   }
 }
 
