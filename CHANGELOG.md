@@ -3,10 +3,16 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布
+## 2.4.0
+
+2026-12-25
+
+本版本补齐 P1-3 成本可控闭环（阶段 A1），并用真实已装 CLI 完成 A2 兼容性复核：
 
 - **P1-3 阶段 A1 成本可控闭环**：设置页与项目对话框暴露 Token / 费用上限（含项目默认预算：优先级为本次请求 > 项目默认 > 全局设置，默认项目即工作区默认；自动化仍夹紧到全局设置上限，显式请求可覆盖项目默认，项目留空字段不覆盖全局策略）；新增只读预检 `POST /api/budget/preflight`（发送前展示本次上限、不可控项、项目/工作区周/月累计与周期剩余、同类历史运行耗时/用量参考区间并标注仅参考不构成承诺）与 `GET /api/budget/usage?projectId=&cwd=`；累计账本持久化到数据目录 `project-usage.json`（UTC 自然周/月、按项目隔离、起跑时钉住所属项目、有界保留最近 16 周/12 月/最多 200 scope/8 MB 读取上限，短锁内重读合并避免并发覆盖、写盘失败回滚内存账本且重试不丢账）；补 Codex 纯文本 `tokens used`（只扫 stderr，流结束上报）与 Aider 页脚 usage 解析（单行合并格式、千分位、request/session；无价格保持未知、Aider 费用标估算），不回报的 Harness 在 UI/文档明确标不可控；流式 usage 累计超限时按 stop / ask / degrade 在长步骤中途熔断：stop 终止当前步骤，ask 暂停等待授权（不足继续暂停），degrade 及时标记降级并阻止新任务/最终汇总但不打断当前/同行步骤；无数据不触发，按增量入账避免重复计数，最终汇总调用同样受闸门与剩余时长夹紧。
-- **行为验证**：单元/集成测试 2,369 项（2,344 通过 / 25 跳过 / 0 失败）；浏览器 E2E 84 条、Electron 真机 E2E 1 条、视觉审计通过；`format:check`、`lint`（0 error / 63 warning 基线）、`deps:check`、`check:secrets`、`npm audit`（0 漏洞）通过。
+- **A2 真实 CLI 兼容性复核（2026-12-25 本机实跑）**：`node scripts/compat-harnesses.mjs --yes --json` 在独立临时 `ICOLINK_HOME` / 临时工作目录中对已装 4 个 Harness 各跑一条只读短任务，结果 4/4 `COMPLETED`、无 stderr、无解析降级（正文均 3 字）：Codex `codex-cli 0.167.0-alpha.3.2`（步骤 8.4s / 总 14.9s）、OpenCode `v2.6.4`（9.8s / 16.2s）、WorkBuddy `2.185.0`（11.1s / 16.7s）、DeepSeek Harness `0.2.2-rc.5`（9.6s / 15.0s）。同批修复 compat 工具：复制用户配置到临时目录时把 `workspaceRoots` 收窄为本次临时工作目录（原会被 `cwd_forbidden` 拦下，测不到真实 CLI）、副本改在 `try/finally` 内 0600 写出并在清理失败时只记录路径，不修改真实 `~/.icolink` 数据。实跑中 WorkBuddy 曾连续两次瞬时退出码 0 且零输出（`empty_output`，重试即恢复；其 `empty_output` 文案提示“可能不读 stdin”在本机并不准确——WorkBuddy 走 stdin 输入实测正常），已记入已知限制。
+- **发布与签名现状（如实说明）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），已装 `icolink.exe` 实测 `NotSigned`；无正式代码签名证书。macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证。跨版本真实升级演练、数据恢复演练、其它预设（Claude Code / Gemini / Cursor / Qwen / Ollama / Copilot 等未安装未实跑）的兼容性矩阵仍待后续；历史耗时/用量参考仅基于历史记录、不构成承诺。
+- **行为验证**：单元/集成测试 2,370 项（2,345 通过 / 25 跳过 / 0 失败）；浏览器 E2E 84 条、Electron 真机 E2E 1 条、视觉审计通过；`format:check`、`lint`（0 error / 63 warning 基线）、`deps:check`、`check:secrets`、`npm audit`（0 漏洞）通过。
 
 ## 2.3.0
 

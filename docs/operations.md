@@ -1,6 +1,6 @@
 # 运维手册：安装、体检、备份与恢复
 
-面向「准备把它用起来」的人。当前版本是 `2.3.0`（正式版；Windows 打包链路与
+面向「准备把它用起来」的人。当前版本是 `2.4.0`（正式版；Windows 打包链路与
 macOS `iColink.app` 均由仓库内脚本生成）。公开分发仍缺受公共信任的代码签名证书与
 更广泛的真实 Harness 兼容性验证（见文末清单）；macOS 的构建、安装与验证边界见
 [`macos.md`](macos.md)。
@@ -78,7 +78,7 @@ D 盘等任意有写权限的目录；按用户安装，不需要管理员。交
 静默安装（可用于自定义目录，或批量部署）：
 
 ```bat
-icolink-2.3.0-setup-x64.exe /S /D=D:\Apps\icolink
+icolink-2.4.0-setup-x64.exe /S /D=D:\Apps\icolink
 ```
 
 `/D=` 必须是最后一个参数，路径不要加引号；静默安装同样会写桌面与开始菜单快捷方式
@@ -402,12 +402,29 @@ CLI 跑一条只读小任务，验证完整链路：
 ```bash
 npm run compat                         # 只列计划，不调用
 npm run compat -- --yes                # 真实调用（可能消耗额度）
+npm run compat -- --yes --json         # 机器可读报告（进度日志走 stderr）
 npm run compat -- --only claude --timeout 120
 ```
 
-每次运行使用临时 `ICOLINK_HOME`（复制 `config.json`，不写用户运行记录），
-结束后删除。报告只有状态、失败分类、耗时与输出量，不含 prompt 正文。
-这会真实消耗各家 CLI 的额度；先看 `--plan` 会跑哪些再决定。
+每次运行使用临时 `ICOLINK_HOME`（复制 `config.json` 的自定义命令/覆盖项/凭据，
+但把副本里的 `settings.workspaceRoots` 收窄成本次临时工作目录，不写用户运行记录、
+不改真实 `~/.icolink`），结束后删除；临时目录若出错也在 `finally` 清理（`--keep`
+会保留并提示其中含凭据副本）。报告只有状态、失败分类、耗时、输出量与有界 stderr
+（不含 prompt 正文与凭据）。这会真实消耗各家 CLI 的额度；先看 `--plan` 会跑哪些再决定。
+
+**已验证版本范围（2026-12-25 本机实跑，`compat --yes --json`，4/4 COMPLETED）**：
+
+| Harness | 实测版本 | 状态 | 步骤耗时 / 总耗时 | 备注 |
+| --- | --- | --- | --- | --- |
+| Codex | `codex-cli 0.167.0-alpha.3.2` | COMPLETED | 8.4s / 14.9s | 纯净输出，无解析降级 |
+| OpenCode | `opencode v2.6.4` | COMPLETED | 9.8s / 16.2s | 纯净输出，无解析降级 |
+| WorkBuddy | `2.185.0` | COMPLETED | 11.1s / 16.7s | 曾出现两次瞬时空输出，重试恢复 |
+| DeepSeek Harness | `0.2.2-rc.5` | COMPLETED | 9.6s / 15.0s | 纯净输出，无解析降级 |
+
+- 这只是本机、这几个版本、一条只读短任务的抽样结果，不是对任意 CLI 升级的持续保证；CLI 升级后请重跑 `compat` 并更新上表。
+- 未验证/待验证：Claude Code、Gemini CLI、Cursor Agent、Qwen Code、Ollama、Aider、Copilot CLI 等其它预设（本机未安装，未实跑）；流式长输出、工具块、失败诊断与取消路径仍主要由单测/既有真机记录覆盖，A2 本轮只验证短任务完整链路。
+- WorkBuddy 偶发「退出码 0 且零输出」（`empty_output`，可重试恢复）；产品通用空输出文案会提示“指令从 stdin 送进去的，这个 Harness 可能不读 stdin”，但对 WorkBuddy（经 stdin 输入实测正常）并不准确，属已知文案局限。
+- 成本上限/不可控项与历史参考区间口径见 README「已知限制」：只有回报 usage 的 Harness 受 Token/费用上限约束，其它标「不可控」；参考区间仅基于历史记录、不构成承诺。
 
 ## 升级与降级
 
@@ -509,7 +526,8 @@ Windows：
 - [x] 安装 → 升级 → 降级 → 卸载演练（beta.4 ↔ beta.5；beta.9 起改为整目录重建，
       见「覆盖安装」）
 - [x] 真实 Harness 兼容性工具（`npm run compat`；实跑结果按机器而异）
-- [ ] 更广泛的真实 Harness 兼容性实跑（在目标机器上逐一验证各 CLI 的检测、登录与运行）
+- [x] 本机已装 4 个 Harness 的真实兼容性实跑（2026-12-25：Codex 0.167.0-alpha.3.2 / OpenCode v2.6.4 / WorkBuddy 2.185.0 / DSH 0.2.2-rc.5，见上节）
+- [ ] 更广泛的真实 Harness 兼容性实跑（在目标机器上逐一验证各 CLI 的检测、登录与运行，尤其是 Claude Code / Gemini / Cursor / Qwen / Ollama / Aider / Copilot 与长输出/工具/取消场景）
 - [x] 更新包签名与摘要校验（Ed25519 清单签名 + update ZIP 哈希 + 包内
       `bin/icolink.js` 完整性检查）
 - [ ] 更新链路真实安装演练（打包 → 验签 → 解包 → 覆盖安装 → 启动自检，
