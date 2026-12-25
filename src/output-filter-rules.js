@@ -75,8 +75,9 @@ export const AIDER_BANNER = /^aider v\d+(?:\.\d+)*$/i;
 export const OTHER_BANNER =
   /^(?:Claude Code|Gemini CLI|Qwen Code|Cursor Agent|Copilot CLI|GitHub Copilot CLI)\s+v[\w.-]+$/i;
 export const READING_LINE = /^reading additional input from stdin\.\.\.$/i;
-const AIDER_TOKENS = /^Tokens:\s+\S+\s+sent,\s+\S+\s+received\.?$/i;
-const AIDER_COST = /^Cost:\s+\$\S+\s+message,\s+\$\S+\s+session\.?$/i;
+const AIDER_TOKENS =
+  /^Tokens:\s+\S+\s+sent,\s+\S+\s+received\.?(?:\s+Cost:\s+\$\S+\s+(?:message|request),\s+\$\S+\s+session\.?)?$/i;
+const AIDER_COST = /^Cost:\s+\$\S+\s+(?:message|request),\s+\$\S+\s+session\.?$/i;
 // 启动参数块的分隔线：Codex 是 8 个连字符；恰好 3 个 `---` 是 YAML front
 // matter / Markdown 分隔线，不能当分隔符，否则 front matter 会被整段吞掉。
 export const SEPARATOR = /^(?:-{4,}|={3,})$/;

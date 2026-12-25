@@ -30,7 +30,9 @@ import { TriggerManager } from '../src/triggers/manager.js';
 import { validateTrigger } from '../src/triggers/schema.js';
 import { ConfigStore } from '../src/config.js';
 import { ProjectShareStore } from '../src/projects/shares.js';
-import { publicRun } from '../src/store.js';
+import { publicRun, Store } from '../src/store.js';
+import { ProjectUsageStore } from '../src/project-usage.js';
+import { WorkspaceStore } from '../src/workspace.js';
 
 const HARNESSES = ['workbuddy', 'dsh'];
 
@@ -11325,5 +11327,226 @@ test('UI 冒烟：C-02 模拟测试高级选项可配置失败/非法 JSON 安�
   assert.match(help, /交集/);
   assert.match(help, /confirm: true/);
   assert.match(help, /旧客户端/);
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+// eslint-disable-next-line max-lines-per-function -- P1-3 成本闭环端到端链路（设置/预检/项目/运行/工作空间）集中验证。
+test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行前预检、项目累计与运行/工作空间展示', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-budget-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const dataDir = path.join(dir, '.icolink');
+  fs.mkdirSync(dataDir, { recursive: true });
+  const config = new ConfigStore(path.join(dataDir, 'config.json'), path.join(dataDir, 'capabilities.json'));
+  config.updateSettings({
+    workspaceRoots: [dir],
+    sandbox: { mode: 'off' },
+    budget: { policy: 'stop', limits: { maxTokens: 120000, maxCostUsd: 4.5 } },
+  });
+  const projects = new ProjectStore(path.join(dataDir, 'projects.json'), { globalRoots: () => [dir] });
+  projects.ensureDefault();
+  const projectUsage = new ProjectUsageStore(path.join(dataDir, 'project-usage.json'));
+  const store = new Store(path.join(dataDir, 'sessions.json'));
+  const workspaces = new WorkspaceStore(path.join(dataDir, 'workspaces'));
+  const createdAt = new Date().toISOString();
+  const run = store.createRun({
+    prompt: '带累计的运行',
+    mode: 'broadcast',
+    projectId: 'prj_default0000',
+    harnessIds: ['gemini'],
+    cwd: dir,
+    synthesize: false,
+    rounds: 1,
+  });
+  store.updateRun(run.id, { state: 'RUNNING', startedAt: createdAt });
+  const step = store.addStep(run.id, {
+    harnessId: 'gemini',
+    name: 'Gemini',
+    monogram: 'GM',
+    label: '输出',
+    deliverable: true,
+  });
+  store.updateStep(run.id, step.id, { state: 'RUNNING', startedAt: createdAt });
+  store.updateStep(run.id, step.id, {
+    state: 'COMPLETED',
+    reason: 'ok',
+    durationMs: 5000,
+    output: '完成',
+    endedAt: createdAt,
+  });
+  store.updateRun(run.id, {
+    state: 'COMPLETED',
+    outcome: 'ok',
+    startedAt: createdAt,
+    endedAt: createdAt,
+    budget: {
+      policy: 'stop',
+      limits: { maxTokens: 120000 },
+      usage: [
+        {
+          key: 'maxTokens',
+          label: 'Token 用量',
+          unit: 'token',
+          limit: 120000,
+          used: 3000,
+          source: 'measured',
+          status: 'ok',
+          note: 'Harness 回报的 token 用量',
+          text: '3,000 / 120,000 token',
+        },
+      ],
+      status: 'ok',
+      unknown: ['maxCostUsd'],
+      tokens: { value: 3000, source: 'measured', note: 'Harness 回报的 token 用量' },
+      cost: { value: 0.2, source: 'measured', note: 'Harness 回报的费用' },
+      steps: 1,
+      elapsedMs: 5000,
+    },
+  });
+  projectUsage.recordRun({
+    runId: run.id,
+    projectId: 'prj_default0000',
+    at: Date.now(),
+    tokens: { value: 3000, source: 'measured' },
+    cost: { value: 0.2, source: 'measured' },
+    durationMs: 5000,
+    steps: 1,
+  });
+  const harnesses = {
+    gemini: { id: 'gemini', name: 'Gemini', detected: true, streamFormat: 'plain', authStatus: 'ready' },
+  };
+  config.findHarness = (id) => harnesses[id] || null;
+  config.listHarnessesAsync = async () => Object.values(harnesses);
+  config.secretsSummary = () => ({});
+  config.bridgeEndpoint = () => '';
+  const core = {
+    config,
+    projects,
+    store,
+    projectUsage,
+    workspaces,
+    artifacts: { indexRun: async () => {}, list: () => [] },
+    board: { snapshot: () => null },
+    audit: { status: () => ({ writable: true, lastError: '' }), prune: () => {}, append: () => {} },
+    orchestrator: {
+      async start() {
+        return run;
+      },
+      knowledgeOf: () => null,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+    },
+  };
+  const token = 'e2e-budget-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#send-btn', { timeout: 10_000 });
+
+  // 1) 设置页暴露 Token / 费用上限，能恢复并保存。
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  await page.waitForSelector('#set-budget-tokens', { timeout: 5_000 });
+  assert.equal(await page.inputValue('#set-budget-tokens'), '120000');
+  assert.equal(await page.inputValue('#set-budget-cost'), '4.5');
+  await page.fill('#set-budget-tokens', '200000');
+  await page.fill('#set-budget-cost', '6.25');
+  await page.click('#save-settings');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  assert.equal(config.settings.budget.limits.maxTokens, 200000);
+  assert.equal(config.settings.budget.limits.maxCostUsd, 6.25);
+  await page.click('#open-settings');
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5_000 });
+  assert.equal(await page.inputValue('#set-budget-tokens'), '200000');
+  assert.equal(await page.inputValue('#set-budget-cost'), '6.25');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#settings-dialog')?.open);
+
+  // 2) 发送前预检：上限、不可控提示、项目累计/剩余与历史参考声明。
+  await page.waitForFunction(
+    () => {
+      const strip = document.getElementById('preflight-strip');
+      return strip && strip.hidden === false && (strip.innerText || '').includes('200,000 token');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const preflightText = await page.locator('#preflight-strip').innerText();
+  assert.match(preflightText, /本次上限：Token 用量/);
+  assert.match(preflightText, /\$6\.2500/);
+  assert.match(preflightText, /Token 上限不可控/);
+  assert.match(preflightText, /费用上限不可控/);
+  assert.match(preflightText, /Gemini：不回报 Token 与费用/);
+  assert.match(preflightText, /本周累计/);
+  assert.match(preflightText, /本月剩余/);
+  assert.match(preflightText, /仅参考、不构成承诺/);
+  assert.ok(preflightText.length < 2000, '预检条应保持紧凑');
+
+  // 3) 项目默认预算保存/恢复 + 项目累计展示。
+  await openProjectDialog(page, 'prj_default0000');
+  await page.waitForSelector('#project-budget-tokens', { timeout: 5_000 });
+  await page.fill('#project-budget-tokens', '150000');
+  await page.fill('#project-budget-cost', '3.5');
+  await page.fill('#project-budget-duration', '600');
+  await page.fill('#project-budget-rounds', '3');
+  await page.selectOption('#project-budget-policy', 'ask');
+  await page.click('#project-save');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open, null, {
+    timeout: 5_000,
+  });
+  const savedProject = projects.get('prj_default0000');
+  assert.equal(savedProject.budget.policy, 'ask');
+  assert.equal(savedProject.budget.limits.maxTokens, 150000);
+  assert.equal(savedProject.budget.limits.maxCostUsd, 3.5);
+  assert.equal(savedProject.budget.limits.maxDurationMs, 600000);
+  assert.equal(savedProject.budget.limits.maxRounds, 3);
+  await openProjectDialog(page, 'prj_default0000');
+  assert.equal(await page.inputValue('#project-budget-tokens'), '150000');
+  assert.equal(await page.inputValue('#project-budget-cost'), '3.5');
+  await page.waitForFunction(
+    () => {
+      const box = document.getElementById('project-usage');
+      return box && box.hidden === false && (box.innerText || '').includes('本月累计');
+    },
+    null,
+    { timeout: 10_000 },
+  );
+  const projectUsageText = await page.locator('#project-usage').innerText();
+  assert.match(projectUsageText, /本周累计/);
+  assert.match(projectUsageText, /本月剩余/);
+  assert.match(projectUsageText, /147,000/);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open);
+
+  // 4) 运行页预算条与工作空间面板展示项目累计/剩余。
+  await page.waitForSelector('#history-list .history', { timeout: 10_000 });
+  await page.click('#history-list .history');
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('budget-strip')?.innerText || '').includes('本周累计'),
+    null,
+    { timeout: 10_000 },
+  );
+  const stripText = await page.locator('#budget-strip').innerText();
+  assert.match(stripText, /本周累计/);
+  assert.match(stripText, /本月剩余/);
+  await page.click('#workspace-btn');
+  await page.waitForSelector('#shared-workspace-dialog[open]', { timeout: 5_000 });
+  await page.waitForFunction(
+    () => (document.getElementById('ws-budget')?.innerText || '').includes('本周累计'),
+    null,
+    { timeout: 10_000 },
+  );
+  assert.match(await page.locator('#ws-budget').innerText(), /本月累计/);
+  await page.click('#ws-done');
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

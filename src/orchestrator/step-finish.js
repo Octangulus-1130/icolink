@@ -26,6 +26,7 @@ import { persistStepRaw } from '../raw-store.js';
  * @param {()=>void} deps.syncBudget
  * @param {(verdict:object)=>void} deps.stopForBudget
  */
+// eslint-disable-next-line complexity -- 单步收尾的预算/失败分类/落盘字段线性组装。
 export function finishStep({
   runId,
   step,
@@ -37,6 +38,7 @@ export function finishStep({
   store,
   board,
   budget,
+  usageApplied = null,
   collectKnowledge,
   syncBudget,
   stopForBudget,
@@ -50,15 +52,40 @@ export function finishStep({
       outputChars: String(result.output || '').length,
       harnessId: harness.id,
     });
-    // Harness 回报的 token / 费用（DSH --json、WorkBuddy result 等）累进这次运行的账。
-    if (result.usage) budget.addUsage(result.usage);
+    // Harness 回报的 token / 费用（DSH --json、WorkBuddy result、Codex/Aider 页脚等）
+    // 累进这次运行的账。中途熔断按增量实时入账过，这里只补尚未入账的剩余部分：
+    // 否则同一份累计快照会在步骤结束时被再加一遍。
+    if (result.usage) {
+      const usage = result.usage;
+      let tokens = usage.tokens;
+      let costUsd = usage.costUsd;
+      if (usageApplied && typeof usageApplied === 'object') {
+        const tokenN = tokens === null || tokens === undefined ? NaN : Number(tokens);
+        tokens =
+          Number.isFinite(tokenN) && tokenN >= 0
+            ? Math.max(0, Math.round(tokenN) - (Number(usageApplied.tokens) || 0))
+            : null;
+        const costN = costUsd === null || costUsd === undefined ? NaN : Number(costUsd);
+        costUsd =
+          Number.isFinite(costN) && costN >= 0
+            ? Math.max(0, Number((costN - (Number(usageApplied.costUsd) || 0)).toFixed(6)))
+            : null;
+        if (!tokens) tokens = null;
+        if (!costUsd) costUsd = null;
+      }
+      if (!usageApplied || tokens !== null || costUsd !== null) {
+        budget.addUsage({ ...usage, tokens, costUsd });
+      }
+    }
     syncBudget();
     // 只在「步前闸门」判是不够的：广播模式下所有任务同时开跑，没有下一个
     // 闸门可等，输出超限就永远没人发现。所以跑完立刻再判一次。
     // 这里只处理 stop：`pause` 需要一个明确的等待点，交给下一个闸门；
     // 而 `degrade` 只是不再开新活，不需要打断眼前的这一步。
+    // 流式守卫已经落过 stop 决定（并排了运行级停止）时只同步快照，避免重复结算。
+    const decisionBefore = budget.decision;
     const verdictNow = budget.evaluate();
-    if (verdictNow.action === 'stop') stopForBudget(verdictNow);
+    if (verdictNow.action === 'stop' && decisionBefore?.action !== 'stop') stopForBudget(verdictNow);
   }
   board?.markStatus(runId, step.id, boardStatusOf(result.state, result.reason));
   // 失败时把分类一起落盘：界面能直接说「鉴权失败，检查密钥」，

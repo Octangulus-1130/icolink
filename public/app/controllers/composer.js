@@ -446,6 +446,7 @@ function refreshComposer(ctx) {
   ui.sendLabel.textContent = state.busy ? t('发送中…') : isRunActive() ? t('运行中') : t('发送');
   renderContinueNote(ctx);
   renderSendScope(ctx, count);
+  ctx.refreshPreflight?.();
 
   renderEmpty();
   syncRunControls();

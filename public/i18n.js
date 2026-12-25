@@ -2871,6 +2871,67 @@ const EN = {
     'If this turn prompt or materials are long, whole older turns may be omitted further based on the remaining command-line budget.',
   锁定轮次: 'Lock turn',
   '音视频暂不支持，请先转成文本': 'Audio/video is not supported yet; convert it to text first',
+
+  /* ── P1-3 阶段 A1：成本可控闭环（上限 / 累计 / 预检 / 历史参考） ── */
+  'Token 用量上限': 'Token usage limit',
+  '费用上限（USD）': 'Cost limit (USD)',
+  'Token 与费用上限只对会回报 usage 的 Harness 生效；不回报用量的 Harness 这一项不可控（不会按字符数估算）。留空表示不限。':
+    'Token and cost limits only apply to harnesses that report usage; for harnesses that do not report usage this limit is uncontrollable (usage is never estimated from characters). Leave empty for no limit.',
+  '项目默认预算（可选）': 'Project default budget (optional)',
+  '只作用于这个项目/工作目录的新运行；本次请求或模板显式给出的上限优先。默认项目即当前工作区的默认预算。':
+    'Applies only to new runs in this project/working directory; limits explicitly given in the request or template take precedence. The default project is the current workspace default budget.',
+  '不回报 Token/费用的 Harness 对应项不可控；累计按 UTC 自然周/月汇总，只有回报的数据计入，不可得显示未知。周期剩余 = 项目默认上限 − 本周期累计（仅作参考，单次运行仍按自身预算执行）。':
+    'Limits on token/cost are uncontrollable for harnesses that do not report them; totals are aggregated by UTC calendar week/month, only reported data is counted, and unavailable data is shown as unknown. Period remaining = project default limit minus current-period total (for reference only; each run still follows its own budget).',
+  '{n} 字': '{n} chars',
+  '未知（不可得）': 'Unknown (not available)',
+  '（已用尽）': ' (exhausted)',
+  本周累计: 'This week',
+  本月累计: 'This month',
+  本周剩余: 'Remaining this week',
+  本月剩余: 'Remaining this month',
+  周期剩余: 'Period remaining',
+  '口径：按 UTC 自然周/月汇总；只有 Harness 回报的 Token/费用计入（分实测/估算/未知）；周期剩余 = 项目默认上限 − 本周期累计，仅作参考，单次运行仍按自身预算执行。':
+    'Basis: aggregated by UTC calendar week/month; only token/cost reported by harnesses is counted (measured/estimated/unknown); period remaining = project default limit minus current-period total, for reference only, and each run still follows its own budget.',
+  '{runs} 次 · Token {tokens} · 费用 {cost} · 耗时 {duration}':
+    '{runs} runs · Token {tokens} · Cost {cost} · Duration {duration}',
+  '未设置项目默认上限（仅累计展示）': 'No project default limit set (totals only)',
+  成本预检: 'Cost preflight',
+  '暂时不可用：{reason}': 'Temporarily unavailable: {reason}',
+  '本次上限：{label}': 'Limit: {label}',
+  本次预算: 'Run budget',
+  '未设置上限（可在设置中配置）': 'No limit set (configure in Settings)',
+  'Token 上限不可控': 'Token limit uncontrollable',
+  '所选 Harness 都不回报 Token 用量': 'None of the selected harnesses report token usage',
+  '不回报 usage 的 Harness 对应上限不可控；不会按字符数估算':
+    'Limits on token/cost are uncontrollable for harnesses that do not report usage; usage is never estimated from characters',
+  'Token 上限仅部分可控': 'Token limit only partially controllable',
+  '不回报 Token 的 Harness 不会触发这一项': 'Harnesses that do not report tokens cannot trigger this limit',
+  费用上限不可控: 'Cost limit uncontrollable',
+  '所选 Harness 都不回报费用': 'None of the selected harnesses report cost',
+  费用上限仅部分可控: 'Cost limit only partially controllable',
+  '不回报费用的 Harness 不会触发这一项': 'Harnesses that do not report cost cannot trigger this limit',
+  '{name}：不回报 Token 与费用': '{name}: does not report tokens or cost',
+  '{name}：不回报 Token': '{name}: does not report tokens',
+  '{name}：不回报费用': '{name}: does not report cost',
+  'usage 不可控': 'Usage uncontrollable',
+  '（基于历史记录，仅参考、不构成承诺）':
+    ' (based on historical records; for reference only, not a guarantee)',
+  '同类运行 {n} 次': 'Similar runs: {n}',
+  '耗时 {min}–{max}': 'Duration {min}–{max}',
+  'Token {min}–{max}': 'Token {min}–{max}',
+  '费用 {min}–{max}': 'Cost {min}–{max}',
+  没有可用的耗时或用量数据: 'No usable duration or usage data',
+  历史参考: 'History reference',
+  '暂无同类历史运行，无法给出耗时/用量参考':
+    'No similar historical runs yet; duration/usage reference is unavailable',
+  '暂无同类历史运行（基于历史记录，仅参考、不构成承诺）。':
+    'No similar historical runs yet (based on historical records; for reference only, not a guarantee).',
+  '同类历史运行 {n} 次（基于历史记录，仅参考、不构成承诺）。':
+    'Similar historical runs: {n} (based on historical records; for reference only, not a guarantee).',
+  本次预算上限: 'Effective run budget',
+  '本次未设置预算上限。': 'No run budget limits are set.',
+  '这些 Harness 不回报部分或全部 usage，对应上限不可控：{names}':
+    'These harnesses do not report some or all usage, so the matching limits are uncontrollable: {names}',
 };
 
 let locale = 'zh';

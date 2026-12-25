@@ -33,6 +33,8 @@ let runViewController;
 let channelsController;
 let renderActiveRuns;
 let syncThreadContext = () => {};
+let confirmBudgetDetail = () => '';
+let refreshRunScope = () => {};
 // 跨进程取消的等待循环去重：同一条 run 只留一个轮询。
 const cancelWatches = new Set();
 // 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
@@ -56,6 +58,8 @@ export function createRunStreamController(ctx) {
   adoptLiveRun = ctx.adoptLiveRun;
   renderActiveRuns = ctx.renderActiveRuns;
   syncThreadContext = typeof ctx.syncThreadContext === 'function' ? ctx.syncThreadContext : () => {};
+  confirmBudgetDetail = typeof ctx.confirmBudgetDetail === 'function' ? ctx.confirmBudgetDetail : () => '';
+  refreshRunScope = typeof ctx.refreshRunScope === 'function' ? ctx.refreshRunScope : () => {};
   return {
     send,
     beginRun,
@@ -87,6 +91,7 @@ function resetStage() {
   state.threadTurns = [];
   state.threadLatestTurn = 0;
   state.threadKey = '';
+  state.runBudgetUsage = null;
   state.settled = false;
   state.cancelPending = false;
 
@@ -234,13 +239,18 @@ async function send() {
 
   // 完全访问的第二次确认。勾选只是「想用」，真正发出去之前必须再点一次；
   // 这里不用 toast 而是确认框：它需要一次明确的、可取消的决定。
+  // 运行前成本预检（本次上限 / 不可控项 / 历史参考声明）一并显示在确认框里。
   if (state.fullAccess) {
+    const budgetDetail = confirmBudgetDetail();
     const ok = await askConfirm({
       title: t('以完全访问运行'),
       message: t('本次任务将以完全访问运行。'),
-      detail: t(
-        'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。',
-      ),
+      detail: [
+        t('Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次运行生效。'),
+        budgetDetail,
+      ]
+        .filter(Boolean)
+        .join('\n'),
       confirmLabel: t('仍然运行'),
       danger: true,
     });
@@ -311,6 +321,7 @@ async function send() {
     // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
     adoptLiveRun?.(data.run.id);
     followRun(data.run.id);
+    refreshRunScope(data.run);
   } catch (error) {
     if (error.code !== 'unauthorized') toast(errText(error), 'error');
   } finally {
@@ -595,6 +606,9 @@ function pollRun(runId) {
         return;
       }
       state.pollFailures = 0;
+      if (data.budgetUsage) {
+        state.runBudgetUsage = { ...data.budgetUsage, forRunId: runId };
+      }
       // 排产实况是全局的，不属于这一个 run，所以接口是平铺返回的。
       // 挂回 run 上只是为了让渲染路径只有一个入口（runViewController.applyRun(run)）。
       runViewController.applyRun(data.queue ? { ...data.run, queue: data.queue } : data.run);
@@ -660,6 +674,9 @@ async function loadRun(runId, options = {}) {
   if (token !== state.loadSeq) return;
   if (TERMINAL.has(data.run.state || '')) state.liveRunId = null;
   beginRun(data.run);
+  state.runBudgetUsage = data.budgetUsage ? { ...data.budgetUsage, forRunId: data.run.id } : null;
+  if (data.budgetUsage) runViewController.refreshBudget();
+  else refreshRunScope(data.run);
 
   // 回看历史会话时，把模式也切回这一次用的，否则侧栏高亮和底部提示会跟着对不上。
   if (data.run.mode && state.mode !== data.run.mode) {

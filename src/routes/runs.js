@@ -30,6 +30,7 @@ import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 import { canRecordDecision } from '../decision-gate.js';
+import { scopedBudgetView } from './budget.js';
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
@@ -294,7 +295,6 @@ function getContext(req, res, { core, runId }) {
   return true;
 }
 
-// eslint-disable-next-line complexity -- 按项目范围与明确给出的字段更新上下文元数据
 async function postContext(req, res, { core, runId, checkRate }) {
   checkRate(req);
   const origin = readSanitizedRun(core.store, runId) || core.store.get?.(runId);
@@ -823,6 +823,12 @@ function getRun(req, res, { core, runId }) {
     const turn = Number.isInteger(Number(item.turn)) && Number(item.turn) > 0 ? Number(item.turn) : 1;
     return Math.max(max, turn);
   }, 1);
+  const budgetUsage = scopedBudgetView(core, {
+    projectId: run.projectId || '',
+    budgetProjectId: run.budget?.projectId || '',
+    workspace: run.workspace || '',
+    cwd: run.cwd || '',
+  });
   sendJson(res, 200, {
     run: pub,
     // 话题实际最新轮次：打开的是旧轮次时界面仍按它提示「继续第 N 轮」。
@@ -837,6 +843,8 @@ function getRun(req, res, { core, runId }) {
     // 排队实况是全局的，不属于某一次 run，所以单独挂一层而不是塞进 run。
     // 前端的「等待中 N」只数得到自己这次任务，看不到全局队伍有多长。
     queue: core.orchestrator.queueStats(),
+    // 项目/工作区周月累计与周期剩余（P1-3 阶段 A1）；无账本时不出现。
+    ...(budgetUsage ? { budgetUsage } : {}),
     // 真实 Harness 试运行（C-02）：附带预期交付物与实际产物的对比。
     ...(pub.kind === 'trial' ? { deliverables: compareRunDeliverables(run) } : {}),
   });

@@ -159,17 +159,20 @@ function describe(spec, used, limit) {
  *   if (verdict.action !== 'continue') …    // 停止 / 等授权 / 收口
  *   budget.noteStep({ durationMs, outputChars });
  */
-/** 只接受真正的非负数值（或纯数字字符串）；null / 空串 / NaN / 负数返回 null。 */
+/** 只接受真正的非负数值（或纯数字字符串）；null / 空串 / NaN / 负数 / boolean / 数组返回 null。 */
 function measureNumberOrNull(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? n : null;
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  }
+  return null;
 }
 
 /** 把一次回报的用量并进已有实测值；null / 负数 / 非数值不贡献也不清空。 */
 function addMeasure(current, delta, { kind, note, fallbackNote, round }) {
-  const n = delta === null || delta === undefined || delta === '' ? NaN : Number(delta);
-  if (!Number.isFinite(n) || n < 0) return current;
+  const n = measureNumberOrNull(delta);
+  if (n === null) return current;
   const base = current.source === 'unknown' || current.value == null ? 0 : current.value;
   const sum = base + n;
   return {
@@ -240,12 +243,14 @@ export class RunBudget {
    * @param {string} [options.policy] stop | ask | degrade
    * @param {() => number} [options.now] 注入时钟（测试用）
    */
-  constructor({ limits = {}, policy = BUDGET_POLICIES.STOP, now = Date.now } = {}) {
+  constructor({ limits = {}, policy = BUDGET_POLICIES.STOP, now = Date.now, projectId = '' } = {}) {
     this.limits = normalizeLimits(limits);
     this.policy = normalizePolicy(policy);
     this.now = typeof now === 'function' ? now : Date.now;
     this.startedAt = this.now();
     this.endedAt = null;
+    // 起跑时钉住预算所属项目/工作区，累计落账与运行页展示都以它为准。
+    this.projectId = typeof projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(projectId) ? projectId : '';
 
     this.used = {
       durationMs: 0,
@@ -380,8 +385,23 @@ export class RunBudget {
    * 实测值上累加。拿不到（null / 非数值）的那一步不贡献数值，也不把已有数据
    * 清空——「一部分有回报」比「全部未知」有用，note 会说明口径。
    */
-  addUsage({ tokens = null, costUsd = null, source = 'measured', note = '', costNote = '' } = {}) {
+  addUsage({
+    tokens = null,
+    costUsd = null,
+    source = 'measured',
+    costSource = '',
+    note = '',
+    costNote = '',
+  } = {}) {
     const kind = ['measured', 'estimated'].includes(source) ? source : 'unknown';
+    const askedCostKind = ['measured', 'estimated'].includes(costSource)
+      ? costSource
+      : costSource === 'unknown'
+        ? 'unknown'
+        : kind;
+    const c = measureNumberOrNull(costUsd);
+    const costKind =
+      c !== null && askedCostKind === 'unknown' ? (kind === 'unknown' ? 'measured' : kind) : askedCostKind;
     this.usageTokens = addMeasure(this.usageTokens, tokens, {
       kind,
       note,
@@ -390,9 +410,9 @@ export class RunBudget {
       round: true,
     });
     this.usageCost = addMeasure(this.usageCost, costUsd, {
-      kind,
+      kind: costKind,
       note: costNote || note,
-      fallbackNote: kind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
+      fallbackNote: costKind === 'estimated' ? '按单价估算，不是账单金额' : 'Harness 回报的费用',
       round: false,
     });
     return { tokens: this.usageTokens, cost: this.usageCost };
@@ -556,7 +576,12 @@ export class RunBudget {
       actions.push('不再开启新的协作轮');
       codes.push('new_rounds');
     }
-    if (breach.key === 'maxOutputChars' || breach.key === 'maxRounds') {
+    if (
+      breach.key === 'maxOutputChars' ||
+      breach.key === 'maxRounds' ||
+      breach.key === 'maxTokens' ||
+      breach.key === 'maxCostUsd'
+    ) {
       actions.push('跳过最终汇总，直接用已有产出收尾');
       codes.push('skip_synthesis');
     }
@@ -573,7 +598,7 @@ export class RunBudget {
       reason: actions.join('；'),
       actions: codes,
       stopNewRounds: true,
-      skipSynthesis: breach.key === 'maxOutputChars' || breach.key === 'maxRounds',
+      skipSynthesis: ['maxOutputChars', 'maxRounds', 'maxTokens', 'maxCostUsd'].includes(breach.key),
       concurrency: breach.key === 'maxConcurrent' ? 1 : null,
       freezeAgents: breach.key === 'maxAgents',
     };
@@ -641,6 +666,7 @@ export class RunBudget {
     const breached = rows.filter((row) => row.status === 'exceeded');
     return {
       policy: this.policy,
+      projectId: this.projectId || '',
       limits: { ...this.limits },
       usage: rows,
       // 给一个总判定，界面不必自己遍历：ok / warning / exceeded。
@@ -665,7 +691,12 @@ export class RunBudget {
  */
 export function restoreBudget(snapshot, { now = Date.now } = {}) {
   const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
-  const budget = new RunBudget({ limits: snap.limits || {}, policy: snap.policy, now });
+  const budget = new RunBudget({
+    limits: snap.limits || {},
+    policy: snap.policy,
+    now,
+    projectId: snap.projectId,
+  });
   const int = (value) => {
     const n = Number(value);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;

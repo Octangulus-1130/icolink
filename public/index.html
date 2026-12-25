@@ -2029,6 +2029,8 @@
 
         <footer class="composer" id="composer">
           <p class="mode-hint" id="mode-hint"></p>
+          <!-- P1-3 阶段 A1：运行前成本预检（上限 / 不可控项 / 项目累计 / 历史参考）。只读展示。 -->
+          <div id="preflight-strip" class="budget-strip preflight-strip" role="status" hidden></div>
           <div class="composer-box">
             <div class="attach-list" id="attach-list" hidden></div>
             <label class="visually-hidden" for="prompt" data-i18n="指令">指令</label>
@@ -2695,6 +2697,90 @@
             <span data-i18n="备注">备注</span>
             <input id="project-note" maxlength="400" autocomplete="off" />
           </label>
+          <div class="field-group" id="project-budget-group">
+            <h3 data-i18n="项目默认预算（可选）">项目默认预算（可选）</h3>
+            <p
+              class="field-note"
+              data-i18n="只作用于这个项目/工作目录的新运行；本次请求或模板显式给出的上限优先。默认项目即当前工作区的默认预算。"
+            >
+              只作用于这个项目/工作目录的新运行；本次请求或模板显式给出的上限优先。默认项目即当前工作区的默认预算。
+            </p>
+            <div class="field-row">
+              <label class="field">
+                <span data-i18n="Token 用量上限">Token 用量上限</span>
+                <input
+                  type="number"
+                  id="project-budget-tokens"
+                  min="1"
+                  max="1000000000"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="费用上限（USD）">费用上限（USD）</span>
+                <input
+                  type="number"
+                  id="project-budget-cost"
+                  min="0.01"
+                  max="100000"
+                  step="0.01"
+                  inputmode="decimal"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+            </div>
+            <div class="field-row">
+              <label class="field">
+                <span data-i18n="总时长（秒）">总时长（秒）</span>
+                <input
+                  type="number"
+                  id="project-budget-duration"
+                  min="10"
+                  max="86400"
+                  step="10"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="最大协作轮数">最大协作轮数</span>
+                <input
+                  type="number"
+                  id="project-budget-rounds"
+                  min="1"
+                  max="12"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="超限策略">超限策略</span>
+                <select id="project-budget-policy">
+                  <option value="stop" data-i18n="停止">停止</option>
+                  <option value="ask" data-i18n="停下来等授权">停下来等授权</option>
+                  <option value="degrade" data-i18n="不再开新任务，用已有产出收尾">
+                    不再开新任务，用已有产出收尾
+                  </option>
+                </select>
+              </label>
+            </div>
+            <p
+              class="field-note"
+              data-i18n="不回报 Token/费用的 Harness 对应项不可控；累计按 UTC 自然周/月汇总，只有回报的数据计入，不可得显示未知。周期剩余 = 项目默认上限 − 本周期累计（仅作参考，单次运行仍按自身预算执行）。"
+            >
+              不回报 Token/费用的 Harness 对应项不可控；累计按 UTC
+              自然周/月汇总，只有回报的数据计入，不可得显示未知。周期剩余 = 项目默认上限 −
+              本周期累计（仅作参考，单次运行仍按自身预算执行）。
+            </p>
+            <div id="project-usage" class="budget-strip" hidden></div>
+          </div>
           <div class="field-group" id="project-shares" hidden>
             <h3 data-i18n="跨项目共享">跨项目共享</h3>
             <div class="share-block">
@@ -2839,6 +2925,7 @@
         </header>
         <div class="sheet-body">
           <div class="ws-stats" id="ws-stats"></div>
+          <div class="budget-strip" id="ws-budget" hidden></div>
           <h3 class="ws-heading" data-i18n="任务状态">任务状态</h3>
           <ul class="ws-list" id="ws-tasks"></ul>
           <h3 class="ws-heading" data-i18n="文件">文件</h3>
@@ -3578,6 +3665,41 @@
                   </select>
                 </label>
               </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="Token 用量上限">Token 用量上限</span>
+                  <input
+                    type="number"
+                    id="set-budget-tokens"
+                    min="1"
+                    max="1000000000"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="费用上限（USD）">费用上限（USD）</span>
+                  <input
+                    type="number"
+                    id="set-budget-cost"
+                    min="0.01"
+                    max="100000"
+                    step="0.01"
+                    inputmode="decimal"
+                    placeholder="不限"
+                    data-i18n-placeholder="不限"
+                  />
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="Token 与费用上限只对会回报 usage 的 Harness 生效；不回报用量的 Harness 这一项不可控（不会按字符数估算）。留空表示不限。"
+              >
+                Token 与费用上限只对会回报 usage 的 Harness 生效；不回报用量的 Harness
+                这一项不可控（不会按字符数估算）。留空表示不限。
+              </p>
             </section>
             <section class="field-group">
               <h3 data-i18n="运行时">运行时</h3>

@@ -21,6 +21,7 @@ import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
 import { buildQualityDetailSections } from '../quality-details.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
+import { appendUsageChips } from './budget.js';
 import { createDecisionController } from './decision.js';
 import {
   qualityModelReviewDetails,
@@ -87,7 +88,7 @@ export function createRunViewController(ctx) {
     resetRenderCaches,
     applyRecovery,
     dropRecovery,
-    refreshBudget: renderBudget,
+    refreshBudget: (run) => renderBudget(run || state.run),
     decideBudget,
     openQuality,
   };
@@ -246,7 +247,8 @@ function renderBudget(run) {
     (row) =>
       row.limit != null || row.key === 'maxTokens' || row.key === 'maxCostUsd' || row.source === 'unknown',
   );
-  if (!shown.length) {
+  const usage = state.runBudgetUsage?.forRunId === run?.id ? state.runBudgetUsage : null;
+  if (!shown.length && !usage) {
     strip.hidden = true;
     strip.replaceChildren();
     return;
@@ -281,6 +283,7 @@ function renderBudget(run) {
     box.append(more, stop);
     frag.append(box);
   }
+  if (usage) appendUsageChips(frag, usage, { compact: true });
   strip.replaceChildren(frag);
 }
 

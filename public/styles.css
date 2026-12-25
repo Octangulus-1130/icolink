@@ -1159,6 +1159,42 @@ body {
   font-size: var(--text-xs);
 }
 
+/* P1-3 阶段 A1：发送前成本预检条与项目/工作区累计。限制单条最大宽度并允许换行，
+   长历史参考/不可控说明不会把输入区撑出横向滚动。 */
+.preflight-strip {
+  margin: 0 0 var(--space-2);
+  padding: 0 2px;
+}
+.preflight-strip .budget-chip,
+#project-usage .budget-chip,
+#ws-budget .budget-chip {
+  white-space: normal;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+}
+.preflight-strip .preflight-history {
+  border-style: dashed;
+}
+#project-usage,
+#ws-budget {
+  margin-top: var(--space-2);
+}
+/* 窄屏下预检条改成单行内部横滚：避免把底部输入区顶高、挤压指南卡片与舞台高度。 */
+@media (max-width: 560px) {
+  .preflight-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    max-width: 100%;
+  }
+  .preflight-strip .budget-chip {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    max-width: none;
+  }
+}
+
 .toolbar-actions {
   margin-left: auto;
   display: flex;

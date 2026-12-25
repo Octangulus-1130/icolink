@@ -10,6 +10,17 @@ import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { isTerminal } from '../status.js';
 import { collectWorkspace } from '../workspace.js';
+import { scopedBudgetView } from './budget.js';
+
+function withBudgetUsage(core, run, result) {
+  const budgetUsage = scopedBudgetView(core, {
+    projectId: run.projectId || '',
+    budgetProjectId: run.budget?.projectId || '',
+    workspace: run.workspace || '',
+    cwd: run.cwd || '',
+  });
+  return budgetUsage ? { ...result, budgetUsage } : result;
+}
 
 export function createWorkspaceRoutes({ core }) {
   return async function handleWorkspace(req, res, { pathname, method }) {
@@ -25,7 +36,7 @@ export function createWorkspaceRoutes({ core }) {
         // 结束的运行第一次访问就冻结：用户「打开工作空间」这个动作，
         // 本身就是「把这次结果定下来」的时机。
         const result = await collectWorkspace(core, run, { freeze: isTerminal(run.state) });
-        sendJson(res, 200, result);
+        sendJson(res, 200, withBudgetUsage(core, run, result));
         return true;
       }
 
@@ -34,7 +45,7 @@ export function createWorkspaceRoutes({ core }) {
           throw new HttpError(409, '运行还没有结束，等它停下再冻结', 'run_not_terminal');
         }
         const result = await collectWorkspace(core, run, { freeze: true });
-        sendJson(res, 200, result);
+        sendJson(res, 200, withBudgetUsage(core, run, result));
         return true;
       }
 

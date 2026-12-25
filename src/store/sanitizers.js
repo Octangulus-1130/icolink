@@ -406,6 +406,8 @@ export function sanitizeBudget(raw) {
 
   return {
     policy,
+    projectId:
+      typeof raw.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(raw.projectId) ? raw.projectId : '',
     limits,
     usage,
     status: ['ok', 'warning', 'exceeded'].includes(raw.status) ? raw.status : 'ok',

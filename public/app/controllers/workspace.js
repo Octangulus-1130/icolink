@@ -9,6 +9,7 @@
 import { t } from '../../i18n.js';
 import { elem } from '../dom.js';
 import { formatBytes } from '../format.js';
+import { renderUsageInto } from './budget.js';
 import { createActionRunner } from '../action-runner.js';
 
 export function createWorkspaceController(ctx) {
@@ -34,6 +35,7 @@ async function open(ctx) {
   ui.wsOutputs.replaceChildren();
   ui.wsKnowledge.replaceChildren();
   ui.wsBoard.textContent = '';
+  state.workspaceBudgetUsage = null;
   showSheet(ui.sharedWsDialog);
   // 打开面板必须总能发起自己的加载：上一次加载可能还在途（A-07），不能复用它的 pending。
   await load(ctx, { force: true });
@@ -57,6 +59,7 @@ async function load(ctx, { force = false } = {}) {
     // 面板关闭 / 换了一条运行 / 又刷新一次：旧快照直接丢弃（R2-09）。
     if (!current()) return;
     state.workspace = data.workspace;
+    if (data.budgetUsage) state.workspaceBudgetUsage = data.budgetUsage;
     render(ctx, data);
   } catch (error) {
     if (!current()) return;
@@ -106,11 +109,12 @@ function render(ctx, { workspace }) {
 }
 
 function renderHeader(ctx, workspace) {
-  const { ui, relativeTime } = ctx;
+  const { ui, state, relativeTime } = ctx;
   const stats = workspace.stats || {};
   const taskStats = stats.tasks || {};
   const fileStats = stats.files || {};
   const knowledgeStats = stats.knowledge || {};
+  if (ui.wsBudget) renderUsageInto(ui.wsBudget, state.workspaceBudgetUsage, { compact: false });
   ui.workspaceSub.textContent = workspace.frozenAt
     ? t('已冻结 · {time}', { time: relativeTime(workspace.frozenAt) })
     : t('实时视图（运行未结束）');
@@ -234,6 +238,7 @@ async function freeze(ctx) {
     });
     if (state.run?.id !== runId) return;
     state.workspace = data.workspace;
+    if (data.budgetUsage) state.workspaceBudgetUsage = data.budgetUsage;
     render(ctx, data);
     notify(data.created ? t('已冻结快照') : t('这份快照之前已经冻结'));
   } catch (error) {
@@ -256,7 +261,9 @@ async function archive(ctx, kind, id, archived) {
   // 期间换了运行就不许把旧运行的工作空间写进当前面板（R2-09）。
   if (state.run?.id !== runId) return;
   state.workspace = data.workspace;
-  render(ctx, { workspace: data.workspace, frozen: true });
+  const renderLocal = () => render(ctx, { workspace: data.workspace, frozen: true });
+  if (data.budgetUsage) state.workspaceBudgetUsage = data.budgetUsage;
+  renderLocal();
 }
 
 function bind(ctx, runAction) {

@@ -49,6 +49,7 @@ import {
 } from './thread.js';
 import { createCancelChannel } from './cancel-channel.js';
 import { restoreBudget } from './budget.js';
+import { pickBudgetProject } from './budget-preflight.js';
 import { buildStepResumePlan } from './step-resume.js';
 import { executeStepRerunPlan } from './orchestrator/step-rerun.js';
 export { envPolicyFor, resolvePermissionPolicy };
@@ -108,6 +109,11 @@ export {
  * 落盘只记名字和授权策略：变量值本身可能就是一串密钥，写进 sessions.json
  * 等于把「只在内存里过一次」的东西永久留在磁盘上。
  */
+
+/** 预算中途熔断产生的终止原因（不是用户取消，需要走完收尾记账）。 */
+function isBudgetStopReason(reason) {
+  return reason === 'budget_exceeded' || reason === 'budget_paused' || reason === 'budget_degraded';
+}
 
 /** 多轮协作的协作模式：请求给了合法模式就用它，否则沿用上一轮；续跑退回主管/广播。 */
 function continueMode(latest, asked) {
@@ -237,6 +243,8 @@ export class Orchestrator {
     // P1-2：跨进程取消通道的数据目录（通常与会话文件同目录）。未注入时禁用，
     // 另一个进程持有的运行仍按既有 409 语义拒绝取消。
     dataDir = '',
+    // P1-3 阶段 A1：项目/工作区累计账本（可选）。未注入时跳过记录，不影响运行。
+    projectUsage = null,
   }) {
     this.store = store;
     this.config = config;
@@ -257,6 +265,7 @@ export class Orchestrator {
     // 从而覆盖 HTTP / CLI / 人工接管三条入口。
     this.projects = projects || null;
     this.projectShares = projectShares;
+    this.projectUsage = projectUsage || null;
     // A-409：解析时的 dev/ino 快照。路径字符串不变、inode 变了，说明共享
     // 目录被换成了另一份数据（或指向别处的链接）——挂载前必须发现。
     this.crossProjectChecks = new Map();
@@ -314,6 +323,17 @@ export class Orchestrator {
         runBudget.addUsage(usage);
         this.#syncBudget(id);
       },
+      // H1：汇总同样是一次真实 CLI 调用，必须接入流式预算守卫、超时夹紧与步后判定。
+      budgetOf: (id) => this.budgets.get(id) || null,
+      createUsageGuard: (id) => {
+        const applied = { tokens: 0, costUsd: 0 };
+        return {
+          applied,
+          guard: this.#createLiveUsageGuard(id, applied, () => this.#syncBudget(id)),
+        };
+      },
+      budgetGate: (id) => this.#budgetGate(id),
+      evaluateBudget: (id) => this.#evaluateLiveBudget(id),
     });
     this.budgetGates = createBudgetGate({
       budgets: this.budgets,
@@ -2155,6 +2175,34 @@ export class Orchestrator {
     return true;
   }
 
+  /** 记录一次运行到项目/工作区周月累计账本；失败不阻断收尾。 */
+  #recordProjectUsage(runId, budget) {
+    const ledger = this.projectUsage;
+    if (!ledger || typeof ledger.recordRun !== 'function' || !budget) return;
+    try {
+      const run = this.store.get(runId) || {};
+      const pinned = /^prj_[a-z0-9]{8,20}$/.test(String(budget.projectId || '')) ? budget.projectId : '';
+      const project = pinned
+        ? null
+        : pickBudgetProject(this.projects, {
+            projectId: run.projectId || '',
+            cwd: run.cwd || '',
+          });
+      const snap = budget.toJSON();
+      ledger.recordRun({
+        runId,
+        projectId: pinned || project?.id || run.projectId || '',
+        at: run.createdAt || Date.now(),
+        tokens: snap.tokens,
+        cost: snap.cost,
+        durationMs: Number(snap.elapsedMs) || 0,
+        steps: Number(snap.steps) || 0,
+      });
+    } catch {
+      /* 累计账本写失败不影响运行收尾 */
+    }
+  }
+
   /** 黑板、预算、槽位与闸门的统一结账；即使提前 return 也必须走到。 */
   #settleRun(runId) {
     this.#markRunInactive(runId);
@@ -2165,6 +2213,7 @@ export class Orchestrator {
     if (budget) {
       budget.finish();
       this.#syncBudget(runId);
+      this.#recordProjectUsage(runId, budget);
     }
     this.budgets.delete(runId);
     this.runSems.delete(runId);
@@ -2221,6 +2270,7 @@ export class Orchestrator {
     });
   }
 
+  // eslint-disable-next-line complexity -- 单步执行的预算/取消/降级分支集中在一处，保持收尾路径唯一。
   async #runStep(
     runId,
     harness,
@@ -2319,8 +2369,25 @@ export class Orchestrator {
       { limit: STEP_PROMPT_CAP },
     );
 
-    const { result, stderrText } = await this.#runOnce(runId, { harness, step, fullPrompt });
-    if (result.state === STATES.CANCELLED) return { ...step, ...result };
+    const once = await this.#runOnce(runId, { harness, step, fullPrompt });
+    let { result, stderrText } = once;
+    const { appliedUsage } = once;
+    if (result.state === STATES.CANCELLED && isBudgetStopReason(result.reason)) {
+      // ask 策略在中途熔断：当前步骤已终止，挂起等授权；授权后继续剩余流程
+      // （已终止的步骤不自动重跑，避免重复写盘；用户可按需重跑失败步骤）。
+      if (result.reason === 'budget_paused') {
+        const gateAfterPause = await this.#budgetGate(runId);
+        if (gateAfterPause.action === 'stop') {
+          const latest = this.store.get(runId);
+          const userCancelled = latest?.cancelled === true && latest?.reason !== 'budget_exceeded';
+          result = userCancelled
+            ? { ...result, reason: 'cancelled_by_user', error: '已取消' }
+            : { ...result, reason: 'budget_exceeded', error: '预算用尽，已停止' };
+        }
+      }
+    } else if (result.state === STATES.CANCELLED) {
+      return { ...step, ...result };
+    }
 
     return finishStep({
       runId,
@@ -2330,6 +2397,7 @@ export class Orchestrator {
       label,
       result,
       stderrText,
+      usageApplied: appliedUsage,
       store: this.store,
       board: this.board,
       budget: this.budgets.get(runId) || null,
@@ -2337,6 +2405,123 @@ export class Orchestrator {
       syncBudget: () => this.#syncBudget(runId),
       stopForBudget: (verdict) => this.#stopForBudget(runId, verdict),
     });
+  }
+
+  // 预算处置副作用集中在一处：新建决定时记录/退避，已有决定只同步快照。
+  #applyBudgetDecision(runId, verdict, created, { deferStop = false } = {}) {
+    if (!created) {
+      this.#syncBudget(runId);
+      return;
+    }
+    if (verdict.action === 'stop') {
+      if (deferStop) {
+        // 先让 runner 记下熔断原因并发出终止，再走运行级取消，避免竞态
+        // 把这次超限误记成「用户取消」。
+        queueMicrotask(() => this.#stopForBudget(runId, verdict));
+      } else {
+        this.#stopForBudget(runId, verdict);
+      }
+    } else if (verdict.action === 'degrade') {
+      this.budgetGates.degrade(runId, verdict);
+    } else if (verdict.action === 'pause') {
+      void this.budgetGates.pause(runId, verdict);
+    }
+  }
+
+  /** 步后/汇总后按最新用量判定一次预算；返回 verdict（无预算时 continue）。 */
+  #evaluateLiveBudget(runId) {
+    const runBudget = this.budgets.get(runId);
+    if (!runBudget) return { action: 'continue' };
+    const beforeDecision = runBudget.decision;
+    const verdict = runBudget.evaluate();
+    if (verdict.action === 'continue') {
+      this.#syncBudget(runId);
+      return verdict;
+    }
+    this.#applyBudgetDecision(runId, verdict, runBudget.decision !== beforeDecision);
+    return verdict;
+  }
+
+  /**
+   * P1-3 阶段 A1：流式 usage 入账守卫。
+   *
+   * 只接受实测/估算数值，按本次步骤累计快照计算增量；返回 undefined 表示继续，
+   * 返回 `{ stop: true, action, reason, error }` 表示让 runner 立即终止当前步骤。
+   */
+  #createLiveUsageGuard(runId, appliedUsage, onSync) {
+    let lastLiveSync = 0;
+    // eslint-disable-next-line complexity -- 增量合并 + 三种策略处置集中在一处，避免竞态。
+    return (info) => {
+      const runBudget = this.budgets.get(runId);
+      if (!runBudget || !info || typeof info !== 'object') return undefined;
+      const tokenN =
+        info.tokens === null || info.tokens === undefined || info.tokens === '' ? NaN : Number(info.tokens);
+      const costN =
+        info.costUsd === null || info.costUsd === undefined || info.costUsd === ''
+          ? NaN
+          : Number(info.costUsd);
+      const delta = { tokens: null, costUsd: null };
+      if (Number.isFinite(tokenN) && tokenN >= 0) {
+        const rounded = Math.round(tokenN);
+        if (rounded > appliedUsage.tokens) {
+          delta.tokens = rounded - appliedUsage.tokens;
+          appliedUsage.tokens = rounded;
+        }
+      }
+      if (Number.isFinite(costN) && costN >= 0) {
+        const fixed = Number(costN.toFixed(6));
+        if (fixed > appliedUsage.costUsd) {
+          delta.costUsd = Number((fixed - appliedUsage.costUsd).toFixed(6));
+          appliedUsage.costUsd = fixed;
+        }
+      }
+      if (delta.tokens === null && delta.costUsd === null) return undefined;
+      const tokenSource = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
+      const costSource = ['measured', 'estimated'].includes(info.costSource) ? info.costSource : tokenSource;
+      runBudget.addUsage({
+        tokens: delta.tokens,
+        costUsd: delta.costUsd,
+        source: tokenSource,
+        costSource,
+        note: typeof info.note === 'string' ? info.note.slice(0, 160) : '',
+        costNote: typeof info.costNote === 'string' ? info.costNote.slice(0, 160) : '',
+      });
+      const beforeDecision = runBudget.decision;
+      const verdict = runBudget.evaluate();
+      if (verdict.action === 'continue') {
+        const nowMs = Date.now();
+        if (nowMs - lastLiveSync >= 1000) {
+          lastLiveSync = nowMs;
+          onSync();
+        }
+        return undefined;
+      }
+      const created = runBudget.decision !== beforeDecision;
+      this.#applyBudgetDecision(runId, verdict, created, { deferStop: true });
+      // 项名去掉空格，避免被通用凭据过滤器当成 `Token <值>` 误抹掉后半句。
+      const breachLabel = verdict.breach
+        ? `${String(verdict.breach.label || '').replace(/\s+/g, '')} ${verdict.breach.text}`
+        : '预算';
+      if (verdict.action === 'degrade') {
+        // 降级语义是「不再开新任务、用已有产出收尾」，不打断眼前这一步，
+        // 也不因为别的步骤触发降级而误杀正在并行产出的同行步骤。
+        return undefined;
+      }
+      if (verdict.action === 'pause') {
+        return {
+          stop: true,
+          action: 'pause',
+          reason: 'budget_paused',
+          error: `预算用尽（${breachLabel}），已暂停当前步骤等待授权`,
+        };
+      }
+      return {
+        stop: true,
+        action: 'stop',
+        reason: 'budget_exceeded',
+        error: `预算用尽（${breachLabel}），已终止当前步骤`,
+      };
+    };
   }
 
   /** 拿槽 → 执行 → 归还；控制器与槽位只在同一处配对（见 finally）。 */
@@ -2387,6 +2572,10 @@ export class Orchestrator {
       const subject = this.#effectiveHarness(harness, run);
       let stderrText = '';
       let rawStderrSeen = false;
+      // 流式用量入账：按本次步骤累计快照计算增量，避免同一份用量被多次累加；
+      // 结束时 finishStep 只补未入账的剩余增量。
+      const appliedUsage = { tokens: 0, costUsd: 0 };
+      const liveUsageGuard = this.#createLiveUsageGuard(runId, appliedUsage, () => this.#syncBudget(runId));
       // 放在**紧挨 spawn 之前**：排队/等槽位可能几分钟，在函数开头复核
       // 挡不住这段窗口。复核与 bwrap 挂载之间仍有毫秒级窗口（Node 没有
       // openat），但攻击者必须恰好卡在那个瞬间。
@@ -2443,6 +2632,8 @@ export class Orchestrator {
         // 工具调用摘要（A-410 合流）：只对能给出结构化流的 Harness 有值，
         // 其余由子进程粒度的 agent.spawn / agent.stop 兜底。
         onTool: (info) => this.store.recordToolCall(runId, step.id, info),
+        // P1-3 阶段 A1：流式 usage 上报实时判预算，超限时让 runner 立刻终止步骤。
+        onUsage: liveUsageGuard,
       });
       // runner 可能把取消作为结果返回（不是抛异常）。这条路径以前直接
       // return，Store 里的 step 会永远停在 RUNNING；这里必须先结算再返回。
@@ -2458,7 +2649,7 @@ export class Orchestrator {
       if (stored && !stored.thinking && result.thinking) {
         this.store.appendOutput(runId, step.id, result.thinking, 'think');
       }
-      return { result, stderrText };
+      return { result, stderrText, appliedUsage };
     } finally {
       releaseSlots();
       this.#controllersFor(runId).delete(controller);
@@ -2645,6 +2836,12 @@ export class Orchestrator {
    * 于是点名的人跑空时整次协作直接以「汇总失败」收尾，前面几轮全白跑。
    */
   async #runSynthesis(runId, synthesizer, results, task, harnesses = [], spokenIds = null, sources = []) {
+    // 汇总前统一过预算闸门：degrade 会由 skipSynthesis 在入口收口，stop/ask 则
+    // 在这里停止或挂起，不能因为汇总入口分散在四种模式里而漏掉。
+    if (this.budgets.get(runId)) {
+      const gate = await this.#budgetGate(runId);
+      if (gate.action === 'stop') return null;
+    }
     return runSynthesis({
       synthesizer,
       results,

@@ -79,6 +79,29 @@ test('闸门：ask 挂起等授权，grant 之后放行', async () => {
   assert.deepEqual(await pending, { action: 'continue' }, '授权后闸门应放行');
 });
 
+test('闸门：流式 pause 已提前挂起而运行已取消时，gate 不新建 waiter、立即返回 stop', async () => {
+  const { gate, budgets, runs } = harness({ policy: BUDGET_POLICIES.ASK, limits: { maxTokens: 100 } });
+  const budget = budgets.get('r1');
+  budget.addUsage({ tokens: 300, source: 'measured' });
+  const decision = budget.evaluate();
+  // 模拟流式守卫提前调用 pause 创建 waiter。
+  const early = gate.pause('r1', decision);
+  // 用户随后取消：cancel() 会落取消标记并 settle 清掉 waiter。
+  runs.set('r1', { ...runs.get('r1'), cancelled: true, reason: 'cancel_requested' });
+  gate.settle('r1', false);
+  await early;
+  let timer = null;
+  const guarded = await Promise.race([
+    gate.gate('r1'),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('gate 在新 waiter 上永久挂起')), 300);
+    }),
+  ]);
+  clearTimeout(timer);
+  assert.deepEqual(guarded, { action: 'stop' });
+  assert.equal(runs.get('r1').reason, 'cancel_requested', '取消原因不能被预算暂停覆盖');
+});
+
 test('闸门：ask 挂起时用户取消 → settle 后闸门返回 stop', async () => {
   const { gate, budgets } = harness({ policy: BUDGET_POLICIES.ASK, limits: { maxOutputChars: 1000 } });
   budgets.get('r1').noteStep({ outputChars: 5000, durationMs: 10, harnessId: 'a' });
@@ -100,6 +123,26 @@ test('闸门：deny 等同停止', () => {
   assert.equal(result.stopped, true);
   assert.equal(runs.get('r1').cancelled, true);
   assert.equal(aborted.length, 1);
+});
+
+test('闸门：ask 授权仍不足时继续暂停，不假装停止；补足后放行', async () => {
+  const { gate, runs, budgets } = harness({
+    policy: BUDGET_POLICIES.ASK,
+    limits: { maxTokens: 100 },
+  });
+  const budget = budgets.get('r1');
+  budget.addUsage({ tokens: 300, source: 'measured' });
+  const pending = gate.gate('r1');
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(runs.get('r1').cancelled, undefined);
+  // 只加 100：上限变成 200，但已用 300 仍超限，必须重新挂起等待。
+  gate.grant('r1', { maxTokens: 100 });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(runs.get('r1').cancelled, undefined, '授权不足不能把运行标成已取消');
+  assert.equal(budget.paused, true);
+  // 再补 200：上限 400 > 300，闸门放行。
+  gate.grant('r1', { maxTokens: 200 });
+  assert.deepEqual(await pending, { action: 'continue' });
 });
 
 test('闸门：运行已结束就不能再授权', () => {

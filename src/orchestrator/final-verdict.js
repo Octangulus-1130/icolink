@@ -48,11 +48,21 @@ export function finalVerdict({ run, graphOutcome = null }) {
     state = STATES.COMPLETED;
     outcome = OUTCOMES.OK;
   } else if (!states.length || states.every(isBad)) {
-    // 全员都没跑成时再分一层：全部是超时，任务本身就是「超时」；
-    // 只要混入别的失败原因，就只能笼统地说「失败」。
-    state =
-      states.length && states.every((item) => item === STATES.TIMED_OUT) ? STATES.TIMED_OUT : STATES.FAILED;
-    outcome = null;
+    // 降级预算下当前步骤可能以 CANCELLED/budget_degraded 落盘，但已经产出的
+    // 正文仍是可用成果：记为部分完成，而不是把降级误报成整次失败。
+    const degradedWork = considered.some(
+      (step) => step?.reason === 'budget_degraded' && String(step.output || '').trim(),
+    );
+    if (degradedWork) {
+      state = STATES.COMPLETED;
+      outcome = OUTCOMES.PARTIAL;
+    } else {
+      // 全员都没跑成时再分一层：全部是超时，任务本身就是「超时」；
+      // 只要混入别的失败原因，就只能笼统地说「失败」。
+      state =
+        states.length && states.every((item) => item === STATES.TIMED_OUT) ? STATES.TIMED_OUT : STATES.FAILED;
+      outcome = null;
+    }
   } else if (states.some(isBad)) {
     outcome = OUTCOMES.PARTIAL;
   }

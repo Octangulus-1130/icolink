@@ -37,6 +37,7 @@ import { encodeRunCursor } from './history-search.js';
 import { isTerminal } from './status.js';
 import { createMcpClientRoutes } from './routes/mcp-clients.js';
 import { createProjectRoutes } from './routes/projects.js';
+import { createBudgetRoutes } from './routes/budget.js';
 import { safeEqual, HOME_DATA_DIR } from './util.js';
 import { acquireWriteLease } from './data-lease.js';
 import { publicRun } from './store/public-shape.js';
@@ -92,6 +93,7 @@ export const STATIC_FILES = new Map([
   ['/app/settings-nav.js', ['app/settings-nav.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/export.js', ['app/controllers/export.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/composer.js', ['app/controllers/composer.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/budget.js', ['app/controllers/budget.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/run-actions.js', ['app/controllers/run-actions.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/decision.js', ['app/controllers/decision.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/doctor.js', ['app/controllers/doctor.js', 'text/javascript; charset=utf-8']],
@@ -671,6 +673,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const diagnosticsRoutes = createDiagnosticsRoutes({ core, appRuntime });
   const mcpClientRoutes = createMcpClientRoutes({ core });
   const projectRoutes = createProjectRoutes({ core, withExportLock });
+  const budgetRoutes = createBudgetRoutes({ core });
 
   function requireToken(req) {
     const header = String(req.headers.authorization || '');
@@ -703,6 +706,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     knowledgeRoutes,
     doctorRoutes,
     diagnosticsRoutes,
+    budgetRoutes,
     runRoutes,
     mcpClientRoutes,
     projectRoutes,

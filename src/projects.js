@@ -31,6 +31,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 
+import { normalizeLimits, normalizePolicy } from './budget.js';
 import { isInsideRoot, isTooBroadRoot } from './security.js';
 import { writeJsonDurable } from './storage/session-files.js';
 
@@ -106,6 +107,22 @@ export function canonicalRoots(values) {
 }
 
 /**
+ * 项目/工作区默认预算（P1-3 阶段 A1）。
+ *
+ * 与全局设置同一套 LIMIT_SPECS 归一化：没写/写错 = null（这一项不限制），
+ * 不是 0。旧项目没有 budget 字段时读成「策略 stop、全部不限制」，行为不变。
+ */
+export function sanitizeProjectBudget(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { policy: 'stop', limits: normalizeLimits({}) };
+  }
+  return {
+    policy: normalizePolicy(raw.policy, 'stop'),
+    limits: normalizeLimits(raw.limits || {}),
+  };
+}
+
+/**
  * 把落盘的一条项目记录收成可信形状。
  *
  * 与产物索引同一条原则：缺 id、id 形状不对的记录直接丢弃；其余字段做上限与
@@ -145,6 +162,7 @@ export function sanitizeProject(raw, { now = nowIso() } = {}) {
     allowedRoots,
     defaultHarnessIds: harnessIds,
     defaultMode: MODE_IDS.has(raw.defaultMode) ? raw.defaultMode : 'broadcast',
+    budget: sanitizeProjectBudget(raw.budget),
     note: text(raw.note, 400),
     createdAt,
     updatedAt: asDate(raw.updatedAt, createdAt),
@@ -240,6 +258,7 @@ export class ProjectStore {
       allowedRoots: [],
       defaultHarnessIds: [],
       defaultMode: 'broadcast',
+      budget: sanitizeProjectBudget(null),
       note: '',
       createdAt: now,
       updatedAt: now,
@@ -301,6 +320,13 @@ export class ProjectStore {
 
     const rootsCheck = this.#sanitizeRoots(input.allowedRoots, global, cwdCheck.cwd);
     if (!rootsCheck.ok) return rootsCheck;
+    let budget = sanitizeProjectBudget(null);
+    if (input.budget !== undefined) {
+      if (!input.budget || typeof input.budget !== 'object' || Array.isArray(input.budget)) {
+        return { ok: false, error: '项目预算必须是对象', code: 'project_budget_invalid' };
+      }
+      budget = sanitizeProjectBudget(input.budget);
+    }
 
     const harnessIds = Array.isArray(input.defaultHarnessIds)
       ? [
@@ -320,6 +346,7 @@ export class ProjectStore {
       allowedRoots: rootsCheck.roots.length ? rootsCheck.roots : [cwdCheck.cwd],
       defaultHarnessIds: harnessIds,
       defaultMode: MODE_IDS.has(input.defaultMode) ? input.defaultMode : 'broadcast',
+      budget,
       note: text(input.note, 400),
       createdAt: now,
       updatedAt: now,
@@ -372,6 +399,12 @@ export class ProjectStore {
     }
     if (patch.defaultMode !== undefined) {
       next.defaultMode = MODE_IDS.has(patch.defaultMode) ? patch.defaultMode : 'broadcast';
+    }
+    if (patch.budget !== undefined) {
+      if (!patch.budget || typeof patch.budget !== 'object' || Array.isArray(patch.budget)) {
+        return { ok: false, error: '项目预算必须是对象', code: 'project_budget_invalid' };
+      }
+      next.budget = sanitizeProjectBudget(patch.budget);
     }
     if (patch.note !== undefined) next.note = text(patch.note, 400);
     next.updatedAt = nowIso();

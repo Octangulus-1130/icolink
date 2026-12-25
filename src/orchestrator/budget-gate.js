@@ -49,7 +49,10 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
 
   function stop(runId, verdict) {
     const breach = verdict?.breach || null;
-    const why = breach ? `${breach.label} ${breach.text}` : verdict?.note || '预算用尽';
+    // 注释里的项名去掉空格：像 `Token 用量 250 / 100 token` 这样的句子会被
+    // 通用凭据过滤器误判成 `Token <值>` 而抹掉后半段，导致停止原因丢失。
+    const safeLabel = String(breach?.label || '').replace(/\s+/g, '');
+    const why = breach ? `${safeLabel} ${breach.text}` : verdict?.note || '预算用尽';
     const params = { breach: breachParams(breach) };
     if (!breach) {
       if (verdict?.note === '没有可降级的内容，按停止处理') params.whyCode = 'no_degrade';
@@ -73,6 +76,11 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
   }
 
   function pause(runId, verdict) {
+    // 运行已经取消/进入终态时绝不能再新建 waiter：流式熔断会提前 pause，
+    // 用户随后取消时 waiter 已被 settle 清掉；这里不收口的话，后面 gate()
+    // 再调用 pause 会挂在一个永远不会被唤醒的新 Promise 上。
+    const run = store.get(runId);
+    if (!run || run.cancelled || isTerminal(run.state)) return Promise.resolve(false);
     const budget = budgets.get(runId);
     const breach = verdict?.breach || null;
     if (budget) budget.paused = true;
@@ -80,7 +88,7 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
       ...notePatch(
         'budget_paused',
         { breach: breachParams(breach) },
-        `预算用尽（${breach ? `${breach.label} ${breach.text}` : '预算'}），等待授权继续`,
+        `预算用尽（${breach ? `${String(breach.label || '').replace(/\s+/g, '')} ${breach.text}` : '预算'}），等待授权继续`,
       ),
     });
     sync(runId);
@@ -103,7 +111,7 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
           breach: breachParams(verdict.breach),
           actions: Array.isArray(verdict.changes?.actions) ? verdict.changes.actions : [],
         },
-        `预算用尽（${verdict.breach.label}）：${verdict.changes.reason}`,
+        `预算用尽（${String(verdict.breach?.label || '').replace(/\s+/g, '')}）：${verdict.changes.reason}`,
       ),
     });
     sync(runId);
@@ -121,25 +129,48 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
   async function gate(runId) {
     const budget = budgets.get(runId);
     if (!budget) return { action: 'continue' };
+    const beforeDecision = budget.decision;
     let verdict = budget.evaluate();
     if (verdict.action === 'continue') return { action: 'continue' };
 
     if (verdict.action === 'degrade') {
-      degrade(runId, verdict);
+      // 流式守卫已经落过同一条降级决定时只同步快照，避免每个被拦下的
+      // 步骤都重复写一遍 budget_degraded 备注。
+      if (beforeDecision?.action === 'degrade') sync(runId);
+      else degrade(runId, verdict);
       return { action: 'degrade' };
     }
 
     if (verdict.action === 'pause') {
-      await pause(runId, verdict);
-      // 醒来后重新判：授权是把上限放宽，用户也可能直接点了停止。
-      verdict = budget.evaluate();
-      if (verdict.action === 'continue') return { action: 'continue' };
-      if (verdict.action === 'degrade') {
-        degrade(runId, verdict);
-        return { action: 'degrade' };
+      // 等待授权；grant 后重新判定。若非授权唤醒（取消/拒绝）：
+      // 取消/拒绝已经写过终态，这里只补齐未被提交的停止并同步快照。
+      for (;;) {
+        const granted = await pause(runId, verdict);
+        if (granted === false) {
+          const latest = store.get(runId);
+          if (latest && !latest.cancelled && !isTerminal(latest.state)) {
+            stop(runId, budget.decision || verdict);
+          } else {
+            sync(runId);
+          }
+          return { action: 'stop' };
+        }
+        verdict = budget.evaluate();
+        if (verdict.action === 'continue') {
+          sync(runId);
+          return { action: 'continue' };
+        }
+        if (verdict.action === 'degrade') {
+          degrade(runId, verdict);
+          return { action: 'degrade' };
+        }
+        if (verdict.action === 'stop') {
+          stop(runId, verdict);
+          return { action: 'stop' };
+        }
+        // 授权额度仍不足：保持 pause 再等一轮，不能假装已经停止。
+        sync(runId);
       }
-      // 仍是 pause 说明等到的不是「追加预算」而是取消（settle(false)）。
-      return { action: 'stop' };
     }
 
     stop(runId, verdict);
@@ -184,5 +215,5 @@ export function createBudgetGate({ budgets, store, controllersFor, abortRun }) {
     return { stopped: true, run: store.get(runId) };
   }
 
-  return { sync, gate, stop, pause, grant, deny, settle };
+  return { sync, gate, stop, pause, degrade, grant, deny, settle };
 }

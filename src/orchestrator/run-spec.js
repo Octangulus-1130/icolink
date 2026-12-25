@@ -24,7 +24,8 @@ import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd } from '../security.js';
 import { buildCrossProjectPrompt } from './prompts.js';
-import { BUDGET_POLICIES, RunBudget, normalizePolicy, resolveLimits } from '../budget.js';
+import { RunBudget } from '../budget.js';
+import { pickBudgetProject, resolveEffectiveBudget } from '../budget-preflight.js';
 
 /**
  * 参与者：名单去重截断、转译端点检查、安装状态、本次模型覆盖。
@@ -291,13 +292,28 @@ function resolveThread(input) {
 }
 
 /**
- * 预算（O-210）：设置里的默认，加上这次请求的覆盖。两处都没写就是
- * 「不设上限」——默认值不能凭空长出一条用户没设过的限制。
+ * 预算（O-210 + P1-3 阶段 A1）：
+ * 全局设置 → 项目/工作区默认预算 → 本次请求覆盖。
+ *
+ * 没有项目预算时与旧逻辑完全一致（设置 + 请求）；项目默认只在它确实设了
+ * 上限时参与，空预算不能把全局策略或上限悄悄改掉。
  */
-function resolveBudget(input, config, harnesses) {
+function resolveBudget(input, config, harnesses, { project = null, cwd = '', projects = null } = {}) {
+  const budgetProject =
+    project ||
+    pickBudgetProject(projects, {
+      projectId: input.projectId || '',
+      cwd,
+    });
+  const effective = resolveEffectiveBudget({
+    settings: config.settings,
+    project: budgetProject,
+    request: input.budget && typeof input.budget === 'object' ? input.budget : null,
+  });
   const budget = new RunBudget({
-    limits: resolveLimits(config.settings, input.budget || {}),
-    policy: normalizePolicy(input.budget?.policy ?? config.settings?.budget?.policy, BUDGET_POLICIES.STOP),
+    limits: effective.limits,
+    policy: effective.policy,
+    projectId: budgetProject?.id || '',
   });
   // 参与者人数在建账时就已知，不等第一个任务开跑。上限写 3 而名单有 5 个人时，
   // 用户应该立刻看到「超了」，而不是跑到第三个人才停。
@@ -337,6 +353,10 @@ export function buildRunSpec(input, deps) {
     dependsOn,
     thread: resolveThread(input),
     askedTimeout: resolveTimeout(input),
-    budget: resolveBudget(input, config, harnesses),
+    budget: resolveBudget(input, config, harnesses, {
+      project: scope.project,
+      cwd: scope.cwd,
+      projects: deps.projects,
+    }),
   };
 }

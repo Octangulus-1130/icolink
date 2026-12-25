@@ -112,7 +112,10 @@ export async function runSynthesis({
 
   if (!last) return null;
   if (last.state === STATES.CANCELLED) {
-    updateRun({ note: '汇总已取消' });
+    // 预算中途熔断已经写下预算说明，不能再被「汇总已取消」覆盖。
+    if (!['budget_exceeded', 'budget_paused', 'budget_degraded'].includes(String(last.reason || ''))) {
+      updateRun({ note: '汇总已取消' });
+    }
   } else if (last.state !== STATES.COMPLETED) {
     const tried = failures > 1 ? `（试了 ${failures} 个 Harness）` : '';
     // 追加而不是覆盖：这条运行可能同时留下了「有任务没过复核」或「预算用尽」，

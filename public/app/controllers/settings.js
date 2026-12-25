@@ -738,14 +738,15 @@ function syncSettingsControls(ctx) {
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
     if (!input) return;
-    input.value =
-      Number.isFinite(Number(value)) && value != null ? String(Math.round(Number(value) / scale)) : '';
+    input.value = Number.isFinite(Number(value)) && value != null ? String(Number(value) / scale) : '';
   };
   fill(ui.setBudgetDuration, limits.maxDurationMs, 1000);
   fill(ui.setBudgetRounds, limits.maxRounds);
   fill(ui.setBudgetAgents, limits.maxAgents);
   fill(ui.setBudgetOutput, limits.maxOutputChars, 1000);
   fill(ui.setBudgetConcurrent, limits.maxConcurrent);
+  fill(ui.setBudgetTokens, limits.maxTokens);
+  fill(ui.setBudgetCost, limits.maxCostUsd);
   if (ui.setBudgetPolicy) {
     ui.setBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(settings.budget?.policy)
       ? settings.budget.policy
@@ -846,8 +847,7 @@ function openSettings(ctx) {
   // 预算：留空表示「不限」，不要填一个 0——0 会被读成「一开头就超」。
   const limits = settings.budget?.limits || {};
   const fill = (input, value, scale = 1) => {
-    input.value =
-      Number.isFinite(Number(value)) && value != null ? String(Math.round(Number(value) / scale)) : '';
+    input.value = Number.isFinite(Number(value)) && value != null ? String(Number(value) / scale) : '';
   };
   // 用秒而不是分钟：10–29 秒的上限按分钟取整会变成 0，保存时又被当作「不限」，
   // 一个用户设过的限制就这么静默消失了。
@@ -856,6 +856,8 @@ function openSettings(ctx) {
   fill(ui.setBudgetAgents, limits.maxAgents);
   fill(ui.setBudgetOutput, limits.maxOutputChars, 1000);
   fill(ui.setBudgetConcurrent, limits.maxConcurrent);
+  fill(ui.setBudgetTokens, limits.maxTokens);
+  fill(ui.setBudgetCost, limits.maxCostUsd);
   ui.setBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(settings.budget?.policy)
     ? settings.budget.policy
     : 'stop';
@@ -891,6 +893,15 @@ function optionalInt(raw, scale = 1) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return null;
   return Math.round(n * scale);
+}
+
+/** 小数上限（费用 USD）：空输入 → null；保留 6 位小数，不做整数取整。 */
+function optionalNumber(raw) {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Number(n.toFixed(6));
 }
 
 // eslint-disable-next-line complexity -- 保存整份设置时逐项收集既有字段
@@ -941,9 +952,8 @@ async function saveSettings(ctx) {
       policy: ['stop', 'ask', 'degrade'].includes(ui.setBudgetPolicy.value)
         ? ui.setBudgetPolicy.value
         : 'stop',
-      // 先把没在界面上展示的项（maxTokens / maxCostUsd）原样带上，
-      // 再覆盖用户改过的五项。`updateSettings` 是整对象替换，只发五项会把
-      // 通过 API 或配置文件设过的 token/费用上限一起清成「不限」。
+      // 预算（O-210 / P1-3 阶段 A1）。空输入 = 不设这一项，不能写成 0。
+      // 保留旧配置里可能存在的自定义项，再覆盖界面暴露的全部七项。
       limits: {
         ...(state.settings?.budget?.limits || {}),
         maxDurationMs: optionalInt(ui.setBudgetDuration.value, 1000),
@@ -951,6 +961,8 @@ async function saveSettings(ctx) {
         maxAgents: optionalInt(ui.setBudgetAgents.value),
         maxOutputChars: optionalInt(ui.setBudgetOutput.value, 1000),
         maxConcurrent: optionalInt(ui.setBudgetConcurrent.value),
+        maxTokens: optionalInt(ui.setBudgetTokens?.value),
+        maxCostUsd: optionalNumber(ui.setBudgetCost?.value),
       },
     },
   };

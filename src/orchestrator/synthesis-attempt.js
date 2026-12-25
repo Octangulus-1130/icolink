@@ -23,6 +23,7 @@ import { persistStepRaw } from '../raw-store.js';
  * @param {object} deps
  * @returns {(input:{author:object, usable:Array, task:string, attempt:number, sources?:Array, citationRetry?:boolean})=>Promise<object|null>}
  */
+// eslint-disable-next-line max-lines-per-function -- 汇总尝试装配闭包依赖较多，集中一处便于核对接线。
 export function createSynthesisAttempt(deps) {
   const {
     store,
@@ -42,12 +43,18 @@ export function createSynthesisAttempt(deps) {
     cwdGuard,
     spillPath = () => '',
     recordUsage = () => {},
+    // P1-3 阶段 A1：汇总也是真实 CLI 调用，同样接入预算账本/流式守卫/超时夹紧。
+    budgetOf = () => null,
+    createUsageGuard = () => ({ applied: { tokens: 0, costUsd: 0 }, guard: null }),
+    budgetGate = null,
+    evaluateBudget = null,
   } = deps;
   const settingsNow = () => {
     const value = typeof settings === 'function' ? settings() : settings;
     return value && typeof value === 'object' ? value : {};
   };
 
+  // eslint-disable-next-line max-lines-per-function -- 单次汇总尝试的完整生命周期集中在一处。
   const attempt = async ({
     runId,
     author,
@@ -102,6 +109,24 @@ export function createSynthesisAttempt(deps) {
         board?.markStatus(runId, synthesis.id, 'cancelled');
         return { state: STATES.CANCELLED, reason: 'cancelled_by_user', error: '已取消' };
       }
+      // 汇总前过预算闸门（错误/重试也会重新过）：stop 会提交取消，degrade
+      // 不再执行汇总，ask 在这里挂起等授权；不能因为换了人重试绕过闸门。
+      if (typeof budgetGate === 'function') {
+        const gate = await budgetGate(runId);
+        if (gate.action !== 'continue') {
+          const degraded = gate.action === 'degrade';
+          const reason = degraded ? 'budget_degraded' : 'budget_exceeded';
+          const error = degraded ? '预算降级，未执行汇总' : '预算用尽，未执行汇总';
+          store.updateSynthesis(runId, {
+            state: STATES.CANCELLED,
+            reason,
+            error,
+            endedAt: nowIso(),
+          });
+          board?.markStatus(runId, synthesis.id, 'cancelled');
+          return { state: STATES.CANCELLED, reason, error, degraded };
+        }
+      }
       // 之前为了换人把 run 标成了 RETRYING；新一趟真的开跑了要回到 RUNNING，
       // 否则运行会一直显示「正在重试」直到结束。
       if (run.state === STATES.RETRYING) {
@@ -118,13 +143,19 @@ export function createSynthesisAttempt(deps) {
         (citationRetry
           ? '\n\n## 引用要求（重要）\n本次带了输入材料。请在每条关键结论后用 [M1:行号] 或 [M1:起-止] 标注来源；无法定位的不要编，宁可写 [M1]。'
           : '');
-      const result = await execute({
+      const budget = budgetOf(runId);
+      const timeoutBase = stepTimeoutMs(run, author, settingsNow()?.defaultTimeoutMs);
+      const usageCtx =
+        typeof createUsageGuard === 'function'
+          ? createUsageGuard(runId)
+          : { applied: { tokens: 0, costUsd: 0 }, guard: null };
+      let result = await execute({
         harness: effectiveHarness(author, run),
         prompt: fitPromptForArgv(rawPrompt),
         cwd: run.cwd,
         // 汇总也是一次真实 spawn，必须与 worker 一样在启动前复核工作目录。
         cwdGuard: () => cwdGuard(runId),
-        timeoutMs: stepTimeoutMs(run, author, settingsNow()?.defaultTimeoutMs),
+        timeoutMs: budget ? budget.stepTimeoutMs(timeoutBase) : timeoutBase,
         signal: controller.signal,
         secrets: secretsFor(author),
         extraEnv: envFor(author),
@@ -144,17 +175,60 @@ export function createSynthesisAttempt(deps) {
           if (stream !== 'think') board?.append(runId, synthesis.id, text, stream);
         },
         onTool: (info) => store.recordToolCall(runId, synthesis.id, info),
+        onUsage: usageCtx.guard || undefined,
       });
-      recordUsage(runId, result.usage);
+      if (
+        result.state === STATES.CANCELLED &&
+        result.reason === 'budget_paused' &&
+        typeof budgetGate === 'function'
+      ) {
+        const gateAfterPause = await budgetGate(runId);
+        if (gateAfterPause.action === 'stop') {
+          const latest = store.get(runId);
+          const userCancelled = latest?.cancelled === true && latest?.reason !== 'budget_exceeded';
+          result = userCancelled
+            ? { ...result, reason: 'cancelled_by_user', error: '已取消' }
+            : { ...result, reason: 'budget_exceeded', error: '预算用尽，已停止' };
+        }
+      }
+      // 流式守卫已经按增量入过账；这里只补剩余增量，避免重复累加。
+      if (result.usage && typeof result.usage === 'object') {
+        const raw = result.usage;
+        let tokens = raw.tokens;
+        let costUsd = raw.costUsd;
+        if (usageCtx.guard) {
+          const tokenN = tokens === null || tokens === undefined ? NaN : Number(tokens);
+          tokens =
+            Number.isFinite(tokenN) && tokenN >= 0
+              ? Math.max(0, Math.round(tokenN) - (Number(usageCtx.applied?.tokens) || 0))
+              : null;
+          const costN = costUsd === null || costUsd === undefined ? NaN : Number(costUsd);
+          costUsd =
+            Number.isFinite(costN) && costN >= 0
+              ? Math.max(0, Number((costN - (Number(usageCtx.applied?.costUsd) || 0)).toFixed(6)))
+              : null;
+          if (!tokens) tokens = null;
+          if (!costUsd) costUsd = null;
+        }
+        if (!usageCtx.guard || tokens !== null || costUsd !== null) {
+          recordUsage(runId, { ...raw, tokens, costUsd });
+        }
+      }
+      if (typeof evaluateBudget === 'function') evaluateBudget(runId);
       // 取消/终态代次守卫：execute 或引用校验期间运行被取消/进入终态时，
       // 迟到的 COMPLETED 结果不能覆盖取消备注，也不能把 synthesis 记成完成。
       // 真正取消与其它终态（超时/失败等）必须区分，不能一律记成用户取消。
       const stopStopped = () => {
         const latest = store.get(runId);
         const userCancelled = !latest || latest.cancelled === true || latest.state === STATES.CANCELLED;
+        const budgetStopped = latest?.budget?.decision?.action === 'stop';
         const state = userCancelled ? STATES.CANCELLED : latest.state;
-        const reason = userCancelled ? 'cancelled_by_user' : latest.reason || 'run_terminal';
-        const error = userCancelled ? '已取消' : latest.note || '运行已结束';
+        const reason = budgetStopped
+          ? 'budget_exceeded'
+          : userCancelled
+            ? 'cancelled_by_user'
+            : latest.reason || 'run_terminal';
+        const error = userCancelled ? latest.note || '已取消' : latest.note || '运行已结束';
         board?.markStatus(runId, synthesis.id, boardStatusOf(state, reason));
         store.updateSynthesis(runId, { state, reason, error, endedAt: nowIso() });
         return { state, reason, error };

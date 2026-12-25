@@ -8,6 +8,7 @@
 import { t } from '../../i18n.js';
 import { askConfirm } from '../../confirm.js';
 import { formatBytes } from '../format.js';
+import { renderUsageInto } from './budget.js';
 import { createActionRunner } from '../action-runner.js';
 import { pickDirectory } from '../dom.js';
 
@@ -528,6 +529,73 @@ function markProjectInvalid(ctx, invalid) {
   }
 }
 
+function projectBudgetNumber(raw, scale = 1, integer = true) {
+  const value = String(raw ?? '').trim();
+  if (!value) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const scaled = n * scale;
+  return integer ? Math.round(scaled) : Number(scaled.toFixed(6));
+}
+
+async function loadProjectBudgetUsage(ctx, projectId) {
+  const container = ctx.ui.projectUsage;
+  if (!container) return;
+  if (!projectId) {
+    container.hidden = true;
+    container.replaceChildren();
+    return;
+  }
+  const seq = (ctx.usageSeq = (ctx.usageSeq || 0) + 1);
+  try {
+    const data = await ctx.request(`/api/budget/usage?projectId=${encodeURIComponent(projectId)}`);
+    if (seq !== ctx.usageSeq || ctx.state.projectDraft !== projectId) return;
+    renderUsageInto(
+      container,
+      {
+        week: data.usage?.week,
+        month: data.usage?.month,
+        remaining: data.usage?.remaining,
+        budget: data.budget,
+      },
+      { compact: false },
+    );
+  } catch (error) {
+    if (seq !== ctx.usageSeq || error?.code === 'unauthorized') return;
+    container.hidden = true;
+    container.replaceChildren();
+  }
+}
+
+function fillProjectBudgetControls(ctx, project) {
+  const { ui } = ctx;
+  const budget = project?.budget || { policy: 'stop', limits: {} };
+  const budgetLimits = budget.limits || {};
+  const fillBudget = (input, value, scale = 1) => {
+    if (!input) return;
+    input.value = Number.isFinite(Number(value)) && value != null ? String(Number(value) / scale) : '';
+  };
+  fillBudget(ui.projectBudgetTokens, budgetLimits.maxTokens);
+  if (ui.projectBudgetCost) {
+    ui.projectBudgetCost.value =
+      Number.isFinite(Number(budgetLimits.maxCostUsd)) && budgetLimits.maxCostUsd != null
+        ? String(Number(budgetLimits.maxCostUsd))
+        : '';
+  }
+  fillBudget(ui.projectBudgetDuration, budgetLimits.maxDurationMs, 1000);
+  fillBudget(ui.projectBudgetRounds, budgetLimits.maxRounds);
+  if (ui.projectBudgetPolicy) {
+    ui.projectBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(budget.policy)
+      ? budget.policy
+      : 'stop';
+  }
+  if (project) void loadProjectBudgetUsage(ctx, project.id);
+  else if (ui.projectUsage) {
+    ui.projectUsage.hidden = true;
+    ui.projectUsage.replaceChildren();
+  }
+}
+
 function openProjectDialog(ctx, projectId = '') {
   const { ui, state, showSheet } = ctx;
   const project = projectId ? state.projects.find((item) => item.id === projectId) : null;
@@ -544,6 +612,7 @@ function openProjectDialog(ctx, projectId = '') {
   ui.projectCwd.value = project?.cwd || state.cwd || '';
   ui.projectRoots.value = (project?.allowedRoots || []).join('\n');
   ui.projectNote.value = project?.note || '';
+  fillProjectBudgetControls(ctx, project);
   ui.projectHint.textContent = '';
   markProjectInvalid(ctx, false);
 
@@ -572,6 +641,7 @@ function openProjectDialog(ctx, projectId = '') {
 
 async function saveProject(ctx) {
   const { request, ui, state, hideSheet, notify, errorText } = ctx;
+  const existing = state.projectDraft ? state.projects.find((item) => item.id === state.projectDraft) : null;
   const payload = {
     name: ui.projectName.value.trim(),
     cwd: ui.projectCwd.value.trim(),
@@ -582,6 +652,18 @@ async function saveProject(ctx) {
     defaultHarnessIds: [...ui.projectHarness.selectedOptions].map((option) => option.value),
     defaultMode: ui.projectMode.value,
     note: ui.projectNote.value.trim(),
+    budget: {
+      policy: ['stop', 'ask', 'degrade'].includes(ui.projectBudgetPolicy?.value)
+        ? ui.projectBudgetPolicy.value
+        : 'stop',
+      limits: {
+        ...(existing?.budget?.limits || {}),
+        maxTokens: projectBudgetNumber(ui.projectBudgetTokens?.value, 1, true),
+        maxCostUsd: projectBudgetNumber(ui.projectBudgetCost?.value, 1, false),
+        maxDurationMs: projectBudgetNumber(ui.projectBudgetDuration?.value, 1000, true),
+        maxRounds: projectBudgetNumber(ui.projectBudgetRounds?.value, 1, true),
+      },
+    },
   };
   ui.projectSave.disabled = true;
   try {
@@ -598,6 +680,7 @@ async function saveProject(ctx) {
     hideSheet(ui.projectDialog);
     state.projectDraft = project.id;
     renderProjects(ctx);
+    ctx.refreshComposer?.();
     notify(t('项目已保存'));
   } catch (error) {
     ui.projectHint.textContent = errorText(error);

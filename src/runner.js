@@ -7,6 +7,7 @@ import { expandHome, isWindowsShim } from './registry.js';
 import { dshProviderName, listProviders, providerKeyOf, readBoundedRegularFile } from './dsh-profile.js';
 import { withSearchPath } from './path-env.js';
 import { createDshReasoningParser, createStreamParser } from './parsers.js';
+import { createUsageScanner, plainUsageModeFor } from './usage-parser.js';
 import { createAnsiStripper } from './ansi-stripper.js';
 import { createOutputFilter } from './output-filter.js';
 import { mergeFilterStats } from './output-filter-report.js';
@@ -777,6 +778,9 @@ export function executeHarness({
   // P2-5：展示/上下文输出软上限（默认 2 MB）与溢出落盘路径（由编排层按数据目录推导）。
   maxOutputChars = MAX_OUTPUT_CHARS,
   spillPath = '',
+  // P1-3 阶段 A1：Harness 流式回报累计用量时交给编排层实时判定预算。
+  // 返回 { stop: true, action, reason, error } 时立刻终止当前步骤；不返回则继续。
+  onUsage = null,
 }) {
   const softLimitChars =
     Number.isFinite(Number(maxOutputChars)) && Number(maxOutputChars) >= 1_000
@@ -823,19 +827,45 @@ export function executeHarness({
     let knowledgeSource = '';
     // 本次调用各 Harness 回报的用量（token / 费用）。拿不到就是 null，
     // 不按字符数估一个数——统计与预算条把 null 当作「未知」。
-    const usage = { tokens: null, costUsd: null, source: 'unknown', note: '', costNote: '' };
+    const usage = {
+      tokens: null,
+      costUsd: null,
+      source: 'unknown',
+      costSource: 'unknown',
+      note: '',
+      costNote: '',
+    };
+    // 预算中途熔断的状态：一旦置位，说明已经请求终止当前步骤，不再重复触发。
+    let usageStop = null;
+    let lastUsageGuardKey = '';
+    let usageScanners = null;
+    // eslint-disable-next-line complexity -- 合并三条 usage 来源并触发一次预算判定，集中在一处避免重复上报。
     const mergeUsage = (info) => {
       if (!info || typeof info !== 'object') return;
-      const tokens = Number(info.tokens);
-      if (Number.isFinite(tokens) && tokens >= 0 && info.tokens !== null) {
+      const numericOrNaN = (value) => {
+        if (typeof value === 'number') return value;
+        if (typeof value === 'string' && value.trim() !== '') return Number(value);
+        return NaN;
+      };
+      const before = `${usage.tokens}|${usage.costUsd}|${usage.source}|${usage.costSource}|${usage.note}|${usage.costNote}`;
+      const tokens = numericOrNaN(info.tokens);
+      if (Number.isFinite(tokens) && tokens >= 0) {
         usage.tokens = Math.round(tokens);
-        usage.source = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
+        const source = ['measured', 'estimated'].includes(info.source) ? info.source : 'measured';
+        usage.source = source;
         if (typeof info.note === 'string' && info.note) usage.note = info.note.slice(0, 160);
       }
-      const cost = Number(info.costUsd);
-      if (Number.isFinite(cost) && cost >= 0 && info.costUsd !== null && info.costUsd !== undefined) {
+      const cost = numericOrNaN(info.costUsd);
+      if (Number.isFinite(cost) && cost >= 0) {
         usage.costUsd = Number(cost.toFixed(6));
-        if (usage.source === 'unknown') usage.source = 'measured';
+        // 费用与 Token 可以有不同的三态口径（例如 Aider：Token 实测、费用估算）。
+        const costSource = ['measured', 'estimated'].includes(info.costSource)
+          ? info.costSource
+          : ['measured', 'estimated'].includes(info.source)
+            ? info.source
+            : 'measured';
+        usage.costSource = costSource;
+        if (usage.source === 'unknown') usage.source = costSource;
         // 费用单独用费用口径的注记：真实回报 $0 与旧版仅 Token 的误报 $0
         // 靠 note 区分，不再共用一个 token 注记（P1-3a）。
         const costNote =
@@ -845,6 +875,33 @@ export function executeHarness({
               ? info.note
               : '';
         if (costNote) usage.costNote = costNote.slice(0, 160);
+      }
+      const after = `${usage.tokens}|${usage.costUsd}|${usage.source}|${usage.costSource}|${usage.note}|${usage.costNote}`;
+      if (after === before || after === lastUsageGuardKey) return;
+      if (typeof onUsage !== 'function' || settled || usageStop || signal?.aborted) return;
+      let directive = null;
+      try {
+        directive = onUsage({ ...usage });
+        lastUsageGuardKey = after;
+      } catch {
+        // 预算回调异常不能打断输出解析，也不能提前吃掉去重键：
+        // 下一次同一份快照上报时仍要再判一次。
+        lastUsageGuardKey = '';
+        directive = null;
+      }
+      if (directive && directive.stop && !settled && !usageStop) {
+        usageStop = {
+          action: directive.action || 'stop',
+          reason:
+            typeof directive.reason === 'string' && directive.reason
+              ? directive.reason.slice(0, 60)
+              : 'budget_exceeded',
+          error:
+            typeof directive.error === 'string' && directive.error
+              ? directive.error.slice(0, 300)
+              : '预算用尽，已终止当前步骤',
+        };
+        terminate(`预算用尽：${usageStop.error}`);
       }
     };
     // stderr 里带思考过程的 Harness（目前是 DSH）专用；没有就是 null。
@@ -958,8 +1015,8 @@ export function executeHarness({
      */
     const emitRaw = (text, streamName) => {
       if (!text) return;
-      // 已触硬上限：后续片段一律丢掉。
-      if (outputLimitKind) return;
+      // 已触硬上限或已判定预算熔断：后续片段一律丢掉。
+      if (outputLimitKind || usageStop) return;
       if (streamName === 'think') {
         if (thinking.length >= softLimitChars) return;
         const slice = text.slice(0, softLimitChars - thinking.length);
@@ -1062,6 +1119,7 @@ export function executeHarness({
     };
 
     /** 收尾单个流的解码器 / 脱敏器 / 解析器残余。 */
+    // eslint-disable-next-line complexity -- 在既有收尾分支上增加 usage 扫描器尾巴冲洗。
     const drainStream = (name) => {
       let tail = '';
       try {
@@ -1077,6 +1135,8 @@ export function executeHarness({
         if (ansiRest) safe += redactors[name].push(ansiRest) || '';
       }
       const rest = `${safe}${redactors[name].flush() || ''}`;
+      const drainUsageScanner = usageScanners?.[name];
+      if (drainUsageScanner && rest) drainUsageScanner.push(rest);
       if (name === 'err' && rest) {
         rawErrCapture.push(rest);
         stderrTail = `${stderrTail}${rest}`.slice(-600);
@@ -1114,6 +1174,7 @@ export function executeHarness({
       // stdout 与 stderr 分开收尾：stderr 的尾巴要交给 stderr 的解析器，
       // 不能被混进 stdout 的 JSON 行解析。
       for (const name of ['out', 'err']) drainStream(name);
+      for (const scanner of Object.values(usageScanners || {})) scanner?.flush();
       // 展示过滤器的滞留尾行也要在 close 的成败判定之前冲出来（否则最后
       // 一行没有换行符时会被误判成空输出）；按各自来源流发出。
       // 先把 stdout 的展示尾行与 knowledge 尾行冲完并判定「有没有正文」，
@@ -1229,7 +1290,8 @@ export function executeHarness({
         sandbox: sandboxInfo,
         // A-407：资源上限结论（内存 / 进程数 / CPU，或「没要求」）。
         limits: limitsInfo,
-        // Harness 回报的用量（DSH --json / WorkBuddy result）；没回报时字段为 null。
+        // Harness 回报的用量（DSH --json / WorkBuddy result / Codex & Aider 输出页脚）；
+        // 没回报时字段为 null，费用另有独立三态口径。
         usage: { ...usage },
       });
     };
@@ -1249,6 +1311,15 @@ export function executeHarness({
       });
       killTimer = setTimeout(() => {
         const detail = killFailure ? `；终止命令报告：${killFailure}` : '';
+        if (usageStop) {
+          finish(
+            STATES.CANCELLED,
+            null,
+            `${usageStop.error}（进程 ${graceMs / 1000} 秒内没有退出，可能仍有残留进程（pid ${child?.pid ?? '未知'}）${detail}）`,
+            usageStop.reason,
+          );
+          return;
+        }
         // 终止请求发出之后信号才变成 aborted（超时兜底期间用户又点了停止）：
         // 取消优先。和 close 分支同一口径——那里先看 signal.aborted，再看超时。
         // 不这么判的话，同一次「用户取消 + 杀不掉」会得到两种结论：进程恰好
@@ -1461,6 +1532,13 @@ export function executeHarness({
       onUsage: mergeUsage,
       onDegrade: handleParserDegrade,
     });
+    // 纯文本 Harness 的 usage 旁路扫描；只认各自 CLI 的页脚流（Codex 在 stderr
+    // transcript，Aider 在 stdout 页脚），避免把正文里的同名示例当成真实用量。
+    const usageMode = plainUsageModeFor(harness);
+    if (usageMode) {
+      const scanner = createUsageScanner(usageMode, { onUsage: mergeUsage });
+      usageScanners = usageMode === 'codex' ? { err: scanner } : { out: scanner };
+    }
     // DSH 把思考过程写在 stderr 上（见 registry 的 thinkingFormat 声明）。
     stderrParser = harness.thinkingFormat === 'dsh-stderr' ? createDshReasoningParser() : null;
 
@@ -1476,7 +1554,7 @@ export function executeHarness({
     const collect = (streamName) => (buffer) => {
       // 已经判定越界：继续把数据读掉（不读会顶住管道、让子进程退不出去），
       // 但不再脱敏、不再计费，也不再重置空闲计时器。
-      if (outputLimitKind) return;
+      if (outputLimitKind || usageStop) return;
       // 先按原始字节计费，再进脱敏器：被脱敏器内部缓冲吞掉的数据同样占
       // 内存，不能等脱敏完再算。
       if (!budget.add(streamName, buffer.length)) {
@@ -1489,6 +1567,11 @@ export function executeHarness({
       if (ansiStrippers) decoded = ansiStrippers[streamName].push(decoded);
       const safe = redactors[streamName].push(decoded);
       if (!safe) return;
+      const streamUsageScanner = usageScanners?.[streamName];
+      if (streamUsageScanner) {
+        streamUsageScanner.push(safe);
+        if (usageStop) return;
+      }
       if (streamName === 'err') {
         rawErrCapture.push(safe);
         stderrTail = `${stderrTail}${safe}`.slice(-600);
@@ -1522,12 +1605,21 @@ export function executeHarness({
       finish(STATES.FAILED, null, `进程错误：${error.message}`, 'process_error');
     });
 
+    // eslint-disable-next-line complexity -- 在既有 close 分支上优先结算预算中途熔断。
     child.on('close', (code, signalName) => {
       // error 已经收敛过：这里不能再走一遍清理，否则同一个进程会被收尾两次。
       if (settled) return;
       // 先把脱敏/解析缓冲里的残片放出来：不少 CLI 的最后一行没有换行符，
       // 不先冲掉，output 在这一刻还是空的，会被下面的判断误判成「没有输出」。
       flushRest();
+      // 预算中途熔断优先记成预算原因：预算 stop 也会 abort 控制器（signal.aborted
+      // 同时为真），若先按取消收尾会把一次预算熔断误记成用户取消。流式 ask
+      // 暂停期间的用户取消由编排层在 gate 返回后按运行记录（cancel_requested）
+      // 改回 cancelled_by_user。
+      if (usageStop) {
+        finish(STATES.CANCELLED, code, usageStop.error, usageStop.reason);
+        return;
+      }
       if (signal?.aborted) {
         finish(STATES.CANCELLED, code, '已取消', 'cancelled');
         return;

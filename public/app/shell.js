@@ -24,6 +24,7 @@ import { createHarnessesController } from './controllers/harnesses.js';
 import { createSettingsController } from './controllers/settings.js';
 import { createExportController } from './controllers/export.js';
 import { createComposerController } from './controllers/composer.js';
+import { createBudgetController } from './controllers/budget.js';
 import { createRunActionsController } from './controllers/run-actions.js';
 import { createGuideController } from './controllers/guide.js';
 import { createChannelsController } from './controllers/channels.js';
@@ -60,6 +61,7 @@ let projectsController = null,
   settingsController = null;
 let exportController = null,
   composerController = null,
+  budgetController = null,
   runActionsController = null;
 let guideController = null,
   channelsController = null,
@@ -357,6 +359,16 @@ function createSessionControllers() {
     ui,
     showSheet,
   });
+  budgetController = createBudgetController({
+    request: api,
+    state,
+    ui,
+    errorText: errText,
+    notify: toast,
+    onRunScopeUpdated: () => {
+      if (state.run) runViewController?.refreshBudget?.();
+    },
+  });
   composerController = createComposerController({
     http: { showBoot, setConn },
     state,
@@ -372,6 +384,7 @@ function createSessionControllers() {
     basename,
     renderEmpty,
     syncRunControls: sessionList.syncRunControls,
+    refreshPreflight: () => budgetController?.refresh(),
   });
   runActionsController = createRunActionsController({
     request: api,
@@ -544,6 +557,8 @@ function createViewControllers() {
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
     renderActiveRuns: sessionList.renderActiveRuns,
     syncThreadContext: (run) => threadContextController?.sync(run),
+    confirmBudgetDetail: () => budgetController?.confirmDetail?.() || '',
+    refreshRunScope: (run) => budgetController?.refreshRunScope?.(run),
   });
   threadContextController = createThreadContextController({
     request: api,
