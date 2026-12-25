@@ -21,6 +21,7 @@ jobs:
     name: 测试 (${{ matrix.os }} · node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    continue-on-error: ${{ matrix.experimental == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,10 +35,16 @@ jobs:
             node: 20
           - os: ubuntu-latest
             node: 22
-          # macOS 测试跑 Intel 池：macos-latest 已指向 arm64，容量紧张时作业
-          # 会排队 15 分钟被 GitHub 取消（“not acquired by Runner”），与代码无关。
+          # macOS 门禁作业放到 arm64 的 macos-26 池（容量比 macos-latest /
+          # macos-15 稳定，mac-arm64 构建也用它）；Intel 池 macos-15-intel
+          # 排队满 15 分钟会被 GitHub 取消（“not acquired by Runner”），因此
+          # 保留一个 x64 兼容性作业但标成 experimental（取消/失败只警告，
+          # 不让整个 CI 因排队问题变红；arm64 门禁仍然全量跑测试）。
+          - os: macos-26
+            node: 22
           - os: macos-15-intel
             node: 22
+            experimental: true
     steps:
       - uses: actions/checkout@v4
 
@@ -202,15 +209,27 @@ jobs:
         run: npm run deps:check
 
   mac-bundle:
-    name: macOS 应用包（iColink.app）
+    name: macOS 应用包（iColink.app · ${{ matrix.arch }}）
     # 只在真实 macOS runner 上验证 .app 结构与 Electron 原生启动：Info.plist、
     # icns、Helper 改名与签名封条都依赖 macOS 工具链（codesign / ditto / hdiutil），
     # Windows 本机只能运行 scripts/mac-bundle.mjs 的纯逻辑单测。
     # 这里只构建与核对产物，不发布、不碰签名证书，上传的 artifact 仅用于验收。
-    # macos-latest（arm64）容量紧张时作业会排队 15 分钟被取消；应用包构建用
-    # Intel 池的固定标签，两个池互相兜底，避免打包验证被单一池拖死。
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+    # runner 策略：arm64（macos-26）是门禁；Intel（macos-15-intel）保留为
+    # experimental 尽力而为（该池排队满 15 分钟会被 GitHub 取消，不能单押它）；
+    # 两边产物命名带各自 arch，并各自核对 lipo 架构与 SHA256SUMS。
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.experimental == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+            experimental: false
+          - runner: macos-15-intel
+            arch: x64
+            experimental: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -219,6 +238,17 @@ jobs:
           cache: npm
       - name: 干净安装（npm ci）
         run: npm ci
+      - name: 核对 runner 架构（${{ matrix.arch }}）
+        shell: bash
+        run: |
+          echo "uname -m: $(uname -m)"
+          echo "process.arch: $(node -p process.arch)"
+          test "$(node -p process.arch)" = "${{ matrix.arch }}"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            test "$(uname -m)" = "arm64"
+          else
+            test "$(uname -m)" = "x86_64"
+          fi
       - name: 下载 Electron 运行时（Electron 45 包没有 postinstall 脚本）
         shell: bash
         run: node node_modules/electron/install.js
@@ -232,16 +262,38 @@ jobs:
         run: node scripts/verify-mac-bundle.mjs dist/mac/iColink.app --root . --launch
         env:
           ICOLINK_HOME: ${{ runner.temp }}/icolink-home
+      - name: 核对产物命名、架构与摘要（SHA256SUMS）
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          zip="dist/icolink-${version}-mac-${{ matrix.arch }}.zip"
+          dmg="dist/icolink-${version}-mac-${{ matrix.arch }}.dmg"
+          test -f "$zip"
+          test -f "$dmg"
+          echo "zip=$zip ($(stat -f%z "$zip") bytes)"
+          echo "dmg=$dmg ($(stat -f%z "$dmg") bytes)"
+          lipo -archs dist/mac/iColink.app/Contents/MacOS/iColink
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            lipo -archs dist/mac/iColink.app/Contents/MacOS/iColink | grep -qw arm64
+          else
+            lipo -archs dist/mac/iColink.app/Contents/MacOS/iColink | grep -qw x86_64
+          fi
+          # 当前 mac 产物只有 ad-hoc 签名、SHA256SUMS 未签名；先核对哈希，
+          # 正式发布前仍需用发布者私钥签 SHA256SUMS.txt。
+          node scripts/verify-release.mjs --dir dist --version "$version" --mac ${{ matrix.arch }} --skip-signature
+        env:
+          ICOLINK_HOME: ${{ runner.temp }}/icolink-home
       - name: 保存 macOS 构建产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mac-bundle
+          name: mac-bundle-${{ matrix.arch }}
           # 只传 zip / dmg 与摘要：upload-artifact 打包裸 .app 目录会丢 POSIX
           # 执行位与框架符号链接，解压后不可直接运行。
           path: |
-            dist/icolink-*-mac-*.zip
-            dist/icolink-*-mac-*.dmg
+            dist/icolink-*-mac-${{ matrix.arch }}.zip
+            dist/icolink-*-mac-${{ matrix.arch }}.dmg
             dist/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: ignore

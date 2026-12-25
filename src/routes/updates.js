@@ -100,6 +100,9 @@ export function createUpdateRoutes({ appRuntime, getChecker = () => null }) {
         return true;
       } catch (error) {
         if (error instanceof HttpError) throw error;
+        if (error?.code === 'update_mac_manual') {
+          throw new HttpError(409, error.message, 'update_mac_manual');
+        }
         throw new HttpError(500, `更新失败：${error?.message || error}`, 'update_failed');
       } finally {
         if (releaseLock) updateApplying = false;

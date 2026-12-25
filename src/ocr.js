@@ -17,6 +17,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 
 import { findBinary } from './sandbox/probe.js';
+import { searchPath } from './path-env.js';
 
 export const OCR_LIMITS = Object.freeze({
   /** 超过这个体积不送 OCR：手机照片动辄 8 MB 以上，先让用户压一下。 */
@@ -105,11 +106,16 @@ export const OCR_STATUS = Object.freeze({
  */
 export function detectOcr({
   platform = process.platform,
-  pathValue = process.env.PATH || '',
+  pathValue = null,
   exists = null,
   languages = process.env.ICOLINK_OCR_LANGS || 'eng',
+  searchPathImpl = searchPath,
 } = {}) {
-  const options = exists ? { platform, pathValue, exists } : { platform, pathValue };
+  // GUI 启动（尤其 macOS Finder / Dock）只继承最小 PATH；Homebrew 的
+  // /opt/homebrew/bin 与用户级 npm/pip 目录不在里面。复用补全后的搜索路径，
+  // 避免「终端里 tesseract 能用、桌面应用里报未检测到」。
+  const pathDirs = pathValue === null || pathValue === undefined ? searchPathImpl({ platform }) : pathValue;
+  const options = exists ? { platform, pathValue: pathDirs, exists } : { platform, pathValue: pathDirs };
   const command = findBinary('tesseract', options);
   if (command) {
     return {

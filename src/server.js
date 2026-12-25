@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
@@ -384,6 +384,18 @@ export function buildLoginScript(spec, cwd, platform = process.platform) {
   return { kind: 'sh', text: `cd ${shellQuote(cwd)} && ${prefix ? `${prefix} ` : ''}${line}` };
 }
 
+export function buildMacLoginScript(spec, cwd) {
+  const base = buildLoginScript(spec, cwd, 'darwin').text;
+  return [
+    '#!/bin/sh',
+    base,
+    'echo',
+    "echo '完成登录后可以直接关闭这个窗口，回到 icolink 点「重新检测」。'",
+    'exec "${SHELL:-/bin/zsh}" -l',
+    '',
+  ].join('\n');
+}
+
 /**
  * 在真实终端里打开 CLI 的登录流程。
  *
@@ -414,18 +426,35 @@ async function openLoginTerminal(harness, cwd) {
     return;
   }
 
-  const script = buildLoginScript(spec, cwd).text;
-
-  // macOS：交给 Terminal.app，脚本里先切目录再跑，登录完窗口留着看结果。
+  // macOS：写一个 0700 的 .command 脚本，交给 /usr/bin/open -a Terminal 打开。
+  // 不再经 AppleScript 拼字符串（转义规则不同，且首次会弹「控制
+  // Terminal.app」的自动化授权；拒绝后静默失败）。终端执行完脚本后 `exec
+  // $SHELL -l` 保留窗口看结果。
   if (process.platform === 'darwin') {
-    await spawnDetached('osascript', [
-      '-e',
-      `tell application "Terminal" to do script ${JSON.stringify(script)}`,
-      '-e',
-      'tell application "Terminal" to activate',
-    ]);
+    const scriptPath = path.join(os.tmpdir(), `icolink-login-${randomBytes(6).toString('hex')}.command`);
+    await writeFile(scriptPath, buildMacLoginScript(spec, cwd), {
+      encoding: 'utf8',
+      mode: 0o700,
+      flag: 'wx',
+    });
+    // 登录脚本用完即删：Terminal 读取/执行脚本只需很短时间，延迟一段时间后清理，
+    // 避免扩展后的登录环境变量长期留在临时目录里（Windows 脚本保持旧行为）。
+    // 定时器在 spawn 之前就挂好：`/usr/bin/open` 启动失败时也要清掉这个 0700 文件。
+    const cleanupTimer = setTimeout(() => {
+      unlink(scriptPath).catch(() => {});
+    }, 5 * 60_000);
+    cleanupTimer.unref?.();
+    try {
+      await spawnDetached('/usr/bin/open', ['-a', 'Terminal', scriptPath]);
+    } catch (error) {
+      clearTimeout(cleanupTimer);
+      await unlink(scriptPath).catch(() => {});
+      throw error;
+    }
     return;
   }
+
+  const script = buildLoginScript(spec, cwd).text;
 
   // Linux：没有统一入口，按常见终端依次尝试。
   const candidates = [

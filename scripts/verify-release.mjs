@@ -5,6 +5,7 @@
  * - 只读 dist/，不联网、不上传、不创建 Release。
  *
  * 用法：node scripts/verify-release.mjs [--dir dist] [--version x.y.z] [--skip-signature]
+ *        node scripts/verify-release.mjs --dir dist --mac arm64 [--skip-signature]   # 校验 mac zip/dmg
  */
 
 import { createHash } from 'node:crypto';
@@ -40,6 +41,16 @@ export function verifyReleaseDir(dir, options = {}) {
   const folder = path.resolve(String(dir || ''));
   const errors = [];
   const warnings = [];
+  const macArch = typeof options.macArch === 'string' ? options.macArch.trim() : '';
+  if (options.macArch !== undefined && !/^(?:arm64|x64)$/.test(macArch)) {
+    return {
+      ok: false,
+      errors: [`macOS 架构不合法：${String(options.macArch).slice(0, 20)}（只支持 arm64 / x64）`],
+      warnings,
+      files: [],
+      version: '',
+    };
+  }
   const version =
     options.version ||
     (() => {
@@ -59,14 +70,19 @@ export function verifyReleaseDir(dir, options = {}) {
       version: '',
     };
   }
+  const macRequired = macArch
+    ? [`icolink-${version}-mac-${macArch}.zip`, `icolink-${version}-mac-${macArch}.dmg`]
+    : [];
   const required = Array.isArray(options.requiredFiles)
     ? options.requiredFiles
-    : [
-        `icolink-${version}-update.zip`,
-        `icolink-${version}-setup-x64.exe`,
-        'SHA256SUMS.txt',
-        'SHA256SUMS.txt.sig',
-      ];
+    : macArch
+      ? [...macRequired, 'SHA256SUMS.txt', 'SHA256SUMS.txt.sig']
+      : [
+          `icolink-${version}-update.zip`,
+          `icolink-${version}-setup-x64.exe`,
+          'SHA256SUMS.txt',
+          'SHA256SUMS.txt.sig',
+        ];
   for (const name of required) {
     if (typeof name !== 'string' || !/^[A-Za-z0-9._-]{1,200}$/.test(name) || name === '.' || name === '..') {
       return {
@@ -184,8 +200,10 @@ function main() {
   const dir = argValue(argv, 'dir', 'dist');
   const version = argValue(argv, 'version', '');
   const skipSignature = argv.includes('--skip-signature');
+  const macArch = argv.includes('--mac') ? argValue(argv, 'mac', '') : undefined;
   const result = verifyReleaseDir(dir, {
     ...(version ? { version } : {}),
+    ...(macArch !== undefined ? { macArch } : {}),
     requireSignature: !skipSignature,
   });
   for (const warning of result.warnings) console.warn(`警告：${warning}`);

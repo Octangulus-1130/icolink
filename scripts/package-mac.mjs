@@ -14,6 +14,7 @@
  *   npm run package:mac -- --no-dmg         只构建 .app + zip
  *   npm run package:mac -- --out <目录>     换输出目录（默认 dist）
  *   npm run package:mac -- --no-sign        跳过 ad-hoc 签名（仅调试用；Apple Silicon 可能拒绝启动）
+ *   npm run package:mac -- --identity <ID>  用指定 Developer ID 身份签名（默认读 ICOLINK_MAC_SIGN_IDENTITY，未设则 ad-hoc）
  *
  * 本脚本只做 ad-hoc 签名（codesign --sign -），用于本机自测与小范围试用；
  * 面向公众分发仍需主人的 Apple Developer ID 证书签名 + 公证（不在本轮范围）。
@@ -59,10 +60,16 @@ export function runTool(command, args, { cwd = ROOT, spawnImpl = spawnSync, stdi
 }
 
 /** codesign / ditto / hdiutil 的固定参数（单独导出便于单测）。 */
-export function signArgs(appPath) {
+export function signArgs(appPath, { identity = '-' } = {}) {
+  const id = typeof identity === 'string' && identity.trim() ? identity.trim() : '-';
   // ad-hoc：没有开发者证书时的本机签名，保证 Apple Silicon 能校验代码页；
-  // 不能替代 Developer ID + 公证。
-  return ['--force', '--deep', '--sign', '-', appPath];
+  // 不能替代 Developer ID + 公证。传入 Developer ID 时附带 hardened runtime
+  // 与时间戳（仅参数钩子；真实证书签名与公证仍需在 mac 真机上核对）。
+  if (id === '-') return ['--force', '--deep', '--sign', '-', appPath];
+  if (id.startsWith('-') || /[\u0000\r\n]/.test(id)) {
+    throw new Error('签名身份不合法：不能以 - 开头或包含控制字符');
+  }
+  return ['--force', '--deep', '--options', 'runtime', '--timestamp', '--sign', id, appPath];
 }
 
 export function zipArgs(appPath, zipPath) {
@@ -94,6 +101,7 @@ export function buildMacArtifacts({
   appOnly = false,
   noDmg = false,
   noSign = false,
+  identity = process.env.ICOLINK_MAC_SIGN_IDENTITY || '',
   spawnImpl = spawnSync,
   log = console.log,
 } = {}) {
@@ -113,10 +121,13 @@ export function buildMacArtifacts({
   const { appPath } = built;
 
   if (!noSign) {
-    log('  ad-hoc 签名（codesign --sign -）…');
-    runTool('/usr/bin/codesign', signArgs(appPath), { cwd: root, spawnImpl });
+    const useIdentity = typeof identity === 'string' && identity.trim() ? identity.trim() : '-';
+    log(
+      useIdentity === '-' ? '  ad-hoc 签名（codesign --sign -）…' : `  Developer ID 签名（${useIdentity}）…`,
+    );
+    runTool('/usr/bin/codesign', signArgs(appPath, { identity: useIdentity }), { cwd: root, spawnImpl });
     // 签名后立刻按 --deep --strict 复核封条；ad-hoc 签名完整才算可用，公开分发
-    // 仍需 Developer ID + --options runtime + 时间戳 + 公证。
+    // 仍需 Developer ID + 公证（notarize 需在真机手动执行，本脚本不自动提交公证）。
     runTool('/usr/bin/codesign', codesignVerifyArgs(appPath), { cwd: root, spawnImpl });
   } else {
     log('  跳过签名（--no-sign）：Apple Silicon 上可能无法启动');
@@ -165,6 +176,7 @@ function main() {
   }
   const argv = process.argv;
   const out = path.resolve(argValue('out', path.join(ROOT, 'dist')));
+  const identityArg = argValue('identity', '');
   try {
     const result = buildMacArtifacts({
       root: ROOT,
@@ -172,6 +184,7 @@ function main() {
       appOnly: argv.includes('--app-only'),
       noDmg: argv.includes('--no-dmg'),
       noSign: argv.includes('--no-sign'),
+      ...(identityArg ? { identity: identityArg } : {}),
     });
     const names = macArtifactNames(packageVersion(ROOT), process.arch);
     console.log('');
@@ -196,6 +209,8 @@ function main() {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (!process.argv.includes('--help')) main();
   else {
-    console.log('用法：node scripts/package-mac.mjs [--out <目录>] [--app-only] [--no-dmg] [--no-sign]');
+    console.log(
+      '用法：node scripts/package-mac.mjs [--out <目录>] [--app-only] [--no-dmg] [--no-sign] [--identity <ID>]',
+    );
   }
 }

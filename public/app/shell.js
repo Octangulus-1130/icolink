@@ -1022,6 +1022,11 @@ function applyDesktopChrome(desktop) {
   // 平台分流：macOS 用 Electron 的原生交通灯（titleBarStyle: hiddenInset），
   // 不显示 Windows 风格的自绘最小化/最大化/关闭按钮；Windows 保持不变。
   if (isMac) document.body.classList.add('is-mac');
+  // macOS 关于区补充：Gatekeeper 首次打开说明与「打包版需手动下载 mac 包更新」。
+  if (isMac) {
+    const macNote = document.getElementById('mac-about-note');
+    if (macNote) macNote.hidden = false;
+  }
   const controls = document.getElementById('win-controls');
   const minBtn = document.getElementById('win-min');
   const maxBtn = document.getElementById('win-max');

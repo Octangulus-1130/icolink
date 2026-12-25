@@ -108,6 +108,8 @@ jobs:
           file "$dmg"
           echo "--- SHA256SUMS.txt ---"
           cat dist/SHA256SUMS.txt
+          # mac 产物目前是 ad-hoc 签名、清单未签名：先核对 zip/dmg 哈希。
+          node scripts/verify-release.mjs --dir dist --version "$version" --mac arm64 --skip-signature
         env:
           ICOLINK_HOME: ${{ runner.temp }}/icolink-home
 

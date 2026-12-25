@@ -38,6 +38,9 @@ const MENU_LABELS = {
     toggleFullScreen: '切换全屏幕',
     close: '关闭窗口',
     front: '前置全部窗口',
+    zoomIn: '放大',
+    zoomOut: '缩小',
+    resetZoom: '实际大小',
     view: '视图',
     reload: '重新加载',
     devTools: '开发者工具',
@@ -65,6 +68,9 @@ const MENU_LABELS = {
     toggleFullScreen: 'Toggle Full Screen',
     close: 'Close Window',
     front: 'Bring All to Front',
+    zoomIn: 'Zoom In',
+    zoomOut: 'Zoom Out',
+    resetZoom: 'Actual Size',
     view: 'View',
     reload: 'Reload',
     devTools: 'Toggle Developer Tools',
@@ -115,6 +121,10 @@ export function macMenuTemplate({ isDev = false, showMainWindow = () => {}, loca
         { role: 'zoom', label: text.zoom },
         { role: 'togglefullscreen', label: text.toggleFullScreen },
         { type: 'separator' },
+        { role: 'zoomIn', label: text.zoomIn },
+        { role: 'zoomOut', label: text.zoomOut },
+        { role: 'resetZoom', label: text.resetZoom },
+        { type: 'separator' },
         { role: 'close', label: text.close },
         { role: 'front', label: text.front },
       ],
@@ -138,5 +148,27 @@ export function macMenuTemplate({ isDev = false, showMainWindow = () => {}, loca
  */
 export function applicationMenuTemplate(platform = process.platform, options = {}) {
   if (platform === 'darwin') return macMenuTemplate(options);
+  return null;
+}
+
+/**
+ * 右键菜单模板：只暴露 Electron 的系统 role（由系统本地化与执行），不接受
+ * 页面传入的任何自定义动作。输入框里给完整编辑菜单，纯文本选区只给复制，
+ * 没有选区与可编辑性时返回 null（不弹空气菜单）。
+ */
+export function contextMenuTemplate({ isEditable = false, selectionText = '' } = {}) {
+  if (isEditable) {
+    return [
+      { role: 'undo' },
+      { role: 'redo' },
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      { type: 'separator' },
+      { role: 'selectAll' },
+    ];
+  }
+  if (typeof selectionText === 'string' && selectionText.trim()) return [{ role: 'copy' }];
   return null;
 }

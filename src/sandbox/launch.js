@@ -12,6 +12,7 @@
  *    而不是让他以为整台机器都被关起来了。
  */
 
+import os from 'node:os';
 import path from 'node:path';
 
 /** 目前只会构造这两种。其余机制探测到了也不自动用（见 probe.js 的 buildable）。 */
@@ -102,7 +103,47 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
  * 共享目录正好在 cwd 里，「只读」就是一句空话。SBPL 是后匹配优先，所以
  * deny 必须排在 allow 之后。
  */
-function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [] }) {
+/**
+ * macOS 每用户临时目录的可写白名单。
+ *
+ * macOS 的 `TMPDIR` 是 `/var/folders/.../T/`，`/var` 实际是 `/private/var` 的
+ * 软链；sandbox-exec 按真实路径匹配，只放行 `/tmp` 时 Node / CLI 写临时文件、
+ * 建 Unix socket 或重定向到临时目录都会 EPERM，真实 Agent 在沙箱里直接跑不起来。
+ * `/dev/null` 同理：`(deny file-write*)` 会把写空设备也拦掉，很多 CLI 的标准
+ * 做法是把不需要的输出重定向到 `/dev/null`。
+ *
+ * 只接受绝对 POSIX 路径（跨平台单测 / 错误配置里的盘符路径直接丢弃），并同时
+ * 放行 `/var/...` 与 `/private/var/...` 两种写法；转义仍走 SBPL 字符串规则。
+ */
+function macTempWriteRoots(value) {
+  const raw = Array.isArray(value) ? value : value ? [value] : [];
+  const out = [];
+  const underTemp = (dir) =>
+    dir === '/tmp' ||
+    dir === '/private/tmp' ||
+    dir.startsWith('/var/folders/') ||
+    dir.startsWith('/private/var/folders/');
+  const add = (dir) => {
+    if (typeof dir !== 'string') return;
+    const trimmed = dir.trim();
+    if (!trimmed || !trimmed.startsWith('/') || /[\u0000\r\n]/.test(trimmed)) return;
+    // 归一化 .. 与重复斜杠，避免 TMPDIR 写成 /var/folders/../../Users/x 绕过前缀判断。
+    const clean = path.posix.normalize(trimmed).replace(/\/+$/, '');
+    if (!clean || !clean.startsWith('/') || /[\u0000\r\n]/.test(clean)) return;
+    // 只接受系统临时目录树的路径：TMPDIR 来自父进程环境，若被设成家目录或工作区
+    // 父目录，不能顺势把整片目录加进可写白名单。
+    if (!underTemp(clean)) return;
+    if (!out.includes(clean)) out.push(clean);
+    let alias = '';
+    if (clean.startsWith('/var/')) alias = `/private${clean}`;
+    else if (clean.startsWith('/private/var/')) alias = clean.slice('/private'.length);
+    if (alias && underTemp(alias) && !out.includes(alias)) out.push(alias);
+  };
+  for (const item of raw) add(item);
+  return out;
+}
+
+function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [], tempRoots = [] }) {
   // SBPL 是带引号的字符串字面量：`"` 会闭合字符串、`\` 是它自己的转义符。
   // cwd 来自工作区配置，含这两个字符在 POSIX 上完全合法——不转义就等于
   // 让一个目录名往 profile 里注入任意规则（比如再加一条 (allow file-write*)）。
@@ -116,6 +157,8 @@ function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [] }) {
     `(allow file-write* (subpath "${quoted}"))`,
     '(allow file-write* (subpath "/private/tmp"))',
     '(allow file-write* (subpath "/tmp"))',
+    ...tempRoots.map((root) => `(allow file-write* (subpath "${quote(root)}"))`),
+    '(allow file-write-data (literal "/dev/null"))',
     // 后匹配优先：把 cwd 内本应只读的子树收回来。
     ...denyWriteRoots.map((root) => `(deny file-write* (subpath "${quote(root)}"))`),
   ];
@@ -141,6 +184,8 @@ export function buildSandboxLaunch({
   // 额外的只读挂载：命令行工具自己的安装目录（nvm / setup-node / ~/.local/bin）。
   // 不传的话，非系统安装的 CLI 在沙箱里会「找不到可执行文件」，看起来像沙箱坏了。
   readOnlyRoots = [],
+  // macOS 临时目录：默认取 TMPDIR / os.tmpdir()；测试可注入。
+  tempDirs = process.env.TMPDIR || os.tmpdir(),
 } = {}) {
   if (!mechanism || typeof command !== 'string' || !command) return null;
   if (!cwd || typeof cwd !== 'string') return null;
@@ -166,6 +211,8 @@ export function buildSandboxLaunch({
     };
   }
   if (mechanism === 'sandbox-exec') {
+    const tempRoots = macTempWriteRoots(tempDirs);
+    const writableRoots = [...new Set([cwd, '/tmp', '/private/tmp', ...tempRoots])];
     return {
       command: mechanismPath,
       args: [
@@ -176,12 +223,13 @@ export function buildSandboxLaunch({
           // 只有 cwd 的后代需要单独收回；祖先/旁系本来就被「只允许写 cwd」
           // 挡住了，对祖先再加 deny 会反过来把 cwd 也变成只读。
           denyWriteRoots: extraRoots.filter((root) => isWithin(cwd, root)),
+          tempRoots,
         }),
         command,
         ...list,
       ],
       mechanism,
-      writableRoots: [cwd, '/tmp'],
+      writableRoots,
     };
   }
   return null;

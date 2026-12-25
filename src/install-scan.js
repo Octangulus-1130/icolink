@@ -78,6 +78,10 @@ const SKIP_DIR_NAMES = new Set([
   'workspace',
   'workspaces',
   'src',
+  // macOS：废纸篓、Homebrew 内部目录；.app / .framework 等在命中时单独按包处理。
+  '.trash',
+  'cellar',
+  'caskroom',
 ]);
 
 /** 跳过目录判断：精确表 + OneDrive 同步目录（如 `OneDrive - Personal`）。 */
@@ -500,11 +504,17 @@ function visitEntry(entry, context) {
   if (!directory && !file) return;
   const lower = name.toLowerCase();
   const full = path.join(dir, name);
-  const ids = hitIds(directory ? dirMap : fileMap, lower);
+  // 目录名线索会把 `.app` 后缀去掉（WorkBuddy.app → workbuddy）；条目名本身带
+  // `.app`，不按去后缀再查一次的话 macOS 应用包永远命不中目录线索。
+  const dirKey = directory && lower.endsWith('.app') ? lower.slice(0, -4) : lower;
+  const ids = hitIds(directory ? dirMap : fileMap, dirKey);
   if (ids) {
     hits.push({ kind: directory ? 'dir' : 'file', path: full, name, presetIds: ids });
   }
   if (!directory || depth >= maxDepth || skipScanDir(lower)) return;
+  // .app / .framework 等是应用包：包名本身已经是扫描线索，继续深入 Contents /
+  // Resources 会迅速吃满 1.8s / 5000 目录预算，还可能命中包内无关同名文件。
+  if (/\.(?:app|framework|xcodeproj|xcworkspace|bundle)$/i.test(lower)) return;
   if (queue.length < context.maxQueue) queue.push({ dir: full, depth: depth + 1 });
   else context.capped = true;
 }

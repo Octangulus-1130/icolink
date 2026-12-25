@@ -401,13 +401,31 @@ function renderWebhook(ctx, trigger) {
   copy.textContent = t('复制请求模板');
   copy.addEventListener('click', () => {
     const done = () => notify(t('请求模板已复制'));
+    const fallback = () => {
+      // 剪贴板 API 不可用或被权限策略拒绝时回退到 execCommand('copy')，
+      // 与主界面的 copyText 同一条兜底路径。
+      let ok = false;
+      let area = null;
+      try {
+        area = document.createElement('textarea');
+        area.value = template;
+        area.setAttribute('readonly', '');
+        area.className = 'visually-hidden';
+        document.body.append(area);
+        area.select();
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      } finally {
+        area?.remove();
+      }
+      if (ok) done();
+      else notify(t('复制失败，请手动选中下面的模板'), 'error');
+    };
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard
-        .writeText(template)
-        .then(done)
-        .catch(() => notify(t('复制失败，请手动选中下面的模板'), 'error'));
+      navigator.clipboard.writeText(template).then(done).catch(fallback);
     } else {
-      notify(t('复制失败，请手动选中下面的模板'), 'error');
+      fallback();
     }
   });
 

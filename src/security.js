@@ -103,7 +103,45 @@ function realpathLoose(value) {
   }
 }
 
-export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
+const MAC_BROAD_DIRS = [
+  '/System/Library',
+  '/System/Applications',
+  '/Library',
+  '/Applications',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/etc',
+  '/private/etc',
+  '/dev',
+  '/cores',
+  '/Network',
+  '/opt/homebrew',
+];
+// 只按精确路径拦截的目录：不按子树拦 `/System` / `/private/var`，避免把
+// `/private/var/folders` 下的用户/测试临时目录或意外路径一起误伤。
+const MAC_BROAD_EXACT = ['/System', '/private/var', '/var'];
+
+/**
+ * macOS 数据卷等价路径：Catalina 起 `/System/Volumes/Data/Applications` 与
+ * `/Applications` 指向同一处，只按字面比对就会被绕过。这里在比较前把
+ * `/System/Volumes/Data` 前缀归一到根（保留 Windows 盘符，便于跨平台单测）。
+ */
+function darwinBroadKey(value) {
+  let key = String(value || '')
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+  const matched = /^([a-z]:)?\/system\/volumes\/data(?=\/|$)/.exec(key);
+  if (matched) key = `${matched[1] || ''}${key.slice(matched[0].length) || '/'}`;
+  return key;
+}
+
+function stripMacDataVolume(value) {
+  return String(value || '').replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
+}
+
+export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR, platform = process.platform) {
   if (typeof value !== 'string' || !value.trim()) return true;
   const absolute = path.resolve(value.trim());
   // 存在就解析真实路径；不存在就解析父级再拼回去（见 realpathLoose 的注释）。
@@ -112,10 +150,27 @@ export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
   if (!root) return true;
   // 注意不要对 root 调 normalize()：它内部会 path.resolve，而 `C:` 在
   // Windows 上表示「当前盘的当前目录」，会把任意项目路径都解析成 root 自己。
-  const candidate = normalize(real);
+  const canonical = platform === 'darwin' ? stripMacDataVolume(real) : real;
+  const candidate = normalize(canonical);
   const plain = root.toLowerCase();
   const bare = root.replace(/[\\/]+$/, '').toLowerCase();
   if (candidate === plain || candidate === bare) return true;
+
+  // macOS 系统卷 / 应用目录与 Linux 系统目录一样过宽：Windows 已拦 Program Files /
+  // SystemRoot / ProgramData，macOS 之前只拦了 `/` 与主目录，`/Applications`、
+  // `/usr`、`/System` 都能被当成工作区根。不拦 `/private/var/folders`（系统给
+  // 用户/测试的临时目录就在那里）；比较用归一化键（大小写不敏感 + 数据卷前缀）。
+  if (platform === 'darwin') {
+    const candidateKey = darwinBroadKey(candidate);
+    if (/^([a-z]:)?\/$/.test(candidateKey)) return true;
+    for (const dir of MAC_BROAD_EXACT) {
+      if (darwinBroadKey(path.resolve(dir)) === candidateKey) return true;
+    }
+    for (const dir of MAC_BROAD_DIRS) {
+      const base = darwinBroadKey(path.resolve(dir));
+      if (candidateKey === base || candidateKey.startsWith(`${base}/`)) return true;
+    }
+  }
 
   let home = null;
   try {
@@ -123,6 +178,7 @@ export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
   } catch {
     home = os.homedir();
   }
+  if (platform === 'darwin') home = stripMacDataVolume(home);
   // home 本身，以及 home 的任何祖先（`C:\Users`、`C:\`）都算过宽：
   // 允许祖先目录等于顺带允许了 home。
   if (isInsideRoot(candidate, home)) return true;
@@ -138,7 +194,7 @@ export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR) {
     // 否则候选与数据目录会一半解析、一半字面，判据失效。
     resolvedData = realpathLoose(dataDir);
   }
-  const dataRoot = normalize(resolvedData);
+  const dataRoot = normalize(platform === 'darwin' ? stripMacDataVolume(resolvedData) : resolvedData);
   if (isInsideRoot(dataRoot, candidate) || isInsideRoot(candidate, dataRoot)) return true;
 
   for (const dir of SYSTEM_DIRS) {

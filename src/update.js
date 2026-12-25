@@ -19,11 +19,12 @@
 import { createHash, verify } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { APP_FILES, FINGERPRINT_FILE, appFingerprint } from './app-fingerprint.js';
 import { APP_REPO } from './appinfo.js';
+import { withSearchPath } from './path-env.js';
 import { installDirectory } from './transaction.js';
 import { UPDATE_PUBLIC_KEY } from './update-key.js';
 
@@ -319,12 +320,13 @@ function readZipEntries(buffer) {
 
 /* ── 安装 ─────────────────────────────────────────────── */
 
-function run(command, args, cwd, timeoutMs = 180_000) {
+function run(command, args, cwd, timeoutMs = 180_000, env = process.env) {
   return new Promise((resolve, reject) => {
     let child;
     try {
       child = spawn(command, args, {
         cwd,
+        env,
         windowsHide: true,
         // npm 在 Windows 上只有 .cmd；静态参数不需要经过 shell 拼接，但 .cmd 必须由
         // cmd.exe 启动，这是 Node 在 Windows 上的硬限制。
@@ -407,7 +409,8 @@ function stageFromZip(zip, expectedVersion) {
   if (!names.length) throw new Error('更新包里没有任何文件');
   const prefix = zipRootPrefix(names);
   const stage = path.join(tmpdir(), `icolink-update-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  mkdirSync(stage, { recursive: true });
+  // POSIX 上含代码的暂存目录只给当前用户（0600/0700 约定与数据目录一致）。
+  mkdirSync(stage, { recursive: true, mode: 0o700 });
 
   // 暂存目录从建出来的那一刻就要有人负责收尸：中途任何一步抛错
   // （越界路径、内容不完整、版本偏低）都不能把半个包留在 temp 里。
@@ -549,18 +552,22 @@ async function applyPackagedUpdate({ appDir, release, log }) {
   return { version, mode: 'packaged' };
 }
 
-async function applySourceUpdate({ appRoot }) {
+async function applySourceUpdate({ appRoot, platform = process.platform }) {
   if (!existsSync(path.join(appRoot, '.git'))) {
     throw new Error('当前是源码运行但找不到 git 仓库，无法自动更新');
   }
+  // Finder / Dock 启动的 GUI 进程 PATH 往往只有 /usr/bin:/bin:/usr/sbin:/sbin：
+  // Homebrew 的 npm、nvm 的 node/bin、/usr/local/bin 都不在里面。直接 spawn
+  // `npm install` 会 ENOENT，更新只成功了一半。用与探测/运行相同的补全路径。
+  const env = updateCommandEnv({ platform });
   const before = readFileSync(path.join(appRoot, 'package.json'), 'utf8');
-  await run('git', ['-C', appRoot, 'pull', '--ff-only'], appRoot, 120_000);
+  await run('git', ['-C', appRoot, 'pull', '--ff-only'], appRoot, 120_000, env);
   const after = readFileSync(path.join(appRoot, 'package.json'), 'utf8');
   const version = JSON.parse(after).version;
   if (before !== after) {
     // 依赖只在 package.json 变了时才装；这是个零运行时依赖的项目，通常不会走到这里。
-    const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    await run(npm, ['install', '--no-audit', '--no-fund'], appRoot, 300_000).catch((error) => {
+    const npm = platform === 'win32' ? 'npm.cmd' : 'npm';
+    await run(npm, ['install', '--no-audit', '--no-fund'], appRoot, 300_000, env).catch((error) => {
       throw new Error(`代码已更新，但依赖安装失败：${error.message}`);
     });
   }
@@ -568,15 +575,46 @@ async function applySourceUpdate({ appRoot }) {
 }
 
 /**
+ * 更新命令的环境副本：保留调用方原环境（git / npm 配置、代理、密钥），只把
+ * PATH 补全成常见安装目录 + 登录 shell PATH。抽成纯函数便于在非 macOS 上测。
+ */
+export function updateCommandEnv({ platform = process.platform, env = process.env, home = homedir() } = {}) {
+  return withSearchPath(env, { platform, env, home });
+}
+
+/**
+ * 应用目录是否位于某个 `.app` 包内部（macOS 打包形态：iColink.app/Contents/Resources/app）。
+ * 用路径分段而不是只看当前平台，便于跨平台单测。
+ */
+export function isMacAppBundlePath(appDir) {
+  if (typeof appDir !== 'string' || !appDir.trim()) return false;
+  const parts = appDir.split(/[\\/]+/).filter(Boolean);
+  const at = parts.findIndex((part) => /\.app$/i.test(part));
+  return at >= 0 && at < parts.length - 1;
+}
+
+/**
  * 执行更新。调用方必须先让用户确认；这里不再做二次询问。
  */
-export async function applyUpdate({ packaged, appRoot, appDir, release, log }) {
+export async function applyUpdate({ packaged, appRoot, appDir, release, log, platform = process.platform }) {
   if (!release || !release.version) throw new Error('缺少目标版本');
   if (packaged) {
     if (!appDir || !existsSync(path.join(appDir, 'package.json'))) {
       throw new Error('找不到安装目录，无法自动更新');
     }
+    // macOS 打包版：在运行中的 .app 里替换 Contents/Resources/app 会改掉
+    // CodeResources 封条；ad-hoc 签名下或许还能启动，但今后 Developer ID +
+    // 公证（hardened runtime）会直接拒绝启动，属于「更新完应用打不开」的坑。
+    // 这里 fail-closed，明确让用户下载签名的 mac zip/dmg 手动替换 iColink.app。
+    if (platform === 'darwin' && isMacAppBundlePath(appDir)) {
+      const error = new Error(
+        'macOS 打包版不能在应用内替换 iColink.app 里的文件（会破坏代码签名封条，也不兼容后续 Developer ID 签名与公证）。' +
+          '请从 GitHub Release 下载对应的 mac zip/dmg，核对 SHA256SUMS.txt 后重新安装 iColink.app。',
+      );
+      error.code = 'update_mac_manual';
+      throw error;
+    }
     return applyPackagedUpdate({ appDir, release, log });
   }
-  return applySourceUpdate({ appRoot });
+  return applySourceUpdate({ appRoot, platform });
 }

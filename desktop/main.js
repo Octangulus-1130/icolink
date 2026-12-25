@@ -16,7 +16,7 @@ import { cancelActiveRuns } from './quit.js';
 import { createAppTray } from './tray.js';
 import { assertShortcutName, parseShortcutArgs, writeShortcut } from './shortcut.js';
 import { browserWindowChrome, windowTitle } from './window-chrome.js';
-import { applicationMenuTemplate } from './menu.js';
+import { applicationMenuTemplate, contextMenuTemplate } from './menu.js';
 
 // electron 是注入式 CommonJS 模块：ESM 的 import 会解析到 npm 包里那个
 // 「返回可执行文件路径」的字符串，只有 require 才拿得到真正的 API。
@@ -315,6 +315,19 @@ function hardenContents(contents) {
     if (url !== contents.getURL()) event.preventDefault();
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
+  // 右键菜单：Electron 默认没有编辑右键菜单，macOS 用户常靠它复制/粘贴。
+  // 只挂系统 role，不接受页面自定义动作；没有可用项时完全不弹。
+  contents.on('context-menu', (_event, params) => {
+    const template = contextMenuTemplate(params || {});
+    if (!template) return;
+    try {
+      Menu.buildFromTemplate(template).popup({
+        window: BrowserWindow.fromWebContents(contents) || undefined,
+      });
+    } catch {
+      /* 菜单弹不出来不影响页面 */
+    }
+  });
 }
 
 function registerIpc() {

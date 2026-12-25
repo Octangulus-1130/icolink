@@ -458,6 +458,8 @@ const EN = {
     'Downloading and applying the update; icolink will restart when it finishes…',
   '已更新到 {version}，正在重启…': 'Updated to {version}; restarting…',
   '更新完成，正在重启 icolink。': 'Update complete. Restarting icolink.',
+  'macOS 版目前是 ad-hoc 签名（未公证）：从网络下载后首次打开可能被 Gatekeeper 拦截，需右击选「打开」，或核对摘要后运行 scripts/install-mac.sh --clear-quarantine。macOS 打包版不支持应用内自动更新，请从 Release 下载新的 mac zip/dmg 并替换 iColink.app。':
+    'The macOS build is ad-hoc signed (not notarized): the first launch after downloading may be blocked by Gatekeeper; right-click and choose Open, or verify the checksum and run scripts/install-mac.sh --clear-quarantine. In-place auto-update is not supported for the packaged macOS app; download the new mac zip/dmg from the release and replace iColink.app.',
 
   /* ── Harness 详情 ───────────────────────────────────── */
   当前状态: 'Status',
@@ -2938,7 +2940,9 @@ let locale = 'zh';
 
 export function setLocale(next) {
   locale = next === 'en' ? 'en' : 'zh';
-  document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+  }
 }
 
 export function getLocale() {
@@ -2953,11 +2957,26 @@ function fill(text, params) {
   );
 }
 
+function platformIsMac() {
+  if (typeof window !== 'undefined') {
+    const bridge = window && window.icolinkDesktop;
+    if (bridge && typeof bridge.platform === 'string') return bridge.platform === 'darwin';
+  }
+  if (typeof navigator !== 'undefined' && navigator) {
+    const platform = String(navigator.platform || '');
+    if (platform) return /mac/i.test(platform);
+    return /macintosh|mac os x/i.test(String(navigator.userAgent || ''));
+  }
+  return false;
+}
+
 export function t(text, params) {
   const source = String(text ?? '');
   const key = source.trim();
   const mapped = locale === 'en' ? EN[key] : undefined;
-  return fill(mapped === undefined ? source : mapped, params);
+  const out = fill(mapped === undefined ? source : mapped, params);
+  // 快捷键提示按平台显示：macOS 用 ⌘，Windows / Linux 改写成 Ctrl+。
+  return platformIsMac() ? out : out.replace(/⌘/g, 'Ctrl+');
 }
 
 const ATTRS = [

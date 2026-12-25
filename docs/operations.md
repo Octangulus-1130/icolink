@@ -31,11 +31,17 @@ macOS 走独立的打包链路，不改 Windows 产物：
 npm run package:mac        # 生成 dist/mac/iColink.app、mac zip 与 dmg（仅 macOS）
 npm run verify:mac         # 核对 .app 结构并做 --smoke-exit 启动冒烟（仅 macOS）
 bash scripts/install-mac.sh dist/mac/iColink.app   # 用 ditto 装进 /Applications
+node scripts/verify-release.mjs --dir dist --mac arm64 --skip-signature  # 核对 mac zip/dmg 摘要
 ```
 
 装好后可在「应用程序 / 启动台 / Spotlight」搜索 **iColink**。构建脚本做 ad-hoc
-签名，公开分发仍需 Developer ID 签名 + 公证。完整说明（应用包字段、安装、
-macOS 上的 Harness / Codex 发现与验证边界）见 `docs/macos.md`。
+签名（可选 `ICOLINK_MAC_SIGN_IDENTITY` 追加 Developer ID 参数钩子，未在真实证书上
+验证），公开分发仍需 Developer ID 签名 + 公证。macOS 打包版的应用内更新 fail-closed
+（会破坏 `.app` 代码签名封条），需从 Release 下载新的 mac zip/dmg 核对摘要后手动
+替换 `iColink.app`；首次打开被 Gatekeeper 拦截时右击「打开」或核对摘要后用
+`bash scripts/install-mac.sh ... --clear-quarantine`。完整说明（应用包字段、安装、
+`$TMPDIR`/`/dev/null` 沙箱白名单、`.command` 登录终端、macOS 上的 Harness / Codex
+发现、CI runner 矩阵与验证边界）见 `docs/macos.md`。
 
 ### 打包目录
 
@@ -171,6 +177,12 @@ node scripts/sign-update.mjs dist/SHA256SUMS.txt
 更新安装会按 ZIP 重建一份完整应用目录，再整体换名替换 `resources/app`：新版
 本删掉的文件不会残留，回滚使用同盘的旧目录，不跨盘复制。更新只替换应用代码，
 不动 Electron 运行时与用户数据。
+**macOS 打包版例外（fail-closed）**：`appDir` 位于 `*.app/Contents/Resources/app`
+时直接返回 `409 update_mac_manual`——在运行中的 `.app` 内替换代码会破坏代码签名
+封条，也不兼容后续 Developer ID / 公证（hardened runtime）。请从 Release 下载
+`icolink-<版本>-mac-<arch>.zip/.dmg`，核对 `SHA256SUMS.txt` 后重新安装
+`iColink.app`（应用内仍可检查更新并提示新版本，只是不自动应用）。源码模式更新
+（仓库含 `.git`）会用补全后的 PATH 运行 `git pull` 与必要的 `npm install`。
 
 **版本边界**：只有 beta.8 及以后的更新器会验签。beta.7 及更早版本不验签，且没有
 应用内自动检查更新；这些旧版本需要先**手动下载并安装一次** beta.8 或更高版本的
@@ -190,6 +202,7 @@ node scripts/sign-update.mjs dist/SHA256SUMS.txt
 ```bash
 npm run verify:release -- --dir dist                 # 校验 SHA256SUMS 与 .sig
 node scripts/verify-release.mjs --dir dist --skip-signature  # 未签名试用构建仅校验哈希
+node scripts/verify-release.mjs --dir dist --mac arm64 --skip-signature  # 校验 mac zip/dmg 摘要
 ```
 `.github/workflows/release-verify.yml` 是可手动触发的可复现 Windows 构建与校验
 工作流（`workflow_dispatch`）：构建 update.zip / 便携包 / 安装包并按可用 secrets

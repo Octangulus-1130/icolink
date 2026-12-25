@@ -170,6 +170,8 @@ const EN = {
   update_check_failed: 'The update check failed.',
   update_failed: 'The update could not be completed.',
   update_unsupported: 'Updates are not supported in this build.',
+  update_mac_manual:
+    'On macOS, in-place updates inside iColink.app are disabled because they would break the code signature. Download the mac zip/dmg from the release, verify SHA256SUMS.txt, and replace iColink.app manually.',
   already_latest: 'Already up to date.',
   unsafe_login_cmd: 'The login command is not allowed.',
   decision_invalid: 'The decision must be accepted, modified, or rejected.',

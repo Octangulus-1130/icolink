@@ -53,7 +53,7 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 会把 Electron 运行时和应用文件装到一起并重命名为 `icolink.exe`。整个目录可以拷到别的机器上用，目标机不需要装 Node。
 
-**macOS** 走独立的打包链路（Windows 产物不变）：在 macOS 上执行 `npm run package:mac` 生成规范的 `dist/mac/iColink.app`、mac zip 与 dmg（应用名 iColink、Bundle ID `com.icolink.app`、icns 图标、原生菜单与交通灯、Codex 桌面端 / Homebrew / 独立安装 / npm 的发现补全）；`bash scripts/install-mac.sh dist/mac/iColink.app` 用 `ditto` 装进 `/Applications`，之后可在「应用程序 / 启动台 / Spotlight」搜到。构建为 ad-hoc 签名（公开分发仍需 Developer ID + 公证），完整说明与验证边界见 [`docs/macos.md`](docs/macos.md)。
+**macOS** 走独立的打包链路（Windows 产物不变）：在 macOS 上执行 `npm run package:mac` 生成规范的 `dist/mac/iColink.app`、mac zip 与 dmg（应用名 iColink、Bundle ID `com.icolink.app`、icns 图标、原生菜单与交通灯、Codex 桌面端 / Homebrew / 独立安装 / npm 的发现补全）；`bash scripts/install-mac.sh dist/mac/iColink.app` 用 `ditto` 装进 `/Applications`，之后可在「应用程序 / 启动台 / Spotlight」搜到。构建为 ad-hoc 签名（公开分发仍需 Developer ID + 公证；`ICOLINK_MAC_SIGN_IDENTITY` 是未在真实证书上验证的签名参数钩子）；macOS 打包版**不支持应用内自动更新**（会破坏 `.app` 代码签名封条），需下载新的 mac zip/dmg 手动替换；首次从网络下载可能被 Gatekeeper 拦截（右击「打开」或核对摘要后 `--clear-quarantine`）。完整说明（含 `$TMPDIR`/`/dev/null` 沙箱白名单、`.command` 登录终端、CI macOS 矩阵与验证边界）见 [`docs/macos.md`](docs/macos.md)。
 
 **改完 `src/` 或 `public/` 之后必须重跑 `npm run build`。** 桌面快捷方式加载的是安装目录里的那份副本，源码改动不会自动过去。漏了这一步的表现不是报错，而是「新功能在界面上找不到」——已经踩过一次：源码改到 02:38，安装目录还停在 18:35，`完全权限开关` 在源码里躺了四个小时没被看见。
 
@@ -348,7 +348,10 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 
 `.github/workflows/ci.yml` 分五个作业：
 
-- **测试**：Windows 跑 Node 20 与 22，Linux / macOS 各跑 22。Windows 是主运行环境；
+- **测试**：Windows 跑 Node 20 与 22，Linux / macOS 各跑 22。macOS 测试门禁用
+  arm64 的 `macos-26` 池，`macos-15-intel` 保留为 `experimental`（Intel 池排队
+  满 15 分钟被取消时只告警）；`mac-bundle` 也是 arm64 门禁 + Intel experimental
+  的矩阵，各自核对 `lipo` 架构与 `verify-release --mac` 摘要。Windows 是主运行环境；
   另外两个平台的价值不在「再测一遍」，而在覆盖差异部分——符号链接与 Junction、
   路径大小写、进程树清理、ACL 都只有特定平台才有。需要提权的 5 条符号链接用例
   在 Windows runner 上会自己 skip，不会把流水线染红。同一个作业里先跑
@@ -707,7 +710,7 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 
 **可读到哪、可写到哪**
 
-- 可写：只有本次运行的 `cwd`（sandbox-exec 另外放行 `/tmp`）。
+- 可写：只有本次运行的 `cwd`（sandbox-exec 另外放行 `/tmp`、`/private/tmp`、`$TMPDIR` 及其 `/private/var` 别名与 `/dev/null`——真实 CLI 需要临时文件与空设备写入）。
 - 只读：系统目录、**命令行工具自己的安装目录**（nvm / setup-node / `~/.local/bin`
   这些不在 `/usr` 里，不挂进去沙箱连可执行文件都找不到），以及**工作区根与 `.git`**
   ——Agent 仍要读得到同仓其它目录，但不能写。
@@ -717,8 +720,9 @@ rename 覆盖」会换 inode——盯旧文件节点的监听在第一次保存�
 - `GET /api/state` 的 `sandbox` 字段给出 `available / mechanism / levels / note`，
   探测每次现算——装完 `bwrap` 不必重启服务。
 - 参数构造只覆盖确定正确的机制：bwrap 把工作目录可写挂载、系统目录只读、
-  `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录与 `/tmp` 的写、
-  按需 `deny network*`。两者都会明确告诉调用方「可写的到底是哪几个目录」。
+  `--die-with-parent` 保证不留孤儿；sandbox-exec 只放行工作目录、`/tmp` 系与
+  `$TMPDIR` / `/dev/null` 的写、按需 `deny network*`。两者都会明确告诉调用方
+  「可写的到底是哪几个目录」。
 - **验证方式（已实测，2026-12-09 / CI Run #74）**：ubuntu 作业装 `bubblewrap`、
   macOS 作业用自带 `sandbox-exec`，两边都把子进程真的放进沙箱跑
   `test/sandbox-boundary.test.js`，结果都是 **`ok` 而不是 skip**：
@@ -1348,7 +1352,21 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
   这是平台默许的行为，没有为少数配置引入卷能力探测。
 - **sandbox-exec 只限写不限读**：macOS 的 SBPL profile 是 `allow default` 加
   `deny file-write*`，读没有白名单——`run.sandbox.readScope` 会写
-  `unrestricted`，别把它当成「读隔离」。
+  `unrestricted`，别把它当成「读隔离」。可写白名单为 `cwd`、`/tmp` 系、
+  `$TMPDIR`（含 `/private/var` 别名）与 `/dev/null`。
+- **macOS 打包版应用内更新 fail-closed**：在运行中的 `.app` 内替换
+  `Contents/Resources/app` 会破坏 `CodeResources` 封条，与 Developer ID / 公证
+  （hardened runtime）不兼容，因此 `/api/update/apply` 在 macOS 打包版返回
+  `409 update_mac_manual`，请下载新的 mac zip/dmg 核对 `SHA256SUMS.txt` 后手动
+  替换 `iColink.app`。源码模式（有 `.git`）仍可 `git pull` + 补全 PATH 的
+  `npm install`。整个 `.app` 验签替换的升级器与 Developer ID 真实签名/公证仍待
+  真机与证书验证（`ICOLINK_MAC_SIGN_IDENTITY` 仅预置 codesign 参数钩子）。
+- **macOS 沙箱与扫描边界**：macOS 工作区过宽判定会拦截 `/System`、`/private/var`
+  （精确）及 `/System/Library`、`/Library`、`/Applications`、`/usr`、`/bin`、
+  `/sbin`、`/etc`、`/private/etc`、`/dev`、`/opt/homebrew` 等系统/应用目录子树，
+  并把 `/System/Volumes/Data` 前缀归一到根后比较；全机扫描命中 `.app` 包名后不再
+  深入包内并跳过 `.Trash` / `Cellar` / `Caskroom`。登录终端用 0700 `.command`
+  脚本 + `/usr/bin/open -a Terminal`（不再经 AppleScript 自动化授权，脚本延迟清理）。
 - **沙箱程序必须是「不可被同 uid 替换」的**：探测到的 bwrap / sandbox-exec 用绝对实路径启动（不让 `spawn` 再按 PATH 解析），并要求属主为 root、**每一级祖先目录**都不可被同组或其他用户改写。`~/.local/bin`、单用户 nix / conda、源码 `make install` 到 home 的 bwrap 会被判不可信：`required` 下直接拒绝启动，`prefer` 下说明原因按未隔离跑。这是「enforced 不能是谎话」的代价——想用 `required`，请装发行版提供的 bwrap。
 - **完全访问优先于 required**：勾了「完全访问」的运行会绕过沙箱（那本来就是「把文件权限交给模型」），记录里会写明 `mode:'off'` 与原因。想保证隔离，就不要对同一次运行开完全访问。
 - **审计不可写不阻断运行**：审计是旁路，目录不可写只让 `audit status` 显示 `writable:false` 与原因，任务照常完成。要「没有审计就不许跑」，得在外部用监控补，icolink 本身不做这个取舍。
