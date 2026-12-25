@@ -283,15 +283,28 @@ test('B01 killTree：POSIX 先收进程组，失败再退到单进程，两边�
 test('B01 kill 一直不生效：kill_timeout 兜底 resolve 并带上残留进程号', { timeout: 20_000 }, async () => {
   const controller = new AbortController();
   const script = 'console.log("PID=" + process.pid); setTimeout(() => {}, 60000);';
+  let seenPid = '';
+  let aborted = false;
+  // 等子进程确实把 PID 打出来后再取消（固定 150ms 在满负载下可能早于首次输出，
+  // 取消收尾会拿不到 pid 导致偶发失败）；5 秒兜底保证即使没看到输出也能收尾。
+  const fallback = setTimeout(() => controller.abort(), 5_000);
   const pending = runHarness(script, {
     signal: controller.signal,
     timeoutMs: 20_000,
     // 模拟 taskkill 根本没杀掉进程：close 永远不会来。
     killTreeImpl: () => {},
     killGraceMs: 200,
+    onChunk: (text) => {
+      seenPid += text;
+      if (!aborted && seenPid.includes('PID=')) {
+        aborted = true;
+        clearTimeout(fallback);
+        setTimeout(() => controller.abort(), 50);
+      }
+    },
   });
-  setTimeout(() => controller.abort(), 150);
   const result = await pending;
+  clearTimeout(fallback);
   const pid = Number((result.output.match(/PID=(\d+)/) || [])[1]);
 
   try {

@@ -529,6 +529,7 @@ test('S-103 超时：reason 是 timeout_idle，且不留孤立子进程', async 
 test('T02 超时兜底期间用户取消：终态按取消算，不留下超时', { timeout: 40_000 }, async () => {
   const controller = new AbortController();
   let captured = null;
+  let abortArmed = false;
   const pending = runLifecycle(
     'console.log("PID=" + process.pid); setTimeout(() => {}, 60000);',
     {},
@@ -539,13 +540,17 @@ test('T02 超时兜底期间用户取消：终态按取消算，不留下超时'
       timeoutMs: 1,
       killGraceMs: 2_000,
       // 杀不掉：close 永远不会来，收尾只能靠宽限计时器。
+      // 在超时终止真正发起之后再于宽限期内取消（不再用固定的 5.4 秒计时与
+      // 空闲计时器赛跑：满负载时 spawn 抖动一点就会让取消先到，导致偶发翻车）。
       killTreeImpl: (child) => {
         captured = child;
+        if (!abortArmed) {
+          abortArmed = true;
+          setTimeout(() => controller.abort(), 50);
+        }
       },
     },
   );
-  // 5 秒时超时终止开始，宽限到 7 秒；5.4 秒时用户点停止。
-  setTimeout(() => controller.abort(), 5_400);
   const result = await pending;
   const pid = Number((result.output.match(/PID=(\d+)/) || [])[1]);
   try {
