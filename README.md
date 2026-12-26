@@ -291,8 +291,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.4.0）。`
-- 有新版本：写清「发现 2.5.0（当前 2.4.0）」，并多出一个「更新到 2.5.0」按钮
+- 已经是最新：`当前已是最新版本（2.4.1）。`
+- 有新版本：写清「发现 2.5.0（当前 2.4.1）」，并多出一个「更新到 2.5.0」按钮
 
 **自动检查更新（P1-4）**：桌面应用启动约 15 秒后静默检查一次，之后每 24 小时一次；
 可在设置页关闭（`settings.autoCheckUpdates: false`）；网络失败静默不打扰；发现新版本
@@ -338,8 +338,7 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
   工作区路径或 Harness 命令/地址）、版本与环境、最近失败运行的步骤摘要与对应审计
   摘要，全部有界脱敏。**清空日志**按钮调用 `POST /api/logs/clear`，只删数据目录
   `logs/` 下 icolink 自己的滚动日志（拒绝符号链接）。
-- 打包版可观测性不再依赖终端；故障排查时先导出诊断包并附上复现步骤。单 run 事件
-  窗口仍为内存最近 200 条（快照 24 条），暂未实现按需落盘。
+- 打包版可观测性不再依赖终端；故障排查时先导出诊断包并附上复现步骤。单 run 事件窗口仍为内存最近 200 条（快照 24 条）；C3 支持按需落盘（默认关闭，`events.persist='on'` 或单 run 切换后才写 `<数据目录>/runs/events/<runId>.jsonl`，只记状态事件并受条数/字节上限约束，详见版本说明与已知限制）。
 
 ## 持续集成与依赖
 
@@ -1371,7 +1370,7 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **完全访问优先于 required**：勾了「完全访问」的运行会绕过沙箱（那本来就是「把文件权限交给模型」），记录里会写明 `mode:'off'` 与原因。想保证隔离，就不要对同一次运行开完全访问。
 - **审计不可写不阻断运行**：审计是旁路，目录不可写只让 `audit status` 显示 `writable:false` 与原因，任务照常完成。要「没有审计就不许跑」，得在外部用监控补，icolink 本身不做这个取舍。
 - **工具调用摘要只对 Claude 有**：只有它的 `stream-json` 给出结构化的 `tool_use`/`tool_result`。其余 Harness 是纯文本透传，审计里只有子进程粒度（谁被调用、耗时、退出码、输出字节）。
-- **单步输出展示上限默认 2 MB（可配置，P2-5）**：内存展示/上下文软上限默认 2 MB，设置项 `stepOutputLimitChars` 可在 100k–2 MB 调低；超过软上限时不再立刻杀进程，而是把展示截断在软上限、把后续可见文本脱敏后溢出写到 `~/.icolink/output-spills/<runId>-<stepId>.txt`（硬上限 4M 字 / 读取 16 MB，仍受原始 8 MB 字节预算约束），当前步骤尽量正常完成并在步骤上记 `outputLimitChars / outputSpilledChars / outputSpillSaved / outputSpillTruncated`；只有落盘硬上限或原始字节预算才终止进程树（`OUTPUT_LIMIT_EXCEEDED`）。界面单次渲染仍限制 40 万字符（`MAX_RENDER`），完整内容可用历史输出接口 `GET /api/runs/:id/steps/:stepId/output`：默认返回完整正文（含落盘溢出、脱敏），支持 `?limit=&offset=&q=` 分页与关键词搜索。强烈建议让 Agent 把长文档/长日志写入工作区文件并只回报路径与摘要；整库仍有 64 MiB 预算与保留策略兜底。单 run 事件窗口仍为内存最近 200 条（快照 24 条），本批未把事件窗口按需落盘。
+- **单步输出展示上限默认 2 MB（可配置，P2-5）**：内存展示/上下文软上限默认 2 MB，设置项 `stepOutputLimitChars` 可在 100k–2 MB 调低；超过软上限时不再立刻杀进程，而是把展示截断在软上限、把后续可见文本脱敏后溢出写到 `~/.icolink/output-spills/<runId>-<stepId>.txt`（硬上限 4M 字 / 读取 16 MB，仍受原始 8 MB 字节预算约束），当前步骤尽量正常完成并在步骤上记 `outputLimitChars / outputSpilledChars / outputSpillSaved / outputSpillTruncated`；只有落盘硬上限或原始字节预算才终止进程树（`OUTPUT_LIMIT_EXCEEDED`）。界面单次渲染仍限制 40 万字符（`MAX_RENDER`），完整内容可用历史输出接口 `GET /api/runs/:id/steps/:stepId/output`：默认返回完整正文（含落盘溢出、脱敏），支持 `?limit=&offset=&q=` 分页与关键词搜索。强烈建议让 Agent 把长文档/长日志写入工作区文件并只回报路径与摘要；整库仍有 64 MiB 预算与保留策略兜底。单 run 事件窗口默认仍是内存最近 200 条（快照 24 条）；C3 可按需落盘（默认关闭，开启后每行一条经 `publicEvent` 规范化的事件、只含状态字段，受每条运行条数与字节上限约束，关闭时不创建任何事件文件）。
 - **取消粒度**：取消会杀掉整棵进程树（Windows 走 `taskkill /T /F`）；已经写进会话文件的产出保留。
 - **跨进程重跑占位（C5-1）**：无任务图运行的原地重跑 `POST /api/runs/:id/step-resume` 会在 `<数据目录>/.run-claims/<runId>.json` 建立 per-run 原子占位：另一个 icolink 进程正持有活占位时返回 409 `step_rerun_in_progress`；持有者 PID 已死或损坏/空文件超过 5 秒按陈旧回收（新鲜空/坏文件按占用处理）；释放校验 token，只删自己的占位；目录/文件拒绝符号链接与非普通文件。占位只保护该入口，不改变普通 `start`/分支语义，不共用取消通道令牌；残余边界仍按本地单用户模型（数据目录可被同用户改写、PID 会被系统复用，遇到拒绝时按错误提示等待或检查 `.run-claims/`）。
 - **Windows 取消通道 ACL 与链接预检（C5-2）**：跨进程取消通道在 baseDir 或 `cancel/` 是符号链接/Junction/非目录时拒绝使用；Windows 上首次登记持有进程或首次请求取消前会断开 `cancel/` 的 DACL 继承、移除 Everyone / Authenticated Users / Users 并回读 SDDL 复核，收紧或复核失败一律 fail-closed（请求方得到 `channel_unavailable`，持有进程不登记 owner、不启动轮询——跨进程取消是可选能力，不会走弱权限目录）。收紧只在首次登记/请求执行，不在 400ms 轮询热路径；POSIX 保持 0700/0600 与 `O_NOFOLLOW`。**残余**：Windows 没有 `O_NOFOLLOW`，读取前的 lstat 与 open/fstat、删除前的 lstat 与 unlink 之间仍存在同用户可替换文件的窄 TOCTOU 窗口；本模块不声称能防住同一用户的并发替换。
@@ -1635,17 +1634,22 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **C-01 元数据摘要**：模板列表与示例卡片补领域/风险/能力/描述/交付物摘要。
 - 说明：`icolink workflows history/compare` CLI 与 A-03b 人工确认仍留待后续。
 
-### 2.4.0 之后未发布本地批次（2026-12-25/26，待主人复核后发版）
+## v2.4.1（2.4.1）：macOS 专项、阶段 C 批次 6/9 加固与演练
 
+`2.4.1` 是 `2.4.0` 的补丁版，汇总 2026-12-25/26 的 macOS 专项、阶段 C 批次 6 / 批次 9、事件窗口按需落盘与话题上下文引用；A2 兼容性实跑结果已在 `2.4.0` 记录。发布与签名现状如实说明：Windows 仍只有自签名测试证书（已装 `icolink.exe` 实测 NotSigned），macOS 仅 ad-hoc 签名且无 Developer ID 签名与公证；macOS 真机未实测（CI/打包链路已备，`ICOLINK_MAC_SIGN_IDENTITY` 为未在真实证书上验证的钩子）。
+
+- **macOS 专项适配**：菜单/快捷键按平台显示并补系统 role、登录终端改 0700 `.command` 脚本 + `open -a Terminal`（避免 AppleScript 注入面）、Finder / Dock 启动补全登录 shell PATH；`sandbox-exec` 可写放行 `/tmp` 系、`$TMPDIR`（含 `/private/var` 别名）与 `/dev/null`；打包版应用内更新 fail-closed（`409 update_mac_manual`，需下载新 mac zip/dmg 核对摘要后手动替换）；安装扫描命中 `.app` 后不深入包内并跳过 `.Trash`/`Cellar`/`Caskroom`；工作区边界归一路径并拦截系统应用目录子树；更新校验、OCR、安全响应头、服务器静态资源同步加固；`verify-release` 支持 `--mac`，CI 改为 arm64 主跑 + Intel experimental 并新增 `mac-arm64.yml`；新增 `test/macos-audit.test.js`，详见 `docs/macos.md`。
+- **C3 事件窗口按需落盘（默认关闭）**：设置 `events.persist: 'on'` / `maxEventsPerRun`（默认 5,000，200–20,000）/ `maxBytesPerRun`（默认 2 MB，256 KB–8 MB），或单 run 切换 `POST /api/runs/:id/events/persist`；开启后写 `<数据目录>/runs/events/<runId>.jsonl`（`publicEvent` 规范化的状态事件，不写 prompt/输出/argv/环境变量，lstat + realpath + fstat 拒绝链接，失败只记错误不阻断运行）；`GET /api/runs/:id/events?source=auto|memory|disk`、MCP `icolink_get_events`、诊断包与历史清理合并读取内存与磁盘窗口；关闭时不创建任何事件文件，旧行为不变。
 - **C5-4 Token 标签误脱敏修复**：`redact` / `StreamRedactor` / 有界截断边界不再把「Token 用量 / token usage / token reported」等正常标签当成 HTTP `Token` 凭据误抹，同时真实凭据（`Authorization: Token ...`、`Bearer`、`--token`、`?token=`、裸长 token/缩写前缀）仍全部隐藏；指标键名白名单抽为共享 `src/metric-keys.js`，预算对象经 `redactValue` / `publicRun` 后标签与 note 保持原文。
 - **C5-3 compat 脚本脱敏**：`scripts/compat-harnesses.mjs` 的 `summarizeRun.error`、`runOne.stderr`、结果输出、discover/main 兜底错误统一先 `redactBoundedText` 再截断 300；`--json` stdout 仍为纯 JSON、进度走 stderr。
 - **C7 HTML 报告路径脱敏加强**：新增共享 `src/path-redact.js`，报告所有自由文本与路径字段统一折叠 home/运行目录并隐藏 Windows/UNC/POSIX/MSYS/`\\?\` 绝对路径，保留相对路径、引用标记与 http(s) URL，普通正文斜杠（`结论/建议`、`foo / bar`）不误伤；页脚如实说明凭据/令牌/绝对路径已隐藏。
 - **C4 决定闸门自动超时**：`settings.decisionGate` 新增 `timeoutMs`（默认 30 分钟、0 不限、夹紧 1 分钟–7 天）与 `onTimeout`（默认 `cancel`，可选 `complete`）；等待器 timer `unref`、用户决定/取消/超时先到先得，超时按策略取消或按原 verdict 收尾且不伪造 `userDecision`；设置页增加超时分钟与超时动作，中英文文案齐全；旧配置只有 `enabled` 时自动获得默认 30 分钟取消策略，已在等待的 run 以进入时快照为准。
-- **E 文档与安装说明**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧脚本生成的更新，用户自建不覆盖）；`package-portable` 复用同一版本化说明；docs/macos 基线措辞与示例版本更新为 2.4.0。
-- **C1 话题上下文引用外部历史文件 / 工作区记忆**：`GET/POST /api/runs/:id/context` 支持最多 6 条引用元数据（工作区相对文本文件或当前项目/工作区/话题范围知识检索），发送前与预览共用 `src/thread-refs.js` 解析、脱敏、防注入围栏与 18,000 字符总预算；文件变化/失效标 `skipped` 并记 sha256，不落正文或绝对路径（已提交为本地 commit `04a3758`，未 push）。
+- **E 文档与安装说明**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧脚本生成的更新，用户自建不覆盖）；`package-portable` 复用同一版本化说明；docs/macos 基线措辞与示例版本同步到当前版本。
+- **C1 话题上下文引用外部历史文件 / 工作区记忆**：`GET/POST /api/runs/:id/context` 支持最多 6 条引用元数据（工作区相对文本文件或当前项目/工作区/话题范围知识检索），发送前与预览共用 `src/thread-refs.js` 解析、脱敏、防注入围栏与 18,000 字符总预算；文件变化/失效标 `skipped` 并记 sha256，不落正文或绝对路径；续写/分叉复制引用元数据，旧运行无引用时行为不变。
 - **C5-1 原地重跑跨进程原子占位（R1）**：新增 `src/run-claim.js`，在 `<数据目录>/.run-claims/<runId>.json` 以 `wx` + 0600 原子创建 `{schema:1, runId, pid, token, startedAt}`；在 `rerunIncompleteSteps` 的 `ownerPid` 存活检查之后、`stepResumePlanOf` 之前获取，另一个进程持有活占位时返回 409 `step_rerun_in_progress`；死 PID/陈旧坏文件在 per-run 短互斥内重读并 rename 回收，新鲜空/坏文件按占用处理；释放校验 token，数据目录/占位目录/文件拒绝链接与非普通文件；启动清理只删死占位，不改变普通 `start`/分支语义、不共用取消令牌。
 - **C5-2 Windows 取消通道 DACL/链接预检**：`src/cancel-channel.js` 对 baseDir 与 cancel/ 做非符号链接/Junction/普通目录与 realpath 归属校验；Windows 首次登记/请求前（不在 400ms 轮询热路径）收紧 cancel/ DACL（断开继承、移除 Everyone/Authenticated Users/Users）并回读 SDDL 复核，失败 fail-closed（`requestCancel` 返回 `channel_unavailable`、poller 不登记 owner 也不启动轮询）；读取保留 lstat/fstat dev/ino 与有界读取；注释/README 如实说明同用户残余 TOCTOU。
 - **C6 合成恢复/压力/边界演练**：新增可重复脚本 `scripts/drill-backup-restore.mjs`、`scripts/drill-stress.mjs`、`scripts/drill-boundaries.mjs`，只在临时 `ICOLINK_HOME` + 临时工作区 + 假 Harness 下运行；已通过 23 文件全流程备份→破坏→恢复（逐文件 SHA-256、安全备份、OLD_MOVED/NEW_INSTALLED 自动收尾、损坏 txn 拒绝）、25 运行并行/长输出/跨进程取消/事件落盘/无孤儿进程压力演练及 Windows 沙箱与资源上限拒绝边界核对；结果与未验证项见 `docs/operations.md` 与 `docs/notes/2026-12-26-phase-c-batch9-drills.md`。
+- **已知限制与行为验证**：HTML 报告路径脱敏只隐藏绝对路径并折叠主目录/运行目录，未知根为占位符；超时后的运行不自动计入接受率；C6 演练仅代表临时目录里的合成数据与假 Harness，真实用户数据副本恢复、真实断电/VM、跨版本真实升级、Linux/macOS 真机沙箱与资源限额、多小时长时 soak 仍未验证；事件落盘默认关闭且只记状态事件。单元/集成测试 2,453 项（2,425 通过 / 28 跳过 / 0 失败）；浏览器 E2E 84 条、Electron E2E 1 条、`visual:check`、`format:check`、`lint`（0 error / 63 warning 基线）、`deps:check`（339 modules）、`check:secrets`（385 已跟踪文件）、`npm audit`（0 漏洞）通过。
 
 ## v2.4（2.4.0）：成本可控闭环与真实 CLI 兼容性复核
 

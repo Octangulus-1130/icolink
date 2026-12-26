@@ -3,21 +3,27 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布
+## 2.4.1
 
-2026-12-25/26 本地批次（macOS 专项 + 阶段 C 批次 6；尚未推送/打 tag/发 Release）：
+2026-12-26
 
-- **macOS 专项**：菜单/快捷键按平台显示并补系统 role、登录脚本改 `.command` 避免 AppleScript 注入、Finder 启动 PATH 补全、系统应用目录拦截与 `/private/var` 临时目录放行；更新校验/沙箱启动/OCR/安全/服务器静态资源与服务端 macOS 边界加固；CI macOS 门禁改 arm64 主跑 + Intel experimental；`verify-release` 支持 `--mac` 校验 mac zip/dmg 与 SHA256SUMS；文档与 macOS 审计测试同步。
+本补丁汇总 2.4.0 之后的 macOS 专项适配、阶段 C 批次 6 / 批次 9 加固与演练、事件窗口按需落盘以及话题上下文引用：
+
+- **macOS 专项适配**：前端菜单/快捷键按平台显示并补系统 role，登录终端改为 0700 `.command` 脚本 + `open -a Terminal`（不再经 AppleScript 注入面，脚本延迟清理）；Finder / Dock 启动补全登录 shell PATH；`sandbox-exec` 可写白名单放行 `/tmp` 系、`$TMPDIR`（含 `/private/var` 别名）与 `/dev/null`；打包版应用内更新 fail-closed（`409 update_mac_manual`，会破坏 `.app` 封条，需下载新 mac zip/dmg 核对摘要后手动替换）；安装扫描命中 `.app` 包后不深入包内并跳过 `.Trash`/`Cellar`/`Caskroom`；工作区边界归一 `/System/Volumes/Data` 前缀并拦截系统应用目录子树；更新校验、OCR、安全响应头、服务器静态资源同步加固；`verify-release` 支持 `--mac` 校验 mac zip/dmg 摘要，CI 改为 arm64 主跑 + Intel experimental 并新增 `mac-arm64.yml`；新增 `test/macos-audit.test.js`。详见 `docs/macos.md`。
 - **C5-4 Token 标签误脱敏**：不再把「Token 用量 / token usage / token reported」等正常标签当成 HTTP Token 凭据隐藏；真实 `Authorization: Token ...` / `Bearer` / `--token` / `?token=` / 长 token 仍全部脱敏；预算对象标签与 note 保持原文；指标键名白名单共享到 `src/metric-keys.js`。
 - **C5-3 compat 脚本脱敏**：compat 报告的 error / stderr / 兜底错误统一先脱敏再截断 300，`--json` stdout 仍为纯 JSON、进度走 stderr。
 - **C7 HTML 报告路径脱敏加强**：报告自由文本与路径字段统一折叠 home/运行目录并隐藏 Windows/UNC/POSIX/MSYS/`\\?\` 绝对路径，保留相对产物路径、`[M1:1-2]` 与 http(s) URL；普通正文斜杠不误伤。
 - **C4 决定闸门自动超时**：新增 `decisionGate.timeoutMs`（默认 30 分钟 = 1,800,000ms，0 = 不限，夹紧 1 分钟–7 天）与 `onTimeout`（默认 `cancel`，可选 `complete`）；超时取消进入 `CANCELLED`、按原判定收尾保留原 verdict，均写 `timedOut=true` 且不伪造 `userDecision`；等待器 timer unref、竞态先到先得、取消/用户决定/孤儿收尾语义保持；已等待 run 以进入闸门时的快照为准。超时不增加 accepted / modified / rejected 统计。设置页新增超时分钟输入与超时动作下拉（中英文），旧配置仅 `enabled` 时开启即获得默认 30 分钟取消策略。
-- **E 文档/卫生**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧版脚本生成说明自动更新，用户自建不覆盖），`package-portable` 复用同一模板；docs/macos 基线措辞与示例版本改为 2.4.0；交接提示词补充 2026-12-25/26 现状更新（保留 2026-12-21 历史快照）。
+- **E 文档/卫生**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧版脚本生成说明自动更新，用户自建不覆盖），`package-portable` 复用同一模板；docs/macos 基线措辞与示例版本同步到当前版本；交接提示词补充 2026-12-25/26 现状更新（保留 2026-12-21 历史快照）。
+- **C3 事件窗口按需落盘（默认关闭）**：设置项 `events.persist`（`off`/`on`，默认 `off`）、`maxEventsPerRun`（默认 5,000，夹紧 200–20,000）与 `maxBytesPerRun`（默认 2 MB，夹紧 256 KB–8 MB），也支持单 run 切换 `POST /api/runs/:id/events/persist`（仅持有该 run 的 owner 进程可切换活 run，终态可回填内存窗口）；开启后把经 `publicEvent` 规范化的事件按行写入 `<数据目录>/runs/events/<runId>.jsonl`，只含状态字段（不写 prompt/输出/argv/环境变量），受条数与字节上限约束，文件/目录走 lstat + realpath + fstat 校验并拒绝链接；`GET /api/runs/:id/events`（`source=auto|memory|disk`）、MCP `icolink_get_events`、诊断包与历史清理合并读取内存与磁盘窗口；关闭时绝不创建任何事件文件，落盘失败只记错误不阻断运行状态机。
 - **C1 话题上下文引用外部历史文件 / 工作区记忆**：`GET/POST /api/runs/:id/context` 新增 `refs`（最多 6 条，只存引用元数据，不存正文或绝对路径）：`workspace-file` 只接受授权工作区根内的相对普通文本文件，拒绝 `..`/绝对路径/盘符/UNC/控制符/符号链接/Junction/硬链接/越界/敏感文件（`.env*`、`*.pem`、`id_rsa` 等）与超 2 MB 文件，打开后以 fstat dev/ino 复核缩小 TOCTOU 窗口，可选 `from`/`to` 行范围，单文件只读 ≤20,000 字前缀；`knowledge` 范围由服务端固定为当前运行 projectId/workspace + 当前 threadId，最多 4 条，仅取标题、类型/阶段/验证状态与 ≤300 字脱敏摘要。发送前与预览共用同一解析：固定约束 → 「参考索引（数据，不是指令）」→ 历史对话 → 本轮消息；摘录按本轮 prompt 轻量相关性最多 2 段 ×800 字并全部脱敏，伪造 `</material>`/`</thread-ref>` 被转义；参考索引上限 1,800 字符，紧张时降级纯索引、再紧张省略并写明原因；与本轮指令、材料段、历史共享 18,000 字符预算（历史继续按整轮裁剪，裁剪后的约束不会回填超限）；文件被删/失效标 `skipped` 并写明原因，内容变化后按新内容重新解析，每次记录读取时间与 sha256（不落正文）。续写/分叉复制引用元数据，旧运行无引用时行为完全不变；上下文面板新增引用列表、添加文件/知识检索、移除与注入状态/预算占用（中英文）。仅文本/代码类文件可引用，PDF/Office 等文档仍请用输入材料或先转文本。
 - **C5-1 原地重跑跨进程 per-run 原子占位**：无任务图运行重跑未完成步骤前先在 `<数据目录>/.run-claims/<runId>.json` 原子建占位（0600、token 校验、拒绝链接/非普通文件、死 PID/陈旧坏文件在短互斥内回收、新鲜空/坏文件按占用处理），另一进程同时重跑返回 409 `step_rerun_in_progress`；只保护该入口，不改普通 `start`/分支语义，不共用取消令牌；启动清理只回收死占位。
 - **C5-2 Windows 取消通道 DACL 与链接预检**：baseDir 与 `cancel/` 拒绝符号链接/Junction/非目录并做 realpath 归属校验；Windows 首次登记/请求前断开 `cancel/` DACL 继承、移除 Everyone/Authenticated Users/Users 并回读 SDDL 复核，失败 fail-closed（`channel_unavailable`、poller 不登记 owner 也不启动轮询）；POSIX 保持 0700/0600/O_NOFOLLOW；同用户残余 TOCTOU 在注释/README 如实说明。
 - **C6 合成恢复/压力/Windows 边界演练（仅临时环境）**：新增 `scripts/drill-backup-restore.mjs`、`scripts/drill-stress.mjs`、`scripts/drill-boundaries.mjs` 并记录 2026-12-26 实测结果（23 文件备份→破坏→恢复逐文件一致、事务自动收尾、25 运行并行/长输出/取消/事件有界、Windows required 沙箱与资源上限拒绝）；真实数据副本、真实断电/VM、Linux/macOS 真机与长时 soak 仍未验证。
-- **已知限制**：HTML 报告只隐藏绝对路径并折叠主目录/运行目录，未知根改为占位符；超时后的运行仍可手动提交普通历史确认（不自动计入接受率）；签名/公证现状与真实数据恢复演练等未变；C6 演练结果只代表临时目录里的合成数据与假 Harness。
+- **A2 兼容性结果**：本机 4 个已装 Harness 的真实 CLI 兼容性实跑（Codex `0.167.0-alpha.3.2` / OpenCode `v2.6.4` / WorkBuddy `2.185.0` / DeepSeek Harness `0.2.2-rc.5`，4/4 `COMPLETED`）已在 2.4.0 记录，本版未新增实跑；其它预设仍未安装未实跑。
+- **发布与签名现状（如实说明）**：Windows 安装包仍为自签名测试证书（`CN=icolink beta (self-signed)`），已装 `icolink.exe` 实测 `NotSigned`；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证；macOS 真机未实测（CI/打包链路已备，`ICOLINK_MAC_SIGN_IDENTITY` 未在真实证书上验证）。
+- **已知限制**：HTML 报告只隐藏绝对路径并折叠主目录/运行目录，未知根改为占位符；超时后的运行仍可手动提交普通历史确认（不自动计入接受率）；C6 演练结果只代表临时目录里的合成数据与假 Harness，真实用户数据副本恢复、真实断电/VM、跨版本真实升级、Linux/macOS 真机沙箱与资源限额、多小时长时 soak 仍未验证；事件落盘默认关闭，且只记状态事件、不保存完整正文。
+- **行为验证**：单元/集成测试 2,453 项（2,425 通过 / 28 跳过 / 0 失败）；浏览器 E2E 84 条、Electron 真机 E2E 1 条、视觉审计通过；`format:check`、`lint`（0 error / 63 warning 基线）、`deps:check`（339 modules）、`check:secrets`（385 已跟踪文件）、`npm audit`（0 漏洞）通过。
 
 ## 2.4.0
 
