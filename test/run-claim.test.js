@@ -11,6 +11,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -183,6 +184,53 @@ test('C5-1 占位：死 PID 可靠回收；活 PID 不被抢占；损坏/空文�
   stale.release();
   const staleLeftovers = fs.readdirSync(claims).filter((name) => name.includes('.stale-'));
   assert.equal(staleLeftovers.length, 0, '回收后不应残留 .stale-* 临时文件');
+
+  // takeover 守卫：活 PID 的标记阻止回收陈旧锁且不被删除；死 PID + 过期标记可回收后完成占位。
+  const lockSeed = (runId) => {
+    const lock = path.join(claims, `${runId}.lock`);
+    writeJson(lock, { schema: 1, pid: deadPid(), token: 'e'.repeat(32), at: old.toISOString() });
+    fs.utimesSync(lock, old, old);
+    return { lock, fingerprint: createHash('sha256').update(fs.readFileSync(lock)).digest('hex') };
+  };
+  const guardedId = 'run_claimguard1';
+  const guardedSeed = lockSeed(guardedId);
+  const liveGuard = path.join(claims, `${guardedId}.take-${guardedSeed.fingerprint.slice(0, 16)}`);
+  writeJson(liveGuard, {
+    schema: 1,
+    pid: process.pid,
+    token: 'f'.repeat(32),
+    at: new Date(now).toISOString(),
+  });
+  writeJson(claimPathOf(dataDir, guardedId), {
+    schema: 1,
+    runId: guardedId,
+    pid: deadPid(),
+    token: 'a'.repeat(48),
+    startedAt: new Date(now).toISOString(),
+  });
+  const guardBlocked = acquireRunClaim({ dataDir, runId: guardedId, waitMs: 80 });
+  assert.equal(guardBlocked.ok, false);
+  assert.equal(guardBlocked.reason, 'claim_busy', '活 takeover 标记持有期间不能回收陈旧锁');
+  assert.equal(fs.existsSync(guardedSeed.lock), true, '被标记保护的陈旧锁不能被搬走');
+  assert.equal(fs.existsSync(liveGuard), true, '不能删除活持有者的 takeover 标记');
+
+  const recoverId = 'run_claimguard2';
+  const recoverSeed = lockSeed(recoverId);
+  const deadGuard = path.join(claims, `${recoverId}.take-${recoverSeed.fingerprint.slice(0, 16)}`);
+  writeJson(deadGuard, { schema: 1, pid: deadPid(), token: 'f'.repeat(32), at: old.toISOString() });
+  fs.utimesSync(deadGuard, old, old);
+  writeJson(claimPathOf(dataDir, recoverId), {
+    schema: 1,
+    runId: recoverId,
+    pid: deadPid(),
+    token: 'a'.repeat(48),
+    startedAt: old.toISOString(),
+  });
+  const recovered = acquireRunClaim({ dataDir, runId: recoverId, waitMs: 400 });
+  assert.equal(recovered.ok, true, `过期死 takeover 标记应可回收后取得占位：${recovered.reason || ''}`);
+  assert.equal(fs.existsSync(deadGuard), false, '回收后不应残留 takeover 标记');
+  assert.equal(fs.existsSync(recoverSeed.lock), false, '回收后不应残留短互斥锁');
+  recovered.release();
 });
 
 test('C5-1 占位：释放校验 token，不误删别人的占位；非普通占位文件 fail-closed', (t) => {
@@ -248,10 +296,29 @@ test('C5-1 清理：启动清理只回收死占位，保留活占位', (t) => {
     token: 'e'.repeat(48),
     startedAt: new Date().toISOString(),
   });
+  const oldMarkerTime = new Date(Date.now() - 120_000);
+  const deadTake = path.join(dataDir, '.run-claims', `${liveId}.take-${'d'.repeat(16)}`);
+  const liveTake = path.join(dataDir, '.run-claims', `${liveId}.take-${'c'.repeat(16)}`);
+  writeJson(deadTake, {
+    schema: 1,
+    pid: deadPid(),
+    token: 'f'.repeat(32),
+    at: oldMarkerTime.toISOString(),
+  });
+  fs.utimesSync(deadTake, oldMarkerTime, oldMarkerTime);
+  writeJson(liveTake, {
+    schema: 1,
+    pid: process.pid,
+    token: 'f'.repeat(32),
+    at: oldMarkerTime.toISOString(),
+  });
+  fs.utimesSync(liveTake, oldMarkerTime, oldMarkerTime);
   const result = cleanupDeadClaims({ dataDir });
   assert.equal(result.ok, true);
-  assert.ok(result.removed >= 1);
+  assert.ok(result.removed >= 2, `应清理死占位与过期死 takeover 标记：${JSON.stringify(result)}`);
   assert.equal(fs.existsSync(claimPathOf(dataDir, deadId)), false);
+  assert.equal(fs.existsSync(deadTake), false, '过期死 takeover 标记应被清理');
+  assert.equal(fs.existsSync(liveTake), true, '活 PID 的 takeover 标记不能被启动清理删除');
   assert.equal(fs.existsSync(claimPathOf(dataDir, liveId)), true, '活占位不能被启动清理删掉');
   live.release();
 });

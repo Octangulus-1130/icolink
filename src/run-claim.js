@@ -14,6 +14,8 @@
  *   刚创建的空/坏文件（mtime 很新）按「正在写入」处理，绝不误判陈旧；
  * - 回收与创建在同一个 per-run 短互斥（`<runId>.lock`，PID 存活 + mtime 兜底）
  *   里重新读取与换名，两个回收者只可能有一个成功，不会互删新占位；
+ * - 陈旧锁本身的回收再经按指纹命名的 takeover 标记串行化（`.take-<指纹前 16 位>`），
+ *   拿到标记后二次核对锁文件仍是被判陈旧的那一份才换名，绝不搬走刚建好的活锁；
  * - 释放时校验 token，只删自己的那一份；任何失败/超时一律 fail-closed（返回 ok:false）；
  * - 进程崩溃残留由启动清理（cleanupDeadClaims）或下一次获取按 PID 回收。
  * - 残余边界：Windows 没有 O_NOFOLLOW，读取前的 lstat 与 open/fstat、释放时校验
@@ -48,6 +50,7 @@ import { pidAlive } from './store.js';
 export const RUN_CLAIM_RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 export const RUN_CLAIM_FILE_RE = /^(run_[A-Za-z0-9_-]{4,40})\.json$/;
 export const RUN_CLAIM_LOCK_RE = /^(run_[A-Za-z0-9_-]{4,40})\.lock$/;
+export const RUN_CLAIM_TAKEOVER_RE = /^(run_[A-Za-z0-9_-]{4,40})\.take-[a-f0-9]{16}$/;
 export const RUN_CLAIM_LIMITS = Object.freeze({
   maxFileBytes: 2048,
   freshGraceMs: 5_000,
@@ -61,6 +64,11 @@ const CLAIM_DIR_NAME = '.run-claims';
 const STALE_PREFIX = '.stale-';
 const TOKEN_RE = /^[a-f0-9]{32,128}$/;
 const IS_WINDOWS = process.platform === 'win32';
+const TRANSIENT_OPEN_CODES = ['EBUSY', 'EPERM', 'EACCES'];
+
+function isTransientOpenError(error) {
+  return IS_WINDOWS && TRANSIENT_OPEN_CODES.includes(error?.code);
+}
 
 function sleepSync(ms) {
   const wait = new Int32Array(new SharedArrayBuffer(4));
@@ -176,6 +184,9 @@ function readBoundedJson(file, maxBytes = RUN_CLAIM_LIMITS.maxFileBytes) {
   } catch (error) {
     if (error?.code === 'ENOENT') return { state: 'missing' };
     // 权限/占用/句柄耗尽等未知打开错误不能当成「文件损坏」在宽限期后被回收，一律 fail-closed。
+    // Windows 上与并发换名/写入撞车会产生 EBUSY/EPERM/EACCES 共享冲突：只按可重试的
+    // 临时占用处理（等待后仍自行失败），绝不当成陈旧文件回收。
+    if (isTransientOpenError(error)) return { state: 'transient' };
     return { state: 'unsafe' };
   }
   try {
@@ -185,7 +196,8 @@ function readBoundedJson(file, maxBytes = RUN_CLAIM_LIMITS.maxFileBytes) {
     const preIno = Number(pre.ino);
     const fstatIno = Number(info.ino);
     if (preIno > 0 && fstatIno > 0 && (preIno !== fstatIno || Number(pre.dev) !== Number(info.dev))) {
-      return { state: 'unsafe' };
+      // lstat 与 open 之间路径被并发替换：本次不判断内容，交给调用方重试后重新检查类型。
+      return { state: 'transient' };
     }
     const buffer = Buffer.alloc(maxBytes + 1);
     const bytes = readSync(fd, buffer, 0, buffer.length, 0);
@@ -232,6 +244,7 @@ function inspectClaim(file, runId, nowMs, freshGraceMs) {
   const raw = readBoundedJson(file);
   if (raw.state === 'missing') return { state: 'missing' };
   if (raw.state === 'unsafe') return { state: 'unsafe' };
+  if (raw.state === 'transient') return { state: 'busy' };
   const mtimeMs = Number(raw.mtimeMs);
   const fresh = !Number.isFinite(mtimeMs) || mtimeMs > nowMs + freshGraceMs || nowMs - mtimeMs < freshGraceMs;
   const fingerprint = raw.fingerprint || '';
@@ -281,6 +294,7 @@ function lockIsStale(lockFile, nowMs) {
   const raw = readBoundedJson(lockFile);
   if (raw.state === 'missing') return { stale: true, missing: true };
   if (raw.state === 'unsafe') return { stale: false, reason: 'claim_unsafe' };
+  if (raw.state === 'transient') return { stale: false, fingerprint: '' };
   if (raw.state === 'ok' && raw.data && typeof raw.data === 'object') {
     const pid = Number(raw.data.pid);
     if (Number.isInteger(pid) && pid > 0) {
@@ -304,6 +318,15 @@ function lockIsStale(lockFile, nowMs) {
  * 放不回则 fail-closed，绝不产生两个同时持有者。
  */
 function takeStaleFile(dir, file, runIdTag, expectedFingerprint) {
+  // 换名前再次核对当前路径内容仍是我们判定的那份陈旧文件；若已被并发换成新文件，
+  // 绝不搬走它，直接按重试处理（把误搬活锁的窗口收窄到单次读取与换名之间）。
+  const before = readBoundedJson(file);
+  if (before.state === 'missing') return { ok: false, retry: true };
+  if (before.state === 'unsafe') return { ok: false, reason: 'claim_unsafe' };
+  if (before.state === 'transient') return { ok: false, retry: true };
+  if (!expectedFingerprint || (before.fingerprint || '') !== expectedFingerprint) {
+    return { ok: false, retry: true };
+  }
   const stale = path.join(dir, `${STALE_PREFIX}${runIdTag}-${process.pid}-${randomBytes(4).toString('hex')}`);
   try {
     renameSync(file, stale);
@@ -345,6 +368,93 @@ function takeStaleFile(dir, file, runIdTag, expectedFingerprint) {
 }
 
 /**
+ * 陈旧锁回收的串行化标记：文件名包含被判陈旧锁的指纹，所有看到同一份陈旧锁的
+ * 竞争者都以 wx 抢同一个标记，只有一个能进入核对-换名区，其余重试等待。
+ * 拿到标记后必须再读一次锁文件：若已被换成新锁（指纹不同/不再陈旧）就放弃，
+ * 避免把刚建好的活锁误当陈旧锁搬走。标记由持有者在 finally 中按 token 删除；
+ * 崩溃残留的标记带死 PID 且超过 lockStaleMs 后才由后来者/启动清理按指纹回收。
+ */
+function takeoverFileOf(dir, runId, fingerprint) {
+  const tag = String(fingerprint || '')
+    .slice(0, 16)
+    .padEnd(16, '0');
+  return path.join(dir, `${runId}.take-${tag}`);
+}
+
+function withTakeoverGuard(dir, runId, fingerprint, now, fn) {
+  const file = takeoverFileOf(dir, runId, fingerprint);
+  const token = randomBytes(16).toString('hex');
+  let fd = -1;
+  try {
+    fd = openSync(file, 'wx', 0o600);
+  } catch (error) {
+    if (error?.code !== 'EEXIST') {
+      if (isTransientOpenError(error)) return { ok: false, retry: true };
+      return { ok: false, reason: 'claim_unavailable', detail: error?.message || '' };
+    }
+    const raw = readBoundedJson(file);
+    if (raw.state === 'missing' || raw.state === 'transient') return { ok: false, retry: true };
+    if (raw.state === 'unsafe') return { ok: false, reason: 'claim_unsafe' };
+    const pid = raw.state === 'ok' ? Number(raw.data?.pid) : 0;
+    if (Number.isInteger(pid) && pid > 0 && pidAlive(pid)) return { ok: false, retry: true };
+    const nowMs = Number(now()) || Date.now();
+    const mtimeMs = Number(raw.mtimeMs);
+    if (!Number.isFinite(mtimeMs) || nowMs - mtimeMs < RUN_CLAIM_LIMITS.lockStaleMs) {
+      return { ok: false, retry: true };
+    }
+    const took = takeStaleFile(dir, file, `take-${runId}`, raw.fingerprint || '');
+    if (!took.ok && took.reason) return { ok: false, reason: took.reason, detail: took.detail || '' };
+    return { ok: false, retry: true };
+  }
+  let wrote = false;
+  try {
+    const payload = {
+      schema: 1,
+      pid: process.pid,
+      token,
+      at: new Date(Number(now()) || Date.now()).toISOString(),
+    };
+    writeFileSync(fd, JSON.stringify(payload), { encoding: 'utf8' });
+    wrote = true;
+  } finally {
+    try {
+      closeSync(fd);
+    } catch {
+      /* 已关闭 */
+    }
+    if (!wrote) {
+      try {
+        unlinkSync(file);
+      } catch {
+        /* 写入失败时尽量清理标记 */
+      }
+    }
+  }
+  if (!wrote) return { ok: false, reason: 'claim_unavailable' };
+  const verify = readBoundedJson(file);
+  if (verify.state !== 'ok' || !safeEqualText(verify.data?.token, token)) {
+    return { ok: false, retry: true };
+  }
+  try {
+    return fn();
+  } finally {
+    const raw = readBoundedJson(file);
+    if (raw.state === 'ok' && safeEqualText(raw.data?.token, token)) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          unlinkSync(file);
+          break;
+        } catch (error) {
+          if (error?.code === 'ENOENT') break;
+          if (!isTransientOpenError(error) || attempt === 2) break;
+          sleepSync(RUN_CLAIM_LIMITS.retryMs);
+        }
+      }
+    }
+  }
+}
+
+/**
  * per-run 短互斥：只在回收死占位与创建新占位这一小段同步执行。
  * 锁文件内容是 `{schema,pid,token,at}`；持有者 PID 已死或锁文件超过 10 秒且不可读按残片回收。
  * 写入后回读自己的 token 确认锁仍归自己；回收陈旧锁时用 takeStaleFile 核对换名内容，
@@ -360,7 +470,12 @@ function withReclaimMutex(dir, runId, now, lockWaitMs, fn) {
       fd = openSync(lockFile, 'wx', 0o600);
     } catch (error) {
       if (error?.code !== 'EEXIST') {
-        return { ok: false, reason: 'claim_unavailable', detail: error?.message || '' };
+        if (!isTransientOpenError(error)) {
+          return { ok: false, reason: 'claim_unavailable', detail: error?.message || '' };
+        }
+        if (Date.now() >= deadline) return { ok: false, reason: 'claim_busy' };
+        sleepSync(RUN_CLAIM_LIMITS.retryMs);
+        continue;
       }
       const nowMs = Number(now()) || Date.now();
       const check = lockIsStale(lockFile, nowMs);
@@ -372,14 +487,24 @@ function withReclaimMutex(dir, runId, now, lockWaitMs, fn) {
       }
       if (check.stale) {
         if (Date.now() >= deadline) return { ok: false, reason: 'claim_busy' };
-        const took = takeStaleFile(dir, lockFile, `lock-${runId}`, check.fingerprint);
-        if (!took.ok) {
-          if (took.reason) return { ok: false, reason: took.reason, detail: took.detail || '' };
+        const guarded = withTakeoverGuard(dir, runId, check.fingerprint || '', now, () => {
+          const again = lockIsStale(lockFile, Number(now()) || Date.now());
+          if (again.reason) return { ok: false, reason: again.reason };
+          if (again.missing || !again.stale) return { ok: false, retry: true };
+          if ((again.fingerprint || '') !== (check.fingerprint || '')) return { ok: false, retry: true };
+          return takeStaleFile(dir, lockFile, `lock-${runId}`, check.fingerprint || '');
+        });
+        if (guarded.ok) continue;
+        if (guarded.retry) {
           if (Date.now() >= deadline) return { ok: false, reason: 'claim_busy' };
           sleepSync(RUN_CLAIM_LIMITS.retryMs);
           continue;
         }
-        continue;
+        return {
+          ok: false,
+          reason: guarded.reason || 'claim_unavailable',
+          detail: guarded.detail || '',
+        };
       }
       if (Date.now() >= deadline) return { ok: false, reason: 'claim_busy' };
       sleepSync(RUN_CLAIM_LIMITS.retryMs);
@@ -708,10 +833,31 @@ export function cleanupDeadClaims({
       continue;
     }
     if (RUN_CLAIM_LOCK_RE.test(name)) {
+      const match = RUN_CLAIM_LOCK_RE.exec(name);
+      const runId = match ? match[1] : '';
       const nowMs = Number(now()) || Date.now();
       const check = lockIsStale(file, nowMs);
-      if (check.reason || check.missing || !check.stale) continue;
-      const took = takeStaleFile(ensured.dir, file, 'lock-cleanup', check.fingerprint);
+      if (!runId || check.reason || check.missing || !check.stale) continue;
+      const guarded = withTakeoverGuard(ensured.dir, runId, check.fingerprint || '', now, () => {
+        const again = lockIsStale(file, Number(now()) || Date.now());
+        if (again.reason || again.missing || !again.stale) return { ok: false, retry: true };
+        if ((again.fingerprint || '') !== (check.fingerprint || '')) {
+          return { ok: false, retry: true };
+        }
+        return takeStaleFile(ensured.dir, file, 'lock-cleanup', check.fingerprint || '');
+      });
+      if (guarded.ok) removed += 1;
+      continue;
+    }
+    if (RUN_CLAIM_TAKEOVER_RE.test(name)) {
+      const raw = readBoundedJson(file);
+      if (raw.state === 'missing' || raw.state === 'unsafe' || raw.state === 'transient') continue;
+      const nowMs = Number(now()) || Date.now();
+      const mtimeMs = Number(raw.mtimeMs);
+      if (!Number.isFinite(mtimeMs) || nowMs - mtimeMs < RUN_CLAIM_LIMITS.lockStaleMs) continue;
+      const pid = raw.state === 'ok' ? Number(raw.data?.pid) : 0;
+      if (raw.state === 'ok' && Number.isInteger(pid) && pid > 0 && pidAlive(pid)) continue;
+      const took = takeStaleFile(ensured.dir, file, 'take-cleanup', raw.fingerprint || '');
       if (took.ok) removed += 1;
     }
   }
