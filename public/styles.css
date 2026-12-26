@@ -8858,10 +8858,23 @@ div.evidence-row {
   gap: 6px;
 }
 .thread-fork-editor,
-.thread-context-pins {
+.thread-context-pins,
+.thread-context-refs {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.thread-ref-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.thread-ref-file-input,
+.thread-ref-knowledge-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  font: inherit;
 }
 .thread-fork-input,
 .thread-pins-input {

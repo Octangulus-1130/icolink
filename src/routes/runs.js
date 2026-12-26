@@ -27,6 +27,13 @@ import {
   threadTurnNumbers,
   turnOf,
 } from '../thread.js';
+import {
+  THREAD_REF_LIMITS,
+  checkWorkspaceFileRef,
+  inspectThreadRefs,
+  publicRefsResolution,
+  resolveThreadRefs,
+} from '../thread-refs.js';
 import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
@@ -271,6 +278,33 @@ async function postTurn(req, res, { core, runId, checkRate }) {
   return true;
 }
 
+function previewRefBudget(prompt) {
+  const available = 18_000 - String(prompt || '').length - 320 - 64;
+  return available >= 300 ? Math.min(THREAD_REF_LIMITS.maxRefSectionChars, available) : 0;
+}
+
+function refErrorMessage(code) {
+  if (code === 'too_many') return `话题引用最多 ${THREAD_REF_LIMITS.maxRefs} 条`;
+  if (code === 'sensitive_path') return '这类敏感文件禁止作为话题引用';
+  if (code === 'invalid_path' || code === 'invalid_range') {
+    return '文件引用必须是工作区内的相对路径（不能含 ..、绝对路径、盘符、UNC 或控制符）';
+  }
+  if (code === 'invalid_query') return '知识引用必须填写检索查询';
+  if (code === 'invalid_kind') return '话题引用类型只支持 workspace-file 或 knowledge';
+  return '话题引用格式不合法';
+}
+
+function previewRefs(core, latest, refs) {
+  const resolved = resolveThreadRefs({
+    refs,
+    run: latest,
+    knowledgeStore: core.knowledge || null,
+    prompt: typeof latest?.prompt === 'string' ? latest.prompt : '',
+    maxSectionChars: previewRefBudget(latest?.prompt),
+  });
+  return publicRefsResolution(resolved);
+}
+
 // P2-2 话题上下文管理：发送前查看哪些轮次被注入/截断/省略，并设置锁定轮次与固定约束。
 function threadContextOf(core, runId) {
   const run = readSanitizedRun(core.store, runId);
@@ -282,21 +316,47 @@ function threadContextOf(core, runId) {
   const settings = collectThreadSettings(list);
   const context = planThreadContext(list, { locks: settings.locks, pins: settings.pins });
   const latestTurn = list.reduce((max, item) => Math.max(max, turnOf(item)), 1);
-  return { threadId, latestTurn, locks: settings.locks, pins: settings.pins, context, runs: list };
+  const sorted = [...list].sort((a, b) => {
+    const diff = turnOf(a) - turnOf(b);
+    return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+  const latest = sorted[sorted.length - 1] || run;
+  const refs = settings.refs;
+  return {
+    threadId,
+    latestTurn,
+    locks: settings.locks,
+    pins: settings.pins,
+    refs,
+    refsResolution: previewRefs(core, latest, refs),
+    context,
+    runs: list,
+  };
 }
 
-function getContext(req, res, { core, runId }) {
-  const view = threadContextOf(core, runId);
-  sendJson(res, 200, {
+function contextResponse(view) {
+  return {
     threadId: view.threadId,
     latestTurn: view.latestTurn,
     locks: view.locks,
     pins: view.pins,
+    refs: view.refs,
+    refsResolution: view.refsResolution,
     context: view.context,
-  });
+  };
+}
+
+function getContext(req, res, { core, runId }) {
+  const origin = readSanitizedRun(core.store, runId) || core.store.get?.(runId);
+  if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  // 预览会同步读取引用文件与检索知识，必须和写入口保持同一项目范围校验。
+  assertProjectScope(core, origin.projectId, origin.cwd);
+  const view = threadContextOf(core, runId);
+  sendJson(res, 200, contextResponse(view));
   return true;
 }
 
+// eslint-disable-next-line complexity -- 话题上下文读写校验与显式字段合并集中一处
 async function postContext(req, res, { core, runId, checkRate }) {
   checkRate(req);
   const origin = readSanitizedRun(core.store, runId) || core.store.get?.(runId);
@@ -309,6 +369,9 @@ async function postContext(req, res, { core, runId, checkRate }) {
   if (body?.pins !== undefined && !Array.isArray(body.pins)) {
     throw new HttpError(400, 'pins 必须是文本数组', 'thread_context_invalid');
   }
+  if (body?.refs !== undefined && !Array.isArray(body.refs)) {
+    throw new HttpError(400, 'refs 必须是引用数组', 'thread_context_invalid');
+  }
   const view = threadContextOf(core, runId);
   const existingTurns = new Set(threadTurnNumbers(view.runs));
   const askedLocks = sanitizeThreadLocks(body?.locks);
@@ -320,39 +383,54 @@ async function postContext(req, res, { core, runId, checkRate }) {
       'thread_lock_turn_missing',
     );
   }
-  // 只改请求里明确给出的字段：只提交锁定轮次时不能把固定约束清空，反之亦然。
+  // 只改请求里明确给出的字段：只提交锁定轮次时不能把固定约束/引用清空，反之亦然。
   const locks = body?.locks === undefined ? view.locks : sanitizeThreadLocks(body.locks);
   const pins = body?.pins === undefined ? view.pins : sanitizeThreadPins(body.pins);
+  let refs = view.refs;
+  if (body?.refs !== undefined) {
+    const inspected = inspectThreadRefs(body.refs);
+    if (inspected.errors.length) {
+      throw new HttpError(400, refErrorMessage(inspected.errors[0].code), 'thread_ref_invalid');
+    }
+    // 只校验本次新加的引用：已保存的引用即使后来文件被删/失效，也不能挡住
+    // 用户保存锁定轮次、固定约束或移除其他引用（预览会如实标 skipped）。
+    const keyOf = (ref) =>
+      ref.kind === 'workspace-file'
+        ? `file:${ref.path}`
+        : `knowledge:${ref.query}|${ref.type || ''}|${ref.stage || ''}|${ref.verification || ''}`;
+    const existingKeys = new Set((view.refs || []).map(keyOf));
+    for (const ref of inspected.refs) {
+      if (ref.kind !== 'workspace-file' || existingKeys.has(keyOf(ref))) continue;
+      const check = checkWorkspaceFileRef(ref.path, { cwd: origin.cwd });
+      if (!check.ok) throw new HttpError(400, check.reason, 'thread_ref_invalid');
+    }
+    refs = inspected.refs;
+  }
   const sorted = [...view.runs].sort((a, b) => {
     const diff = turnOf(a) - turnOf(b);
     return diff !== 0 ? diff : String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
   });
   const latest = sorted[sorted.length - 1];
   if (typeof core.store.setThreadContext === 'function') {
-    const saved = core.store.setThreadContext(latest.id, { locks, pins });
+    const saved = core.store.setThreadContext(latest.id, { locks, pins, refs });
     if (!saved?.ok) {
       throw new HttpError(500, '话题上下文写入失败，请检查数据目录是否可写', 'thread_context_save_failed');
     }
   } else {
     for (const item of sorted) {
       if (item.id === latest.id) {
-        core.store.updateRun(item.id, { threadLocks: locks, threadPins: pins });
+        core.store.updateRun(item.id, { threadLocks: locks, threadPins: pins, threadRefs: refs });
       } else if (
         (Array.isArray(item.threadLocks) && item.threadLocks.length) ||
-        (Array.isArray(item.threadPins) && item.threadPins.length)
+        (Array.isArray(item.threadPins) && item.threadPins.length) ||
+        (Array.isArray(item.threadRefs) && item.threadRefs.length)
       ) {
-        core.store.updateRun(item.id, { threadLocks: [], threadPins: [] });
+        core.store.updateRun(item.id, { threadLocks: [], threadPins: [], threadRefs: [] });
       }
     }
   }
   const next = threadContextOf(core, latest.id);
-  sendJson(res, 200, {
-    threadId: next.threadId,
-    latestTurn: next.latestTurn,
-    locks: next.locks,
-    pins: next.pins,
-    context: next.context,
-  });
+  sendJson(res, 200, contextResponse(next));
   return true;
 }
 
@@ -386,6 +464,7 @@ async function postFork(req, res, { core, runId, checkRate }) {
     synthesizerId: body?.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
     fullAccess: body?.fullAccess === true,
     acknowledgeFullAccess: body?.acknowledgeFullAccess === true,
+    ...(body?.inheritRefs === false ? { inheritRefs: false } : {}),
   });
   sendJson(res, 201, { run: publicRun(run), fork: run.forkedFrom || null });
   return true;

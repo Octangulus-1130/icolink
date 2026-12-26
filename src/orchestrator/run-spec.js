@@ -21,6 +21,7 @@ import {
   sanitizeThreadPins,
 } from '../thread.js';
 import { envPolicyFor, resolvePermissionPolicy } from './permissions.js';
+import { sanitizeThreadRefs } from '../thread-refs.js';
 import { resolveGraphAndMode, resolveProjectScope } from './admission.js';
 import { HttpError, assertCwd } from '../security.js';
 import { buildCrossProjectPrompt } from './prompts.js';
@@ -284,11 +285,12 @@ function resolveThread(input) {
       base: sanitizeThreadBase(raw.base),
       locks: sanitizeThreadLocks(raw.locks),
       pins: sanitizeThreadPins(raw.pins),
+      refs: sanitizeThreadRefs(raw.refs),
       forkedFrom,
     };
   }
   if (typeof raw.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(raw.id)) return null;
-  return { id: raw.id, turn, previousRunId, history };
+  return { id: raw.id, turn, previousRunId, history, refs: sanitizeThreadRefs(raw.refs) };
 }
 
 /**

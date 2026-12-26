@@ -12,6 +12,7 @@
 
 import { summarizeText } from './context-budget.js';
 import { redactBoundedText } from './redact-value.js';
+import { collectThreadRefs } from './thread-refs.js';
 
 /** 注入下一轮的对话历史总上限（字符）。超出时从最早的一轮开始省略。 */
 export const THREAD_CONTEXT_CHARS = 16_000;
@@ -67,7 +68,8 @@ export function collectThreadSettings(runs) {
       if (!pins.includes(pin) && pins.length < THREAD_PIN_LIMITS.maxPins) pins.push(pin);
     }
   }
-  return { locks: locks.sort((a, b) => a - b), pins };
+  const refs = collectThreadRefs(list);
+  return { locks: locks.sort((a, b) => a - b), pins, refs };
 }
 
 function sanitizeForkMeta(raw) {

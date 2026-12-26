@@ -2967,6 +2967,50 @@ const EN = {
   已开启本运行事件落盘: 'Event persistence enabled for this run',
   '已关闭本运行事件落盘（已有事件文件保留）':
     'Event persistence disabled for this run (existing event file kept)',
+
+  /* ── C1：话题上下文引用（工作区文件 + 范围知识检索） ── */
+  '引用 {refs} 条；参考索引占用 {used}/{max} 字符':
+    '{refs} reference(s); reference index uses {used}/{max} chars',
+  已截断: 'Truncated',
+  移除引用: 'Remove reference',
+  未解析: 'Not resolved',
+  '上下文引用（最多 6 条；仅保存路径/查询元数据，不保存正文）':
+    'Context references (up to 6; only path/query metadata is stored, never file or knowledge bodies)',
+  '相对工作区的文件路径，如 docs/notes.md': 'Workspace-relative file path, e.g. docs/notes.md',
+  添加文件引用: 'Add file reference',
+  '请填写相对工作区的文件路径。': 'Enter a workspace-relative file path.',
+  '检索当前项目/工作区/话题范围内的知识': 'Search knowledge scoped to the current project/workspace/topic',
+  添加知识引用: 'Add knowledge reference',
+  '请填写知识检索查询。': 'Enter a knowledge search query.',
+  '文件：{path}': 'File: {path}',
+  '知识：{query}': 'Knowledge: {query}',
+  工作区内的文件不存在或不可读: 'The file does not exist or is unreadable in the workspace',
+  '文件内容像二进制，拒绝作为文本引用': 'The file looks binary; refused as a text reference',
+  '文件超过引用大小上限，拒绝读取': 'The file exceeds the reference size limit; refused',
+  这类文件不做文本抽取: 'This kind of file is not extracted as text',
+  这类敏感文件禁止作为话题引用: 'Sensitive files cannot be used as topic references',
+  文件路径不合法: 'Invalid file path',
+  '引用路径不能是符号链接或 Junction': 'Reference paths cannot be symlinks or junctions',
+  文件不在本次运行的工作目录内: 'The file is outside this run working directory',
+  只能引用普通文件: 'Only regular files can be referenced',
+  运行工作目录不可用: 'Run working directory is unavailable',
+  引用文件没有可注入的文本内容: 'The referenced file has no text to inject',
+  知识存储未初始化: 'Knowledge store is not initialized',
+  当前范围内没有检索到知识: 'No knowledge matched in the current scope',
+  知识检索失败: 'Knowledge search failed',
+  缺少可用的知识检索范围: 'No usable knowledge scope',
+  '参考索引超出长度预算，未注入': 'Reference index exceeded the length budget and was not injected',
+  '长度预算紧张：仅列出索引，未注入摘录': 'Tight length budget: index only, no excerpts injected',
+  '文件超过前缀上限，仅读取前缀': 'The file exceeds the prefix limit; only its prefix was read',
+  仅注入了按相关性选出的部分摘录:
+    'Only the most relevant excerpts were injected (the original file/knowledge stays authoritative)',
+  长度预算只够注入部分摘录: 'The length budget only allowed part of the excerpts',
+  '硬链接别名可能把工作区外或敏感内容带进上下文，禁止作为话题引用':
+    'Hard-link aliases could bring content from outside the workspace or sensitive files into context; not allowed as topic references',
+  '文件在校验与读取之间被替换，已拒绝读取（请重试）':
+    'The file was replaced between validation and reading; refused (please retry)',
+  '请求的行范围超出已读取的 20000 字前缀':
+    'The requested line range is beyond the 20000-character prefix that was read',
 };
 
 let locale = 'zh';

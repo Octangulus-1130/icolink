@@ -17,6 +17,7 @@ import { normalizeReviewIndependence, sanitizeReviewHistory } from '../task-grap
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from '../thread.js';
+import { sanitizeThreadRefs } from '../thread-refs.js';
 import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 
@@ -216,6 +217,7 @@ export function sanitizeStoredRun(item) {
     threadLocks: sanitizeThreadLocks(item.threadLocks),
     threadPins: sanitizeThreadPins(item.threadPins),
     threadBase: sanitizeThreadBase(item.threadBase),
+    threadRefs: sanitizeThreadRefs(item.threadRefs),
     forkedFrom: sanitizeForkMeta(item.forkedFrom),
     prompt: typeof item.prompt === 'string' ? redact(item.prompt).slice(0, 20000) : '',
     mode: typeof item.mode === 'string' ? redact(item.mode).slice(0, 20) : 'broadcast',

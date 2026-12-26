@@ -187,6 +187,7 @@ const EN = {
   baseline_action_invalid: 'The baseline action must be apply or restore.',
   doctor_failed: 'The environment doctor check could not be completed.',
   thread_context_invalid: 'Context settings must provide arrays for locks and pins.',
+  thread_ref_invalid: 'Topic reference is invalid: use a workspace-relative text file or a knowledge query.',
   thread_lock_turn_missing: 'Cannot lock a turn that does not exist in this topic.',
   fork_turn_invalid: 'The turn to fork from is invalid.',
   fork_turn_missing: 'That turn does not exist in this topic.',

@@ -37,6 +37,7 @@ import {
   sanitizeRunKind,
 } from './store/sanitizers.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
+import { sanitizeThreadRefs } from './thread-refs.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
 import { EventSpillWriter, eventsEnabledForRun, sanitizeEventsSettings } from './event-spill.js';
@@ -527,6 +528,7 @@ export class Store {
       threadLocks: sanitizeThreadLocks(run.threadLocks),
       threadPins: sanitizeThreadPins(run.threadPins),
       threadBase: sanitizeThreadBase(run.threadBase),
+      threadRefs: sanitizeThreadRefs(run.threadRefs),
       forkedFrom: sanitizeForkMeta(run.forkedFrom),
       prompt: redactBoundedText(String(run.prompt || ''), 4000),
       mode: text(run.mode, 20),
@@ -688,6 +690,7 @@ export class Store {
       threadLocks: sanitizeThreadLocks(input.threadLocks),
       threadPins: sanitizeThreadPins(input.threadPins),
       threadBase: sanitizeThreadBase(input.threadBase),
+      threadRefs: sanitizeThreadRefs(input.threadRefs),
       forkedFrom: sanitizeForkMeta(input.forkedFrom),
       prompt: redactBoundedText(String(input.prompt || ''), 20000),
       mode: input.mode,
@@ -1291,7 +1294,7 @@ export class Store {
    * @returns {{ok: boolean, threadId?: string, updated?: string[], failed?: string[]}}
    */
   // eslint-disable-next-line complexity -- 跨进程话题元数据更新按字段白名单线性处理
-  setThreadContext(runId, { locks = [], pins = [] } = {}) {
+  setThreadContext(runId, { locks = [], pins = [], refs = [] } = {}) {
     const target = this.get(runId) || this.#readDiskRun(runId);
     if (!target) return { ok: false, reason: 'missing' };
     const threadId = target.threadId || target.id;
@@ -1308,6 +1311,7 @@ export class Store {
     if (!latest) return { ok: false, reason: 'missing' };
     const nextLocks = sanitizeThreadLocks(locks);
     const nextPins = sanitizeThreadPins(pins);
+    const nextRefs = sanitizeThreadRefs(refs);
     const updated = [];
     const failed = [];
     for (const [id, listed] of members) {
@@ -1319,13 +1323,17 @@ export class Store {
       }
       const applyLocks = id === latest.id ? nextLocks : [];
       const applyPins = id === latest.id ? nextPins : [];
+      const applyRefs = id === latest.id ? nextRefs : [];
       const same =
         JSON.stringify(Array.isArray(fresh.threadLocks) ? fresh.threadLocks : []) ===
           JSON.stringify(applyLocks) &&
-        JSON.stringify(Array.isArray(fresh.threadPins) ? fresh.threadPins : []) === JSON.stringify(applyPins);
+        JSON.stringify(Array.isArray(fresh.threadPins) ? fresh.threadPins : []) ===
+          JSON.stringify(applyPins) &&
+        JSON.stringify(Array.isArray(fresh.threadRefs) ? fresh.threadRefs : []) === JSON.stringify(applyRefs);
       if (same) continue;
       fresh.threadLocks = applyLocks;
       fresh.threadPins = applyPins;
+      fresh.threadRefs = applyRefs;
       if (inMemory) {
         this.dirty.add(id);
         this.#emit(id, { t: 'run', run: publicRun(fresh) });
@@ -1462,6 +1470,7 @@ export class Store {
     if (patch.threadLocks !== undefined) run.threadLocks = sanitizeThreadLocks(patch.threadLocks);
     if (patch.threadPins !== undefined) run.threadPins = sanitizeThreadPins(patch.threadPins);
     if (patch.threadBase !== undefined) run.threadBase = sanitizeThreadBase(patch.threadBase);
+    if (patch.threadRefs !== undefined) run.threadRefs = sanitizeThreadRefs(patch.threadRefs);
     if (patch.forkedFrom !== undefined) run.forkedFrom = sanitizeForkMeta(patch.forkedFrom);
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);

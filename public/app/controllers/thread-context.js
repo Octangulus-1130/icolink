@@ -59,11 +59,11 @@ function sync(run) {
   reload(run.id);
 }
 
-async function saveContext(runId, locks, pins, rerender = true) {
+async function saveContext(runId, locks, pins, refs, rerender = true) {
   try {
     const data = await request(`/api/runs/${encodeURIComponent(runId)}/context`, {
       method: 'POST',
-      body: { locks, pins },
+      body: { locks, pins, refs },
     });
     currentData = data;
     state.threadContext = data;
@@ -72,6 +72,47 @@ async function saveContext(runId, locks, pins, rerender = true) {
   } catch (error) {
     if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
   }
+}
+
+const REF_REASON_TEXT = {
+  missing: '工作区内的文件不存在或不可读',
+  binary: '文件内容像二进制，拒绝作为文本引用',
+  too_large: '文件超过引用大小上限，拒绝读取',
+  unsupported_type: '这类文件不做文本抽取',
+  sensitive_path: '这类敏感文件禁止作为话题引用',
+  invalid_path: '文件路径不合法',
+  symlink: '引用路径不能是符号链接或 Junction',
+  outside: '文件不在本次运行的工作目录内',
+  not_file: '只能引用普通文件',
+  no_cwd: '运行工作目录不可用',
+  empty: '引用文件没有可注入的文本内容',
+  knowledge_store_missing: '知识存储未初始化',
+  no_results: '当前范围内没有检索到知识',
+  knowledge_error: '知识检索失败',
+  scope_missing: '缺少可用的知识检索范围',
+  budget_omitted: '参考索引超出长度预算，未注入',
+  index_only: '长度预算紧张：仅列出索引，未注入摘录',
+  file_truncated: '文件超过前缀上限，仅读取前缀',
+  excerpt_truncated: '仅注入了按相关性选出的部分摘录',
+  excerpt_budget: '长度预算只够注入部分摘录',
+  hardlink: '硬链接别名可能把工作区外或敏感内容带进上下文，禁止作为话题引用',
+  changed: '文件在校验与读取之间被替换，已拒绝读取（请重试）',
+  range_outside_prefix: '请求的行范围超出已读取的 20000 字前缀',
+};
+
+function refStatusText(item) {
+  const status =
+    item.status === 'injected' ? t('已注入') : item.status === 'truncated' ? t('已截断') : t('已跳过');
+  const reasonKey = REF_REASON_TEXT[item.reasonCode];
+  return reasonKey ? `${status} · ${t(reasonKey)}` : status;
+}
+
+function refSummaryText(item) {
+  if (item.kind === 'knowledge') {
+    const title = Array.isArray(item.entries) && item.entries[0]?.title ? ` · ${item.entries[0].title}` : '';
+    return `${t('知识：{query}', { query: item.query })}${title}`;
+  }
+  return t('文件：{path}', { path: item.path });
 }
 
 async function submitFork(runId, turn, prompt) {
@@ -103,6 +144,7 @@ function statusLabel(turn) {
   return t('已注入');
 }
 
+// eslint-disable-next-line complexity, max-lines-per-function -- 话题上下文面板各区块线性渲染集中一处
 function render() {
   const box = ui.threadContext;
   const run = state.run;
@@ -116,8 +158,16 @@ function render() {
   const turns = Array.isArray(context.turns) ? context.turns : [];
   const locks = Array.isArray(currentData.locks) ? currentData.locks : [];
   const pins = Array.isArray(currentData.pins) ? currentData.pins : [];
+  const refs = Array.isArray(currentData.refs) ? currentData.refs : [];
+  const resolution = currentData.refsResolution || {
+    mode: 'none',
+    items: [],
+    maxChars: 0,
+    usedChars: 0,
+    note: '',
+  };
   const forked = run.forkedFrom && typeof run.forkedFrom === 'object' ? run.forkedFrom : null;
-  const multi = turns.length > 1 || locks.length > 0 || pins.length > 0 || Boolean(forked);
+  const multi = turns.length > 1 || locks.length > 0 || pins.length > 0 || refs.length > 0 || Boolean(forked);
   if (!multi) {
     box.hidden = true;
     box.replaceChildren();
@@ -138,6 +188,15 @@ function render() {
         omitted: context.omittedTurns || 0,
         locks: locks.length,
         pins: pins.length,
+      }),
+    ),
+    elem(
+      'span',
+      'field-note',
+      t('引用 {refs} 条；参考索引占用 {used}/{max} 字符', {
+        refs: refs.length,
+        used: resolution.usedChars || 0,
+        max: resolution.maxChars || 0,
       }),
     ),
   );
@@ -177,7 +236,7 @@ function render() {
       const nextLocks = turn.locked
         ? locks.filter((value) => Number(value) !== Number(turn.turn))
         : [...locks, Number(turn.turn)];
-      saveContext(run.id, nextLocks, pins);
+      saveContext(run.id, nextLocks, pins, refs);
     });
     const forkBtn = elem('button', 'btn btn-quiet btn-sm', t('从这一轮分叉'));
     forkBtn.type = 'button';
@@ -242,10 +301,83 @@ function render() {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-    saveContext(run.id, locks, nextPins);
+    saveContext(run.id, locks, nextPins, refs);
   });
   pinsBox.append(pinsInput, save);
   body.append(pinsBox);
+
+  const refsBox = elem('div', 'thread-context-refs');
+  refsBox.append(
+    elem('label', 'field-note', t('上下文引用（最多 6 条；仅保存路径/查询元数据，不保存正文）')),
+  );
+  if (resolution.note) {
+    refsBox.append(elem('p', 'field-note thread-refs-note', resolution.note));
+  }
+  const statusByRef = new Map(
+    (Array.isArray(resolution.items) ? resolution.items : []).map((item) => [item.id, item]),
+  );
+  const refList = elem('ul', 'thread-context-turns thread-refs-list');
+  for (const ref of refs) {
+    const status = statusByRef.get(ref.id);
+    const li = elem('li', 'thread-context-turn thread-ref-item');
+    li.append(
+      elem('span', 'thread-ref-label', refSummaryText(ref)),
+      elem('span', 'field-note', status ? refStatusText(status) : t('未解析')),
+    );
+    const remove = elem('button', 'btn btn-quiet btn-sm', t('移除引用'));
+    remove.type = 'button';
+    remove.addEventListener('click', () => {
+      saveContext(
+        run.id,
+        locks,
+        pins,
+        refs.filter((item) => item.id !== ref.id),
+      );
+    });
+    const actions = elem('span', 'thread-context-actions');
+    actions.append(remove);
+    li.append(actions);
+    refList.append(li);
+  }
+  refsBox.append(refList);
+  if (refs.length < 6) {
+    const addRow = elem('div', 'thread-ref-add');
+    const pathInput = elem('input', 'thread-ref-file-input');
+    pathInput.type = 'text';
+    pathInput.maxLength = 300;
+    pathInput.placeholder = t('相对工作区的文件路径，如 docs/notes.md');
+    const addFile = elem('button', 'btn btn-quiet btn-sm', t('添加文件引用'));
+    addFile.type = 'button';
+    addFile.addEventListener('click', () => {
+      const value = String(pathInput.value || '').trim();
+      if (!value) {
+        notify(t('请填写相对工作区的文件路径。'), 'error');
+        return;
+      }
+      saveContext(run.id, locks, pins, [...refs, { kind: 'workspace-file', path: value }]);
+    });
+    addRow.append(pathInput, addFile);
+    refsBox.append(addRow);
+
+    const knowRow = elem('div', 'thread-ref-add');
+    const queryInput = elem('input', 'thread-ref-knowledge-input');
+    queryInput.type = 'text';
+    queryInput.maxLength = 100;
+    queryInput.placeholder = t('检索当前项目/工作区/话题范围内的知识');
+    const addKnowledge = elem('button', 'btn btn-quiet btn-sm', t('添加知识引用'));
+    addKnowledge.type = 'button';
+    addKnowledge.addEventListener('click', () => {
+      const value = String(queryInput.value || '').trim();
+      if (!value) {
+        notify(t('请填写知识检索查询。'), 'error');
+        return;
+      }
+      saveContext(run.id, locks, pins, [...refs, { kind: 'knowledge', query: value }]);
+    });
+    knowRow.append(queryInput, addKnowledge);
+    refsBox.append(knowRow);
+  }
+  body.append(refsBox);
   details.append(body);
   box.replaceChildren(details);
 }

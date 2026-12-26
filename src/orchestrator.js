@@ -55,6 +55,7 @@ import {
 import { createCancelChannel } from './cancel-channel.js';
 import { restoreBudget } from './budget.js';
 import { pickBudgetProject } from './budget-preflight.js';
+import { THREAD_REF_LIMITS, resolveThreadRefs } from './thread-refs.js';
 import { buildStepResumePlan } from './step-resume.js';
 import { executeStepRerunPlan } from './orchestrator/step-rerun.js';
 export { envPolicyFor, resolvePermissionPolicy };
@@ -137,16 +138,72 @@ function continueHarnesses(latest, asked) {
   return list.length ? list : latest.harnessIds;
 }
 
+/** 参考索引在单条指令预算里最多占的字符数与最低可用预算（再低就整体省略并写明原因）。 */
+const REF_SECTION_MIN_BUDGET = 300;
+
+/** 把历史前缀里的固定约束块与轮次正文拆开，便于把参考索引插在两者之间。 */
+function splitPinsPrefix(history) {
+  const text = String(history || '').trim();
+  const match = /^## 固定约束（用户锁定）\n[\s\S]*?(?:\n\n|$)/.exec(text);
+  if (!match) return { pins: '', rest: text };
+  return { pins: match[0].trimEnd(), rest: text.slice(match[0].length).trim() };
+}
+
+/** 有参考索引时的布局：固定约束 → 参考索引（数据）→ 历史对话 → 本轮消息。 */
+function composeRefThreadPrompt({ history, refSection, prompt, turn, historyOmittedNote = '' }) {
+  const current = Number.isInteger(turn) && turn > 1 ? turn : 2;
+  const text = String(history || '').trim();
+  const split = splitPinsPrefix(text);
+  const pins = split.pins;
+  const rest = split.rest;
+  if (!text) {
+    const parts = [];
+    if (refSection) parts.push(refSection);
+    if (historyOmittedNote) parts.push(historyOmittedNote);
+    parts.push(prompt);
+    return parts.join('\n\n');
+  }
+  const parts = [];
+  if (pins) parts.push(pins);
+  if (refSection) parts.push(refSection);
+  parts.push(
+    `## 同一话题的历史对话（前 ${current - 1} 轮）`,
+    '这是同一话题的延续：请结合下面的历史继续回应，不要当成新话题重新开始；如果本轮要求与历史结论冲突，以本轮为准。',
+    '',
+  );
+  if (rest) parts.push(rest);
+  parts.push('', `## 本轮用户消息（第 ${current} 轮）`, prompt);
+  return parts.join('\n');
+}
+
 /** 本轮实际发给 Harness 的指令：同一话题时把历史对话放在前面，并守住命令行总长。 */
-function composeTaskPrompt({ thread, prompt, promptSections }) {
-  if (!thread?.history) return prompt;
-  // 历史、本轮指令与材料正文共用一条命令行上限（Windows 30k 字符，还要给
-  // Harness 参数与协作前言留余量）：本轮指令/材料越长，能带的历史越短，
-  // 不够装就整轮省略并留下说明，绝不拼出一条 spawn 必炸的指令。
+function composeTaskPrompt({ thread, prompt, promptSections, refs = null }) {
+  const rawRefSection = refs?.section || '';
+  const refNote = refs?.totalRefs > 0 && refs?.note ? String(refs.note) : '';
+  const refBlockText = rawRefSection && refNote ? `${rawRefSection}\n${refNote}` : rawRefSection || refNote;
+  if (!thread?.history) {
+    if (refBlockText) return `${refBlockText}\n\n${prompt}`;
+    return prompt;
+  }
+  // 历史、本轮指令、材料正文与参考索引共用一条命令行上限（Windows 30k 字符，
+  // 还要给 Harness 参数与协作前言留余量）：本轮越长，能带的越少；不够装就
+  // 整轮省略/降级并留下说明，绝不拼出一条 spawn 必炸的指令。
   const safeChars = 18_000;
   const sectionChars = promptSections?.full?.length || 0;
-  const room = safeChars - prompt.length - sectionChars - 320;
+  const refBlock = refBlockText ? `${refBlockText}\n\n` : '';
+  const room = safeChars - prompt.length - sectionChars - 320 - refBlock.length;
   const history = room > 0 ? trimThreadTranscript(thread.history, room) : '';
+  if (refBlockText) {
+    return composeRefThreadPrompt({
+      history,
+      refSection: refBlockText,
+      prompt,
+      turn: thread.turn,
+      historyOmittedNote: history
+        ? ''
+        : `（这是同一话题的第 ${thread.turn} 轮追问；此前对话因单条指令长度上限未注入。）`,
+    });
+  }
   if (history) return composeThreadPrompt(history, prompt, thread.turn);
   return `（这是同一话题的第 ${thread.turn} 轮追问；此前对话因单条指令长度上限未注入。）\n\n${prompt}`;
 }
@@ -422,6 +479,7 @@ export class Orchestrator {
    * @param {object} input
    * @returns {Promise<import('./types.js').RunRecord>}
    */
+  // eslint-disable-next-line complexity -- 启动归一、引用解析与登记集中一处
   async start(input) {
     // 转换层可能还在 listen 的半路上。等它一下，免得第一次运行就因为端点还没
     // 生出来而静默回落到直连——那种「开关开着却没用上」最难自查。
@@ -479,6 +537,7 @@ export class Orchestrator {
       threadLocks: thread?.locks,
       threadPins: thread?.pins,
       threadBase: thread?.base,
+      threadRefs: thread?.refs,
       forkedFrom: thread?.forkedFrom,
       // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
       // 空串保留「未指定项目」的历史语义。
@@ -569,7 +628,25 @@ export class Orchestrator {
     // 同一话题的追问：把此前几轮压成历史对话放在本轮消息前面。run.prompt
     // 仍只保留本轮用户消息（标题、侧栏与总览都按它概括），历史只在发给
     // Harness 的指令里出现——两者混在一起会让每轮的「问题」变成整段记录。
-    const taskPrompt = composeTaskPrompt({ thread, prompt, promptSections });
+    // C1：发送前按同一解析逻辑读取引用（工作区文件 + 有范围知识检索），
+    // 预算与历史/材料共享 18,000 字符总账；解析结果只进本轮提示词，不落正文。
+    const refs = Array.isArray(thread?.refs) && thread.refs.length ? thread.refs : [];
+    const sectionChars = promptSections?.full?.length || 0;
+    const availableRefChars = 18_000 - prompt.length - sectionChars - 320 - 64;
+    const refBudget =
+      availableRefChars >= REF_SECTION_MIN_BUDGET
+        ? Math.min(THREAD_REF_LIMITS.maxRefSectionChars, availableRefChars)
+        : 0;
+    const resolvedRefs = refs.length
+      ? resolveThreadRefs({
+          refs,
+          run: this.store.get(run.id) || run,
+          knowledgeStore: this.knowledgeStore,
+          prompt,
+          maxSectionChars: refBudget,
+        })
+      : null;
+    const taskPrompt = composeTaskPrompt({ thread, prompt, promptSections, refs: resolvedRefs });
     // #runStep / #collabBrief 只拿得到 runId；挂上与黑板名单同一份编制结论，
     // 由 #releaseRunResources 在运行结束时释放。
     this.runRosters.set(run.id, roster);
@@ -679,7 +756,7 @@ export class Orchestrator {
         // 完全访问是单次授权：不随话题继承，必须本轮重新确认。
         fullAccess: input.fullAccess === true,
         acknowledgeFullAccess: input.acknowledgeFullAccess === true,
-        thread: { id: threadId, turn, previousRunId: latest.id, history },
+        thread: { id: threadId, turn, previousRunId: latest.id, history, refs: settings.refs },
       });
     } finally {
       this.threadStarts.delete(threadId);
@@ -772,6 +849,7 @@ export class Orchestrator {
         base,
         pins: settings.pins,
         locks: copiedLocks,
+        refs: input.inheritRefs === false ? [] : settings.refs,
         forkedFrom: {
           threadId,
           runId: target.id,
