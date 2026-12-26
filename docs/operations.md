@@ -517,7 +517,7 @@ Windows：
 | 「检测到 icolink 仍在运行」 | 提示里的角色与 PID | 桌面应用/MCP/CLI 没退；关掉再重试（见「租约」） |
 | 「租约锁被占用」 | `<数据目录>.active/lock.lock` | 有进程卡住或残片；确认没人跑后删掉该文件 |
 | 「上次目录替换没有收尾」 | `icolink doctor` 的 transaction | 恢复/更新/构建崩在换名之间；见「事务恢复」 |
-| 「重跑未完成步骤」返回 `step_rerun_in_progress` | `<数据目录>/.run-claims/<runId>.json` | 另一个 icolink 进程正在重跑该运行；若确认进程已不存在（崩溃残留死 PID），下次获取/启动会自动回收，也可确认后手动删对应死占位（不要删活进程的占位） |
+| 「重跑未完成步骤」返回 `step_rerun_in_progress` | `<数据目录>/.run-claims/<runId>.json`（及临时 `runId.lock` / `runId.take-<指纹>`） | 另一个 icolink 进程正在重跑该运行；若确认进程已不存在（崩溃残留死 PID），下次获取/启动会自动回收，也可确认后手动删对应死占位（不要删活进程的占位；`.take-*` 是陈旧锁回收的短时标记，过期死标记启动清理会回收） |
 | 跨进程取消返回 `cancel_channel_unavailable` | `<数据目录>/cancel/` 的 DACL/链接 | Windows 上取消目录 ACL 收紧或回读失败、或 baseDir/cancel 是链接/Junction；修复权限或链接后重试（通道 fail-closed，不会走弱权限目录） |
 
 日志与诊断（P2-4）：
