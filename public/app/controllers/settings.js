@@ -719,6 +719,21 @@ function renderBoundaryStatus(ctx) {
   }
 }
 
+function fillEventsSettings(ui, settings) {
+  if (ui.setEventsPersist) ui.setEventsPersist.checked = settings.events?.persist === 'on';
+  if (ui.setEventsMaxCount) {
+    const count = Number(settings.events?.maxEventsPerRun);
+    ui.setEventsMaxCount.value = String(
+      count === 5000 || !Number.isFinite(count) ? 5000 : Math.min(20000, Math.max(200, Math.round(count))),
+    );
+  }
+  if (ui.setEventsMaxBytes) {
+    const bytes = Number(settings.events?.maxBytesPerRun);
+    const mb = Number.isFinite(bytes) && bytes > 0 ? bytes / (1024 * 1024) : 2;
+    ui.setEventsMaxBytes.value = String(Math.round(Math.min(8, Math.max(0.25, mb)) * 100) / 100);
+  }
+}
+
 function syncSettingsControls(ctx) {
   const { state, ui, clampInt } = ctx;
   const settings = state.settings || {};
@@ -737,6 +752,7 @@ function syncSettingsControls(ctx) {
     ui.setDecisionTimeoutAction.value =
       settings.decisionGate?.onTimeout === 'complete' ? 'complete' : 'cancel';
   }
+  fillEventsSettings(ui, settings);
   if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
   if (ui.setStepOutputLimit) {
     ui.setStepOutputLimit.value = String(
@@ -849,6 +865,7 @@ function openSettings(ctx) {
     ui.setDecisionTimeoutAction.value =
       settings.decisionGate?.onTimeout === 'complete' ? 'complete' : 'cancel';
   }
+  fillEventsSettings(ui, settings);
   if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
   if (ui.setStepOutputLimit) {
     ui.setStepOutputLimit.value = String(
@@ -969,6 +986,16 @@ async function saveSettings(ctx) {
         return Number.isFinite(minutes) ? Math.round(minutes * 60_000) : 30 * 60_000;
       })(),
       onTimeout: ui.setDecisionTimeoutAction?.value === 'complete' ? 'complete' : 'cancel',
+    },
+    // C3：事件窗口按需落盘（默认关闭）。上限服务端再夹紧到 200..20000 / 256KB..8MB。
+    events: {
+      persist: ui.setEventsPersist?.checked ? 'on' : 'off',
+      maxEventsPerRun: clampInt(ui.setEventsMaxCount?.value, 200, 20000, 5000),
+      maxBytesPerRun: (() => {
+        const mb = Number(String(ui.setEventsMaxBytes?.value ?? '').trim());
+        if (!Number.isFinite(mb) || mb <= 0) return 2 * 1024 * 1024;
+        return Math.round(Math.min(8, Math.max(0.25, mb)) * 1024 * 1024);
+      })(),
     },
     // P1-4：自动检查更新（仅提示、不自动安装）。
     autoCheckUpdates: Boolean(ui.setAutoCheckUpdates?.checked),

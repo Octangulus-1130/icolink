@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 运行路由动作分派与事件分页/落盘处理集中在一处，便于按路径核对鉴权、owner 与参数顺序。 */
 /**
  * 运行路由（Batch 2 第十组）。
  *
@@ -30,6 +31,7 @@ import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
 import { canRecordDecision } from '../decision-gate.js';
+import { queryRunEvents } from '../event-spill.js';
 import { scopedBudgetView } from './budget.js';
 
 const RATE_WINDOW_MS = 60_000;
@@ -40,7 +42,7 @@ const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
 const RUN_PATH =
-  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
 const stringOf = (value) => (typeof value === 'string' ? value : '');
 
@@ -459,7 +461,7 @@ async function postRerun(req, res, { core, params }) {
 // ── 单次运行的资源（runId + action） ─────────────────────────
 
 // 时间线向前翻页（U02）：快照只带最近 24 条，更早的按 seq 游标取。
-// 内存里最多留 MAX_EVENTS 条；更早的完整历史在审计里，这里如实说明。
+// C3：默认 source=auto 合并磁盘事件与内存当前 200 条；无磁盘文件时响应与旧版一致。
 function getEvents(req, res, { core, runId, url }) {
   const run = readSanitizedRun(core.store, runId);
   if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -470,15 +472,75 @@ function getEvents(req, res, { core, runId, url }) {
   if (beforeRaw != null && !Number.isFinite(before)) {
     throw new HttpError(400, 'before 必须是事件序号', 'bad_cursor');
   }
+  const sourceRaw = url.searchParams.get('source');
+  const source = sourceRaw == null || sourceRaw === '' ? 'auto' : sourceRaw;
+  if (!['auto', 'memory', 'disk'].includes(source)) {
+    throw new HttpError(400, 'source 只能是 auto、memory 或 disk', 'bad_source');
+  }
   const all = (Array.isArray(run.events) ? run.events : []).map(publicEvent).filter(Boolean);
-  const older = before == null ? all : all.filter((item) => item.seq < before);
-  const page = older.slice(-limit);
-  const hasMore = older.length > page.length;
+  const result = queryRunEvents({
+    storage: core.store?.storage || null,
+    runId,
+    memoryEvents: all,
+    before,
+    limit,
+    source,
+  });
+  const hasMore = result.hasMore;
+  const page = result.events;
   sendJson(res, 200, {
     events: page,
     nextBefore: hasMore && page.length ? page[0].seq : null,
     kept: all.length,
     capped: all.length >= MAX_EVENTS,
+    ...(result.meta || {}),
+  });
+  return true;
+}
+
+// C3：单 run 事件落盘开关。仅持有该 run 的 owner 进程可切换活跃 run；
+// 终态离线 run 允许回填已有内存窗口并标记不再继续。关闭保留已有事件文件。
+async function postEventsPersist(req, res, { core, runId }) {
+  const body = await readJsonBody(req);
+  if (typeof body?.enabled !== 'boolean') {
+    throw new HttpError(400, 'enabled 必须是布尔值', 'events_persist_invalid');
+  }
+  const mem = core.store.get?.(runId) || null;
+  const run = mem || readSanitizedRun(core.store, runId);
+  if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  if (!isTerminal(run.state) && (!mem || Number(mem.ownerPid) !== process.pid)) {
+    throw new HttpError(
+      409,
+      '这次运行由另一个仍在运行的 icolink 进程持有，请在启动它的窗口操作',
+      'run_owned_elsewhere',
+    );
+  }
+  if (typeof core.store.setEventsPersist !== 'function') {
+    throw new HttpError(500, '当前服务不支持事件落盘切换', 'events_persist_unavailable');
+  }
+  const result = core.store.setEventsPersist(runId, body.enabled);
+  if (!result) throw new HttpError(404, '找不到这次运行', 'run_missing');
+  const view = queryRunEvents({
+    storage: core.store.storage || null,
+    runId,
+    memoryEvents: result.run.events,
+    limit: 1,
+    before: null,
+    source: 'auto',
+  });
+  const spill = view.meta?.spill || {
+    available: false,
+    truncated: false,
+    firstSeq: 0,
+    lastSeq: 0,
+    reason: core.store.lastEventSpillError ? 'write_failed' : 'missing',
+  };
+  sendJson(res, 200, {
+    run: publicRun(result.run),
+    enabled: result.enabled,
+    continued: result.continued,
+    persisted: view.meta?.persisted === true,
+    spill,
   });
   return true;
 }
@@ -880,6 +942,7 @@ function deleteRun(req, res, { core, runId }) {
     ['artifacts', (id) => core.artifacts?.forgetRun?.(id)],
     ['memory', (id) => core.orchestrator?.forgetRun?.(id)],
     ['knowledge', (id) => core.knowledge?.removeRun?.(id)],
+    ['events', (id) => core.store?.storage?.removeEvents?.(id)],
   ];
   const cleanupFailed = [];
   for (const id of removed) {
@@ -907,6 +970,7 @@ const RUN_ACTIONS = {
   '': { GET: getRun, DELETE: deleteRun },
   '/archive': { POST: postArchiveRun },
   '/events': { GET: getEvents },
+  '/events/persist': { POST: postEventsPersist },
   '/stream': { GET: getStream },
   '/cancel': { POST: postCancel },
   '/budget': { POST: postBudget },

@@ -7,7 +7,7 @@
 
 import { clampInt } from '../util.js';
 import { collectWorkspace } from '../workspace.js';
-import { publicEvent } from '../store/public-shape.js';
+import { queryRunEvents } from '../event-spill.js';
 
 export const MAX_EVENT_PAGE = 200;
 
@@ -25,7 +25,7 @@ export const QUERY_TOOLS = {
   },
 
   icolink_get_events: (ctx) => {
-    const { args, done, scoped, setRun } = ctx;
+    const { args, core, done, scoped, setRun } = ctx;
     const resolved = scoped({ runId: args.runId, projectId: args.projectId });
     if (resolved.error) return done(resolved.error, true, 'scope');
     const run = resolved.run;
@@ -34,20 +34,20 @@ export const QUERY_TOOLS = {
     const asked = Number(args.afterSeq);
     const after = Number.isFinite(asked) && asked > 0 ? Math.trunc(asked) : 0;
     const limit = clampInt(args.limit, 1, MAX_EVENT_PAGE, 50);
-    const all = Array.isArray(run.events) ? run.events : [];
-    const firstSeq = Number(all[0]?.seq) || 0;
-    // 事件只保留最近 200 条：游标比第一条还小，说明中间有事件已经被裁掉。
-    // 必须显式告诉调用方，不能让它以为「没有新事件」。
-    //
-    // 初读（after=0）同样要判：现存事件从 seq=101 开始时，返回 trimmed:false
-    // 会让调用方以为「从头看过了」，而 1..100 早就没了。
-    const trimmed = all.length > 0 && firstSeq > after + 1;
+    // C3：合并磁盘事件与内存当前窗口（按 seq 去重升序）。磁盘覆盖旧游标时不再
+    // 误报 trimmed；只有 afterSeq 之后的第一个可取事件确实存在缺口才报 trimmed。
+    const view = queryRunEvents({
+      storage: core?.store?.storage || null,
+      runId: run.id,
+      memoryEvents: run.events,
+      after,
+      limit,
+      source: 'auto',
+    });
+    const page = view.events;
+    const trimmed = view.firstMatchedSeq > 0 && view.firstMatchedSeq > after + 1;
     const cursorAhead = after > (Number(run.seq) || 0);
-    const matched = all.filter((event) => (Number(event.seq) || 0) > after);
-    const rawPage = matched.slice(0, limit);
-    // 与公开事件路径一致：规范字段投影 + 有界长度 + redact()。
-    const page = rawPage.map(publicEvent).filter(Boolean);
-    const nextSeq = rawPage.length ? Number(rawPage[rawPage.length - 1]?.seq) || after : after;
+    const nextSeq = page.length ? Number(page[page.length - 1]?.seq) || after : after;
     return done(
       JSON.stringify(
         {
@@ -56,10 +56,11 @@ export const QUERY_TOOLS = {
           seq: Number(run.seq) || 0,
           afterSeq: after,
           nextSeq,
-          hasMore: matched.length > rawPage.length,
+          hasMore: view.hasMore,
           trimmed,
           cursorAhead,
           events: page,
+          ...(view.meta || {}),
         },
         null,
         2,

@@ -2945,6 +2945,28 @@ const EN = {
   '本次未设置预算上限。': 'No run budget limits are set.',
   '这些 Harness 不回报部分或全部 usage，对应上限不可控：{names}':
     'These harnesses do not report some or all usage, so the matching limits are uncontrollable: {names}',
+
+  /* ── C3：事件窗口按需落盘（默认关闭） ── */
+  事件窗口按需落盘: 'Persist event window on demand',
+  事件落盘: 'Persist events',
+  '开启后将状态事件追加写入数据目录（默认关闭）':
+    'When enabled, state events are appended to the data directory (off by default)',
+  '单 run 事件条数上限': 'Events per run limit',
+  '单 run 事件字节上限（MB）': 'Event bytes per run limit (MB)',
+  '默认关闭；范围 200–20000 条、0.25–8 MB（256 KB–8 MB），非法回落默认（5000 条 / 2 MB）。只追加脱敏后的状态事件，不保存提示词、输出、命令行或环境变量；达到上限停止并标记截断。':
+    'Off by default; ranges 200–20000 events and 0.25–8 MB (256 KB–8 MB), invalid values fall back to defaults (5000 events / 2 MB). Only redacted state events are appended; prompts, outputs, command lines and environment variables are never saved. Writing stops and is marked truncated once a limit is reached.',
+  开启事件落盘: 'Persist events',
+  关闭事件落盘: 'Stop persisting events',
+  '事件落盘：已开启（本运行）': 'Event persistence: on (this run)',
+  '事件落盘：已关闭（本运行）': 'Event persistence: off (this run)',
+  '事件落盘：跟随全局设置（开启）': 'Event persistence: follows global setting (on)',
+  '事件落盘：关闭（默认）': 'Event persistence: off (default)',
+  切换事件落盘: 'Toggle event persistence',
+  '运行已结束：已回填当前事件窗口，不会继续写入':
+    'Run finished: current event window was backfilled and no further events will be written',
+  已开启本运行事件落盘: 'Event persistence enabled for this run',
+  '已关闭本运行事件落盘（已有事件文件保留）':
+    'Event persistence disabled for this run (existing event file kept)',
 };
 
 let locale = 'zh';

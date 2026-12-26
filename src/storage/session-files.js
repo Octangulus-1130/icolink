@@ -33,6 +33,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { MAX_RAW_SIDECAR_BYTES } from '../store/constants.js';
+import { eventPathOf, removeEventFile } from '../event-spill.js';
 
 /** 索引格式版本。 */
 export const INDEX_SCHEMA = 2;
@@ -102,6 +103,8 @@ export class SessionFiles {
       (path.basename(indexFile) === 'sessions.json' ? path.join(this.dir, 'runs') : `${indexFile}.runs`);
     this.maxRuns = maxRuns;
     this.maxBytes = maxBytes;
+    // 附属文件清理失败原因（例如事件文件被换成链接/目录）。
+    this.lastCleanupError = '';
     // 本进程的启动时间。裁剪时用它区分「我加载之前就存在的老记录」和
     // 「我启动之后别的进程新建的记录」——后者不在我的内存里，不能删。
     this.startedAt = Date.now();
@@ -110,6 +113,11 @@ export class SessionFiles {
   runPath(runId) {
     if (!RUN_ID_RE.test(String(runId || ''))) throw new Error('非法的运行 id');
     return path.join(this.runsDir, `${runId}.json`);
+  }
+
+  /** 事件落盘文件路径：`<runsDir>/events/<runId>.jsonl`，只接受 RUN_ID_RE 白名单。 */
+  eventPath(runId) {
+    return eventPathOf(this.runsDir, runId);
   }
 
   /**
@@ -331,8 +339,22 @@ export class SessionFiles {
       rmSync(runFile, { force: true });
       this.removeRaw(runId);
       this.removeSpills(runId);
+      this.removeEvents(runId);
       return true;
     } catch {
+      return false;
+    }
+  }
+
+  /** 删除事件文件：只认合法命名/真实 events 目录内的普通文件，拒绝链接与目录。 */
+  removeEvents(runId) {
+    try {
+      if (!RUN_ID_RE.test(String(runId || ''))) return false;
+      const ok = removeEventFile(this.runsDir, runId);
+      if (!ok) this.lastCleanupError = `事件文件清理失败：${runId}`;
+      return ok;
+    } catch {
+      this.lastCleanupError = `事件文件清理失败：${runId}`;
       return false;
     }
   }
@@ -460,6 +482,7 @@ export class SessionFiles {
     let trialTotal = trialFiles.reduce((sum, file) => sum + file.size, 0);
     const removed = [];
     const failed = [];
+    const cleanupFailed = [];
     let failedBudget = 0;
     let failedBytes = 0;
     for (const entry of candidates) {
@@ -473,6 +496,7 @@ export class SessionFiles {
         // 无条件减会让循环提前停下，看似裁过、其实没裁。
         this.removeRaw(entry.id);
         this.removeSpills(entry.id);
+        if (!this.removeEvents(entry.id)) cleanupFailed.push({ id: entry.id, part: 'events' });
         count -= 1;
         formalTotal -= entry.size;
         removed.push(entry.id);
@@ -492,6 +516,7 @@ export class SessionFiles {
         removeFile(this.runPath(entry.id));
         this.removeRaw(entry.id);
         this.removeSpills(entry.id);
+        if (!this.removeEvents(entry.id)) cleanupFailed.push({ id: entry.id, part: 'events' });
         trialCount -= 1;
         trialTotal -= entry.size;
         totalRemaining -= entry.size;
@@ -500,6 +525,6 @@ export class SessionFiles {
         failed.push(entry.id);
       }
     }
-    return { removed, failed };
+    return { removed, failed, cleanupFailed };
   }
 }

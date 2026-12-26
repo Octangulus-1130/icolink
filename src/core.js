@@ -48,6 +48,7 @@ export function createCore({
   // 统计也就永远只能看到最近 40 条。改设置之后由 server 层调 store.setRetention。
   const store = new Store(sessionsFile, {
     maxRuns: config.settings.historyRetentionRuns,
+    eventsSettings: () => config.settings.events,
   });
   // 审计流（A-410）必须在 adoptOrphanRuns **之前**挂上：孤儿收尾本身
   // 就是要审计的事件（「上次崩在中途」是整份日志里最该留下的一条）。

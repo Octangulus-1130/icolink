@@ -415,6 +415,8 @@ export function publicRun(run) {
     failures: Array.isArray(run.failures) ? run.failures.map((item) => redactDeep({ ...item })) : [],
     // 只带最近 24 条：够界面画出「谁失败了、换谁重试」，又不至于每次快照重传全程。
     events: Array.isArray(run.events) ? run.events.slice(-24).map(publicEvent).filter(Boolean) : [],
+    // C3：事件按需落盘状态（null=跟随全局设置，true/false=本运行显式状态）。
+    persistEvents: typeof run.persistEvents === 'boolean' ? run.persistEvents : null,
     // 正在重试时的上下文：第几次、从谁换到谁。失败重试结束后保留最后一次，
     // 让人能解释「为什么最终答案是另一个 Harness 给的」。
     retry: run.retry ? redactDeep({ ...run.retry }) : null,

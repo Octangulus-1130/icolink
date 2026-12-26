@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- 设置默认值、清洗与历史迁移规则集中在同一模块，便于核对默认关闭与旧配置兼容。 */
 import path from 'node:path';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { HOME_DATA_DIR, asStringArray, atomicWriteJson, clampInt, readJsonFile } from './util.js';
@@ -25,6 +26,7 @@ import {
   endpointProtocolOf,
 } from './config/bridge.js';
 import { DECISION_GATE_DEFAULT, sanitizeDecisionGateSettings } from './decision-gate.js';
+import { EVENTS_PERSIST_DEFAULT, sanitizeEventsSettings } from './event-spill.js';
 
 export { bridgePlan, bridgeSuggestedFor, decideBridge, endpointProtocolOf };
 import {
@@ -115,6 +117,8 @@ function defaultSettings() {
     // P1-6 批次 3：可选的工作流用户决定闸门。默认关闭以保持既有行为兼容；
     // 开启后默认等待 30 分钟，超时取消运行（0 = 不限，可改为按原判定收尾）。
     decisionGate: { ...DECISION_GATE_DEFAULT },
+    // C3：事件窗口按需落盘。默认关闭，关闭时绝不创建事件文件。
+    events: { ...EVENTS_PERSIST_DEFAULT },
     // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
     safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
@@ -293,6 +297,7 @@ function sanitizeSettings(raw) {
       limits: normalizeLimits(source.budget?.limits || {}),
     },
     decisionGate: sanitizeDecisionGateSettings(source.decisionGate),
+    events: sanitizeEventsSettings(source.events),
     safetyBaseline: sanitizeSafetyBaseline(source.safetyBaseline),
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。

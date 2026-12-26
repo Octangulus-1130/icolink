@@ -134,6 +134,7 @@ export {};
  * @property {string|null} endedAt
  * @property {object|null} permission 授权快照；null 表示「当时没有记录」，不是默认权限
  * @property {object} envPolicy 注入子进程的变量名（不含值）
+ * @property {boolean|null} [persistEvents] 本次运行事件落盘开关（null 跟随全局设置）
  * @property {object[]} events 原始状态事件；对外投影见 `PublicEvent`
  * @property {number} seq 事件序号
  * @property {object[]} failures 单个 Agent 的失败清单（不是整次任务失败）
@@ -274,6 +275,7 @@ export {};
  * @property {object|null} permission
  * @property {object} envPolicy
  * @property {object[]} failures
+ * @property {boolean|null} [persistEvents] 事件按需落盘开关（null 跟随全局设置，true/false 为本次运行显式状态）
  * @property {PublicEvent[]} events 最近 24 条
  * @property {object|null} retry
  * @property {PublicStep[]} steps

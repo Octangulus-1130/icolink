@@ -11,10 +11,12 @@ import { readAudit } from './audit/query.js';
 import { maskTextPaths } from './audit/redact.js';
 import { redactBoundedText, redactValue } from './redact-value.js';
 import { APP_LOG_LIMITS } from './app-log.js';
+import { queryRunEvents } from './event-spill.js';
 
 export const DIAGNOSTICS_LIMITS = Object.freeze({
   logTailChars: APP_LOG_LIMITS.tailChars,
   recentSteps: 24,
+  recentEvents: 40,
   auditRecords: 40,
   text: 300,
 });
@@ -122,7 +124,33 @@ function configSummary(config) {
         limitKeys,
       },
       decisionGate: { enabled: settings.decisionGate?.enabled === true },
+      events: {
+        persist: settings.events?.persist === 'on' ? 'on' : 'off',
+        maxEventsPerRun: num(settings.events?.maxEventsPerRun, 5000),
+        maxBytesPerRun: num(settings.events?.maxBytesPerRun, 2 * 1024 * 1024),
+      },
     },
+  };
+}
+
+function eventSummary(event, mask) {
+  return {
+    seq: num(event?.seq, 0),
+    at: clean(event?.at, 40),
+    kind: clean(event?.kind, 20),
+    id: mask(event?.id, 40),
+    name: mask(event?.name, 80),
+    harnessId: clean(event?.harnessId, 40),
+    from: event?.from ? clean(event.from, 40) : null,
+    state: clean(event?.state, 20),
+    reason: mask(event?.reason, 200),
+    rejected: event?.rejected === true,
+    attempted: event?.attempted ? mask(event.attempted, 200) : '',
+    ...(typeof event?.detail === 'string' && event.detail ? { detail: mask(event.detail, 300) } : {}),
+    ...(Number(event?.attempt) > 0 ? { attempt: Number(event.attempt) } : {}),
+    ...(typeof event?.childRunId === 'string' && event.childRunId
+      ? { childRunId: clean(event.childRunId, 40) }
+      : {}),
   };
 }
 
@@ -155,7 +183,7 @@ function pickFailedRun(runs) {
   return pool[0] || null;
 }
 
-function runSummary(run, mask) {
+function runSummary(run, mask, recentEvents = []) {
   if (!run) return null;
   const created = Date.parse(run.createdAt || '');
   const ended = Date.parse(run.endedAt || '');
@@ -173,6 +201,8 @@ function runSummary(run, mask) {
     note: mask(run.note, 300),
     stepCount: Array.isArray(run.steps) ? run.steps.length : 0,
     steps: steps.map((step) => stepSummary(step, mask)),
+    // C3：最近事件摘要（最多 40 条，白名单字段 + 路径掩码 + 脱敏，不含完整事件文件）。
+    events: Array.isArray(recentEvents) ? recentEvents.slice(0, DIAGNOSTICS_LIMITS.recentEvents) : [],
     failureCount: Array.isArray(run.failures) ? run.failures.length : 0,
     budget: run.budget
       ? {
@@ -218,6 +248,22 @@ export function buildDiagnosticsBundle({
     runs = [];
   }
   const failed = pickFailedRun(runs);
+  let recentEvents = [];
+  if (failed) {
+    try {
+      const view = queryRunEvents({
+        storage: core?.store?.storage || null,
+        runId: failed.id,
+        memoryEvents: failed.events,
+        limit: DIAGNOSTICS_LIMITS.recentEvents,
+        before: null,
+        source: 'auto',
+      });
+      recentEvents = view.events.map((event) => eventSummary(event, mask));
+    } catch {
+      recentEvents = [];
+    }
+  }
   let auditRecords = [];
   let auditTruncated = false;
   let auditError = '';
@@ -265,7 +311,7 @@ export function buildDiagnosticsBundle({
       totalBytes: Number(logInfo.totalBytes) || 0,
       text: mask(logInfo.text, DIAGNOSTICS_LIMITS.logTailChars),
     },
-    recentFailure: runSummary(failed, mask),
+    recentFailure: runSummary(failed, mask, recentEvents),
     audit: {
       runId: failed ? failed.id : '',
       records: auditRecords,

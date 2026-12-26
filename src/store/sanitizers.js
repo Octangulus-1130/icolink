@@ -288,6 +288,7 @@ export function sanitizeStoredRun(item) {
     permission: sanitizePermission(item.permission),
     envPolicy: sanitizeEnvPolicy(item.envPolicy),
     events,
+    persistEvents: typeof item.persistEvents === 'boolean' ? item.persistEvents : null,
     seq: clampInt(item.seq, 0, Number.MAX_SAFE_INTEGER, events.length),
     failures: [],
     retry: sanitizeRetry(item.retry),

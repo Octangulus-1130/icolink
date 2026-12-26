@@ -555,6 +555,10 @@
                   <svg class="ico" aria-hidden="true"><use href="#i-download" /></svg
                   ><span data-i18n="导出">导出</span>
                 </button>
+                <button type="button" role="menuitem" class="btn btn-quiet" id="events-persist-btn" hidden>
+                  <svg class="ico" aria-hidden="true"><use href="#i-save" /></svg
+                  ><span id="events-persist-label" data-i18n="开启事件落盘">开启事件落盘</span>
+                </button>
               </div>
             </div>
             <button type="button" class="btn btn-quiet btn-stop" id="stop-btn" hidden>
@@ -636,6 +640,7 @@
               <div class="ro-counts" id="ro-counts"></div>
             </div>
             <p class="ro-decision" id="ro-decision" hidden aria-live="polite"></p>
+            <p class="ro-decision ro-events-persist" id="ro-events-persist" hidden aria-live="polite"></p>
             <!-- 状态分布条（VIS-04）：CSS 实现，不引图表库；每段可聚焦读出数量与占比。 -->
             <div class="ro-progress-wrap">
               <div
@@ -3832,6 +3837,51 @@
                   />
                 </label>
               </div>
+            </section>
+            <section class="field-group">
+              <h3 data-i18n="事件窗口按需落盘">事件窗口按需落盘</h3>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="事件落盘">事件落盘</span>
+                  <span class="check check-inline">
+                    <input type="checkbox" id="set-events-persist" />
+                    <span data-i18n="开启后将状态事件追加写入数据目录（默认关闭）"
+                      >开启后将状态事件追加写入数据目录（默认关闭）</span
+                    >
+                  </span>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span data-i18n="单 run 事件条数上限">单 run 事件条数上限</span>
+                  <input
+                    type="number"
+                    id="set-events-max-count"
+                    min="200"
+                    max="20000"
+                    step="100"
+                    inputmode="numeric"
+                  />
+                </label>
+                <label class="field">
+                  <span data-i18n="单 run 事件字节上限（MB）">单 run 事件字节上限（MB）</span>
+                  <input
+                    type="number"
+                    id="set-events-max-bytes"
+                    min="0.25"
+                    max="8"
+                    step="0.25"
+                    inputmode="decimal"
+                  />
+                </label>
+              </div>
+              <p
+                class="field-note"
+                data-i18n="默认关闭；范围 200–20000 条、0.25–8 MB（256 KB–8 MB），非法回落默认（5000 条 / 2 MB）。只追加脱敏后的状态事件，不保存提示词、输出、命令行或环境变量；达到上限停止并标记截断。"
+              >
+                默认关闭；范围 200–20000 条、0.25–8 MB（256 KB–8 MB），非法回落默认（5000 条 / 2
+                MB）。只追加脱敏后的状态事件，不保存提示词、输出、命令行或环境变量；达到上限停止并标记截断。
+              </p>
             </section>
           </section>
           <section

@@ -397,6 +397,7 @@ function createSessionControllers() {
     followRun: (id) => runStreamController.followRun(id),
     loadRun: (id, options) => runStreamController.loadRun(id, options),
     adoptLiveRun: (runId, run) => sessionList.adoptLiveRun(runId, run),
+    applyRun: (run) => runViewController?.applyRun?.(run),
     askConfirm,
   });
   runActionsController.bind();

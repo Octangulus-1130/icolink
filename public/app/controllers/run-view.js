@@ -153,12 +153,39 @@ function syncRunMore(ui) {
     ui.saveTemplateBtn.hidden &&
     ui.branchBtn.hidden &&
     ui.exportBtn.hidden &&
+    (!ui.eventsPersistBtn || ui.eventsPersistBtn.hidden) &&
     (!ui.compareBtn || ui.compareBtn.hidden);
   ui.runMore.hidden = moreEmpty;
   if (moreEmpty && ui.runMoreMenu) {
     ui.runMoreMenu.hidden = true;
     ui.runMoreBtn?.setAttribute('aria-expanded', 'false');
   }
+}
+
+/** C3：运行级事件落盘开关与状态提示（显式 true/false，null 跟随全局设置）。 */
+function renderEventsPersist(run) {
+  const explicit = typeof run?.persistEvents === 'boolean' ? run.persistEvents : null;
+  const globalOn = state.settings?.events?.persist === 'on';
+  const active = explicit === true || (explicit !== false && globalOn);
+  if (ui.eventsPersistBtn) {
+    ui.eventsPersistBtn.hidden = !run;
+    if (ui.eventsPersistLabel) {
+      ui.eventsPersistLabel.textContent = active ? t('关闭事件落盘') : t('开启事件落盘');
+    }
+  }
+  if (!ui.roEventsPersist) return;
+  if (!run) {
+    ui.roEventsPersist.hidden = true;
+    ui.roEventsPersist.textContent = '';
+    return;
+  }
+  let text = '';
+  if (explicit === true) text = t('事件落盘：已开启（本运行）');
+  else if (explicit === false) text = t('事件落盘：已关闭（本运行）');
+  else if (globalOn) text = t('事件落盘：跟随全局设置（开启）');
+  else text = t('事件落盘：关闭（默认）');
+  ui.roEventsPersist.hidden = false;
+  ui.roEventsPersist.textContent = text;
 }
 
 function hasQualityIssue(run) {
@@ -222,6 +249,7 @@ function updateHeader(run) {
   // 工作空间（P-308）与导出（P-307）：只要在看一次运行就可用。
   ui.workspaceBtn.hidden = false;
   ui.exportBtn.hidden = false;
+  renderEventsPersist(run);
   syncRunMore(ui);
 
   const progress = runProgressText(run);

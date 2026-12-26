@@ -260,10 +260,50 @@ async function saveAsTemplate(ctx) {
   }
 }
 
+async function toggleEventsPersist(ctx) {
+  const { request, state, ui, notify, errorText } = ctx;
+  const run = state.run;
+  if (!run || ui.eventsPersistBtn?.disabled) return;
+  const explicit = typeof run.persistEvents === 'boolean' ? run.persistEvents : null;
+  const globalOn = state.settings?.events?.persist === 'on';
+  const active = explicit === true || (explicit !== false && globalOn);
+  const runId = run.id;
+  if (ui.eventsPersistBtn) {
+    ui.eventsPersistBtn.disabled = true;
+    ui.eventsPersistBtn.setAttribute('aria-busy', 'true');
+  }
+  try {
+    const data = await request(`/api/runs/${encodeURIComponent(runId)}/events/persist`, {
+      method: 'POST',
+      body: { enabled: !active },
+    });
+    if (data?.run && state.run?.id === runId) ctx.applyRun?.(data.run);
+    if (data?.enabled) {
+      notify(
+        data?.continued === false
+          ? t('运行已结束：已回填当前事件窗口，不会继续写入')
+          : t('已开启本运行事件落盘'),
+      );
+    } else {
+      notify(t('已关闭本运行事件落盘（已有事件文件保留）'));
+    }
+  } catch (error) {
+    notify(errorText(error), 'error');
+  } finally {
+    if (ui.eventsPersistBtn) {
+      ui.eventsPersistBtn.disabled = false;
+      ui.eventsPersistBtn.removeAttribute('aria-busy');
+    }
+  }
+}
+
 function bind(ctx, runAction) {
   const { state, ui, hideSheet } = ctx;
   ui.resumeBtn?.addEventListener('click', () => {
     runAction(() => openResume(ctx), { label: '打开续跑' });
+  });
+  ui.eventsPersistBtn?.addEventListener('click', () => {
+    runAction(() => toggleEventsPersist(ctx), { label: '切换事件落盘' });
   });
   ui.resumeGo?.addEventListener('click', () => {
     runAction(() => doResume(ctx), { label: '续跑' });

@@ -39,6 +39,9 @@ import {
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
 import { sanitizeDecisionGate } from './decision-gate.js';
+import { EventSpillWriter, eventsEnabledForRun, sanitizeEventsSettings } from './event-spill.js';
+
+const persistFlag = (value) => (typeof value === 'boolean' ? value : null);
 
 export { MAX_EVENTS, MAX_STEP_OUTPUT, publicEvent, publicRun };
 
@@ -179,7 +182,135 @@ export class Store {
     this.observer = null;
     // 观察者最近一次抛出的异常。审计是旁路，但它坏了必须能被发现。
     this.observerError = '';
+    // C3：事件按需落盘（默认关闭）；每个开启的运行持有小缓冲写入器。
+    this.eventsSettingsProvider =
+      typeof options.eventsSettings === 'function' ? options.eventsSettings : null;
+    this.eventWriters = new Map();
+    this.eventFlushTimer = null;
+    this.lastEventSpillError = '';
     this.#load();
+  }
+
+  #eventSettings() {
+    let raw = null;
+    try {
+      raw = this.eventsSettingsProvider ? this.eventsSettingsProvider() : null;
+    } catch {
+      raw = null;
+    }
+    return sanitizeEventsSettings(raw);
+  }
+
+  #closeEventWriter(runId, { flush = false } = {}) {
+    const writer = this.eventWriters.get(runId);
+    if (!writer) return;
+    this.eventWriters.delete(runId);
+    if (flush) {
+      try {
+        writer.flush();
+      } catch (error) {
+        this.lastEventSpillError = String(error?.message || error);
+      }
+    }
+    writer.closed = true;
+  }
+
+  #scheduleEventFlush() {
+    if (this.eventFlushTimer) return;
+    this.eventFlushTimer = setTimeout(() => {
+      this.eventFlushTimer = null;
+      this.flushEventSpills();
+    }, 30);
+    this.eventFlushTimer.unref?.();
+  }
+
+  /** 强制刷新事件缓冲（persist/finish/对外切换都会调用）；失败只记录不抛。 */
+  flushEventSpills() {
+    if (this.eventFlushTimer) {
+      clearTimeout(this.eventFlushTimer);
+      this.eventFlushTimer = null;
+    }
+    for (const writer of this.eventWriters.values()) {
+      try {
+        writer.flush();
+      } catch (error) {
+        this.lastEventSpillError = String(error?.message || error);
+      }
+    }
+  }
+
+  /** 按需把一条事件排队进每 run 写入器；首次启用先回填当前内存窗口（按 seq 去重）。 */
+  #spillEvent(run, item) {
+    try {
+      const settings = this.#eventSettings();
+      const enabled = eventsEnabledForRun(run, settings);
+      const existing = this.eventWriters.get(run.id) || null;
+      if (!enabled) {
+        if (existing) this.#closeEventWriter(run.id, { flush: true });
+        return;
+      }
+      let writer = existing;
+      if (!writer) {
+        writer = new EventSpillWriter({ runsDir: this.storage.runsDir, runId: run.id, limits: settings });
+        writer.init();
+        this.eventWriters.set(run.id, writer);
+        writer.enqueueMany(run.events);
+      } else {
+        writer.limits = settings;
+        writer.enqueue(item);
+      }
+      this.#scheduleEventFlush();
+    } catch (error) {
+      this.lastEventSpillError = String(error?.message || error);
+      this.eventWriters.delete(run.id);
+    }
+  }
+
+  /**
+   * 单 run 事件落盘开关（C3）。返回 `{ run, enabled, continued }` 或 null。
+   * 开启时回填当前内存窗口并立即 flush；关闭时停止写入但保留已有文件。
+   */
+  setEventsPersist(runId, enabled) {
+    const mem = this.runs.get(runId) || null;
+    const run = mem || this.readSanitized(runId);
+    if (!run) return null;
+    const next = enabled === true;
+    run.persistEvents = next;
+    const settings = this.#eventSettings();
+    if (next) {
+      try {
+        let writer = this.eventWriters.get(runId) || null;
+        if (writer?.error) {
+          this.eventWriters.delete(runId);
+          writer = null;
+        }
+        if (!writer) {
+          writer = new EventSpillWriter({ runsDir: this.storage.runsDir, runId, limits: settings });
+          writer.init();
+          this.eventWriters.set(runId, writer);
+        }
+        writer.limits = settings;
+        writer.enqueueMany(run.events);
+        writer.flush();
+        this.lastEventSpillError = '';
+      } catch (error) {
+        this.lastEventSpillError = String(error?.message || error);
+      }
+    } else {
+      this.#closeEventWriter(runId, { flush: true });
+    }
+    const continued = Boolean(mem) && !isTerminal(run.state);
+    if (mem) {
+      this.#emit(runId, { t: 'run', run: publicRun(run) });
+      this.#schedulePersist(runId);
+    } else {
+      try {
+        this.storage.saveRun(this.#serialize(run));
+      } catch (error) {
+        this.lastPersistError = String(error?.message || error);
+      }
+    }
+    return { run, enabled: next, continued };
   }
 
   #load() {
@@ -315,6 +446,8 @@ export class Store {
     const item = { ...event, seq: ++run.seq };
     run.events.push(item);
     if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS);
+    // 事件落盘只排队进小缓冲，不在状态机热路径做同步磁盘 I/O。
+    this.#spillEvent(run, item);
     // 审计在裁剪之后拿：它要的是「发生过什么」，与内存里留不留得住无关。
     this.#notify('onEvent', item, run);
     this.bus.emit(run.id, { t: 'state', event: publicEvent(item) });
@@ -443,6 +576,7 @@ export class Store {
       // 事件、失败清单、重试理由都是「一句话」，逐条过脱敏。它们进的是
       // 会话记录，而会话记录会被导出、被贴进工单——这是最容易漏的一层。
       events,
+      persistEvents: persistFlag(run.persistEvents),
       seq: clampInt(run.seq, 0, Number.MAX_SAFE_INTEGER, events.length),
       failures,
       retry: run.retry ? redactValue(run.retry) : null,
@@ -460,6 +594,7 @@ export class Store {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
+    this.flushEventSpills();
     if (this.storeUnsupported) {
       // 认不出的索引马上会被这份新索引覆盖：先整份备份，再允许写。
       this.archivedLegacy = this.storage.archiveLegacy();
@@ -472,10 +607,13 @@ export class Store {
       const run = this.runs.get(runId);
       try {
         if (run) this.storage.saveRun(this.#serialize(run));
-        else if (!this.storage.removeRun(runId)) {
-          // 删不掉就留到下次再试；不能假装成功，否则索引与磁盘会对不上。
-          this.dirty.add(runId);
-          this.lastPersistError = `删除历史记录失败：${runId}`;
+        else {
+          this.#closeEventWriter(runId);
+          if (!this.storage.removeRun(runId)) {
+            // 删不掉就留到下次再试；不能假装成功，否则索引与磁盘会对不上。
+            this.dirty.add(runId);
+            this.lastPersistError = `删除历史记录失败：${runId}`;
+          }
         }
       } catch (error) {
         // 单条写失败不能拖垮其余记录：把它重新标脏，下次再试一次。
@@ -498,7 +636,10 @@ export class Store {
       if (removed.length) {
         // 内存与磁盘必须一致：只删文件不删内存，下一次 persist 会把它们写回来，
         // 「保留策略」就成了每 1.2 秒复活一次的笑话。
-        for (const runId of removed) this.runs.delete(runId);
+        for (const runId of removed) {
+          this.#closeEventWriter(runId);
+          this.runs.delete(runId);
+        }
       }
       if (failed.size) this.lastPersistError = `有 ${failed.size} 条历史记录删不掉，已保留索引`;
       const gone = new Set(removed);
@@ -624,6 +765,8 @@ export class Store {
       envPolicy: sanitizeEnvPolicy(input.envPolicy),
       // 状态事件与失败清单：前端据此回答「刚才谁失败了、换了谁」。
       events: [],
+      // C3：事件落盘按需开关（null=跟随全局设置，true/false=本运行显式状态）。
+      persistEvents: typeof input.persistEvents === 'boolean' ? input.persistEvents : null,
       seq: 0,
       failures: [],
       retry: null,
@@ -681,6 +824,7 @@ export class Store {
         this.lastPersistError = `清理历史记录失败：${run.id}`;
         continue;
       }
+      this.#closeEventWriter(run.id);
       this.runs.delete(run.id);
       removed.push(run.id);
     }
@@ -1255,6 +1399,7 @@ export class Store {
     const removed = [];
     const failed = [];
     for (const id of resolved.keys()) {
+      this.#closeEventWriter(id);
       if (!this.storage.removeRun(id)) {
         failed.push(id);
         continue;
@@ -1321,6 +1466,9 @@ export class Store {
     // A-408：结论对材料的引用（含无效引用与原因）。
     if (patch.citations !== undefined) run.citations = sanitizeCitations(patch.citations);
     if (patch.cancelled !== undefined) run.cancelled = Boolean(patch.cancelled);
+    if (patch.persistEvents !== undefined) {
+      run.persistEvents = typeof patch.persistEvents === 'boolean' ? patch.persistEvents : null;
+    }
     applyOwnerPidPatch(run, patch);
     if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
     if (patch.endedAt !== undefined) run.endedAt = patch.endedAt;
