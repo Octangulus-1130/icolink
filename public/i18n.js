@@ -2718,6 +2718,10 @@ const EN = {
     'The rerun appends new attempts and merges them into the original run record; you can cancel at any time.',
   这次运行没有需要重跑的步骤: 'This run has no steps to rerun',
   已开始重跑未完成步骤: 'Started rerunning unfinished steps',
+  '这个运行已经开始重跑未完成步骤（或正被另一个 icolink 进程重跑），稍等一下再试':
+    'This run is already rerunning unfinished steps (or another icolink process is rerunning it); try again shortly.',
+  '无法为这次原地重跑建立安全的本地占位（数据目录或占位文件异常），请检查后再试':
+    'Could not create a safe local claim for this in-place rerun (the data directory or claim file is unsafe); check it and try again.',
   以完全访问重跑: 'Rerun with full access',
   '这次重跑将沿用完全访问权限。': 'This rerun will keep full access.',
   'Harness 可以读写工作目录之外的任何文件，等于把这台机器的文件权限交给模型；只对这一次重跑生效。':

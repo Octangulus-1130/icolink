@@ -401,6 +401,8 @@ cat ~/.icolink.txn.json                         # 目标 / 暂存 / 旧目录分
 
 **没有做真实断电验证**：上面的结论来自 `fsync` 语义与调用顺序测试，不是「拔掉电源
 再开机」的实测。要把它升级成保证，需要在文件系统故障注入环境或虚拟机里跑一遍。
+2026-12-26 的 C6 合成恢复演练在临时目录里验证了备份→破坏→恢复与 `OLD_MOVED` /
+`NEW_INSTALLED` 日志自动收尾（见下文「恢复与压力演练记录」），但它不是断电实测。
 平台能力表与失败策略见
 [`docs/architecture/batch3-durability-2026-12-15.md`](architecture/batch3-durability-2026-12-15.md)。
 
@@ -514,6 +516,8 @@ Windows：
 | 「检测到 icolink 仍在运行」 | 提示里的角色与 PID | 桌面应用/MCP/CLI 没退；关掉再重试（见「租约」） |
 | 「租约锁被占用」 | `<数据目录>.active/lock.lock` | 有进程卡住或残片；确认没人跑后删掉该文件 |
 | 「上次目录替换没有收尾」 | `icolink doctor` 的 transaction | 恢复/更新/构建崩在换名之间；见「事务恢复」 |
+| 「重跑未完成步骤」返回 `step_rerun_in_progress` | `<数据目录>/.run-claims/<runId>.json` | 另一个 icolink 进程正在重跑该运行；若确认进程已不存在（崩溃残留死 PID），下次获取/启动会自动回收，也可确认后手动删对应死占位（不要删活进程的占位） |
+| 跨进程取消返回 `cancel_channel_unavailable` | `<数据目录>/cancel/` 的 DACL/链接 | Windows 上取消目录 ACL 收紧或回读失败、或 baseDir/cancel 是链接/Junction；修复权限或链接后重试（通道 fail-closed，不会走弱权限目录） |
 
 日志与诊断（P2-4）：
 
@@ -533,6 +537,28 @@ Windows：
   也支持 `?limit=&offset=&q=` 分页与关键词搜索。建议长文档/长日志让 Agent 写入
   工作区文件并只回报路径与摘要。
 
+## 恢复与压力演练记录（C6，2026-12-26，仅临时环境）
+
+> 本节所有结果都来自**临时 `ICOLINK_HOME` + 临时工作区 + 本地假 Harness**下的合成数据，**没有读取或修改真实 `~/.icolink`、`~/icolink-backups` 或 `D:/Apps/icolink` 用户数据**，也没有调用任何真实模型（不消耗额度）。详细记录与 RED/GREEN 证据见 [`docs/notes/2026-12-26-phase-c-batch9-drills.md`](notes/2026-12-26-phase-c-batch9-drills.md)。
+
+可重复脚本（默认由 node 脚本在校验临时路径后自行清理临时目录；`--keep` 保留现场）：
+
+```bash
+node scripts/drill-backup-restore.mjs   # 合成备份→破坏→恢复→只读验证→事务中断/损坏日志
+node scripts/drill-stress.mjs           # 假 Harness 并行/长输出/跨进程取消/事件落盘/清理检查
+node scripts/drill-boundaries.mjs       # Windows 沙箱/资源上限拒绝边界最小非破坏核对
+```
+
+本次实测（Windows `win32` + Node `v26.15.1`，2026-12-26）：
+
+| 脚本 | 结果 | 关键数据 |
+| --- | --- | --- |
+| `drill-backup-restore.mjs` | `ok:true`（30.5s） | 23 个合成文件（2 条真实 CLI+假 Harness 运行、工作流 2 版本、触发器、项目、知识、审计、产物索引、输出溢出、日志、检查点、累计账本、含假密钥配置）；备份 3,668 ms / 42,140 B，manifest SHA-256 `936aceda4f795fdfd461d875ca08e9c44b8a491941c91ab9d23a034581f0e225`，`verifyBackup` 通过，Windows ACL 抽查 4 项无宽主体；破坏（删运行文件/截断 workflows/塞多余文件空目录与目录链接）后恢复 2,578 ms，`restored=23`、安全备份校验通过、恢复后逐文件大小/SHA-256 与集合完全一致且无残留；`list --json`、`doctor --json`（18 项 0 失败）和 `createCore` 读回/历史搜索通过；`OLD_MOVED`/`NEW_INSTALLED` 自动 `committed`，损坏 `txn.json` 拒绝恢复且数据不动 |
+| `drill-stress.mjs` | `ok:true`（19.5s） | 12 运行并行（含长输出）5.4s 全 `COMPLETED`，溢出 220,170 B、展示按 100k 上限截断；跨进程取消挂起步骤 993 ms 进入 `CANCELLED`，父/孙 2 个 PID 全部退出；再 12 个突发运行 7.8s 全完成；25 个事件文件单文件 ≤9 行/1,673 B；25 个假 Harness PID 结束后 0 孤儿；活跃集合/控制器/信号/预算/占位均为 0、无未处理 rejection/未捕获异常；RSS 77→峰值 105 MB（+29 MB）、heap 峰值 36 MB、事件循环延迟峰值 1,485.8 ms；重载 Store 可读 25 条运行，临时 `doctor` 18 项 0 失败 |
+| `drill-boundaries.mjs` | `ok:true`（9.4s） | Windows 上 `probeSandbox().best=''`；`required` 沙箱返回 409 `sandbox_unavailable`、非 0 资源上限返回 409 `resource_limits_unavailable`，均未执行假 Harness；`prefer` 如实退回未隔离（`mode:'off'`）；推荐安全基线保持资源上限 0 / 沙箱 `prefer`；`off` 运行记录 `sandboxEnforced:false` 与步骤 `sandbox.mode='off'` |
+
+**仍待真机/批准（未验证，不写成通过）**：真实用户数据副本的备份/恢复演练（需批准复制到临时副本）；真实断电/VM/磁盘缓存丢失；Linux `bwrap`/`systemd-run` 与 macOS `sandbox-exec`/Developer ID 真机；多小时长时 soak 与真实 CLI 并发；跨版本真实升级演练；正式代码签名与公证。Windows Job Object/AppContainer 需要 Win32 API 或改用户环境/管理员权限，本项目不引入原生依赖，未做。
+
 ## 公开发布后仍待完成
 
 - [x] 可携带 ZIP 与安装/卸载演练（`npm run package:portable`）
@@ -551,7 +577,8 @@ Windows：
 - [ ] macOS Developer ID 签名与公证（当前仅 ad-hoc 签名）
 - [x] 应用内自动检查更新（启动/每日静默、可关闭、失败静默、有更新仅提示不自动安装）
 - [x] 打包版滚动应用日志与本地诊断包（默认脱敏、可清空、可导出，不自动上传）
-- [ ] 数据恢复演练（备份已生成，尚未从损坏目录实际恢复）
+- [x] 合成数据备份/恢复演练（2026-12-26，临时 `ICOLINK_HOME`，见「恢复与压力演练记录」）
+- [ ] 真实用户数据副本与真实断电/VM 恢复演练（需批准环境，当前仍未验证）
 - [ ] 首次启动引导（Harness 自动发现与配置）
 ## 环境体检与命令行入口（批次 3）
 

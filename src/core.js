@@ -20,6 +20,16 @@ import { TriggerManager } from './triggers/manager.js';
 import { isTerminal } from './status.js';
 import { readSanitizedRun } from './store/sanitizers.js';
 import { HOME_DATA_DIR } from './util.js';
+import { cleanupDeadClaims } from './run-claim.js';
+
+/** C5-1：启动时顺手清掉崩溃遗留的死亡重跑占位（活占位不动；目录不存在不创建）。 */
+function cleanupStaleRunClaims(sessionsFile) {
+  try {
+    cleanupDeadClaims({ dataDir: path.dirname(sessionsFile) });
+  } catch {
+    /* 占位清理失败不阻断启动；下一次获取重跑时仍按 PID 回收 */
+  }
+}
 
 /** HTTP 服务、MCP 服务与 CLI 共用同一套装配，避免三处各写一遍。 */
 export function createCore({
@@ -97,6 +107,7 @@ export function createCore({
   // 因为那一步的状态还是 running）。进程启动时统一收敛掉，是唯一能自愈的时机。
   // 注意：页面重载（切换语言）不会走到这里，所以 restoreActiveRun 不受影响。
   store.adoptOrphanRuns('上次退出时这次运行没有收尾');
+  cleanupStaleRunClaims(sessionsFile);
 
   const board = new Board(boardRoot ? { root: boardRoot } : {});
   // 知识条目持久化目录（P1-1）：<数据目录>/knowledge，与运行记录同目录，

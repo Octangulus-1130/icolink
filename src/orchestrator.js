@@ -53,6 +53,7 @@ import {
   turnOf,
 } from './thread.js';
 import { createCancelChannel } from './cancel-channel.js';
+import { acquireRunClaim } from './run-claim.js';
 import { restoreBudget } from './budget.js';
 import { pickBudgetProject } from './budget-preflight.js';
 import { THREAD_REF_LIMITS, resolveThreadRefs } from './thread-refs.js';
@@ -416,6 +417,8 @@ export class Orchestrator {
     this.rerunning = new Set();
     // P1-7：无任务图运行原地重跑未完成步骤的并发锁与项目根快照。
     this.stepRerunning = new Set();
+    // C5-1（R1）：跨进程 per-run 原子占位句柄（runId → claim handle），只保护重跑。
+    this.stepRerunClaims = new Map();
     this.rerunRoots = new Map();
     // 正在追加下一轮的话题（多轮协作）：同一话题同一时刻只允许一次追问，
     // 否则两次连点会各自算出同一个 turn 号、同时启动两条「下一轮」。
@@ -1550,6 +1553,66 @@ export class Orchestrator {
    * supersededBy 留档，新尝试带 retryOf 追加进同一条运行，预算沿用原快照，
    * 终态与失败清单按最新尝试重算。幂等：没有待重跑步骤时 409。
    */
+  #stepRerunDataDir() {
+    if (this.dataDir) return this.dataDir;
+    return this.store?.file ? path.dirname(this.store.file) : '';
+  }
+
+  #acquireStepRerunClaim(runId) {
+    // 上一次同进程释放失败时保留的句柄先按 token 重试释放；仍失败则 fail-closed。
+    if (this.stepRerunClaims.has(runId) && !this.#releaseStepRerunClaim(runId)) {
+      throw new HttpError(409, '上一次重跑占位尚未释放完成，稍等一下再试', 'step_rerun_in_progress');
+    }
+    // C5-1（R1）：跨进程 per-run 原子占位，必须排在 ownerPid 存活检查之后、
+    // stepResumePlanOf 的异步读取之前，避免两个进程在同一 cwd 同时补跑。
+    const result = acquireRunClaim({
+      dataDir: this.#stepRerunDataDir(),
+      runId,
+      pid: process.pid,
+    });
+    if (result.ok) {
+      this.stepRerunClaims.set(runId, result);
+      return result;
+    }
+    if (result.reason === 'claim_held' || result.reason === 'claim_busy') {
+      throw new HttpError(
+        409,
+        '这个运行已经开始重跑未完成步骤（或正被另一个 icolink 进程重跑），稍等一下再试',
+        'step_rerun_in_progress',
+      );
+    }
+    throw new HttpError(
+      409,
+      '无法为这次原地重跑建立安全的本地占位（数据目录或占位文件异常），请检查后再试',
+      'step_rerun_unavailable',
+    );
+  }
+
+  #releaseStepRerunClaim(runId) {
+    const claim = this.stepRerunClaims.get(runId);
+    if (!claim) return false;
+    let done = false;
+    try {
+      const released = claim.release();
+      done = Boolean(released?.ok) || released?.reason === 'missing';
+    } catch {
+      done = false;
+    }
+    if (done) {
+      this.stepRerunClaims.delete(runId);
+      return true;
+    }
+    // 释放失败（例如 Windows 瞬时 EBUSY）：保留句柄并在下一次获取/收尾时按 token 重试，
+    // 超过有限次数后移出内存但仍保留磁盘占位（fail-closed，不冒充已释放）。
+    const attempts = Number(claim.releaseAttempts || 0) + 1;
+    if (attempts >= 5) {
+      this.stepRerunClaims.delete(runId);
+      return false;
+    }
+    this.stepRerunClaims.set(runId, { ...claim, releaseAttempts: attempts });
+    return false;
+  }
+
   async rerunIncompleteSteps(runId, { note = '', acknowledgeFullAccess = false } = {}) {
     const run = this.store.get(runId);
     if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
@@ -1566,48 +1629,56 @@ export class Orchestrator {
         'run_owned_elsewhere',
       );
     }
-    if (Array.isArray(run.crossProject) && run.crossProject.length) {
-      throw new HttpError(
-        409,
-        '带跨项目共享的运行暂不支持原地重跑步骤，请使用分支或原有续跑入口',
-        'step_rerun_unsupported',
-      );
-    }
-    if (Array.isArray(run.materials) && run.materials.length) {
-      throw new HttpError(
-        409,
-        '带输入材料的运行暂不支持原地重跑步骤，请重新发送或使用分支',
-        'step_rerun_unsupported',
-      );
-    }
-    const plan = await this.stepResumePlanOf(runId);
-    if (!plan.ok) {
-      throw new HttpError(
-        409,
-        plan.detail || '这次运行无法重跑未完成步骤',
-        plan.code || 'step_rerun_impossible',
-      );
-    }
-    const missing = plan.targets.filter((target) => target.available === false);
-    if (missing.length) {
-      const names = missing.map((item) => item.name || item.harnessId).join('、');
-      throw new HttpError(400, `这些执行者当前不可用：${names}`, 'target_harness_missing');
-    }
-    this.stepRerunning.add(runId);
+    this.#acquireStepRerunClaim(runId);
+    let handedOff = false;
     try {
-      const prepared = await this.#prepareStepRerun(run, plan, note, acknowledgeFullAccess);
-      this.#markRunActive(runId);
-      this.#runIncompleteStepRerun(runId, prepared)
-        .finally(() => {
-          this.stepRerunning.delete(runId);
-        })
-        .catch(() => {
-          /* #runIncompleteStepRerun 内部已收敛错误，这里兜底防止未处理拒绝 */
-        });
-      return this.store.get(runId);
-    } catch (error) {
-      this.stepRerunning.delete(runId);
-      throw error;
+      if (Array.isArray(run.crossProject) && run.crossProject.length) {
+        throw new HttpError(
+          409,
+          '带跨项目共享的运行暂不支持原地重跑步骤，请使用分支或原有续跑入口',
+          'step_rerun_unsupported',
+        );
+      }
+      if (Array.isArray(run.materials) && run.materials.length) {
+        throw new HttpError(
+          409,
+          '带输入材料的运行暂不支持原地重跑步骤，请重新发送或使用分支',
+          'step_rerun_unsupported',
+        );
+      }
+      const plan = await this.stepResumePlanOf(runId);
+      if (!plan.ok) {
+        throw new HttpError(
+          409,
+          plan.detail || '这次运行无法重跑未完成步骤',
+          plan.code || 'step_rerun_impossible',
+        );
+      }
+      const missing = plan.targets.filter((target) => target.available === false);
+      if (missing.length) {
+        const names = missing.map((item) => item.name || item.harnessId).join('、');
+        throw new HttpError(400, `这些执行者当前不可用：${names}`, 'target_harness_missing');
+      }
+      this.stepRerunning.add(runId);
+      try {
+        const prepared = await this.#prepareStepRerun(run, plan, note, acknowledgeFullAccess);
+        this.#markRunActive(runId);
+        handedOff = true;
+        this.#runIncompleteStepRerun(runId, prepared)
+          .finally(() => {
+            this.stepRerunning.delete(runId);
+            this.#releaseStepRerunClaim(runId);
+          })
+          .catch(() => {
+            /* #runIncompleteStepRerun 内部已收敛错误，这里兜底防止未处理拒绝 */
+          });
+        return this.store.get(runId);
+      } catch (error) {
+        this.stepRerunning.delete(runId);
+        throw error;
+      }
+    } finally {
+      if (!handedOff) this.#releaseStepRerunClaim(runId);
     }
   }
 

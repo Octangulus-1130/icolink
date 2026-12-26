@@ -29,6 +29,11 @@ const BROAD_PRINCIPALS = new Map([
   ['AU', 'Authenticated Users'],
   ['S-1-5-32-545', 'Users'],
   ['BU', 'Users'],
+  ['S-1-5-7', 'Anonymous Logon'],
+  ['AN', 'Anonymous Logon'],
+  ['S-1-5-4', 'Interactive Users'],
+  ['IU', 'Interactive Users'],
+  ['S-1-15-2-1', 'All Application Packages'],
 ]);
 
 /** 需要从 DACL 里清掉的宽主体，用 SID 而不是名字：与系统语言无关。 */

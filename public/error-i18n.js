@@ -37,6 +37,8 @@ const EN = {
   nothing_to_rerun: 'This run has no failed or unfinished steps to rerun.',
   step_rerun_in_progress: 'This run is already rerunning unfinished steps.',
   step_rerun_unsupported: 'In-place step rerun is not supported for this run.',
+  step_rerun_unavailable:
+    'Could not create a safe local lock for rerunning unfinished steps; check the data directory and try again.',
   target_harness_missing: 'One or more target harnesses are unavailable.',
   full_access_disabled: 'Full access is disabled in settings; enable it before granting it to a single run.',
   full_access_unacknowledged: 'Full access requires explicit acknowledgement for every run.',
