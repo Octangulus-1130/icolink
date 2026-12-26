@@ -7590,9 +7590,19 @@ test('UI 冒烟：Harness 详情保存覆盖项，环境变量密钥可保存与
   await page.goto('http://127.0.0.1:' + server.port + '/#t=' + token, {
     waitUntil: 'domcontentloaded',
   });
-  await page.waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
-    timeout: 10_000,
-  });
+  await page
+    .waitForSelector('#harness-list .harness[data-id="workbuddy"] .harness-main', {
+      timeout: 10_000,
+    })
+    .catch(async () => {
+      const info = await page.evaluate(() => ({
+        boot: `${document.getElementById('boot-title')?.textContent || ''} ${document.getElementById('boot-copy')?.textContent || ''}`.trim(),
+        windowHidden: Boolean(document.getElementById('window')?.hidden),
+        setupOpen: Boolean(document.getElementById('session-setup')?.open),
+        collapsed: Boolean(document.querySelector('.window')?.classList.contains('is-sidebar-collapsed')),
+      }));
+      assert.fail(`Harness 列表不可见：${JSON.stringify(info)}`);
+    });
   await page.click('#harness-list .harness[data-id="workbuddy"] .harness-main');
   await page.waitForSelector('#harness-dialog[open]', { timeout: 5_000 });
   // 启动命令/超时收在「高级选项」折叠里，先展开再编辑。

@@ -110,7 +110,14 @@ test('Store：threadRefs 落盘只存元数据，setThreadContext 写最新轮�
   assert.match(rawFile, /threadRefs/);
   assert.match(rawFile, /docs\/a\.md/);
   assert.equal(rawFile.includes('不应保存正文'), false);
-  assert.equal(rawFile.includes(dir), false, '运行记录不应因为引用而写入绝对路径');
+  // 运行记录本身合法保存 cwd；这里只核对引用元数据没有写入注入的绝对路径或 abs 字段。
+  assert.equal(rawFile.includes('/tmp/x'), false, '引用不应把注入的绝对路径写入运行记录');
+  assert.equal(rawFile.includes('"abs"'), false, '引用不应保存 abs 字段');
+  assert.equal(
+    JSON.stringify(JSON.parse(rawFile).threadRefs).includes(dir),
+    false,
+    'threadRefs 不应包含工作区绝对路径',
+  );
   const reloaded = new Store(store.file);
   const back = reloaded.get(second.id);
   assert.equal(back.threadRefs.length, 1);
