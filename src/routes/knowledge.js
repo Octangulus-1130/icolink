@@ -45,7 +45,7 @@ function parseLimit(raw) {
   return value;
 }
 
-function parseFilters(url) {
+export function parseKnowledgeFilters(url) {
   const query = (url.searchParams.get('query') ?? url.searchParams.get('q') ?? '').trim();
   if (query.length > 100) {
     throw new HttpError(400, 'query 最长 100 个字符', 'query_invalid');
@@ -94,54 +94,59 @@ function parseFilters(url) {
   return { query, projectId, workspace, runId, threadId, type, stage, verification, from, to, cursor, limit };
 }
 
+/** 服务层知识检索（API 与 CLI 共用）：范围校验、项目归属与输出形状一致。 */
+export function searchKnowledgePayload(core, filters) {
+  const store = core.knowledge;
+  if (!store || typeof store.search !== 'function') {
+    throw new HttpError(503, '知识存储未初始化', 'knowledge_store_missing');
+  }
+  let projectOwnerOf = null;
+  if (filters.projectId && typeof core.projects?.list === 'function') {
+    const globalRoots = core.config?.settings?.workspaceRoots || [];
+    projectOwnerOf = (workspace) => projectOwnerForCwd(core.projects, workspace, globalRoots)?.id || '';
+  }
+  const result = store.search(projectOwnerOf ? { ...filters, projectOwnerOf } : filters);
+  if (result.badCursor) {
+    throw new HttpError(400, 'cursor 不合法', 'bad_cursor');
+  }
+  if (result.scopeRequired) {
+    throw new HttpError(400, '知识检索必须指定范围', 'knowledge_scope_required');
+  }
+  return {
+    entries: result.entries,
+    nextCursor: result.nextCursor,
+    total: result.total,
+    scanned: result.scanned,
+    truncated: result.truncated === true,
+    scope: {
+      projectId: filters.projectId,
+      workspace: filters.workspace,
+      runId: filters.runId,
+      threadId: filters.threadId,
+    },
+    filters: {
+      query: filters.query,
+      type: filters.type,
+      stage: filters.stage,
+      verification: filters.verification,
+      from: filters.from,
+      to: filters.to,
+    },
+    retention: {
+      knowledgeRuns: KNOWLEDGE_KEEP_RUNS,
+      maxEntriesPerRun: KNOWLEDGE_MAX_ENTRIES_PER_RUN,
+      boardRuns: BOARD_KEEP_RUNS,
+      note: '知识条目按运行持久化，默认保留最近 200 次运行；黑板保留最近 20 次（体积更大）。超出的旧记录不再可查。',
+    },
+  };
+}
+
 export function createKnowledgeRoutes({ core }) {
   return async function handleKnowledge(req, res, { url, pathname, method }) {
     if (pathname !== '/api/knowledge') return false;
     if (method !== 'GET') return false;
-    const filters = parseFilters(url);
-    const store = core.knowledge;
-    if (!store || typeof store.search !== 'function') {
-      throw new HttpError(503, '知识存储未初始化', 'knowledge_store_missing');
-    }
-    let projectOwnerOf = null;
-    if (filters.projectId && typeof core.projects?.list === 'function') {
-      const globalRoots = core.config?.settings?.workspaceRoots || [];
-      projectOwnerOf = (workspace) => projectOwnerForCwd(core.projects, workspace, globalRoots)?.id || '';
-    }
-    const result = store.search(projectOwnerOf ? { ...filters, projectOwnerOf } : filters);
-    if (result.badCursor) {
-      throw new HttpError(400, 'cursor 不合法', 'bad_cursor');
-    }
-    if (result.scopeRequired) {
-      throw new HttpError(400, '知识检索必须指定范围', 'knowledge_scope_required');
-    }
-    sendJson(res, 200, {
-      entries: result.entries,
-      nextCursor: result.nextCursor,
-      total: result.total,
-      scanned: result.scanned,
-      truncated: result.truncated === true,
-      scope: {
-        projectId: filters.projectId,
-        workspace: filters.workspace,
-        runId: filters.runId,
-        threadId: filters.threadId,
-      },
-      filters: {
-        query: filters.query,
-        type: filters.type,
-        stage: filters.stage,
-        verification: filters.verification,
-        from: filters.from,
-        to: filters.to,
-      },
-      retention: {
-        knowledgeRuns: KNOWLEDGE_KEEP_RUNS,
-        maxEntriesPerRun: KNOWLEDGE_MAX_ENTRIES_PER_RUN,
-        boardRuns: BOARD_KEEP_RUNS,
-        note: '知识条目按运行持久化，默认保留最近 200 次运行；黑板保留最近 20 次（体积更大）。超出的旧记录不再可查。',
-      },
-    });
+    const filters = parseKnowledgeFilters(url);
+    sendJson(res, 200, searchKnowledgePayload(core, filters));
     return true;
   };
 }

@@ -3,6 +3,16 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布（阶段 D 批次 10）
+
+2026-12-26（本地改动，未改版本号、未提交、未打 tag/Release）
+
+- **D1 Git/PR 只读集成 Phase 1**：新增 `src/git-snapshot.js`（固定参数数组、`shell:false`、超时/输出上限/最小环境，允许根词法 + `realpath` 复核，拒绝符号链接越界与仓库根越界；只返回分支/HEAD/脏状态计数/相对仓库根，不暴露绝对路径与文件名）、`src/pr-draft.js`（复用 `maskReportText`/`maskReportPath` 脱敏，仅生成草稿、不引用子进程/网络，明确不能自动提交）、`src/routes/git.js`（`GET /api/runs/:id/git`、`GET /api/runs/:id/pr-draft` 与 `.md` 下载；旧运行/非 Git/越界/项目缺失/超时均明确降级）；导出弹窗新增「PR 摘要草稿」区域（查看/复制/下载 `.md`、勾选切换显示 Git 状态）。
+- **D2 团队协作边界文档**：新增 `docs/team-collaboration-boundaries.md`，明确本地单机单用户定位、已有本地确认/导出/只读共享边界、未实现的多用户账号/权限/评论/批准流/托管服务，以及未来团队协作需要的能力与风险；README 安全模型与已知限制同步引用。
+- **D3 模板/示例检索与版本管理**：模板元数据新增可选 `tags`（旧模板兼容 `[]`）；`GET /api/workflows` 支持 `query/domain/risk/tag` 过滤与 400 明确校验；内置 6 份示例增加 `category/tags/exampleVersion`，`GET /api/workflows/examples` 只读检索；`POST /api/workflows/:id/restore { version, note }` 从旧快照恢复为新版本（不改写历史，记录版本备注与 `source: restore:vN`），`PATCH` 支持版本备注；工作流侧栏新增搜索/领域/风险/标签筛选，示例对话框新增搜索/类别/领域筛选与版本元数据，版本历史面板显示备注/来源并支持恢复为新版本；`icolink workflows list` 支持过滤、`examples`/`history`/`compare`/`preview`/`restore` 子命令补齐。
+- **D4 CLI 只读子集对齐**：新增 `icolink runs list/show/compare`、`stats`、`knowledge search/list`、`diagnostics [--out]`，均复用 HTTP 同源服务层校验/输出脱敏与 `--json` 纯 JSON 输出，不启动 Harness、不绕过写入租约；帮助与 README 同步，未实现的 CLI 缺口在 README 如实列出。
+- **行为验证**：新增 D1/D2/D3/D4 单测与 CLI 测试；全量结果见批次交付报告（本文件不预写未执行的计数）。
+
 ## 2.4.2
 
 2026-12-26

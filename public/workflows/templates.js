@@ -5,7 +5,12 @@
    迁移说明：函数体从 workflows.js 原样搬来，闭包依赖改成调用时传入的 ctx。 */
 
 import { getLocale } from '../i18n.js';
-import { WORKFLOW_EXAMPLES, exampleText, prepareExampleTemplate } from '../examples.js';
+import {
+  WORKFLOW_EXAMPLES,
+  exampleText,
+  filterWorkflowExamples,
+  prepareExampleTemplate,
+} from '../examples.js';
 import { askUnsaved } from '../unsaved.js';
 import { createNode, ensurePositions, nextNodeId, nodesFromTemplate } from '../workflow-model.js';
 import { h } from './fields.js';
@@ -36,6 +41,7 @@ function newDraft(ctx) {
     name: t('未命名工作流'),
     description: '',
     domain: '',
+    tags: [],
     requiredCapabilities: [],
     expectedDeliverables: [],
     acceptanceCriteria: [],
@@ -114,12 +120,86 @@ async function selectTemplate(ctx, id) {
   fitView();
 }
 
+function fillSelect(select, entries, current) {
+  if (!select) return;
+  select.replaceChildren();
+  for (const [value, label] of entries) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    option.selected = value === current;
+    select.append(option);
+  }
+  select.value = current || '';
+}
+
+function matchesTemplateFilters(item, filters) {
+  const query = String(filters?.query || '')
+    .trim()
+    .toLowerCase();
+  const domain = String(filters?.domain || '')
+    .trim()
+    .toLowerCase();
+  const risk = String(filters?.risk || '')
+    .trim()
+    .toLowerCase();
+  const tag = String(filters?.tag || '')
+    .trim()
+    .toLowerCase();
+  if (domain && String(item.domain || '').toLowerCase() !== domain) return false;
+  if (risk && String(item.riskLevel || 'medium').toLowerCase() !== risk) return false;
+  const tags = Array.isArray(item.tags) ? item.tags.map((value) => String(value).toLowerCase()) : [];
+  if (tag && !tags.includes(tag)) return false;
+  if (!query) return true;
+  return [item.name, item.description, item.domain, ...tags]
+    .filter((part) => typeof part === 'string')
+    .join('\n')
+    .toLowerCase()
+    .includes(query);
+}
+
+function populateTemplateFilters(ctx) {
+  const { dom, state, t } = ctx;
+  const filters =
+    state.templateFilters || (state.templateFilters = { query: '', domain: '', risk: '', tag: '' });
+  const domains = [...new Set(state.templates.map((item) => item.domain).filter(Boolean))].sort();
+  const tags = [
+    ...new Set(state.templates.flatMap((item) => (Array.isArray(item.tags) ? item.tags : []))),
+  ].sort();
+  // 选中的领域/标签可能随模板保存或删除而消失：清回「全部」，避免隐藏过滤条件。
+  if (filters.domain && !domains.includes(filters.domain)) filters.domain = '';
+  if (filters.tag && !tags.includes(filters.tag)) filters.tag = '';
+  fillSelect(
+    dom.templateDomain,
+    [['', t('全部领域')], ...domains.map((value) => [value, value])],
+    filters.domain,
+  );
+  fillSelect(
+    dom.templateRisk,
+    [
+      ['', t('全部风险')],
+      ['low', t('低')],
+      ['medium', t('中')],
+      ['high', t('高')],
+    ],
+    filters.risk,
+  );
+  fillSelect(dom.templateTag, [['', t('全部标签')], ...tags.map((value) => [value, value])], filters.tag);
+  if (dom.templateSearch && dom.templateSearch.value !== filters.query) {
+    dom.templateSearch.value = filters.query || '';
+  }
+}
+
 function renderTemplateList(ctx) {
   const { dom, state, t } = ctx;
+  populateTemplateFilters(ctx);
+  const filters = state.templateFilters || {};
+  const visible = state.templates.filter((item) => matchesTemplateFilters(item, filters));
   dom.templates.replaceChildren();
-  dom.count.textContent = state.templates.length ? String(state.templates.length) : '';
-  dom.sideEmpty.hidden = state.templates.length > 0;
-  for (const item of state.templates) {
+  dom.count.textContent = visible.length ? String(visible.length) : '';
+  dom.sideEmpty.hidden = visible.length > 0;
+  dom.sideEmpty.textContent = state.templates.length > 0 && visible.length === 0 ? t('没有匹配的模板') : '';
+  for (const item of visible) {
     const li = h('li');
     const button = h('button', 'wf-template');
     button.type = 'button';
@@ -129,6 +209,14 @@ function renderTemplateList(ctx) {
     const metaBits = [];
     if (item.domain) metaBits.push(t('领域：{domain}', { domain: item.domain }));
     if (item.riskLevel) metaBits.push(t('风险：{level}', { level: t(riskLabel(item.riskLevel)) }));
+    if (Array.isArray(item.tags) && item.tags.length) {
+      metaBits.push(
+        item.tags
+          .slice(0, 3)
+          .map((tag) => `#${tag}`)
+          .join(' '),
+      );
+    }
     if (Array.isArray(item.requiredCapabilities) && item.requiredCapabilities.length) {
       metaBits.push(t('能力：{list}', { list: item.requiredCapabilities.slice(0, 3).join('、') }));
     }
@@ -162,19 +250,56 @@ function riskLabel(level) {
   return '低';
 }
 
+function populateExampleFilters(ctx) {
+  const { dom, state, t } = ctx;
+  const filters = state.exampleFilters || (state.exampleFilters = { query: '', category: '', domain: '' });
+  const categories = [...new Set(WORKFLOW_EXAMPLES.map((item) => item.category).filter(Boolean))].sort();
+  const domains = [...new Set(WORKFLOW_EXAMPLES.map((item) => item.domain).filter(Boolean))].sort();
+  if (filters.category && !categories.includes(filters.category)) filters.category = '';
+  if (filters.domain && !domains.includes(filters.domain)) filters.domain = '';
+  fillSelect(
+    dom.exampleCategory,
+    [['', t('全部类别')], ...categories.map((value) => [value, value])],
+    filters.category,
+  );
+  fillSelect(
+    dom.exampleDomain,
+    [['', t('全部领域')], ...domains.map((value) => [value, value])],
+    filters.domain,
+  );
+  if (dom.exampleSearch && dom.exampleSearch.value !== filters.query) {
+    dom.exampleSearch.value = filters.query || '';
+  }
+}
+
 function renderExamples(ctx) {
   const { dom, t } = ctx;
   if (!dom.exampleList) return;
+  populateExampleFilters(ctx);
+  const filtered = filterWorkflowExamples(WORKFLOW_EXAMPLES, ctx.state.exampleFilters || {});
   dom.exampleList.replaceChildren();
-  for (const example of WORKFLOW_EXAMPLES) {
+  if (!filtered.length) {
+    dom.exampleList.append(h('p', 'field-note', t('没有匹配的示例')));
+    dom.exampleNote.classList.remove('is-error');
+    dom.exampleNote.textContent = '';
+    return;
+  }
+  for (const example of filtered) {
     const text = exampleText(example, getLocale());
     const card = h('div', 'wf-example');
     const body = h('div', 'wf-example-text');
     body.append(h('strong', '', text.name));
     body.append(h('p', '', text.description));
-    const metaBits = [t('{n} 个节点', { n: example.graph.tasks.length })];
+    const metaBits = [
+      t('示例 v{v}', { v: Number.isInteger(example.exampleVersion) ? example.exampleVersion : 1 }),
+      t('{n} 个节点', { n: example.graph.tasks.length }),
+    ];
+    if (example.category) metaBits.push(example.category);
     if (example.riskLevel) metaBits.push(t('风险：{level}', { level: t(riskLabel(example.riskLevel)) }));
     if (example.domain) metaBits.push(t('领域：{domain}', { domain: example.domain }));
+    if (Array.isArray(example.tags) && example.tags.length) {
+      metaBits.push(example.tags.map((tag) => `#${tag}`).join(' '));
+    }
     if (Array.isArray(example.requiredCapabilities) && example.requiredCapabilities.length) {
       metaBits.push(t('能力：{list}', { list: example.requiredCapabilities.slice(0, 3).join('、') }));
     }
@@ -193,6 +318,40 @@ function renderExamples(ctx) {
   }
   dom.exampleNote.classList.remove('is-error');
   dom.exampleNote.textContent = '';
+}
+
+function bindFilters(ctx) {
+  const { dom, state } = ctx;
+  if (!state.templateFilters) state.templateFilters = { query: '', domain: '', risk: '', tag: '' };
+  if (!state.exampleFilters) state.exampleFilters = { query: '', category: '', domain: '' };
+  dom.templateSearch?.addEventListener('input', () => {
+    state.templateFilters.query = dom.templateSearch.value.trim();
+    renderTemplateList(ctx);
+  });
+  dom.templateDomain?.addEventListener('change', () => {
+    state.templateFilters.domain = dom.templateDomain.value;
+    renderTemplateList(ctx);
+  });
+  dom.templateRisk?.addEventListener('change', () => {
+    state.templateFilters.risk = dom.templateRisk.value;
+    renderTemplateList(ctx);
+  });
+  dom.templateTag?.addEventListener('change', () => {
+    state.templateFilters.tag = dom.templateTag.value;
+    renderTemplateList(ctx);
+  });
+  dom.exampleSearch?.addEventListener('input', () => {
+    state.exampleFilters.query = dom.exampleSearch.value.trim();
+    renderExamples(ctx);
+  });
+  dom.exampleCategory?.addEventListener('change', () => {
+    state.exampleFilters.category = dom.exampleCategory.value;
+    renderExamples(ctx);
+  });
+  dom.exampleDomain?.addEventListener('change', () => {
+    state.exampleFilters.domain = dom.exampleDomain.value;
+    renderExamples(ctx);
+  });
 }
 
 /**
@@ -404,6 +563,7 @@ export function createWorkflowTemplates(ctx) {
     closeExamples: () => closeExamples(ctx),
     createFromExample: (example, button) => createFromExample(ctx, example, button),
     exportCurrent: () => exportCurrent(ctx),
+    bindFilters: () => bindFilters(ctx),
     copyCurrent: () => copyCurrent(ctx),
     importFile: () => importFile(ctx),
   };

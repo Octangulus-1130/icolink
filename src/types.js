@@ -454,6 +454,7 @@ export {};
  * @property {Array<{name: string, label: string, type: string, required: boolean, default: string|number|boolean|null, options: string[], pattern: string, maxLength: number}>} params 运行参数声明（数组，已去重）
  * @property {{harnesses: string[], mode: string, rounds: number, synthesize: boolean, timeoutSec: number}} defaults
  * @property {string} [domain] 模板领域（C-01）
+ * @property {string[]} [tags] 模板标签（D3，去重限长，旧模板默认为 []）
  * @property {string[]} [requiredCapabilities] 必需能力 token（C-01）
  * @property {string[]} [expectedDeliverables] 预期交付物（C-01）
  * @property {string[]} [acceptanceCriteria] 验收标准（C-01）

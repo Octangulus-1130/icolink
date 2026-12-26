@@ -211,6 +211,13 @@ export const ui = {
   exportCancel: document.getElementById('export-cancel'),
   exportGo: document.getElementById('export-go'),
   exportReportHtml: document.getElementById('export-report-html'),
+  exportPr: document.getElementById('export-pr'),
+  exportGitToggle: document.getElementById('export-git-toggle'),
+  exportGitInfo: document.getElementById('export-git-info'),
+  exportPrText: document.getElementById('export-pr-text'),
+  exportPrCopy: document.getElementById('export-pr-copy'),
+  exportPrDownload: document.getElementById('export-pr-download'),
+  exportPrNote: document.getElementById('export-pr-note'),
   closeExport: document.getElementById('close-export'),
   // 统计（P-310）
   statsDialog: document.getElementById('stats-dialog'),

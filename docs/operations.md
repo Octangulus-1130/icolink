@@ -587,3 +587,10 @@ node scripts/drill-boundaries.mjs       # Windows 沙箱/资源上限拒绝边�
 - 安装包会在开始菜单放置「icolink 命令行」快捷方式（等价于打开终端后运行安装目录里的 icolink.cmd），卸载时随开始菜单组清理；便携版仍直接使用 icolink.cmd。
 - 设置页可查看当前安全/资源边界并启用「推荐安全基线」，可一键恢复启用前设置，不会删除 ~/.icolink 现有数据。
 - 决定闸门自动超时（2.4.1）：设置页可配置等待超时分钟（默认 30，0 = 不限，服务端夹紧 1 分钟–7 天）与超时动作（取消运行 / 按原判定收尾）；超时取消进入 CANCELLED，按原判定收尾保留原 verdict，两种都写 timedOut=true 且不写 userDecision；已在等待的 run 以进入闸门时的快照为准。超时后的运行仍可按终态正式运行规则手动记录历史确认，但不会自动计入接受率；进程重启孤儿收尾与手动取消语义不变。
+
+## Git / PR 只读集成与只读 CLI（阶段 D 批次 10）
+
+- 运行详情「导出」弹窗可查看/复制/下载 PR 摘要草稿，并勾选切换显示 Git 分支/HEAD/脏状态；对应只读接口 `GET /api/runs/:id/git`、`GET /api/runs/:id/pr-draft(.md)`。只读采集仅允许运行 cwd 位于允许工作区/所属项目根内（realpath 复核，拒绝符号链接越界），固定参数、无 shell、超时/输出上限、最小环境；不执行任何 git 写操作或联网，不自动 commit/push/创建 PR。旧运行、非 Git 目录、越界或缺少 git 以 `available:false` + `reason` 降级显示，不报错。
+- 只读 CLI：`icolink runs list/show/compare`、`stats`、`knowledge search/list`、`diagnostics [--out]`、`workflows list`（支持 `--query/--domain/--risk/--tag`）/`examples`/`history`/`compare`/`preview`。均复用 HTTP 同源服务层校验与输出脱敏、`--json` 输出纯 JSON、不启动 Harness；知识检索必须显式指定范围；`workflows restore` 等写动作仍走写入租约。
+- 排障：若运行所在目录不是 Git 仓库或不在允许工作区，Git 面板会显示具体降级原因（`not_git` / `not_allowed` / `no_cwd` / `missing` / `timeout` / `output_too_large` / `git_unavailable` / `project_missing`），这是预期行为而不是服务故障。
+- 产品边界仍为本地单机单用户，多用户/账号/权限/评论/批准流/托管服务未实现，详见 `docs/team-collaboration-boundaries.md`。

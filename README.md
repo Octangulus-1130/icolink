@@ -143,7 +143,7 @@ Ollama、Cursor Agent 与 OpenCode 也按应用自带的安装位置查找：Oll
 
 ## 安全模型
 
-这是本地单用户应用，威胁模型是「本机其他进程，以及浏览器里被诱导的恶意页面」。
+这是本地单用户应用，威胁模型是「本机其他进程，以及浏览器里被诱导的恶意页面」。**产品定位是本地单机单用户**：没有多用户账号、权限、评论线程、独立审批流或托管服务；已有 `userDecision` / 可选 `decisionGate` 只是本地单 run 确认，跨项目共享只是同机只读授权。完整边界与未来团队协作所需能力/风险见 [`docs/team-collaboration-boundaries.md`](docs/team-collaboration-boundaries.md)。
 
 - **令牌**：`randomBytes(24)` 生成，只在本进程内经 `loadURL` 的 URL fragment 交给渲染进程——不打印、不落盘、不进任何子进程的命令行。比较前两侧先做 SHA-256 再定长比对。所有接口（含 `/api/health`）都要令牌。
 - **只在本机开一个临时端口**：桌面应用启动时由系统分配空闲端口，只监听 `127.0.0.1`，退出应用（托盘菜单「退出 icolink」）后才释放；窗口收进托盘或最小化时服务仍在跑，正在执行的协作不会中断；不再有固定端口，也没有浏览器把地址留在历史记录里。
@@ -486,11 +486,16 @@ beta 用户不会被莫名其妙推到正式版，除非正式版确实更高。
 **命令行**
 
 ```bash
-icolink workflows list
+icolink workflows list [--query 词] [--domain 领域] [--risk low|medium|high] [--tag 标签] [--json]
+icolink workflows examples [--query 词] [--category 分类] [--domain 领域] [--risk ...] [--tag ...] [--json]
 icolink workflows save <runId> --name "修 bug 流程"
 icolink workflows run <id> --params '{"target":"登录模块"}'
 icolink workflows test <id> --params '{"target":"登录模块"}'
 icolink workflows trial <id> --params '{"target":"登录模块"}'
+icolink workflows preview <id|文件> [--params '{"target":"登录模块"}'] [--json]
+icolink workflows history <id> [--json]
+icolink workflows compare <id> --from 1 --to 2 [--json]
+icolink workflows restore <id> --version 1 --note "回滚到初版"
 icolink workflows export <id> --out flow.json
 icolink workflows import flow.json
 icolink recover list
@@ -498,9 +503,39 @@ icolink recover apply <runId> [--force]
 ```
 
 命令行不提供画布编辑：连线与节点配置在「工作流」面板里做；CLI 负责列出、
-导入导出、从运行保存与启动/模拟测试/试运行。
+检索/筛选、查看内置示例、导入导出、从运行保存、预演/版本历史/对比/恢复旧版、启动/模拟测试/试运行。
+
+**模板检索、标签、示例检索与恢复旧版（D3）**
+
+- 模板元数据新增可选 `tags`（字符串数组，最多 12 个、每个 24 字，去重）并兼容旧模板（缺省 `[]`）；`templateSummary` 与导出/导入/版本快照保留标签；模板设置面板可编辑标签。
+- `GET /api/workflows?query=&domain=&risk=&tag=`（或 `q=`）有界过滤（query ≤100 字；risk 只收 `low/medium/high`，非法返回 400 `workflow_filter_invalid`），无参响应保持 `{ workflows }` 兼容。工作流侧栏新增搜索框与领域/风险/标签筛选。
+- 内置 6 份示例新增 `category`、`tags`、`exampleVersion: 1` 元数据；`GET /api/workflows/examples?query=&category=&domain=&risk=&tag=` 只读返回摘要（静态列表，不落盘、不预建模板），`icolink workflows examples` 与示例对话框共用同一套检索/分类筛选。
+- `POST /api/workflows/:id/restore { version, note }` 从历史快照**恢复为新版本**（当前版本号 +1、不改写历史），新版本条目记录 `note` 与 `source: restore:vN`；版本历史面板显示备注/来源并提供「恢复为新版本」按钮，`icolink workflows restore` 同样走该服务层校验（版本 1..9999、备注 ≤300 字，旧版本不存在返回 404 `workflow_version_missing`）。`PATCH /api/workflows/:id` 可带 `note`（或 `versionNote`）写入新版本备注；`history`/`compare` 载荷已导出供 CLI 复用。
 
 界面工作流顶部同样提供「导入模板」「导出模板」「复制模板」按钮（P2-08）：导入选择本地 JSON 文件走 `/api/workflows/import`，导出下载与服务端 `/export` 相同的 JSON 文档，复制走 `/api/workflows/:id/copy` 并自动选中新副本；批量脚本仍可用上面的 CLI。
+
+## Git / PR 摘要草稿（D1 Phase 1，只读）
+
+- **只读 Git 快照**：`GET /api/runs/:id/git` 对运行记录里的 `cwd`/工作区采集当前分支、HEAD（完整 sha + 7 位短 sha）、是否 detached、脏状态有界计数（已暂存/未暂存/未跟踪/删除/重命名/冲突/总计）与相对运行目录的仓库根 `repoRoot`（cwd 即仓库根时为 `.`，子目录时为 `../…`）；**不返回绝对路径与变更文件名正文**。
+- **路径与安全边界**：路径只来自运行记录，不接受查询参数传路径；先做允许根（全局 `workspaceRoots` 或所属项目 `rootsFor`）词法归属校验，再做 `realpath` 复核，拒绝符号链接/Junction 越界与仓库根越出允许工作区；采集层固定参数数组 `git --no-optional-locks -C <dir> rev-parse/symbolic-ref/status`，`shell: false`、4 秒超时、最小环境白名单（不透传父进程密钥，设 `GIT_TERMINAL_PROMPT=0` / `GIT_OPTIONAL_LOCKS=0` / 空协议白名单）与输出字节上限；**不执行 checkout/commit/push/fetch 等写操作或网络命令**。旧运行、非 Git 目录、越界目录、项目已删除、超时/输出过大/缺少 git 均以 `200 { available:false, reason }` 明确降级，不报 500。
+- **PR 摘要草稿**：`GET /api/runs/:id/pr-draft` 返回 `{ draftOnly:true, autoSubmit:false, autoGitWrite:false, generatedAt, markdown, git }`，`/pr-draft.md`（或 `?format=md`）直接下载 Markdown。内容包含运行结论/状态、关键步骤摘要、复核与未验证项、产物相对路径、用户决定、风险/失败与 Git 快照；统一复用共享脱敏 helper（`maskReportText` / `maskReportPath`），凭据、令牌与绝对路径默认隐藏；草稿明确标注**仅草稿、由用户手动复制粘贴，icolink 不会自动 commit/push/创建 PR**，生成模块本身不引用子进程或网络调用。
+- **界面入口**：运行详情工具栏「导出」弹窗新增「PR 摘要草稿」区域：可查看/复制/下载 `.md`，并勾选「显示 Git 状态」切换显示分支/HEAD/脏状态；旧运行或非 Git 目录显示降级原因。
+
+## 只读 CLI 对齐（D4 子集）
+
+```bash
+icolink runs list [--query 词] [--project prj_x] [--mode M] [--from ISO] [--to ISO] [--limit N] [--cursor C] [--includeTrials] [--json]
+icolink runs show <runId> [--json]
+icolink runs compare <runIdA> <runIdB> [--json]
+icolink stats [--days 30] [--from ISO] [--to ISO] [--project prj_x] [--json]
+icolink knowledge search --run <runId>|--project <prj_x>|--workspace <目录>|--thread <runId> [--query 词] [--type ...] [--stage draft|confirmed] [--verification ...] [--from ISO] [--to ISO] [--limit N] [--json]
+icolink knowledge list <runId> [--json]
+icolink diagnostics [--out 文件] [--json]
+```
+
+- 这些命令全部只读，复用 HTTP 同源服务层校验与投影：`parseRunListQuery`/`filterAndPageRuns`/`publicRun`、`compareRuns`、`buildStats`、`parseKnowledgeFilters`/`searchKnowledgePayload`、`buildDiagnosticsBundle`、工作流 `listWorkflowsPayload`/`workflowHistoryPayload`/`compareWorkflowPayload`/`examplesPayload`/`previewWorkflowRun`。
+- 不回显密钥/敏感正文：人类可读输出再过 `maskReportText`，`--json` 为纯 JSON（进度/错误走 stderr，不混入 stdout）；知识检索必须显式指定范围；不启动 Harness、不获取/绕过写入租约（`workflows restore` 等写动作仍走 `withWrite`）。与既有只读 CLI 一样，命令入口经 `createCore()` 共享装配（可能初始化配置/项目文件并触发既有的启动收尾/清理），不会主动写模板或运行记录。
+- 尚未提供 CLI 的 GUI 能力（如实列出，未在本批实现）：`runs events/artifacts/board/raw/output/export/report`、设置/密钥/Harness 配置写操作、项目/共享/话题/决定/返工/触发器 get/test/cancel/update、`update check/apply/status`、`budget preflight/usage`、`logs clear`、工作流 `update`/`templates-search` 独立子命令（`workflows list` 已支持过滤参数）。
 
 ## 自动触发器
 
@@ -1359,6 +1394,8 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 
 ## 已知限制
 
+- **团队协作边界（D2）**：当前仍是本地单机单用户产品；未实现多用户账号/权限/评论/批准流/托管服务，`userDecision` 与可选 `decisionGate` 只是本地单 run 确认。详见 [`docs/team-collaboration-boundaries.md`](docs/team-collaboration-boundaries.md)；不要把 GUI/CLI/MCP 的本机令牌当多用户权限。
+- **Git / PR 集成仅 Phase 1 只读（D1）**：只采集运行工作区允许根内的分支/HEAD/脏状态计数（不暴露变更文件名正文），只在用户点击导出弹窗时按需采集；不会自动 commit/push/创建 PR，不关联 GitHub、不解析 webhook、不调用 `gh`；仓库根越出允许工作区、符号链接越界、旧运行无 cwd 或未安装 git 时降级为 `available:false`；PR 摘要草稿需用户自行复制。
 - **Windows 的大小写敏感卷**：路径比较在 Windows 上一律忽略大小写（`normalize`
   统一转小写），而 NTFS 可以按目录开启区分大小写。在这种目录上，
   `C://Work//a` 与 `C://Work//A` 会被当成同一个根——工作区白名单可能比实际更宽。

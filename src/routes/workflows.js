@@ -21,19 +21,140 @@ import { normalizeTemplate } from '../workflows/schema.js';
 import { WORKFLOW_IMPORT_MAX_BODY_BYTES } from '../workflows/store.js';
 import { compareWorkflowVersions } from '../workflows/versioning.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
+import { parseWorkflowFilters } from '../workflows/search.js';
+import { WORKFLOW_EXAMPLES, filterWorkflowExamples, workflowExampleSummary } from '../../public/examples.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
 import { publicRun } from '../store/public-shape.js';
 
 const WORKFLOW_PATH =
-  /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/copy|\/export|\/run|\/trial|\/test|\/simulate|\/history|\/versions|\/compare|\/diff)?$/;
+  /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/restore|\/copy|\/export|\/run|\/trial|\/test|\/simulate|\/history|\/versions|\/compare|\/diff)?$/;
 const TRIAL_RESULT_PATH = /^\/api\/workflows\/(wf_[a-z0-9]{8,16})\/trial\/(run_[A-Za-z0-9_-]{4,40})$/;
+
+function parseVersionValue(value, fallback) {
+  if (value == null || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) {
+    throw new HttpError(400, '版本号必须是正整数', 'workflow_version_invalid');
+  }
+  return n;
+}
+
+/** D3：模板列表（可选 query/domain/risk/tag 过滤）；API 与 CLI 共用。 */
+export function listWorkflowsPayload(core, params) {
+  const parsed = parseWorkflowFilters(params, { allowCategory: false });
+  if (!parsed.ok) throw new HttpError(400, parsed.error, parsed.code);
+  return { workflows: core.workflows.list(parsed.filters) };
+}
+
+/** D3：只读内置示例列表（静态数据，不落盘、不预建模板）。 */
+export function examplesPayload(params) {
+  const parsed = parseWorkflowFilters(params, { allowCategory: true });
+  if (!parsed.ok) throw new HttpError(400, parsed.error, parsed.code);
+  const filtered = filterWorkflowExamples(WORKFLOW_EXAMPLES, parsed.filters);
+  return {
+    examples: filtered.map(workflowExampleSummary),
+    total: WORKFLOW_EXAMPLES.length,
+    filters: parsed.filters,
+  };
+}
+
+/** D3：版本历史载荷（含 note/source 备注）。 */
+export function workflowHistoryPayload(core, workflowId) {
+  const template = core.workflows.get(workflowId);
+  if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+  const versions =
+    typeof core.workflows.historyOf === 'function'
+      ? core.workflows.historyOf(workflowId)
+      : typeof core.workflows.history === 'function'
+        ? core.workflows.history(workflowId)
+        : [];
+  return {
+    workflowId,
+    currentVersion: template.version,
+    versions,
+    history: versions,
+  };
+}
+
+/** D3：版本对比载荷（含各版本运行统计）；API 与 CLI 共用。 */
+export function compareWorkflowPayload(core, workflowId, { from = null, to = null } = {}) {
+  const template = core.workflows.get(workflowId);
+  if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+  const versions = typeof core.workflows.historyOf === 'function' ? core.workflows.historyOf(workflowId) : [];
+  if (!versions.length) {
+    throw new HttpError(404, '找不到这个模板的版本历史', 'workflow_history_missing');
+  }
+  const latest = versions[versions.length - 1].version;
+  const toVersion = parseVersionValue(to, template.version || latest);
+  const fromVersion = parseVersionValue(from, Math.max(1, toVersion - 1));
+  const before = versions.find((item) => item.version === fromVersion);
+  const after = versions.find((item) => item.version === toVersion);
+  if (!before || !after) {
+    throw new HttpError(404, `找不到版本：${!before ? fromVersion : toVersion}`, 'workflow_version_missing');
+  }
+  let runs = [];
+  try {
+    if (typeof core.store?.historyRuns === 'function') runs = core.store.historyRuns()?.runs || [];
+    else if (typeof core.store?.list === 'function') runs = core.store.list(500) || [];
+  } catch {
+    runs = [];
+  }
+  const combined = compareWorkflowVersions(before.snapshot, after.snapshot, { runs, workflowId });
+  return {
+    workflowId,
+    from: before.version,
+    to: after.version,
+    fromVersion: before.version,
+    toVersion: after.version,
+    diff: combined,
+    runs: combined.runs,
+  };
+}
+
+function parseWorkflowNote(body) {
+  const source = body && typeof body === 'object' ? body : {};
+  for (const key of ['versionNote', 'note']) {
+    if (source[key] === undefined) continue;
+    if (typeof source[key] !== 'string') {
+      throw new HttpError(400, '版本备注必须是字符串', 'workflow_note_invalid');
+    }
+    if (source[key].length > 300) {
+      throw new HttpError(400, '版本备注最多 300 个字符', 'workflow_note_invalid');
+    }
+    return source[key];
+  }
+  return '';
+}
+
+/** D3：从旧版恢复为新版本；API 与 CLI 共用同一套校验。 */
+export function restoreWorkflowForCore(core, workflowId, body = {}) {
+  const source = body && typeof body === 'object' ? body : {};
+  const version = Number(source.version);
+  if (!Number.isInteger(version) || version < 1 || version > 9999) {
+    throw new HttpError(400, '版本号必须是 1 到 9999 的整数', 'workflow_version_invalid');
+  }
+  const note = parseWorkflowNote(source);
+  const result = core.workflows.restore(workflowId, version, {
+    note,
+    harnessIds: knownHarnessIds(core),
+  });
+  if (!result.ok) {
+    const status = result.code === 'workflow_version_missing' ? 404 : 400;
+    throw new HttpError(status, result.error, result.code);
+  }
+  return result;
+}
 
 export function createWorkflowRoutes({ core }) {
   return async function handleWorkflows(req, res, { url, pathname, method }) {
     if (pathname === '/api/workflows') {
-      if (method === 'GET') return listWorkflows(core, res);
+      if (method === 'GET') return listWorkflows(core, res, url);
       if (method === 'POST') return createWorkflow(core, req, res);
       return false;
+    }
+    if (pathname === '/api/workflows/examples' && method === 'GET') {
+      sendJson(res, 200, examplesPayload(url.searchParams));
+      return true;
     }
     if (pathname === '/api/workflows/import' && method === 'POST') {
       return importWorkflow(core, req, res);
@@ -65,6 +186,9 @@ function dispatchWorkflowAction(req, res, { core, url, method, action, workflowI
     throw new HttpError(405, '这个模板不支持该操作', 'method_not_allowed');
   }
   if (action === '/copy' && method === 'POST') return copyWorkflow(core, res, workflowId);
+  if (action === '/restore' && method === 'POST') {
+    return restoreWorkflow(core, req, res, workflowId);
+  }
   if (action === '/export' && method === 'GET') {
     return exportWorkflow(core, res, { workflowId, template });
   }
@@ -86,8 +210,8 @@ function dispatchWorkflowAction(req, res, { core, url, method, action, workflowI
   throw new HttpError(405, '这个模板不支持该操作', 'method_not_allowed');
 }
 
-function listWorkflows(core, res) {
-  sendJson(res, 200, { workflows: core.workflows.list() });
+function listWorkflows(core, res, url) {
+  sendJson(res, 200, listWorkflowsPayload(core, url.searchParams));
   return true;
 }
 
@@ -144,59 +268,27 @@ async function previewWorkflow(core, req, res) {
   return true;
 }
 
-function historyWorkflow(core, res, { workflowId, template }) {
-  const versions =
-    typeof core.workflows.historyOf === 'function'
-      ? core.workflows.historyOf(workflowId)
-      : typeof core.workflows.history === 'function'
-        ? core.workflows.history(workflowId)
-        : [];
-  sendJson(res, 200, {
-    workflowId,
-    currentVersion: template.version,
-    versions,
-    history: versions,
-  });
+function historyWorkflow(core, res, { workflowId }) {
+  sendJson(res, 200, workflowHistoryPayload(core, workflowId));
   return true;
 }
 
-function compareWorkflow(core, res, { url, workflowId, template }) {
-  const versions = typeof core.workflows.historyOf === 'function' ? core.workflows.historyOf(workflowId) : [];
-  if (!versions.length) {
-    throw new HttpError(404, '找不到这个模板的版本历史', 'workflow_history_missing');
-  }
-  const parseVersion = (value, fallback) => {
-    if (value == null || value === '') return fallback;
-    const n = Number(value);
-    if (!Number.isInteger(n) || n < 1) {
-      throw new HttpError(400, '版本号必须是正整数', 'workflow_version_invalid');
-    }
-    return n;
-  };
-  const latest = versions[versions.length - 1].version;
-  const to = parseVersion(url.searchParams.get('to'), template.version || latest);
-  const from = parseVersion(url.searchParams.get('from'), Math.max(1, to - 1));
-  const before = versions.find((item) => item.version === from);
-  const after = versions.find((item) => item.version === to);
-  if (!before || !after) {
-    throw new HttpError(404, `找不到版本：${!before ? from : to}`, 'workflow_version_missing');
-  }
-  let runs = [];
-  try {
-    if (typeof core.store?.historyRuns === 'function') runs = core.store.historyRuns()?.runs || [];
-    else if (typeof core.store?.list === 'function') runs = core.store.list(500) || [];
-  } catch {
-    runs = [];
-  }
-  const combined = compareWorkflowVersions(before.snapshot, after.snapshot, { runs, workflowId });
+function compareWorkflow(core, res, { url, workflowId }) {
+  const payload = compareWorkflowPayload(core, workflowId, {
+    from: url.searchParams.get('from'),
+    to: url.searchParams.get('to'),
+  });
+  sendJson(res, 200, payload);
+  return true;
+}
+
+async function restoreWorkflow(core, req, res, workflowId) {
+  const body = await readJsonBody(req);
+  const result = restoreWorkflowForCore(core, workflowId, body);
   sendJson(res, 200, {
-    workflowId,
-    from: before.version,
-    to: after.version,
-    fromVersion: before.version,
-    toVersion: after.version,
-    diff: combined,
-    runs: combined.runs,
+    workflow: result.workflow,
+    restoredFrom: result.restoredFrom,
+    note: result.note,
   });
   return true;
 }
@@ -208,7 +300,11 @@ function getWorkflow(res, template) {
 
 async function patchWorkflow(core, req, res, workflowId) {
   const body = await readJsonBody(req);
-  const result = core.workflows.update(workflowId, body, { harnessIds: knownHarnessIds(core) });
+  const note = parseWorkflowNote(body);
+  const result = core.workflows.update(workflowId, body, {
+    harnessIds: knownHarnessIds(core),
+    note,
+  });
   if (!result.ok) throw new HttpError(400, result.error, result.code);
   sendJson(res, 200, { workflow: result.workflow });
   return true;

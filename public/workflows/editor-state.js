@@ -11,6 +11,8 @@ export function createEditorState() {
     projects: [],
     cwd: '',
     templates: [],
+    templateFilters: { query: '', domain: '', risk: '', tag: '' },
+    exampleFilters: { query: '', category: '', domain: '' },
     current: null,
     nodes: [],
     selectedId: '',

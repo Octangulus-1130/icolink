@@ -61,9 +61,17 @@ export function editorDom() {
     closePreview: document.getElementById('close-wf-preview'),
     run: document.getElementById('wf-run'),
     newBtn: document.getElementById('wf-new'),
+    // D3：模板检索/筛选
+    templateSearch: document.getElementById('wf-template-search'),
+    templateDomain: document.getElementById('wf-template-domain'),
+    templateRisk: document.getElementById('wf-template-risk'),
+    templateTag: document.getElementById('wf-template-tag'),
     // 示例模板（UI-06）
     examplesBtn: document.getElementById('wf-examples'),
     exampleDialog: document.getElementById('wf-example-dialog'),
+    exampleSearch: document.getElementById('wf-example-search'),
+    exampleCategory: document.getElementById('wf-example-category'),
+    exampleDomain: document.getElementById('wf-example-domain'),
     exampleList: document.getElementById('wf-example-list'),
     exampleNote: document.getElementById('wf-example-note'),
     exampleClose: document.getElementById('wf-example-close'),

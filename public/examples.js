@@ -13,6 +13,9 @@
 export const WORKFLOW_EXAMPLES = [
   {
     id: 'parallel-review',
+    exampleVersion: 1,
+    category: 'engineering',
+    tags: ['engineering', 'parallel', 'review'],
     name: { zh: '并行评审', en: 'Parallel review' },
     description: {
       zh: '两个执行者各写一版方案，全部完成后由第三个执行者合并结论。',
@@ -71,6 +74,9 @@ export const WORKFLOW_EXAMPLES = [
   },
   {
     id: 'verify-loop',
+    exampleVersion: 1,
+    category: 'engineering',
+    tags: ['engineering', 'verify', 'review'],
     name: { zh: '做完再验一遍', en: 'Build, then verify' },
     description: {
       zh: '执行者产出结果，独立验证者复核；不通过会带着意见返工。',
@@ -119,6 +125,9 @@ export const WORKFLOW_EXAMPLES = [
   },
   {
     id: 'conditional',
+    exampleVersion: 1,
+    category: 'engineering',
+    tags: ['engineering', 'branch', 'conditional'],
     name: { zh: '带条件的分支', en: 'Conditional branch' },
     description: {
       zh: '先审查；输出包含「通过」时走发布，否则走返工。',
@@ -176,6 +185,9 @@ export const WORKFLOW_EXAMPLES = [
   },
   {
     id: 'multi-perspective-analysis',
+    exampleVersion: 1,
+    category: 'analysis',
+    tags: ['analysis', 'multi-perspective', 'review'],
     name: { zh: '多视角独立分析', en: 'Multi-perspective analysis' },
     description: {
       zh: '三个视角并行独立分析同一主题，再交叉比较、整理分歧，最后由独立复核后汇总。',
@@ -337,6 +349,9 @@ export const WORKFLOW_EXAMPLES = [
   },
   {
     id: 'adversarial-review',
+    exampleVersion: 1,
+    category: 'engineering',
+    tags: ['engineering', 'adversarial', 'review'],
     name: { zh: '反方审查与修正', en: 'Adversarial review and revision' },
     description: {
       zh: '先出方案，再由独立反方审查挑毛病，执行者逐条回应修正，最后再次复核。',
@@ -448,6 +463,9 @@ export const WORKFLOW_EXAMPLES = [
   },
   {
     id: 'research-evidence-check',
+    exampleVersion: 1,
+    category: 'research',
+    tags: ['research', 'evidence', 'citations'],
     name: { zh: '研究证据核查', en: 'Research evidence check' },
     description: {
       zh: '从材料整理出发，正反两方分析后校验引用，再经独立复核输出有据可查的报告。',
@@ -599,6 +617,72 @@ export function exampleText(example, locale = 'zh') {
   };
 }
 
+/** D3 示例检索：query 匹配中英文名称/说明/分类/标签；category/domain/risk/tag 精确过滤。 */
+export function filterWorkflowExamples(examples, filters = {}) {
+  const list = Array.isArray(examples) ? examples : [];
+  const source = filters && typeof filters === 'object' ? filters : {};
+  const query = String(source.query || '')
+    .trim()
+    .toLowerCase();
+  const category = String(source.category || '')
+    .trim()
+    .toLowerCase();
+  const domain = String(source.domain || '')
+    .trim()
+    .toLowerCase();
+  const risk = String(source.risk || source.riskLevel || '')
+    .trim()
+    .toLowerCase();
+  const tag = String(source.tag || '')
+    .trim()
+    .toLowerCase();
+  return list.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    if (category && String(item.category || '').toLowerCase() !== category) return false;
+    if (domain && String(item.domain || '').toLowerCase() !== domain) return false;
+    if (risk && String(item.riskLevel || 'medium').toLowerCase() !== risk) return false;
+    const tags = Array.isArray(item.tags) ? item.tags.map((value) => String(value).toLowerCase()) : [];
+    if (tag && !tags.includes(tag)) return false;
+    if (!query) return true;
+    const zh = exampleText(item, 'zh');
+    const en = exampleText(item, 'en');
+    const haystack = [
+      item.id,
+      item.category,
+      item.domain,
+      ...(Array.isArray(item.tags) ? item.tags : []),
+      zh.name,
+      zh.description,
+      en.name,
+      en.description,
+    ]
+      .filter((part) => typeof part === 'string')
+      .join('\n')
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+/** 示例的只读摘要（API/CLI/界面共用）：不落盘、不预建模板。 */
+export function workflowExampleSummary(example) {
+  const text = exampleText(example, 'zh');
+  return {
+    id: typeof example?.id === 'string' ? example.id : '',
+    name: text.name,
+    description: text.description,
+    domain: typeof example?.domain === 'string' ? example.domain : '',
+    category: typeof example?.category === 'string' ? example.category : '',
+    riskLevel: typeof example?.riskLevel === 'string' ? example.riskLevel : 'medium',
+    tags: Array.isArray(example?.tags) ? [...example.tags] : [],
+    exampleVersion: Number.isInteger(example?.exampleVersion) ? example.exampleVersion : 1,
+    taskCount: Array.isArray(example?.graph?.tasks) ? example.graph.tasks.length : 0,
+    reviewRequired: example?.reviewPolicy?.required === true,
+    params: (Array.isArray(example?.params) ? example.params : [])
+      .filter((item) => item && typeof item.name === 'string')
+      .map((item) => item.name),
+  };
+}
+
 function exampleList(example, key, locale) {
   const localized = locale === 'en' && Array.isArray(example?.[`${key}En`]) ? example[`${key}En`] : null;
   const list = localized || (Array.isArray(example?.[key]) ? example[key] : []);
@@ -659,6 +743,7 @@ export function prepareExampleTemplate(example, harnessId = '', locale = 'zh') {
     name: text.name,
     description: text.description,
     domain: typeof example?.domain === 'string' ? example.domain : '',
+    tags: Array.isArray(example?.tags) ? [...example.tags] : [],
     requiredCapabilities: exampleList(example, 'requiredCapabilities', locale),
     expectedDeliverables: exampleList(example, 'expectedDeliverables', locale),
     acceptanceCriteria: exampleList(example, 'acceptanceCriteria', locale),

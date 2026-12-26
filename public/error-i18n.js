@@ -266,6 +266,7 @@ const EN = {
   workflow_name_required: 'The workflow name is required.',
   workflow_save_failed: 'Saving the workflow template failed.',
   workflow_version_limit: 'The workflow version history limit has been reached.',
+  workflow_note_invalid: 'The version note must be a string of at most 300 characters.',
   trigger_invalid: 'The trigger configuration is invalid.',
   trigger_limit: 'The trigger limit has been reached.',
   trigger_max_runs: 'The trigger has reached its maximum run count.',

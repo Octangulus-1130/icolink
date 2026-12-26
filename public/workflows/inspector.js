@@ -515,6 +515,8 @@ export function createInspectorPanel(ctx) {
         renderInspector,
         request: ctx.request,
         errorText: ctx.errorText,
+        confirmDiscard: ctx.confirmDiscard,
+        onRestored: ctx.onTemplateRestored,
       });
     }
   }

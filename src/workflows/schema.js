@@ -1308,6 +1308,7 @@ export function templateSummary(template) {
     name: template.name,
     description: template.description,
     domain: template.domain || '',
+    tags: Array.isArray(template.tags) ? [...template.tags] : [],
     riskLevel: template.riskLevel || 'medium',
     requiredCapabilities: Array.isArray(template.requiredCapabilities)
       ? [...template.requiredCapabilities]

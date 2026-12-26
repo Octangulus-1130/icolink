@@ -4564,6 +4564,62 @@ select option:disabled {
   gap: 8px 12px;
   margin: 4px 0 12px;
 }
+.export-pr {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--separator);
+  border-radius: var(--radius-panel);
+}
+.export-pr[hidden] {
+  display: none;
+}
+.export-pr-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.export-pr-text {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  font:
+    12px/1.5 ui-monospace,
+    Consolas,
+    monospace;
+}
+.export-pr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wf-template-filters,
+.wf-example-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.wf-filter-row {
+  display: flex;
+  gap: 6px;
+}
+.wf-filter-row select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.wf-history-note {
+  width: 100%;
+  margin: 6px 0;
+}
+.wf-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .field-inline {
   display: flex;
   align-items: center;

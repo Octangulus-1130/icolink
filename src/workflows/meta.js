@@ -20,6 +20,8 @@ import { clampInt } from '../util.js';
 export const WORKFLOW_META_LIMITS = Object.freeze({
   maxDescriptionChars: 2000,
   maxDomainChars: 60,
+  maxTags: 12,
+  maxTagChars: 24,
   maxCapabilities: 8,
   maxCapabilityChars: 40,
   maxDeliverables: 12,
@@ -110,6 +112,7 @@ export function normalizeWorkflowMeta(source) {
   return {
     description: cleanText(raw.description, WORKFLOW_META_LIMITS.maxDescriptionChars),
     domain: cleanText(raw.domain, WORKFLOW_META_LIMITS.maxDomainChars),
+    tags: stringList(raw.tags, WORKFLOW_META_LIMITS.maxTags, WORKFLOW_META_LIMITS.maxTagChars),
     requiredCapabilities: tokenList(
       raw.requiredCapabilities,
       WORKFLOW_META_LIMITS.maxCapabilities,
@@ -170,6 +173,17 @@ export function validateWorkflowMeta(template, problems = []) {
   if (!template || typeof template !== 'object') return problems;
   checkText(template, 'description', '描述', WORKFLOW_META_LIMITS.maxDescriptionChars, problems);
   checkText(template, 'domain', '领域', WORKFLOW_META_LIMITS.maxDomainChars, problems);
+  checkList(
+    template,
+    'tags',
+    '标签',
+    {
+      maxItems: WORKFLOW_META_LIMITS.maxTags,
+      maxChars: WORKFLOW_META_LIMITS.maxTagChars,
+      token: false,
+    },
+    problems,
+  );
   checkList(
     template,
     'requiredCapabilities',

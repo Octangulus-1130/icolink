@@ -361,6 +361,7 @@ function diffMetadata(fromTemplate, toTemplate) {
     name: [fromTemplate?.name || '', toTemplate?.name || ''],
     description: [from.description, to.description],
     domain: [from.domain, to.domain],
+    tags: [from.tags, to.tags],
     requiredCapabilities: [from.requiredCapabilities, to.requiredCapabilities],
     expectedDeliverables: [from.expectedDeliverables, to.expectedDeliverables],
     acceptanceCriteria: [from.acceptanceCriteria, to.acceptanceCriteria],

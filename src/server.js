@@ -14,6 +14,7 @@ import { defaultExportDir } from './export.js';
 import { sendJson } from './http/response.js';
 import { createAuditRoutes } from './routes/audit.js';
 import { createExportRoutes } from './routes/export.js';
+import { createGitRoutes } from './routes/git.js';
 import { createTriggerRoutes } from './routes/triggers.js';
 import { createRecoveryRoutes } from './routes/recovery.js';
 import { createWorkflowRoutes } from './routes/workflows.js';
@@ -686,6 +687,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   // 路由模块只拿到它们真正需要的东西：core 与导出锁。安全校验仍在 handle。
   const auditRoutes = createAuditRoutes({ core, withExportLock });
   const exportRoutes = createExportRoutes({ core, withExportLock });
+  const gitRoutes = createGitRoutes({ core });
   const triggerRoutes = createTriggerRoutes({ core });
   const recoveryRoutes = createRecoveryRoutes({ core });
   const workflowRoutes = createWorkflowRoutes({ core });
@@ -722,6 +724,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const DOMAIN_ROUTES = [
     auditRoutes,
     exportRoutes,
+    gitRoutes,
     triggerRoutes,
     recoveryRoutes,
     workflowRoutes,

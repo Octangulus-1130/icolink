@@ -35,6 +35,7 @@ function normalizeTemplateMeta(state) {
   if (!Array.isArray(current.requiredCapabilities)) current.requiredCapabilities = [];
   if (!Array.isArray(current.expectedDeliverables)) current.expectedDeliverables = [];
   if (!Array.isArray(current.acceptanceCriteria)) current.acceptanceCriteria = [];
+  if (!Array.isArray(current.tags)) current.tags = [];
   if (!Array.isArray(current.recommendedHarnesses)) current.recommendedHarnesses = [];
   if (!['low', 'medium', 'high'].includes(current.riskLevel)) current.riskLevel = 'medium';
   if (!current.reviewPolicy || typeof current.reviewPolicy !== 'object') {
@@ -58,6 +59,16 @@ function appendMetadataSection(dom, state, markDirty, renderInspector) {
         },
         { maxLength: 60 },
       ),
+    ),
+  );
+  section.append(
+    field(
+      t('标签'),
+      textInput((current.tags || []).join(', '), (value) => {
+        current.tags = splitTokens(value);
+        markDirty();
+      }),
+      t('逗号分隔；用于模板检索与筛选'),
     ),
   );
   section.append(
@@ -485,7 +496,17 @@ function appendParamsSection(dom, state, markDirty, renderInspector) {
 }
 
 export function renderTemplatePanel(ctx) {
-  const { inspector, current, harnesses, markDirty, renderInspector, request, errorText } = ctx;
+  const {
+    inspector,
+    current,
+    harnesses,
+    markDirty,
+    renderInspector,
+    request,
+    errorText,
+    confirmDiscard,
+    onRestored,
+  } = ctx;
   const state = { current, harnesses };
   const dom = { inspector };
 
@@ -494,5 +515,12 @@ export function renderTemplatePanel(ctx) {
   appendMetadataSection(dom, state, markDirty, renderInspector);
   appendDefaultsSection(dom, state, markDirty);
   appendParamsSection(dom, state, markDirty, renderInspector);
-  renderHistorySection({ inspector: dom.inspector, current, request, errorText });
+  renderHistorySection({
+    inspector: dom.inspector,
+    current,
+    request,
+    errorText,
+    confirmDiscard,
+    onRestored,
+  });
 }

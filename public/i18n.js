@@ -3108,6 +3108,43 @@ const EN = {
   '已导入模板「{name}」': 'Imported template "{name}"',
   '参与 Agent 上限': 'Max agents',
   '输出总量上限（字）': 'Max output (chars)',
+
+  /* ── 阶段 D 批次 10：Git/PR 草稿、模板检索/示例筛选/恢复旧版 ── */
+  'PR 摘要草稿': 'PR summary draft',
+  '显示 Git 状态': 'Show Git status',
+  '草稿仅用于手动复制到 PR；不会自动 commit、push 或创建 PR。内容已脱敏。':
+    'This draft is only for copying into a PR manually; it will not auto commit, push, or create a PR. Content is redacted.',
+  复制草稿: 'Copy draft',
+  '下载 .md': 'Download .md',
+  'Git 状态不可用（{reason}）': 'Git status unavailable ({reason})',
+  '（detached HEAD）': '(detached HEAD)',
+  '（未知）': '(unknown)',
+  '分支：{branch} · HEAD：{head} · {dirty}': 'Branch: {branch} · HEAD: {head} · {dirty}',
+  '有未提交改动（{n} 项）': 'Uncommitted changes ({n})',
+  工作区干净: 'Working tree clean',
+  '正在加载 PR 摘要草稿…': 'Loading PR summary draft…',
+  '已复制 PR 摘要草稿': 'PR summary draft copied',
+  'PR 摘要草稿已下载': 'PR summary draft downloaded',
+  搜索模板: 'Search templates',
+  全部领域: 'All domains',
+  全部风险: 'All risks',
+  全部标签: 'All tags',
+  标签: 'Tags',
+  '逗号分隔；用于模板检索与筛选': 'Comma-separated; used for template search and filtering',
+  没有匹配的模板: 'No matching templates',
+  搜索示例: 'Search examples',
+  全部类别: 'All categories',
+  没有匹配的示例: 'No matching examples',
+  '示例 v{v}': 'Example v{v}',
+  '版本备注（可选）': 'Version note (optional)',
+  恢复为新版本: 'Restore as new version',
+  '从版本 v{v} 恢复为新版本？': 'Restore v{v} as a new version?',
+  '会生成一个新版本，历史记录不会被改写。':
+    'A new version will be created; history records will not be rewritten.',
+  已从旧版本恢复为新版本: 'Restored old version as a new version',
+  '恢复旧版本会丢失当前未保存的修改。': 'Restoring an old version will discard the current unsaved changes.',
+  'Git 状态开关仅影响此处预览；草稿 Markdown 始终包含 Git 状态。':
+    'The Git status toggle only affects this preview; the draft Markdown always includes Git status.',
 };
 
 let locale = 'zh';

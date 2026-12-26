@@ -14,6 +14,10 @@ import { commandRun, commandResume } from './commands/run.js';
 import { commandApp, commandBranch, commandList, commandPruneBranches } from './commands/workspaces.js';
 import { commandBackup, commandRestore } from './commands/backup.js';
 import { commandDoctor } from './commands/doctor.js';
+import { commandRuns } from './commands/runs.js';
+import { commandStats } from './commands/stats.js';
+import { commandKnowledge } from './commands/knowledge.js';
+import { commandDiagnostics } from './commands/diagnostics.js';
 import { waitForRun } from './wait-run.js';
 
 const VALUE_FLAGS = new Set([
@@ -63,6 +67,24 @@ const VALUE_FLAGS = new Set([
   'from',
   'to',
   'limit',
+  // 阶段 D 只读子命令与模板检索/版本管理
+  'query',
+  'domain',
+  'risk',
+  'tag',
+  'category',
+  'version',
+  'days',
+  'workspace',
+  'thread',
+  'threadId',
+  'runId',
+  'projectId',
+  'type',
+  'stage',
+  'verification',
+  'cursor',
+  'includeTrials',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -105,8 +127,11 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink audit prune [--days 30] [--yes]   清理整月文件（默认只列出）
   icolink backup [--out 目录] [--json]      备份 ~/.icolink（配置、运行、工作流、触发器、审计）
   icolink restore <备份目录> --yes          从备份恢复（先退出应用；当前数据会自动保留一份）
-  icolink workflows list                    列出工作流模板
+  icolink workflows list [--query 词] [--domain 领域] [--risk low|medium|high] [--tag 标签] [--json]
+                                            列出工作流模板（可检索/筛选）
   icolink workflows show <id>               查看一份模板的完整 JSON
+  icolink workflows examples [--query 词] [--category 分类] [--domain 领域] [--risk ...] [--tag ...] [--json]
+                                            列出内置示例（只读静态，不创建模板）
   icolink workflows run <id> [--params '{"k":"v"}'] [--with 甲,乙] [--cwd .]
                                             按模板启动一次运行
   icolink workflows test <id> [--params '{"k":"v"}']  模拟测试（不启动真实 Harness/stats 隔离）
@@ -114,8 +139,25 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink workflows save <runId> [--name 名字]  把一次运行的任务图保存为模板
   icolink workflows export <id> [--out 文件] 导出模板（省略 --out 打印到 stdout）
   icolink workflows import <文件>            导入模板
+  icolink workflows history <id> [--json]    查看版本历史（含版本备注/恢复来源）
+  icolink workflows compare <id> [--from N] [--to N] [--json]  对比两个版本
+  icolink workflows preview <id|文件> [--params '{"k":"v"}'] [--json]  预演设计图（不落盘、不启动）
+  icolink workflows restore <id> --version N [--note "备注"] [--json]
+                                            从旧版本恢复为新版本（不改写历史）
   icolink workflows copy <id>               复制模板
   icolink workflows rm <id>                 删除模板
+  icolink runs list [--query 词] [--project prj_x] [--mode M] [--from ISO] [--to ISO]
+                    [--limit N] [--cursor C] [--includeTrials] [--json]  只读列出/搜索历史运行
+  icolink runs show <runId> [--json]        只读查看一次运行（脱敏，不回显密钥/敏感正文）
+  icolink runs compare <runIdA> <runIdB> [--json]  只读对比两次运行
+  icolink stats [--days 30] [--from ISO] [--to ISO] [--project prj_x] [--json]
+                                            只读统计（与 /api/stats 同源）
+  icolink knowledge search --run <runId>|--project <prj_x>|--workspace <目录>|--thread <runId>
+                    [--query 词] [--type ...] [--stage draft|confirmed]
+                    [--verification ...] [--from ISO] [--to ISO] [--limit N] [--json]
+                                            只读知识检索（必须指定范围）
+  icolink knowledge list <runId> [--json]   只读列出某次运行的知识条目
+  icolink diagnostics [--out 文件] [--json] 本地生成脱敏诊断包（不上传）
   icolink mcp [--client <id>]               以 MCP stdio 服务运行（供其他 Agent 调用）
   icolink mcp-clients list                  列出已配置的 MCP 客户端与其权限
   icolink mcp-clients show <id>             查看一个客户端的完整权限
@@ -161,6 +203,7 @@ function parseArgs(argv) {
  * 桌面应用入口。electron.exe 是 GUI 子系统程序，从快捷方式拉起不会闪控制台，
  * 这里只负责把它从 npm 安装的位置找出来并送进项目根目录。
  */
+// eslint-disable-next-line complexity -- 命令行子命令分发表，线性条件集中维护。
 async function main() {
   const [command = 'app', ...argv] = process.argv.slice(2);
   if (command === 'help' || command === '--help' || command === '-h') {
@@ -177,6 +220,10 @@ async function main() {
   if (command === 'prune-branches') return commandPruneBranches(argv, { parseArgs });
   if (command === 'mcp-clients') return commandMcpClients(argv, { parseArgs });
   if (command === 'workflows') return commandWorkflows(argv, { parseArgs });
+  if (command === 'runs') return commandRuns(argv, { parseArgs });
+  if (command === 'stats') return commandStats(argv, { parseArgs });
+  if (command === 'knowledge') return commandKnowledge(argv, { parseArgs });
+  if (command === 'diagnostics') return commandDiagnostics(argv, { parseArgs });
   if (command === 'recover') return commandRecover(argv, { parseArgs });
   if (command === 'audit') return commandAudit(argv, { parseArgs });
   if (command === 'backup') return commandBackup(argv, { parseArgs });

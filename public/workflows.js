@@ -139,6 +139,12 @@ export function createWorkflowEditor({
     drawEdges,
     request,
     errorText: errText,
+    confirmDiscard: (message) => templates.confirmDiscard(message),
+    onTemplateRestored: async (id) => {
+      await lifecycle.loadTemplates();
+      await selectTemplate(id);
+      notify(t('已从旧版本恢复为新版本'));
+    },
   });
   const { renderInspector } = inspector;
 
@@ -217,6 +223,7 @@ export function createWorkflowEditor({
   events.bindSearch();
   events.bindMinimap();
   bindToolbar();
+  templates.bindFilters();
   dom.importBtn?.addEventListener('click', () => dom.importFile?.click());
   dom.importFile?.addEventListener('change', () => {
     templates.importFile().catch((error) => notify(errText(error), 'error'));

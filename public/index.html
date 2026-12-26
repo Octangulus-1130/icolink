@@ -438,6 +438,22 @@
                 </button>
               </div>
             </div>
+            <div class="wf-template-filters">
+              <input
+                type="search"
+                id="wf-template-search"
+                maxlength="100"
+                placeholder="搜索模板"
+                aria-label="搜索模板"
+                data-i18n-placeholder="搜索模板"
+                data-i18n-aria="搜索模板"
+              />
+              <div class="wf-filter-row">
+                <select id="wf-template-domain" aria-label="全部领域" data-i18n-aria="全部领域"></select>
+                <select id="wf-template-risk" aria-label="全部风险" data-i18n-aria="全部风险"></select>
+                <select id="wf-template-tag" aria-label="全部标签" data-i18n-aria="全部标签"></select>
+              </div>
+            </div>
             <ul class="wf-templates" id="wf-templates"></ul>
             <p class="wf-side-empty" id="wf-side-empty" hidden></p>
           </section>
@@ -1529,6 +1545,21 @@
               </button>
             </header>
             <div class="sheet-body">
+              <div class="wf-example-filters">
+                <input
+                  type="search"
+                  id="wf-example-search"
+                  maxlength="100"
+                  placeholder="搜索示例"
+                  aria-label="搜索示例"
+                  data-i18n-placeholder="搜索示例"
+                  data-i18n-aria="搜索示例"
+                />
+                <div class="wf-filter-row">
+                  <select id="wf-example-category" aria-label="全部类别" data-i18n-aria="全部类别"></select>
+                  <select id="wf-example-domain" aria-label="全部领域" data-i18n-aria="全部领域"></select>
+                </div>
+              </div>
               <div class="wf-example-list" id="wf-example-list"></div>
               <p class="field-note" id="wf-example-note"></p>
             </div>
@@ -3064,6 +3095,43 @@
         </header>
         <div class="sheet-body">
           <div class="export-includes" id="export-includes"></div>
+          <div class="export-pr" id="export-pr" hidden>
+            <div class="export-pr-head">
+              <strong data-i18n="PR 摘要草稿">PR 摘要草稿</strong>
+              <label class="check">
+                <input type="checkbox" id="export-git-toggle" />
+                <span data-i18n="显示 Git 状态">显示 Git 状态</span>
+              </label>
+            </div>
+            <p class="hint" id="export-git-info" hidden></p>
+            <p
+              class="hint"
+              data-i18n="草稿仅用于手动复制到 PR；不会自动 commit、push 或创建 PR。内容已脱敏。"
+            >
+              草稿仅用于手动复制到 PR；不会自动 commit、push 或创建 PR。内容已脱敏。
+            </p>
+            <p class="hint" data-i18n="Git 状态开关仅影响此处预览；草稿 Markdown 始终包含 Git 状态。">
+              Git 状态开关仅影响此处预览；草稿 Markdown 始终包含 Git 状态。
+            </p>
+            <textarea
+              id="export-pr-text"
+              class="export-pr-text"
+              readonly
+              rows="8"
+              spellcheck="false"
+              aria-label="PR 摘要草稿"
+              data-i18n-aria="PR 摘要草稿"
+            ></textarea>
+            <div class="export-pr-actions">
+              <button class="btn btn-quiet btn-sm" id="export-pr-copy" type="button" data-i18n="复制草稿">
+                复制草稿
+              </button>
+              <button class="btn btn-quiet btn-sm" id="export-pr-download" type="button" data-i18n="下载 .md">
+                下载 .md
+              </button>
+            </div>
+            <p class="hint" id="export-pr-note"></p>
+          </div>
           <label class="field">
             <span data-i18n="导出目录">导出目录</span>
             <input id="export-dir" maxlength="400" spellcheck="false" autocomplete="off" />

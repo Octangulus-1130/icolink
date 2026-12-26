@@ -3,6 +3,7 @@
    （或相邻版本）对比，把结构化差异摊成可读条目。所有文本走 textContent。 */
 
 import { t } from '../i18n.js';
+import { askConfirm } from '../confirm.js';
 import { h } from './fields.js';
 
 function joinList(items) {
@@ -106,7 +107,7 @@ function renderDiffResult(box, diff, runs) {
   }
 }
 
-export function renderHistorySection({ inspector, current, request, errorText }) {
+export function renderHistorySection({ inspector, current, request, errorText, confirmDiscard, onRestored }) {
   const section = h('div', 'wf-section wf-history');
   section.append(h('h3', '', t('版本历史')));
   if (!current?.id) {
@@ -116,6 +117,11 @@ export function renderHistorySection({ inspector, current, request, errorText })
   }
   const button = h('button', 'btn btn-quiet btn-compact', t('刷新版本历史'));
   button.type = 'button';
+  const noteInput = h('input', 'wf-history-note');
+  noteInput.type = 'text';
+  noteInput.maxLength = 200;
+  noteInput.placeholder = t('版本备注（可选）');
+  noteInput.setAttribute('aria-label', t('版本备注（可选）'));
   const listBox = h('div', 'wf-history-list');
   const diffBox = h('div', 'wf-history-diff');
   section.append(h('p', 'field-note', t('已保存模板自动加载版本历史；对比可查看改动与各版本运行统计。')));
@@ -125,6 +131,38 @@ export function renderHistorySection({ inspector, current, request, errorText })
       h('p', 'field-note is-error', errorText ? errorText(error) : t(error?.message || error || '')),
     );
   };
+  async function restore(entry, restoreBtn) {
+    const version = entry.version;
+    if (typeof confirmDiscard === 'function') {
+      const canContinue = await confirmDiscard(t('恢复旧版本会丢失当前未保存的修改。'));
+      if (!canContinue) return;
+    }
+    const confirmed = await askConfirm({
+      title: t('恢复为新版本'),
+      message: t('从版本 v{v} 恢复为新版本？', { v: version }),
+      detail: t('会生成一个新版本，历史记录不会被改写。'),
+      confirmLabel: t('恢复为新版本'),
+    });
+    if (!confirmed) return;
+    restoreBtn.disabled = true;
+    restoreBtn.setAttribute('aria-busy', 'true');
+    try {
+      await request(`/api/workflows/${encodeURIComponent(current.id)}/restore`, {
+        method: 'POST',
+        body: { version, note: noteInput.value.trim() },
+      });
+      noteInput.value = '';
+      if (typeof onRestored === 'function') await onRestored(current.id);
+      else await load();
+    } catch (error) {
+      diffBox.replaceChildren(
+        h('p', 'field-note is-error', errorText ? errorText(error) : String(error?.message || error)),
+      );
+    } finally {
+      restoreBtn.disabled = false;
+      restoreBtn.removeAttribute('aria-busy');
+    }
+  }
   async function compare(entry, currentVersion) {
     let from = entry.version;
     let to = currentVersion;
@@ -167,7 +205,7 @@ export function renderHistorySection({ inspector, current, request, errorText })
         const meta = h(
           'span',
           'wf-history-meta',
-          `v${entry.version}${entry.version === currentVersion ? ` · ${t('当前版本')}` : ''}`,
+          `v${entry.version}${entry.version === currentVersion ? ` · ${t('当前版本')}` : ''}${entry.note ? ` · ${entry.note}` : ''}${entry.source ? ` · ${entry.source}` : ''}`,
         );
         const compareBtn = h(
           'button',
@@ -182,7 +220,21 @@ export function renderHistorySection({ inspector, current, request, errorText })
             );
           });
         });
-        row.append(meta, compareBtn);
+        const actions = h('div', 'wf-history-actions');
+        actions.append(compareBtn);
+        if (entry.version !== currentVersion) {
+          const restoreBtn = h('button', 'btn btn-quiet btn-compact', t('恢复为新版本'));
+          restoreBtn.type = 'button';
+          restoreBtn.addEventListener('click', () => {
+            restore(entry, restoreBtn).catch((error) => {
+              diffBox.replaceChildren(
+                h('p', 'field-note is-error', errorText ? errorText(error) : String(error?.message || error)),
+              );
+            });
+          });
+          actions.append(restoreBtn);
+        }
+        row.append(meta, actions);
         listBox.append(row);
       }
     } catch (error) {
@@ -197,7 +249,7 @@ export function renderHistorySection({ inspector, current, request, errorText })
       showError(error);
     });
   });
-  section.append(button, listBox, diffBox);
+  section.append(button, noteInput, listBox, diffBox);
   inspector.append(section);
   // 面向发现：已保存模板打开设置页就自动加载最近历史，不必先找到按钮再点一次。
   load().catch((error) => {

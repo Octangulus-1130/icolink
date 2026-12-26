@@ -8,13 +8,22 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
-import { launchWorkflow, simulateWorkflowRun } from '../../src/workflows/launch.js';
+import { launchWorkflow, simulateWorkflowRun, previewWorkflowRun } from '../../src/workflows/launch.js';
 import { compareRunDeliverables } from '../../src/workflows/deliverables.js';
+import { normalizeTemplate } from '../../src/workflows/schema.js';
+import { maskReportPath } from '../../src/path-redact.js';
+import {
+  compareWorkflowPayload,
+  examplesPayload,
+  listWorkflowsPayload,
+  restoreWorkflowForCore,
+  workflowHistoryPayload,
+} from '../../src/routes/workflows.js';
 import { waitForRun } from '../wait-run.js';
 import { withWrite } from './lease.js';
 
 /** 会写模板库或运行记录的动作；其余（list / show / export / test）只读。 */
-const WRITE_ACTIONS = new Set(['save', 'import', 'copy', 'rm', 'run', 'trial']);
+const WRITE_ACTIONS = new Set(['save', 'import', 'copy', 'rm', 'run', 'trial', 'restore']);
 
 function fail(message) {
   console.error(message);
@@ -25,15 +34,221 @@ function harnessIdsOf(core) {
   return core.config.mergeHarnesses().map(({ merged }) => merged.id);
 }
 
-function listAction(core) {
-  const list = core.workflows.list();
+function filterParams(flags) {
+  const params = {};
+  for (const name of ['query', 'q', 'domain', 'risk', 'tag', 'category']) {
+    if (typeof flags[name] === 'string') params[name] = flags[name];
+  }
+  return params;
+}
+
+function listAction(core, flags) {
+  let list;
+  try {
+    list = listWorkflowsPayload(core, filterParams(flags)).workflows;
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
+  if (flags.json) {
+    console.log(JSON.stringify({ workflows: list }, null, 2));
+    return;
+  }
   if (!list.length) {
-    console.log('还没有工作流模板。可以先用一次运行跑通流程，再在界面里「保存为模板」。');
+    console.log('还没有匹配的工作流模板。可以先用一次运行跑通流程，再在界面里「保存为模板」。');
     return;
   }
   for (const item of list) {
-    console.log(`${item.id}  ${item.name}  · v${item.version} · ${item.tasks} 个节点 · ${item.mode}`);
+    const tags = Array.isArray(item.tags) && item.tags.length ? ` · #${item.tags.join(' #')}` : '';
+    console.log(`${item.id}  ${item.name}  · v${item.version} · ${item.tasks} 个节点 · ${item.mode}${tags}`);
   }
+}
+
+function examplesAction(core, flags) {
+  let payload;
+  try {
+    payload = examplesPayload(filterParams(flags));
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
+  if (flags.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+  if (!payload.examples.length) {
+    console.log('没有匹配的内置示例。');
+    return;
+  }
+  for (const item of payload.examples) {
+    console.log(
+      `${item.id}  ${item.name}  · v${item.exampleVersion} · ${item.category || '未分类'} · ${item.domain || '—'} · 风险 ${item.riskLevel} · ${item.taskCount} 个节点${item.tags.length ? ` · #${item.tags.join(' #')}` : ''}`,
+    );
+  }
+}
+
+function historyAction(core, flags, rest) {
+  const id = rest[1];
+  if (!id) {
+    fail('用法：icolink workflows history <id> [--json]');
+    return;
+  }
+  let payload;
+  try {
+    payload = workflowHistoryPayload(core, id);
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
+  if (flags.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+  console.log(`${payload.workflowId} · 当前 v${payload.currentVersion}`);
+  for (const entry of payload.versions) {
+    const bits = [`v${entry.version}`, entry.updatedAt || entry.savedAt || entry.createdAt || ''];
+    if (entry.source) bits.push(`来源 ${entry.source}`);
+    if (entry.note) bits.push(`备注：${entry.note}`);
+    console.log(`  ${bits.join(' · ')}`);
+  }
+}
+
+// eslint-disable-next-line complexity -- 对比结果按差异字段逐项展示。
+function compareAction(core, flags, rest) {
+  const id = rest[1];
+  if (!id) {
+    fail('用法：icolink workflows compare <id> --from <版本> --to <版本> [--json]');
+    return;
+  }
+  let payload;
+  try {
+    payload = compareWorkflowPayload(core, id, {
+      from: typeof flags.from === 'string' ? flags.from : null,
+      to: typeof flags.to === 'string' ? flags.to : null,
+    });
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
+  if (flags.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return;
+  }
+  const diff = payload.diff || {};
+  console.log(`对比 ${payload.from} → ${payload.to}${diff.unchanged ? '（内容一致）' : ''}`);
+  if (diff.nodes?.addedIds?.length) console.log(`  节点新增：${diff.nodes.addedIds.join('、')}`);
+  if (diff.nodes?.removedIds?.length) console.log(`  节点删除：${diff.nodes.removedIds.join('、')}`);
+  if (diff.nodes?.changedIds?.length) console.log(`  节点修改：${diff.nodes.changedIds.join('、')}`);
+  if (diff.params?.addedNames?.length) console.log(`  参数新增：${diff.params.addedNames.join('、')}`);
+  if (diff.params?.removedNames?.length) console.log(`  参数删除：${diff.params.removedNames.join('、')}`);
+  if (diff.params?.changedNames?.length) console.log(`  参数修改：${diff.params.changedNames.join('、')}`);
+  if (diff.metadata?.changed)
+    console.log(`  元数据变化：${Object.keys(diff.metadata.changes || {}).join('、')}`);
+}
+
+// eslint-disable-next-line complexity -- 预演输入兼容模板 id 与设计图文件两种来源。
+function previewAction(core, flags, rest) {
+  const target = rest[1];
+  if (!target) {
+    fail('用法：icolink workflows preview <id|文件> [--params \'{"k":"v"}\'] [--json]');
+    return;
+  }
+  const params = paramsOf(flags);
+  if (params === null) return;
+  let template = null;
+  if (/^wf_[a-z0-9]{8,16}$/.test(target)) {
+    template = core.workflows.get(target);
+    if (!template) {
+      fail(`找不到模板：${target}`);
+      return;
+    }
+  } else {
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(target, 'utf8'));
+    } catch (error) {
+      fail(`读取模板失败：${error?.message || error}`);
+      return;
+    }
+    const design = raw?.workflow && typeof raw.workflow === 'object' ? raw.workflow : raw;
+    if (!design || !design.graph || !Array.isArray(design.graph.tasks)) {
+      fail('缺少可预演的设计图（graph.tasks）');
+      return;
+    }
+    template = normalizeTemplate(
+      {
+        name: typeof design.name === 'string' && design.name ? design.name : '未命名模板',
+        description: design.description,
+        domain: design.domain,
+        tags: design.tags,
+        requiredCapabilities: design.requiredCapabilities,
+        expectedDeliverables: design.expectedDeliverables,
+        acceptanceCriteria: design.acceptanceCriteria,
+        riskLevel: design.riskLevel,
+        recommendedHarnesses: design.recommendedHarnesses,
+        reviewPolicy: design.reviewPolicy,
+        defaults: design.defaults,
+        params: design.params,
+        promptTemplate: design.promptTemplate,
+        graph: design.graph,
+      },
+      { id: typeof design.id === 'string' ? design.id : '' },
+    );
+  }
+  const result = previewWorkflowRun(core, template, { params });
+  if (result?.plan && typeof result.plan.cwd === 'string' && result.plan.cwd) {
+    // CLI 输出再收口一次：预演的 cwd 不把本机绝对路径带出去。
+    result.plan.cwd = maskReportPath(result.plan.cwd, {
+      roots: core.config?.settings?.workspaceRoots || [],
+    });
+  }
+  if (flags.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (!result.ok) {
+    fail(`预演失败：${(result.problems || []).join('；') || result.code || '未知原因'}`);
+    return;
+  }
+  const plan = result.plan || {};
+  console.log(
+    `预演通过（未落盘、未启动真实 Harness）：${plan.workflowName || template.name} v${plan.workflowVersion || template.version}`,
+  );
+  console.log(`  模式 ${plan.mode || '—'} · ${Array.isArray(plan.tasks) ? plan.tasks.length : 0} 个任务`);
+  for (const task of Array.isArray(plan.tasks) ? plan.tasks : []) {
+    console.log(`  ${task.id} ${task.title}`);
+  }
+}
+
+function restoreAction(core, flags, rest) {
+  const id = rest[1];
+  if (!id) {
+    fail('用法：icolink workflows restore <id> --version <旧版本> [--note "备注"] [--json]');
+    return;
+  }
+  let result;
+  try {
+    result = restoreWorkflowForCore(core, id, {
+      version: typeof flags.version === 'string' ? Number(flags.version) : Number.NaN,
+      note: typeof flags.note === 'string' ? flags.note : '',
+    });
+  } catch (error) {
+    fail(error?.message || String(error));
+    return;
+  }
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        { workflow: result.workflow, restoredFrom: result.restoredFrom, note: result.note },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  console.log(
+    `已从 v${result.restoredFrom} 恢复为新版本 v${result.workflow.version} · ${result.workflow.name}${result.note ? ` · 备注：${result.note}` : ''}`,
+  );
 }
 
 function showAction(core, rest) {
@@ -269,8 +484,13 @@ export async function commandWorkflows(argv, { parseArgs }) {
 }
 
 function dispatch(core, action, flags, rest) {
-  if (action === 'list') return listAction(core);
+  if (action === 'list') return listAction(core, flags);
   if (action === 'show') return showAction(core, rest);
+  if (action === 'examples') return examplesAction(core, flags);
+  if (action === 'history') return historyAction(core, flags, rest);
+  if (action === 'compare') return compareAction(core, flags, rest);
+  if (action === 'preview') return previewAction(core, flags, rest);
+  if (action === 'restore') return restoreAction(core, flags, rest);
   if (action === 'save') return saveAction(core, flags, rest);
   if (action === 'export') return exportAction(core, flags, rest);
   if (action === 'import') return importAction(core, rest);
@@ -280,6 +500,6 @@ function dispatch(core, action, flags, rest) {
   if (action === 'run') return runAction(core, flags, rest);
 
   fail(
-    `未知子命令：${action}（可用：list / show / save / run / trial / test / export / import / copy / rm）`,
+    `未知子命令：${action}（可用：list / show / examples / history / compare / preview / restore / save / run / trial / test / export / import / copy / rm）`,
   );
 }

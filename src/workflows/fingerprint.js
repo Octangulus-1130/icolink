@@ -23,10 +23,14 @@ function canonical(value) {
 /** 取参与指纹的模板设计内容。 */
 export function fingerprintContent(template) {
   const source = template && typeof template === 'object' ? template : {};
+  const tags = Array.isArray(source.tags) ? source.tags : [];
   return canonical({
     name: source.name || '',
     description: source.description || '',
     domain: source.domain || '',
+    // 空 tags 不写进哈希：保持旧模板（无 tags 字段）的历史指纹兼容；
+    // 只要标签非空就参与指纹，标签变更不会被当成“内容一致”。
+    ...(tags.length ? { tags } : {}),
     requiredCapabilities: Array.isArray(source.requiredCapabilities) ? source.requiredCapabilities : [],
     expectedDeliverables: Array.isArray(source.expectedDeliverables) ? source.expectedDeliverables : [],
     acceptanceCriteria: Array.isArray(source.acceptanceCriteria) ? source.acceptanceCriteria : [],

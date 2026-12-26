@@ -10,6 +10,7 @@ import {
 } from './schema.js';
 import { templateFingerprint } from './fingerprint.js';
 import { compareTemplates } from './versioning.js';
+import { filterWorkflowSummaries } from './search.js';
 
 /**
  * 工作流模板的持久化（A-403）。
@@ -30,6 +31,14 @@ const WORKFLOW_SALVAGE_BYTES = WORKFLOW_LIMITS.maxFileBytes * 16;
 
 function cloneJson(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function cleanVersionMeta(value, max) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .trim()
+    .slice(0, max);
 }
 
 function historyMapFrom(historyObject) {
@@ -234,11 +243,14 @@ export class WorkflowStore {
     if (!this.#loaded) this.load();
   }
 
-  list() {
+  list(filters = null) {
     this.#ensureLoaded();
-    return [...this.#items.values()]
+    const sorted = [...this.#items.values()]
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
       .map(templateSummary);
+    if (!filters || typeof filters !== 'object') return sorted;
+    const hasFilter = ['query', 'domain', 'risk', 'tag'].some((key) => String(filters[key] || '').trim());
+    return hasFilter ? filterWorkflowSummaries(sorted, filters) : sorted;
   }
 
   get(id) {
@@ -247,11 +259,11 @@ export class WorkflowStore {
     return this.#items.get(id) || null;
   }
 
-  #makeEntry(template, fingerprint = '') {
+  #makeEntry(template, fingerprint = '', meta = {}) {
     const snapshot = cloneJson(template);
     const print = fingerprint || templateFingerprint(snapshot);
     snapshot.fingerprint = print;
-    return {
+    const entry = {
       version: snapshot.version,
       createdAt: snapshot.createdAt,
       updatedAt: snapshot.updatedAt,
@@ -259,12 +271,26 @@ export class WorkflowStore {
       fingerprint: print,
       snapshot,
     };
+    const note = cleanVersionMeta(meta?.note, 300);
+    const source = cleanVersionMeta(meta?.source, 60);
+    if (note) entry.note = note;
+    if (source) entry.source = source;
+    return entry;
   }
 
   #appendHistory(id, entry) {
     const current = this.#history.get(id) || [];
     const byVersion = new Map(current.map((item) => [item.version, item]));
-    byVersion.set(entry.version, entry);
+    const previous = byVersion.get(entry.version);
+    const merged =
+      previous && entry.note === undefined && entry.source === undefined
+        ? {
+            ...entry,
+            ...(previous.note ? { note: previous.note } : {}),
+            ...(previous.source ? { source: previous.source } : {}),
+          }
+        : entry;
+    byVersion.set(entry.version, merged);
     const sorted = [...byVersion.values()].sort((a, b) => a.version - b.version);
     this.#history.set(id, sorted.slice(-WORKFLOW_HISTORY_LIMIT));
   }
@@ -289,6 +315,8 @@ export class WorkflowStore {
       typeof item.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(item.fingerprint)
         ? item.fingerprint
         : templateFingerprint(template);
+    const note = cleanVersionMeta(item.note, 300);
+    const sourceMeta = cleanVersionMeta(item.source, 60);
     return {
       version,
       createdAt: typeof item.createdAt === 'string' ? item.createdAt : template.createdAt,
@@ -296,6 +324,8 @@ export class WorkflowStore {
       savedAt: typeof item.savedAt === 'string' ? item.savedAt : template.updatedAt,
       fingerprint: print,
       snapshot: { ...template, fingerprint: print },
+      ...(note ? { note } : {}),
+      ...(sourceMeta ? { source: sourceMeta } : {}),
     };
   }
 
@@ -464,7 +494,7 @@ export class WorkflowStore {
     });
   }
 
-  update(id, patch, { harnessIds = [] } = {}) {
+  update(id, patch, { harnessIds = [], note = '', source = '' } = {}) {
     this.#ensureLoaded();
     const existing = this.get(id);
     if (!existing) return { ok: false, error: '找不到这个模板', code: 'workflow_missing' };
@@ -475,13 +505,13 @@ export class WorkflowStore {
         code: 'workflow_version_limit',
       };
     }
-    const source = patch && typeof patch === 'object' ? patch : {};
+    const source_ = patch && typeof patch === 'object' ? patch : {};
     const merged = normalizeTemplate(
       {
         ...existing,
-        ...source,
+        ...source_,
         // 显式给了 graph 就用新的；没给就保留原来的图。
-        graph: source.graph && typeof source.graph === 'object' ? source.graph : existing.graph,
+        graph: source_.graph && typeof source_.graph === 'object' ? source_.graph : existing.graph,
         createdAt: existing.createdAt,
       },
       { id: existing.id, version: existing.version + 1 },
@@ -493,8 +523,50 @@ export class WorkflowStore {
       // 否则「升级前长什么样」就永远丢了。
       this.#appendHistory(existing.id, this.#makeEntry(existing));
       this.#items.set(merged.id, merged);
-      this.#appendHistory(merged.id, this.#makeEntry(merged));
+      this.#appendHistory(merged.id, this.#makeEntry(merged, '', { note, source }));
       return { ok: true, workflow: merged };
+    });
+  }
+
+  /**
+   * 从历史快照恢复为新版本：不改写任何历史条目，当前版本号 +1 并带备注/来源。
+   */
+  restore(id, version, { note = '', harnessIds = [] } = {}) {
+    this.#ensureLoaded();
+    const existing = this.get(id);
+    if (!existing) return { ok: false, error: '找不到这个模板', code: 'workflow_missing' };
+    const wanted = Number(version);
+    if (!Number.isInteger(wanted) || wanted < 1 || wanted > 9999) {
+      return { ok: false, error: '版本号必须是 1 到 9999 的整数', code: 'workflow_version_invalid' };
+    }
+    if (existing.version >= 9999) {
+      return {
+        ok: false,
+        error: '模板版本号已达上限 9999，无法继续保存新版本',
+        code: 'workflow_version_limit',
+      };
+    }
+    const entry = this.getVersion(id, wanted);
+    if (!entry || !entry.snapshot || typeof entry.snapshot !== 'object') {
+      return { ok: false, error: `找不到版本：${wanted}`, code: 'workflow_version_missing' };
+    }
+    const snapshot = entry.snapshot;
+    const merged = normalizeTemplate(
+      {
+        ...snapshot,
+        createdAt: existing.createdAt,
+      },
+      { id: existing.id, version: existing.version + 1 },
+    );
+    const checked = this.#check(merged, harnessIds);
+    if (!checked.ok) return checked;
+    const entryNote = cleanVersionMeta(note, 300) || `从 v${wanted} 恢复`;
+    const source = `restore:v${wanted}`;
+    return this.#commit(() => {
+      this.#appendHistory(existing.id, this.#makeEntry(existing));
+      this.#items.set(merged.id, merged);
+      this.#appendHistory(merged.id, this.#makeEntry(merged, '', { note: entryNote, source }));
+      return { ok: true, workflow: merged, restoredFrom: wanted, note: entryNote };
     });
   }
 
@@ -604,6 +676,8 @@ export class WorkflowStore {
       // fingerprint 字段（否则 sameContent 可能与结构差异矛盾）。
       const print = templateFingerprint(snapshot);
       snapshot.fingerprint = print;
+      const note = cleanVersionMeta(item.note, 300);
+      const sourceMeta = cleanVersionMeta(item.source, 60);
       parsed.push({
         version,
         createdAt: typeof item.createdAt === 'string' ? item.createdAt : snapshot.createdAt,
@@ -611,6 +685,8 @@ export class WorkflowStore {
         savedAt: typeof item.savedAt === 'string' ? item.savedAt : snapshot.updatedAt,
         fingerprint: print,
         snapshot,
+        ...(note ? { note } : {}),
+        ...(sourceMeta ? { source: sourceMeta } : {}),
       });
     }
     if (!parsed.length) return [this.#makeEntry(template)];
