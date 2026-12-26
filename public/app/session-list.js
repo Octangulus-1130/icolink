@@ -30,6 +30,7 @@ let insidePath;
 let getProjectsController;
 let getComposerController;
 let getHarnessesController;
+let getSettingsController;
 let getRunStreamController;
 let getRunViewController;
 // 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
@@ -66,6 +67,7 @@ export function createSessionList(ctx) {
   getProjectsController = ctx.getProjectsController;
   getComposerController = ctx.getComposerController;
   getHarnessesController = ctx.getHarnessesController;
+  getSettingsController = ctx.getSettingsController;
   getRunStreamController = ctx.getRunStreamController;
   getRunViewController = ctx.getRunViewController;
   ui.modeFilter?.addEventListener('change', () => {
@@ -94,6 +96,14 @@ export function createSessionList(ctx) {
   ui.historyMore?.addEventListener('click', () => {
     loadMoreHistory();
   });
+  const reloadSearchFilters = () => {
+    if (state.historySearch?.active && state.historySearch.query) {
+      runHistorySearch(state.historySearch.query);
+    }
+  };
+  ui.historyProject?.addEventListener('change', reloadSearchFilters);
+  ui.historyFrom?.addEventListener('change', reloadSearchFilters);
+  ui.historyTo?.addEventListener('change', reloadSearchFilters);
   return {
     applyState,
     pruneSelection,
@@ -174,6 +184,12 @@ function applyStateRuntime(data) {
   state.network = data.network || state.network;
   state.app = data.app || state.app;
   state.sandbox = data.sandbox || state.sandbox;
+  // P2-20：/api/state 已带更新状态，启动/刷新时直接初始化并渲染徽标，
+  // 不依赖「打开设置」或 20 秒定时器。
+  if (data.update && typeof data.update === 'object') {
+    state.updateStatus = data.update;
+    getSettingsController?.()?.renderUpdateBadge?.();
+  }
   state.historyLimit = clampInt(state.settings.historyLimit, 4, 40, 12);
   // 「新会话默认」只在没有正在编辑的会话时套用，免得刷新状态把用户的手动切换覆盖掉。
   if (!state.run) {
@@ -253,6 +269,10 @@ async function refreshState() {
   state.network = data.network || state.network;
   state.app = data.app || state.app;
   state.sandbox = data.sandbox || state.sandbox;
+  if (data.update && typeof data.update === 'object') {
+    state.updateStatus = data.update;
+    getSettingsController?.()?.renderUpdateBadge?.();
+  }
   pruneSelection();
   return data;
 }
@@ -669,6 +689,7 @@ function historySignature(entries, archived, workspaces) {
       entry.root.prompt || '',
       entry.root.createdAt || '',
       relativeTime(entry.latest.createdAt),
+      entry.runs.map((run) => [run.id, run.matches || []]),
     ]),
   ]);
 }
@@ -947,6 +968,10 @@ function renderHistoryItem(entry, { archived = false } = {}) {
   if (run.state === 'COMPLETED' && run.outcome !== 'partial') dot.classList.add('ok');
   else if (run.state === 'COMPLETED' || !TERMINAL.has(run.state)) dot.classList.add('warn');
 
+  const searchActive = Boolean(state.historySearch?.active && state.historySearch.query);
+  const matchLines = searchActive
+    ? (Array.isArray(run.matches) ? run.matches : []).slice(0, 2).map(matchLineText).filter(Boolean)
+    : [];
   button.append(
     dot,
     elem('span', 'h-mode', modeName(run.mode)),
@@ -962,7 +987,16 @@ function renderHistoryItem(entry, { archived = false } = {}) {
         : relativeTime(run.createdAt),
     ),
   );
-  button.title = `${runText(run.state, run.outcome)} · ${root.prompt || run.prompt || ''}`;
+  for (const line of matchLines) {
+    button.append(elem('span', 'h-match', line));
+  }
+  const allMatches = searchActive
+    ? (Array.isArray(run.matches) ? run.matches : []).map(matchLineText).filter(Boolean)
+    : [];
+  button.title = [
+    `${runText(run.state, run.outcome)} · ${root.prompt || run.prompt || ''}`,
+    ...allMatches,
+  ].join('\n');
   button.addEventListener('click', () => {
     getRunStreamController()
       .loadRun(run.id)
@@ -1125,7 +1159,72 @@ function emptyHistorySearch() {
     scanned: 0,
     truncated: false,
     loading: false,
+    projectId: '',
+    from: '',
+    to: '',
   };
+}
+
+let historyProjectSig = '';
+
+function renderHistoryProjectFilter() {
+  const select = ui.historyProject;
+  if (!select) return;
+  const previous = select.value;
+  const projects = (Array.isArray(state.projects) ? state.projects : []).filter((item) => item?.id);
+  const sig = JSON.stringify(projects.map((project) => [project.id, project.name || project.id]));
+  if (sig !== historyProjectSig) {
+    historyProjectSig = sig;
+    const options = [new Option(t('全部项目'), '')];
+    for (const project of projects) {
+      options.push(new Option(project.name || project.id, project.id));
+    }
+    select.replaceChildren(...options);
+  }
+  select.value = [...select.options].some((option) => option.value === previous) ? previous : '';
+}
+
+function currentHistoryFilters() {
+  const projectId = ui.historyProject?.value || '';
+  const from = String(ui.historyFrom?.value || '').trim();
+  const to = String(ui.historyTo?.value || '').trim();
+  return { projectId, from, to };
+}
+
+function localDateBoundary(value, endOfDay) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+  if (!match) return value;
+  const date = endOfDay
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999)
+    : new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : value;
+}
+
+function appendHistorySearchParams(params, search, cursor = '') {
+  if (state.modeFilter) params.set('mode', state.modeFilter);
+  if (search.projectId) params.set('projectId', search.projectId);
+  if (search.from) params.set('from', localDateBoundary(search.from, false));
+  if (search.to) params.set('to', localDateBoundary(search.to, true));
+  if (cursor) params.set('cursor', cursor);
+  return params;
+}
+
+function matchLineText(match) {
+  const fieldLabels = {
+    title: '标题',
+    prompt: '指令',
+    note: '备注',
+    conclusion: '结论',
+    knowledge: '知识',
+    artifact: '产物',
+  };
+  const field = fieldLabels[match?.field] ? t(fieldLabels[match.field]) : match?.field || '';
+  const snippet = String(match?.snippet || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!snippet) return '';
+  const separator = getLocale() === 'en' ? ': ' : '：';
+  return field ? `${field}${separator}${snippet}` : snippet;
 }
 
 async function runHistorySearch(rawQuery) {
@@ -1137,8 +1236,10 @@ async function runHistorySearch(rawQuery) {
     renderHistory();
     return;
   }
+  const filters = currentHistoryFilters();
   state.historySearch = {
     ...emptyHistorySearch(),
+    ...filters,
     query,
     active: true,
     loading: true,
@@ -1147,10 +1248,11 @@ async function runHistorySearch(rawQuery) {
   renderHistory();
   try {
     const params = new URLSearchParams({ query, limit: '40' });
-    if (state.modeFilter) params.set('mode', state.modeFilter);
+    appendHistorySearchParams(params, filters);
     const data = await api(`/api/runs?${params.toString()}`);
     if (seq !== state.historySearchSeq) return;
     state.historySearch = {
+      ...filters,
       query,
       active: true,
       runs: Array.isArray(data.runs) ? data.runs : [],
@@ -1179,8 +1281,8 @@ async function loadMoreHistory() {
     state.historySearch = { ...search, loading: true };
     renderHistory();
     try {
-      const params = new URLSearchParams({ query: search.query, limit: '40', cursor: search.nextCursor });
-      if (state.modeFilter) params.set('mode', state.modeFilter);
+      const params = new URLSearchParams({ query: search.query, limit: '40' });
+      appendHistorySearchParams(params, search, search.nextCursor);
       const data = await api(`/api/runs?${params.toString()}`);
       if (seq !== state.historySearchSeq) return;
       const seen = new Set((search.runs || []).map((item) => item.id));
@@ -1260,6 +1362,7 @@ function updateHistoryControls(searchActive, search) {
 
 function renderHistory() {
   renderModeFilter();
+  renderHistoryProjectFilter();
   // 同一话题的多轮合并成一条会话：状态/时间取最新一轮，标题取首轮的问题。
   // 协作种类筛选在合并后的条目上叠加：话题里任一属于该类型的轮次即保留。
   const search = state.historySearch || emptyHistorySearch();
@@ -1282,7 +1385,15 @@ function renderHistory() {
   // 焦点与读屏位置都不会被 replaceChildren 冲掉。
   const sig =
     historySignature(entries, archived, tree.groups) +
-    JSON.stringify([searchActive, search.query || '', search.nextCursor || '', search.total || 0]);
+    JSON.stringify([
+      searchActive,
+      search.query || '',
+      search.nextCursor || '',
+      search.total || 0,
+      search.projectId || '',
+      search.from || '',
+      search.to || '',
+    ]);
   if (sig === historySig) return;
   historySig = sig;
   const focusKey = focusedHistoryKey();

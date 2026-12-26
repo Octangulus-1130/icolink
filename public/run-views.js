@@ -281,20 +281,3 @@ export function taskRowsSignature(runId, rows) {
     ]),
   ]);
 }
-
-/** 时间线行的渲染指纹（R2-16）。 */
-export function timelineRowsSignature(runId, rows) {
-  return JSON.stringify([
-    runId || '',
-    (Array.isArray(rows) ? rows : []).map((row) => [
-      row.at || '',
-      row.seq ?? '',
-      row.kind || '',
-      row.id || '',
-      row.name || '',
-      row.harnessId || '',
-      row.state || '',
-      row.reason || '',
-    ]),
-  ]);
-}

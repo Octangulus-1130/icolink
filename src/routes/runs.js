@@ -12,6 +12,7 @@
  */
 
 import { HttpError, SECURITY_HEADERS, authorizeCwd } from '../security.js';
+import { projectOwnerForCwd } from '../projects.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { MAX_EVENTS, publicEvent, publicRun } from '../store.js';
@@ -110,6 +111,15 @@ function resolveRunTarget(core, body) {
     );
   }
   const runCwd = authorizeCwd(body.cwd || project?.cwd || roots[0], roots).real;
+  // P1-01：GUI 不显式传项目时按实际 cwd 推断并写回 projectId，项目导出/列表/
+  // 知识范围与项目默认预算才和运行归属一致。显式传了 projectId 时仍严格按项目根校验。
+  if (!project) {
+    const owner = projectOwnerForCwd(core.projects, runCwd, globalRoots);
+    if (owner?.archivedAt) {
+      throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+    }
+    if (owner) project = owner;
+  }
   // 工作空间归属：界面显式传 workspace（'' 表示用户没指定工作空间 → 无归属会话）。
   // 其它入口不传时默认归到实际 cwd；显式给了目录但解析后是真实路径，用 runCwd 保证一致。
   let workspace = runCwd;

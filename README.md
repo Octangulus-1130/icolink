@@ -500,6 +500,8 @@ icolink recover apply <runId> [--force]
 命令行不提供画布编辑：连线与节点配置在「工作流」面板里做；CLI 负责列出、
 导入导出、从运行保存与启动/模拟测试/试运行。
 
+界面工作流顶部同样提供「导入模板」「导出模板」「复制模板」按钮（P2-08）：导入选择本地 JSON 文件走 `/api/workflows/import`，导出下载与服务端 `/export` 相同的 JSON 文档，复制走 `/api/workflows/:id/copy` 并自动选中新副本；批量脚本仍可用上面的 CLI。
+
 ## 自动触发器
 
 一条触发器 = **什么时候跑** + **跑哪个模板** + **用什么参数与预算**。它自己
@@ -1097,6 +1099,18 @@ icolink mcp --client work         # 或者给客户端设环境变量 ICOLINK_MC
 | 关于与更新 | 版本 / 检查更新 | 当前版本就在标题旁的药丸里；「检查更新」去 GitHub Releases 问有没有新版 |
 
 模型凭据、模型名、接口地址、登录状态、启动命令与参数模板都在 **点左栏 Harness 名字** 打开的详情页里；工作目录只在指令台的文件夹按钮里改。左栏「最近」的高度按窗口高度自适应（约 168–360px），条数由上面的设置决定。
+
+**仅配置文件（`~/.icolink/config.json`）可改的进阶项**（设置页暂不提供编辑控件，属于高级/运维配置；修改后重启生效）：
+
+| 配置键（`settings.` 下） | 作用 | 默认 / 备注 |
+|---|---|---|
+| `citationPolicy` | 汇总结论对输入材料的引用校验策略：`off` / `warn` / `strict` | `warn`；`strict` 无有效引用时会要求汇总重试一次 |
+| `qualityModelReview` | 任务图跑完后额外调用一次模型评审质量（附加信息，不参与 `verdict`） | `false`；单次请求也可用 `qualityModelReview: true` 打开 |
+| `auditRetentionDays` | 本机审计日志保留天数 | 按 `src/config.js` 默认值；超期记录按保留策略清理 |
+| `maxAutoAttempts` | 崩溃恢复自动重试的尝试次数上限 | `1`，夹紧 1–5 |
+| `harnessConcurrency` | 全局同一 Harness 默认并发上限（设置页已有 `defaultHarnessConcurrency` 控件） | 以设置页保存的值为准 |
+| `resourceLimits` | 单步资源上限 `{ memoryMb, tasks, cpuPercent }`（0 = 不限） | 设置页「边界摘要」只读展示，无编辑控件；单次请求可覆盖 |
+| `legacyEnvPassthrough` | 旧版全局环境变量透传记录 | 已废弃，仅保留清除动作；新配置请用各 Harness 的「高级选项」 |
 
 「最近」那一列写的是**这条会话在问什么**，不是把你打的第一句原样贴上去。规则分三层：
 

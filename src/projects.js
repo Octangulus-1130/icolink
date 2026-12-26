@@ -170,6 +170,73 @@ export function sanitizeProject(raw, { now = nowIso() } = {}) {
   };
 }
 
+/**
+ * 按 cwd 找出唯一归属项目（含归档项目；最长根优先，未命中命名项目时回落默认项目）。
+ * 旧运行没有 projectId 时也走这一套，保证不会同时被两个重叠根项目认领。
+ */
+export function projectOwnerForCwd(store, cwd, globalRoots = []) {
+  if (!store || typeof cwd !== 'string' || !cwd.trim()) return null;
+  // 存在的目录先取真实路径，避免 legacy 记录里的链接/联接被字面包含误归属。
+  const target = realOf(cwd) || cwd;
+  let list = [];
+  try {
+    list = typeof store.list === 'function' ? store.list({ includeArchived: true }) : [];
+  } catch {
+    list = [];
+  }
+  let best = null;
+  let bestLen = -1;
+  for (const project of Array.isArray(list) ? list : []) {
+    if (!project || project.id === DEFAULT_PROJECT_ID) continue;
+    let roots = [];
+    try {
+      roots =
+        typeof store.rootsFor === 'function'
+          ? store.rootsFor(project, globalRoots)
+          : Array.isArray(project.allowedRoots)
+            ? project.allowedRoots
+            : [];
+    } catch {
+      roots = [];
+    }
+    for (const root of roots) {
+      if (!root || !isInsideRoot(root, target)) continue;
+      if (String(root).length > bestLen) {
+        best = project;
+        bestLen = String(root).length;
+      }
+    }
+  }
+  if (best) return best;
+  let fallback = null;
+  try {
+    fallback = typeof store.get === 'function' ? store.get(DEFAULT_PROJECT_ID) : null;
+  } catch {
+    fallback = null;
+  }
+  return fallback || null;
+}
+
+/**
+ * 新运行的项目推断：不接受归档项目（归档项目目录不能借默认项目回退继续跑）。
+ */
+export function inferProjectForCwd(store, cwd, globalRoots = []) {
+  const owner = projectOwnerForCwd(store, cwd, globalRoots);
+  if (!owner || owner.archivedAt) return null;
+  return owner;
+}
+
+export function runMatchesProject(store, run, project, globalRoots = []) {
+  if (!store || !run || !project) return false;
+  if (typeof run.projectId === 'string' && run.projectId) return run.projectId === project.id;
+  const cwd = typeof run.cwd === 'string' && run.cwd ? run.cwd : '';
+  if (!cwd) return false;
+  // 旧记录按唯一归属判定（包含归档项目）：与 inferProjectForCwd 同一套最长根规则，
+  // 不会因为根重叠被两个项目重复认领，也不会让默认项目泄漏命名项目的旧数据。
+  const owner = projectOwnerForCwd(store, cwd, globalRoots);
+  return owner?.id === project.id;
+}
+
 export class ProjectStore {
   #file;
 

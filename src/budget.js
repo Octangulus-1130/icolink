@@ -44,6 +44,25 @@ export const LIMIT_SPECS = Object.freeze([
 
 const SPEC_BY_KEY = new Map(LIMIT_SPECS.map((spec) => [spec.key, spec]));
 
+/** 运行预算行的稳定说明码（P1-05）：界面按当前语言取文案，不直接渲染后端中文 note。 */
+const NOTE_CODE_BY_TEXT = Object.freeze({
+  '该 CLI 没有回报 token 用量': 'no_token_usage',
+  '没有用量数据，无法计算费用': 'no_cost_usage',
+  '按字符数估算，不是 CLI 回报的真实用量': 'tokens_estimated',
+  '按单价估算，不是账单金额': 'cost_estimated',
+  'Harness 回报的 token 用量': 'tokens_measured',
+  'Harness 回报的费用': 'cost_measured',
+  '只有 Token 回报、没有价格数据，费用未知': 'tokens_only_cost_unknown',
+  'Codex 回报的 token 用量': 'codex_tokens',
+  'Aider 回报的 token 用量': 'aider_tokens',
+  'Aider 估算的费用，不是账单金额': 'aider_cost_estimated',
+  峰值并发: 'peak_concurrent',
+});
+
+export function budgetNoteCode(note) {
+  return NOTE_CODE_BY_TEXT[String(note || '').trim()] || '';
+}
+
 /** 用到几成开始提示。0.8 是提前量：真到 100% 才提示，用户已经没有选择余地。 */
 export const WARN_RATIO = 0.8;
 
@@ -474,6 +493,7 @@ export class RunBudget {
         source,
         status,
         note,
+        noteCode: budgetNoteCode(note),
         text:
           limit == null
             ? source === 'unknown' || used == null

@@ -873,7 +873,15 @@ function buildSection(resolved, maxChars) {
     included: new Set(),
   };
   if (!resolved.length) {
-    return { mode: 'none', section: '', usedChars: 0, note: '', ...emptyBreakdown };
+    return {
+      mode: 'none',
+      section: '',
+      usedChars: 0,
+      note: '',
+      noteCode: '',
+      noteParams: null,
+      ...emptyBreakdown,
+    };
   }
   const limit = Math.max(0, Math.floor(Number(maxChars) || 0));
   const totalRefs = resolved.length;
@@ -883,6 +891,8 @@ function buildSection(resolved, maxChars) {
       section: '',
       usedChars: 0,
       note: `（参考引用 ${totalRefs} 条因单条指令长度上限未注入）`,
+      noteCode: 'refs_budget_omitted',
+      noteParams: { total: totalRefs },
       ...emptyBreakdown,
     };
   }
@@ -929,6 +939,8 @@ function buildSection(resolved, maxChars) {
       section: '',
       usedChars: 0,
       note: `（参考引用 ${totalRefs} 条因单条指令长度上限未注入）`,
+      noteCode: 'refs_budget_omitted',
+      noteParams: { total: totalRefs },
       ...emptyBreakdown,
     };
   }
@@ -941,6 +953,8 @@ function buildSection(resolved, maxChars) {
       section,
       usedChars: section.length,
       note: `（参考索引预算紧张：仅列出 ${included.size} 条引用的路径/知识索引，未注入摘录${omittedCount > 0 ? `；另有 ${omittedCount} 条因长度预算未注入` : ''}）`,
+      noteCode: 'refs_index_only',
+      noteParams: { included: included.size, omitted: omittedCount },
       included,
       detailsByIndex,
     };
@@ -950,6 +964,8 @@ function buildSection(resolved, maxChars) {
     section,
     usedChars: section.length,
     note: omittedCount > 0 ? `（另有 ${omittedCount} 条参考引用因长度预算未注入）` : '',
+    noteCode: omittedCount > 0 ? 'refs_some_omitted' : '',
+    noteParams: omittedCount > 0 ? { omitted: omittedCount } : null,
     included,
     detailsByIndex,
   };
@@ -1042,6 +1058,8 @@ export function resolveThreadRefs({
       mode: 'none',
       section: '',
       note: '',
+      noteCode: '',
+      noteParams: null,
       items: [],
     };
   }
@@ -1068,6 +1086,8 @@ export function resolveThreadRefs({
     mode: build.mode,
     section: build.section,
     note: build.note,
+    noteCode: build.noteCode || '',
+    noteParams: build.noteParams || null,
     items,
   };
 }
@@ -1096,6 +1116,11 @@ export function publicRefsResolution(result) {
     maxChars: Number(data.maxChars) || 0,
     usedChars: Number(data.usedChars) || 0,
     note: writeJSONSafe(data.note || ''),
+    noteCode: typeof data.noteCode === 'string' ? data.noteCode : '',
+    noteParams:
+      data.noteParams && typeof data.noteParams === 'object' && !Array.isArray(data.noteParams)
+        ? data.noteParams
+        : null,
     items,
   };
 }

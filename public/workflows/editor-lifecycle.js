@@ -79,6 +79,8 @@ export function createLifecycle(ctx) {
     // 预演要说清「本机到底能不能隔离」：只读沙箱能力，不在这里改设置。
     state.sandbox = data.sandbox || null;
     state.settings = data.settings || {};
+    state.projects = Array.isArray(data.projects) ? data.projects : [];
+    state.cwd = data.defaults?.cwd || '';
     state.maxConcurrent = Number(data.settings?.maxConcurrent) || 6;
     state.ready = true;
     renderAddButtons();

@@ -8,6 +8,8 @@ export function createEditorState() {
   const state = {
     ready: false,
     harnesses: [],
+    projects: [],
+    cwd: '',
     templates: [],
     current: null,
     nodes: [],

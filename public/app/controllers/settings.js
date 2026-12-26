@@ -9,7 +9,7 @@
    「工作目录」对话框改的是全局工作目录（workspaceRoots 与当前 cwd 合并成一个概念），
    与运行工作空间不是一回事。 */
 
-import { t } from '../../i18n.js';
+import { getLocale, t } from '../../i18n.js';
 import { setUpdateNote } from '../ui.js';
 import {
   bindWorkingDir,
@@ -39,7 +39,21 @@ export function createSettingsController(ctx) {
     saveWorkspace: () => saveWorkspace(local),
     save: () => saveSettings(local),
     bind: () => bind(local),
+    renderUpdateBadge: () => renderUpdateBadge(local),
+    startUpdateWatch: () => startUpdateWatch(local),
   };
+}
+
+let updateWatchTimer = 0;
+
+function startUpdateWatch(ctx) {
+  if (!ctx.state?.token) return;
+  void refreshUpdateStatus(ctx);
+  if (updateWatchTimer) return;
+  updateWatchTimer = window.setInterval(() => {
+    if (!ctx.state?.token) return;
+    void refreshUpdateStatus(ctx, { preserveNote: true });
+  }, 60_000);
 }
 
 /* ── 网络行为（P-312） ───────────────────────────────────── */
@@ -123,13 +137,14 @@ function renderSandboxCapability(ctx) {
     return;
   }
   if (!info.available) {
+    const reasonText = getLocale() === 'en' && info.noteEn ? info.noteEn : info.note || t('未探测到原因');
     ui.sandboxCapability.textContent =
       mode === 'required'
         ? t('本机没有可用的沙箱机制：{reason} 选择「强制」会拒绝启动。', {
-            reason: info.note || t('未探测到原因'),
+            reason: reasonText,
           })
         : t('本机没有可用的沙箱机制：{reason} 「优先」会退回未隔离运行。', {
-            reason: info.note || t('未探测到原因'),
+            reason: reasonText,
           });
     return;
   }
@@ -1147,6 +1162,8 @@ function renderUpdateBadge(ctx) {
 }
 
 async function refreshUpdateStatus(ctx, { preserveNote = false } = {}) {
+  // P2-19：启动早期 token 还没读出来时不发探活请求，避免固定产生一次 401。
+  if (!ctx.state?.token) return;
   try {
     const data = await ctx.request('/api/update/status');
     ctx.state.updateStatus = data;
@@ -1295,8 +1312,4 @@ function bind(ctx) {
   ui.applyUpdate.addEventListener('click', () => applyUpdateNow(ctx));
   ui.exportDiagnostics?.addEventListener('click', () => downloadDiagnostics(ctx));
   ui.clearLogs?.addEventListener('click', () => clearLogs(ctx));
-  refreshUpdateStatus(ctx);
-  window.setTimeout(() => {
-    refreshUpdateStatus(ctx);
-  }, 20_000);
 }

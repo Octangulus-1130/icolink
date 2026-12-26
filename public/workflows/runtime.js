@@ -6,6 +6,7 @@
    renderPreview 原本一个函数里堆了事实区与任务区，这里拆成两段。 */
 
 import { t } from '../i18n.js';
+import { projectIdForCwd } from '../project-scope.js';
 import { planView, joinView } from '../workflow-preview.js';
 import { nodesToTasks, validateDraft } from '../workflow-model.js';
 import { askConfirm } from '../confirm.js';
@@ -686,9 +687,11 @@ async function runTemplate(ctx) {
       values = asked;
     }
     try {
+      // P1-01：工作流运行也带项目归属；未匹配时留空由后端按 cwd 推断。
+      const projectId = projectIdForCwd(state.projects, state.cwd);
       const data = await request(`/api/workflows/${state.current.id}/run`, {
         method: 'POST',
-        body: { params: values },
+        body: { params: values, ...(projectId ? { projectId } : {}) },
         timeout: 120_000,
       });
       state.run = data.run;

@@ -8,6 +8,7 @@
 import { HttpError } from '../security.js';
 import { sendJson } from '../http/response.js';
 import { ENTRY_TYPES, STAGE, VERIFICATION } from '../knowledge.js';
+import { projectOwnerForCwd } from '../projects.js';
 import { KNOWLEDGE_KEEP_RUNS, KNOWLEDGE_MAX_ENTRIES_PER_RUN } from '../knowledge-store.js';
 import { BOARD_KEEP_RUNS } from '../board.js';
 
@@ -102,7 +103,12 @@ export function createKnowledgeRoutes({ core }) {
     if (!store || typeof store.search !== 'function') {
       throw new HttpError(503, '知识存储未初始化', 'knowledge_store_missing');
     }
-    const result = store.search(filters);
+    let projectOwnerOf = null;
+    if (filters.projectId && typeof core.projects?.list === 'function') {
+      const globalRoots = core.config?.settings?.workspaceRoots || [];
+      projectOwnerOf = (workspace) => projectOwnerForCwd(core.projects, workspace, globalRoots)?.id || '';
+    }
+    const result = store.search(projectOwnerOf ? { ...filters, projectOwnerOf } : filters);
     if (result.badCursor) {
       throw new HttpError(400, 'cursor 不合法', 'bad_cursor');
     }

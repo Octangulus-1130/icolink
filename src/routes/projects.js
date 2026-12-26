@@ -10,6 +10,18 @@ import { HttpError } from '../security.js';
 import { readJsonBody } from '../http/body.js';
 import { sendExport, sendJson } from '../http/response.js';
 import { buildProjectBundle, resolveExportDir, writeBundle } from '../export.js';
+import { runMatchesProject } from '../projects.js';
+
+function projectRunEntries(core, project) {
+  const globalRoots = core.config.settings.workspaceRoots || [];
+  return core.store.list(40).filter((run) => runMatchesProject(core.projects, run, project, globalRoots));
+}
+
+function projectRunsOf(core, project) {
+  return projectRunEntries(core, project)
+    .map((run) => core.store.get(run.id))
+    .filter(Boolean);
+}
 
 export function createProjectRoutes({ core, withExportLock }) {
   return async function handleProjects(req, res, { pathname, method }) {
@@ -62,22 +74,23 @@ export function createProjectRoutes({ core, withExportLock }) {
 
       if (action === '/runs' && method === 'GET') {
         // 历史仍以运行索引为准：项目只负责筛选，不另存一份。
+        // 旧记录没有 projectId 时按 cwd 回退匹配项目范围（P1-01）。
         sendJson(res, 200, {
-          runs: core.store.list(40).filter((run) => run.projectId === projectId),
+          runs: projectRunEntries(core, project),
         });
         return true;
       }
 
       if (action === '/tasks' && method === 'GET') {
         const rows = [];
-        for (const entry of core.store.list(40)) {
-          if (entry.projectId !== projectId) continue;
-          const run = core.store.get(entry.id);
+        const entries = new Map(projectRunEntries(core, project).map((item) => [item.id, item]));
+        for (const run of projectRunsOf(core, project)) {
           if (!Array.isArray(run?.graph?.tasks)) continue;
+          const entry = entries.get(run.id) || run;
           for (const task of run.graph.tasks) {
             rows.push({
               runId: run.id,
-              runTitle: entry.title || '',
+              runTitle: entry.title || run.title || '',
               taskId: task.id,
               title: task.title || task.id,
               status: task.status || '',
@@ -98,11 +111,7 @@ export function createProjectRoutes({ core, withExportLock }) {
         if (Array.isArray(body.include) && body.include.length === 0) {
           throw new HttpError(400, '至少选择要导出的内容', 'export_include_empty');
         }
-        const runs = core.store
-          .list(40)
-          .filter((run) => run.projectId === projectId)
-          .map((run) => core.store.get(run.id))
-          .filter(Boolean);
+        const runs = projectRunsOf(core, project);
         if (!runs.length) {
           throw new HttpError(400, '这个项目还没有运行记录，无法导出', 'project_empty');
         }

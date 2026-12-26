@@ -1,4 +1,5 @@
 import { HttpError, authorizeCwd } from '../security.js';
+import { projectOwnerForCwd } from '../projects.js';
 import { probeSandbox } from '../sandbox/probe.js';
 import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { renderTemplate, validateTemplate } from './schema.js';
@@ -89,6 +90,14 @@ export function prepareWorkflowRun(core, template, body = {}) {
     throw new HttpError(409, '没有可用的工作目录：请先在设置里添加一个具体目录', 'roots_empty');
   }
   const runCwd = authorizeCwd(payload.cwd || project?.cwd || roots[0], roots).real;
+  // P1-01：模板运行没有显式项目时同样按 cwd 推断归属，不能在项目导出里消失。
+  if (!project) {
+    const owner = projectOwnerForCwd(core.projects, runCwd, core.config.settings.workspaceRoots);
+    if (owner?.archivedAt) {
+      throw new HttpError(409, '这个项目已归档，先取消归档再运行', 'project_archived');
+    }
+    if (owner) project = owner;
+  }
 
   // 预算：不管来自请求还是模板，都要按全局设置夹一次。
   // 只夹请求里的那份是不够的——一份导入的模板可以带 `degrade` + 24 小时，

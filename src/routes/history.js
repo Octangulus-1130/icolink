@@ -13,6 +13,7 @@ import { publicRun } from '../store.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
 import { parseRunListQuery, filterAndPageRuns } from '../history-search.js';
 import { compareRuns } from '../run-compare.js';
+import { projectOwnerForCwd } from '../projects.js';
 
 const RUN_ID = 'run_[A-Za-z0-9_-]{4,40}';
 const COMPARE_PATH = new RegExp(`^/api/runs/(${RUN_ID})/compare/(${RUN_ID})$`);
@@ -63,8 +64,13 @@ function getRuns(req, res, { core, url }) {
   const filters = parsed.filters;
   const history = historyOf(core) || {};
   const runs = Array.isArray(history.runs) ? history.runs : [];
+  const projectOwnerOf =
+    filters.projectId && typeof core.projects?.list === 'function'
+      ? (cwd) => projectOwnerForCwd(core.projects, cwd, core.config?.settings?.workspaceRoots || [])?.id || ''
+      : null;
   const result = filterAndPageRuns(runs, filters, {
     knowledgeTextOf: filters.query ? knowledgeTextFor(core) : null,
+    projectOwnerOf,
   });
   const projected = result.items.map((item) => {
     const pub = publicRun(item.run) || { id: item.run?.id || '' };

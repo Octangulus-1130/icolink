@@ -9,7 +9,7 @@ import { WORKFLOW_EXAMPLES, exampleText, prepareExampleTemplate } from '../examp
 import { askUnsaved } from '../unsaved.js';
 import { createNode, ensurePositions, nextNodeId, nodesFromTemplate } from '../workflow-model.js';
 import { h } from './fields.js';
-import { openSheet } from '../app/dom.js';
+import { openSheet, saveBlob } from '../app/dom.js';
 
 const WORKFLOW_KEY = 'icolink.workflow';
 
@@ -265,6 +265,107 @@ async function createFromExample(ctx, example, button) {
   }
 }
 
+function safeExportName(template) {
+  const base = String(template?.name || '')
+    .replace(/[^A-Za-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return `workflow-${base || template?.id || 'template'}.json`;
+}
+
+/** P2-08：导出当前模板为 JSON 下载（与服务端 /export 同一份文档）。 */
+async function exportCurrent(ctx) {
+  const { state, dom, notify, errorText, t } = ctx;
+  if (!state.current?.id) {
+    notify(t('先保存或选择一个模板再导出。'), 'error');
+    return;
+  }
+  if (state.dirty && !(await ctx.save({ silent: true }))) return;
+  const id = state.current?.id;
+  if (!id) return;
+  if (dom.exportBtn) dom.exportBtn.disabled = true;
+  try {
+    const doc = await ctx.request(`/api/workflows/${encodeURIComponent(id)}/export`);
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json;charset=utf-8' });
+    saveBlob(blob, safeExportName(state.current));
+    notify(t('已导出模板。'));
+  } catch (error) {
+    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
+  } finally {
+    if (dom.exportBtn) dom.exportBtn.disabled = false;
+  }
+}
+
+/** P2-08：复制当前模板（服务端 /copy），随后选中新副本。 */
+async function copyCurrent(ctx) {
+  const { state, dom, notify, errorText, t, reloadTemplates } = ctx;
+  const id = state.current?.id;
+  if (!id) {
+    notify(t('先保存或选择一个模板再复制。'), 'error');
+    return;
+  }
+  if (!(await confirmDiscard(ctx, t('当前修改还没保存，复制会丢失这些改动。')))) return;
+  if (dom.copyBtn) dom.copyBtn.disabled = true;
+  try {
+    const data = await ctx.request(`/api/workflows/${encodeURIComponent(id)}/copy`, {
+      method: 'POST',
+      body: {},
+    });
+    await reloadTemplates();
+    if (data?.workflow?.id) await selectTemplate(ctx, data.workflow.id);
+    notify(t('已复制模板「{name}」', { name: data?.workflow?.name || '' }));
+  } catch (error) {
+    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
+  } finally {
+    if (dom.copyBtn) dom.copyBtn.disabled = false;
+  }
+}
+
+/** P2-08：从本地 JSON 文件导入模板（POST /api/workflows/import）。 */
+async function importFile(ctx) {
+  const { dom, notify, errorText, t, reloadTemplates, state } = ctx;
+  const input = dom.importFile;
+  const file = input?.files?.[0];
+  if (!file) return;
+  const resetInput = () => {
+    try {
+      if (input) input.value = '';
+    } catch {
+      /* 某些环境不允许重置 file input */
+    }
+  };
+  if (state.importing) {
+    resetInput();
+    return;
+  }
+  state.importing = true;
+  if (dom.importBtn) dom.importBtn.disabled = true;
+  try {
+    if (!(await confirmDiscard(ctx, t('当前修改还没保存，导入模板会丢失这些改动。')))) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      notify(t('导入失败：文件不是合法的 JSON。'), 'error');
+      return;
+    }
+    const data = await ctx.request('/api/workflows/import', { method: 'POST', body: parsed });
+    await reloadTemplates();
+    if (data?.workflow?.id) await selectTemplate(ctx, data.workflow.id);
+    notify(
+      data?.renamed
+        ? t('已导入模板「{name}」（名称重复，已自动改名）', { name: data?.workflow?.name || '' })
+        : t('已导入模板「{name}」', { name: data?.workflow?.name || '' }),
+    );
+  } catch (error) {
+    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
+  } finally {
+    state.importing = false;
+    if (dom.importBtn) dom.importBtn.disabled = false;
+    resetInput();
+  }
+}
+
 function openExamples(ctx) {
   const { dom } = ctx;
   renderExamples(ctx);
@@ -302,5 +403,8 @@ export function createWorkflowTemplates(ctx) {
     openExamples: () => openExamples(ctx),
     closeExamples: () => closeExamples(ctx),
     createFromExample: (example, button) => createFromExample(ctx, example, button),
+    exportCurrent: () => exportCurrent(ctx),
+    copyCurrent: () => copyCurrent(ctx),
+    importFile: () => importFile(ctx),
   };
 }

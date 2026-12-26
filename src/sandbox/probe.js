@@ -81,6 +81,10 @@ export const WINDOWS_NOTE =
   'Windows 需要 Job Object / AppContainer 等 Win32 API，Node 标准库不可达；' +
   '本项目不为此引入原生依赖，因此 Windows 上系统级沙箱不可用。';
 
+export const WINDOWS_NOTE_EN =
+  'Windows needs Win32 APIs such as Job Objects or AppContainer, which Node standard libraries cannot reach; ' +
+  'icolink does not add native dependencies for this, so system-level sandboxing is unavailable on Windows.';
+
 /**
  * 在 PATH 里找一个可执行文件。
  *
@@ -283,12 +287,16 @@ export function probeSandbox({
   const unusable = mechanisms.filter((item) => item.available && !item.buildable);
   const untrusted = mechanisms.filter((item) => item.available && item.buildable && !item.trusted);
   let note = '';
-  if (platform === 'win32') note = WINDOWS_NOTE;
-  else if (!best && untrusted.length) {
+  let noteEn = '';
+  if (platform === 'win32') {
+    note = WINDOWS_NOTE;
+    noteEn = WINDOWS_NOTE_EN;
+  } else if (!best && untrusted.length) {
     // 装了但不可信：这不是「没装」，用户按提示装第二遍也没用。必须说清
     // 是属主/权限的问题，以及正确的装法（root 所有 + 不可被同组改写）。
+    const labels = untrusted.map((item) => item.label).join(' / ');
     note =
-      `检测到 ${untrusted.map((item) => item.label).join(' / ')}，但不能作为隔离边界：` +
+      `检测到 ${labels}，但不能作为隔离边界：` +
       `${
         untrusted
           .map((item) => item.trustReason)
@@ -296,13 +304,20 @@ export function probeSandbox({
           .join('；') || '二进制不可信'
       }。` +
       '请安装发行版提供的版本（属主为 root、不可被同组或其他用户改写）。';
+    noteEn =
+      `Detected ${labels}, but it cannot be used as an isolation boundary: ` +
+      'its owner or permissions are not trusted. Install the distribution package ' +
+      '(owned by root and not writable by group or others).';
   } else if (!best) {
     const known = mechanisms.map((item) => item.label).join(' / ') || '本平台无已知机制';
     note = `没有可直接使用的沙箱工具（候选：${known}）；安装 bwrap（Linux）或确认 sandbox-exec（macOS）存在后重试。`;
+    noteEn = `No sandbox tool is directly usable (candidates: ${known}); install bwrap (Linux) or make sure sandbox-exec (macOS) exists, then retry.`;
   } else if (unusable.length) {
     note = `同时检测到 ${unusable.map((item) => item.label).join(' / ')}，但本批不自动构造它们的参数，未采用。`;
+    noteEn = `Also detected ${unusable.map((item) => item.label).join(' / ')}, but this build does not construct their arguments automatically, so they are not used.`;
   } else if (untrusted.length) {
     note = `另有 ${untrusted.map((item) => item.label).join(' / ')} 不可信（${untrusted[0].trustReason}），未采用。`;
+    noteEn = `Also found ${untrusted.map((item) => item.label).join(' / ')} untrusted (owner or permissions not trusted), not used.`;
   }
 
   return {
@@ -313,5 +328,6 @@ export function probeSandbox({
     // 当前选用机制的读取范围；没有可用机制时为空，界面按「未知」展示。
     readScope: best ? best.readScope : '',
     note,
+    noteEn,
   };
 }

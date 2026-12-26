@@ -367,6 +367,34 @@
                 placeholder="搜索标题、结论、知识或产物…"
                 data-i18n-placeholder="搜索标题、结论、知识或产物…"
               />
+              <div class="history-filters">
+                <select
+                  class="history-filter"
+                  id="history-project"
+                  aria-label="按项目筛选"
+                  data-i18n-aria="按项目筛选"
+                >
+                  <option value="" data-i18n="全部项目">全部项目</option>
+                </select>
+                <input
+                  class="history-filter history-date"
+                  id="history-from"
+                  type="date"
+                  aria-label="起始日期"
+                  title="起始日期"
+                  data-i18n-aria="起始日期"
+                  data-i18n-title="起始日期"
+                />
+                <input
+                  class="history-filter history-date"
+                  id="history-to"
+                  type="date"
+                  aria-label="结束日期"
+                  title="结束日期"
+                  data-i18n-aria="结束日期"
+                  data-i18n-title="结束日期"
+                />
+              </div>
             </div>
             <!-- 工作空间分组（类似 WorkBuddy）：文件夹分组 → 会话；只有列表自身滚动。 -->
             <div class="history-scroll" id="history-scroll">
@@ -707,6 +735,15 @@
               <span class="synth-title" data-i18n="汇总">汇总</span>
               <span class="synth-meta" id="synth-meta"></span>
               <button class="mini" id="copy-synth" type="button" data-i18n="复制">复制</button>
+              <button class="mini" id="synth-view" type="button" data-i18n="查看全文" disabled>
+                查看全文
+              </button>
+              <button class="mini" id="synth-raw" type="button" data-i18n="查看原始输出" disabled>
+                查看原始输出
+              </button>
+              <button class="mini" id="synth-download" type="button" data-i18n="下载全文" disabled>
+                下载全文
+              </button>
             </summary>
             <details class="synth-think" id="synth-think" hidden>
               <summary>
@@ -748,6 +785,16 @@
                 <p class="sheet-sub" id="wf-sub"></p>
               </div>
               <div class="wf-head-actions">
+                <button class="btn btn-quiet" id="wf-import" type="button" data-i18n="导入模板">
+                  导入模板
+                </button>
+                <button class="btn btn-quiet" id="wf-export" type="button" data-i18n="导出模板">
+                  导出模板
+                </button>
+                <button class="btn btn-quiet" id="wf-copy" type="button" data-i18n="复制模板">
+                  复制模板
+                </button>
+                <input id="wf-import-file" type="file" accept="application/json,.json" hidden />
                 <button class="btn btn-quiet" id="wf-save" type="button" data-i18n="保存">保存</button>
                 <button class="btn btn-quiet btn-danger-quiet" id="wf-delete" type="button" data-i18n="删除">
                   删除
@@ -2765,6 +2812,49 @@
                   data-i18n-placeholder="不限"
                 />
               </label>
+            </div>
+            <div class="field-row">
+              <label class="field">
+                <span data-i18n="参与 Agent 上限">参与 Agent 上限</span>
+                <input
+                  type="number"
+                  id="project-budget-agents"
+                  min="1"
+                  max="8"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="输出总量上限（字）">输出总量上限（字）</span>
+                <input
+                  type="number"
+                  id="project-budget-output"
+                  min="1000"
+                  max="50000000"
+                  step="1000"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+              <label class="field">
+                <span data-i18n="并发任务上限">并发任务上限</span>
+                <input
+                  type="number"
+                  id="project-budget-concurrent"
+                  min="1"
+                  max="12"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="不限"
+                  data-i18n-placeholder="不限"
+                />
+              </label>
+            </div>
+            <div class="field-row">
               <label class="field">
                 <span data-i18n="超限策略">超限策略</span>
                 <select id="project-budget-policy">
@@ -3324,6 +3414,31 @@
                 placeholder="搜索知识内容…"
                 data-i18n-placeholder="搜索知识内容…"
               />
+            </label>
+            <label class="field">
+              <span data-i18n="阶段">阶段</span>
+              <select id="knowledge-stage">
+                <option value="" data-i18n="全部阶段">全部阶段</option>
+                <option value="draft" data-i18n="草稿">草稿</option>
+                <option value="confirmed" data-i18n="已确认阶段">已确认阶段</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="核验状态">核验状态</span>
+              <select id="knowledge-verification">
+                <option value="" data-i18n="全部状态">全部状态</option>
+                <option value="pending" data-i18n="待验证">待验证</option>
+                <option value="verified" data-i18n="已验证">已验证</option>
+                <option value="disputed" data-i18n="有争议">有争议</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="起始时间">起始时间</span>
+              <input id="knowledge-from" type="date" />
+            </label>
+            <label class="field">
+              <span data-i18n="结束时间">结束时间</span>
+              <input id="knowledge-to" type="date" />
             </label>
           </div>
           <p class="field-note" id="knowledge-summary" aria-live="polite"></p>

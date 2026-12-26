@@ -584,6 +584,9 @@ function fillProjectBudgetControls(ctx, project) {
   }
   fillBudget(ui.projectBudgetDuration, budgetLimits.maxDurationMs, 1000);
   fillBudget(ui.projectBudgetRounds, budgetLimits.maxRounds);
+  fillBudget(ui.projectBudgetAgents, budgetLimits.maxAgents);
+  fillBudget(ui.projectBudgetOutput, budgetLimits.maxOutputChars);
+  fillBudget(ui.projectBudgetConcurrent, budgetLimits.maxConcurrent);
   if (ui.projectBudgetPolicy) {
     ui.projectBudgetPolicy.value = ['stop', 'ask', 'degrade'].includes(budget.policy)
       ? budget.policy
@@ -662,6 +665,9 @@ async function saveProject(ctx) {
         maxCostUsd: projectBudgetNumber(ui.projectBudgetCost?.value, 1, false),
         maxDurationMs: projectBudgetNumber(ui.projectBudgetDuration?.value, 1000, true),
         maxRounds: projectBudgetNumber(ui.projectBudgetRounds?.value, 1, true),
+        maxAgents: projectBudgetNumber(ui.projectBudgetAgents?.value, 1, true),
+        maxOutputChars: projectBudgetNumber(ui.projectBudgetOutput?.value, 1, true),
+        maxConcurrent: projectBudgetNumber(ui.projectBudgetConcurrent?.value, 1, true),
       },
     },
   };

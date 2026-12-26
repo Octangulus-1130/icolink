@@ -217,6 +217,16 @@ export function createWorkflowEditor({
   events.bindSearch();
   events.bindMinimap();
   bindToolbar();
+  dom.importBtn?.addEventListener('click', () => dom.importFile?.click());
+  dom.importFile?.addEventListener('change', () => {
+    templates.importFile().catch((error) => notify(errText(error), 'error'));
+  });
+  dom.exportBtn?.addEventListener('click', () => {
+    templates.exportCurrent().catch((error) => notify(errText(error), 'error'));
+  });
+  dom.copyBtn?.addEventListener('click', () => {
+    templates.copyCurrent().catch((error) => notify(errText(error), 'error'));
+  });
   events.bindCanvasPan();
   events.bindCanvasKeys();
 

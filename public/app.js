@@ -199,13 +199,8 @@ const state = {
   pollFailures: 0,
   // 任务中心（C03-2）：对话之外的两个视图。
   runView: 'chat',
-  // 时间线分页（U02）：快照只有最近 24 条，更早的按 seq 游标取。
-  timelineRunId: '',
-  timelineRows: [],
-  timelineCursor: null,
-  timelineKept: 0,
-  timelineCapped: false,
-  timelineLoading: false,
+  // 最近一次事件落盘切换返回的落盘/溢出结果（P2-06）；按 runId 匹配。
+  eventsPersistResult: null,
   channels: new Map(),
   synth: null,
   synthOpened: false,

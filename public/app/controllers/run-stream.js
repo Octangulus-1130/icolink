@@ -8,6 +8,7 @@
 
 import { t } from '../../i18n.js';
 import { participantCount } from '../../run-views.js';
+import { projectIdForCwd } from '../../project-scope.js';
 import { elem, openSheet } from '../dom.js';
 import { noteBackgroundError } from '../action-runner.js';
 
@@ -117,6 +118,9 @@ function resetStage() {
   ui.synthBody.replaceChildren();
   ui.synthMeta.textContent = '';
   ui.copySynth.disabled = true;
+  for (const node of [ui.synthView, ui.synthRaw, ui.synthDownload]) {
+    if (node) node.disabled = true;
+  }
   ui.stopBtn.hidden = true;
   // 上一次运行的概况卡与预算条也属于「台上这一幕」：空状态上方还挂着旧数字，
   // 「查看已有产物」点下去也无处可去（R2-02）。
@@ -294,6 +298,9 @@ async function send() {
             harnessIds,
             // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
             ...(materials.length ? { materials } : {}),
+            // 项目归属（P1-01）：按 cwd 匹配项目并把 projectId 明确传给后端；
+            // 未匹配时留空，由后端按 cwd 推断。
+            projectId: projectIdForCwd(state.projects, state.cwd),
             // 工作空间归属：显式传（空串 = 用户没指定 → 无归属会话）；
             // 执行用的 cwd 为空时服务端会落到默认工作目录，但归属仍是空。
             workspace: state.cwd || '',
@@ -484,8 +491,11 @@ function watchCancelResult(runId) {
   const finish = () => {
     cancelWatches.delete(runId);
     state.cancelPendingRuns?.delete(runId);
+    if (state.run?.id === runId) {
+      state.cancelPending = false;
+      syncRunControls();
+    }
     renderActiveRuns?.();
-    if (state.run?.id === runId) syncRunControls();
   };
   const poll = async () => {
     let run = null;
@@ -553,8 +563,12 @@ async function cancelRun(runId = '') {
   } catch (error) {
     if (error.code !== 'unauthorized') toast(errText(error), 'error');
   } finally {
-    if (!pendingCrossProcess) state.cancelPendingRuns.delete(targetId);
-    if (viewingTarget) state.cancelPending = false;
+    // P2-10：跨进程取消已发出（202）时保持「停止中」禁用状态，直到持有进程
+    // 确认终态或超时；不能用 finally 把它提前复位成可点击。
+    if (!pendingCrossProcess) {
+      state.cancelPendingRuns.delete(targetId);
+      if (viewingTarget) state.cancelPending = false;
+    }
     if (viewingTarget) syncRunControls();
     renderActiveRuns?.();
   }

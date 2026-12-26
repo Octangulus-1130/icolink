@@ -11508,6 +11508,9 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
   await page.fill('#project-budget-cost', '3.5');
   await page.fill('#project-budget-duration', '600');
   await page.fill('#project-budget-rounds', '3');
+  await page.fill('#project-budget-agents', '4');
+  await page.fill('#project-budget-output', '50000');
+  await page.fill('#project-budget-concurrent', '3');
   await page.selectOption('#project-budget-policy', 'ask');
   await page.click('#project-save');
   await page.waitForFunction(() => !document.querySelector('#project-dialog')?.open, null, {
@@ -11519,9 +11522,15 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
   assert.equal(savedProject.budget.limits.maxCostUsd, 3.5);
   assert.equal(savedProject.budget.limits.maxDurationMs, 600000);
   assert.equal(savedProject.budget.limits.maxRounds, 3);
+  assert.equal(savedProject.budget.limits.maxAgents, 4);
+  assert.equal(savedProject.budget.limits.maxOutputChars, 50000);
+  assert.equal(savedProject.budget.limits.maxConcurrent, 3);
   await openProjectDialog(page, 'prj_default0000');
   assert.equal(await page.inputValue('#project-budget-tokens'), '150000');
   assert.equal(await page.inputValue('#project-budget-cost'), '3.5');
+  assert.equal(await page.inputValue('#project-budget-agents'), '4');
+  assert.equal(await page.inputValue('#project-budget-output'), '50000');
+  assert.equal(await page.inputValue('#project-budget-concurrent'), '3');
   await page.waitForFunction(
     () => {
       const box = document.getElementById('project-usage');
@@ -11558,5 +11567,643 @@ test('UI 冒烟：P1-3 成本闭环——设置页 Token/费用上限、运行�
   );
   assert.match(await page.locator('#ws-budget').innerText(), /本月累计/);
   await page.click('#ws-done');
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+/* ── v2.4.1 总审计修复批次 E2E（P1-02/P1-03/P1-05/P2-01/P2-03/P2-05/P2-06/P2-18/P2-19/P2-20/P2-24） ── */
+
+// eslint-disable-next-line max-lines-per-function -- 总审计修复浏览器冒烟把单轮上下文/知识核验/对比/事件回显集中验证
+test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛选、汇总原始输出、事件回显与对比负值', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-audit241-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const at = Date.parse('2026-12-20T10:00:00.000Z');
+  const run = makeMinimalRun(dir, {
+    id: 'run_audit241',
+    title: '审计修复运行',
+    prompt: '审计修复验证',
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 20_000).toISOString(),
+    synthesize: true,
+    synthesis: {
+      id: 'sny_audit1',
+      name: '汇总',
+      state: 'COMPLETED',
+      durationMs: 800,
+      output: '审计修复结论正文',
+    },
+    budget: {
+      policy: 'stop',
+      limits: {},
+      status: 'ok',
+      unknown: [],
+      tokens: { value: 1000, source: 'measured', note: 'Harness 回报的 token 用量' },
+      cost: { value: 0.05, source: 'measured', note: 'Harness 回报的费用' },
+    },
+  });
+  const other = makeMinimalRun(dir, {
+    id: 'run_audit242',
+    title: '对比基线运行',
+    prompt: '对比基线',
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 5_000).toISOString(),
+    budget: {
+      policy: 'stop',
+      limits: {},
+      status: 'ok',
+      unknown: [],
+      tokens: { value: 1200, source: 'measured', note: 'Harness 回报的 token 用量' },
+      cost: { value: 0.0123, source: 'measured', note: 'Harness 回报的费用' },
+    },
+    quality: { verdict: 'defective', reasons: [] },
+  });
+  run.quality = { verdict: 'ok', reasons: [] };
+  const projects = {
+    get: () => null,
+    rootsFor: (_project, roots) => roots,
+    list: () => [{ id: 'prj_default0000', name: '默认项目', cwd: dir, allowedRoots: [dir] }],
+  };
+  const core = minimalCore(dir, [run, other], {
+    settings: { locale: 'zh' },
+    projects,
+    orchestrator: {
+      start: async () => run,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+  });
+  const token = 'e2e-audit241-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+
+  const contextBodies = [];
+  const contextState = { locks: [], pins: [], refs: [] };
+  const contextEnvelope = () => ({
+    threadId: run.id,
+    latestTurn: 1,
+    locks: contextState.locks,
+    pins: contextState.pins,
+    refs: contextState.refs,
+    refsResolution: {
+      mode: contextState.refs.length ? 'full' : 'none',
+      items: contextState.refs.map((ref) => ({ ...ref, status: 'injected' })),
+      maxChars: 6000,
+      usedChars: 120,
+      note: '',
+      noteCode: '',
+      noteParams: null,
+    },
+    context: {
+      turns: [{ turn: 1, injected: true, truncated: false, locked: contextState.locks.includes(1) }],
+      omittedTurns: 0,
+    },
+  });
+  await page.route(/\/api\/runs\/run_audit241\/context$/, async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      contextBodies.push(body);
+      contextState.locks = Array.isArray(body.locks) ? body.locks : contextState.locks;
+      contextState.pins = Array.isArray(body.pins) ? body.pins : contextState.pins;
+      contextState.refs = Array.isArray(body.refs) ? body.refs : contextState.refs;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify(contextEnvelope()),
+    });
+  });
+
+  const knowledgeGets = [];
+  const knowledgePosts = [];
+  let knowledgeEntry = {
+    id: 'knowledge-001',
+    type: 'fact',
+    content: '构建命令是 npm run build',
+    stage: 'draft',
+    verification: 'pending',
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+    origin: { runId: run.id, runTitle: '审计修复运行', workspace: dir },
+  };
+  await page.route(/\/api\/knowledge\?/, async (route) => {
+    const url = route.request().url();
+    knowledgeGets.push(url);
+    const hasCursor = new URL(url).searchParams.has('cursor');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        entries: hasCursor
+          ? [{ ...knowledgeEntry, id: 'knowledge-002', content: '第二页知识条目' }]
+          : [knowledgeEntry],
+        nextCursor: hasCursor ? null : 'cur-page-2',
+        total: hasCursor ? 2 : 1,
+        scanned: 1,
+        truncated: false,
+        retention: { knowledgeRuns: 200, boardRuns: 20, note: 'x' },
+      }),
+    });
+  });
+  await page.route(/\/api\/runs\/run_audit241\/knowledge$/, async (route) => {
+    const body = route.request().postDataJSON();
+    knowledgePosts.push(body);
+    if (body.action === 'confirm') knowledgeEntry = { ...knowledgeEntry, stage: 'confirmed' };
+    if (body.action === 'dispute') knowledgeEntry = { ...knowledgeEntry, verification: 'disputed' };
+    if (body.action === 'verify')
+      knowledgeEntry = { ...knowledgeEntry, verification: 'verified', stage: 'confirmed' };
+    if (body.action === 'edit') knowledgeEntry = { ...knowledgeEntry, content: body.content };
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ entry: knowledgeEntry, knowledge: { entries: [knowledgeEntry] } }),
+    });
+  });
+
+  let eventsPersistPosts = 0;
+  await page.route(/\/api\/runs\/run_audit241\/events\/persist$/, async (route) => {
+    eventsPersistPosts += 1;
+    const body = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        run: { ...publicRun(run), persistEvents: body.enabled === true },
+        enabled: body.enabled === true,
+        continued: true,
+        persisted: true,
+        spill: { available: true, truncated: false, firstSeq: 1, lastSeq: 2 },
+      }),
+    });
+  });
+  await page.route(/\/api\/runs\/run_audit241\/steps\/sny_audit1\/raw$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        raw: '汇总过滤前原文',
+        stderr: '汇总 stderr',
+        rawTruncated: false,
+        stderrTruncated: false,
+        filtering: { filteredLines: 0 },
+      }),
+    });
+  });
+  await page.route(/\/api\/runs\/run_audit241\/steps\/sny_audit1\/output\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        output: '审计修复结论正文完整内容',
+        pageOffset: 0,
+        nextOffset: null,
+        totalLength: 12,
+        truncated: false,
+        spilled: false,
+        matchCount: 0,
+      }),
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#send-btn', { timeout: 10_000 });
+  await page.waitForSelector('#history-list .history[data-run-id="run_audit241"]', { timeout: 10_000 });
+  await page.click('#history-list .history[data-run-id="run_audit241"]');
+  await page.waitForSelector('#run-overview:not([hidden])', { timeout: 10_000 });
+
+  // P1-02 + P2-04 + P2-23：单轮话题面板可见且默认收起，可加带行范围的文件引用与带筛选的知识引用
+  await page.waitForSelector('#thread-context:not([hidden])', { timeout: 10_000 });
+  const contextInit = await page.evaluate(() => {
+    const box = document.getElementById('thread-context');
+    const details = box.querySelector('details');
+    const label = box.querySelector('.thread-context-pins label');
+    const input = box.querySelector('.thread-pins-input');
+    return {
+      open: details?.open,
+      summary: box.querySelector('summary')?.innerText || '',
+      labelFor: label?.htmlFor || '',
+      inputId: input?.id || '',
+      fileAria: box.querySelector('.thread-ref-file-input')?.getAttribute('aria-label') || '',
+    };
+  });
+  assert.equal(contextInit.open, false, '单轮面板默认应收起');
+  assert.match(contextInit.summary, /将注入 1\/1 轮/);
+  assert.ok(
+    contextInit.labelFor && contextInit.labelFor === contextInit.inputId,
+    '固定约束 label 应与 textarea 关联',
+  );
+  assert.ok(contextInit.fileAria, '文件引用输入应有 aria-label');
+  await page.click('#thread-context summary');
+  await page.fill('#thread-context .thread-ref-file-input', 'docs/notes.md');
+  await page.fill('#thread-context .thread-ref-file-from', '2');
+  await page.fill('#thread-context .thread-ref-file-to', '4');
+  await page.click('#thread-context .thread-ref-add button.btn-quiet');
+  await page.waitForFunction(
+    () => document.querySelectorAll('#thread-context .thread-ref-item').length === 1,
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(contextBodies.at(-1).refs.at(-1).from, 2);
+  assert.equal(contextBodies.at(-1).refs.at(-1).to, 4);
+  await page.selectOption('#thread-context .thread-ref-knowledge-verification', 'verified');
+  await page.fill('#thread-context .thread-ref-knowledge-input', '构建命令');
+  await page.locator('#thread-context .thread-ref-add button', { hasText: '添加知识引用' }).click();
+  await page.waitForFunction(
+    () => document.querySelectorAll('#thread-context .thread-ref-item').length === 2,
+    null,
+    { timeout: 5000 },
+  );
+  const lastKnowledge = contextBodies.at(-1).refs.at(-1);
+  assert.equal(lastKnowledge.kind, 'knowledge');
+  assert.equal(lastKnowledge.verification, 'verified');
+
+  // P2-05：汇总步骤提供全文/原始输出入口
+  await page.waitForSelector('#synthesis:not([hidden])', { timeout: 10_000 });
+  await page.click('#synth-view');
+  await page.waitForSelector('#output-viewer-dialog[open]', { timeout: 5000 });
+  assert.match(await page.locator('#output-viewer-dialog').innerText(), /审计修复结论正文完整内容/);
+  await page.locator('#output-viewer-dialog .icon-btn').click();
+  await page.click('#synth-raw');
+  await page.waitForSelector('#raw-output-dialog[open]', { timeout: 5000 });
+  const rawText = await page.locator('#raw-output-dialog').innerText();
+  assert.match(rawText, /汇总过滤前原文/);
+  assert.match(rawText, /汇总 stderr/);
+  await page.locator('#raw-output-dialog .icon-btn').click();
+
+  // P2-06：事件落盘返回 persisted/spill 结果回显
+  await page.click('#run-more-btn');
+  await page.click('#events-persist-btn');
+  await page.waitForFunction(
+    () => (document.getElementById('ro-events-persist')?.textContent || '').includes('已落盘'),
+    null,
+    { timeout: 5000 },
+  );
+  assert.equal(eventsPersistPosts, 1);
+  assert.match(await page.locator('#ro-events-persist').innerText(), /已开启（本运行）.*已落盘/);
+
+  // P2-18 + P2-13：对比负耗时/负费用格式正常，质量列中文化
+  await page.click('#run-more-btn');
+  await page.waitForSelector('#compare-btn:not([hidden])', { timeout: 5000 });
+  await page.click('#compare-btn');
+  await page.waitForSelector('#compare-dialog[open]', { timeout: 5000 });
+  await page.waitForFunction(
+    () => document.querySelectorAll('#compare-body .compare-table tbody tr').length >= 6,
+    null,
+    { timeout: 5000 },
+  );
+  const compareRows = await page.evaluate(() =>
+    [...document.querySelectorAll('#compare-body .compare-table tbody tr')].map((tr) =>
+      [...tr.children].map((td) => td.textContent || ''),
+    ),
+  );
+  const durationRow = compareRows.find((row) => row[0].includes('耗时'));
+  const costRow = compareRows.find((row) => row[0].includes('费用'));
+  const qualityRow = compareRows.find((row) => row[0].includes('质量'));
+  assert.ok(durationRow && durationRow[3].startsWith('-'), `负耗时差异应带负号：${durationRow?.[3]}`);
+  assert.notEqual(durationRow[3], '未知');
+  assert.match(costRow[3], /^-\$\d/);
+  assert.match(qualityRow.join('|'), /正常/);
+  assert.match(qualityRow.join('|'), /有问题/);
+  await page.click('#compare-done');
+  await page.waitForFunction(() => !document.querySelector('#compare-dialog')?.open);
+
+  // P1-03 + P2-01：知识库筛选参数与人工核验动作
+  await page.click('#knowledge-btn');
+  await page.waitForSelector('#knowledge-dialog[open]', { timeout: 5000 });
+  await page.waitForSelector('#knowledge-list .knowledge-row', { timeout: 5000 });
+  for (const id of ['knowledge-stage', 'knowledge-verification', 'knowledge-from', 'knowledge-to']) {
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少知识筛选控件 #${id}`);
+  }
+  await page.selectOption('#knowledge-stage', 'confirmed');
+  await page.waitForFunction(() => true, null, { timeout: 1000 });
+  await page.waitForTimeout(150);
+  assert.ok(knowledgeGets.some((url) => url.includes('stage=confirmed')));
+  await page.selectOption('#knowledge-verification', 'disputed');
+  await page.waitForTimeout(150);
+  assert.ok(knowledgeGets.some((url) => url.includes('verification=disputed')));
+  await page.waitForSelector('#knowledge-more:not([hidden])', { timeout: 5000 });
+  await page.click('#knowledge-more');
+  await page.waitForFunction(
+    () => document.querySelectorAll('#knowledge-list .knowledge-row').length === 2,
+    null,
+    { timeout: 5000 },
+  );
+  assert.ok(
+    knowledgeGets.some((url) => url.includes('cursor=cur-page-2')),
+    '加载更多应带 cursor',
+  );
+  await page.locator('#knowledge-list .knowledge-actions button', { hasText: '确认条目' }).first().click();
+  await page.waitForTimeout(250);
+  assert.equal(knowledgePosts.at(-1).action, 'confirm');
+  assert.equal(knowledgePosts.at(-1).id, 'knowledge-001');
+  await page.locator('#knowledge-list .knowledge-foot button', { hasText: '打开来源运行' }).first().click();
+  await page.waitForFunction(() => !document.querySelector('#knowledge-dialog')?.open, null, {
+    timeout: 5000,
+  });
+
+  // P2-03：历史搜索结果显示命中片段（matches）
+  await page.fill('#history-search', '审计修复');
+  await page.press('#history-search', 'Enter');
+  await page.waitForSelector('#history-list .h-match', { timeout: 5000 });
+  assert.match(await page.locator('#history-list .h-match').first().innerText(), /审计修复/);
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：总审计修复——英文预算条、启动不闪令牌失效、更新徽标初始化与体检动作', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-audit241-en-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const at = Date.parse('2026-12-20T10:00:00.000Z');
+  const run = makeMinimalRun(dir, {
+    id: 'run_audit243',
+    title: 'English budget run',
+    prompt: 'English budget check',
+    createdAt: new Date(at).toISOString(),
+    endedAt: new Date(at + 20_000).toISOString(),
+    budget: {
+      policy: 'stop',
+      limits: {},
+      status: 'ok',
+      unknown: ['maxTokens'],
+      tokens: { value: null, source: 'unknown', note: '该 CLI 没有回报 token 用量' },
+      cost: { value: 0.0123, source: 'estimated', note: '按单价估算，不是账单金额' },
+      usage: [
+        {
+          key: 'maxTokens',
+          label: 'Token 用量',
+          unit: 'token',
+          limit: null,
+          used: null,
+          source: 'unknown',
+          status: 'unset',
+          note: '该 CLI 没有回报 token 用量',
+          text: '未知',
+        },
+        {
+          key: 'maxCostUsd',
+          label: '费用',
+          unit: 'USD',
+          limit: 1.5,
+          used: 0.0123,
+          source: 'estimated',
+          status: 'ok',
+          note: '按单价估算，不是账单金额',
+          text: 'n/a',
+        },
+      ],
+    },
+  });
+  const projects = {
+    get: () => null,
+    rootsFor: (_project, roots) => roots,
+    list: () => [{ id: 'prj_default0000', name: '默认项目', cwd: dir, allowedRoots: [dir] }],
+  };
+  const core = minimalCore(dir, [run], {
+    settings: { locale: 'en' },
+    projects,
+    orchestrator: {
+      start: async () => run,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+    updateChecker: {
+      status: () => ({
+        enabled: true,
+        checking: false,
+        hasUpdate: true,
+        current: '2.4.1',
+        latest: { version: '9.9.9' },
+        checkedAt: '',
+        nextCheckAt: '',
+        error: '',
+        autoInstall: false,
+      }),
+      start: () => {},
+      stop: () => {},
+    },
+  });
+  const token = 'e2e-audit241en-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  const updateRequests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/update/status')) {
+      updateRequests.push(request.headers()['authorization'] || '');
+    }
+  });
+  await page.addInitScript(() => {
+    window.__bootTitles = [];
+    document.addEventListener('DOMContentLoaded', () => {
+      const el = document.getElementById('boot-title');
+      if (!el) return;
+      const record = () => {
+        const text = el.textContent || '';
+        if (text && !window.__bootTitles.includes(text)) window.__bootTitles.push(text);
+      };
+      record();
+      new MutationObserver(record).observe(el, { childList: true, characterData: true, subtree: true });
+    });
+  });
+  await page.route(/\/api\/doctor$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        checks: [
+          {
+            level: 'ok',
+            title: 'Data directory',
+            detail: 'Writable',
+            actions: [{ type: 'open-settings' }],
+          },
+        ],
+        failures: 0,
+        warnings: 0,
+      }),
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#send-btn', { timeout: 10_000 });
+  await page.waitForFunction(() => document.getElementById('boot')?.hidden === true, null, {
+    timeout: 10_000,
+  });
+
+  // P2-19：启动期间不得出现「令牌已失效」遮罩，且 update/status 必须携带完整令牌
+  const bootTitles = await page.evaluate(() => window.__bootTitles || []);
+  assert.deepEqual(
+    bootTitles.filter((text) => /令牌|token|invalid|失效/i.test(text)),
+    [],
+    `启动期间不应出现令牌失效遮罩：${bootTitles.join(' / ')}`,
+  );
+  assert.ok(updateRequests.length >= 1, '启动后应拉取一次更新状态');
+  for (const auth of updateRequests) assert.equal(auth, `Bearer ${token}`);
+
+  // P2-20：/api/state 的 update 字段在启动时直接点亮更新徽标
+  await page.waitForSelector('#update-badge:not([hidden])', { timeout: 5000 });
+  assert.equal((await page.locator('#update-badge').innerText()).trim(), 'v9.9.9');
+
+  // P1-05：英文界面预算条标签/数值/单位/说明与三态后缀全英文
+  await page.waitForSelector('#history-list .history[data-run-id="run_audit243"]', { timeout: 10_000 });
+  await page.click('#history-list .history[data-run-id="run_audit243"]');
+  await page.waitForSelector('#budget-strip:not([hidden])', { timeout: 10_000 });
+  const budgetText = await page.locator('#budget-strip').innerText();
+  assert.match(budgetText, /Token usage/);
+  assert.match(budgetText, /Unknown/);
+  assert.match(budgetText, /Cost/);
+  assert.match(budgetText, /\$0\.0123 \/ \$1\.5000 \(estimated\)/);
+  assert.doesNotMatch(budgetText, /[\u4e00-\u9fff]/, `英文预算条不应出现中文：${budgetText}`);
+  const chipTitles = await page.evaluate(() =>
+    [...document.querySelectorAll('#budget-strip .budget-chip')].map((chip) => chip.title || ''),
+  );
+  assert.ok(chipTitles.some((title) => /This CLI did not report token usage/.test(title)));
+  assert.ok(chipTitles.some((title) => /Estimated from unit price/.test(title)));
+  for (const title of chipTitles) assert.doesNotMatch(title, /[\u4e00-\u9fff]/);
+
+  // P2-24：环境体检面板打开、渲染检查项并可执行动作
+  await page.click('#open-doctor');
+  await page.waitForSelector('#doctor-dialog[open]', { timeout: 5000 });
+  await page.waitForSelector('#doctor-checks .doctor-check', { timeout: 5000 });
+  assert.match(await page.locator('#doctor-checks').innerText(), /Data directory/);
+  await page.locator('#doctor-checks .doctor-actions button').first().click();
+  await page.waitForSelector('#settings-dialog[open]', { timeout: 5000 });
+
+  assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，项目导出入口走项目接口成功', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-audit241-proj-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const projectId = 'prj_aaaaaaaa11111111';
+  const project = {
+    id: projectId,
+    name: '归属项目',
+    cwd: dir,
+    allowedRoots: [dir],
+    defaultHarnessIds: [],
+    defaultMode: 'broadcast',
+    budget: { policy: 'stop', limits: {} },
+    archivedAt: null,
+  };
+  const finishedRun = makeMinimalRun(dir, {
+    id: 'run_audit244',
+    projectId,
+    title: 'GUI 归属运行',
+    prompt: '检查项目归属',
+  });
+  const projects = {
+    get: (id) => (id === projectId ? project : null),
+    rootsFor: (_project, roots) => roots,
+    list: () => [
+      {
+        id: 'prj_default0000',
+        name: '默认项目',
+        cwd: '',
+        allowedRoots: [],
+        budget: { policy: 'stop', limits: {} },
+      },
+      project,
+    ],
+  };
+  const core = minimalCore(dir, [finishedRun], {
+    settings: { locale: 'zh', workspaceRoots: [dir] },
+    projects,
+    orchestrator: {
+      start: async () => finishedRun,
+      queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
+      knowledgeOf: () => null,
+    },
+  });
+  const token = 'e2e-audit241prj-0123456789abcdef';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1360, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let runBody = null;
+  let exportRequest = null;
+  await page.route(/\/api\/run$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    runBody = route.request().postDataJSON();
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ run: publicRun({ ...finishedRun, state: 'COMPLETED', outcome: 'ok' }) }),
+    });
+  });
+  await page.route(/\/api\/runs\/run_audit244\/stream$/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/x-ndjson',
+      body: `${JSON.stringify({ t: 'end', run: publicRun(finishedRun) })}\n`,
+    });
+  });
+  await page.route(/\/api\/projects\/prj_aaaaaaaa11111111\/export$/, async (route) => {
+    exportRequest = { url: route.request().url(), body: route.request().postDataJSON() };
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        path: path.join(dir, 'icolink-project.zip'),
+        bytes: 1024,
+        manifest: { kind: 'project' },
+      }),
+    });
+  });
+  await page.route(/\/api\/budget\/usage\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ usage: {}, budget: project.budget }),
+    });
+  });
+
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#send-btn', { timeout: 10_000 });
+  // GUI 新建运行：前端按当前 cwd 匹配项目并传 projectId
+  await page.locator('#harness-list .harness input[type="checkbox"]').first().check();
+  await page.fill('#prompt', '检查项目归属');
+  await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
+  await page.click('#send-btn');
+  await page.waitForTimeout(400);
+  assert.ok(runBody, '应发出 POST /api/run');
+  assert.equal(runBody.projectId, projectId, 'GUI 运行请求应携带匹配到的项目 projectId');
+  assert.equal(runBody.cwd, dir);
+
+  // 项目对话框「导出项目」打开导出弹窗并请求项目导出接口
+  await openProjectDialog(page, projectId);
+  await page.click('#project-export');
+  await page.waitForSelector('#export-dialog[open]', { timeout: 5000 });
+  await page.click('#export-go');
+  await page.waitForFunction(
+    () => (document.getElementById('export-note')?.textContent || '').includes('已导出'),
+    null,
+    { timeout: 5000 },
+  );
+  assert.ok(exportRequest && exportRequest.url.endsWith(`/api/projects/${projectId}/export`));
+  assert.ok(Array.isArray(exportRequest.body.include) && exportRequest.body.include.length > 0);
+
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });

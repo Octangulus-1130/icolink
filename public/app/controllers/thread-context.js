@@ -11,6 +11,9 @@ let seq = 0;
 let currentData = null;
 let forkTurn = 0;
 let forkDraft = '';
+let panelOpen = false;
+let saving = false;
+let saveQueue = Promise.resolve();
 
 export function createThreadContextController(ctx) {
   ({ ui, state, request, notify, errorText, loadRun } = ctx);
@@ -49,6 +52,9 @@ function sync(run) {
   currentData = null;
   forkTurn = 0;
   forkDraft = '';
+  panelOpen = false;
+  saving = false;
+  if (ui.threadContext) ui.threadContext.removeAttribute('aria-busy');
   if (!run?.id || !ui.threadContext) {
     if (ui.threadContext) {
       ui.threadContext.hidden = true;
@@ -59,19 +65,57 @@ function sync(run) {
   reload(run.id);
 }
 
-async function saveContext(runId, locks, pins, refs, rerender = true) {
-  try {
-    const data = await request(`/api/runs/${encodeURIComponent(runId)}/context`, {
-      method: 'POST',
-      body: { locks, pins, refs },
-    });
-    currentData = data;
-    state.threadContext = data;
-    notify(t('已保存话题上下文设置。'), 'ok');
-    if (rerender) render();
-  } catch (error) {
-    if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
+function setBusy(busy) {
+  saving = busy;
+  const box = ui.threadContext;
+  if (!box) return;
+  if (busy) box.setAttribute('aria-busy', 'true');
+  else box.removeAttribute('aria-busy');
+  for (const node of box.querySelectorAll('button, input, select, textarea')) {
+    if (node.dataset.alwaysDisabled === '1') continue;
+    node.disabled = busy;
   }
+}
+
+/**
+ * P2-09：上下文保存串行化。每次操作都在执行时读取最新 currentData 再合并，
+ * 快速连点「添加文件引用 → 添加知识引用」不会互相覆盖；在途期间按钮禁用并
+ * 标 aria-busy，失败有 toast 出口。
+ */
+function mutateContext(runId, mutate) {
+  const task = saveQueue.then(async () => {
+    if (state.run?.id !== runId || !currentData?.context) return false;
+    const base = {
+      locks: [...(Array.isArray(currentData.locks) ? currentData.locks : [])],
+      pins: [...(Array.isArray(currentData.pins) ? currentData.pins : [])],
+      refs: [...(Array.isArray(currentData.refs) ? currentData.refs : [])],
+    };
+    const next = mutate(base);
+    if (!next) return false;
+    seq += 1;
+    setBusy(true);
+    try {
+      const data = await request(`/api/runs/${encodeURIComponent(runId)}/context`, {
+        method: 'POST',
+        body: next,
+      });
+      if (state.run?.id !== runId) return false;
+      currentData = data;
+      state.threadContext = data;
+      notify(t('已保存话题上下文设置。'), 'ok');
+      setBusy(false);
+      render();
+      return true;
+    } catch (error) {
+      if (state.run?.id === runId && error?.code !== 'unauthorized') notify(errorText(error), 'error');
+      return false;
+    } finally {
+      // 只清理本次 run 自己留下的 busy：旧运行晚回不能把新运行面板的禁用态提前清掉。
+      if (state.run?.id === runId && saving) setBusy(false);
+    }
+  });
+  saveQueue = task.catch(() => false);
+  return task;
 }
 
 const REF_REASON_TEXT = {
@@ -112,7 +156,32 @@ function refSummaryText(item) {
     const title = Array.isArray(item.entries) && item.entries[0]?.title ? ` · ${item.entries[0].title}` : '';
     return `${t('知识：{query}', { query: item.query })}${title}`;
   }
-  return t('文件：{path}', { path: item.path });
+  const range =
+    item.from || item.to
+      ? ` ${t('（第 {from}–{to} 行）', { from: item.from || 1, to: item.to || '∞' })}`
+      : '';
+  return `${t('文件：{path}', { path: item.path })}${range}`;
+}
+
+/** P2-11：按后端 noteCode + 参数拼当前语言的参考预算说明，旧记录回退 note。 */
+function resolutionNoteText(resolution) {
+  const params =
+    resolution?.noteParams && typeof resolution.noteParams === 'object' ? resolution.noteParams : {};
+  if (resolution?.noteCode === 'refs_budget_omitted') {
+    return t('（参考引用 {total} 条因单条指令长度上限未注入）', { total: params.total ?? 0 });
+  }
+  if (resolution?.noteCode === 'refs_index_only') {
+    const base = t('（参考索引预算紧张：仅列出 {included} 条引用的路径/知识索引，未注入摘录）', {
+      included: params.included ?? 0,
+    });
+    return params.omitted > 0
+      ? base + t('；另有 {omitted} 条因长度预算未注入', { omitted: params.omitted })
+      : base;
+  }
+  if (resolution?.noteCode === 'refs_some_omitted') {
+    return t('（另有 {omitted} 条参考引用因长度预算未注入）', { omitted: params.omitted ?? 0 });
+  }
+  return resolution?.note || '';
 }
 
 async function submitFork(runId, turn, prompt) {
@@ -130,8 +199,8 @@ async function submitFork(runId, turn, prompt) {
     forkTurn = 0;
     forkDraft = '';
     notify(t('已从第 {n} 轮分叉出新话题。', { n: turn }), 'ok');
-    if (data?.run?.id) loadRun?.(data.run.id);
-    else reload(runId);
+    if (data?.run?.id) await Promise.resolve(loadRun?.(data.run.id));
+    else await reload(runId);
   } catch (error) {
     if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
   }
@@ -142,6 +211,26 @@ function statusLabel(turn) {
   if (!turn.injected) return t('已省略');
   if (turn.truncated) return t('已注入（摘要截断）');
   return t('已注入');
+}
+
+function positiveIntOrNull(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isInteger(n) && n >= 1 && n <= 1_000_000 ? n : NaN;
+}
+
+function selectField(labelKey, className, options) {
+  const label = elem('label', 'field-note thread-ref-filter');
+  label.append(elem('span', null, t(labelKey)));
+  const select = elem('select', className);
+  select.setAttribute('aria-label', t(labelKey));
+  for (const [value, text] of options) {
+    const option = new Option(t(text), value);
+    select.append(option);
+  }
+  label.append(select);
+  return { label, select };
 }
 
 // eslint-disable-next-line complexity, max-lines-per-function -- 话题上下文面板各区块线性渲染集中一处
@@ -165,17 +254,18 @@ function render() {
     maxChars: 0,
     usedChars: 0,
     note: '',
+    noteCode: '',
+    noteParams: null,
   };
   const forked = run.forkedFrom && typeof run.forkedFrom === 'object' ? run.forkedFrom : null;
-  const multi = turns.length > 1 || locks.length > 0 || pins.length > 0 || refs.length > 0 || Boolean(forked);
-  if (!multi) {
-    box.hidden = true;
-    box.replaceChildren();
-    return;
-  }
+  // P1-02：单轮话题也显示面板（默认折叠在 <details> 里），首轮就能添加固定约束/
+  // 文件或知识引用，也能从第 1 轮分叉。
   box.hidden = false;
   const details = elem('details', 'thread-context-panel');
-  details.open = Boolean(forkTurn);
+  details.open = Boolean(forkTurn) || panelOpen;
+  details.addEventListener('toggle', () => {
+    panelOpen = details.open;
+  });
   const summary = elem('summary', 'thread-context-summary');
   summary.append(
     elem('span', 'thread-context-title', t('话题上下文')),
@@ -233,10 +323,14 @@ function render() {
     const lockBtn = elem('button', 'btn btn-quiet btn-sm', turn.locked ? t('取消锁定') : t('锁定轮次'));
     lockBtn.type = 'button';
     lockBtn.addEventListener('click', () => {
-      const nextLocks = turn.locked
-        ? locks.filter((value) => Number(value) !== Number(turn.turn))
-        : [...locks, Number(turn.turn)];
-      saveContext(run.id, nextLocks, pins, refs);
+      const n = Number(turn.turn);
+      mutateContext(run.id, ({ locks: latestLocks, pins: latestPins, refs: latestRefs }) => ({
+        locks: latestLocks.some((value) => Number(value) === n)
+          ? latestLocks.filter((value) => Number(value) !== n)
+          : [...latestLocks, n],
+        pins: latestPins,
+        refs: latestRefs,
+      }));
     });
     const forkBtn = elem('button', 'btn btn-quiet btn-sm', t('从这一轮分叉'));
     forkBtn.type = 'button';
@@ -253,16 +347,17 @@ function render() {
 
   if (forkTurn) {
     const editor = elem('div', 'thread-fork-editor');
-    editor.append(
-      elem(
-        'label',
-        'field-note thread-fork-label',
-        t('从第 {n} 轮分叉：复制此前历史到新话题，可修改这一轮后重发（原话题不变）', {
-          n: forkTurn,
-        }),
-      ),
+    const forkId = `thread-fork-input-${run.id}`;
+    const forkLabel = elem(
+      'label',
+      'field-note thread-fork-label',
+      t('从第 {n} 轮分叉：复制此前历史到新话题，可修改这一轮后重发（原话题不变）', {
+        n: forkTurn,
+      }),
     );
+    forkLabel.htmlFor = forkId;
     const area = elem('textarea', 'thread-fork-input');
+    area.id = forkId;
     area.rows = 3;
     area.maxLength = 20_000;
     area.value = forkDraft;
@@ -283,13 +378,17 @@ function render() {
       render();
     });
     actions.append(submit, cancel);
-    editor.append(area, actions);
+    editor.append(forkLabel, area, actions);
     body.append(editor);
   }
 
   const pinsBox = elem('div', 'thread-context-pins');
-  pinsBox.append(elem('label', 'field-note', t('固定约束（每行一条，最多 8 条；优先保留并计入截断说明）')));
+  const pinsId = `thread-pins-input-${run.id}`;
+  const pinsLabel = elem('label', 'field-note', t('固定约束（每行一条，最多 8 条；优先保留并计入截断说明）'));
+  pinsLabel.htmlFor = pinsId;
+  pinsBox.append(pinsLabel);
   const pinsInput = elem('textarea', 'thread-pins-input');
+  pinsInput.id = pinsId;
   pinsInput.rows = 2;
   pinsInput.maxLength = 4_000;
   pinsInput.value = pins.join('\n');
@@ -301,7 +400,11 @@ function render() {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
-    saveContext(run.id, locks, nextPins, refs);
+    mutateContext(run.id, ({ locks: latestLocks, refs: latestRefs }) => ({
+      locks: latestLocks,
+      pins: nextPins,
+      refs: latestRefs,
+    }));
   });
   pinsBox.append(pinsInput, save);
   body.append(pinsBox);
@@ -310,8 +413,9 @@ function render() {
   refsBox.append(
     elem('label', 'field-note', t('上下文引用（最多 6 条；仅保存路径/查询元数据，不保存正文）')),
   );
-  if (resolution.note) {
-    refsBox.append(elem('p', 'field-note thread-refs-note', resolution.note));
+  const noteText = resolutionNoteText(resolution);
+  if (noteText) {
+    refsBox.append(elem('p', 'field-note thread-refs-note', noteText));
   }
   const statusByRef = new Map(
     (Array.isArray(resolution.items) ? resolution.items : []).map((item) => [item.id, item]),
@@ -327,12 +431,11 @@ function render() {
     const remove = elem('button', 'btn btn-quiet btn-sm', t('移除引用'));
     remove.type = 'button';
     remove.addEventListener('click', () => {
-      saveContext(
-        run.id,
-        locks,
-        pins,
-        refs.filter((item) => item.id !== ref.id),
-      );
+      mutateContext(run.id, ({ locks: latestLocks, pins: latestPins, refs: latestRefs }) => ({
+        locks: latestLocks,
+        pins: latestPins,
+        refs: latestRefs.filter((item) => item.id !== ref.id),
+      }));
     });
     const actions = elem('span', 'thread-context-actions');
     actions.append(remove);
@@ -346,6 +449,21 @@ function render() {
     pathInput.type = 'text';
     pathInput.maxLength = 300;
     pathInput.placeholder = t('相对工作区的文件路径，如 docs/notes.md');
+    pathInput.setAttribute('aria-label', t('相对工作区的文件路径'));
+    const fromInput = elem('input', 'thread-ref-file-from thread-ref-range');
+    fromInput.type = 'number';
+    fromInput.min = '1';
+    fromInput.max = '1000000';
+    fromInput.step = '1';
+    fromInput.placeholder = t('起始行（可选）');
+    fromInput.setAttribute('aria-label', t('起始行（可选）'));
+    const toInput = elem('input', 'thread-ref-file-to thread-ref-range');
+    toInput.type = 'number';
+    toInput.min = '1';
+    toInput.max = '1000000';
+    toInput.step = '1';
+    toInput.placeholder = t('结束行（可选）');
+    toInput.setAttribute('aria-label', t('结束行（可选）'));
     const addFile = elem('button', 'btn btn-quiet btn-sm', t('添加文件引用'));
     addFile.type = 'button';
     addFile.addEventListener('click', () => {
@@ -354,9 +472,23 @@ function render() {
         notify(t('请填写相对工作区的文件路径。'), 'error');
         return;
       }
-      saveContext(run.id, locks, pins, [...refs, { kind: 'workspace-file', path: value }]);
+      const from = positiveIntOrNull(fromInput.value);
+      const to = positiveIntOrNull(toInput.value);
+      if (Number.isNaN(from) || Number.isNaN(to) || (from && to && from > to)) {
+        notify(t('行范围不合法：起始行必须是不小于 1 的整数，且不能大于结束行。'), 'error');
+        return;
+      }
+      const ref = {
+        kind: 'workspace-file',
+        path: value,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+      };
+      mutateContext(run.id, ({ locks: latestLocks, pins: latestPins, refs: latestRefs }) =>
+        latestRefs.length >= 6 ? null : { locks: latestLocks, pins: latestPins, refs: [...latestRefs, ref] },
+      );
     });
-    addRow.append(pathInput, addFile);
+    addRow.append(pathInput, fromInput, toInput, addFile);
     refsBox.append(addRow);
 
     const knowRow = elem('div', 'thread-ref-add');
@@ -364,6 +496,26 @@ function render() {
     queryInput.type = 'text';
     queryInput.maxLength = 100;
     queryInput.placeholder = t('检索当前项目/工作区/话题范围内的知识');
+    queryInput.setAttribute('aria-label', t('知识引用检索查询'));
+    const typeField = selectField('知识类型', 'thread-ref-knowledge-type', [
+      ['', '全部类型'],
+      ['fact', '事实'],
+      ['conclusion', '结论'],
+      ['question', '待验证'],
+      ['failure', '失败'],
+      ['suggestion', '建议'],
+    ]);
+    const stageField = selectField('阶段', 'thread-ref-knowledge-stage', [
+      ['', '全部阶段'],
+      ['draft', '草稿'],
+      ['confirmed', '已确认阶段'],
+    ]);
+    const verifyField = selectField('核验状态', 'thread-ref-knowledge-verification', [
+      ['', '全部状态'],
+      ['pending', '待验证'],
+      ['verified', '已验证'],
+      ['disputed', '有争议'],
+    ]);
     const addKnowledge = elem('button', 'btn btn-quiet btn-sm', t('添加知识引用'));
     addKnowledge.type = 'button';
     addKnowledge.addEventListener('click', () => {
@@ -372,12 +524,22 @@ function render() {
         notify(t('请填写知识检索查询。'), 'error');
         return;
       }
-      saveContext(run.id, locks, pins, [...refs, { kind: 'knowledge', query: value }]);
+      const ref = {
+        kind: 'knowledge',
+        query: value,
+        ...(typeField.select.value ? { type: typeField.select.value } : {}),
+        ...(stageField.select.value ? { stage: stageField.select.value } : {}),
+        ...(verifyField.select.value ? { verification: verifyField.select.value } : {}),
+      };
+      mutateContext(run.id, ({ locks: latestLocks, pins: latestPins, refs: latestRefs }) =>
+        latestRefs.length >= 6 ? null : { locks: latestLocks, pins: latestPins, refs: [...latestRefs, ref] },
+      );
     });
-    knowRow.append(queryInput, addKnowledge);
+    knowRow.append(queryInput, typeField.label, stageField.label, verifyField.label, addKnowledge);
     refsBox.append(knowRow);
   }
   body.append(refsBox);
   details.append(body);
   box.replaceChildren(details);
+  if (saving) setBusy(true);
 }

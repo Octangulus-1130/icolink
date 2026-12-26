@@ -91,6 +91,7 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/settings.js', ['app/controllers/settings.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/working-dir.js', ['app/controllers/working-dir.js', 'text/javascript; charset=utf-8']],
   ['/app/settings-nav.js', ['app/settings-nav.js', 'text/javascript; charset=utf-8']],
+  ['/project-scope.js', ['project-scope.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/export.js', ['app/controllers/export.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/composer.js', ['app/controllers/composer.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/budget.js', ['app/controllers/budget.js', 'text/javascript; charset=utf-8']],
@@ -173,6 +174,7 @@ function sandboxSummary() {
     // 界面必须能区分「限制写入」与「限制读取」，否则会把它当成硬隔离。
     readScope: probe.readScope || '',
     note: probe.note,
+    noteEn: probe.noteEn || '',
   };
 }
 

@@ -21,7 +21,7 @@ import { explainFailure, shortFailureText } from '../../diagnostics.js';
 import { joinView } from '../../workflow-preview.js';
 import { buildQualityDetailSections } from '../quality-details.js';
 import { createActionRunner, noteBackgroundError } from '../action-runner.js';
-import { appendUsageChips } from './budget.js';
+import { appendUsageChips, budgetRowLabel, budgetRowNote, budgetRowValue } from './budget.js';
 import { createDecisionController } from './decision.js';
 import {
   qualityModelReviewDetails,
@@ -184,8 +184,23 @@ function renderEventsPersist(run) {
   else if (explicit === false) text = t('事件落盘：已关闭（本运行）');
   else if (globalOn) text = t('事件落盘：跟随全局设置（开启）');
   else text = t('事件落盘：关闭（默认）');
+  const result = state.eventsPersistResult;
+  if (result && result.runId === run.id && result.enabled) {
+    if (result.persisted) {
+      text += ` ${result.truncated ? t('· 已落盘（达到上限，较早事件未保留）') : t('· 已落盘')}`;
+    } else {
+      text += ` ${t('· 落盘失败：{reason}', { reason: eventSpillReason(result.reason) })}`;
+    }
+  }
   ui.roEventsPersist.hidden = false;
   ui.roEventsPersist.textContent = text;
+}
+
+function eventSpillReason(code) {
+  if (code === 'write_failed') return t('无法写入事件文件，请检查数据目录是否可写');
+  if (code === 'corrupt') return t('已有事件文件损坏或不可读');
+  if (code === 'missing') return t('尚未生成事件文件');
+  return code ? t('原因：{reason}', { reason: code }) : t('未知原因');
 }
 
 function hasQualityIssue(run) {
@@ -290,16 +305,18 @@ function renderBudget(run) {
     // 三态在界面上明确区分：未知直接显示「未知」，估算/实测带文字标记，
     // 不再把只有 Token 的旧记录显示成确定的 $0.0000。
     const showsSource = (row.key === 'maxTokens' || row.key === 'maxCostUsd') && source !== 'unknown';
+    const baseValue = budgetRowValue(row);
     const valueText =
       showsSource && source === 'estimated'
-        ? `${row.text} ${t('（估算）')}`
+        ? `${baseValue}${t('（估算）')}`
         : showsSource && source === 'measured'
-          ? `${row.text} ${t('（实测）')}`
-          : row.text;
-    chip.append(elem('span', 'budget-label', row.label), elem('span', 'budget-value', valueText));
+          ? `${baseValue}${t('（实测）')}`
+          : baseValue;
+    const noteText = budgetRowNote(row, source);
+    chip.append(elem('span', 'budget-label', budgetRowLabel(row)), elem('span', 'budget-value', valueText));
     // 说明放 title 而不是铺在界面上：正常状态下没人要读它，但怀疑的时候
     // 必须能查「这个数是怎么来的」。
-    chip.title = row.note || (source === 'unknown' ? t('这一项没有数据，无法判断是否超限') : '');
+    chip.title = noteText;
     frag.append(chip);
   }
   if (budget?.paused) {
@@ -432,8 +449,14 @@ function renderOverviewProgress(counts) {
       seg.tabIndex = 0;
       seg.dataset.kind = kind;
       seg.setAttribute('role', 'img');
-      seg.setAttribute('aria-label', `${label} ${value} / ${counts.total}（${percent}%）`);
-      seg.title = `${label} ${value} / ${counts.total}（${percent}%）`;
+      const segLabel = t('{label} {value} / {total}（{percent}%）', {
+        label,
+        value,
+        total: counts.total,
+        percent,
+      });
+      seg.setAttribute('aria-label', segLabel);
+      seg.title = segLabel;
       return seg;
     }),
   );

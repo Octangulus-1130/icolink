@@ -20,6 +20,14 @@ let ROLE_TEXT;
 let STEP_TEXT;
 const deps = {};
 let citationSig = '';
+const DROP_REASON_TEXT = {
+  codex_confirmed_answer: '确认性回答被过滤',
+  codex_unconfirmed_answer: '确认性回答被过滤',
+  codex_unsafe_fence: '代码围栏未通过安全校验，回答被过滤',
+  codex_tentative_discarded: '暂定回答被丢弃',
+  codex_duplicate_stderr: '重复的 stderr 诊断被过滤',
+  codex_filtered: '回答被展示过滤丢弃',
+};
 
 function stateTone(...args) {
   return deps.stateTone(...args);
@@ -66,6 +74,7 @@ export function createChannelsController(ctx) {
   ({ ui, state, MAX_RENDER, TERMINAL, ROLE_TEXT, STEP_TEXT } = ctx);
   rawViewer = createRawOutputViewer(ctx.rawViewerDeps || {});
   outputViewer = createOutputViewer(ctx.rawViewerDeps || {});
+  bindSynthesisTools();
   return {
     appendChunk,
     replaceChannelText,
@@ -261,7 +270,7 @@ function filterNoteText(step) {
   const bits = [];
   if (step.droppedAnswer === true) bits.push(t('回答内容被安全过滤丢弃'));
   else if (Number(step.filteredLines) > 0) bits.push(t('已过滤 {n} 行展示内容', { n: step.filteredLines }));
-  else if (step.rawTruncated === true) bits.push(t('原始输出过长，只保留末尾部分'));
+  if (step.rawTruncated === true) bits.push(t('原始输出过长，只保留末尾部分'));
   if (Number(step.diagnosticsTruncated) > 0) {
     bits.push(t('诊断被截断 {n} 行', { n: step.diagnosticsTruncated }));
   }
@@ -271,7 +280,9 @@ function filterNoteText(step) {
   if (Number(step.parserNonJsonLines) > 0) {
     bits.push(t('{n} 行非 JSON 输出，已保留原始行', { n: step.parserNonJsonLines }));
   }
-  if (step.droppedAnswer === true && step.dropReason) bits.push(`(${step.dropReason})`);
+  if (step.droppedAnswer === true && DROP_REASON_TEXT[step.dropReason]) {
+    bits.push(`(${t(DROP_REASON_TEXT[step.dropReason])})`);
+  }
   if (Number(step.outputLimitChars) > 0) {
     const limitChars = Number(step.outputLimitChars) || 0;
     if (step.outputSpillSaved === true) {
@@ -576,6 +587,40 @@ function scheduleSynthRender() {
   }, delay);
 }
 
+function syncSynthTools(item, done) {
+  const hasItem = Boolean(item && item.id);
+  for (const [node, enabled] of [
+    [ui.synthView, hasItem && (done || (state.synth?.chars || 0) > 0)],
+    [ui.synthRaw, hasItem && (done || item?.rawAvailable === true)],
+    [ui.synthDownload, hasItem && (done || (state.synth?.chars || 0) > 0)],
+  ]) {
+    if (node) node.disabled = !enabled;
+  }
+}
+
+function bindSynthesisTools() {
+  const pick = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  ui.synthView?.addEventListener('click', (event) => {
+    pick(event);
+    const item = state.run?.synthesis;
+    if (item?.id) outputViewer?.open(state.run.id, item);
+  });
+  ui.synthRaw?.addEventListener('click', (event) => {
+    pick(event);
+    const item = state.run?.synthesis;
+    if (item?.id) openRawOutput(state.run.id, item);
+  });
+  ui.synthDownload?.addEventListener('click', (event) => {
+    pick(event);
+    const item = state.run?.synthesis;
+    if (item?.id) downloadStepOutput(item, ui.synthDownload);
+  });
+  syncSynthTools(null, false);
+}
+
 function syncSynthesis(run) {
   const item = run.synthesis;
   if (!item) {
@@ -625,15 +670,16 @@ function syncSynthesis(run) {
   }
   if (!state.synth.chars && done && item.state !== 'COMPLETED') {
     cancelSynthRender();
-    ui.synthBody.textContent = item.error || t('没有可汇总的产出。');
+    ui.synthBody.textContent = item.error ? t(item.error) : t('没有可汇总的产出。');
     ui.synthBody.classList.add('is-placeholder');
     state.synth.placeholder = true;
     state.synth.text = '';
     // 点停止时汇总通常刚启动、一个字都没有。这时展开空面板只会挤占频道区。
     if (item.state === 'CANCELLED' && !state.synthTouched) ui.synthesis.open = false;
   }
-  if (item.error && item.state === 'COMPLETED') ui.synthMeta.textContent += ` · ${item.error}`;
+  if (item.error && item.state === 'COMPLETED') ui.synthMeta.textContent += ` · ${t(item.error)}`;
   ui.copySynth.disabled = !state.synth.chars;
+  syncSynthTools(item, done);
   // 汇总者自己也可能有思考过程：和正文分开折叠展示，不混进最终结论。
   syncSynthThinking(item, done);
 }

@@ -31,10 +31,12 @@ function costValueText(side) {
   return `$${fixed || '0'}（${sourceText(side.source)}）`;
 }
 
-function deltaText(delta, formatter) {
+export function deltaText(delta, formatter) {
   if (delta == null) return t('未知');
-  const sign = delta > 0 ? '+' : '';
-  return `${sign}${formatter(delta)}`;
+  const number = Number(delta);
+  if (!Number.isFinite(number)) return t('未知');
+  const sign = number > 0 ? '+' : number < 0 ? '-' : '';
+  return `${sign}${formatter(Math.abs(number))}`;
 }
 
 function stepsText(steps) {
@@ -111,11 +113,11 @@ function deltaCell(delta, formatter, source) {
   const text = deltaText(delta, formatter);
   return source === 'estimated' ? `${text}（${t('估算')}）` : text;
 }
-function moneyText(value) {
+export function moneyText(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return t('未知');
-  const fixed = number.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
-  return `$${fixed || '0'}`;
+  const fixed = Math.abs(number).toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+  return `${number < 0 ? '-' : ''}$${fixed || '0'}`;
 }
 function failureText(list) {
   return list
@@ -170,8 +172,12 @@ function rowCost(data) {
     deltaCell(data.cost?.delta, moneyText, data.cost?.deltaSource),
   );
 }
-function qualityCell(verdict) {
-  return verdict ? String(verdict) : t('未知');
+export function qualityCell(verdict) {
+  if (!verdict) return t('未知');
+  if (verdict === 'ok') return t('正常');
+  if (verdict === 'defective') return t('有问题');
+  if (verdict === 'attention') return t('需要留意');
+  return String(verdict);
 }
 function rowQuality(data) {
   return buildCompareRow(

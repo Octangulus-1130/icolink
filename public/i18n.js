@@ -1991,7 +1991,7 @@ const EN = {
   '汇总失败：{error}{tried}': 'Synthesis failed: {error}{tried}',
   '{count} 个任务复核到修改上限仍未通过，需要人工处理：{titles}':
     '{count} tasks still failed review after the revision limit; manual attention needed: {titles}',
-  '质量检查：{reason}': 'Quality check failed; open the quality report for details.',
+  '质量检查：{reason}': 'Quality check: {reason}',
   '{name} 没有产出，接力在这里停下': '{name} produced no output; the relay stopped here',
   '第 {round} 轮全员给出 [共识]，讨论提前结束':
     'All participants reached [CONSENSUS] in round {round}; the discussion ended early',
@@ -2000,13 +2000,13 @@ const EN = {
   '任务「{taskId}」改满 {revisions} 次仍未通过复核，已标记为待人工确认':
     'Task "{taskId}" still failed review after {revisions} revisions; marked as needing manual confirmation',
   '主管的任务图没有通过校验（{problem}），正在请它修正一次':
-    'The lead task graph failed validation; asking the lead to fix it once',
+    'The lead task graph failed validation ({problem}); asking the lead to fix it once',
   '主管两次都没给出合法的任务图（{why}），已按你的设置退化为广播':
-    'The lead failed twice to produce a valid task graph; falling back to broadcast as configured',
+    'The lead failed twice to produce a valid task graph ({why}); falling back to broadcast as configured',
   '主管两次都没给出合法的任务图：{why}。已停止，未执行任何子任务。如果确实希望把原任务直接发给所有人，可在这次请求里设置 planFallback=broadcast。':
-    'The lead failed twice to produce a valid task graph. The run was stopped without executing any subtask; set planFallback=broadcast in the request to send the original task to everyone instead.',
-  '续跑计划无法转成任务图：{detail}': 'The resume plan could not be converted into a task graph',
-  '编排失败：{detail}': 'Orchestration failed; see the logs for details.',
+    'The lead failed twice to produce a valid task graph: {why}. The run was stopped without executing any subtask; set planFallback=broadcast in the request to send the original task to everyone instead.',
+  '续跑计划无法转成任务图：{detail}': 'The resume plan could not be converted into a task graph: {detail}',
+  '编排失败：{detail}': 'Orchestration failed: {detail}',
   要求沙箱但无法提供: 'Sandbox isolation was requested but is not available on this machine',
   要求资源上限但无法提供: 'Resource limits were requested but are not available on this machine',
   '这些已完成任务的产出文件已经不在了，本次重新执行：{ids}':
@@ -2374,7 +2374,7 @@ const EN = {
   追踪状态: 'Tracking state',
   预览附件: 'Preview attachment',
   '溯源报告（Markdown + JSON）': 'Provenance report (Markdown + JSON)',
-  '历史运行：{id} · ': 'Historical run: {id} · ',
+  '历史运行：{id} ·': 'Historical run: {id} ·',
   '链接不合法或包含凭据，已隐藏': 'Link is invalid or contains credentials and was hidden',
   '（列表已截断）': ' (list truncated)',
   '（正文已截断）': ' (text truncated)',
@@ -3015,6 +3015,99 @@ const EN = {
     'The file was replaced between validation and reading; refused (please retry)',
   '请求的行范围超出已读取的 20000 字前缀':
     'The requested line range is beyond the 20000-character prefix that was read',
+
+  /* ── v2.4.1 总审计修复补充文案（P1-05/P1-04/P2 系列） ── */
+  '该 CLI 没有回报 token 用量': 'This CLI did not report token usage',
+  '没有用量数据，无法计算费用': 'No usage data; cost cannot be computed',
+  '按字符数估算，不是 CLI 回报的真实用量':
+    'Estimated from character count, not measured usage reported by the CLI',
+  '按单价估算，不是账单金额': 'Estimated from unit price, not an actual bill',
+  'Harness 回报的 token 用量': 'Token usage reported by the Harness',
+  'Harness 回报的费用': 'Cost reported by the Harness',
+  '只有 Token 回报、没有价格数据，费用未知':
+    'Only tokens were reported and no pricing data exists; cost is unknown',
+  'Codex 回报的 token 用量': 'Token usage reported by Codex',
+  'Aider 回报的 token 用量': 'Token usage reported by Aider',
+  'Aider 估算的费用，不是账单金额': 'Cost estimated by Aider, not an actual bill',
+  峰值并发: 'Peak concurrency',
+  '{label} {value} / {total}（{percent}%）': '{label} {value} / {total} ({percent}%)',
+  '输出超过上限：让执行者把长结果写入工作区文件并只回报路径与摘要，或拆成更小的步骤后重试':
+    'Output exceeded the limit: have the executor write long results to workspace files and report only paths and a summary, or split the task into smaller steps and retry',
+  任务已被取消: 'Task was cancelled',
+  打开重跑失败步骤: 'Open rerun failed steps',
+  正常: 'Normal',
+  确认性回答被过滤: 'Confirmed answer was filtered out',
+  '代码围栏未通过安全校验，回答被过滤': 'Code fence failed the safety check; answer was filtered out',
+  暂定回答被丢弃: 'Tentative answer was discarded',
+  '重复的 stderr 诊断被过滤': 'Duplicate stderr diagnostics were filtered out',
+  回答被展示过滤丢弃: 'Answer was discarded by the display filter',
+  '· 已落盘（达到上限，较早事件未保留）': '· saved to disk (limit reached; earlier events were not kept)',
+  '· 已落盘': '· saved to disk',
+  '· 落盘失败：{reason}': '· save failed: {reason}',
+  '无法写入事件文件，请检查数据目录是否可写':
+    'cannot write the event file; check that the data directory is writable',
+  已有事件文件损坏或不可读: 'the existing event file is corrupted or unreadable',
+  尚未生成事件文件: 'no event file has been created yet',
+  '已请求开启本运行事件落盘，但落盘失败：{reason}':
+    'Requested event persistence for this run, but saving failed: {reason}',
+  '已开启本运行事件落盘（已达到保留上限，较早事件未保留）':
+    'Event persistence enabled for this run (limit reached; earlier events were not kept)',
+  '原始输出文件超过大小上限，无法在查看器中打开；这是文件过大被拒绝读取，不是没有保存。':
+    'The saved raw output file is too large to open in the viewer; it was refused for exceeding the size limit, not missing.',
+  '（第 {from}–{to} 行）': '(lines {from}–{to})',
+  '（参考引用 {total} 条因单条指令长度上限未注入）':
+    '({total} reference(s) were not injected due to the per-instruction length limit)',
+  '（参考索引预算紧张：仅列出 {included} 条引用的路径/知识索引，未注入摘录）':
+    '(Tight reference index budget: only paths/knowledge indexes for {included} reference(s) are listed, without excerpts)',
+  '；另有 {omitted} 条因长度预算未注入': '; {omitted} more were not injected due to the length budget',
+  '（另有 {omitted} 条参考引用因长度预算未注入）':
+    '({omitted} other reference(s) were not injected due to the length budget)',
+  相对工作区的文件路径: 'Workspace-relative file path',
+  '起始行（可选）': 'Start line (optional)',
+  '结束行（可选）': 'End line (optional)',
+  '行范围不合法：起始行必须是不小于 1 的整数，且不能大于结束行。':
+    'Invalid line range: the start line must be an integer ≥ 1 and must not be greater than the end line.',
+  知识引用检索查询: 'Knowledge reference search query',
+  知识类型: 'Knowledge type',
+  全部阶段: 'All stages',
+  核验状态: 'Verification status',
+  全部状态: 'All statuses',
+  '话题：{name}': 'Topic: {name}',
+  '已更新知识条目。': 'Knowledge entry updated.',
+  确认条目: 'Confirm entry',
+  退回草稿: 'Return to draft',
+  标为已验证: 'Mark as verified',
+  存疑: 'Dispute',
+  改判: 'Reclassify',
+  修改知识内容: 'Edit knowledge content',
+  保存修改: 'Save changes',
+  '知识内容不能为空。': 'Knowledge content cannot be empty.',
+  '只显示所选范围（项目 / 工作空间 / 话题 / 运行）内的知识，不跨项目合并。':
+    'Only knowledge within the selected scope (project / workspace / topic / run) is shown; projects are never merged.',
+  阶段: 'Stage',
+  起始时间: 'Start time',
+  结束时间: 'End time',
+  按项目筛选: 'Filter by project',
+  全部项目: 'All projects',
+  起始日期: 'Start date',
+  结束日期: 'End date',
+  导入模板: 'Import template',
+  导出模板: 'Export template',
+  复制模板: 'Copy template',
+  '先保存或选择一个模板再导出。': 'Save or select a template before exporting.',
+  '已导出模板。': 'Template exported.',
+  '先保存或选择一个模板再复制。': 'Save or select a template before copying.',
+  '当前修改还没保存，复制会丢失这些改动。':
+    'The current changes are unsaved; copying will discard those changes.',
+  '已复制模板「{name}」': 'Copied template "{name}"',
+  '当前修改还没保存，导入模板会丢失这些改动。':
+    'The current changes are unsaved; importing a template will discard those changes.',
+  '导入失败：文件不是合法的 JSON。': 'Import failed: the file is not valid JSON.',
+  '已导入模板「{name}」（名称重复，已自动改名）':
+    'Imported template "{name}" (name duplicated; renamed automatically)',
+  '已导入模板「{name}」': 'Imported template "{name}"',
+  '参与 Agent 上限': 'Max agents',
+  '输出总量上限（字）': 'Max output (chars)',
 };
 
 let locale = 'zh';

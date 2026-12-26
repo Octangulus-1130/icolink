@@ -3,7 +3,7 @@
    同类历史运行的耗时/用量参考区间（明确标注仅参考、不构成承诺）。
    所有动态文案走 t()，DOM 全部 textContent / createElement，不拼 HTML。 */
 
-import { t } from '../../i18n.js';
+import { getLocale, t } from '../../i18n.js';
 
 const LIMIT_KEYS = [
   'maxDurationMs',
@@ -55,8 +55,59 @@ export function fmtMs(ms) {
   return t('{h} 时 {m} 分', { h: Math.floor(minutes / 60), m: minutes % 60 });
 }
 
-function limitLabel(key) {
+export function limitLabel(key) {
   return t(LIMIT_LABEL_KEY[key] || '预算');
+}
+
+export function budgetRowLabel(row) {
+  return LIMIT_LABEL_KEY[row?.key] ? t(LIMIT_LABEL_KEY[row.key]) : t(row?.label || '预算');
+}
+
+export function budgetRowValue(row) {
+  const key = row?.key || '';
+  const source = ['measured', 'estimated', 'unknown'].includes(row?.source) ? row.source : 'unknown';
+  const used = Number(row?.used);
+  if (source === 'unknown' || row?.used == null || !Number.isFinite(used)) return t('未知');
+  if (row.limit == null) {
+    if (key === 'maxCostUsd') return fmtCost(used);
+    if (key === 'maxTokens') return fmtTokens(used);
+    if (key === 'maxDurationMs') return fmtMs(used);
+    if (key === 'maxOutputChars') return t('{n} 字', { n: Math.round(used) });
+    return String(Math.round(used));
+  }
+  const limit = Number(row.limit);
+  if (!Number.isFinite(limit)) return t('未知');
+  if (key === 'maxDurationMs') return `${fmtMs(used)} / ${fmtMs(limit)}`;
+  if (key === 'maxCostUsd') return `${fmtCost(used)} / ${fmtCost(limit)}`;
+  if (key === 'maxTokens') return `${fmtTokens(used)} / ${fmtTokens(limit)} token`;
+  if (key === 'maxOutputChars') {
+    return t('{n} 字', {
+      n: `${Math.round(used).toLocaleString('en-US')} / ${Math.round(limit).toLocaleString('en-US')}`,
+    });
+  }
+  return `${Math.round(used)} / ${Math.round(limit)}`;
+}
+
+export function budgetRowNote(row, sourceOverride = '') {
+  const source = ['measured', 'estimated', 'unknown'].includes(sourceOverride)
+    ? sourceOverride
+    : ['measured', 'estimated', 'unknown'].includes(row?.source)
+      ? row.source
+      : 'unknown';
+  const fallback = () => {
+    if (row?.key === 'maxTokens') return t('该 CLI 没有回报 token 用量');
+    if (row?.key === 'maxCostUsd') return t('没有用量数据，无法计算费用');
+    return t('这一项没有数据，无法判断是否超限');
+  };
+  const raw = String(row?.note || '').trim();
+  if (raw) {
+    const translated = t(raw);
+    if (getLocale() === 'en' && /[\u4e00-\u9fff]/.test(translated)) {
+      return source === 'unknown' ? fallback() : '';
+    }
+    return translated;
+  }
+  return source === 'unknown' ? fallback() : '';
 }
 
 function policyLabel(policy) {

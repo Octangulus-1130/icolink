@@ -260,6 +260,7 @@ async function saveAsTemplate(ctx) {
   }
 }
 
+// eslint-disable-next-line complexity -- 事件落盘响应分支（persisted/spill/continued）集中组装提示
 async function toggleEventsPersist(ctx) {
   const { request, state, ui, notify, errorText } = ctx;
   const run = state.run;
@@ -278,13 +279,43 @@ async function toggleEventsPersist(ctx) {
       body: { enabled: !active },
     });
     if (data?.run && state.run?.id === runId) ctx.applyRun?.(data.run);
+    const spillReason = (code) => {
+      if (code === 'write_failed') return t('无法写入事件文件，请检查数据目录是否可写');
+      if (code === 'corrupt') return t('已有事件文件损坏或不可读');
+      if (code === 'missing') return t('尚未生成事件文件');
+      return code ? t('原因：{reason}', { reason: code }) : t('未知原因');
+    };
     if (data?.enabled) {
-      notify(
-        data?.continued === false
-          ? t('运行已结束：已回填当前事件窗口，不会继续写入')
-          : t('已开启本运行事件落盘'),
-      );
+      const persisted = data?.persisted === true;
+      const truncated = data?.spill?.truncated === true;
+      state.eventsPersistResult = {
+        runId,
+        enabled: true,
+        persisted,
+        truncated,
+        reason: typeof data?.spill?.reason === 'string' ? data.spill.reason : '',
+      };
+      if (state.run?.id === runId) ctx.applyRun?.(state.run);
+      if (!persisted) {
+        notify(
+          t('已请求开启本运行事件落盘，但落盘失败：{reason}', {
+            reason: spillReason(state.eventsPersistResult.reason),
+          }),
+          'error',
+        );
+      } else {
+        notify(
+          data?.continued === false
+            ? t('运行已结束：已回填当前事件窗口，不会继续写入')
+            : truncated
+              ? t('已开启本运行事件落盘（已达到保留上限，较早事件未保留）')
+              : t('已开启本运行事件落盘'),
+          truncated ? 'error' : 'info',
+        );
+      }
     } else {
+      state.eventsPersistResult = { runId, enabled: false, persisted: false, truncated: false, reason: '' };
+      if (state.run?.id === runId) ctx.applyRun?.(state.run);
       notify(t('已关闭本运行事件落盘（已有事件文件保留）'));
     }
   } catch (error) {

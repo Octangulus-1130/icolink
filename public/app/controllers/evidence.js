@@ -517,7 +517,7 @@ function render(local) {
   renderTabs(local, countsByTab);
   if (ui.evidenceSub) {
     const historical =
-      local.state.run?.id && run.id !== local.state.run.id ? t('历史运行：{id} · ', { id: run.id }) : '';
+      local.state.run?.id && run.id !== local.state.run.id ? t('历史运行：{id} ·', { id: run.id }) : '';
     ui.evidenceSub.textContent =
       historical +
       t(

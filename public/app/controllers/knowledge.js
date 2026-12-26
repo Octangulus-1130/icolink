@@ -33,6 +33,7 @@ function runTitle(run) {
   );
 }
 
+// eslint-disable-next-line complexity -- 范围选项按项目/工作空间/话题/运行合并去重，线性分支集中一处
 function scopeChoices(state) {
   const map = new Map();
   const add = (value, label) => {
@@ -59,6 +60,10 @@ function scopeChoices(state) {
   for (const run of [...(state.runs || []), ...(state.historyExtra || [])]) {
     addWorkspace(typeof run?.workspace === 'string' ? run.workspace : run?.cwd || '');
   }
+  if (current?.threadId || current?.id) {
+    const threadId = current.threadId || current.id;
+    add(`thread:${threadId}`, t('话题：{name}', { name: runTitle(current) }));
+  }
   if (current?.id) {
     add(`run:${current.id}`, t('当前运行：{name}', { name: runTitle(current) }));
   }
@@ -83,6 +88,16 @@ function defaultScope(state, choices) {
   return choices[0]?.value || '';
 }
 
+/** 日期输入框是本地日历日：转成当地 00:00:00 / 23:59:59.999 的 UTC ISO，避免时区偏移。 */
+function localDateBoundary(value, endOfDay) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value || '').trim());
+  if (!match) return value;
+  const date = endOfDay
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999)
+    : new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 0, 0, 0, 0);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : value;
+}
+
 function buildParams(ui, cursor, reset) {
   const value = ui.knowledgeScope.value || '';
   const [kind, ...rest] = value.split(':');
@@ -90,17 +105,24 @@ function buildParams(ui, cursor, reset) {
   const params = new URLSearchParams({ limit: '20' });
   if (kind === 'project') params.set('projectId', scopeValue);
   else if (kind === 'workspace') params.set('workspace', scopeValue);
+  else if (kind === 'thread') params.set('threadId', scopeValue);
   else if (kind === 'run') params.set('runId', scopeValue);
   const query = ui.knowledgeSearch.value.trim();
   if (query) params.set('query', query);
   const type = ui.knowledgeType.value;
   if (type) params.set('type', type);
+  if (ui.knowledgeStage?.value) params.set('stage', ui.knowledgeStage.value);
+  if (ui.knowledgeVerification?.value) params.set('verification', ui.knowledgeVerification.value);
+  const from = String(ui.knowledgeFrom?.value || '').trim();
+  const to = String(ui.knowledgeTo?.value || '').trim();
+  if (from) params.set('from', localDateBoundary(from, false));
+  if (to) params.set('to', localDateBoundary(to, true));
   if (!reset && cursor) params.set('cursor', cursor);
   return params;
 }
 
 function entryRow(entry, deps) {
-  const { ui, hideSheet, loadRun, notify, errorText } = deps;
+  const { ui, hideSheet, loadRun, notify, errorText, request, reload } = deps;
   const li = elem('li', 'knowledge-row');
   const head = elem('div', 'knowledge-head');
   head.append(
@@ -130,6 +152,82 @@ function entryRow(entry, deps) {
     });
     foot.append(open);
   }
+  // P1-03：人工核验动作（POST /api/runs/:id/knowledge）。Agent 提交的条目默认
+  // 是草稿/待验证，这里提供确认、存疑、标为已验证、改判与退回草稿。
+  if (origin.runId && typeof request === 'function') {
+    const actions = elem('div', 'knowledge-actions');
+    const buttons = [];
+    const setButtonsBusy = (busy) => {
+      for (const button of buttons) button.disabled = busy;
+    };
+    const runAction = async (button, body) => {
+      setButtonsBusy(true);
+      button.setAttribute('aria-busy', 'true');
+      try {
+        await request(`/api/runs/${encodeURIComponent(origin.runId)}/knowledge`, {
+          method: 'POST',
+          body: { id: entry.id, ...body },
+        });
+        notify(t('已更新知识条目。'), 'ok');
+        if (typeof reload === 'function') await reload();
+      } catch (error) {
+        if (error?.code !== 'unauthorized') notify(errorText(error), 'error');
+      } finally {
+        button.removeAttribute('aria-busy');
+        if (button.isConnected) setButtonsBusy(false);
+      }
+    };
+    const addAction = (label, body) => {
+      const button = elem('button', 'btn btn-quiet btn-sm', t(label));
+      button.type = 'button';
+      button.addEventListener('click', () => {
+        runAction(button, body);
+      });
+      buttons.push(button);
+      actions.append(button);
+      return button;
+    };
+    if (entry.stage !== 'confirmed') addAction('确认条目', { action: 'confirm' });
+    else addAction('退回草稿', { action: 'draft' });
+    if (entry.verification !== 'verified') addAction('标为已验证', { action: 'verify' });
+    if (entry.verification !== 'disputed') addAction('存疑', { action: 'dispute' });
+    const editBtn = elem('button', 'btn btn-quiet btn-sm', t('改判'));
+    editBtn.type = 'button';
+    buttons.push(editBtn);
+    actions.append(editBtn);
+    foot.append(actions);
+
+    const editor = elem('div', 'knowledge-edit');
+    editor.hidden = true;
+    const area = elem('textarea', 'knowledge-edit-input');
+    area.rows = 2;
+    area.maxLength = 600;
+    area.value = entry.content || '';
+    area.setAttribute('aria-label', t('修改知识内容'));
+    const saveEdit = elem('button', 'btn btn-primary btn-sm', t('保存修改'));
+    saveEdit.type = 'button';
+    const cancelEdit = elem('button', 'btn btn-quiet btn-sm', t('取消'));
+    cancelEdit.type = 'button';
+    buttons.push(saveEdit, cancelEdit);
+    cancelEdit.addEventListener('click', () => {
+      editor.hidden = true;
+      area.value = entry.content || '';
+    });
+    saveEdit.addEventListener('click', () => {
+      const content = String(area.value || '').trim();
+      if (!content) {
+        notify(t('知识内容不能为空。'), 'error');
+        return;
+      }
+      runAction(saveEdit, { action: 'edit', content });
+    });
+    editBtn.addEventListener('click', () => {
+      editor.hidden = !editor.hidden;
+      if (!editor.hidden) area.focus();
+    });
+    editor.append(area, saveEdit, cancelEdit);
+    li.append(editor);
+  }
   li.append(foot);
   return li;
 }
@@ -158,12 +256,12 @@ function renderLoaded(ui, data, reset, deps) {
         board: Number(retention.boardRuns) || 20,
       })
     : '';
-  ui.knowledgeSub.textContent = t('只显示所选范围（项目 / 工作空间 / 运行）内的知识，不跨项目合并。');
+  ui.knowledgeSub.textContent = t('只显示所选范围（项目 / 工作空间 / 话题 / 运行）内的知识，不跨项目合并。');
 }
 
 export function createKnowledgeController(ctx) {
   const { request, errorText, state, ui, showSheet, hideSheet, loadRun, notify } = ctx;
-  const rowDeps = { ui, hideSheet, loadRun, notify, errorText };
+  const rowDeps = { ui, hideSheet, loadRun, notify, errorText, request, reload: () => load(true) };
   let seq = 0;
   let cursor = '';
   let loading = false;
@@ -213,6 +311,10 @@ export function createKnowledgeController(ctx) {
   async function open() {
     ui.knowledgeSearch.value = '';
     ui.knowledgeType.value = '';
+    if (ui.knowledgeStage) ui.knowledgeStage.value = '';
+    if (ui.knowledgeVerification) ui.knowledgeVerification.value = '';
+    if (ui.knowledgeFrom) ui.knowledgeFrom.value = '';
+    if (ui.knowledgeTo) ui.knowledgeTo.value = '';
     ui.knowledgeSummary.textContent = '';
     ui.knowledgeNote.textContent = '';
     ui.knowledgeSub.textContent = '';
@@ -234,6 +336,10 @@ export function createKnowledgeController(ctx) {
     });
     ui.knowledgeScope?.addEventListener('change', reload);
     ui.knowledgeType?.addEventListener('change', reload);
+    ui.knowledgeStage?.addEventListener('change', reload);
+    ui.knowledgeVerification?.addEventListener('change', reload);
+    ui.knowledgeFrom?.addEventListener('change', reload);
+    ui.knowledgeTo?.addEventListener('change', reload);
     ui.knowledgeSearch?.addEventListener('change', reload);
     ui.knowledgeSearch?.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter') return;

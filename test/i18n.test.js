@@ -562,3 +562,33 @@ test('I18N 第三轮修复：质量理由、续跑摘要、材料、审计与事
     else globalThis.document = previous;
   }
 });
+
+/** P2-15 / P2-21：EN 表键不得首尾含空白；键与译文的占位符集合必须一致。 */
+test('I18N EN 表不变量：键无首尾空白、占位符与中文键一致', () => {
+  const start = I18N.indexOf('const EN = {');
+  const end = I18N.indexOf('\n};', start);
+  assert.ok(start > 0 && end > start, '找不到 EN 表');
+  const EN = new Function(`return ${I18N.slice(start + 'const EN = '.length, end + 2)}`)();
+  const keys = Object.keys(EN);
+  assert.ok(keys.length > 2000, `只解析到 ${keys.length} 条 EN，解析器大概坏了`);
+  const padded = keys.filter((key) => key !== key.trim());
+  assert.deepEqual(padded, [], `EN 键包含首尾空白（t() 会 trim 导致永远查不到）：${padded.join('、')}`);
+  const placeholders = (text) =>
+    new Set(
+      [
+        ...String(text)
+          .replace(/\{\{\w+\}\}/g, '{{}}')
+          .matchAll(/\{(\w+)\}/g),
+      ].map((match) => match[1]),
+    );
+  const mismatched = [];
+  for (const key of keys) {
+    const expected = placeholders(key);
+    const actual = placeholders(EN[key]);
+    const missing = [...expected].filter((name) => !actual.has(name));
+    const extra = [...actual].filter((name) => !expected.has(name));
+    if (missing.length || extra.length)
+      mismatched.push(`${key} (缺 ${missing.join(',')} 多 ${extra.join(',')})`);
+  }
+  assert.deepEqual(mismatched, [], `这些翻译丢失或多余占位符：\n${mismatched.join('\n')}`);
+});

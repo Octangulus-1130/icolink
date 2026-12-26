@@ -216,12 +216,21 @@ function normalizeFilters(filters) {
     toMs,
     limit: Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= MAX_LIMIT ? rawLimit : DEFAULT_LIMIT,
     cursor,
+    projectOwnerOf: typeof filters.projectOwnerOf === 'function' ? filters.projectOwnerOf : null,
   };
 }
 
 function passesRunFilters(run, filters) {
   if (!filters.includeTrials && (run.kind === 'trial' || run.trial === true)) return false;
-  if (filters.projectId && run.projectId !== filters.projectId) return false;
+  if (filters.projectId) {
+    const direct = run.projectId === filters.projectId;
+    // P1-01：旧运行没有 projectId 时按唯一归属匹配，与项目列表/导出/知识口径一致。
+    const legacy =
+      !run.projectId &&
+      typeof filters.projectOwnerOf === 'function' &&
+      filters.projectOwnerOf(run.cwd || run.workspace || '') === filters.projectId;
+    if (!direct && !legacy) return false;
+  }
   if (filters.mode && normalizeMode(String(run.mode || '')) !== filters.mode) return false;
   if (filters.fromMs == null && filters.toMs == null) return true;
   const at = Date.parse(String(run.createdAt || ''));
@@ -241,9 +250,13 @@ function sortRunsDesc(a, b) {
  * 过滤 + 匹配 + 稳定排序 + 游标分页。
  * 返回的 items 为 `{ run, matches }`，matches 只在有查询词时非空。
  */
-export function filterAndPageRuns(runs, filters = {}, { knowledgeTextOf = null } = {}) {
+export function filterAndPageRuns(
+  runs,
+  filters = {},
+  { knowledgeTextOf = null, projectOwnerOf = null } = {},
+) {
   const list = (Array.isArray(runs) ? runs : []).filter((run) => run && typeof run === 'object');
-  const f = normalizeFilters(filters);
+  const f = normalizeFilters(projectOwnerOf ? { ...filters, projectOwnerOf } : filters);
   const matched = [];
   for (const run of list) {
     if (!passesRunFilters(run, f)) continue;

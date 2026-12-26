@@ -308,6 +308,7 @@ function createSessionControllers() {
     getProjectsController: () => projectsController,
     getComposerController: () => composerController,
     getHarnessesController: () => harnessesController,
+    getSettingsController: () => settingsController,
     getRunStreamController: () => runStreamController,
     getRunViewController: () => runViewController,
   });
@@ -960,6 +961,9 @@ async function boot() {
     // 没有进行中的会话时它是同步返回的，不额外多花一个来回。
     await restoreActiveRun();
     hideBoot();
+    // P2-19/P2-20：启动完成、token 就绪后再拉更新状态并低频轮询；徽标已由
+    // /api/state 的 update 字段初始化。
+    settingsController?.startUpdateWatch?.();
     // 上次停在哪个目的地就回到哪里。放在遮罩撤掉之后：编辑器会自己拉模板，
     // 让它跟首屏并行，而不是先把窗口挡住再加载。
     setView(prefs.get(VIEW_KEY, 'sessions'));

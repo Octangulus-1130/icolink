@@ -98,7 +98,10 @@ export function createRawOutputViewer({ request, apiBlob, notify, errorText }) {
       saveBlob(blob, safeFilename(current.stepId, kind));
     } catch (error) {
       if (error?.code === 'raw_not_saved') showUnavailable('missing');
-      else notify(errorText(error), 'error');
+      else if (error?.code === 'raw_too_large') {
+        showUnavailable('too_large');
+        notify(errorText(error), 'error');
+      } else notify(errorText(error), 'error');
     } finally {
       button.disabled = false;
     }
@@ -127,7 +130,9 @@ export function createRawOutputViewer({ request, apiBlob, notify, errorText }) {
         ? t(
             '这一步没有保存过滤前的原始输出：旧版本记录不会保存它。如果这条运行早于展示过滤功能，卡片里当前显示的内容本身就是未过滤原文，可以继续用「下载全文」保存。',
           )
-        : t('原始输出当前不可读取。');
+        : reason === 'too_large'
+          ? t('原始输出文件超过大小上限，无法在查看器中打开；这是文件过大被拒绝读取，不是没有保存。')
+          : t('原始输出当前不可读取。');
   }
 
   function fill(raw, stderr, rawTruncated, stderrTruncated) {
@@ -169,7 +174,7 @@ export function createRawOutputViewer({ request, apiBlob, notify, errorText }) {
   function handleLoadError(error) {
     const reason = { raw_not_saved: 'missing', raw_too_large: 'too_large' }[error?.code] || 'error';
     if (current) showUnavailable(reason);
-    if (reason === 'error') notify(errorText(error), 'error');
+    if (reason !== 'missing') notify(errorText(error), 'error');
   }
 
   async function open(runId, step) {

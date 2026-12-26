@@ -161,6 +161,7 @@ function buildSearchConstraints(raw) {
     to = '',
     cursor = '',
     limit = 20,
+    projectOwnerOf = null,
   } = raw || {};
   const scoped = Boolean(projectId || workspace || runId || threadId);
   let decodedCursor = null;
@@ -173,6 +174,7 @@ function buildSearchConstraints(raw) {
     decodedCursor,
     q: typeof query === 'string' ? query.trim().slice(0, MAX_SEARCH_QUERY).toLowerCase() : '',
     projectId,
+    projectOwnerOf: typeof projectOwnerOf === 'function' ? projectOwnerOf : null,
     workspace,
     runId,
     threadId,
@@ -186,7 +188,16 @@ function buildSearchConstraints(raw) {
 }
 
 function recordMatchesScope(record, c) {
-  if (c.projectId && record.projectId !== c.projectId) return false;
+  if (c.projectId) {
+    const direct = record.projectId === c.projectId;
+    // P1-01：旧记录没有 projectId 时，按唯一归属（含归档项目、最长根优先）判断，
+    // 不让默认项目或重叠根项目泄漏其它项目的旧知识。
+    const legacy =
+      !record.projectId &&
+      typeof c.projectOwnerOf === 'function' &&
+      c.projectOwnerOf(record.workspace) === c.projectId;
+    if (!direct && !legacy) return false;
+  }
   if (c.workspace && record.workspace !== c.workspace) return false;
   if (c.threadId && (record.threadId || record.runId) !== c.threadId) return false;
   return true;

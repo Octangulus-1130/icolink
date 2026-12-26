@@ -29,6 +29,8 @@ export const FAILURE_KIND = Object.freeze({
   // P0-2：Harness 未就绪（登录 / 凭据 / 模型配置缺失）与「有输出但被展示过滤丢弃」。
   NOT_READY: 'not_ready',
   OUTPUT_FILTERED: 'output_filtered',
+  // P1-04：输出超过软/硬上限被 runner 终止（output_limit_raw / output_limit_chars）。
+  OUTPUT_LIMIT: 'output_limit',
   UNKNOWN: 'unknown',
 });
 
@@ -88,6 +90,10 @@ const PERMANENT = [
     kind: FAILURE_KIND.OUTPUT_FILTERED,
     pattern:
       /\boutput_filtered\b|output filtered|filtered output|被展示过滤|经展示过滤|安全过滤丢弃|过滤后没有可显示的正文/,
+  },
+  {
+    kind: FAILURE_KIND.OUTPUT_LIMIT,
+    pattern: /\boutput_limit_(?:raw|chars)\b|\boutput_limit\b|output limit exceeded|output_limit_exceeded/,
   },
   {
     kind: FAILURE_KIND.BILLING,
@@ -155,6 +161,13 @@ export function classifyFailure(failure = {}) {
       reason: permanentReason(FAILURE_KIND.NOT_READY),
     };
   }
+  if (structured === 'output_limit_raw' || structured === 'output_limit_chars') {
+    return {
+      retryable: false,
+      kind: FAILURE_KIND.OUTPUT_LIMIT,
+      reason: permanentReason(FAILURE_KIND.OUTPUT_LIMIT),
+    };
+  }
 
   for (const rule of PERMANENT) {
     if (rule.pattern.test(text)) {
@@ -208,6 +221,8 @@ function permanentReason(kind, _text) {
       return '这个 Harness 还没就绪：检查登录、凭据与模型配置（缺一项都拿不到真正产出）';
     case FAILURE_KIND.OUTPUT_FILTERED:
       return '输出被展示过滤丢弃：没有可显示的正文；可在步骤卡片查看本地原始输出，调整提示词或换执行者后再试';
+    case FAILURE_KIND.OUTPUT_LIMIT:
+      return '输出超过上限：让执行者把长结果写入工作区文件并只回报路径与摘要，或拆成更小的步骤后重试';
     default:
       // 不回填原文：新加 kind 忘了写 case 时，这里会把 CLI 报文（可能含密钥）
       // 原样写进运行记录。
