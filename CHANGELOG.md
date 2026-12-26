@@ -3,15 +3,18 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
-## 未发布（阶段 D 批次 10）
+## 2.5.0
 
-2026-12-26（本地改动，未改版本号、未提交、未打 tag/Release）
+2026-12-27
 
-- **D1 Git/PR 只读集成 Phase 1**：新增 `src/git-snapshot.js`（固定参数数组、`shell:false`、超时/输出上限/最小环境，允许根词法 + `realpath` 复核，拒绝符号链接越界与仓库根越界；只返回分支/HEAD/脏状态计数/相对仓库根，不暴露绝对路径与文件名）、`src/pr-draft.js`（复用 `maskReportText`/`maskReportPath` 脱敏，仅生成草稿、不引用子进程/网络，明确不能自动提交）、`src/routes/git.js`（`GET /api/runs/:id/git`、`GET /api/runs/:id/pr-draft` 与 `.md` 下载；旧运行/非 Git/越界/项目缺失/超时均明确降级）；导出弹窗新增「PR 摘要草稿」区域（查看/复制/下载 `.md`、勾选切换显示 Git 状态）。
+本正式版汇总阶段 D 批次 10（D1–D4），把 Git/PR 只读集成、团队协作边界、模板/示例检索与旧版恢复、只读 CLI 子集带到 2.5.0；签名与公证现状未变（见下）：
+
+- **D1 Git/PR 只读集成 Phase 1**：新增 `src/git-snapshot.js`（固定参数数组、`shell:false`、超时/输出上限/最小环境，允许根词法 + `realpath` 复核，拒绝符号链接越界与仓库根越界；只返回分支/HEAD/脏状态计数/相对仓库根，不暴露绝对路径与文件名）、`src/pr-draft.js`（复用 `maskReportText`/`maskReportPath` 脱敏，仅生成草稿、不引用子进程/网络，明确不能自动提交）、`src/routes/git.js`（`GET /api/runs/:id/git`、`GET /api/runs/:id/pr-draft` 与 `.md` 下载；旧运行/非 Git/越界/项目缺失/超时均明确降级）；导出弹窗新增「PR 摘要草稿」区域（查看/复制/下载 `.md`、勾选切换显示 Git 状态）。不执行任何 git 写操作、不联网、不自动 commit/push/创建 PR。
 - **D2 团队协作边界文档**：新增 `docs/team-collaboration-boundaries.md`，明确本地单机单用户定位、已有本地确认/导出/只读共享边界、未实现的多用户账号/权限/评论/批准流/托管服务，以及未来团队协作需要的能力与风险；README 安全模型与已知限制同步引用。
 - **D3 模板/示例检索与版本管理**：模板元数据新增可选 `tags`（旧模板兼容 `[]`）；`GET /api/workflows` 支持 `query/domain/risk/tag` 过滤与 400 明确校验；内置 6 份示例增加 `category/tags/exampleVersion`，`GET /api/workflows/examples` 只读检索；`POST /api/workflows/:id/restore { version, note }` 从旧快照恢复为新版本（不改写历史，记录版本备注与 `source: restore:vN`），`PATCH` 支持版本备注；工作流侧栏新增搜索/领域/风险/标签筛选，示例对话框新增搜索/类别/领域筛选与版本元数据，版本历史面板显示备注/来源并支持恢复为新版本；`icolink workflows list` 支持过滤、`examples`/`history`/`compare`/`preview`/`restore` 子命令补齐。
-- **D4 CLI 只读子集对齐**：新增 `icolink runs list/show/compare`、`stats`、`knowledge search/list`、`diagnostics [--out]`，均复用 HTTP 同源服务层校验/输出脱敏与 `--json` 纯 JSON 输出，不启动 Harness、不绕过写入租约；帮助与 README 同步，未实现的 CLI 缺口在 README 如实列出。
-- **行为验证**：新增 D1/D2/D3/D4 单测与 CLI 测试；全量结果见批次交付报告（本文件不预写未执行的计数）。
+- **D4 CLI 只读子集对齐**：新增 `icolink runs list/show/compare`、`stats`、`knowledge search/list`、`diagnostics [--out]`，均复用 HTTP 同源服务层校验/输出脱敏与 `--json` 纯 JSON 输出，不启动 Harness、不绕过写入租约；帮助与 README 同步。**尚未提供 CLI 的 GUI 能力（如实列出，未在本批实现）**：`runs events/artifacts/board/raw/output/export/report`、设置/密钥/Harness 配置写操作、项目/共享/话题/决定/返工/触发器 `get/test/cancel/update`、`update check/apply/status`、`budget preflight/usage`、`logs clear`、工作流 `update` 与独立 `templates-search` 子命令（`workflows list` 已支持过滤参数）。
+- **行为验证**：单元/集成测试 2,487 项（2,459 通过 / 28 跳过 / 0 失败）；浏览器 E2E 87 条；Electron 真实桌面 E2E 1 条；`visual:check`、`format:check`、`lint`（0 error / 62 warning）、`deps:check`（348 modules）、`check:secrets`（395 已跟踪文件）、`npm audit`（0 漏洞）通过。
+- **签名/公证现状与未验证项（如实说明，未变）**：Windows 安装包仍只有自签名测试证书（`CN=icolink beta (self-signed)`），已装 `icolink.exe` 实测 NotSigned；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证；macOS 真机未实测（CI/打包链路已备）。真实用户数据副本恢复、真实断电/VM 恢复、跨版本真实升级演练、Linux/macOS 真机沙箱与资源限额、多小时长时 soak、其它未装 Harness 的兼容性矩阵仍待后续；D1 仅 Phase 1 只读，GitHub 事件/webhook 与 D2 多用户/评论/审批/托管能力未实现。
 
 ## 2.4.2
 

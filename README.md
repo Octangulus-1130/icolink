@@ -291,8 +291,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 设置页拉到底有一个「关于」区：左边是当前版本，右边是 **检查更新**。
 点了会去 GitHub Releases 取最新一条（30 秒内重复点走缓存），结果只有两种：
 
-- 已经是最新：`当前已是最新版本（2.4.2）。`
-- 有新版本：写清「发现 2.5.0（当前 2.4.2）」，并多出一个「更新到 2.5.0」按钮
+- 已经是最新：`当前已是最新版本（2.5.0）。`
+- 有新版本：写清「发现 2.6.0（当前 2.5.0）」，并多出一个「更新到 2.6.0」按钮
 
 **自动检查更新（P1-4）**：桌面应用启动约 15 秒后静默检查一次，之后每 24 小时一次；
 可在设置页关闭（`settings.autoCheckUpdates: false`）；网络失败静默不打扰；发现新版本
@@ -1686,6 +1686,16 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **C-02 模拟测试高级选项**：测试弹窗可选填测试参数、outcomes、预期产物与失败/超时/错误任务 ID（JSON/格式校验安全报错，空值默认全成功）；失败模拟继续展示节点明细。
 - **C-01 元数据摘要**：模板列表与示例卡片补领域/风险/能力/描述/交付物摘要。
 - 说明：`icolink workflows history/compare` CLI 与 A-03b 人工确认仍留待后续。
+
+## v2.5.0（2.5.0）：阶段 D 批次 10（只读 Git/PR 草稿、团队协作边界、模板检索恢复与只读 CLI）
+
+`2.5.0` 汇总阶段 D 批次 10（D1–D4），不改变既有运行/数据格式。发布与签名现状如实说明（未变）：Windows 仍只有自签名测试证书（已装 `icolink.exe` 实测 NotSigned），macOS 仅 ad-hoc 签名、无 Developer ID 签名与公证，macOS 真机未实测。
+
+- **D1 Git/PR 只读集成 Phase 1**：新增只读 Git 快照（`GET /api/runs/:id/git`）与 PR 摘要草稿（`GET /api/runs/:id/pr-draft`、`/pr-draft.md`）及导出弹窗入口。路径只来自运行记录，先做允许工作区/所属项目根词法归属与 `realpath` 复核，拒绝符号链接/Junction 越界；固定参数、`shell:false`、4 秒超时、最小环境与输出上限；只返回分支/HEAD/脏状态有界计数/相对仓库根，不暴露绝对路径与变更文件名正文。草稿统一脱敏并明确仅草稿、不能自动 commit/push/创建 PR，模块本身不引用子进程或网络。旧运行、非 Git 目录、越界、项目缺失、超时/输出过大/缺少 git 均以 `200 { available:false, reason }` 明确降级。
+- **D2 团队协作边界文档**：新增 [`docs/team-collaboration-boundaries.md`](docs/team-collaboration-boundaries.md)，明确产品仍是本地单机单用户；`userDecision` / `decisionGate` 仅是本地单 run 确认，现有导出、只读项目共享与本地数据均不构成多用户协作；多用户账号/权限/评论/独立审批流/托管服务/GitHub 事件触发均未实现，并列出未来团队协作所需能力与风险。
+- **D3 模板/示例检索、标签与恢复旧版**：模板元数据新增可选 `tags`（最多 12 个、每个 24 字、去重，旧模板兼容 `[]`）；`GET /api/workflows` 支持 `query/domain/risk/tag` 有界过滤（非法返回 400 `workflow_filter_invalid`），无参响应保持兼容；内置 6 份示例新增 `category` / `tags` / `exampleVersion`，`GET /api/workflows/examples` 只读检索不落盘；`POST /api/workflows/:id/restore { version, note }` 从历史快照恢复为新版本（版本号 +1、不改写历史、记录备注与 `source: restore:vN`，旧版本不存在 404 `workflow_version_missing`），`PATCH` 支持版本备注；工作流侧栏新增搜索/领域/风险/标签筛选，示例对话框新增搜索/类别/领域筛选，版本历史面板显示备注/来源并支持恢复为新版本；`icolink workflows list` 支持过滤，补 `examples`/`history`/`compare`/`preview`/`restore` 子命令。
+- **D4 只读 CLI 子集对齐**：新增 `icolink runs list/show/compare`、`stats`、`knowledge search/list`（必须显式指定范围）、`diagnostics [--out]`，全部复用 HTTP 同源服务层校验与投影、输出再经脱敏、`--json` 纯 JSON、不启动 Harness、不绕过写入租约。尚未提供 CLI 的 GUI 能力如实列出：`runs events/artifacts/board/raw/output/export/report`、设置/密钥/Harness 配置写操作、项目/共享/话题/决定/返工/触发器 `get/test/cancel/update`、`update check/apply/status`、`budget preflight/usage`、`logs clear`、工作流 `update`/独立 `templates-search` 子命令。
+- **测试与已知限制**：单元/集成测试 2,487 项（2,459 通过 / 28 跳过 / 0 失败）；浏览器 E2E 87 条、Electron 真实桌面 E2E 1 条、`visual:check`、`format:check`、`lint`（0 error / 62 warning）、`deps:check`（348 modules）、`check:secrets`（395 已跟踪文件）、`npm audit`（0 漏洞）通过。D1 仅 Phase 1 只读，不含 GitHub webhook/PR 自动创建；D2 多用户账号、权限、评论、独立审批与托管服务未实现；D3 示例检索仅只读静态列表、版本历史仍保留最近 20 版；真实用户数据副本恢复、真实断电/VM、跨版本真实升级、Linux/macOS 真机沙箱与限额、多小时 soak、其它未装 Harness 的兼容性矩阵仍未验证。
 
 ## v2.4.2（2.4.2）：v2.4.1 总审计 30 项前后端表现与细节修复
 
