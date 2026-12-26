@@ -3,6 +3,29 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 2.4.2
+
+2026-12-26
+
+本补丁基于 2026-12-26 v2.4.1 发布后总审计报告（P0 0 项 / P1 5 项 / P2 25 项，共 30 项），集中修复前后端表现与细节缺口：
+
+- **P1-01 项目归属与 projectId**：界面新建运行（含续写、分叉、任务图与工作流运行）按当前工作目录匹配活跃项目并随创建请求携带 `projectId`（新增 `public/project-scope.js`）；服务端按请求/项目根校验并推断归属（`inferProjectForCwd` / `projectOwnerForCwd`），旧运行无 `projectId` 时在项目运行列表、任务列表、导出与知识检索中按 cwd 回退匹配（`runMatchesProject`）。修复后 GUI 运行的「导出项目」、项目运行列表、项目任务列表与项目知识范围不再为空；补充 GUI 新建运行携带项目并导出项目的浏览器 E2E。
+- **P1-02 单轮话题上下文面板可见**：话题上下文面板不再只在第 2 轮起显示，单轮话题也提供可折叠（默认收起）的入口，可添加固定约束、文件/知识引用与从第 1 轮分叉；同时补齐 P2-04 文件引用 `from`/`to` 行范围与知识引用 `type`/`stage`/`verification` 筛选、P2-23 表单 `label for`/`aria-label` 无障碍关联、P2-09 上下文保存串行合并最新数据（按钮 busy 防连点，`submitFork` 捕获 `loadRun` 错误）。
+- **P1-03 知识人工核验前端入口**：知识库条目支持人工核验（确认 / 存疑 / 改判）并调用 `POST /api/runs/:id/knowledge`，提交后回显最新阶段与验证状态；P2-01 补齐知识库的阶段、验证状态与起止日期筛选（与类型、关键词、分页共用）。P1-03 未实现批量处置/导出知识检索结果。
+- **P1-04 output_limit 失败分类接通**：`classifyFailure` 识别 `output_limit_raw` / `output_limit_chars`（及 `OUTPUT_LIMIT_EXCEEDED`）为 `output_limit`、`retryable:false` 并给出中文原因，前端诊断标题「输出超过上限」与 2 MB 指引真实可达；补充真实 `executeHarness` 原始字节上限与字符硬上限链路回归测试。
+- **P1-05 运行预算条本地化**：运行视图预算条改为按 `row.key` 与语言重新拼接标签、数值单位、说明与「实测 / 估算 / 未知」三态后缀（英文界面不再出现「Token 用量」「未知」「该 CLI 没有回报…」等中文），并补充英文预算条浏览器 E2E。
+- **P2-02 / P2-03 / P2-05 / P2-06 / P2-07 / P2-08 界面入口补齐**：项目默认预算表单补齐 `maxAgents` / `maxOutputChars` / `maxConcurrent` 三项并回填；历史搜索结果显示后端 `matches` 命中片段；汇总（synthesis）步骤补「查看原始输出 / 下载 stderr / 查看全文 / 下载全文」入口；事件落盘切换后回显后端 `persisted` / `spill`（含 `write_failed`）结果并清理残留 timeline 死代码；工作流界面新增「导入模板 / 导出模板 / 复制模板」按钮（P2-08）；仅配置文件可改的进阶设置项（`citationPolicy`、`qualityModelReview`、`auditRetentionDays`、`maxAutoAttempts`、`harnessConcurrency`、`resourceLimits`、`legacyEnvPassthrough`）已在 README 明确列出（P2-07，未新增设置控件）。
+- **P2-10 跨进程取消按钮状态**：取消请求返回 202 后舞台停止按钮保持「停止中…」禁用，直到 `watchCancelResult` 确认终态，不再出现可点但无反馈的状态；补控制器行为测试。
+- **P2-11 / P2-12 / P2-13 后端中文直出与内部码修复**：话题引用解析说明返回稳定 `noteCode + noteParams` 由前端按语言拼句，沙箱能力说明返回 `noteEn`（英文界面不再嵌中文）；汇总失败 `item.error` 走 `t()`、过滤丢弃原因内部码（如 `codex_unconfirmed_answer`）映射为可读文案、对比质量列 `ok/defective` 本地化、运行进度条 `aria-label/title` 本地化。
+- **P2-14 / P2-15 / P2-16 / P2-17 / P2-21 英文文案与错误码**：`public/error-i18n.js` 补齐知识、项目、事件落盘、材料、话题上下文、试运行、导出与工作流版本等新功能错误码，新增白名单测试断言全部后端 `HttpError` 错误码均有英文映射；修正 EN 表键尾多余空格、补齐 6 条译文丢失的 `{reason}` / `{problem}` / `{why}` / `{detail}` 占位符、补取消原因与重跑失败步骤按钮 label 英文，并在 i18n 测试中加入「EN 键无首尾空白、键与译文占位符集合一致」不变量。
+- **P2-18 对比负耗时/负费用**：运行对比的耗时差异对 B 更快（负值）正确显示负号而非「未知」，费用差异格式为 `-$0.0123` 而非 `$-0.0123`，质量列按语言显示；覆盖正 / 负 / 零 / 未知单测。
+- **P2-19 / P2-20 启动更新检查竞态与徽标**：`update/status` 请求推迟到启动拿到令牌之后，启动期 401 不再误触发「令牌已失效」启动遮罩；`/api/state` 的 `update` 字段在启动时直接初始化更新状态并点亮徽标；补充启动不出现令牌失效遮罩与 `/api/state` 徽标的浏览器 E2E。
+- **P2-22 / P2-25 原始输出与过滤提示**：`raw_too_large` 在原始输出查看器中给出专门的超限说明并显示错误文本（不再落到泛化不可读提示）；频道过滤提示中 `rawTruncated` 改为独立追加，不再被 `droppedAnswer`/`filteredLines` 的 `else-if` 吞掉。
+- **P2-24 关键新 UI 浏览器 E2E**：新增 3 条浏览器 E2E（总审计修复综合：单轮上下文/引用范围、知识核验与筛选、汇总原始输出、事件落盘回显、对比负值、历史搜索命中片段；GUI 新建运行携带项目并导出项目；启动竞态/更新徽标/英文预算条/环境体检），浏览器 E2E 由 84 条增至 87 条。
+- **行为验证**：单元/集成测试 2,464 项（2,436 通过 / 28 跳过 / 0 失败）；浏览器 E2E 87 条、Electron 真机 E2E 1 条、`visual:check`、`format:check`、`lint`（0 error / 63 warning 基线）、`deps:check`（340 modules）、`check:secrets`（386 已跟踪文件）、`npm audit`（0 漏洞）通过。
+- **发布与签名现状（如实说明，未变）**：Windows 安装包仍为自签名测试证书（`CN=icolink beta (self-signed)`），已装 `icolink.exe` 实测 `NotSigned`；macOS 仅 ad-hoc 签名，无 Developer ID 签名与公证。
+- **已知限制与仍待真机/人工确认项**：macOS 真机未实测（CI/打包链路已备，`ICOLINK_MAC_SIGN_IDENTITY` 未在真实证书上验证）；审计报告第 5 节的运行时/真机项仍待人工确认——跨进程双窗口取消 202 真机复测、英文界面逐屏视觉回归、长时间真实输出同时触发软上限落盘与硬上限、真实事件写盘失败（只读目录）提示、无障碍读屏与 360–560px/暗色全屏对照、桌面菜单/托盘与 15 秒自动检查更新路径；P2-07 进阶配置仍只改 `config.json`，P2-06 未新增事件时间线 UI（已清理死代码并回显落盘结果），真实用户数据副本恢复、真实断电/VM、跨版本真实升级、Linux/macOS 真机沙箱与资源限额、多小时长时 soak 仍未验证。
+
 ## 2.4.1
 
 2026-12-26
