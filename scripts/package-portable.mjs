@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 
 import { upsertSum } from './release-sums.mjs';
 import { createZip, sha256File } from './zip-dir.mjs';
+import { installNoteText } from './install-note.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -33,21 +34,7 @@ function packageJson() {
 }
 
 export function writePortableExtras(staging, version) {
-  const note = `icolink ${version} · 便携版（Windows x64）
-
-1. 把整个目录解压到一个你有写权限的位置，不要在压缩包里直接双击。
-2. 双击 icolink.exe 启动界面。
-3. 数据保存在 %USERPROFILE%\\.icolink，升级、换目录、删除本目录都不会动它。
-4. 备份与恢复：在本目录打开命令提示符，执行
-     icolink.cmd backup
-     icolink.cmd restore <备份目录> --yes
-   （icolink.cmd 用自带的 Electron 跑 CLI，不需要安装 Node。）
-5. 卸载：先退出应用，再删除本目录。数据目录要单独删：
-     %USERPROFILE%\\.icolink
-     %USERPROFILE%\\icolink-backups
-6. 体检：icolink.cmd doctor
-`;
-  writeFileSync(path.join(staging, '安装说明.txt'), note, 'utf8');
+  writeFileSync(path.join(staging, '安装说明.txt'), installNoteText(version), 'utf8');
 
   const cmd = [
     '@echo off',

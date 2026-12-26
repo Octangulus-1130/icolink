@@ -725,6 +725,18 @@ function syncSettingsControls(ctx) {
   ui.setAllowFullAccess.checked = settings.allowFullAccess === true;
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
+  if (ui.setDecisionTimeout) {
+    const timeoutMs = Number(settings.decisionGate?.timeoutMs);
+    const minutes =
+      settings.decisionGate?.timeoutMs === 0
+        ? 0
+        : (Number.isFinite(timeoutMs) ? timeoutMs : 1_800_000) / 60_000;
+    ui.setDecisionTimeout.value = String(Math.round(minutes));
+  }
+  if (ui.setDecisionTimeoutAction) {
+    ui.setDecisionTimeoutAction.value =
+      settings.decisionGate?.onTimeout === 'complete' ? 'complete' : 'cancel';
+  }
   if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
   if (ui.setStepOutputLimit) {
     ui.setStepOutputLimit.value = String(
@@ -825,6 +837,18 @@ function openSettings(ctx) {
   // 的授权，界面上呈现为一个普通勾选框，但落盘值不能靠 Truthy 推断。
   ui.setAutoResume.checked = settings.autoResume === true;
   if (ui.setDecisionGate) ui.setDecisionGate.checked = settings.decisionGate?.enabled === true;
+  if (ui.setDecisionTimeout) {
+    const timeoutMs = Number(settings.decisionGate?.timeoutMs);
+    const minutes =
+      settings.decisionGate?.timeoutMs === 0
+        ? 0
+        : (Number.isFinite(timeoutMs) ? timeoutMs : 1_800_000) / 60_000;
+    ui.setDecisionTimeout.value = String(Math.round(minutes));
+  }
+  if (ui.setDecisionTimeoutAction) {
+    ui.setDecisionTimeoutAction.value =
+      settings.decisionGate?.onTimeout === 'complete' ? 'complete' : 'cancel';
+  }
   if (ui.setAutoCheckUpdates) ui.setAutoCheckUpdates.checked = settings.autoCheckUpdates !== false;
   if (ui.setStepOutputLimit) {
     ui.setStepOutputLimit.value = String(
@@ -935,8 +959,17 @@ async function saveSettings(ctx) {
     allowFullAccess: ui.setAllowFullAccess.checked,
     // 启动时自动恢复可安全续跑的运行。默认关闭，只对常驻服务生效。
     autoResume: ui.setAutoResume.checked,
-    // P1-6：可选的工作流决定闸门，默认关闭。
-    decisionGate: { enabled: Boolean(ui.setDecisionGate?.checked) },
+    // P1-6：可选的工作流决定闸门，默认关闭；默认等待 30 分钟（0=不限）。
+    decisionGate: {
+      enabled: Boolean(ui.setDecisionGate?.checked),
+      timeoutMs: (() => {
+        const raw = String(ui.setDecisionTimeout?.value ?? '').trim();
+        if (!raw) return 30 * 60_000;
+        const minutes = Number(raw);
+        return Number.isFinite(minutes) ? Math.round(minutes * 60_000) : 30 * 60_000;
+      })(),
+      onTimeout: ui.setDecisionTimeoutAction?.value === 'complete' ? 'complete' : 'cancel',
+    },
     // P1-4：自动检查更新（仅提示、不自动安装）。
     autoCheckUpdates: Boolean(ui.setAutoCheckUpdates?.checked),
     // P2-5：单步输出展示上限（KB → 字符，服务端再夹 100k..2M）。

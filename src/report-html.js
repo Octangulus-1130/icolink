@@ -6,13 +6,11 @@
  * - 单文件、内联 CSS、零外部依赖、零脚本；HTML 内嵌 CSP meta 再兜一层；
  * - 所有动态文本先脱敏再 HTML 转义，属性同样转义；不拼接任何用户 HTML；
  * - 每段文本与条目数量都有硬上限，整份报告体积可控；
- * - 默认不包含原始输出、密钥、本机凭据与完整绝对路径之外的敏感内容。
+ * - 凭据、令牌与绝对路径（Windows/UNC/POSIX/MSYS/\\?\）默认隐藏，运行目录内产物
+ *   显示相对路径，保留相对路径与 http(s) 外链。
  */
 
-import os from 'node:os';
-import path from 'node:path';
-
-import { redactBoundedText } from './redact-value.js';
+import { maskReportPath, maskReportText } from './path-redact.js';
 import { stripKnowledgeBlocks } from './knowledge-filter.js';
 
 const DECISION_TEXT = {
@@ -31,25 +29,29 @@ const STATE_TEXT = {
   RETRYING: '重试中',
 };
 
-function clean(value, max = 500) {
-  return redactBoundedText(typeof value === 'string' ? value : String(value ?? ''), max);
-}
-
-function esc(value, max = 500) {
-  return clean(value, max)
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function clipWork(value, limit) {
-  const source = stripKnowledgeBlocks(typeof value === 'string' ? value : String(value ?? ''));
-  const safe = redactBoundedText(source, limit + 64);
-  if (source.length <= limit) return safe;
-  return `${redactBoundedText(source, limit)}…（已截断）`;
+function createReportContext(run) {
+  const rawRoots = [run?.cwd, run?.workspace]
+    .filter((item) => typeof item === 'string' && item.trim())
+    .map((item) => item.trim());
+  const roots = [...new Set(rawRoots)];
+  const text = (value, max = 500) =>
+    maskReportText(typeof value === 'string' ? value : String(value ?? ''), { max, roots });
+  const esc = (value, max = 500) =>
+    text(value, max)
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  const clipWork = (value, limit) => {
+    const source = stripKnowledgeBlocks(typeof value === 'string' ? value : String(value ?? ''));
+    const safe = maskReportText(source, { max: limit + 64, roots });
+    if (source.length <= limit) return safe;
+    return `${maskReportText(source, { max: limit, roots })}…（已截断）`;
+  };
+  const displayPath = (value, root = run?.cwd || '') => maskReportPath(value, { roots, cwd: root });
+  return { esc, clipWork, displayPath };
 }
 
 function formatBytes(value) {
@@ -66,31 +68,6 @@ function listOf(value) {
   return [];
 }
 
-/** 默认报告不直接暴露用户主目录绝对前缀；运行目录内的产物尽量显示相对路径。 */
-function displayPath(value, root = '') {
-  const raw = typeof value === 'string' ? value : '';
-  if (!raw) return '';
-  let out = raw;
-  if (root) {
-    try {
-      const rel = path.relative(root, raw);
-      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) out = rel;
-    } catch {
-      /* 保留原值，后面仍会脱敏转义 */
-    }
-  }
-  const home = os.homedir();
-  if (home) {
-    const lower = out.toLowerCase();
-    const homeLower = home.toLowerCase();
-    if (out === home) out = '~';
-    else if (lower.startsWith(homeLower + path.sep) || lower.startsWith(`${homeLower}/`)) {
-      out = `~${out.slice(home.length)}`;
-    }
-  }
-  return out;
-}
-
 function taskReviewOf(task) {
   if (!task || typeof task !== 'object') return null;
   if (task.review && typeof task.review === 'object') return task.review;
@@ -100,50 +77,50 @@ function taskReviewOf(task) {
   return null;
 }
 
-function renderSummary(run) {
+function renderSummary(run, ctx) {
   const state = STATE_TEXT[String(run.state || '')] || String(run.state || '—');
-  const outcome = run.outcome ? `（${esc(run.outcome, 20)}）` : '';
+  const outcome = run.outcome ? `（${ctx.esc(run.outcome, 20)}）` : '';
   const participants = (Array.isArray(run.harnessIds) ? run.harnessIds : [])
     .slice(0, 12)
-    .map((id) => esc(id, 40))
+    .map((id) => ctx.esc(id, 40))
     .join('、');
   const rows = [
-    ['运行编号', `<code>${esc(run.id, 60)}</code>`],
-    ['标题', esc(run.title || run.prompt || '协作记录', 200)],
-    ['模式', esc(run.mode || '—', 20)],
-    ['状态', `${esc(state, 20)}${outcome}`],
-    ['项目', esc(run.projectId || '（未指定）', 40)],
-    ['工作目录', `<code>${esc(displayPath(run.cwd), 300)}</code>`],
-    ['创建', esc(run.createdAt || '—', 40)],
-    ['结束', esc(run.endedAt || '—', 40)],
+    ['运行编号', `<code>${ctx.esc(run.id, 60)}</code>`],
+    ['标题', ctx.esc(run.title || run.prompt || '协作记录', 200)],
+    ['模式', ctx.esc(run.mode || '—', 20)],
+    ['状态', `${ctx.esc(state, 20)}${outcome}`],
+    ['项目', ctx.esc(run.projectId || '（未指定）', 40)],
+    ['工作目录', `<code>${ctx.esc(ctx.displayPath(run.cwd), 300)}</code>`],
+    ['创建', ctx.esc(run.createdAt || '—', 40)],
+    ['结束', ctx.esc(run.endedAt || '—', 40)],
     ['参与者', participants || '—'],
   ];
   if (run.workflowName || run.workflowId) {
     rows.push([
       '工作流',
-      `${esc(run.workflowName || '', 80)} ${run.workflowId ? `<code>${esc(run.workflowId, 40)}</code>` : ''}`.trim(),
+      `${ctx.esc(run.workflowName || '', 80)} ${run.workflowId ? `<code>${ctx.esc(run.workflowId, 40)}</code>` : ''}`.trim(),
     ]);
   }
   const dl = rows.map(([key, value]) => `<tr><th>${key}</th><td>${value}</td></tr>`).join('');
-  const prompt = clipWork(run.prompt || '', 4000) || '（空）';
+  const prompt = ctx.clipWork(run.prompt || '', 4000) || '（空）';
   const synthesis = run.synthesis?.output
-    ? `<div class="block"><h3>汇总结论</h3><pre>${esc(clipWork(run.synthesis.output, 6000))}</pre></div>`
+    ? `<div class="block"><h3>汇总结论</h3><pre>${ctx.esc(ctx.clipWork(run.synthesis.output, 6000))}</pre></div>`
     : '';
   return `<section id="summary">
     <h2>摘要</h2>
     <table class="facts"><tbody>${dl}</tbody></table>
-    <div class="block"><h3>指令</h3><pre>${esc(prompt)}</pre></div>
+    <div class="block"><h3>指令</h3><pre>${ctx.esc(prompt)}</pre></div>
     ${synthesis}
-    ${Array.isArray(run.failures) && run.failures.length ? renderFailures(run.failures) : ''}
+    ${Array.isArray(run.failures) && run.failures.length ? renderFailures(run.failures, ctx) : ''}
   </section>`;
 }
 
-function renderFailures(failures) {
+function renderFailures(failures, ctx) {
   const rows = failures
     .slice(0, 20)
     .map(
       (item) =>
-        `<li>${esc(item.harnessId || '?', 40)} · ${esc(item.kind || item.state || '失败', 40)} · ${esc(
+        `<li>${ctx.esc(item.harnessId || '?', 40)} · ${ctx.esc(item.kind || item.state || '失败', 40)} · ${ctx.esc(
           item.reason || item.error || item.message || '',
           300,
         )}</li>`,
@@ -152,26 +129,26 @@ function renderFailures(failures) {
   return `<div class="block"><h3>失败清单</h3><ul>${rows}</ul></div>`;
 }
 
-function renderSteps(run) {
+function renderSteps(run, ctx) {
   const steps = (Array.isArray(run.steps) ? run.steps : []).filter(
     (step) => step && !step.supersededBy && step.deliverable !== false,
   );
   if (!steps.length) return '<section id="steps"><h2>各步结论</h2><p>这次运行没有步骤记录。</p></section>';
   const blocks = steps.slice(0, 24).map((step) => {
     const state = STATE_TEXT[step.state] || step.state || '—';
-    const role = step.role ? ` · ${esc(step.role, 20)}` : '';
-    const harness = step.harnessId ? ` · ${esc(step.harnessId, 40)}` : '';
+    const role = step.role ? ` · ${ctx.esc(step.role, 20)}` : '';
+    const harness = step.harnessId ? ` · ${ctx.esc(step.harnessId, 40)}` : '';
     const output = step.output
-      ? `<pre>${esc(clipWork(step.output, 1800))}</pre>`
+      ? `<pre>${ctx.esc(ctx.clipWork(step.output, 1800))}</pre>`
       : '<p class="muted">（没有展示正文）</p>';
     const failure = step.failure
-      ? `<p class="muted">失败分类：${esc(step.failure.kind || '失败', 40)} · ${esc(step.failure.reason || '', 200)}</p>`
+      ? `<p class="muted">失败分类：${ctx.esc(step.failure.kind || '失败', 40)} · ${ctx.esc(step.failure.reason || '', 200)}</p>`
       : step.error
-        ? `<p class="muted">错误：${esc(step.error, 300)}</p>`
+        ? `<p class="muted">错误：${ctx.esc(step.error, 300)}</p>`
         : '';
     return `<article class="step">
-      <h3>${esc(step.name || step.harnessId || '步骤', 80)}${harness}${role}</h3>
-      <p class="muted">状态：${esc(state, 20)}${step.taskId ? ` · 任务 ${esc(step.taskId, 40)}` : ''}</p>
+      <h3>${ctx.esc(step.name || step.harnessId || '步骤', 80)}${harness}${role}</h3>
+      <p class="muted">状态：${ctx.esc(state, 20)}${step.taskId ? ` · 任务 ${ctx.esc(step.taskId, 40)}` : ''}</p>
       ${failure}${output}
     </article>`;
   });
@@ -179,14 +156,14 @@ function renderSteps(run) {
 }
 
 // eslint-disable-next-line complexity -- 复核区块固定遍历质量报告与任务复核多种兼容形状。
-function renderReview(run) {
+function renderReview(run, ctx) {
   const parts = [];
   const unverified = [];
   const quality = run.quality && typeof run.quality === 'object' ? run.quality : null;
   if (quality) {
     const bits = [
-      `结论：${esc(quality.verdict || '—', 20)}`,
-      quality.summary ? `摘要：${esc(quality.summary, 300)}` : '',
+      `结论：${ctx.esc(quality.verdict || '—', 20)}`,
+      quality.summary ? `摘要：${ctx.esc(quality.summary, 300)}` : '',
     ].filter(Boolean);
     parts.push(`<p>${bits.join(' · ')}</p>`);
     const checks = Array.isArray(quality.ruleChecks?.checks) ? quality.ruleChecks.checks : [];
@@ -196,7 +173,7 @@ function renderReview(run) {
           .slice(0, 40)
           .map(
             (check) =>
-              `<li>[${esc(check.level || 'info', 20)}] ${esc(check.taskId || '', 40)} ${esc(
+              `<li>[${ctx.esc(check.level || 'info', 20)}] ${ctx.esc(check.taskId || '', 40)} ${ctx.esc(
                 check.detail || check.id || '',
                 400,
               )}</li>`,
@@ -207,7 +184,7 @@ function renderReview(run) {
     if (quality.modelReview) {
       const review = quality.modelReview;
       parts.push(
-        `<p>模型评审：${esc(review.verdict || '—', 20)} · 分数 ${esc(
+        `<p>模型评审：${ctx.esc(review.verdict || '—', 20)} · 分数 ${ctx.esc(
           review.score == null ? '未知' : review.score,
           20,
         )}</p>`,
@@ -215,13 +192,13 @@ function renderReview(run) {
       const notes =
         typeof review.notes === 'string' ? [review.notes] : Array.isArray(review.notes) ? review.notes : [];
       for (const note of notes) {
-        parts.push(`<p class="muted">${esc(note, 600)}</p>`);
+        parts.push(`<p class="muted">${ctx.esc(note, 600)}</p>`);
       }
       if (review.actionable) {
-        parts.push(`<p class="muted">建议：${esc(review.actionable, 600)}</p>`);
+        parts.push(`<p class="muted">建议：${ctx.esc(review.actionable, 600)}</p>`);
       }
       for (const contradiction of Array.isArray(review.contradictions) ? review.contradictions : []) {
-        parts.push(`<p class="muted">矛盾：${esc(contradiction, 300)}</p>`);
+        parts.push(`<p class="muted">矛盾：${ctx.esc(contradiction, 300)}</p>`);
       }
     }
   }
@@ -234,8 +211,8 @@ function renderReview(run) {
       .slice(0, 20)
       .map((issue) =>
         typeof issue === 'string'
-          ? esc(issue, 300)
-          : esc(
+          ? ctx.esc(issue, 300)
+          : ctx.esc(
               [
                 issue?.severity ? `[${issue.severity}]` : '',
                 issue?.description || issue?.title || issue?.id || '',
@@ -250,8 +227,8 @@ function renderReview(run) {
       .slice(0, 20)
       .map((item) =>
         typeof item === 'string'
-          ? esc(item, 300)
-          : esc(
+          ? ctx.esc(item, 300)
+          : ctx.esc(
               [item?.status || 'UNVERIFIED', item?.name || '', item?.reason || '']
                 .filter(Boolean)
                 .join(' · '),
@@ -259,16 +236,16 @@ function renderReview(run) {
             ),
       );
     for (const item of Array.isArray(review.unverified) ? review.unverified : []) {
-      unverified.push(`${esc(task.id || '任务', 40)} · ${esc(item, 400)}`);
+      unverified.push(`${ctx.esc(task.id || '任务', 40)} · ${ctx.esc(item, 400)}`);
     }
     const reviewer = review.reviewer || review.reviewerId || '';
     reviewed.push(`<article class="step">
-      <h3>${esc(task.id || '任务', 40)} · ${esc(task.title || task.id || '', 120)}</h3>
-      <p class="muted">复核：${esc(review.status || '—', 40)}${reviewer ? ` · 复核者 ${esc(reviewer, 60)}` : ''}${
-        review.policy ? ` · 策略 ${esc(review.policy, 40)}` : ''
+      <h3>${ctx.esc(task.id || '任务', 40)} · ${ctx.esc(task.title || task.id || '', 120)}</h3>
+      <p class="muted">复核：${ctx.esc(review.status || '—', 40)}${reviewer ? ` · 复核者 ${ctx.esc(reviewer, 60)}` : ''}${
+        review.policy ? ` · 策略 ${ctx.esc(review.policy, 40)}` : ''
       }</p>
-      ${review.summary ? `<p>${esc(review.summary, 600)}</p>` : ''}
-      ${task.error ? `<p class="muted">任务错误：${esc(task.error, 400)}</p>` : ''}
+      ${review.summary ? `<p>${ctx.esc(review.summary, 600)}</p>` : ''}
+      ${task.error ? `<p class="muted">任务错误：${ctx.esc(task.error, 400)}</p>` : ''}
       ${criteria.length ? `<ul>${criteria.map((line) => `<li>${line}</li>`).join('')}</ul>` : ''}
       ${issues.length ? `<ul>${issues.map((line) => `<li>${line}</li>`).join('')}</ul>` : ''}
     </article>`);
@@ -291,19 +268,19 @@ function renderReview(run) {
   </section>`;
 }
 
-function renderArtifacts(artifacts, runCwd = '') {
+function renderArtifacts(artifacts, ctx) {
   const list = Array.isArray(artifacts) ? artifacts.slice(0, 200) : [];
   if (!list.length) return '<section id="artifacts"><h2>产物清单</h2><p>这次运行没有登记产物。</p></section>';
   const rows = list
     .map((item) => {
-      const name = esc(item.name || item.path || item.artifactId || '产物', 120);
-      const shownPath = displayPath(item.path || '', runCwd);
-      const path = shownPath ? ` · <code>${esc(shownPath, 300)}</code>` : '';
+      const name = ctx.esc(item.name || item.path || item.artifactId || '产物', 120);
+      const shownPath = ctx.displayPath(item.path || '');
+      const path = shownPath ? ` · <code>${ctx.esc(shownPath, 300)}</code>` : '';
       const meta = [
         formatBytes(item.size),
-        item.mediaType ? esc(item.mediaType, 80) : '',
-        item.taskId ? `任务 ${esc(item.taskId, 40)}` : '',
-        item.sha256 ? `sha256 ${esc(String(item.sha256).slice(0, 16), 16)}…` : '',
+        item.mediaType ? ctx.esc(item.mediaType, 80) : '',
+        item.taskId ? `任务 ${ctx.esc(item.taskId, 40)}` : '',
+        item.sha256 ? `sha256 ${ctx.esc(String(item.sha256).slice(0, 16), 16)}…` : '',
       ]
         .filter(Boolean)
         .join(' · ');
@@ -313,25 +290,24 @@ function renderArtifacts(artifacts, runCwd = '') {
   return `<section id="artifacts"><h2>产物清单</h2><ul class="artifacts">${rows}</ul></section>`;
 }
 
-function renderCitations(run) {
+function renderCitations(run, ctx) {
   const blocks = [];
-  const runCwd = typeof run.cwd === 'string' ? run.cwd : '';
   const citations = listOf(run.citations);
   if (citations.length) {
     blocks.push(
       `<h3>结论引用</h3><ul>${citations
         .slice(0, 40)
         .map((item) => {
-          if (typeof item === 'string') return `<li>${esc(item, 300)}</li>`;
+          if (typeof item === 'string') return `<li>${ctx.esc(item, 300)}</li>`;
           const label = item.raw || item.marker || `[${item.type || 'source'}:${item.id || ''}]`;
           const bits = [
-            esc(label, 200),
-            item.type ? esc(item.type, 20) : '',
-            item.path || item.source ? esc(displayPath(item.path || item.source, runCwd), 300) : '',
-            item.status ? esc(item.status, 20) : '',
-            item.reason ? esc(item.reason, 200) : '',
-            item.note ? esc(item.note, 300) : '',
-            item.excerpt ? esc(item.excerpt, 240) : '',
+            ctx.esc(label, 200),
+            item.type ? ctx.esc(item.type, 20) : '',
+            item.path || item.source ? ctx.esc(ctx.displayPath(item.path || item.source), 300) : '',
+            item.status ? ctx.esc(item.status, 20) : '',
+            item.reason ? ctx.esc(item.reason, 200) : '',
+            item.note ? ctx.esc(item.note, 300) : '',
+            item.excerpt ? ctx.esc(item.excerpt, 240) : '',
           ].filter(Boolean);
           return `<li>${bits.join(' · ')}</li>`;
         })
@@ -344,14 +320,14 @@ function renderCitations(run) {
       `<h3>来源索引</h3><ul>${sources
         .slice(0, 16)
         .map((item) => {
-          if (typeof item === 'string') return `<li>${esc(item, 300)}</li>`;
+          if (typeof item === 'string') return `<li>${ctx.esc(item, 300)}</li>`;
           const bits = [
-            `${esc(item.type || 'task', 20)}:${esc(item.id || '', 60)}`,
-            item.name ? esc(item.name, 80) : '',
-            item.harnessId ? esc(item.harnessId, 40) : '',
-            item.path ? esc(displayPath(item.path, runCwd), 300) : '',
-            item.url ? esc(item.url, 300) : '',
-            item.status ? esc(item.status, 20) : '',
+            `${ctx.esc(item.type || 'task', 20)}:${ctx.esc(item.id || '', 60)}`,
+            item.name ? ctx.esc(item.name, 80) : '',
+            item.harnessId ? ctx.esc(item.harnessId, 40) : '',
+            item.path ? ctx.esc(ctx.displayPath(item.path), 300) : '',
+            item.url ? ctx.esc(item.url, 300) : '',
+            item.status ? ctx.esc(item.status, 20) : '',
           ].filter(Boolean);
           return `<li>${bits.join(' · ')}</li>`;
         })
@@ -365,8 +341,8 @@ function renderCitations(run) {
         .slice(0, 12)
         .map(
           (item) =>
-            `<li>${esc(item.id || '', 20)} · ${esc(item.name || item.path || '', 120)}${
-              item.path ? ` · <code>${esc(displayPath(item.path, runCwd), 300)}</code>` : ''
+            `<li>${ctx.esc(item.id || '', 20)} · ${ctx.esc(item.name || item.path || '', 120)}${
+              item.path ? ` · <code>${ctx.esc(ctx.displayPath(item.path), 300)}</code>` : ''
             }</li>`,
         )
         .join('')}</ul>`,
@@ -376,7 +352,7 @@ function renderCitations(run) {
   return `<section id="citations"><h2>引用来源</h2>${blocks.join('')}</section>`;
 }
 
-function renderDecision(run) {
+function renderDecision(run, ctx) {
   const bits = [];
   if (run.decisionGate?.pending === true)
     bits.push('<p>运行正停在用户决定闸门：等待用户决定（接受 / 需修改 / 拒绝）。</p>');
@@ -384,22 +360,23 @@ function renderDecision(run) {
   if (decision && DECISION_TEXT[decision.decision]) {
     bits.push(
       `<p>用户确认：<strong>${DECISION_TEXT[decision.decision]}</strong>${
-        decision.at ? ` · ${esc(decision.at, 40)}` : ''
+        decision.at ? ` · ${ctx.esc(decision.at, 40)}` : ''
       }</p>`,
     );
-    if (decision.note) bits.push(`<p>备注：${esc(decision.note, 200)}</p>`);
+    if (decision.note) bits.push(`<p>备注：${ctx.esc(decision.note, 200)}</p>`);
   } else {
     bits.push('<p>尚未记录用户确认（接受 / 需修改 / 拒绝）。</p>');
   }
   if (run.reworkRunId) {
-    bits.push(`<p>返工运行：<code>${esc(run.reworkRunId, 40)}</code></p>`);
+    bits.push(`<p>返工运行：<code>${ctx.esc(run.reworkRunId, 40)}</code></p>`);
   }
   return `<section id="decision"><h2>用户决定</h2>${bits.join('')}</section>`;
 }
 
 export function renderRunHtmlReport({ run, artifacts = [], exportedAt = new Date().toISOString() } = {}) {
   if (!run || typeof run !== 'object') throw new Error('缺少运行记录');
-  const title = esc(run.title || run.prompt || '协作报告', 160);
+  const ctx = createReportContext(run);
+  const title = ctx.esc(run.title || run.prompt || '协作报告', 160);
   const css = `
     :root { color-scheme: light; }
     * { box-sizing: border-box; }
@@ -420,12 +397,12 @@ export function renderRunHtmlReport({ run, artifacts = [], exportedAt = new Date
     footer { margin-top: 28px; color: #57606a; font-size: 12px; }
   `;
   const body =
-    renderSummary(run) +
-    renderSteps(run) +
-    renderReview(run) +
-    renderArtifacts(artifacts, typeof run.cwd === 'string' ? run.cwd : '') +
-    renderCitations(run) +
-    renderDecision(run);
+    renderSummary(run, ctx) +
+    renderSteps(run, ctx) +
+    renderReview(run, ctx) +
+    renderArtifacts(artifacts, ctx) +
+    renderCitations(run, ctx) +
+    renderDecision(run, ctx);
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -439,10 +416,10 @@ export function renderRunHtmlReport({ run, artifacts = [], exportedAt = new Date
 <main>
 <header>
   <h1>${title}</h1>
-  <p class="muted">icolink 单文件离线报告 · 导出时间 ${esc(exportedAt, 40)}</p>
+  <p class="muted">icolink 单文件离线报告 · 导出时间 ${ctx.esc(exportedAt, 40)}</p>
 </header>
 ${body}
-<footer>本报告默认已脱敏（凭据、令牌已隐藏）；所有文本按纯文本转义展示，不包含脚本与外部资源。未运行复核或未验证项不代表已验证。</footer>
+<footer>本报告默认已脱敏（凭据、令牌与绝对路径已隐藏，相对路径与 http(s) 外链除外）；所有文本按纯文本转义展示，不包含脚本与外部资源。未运行复核或未验证项不代表已验证。</footer>
 </main>
 </body>
 </html>

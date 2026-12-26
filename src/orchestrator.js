@@ -30,7 +30,12 @@ import { persistGraph } from './orchestrator/graph-persist.js';
 import { runSynthesis } from './orchestrator/synthesis.js';
 import { awaitDependencies } from './orchestrator/dependencies.js';
 import { createBudgetGate } from './orchestrator/budget-gate.js';
-import { createDecisionGates, decisionGateApplies } from './decision-gate.js';
+import {
+  createDecisionGates,
+  decisionGateApplies,
+  DECISION_GATE_TIMEOUT_DEFAULT,
+  DECISION_GATE_TIMEOUT_MAX,
+} from './decision-gate.js';
 import { sanitizeUserDecision } from './store/sanitizers.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
@@ -2120,28 +2125,92 @@ export class Orchestrator {
    * P1-6：收尾前的可选决定闸门。返回 true 表示这次运行已在此处理（收尾或
    * 已被取消/终止），调用方不要再写终态。
    */
+  // eslint-disable-next-line complexity -- 决定闸门快照/超时取消/按原判定/用户决定分支各自独立
   async #gateBeforeFinish(runId, verdict) {
     const latest = this.store.get(runId);
     if (!latest || isTerminal(latest.state)) return true;
+    const gateSettings = this.config.settings?.decisionGate;
     if (!decisionGateApplies(latest, this.config.settings)) return false;
+    // 已进入等待的 run 以此刻快照为准：之后修改设置不影响本次等待时长/超时动作。
+    // timeoutMs 夹紧到 7 天，防止未清洗配置的超大值被 setTimeout 压成 ~1ms 立即超时。
+    const rawTimeout = Number(gateSettings?.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(rawTimeout) && rawTimeout >= 0
+        ? Math.min(DECISION_GATE_TIMEOUT_MAX, Math.trunc(rawTimeout))
+        : DECISION_GATE_TIMEOUT_DEFAULT;
+    const timeoutAction = gateSettings?.onTimeout === 'complete' ? 'complete' : 'cancel';
+    const requestedAt = nowIso();
+    const requestedMs = Date.parse(requestedAt);
+    const expiresAt =
+      timeoutMs > 0 && Number.isFinite(requestedMs) ? new Date(requestedMs + timeoutMs).toISOString() : '';
     this.store.updateRun(runId, {
       decisionGate: {
         required: true,
         pending: true,
         verdictState: verdict.state,
         verdictOutcome: verdict.outcome || '',
-        requestedAt: nowIso(),
+        requestedAt,
+        expiresAt,
+        timeoutMs,
+        timeoutAction,
+        timedOut: false,
       },
     });
     let outcome = { cancelled: true };
     try {
-      outcome = (await this.decisionGates.wait(runId)) || outcome;
+      outcome = (await this.decisionGates.wait(runId, { timeoutMs, onTimeout: timeoutAction })) || outcome;
     } catch {
       outcome = { cancelled: true };
     }
     const current = this.store.get(runId);
     if (!current || isTerminal(current.state)) {
       this.decisionGates.finish(runId, current);
+      return true;
+    }
+    if (outcome.timedOut === true) {
+      const effectiveAction = outcome.timeoutAction === 'complete' ? 'complete' : 'cancel';
+      const minutes = Math.max(1, Math.round(timeoutMs / 60_000));
+      if (effectiveAction === 'complete' && !current.cancelled) {
+        const timeoutText = `等待用户决定超时（${minutes} 分钟），未记录用户确认，按原判定收尾`;
+        const baseNote = current.note || '';
+        const note = baseNote ? `${baseNote}；${timeoutText}` : timeoutText;
+        const noteParts = [
+          ...(Array.isArray(current.noteParts) ? current.noteParts : []),
+          { code: 'decision_gate_timeout_complete', params: { minutes } },
+        ];
+        this.store.updateRun(runId, {
+          decisionGate: {
+            ...(current.decisionGate || {}),
+            pending: false,
+            timedOut: true,
+            cancelled: false,
+            resolvedAt: nowIso(),
+            decision: '',
+          },
+        });
+        const finalRun = this.store.finishRun(runId, verdict.state, note, verdict.outcome, noteParts);
+        this.decisionGates.finish(runId, finalRun);
+        return true;
+      }
+      const timeoutText = `等待用户决定超时（${minutes} 分钟），已自动取消运行`;
+      const baseNote = current.note || '已停止';
+      const note = baseNote ? `${baseNote}；${timeoutText}` : timeoutText;
+      const noteParts = [
+        ...(Array.isArray(current.noteParts) ? current.noteParts : []),
+        { code: 'decision_gate_timeout_cancel', params: { minutes } },
+      ];
+      this.store.updateRun(runId, {
+        decisionGate: {
+          ...(current.decisionGate || {}),
+          pending: false,
+          timedOut: true,
+          cancelled: true,
+          resolvedAt: nowIso(),
+          decision: '',
+        },
+      });
+      const finalRun = this.store.finishRun(runId, STATES.CANCELLED, note, null, noteParts);
+      this.decisionGates.finish(runId, finalRun);
       return true;
     }
     this.store.updateRun(runId, {

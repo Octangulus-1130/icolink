@@ -141,6 +141,19 @@ function stripMacDataVolume(value) {
   return String(value || '').replace(/^\/System\/Volumes\/Data(?=\/|$)/i, '') || '/';
 }
 
+function isDarwinBroadRootPath(candidate) {
+  const candidateKey = darwinBroadKey(candidate);
+  if (/^([a-z]:)?\/$/.test(candidateKey)) return true;
+  for (const dir of MAC_BROAD_EXACT) {
+    if (darwinBroadKey(path.resolve(dir)) === candidateKey) return true;
+  }
+  for (const dir of MAC_BROAD_DIRS) {
+    const base = darwinBroadKey(path.resolve(dir));
+    if (candidateKey === base || candidateKey.startsWith(`${base}/`)) return true;
+  }
+  return false;
+}
+
 export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR, platform = process.platform) {
   if (typeof value !== 'string' || !value.trim()) return true;
   const absolute = path.resolve(value.trim());
@@ -160,17 +173,7 @@ export function isTooBroadRoot(value, dataDir = HOME_DATA_DIR, platform = proces
   // SystemRoot / ProgramData，macOS 之前只拦了 `/` 与主目录，`/Applications`、
   // `/usr`、`/System` 都能被当成工作区根。不拦 `/private/var/folders`（系统给
   // 用户/测试的临时目录就在那里）；比较用归一化键（大小写不敏感 + 数据卷前缀）。
-  if (platform === 'darwin') {
-    const candidateKey = darwinBroadKey(candidate);
-    if (/^([a-z]:)?\/$/.test(candidateKey)) return true;
-    for (const dir of MAC_BROAD_EXACT) {
-      if (darwinBroadKey(path.resolve(dir)) === candidateKey) return true;
-    }
-    for (const dir of MAC_BROAD_DIRS) {
-      const base = darwinBroadKey(path.resolve(dir));
-      if (candidateKey === base || candidateKey.startsWith(`${base}/`)) return true;
-    }
-  }
+  if (platform === 'darwin' && isDarwinBroadRootPath(candidate)) return true;
 
   let home = null;
   try {

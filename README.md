@@ -1632,6 +1632,14 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **C-01 元数据摘要**：模板列表与示例卡片补领域/风险/能力/描述/交付物摘要。
 - 说明：`icolink workflows history/compare` CLI 与 A-03b 人工确认仍留待后续。
 
+### 2.4.0 之后未发布本地批次（2026-12-25/26，待主人复核后发版）
+
+- **C5-4 Token 标签误脱敏修复**：`redact` / `StreamRedactor` / 有界截断边界不再把「Token 用量 / token usage / token reported」等正常标签当成 HTTP `Token` 凭据误抹，同时真实凭据（`Authorization: Token ...`、`Bearer`、`--token`、`?token=`、裸长 token/缩写前缀）仍全部隐藏；指标键名白名单抽为共享 `src/metric-keys.js`，预算对象经 `redactValue` / `publicRun` 后标签与 note 保持原文。
+- **C5-3 compat 脚本脱敏**：`scripts/compat-harnesses.mjs` 的 `summarizeRun.error`、`runOne.stderr`、结果输出、discover/main 兜底错误统一先 `redactBoundedText` 再截断 300；`--json` stdout 仍为纯 JSON、进度走 stderr。
+- **C7 HTML 报告路径脱敏加强**：新增共享 `src/path-redact.js`，报告所有自由文本与路径字段统一折叠 home/运行目录并隐藏 Windows/UNC/POSIX/MSYS/`\\?\` 绝对路径，保留相对路径、引用标记与 http(s) URL，普通正文斜杠（`结论/建议`、`foo / bar`）不误伤；页脚如实说明凭据/令牌/绝对路径已隐藏。
+- **C4 决定闸门自动超时**：`settings.decisionGate` 新增 `timeoutMs`（默认 30 分钟、0 不限、夹紧 1 分钟–7 天）与 `onTimeout`（默认 `cancel`，可选 `complete`）；等待器 timer `unref`、用户决定/取消/超时先到先得，超时按策略取消或按原 verdict 收尾且不伪造 `userDecision`；设置页增加超时分钟与超时动作，中英文文案齐全；旧配置只有 `enabled` 时自动获得默认 30 分钟取消策略，已在等待的 run 以进入时快照为准。
+- **E 文档与安装说明**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧脚本生成的更新，用户自建不覆盖）；`package-portable` 复用同一版本化说明；docs/macos 基线措辞与示例版本更新为 2.4.0。
+
 ## v2.4（2.4.0）：成本可控闭环与真实 CLI 兼容性复核
 
 `2.4.0` 在 `2.3.0` 基础上补齐 P1-3 阶段 A1，并用真实已装 CLI 做 A2 兼容性复核：
@@ -1857,7 +1865,8 @@ npm run shortcut    # 只生成图标并写桌面上的 icolink.lnk
 - 设置 → 工作目录与权限展示当前沙箱模式、沙箱网络、资源上限、运行预算、历史保留等边界状态；「启用推荐安全基线」（POST /api/settings/safety-baseline）只在用户点击时生效，保存原设置并可「恢复启用前设置」，不删除现有数据。沙箱采用「优先」、网络保持允许（云端 Harness 需要联网）；资源上限仅在平台具备 systemd-run 能力时启用，否则保持原值并说明原因。
 - 安装包开始菜单增加「icolink 命令行」快捷方式（cmd.exe /K icolink.cmd），随开始菜单组在卸载时一并清理，不直接改写用户 PATH。
 - 错误诊断补齐 not_ready / empty_output / output_filtered / output_limit 等状态的中英文专门指引。
-- 决定闸门默认关闭；开启后等待期间可随时在运行里停止，进程重启后孤儿收尾会清掉 pending（没有自动超时；单机单人场景以手动停止/决定为准）。
+- 决定闸门默认关闭；开启后默认等待 30 分钟（`settings.decisionGate.timeoutMs`，0 = 不限，夹紧 1 分钟–7 天），超时动作默认 `cancel`（取消运行），可改为 `complete`（按原判定收尾）。超时后 `decisionGate.pending=false / timedOut=true`，绝不伪造 `userDecision`；超时取消进入 `CANCELLED`，按原判定收尾会在 note/noteParts 写明「等待用户决定超时（X 分钟），未记录用户确认，按原判定收尾」（中英文）。等待期间可随时在运行里停止，进程重启后孤儿收尾仍会清掉 pending；修改设置不影响已经进入等待的 run（以进入闸门时快照的 `timeoutMs/expiresAt/timeoutAction` 为准）。超时后的运行仍是终态正式运行，之后手动提交的普通确认只作为历史确认记录，不会自动计入接受率，也不是闸门自动超时产生的确认。
+- 历史确认与统计：决定闸门超时不增加 accepted / modified / rejected 计数；历史运行仍可按现有终态正式运行规则记录普通用户确认。
 
 ## 上下文、可观测性与发布（批次 4）
 

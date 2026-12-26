@@ -16,7 +16,33 @@
 
 import { TERMINAL_STATES } from './status.js';
 
-export const DECISION_GATE_DEFAULT = Object.freeze({ enabled: false });
+export const DECISION_GATE_TIMEOUT_DEFAULT = 30 * 60 * 1000;
+export const DECISION_GATE_TIMEOUT_MIN = 60 * 1000;
+export const DECISION_GATE_TIMEOUT_MAX = 7 * 24 * 60 * 60 * 1000;
+export const DECISION_GATE_DEFAULT = Object.freeze({
+  enabled: false,
+  timeoutMs: DECISION_GATE_TIMEOUT_DEFAULT,
+  onTimeout: 'cancel',
+});
+
+/** 设置页/配置文件的严格清洗：0=不限；1 分钟–7 天夹紧；非法回落默认。 */
+export function sanitizeDecisionGateSettings(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const enabled = source.enabled === true;
+  const onTimeout = source.onTimeout === 'complete' ? 'complete' : 'cancel';
+  return { enabled, timeoutMs: sanitizeConfiguredTimeout(source.timeoutMs), onTimeout };
+}
+
+function sanitizeConfiguredTimeout(value) {
+  let n = NaN;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) n = Number(value.trim());
+  if (!Number.isFinite(n)) return DECISION_GATE_TIMEOUT_DEFAULT;
+  n = Math.trunc(n);
+  if (n === 0) return 0;
+  if (n < 0) return DECISION_GATE_TIMEOUT_DEFAULT;
+  return Math.min(DECISION_GATE_TIMEOUT_MAX, Math.max(DECISION_GATE_TIMEOUT_MIN, n));
+}
 
 /** 服务端记录用户确认前的统一校验（UI 与路由共用同一规则）。 */
 export function canRecordDecision(run) {
@@ -67,6 +93,10 @@ export function sanitizeDecisionGate(raw) {
           .slice(0, max)
       : '';
   const decision = ['accepted', 'modified', 'rejected'].includes(raw.decision) ? raw.decision : '';
+  const timeoutRaw = Number.isFinite(Number(raw.timeoutMs)) ? Math.trunc(Number(raw.timeoutMs)) : 0;
+  const timeoutMs = timeoutRaw > 0 ? Math.min(DECISION_GATE_TIMEOUT_MAX, timeoutRaw) : 0;
+  const expiresRaw = text(raw.expiresAt, 40);
+  const expiresAt = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(expiresRaw) ? expiresRaw : '';
   return {
     required: raw.required === true,
     pending: raw.pending === true,
@@ -77,16 +107,34 @@ export function sanitizeDecisionGate(raw) {
       ? raw.verdictOutcome
       : '',
     requestedAt: text(raw.requestedAt, 40),
+    expiresAt,
+    timeoutMs,
+    timeoutAction: ['cancel', 'complete'].includes(raw.timeoutAction) ? raw.timeoutAction : '',
+    timedOut: raw.timedOut === true,
     resolvedAt: text(raw.resolvedAt, 40),
     decision,
     cancelled: raw.cancelled === true,
   };
 }
 
-export function createDecisionGates() {
+export function createDecisionGates(deps = {}) {
   const waiters = new Map();
+  const schedule = typeof deps.schedule === 'function' ? deps.schedule : (fn, ms) => setTimeout(fn, ms);
+  const cancelSchedule =
+    typeof deps.cancelSchedule === 'function' ? deps.cancelSchedule : (timer) => clearTimeout(timer);
 
-  function wait(runId) {
+  function clearWaiterTimer(waiter) {
+    if (!waiter || waiter.timer == null) return;
+    const timer = waiter.timer;
+    waiter.timer = null;
+    try {
+      cancelSchedule(timer);
+    } catch {
+      /* 清理失败不阻断叫醒/收尾 */
+    }
+  }
+
+  function wait(runId, options = {}) {
     const existing = waiters.get(runId);
     if (existing) return existing.promise;
     let resolveIn;
@@ -97,7 +145,33 @@ export function createDecisionGates() {
     const done = new Promise((resolve) => {
       resolveDone = resolve;
     });
-    waiters.set(runId, { promise, resolve: resolveIn, done, resolveDone, resolved: false });
+    const waiter = { promise, resolve: resolveIn, done, resolveDone, resolved: false, timer: null };
+    waiters.set(runId, waiter);
+    // 防御性清洗：非法/负数回落默认 30 分钟（不能静默变成不限时），正数夹紧 7 天，0=不限。
+    const rawTimeout = Number(options.timeoutMs);
+    const timeoutMs =
+      !Number.isFinite(rawTimeout) || rawTimeout < 0
+        ? DECISION_GATE_TIMEOUT_DEFAULT
+        : rawTimeout === 0
+          ? 0
+          : Math.min(DECISION_GATE_TIMEOUT_MAX, Math.trunc(rawTimeout));
+    const action = options.onTimeout === 'complete' ? 'complete' : 'cancel';
+    if (timeoutMs > 0) {
+      const timer = schedule(() => {
+        if (waiter.resolved || waiters.get(runId) !== waiter) return;
+        clearWaiterTimer(waiter);
+        waiter.resolved = true;
+        waiter.resolve({
+          decision: '',
+          note: '',
+          cancelled: action === 'cancel',
+          timedOut: true,
+          timeoutAction: action,
+        });
+      }, timeoutMs);
+      if (typeof timer?.unref === 'function') timer.unref();
+      waiter.timer = timer;
+    }
     return promise;
   }
 
@@ -105,6 +179,7 @@ export function createDecisionGates() {
     const waiter = waiters.get(runId);
     if (!waiter || waiter.resolved) return null;
     waiter.resolved = true;
+    clearWaiterTimer(waiter);
     const safe = payload && typeof payload === 'object' ? payload : {};
     waiter.resolve({
       decision: ['accepted', 'modified', 'rejected'].includes(safe.decision) ? safe.decision : '',
@@ -117,6 +192,7 @@ export function createDecisionGates() {
   function finish(runId, finalRun = null) {
     const waiter = waiters.get(runId);
     if (!waiter) return false;
+    clearWaiterTimer(waiter);
     if (!waiter.resolved) {
       waiter.resolved = true;
       waiter.resolve({ cancelled: true });

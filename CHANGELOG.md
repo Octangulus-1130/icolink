@@ -3,6 +3,18 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布
+
+2026-12-25/26 本地批次（macOS 专项 + 阶段 C 批次 6；尚未推送/打 tag/发 Release）：
+
+- **macOS 专项**：菜单/快捷键按平台显示并补系统 role、登录脚本改 `.command` 避免 AppleScript 注入、Finder 启动 PATH 补全、系统应用目录拦截与 `/private/var` 临时目录放行；更新校验/沙箱启动/OCR/安全/服务器静态资源与服务端 macOS 边界加固；CI macOS 门禁改 arm64 主跑 + Intel experimental；`verify-release` 支持 `--mac` 校验 mac zip/dmg 与 SHA256SUMS；文档与 macOS 审计测试同步。
+- **C5-4 Token 标签误脱敏**：不再把「Token 用量 / token usage / token reported」等正常标签当成 HTTP Token 凭据隐藏；真实 `Authorization: Token ...` / `Bearer` / `--token` / `?token=` / 长 token 仍全部脱敏；预算对象标签与 note 保持原文；指标键名白名单共享到 `src/metric-keys.js`。
+- **C5-3 compat 脚本脱敏**：compat 报告的 error / stderr / 兜底错误统一先脱敏再截断 300，`--json` stdout 仍为纯 JSON、进度走 stderr。
+- **C7 HTML 报告路径脱敏加强**：报告自由文本与路径字段统一折叠 home/运行目录并隐藏 Windows/UNC/POSIX/MSYS/`\\?\` 绝对路径，保留相对产物路径、`[M1:1-2]` 与 http(s) URL；普通正文斜杠不误伤。
+- **C4 决定闸门自动超时**：新增 `decisionGate.timeoutMs`（默认 30 分钟 = 1,800,000ms，0 = 不限，夹紧 1 分钟–7 天）与 `onTimeout`（默认 `cancel`，可选 `complete`）；超时取消进入 `CANCELLED`、按原判定收尾保留原 verdict，均写 `timedOut=true` 且不伪造 `userDecision`；等待器 timer unref、竞态先到先得、取消/用户决定/孤儿收尾语义保持；已等待 run 以进入闸门时的快照为准。超时不增加 accepted / modified / rejected 统计。设置页新增超时分钟输入与超时动作下拉（中英文），旧配置仅 `enabled` 时开启即获得默认 30 分钟取消策略。
+- **E 文档/卫生**：`package-app` 重建已装目录时按 `package.json` 版本同步 `安装说明.txt`（旧版脚本生成说明自动更新，用户自建不覆盖），`package-portable` 复用同一模板；docs/macos 基线措辞与示例版本改为 2.4.0；交接提示词补充 2026-12-25/26 现状更新（保留 2026-12-21 历史快照）。
+- **已知限制**：HTML 报告只隐藏绝对路径并折叠主目录/运行目录，未知根改为占位符；超时后的运行仍可手动提交普通历史确认（不自动计入接受率）；签名/公证现状与真实数据恢复演练等未变。
+
 ## 2.4.0
 
 2026-12-25

@@ -77,7 +77,7 @@ export function redactAuditText(value, maxLen = MAX_FIELD_CHARS) {
  * 只在**值本身**是路径时做（maskPath）；句子中间的路径靠 prefixPattern
  * 的分隔符通配处理，不改写整句，否则会把正文里的反斜杠一起换掉。
  */
-function normalizePathText(value) {
+export function normalizePathText(value) {
   let text = String(value ?? '');
   text = text.replace(/^\\\\\?\\UNC\\/i, '\\\\');
   text = text.replace(/^\\\\\?\\/i, '');

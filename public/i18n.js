@@ -2765,6 +2765,17 @@ const EN = {
     'Formal workflow runs wait for accept / needs changes / reject before finalization',
   '默认关闭；开启后工作流运行停在等待决定，接受/拒绝后才写入最终状态，需修改可发起可追踪的返工运行。':
     'Off by default; when on, workflow runs stop to wait for a decision, finalize only after accept/reject, and needs-changes can start a traceable rework run.',
+  '决定等待超时（分钟）': 'Decision wait timeout (minutes)',
+  超时后动作: 'Action on timeout',
+  超时后取消运行: 'Cancel run on timeout',
+  超时后按原判定收尾: 'Finalize with original verdict on timeout',
+  '默认 30 分钟；0 表示不限等待；范围 1 分钟–7 天（10080 分钟）。超时后不会伪造用户确认。':
+    'Default 30 minutes; 0 means no limit; range 1 minute to 7 days (10080 minutes). A timeout never fabricates a user confirmation.',
+  '决定闸门已超时（未记录用户确认）': 'Decision gate timed out (no user confirmation recorded)',
+  '等待用户决定超时（{minutes} 分钟），已自动取消运行':
+    'Decision gate timed out ({minutes} min); run cancelled automatically',
+  '等待用户决定超时（{minutes} 分钟），未记录用户确认，按原判定收尾':
+    'Decision gate timed out ({minutes} min); no user confirmation recorded, finalized with the original verdict',
   安全与资源边界: 'Safety and resource boundaries',
   基线: 'Baseline',
   沙箱隔离: 'Sandbox isolation',

@@ -9,6 +9,7 @@ import { lstatSync } from 'node:fs';
 import path from 'node:path';
 
 import { isSensitiveCredentialName, redactCredentialAssignments } from './util.js';
+import { isMetricKeyField } from './metric-keys.js';
 import { redactBoundedText, truncateRedactedText } from './redact-value.js';
 
 export const PROVENANCE_LIMITS = Object.freeze({
@@ -189,7 +190,10 @@ function pathSpaceContinuation(input, index) {
   while (next < input.length && (input[next] === ' ' || input[next] === '\t')) next += 1;
   if (next >= input.length || PATH_STOP_CHARS.has(input[next])) return -1;
   const tokenEnd = pathTokenEndAt(input, next);
-  return isPathContinuationToken(input.slice(next, tokenEnd)) ? next : -1;
+  const token = input.slice(next, tokenEnd);
+  // 空格后面是另一个绝对路径（盘符/UNC/前导斜杠）时，不是上一个路径里的空格文件名。
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(token)) return -1;
+  return isPathContinuationToken(token) ? next : -1;
 }
 
 function pathStructuralStep(input, start, index, state) {
@@ -270,7 +274,14 @@ function unquotedPathStart(input, index) {
     return -1;
   }
   if (ch === '/' && input[index + 1] !== '/') {
-    return precededOutsidePath(input, index, /[A-Za-z0-9_:./\\<>-]/) ? index : -1;
+    // 普通正文里的斜杠（`结论/建议`、`foo / bar`、`250 / 100`）不是绝对路径：
+    // 前面不能紧跟字母/数字/中文等路径字符，后面不能是空白或结束符。
+    const prev = index > 0 ? input[index - 1] : '';
+    if (/[\u3400-\u9fff]/.test(prev)) return -1;
+    if (!precededOutsidePath(input, index, /[A-Za-z0-9_:./\\<>-]/)) return -1;
+    const next = input[index + 1];
+    if (!next || /[\s"'`<>|，。；）)\]]/.test(next)) return -1;
+    return index;
   }
   if ((ch === '/' || ch === '\\') && input[index + 1] === ch) {
     return precededOutsidePath(input, index, /[A-Za-z0-9_.:/-]/) ? index : -1;
@@ -278,8 +289,16 @@ function unquotedPathStart(input, index) {
   return -1;
 }
 
-function redactAbsolutePaths(value) {
-  const quotedSafe = value.replace(QUOTED_PATH_RE, (_match, doubleQuoted) =>
+function normalizeAbsolutePathForms(value) {
+  return value
+    .replace(/\\\\\?\\UNC\\/gi, '\\\\')
+    .replace(/\\\\\?\\/g, '')
+    .replace(/(^|[\s("'=:，。；])\/([A-Za-z])\//g, (_match, prefix, drive) => `${prefix}${drive}:/`);
+}
+
+export function redactAbsolutePaths(value) {
+  const normalized = normalizeAbsolutePathForms(value);
+  const quotedSafe = normalized.replace(QUOTED_PATH_RE, (_match, doubleQuoted) =>
     doubleQuoted !== undefined ? `"${PATH_PLACEHOLDER}"` : `'${PATH_PLACEHOLDER}'`,
   );
   let out = '';
@@ -334,9 +353,10 @@ export function sanitizeReportValue(value, maxString = 500, depth = 0) {
       if (count >= 20) break;
       if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       const cleanKey = str(key, 60) || `field${count + 1}`;
-      const cleanValue = isSensitiveCredentialName(key)
-        ? CREDENTIAL_PLACEHOLDER
-        : sanitizeReportValue(item, maxString, depth + 1);
+      const cleanValue =
+        isSensitiveCredentialName(key) && !isMetricKeyField(key, item)
+          ? CREDENTIAL_PLACEHOLDER
+          : sanitizeReportValue(item, maxString, depth + 1);
       Object.defineProperty(out, cleanKey, {
         value: cleanValue,
         enumerable: true,

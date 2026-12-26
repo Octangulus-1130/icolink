@@ -37,6 +37,9 @@ export function decisionSummaryText(run) {
     if (run?.decisionGate?.pending === true) {
       return t('等待用户决定（接受 / 需修改 / 拒绝）');
     }
+    if (run?.decisionGate?.timedOut === true) {
+      return t('决定闸门已超时（未记录用户确认）');
+    }
     return t('尚未记录用户确认（接受 / 需修改 / 拒绝）');
   }
   const bits = [t('用户确认：{decision}', { decision: decisionText(decision.decision) })];

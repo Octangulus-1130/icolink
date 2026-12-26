@@ -525,6 +525,8 @@ export const ui = {
   wsNote: document.getElementById('ws-note'),
   wsSave: document.getElementById('ws-save'),
   setDecisionGate: document.getElementById('set-decision-gate'),
+  setDecisionTimeout: document.getElementById('set-decision-timeout'),
+  setDecisionTimeoutAction: document.getElementById('set-decision-timeout-action'),
   boundaryStatus: document.getElementById('boundary-status'),
   baselineApply: document.getElementById('baseline-apply'),
   baselineRestore: document.getElementById('baseline-restore'),

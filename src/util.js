@@ -377,6 +377,25 @@ function isInsideCredentialPlaceholder(input, index) {
   return /^\[已隐藏:[^\]]*\]$/.test(input.slice(open, close + 1));
 }
 
+/**
+ * 判断裸 `Token <值>` 后面的是普通标签/文案而不是凭据。
+ *
+ * HTTP `Token <credential>` 与「Token 用量 / Token usage / token reported」在纯文本上
+ * 只差一个词。这里只放行两类明确非凭据形状：含中文的标签词，或 1–24 位纯字母的
+ * 普通英文单词（全小写或首字母大写，如 usage / reported / Usage）。引号/方括号
+ * （含中文引号/括号）包住的值、数字、符号、全大写长串仍按凭据隐藏（fail-closed）。
+ */
+export function isTokenSchemeLabelValue(value) {
+  const core = String(value ?? '')
+    .trim()
+    .replace(/[.,;:!?]+$/, '');
+  if (!core) return false;
+  // 引号/方括号是既有规则里的“凭据形状”，中文引号/括号也不能例外；先判形状再判标签词。
+  if (/["'`[\](){}<>“”‘’「」『』【】（）〈〉《》]/.test(core)) return false;
+  if (/[\u3400-\u9fff]/.test(core)) return true;
+  return /^(?:[a-z]{1,24}|[A-Z][a-z]{0,23})$/.test(core);
+}
+
 /** 裸 `Scheme value`（方括号/引号/普通 token，含 Unicode/零宽分隔符）只隐藏值。 */
 function redactBareSchemeBrackets(value) {
   const input = String(value ?? '');
@@ -412,6 +431,16 @@ function redactBareSchemeBrackets(value) {
       continue;
     }
     const original = input.slice(span.start, span.end);
+    // 标签豁免只对“裸值”生效：引号/方括号包住的 span（valueKind=quote/paired，且
+    // start 已跳过前引号）必须照旧按凭据隐藏，中文也不能例外。
+    const labelExempt =
+      /^Token$/i.test(match[1]) &&
+      (span.valueKind === undefined || span.valueKind === 'unquoted') &&
+      isTokenSchemeLabelValue(original);
+    if (labelExempt) {
+      schemeRe.lastIndex = Math.max(span.end, valueStart);
+      continue;
+    }
     const normalBearer =
       /^Bearer$/i.test(match[1]) && /^[ \t]+$/.test(match[2]) && /^[A-Za-z0-9._~+/-]{16,}=*$/.test(original);
     if (!isExactCredentialPlaceholder(original) && !normalBearer) {
@@ -537,6 +566,7 @@ export function redact(text) {
   }
 }
 
+// eslint-disable-next-line complexity -- 凭据边界保留多类 scheme/密钥形态判断
 function findSensitiveCutStart(line, cut) {
   let protectedStart = findCredentialProtectedStart(line, cut);
   const protect = (start) => {
@@ -561,7 +591,7 @@ function findSensitiveCutStart(line, cut) {
     }
   }
   const schemeRe = new RegExp(
-    `\\b(?:Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)(?:${INLINE_WS_SOURCE})+`,
+    `\\b(Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)(?:${INLINE_WS_SOURCE})+`,
     'gi',
   );
   let match;
@@ -577,6 +607,9 @@ function findSensitiveCutStart(line, cut) {
         while (valueIndex < line.length && /[A-Za-z0-9._~+/=-]/.test(line[valueIndex])) valueIndex += 1;
         valueEnd = valueIndex;
       }
+    }
+    if (/^Token$/i.test(match[1]) && isTokenSchemeLabelValue(line.slice(schemeRe.lastIndex, valueEnd))) {
+      continue;
     }
     if (cut > schemeStart && (cut <= valueEnd || valueEnd >= line.length)) protect(schemeStart);
   }

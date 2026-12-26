@@ -24,6 +24,7 @@ import {
   decideBridge,
   endpointProtocolOf,
 } from './config/bridge.js';
+import { DECISION_GATE_DEFAULT, sanitizeDecisionGateSettings } from './decision-gate.js';
 
 export { bridgePlan, bridgeSuggestedFor, decideBridge, endpointProtocolOf };
 import {
@@ -111,8 +112,9 @@ function defaultSettings() {
     // 会让长任务在没人要求的情况下被砍断，而「跑完了但被截断」比「跑得久」更难查。
     // 上限要么用户在这里设，要么这次请求带；`policy` 决定超限后怎么处置。
     budget: { policy: 'stop', limits: {} },
-    // P1-6 批次 3：可选的工作流用户决定闸门。默认关闭以保持既有行为兼容。
-    decisionGate: { enabled: false },
+    // P1-6 批次 3：可选的工作流用户决定闸门。默认关闭以保持既有行为兼容；
+    // 开启后默认等待 30 分钟，超时取消运行（0 = 不限，可改为按原判定收尾）。
+    decisionGate: { ...DECISION_GATE_DEFAULT },
     // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
     safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
@@ -290,7 +292,7 @@ function sanitizeSettings(raw) {
       // 一开头就被判超限，用户只会看到「预算用尽」却查不到是谁设的。
       limits: normalizeLimits(source.budget?.limits || {}),
     },
-    decisionGate: { enabled: source.decisionGate?.enabled === true },
+    decisionGate: sanitizeDecisionGateSettings(source.decisionGate),
     safetyBaseline: sanitizeSafetyBaseline(source.safetyBaseline),
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。

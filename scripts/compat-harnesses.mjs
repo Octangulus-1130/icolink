@@ -18,6 +18,21 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactBoundedText } from '../src/redact-value.js';
+
+/** compat 报告的 error/stderr 统一先脱敏再把长度截到 300（C5-3）。 */
+export function sanitizeCompatText(value, max = 300) {
+  return redactBoundedText(String(value ?? ''), max);
+}
+
+function sanitizeCompatResult(item) {
+  if (!item || typeof item !== 'object') return item;
+  return {
+    ...item,
+    error: sanitizeCompatText(item.error),
+    stderr: sanitizeCompatText(item.stderr),
+  };
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -70,7 +85,7 @@ export function summarizeRun(run) {
     state: String(run.state || 'UNKNOWN'),
     durationMs,
     failure: String(failed?.failure?.kind || failed?.failure || ''),
-    error: String(failed?.error || run.error || '').slice(0, 300),
+    error: sanitizeCompatText(failed?.error || run.error || ''),
     outputChars: steps.reduce((sum, step) => sum + String(step.output || '').length, 0),
   };
 }
@@ -130,7 +145,8 @@ function discover() {
     encoding: 'utf8',
     timeout: 120000,
   });
-  if (result.status !== 0) throw new Error(result.stderr || 'icolink list 失败');
+  if (result.status !== 0)
+    throw new Error(sanitizeCompatText(String(result.stderr || '').trim() || 'icolink list 失败'));
   return JSON.parse(result.stdout);
 }
 
@@ -184,9 +200,7 @@ function runOne(harness, { prompt, timeoutSec, keep = false, log = () => {} }) {
       timedOut: child.error?.code === 'ETIMEDOUT',
       wallMs: Date.now() - started,
       ...summary,
-      stderr: String(child.stderr || '')
-        .trim()
-        .slice(0, 300),
+      stderr: sanitizeCompatText(String(child.stderr || '').trim()),
     };
   } finally {
     if (keep) log(`  临时目录保留（含用户配置副本与凭据）：${root}`);
@@ -215,7 +229,9 @@ function printResults(results, log) {
     const mark = item.state === 'COMPLETED' ? '✓' : '✗';
     const seconds = item.wallMs ? `${(item.wallMs / 1000).toFixed(1)}s` : '--';
     const detail = item.failure ? ` · ${item.failure}` : '';
-    const error = item.error ? ` · ${item.error.replace(/\s+/g, ' ').slice(0, 120)}` : '';
+    const error = item.error
+      ? ` · ${sanitizeCompatText(String(item.error).replace(/\s+/g, ' ')).slice(0, 300)}`
+      : '';
     log(`${mark} ${item.id} ${item.version} · ${item.state} · ${seconds}${detail}${error}`);
   }
   const failed = results.filter((item) => item.state !== 'COMPLETED').length;
@@ -259,9 +275,9 @@ export function runCompatCli(argv, deps = {}) {
   try {
     list = discoverFn();
   } catch (error) {
-    if (json)
-      jsonEmit(stdout, { ok: false, error: 'discover_failed', message: String(error?.message || error) });
-    else stderr(`兼容性测试失败：${error?.message || error}`);
+    const message = sanitizeCompatText(error?.message || error);
+    if (json) jsonEmit(stdout, { ok: false, error: 'discover_failed', message });
+    else stderr(`兼容性测试失败：${message}`);
     return 1;
   }
   const harnesses = pickHarnesses(list, flags.only);
@@ -293,12 +309,14 @@ export function runCompatCli(argv, deps = {}) {
   for (const harness of harnesses) {
     progress(`测试 ${harness.id} …`);
     results.push(
-      runOneFn(harness, {
-        prompt,
-        timeoutSec: flags.timeout,
-        keep: flags.keep === true,
-        log: progress,
-      }),
+      sanitizeCompatResult(
+        runOneFn(harness, {
+          prompt,
+          timeoutSec: flags.timeout,
+          keep: flags.keep === true,
+          log: progress,
+        }),
+      ),
     );
   }
 
@@ -315,12 +333,11 @@ function main() {
   try {
     process.exitCode = runCompatCli(process.argv.slice(2));
   } catch (error) {
+    const message = sanitizeCompatText(error?.message || error);
     if (json) {
-      console.log(
-        JSON.stringify({ ok: false, error: 'compat_failed', message: String(error?.message || error) }),
-      );
+      console.log(JSON.stringify({ ok: false, error: 'compat_failed', message }));
     } else {
-      console.error(`兼容性测试失败：${error?.message || error}`);
+      console.error(`兼容性测试失败：${message}`);
     }
     process.exitCode = 1;
   }

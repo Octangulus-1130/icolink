@@ -117,6 +117,8 @@ export const RUN_NOTE_TEMPLATE = Object.freeze({
   resume_plan_missing: '{missing} 个历史成果文件已不存在{action}',
   run_recovered: '恢复：{reason}',
   run_branched: '分支自 {parentId}{changes}{workspace}{carry}',
+  decision_gate_timeout_cancel: '等待用户决定超时（{minutes} 分钟），已自动取消运行',
+  decision_gate_timeout_complete: '等待用户决定超时（{minutes} 分钟），未记录用户确认，按原判定收尾',
 });
 
 /** 恢复计划原因（recovery.reasonCode）→ 模板键。 */
@@ -274,6 +276,8 @@ const RUN_NOTE_PARAMS = {
   resume_reused: (p) => resumeReusedText(p),
   run_recovered: (p) => ({ reason: recoveryReasonText(p) }),
   run_branched: (p) => branchNoteText(p),
+  decision_gate_timeout_cancel: (p) => ({ minutes: p.minutes ?? 0 }),
+  decision_gate_timeout_complete: (p) => ({ minutes: p.minutes ?? 0 }),
   resume_plan_missing: (p) => ({
     missing: p.missing ?? 0,
     action: Number(p.demoted) > 0 ? t('，{n} 个任务将重新执行', { n: p.demoted }) : t('，已从材料清单移除'),

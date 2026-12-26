@@ -29,6 +29,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APP_FILES, FINGERPRINT_FILE, computeAppFingerprint } from './app-fingerprint.mjs';
 import { EXE_NAME, resolveInstallDir } from './install-layout.mjs';
+import { syncInstallNote } from './install-note.mjs';
 import { installDirectory } from '../src/transaction.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -312,6 +313,21 @@ function main() {
   copyRuntime(out);
   const { app, fingerprint } = installApp(out);
   const { exe, reused } = installExe(out);
+
+  // 已装目录的安装说明按当前 package.json 版本同步；旧版脚本生成的会更新，
+  // 用户自建说明不动（同步失败不阻断成品重建）。
+  try {
+    let version = '0.0.0';
+    try {
+      version = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || version;
+    } catch {
+      /* 版本读不到时不阻断重建 */
+    }
+    const noteUpdated = syncInstallNote(out, version);
+    if (noteUpdated) console.log(`  说明   ${path.join(out, '安装说明.txt')} → ${version}`);
+  } catch (error) {
+    console.log(`  注意：安装说明同步失败：${error?.message || error}`);
+  }
 
   // 有 resources/app 时 Electron 不会再碰默认应用，留着只是白占空间。
   const fallback = path.join(out, 'resources', 'default_app.asar');

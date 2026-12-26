@@ -7,38 +7,13 @@
  * 对 5MB 全文做正则扫描。
  */
 
-import { isSensitiveCredentialName, longestKnownSecret, redact } from './util.js';
+import { longestKnownSecret, redact, isTokenSchemeLabelValue } from './util.js';
+import { isSensitiveStructuredKey } from './metric-keys.js';
 
 const CREDENTIAL_PLACEHOLDER = '[已隐藏:凭据]';
-const SAFE_KEY_METRIC_NAMES = new Set([
-  'rounds',
-  'agents',
-  'outputChars',
-  'durationMs',
-  'concurrent',
-  'peakConcurrent',
-  'steps',
-  'tokens',
-  'costUsd',
-  'maxDurationMs',
-  'maxRounds',
-  'maxAgents',
-  'maxOutputChars',
-  'maxConcurrent',
-  'maxTokens',
-  'maxCostUsd',
-]);
-
-function isMetricKeyField(key, value) {
-  const raw = String(key ?? '')
-    .trim()
-    .toLowerCase();
-  return raw === 'key' && typeof value === 'string' && SAFE_KEY_METRIC_NAMES.has(value.trim());
-}
 
 function isSensitiveValueKey(key, value) {
-  if (isMetricKeyField(key, value)) return false;
-  return isSensitiveCredentialName(key);
+  return isSensitiveStructuredKey(key, value);
 }
 
 export const REDACT_VALUE_LIMITS = Object.freeze({
@@ -88,9 +63,12 @@ const BOUNDARY_TOKEN_PREFIX_RES = [
   /xox[baprs]-[A-Za-z0-9-]*$/,
   /AIza[0-9A-Za-z_-]*$/,
   /-----BEGIN[A-Z0-9 -]*$/,
-  /\b(?:Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)[\u0009\u000B\u000C\u0020\u0085\u00A0\u00AD\u1680\u180E\u2000-\u200F\u2028\u2029\u202A-\u202E\u202F\u205F\u2060-\u2069\u3000\uFEFF]+[A-Za-z0-9._~+/-]+=*$/,
   /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s]*$/,
 ];
+
+const SCHEME_BOUNDARY_RE = new RegExp(
+  '\\b(Bearer|Basic|Token|Digest|Negotiate|ApiKey|Bot)[\\u0009\\u000B\\u000C\\u0020\\u0085\\u00A0\\u00AD\\u1680\\u180E\\u2000-\\u200F\\u2028\\u2029\\u202A-\\u202E\\u202F\\u205F\\u2060-\\u2069\\u3000\\uFEFF]+([A-Za-z0-9._~+/-]+=*)$',
+);
 
 function failClosedBoundaryToken(text, cap) {
   let start = -1;
@@ -98,6 +76,10 @@ function failClosedBoundaryToken(text, cap) {
     const found = re.exec(text);
     if (!found) continue;
     if (start === -1 || found.index < start) start = found.index;
+  }
+  const scheme = SCHEME_BOUNDARY_RE.exec(text);
+  if (scheme && !(/^Token$/i.test(scheme[1]) && isTokenSchemeLabelValue(scheme[2]))) {
+    if (start === -1 || scheme.index < start) start = scheme.index;
   }
   if (start === -1) return text;
   const placeholder = '[已隐藏:凭据]';
