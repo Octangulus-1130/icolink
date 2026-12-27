@@ -11686,9 +11686,17 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   let knowledgeEntry = {
     id: 'knowledge-001',
     type: 'fact',
+    kind: 'claim',
+    status: 'open',
     content: '构建命令是 npm run build',
     stage: 'draft',
     verification: 'pending',
+    conflictState: 'open',
+    conflictsWith: ['knowledge-002'],
+    evidence: [{ kind: 'file', ref: 'src/a.js', range: 'L1-L5', note: '证据说明' }],
+    authorRole: 'maker',
+    taskId: 'task-1',
+    round: 1,
     createdAt: '2026-12-20T00:00:00.000Z',
     updatedAt: '2026-12-20T00:00:00.000Z',
     origin: { runId: run.id, runTitle: '审计修复运行', workspace: dir },
@@ -11720,6 +11728,16 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
     if (body.action === 'verify')
       knowledgeEntry = { ...knowledgeEntry, verification: 'verified', stage: 'confirmed' };
     if (body.action === 'edit') knowledgeEntry = { ...knowledgeEntry, content: body.content };
+    if (body.action === 'resolve')
+      knowledgeEntry = {
+        ...knowledgeEntry,
+        conflictState: 'resolved',
+        status: 'resolved',
+        resolution: { by: 'user', at: '2026-12-20T00:01:00.000Z', note: body.note || '' },
+      };
+    if (body.action === 'close')
+      knowledgeEntry = { ...knowledgeEntry, status: 'resolved', conflictState: 'resolved' };
+    if (body.action === 'supersede') knowledgeEntry = { ...knowledgeEntry, status: 'superseded' };
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -11881,6 +11899,24 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   for (const id of ['knowledge-stage', 'knowledge-verification', 'knowledge-from', 'knowledge-to']) {
     assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少知识筛选控件 #${id}`);
   }
+  for (const id of ['knowledge-kind', 'knowledge-status', 'knowledge-conflict']) {
+    assert.equal(await page.locator(`#${id}`).isVisible(), true, `缺少交接黑板筛选控件 #${id}`);
+  }
+  assert.match(
+    await page.locator('#knowledge-list .knowledge-conflict-badge').first().innerText(),
+    /未决冲突/,
+  );
+  assert.match(await page.locator('#knowledge-conflicts').innerText(), /未决冲突/);
+  assert.match(await page.locator('#knowledge-list .knowledge-evidence').first().innerText(), /src\/a\.js/);
+  await page.selectOption('#knowledge-kind', 'claim');
+  await page.waitForTimeout(150);
+  assert.ok(knowledgeGets.some((url) => url.includes('kind=claim')));
+  await page.selectOption('#knowledge-status', 'open');
+  await page.waitForTimeout(150);
+  assert.ok(knowledgeGets.some((url) => url.includes('status=open')));
+  await page.selectOption('#knowledge-conflict', 'open');
+  await page.waitForTimeout(150);
+  assert.ok(knowledgeGets.some((url) => url.includes('conflict=open')));
   await page.selectOption('#knowledge-stage', 'confirmed');
   await page.waitForFunction(() => true, null, { timeout: 1000 });
   await page.waitForTimeout(150);
@@ -11903,6 +11939,10 @@ test('UI 冒烟：总审计修复——单轮话题上下文、知识核验筛�
   await page.waitForTimeout(250);
   assert.equal(knowledgePosts.at(-1).action, 'confirm');
   assert.equal(knowledgePosts.at(-1).id, 'knowledge-001');
+  await page.locator('#knowledge-list .knowledge-actions button', { hasText: '解决冲突' }).first().click();
+  await page.waitForTimeout(250);
+  assert.equal(knowledgePosts.at(-1).action, 'resolve');
+  await page.waitForSelector('#knowledge-list .knowledge-conflict-resolved', { timeout: 5000 });
   await page.locator('#knowledge-list .knowledge-foot button', { hasText: '打开来源运行' }).first().click();
   await page.waitForFunction(() => !document.querySelector('#knowledge-dialog')?.open, null, {
     timeout: 5000,
@@ -12206,4 +12246,186 @@ test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，
   assert.ok(Array.isArray(exportRequest.body.include) && exportRequest.body.include.length > 0);
 
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
+});
+
+test('UI 冒烟：Harness 评分卡标签、空数据、卡片与解释抽屉', async (t) => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-scores-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const core = minimalCore(dir, null);
+  const token = 'e2e-scores-token-0123456789';
+  const server = await startServer({ core, token, port: 0 });
+  t.after(() => server.close());
+  const { browser, reason } = await launchBrowser();
+  if (!browser) {
+    skipWithoutBrowser(t, reason);
+    return;
+  }
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  let scoreCalls = 0;
+  await page.route(/\/api\/harness-scores\?/, async (route) => {
+    scoreCalls += 1;
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('role') === 'checker') {
+      await route.fulfill({
+        status: 200,
+        json: {
+          scores: {
+            disabled: false,
+            harnesses: [],
+            buckets: [],
+            facets: { taskTypes: ['coding'], roles: ['maker'], modes: ['lead'] },
+            notes: ['评分仅作只读展示'],
+            source: { aggregate: 'derived' },
+            policyVersion: '1.0-batch1',
+          },
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      json: {
+        scores: {
+          disabled: false,
+          harnesses: [
+            {
+              harnessId: 'workbuddy',
+              score: 58.5,
+              scoreLower: 40.2,
+              scoreUpper: 75.1,
+              confidence: 'preliminary',
+              rankEligible: true,
+              nTotal: 3,
+              nEff: 2.4,
+              coverage: 0.83,
+              bucketUsed: 'coding|*|maker',
+              fallbackFrom: '',
+              dims: {
+                reliability: { score: 0.62, ci: [0.4, 0.8], n: 3, nEff: 2.4 },
+                quality: { score: 0.58, ci: [0.35, 0.8], n: 2, nEff: 1.5 },
+                review: { score: null, reason: 'no_review_coverage' },
+                efficiency: { score: 0.5, ci: [0.3, 0.7], n: 3, nEff: 2 },
+                stability: { score: 0.7, ci: [0.5, 0.9], n: 3, nEff: 2 },
+                collaboration: { score: null, reason: 'no_collaboration_coverage' },
+              },
+              trend: [{ week: '2026-W52', score: 57.2, nEff: 1.8 }],
+              coverageNotes: ['暂无独立复核记录'],
+            },
+          ],
+          buckets: [],
+          facets: { taskTypes: ['coding'], roles: ['maker'], modes: ['lead'] },
+          notes: ['评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。'],
+          source: { aggregate: 'derived' },
+          policyVersion: '1.0-batch1',
+        },
+      },
+    });
+  });
+  await page.route(/\/api\/harness-scores\/workbuddy\/explain\?/, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        explain: {
+          schema: 1,
+          generatedAt: new Date().toISOString(),
+          disabled: false,
+          harnessId: 'workbuddy',
+          policyVersion: '1.0-batch1',
+          policy: {
+            dimensionLabels: {},
+            weights: {},
+            roleWeights: {},
+            qualitySubWeights: {},
+            collabSubWeights: {},
+            alphas: {},
+            thetaPrior: 4,
+            halfLifeDays: 30,
+            versionDriftWeight: 0.3,
+            assignInfluence: 'off',
+            formulas: {},
+          },
+          scope: {},
+          source: {},
+          bucketUsed: 'coding|*|maker',
+          fallbackFrom: '',
+          score: 58.5,
+          scoreLower: 40.2,
+          scoreUpper: 75.1,
+          confidence: 'preliminary',
+          nTotal: 3,
+          nEff: 2.4,
+          coverage: 0.83,
+          dimensions: [
+            {
+              key: 'reliability',
+              label: '完成可靠性',
+              weight: 0.24,
+              score: 0.62,
+              ci: [0.4, 0.8],
+              n: 3,
+              nEff: 2.4,
+              prior: 0.5,
+              priorWeight: 0.62,
+              empiricalWeight: 0.38,
+              formula: '完成=1',
+            },
+            { key: 'review', label: '复核通过率', weight: 0.16, score: null, reason: 'no_review_coverage' },
+          ],
+          missing: [{ key: 'review', label: '复核通过率', reason: 'no_review_coverage' }],
+          trend: [{ week: '2026-W52', score: 57.2, nEff: 1.8 }],
+          samples: [
+            {
+              runId: 'run_score0001',
+              taskId: 't1',
+              result: 'ok',
+              at: '2026-12-27T10:00:00.000Z',
+              bucketKey: 'coding|lead|maker',
+              role: 'maker',
+              taskType: 'coding',
+              mode: 'lead',
+            },
+          ],
+          sampleCount: 1,
+          rejectedReasons: [],
+          rejectedNote: 'assignment_audit_not_available',
+          coverageNotes: [],
+          notes: ['评分仅作只读展示，不影响派活（assignInfluence=off）；未知维度不估算，小样本仅参考。'],
+        },
+      },
+    });
+  });
+  await page.goto(`http://127.0.0.1:${server.port}/#t=${token}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#stats-btn', { timeout: 10_000 });
+  await page.click('#stats-btn');
+  await page.waitForSelector('#stats-dialog[open]', { timeout: 5_000 });
+  await page.click('#tab-scores');
+  await page.waitForSelector('#scores-body .score-card', { timeout: 5_000 });
+  assert.equal(await page.getAttribute('#tab-scores', 'aria-controls'), 'scores-panel');
+  assert.equal(await page.evaluate(() => document.getElementById('scores-panel')?.hidden), false);
+  const cardText = await page.locator('#scores-body').innerText();
+  assert.match(cardText, /58\.5/);
+  assert.match(await page.locator('#scores-note').innerText(), /诚实口径/);
+  assert.match(cardText, /暂无独立复核记录|No independent review records/);
+  await page.selectOption('#scores-role', 'checker');
+  await page.waitForFunction(
+    () => document.querySelector('#scores-body')?.textContent.includes('暂无数据'),
+    null,
+    { timeout: 5_000 },
+  );
+  assert.match(await page.locator('#scores-body').innerText(), /暂无数据/);
+  await page.selectOption('#scores-role', '');
+  await page.waitForSelector('#scores-body .score-explain-btn', { timeout: 5_000 });
+  await page.click('#scores-body .score-explain-btn');
+  await page.waitForSelector('#scores-explain:not([hidden]) .score-explain-table', { timeout: 5_000 });
+  const drawer = await page.locator('#scores-explain').innerText();
+  assert.match(drawer, /完成可靠性/);
+  assert.match(drawer, /先验权重/);
+  assert.match(drawer, /run_score0001/);
+  await page.click('#scores-explain-close');
+  await page.waitForFunction(() => document.getElementById('scores-explain')?.hidden === true);
+  assert.ok(scoreCalls >= 2);
+  assert.deepEqual(errors, []);
 });

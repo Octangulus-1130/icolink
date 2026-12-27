@@ -622,7 +622,7 @@ test('T-102 主管：重复子任务照单执行，不静默去重', async (t) =
   const run = await env.run({ prompt: '整体任务', mode: 'lead', synthesize: false });
 
   assert.equal(workerCalls.length, 2, '两条相同的子任务都要执行');
-  assert.equal(run.steps.filter((step) => step.role === 'worker').length, 2);
+  assert.equal(run.steps.filter((step) => step.role === 'maker').length, 2);
 });
 
 test('T-102 主管：循环依赖被识别出来，不会把队列挂死', async (t) => {
@@ -700,7 +700,7 @@ test('T-102 主管：子任务失败不会静默重跑（当前不支持子任�
   // 这条不是「希望如此」，而是把现状钉住：没有重试就不能偷偷重跑一遍，
   // 否则有副作用的子任务会被执行两次。真要支持重试，得先有次数与幂等约定。
   assert.equal(attempts, 1, '子任务被静默重跑了');
-  assert.equal(run.steps.find((step) => step.role === 'worker').state, 'FAILED');
+  assert.equal(run.steps.find((step) => step.role === 'maker').state, 'FAILED');
   assert.equal(run.state, 'FAILED', '唯一子任务失败，整次任务没有可用产出');
 });
 
@@ -749,7 +749,7 @@ test('T-102 主管：全部子任务成功时，状态与产出都对得上', as
 
   assert.equal(run.state, 'COMPLETED');
   assert.equal(run.outcome, 'ok');
-  const workers = run.steps.filter((step) => step.role === 'worker');
+  const workers = run.steps.filter((step) => step.role === 'maker');
   assert.equal(workers.length, 3);
   assert.equal(workers.filter((step) => step.harnessId === 'b').length, 2, '同一人的两件事要各留一条记录');
   assert.equal(run.failures.length, 0);

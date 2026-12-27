@@ -11,9 +11,48 @@ const TYPE_TEXT = {
   question: '待验证',
   failure: '失败',
   suggestion: '建议',
+  claim: '主张',
+  decision: '决定',
+  evidence: '证据',
+  todo: '待办',
+  review_finding: '复核问题',
+  open_question: '未决问题',
+};
+const KIND_TEXT = {
+  claim: '主张',
+  decision: '决定',
+  evidence: '证据',
+  todo: '待办',
+  review_finding: '复核问题',
+  open_question: '未决问题',
+};
+const STATUS_TEXT = {
+  open: '待处理',
+  claimed: '已认领',
+  supported: '已支持',
+  refuted: '已反驳',
+  resolved: '已解决',
+  superseded: '已作废',
+  blocked: '受阻',
+};
+const LEGACY_KIND = {
+  fact: 'claim',
+  conclusion: 'claim',
+  question: 'open_question',
+  failure: 'evidence',
+  suggestion: 'todo',
 };
 const STAGE_TEXT = { draft: '草稿', confirmed: '已确认阶段' };
 const VERIFY_TEXT = { pending: '待验证', verified: '已验证', disputed: '有争议' };
+
+function kindOf(entry) {
+  return KIND_TEXT[entry?.kind] ? entry.kind : LEGACY_KIND[entry?.type] || entry?.kind || 'claim';
+}
+
+function statusOf(entry) {
+  if (STATUS_TEXT[entry?.status]) return entry.status;
+  return entry?.type === 'failure' ? 'blocked' : 'open';
+}
 
 function basename(value) {
   const clean = String(value || '').replace(/[\\/]+$/, '');
@@ -98,6 +137,7 @@ function localDateBoundary(value, endOfDay) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : value;
 }
 
+// eslint-disable-next-line complexity -- 范围/类型/状态/日期筛选参数逐个拼接，线性分支集中一处
 function buildParams(ui, cursor, reset) {
   const value = ui.knowledgeScope.value || '';
   const [kind, ...rest] = value.split(':');
@@ -111,6 +151,9 @@ function buildParams(ui, cursor, reset) {
   if (query) params.set('query', query);
   const type = ui.knowledgeType.value;
   if (type) params.set('type', type);
+  if (ui.knowledgeKind?.value) params.set('kind', ui.knowledgeKind.value);
+  if (ui.knowledgeStatus?.value) params.set('status', ui.knowledgeStatus.value);
+  if (ui.knowledgeConflict?.value) params.set('conflict', ui.knowledgeConflict.value);
   if (ui.knowledgeStage?.value) params.set('stage', ui.knowledgeStage.value);
   if (ui.knowledgeVerification?.value) params.set('verification', ui.knowledgeVerification.value);
   const from = String(ui.knowledgeFrom?.value || '').trim();
@@ -121,17 +164,36 @@ function buildParams(ui, cursor, reset) {
   return params;
 }
 
+// eslint-disable-next-line complexity -- 条目徽标/证据/关联/人工裁决按钮逐项组装，线性分支集中一处
 function entryRow(entry, deps) {
   const { ui, hideSheet, loadRun, notify, errorText, request, reload } = deps;
-  const li = elem('li', 'knowledge-row');
+  const li = elem('li', 'knowledge-row knowledge-handoff-row');
+  const kind = kindOf(entry);
+  const status = statusOf(entry);
+  const conflictState = entry.conflictState || 'none';
   const head = elem('div', 'knowledge-head');
   head.append(
+    elem('span', 'knowledge-kind knowledge-handoff-kind', t(KIND_TEXT[kind] || entry.type || '事实')),
+    elem('span', 'knowledge-status-badge', t(STATUS_TEXT[status] || status || '待处理')),
     elem('span', 'knowledge-type', t(TYPE_TEXT[entry.type] || entry.type || '事实')),
     elem('span', 'knowledge-stage', t(STAGE_TEXT[entry.stage] || entry.stage || '草稿')),
     elem('span', 'knowledge-verify', t(VERIFY_TEXT[entry.verification] || entry.verification || '待验证')),
   );
+  if (conflictState === 'open' || conflictState === 'resolved') {
+    const badge = elem(
+      'span',
+      `knowledge-conflict-badge knowledge-conflict-${conflictState}`,
+      conflictState === 'open' ? t('未决冲突') : t('冲突已裁决'),
+    );
+    head.append(badge);
+  }
   const origin = entry.origin || {};
   const meta = [
+    entry.authorRole ? t('角色：{role}', { role: entry.authorRole }) : '',
+    entry.taskId ? t('任务：{task}', { task: entry.taskId }) : '',
+    Number.isFinite(Number(entry.round)) && entry.round !== null
+      ? t('第 {round} 轮', { round: entry.round })
+      : '',
     entry.sourceHarness ? t('来自 {name}', { name: entry.sourceHarness }) : '',
     entry.updatedAt || entry.createdAt || '',
   ]
@@ -140,6 +202,39 @@ function entryRow(entry, deps) {
   head.append(elem('span', 'knowledge-meta', meta));
   li.append(head);
   li.append(elem('p', 'knowledge-content', entry.content || ''));
+  if (Array.isArray(entry.evidence) && entry.evidence.length) {
+    const evidence = elem('ul', 'knowledge-evidence');
+    for (const item of entry.evidence.slice(0, 6)) {
+      if (!item || typeof item !== 'object') continue;
+      const text = [
+        `${item.kind || 'ref'}:${item.ref || ''}`,
+        item.range || '',
+        item.sha256 ? `sha256:${String(item.sha256).slice(0, 12)}…` : '',
+        item.note || '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      evidence.append(elem('li', 'knowledge-evidence-item', text));
+    }
+    li.append(evidence);
+  }
+  const links = [];
+  if (Array.isArray(entry.conflictsWith) && entry.conflictsWith.length) {
+    links.push(t('冲突：{ids}', { ids: entry.conflictsWith.join('、') }));
+  }
+  if (Array.isArray(entry.supersedes) && entry.supersedes.length) {
+    links.push(t('替代：{ids}', { ids: entry.supersedes.join('、') }));
+  }
+  if (Array.isArray(entry.relatesTo) && entry.relatesTo.length) {
+    links.push(t('相关：{ids}', { ids: entry.relatesTo.join('、') }));
+  }
+  if (entry.resolution?.by) {
+    links.push(
+      t('已由 {by} 裁决', { by: entry.resolution.by }) +
+        (entry.resolution.note ? `：${entry.resolution.note}` : ''),
+    );
+  }
+  if (links.length) li.append(elem('p', 'knowledge-relations', links.join(' · ')));
   const foot = elem('div', 'knowledge-foot');
   const idText = [entry.id, origin.runTitle || '', origin.runId || ''].filter(Boolean).join(' · ');
   foot.append(elem('span', 'knowledge-origin', idText));
@@ -152,9 +247,10 @@ function entryRow(entry, deps) {
     });
     foot.append(open);
   }
-  // P1-03：人工核验动作（POST /api/runs/:id/knowledge）。Agent 提交的条目默认
-  // 是草稿/待验证，这里提供确认、存疑、标为已验证、改判与退回草稿。
-  if (origin.runId && typeof request === 'function') {
+  // P1-03 / C1：人工核验与冲突裁决动作（POST /api/runs/:id/knowledge）。
+  // Agent 提交的条目默认是草稿/待验证，这里提供确认、存疑、改判、解决冲突、
+  // 关闭与作废；已作废条目为终态，不再给出修改入口。
+  if (origin.runId && typeof request === 'function' && status !== 'superseded') {
     const actions = elem('div', 'knowledge-actions');
     const buttons = [];
     const setButtonsBusy = (busy) => {
@@ -191,6 +287,9 @@ function entryRow(entry, deps) {
     else addAction('退回草稿', { action: 'draft' });
     if (entry.verification !== 'verified') addAction('标为已验证', { action: 'verify' });
     if (entry.verification !== 'disputed') addAction('存疑', { action: 'dispute' });
+    if (conflictState === 'open') addAction('解决冲突', { action: 'resolve' });
+    if (status !== 'resolved') addAction('关闭条目', { action: 'close' });
+    addAction('作废条目', { action: 'supersede' });
     const editBtn = elem('button', 'btn btn-quiet btn-sm', t('改判'));
     editBtn.type = 'button';
     buttons.push(editBtn);
@@ -245,6 +344,13 @@ function renderLoaded(ui, data, reset, deps) {
     for (const entry of entries) ui.knowledgeList.append(entryRow(entry, deps));
   }
   const retention = data.retention || {};
+  const openConflicts = entries.filter((entry) => entry.conflictState === 'open').length;
+  if (ui.knowledgeConflicts) {
+    ui.knowledgeConflicts.hidden = openConflicts === 0;
+    ui.knowledgeConflicts.textContent = openConflicts
+      ? t('发现 {n} 条未决冲突，需要人工裁决。', { n: openConflicts })
+      : '';
+  }
   const summary = t('共 {total} 条（扫描 {scanned} 次运行）', {
     total: Number(data.total) || 0,
     scanned: Number(data.scanned) || 0,
@@ -311,6 +417,9 @@ export function createKnowledgeController(ctx) {
   async function open() {
     ui.knowledgeSearch.value = '';
     ui.knowledgeType.value = '';
+    if (ui.knowledgeKind) ui.knowledgeKind.value = '';
+    if (ui.knowledgeStatus) ui.knowledgeStatus.value = '';
+    if (ui.knowledgeConflict) ui.knowledgeConflict.value = '';
     if (ui.knowledgeStage) ui.knowledgeStage.value = '';
     if (ui.knowledgeVerification) ui.knowledgeVerification.value = '';
     if (ui.knowledgeFrom) ui.knowledgeFrom.value = '';
@@ -318,6 +427,10 @@ export function createKnowledgeController(ctx) {
     ui.knowledgeSummary.textContent = '';
     ui.knowledgeNote.textContent = '';
     ui.knowledgeSub.textContent = '';
+    if (ui.knowledgeConflicts) {
+      ui.knowledgeConflicts.hidden = true;
+      ui.knowledgeConflicts.textContent = '';
+    }
     ui.knowledgeList.replaceChildren();
     const hasScope = refreshScopeOptions();
     showSheet(ui.knowledgeDialog);
@@ -336,6 +449,9 @@ export function createKnowledgeController(ctx) {
     });
     ui.knowledgeScope?.addEventListener('change', reload);
     ui.knowledgeType?.addEventListener('change', reload);
+    ui.knowledgeKind?.addEventListener('change', reload);
+    ui.knowledgeStatus?.addEventListener('change', reload);
+    ui.knowledgeConflict?.addEventListener('change', reload);
     ui.knowledgeStage?.addEventListener('change', reload);
     ui.knowledgeVerification?.addEventListener('change', reload);
     ui.knowledgeFrom?.addEventListener('change', reload);

@@ -48,7 +48,15 @@ const STEP_TEXT = {
   CANCELLED: '已停止',
 };
 
-const ROLE_TEXT = { lead: '主管', worker: '执行', member: '参与' };
+const ROLE_TEXT = {
+  lead: '主管',
+  worker: '执行',
+  member: '参与',
+  maker: '执行角色',
+  checker: '复核角色',
+  verifier: '验证角色',
+  synthesizer: '汇总角色',
+};
 
 /**
  * 运行标题上的状态词。

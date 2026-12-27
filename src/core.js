@@ -11,6 +11,7 @@ import { ArtifactManager } from './artifacts/manager.js';
 import { KnowledgeStore } from './knowledge-store.js';
 import { ProjectStore } from './projects.js';
 import { ProjectUsageStore } from './project-usage.js';
+import { ScoreLedger } from './harness-score/ledger.js';
 import { ProjectShareStore } from './projects/shares.js';
 import { WorkspaceStore } from './workspace.js';
 import { WorkflowStore } from './workflows/store.js';
@@ -90,6 +91,8 @@ export function createCore({
   }
   // P1-3 阶段 A1：项目/工作区周月累计账本（与运行记录同目录，独立文件有界持久化）。
   const projectUsage = new ProjectUsageStore(path.join(path.dirname(sessionsFile), 'project-usage.json'));
+  // 批次 1b：Harness 评分聚合账本（<数据目录>/scores/aggregate.json，只存计数/加权和，无正文）。
+  const scoreLedger = new ScoreLedger({ dataDir: path.dirname(sessionsFile) });
   // 跨项目共享（A-409）：显式授权单独一份文件。默认没有任何共享；
   // 运行要读别的项目数据，必须逐条引用这里建好的授权。
   const projectShares = new ProjectShareStore(path.join(path.dirname(sessionsFile), 'project-shares.json'), {
@@ -180,6 +183,7 @@ export function createCore({
     // P1-2：跨进程取消标记通道与运行记录同目录。
     dataDir: path.dirname(sessionsFile),
     projectUsage,
+    scoreLedger,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后
@@ -211,6 +215,7 @@ export function createCore({
     knowledge: knowledgeStore,
     projects,
     projectUsage,
+    scoreLedger,
     workspaces,
     workflows,
     checkpoints,

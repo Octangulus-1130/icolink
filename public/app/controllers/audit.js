@@ -328,21 +328,29 @@ const AUDIT_EVENT_TEXT = {
   'error.raised': '出错',
   'error.orphan': '中断未收尾',
   'recovery.resume': '恢复续跑',
+  'knowledge.review': '知识裁决',
 };
 
 function setTab(ctx, name) {
   const { ui } = ctx;
   const audit = name === 'audit';
-  ui.tabStats.classList.toggle('is-active', !audit);
+  const scores = name === 'scores';
+  const stats = !audit && !scores;
+  ui.tabStats.classList.toggle('is-active', stats);
   ui.tabAudit.classList.toggle('is-active', audit);
-  ui.tabStats.setAttribute('aria-selected', String(!audit));
+  ui.tabScores?.classList.toggle('is-active', scores);
+  ui.tabStats.setAttribute('aria-selected', String(stats));
   ui.tabAudit.setAttribute('aria-selected', String(audit));
-  ui.tabStats.tabIndex = audit ? -1 : 0;
+  ui.tabScores?.setAttribute('aria-selected', String(scores));
+  ui.tabStats.tabIndex = stats ? 0 : -1;
   ui.tabAudit.tabIndex = audit ? 0 : -1;
-  ui.statsPanel.hidden = audit;
+  if (ui.tabScores) ui.tabScores.tabIndex = scores ? 0 : -1;
+  ui.statsPanel.hidden = !stats;
   ui.auditPanel.hidden = !audit;
+  if (ui.scoresPanel) ui.scoresPanel.hidden = !scores;
   ui.auditExport.hidden = !audit;
   if (audit) loadAudit(ctx, { reset: true });
+  if (scores && typeof ctx.onOpenScores === 'function') ctx.onOpenScores();
 }
 
 function auditFrom(ui) {
@@ -597,6 +605,7 @@ function bind(ctx, runAction) {
   /* 审计（A-410）：页签与筛选共用一套加载 */
   ui.tabStats?.addEventListener('click', () => setTab(ctx, 'stats'));
   ui.tabAudit?.addEventListener('click', () => setTab(ctx, 'audit'));
+  ui.tabScores?.addEventListener('click', () => setTab(ctx, 'scores'));
   bindTabs(ctx);
   ui.auditDays?.addEventListener('change', () => {
     runAction(() => loadAudit(ctx, { reset: true }), { label: '加载审计记录' });

@@ -9,6 +9,7 @@ import { classifyFailure } from '../task-graph/errors.js';
 import { STATES, boardStatusOf } from '../status.js';
 import { nowIso } from '../util.js';
 import { persistStepRaw } from '../raw-store.js';
+import { normalizeStepUsage } from '../usage-normalize.js';
 
 /**
  * @param {object} deps
@@ -45,7 +46,7 @@ export function finishStep({
 }) {
   // 先把这一步说了什么收进知识空间，再记预算：collect 只做内存操作，
   // 放在预算判定之前，被预算截断的那一刻也仍然留下它已经产出的事实。
-  collectKnowledge({ harness, taskId, label, result });
+  collectKnowledge({ harness, taskId, label, result, step });
   if (budget) {
     budget.noteStep({
       durationMs: result.durationMs,
@@ -115,6 +116,8 @@ export function finishStep({
     // 结构化原因一路带到持久化记录里：前端和排查都不该靠截 error 文案。
     reason: result.reason || '',
     durationMs: result.durationMs,
+    // 步骤级用量三态：只有 Harness 回报才记 measured/estimated，否则保持 unknown。
+    usage: normalizeStepUsage(result.usage),
     truncated: result.truncated,
     stdinMode: result.stdinMode,
     // A-407：这一步到底隔离没有、用的什么机制、可写到哪。

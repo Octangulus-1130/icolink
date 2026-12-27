@@ -7,16 +7,42 @@
 
 import { HttpError } from '../security.js';
 import { sendJson } from '../http/response.js';
-import { ENTRY_TYPES, STAGE, VERIFICATION } from '../knowledge.js';
+import {
+  CONFLICT_STATES,
+  ENTRY_TYPES,
+  HANDOFF_KINDS,
+  HANDOFF_STATUSES,
+  STAGE,
+  VERIFICATION,
+} from '../knowledge.js';
 import { projectOwnerForCwd } from '../projects.js';
 import { KNOWLEDGE_KEEP_RUNS, KNOWLEDGE_MAX_ENTRIES_PER_RUN } from '../knowledge-store.js';
 import { BOARD_KEEP_RUNS } from '../board.js';
 
 const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 const PROJECT_ID_RE = /^prj_[a-z0-9]{8,20}$/;
-const TYPE_SET = new Set(Object.values(ENTRY_TYPES));
+const TYPE_SET = new Set([...Object.values(ENTRY_TYPES), ...HANDOFF_KINDS]);
+const KIND_SET = new Set(HANDOFF_KINDS);
+const STATUS_SET = new Set(HANDOFF_STATUSES);
+const CONFLICT_STATE_SET = new Set(CONFLICT_STATES);
 const STAGE_SET = new Set(Object.values(STAGE));
 const VERIFY_SET = new Set(Object.values(VERIFICATION));
+
+export function parseKnowledgeEntryFilters(url) {
+  const kind = param(url, 'kind', 24);
+  if (kind && !KIND_SET.has(kind)) {
+    throw new HttpError(400, 'kind 不是合法交接类型', 'knowledge_kind_invalid');
+  }
+  const status = param(url, 'status', 24);
+  if (status && !STATUS_SET.has(status)) {
+    throw new HttpError(400, 'status 不是合法条目状态', 'knowledge_status_invalid');
+  }
+  const conflict = param(url, 'conflict', 24);
+  if (conflict && !CONFLICT_STATE_SET.has(conflict)) {
+    throw new HttpError(400, 'conflict 只能是 none、open 或 resolved', 'knowledge_conflict_invalid');
+  }
+  return { kind, status, conflict };
+}
 
 function param(url, name, max) {
   const value = url.searchParams.get(name);
@@ -67,6 +93,7 @@ export function parseKnowledgeFilters(url) {
   if (type && !TYPE_SET.has(type)) {
     throw new HttpError(400, 'type 不是合法知识类型', 'knowledge_type_invalid');
   }
+  const { kind, status, conflict } = parseKnowledgeEntryFilters(url);
   const stage = param(url, 'stage', 20);
   if (stage && !STAGE_SET.has(stage)) {
     throw new HttpError(400, 'stage 只能是 draft 或 confirmed', 'knowledge_stage_invalid');
@@ -91,7 +118,23 @@ export function parseKnowledgeFilters(url) {
       'knowledge_scope_required',
     );
   }
-  return { query, projectId, workspace, runId, threadId, type, stage, verification, from, to, cursor, limit };
+  return {
+    query,
+    projectId,
+    workspace,
+    runId,
+    threadId,
+    type,
+    kind,
+    status,
+    conflict,
+    stage,
+    verification,
+    from,
+    to,
+    cursor,
+    limit,
+  };
 }
 
 /** 服务层知识检索（API 与 CLI 共用）：范围校验、项目归属与输出形状一致。 */
@@ -127,6 +170,9 @@ export function searchKnowledgePayload(core, filters) {
     filters: {
       query: filters.query,
       type: filters.type,
+      kind: filters.kind,
+      status: filters.status,
+      conflict: filters.conflict,
       stage: filters.stage,
       verification: filters.verification,
       from: filters.from,

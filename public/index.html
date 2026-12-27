@@ -3205,6 +3205,18 @@
           >
             审计
           </button>
+          <button
+            class="sheet-tab"
+            id="tab-scores"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            aria-controls="scores-panel"
+            tabindex="-1"
+            data-i18n="Harness 评分卡"
+          >
+            Harness 评分卡
+          </button>
         </div>
         <div class="sheet-body">
           <div id="stats-panel" role="tabpanel" aria-labelledby="tab-stats">
@@ -3218,6 +3230,63 @@
               </select>
             </label>
             <div id="stats-body"></div>
+          </div>
+
+          <div id="scores-panel" role="tabpanel" aria-labelledby="tab-scores" hidden>
+            <div class="audit-filters scores-filters">
+              <label class="field field-inline">
+                <span data-i18n="任务类型">任务类型</span>
+                <select id="scores-type">
+                  <option value="" data-i18n="全部类型">全部类型</option>
+                </select>
+              </label>
+              <label class="field field-inline">
+                <span data-i18n="角色">角色</span>
+                <select id="scores-role">
+                  <option value="" data-i18n="全部角色">全部角色</option>
+                  <option value="maker" data-i18n="执行角色">执行角色</option>
+                  <option value="checker" data-i18n="复核角色">复核角色</option>
+                  <option value="verifier" data-i18n="验证角色">验证角色</option>
+                  <option value="synthesizer" data-i18n="汇总角色">汇总角色</option>
+                  <option value="lead" data-i18n="主管">主管</option>
+                </select>
+              </label>
+              <label class="field field-inline">
+                <span data-i18n="协作模式">协作模式</span>
+                <select id="scores-mode">
+                  <option value="" data-i18n="全部模式">全部模式</option>
+                  <option value="lead" data-i18n="主管">主管</option>
+                  <option value="broadcast" data-i18n="广播">广播</option>
+                  <option value="relay" data-i18n="接力">接力</option>
+                  <option value="roundtable" data-i18n="圆桌">圆桌</option>
+                </select>
+              </label>
+              <label class="field field-inline">
+                <span data-i18n="时间范围">时间范围</span>
+                <select id="scores-days">
+                  <option value="7" data-i18n="近 7 天">近 7 天</option>
+                  <option value="30" data-i18n="近 30 天" selected>近 30 天</option>
+                  <option value="90" data-i18n="近 90 天">近 90 天</option>
+                  <option value="0" data-i18n="全部">全部</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint" id="scores-note"></p>
+            <div id="scores-body"></div>
+            <section id="scores-explain" class="scores-drawer" hidden aria-live="polite">
+              <div class="scores-drawer-head">
+                <h3 id="scores-explain-title"></h3>
+                <button
+                  class="btn btn-quiet btn-sm"
+                  id="scores-explain-close"
+                  type="button"
+                  data-i18n="关闭解释"
+                >
+                  关闭解释
+                </button>
+              </div>
+              <div id="scores-explain-body"></div>
+            </section>
           </div>
 
           <div id="audit-panel" role="tabpanel" aria-labelledby="tab-audit" hidden>
@@ -3469,6 +3538,46 @@
                 <option value="question" data-i18n="待验证">待验证</option>
                 <option value="failure" data-i18n="失败">失败</option>
                 <option value="suggestion" data-i18n="建议">建议</option>
+                <option value="claim" data-i18n="主张">主张</option>
+                <option value="decision" data-i18n="决定">决定</option>
+                <option value="evidence" data-i18n="证据">证据</option>
+                <option value="todo" data-i18n="待办">待办</option>
+                <option value="review_finding" data-i18n="复核问题">复核问题</option>
+                <option value="open_question" data-i18n="未决问题">未决问题</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="交接类型">交接类型</span>
+              <select id="knowledge-kind">
+                <option value="" data-i18n="全部交接类型">全部交接类型</option>
+                <option value="claim" data-i18n="主张">主张</option>
+                <option value="decision" data-i18n="决定">决定</option>
+                <option value="evidence" data-i18n="证据">证据</option>
+                <option value="todo" data-i18n="待办">待办</option>
+                <option value="review_finding" data-i18n="复核问题">复核问题</option>
+                <option value="open_question" data-i18n="未决问题">未决问题</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="条目状态">条目状态</span>
+              <select id="knowledge-status">
+                <option value="" data-i18n="全部状态">全部状态</option>
+                <option value="open" data-i18n="待处理">待处理</option>
+                <option value="claimed" data-i18n="已认领">已认领</option>
+                <option value="supported" data-i18n="已支持">已支持</option>
+                <option value="refuted" data-i18n="已反驳">已反驳</option>
+                <option value="resolved" data-i18n="已解决">已解决</option>
+                <option value="superseded" data-i18n="已作废">已作废</option>
+                <option value="blocked" data-i18n="受阻">受阻</option>
+              </select>
+            </label>
+            <label class="field">
+              <span data-i18n="冲突状态">冲突状态</span>
+              <select id="knowledge-conflict">
+                <option value="" data-i18n="全部冲突">全部冲突</option>
+                <option value="none" data-i18n="无冲突">无冲突</option>
+                <option value="open" data-i18n="未决冲突">未决冲突</option>
+                <option value="resolved" data-i18n="冲突已裁决">冲突已裁决</option>
               </select>
             </label>
             <label class="field field-inline">
@@ -3510,6 +3619,7 @@
             </label>
           </div>
           <p class="field-note" id="knowledge-summary" aria-live="polite"></p>
+          <p class="knowledge-conflicts" id="knowledge-conflicts" role="status" hidden></p>
           <ul class="knowledge-list" id="knowledge-list"></ul>
           <div class="audit-foot">
             <button

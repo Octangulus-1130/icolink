@@ -19,6 +19,7 @@ import { createActionRunner, noteBackgroundError } from './action-runner.js';
 import { createArtifactsController } from './controllers/artifacts.js';
 import { createWorkspaceController } from './controllers/workspace.js';
 import { createAuditController } from './controllers/audit.js';
+import { createScoresController } from './controllers/scores.js';
 import { createProjectsController } from './controllers/projects.js';
 import { createHarnessesController } from './controllers/harnesses.js';
 import { createSettingsController } from './controllers/settings.js';
@@ -55,7 +56,8 @@ let workflowEditor = null,
   triggersView = null;
 let artifactsController = null,
   workspaceController = null,
-  auditController = null;
+  auditController = null,
+  scoresController = null;
 let projectsController = null,
   harnessesController = null,
   settingsController = null;
@@ -455,10 +457,21 @@ function createViewControllers() {
     harnessLabel,
     showSheet,
     hideSheet,
+    onOpenScores: () => scoresController?.open(),
   });
   artifactsController.bind();
   workspaceController.bind();
   auditController.bind();
+  scoresController = createScoresController({
+    request: api,
+    errorText: errText,
+    state,
+    ui,
+    harnessLabel,
+    showSheet,
+    hideSheet,
+  });
+  scoresController.bind();
   exportController = createExportController({
     request: api,
     apiBlob,

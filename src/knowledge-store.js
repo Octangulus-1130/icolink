@@ -13,7 +13,8 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
-import { ENTRY_TYPES, STAGE, VERIFICATION } from './knowledge.js';
+import { STAGE, VERIFICATION, normalizeHandoffFields } from './knowledge.js';
+import { MAX_PROBLEMS, cleanText as baseCleanText, cleanupRelations } from './knowledge-handoff.js';
 import { writeJsonDurable } from './storage/session-files.js';
 import { redact } from './util.js';
 
@@ -29,9 +30,6 @@ const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
 const RUN_FILE_RE = /^(run_[A-Za-z0-9_-]{4,40})\.json$/;
 const PROJECT_ID_RE = /^prj_[a-z0-9]{8,20}$/;
 const KNOWLEDGE_ID_RE = /^knowledge-\d{1,4}$/;
-const TYPE_SET = new Set(Object.values(ENTRY_TYPES));
-const VERIFY_SET = new Set(Object.values(VERIFICATION));
-const STAGE_SET = new Set(Object.values(STAGE));
 
 function cleanText(value, max) {
   if (typeof value !== 'string') return '';
@@ -43,49 +41,43 @@ function cleanRawText(value, max) {
   return redact(value).slice(0, max);
 }
 
-/** 一条知识条目的白名单投影 + 脱敏（读取与写入共用）。 */
+/** 与内存归一同一套白名单清洗，再叠加凭据脱敏。 */
+function storeScrub(value, max, options) {
+  return redact(baseCleanText(value, max, options))
+    .slice(0, max)
+    .trim();
+}
+
+/** 一条知识条目的白名单投影 + 脱敏（读取与写入共用，旧记录补默认字段）。 */
 export function sanitizeKnowledgeEntry(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const id = typeof raw.id === 'string' && KNOWLEDGE_ID_RE.test(raw.id) ? raw.id : '';
   if (!id) return null;
-  const content = cleanRawText(raw.content, 600).trim();
-  if (!content) return null;
-  const at = cleanText(raw.createdAt, 40) || cleanText(raw.updatedAt, 40);
-  const updated = cleanText(raw.updatedAt, 40) || at;
-  const entry = {
-    id,
-    type: TYPE_SET.has(raw.type) ? raw.type : ENTRY_TYPES.FACT,
-    content,
-    sourceHarness: cleanText(raw.sourceHarness, 40),
-    sourceTask: cleanText(raw.sourceTask, 40),
-    verification: VERIFY_SET.has(raw.verification) ? raw.verification : VERIFICATION.PENDING,
-    stage: STAGE_SET.has(raw.stage) ? raw.stage : STAGE.DRAFT,
-    references: Array.isArray(raw.references)
-      ? raw.references
-          .filter((ref) => ref && typeof ref === 'object')
-          .slice(-12)
-          .map((ref) => ({
-            by: cleanText(ref.by, 40) || 'unknown',
-            at: cleanText(ref.at, 40),
-          }))
-      : [],
-    createdAt: at,
-    updatedAt: updated,
-  };
-  if (typeof raw.verifiedBy === 'string' && raw.verifiedBy.trim()) {
-    entry.verifiedBy = cleanText(raw.verifiedBy, 40);
-  }
-  return entry;
+  const fields = normalizeHandoffFields({ ...raw, id }, { scrub: storeScrub });
+  if (!fields.content) return null;
+  return { id, ...fields };
 }
 
 function countsOf(entries) {
   let confirmed = 0;
   let disputed = 0;
+  let openConflicts = 0;
   for (const entry of entries) {
     if (entry.stage === STAGE.CONFIRMED) confirmed += 1;
     if (entry.verification === VERIFICATION.DISPUTED) disputed += 1;
+    if (entry.conflictState === 'open') openConflicts += 1;
   }
-  return { total: entries.length, confirmed, disputed };
+  return { total: entries.length, confirmed, disputed, openConflicts };
+}
+
+/** 写侧与读侧同一 512 KB 字节上限：超限时裁掉最旧条目，保证落盘后仍可被读回。 */
+function trimRecordToBytes(record) {
+  const byteLength = () => Buffer.byteLength(JSON.stringify(record, null, 2), 'utf8');
+  while (record.entries.length > 1 && byteLength() > MAX_KNOWLEDGE_FILE_BYTES) {
+    record.entries.shift();
+    record.counts = countsOf(record.entries);
+  }
+  return byteLength() <= MAX_KNOWLEDGE_FILE_BYTES;
 }
 
 /** 一次运行的知识记录清洗（不信任磁盘 JSON）。 */
@@ -100,6 +92,18 @@ export function sanitizeKnowledgeRecord(raw, { expectedRunId = '' } = {}) {
         .map((entry) => sanitizeKnowledgeEntry(entry))
         .filter(Boolean)
     : [];
+  // 记录级关系清洗：去越界/自引用/成环，显式冲突两端一致（旧记录缺字段已由条目补默认）。
+  const byId = new Map();
+  for (const entry of entries) if (!byId.has(entry.id)) byId.set(entry.id, entry);
+  cleanupRelations(byId);
+  const cleanedEntries = [...byId.values()];
+  const problems = Array.isArray(raw.problems)
+    ? raw.problems
+        .filter((item) => typeof item === 'string')
+        .slice(-MAX_PROBLEMS)
+        .map((item) => cleanRawText(item, 200))
+        .filter(Boolean)
+    : [];
   return {
     schema: KNOWLEDGE_SCHEMA,
     runId,
@@ -110,8 +114,9 @@ export function sanitizeKnowledgeRecord(raw, { expectedRunId = '' } = {}) {
     mode: cleanText(raw.mode, 20),
     createdAt: cleanText(raw.createdAt, 40),
     updatedAt: cleanText(raw.updatedAt, 40) || cleanText(raw.createdAt, 40),
-    entries,
-    counts: countsOf(entries),
+    entries: cleanedEntries,
+    counts: countsOf(cleanedEntries),
+    problems,
   };
 }
 
@@ -147,6 +152,7 @@ function emptySearch(extra = {}) {
   return { entries: [], nextCursor: null, total: 0, scanned: 0, truncated: false, ...extra };
 }
 
+// eslint-disable-next-line complexity -- 检索约束逐项解析默认值，线性校验集中一处。
 function buildSearchConstraints(raw) {
   const {
     query = '',
@@ -155,6 +161,9 @@ function buildSearchConstraints(raw) {
     runId = '',
     threadId = '',
     type = '',
+    kind = '',
+    status = '',
+    conflict = '',
     stage = '',
     verification = '',
     from = '',
@@ -179,6 +188,9 @@ function buildSearchConstraints(raw) {
     runId,
     threadId,
     type,
+    kind,
+    status,
+    conflict,
     stage,
     verification,
     fromMs: from ? Date.parse(from) : null,
@@ -205,6 +217,9 @@ function recordMatchesScope(record, c) {
 
 function entryMatches(entry, record, c) {
   if (c.type && entry.type !== c.type) return false;
+  if (c.kind && entry.kind !== c.kind) return false;
+  if (c.status && entry.status !== c.status) return false;
+  if (c.conflict && entry.conflictState !== c.conflict) return false;
   if (c.stage && entry.stage !== c.stage) return false;
   if (c.verification && entry.verification !== c.verification) return false;
   if (c.fromMs != null || c.toMs != null) {
@@ -214,7 +229,22 @@ function entryMatches(entry, record, c) {
     if (c.toMs != null && at > c.toMs) return false;
   }
   if (!c.q) return true;
-  const hay = [entry.content, entry.id, entry.sourceHarness, entry.sourceTask, record.title, record.runId]
+  const evidenceRefs = Array.isArray(entry.evidence)
+    ? entry.evidence.map((item) => `${item.kind} ${item.ref}`).join('\n')
+    : '';
+  const hay = [
+    entry.content,
+    entry.id,
+    entry.kind,
+    entry.status,
+    entry.sourceHarness,
+    entry.sourceTask,
+    entry.authorRole,
+    entry.taskId,
+    evidenceRefs,
+    record.title,
+    record.runId,
+  ]
     .join('\n')
     .toLowerCase();
   return hay.includes(c.q);
@@ -388,6 +418,7 @@ export class KnowledgeStore {
   }
 
   /** 保存一次运行的知识快照；返回是否写入成功，不因失败抛出到运行流程。 */
+  // eslint-disable-next-line complexity -- 落盘前元数据补全、白名单清洗、字节裁剪与链接预检集中一处。
   saveRun(meta = {}, snapshot = {}) {
     const runId = typeof meta?.runId === 'string' ? meta.runId : '';
     if (!runId || !RUN_ID_RE.test(runId)) throw new Error('非法的运行 id');
@@ -409,10 +440,12 @@ export class KnowledgeStore {
         createdAt: typeof meta.createdAt === 'string' && meta.createdAt ? meta.createdAt : now,
         updatedAt: now,
         entries: entries.slice(0, KNOWLEDGE_MAX_ENTRIES_PER_RUN),
+        problems: Array.isArray(snapshot?.problems) ? snapshot.problems : [],
       },
       { expectedRunId: runId },
     );
     if (!record) return false;
+    if (!trimRecordToBytes(record)) return false;
     try {
       this.ensureRoot();
       const file = this.fileFor(runId);

@@ -83,7 +83,7 @@ export function createTaskReviewer({ roster, runStep }) {
     if (!reviewer) return unreviewed(meta, `找不到复核者 ${selection.reviewerId}`);
     const step = await runStep(reviewer, {
       prompt: buildReviewPrompt(task, { previousReview, output, artifacts }),
-      role: 'worker',
+      role: 'checker',
       label: `复核 ${task.title}`.slice(0, 40),
       // 复核不是交付物：它不产出成果，算进「有没有结果」会让汇总误判。
       deliverable: false,
@@ -123,7 +123,7 @@ export function createQualityReviewer({ roster, runStep }) {
     const reviewer = roster[0];
     const step = await runStep(reviewer, {
       prompt: buildQualityPrompt(summary),
-      role: 'worker',
+      role: 'verifier',
       label: '结果质量评审',
       deliverable: false,
     });

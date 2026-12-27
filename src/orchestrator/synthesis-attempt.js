@@ -18,6 +18,7 @@ import { classifyFailure } from '../task-graph/errors.js';
 import { fitPromptForArgv, stepTimeoutMs, synthPrompt } from './prompts.js';
 import { nowIso } from '../util.js';
 import { persistStepRaw } from '../raw-store.js';
+import { normalizeStepUsage } from '../usage-normalize.js';
 
 /**
  * @param {object} deps
@@ -277,6 +278,8 @@ export function createSynthesisAttempt(deps) {
         // 资源限制同样要落进记录：否则「汇总有没有被限住」只能靠读代码回答。
         limits: result.limits || null,
         failure: synthesisFailure,
+        // 汇总也是真实调用：步骤级用量沿用同一套三态口径。
+        usage: normalizeStepUsage(result.usage),
         ...rawMeta,
         ...(result.outputLimit && typeof result.outputLimit === 'object'
           ? {

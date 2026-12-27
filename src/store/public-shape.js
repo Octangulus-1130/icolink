@@ -12,6 +12,8 @@ import { sanitizeQuality } from './quality-shape.js';
 import { sanitizeReviewHistory } from '../task-graph/review.js';
 import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
+import { normalizeStepUsage } from '../usage-normalize.js';
+import { sanitizeTaskHistory } from './task-history.js';
 
 import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
@@ -284,6 +286,8 @@ function publicStep(step) {
     thinkingLength: typeof step.thinking === 'string' ? step.thinking.length : 0,
     // 这一步的上下文压缩记录（O-211）。null 表示没有注入材料，不是「没压缩」。
     context: step.context ? redactDeep(step.context) : null,
+    // 步骤级用量三态（旧记录没有该字段时不凭空补）。
+    ...(step.usage && typeof step.usage === 'object' ? { usage: normalizeStepUsage(step.usage) } : {}),
     // 这一次 spawn 是否被资源上限包住（A-407）。汇总是另一次真实调用，
     // 不把它带上，「汇总有没有被限住」就只能靠读代码回答。
     limits: step.limits ? redactDeep(step.limits) : null,
@@ -469,6 +473,10 @@ function publicGraph(graph) {
             }))
         : [],
       reviews: publicReviewsOf(task?.reviews),
+      history: sanitizeTaskHistory(task?.history),
+      ...(typeof task?.taskType === 'string' && task.taskType
+        ? { taskType: cleanText(task.taskType, 40) }
+        : {}),
       assignmentReasons: cleanList(task?.assignmentReasons, 120),
       outputDigest: cleanText(task?.outputDigest, 120),
       when:

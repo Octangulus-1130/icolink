@@ -20,6 +20,8 @@ import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThre
 import { sanitizeThreadRefs } from '../thread-refs.js';
 import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
+import { sanitizeTaskHistory } from './task-history.js';
+import { normalizeStepUsage } from '../usage-normalize.js';
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
 
@@ -184,6 +186,9 @@ export function sanitizeStoredRun(item) {
     id: item.id,
     // 运行种类（C-02）：试运行与正式运行隔离；旧记录缺字段按正式 `run`。
     kind: sanitizeRunKind(item.kind),
+    ...(typeof item.taskType === 'string' && item.taskType.trim()
+      ? { taskType: redact(item.taskType.trim()).slice(0, 40) }
+      : {}),
     // 工作流溯源（C-03）：旧运行没有这些字段时投影为空/未知。
     workflowId: workflow.workflowId,
     workflowName: workflow.workflowName,
@@ -947,6 +952,12 @@ export function sanitizeTaskGraph(raw) {
               }))
           : [],
         reviews: sanitizeReviewHistory(task.reviews),
+        // 失败历史有界持久化（最多 8 条，error/reason 脱敏截断）。
+        history: sanitizeTaskHistory(task.history),
+        // 可选任务类型（安全词清洗；缺省由评分引擎回退 requires[0]/domain/未标注）。
+        ...(typeof task.taskType === 'string' && task.taskType.trim()
+          ? { taskType: redact(task.taskType.trim()).slice(0, 40) }
+          : {}),
         assignmentReasons: list(task.assignmentReasons, 4, 120),
         outputDigest: redact(text(task.output ?? task.outputDigest ?? '', 240)).slice(0, 120),
         // 条件执行（A-404）：续跑与重跑都要沿用条件；跳过状态要让界面
@@ -1198,6 +1209,8 @@ function sanitizeStoredStep(step) {
     limits: sanitizeLimits(step.limits),
     // P0-1：展示过滤标记与 raw 留档元数据。旧记录没有就不补字段。
     ...stepRawMetaFields(step),
+    // 步骤级用量三态（新记录写入；旧记录没有就不补字段，读作未知）。
+    ...(step.usage && typeof step.usage === 'object' ? { usage: normalizeStepUsage(step.usage) } : {}),
     // P1-7：重跑关系（旧步骤 supersededBy 指向新尝试，新步骤 retryOf 指向旧步骤）。
     ...(typeof step.retryOf === 'string' && step.retryOf ? { retryOf: text(step.retryOf, 40) } : {}),
     ...(typeof step.supersededBy === 'string' && step.supersededBy

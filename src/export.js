@@ -636,11 +636,44 @@ async function runEntries({
           knowledge.map((entry) => ({
             id: entry.id,
             type: entry.type,
+            kind: entry.kind || '',
+            status: entry.status || '',
             content: exportedText(entry.content, 1200),
             stage: entry.stage,
             verification: entry.verification,
+            conflictState: entry.conflictState || 'none',
+            ...(Array.isArray(entry.conflictsWith) && entry.conflictsWith.length
+              ? { conflictsWith: entry.conflictsWith.slice(0, 8).map((id) => exportedText(id, 40)) }
+              : {}),
+            ...(Array.isArray(entry.supersedes) && entry.supersedes.length
+              ? { supersedes: entry.supersedes.slice(0, 8).map((id) => exportedText(id, 40)) }
+              : {}),
+            ...(Array.isArray(entry.relatesTo) && entry.relatesTo.length
+              ? { relatesTo: entry.relatesTo.slice(0, 8).map((id) => exportedText(id, 40)) }
+              : {}),
+            ...(Array.isArray(entry.evidence) && entry.evidence.length
+              ? {
+                  evidence: entry.evidence.slice(0, 6).map((item) => ({
+                    kind: item.kind,
+                    ref: exportedText(item.ref, 200),
+                    ...(item.sha256 ? { sha256: item.sha256 } : {}),
+                    ...(item.range ? { range: exportedText(item.range, 40) } : {}),
+                    ...(item.note ? { note: exportedText(item.note, 160) } : {}),
+                  })),
+                }
+              : {}),
+            ...(entry.resolution
+              ? {
+                  resolution: {
+                    by: exportedText(entry.resolution.by, 40),
+                    at: exportedText(entry.resolution.at, 40),
+                    note: exportedText(entry.resolution.note || '', 200),
+                  },
+                }
+              : {}),
             sourceHarness: entry.sourceHarness,
             sourceTask: entry.sourceTask,
+            authorRole: entry.authorRole || '',
             createdAt: entry.createdAt,
           })),
         ),

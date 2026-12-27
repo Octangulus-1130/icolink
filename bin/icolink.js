@@ -16,6 +16,7 @@ import { commandBackup, commandRestore } from './commands/backup.js';
 import { commandDoctor } from './commands/doctor.js';
 import { commandRuns } from './commands/runs.js';
 import { commandStats } from './commands/stats.js';
+import { commandScores } from './commands/scores.js';
 import { commandKnowledge } from './commands/knowledge.js';
 import { commandDiagnostics } from './commands/diagnostics.js';
 import { waitForRun } from './wait-run.js';
@@ -85,6 +86,12 @@ const VALUE_FLAGS = new Set([
   'verification',
   'cursor',
   'includeTrials',
+  // Harness 评分筛选
+  'bucket',
+  'role',
+  'mode',
+  'source',
+  'harnessId',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -152,6 +159,12 @@ const HELP = `icolink · 本地多 Harness 协作台
   icolink runs compare <runIdA> <runIdB> [--json]  只读对比两次运行
   icolink stats [--days 30] [--from ISO] [--to ISO] [--project prj_x] [--json]
                                             只读统计（与 /api/stats 同源）
+  icolink scores [--harness id] [--bucket key] [--role maker|checker|verifier|synthesizer|lead]
+                 [--mode lead] [--days N] [--from ISO] [--to ISO] [--project prj_x]
+                 [--source auto|derived|aggregate] [--includeTrials 0|1] [--json]
+                                            只读 Harness 实证评分卡（仅展示，不影响派活）
+  icolink scores explain <harness> [--bucket key] [--role ...] [--days N] [--json]
+                                            只读评分解释（维度公式/先验与实证权重/样本摘要）
   icolink knowledge search --run <runId>|--project <prj_x>|--workspace <目录>|--thread <runId>
                     [--query 词] [--type ...] [--stage draft|confirmed]
                     [--verification ...] [--from ISO] [--to ISO] [--limit N] [--json]
@@ -222,6 +235,7 @@ async function main() {
   if (command === 'workflows') return commandWorkflows(argv, { parseArgs });
   if (command === 'runs') return commandRuns(argv, { parseArgs });
   if (command === 'stats') return commandStats(argv, { parseArgs });
+  if (command === 'scores') return commandScores(argv, { parseArgs });
   if (command === 'knowledge') return commandKnowledge(argv, { parseArgs });
   if (command === 'diagnostics') return commandDiagnostics(argv, { parseArgs });
   if (command === 'recover') return commandRecover(argv, { parseArgs });

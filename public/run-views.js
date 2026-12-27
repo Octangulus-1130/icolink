@@ -151,7 +151,7 @@ export function participantCount(run, entries = []) {
       const harnessId = typeof entry.harnessId === 'string' ? entry.harnessId.trim() : '';
       const name = typeof entry.name === 'string' ? entry.name.trim() : '';
       if (!harnessId && !name) return null;
-      return { harnessId, name, synthesis: entry.role === 'synthesis' };
+      return { harnessId, name, synthesis: entry.role === 'synthesis' || entry.role === 'synthesizer' };
     })
     .filter(Boolean);
   // 同一份快照里可能一部分条目有 harnessId、另一部分只有名字（旧数据 / 手工夹具）。

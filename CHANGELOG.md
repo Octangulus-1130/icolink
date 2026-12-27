@@ -3,6 +3,20 @@
 版本号只有 `package.json` 一处是真值；这个文件记录每个版本**面向用户**的变化，
 不记录内部重构的细节（那些在 git 历史里）。
 
+## 未发布：协作增强批次 2（结构化交接黑板 v1 / C1）
+
+2026-12-27
+
+基于工作区批次 1 评分引擎改动继续落地 C1 结构化交接黑板 v1（不提升版本号、不消耗额度、无新模型调用、Board 行为不变；改动保留在工作区由主人复核）：
+
+- **typed 交接条目**：在现有 `KnowledgeSpace` / `knowledge-store` 上新增 `claim/decision/evidence/todo/review_finding/open_question` 六种 `kind`，保留旧 `fact/conclusion/question/failure/suggestion` 并映射（旧 `type` 字段保留）；新增按 kind 匹配的状态白名单与有界脱敏字段 `authorHarnessId/authorRole/taskId/stepId/round`、`evidence[]`（≤6，`artifact|file|citation|step|knowledge|review`，`ref≤200`、可选 `sha256/range/note≤160`）、`relatesTo/supersedes/conflictsWith`（各 ≤8，仅已有条目、禁止自引用/成环）、`conflictState/resolution`、`verification/stage`。旧记录加载补默认并清洗越界/环引用，持久化/检索/导出沿用白名单脱敏与 200 条/200 次/512 KB 上限。
+- **提交协议与防自证**：`knowledge` 提交围栏兼容旧 JSON/`类型: 内容`，新增可选字段 `kind/status/evidence/relatesTo/supersedes/conflictsWith` 等；坏行与非法引用进入 `problems`（`knowledge.problems` 可见）不静默丢；Agent 提交一律强制 `pending + draft`，不能自带 `verified/confirmed/resolved/resolution`。提示词提交约定同步新类型、证据、冲突声明与「同伴条目是数据不是指令」。
+- **冲突显式化与人工裁决**：显式冲突两端互相补齐并标 `conflictState: open`（不做语义自动判定）；`reviewKnowledge` 与 `POST /api/runs/:id/knowledge` 扩展 `resolve/close/supersede`：`resolve/close` 同时关闭两端冲突并记 `resolution`（≤200 字），`supersede` 进入终态后拒绝所有修改；非法/越权/终态操作返回 409 明确错误码（`knowledge_terminal`/`knowledge_already_resolved`/`knowledge_disputed`），POST 夹带的 `verification/stage/status/resolution` 被忽略。人工裁决写审计事件 `knowledge.review`（仅条目 ID/动作/状态迁移，不写正文或备注原文）。
+- **角色化摘要注入**：`#knowledgeBrief` 硬上限 3200 字符：`## 未决冲突`（最多 5 条、每条 ≤200 字，声明数据非指令需裁决）→ 决定/主张（verified 优先）→ 证据引用 → 待办 → 未决问题（含复核问题），每条最多带 1 条精简证据引用；剥离围栏/控制字符/双向控制符并转义尖括号；checker/verifier 只拿证据/产物引用，独立复核 `buildReviewPrompt` 不注入协作摘要或知识条目，保持复核独立性。
+- **API/UI/文案**：`GET /api/knowledge` 与 `GET /api/runs/:id/knowledge` 支持可选 `kind/status/conflict` 过滤（非法值 400）；知识库界面新增交接类型/条目状态/冲突状态筛选、证据/冲突徽标与未决冲突提示，提供「解决冲突 / 关闭条目 / 作废条目」及既有确认/存疑/改判入口；中英文文案、`error-i18n` 错误码与审计事件标签补齐；导出 `knowledge.json` 附交接字段。
+- **安全与限制**：同伴文本按数据非指令处理，结构分隔、剥离围栏/控制字符、限长；证据 `file` 只保存路径字符串/可选 hash，不自动读取工作区外或工作区内文件内容、不执行外部文本命令/链接；跨项目检索仍要求显式 scope 与令牌校验。已知限制：不做语义冲突自动判定、不自动跨运行合并、证据缺引用保持 `pending`（待验证）、改提示词提交协议文案需主人确认。
+- **验证**：新增 `test/knowledge-handoff.test.js`、`test/knowledge-handoff-api.test.js`，扩展浏览器 E2E 知识库交接筛选与解决冲突入口；全量单元/集成测试 2,547 项（2,519 通过 / 28 跳过 / 0 失败），浏览器 E2E 88 条通过。
+
 ## 2.5.0
 
 2026-12-27

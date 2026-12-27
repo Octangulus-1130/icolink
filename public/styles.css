@@ -8940,3 +8940,145 @@ div.evidence-row {
   font: inherit;
   font-size: var(--text-sm);
 }
+
+/* Harness scorecard (batch 1, display-only) */
+.score-cards {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+.score-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface);
+}
+.score-head {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.score-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.score-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.score-confidence {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+}
+.score-conf-stable {
+  border-color: var(--ok, #2e7d32);
+}
+.score-conf-insufficient {
+  opacity: 0.7;
+}
+.score-fallback {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.score-numbers {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-left: auto;
+}
+.score-main {
+  font-size: 24px;
+  font-weight: 700;
+}
+.score-sub {
+  font-size: 12px;
+  opacity: 0.75;
+}
+.score-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  opacity: 0.8;
+  margin: 6px 0;
+}
+.score-dims {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0;
+}
+.score-dim {
+  display: grid;
+  grid-template-columns: 96px 1fr 150px;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+.score-dim.is-unknown {
+  opacity: 0.65;
+}
+.score-dim-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+  display: block;
+}
+.score-dim-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent, #3b82f6);
+}
+.score-trend {
+  font-size: 12px;
+  margin-top: 6px;
+  opacity: 0.85;
+}
+.score-notes {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.score-global-notes {
+  margin-top: 12px;
+}
+.scores-drawer {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface);
+}
+.scores-drawer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.score-explain-table {
+  width: 100%;
+  margin: 8px 0;
+}
+.score-sample-list {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 12px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
+}
+.score-trend-chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}

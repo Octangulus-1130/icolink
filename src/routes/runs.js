@@ -38,6 +38,7 @@ import {
 import { knownHarnessIds } from '../workflows/launch.js';
 import { compareRunDeliverables } from '../workflows/deliverables.js';
 import { stripKnowledgeBlocks } from '../knowledge-filter.js';
+import { parseKnowledgeEntryFilters } from './knowledge.js';
 import { canRecordDecision } from '../decision-gate.js';
 import { queryRunEvents } from '../event-spill.js';
 import { scopedBudgetView } from './budget.js';
@@ -734,13 +735,45 @@ async function postBudget(req, res, { core, runId }) {
 
 // 人工核验（O-209 第 11 条）：把 Agent 提交的「待验证 / 草稿」变成
 // 可信结论，或者反过来标记争议。Agent 自己说了不算。
+// eslint-disable-next-line complexity -- 裁决动作 + 审计字段组装集中一处。
 async function postKnowledge(req, res, { core, runId }) {
   const body = await readJsonBody(req);
+  const id = stringOf(body?.id);
+  const action = stringOf(body?.action);
+  const before = core.orchestrator.knowledgeOf?.(runId)?.entries?.find((item) => item.id === id) || null;
   const entry = core.orchestrator.reviewKnowledge(runId, {
-    id: stringOf(body?.id),
-    action: stringOf(body?.action),
+    id,
+    action,
     content: stringOf(body?.content),
+    note: stringOf(body?.note),
   });
+  // 人工裁决留痕：只记事件与状态迁移，不写条目正文或裁决备注原文。
+  try {
+    const run =
+      core.store?.get?.(runId) ||
+      (typeof core.store?.readSanitized === 'function' ? core.store.readSanitized(runId) : null);
+    const scope = { runId };
+    if (run?.projectId) scope.projectId = run.projectId;
+    core.audit?.append?.({
+      type: 'run',
+      event: 'knowledge.review',
+      scope,
+      outcome: 'ok',
+      actor: { kind: 'user' },
+      detail: {
+        entryId: entry.id,
+        action,
+        fromStatus: before?.status || '',
+        toStatus: entry.status || '',
+        fromVerification: before?.verification || '',
+        toVerification: entry.verification || '',
+        conflictState: entry.conflictState || 'none',
+        hasNote: Boolean(stringOf(body?.note).trim()),
+      },
+    });
+  } catch {
+    /* 审计写入失败不推翻已经完成的人工裁决 */
+  }
   sendJson(res, 200, { entry, knowledge: core.orchestrator.knowledgeOf(runId) });
   return true;
 }
@@ -930,12 +963,43 @@ async function getArtifacts(req, res, { core, runId }) {
   return true;
 }
 
-// 结构化知识（O-209 / P1-1）。内存里没有时 orchestrator.knowledgeOf 会从
-// 持久化存储读回；只有确实没有这一次的知识记录才返回 404。
-function getKnowledge(req, res, { core, runId }) {
+// 结构化知识（O-209 / P1-1 / C1）。内存里没有时 orchestrator.knowledgeOf 会从
+// 持久化存储读回；只有确实没有这一次的知识记录才返回 404。可选 kind/status/
+// conflict 过滤只过滤返回条目并同步总数，不改变存储与权限边界。
+function knowledgeCounts(entries) {
+  let confirmed = 0;
+  let disputed = 0;
+  let openConflicts = 0;
+  for (const entry of entries) {
+    if (entry.stage === 'confirmed') confirmed += 1;
+    if (entry.verification === 'disputed') disputed += 1;
+    if (entry.conflictState === 'open') openConflicts += 1;
+  }
+  return { total: entries.length, confirmed, disputed, openConflicts };
+}
+
+function getKnowledge(req, res, { core, runId, url }) {
   const knowledge = core.orchestrator.knowledgeOf(runId);
   if (!knowledge) throw new HttpError(404, '这次运行没有知识记录', 'knowledge_missing');
-  sendJson(res, 200, { knowledge });
+  const filters = url ? parseKnowledgeEntryFilters(url) : { kind: '', status: '', conflict: '' };
+  if (!filters.kind && !filters.status && !filters.conflict) {
+    sendJson(res, 200, { knowledge });
+    return true;
+  }
+  const entries = (Array.isArray(knowledge.entries) ? knowledge.entries : []).filter(
+    (entry) =>
+      (!filters.kind || entry.kind === filters.kind) &&
+      (!filters.status || entry.status === filters.status) &&
+      (!filters.conflict || entry.conflictState === filters.conflict),
+  );
+  sendJson(res, 200, {
+    knowledge: {
+      ...knowledge,
+      entries,
+      counts: { ...(knowledge.counts || {}), ...knowledgeCounts(entries) },
+      filters,
+    },
+  });
   return true;
 }
 

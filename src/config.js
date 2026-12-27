@@ -27,6 +27,7 @@ import {
 } from './config/bridge.js';
 import { DECISION_GATE_DEFAULT, sanitizeDecisionGateSettings } from './decision-gate.js';
 import { EVENTS_PERSIST_DEFAULT, sanitizeEventsSettings } from './event-spill.js';
+import { DEFAULT_EMPIRICAL_SCORING, sanitizeEmpiricalScoring } from './harness-score/policy.js';
 
 export { bridgePlan, bridgeSuggestedFor, decideBridge, endpointProtocolOf };
 import {
@@ -119,6 +120,8 @@ function defaultSettings() {
     decisionGate: { ...DECISION_GATE_DEFAULT },
     // C3：事件窗口按需落盘。默认关闭，关闭时绝不创建事件文件。
     events: { ...EVENTS_PERSIST_DEFAULT },
+    // 批次 1：Harness 实证评分只读展示（默认开启展示；assignInfluence 固定 off）。
+    empiricalScoring: { ...DEFAULT_EMPIRICAL_SCORING, excludeHarnesses: [] },
     // P2-6 批次 3：推荐安全基线启用状态与原设置备份（只在用户点击时写入）。
     safetyBaseline: { active: false, appliedAt: '', limitsSupported: false, backup: null },
     // 旧版全局 envPassthrough 的原文。只用于界面提示与迁移说明，
@@ -298,6 +301,7 @@ function sanitizeSettings(raw) {
     },
     decisionGate: sanitizeDecisionGateSettings(source.decisionGate),
     events: sanitizeEventsSettings(source.events),
+    empiricalScoring: sanitizeEmpiricalScoring(source.empiricalScoring),
     safetyBaseline: sanitizeSafetyBaseline(source.safetyBaseline),
     // 旧版全局透传的存档。runner 只读每个 Harness 自己的清单，这一项
     // 永远不参与 spawn；留着是为了在界面上说清「它们已经不再生效」。

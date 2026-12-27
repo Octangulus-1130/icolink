@@ -724,7 +724,7 @@ export function collabBrief({
     lines.push(`这次任务由 ${total} 个 Agent 接力完成，你是其中一棒${others}`);
   } else if (mode === 'roundtable') {
     lines.push(`这次任务是 ${total} 个 Agent 的圆桌讨论，共 ${rounds || 1} 轮${others}`);
-  } else if (role === 'worker') {
+  } else if (role === 'worker' || role === 'maker') {
     const part = label ? `「${label}」` : '其中一块';
     const who = leadName ? `主管 ${leadName} 把任务拆给` : '任务被拆给';
     lines.push(

@@ -108,7 +108,7 @@ export function createTaskExecutor(deps) {
       // 永远停在「进行中」。
       step = await runStep(harness, {
         prompt: stepPrompt,
-        role: 'worker',
+        role: 'maker',
         label: task.title,
         context: contextInfo.stats,
         // 条目的「关联任务」靠它（O-209 第 8 条）：没有它，下游只能知道

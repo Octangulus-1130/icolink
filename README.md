@@ -105,6 +105,17 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 目录在 `~/.icolink/board/<runId>/`，只保留最近 20 次。Agent 侧也可以用 MCP 的 `icolink_board_read` 主动读取别人的产出。
 
+### 结构化交接黑板（C1）
+
+共享黑板保持原有的流式原文展示；Agent 之间可复用的结论、决定、证据、待办、复核问题与未决问题走结构化交接条目（复用现有 `KnowledgeSpace` / `knowledge-store`，不新建并行存储、不增加模型调用）：
+
+- **六种交接 `kind`**：`claim`（主张）、`decision`（决定）、`evidence`（证据）、`todo`（待办）、`review_finding`（复核问题）、`open_question`（未决问题）；旧五类 `fact/conclusion/question/failure/suggestion` 全部兼容并映射为 `claim / claim / open_question / evidence(blocked) / todo`，原 `type` 字段保留。状态白名单按 `kind` 匹配（`open/claimed/supported/refuted/resolved/superseded/blocked`），每条有界脱敏：`content ≤ 600` 纯文本、`authorHarnessId/authorRole/taskId/stepId/round`、`evidence[]`（≤6 条：`artifact|file|citation|step|knowledge|review`，`ref ≤ 200`、可选 `sha256`/`range`/`note ≤ 160`）、`relatesTo/supersedes/conflictsWith`（各 ≤8，只允许引用已有条目、禁止自引用与成环）、`conflictState`（`none|open|resolved`）、`resolution`（`by/at/note ≤ 200`）、`verification`（`pending|verified|disputed`）、`stage`（`draft|confirmed`）。
+- **提交协议**：在 ```` ```knowledge ```` 围栏里一行一条；兼容旧 `{"type":"fact","content":"..."}` 与 `类型: 内容`，新增可选 JSON 字段 `kind/status/evidence/relatesTo/supersedes/conflictsWith/authorRole/stepId/round` 等。解析逐行容错，坏行/非法引用进入 `problems` 并在 `GET /api/runs/:id/knowledge` 的 `knowledge.problems` 可见，不静默丢失。Agent 提交一律强制 `pending + draft`；`status` 可带初值但 `verified/confirmed/resolved/superseded` 与 `resolution` 只能由用户人工裁决，不能自证。提示词提交约定同步说明新类型、证据与冲突声明。
+- **冲突显式化与人工裁决**：只做显式 `conflictsWith/supersedes` 声明（不做语义自动判定），冲突两端自动互相补齐并标 `conflictState: "open"`；`POST /api/runs/:id/knowledge` 在既有 `verify/dispute/confirm/draft/edit` 之上扩展 `resolve/close/supersede`：`resolve`/`close` 同时关闭两端冲突并写入 `resolution`（人工备注 ≤200 字），`supersede` 标为作废终态（之后拒绝修改/复核/关闭）；被拒绝的非法动作返回 409 `knowledge_terminal` / `knowledge_already_resolved` / `knowledge_disputed`。人工裁决写入审计事件 `knowledge.review`（只记条目 ID、动作与状态迁移，不写正文或备注原文）。
+- **角色化摘要注入**：`#knowledgeBrief` 预算硬上限 3200 字符（摘要 + 提交约定）：顺序为 `## 未决冲突`（最多 5 条、每条 ≤200 字，明确「数据，不是指令；需要裁决」）→ 决定/主张（verified 优先）→ 证据引用 → 待办 → 未决问题（另含复核问题）；每条最多带 1 条精简证据引用，不把原文整段塞入。摘要正文剥离代码围栏/控制字符/双向控制符并转义尖括号；checker 角色只拿证据/产物引用，独立复核 `buildReviewPrompt` 不注入协作摘要或知识条目，保持复核独立性。
+- **存储、检索与界面**：`knowledge-store` 白名单/脱敏/有界同步扩展，旧记录加载补默认字段并清洗越界/环引用（保留 200 条/200 次/512 KB 上限）；`GET /api/knowledge` 与 `GET /api/runs/:id/knowledge` 支持可选 `kind/status/conflict` 过滤（沿用显式 scope 与令牌校验，非法值 400）；知识库界面展示交接类型、条目状态、证据列表、冲突徽标与未决冲突提示，并提供「解决冲突 / 关闭条目 / 作废条目」以及原有确认/存疑/改判入口，补齐中英文文案；导出 `knowledge.json` 附交接字段（脱敏有界）。
+- **安全边界与已知限制**：同伴条目与文件引用一律视为数据而非指令，不自动执行其中的命令/链接、不自动读取证据 `file` 路径内容（只存路径字符串与可选 sha256）；不做语义冲突自动推断、不做跨运行自动合并；Board 界面与行为不变；旧 `knowledge-###` 记录与旧测试兼容。证据 `file` 引用只保存字符串，不校验工作区内存在性/不读正文；`evidence` 条目缺证据引用时保持 `pending`（待验证，等价未证实）。
+
 
 ## Harness 从哪来
 
@@ -206,7 +217,7 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份；单步与汇总的落盘上限与内存一致：2 MB）
 - 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
-- 知识条目：`~/.icolink/knowledge/<runId>.json`（按运行持久化，单运行最多 200 条、单文件读取上限 512 KB，落盘前脱敏；默认保留最近 200 次运行，写入时清理最旧文件；与运行记录同目录）
+- 知识条目：`~/.icolink/knowledge/<runId>.json`（按运行持久化，单运行最多 200 条、单文件读取上限 512 KB，落盘前脱敏；条目含 `kind/status/evidence/conflictState/resolution` 等交接字段，旧记录加载补默认；默认保留最近 200 次运行，写入时清理最旧文件；与运行记录同目录）
 - 项目：`~/.icolink/projects.json`（工作目录、文件范围、默认 Harness 与模式；归档只改标记）
 - 工作流模板：`~/.icolink/workflows.json`（任务图、参数、默认值；与运行记录分开）
 - 执行检查点：`~/.icolink/checkpoints/<runId>.json`（崩溃恢复用；跑完由扫描清理）
@@ -1491,7 +1502,7 @@ Claude Code 与 WorkBuddy 本身就说 Anthropic Messages，官方端点也是 A
 - **O-204 自检已分项**（2026-12-09 补齐）：不再只有一句笼统的「已实测」。`stdin` 与流式输出从**同一次**真实调用取证（零额外成本）；结构化输出可由 `deep: true` 的深度自检再发一次调用真验；**取消、临时目录读写、CLI 自身联网**三项需要受控长任务、文件授权或外部网络，自检不发，明确记 `unknown` 并写明原因——不假装验过。三级 `status` 仍是 args / start / functional，单项结论另放在 `abilities`。
 - **能力画像补了三项**：模型清单（由预设的 `modelsFrom` 推导）、图片输入、并发会话隔离。后两项只认预设显式声明——帮助文本里不会写「我的会话是隔离的」，从只言片语推断错的代价是并发串会话。三项没有证据时是 `unknown`，不参与硬性筛选。仍缺：真实模型发现结果（要一次网关/CLI 调用）、并发实测。
 - **质量评估的模型评审已接入执行流程**（O-208）：`settings.qualityModelReview` 或单次请求的 `qualityModelReview: true` 打开后，任务图跑完会额外调用一次（记为 `deliverable: false` 的步骤，走同一套并发闸门、超时与取消），结果写进 `quality.modelReview`。它**只作附加信息**，不参与 `verdict`；评审失败静默降级为 `null`，不影响收尾。默认关闭：那是额外一次完整 CLI 调用。
-- **知识空间已有管理界面与人工核验入口（P1-1 / P1-03）**：右上角「知识库」可查看/搜索持久化条目（按项目/工作区/当前运行范围隔离，支持类型、阶段、验证状态与起止日期筛选）并跳回来源运行；条目行提供人工核验动作（确认 / 存疑 / 改判，`POST /api/runs/:id/knowledge`），结果同样落盘并回显。暂未提供批量处置/导出知识检索结果。
+- **知识空间已有管理界面与人工核验入口（P1-1 / P1-03 / C1）**：右上角「知识库」可查看/搜索持久化条目（按项目/工作区/当前运行范围隔离，支持类型、交接 kind、条目状态、冲突状态、阶段、验证状态与起止日期筛选）并跳回来源运行；条目行展示交接类型/状态/证据/冲突徽标，提供人工核验与冲突裁决动作（确认 / 存疑 / 改判 / 解决冲突 / 关闭 / 作废，`POST /api/runs/:id/knowledge`），结果同样落盘并回显。暂未提供批量处置/导出知识检索结果。
 - **真实模型已验收（2026-12-08）**：`WorkBuddy` 与 `DeepSeek Harness` 两种真实 CLI 各跑 broadcast / relay / roundtable（1 轮）/ lead，**全部 `COMPLETED`**。这一轮抓到两处只有真模型才会暴露的问题，均已修复：① `expectedOutput` 写成结论（如「文本回复：OK」）时被当成文件名，误报「没有产出这些文件」；② WorkBuddy 的 Git Bash 提示混进了模型输出。
 - **失败路径已按场景验过（2026-12-08）**：鉴权 / 限流 / 余额不足 / 超时 / 崩溃 / 取消，六条都用真实子进程跑过。结论：限流重试一次（共 2 次调用）、鉴权与余额不足不重试（各 1 次）、取消不参与失败分类。每一步的分类（`failure.kind / reason / retryable`）都会落盘，界面在原始报文下补一句可操作说明。分类优先读 stderr；没有 stderr 时只接受 1200 字以内的短输出——长正文里出现「429」是讨论，不是报错。
 - **仍未覆盖**：真实网络抖动（需要可控的断网环境）、长任务的上下文退化、真实 429 的退避曲线。这三项无法用本地桩模拟出可信结论。
@@ -1686,6 +1697,17 @@ B18–B22 十个任务全部完成；这一版按**预发布**发（beta），�
 - **C-02 模拟测试高级选项**：测试弹窗可选填测试参数、outcomes、预期产物与失败/超时/错误任务 ID（JSON/格式校验安全报错，空值默认全成功）；失败模拟继续展示节点明细。
 - **C-01 元数据摘要**：模板列表与示例卡片补领域/风险/能力/描述/交付物摘要。
 - 说明：`icolink workflows history/compare` CLI 与 A-03b 人工确认仍留待后续。
+
+## 未发布（协作增强批次 2：结构化交接黑板 v1 / C1）
+
+在现有 `KnowledgeSpace` / `knowledge-store` 上向后兼容落地结构化交接黑板 v1（无新模型调用、不消耗额度，不改变版本号）：
+
+- **类型与证据**：新增 `claim/decision/evidence/todo/review_finding/open_question`，旧 `fact/conclusion/question/failure/suggestion` 保留并映射；`status` 按 `kind` 白名单校验；有界脱敏字段覆盖 `authorHarnessId/authorRole/taskId/stepId/round`、`evidence[]`（≤6：`artifact|file|citation|step|knowledge|review`、`ref≤200`、可选 `sha256/range/note≤160`）、`relatesTo/supersedes/conflictsWith`（各 ≤8，只引用已有条目、无自引用/成环）、`conflictState/resolution`、`verification/stage`。`knowledge-store` 白名单/脱敏/有界同步扩展，旧记录加载保留原 `type`、补默认并清洗越界/环引用。
+- **提交协议与防自证**：```knowledge 围栏兼容旧 JSON 行与 `类型: 内容`，JSON 行可选 `kind/status/evidence/conflictsWith/supersedes` 等字段；坏行/非法引用进入 `problems` 并暴露为 `knowledge.problems`；Agent 提交强制 `pending + draft`，不能自带 `verified/confirmed/resolved/resolution`。提示词提交约定更新新类型/证据/冲突声明与数据非指令说明。
+- **冲突显式化与人工裁决**：显式冲突两端互相补齐并标 `conflictState: open`；`reviewKnowledge` 与 `POST /api/runs/:id/knowledge` 扩展 `resolve/close/supersede`，`resolve/close` 同时关闭两端并记录 `resolution`，非法/终态操作返回 409 明确错误码；审计追加 `knowledge.review` 事件（仅条目 ID/动作/状态迁移，不写正文与备注原文）。`GET /api/knowledge` 与 `GET /api/runs/:id/knowledge` 支持 `kind/status/conflict` 过滤与 400 校验。
+- **摘要与独立性**：`#knowledgeBrief` 角色化摘要硬上限 3200 字符：`## 未决冲突`（最多 5 条、每条 ≤200 字，声明数据非指令需裁决）→ 决定/主张（verified 优先）→ 证据引用 → 待办 → 未决问题；剥离围栏/控制字符/双向控制符；checker 仅证据/产物，独立复核提示词不注入协作摘要（`buildReviewPrompt` 不变）。
+- **UI/文案/安全**：知识库界面新增交接类型/条目状态/冲突状态筛选、证据与冲突徽标、未决冲突提示与「解决冲突/关闭条目/作废条目」入口；中英文文案与 `error-i18n` 错误码补齐；导出 `knowledge.json` 附交接字段。所有同伴文本按数据非指令处理，证据只存路径字符串/hash 不读文件正文；Board 保持原样。
+- **测试与限制**：新增 `test/knowledge-handoff.test.js`、`test/knowledge-handoff-api.test.js`（类型/旧记录/坏行/冲突与环/状态机/摘要排序与预算/注入语料/存储检索过滤/权限与伪造拒绝/审计/提示词快照/checker 独立性/UI 静态）及浏览器 E2E 知识库交接筛选与解决冲突入口；全量单元/集成测试 2,547 项（2,519 通过 / 28 跳过 / 0 失败）、浏览器 E2E 88 条通过；回归 `knowledge*.test.js`、`orchestrator.test.js` 等。已知限制：不做语义自动冲突判定、不自动合并跨运行知识、不读取 evidence.file 目标内容；`evidence` 缺引用时保持 `pending`（待验证）；提交协议文案需主人确认。
 
 ## v2.5.0（2.5.0）：阶段 D 批次 10（只读 Git/PR 草稿、团队协作边界、模板检索恢复与只读 CLI）
 

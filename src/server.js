@@ -19,6 +19,7 @@ import { createTriggerRoutes } from './routes/triggers.js';
 import { createRecoveryRoutes } from './routes/recovery.js';
 import { createWorkflowRoutes } from './routes/workflows.js';
 import { createStatsRoutes } from './routes/stats.js';
+import { createHarnessScoresRoutes } from './routes/harness-scores.js';
 import { createWorkspaceRoutes } from './routes/workspace.js';
 import { createSettingsRoutes } from './routes/settings.js';
 import { createHarnessRoutes } from './routes/harnesses.js';
@@ -87,6 +88,7 @@ export const STATIC_FILES = new Map([
   ['/app/controllers/artifacts.js', ['app/controllers/artifacts.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/workspace.js', ['app/controllers/workspace.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/audit.js', ['app/controllers/audit.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/scores.js', ['app/controllers/scores.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/projects.js', ['app/controllers/projects.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/harnesses.js', ['app/controllers/harnesses.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/settings.js', ['app/controllers/settings.js', 'text/javascript; charset=utf-8']],
@@ -692,6 +694,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const recoveryRoutes = createRecoveryRoutes({ core });
   const workflowRoutes = createWorkflowRoutes({ core });
   const statsRoutes = createStatsRoutes({ core });
+  const harnessScoresRoutes = createHarnessScoresRoutes({ core });
   const workspaceRoutes = createWorkspaceRoutes({ core });
   const settingsRoutes = createSettingsRoutes({ core, publicHarness });
   const harnessRoutes = createHarnessRoutes({ core, publicHarness, openLoginTerminal });
@@ -729,6 +732,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     recoveryRoutes,
     workflowRoutes,
     statsRoutes,
+    harnessScoresRoutes,
     workspaceRoutes,
     settingsRoutes,
     harnessRoutes,

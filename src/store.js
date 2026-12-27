@@ -36,6 +36,7 @@ import {
   sanitizeUserDecision,
   sanitizeRunKind,
 } from './store/sanitizers.js';
+import { normalizeStepUsage } from './usage-normalize.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
 import { sanitizeThreadRefs } from './thread-refs.js';
 import { sanitizeWorkflowAttribution } from './workflows/run-meta.js';
@@ -1596,6 +1597,8 @@ export class Store {
       'sandbox',
       // 资源上限（A-407）：内存 / 进程数 / CPU。
       'limits',
+      // 步骤级用量三态（tokens/costUsd/tokensSource/costSource）。
+      'usage',
     ];
     for (const key of allowed) {
       if (patch[key] === undefined) continue;
@@ -1603,6 +1606,7 @@ export class Store {
       else if (key === 'failure') step[key] = sanitizeFailure(patch[key]);
       else if (key === 'sandbox') step[key] = sanitizeSandbox(patch[key]);
       else if (key === 'limits') step[key] = sanitizeLimits(patch[key]);
+      else if (key === 'usage') step[key] = normalizeStepUsage(patch[key]);
       else if (key === 'retryOf' || key === 'supersededBy') step[key] = String(patch[key] || '').slice(0, 40);
       else step[key] = patch[key];
     }
@@ -1688,7 +1692,7 @@ export class Store {
       harnessId: data.harnessId,
       name: data.name,
       monogram: data.monogram,
-      role: 'synthesis',
+      role: 'synthesizer',
       // 汇总可能换人重试，第几次要记下来：前端靠 id 变化重置输出缓冲，
       // 排查时也能一眼看出这条结论是第几个 Harness 交出来的。
       attempt: Number(data.attempt) || 1,
@@ -1786,9 +1790,11 @@ export class Store {
       'failure',
       'limits',
       'thinking',
+      'usage',
     ]) {
       if (patch[key] !== undefined) run.synthesis[key] = patch[key];
     }
+    if (patch.usage !== undefined) run.synthesis.usage = normalizeStepUsage(patch.usage);
     const rawMeta = sanitizeStepRawMeta(patch);
     for (const key of STEP_RAW_META_KEYS) {
       if (patch[key] !== undefined) run.synthesis[key] = rawMeta[key];
