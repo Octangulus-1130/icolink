@@ -224,6 +224,13 @@ export {};
  * @property {string} id
  * @property {'run'|'trial'} [kind] 运行种类（C-02）
  * @property {boolean} [trial] kind === 'trial' 的布尔投影
+ * @property {string|null} [draftId] Phase 1 来源草稿 id（旧记录 null）
+ * @property {number|null} [draftRevision] Phase 1 确认的草稿版本
+ * @property {string|null} [confirmedBy] Phase 1 确认人（local-user / automation:<id>）
+ * @property {string|null} [confirmedAt] Phase 1 确认时间
+ * @property {string|null} [confirmedHash] Phase 1 确认的语义哈希
+ * @property {number|null} [graphVersion] Phase 1 图模型版本（旧记录 null）
+ * @property {{kind:'user'|'automation'|'legacy'|'rerun'}} [origin] Phase 1 运行来源
  * @property {string} threadId 同一话题的串（多轮协作）
  * @property {number} turn 第几轮对话（1 起）
  * @property {string|null} continuedFrom 上一轮的运行 id；首轮为 null

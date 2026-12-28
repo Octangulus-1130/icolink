@@ -318,7 +318,7 @@ test('A-403 HTTP：创建模板并在启动时渲染参数、透传默认值', a
   const runResponse = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { target: '登录模块' } }),
+    body: JSON.stringify({ params: { target: '登录模块' }, confirm: true }),
   });
   assert.equal(runResponse.status, 201);
   const { run } = await runResponse.json();
@@ -345,7 +345,7 @@ test('A-403 HTTP：缺必填参数返回 400，不创建运行', async (t) => {
   const response = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: {} }),
+    body: JSON.stringify({ params: {}, confirm: true }),
   });
   assert.equal(response.status, 400);
   const body = await response.json();
@@ -532,7 +532,7 @@ test('A-404 HTTP：模板跑出来的运行存回模板，节点类型与分支�
   const runResponse = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { target: '登录模块' } }),
+    body: JSON.stringify({ params: { target: '登录模块' }, confirm: true }),
   });
   assert.equal(runResponse.status, 201);
   const { run } = await runResponse.json();

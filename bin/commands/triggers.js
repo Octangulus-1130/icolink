@@ -5,7 +5,40 @@
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { validateTrigger } from '../../src/triggers/schema.js';
+import { templateFingerprint } from '../../src/workflows/fingerprint.js';
 import { withWrite } from './lease.js';
+
+function authPin(template, now = new Date().toISOString()) {
+  const fingerprint = template ? template.fingerprint || templateFingerprint(template) : '';
+  return {
+    automationVersion: 2,
+    ...(template ? { workflowVersion: template.version || 1 } : {}),
+    ...(fingerprint ? { workflowFingerprint: fingerprint } : {}),
+    permissions: { fullAccess: false, sandboxMode: 'inherit' },
+    authorizedBy: 'local-user',
+    authorizedAt: now,
+  };
+}
+
+function auditTrigger(core, event, trigger) {
+  try {
+    core.audit?.append?.({
+      type: 'automation',
+      event,
+      actor: { kind: 'user' },
+      outcome: 'ok',
+      detail: {
+        automationId: trigger.id,
+        workflowId: trigger.workflowId,
+        workflowVersion: trigger.workflowVersion || 0,
+        triggerType: trigger.type,
+      },
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function commandTriggers(argv, { parseArgs, waitForRun }) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'list';
@@ -44,14 +77,41 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
 
   if (action === 'enable' || action === 'disable') {
     return withWrite(core, 'CLI 触发器', () => {
-      const result = core.triggers.setEnabled(id, action === 'enable');
+      if (action === 'disable') {
+        const result = core.triggers.setEnabled(id, false);
+        if (!result.ok) {
+          console.error(result.error);
+          process.exitCode = 1;
+          return;
+        }
+        core.triggerManager.refresh();
+        console.log(`已停用 ${id}。`);
+        return;
+      }
+      const existing = core.triggers.get(id);
+      if (!existing) {
+        console.error('找不到这个触发器');
+        process.exitCode = 1;
+        return;
+      }
+      const template = core.workflows.get(existing.workflowId);
+      const result = core.triggers.update(
+        id,
+        { enabled: true, ...authPin(template) },
+        {
+          workflow: template,
+          harnessIds: harnessIds(),
+          validate: (trigger, context) => validateTrigger(trigger, context),
+        },
+      );
       if (!result.ok) {
         console.error(result.error);
         process.exitCode = 1;
         return;
       }
+      auditTrigger(core, 'automation.authorization_updated', result.trigger);
       core.triggerManager.refresh();
-      console.log(`${action === 'enable' ? '已启用' : '已停用'} ${id}。`);
+      console.log(`已启用 ${id}。`);
     });
   }
 
@@ -121,12 +181,14 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
       return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
     };
     return withWrite(core, 'CLI 触发器', () => {
+      const template = core.workflows.get(workflowId);
       const result = core.triggers.create(
         {
           name: typeof flags.name === 'string' ? flags.name : '',
           workflowId,
           type: typeof flags.type === 'string' ? flags.type : 'manual',
           enabled: flags.disabled !== true,
+          ...authPin(template),
           params,
           projectId: typeof flags.project === 'string' ? flags.project : '',
           cwd: typeof flags.cwd === 'string' ? flags.cwd : '',
@@ -150,6 +212,7 @@ export async function commandTriggers(argv, { parseArgs, waitForRun }) {
         process.exitCode = 1;
         return;
       }
+      auditTrigger(core, 'automation.authorized', result.trigger);
       console.log(`已创建触发器 ${result.trigger.id} · ${result.trigger.name}`);
       console.log('定时与文件监听在桌面端运行时生效；命令行可以用 icolink triggers fire 立刻跑一次。');
     });

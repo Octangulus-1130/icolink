@@ -22,8 +22,12 @@ import { sanitizeWorkflowAttribution } from '../workflows/run-meta.js';
 import { sanitizeDecisionGate } from '../decision-gate.js';
 import { sanitizeTaskHistory } from './task-history.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
+import { sanitizeRunLineage } from './lineage.js';
+export { sanitizeRunLineage };
 
 const DISK_OUTPUT_LIMIT = MAX_STEP_OUTPUT;
+const RUN_ID_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
+const THREAD_ANY_RE = /^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/;
 
 /** 用户对工作流/运行结果的确认：接受 / 修改 / 拒绝。旧记录没有就是 null。 */
 export function sanitizeUserDecision(raw) {
@@ -182,6 +186,7 @@ export function sanitizeStoredRun(item) {
   const rawTurn = Number(item.turn);
   const turn = Number.isInteger(rawTurn) && rawTurn > 0 ? Math.min(rawTurn, 9999) : 1;
   const workflow = sanitizeWorkflowAttribution(item);
+  const lineage = sanitizeRunLineage(item, { legacyGraphVersion: null });
   const run = {
     id: item.id,
     // 运行种类（C-02）：试运行与正式运行隔离；旧记录缺字段按正式 `run`。
@@ -208,17 +213,18 @@ export function sanitizeStoredRun(item) {
     // 同一话题的多轮对话：旧记录没有这两个字段时，它就是话题的第 1 轮。
     threadId:
       typeof item.threadId === 'string' &&
-      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.threadId) &&
+      THREAD_ANY_RE.test(item.threadId) &&
       redact(item.threadId) === item.threadId
         ? item.threadId
         : item.id,
     turn,
     continuedFrom:
       typeof item.continuedFrom === 'string' &&
-      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.continuedFrom) &&
+      RUN_ID_RE.test(item.continuedFrom) &&
       redact(item.continuedFrom) === item.continuedFrom
         ? item.continuedFrom
         : null,
+    ...lineage,
     threadLocks: sanitizeThreadLocks(item.threadLocks),
     threadPins: sanitizeThreadPins(item.threadPins),
     threadBase: sanitizeThreadBase(item.threadBase),
@@ -230,7 +236,7 @@ export function sanitizeStoredRun(item) {
       typeof item.projectId === 'string' && /^prj_[a-z0-9]{8,20}$/.test(item.projectId) ? item.projectId : '',
     parentRunId:
       typeof item.parentRunId === 'string' &&
-      /^run_[A-Za-z0-9_-]{4,40}$/.test(item.parentRunId) &&
+      RUN_ID_RE.test(item.parentRunId) &&
       redact(item.parentRunId) === item.parentRunId
         ? item.parentRunId
         : null,
@@ -752,6 +758,27 @@ export function sanitizeDesignGraph(raw) {
           .map((item) => redact(item).slice(0, maxLength))
       : [];
   const rawTasks = Array.isArray(raw.tasks) ? raw.tasks : [];
+  const safeParam = (value, depth = 0) => {
+    if (depth > 5) return null;
+    if (typeof value === 'string') return redact(value).slice(0, 2000);
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    if (typeof value === 'boolean' || value === null) return value;
+    if (Array.isArray(value)) return value.slice(0, 16).map((item) => safeParam(item, depth + 1));
+    if (value && typeof value === 'object') {
+      const out = {};
+      let count = 0;
+      for (const [key, item] of Object.entries(value)) {
+        if (count >= 32) break;
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype' || key === 'secret') continue;
+        if (!/^[A-Za-z0-9_.-]{1,40}$/.test(key)) continue;
+        out[key] = safeParam(item, depth + 1);
+        count += 1;
+      }
+      return out;
+    }
+    return null;
+  };
+  const compositeKinds = new Set(['panel', 'parallel', 'review', 'loop', 'aggregate']);
   const tasks = rawTasks
     .slice(0, 32)
     .map((task) => {
@@ -759,9 +786,10 @@ export function sanitizeDesignGraph(raw) {
       return {
         id: text(task.id, 40),
         // kind 必须留下：它决定画布把这个节点画成什么，也决定重新保存时的编译。
-        kind: text(task.kind, 12) || 'agent',
+        kind: text(task.kind, 24) || 'agent',
         title: text(task.title, 80),
-        description: text(task.description, 1200),
+        // Phase 1：描述上限与草稿/编译器统一到 4000，避免长任务说明在落盘时被截断。
+        description: text(task.description, 4000),
         assignedHarness: text(task.assignedHarness, 40),
         dependencies: list(task.dependencies, 32, 40),
         requires: list(task.requires, 9, 20),
@@ -821,6 +849,32 @@ export function sanitizeDesignGraph(raw) {
                 y: clampInt(task.position.y, -100000, 100000, 0),
               }
             : null,
+        // Phase 1（R3）：保留复合块 params 与 trigger 摘要（有界、脱敏、无 secret）。
+        ...(compositeKinds.has(task.kind) && task.params && typeof task.params === 'object'
+          ? { params: safeParam(task.params, 0) }
+          : {}),
+        ...(task.kind === 'trigger'
+          ? {
+              trigger:
+                task.trigger && typeof task.trigger === 'object'
+                  ? {
+                      type: text(task.trigger.type, 20) || 'manual',
+                      enabled: task.trigger.enabled === true,
+                      schedule: { everySec: clampInt(task.trigger.schedule?.everySec, 60, 604800, 900) },
+                      files: {
+                        paths: list(task.trigger.files?.paths, 8, 300),
+                        debounceSec: clampInt(task.trigger.files?.debounceSec, 0, 300, 30),
+                        recursive: task.trigger.files?.recursive !== false,
+                      },
+                      limits: {
+                        minIntervalSec: clampInt(task.trigger.limits?.minIntervalSec, 0, 3600, 60),
+                        maxRunsPerHour: clampInt(task.trigger.limits?.maxRunsPerHour, 1, 240, 6),
+                      },
+                      params: safeParam(task.trigger.params || {}, 0),
+                    }
+                  : null,
+            }
+          : {}),
       };
     })
     .filter(Boolean);

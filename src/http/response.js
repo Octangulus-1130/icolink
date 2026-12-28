@@ -8,10 +8,11 @@
 import { SECURITY_HEADERS } from '../security.js';
 import { describeBundle } from '../export.js';
 
-export function sendJson(res, status, payload) {
+export function sendJson(res, status, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     ...SECURITY_HEADERS,
+    ...(extraHeaders && typeof extraHeaders === 'object' ? extraHeaders : {}),
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
   });

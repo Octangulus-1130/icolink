@@ -18,6 +18,7 @@ import { WorkflowStore } from './workflows/store.js';
 import { CheckpointStore, RecoveryManager } from './recovery.js';
 import { TriggerStore } from './triggers/store.js';
 import { TriggerManager } from './triggers/manager.js';
+import { DraftStore, ThreadStore } from './drafts/store.js';
 import { isTerminal } from './status.js';
 import { readSanitizedRun } from './store/sanitizers.js';
 import { HOME_DATA_DIR } from './util.js';
@@ -205,6 +206,22 @@ export function createCore({
     console.warn('[icolink] 触发器没有加载：', error?.message || error);
   }
 
+  // Phase 1：草稿与线程独立文件（原子写 + 锁 + 0600 + 拒链接）；旧数据不迁移。
+  const drafts = new DraftStore(path.join(path.dirname(sessionsFile), 'drafts.json'));
+  try {
+    const loaded = drafts.load();
+    if (loaded.blocked) console.warn('[icolink] 草稿存储文件无法读写，本次以空表运行');
+  } catch (error) {
+    console.warn('[icolink] 草稿存储没有加载：', error?.message || error);
+  }
+  const threads = new ThreadStore(path.join(path.dirname(sessionsFile), 'threads.json'));
+  try {
+    const loaded = threads.load();
+    if (loaded.blocked) console.warn('[icolink] 线程存储文件无法读写，本次以空表运行');
+  } catch (error) {
+    console.warn('[icolink] 线程存储没有加载：', error?.message || error);
+  }
+
   const core = {
     config,
     store,
@@ -221,6 +238,8 @@ export function createCore({
     checkpoints,
     recovery,
     triggers,
+    drafts,
+    threads,
     audit,
     projectShares,
   };

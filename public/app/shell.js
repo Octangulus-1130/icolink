@@ -35,6 +35,7 @@ import { createCompareController } from './controllers/compare.js';
 import { createKnowledgeController } from './controllers/knowledge.js';
 import { createRunViewController } from './controllers/run-view.js';
 import { createRunStreamController } from './controllers/run-stream.js';
+import { createPlanCardController } from './controllers/plan-card.js';
 import { createDoctorController } from './controllers/doctor.js';
 import { createThreadContextController } from './controllers/thread-context.js';
 import { createSessionList } from './session-list.js';
@@ -73,6 +74,7 @@ let guideController = null,
   compareController = null,
   knowledgeController = null;
 let runViewController = null,
+  planCardController = null,
   runStreamController = null,
   workbenchController = null,
   doctorController = null,
@@ -596,6 +598,27 @@ function createViewControllers() {
       if (ui.statsDialog?.open) auditController?.loadStats();
     },
   });
+  planCardController = createPlanCardController({
+    request: api,
+    notify: toast,
+    errorText: errText,
+    state,
+    ui,
+    onDraftReady: () => {
+      composerController.refresh();
+    },
+    onRunStarted: (data) => {
+      const run = data.run;
+      if (!run?.id) return;
+      runStreamController.beginRun(run);
+      sessionList.adoptLiveRun(run.id, run);
+      runStreamController.followRun(run.id);
+      if (Number(run.turn) > 1) runStreamController.hydrateThread(run.id);
+      budgetController?.refreshRunScope?.(run);
+      composerController.refresh();
+    },
+  });
+  planCardController.bind();
   runStreamController = createRunStreamController({
     request: api,
     notify: toast,
@@ -606,6 +629,7 @@ function createViewControllers() {
     composerController,
     runViewController,
     channelsController,
+    planCard: planCardController,
     askConfirm,
     canSend: sessionList.canSend,
     selectedHarnesses: sessionList.selectedHarnesses,

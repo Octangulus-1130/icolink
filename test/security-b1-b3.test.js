@@ -371,7 +371,7 @@ test('B2 /api/workflows/:id/run 返回 publicRun 投影而非 raw RunRecord', as
   await handle(
     {
       async *[Symbol.asyncIterator]() {
-        yield Buffer.from('{}');
+        yield Buffer.from('{"confirm":true}');
       },
     },
     res,

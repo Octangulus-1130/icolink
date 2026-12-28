@@ -21,6 +21,7 @@ import {
 import { fingerprintWorkflow, idempotencyKeyValid } from '../mcp-idempotency.js';
 import { prepareWorkflowRun, previewWorkflowRun } from '../workflows/launch.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
+import { createThreadWithPlan, runDraft } from '../drafts/service.js';
 
 const PROJECT_ID_RE = /^prj_[a-z0-9]{8,20}$/;
 const MAX_LIST = 50;
@@ -497,12 +498,30 @@ function storageNoteOf(committed) {
   );
 }
 
-async function startPreparedRun(ctx, prepared, key) {
-  const { core, done, idempotency } = ctx;
+async function startPreparedRun(ctx, target, prepared, key) {
+  const { core, done, idempotency, args } = ctx;
   try {
-    const { meta, ...input } = prepared;
-    void meta;
-    return { run: await core.orchestrator.start(input) };
+    const created = await createThreadWithPlan(core, {
+      prompt:
+        prepared.prompt ||
+        target.template?.promptTemplate ||
+        `按工作流模板「${target.template?.name || target.workflowId}」执行`,
+      templateId: target.workflowId,
+      templateVersion: target.template?.version,
+      harnessIds: Array.isArray(prepared.harnessIds) ? prepared.harnessIds : [],
+      ...(prepared.cwd ? { cwd: prepared.cwd } : {}),
+      ...(prepared.projectId ? { projectId: prepared.projectId } : {}),
+      ...(prepared.budget ? { budget: prepared.budget } : {}),
+    });
+    const draft = core.drafts.get(created.draft.id);
+    const result = await runDraft(core, draft.id, {
+      confirmedRevision: draft.revision,
+      confirm: true,
+      ...(target.params && Object.keys(target.params).length ? { params: target.params } : {}),
+      ...(prepared.budget ? { budget: prepared.budget } : {}),
+    });
+    void args;
+    return { run: result.run };
   } catch (error) {
     if (key) idempotency?.abort?.(key);
     return {
@@ -517,6 +536,17 @@ async function startPreparedRun(ctx, prepared, key) {
 
 export async function workflowRunTool(ctx) {
   const { args, profile, done, setRun, idempotency, quota } = ctx;
+  // Phase 1 确认门：icolink_workflow_run 必须显式 confirm:true。
+  if (args.confirm !== true) {
+    return done(
+      JSON.stringify({
+        error: '确认门：icolink_workflow_run 必须显式传入 confirm: true 才会启动运行；本次未创建运行。',
+        code: 'confirm_required',
+      }),
+      true,
+      'confirm_required',
+    );
+  }
   const target = resolveRunTarget(ctx);
   if (target.result) return target.result;
   const { key, workflowId, template, prepared, params } = target;
@@ -546,7 +576,7 @@ export async function workflowRunTool(ctx) {
     return done(`审计记录失败，已拒绝启动工作流：${safeText(auditError, 200)}`, true, 'audit_failed');
   }
 
-  const started = await startPreparedRun(ctx, prepared, key);
+  const started = await startPreparedRun(ctx, target, prepared, key);
   if (started.result) return started.result;
   const run = started.run;
   setRun(run);

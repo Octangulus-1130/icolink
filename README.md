@@ -76,6 +76,20 @@ npm run doctor       # 只读检查：桌面跑的是不是当前源码
 
 > 早先单列过一个「讨论」模式 `discuss`，行为与圆桌几乎一致，已并入圆桌。传 `--mode discuss` 仍可用，会自动归一化为 `roundtable`。
 
+## Phase 1：草稿、确认门与计划卡
+
+Phase 1 把「直接启动运行」改成「先规划草稿、用户确认、再运行」。任何入口（界面 / HTTP API / CLI / MCP，新接口与旧兼容接口）在用户显式确认之前都不会启动 run：
+
+- **界面最小闭环**：在会话里发送需求 → `POST /api/threads`（或 `POST /api/threads/:id/turns`）只生成线程/轮次和草稿，界面展示计划卡（标题、步骤、预计调用次数；面板/并行/复核等复合块可展开预览）→ 计划卡上唯一的主动作「确认并运行」调用 `POST /api/drafts/:id/run` `{confirmedRevision, confirm:true}` → 展示运行图与流式结果。**发送、规划、补丁预览都不会自动调用运行**；同一线程追加轮次默认沿用目标目录与项目。
+- **草稿生命周期**：`GET /api/drafts/:id` 查看草稿、GraphView、校验与可选展开预览；`PATCH /api/drafts/:id`（`baseRevision` 乐观锁，冲突 409 `draft_stale`）或 `POST /api/drafts/:id/apply-patch` 做结构化 `ops` 改图（Phase 1 不支持自然语言改图，`instruction` 会明确拒绝/提示）；`POST /api/drafts/:id/confirm` 只记录确认不运行（同 revision 幂等），`POST /api/drafts/:id/abandon` 放弃草稿；语义修改让已有确认失效，纯布局 `updateLayout` 仍递增 revision 但保留语义哈希与已确认状态。运行会写入 `draftId/draftRevision/confirmedBy/confirmedAt/confirmedHash/graphVersion/origin` 等溯源字段。
+- **规划器**：确定性复杂度评估 → 短指令/模块关键词快速路径 → 仅当复杂或长多 Harness 需求且 `settings.planner.llm.enabled = 'auto'`（默认 `auto`，可设 `off` 关闭）时调用**最多一次** LLM 规划（超时 45 秒、不重试、同一 schema 校验）；失败或超时自动回退为单节点草稿。规划结果写审计 `planner.planned` 与项目台账，规划阶段绝不创建 run。可通过 `settings.planner.thresholds` 调整阈值。
+- **Phase 1 内置模组**：`mod_single_task`、`mod_parallel_compare`、`mod_review_revise`、`mod_panel_discuss`、`mod_plan_execute_summary`、`mod_broadcast`、`mod_relay`。`panel/parallel/review/loop/aggregate/trigger(manual)` 复合块在编译时确定展开为 7 种基础节点，不引入新运行时；panel 采用 `CONTINUE: false` + 条件 `when` 收尾并产出 typed knowledge（Phase 1 不接循环/动态字段，正式多轮讨论与完整触发器在后续阶段）。
+- **旧接口兼容**：`POST /api/run`、`POST /api/runs/:id/turns`、`POST /api/workflows/:id/run|trial` 不带 `confirm:true` 时返回 `202` 草稿计划（带 `X-Icolink-Deprecated` 提示头、不创建 run）；带 `confirm:true` 才按旧语义运行并保留模板版本/指纹溯源。旧 run 记录缺少新字段时按 `origin.kind='user'` 与空值读取，**不迁移、不重写旧文件**。
+- **CLI**：`icolink run ...` 缺 `--confirm` 只生成并打印草稿、退出码 `2`（`--yes` 视作 `--confirm`）；`icolink workflows run/trial <id>` 缺 `--confirm` 同样不运行。Phase 1 新增 `icolink drafts get|patch|confirm|run` 与 `icolink threads new|show`；`drafts run` 必须显式带 `--confirm`（可带 `--revision N` 固定确认版本，未带时按当前草稿版本）。
+- **MCP**：`icolink_dispatch` 与 `icolink_workflow_run` 必须显式 `confirm:true`，否则返回 `confirm_required`；`icolink_dispatch` 可传 `createDraftOnly:true` 只返回草稿摘要。新增 `icolink_threads_create`（只建草稿）、`icolink_draft_get`（read）、`icolink_draft_apply_patch`（dispatch，默认 preview）、`icolink_draft_confirm_run`（dispatch，必须 `confirm:true`）。草稿工具同样受客户端项目/工作区范围约束。
+- **自动化预授权**：`POST /api/drafts/:id/save-automation` 需要显式 `confirm:true`，强制 `fullAccess=false`，把触发器固定绑定到保存时的模板版本与指纹；模板出新版本后旧自动化不会自动跟随，触发时返回 `automation_reauthorization_required` 需重新授权；Phase 1 仅开放 `manual`（以及既有 `/api/triggers` 兼容路径），`file/webhook/schedule` 等完整触发器节点执行在后续阶段。
+- **尚未在 Phase 1 范围**：多轮 panel 动态循环与黑板全量协议、自然语言 graph patch、thread SSE 全量事件、完整自动化/Inbox 与 UI 深化属于后续 Phase（见契约文档）；现有 R1–R5 界面与旧 API 行为保持兼容。
+
 ## 同一话题继续多轮对话
 
 一次协作结束后，输入框里**再发一条会接着当前话题往下讲**（第 N+1 轮），不再一输入就另开话题；四种协作模式（广播 / 圆桌 / 接力 / 主管）都支持。
@@ -215,6 +229,8 @@ dsh 这里有个坑值得单说：它的命令行是 `dsh headless <flags> <task
 - 配置：`~/.icolink/config.json`（权限 0600，含模型凭据）
 - 会话索引：`~/.icolink/sessions.json`（只放列表要用的字段，体积小）
 - 会话记录：`~/.icolink/runs/<runId>.json`（每次运行一份；单步与汇总的落盘上限与内存一致：2 MB）
+- 草稿：`~/.icolink/drafts.json`（≤4 MB、≤100 份、单份 ≤128 KB；优先写入 + 原子替换 + 0600 + 锁，拒绝符号链接与越界路径）；草稿历史：`~/.icolink/drafts/history/<draftId>/r<rev>.json`（每份草稿最多 10 份）
+- 线程：`~/.icolink/threads.json`（≤1 MB、≤200 条；同一套原子/锁/权限保护）；旧 `sessions.json` / `workflows.json` 不迁移不重写
 - 旧版整份 `sessions.json` 首次启动时自动迁移，原文件改名成 `sessions.json.v1.bak` 留在原地
 - 黑板：`~/.icolink/board/<runId>/`（保留最近 20 次）
 - 知识条目：`~/.icolink/knowledge/<runId>.json`（按运行持久化，单运行最多 200 条、单文件读取上限 512 KB，落盘前脱敏；条目含 `kind/status/evidence/conflictState/resolution` 等交接字段，旧记录加载补默认；默认保留最近 200 次运行，写入时清理最旧文件；与运行记录同目录）

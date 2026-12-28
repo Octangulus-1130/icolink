@@ -126,6 +126,7 @@ test('B16 项目创建、运行归属与范围校验走真实路由', async (t) 
     prompt: '在项目里干点活',
     harnessIds: ['h1'],
     projectId: project.id,
+    confirm: true,
   });
   assert.equal(runRes.status, 201);
   const run = (await runRes.json()).run;
@@ -140,6 +141,7 @@ test('B16 项目创建、运行归属与范围校验走真实路由', async (t) 
     harnessIds: ['h1'],
     projectId: project.id,
     cwd: other,
+    confirm: true,
   });
   assert.equal(outside.status, 403);
   assert.equal(started.length, 1, '越界请求不该真的启动运行');
@@ -150,6 +152,7 @@ test('B16 项目创建、运行归属与范围校验走真实路由', async (t) 
     prompt: '归档之后还能跑吗',
     harnessIds: ['h1'],
     projectId: project.id,
+    confirm: true,
   });
   assert.equal(denied.status, 409);
   assert.equal((await denied.json()).code, 'project_archived');

@@ -289,7 +289,8 @@ function resolveThread(input) {
       forkedFrom,
     };
   }
-  if (typeof raw.id !== 'string' || !/^run_[A-Za-z0-9_-]{4,40}$/.test(raw.id)) return null;
+  if (typeof raw.id !== 'string' || !/^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/.test(raw.id))
+    return null;
   return { id: raw.id, turn, previousRunId, history, refs: sanitizeThreadRefs(raw.refs) };
 }
 

@@ -2,12 +2,14 @@
  * run / resume 子命令（Batch 3e 收口）。
  */
 
+/* eslint-disable complexity -- CLI run/resume 入口集中处理参数与确认门。 */
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
 import { withWrite } from './lease.js';
 import { reportRun } from '../report-run.js';
 import { waitForRun } from '../wait-run.js';
 import { isTerminal } from '../../src/status.js';
+import { createThreadWithPlan, runDraft } from '../../src/drafts/service.js';
 
 export async function commandResume(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
@@ -71,18 +73,76 @@ export async function commandRun(argv, { parseArgs }) {
   // 整段命令持写入租约：运行记录的写入一直持续到最后一次 persist。
   return withWrite(core, 'CLI 运行', async () => {
     await core.config.listHarnessesAsync().catch(() => {});
-    const run = await core.orchestrator.start({
+    // Phase 1 确认门：无 --confirm/--yes 只生成草稿并退出码 2，绝不启动运行。
+    const confirmed =
+      flags.confirm === true || flags.confirm === 'true' || flags.yes === true || flags.yes === 'true';
+    const planBody = {
       prompt,
       harnessIds: ids,
       mode: flags.mode || 'broadcast',
       cwd: flags.cwd || process.cwd(),
       rounds: flags.rounds,
-      synthesize: flags['no-synthesize'] ? false : true,
-      timeoutMs: flags.timeout ? Number(flags.timeout) * 1000 : undefined,
-      // 规划失败后是否退回广播。默认 stop：编程任务里广播可能让多个 Agent
-      // 并发改同一批文件，要不要退化由用户显式决定。
-      planFallback: flags['plan-fallback'] === 'broadcast' ? 'broadcast' : 'stop',
-    });
+      ...(flags.timeout && Number(flags.timeout) > 0
+        ? { budget: { policy: 'stop', limits: { maxDurationMs: Number(flags.timeout) * 1000 } } }
+        : {}),
+    };
+    let created;
+    try {
+      created = await createThreadWithPlan(core, planBody);
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+      return;
+    }
+    if (!confirmed) {
+      if (flags.json) {
+        console.log(
+          JSON.stringify(
+            {
+              planned: true,
+              confirmRequired: true,
+              thread: created.thread,
+              turn: created.turn,
+              draft: created.draft,
+              graphView: created.graphView,
+              plan: created.plan,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        console.log(
+          `  草稿 ${created.draft.id} · 会话 ${created.thread?.id || ''} · 版本 v${created.draft.revision}`,
+        );
+        console.log(`  标题：${created.draft.title}`);
+        console.log(
+          `  步骤：${created.draft.graph.tasks.map((t) => `${t.title || t.id}[${t.kind}]`).join(' → ') || '（空）'}`,
+        );
+        console.log(
+          `  预计调用：${created.plan.estimates?.minAgentCalls ?? '?'}–${created.plan.estimates?.maxAgentCalls ?? '?'} 次`,
+        );
+        console.log(
+          `  需求已生成草稿，尚未运行。确认并运行：icolink drafts run ${created.draft.id} --revision ${created.draft.revision} --confirm`,
+        );
+      }
+      core.store.persist();
+      process.exitCode = 2;
+      return;
+    }
+    const draft = core.drafts.get(created.draft.id);
+    let result;
+    try {
+      result = await runDraft(core, draft.id, {
+        confirmedRevision: draft.revision,
+        confirm: true,
+      });
+    } catch (error) {
+      console.error(String(error?.message || error));
+      process.exitCode = 1;
+      return;
+    }
+    const run = result.run;
 
     console.log(`  运行 ${run.id} · ${run.mode} · ${run.harnessIds.join(', ')}`);
     const labels = new Map();

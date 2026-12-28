@@ -1,3 +1,4 @@
+/* eslint-disable complexity -- MCP 派发按幂等/范围/配额/启动顺序校验，单入口便于核对确认门。 */
 /**
  * MCP 派发工具（Batch 3d）。
  *
@@ -11,9 +12,12 @@
 
 import { clampInt } from '../util.js';
 import { authorizeCwd } from '../security.js';
-import { checkQuota, checkWorkspaceAccess } from '../mcp-permissions.js';
+import { checkQuota, checkWorkspaceAccess, projectAllowed } from '../mcp-permissions.js';
 import { fingerprintDispatch, idempotencyKeyValid } from '../mcp-idempotency.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
+import { createThreadWithPlan, runDraft } from '../drafts/service.js';
+import { allowedHarnessIdsFor } from './drafts.js';
+import { projectOwnerForCwd } from '../projects.js';
 
 // 跨进程 replay：记录可能来自另一个 MCP 进程，本进程内存里没有这次运行。
 // 只查内存会把「已经提交过」误判成「记录被清理」，进而放行第二次启动。
@@ -93,7 +97,23 @@ function resolveDispatchTarget({ done, core, args, profile, setProject }) {
     }
   });
   if (!wsGate.ok) return { result: done(wsGate.message, true, wsGate.code) };
-  return { project, runCwd };
+  // cwd 可能自动归属某个项目：派生出来的项目同样要过客户端项目白名单。
+  const owner = project ? null : projectOwnerForCwd(core.projects, runCwd, roots);
+  if (owner?.archivedAt)
+    return { result: done('这个项目已归档，先取消归档再运行。', true, 'project_archived') };
+  const effectiveProject = project || owner;
+  if (!projectAllowed(profile?.allow?.projects, effectiveProject?.id || '')) {
+    return {
+      result: done(
+        effectiveProject?.id
+          ? `客户端 ${profile.id} 不允许访问项目：${effectiveProject.id}`
+          : `客户端 ${profile.id} 只能访问指定项目，不能发起不属于任何项目的运行。`,
+        true,
+        'project_forbidden',
+      ),
+    };
+  }
+  return { project: effectiveProject, runCwd };
 }
 
 /**
@@ -202,6 +222,51 @@ export async function dispatchTool(ctx) {
   if (key && !idempotencyKeyValid(key)) {
     return done('幂等键格式不正确：8–128 个字符，只允许字母数字与 _ : . -', true, 'idempotency_key_invalid');
   }
+  // Phase 1 确认门：dispatch 必须显式 confirm:true；否则不创建运行（可选只建草稿）。
+  if (args.confirm !== true) {
+    if (args.createDraftOnly === true) {
+      const target = resolveDispatchTarget(ctx);
+      if (target.result) return target.result;
+      try {
+        const allowedHarnessIds = allowedHarnessIdsFor(core, profile);
+        const created = await createThreadWithPlan(
+          core,
+          {
+            prompt: args.prompt,
+            harnessIds: Array.isArray(args.harnesses) ? args.harnesses : [],
+            ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+            cwd: target.runCwd,
+            projectId: target.project?.id || '',
+            rounds: args.rounds,
+            ...(args.budget ? { budget: args.budget } : {}),
+          },
+          allowedHarnessIds ? { allowedHarnessIds } : {},
+        );
+        return done(
+          JSON.stringify({
+            draft: created.draft,
+            thread: created.thread,
+            turn: created.turn,
+            confirmRequired: true,
+            message: '已创建草稿，尚未运行；确认后调用 icolink_draft_confirm_run。',
+          }),
+          false,
+          'draft_created',
+        );
+      } catch (error) {
+        return done(`创建草稿失败：${error?.message || error}`, true, error?.code || 'draft_failed');
+      }
+    }
+    return done(
+      JSON.stringify({
+        error: '确认门：icolink_dispatch 必须显式传入 confirm: true 才会启动运行；本次未创建运行。',
+        code: 'confirm_required',
+        hint: '可传 createDraftOnly:true 只生成草稿摘要。',
+      }),
+      true,
+      'confirm_required',
+    );
+  }
   const hash = key ? fingerprintDispatch(args) : '';
   if (key) {
     const replay = idempotencyReplay(ctx, key, hash);
@@ -231,22 +296,42 @@ export async function dispatchTool(ctx) {
   // Infinity，不夹的话 wait 的 deadline 也变成 Infinity。
   const timeoutSec = clampInt(args.timeoutSec, 10, 3600, 300);
   let run;
+  const allowedHarnessIds = allowedHarnessIdsFor(core, profile);
   try {
-    run = await core.orchestrator.start({
-      prompt: args.prompt,
-      harnessIds: args.harnesses,
-      mode: args.mode,
-      cwd: runCwd,
-      projectId: project?.id || '',
-      rounds: args.rounds,
-      synthesize: args.synthesize,
-      timeoutMs: args.timeoutSec ? timeoutSec * 1000 : undefined,
-      // MCP 来源的预算只能比全局更严，不能靠参数把用户的预算闸抬掉。
-      budget: clampBudgetToSettings(core.config.settings, args.budget),
-    });
+    const created = await createThreadWithPlan(
+      core,
+      {
+        prompt: args.prompt,
+        harnessIds: Array.isArray(args.harnesses) ? args.harnesses : [],
+        ...(typeof args.mode === 'string' ? { mode: args.mode } : {}),
+        cwd: runCwd,
+        projectId: project?.id || '',
+        rounds: args.rounds,
+        budget: clampBudgetToSettings(core.config.settings, args.budget),
+      },
+      allowedHarnessIds ? { allowedHarnessIds } : {},
+    );
+    const draft = core.drafts.get(created.draft.id);
+    const result = await runDraft(
+      core,
+      draft.id,
+      {
+        confirmedRevision: draft.revision,
+        confirm: true,
+        ...(args.timeoutSec !== undefined ? { timeoutMs: timeoutSec * 1000 } : {}),
+        ...(clampBudgetToSettings(core.config.settings, args.budget)
+          ? { budget: clampBudgetToSettings(core.config.settings, args.budget) }
+          : {}),
+      },
+      {
+        ...(allowedHarnessIds ? { allowedHarnessIds } : {}),
+      },
+    );
+    run = result.run;
   } catch (error) {
     // 启动失败要把占位撤掉，否则同一个键在 TTL 内再也不能重试。
     if (key) ctx.idempotency?.abort?.(key);
+    if (error?.name === 'HttpError') return done(`提交失败：${error.message}`, true, error.code || 'error');
     throw error;
   }
   setRun(run);

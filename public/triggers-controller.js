@@ -180,8 +180,11 @@ async function save(ctx, event, { silent = false } = {}) {
   dom.save.disabled = true;
   try {
     const data = state.current
-      ? await request(`/api/triggers/${state.current.id}`, { method: 'PATCH', body: payload })
-      : await request('/api/triggers', { method: 'POST', body: payload });
+      ? await request(`/api/triggers/${state.current.id}`, {
+          method: 'PATCH',
+          body: { ...payload, confirm: true },
+        })
+      : await request('/api/triggers', { method: 'POST', body: { ...payload, confirm: true } });
     state.current = data.trigger;
     state.dirty = false;
     state.clearSecret = false;
@@ -326,7 +329,7 @@ async function toggle(ctx, id) {
   try {
     const data = await request(`/api/triggers/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: { enabled: next },
+      body: { enabled: next, ...(next ? { confirm: true } : {}) },
     });
     if (data?.trigger) {
       const at = state.triggers.findIndex((item) => item.id === id);

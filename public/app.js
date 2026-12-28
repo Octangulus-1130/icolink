@@ -197,6 +197,8 @@ const state = {
   settled: false,
   cancelPending: false,
   // P1-3 阶段 A1：运行所属项目/工作区的周月累计（GET /api/runs/:id 或预算接口回填）。
+  // Phase 1：计划卡草稿状态（发送 → 草稿计划 → 用户点击确认并运行）
+  draftPlan: null,
   runBudgetUsage: null,
   // 预算授权的请求在飞时按钮要禁用：连点两次会追加两次额度，
   // 而用户以为自己只点了一次。

@@ -268,6 +268,7 @@ test('D-01/D-03 workflow_run 复用正常入口：返回 runId，记录到运行
     core,
     'icolink_workflow_run',
     {
+      confirm: true,
       workflowId: wf.id,
       params: { target: '登录超时' },
       budget: { policy: 'continue', limits: { maxDurationMs: 86_400_000, maxRounds: 12 } },
@@ -318,7 +319,7 @@ test('D-03 workflow_run 项目范围与越界检查在启动前拒绝', async (t
   const noProject = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: baseClient },
   );
   assert.equal(noProject.isError, true);
@@ -328,7 +329,7 @@ test('D-03 workflow_run 项目范围与越界检查在启动前拒绝', async (t
   const otherProject = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_zzzzzzzz' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_zzzzzzzz' },
     { profile: baseClient },
   );
   assert.equal(otherProject.isError, true);
@@ -337,7 +338,7 @@ test('D-03 workflow_run 项目范围与越界检查在启动前拒绝', async (t
   const ok = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
     { profile: baseClient },
   );
   assert.equal(ok.isError, undefined, textOf(ok));
@@ -384,7 +385,7 @@ test('D-04 复审：preview/run 项目不匹配返回 project_forbidden 而非 w
   const runDenied = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_zzzzzzzz' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_zzzzzzzz' },
     { profile: client, audit },
   );
   assert.equal(runDenied.isError, true);
@@ -396,7 +397,7 @@ test('D-04 复审：preview/run 项目不匹配返回 project_forbidden 而非 w
   const ok = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_aaaaaaaa' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_aaaaaaaa' },
     { profile: client, audit },
   );
   assert.equal(ok.isError, undefined, textOf(ok));
@@ -417,7 +418,7 @@ test('D-04 复审：workflows.projects 与 allow.projects 取交集，运行后�
   const blocked = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_aaaaaaaa' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_aaaaaaaa' },
     { profile: client },
   );
   assert.equal(blocked.isError, true);
@@ -427,7 +428,7 @@ test('D-04 复审：workflows.projects 与 allow.projects 取交集，运行后�
   const ok = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
     { profile: client },
   );
   assert.equal(ok.isError, undefined, textOf(ok));
@@ -465,7 +466,7 @@ test('D-04 复审：workflows.projects 与 allow.projects 取交集，运行后�
   const expanded = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' }, projectId: 'prj_abcdefgh' },
     { profile: cannotExpand },
   );
   assert.equal(expanded.isError, true);
@@ -482,7 +483,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const unauthorized = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: hidden.id, params: { target: 'x' } },
+    { confirm: true, workflowId: hidden.id, params: { target: 'x' } },
     { profile: client },
   );
   assert.equal(unauthorized.isError, true);
@@ -491,7 +492,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const noRunPermission = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: profileFor(wf.id, { workflows: { run: false } }) },
   );
   assert.equal(noRunPermission.isError, true);
@@ -519,7 +520,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const modeDenied = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: profileFor(wf.id, { allow: { modes: ['broadcast'] } }) },
   );
   assert.equal(modeDenied.isError, true);
@@ -529,7 +530,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const cwdDenied = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: profileFor(wf.id, { allow: { workspaceRoots: [otherDir] } }) },
   );
   assert.equal(cwdDenied.isError, true);
@@ -538,7 +539,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const harnessDenied = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: profileFor(wf.id, { allow: { harnesses: ['b'] } }) },
   );
   assert.equal(harnessDenied.isError, true);
@@ -548,7 +549,7 @@ test('D-03 workflow_run 未授权/已删除/缺确认/工作区/Harness/模式�
   const deleted = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: client },
   );
   assert.equal(deleted.isError, true);
@@ -564,6 +565,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const ctx = { profile: client, idempotency };
 
   const args = {
+    confirm: true,
     workflowId: wf.id,
     params: { target: '同内容' },
     idempotencyKey: 'wf-idem-0001',
@@ -579,7 +581,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const conflict = await runTool(
     core,
     'icolink_workflow_run',
-    { ...args, params: { target: '不同内容' } },
+    { confirm: true, ...args, params: { target: '不同内容' } },
     ctx,
   );
   assert.equal(conflict.isError, true);
@@ -614,6 +616,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const client2 = profileFor(wf2.id);
   const store2 = new IdempotencyStore(path.join(blockedCore.dir, 'idem2.json'));
   const concurrentArgs = {
+    confirm: true,
     workflowId: wf2.id,
     params: { target: '并发' },
     idempotencyKey: 'wf-idem-concurrent',
@@ -639,6 +642,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const quota = createQuota(core);
   const quotaCtx = { profile: limited, idempotency, quota };
   const qArgs = {
+    confirm: true,
     workflowId: wf.id,
     params: { target: '配额' },
     idempotencyKey: 'wf-idem-quota1',
@@ -648,7 +652,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const rejected = await runTool(
     core,
     'icolink_workflow_run',
-    { ...qArgs, idempotencyKey: 'wf-idem-quota2' },
+    { confirm: true, ...qArgs, idempotencyKey: 'wf-idem-quota2' },
     quotaCtx,
   );
   assert.equal(rejected.isError, true);
@@ -657,7 +661,7 @@ test('D-03 幂等：同 key 同内容复用、不同参数/版本冲突、并发
   const retried = await runTool(
     core,
     'icolink_workflow_run',
-    { ...qArgs, idempotencyKey: 'wf-idem-quota2' },
+    { confirm: true, ...qArgs, idempotencyKey: 'wf-idem-quota2' },
     quotaCtx,
   );
   assert.equal(retried.isError, undefined, textOf(retried));
@@ -671,7 +675,7 @@ test('D-03 审计写入失败拒绝启动工作流；取消等待不等于取消
   const failedAudit = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: client, audit: { recordCall: () => ({ ok: false, error: '磁盘已满' }) } },
   );
   assert.equal(failedAudit.isError, true);
@@ -682,7 +686,7 @@ test('D-03 审计写入失败拒绝启动工作流；取消等待不等于取消
   const throwingAudit = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     {
       profile: client,
       audit: {
@@ -699,7 +703,7 @@ test('D-03 审计写入失败拒绝启动工作流；取消等待不等于取消
   const waiting = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: '等待' }, wait: true },
+    { confirm: true, workflowId: wf.id, params: { target: '等待' }, wait: true },
     { profile: client, isCancelled: () => true },
   );
   assert.equal(waiting.isError, undefined, textOf(waiting));

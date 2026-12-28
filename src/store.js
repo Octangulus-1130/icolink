@@ -35,6 +35,7 @@ import {
   sanitizeLimits,
   sanitizeUserDecision,
   sanitizeRunKind,
+  sanitizeRunLineage,
 } from './store/sanitizers.js';
 import { normalizeStepUsage } from './usage-normalize.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
@@ -507,6 +508,7 @@ export class Store {
     const synthesis = serializeStoredStep(run.synthesis);
     const text = (value, max) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
     const workflow = sanitizeWorkflowAttribution(run);
+    const lineage = sanitizeRunLineage(run, { legacyGraphVersion: null });
     const record = {
       schema: RUN_SCHEMA,
       id: run.id,
@@ -517,6 +519,7 @@ export class Store {
       workflowFingerprint: workflow.workflowFingerprint,
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
+      ...lineage,
       userDecision: sanitizeUserDecision(run.userDecision),
       decisionGate: sanitizeDecisionGate(run.decisionGate),
       reworkRunId:
@@ -660,11 +663,28 @@ export class Store {
    * @param {object} input
    * @returns {import('./types.js').RunRecord}
    */
-  createRun(input) {
-    const id = newId('run_');
+  createRun(input, options = {}) {
+    const askedId =
+      typeof options?.id === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(options.id) ? options.id : '';
+    const id = askedId || newId('run_');
     const runIdPattern = /^run_[A-Za-z0-9_-]{4,40}$/;
+    const threadIdPattern = /^(?:thr_[a-z0-9]{8,16}|run_[A-Za-z0-9_-]{4,40})$/;
     const turn = Number(input.turn);
     const workflow = sanitizeWorkflowAttribution(input);
+    const lineage = sanitizeRunLineage(
+      {
+        draftId: input.draftId,
+        draftRevision: input.draftRevision,
+        confirmedBy: input.confirmedBy,
+        confirmedAt: input.confirmedAt,
+        confirmedHash: input.confirmedHash,
+        graphVersion:
+          input.graphVersion === undefined || input.graphVersion === null ? 1 : input.graphVersion,
+        origin: input.origin,
+        automation: input.automation,
+      },
+      { legacyGraphVersion: 1 },
+    );
     const run = {
       id,
       // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，不进正式统计。
@@ -676,13 +696,15 @@ export class Store {
       workflowFingerprint: workflow.workflowFingerprint,
       workflow: workflow.workflow,
       workflowSnapshot: workflow.workflowSnapshot,
+      ...lineage,
       userDecision: sanitizeUserDecision(input.userDecision),
       ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
       reworkRunId: null,
       // 同一话题的多轮对话（多轮协作）：每轮是一条独立运行记录，靠 threadId 串起来，
       // turn 从 1 递增，continuedFrom 指回上一轮。旧记录 / 首轮运行没有这个字段时，
       // threadId 就是自己的 id，turn 按第 1 轮读。
-      threadId: typeof input.threadId === 'string' && runIdPattern.test(input.threadId) ? input.threadId : id,
+      threadId:
+        typeof input.threadId === 'string' && threadIdPattern.test(input.threadId) ? input.threadId : id,
       turn: Number.isInteger(turn) && turn > 0 ? Math.min(turn, 9999) : 1,
       continuedFrom:
         typeof input.continuedFrom === 'string' && runIdPattern.test(input.continuedFrom)

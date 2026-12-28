@@ -288,3 +288,123 @@
     max-width: 96px;
   }
 }
+
+/* Phase 1 极简计划卡（冷峻视觉，无模态，唯一主操作「确认并运行」） */
+.plan-card {
+  margin: 12px 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--separator-strong, var(--separator));
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--content);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plan-card[hidden] {
+  display: none !important;
+}
+.plan-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.plan-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--separator-strong, var(--separator));
+  background: var(--surface-2, transparent);
+  font: 600 12px/1.4 var(--font-ui);
+}
+.plan-badge[data-status='running'] {
+  border-color: var(--accent, #4c7dff);
+}
+.plan-title {
+  font: 600 14px/1.35 var(--font-ui);
+  color: var(--content);
+}
+.plan-module {
+  font: 500 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-nodes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.plan-node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--surface-2, transparent);
+}
+.plan-node-kind {
+  font: 600 11px/1.4 var(--font-ui);
+  color: var(--content-3);
+  min-width: 44px;
+}
+.plan-node-title {
+  font: 500 13px/1.4 var(--font-ui);
+  color: var(--content);
+}
+.plan-node-harness,
+.plan-node-review,
+.plan-node-meta,
+.plan-meta-item {
+  font: 400 12px/1.4 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-node-review {
+  color: var(--content-2, var(--content));
+}
+.plan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.plan-rationale summary {
+  cursor: pointer;
+  font: 500 12px/1.5 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-reason,
+.plan-warning,
+.plan-note,
+.plan-hint {
+  margin: 4px 0 0;
+  font: 400 12px/1.5 var(--font-ui);
+  color: var(--content-3);
+}
+.plan-warning {
+  color: var(--warning, #b4690e);
+}
+.plan-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--danger, #c33);
+  color: var(--danger, #c33);
+  font: 500 12px/1.5 var(--font-ui);
+}
+.plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.plan-confirm-inline {
+  font: 500 12px/1.4 var(--font-ui);
+  color: var(--content);
+}
+.plan-actions .btn {
+  min-height: 32px;
+}

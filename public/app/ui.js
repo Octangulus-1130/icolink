@@ -359,6 +359,7 @@ export const ui = {
   tourNote: document.getElementById('tour-note'),
   tourApply: document.getElementById('tour-apply'),
   threadHistory: document.getElementById('thread-history'),
+  planCard: document.getElementById('plan-card'),
   channels: document.getElementById('channels'),
   runTasks: document.getElementById('run-tasks'),
   // 运行概况（UI-04）

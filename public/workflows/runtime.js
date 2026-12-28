@@ -463,7 +463,8 @@ async function trialTemplate(ctx) {
     try {
       const data = await request(`/api/workflows/${state.current.id}/trial`, {
         method: 'POST',
-        body: { params: values },
+        // Phase 1 确认门：用户点击显式试运行按钮视为确认；后端仍走同一确认校验与草稿记录。
+        body: { params: values, confirm: true },
         timeout: 120_000,
       });
       state.run = data.run;
@@ -709,7 +710,8 @@ async function runTemplate(ctx) {
       const projectId = projectIdForCwd(state.projects, state.cwd);
       const data = await request(`/api/workflows/${state.current.id}/run`, {
         method: 'POST',
-        body: { params: values, ...(projectId ? { projectId } : {}) },
+        // Phase 1 确认门：模板编辑器的显式「运行」按钮视为确认；服务端仍创建草稿并强校验。
+        body: { params: values, confirm: true, ...(projectId ? { projectId } : {}) },
         timeout: 120_000,
       });
       state.run = data.run;

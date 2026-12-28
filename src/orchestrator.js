@@ -485,7 +485,7 @@ export class Orchestrator {
    * @returns {Promise<import('./types.js').RunRecord>}
    */
   // eslint-disable-next-line complexity -- 启动归一、引用解析与登记集中一处
-  async start(input) {
+  async start(input, options = {}) {
     // 转换层可能还在 listen 的半路上。等它一下，免得第一次运行就因为端点还没
     // 生出来而静默回落到直连——那种「开关开着却没用上」最难自查。
     await this.bridge?.ready?.();
@@ -523,64 +523,76 @@ export class Orchestrator {
       this.sem.setLimit(this.config.settings.maxConcurrent);
     }
 
-    const run = this.store.createRun({
-      prompt,
-      mode,
-      // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，与正式运行隔离。
-      kind: input.kind === 'trial' ? 'trial' : 'run',
-      // 工作流溯源（C-03）：模板启动时由 prepareWorkflowRun 带入；其余入口为空。
-      workflowId: input.workflowId,
-      workflowName: input.workflowName,
-      workflowVersion: input.workflowVersion,
-      workflowFingerprint: input.workflowFingerprint,
-      workflowSnapshot: input.workflowSnapshot,
-      // 同一话题的多轮对话：threadId / turn / continuedFrom 只在 continueThread
-      // 里给出；普通启动没有 thread，createRun 会把它当作独立话题的第 1 轮。
-      threadId: thread?.id || undefined,
-      turn: thread?.turn,
-      continuedFrom: thread?.previousRunId,
-      threadLocks: thread?.locks,
-      threadPins: thread?.pins,
-      threadBase: thread?.base,
-      threadRefs: thread?.refs,
-      forkedFrom: thread?.forkedFrom,
-      // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
-      // 空串保留「未指定项目」的历史语义。
-      projectId,
-      cwd,
-      workspace,
-      harnessIds: harnesses.map((item) => item.id),
-      rounds: normalizeRounds(input.rounds),
-      synthesize,
-      synthesizerId: synthesizer.id,
-      timeoutMs: askedTimeout || 0,
-      timeoutExplicit: Boolean(askedTimeout),
-      permission,
-      envPolicy,
-      // 跨项目数据流向（A-409）：引用了哪些共享授权、读了哪些路径。
-      // 只记引用与指纹，不复制文件内容；撤销授权后这里仍能追。
-      crossProject,
-      // 跨项目任务依赖（A-409）：只记依赖的运行与起始状态。
-      dependsOn,
-      // B-01/B-02：续跑/恢复可带入经重新校验的引用与外部来源记录；
-      // createRun/updateRun 的 sanitize 会再做白名单、脱敏与限长。
-      citations: input.citations,
-      sources: input.sources,
-      // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
-      // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
-      planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
-      budget: budget.toJSON(),
-      // 血缘（P-302）：续跑出来的运行指回原运行，原运行保持只读。
-      parentRunId: input.parentRunId,
-      resumedFrom: input.resumedFrom,
-      branchOf: input.branchOf,
-      // 设计图（A-404）：只由模板启动时传入。「保存运行的任务图为模板」靠它
-      // 还原画布上的节点类型，运行图本身是编译产物，没有这些字段。
-      design: input.design,
-      // 恢复血缘（A-406）：由 RecoveryManager 续跑时传入。必须落进记录，
-      // 只挂在内存对象上会在进程退出后丢掉，事后就说不清这条运行从哪来的了。
-      recovery: input.recovery || null,
-    });
+    const run = this.store.createRun(
+      {
+        // Phase 1：草稿关联 / 确认记录 / 来源（旧路径缺省为 null / user）
+        draftId: input.draftId,
+        draftRevision: input.draftRevision,
+        confirmedBy: input.confirmedBy,
+        confirmedAt: input.confirmedAt,
+        confirmedHash: input.confirmedHash,
+        graphVersion: input.graphVersion,
+        origin: input.origin,
+        automation: input.automation,
+        prompt,
+        mode,
+        // 运行种类（C-02）：真实 Harness 试运行带 kind='trial'，与正式运行隔离。
+        kind: input.kind === 'trial' ? 'trial' : 'run',
+        // 工作流溯源（C-03）：模板启动时由 prepareWorkflowRun 带入；其余入口为空。
+        workflowId: input.workflowId,
+        workflowName: input.workflowName,
+        workflowVersion: input.workflowVersion,
+        workflowFingerprint: input.workflowFingerprint,
+        workflowSnapshot: input.workflowSnapshot,
+        // 同一话题的多轮对话：threadId / turn / continuedFrom 只在 continueThread
+        // 里给出；普通启动没有 thread，createRun 会把它当作独立话题的第 1 轮。
+        threadId: thread?.id || undefined,
+        turn: thread?.turn,
+        continuedFrom: thread?.previousRunId,
+        threadLocks: thread?.locks,
+        threadPins: thread?.pins,
+        threadBase: thread?.base,
+        threadRefs: thread?.refs,
+        forkedFrom: thread?.forkedFrom,
+        // 项目归属（P-309）：由路由层校验过归属与文件范围，这里只记录。
+        // 空串保留「未指定项目」的历史语义。
+        projectId,
+        cwd,
+        workspace,
+        harnessIds: harnesses.map((item) => item.id),
+        rounds: normalizeRounds(input.rounds),
+        synthesize,
+        synthesizerId: synthesizer.id,
+        timeoutMs: askedTimeout || 0,
+        timeoutExplicit: Boolean(askedTimeout),
+        permission,
+        envPolicy,
+        // 跨项目数据流向（A-409）：引用了哪些共享授权、读了哪些路径。
+        // 只记引用与指纹，不复制文件内容；撤销授权后这里仍能追。
+        crossProject,
+        // 跨项目任务依赖（A-409）：只记依赖的运行与起始状态。
+        dependsOn,
+        // B-01/B-02：续跑/恢复可带入经重新校验的引用与外部来源记录；
+        // createRun/updateRun 的 sanitize 会再做白名单、脱敏与限长。
+        citations: input.citations,
+        sources: input.sources,
+        // 默认 stop：规划连续失败时停下來让人改，而不是把原任务广播给所有人。
+        // 编程任务里广播意味着多个 Agent 并发改同一批文件，代价比「停下来」大得多。
+        planFallback: input.planFallback === 'broadcast' ? 'broadcast' : 'stop',
+        budget: budget.toJSON(),
+        // 血缘（P-302）：续跑出来的运行指回原运行，原运行保持只读。
+        parentRunId: input.parentRunId,
+        resumedFrom: input.resumedFrom,
+        branchOf: input.branchOf,
+        // 设计图（A-404）：只由模板启动时传入。「保存运行的任务图为模板」靠它
+        // 还原画布上的节点类型，运行图本身是编译产物，没有这些字段。
+        design: input.design,
+        // 恢复血缘（A-406）：由 RecoveryManager 续跑时传入。必须落进记录，
+        // 只挂在内存对象上会在进程退出后丢掉，事后就说不清这条运行从哪来的了。
+        recovery: input.recovery || null,
+      },
+      options && typeof options.runId === 'string' ? { id: options.runId } : {},
+    );
 
     this.budgets.set(run.id, budget);
     if (budget.limits.maxConcurrent != null) {

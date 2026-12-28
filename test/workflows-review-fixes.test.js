@@ -244,7 +244,11 @@ test('复审2：CLI workflows run 写入完整 workflowId/version/fingerprint/�
   const saved = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
   const template = saved.workflows[0];
   assert.ok(template?.id);
-  const ran = runCli(['workflows', 'run', template.id, '--cwd', ws]);
+  // Phase 1 确认门：无 --confirm 只生成草稿（退出码 2），带 --confirm 才运行。
+  const noConfirm = runCli(['workflows', 'run', template.id, '--cwd', ws]);
+  assert.equal(noConfirm.status, 2, `${noConfirm.stdout}\n${noConfirm.stderr}`);
+  assert.match(noConfirm.stdout, /尚未运行|草稿/);
+  const ran = runCli(['workflows', 'run', template.id, '--cwd', ws, '--confirm']);
   assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
   assert.match(ran.stdout + ran.stderr, /COMPLETED/);
   const runsDir = path.join(dataDir, 'runs');

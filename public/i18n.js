@@ -7,6 +7,7 @@
  */
 
 const EN = {
+  '计划卡模块不可用，无法生成草稿': 'Plan card is unavailable; cannot create a draft.',
   /* ── 品牌与外壳 ─────────────────────────────────────── */
   'icolink · 协作台': 'icolink',
   侧边栏: 'Sidebar',

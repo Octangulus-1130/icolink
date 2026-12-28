@@ -560,7 +560,7 @@ test('C-02 HTTP：真实试运行标记 trial、走既有边界并可从结果�
   const trialResponse = await fetch(`${base}/api/workflows/${workflow.id}/trial`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: '试运行主题' } }),
+    body: JSON.stringify({ params: { topic: '试运行主题' }, confirm: true }),
   });
   assert.equal(trialResponse.status, 201, await trialResponse.clone().text());
   const trialBody = await trialResponse.json();
@@ -609,7 +609,7 @@ test('C-02 HTTP：真实试运行标记 trial、走既有边界并可从结果�
   const viaRun = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: 'x' }, trial: true }),
+    body: JSON.stringify({ params: { topic: 'x' }, trial: true, confirm: true }),
   });
   assert.equal(viaRun.status, 201);
   const viaRunBody = await viaRun.json();
@@ -619,7 +619,7 @@ test('C-02 HTTP：真实试运行标记 trial、走既有边界并可从结果�
   const formalRun = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: 'x' } }),
+    body: JSON.stringify({ params: { topic: 'x' }, confirm: true }),
   });
   const formalBody = await formalRun.json();
   assert.equal(formalBody.run.kind, 'run');
@@ -654,7 +654,7 @@ test('C-02 HTTP：试运行拒绝非法模板/Harness/项目，不绕过既有�
   const badProject = await fetch(`${base}/api/workflows/${workflow.id}/trial`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: 'x' }, projectId: 'prj_zzzzzzzz' }),
+    body: JSON.stringify({ params: { topic: 'x' }, projectId: 'prj_zzzzzzzz', confirm: true }),
   });
   assert.equal(badProject.status, 404);
   assert.equal((await badProject.json()).code, 'project_missing');
@@ -662,7 +662,7 @@ test('C-02 HTTP：试运行拒绝非法模板/Harness/项目，不绕过既有�
   const badOverride = await fetch(`${base}/api/workflows/${workflow.id}/trial`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: 'x' }, harnesses: ['ghost'] }),
+    body: JSON.stringify({ params: { topic: 'x' }, harnesses: ['ghost'], confirm: true }),
   });
   assert.equal(badOverride.status, 400);
   assert.equal(started.length, 0, '非法输入不能先启动试运行');
@@ -670,7 +670,7 @@ test('C-02 HTTP：试运行拒绝非法模板/Harness/项目，不绕过既有�
   const archived = await fetch(`${base}/api/workflows/${workflow.id}/trial`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { topic: 'x' }, projectId: 'prj_abcdefgh' }),
+    body: JSON.stringify({ params: { topic: 'x' }, projectId: 'prj_abcdefgh', confirm: true }),
   });
   assert.equal(archived.status, 201);
   assert.equal(started.length, 1);

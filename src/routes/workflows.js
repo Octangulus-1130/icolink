@@ -1,3 +1,4 @@
+/* eslint-disable complexity -- 工作流旧运行入口的确认门与草稿兼容分支集中处理。 */
 /**
  * 工作流模板路由（Batch 2 第四组）。
  *
@@ -11,12 +12,7 @@
 import { HttpError, SECURITY_HEADERS } from '../security.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
-import {
-  knownHarnessIds,
-  launchWorkflow,
-  previewWorkflowRun,
-  simulateWorkflowRun,
-} from '../workflows/launch.js';
+import { knownHarnessIds, previewWorkflowRun, simulateWorkflowRun } from '../workflows/launch.js';
 import { normalizeTemplate } from '../workflows/schema.js';
 import { WORKFLOW_IMPORT_MAX_BODY_BYTES } from '../workflows/store.js';
 import { compareWorkflowVersions } from '../workflows/versioning.js';
@@ -25,6 +21,7 @@ import { parseWorkflowFilters } from '../workflows/search.js';
 import { WORKFLOW_EXAMPLES, filterWorkflowExamples, workflowExampleSummary } from '../../public/examples.js';
 import { readSanitizedRun } from '../store/sanitizers.js';
 import { publicRun } from '../store/public-shape.js';
+import { createThreadWithPlan, runDraft } from '../drafts/service.js';
 
 const WORKFLOW_PATH =
   /^\/api\/workflows\/(wf_[a-z0-9]{8,16})(\/restore|\/copy|\/export|\/run|\/trial|\/test|\/simulate|\/history|\/versions|\/compare|\/diff)?$/;
@@ -350,19 +347,133 @@ async function testWorkflow(core, req, res, template) {
   return true;
 }
 
+const LEGACY_WORKFLOW_HEADERS = { 'X-Icolink-Deprecated': 'legacy-workflow-run' };
+const LEGACY_WORKFLOW_BODY = { use: 'POST /api/drafts/:id/run' };
+
+function legacyWorkflowPlanBody(template, body = {}) {
+  const prompt =
+    (typeof body.prompt === 'string' && body.prompt.trim()) ||
+    template.promptTemplate ||
+    `按工作流模板「${template.name || template.id}」执行`;
+  return {
+    prompt,
+    templateId: template.id,
+    templateVersion: template.version,
+    ...(Array.isArray(body.harnesses)
+      ? { harnessIds: body.harnesses.filter((id) => typeof id === 'string') }
+      : {}),
+    ...(typeof body.cwd === 'string' ? { cwd: body.cwd } : {}),
+    ...(typeof body.projectId === 'string' ? { projectId: body.projectId } : {}),
+    ...(body.budget && typeof body.budget === 'object' ? { budget: body.budget } : {}),
+    ...(Array.isArray(body.imports) ? { imports: body.imports } : {}),
+    ...(Array.isArray(body.dependsOnRuns) ? { dependsOnRuns: body.dependsOnRuns } : {}),
+  };
+}
+
+async function launchWorkflowViaGate(core, req, res, template, { trial, body: parsedBody = null } = {}) {
+  const body = parsedBody || (await readJsonBody(req));
+  const planBody = legacyWorkflowPlanBody(template, body);
+  const created = await createThreadWithPlan(core, planBody);
+  // Phase 1 确认门：模板视为已保存的设计，但仍要求显式 confirm:true 才运行。
+  if (body.confirm !== true) {
+    try {
+      core.audit?.append?.({
+        type: 'draft',
+        event: 'legacy.workflow_run',
+        actor: { kind: 'user' },
+        outcome: 'skipped',
+        detail: { workflowId: template.id, draftId: created.draft.id, planned: true },
+      });
+    } catch {
+      /* ignore */
+    }
+    sendJson(
+      res,
+      202,
+      {
+        planned: true,
+        confirmRequired: true,
+        thread: created.thread,
+        turn: created.turn,
+        draft: created.draft,
+        graphView: created.graphView,
+        run: null,
+        deprecated: LEGACY_WORKFLOW_BODY,
+      },
+      LEGACY_WORKFLOW_HEADERS,
+    );
+    return true;
+  }
+  const draft = core.drafts.get(created.draft.id);
+  const params = body.params && typeof body.params === 'object' ? body.params : {};
+  try {
+    const result = await runDraft(
+      core,
+      draft.id,
+      {
+        confirmedRevision: draft.revision,
+        confirm: true,
+        ...(params && Object.keys(params).length ? { params } : {}),
+        ...(body.budget ? { budget: body.budget } : {}),
+        ...(Array.isArray(body.imports) ? { imports: body.imports } : {}),
+        ...(Array.isArray(body.dependsOnRuns) ? { dependsOnRuns: body.dependsOnRuns } : {}),
+        ...(body.fullAccess === true
+          ? { fullAccess: true, acknowledgeFullAccess: body.acknowledgeFullAccess === true }
+          : {}),
+        trial: trial === true,
+      },
+      { trial: trial === true },
+    );
+    const raw = core.store?.get?.(result.run.id) || result.run;
+    if (trial) {
+      sendJson(
+        res,
+        201,
+        {
+          run: publicRun(result.run),
+          trial: true,
+          deliverables: compareRunDeliverables(raw),
+          note: '真实 Harness 试运行：结果标记为 trial，不进入正式运行列表与统计。',
+          thread: result.thread,
+          turn: result.turn,
+          draft: result.draft,
+          confirmation: result.confirmation,
+          deprecated: LEGACY_WORKFLOW_BODY,
+        },
+        LEGACY_WORKFLOW_HEADERS,
+      );
+      return true;
+    }
+    sendJson(
+      res,
+      201,
+      {
+        run: publicRun(result.run),
+        thread: result.thread,
+        turn: result.turn,
+        draft: result.draft,
+        confirmation: result.confirmation,
+        deprecated: LEGACY_WORKFLOW_BODY,
+      },
+      LEGACY_WORKFLOW_HEADERS,
+    );
+    return true;
+  } catch (error) {
+    // 确认前失败时草稿已建好，便于前端直接改计划；错误映射保留旧入口兼容错误码。
+    if (error?.name === 'HttpError') {
+      if (error.code === 'draft_param_invalid') {
+        throw new HttpError(400, error.message, 'workflow_param_invalid', error.extra);
+      }
+      if (error.code === 'draft_invalid' || error.code === 'draft_graph_invalid') {
+        throw new HttpError(400, error.message, 'workflow_invalid', error.extra);
+      }
+    }
+    throw error;
+  }
+}
+
 async function trialWorkflow(core, req, res, template) {
-  const body = await readJsonBody(req);
-  // 试运行复用正式启动的完整校验与安全边界（模板/项目/cwd/权限/预算/并发），
-  // 只额外标记 kind='trial'；不绕过任何既有闸门。
-  const { run } = await launchWorkflow(core, template, body, { trial: true });
-  const raw = core.store?.get?.(run.id) || run;
-  sendJson(res, 201, {
-    run: publicRun(run),
-    trial: true,
-    deliverables: compareRunDeliverables(raw),
-    note: '真实 Harness 试运行：结果标记为 trial，不进入正式运行列表与统计。',
-  });
-  return true;
+  return launchWorkflowViaGate(core, req, res, template, { trial: true });
 }
 
 function getTrialResult(core, res, { workflowId, runId }) {
@@ -385,17 +496,6 @@ async function runWorkflow(core, req, res, template) {
   const body = await readJsonBody(req);
   // `/run` 也接受显式的 `trial: true`，等价于 `/trial` 但仍在同一入口校验。
   const trial = body?.trial === true;
-  // 校验与启动走 launchWorkflow：触发器用的是同一个入口，两边不会分叉。
-  const { run } = await launchWorkflow(core, template, body, { trial });
-  if (!trial) {
-    sendJson(res, 201, { run: publicRun(run) });
-    return true;
-  }
-  const raw = core.store?.get?.(run.id) || run;
-  sendJson(res, 201, {
-    run: publicRun(run),
-    trial: true,
-    deliverables: compareRunDeliverables(raw),
-  });
-  return true;
+  // Phase 1：模板运行也必须经确认门；无 confirm:true 只建草稿返回 202。
+  return launchWorkflowViaGate(core, req, res, template, { trial, body });
 }

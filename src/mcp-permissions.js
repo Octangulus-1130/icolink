@@ -1,3 +1,4 @@
+/* eslint-disable complexity -- MCP 工具权限集中检查动作/范围/确认门。 */
 import {
   appendFileSync,
   closeSync,
@@ -41,6 +42,10 @@ export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_workflows_list: 'workflow:read',
   icolink_workflow_preview: 'workflow:read',
   icolink_workflow_run: 'workflow:run',
+  icolink_threads_create: 'dispatch',
+  icolink_draft_get: 'read',
+  icolink_draft_apply_patch: 'dispatch',
+  icolink_draft_confirm_run: 'dispatch',
 });
 
 const WORKFLOW_ID_RE = /^wf_[a-z0-9]{8,16}$/;
@@ -406,31 +411,40 @@ export function checkToolPermission(profile, toolName, args = {}) {
   }
 
   if (action === 'dispatch') {
-    const raw = Array.isArray(args.harnesses) ? args.harnesses : [];
-    // 先按原始长度挡：`new Set(raw.filter(...))` 会在 10 万重复项上白跑一遍。
-    if (raw.length > 32) return deny('too_many_harnesses', '一次最多 8 个 Harness。');
-    const wanted = [...new Set(raw.filter((item) => typeof item === 'string' && item.trim()))];
-    if (!wanted.length) return deny('no_harness', '至少选择一个 Harness。');
-    if (wanted.length > 8) return deny('too_many_harnesses', '一次最多 8 个 Harness。');
-    for (const id of wanted) {
-      if (!scopeAllows(client.allow?.harnesses, id)) {
-        return deny('harness_forbidden', `客户端 ${client.id} 不允许调用 Harness：${id}`);
+    // Harness/模式范围只约束真正携带这些参数的派发类工具；草稿改图/确认运行按 draftId 操作，
+    // 没有 harnesses 字段，不能套用「至少选一个 Harness」的派发参数校验。
+    const hasDispatchTarget = toolName === 'icolink_dispatch' || toolName === 'icolink_threads_create';
+    if (hasDispatchTarget) {
+      const raw = Array.isArray(args.harnesses) ? args.harnesses : [];
+      // 先按原始长度挡：`new Set(raw.filter(...))` 会在 10 万重复项上白跑一遍。
+      if (raw.length > 32) return deny('too_many_harnesses', '一次最多 8 个 Harness。');
+      const wanted = [...new Set(raw.filter((item) => typeof item === 'string' && item.trim()))];
+      if (toolName === 'icolink_dispatch' && !wanted.length)
+        return deny('no_harness', '至少选择一个 Harness。');
+      if (wanted.length > 8) return deny('too_many_harnesses', '一次最多 8 个 Harness。');
+      for (const id of wanted) {
+        if (!scopeAllows(client.allow?.harnesses, id)) {
+          return deny('harness_forbidden', `客户端 ${client.id} 不允许调用 Harness：${id}`);
+        }
+      }
+      // mode 不传时 orch 会按 broadcast 跑：权限检查必须用同一个默认值，
+      // 否则「只允许 lead」的客户端只要省略 mode 就能用 broadcast。
+      const rawMode = typeof args.mode === 'string' && args.mode.trim() ? args.mode.trim() : '';
+      const mode = rawMode || (toolName === 'icolink_dispatch' ? 'broadcast' : '');
+      if (mode && !scopeAllows(client.allow?.modes, mode)) {
+        return deny('mode_forbidden', `客户端 ${client.id} 不允许使用协作模式：${mode}`);
       }
     }
-    // mode 不传时 orch 会按 broadcast 跑：权限检查必须用同一个默认值，
-    // 否则「只允许 lead」的客户端只要省略 mode 就能用 broadcast。
-    const mode = (typeof args.mode === 'string' && args.mode.trim()) || 'broadcast';
-    if (!scopeAllows(client.allow?.modes, mode)) {
-      return deny('mode_forbidden', `客户端 ${client.id} 不允许使用协作模式：${mode}`);
-    }
-    const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
-    if (!projectAllowed(client.allow?.projects, projectId)) {
-      return deny(
-        'project_forbidden',
-        projectId
-          ? `客户端 ${client.id} 不允许访问项目：${projectId}`
-          : `客户端 ${client.id} 只能访问指定项目，不能发起不属于任何项目的运行。`,
-      );
+    if (toolName !== 'icolink_draft_apply_patch' && toolName !== 'icolink_draft_confirm_run') {
+      const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
+      if (!projectAllowed(client.allow?.projects, projectId)) {
+        return deny(
+          'project_forbidden',
+          projectId
+            ? `客户端 ${client.id} 不允许访问项目：${projectId}`
+            : `客户端 ${client.id} 只能访问指定项目，不能发起不属于任何项目的运行。`,
+        );
+      }
     }
   }
 

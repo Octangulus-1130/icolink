@@ -5,11 +5,12 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { HOME_DATA_DIR } from './util.js';
 
 export class HttpError extends Error {
-  constructor(status, message, code = 'bad_request') {
+  constructor(status, message, code = 'bad_request', extra = null) {
     super(message);
     this.name = 'HttpError';
     this.status = status;
     this.code = code;
+    if (extra && typeof extra === 'object') this.extra = extra;
   }
 }
 

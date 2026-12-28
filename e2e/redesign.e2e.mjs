@@ -462,6 +462,8 @@ test('R4 空会话外壳：44px 图标栏/无右栏/无大标题/底部停靠输
   await page.fill('#prompt', '帮我总结这份变更');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
   await page.click('#send-btn');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForSelector('#channels .channel[data-step-id]', { timeout: 10_000 });
   await page.waitForSelector('.graph-node[data-node-id]', { timeout: 10_000 });
   assert.ok(startedRunId.startsWith('run_'), '发送应真的发起运行');

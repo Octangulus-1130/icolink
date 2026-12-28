@@ -1,0 +1,104 @@
+/**
+ * 确定性复杂度判定：不调用模型，同一输入必得同一输出。
+ */
+
+export const THRESHOLDS = Object.freeze({
+  simpleMax: 1,
+  moduleMax: 3,
+  llmMin: 4,
+  llmLongPrompt: 160,
+});
+
+const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5 };
+
+export function cnToInt(text) {
+  const raw = String(text ?? '').trim();
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return CN_NUM[raw] ?? NaN;
+}
+
+const SIGNALS = [
+  {
+    name: 'multi_step',
+    score: 2,
+    re: /先.*(?:再|然后|之后)|然后|之后|接着|步骤|分步|step\s*by\s*step|\bthen\b|first.*then/i,
+  },
+  { name: 'explicit_review', score: 2, re: /复核|审查|检查|挑错|评审|独立测试|review|verify|audit/i },
+  { name: 'discussion', score: 2, re: /讨论|圆桌|辩论|共识|投票|discuss|debate|consensus|round\s*table/i },
+  {
+    name: 'parallel_compare',
+    score: 2,
+    re: /对比|比较|两版|多版|方案对比|并行|parallel|compare|alternative/i,
+  },
+  { name: 'plan_execute', score: 1, re: /规划|计划|先给方案|方案再|\bplan\b|design.*implement/i },
+  { name: 'relay', score: 2, re: /接力|依次|逐个|流水线|relay|chain|pipeline|交给下一个/i },
+  { name: 'complex_word', score: 1, re: /架构|重构|调研|多阶段|完整实现|migrate|refactor|research/i },
+];
+
+export function overlapThresholds(settings) {
+  const raw = settings && typeof settings === 'object' ? settings : {};
+  const out = { ...THRESHOLDS };
+  for (const key of Object.keys(THRESHOLDS)) {
+    if (key === 'llmLongPrompt') continue;
+    const value = Number(raw[key]);
+    if (Number.isInteger(value) && value >= 0 && value <= 10) out[key] = value;
+  }
+  return out;
+}
+
+/* eslint-disable complexity -- 复杂度打分按多维度线性累加，便于逐项核对权重。 */
+export function scoreComplexity(prompt, options = {}) {
+  const text = String(prompt ?? '');
+  const signals = [];
+  let score = 0;
+  for (const signal of SIGNALS) {
+    if (signal.re.test(text)) {
+      score += signal.score;
+      signals.push(signal.name);
+    }
+  }
+  const roster = Array.isArray(options.roster) ? options.roster : [];
+  const named = new Set();
+  for (const item of roster) {
+    const id = String(item?.id || '');
+    const name = String(item?.name || '');
+    if (
+      (id && text.toLowerCase().includes(id.toLowerCase())) ||
+      (name && text.toLowerCase().includes(name.toLowerCase()))
+    ) {
+      named.add(id || name);
+    }
+  }
+  if (named.size >= 2) {
+    score += 2;
+    signals.push('multi_participant');
+  } else if (/(?:让|请|由)\s*[A-Za-z0-9\u4e00-\u9fa5]+[、,，/和与][A-Za-z0-9\u4e00-\u9fa5]+/.test(text)) {
+    score += 2;
+    signals.push('multi_participant');
+  }
+  const materials = Array.isArray(options.materials) ? options.materials : [];
+  if (materials.length >= 2 || text.length > 400) {
+    score += 1;
+    signals.push('large_context');
+  }
+  if (options.moduleId || options.templateId) {
+    return {
+      score: Math.max(score, 2),
+      level: 'module',
+      signals,
+      forced: options.templateId ? 'template' : 'module',
+    };
+  }
+  const thresholds = overlapThresholds(options.thresholds);
+  const harnessIds = Array.isArray(options.harnessIds) ? options.harnessIds : [];
+  const rosterCount = Array.isArray(options.roster)
+    ? options.roster.filter((item) => item && item.id && item.detected !== false).length
+    : 0;
+  const multiHarness = harnessIds.length > 1 || rosterCount > 1;
+  if (score >= thresholds.llmMin || (text.length > thresholds.llmLongPrompt && multiHarness)) {
+    score = Math.max(score, thresholds.llmMin);
+  }
+  const level =
+    score <= thresholds.simpleMax ? 'simple' : score <= thresholds.moduleMax ? 'module' : 'complex';
+  return { score, level, signals };
+}

@@ -409,8 +409,10 @@ function renderComposerChrome(ctx, count, allowedCount) {
   ui.harnessPickerBtn?.classList.toggle('is-warn', count === 0 || allowedCount === 0);
   // 空会话（还没有选中任何运行、没有待恢复/并行运行）走居中极简输入区；
   // 有运行、活跃会话或恢复条时回到线程视图，避免它们被空会话布局藏掉。
+  const planVisible = Boolean(state.draftPlan && state.draftPlan.phase !== 'abandoned');
   const empty =
     !state.run &&
+    !planVisible &&
     !(state.activeRuns?.size > 0) &&
     !(Array.isArray(state.recoveryEntries) && state.recoveryEntries.length > 0);
   ui.window?.classList.toggle('is-empty-session', empty);

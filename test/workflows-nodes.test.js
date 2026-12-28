@@ -328,7 +328,7 @@ test('A-404 HTTP：带分支的模板启动时透传 when、reviewer 与 nodeMap
   const response = await fetch(`${base}/api/workflows/${workflow.id}/run`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ params: { target: '登录模块' } }),
+    body: JSON.stringify({ params: { target: '登录模块' }, confirm: true }),
   });
   assert.equal(response.status, 201, await response.clone().text());
   assert.equal(started.length, 1);

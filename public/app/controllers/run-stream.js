@@ -1,3 +1,4 @@
+/* eslint-disable complexity -- 运行流事件分发/加载按状态与事件类型分支，集中便于核对清理逻辑。 */
 /* icolink · 运行流：发起、跟随、停止
    POST /api/run 之后的整条生命周期都在这里：建立 SSE、增量落进频道卡片、
    断线改轮询、取消、从历史加载一次运行、共享黑板的轮询。
@@ -40,6 +41,7 @@ let tryDraftCommand = () => ({ handled: false });
 let onRunShown = () => {};
 let onRunCleared = () => {};
 let onStreamStart = () => {};
+let planCard = null;
 // 跨进程取消的等待循环去重：同一条 run 只留一个轮询。
 const cancelWatches = new Set();
 // 黑板打开/关闭的代号（R2-22）：首次读取回来时若已关闭或又打开过，就不再起轮询。
@@ -70,6 +72,7 @@ export function createRunStreamController(ctx) {
   onRunShown = typeof ctx.onRunShown === 'function' ? ctx.onRunShown : () => {};
   onRunCleared = typeof ctx.onRunCleared === 'function' ? ctx.onRunCleared : () => {};
   onStreamStart = typeof ctx.onStreamStart === 'function' ? ctx.onStreamStart : () => {};
+  planCard = ctx.planCard || null;
   return {
     send,
     beginRun,
@@ -177,24 +180,6 @@ function beginRun(run) {
   onRunShown(run);
 }
 
-/** 同一话题追加了一轮：保留此前各轮的历史，再让新运行接管舞台。 */
-function beginTurn(run, priorTurns) {
-  resetStage();
-  const turns = Array.isArray(priorTurns) ? priorTurns : [];
-  state.threadTurns = turns.filter((item) => item && item.run);
-  // 此前几轮的摘要行也并进最近列表：侧栏立刻只显示一条「N 轮对话」，
-  // 不必等下一次 /api/state 轮询才把首轮的问题补回来。
-  for (const item of state.threadTurns) rememberRun(item.run);
-  state.run = run;
-  state.currentRunId = run.id;
-  state.threadLatestTurn = Number(run.turn) > 0 ? Number(run.turn) : 1;
-  rememberRun(run);
-  runViewController.applyRun(run);
-  renderHistory();
-  syncThreadContext(run);
-  onRunShown(run);
-}
-
 /**
  * 取回同一话题此前各轮（打开第 2 轮起的历史会话 / 重载接回运行）。
  *
@@ -241,7 +226,6 @@ function consumeDraftCommand(prompt) {
   return true;
 }
 
-// eslint-disable-next-line complexity -- 发送入口集中组装请求体与错误收尾，线性分支一处处理。
 async function send() {
   if (!canSend()) {
     if (!state.selected.size) toast(t('先勾选至少一个 Harness。'), 'error');
@@ -297,66 +281,31 @@ async function send() {
   state.busy = true;
   composerController.refresh();
   try {
-    const data = previous
-      ? await api(`/api/runs/${encodeURIComponent(previous.id)}/turns`, {
-          method: 'POST',
-          body: {
-            prompt,
-            harnessIds,
-            // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
-            ...(materials.length ? { materials } : {}),
-            // 执行选项按界面当前状态传；R5 起追问携带当前 cwd/workspace/projectId（旧轮次记录保留原 cwd）。
-            mode: state.mode,
-            rounds: state.rounds,
-            synthesize: state.synthesize && harnessIds.length > 1,
-            // 空串表示「自动」：显式传，免得选了自动还沿用上一轮点名的汇总者。
-            synthesizerId: state.synthesizerId || '',
-            // R5：新消息使用当前选择的工作目录；旧轮次各自保留原 cwd。
-            cwd: state.cwd || '',
-            workspace: state.cwd || '',
-            projectId: projectIdForCwd(state.projects, state.cwd),
-            // 完全访问是单次授权，每一轮都要重新确认。
-            ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
-          },
-          timeout: 120_000,
-        })
-      : await api('/api/run', {
-          method: 'POST',
-          body: {
-            prompt,
-            harnessIds,
-            // A-408：材料随请求一起发；服务端会校验路径并生成「输入材料」清单。
-            ...(materials.length ? { materials } : {}),
-            // 项目归属（P1-01）：按 cwd 匹配项目并把 projectId 明确传给后端；
-            // 未匹配时留空，由后端按 cwd 推断。
-            projectId: projectIdForCwd(state.projects, state.cwd),
-            // 工作空间归属：显式传（空串 = 用户没指定 → 无归属会话）；
-            // 执行用的 cwd 为空时服务端会落到默认工作目录，但归属仍是空。
-            workspace: state.cwd || '',
-            mode: state.mode,
-            cwd: state.cwd,
-            rounds: state.rounds,
-            synthesize: state.synthesize && harnessIds.length > 1,
-            synthesizerId: state.synthesizerId || undefined,
-            // 只传一次：跑完就作废，下一条任务要重新勾选、重新确认。
-            ...(state.fullAccess ? { fullAccess: true, acknowledgeFullAccess: true } : {}),
-          },
-          // 起运行可能包含服务端的准备工作，比普通请求宽松。
-          timeout: 120_000,
-        });
+    if (!planCard)
+      throw Object.assign(new Error(t('计划卡模块不可用，无法生成草稿')), { code: 'plan_unavailable' });
+    // Phase 1：发送只创建 Thread/Turn/草稿计划，绝不直接调用 /api/run 或启动运行。
+    const ok = await planCard.sendDraftPrompt({
+      prompt,
+      harnessIds,
+      materials,
+      previous,
+      mode: state.mode,
+      rounds: state.rounds,
+      synthesize: state.synthesize && harnessIds.length > 1,
+      synthesizerId: state.synthesizerId || '',
+      cwd: state.cwd || '',
+      workspace: state.cwd || '',
+      projectId: projectIdForCwd(state.projects, state.cwd),
+      fullAccess: state.fullAccess === true,
+    });
+    if (!ok) return;
     ui.prompt.value = '';
     autosizePrompt();
-    // 附件已经写进这一轮的指令里了，清掉列表：留着会让人以为下一条也会带上。
+    // 附件已经随需求提交到草稿；清掉列表，避免误以为下一条也会带上。
     state.attachments = [];
     composerController.renderAttachments();
-    // 授权只属于这一条任务：发送成功即作废，不给下一条留下默认值。
+    // 授权只属于这一条任务：发送成功即作废，确认运行时再由服务端校验单次授权。
     state.fullAccess = false;
-    if (previous) beginTurn(data.run, data.turns);
-    else beginRun(data.run);
-    // 先认下「这一条在跑」，再开始跟随：中间任何一次 applyRun 都会重新算控件状态。
-    adoptLiveRun?.(data.run.id);
-    followRun(data.run.id);
-    refreshRunScope(data.run);
   } catch (error) {
     if (error.code !== 'unauthorized') toast(errText(error), 'error');
   } finally {
@@ -399,6 +348,7 @@ function handleEvent(line, expectedRunId = '') {
   if (event.t === 'run' && event.run) {
     if (event.run.id && expectedRunId && event.run.id !== expectedRunId) return false;
     runViewController.applyRun(event.run);
+    planCard?.markRunEnded?.(event.run);
     return false;
   }
   if (event.t === 'chunk' && typeof event.d === 'string') {
@@ -410,6 +360,7 @@ function handleEvent(line, expectedRunId = '') {
     if (event.run.id && expectedRunId && event.run.id !== expectedRunId) return false;
     runViewController.applyRun(event.run);
     runViewController.settleRunUI(event.run);
+    planCard?.markRunEnded?.(event.run);
     return true;
   }
   return false;
@@ -709,6 +660,7 @@ function reuseCurrentView(runId, force) {
 
 async function loadRun(runId, options = {}) {
   const force = options?.force === true;
+  if (planCard) planCard.clear();
   // 正在看它、流/轮询也还跟着它，或者它已经收尾：点这一条只是「回到这个视图」，
   // 不该重建。重建会走 resetStage 清空频道，而 /api/runs/:id 每步只带回前
   // 6000 字符，已经渲染出来的中段会就此消失 —— 后续的流只推增量，不重放。

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { scheduleAclPin } from './acl.js';
 import {
@@ -226,9 +226,18 @@ export function atomicWriteJson(file, value, mode = 0o600, options = {}) {
   // 子进程调用卡住（受限环境下它可能十几秒才返回）。
   // options.pinAcl 供测试与显式调用覆盖「是否收紧」的判断。
   if (options.pinAcl ?? isAppDataDir(dir)) scheduleAclPin(dir);
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode });
-  renameSync(tmp, file);
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode, flag: 'wx' });
+    renameSync(tmp, file);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore cleanup */
+    }
+    throw error;
+  }
 }
 
 /**

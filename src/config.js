@@ -129,8 +129,32 @@ function defaultSettings() {
     legacyEnvPassthrough: [],
     // P2-5：单步展示/上下文输出软上限（超过先截断落盘继续跑，默认保持 2 MB 安全上限）。
     stepOutputLimitChars: 2_000_000,
+    // 规划器（Phase 1）：LLM 规划默认 auto（仅复杂/长提示时调用一次、超时 45s、可关闭）。
+    planner: {
+      llm: { enabled: 'auto', harnessId: '', timeoutMs: 45000, maxPromptChars: 6000, maxOutputChars: 24000 },
+    },
     // P1-4：启动后/每日静默检查更新（可关闭，不自动安装；失败静默）。
     autoCheckUpdates: true,
+  };
+}
+
+function sanitizePlannerSettings(raw) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const llmRaw = source.llm && typeof source.llm === 'object' && !Array.isArray(source.llm) ? source.llm : {};
+  const enabled = llmRaw.enabled === 'off' ? 'off' : llmRaw.enabled === 'on' ? 'on' : 'auto';
+  const timeout = clampInt(llmRaw.timeoutMs, 1000, 120_000, 45000);
+  const maxPromptChars = clampInt(llmRaw.maxPromptChars, 1000, 6000, 6000);
+  const maxOutputChars = clampInt(llmRaw.maxOutputChars, 1000, 24000, 24000);
+  const harnessId = typeof llmRaw.harnessId === 'string' ? llmRaw.harnessId.trim().slice(0, 40) : '';
+  const thresholdsRaw = source.thresholds && typeof source.thresholds === 'object' ? source.thresholds : {};
+  const thresholds = {};
+  for (const key of ['simpleMax', 'moduleMax', 'llmMin']) {
+    const n = Number(thresholdsRaw[key]);
+    if (Number.isInteger(n) && n >= 0 && n <= 10) thresholds[key] = n;
+  }
+  return {
+    llm: { enabled, harnessId, timeoutMs: timeout, maxPromptChars, maxOutputChars },
+    ...(Object.keys(thresholds).length ? { thresholds } : {}),
   };
 }
 
@@ -314,6 +338,7 @@ function sanitizeSettings(raw) {
     ),
     autoCheckUpdates:
       typeof source.autoCheckUpdates === 'boolean' ? source.autoCheckUpdates : base.autoCheckUpdates,
+    planner: sanitizePlannerSettings(source.planner),
   };
 }
 

@@ -16,6 +16,7 @@ import { fingerprintDispatch, idempotencyKeyValid } from './mcp-idempotency.js';
 import { MAX_EVENT_PAGE, QUERY_TOOLS } from './mcp-tools/queries.js';
 import { dispatchTool } from './mcp-tools/dispatch.js';
 import { WORKFLOW_TOOLS, recordWorkflowAudit } from './mcp-tools/workflows.js';
+import { DRAFT_TOOLS } from './mcp-tools/drafts.js';
 import { formatWorkspace } from './workspace.js';
 
 /**
@@ -80,7 +81,12 @@ export const TOOLS = [
         },
         confirm: {
           type: 'boolean',
-          description: '权限配置打开 requireConfirm 时，必须显式传 true',
+          description:
+            '必填：必须显式传 true 才允许启动运行（Phase 1 确认门）；缺省返回 confirm_required 且不启动。',
+        },
+        createDraftOnly: {
+          type: 'boolean',
+          description: '设为 true 时不运行，只生成并返回草稿摘要（仍需后续 confirm）。',
         },
       },
       required: ['prompt', 'harnesses'],
@@ -249,7 +255,7 @@ export const TOOLS = [
         },
         confirm: {
           type: 'boolean',
-          description: '权限配置打开 requireConfirm 或工作流要求确认时，必须显式传 true',
+          description: '必填：必须显式传 true 才允许启动工作流运行（Phase 1 确认门）。',
         },
         wait: {
           type: 'boolean',
@@ -263,6 +269,76 @@ export const TOOLS = [
         },
       },
       required: ['workflowId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_threads_create',
+    description: '创建新会话/轮次并生成草稿计划（绝不自动运行）。返回 thread/turn/draft/plan 摘要。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: '需求原文' },
+        harnesses: { type: 'array', items: { type: 'string' }, description: 'Harness id 列表' },
+        cwd: { type: 'string', description: '工作目录' },
+        projectId: { type: 'string', description: '项目 id' },
+        mode: {
+          type: 'string',
+          enum: ['broadcast', 'roundtable', 'relay', 'lead', 'discuss'],
+          description: '旧模式兼容映射',
+        },
+      },
+      required: ['prompt'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_get',
+    description: '读取草稿公共投影、GraphView、校验状态；可选 preview 返回复合块展开预览。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        preview: { type: 'boolean' },
+      },
+      required: ['draftId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_apply_patch',
+    description:
+      '对草稿应用结构化 GraphPatch（Phase 1 仅 ops；instruction 暂不支持）；默认 preview 不落盘。需要 dispatch 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        baseRevision: { type: 'integer' },
+        ops: { type: 'array', items: { type: 'object' } },
+        instruction: { type: 'string' },
+        mode: { type: 'string', enum: ['preview', 'apply'] },
+        target: { type: 'string', enum: ['draft', 'new-draft'] },
+        riskAck: { type: 'boolean' },
+        confirm: { type: 'boolean', description: '高权限客户端（requireConfirm）调用时需要显式传 true。' },
+        requestId: { type: 'string' },
+      },
+      required: ['draftId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_confirm_run',
+    description:
+      '确认并运行指定草稿（一步原子确认+运行）；confirm:true 与 confirmedRevision 必须匹配当前草稿。需要 dispatch 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        confirmedRevision: { type: 'integer' },
+        confirm: { type: 'boolean' },
+        idempotencyKey: { type: 'string' },
+      },
+      required: ['draftId', 'confirm'],
       additionalProperties: false,
     },
   },
@@ -694,6 +770,23 @@ export async function runTool(core, name, args, ctx = {}) {
       fingerprintDispatch,
       checkQuota,
       waitForRun,
+    });
+  }
+
+  if (Object.hasOwn(DRAFT_TOOLS, name)) {
+    return DRAFT_TOOLS[name]({
+      ...ctx,
+      args,
+      core,
+      profile,
+      done,
+      setRun: (run) => {
+        runId = run.id;
+        projectId = run.projectId || projectId;
+      },
+      setProject: (id) => {
+        projectId = id;
+      },
     });
   }
 

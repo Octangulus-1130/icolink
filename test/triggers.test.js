@@ -491,6 +491,7 @@ test('A-405 HTTP：创建、列出、停用、删除', async (t) => {
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
+      confirm: true,
       name: '外部事件',
       workflowId,
       type: 'webhook',
@@ -529,6 +530,7 @@ test('A-405 HTTP：外部事件入口要带对口令，同一 eventId 只跑一�
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
+      confirm: true,
       name: '外部事件',
       workflowId,
       type: 'webhook',
@@ -572,6 +574,7 @@ test('A-405 HTTP：桌面端人工触发不被口令挡住，外部调用仍然�
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
+      confirm: true,
       name: '有口令也能手动跑',
       workflowId,
       type: 'webhook',
@@ -606,6 +609,7 @@ test('A-405 HTTP：触发器响应不回传口令，但参数值要带回界面'
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
+      confirm: true,
       name: '参数与口令',
       workflowId,
       type: 'webhook',
@@ -622,7 +626,7 @@ test('A-405 HTTP：触发器响应不回传口令，但参数值要带回界面'
   const patched = await fetch(`${base}/api/triggers/${createdBody.trigger.id}`, {
     method: 'PATCH',
     headers: auth,
-    body: JSON.stringify({ name: '改个名' }),
+    body: JSON.stringify({ name: '改个名', confirm: true }),
   });
   const patchedBody = await patched.json();
   assert.equal(JSON.stringify(patchedBody).includes('s3cret'), false, '更新响应也不能回传明文');
@@ -640,6 +644,7 @@ test('A-405 HTTP：非 webhook 类型不校验 webhook 口令', async (t) => {
     method: 'POST',
     headers: auth,
     body: JSON.stringify({
+      confirm: true,
       name: '手动类型带口令',
       workflowId,
       type: 'manual',
@@ -661,7 +666,7 @@ test('A-405 HTTP：权限不足的模板不能创建触发器', async (t) => {
   const response = await fetch(`${base}/api/triggers`, {
     method: 'POST',
     headers: auth,
-    body: JSON.stringify({ name: 'x', workflowId: 'wf_zzzzzzzz', type: 'manual' }),
+    body: JSON.stringify({ confirm: true, name: 'x', workflowId: 'wf_zzzzzzzz', type: 'manual' }),
   });
   assert.equal(response.status, 400);
   const body = await response.json();

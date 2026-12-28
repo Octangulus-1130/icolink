@@ -5,6 +5,7 @@ import { isTerminal } from '../status.js';
 import { TRIGGER_TYPE_LABEL } from './schema.js';
 import { createPathWatcher } from './watch.js';
 import { knownHarnessIds, launchWorkflow, previewWorkflowRun } from '../workflows/launch.js';
+import { templateFingerprint } from '../workflows/fingerprint.js';
 
 /**
  * 触发器的执行与调度（A-405）。
@@ -387,15 +388,61 @@ export class TriggerManager {
       };
     }
 
+    // 自动化授权边界（Phase 1 / Q4）：必须已按新契约授权并绑定模板版本；fullAccess 永远禁止。
+    if (Number(trigger.automationVersion || 0) < 2 || !trigger.workflowVersion) {
+      const why = '自动化尚未按当前模板授权，需要重新确认授权';
+      this.#store.recordSkip(trigger.id, {
+        reason: why,
+        code: 'automation_reauthorization_required',
+      });
+      releaseKey?.();
+      return { skipped: true, reason: why, code: 'automation_reauthorization_required', status: 409 };
+    }
+    if (trigger.permissions?.fullAccess === true) {
+      this.#store.recordSkip(trigger.id, {
+        reason: '自动化不允许完全访问权限',
+        code: 'automation_full_access_forbidden',
+      });
+      releaseKey?.();
+      return {
+        skipped: true,
+        reason: '自动化不允许完全访问权限',
+        code: 'automation_full_access_forbidden',
+        status: 409,
+      };
+    }
+
     let launched = null;
     try {
-      launched = await launchWorkflow(this.#core, template, {
-        params: trigger.params,
-        projectId: trigger.projectId || undefined,
-        cwd: trigger.cwd || undefined,
-        harnesses: trigger.harnesses.length ? trigger.harnesses : undefined,
-        budget: trigger.budget || undefined,
-      });
+      if (trigger.workflowVersion && Number(trigger.workflowVersion) !== Number(template.version)) {
+        throw new HttpError(
+          409,
+          '模板已更新为新版本，自动化需要重新授权',
+          'automation_reauthorization_required',
+        );
+      }
+      if (trigger.workflowFingerprint) {
+        const currentFingerprint = templateFingerprint(template);
+        if (currentFingerprint && currentFingerprint !== trigger.workflowFingerprint) {
+          throw new HttpError(
+            409,
+            '模板内容已变化，自动化需要重新授权',
+            'automation_reauthorization_required',
+          );
+        }
+      }
+      launched = await launchWorkflow(
+        this.#core,
+        template,
+        {
+          params: trigger.params,
+          projectId: trigger.projectId || undefined,
+          cwd: trigger.cwd || undefined,
+          harnesses: trigger.harnesses.length ? trigger.harnesses : undefined,
+          budget: trigger.budget || undefined,
+        },
+        { automation: { ...trigger, reasonCode: manual ? 'manual_fire' : '' } },
+      );
     } catch (error) {
       const why = error?.message || String(error);
       this.#store.recordSkip(trigger.id, {
@@ -424,6 +471,23 @@ export class TriggerManager {
       // 每次都差几毫秒，于是隔一拍被限频，实际频率减半。
       ...(at ? { at } : {}),
     });
+    try {
+      this.#core.audit?.append?.({
+        type: 'automation',
+        event: 'automation.fired',
+        actor: { kind: 'trigger', id: trigger.id },
+        scope: { runId: launched.run.id, projectId: trigger.projectId || '', triggerId: trigger.id },
+        outcome: 'ok',
+        detail: {
+          automationId: trigger.id,
+          workflowId: trigger.workflowId,
+          workflowVersion: template.version,
+          manual: manual === true,
+        },
+      });
+    } catch {
+      /* 审计失败不阻断触发 */
+    }
     this.#watchOutcome(trigger.id, launched.run.id);
     return { run: launched.run, reason };
   }

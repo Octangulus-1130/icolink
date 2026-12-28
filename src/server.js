@@ -29,6 +29,7 @@ import { createUpdateRoutes } from './routes/updates.js';
 import { createUploadRoutes } from './routes/uploads.js';
 import { createRunRoutes } from './routes/runs.js';
 import { createThreadRoutes } from './routes/threads.js';
+import { createDraftRoutes } from './routes/drafts.js';
 import { createHistoryRoutes } from './routes/history.js';
 import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createDoctorRoutes } from './routes/doctor.js';
@@ -84,6 +85,7 @@ export const STATIC_FILES = new Map([
   ['/workflows/history-panel.js', ['workflows/history-panel.js', 'text/javascript; charset=utf-8']],
   ['/workflows/test-panel.js', ['workflows/test-panel.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/run-stream.js', ['app/controllers/run-stream.js', 'text/javascript; charset=utf-8']],
+  ['/app/controllers/plan-card.js', ['app/controllers/plan-card.js', 'text/javascript; charset=utf-8']],
   ['/app/format.js', ['app/format.js', 'text/javascript; charset=utf-8']],
   ['/app/quality-details.js', ['app/quality-details.js', 'text/javascript; charset=utf-8']],
   ['/app/controllers/artifacts.js', ['app/controllers/artifacts.js', 'text/javascript; charset=utf-8']],
@@ -673,7 +675,9 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
           // 只有 HttpError 的 code 是给用户看的；其余异常的 code 是 Node 的
           // 系统错误码（ENOENT/EACCES…），回给前端等于免费提供本机环境情报。
           const code = error instanceof HttpError ? error.code : 'internal';
-          sendJson(res, status, { error: message, code });
+          const extra =
+            error instanceof HttpError && error.extra && typeof error.extra === 'object' ? error.extra : {};
+          sendJson(res, status, { error: message, code, ...extra });
         } else if (!res.writableEnded && !res.destroyed) {
           // 上传超时 / 客户端断开之后连接已经没了：再 end 一次只会抛
           // ERR_STREAM_WRITE_AFTER_END，把真正的原因盖掉。
@@ -728,6 +732,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
   const uploadRoutes = createUploadRoutes({ core });
   const runRoutes = createRunRoutes({ core });
   const threadRoutes = createThreadRoutes({ core });
+  const draftRoutes = createDraftRoutes({ core });
   const historyRoutes = createHistoryRoutes({ core });
   const knowledgeRoutes = createKnowledgeRoutes({ core });
   const doctorRoutes = createDoctorRoutes({ core });
@@ -770,6 +775,7 @@ export async function startServer({ core, token, port = 0, host = '127.0.0.1', r
     doctorRoutes,
     diagnosticsRoutes,
     budgetRoutes,
+    draftRoutes,
     threadRoutes,
     runRoutes,
     mcpClientRoutes,

@@ -245,7 +245,13 @@ test('P1-01 GUI 运行、工作流运行与项目导出/列表/任务归属一�
   const created = await fetch(`${ctx.base}/api/run`, {
     method: 'POST',
     headers: ctx.json,
-    body: JSON.stringify({ prompt: 'GUI 任务', harnessIds: ['dsh'], cwd: ctx.alpha, workspace: ctx.alpha }),
+    body: JSON.stringify({
+      prompt: 'GUI 任务',
+      harnessIds: ['dsh'],
+      cwd: ctx.alpha,
+      workspace: ctx.alpha,
+      confirm: true,
+    }),
   });
   assert.equal(created.status, 201);
   assert.equal(ctx.started.at(-1).projectId, ctx.projectA.id, '未显式传 projectId 时后端按 cwd 推断');
@@ -258,6 +264,7 @@ test('P1-01 GUI 运行、工作流运行与项目导出/列表/任务归属一�
       harnessIds: ['dsh'],
       cwd: ctx.alpha,
       projectId: ctx.projectB.id,
+      confirm: true,
     }),
   });
   assert.equal(crossed.status, 403, '显式项目与 cwd 不匹配必须拒绝');
@@ -273,7 +280,7 @@ test('P1-01 GUI 运行、工作流运行与项目导出/列表/任务归属一�
   const archivedRun = await fetch(`${ctx.base}/api/run`, {
     method: 'POST',
     headers: ctx.json,
-    body: JSON.stringify({ prompt: '归档目录', harnessIds: ['dsh'], cwd: gamma }),
+    body: JSON.stringify({ prompt: '归档目录', harnessIds: ['dsh'], cwd: gamma, confirm: true }),
   });
   assert.equal(archivedRun.status, 409, '归档项目目录未显式传 projectId 也应拒绝新运行');
   assert.equal((await archivedRun.json()).code, 'project_archived');

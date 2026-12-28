@@ -1,0 +1,2530 @@
+/* eslint-disable complexity, max-lines, max-lines-per-function -- 草稿/线程服务集中实现确认门、revision 与模板/自动化绑定，单入口顺序便于核对安全边界。 */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { HttpError } from '../security.js';
+import { newId, nowIso } from '../util.js';
+import { DraftStore, ThreadStore } from './store.js';
+import { isTerminal } from '../status.js';
+import { publicRun } from '../store.js';
+import { templateFingerprint } from '../workflows/fingerprint.js';
+import { buildGraphView, boundGraphView } from '../graph-view.js';
+import { clampBudgetToCeiling } from '../budget.js';
+import { planDraft, estimateFromNodes } from '../planner/index.js';
+import { applyGraphOps, diffDrafts } from '../graph-patch/index.js';
+import { expandComposites } from './expand.js';
+import { DRAFT_ID_RE, normalizeDraft, newTurnId } from './schema.js';
+import { publicDraft, publicThread, publicTurn, deriveDraftStatus, normalizeTurn } from './sanitize.js';
+import { validateDraftGraph, validateDraftShape } from './validate.js';
+import { compileDraft, draftGraphView } from './compile.js';
+import { semanticHash, stableStringify } from './hash.js';
+import { ensureThreadBus, slimDraftForEvent } from './events.js';
+import { resolveDraftTarget, normalizeMaterialsInput } from './target.js';
+
+const RUN_RE = /^run_[A-Za-z0-9_-]{4,40}$/;
+const IDEM_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
+
+/**
+ * 真实装配由 createCore 注入 drafts/threads；测试/嵌入式 fake core 缺少时按数据目录惰性补齐。
+ * 仍然走真实文件存储（锁/原子写/0600），不是内存旁路。
+ */
+export function ensureDraftStores(core) {
+  if (!core || typeof core !== 'object') return core;
+  if (core.drafts && core.threads) return core;
+  let dir = '';
+  try {
+    if (typeof core.store?.file === 'string' && core.store.file) dir = path.dirname(core.store.file);
+    else if (typeof core.workflows?.file === 'string' && core.workflows.file)
+      dir = path.dirname(core.workflows.file);
+    else if (typeof core.store?.storage?.indexFile === 'string' && core.store.storage.indexFile) {
+      dir = path.dirname(core.store.storage.indexFile);
+    }
+  } catch {
+    dir = '';
+  }
+  if (!dir) {
+    try {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-lazy-'));
+    } catch {
+      dir = os.tmpdir();
+    }
+  }
+  try {
+    if (!core.drafts) {
+      const store = new DraftStore(path.join(dir, 'drafts.json'));
+      try {
+        store.load();
+      } catch {
+        /* 损坏/不可用：后续操作会返回错误码 */
+      }
+      core.drafts = store;
+    }
+    if (!core.threads) {
+      const store = new ThreadStore(path.join(dir, 'threads.json'));
+      try {
+        store.load();
+      } catch {
+        /* ignore */
+      }
+      core.threads = store;
+    }
+  } catch {
+    /* 惰性装配失败时保留 undefined，由调用方 500 */
+  }
+  return core;
+}
+
+export function lookupRun(core, runId) {
+  if (!RUN_RE.test(String(runId || ''))) return null;
+  try {
+    return (
+      core?.store?.get?.(runId) ||
+      core?.store?.ensureRun?.(runId) ||
+      core?.store?.readSanitized?.(runId) ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
+
+function isActiveRun(run) {
+  return Boolean(run) && !isTerminal(run.state);
+}
+
+export function draftStatusFor(core, draft) {
+  return deriveDraftStatus(draft, {
+    runExists: (id) => Boolean(lookupRun(core, id)),
+    runState: lookupRun(core, draft?.consumedByRunId)?.state || '',
+  });
+}
+
+function audit(core, type, event, { draft, outcome = 'ok', detail = {}, actor = { kind: 'user' } } = {}) {
+  try {
+    if (typeof core?.audit?.append !== 'function') return;
+    const d = draft || {};
+    core.audit.append({
+      type,
+      event,
+      actor,
+      scope: {
+        projectId: d.target?.projectId || '',
+        ...(detail.runId ? { runId: detail.runId } : {}),
+        source: type,
+      },
+      outcome,
+      detail: {
+        draftId: d.id || detail.draftId || '',
+        threadId: d.threadId || detail.threadId || '',
+        revision: d.revision ?? detail.revision ?? 0,
+        hash: d.confirmedHash || detail.hash || '',
+        ...detail,
+      },
+    });
+  } catch {
+    /* 审计失败不阻断主流程 */
+  }
+}
+
+function publish(core, threadId, type, payload, extra = {}) {
+  try {
+    return ensureThreadBus(core).publish({ threadId, type, payload, ...extra });
+  } catch {
+    return null;
+  }
+}
+
+function draftDetail(core, draft, { preview = false } = {}) {
+  const pub = publicDraft(draft, { runExists: (id) => Boolean(lookupRun(core, id)) });
+  const shape = validateDraftShape(draft);
+  const avail = core?.config?.mergeHarnesses?.()
+    ? core.config
+        .mergeHarnesses()
+        .map((x) => x.merged || x)
+        .filter((m) => m.detected !== false && m.enabled !== false)
+        .map((m) => m.id)
+    : [];
+  const graphCheck = validateDraftGraph(draft.graph.tasks, { harnessIds: avail });
+  const validation = {
+    ok: shape.ok && graphCheck.ok,
+    problems: [...(shape.problems || []), ...(graphCheck.problems || [])].slice(0, 12),
+  };
+  const result = {
+    draft: pub,
+    graphView: draftGraphView(pub),
+    validation,
+  };
+  if (preview) {
+    const expanded = expandComposites(draft.graph.tasks, { harnessIds: avail, problems: [] });
+    result.expanded = {
+      tasks: expanded.tasks,
+      aliases: expanded.aliases || {},
+      count: expanded.tasks.filter((t) => t.kind === 'agent').length,
+      problems: expanded.problems,
+    };
+  }
+  return result;
+}
+
+function requireDraftRaw(core, id) {
+  if (!DRAFT_ID_RE.test(String(id || ''))) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+  const draft = core?.drafts?.get?.(id);
+  if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+  return draft;
+}
+
+function appendHistoryMeta(draft, { at, source, summary, hash }) {
+  const list = Array.isArray(draft.history) ? [...draft.history] : [];
+  list.push({ revision: draft.revision, at, source, summary: String(summary || '').slice(0, 200), hash });
+  return list.slice(-20);
+}
+
+function boundDraftHistory(core, draft, { source = 'planner', summary = '' } = {}) {
+  try {
+    const hash = semanticHash(draft);
+    core.drafts.writeHistory(draft, { at: draft.updatedAt, source, summary, hash });
+  } catch {
+    /* 历史快照失败不阻断主流程 */
+  }
+}
+
+function legacyModuleId(mode) {
+  if (!mode) return '';
+  const m = mode === 'discuss' ? 'roundtable' : mode;
+  if (m === 'broadcast') return 'mod_broadcast';
+  if (m === 'relay') return 'mod_relay';
+  if (m === 'roundtable') return 'mod_panel_discuss';
+  if (m === 'lead') return 'mod_plan_execute_summary';
+  return '';
+}
+
+function legacyModuleParams(mode, harnessIds, rounds) {
+  if (!mode) return {};
+  const m = mode === 'discuss' ? 'roundtable' : mode;
+  const ids = Array.isArray(harnessIds) ? harnessIds.filter((x) => typeof x === 'string') : [];
+  if (m === 'relay') return { order: ids.map((harnessId) => ({ harnessId })) };
+  if (m === 'roundtable') {
+    return {
+      ...(ids.length >= 2
+        ? {
+            participants: ids.map((harnessId, i) => ({
+              harnessId,
+              role: i === 0 ? 'proposer' : i === 1 ? 'red-team' : 'participant',
+            })),
+          }
+        : {}),
+      ...(rounds ? { maxRounds: Math.max(1, Math.min(5, Number(rounds) || 2)) } : {}),
+    };
+  }
+  if (m === 'lead') return { executors: ids.slice(0, 6).map((harnessId) => ({ harnessId })) };
+  if (m === 'broadcast') return {};
+  return {};
+}
+
+async function buildDraftPlan(core, body, target, options = {}) {
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
+  if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
+  const materials = normalizeMaterialsInput(body.materials);
+  if (body.templateId) {
+    const templateId = String(body.templateId);
+    const template = core?.workflows?.get?.(templateId);
+    if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+    if (body.templateVersion !== undefined && Number(body.templateVersion) !== Number(template.version)) {
+      throw new HttpError(404, '模板版本不存在', 'workflow_version_missing');
+    }
+    const nodes = (template.graph?.tasks || []).map((t) => ({ ...t }));
+    const now = nowIso();
+    const overrideHarnessIds = Array.isArray(body.harnessIds)
+      ? [
+          ...new Set(
+            body.harnessIds.filter((id) => typeof id === 'string' && id.trim()).map((id) => id.trim()),
+          ),
+        ].slice(0, 8)
+      : [];
+    if (overrideHarnessIds.length) {
+      const merged = core?.config?.mergeHarnesses?.() || [];
+      const known = new Map(
+        merged.map((item) => {
+          const m = item?.merged || item;
+          return [m.id, m];
+        }),
+      );
+      for (const id of overrideHarnessIds) {
+        if (!known.has(id)) throw new HttpError(400, `无法识别的 Harness：${id}`, 'harness_unknown');
+        if (known.get(id).detected === false)
+          throw new HttpError(400, `这个 Harness 没有安装：${id}`, 'harness_missing');
+      }
+    }
+    const draftDefaults = template.defaults ? { ...template.defaults } : {};
+    if (overrideHarnessIds.length) draftDefaults.harnesses = overrideHarnessIds;
+    const draftRaw = normalizeDraft(
+      {
+        schema: 1,
+        graphVersion: 1,
+        source: 'template',
+        title: (template.name || '模板计划').slice(0, 60),
+        prompt,
+        graph: { tasks: nodes },
+        defaults: draftDefaults,
+        params: template.params,
+        promptTemplate: template.promptTemplate || '',
+        rationale: {
+          summary: `使用模板「${template.name || template.id}」生成的计划`,
+          reasons: [{ code: 'file_scope', text: `模板：${template.name || template.id}` }],
+          warnings: [],
+          moduleId: '',
+          modules: [],
+          assignment: [],
+          estimates: estimateFromNodes(nodes, { harnessIds: body.harnessIds || [] }),
+        },
+        planner: {
+          mode: 'template',
+          ruleId: null,
+          moduleIds: [],
+          harnessId: null,
+          usage: null,
+          durationMs: 0,
+          fallback: null,
+          plannedAt: now,
+        },
+        templateId: template.id,
+        templateVersion: template.version,
+        target: {
+          projectId: target.projectId,
+          cwd: target.cwd,
+          workspace: target.workspace,
+          imports: Array.isArray(body.imports) ? body.imports : [],
+          dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : [],
+        },
+        materials,
+      },
+      { now },
+    );
+    const check = validateDraftGraph(draftRaw.graph.tasks, {
+      harnessIds: (core?.config?.mergeHarnesses?.() || []).map((x) => (x.merged || x).id),
+    });
+    if (!check.ok) {
+      throw new HttpError(400, check.problems[0]?.message || '模板图不合法', check.code || 'draft_invalid', {
+        problems: check.problems,
+      });
+    }
+    return {
+      ok: true,
+      draft: draftRaw,
+      plan: {
+        mode: 'template',
+        ruleId: null,
+        moduleIds: [],
+        complexity: { score: 0, level: 'simple', signals: ['template'] },
+        rationale: draftRaw.rationale,
+        estimates: draftRaw.rationale.estimates,
+        warnings: [],
+        problems: [],
+        fallback: null,
+        llm: null,
+      },
+    };
+  }
+  const settings = core?.config?.settings?.planner || {};
+  let inspected = null;
+  if (typeof core?.config?.listHarnessesAsync === 'function') {
+    try {
+      inspected = await core.config.listHarnessesAsync();
+    } catch {
+      inspected = null;
+    }
+  }
+  const rosterSource =
+    Array.isArray(inspected) && inspected.length
+      ? inspected.map((m) => ({
+          id: m.id,
+          name: m.name || m.id,
+          detected: m.detected !== false && m.enabled !== false,
+        }))
+      : (core?.config?.mergeHarnesses?.() || []).map((item) => {
+          const m = item.merged || item;
+          return { id: m.id, name: m.name || m.id, detected: m.detected !== false && m.enabled !== false };
+        });
+  const allowedSet = Array.isArray(options.allowedHarnessIds)
+    ? new Set(options.allowedHarnessIds.filter((x) => typeof x === 'string'))
+    : null;
+  const roster = rosterSource.filter((item) => item.id && (!allowedSet || allowedSet.has(item.id)));
+  const requestedHarnessIds = Array.isArray(body.harnessIds)
+    ? body.harnessIds.filter((x) => typeof x === 'string' && (!allowedSet || allowedSet.has(x))).slice(0, 8)
+    : [];
+  const request = {
+    prompt,
+    threadId: null,
+    history: [],
+    harnessIds: requestedHarnessIds,
+    roster,
+    capabilityProfiles: core?.config?.capabilityProfiles?.() || {},
+    scores: null,
+    materials: materials.map((m) => ({ name: m.name, kind: m.kind, mediaCategory: m.mediaCategory })),
+    target,
+    constraints: {
+      planMode: body.planMode,
+      moduleId: body.moduleId,
+      templateId: body.templateId,
+      maxTasks: 32,
+    },
+    planMode: body.planMode,
+    moduleId: body.moduleId || legacyModuleId(body.mode),
+    paramsOverride:
+      body.paramsOverride && typeof body.paramsOverride === 'object'
+        ? body.paramsOverride
+        : legacyModuleParams(body.mode, body.harnessIds, body.rounds),
+    budget: body.budget && typeof body.budget === 'object' ? body.budget : null,
+    settings: { planner: settings },
+    now: nowIso(),
+    llmCall: core?.__plannerLlmCall || null,
+  };
+  const planned = await planDraft(core, request);
+  const targetFound = planned.draft.target || {};
+  targetFound.projectId = target.projectId;
+  targetFound.cwd = target.cwd;
+  targetFound.workspace = target.workspace;
+  targetFound.imports = Array.isArray(body.imports) ? body.imports : [];
+  targetFound.dependsOnRuns = Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : [];
+  planned.draft.target = targetFound;
+  planned.draft.materials = materials;
+  return planned;
+}
+
+async function persistNewDraft(core, rawDraft, { source, summary }) {
+  const created = core.drafts.create(rawDraft, {
+    runExists: (id) => Boolean(lookupRun(core, id)),
+    now: rawDraft.createdAt || nowIso(),
+  });
+  const at = nowIso();
+  const hash = semanticHash(created);
+  const updated = await core.drafts.withLock(() => {
+    const current = core.drafts.get(created.id);
+    current.history = appendHistoryMeta(current, { at, source: source || 'planner', summary, hash });
+    current.updatedAt = at;
+    core.drafts.put(current);
+    core.drafts.save();
+    return core.drafts.get(current.id);
+  });
+  boundDraftHistory(core, updated, { source: source || 'planner', summary });
+  return updated;
+}
+
+export async function createThreadWithPlan(core, body = {}, options = {}) {
+  ensureDraftStores(core);
+  const target = resolveDraftTarget(core, body, {});
+  const planned = await buildDraftPlan(core, body, target, options);
+  const now = nowIso();
+  const draft = await persistNewDraft(core, planned.draft, {
+    source: 'planner',
+    summary: planned.draft.rationale?.summary || planned.draft.title,
+  });
+  const turnId = newTurnId();
+  let thread;
+  try {
+    thread = core.threads.create(
+      {
+        title: draft.title || String(body.prompt || '').slice(0, 80),
+        projectId: target.projectId,
+        cwd: target.cwd,
+        workspace: target.workspace,
+        origin: { kind: 'user' },
+        activeDraftId: draft.id,
+        latestTurn: 1,
+        turnCount: 1,
+        turns: [
+          {
+            id: turnId,
+            turn: 1,
+            promptChars: String(body.prompt || '').trim().length,
+            status: 'draft',
+            draftId: draft.id,
+            runId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      { now },
+    );
+  } catch (error) {
+    try {
+      await core.drafts.withLock(() => {
+        core.drafts.delete(draft.id);
+        core.drafts.save();
+      });
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  }
+  const bound = await core.drafts.withLock(() => {
+    const current = core.drafts.get(draft.id);
+    if (!current) return null;
+    current.threadId = thread.id;
+    current.turnId = turnId;
+    current.turn = 1;
+    core.drafts.put(current);
+    core.drafts.save();
+    return core.drafts.get(current.id);
+  });
+  if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
+  audit(core, 'draft', 'draft.created', { draft: bound, detail: { mode: planned.plan.mode } });
+  audit(core, 'draft', 'draft.confirmed', {
+    draft: bound,
+    outcome: 'skipped',
+    detail: { phase: 'plan_only' },
+  });
+  publish(core, thread.id, 'thread.created', { thread: publicThread(thread) }, { draftId: bound.id });
+  publish(core, thread.id, 'turn.created', { turn: publicTurn(thread.turns[0]) }, { draftId: bound.id });
+  publish(core, thread.id, 'thread.title', { title: thread.title }, { draftId: bound.id });
+  publish(
+    core,
+    thread.id,
+    'draft.updated',
+    {
+      draft: slimDraftForEvent(publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) })),
+      revision: bound.revision,
+      status: 'draft',
+      changedFields: ['graph'],
+    },
+    { draftId: bound.id },
+  );
+  publish(
+    core,
+    thread.id,
+    'plan.updated',
+    {
+      draftId: bound.id,
+      revision: bound.revision,
+      source: bound.source,
+      planner: bound.planner,
+      plan: planned.plan,
+    },
+    { draftId: bound.id },
+  );
+  return {
+    thread: publicThread(thread),
+    turn: publicTurn(thread.turns[0]),
+    draft: publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) }),
+    graphView: draftGraphView(bound),
+    plan: {
+      planner: bound.planner,
+      rationale: bound.rationale,
+      estimates: bound.rationale?.estimates || planned.plan.estimates,
+      problems: [],
+      complexity: planned.plan.complexity,
+    },
+  };
+}
+
+export async function createTurnWithPlan(core, threadId, body = {}) {
+  ensureDraftStores(core);
+  let thread = core.threads.get(threadId);
+  if (!thread) throw new HttpError(404, '找不到这个会话', 'thread_missing');
+  if (thread.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
+  if (thread.latestTurn >= 9999) throw new HttpError(409, '这个会话的轮次已达上限', 'turn_limit');
+  const target = resolveDraftTarget(core, body, {
+    projectId: thread.projectId,
+    cwd: thread.cwd,
+    workspace: thread.workspace,
+  });
+  const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+  if (!prompt) throw new HttpError(400, '请先写下你的需求', 'prompt_required');
+  if (prompt.length > 8000) throw new HttpError(400, '需求原文最多 8000 字', 'prompt_too_long');
+  const planned = await buildDraftPlan(core, body, target);
+  const nextTurn = Math.min(thread.latestTurn + 1, 9999);
+  const turnId = newTurnId();
+  const draft = await persistNewDraft(core, planned.draft, {
+    source: 'planner',
+    summary: planned.draft.rationale?.summary || planned.draft.title,
+  });
+  const now = nowIso();
+  // 旧未消费草稿自动放弃（同线程）
+  const oldActiveId = thread.activeDraftId;
+  if (oldActiveId && oldActiveId !== draft.id) {
+    try {
+      await core.drafts.withLock(() => {
+        const old = core.drafts.get(oldActiveId);
+        if (old && !old.consumedByRunId && !old.abandonedAt) {
+          old.abandonedAt = now;
+          old.confirmedRevision = null;
+          old.confirmedHash = null;
+          old.confirmedAt = null;
+          old.confirmedBy = null;
+          old.updatedAt = now;
+          core.drafts.put(old);
+          core.drafts.save();
+        }
+      });
+    } catch {
+      /* 旧草稿放弃失败不阻断新草稿 */
+    }
+  }
+  let updatedThread;
+  try {
+    updatedThread = await core.threads.withLock(() => {
+      const fresh = core.threads.get(threadId);
+      if (!fresh) throw new HttpError(404, '找不到这个会话', 'thread_missing');
+      if (fresh.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
+      const useTurn = Math.max(fresh.latestTurn + 1, nextTurn);
+      const newTurn = normalizeTurn(
+        {
+          id: turnId,
+          turn: useTurn,
+          promptChars: prompt.length,
+          status: 'draft',
+          draftId: draft.id,
+          runId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        now,
+      );
+      const turns = [...fresh.turns];
+      if (oldActiveId && oldActiveId !== draft.id) {
+        for (const t of turns) if (t.draftId === oldActiveId && t.status === 'draft') t.status = 'abandoned';
+      }
+      turns.push(newTurn);
+      // 裁剪最旧已终态
+      while (turns.length > 100) {
+        const idx = turns.findIndex((t) =>
+          ['completed', 'failed', 'cancelled', 'abandoned'].includes(t.status),
+        );
+        if (idx === -1) break;
+        turns.splice(idx, 1);
+      }
+      fresh.turns = turns;
+      fresh.latestTurn = useTurn;
+      fresh.turnCount = turns.length;
+      fresh.activeDraftId = draft.id;
+      fresh.updatedAt = now;
+      if (!fresh.title) fresh.title = draft.title;
+      core.threads.put(fresh);
+      core.threads.save();
+      return core.threads.get(fresh.id);
+    });
+  } catch (error) {
+    try {
+      await core.drafts.withLock(() => {
+        core.drafts.delete(draft.id);
+        core.drafts.save();
+      });
+    } catch {
+      /* ignore */
+    }
+    throw error;
+  }
+  const usedTurn = updatedThread.turns[updatedThread.turns.length - 1];
+  const bound = await core.drafts.withLock(() => {
+    const current = core.drafts.get(draft.id);
+    if (!current) return null;
+    current.threadId = threadId;
+    current.turnId = usedTurn.id;
+    current.turn = usedTurn.turn;
+    core.drafts.put(current);
+    core.drafts.save();
+    return core.drafts.get(current.id);
+  });
+  if (!bound) throw new HttpError(500, '草稿绑定线程失败', 'draft_store_error');
+  audit(core, 'draft', 'draft.created', {
+    draft: bound,
+    detail: { mode: planned.plan.mode, turn: usedTurn.turn },
+  });
+  publish(core, threadId, 'turn.created', { turn: publicTurn(usedTurn) }, { draftId: bound.id });
+  publish(core, threadId, 'thread.updated', { thread: publicThread(updatedThread) }, { draftId: bound.id });
+  publish(
+    core,
+    threadId,
+    'draft.updated',
+    {
+      draft: slimDraftForEvent(publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) })),
+      revision: bound.revision,
+      status: 'draft',
+      changedFields: ['graph'],
+    },
+    { draftId: bound.id },
+  );
+  publish(
+    core,
+    threadId,
+    'plan.updated',
+    { draftId: bound.id, revision: bound.revision, source: bound.source, planner: bound.planner },
+    { draftId: bound.id },
+  );
+  return {
+    thread: publicThread(updatedThread),
+    turn: publicTurn(usedTurn),
+    draft: publicDraft(bound, { runExists: (id) => Boolean(lookupRun(core, id)) }),
+    graphView: draftGraphView(bound),
+    plan: {
+      planner: bound.planner,
+      rationale: bound.rationale,
+      estimates: bound.rationale?.estimates || planned.plan.estimates,
+      problems: [],
+      complexity: planned.plan.complexity,
+    },
+  };
+}
+
+export function getDraft(core, id, { preview = false } = {}) {
+  ensureDraftStores(core);
+  const draft = requireDraftRaw(core, id);
+  const detail = draftDetail(core, draft, { preview });
+  if (preview) return detail;
+  return detail;
+}
+
+export function getDraftHistory(core, id) {
+  ensureDraftStores(core);
+  const draft = requireDraftRaw(core, id);
+  return {
+    draftId: draft.id,
+    currentRevision: draft.revision,
+    items: (draft.history || []).slice(-20).map((item) => ({
+      revision: item.revision,
+      at: item.at,
+      source: item.source,
+      summary: item.summary,
+      current: item.revision === draft.revision,
+    })),
+  };
+}
+
+function assertDraftMutable(core, draft, { allowConsumed = false } = {}) {
+  if (draft.abandonedAt) throw new HttpError(409, '草稿已放弃', 'draft_abandoned');
+  const claimRun = draft.runClaim ? lookupRun(core, draft.runClaim.runId) : null;
+  if (draft.runClaim && (!claimRun || isActiveRun(claimRun) || draft.runClaim.pid === process.pid)) {
+    throw new HttpError(409, '草稿正在运行中，只读', 'draft_running_readonly');
+  }
+  if (draft.consumedByRunId) {
+    const run = lookupRun(core, draft.consumedByRunId);
+    if (run && isActiveRun(run)) {
+      throw new HttpError(409, '草稿正在运行中，只读', 'draft_running_readonly');
+    }
+    if (run && !allowConsumed) {
+      throw new HttpError(409, '这份草稿已运行过，请另存为新草稿', 'draft_already_consumed', {
+        runId: draft.consumedByRunId,
+        runState: run.state,
+      });
+    }
+  }
+}
+
+function staleError(draft) {
+  return new HttpError(409, '草稿已在别处更新，请刷新后重试', 'draft_stale', {
+    currentRevision: draft.revision,
+    currentHash: semanticHash(draft),
+  });
+}
+
+function checkOptionalBaseRevision(draft, body) {
+  if (body && body.baseRevision !== undefined && body.baseRevision !== null && body.baseRevision !== '') {
+    checkBaseRevision(draft, body);
+  }
+}
+
+function checkBaseRevision(draft, body) {
+  if (!body || body.baseRevision === undefined || body.baseRevision === null || body.baseRevision === '') {
+    throw new HttpError(400, '需要 baseRevision（正整数）', 'draft_revision_invalid');
+  }
+  const base = Number(body.baseRevision);
+  if (!Number.isInteger(base) || base < 1) {
+    throw new HttpError(400, 'baseRevision 必须是正整数', 'draft_revision_invalid');
+  }
+  if (base !== Number(draft.revision)) throw staleError(draft);
+}
+
+export async function patchDraft(core, id, body = {}) {
+  ensureDraftStores(core);
+  const raw = requireDraftRaw(core, id);
+  assertDraftMutable(core, raw);
+  const hasGraph = body.graph !== undefined;
+  const hasOps = body.ops !== undefined;
+  if (hasGraph && hasOps) throw new HttpError(400, 'graph 与 ops 只能二选一', 'patch_mixed_input');
+  const result = await core.drafts.withLock(() => {
+    const draft = core.drafts.get(id);
+    if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+    assertDraftMutable(core, draft);
+    checkBaseRevision(draft, body);
+    if (draft.revision >= 9999) throw new HttpError(400, '草稿版本号已达上限', 'draft_revision_exhausted');
+    const before = normalizeDraft(draft, { id: draft.id });
+    let candidate = normalizeDraft(draft, { id: draft.id });
+    let opsWarnings = [];
+    if (hasOps) {
+      const applied = applyGraphOps(candidate, body.ops, {
+        harnessIds: currentHarnessIds(core),
+        prompt: candidate.prompt,
+      });
+      if (!applied.ok)
+        throw new HttpError(422, applied.message, applied.code, { problems: applied.problems || [] });
+      candidate.graph = { tasks: applied.tasks };
+      if (applied.draftFields.title !== undefined) candidate.title = applied.draftFields.title;
+      if (applied.draftFields.promptTemplate !== undefined)
+        candidate.promptTemplate = applied.draftFields.promptTemplate;
+      if (applied.draftFields.budget !== undefined) candidate.defaults.budget = applied.draftFields.budget;
+      if (applied.draftFields.defaultsPatch)
+        candidate.defaults = { ...candidate.defaults, ...applied.draftFields.defaultsPatch };
+      opsWarnings = applied.warnings || [];
+    } else if (hasGraph) {
+      if (!body.graph || typeof body.graph !== 'object' || !Array.isArray(body.graph.tasks)) {
+        throw new HttpError(400, 'graph.tasks 必须是节点数组', 'draft_invalid');
+      }
+      candidate.graph = { tasks: body.graph.tasks };
+    }
+    for (const key of ['title', 'prompt', 'promptTemplate']) {
+      if (typeof body[key] === 'string') candidate[key] = body[key];
+    }
+    if (Array.isArray(body.params)) candidate.params = body.params;
+    if (body.defaults && typeof body.defaults === 'object') {
+      candidate.defaults = { ...candidate.defaults, ...body.defaults };
+    }
+    if (body.target && typeof body.target === 'object') {
+      // target 变化必须重新验证 cwd/项目范围
+      const resolved = resolveDraftTarget(core, {
+        projectId: body.target.projectId !== undefined ? body.target.projectId : candidate.target.projectId,
+        cwd: body.target.cwd !== undefined ? body.target.cwd : candidate.target.cwd,
+        workspace: body.target.workspace !== undefined ? body.target.workspace : candidate.target.workspace,
+      });
+      candidate.target = {
+        ...candidate.target,
+        ...resolved,
+        ...(body.target.models && typeof body.target.models === 'object'
+          ? { models: body.target.models }
+          : {}),
+        ...(Array.isArray(body.target.imports) ? { imports: body.target.imports } : {}),
+        ...(Array.isArray(body.target.dependsOnRuns) ? { dependsOnRuns: body.target.dependsOnRuns } : {}),
+      };
+    }
+    const rawTasks = hasGraph ? body.graph.tasks : candidate.graph.tasks;
+    const normalizedCandidate = normalizeDraft(candidate, { id: draft.id, now: nowIso() });
+    const shape = validateDraftShape(normalizedCandidate);
+    if (!shape.ok) {
+      throw new HttpError(400, shape.problems[0]?.message || '草稿不合法', shape.code || 'draft_invalid', {
+        problems: shape.problems,
+      });
+    }
+    const graphCheck = validateDraftGraph(normalizedCandidate.graph.tasks, {
+      harnessIds: currentHarnessIds(core),
+      rawTasks,
+    });
+    if (!graphCheck.ok) {
+      const hard = new Set([
+        'draft_too_many_nodes',
+        'draft_too_many_edges',
+        'draft_expand_overflow',
+        'logical_node_phase_gated',
+        'draft_node_kind_invalid',
+        'draft_too_large',
+        'draft_schema_unsupported',
+        'trigger_type_phase_gated',
+      ]);
+      if (body.strict === true || hard.has(graphCheck.code)) {
+        throw new HttpError(
+          400,
+          graphCheck.problems[0]?.message || '草稿图不合法',
+          graphCheck.code || 'draft_invalid',
+          {
+            problems: graphCheck.problems,
+          },
+        );
+      }
+    }
+    const beforeHash = semanticHash(before);
+    const afterHash = semanticHash(normalizedCandidate);
+    const semanticChanged = beforeHash !== afterHash;
+    const layoutChanged =
+      !semanticChanged &&
+      stableStringify(before.graph.tasks) !== stableStringify(normalizedCandidate.graph.tasks);
+    const metaChanged =
+      JSON.stringify({ ...before, graph: null, updatedAt: null, history: null, revision: null }) !==
+      JSON.stringify({ ...normalizedCandidate, graph: null, updatedAt: null, history: null, revision: null });
+    if (!semanticChanged && !layoutChanged && !metaChanged) {
+      return {
+        draft: before,
+        changed: false,
+        validation: { ok: graphCheck.ok, problems: graphCheck.problems },
+        warnings: opsWarnings,
+      };
+    }
+    normalizedCandidate.revision = draft.revision + 1;
+    const now = nowIso();
+    normalizedCandidate.updatedAt = now;
+    if (semanticChanged) {
+      normalizedCandidate.confirmedRevision = null;
+      normalizedCandidate.confirmedHash = null;
+      normalizedCandidate.confirmedAt = null;
+      normalizedCandidate.confirmedBy = null;
+    }
+    const summary = semanticChanged ? '手动编辑草稿' : '调整草稿布局';
+    normalizedCandidate.history = appendHistoryMeta(
+      { ...normalizedCandidate, history: draft.history },
+      { at: now, source: 'manual', summary, hash: afterHash },
+    );
+    normalizedCandidate.appliedRequestIds = Array.isArray(draft.appliedRequestIds)
+      ? draft.appliedRequestIds
+      : [];
+    core.drafts.put(normalizedCandidate);
+    core.drafts.save();
+    boundDraftHistory(core, normalizedCandidate, { source: 'manual', summary });
+    return {
+      draft: core.drafts.get(draft.id),
+      changed: true,
+      validation: { ok: graphCheck.ok, problems: graphCheck.problems },
+      warnings: opsWarnings,
+      semanticChanged,
+      before,
+    };
+  });
+  if (!result.changed) {
+    return {
+      draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+      graphView: draftGraphView(result.draft),
+      validation: result.validation,
+      diff: null,
+      changed: false,
+    };
+  }
+  const diff = diffDrafts(result.before, result.draft, {
+    agentCallsBefore: countAgents(result.before.graph.tasks),
+    agentCallsAfter: countAgents(result.draft.graph.tasks),
+  });
+  audit(core, 'draft', 'draft.updated', {
+    draft: result.draft,
+    detail: { summary: diff.summary, semantic: result.semanticChanged === true, source: 'manual' },
+  });
+  publish(
+    core,
+    result.draft.threadId,
+    'draft.updated',
+    {
+      draft: slimDraftForEvent(publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) })),
+      revision: result.draft.revision,
+      status: draftStatusFor(core, result.draft),
+      changedFields: ['graph'],
+    },
+    { draftId: result.draft.id },
+  );
+  return {
+    draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    graphView: draftGraphView(result.draft),
+    validation: result.validation,
+    diff,
+    changed: true,
+    warnings: result.warnings || [],
+  };
+}
+
+function currentHarnessIds(core) {
+  try {
+    return (core?.config?.mergeHarnesses?.() || [])
+      .map((x) => x.merged || x)
+      .filter((m) => m.detected !== false && m.enabled !== false)
+      .map((m) => m.id);
+  } catch {
+    return [];
+  }
+}
+
+function countAgents(tasks) {
+  const exp = expandComposites(tasks || [], { harnessIds: [] });
+  return exp.tasks.filter((t) => t.kind === 'agent').length;
+}
+
+export async function applyDraftPatch(core, id, body = {}) {
+  ensureDraftStores(core);
+  const raw = requireDraftRaw(core, id);
+  const mode = body.mode === 'apply' ? 'apply' : 'preview';
+  if (!Array.isArray(body.ops) || !body.ops.length) {
+    if (typeof body.instruction === 'string' && body.instruction.trim()) {
+      throw new HttpError(422, '自然语言改图将在后续阶段启用，请使用结构化 ops', 'patch_unsupported');
+    }
+    throw new HttpError(400, '缺少 ops', 'patch_invalid');
+  }
+  const harnessIds = currentHarnessIds(core);
+  const compute = (draft) => {
+    const applied = applyGraphOps(draft, body.ops, { harnessIds, prompt: draft.prompt });
+    if (!applied.ok) {
+      throw new HttpError(422, applied.message, applied.code, { problems: applied.problems || [] });
+    }
+    const candidate = normalizeDraft(
+      {
+        ...draft,
+        graph: { tasks: applied.tasks },
+        title: applied.draftFields.title ?? draft.title,
+        promptTemplate: applied.draftFields.promptTemplate ?? draft.promptTemplate,
+        defaults: {
+          ...draft.defaults,
+          ...(applied.draftFields.defaultsPatch || {}),
+          budget:
+            applied.draftFields.budget !== undefined ? applied.draftFields.budget : draft.defaults.budget,
+        },
+        updatedAt: draft.updatedAt,
+      },
+      { id: draft.id },
+    );
+    const graphCheck = validateDraftGraph(candidate.graph.tasks, { harnessIds, rawTasks: applied.tasks });
+    const diff = diffDrafts(draft, candidate, {
+      agentCallsBefore: countAgents(draft.graph.tasks),
+      agentCallsAfter: countAgents(candidate.graph.tasks),
+    });
+    return { applied, candidate, graphCheck, diff };
+  };
+
+  if (mode === 'preview') {
+    const draft = normalizeDraft(raw, { id: raw.id });
+    checkBaseRevision(draft, body);
+    const { candidate, graphCheck, diff, applied } = compute(draft);
+    return {
+      ok: graphCheck.ok,
+      applied: false,
+      revision: draft.revision,
+      ops: body.ops,
+      diff,
+      impact: diff.impact,
+      draftPreview: publicDraft(candidate, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+      validation: { ok: graphCheck.ok, problems: graphCheck.problems },
+      warnings: applied.warnings || [],
+      ...(graphCheck.ok
+        ? {}
+        : {
+            code: graphCheck.code,
+            message: graphCheck.problems[0]?.message || '改图后校验失败',
+            problems: graphCheck.problems,
+          }),
+    };
+  }
+
+  if (body.target === 'new-draft') {
+    const draft = normalizeDraft(raw, { id: raw.id });
+    checkBaseRevision(draft, body);
+    const reqId = typeof body.requestId === 'string' && IDEM_RE.test(body.requestId) ? body.requestId : '';
+    if (reqId) {
+      const existing = core.drafts
+        .list()
+        .find(
+          (item) =>
+            item.derivedFromDraftId === draft.id &&
+            Array.isArray(item.appliedRequestIds) &&
+            item.appliedRequestIds.includes(reqId),
+        );
+      if (existing) {
+        return {
+          ok: true,
+          applied: true,
+          reused: true,
+          revision: existing.revision,
+          draft: publicDraft(existing, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+          graphView: draftGraphView(existing),
+          appliedOps: body.ops,
+          impact: { risk: 'low', appliesToRun: false, agentCallsBefore: 0, agentCallsAfter: 0 },
+          validation: { ok: true, problems: [] },
+        };
+      }
+    }
+    const { candidate, graphCheck, diff } = compute(draft);
+    if (!graphCheck.ok) {
+      throw new HttpError(
+        400,
+        graphCheck.problems[0]?.message || '改图后校验失败',
+        graphCheck.code || 'draft_graph_invalid',
+        {
+          problems: graphCheck.problems,
+        },
+      );
+    }
+    const now = nowIso();
+    const created = await core.drafts.create(
+      {
+        ...candidate,
+        id: '',
+        revision: 1,
+        derivedFromDraftId: draft.id,
+        source: 'run-snapshot',
+        title: candidate.title,
+        graph: candidate.graph,
+        threadId: draft.threadId,
+        turnId: draft.turnId,
+        turn: draft.turn,
+        confirmedRevision: null,
+        confirmedHash: null,
+        confirmedAt: null,
+        confirmedBy: null,
+        confirmations: [],
+        consumedByRunId: null,
+        consumedByRunIds: [],
+        runClaim: null,
+        abandonedAt: null,
+        appliedRequestIds: reqId ? [reqId] : [],
+        history: [],
+        createdAt: now,
+        updatedAt: now,
+      },
+      { runExists: (x) => Boolean(lookupRun(core, x)), now },
+    );
+    const bound = await core.drafts.withLock(() => {
+      const cur = core.drafts.get(created.id);
+      const hash = semanticHash(cur);
+      cur.history = appendHistoryMeta(cur, { at: now, source: 'patch', summary: diff.summary, hash });
+      core.drafts.put(cur);
+      core.drafts.save();
+      return core.drafts.get(cur.id);
+    });
+    boundDraftHistory(core, bound, { source: 'patch', summary: diff.summary });
+    audit(core, 'draft', 'draft.created', {
+      draft: bound,
+      detail: { derivedFrom: draft.id, appliesToRun: false },
+    });
+    publish(core, bound.threadId, 'draft.created', { draft: publicDraft(bound) }, { draftId: bound.id });
+    return {
+      ok: true,
+      applied: true,
+      revision: bound.revision,
+      draft: publicDraft(bound, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+      graphView: draftGraphView(bound),
+      diff,
+      appliedOps: body.ops,
+      impact: { ...diff.impact, appliesToRun: false },
+      validation: { ok: true, problems: [] },
+    };
+  }
+
+  const result = await core.drafts.withLock(() => {
+    const draft = core.drafts.get(id);
+    if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+    if (typeof body.requestId === 'string' && (draft.appliedRequestIds || []).includes(body.requestId)) {
+      return {
+        draft,
+        reused: true,
+        diff: null,
+        appliedOps: body.ops,
+        impact: { risk: 'low', agentCallsBefore: 0, agentCallsAfter: 0, summary: '重复请求，复用首次结果' },
+        validation: { ok: true, problems: [] },
+      };
+    }
+    assertDraftMutable(core, draft);
+    checkBaseRevision(draft, body);
+    if (draft.revision >= 9999) throw new HttpError(400, '草稿版本号已达上限', 'draft_revision_exhausted');
+    const before = normalizeDraft(draft, { id: draft.id });
+    const { candidate, graphCheck, diff, applied } = compute(before);
+    if (!graphCheck.ok) {
+      throw new HttpError(
+        400,
+        graphCheck.problems[0]?.message || '改图后校验失败',
+        graphCheck.code || 'draft_graph_invalid',
+        {
+          problems: graphCheck.problems,
+        },
+      );
+    }
+    if (diff.impact.risk === 'high' && body.riskAck !== true) {
+      throw new HttpError(422, '高风险改动需要确认后再应用', 'patch_confirm_required', {
+        impact: diff.impact,
+      });
+    }
+    const beforeHash = semanticHash(before);
+    const afterHash = semanticHash(candidate);
+    const semanticChanged = beforeHash !== afterHash;
+    const now = nowIso();
+    candidate.revision = draft.revision + 1;
+    candidate.updatedAt = now;
+    candidate.threadId = draft.threadId;
+    candidate.turnId = draft.turnId;
+    candidate.turn = draft.turn;
+    if (semanticChanged) {
+      candidate.confirmedRevision = null;
+      candidate.confirmedHash = null;
+      candidate.confirmedAt = null;
+      candidate.confirmedBy = null;
+    }
+    candidate.history = appendHistoryMeta(
+      { ...candidate, history: draft.history },
+      { at: now, source: 'patch', summary: diff.summary, hash: afterHash },
+    );
+    if (typeof body.requestId === 'string' && IDEM_RE.test(body.requestId)) {
+      candidate.appliedRequestIds = [...(draft.appliedRequestIds || []), body.requestId].slice(-10);
+    }
+    core.drafts.put(candidate);
+    core.drafts.save();
+    boundDraftHistory(core, candidate, { source: 'patch', summary: diff.summary });
+    return {
+      draft: core.drafts.get(draft.id),
+      reused: false,
+      diff,
+      validation: { ok: graphCheck.ok, problems: graphCheck.problems },
+      applied,
+      semanticChanged,
+      before,
+    };
+  });
+  if (result.reused) {
+    return {
+      ok: true,
+      applied: true,
+      reused: true,
+      revision: result.draft.revision,
+      draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+      graphView: draftGraphView(result.draft),
+      diff: result.diff,
+      appliedOps: result.appliedOps,
+      impact: result.impact,
+      validation: result.validation,
+    };
+  }
+  if (typeof body.requestId === 'string') {
+    // 幂等结果需要与首次一致：读取历史中最新的 diff 摘要不现实，返回当前草稿与摘要
+  }
+  audit(core, 'draft', 'draft.patch_applied', {
+    draft: result.draft,
+    detail: {
+      source: 'ops',
+      risk: result.diff.impact.risk,
+      ops: body.ops
+        .map((o) => String(o.op || ''))
+        .join(',')
+        .slice(0, 80),
+    },
+  });
+  audit(core, 'draft', 'draft.updated', {
+    draft: result.draft,
+    detail: { summary: result.diff.summary, source: 'patch' },
+  });
+  publish(
+    core,
+    result.draft.threadId,
+    'draft.patch_applied',
+    {
+      draftId: result.draft.id,
+      revision: result.draft.revision,
+      appliedOps: body.ops.length,
+      diffSummary: result.diff.summary,
+      source: 'ops',
+    },
+    { draftId: result.draft.id },
+  );
+  publish(
+    core,
+    result.draft.threadId,
+    'draft.updated',
+    {
+      draft: slimDraftForEvent(publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) })),
+      revision: result.draft.revision,
+      status: draftStatusFor(core, result.draft),
+      changedFields: ['graph'],
+    },
+    { draftId: result.draft.id },
+  );
+  return {
+    ok: true,
+    applied: true,
+    revision: result.draft.revision,
+    draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    graphView: draftGraphView(result.draft),
+    diff: result.diff,
+    appliedOps: body.ops,
+    impact: result.diff.impact,
+    validation: result.validation,
+  };
+}
+
+export async function confirmDraft(core, id, body = {}) {
+  ensureDraftStores(core);
+  if (body.confirm !== true) throw new HttpError(400, '确认接口需要显式 confirm:true', 'confirm_required');
+  const result = await core.drafts.withLock(() => {
+    const draft = core.drafts.get(id);
+    if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+    if (draft.abandonedAt) throw new HttpError(409, '草稿已放弃', 'draft_abandoned');
+    if (body.confirmedRevision !== undefined && body.confirmedRevision !== null) {
+      if (!Number.isInteger(Number(body.confirmedRevision)) || Number(body.confirmedRevision) < 1) {
+        throw new HttpError(400, 'confirmedRevision 必须是正整数', 'draft_revision_invalid');
+      }
+      if (Number(body.confirmedRevision) !== Number(draft.revision)) throw staleError(draft);
+    }
+    const currentHash = semanticHash(draft);
+    const consumed = Boolean(draft.consumedByRunId);
+    const existing = (draft.confirmations || []).find(
+      (item) => item.revision === draft.revision && item.hash === currentHash,
+    );
+    if (existing) {
+      const run = draft.consumedByRunId ? lookupRun(core, draft.consumedByRunId) : null;
+      return {
+        draft,
+        confirmation: {
+          revision: existing.revision,
+          hash: existing.hash,
+          confirmedAt: existing.confirmedAt,
+          confirmedBy: existing.confirmedBy,
+          reused: true,
+          ...(consumed ? { consumed: true } : { consumed: false }),
+          ...(existing.runId || draft.consumedByRunId
+            ? { runId: existing.runId || draft.consumedByRunId }
+            : {}),
+          ...(run?.state ? { runState: run.state } : {}),
+        },
+        reused: true,
+        consumed,
+      };
+    }
+    if (draft.consumedByRunId) {
+      const run = lookupRun(core, draft.consumedByRunId);
+      throw new HttpError(409, '这份草稿已运行过', 'draft_already_consumed', {
+        runId: draft.consumedByRunId,
+        ...(run ? { runState: run.state } : {}),
+      });
+    }
+    try {
+      compileDraft(core, draft, { params: body.params || {} });
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(400, String(error?.message || '草稿校验失败'), 'draft_invalid');
+    }
+    const now = nowIso();
+    const record = {
+      revision: draft.revision,
+      hash: currentHash,
+      confirmedBy: 'local-user',
+      confirmedAt: now,
+      runId: null,
+      consumedAt: null,
+      ...(typeof body.requestId === 'string' && IDEM_RE.test(body.requestId)
+        ? { requestId: body.requestId }
+        : {}),
+    };
+    draft.confirmations = [...(draft.confirmations || []), record].slice(-10);
+    draft.confirmedRevision = draft.revision;
+    draft.confirmedHash = currentHash;
+    draft.confirmedAt = now;
+    draft.confirmedBy = 'local-user';
+    draft.updatedAt = now;
+    core.drafts.put(draft);
+    core.drafts.save();
+    return {
+      draft: core.drafts.get(draft.id),
+      confirmation: {
+        revision: record.revision,
+        hash: record.hash,
+        confirmedAt: now,
+        confirmedBy: 'local-user',
+        reused: false,
+      },
+      reused: false,
+    };
+  });
+  if (!result.reused) {
+    audit(core, 'draft', 'draft.confirmed', {
+      draft: result.draft,
+      detail: { revision: result.confirmation.revision, hash: result.confirmation.hash },
+    });
+    publish(
+      core,
+      result.draft.threadId,
+      'draft.confirmed',
+      {
+        draftId: result.draft.id,
+        revision: result.draft.revision,
+        hash: result.confirmation.hash,
+        confirmedAt: result.confirmation.confirmedAt,
+        confirmedBy: result.confirmation.confirmedBy,
+      },
+      { draftId: result.draft.id },
+    );
+  }
+  return {
+    draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    confirmation: result.confirmation,
+    valid: true,
+  };
+}
+
+function cleanStaleClaim(core, draft) {
+  if (!draft.runClaim) return;
+  const run = lookupRun(core, draft.runClaim.runId);
+  if (run) {
+    if (isActiveRun(run)) return;
+    draft.runClaim = null;
+    return;
+  }
+  // run 不存在：若锁由已退出进程持有则清理，同进程持有视为有效占位
+  if (draft.runClaim.pid && draft.runClaim.pid !== process.pid) {
+    let alive = false;
+    try {
+      process.kill(draft.runClaim.pid, 0);
+      alive = true;
+    } catch (error) {
+      alive = error?.code === 'EPERM';
+    }
+    if (!alive) draft.runClaim = null;
+  }
+}
+
+function findActiveRunInThread(core, threadId) {
+  if (!threadId) return null;
+  try {
+    const runs = typeof core.store?.runsOfThread === 'function' ? core.store.runsOfThread(threadId) : [];
+    for (const run of runs || []) if (isActiveRun(run)) return run;
+  } catch {
+    /* ignore */
+  }
+  try {
+    const thread = core.threads.get(threadId);
+    if (thread) {
+      for (const turn of thread.turns) {
+        if (turn.status === 'running' && turn.runId) {
+          const run = lookupRun(core, turn.runId);
+          if (isActiveRun(run)) return run || { id: turn.runId, state: 'RUNNING' };
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function confirmationRecord(draft, confirmedRevision) {
+  return (draft.confirmations || []).find((item) => item.revision === confirmedRevision) || null;
+}
+
+export async function runDraft(
+  core,
+  id,
+  body = {},
+  { idempotencyKey = '', trial: optionsTrial = false, allowedHarnessIds = null } = {},
+) {
+  ensureDraftStores(core);
+  if (body.confirm !== true) throw new HttpError(400, '运行草稿需要显式 confirm:true', 'confirm_required');
+  const rev = Number(body.confirmedRevision);
+  if (!Number.isInteger(rev) || rev < 1 || rev > 9999) {
+    throw new HttpError(400, 'confirmedRevision 必须是正整数', 'draft_revision_invalid');
+  }
+  const idemKey =
+    typeof idempotencyKey === 'string' && idempotencyKey
+      ? idempotencyKey
+      : typeof body.idempotencyKey === 'string'
+        ? body.idempotencyKey
+        : '';
+  if (idemKey && !IDEM_RE.test(idemKey)) {
+    throw new HttpError(400, '幂等键格式不正确', 'idempotency_key_invalid');
+  }
+
+  let pre;
+  try {
+    pre = await core.drafts.withLock(() => {
+      const draft = core.drafts.get(id);
+      if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+      // 幂等重放
+      if (idemKey) {
+        const record = (draft.confirmations || []).find((item) => item.requestId === idemKey && item.runId);
+        if (record) {
+          const existingRun = lookupRun(core, record.runId);
+          if (existingRun) {
+            return { reused: true, run: existingRun, draft, confirmation: { ...record, reused: true } };
+          }
+        }
+      }
+      if (draft.abandonedAt) throw new HttpError(409, '草稿已放弃', 'draft_abandoned');
+      cleanStaleClaim(core, draft);
+      if (draft.runClaim) {
+        throw new HttpError(409, '这份草稿正在启动运行', 'turn_run_active', { runId: draft.runClaim.runId });
+      }
+      if (draft.consumedByRunId) {
+        const prevRun = lookupRun(core, draft.consumedByRunId);
+        if (prevRun && isActiveRun(prevRun)) {
+          throw new HttpError(409, '这一轮已经在运行', 'turn_run_active', { runId: prevRun.id });
+        }
+        if (prevRun && body.rerun !== true) {
+          throw new HttpError(409, '这份草稿已运行过，重跑请带 rerun:true', 'draft_already_consumed', {
+            runId: prevRun.id,
+            runState: prevRun.state,
+          });
+        }
+      }
+      const currentHash = semanticHash(draft);
+      const record = confirmationRecord(draft, rev);
+      let confirmationRevision = record ? record.revision : draft.revision;
+      // 只有 active 确认（confirmedRevision/confirmedHash 仍指向当前语义）或对当前版本一步运行才放行；
+      // 语义修改/undo 清空 active 确认后，即使内容哈希碰巧回到旧值也不能复用旧确认记录。
+      const activeConfirmed =
+        draft.confirmedRevision !== null &&
+        draft.confirmedHash === currentHash &&
+        record !== null &&
+        draft.confirmedRevision === record.revision &&
+        record.revision <= draft.revision;
+      if (record) {
+        if (record.hash !== currentHash) {
+          throw new HttpError(409, '草稿内容已变化，旧确认失效', 'draft_stale', {
+            currentRevision: draft.revision,
+            currentHash,
+          });
+        }
+        if (record.revision > draft.revision) {
+          throw new HttpError(409, '确认的版本不存在', 'draft_stale', {
+            currentRevision: draft.revision,
+            currentHash,
+          });
+        }
+        if (!activeConfirmed && rev !== draft.revision) {
+          throw new HttpError(409, '草稿已修改或撤销，旧确认失效，请重新确认当前版本', 'draft_stale', {
+            currentRevision: draft.revision,
+            currentHash,
+          });
+        }
+        if (rev === draft.revision && draft.confirmedRevision !== null && !activeConfirmed) {
+          throw new HttpError(409, '草稿已修改，旧确认失效，请重新确认当前版本', 'draft_unconfirmed', {
+            currentRevision: draft.revision,
+            currentHash,
+          });
+        }
+        confirmationRevision = activeConfirmed ? record.revision : draft.revision;
+      } else if (rev !== draft.revision) {
+        throw new HttpError(409, '草稿已更新或尚未确认这个版本', 'draft_stale', {
+          currentRevision: draft.revision,
+          currentHash,
+        });
+      }
+      if (draft.confirmedHash && draft.confirmedHash !== currentHash) {
+        throw new HttpError(409, '草稿内容已变化，请重新确认', 'draft_stale', {
+          currentRevision: draft.revision,
+          currentHash,
+        });
+      }
+      const active = findActiveRunInThread(core, draft.threadId);
+      if (active)
+        throw new HttpError(409, '这个会话还有运行中的任务', 'turn_run_active', { runId: active.id });
+      const thread = draft.threadId ? core.threads.get(draft.threadId) : null;
+      if (thread?.archivedAt) throw new HttpError(409, '这个会话已归档', 'thread_archived');
+      const isRerun = body.rerun === true && Boolean(draft.consumedByRunId);
+      const now = nowIso();
+      let runId = newId('run_');
+      for (let tries = 0; tries < 5 && lookupRun(core, runId); tries += 1) runId = newId('run_');
+      const origin = isRerun ? { kind: 'rerun', parentRunId: draft.consumedByRunId } : { kind: 'user' };
+      const compiled = compileDraft(core, draft, {
+        params: body.params && typeof body.params === 'object' ? body.params : {},
+        ...(allowedHarnessIds ? { allowedHarnessIds } : {}),
+        ...(body.timeoutMs && Number.isFinite(Number(body.timeoutMs)) ? { timeoutMs: body.timeoutMs } : {}),
+        budget: body.budget && typeof body.budget === 'object' ? body.budget : undefined,
+        fullAccess: body.fullAccess === true,
+        acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+        ...(body.models && typeof body.models === 'object' ? { models: body.models } : {}),
+        ...(body.planFallback !== undefined ? { planFallback: body.planFallback } : {}),
+        ...(typeof body.synthesize === 'boolean' ? { synthesize: body.synthesize } : {}),
+        ...(typeof body.synthesizerId === 'string' ? { synthesizerId: body.synthesizerId } : {}),
+        ...(body.qualityModelReview === true ? { qualityModelReview: true } : {}),
+        confirmedBy: 'local-user',
+        confirmedAt: now,
+        confirmedHash: currentHash,
+        origin,
+        parentRunId: isRerun ? draft.consumedByRunId : undefined,
+        materials:
+          Array.isArray(body.materials) && body.materials.length
+            ? body.materials
+            : Array.isArray(draft.materials) && draft.materials.length
+              ? draft.materials
+              : undefined,
+        imports: Array.isArray(body.imports) ? body.imports : undefined,
+        dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
+        thread: null,
+        cwd: body.cwd !== undefined ? undefined : undefined,
+      });
+      // 目标运行时再校验（项目归档/根目录变化/ cwd）
+      const target = resolveDraftTarget(core, {
+        projectId: draft.target.projectId,
+        cwd: draft.target.cwd,
+        workspace: draft.target.workspace,
+      });
+      compiled.startInput.cwd = target.cwd;
+      compiled.startInput.projectId = target.projectId;
+      compiled.startInput.workspace = target.workspace;
+      let turnNo = draft.turn || 1;
+      let runThreadId = draft.threadId || '';
+      let previousRunId = '';
+      if (isRerun && thread) {
+        turnNo = Math.min(thread.latestTurn + 1, 9999);
+        const prevTurns = thread.turns || [];
+        for (const t of prevTurns) if (t.runId) previousRunId = t.runId;
+        if (thread.latestTurn >= 9999) throw new HttpError(409, '这个会话的轮次已达上限', 'turn_limit');
+      } else if (thread) {
+        // 找同轮上一 run（续写或已有历史）
+        const prev = (thread.turns || []).filter((t) => t.turn < turnNo && t.runId).pop();
+        previousRunId = prev?.runId || '';
+      }
+      if (runThreadId) {
+        compiled.startInput.thread = {
+          id: runThreadId,
+          turn: turnNo,
+          previousRunId,
+          history: '',
+        };
+      }
+      if (body.trial === true || optionsTrial === true) compiled.startInput.kind = 'trial';
+      // 原子确认记录 + 占位
+      const recordIndex = (draft.confirmations || []).findIndex(
+        (item) => item.revision === confirmationRevision && item.hash === currentHash && !item.runId,
+      );
+      let createdConfirmation = false;
+      if (recordIndex === -1) {
+        const newRecord = {
+          revision: confirmationRevision,
+          hash: currentHash,
+          confirmedBy: 'local-user',
+          confirmedAt: now,
+          runId: null,
+          consumedAt: null,
+          ...(idemKey ? { requestId: idemKey } : {}),
+        };
+        draft.confirmations = [...(draft.confirmations || []), newRecord].slice(-10);
+        createdConfirmation = true;
+      } else if (idemKey && !draft.confirmations[recordIndex].requestId) {
+        draft.confirmations[recordIndex] = { ...draft.confirmations[recordIndex], requestId: idemKey };
+      }
+      draft.confirmedRevision = confirmationRevision;
+      draft.confirmedHash = currentHash;
+      draft.confirmedAt = now;
+      draft.confirmedBy = 'local-user';
+      draft.runClaim = { runId, at: now, pid: process.pid };
+      draft.updatedAt = now;
+      core.drafts.put(draft);
+      core.drafts.save();
+      return {
+        reused: false,
+        draft: core.drafts.get(draft.id),
+        runId,
+        compiled,
+        confirmation: {
+          revision: confirmationRevision,
+          hash: currentHash,
+          confirmedAt: now,
+          confirmedBy: 'local-user',
+        },
+        createdConfirmation,
+        isRerun,
+        thread: thread ? { id: thread.id, turn: turnNo, isRerun } : null,
+      };
+    });
+  } catch (error) {
+    if (error instanceof HttpError) {
+      if (error.code === 'draft_stale' || error.code === 'draft_unconfirmed') {
+        audit(core, 'draft', 'draft.run_rejected', {
+          draft: core.drafts.get(id),
+          outcome: 'failed',
+          detail: { code: error.code },
+        });
+      }
+      throw error;
+    }
+    throw error;
+  }
+
+  if (pre.reused) {
+    return {
+      reused: true,
+      run: publicRun(pre.run),
+      thread: null,
+      turn: null,
+      draft: publicDraft(pre.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+      confirmation: {
+        revision: pre.confirmation.revision,
+        hash: pre.confirmation.hash,
+        confirmedAt: pre.confirmation.confirmedAt,
+        confirmedBy: pre.confirmation.confirmedBy,
+      },
+      graphView: boundGraphView(buildGraphView(pre.run)),
+    };
+  }
+
+  let run;
+  try {
+    run = await core.orchestrator.start(pre.compiled.startInput, { runId: pre.runId });
+  } catch (error) {
+    try {
+      await core.drafts.withLock(() => {
+        const cur = core.drafts.get(id);
+        if (!cur) return;
+        if (cur.runClaim?.runId === pre.runId) cur.runClaim = null;
+        if (pre.createdConfirmation) {
+          cur.confirmations = (cur.confirmations || []).filter(
+            (item) =>
+              !(
+                item.revision === pre.confirmation.revision &&
+                item.hash === pre.confirmation.hash &&
+                !item.runId
+              ),
+          );
+        }
+        if (cur.confirmedRevision === pre.confirmation.revision && !cur.consumedByRunId) {
+          cur.confirmedRevision = null;
+          cur.confirmedHash = null;
+          cur.confirmedAt = null;
+          cur.confirmedBy = null;
+        }
+        cur.updatedAt = nowIso();
+        core.drafts.put(cur);
+        core.drafts.save();
+      });
+    } catch {
+      /* 回滚尽力而为 */
+    }
+    throw error;
+  }
+
+  const now = nowIso();
+  const final = await core.drafts.withLock(() => {
+    const cur = core.drafts.get(id);
+    if (!cur) return null;
+    cur.runClaim = null;
+    cur.consumedByRunId = run.id;
+    cur.consumedByRunIds = [...(cur.consumedByRunIds || []), run.id].slice(-5);
+    for (const item of cur.confirmations || []) {
+      if (item.revision === pre.confirmation.revision && item.hash === pre.confirmation.hash && !item.runId) {
+        item.runId = run.id;
+        item.consumedAt = now;
+      }
+    }
+    cur.updatedAt = now;
+    core.drafts.put(cur);
+    core.drafts.save();
+    return core.drafts.get(cur.id);
+  });
+
+  let updatedThread = null;
+  let activeTurn = null;
+  if (pre.thread) {
+    try {
+      updatedThread = await core.threads.withLock(() => {
+        const thread = core.threads.get(pre.thread.id);
+        if (!thread) return null;
+        let turn = thread.turns.find((t) => t.draftId === id && t.turn === pre.thread.turn);
+        if (!turn && pre.thread.isRerun) {
+          turn = normalizeTurn(
+            {
+              id: newTurnId(),
+              turn: pre.thread.turn,
+              promptChars: String(pre.draft.prompt || '').length,
+              status: 'running',
+              draftId: id,
+              runId: run.id,
+              createdAt: now,
+              updatedAt: now,
+            },
+            now,
+          );
+          thread.turns = [...thread.turns, turn].slice(-100);
+        }
+        if (turn) {
+          const t = thread.turns.find((x) => x.id === turn.id);
+          if (t) {
+            t.status = 'running';
+            t.runId = run.id;
+            t.updatedAt = now;
+          }
+          activeTurn = publicTurn(t || turn);
+        }
+        thread.latestTurn = Math.max(thread.latestTurn || 0, pre.thread.turn);
+        thread.turnCount = thread.turns.length;
+        thread.updatedAt = now;
+        core.threads.put(thread);
+        core.threads.save();
+        return core.threads.get(thread.id);
+      });
+    } catch {
+      /* 线程回写失败不影响已启动运行 */
+    }
+  }
+
+  audit(core, 'draft', 'draft.confirmed', {
+    draft: final,
+    detail: { revision: pre.confirmation.revision, hash: pre.confirmation.hash, runId: run.id, phase: 'run' },
+  });
+  audit(core, 'run', 'run.started', {
+    draft: final,
+    detail: {
+      runId: run.id,
+      mode: run.mode,
+      draftId: final?.id || id,
+      revision: pre.confirmation.revision,
+      hash: pre.confirmation.hash,
+      origin: run.origin?.kind || 'user',
+    },
+  });
+  publish(
+    core,
+    final?.threadId || '',
+    'draft.confirmed',
+    {
+      draftId: id,
+      revision: pre.confirmation.revision,
+      hash: pre.confirmation.hash,
+      confirmedAt: pre.confirmation.confirmedAt,
+      confirmedBy: pre.confirmation.confirmedBy,
+      runId: run.id,
+    },
+    { draftId: id, runId: run.id },
+  );
+  publish(
+    core,
+    final?.threadId || '',
+    'run.snapshot',
+    { run: publicRun(run) },
+    { draftId: id, runId: run.id },
+  );
+
+  let graphView;
+  try {
+    graphView = boundGraphView(buildGraphView(run));
+  } catch {
+    graphView = draftGraphView(final || pre.draft);
+  }
+  return {
+    run: publicRun(run),
+    thread: updatedThread ? publicThread(updatedThread) : null,
+    turn: activeTurn,
+    draft: publicDraft(final, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    confirmation: pre.confirmation,
+    graphView,
+    reused: false,
+  };
+}
+
+export async function abandonDraft(core, id, body = {}) {
+  ensureDraftStores(core);
+  const result = await core.drafts.withLock(() => {
+    const draft = core.drafts.get(id);
+    if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+    if (draft.abandonedAt) {
+      return { draft, already: true };
+    }
+    cleanStaleClaim(core, draft);
+    if (draft.consumedByRunId) {
+      const run = lookupRun(core, draft.consumedByRunId);
+      if (run && isActiveRun(run))
+        throw new HttpError(409, '草稿正在运行中，不能放弃', 'draft_running_readonly');
+    }
+    if (draft.runClaim) throw new HttpError(409, '草稿正在启动运行，不能放弃', 'draft_running_readonly');
+    checkOptionalBaseRevision(draft, body);
+    const now = nowIso();
+    draft.abandonedAt = now;
+    draft.confirmedRevision = null;
+    draft.confirmedHash = null;
+    draft.confirmedAt = null;
+    draft.confirmedBy = null;
+    draft.runClaim = null;
+    draft.updatedAt = now;
+    core.drafts.put(draft);
+    core.drafts.save();
+    return { draft: core.drafts.get(draft.id), already: false };
+  });
+  if (!result.already) {
+    audit(core, 'draft', 'draft.abandoned', { draft: result.draft });
+    publish(
+      core,
+      result.draft.threadId,
+      'draft.abandoned',
+      { draftId: result.draft.id, revision: result.draft.revision, status: 'abandoned' },
+      { draftId: result.draft.id },
+    );
+  }
+  return {
+    draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    status: 'abandoned',
+  };
+}
+
+export async function undoDraft(core, id, body = {}) {
+  ensureDraftStores(core);
+  const result = await core.drafts.withLock(() => {
+    const draft = core.drafts.get(id);
+    if (!draft) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+    assertDraftMutable(core, draft);
+    checkBaseRevision(draft, body);
+    if (draft.revision <= 1) throw new HttpError(400, '没有可撤销的版本', 'draft_revision_invalid');
+    if (draft.revision >= 9999) throw new HttpError(400, '草稿版本号已达上限', 'draft_revision_exhausted');
+    const toRevision =
+      body.toRevision !== undefined && body.toRevision !== null
+        ? Number(body.toRevision)
+        : draft.revision - 1;
+    if (!Number.isInteger(toRevision) || toRevision < 1 || toRevision >= draft.revision) {
+      throw new HttpError(400, '撤销目标版本不合法', 'draft_revision_invalid');
+    }
+    const snapshot = core.drafts.readHistory(draft.id, toRevision);
+    if (!snapshot || !snapshot.draft) {
+      throw new HttpError(404, '找不到这个历史版本', 'draft_revision_missing');
+    }
+    const now = nowIso();
+    const restored = normalizeDraft(
+      {
+        ...draft,
+        ...snapshot.draft,
+        id: draft.id,
+        threadId: draft.threadId,
+        turnId: draft.turnId,
+        turn: draft.turn,
+        revision: draft.revision + 1,
+        updatedAt: now,
+        confirmedRevision: null,
+        confirmedHash: null,
+        confirmedAt: null,
+        confirmedBy: null,
+      },
+      { id: draft.id, now },
+    );
+    const hash = semanticHash(restored);
+    restored.history = appendHistoryMeta(
+      { ...restored, history: draft.history },
+      { at: now, source: 'undo', summary: `撤销到 v${toRevision}`, hash },
+    );
+    core.drafts.put(restored);
+    core.drafts.save();
+    boundDraftHistory(core, restored, { source: 'undo', summary: `撤销到 v${toRevision}` });
+    return { draft: core.drafts.get(draft.id), restoredFrom: toRevision };
+  });
+  audit(core, 'draft', 'draft.updated', {
+    draft: result.draft,
+    detail: { source: 'undo', restoredFrom: result.restoredFrom },
+  });
+  publish(
+    core,
+    result.draft.threadId,
+    'draft.updated',
+    {
+      draft: slimDraftForEvent(publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) })),
+      revision: result.draft.revision,
+      status: draftStatusFor(core, result.draft),
+      changedFields: ['graph'],
+    },
+    { draftId: result.draft.id },
+  );
+  return {
+    draft: publicDraft(result.draft, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    graphView: draftGraphView(result.draft),
+    restoredFrom: result.restoredFrom,
+    revision: result.draft.revision,
+  };
+}
+
+export async function forkDraft(core, id, body = {}) {
+  ensureDraftStores(core);
+  const raw = requireDraftRaw(core, id);
+  if (
+    body.baseRevision !== undefined &&
+    body.baseRevision !== null &&
+    Number(body.baseRevision) !== Number(raw.revision)
+  ) {
+    throw staleError(raw);
+  }
+  const now = nowIso();
+  let thread = null;
+  let threadId = typeof body.threadId === 'string' && body.threadId ? body.threadId : raw.threadId;
+  if (threadId) thread = core.threads.get(threadId);
+  const source = normalizeDraft(raw, { id: raw.id });
+  const created = await core.drafts.create(
+    {
+      ...source,
+      id: '',
+      revision: 1,
+      source: 'run-snapshot',
+      derivedFromDraftId: raw.id,
+      confirmedRevision: null,
+      confirmedHash: null,
+      confirmedAt: null,
+      confirmedBy: null,
+      confirmations: [],
+      consumedByRunId: null,
+      consumedByRunIds: [],
+      runClaim: null,
+      abandonedAt: null,
+      history: [],
+      appliedRequestIds: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+    { runExists: (x) => Boolean(lookupRun(core, x)), now },
+  );
+  if (thread) {
+    thread = await core.threads.withLock(() => {
+      const fresh = core.threads.get(thread.id);
+      if (!fresh) return null;
+      const turnNo = Math.min(fresh.latestTurn + 1, 9999);
+      const turn = normalizeTurn(
+        {
+          id: newTurnId(),
+          turn: turnNo,
+          promptChars: String(source.prompt || '').length,
+          status: 'draft',
+          draftId: created.id,
+          runId: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        now,
+      );
+      fresh.turns = [...fresh.turns, turn].slice(-100);
+      fresh.latestTurn = turnNo;
+      fresh.turnCount = fresh.turns.length;
+      fresh.activeDraftId = created.id;
+      fresh.updatedAt = now;
+      core.threads.put(fresh);
+      core.threads.save();
+      return core.threads.get(fresh.id);
+    });
+  }
+  const bound = await core.drafts.withLock(() => {
+    const cur = core.drafts.get(created.id);
+    if (!cur) return null;
+    cur.threadId = thread?.id || '';
+    cur.turn = thread ? thread.latestTurn : 1;
+    cur.turnId = thread?.turns?.[thread.turns.length - 1]?.id || '';
+    cur.history = appendHistoryMeta(cur, {
+      at: now,
+      source: 'fork',
+      summary: `从 ${raw.id} 复制为新草稿`,
+      hash: semanticHash(cur),
+    });
+    core.drafts.put(cur);
+    core.drafts.save();
+    return core.drafts.get(cur.id);
+  });
+  boundDraftHistory(core, bound, { source: 'fork', summary: `从 ${raw.id} 复制` });
+  audit(core, 'draft', 'draft.created', { draft: bound, detail: { derivedFrom: raw.id } });
+  publish(core, bound.threadId, 'draft.created', { draft: publicDraft(bound) }, { draftId: bound.id });
+  return {
+    draft: publicDraft(bound, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    threadId: bound.threadId || '',
+    graphView: draftGraphView(bound),
+  };
+}
+
+export async function saveTemplate(core, id, body = {}) {
+  ensureDraftStores(core);
+  const draft = requireDraftRaw(core, id);
+  if (draft.abandonedAt) throw new HttpError(409, '草稿已放弃', 'draft_abandoned');
+  checkBaseRevision(draft, body);
+  if (draft.consumedByRunId) {
+    const run = lookupRun(core, draft.consumedByRunId);
+    if (run && isActiveRun(run)) throw new HttpError(409, '草稿正在运行中', 'draft_running_readonly');
+  }
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  if (!name || name.length > 60) throw new HttpError(400, '模板名称需要 1–60 个字符', 'draft_invalid');
+  const expanded = expandComposites(draft.graph.tasks, { harnessIds: currentHarnessIds(core), problems: [] });
+  if (expanded.problems.length) {
+    throw new HttpError(400, expanded.problems[0].message, expanded.problems[0].code || 'draft_invalid', {
+      problems: expanded.problems.slice(0, 12),
+    });
+  }
+  const ordinary = expanded.tasks.filter((n) => n.kind !== 'trigger');
+  const templatePayload = {
+    name,
+    description: typeof body.description === 'string' ? body.description.slice(0, 2000) : '',
+    domain: typeof body.domain === 'string' ? body.domain : '',
+    tags: Array.isArray(body.tags) ? body.tags.slice(0, 8) : [],
+    promptTemplate: draft.promptTemplate || draft.prompt || `按「${name}」执行`,
+    params: draft.params,
+    defaults: draft.defaults,
+    graph: { tasks: ordinary },
+    reviewPolicy: { independence: 'different-harness' },
+  };
+  const harnessIds = currentHarnessIds(core);
+  const overwrite =
+    typeof body.overwriteWorkflowId === 'string' && body.overwriteWorkflowId ? body.overwriteWorkflowId : '';
+  let saved;
+  if (overwrite) {
+    saved = core.workflows.update(overwrite, templatePayload, {
+      harnessIds,
+      note: typeof body.note === 'string' ? body.note.slice(0, 300) : '',
+      source: `draft:${draft.id}`,
+    });
+    if (!saved.ok)
+      throw new HttpError(
+        saved.code === 'workflow_missing' ? 404 : 400,
+        saved.error,
+        saved.code || 'workflow_invalid',
+      );
+  } else {
+    saved = core.workflows.create(templatePayload, { harnessIds });
+    if (!saved.ok)
+      throw new HttpError(
+        saved.code === 'workflow_limit' ? 409 : 400,
+        saved.error,
+        saved.code || 'workflow_invalid',
+      );
+  }
+  const now = nowIso();
+  const updated = await core.drafts.withLock(() => {
+    const cur = core.drafts.get(id);
+    if (!cur) return null;
+    checkBaseRevision(cur, body);
+    cur.templateId = saved.workflow.id;
+    cur.templateVersion = saved.workflow.version;
+    cur.updatedAt = now;
+    core.drafts.put(cur);
+    core.drafts.save();
+    return core.drafts.get(cur.id);
+  });
+  audit(core, 'draft', 'draft.updated', {
+    draft: updated,
+    detail: { templateId: saved.workflow.id, templateVersion: saved.workflow.version },
+  });
+  return {
+    status: overwrite ? 200 : 201,
+    workflow: saved.workflow,
+    draft: { templateId: saved.workflow.id, templateVersion: saved.workflow.version },
+  };
+}
+
+export async function saveAutomation(core, id, body = {}) {
+  ensureDraftStores(core);
+  const draft = requireDraftRaw(core, id);
+  if (draft.abandonedAt) throw new HttpError(409, '草稿已放弃', 'draft_abandoned');
+  checkBaseRevision(draft, body);
+  const baseRev = draft.revision;
+  const currentHash = semanticHash(draft);
+  const activeConfirmed = draft.confirmedHash === currentHash && draft.confirmedRevision !== null;
+  if (body.confirm !== true && !activeConfirmed) {
+    throw new HttpError(400, '保存自动化需要先确认草稿，或在本次请求带 confirm:true', 'confirm_required');
+  }
+  const trigger = body.trigger && typeof body.trigger === 'object' ? body.trigger : {};
+  const type = trigger.type || 'manual';
+  if (!['manual', 'schedule'].includes(type)) {
+    throw new HttpError(400, 'Phase 1 自动化仅支持 manual / schedule 触发器', 'trigger_type_phase_gated');
+  }
+  if (body.fullAccess === true) {
+    throw new HttpError(409, '自动化不允许完全访问权限', 'automation_full_access_forbidden');
+  }
+  const name =
+    typeof body.name === 'string' && body.name.trim()
+      ? body.name.trim().slice(0, 60)
+      : draft.title || '自动化';
+  const saved = await saveTemplate(core, id, {
+    baseRevision: baseRev,
+    name,
+    description: `由草稿 ${id} 保存的自动化模板`,
+  });
+  if (body.confirm === true && !activeConfirmed) {
+    // 先确认模板落盘成功再写确认记录，并在锁内按当前草稿重算 hash，避免并发修改留下脏确认。
+    await core.drafts.withLock(() => {
+      const cur = core.drafts.get(id);
+      if (!cur) throw new HttpError(404, '找不到这份草稿', 'draft_missing');
+      if (Number(cur.revision) !== Number(baseRev)) throw staleError(cur);
+      const curHash = semanticHash(cur);
+      if (cur.confirmedRevision === null || cur.confirmedHash !== curHash) {
+        const now = nowIso();
+        const record = {
+          revision: cur.revision,
+          hash: curHash,
+          confirmedBy: 'local-user',
+          confirmedAt: now,
+          runId: null,
+          consumedAt: null,
+        };
+        cur.confirmations = [...(cur.confirmations || []), record].slice(-10);
+        cur.confirmedRevision = cur.revision;
+        cur.confirmedHash = curHash;
+        cur.confirmedAt = now;
+        cur.confirmedBy = 'local-user';
+        cur.updatedAt = now;
+        core.drafts.put(cur);
+        core.drafts.save();
+      }
+    });
+  }
+  const workflow = saved.workflow;
+  const budget =
+    body.budget && typeof body.budget === 'object'
+      ? clampBudgetToCeiling(core?.config?.settings?.budget || {}, body.budget)
+      : draft.defaults.budget || null;
+  const now = nowIso();
+  const rawTrigger = {
+    name: name.slice(0, 60),
+    workflowId: workflow.id,
+    type,
+    enabled: body.enabled !== false && trigger.enabled !== false,
+    schedule: trigger.schedule && typeof trigger.schedule === 'object' ? trigger.schedule : { everySec: 900 },
+    limits:
+      trigger.limits && typeof trigger.limits === 'object'
+        ? trigger.limits
+        : { minIntervalSec: 60, maxRunsPerHour: 6 },
+    params: body.params && typeof body.params === 'object' ? body.params : {},
+    projectId: draft.target?.projectId || '',
+    cwd: draft.target?.cwd || '',
+    budget,
+    automationVersion: 2,
+    workflowVersion: workflow.version,
+    workflowFingerprint: workflow.fingerprint || templateFingerprint(workflow),
+    permissions: { fullAccess: false, sandboxMode: 'inherit' },
+    inboxPolicy:
+      body.inboxPolicy && typeof body.inboxPolicy === 'object' ? body.inboxPolicy : { notifyOnFailure: true },
+    authorizedBy: 'local-user',
+    authorizedAt: now,
+  };
+  const created = core.triggers.create(rawTrigger, {
+    workflow: core.workflows.get(workflow.id),
+    harnessIds: currentHarnessIds(core),
+    validate: (t, ctx) => {
+      if (!t.name) return { ok: false, problems: ['触发器需要名字'] };
+      if (!ctx.workflow) return { ok: false, problems: ['模板不存在'] };
+      return { ok: true, problems: [] };
+    },
+  });
+  if (!created.ok)
+    throw new HttpError(
+      created.code === 'trigger_limit' ? 409 : 400,
+      created.error,
+      created.code || 'trigger_invalid',
+    );
+  try {
+    core.triggerManager?.refresh?.();
+  } catch {
+    /* ignore */
+  }
+  audit(core, 'automation', 'automation.authorized', {
+    draft: { ...draft, templateId: workflow.id },
+    detail: {
+      automationId: created.trigger.id,
+      workflowId: workflow.id,
+      workflowVersion: workflow.version,
+      triggerType: type,
+    },
+  });
+  return {
+    status: 201,
+    automation: core.triggerManager?.publicTrigger
+      ? core.triggerManager.publicTrigger(created.trigger)
+      : {
+          id: created.trigger.id,
+          name: created.trigger.name,
+          workflowId: workflow.id,
+          type,
+          enabled: created.trigger.enabled,
+          authorizedBy: 'local-user',
+          authorizedAt: now,
+        },
+    workflow: { id: workflow.id, version: workflow.version },
+    draft: { templateId: workflow.id, templateVersion: workflow.version, confirmed: true },
+  };
+}
+
+export async function createStandaloneDraft(core, body = {}) {
+  ensureDraftStores(core);
+  const source = ['blank', 'template', 'run-snapshot'].includes(body.source)
+    ? body.source
+    : body.templateId
+      ? 'template'
+      : body.fromRunId
+        ? 'run-snapshot'
+        : 'blank';
+  const target = resolveDraftTarget(core, body, {});
+  const now = nowIso();
+  let raw = null;
+  let template = null;
+  if (source === 'template' || body.templateId) {
+    const templateId = String(body.templateId || '');
+    template = core?.workflows?.get?.(templateId);
+    if (!template) throw new HttpError(404, '找不到这个工作流模板', 'workflow_missing');
+    raw = {
+      schema: 1,
+      graphVersion: 1,
+      source: 'template',
+      title: (body.title || template.name || '模板草稿').slice(0, 60),
+      prompt: String(
+        body.prompt || template.promptTemplate || `按模板「${template.name || template.id}」执行`,
+      ).slice(0, 8000),
+      graph: { tasks: (template.graph?.tasks || []).map((t) => ({ ...t })) },
+      defaults: body.defaults || template.defaults,
+      params: body.params || template.params,
+      promptTemplate: template.promptTemplate || '',
+      rationale: {
+        summary: `使用模板「${template.name || template.id}」创建草稿`,
+        reasons: [{ code: 'file_scope', text: `模板：${template.name || template.id}` }],
+        warnings: [],
+        moduleId: '',
+        modules: [],
+        assignment: [],
+        estimates: {
+          agentCalls: (template.graph?.tasks || []).filter((t) => t.kind === 'agent').length,
+          minAgentCalls: 0,
+          maxAgentCalls: 0,
+          planningCalls: 0,
+          note: '',
+        },
+      },
+      planner: {
+        mode: 'template',
+        ruleId: null,
+        moduleIds: [],
+        harnessId: null,
+        usage: null,
+        durationMs: 0,
+        fallback: null,
+        plannedAt: now,
+      },
+      templateId: template.id,
+      templateVersion: template.version,
+      target,
+      materials: normalizeMaterialsInput(body.materials),
+    };
+  } else if (source === 'run-snapshot' || body.fromRunId) {
+    const run = lookupRun(core, body.fromRunId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const tasks =
+      Array.isArray(run.design?.tasks) && run.design.tasks.length
+        ? run.design.tasks.map((t) => ({ ...t }))
+        : (run.graph?.tasks || []).map((t) => ({
+            id: t.id,
+            kind: 'agent',
+            title: t.title || t.id,
+            description: t.description || '',
+            assignedHarness: t.assignedHarness || null,
+            dependencies: [...(t.dependencies || [])],
+          }));
+    raw = {
+      schema: 1,
+      graphVersion: 1,
+      source: 'run-snapshot',
+      title: String(body.title || run.prompt || '运行快照').slice(0, 60),
+      prompt: String(body.prompt || run.prompt || '').slice(0, 8000),
+      graph: { tasks },
+      defaults: body.defaults || {
+        harnesses: run.harnessIds || [],
+        mode: 'lead',
+        rounds: 2,
+        synthesize: true,
+        timeoutSec: 0,
+        budget: run.budget || null,
+      },
+      params: body.params || [],
+      promptTemplate: '',
+      rationale: {
+        summary: `由运行 ${run.id} 的快照创建草稿`,
+        reasons: [{ code: 'file_scope', text: `来源运行：${run.id}` }],
+        warnings: [],
+        moduleId: '',
+        modules: [],
+        assignment: [],
+        estimates: {
+          agentCalls: tasks.filter((t) => t.kind === 'agent').length,
+          minAgentCalls: 0,
+          maxAgentCalls: 0,
+          planningCalls: 0,
+          note: '',
+        },
+      },
+      planner: {
+        mode: 'blank',
+        ruleId: null,
+        moduleIds: [],
+        harnessId: null,
+        usage: null,
+        durationMs: 0,
+        fallback: null,
+        plannedAt: now,
+      },
+      derivedFromDraftId: run.draftId || null,
+      target: {
+        ...target,
+        projectId: target.projectId || run.projectId || '',
+        cwd: target.cwd || run.cwd || '',
+      },
+      materials: normalizeMaterialsInput(body.materials),
+    };
+  } else {
+    const tasks = Array.isArray(body.graph?.tasks) ? body.graph.tasks : [];
+    raw = {
+      schema: 1,
+      graphVersion: 1,
+      source: 'blank',
+      title: String(body.title || '空白草稿').slice(0, 60),
+      prompt: String(body.prompt || '').slice(0, 8000),
+      graph: { tasks },
+      defaults: body.defaults || undefined,
+      params: body.params || [],
+      promptTemplate: '',
+      rationale: {
+        summary: '空白草稿：添加节点后确认运行',
+        reasons: [],
+        warnings: [],
+        moduleId: '',
+        modules: [],
+        assignment: [],
+        estimates: {
+          agentCalls: tasks.filter((t) => t.kind === 'agent').length,
+          minAgentCalls: 0,
+          maxAgentCalls: 0,
+          planningCalls: 0,
+          note: '',
+        },
+      },
+      planner: {
+        mode: 'blank',
+        ruleId: null,
+        moduleIds: [],
+        harnessId: null,
+        usage: null,
+        durationMs: 0,
+        fallback: null,
+        plannedAt: now,
+      },
+      target,
+      materials: normalizeMaterialsInput(body.materials),
+    };
+  }
+  const draft = await persistNewDraft(core, raw, { source: 'blank', summary: raw.rationale.summary });
+  let thread = null;
+  let turn = null;
+  if (typeof body.threadId === 'string' && core.threads.get(body.threadId)) {
+    thread = core.threads.get(body.threadId);
+  } else {
+    const turnId = newTurnId();
+    thread = core.threads.create(
+      {
+        title: draft.title || '空白草稿',
+        projectId: target.projectId,
+        cwd: target.cwd,
+        workspace: target.workspace,
+        origin: { kind: 'user' },
+        activeDraftId: draft.id,
+        latestTurn: 1,
+        turnCount: 1,
+        turns: [
+          {
+            id: turnId,
+            turn: 1,
+            promptChars: String(body.prompt || '').length,
+            status: 'draft',
+            draftId: draft.id,
+            runId: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      { now },
+    );
+    turn = thread.turns[0];
+  }
+  const bound = await core.drafts.withLock(() => {
+    const cur = core.drafts.get(draft.id);
+    if (!cur) return null;
+    cur.threadId = thread.id;
+    cur.turn = turn ? turn.turn : Math.min((thread.latestTurn || 0) + 1, 9999);
+    cur.turnId = turn ? turn.id : '';
+    core.drafts.put(cur);
+    core.drafts.save();
+    return core.drafts.get(cur.id);
+  });
+  audit(core, 'draft', 'draft.created', { draft: bound, detail: { source: bound.source } });
+  publish(core, thread.id, 'draft.created', { draft: publicDraft(bound) }, { draftId: bound.id });
+  return {
+    draft: publicDraft(bound, { runExists: (x) => Boolean(lookupRun(core, x)) }),
+    graphView: draftGraphView(bound),
+    threadId: thread.id,
+    turn: turn ? publicTurn(turn) : null,
+  };
+}
+
+export async function ensureLegacyThread(core, threadId, runs = []) {
+  ensureDraftStores(core);
+  if (!threadId || core.threads.get(threadId)) return core.threads.get(threadId) || null;
+  if (!Array.isArray(runs) || !runs.length) return null;
+  const sorted = [...runs].sort((a, b) => (Number(a.turn) || 1) - (Number(b.turn) || 1));
+  const first = sorted[0];
+  const now = nowIso();
+  const id = first.threadId || threadId;
+  await core.threads.withLock(() => {
+    if (core.threads.get(id)) return;
+    core.threads.put({
+      id,
+      title: String(first.prompt || '').slice(0, 80),
+      projectId: first.projectId || '',
+      cwd: first.cwd || '',
+      workspace: typeof first.workspace === 'string' ? first.workspace : first.cwd || '',
+      origin: { kind: 'user' },
+      activeDraftId: null,
+      latestTurn: sorted.reduce((max, r) => Math.max(max, Number(r.turn) || 1), 1),
+      turnCount: sorted.length,
+      turns: sorted.slice(-100).map((r) => ({
+        id: newTurnId(),
+        turn: Number(r.turn) || 1,
+        promptChars: String(r.prompt || '').length,
+        status: ['COMPLETED'].includes(r.state)
+          ? 'completed'
+          : r.state === 'CANCELLED'
+            ? 'cancelled'
+            : ['FAILED', 'TIMED_OUT'].includes(r.state)
+              ? 'failed'
+              : 'running',
+        draftId: null,
+        runId: r.id,
+        createdAt: r.createdAt || now,
+        updatedAt: r.updatedAt || now,
+      })),
+      createdAt: first.createdAt || now,
+      updatedAt: now,
+    });
+    core.threads.save();
+  });
+  return core.threads.get(id);
+}
+
+/** 旧 API / MCP / CLI 共用的“经草稿确认门运行”：先规划草稿，再一步确认并运行。 */
+export async function runPromptViaDraft(core, body = {}, { trial = false } = {}) {
+  const created = await createThreadWithPlan(core, body);
+  const draft = core.drafts.get(created.draft.id);
+  const result = await runDraft(
+    core,
+    draft.id,
+    {
+      confirmedRevision: draft.revision,
+      confirm: true,
+      fullAccess: body.fullAccess === true,
+      acknowledgeFullAccess: body.acknowledgeFullAccess === true,
+      ...(body.budget ? { budget: body.budget } : {}),
+      ...(body.params ? { params: body.params } : {}),
+      ...(Array.isArray(body.imports) ? { imports: body.imports } : {}),
+      ...(Array.isArray(body.dependsOnRuns) ? { dependsOnRuns: body.dependsOnRuns } : {}),
+      ...(body.timeoutMs !== undefined ? { timeoutMs: body.timeoutMs } : {}),
+      ...(body.models && typeof body.models === 'object' ? { models: body.models } : {}),
+      ...(body.planFallback !== undefined ? { planFallback: body.planFallback } : {}),
+      ...(typeof body.synthesize === 'boolean' ? { synthesize: body.synthesize } : {}),
+      ...(typeof body.synthesizerId === 'string' ? { synthesizerId: body.synthesizerId } : {}),
+      ...(body.qualityModelReview === true ? { qualityModelReview: true } : {}),
+      trial: trial === true,
+    },
+    { trial: trial === true },
+  );
+  return { ...result, planned: created };
+}
+
+export async function createLegacyTurnDraft(core, threadId, body = {}) {
+  ensureDraftStores(core);
+  let id = threadId;
+  if (!core.threads.get(id)) {
+    let runs = [];
+    try {
+      runs = core.store?.runsOfThread?.(threadId) || [];
+      if (!runs.length) {
+        const one = lookupRun(core, threadId);
+        if (one) runs = [one];
+      }
+    } catch {
+      runs = [];
+    }
+    const thread = await ensureLegacyThread(core, threadId, runs);
+    if (thread) id = thread.id;
+  }
+  return createTurnWithPlan(core, id, body);
+}
+
+export function deleteDraftsForThread(core, threadId) {
+  try {
+    const drafts = core.drafts.list().filter((d) => d.threadId === threadId && !d.consumedByRunId);
+    if (!drafts.length) return;
+    core.drafts.withLock(() => {
+      for (const d of drafts) core.drafts.delete(d.id);
+      core.drafts.save();
+    });
+  } catch {
+    /* ignore */
+  }
+}
+
+export { draftDetail, publish, audit };

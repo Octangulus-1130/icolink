@@ -10,6 +10,7 @@ import { commandTriggers } from './commands/triggers.js';
 import { commandAudit } from './commands/audit.js';
 import { commandMcpClients } from './commands/mcp-clients.js';
 import { commandWorkflows } from './commands/workflows.js';
+import { commandDrafts, commandThreads } from './commands/drafts.js';
 import { commandRun, commandResume } from './commands/run.js';
 import { commandApp, commandBranch, commandList, commandPruneBranches } from './commands/workspaces.js';
 import { commandBackup, commandRestore } from './commands/backup.js';
@@ -92,6 +93,8 @@ const VALUE_FLAGS = new Set([
   'mode',
   'source',
   'harnessId',
+  'revision',
+  'file',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台
@@ -233,6 +236,8 @@ async function main() {
   if (command === 'prune-branches') return commandPruneBranches(argv, { parseArgs });
   if (command === 'mcp-clients') return commandMcpClients(argv, { parseArgs });
   if (command === 'workflows') return commandWorkflows(argv, { parseArgs });
+  if (command === 'drafts') return commandDrafts(argv, { parseArgs });
+  if (command === 'threads') return commandThreads(argv, { parseArgs });
   if (command === 'runs') return commandRuns(argv, { parseArgs });
   if (command === 'stats') return commandStats(argv, { parseArgs });
   if (command === 'scores') return commandScores(argv, { parseArgs });

@@ -204,6 +204,12 @@ test('双视窗旅程 1：普通对话无模式术语、单节点实时更新、
   await page.fill('#prompt', '帮我总结这份变更');
   await page.waitForFunction(() => !document.getElementById('send-btn')?.disabled);
   await page.click('#send-btn');
+  // Phase 1：发送只生成草稿计划卡；显式点击「确认并运行」后才启动运行。
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  assert.equal(startedRunId, '', '未确认前不应自动启动运行');
+  await page.waitForTimeout(600);
+  assert.equal(startedRunId, '', '等待后仍未自动运行');
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForSelector('.graph-node[data-node-id]', { timeout: 10_000 });
   assert.ok(startedRunId.startsWith('run_'));
   // 发起运行后按默认布局展开右栏（≥1280 桌面约 40%）。

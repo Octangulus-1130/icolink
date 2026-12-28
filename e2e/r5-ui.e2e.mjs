@@ -682,8 +682,11 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.waitForFunction(() => !document.getElementById('send-btn')?.disabled, null, { timeout: 5_000 });
   const beforeSend = started.length;
   await page.click('#send-btn');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  assert.equal(started.length, beforeSend, '未确认前不应自动启动运行');
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForTimeout(350);
-  assert.equal(started.length, beforeSend + 1, '点击发送启动新运行');
+  assert.equal(started.length, beforeSend + 1, '点击确认并运行后启动新运行');
   assert.equal(started.at(-1)?.cwd, dir2, '新发送目标使用当前 cwd');
   assert.equal(started.at(-1)?.workspace, dir2);
   // 取消刚起的运行，恢复输入区
@@ -719,23 +722,6 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.unroute('**/api/settings');
 
   // 追问（同一话题）使用当前 cwd，旧运行历史保留原 cwd
-  const turnInputs = [];
-  const originalContinue = core.orchestrator.continueThread;
-  core.orchestrator.continueThread = async (runId, input) => {
-    turnInputs.push({ runId, ...input });
-    const run = core.store.createRun({
-      prompt: input.prompt,
-      mode: input.mode || 'broadcast',
-      cwd: input.cwd || dir,
-      workspace: input.workspace || dir,
-      projectId: input.projectId || '',
-      harnessIds: input.harnessIds || HARNESSES,
-      threadId: historyRun.id,
-      turn: 2,
-    });
-    core.store.updateRun(run.id, { state: 'COMPLETED', outcome: 'ok', endedAt: new Date().toISOString() });
-    return core.store.get(run.id);
-  };
   // 打开 cwd 为 dir 的历史运行（旧轮次保留原 cwd），再以当前 dir2 追问
   await page.route(new RegExp(`/api/runs/${historyRun.id}/context$`), (route) =>
     route.fulfill({
@@ -759,15 +745,19 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   });
   await page.waitForFunction(() => document.getElementById('run-title')?.textContent.length > 0);
   await page.waitForTimeout(200);
+  const beforeTurn = started.length;
   await page.fill('#prompt', '第二轮用新目录');
   await page.waitForFunction(() => !document.getElementById('send-btn')?.disabled, null, { timeout: 5_000 });
   await page.click('#send-btn');
-  await page.waitForFunction(() => true, null, { timeout: 500 });
-  await page.waitForTimeout(300);
-  assert.equal(turnInputs.at(-1)?.runId, historyRun.id, '追问仍发到原话题');
-  assert.equal(turnInputs.at(-1)?.cwd, dir2, '追问按当前选择的 cwd 运行');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  assert.equal(started.length, beforeTurn, '追问草稿确认前不启动运行');
+  await page.click('#plan-card [data-action="confirm-run"]');
+  await page.waitForTimeout(400);
+  assert.equal(started.length, beforeTurn + 1, '确认后追问启动新运行');
+  assert.equal(started.at(-1)?.thread?.id, historyRun.id, '追问仍归属原话题');
+  assert.equal(started.at(-1)?.cwd, dir2, '追问按当前选择的 cwd 运行');
+  assert.equal(started.at(-1)?.workspace, dir2, '追问按当前选择的 workspace 运行');
   assert.equal(core.store.get(historyRun.id)?.cwd, dir, '旧运行历史保留原 cwd');
-  core.orchestrator.continueThread = originalContinue;
   await page.unroute(new RegExp(`/api/runs/${historyRun.id}/context$`));
 
   // ── 4) 输入区运行态：无运行中胶囊、只一个主按钮「停止」 ────────
@@ -791,6 +781,8 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.fill('#prompt', '运行态单按钮验收');
   await page.waitForFunction(() => !document.getElementById('send-btn')?.disabled, null, { timeout: 5_000 });
   await page.click('#send-btn');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
   const runningUi = await page.evaluate(() => {
     const visible = (el) => {
@@ -850,6 +842,8 @@ test('R5 自动化总览抽屉 / 知识库抽屉 / 工作目录同步 / 单按�
   await page.fill('#prompt', '跨进程取消终态验收');
   await page.waitForFunction(() => !document.getElementById('send-btn')?.disabled, null, { timeout: 5_000 });
   await page.click('#send-btn');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForSelector('#stop-btn:not([hidden])', { timeout: 5_000 });
   assert.ok(crossRunId, '已创建运行');
   await page.route(new RegExp(`/api/runs/${crossRunId}/cancel$`), async (route) => {

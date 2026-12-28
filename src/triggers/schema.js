@@ -186,6 +186,41 @@ export function normalizeTrigger(raw, { id = '' } = {}) {
     budget: normalizeBudget(source.budget),
     // 外部事件的口令：设了就必须带对，防止「知道地址就能触发」。
     secret: text(source.secret, 64),
+    // Phase 1：自动化授权/版本绑定扩展字段（旧记录缺省不写，读取时按默认处理）。
+    ...(source.automationVersion !== undefined ? { automationVersion: 2 } : {}),
+    ...(source.workflowVersion !== undefined && Number.isFinite(Number(source.workflowVersion))
+      ? { workflowVersion: Math.max(1, Math.min(9999, Math.trunc(Number(source.workflowVersion)))) }
+      : {}),
+    ...(typeof source.workflowFingerprint === 'string' && source.workflowFingerprint
+      ? { workflowFingerprint: text(source.workflowFingerprint, 64) }
+      : {}),
+    ...(source.permissions && typeof source.permissions === 'object'
+      ? {
+          permissions: {
+            fullAccess: false,
+            sandboxMode: source.permissions.sandboxMode === 'inherit' ? 'inherit' : 'inherit',
+          },
+        }
+      : {}),
+    ...(source.inboxPolicy && typeof source.inboxPolicy === 'object'
+      ? {
+          inboxPolicy: {
+            ...(Number.isFinite(Number(source.inboxPolicy.approvalTimeoutMs))
+              ? {
+                  approvalTimeoutMs: Math.max(
+                    60000,
+                    Math.min(604800000, Math.trunc(Number(source.inboxPolicy.approvalTimeoutMs))),
+                  ),
+                }
+              : {}),
+            onApprovalTimeout: source.inboxPolicy.onApprovalTimeout === 'complete' ? 'complete' : 'cancel',
+            notifyOnFailure: source.inboxPolicy.notifyOnFailure !== false,
+          },
+        }
+      : {}),
+    ...(typeof source.authorizedBy === 'string' && source.authorizedBy
+      ? { authorizedBy: text(source.authorizedBy, 40), authorizedAt: text(source.authorizedAt, 40) }
+      : {}),
     createdAt: typeof source.createdAt === 'string' ? source.createdAt : now,
     updatedAt: now,
     stats: normalizeStats(source.stats),
@@ -264,5 +299,11 @@ export function triggerSummary(trigger, workflowName = '') {
       error: item.error,
     })),
     failCount: trigger.stats.failures.length,
+    ...(trigger.authorizedBy
+      ? { authorizedBy: trigger.authorizedBy, authorizedAt: trigger.authorizedAt || '' }
+      : {}),
+    ...(trigger.workflowVersion ? { workflowVersion: trigger.workflowVersion } : {}),
+    ...(trigger.workflowFingerprint ? { workflowFingerprint: trigger.workflowFingerprint } : {}),
+    ...(trigger.automationVersion ? { automationVersion: trigger.automationVersion } : {}),
   };
 }

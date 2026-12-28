@@ -15,6 +15,7 @@ import { safeEqual } from '../util.js';
 import { readJsonBody } from '../http/body.js';
 import { sendJson } from '../http/response.js';
 import { knownHarnessIds as machineHarnessIds } from '../workflows/launch.js';
+import { templateFingerprint } from '../workflows/fingerprint.js';
 import { triggerSummary, validateTrigger } from '../triggers/schema.js';
 
 const TRIGGER_PATH = /^\/api\/triggers\/(trg_[a-z0-9]{8,16})(\/fire|\/cancel|\/test)?$/;
@@ -67,18 +68,58 @@ function listTriggers({ core }, res) {
   return true;
 }
 
+function authorizationPin(template) {
+  const now = new Date().toISOString();
+  const fingerprint = template ? template.fingerprint || templateFingerprint(template) : '';
+  return {
+    automationVersion: 2,
+    ...(template ? { workflowVersion: template.version || 1 } : {}),
+    ...(fingerprint ? { workflowFingerprint: fingerprint } : {}),
+    permissions: { fullAccess: false, sandboxMode: 'inherit' },
+    authorizedBy: 'local-user',
+    authorizedAt: now,
+  };
+}
+
 async function createTrigger(
   { core, triggerWorkflow, triggerHarnessIds, validateForStore, publicTrigger },
   req,
   res,
 ) {
   const body = await readJsonBody(req);
-  const result = core.triggers.create(body, {
-    workflow: triggerWorkflow(body?.workflowId),
-    harnessIds: triggerHarnessIds(),
-    validate: validateForStore,
-  });
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '触发器参数不合法', 'trigger_invalid');
+  }
+  if (body.confirm !== true) {
+    throw new HttpError(400, '创建自动化需要显式确认：请传 confirm:true。', 'confirm_required');
+  }
+  const template = triggerWorkflow(body.workflowId);
+  const { confirm: _confirm, ...input } = body;
+  const result = core.triggers.create(
+    { ...input, ...authorizationPin(template) },
+    {
+      workflow: template,
+      harnessIds: triggerHarnessIds(),
+      validate: validateForStore,
+    },
+  );
   if (!result.ok) throw new HttpError(400, result.error, result.code);
+  try {
+    core.audit?.append?.({
+      type: 'automation',
+      event: 'automation.authorized',
+      actor: { kind: 'user' },
+      outcome: 'ok',
+      detail: {
+        automationId: result.trigger.id,
+        workflowId: result.trigger.workflowId,
+        workflowVersion: result.trigger.workflowVersion || 0,
+        triggerType: result.trigger.type,
+      },
+    });
+  } catch {
+    /* ignore */
+  }
   core.triggerManager.refresh();
   sendJson(res, 201, { trigger: publicTrigger(result.trigger) });
   return true;
@@ -99,22 +140,49 @@ async function patchTrigger(
   trigger,
 ) {
   const body = await readJsonBody(req);
-  // 开关单独走一条：PATCH 里带 enabled 也认，但 setEnabled 不重校验模板，
-  // 「模板暂时不可用」不该阻止用户先把触发器关掉。
-  if (body && Object.keys(body).length === 1 && typeof body.enabled === 'boolean') {
-    const result = core.triggers.setEnabled(trigger.id, body.enabled);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, '触发器参数不合法', 'trigger_invalid');
+  }
+  // 停用是收紧权限，不需要重新确认；启用/改配置属于重新授权，必须显式确认并重新绑定模板版本。
+  if (Object.keys(body).length === 1 && body.enabled === false) {
+    const result = core.triggers.setEnabled(trigger.id, false);
     if (!result.ok) throw new HttpError(404, result.error, result.code);
     core.triggerManager.refresh();
     sendJson(res, 200, { trigger: publicTrigger(result.trigger) });
     return true;
   }
-  const workflowId = body?.workflowId !== undefined ? body.workflowId : trigger.workflowId;
-  const result = core.triggers.update(trigger.id, body, {
-    workflow: triggerWorkflow(workflowId),
-    harnessIds: triggerHarnessIds(),
-    validate: validateForStore,
-  });
+  if (body.confirm !== true) {
+    throw new HttpError(400, '修改或启用自动化需要显式确认：请传 confirm:true。', 'confirm_required');
+  }
+  const { confirm: _confirm, ...patchBody } = body;
+  const workflowId = patchBody.workflowId !== undefined ? patchBody.workflowId : trigger.workflowId;
+  const template = triggerWorkflow(workflowId);
+  const result = core.triggers.update(
+    trigger.id,
+    { ...patchBody, ...authorizationPin(template) },
+    {
+      workflow: template,
+      harnessIds: triggerHarnessIds(),
+      validate: validateForStore,
+    },
+  );
   if (!result.ok) throw new HttpError(400, result.error, result.code);
+  try {
+    core.audit?.append?.({
+      type: 'automation',
+      event: 'automation.authorization_updated',
+      actor: { kind: 'user' },
+      outcome: 'ok',
+      detail: {
+        automationId: trigger.id,
+        workflowId: result.trigger.workflowId,
+        workflowVersion: result.trigger.workflowVersion || 0,
+        enabled: result.trigger.enabled !== false,
+      },
+    });
+  } catch {
+    /* ignore */
+  }
   core.triggerManager.refresh();
   sendJson(res, 200, { trigger: publicTrigger(result.trigger) });
   return true;

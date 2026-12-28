@@ -3,6 +3,9 @@ import { projectOwnerForCwd } from '../projects.js';
 import { probeSandbox } from '../sandbox/probe.js';
 import { resolveSandboxPolicy } from '../sandbox/policy.js';
 import { renderTemplate, validateTemplate } from './schema.js';
+import { newId } from '../util.js';
+import { newTurnId } from '../drafts/schema.js';
+import { semanticHash } from '../drafts/hash.js';
 import { templateFingerprint } from './fingerprint.js';
 import { sanitizeWorkflowSnapshot } from './run-meta.js';
 import { simulateWorkflow } from './simulate.js';
@@ -152,10 +155,201 @@ export function prepareWorkflowRun(core, template, body = {}) {
 }
 
 /** 校验 + 启动。HTTP 路由与触发器共用。`trial` 标记为真实 Harness 试运行。 */
-export async function launchWorkflow(core, template, body = {}, { trial = false } = {}) {
+// eslint-disable-next-line complexity -- 自动化谱系/确认来源与旧运行入口兼容集中在一个启动入口。
+export async function launchWorkflow(core, template, body = {}, { trial = false, automation = null } = {}) {
   const { meta, ...input } = prepareWorkflowRun(core, template, body);
-  const started = trial ? { ...input, kind: 'trial' } : input;
-  const run = await core.orchestrator.start(started);
+  const originAutomation = automation
+    ? {
+        kind: 'automation',
+        automationId: automation.id,
+        automationName: automation.name || '',
+        triggerId: automation.id,
+        triggerType: automation.type || 'manual',
+      }
+    : null;
+  const started = {
+    ...input,
+    ...(trial ? { kind: 'trial' } : {}),
+    ...(automation
+      ? {
+          origin: originAutomation,
+          automation: {
+            id: automation.id,
+            workflowId: template.id || '',
+            workflowVersion: template.version || null,
+            workflowFingerprint: meta?.workflowFingerprint || '',
+            firedAt: new Date().toISOString(),
+            reasonCode: automation.reasonCode || '',
+          },
+          // 自动化已在授权时固定模板版本与指纹：每次触发记录可追溯的确认来源。
+          confirmedBy: `automation:${automation.id}`,
+          confirmedAt: new Date().toISOString(),
+          graphVersion: 1,
+        }
+      : { origin: { kind: 'user' } }),
+  };
+  // 自动化也生成内部 Thread/Turn/Draft 谱系（有草稿/线程存储时），run 带 draftId/threadId。
+  let lineage = null;
+  if (automation && core?.drafts && core?.threads) {
+    let createdThread = null;
+    try {
+      const now = new Date().toISOString();
+      const prompt = input.prompt || template.name || '自动化运行';
+      const thread = core.threads.create(
+        {
+          title: (template.name || automation.name || '自动化运行').slice(0, 80),
+          projectId: input.projectId || '',
+          cwd: input.cwd || '',
+          workspace: input.workspace || '',
+          origin: originAutomation,
+          turns: [
+            {
+              id: newTurnId(),
+              turn: 1,
+              promptChars: prompt.length,
+              status: 'running',
+              draftId: '',
+              runId: '',
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+          activeDraftId: null,
+          latestTurn: 1,
+        },
+        { now },
+      );
+      createdThread = thread;
+      const rawNodes = template.graph?.tasks || input.design?.tasks || [];
+      const draft = await core.drafts.create(
+        {
+          threadId: thread.id,
+          turnId: thread.turns[0].id,
+          turn: 1,
+          title: (template.name || automation.name || '自动化运行').slice(0, 80),
+          prompt,
+          source: 'run-snapshot',
+          graph: { tasks: rawNodes.map((task) => ({ ...task })) },
+          defaults: template.defaults || {},
+          promptTemplate: template.promptTemplate || '',
+          templateId: template.id || '',
+          templateVersion: template.version || 1,
+          target: {
+            projectId: input.projectId || '',
+            cwd: input.cwd || '',
+            workspace: input.workspace || '',
+          },
+          confirmedRevision: 1,
+        },
+        { now, runExists: () => true },
+      );
+      const confirmedHash = semanticHash(draft);
+      await core.drafts.withLock(() => {
+        const cur = core.drafts.get(draft.id);
+        if (!cur) return;
+        cur.confirmedRevision = 1;
+        cur.confirmedHash = confirmedHash;
+        cur.confirmedAt = now;
+        cur.confirmedBy = `automation:${automation.id}`;
+        cur.confirmations = [
+          {
+            revision: 1,
+            hash: confirmedHash,
+            confirmedBy: `automation:${automation.id}`,
+            confirmedAt: now,
+            runId: null,
+            consumedAt: null,
+          },
+        ];
+        cur.updatedAt = now;
+        core.drafts.put(cur);
+        core.drafts.save();
+      });
+      const threadAfterDraft = core.threads.get(thread.id);
+      if (threadAfterDraft) {
+        await core.threads.withLock(() => {
+          const cur = core.threads.get(thread.id);
+          if (!cur) return;
+          cur.activeDraftId = draft.id;
+          if (cur.turns[0]) cur.turns[0].draftId = draft.id;
+          core.threads.put(cur);
+          core.threads.save();
+        });
+      }
+      lineage = { threadId: thread.id, draftId: draft.id, confirmedHash, now, runId: newId('run_') };
+      started.draftId = draft.id;
+      started.draftRevision = 1;
+      started.confirmedHash = confirmedHash;
+      started.threadId = thread.id;
+      started.turn = 1;
+      started.thread = { id: thread.id, turn: 1, previousRunId: null };
+    } catch (error) {
+      // 谱系创建失败必须 fail-closed：不能静默启动一条没有 Thread/Draft/确认来源的自动化运行。
+      try {
+        if (createdThread) {
+          await core.threads.withLock(() => {
+            core.threads.delete(createdThread.id);
+            core.threads.save();
+          });
+        }
+      } catch {
+        /* ignore cleanup */
+      }
+      if (error instanceof HttpError) throw error;
+      throw new HttpError(409, '自动化谱系创建失败，已拒绝启动', 'automation_lineage_failed');
+    }
+  }
+  let run;
+  try {
+    run = await core.orchestrator.start(started, lineage ? { runId: lineage.runId } : undefined);
+  } catch (error) {
+    if (lineage) {
+      try {
+        await core.drafts.withLock(() => {
+          core.drafts.delete(lineage.draftId);
+          core.drafts.save();
+        });
+        await core.threads.withLock(() => {
+          core.threads.delete(lineage.threadId);
+          core.threads.save();
+        });
+      } catch {
+        /* ignore cleanup */
+      }
+    }
+    throw error;
+  }
+  // 有些嵌入/测试编排器会忽略预分配 runId：按真实 run.id 回填内部草稿与轮次关联。
+  if (lineage && run?.id) {
+    try {
+      await core.drafts.withLock(() => {
+        const cur = core.drafts.get(lineage.draftId);
+        if (!cur) return;
+        cur.consumedByRunId = run.id;
+        cur.consumedByRunIds = [run.id];
+        cur.confirmations = (cur.confirmations || []).map((item) =>
+          item.revision === 1 ? { ...item, runId: run.id, consumedAt: lineage.now } : item,
+        );
+        cur.updatedAt = new Date().toISOString();
+        core.drafts.put(cur);
+        core.drafts.save();
+      });
+      await core.threads.withLock(() => {
+        const cur = core.threads.get(lineage.threadId);
+        if (!cur) return;
+        if (cur.turns[0]) {
+          cur.turns[0].runId = run.id;
+          cur.turns[0].draftId = lineage.draftId;
+          cur.turns[0].status = run.state === 'COMPLETED' ? 'completed' : 'running';
+        }
+        cur.updatedAt = new Date().toISOString();
+        core.threads.put(cur);
+        core.threads.save();
+      });
+    } catch {
+      /* ignore */
+    }
+  }
   return { run, meta: { ...meta, trial: trial === true } };
 }
 

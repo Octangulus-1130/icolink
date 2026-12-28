@@ -14,6 +14,7 @@ import { sanitizeCitationList } from '../citations.js';
 import { sanitizeProvenanceShape, sanitizeSourceList } from '../source-shape.js';
 import { normalizeStepUsage } from '../usage-normalize.js';
 import { sanitizeTaskHistory } from './task-history.js';
+import { sanitizeRunLineage } from './lineage.js';
 
 import { sanitizeForkMeta } from '../thread.js';
 const cleanText = (value, max = 400) => (typeof value === 'string' ? redactBoundedText(value, max) : '');
@@ -303,11 +304,21 @@ function publicStep(step) {
 // eslint-disable-next-line complexity -- 公开运行投影按白名单逐项清理
 export function publicRun(run) {
   if (!run) return null;
+  const lineage = sanitizeRunLineage(run, { legacyGraphVersion: null });
   return {
     id: cleanText(run.id, 60),
     // 运行种类（C-02）：`trial` 为真实 Harness 试运行，不进正式统计。
     kind: run.kind === 'trial' ? 'trial' : 'run',
     trial: run.kind === 'trial',
+    // Phase 1：草稿/确认/来源（旧记录为 null / user）
+    draftId: lineage.draftId,
+    draftRevision: lineage.draftRevision,
+    confirmedBy: lineage.confirmedBy,
+    confirmedAt: lineage.confirmedAt,
+    confirmedHash: lineage.confirmedHash,
+    graphVersion: lineage.graphVersion,
+    origin: redactDeep(lineage.origin),
+    ...(lineage.automation ? { automation: redactDeep(lineage.automation) } : {}),
     // 同一话题的多轮对话：threadId 串起每一轮，turn 从 1 递增，continuedFrom
     // 指回上一轮。旧快照 / 摘要没有这两个字段时按「独立话题的第 1 轮」投影。
     threadId:
@@ -442,6 +453,7 @@ function publicReviewsOf(raw) {
     .filter(Boolean);
 }
 
+/* eslint-disable complexity -- 公共运行投影按白名单逐字段清洗。 */
 function publicGraph(graph) {
   if (!graph || typeof graph !== 'object' || !Array.isArray(graph.tasks)) return null;
   return {

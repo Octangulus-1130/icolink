@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { atomicWriteJson, readJsonFile } from '../util.js';
+import { templateFingerprint } from '../workflows/fingerprint.js';
 import { sanitizeNoteParams, sanitizeNoteParts } from '../note-parts.js';
 import { TRIGGER_ID_RE, TRIGGER_LIMITS, newTriggerId, normalizeTrigger, triggerSummary } from './schema.js';
 
@@ -58,6 +59,33 @@ function lockOwnerAlive(lock) {
     if (error?.code === 'ESRCH') return false;
     return null;
   }
+}
+
+function withAuthorizationPin(trigger, workflow) {
+  const out = { ...trigger };
+  if (workflow && typeof workflow === 'object') {
+    out.automationVersion = 2;
+    if (!out.workflowVersion) {
+      const version = Number(workflow.version);
+      out.workflowVersion = Number.isInteger(version) && version >= 1 ? Math.min(9999, version) : 1;
+    }
+    if (!out.workflowFingerprint && workflow.id) {
+      try {
+        const fp = templateFingerprint(workflow);
+        if (fp) out.workflowFingerprint = fp;
+      } catch {
+        /* ignore */
+      }
+    }
+    out.permissions = {
+      ...(out.permissions && typeof out.permissions === 'object' ? out.permissions : {}),
+      fullAccess: false,
+      sandboxMode: 'inherit',
+    };
+    if (!out.authorizedBy) out.authorizedBy = 'local-user';
+    if (!out.authorizedAt) out.authorizedAt = new Date().toISOString();
+  }
+  return out;
 }
 
 export class TriggerStore {
@@ -273,7 +301,7 @@ export class TriggerStore {
     if (this.#blocked) {
       return { ok: false, error: '触发器文件无法读写，请检查数据目录权限', code: 'trigger_blocked' };
     }
-    const trigger = normalizeTrigger(raw);
+    const trigger = withAuthorizationPin(normalizeTrigger(raw), workflow);
     const verdict = validate(trigger, { workflow, harnessIds });
     if (!verdict.ok) return { ok: false, error: verdict.problems.join('；'), code: 'trigger_invalid' };
     if (this.#items.size >= TRIGGER_LIMITS.maxTriggers) {
@@ -315,7 +343,7 @@ export class TriggerStore {
       next.secret = existing.secret;
     }
     delete next.clearSecret;
-    const merged = normalizeTrigger(next, { id: existing.id });
+    const merged = withAuthorizationPin(normalizeTrigger(next, { id: existing.id }), workflow);
     const verdict = validate(merged, { workflow, harnessIds });
     if (!verdict.ok) return { ok: false, error: verdict.problems.join('；'), code: 'trigger_invalid' };
     this.#items.set(merged.id, merged);

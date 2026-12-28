@@ -162,7 +162,7 @@ test('D-04 复审：preview 显示 reviewer/fallbackHarness，并把它们纳入
   const runDenied = await runTool(
     core,
     'icolink_workflow_run',
-    { workflowId: wf.id, params: { target: 'x' } },
+    { confirm: true, workflowId: wf.id, params: { target: 'x' } },
     { profile: limited },
   );
   assert.equal(runDenied.isError, true);

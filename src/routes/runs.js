@@ -49,6 +49,15 @@ import {
   slimRunForStream,
   splitChunkText,
 } from '../graph-view.js';
+import {
+  createThreadWithPlan,
+  createLegacyTurnDraft,
+  runDraft,
+  runPromptViaDraft,
+} from '../drafts/service.js';
+
+const DEPRECATED_HEADERS = { 'X-Icolink-Deprecated': 'legacy-run-api' };
+const DEPRECATED_BODY = { use: 'POST /api/threads' };
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_RUNS = 20;
@@ -180,37 +189,45 @@ function normalizeMaterials(materials) {
   }));
 }
 
-function startOptions(body, { project, runCwd, workspace }) {
+function auditLegacyRunApi(core, event, detail = {}) {
+  try {
+    core.audit?.append?.({
+      type: 'draft',
+      event,
+      actor: { kind: 'cli' },
+      outcome: 'ok',
+      detail: { ...detail },
+    });
+  } catch {
+    /* 审计失败不阻断兼容入口 */
+  }
+}
+
+function legacyPlanBody(body, target) {
   return {
     prompt: body.prompt,
-    harnessIds: body.harnessIds,
-    mode: body.mode,
-    cwd: runCwd,
-    workspace,
-    projectId: project?.id || '',
+    harnessIds: Array.isArray(body.harnessIds)
+      ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+      : [],
+    cwd: target.runCwd,
+    workspace: target.workspace,
+    projectId: target.project?.id || '',
+    mode: typeof body.mode === 'string' ? body.mode : '',
+    // 契约：旧 /api/run 未给 mode 时固定映射单任务，不按提示词自动选模组。
+    planMode: typeof body.mode === 'string' && body.mode.trim() ? undefined : 'single',
     rounds: body.rounds,
-    synthesize: body.synthesize,
-    synthesizerId: body.synthesizerId,
-    timeoutMs: body.timeoutMs,
-    // 主管两次规划失败后的处置：默认 stop，只有显式传 broadcast 才退回旧行为。
-    // 不转发它，`orchestrator` 里那条广播分支就成了没有入口的死代码。
-    planFallback: body.planFallback,
-    // 本次协作用哪几个模型：{ harnessId: modelId }。优先级高于配置里的
-    // override.model，只影响这一次运行，不改用户已保存的设置。
-    models: body.models,
-    // 完全访问是「单次运行」的申请：设置里允许 + 本次显式确认，两件缺一不可。
-    // 授权结果会写进 run.permission，跑完就结束，不留任何全局状态。
+    budget: body.budget && typeof body.budget === 'object' ? body.budget : null,
+    materials: normalizeMaterials(body.materials),
+    imports: Array.isArray(body.imports) ? body.imports : undefined,
+    dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
     fullAccess: body.fullAccess === true,
     acknowledgeFullAccess: body.acknowledgeFullAccess === true,
-    // 本次是否额外跑一次模型评审（O-208）。设置里打开过就默认带上，
-    // 单次请求也可以显式关掉——它是额外一次 CLI 调用，要让人有得选。
+    timeoutMs: body.timeoutMs,
+    models: body.models && typeof body.models === 'object' ? body.models : undefined,
+    planFallback: body.planFallback,
+    synthesize: typeof body.synthesize === 'boolean' ? body.synthesize : undefined,
+    synthesizerId: typeof body.synthesizerId === 'string' ? body.synthesizerId : undefined,
     qualityModelReview: body.qualityModelReview === true,
-    // 跨项目共享（A-409）：只接受共享授权编号。解析、归属校验与只读挂载
-    // 都在编排层做；这里原样转发，越权不会因为路由没看懂而被放行。
-    imports: Array.isArray(body.imports) ? body.imports : undefined,
-    // 跨项目任务依赖（A-409）：等这些运行结束再开始。
-    dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
-    materials: normalizeMaterials(body.materials),
   };
 }
 
@@ -219,12 +236,58 @@ async function postRun(req, res, { core, checkRate }) {
   const body = await readJsonBody(req);
   const target = resolveRunTarget(core, body);
   assertRunRefs(body);
-  const run = await core.orchestrator.start(startOptions(body, target));
+  const planBody = legacyPlanBody(body, target);
+  // Phase 1 确认门：旧 /api/run 无 confirm:true 只创建草稿，绝不启动 run。
+  if (body.confirm !== true) {
+    const created = await createThreadWithPlan(core, planBody);
+    auditLegacyRunApi(core, 'legacy.run_api', {
+      planned: true,
+      draftId: created.draft.id,
+      threadId: created.thread?.id || '',
+      mode: body.mode || '',
+    });
+    sendJson(
+      res,
+      202,
+      {
+        planned: true,
+        confirmRequired: true,
+        thread: created.thread,
+        turn: created.turn,
+        draft: created.draft,
+        graphView: created.graphView,
+        run: null,
+        deprecated: DEPRECATED_BODY,
+      },
+      DEPRECATED_HEADERS,
+    );
+    return true;
+  }
+  const result = await runPromptViaDraft(core, planBody);
   const harnessCount = Array.isArray(body.harnessIds) ? body.harnessIds.length : 0;
   console.log(
-    `[icolink] 新运行 ${run.id} · ${run.mode} · ${harnessCount} 个 Harness · 指令 ${String(run.prompt || '').length} 字`,
+    `[icolink] 新运行 ${result.run.id} · ${result.run.mode} · ${harnessCount} 个 Harness · 指令 ${String(result.run.prompt || '').length} 字`,
   );
-  sendJson(res, 201, { run: publicRun(run) });
+  auditLegacyRunApi(core, 'legacy.run_api', {
+    planned: false,
+    runId: result.run.id,
+    draftId: result.draft?.id || '',
+    mode: body.mode || '',
+  });
+  sendJson(
+    res,
+    201,
+    {
+      run: result.run,
+      thread: result.thread,
+      turn: result.turn,
+      draft: result.draft,
+      confirmation: result.confirmation,
+      graphView: result.graphView,
+      deprecated: DEPRECATED_BODY,
+    },
+    DEPRECATED_HEADERS,
+  );
   return true;
 }
 
@@ -269,47 +332,114 @@ function getThread(req, res, { core, runId }) {
 }
 
 // 追加一轮对话：不新开话题，接着上一轮往下讲（多轮协作）。
+// Phase 1：旧入口同样受确认门约束；无 confirm:true 只创建草稿并返回 202。
+// eslint-disable-next-line complexity -- 旧入口兼容映射与目标继承集中在同一处
 async function postTurn(req, res, { core, runId, checkRate }) {
   checkRate(req);
   const body = await readJsonBody(req);
-  const origin = core.store.get(runId);
+  const origin = core.store.get(runId) || readSanitizedRun(core.store, runId);
+  if (!origin) throw new HttpError(404, '找不到这次运行', 'run_missing');
   if (origin) assertProjectScope(core, origin.projectId, origin.cwd);
   // R5：切换工作目录后的追问按当前目录运行；旧轮次记录各自保留原 cwd。
-  // 未传 cwd（旧客户端 / CLI）时保持原语义：沿用话题最新一轮的工作目录。
   const wantedCwd = typeof body.cwd === 'string' && body.cwd.trim() ? body.cwd.trim() : '';
   const hasWorkspace = typeof body.workspace === 'string';
   const hasProjectId = typeof body.projectId === 'string' && body.projectId.trim() !== '';
-  const turnOverride = {};
-  if (wantedCwd) turnOverride.cwd = wantedCwd;
-  if (hasWorkspace) turnOverride.workspace = body.workspace.trim();
-  else if (wantedCwd) turnOverride.workspace = wantedCwd;
-  if (hasProjectId) {
-    turnOverride.projectId = body.projectId.trim();
-  } else if (wantedCwd) {
-    turnOverride.projectId =
-      projectOwnerForCwd(core.projects, wantedCwd, core.config?.settings?.workspaceRoots || [])?.id || '';
-  }
-  const run = await core.orchestrator.continueThread(runId, {
+  const target = resolveRunTarget(core, {
+    projectId: hasProjectId ? body.projectId.trim() : origin.projectId || undefined,
+    cwd: wantedCwd || origin.cwd || undefined,
+    workspace: hasWorkspace
+      ? body.workspace
+      : wantedCwd
+        ? wantedCwd
+        : typeof origin.workspace === 'string'
+          ? origin.workspace
+          : undefined,
+  });
+  const planBody = {
     prompt: body.prompt,
     harnessIds: Array.isArray(body.harnessIds)
       ? body.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
-      : undefined,
-    mode: typeof body.mode === 'string' ? body.mode : undefined,
-    rounds: body.rounds,
-    synthesize: body.synthesize,
-    synthesizerId: body.synthesizerId !== undefined ? stringOf(body.synthesizerId) : undefined,
+      : Array.isArray(origin.harnessIds)
+        ? origin.harnessIds.filter((id) => typeof id === 'string').slice(0, 8)
+        : [],
+    cwd: target.runCwd,
+    workspace: target.workspace,
+    projectId: target.project?.id || '',
+    mode: typeof body.mode === 'string' ? body.mode : origin.mode || '',
+    rounds: body.rounds !== undefined ? body.rounds : origin.rounds,
+    budget: body.budget && typeof body.budget === 'object' ? body.budget : null,
     materials: normalizeMaterials(body.materials),
+    imports: Array.isArray(body.imports) ? body.imports : undefined,
+    dependsOnRuns: Array.isArray(body.dependsOnRuns) ? body.dependsOnRuns : undefined,
+  };
+  const threadId = origin.threadId || origin.id;
+  if (body.confirm !== true) {
+    const created = await createLegacyTurnDraft(core, threadId, planBody);
+    auditLegacyRunApi(core, 'legacy.run_turns_api', {
+      planned: true,
+      originRunId: runId,
+      draftId: created.draft.id,
+      threadId: created.thread?.id || threadId,
+    });
+    sendJson(
+      res,
+      202,
+      {
+        planned: true,
+        confirmRequired: true,
+        thread: created.thread,
+        turn: created.turn,
+        draft: created.draft,
+        graphView: created.graphView,
+        run: null,
+        deprecated: DEPRECATED_BODY,
+      },
+      DEPRECATED_HEADERS,
+    );
+    return true;
+  }
+  const created = await createLegacyTurnDraft(core, threadId, planBody);
+  const draft = core.drafts.get(created.draft.id);
+  const result = await runDraft(core, draft.id, {
+    confirmedRevision: draft.revision,
+    confirm: true,
     fullAccess: body.fullAccess === true,
     acknowledgeFullAccess: body.acknowledgeFullAccess === true,
-    ...turnOverride,
+    ...(body.budget ? { budget: body.budget } : {}),
+    ...(Array.isArray(body.imports) ? { imports: body.imports } : {}),
+    ...(Array.isArray(body.dependsOnRuns) ? { dependsOnRuns: body.dependsOnRuns } : {}),
   });
-  const prior = threadView(core, run.id, {
-    upToTurn: Math.max(0, (Number(run.turn) || 1) - 1),
-  });
+  let prior = { turns: [] };
+  try {
+    prior = threadView(core, result.run.id, {
+      upToTurn: Math.max(0, (Number(result.run.turn) || 1) - 1),
+    });
+  } catch {
+    prior = { turns: [] };
+  }
   console.log(
-    `[icolink] 新运行 ${run.id} · ${run.mode} · 第 ${Number(run.turn) || 1} 轮对话 · 指令 ${String(run.prompt || '').length} 字`,
+    `[icolink] 新运行 ${result.run.id} · ${result.run.mode} · 第 ${Number(result.run.turn) || 1} 轮对话 · 指令 ${String(result.run.prompt || '').length} 字`,
   );
-  sendJson(res, 201, { run: publicRun(run), turns: prior.turns });
+  auditLegacyRunApi(core, 'legacy.run_turns_api', {
+    planned: false,
+    originRunId: runId,
+    runId: result.run.id,
+    draftId: draft.id,
+  });
+  sendJson(
+    res,
+    201,
+    {
+      run: result.run,
+      turns: prior.turns,
+      thread: result.thread,
+      turn: result.turn,
+      draft: result.draft,
+      confirmation: result.confirmation,
+      deprecated: DEPRECATED_BODY,
+    },
+    DEPRECATED_HEADERS,
+  );
   return true;
 }
 

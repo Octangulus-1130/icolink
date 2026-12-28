@@ -605,22 +605,36 @@ test('HTTP：GET /runs/:id/thread 回放截至该轮的对话，POST /turns 追�
     store,
     orchestrator: {
       queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
-      continueThread: async (runId, input) => {
-        const origin = store.get(runId);
-        const created = store.createRun({
-          prompt: input.prompt,
-          mode: origin.mode,
-          cwd: origin.cwd,
-          harnessIds: origin.harnessIds,
-          threadId: origin.threadId,
-          turn: (origin.turn || 1) + 1,
-          continuedFrom: origin.id,
-        });
+      start: async (input, options = {}) => {
+        const created = store.createRun(
+          {
+            prompt: input.prompt,
+            mode: input.mode || 'lead',
+            cwd: input.cwd,
+            workspace: input.workspace,
+            projectId: input.projectId || '',
+            harnessIds: input.harnessIds || ['a'],
+            threadId: input.thread?.id,
+            turn: input.thread?.turn,
+            continuedFrom: input.thread?.previousRunId,
+            draftId: input.draftId,
+            draftRevision: input.draftRevision,
+            confirmedBy: input.confirmedBy,
+            confirmedAt: input.confirmedAt,
+            confirmedHash: input.confirmedHash,
+            origin: input.origin,
+          },
+          { id: options.runId || options.id },
+        );
         store.finishRun(created.id, 'COMPLETED', '', 'ok');
         return store.get(created.id);
       },
     },
-    config: { settings: { workspaceRoots: [dir] }, listHarnessesAsync: async () => [] },
+    config: {
+      settings: { workspaceRoots: [dir] },
+      listHarnessesAsync: async () => [],
+      mergeHarnesses: () => [{ merged: { id: 'a', name: '甲', detected: true } }],
+    },
   };
   const token = 'thread-token-0123456789';
   const server = await startServer({ core, token, port: 0 });
@@ -644,9 +658,9 @@ test('HTTP：GET /runs/:id/thread 回放截至该轮的对话，POST /turns 追�
   const posted = await fetch(`http://127.0.0.1:${server.port}/api/runs/${first.id}/turns`, {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ prompt: '第二轮追问', harnessIds: ['a'], mode: 'broadcast' }),
+    body: JSON.stringify({ prompt: '第二轮追问', harnessIds: ['a'], mode: 'broadcast', confirm: true }),
   });
-  assert.equal(posted.status, 201);
+  assert.equal(posted.status, 201, await posted.clone().text());
   const postedBody = await posted.json();
   assert.equal(postedBody.run.threadId, first.id);
   assert.equal(postedBody.run.turn, 2);
@@ -724,24 +738,41 @@ test('R5 HTTP：POST /turns 原样转发 cwd/workspace/projectId；编排层拒�
     store,
     orchestrator: {
       queueStats: () => ({ global: { active: 0, waiting: 0, limit: 6 }, lanes: [] }),
-      continueThread: async (runId, input) => {
-        turnCalls.push({ runId, ...input });
-        const origin = store.get(runId);
-        const created = store.createRun({
-          prompt: input.prompt,
-          mode: origin.mode,
-          cwd: input.cwd || origin.cwd,
-          workspace: input.workspace !== undefined ? input.workspace : origin.cwd,
-          projectId: input.projectId || '',
-          harnessIds: origin.harnessIds,
-          threadId: origin.threadId || origin.id,
-          turn: (origin.turn || 1) + 1,
-        });
+      start: async (input, options = {}) => {
+        turnCalls.push(input);
+        const created = store.createRun(
+          {
+            prompt: input.prompt,
+            mode: input.mode || 'lead',
+            cwd: input.cwd,
+            workspace: input.workspace,
+            projectId: input.projectId || '',
+            harnessIds: input.harnessIds || ['a'],
+            threadId: input.thread?.id,
+            turn: input.thread?.turn,
+            continuedFrom: input.thread?.previousRunId,
+            draftId: input.draftId,
+            draftRevision: input.draftRevision,
+            confirmedBy: input.confirmedBy,
+            confirmedAt: input.confirmedAt,
+            confirmedHash: input.confirmedHash,
+            origin: input.origin,
+          },
+          { id: options.runId || options.id },
+        );
         store.finishRun(created.id, 'COMPLETED', '', 'ok');
         return store.get(created.id);
       },
     },
-    config: { settings: { workspaceRoots: [dirA, dirB] }, listHarnessesAsync: async () => [] },
+    config: {
+      settings: { workspaceRoots: [dirA, dirB] },
+      listHarnessesAsync: async () => [],
+      mergeHarnesses: () => [{ merged: { id: 'a', name: '甲', detected: true } }],
+    },
+    projects: {
+      get: (id) => (id === 'prj_aaaaaaaa11111111' ? { id, cwd: dirB, roots: [dirB] } : null),
+      rootsFor: (project, roots) => project?.roots || roots,
+    },
   };
   const token = 'thread-token-0123456789';
   const server = await startServer({ core, token, port: 0 });
@@ -751,7 +782,7 @@ test('R5 HTTP：POST /turns 原样转发 cwd/workspace/projectId；编排层拒�
     fetch(`http://127.0.0.1:${server.port}/api/runs/${first.id}/turns`, {
       method: 'POST',
       headers: auth,
-      body: JSON.stringify({ prompt: '追问', harnessIds: ['a'], mode: 'broadcast', ...body }),
+      body: JSON.stringify({ prompt: '追问', harnessIds: ['a'], mode: 'broadcast', confirm: true, ...body }),
     });
 
   const moved = await post({ cwd: dirB, workspace: dirB, projectId: '' });

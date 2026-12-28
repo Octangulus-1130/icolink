@@ -234,6 +234,9 @@ node scripts/verify-release.mjs --dir dist --mac arm64 --skip-signature  # 校�
 | --- | --- | --- |
 | `config.json` | 设置、Harness 覆盖、密钥 | **含凭据** |
 | `sessions.json` | 运行记录（含步骤与输出摘要） | 含任务内容 |
+| `drafts.json` | 草稿（≤4 MB / ≤100 份 / 单份 ≤128 KB） | 含任务设计 |
+| `drafts/history/` | 草稿历史快照（每份最多 10 份） | 含任务设计 |
+| `threads.json` | 会话/轮次索引（≤1 MB / ≤200 条） | 含任务摘要 |
 | `workflows.json` | 工作流模板 | 含任务设计 |
 | `triggers.json` | 自动触发器与口令 | **含口令** |
 | `projects.json` / `project-shares.json` | 项目与跨项目共享授权 | 含路径 |

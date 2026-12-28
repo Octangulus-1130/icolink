@@ -23,6 +23,9 @@ export const AUDIT_TYPES = Object.freeze([
   'error',
   'recovery',
   'audit',
+  'draft',
+  'planner',
+  'automation',
 ]);
 
 export const AUDIT_OUTCOMES = Object.freeze(['ok', 'failed', 'cancelled', 'skipped', 'unknown']);

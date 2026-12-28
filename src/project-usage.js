@@ -508,6 +508,45 @@ export class ProjectUsageStore {
     });
   }
 
+  /** 规划 LLM 用量写入项目账本：只累计 token/成本/时长，不增加 run/steps 次数。 */
+  recordPlannerUsage({ projectId = '', at = this.#now(), tokens = null, cost = null, durationMs = 0 } = {}) {
+    return this.#withLock(() => {
+      this.load();
+      const key = scopeKeyForUsage(projectId);
+      const existing = this.#scopes.get(key);
+      const isNewScope = !existing;
+      const previous = existing ? JSON.parse(JSON.stringify(existing)) : null;
+      const scope = existing || { weeks: {}, months: {}, seen: [], updatedAt: '' };
+      if (isNewScope) this.#scopes.set(key, scope);
+      const ms = atMs(at);
+      const weekKey = weekKeyOf(ms);
+      const monthKey = monthKeyOf(ms);
+      const tokenInput = tokens && typeof tokens === 'object' && !Array.isArray(tokens) ? tokens : null;
+      const costInput = cost && typeof cost === 'object' && !Array.isArray(cost) ? cost : null;
+      const tokenView = normalizeMeasure(tokenInput);
+      const costView = normalizeCostMeasure(costInput, tokenInput);
+      const apply = (bucket) => {
+        bucket.durationMs += Math.floor(finiteNonNeg(durationMs));
+        addMeasureToBucket(bucket, 'tokens', tokenView);
+        addMeasureToBucket(bucket, 'cost', costView);
+      };
+      if (!scope.weeks[weekKey]) scope.weeks[weekKey] = emptyBucket();
+      if (!scope.months[monthKey]) scope.months[monthKey] = emptyBucket();
+      apply(scope.weeks[weekKey]);
+      apply(scope.months[monthKey]);
+      scope.updatedAt = new Date(ms).toISOString();
+      this.#pruneScope(scope);
+      try {
+        this.#save();
+      } catch (error) {
+        if (isNewScope) this.#scopes.delete(key);
+        else this.#scopes.set(key, previous);
+        throw error;
+      }
+      return true;
+    });
+  }
+
   /** 查询某个项目/工作区当前周与月的累计（无记录返回全 0 次、未知口径）。 */
   summary(projectId = '', { now = this.#now() } = {}) {
     this.#ensureLoaded();

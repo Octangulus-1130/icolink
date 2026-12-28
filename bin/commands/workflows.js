@@ -8,8 +8,9 @@
 import fs from 'node:fs';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
-import { launchWorkflow, simulateWorkflowRun, previewWorkflowRun } from '../../src/workflows/launch.js';
+import { simulateWorkflowRun, previewWorkflowRun } from '../../src/workflows/launch.js';
 import { compareRunDeliverables } from '../../src/workflows/deliverables.js';
+import { createThreadWithPlan, runDraft } from '../../src/drafts/service.js';
 import { normalizeTemplate } from '../../src/workflows/schema.js';
 import { maskReportPath } from '../../src/path-redact.js';
 import {
@@ -397,6 +398,71 @@ async function testAction(core, flags, rest) {
   );
 }
 
+async function gateWorkflowRun(core, flags, template, body, { trial = false } = {}) {
+  const confirmed =
+    flags.confirm === true || flags.confirm === 'true' || flags.yes === true || flags.yes === 'true';
+  const planBody = {
+    prompt: template.promptTemplate || `按工作流模板「${template.name || template.id}」执行`,
+    templateId: template.id,
+    templateVersion: template.version,
+    ...(body.cwd ? { cwd: body.cwd } : {}),
+    ...(body.harnesses ? { harnessIds: body.harnesses } : {}),
+  };
+  let created;
+  try {
+    created = await createThreadWithPlan(core, planBody);
+  } catch (error) {
+    fail(error?.message || String(error));
+    return null;
+  }
+  if (!confirmed) {
+    if (flags.json) {
+      console.log(
+        JSON.stringify(
+          {
+            planned: true,
+            confirmRequired: true,
+            thread: created.thread,
+            turn: created.turn,
+            draft: created.draft,
+            graphView: created.graphView,
+            plan: created.plan,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      console.log(
+        `  草稿 ${created.draft.id} · 会话 ${created.thread?.id || ''} · 模板 ${template.id} v${template.version}`,
+      );
+      console.log(
+        `  尚未运行。确认并运行：icolink drafts run ${created.draft.id} --revision ${created.draft.revision} --confirm`,
+      );
+    }
+    process.exitCode = 2;
+    return null;
+  }
+  const draft = core.drafts.get(created.draft.id);
+  try {
+    const result = await runDraft(
+      core,
+      draft.id,
+      {
+        confirmedRevision: draft.revision,
+        confirm: true,
+        ...(body.params && Object.keys(body.params).length ? { params: body.params } : {}),
+        trial: trial === true,
+      },
+      { trial: trial === true },
+    );
+    return result.run;
+  } catch (error) {
+    fail(`${trial ? '试运行' : '运行'}无法启动：${error?.message || error}`);
+    return null;
+  }
+}
+
 async function trialAction(core, flags, rest) {
   const template = core.workflows.get(rest[1]);
   if (!template) {
@@ -414,13 +480,8 @@ async function trialAction(core, flags, rest) {
       .map((item) => item.trim())
       .filter(Boolean);
   }
-  let run;
-  try {
-    ({ run } = await launchWorkflow(core, template, body, { trial: true }));
-  } catch (error) {
-    fail(`试运行无法启动：${error?.message || error}`);
-    return;
-  }
+  const run = await gateWorkflowRun(core, flags, template, body, { trial: true });
+  if (!run) return;
   console.log(`  试运行 ${run.id} · trial · 模板 ${template.id} v${template.version}`);
   const final = await waitForRun(core, run.id);
   console.log(`  状态 ${final.state}（试运行，不计入正式统计）`);
@@ -442,8 +503,6 @@ async function runAction(core, flags, rest) {
   const params = paramsOf(flags);
   if (params === null) return;
   await core.config.listHarnessesAsync().catch(() => {});
-  // 与 HTTP/触发器共用 launchWorkflow：保留模板/参数/项目/cwd/Harness/预算
-  // 校验，并写入 workflowId/名称/版本/指纹/模板快照等 C-03 溯源字段。
   const body = { params };
   if (typeof flags.cwd === 'string' && flags.cwd) body.cwd = flags.cwd;
   if (typeof flags.with === 'string' && flags.with) {
@@ -452,13 +511,8 @@ async function runAction(core, flags, rest) {
       .map((item) => item.trim())
       .filter(Boolean);
   }
-  let run;
-  try {
-    ({ run } = await launchWorkflow(core, template, body));
-  } catch (error) {
-    fail(error?.message || String(error));
-    return;
-  }
+  const run = await gateWorkflowRun(core, flags, template, body);
+  if (!run) return;
   console.log(`  运行 ${run.id} · ${run.mode} · 模板 ${template.id} v${template.version}`);
   const final = await waitForRun(core, run.id);
   console.log('');

@@ -101,10 +101,7 @@ test('A-402 内置 default 只读：没有显式客户端时 dispatch 直接拒�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: '不该跑',
-      harnesses: ['a'],
-    },
+    { confirm: true, prompt: '不该跑', harnesses: ['a'] },
     { profile: defaultMcpClient() },
   );
   assert.equal(result.isError, true);
@@ -117,7 +114,7 @@ test('A-401 dispatch 默认异步：立即返回 runId 与下一步，不阻塞�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: '写一份长报告', harnesses: ['a'] },
+    { confirm: true, prompt: '写一份长报告', harnesses: ['a'] },
     {
       profile: profile(),
     },
@@ -137,11 +134,7 @@ test('A-401 wait:true 保留旧的阻塞行为，任务已结束时直接返回�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: '短任务',
-      harnesses: ['a'],
-      wait: true,
-    },
+    { confirm: true, prompt: '短任务', harnesses: ['a'], wait: true },
     { profile: profile() },
   );
   const text = textOf(result);
@@ -152,7 +145,7 @@ test('A-401 wait:true 保留旧的阻塞行为，任务已结束时直接返回�
 test('A-401 幂等：同一个键 + 同一份内容只启动一次，第二次返回原 runId', async (t) => {
   const { core, started, dir } = makeCore(t);
   const store = new IdempotencyStore(path.join(dir, 'idem.json'));
-  const args = { prompt: '写报告', harnesses: ['a'], idempotencyKey: 'task-0001' };
+  const args = { confirm: true, prompt: '写报告', harnesses: ['a'], idempotencyKey: 'task-0001' };
 
   const first = await runTool(core, 'icolink_dispatch', args, { profile: profile(), idempotency: store });
   const second = await runTool(core, 'icolink_dispatch', args, { profile: profile(), idempotency: store });
@@ -169,22 +162,14 @@ test('A-401 幂等冲突：同一个键换了内容要报错，不能返回旧�
   await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: '写报告',
-      harnesses: ['a'],
-      idempotencyKey: 'task-0002',
-    },
+    { confirm: true, prompt: '写报告', harnesses: ['a'], idempotencyKey: 'task-0002' },
     { profile: profile(), idempotency: store },
   );
 
   const conflict = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: '另一个完全不同的任务',
-      harnesses: ['a'],
-      idempotencyKey: 'task-0002',
-    },
+    { confirm: true, prompt: '另一个完全不同的任务', harnesses: ['a'], idempotencyKey: 'task-0002' },
     { profile: profile(), idempotency: store },
   );
   assert.equal(conflict.isError, true);
@@ -198,11 +183,7 @@ test('A-401 幂等键格式不合法时直接拒绝，且不启动', async (t) =
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'short',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'short' },
     { profile: profile(), idempotency: store },
   );
   assert.equal(result.isError, true);
@@ -219,7 +200,7 @@ test('A-401 幂等键对应的运行已被清理：明确报错，不假装成�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    { ...args, idempotencyKey: 'task-0003' },
+    { confirm: true, ...args, idempotencyKey: 'task-0003' },
     {
       profile: profile(),
       idempotency: store,
@@ -317,7 +298,7 @@ test('A-402 只读客户端在工具层被拦住，编排层一次都没被调�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'x', harnesses: ['a'] },
+    { confirm: true, prompt: 'x', harnesses: ['a'] },
     { profile: readOnly },
   );
   assert.equal(result.isError, true);
@@ -331,7 +312,7 @@ test('A-402 项目白名单在工具层生效：越界的 dispatch 不会启动'
   const result = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'x', harnesses: ['a'] },
+    { confirm: true, prompt: 'x', harnesses: ['a'] },
     { profile: limited },
   );
   assert.equal(result.isError, true);
@@ -348,7 +329,7 @@ test('A-402 工作区收窄在工具层生效：目录不在客户端范围时�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'x', harnesses: ['a'] },
+    { confirm: true, prompt: 'x', harnesses: ['a'] },
     { profile: narrowed },
   );
   assert.equal(result.isError, true);
@@ -383,7 +364,7 @@ test('A-402 列表按权限过滤，审计记录每次调用且不含 prompt', a
   await runTool(
     core,
     'icolink_dispatch',
-    { prompt: '机密任务正文', harnesses: ['a'] },
+    { confirm: true, prompt: '机密任务正文', harnesses: ['a'] },
     {
       profile: limited,
       audit,
@@ -402,6 +383,7 @@ test('A-401 预算与超时透传给编排层，不是被静默丢掉', async (t
     core,
     'icolink_dispatch',
     {
+      confirm: true,
       prompt: 'x',
       harnesses: ['a'],
       timeoutSec: 120,
@@ -420,6 +402,7 @@ test('A-401 超时非法值不会变成无限等待：Infinity 回落到默认 5
     core,
     'icolink_dispatch',
     {
+      confirm: true,
       // 故意的：1e400 在运行时是 Infinity，用来看非法超时会不会变成无限等待。
       prompt: 'x',
       harnesses: ['a'],
@@ -440,6 +423,7 @@ test('A-402 MCP 的预算只能更严：客户端不能把全局预算抬掉', a
     core,
     'icolink_dispatch',
     {
+      confirm: true,
       prompt: 'x',
       harnesses: ['a'],
       budget: { policy: 'continue', limits: { maxDurationMs: 86_400_000, maxRounds: 12 } },
@@ -494,7 +478,7 @@ test('A-401 幂等并发：上一次提交还在处理中时，第二个同键�
   const second = await runTool(
     core,
     'icolink_dispatch',
-    { ...args, idempotencyKey: 'task-0004' },
+    { confirm: true, ...args, idempotencyKey: 'task-0004' },
     {
       profile: profile(),
       idempotency: store,
@@ -509,7 +493,7 @@ test('A-401 幂等并发：上一次提交还在处理中时，第二个同键�
   const retry = await runTool(
     core,
     'icolink_dispatch',
-    { ...args, idempotencyKey: 'task-0004' },
+    { confirm: true, ...args, idempotencyKey: 'task-0004' },
     {
       profile: profile(),
       idempotency: store,
@@ -593,12 +577,7 @@ test('A-401 参数校验失败不占用幂等键：改正后同一个键仍能�
   const bad = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      projectId: 'prj_zzzzzzzz',
-      idempotencyKey: 'task-0009',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], projectId: 'prj_zzzzzzzz', idempotencyKey: 'task-0009' },
     { profile: profile(), idempotency: store },
   );
   assert.equal(bad.isError, true);
@@ -607,11 +586,7 @@ test('A-401 参数校验失败不占用幂等键：改正后同一个键仍能�
   const good = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'task-0009',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-0009' },
     { profile: profile(), idempotency: store },
   );
   assert.equal(good.isError, undefined, '校验失败不能把键锁死');
@@ -626,6 +601,7 @@ test('A-402 预算策略只能更保守：settings=ask 时客户端不能用 deg
     core,
     'icolink_dispatch',
     {
+      confirm: true,
       prompt: 'x',
       harnesses: ['a'],
       budget: { policy: 'degrade', limits: { maxDurationMs: 600000 } },
@@ -653,11 +629,7 @@ test('A-401 跨进程幂等：另一进程 commit 之后，本进程不会再启
   const replay = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'task-cross01',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-cross01' },
     { profile: profile(), idempotency: b },
   );
   // 运行不在这个 fake store 里，所以会走「已被清理」；关键是没有再启动。
@@ -673,14 +645,14 @@ test('A-401 配额：活跃运行达上限时拒绝，任务结束后恢复', as
   const first = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'a', harnesses: ['a'] },
+    { confirm: true, prompt: 'a', harnesses: ['a'] },
     { profile: limited, quota },
   );
   assert.equal(first.isError, undefined);
   const second = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'b', harnesses: ['a'] },
+    { confirm: true, prompt: 'b', harnesses: ['a'] },
     { profile: limited, quota },
   );
   assert.equal(second.isError, true);
@@ -692,7 +664,7 @@ test('A-401 配额：活跃运行达上限时拒绝，任务结束后恢复', as
   const third = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'c', harnesses: ['a'] },
+    { confirm: true, prompt: 'c', harnesses: ['a'] },
     { profile: limited, quota },
   );
   assert.equal(third.isError, undefined);
@@ -707,7 +679,7 @@ test('A-401 配额：每分钟提交数超限时拒绝', async (t) => {
     const ok = await runTool(
       core,
       'icolink_dispatch',
-      { prompt: `t${index}`, harnesses: ['a'] },
+      { confirm: true, prompt: `t${index}`, harnesses: ['a'] },
       {
         profile: limited,
         quota,
@@ -718,7 +690,7 @@ test('A-401 配额：每分钟提交数超限时拒绝', async (t) => {
   const blocked = await runTool(
     core,
     'icolink_dispatch',
-    { prompt: 'third', harnesses: ['a'] },
+    { confirm: true, prompt: 'third', harnesses: ['a'] },
     {
       profile: limited,
       quota,
@@ -739,11 +711,7 @@ test('C01-2 幂等占位写不进磁盘：dispatch 拒绝启动，不跑半轮',
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'task-0005',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-0005' },
     { profile: profile(), idempotency },
   );
   assert.equal(result.isError, true);
@@ -762,11 +730,7 @@ test('C01-2 提交记录写盘失败：运行照常返回，但明确标注幂�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'task-0006',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'task-0006' },
     { profile: profile(), idempotency },
   );
   assert.equal(result.isError, undefined);
@@ -785,16 +749,12 @@ test('A-401 幂等 + 配额：配额拒绝要撤销占位，名额释放后同�
   const first = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: '先跑一个',
-      harnesses: ['a'],
-      idempotencyKey: 'quota-key-0000',
-    },
+    { confirm: true, prompt: '先跑一个', harnesses: ['a'], idempotencyKey: 'quota-key-0000' },
     ctx,
   );
   assert.equal(first.isError, undefined, textOf(first));
 
-  const args = { prompt: '同一份任务', harnesses: ['a'], idempotencyKey: 'quota-key-0001' };
+  const args = { confirm: true, prompt: '同一份任务', harnesses: ['a'], idempotencyKey: 'quota-key-0001' };
   const rejected = await runTool(core, 'icolink_dispatch', args, ctx);
   assert.equal(rejected.isError, true);
   assert.match(textOf(rejected), /上限/);
@@ -820,11 +780,7 @@ test('A-401 跨进程 replay：claim 说已提交但当次找不到运行，必�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'replay-key-0001',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'replay-key-0001' },
     { profile: profile(), idempotency },
   );
   assert.equal(result.isError, true, '找不到原运行就不能继续启动');
@@ -855,11 +811,7 @@ test('A-401 跨进程 replay：原运行在磁盘上时按 replay 返回，不�
   const result = await runTool(
     core,
     'icolink_dispatch',
-    {
-      prompt: 'x',
-      harnesses: ['a'],
-      idempotencyKey: 'replay-key-0002',
-    },
+    { confirm: true, prompt: 'x', harnesses: ['a'], idempotencyKey: 'replay-key-0002' },
     { profile: profile(), idempotency },
   );
   assert.equal(result.isError, undefined, textOf(result));

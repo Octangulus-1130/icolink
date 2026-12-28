@@ -1924,6 +1924,9 @@ test('UI 冒烟：发送后流式输出落进频道卡片，结束后控件复�
   await page.fill('#prompt', '请把结论写出来');
   await page.waitForFunction(() => !document.querySelector('#send-btn').disabled);
   await sendBtn.click();
+  // Phase 1：发送生成计划卡，显式确认后才启动运行。
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.click('#plan-card [data-action="confirm-run"]');
 
   // 第一帧 run 事件就要画出参与者卡片；chunk 到达后正文里有内容。
   await page.waitForSelector('#channels .channel', { timeout: 10_000 });
@@ -2505,9 +2508,9 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     runs
       .filter((item) => (item.threadId || item.id) === threadId)
       .sort((a, b) => (Number(a.turn) || 1) - (Number(b.turn) || 1));
-  core.orchestrator.continueThread = async (runId, input) => {
-    turnRequest = { runId, ...input };
-    runs.push(run2);
+  core.orchestrator.start = async (input) => {
+    turnRequest = { runId: input.thread?.id, ...input };
+    if (!runs.includes(run2)) runs.push(run2);
     return run2;
   };
   const token = 'e2e-turns-0123456789abcd';
@@ -2540,18 +2543,27 @@ test('UI 冒烟：同一话题可追加多轮对话，不新开话题且刷新�
     null,
     { timeout: 5_000 },
   );
-  // 第二轮：发送走 /turns 追加同一话题，而不是新起一条。
+  // 第二轮：发送只生成新 Turn 草稿计划卡；点击「确认并运行」后走 /turns 追加同一话题。
   await page.fill('#prompt', '第二轮追问：展开讲讲方案 A');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
   await page.click('#send-btn');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.click('#plan-card [data-action="confirm-run"]');
   await page.waitForFunction(() => document.querySelector('#thread-history')?.hidden === false, null, {
     timeout: 10_000,
   });
-  assert.equal(turnRequest?.runId, 'run_first0001', '追问应发到当前运行的 /turns');
+  assert.equal(turnRequest?.runId, 'run_first0001', '追问应追加到当前话题');
   assert.equal(turnRequest?.prompt, '第二轮追问：展开讲讲方案 A');
-  assert.equal(turnRequest?.mode, 'broadcast', '追问沿用当前模式');
   assert.equal(turnRequest?.cwd, dir, 'R5：新消息按当前选择的工作目录发送（旧轮次保留原 cwd）');
   assert.equal(turnRequest?.workspace, dir);
+  await page.waitForFunction(
+    () =>
+      (document.querySelector('#thread-history .turn-past .turn-prompt-text')?.textContent || '').includes(
+        '第一轮问题',
+      ),
+    null,
+    { timeout: 10_000 },
+  );
   const historyNow = await page.evaluate(() => ({
     past: document.querySelector('#thread-history .turn-past')?.textContent || '',
     prompt: document.querySelector('#thread-history .turn-past .turn-prompt-text')?.textContent || '',
@@ -12484,6 +12496,7 @@ test('UI 冒烟：总审计修复——英文预算条、启动不闪令牌失�
   assert.deepEqual(errors, [], '页面不应有未捕获异常');
 });
 
+// eslint-disable-next-line max-lines-per-function -- GUI 旅程按步骤线性展开，便于逐段核对断言。
 test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，项目导出入口走项目接口成功', async (t) => {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'icolink-e2e-audit241-proj-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
@@ -12541,13 +12554,101 @@ test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，
   page.on('pageerror', (error) => errors.push(String(error)));
   let runBody = null;
   let exportRequest = null;
-  await page.route(/\/api\/run$/, async (route) => {
+  const draftFixture = {
+    schema: 1,
+    graphVersion: 1,
+    id: 'drf_test0001',
+    threadId: 'thr_test0001',
+    turnId: 'trn_test0001',
+    turn: 1,
+    revision: 1,
+    source: 'auto-plan',
+    status: 'draft',
+    title: '检查项目归属',
+    prompt: '检查项目归属',
+    graph: {
+      tasks: [
+        {
+          id: 'm1_task',
+          kind: 'agent',
+          title: '检查项目归属',
+          description: '检查项目归属',
+          assignedHarness: 'workbuddy',
+          dependencies: [],
+        },
+      ],
+    },
+    defaults: {
+      harnesses: ['workbuddy'],
+      mode: 'lead',
+      rounds: 2,
+      synthesize: true,
+      timeoutSec: 0,
+      budget: null,
+    },
+    params: [],
+    promptTemplate: '',
+    rationale: {
+      summary: '单任务委托给 workbuddy',
+      reasons: [],
+      warnings: [],
+      moduleId: 'mod_single_task',
+      modules: ['mod_single_task'],
+      assignment: [],
+      estimates: { agentCalls: 1, minAgentCalls: 1, maxAgentCalls: 2, planningCalls: 0, note: '' },
+    },
+    planner: {
+      mode: 'fast-path',
+      ruleId: 'single',
+      moduleIds: ['mod_single_task'],
+      harnessId: null,
+      usage: null,
+      durationMs: 0,
+      fallback: null,
+      plannedAt: new Date().toISOString(),
+    },
+    confirmations: [],
+    consumedByRunIds: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  await page.route(/\/api\/threads$/, async (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     runBody = route.request().postDataJSON();
     await route.fulfill({
       status: 201,
       contentType: 'application/json',
-      body: JSON.stringify({ run: publicRun({ ...finishedRun, state: 'COMPLETED', outcome: 'ok' }) }),
+      body: JSON.stringify({
+        thread: { id: 'thr_test0001', title: '检查项目归属', turns: [] },
+        turn: { id: 'trn_test0001', turn: 1, status: 'draft', draftId: 'drf_test0001' },
+        draft: draftFixture,
+        graphView: { mode: 'draft', nodes: [], edges: [] },
+        plan: {
+          planner: draftFixture.planner,
+          rationale: draftFixture.rationale,
+          estimates: draftFixture.rationale.estimates,
+          problems: [],
+        },
+      }),
+    });
+  });
+  await page.route(/\/api\/drafts\/drf_test0001\/run$/, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    await route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        run: publicRun({ ...finishedRun, state: 'COMPLETED', outcome: 'ok' }),
+        thread: null,
+        turn: null,
+        draft: { ...draftFixture, status: 'consumed' },
+        confirmation: {
+          revision: 1,
+          hash: 'a'.repeat(64),
+          confirmedAt: new Date().toISOString(),
+          confirmedBy: 'local-user',
+        },
+      }),
     });
   });
   await page.route(/\/api\/runs\/run_audit244\/stream$/, async (route) => {
@@ -12586,10 +12687,13 @@ test('UI 冒烟：总审计修复——GUI 新建运行携带项目 projectId，
   await page.fill('#prompt', '检查项目归属');
   await page.waitForFunction(() => !document.getElementById('send-btn').disabled);
   await page.click('#send-btn');
-  await page.waitForTimeout(400);
-  assert.ok(runBody, '应发出 POST /api/run');
-  assert.equal(runBody.projectId, projectId, 'GUI 运行请求应携带匹配到的项目 projectId');
+  await page.waitForSelector('#plan-card [data-action="confirm-run"]', { timeout: 10_000 });
+  await page.waitForTimeout(150);
+  assert.ok(runBody, '应发出 POST /api/threads');
+  assert.equal(runBody.projectId, projectId, 'GUI 新建计划请求应携带匹配到的项目 projectId');
   assert.equal(runBody.cwd, dir);
+  await page.click('#plan-card [data-action="confirm-run"]');
+  await page.waitForTimeout(250);
 
   // 项目对话框「导出项目」打开导出弹窗并请求项目导出接口
   await openProjectDialog(page, projectId);
