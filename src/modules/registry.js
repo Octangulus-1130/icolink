@@ -79,6 +79,16 @@ function validateFields(params, spec) {
           if (typeof item.prompt === 'string') clean.prompt = item.prompt.slice(0, 2000);
           if (typeof item.promptOverride === 'string')
             clean.promptOverride = item.promptOverride.slice(0, 1000);
+          if (typeof item.template === 'string') clean.template = item.template.slice(0, 500);
+          if (typeof item.value === 'string') clean.value = item.value.slice(0, 200);
+          if (typeof item.op === 'string') clean.op = item.op.slice(0, 16);
+          if (typeof item.instruction === 'string') clean.instruction = item.instruction.slice(0, 2000);
+          if (Array.isArray(item.to)) {
+            clean.to = item.to
+              .filter((x) => typeof x === 'string')
+              .slice(0, 32)
+              .map((x) => x.slice(0, 40));
+          }
           out.push(clean);
         }
         if (!itemOk) {
@@ -106,6 +116,7 @@ const PANEL_SCHEMA = {
   maxRounds: { type: 'number', min: 1, max: 5, default: 2 },
   minRounds: { type: 'number', min: 1, max: 5, default: 1 },
   consensus: { type: 'object', default: { strategy: 'all' } },
+  untilField: { type: 'string', max: 40, default: 'continue' },
   finalSynthesizer: { type: 'string', max: 40, default: '' },
   readKnowledge: { type: 'boolean', default: true },
   independence: {
@@ -114,6 +125,25 @@ const PANEL_SCHEMA = {
     enum: ['different-harness', 'different-provider', 'different-family'],
     default: 'different-harness',
   },
+};
+
+const HANDOFF_SCHEMA = {
+  order: { type: 'array', items: 'object', minItems: 0, maxItems: 8 },
+  handoffContract: { type: 'boolean', default: true },
+  instruction: { type: 'string', max: 2000, default: '' },
+  roles: { type: 'array', items: 'object', minItems: 0, maxItems: 8 },
+  objective: { type: 'string', max: 400, default: '' },
+  deliverable: { type: 'string', max: 400, default: '' },
+  boundaries: { type: 'string', max: 400, default: '' },
+};
+
+const RESEARCH_SCHEMA = {
+  sources: { type: 'array', items: 'object', minItems: 0, maxItems: 6 },
+  requireCitations: { type: 'boolean', default: true },
+  topic: { type: 'string', max: 500, default: '' },
+  instruction: { type: 'string', max: 2000, default: '' },
+  synthesizerHarness: { type: 'string', max: 40, default: '' },
+  title: { type: 'string', max: 60 },
 };
 
 export const MODULES = Object.freeze({
@@ -211,21 +241,164 @@ export const MODULES = Object.freeze({
     id: 'mod_relay',
     name: '链式接力',
     category: 'basic',
-    description: '按顺序逐个交接执行，附结构化交接契约（旧接力兼容）。',
+    description: '按顺序逐个交接执行，附完整结构化交接契约（角色/目标/交付物/边界）。',
     phase: 1,
+    version: 2,
+    params: HANDOFF_SCHEMA,
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_discussion_until: {
+    id: 'mod_discussion_until',
+    name: '讨论直到条件达成',
+    category: 'collab',
+    description: '多轮讨论并按主持人结构化字段 continue 早停（until 共识策略）。',
+    phase: 3,
+    params: PANEL_SCHEMA,
+    ports: { inputs: ['none'], outputs: ['discussion'] },
+  },
+  mod_test_fix_loop: {
+    id: 'mod_test_fix_loop',
+    name: '测试-修复循环',
+    category: 'plan',
+    description: '修复 → 验证测试 → 直到 PASS 的有界循环（展开为普通节点 + when 早停）。',
+    phase: 3,
     params: {
-      order: { type: 'array', items: 'object', minItems: 0, maxItems: 8 },
-      handoffContract: { type: 'boolean', default: true },
+      testInstruction: { type: 'string', max: 2000, default: '' },
+      maxIterations: { type: 'number', min: 1, max: 5, default: 2 },
+      verifierHarness: { type: 'string', max: 40, default: '' },
+      fixerHarness: { type: 'string', max: 40, default: '' },
       instruction: { type: 'string', max: 2000, default: '' },
+      acceptance: { type: 'string', max: 400, default: 'PASS' },
+      title: { type: 'string', max: 60 },
     },
     ports: { inputs: ['none'], outputs: ['task'] },
   },
+  mod_research_cite: {
+    id: 'mod_research_cite',
+    name: '多来源调研+引用合成',
+    category: 'plan',
+    description: '并行调研多个来源，最后合成并强制引用证据。',
+    phase: 3,
+    params: RESEARCH_SCHEMA,
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_research_synth: {
+    id: 'mod_research_synth',
+    name: '调研合成',
+    category: 'plan',
+    description: '多来源调研并引用合成的别名模组（兼容契约 id）。',
+    phase: 3,
+    params: RESEARCH_SCHEMA,
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_approval_gate: {
+    id: 'mod_approval_gate',
+    name: '人工确认闸门',
+    category: 'automation',
+    description: '在任务前/后插入人工确认节点（等待批准/拒绝/超时）。',
+    phase: 3,
+    params: {
+      prompt: { type: 'string', max: 200, default: '请确认是否继续' },
+      timeoutMs: { type: 'number', min: 60000, max: 604800000, default: 1800000 },
+      onTimeout: { type: 'string', max: 16, enum: ['cancel', 'complete'], default: 'cancel' },
+      when: { type: 'string', max: 16, enum: ['before', 'after'], default: 'before' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['task'], outputs: ['task'] },
+  },
+  mod_approval_flow: {
+    id: 'mod_approval_flow',
+    name: '带审批流程',
+    category: 'automation',
+    description: '任务执行前加一道人工确认（单任务 + approval）。',
+    phase: 3,
+    params: {
+      prompt: { type: 'string', max: 200, default: '请确认是否继续' },
+      timeoutMs: { type: 'number', min: 60000, max: 604800000, default: 1800000 },
+      onTimeout: { type: 'string', max: 16, enum: ['cancel', 'complete'], default: 'cancel' },
+      instruction: { type: 'string', max: 2000, default: '' },
+      harnessId: { type: 'string', max: 40, default: '' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_trigger_flow: {
+    id: 'mod_trigger_flow',
+    name: '带触发器流程',
+    category: 'automation',
+    description: '触发器占位节点 + 可参数化模组体（当前触发器为 manual 占位，Phase 4 全量启用）。',
+    phase: 3,
+    params: {
+      trigger: { type: 'object', default: { type: 'manual', enabled: false } },
+      bodyModuleId: {
+        type: 'string',
+        max: 80,
+        enum: [
+          'mod_single_task',
+          'mod_parallel_compare',
+          'mod_review_revise',
+          'mod_panel_discuss',
+          'mod_broadcast',
+          'mod_relay',
+        ],
+        default: 'mod_single_task',
+      },
+      bodyParams: { type: 'object', default: {} },
+      instruction: { type: 'string', max: 2000, default: '' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_fallback_chain: {
+    id: 'mod_fallback_chain',
+    name: '失败 fallback 链',
+    category: 'basic',
+    description: '主执行者失败后按顺序换备用执行者（有界 fallbackChain）。',
+    phase: 3,
+    params: {
+      primary: { type: 'string', max: 40, default: '' },
+      fallbacks: { type: 'array', items: 'string', minItems: 0, maxItems: 4, itemMax: 40, default: [] },
+      instruction: { type: 'string', max: 2000, default: '' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_fanout_map: {
+    id: 'mod_fanout_map',
+    name: '并行展开/映射',
+    category: 'collab',
+    description: '按参与者或列表展开并行子任务（fan-out），编译为普通任务。',
+    phase: 3,
+    params: {
+      participants: { type: 'array', items: 'object', minItems: 0, maxItems: 16 },
+      items: { type: 'array', items: 'string', minItems: 0, maxItems: 16, itemMax: 200, default: [] },
+      itemVar: { type: 'string', max: 32, default: 'item' },
+      maxItems: { type: 'number', min: 1, max: 32, default: 16 },
+      instruction: { type: 'string', max: 2000, default: '' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['none'], outputs: ['task'] },
+  },
+  mod_transform_pipeline: {
+    id: 'mod_transform_pipeline',
+    name: '模板/字段变换',
+    category: 'basic',
+    description: '服务端确定性变换（白名单占位符），不调用 Harness。',
+    phase: 3,
+    params: {
+      outputs: { type: 'array', items: 'object', minItems: 0, maxItems: 8 },
+      writeKnowledge: { type: 'boolean', default: false },
+      instruction: { type: 'string', max: 2000, default: '' },
+      title: { type: 'string', max: 60 },
+    },
+    ports: { inputs: ['task'], outputs: ['task'] },
+  },
 });
 
-export function listModules({ phase = 1 } = {}) {
+export function listModules({ phase = 3 } = {}) {
   return Object.values(MODULES)
     .filter((m) => m.phase <= phase)
-    .map((m) => ({ ...m, params: { ...m.params } }));
+    .map((m) => ({ ...m, version: m.version || 1, params: { ...m.params } }));
 }
 
 export function getModule(id) {
@@ -265,7 +438,23 @@ export function instantiateModule(id, params, ctx, prefix = 'm1') {
   }
   let built;
   try {
-    built = builder(checked.values, ctx || {}, prefix);
+    const depth = Number(ctx?.__moduleDepth) || 0;
+    const scopedCtx = {
+      ...(ctx || {}),
+      __moduleDepth: depth + 1,
+      instantiate: (moduleId, params, childPrefix) => {
+        if (depth >= 1) {
+          return {
+            ok: false,
+            code: 'subflow_nested_unsupported',
+            problems: ['模组只支持一层嵌套'],
+            nodes: [],
+          };
+        }
+        return instantiateModule(moduleId, params, ctx || {}, childPrefix);
+      },
+    };
+    built = builder(checked.values, scopedCtx, prefix);
   } catch (error) {
     return { ok: false, code: 'module_build_failed', problems: [String(error?.message || error)], nodes: [] };
   }

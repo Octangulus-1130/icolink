@@ -10,6 +10,7 @@ import {
   runDraft,
 } from '../drafts/service.js';
 import { authorizeCwd } from '../security.js';
+import { getModule, listModules } from '../modules/registry.js';
 import { projectAllowed, scopeAllows, checkWorkspaceAccess, checkQuota } from '../mcp-permissions.js';
 import { projectOwnerForCwd } from '../projects.js';
 
@@ -402,6 +403,32 @@ export async function draftVersionsTool(ctx) {
   }
 }
 
+export async function modulesListTool(ctx) {
+  const { args, done } = ctx;
+  try {
+    if (typeof args.moduleId === 'string' && args.moduleId.trim()) {
+      const mod = getModule(args.moduleId.trim());
+      if (!mod) return done(`未知模组：${args.moduleId.slice(0, 40)}`, true, 'module_unknown');
+      return jsonDone(done, { ...mod, version: mod.version || 1 });
+    }
+    const phase = args.phase === 2 || args.phase === 1 ? args.phase : 3;
+    return jsonDone(done, {
+      modules: listModules({ phase }).map((m) => ({
+        id: m.id,
+        name: m.name,
+        category: m.category,
+        phase: m.phase,
+        version: m.version || 1,
+        description: m.description,
+        params: m.params,
+        ports: m.ports,
+      })),
+    });
+  } catch (error) {
+    return done(`读取模组失败：${safe(error).message}`, true, safe(error).code);
+  }
+}
+
 export const DRAFT_TOOLS = {
   icolink_threads_create: threadsCreateTool,
   icolink_draft_get: draftGetTool,
@@ -410,4 +437,5 @@ export const DRAFT_TOOLS = {
   icolink_draft_undo: draftUndoTool,
   icolink_draft_versions: draftVersionsTool,
   icolink_draft_confirm_run: draftConfirmRunTool,
+  icolink_modules_list: modulesListTool,
 };

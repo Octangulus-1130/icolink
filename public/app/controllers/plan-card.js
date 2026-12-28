@@ -12,6 +12,16 @@ const MODULE_LABEL = {
   mod_plan_execute_summary: '计划→执行→总结',
   mod_broadcast: '独立作答+汇总',
   mod_relay: '链式接力',
+  mod_discussion_until: '讨论直到条件达成',
+  mod_test_fix_loop: '测试-修复循环',
+  mod_research_cite: '多来源调研+引用合成',
+  mod_research_synth: '调研合成',
+  mod_approval_gate: '人工确认闸门',
+  mod_approval_flow: '带审批流程',
+  mod_trigger_flow: '带触发器流程',
+  mod_fallback_chain: '失败 fallback 链',
+  mod_fanout_map: '并行展开/映射',
+  mod_transform_pipeline: '模板/字段变换',
 };
 
 const KIND_LABEL = {
@@ -28,6 +38,10 @@ const KIND_LABEL = {
   loop: '循环',
   aggregate: '汇总主持',
   trigger: '触发器',
+  switch: '多分支条件',
+  'fan-out': '并行映射',
+  approval: '人工确认',
+  transform: '字段变换',
 };
 
 export function createPlanCardController(ctx) {
@@ -84,10 +98,18 @@ export function createPlanCardController(ctx) {
       const hit = assignment.find((a) => a.harnessId === node.assignedHarness && a.nodeId === node.id);
       return node.assignedHarness + (hit?.why?.includes('用户') ? '（你指定）' : '');
     }
-    if (node.kind === 'panel' || node.kind === 'parallel') {
-      const count = Array.isArray(node.params?.participants) ? node.params.participants.length : 0;
+    if (node.kind === 'panel' || node.kind === 'parallel' || node.kind === 'fan-out') {
+      const count = Array.isArray(node.params?.participants)
+        ? node.params.participants.length
+        : Array.isArray(node.fanOut?.participants)
+          ? node.fanOut.participants.length
+          : Array.isArray(node.fanOut?.items)
+            ? node.fanOut.items.length
+            : 0;
       return count ? `${count} 位参与者` : '自动选择';
     }
+    if (node.kind === 'approval') return '人工确认（你）';
+    if (node.kind === 'transform') return '服务端确定性';
     return '自动选择';
   }
 

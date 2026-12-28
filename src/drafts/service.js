@@ -14,7 +14,7 @@ import { planDraft, estimateFromNodes } from '../planner/index.js';
 import { applyGraphOps, diffDrafts } from '../graph-patch/index.js';
 import { compileNaturalPatch } from '../graph-patch/nl.js';
 import { tryLlmPatch } from '../graph-patch/llm.js';
-import { expandComposites } from './expand.js';
+import { expandComposites, expandModuleCalls } from './expand.js';
 import { DRAFT_ID_RE, normalizeDraft, newTurnId } from './schema.js';
 import { publicDraft, publicThread, publicTurn, deriveDraftStatus, normalizeTurn } from './sanitize.js';
 import { validateDraftGraph, validateDraftShape } from './validate.js';
@@ -2873,7 +2873,27 @@ export async function saveTemplate(core, id, body = {}) {
   }
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!name || name.length > 60) throw new HttpError(400, '模板名称需要 1–60 个字符', 'draft_invalid');
-  const expanded = expandComposites(draft.graph.tasks, { harnessIds: currentHarnessIds(core), problems: [] });
+  const moduleExpanded = expandModuleCalls(draft.graph.tasks, {
+    prompt: draft.prompt || draft.title,
+    title: draft.title,
+    harnessIds: currentHarnessIds(core),
+    roster: currentRoster(core),
+    capabilityProfiles: core?.config?.capabilityProfiles?.() || {},
+  });
+  if (moduleExpanded.problems.length) {
+    throw new HttpError(
+      400,
+      moduleExpanded.problems[0].message,
+      moduleExpanded.problems[0].code || 'draft_invalid',
+      {
+        problems: moduleExpanded.problems.slice(0, 12),
+      },
+    );
+  }
+  const expanded = expandComposites(moduleExpanded.tasks, {
+    harnessIds: currentHarnessIds(core),
+    problems: [],
+  });
   if (expanded.problems.length) {
     throw new HttpError(400, expanded.problems[0].message, expanded.problems[0].code || 'draft_invalid', {
       problems: expanded.problems.slice(0, 12),

@@ -16,11 +16,120 @@ const MODE_LABEL = {
   notContains: '不包含',
   equals: '等于',
   matches: '匹配',
+  gt: '大于',
+  gte: '大于等于',
+  lt: '小于',
+  lte: '小于等于',
+  noneOf: '不满足任一分支',
 };
+
+const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,39}$/;
+const FIELD_FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
 
 function short(value, max = 24) {
   const text = String(value ?? '');
   return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** 从输出里安全提取结构化字段（只读，不执行任何表达式）。 */
+// eslint-disable-next-line complexity -- 平衡 JSON 扫描与文本行兜底集中实现，便于安全复核。
+export function extractOutputField(output, field) {
+  if (typeof field !== 'string' || !FIELD_RE.test(field)) return '';
+  const parts = field.split('.');
+  if (parts.some((part) => FIELD_FORBIDDEN.has(part))) return '';
+  const raw = String(output ?? '').slice(0, 16000);
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw.trim());
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null) {
+    // 扫描输出里的平衡 JSON 对象（取最后一个包含该字段的对象）
+    let last = null;
+    for (let i = 0; i < raw.length; i += 1) {
+      if (raw[i] !== '{') continue;
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let j = i; j < raw.length && j < i + 8000; j += 1) {
+        const ch = raw[j];
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (ch === '\\') escaped = true;
+          else if (ch === '"') inString = false;
+          continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            try {
+              const candidate = JSON.parse(raw.slice(i, j + 1));
+              if (candidate && typeof candidate === 'object') last = candidate;
+            } catch {
+              /* ignore */
+            }
+            i = j;
+            break;
+          }
+        }
+      }
+    }
+    parsed = last;
+  }
+  if (parsed !== null && typeof parsed === 'object') {
+    let current = parsed;
+    for (const part of parts) {
+      if (!current || typeof current !== 'object' || FIELD_FORBIDDEN.has(part)) return '';
+      current = Object.hasOwn(current, part) ? current[part] : undefined;
+      if (current === undefined || current === null) return '';
+    }
+    return typeof current === 'string' ? current : JSON.stringify(current);
+  }
+  // 文本行 `field: value` / `"field": value` 兜底
+  const lastPart = parts[parts.length - 1];
+  const lineRe = new RegExp(`(?:^|\\n)\\s*"?${lastPart}"?\\s*[:：]\\s*([^\\n\\r]{1,200})`);
+  const m = lineRe.exec(raw);
+  return m ? m[1].trim().replace(/^"|"$/g, '') : '';
+}
+
+function compareValue(text, value, op) {
+  if (op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') {
+    const leftRaw = String(text ?? '').trim();
+    const rightRaw = String(value ?? '').trim();
+    if (!leftRaw || !rightRaw) return false;
+    const left = Number(leftRaw);
+    const right = Number(rightRaw);
+    if (!Number.isFinite(left) || !Number.isFinite(right)) return false;
+    if (op === 'gt') return left > right;
+    if (op === 'gte') return left >= right;
+    if (op === 'lt') return left < right;
+    return left <= right;
+  }
+  return null;
+}
+
+function matchOne(text, when) {
+  const value = String(when?.value ?? '');
+  const numeric = compareValue(text, value, when?.op);
+  if (numeric !== null) return numeric;
+  switch (when?.op) {
+    case 'equals':
+      return text.trim() === value.trim();
+    case 'notContains':
+      return !text.includes(value);
+    case 'matches':
+      try {
+        return new RegExp(value, 'u').test(text);
+      } catch {
+        return false;
+      }
+    case 'contains':
+    default:
+      return text.includes(value);
+  }
 }
 
 /**
@@ -33,27 +142,14 @@ export function matchOutput(output, when) {
   // 只比较前 8000 字：条件要判断的通常是结论里的一个词，而正则作用在
   // 几十万字的输出上会把事件循环卡住（JS 没有正则超时）。这是一个上限，
   // 不是截断语义——真要判断文末的内容，应该让上游把结论写在开头。
-  const text = String(output ?? '').slice(0, 8000);
-  const value = String(when?.value ?? '');
+  const raw = String(output ?? '').slice(0, 8000);
+  const text = when?.field ? extractOutputField(output, when.field).slice(0, 8000) : raw;
   let matched;
-  switch (when?.op) {
-    case 'equals':
-      matched = text.trim() === value.trim();
-      break;
-    case 'notContains':
-      matched = !text.includes(value);
-      break;
-    case 'matches':
-      try {
-        matched = new RegExp(value, 'u').test(text);
-      } catch {
-        matched = false;
-      }
-      break;
-    case 'contains':
-    default:
-      matched = text.includes(value);
-      break;
+  if (when?.op === 'noneOf') {
+    const cases = Array.isArray(when.cases) ? when.cases : [];
+    matched = !cases.some((item) => matchOne(text, { ...item, field: undefined }));
+  } else {
+    matched = matchOne(text, when);
   }
   // negate 给「条件不成立」那一侧用：两条分支共用同一个条件，
   // 靠取反区分，而不是把「不等于」这类反向操作也塞进 op 枚举。

@@ -1,6 +1,6 @@
 /* eslint-disable complexity -- 计划 JSON 展开按块类型逐项处理依赖与模组实例化。 */
 import { instantiateModule, getModule } from '../modules/registry.js';
-import { normalizeNode, BASE_NODE_KINDS } from '../drafts/schema.js';
+import { normalizeNode, KNOWN_NODE_KINDS } from '../drafts/schema.js';
 
 const MAX_JSON_BYTES = 32 * 1024;
 const MAX_DEPTH = 64;
@@ -168,7 +168,9 @@ export function expandPlanBlocks(parsed, ctx) {
     const raw = directTasks[i];
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('task_invalid');
     const kind = typeof raw.kind === 'string' ? raw.kind : 'agent';
-    if (!BASE_NODE_KINDS.includes(kind)) throw new Error('logical_node_phase_gated');
+    if (!KNOWN_NODE_KINDS.has(kind === 'fanout' ? 'fan-out' : kind)) {
+      throw new Error('draft_node_kind_invalid');
+    }
     if (typeof raw.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(raw.id)) {
       throw new Error('draft_id_invalid');
     }

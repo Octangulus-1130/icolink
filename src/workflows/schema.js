@@ -199,10 +199,19 @@ function normalizePosition(raw) {
 /** 条件节点的判断：比什么、比哪个值。上游来自它唯一的依赖边。 */
 function normalizeCondition(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
-  return {
-    op: WHEN_OPS.includes(source.op) ? source.op : 'contains',
-    value: text(source.value, 200),
-  };
+  const op = WHEN_OPS.includes(source.op) || source.op === 'noneOf' ? source.op : 'contains';
+  const out = { op, value: text(source.value, 200) };
+  if (typeof source.field === 'string' && source.field.trim()) out.field = source.field.trim().slice(0, 40);
+  if (op === 'noneOf') {
+    out.cases = (Array.isArray(source.cases) ? source.cases : [])
+      .slice(0, 8)
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        op: WHEN_OPS.includes(item.op) ? item.op : 'contains',
+        value: text(item.value, 200),
+      }));
+  }
+  return out;
 }
 
 /** 条件分支边：这个节点属于哪个条件节点的「成立/不成立」一侧。 */
@@ -246,6 +255,16 @@ function designTask(task, raw = null) {
     when: task.when ? { ...task.when } : null,
     // 崩溃恢复（A-406）：标了它，恢复时这一步允许自动重跑。
     recoverySafe: task.recoverySafe === true,
+    ...(task.approval ? { approval: { ...task.approval } } : {}),
+    ...(task.fanOut ? { fanOut: { ...task.fanOut } } : {}),
+    ...(task.transform
+      ? {
+          transform: {
+            outputs: task.transform.outputs.map((o) => ({ ...o })),
+            writeKnowledge: task.transform.writeKnowledge === true,
+          },
+        }
+      : {}),
   };
 }
 
@@ -264,6 +283,7 @@ function normalizeJoinNode(raw) {
   return { joinMode: mode, joinCount: count };
 }
 
+// eslint-disable-next-line complexity -- 设计节点字段按 kind 收敛并保留 Phase 3 逻辑元数据。
 function normalizeDesignTask(raw, index) {
   const base = normalizeTask(raw, index);
   const kind = NODE_KINDS.includes(raw?.kind) ? raw.kind : 'agent';
@@ -287,6 +307,16 @@ function normalizeDesignTask(raw, index) {
     // 切过一次类型」留下半套字段。
     ...(kind === 'join' ? normalizeJoinNode(raw) : { joinMode: null, joinCount: 0 }),
     templateId: kind === 'subflow' ? normalizeTemplateRef(raw) : '',
+    moduleId:
+      kind === 'subflow' && /^mod_[a-z][a-z0-9_]{2,39}$/.test(String(raw?.moduleId || ''))
+        ? String(raw.moduleId)
+        : '',
+    ...(kind === 'subflow' && raw?.params && typeof raw.params === 'object' && !Array.isArray(raw.params)
+      ? { params: { ...raw.params } }
+      : {}),
+    ...(base.approval ? { approval: { ...base.approval } } : {}),
+    ...(base.fanOut ? { fanOut: { ...base.fanOut } } : {}),
+    ...(base.transform ? { transform: base.transform } : {}),
   };
 }
 
@@ -416,6 +446,8 @@ function collectConditionNode(node, { nodeMap, dependentsOf, branchWhen }) {
       ref,
       op: node.condition?.op || 'contains',
       value: node.condition?.value || '',
+      ...(node.condition?.field ? { field: node.condition.field } : {}),
+      ...(Array.isArray(node.condition?.cases) ? { cases: node.condition.cases.map((c) => ({ ...c })) } : {}),
       matches: target.branch.matches !== false,
     });
     targets.push(target.id);
@@ -481,6 +513,8 @@ function agentWhen(node, { kindOf, branchWhen }, deps) {
     value: branch.value,
     // 「不成立」一侧就是同一个条件的取反。
     negate: !branch.matches,
+    ...(branch.field ? { field: branch.field } : {}),
+    ...(Array.isArray(branch.cases) ? { cases: branch.cases.map((c) => ({ ...c })) } : {}),
   };
   if (kindOf(branch.ref) === 'agent') deps.add(branch.ref);
   return when;
@@ -587,6 +621,16 @@ export function compileWorkflowTasks(designTasks, { defaultIndependence = '' } =
       when,
       join,
       recoverySafe: node.recoverySafe === true,
+      ...(node.approval ? { approval: { ...node.approval } } : {}),
+      ...(node.fanOut ? { fanOut: { ...node.fanOut } } : {}),
+      ...(node.transform
+        ? {
+            transform: {
+              outputs: (node.transform.outputs || []).map((o) => ({ ...o })),
+              writeKnowledge: node.transform.writeKnowledge === true,
+            },
+          }
+        : {}),
     });
     nodeMap[node.id] = [node.id];
   }
@@ -662,13 +706,18 @@ function validateAgentNode(node, { label, byId, problems }) {
   }
 }
 
+// eslint-disable-next-line complexity -- 条件节点校验覆盖字段/数值/noneOf 与正则安全。
 function validateConditionNode(node, { label, byId, problems, dependentsOf }) {
   if ((node.dependencies || []).length !== 1) {
     problems.push(`${label} 只能检查一个上游节点（当前连了 ${(node.dependencies || []).length} 条）`);
   } else if (byId.get(node.dependencies[0])?.kind !== 'agent') {
     problems.push(`${label} 的上游必须是任务节点（它要读那个任务的输出）`);
   }
-  if (!node.condition?.value) problems.push(`${label} 缺少要匹配的内容`);
+  if (node.condition?.op !== 'noneOf' && !node.condition?.value) problems.push(`${label} 缺少要匹配的内容`);
+  if (node.condition?.op === 'noneOf') {
+    const cases = Array.isArray(node.condition.cases) ? node.condition.cases : [];
+    if (!cases.length || cases.length > 8) problems.push(`${label} 的默认分支条件需要 1–8 条比较`);
+  }
   if (node.condition?.op === 'matches' && node.condition.value) {
     try {
       new RegExp(node.condition.value, 'u');
@@ -1123,11 +1172,27 @@ export function expandDesign(
       continue;
     }
     // 子模板参数与父级共用一个取值空间：同名参数直接沿用。
-    // 保存时的整图预检拿不到「这次会传什么参数」，用 checkParams:false 跳过
-    // 取值只看结构：占位符渲染成空串，节点 id / 依赖 / 分支都不受影响。
+    // Phase 3：subflow.params 可为每个子参数显式映射（支持 {{parentParam}} 占位符与字面量）。
     let childValues = values;
     if (checkParams) {
-      const check = validateParams(child.params || [], values);
+      const mapped =
+        node.params && typeof node.params === 'object' && !Array.isArray(node.params) ? node.params : null;
+      const childInput = {};
+      for (const param of Array.isArray(child.params) ? child.params : []) {
+        if (mapped && Object.hasOwn(mapped, param.name)) {
+          let v = mapped[param.name];
+          if (typeof v === 'string') v = renderText(v, values);
+          if (param.type === 'number' && typeof v === 'string' && v.trim() !== '') v = Number(v);
+          if (param.type === 'boolean' && typeof v === 'string') {
+            if (v === 'true') v = true;
+            else if (v === 'false') v = false;
+          }
+          childInput[param.name] = v;
+        } else if (Object.hasOwn(values, param.name)) {
+          childInput[param.name] = values[param.name];
+        }
+      }
+      const check = validateParams(child.params || [], childInput);
       if (!check.ok) {
         problems.push(`${label} 的参数不满足：${check.problems.join('；')}`);
         stub('参数不满足');

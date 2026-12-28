@@ -145,11 +145,12 @@ function summarizeUsage(raw) {
 function summarizeApproval(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return {
-    required: raw.required === true,
+    required: raw.required === true || Boolean(raw.when || raw.prompt),
     pending: raw.pending === true,
-    kind: text(raw.kind || raw.timing || '', 20),
+    kind: text(raw.kind || raw.timing || raw.when || '', 20),
     expiresAt: text(raw.expiresAt || '', 40) || null,
     decision: text(raw.decision || '', 20),
+    status: text(raw.status || '', 20),
   };
 }
 
@@ -320,10 +321,31 @@ function nodeFromParts(parts) {
   const durationMs =
     durationOf(current) ?? (Number.isFinite(Number(extra.durationMs)) ? Number(extra.durationMs) : null);
   const reviewFindings = reviewSummary.findings;
+  const approvalBase = task?.approval || design?.approval || null;
+  const approvalSummary = approvalBase
+    ? summarizeApproval({
+        ...approvalBase,
+        required: true,
+        pending:
+          task?.approvalState === 'pending' || design?.kind === 'approval' || approvalBase.pending === true,
+        kind: approvalBase.when || 'before',
+        decision: task?.approvalState || approvalBase.decision || 'pending',
+      })
+    : summarizeApproval(task?.approval || design?.approval);
   return {
     id,
     title: text(title || design?.title || task?.title || current?.label || current?.name || id, 80),
-    kind: text(design?.kind || task?.taskType || kind, 20) || 'agent',
+    kind:
+      text(
+        task?.approval
+          ? 'approval'
+          : task?.transform
+            ? 'transform'
+            : task?.fanOut
+              ? design?.kind || 'fan-out'
+              : design?.kind || task?.taskType || kind,
+        20,
+      ) || 'agent',
     role,
     harnessId: text(
       harnessId || task?.assignedHarness || design?.assignedHarness || current?.harnessId || '',
@@ -344,7 +366,7 @@ function nodeFromParts(parts) {
     },
     findings: findings.slice(0, GRAPH_VIEW_LIMITS.maxFindingsPerNode),
     artifacts: { count: artifactSource.length, items: artifactItems },
-    approval: summarizeApproval(task?.approval || design?.approval),
+    approval: approvalSummary,
     budget:
       summarizeBudget(task?.budget) || (current?.usage ? { usage: summarizeUsage(current.usage) } : null),
     usage: summarizeUsage(current?.usage),

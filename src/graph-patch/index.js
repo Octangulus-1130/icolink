@@ -65,7 +65,12 @@ const UPDATE_KEYS = new Set([
   'joinMode',
   'joinCount',
   'templateId',
+  'moduleId',
   'params',
+  'switch',
+  'fanOut',
+  'approval',
+  'transform',
   'position',
 ]);
 
@@ -168,7 +173,8 @@ function applyOneOp(state, op, ctx) {
       if (!UPDATE_KEYS.has(key)) return fail('patch_unsupported', `updateNode 不支持字段 ${key}`);
     }
     if (patch.params !== undefined) {
-      if (!COMPOSITE_KINDS.includes(target.kind)) return fail('patch_invalid', '只有复合块支持 params');
+      if (!COMPOSITE_KINDS.includes(target.kind) && target.kind !== 'subflow')
+        return fail('patch_invalid', '只有复合块或子流程支持 params');
       if (!patch.params || typeof patch.params !== 'object' || Array.isArray(patch.params))
         return fail('patch_invalid', 'params 必须是对象');
       target.params = { ...(target.params || {}), ...clone(patch.params) };
@@ -211,7 +217,14 @@ function applyOneOp(state, op, ctx) {
         t.when?.ref === target.id ||
         (t.kind === 'review' &&
           (t.params?.targetId === target.id || (t.dependencies || []).includes(target.id))) ||
-        (t.kind === 'loop' && t.params?.until?.refId === target.id),
+        (t.kind === 'loop' && t.params?.until?.refId === target.id) ||
+        (t.kind === 'switch' &&
+          (t.switch?.on?.ref === target.id ||
+            (t.switch?.cases || []).some((c) => Array.isArray(c.to) && c.to.includes(target.id)) ||
+            (t.switch?.defaultTo || []).includes(target.id))) ||
+        (t.kind === 'fan-out' &&
+          (t.fanOut?.participants || []).length === 0 &&
+          (t.dependencies || []).includes(target.id)),
     );
     if (op.cascade === false) {
       if (
@@ -247,6 +260,15 @@ function applyOneOp(state, op, ctx) {
             grew = true;
           }
         }
+        for (const node of tasks) {
+          if (removedIds.has(node.id) || node.kind !== 'switch') continue;
+          const ref = node.switch?.on?.ref || (node.dependencies || [])[0];
+          const remaining = (node.dependencies || []).filter((d) => !removedIds.has(d));
+          if ((ref && removedIds.has(ref)) || !remaining.length) {
+            removedIds.add(node.id);
+            grew = true;
+          }
+        }
       }
       // 级联节点若被复合块参数引用，整体拒绝，避免悬空引用落盘。
       const blockingCascade = tasks.filter(
@@ -266,7 +288,18 @@ function applyOneOp(state, op, ctx) {
         const nextDeps = (node.dependencies || []).filter((d) => !removedIds.has(d));
         const branch = node.branch && removedIds.has(node.branch.ref) ? null : node.branch;
         const when = node.when && removedIds.has(node.when.ref) ? null : node.when;
-        const next = { ...node, dependencies: nextDeps, branch, when };
+        let next = { ...node, dependencies: nextDeps, branch, when };
+        if (node.kind === 'switch' && node.switch) {
+          const strip = (list) => (Array.isArray(list) ? list.filter((d) => !removedIds.has(d)) : []);
+          next = {
+            ...next,
+            switch: {
+              ...node.switch,
+              cases: (node.switch.cases || []).map((c) => ({ ...c, to: strip(c.to) })),
+              defaultTo: strip(node.switch.defaultTo),
+            },
+          };
+        }
         kept.push(next);
       }
       state.tasks = kept;
@@ -808,7 +841,12 @@ export function diffDrafts(before, after, options = {}) {
     'joinCount',
     'files',
     'templateId',
+    'moduleId',
     'trigger',
+    'switch',
+    'fanOut',
+    'approval',
+    'transform',
     'dependencies',
   ];
   for (const node of afterTasks) {

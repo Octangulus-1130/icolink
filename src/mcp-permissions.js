@@ -48,6 +48,7 @@ export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_draft_patch: 'dispatch',
   icolink_draft_undo: 'dispatch',
   icolink_draft_versions: 'read',
+  icolink_modules_list: 'read',
   icolink_draft_confirm_run: 'dispatch',
 });
 
@@ -445,6 +446,7 @@ export function checkToolPermission(profile, toolName, args = {}) {
         'icolink_draft_undo',
         'icolink_draft_versions',
         'icolink_draft_confirm_run',
+        'icolink_modules_list',
       ].includes(toolName)
     ) {
       const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';

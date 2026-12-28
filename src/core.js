@@ -185,6 +185,7 @@ export function createCore({
     dataDir: path.dirname(sessionsFile),
     projectUsage,
     scoreLedger,
+    audit,
   });
   // 恢复执行者：默认不自动开跑（一个只读命令不该启动一队 CLI），只提供
   // 「识别 + 一键恢复」。开关来自设置（`autoResume`），由常驻服务在监听成功后

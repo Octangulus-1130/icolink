@@ -88,11 +88,27 @@ function buildFromDesign(run, designTasks, runtimeTasks, nodeMapInput, knowledge
     if (mappedTaskIds.has(task.id)) continue;
     if (nodeIds.has(task.id)) continue;
     const stepList = stepsByTask.get(task.id) || [];
+    const kind =
+      text(
+        task.approval
+          ? 'approval'
+          : task.transform
+            ? 'transform'
+            : task.fanOut
+              ? 'fan-out'
+              : task.taskType || 'agent',
+        20,
+      ) || 'agent';
     const node = nodeFromParts({
       id: idText(task.id, 40),
       title: task.title,
-      kind: task.taskType || 'agent',
-      role: roleFor(task.taskType || 'agent', pickCurrentStep(stepList)),
+      kind,
+      role:
+        kind === 'approval'
+          ? 'approval'
+          : kind === 'transform'
+            ? 'transform'
+            : roleFor(kind, pickCurrentStep(stepList)),
       harnessId: task.assignedHarness || '',
       rawStatus: task.status,
       steps: stepList,

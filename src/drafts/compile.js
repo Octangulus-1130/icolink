@@ -8,7 +8,7 @@ import { sanitizeWorkflowSnapshot } from '../workflows/run-meta.js';
 import { templateFingerprint } from '../workflows/fingerprint.js';
 import { normalizeDraft } from './schema.js';
 import { validateDraftShape, validateDraftGraph } from './validate.js';
-import { expandComposites } from './expand.js';
+import { expandComposites, expandModuleCalls } from './expand.js';
 
 export function availableHarnessIds(core) {
   try {
@@ -135,7 +135,21 @@ export function compileDraft(core, inputDraft, options = {}) {
   }
   const values = paramCheck.values;
   const renderedExpanded = stripTrigger(expanded.tasks).map((node) => renderNode(node, values));
-  const subflowExpanded = expandDesign(renderedExpanded, {
+  const moduleExpanded = expandModuleCalls(renderedExpanded, {
+    prompt: renderText(draft.prompt, values) || draft.title,
+    title: draft.title,
+    harnessIds: available || [],
+    roster: Array.isArray(draft.defaults?.harnesses) ? draft.defaults.harnesses : [],
+    capabilityProfiles: core?.config?.capabilityProfiles?.() || {},
+    scores: null,
+  });
+  if (moduleExpanded.problems.length) {
+    const first = moduleExpanded.problems[0];
+    throw new HttpError(400, first.message, first.code || 'draft_invalid', {
+      problems: moduleExpanded.problems.slice(0, 12),
+    });
+  }
+  const subflowExpanded = expandDesign(moduleExpanded.tasks, {
     resolve: resolveDesign(core),
     values,
     templateId: draft.templateId || '',
@@ -145,7 +159,16 @@ export function compileDraft(core, inputDraft, options = {}) {
       problems: subflowExpanded.problems.slice(0, 12).map((message) => ({ code: 'draft_invalid', message })),
     });
   }
-  const compiled = compileWorkflowTasks(subflowExpanded.tasks, { defaultIndependence: '' });
+  // 模组/子流程可能引入复合块（parallel/loop/panel/approval 等）：再展开一次，保证只含普通节点。
+  const finalExpand = expandComposites(subflowExpanded.tasks, { harnessIds: available || [], problems: [] });
+  if (finalExpand.problems.length) {
+    const first = finalExpand.problems[0];
+    throw new HttpError(400, first.message, first.code || 'draft_invalid', {
+      problems: finalExpand.problems.slice(0, 12),
+    });
+  }
+  const finalDesignTasks = stripTrigger(finalExpand.tasks);
+  const compiled = compileWorkflowTasks(finalDesignTasks, { defaultIndependence: '' });
   if (!compiled.tasks.length) {
     throw new HttpError(400, '编译后没有可执行任务', 'draft_graph_invalid');
   }
@@ -168,13 +191,14 @@ export function compileDraft(core, inputDraft, options = {}) {
         for (const [k, v] of Object.entries(value)) collect(v, k);
       }
     };
-    for (const task of subflowExpanded.tasks) {
+    for (const task of finalDesignTasks) {
       collect(
         {
           assignedHarness: task.assignedHarness,
           reviewer: task.reviewer,
           params: task.params,
           defaults: task.defaults,
+          retryPolicy: task.retryPolicy,
         },
         '',
       );
@@ -214,7 +238,7 @@ export function compileDraft(core, inputDraft, options = {}) {
     return availableSet.has(id);
   };
   if (availableSet) {
-    for (const node of subflowExpanded.tasks) {
+    for (const node of finalDesignTasks) {
       for (const [field, label] of [
         ['assignedHarness', '执行者'],
         ['reviewer', '复核者'],
@@ -280,17 +304,30 @@ export function compileDraft(core, inputDraft, options = {}) {
 
   // 别名映射回块 id
   const nodeMap = { ...(compiled.nodeMap || {}) };
+  const resolveFinal = (id) => {
+    let cur = [id];
+    for (const map of [moduleExpanded.aliases, subflowExpanded.aliases, finalExpand.aliases]) {
+      if (!map) continue;
+      cur = cur.flatMap((x) => {
+        const next = map instanceof Map ? map.get(x) : map[x];
+        return Array.isArray(next) && next.length ? next : [x];
+      });
+    }
+    return [...new Set(cur.flatMap((x) => compiled.nodeMap[x] || [x]))];
+  };
   for (const [blockId, ids] of Object.entries(expanded.aliases || {})) {
-    const targetIds = [
-      ...new Set((Array.isArray(ids) ? ids : []).flatMap((id) => compiled.nodeMap[id] || [])),
-    ];
-    nodeMap[blockId] = targetIds;
+    nodeMap[blockId] = [...new Set((Array.isArray(ids) ? ids : []).flatMap((id) => resolveFinal(id)))];
+  }
+  for (const [modId, ids] of Object.entries(moduleExpanded.aliases || {})) {
+    if (!nodeMap[modId]) {
+      nodeMap[modId] = [...new Set((Array.isArray(ids) ? ids : []).flatMap((id) => resolveFinal(id)))];
+    }
   }
   for (const [subId, ids] of subflowExpanded.aliases || []) {
-    nodeMap[subId] = [...new Set(ids.flatMap((id) => compiled.nodeMap[id] || []))];
+    nodeMap[subId] = [...new Set(ids.flatMap((id) => resolveFinal(id)))];
   }
 
-  const designTasks = stripTrigger(subflowExpanded.tasks);
+  const designTasks = finalDesignTasks;
   const design = { tasks: designTasks, nodeMap };
 
   // synthesis：含汇总/讨论块时不再额外自动汇总
@@ -322,6 +359,7 @@ export function compileDraft(core, inputDraft, options = {}) {
   const thread = options.thread || null;
 
   const startInput = {
+    params: values,
     prompt:
       renderText(draft.prompt, values) ||
       renderText(draft.promptTemplate, values) ||
@@ -413,21 +451,37 @@ export function draftGraphView(draft) {
   const ids = new Set(tasks.map((t) => t.id));
   for (let i = 0; i < tasks.length && nodes.length < 32; i += 1) {
     const node = tasks[i];
+    const draftRole =
+      node.kind === 'panel'
+        ? 'discussion'
+        : node.kind === 'aggregate'
+          ? 'synthesizer'
+          : node.kind === 'approval'
+            ? 'approval'
+            : node.kind === 'transform'
+              ? 'transform'
+              : node.kind === 'agent'
+                ? 'member'
+                : node.kind;
     nodes.push({
       id: node.id,
       title: node.title || node.id,
       kind: node.kind || 'agent',
-      role:
-        node.kind === 'panel'
-          ? 'discussion'
-          : node.kind === 'aggregate'
-            ? 'synthesizer'
-            : node.kind === 'agent'
-              ? 'member'
-              : node.kind,
+      role: draftRole,
       harnessId: node.assignedHarness || '',
       status: 'PENDING',
       stepIds: [],
+      ...(node.approval || node.approvalState
+        ? {
+            approval: {
+              required: true,
+              pending: node.approvalState === 'pending',
+              kind: node.approval?.when || 'before',
+              expiresAt: null,
+              decision: node.approvalState || 'pending',
+            },
+          }
+        : {}),
       position: node.position || { x: 48 + (i % 4) * 260, y: 48 + Math.floor(i / 4) * 112 },
       layer: 0,
       order: i,

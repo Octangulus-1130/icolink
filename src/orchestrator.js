@@ -37,6 +37,7 @@ import {
   DECISION_GATE_TIMEOUT_MAX,
 } from './decision-gate.js';
 import { sanitizeUserDecision } from './store/sanitizers.js';
+import { createApprovalRuntime, normalizeApprovalTimeout } from './approval-runtime.js';
 import { finishStep } from './orchestrator/step-finish.js';
 import { createSynthesisAttempt } from './orchestrator/synthesis-attempt.js';
 import { finalVerdict } from './orchestrator/final-verdict.js';
@@ -309,6 +310,7 @@ export class Orchestrator {
     // P1-3 阶段 A1：项目/工作区累计账本（可选）。未注入时跳过记录，不影响运行。
     projectUsage = null,
     scoreLedger = null,
+    audit = null,
   }) {
     this.store = store;
     this.config = config;
@@ -410,6 +412,10 @@ export class Orchestrator {
     });
     // P1-6：可选的用户决定闸门等待器（默认关闭，不改变既有运行行为）。
     this.decisionGates = createDecisionGates();
+    // Phase 3：人工确认闸门等待器（approval 节点运行时）。
+    this.approvals = createApprovalRuntime();
+    this.audit = audit || null;
+    this.runParams = new Map();
     // 并发预算用**每次运行一条**信号量：改全局信号量会把别的运行一起限住，
     // 那不是「这次少开几个」而是「所有人都少开几个」。
     this.runSems = new Map();
@@ -668,6 +674,9 @@ export class Orchestrator {
     // 由 #releaseRunResources 在运行结束时释放。
     this.runRosters.set(run.id, roster);
     this.#markRunActive(run.id);
+    if (input.params && typeof input.params === 'object' && !Array.isArray(input.params)) {
+      this.runParams.set(run.id, { ...input.params });
+    }
     this.#execute(run.id, {
       harnesses: effective,
       // 规划与广播都要看到材料正文；子任务另有 manifest（见 #lead）。
@@ -1990,6 +1999,8 @@ export class Orchestrator {
     this.budgetGates.settle(runId, false);
     // P1-6：停在用户决定闸门上的运行同样在等 Promise，取消必须叫醒它。
     this.decisionGates.resolve(runId, { cancelled: true });
+    // Phase 3：等待中的人工确认也要叫醒并结算为取消/孤儿，绝不自动批准。
+    this.approvals.cancelRun(runId, 'run_cancelled');
 
     // 取消要落到整棵任务树，而不只是 run 这一层。还没拿到槽位的 step 不会
     // 收到 abort（它没有进程），只能在这里直接收掉；正在跑的交给各自的
@@ -2180,6 +2191,297 @@ export class Orchestrator {
    */
   resolveDecisionGate(runId, payload = {}) {
     return this.decisionGates.resolve(runId, payload);
+  }
+
+  #auditApproval(event, detail = {}) {
+    try {
+      this.audit?.append?.({
+        type: 'run',
+        event,
+        scope: { runId: detail.runId || '', ...(detail.projectId ? { projectId: detail.projectId } : {}) },
+        outcome: 'ok',
+        actor: { kind: detail.actor || 'orchestrator' },
+        detail: {
+          nodeId: detail.nodeId || '',
+          decision: detail.decision || '',
+          timeoutAction: detail.timeoutAction || '',
+          hasNote: detail.hasNote === true,
+        },
+      });
+    } catch {
+      /* 审计失败不阻断审批 */
+    }
+  }
+
+  #updateApprovalEntry(runId, nodeId, patch) {
+    const current = this.store.get(runId);
+    if (!current) return null;
+    const list = (Array.isArray(current.approvals) ? current.approvals : []).map((item) =>
+      item.nodeId === nodeId ? { ...item, ...patch } : item,
+    );
+    this.store.updateRun(runId, { approvals: list });
+    return list.find((item) => item.nodeId === nodeId) || null;
+  }
+
+  /**
+   * 审批任务运行时：写入 pending/requestedAt/expiresAt/timeoutAction 并等待。
+   * 先到先得；不写 userDecision；取消/超时/拒绝都不伪造批准。
+   */
+  async #runApprovalTask(runId, task, ctx = {}) {
+    const cfg = task.approval || {};
+    const timeoutMs = normalizeApprovalTimeout(cfg.timeoutMs);
+    const onTimeout = cfg.onTimeout === 'complete' ? 'complete' : 'cancel';
+    const requestedAt = nowIso();
+    const expiresAt = new Date(Date.now() + timeoutMs).toISOString();
+    const run = this.store.get(runId);
+    const entry = {
+      nodeId: task.id,
+      when: cfg.when === 'after' ? 'after' : 'before',
+      prompt: String(cfg.prompt || '请确认是否继续').slice(0, 200),
+      status: 'pending',
+      requestedAt,
+      expiresAt,
+      timeoutMs,
+      timeoutAction: onTimeout,
+      decision: '',
+      note: '',
+      decidedAt: '',
+      decidedBy: '',
+    };
+    const list = (Array.isArray(run?.approvals) ? run.approvals : []).filter((x) => x.nodeId !== task.id);
+    list.push(entry);
+    this.store.updateRun(runId, { approvals: list });
+    task.approvalState = 'pending';
+    this.#auditApproval('approval.requested', {
+      runId,
+      projectId: run?.projectId || '',
+      nodeId: task.id,
+      timeoutAction: onTimeout,
+    });
+    const outcome = await this.approvals.wait(runId, task.id, {
+      timeoutMs,
+      onTimeout,
+      signal: ctx.signal || null,
+    });
+    const decidedAt = nowIso();
+    const note = typeof outcome.note === 'string' ? outcome.note.slice(0, 200) : '';
+    if (outcome.cancelled || outcome.decision === 'cancelled') {
+      task.approvalState = 'cancelled';
+      this.#updateApprovalEntry(runId, task.id, {
+        status: 'cancelled',
+        decision: 'cancelled',
+        note,
+        decidedAt,
+        decidedBy: 'system',
+      });
+      this.#auditApproval('approval.cancelled', { runId, nodeId: task.id, decision: 'cancelled' });
+      return { ok: false, cancelled: true, error: '人工确认已取消' };
+    }
+    if (outcome.timedOut) {
+      task.approvalState = 'expired';
+      if (onTimeout === 'complete') {
+        this.#updateApprovalEntry(runId, task.id, {
+          status: 'expired',
+          decision: 'timeout_complete',
+          note: '',
+          decidedAt,
+          decidedBy: 'timeout',
+        });
+        this.#auditApproval('approval.timeout', {
+          runId,
+          nodeId: task.id,
+          decision: 'timeout_complete',
+          timeoutAction: 'complete',
+        });
+        return {
+          ok: true,
+          output: `【人工确认超时，按配置继续】${entry.prompt}`,
+          artifacts: [],
+        };
+      }
+      this.#updateApprovalEntry(runId, task.id, {
+        status: 'expired',
+        decision: 'timeout_cancel',
+        note: '',
+        decidedAt,
+        decidedBy: 'timeout',
+      });
+      this.#auditApproval('approval.timeout', {
+        runId,
+        nodeId: task.id,
+        decision: 'timeout_cancel',
+        timeoutAction: 'cancel',
+      });
+      return { ok: false, cancelled: true, error: '人工确认超时，已取消' };
+    }
+    if (outcome.decision === 'approve') {
+      task.approvalState = 'approved';
+      this.#updateApprovalEntry(runId, task.id, {
+        status: 'approved',
+        decision: 'approved',
+        note,
+        decidedAt,
+        decidedBy: 'local-user',
+      });
+      return {
+        ok: true,
+        output: `【人工确认已批准】${entry.prompt}${note ? `\n备注：${note}` : ''}`,
+        artifacts: [],
+      };
+    }
+    task.approvalState = 'rejected';
+    this.#updateApprovalEntry(runId, task.id, {
+      status: 'rejected',
+      decision: 'rejected',
+      note,
+      decidedAt,
+      decidedBy: 'local-user',
+    });
+    return { ok: false, error: `人工确认被拒绝${note ? `：${note}` : ''}` };
+  }
+
+  /**
+   * 路由层提交批准/拒绝：校验运行归属/状态/幂等，先到先得。
+   * 绝不写 userDecision，也绝不自动批准重启孤儿。
+   */
+  // eslint-disable-next-line complexity -- 审批决议按运行状态/幂等/跨进程/超时竞态逐项判断。
+  resolveApproval(runId, nodeId, decision, note = '', { by = 'local-user' } = {}) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    const nodeKey = typeof nodeId === 'string' ? nodeId.slice(0, 40) : '';
+    const wanted = decision === 'reject' ? 'reject' : 'approve';
+    const existing = (Array.isArray(run.approvals) ? run.approvals : []).find((a) => a.nodeId === nodeKey);
+    if (isTerminal(run.state)) {
+      if (
+        existing &&
+        ((wanted === 'approve' && existing.status === 'approved') ||
+          (wanted === 'reject' && existing.status === 'rejected'))
+      ) {
+        return { reused: true, approval: existing, run: this.store.get(runId) };
+      }
+      const code =
+        existing?.status === 'expired' || String(existing?.decision || '').startsWith('timeout')
+          ? 'approval_expired'
+          : existing?.status === 'orphaned'
+            ? 'approval_orphaned'
+            : existing?.status === 'approved' || existing?.status === 'rejected'
+              ? 'approval_already_decided'
+              : 'approval_not_pending';
+      throw new HttpError(409, '这次运行已结束，人工确认不再可用', code);
+    }
+    if (run.ownerPid && run.ownerPid !== process.pid && pidAlive(run.ownerPid)) {
+      throw new HttpError(
+        409,
+        '这次运行由另一个 icolink 进程持有，请在启动它的窗口里处理人工确认',
+        'approval_pending_external',
+      );
+    }
+    if (!existing) {
+      throw new HttpError(409, '找不到等待中的人工确认', 'approval_not_pending');
+    }
+    if (existing.status !== 'pending') {
+      if (
+        (wanted === 'approve' && existing.status === 'approved') ||
+        (wanted === 'reject' && existing.status === 'rejected')
+      ) {
+        return { reused: true, approval: existing, run };
+      }
+      const code =
+        existing.status === 'expired' || String(existing.decision || '').startsWith('timeout')
+          ? 'approval_expired'
+          : existing.status === 'orphaned'
+            ? 'approval_orphaned'
+            : 'approval_already_decided';
+      throw new HttpError(409, '人工确认已经结束', code);
+    }
+    const cleanNote = typeof note === 'string' ? note.trim().slice(0, 200) : '';
+    const resolved = this.approvals.resolve(runId, nodeKey, { decision: wanted, note: cleanNote });
+    if (!resolved.ok) {
+      if (resolved.reason === 'already_resolved') {
+        const outcome = resolved.outcome || {};
+        if (outcome.timedOut) throw new HttpError(409, '人工确认已超时', 'approval_expired');
+        if (outcome.cancelled) throw new HttpError(409, '人工确认已取消', 'approval_not_pending');
+        if (
+          (outcome.decision === 'approve' && wanted === 'approve') ||
+          (outcome.decision === 'reject' && wanted === 'reject')
+        ) {
+          const fresh = this.store.get(runId);
+          return {
+            reused: true,
+            approval: (fresh?.approvals || []).find((a) => a.nodeId === nodeKey) || null,
+            run: fresh,
+          };
+        }
+        throw new HttpError(409, '人工确认已被其它操作决定', 'approval_already_decided');
+      }
+      // 没有等待器：若持有进程已死则是重启孤儿；绝不自动批准。
+      const deadOwner = run.ownerPid && run.ownerPid !== process.pid && !pidAlive(run.ownerPid);
+      if (deadOwner) {
+        this.#updateApprovalEntry(runId, nodeKey, {
+          status: 'orphaned',
+          decision: 'orphan_interrupted',
+          decidedBy: 'orphan',
+          decidedAt: nowIso(),
+        });
+        throw new HttpError(409, '人工确认等待进程已退出，已标记为孤儿，请重新运行', 'approval_orphaned');
+      }
+      throw new HttpError(409, '人工确认当前不可用，请稍后重试', 'approval_not_pending');
+    }
+    const now = nowIso();
+    const status = wanted === 'approve' ? 'approved' : 'rejected';
+    const next = (Array.isArray(run.approvals) ? run.approvals : []).map((item) =>
+      item.nodeId === nodeKey
+        ? {
+            ...item,
+            status,
+            decision: status,
+            note: cleanNote,
+            decidedAt: now,
+            decidedBy: by,
+          }
+        : item,
+    );
+    this.store.updateRun(runId, { approvals: next });
+    this.#auditApproval(wanted === 'approve' ? 'approval.approved' : 'approval.rejected', {
+      runId,
+      projectId: run.projectId || '',
+      nodeId: nodeKey,
+      decision: status,
+      hasNote: Boolean(cleanNote),
+      actor: 'user',
+    });
+    return {
+      reused: false,
+      approval: next.find((a) => a.nodeId === nodeKey) || null,
+      run: this.store.get(runId),
+    };
+  }
+
+  listApprovals(runId) {
+    const run = this.store.get(runId);
+    if (!run) throw new HttpError(404, '找不到这次运行', 'run_missing');
+    return Array.isArray(run.approvals) ? run.approvals : [];
+  }
+
+  addTransformKnowledge(runId, task, text) {
+    const space = this.knowledge.get(runId);
+    if (!space || typeof space.add !== 'function') return null;
+    try {
+      return space.add({
+        kind: 'evidence',
+        type: 'evidence',
+        content: `[transform ${task.id}] ${String(text || '').slice(0, 500)}`,
+        sourceHarness: 'transform',
+        authorHarnessId: 'transform',
+        authorRole: 'transform',
+        sourceTask: task.id,
+        taskId: task.id,
+        stepId: task.id,
+        evidence: [{ kind: 'step', ref: task.id }],
+      });
+    } catch {
+      return null;
+    }
   }
 
   async #execute(runId, ctx) {
@@ -2499,6 +2801,8 @@ export class Orchestrator {
     this.qualityCitations.delete(runId);
     this.budgetGates.settle(runId, false);
     this.decisionGates.finish(runId, this.store.get(runId));
+    this.approvals.finishRun(runId);
+    this.runParams.delete(runId);
   }
 
   /** 把 run 上的编制信息取出来，拼文本的活交给纯函数 collabBrief。 */
@@ -3789,6 +4093,9 @@ export class Orchestrator {
         execute: createTaskExecutor({
           getRun: () => this.store.get(runId),
           runStep: (harness, options) => this.#runStep(runId, harness, options),
+          approval: (task, context) => this.#runApprovalTask(runId, task, context),
+          getParams: () => this.runParams.get(runId) || {},
+          writeTransformKnowledge: (task, text) => this.addTransformKnowledge(runId, task, text),
           // 子任务的「整体目标与约束」只看本轮用户消息：多轮追问时 prompt
           // 是「历史在前、本轮在后」，拿整段开头当摘要会全是旧话题。
           prompt: currentUserPrompt(this.store, runId, prompt),

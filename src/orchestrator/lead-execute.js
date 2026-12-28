@@ -10,6 +10,12 @@
 
 import { attachProvenance, classifyArtifacts, collectRecentArtifacts } from '../task-graph/artifacts.js';
 import { evaluateCondition } from '../task-graph/condition.js';
+import {
+  evaluateTransform,
+  extractList,
+  formatTransformInputs,
+  formatTransformResult,
+} from '../drafts/transform.js';
 import { STATES } from '../status.js';
 import { globalBrief, writeGuardHint } from './prompts.js';
 import { dependencyContext } from './context.js';
@@ -37,8 +43,12 @@ export function createTaskExecutor(deps) {
     fileClaims,
     skippedTasks,
     collected,
+    approval = null,
+    getParams = () => ({}),
+    writeTransformKnowledge = null,
   } = deps;
 
+  // eslint-disable-next-line complexity -- 任务执行按 approval/transform/fan-out/普通执行分支处理。
   return async (task, ctx) => {
     const run = getRun();
     // 带 `cancelled` 标记：任务图要把它记成「取消」，而不是一次普通执行失败。
@@ -57,6 +67,35 @@ export function createTaskExecutor(deps) {
     }
     if (conditionGuard.action === 'fail') return { ok: false, error: conditionGuard.reason };
 
+    // Phase 3 人工确认闸门：不调用 Harness，等待用户批准/拒绝/超时；不写 userDecision。
+    if (task.approval) {
+      if (typeof approval !== 'function') return { ok: false, error: '人工确认运行时不可用' };
+      return approval(task, ctx);
+    }
+
+    // Phase 3 确定性 transform：纯服务端模板求值，不调用 Harness、不执行任意代码。
+    if (task.transform) {
+      const upstream = (task.dependencies || [])
+        .map((id) => ctx.graph.get(id))
+        .filter(Boolean)
+        .map((item) => ({ id: item.id, title: item.title, output: item.output }));
+      const result = evaluateTransform(task.transform, {
+        params: getParams() || {},
+        inputs: formatTransformInputs(upstream),
+        steps: Object.fromEntries(upstream.map((item) => [item.id, { output: item.output }])),
+      });
+      if (!result.ok) return { ok: false, error: result.message || 'transform 失败' };
+      const text = formatTransformResult(result.outputs);
+      if (task.transform.writeKnowledge === true && typeof writeTransformKnowledge === 'function') {
+        try {
+          writeTransformKnowledge(task, text);
+        } catch {
+          /* 黑板写入失败不影响确定性结果 */
+        }
+      }
+      return { ok: true, output: text, artifacts: [] };
+    }
+
     // 在**全部参与者**里找，而不是只在 workers 里：续跑可能只有一个人，
     // 那时 workers 为空，按 workers 找会得到「找不到执行者」。
     // 正常主管模式的规划已经保证任务只派给 workers，这一改不会放宽校验。
@@ -66,6 +105,53 @@ export function createTaskExecutor(deps) {
       // 唯一的那个人就是执行者，不该报「找不到」。
       (harnesses.length === 1 ? harnesses[0] : null);
     if (!harness) return { ok: false, error: `找不到执行者 ${task.assignedHarness}` };
+
+    // 运行期有界 fan-out（over 上游结构化数组字段）：在一个普通任务内按列表
+    // 有界展开调用（≤16 项），每次调用仍走 runStep（预算/取消/超时/落盘一致）。
+    if (task.fanOut?.over) {
+      const upstreamTasks = (task.dependencies || []).map((id) => ctx.graph.get(id)).filter(Boolean);
+      const source =
+        upstreamTasks.find((item) => item.status === 'COMPLETED' && item.skipped !== true) ||
+        upstreamTasks[0];
+      const items = extractList(source?.output || '', task.fanOut.over).slice(
+        0,
+        Math.min(16, Math.max(1, Number(task.fanOut.maxItems) || 16)),
+      );
+      if (!items.length) {
+        return {
+          ok: true,
+          output: `【fan-out】上游字段「${task.fanOut.over}」为空，未展开`,
+          artifacts: [],
+        };
+      }
+      const variable = task.fanOut.itemVar || 'item';
+      const chunks = [];
+      for (let i = 0; i < items.length; i += 1) {
+        if (ctx.signal?.aborted) return { ok: false, cancelled: true, error: '已取消' };
+        const raw = items[i];
+        const itemText = typeof raw === 'string' ? raw : JSON.stringify(raw);
+        const re = new RegExp(`\\{\\{\\s*${variable}\\s*\\}\\}`, 'g');
+        const promptText = re.test(task.description)
+          ? task.description.replace(re, () => itemText)
+          : `${task.description}\n\n当前项（${variable}）：${itemText}`;
+        const step = await runStep(harness, {
+          prompt: `${promptText}\n\n（整体目标与约束，仅供对齐：\n${globalBrief(prompt)}）`,
+          role: 'maker',
+          label: `${task.title} · ${i + 1}/${items.length}`,
+          taskId: task.id,
+        });
+        collected.push({ ...step, taskId: task.id });
+        if (step.state === STATES.CANCELLED) return { ok: false, cancelled: true, error: '已取消' };
+        if (step.reason === 'budget_degraded') {
+          return { ok: true, skipped: true, output: '【预算降级，未执行】', artifacts: [] };
+        }
+        if (step.state !== STATES.COMPLETED || !String(step.output || '').trim()) {
+          return { ok: false, error: step.error || step.note || `fan-out 第 ${i + 1} 项失败` };
+        }
+        chunks.push(`### ${i + 1}. ${itemText.slice(0, 80)}\n${step.output}`);
+      }
+      return { ok: true, output: chunks.join('\n\n'), artifacts: [] };
+    }
 
     // 复核意见要真的进 prompt，否则「改了」只是重跑一遍。
     const fixHint = ctx.previousReview ? `\n\n## 复核意见（请据此修改后重做）\n${ctx.previousReview}` : '';

@@ -258,11 +258,13 @@ test('草稿图校验与复合块展开：panel/parallel/review/loop/aggregate/t
   assert.ok(tail.dependencies.includes('agg'), '下游依赖重定向到 aggregate 出口');
 });
 
-test('草稿校验错误码：未知 kind、phase-gated、空图、环、悬空、保留 id、参数边界', () => {
+test('草稿校验错误码：未知 kind、复合/逻辑节点参数边界、空图、环、悬空、保留 id', () => {
   const cases = [
     [{ id: 'a', kind: 'mystery' }, 'draft_node_kind_invalid'],
-    [{ id: 'a', kind: 'switch' }, 'logical_node_phase_gated'],
-    [{ id: 'a', kind: 'approval' }, 'logical_node_phase_gated'],
+    [{ id: 'a', kind: 'switch' }, 'switch_no_cases'],
+    [{ id: 'a', kind: 'approval', approval: { timeoutMs: 1 } }, 'approval_timeout_invalid'],
+    [{ id: 'a', kind: 'fan-out' }, 'fanout_item_invalid'],
+    [{ id: 'a', kind: 'transform' }, 'transform_template_invalid'],
     [{ id: 'a', kind: 'trigger', trigger: { type: 'schedule' } }, 'trigger_type_phase_gated'],
     [{ id: '__start', kind: 'agent', description: 'x' }, 'draft_id_reserved'],
     [{ id: 'bad id', kind: 'agent', description: 'x' }, 'draft_id_invalid'],

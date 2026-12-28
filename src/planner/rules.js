@@ -148,12 +148,26 @@ function parseMaxRevisions(prompt, fallback = 1) {
 
 function parseConsensus(prompt) {
   const text = String(prompt || '');
+  if (/直到|until|收敛|达成后(?:停止|结束)/i.test(text)) return { strategy: 'until' };
   if (/投票|quorum|过半|够数/.test(text)) {
     const m = /([2-8])\s*(?:票|人同意|个同意)|quorum\s*([2-8])/i.exec(text);
     return { strategy: 'quorum', quorum: m ? Number(m[1] || m[2]) : 0 };
   }
   if (/裁判|judge/i.test(text)) return { strategy: 'judge' };
   return { strategy: 'all' };
+}
+
+function parseUntilField(prompt) {
+  const m = /(?:字段|field)\s*[:：]?\s*([A-Za-z_][A-Za-z0-9_.-]{0,39})/i.exec(String(prompt || ''));
+  return m ? m[1] : 'continue';
+}
+
+function scoreWhy(ctx, harnessId, base) {
+  const score = Number(ctx?.scores?.[harnessId]?.score);
+  if (Number.isFinite(score)) {
+    return `${base}；评分建议（suggest，不改选择）${Math.round(score)}`.slice(0, 120);
+  }
+  return base;
 }
 
 function makeWarnings(ctx, warnCodes) {
@@ -277,7 +291,11 @@ function discussRule(ctx, mode) {
       participants,
       maxRounds: rounds,
       minRounds: 1,
-      consensus: { strategy: consensus.strategy, quorum: consensus.quorum || 0 },
+      consensus: {
+        strategy: consensus.strategy,
+        quorum: consensus.quorum || 0,
+        untilField: parseUntilField(ctx.prompt),
+      },
       readKnowledge: true,
     },
     ctx,
@@ -290,7 +308,7 @@ function discussRule(ctx, mode) {
     nodeId: `${panelId}_r1_p${i + 1}`,
     role: participants[i].role,
     harnessId: id,
-    why: mentions.some((m) => m.id === id) ? '用户点名' : '能力/评分自动填充',
+    why: scoreWhy(ctx, id, mentions.some((m) => m.id === id) ? '用户点名' : '能力/评分自动填充'),
   }));
   let lastDep = panelId;
   if (reviewer && reviewer !== participantIds[0]) {
@@ -303,11 +321,12 @@ function discussRule(ctx, mode) {
       dependencies: [panelId],
       requires: ['review'],
     });
+    modules.push('mod_review_revise');
     assignment.push({
       nodeId: 'm2_review',
       role: 'verifier',
       harnessId: reviewer,
-      why: reviewHit?.resolved ? '用户点名' : '自动填充',
+      why: scoreWhy(ctx, reviewer, reviewHit?.resolved ? '用户点名' : '自动填充（与参与者独立）'),
     });
     lastDep = 'm2_review';
     nodes.push({
@@ -323,6 +342,7 @@ function discussRule(ctx, mode) {
         outputContract: ['summary', 'consensus', 'openQuestions'],
       },
     });
+    modules.push('mod_plan_execute_summary');
     lastDep = 'm3_agg';
   }
   return {
@@ -502,13 +522,14 @@ function reviewRule(ctx) {
   let reviewer = reviewHit?.item?.id || '';
   if (!reviewer) reviewer = ranked.find((h) => h.id !== maker)?.id || '';
   const unresolved = reviewHit && !reviewHit.resolved ? [reviewHit.token] : [];
+  const parsedRevisions = parseMaxRevisions(ctx.prompt, 1);
   const result = instantiateModule(
     'mod_review_revise',
     {
       targetInstruction: String(ctx.prompt || '').slice(0, 2000),
       makerHarness: maker,
       reviewerHarness: reviewer,
-      maxRevisions: parseMaxRevisions(ctx.prompt, 1),
+      maxRevisions: parsedRevisions,
       independence: 'different-harness',
       acceptance: String(ctx.prompt || '').slice(0, 400),
     },
@@ -521,8 +542,11 @@ function reviewRule(ctx) {
     nodes: result.nodes,
     moduleIds: ['mod_review_revise'],
     moduleId: 'mod_review_revise',
-    summary: `${maker} 实现，${reviewer || '独立复核者'} 复核并最多修订 ${parseMaxRevisions(ctx.prompt, 1)} 轮`,
-    reasons: [{ code: 'explicit_review', text: `复核者：${reviewer || '自动选择'}` }],
+    summary: `${maker} 实现，${reviewer || '独立复核者'} 复核并最多修订 ${parsedRevisions} 轮`,
+    reasons: [
+      { code: 'explicit_review', text: `复核者：${reviewer || '自动选择'}` },
+      { code: 'rounds_choice', text: `最多修订 ${parsedRevisions} 轮（来自指令/默认 1，上限 3）` },
+    ],
     warnings: makeWarnings(
       {
         ...ctx,
@@ -538,7 +562,7 @@ function reviewRule(ctx) {
         nodeId: 'm1_impl',
         role: 'maker',
         harnessId: maker,
-        why: mentions.length ? '用户点名' : '能力/评分自动选择',
+        why: scoreWhy(ctx, maker, mentions.length ? '用户点名' : '能力/评分自动选择'),
       },
       ...(reviewer
         ? [
@@ -546,11 +570,210 @@ function reviewRule(ctx) {
               nodeId: 'm1_review',
               role: 'verifier',
               harnessId: reviewer,
-              why: reviewHit?.resolved ? '用户指定' : '与 maker 不同的 Harness',
+              why: scoreWhy(
+                ctx,
+                reviewer,
+                reviewHit?.resolved ? '用户指定' : '与 maker 不同的 Harness（独立性约束）',
+              ),
             },
           ]
         : []),
     ],
+    estimates: null,
+  };
+}
+
+function testFixRule(ctx) {
+  const ranked = rankHarnesses(ctx);
+  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const fixer = mentions[0]?.id || ranked[0]?.id || '';
+  const verifier = ranked.find((h) => h.id !== fixer)?.id || fixer || '';
+  const maxIterations = Math.max(1, Math.min(5, parseRounds(ctx.prompt, 2) || 2));
+  const result = instantiateModule(
+    'mod_test_fix_loop',
+    {
+      testInstruction: String(ctx.prompt || '').slice(0, 2000),
+      maxIterations,
+      fixerHarness: fixer,
+      verifierHarness: verifier,
+      instruction: String(ctx.prompt || '').slice(0, 2000),
+      acceptance: 'PASS',
+    },
+    ctx,
+    'm1',
+  );
+  return {
+    ruleId: 'test_fix_loop',
+    mode: 'module',
+    nodes: result.nodes,
+    moduleIds: ['mod_test_fix_loop', 'mod_review_revise'],
+    moduleId: 'mod_test_fix_loop',
+    summary: `测试-修复循环（最多 ${maxIterations} 轮，验证者 ${verifier || '自动'}，修复者 ${fixer || '自动'}）`,
+    reasons: [
+      { code: 'module_choice', text: '命中测试-修复循环模组：有界 loop + when 早停（PASS）' },
+      { code: 'rounds_choice', text: `最多 ${maxIterations} 轮（默认 2，上限 5）` },
+      { code: 'verifier_independent', text: '验证者优先选择与修复者不同的 Harness' },
+    ],
+    warnings: makeWarnings(ctx, []),
+    assignment: [
+      {
+        nodeId: 'm1_loop_r1_fix',
+        role: 'maker',
+        harnessId: fixer,
+        why: scoreWhy(ctx, fixer, mentions.length ? '用户点名' : '能力/评分自动选择'),
+      },
+      {
+        nodeId: 'm1_loop_r1_test',
+        role: 'verifier',
+        harnessId: verifier,
+        why: scoreWhy(ctx, verifier, '与修复者不同的验证者（独立性）'),
+      },
+    ],
+    estimates: null,
+  };
+}
+
+function researchRule(ctx) {
+  const ranked = rankHarnesses(ctx);
+  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const sources = (mentions.length ? mentions.map((m) => m.id) : ranked.map((h) => h.id)).slice(0, 6);
+  if (!sources.length) return singleRule(ctx, { ruleId: 'single', mode: 'fast-path' });
+  const synthesizer = ranked.find((h) => !sources.includes(h.id))?.id || sources[0];
+  const result = instantiateModule(
+    'mod_research_cite',
+    {
+      sources: sources.map((harnessId) => ({ harnessId })),
+      requireCitations: true,
+      topic: String(ctx.prompt || '').slice(0, 500),
+      instruction: String(ctx.prompt || '').slice(0, 2000),
+      synthesizerHarness: synthesizer,
+    },
+    ctx,
+    'm1',
+  );
+  return {
+    ruleId: 'research_cite',
+    mode: 'module',
+    nodes: result.nodes,
+    moduleIds: ['mod_research_cite', 'mod_parallel_compare'],
+    moduleId: 'mod_research_cite',
+    summary: `${sources.length} 个来源并行调研并强制引用合成`,
+    reasons: [
+      { code: 'module_choice', text: '命中多来源调研+引用合成模组' },
+      { code: 'citations_required', text: '要求每条关键结论带证据引用，不允许编造' },
+    ],
+    warnings: makeWarnings(ctx, []),
+    assignment: [
+      ...sources.map((id, index) => ({
+        nodeId: `m1_research_p${index + 1}`,
+        role: 'researcher',
+        harnessId: id,
+        why: scoreWhy(ctx, id, mentions.some((m) => m.id === id) ? '用户点名' : '能力/评分自动填充'),
+      })),
+      {
+        nodeId: 'm1_research_agg',
+        role: 'synthesizer',
+        harnessId: synthesizer,
+        why: scoreWhy(ctx, synthesizer, '合成者（独立于来源或评分推荐）'),
+      },
+    ],
+    estimates: null,
+  };
+}
+
+function approvalRule(ctx) {
+  const ranked = rankHarnesses(ctx);
+  const harness = (ctx.harnessIds || [])[0] || ranked[0]?.id || '';
+  const promptText = String(ctx.prompt || '')
+    .replace(/\s+/g, ' ')
+    .slice(0, 120);
+  const result = instantiateModule(
+    'mod_approval_flow',
+    {
+      prompt: '请确认是否继续执行该任务',
+      timeoutMs: 1800000,
+      onTimeout: 'cancel',
+      instruction: String(ctx.prompt || '').slice(0, 2000),
+      harnessId: harness,
+      title: `确认后执行：${promptText || '任务'}`.slice(0, 60),
+    },
+    ctx,
+    'm1',
+  );
+  return {
+    ruleId: 'approval_flow',
+    mode: 'module',
+    nodes: result.nodes,
+    moduleIds: ['mod_approval_flow', 'mod_approval_gate', 'mod_single_task'],
+    moduleId: 'mod_approval_flow',
+    summary: `先人工确认（超时取消），再由 ${harness || '自动执行者'} 执行`,
+    reasons: [
+      { code: 'module_choice', text: '命中人工确认闸门：确认前不执行任务' },
+      { code: 'timeout_choice', text: '默认等待 30 分钟，超时按 cancel 处理，不伪造批准' },
+    ],
+    warnings: makeWarnings(ctx, []),
+    assignment: harness
+      ? [
+          {
+            nodeId: 'm1_task',
+            role: 'maker',
+            harnessId: harness,
+            why: scoreWhy(ctx, harness, '用户指定/能力评分'),
+          },
+        ]
+      : [],
+    estimates: null,
+  };
+}
+
+function fanoutRule(ctx) {
+  const ranked = rankHarnesses(ctx);
+  const mentions = mentionsInOrder(ctx.prompt, ctx.roster);
+  const participants = (
+    mentions.length
+      ? mentions.map((m) => ({ harnessId: m.id }))
+      : ranked.slice(0, 3).map((h) => ({ harnessId: h.id }))
+  ).slice(0, 8);
+  const items = [];
+  const listMatch = /\[([^\]]{1,400})\]/.exec(String(ctx.prompt || ''));
+  if (listMatch) {
+    for (const part of listMatch[1]
+      .split(/[,，\s]+/)
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .slice(0, 16)) {
+      items.push(part.slice(0, 200));
+    }
+  }
+  const result = instantiateModule(
+    'mod_fanout_map',
+    {
+      participants: items.length ? [] : participants,
+      items,
+      itemVar: 'item',
+      maxItems: Math.max(1, Math.min(16, items.length || participants.length || 8)),
+      instruction: String(ctx.prompt || '').slice(0, 2000),
+    },
+    ctx,
+    'm1',
+  );
+  return {
+    ruleId: 'fanout_map',
+    mode: 'module',
+    nodes: result.nodes,
+    moduleIds: ['mod_fanout_map'],
+    moduleId: 'mod_fanout_map',
+    summary: items.length
+      ? `按列表并行展开 ${items.length} 项（有界 ≤16）`
+      : `按参与者并行展开 ${participants.length} 项`,
+    reasons: [{ code: 'module_choice', text: '命中 fan-out/map 模组：展开为普通并行任务' }],
+    warnings: makeWarnings(ctx, []),
+    assignment: participants.slice(0, 4).map((p, i) => ({
+      nodeId: `m1_fanout_i${i + 1}`,
+      role: 'participant',
+      harnessId: p.harnessId,
+      why: scoreWhy(ctx, p.harnessId, '并行展开参与者'),
+    })),
     estimates: null,
   };
 }
@@ -570,7 +793,20 @@ export function selectRule(ctx, { planMode = 'auto' } = {}) {
   const hasReviewLoop = /最多?改?\s*[一二两三四五0-9]\s*轮|修订|复核|审查|评审|独立测试|review|verify/i.test(
     prompt,
   );
+  const hasTestFix =
+    /(?:测试|验证).{0,8}(?:修复|修正)|(?:修复|修正).{0,8}(?:测试|验证)|测试修复|test[-\s]?fix/i.test(
+      prompt,
+    ) && /(?:测试|验证|修复|通过|PASS)/i.test(prompt);
+  const hasResearch =
+    /调研|研究|多来源|research|引用合成|文献综述/i.test(prompt) &&
+    /(?:调研|研究|多来源|research|引用|合成|来源)/i.test(prompt);
+  const hasApproval = /人工确认|审批|approval/i.test(prompt);
+  const hasFanout = /fan[-\s]?out|并行映射|映射并行|逐项并行|按列表并行/i.test(prompt);
   if (hasDiscuss) return discussRule(ctx, 'auto');
+  if (hasTestFix) return testFixRule(ctx);
+  if (hasApproval) return approvalRule(ctx);
+  if (hasResearch) return researchRule(ctx);
+  if (hasFanout) return fanoutRule(ctx);
   if (hasPlan && (hasParallel || hasReview || hasReviewLoop)) return planExecuteRule(ctx);
   if (hasParallel) return parallelCompareRule(ctx);
   if (hasReviewLoop && hasReview) return reviewRule(ctx);

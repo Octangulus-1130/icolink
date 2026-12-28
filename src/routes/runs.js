@@ -67,6 +67,10 @@ const BRANCH_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/branch$/;
 const RESUME_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/resume$/;
 const RETRY_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/retry$/;
 const RERUN_PATH = /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/tasks\/([A-Za-z0-9_-]{1,40})\/rerun$/;
+const NODE_APPROVAL_PATH =
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/nodes\/([A-Za-z0-9_-]{1,40})\/(approve|reject)$/;
+const APPROVALS_PATH =
+  /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})\/approvals(?:\/([A-Za-z0-9_-]{1,40})\/(approve|reject))?$/;
 const RUN_PATH =
   /^\/api\/runs\/(run_[A-Za-z0-9_-]{4,40})(\/stream|\/graph|\/cancel|\/board|\/budget|\/knowledge|\/resume-plan|\/step-resume-plan|\/step-resume|\/artifacts|\/workflow|\/events\/persist|\/events|\/thread|\/turns|\/context|\/fork|\/archive|\/decision|\/confirmation|\/rework)?$/;
 
@@ -1403,6 +1407,46 @@ function deleteRun(req, res, { core, runId }) {
   return true;
 }
 
+function postApprovalDecision(decision) {
+  return async function handleApprovalDecision(req, res, { core, runId, nodeId, checkRate }) {
+    checkRate(req);
+    const body = await readJsonBody(req);
+    if (body?.note !== undefined && typeof body.note !== 'string') {
+      throw new HttpError(400, '备注必须是字符串', 'approval_note_invalid');
+    }
+    const note = typeof body?.note === 'string' ? body.note.trim() : '';
+    if (note.length > 200) throw new HttpError(400, '备注不能超过 200 字', 'approval_note_invalid');
+    const run = core.store?.get?.(runId);
+    if (run) assertProjectScope(core, run.projectId, run.cwd);
+    if (typeof core.orchestrator?.resolveApproval !== 'function') {
+      throw new HttpError(409, '当前服务不支持人工确认', 'approval_runtime_unavailable');
+    }
+    const result = core.orchestrator.resolveApproval(runId, nodeId, decision, note);
+    sendJson(res, 200, {
+      ok: true,
+      reused: result.reused === true,
+      approval: result.approval,
+      run: publicRun(result.run),
+    });
+    return true;
+  };
+}
+
+const postNodeApprove = postApprovalDecision('approve');
+const postNodeReject = postApprovalDecision('reject');
+
+function getApprovals(req, res, { core, runId, checkReadRate }) {
+  checkReadRate(req);
+  const run = core.store?.get?.(runId);
+  if (run) assertProjectScope(core, run.projectId, run.cwd);
+  if (typeof core.orchestrator?.listApprovals !== 'function') {
+    throw new HttpError(409, '当前服务不支持人工确认', 'approval_runtime_unavailable');
+  }
+  const approvals = core.orchestrator.listApprovals(runId);
+  sendJson(res, 200, { approvals });
+  return true;
+}
+
 // 动作 → 方法 → 处理函数。未列出的组合一律落到「不是本模块的路由」，
 // 由 server 统一 404——不要在这里兜底，否则新增动作会被悄悄接住。
 const RUN_ACTIONS = {
@@ -1442,6 +1486,33 @@ const TABLE = [
   { method: 'POST', pattern: RESUME_PATH, handle: postResume },
   { method: 'POST', pattern: RETRY_PATH, handle: postRetry },
   { method: 'POST', pattern: RERUN_PATH, handle: postRerun },
+  {
+    method: 'POST',
+    pattern: NODE_APPROVAL_PATH,
+    handle: (req, res, ctx) => {
+      const action = ctx.params[2];
+      const handler = action === 'reject' ? postNodeReject : postNodeApprove;
+      return handler(req, res, { ...ctx, runId: ctx.params[0], nodeId: ctx.params[1] });
+    },
+  },
+  {
+    pattern: APPROVALS_PATH,
+    handle: (req, res, ctx) => {
+      const runId = ctx.params[0];
+      const nodeId = ctx.params[1] || '';
+      const action = ctx.params[2] || '';
+      if (nodeId && action) {
+        // 写操作必须 POST：GET/HEAD 不得触发批准/拒绝（避免 CSRF/误触）。
+        if (ctx.method !== 'POST') return false;
+        const handler = action === 'reject' ? postNodeReject : postNodeApprove;
+        return handler(req, res, { ...ctx, runId, nodeId });
+      }
+      if (!nodeId && !action && ctx.method === 'GET') {
+        return getApprovals(req, res, { ...ctx, runId });
+      }
+      return false;
+    },
+  },
   { pattern: RUN_PATH, handle: runResource },
 ];
 

@@ -104,6 +104,18 @@ Phase 2 按后端优先落地以下能力（前端完整计划卡/对话改图 U
 - **CLI/MCP 对齐**：`icolink drafts` 新增 `apply <id> --revision N (--instruction "…" | --file patch.json) [--mode preview|apply] [--target new-draft] [--risk-ack] [--request-id …] [--selected id] [--json]`、`versions <id> [--rev N]`（`history` 同义）、`undo <id> --revision N [--to N]`、`replan <id> ...`；`patch` 支持 `--risk-ack/--strict`，写操作沿用 `withWrite` 写入租约，`--json` 输出纯 JSON。MCP 新增 `icolink_draft_patch`（结构化 PATCH）、`icolink_draft_undo`、`icolink_draft_versions`（read）；`icolink_draft_apply_patch` 已支持 `instruction`/`selectedNodeId`；权限沿用 `read`/`dispatch` 映射与 `requireConfirm`（高风险客户端需 `confirm:true`），继续受项目/工作区/Harness 范围约束；受限客户端的范围校验在服务层事务内（落盘前、含子工作流模板展开的 Harness 与解析后的 target）执行，不先落盘再拒绝。
 - **已知限制（后端 Phase 2）**：① 前端完整计划卡编辑、对话改图 diff 卡、Workbench 草稿编辑/版本 UI 尚未实现（留待前端大改阶段，当前 Phase 1 最小计划卡/确认运行仍可用）；② 人工确认 `approval`、`switch`、`fan-out`、`transform`、运行期 `loop` 与 `trigger` 非 manual 类型按契约仍阶段门控（Phase 3/4），NL 会明确 `patch_unsupported`/`trigger_type_phase_gated`；③ LLM 改图默认关闭，开启时需可用 Harness；默认 runner 要求强制沙箱可用（只读/禁网），否则失败关闭；测试/嵌入可通过 `__patchLlmCall` 注入；④ 模板保存按 Phase 1 约定展开复合块，不保留折叠元数据；⑤ 线程事件缓冲为进程内存，重启后 `seq` 归零，客户端重连通过 `thread.snapshot reset:true` 恢复；⑥ 触发器启停要求草稿已存在 trigger 节点，只有显式“加/占位手动触发器”才新建并自动接根节点；⑦ 删除唯一 trigger 也按 high 风险要求 `riskAck`。
 
+## Phase 3（后端）：通用逻辑节点、panel 黑板协议、approval 运行时与模组/Planner 组合
+
+Phase 3 按后端优先解除 Phase 1/2 阶段门控并补齐能力（不做 Phase 4 自动化/收件箱/全量触发器/旧模式退场，不做大规模前端；详见 `docs/architecture/phase3-backend.md`）：
+
+- **通用逻辑节点**：`switch`（多分支条件，字段/数值/noneOf 白名单，展开为 condition+branch 普通节点）、`fan-out`（参与者/列表编译期并行展开为普通任务；`over` 上游结构化数组字段运行期有界展开 ≤16，每次仍走预算/取消/超时）、`transform`（纯服务端白名单模板 `{{inputs}}`/`{{params.x}}`/`{{steps.id.field}}`，不调用 Harness，可选写黑板 evidence）、`subflow` 参数映射与 `moduleId` 模组调用（一层展开、嵌套拒绝）、`approval`（见下）、有界 `loop`（契约允许的展开式 loop+when 早停，支持 `until.field` 结构化字段）；`when.field`/`condition.field` 与数值算子生效。所有节点有资源/迭代/输出/权限上限、注入防护、GraphView/sanitize/publicShape/模板往返/旧数据兼容。
+- **panel 讨论/圆桌完整协议**：`all/quorum/judge/until` 共识策略（until 读取主持人 JSON 字段 `continue` 早停）、角色 proposer/red-team/participant/verifier/judge、judge 独立性校验、typed 黑板强制读写（claim/decision/evidence/todo/open_question/review_finding，conflictsWith 冲突显式化并可经 `/api/runs/:id/knowledge` 裁决）、KnowledgeSpace 200 条/600 字上限可见、预算/超时/取消沿用普通任务图。
+- **approval 人工确认运行时**：`approval` 节点停在 pending（持久化 requestedAt/expiresAt/timeoutAction/decision 到 `run.approvals` 并进入 `publicRun.approvals`）；等待器定时器 unref、批准/拒绝/取消/超时先到先得、幂等清理、不写 `userDecision`、不伪造批准；超时 `cancel`/`complete` 语义；重启孤儿标记 `orphaned` 绝不自动批准；API：`POST /api/runs/:id/nodes/:nodeId/approve|reject {note?≤200}`、别名 `/api/runs/:id/approvals/:nodeId/approve|reject`、`GET /api/runs/:id/approvals`，写限频/token/幂等校验与 `approval.*` 审计。
+- **模组库 17 个**：在原有 7 个基础上新增 `mod_discussion_until`、`mod_test_fix_loop`、`mod_research_cite`/`mod_research_synth`、`mod_approval_gate`/`mod_approval_flow`、`mod_trigger_flow`（manual 占位）、`mod_fallback_chain`（有界 `retryPolicy.fallbackChain`）、`mod_fanout_map`、`mod_transform_pipeline`；`mod_relay` 升级完整交接契约（roles/objective/deliverable/boundaries/handoffContract）。全部参数化、带 version/ports、纯 builder、展开为普通节点，可保存为模板。
+- **Planner 组合与解释**：短指令确定性规则新增 `test_fix_loop`/`research_cite`/`until` 讨论/`approval_flow`/`fanout_map` 并输出多模组 `moduleIds`；能力画像 ABSENT 硬淘汰 + 评分仅 suggest 解释不改写用户指定；rationale 解释模组/执行者/复核者/轮数/预算/预计调用且不泄露需求正文；规划 LLM 约束不变（最多 1 次/可关/预算审计/失败回退单节点），不创建 run。
+- **GraphPatch NL / CLI / MCP**：NL 解除 `approval/switch/fan-out/transform/module-call` 门控并支持常见说法（歧义候选、注入/安全表达式拒绝、非 manual trigger 仍门控）；CLI `icolink drafts modules [id] --json`；MCP `icolink_modules_list`（read）。
+- **已知限制**：非 manual trigger 与自动化/收件箱仍留 Phase 4；运行期原生 loop 未启用（展开式等价实现）；前端只做最小标签/映射兼容，未做审批卡/收件箱/大规模 UI。
+
 ## 同一话题继续多轮对话
 
 一次协作结束后，输入框里**再发一条会接着当前话题往下讲**（第 N+1 轮），不再一输入就另开话题；四种协作模式（广播 / 圆桌 / 接力 / 主管）都支持。

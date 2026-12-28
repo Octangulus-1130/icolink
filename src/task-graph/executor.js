@@ -171,7 +171,13 @@ export async function runGraph(
         let harnessId = task.assignedHarness || null;
         // O-206 第 4 条：重试时优先换上备用执行者。它是否真的支持这项任务，
         // 由 assign（O-205 的能力筛选）确认——这里只表达「想换人」的意图。
-        const fallback = task.retryPolicy?.fallbackHarness;
+        const chain = Array.isArray(task.retryPolicy?.fallbackChain)
+          ? task.retryPolicy.fallbackChain.filter(Boolean)
+          : [];
+        const fallback =
+          (attempt > 0 && chain.length
+            ? chain[Math.min(attempt - 1, chain.length - 1)]
+            : task.retryPolicy?.fallbackHarness) || '';
         if (attempt > 0 && fallback && fallback !== harnessId) {
           emit({
             type: 'task_fallback',

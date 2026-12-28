@@ -203,6 +203,9 @@ export function sanitizeStoredRun(item) {
     workflowSnapshot: workflow.workflowSnapshot,
     userDecision: sanitizeUserDecision(item.userDecision),
     decisionGate: sanitizeDecisionGate(item.decisionGate),
+    approvals: sanitizeApprovals(item.approvals, {
+      terminal: ['COMPLETED', 'FAILED', 'TIMED_OUT', 'CANCELLED'].includes(state),
+    }),
     // P1-6：需修改后发起的返工运行（父运行指向子运行，便于追踪）。
     reworkRunId:
       typeof item.reworkRunId === 'string' &&
@@ -770,7 +773,7 @@ export function sanitizeDesignGraph(raw) {
       for (const [key, item] of Object.entries(value)) {
         if (count >= 32) break;
         if (key === '__proto__' || key === 'constructor' || key === 'prototype' || key === 'secret') continue;
-        if (!/^[A-Za-z0-9_.-]{1,40}$/.test(key)) continue;
+        if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,39}$/.test(key)) continue;
         out[key] = safeParam(item, depth + 1);
         count += 1;
       }
@@ -853,6 +856,24 @@ export function sanitizeDesignGraph(raw) {
         ...(compositeKinds.has(task.kind) && task.params && typeof task.params === 'object'
           ? { params: safeParam(task.params, 0) }
           : {}),
+        ...(task.kind === 'switch' && task.switch && typeof task.switch === 'object'
+          ? { switch: safeParam(task.switch, 0) }
+          : {}),
+        ...(task.fanOut && typeof task.fanOut === 'object' ? { fanOut: safeParam(task.fanOut, 0) } : {}),
+        ...(task.approval && typeof task.approval === 'object'
+          ? { approval: safeParam(task.approval, 0) }
+          : {}),
+        ...(task.transform && typeof task.transform === 'object'
+          ? { transform: safeParam(task.transform, 0) }
+          : {}),
+        ...(task.kind === 'subflow'
+          ? {
+              ...(task.moduleId ? { moduleId: text(task.moduleId, 40) } : {}),
+              ...(task.params && typeof task.params === 'object'
+                ? { params: safeParam(task.params, 0) }
+                : {}),
+            }
+          : {}),
         ...(task.kind === 'trigger'
           ? {
               trigger:
@@ -924,6 +945,74 @@ export function sanitizeRecovery(raw) {
     forced: raw.forced === true,
     counts,
   };
+}
+
+export function sanitizeApprovals(raw, { terminal = false } = {}) {
+  const list = Array.isArray(raw) ? raw.slice(0, 8) : [];
+  const text = (value, max) => (typeof value === 'string' ? redact(value).slice(0, max) : '');
+  const statuses = ['pending', 'approved', 'rejected', 'expired', 'cancelled', 'orphaned'];
+  const decisions = [
+    'approved',
+    'rejected',
+    'timeout_cancel',
+    'timeout_complete',
+    'cancelled',
+    'orphan_interrupted',
+  ];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || typeof item.nodeId !== 'string' || !item.nodeId) continue;
+    let status = statuses.includes(item.status) ? item.status : 'pending';
+    let decision = decisions.includes(item.decision) ? item.decision : '';
+    let decidedBy = ['local-user', 'timeout', 'system', 'orphan'].includes(item.decidedBy)
+      ? item.decidedBy
+      : '';
+    if (terminal && status === 'pending') {
+      status = 'orphaned';
+      decision = 'orphan_interrupted';
+      decidedBy = 'orphan';
+    }
+    out.push({
+      nodeId: text(item.nodeId, 40),
+      when: item.when === 'after' ? 'after' : 'before',
+      prompt: text(item.prompt, 200),
+      status,
+      requestedAt: text(item.requestedAt, 40),
+      expiresAt: text(item.expiresAt, 40),
+      timeoutMs: clampInt(item.timeoutMs, 60000, 604800000, 1800000),
+      timeoutAction: item.timeoutAction === 'complete' ? 'complete' : 'cancel',
+      decision,
+      note: text(item.note, 200),
+      decidedAt: text(item.decidedAt, 40),
+      decidedBy,
+    });
+  }
+  return out;
+}
+
+export function clearOrphanApprovals(run) {
+  if (!run || typeof run !== 'object') return false;
+  let changed = false;
+  if (Array.isArray(run.approvals)) {
+    for (const item of run.approvals) {
+      if (item && item.status === 'pending') {
+        item.status = 'orphaned';
+        item.decision = 'orphan_interrupted';
+        item.decidedBy = 'orphan';
+        item.decidedAt = item.decidedAt || '';
+        changed = true;
+      }
+    }
+  }
+  if (run.graph && Array.isArray(run.graph.tasks)) {
+    for (const task of run.graph.tasks) {
+      if (task && task.approvalState === 'pending') {
+        task.approvalState = 'orphaned';
+        changed = true;
+      }
+    }
+  }
+  return changed;
 }
 
 export function sanitizeTaskGraph(raw) {
@@ -1023,6 +1112,47 @@ export function sanitizeTaskGraph(raw) {
                 op: text(task.when.op, 16),
                 value: text(task.when.value, 200),
                 negate: task.when.negate === true,
+                ...(task.when.field ? { field: text(task.when.field, 40) } : {}),
+                ...(Array.isArray(task.when.cases)
+                  ? {
+                      cases: task.when.cases
+                        .slice(0, 8)
+                        .filter((item) => item && typeof item === 'object')
+                        .map((item) => ({ op: text(item.op, 16), value: text(item.value, 200) })),
+                    }
+                  : {}),
+              }
+            : null,
+        approval:
+          task.approval && typeof task.approval === 'object'
+            ? {
+                when: task.approval.when === 'after' ? 'after' : 'before',
+                prompt: text(task.approval.prompt, 200),
+                timeoutMs: clampInt(task.approval.timeoutMs, 60000, 604800000, 1800000),
+                onTimeout: task.approval.onTimeout === 'complete' ? 'complete' : 'cancel',
+              }
+            : null,
+        approvalState: ['pending', 'approved', 'rejected', 'expired', 'orphaned'].includes(task.approvalState)
+          ? task.approvalState
+          : '',
+        fanOut:
+          task.fanOut && typeof task.fanOut === 'object'
+            ? {
+                over: text(task.fanOut.over, 40),
+                itemVar: /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(task.fanOut.itemVar || ''))
+                  ? task.fanOut.itemVar
+                  : 'item',
+                maxItems: clampInt(task.fanOut.maxItems, 1, 32, 16),
+              }
+            : null,
+        transform:
+          task.transform && Array.isArray(task.transform.outputs)
+            ? {
+                outputs: task.transform.outputs
+                  .slice(0, 8)
+                  .filter((item) => item && typeof item === 'object')
+                  .map((item) => ({ name: text(item.name, 32), template: text(item.template, 500) })),
+                writeKnowledge: task.transform.writeKnowledge === true,
               }
             : null,
         // 汇合策略（C04）：不落盘的话，续跑出来的图会退回「都等齐」，

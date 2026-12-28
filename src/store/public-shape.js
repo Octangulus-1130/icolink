@@ -341,6 +341,7 @@ export function publicRun(run) {
     workflowSnapshot: run.workflowSnapshot ? redactDeep(run.workflowSnapshot) : null,
     userDecision: run.userDecision ? redactDeep(run.userDecision) : null,
     decisionGate: run.decisionGate ? redactDeep(run.decisionGate) : null,
+    approvals: Array.isArray(run.approvals) ? redactDeep(run.approvals) : [],
     reworkRunId:
       typeof run.reworkRunId === 'string' && run.reworkRunId ? cleanText(run.reworkRunId, 40) : null,
     // 侧栏「最近」显示的是这句概括，不是原句。放在快照里算而不是落盘：
@@ -498,6 +499,48 @@ function publicGraph(graph) {
               op: cleanText(task.when.op, 16),
               value: cleanText(task.when.value, 200),
               negate: task.when.negate === true,
+              ...(task.when.field ? { field: cleanText(task.when.field, 40) } : {}),
+              ...(Array.isArray(task.when.cases)
+                ? {
+                    cases: task.when.cases.slice(0, 8).map((item) => ({
+                      op: cleanText(item?.op, 16),
+                      value: cleanText(item?.value, 200),
+                    })),
+                  }
+                : {}),
+            }
+          : null,
+      approval:
+        task?.approval && typeof task.approval === 'object'
+          ? {
+              when: task.approval.when === 'after' ? 'after' : 'before',
+              prompt: cleanText(task.approval.prompt, 200),
+              timeoutMs:
+                Number.isFinite(Number(task.approval.timeoutMs)) && Number(task.approval.timeoutMs) > 0
+                  ? Math.floor(Number(task.approval.timeoutMs))
+                  : 1800000,
+              onTimeout: task.approval.onTimeout === 'complete' ? 'complete' : 'cancel',
+            }
+          : null,
+      approvalState: ['pending', 'approved', 'rejected', 'expired', 'orphaned'].includes(task?.approvalState)
+        ? task.approvalState
+        : '',
+      fanOut:
+        task?.fanOut && typeof task.fanOut === 'object'
+          ? {
+              over: cleanText(task.fanOut.over, 40),
+              itemVar: cleanText(task.fanOut.itemVar, 32) || 'item',
+              maxItems: Number.isFinite(Number(task.fanOut.maxItems)) ? Number(task.fanOut.maxItems) : 16,
+            }
+          : null,
+      transform:
+        task?.transform && Array.isArray(task.transform.outputs)
+          ? {
+              outputs: task.transform.outputs.slice(0, 8).map((item) => ({
+                name: cleanText(item?.name, 32),
+                template: cleanText(item?.template, 500),
+              })),
+              writeKnowledge: task.transform.writeKnowledge === true,
             }
           : null,
       // A-404：条件跳过要能被界面看到，不能与「完成」混在一起。

@@ -71,9 +71,14 @@ function resolveHarnessIds(request, roster) {
 function computeEstimates(nodes, ctx) {
   const exp = expandComposites(nodes, { harnessIds: ctx.harnessIds || [] });
   const agents = exp.tasks.filter((t) => t.kind === 'agent');
-  const min = agents.length;
+  const min = agents.filter((t) => !t.approval && !t.transform).length;
   let extra = 0;
   for (const agent of agents) {
+    if (agent.approval || agent.transform) continue;
+    if (agent.fanOut?.over) {
+      extra += Math.min(16, Math.max(1, Number(agent.fanOut.maxItems) || 16)) - 1;
+      continue;
+    }
     const retries = Math.max(0, (Number(agent.retryPolicy?.maxAttempts) || 2) - 1);
     extra += Math.min(5, retries);
     if (agent.reviewer) {
@@ -133,12 +138,32 @@ function buildRationale(rule, nodes, ctx, estimates, { llm = null, fallback = nu
   }
   const reasons = [...(rule.reasons || [])];
   if (llm) reasons.unshift({ code: 'llm_plan', text: '由规划执行者根据需求生成结构化计划' });
+  const modules = Array.isArray(rule.moduleIds) ? rule.moduleIds.slice(0, 4) : [];
+  if (modules.length && !reasons.some((r) => /module|模组/i.test(`${r.code} ${r.text}`))) {
+    reasons.push({ code: 'module_choice', text: `选择模组：${modules.join('、')}` });
+  }
+  if (!reasons.some((r) => r.code === 'estimate_budget')) {
+    reasons.push({
+      code: 'estimate_budget',
+      text: `预计调用 ${estimates.minAgentCalls ?? estimates.agentCalls}–${estimates.maxAgentCalls ?? estimates.agentCalls} 次（含重试/复核/早停上限估算）`,
+    });
+  }
+  const scoreRows = Object.entries(ctx.scores && typeof ctx.scores === 'object' ? ctx.scores : {})
+    .filter(([id, row]) => id && row && Number.isFinite(Number(row.score)))
+    .sort((a, b) => Number(b[1].score) - Number(a[1].score));
+  if (scoreRows.length && reasons.length < 8) {
+    const [topId, row] = scoreRows[0];
+    reasons.push({
+      code: 'score_suggest',
+      text: `评分建议（suggest，不改选择）：${topId} 保守分 ${Math.round(Number(row.score))}`.slice(0, 160),
+    });
+  }
   return {
     summary: String(rule.summary || (llm ? '模型规划的协作计划' : '单任务计划')).slice(0, 500),
     reasons: reasons.slice(0, 8),
     warnings: allWarnings.slice(0, 8),
     moduleId: rule.moduleId || '',
-    modules: (rule.moduleIds || []).slice(0, 4),
+    modules,
     assignment: assignment.slice(0, 32),
     estimates: { ...estimates, planningCalls: llm ? 1 : 0 },
   };

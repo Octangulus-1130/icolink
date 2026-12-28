@@ -87,17 +87,45 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
  * 一个能执行任意表达式的东西就是一段要维护的脚本语言，而这里要的只是
  * 「这句输出里有没有『通过』」。
  */
-export const WHEN_OPS = Object.freeze(['contains', 'notContains', 'equals', 'matches']);
+export const WHEN_OPS = Object.freeze([
+  'contains',
+  'notContains',
+  'equals',
+  'matches',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+]);
+export const WHEN_FIELD_RE = /^[A-Za-z_][A-Za-z0-9_.-]{0,39}$/;
+export const FIELD_FORBIDDEN = new Set(['__proto__', 'constructor', 'prototype']);
 const WHEN_VALUE_CHARS = 200;
+
+function normalizeWhenCases(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw.slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const op = WHEN_OPS.includes(item.op) ? item.op : 'contains';
+    const value = typeof item.value === 'string' ? item.value.slice(0, WHEN_VALUE_CHARS) : '';
+    out.push({ op, value });
+  }
+  return out;
+}
 
 function normalizeWhen(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const ref = text(raw.ref ?? raw.taskId ?? raw.task, GRAPH_LIMITS.maxIdChars);
-  const op = WHEN_OPS.includes(raw.op) ? raw.op : 'contains';
+  const op = raw.op === 'noneOf' || WHEN_OPS.includes(raw.op) ? raw.op : 'contains';
   const value = typeof raw.value === 'string' ? raw.value.slice(0, WHEN_VALUE_CHARS) : '';
   // 有 when 对象但没写 ref：保留空 ref，让校验报「条件缺少上游」。
   // 在这里返回 null 会把一个写错字段名的条件静默变成无条件执行。
-  return { ref, op, value, negate: raw.negate === true };
+  const out = { ref, op, value, negate: raw.negate === true };
+  if (typeof raw.field === 'string' && raw.field.trim()) {
+    out.field = raw.field.trim().slice(0, 40);
+  }
+  if (op === 'noneOf') out.cases = normalizeWhenCases(raw.cases);
+  return out;
 }
 
 /**
@@ -195,6 +223,10 @@ export function normalizeTask(raw, index = 0) {
   // 备用执行者（O-206 第 4 条）：重试时换一个人试试。它同样要过能力检查，
   // 这一条由调度层负责——这里只记录意图，不做判断。
   const fallback = text(source.fallbackHarness ?? source.retryPolicy?.fallbackHarness, 40);
+  const fallbackChain = stringList(
+    Array.isArray(source.retryPolicy?.fallbackChain) ? source.retryPolicy.fallbackChain : [],
+    4,
+  ).map((item) => text(item, 40));
   // 审查者（O-207 第 1 条）：留空表示由调度层挑一个不是执行者的人。
   const reviewer = text(source.reviewer, 40);
   const revisions = Number(source?.reviewPolicy?.maxRevisions);
@@ -217,6 +249,45 @@ export function normalizeTask(raw, index = 0) {
     // 条件执行（A-404）：上游输出满足条件才跑，否则跳过。
     // 调度层不看它，由编排层在真正启动 CLI 之前求值——见 task-graph/condition.js。
     when: normalizeWhen(source.when),
+    // 人工确认闸门：pure runtime metadata; 审批任务不调用 Harness。
+    approval:
+      source.approval && typeof source.approval === 'object'
+        ? {
+            when: source.approval.when === 'after' ? 'after' : 'before',
+            prompt: text(source.approval.prompt, 200),
+            timeoutMs: Math.min(
+              604800000,
+              Math.max(60000, Math.floor(Number(source.approval.timeoutMs) || 1800000)),
+            ),
+            onTimeout: source.approval.onTimeout === 'complete' ? 'complete' : 'cancel',
+          }
+        : null,
+    approvalState: '',
+    // 运行期动态 fan-out（over 字段）：在单任务内按上游结构化数组有界展开。
+    fanOut:
+      source.fanOut && typeof source.fanOut === 'object'
+        ? {
+            over: text(source.fanOut.over, 40),
+            itemVar: /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(source.fanOut.itemVar || ''))
+              ? String(source.fanOut.itemVar)
+              : 'item',
+            maxItems: Math.min(32, Math.max(1, Math.floor(Number(source.fanOut.maxItems) || 16))),
+          }
+        : null,
+    // 确定性变换（不调用 Harness）：白名单模板由 drafts/transform 求值。
+    transform:
+      source.transform && typeof source.transform === 'object' && Array.isArray(source.transform.outputs)
+        ? {
+            outputs: source.transform.outputs
+              .filter((o) => o && typeof o === 'object' && typeof o.name === 'string')
+              .slice(0, 8)
+              .map((o) => ({
+                name: o.name.slice(0, 32),
+                template: typeof o.template === 'string' ? o.template.slice(0, 500) : '',
+              })),
+            writeKnowledge: source.transform.writeKnowledge === true,
+          }
+        : null,
     // 汇合策略：多个上游什么时候才算齐。为 null 时按「都完成」处理，
     // 与没有这个字段的旧图完全一致。
     join: normalizeJoin(source.join),
@@ -228,7 +299,11 @@ export function normalizeTask(raw, index = 0) {
     // 肯定成立过」——分配不到执行者时任务也会失败，但根本没走到求值。
     conditionEvaluated: source.conditionEvaluated === true,
     status: TASK_STATUS.PENDING,
-    retryPolicy: { maxAttempts, fallbackHarness: fallback || null },
+    retryPolicy: {
+      maxAttempts,
+      fallbackHarness: fallback || null,
+      ...(fallbackChain.length ? { fallbackChain } : {}),
+    },
     reviewer: reviewer || null,
     // 独立性策略（A-01）：旧模板/旧图没有 independence 时默认 different-harness；
     // 非法值回落默认而不是放行。
@@ -377,10 +452,31 @@ export function validateGraph(graph, capabilityKeys = null) {
           `任务 ${task.id} 的执行条件依赖 ${when.ref}，但它不在该任务的依赖里：条件会在上游完成前求值`,
         );
       }
-      // 所有比较方式都要求有值：`notContains` 的空串在 JS 里是「永远包含」，
-      // 条件会恒不成立，而校验却放行——这类静默永远跳过最难排查。
-      if (!when.value) {
+      if (when.field !== undefined) {
+        if (typeof when.field !== 'string' || !WHEN_FIELD_RE.test(when.field)) {
+          problems.push(`任务 ${task.id} 的执行条件字段名不合法`);
+        } else if (when.field.split('.').some((part) => FIELD_FORBIDDEN.has(part))) {
+          problems.push(`任务 ${task.id} 的执行条件字段名包含保留名`);
+        }
+      }
+      if (when.op !== 'noneOf' && !when.value) {
         problems.push(`任务 ${task.id} 的执行条件缺少要匹配的内容`);
+      }
+      if (when.op === 'noneOf') {
+        const cases = Array.isArray(when.cases) ? when.cases : [];
+        if (!cases.length || cases.length > 8) {
+          problems.push(`任务 ${task.id} 的默认分支条件需要 1–8 条比较`);
+        }
+        for (const item of cases) {
+          if (!item || !WHEN_OPS.includes(item.op) || typeof item.value !== 'string' || !item.value) {
+            problems.push(`任务 ${task.id} 的默认分支条件比较不合法`);
+            break;
+          }
+          if (item.op === 'matches' && !isSafePattern(item.value)) {
+            problems.push(`任务 ${task.id} 的默认分支条件含不安全正则`);
+            break;
+          }
+        }
       }
       if (when.op === 'matches' && when.value) {
         try {

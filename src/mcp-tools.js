@@ -382,6 +382,18 @@ export const TOOLS = [
     },
   },
   {
+    name: 'icolink_modules_list',
+    description: '列出内置参数化模组（id/名称/分类/参数 schema/版本）；传 moduleId 查看单个模组。只读。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        moduleId: { type: 'string' },
+        phase: { type: 'integer', minimum: 1, maximum: 3 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'icolink_draft_confirm_run',
     description:
       '确认并运行指定草稿（一步原子确认+运行）；confirm:true 与 confirmedRevision 必须匹配当前草稿。需要 dispatch 权限。',

@@ -199,7 +199,7 @@ export const BUILDERS = {
             participants,
             maxRounds,
             minRounds,
-            consensus: { strategy, quorum, untilField: 'continue' },
+            consensus: { strategy, quorum, untilField: params.untilField || 'continue' },
             outputContract: ['position', 'summary', 'evidence', 'openQuestions'],
             readKnowledge: params.readKnowledge !== false,
             writeKnowledge: true,
@@ -347,6 +347,19 @@ export const BUILDERS = {
     if (!order.length) order = [pool[0] || ''];
     order = order.slice(0, 8);
     const handoff = params.handoffContract !== false;
+    const roles = Array.isArray(params.roles)
+      ? params.roles.map((r) => r?.name || r?.role || r?.title || '').filter(Boolean)
+      : [];
+    const handoffLines = handoff
+      ? [
+          '交接契约（结构化交接摘要，必须包含以下段落）：',
+          `- 角色：${roles.length ? roles.join('、') : '执行者/复核者/验收者（按本步职责）'}`,
+          `- 目标：${params.objective || '完成当前步骤并推进到下一步'}`,
+          `- 交付物：${params.deliverable || '改动要点、证据引用、未决问题、下一步'}`,
+          `- 边界：${params.boundaries || '只处理本步范围，不改动无关文件，不越过权限与预算'}`,
+          '- 证据：引用真实文件/步骤/产物；未验证项明确标注。',
+        ]
+      : [];
     const nodes = [];
     let prev = '';
     order.forEach((harnessId, index) => {
@@ -355,9 +368,7 @@ export const BUILDERS = {
         ctx.prompt || '',
         params.instruction || '',
         index > 0 ? '阅读上一步的交接摘要后再继续，不要重复已完成工作。' : '',
-        handoff
-          ? '交接契约：输出结构化交接摘要（已完成/产出/证据/未决问题/下一步）；引用真实文件与步骤。'
-          : '',
+        ...handoffLines,
       ]
         .filter(Boolean)
         .join('\n');
@@ -372,5 +383,322 @@ export const BUILDERS = {
       prev = id;
     });
     return { nodes };
+  },
+
+  mod_discussion_until(params, ctx, prefix) {
+    const rawParticipants = Array.isArray(params.participants) ? params.participants : [];
+    const merged = {
+      ...params,
+      participants: rawParticipants,
+      consensus: {
+        strategy: 'until',
+        untilField: params.untilField || 'continue',
+        ...(params.consensus && typeof params.consensus === 'object' ? params.consensus : {}),
+      },
+    };
+    merged.consensus.strategy = 'until';
+    return BUILDERS.mod_panel_discuss(merged, ctx, prefix);
+  },
+
+  mod_test_fix_loop(params, ctx, prefix) {
+    const pool = rosterIds(ctx);
+    const fixer = params.fixerHarness || pool[0] || '';
+    const verifier = params.verifierHarness || pool.find((id) => id !== fixer) || fixer || '';
+    const acceptance = String(params.acceptance || 'PASS').slice(0, 40) || 'PASS';
+    const maxIterations = Math.max(1, Math.min(5, Number(params.maxIterations) || 2));
+    const instruction = [ctx.prompt || '', params.instruction || ''].filter(Boolean).join('\n\n');
+    const loopId = pid(prefix, 'loop');
+    return {
+      nodes: [
+        {
+          id: loopId,
+          kind: 'loop',
+          title: params.title || ctx.title || '测试-修复循环',
+          description: '',
+          dependencies: [],
+          params: {
+            maxIterations,
+            minIterations: 1,
+            until: { refId: 'test', op: 'contains', value: acceptance, negate: true },
+            body: {
+              tasks: [
+                {
+                  id: 'fix',
+                  kind: 'agent',
+                  title: '修复',
+                  description: [
+                    instruction,
+                    '根据测试/验证反馈修复问题；说明改动、证据与遗留风险。',
+                    '若尚无失败信息，先完成必要实现。',
+                  ]
+                    .filter(Boolean)
+                    .join('\n'),
+                  assignedHarness: fixer || null,
+                  dependencies: [],
+                },
+                {
+                  id: 'test',
+                  kind: 'agent',
+                  title: '测试验证',
+                  description: [
+                    params.testInstruction || '运行或检查测试与验收标准，独立验证修复结果。',
+                    `通过时在输出中明确写 ${acceptance}；未通过时列出失败原因与复现步骤（不要写 ${acceptance}）。`,
+                  ].join('\n'),
+                  assignedHarness: verifier || null,
+                  dependencies: ['fix'],
+                },
+              ],
+            },
+          },
+        },
+      ],
+      warnings: verifier ? [] : ['verifier_auto_filled'],
+    };
+  },
+
+  mod_research_cite(params, ctx, prefix) {
+    const pool = rosterIds(ctx);
+    let sources =
+      Array.isArray(params.sources) && params.sources.length
+        ? params.sources.map((item) => (typeof item === 'string' ? item : item?.harnessId)).filter(Boolean)
+        : pool.slice(0, Math.min(3, pool.length));
+    if (!sources.length) sources = [pool[0] || ''];
+    sources = sources.slice(0, 6);
+    const synthesizer =
+      params.synthesizerHarness || pool.find((id) => !sources.includes(id)) || sources[0] || '';
+    const topic = params.topic || String(ctx.prompt || '').slice(0, 500) || '调研主题';
+    const citeRule =
+      params.requireCitations !== false
+        ? '必须为每条关键结论给出引用（证据 kind=citation 或来源编号），不允许编造引用；无法验证的写明未验证。'
+        : '尽量给出证据与来源说明，未验证项明确标注。';
+    const instruction = [
+      `调研主题：${topic}`,
+      params.instruction || '',
+      '每个调研者独立检索/分析其负责来源，输出要点、证据引用与风险，不执行外部链接或命令。',
+      citeRule,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return {
+      nodes: [
+        {
+          id: pid(prefix, 'research'),
+          kind: 'parallel',
+          title: params.title || ctx.title || '多来源调研',
+          description: '',
+          dependencies: [],
+          params: {
+            participants: sources.map((harnessId, index) => ({
+              harnessId,
+              title: `来源 ${index + 1}`,
+              prompt: `重点覆盖你负责的来源/角度，列出可引用证据（${citeRule}）`,
+            })),
+            aggregate: true,
+            synthesizerHarness: synthesizer,
+            instruction,
+          },
+        },
+      ],
+      warnings: params.requireCitations !== false ? [] : ['citations_optional'],
+    };
+  },
+
+  mod_research_synth(params, ctx, prefix) {
+    return BUILDERS.mod_research_cite(params, ctx, prefix);
+  },
+
+  mod_approval_gate(params, ctx, prefix) {
+    const prompt = String(params.prompt || '请确认是否继续').slice(0, 200);
+    return {
+      nodes: [
+        {
+          id: pid(prefix, 'approval'),
+          kind: 'approval',
+          title: params.title || ctx.title || '人工确认',
+          description: prompt,
+          dependencies: [],
+          approval: {
+            when: params.when === 'after' ? 'after' : 'before',
+            prompt,
+            timeoutMs: Math.max(60000, Math.min(604800000, Number(params.timeoutMs) || 1800000)),
+            onTimeout: params.onTimeout === 'complete' ? 'complete' : 'cancel',
+          },
+        },
+      ],
+    };
+  },
+
+  mod_approval_flow(params, ctx, prefix) {
+    const approval = BUILDERS.mod_approval_gate(params, ctx, prefix).nodes[0];
+    const taskId = pid(prefix, 'task');
+    const instructions = [ctx.prompt || '', params.instruction || ''].filter(Boolean).join('\n\n');
+    return {
+      nodes: [
+        approval,
+        {
+          id: taskId,
+          kind: 'agent',
+          title: params.title || ctx.title || '执行任务',
+          description: instructions || '完成用户任务。',
+          assignedHarness: params.harnessId || rosterIds(ctx)[0] || null,
+          dependencies: [approval.id],
+        },
+      ],
+    };
+  },
+
+  mod_trigger_flow(params, ctx, prefix) {
+    const triggerId = pid(prefix, 'trigger');
+    const requestedType = params.trigger?.type || 'manual';
+    const trigger = {
+      id: triggerId,
+      kind: 'trigger',
+      title: params.title || ctx.title || '触发器',
+      description: '',
+      dependencies: [],
+      trigger: {
+        type: 'manual',
+        enabled: params.trigger?.enabled === true,
+        schedule: params.trigger?.schedule || { everySec: 900 },
+        files: params.trigger?.files || { paths: [], debounceSec: 30, recursive: true },
+        limits: params.trigger?.limits || { minIntervalSec: 60, maxRunsPerHour: 6 },
+        params: params.trigger?.params || {},
+      },
+    };
+    const bodyModuleId = params.bodyModuleId || 'mod_single_task';
+    if (bodyModuleId === 'mod_trigger_flow') {
+      return { nodes: [], warnings: ['nested_trigger_unsupported'] };
+    }
+    let body = null;
+    if (typeof ctx.instantiate === 'function') {
+      const inst = ctx.instantiate(bodyModuleId, params.bodyParams || {}, prefix);
+      if (inst.ok && Array.isArray(inst.nodes) && inst.nodes.length) body = inst.nodes;
+    }
+    if (!body) {
+      const pool = rosterIds(ctx);
+      body = [
+        {
+          id: pid(prefix, 'task'),
+          kind: 'agent',
+          title: '任务',
+          description: [ctx.prompt || '', params.instruction || '', '完成触发器触发的任务。']
+            .filter(Boolean)
+            .join('\n'),
+          assignedHarness: pool[0] || null,
+          dependencies: [],
+        },
+      ];
+    }
+    const ids = new Set(body.map((n) => n.id));
+    for (const node of body) {
+      if (!(node.dependencies || []).some((d) => ids.has(d))) {
+        node.dependencies = [...new Set([triggerId, ...(node.dependencies || [])])];
+      }
+    }
+    const warnings = [];
+    if (requestedType !== 'manual') warnings.push('trigger_non_manual_phase4');
+    return {
+      nodes: [trigger, ...body],
+      warnings,
+    };
+  },
+
+  mod_fallback_chain(params, ctx, prefix) {
+    const pool = rosterIds(ctx);
+    const primary = params.primary || pool[0] || '';
+    const fallbacks = (Array.isArray(params.fallbacks) ? params.fallbacks : [])
+      .filter((x) => typeof x === 'string' && x && x !== primary)
+      .slice(0, 4);
+    const description =
+      [ctx.prompt || '', params.instruction || ''].filter(Boolean).join('\n\n') || '完成用户任务。';
+    return {
+      nodes: [
+        {
+          id: pid(prefix, 'task'),
+          kind: 'agent',
+          title: params.title || ctx.title || '任务（含 fallback 链）',
+          description,
+          assignedHarness: primary || null,
+          dependencies: [],
+          retryPolicy: {
+            maxAttempts: Math.min(5, 1 + fallbacks.length),
+            fallbackHarness: fallbacks[0] || null,
+            fallbackChain: fallbacks,
+          },
+        },
+      ],
+      warnings: fallbacks.length ? [] : ['fallback_chain_empty'],
+    };
+  },
+
+  mod_fanout_map(params, ctx, prefix) {
+    const pool = rosterIds(ctx);
+    let participants = Array.isArray(params.participants)
+      ? params.participants.map((p) => ({
+          harnessId: typeof p?.harnessId === 'string' ? p.harnessId : '',
+          title: typeof p?.title === 'string' ? p.title : '',
+          prompt: typeof p?.prompt === 'string' ? p.prompt : '',
+        }))
+      : [];
+    let items = Array.isArray(params.items) ? params.items.filter((x) => typeof x === 'string') : [];
+    if (!participants.length && !items.length) {
+      participants = pool.slice(0, Math.min(3, pool.length)).map((harnessId, index) => ({
+        harnessId,
+        title: `子任务 ${index + 1}`,
+        prompt: '',
+      }));
+    }
+    if (!participants.length && !items.length) items = [String(ctx.prompt || 'item').slice(0, 200)];
+    const itemVar = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(String(params.itemVar || ''))
+      ? params.itemVar
+      : 'item';
+    const description = [
+      String(ctx.prompt || ''),
+      params.instruction || '',
+      `处理当前项 {{${itemVar}}}，输出结果与证据。`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return {
+      nodes: [
+        {
+          id: pid(prefix, 'fanout'),
+          kind: 'fan-out',
+          title: params.title || ctx.title || '并行映射',
+          description,
+          dependencies: [],
+          fanOut: {
+            participants,
+            items,
+            itemVar,
+            maxItems: Math.max(1, Math.min(32, Number(params.maxItems) || 16)),
+          },
+        },
+      ],
+    };
+  },
+
+  mod_transform_pipeline(params, ctx, prefix) {
+    let outputs = Array.isArray(params.outputs)
+      ? params.outputs
+          .filter((o) => o && typeof o === 'object')
+          .map((o) => ({
+            name: String(o.name || '').slice(0, 32),
+            template: String(o.template || '').slice(0, 500),
+          }))
+      : [];
+    if (!outputs.length) outputs = [{ name: 'summary', template: '{{inputs}}' }];
+    return {
+      nodes: [
+        {
+          id: pid(prefix, 'transform'),
+          kind: 'transform',
+          title: params.title || ctx.title || '字段变换',
+          description: params.instruction || '按白名单模板汇总上游输出。',
+          dependencies: [],
+          transform: { outputs, writeKnowledge: params.writeKnowledge === true },
+        },
+      ],
+    };
   },
 };

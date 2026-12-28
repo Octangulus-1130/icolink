@@ -286,6 +286,7 @@ export class TaskGraph {
       maxTasks: this.#maxTasks,
       progress: this.progress(),
       settled: this.isSettled(),
+      // eslint-disable-next-line complexity -- 任务快照逐字段投影（含 Phase 3 逻辑节点元数据）。
       tasks: this.#tasks.map((task) => ({
         id: task.id,
         title: task.title,
@@ -307,6 +308,10 @@ export class TaskGraph {
         // 条件执行（A-404）：不落盘的话，续跑/重跑会把一条分支的条件丢掉，
         // 原本该跳过的那一支会照常执行。
         when: task.when ? { ...task.when } : null,
+        approval: task.approval ? { ...task.approval } : null,
+        approvalState: task.approvalState || '',
+        fanOut: task.fanOut ? { ...task.fanOut } : null,
+        transform: task.transform ? { outputs: task.transform.outputs.map((o) => ({ ...o })) } : null,
         // 汇合策略同理：丢了它，续跑出来的图会退回「所有依赖都等齐」，
         // any/quorum 的分支明明已经够数，却永远等不齐剩下的。
         join: task.join ? { ...task.join } : null,

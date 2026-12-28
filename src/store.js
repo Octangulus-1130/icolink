@@ -36,6 +36,8 @@ import {
   sanitizeUserDecision,
   sanitizeRunKind,
   sanitizeRunLineage,
+  sanitizeApprovals,
+  clearOrphanApprovals,
 } from './store/sanitizers.js';
 import { normalizeStepUsage } from './usage-normalize.js';
 import { sanitizeForkMeta, sanitizeThreadBase, sanitizeThreadLocks, sanitizeThreadPins } from './thread.js';
@@ -522,6 +524,9 @@ export class Store {
       ...lineage,
       userDecision: sanitizeUserDecision(run.userDecision),
       decisionGate: sanitizeDecisionGate(run.decisionGate),
+      approvals: sanitizeApprovals(run.approvals, {
+        terminal: isTerminal(run.state),
+      }),
       reworkRunId:
         typeof run.reworkRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(run.reworkRunId)
           ? run.reworkRunId
@@ -699,6 +704,7 @@ export class Store {
       ...lineage,
       userDecision: sanitizeUserDecision(input.userDecision),
       ...(input.decisionGate ? { decisionGate: sanitizeDecisionGate(input.decisionGate) } : {}),
+      approvals: sanitizeApprovals(input.approvals, { terminal: false }),
       reworkRunId: null,
       // 同一话题的多轮对话（多轮协作）：每轮是一条独立运行记录，靠 threadId 串起来，
       // turn 从 1 递增，continuedFrom 指回上一轮。旧记录 / 首轮运行没有这个字段时，
@@ -1184,6 +1190,7 @@ export class Store {
       }
       this.#record(run, 'run', run, finalState, { reason: 'orphan', at: endedAt });
       clearOrphanDecisionGate(run);
+      clearOrphanApprovals(run);
       run.outcome = finalState === STATES.COMPLETED ? OUTCOMES.OK : null;
       run.endedAt = run.endedAt || endedAt;
       run.note = redact(String(reason || '')).slice(0, 400);
@@ -1484,6 +1491,9 @@ export class Store {
     }
     if (patch.userDecision !== undefined) run.userDecision = sanitizeUserDecision(patch.userDecision);
     if (patch.decisionGate !== undefined) run.decisionGate = sanitizeDecisionGate(patch.decisionGate);
+    if (patch.approvals !== undefined) {
+      run.approvals = sanitizeApprovals(patch.approvals, { terminal: isTerminal(run.state) });
+    }
     if (patch.reworkRunId !== undefined) {
       run.reworkRunId =
         typeof patch.reworkRunId === 'string' && /^run_[A-Za-z0-9_-]{4,40}$/.test(patch.reworkRunId)

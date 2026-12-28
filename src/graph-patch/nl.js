@@ -33,6 +33,13 @@ import {
   compileAddNodeClause,
   compileChangeClause,
 } from './nl-rules-b.js';
+import {
+  compileApprovalClause,
+  compileTransformClause,
+  compileModuleCallClause,
+  compileSwitchClause,
+  compileFanOutClause,
+} from './nl-rules-c.js';
 
 function compileClause(rawClause, draft, ctx) {
   const text = normalizeText(rawClause)
@@ -44,15 +51,14 @@ function compileClause(rawClause, draft, ctx) {
       reason: 'instruction_rejected',
     });
   }
-  // 人工确认（approval）属于 Phase3，明确拒绝并给建议
-  if (/(人工确认|approval|审批节点)/i.test(text) && /(加|添加|新增|增加|去掉|删除)/.test(text)) {
-    return fail('patch_unsupported', '人工确认节点将在 Phase 3 启用；当前可用“独立复核”或“手动触发器”占位', {
-      suggestions: ['加一步独立复核', '加一个手动触发器'],
-    });
-  }
   const sequence = [
     () => compileEdgeClause(text, draft, ctx),
     () => compileTriggerClause(text, draft),
+    () => compileApprovalClause(text, draft, ctx),
+    () => compileTransformClause(text, draft, ctx),
+    () => compileModuleCallClause(text, draft, ctx),
+    () => compileSwitchClause(text, draft, ctx),
+    () => compileFanOutClause(text, draft, ctx),
     () => compileBudgetClause(text, draft),
     () => compileTimeoutClause(text, draft),
     () => compileParticipantClause(text, draft, ctx),

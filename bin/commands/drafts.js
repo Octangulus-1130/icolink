@@ -1,4 +1,4 @@
-/* eslint-disable complexity -- CLI 子动作分发集中在一个函数便于核对确认门。 */
+/* eslint-disable complexity, max-lines-per-function -- CLI 子动作分发与模组清单集中在一个函数便于核对确认门。 */
 /** Phase 1/2 CLI：drafts get/patch/apply/undo/versions/replan/confirm/run 与 threads new/show。 */
 import fs from 'node:fs';
 import process from 'node:process';
@@ -19,6 +19,7 @@ import {
   runDraft,
 } from '../../src/drafts/service.js';
 import { publicThread } from '../../src/drafts/sanitize.js';
+import { getModule, listModules } from '../../src/modules/registry.js';
 
 function parseRevision(value) {
   if (value === undefined || value === null || value === '') return undefined;
@@ -39,7 +40,8 @@ export async function commandDrafts(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'get';
   const id = rest[1] || '';
-  if (!id && action !== 'list') {
+  const noIdActions = new Set(['list', 'modules']);
+  if (!id && !noIdActions.has(action)) {
     console.error('缺少草稿 id。示例：icolink drafts get drf_xxx');
     process.exitCode = 1;
     return;
@@ -47,6 +49,38 @@ export async function commandDrafts(argv, { parseArgs }) {
   const core = createCore();
   const run = async () => {
     try {
+      if (action === 'modules') {
+        if (id) {
+          const mod = getModule(id);
+          if (!mod) {
+            console.error(`未知模组：${id}`);
+            process.exitCode = 1;
+            return;
+          }
+          if (flags.json) console.log(JSON.stringify({ ...mod, version: mod.version || 1 }, null, 2));
+          else {
+            console.log(`  ${mod.id} · v${mod.version || 1} · ${mod.name} · phase ${mod.phase}`);
+            console.log(`  ${mod.description || ''}`);
+            console.log(`  参数：${Object.keys(mod.params || {}).join(', ') || '（无）'}`);
+          }
+          return;
+        }
+        const list = listModules({ phase: flags.phase ? Number(flags.phase) : 3 }).map((m) => ({
+          id: m.id,
+          name: m.name,
+          category: m.category,
+          phase: m.phase,
+          version: m.version || 1,
+          params: Object.keys(m.params || {}),
+          ports: m.ports || { inputs: [], outputs: [] },
+        }));
+        if (flags.json) console.log(JSON.stringify({ modules: list }, null, 2));
+        else {
+          for (const m of list)
+            console.log(`  ${m.id} · v${m.version} · ${m.name}（${m.category}/P${m.phase}）`);
+        }
+        return;
+      }
       if (action === 'get') {
         const detail = getDraft(core, id, { preview: flags.preview === true });
         if (flags.json) console.log(JSON.stringify(detail, null, 2));
@@ -214,7 +248,7 @@ export async function commandDrafts(argv, { parseArgs }) {
         return;
       }
       console.error(
-        `未知 drafts 动作：${action}（可用：get / patch / apply / undo / versions / replan / confirm / run）`,
+        `未知 drafts 动作：${action}（可用：get / patch / apply / undo / versions / replan / confirm / run / modules）`,
       );
       process.exitCode = 1;
     } catch (error) {

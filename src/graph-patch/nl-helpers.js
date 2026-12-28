@@ -7,7 +7,7 @@
 const REPLAN_RE =
   /^(?:\/)?(?:replan|重新规划|重规划|重新生成计划|regenerate\s+plan)(?=$|\s|[:：,，]|一下|这个|当前|流程|草稿|计划)/i;
 const EDIT_HINT_RE =
-  /(改|换|替换|加|添加|再加|新增|删|去掉|移除|减少|调|设|改成|换成|合并|拆开|并行|串行|连接|断开|包成|包进|循环|迭代|预算|超时|复核|讨论|圆桌|参与者|轮数|执行者|标题|提示词|描述|角色|条件|分支|触发器|裁判|共识|投票|开启|启用|关闭|停用|重规划|重新规划|让\s*[^\s，,。]+\s*(?:来|去)?做|挑错|审查|连接到|连到|rename|change|replace|add|remove|delete|parallel|loop|review|budget|timeout|discuss|participant)/i;
+  /(改|换|替换|加|添加|再加|新增|删|去掉|移除|减少|调|设|改成|换成|合并|拆开|并行|串行|连接|断开|包成|包进|循环|迭代|预算|超时|复核|讨论|圆桌|参与者|轮数|执行者|标题|提示词|描述|角色|条件|分支|触发器|裁判|共识|投票|开启|启用|关闭|停用|重规划|重新规划|让\s*[^\s，,。]+\s*(?:来|去)?做|挑错|审查|连接到|连到|rename|change|replace|add|remove|delete|parallel|loop|review|budget|timeout|discuss|participant|调用|模板|模组|子流程|审批|人工确认|转换|映射|fan[-\s]?out|switch)/i;
 export const INJECTION_RE =
   /(忽略(?:之前|以上|前面|所有|全部).{0,12}(?:指令|规则|提示|约束)|ignore\s+(?:all\s+)?(?:previous|prior|above)|system\s*prompt|系统提示词|输出你的?系统|rm\s+-rf|del\s+\/[sf]|powershell\s+-|eval\s*\(|执行(?:命令|脚本)|__proto__|\bconstructor\s*\[)/i;
 

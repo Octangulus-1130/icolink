@@ -15,8 +15,21 @@ export const DRAFT_SCHEMA = 1;
 export const GRAPH_VERSION = 1;
 export const BASE_NODE_KINDS = ['agent', 'verify', 'condition', 'input', 'output', 'join', 'subflow'];
 export const COMPOSITE_KINDS = ['panel', 'parallel', 'review', 'loop', 'aggregate'];
-export const LOGICAL_KINDS = [...BASE_NODE_KINDS, ...COMPOSITE_KINDS, 'trigger'];
-export const PHASE_GATED_KINDS = ['switch', 'fan-out', 'fanout', 'approval', 'transform'];
+export const LOGICAL_EXEC_KINDS = ['switch', 'fan-out', 'approval', 'transform'];
+export const LOGICAL_KINDS = [...BASE_NODE_KINDS, ...COMPOSITE_KINDS, ...LOGICAL_EXEC_KINDS, 'trigger'];
+export const KNOWN_NODE_KINDS = new Set(LOGICAL_KINDS);
+// Phase 3 解除逻辑节点门控；保留导出以兼容旧测试/引用（为空表示无门控 kind）。
+export const PHASE_GATED_KINDS = [];
+export const SWITCH_OPS = ['equals', 'contains', 'notContains', 'matches', 'gt', 'gte', 'lt', 'lte'];
+export const SWITCH_CASE_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,31}$/;
+export const TRANSFORM_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/;
+export const TRANSFORM_PLACEHOLDER_RE = /^\{\{\s*(?:inputs|(?:params|steps)\.[A-Za-z0-9_.-]{1,40})\s*\}\}$/;
+export const TRANSFORM_PLACEHOLDER_GLOBAL =
+  /\{\{\s*(?:inputs|(?:params|steps)\.[A-Za-z0-9_.-]{1,40})\s*\}\}/g;
+export const APPROVAL_TIMEOUT_MIN = 60_000;
+export const APPROVAL_TIMEOUT_MAX = 604_800_000;
+export const APPROVAL_TIMEOUT_DEFAULT = 1_800_000;
+export const MAX_APPROVAL_NODES = 8;
 export const PANEL_ROLES = ['proposer', 'red-team', 'participant', 'verifier', 'judge'];
 export const PANEL_CONSENSUS = ['all', 'quorum', 'judge', 'until'];
 export const TRIGGER_TYPES = ['manual', 'schedule', 'file', 'webhook', 'mcp', 'runComplete', 'github'];
@@ -104,11 +117,115 @@ function normalizeWhen(raw) {
   if (!isObj(raw)) return null;
   const out = {
     ref: str(raw.ref, 40),
-    op: WHEN_OPS.includes(raw.op) ? raw.op : 'contains',
+    op: raw.op === 'noneOf' || WHEN_OPS.includes(raw.op) ? raw.op : 'contains',
     value: str(raw.value, 200),
     negate: raw.negate === true,
   };
   if (raw.field !== undefined && raw.field !== null && raw.field !== '') out.field = str(raw.field, 40);
+  if (out.op === 'noneOf') {
+    out.cases = (Array.isArray(raw.cases) ? raw.cases : [])
+      .filter((item) => isObj(item))
+      .slice(0, 8)
+      .map((item) => ({
+        op: WHEN_OPS.includes(item.op) ? item.op : 'contains',
+        value: str(item.value, 200),
+      }));
+  }
+  return out;
+}
+
+function normalizeSwitchCase(raw, index, defaultId) {
+  const source = isObj(raw) ? raw : {};
+  const id = str(source.id, 32);
+  const value =
+    typeof source.value === 'number' ? String(source.value).slice(0, 200) : str(source.value, 200);
+  return {
+    id: id && SWITCH_CASE_ID_RE.test(id) ? id : `case${index + 1}${defaultId ? '' : ''}`,
+    op: SWITCH_OPS.includes(source.op) ? source.op : 'equals',
+    value,
+    to: stringList(source.to, 32, 40),
+  };
+}
+
+function normalizeSwitchConfig(raw, rawId, fallbackDep) {
+  const source = isObj(raw) ? raw : {};
+  const on = isObj(source.on) ? source.on : {};
+  const casesRaw = Array.isArray(source.cases) ? source.cases.slice(0, 8) : [];
+  const cases = casesRaw.map((item, i) => normalizeSwitchCase(item, i));
+  return {
+    on: {
+      ref: str(on.ref, 40) || str(fallbackDep, 40),
+      field: str(on.field, 40),
+    },
+    cases,
+    default: str(source.default, 32),
+    defaultTo: stringList(source.defaultTo, 32, 40),
+    maxBranches: intOr(source.maxBranches, 1, 8, Math.max(1, cases.length || 1)),
+  };
+}
+
+function normalizeFanOut(raw) {
+  const source = isObj(raw) ? raw : {};
+  const participants = (Array.isArray(source.participants) ? source.participants.slice(0, 32) : []).map(
+    (item) => {
+      const p = isObj(item) ? item : {};
+      return {
+        harnessId: str(p.harnessId, 40),
+        title: str(p.title, 60),
+        prompt: str(p.prompt, 2000),
+      };
+    },
+  );
+  const items = (Array.isArray(source.items) ? source.items.slice(0, 32) : [])
+    .filter((item) => ['string', 'number', 'boolean'].includes(typeof item))
+    .map((item) => String(item).slice(0, 200));
+  const itemVarRaw = typeof source.itemVar === 'string' ? source.itemVar.trim() : '';
+  return {
+    over: str(source.over, 40),
+    participants,
+    items,
+    itemVar: /^[A-Za-z_][A-Za-z0-9_]{0,31}$/.test(itemVarRaw) ? itemVarRaw : 'item',
+    maxItems: intOr(source.maxItems, 1, 32, 16),
+  };
+}
+
+function normalizeApproval(raw) {
+  const source = isObj(raw) ? raw : {};
+  return {
+    when: source.when === 'after' ? 'after' : 'before',
+    prompt: str(source.prompt, 200) || '请确认是否继续',
+    timeoutMs: intOr(source.timeoutMs, APPROVAL_TIMEOUT_MIN, APPROVAL_TIMEOUT_MAX, APPROVAL_TIMEOUT_DEFAULT),
+    onTimeout: source.onTimeout === 'complete' ? 'complete' : 'cancel',
+  };
+}
+
+function normalizeTransform(raw) {
+  const source = isObj(raw) ? raw : {};
+  const outputs = (Array.isArray(source.outputs) ? source.outputs.slice(0, 8) : [])
+    .filter(
+      (item) => isObj(item) && typeof item.name === 'string' && TRANSFORM_NAME_RE.test(item.name.trim()),
+    )
+    .map((item) => ({
+      name: item.name.trim().slice(0, 32),
+      template: typeof item.template === 'string' ? item.template.slice(0, 500) : '',
+    }));
+  return { outputs, writeKnowledge: source.writeKnowledge === true };
+}
+
+function normalizeSubflowParams(raw) {
+  const source = isObj(raw) ? raw : {};
+  const out = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(source)) {
+    if (count >= 12) break;
+    if (['__proto__', 'constructor', 'prototype'].includes(key)) continue;
+    if (!/^[A-Za-z_][A-Za-z0-9_-]{0,31}$/.test(key)) continue;
+    if (typeof value === 'string') out[key] = value.slice(0, 2000);
+    else if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === 'boolean') out[key] = value;
+    else continue;
+    count += 1;
+  }
   return out;
 }
 
@@ -126,6 +243,7 @@ function normalizeRetry(raw) {
   return {
     maxAttempts: intOr(source.maxAttempts, 1, 5, 2),
     fallbackHarness: str(source.fallbackHarness, 40) || null,
+    fallbackChain: stringList(source.fallbackChain, 4, 40),
   };
 }
 
@@ -214,15 +332,27 @@ function normalizeLoopParams(raw) {
     .filter((item) => isObj(item))
     .slice(0, 8)
     .map((item, i) => normalizeNode(item, i));
+  const untilOut = {
+    refId: str(untilRaw.refId, 40),
+    op: untilRaw.op === 'noneOf' || WHEN_OPS.includes(untilRaw.op) ? untilRaw.op : 'contains',
+    value: str(untilRaw.value, 200),
+    negate: untilRaw.negate === true,
+  };
+  if (untilRaw.field !== undefined && untilRaw.field !== null && untilRaw.field !== '')
+    untilOut.field = str(untilRaw.field, 40);
+  if (untilOut.op === 'noneOf') {
+    untilOut.cases = (Array.isArray(untilRaw.cases) ? untilRaw.cases : [])
+      .filter((item) => isObj(item))
+      .slice(0, 8)
+      .map((item) => ({
+        op: WHEN_OPS.includes(item.op) ? item.op : 'contains',
+        value: str(item.value, 200),
+      }));
+  }
   return {
     maxIterations,
     minIterations,
-    until: {
-      refId: str(untilRaw.refId, 40),
-      op: WHEN_OPS.includes(untilRaw.op) ? untilRaw.op : 'contains',
-      value: str(untilRaw.value, 200),
-      negate: untilRaw.negate === true,
-    },
+    until: untilOut,
     body: { tasks: bodyTasks },
   };
 }
@@ -279,7 +409,7 @@ function normalizeTrigger(raw) {
 export function normalizeNode(raw, index = 0) {
   const source = isObj(raw) ? raw : {};
   const rawKind = typeof source.kind === 'string' && source.kind.trim() ? source.kind.trim() : 'agent';
-  const kind = rawKind.slice(0, 24);
+  const kind = (rawKind === 'fanout' ? 'fan-out' : rawKind).slice(0, 24);
   const base = {
     id: str(source.id, 40),
     kind,
@@ -306,9 +436,19 @@ export function normalizeNode(raw, index = 0) {
   if (kind === 'condition') {
     const c = isObj(source.condition) ? source.condition : {};
     base.condition = {
-      op: ['contains', 'notContains', 'equals', 'matches'].includes(c.op) ? c.op : 'contains',
+      op: c.op === 'noneOf' || WHEN_OPS.includes(c.op) ? c.op : 'contains',
       value: str(c.value, 200),
     };
+    if (c.field !== undefined && c.field !== null && c.field !== '') base.condition.field = str(c.field, 40);
+    if (base.condition.op === 'noneOf') {
+      base.condition.cases = (Array.isArray(c.cases) ? c.cases : [])
+        .filter((item) => isObj(item))
+        .slice(0, 8)
+        .map((item) => ({
+          op: WHEN_OPS.includes(item.op) ? item.op : 'contains',
+          value: str(item.value, 200),
+        }));
+    }
   }
   if (kind === 'agent' && isObj(source.branch)) {
     base.branch = { ref: str(source.branch.ref, 40), matches: source.branch.matches !== false };
@@ -318,7 +458,22 @@ export function normalizeNode(raw, index = 0) {
     base.joinMode = mode;
     base.joinCount = mode === 'all' ? 0 : mode === 'any' ? 1 : intOr(source.joinCount, 1, 32, 2);
   }
-  if (kind === 'subflow') base.templateId = str(source.templateId, 40);
+  if (kind === 'subflow') {
+    base.templateId = str(source.templateId, 40);
+    base.moduleId = /^mod_[a-z][a-z0-9_]{2,39}$/.test(String(source.moduleId || ''))
+      ? String(source.moduleId)
+      : '';
+    base.params = normalizeSubflowParams(source.params);
+  }
+  if (kind === 'switch') base.switch = normalizeSwitchConfig(source.switch, source.id, null);
+  if (kind === 'fan-out' || (kind === 'agent' && isObj(source.fanOut)))
+    base.fanOut = normalizeFanOut(source.fanOut);
+  if (kind === 'approval' || (kind === 'agent' && isObj(source.approval))) {
+    base.approval = normalizeApproval(source.approval);
+  }
+  if (kind === 'transform' || (kind === 'agent' && isObj(source.transform))) {
+    base.transform = normalizeTransform(source.transform);
+  }
   if (COMPOSITE_KINDS.includes(kind)) {
     const rawParams = isObj(source.params) ? source.params : {};
     if (kind === 'panel') base.params = normalizePanelParams(rawParams, source);
