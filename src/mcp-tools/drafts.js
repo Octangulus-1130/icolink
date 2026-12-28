@@ -1,5 +1,14 @@
 /* eslint-disable complexity -- MCP 草稿工具做权限/范围/确认门校验，分支集中便于核对。 */
-import { createThreadWithPlan, getDraft, applyDraftPatch, runDraft } from '../drafts/service.js';
+import {
+  createThreadWithPlan,
+  getDraft,
+  getDraftHistory,
+  getDraftVersion,
+  applyDraftPatch,
+  patchDraft,
+  undoDraft,
+  runDraft,
+} from '../drafts/service.js';
 import { authorizeCwd } from '../security.js';
 import { projectAllowed, scopeAllows, checkWorkspaceAccess, checkQuota } from '../mcp-permissions.js';
 import { projectOwnerForCwd } from '../projects.js';
@@ -240,11 +249,17 @@ export async function draftApplyPatchTool(ctx) {
       mode: args.mode === 'apply' ? 'apply' : 'preview',
       ...(Array.isArray(args.ops) ? { ops: args.ops } : {}),
       ...(typeof args.instruction === 'string' ? { instruction: args.instruction } : {}),
+      ...(typeof args.selectedNodeId === 'string' ? { selectedNodeId: args.selectedNodeId } : {}),
       ...(args.target === 'new-draft' ? { target: 'new-draft' } : {}),
       ...(args.riskAck === true ? { riskAck: true } : {}),
       ...(typeof args.requestId === 'string' ? { requestId: args.requestId } : {}),
     };
-    const result = await applyDraftPatch(core, args.draftId, body);
+    // 受限客户端：在服务层事务内（落盘前）校验候选草稿的项目/工作区/Harness 范围，避免 TOCTOU 与重复 LLM 调用。
+    const allowed = allowedHarnessIdsFor(core, profile);
+    const result = await applyDraftPatch(core, args.draftId, body, {
+      ...(allowed ? { allowedHarnessIds: allowed } : {}),
+      validateDraft: (candidate) => draftScopeMessage(core, profile, candidate),
+    });
     return jsonDone(done, result, result.ok === false ? result.code || 'patch_invalid' : 'ok');
   } catch (error) {
     return done(`改图失败：${safe(error).message}`, true, safe(error).code);
@@ -287,9 +302,112 @@ export async function draftConfirmRunTool(ctx) {
   }
 }
 
+export async function draftPatchTool(ctx) {
+  const { args, core, done, profile } = ctx;
+  try {
+    const current = getDraft(core, args.draftId).draft;
+    const denied = draftScopeMessage(core, profile, current);
+    if (denied) return done(`编辑草稿失败：${denied.message}`, true, denied.code);
+    if (Array.isArray(args.ops) || args.graph || args.params || args.defaults) {
+      const touched = new Set();
+      collectHarnessIds(
+        { ops: args.ops, graph: args.graph, params: args.params, defaults: args.defaults },
+        touched,
+      );
+      for (const id of touched) {
+        if (!scopeAllows(profile?.allow?.harnesses, id)) {
+          return done(
+            `编辑草稿失败：客户端 ${profile.id} 不允许调用 Harness：${id}`,
+            true,
+            'harness_forbidden',
+          );
+        }
+      }
+    }
+    if (args.target && typeof args.target === 'object') {
+      const nextProject = typeof args.target.projectId === 'string' ? args.target.projectId.trim() : '';
+      if (args.target.projectId !== undefined && !projectAllowed(profile?.allow?.projects, nextProject)) {
+        return done(
+          `编辑草稿失败：客户端 ${profile.id} 不允许访问项目：${nextProject || '(无)'}`,
+          true,
+          'project_forbidden',
+        );
+      }
+      if (typeof args.target.cwd === 'string' && args.target.cwd) {
+        const cwdDenied = !workspaceAllowed(core, profile, args.target.cwd);
+        if (cwdDenied) return done(`编辑草稿失败：工作目录不被允许。`, true, 'cwd_forbidden');
+      }
+    }
+    const body = {
+      baseRevision: args.baseRevision,
+      ...(args.graph && typeof args.graph === 'object' ? { graph: args.graph } : {}),
+      ...(Array.isArray(args.ops) ? { ops: args.ops } : {}),
+      ...(typeof args.title === 'string' ? { title: args.title } : {}),
+      ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+      ...(typeof args.promptTemplate === 'string' ? { promptTemplate: args.promptTemplate } : {}),
+      ...(Array.isArray(args.params) ? { params: args.params } : {}),
+      ...(args.defaults && typeof args.defaults === 'object' ? { defaults: args.defaults } : {}),
+      ...(args.target && typeof args.target === 'object' ? { target: args.target } : {}),
+      ...(args.riskAck === true ? { riskAck: true } : {}),
+      ...(args.strict === true ? { strict: true } : {}),
+    };
+    const allowed = allowedHarnessIdsFor(core, profile);
+    const result = await patchDraft(core, args.draftId, body, {
+      ...(allowed ? { allowedHarnessIds: allowed } : {}),
+      validateDraft: (candidate) => draftScopeMessage(core, profile, candidate),
+    });
+    return jsonDone(done, result, 'ok');
+  } catch (error) {
+    return done(`编辑草稿失败：${safe(error).message}`, true, safe(error).code);
+  }
+}
+
+export async function draftUndoTool(ctx) {
+  const { args, core, done, profile } = ctx;
+  try {
+    const current = getDraft(core, args.draftId).draft;
+    const denied = draftScopeMessage(core, profile, current);
+    if (denied) return done(`撤销草稿失败：${denied.message}`, true, denied.code);
+    const allowed = allowedHarnessIdsFor(core, profile);
+    const result = await undoDraft(
+      core,
+      args.draftId,
+      {
+        baseRevision: args.baseRevision,
+        ...(args.toRevision !== undefined ? { toRevision: args.toRevision } : {}),
+      },
+      {
+        ...(allowed ? { allowedHarnessIds: allowed } : {}),
+        validateDraft: (candidate) => draftScopeMessage(core, profile, candidate),
+      },
+    );
+    return jsonDone(done, result, 'ok');
+  } catch (error) {
+    return done(`撤销草稿失败：${safe(error).message}`, true, safe(error).code);
+  }
+}
+
+export async function draftVersionsTool(ctx) {
+  const { args, core, done, profile } = ctx;
+  try {
+    const current = getDraft(core, args.draftId).draft;
+    const denied = draftScopeMessage(core, profile, current);
+    if (denied) return done(`读取草稿版本失败：${denied.message}`, true, denied.code);
+    if (args.revision !== undefined) {
+      return jsonDone(done, getDraftVersion(core, args.draftId, args.revision));
+    }
+    return jsonDone(done, getDraftHistory(core, args.draftId));
+  } catch (error) {
+    return done(`读取草稿版本失败：${safe(error).message}`, true, safe(error).code);
+  }
+}
+
 export const DRAFT_TOOLS = {
   icolink_threads_create: threadsCreateTool,
   icolink_draft_get: draftGetTool,
   icolink_draft_apply_patch: draftApplyPatchTool,
+  icolink_draft_patch: draftPatchTool,
+  icolink_draft_undo: draftUndoTool,
+  icolink_draft_versions: draftVersionsTool,
   icolink_draft_confirm_run: draftConfirmRunTool,
 };

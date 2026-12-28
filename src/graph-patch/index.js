@@ -1,6 +1,12 @@
-/* eslint-disable complexity, max-lines-per-function -- 结构改图按 op 类型逐项校验与落盘，集中一处便于核对原子性。 */
-import { normalizeLimits, normalizePolicy } from '../budget.js';
-import { COMPOSITE_KINDS, LOGICAL_KINDS, NODE_ID_RE, RESERVED_NODE_IDS } from '../drafts/schema.js';
+/* eslint-disable complexity, max-lines, max-lines-per-function -- 结构改图按 op 类型逐项校验与落盘，集中一处便于核对原子性。 */
+import { clampBudgetToCeiling, normalizeLimits, normalizePolicy } from '../budget.js';
+import {
+  COMPOSITE_KINDS,
+  LOGICAL_KINDS,
+  NODE_ID_RE,
+  PANEL_ROLES,
+  RESERVED_NODE_IDS,
+} from '../drafts/schema.js';
 import { normalizeNode, DRAFT_LIMITS } from '../drafts/schema.js';
 
 const ALLOWED_OPS = new Set([
@@ -17,6 +23,7 @@ const ALLOWED_OPS = new Set([
   'updateBudget',
   'updateTrigger',
   'updateLayout',
+  'updateParticipant',
 ]);
 
 const FORBIDDEN_NODE_KEYS = new Set([
@@ -162,8 +169,34 @@ function applyOneOp(state, op, ctx) {
     }
     if (patch.params !== undefined) {
       if (!COMPOSITE_KINDS.includes(target.kind)) return fail('patch_invalid', '只有复合块支持 params');
+      if (!patch.params || typeof patch.params !== 'object' || Array.isArray(patch.params))
+        return fail('patch_invalid', 'params 必须是对象');
+      target.params = { ...(target.params || {}), ...clone(patch.params) };
     }
-    Object.assign(target, clone(patch));
+    const rest = clone(patch);
+    delete rest.params;
+    if (rest.reviewPolicy && typeof rest.reviewPolicy === 'object') {
+      rest.reviewPolicy = { ...(target.reviewPolicy || {}), ...rest.reviewPolicy };
+    }
+    if (rest.retryPolicy && typeof rest.retryPolicy === 'object') {
+      rest.retryPolicy = { ...(target.retryPolicy || {}), ...rest.retryPolicy };
+    }
+    Object.assign(target, rest);
+    if (
+      target.kind === 'agent' &&
+      target.description !== undefined &&
+      !String(target.description || '').trim()
+    ) {
+      return fail('patch_invalid', '任务节点需要描述');
+    }
+    if (
+      target.kind === 'agent' &&
+      target.reviewer &&
+      target.reviewer === target.assignedHarness &&
+      (target.reviewPolicy?.independence || 'different-harness') === 'different-harness'
+    ) {
+      return fail('review_not_independent', '复核者不能与被复核任务使用同一个 Harness');
+    }
     return { ok: true };
   }
   if (kind === 'removeNode') {
@@ -176,7 +209,8 @@ function applyOneOp(state, op, ctx) {
       (t) =>
         t.branch?.ref === target.id ||
         t.when?.ref === target.id ||
-        (t.kind === 'review' && (t.params?.targetId === target.id || (t.dependencies || []).length === 1)) ||
+        (t.kind === 'review' &&
+          (t.params?.targetId === target.id || (t.dependencies || []).includes(target.id))) ||
         (t.kind === 'loop' && t.params?.until?.refId === target.id),
     );
     if (op.cascade === false) {
@@ -193,20 +227,50 @@ function applyOneOp(state, op, ctx) {
       const blocking = others.filter(
         (t) =>
           (t.kind === 'review' &&
-            (t.params?.targetId === target.id ||
-              ((t.dependencies || []).length === 1 && (t.dependencies || [])[0] === target.id))) ||
+            (t.params?.targetId === target.id || (t.dependencies || []).includes(target.id))) ||
           (t.kind === 'loop' &&
             (t.params?.until?.refId === target.id ||
               (t.params?.body?.tasks || []).some((x) => x.id === target.id))),
       );
       if (blocking.length) return fail('patch_reference_conflict', '复合块仍引用被删除节点');
-      for (const other of others) {
-        if ((other.dependencies || []).includes(target.id)) {
-          other.dependencies = other.dependencies.filter((d) => d !== target.id);
+      // 传递式计算级联删除集合：被删节点自身 + 因此失去全部上游的 verify/condition 单入节点。
+      const removedIds = new Set([target.id]);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const node of tasks) {
+          if (removedIds.has(node.id)) continue;
+          if (!['verify', 'condition'].includes(node.kind)) continue;
+          const remainingDeps = (node.dependencies || []).filter((d) => !removedIds.has(d));
+          if (!remainingDeps.length) {
+            removedIds.add(node.id);
+            grew = true;
+          }
         }
-        if (other.branch?.ref === target.id) other.branch = null;
-        if (other.when?.ref === target.id) other.when = null;
       }
+      // 级联节点若被复合块参数引用，整体拒绝，避免悬空引用落盘。
+      const blockingCascade = tasks.filter(
+        (t) =>
+          !removedIds.has(t.id) &&
+          ((t.kind === 'review' &&
+            ((t.params?.targetId && removedIds.has(t.params.targetId)) ||
+              (t.dependencies || []).some((d) => removedIds.has(d)))) ||
+            (t.kind === 'loop' &&
+              ((t.params?.until?.refId && removedIds.has(t.params.until.refId)) ||
+                (t.params?.body?.tasks || []).some((x) => removedIds.has(x.id))))),
+      );
+      if (blockingCascade.length) return fail('patch_reference_conflict', '复合块仍引用被删除节点');
+      const kept = [];
+      for (const node of tasks) {
+        if (removedIds.has(node.id)) continue;
+        const nextDeps = (node.dependencies || []).filter((d) => !removedIds.has(d));
+        const branch = node.branch && removedIds.has(node.branch.ref) ? null : node.branch;
+        const when = node.when && removedIds.has(node.when.ref) ? null : node.when;
+        const next = { ...node, dependencies: nextDeps, branch, when };
+        kept.push(next);
+      }
+      state.tasks = kept;
+      return { ok: true };
     }
     tasks.splice(index, 1);
     return { ok: true };
@@ -289,13 +353,29 @@ function applyOneOp(state, op, ctx) {
     const id = typeof op.id === 'string' && op.id ? op.id : nextNodeId(tasks, 'loop');
     if (tasks.some((t) => t.id === id)) return fail('patch_invalid', '节点 id 重复');
     let bodyTasks = [];
+    let externalDeps = [];
+    let downstreamIds = [];
     if (Array.isArray(op.targetNodeIds) && op.targetNodeIds.length) {
       const moved = new Set(op.targetNodeIds);
       bodyTasks = tasks.filter((t) => moved.has(t.id));
       if (!bodyTasks.length) return fail('patch_invalid', 'targetNodeIds 没有匹配节点');
-      state.tasks = tasks.filter((t) => !moved.has(t.id));
       const movedIds = new Set(bodyTasks.map((t) => t.id));
-      for (const t of bodyTasks) t.dependencies = (t.dependencies || []).filter((d) => movedIds.has(d));
+      for (const t of bodyTasks) {
+        for (const dep of t.dependencies || []) {
+          if (!movedIds.has(dep) && !externalDeps.includes(dep)) externalDeps.push(dep);
+        }
+        t.dependencies = (t.dependencies || []).filter((d) => movedIds.has(d));
+      }
+      state.tasks = tasks.filter((t) => !movedIds.has(t.id));
+      for (const t of state.tasks) {
+        const had = (t.dependencies || []).some((d) => movedIds.has(d));
+        if (had) {
+          t.dependencies = (t.dependencies || []).filter((d) => !movedIds.has(d));
+          downstreamIds.push(t.id);
+        }
+        if (t.branch?.ref && movedIds.has(t.branch.ref)) t.branch = null;
+        if (t.when?.ref && movedIds.has(t.when.ref)) t.when = null;
+      }
     } else if (op.body?.tasks && Array.isArray(op.body.tasks)) {
       bodyTasks = op.body.tasks;
     } else {
@@ -304,14 +384,18 @@ function applyOneOp(state, op, ctx) {
     if (bodyTasks.length < 1 || bodyTasks.length > 8) return fail('patch_invalid', '循环体需要 1–8 个节点');
     if (bodyTasks.some((t) => ['loop', 'panel', 'parallel'].includes(t.kind)))
       return fail('patch_invalid', '循环体不支持嵌套');
+    const loopDeps = Array.isArray(op.from) ? op.from : externalDeps;
+    for (const dep of loopDeps)
+      if (!state.tasks.some((t) => t.id === dep)) return fail('patch_dangling_ref', '循环依赖节点不存在');
     const node = normalizeNode(
       {
         id,
         kind: 'loop',
         title: op.title || '有界迭代',
-        dependencies: Array.isArray(op.from) ? op.from : [],
+        dependencies: loopDeps,
         params: {
           maxIterations: Number(op.maxIterations),
+          minIterations: Number(op.minIterations) || 1,
           until: op.until || {
             refId: bodyTasks[bodyTasks.length - 1].id,
             op: 'contains',
@@ -324,9 +408,11 @@ function applyOneOp(state, op, ctx) {
       state.tasks.length,
     );
     state.tasks.push(node);
-    for (const toId of Array.isArray(op.to) ? op.to : []) {
+    const toIds = new Set([...(Array.isArray(op.to) ? op.to : []), ...downstreamIds]);
+    for (const toId of toIds) {
       const target = state.tasks.find((t) => t.id === toId);
-      if (target) target.dependencies = [...new Set([...(target.dependencies || []), id])];
+      if (target && target.id !== id)
+        target.dependencies = [...new Set([...(target.dependencies || []), id])];
     }
     if (hasCycle(state.tasks)) return fail('patch_invalid', '加边后形成环');
     return { ok: true };
@@ -370,13 +456,37 @@ function applyOneOp(state, op, ctx) {
   }
   if (kind === 'addDiscussion') {
     const rawParticipants = Array.isArray(op.participants) ? op.participants : [];
+    if (rawParticipants.length > 8) return fail('patch_invalid', '讨论参与者最多 8 人');
     const participants = rawParticipants.length
-      ? rawParticipants.slice(0, 8)
+      ? rawParticipants
       : (ctx.harnessIds || []).slice(0, 3).map((harnessId, i) => ({
           harnessId,
           role: i === 0 ? 'proposer' : i === 1 ? 'red-team' : 'participant',
         }));
     if (participants.length < 2) return fail('patch_invalid', '讨论需要至少 2 个参与者');
+    for (const p of participants) {
+      if (p && p.role !== undefined && !PANEL_ROLES.includes(p.role)) {
+        return fail('patch_invalid', `讨论角色不合法：${String(p.role).slice(0, 20)}`);
+      }
+    }
+    const rawRounds = op.maxRounds === undefined ? 2 : Number(op.maxRounds);
+    if (!Number.isInteger(rawRounds) || rawRounds < 1 || rawRounds > 5) {
+      return fail('patch_invalid', '讨论轮数必须是 1–5');
+    }
+    const rawMin = op.minRounds === undefined ? 1 : Number(op.minRounds);
+    if (!Number.isInteger(rawMin) || rawMin < 1 || rawMin > rawRounds) {
+      return fail('patch_invalid', '最小轮数必须不超过最大轮数');
+    }
+    const consensus =
+      op.consensus && typeof op.consensus === 'object'
+        ? op.consensus
+        : { strategy: 'all', quorum: 0, untilField: 'continue' };
+    if (
+      consensus.strategy !== undefined &&
+      !['all', 'quorum', 'judge', 'until'].includes(consensus.strategy)
+    ) {
+      return fail('patch_invalid', '共识策略不合法');
+    }
     const id = typeof op.id === 'string' && op.id ? op.id : nextNodeId(tasks, 'panel');
     if (tasks.some((t) => t.id === id)) return fail('patch_invalid', '节点 id 重复');
     const node = normalizeNode(
@@ -391,9 +501,9 @@ function applyOneOp(state, op, ctx) {
               ? op.topic
               : (ctx.prompt || '讨论主题').slice(0, 500),
           participants,
-          maxRounds: Number(op.maxRounds) || 2,
-          minRounds: Number(op.minRounds) || 1,
-          consensus: op.consensus || { strategy: 'all' },
+          maxRounds: rawRounds,
+          minRounds: rawMin,
+          consensus,
           finalSynthesizer: op.finalSynthesizer || '',
           autoAssign: participants.some((p) => !p.harnessId),
         },
@@ -411,12 +521,13 @@ function applyOneOp(state, op, ctx) {
   if (kind === 'updateParams') {
     if (op.scope === 'draft') {
       const params = op.params && typeof op.params === 'object' ? op.params : {};
-      const keys = new Set(['title', 'promptTemplate', 'defaults']);
+      const keys = new Set(['title', 'promptTemplate', 'defaults', 'prompt']);
       for (const key of Object.keys(params)) {
         if (FORBIDDEN_NODE_KEYS.has(key)) return fail('patch_field_forbidden', `禁止修改字段：${key}`);
         if (!keys.has(key)) return fail('patch_unsupported', `草稿级 updateParams 不支持 ${key}`);
       }
       if (params.title !== undefined) state.draftFields.title = String(params.title).slice(0, 60);
+      if (params.prompt !== undefined) state.draftFields.prompt = String(params.prompt).slice(0, 8000);
       if (params.promptTemplate !== undefined)
         state.draftFields.promptTemplate = String(params.promptTemplate).slice(0, 8000);
       if (params.defaults && typeof params.defaults === 'object')
@@ -439,6 +550,7 @@ function applyOneOp(state, op, ctx) {
     return fail('patch_invalid', 'updateParams scope 必须是 draft 或 node');
   }
   if (kind === 'updateBudget') {
+    state.draftFields.budgetTouched = true;
     if (op.budget === null) {
       state.draftFields.budget = null;
       return { ok: true };
@@ -454,11 +566,108 @@ function applyOneOp(state, op, ctx) {
       }
     }
     const normalized = {
-      policy: normalizePolicy(op.budget.policy, 'stop'),
+      policy: normalizePolicy(op.budget.policy, state.draftFields.budget?.policy || 'stop'),
       limits: normalizeLimits(limits || {}),
     };
-    state.draftFields.budget = normalized;
-    state.warnings.push({ code: 'budget_clamped', text: '预算已按全局上限夹紧' });
+    let finalBudget = normalized;
+    if (ctx.budgetCeiling) {
+      const clamped = clampBudgetToCeiling(ctx.budgetCeiling, normalized);
+      if (clamped) finalBudget = clamped;
+      if (JSON.stringify(finalBudget.limits) !== JSON.stringify(normalized.limits)) {
+        state.warnings.push({ code: 'budget_clamped', text: '预算已按全局上限夹紧' });
+      }
+    }
+    state.draftFields.budget = finalBudget;
+    return { ok: true };
+  }
+  if (kind === 'updateParticipant') {
+    const node = tasks.find((t) => t.id === op.nodeId);
+    if (!node || !['panel', 'parallel'].includes(node.kind))
+      return fail('patch_invalid', '参与者操作只支持 panel/parallel 复合块');
+    const list = Array.isArray(node.params?.participants) ? [...node.params.participants] : [];
+    const action = op.action || 'update';
+    const forbidden = [];
+    collectForbidden(op, forbidden);
+    if (forbidden.length) return fail('patch_field_forbidden', `禁止修改字段：${forbidden[0]}`);
+    const findIndex = () => {
+      if (
+        op.index !== undefined &&
+        op.index !== null &&
+        op.index !== '' &&
+        Number.isInteger(Number(op.index)) &&
+        Number(op.index) >= 0 &&
+        Number(op.index) < list.length
+      ) {
+        return Number(op.index);
+      }
+      if (typeof op.matchHarnessId === 'string' && op.matchHarnessId) {
+        const idx = list.findIndex((p) => p.harnessId === op.matchHarnessId);
+        if (idx !== -1) return idx;
+      }
+      if (typeof op.matchName === 'string' && op.matchName) {
+        const idx = list.findIndex(
+          (p) => p.name === op.matchName || p.title === op.matchName || p.harnessId === op.matchName,
+        );
+        if (idx !== -1) return idx;
+      }
+      return -1;
+    };
+    if (action === 'remove') {
+      const idx = findIndex();
+      if (idx === -1) return fail('patch_invalid', '找不到要移除的参与者');
+      if (list.length <= 2) return fail('patch_invalid', '参与者至少需要 2 人');
+      list.splice(idx, 1);
+      node.params = { ...(node.params || {}), participants: list };
+      return { ok: true };
+    }
+    const raw = op.participant && typeof op.participant === 'object' ? op.participant : op;
+    if (action === 'add') {
+      if (list.length >= 8) return fail('patch_invalid', '参与者最多 8 人');
+      const harnessId = String(raw.harnessId || '')
+        .trim()
+        .slice(0, 40);
+      if (!harnessId && node.kind !== 'panel') return fail('patch_invalid', '并行参与者需要指定 Harness');
+      if (node.kind === 'panel') {
+        const role = typeof raw.role === 'string' && raw.role ? raw.role : 'participant';
+        if (!PANEL_ROLES.includes(role)) return fail('patch_invalid', '讨论角色不合法');
+        list.push({
+          harnessId,
+          role,
+          name: String(raw.name || '').slice(0, 40),
+          promptOverride: String(raw.promptOverride || '').slice(0, 1000),
+        });
+      } else {
+        list.push({
+          harnessId,
+          title: String(raw.title || '').slice(0, 60),
+          prompt: String(raw.prompt || '').slice(0, 2000),
+        });
+      }
+      node.params = { ...(node.params || {}), participants: list };
+      return { ok: true };
+    }
+    if (action !== 'update') return fail('patch_invalid', 'updateParticipant action 不合法');
+    const idx = findIndex();
+    if (idx === -1) return fail('patch_invalid', '找不到要修改的参与者');
+    const current = { ...list[idx] };
+    if (raw.harnessId !== undefined)
+      current.harnessId = String(raw.harnessId || '')
+        .trim()
+        .slice(0, 40);
+    if (node.kind === 'panel') {
+      if (raw.role !== undefined) {
+        if (!PANEL_ROLES.includes(raw.role)) return fail('patch_invalid', '讨论角色不合法');
+        current.role = raw.role;
+      }
+      if (raw.name !== undefined) current.name = String(raw.name || '').slice(0, 40);
+      if (raw.promptOverride !== undefined)
+        current.promptOverride = String(raw.promptOverride || '').slice(0, 1000);
+    } else {
+      if (raw.title !== undefined) current.title = String(raw.title || '').slice(0, 60);
+      if (raw.prompt !== undefined) current.prompt = String(raw.prompt || '').slice(0, 2000);
+    }
+    list[idx] = current;
+    node.params = { ...(node.params || {}), participants: list };
     return { ok: true };
   }
   if (kind === 'updateTrigger') {
@@ -471,6 +680,7 @@ function applyOneOp(state, op, ctx) {
       return fail('patch_invalid', 'trigger_type_phase_gated');
     }
     let node = op.nodeId ? tasks.find((t) => t.id === op.nodeId) : tasks.find((t) => t.kind === 'trigger');
+    const createdTrigger = !node;
     if (!node) {
       const id = op.nodeId || nextNodeId(tasks, 'trg');
       if (tasks.some((t) => t.id === id)) return fail('patch_invalid', '节点 id 重复');
@@ -482,6 +692,17 @@ function applyOneOp(state, op, ctx) {
     }
     if (node.kind !== 'trigger') return fail('patch_invalid', '目标不是 trigger 节点');
     node.trigger = { ...(node.trigger || {}), ...clone(trigger), type: 'manual' };
+    // 仅新建 trigger 时自动接到当前根节点（满足起点/出边校验）；启停已有 trigger 不改图结构。
+    const hasOut = tasks.some((t) => t.id !== node.id && (t.dependencies || []).includes(node.id));
+    if (createdTrigger && !hasOut) {
+      const roots = tasks.filter(
+        (t) => t.id !== node.id && !(t.dependencies || []).some((d) => d !== node.id),
+      );
+      const targets = roots.length ? roots : tasks.filter((t) => t.id !== node.id).slice(0, 1);
+      for (const target of targets) {
+        target.dependencies = [...new Set([node.id, ...(target.dependencies || [])])];
+      }
+    }
     return { ok: true };
   }
   if (kind === 'updateLayout') {
@@ -522,8 +743,11 @@ export function applyGraphOps(draft, ops, ctx = {}) {
     tasks: clone(Array.isArray(draft?.graph?.tasks) ? draft.graph.tasks : []),
     draftFields: {
       title: draft?.title || '',
+      prompt: draft?.prompt || '',
       promptTemplate: draft?.promptTemplate || '',
       budget: draft?.defaults?.budget ?? null,
+      // 区分「未触碰预算」与「显式设为 null」：未触碰保持原预算。
+      budgetTouched: false,
       defaultsPatch: null,
     },
     warnings: [],
@@ -553,7 +777,8 @@ function nodeSummary(node) {
   return { id: node.id, kind: node.kind, title: node.title || '' };
 }
 
-export function diffDrafts(before, after, { agentCallsBefore = 0, agentCallsAfter = 0 } = {}) {
+export function diffDrafts(before, after, options = {}) {
+  const { agentCallsBefore = 0, agentCallsAfter = 0, budgetCeiling = null } = options;
   const beforeTasks = Array.isArray(before?.graph?.tasks) ? before.graph.tasks : [];
   const afterTasks = Array.isArray(after?.graph?.tasks) ? after.graph.tasks : [];
   const beforeById = new Map(beforeTasks.map((n) => [n.id, n]));
@@ -583,6 +808,8 @@ export function diffDrafts(before, after, { agentCallsBefore = 0, agentCallsAfte
     'joinCount',
     'files',
     'templateId',
+    'trigger',
+    'dependencies',
   ];
   for (const node of afterTasks) {
     const prev = beforeById.get(node.id);
@@ -618,16 +845,179 @@ export function diffDrafts(before, after, { agentCallsBefore = 0, agentCallsAfte
     changed.some((c) => c.fields.some((f) => f !== 'position')) ||
     edgesAdded.length ||
     edgesRemoved.length;
+
+  // ── 风险分级（契约 §5.3/5.4）──
+  const reasons = [];
   let risk = 'low';
-  if (removed.length >= 2 || added.length > 4) risk = 'high';
-  else if (
-    removed.length >= 1 ||
-    added.length >= 1 ||
-    edgesAdded.length ||
-    edgesRemoved.length ||
-    changed.some((c) => c.fields.includes('params'))
-  )
-    risk = 'medium';
+  const bump = (level) => {
+    if (level === 'high') risk = 'high';
+    else if (level === 'medium' && risk === 'low') risk = 'medium';
+  };
+  const nonLayoutChanges = changed.filter((c) => c.fields.some((f) => f !== 'position'));
+  if (removed.length >= 2) {
+    bump('high');
+    reasons.push('removed_multiple_nodes');
+  }
+  if (added.length > 4) {
+    bump('high');
+    reasons.push('added_many_nodes');
+  }
+  if (edgesAdded.length + edgesRemoved.length >= 4) {
+    bump('high');
+    reasons.push('bulk_reconnect');
+  }
+  const triggerChanged =
+    added.some((n) => n.kind === 'trigger') ||
+    removed.some((n) => n.kind === 'trigger') ||
+    nonLayoutChanges.some((c) => c.fields.includes('trigger'));
+  if (triggerChanged) {
+    bump('high');
+    reasons.push('trigger_changed');
+  }
+  // 预算显著提高：相对原值 > 1.5 倍，或超过全局上限一半
+  const beforeBudget = before?.defaults?.budget || null;
+  const afterBudget = after?.defaults?.budget || null;
+  const ceilingLimits =
+    budgetCeiling && typeof budgetCeiling === 'object'
+      ? budgetCeiling.limits || budgetCeiling
+      : budgetCeiling || {};
+  let budgetRaised = false;
+  if (afterBudget && typeof afterBudget === 'object') {
+    const beforeLimits = beforeBudget?.limits || {};
+    const afterLimits = afterBudget.limits || {};
+    for (const key of [
+      'maxCostUsd',
+      'maxTokens',
+      'maxDurationMs',
+      'maxAgents',
+      'maxConcurrent',
+      'maxOutputChars',
+    ]) {
+      const prev = Number(beforeLimits[key]);
+      const next = Number(afterLimits[key]);
+      if (!Number.isFinite(next) || next <= 0) continue;
+      if (Number.isFinite(prev) && prev > 0 && next > prev * 1.5) {
+        budgetRaised = true;
+        break;
+      }
+      const cap = Number(ceilingLimits[key]);
+      if (Number.isFinite(cap) && cap > 0 && next > cap / 2 && (!Number.isFinite(prev) || next > prev)) {
+        budgetRaised = true;
+        break;
+      }
+    }
+  }
+  if (budgetRaised) {
+    bump('high');
+    reasons.push('budget_raised');
+  }
+  if (
+    beforeBudget &&
+    afterBudget &&
+    beforeBudget.policy &&
+    afterBudget.policy &&
+    beforeBudget.policy !== afterBudget.policy
+  ) {
+    const order = { stop: 0, ask: 1, degrade: 2 };
+    if ((order[afterBudget.policy] ?? 0) > (order[beforeBudget.policy] ?? 0)) {
+      bump('medium');
+      reasons.push('budget_policy_relaxed');
+    }
+  }
+  // 参数变化细粒度：轮数/参与者/共识等
+  for (const c of nonLayoutChanges) {
+    if (!c.fields.includes('params')) continue;
+    const prevParams = c.before.params || {};
+    const nextParams = c.after.params || {};
+    const prevRounds = Number(prevParams.maxRounds ?? prevParams.maxIterations ?? 0);
+    const nextRounds = Number(nextParams.maxRounds ?? nextParams.maxIterations ?? 0);
+    const roundDelta = Math.abs(nextRounds - prevRounds);
+    if (roundDelta > 1) {
+      bump('medium');
+      reasons.push('rounds_changed');
+    }
+    const prevParticipants = Array.isArray(prevParams.participants) ? prevParams.participants.length : 0;
+    const nextParticipants = Array.isArray(nextParams.participants) ? nextParams.participants.length : 0;
+    if (prevParticipants && nextParticipants && prevParticipants !== nextParticipants) {
+      bump('medium');
+      reasons.push('participants_changed');
+    }
+    const prevConsensus = JSON.stringify(prevParams.consensus ?? null);
+    const nextConsensus = JSON.stringify(nextParams.consensus ?? null);
+    if (prevConsensus !== nextConsensus) {
+      bump('medium');
+      reasons.push('consensus_changed');
+    }
+    const prevReviewer = prevParams.reviewerHarness ?? '';
+    const nextReviewer = nextParams.reviewerHarness ?? '';
+    if (prevReviewer !== nextReviewer) bump('medium');
+    const prevRole = JSON.stringify((prevParams.participants || []).map((p) => p.role || ''));
+    const nextRole = JSON.stringify((nextParams.participants || []).map((p) => p.role || ''));
+    if (prevRole !== nextRole) bump('medium');
+    const changedKeys = Object.keys(nextParams).filter(
+      (k) => JSON.stringify(prevParams[k] ?? null) !== JSON.stringify(nextParams[k] ?? null),
+    );
+    const onlyHarmless = changedKeys.every((k) =>
+      [
+        'timeoutSec',
+        'instruction',
+        'topic',
+        'promptOverride',
+        'name',
+        'title',
+        'outputContract',
+        'readKnowledge',
+        'finalSynthesizer',
+        'synthesizerHarness',
+      ].includes(k),
+    );
+    if (!onlyHarmless) bump('medium');
+  }
+  // 去掉复核/验证属于降低质量保障 → medium
+  if (
+    nonLayoutChanges.some(
+      (c) =>
+        (c.fields.includes('reviewer') && c.before.reviewer && !c.after.reviewer) ||
+        (c.fields.includes('reviewPolicy') &&
+          Number(c.before.reviewPolicy?.maxRevisions ?? 0) >
+            Number(c.after.reviewPolicy?.maxRevisions ?? 0) &&
+          !c.after.reviewer),
+    ) ||
+    removed.some((n) => n.kind === 'review' || n.kind === 'verify')
+  ) {
+    bump('medium');
+    reasons.push('review_removed');
+  }
+  if (removed.length >= 1) bump('medium');
+  if (added.length >= 1) bump('medium');
+  if (edgesAdded.length || edgesRemoved.length) bump('medium');
+  if (semanticChange && risk === 'low' && reasons.length === 0) {
+    // 单字段更新（换执行者/加复核/改标题/预算内调整/轮数 ±1 等）保持 low；
+    // 其余未分类的 params/结构变化保守按 medium 处理。
+    const suspicious = nonLayoutChanges.some((c) =>
+      c.fields.some(
+        (f) =>
+          ![
+            'title',
+            'description',
+            'assignedHarness',
+            'reviewer',
+            'reviewPolicy',
+            'retryPolicy',
+            'when',
+            'branch',
+            'condition',
+            'joinMode',
+            'joinCount',
+            'files',
+            'templateId',
+            'dependencies',
+            'trigger',
+          ].includes(f),
+      ),
+    );
+    if (suspicious) bump('medium');
+  }
   return {
     nodes: { added, removed, changed: changed.slice(0, 32) },
     edges: { added: edgesAdded, removed: edgesRemoved },
@@ -648,6 +1038,8 @@ export function diffDrafts(before, after, { agentCallsBefore = 0, agentCallsAfte
       agentCallsBefore,
       agentCallsAfter,
       risk,
+      riskReasons: reasons.slice(0, 8),
+      requiresRiskAck: risk === 'high',
       semanticChange: Boolean(semanticChange),
     },
   };

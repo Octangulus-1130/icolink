@@ -1,5 +1,5 @@
 /* eslint-disable complexity -- CLI 子动作分发集中在一个函数便于核对确认门。 */
-/** Phase 1 CLI：drafts get/patch/confirm/run 与 threads new/show（全部走确认门）。 */
+/** Phase 1/2 CLI：drafts get/patch/apply/undo/versions/replan/confirm/run 与 threads new/show。 */
 import fs from 'node:fs';
 import process from 'node:process';
 import { createCore } from '../../src/core.js';
@@ -9,14 +9,19 @@ import { reportRun } from '../report-run.js';
 import {
   createThreadWithPlan,
   getDraft,
+  getDraftHistory,
+  getDraftVersion,
   patchDraft,
+  applyDraftPatch,
+  undoDraft,
+  replanDraft,
   confirmDraft,
   runDraft,
 } from '../../src/drafts/service.js';
 import { publicThread } from '../../src/drafts/sanitize.js';
 
 function parseRevision(value) {
-  if (value === undefined || value === null) return undefined;
+  if (value === undefined || value === null || value === '') return undefined;
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw new Error('--revision 需要正整数');
   return n;
@@ -34,7 +39,7 @@ export async function commandDrafts(argv, { parseArgs }) {
   const { flags, rest } = parseArgs(argv);
   const action = rest[0] || 'get';
   const id = rest[1] || '';
-  if (!id) {
+  if (!id && action !== 'list') {
     console.error('缺少草稿 id。示例：icolink drafts get drf_xxx');
     process.exitCode = 1;
     return;
@@ -59,13 +64,117 @@ export async function commandDrafts(argv, { parseArgs }) {
         }
         return;
       }
+      if (action === 'versions' || action === 'history') {
+        if (flags.rev !== undefined || flags.version !== undefined) {
+          const version = getDraftVersion(core, id, flags.rev !== undefined ? flags.rev : flags.version);
+          if (flags.json) console.log(JSON.stringify(version, null, 2));
+          else {
+            console.log(
+              `  草稿 ${version.draftId} · v${version.revision} · ${version.source} · ${version.summary}`,
+            );
+            for (const node of version.draft?.graph?.tasks || []) {
+              console.log(`  - ${node.id} [${node.kind}] ${node.title || ''}`);
+            }
+          }
+          return;
+        }
+        const history = getDraftHistory(core, id);
+        if (flags.json) console.log(JSON.stringify(history, null, 2));
+        else {
+          console.log(`  草稿 ${history.draftId} · 当前 v${history.currentRevision}`);
+          for (const item of history.items || []) {
+            console.log(
+              `  - v${item.revision}${item.current ? '（当前）' : ''} ${item.source} ${item.summary || ''}`,
+            );
+          }
+        }
+        return;
+      }
       if (action === 'patch') {
         const baseRevision = parseRevision(flags.revision);
         const body = readBodyFile(typeof flags.file === 'string' ? flags.file : '');
+        if (flags['risk-ack'] === true) body.riskAck = true;
+        if (flags.strict === true) body.strict = true;
         const result = await patchDraft(core, id, { ...body, ...(baseRevision ? { baseRevision } : {}) });
         if (flags.json) console.log(JSON.stringify(result, null, 2));
         else
           console.log(`  已更新草稿 ${id} → v${result.draft.revision}${result.changed ? '' : '（无变化）'}`);
+        return;
+      }
+      if (action === 'apply') {
+        const baseRevision = parseRevision(flags.revision);
+        const fileBody = typeof flags.file === 'string' && flags.file ? readBodyFile(flags.file) : {};
+        const instruction =
+          typeof flags.instruction === 'string'
+            ? flags.instruction
+            : typeof flags.text === 'string'
+              ? flags.text
+              : fileBody.instruction;
+        const body = {
+          ...fileBody,
+          ...(baseRevision ? { baseRevision } : {}),
+          ...(typeof instruction === 'string' ? { instruction } : {}),
+          mode: flags.mode === 'apply' ? 'apply' : 'preview',
+          ...(flags.target === 'new-draft' ? { target: 'new-draft' } : {}),
+          ...(flags['risk-ack'] === true ? { riskAck: true } : {}),
+          ...(typeof flags['request-id'] === 'string' ? { requestId: flags['request-id'] } : {}),
+          ...(typeof flags.selected === 'string' ? { selectedNodeId: flags.selected } : {}),
+        };
+        const result = await applyDraftPatch(core, id, body);
+        if (flags.json) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        if (!result.ok) {
+          console.error(`  改图未通过：${result.code || ''} ${result.message || ''}`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(
+          `  ${result.applied ? '已应用改图' : '预览改图'} · 风险 ${result.impact?.risk || 'low'} · ${result.summary || result.diff?.summary || ''}`,
+        );
+        if (result.applied) console.log(`  草稿 ${id} → v${result.revision}`);
+        else console.log(`  预览基于 v${result.revision}（未落盘）；应用请加 --mode apply`);
+        return;
+      }
+      if (action === 'replan') {
+        const baseRevision = parseRevision(flags.revision);
+        const instruction =
+          typeof flags.instruction === 'string'
+            ? flags.instruction
+            : typeof flags.text === 'string'
+              ? flags.text
+              : '';
+        const result = await replanDraft(core, id, {
+          ...(baseRevision ? { baseRevision } : {}),
+          mode: flags.mode === 'apply' ? 'apply' : 'preview',
+          ...(instruction ? { instruction } : {}),
+          ...(flags.target === 'new-draft' ? { target: 'new-draft' } : {}),
+          ...(typeof flags['plan-mode'] === 'string' ? { planMode: flags['plan-mode'] } : {}),
+          ...(typeof flags.module === 'string' ? { moduleId: flags.module } : {}),
+        });
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        else {
+          console.log(
+            `  ${result.applied ? '已重新规划' : '重新规划预览'} · v${result.revision} · ${result.plan?.rationale?.summary || ''}`,
+          );
+          const nodes = (result.draft || result.proposedDraft)?.graph?.tasks || [];
+          for (const node of nodes) console.log(`  - ${node.id} [${node.kind}] ${node.title || ''}`);
+        }
+        return;
+      }
+      if (action === 'undo') {
+        const baseRevision = parseRevision(flags.revision);
+        const toRevision = flags.to !== undefined ? parseRevision(flags.to) : undefined;
+        const result = await undoDraft(core, id, {
+          ...(baseRevision ? { baseRevision } : {}),
+          ...(toRevision ? { toRevision } : {}),
+        });
+        if (flags.json) console.log(JSON.stringify(result, null, 2));
+        else
+          console.log(
+            `  已撤销草稿 ${id} 到 v${result.restoredFrom} → 新版本 v${result.revision}（确认已失效）`,
+          );
         return;
       }
       if (action === 'confirm') {
@@ -92,6 +201,7 @@ export async function commandDrafts(argv, { parseArgs }) {
         const result = await runDraft(core, id, {
           confirmedRevision: revision ?? draft.revision,
           confirm: true,
+          ...(flags.rerun === true ? { rerun: true } : {}),
         });
         if (flags.json) {
           console.log(JSON.stringify(result, null, 2));
@@ -103,14 +213,16 @@ export async function commandDrafts(argv, { parseArgs }) {
         core.store.persist();
         return;
       }
-      console.error(`未知 drafts 动作：${action}（可用：get / patch / confirm / run）`);
+      console.error(
+        `未知 drafts 动作：${action}（可用：get / patch / apply / undo / versions / replan / confirm / run）`,
+      );
       process.exitCode = 1;
     } catch (error) {
       console.error(String(error?.message || error));
       process.exitCode = 1;
     }
   };
-  if (action === 'patch' || action === 'confirm' || action === 'run') {
+  if (['patch', 'apply', 'undo', 'replan', 'confirm', 'run'].includes(action)) {
     return withWrite(core, 'CLI 草稿', run);
   }
   return run();

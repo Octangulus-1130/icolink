@@ -35,7 +35,7 @@ function isWithin(cwd, root) {
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
+function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots, readOnlyWorkspace = false }) {
   // 挂载是「后挂载遮蔽先挂载」。落在 cwd 里面的只读路径（典型是 cwd/.git）
   // 如果排在 `--bind cwd` 之前，会被那一步整个盖掉——它看起来只读，实际可写，
   // 而 `.git/hooks/*` 由宿主 git 在沙箱外执行，等于把边界捅了个洞。
@@ -78,7 +78,8 @@ function bwrapArgs({ command, args, cwd, allowNetwork, readOnlyRoots }) {
     // /usr 之外。只挂系统目录的话，沙箱里连可执行文件都找不到，表现为
     // 「bwrap 启动失败」，很容易被误读成隔离机制不可用。
     ...outsideRoots.flatMap((root) => ['--ro-bind-try', root, root]),
-    '--bind',
+    // readOnlyWorkspace=true 时工作目录本身也只读挂载（LLM 改图等只读意图调用）。
+    readOnlyWorkspace ? '--ro-bind' : '--bind',
     cwd,
     cwd,
     // cwd 内的只读路径必须在 `--bind cwd` **之后**再挂一次，否则被它盖掉。
@@ -143,7 +144,13 @@ function macTempWriteRoots(value) {
   return out;
 }
 
-function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [], tempRoots = [] }) {
+function sandboxExecProfile({
+  cwd,
+  allowNetwork,
+  denyWriteRoots = [],
+  tempRoots = [],
+  readOnlyWorkspace = false,
+}) {
   // SBPL 是带引号的字符串字面量：`"` 会闭合字符串、`\` 是它自己的转义符。
   // cwd 来自工作区配置，含这两个字符在 POSIX 上完全合法——不转义就等于
   // 让一个目录名往 profile 里注入任意规则（比如再加一条 (allow file-write*)）。
@@ -154,7 +161,7 @@ function sandboxExecProfile({ cwd, allowNetwork, denyWriteRoots = [], tempRoots 
     '(allow default)',
     ...(allowNetwork ? [] : ['(deny network*)']),
     '(deny file-write*)',
-    `(allow file-write* (subpath "${quoted}"))`,
+    ...(readOnlyWorkspace ? [] : [`(allow file-write* (subpath "${quoted}"))`]),
     '(allow file-write* (subpath "/private/tmp"))',
     '(allow file-write* (subpath "/tmp"))',
     ...tempRoots.map((root) => `(allow file-write* (subpath "${quote(root)}"))`),
@@ -186,6 +193,8 @@ export function buildSandboxLaunch({
   readOnlyRoots = [],
   // macOS 临时目录：默认取 TMPDIR / os.tmpdir()；测试可注入。
   tempDirs = process.env.TMPDIR || os.tmpdir(),
+  // true 时工作目录本身也只读（仅保留 /tmp 与系统目录），用于只读规划/改图调用。
+  readOnlyWorkspace = false,
 } = {}) {
   if (!mechanism || typeof command !== 'string' || !command) return null;
   if (!cwd || typeof cwd !== 'string') return null;
@@ -204,15 +213,18 @@ export function buildSandboxLaunch({
         cwd,
         allowNetwork: allowNetwork !== false,
         readOnlyRoots: extraRoots,
+        readOnlyWorkspace: readOnlyWorkspace === true,
       }),
       mechanism,
       // 明确告诉调用方：可写的只有这一个目录（外加沙箱内的 tmpfs /tmp）。
-      writableRoots: [cwd],
+      writableRoots: readOnlyWorkspace === true ? [] : [cwd],
     };
   }
   if (mechanism === 'sandbox-exec') {
     const tempRoots = macTempWriteRoots(tempDirs);
-    const writableRoots = [...new Set([cwd, '/tmp', '/private/tmp', ...tempRoots])];
+    const writableRoots = [
+      ...new Set([...(readOnlyWorkspace === true ? [] : [cwd]), '/tmp', '/private/tmp', ...tempRoots]),
+    ];
     return {
       command: mechanismPath,
       args: [
@@ -224,6 +236,7 @@ export function buildSandboxLaunch({
           // 挡住了，对祖先再加 deny 会反过来把 cwd 也变成只读。
           denyWriteRoots: extraRoots.filter((root) => isWithin(cwd, root)),
           tempRoots,
+          readOnlyWorkspace: readOnlyWorkspace === true,
         }),
         command,
         ...list,

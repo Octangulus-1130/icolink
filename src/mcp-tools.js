@@ -308,7 +308,7 @@ export const TOOLS = [
   {
     name: 'icolink_draft_apply_patch',
     description:
-      '对草稿应用结构化 GraphPatch（Phase 1 仅 ops；instruction 暂不支持）；默认 preview 不落盘。需要 dispatch 权限。',
+      '对草稿应用 GraphPatch：支持结构化 ops 或自然语言 instruction（默认 preview 不落盘；高风险 apply 需 riskAck）。需要 dispatch 权限。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -316,11 +316,66 @@ export const TOOLS = [
         baseRevision: { type: 'integer' },
         ops: { type: 'array', items: { type: 'object' } },
         instruction: { type: 'string' },
+        selectedNodeId: { type: 'string' },
         mode: { type: 'string', enum: ['preview', 'apply'] },
         target: { type: 'string', enum: ['draft', 'new-draft'] },
         riskAck: { type: 'boolean' },
         confirm: { type: 'boolean', description: '高权限客户端（requireConfirm）调用时需要显式传 true。' },
         requestId: { type: 'string' },
+      },
+      required: ['draftId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_patch',
+    description:
+      '结构化手工编辑草稿（PATCH）：graph 与 ops 二选一，可同时更新 title/prompt/defaults 等；同一校验/乐观锁/风险确认。需要 dispatch 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        baseRevision: { type: 'integer' },
+        graph: { type: 'object' },
+        ops: { type: 'array', items: { type: 'object' } },
+        title: { type: 'string' },
+        prompt: { type: 'string' },
+        promptTemplate: { type: 'string' },
+        params: { type: 'array', items: { type: 'object' } },
+        defaults: { type: 'object' },
+        target: { type: 'object' },
+        riskAck: { type: 'boolean' },
+        strict: { type: 'boolean' },
+        confirm: { type: 'boolean', description: '高权限客户端（requireConfirm）调用时需要显式传 true。' },
+      },
+      required: ['draftId', 'baseRevision'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_undo',
+    description:
+      '撤销草稿到指定历史版本（默认上一版本），生成新 revision 并使旧确认失效。需要 dispatch 权限。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        baseRevision: { type: 'integer' },
+        toRevision: { type: 'integer' },
+        confirm: { type: 'boolean', description: '高权限客户端（requireConfirm）调用时需要显式传 true。' },
+      },
+      required: ['draftId', 'baseRevision'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'icolink_draft_versions',
+    description: '读取草稿版本历史元数据；传 revision 时读取该版本快照（不含运行/确认内部字段）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        draftId: { type: 'string' },
+        revision: { type: 'integer' },
       },
       required: ['draftId'],
       additionalProperties: false,

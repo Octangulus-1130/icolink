@@ -251,6 +251,13 @@ export function validateDraftGraph(tasks, { harnessIds = [], rawTasks = null, sk
           add(problems, 'draft_invalid', 'when 正则不合法', id);
         }
       }
+      if (
+        node.reviewer &&
+        node.reviewer === node.assignedHarness &&
+        (node.reviewPolicy?.independence || 'different-harness') === 'different-harness'
+      ) {
+        add(problems, 'review_not_independent', '复核者不能与被复核任务使用同一个 Harness', id);
+      }
     } else if (node.kind === 'condition') {
       if ((node.dependencies || []).length !== 1)
         add(problems, 'draft_invalid', '条件节点只能有一个上游', id);

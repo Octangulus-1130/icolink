@@ -45,6 +45,9 @@ export const MCP_TOOL_ACTIONS = Object.freeze({
   icolink_threads_create: 'dispatch',
   icolink_draft_get: 'read',
   icolink_draft_apply_patch: 'dispatch',
+  icolink_draft_patch: 'dispatch',
+  icolink_draft_undo: 'dispatch',
+  icolink_draft_versions: 'read',
   icolink_draft_confirm_run: 'dispatch',
 });
 
@@ -435,7 +438,15 @@ export function checkToolPermission(profile, toolName, args = {}) {
         return deny('mode_forbidden', `客户端 ${client.id} 不允许使用协作模式：${mode}`);
       }
     }
-    if (toolName !== 'icolink_draft_apply_patch' && toolName !== 'icolink_draft_confirm_run') {
+    if (
+      ![
+        'icolink_draft_apply_patch',
+        'icolink_draft_patch',
+        'icolink_draft_undo',
+        'icolink_draft_versions',
+        'icolink_draft_confirm_run',
+      ].includes(toolName)
+    ) {
       const projectId = typeof args.projectId === 'string' ? args.projectId.trim() : '';
       if (!projectAllowed(client.allow?.projects, projectId)) {
         return deny(

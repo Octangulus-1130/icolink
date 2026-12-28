@@ -1400,6 +1400,7 @@ export function executeHarness({
         cwd,
         allowNetwork: sandbox.policy.allowNetwork !== false,
         readOnlyRoots: [...toolDirs, ...(Array.isArray(sandbox.readOnlyRoots) ? sandbox.readOnlyRoots : [])],
+        readOnlyWorkspace: sandbox.readOnlyWorkspace === true,
       });
       if (!launch) {
         // 探测到了机制却构造不出参数：同样按「不可用」处理，不退回裸跑。

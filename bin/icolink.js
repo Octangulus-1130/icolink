@@ -95,6 +95,15 @@ const VALUE_FLAGS = new Set([
   'harnessId',
   'revision',
   'file',
+  // Phase 2 草稿改图/版本 CLI
+  'instruction',
+  'text',
+  'selected',
+  'target',
+  'request-id',
+  'rev',
+  'plan-mode',
+  'module',
 ]);
 
 const HELP = `icolink · 本地多 Harness 协作台

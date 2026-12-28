@@ -2,7 +2,7 @@
  * Phase 1：Thread / Draft / Confirm / Run 路由。
  * 唯一启动入口 POST /api/drafts/:id/run 经服务层确认门；其它写操作只改草稿。
  */
-/* eslint-disable complexity -- Phase 1 草稿/线程路由集中分发并处理兼容错误码。 */
+/* eslint-disable complexity, max-lines-per-function -- Phase 1/2 草稿/线程路由集中分发并处理兼容错误码。 */
 import { maskReportText } from '../path-redact.js';
 import { HttpError } from '../security.js';
 import { readJsonBody } from '../http/body.js';
@@ -19,6 +19,9 @@ import {
   confirmDraft,
   runDraft,
   undoDraft,
+  replanDraft,
+  getDraftVersion,
+  diffDraftVersions,
   abandonDraft,
   forkDraft,
   saveTemplate,
@@ -30,8 +33,9 @@ import { publicThreadSummary, publicDraft } from '../drafts/sanitize.js';
 
 const THREADS_PATH = /^\/api\/threads$/;
 const THREAD_TURNS_PATH = /^\/api\/threads\/([A-Za-z0-9_-]{4,40})\/turns$/;
+const DRAFT_HISTORY_ONE_PATH = /^\/api\/drafts\/(drf_[a-z0-9]{8,16})\/history\/(\d{1,4})$/;
 const DRAFT_PATH =
-  /^\/api\/drafts\/(drf_[a-z0-9]{8,16})(\/apply-patch|\/confirm|\/run|\/undo|\/history|\/abandon|\/fork|\/save-template|\/save-automation)?$/;
+  /^\/api\/drafts\/(drf_[a-z0-9]{8,16})(\/apply-patch|\/confirm|\/run|\/undo|\/history|\/abandon|\/fork|\/save-template|\/save-automation|\/replan|\/revise|\/versions|\/diff)?$/;
 const DRAFTS_PATH = /^\/api\/drafts$/;
 
 const WINDOW_MS = 60_000;
@@ -171,6 +175,12 @@ export function createDraftRoutes({ core }) {
       sendJson(res, 201, result);
       return true;
     }
+    const versionMatch = DRAFT_HISTORY_ONE_PATH.exec(pathname);
+    if (versionMatch && method === 'GET') {
+      checkRate(req, 'read');
+      sendJson(res, 200, getDraftVersion(core, versionMatch[1], versionMatch[2]));
+      return true;
+    }
     const draftMatch = DRAFT_PATH.exec(pathname);
     if (draftMatch) {
       const id = draftMatch[1];
@@ -199,11 +209,42 @@ export function createDraftRoutes({ core }) {
         sendJson(res, 200, getDraftHistory(core, id));
         return true;
       }
+      if (action === '/versions' && method === 'GET') {
+        checkRate(req, 'read');
+        const history = getDraftHistory(core, id);
+        sendJson(res, 200, { ...history, versions: history.items });
+        return true;
+      }
+      if (action === '/diff' && method === 'GET') {
+        checkRate(req, 'read');
+        const fromRaw = url.searchParams.get('from');
+        const toRaw = url.searchParams.get('to');
+        sendJson(
+          res,
+          200,
+          diffDraftVersions(core, id, {
+            from: fromRaw === null ? undefined : fromRaw,
+            to: toRaw === null ? undefined : toRaw,
+          }),
+        );
+        return true;
+      }
+      if ((action === '/replan' || action === '/revise') && method === 'POST') {
+        checkRate(req, 'modify');
+        const body = await readJsonBody(req);
+        const result = await replanDraft(core, id, body);
+        sendJson(res, result.created ? 201 : 200, result);
+        return true;
+      }
       if (action === '/apply-patch' && method === 'POST') {
         checkRate(req, 'modify');
         const body = await readJsonBody(req);
         const result = await applyDraftPatch(core, id, body);
-        sendJson(res, body.target === 'new-draft' && body.mode === 'apply' ? 201 : 200, result);
+        sendJson(
+          res,
+          result.created || (body.target === 'new-draft' && body.mode === 'apply') ? 201 : 200,
+          result,
+        );
         return true;
       }
       if (action === '/confirm' && method === 'POST') {
