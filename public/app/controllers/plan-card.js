@@ -1,282 +1,481 @@
-/* eslint-disable complexity, max-lines-per-function -- 计划卡渲染按草稿字段逐块生成 DOM，单入口便于核对不自动运行。 */
-/* iColink · 极简计划卡（Phase 1 纵向切片）
-   发送需求 → POST /api/threads（或 threads/:id/turns）→ 展示草稿计划卡；
-   唯一主按钮「确认并运行」调用 POST /api/drafts/:id/run {confirmedRevision, confirm:true}。
-   本模块绝不自动调用 /run。 */
+/* eslint-disable complexity, max-lines-per-function -- 计划卡控制器：发送/内联编辑/确认运行状态机集中一处。 */
+/* iColink · 极简计划卡（Phase F1）
+   发送需求 → POST /api/threads（或 threads/:id/turns）→ 展示草稿计划卡，右栏同步草稿图；
+   手动编辑走 apply-patch 结构化 ops / undo / replan；唯一主按钮「确认并运行」调用
+   POST /api/drafts/:id/run {confirmedRevision, confirm:true}。本模块绝不自动调用 /run。 */
 
-const MODULE_LABEL = {
-  mod_single_task: '单任务',
-  mod_parallel_compare: '并行对比+汇总',
-  mod_review_revise: '独立复核',
-  mod_panel_discuss: '讨论/圆桌',
-  mod_plan_execute_summary: '计划→执行→总结',
-  mod_broadcast: '独立作答+汇总',
-  mod_relay: '链式接力',
-  mod_discussion_until: '讨论直到条件达成',
-  mod_test_fix_loop: '测试-修复循环',
-  mod_research_cite: '多来源调研+引用合成',
-  mod_research_synth: '调研合成',
-  mod_approval_gate: '人工确认闸门',
-  mod_approval_flow: '带审批流程',
-  mod_trigger_flow: '带触发器流程',
-  mod_fallback_chain: '失败 fallback 链',
-  mod_fanout_map: '并行展开/映射',
-  mod_transform_pipeline: '模板/字段变换',
-};
-
-const KIND_LABEL = {
-  agent: '任务',
-  verify: '验证',
-  condition: '条件',
-  input: '文件输入',
-  output: '文件产出',
-  join: '汇合',
-  subflow: '子工作流',
-  panel: '讨论/圆桌',
-  parallel: '并行组',
-  review: '独立复核',
-  loop: '循环',
-  aggregate: '汇总主持',
-  trigger: '触发器',
-  switch: '多分支条件',
-  'fan-out': '并行映射',
-  approval: '人工确认',
-  transform: '字段变换',
-};
+import { t } from '../../i18n.js';
+import { localizeApiError } from '../../error-i18n.js';
+import {
+  availableModels,
+  executorTargets,
+  executorOp,
+  removeNodeOp,
+  roundsOp,
+  consensusOp,
+  reviewerOp,
+  budgetOp,
+  addTaskOp,
+  addDiscussionOp,
+  addParallelOp,
+  addReviewOp,
+  canAddReview,
+  pickReviewTarget,
+} from '../plan-card-model.js';
+import { renderPlanCard, isEditablePlan } from './plan-card-view.js';
 
 export function createPlanCardController(ctx) {
   const { state, ui, request, notify, errorText } = ctx;
   let busy = false;
   let abandonArmed = false;
+  let panel = null;
+  let pendingRisk = null;
+  let notice = '';
 
   function plan() {
     return state.draftPlan && typeof state.draftPlan === 'object' ? state.draftPlan : null;
   }
 
-  function el(tag, className, text) {
-    const node = document.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined && text !== null) node.textContent = String(text);
-    return node;
+  function modelsFor(draft) {
+    return availableModels(draft, state.harnesses || []);
   }
 
-  function moduleText(draft) {
-    const rationale = draft.rationale || {};
-    const ids =
-      Array.isArray(rationale.modules) && rationale.modules.length
-        ? rationale.modules
-        : rationale.moduleId
-          ? [rationale.moduleId]
-          : [];
-    const names = ids.map((id) => MODULE_LABEL[id] || '').filter(Boolean);
-    if (names.length) return names.join(' + ');
-    const planner = draft.planner?.mode;
-    if (planner === 'template') return '模板';
-    if (planner === 'blank') return '空白草稿';
-    return '自定义计划';
-  }
-
-  function statusLabel(p) {
-    if (p.phase === 'submitting') return '正在生成计划…';
-    if (p.phase === 'confirming') return '正在启动…';
-    if (p.phase === 'abandoned') return '已放弃';
-    if (p.phase === 'running') return '运行中';
-    const status = p.draft?.status || 'draft';
-    if (status === 'consumed' && p.run) {
-      const s = String(p.run.state || '');
-      if (s === 'COMPLETED') return '已完成';
-      if (s === 'FAILED' || s === 'TIMED_OUT') return '失败';
-      if (s === 'CANCELLED') return '已取消';
-      return '运行中';
-    }
-    return `草稿 · 待确认 v${p.draft?.revision || 1}`;
-  }
-
-  function harnessText(node, draft) {
-    const assignment = Array.isArray(draft.rationale?.assignment) ? draft.rationale.assignment : [];
-    if (node.assignedHarness) {
-      const hit = assignment.find((a) => a.harnessId === node.assignedHarness && a.nodeId === node.id);
-      return node.assignedHarness + (hit?.why?.includes('用户') ? '（你指定）' : '');
-    }
-    if (node.kind === 'panel' || node.kind === 'parallel' || node.kind === 'fan-out') {
-      const count = Array.isArray(node.params?.participants)
-        ? node.params.participants.length
-        : Array.isArray(node.fanOut?.participants)
-          ? node.fanOut.participants.length
-          : Array.isArray(node.fanOut?.items)
-            ? node.fanOut.items.length
-            : 0;
-      return count ? `${count} 位参与者` : '自动选择';
-    }
-    if (node.kind === 'approval') return '人工确认（你）';
-    if (node.kind === 'transform') return '服务端确定性';
-    return '自动选择';
+  function taskById(draft, id) {
+    return (draft?.graph?.tasks || []).find((node) => node.id === id) || null;
   }
 
   function render() {
+    const p = plan();
+    renderPlanCard({
+      box: ui.planCard,
+      p,
+      editable: isEditablePlan(p),
+      busy,
+      panel,
+      pendingRisk,
+      notice,
+      abandonArmed,
+      models: p?.draft ? modelsFor(p.draft) : [],
+    });
+  }
+
+  function focusPanel() {
     const box = ui.planCard;
     if (!box) return;
-    const p = plan();
-    if (!p) {
-      box.hidden = true;
-      box.replaceChildren();
-      box.removeAttribute('aria-busy');
-      delete box.dataset.draftId;
-      delete box.dataset.revision;
-      return;
-    }
-    box.hidden = false;
-    if (p.draft?.id) box.dataset.draftId = p.draft.id;
-    else delete box.dataset.draftId;
-    if (p.draft?.revision) box.dataset.revision = String(p.draft.revision);
-    else delete box.dataset.revision;
-    box.setAttribute('aria-busy', p.phase === 'submitting' || p.phase === 'confirming' ? 'true' : 'false');
-    const frag = document.createDocumentFragment();
-    const head = el('div', 'plan-card-head');
-    const badge = el('span', 'plan-badge', statusLabel(p));
-    badge.dataset.status = p.phase === 'running' ? 'running' : p.draft?.status || p.phase || 'draft';
-    head.append(badge);
-    const draft = p.draft || null;
-    if (draft) {
-      const title = el('strong', 'plan-title', draft.title || (p.prompt || '').slice(0, 60) || '计划');
-      head.append(title);
-      head.append(el('span', 'plan-module', moduleText(draft)));
-    }
-    frag.append(head);
-
-    if (p.phase === 'submitting') {
-      frag.append(el('p', 'plan-note', '正在生成计划…'));
-      box.replaceChildren(frag);
-      return;
-    }
-    if (p.error) {
-      const err = el('p', 'plan-error', p.error);
-      err.setAttribute('role', 'alert');
-      frag.append(err);
-    }
-
-    if (draft) {
-      const tasks = Array.isArray(draft.graph?.tasks) ? draft.graph.tasks : [];
-      const list = el('ol', 'plan-nodes');
-      const shown = tasks.slice(0, 8);
-      shown.forEach((node) => {
-        const row = el('li', 'plan-node');
-        row.dataset.nodeId = node.id || '';
-        row.dataset.kind = node.kind || 'agent';
-        row.append(el('span', 'plan-node-kind', KIND_LABEL[node.kind] || node.kind || '任务'));
-        row.append(el('span', 'plan-node-title', node.title || node.id || ''));
-        row.append(el('span', 'plan-node-harness', harnessText(node, draft)));
-        if (node.reviewer) row.append(el('span', 'plan-node-review', `复核 ${node.reviewer}`));
-        if (node.kind === 'panel') {
-          const rounds = node.params?.maxRounds || 2;
-          row.append(el('span', 'plan-node-meta', `${rounds} 轮`));
-        }
-        list.append(row);
-      });
-      frag.append(list);
-      if (tasks.length > 8) frag.append(el('p', 'plan-note', `还有 ${tasks.length - 8} 步`));
-
-      const est = draft.rationale?.estimates || p.plan?.estimates || {};
-      const meta = el('div', 'plan-meta');
-      if (est.minAgentCalls !== undefined || est.maxAgentCalls !== undefined) {
-        meta.append(
-          el(
-            'span',
-            'plan-meta-item',
-            `预计调用 ${est.minAgentCalls ?? est.agentCalls ?? 0}–${est.maxAgentCalls ?? est.agentCalls ?? 0} 次`,
-          ),
-        );
-      }
-      const budget = draft.defaults?.budget?.limits;
-      if (budget && Object.values(budget).some((v) => v !== null && v !== undefined)) {
-        const summary = Object.entries(budget)
-          .filter(([, v]) => v !== null && v !== undefined)
-          .map(([k, v]) => `${k}=${v}`)
-          .join(', ');
-        meta.append(el('span', 'plan-meta-item', `预算 ${summary}`));
-      }
-      if (draft.planner?.usage) {
-        const u = draft.planner.usage;
-        meta.append(el('span', 'plan-meta-item', `规划 1 次 · ${u.tokens ?? '未知'} tokens`));
-      }
-      if (draft.planner?.fallback) {
-        meta.append(el('span', 'plan-meta-item plan-warn', `规划回退：${draft.planner.fallback.reason}`));
-      }
-      frag.append(meta);
-
-      const rationale = draft.rationale;
-      if (rationale?.summary || (rationale?.reasons || []).length || (rationale?.warnings || []).length) {
-        const details = el('details', 'plan-rationale');
-        details.append(el('summary', '', '理由与说明'));
-        if (rationale.summary) details.append(el('p', 'plan-reason', rationale.summary));
-        for (const reason of (rationale.reasons || []).slice(0, 8)) {
-          details.append(el('p', 'plan-reason', `· ${reason.text || reason.code}`));
-        }
-        for (const warn of (rationale.warnings || []).slice(0, 8)) {
-          details.append(el('p', 'plan-warning', `⚠ ${warn.text || warn.code}`));
-        }
-        frag.append(details);
-      }
-    }
-
-    const actions = el('div', 'plan-actions');
-    const isDraftReady =
-      (p.phase === 'draft_ready' || !p.phase) &&
-      draft &&
-      ['draft', 'confirmed', 'modified'].includes(draft.status || 'draft');
-    if (isDraftReady) {
-      const primary = el(
-        'button',
-        'btn btn-primary plan-confirm',
-        p.phase === 'confirming' ? '正在启动…' : '确认并运行',
-      );
-      primary.type = 'button';
-      primary.dataset.action = 'confirm-run';
-      primary.setAttribute('aria-label', '确认并运行');
-      primary.disabled = busy || p.phase === 'confirming';
-      primary.addEventListener('click', () => {
-        confirmAndRun();
-      });
-      actions.append(primary);
-      if (!abandonArmed) {
-        const abandon = el('button', 'btn btn-quiet plan-abandon', '放弃');
-        abandon.type = 'button';
-        abandon.dataset.action = 'abandon';
-        abandon.disabled = busy || p.phase === 'confirming';
-        abandon.addEventListener('click', () => {
-          abandonArmed = true;
-          render();
-        });
-        actions.append(abandon);
-      } else {
-        actions.append(el('span', 'plan-confirm-inline', '放弃这份计划？'));
-        const yes = el('button', 'btn btn-quiet plan-abandon-yes', '放弃计划');
-        yes.type = 'button';
-        yes.dataset.action = 'abandon-confirm';
-        yes.disabled = busy;
-        yes.addEventListener('click', () => {
-          abandonPlan();
-        });
-        const cancel = el('button', 'btn btn-quiet plan-abandon-cancel', '继续编辑');
-        cancel.type = 'button';
-        cancel.disabled = busy;
-        cancel.addEventListener('click', () => {
-          abandonArmed = false;
-          render();
-        });
-        actions.append(yes, cancel);
-      }
-    }
-    if (p.phase === 'abandoned') {
-      actions.append(el('span', 'plan-note', '已放弃，这份计划不会运行。'));
-    }
-    if (actions.childNodes.length) frag.append(actions);
-    if (isDraftReady) frag.append(el('p', 'plan-hint', '确认之前不会运行'));
-    box.replaceChildren(frag);
+    const target =
+      box.querySelector('.plan-pop .plan-pop-list button:not([disabled])') ||
+      box.querySelector('.plan-pop .plan-pop-fields select, .plan-pop .plan-pop-fields input') ||
+      box.querySelector('.plan-pop button:not([disabled])');
+    target?.focus?.();
   }
+
+  function openPanel(next) {
+    panel = next;
+    render();
+    focusPanel();
+  }
+
+  function applyDraftResponse(p, data) {
+    if (data?.draft) p.draft = data.draft;
+    if (data?.graphView) p.graphView = data.graphView;
+    if (data?.plan) p.plan = { ...(p.plan || {}), ...data.plan };
+    if (data?.validation) p.validation = data.validation;
+  }
+
+  async function refreshStale(p, error) {
+    p.error = errorText(error);
+    if (!p.draft?.id) return;
+    try {
+      const fresh = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}`, { method: 'GET' });
+      if (fresh?.draft && plan() === p) {
+        p.draft = fresh.draft;
+        p.graphView = fresh.graphView;
+        p.error = t('计划已更新到 v{revision}，请重新确认。', { revision: fresh.draft.revision });
+        ctx.onDraftUpdated?.(p);
+      }
+    } catch {
+      /* 保留原错误提示 */
+    }
+  }
+
+  function setErrorProblems(p, error) {
+    p.errorProblems = Array.isArray(error?.problems)
+      ? error.problems
+          .map((item) => {
+            if (typeof item === 'string') return item;
+            const message = item?.message || '';
+            return item?.code ? localizeApiError(item.code, message) : message;
+          })
+          .filter(Boolean)
+      : [];
+  }
+
+  /* ── 编辑动作（全部走后端 Draft API） ───────────────────── */
+
+  async function applyOps(ops, { riskAck = false } = {}) {
+    const p = plan();
+    if (!p?.draft || busy || !Array.isArray(ops) || !ops.length) return false;
+    busy = true;
+    p.error = '';
+    p.errorProblems = [];
+    notice = '';
+    if (!riskAck) pendingRisk = null;
+    render();
+    try {
+      const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/apply-patch`, {
+        method: 'POST',
+        body: {
+          baseRevision: p.draft.revision,
+          ops,
+          mode: 'apply',
+          ...(riskAck ? { riskAck: true } : {}),
+        },
+        timeout: 60_000,
+      });
+      if (plan() !== p) return false;
+      applyDraftResponse(p, data);
+      notice = t('已更新到 v{revision}', { revision: p.draft.revision });
+      panel = null;
+      pendingRisk = null;
+      abandonArmed = false;
+      ctx.onDraftUpdated?.(p);
+      return true;
+    } catch (error) {
+      if (plan() !== p) return false;
+      const code = error?.code;
+      if (code === 'patch_confirm_required' && error?.impact?.requiresRiskAck) {
+        pendingRisk = { ops, impact: error.impact };
+        p.error = '';
+        panel = null;
+        return false;
+      }
+      if (code === 'draft_stale') {
+        panel = null;
+        await refreshStale(p, error);
+        return false;
+      }
+      p.error = errorText(error);
+      setErrorProblems(p, error);
+      panel = null;
+      return false;
+    } finally {
+      busy = false;
+      if (plan() === p) render();
+    }
+  }
+
+  async function undoDraft() {
+    const p = plan();
+    if (!p?.draft || busy || (p.draft.revision || 1) <= 1) return;
+    busy = true;
+    p.error = '';
+    p.errorProblems = [];
+    notice = '';
+    pendingRisk = null;
+    render();
+    try {
+      const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/undo`, {
+        method: 'POST',
+        body: { baseRevision: p.draft.revision },
+      });
+      if (plan() !== p) return;
+      applyDraftResponse(p, data);
+      notice = t('已撤销到 v{revision}', { revision: p.draft.revision });
+      panel = null;
+      ctx.onDraftUpdated?.(p);
+    } catch (error) {
+      if (plan() !== p) return;
+      if (error?.code === 'draft_stale') await refreshStale(p, error);
+      else p.error = errorText(error);
+    } finally {
+      busy = false;
+      if (plan() === p) render();
+    }
+  }
+
+  async function replanApply() {
+    const p = plan();
+    if (!p?.draft || busy) return;
+    busy = true;
+    p.error = '';
+    p.errorProblems = [];
+    notice = '';
+    pendingRisk = null;
+    render();
+    try {
+      const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/replan`, {
+        method: 'POST',
+        body: { baseRevision: p.draft.revision, mode: 'apply' },
+        timeout: 120_000,
+      });
+      if (plan() !== p) return;
+      applyDraftResponse(p, data);
+      notice = t('已重新规划到 v{revision}', { revision: p.draft.revision });
+      panel = null;
+      ctx.onDraftUpdated?.(p);
+    } catch (error) {
+      if (plan() !== p) return;
+      if (error?.code === 'draft_stale') await refreshStale(p, error);
+      else {
+        p.error = errorText(error);
+        setErrorProblems(p, error);
+        panel = null;
+      }
+    } finally {
+      busy = false;
+      if (plan() === p) render();
+    }
+  }
+
+  /* ── 表单动作 ───────────────────────────────────────────── */
+
+  function readField(name) {
+    return ui.planCard?.querySelector(`.plan-pop [data-field="${name}"]`)?.value ?? '';
+  }
+
+  function handleApplyParams() {
+    const p = plan();
+    const draft = p?.draft;
+    const node = panel?.nodeId ? taskById(draft, panel.nodeId) : null;
+    if (!node) return;
+    const ops = [];
+    if (node.kind === 'panel' || node.kind === 'loop') {
+      const op = roundsOp(node, readField('rounds'));
+      if (op) ops.push(op);
+    }
+    if (node.kind === 'panel') {
+      const op = consensusOp(node, readField('consensus'));
+      if (op) ops.push(op);
+    }
+    if (node.kind === 'agent') {
+      const current = node.reviewer || '';
+      const next = readField('reviewer');
+      if (next !== current) {
+        const op = reviewerOp(node, next);
+        if (op) ops.push(op);
+      }
+    }
+    if (node.kind === 'review') {
+      const rounds = Number(readField('maxRevisions'));
+      if (
+        Number.isInteger(rounds) &&
+        rounds >= 0 &&
+        rounds <= 3 &&
+        rounds !== Number(node.params?.maxRevisions ?? 1)
+      ) {
+        ops.push({ op: 'updateNode', id: node.id, patch: { params: { maxRevisions: rounds } } });
+      }
+      const currentReviewer = node.params?.reviewerHarness || '';
+      const nextReviewer = readField('reviewerHarness');
+      if (nextReviewer && nextReviewer !== currentReviewer) {
+        ops.push({ op: 'updateNode', id: node.id, patch: { params: { reviewerHarness: nextReviewer } } });
+      }
+    }
+    if (!ops.length) {
+      panel = null;
+      render();
+      return;
+    }
+    void applyOps(ops);
+  }
+
+  function handleApplyBudget() {
+    const p = plan();
+    const draft = p?.draft;
+    if (!draft) return;
+    const maxTokensRaw = String(readField('maxTokens') ?? '').trim();
+    const maxCostRaw = String(readField('maxCostUsd') ?? '').trim();
+    const tokens = maxTokensRaw === '' ? null : Number(maxTokensRaw);
+    const cost = maxCostRaw === '' ? null : Number(maxCostRaw);
+    if (
+      (tokens !== null && (!Number.isFinite(tokens) || tokens <= 0)) ||
+      (cost !== null && (!Number.isFinite(cost) || cost <= 0))
+    ) {
+      p.error = t('预算必须是大于 0 的数字');
+      p.errorProblems = [];
+      render();
+      return;
+    }
+    const op = budgetOp(draft, {
+      maxTokens: tokens,
+      maxCostUsd: cost,
+      policy: readField('policy'),
+    });
+    if (!op) {
+      panel = null;
+      render();
+      return;
+    }
+    void applyOps([op]);
+  }
+
+  async function handleAction(action, btn) {
+    const p = plan();
+    const draft = p?.draft;
+    if (!p || !draft) return;
+    const models = modelsFor(draft);
+    if (action === 'confirm-run') return confirmAndRun();
+    if (action === 'abandon') {
+      abandonArmed = true;
+      return render();
+    }
+    if (action === 'abandon-cancel') {
+      abandonArmed = false;
+      return render();
+    }
+    if (action === 'abandon-confirm') return abandonPlan();
+    if (action === 'close-panel') {
+      panel = null;
+      return render();
+    }
+    if (action === 'risk-cancel') {
+      pendingRisk = null;
+      return render();
+    }
+    if (action === 'risk-ack') {
+      if (!pendingRisk) return;
+      const ops = pendingRisk.ops;
+      pendingRisk = null;
+      return applyOps(ops, { riskAck: true });
+    }
+    if (action === 'pick-executor') {
+      return openPanel({
+        type: 'executor',
+        nodeId: btn.dataset.nodeId,
+        targetIndex: btn.dataset.targetIndex || '0',
+        targetKind: btn.dataset.targetKind || '',
+        targetField: btn.dataset.targetField || '',
+      });
+    }
+    if (action === 'choose-executor') {
+      const node = taskById(draft, panel?.nodeId);
+      const target = executorTargets(node)[Number(panel?.targetIndex) || 0];
+      const op = executorOp(node, target, btn.dataset.harnessId);
+      if (!op) {
+        panel = null;
+        return render();
+      }
+      return applyOps([op]);
+    }
+    if (action === 'node-menu') return openPanel({ type: 'node', nodeId: btn.dataset.nodeId });
+    if (action === 'edit-params') return openPanel({ type: 'params', nodeId: btn.dataset.nodeId });
+    if (action === 'add-review-for') {
+      const node = taskById(draft, btn.dataset.nodeId);
+      if (node && canAddReview(draft.graph?.tasks || [], node)) {
+        return openPanel({ type: 'review', targetId: node.id });
+      }
+      return undefined;
+    }
+    if (action === 'choose-reviewer') {
+      const target = taskById(draft, panel?.targetId);
+      const op = addReviewOp(target, btn.dataset.harnessId);
+      if (!op) {
+        panel = null;
+        return render();
+      }
+      return applyOps([op]);
+    }
+    if (action === 'delete-node') {
+      const op = removeNodeOp(taskById(draft, btn.dataset.nodeId));
+      if (!op) return undefined;
+      return applyOps([op]);
+    }
+    if (action === 'apply-params') return handleApplyParams();
+    if (action === 'edit-budget') return openPanel({ type: 'budget' });
+    if (action === 'apply-budget') return handleApplyBudget();
+    if (action === 'add-node') return openPanel({ type: 'add' });
+    if (action === 'add-task') {
+      const op = addTaskOp(draft, models);
+      if (!op) {
+        p.error = t('没有可用模型');
+        panel = null;
+        return render();
+      }
+      op.node.title = t('新任务');
+      op.node.description = t('补充任务');
+      return applyOps([op]);
+    }
+    if (action === 'add-review') {
+      const target = pickReviewTarget(draft.graph?.tasks || [], models);
+      if (!target || !canAddReview(draft.graph?.tasks || [], target)) {
+        p.error = t('暂无可添加独立复核的任务节点');
+        panel = null;
+        return render();
+      }
+      return openPanel({ type: 'review', targetId: target.id });
+    }
+    if (action === 'add-discussion') {
+      const op = addDiscussionOp(draft, models);
+      if (!op) {
+        p.error = t('至少需要两个可用模型');
+        panel = null;
+        return render();
+      }
+      op.title = t('讨论/圆桌');
+      return applyOps([op]);
+    }
+    if (action === 'add-parallel') {
+      const op = addParallelOp(draft, models);
+      if (!op) {
+        p.error = t('至少需要两个可用模型');
+        panel = null;
+        return render();
+      }
+      op.title = t('并行组');
+      return applyOps([op]);
+    }
+    if (action === 'undo-draft') return undoDraft();
+    if (action === 'replan') return openPanel({ type: 'replan' });
+    if (action === 'confirm-replan') return replanApply();
+    return undefined;
+  }
+
+  function bind() {
+    const box = ui.planCard;
+    box?.addEventListener('click', (event) => {
+      const btn = event.target instanceof Element ? event.target.closest('[data-action]') : null;
+      if (!btn || btn.disabled) return;
+      event.stopPropagation();
+      void handleAction(btn.dataset.action, btn);
+    });
+    box?.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && (panel || pendingRisk || abandonArmed)) {
+        event.preventDefault();
+        event.stopPropagation();
+        panel = null;
+        pendingRisk = null;
+        abandonArmed = false;
+        render();
+        return;
+      }
+      if (
+        event.key === 'Enter' &&
+        event.target instanceof Element &&
+        event.target.matches('.plan-pop input')
+      ) {
+        event.preventDefault();
+        if (panel?.type === 'budget') handleApplyBudget();
+      }
+    });
+    document.addEventListener('click', (event) => {
+      if (!panel && !pendingRisk) return;
+      if (ui.planCard?.contains(event.target)) return;
+      panel = null;
+      pendingRisk = null;
+      render();
+    });
+    render();
+  }
+
+  /* ── 发送 / 确认运行 / 放弃 ─────────────────────────────── */
 
   async function sendDraftPrompt(input) {
     if (busy) return false;
+    // 已有草稿时重新发送：旧草稿图不能继续挂在右栏冒充当前草稿。
+    if (state.draftPlan?.draft?.id) {
+      ctx.onDraftCleared?.();
+      if (ui.planCard) ui.planCard.removeAttribute('aria-busy');
+    }
     const p = {
       phase: 'submitting',
       prompt: input.prompt,
@@ -287,6 +486,9 @@ export function createPlanCardController(ctx) {
     };
     state.draftPlan = p;
     abandonArmed = false;
+    panel = null;
+    pendingRisk = null;
+    notice = '';
     render();
     const materialPayload = Array.isArray(input.materials) ? input.materials : [];
     const body = {
@@ -296,8 +498,6 @@ export function createPlanCardController(ctx) {
       cwd: input.cwd || '',
       workspace: input.workspace || '',
       projectId: input.projectId || '',
-      ...(input.mode ? { mode: input.mode } : {}),
-      ...(input.rounds !== undefined ? { rounds: input.rounds } : {}),
     };
     const previous = input.previous || null;
     const endpoint = previous
@@ -316,6 +516,7 @@ export function createPlanCardController(ctx) {
       current.error = '';
       render();
       ctx.onDraftReady?.(current);
+      ctx.onDraftUpdated?.(current);
       return true;
     } catch (error) {
       if (state.draftPlan === p) {
@@ -330,19 +531,19 @@ export function createPlanCardController(ctx) {
 
   async function confirmAndRun() {
     const p = plan();
-    if (!p?.draft || busy) return;
+    if (!p?.draft || busy) return null;
     busy = true;
     p.phase = 'confirming';
     p.error = '';
+    p.errorProblems = [];
+    notice = '';
+    panel = null;
+    pendingRisk = null;
     render();
     try {
-      const body = {
-        confirmedRevision: p.draft.revision,
-        confirm: true,
-      };
       const data = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}/run`, {
         method: 'POST',
-        body,
+        body: { confirmedRevision: p.draft.revision, confirm: true },
         timeout: 120_000,
       });
       p.phase = 'running';
@@ -350,31 +551,17 @@ export function createPlanCardController(ctx) {
       p.draft = data.draft || p.draft;
       p.threadId = data.thread?.id || p.threadId;
       p.lastConfirmation = data.confirmation || null;
-      render();
       ctx.onRunStarted?.(data, p);
       return data;
     } catch (error) {
       // 失败内联显示，不切 Run，不自动重试。
-      const status = error?.status;
       if (error?.code === 'draft_stale') {
-        p.error = '计划已更新，请刷新后重新确认。';
+        await refreshStale(p, error);
       } else {
         p.error = errorText(error);
+        setErrorProblems(p, error);
       }
       p.phase = 'draft_ready';
-      if (status === 409 && error?.code === 'draft_stale' && p.draft?.id) {
-        try {
-          const fresh = await request(`/api/drafts/${encodeURIComponent(p.draft.id)}`, { method: 'GET' });
-          if (fresh?.draft) {
-            p.draft = fresh.draft;
-            p.graphView = fresh.graphView;
-            p.error = `计划已更新到 v${fresh.draft.revision}，请重新确认。`;
-          }
-        } catch {
-          /* 保留原错误提示 */
-        }
-      }
-      render();
       return null;
     } finally {
       busy = false;
@@ -394,9 +581,18 @@ export function createPlanCardController(ctx) {
       });
       p.phase = 'abandoned';
       p.error = '';
+      panel = null;
+      pendingRisk = null;
+      ctx.onDraftAbandoned?.(p);
     } catch (error) {
-      p.error = errorText(error);
-      notify(errorText(error), 'error');
+      if (error?.code === 'draft_stale') {
+        await refreshStale(p, error);
+      } else {
+        p.error = errorText(error);
+      }
+      panel = null;
+      pendingRisk = null;
+      notify(p.error, 'error');
     } finally {
       busy = false;
       abandonArmed = false;
@@ -418,11 +614,11 @@ export function createPlanCardController(ctx) {
   function clear() {
     state.draftPlan = null;
     abandonArmed = false;
+    panel = null;
+    pendingRisk = null;
+    notice = '';
     render();
-  }
-
-  function bind() {
-    render();
+    ctx.onDraftCleared?.();
   }
 
   return {

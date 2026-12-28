@@ -1,3 +1,4 @@
+/* eslint-disable max-lines, max-lines-per-function -- F1 频道摘要/折叠/更多菜单与合成区/历史轮次同属一个视图控制器，单卡 DOM 装配集中便于核对状态同步。 */
 /* icolink · 输出卡片与合成区
    运行进行中的频道卡片：创建、状态同步、增量字符、错误行、合成区。
    这一层只管把事件画出来，不发起任何请求。
@@ -9,6 +10,7 @@ import { elem } from '../dom.js';
 import { renderMarkdown, stripKnowledgeBlocks } from '../../markdown.js';
 import { createRawOutputViewer } from '../../raw-output.js';
 import { createOutputViewer } from '../../output-viewer.js';
+import { compactSummary } from '../channel-summary.js';
 
 let ui;
 let state;
@@ -53,12 +55,6 @@ function openRawOutput(...args) {
 function copyText(...args) {
   return deps.copyText(...args);
 }
-function modeName(...args) {
-  return deps.modeName(...args);
-}
-function runText(...args) {
-  return deps.runText(...args);
-}
 function decorateEvidence(...args) {
   return deps.decorateEvidence?.(...args);
 }
@@ -75,6 +71,20 @@ export function createChannelsController(ctx) {
   rawViewer = createRawOutputViewer(ctx.rawViewerDeps || {});
   outputViewer = createOutputViewer(ctx.rawViewerDeps || {});
   bindSynthesisTools();
+  document.addEventListener('click', (event) => {
+    for (const channel of state.channels.values()) {
+      if (!event.target?.closest?.('.ch-more')) channel.closeMenu?.();
+    }
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    for (const channel of state.channels.values()) {
+      if (channel.isMenuOpen?.()) {
+        channel.closeMenu(true);
+        return;
+      }
+    }
+  });
   return {
     appendChunk,
     replaceChannelText,
@@ -104,12 +114,12 @@ function setPlaceholder(out, text) {
 }
 
 function createChannel(step) {
-  const root = elem('article', 'channel');
+  const root = elem('article', 'channel is-expanded');
   const head = elem('header', 'ch-head');
   const tile = elem('span', 'tile', step.monogram || '··');
   const box = elem('div', 'ch-id');
   const title = elem('h3', null, step.name || step.harnessId || 'Harness');
-  const sub = elem('p', null, t('参与'));
+  const sub = elem('p', null, '');
   box.append(title, sub);
 
   const status = elem('span', 'status');
@@ -122,7 +132,23 @@ function createChannel(step) {
   subTag.hidden = true;
   box.append(subTag);
 
-  head.append(tile, box, status);
+  const toggle = elem('button', 'icon-btn ch-toggle');
+  toggle.type = 'button';
+  toggle.dataset.act = 'toggle';
+  toggle.append(icon('i-chevron', 'ico'));
+  const moreWrap = elem('div', 'ch-more');
+  const moreBtn = elem('button', 'icon-btn ch-more-btn');
+  moreBtn.type = 'button';
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  moreBtn.setAttribute('aria-label', t('更多操作'));
+  moreBtn.title = t('更多操作');
+  moreBtn.append(icon('i-more', 'ico'));
+  const moreMenu = elem('div', 'ch-more-menu');
+  moreMenu.setAttribute('role', 'menu');
+  moreMenu.hidden = true;
+  moreWrap.append(moreBtn, moreMenu);
+  head.append(tile, box, status, toggle, moreWrap);
 
   // P0-1：展示过滤 / 安全丢弃的显式标记；有内容被过滤时明示，并可一键查看原始输出。
   const filterNote = elem('div', 'ch-filter-note');
@@ -132,6 +158,14 @@ function createChannel(step) {
   filterOpen.type = 'button';
   filterOpen.addEventListener('click', () => openRawOutput(state.run?.id, currentStepOf(step)));
   filterNote.append(filterText, filterOpen);
+
+  // 折叠态只露一两行摘要；点击摘要/标题展开正文（长输出默认截到 6–8 行内滚动）。
+  const summary = elem('button', 'ch-summary');
+  summary.type = 'button';
+  summary.dataset.act = 'toggle';
+  summary.hidden = true;
+  const summaryText = elem('span', 'ch-summary-text');
+  summary.append(summaryText);
 
   const body = elem('div', 'ch-body');
   // 跟随输出直到用户主动上翻。程序写 scrollTop 触发的 scroll 事件 isTrusted 为 false，
@@ -164,33 +198,34 @@ function createChannel(step) {
   body.append(out);
 
   const foot = elem('footer', 'ch-foot');
-  const duration = elem('span', null, '—');
-  const rawBtn = elem('button', 'mini', t('查看原始输出'));
-  rawBtn.type = 'button';
+  const duration = elem('span', 'ch-duration', '—');
+  const expandFull = elem('button', 'mini ch-expand-full', t('展开全文'));
+  expandFull.type = 'button';
+  expandFull.dataset.act = 'expand-full';
+  // 低频操作收进「更多」菜单，卡片底部不再常驻一排按钮。
+  const mkMenuBtn = (label, act) => {
+    const button = elem('button', 'ch-menu-item', t(label));
+    button.type = 'button';
+    button.setAttribute('role', 'menuitem');
+    button.dataset.act = act;
+    moreMenu.append(button);
+    return button;
+  };
+  const viewBtn = mkMenuBtn('查看全文', 'view');
+  const rawBtn = mkMenuBtn('查看原始输出', 'raw');
+  const download = mkMenuBtn('下载全文', 'download');
+  const copy = mkMenuBtn('复制', 'copy');
   rawBtn.disabled = true;
-  rawBtn.addEventListener('click', () => openRawOutput(state.run?.id, currentStepOf(step)));
-  const viewBtn = elem('button', 'mini', t('查看全文'));
-  viewBtn.type = 'button';
   viewBtn.disabled = true;
-  viewBtn.addEventListener('click', () => outputViewer?.open(state.run?.id, currentStepOf(step)));
-  const download = elem('button', 'mini', t('下载全文'));
-  download.type = 'button';
   download.disabled = true;
-  download.addEventListener('click', () => downloadStepOutput(step, download));
-  const copy = elem('button', 'mini', t('复制'));
-  copy.type = 'button';
   copy.disabled = true;
-  copy.addEventListener('click', () => {
-    const current = state.channels.get(step.id);
-    const raw = current?.text || '';
-    copyText(stripKnowledgeBlocks(raw), copy);
-  });
-  foot.append(duration, elem('span', 'spacer'), viewBtn, rawBtn, download, copy);
+  foot.append(duration, elem('span', 'spacer'), expandFull);
 
-  root.append(head, filterNote, body, foot);
+  root.append(head, filterNote, summary, body, foot);
 
-  return {
+  const channel = {
     root,
+    head,
     status,
     statusText,
     sub,
@@ -207,7 +242,20 @@ function createChannel(step) {
     filterNote,
     filterText,
     body,
+    foot,
     follow,
+    summary,
+    summaryText,
+    toggle,
+    moreBtn,
+    moreMenu,
+    expandFull,
+    name: step.name || step.harnessId || 'Harness',
+    expanded: true,
+    userToggled: false,
+    full: false,
+    lastStep: step,
+    lastKey: 'PENDING',
     raf: 0,
     renderTimer: 0,
     error: null,
@@ -218,11 +266,116 @@ function createChannel(step) {
     thinkChars: 0,
     thinkTrimmed: false,
   };
+  const applyExpanded = () => {
+    root.classList.toggle('is-expanded', channel.expanded);
+    root.classList.toggle('is-collapsed', !channel.expanded);
+    channel.body.hidden = !channel.expanded;
+    channel.foot.hidden = !channel.expanded;
+    channel.summary.hidden = channel.expanded;
+    channel.toggle.setAttribute('aria-expanded', channel.expanded ? 'true' : 'false');
+    const label = channel.expanded ? t('收起详情') : t('展开详情');
+    channel.toggle.setAttribute('aria-label', label);
+    channel.toggle.title = label;
+    channel.summary.setAttribute('aria-label', t('展开 {name} 详情', { name: channel.name }));
+    channel.expandFull.hidden = !(channel.expanded && channel.chars > 400);
+  };
+  const toggleExpanded = () => {
+    const fromSummary = document.activeElement === summary;
+    channel.expanded = !channel.expanded;
+    channel.userToggled = true;
+    applyExpanded();
+    if (fromSummary && channel.expanded) toggle.focus();
+  };
+  head.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('button')) return;
+    toggleExpanded();
+  });
+  toggle.addEventListener('click', (event) => {
+    event.stopPropagation();
+    toggleExpanded();
+  });
+  summary.addEventListener('click', toggleExpanded);
+  expandFull.addEventListener('click', (event) => {
+    event.stopPropagation();
+    channel.full = !channel.full;
+    root.classList.toggle('is-full', channel.full);
+    channel.expandFull.textContent = channel.full ? t('收起全文') : t('展开全文');
+  });
+  channel.setMenuOpen = (open) => {
+    channel.moreMenu.hidden = !open;
+    channel.moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) channel.moreMenu.querySelector('button:not(:disabled)')?.focus?.();
+  };
+  channel.isMenuOpen = () => channel.moreMenu.hidden === false;
+  channel.closeMenu = (focus = false) => {
+    const wasOpen = channel.isMenuOpen();
+    channel.setMenuOpen(false);
+    if (focus && wasOpen) channel.moreBtn.focus?.();
+  };
+  channel.moreMenu.addEventListener('keydown', (event) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const items = [...channel.moreMenu.querySelectorAll('button:not(:disabled)')];
+    if (!items.length) return;
+    event.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    let next = at < 0 ? 0 : at;
+    if (event.key === 'ArrowDown') next = (at + 1 + items.length) % items.length;
+    else if (event.key === 'ArrowUp') next = (at - 1 + items.length) % items.length;
+    else if (event.key === 'Home') next = 0;
+    else next = items.length - 1;
+    items[next].focus();
+  });
+  moreBtn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const open = channel.moreMenu.hidden !== false;
+    for (const other of state.channels.values()) {
+      if (other !== channel) other.closeMenu?.();
+    }
+    channel.setMenuOpen(open);
+  });
+  moreWrap.addEventListener('click', (event) => event.stopPropagation());
+  viewBtn.addEventListener('click', () => {
+    channel.closeMenu();
+    outputViewer?.open(state.run?.id, currentStepOf(channel.lastStep));
+  });
+  rawBtn.addEventListener('click', () => {
+    channel.closeMenu();
+    openRawOutput(state.run?.id, currentStepOf(channel.lastStep));
+  });
+  download.addEventListener('click', () => {
+    channel.closeMenu();
+    downloadStepOutput(currentStepOf(channel.lastStep), download);
+  });
+  copy.addEventListener('click', () => {
+    channel.closeMenu();
+    const current = state.channels.get(channel.lastStep.id);
+    const raw = current?.text || '';
+    copyText(stripKnowledgeBlocks(raw), copy);
+  });
+
+  return channel;
+}
+
+function refreshChannelSummary(channel) {
+  if (!channel?.summary) return;
+  channel.expandFull.hidden = !(channel.expanded && channel.chars > 400);
+  // 摘要只看正文前 2KB：流式追加时前缀不变就跳过正则扫描，避免长输出 O(n²)。
+  const text = channel.text || '';
+  const prefix = text.slice(0, 2000);
+  const key = channel.lastKey || 'PENDING';
+  const placeholder = channelPlaceholderText(channel.lastStep || {}, key);
+  const cacheKey = `${key}|${channel.lastStep?.reason || ''}|${placeholder}`;
+  if (channel.summaryPrefix === prefix && channel.summaryKey === cacheKey) return;
+  channel.summaryPrefix = prefix;
+  channel.summaryKey = cacheKey;
+  const excerpt = compactSummary(prefix, 120);
+  const terminalFallback = TERMINAL.has(key) ? t('已完成，无文本摘要') : '';
+  channel.summaryText.textContent = excerpt || placeholder || terminalFallback || t('等待启动…');
 }
 
 function channelMetaBits(step, key) {
   const bits = [];
-  if (step.role && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
+  if (step.role && step.role !== 'member' && ROLE_TEXT[step.role]) bits.push(roleText(step.role));
   if (Number(step.round) > 1) bits.push(t('第 {n} 轮', { n: step.round }));
   if (step.label) bits.push(step.label);
   // 排队要说清在等谁。两种队列都写「排队」时，用户没法判断是正常排队还是卡住。
@@ -352,11 +505,29 @@ function syncChannel(step) {
 
   const key = step.state || 'PENDING';
   const tone = stateTone(key, step.reason);
+  channel.lastStep = step;
+  channel.lastKey = key;
+  channel.name = step.name || step.harnessId || 'Harness';
   channel.root.dataset.state = tone;
   channel.status.dataset.state = tone;
   channel.statusText.textContent = stepText(key, step.reason);
   channel.sub.textContent = channelMetaBits(step, key);
+  channel.sub.hidden = !channel.sub.textContent || channel.sub.textContent === t('参与');
   channel.duration.textContent = channelDurationText(step, key);
+  // 单节点默认展开，长输出仍在 6–8 行内滚动；多参与者默认收成紧凑摘要行，点开看详情。
+  const multi = (Array.isArray(state.run?.steps) ? state.run.steps.length : 0) > 1;
+  if (!channel.userToggled) channel.expanded = !multi;
+  channel.root.classList.toggle('is-expanded', channel.expanded);
+  channel.root.classList.toggle('is-collapsed', !channel.expanded);
+  channel.body.hidden = !channel.expanded;
+  channel.foot.hidden = !channel.expanded;
+  channel.summary.hidden = channel.expanded;
+  channel.toggle.setAttribute('aria-expanded', channel.expanded ? 'true' : 'false');
+  const toggleLabel = channel.expanded ? t('收起详情') : t('展开详情');
+  channel.toggle.setAttribute('aria-label', toggleLabel);
+  channel.toggle.title = toggleLabel;
+  channel.summary.setAttribute('aria-label', t('展开 {name} 详情', { name: channel.name }));
+  refreshChannelSummary(channel);
 
   if (!channel.chars) {
     const placeholder = channelPlaceholderText(step, key);
@@ -394,17 +565,8 @@ function syncChannel(step) {
  */
 function syncChannelLayout(run) {
   if (!run) return;
-  const participants = new Set((run.steps || []).map((step) => step.harnessId)).size;
-  const MIN_CARD = 240;
-  const GAP = 12;
-  const width = ui.channels.clientWidth || 0;
-  const fit = Math.max(1, Math.floor((width + GAP) / (MIN_CARD + GAP)));
-  const cols = Math.min(participants, fit);
-  if (run.mode === 'roundtable' && cols > 1) {
-    ui.channels.style.setProperty('--cols', String(cols));
-  } else {
-    ui.channels.style.removeProperty('--cols');
-  }
+  // F1：频道区改为单列紧凑列表，不再按参与者数量铺两列大卡片。
+  ui.channels.style.removeProperty('--cols');
   // 话题历史跟着每次运行快照刷新（自带指纹跳过；缩放时也不会重复重建）。
   renderThread();
 }
@@ -472,6 +634,7 @@ function renderChannelOutput(channel) {
   renderMarkdown(channel.out, channel.text);
   decorateEvidence(channel.out, state.run);
   channel.out.classList.remove('is-placeholder');
+  refreshChannelSummary(channel);
   if (channel.trimmed) {
     channel.out.append(elem('p', 'ch-trim-note', t('…（界面只保留前 40 万字符，完整输出见会话文件）')));
   }
@@ -523,6 +686,7 @@ function appendChunk(stepId, text, stream) {
   channel.chars += slice.length;
   channel.text += slice;
   if (channel.chars >= MAX_RENDER && !channel.trimmed) channel.trimmed = true;
+  refreshChannelSummary(channel);
   scheduleChannelRender(channel);
   channel.copy.disabled = false;
   channel.download.disabled = false;
@@ -546,6 +710,7 @@ function replaceChannelText(stepId, text, stream = 'out') {
   channel.chars = 0;
   channel.trimmed = false;
   channel.text = '';
+  refreshChannelSummary(channel);
   if (text) appendChunk(stepId, text);
 }
 
@@ -767,11 +932,9 @@ function threadSignature(past, run) {
   ]);
 }
 
-function makeTurnHead(turn, mode, stateKey, outcome, withState) {
+function makeTurnHead(turn) {
   const head = elem('div', 'turn-head');
   head.append(elem('span', 'turn-tag', t('第 {n} 轮对话', { n: turn })));
-  if (mode) head.append(elem('span', 'turn-mode', modeName(mode)));
-  if (withState) head.append(elem('span', 'turn-state', runText(stateKey || '', outcome || null)));
   return head;
 }
 

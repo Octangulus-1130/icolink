@@ -20,11 +20,13 @@ import { createNodeInspector } from '../graph/node-inspector.js';
 import { createCommandPalette } from '../graph/command-palette.js';
 import { bindLegacyShortcuts, runPaletteAction, workbenchRunStatus } from '../graph/palette-actions.js';
 import { createGraphSync } from '../store/sync.js';
+import { CANVAS_NODE } from '../graph/model.js';
 import { createWbEdit } from './wb-edit.js';
 import {
   selectActiveRun,
   selectActiveRunId,
   selectGraphState,
+  selectGraphView,
   selectNodeByStepId,
   selectSelectedNodeId,
   selectThreadTurns,
@@ -55,6 +57,7 @@ function parseRatio(raw, fallback = 0.6) {
 export function createWorkbench(ctx) {
   const {
     store,
+    state,
     ui,
     prefs = { get: () => '', set: () => {} },
     api,
@@ -72,6 +75,7 @@ export function createWorkbench(ctx) {
   const canvasHost = document.getElementById('graph-canvas-host');
   const titleEl = document.getElementById('wf-title');
   const legacyBadge = document.getElementById('graph-legacy-badge');
+  const draftBadge = document.getElementById('graph-draft-badge');
   const turnBadge = document.getElementById('graph-turn-badge');
   const turnPicker = document.getElementById('graph-turn-picker');
   const turnSelect = document.getElementById('graph-turn-select');
@@ -118,6 +122,101 @@ export function createWorkbench(ctx) {
   let viewSeq = 0;
   let lastRenderKey = '';
   let lastRenderedView = null;
+  let draftSnapshot = null;
+
+  function draftKeyOf(draftId) {
+    return `draft:${draftId || ''}`;
+  }
+
+  /** 草稿图在右栏默认按紧凑竖向（>6 节点两列）排布，避免横向拉太长把节点缩到看不清。 */
+  function compactDraftView(view) {
+    if (!view || view.mode !== 'draft') return view;
+    const nodes = Array.isArray(view.nodes) ? view.nodes : [];
+    const cols = nodes.length <= 6 ? 1 : 2;
+    const rows = Math.max(1, Math.ceil(nodes.length / cols));
+    return {
+      ...view,
+      nodes: nodes.map((node, index) => ({
+        ...node,
+        position: {
+          x: CANVAS_NODE.padX + Math.floor(index / rows) * (CANVAS_NODE.width + CANVAS_NODE.gapX),
+          y: CANVAS_NODE.padY + (index % rows) * (CANVAS_NODE.height + CANVAS_NODE.gapY),
+        },
+      })),
+    };
+  }
+
+  /** 草稿图联动（F1）：左栏计划卡创建/编辑/撤销后，右栏同步只读草稿图并显示「草稿 · 待确认」。 */
+  function onDraftUpdated() {
+    const p = state.draftPlan;
+    if (!p?.draft || !p?.graphView) return;
+    if (['abandoned', 'running', 'ended', 'error'].includes(p.phase)) return;
+    if (wbEdit?.isActive?.()) {
+      wbEdit.persistCurrent();
+      wbEdit.setActive(false);
+    }
+    if (draftSnapshot?.draft?.id && draftSnapshot.draft.id !== p.draft.id) {
+      store.dispatch({ type: 'graph/remove', runId: draftKeyOf(draftSnapshot.draft.id) });
+    }
+    const graphView = compactDraftView(p.graphView);
+    draftSnapshot = {
+      draft: p.draft,
+      graphView,
+      threadId: p.threadId || p.draft.threadId || '',
+    };
+    store.dispatch({
+      type: 'graph/snapshot',
+      runId: draftKeyOf(p.draft.id),
+      graphView,
+      setViewed: false,
+    });
+    store.dispatch({ type: 'ui/setWbMode', mode: 'draft' });
+    store.dispatch({ type: 'ui/setLibraryOpen', open: false });
+    store.dispatch({ type: 'ui/clearSelection' });
+    inspector.close();
+    highlightLeft(null);
+    if (!window.matchMedia(NARROW_MQ).matches) {
+      store.dispatch({ type: 'ui/setGraphCollapsed', collapsed: false });
+    } else {
+      store.dispatch({ type: 'ui/setLayout', layout: 'chat' });
+    }
+    applyLayout();
+    renderGraph();
+    requestAnimationFrame(() => {
+      canvas.fit();
+      window.setTimeout(() => canvas.fit(), 140);
+    });
+  }
+
+  function dropDraftView() {
+    if (draftSnapshot?.draft?.id) {
+      store.dispatch({ type: 'graph/remove', runId: draftKeyOf(draftSnapshot.draft.id) });
+    }
+    draftSnapshot = null;
+  }
+
+  function leaveDraftMode() {
+    dropDraftView();
+    store.dispatch({ type: 'ui/clearSelection' });
+    inspector.close();
+    highlightLeft(null);
+    if (store.getState().ui.wbMode === 'draft') {
+      store.dispatch({ type: 'ui/setWbMode', mode: 'run' });
+      if (!selectViewedRunId(store.getState())) {
+        store.dispatch({ type: 'ui/setGraphCollapsed', collapsed: true });
+      }
+    }
+    applyLayout();
+    renderGraph();
+  }
+
+  function onDraftAbandoned() {
+    leaveDraftMode();
+  }
+
+  function onDraftCleared() {
+    leaveDraftMode();
+  }
 
   const inspector = createNodeInspector({
     host: paneEl,
@@ -303,6 +402,7 @@ export function createWorkbench(ctx) {
   }
 
   function onNewSession() {
+    dropDraftView();
     wbEdit.persistCurrent();
     wbEdit.setActive(false);
     wbEdit.closeMenus();
@@ -318,6 +418,7 @@ export function createWorkbench(ctx) {
 
   function onWorkflowRunStarted(runId, run) {
     if (!run?.id) return;
+    dropDraftView();
     const threadId = String(run.threadId || run.id || '');
     wbEdit.persistDraftTo(threadId);
     wbEdit.setActive(false);
@@ -401,6 +502,17 @@ export function createWorkbench(ctx) {
     nodeId,
     { openInspector = false, center = false, source = '', focusInspector = false } = {},
   ) {
+    if (store.getState().ui.wbMode === 'draft') {
+      store.dispatch({
+        type: 'ui/selectNode',
+        nodeId,
+        openInspector: false,
+        runId: draftKeyOf(draftSnapshot?.draft?.id || ''),
+        focusedPane: 'graph',
+      });
+      canvas.setSelected(nodeId, { center, focus: false });
+      return;
+    }
     const view = currentGraphView();
     const offset =
       !source && document.activeElement && document.activeElement.classList?.contains('is-linked')
@@ -434,7 +546,7 @@ export function createWorkbench(ctx) {
   // ── 布局 ─────────────────────────────────────────────────────
   function applyLayout() {
     const uiState = store.getState().ui;
-    const mode = uiState.wbMode === 'edit' ? 'edit' : 'run';
+    const mode = uiState.wbMode === 'edit' ? 'edit' : uiState.wbMode === 'draft' ? 'draft' : 'run';
     const baseRatio = parseRatio(uiState.splitRatio, 0.6);
     // 编辑态默认把右栏放宽到约 55%（左 45%）；用户手动拖过就完全听用户的。
     const ratio = mode === 'edit' && prefs.get(SPLIT_KEY, '') === '' ? Math.min(baseRatio, 0.45) : baseRatio;
@@ -535,19 +647,27 @@ export function createWorkbench(ctx) {
   // ── 画布渲染与联动 ─────────────────────────────────────────
   function renderGraph() {
     const storeState = store.getState();
-    const runId = selectViewedRunId(storeState);
-    const view = selectViewedGraphView(storeState);
-    const gState = selectGraphState(storeState, runId);
+    const isDraft = storeState.ui.wbMode === 'draft' && Boolean(draftSnapshot);
+    const draftKey = isDraft ? draftKeyOf(draftSnapshot.draft.id) : '';
+    const runId = isDraft ? draftKey : selectViewedRunId(storeState);
+    const view = isDraft
+      ? selectGraphView(storeState, draftKey) || draftSnapshot.graphView
+      : selectViewedGraphView(storeState);
+    const gState = isDraft ? { status: 'ready', error: '' } : selectGraphState(storeState, runId);
     const selectedId = selectSelectedNodeId(storeState);
-    const loading = gState.status === 'loading' && !view;
+    const loading = !isDraft && gState.status === 'loading' && !view;
     const error = gState.status === 'error' ? gState.error || t('加载失败') : '';
     const activeRun = selectActiveRun(storeState);
     const isHistorical =
+      !isDraft &&
       Boolean(storeState.ui.viewedTurnRunId) &&
       storeState.ui.viewedTurnRunId !== selectActiveRunId(storeState);
     const threads = storeState.threads?.byId || {};
     const renderKey = JSON.stringify([
       runId,
+      isDraft,
+      draftSnapshot?.draft?.revision || 0,
+      draftSnapshot?.draft?.title || '',
       storeState.ui.wbMode,
       view?.runId || '',
       view?.revision || '',
@@ -571,29 +691,49 @@ export function createWorkbench(ctx) {
     lastRenderKey = renderKey;
     lastRenderedView = view;
     canvas.render(view, {
-      selectedNodeId: selectedId,
+      selectedNodeId: isDraft ? selectedId : selectedId,
       loading,
       error,
-      status: workbenchRunStatus(view),
+      status: isDraft ? t('草稿 · 待确认') : workbenchRunStatus(view),
     });
     if (titleEl && storeState.ui.wbMode !== 'edit') {
-      const runMeta = storeState.runs?.[runId] || activeRun;
-      titleEl.textContent = isHistorical
-        ? t('历史回合图')
-        : runMeta?.workflowName || runMeta?.workflowSnapshot?.name || t('未命名流程');
+      if (isDraft) {
+        titleEl.textContent = draftSnapshot.draft.title || t('草稿计划');
+      } else {
+        const runMeta = storeState.runs?.[runId] || activeRun;
+        titleEl.textContent = isHistorical
+          ? t('历史回合图')
+          : runMeta?.workflowName || runMeta?.workflowSnapshot?.name || t('未命名流程');
+      }
+    }
+    if (draftBadge) {
+      draftBadge.hidden = !isDraft;
+      if (isDraft) {
+        draftBadge.textContent = t('草稿 · 待确认');
+        draftBadge.title = t('草稿 · 待确认 v{revision}', {
+          revision: draftSnapshot.draft.revision || 1,
+        });
+      }
     }
     if (turnBadge) {
-      turnBadge.hidden = !isHistorical;
+      turnBadge.hidden = isDraft ? true : !isHistorical;
       if (isHistorical) turnBadge.textContent = t('只读查看');
     }
     if (legacyBadge) {
-      legacyBadge.hidden = !view?.legacy;
-      if (view?.legacy) legacyBadge.textContent = t(view.labels?.legacyNotice || '旧模式推导视图');
+      legacyBadge.hidden = isDraft || !view?.legacy;
+      if (!isDraft && view?.legacy)
+        legacyBadge.textContent = t(view.labels?.legacyNotice || '旧模式推导视图');
     }
-    renderTurnPicker(storeState, runId);
+    if (isDraft) {
+      if (turnPicker) turnPicker.hidden = true;
+      if (inspector.isOpen()) inspector.close();
+    } else {
+      renderTurnPicker(storeState, runId);
+    }
     // 故障/待人工状态点：折叠态与窄屏页签可见
-    const failed =
-      (view?.counts?.failed || 0) + (view?.counts?.needsHuman || 0) + (view?.budget?.paused ? 1 : 0);
+    const failed = isDraft
+      ? 0
+      : (view?.counts?.failed || 0) + (view?.counts?.needsHuman || 0) + (view?.budget?.paused ? 1 : 0);
     if (railDot) {
       railDot.hidden = !failed;
       railDot.classList.toggle('is-failed', failed > 0);
@@ -602,16 +742,17 @@ export function createWorkbench(ctx) {
       tabGraphDot.hidden = !failed;
       tabGraphDot.textContent = failed ? String(failed) : '';
     }
-    const selectedNode = selectedId ? (view?.nodes || []).find((node) => node.id === selectedId) : null;
-    if (inspector.isOpen()) {
+    const selectedNode =
+      !isDraft && selectedId ? (view?.nodes || []).find((node) => node.id === selectedId) : null;
+    if (!isDraft && inspector.isOpen()) {
       if (selectedNode) inspector.updateNode(selectedNode, view);
       else inspector.close();
     }
-    if (selectedNode) {
+    if (!isDraft && selectedNode) {
       canvas.setSelected(selectedNode.id);
       highlightLeft(selectedNode);
     }
-    if (activeRun && view && view.runId === activeRun.id) {
+    if (!isDraft && activeRun && view && view.runId === activeRun.id) {
       canvas.root.dataset.runState = String(view.state || '');
     }
   }
@@ -664,6 +805,7 @@ export function createWorkbench(ctx) {
   // ── 运行生命周期钩子 ───────────────────────────────────────
   function onRunShown(run) {
     if (!run?.id) return;
+    dropDraftView();
     if (wbEdit?.isActive?.()) {
       wbEdit.persistCurrent();
       wbEdit.setActive(false);
@@ -702,6 +844,7 @@ export function createWorkbench(ctx) {
 
   function onRunCleared() {
     viewSeq += 1;
+    dropDraftView();
     sync.activate('');
     sync.stop();
     store.dispatch({ type: 'compat/clear' });
@@ -1036,6 +1179,9 @@ export function createWorkbench(ctx) {
     handleStreamEvent,
     onRunShown,
     onRunCleared,
+    onDraftUpdated,
+    onDraftAbandoned,
+    onDraftCleared,
     onStreamStart,
     onView,
     onNewSession,

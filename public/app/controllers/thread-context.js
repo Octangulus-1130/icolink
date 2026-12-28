@@ -267,29 +267,31 @@ function render() {
     panelOpen = details.open;
   });
   const summary = elem('summary', 'thread-context-summary');
+  const omittedCount = context.omittedTurns || 0;
+  const lockCount = locks.length;
+  const pinCount = pins.length;
+  const extraBits = [];
+  if (omittedCount) extraBits.push(t('省略 {n} 轮', { n: omittedCount }));
+  if (lockCount) extraBits.push(t('锁定 {n} 轮', { n: lockCount }));
+  if (pinCount) extraBits.push(t('固定约束 {n} 条', { n: pinCount }));
+  const summaryLine =
+    t('将注入 {injected}/{total} 轮 · 引用 {refs} 条', {
+      injected: turns.filter((item) => item.injected).length,
+      total: turns.length,
+      refs: refs.length,
+    }) + (extraBits.length ? ` · ${extraBits.join(' · ')}` : '');
   summary.append(
     elem('span', 'thread-context-title', t('话题上下文')),
-    elem(
-      'span',
-      'field-note',
-      t('将注入 {injected}/{total} 轮；省略 {omitted} 轮；锁定 {locks} 轮；固定约束 {pins} 条', {
-        injected: turns.filter((item) => item.injected).length,
-        total: turns.length,
-        omitted: context.omittedTurns || 0,
-        locks: locks.length,
-        pins: pins.length,
-      }),
-    ),
-    elem(
-      'span',
-      'field-note',
-      t('引用 {refs} 条；参考索引占用 {used}/{max} 字符', {
-        refs: refs.length,
-        used: resolution.usedChars || 0,
-        max: resolution.maxChars || 0,
-      }),
-    ),
+    elem('span', 'field-note', summaryLine),
   );
+  summary.hidden = false;
+  summary.title = t('将注入 {injected}/{total} 轮；省略 {omitted} 轮；锁定 {locks} 轮；固定约束 {pins} 条', {
+    injected: turns.filter((item) => item.injected).length,
+    total: turns.length,
+    omitted: omittedCount,
+    locks: lockCount,
+    pins: pinCount,
+  });
   details.append(summary);
   const body = elem('div', 'thread-context-body');
   body.append(
@@ -413,6 +415,18 @@ function render() {
   refsBox.append(
     elem('label', 'field-note', t('上下文引用（最多 6 条；仅保存路径/查询元数据，不保存正文）')),
   );
+  if (resolution.maxChars) {
+    refsBox.append(
+      elem(
+        'p',
+        'field-note thread-refs-note',
+        t('参考索引占用 {used}/{max} 字符', {
+          used: resolution.usedChars || 0,
+          max: resolution.maxChars,
+        }),
+      ),
+    );
+  }
   const noteText = resolutionNoteText(resolution);
   if (noteText) {
     refsBox.append(elem('p', 'field-note thread-refs-note', noteText));

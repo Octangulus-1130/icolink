@@ -212,12 +212,23 @@ export function reduce(state = initialState, action = {}) {
       const view = action.graphView;
       const runId = view?.runId || action.runId;
       if (!runId || !view || typeof view !== 'object') return state;
+      const draftView = String(runId).startsWith('draft:');
       return {
         ...state,
-        viewedRunId: action.setViewed === true ? runId : state.viewedRunId || runId,
+        viewedRunId:
+          action.setViewed === true ? runId : state.viewedRunId || (draftView ? state.viewedRunId : runId),
         graphViews: { ...state.graphViews, [runId]: view },
         graphState: { ...state.graphState, [runId]: { status: 'ready', error: '' } },
       };
+    }
+    case 'graph/remove': {
+      const runId = action.runId;
+      if (!runId || !state.graphViews[runId]) return state;
+      const graphViews = { ...state.graphViews };
+      delete graphViews[runId];
+      const graphState = { ...state.graphState };
+      delete graphState[runId];
+      return { ...state, graphViews, graphState };
     }
     case 'graph/node': {
       const runId = action.runId || state.activeRunId;
@@ -303,7 +314,7 @@ export function reduce(state = initialState, action = {}) {
         },
       };
     case 'ui/setWbMode': {
-      const mode = action.mode === 'edit' ? 'edit' : 'run';
+      const mode = action.mode === 'edit' || action.mode === 'draft' ? action.mode : 'run';
       return {
         ...state,
         ui: {

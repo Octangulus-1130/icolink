@@ -34,7 +34,7 @@ import {
 
 let ui, state, TERMINAL, RUN_TEXT;
 let api, toast, errText, runAction;
-let firstLine, modeName, runText, stepText, relativeTime, isRunActive;
+let firstLine, runText, stepText, isRunActive;
 let loadRun, renderHistory, syncRunControls, refreshBoard, stopBoardRefresh;
 let channelsController, composerController, recoveryBusy, evidenceController;
 let trackActiveRun, syncActiveRuns;
@@ -61,10 +61,8 @@ export function createRunViewController(ctx) {
   decisionController.bind();
   runAction = createActionRunner({ notify: toast, errorText: errText });
   firstLine = ctx.firstLine;
-  modeName = ctx.modeName;
   runText = ctx.runText;
   stepText = ctx.stepText;
-  relativeTime = ctx.relativeTime;
   isRunActive = ctx.isRunActive;
   loadRun = ctx.loadRun;
   renderHistory = ctx.renderHistory;
@@ -94,23 +92,13 @@ export function createRunViewController(ctx) {
 }
 
 function runProgressText(run) {
+  // F1：执行中只报“在做什么”的计数；轮次/更新时间/全局队列等元信息不再堆在标题下。
+  if (TERMINAL.has(String(run?.state || ''))) return '';
   const progress = progressOf(run);
   const bits = [];
   if (progress.completed) bits.push(t('已完成 {n}', { n: progress.completed }));
   if (progress.running) bits.push(t('执行中 {n}', { n: progress.running }));
   if (progress.waiting) bits.push(t('等待中 {n}', { n: progress.waiting }));
-  if (progress.rounds > 1 || progress.round > 1) {
-    bits.push(t('第 {n}/{total} 轮', { n: progress.round, total: progress.rounds }));
-  }
-  if (progress.retry) bits.push(t('换 {name} 重试', { name: progress.retry.to }));
-  // 全局队伍：本地的「等待中 N」只数得到这次任务自己，看不出前面还压着什么。
-  // 只给数字，不给预计时间 —— 模型跑多久没人能提前算出来，编一个就是骗人。
-  const queue = run.queue?.global;
-  if (queue && (queue.active || queue.waiting)) {
-    bits.push(t('全局 {active}/{limit} 运行', { active: queue.active, limit: queue.limit }));
-    if (queue.waiting) bits.push(t('全局 {n} 排队', { n: queue.waiting }));
-  }
-  if (progress.updatedAt) bits.push(t('{time}更新', { time: relativeTime(progress.updatedAt) }));
   return bits.join(' · ');
 }
 
@@ -206,16 +194,12 @@ function hasQualityIssue(run) {
   return Boolean(run.quality && run.quality.verdict && run.quality.verdict !== 'ok');
 }
 
-/** 运行抬头的事实串：模式、参与者、状态、任务数、质量、血缘与备注。 */
+/** 运行抬头的事实串（F1 极简）：状态 + 参与者数量 + 质量提示，不堆模式/轮次/任务数。 */
 function headerSummaryParts(run) {
-  const parts = [modeName(run.mode), ...(run.turn > 1 ? [t('第 {n} 轮对话', { n: run.turn })] : [])];
+  const parts = [runText(run.state, run.outcome)];
   const participants = participantCount(run);
-  if (participants || Array.isArray(run.harnessIds)) {
+  if (participants > 1 || Array.isArray(run.harnessIds)) {
     parts.push(t('{n} 个参与者', { n: participants }));
-  }
-  parts.push(runText(run.state, run.outcome));
-  if (Array.isArray(run.graph?.tasks) && run.graph.tasks.length) {
-    parts.push(t('{n} 个任务', { n: run.graph.tasks.length }));
   }
   if (hasQualityIssue(run)) {
     parts.push(
@@ -224,11 +208,6 @@ function headerSummaryParts(run) {
       }),
     );
   }
-  if (run.parentRunId) {
-    const short = String(run.parentRunId).slice(-6);
-    parts.push(run.branchOf ? t('分支自 {id}', { id: short }) : t('续跑自 {id}', { id: short }));
-  }
-  if (runNoteText(run)) parts.push(runNoteText(run));
   return parts;
 }
 

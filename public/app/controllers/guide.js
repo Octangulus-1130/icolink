@@ -620,7 +620,7 @@ async function finishQuick() {
     closeGuide();
     if (sample?.prompt) {
       ui.prompt.focus();
-      toast(t('快速开始完成。确认执行者后点「发送」才会真正启动。'));
+      toast(t('快速开始完成。发送后先生成计划卡，点「确认并运行」才会启动。'));
     } else {
       toast(t('快速开始完成。'));
     }

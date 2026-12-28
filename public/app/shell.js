@@ -353,6 +353,7 @@ function createSessionControllers() {
     getRunStreamController: () => runStreamController,
     getRunViewController: () => runViewController,
     getWorkbenchController: () => workbenchController,
+    getPlanCardController: () => planCardController,
   });
 
   ui.sendBtn.addEventListener('click', () => runStreamController.send());
@@ -606,6 +607,17 @@ function createViewControllers() {
     ui,
     onDraftReady: () => {
       composerController.refresh();
+    },
+    onDraftUpdated: () => {
+      workbenchController?.onDraftUpdated?.();
+    },
+    onDraftAbandoned: () => {
+      composerController.refresh();
+      workbenchController?.onDraftAbandoned?.();
+    },
+    onDraftCleared: () => {
+      composerController.refresh();
+      workbenchController?.onDraftCleared?.();
     },
     onRunStarted: (data) => {
       const run = data.run;

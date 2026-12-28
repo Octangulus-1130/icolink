@@ -34,6 +34,7 @@ let getSettingsController;
 let getRunStreamController;
 let getRunViewController;
 let getWorkbenchController;
+let getPlanCardController;
 // 上次渲染时的内容指纹（R2-16）：轮询结果没变就不重建整张历史列表。
 let historySig = '';
 // 协作类型筛选的选项指纹：运行列表每几秒刷新一次，选项没变就不动下拉 DOM，
@@ -71,6 +72,7 @@ export function createSessionList(ctx) {
   getRunStreamController = ctx.getRunStreamController;
   getRunViewController = ctx.getRunViewController;
   getWorkbenchController = ctx.getWorkbenchController;
+  getPlanCardController = ctx.getPlanCardController;
   ui.modeFilter?.addEventListener('change', () => {
     state.modeFilter = ui.modeFilter.value || '';
     prefs.set(MODE_FILTER_KEY, state.modeFilter);
@@ -946,6 +948,7 @@ function startNewSession(workspace) {
   prefs.set(CWD_KEY, state.cwd);
   getWorkbenchController?.()?.onNewSession?.();
   getRunStreamController?.()?.resetStage?.();
+  getPlanCardController?.()?.clear?.();
   getComposerController?.()?.refresh?.();
   historySig = '';
   renderHistory();

@@ -474,13 +474,17 @@ function renderContinueNote(ctx) {
   if (!ui.continueNote) return;
   const continuing = Boolean(state.run) && !isRunActive() && !state.busy;
   ui.continueNote.hidden = !continuing;
+  const defaultPlaceholder = t('描述任务…');
   if (!continuing) {
     ui.continueNote.textContent = '';
     ui.continueNote.title = '';
+    if (ui.prompt) ui.prompt.placeholder = defaultPlaceholder;
     return;
   }
   const ownTurn = Number(state.run.turn) > 0 ? Number(state.run.turn) : 1;
   const next = Math.max(ownTurn, Number(state.threadLatestTurn) || 0) + 1;
+  // 续写语义放进输入区占位符与屏幕阅读器提示，不再在输入区上方堆胶囊。
   ui.continueNote.textContent = t('继续第 {n} 轮对话', { n: next });
   ui.continueNote.title = t('发送后会接着这个话题聊，不会新开话题；要换话题请点侧栏顶部「+」新建会话。');
+  if (ui.prompt) ui.prompt.placeholder = t('继续第 {n} 轮对话，描述下一步…', { n: next });
 }

@@ -468,8 +468,9 @@ export function localizeApiError(code, fallback) {
 async function responseError(response) {
   let message = t('请求失败（{status}）', { status: response.status });
   let code = 'http';
+  let data = null;
   try {
-    const data = await response.json();
+    data = await response.json();
     if (data && typeof data.error === 'string') message = data.error;
     if (data && typeof data.code === 'string') code = data.code;
   } catch {
@@ -488,6 +489,15 @@ async function responseError(response) {
   error.code = code;
   error.status = response.status;
   error.serverMessage = message;
+  if (data && typeof data === 'object') {
+    if (Array.isArray(data.problems)) error.problems = data.problems;
+    if (data.impact && typeof data.impact === 'object') error.impact = data.impact;
+    if (data.requiresRiskAck !== undefined) error.requiresRiskAck = data.requiresRiskAck;
+    if (data.currentRevision !== undefined) error.currentRevision = data.currentRevision;
+    if (data.reason !== undefined) error.reason = data.reason;
+    if (Array.isArray(data.candidates)) error.candidates = data.candidates;
+    if (Array.isArray(data.suggestions)) error.suggestions = data.suggestions;
+  }
   return error;
 }
 
